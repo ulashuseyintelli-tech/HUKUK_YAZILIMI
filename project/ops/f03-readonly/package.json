@@ -1,0 +1,8 @@
+{
+  "name": "@hukuk/f03-authenticated-readonly",
+  "version": "1.0.0",
+  "private": true,
+  "engines": { "node": ">=24.18.0 <25" },
+  "scripts": { "test": "node --test test/*.test.cjs", "test:isolated": "node test/isolated.cjs" },
+  "dependencies": { "bcrypt": "6.0.0", "pg": "8.23.1" }
+}

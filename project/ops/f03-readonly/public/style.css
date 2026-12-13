@@ -1,0 +1,25 @@
+*{box-sizing:border-box} [hidden]{display:none!important}
+body{margin:0;color:#162f40;background:#f4f6f8;font:16px/1.55 system-ui,sans-serif}
+header,footer,#filters,nav{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+header{padding:16px max(5vw,20px);background:#112e40;color:white}
+header span{background:#ffedc2;color:#684211;padding:3px 10px;font-size:14px;border-radius:4px}
+header button,dialog form button{margin-left:auto}dialog form{display:flex}
+main{width:min(1150px,94%);margin:5vh auto}
+#login,dialog{max-width:min(92vw,465px);margin:7vh auto;background:white;border:1px solid #d3dfe4;padding:clamp(20px,4vw,40px);border-radius:12px;box-shadow:0 12px 34px #133b5110}
+#login label{display:block;margin-bottom:16px;font-weight:600}
+input,button{padding:10px 14px;font:inherit;border:1px solid #b9cad2;border-radius:6px;color:inherit;background:white}
+input:not([type=checkbox]){display:block;width:100%;margin-top:5px}
+button{cursor:pointer;font-weight:600;color:#173e53}
+button:hover{border-color:#0b725e}button:disabled{opacity:.5;cursor:default}
+.primary,[aria-pressed=true]{background:#106655;color:white;border-color:#106655}
+#login button{width:100%}
+h1,h2{margin:0;font-family:Georgia,serif;line-height:1.2}h1{font-size:2.25rem}
+p,small,time{color:#476070}.eyebrow{font-size:.83rem;font-weight:700;color:#126856;margin:0 0 10px}
+nav,#filters{margin:24px 0}nav button{font-size:14px}#filters input[type=search]{flex:1;min-width:min(100%,270px);margin:0}
+article{display:flex;align-items:center;gap:12px;justify-content:space-between;padding:18px 20px;background:white;border-bottom:1px solid #d6e0e5;overflow-wrap:anywhere}
+article div{min-width:0}small,time{display:block;font-size:14px}
+footer{justify-content:space-between;margin:18px 0}
+dialog{max-width:min(760px,95vw);max-height:86vh;overflow-wrap:anywhere;color:inherit}
+dialog::backdrop{background:#1026318c}
+#events article{display:block;padding-left:0}#message{color:#92211a;text-align:center;font-weight:600}
+@media(max-width:600px){article{align-items:start;flex-direction:column}header{font-size:14px}footer{font-size:14px}h1{font-size:1.85rem}}
