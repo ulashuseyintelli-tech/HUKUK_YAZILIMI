@@ -4915,3 +4915,18 @@ bulunmuyor.” Bu, mevcut uygulama ve K6 kararının kaydıdır; yeni hukuki sü
 
 
 Mechanical revision: GOV-REQ-20261126-F03-BACKLOG-R02 was published in #3354 but was NOT executed: its mixed CRLF payload failed the local diff whitespace gate. It is SUPERSEDED BY GOV-REQ-20261127-F03-BACKLOG-R03. The original immutable request is unchanged. This revision preserves the same ten open items and two expense backlog items; it adds no product or live authority.
+
+## F03 — İşlevsel kapanış · 13.12.2026
+
+**F03 / CLOSED (sınırlı işlevsel kapsam)** — Proje sahibi manuel görev yönetimi, kayıtlı görev geçmişi ve bağımsız ilk kontrol kapsamının kapatılmasını istedi. 26.11.2026 tarihli hazırlık kaydı tarihsel olarak korunur.
+
+- Geliştirme ve entegrasyon tamamlandı. #3344–#3351 ana dala birleşti. Son ürün değişikliği 9ca1e00862f23bc321d349e73738ff21f627cd86.
+- Proje sahibinin ilettiği ağsız Sandbox raporunda 25/25 işlevsel adım, 12/12 teknik kontrol ve 60 dakika kesintisiz çalışma başarılı. Kullanıcı manuel görev yönetiminde sorun bildirmedi. Otomasyon sonuçları kullanıcı adına kabul sayılmaz.
+- Yerel kapanış raporuna göre fiziksel kurulum ve veri geçişi bağımsız olarak doğrulandı (POST145, 145/145 sağlama toplamı, 5.228 nesne, 6/6 yeniden adlandırma). İlk SOURCE R09 sonucu FAIL olarak korunur. R10 doğrulaması ayrı bir kayıttır. Test paketinin kurulu sürümle birebir eşdeğerliği bu kayıttan çıkarılamaz.
+- **Canlı kullanım kabulü AÇIK.** Son bildirilen durumda hizmetler kapalı ve bakım sürüyor. Bu karar başlatma, yeniden yayın, veri geçişi veya bakım kaldırma yetkisi vermez.
+
+### Devreden sınırlar
+
+- F03-AÇIK-1…10 ve M1/M2 için yukarıdaki sahipler ve bitiş koşulları korunur. Bu karar hiçbirini kapatmaz veya uygulamaya almaz. F03-AÇIK-10 kapsamındaki bakım ve geri dönüş koşulları geçerlidir.
+- Kişi ayrımı, kimliği ilişkilendirilmiş hesaplarla sınırlıdır. Sistem kaynaklı bütün değişikliklerin geçmişi ve otomatik görev üretimi ile dağıtımı hakkında genel kabul verilmedi.
+- F04 devri açık işler ve kontrol durumlarını, F05 devri durumları, geçmişi ve eskalasyon tüketicilerini kapsar. F04 başlatılmadı. R8 beklemede. WR01, AK-2 ve Müvekkil ve Ofis programının geneli için kapanış kararı verilmedi.
