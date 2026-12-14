@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
+import { SCHEDULE_OPTIONS } from '../../common/interactive-only';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { CasePolicyEngine } from './case-policy-engine.service';
 import { EffectivePermissionResolver } from './effective-permission-resolver.service';
@@ -37,7 +38,7 @@ import { CaseViewScopeModule } from '../case/case-view-scope.module';
   imports: [
     CaseViewScopeModule, // F02 P3 tarama: dosya kapısı
     PrismaModule,
-    ScheduleModule.forRoot(),
+    ScheduleModule.forRoot(SCHEDULE_OPTIONS),
   ],
   controllers: [
     PolicyEngineController,

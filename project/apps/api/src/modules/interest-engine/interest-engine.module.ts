@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
+import { SCHEDULE_OPTIONS } from '../../common/interactive-only';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { InterestEngineService } from './interest-engine.service';
 import { RateScheduleService } from './rate-schedule.service';
@@ -68,7 +69,7 @@ const AuditServiceProvider = {
 };
 
 @Module({
-  imports: [CaseViewScopeModule, PrismaModule, ScheduleModule.forRoot()],
+  imports: [CaseViewScopeModule, PrismaModule, ScheduleModule.forRoot(SCHEDULE_OPTIONS)],
   controllers: [InterestEngineController],
   providers: [
     // Legacy services (deprecated, kept for backward compatibility)

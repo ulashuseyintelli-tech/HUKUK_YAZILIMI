@@ -1,3 +1,4 @@
+import { INTERACTIVE_ONLY } from '../../common/interactive-only';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { SCHEDULER_TIMEZONE } from '../../common/scheduler-timezone';
@@ -37,7 +38,7 @@ export class ExchangeRateService {
 
   constructor(private readonly errorReporter: IntegrationErrorReporter) {
     // Baslangicta kurlari yukle
-    this.fetchRatesFromTCMB();
+    if (!INTERACTIVE_ONLY) this.fetchRatesFromTCMB();
   }
 
   // Her gun saat 15:30'da TCMB kurlarini guncelle (TCMB 15:30'da gunceller)

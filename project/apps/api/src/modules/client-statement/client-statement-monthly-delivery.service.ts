@@ -1,3 +1,4 @@
+import { INTERACTIVE_ONLY } from '../../common/interactive-only';
 import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional, type OnModuleInit } from '@nestjs/common';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { ClientStatementStatus } from '@prisma/client';
@@ -174,7 +175,7 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
    * aktivasyon değişikliğinin parçası olarak güncellenir (ACTIVATION DEBT).
    */
   onModuleInit(): void {
-    if (!this.isEnabled() || !this.scheduler) return;
+    if (INTERACTIVE_ONLY || !this.isEnabled() || !this.scheduler) return;
 
     // `cron` paketi @nestjs/schedule'in transitive bagimliligidir ve api paketinden
     // TIP olarak cozulmez; runtime cozumu icin require kullanilir (pdfmake ile ayni desen).

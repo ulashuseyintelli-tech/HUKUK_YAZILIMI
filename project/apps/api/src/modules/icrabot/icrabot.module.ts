@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
+import { SCHEDULE_OPTIONS } from '../../common/interactive-only';
 import { PrismaModule } from '../../prisma/prisma.module';
 // CAN-P0-002-A1: isAutomationEnabled canonical owner (CaseService.patchFlags) icin.
 import { CaseModule } from '../case/case.module';
@@ -149,7 +150,7 @@ import { ApprovalWorkflowController } from './enterprise/enterprise.controller';
  * - Varlık: 17, Haciz: 23, Tahsilat: 16, Satış: 6, Finance: 1
  */
 @Module({
-  imports: [PrismaModule, ScheduleModule.forRoot(), CaseModule, CaseViewScopeModule], // F02 P3 tarama S11: dosya kapısı
+  imports: [PrismaModule, ScheduleModule.forRoot(SCHEDULE_OPTIONS), CaseModule, CaseViewScopeModule], // F02 P3 tarama S11: dosya kapısı
   controllers: [
     IcrabotController, 
     AdminController, 
