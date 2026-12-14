@@ -2,6 +2,7 @@ import { Module, Logger, Type, MiddlewareConsumer, NestModule } from "@nestjs/co
 import { ConfigModule } from "@nestjs/config";
 import { StorageModule } from "./common/storage/storage.module";
 import { ScheduleModule } from "@nestjs/schedule";
+import { SCHEDULE_OPTIONS } from "./common/interactive-only";
 import { PrismaModule } from "./prisma/prisma.module";
 import { AuthModule } from "./modules/auth/auth.module";
 import { SmokeModule } from "./modules/auth/smoke/smoke.module";
@@ -167,7 +168,7 @@ function getConditionalImports(): Type<unknown>[] {
     // C37: runtime yazma yuzeyleri release DISI koklere baglanir. Production'da
     // HUKUK_DATA_ROOT / HUKUK_OCR_MODELS_ROOT eksik veya guvensizse boot HARD FAIL.
     StorageModule,
-    ScheduleModule.forRoot(),
+    ScheduleModule.forRoot(SCHEDULE_OPTIONS),
     PrismaModule,
     AuthModule,
     // C36: global deny-by-default (APP_GUARD) + smoke auth yuzeyi.

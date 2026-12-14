@@ -1,5 +1,6 @@
 ﻿import { Module, forwardRef } from "@nestjs/common";
 import { ScheduleModule } from "@nestjs/schedule";
+import { SCHEDULE_OPTIONS } from "../../common/interactive-only";
 import { PrismaModule } from "../../prisma/prisma.module";
 import { AutomationService } from "./automation.service";
 import { WorkflowEngine } from "./workflow-engine.service";
@@ -28,7 +29,7 @@ import { CaseViewScopeModule } from "../case/case-view-scope.module";
 @Module({
   imports: [
     CaseViewScopeModule, // F02 P3 tarama: dosya kapısı
-    ScheduleModule.forRoot(),
+    ScheduleModule.forRoot(SCHEDULE_OPTIONS),
     PrismaModule,
     forwardRef(() => ExpenseRequestModule),
     forwardRef(() => PolicyEngineModule), // CPE entegrasyonu iÃ§in

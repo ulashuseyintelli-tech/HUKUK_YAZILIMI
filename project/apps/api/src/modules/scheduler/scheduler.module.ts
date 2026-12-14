@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
+import { SCHEDULE_OPTIONS } from '../../common/interactive-only';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { SchedulerService } from './scheduler.service';
 import { SchedulerController } from './scheduler.controller';
@@ -10,7 +11,7 @@ import { OfficeApprovalModule } from '../office-approval/office-approval.module'
 
 @Module({
   imports: [
-    ScheduleModule.forRoot(),
+    ScheduleModule.forRoot(SCHEDULE_OPTIONS),
     PrismaModule,
     TebligatModule, // PR-S2: TebligatService inject (cycle yok: tebligat→scheduler referansı yok)
     CaseDebtorLifecycleGuardModule, // P1-I13: guard yalnız PrismaModule'e bağımlı, cycle yok
