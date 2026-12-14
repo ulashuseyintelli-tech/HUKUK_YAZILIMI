@@ -1,3 +1,4 @@
+import * as f03 from '../../common/f03-read-fields';
 import {
   Injectable,
   Logger,
@@ -280,24 +281,31 @@ export class CaseFeeAgreementService {
 
   /** Tek kayıt (tenant-scoped); yoksa 404. */
   async getById(tenantId: string, agreementId: string): Promise<CaseFeeAgreement> {
-    const row = await this.prisma.caseFeeAgreement.findFirst({ where: { id: agreementId, tenantId } });
+    const row = await this.prisma.caseFeeAgreement.findFirst({
+      ...(f03.limited ? { select: f03.caseFeeAgreement } : {}),
+      where: { id: agreementId, tenantId },
+    });
     if (!row) throw new NotFoundException('Ücret sözleşmesi bulunamadı');
-    return row;
+    return f03.limited ? { ...row, note: null } : row;
   }
 
   /** caseClient için ACTIVE sözleşme (recommendation kaynağı; PR-3 tüketir). Yoksa null. */
   async getActiveForCaseClient(tenantId: string, caseClientId: string): Promise<CaseFeeAgreement | null> {
-    return this.prisma.caseFeeAgreement.findFirst({
+    const active = await this.prisma.caseFeeAgreement.findFirst({
+      ...(f03.limited ? { select: f03.caseFeeAgreement } : {}),
       where: { tenantId, caseClientId, status: FeeAgreementStatus.ACTIVE },
     });
+    return active && f03.limited ? { ...active, note: null } : active;
   }
 
   /** caseClient sözleşme geçmişi (yeni → eski). */
   async listForCaseClient(tenantId: string, caseClientId: string): Promise<CaseFeeAgreement[]> {
-    return this.prisma.caseFeeAgreement.findMany({
+    const history = await this.prisma.caseFeeAgreement.findMany({
+      ...(f03.limited ? { select: f03.caseFeeAgreement } : {}),
       where: { tenantId, caseClientId },
       orderBy: [{ createdAt: 'desc' }],
     });
+    return f03.limited ? history.map(row => ({ ...row, note: null })) : history;
   }
 
   // ───────────────────────────── internals ─────────────────────────────

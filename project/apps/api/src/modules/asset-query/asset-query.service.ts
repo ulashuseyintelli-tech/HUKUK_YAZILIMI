@@ -1,3 +1,4 @@
+import * as f03 from '../../common/f03-read-fields';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AssetQueryType, AssetQueryJobStatus, AssetQueryStatus, Prisma } from '@prisma/client';
@@ -145,14 +146,16 @@ export class AssetQueryService {
     tenantId: string,
     caseDebtorId: string
   ): Promise<AssetQueryDTO[]> {
-    const queries = await this.prisma.assetQuery.findMany({
+    const args = {
       where: { tenantId, caseDebtorId },
-      include: {
+      orderBy: { requestedAt: 'desc' },
+    } satisfies import('@prisma/client').Prisma.AssetQueryFindManyArgs;
+    const queries = await (f03.limited
+      ? this.prisma.assetQuery.findMany({ ...args, select: f03.assetQuery })
+      : this.prisma.assetQuery.findMany({ ...args, include: {
         requestedByUser: { select: { name: true, surname: true } },
         caseDebtor: { select: { lifecycleStatus: true } },
-      },
-      orderBy: { requestedAt: 'desc' },
-    });
+      } }));
 
     return queries.map(q => this.mapToDTO(q));
   }
@@ -168,13 +171,15 @@ export class AssetQueryService {
     tenantId: string,
     queryId: string
   ): Promise<AssetQueryDTO> {
-    const query = await this.prisma.assetQuery.findFirst({
+    const args = {
       where: { id: queryId, tenantId },
-      include: {
+    } satisfies import('@prisma/client').Prisma.AssetQueryFindFirstArgs;
+    const query = await (f03.limited
+      ? this.prisma.assetQuery.findFirst({ ...args, select: f03.assetQuery })
+      : this.prisma.assetQuery.findFirst({ ...args, include: {
         requestedByUser: { select: { name: true, surname: true } },
         caseDebtor: { select: { lifecycleStatus: true } },
-      },
-    });
+      } }));
 
     if (!query) {
       throw new NotFoundException('Sorgu bulunamadı');
@@ -316,9 +321,9 @@ export class AssetQueryService {
       queryType: query.queryType,
       status: query.status,
       result: query.result,
-      resultData: query.resultData as Record<string, any> | null,
-      errorMessage: query.errorMessage,
-      reason: query.reason,
+      resultData: f03.limited ? null : query.resultData as Record<string, any> | null,
+      errorMessage: f03.limited ? null : query.errorMessage,
+      reason: f03.limited ? null : query.reason,
       requestedAt: query.requestedAt.toISOString(),
       requestedBy: query.requestedBy,
       requestedByName: query.requestedByUser 

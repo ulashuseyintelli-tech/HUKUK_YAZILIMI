@@ -1,3 +1,4 @@
+import * as f03 from '../../common/f03-read-fields';
 import { Injectable, BadRequestException, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -559,6 +560,7 @@ export class ClientOffsetService {
   /** Müvekkilin mahsupları (APPLY+REVERSAL). tenant+client scope. <remarks>GET /client-offsets/client/:clientId</remarks> */
   async listOffsets(tenantId: string, clientId: string, filters: { currency?: string; kind?: 'APPLY' | 'REVERSAL' } = {}) {
     return this.prisma.clientOffset.findMany({
+      ...(f03.limited ? { select: f03.clientOffset } : {}),
       where: { tenantId, clientId, ...(filters.currency ? { currency: filters.currency } : {}), ...(filters.kind ? { kind: filters.kind } : {}) },
       orderBy: { createdAt: 'desc' },
     });
@@ -583,7 +585,7 @@ export class ClientOffsetService {
         expenseCaseId: true,
         expenseRequestId: true,
         createdById: true,
-        reason: true,
+        reason: !f03.limited,
         reversesOffsetId: true,
         createdAt: true,
       },
@@ -686,7 +688,7 @@ export class ClientOffsetService {
         kind: offset.kind,
         amount: offset.amount.toString(),
         currency: offset.currency,
-        reason: offset.reason,
+        reason: f03.limited ? null : offset.reason,
         createdAt: offset.createdAt,
         createdBy: {
           id: offset.createdById,

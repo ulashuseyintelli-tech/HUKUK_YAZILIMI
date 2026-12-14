@@ -225,6 +225,7 @@ src/modules/automation/__tests__/workflow-engine-legal-time-cutover.spec.ts
 src/modules/automation/__tests__/workflow-engine-remaining-tenant-boundaries.spec.ts
 src/modules/automation/__tests__/workflow-engine-remaining-tenant-boundaries.static-guard.spec.ts
 src/modules/case-balance/__tests__/case-balance-tenant-isolation.spec.ts
+src/modules/case-balance/__tests__/f03-balance-read.spec.ts
 src/modules/case-debtor-lifecycle-guard/case-debtor-lifecycle-guard-required-ci-coverage.static.spec.ts
 src/modules/case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service.spec.ts
 src/modules/case-debtor-lifecycle-guard/manual-case-debtor-mutation-lifecycle-guard.spec.ts

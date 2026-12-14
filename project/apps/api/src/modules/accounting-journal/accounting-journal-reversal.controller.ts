@@ -1,4 +1,5 @@
 import { Body, Controller, Param, Post, UseGuards } from '@nestjs/common';
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
@@ -11,7 +12,7 @@ import { ReverseAccountingJournalEntryDto } from './dto/reverse-accounting-journ
 // yalnız kartı sorar — bağlı avukatı PARTNER olan VIEWER ters kayıt yazabiliyordu (ölçüldü). `ViewerWriteDenyGuard`
 // JwtAuthGuard'dan SONRA; servis kapısı AYNEN korunur. Yeni rol / izin YOK.
 @Controller('accounting-journal')
-@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
+@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard, F03ReadGuard)
 export class AccountingJournalReversalController {
   constructor(private readonly reversalService: AccountingJournalReversalService) {}
 

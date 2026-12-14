@@ -1,4 +1,5 @@
 import { BadRequestException, Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { F03JournalReportGuard } from '../../common/f03-read.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AdminGuard } from '../auth/guards/admin.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -80,7 +81,7 @@ export class AccountingJournalTrialBalanceController {
   /// - AccountingJournalTrialBalanceService.getTrialBalance() -> DB aggregate based persisted journal trial balance reader.
   /// </remarks>
   @Get('trial-balance')
-  @UseGuards(AdminGuard)
+  @UseGuards(AdminGuard, F03JournalReportGuard)
   async getTrialBalance(
     @CurrentUser('tenantId') tenantId: string,
     @Query() query: AccountingJournalTrialBalanceQuery = {},

@@ -1,3 +1,4 @@
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import { Controller, Get, Post, Body, Param, Query, Request, UseGuards, Optional } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
@@ -13,7 +14,7 @@ interface AuthRequest {
 }
 
 @Controller('client-payouts')
-@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
+@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard, F03ReadGuard)
 export class ClientPayoutController {
   constructor(
     private readonly service: ClientPayoutService,

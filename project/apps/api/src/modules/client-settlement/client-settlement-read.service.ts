@@ -1,3 +1,4 @@
+import * as f03 from '../../common/f03-read-fields';
 import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -391,12 +392,12 @@ export class ClientSettlementReadService {
         orderBy: { paidAt: 'desc' },
         skip: (page - 1) * take,
         take,
-        select: { id: true, caseId: true, caseClientId: true, amount: true, currency: true, status: true, paidAt: true, paidById: true, note: true },
+        select: { id: true, caseId: true, caseClientId: true, amount: true, currency: true, status: true, paidAt: true, paidById: true, note: !f03.limited },
       }),
       this.prisma.clientPayout.count({ where }),
     ]);
     return {
-      items: rows.map((r) => ({ ...r, amount: r.amount.toString() })),
+      items: rows.map((r) => ({ ...r, note: f03.limited ? null : r.note, amount: r.amount.toString() })),
       page,
       limit: take,
       total,
@@ -914,7 +915,7 @@ export class ClientSettlementReadService {
       // 2) RECORDED ClientPayout — müvekkile ödeme yapıldı (borç azalır).
       const payouts = await this.prisma.clientPayout.findMany({
         where: { tenantId, caseClientId: { in: clientCaseClientIds }, currency, status: 'RECORDED' },
-        select: { id: true, amount: true, paidAt: true, caseId: true, caseClientId: true, note: true },
+        select: { id: true, amount: true, paidAt: true, caseId: true, caseClientId: true, note: !f03.limited },
       });
       for (const p of payouts) {
         if (!inDate(p.paidAt)) continue;
@@ -928,7 +929,7 @@ export class ClientSettlementReadService {
           caseNo: caseNo.get(p.caseId) ?? '',
           caseClientId: p.caseClientId,
           label: 'Müvekkile ödeme yapıldı',
-          description: p.note ?? null,
+          description: f03.limited ? null : p.note ?? null,
           amount: p.amount.toString(),
           currency,
           clientEffect: 'DECREASE_CLIENT_PAYABLE',
@@ -1030,7 +1031,7 @@ export class ClientSettlementReadService {
       // 6) BalanceLedger — dosya masraf/avans hareketi (CaseBalance.caseId üstünden). Müvekkile atfedilmez.
       const ledger = await this.prisma.balanceLedger.findMany({
         where: { tenantId, currency, caseBalance: { caseId: { in: distinctCaseIds } } },
-        select: { id: true, amount: true, type: true, createdAt: true, description: true, caseBalance: { select: { caseId: true } } },
+        select: { id: true, amount: true, type: true, createdAt: true, description: !f03.limited, caseBalance: { select: { caseId: true } } },
       });
       for (const g of ledger) {
         if (!inDate(g.createdAt)) continue;
@@ -1045,7 +1046,7 @@ export class ClientSettlementReadService {
           caseNo: caseNo.get(cid) ?? '',
           caseClientId: null,
           label: 'Masraf/avans hareketi (dosya geneli)',
-          description: g.description ?? null,
+          description: f03.limited ? null : g.description ?? null,
           amount: g.amount.toString(),
           currency,
           clientEffect: 'NO_DIRECT_CLIENT_EFFECT',

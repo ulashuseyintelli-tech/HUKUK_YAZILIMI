@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { limited } from '../../common/f03-boundary';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ClientNotificationService } from '@/modules/client-notification/client-notification.service';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
@@ -188,6 +189,7 @@ export class CaseBalanceService {
     tenantId: string,
     caseId: string,
     db: Pick<Prisma.TransactionClient, 'case' | 'caseBalance'> = this.prisma,
+    summaryOnly = false,
   ) {
     // 1) Dava sahipliği: caseId authenticated tenant'a ait mi? Değilse tenant-scoped NotFound (existence oracle yok).
     const ownedCase = await db.case.findFirst({
@@ -199,7 +201,12 @@ export class CaseBalanceService {
     }
 
     // 2) Mevcut bakiye satırı varsa tenant eşleşmeli; eşleşmiyorsa fail-closed (mutasyon yok, auto-repair yok).
-    const existing = await db.caseBalance.findUnique({ where: { caseId } });
+    const existing = summaryOnly
+      ? await db.caseBalance.findUnique({
+          where: { caseId },
+          select: { id: true, tenantId: true, caseId: true, balance: true, currency: true, lowThreshold: true },
+        })
+      : await db.caseBalance.findUnique({ where: { caseId } });
     if (existing && existing.tenantId !== tenantId) {
       throw new ForbiddenException('CaseBalance tenant uyuşmazlığı');
     }
@@ -253,7 +260,7 @@ export class CaseBalanceService {
   /// - StageTriggerService.handleUyapPrepare() → UYAP hazırlığında avans yeterlilik karşılaştırması (yokluk = kullanılabilir avans yok)
   /// </remarks>
   async getBalance(tenantId: string, caseId: string) {
-    const balance = await this.findExistingBalance(tenantId, caseId);
+    const balance = await this.findExistingBalance(tenantId, caseId, this.prisma, limited);
     if (!balance) {
       return {
         exists: false as const,
@@ -268,7 +275,10 @@ export class CaseBalanceService {
 
     // Son hareketleri de getir
     const recentLedger = await this.prisma.balanceLedger.findMany({
-      where: { caseBalanceId: balance.id },
+      where: { tenantId, caseBalanceId: balance.id },
+      ...(limited ? {
+        select: { id: true, type: true, amount: true, currency: true, createdAt: true },
+      } : {}),
       orderBy: { createdAt: 'desc' },
       take: 5,
     });

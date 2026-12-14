@@ -1,3 +1,4 @@
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import { Controller, Get, Post, Body, Param, Request, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
@@ -24,7 +25,7 @@ interface AuthRequest {
  * req.user'dan (body/query'den ALINMAZ). Servis davranışı bu controller ile DEĞİŞMEZ (ince HTTP kabuğu).
  */
 @Controller('case-fee-agreements')
-@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
+@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard, F03ReadGuard)
 export class CaseFeeAgreementController {
   constructor(private readonly service: CaseFeeAgreementService) {}
 

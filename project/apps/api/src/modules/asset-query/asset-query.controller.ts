@@ -1,3 +1,4 @@
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import {
   Controller,
   Get,
@@ -17,7 +18,7 @@ import { RunAssetQueriesDTO, UpdateAssetQueryResultDTO } from './dto/asset-query
 
 // F02-D-2 dilim 5 (owner ek talimatı 30.10.2026): VIEWER mal varlığı sorgusu çalıştıramaz / sonuç yazamaz / iptal edemez (4 yazma). Kapalı kural OWN-13 §51 / AK-1a / B4-B6 `ViewerWriteDenyGuard`; okuma uçları DEĞİŞMEZ.
 @Controller('asset-queries')
-@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
+@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard, F03ReadGuard)
 export class AssetQueryController {
   constructor(private readonly assetQueryService: AssetQueryService) {}
 
