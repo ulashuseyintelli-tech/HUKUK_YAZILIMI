@@ -76,6 +76,7 @@ src/modules/client/__tests__/client-audit.spec.ts
 src/modules/client/__tests__/client-controller-validation.spec.ts
 src/modules/client/__tests__/client-core-p0.spec.ts
 src/modules/client/__tests__/client-create-checksum.spec.ts
+src/modules/client/__tests__/client-mutation-readback.spec.ts
 src/modules/client/__tests__/client-document-request-command.spec.ts
 src/modules/client/__tests__/client-operating-snapshot.spec.ts
 #

@@ -35,7 +35,10 @@ function buildOuterTx() {
     },
     client: {
       create: jest.fn(async () => ({ id: 'client-1', displayName: 'Ahmet Yılmaz' })),
-      findFirst: jest.fn(async () => null),
+      findFirst: jest.fn(async ({ where, include }) =>
+        where?.id === 'client-1' && where?.tenantId === TENANT && include?.bankAccounts
+          ? { id: 'client-1', tenantId: TENANT, version: 0, displayName: 'Ahmet Yılmaz' }
+          : null),
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
     clientContact: { createMany: jest.fn(async () => ({ count: 1 })) },
@@ -123,13 +126,17 @@ describe('MÜVEKKİL — ClientService.create transaction sözleşmesi', () => {
 
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(outerTx.client.create).toHaveBeenCalled();
+    expect(outerTx.client.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'client-1', tenantId: TENANT }, include: expect.objectContaining({ bankAccounts: true }),
+    }));
+    expect(prisma.client.findFirst).not.toHaveBeenCalled();
     expect(outerTx.clientContact.createMany).toHaveBeenCalled();
     expect(auditSvc.logInTransaction).toHaveBeenCalledWith(outerTx, expect.objectContaining({ action: 'CLIENT_CREATE' }));
   });
 
   it('(A) commit-sonrası görev senkronizasyonu ERTELENİR (tx içinde çalışmaz)', async () => {
     const outerTx = buildOuterTx();
-    const prisma = { $transaction: jest.fn(), client: { findFirst: jest.fn() }, task: { findUnique: jest.fn(async () => null), create: jest.fn() } } as any;
+    const prisma = { $transaction: jest.fn(), client: { findFirst: jest.fn(), update: jest.fn() }, task: { findUnique: jest.fn(async () => null), create: jest.fn() } } as any;
     const svc = new ClientService(prisma, audit() as any, officeApproval() as any);
     const { ctx, deferred } = createPartyWriteTxContext(outerTx);
 
@@ -147,7 +154,7 @@ describe('MÜVEKKİL — ClientService.create transaction sözleşmesi', () => {
     const ownTx = buildOuterTx();
     const prisma = {
       $transaction: jest.fn(async (cb: any) => cb(ownTx)),
-      client: { findFirst: jest.fn(async () => null) },
+      client: { findFirst: jest.fn(async () => null), update: jest.fn() },
       task: { findUnique: jest.fn(async () => null), create: jest.fn(async () => ({ id: 't1' })) },
     } as any;
     const svc = new ClientService(prisma, audit() as any, officeApproval() as any);

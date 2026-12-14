@@ -26,7 +26,7 @@ const store = new Map<string, RateLimitEntry>();
 // (ve tersi) 429'a düşüremez. Limitler aynı sabitlerdir; yalnız kova ayrıdır.
 const portalStore = new Map<string, RateLimitEntry>();
 
-// Periyodik temizlik (memory leak önleme)
+// Periyodik temizlik çalışsın, sunucu kapanınca tek başına süreci açık tutmasın.
 setInterval(() => {
   const now = Date.now();
   for (const s of [store, portalStore]) {
@@ -34,7 +34,7 @@ setInterval(() => {
       if (now > entry.resetAt) s.delete(key);
     }
   }
-}, 60_000);
+}, 60_000).unref();
 
 @Injectable()
 export class LoginRateLimitGuard implements CanActivate {

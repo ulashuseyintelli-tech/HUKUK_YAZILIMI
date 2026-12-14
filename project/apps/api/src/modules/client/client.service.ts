@@ -7,7 +7,7 @@ import { PoaExpiryDeliveryService, type PoaExpiryDeliveryRunResult } from '../au
 import { NotificationDispatcherService, type DispatchResult } from '../client-notification/notification-dispatcher.service';
 import { ClientNotificationHistoryAccessService } from '../client-notification/client-notification-history-access.service';
 import { buildClientFieldDiff, buildContactsDiff, buildClientRemoveSnapshot } from './client-audit.util';
-import { Prisma } from '@prisma/client';
+import { Prisma, type Client } from '@prisma/client';
 import { partyDb, runPartyWrite, type PartyWriteTxContext } from '../../common/party-write-tx';
 import { TASK_HISTORY_PRODUCER_CLIENT_CONTACT, diffTaskHistory, newTaskHistoryCorrelationId, systemTaskHistoryRow } from '../task/task-history';
 import {
@@ -83,6 +83,8 @@ export function buildClientMutationActor(raw: {
 }
 
 // ── Operasyonel iletişim eksiği takibi (PR-1, saf yardımcılar) ──
+
+type ContactSyncResult = Pick<Client, 'id' | 'tenantId' | 'contactFollowUpStatus' | 'version' | 'updatedAt'>;
 
 export const CONTACT_TASK_DEDUPE_PREFIX = 'OPCOMP:CONTACT:';
 
@@ -611,6 +613,14 @@ export class ClientService {
         },
       },
     });
+  }
+
+  // A response relation can be unreadable even when the mutation is permitted.
+  // Read it on the writing connection so a missing result or DB error aborts the write.
+  private async mutationResult(tx: Prisma.TransactionClient, id: string, tenantId: string) {
+    const result = await this.findOne(id, tenantId, { includeInactive: true }, tx);
+    if (!result) throw new NotFoundException('Müvekkil bulunamadı');
+    return result;
   }
 
   /**
@@ -1596,7 +1606,7 @@ export class ClientService {
     // C0-a: client + contact yazımı + audit AYNI transaction (audit yazılamazsa create rollback).
     // C1-B05: DB-seviyesi partial unique index (aktif kimlik tekilliği) B04'te profillenen
     // yarış penceresini kapatır; ihlal, probe'un bulduğu duplicate ile AYNI sözleşmeye çevrilir.
-    let client: any;
+    let client: Awaited<ReturnType<ClientService['mutationResult']>>;
     try {
       client = await runPartyWrite(this.prisma, txCtx, async (tx) => {
       const createdClient = await tx.client.create({
@@ -1715,7 +1725,7 @@ export class ClientService {
         },
       });
 
-      return createdClient;
+      return this.mutationResult(tx, createdClient.id, tenantId);
       });
     } catch (e) {
       this.throwDuplicateIdentityOnUniqueViolation(e);
@@ -1732,14 +1742,14 @@ export class ClientService {
         phone: primaryPhone,
         email: primaryEmail,
         contactFollowUpStatus: null,
-      }).then(() => undefined);
+      }, txCtx ? undefined : client).then(() => undefined);
     if (txCtx) {
       txCtx.afterCommit(syncContactFollowUp);
     } else {
       await syncContactFollowUp();
     }
 
-    return this.findOne(client.id, tenantId, { includeInactive: true }, db);
+    return client;
   }
 
   /**
@@ -1862,8 +1872,9 @@ export class ClientService {
 
     // C1-B05: kimlik yazımı partial unique index'e takılırsa (PR-U4 probe'unu geçen yarış)
     // aynı DUPLICATE_IDENTITY sözleşmesine çevrilir.
+    let result: Awaited<ReturnType<ClientService['mutationResult']>>;
     try {
-    await this.prisma.$transaction(async (tx) => {
+    result = await this.prisma.$transaction(async (tx) => {
       const objectScope = await clientObjectScope(tx, tenantId, actor?.userId);
       await assertClientObjectScope(tx, tenantId, actor?.userId, id);
       // P0.5: tenant-scoped write — update() whereUnique tenantId taşıyamaz; updateMany {id,tenantId} guard.
@@ -2002,8 +2013,6 @@ export class ClientService {
       if (lifecycleTransition && data.isActive === false) {
         await disableClientPortalAccessInTx(tx, this.audit, tenantId, id, actor?.userId, 'CLIENT_DEACTIVATION');
       }
-      const updated = await tx.client.findFirst({ where: { id, tenantId } });
-      if (!updated) throw new NotFoundException('Müvekkil bulunamadı');
 
     // Contacts güncelle (sil ve yeniden oluştur)
     if (data.phones || data.emails) {
@@ -2067,6 +2076,7 @@ export class ClientService {
       }
     }
 
+      const updated = await this.mutationResult(tx, id, tenantId);
       await this.audit.logInTransaction(tx, {
         tenantId,
         action: 'CLIENT_UPDATE',
@@ -2080,13 +2090,14 @@ export class ClientService {
             : { changed: false },
         },
       });
+      return updated;
     });
     } catch (e) {
       this.throwDuplicateIdentityOnUniqueViolation(e);
       throw e;
     }
 
-    // PR-1: operasyonel iletişim eksiği görevini senkronla (WAIVED kararı 'existing'ten gelir)
+    // PR-1: Kısmi güncellemede gönderilmeyen iletişim alanları kayıttan gelir.
     // B-1: SAF NO-OP'ta ATLANIR. Bu senkron `Client.contactFollowUpStatus` yazabilir ve yeni
     // `Task` açabilir; hiçbir alan yazmayan bir istekte bunlar İSTENMEYEN YAN ETKİDİR
     // (`updatedAt` ilerler, ölçüt "lifecycle/kayıt korunur" der). Gerçek iletişim
@@ -2095,17 +2106,15 @@ export class ClientService {
     if (!pureNoOpDetected) {
       await this.syncContactFollowUpTaskSafe(tenantId, {
         id,
-        phone: primaryPhone,
-        email: primaryEmail,
-        contactFollowUpStatus: (existing as any).contactFollowUpStatus ?? null,
-      });
+        phone: result.phone,
+        email: result.email,
+        contactFollowUpStatus: result.contactFollowUpStatus,
+      }, result);
     }
 
-    // includeInactive: update isActive:false yapmış olabilir (arşivleme); güncellenen kaydı yine döndür.
-    const result = await this.findOne(id, tenantId, { includeInactive: true });
     // VER-02: transient alan (persist EDİLMEZ, kontrat bozulmaz) — yalnız yapısal adres
     // uygulanmadığında eklenir; normal update yanıtı DEĞİŞMEZ.
-    return addressesSkipped ? { ...(result as any), _addressesSkipped: true } : result;
+    return addressesSkipped ? { ...result, _addressesSkipped: true } : result;
   }
 
   /**
@@ -2126,10 +2135,19 @@ export class ClientService {
    */
   private async syncContactFollowUpTaskSafe(
     tenantId: string,
-    client: { id: string; phone?: string | null; email?: string | null; contactFollowUpStatus?: string | null }
+    client: { id: string; phone?: string | null; email?: string | null; contactFollowUpStatus?: string | null },
+    response?: ContactSyncResult,
   ): Promise<boolean> {
     try {
-      await this.syncContactFollowUpTask(tenantId, client);
+      const change = await this.syncContactFollowUpTask(tenantId, client);
+      // Reuse the follow-up write result, never re-read relations after commit.
+      // With an intervening edit retain our snapshot and its stale-write protection.
+      if (change && response && change.id === response.id && change.tenantId === tenantId &&
+          response.tenantId === tenantId && change.version === response.version + 1) {
+        response.version = change.version;
+        response.updatedAt = change.updatedAt;
+        response.contactFollowUpStatus = change.contactFollowUpStatus;
+      }
       return true;
     } catch {
       this.logger.error(`CONTACT_FOLLOWUP_SYNC_FAILED tenantId=${tenantId} clientId=${client.id}`);
@@ -2140,7 +2158,7 @@ export class ClientService {
   private async syncContactFollowUpTask(
     tenantId: string,
     client: { id: string; phone?: string | null; email?: string | null; contactFollowUpStatus?: string | null }
-  ): Promise<void> {
+  ): Promise<ContactSyncResult | void> {
     const dedupeKey = contactTaskDedupeKey(client.id);
     const existing = await this.prisma.task.findUnique({ where: { dedupeKey } });
 
@@ -2164,7 +2182,7 @@ export class ClientService {
         });
       }
       if (client.contactFollowUpStatus === 'ACTIVE') {
-        await this.prisma.client.update({
+        return this.prisma.client.update({
           where: { id: client.id },
           data: { contactFollowUpStatus: 'COMPLETED', version: { increment: 1 } },
         });
@@ -2227,7 +2245,7 @@ export class ClientService {
     }
 
     if (client.contactFollowUpStatus !== 'ACTIVE') {
-      await this.prisma.client.update({
+      return this.prisma.client.update({
         where: { id: client.id },
         data: { contactFollowUpStatus: 'ACTIVE', version: { increment: 1 } },
       });

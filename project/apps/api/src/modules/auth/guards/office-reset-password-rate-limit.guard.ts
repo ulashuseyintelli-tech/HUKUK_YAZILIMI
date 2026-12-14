@@ -27,7 +27,7 @@ setInterval(() => {
   for (const [key, entry] of store) {
     if (now > entry.resetAt) store.delete(key);
   }
-}, 60_000);
+}, 60_000).unref();
 
 @Injectable()
 export class OfficeResetPasswordRateLimitGuard implements CanActivate {

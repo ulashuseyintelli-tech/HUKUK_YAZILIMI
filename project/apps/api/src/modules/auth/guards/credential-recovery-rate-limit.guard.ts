@@ -30,13 +30,13 @@ const BLOCK_DURATION_MS = 300_000; // 5 dakika blok süresi
 // Bu guard'a özel, LoginRateLimitGuard'ın store'undan bağımsız in-memory store.
 const store = new Map<string, RateLimitEntry>();
 
-// Periyodik temizlik (memory leak önleme)
+// Periyodik temizlik çalışsın, sunucu kapanınca tek başına süreci açık tutmasın.
 setInterval(() => {
   const now = Date.now();
   for (const [key, entry] of store) {
     if (now > entry.resetAt) store.delete(key);
   }
-}, 60_000);
+}, 60_000).unref();
 
 @Injectable()
 export class CredentialRecoveryRateLimitGuard implements CanActivate {
