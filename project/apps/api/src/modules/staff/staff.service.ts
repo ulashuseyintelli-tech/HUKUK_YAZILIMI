@@ -1,3 +1,4 @@
+import * as f03 from '../../common/f03-boundary';
 import { Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException, Optional } from '@nestjs/common';
 import { revokeK73ForSubjectInTx } from '../client/client-special-category-access';
 import { PermissionGrantEffect, PermissionGrantScope, Prisma, StaffMember } from '@prisma/client';
@@ -161,6 +162,7 @@ export class StaffService {
    * </remarks>
    */
   async create(tenantId: string, data: any) {
+    f03.checkFinance(data);
     const wantName = normalizePersonName(data.firstName, data.lastName);
     const all = await this.prisma.staffMember.findMany({ where: { tenantId } });
 
@@ -218,19 +220,19 @@ export class StaffService {
         officeId: office?.id,
         firstName: data.firstName,
         lastName: data.lastName,
-        tckn: data.tckn,
+        tckn: data.tckn === '' ? undefined : data.tckn,
         email: data.email,
         phone: data.phone,
         mobilePhone: data.mobilePhone,
-        whatsappPhone: data.whatsappPhone,
+        whatsappPhone: data.whatsappPhone === '' ? undefined : data.whatsappPhone,
         staffType: data.staffType || 'DIGER',
         canCreateCase: data.canCreateCase || false,
         canEditCase: data.canEditCase || false,
         canGenerateDocuments: data.canGenerateDocuments || false,
         canApproveDocuments: data.canApproveDocuments || false,
-        canSeeFinance: data.canSeeFinance || false,
-        canApproveFinance: data.canApproveFinance || false,
-        canPrepareCollectionDisposition: data.canPrepareCollectionDisposition || false,
+        canSeeFinance: f03.limited ? undefined : (data.canSeeFinance || false),
+        canApproveFinance: f03.limited ? undefined : (data.canApproveFinance || false),
+        canPrepareCollectionDisposition: f03.limited ? undefined : (data.canPrepareCollectionDisposition || false),
         canSendNotifications: data.canSendNotifications || false,
         isDefaultForNewCases: data.isDefaultForNewCases || false,
         sortOrder: data.sortOrder || 0,
@@ -247,6 +249,7 @@ export class StaffService {
     if (!existing) throw new NotFoundException('Personel bulunamadı');
 
     // Echo-only compatibility: a normal profile update never writes lifecycle state.
+    f03.checkFinance(data, existing);
     if (data.isActive !== undefined) {
       if (typeof data.isActive !== 'boolean') {
         throw new BadRequestException({ code: 'INVALID_PROFILE_ACTIVE_UPDATE', message: 'isActive yalnız boolean olabilir.' });
@@ -307,21 +310,21 @@ export class StaffService {
     const updateData: any = {};
     if (data.firstName !== undefined) updateData.firstName = data.firstName;
     if (data.lastName !== undefined) updateData.lastName = data.lastName;
-    if (data.tckn !== undefined) updateData.tckn = data.tckn;
+    if (data.tckn !== undefined && !(data.tckn === '' && existing.tckn == null)) updateData.tckn = data.tckn;
     if (data.email !== undefined) updateData.email = data.email;
     if (data.phone !== undefined) updateData.phone = data.phone;
     if (data.mobilePhone !== undefined) updateData.mobilePhone = data.mobilePhone;
-    if (data.whatsappPhone !== undefined) updateData.whatsappPhone = data.whatsappPhone;
-    if (data.staffType !== undefined) updateData.staffType = data.staffType;
-    if (data.canCreateCase !== undefined) updateData.canCreateCase = data.canCreateCase;
-    if (data.canEditCase !== undefined) updateData.canEditCase = data.canEditCase;
-    if (data.canGenerateDocuments !== undefined) updateData.canGenerateDocuments = data.canGenerateDocuments;
-    if (data.canApproveDocuments !== undefined) updateData.canApproveDocuments = data.canApproveDocuments;
-    if (data.canSeeFinance !== undefined) updateData.canSeeFinance = data.canSeeFinance;
-    if (data.canApproveFinance !== undefined) updateData.canApproveFinance = data.canApproveFinance;
-    if (data.canPrepareCollectionDisposition !== undefined) updateData.canPrepareCollectionDisposition = data.canPrepareCollectionDisposition;
-    if (data.canSendNotifications !== undefined) updateData.canSendNotifications = data.canSendNotifications;
-    if (data.isDefaultForNewCases !== undefined) updateData.isDefaultForNewCases = data.isDefaultForNewCases;
+    if (data.whatsappPhone !== undefined && !(data.whatsappPhone === '' && existing.whatsappPhone == null)) updateData.whatsappPhone = data.whatsappPhone;
+    if (data.staffType !== undefined && data.staffType !== existing.staffType) updateData.staffType = data.staffType;
+    if (data.canCreateCase !== undefined && data.canCreateCase !== existing.canCreateCase) updateData.canCreateCase = data.canCreateCase;
+    if (data.canEditCase !== undefined && data.canEditCase !== existing.canEditCase) updateData.canEditCase = data.canEditCase;
+    if (data.canGenerateDocuments !== undefined && data.canGenerateDocuments !== existing.canGenerateDocuments) updateData.canGenerateDocuments = data.canGenerateDocuments;
+    if (data.canApproveDocuments !== undefined && data.canApproveDocuments !== existing.canApproveDocuments) updateData.canApproveDocuments = data.canApproveDocuments;
+    if (data.canSeeFinance !== undefined && data.canSeeFinance !== existing.canSeeFinance) updateData.canSeeFinance = data.canSeeFinance;
+    if (data.canApproveFinance !== undefined && data.canApproveFinance !== existing.canApproveFinance) updateData.canApproveFinance = data.canApproveFinance;
+    if (data.canPrepareCollectionDisposition !== undefined && data.canPrepareCollectionDisposition !== existing.canPrepareCollectionDisposition) updateData.canPrepareCollectionDisposition = data.canPrepareCollectionDisposition;
+    if (data.canSendNotifications !== undefined && data.canSendNotifications !== existing.canSendNotifications) updateData.canSendNotifications = data.canSendNotifications;
+    if (data.isDefaultForNewCases !== undefined && data.isDefaultForNewCases !== existing.isDefaultForNewCases) updateData.isDefaultForNewCases = data.isDefaultForNewCases;
     if (data.sortOrder !== undefined) updateData.sortOrder = data.sortOrder;
 
     return this.prisma.staffMember.update({
@@ -427,6 +430,7 @@ export class StaffService {
    * - StaffController.reactivate() → POST /staff/:id/reactivate (OfficeF01AuthorizationGuard)
    */
   async reactivate(id: string, tenantId: string, data: ReactivateStaffDto, actor: StaffReactivateAuditActor) {
+    if (f03.limited) throw new ForbiddenException('Bu profilde personel yeniden etkinleştirilemez.');
     if (!actor || !actor.userId || !actor.role || !actor.requestId) {
       throw new ConflictException('Personel yeniden etkinleştirme aktör, rol veya istek kimliği eksik; işlem iptal edildi.');
     }
