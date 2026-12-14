@@ -1,3 +1,4 @@
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import {
   Controller,
   Get,
@@ -23,7 +24,7 @@ import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-sc
 // (NotificationService). Kapalı kural OWN-13 §51 / AK-1a / B4-B6 `ViewerWriteDenyGuard` (JwtAuthGuard'dan SONRA).
 // Okuma uçları ve saf şablon üretimi (collection-templates: DB okumaz/yazmaz, kaynaktan doğrulandı) DEĞİŞMEZ.
 @Controller("notifications")
-@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
+@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard, F03ReadGuard)
 export class NotificationController {
   constructor(
     private notificationService: NotificationService,

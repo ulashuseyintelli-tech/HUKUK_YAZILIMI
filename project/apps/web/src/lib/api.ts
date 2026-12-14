@@ -3508,10 +3508,9 @@ class ApiClient {
    * - OperationDeck "Ücret Sözleşmesi" kartı → GET /case-fee-agreements/case-client/:caseClientId/active
    */
   async getActiveCaseFeeAgreement(caseClientId: string) {
-    const response = await this.request<{ data: CaseFeeAgreementDTO | null }>(
+    return this.request<CaseFeeAgreementDTO | null>(
       `/case-fee-agreements/case-client/${caseClientId}/active`,
     );
-    return response.data;
   }
 
   /**

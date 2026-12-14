@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Body, Param, UseGuards, Req, Headers } from '@nestjs/common';
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import { CaseBalanceService, CreditBalanceDto, DebitBalanceDto, PostExpenseActualDto } from './case-balance.service';
 import { AuthGuard } from '@nestjs/passport';
 import { AdminGuard } from '@/modules/auth/guards/admin.guard';
@@ -14,7 +15,7 @@ interface AuthRequest extends Request {
 // bağlanan ViewerWriteDenyGuard'dır (yeni rol / izin yok); okuma fiilleri (GET) etkilenmez. Dosya üyesi OLMAYAN kullanıcının
 // yazma yetkisi bu korumayla DEĞİŞMEZ (ayrı karar).
 @Controller('cases/:caseId/balance')
-@UseGuards(AuthGuard('jwt'), ViewerWriteDenyGuard)
+@UseGuards(AuthGuard('jwt'), ViewerWriteDenyGuard, F03ReadGuard)
 export class CaseBalanceController {
   constructor(private readonly caseBalanceService: CaseBalanceService) {}
 

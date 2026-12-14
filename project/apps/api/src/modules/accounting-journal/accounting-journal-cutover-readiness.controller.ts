@@ -1,4 +1,5 @@
 import { BadRequestException, Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { F03JournalReportGuard } from '../../common/f03-read.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AdminGuard } from '../auth/guards/admin.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -29,7 +30,7 @@ export class AccountingJournalCutoverReadinessController {
   /// - AccountingJournalCutoverReadinessService.getCutoverReadiness() -> Trial Balance + Legal Shadow Compare evidence aggregation.
   /// </remarks>
   @Get('cutover-readiness')
-  @UseGuards(AdminGuard)
+  @UseGuards(AdminGuard, F03JournalReportGuard)
   async getCutoverReadiness(
     @CurrentUser('tenantId') tenantId: string,
     @Query() query: AccountingJournalCutoverReadinessQuery = {},

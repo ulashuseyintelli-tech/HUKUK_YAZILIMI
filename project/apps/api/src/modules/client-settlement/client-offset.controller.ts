@@ -1,3 +1,4 @@
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import { Controller, Get, Post, Body, Param, Query, Request, UseGuards, Optional } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
@@ -20,7 +21,7 @@ interface AuthRequest {
  * service-level gate; tenantId/actorUserId daima req.user'dan (payload'dan ALINMAZ).
  */
 @Controller('client-offsets')
-@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
+@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard, F03ReadGuard)
 export class ClientOffsetController {
   constructor(
     private readonly service: ClientOffsetService,

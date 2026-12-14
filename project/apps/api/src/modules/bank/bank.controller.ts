@@ -1,3 +1,4 @@
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, Req, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { BankService } from './bank.service';
 import { normalizeOptionalCaseDebtorId } from '../collection/collection-source-identity';
@@ -22,7 +23,7 @@ import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-sc
 // mevcut ADMIN rolüyle sınırlıdır (`AdminGuard`, metot düzeyi; rol her istekte DB'den okunan güncel roldür). Yeni muhasebe izni
 // YOK; kiracı sınırı (servis) ve P3 maskelemesi (hesap hareketleri) aynen korunur.
 @Controller('bank')
-@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
+@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard, F03ReadGuard)
 export class BankController {
   constructor(
     private bankService: BankService,

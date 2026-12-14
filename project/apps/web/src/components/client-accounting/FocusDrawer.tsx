@@ -49,7 +49,7 @@ export function FocusDrawer({ open, onClose, title, children, subHeader, footer,
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}
-        className="ml-auto flex h-full w-full flex-col bg-white shadow-xl lg:w-[82vw] lg:max-w-[1400px]"
+        className="relative z-10 ml-auto flex h-full w-full flex-col bg-white shadow-xl lg:w-[82vw] lg:max-w-[1400px]"
       >
         {/* Header (sabit) */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-gray-50 px-4 py-3">

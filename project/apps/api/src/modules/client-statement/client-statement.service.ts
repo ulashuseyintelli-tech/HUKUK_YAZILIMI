@@ -1,3 +1,4 @@
+import * as f03 from '../../common/f03-read-fields';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger, Optional } from '@nestjs/common';
 import { IntegrationErrorReporter } from '@/modules/error-log/integration-error-reporter';
 import { reportCronJobFailure } from '../../common/cron-failure-reporting';
@@ -400,6 +401,7 @@ export class ClientStatementService {
    */
   async listByCase(tenantId: string, caseId: string, status?: ClientStatementStatus) {
     return this.prisma.clientStatement.findMany({
+      ...(f03.limited ? { select: f03.clientStatement } : {}),
       where: { tenantId, caseId, status: status ?? ClientStatementStatus.ACTIVE },
       orderBy: { createdAt: 'desc' },
     });
@@ -416,6 +418,7 @@ export class ClientStatementService {
    */
   async listByClient(tenantId: string, clientId: string, status?: ClientStatementStatus) {
     return this.prisma.clientStatement.findMany({
+      ...(f03.limited ? { select: f03.clientStatement } : {}),
       where: { tenantId, clientId, caseId: null, status: status ?? ClientStatementStatus.ACTIVE },
       orderBy: { createdAt: 'desc' },
     });
@@ -431,10 +434,12 @@ export class ClientStatementService {
    * </remarks>
    */
   async findOne(tenantId: string, id: string) {
-    const record = await this.prisma.clientStatement.findFirst({
+    const args = {
       where: { id, tenantId },
-      include: { lines: { orderBy: [{ lineDate: 'asc' }, { createdAt: 'asc' }] } },
-    });
+    } satisfies import('@prisma/client').Prisma.ClientStatementFindFirstArgs;
+    const record = await (f03.limited
+      ? this.prisma.clientStatement.findFirst({ ...args, select: f03.statementDetail })
+      : this.prisma.clientStatement.findFirst({ ...args, include: { lines: { orderBy: [{ lineDate: 'asc' }, { createdAt: 'asc' }] } } }));
     if (!record) throw new NotFoundException('Ekstre bulunamadı');
     return record;
   }

@@ -1,3 +1,4 @@
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import { Controller, Get, Post, Body, Param, Query, UseGuards, Req, ForbiddenException, NotFoundException, Optional } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { Request } from 'express';
@@ -34,7 +35,7 @@ interface AuthRequest extends Request {
  */
 @Controller('client-statements')
 // F02-D / J-27: VIEWER yazma reddi (create/supersede/void; kapalı kural OWN-13 §51 / AK-1a; B4/B6 yüklemi). Okuma değişmez.
-@UseGuards(AuthGuard('jwt'), ViewerWriteDenyGuard)
+@UseGuards(AuthGuard('jwt'), ViewerWriteDenyGuard, F03ReadGuard)
 export class ClientStatementController {
   constructor(
     private readonly service: ClientStatementService,

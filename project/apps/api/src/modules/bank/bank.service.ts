@@ -1,6 +1,8 @@
+import * as f03 from '../../common/f03-read-fields';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -185,6 +187,7 @@ export class BankService {
     isIntegrated?: boolean;
   }) {
     return this.db.bankAccount.findMany({
+      ...(f03.limited ? { select: f03.bankAccount } : {}),
       where: {
         tenantId,
         ownerType: filters?.ownerType,
@@ -205,6 +208,9 @@ export class BankService {
    * </remarks>
    */
   async getBalance(accountId: string, tenantId: string): Promise<BankBalance> {
+    if (f03.limited) {
+      throw new ForbiddenException({ code: 'F03_READ_ONLY', message: 'Bu profilde banka bağlantısı kapalı.' });
+    }
     const account = await this.db.bankAccount.findFirst({
       where: { id: accountId, tenantId },
     });
@@ -486,6 +492,7 @@ export class BankService {
     limit?: number;
   }) {
     const account = await this.db.bankAccount.findFirst({
+      ...(f03.limited ? { select: { id: true } } : {}),
       where: { id: accountId, tenantId },
     });
 
@@ -494,6 +501,7 @@ export class BankService {
     }
 
     return this.db.bankTransaction.findMany({
+      ...(f03.limited ? { select: f03.bankTransaction } : {}),
       where: {
         tenantId,
         bankAccountId: accountId,
@@ -1077,11 +1085,11 @@ export class BankService {
         isMatched: false,
         transactionType: 'INCOMING',
       },
-      include: {
+      ...(f03.limited ? { select: f03.unmatched } : { include: {
         bankAccount: {
           select: { bankName: true, iban: true },
         },
-      },
+      } }),
       orderBy: { transactionDate: 'desc' },
       take: limit,
     });

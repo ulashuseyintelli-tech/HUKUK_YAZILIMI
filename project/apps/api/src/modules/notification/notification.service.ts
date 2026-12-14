@@ -1,3 +1,4 @@
+import * as f03 from '../../common/f03-read-fields';
 import type { Prisma } from "@prisma/client";
 import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
@@ -183,6 +184,7 @@ export class NotificationService {
   // Dosya için tebligatları getir
   async findByCaseId(tenantId: string, caseId: string) {
     return this.prisma.notificationQueue.findMany({
+      ...(f03.limited ? { select: f03.notificationQueue } : {}),
       where: { caseId, case: { tenantId } },
       orderBy: { createdAt: "desc" },
     });
@@ -191,29 +193,33 @@ export class NotificationService {
   // Bekleyen tebligatları getir
   async findPending(tenantId: string, caseFilter?: Prisma.CaseWhereInput) {
     // caseFilter (F02 P3 tarama S7): verilirse dosyalı bildirimler yalnız bu süzgece uyan dosyalarla; dosyasız bildirimler kalır.
-    return this.prisma.notificationQueue.findMany({
+    const args = {
       where: {
         status: { in: [NotificationStatus.PENDING, NotificationStatus.SCHEDULED] },
         scheduledAt: { lte: new Date() },
         OR: [{ tenantId }, { case: { tenantId } }],
         ...(caseFilter ? { AND: [{ OR: [{ caseId: null }, { case: caseFilter }] }] } : {}),
       },
-      include: { case: { select: { fileNumber: true, tenantId: true } } },
       orderBy: { scheduledAt: "asc" },
-    });
+    } satisfies import('@prisma/client').Prisma.NotificationQueueFindManyArgs;
+    return (f03.limited
+      ? this.prisma.notificationQueue.findMany({ ...args, select: f03.notificationWithCase })
+      : this.prisma.notificationQueue.findMany({ ...args, include: { case: { select: { fileNumber: true, tenantId: true } } } }));
   }
 
   // Süresi dolan tebligatları getir
   async findExpired(tenantId: string, caseFilter?: Prisma.CaseWhereInput) {
-    return this.prisma.notificationQueue.findMany({
+    const args = {
       where: {
         status: NotificationStatus.DELIVERED,
         expiresAt: { lte: new Date() },
         OR: [{ tenantId }, { case: { tenantId } }],
         ...(caseFilter ? { AND: [{ OR: [{ caseId: null }, { case: caseFilter }] }] } : {}), // F02 P3 tarama S7
       },
-      include: { case: true },
-    });
+    } satisfies import('@prisma/client').Prisma.NotificationQueueFindManyArgs;
+    return (f03.limited
+      ? this.prisma.notificationQueue.findMany({ ...args, select: f03.notificationWithCase })
+      : this.prisma.notificationQueue.findMany({ ...args, include: { case: true } }));
   }
 
   // SMS gönder (simülasyon)
@@ -246,6 +252,7 @@ export class NotificationService {
   // 10 günlük ödeme süresi sayacı
   async getPaymentDeadline(tenantId: string, caseId: string): Promise<{ deadline: Date | null; daysRemaining: number }> {
     const notification = await this.prisma.notificationQueue.findFirst({
+      ...(f03.limited ? { select: { expiresAt: true } } : {}),
       where: {
         caseId,
         case: { tenantId },
