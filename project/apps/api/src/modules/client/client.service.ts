@@ -1,3 +1,4 @@
+import * as f03 from '../../common/f03-boundary';
 import { assertClientObjectScope, clientObjectScope, isClientObjectInScope } from './client-object-scope';
 import { Injectable, Inject, BadRequestException, ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -1530,6 +1531,7 @@ export class ClientService {
     // OWN-13 I02-R1: hiçbir sorgu/yazma yapılmadan ÖNCE — tenant eşitliği, sonra D01 kapısı.
     this.assertActorTenantMatches(tenantId, actor);
     this.assertCanCreateClient(actor);
+    f03.checkChannels(data);
     // C3-B01 (§13/5 K5.5): create anında rıza kaydı henüz VAR OLAMAZ → isteğe bağlı
     // iletişim bayrağını açık isteyen create RED (önce oluştur, sonra rıza kaydet).
     await assertClientConsentGateForWrite(db, tenantId, null, data, null);
@@ -1853,8 +1855,9 @@ export class ClientService {
         : `${data.firstName ?? existing.firstName ?? ''} ${data.lastName ?? existing.lastName ?? ''}`.trim();
 
     // Birincil telefon ve email
-    const primaryPhone = data.phones?.find((p: any) => p.isPrimary)?.value || data.phones?.[0]?.value || data.phone;
-    const primaryEmail = data.emails?.find((e: any) => e.isPrimary)?.value || data.emails?.[0]?.value || data.email;
+    f03.checkChannels(data);
+    const primaryPhone = data.phones?.find((p: any) => p.isPrimary)?.value || data.phones?.[0]?.value || (data.phones?.length === 0 ? null : data.phone);
+    const primaryEmail = data.emails?.find((e: any) => e.isPrimary)?.value || data.emails?.[0]?.value || (data.emails?.length === 0 ? null : data.email);
     
     // C2-I08 E1 (owner disposition 2026-08-06): update() flat adres kolonlarını ARTIK
     // YAZMAZ; adres mutasyonunun kanonik yolu ClientAddress (client-address.service).
@@ -1895,7 +1898,7 @@ export class ClientService {
       // `count === 0` sonucunun nedeni ("yazacak alan yoktu" mu, "satir yoktu" mu) yalnizca
       // bu nesneye bakarak ayirt edilebilir. Davranis DEGISMEZ: ayni nesne aynen gecirilir.
       const clientUpdateData: Record<string, unknown> = {
-        type: data.type,
+        type: data.type === existing.type ? undefined : data.type,
         displayName: displayName,
         // C1-B02: kimlik alanı gönderilmediyse ve data.name da yoksa name'e DOKUNULMAZ
         // (undefined → Prisma "dokunma"); kimlik gönderildiğinde eski fallback zinciri AYNEN.
@@ -1913,10 +1916,10 @@ export class ClientService {
         phone: primaryPhone,
         // C2-I08 E1: address/city/district/region/postalCode flat kolonları bilinçli
         // olarak YAZILMIYOR (P1 writer kapatma); mevcut satır değeri DOKUNULMADAN kalır.
-        canCollect: data.canCollect,
-        canWaive: data.canWaive,
-        canSettle: data.canSettle,
-        canRelease: data.canRelease,
+        canCollect: data.canCollect === existing.canCollect ? undefined : data.canCollect,
+        canWaive: data.canWaive === existing.canWaive ? undefined : data.canWaive,
+        canSettle: data.canSettle === existing.canSettle ? undefined : data.canSettle,
+        canRelease: data.canRelease === existing.canRelease ? undefined : data.canRelease,
         notes: data.notes,
         // Yalniz GERCEK gecişte yazilir; no-op istek lifecycle alanina DOKUNMAZ (yaris kapatildi).
         isActive: lifecycleTransition ? data.isActive : undefined,
@@ -2014,9 +2017,9 @@ export class ClientService {
         await disableClientPortalAccessInTx(tx, this.audit, tenantId, id, actor?.userId, 'CLIENT_DEACTIVATION');
       }
 
-    // Contacts güncelle (sil ve yeniden oluştur)
+    // Yalnız gönderilen iletişim gruplarını değiştir.
     if (data.phones || data.emails) {
-      await tx.clientContact.deleteMany({ where: { clientId: id } });
+      await f03.clearChannels(tx, tenantId, id, actor?.userId, expectedVersion + 1, data);
       
       const contacts: any[] = [];
       if (data.phones?.length > 0) {

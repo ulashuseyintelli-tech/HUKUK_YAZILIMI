@@ -130,8 +130,8 @@ export function buildContactsDiff(
   const old = oldContacts ?? [];
   const oldPhones = old.filter((c) => c.type !== 'EMAIL').map((c) => c.value);
   const oldEmails = old.filter((c) => c.type === 'EMAIL').map((c) => c.value);
-  const newP = (newPhones ?? []).map((p) => p.value).filter(Boolean);
-  const newE = (newEmails ?? []).map((e) => e.value).filter(Boolean);
+  const newP = newPhones === undefined ? oldPhones : (newPhones ?? []).map((p) => p.value).filter(Boolean);
+  const newE = newEmails === undefined ? oldEmails : (newEmails ?? []).map((e) => e.value).filter(Boolean);
 
   const sameSet = (a: string[], b: string[]) =>
     a.length === b.length && [...a].sort().join('|') === [...b].sort().join('|');

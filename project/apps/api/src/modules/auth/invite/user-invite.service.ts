@@ -306,7 +306,10 @@ export class UserInviteService {
       where.revokedAt = null;
       where.expiresAt = { gt: new Date() };
     }
-    const invites = await this.prisma.userInvite.findMany({ where, orderBy: { createdAt: "desc" }, take: 200 });
+    const invites = await this.prisma.userInvite.findMany({
+      where, orderBy: { createdAt: "desc" }, take: 200,
+      select: { id: true, userId: true, email: true, expiresAt: true, createdAt: true, consumedAt: true, revokedAt: true },
+    });
     return invites.map((i) => ({
       inviteId: i.id, userId: i.userId, email: redactEmail(i.email),
       expiresAt: i.expiresAt, createdAt: i.createdAt,

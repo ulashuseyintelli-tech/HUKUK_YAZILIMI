@@ -1,3 +1,4 @@
+import * as f03 from '../../common/f03-boundary';
 import { assertK73AccessInTx } from './client-special-category-access';
 import {
   ForbiddenException,
@@ -123,6 +124,7 @@ export class ClientSpecialCategoryService {
     actor: ClientMutationActor;
     caseId?: string;
   }) {
+    f03.checkSensitiveContent();
     const { tenantId, clientId, content, actor } = params;
     const category = this.assertCategory(params.category);
     return this.prisma.$transaction(async (tx: any) => {
@@ -151,6 +153,7 @@ export class ClientSpecialCategoryService {
       await assertK73AccessInTx(tx, this.officeApproval, tenantId, actor?.userId, 'LIST', clientId, params.caseId);
       const rows = await this.delegate(tx).findMany({
         where: { tenantId, clientId },
+        select: { id: true, category: true, createdByUserId: true, createdAt: true },
         orderBy: { createdAt: 'desc' },
       });
       return rows.map((r: any) => ({
@@ -164,6 +167,7 @@ export class ClientSpecialCategoryService {
 
   /** Detay okuma: elevated + HER ERİŞİM ayrı audit (K7.3) + çözülmüş içerik. */
   async readRecord(params: { tenantId: string; recordId: string; actor: ClientMutationActor; caseId?: string }) {
+    f03.checkSensitiveContent();
     const { tenantId, recordId, actor } = params;
     if (typeof recordId !== 'string' || !recordId) throw new NotFoundException('Kayıt bulunamadı');
     return this.prisma.$transaction(async (tx: any) => {
