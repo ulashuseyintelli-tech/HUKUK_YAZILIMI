@@ -21,6 +21,7 @@ const buildTx = () => ({
     // OWN-13 I02-R1A: reaktivasyon yazimi kosullu updateMany ile yapilir (TOCTOU koruması).
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     create: jest.fn().mockResolvedValue({ id: "new" }),
+    findFirst: jest.fn().mockResolvedValue({ id: "new" }),
   },
   clientContact: { createMany: jest.fn().mockResolvedValue({}), deleteMany: jest.fn().mockResolvedValue({}) },
 });

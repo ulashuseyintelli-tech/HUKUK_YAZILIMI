@@ -18,7 +18,7 @@ import { ClientService } from '../client.service';
 function buildHarness() {
   const txClientCreate = jest.fn().mockResolvedValue({ id: 'c-new', tckn: null, vkn: null });
   const tx: any = {
-    client: { create: txClientCreate, updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    client: { create: txClientCreate, findFirst: jest.fn().mockResolvedValue({ id: 'c-new' }), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     clientContact: { createMany: jest.fn() },
     clientAddress: { createMany: jest.fn(), count: jest.fn().mockResolvedValue(0) },
     auditLog: { create: jest.fn() },

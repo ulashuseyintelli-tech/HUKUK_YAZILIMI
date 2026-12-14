@@ -20,7 +20,7 @@ describe("ClientService.create — FIND-C5 bağımsız kimlik probe (C1-B04)", (
 
   const build = (probeResult: any | ((where: any) => any) = null) => {
     const tx = {
-      client: { create: jest.fn().mockResolvedValue({ id: "new-1" }) },
+      client: { create: jest.fn().mockResolvedValue({ id: "new-1" }), findFirst: jest.fn().mockResolvedValue({ id: "new-1" }) },
       clientContact: { createMany: jest.fn().mockResolvedValue({}) },
     };
     const prisma: any = {
@@ -135,7 +135,7 @@ describe("ClientService.create — yarış penceresi PROFİLİ (B05 design gate 
   it("iki eşzamanlı create aynı kimlikle probe'u aynı anda geçerse İKİSİ DE yazar (servis katmanı pencereyi kapatamaz)", async () => {
     // Her iki çağrı da probe anında null görür (gerçek yarışın simülasyonu):
     const tx = {
-      client: { create: jest.fn().mockResolvedValue({ id: "raced" }) },
+      client: { create: jest.fn().mockResolvedValue({ id: "raced" }), findFirst: jest.fn().mockResolvedValue({ id: "raced" }) },
       clientContact: { createMany: jest.fn().mockResolvedValue({}) },
     };
     const prisma: any = {

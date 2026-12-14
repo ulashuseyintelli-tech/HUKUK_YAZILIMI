@@ -277,11 +277,11 @@ describe("ClientService.findOne — Task 4A soft-delete default-exclude (owner k
   });
 
   it("update() arşivleme (isActive:false) sonrası kaydı yine döndürür (includeInactive ile)", async () => {
-    const { svc, prisma } = buildHarness({ updated: { id: "c1", isActive: false } });
+    const { svc, tx } = buildHarness({ updated: { id: "c1", isActive: false } });
     const result = await svc.update("c1", "t1", { expectedVersion: 0, ...({ type: "PERSON", isActive: false }) }, { userId: "u1", tenantId: "t1", role: 'ADMIN' });
     // update sonu findOne(includeInactive:true) → soft-deleted kaydı döndürür (null değil).
-    expect(result).toBeTruthy();
-    const lastWhere = (prisma.client.findFirst as jest.Mock).mock.calls.at(-1)[0].where;
+    expect(result).toMatchObject({ id: "c1", isActive: false });
+    const lastWhere = tx.client.findFirst.mock.calls.at(-1)[0].where;
     expect(lastWhere).toEqual({ id: "c1", tenantId: "t1" });
   });
 
