@@ -415,6 +415,7 @@ src/scripts/__tests__/adr014-session-observation-facts.security.spec.ts
 # DB env TANIMSIZ kosum: 6/6 spec, 29 test PASS; skip/todo 0.
 # Urun/fixture/mock/beklenti DEGISMEDI; yeni job/Jest cagrisi YOK (CI-8 butcesi korunur).
 src/modules/report/__tests__/pre-haciz-risk-distribution.spec.ts
+src/modules/report/__tests__/dashboard-risk-summary.spec.ts
 src/modules/report/__tests__/report-passive-policy.spec.ts
 src/modules/report/__tests__/report-person-filter-g5a.spec.ts
 src/modules/report/__tests__/report-personel-real-person-g5b.spec.ts

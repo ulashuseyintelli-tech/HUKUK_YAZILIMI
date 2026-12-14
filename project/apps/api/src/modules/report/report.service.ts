@@ -505,12 +505,9 @@ export class ReportService {
       _sum: { principalAmount: true },
     });
 
-    // Risk atanmamış dosyaları say
-    const unassignedCount = await this.prisma.case.count({
-      where: { tenantId, riskId: null, caseStatus: { in: ['DERDEST', 'ISLEMDE', 'DERKENAR'] } },
-    });
-
-    const totalActive = riskCounts.reduce((sum, r) => sum + r._count.id, 0) + unassignedCount;
+    // groupBy, riskId NULL olan dosyaları da içerir. İki sayı aynı sorgudan gelir.
+    const unassignedCount = riskCounts.find(r => r.riskId === null)?._count.id ?? 0;
+    const totalActive = riskCounts.reduce((sum, r) => sum + r._count.id, 0);
 
     // Risk dağılımını formatla
     const distribution = riskler.map(risk => {
