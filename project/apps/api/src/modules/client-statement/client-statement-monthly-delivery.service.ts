@@ -29,6 +29,7 @@ import {
   isTerminalAttempt,
   truncateLedgerError,
   decideDeliveryClaim,
+  canClaimStatementDelivery,
   type ClientStatementDeliveryLedgerReservation,
   type ClientStatementDeliveryLedgerPort,
   type ClientStatementDeliveryLedgerRecord,
@@ -401,7 +402,7 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
         }
         const decision = decideDeliveryClaim(evidence.ledger, now);
         if (decision.action === 'SKIP') return { ...base, statementSource, outcome: 'SKIPPED_LEDGER_CLAIM_LOST', reason: decision.reason };
-        if (actorUserId && (evidence.ledger?.status !== 'FAILED' || evidence.notificationStatus !== 'FAILED')) {
+        if (!canClaimStatementDelivery(evidence.ledger?.status, evidence.notificationStatus, actorUserId)) {
           return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: 'failed-pair-required' };
         }
       } catch (error) {
@@ -469,6 +470,7 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
         periodKey: period.periodKey,
         actorId: CLIENT_STATEMENT_MONTHLY_ACTOR,
         ...(reservation?.retryFailed ? { retryFailed: true, retryNotificationId: reservation.retryNotificationId } : {}),
+        ...(reservation?.assertStatementDelivery ? { assertStatementDelivery: reservation.assertStatementDelivery } : {}),
         tokens: buildStatementDeliveryTokens(render),
       });
       if (paired && reservation) {

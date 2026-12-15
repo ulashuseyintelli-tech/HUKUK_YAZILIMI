@@ -252,6 +252,74 @@ if (limited) {
     const after = await state(f); expect(after.notifications).toHaveLength(1); expect(after.ledger?.status).toBe('SENT'); expect(after.ledger?.attempts).toBe(1);
   });
 
+  const runFor = async (clientId: string) => (await monthly.runMonthlyDelivery(new Date(), {
+    tenantId: tenant.tenantId, clientId,
+  })).targets[0];
+
+  it.each(['stale', 'absent', 'second-period', 'stamped', 'orphan-notification', 'wrong-key'])(
+    'the monthly run cannot reclaim %s evidence', async kind => {
+      const f = await seed({ status: kind === 'stale' ? 'PENDING' : 'FAILED', notification: kind === 'absent' ? 'NONE' : 'FAILED' });
+      if (kind === 'second-period') await db.clientStatementDeliveryLedger.create({ data: {
+        tenantId: tenant.tenantId, clientId: f.clientId, statementId: f.statement.id, periodKey: '2000-01',
+        dedupeKey: 'other-' + f.key, recipientEmail: f.ledger.recipientEmail, status: 'FAILED', attempts: 1,
+      } });
+      if (kind === 'stamped') await db.clientStatementDeliveryLedger.update({ where: { id: f.ledger.id }, data: { sentAt: new Date() } });
+      if (kind === 'orphan-notification') await db.clientStatementDeliveryLedger.delete({ where: { id: f.ledger.id } });
+      if (kind === 'wrong-key') await db.clientStatementDeliveryLedger.update({ where: { id: f.ledger.id }, data: { dedupeKey: 'wrong-' + f.key } });
+      const before = await state(f);
+      const render = jest.spyOn(app.get(ClientStatementPdfService), 'render');
+      const result = await runFor(f.clientId);
+      expect(mail).not.toHaveBeenCalled();
+      expect(result.outcome).toBe('RECONCILIATION_REQUIRED');
+      expect(render).not.toHaveBeenCalled();
+      expect(await state(f)).toEqual(before);
+    },
+  );
+  it('the monthly run starts an empty pair, retries only its own definite failure and reconciles SENT', async () => {
+    const f = await seed();
+    await db.clientStatementDeliveryLedger.delete({ where: { id: f.ledger.id } });
+    configured = false;
+    expect((await runFor(f.clientId)).outcome).toBe('FAILED');
+    expect(mail).not.toHaveBeenCalled();
+    const first = await db.clientStatementDeliveryLedger.findUniqueOrThrow({ where: { dedupeKey: f.key } });
+    expect(first.status).toBe('FAILED');
+    const failed = (await state(f)).notifications;
+    expect(failed).toHaveLength(1);
+    expect(failed[0].status).toBe('FAILED');
+    await db.clientStatementDeliveryLedger.update({ where: { id: first.id }, data: { nextRetryAt: new Date(0) } });
+    configured = true;
+    expect((await runFor(f.clientId)).outcome).toBe('DELIVERED');
+    expect((await state(f)).notifications).toMatchObject([{ id: failed[0].id, status: 'SENT' }]);
+    expect((await runFor(f.clientId)).outcome).toBe('RECONCILED');
+    expect(mail).toHaveBeenCalledTimes(1);
+  });
+  it.each(['void', 'authority', 'relation'])('loss of %s after reservation prevents notification reclaim', async kind => {
+    const f = await seed({ notification: 'FAILED' });
+    office.getOfficeIdentity.mockImplementationOnce(async () => {
+      if (kind === 'void') await db.clientStatement.update({ where: { id: f.statement.id }, data: { status: 'VOID' } });
+      if (kind === 'authority') await db.user.update({ where: { id: tenant.userId }, data: { role: 'VIEWER' } });
+      if (kind === 'relation') await db.caseLawyer.deleteMany({ where: { lawyerId, caseId: f.caseId } });
+      return { name: 'CI CL-R07' };
+    });
+    try {
+      const result = await post(f.statement.id);
+      expect(mail).not.toHaveBeenCalled();
+      expect(result.body.target.outcome).toBe('RECONCILIATION_REQUIRED');
+      expect((await state(f)).notifications).toEqual([f.notification]);
+    } finally {
+      if (kind === 'authority') await db.user.update({ where: { id: tenant.userId }, data: { role: 'ADMIN' } });
+    }
+  });
+  it('a statement voided during SMTP preparation cannot reach the transport', async () => {
+    const f = await seed({ notification: 'FAILED' });
+    office.getFullSmtpSettings.mockImplementationOnce(async () => {
+      await db.clientStatement.update({ where: { id: f.statement.id }, data: { status: 'VOID' } });
+      return { smtpHost: 'smtp.example.test', smtpUser: 'disposable@example.test', smtpPass: 'test-only' };
+    });
+    expect((await post(f.statement.id)).body.target.outcome).toBe('RECONCILIATION_REQUIRED');
+    expect(mail).not.toHaveBeenCalled();
+  });
+
   it('the existing monthly run reuses its snapshot and reclaims the exact FAILED notification', async () => {
     const f = await seed({ notification: 'FAILED' });
     const before = await db.clientStatement.count({ where: { tenantId: tenant.tenantId, clientId: f.clientId } });

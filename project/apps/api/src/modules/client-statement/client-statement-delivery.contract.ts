@@ -1,4 +1,5 @@
 import type { ClientStatementStatus } from '@prisma/client';
+import type { StatementDeliveryGuard } from './client-statement-delivery-ledger.contract';
 import {
   assertStatementRenderable,
   displayCurrency,
@@ -65,6 +66,7 @@ export interface ClientStatementDeliveryContext {
   /** Internal monthly recovery only; never supplied by the generic resend DTO. */
   readonly retryFailed?: boolean;
   readonly retryNotificationId?: string;
+  readonly assertStatementDelivery?: StatementDeliveryGuard;
 }
 
 export interface ClientStatementDeliveryResult {

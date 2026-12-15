@@ -16,6 +16,7 @@ import {
   CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS,
   computeNextRetryAt,
   decideDeliveryClaim,
+  canClaimStatementDelivery,
   truncateLedgerError,
   type ClientStatementDeliveryLedgerPort,
   type ClientStatementDeliveryLedgerRecord,
@@ -203,11 +204,25 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
     return this.prisma.$transaction(async tx => {
       await this.lockAndAuthorize(tx, input);
       const pair = await this.pair(tx, input);
-      if (['PENDING', 'SENT', 'CONFLICT'].includes(pair.status)) return null;
-      if (input.actorUserId && (pair.row?.status !== 'FAILED' || pair.status !== 'FAILED')) return null;
+      if (!canClaimStatementDelivery(pair.row?.status, pair.status, input.actorUserId)) return null;
       const claim = pair.row ? await this.claimExisting(input, tx) : await this.claimUsing(tx, input);
-      if (claim) await this.auditTransition(tx, input, 'CLAIMED', claim.attempts);
-      return claim ? { ...claim, retryFailed: pair.status === 'FAILED', retryNotificationId: pair.notification?.id } : null;
+      if (!claim) return null;
+      await this.auditTransition(tx, input, 'CLAIMED', claim.attempts);
+      const retryNotificationId = pair.notification?.id;
+      return {
+        ...claim, retryFailed: pair.status === 'FAILED', retryNotificationId,
+        // ClientNotificationService calls this under the same lock order before claim/reclaim and SMTP.
+        assertStatementDelivery: async (current: Prisma.TransactionClient, pendingNotificationId?: string) => {
+          await this.lockAndAuthorize(current, input);
+          const evidence = await this.pair(current, input);
+          const expectedStatus = pendingNotificationId ? 'PENDING' : retryNotificationId ? 'FAILED' : 'NONE';
+          if (evidence.row?.status !== 'PENDING' || evidence.row.attempts !== claim.attempts ||
+            evidence.row.reservedAt?.getTime() !== claim.reservedAt?.getTime() ||
+            evidence.status !== expectedStatus || evidence.notification?.id !== (retryNotificationId ?? pendingNotificationId)) {
+            throw new ClientStatementDeliveryLedgerInvariantError('Aylık teslim rezervasyonu değişmiş');
+          }
+        },
+      };
     });
   }
 
@@ -261,15 +276,15 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
     if (!statement || identifyMonthlyStatementPeriod(statement.periodStart, statement.periodEnd)?.periodKey !== input.periodKey) {
       throw new ClientStatementDeliveryLedgerInvariantError('Aylık teslim belge kapsamı değişmiş');
     }
-    if (input.actorUserId) {
-      // A refusal after reservation must still be stamped against the original recipient.
-      if (!finishing) {
-        const client = await tx.client.findFirst({ where: { id: input.clientId, tenantId: input.tenantId, isActive: true },
-          select: { email: true, contacts: { select: { type: true, value: true, isPrimary: true } } } });
-        if (!client || clientEmailRecipient(client)?.trim().toLowerCase() !== input.recipientEmail) {
-          throw new ClientStatementDeliveryLedgerInvariantError('Aylık teslim alıcısı değişmiş');
-        }
+    // A refusal after reservation must still be stamped against the original recipient.
+    if (!finishing) {
+      const client = await tx.client.findFirst({ where: { id: input.clientId, tenantId: input.tenantId, isActive: true },
+        select: { email: true, contacts: { select: { type: true, value: true, isPrimary: true } } } });
+      if (!client || clientEmailRecipient(client)?.trim().toLowerCase() !== input.recipientEmail) {
+        throw new ClientStatementDeliveryLedgerInvariantError('Aylık teslim alıcısı değişmiş');
       }
+    }
+    if (input.actorUserId) {
       const actor = await tx.user.findFirst({ where: { id: input.actorUserId, tenantId: input.tenantId, isActive: true }, select: { role: true } });
       if (!actor || actor.role === 'VIEWER' || !this.approval || !await this.approval.isApproverEligibleInTx(tx, input.actorUserId, input.tenantId)) {
         throw new ForbiddenException('MONTHLY_DELIVERY_AUTHORITY_REQUIRED');
@@ -282,9 +297,9 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
     input: ClientStatementDeliveryLedgerReservation) {
     const row = await db.clientStatementDeliveryLedger.findUnique({ where: { dedupeKey: input.dedupeKey } });
     if (row) this.assertSameReservationScope(row, input);
-    if (input.actorUserId && (!row || input.dedupeKey !== buildMonthlyStatementDedupeKey(input.statementId, input.periodKey) ||
-      (row.status === 'SENT') !== !!row.sentAt ||
-      await db.clientStatementDeliveryLedger.count({ where: { tenantId: input.tenantId, statementId: input.statementId } }) !== 1)) {
+    if ((input.actorUserId && !row) || input.dedupeKey !== buildMonthlyStatementDedupeKey(input.statementId, input.periodKey) ||
+      (row && (row.status === 'SENT') !== !!row.sentAt) ||
+      await db.clientStatementDeliveryLedger.count({ where: { tenantId: input.tenantId, statementId: input.statementId } }) !== (row ? 1 : 0)) {
       return { row, notification: null, status: 'CONFLICT' as const };
     }
     const notifications = await db.clientNotification.findMany({

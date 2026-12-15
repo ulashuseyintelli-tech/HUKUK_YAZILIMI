@@ -49,6 +49,8 @@ function buildHarness(opts: { eligible?: boolean; emailOk?: boolean; requestFoun
         debtors: [{ debtor: { id: 'debtor-1', name: 'Borclu', identityNo: '11111111111' } }],
       }),
     },
+    user: { findFirst: jest.fn().mockResolvedValue({ id: 'user-1' }) },
+    $queryRaw: jest.fn().mockResolvedValue([{ id: REQUEST_ID }]),
     client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, displayName: 'Muvekkil', email: 'muvekkil@example.test' }) },
     office: { findFirst: jest.fn().mockResolvedValue({ name: 'Buro', phone: null, email: null }) },
     clientInfoRequest: {
@@ -61,6 +63,7 @@ function buildHarness(opts: { eligible?: boolean; emailOk?: boolean; requestFoun
         requestFound
           ? {
               id: REQUEST_ID,
+              caseId: CASE_ID,
               clientId: CLIENT_ID,
               tenantId: TENANT,
               emailTo: 'muvekkil@example.test',

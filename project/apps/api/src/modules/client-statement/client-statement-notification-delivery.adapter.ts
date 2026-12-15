@@ -43,6 +43,7 @@ export class ClientStatementNotificationDeliveryAdapter implements ClientStateme
       dedupeKey: context.dedupeKey,
       ...(context.retryFailed ? { force: true, retryNotificationId: context.retryNotificationId } : {}),
       expectedRecipientEmail: message.to,
+      ...(context.assertStatementDelivery ? { assertStatementDelivery: context.assertStatementDelivery } : {}),
       refType: CLIENT_STATEMENT_DELIVERY_REF_TYPE,
       refId: context.statementId,
       attachments: message.attachments.map((attachment) => ({

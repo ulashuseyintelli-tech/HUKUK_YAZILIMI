@@ -240,6 +240,39 @@ describeDb('CL-Z03 existing info-request actions (HTTP + disposable DB)', () => 
     expect(providerCalls).toBe(0); expect(await prisma.auditLog.count({ where: { tenantId: tenant } })).toBe(0);
   });
 
+  it('derives both parents for all legacy actions even without query selectors', async () => {
+    const row = await seed();
+    for (const action of ['respond', 'no-response', 'reminder']) {
+      const uri = path(row.id, action).split('?')[0];
+      const cmd = action === 'reminder' ? request(http.getHttpServer()).post(uri) : request(http.getHttpServer()).put(uri);
+      await cmd.set('x-test-user', outsider).send({}).expect(404);
+    }
+    expect(await prisma.clientInfoRequest.findUnique({ where: { id: row.id } })).toEqual(row);
+    expect(providerCalls).toBe(0);
+    expect(await prisma.auditLog.count({ where: { tenantId: tenant } })).toBe(0);
+    await request(http.getHttpServer()).put(path(row.id, 'respond').split('?')[0]).set('x-test-user', ordinary).send({}).expect(200);
+  });
+
+  it.each(['respond', 'no-response'])('a terminal %s cannot be overwritten by a later command', async action => {
+    const row = await seed();
+    await request(http.getHttpServer()).put(path(row.id, action)).set('x-test-user', admin).send({}).expect(200);
+    const saved = await prisma.clientInfoRequest.findUniqueOrThrow({ where: { id: row.id } });
+    await request(http.getHttpServer()).put(path(row.id, action === 'respond' ? 'no-response' : 'respond'))
+      .set('x-test-user', ordinary).send({}).expect(409);
+    expect(await prisma.clientInfoRequest.findUniqueOrThrow({ where: { id: row.id } })).toEqual(saved);
+    expect(await prisma.auditLog.count({ where: { tenantId: tenant } })).toBe(1);
+  });
+
+  it('only one reminder for overlapping attempts read from the same request version', async () => {
+    const row = await seed(); barrierId = row.id; barrier = new Promise<void>(resolve => { release = resolve; });
+    const results = await Promise.all([admin, elevated].map(actor =>
+      request(http.getHttpServer()).post(path(row.id, 'reminder')).set('x-test-user', actor)));
+    expect(results.map(r => r.status).sort()).toEqual([201, 409]);
+    expect(providerCalls).toBe(1);
+    expect((await prisma.clientInfoRequest.findUniqueOrThrow({ where: { id: row.id } })).reminderCount).toBe(1);
+    expect(await prisma.auditLog.count({ where: { tenantId: tenant } })).toBe(1);
+  });
+
   it('two deliberately interleaved status commands cannot overwrite the winning transition', async () => {
     const row = await seed(); barrierId = row.id; barrier = new Promise<void>(resolve => { release = resolve; });
     const outcomes = await Promise.all([

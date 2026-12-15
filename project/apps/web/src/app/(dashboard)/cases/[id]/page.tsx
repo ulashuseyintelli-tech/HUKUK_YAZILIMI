@@ -330,6 +330,7 @@ const getDayCountStyle = (days: number) => {
 // Kalan gün hesaplama (son icrai işlem tarihinden itibaren yasal süre - İİK 78).
 // F03-D2 (K6-b): süre yasal 1 yıldır; büro ayarından ALINMAZ (ayar yalnız saklanır).
 const INACTIVITY_THRESHOLD_DAYS = IIK78_STATUTORY_INACTIVITY_DAYS;
+const UYAP_SCOPE_NOTE = 'İşlem/dosya kapsamı doğrulanmadı. Gönderim yetkisi ayrıca denetlenir.';
 
 const calculateRemainingDays = (caseDate: string, lastEnforcementDate?: string): number => {
   // Son icrai işlem tarihi varsa onu kullan, yoksa takip açılış tarihini
@@ -2166,9 +2167,8 @@ export default function CaseDetailPage() {
       const result = await api.prepareForUyap(caseData.id);
       
       if (result.action === 'READY') {
-        // Masraf ödendi, UYAP'a gönderime hazır
-        alert('Dosya UYAP\'a gönderime hazır!');
-        // TODO: UYAP gönderim işlemini başlat
+        // READY describes the expense check only. It grants no submission authority.
+        alert(`Masraf kontrolü tamamlandı. ${UYAP_SCOPE_NOTE}`);
       } else if (result.action === 'OPEN_EXPENSE_MODAL') {
         // Masraf talebi gerekiyor
         handleCreateExpenseRequest('UYAP_PRE');
@@ -2440,7 +2440,9 @@ export default function CaseDetailPage() {
                     )}
                   </span>
                 </div>
-                {/* UYAP'a Gönder Butonu */}
+                <p className="text-amber-800" data-testid="poa-scope-assessment" data-scope="NOT_EVALUATED">
+                  {UYAP_SCOPE_NOTE}
+                </p>
                 <button
                   onClick={handlePrepareForUyap}
                   disabled={!hasUyap}
@@ -2452,7 +2454,7 @@ export default function CaseDetailPage() {
                   title={hasUyap ? 'UYAP\'a gönderim hazırlığı başlat' : 'UYAP bağlantısı gerekli'}
                 >
                   <FileText className="h-3 w-3" />
-                  UYAP'a Gönder
+                  UYAP hazırlığını kontrol et
                 </button>
                 {/* Banka */}
                 <div className="flex items-center justify-between group">

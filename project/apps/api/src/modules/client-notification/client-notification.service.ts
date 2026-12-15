@@ -13,7 +13,7 @@ import { clientEmailRecipient } from './client-email-recipient';
 import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-send-approval.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isClientObjectInScope } from '../client/client-object-scope';
-import { CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS, CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES } from '../client-statement/client-statement-delivery-ledger.contract';
+import { CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS, CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES, type StatementDeliveryGuard } from '../client-statement/client-statement-delivery-ledger.contract';
 
 interface PoaRecentDeliveryOverviewRow {
   id: string;
@@ -129,6 +129,7 @@ export interface SendEmailDto {
   /** Trusted statement transport context; public send/resend DTOs do not expose this field. */
   expectedRecipientEmail?: string;
   retryNotificationId?: string;
+  assertStatementDelivery?: StatementDeliveryGuard;
   clientId: string;
   caseId?: string;
   type: string; // MASRAF_ISTEK, GENEL_BILGILENDIRME, RAPOR, HATIRLATMA
@@ -846,6 +847,12 @@ export class ClientNotificationService {
           },
         });
 
+    // Recheck after asynchronous preparation. SMTP runs outside the transaction.
+    const assertStatementDelivery = dto.assertStatementDelivery;
+    if (assertStatementDelivery) {
+      await this.prisma.$transaction(tx => assertStatementDelivery(tx, notification.id));
+    }
+
     // Provider gönderimi
     const fromName = smtpSettings.smtpFromName || "Hukuk Bürosu";
     const fromEmail = smtpSettings.smtpFromEmail || smtpSettings.smtpUser;
@@ -925,6 +932,7 @@ export class ClientNotificationService {
     const metadata = dto.templateId ? { templateId: dto.templateId } : undefined;
 
     return this.prisma.$transaction(async (tx) => {
+      await dto.assertStatementDelivery?.(tx);
       // Inv-3: deterministic advisory xact lock (tenant + domain-separator + dedupeKey)
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKeyText}, 0))`;
 
@@ -980,6 +988,7 @@ export class ClientNotificationService {
     const safePersistedBody = sanitizeNotificationHtml(dto.persistedBody ?? dto.body);
 
     return this.prisma.$transaction(async (tx) => {
+      await dto.assertStatementDelivery?.(tx);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKeyText}, 0))`;
 
       // A monthly resend can only reuse the exact attempt reserved before rendering.

@@ -3,7 +3,6 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS,
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
   isClientFinancialDisclosureApprovedDispatchReceipt,
-  isClientFinancialDisclosureApprovedProvider,
 } from './client-financial-disclosure-publication.contract';
 
 export type DisclosureDeliveryEvidence = 'NONE' | 'REJECTED' | 'ACCEPTED' | 'UNKNOWN';
@@ -44,32 +43,41 @@ export async function loadDisclosureDeliveryEvidence(
     if (v.sendRequestedAt == null) {
       return [v.id, hasReceipt || v.sendFailureCode != null || v.status === 'SEND_FAILED' ? 'UNKNOWN' : 'NONE'];
     }
+    // Provider and outcome are claims to verify, never filters on the attempt.
+    const requestedAt = v.sendRequestedAt.toISOString();
     const matching = audits.filter((a) => {
       const m = a.metadata;
       if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
       return a.tenantId === v.tenantId && a.entityId === v.id &&
         m.disclosureId === v.disclosureId && m.version === v.version &&
-        m.sendRequestedAt === v.sendRequestedAt!.toISOString() &&
-        isClientFinancialDisclosureApprovedProvider(m.provider) &&
-        (configuredProvider === undefined || isClientFinancialDisclosureApprovedDispatchReceipt(configuredProvider, m.provider));
+        m.sendRequestedAt === requestedAt;
     });
+    if (!matching.length) return [v.id, 'UNKNOWN'];
+    const provider = configuredProvider === undefined
+      ? (matching[0].metadata as Prisma.JsonObject).provider
+      : configuredProvider;
+    if (!matching.every((a) => isClientFinancialDisclosureApprovedDispatchReceipt(
+      provider, (a.metadata as Prisma.JsonObject).provider,
+    ))) return [v.id, 'UNKNOWN'];
     if (hasReceipt) {
-      const accepted = typeof v.providerMessageId === 'string' && v.providerMessageId.trim().length > 0 &&
-        v.providerAcceptedAt instanceof Date && matching.some((a) => {
+      const accepted = v.status === 'SEND_PENDING' && v.sendFailureCode == null &&
+        typeof v.providerMessageId === 'string' && v.providerMessageId.trim().length > 0 &&
+        v.providerAcceptedAt instanceof Date && matching.every((a) => {
           const m = a.metadata as Prisma.JsonObject;
           return a.action === CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SENT &&
+            m.failureCode == null && (m.deliveryOutcome === undefined || m.deliveryOutcome === 'ACCEPTED') &&
             m.providerMessageId === v.providerMessageId &&
             m.providerAcceptedAt === v.providerAcceptedAt!.toISOString();
         });
       return [v.id, accepted ? 'ACCEPTED' : 'UNKNOWN'];
     }
-    const failures = matching.filter((a) => a.action === CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SEND_FAILED);
-    const rejected = v.status === 'SEND_FAILED' && v.sendFailureCode != null && failures.length > 0 &&
-      !matching.some((a) => a.action === CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SENT) && failures.every((a) => {
-      const m = a.metadata as Prisma.JsonObject;
-      return a.action === CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SEND_FAILED &&
-        m.deliveryOutcome === 'REJECTED' && m.failureCode === v.sendFailureCode;
-    });
+    const rejected = v.status === 'SEND_FAILED' && v.sendFailureCode != null &&
+      v.sendFailureCode.trim().length > 0 && matching.every((a) => {
+        const m = a.metadata as Prisma.JsonObject;
+        return a.action === CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SEND_FAILED &&
+          m.providerMessageId == null && m.providerAcceptedAt == null &&
+          m.deliveryOutcome === 'REJECTED' && m.failureCode === v.sendFailureCode;
+      });
     return [v.id, rejected ? 'REJECTED' : 'UNKNOWN'];
   }));
 }
