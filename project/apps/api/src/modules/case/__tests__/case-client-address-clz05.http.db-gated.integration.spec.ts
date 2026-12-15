@@ -70,7 +70,7 @@ describeDb("CL-Z05 — canonical client address on staff case detail (real HTTP 
     await client("legacy", { address: "Legacy Street", city: "Ankara", district: "Çankaya" });
     await client("archived", { address: "Current legacy fallback" });
     await client("none"); await client("passive", { isActive: false });
-    await client("foreign", { tenantId: tenantB });
+    await client("foreign", { tenantId: tenantB, address: "FOREIGN LEGACY PRIVATE" });
     const address = (key: string, street: string | null, isPrimary = false, isCurrent = true, createdAt = new Date("2026-01-01T00:00:00Z")) =>
       db.clientAddress.create({ data: { clientId: clients[key], street, isPrimary, isCurrent, createdAt } });
     await address("structured", "Non-primary current");
@@ -162,6 +162,8 @@ describeDb("CL-Z05 — canonical client address on staff case detail (real HTTP 
     expect(res.body.client.resolvedAddress).toEqual({ line: null, source: "none" });
     expect(res.body.caseClients[0].client.resolvedAddress).toEqual({ line: null, source: "none" });
     expect(JSON.stringify(res.body)).not.toContain("FOREIGN ADDRESS MUST NOT BE ADDED");
+    expect(JSON.stringify(res.body)).not.toContain("FOREIGN LEGACY PRIVATE");
+    expect(JSON.stringify(res.body)).not.toContain(clients.foreign);
   });
   it("CLZ05 address read failure is an error, never a successful legacy fallback", async () => {
     jest.spyOn(appDb.client, "findMany").mockRejectedValueOnce(new Error("CLZ05 injected read failure"));

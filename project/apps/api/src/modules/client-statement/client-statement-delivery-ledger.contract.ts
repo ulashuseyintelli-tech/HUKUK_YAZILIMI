@@ -37,6 +37,7 @@ export interface ClientStatementDeliveryLedgerRecord {
   lastError: string | null;
   /** Derived under the notification lock, not persisted or caller selectable. */
   retryFailed?: boolean;
+  readonly retryNotificationId?: string;
 }
 
 export type ClientStatementDeliveryClaimSkipReason =

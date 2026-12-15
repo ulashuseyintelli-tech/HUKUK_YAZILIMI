@@ -9,7 +9,8 @@ import { AuditService } from '../audit/audit.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { nativeMonthlyLockKey } from './client-statement-native.contract';
-import { identifyMonthlyStatementPeriod } from './client-statement-monthly-period';
+import { clientEmailRecipient } from '../client-notification/client-email-recipient';
+import { buildMonthlyStatementDedupeKey, identifyMonthlyStatementPeriod } from './client-statement-monthly-period';
 import {
   CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES,
   CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS,
@@ -203,9 +204,10 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
       await this.lockAndAuthorize(tx, input);
       const pair = await this.pair(tx, input);
       if (['PENDING', 'SENT', 'CONFLICT'].includes(pair.status)) return null;
+      if (input.actorUserId && (pair.row?.status !== 'FAILED' || pair.status !== 'FAILED')) return null;
       const claim = pair.row ? await this.claimExisting(input, tx) : await this.claimUsing(tx, input);
       if (claim) await this.auditTransition(tx, input, 'CLAIMED', claim.attempts);
-      return claim ? { ...claim, retryFailed: pair.status === 'FAILED' } : null;
+      return claim ? { ...claim, retryFailed: pair.status === 'FAILED', retryNotificationId: pair.notification?.id } : null;
     });
   }
 
@@ -228,9 +230,10 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
   async finishDelivery(input: ClientStatementDeliveryLedgerReservation, claim: ClientStatementDeliveryLedgerRecord,
     sent: boolean, error?: string): Promise<'SENT' | 'FAILED' | 'UNCERTAIN'> {
     return this.prisma.$transaction(async tx => {
-      await this.lockAndAuthorize(tx, input);
+      await this.lockAndAuthorize(tx, input, true);
       const pair = await this.pair(tx, input);
-      if (!pair.row || pair.row.status !== 'PENDING' || pair.row.attempts !== claim.attempts ||
+      if ((claim.retryNotificationId && pair.notification?.id !== claim.retryNotificationId) ||
+        !pair.row || pair.row.status !== 'PENDING' || pair.row.attempts !== claim.attempts ||
         pair.row.reservedAt?.getTime() !== claim.reservedAt?.getTime()) return 'UNCERTAIN';
       // A timeout or an uncommitted SENT stamp is never evidence of non-delivery.
       if (pair.status === 'PENDING' || pair.status === 'CONFLICT' || (sent && pair.status !== 'SENT')) return 'UNCERTAIN';
@@ -244,7 +247,7 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
     });
   }
 
-  private async lockAndAuthorize(tx: Prisma.TransactionClient, input: ClientStatementDeliveryLedgerReservation) {
+  private async lockAndAuthorize(tx: Prisma.TransactionClient, input: ClientStatementDeliveryLedgerReservation, finishing = false) {
     const periodKey = nativeMonthlyLockKey(input.tenantId, input.clientId, input.periodKey);
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${periodKey}, 0))`;
     if (await tx.clientStatementNativeDelivery.count({ where: { tenantId: input.tenantId, clientId: input.clientId, periodKey: input.periodKey } })) {
@@ -259,6 +262,14 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
       throw new ClientStatementDeliveryLedgerInvariantError('Aylık teslim belge kapsamı değişmiş');
     }
     if (input.actorUserId) {
+      // A refusal after reservation must still be stamped against the original recipient.
+      if (!finishing) {
+        const client = await tx.client.findFirst({ where: { id: input.clientId, tenantId: input.tenantId, isActive: true },
+          select: { email: true, contacts: { select: { type: true, value: true, isPrimary: true } } } });
+        if (!client || clientEmailRecipient(client)?.trim().toLowerCase() !== input.recipientEmail) {
+          throw new ClientStatementDeliveryLedgerInvariantError('Aylık teslim alıcısı değişmiş');
+        }
+      }
       const actor = await tx.user.findFirst({ where: { id: input.actorUserId, tenantId: input.tenantId, isActive: true }, select: { role: true } });
       if (!actor || actor.role === 'VIEWER' || !this.approval || !await this.approval.isApproverEligibleInTx(tx, input.actorUserId, input.tenantId)) {
         throw new ForbiddenException('MONTHLY_DELIVERY_AUTHORITY_REQUIRED');
@@ -271,14 +282,19 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
     input: ClientStatementDeliveryLedgerReservation) {
     const row = await db.clientStatementDeliveryLedger.findUnique({ where: { dedupeKey: input.dedupeKey } });
     if (row) this.assertSameReservationScope(row, input);
+    if (input.actorUserId && (!row || input.dedupeKey !== buildMonthlyStatementDedupeKey(input.statementId, input.periodKey) ||
+      (row.status === 'SENT') !== !!row.sentAt ||
+      await db.clientStatementDeliveryLedger.count({ where: { tenantId: input.tenantId, statementId: input.statementId } }) !== 1)) {
+      return { row, notification: null, status: 'CONFLICT' as const };
+    }
     const notifications = await db.clientNotification.findMany({
       where: { tenantId: input.tenantId, dedupeKey: input.dedupeKey }, take: 2,
-      select: { id: true, clientId: true, channel: true, type: true, status: true, sentAt: true },
+      select: { id: true, clientId: true, caseId: true, channel: true, type: true, status: true, sentAt: true, deliveredAt: true },
     });
     const notification = notifications.length === 1 ? notifications[0] : null;
-    const valid = notification && notification.clientId === input.clientId && notification.channel === 'EMAIL' &&
+    const valid = notification && notification.caseId === null && (notification.status === 'SENT' || notification.deliveredAt === null) && notification.clientId === input.clientId && notification.channel === 'EMAIL' &&
       notification.type === 'STATEMENT_READY' && ['SENT', 'FAILED', 'PENDING'].includes(notification.status) &&
-      (notification.status !== 'SENT' || notification.sentAt !== null);
+      ((notification.status === 'SENT') === (notification.sentAt !== null));
     const status: 'NONE' | 'CONFLICT' | 'SENT' | 'FAILED' | 'PENDING' = notifications.length === 0 ? 'NONE'
       : !valid ? 'CONFLICT' : notification!.status as 'SENT' | 'FAILED' | 'PENDING';
     return { row, notification, status };

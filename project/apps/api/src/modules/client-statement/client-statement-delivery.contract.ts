@@ -64,6 +64,7 @@ export interface ClientStatementDeliveryContext {
   readonly tokens: Readonly<Record<string, string>>;
   /** Internal monthly recovery only; never supplied by the generic resend DTO. */
   readonly retryFailed?: boolean;
+  readonly retryNotificationId?: string;
 }
 
 export interface ClientStatementDeliveryResult {

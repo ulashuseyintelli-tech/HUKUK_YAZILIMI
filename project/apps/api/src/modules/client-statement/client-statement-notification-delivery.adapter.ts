@@ -41,7 +41,7 @@ export class ClientStatementNotificationDeliveryAdapter implements ClientStateme
       type: CLIENT_STATEMENT_DELIVERY_TEMPLATE_CODE,
       tokens: context.tokens,
       dedupeKey: context.dedupeKey,
-      ...(context.retryFailed ? { force: true } : {}),
+      ...(context.retryFailed ? { force: true, retryNotificationId: context.retryNotificationId } : {}),
       expectedRecipientEmail: message.to,
       refType: CLIENT_STATEMENT_DELIVERY_REF_TYPE,
       refId: context.statementId,

@@ -23,6 +23,7 @@ export interface DispatchInput {
    */
   attachments?: readonly ClientNotificationAttachment[];
   expectedRecipientEmail?: string;
+  retryNotificationId?: string;
 }
 
 export type DispatchStatus = 'sent' | 'failed' | 'skipped';
@@ -104,6 +105,7 @@ export class NotificationDispatcherService {
         templateId: template?.id,
         dedupeKey,
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+        ...(input.retryNotificationId ? { retryNotificationId: input.retryNotificationId } : {}),
         ...(input.expectedRecipientEmail ? { expectedRecipientEmail: input.expectedRecipientEmail } : {}),
       };
 

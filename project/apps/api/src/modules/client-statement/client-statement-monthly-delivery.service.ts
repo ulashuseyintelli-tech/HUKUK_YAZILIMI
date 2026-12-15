@@ -346,6 +346,9 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
     if (!client || statement.caseId || !period || period.periodKey !== row.periodKey ||
       statement.clientId !== row.clientId || statement.status !== 'ACTIVE') throw new NotFoundException('Aylık teslim kapsamı geçerli değil');
     const recipientEmail = this.resolveRecipientEmail(client);
+    if (row.dedupeKey !== buildMonthlyStatementDedupeKey(statementId, period.periodKey)) {
+      throw new NotFoundException('Aylık teslim anahtarı uyuşmuyor');
+    }
     if (!recipientEmail || recipientEmail !== row.recipientEmail) return { enabled: true, target: {
       tenantId, clientId: row.clientId, statementSource: 'REUSED', outcome: 'RECONCILIATION_REQUIRED', reason: 'recipient-scope-changed',
     } };
@@ -398,6 +401,9 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
         }
         const decision = decideDeliveryClaim(evidence.ledger, now);
         if (decision.action === 'SKIP') return { ...base, statementSource, outcome: 'SKIPPED_LEDGER_CLAIM_LOST', reason: decision.reason };
+        if (actorUserId && (evidence.ledger?.status !== 'FAILED' || evidence.notificationStatus !== 'FAILED')) {
+          return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: 'failed-pair-required' };
+        }
       } catch (error) {
         if (error instanceof ForbiddenException || error instanceof NotFoundException) throw error;
         return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: 'delivery-evidence-unavailable' };
@@ -462,7 +468,7 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
         dedupeKey,
         periodKey: period.periodKey,
         actorId: CLIENT_STATEMENT_MONTHLY_ACTOR,
-        ...(reservation?.retryFailed ? { retryFailed: true } : {}),
+        ...(reservation?.retryFailed ? { retryFailed: true, retryNotificationId: reservation.retryNotificationId } : {}),
         tokens: buildStatementDeliveryTokens(render),
       });
       if (paired && reservation) {
