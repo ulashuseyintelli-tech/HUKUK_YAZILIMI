@@ -54,7 +54,7 @@ describe('OWN-12 A — api.ts FormData / blob yollari', () => {
   });
 
   function stubFetch(status: number, body: unknown, blob = false) {
-    const fn = vi.fn(async () => ({
+    const fn = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => ({
       ok: status >= 200 && status < 300,
       status,
       json: async () => body,

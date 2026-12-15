@@ -19,7 +19,7 @@ vi.mock('@/lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn() },
 }));
 
-const mocked = api as unknown as { get: ReturnType<typeof vi.fn>; post: ReturnType<typeof vi.fn> };
+const mocked = api as unknown as { get: ReturnType<typeof vi.fn<(url: string) => Promise<unknown>>>; post: ReturnType<typeof vi.fn> };
 
 const PENDING_DOCS = [
   { id: 'd1', clientId: 'c1', type: 'VEKALET', title: 'Vekaletname', fileName: 'v.pdf', fileSize: 1024, createdAt: '2026-08-01T10:00:00.000Z' },
