@@ -1,3 +1,4 @@
+import { limited } from '../../common/f03-boundary';
 import { ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException, BadRequestException, ConflictException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { EmailProviderService } from '../notification/email-provider.service';
@@ -509,25 +510,54 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     // Tenant-scoped okuma (yan etki YOK): audit entityId için clientId; yok/cross-tenant → NotFound.
     const owner = await this.prisma.clientInfoRequest.findFirst({
       where: { id: requestId, tenantId },
-      select: { clientId: true, caseId: true },
+      select: { clientId: true, caseId: true, updatedAt: true, reminderCount: true },
     });
     if (!owner) {
       throw new NotFoundException('Bilgi talebi bulunamadı');
     }
-    await this.assertActionScope(this.prisma, tenantId, actor, owner, scope);
-    return runAuthorizedClientWorkspaceCommand(
-      this.workspaceCommandDeps(),
-      actor,
-      { tenantId, clientId: owner.clientId, commandType: CLIENT_WORKSPACE_COMMAND.INFO_REQUEST_REMINDER_SEND },
-      () => this.sendReminderUnchecked(tenantId, requestId),
-      (r: any) => ({ requestId, status: 'reminder_sent', reminderCount: r?.reminderCount ?? null }),
-    );
+    // Keep the workspace command's explicit tenant mismatch response.
+    if (actor?.tenantId === tenantId) await this.assertActionScope(this.prisma, tenantId, actor, owner, scope);
+    let accepted = false;
+    try {
+      return await this.prisma.$transaction(async tx => {
+        return runAuthorizedClientWorkspaceCommand(
+          {
+            isApproverEligible: (userId, actorTenantId) => this.officeApproval.isApproverEligible(userId, actorTenantId, tx),
+            auditLog: input => this.audit.logInTransaction(tx, input),
+          },
+          actor,
+          { tenantId, clientId: owner.clientId, commandType: CLIENT_WORKSPACE_COMMAND.INFO_REQUEST_REMINDER_SEND },
+          async () => {
+            // Serialize this request only. A concurrent sender must not queue a second
+            // provider call after the winner completes. Never retry the provider on error.
+            const locked = await tx.$queryRaw<{ id: string }[]>`
+              SELECT id FROM "ClientInfoRequest" WHERE id = ${requestId} AND "tenantId" = ${tenantId}
+              FOR UPDATE SKIP LOCKED`;
+            if (locked.length !== 1) throw new ConflictException('Bilgi talebi değişti; güncel kaydı kontrol edin.');
+            await this.assertActionScope(tx, tenantId, actor, owner, scope);
+            return this.sendReminderUnchecked(tx, tenantId, requestId, owner, () => { accepted = true; });
+          },
+          r => ({ requestId, status: 'reminder_sent', reminderCount: r.reminderCount }),
+        );
+      }, { timeout: 60_000 });
+    } catch (error) {
+      if (!accepted) throw error;
+      // SMTP acceptance cannot be rolled back with the counter and audit.
+      throw new ServiceUnavailableException({
+        reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE',
+        message: 'Sağlayıcı hatırlatmayı kabul etti. Kayıt sonucu doğrulanamadı. Yeniden göndermeden önce alıcıyla teyit edin.',
+      });
+    }
   }
 
   /** Hatırlatma gövdesi — yetki KARARI YOKTUR; yalnız `sendReminder()` çağırır. */
-  private async sendReminderUnchecked(tenantId: string, requestId: string) {
-    const request = await this.prisma.clientInfoRequest.findFirst({
-      where: { id: requestId, tenantId },
+  private async sendReminderUnchecked(
+    tx: Prisma.TransactionClient, tenantId: string, requestId: string,
+    owner: { clientId: string; caseId: string; updatedAt: Date; reminderCount: number },
+    onAccepted: () => void,
+  ) {
+    const request = await tx.clientInfoRequest.findFirst({
+      where: { id: requestId, tenantId, ...owner },
       include: {
         client: { select: { displayName: true } },
         debtor: { select: { name: true, identityNo: true } },
@@ -544,16 +574,14 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       },
     });
 
-    if (!request) {
-      throw new NotFoundException('Bilgi talebi bulunamadı');
-    }
+    if (!request) throw new ConflictException('Bilgi talebi değişti; güncel kaydı kontrol edin.');
 
     if (request.status !== 'SENT') {
       throw new BadRequestException('Sadece gönderilmiş taleplere hatırlatma yapılabilir');
     }
 
     // Office bilgilerini al
-    const office = await this.prisma.office.findFirst({
+    const office = await tx.office.findFirst({
       where: { tenantId },
       select: { name: true },
     });
@@ -601,8 +629,8 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       );
     }
 
-    // Güncelle
-    const updated = await this.prisma.clientInfoRequest.update({
+    onAccepted();
+    const updated = await tx.clientInfoRequest.update({
       where: { id: requestId },
       data: {
         reminderSentAt: new Date(),
@@ -630,6 +658,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       const request = await tx.clientInfoRequest.findFirst({ where: { id: requestId, tenantId } });
       if (!request) throw new NotFoundException('Bilgi talebi bulunamadı');
       await this.assertActionScope(tx, tenantId, actor, request, scope);
+      if (request.status !== 'SENT') throw new ConflictException('Bilgi talebi daha önce sonuçlandırıldı.');
       const moved = await tx.clientInfoRequest.updateMany({
         where: { id: requestId, tenantId, status: request.status, updatedAt: request.updatedAt },
         data: { status: 'RESPONDED', respondedAt: new Date(), responseNotes: notes },
@@ -654,6 +683,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       const request = await tx.clientInfoRequest.findFirst({ where: { id: requestId, tenantId } });
       if (!request) throw new NotFoundException('Bilgi talebi bulunamadı');
       await this.assertActionScope(tx, tenantId, actor, request, scope);
+      if (request.status !== 'SENT') throw new ConflictException('Bilgi talebi daha önce sonuçlandırıldı.');
       const moved = await tx.clientInfoRequest.updateMany({
         where: { id: requestId, tenantId, status: request.status, updatedAt: request.updatedAt }, data: { status: 'NO_RESPONSE' },
       });
@@ -707,7 +737,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       },
       orderBy: { sentAt: 'desc' },
     });
-    const sameTenant = actor?.tenantId === tenantId;
+    const sameTenant = !limited && actor?.tenantId === tenantId;
     const operational = sameTenant && decideClientOperationalCommand({ userId: actor?.userId, role: actor?.role }).allowed;
     const coarseSend = sameTenant && decideClientWorkspaceCommand({ userId: actor?.userId, role: actor?.role, elevatedAuthority: false }).allowed;
     const elevated = operational && !coarseSend && rows.length > 0
@@ -721,18 +751,17 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
   }
 
   /**
-   * The new workspace supplies both parents; legacy callers retain their existing contract.
+   * Derive both parents from storage even if a legacy caller omits the optional selectors.
    * Callers: sendReminder(), markAsResponded(), markAsNoResponse().
    */
   private async assertActionScope(
     db: Prisma.TransactionClient, tenantId: string, actor: ClientWorkspaceCommandActor,
     request: { clientId: string; caseId: string }, scope?: ClientInfoRequestActionScope,
   ): Promise<void> {
-    if (scope === undefined) return;
-    if (typeof scope.clientId !== 'string' || !scope.clientId || typeof scope.caseId !== 'string' || !scope.caseId) {
+    if (scope !== undefined && (typeof scope.clientId !== 'string' || !scope.clientId || typeof scope.caseId !== 'string' || !scope.caseId)) {
       throw new BadRequestException('Dosya ve müvekkil bağlamı birlikte gerekli.');
     }
-    if (request.clientId !== scope.clientId || request.caseId !== scope.caseId) throw new NotFoundException('Bilgi talebi bulunamadı');
+    if (scope !== undefined && (request.clientId !== scope.clientId || request.caseId !== scope.caseId)) throw new NotFoundException('Bilgi talebi bulunamadı');
     if (actor?.tenantId !== tenantId) throw new ForbiddenException('Aktör bağlamı geçersiz.');
     await assertClientObjectScope(db, tenantId, actor.userId, request.clientId, request.caseId);
   }

@@ -7,6 +7,7 @@ jest.mock('../../auth/guards/credential-recovery-rate-limit.guard', () => ({
   CredentialRecoveryRateLimitGuard: class { canActivate() { return true; } },
 }));
 import 'reflect-metadata';
+import * as boundary from '../../../common/f03-boundary';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { JwtModule, JwtService } from '@nestjs/jwt';
@@ -83,6 +84,23 @@ dbDescribe('Portal email A — real HTTP/JWT and disposable PostgreSQL', () => {
     app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }));
     await app.init(); await app.listen(0, '127.0.0.1'); jwt = module.get(JwtService);
   });
+  it('limited F03 rejects portal credentials before lookup, token issuance or mail', async () => {
+    const service = app.get(PortalService);
+    const calls = [jest.spyOn(service, 'login'), jest.spyOn(service, 'createResetToken'), jest.spyOn(service, 'resetPassword')];
+    const limited = jest.replaceProperty(boundary, 'limited', true);
+    try {
+      for (const route of ['login', 'forgot-password', 'reset-password']) {
+        const response = await request(app.getHttpServer()).post('/api/portal/' + route).send({}).expect(403);
+        expect(response.body.code).toBe('F03_READ_ONLY');
+      }
+      for (const call of calls) expect(call).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      limited.restore();
+      for (const call of calls) call.mockRestore();
+    }
+  });
+
   beforeEach(async () => {
     send.mockClear();
     const a = await db.tenant.create({ data: { name: 'Synthetic portal A', slug: 'portal-a-' + randomUUID() } });

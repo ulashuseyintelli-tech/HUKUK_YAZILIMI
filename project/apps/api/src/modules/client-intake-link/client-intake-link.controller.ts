@@ -1,3 +1,4 @@
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import { Controller, Get, Post, Body, Param, Query, UseGuards, Req } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { Request } from 'express';
@@ -21,7 +22,7 @@ interface AuthRequest extends Request {
  * Yalnız link üretimi + revoke + read. Public submit YOK (4.4). rawToken yalnız create yanıtında.
  */
 @Controller('client-intake-links')
-@UseGuards(AuthGuard('jwt'))
+@UseGuards(AuthGuard('jwt'), F03ReadGuard)
 export class ClientIntakeLinkController {
   constructor(
     private readonly service: ClientIntakeLinkService,

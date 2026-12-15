@@ -27,11 +27,17 @@ describe('CL-R10 attempt-bound delivery evidence', () => {
     id: 'version', tenantId: 'tenant', disclosureId: 'root', version: 1, status: 'SEND_FAILED',
     sendRequestedAt: when, sendFailureCode: 'SMTP_550', providerMessageId: null, providerAcceptedAt: null, publishedAt: null,
   };
-  const metadata = { disclosureId: 'root', version: 1, provider: 'smtp', sendRequestedAt: when.toISOString(), deliveryOutcome: 'REJECTED', failureCode: 'SMTP_550' };
+  const attempt = { disclosureId: 'root', version: 1, provider: 'smtp', sendRequestedAt: when.toISOString() };
+  const metadata = { ...attempt, deliveryOutcome: 'REJECTED', failureCode: 'SMTP_550' };
   const failure = { tenantId: 'tenant', entityId: 'version', action: 'CLIENT_FINANCIAL_DISCLOSURE_SEND_FAILED', metadata };
-  const evidence = async (version: DisclosureDeliveryEvidenceVersion, audits: unknown[]) => {
+  const accepted = { ...v, status: 'SEND_PENDING', sendFailureCode: null, providerMessageId: 'message', providerAcceptedAt: when };
+  const sent = {
+    ...failure, action: 'CLIENT_FINANCIAL_DISCLOSURE_SENT',
+    metadata: { ...attempt, providerMessageId: 'message', providerAcceptedAt: when.toISOString() },
+  };
+  const evidence = async (version: DisclosureDeliveryEvidenceVersion, audits: unknown[], provider: string | null = 'smtp') => {
     const findMany = jest.fn().mockResolvedValue(audits);
-    const result = await loadDisclosureDeliveryEvidence({ auditLog: { findMany } } as any, [version], 'smtp');
+    const result = await loadDisclosureDeliveryEvidence({ auditLog: { findMany } } as any, [version], provider ?? undefined);
     if (version.sendRequestedAt) expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ actorType: 'SYSTEM', decisionResult: 'ALLOWED', entityType: 'ClientFinancialDisclosureVersion' }) }));
     return result.get(version.id);
   };
@@ -53,12 +59,44 @@ describe('CL-R10 attempt-bound delivery evidence', () => {
     expect(await evidence(v, [failure, { ...failure, metadata: { ...metadata, deliveryOutcome: 'INDETERMINATE' } }])).toBe('UNKNOWN');
   });
   it('accepted fields alone are not proof; exact atomic SENT evidence is required', async () => {
-    const accepted = { ...v, status: 'SEND_PENDING', sendFailureCode: null, providerMessageId: 'message', providerAcceptedAt: when };
-    const sent = { ...failure, action: 'CLIENT_FINANCIAL_DISCLOSURE_SENT', metadata: { ...metadata, providerMessageId: 'message', providerAcceptedAt: when.toISOString() } };
     expect(await evidence(accepted, [])).toBe('UNKNOWN');
     expect(await evidence(accepted, [sent])).toBe('ACCEPTED');
     expect(await evidence(accepted, [{ ...sent, metadata: { ...sent.metadata, providerMessageId: 'wrong' } }])).toBe('UNKNOWN');
     expect(await evidence({ ...accepted, providerAcceptedAt: new Date(when.getTime() + 1) }, [sent])).toBe('UNKNOWN');
+  });
+  it('a same-attempt failure contradicts an exact SENT receipt in either order', async () => {
+    expect(await evidence(accepted, [sent, failure])).toBe('UNKNOWN');
+    expect(await evidence(accepted, [failure, sent], null)).toBe('UNKNOWN');
+  });
+  it('a configured SMTP rejection cannot hide a same-attempt SES acceptance', async () => {
+    const ses = { ...sent, metadata: { ...sent.metadata, provider: 'ses' } };
+    expect(await evidence(v, [failure, ses])).toBe('UNKNOWN');
+    expect(await evidence(v, [ses, failure], null)).toBe('UNKNOWN');
+  });
+  it.each([
+    { provider: 'ses' }, { provider: 'mock' }, { provider: undefined },
+    { providerMessageId: 'different' }, { providerAcceptedAt: new Date(when.getTime() + 1).toISOString() },
+    { deliveryOutcome: 'REJECTED' },
+  ])('a conflicting SENT record invalidates the attempt in command and office reads %j', async change => {
+    const conflict = { ...sent, metadata: { ...sent.metadata, ...change } };
+    expect(await evidence(accepted, [sent, conflict])).toBe('UNKNOWN');
+    expect(await evidence(accepted, [conflict, sent], null)).toBe('UNKNOWN');
+  });
+  it('rejects conflicting providers even when both report the same failure', async () => {
+    const ses = { ...failure, metadata: { ...metadata, provider: 'ses' } };
+    expect(await evidence(v, [ses, failure], null)).toBe('UNKNOWN');
+    expect(await evidence(v, [failure, ses])).toBe('UNKNOWN');
+    expect(await evidence(v, [ses], null)).toBe('REJECTED');
+  });
+  it('isolates unrelated records and preserves consistent evidence', async () => {
+    const unrelated = [
+      { ...sent, tenantId: 'other' }, { ...sent, entityId: 'other' },
+      { ...sent, metadata: { ...sent.metadata, disclosureId: 'other' } },
+      { ...sent, metadata: { ...sent.metadata, version: 2 } },
+      { ...sent, metadata: { ...sent.metadata, sendRequestedAt: new Date(when.getTime() - 1).toISOString() } },
+    ];
+    expect(await evidence(v, [...unrelated, failure, failure])).toBe('REJECTED');
+    expect(await evidence(accepted, [sent, sent], null)).toBe('ACCEPTED');
   });
 });
 

@@ -7,11 +7,11 @@ import { buildApiHttpError } from '@/lib/api-error';
 vi.mock('@/lib/api', () => ({ api: { post: vi.fn() } }));
 const recipients = [{ id: 'c1', name: 'Synthetic A', email: 'a@example.test' }, { id: 'c2', name: 'Synthetic B', email: 'b@example.test' }];
 const privateError = 'private-recipient@example.test PRIVATE-PROVIDER-SECRET';
-let onClose: ReturnType<typeof vi.fn>;
+let onClose: ReturnType<typeof vi.fn<() => void>>;
 let logged: ReturnType<typeof vi.spyOn>;
 let alerted: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
-  vi.mocked(api.post).mockReset(); onClose = vi.fn();
+  vi.mocked(api.post).mockReset(); onClose = vi.fn<() => void>();
   logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   alerted = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
 });

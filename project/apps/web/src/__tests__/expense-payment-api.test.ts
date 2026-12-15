@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, type ExpensePaymentCommand, type ExpenseReceiptPaymentCommand } from '@/lib/api';
 
 describe('Expense payment command transport identity', () => {
-  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); api.setToken(null); });
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); api.clearToken(); });
 
   it.each(['payment', 'receive', 'legacy-alias'] as const)('%s preserves caller key/date/payload across explicit retries', async route => {
     api.setToken('synthetic-token');

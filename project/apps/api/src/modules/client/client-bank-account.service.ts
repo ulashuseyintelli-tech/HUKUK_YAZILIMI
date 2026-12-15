@@ -1,3 +1,4 @@
+import { limited } from '../../common/f03-boundary';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, ClientBankAccount } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -37,6 +38,10 @@ export class ClientBankAccountService {
     if (!user) throw new ForbiddenException({ code: 'CLIENT_READ_DENIED' });
     const elevatedAuthority = user.role !== 'ADMIN' && await this.officeApproval.isApproverEligible(actor.userId, actor.tenantId, tx);
     const decision = decideClientUpdate({ userId: actor.userId, role: user.role, elevatedAuthority }, { bankName: true });
+    if (limited) {
+      if (write) throw new ForbiddenException({ code: 'F03_READ_ONLY' });
+      return { canCreate: false, canUpdate: false, reasonCode: 'F03_READ_ONLY' };
+    }
     if (write && !decision.allowed) throw new ForbiddenException({ code: decision.reasonCode });
     return { canCreate: decision.allowed, canUpdate: decision.allowed, reasonCode: decision.reasonCode };
   }

@@ -1,7 +1,7 @@
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { Injectable, Logger, Optional, ForbiddenException, ConflictException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { ClientNotificationService, type ClientNotificationAttachment } from './client-notification.service';
+import { ClientNotificationService, type ClientNotificationAttachment, type SendEmailDto } from './client-notification.service';
 import { MessageTemplateService, TemplateTokens } from '@/modules/message-template/message-template.service';
 import { ExpenseSendApprovalService, type ExpenseSendContext, type ExpenseSendApprovalOutcome } from './expense-send-approval.service';
 
@@ -23,6 +23,8 @@ export interface DispatchInput {
    */
   attachments?: readonly ClientNotificationAttachment[];
   expectedRecipientEmail?: string;
+  retryNotificationId?: string;
+  assertStatementDelivery?: SendEmailDto['assertStatementDelivery'];
 }
 
 export type DispatchStatus = 'sent' | 'failed' | 'skipped';
@@ -104,6 +106,8 @@ export class NotificationDispatcherService {
         templateId: template?.id,
         dedupeKey,
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+        ...(input.retryNotificationId ? { retryNotificationId: input.retryNotificationId } : {}),
+        ...(input.assertStatementDelivery ? { assertStatementDelivery: input.assertStatementDelivery } : {}),
         ...(input.expectedRecipientEmail ? { expectedRecipientEmail: input.expectedRecipientEmail } : {}),
       };
 

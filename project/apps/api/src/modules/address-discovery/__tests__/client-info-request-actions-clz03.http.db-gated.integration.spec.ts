@@ -33,6 +33,7 @@ describeDb('CL-Z03 existing info-request actions (HTTP + disposable DB)', () => 
   const admin = `clz03-admin-${s}`, ordinary = `clz03-user-${s}`, elevated = `clz03-elevated-${s}`;
   const viewer = `clz03-viewer-${s}`, outsider = `clz03-outsider-${s}`, foreign = `clz03-foreign-${s}`, inactive = `clz03-inactive-${s}`;
   let http: INestApplication;
+  let reminderFault: 'audit' | 'counter' | undefined;
   let failAudit = false, auditFailureHits = 0, providerCalls = 0;
   let barrierId: string | null = null, reads = 0, release = () => {};
   let barrier: Promise<void> = Promise.resolve();
@@ -41,7 +42,11 @@ describeDb('CL-Z03 existing info-request actions (HTTP + disposable DB)', () => 
     const row = await query(args);
     if (barrierId && args.where?.id === barrierId) { if (++reads === 2) release(); await barrier; }
     return row;
+  }, async update({ args, query }) {
+    if (reminderFault === 'counter' && args.data.reminderSentAt) throw new Error('synthetic counter fault');
+    return query(args);
   } }, auditLog: { async create({ args, query }) {
+    if (reminderFault === 'audit' && args.data.action === 'CLIENT_WORKSPACE_COMMAND') throw new Error('synthetic audit fault');
     if (failAudit && args.data.action === 'CLIENT_INFO_REQUEST_STATUS') {
       auditFailureHits++;
       throw new Error('isolated CL-Z03 audit write fault');
@@ -238,6 +243,53 @@ describeDb('CL-Z03 existing info-request actions (HTTP + disposable DB)', () => 
     finally { await prisma.user.update({ where: { id: admin }, data: { role: 'ADMIN' } }); }
     expect(await prisma.clientInfoRequest.findUnique({ where: { id: row.id } })).toEqual(row);
     expect(providerCalls).toBe(0); expect(await prisma.auditLog.count({ where: { tenantId: tenant } })).toBe(0);
+  });
+
+  it('derives both parents for all legacy actions even without query selectors', async () => {
+    const row = await seed();
+    for (const action of ['respond', 'no-response', 'reminder']) {
+      const uri = path(row.id, action).split('?')[0];
+      const cmd = action === 'reminder' ? request(http.getHttpServer()).post(uri) : request(http.getHttpServer()).put(uri);
+      await cmd.set('x-test-user', outsider).send({}).expect(404);
+    }
+    expect(await prisma.clientInfoRequest.findUnique({ where: { id: row.id } })).toEqual(row);
+    expect(providerCalls).toBe(0);
+    expect(await prisma.auditLog.count({ where: { tenantId: tenant } })).toBe(0);
+    await request(http.getHttpServer()).put(path(row.id, 'respond').split('?')[0]).set('x-test-user', ordinary).send({}).expect(200);
+  });
+
+  it.each(['respond', 'no-response'])('a terminal %s cannot be overwritten by a later command', async action => {
+    const row = await seed();
+    await request(http.getHttpServer()).put(path(row.id, action)).set('x-test-user', admin).send({}).expect(200);
+    const saved = await prisma.clientInfoRequest.findUniqueOrThrow({ where: { id: row.id } });
+    await request(http.getHttpServer()).put(path(row.id, action === 'respond' ? 'no-response' : 'respond'))
+      .set('x-test-user', ordinary).send({}).expect(409);
+    expect(await prisma.clientInfoRequest.findUniqueOrThrow({ where: { id: row.id } })).toEqual(saved);
+    expect(await prisma.auditLog.count({ where: { tenantId: tenant } })).toBe(1);
+  });
+
+  it.each(['counter', 'audit'] as const)('post-acceptance %s failure is indeterminate, atomic and never retried', async fault => {
+    const row = await seed();
+    reminderFault = fault;
+    try {
+      const response = await request(http.getHttpServer()).post(path(row.id, 'reminder')).set('x-test-user', admin);
+      expect(providerCalls).toBe(1);
+      expect(response.status).toBe(503);
+      expect(response.body.reasonCode).toBe('CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE');
+      expect(JSON.stringify(response.body)).not.toContain('synthetic');
+      expect(await prisma.clientInfoRequest.findUniqueOrThrow({ where: { id: row.id } })).toEqual(row);
+      expect(await prisma.auditLog.count({ where: { tenantId: tenant } })).toBe(0);
+    } finally { reminderFault = undefined; }
+  });
+
+  it('only one reminder for overlapping attempts read from the same request version', async () => {
+    const row = await seed(); barrierId = row.id; barrier = new Promise<void>(resolve => { release = resolve; });
+    const results = await Promise.all([admin, elevated].map(actor =>
+      request(http.getHttpServer()).post(path(row.id, 'reminder')).set('x-test-user', actor)));
+    expect(results.map(r => r.status).sort()).toEqual([201, 409]);
+    expect(providerCalls).toBe(1);
+    expect((await prisma.clientInfoRequest.findUniqueOrThrow({ where: { id: row.id } })).reminderCount).toBe(1);
+    expect(await prisma.auditLog.count({ where: { tenantId: tenant } })).toBe(1);
   });
 
   it('two deliberately interleaved status commands cannot overwrite the winning transition', async () => {

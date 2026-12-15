@@ -144,6 +144,23 @@ function activeCasesValue(): string | null {
   return valueEl ? valueEl.textContent : null;
 }
 
+it('distinguishes the UYAP expense gate from mandate scope on the active case page', async () => {
+  mocked.getCase.mockResolvedValue({ ...REAL_CASE, uyapBirimKodu: 'synthetic-office' });
+  mocked.prepareForUyap.mockResolvedValue({ action: 'READY' });
+  const notify = vi.spyOn(window, 'alert').mockImplementation(() => {});
+  try {
+    renderPage();
+    const notice = await screen.findByTestId('poa-scope-assessment');
+    expect(notice.getAttribute('data-scope')).toBe('NOT_EVALUATED');
+    expect(notice.textContent).toContain('İşlem/dosya kapsamı doğrulanmadı.');
+    fireEvent.click(screen.getByRole('button', { name: 'UYAP hazırlığını kontrol et' }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.stringContaining('İşlem/dosya kapsamı doğrulanmadı.')));
+    expect(mocked.prepareForUyap).toHaveBeenCalledWith(REAL_CASE.id);
+  } finally {
+    notify.mockRestore();
+  }
+});
+
 describe('Müvekkil iş kartı drawer — clientStats okuma hatası sınıfları', () => {
   it('[1] AĞ HATASI: görünür hata + retry çıkar, "0 aktif dosya" İDDİA ETMEZ', async () => {
     mocked.getCases.mockImplementation(networkError);

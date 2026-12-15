@@ -1,3 +1,5 @@
+import type { Prisma } from '@prisma/client';
+
 /**
  * CAD C3-B05 — KALICI TESLİM DEFTERİ (OUTBOX) SÖZLEŞMESİ.
  *
@@ -26,6 +28,9 @@ export const CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES = 15;
 
 export type ClientStatementDeliveryLedgerStatus = 'PENDING' | 'SENT' | 'FAILED';
 
+/** Runs inside the notification claim transaction and again before SMTP. */
+export type StatementDeliveryGuard = (tx: Prisma.TransactionClient, pendingNotificationId?: string) => Promise<void>;
+
 export interface ClientStatementDeliveryLedgerRecord {
   dedupeKey: string;
   status: ClientStatementDeliveryLedgerStatus;
@@ -37,6 +42,8 @@ export interface ClientStatementDeliveryLedgerRecord {
   lastError: string | null;
   /** Derived under the notification lock, not persisted or caller selectable. */
   retryFailed?: boolean;
+  readonly retryNotificationId?: string;
+  readonly assertStatementDelivery?: StatementDeliveryGuard;
 }
 
 export type ClientStatementDeliveryClaimSkipReason =
@@ -111,6 +118,16 @@ export interface ClientStatementDeliveryLedgerReservation {
 export interface ClientStatementDeliveryEvidence {
   ledger: ClientStatementDeliveryLedgerRecord | null;
   notificationStatus: 'NONE' | 'PENDING' | 'FAILED' | 'SENT' | 'CONFLICT';
+}
+
+/** Only an automatic first delivery can start without either record. */
+export function canClaimStatementDelivery(
+  ledger: ClientStatementDeliveryLedgerStatus | undefined,
+  notification: ClientStatementDeliveryEvidence['notificationStatus'],
+  actorUserId?: string,
+): boolean {
+  return (ledger === 'FAILED' && notification === 'FAILED') ||
+    (!actorUserId && ledger === undefined && notification === 'NONE');
 }
 
 /**

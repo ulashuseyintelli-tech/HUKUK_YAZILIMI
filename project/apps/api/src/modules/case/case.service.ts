@@ -1755,14 +1755,17 @@ export class CaseService {
       const { line, source } = resolveClientAddress(client);
       return [client.id, { line, source }] as const;
     }));
-    const withAddress = <T extends { id: string }>(client: T) => ({
-      ...client,
-      resolvedAddress: addressByClient.get(client.id) ?? { line: null, source: "none" as const },
-    });
+    // A stale cross-office relation must not project even the legacy address or client identity.
+    const withAddress = <T extends { id: string }>(client: T) => {
+      const resolvedAddress = addressByClient.get(client.id);
+      return resolvedAddress ? { ...client, resolvedAddress } : { resolvedAddress: { line: null, source: "none" as const } };
+    };
     return {
       ...caseItem,
+      clientId: caseItem.clientId && addressByClient.has(caseItem.clientId) ? caseItem.clientId : null,
       client: caseItem.client ? withAddress(caseItem.client) : caseItem.client,
-      caseClients: caseItem.caseClients.map(row => ({ ...row, client: withAddress(row.client) })),
+      caseClients: caseItem.caseClients.map(row => addressByClient.has(row.client.id)
+        ? { ...row, client: withAddress(row.client) } : { client: withAddress(row.client) }),
     };
   }
 

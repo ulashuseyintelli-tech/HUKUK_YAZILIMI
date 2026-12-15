@@ -151,6 +151,10 @@ describeWithDatabase('D-3a gonderim durumu: kalici kayit dogrulanmis sonuca daya
     });
     caseId = kase.id;
     await prisma.caseClient.create({ data: { caseId, clientId } });
+    const assigned = await prisma.lawyer.create({ data: {
+      tenantId, userId, name: 'Send', surname: 'Status', lawyerRank: 'LAWYER', isActive: true,
+    } });
+    await prisma.caseLawyer.create({ data: { caseId, lawyerId: assigned.id } });
 
     const debtor = await prisma.debtor.create({
       data: { tenantId, name: 'Borclu Probe', type: 'INDIVIDUAL' },
@@ -203,6 +207,8 @@ describeWithDatabase('D-3a gonderim durumu: kalici kayit dogrulanmis sonuca daya
     await prisma.clientNotification.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await prisma.caseDebtor.deleteMany({ where: { case: { tenantId } } }).catch(() => undefined);
     await prisma.debtor.deleteMany({ where: { tenantId } }).catch(() => undefined);
+    await prisma.caseLawyer.deleteMany({ where: { case: { tenantId } } });
+    await prisma.lawyer.deleteMany({ where: { tenantId } });
     await prisma.caseClient.deleteMany({ where: { case: { tenantId } } }).catch(() => undefined);
     await prisma.case.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await prisma.client.deleteMany({ where: { tenantId } }).catch(() => undefined);

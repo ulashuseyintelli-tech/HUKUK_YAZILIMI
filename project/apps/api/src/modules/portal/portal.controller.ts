@@ -22,6 +22,7 @@ import {
   assertSafeSegment,
   runtimeStoragePaths,
 } from "../../common/storage/runtime-storage-paths";
+import { F03ReadGuard } from "../../common/f03-read.guard";
 import { PortalService } from "./portal.service";
 import { ClientFinancialDisclosurePortalService } from "./client-financial-disclosure-portal.service";
 import { PortalAuthGuard } from "./portal-auth.guard";
@@ -64,6 +65,7 @@ const portalDocStorage = diskStorage({
 // ==================== PUBLIC ENDPOINTS (Giriş) ====================
 
 @Controller("portal")
+@UseGuards(F03ReadGuard)
 export class PortalController {
   constructor(
     private readonly portalService: PortalService,

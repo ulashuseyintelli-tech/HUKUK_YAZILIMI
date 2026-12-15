@@ -1,3 +1,5 @@
+import { limited } from '../../common/f03-boundary';
+import { buildMonthlyStatementDedupeKey, identifyMonthlyStatementPeriod } from '../client-statement/client-statement-monthly-period';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { Injectable, Logger, BadRequestException, NotFoundException, ForbiddenException, Optional } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
@@ -11,7 +13,7 @@ import { clientEmailRecipient } from './client-email-recipient';
 import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-send-approval.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isClientObjectInScope } from '../client/client-object-scope';
-import { CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS, CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES } from '../client-statement/client-statement-delivery-ledger.contract';
+import { CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS, CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES, type StatementDeliveryGuard } from '../client-statement/client-statement-delivery-ledger.contract';
 
 interface PoaRecentDeliveryOverviewRow {
   id: string;
@@ -126,6 +128,8 @@ export interface ClientNotificationAttachment {
 export interface SendEmailDto {
   /** Trusted statement transport context; public send/resend DTOs do not expose this field. */
   expectedRecipientEmail?: string;
+  retryNotificationId?: string;
+  assertStatementDelivery?: StatementDeliveryGuard;
   clientId: string;
   caseId?: string;
   type: string; // MASRAF_ISTEK, GENEL_BILGILENDIRME, RAPOR, HATIRLATMA
@@ -544,25 +548,31 @@ export class ClientNotificationService {
     const plannedEngines = 5;
 
     const monthlyDeliveries = [];
-    if (this.prisma.clientStatementDeliveryLedger) {
+    if (!limited && this.prisma.clientStatementDeliveryLedger) {
       const rows = await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId }, orderBy: { updatedAt: 'desc' }, take: 20,
         select: { statementId: true, clientId: true, periodKey: true, dedupeKey: true, status: true, attempts: true, nextRetryAt: true, reservedAt: true, updatedAt: true,
-          recipientEmail: true, statement: { select: { status: true, caseId: true } }, client: { select: { isActive: true, email: true, contacts: true } } } });
+          sentAt: true, recipientEmail: true, statement: { select: { tenantId: true, clientId: true, periodStart: true, periodEnd: true, status: true, caseId: true } }, client: { select: { isActive: true, email: true, contacts: true } } } });
       const eligible = !!actorUserId && !!this.officeApproval && await this.officeApproval.isApproverEligible(actorUserId, tenantId);
       for (const row of rows) {
         const notifications = await this.prisma.clientNotification.findMany({ where: { tenantId, dedupeKey: row.dedupeKey }, take: 2,
-          select: { clientId: true, channel: true, type: true, status: true, sentAt: true } });
+          select: { clientId: true, caseId: true, channel: true, type: true, status: true, sentAt: true, deliveredAt: true } });
         const n = notifications.length === 1 ? notifications[0] : null;
-        const valid = n && n.clientId === row.clientId && n.channel === 'EMAIL' && n.type === 'STATEMENT_READY' &&
-          ['SENT', 'FAILED', 'PENDING'].includes(n.status) && (n.status !== 'SENT' || n.sentAt !== null);
+        const valid = n && n.caseId === null && (n.status === 'SENT' || n.deliveredAt === null) && n.clientId === row.clientId && n.channel === 'EMAIL' && n.type === 'STATEMENT_READY' &&
+          ['SENT', 'FAILED', 'PENDING'].includes(n.status) && ((n.status === 'SENT') === (n.sentAt !== null));
         const recipient = clientEmailRecipient(row.client)?.trim().toLowerCase();
-        const state = !row.client.isActive || row.statement.status !== 'ACTIVE' || row.statement.caseId || recipient !== row.recipientEmail ? 'RECONCILIATION_REQUIRED'
+        const period = identifyMonthlyStatementPeriod(row.statement.periodStart, row.statement.periodEnd);
+        const matching = period?.periodKey === row.periodKey && row.statement.tenantId === tenantId && row.statement.clientId === row.clientId &&
+          row.dedupeKey === buildMonthlyStatementDedupeKey(row.statementId, row.periodKey) &&
+          (row.status === 'SENT') === !!row.sentAt &&
+          await this.prisma.clientStatementDeliveryLedger.count({ where: { tenantId, statementId: row.statementId } }) === 1;
+        const state = !matching || !row.client.isActive || row.statement.status !== 'ACTIVE' || row.statement.caseId || recipient !== row.recipientEmail ? 'RECONCILIATION_REQUIRED'
           : notifications.length > 1 || (n && !valid) ? 'RECONCILIATION_REQUIRED'
           : n?.status === 'PENDING' ? 'RECONCILIATION_REQUIRED'
           : n?.status === 'SENT' ? (row.status === 'SENT' ? 'SENT' : 'RECONCILE_SENT')
           : row.status === 'SENT' ? 'RECONCILIATION_REQUIRED'
           : row.attempts >= CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS ? 'EXHAUSTED'
           : row.status === 'PENDING' && row.reservedAt && row.reservedAt.getTime() >= now.getTime() - CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES * 60_000 ? 'IN_PROGRESS'
+          : row.status !== 'FAILED' || n?.status !== 'FAILED' ? 'RECONCILIATION_REQUIRED'
           : row.nextRetryAt && row.nextRetryAt > now ? 'RETRY_NOT_DUE' : 'RETRY_ELIGIBLE';
         const related = eligible && await isClientObjectInScope(this.prisma, tenantId, actorUserId, row.clientId);
         monthlyDeliveries.push({ statementId: row.statementId, periodKey: row.periodKey, attempts: row.attempts,
@@ -571,7 +581,7 @@ export class ClientNotificationService {
     }
     return {
       generatedAt: now.toISOString(),
-      monthlyDeliveries,
+      ...(!limited && this.prisma.clientStatementDeliveryLedger ? { monthlyDeliveries } : {}),
       channels,
       engines,
       stats: {
@@ -837,6 +847,12 @@ export class ClientNotificationService {
           },
         });
 
+    // Recheck after asynchronous preparation. SMTP runs outside the transaction.
+    const assertStatementDelivery = dto.assertStatementDelivery;
+    if (assertStatementDelivery) {
+      await this.prisma.$transaction(tx => assertStatementDelivery(tx, notification.id));
+    }
+
     // Provider gönderimi
     const fromName = smtpSettings.smtpFromName || "Hukuk Bürosu";
     const fromEmail = smtpSettings.smtpFromEmail || smtpSettings.smtpUser;
@@ -916,6 +932,7 @@ export class ClientNotificationService {
     const metadata = dto.templateId ? { templateId: dto.templateId } : undefined;
 
     return this.prisma.$transaction(async (tx) => {
+      await dto.assertStatementDelivery?.(tx);
       // Inv-3: deterministic advisory xact lock (tenant + domain-separator + dedupeKey)
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKeyText}, 0))`;
 
@@ -971,7 +988,24 @@ export class ClientNotificationService {
     const safePersistedBody = sanitizeNotificationHtml(dto.persistedBody ?? dto.body);
 
     return this.prisma.$transaction(async (tx) => {
+      await dto.assertStatementDelivery?.(tx);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKeyText}, 0))`;
+
+      // A monthly resend can only reuse the exact attempt reserved before rendering.
+      if (dto.dedupeKey!.startsWith('STATEMENT_MONTHLY:ClientStatement:')) {
+        const proof = await tx.clientNotification.findMany({
+          where: { tenantId, dedupeKey: dto.dedupeKey }, take: 2, select: { id: true },
+        });
+        if (proof.length !== 1 || !dto.retryNotificationId || proof[0].id !== dto.retryNotificationId ||
+          dto.type !== 'STATEMENT_READY' || dto.caseId != null) return { kind: 'NO_RECORD' };
+        const changed = await tx.clientNotification.updateMany({
+          where: { id: dto.retryNotificationId, tenantId, clientId: dto.clientId, dedupeKey: dto.dedupeKey,
+            caseId: null, type: 'STATEMENT_READY', channel: 'EMAIL', status: 'FAILED', sentAt: null, deliveredAt: null },
+          data: { status: 'PENDING', errorMessage: null, subject: dto.persistedSubject ?? dto.subject, body: safePersistedBody },
+        });
+        if (changed.count !== 1) return { kind: 'NO_RECORD' };
+        return { kind: 'RECLAIMED', notificationId: dto.retryNotificationId };
+      }
 
       const existing = await tx.clientNotification.findFirst({
         where: { tenantId, dedupeKey: dto.dedupeKey },

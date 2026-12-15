@@ -1,3 +1,4 @@
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import {
   Controller,
   Get,
@@ -52,6 +53,7 @@ export class AddressDiscoveryController {
    * Müvekkil bilgi talebi oluştur ve gönder
    */
   @Post('client-info-request')
+  @UseGuards(F03ReadGuard)
   async createClientInfoRequest(
     @Request() req: any,
     @Body() dto: CreateClientInfoRequestDto,
@@ -88,6 +90,7 @@ export class AddressDiscoveryController {
    * Yanıt alındı olarak işaretle
    */
   @Put('client-info-request/:id/respond')
+  @UseGuards(F03ReadGuard)
   async markClientInfoRequestAsResponded(
     @Request() req: any,
     @Param('id') id: string,
@@ -108,6 +111,7 @@ export class AddressDiscoveryController {
    * Hatırlatma gönder
    */
   @Post('client-info-request/:id/reminder')
+  @UseGuards(F03ReadGuard)
   async sendClientInfoRequestReminder(
     @Request() req: any,
     @Param('id') id: string,
@@ -122,6 +126,7 @@ export class AddressDiscoveryController {
    * Yanıt yok olarak işaretle
    */
   @Put('client-info-request/:id/no-response')
+  @UseGuards(F03ReadGuard)
   async markClientInfoRequestAsNoResponse(
     @Request() req: any,
     @Param('id') id: string,

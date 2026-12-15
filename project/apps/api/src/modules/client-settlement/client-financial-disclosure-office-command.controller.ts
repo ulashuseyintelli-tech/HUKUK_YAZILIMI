@@ -1,3 +1,4 @@
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import { Controller, Param, Post, Request, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
@@ -30,7 +31,7 @@ interface AuthRequest {
  *    mevcut `createFromDisposition` domain servisinden gelir; burada YENİDEN YAZILMAZ.
  */
 @Controller('client-financial-disclosures/office')
-@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
+@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard, F03ReadGuard)
 export class ClientFinancialDisclosureOfficeCommandController {
   constructor(
     private readonly office: ClientFinancialDisclosureOfficeService,

@@ -1,4 +1,15 @@
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import { ClientBankAccountController } from '../../client/client-bank-account.controller';
+import { ClientFinancialDisclosureController } from '../../client-financial-disclosure/client-financial-disclosure.controller';
+import { ClientIntelStatementController } from '../../client-intel-statement/client-intel-statement.controller';
+import { ClientIntakeLinkController } from '../../client-intake-link/client-intake-link.controller';
+import { ClientApprovalController } from '../../client-approval/client-approval.controller';
+import { AddressDiscoveryController } from '../../address-discovery/address-discovery.controller';
+import { limited } from '../../../common/f03-boundary';
+import { ClientNotificationController } from '../../client-notification/client-notification.controller';
+import { ClientNotificationHistoryAccessService } from '../../client-notification/client-notification-history-access.service';
+import { ClientNotificationAuthorityAdapter } from '../../client-notification/client-notification-authority.adapter';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { AuthGuard } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
@@ -40,7 +51,63 @@ class DbIdentityGuard implements CanActivate {
   }
 }
 
-describeDb('CL-R07 monthly PDF safe retry and reconciliation (real HTTP / disposable DB)', () => {
+if (limited) {
+  describe('CL-R07 restricted HTTP / synthetic role', () => {
+    it('omits the inaccessible section before querying and blocks both monthly writes', async () => {
+      const testUrl = resolveTestDatabaseUrl({ TEST_DATABASE_URL: process.env.R8_LIMITED_URL } as NodeJS.ProcessEnv);
+      if (!testUrl) throw new Error('Missing disposable limited profile');
+      const prisma = new PrismaClient({ datasources: { db: { url: testUrl } }, log: [{ emit: 'event', level: 'query' }] });
+      const queries: string[] = [];
+      prisma.$on('query', event => queries.push(event.query));
+      await expect(prisma.$queryRawUnsafe('SELECT 1 FROM "ClientStatementDeliveryLedger" LIMIT 0'))
+        .rejects.toMatchObject({ meta: { code: '42501' } });
+      queries.length = 0;
+      const office = { getSmtpSettings: async () => ({}), getSmsSettings: async () => ({}),
+        getGreetingSettings: async () => ({}), getEscalationSettings: async () => ({}),
+        getPoaExpirySettings: async () => ({ poaExpiryNotificationEnabled: false }) };
+      const identity = { canActivate(ctx: ExecutionContext) {
+        ctx.switchToHttp().getRequest().user = { id: 'test-admin', role: 'ADMIN', tenantId: 'test-restricted' };
+        return true;
+      } };
+      const retry = jest.fn();
+      const mod = await Test.createTestingModule({ controllers: [ClientNotificationController, ClientStatementController,
+          ClientApprovalController, ClientIntakeLinkController, ClientBankAccountController, ClientIntelStatementController,
+          ClientFinancialDisclosureController, AddressDiscoveryController],
+        providers: [ClientNotificationService, { provide: PrismaService, useValue: prisma }, { provide: OfficeService, useValue: office },
+          { provide: OfficeApprovalService, useValue: { isApproverEligible: async () => true } },
+          { provide: ClientNotificationAuthorityAdapter, useValue: {} }, { provide: ClientNotificationHistoryAccessService, useValue: {} },
+          { provide: ClientStatementService, useValue: {} },
+          { provide: ClientStatementMonthlyDeliveryService, useValue: { retryDeliveryForActor: retry, runMonthlyDelivery: retry } }] })
+        .useMocker(() => ({}))
+        .overrideGuard(AuthGuard('jwt')).useValue(identity).overrideGuard(JwtAuthGuard).useValue(identity).compile();
+      const app = mod.createNestApplication();
+      try {
+        await app.init();
+        const http = request(app.getHttpServer());
+        const response = await http.get('/client-notifications/overview').expect(200);
+        expect(response.body.data).toMatchObject({ channels: expect.any(Object), engines: expect.any(Object), stats: expect.any(Object) });
+        expect(response.body.data).not.toHaveProperty('monthlyDeliveries');
+        for (const part of ['example/monthly-delivery/retry', 'monthly-delivery/run-now']) {
+          const denied = await http.post('/client-statements/' + part).expect(403);
+          expect(denied.body.code).toBe('F03_READ_ONLY');
+        }
+        for (const part of ['client-notifications/bulk-email', 'client-notifications/test-smtp', 'clients/example/bank-accounts',
+          'address-discovery/client-info-request/one/reminder', 'client-approvals/one/send',
+          'client-intel-statements/one/retract', 'client-intake-links/case/example', 'client-financial-disclosures/one/retry-publication']) {
+          const denied = await http.post('/' + part).expect(403);
+          expect(denied.body.code).toBe('F03_READ_ONLY');
+        }
+        expect(queries.length).toBeGreaterThan(0);
+        expect(queries.filter(sql => /ClientStatementDeliveryLedger|\b(?:UPDATE|INSERT|DELETE)\b/i.test(sql))).toEqual([]);
+        expect(retry).not.toHaveBeenCalled();
+        expect(nodemailer.createTransport).not.toHaveBeenCalled();
+      } finally {
+        await app.close();
+        await prisma.$disconnect();
+      }
+    });
+  });
+} else describeDb('CL-R07 monthly PDF safe retry and reconciliation (real HTTP / disposable DB)', () => {
   jest.setTimeout(120_000);
   let db: PrismaClient, app: INestApplication, tenant: TenantFixture, foreign: TenantFixture;
   let audit: AuditService, monthly: ClientStatementMonthlyDeliveryService;
@@ -117,7 +184,7 @@ describeDb('CL-R07 monthly PDF safe retry and reconciliation (real HTTP / dispos
   }
 
   it('SMTP missing → FAILED; after readiness and due time, SAME notification + key + real PDF succeed once', async () => {
-    const f = await seed(); configured = false;
+    const f = await seed({ notification: 'FAILED' }); configured = false;
     const render = jest.spyOn(app.get(ClientStatementPdfService), 'render');
     const immutable = await db.clientStatement.findUnique({ where: { id: f.statement.id }, include: { lines: true } });
     const first = await post(f.statement.id); expect(first.status).toBe(201); expect(first.body.target.outcome).toBe('FAILED');
@@ -139,7 +206,7 @@ describeDb('CL-R07 monthly PDF safe retry and reconciliation (real HTTP / dispos
   });
 
   it('definitive SMTP 550 can retry the SAME failed row; no duplicate successful send', async () => {
-    const f = await seed(); mail.mockRejectedValueOnce(Object.assign(new Error('private diagnostic'), { responseCode: 550 }));
+    const f = await seed({ notification: 'FAILED' }); mail.mockRejectedValueOnce(Object.assign(new Error('private diagnostic'), { responseCode: 550 }));
     expect((await post(f.statement.id)).body.target.outcome).toBe('FAILED'); const first = await state(f); expect(first.notifications[0].status).toBe('FAILED');
     await db.clientStatementDeliveryLedger.update({ where: { id: f.ledger.id }, data: { nextRetryAt: new Date(0) } });
     expect((await post(f.statement.id)).body.target.outcome).toBe('DELIVERED'); expect(mail).toHaveBeenCalledTimes(2);
@@ -147,7 +214,7 @@ describeDb('CL-R07 monthly PDF safe retry and reconciliation (real HTTP / dispos
   });
 
   it.each([undefined, 451])('ambiguous provider failure %s stays PENDING and never resends after lease expiry', async responseCode => {
-    const f = await seed(); mail.mockRejectedValueOnce(Object.assign(new Error('ECONNRESET'), { responseCode }));
+    const f = await seed({ notification: 'FAILED' }); mail.mockRejectedValueOnce(Object.assign(new Error('ECONNRESET'), { responseCode }));
     expect((await post(f.statement.id)).body.target.outcome).toBe('RECONCILIATION_REQUIRED'); expect(mail).toHaveBeenCalledTimes(1);
     await db.clientStatementDeliveryLedger.update({ where: { id: f.ledger.id }, data: { reservedAt: new Date(0) } });
     const before = await state(f); expect(before.notifications[0].status).toBe('PENDING');
@@ -155,7 +222,7 @@ describeDb('CL-R07 monthly PDF safe retry and reconciliation (real HTTP / dispos
   });
 
   it('notification SENT stamp failure after provider acceptance is uncertain, never a retryable FAILED', async () => {
-    const f = await seed(); const update = db.clientNotification.update.bind(db.clientNotification);
+    const f = await seed({ notification: 'FAILED' }); const update = db.clientNotification.update.bind(db.clientNotification);
     jest.spyOn(db.clientNotification, 'update').mockImplementation((args: any) => args.data.status === 'SENT' ? Promise.reject(new Error('stamp failure')) as any : update(args));
     expect((await post(f.statement.id)).body.target.outcome).toBe('RECONCILIATION_REQUIRED');
     expect((await state(f)).notifications[0].status).toBe('PENDING'); expect(mail).toHaveBeenCalledTimes(1);
@@ -183,6 +250,74 @@ describeDb('CL-R07 monthly PDF safe retry and reconciliation (real HTTP / dispos
     const f = await seed({ notification: 'FAILED' }); const results = await Promise.all([post(f.statement.id), post(f.statement.id)]);
     expect(results.every(r => r.status === 201)).toBe(true); expect(mail).toHaveBeenCalledTimes(1);
     const after = await state(f); expect(after.notifications).toHaveLength(1); expect(after.ledger?.status).toBe('SENT'); expect(after.ledger?.attempts).toBe(1);
+  });
+
+  const runFor = async (clientId: string) => (await monthly.runMonthlyDelivery(new Date(), {
+    tenantId: tenant.tenantId, clientId,
+  })).targets[0];
+
+  it.each(['stale', 'absent', 'second-period', 'stamped', 'orphan-notification', 'wrong-key'])(
+    'the monthly run cannot reclaim %s evidence', async kind => {
+      const f = await seed({ status: kind === 'stale' ? 'PENDING' : 'FAILED', notification: kind === 'absent' ? 'NONE' : 'FAILED' });
+      if (kind === 'second-period') await db.clientStatementDeliveryLedger.create({ data: {
+        tenantId: tenant.tenantId, clientId: f.clientId, statementId: f.statement.id, periodKey: '2000-01',
+        dedupeKey: 'other-' + f.key, recipientEmail: f.ledger.recipientEmail, status: 'FAILED', attempts: 1,
+      } });
+      if (kind === 'stamped') await db.clientStatementDeliveryLedger.update({ where: { id: f.ledger.id }, data: { sentAt: new Date() } });
+      if (kind === 'orphan-notification') await db.clientStatementDeliveryLedger.delete({ where: { id: f.ledger.id } });
+      if (kind === 'wrong-key') await db.clientStatementDeliveryLedger.update({ where: { id: f.ledger.id }, data: { dedupeKey: 'wrong-' + f.key } });
+      const before = await state(f);
+      const render = jest.spyOn(app.get(ClientStatementPdfService), 'render');
+      const result = await runFor(f.clientId);
+      expect(mail).not.toHaveBeenCalled();
+      expect(result.outcome).toBe('RECONCILIATION_REQUIRED');
+      expect(render).not.toHaveBeenCalled();
+      expect(await state(f)).toEqual(before);
+    },
+  );
+  it('the monthly run starts an empty pair, retries only its own definite failure and reconciles SENT', async () => {
+    const f = await seed();
+    await db.clientStatementDeliveryLedger.delete({ where: { id: f.ledger.id } });
+    configured = false;
+    expect((await runFor(f.clientId)).outcome).toBe('FAILED');
+    expect(mail).not.toHaveBeenCalled();
+    const first = await db.clientStatementDeliveryLedger.findUniqueOrThrow({ where: { dedupeKey: f.key } });
+    expect(first.status).toBe('FAILED');
+    const failed = (await state(f)).notifications;
+    expect(failed).toHaveLength(1);
+    expect(failed[0].status).toBe('FAILED');
+    await db.clientStatementDeliveryLedger.update({ where: { id: first.id }, data: { nextRetryAt: new Date(0) } });
+    configured = true;
+    expect((await runFor(f.clientId)).outcome).toBe('DELIVERED');
+    expect((await state(f)).notifications).toMatchObject([{ id: failed[0].id, status: 'SENT' }]);
+    expect((await runFor(f.clientId)).outcome).toBe('RECONCILED');
+    expect(mail).toHaveBeenCalledTimes(1);
+  });
+  it.each(['void', 'authority', 'relation'])('loss of %s after reservation prevents notification reclaim', async kind => {
+    const f = await seed({ notification: 'FAILED' });
+    office.getOfficeIdentity.mockImplementationOnce(async () => {
+      if (kind === 'void') await db.clientStatement.update({ where: { id: f.statement.id }, data: { status: 'VOID' } });
+      if (kind === 'authority') await db.user.update({ where: { id: tenant.userId }, data: { role: 'VIEWER' } });
+      if (kind === 'relation') await db.caseLawyer.deleteMany({ where: { lawyerId, caseId: f.caseId } });
+      return { name: 'CI CL-R07' };
+    });
+    try {
+      const result = await post(f.statement.id);
+      expect(mail).not.toHaveBeenCalled();
+      expect(result.body.target.outcome).toBe('RECONCILIATION_REQUIRED');
+      expect((await state(f)).notifications).toEqual([f.notification]);
+    } finally {
+      if (kind === 'authority') await db.user.update({ where: { id: tenant.userId }, data: { role: 'ADMIN' } });
+    }
+  });
+  it('a statement voided during SMTP preparation cannot reach the transport', async () => {
+    const f = await seed({ notification: 'FAILED' });
+    office.getFullSmtpSettings.mockImplementationOnce(async () => {
+      await db.clientStatement.update({ where: { id: f.statement.id }, data: { status: 'VOID' } });
+      return { smtpHost: 'smtp.example.test', smtpUser: 'disposable@example.test', smtpPass: 'test-only' };
+    });
+    expect((await post(f.statement.id)).body.target.outcome).toBe('RECONCILIATION_REQUIRED');
+    expect(mail).not.toHaveBeenCalled();
   });
 
   it('the existing monthly run reuses its snapshot and reclaims the exact FAILED notification', async () => {
@@ -227,6 +362,19 @@ describeDb('CL-R07 monthly PDF safe retry and reconciliation (real HTTP / dispos
     const result = await noWrite(f, () => post(f.statement.id), 201); expect(result.body.target.outcome).toBe('RECONCILIATION_REQUIRED');
   });
 
+  it.each(['absent', 'stale', 'bad-key', 'failed-with-stamp', 'delivered', 'case-bound', 'stamped-ledger'])('%s cannot start another delivery', async kind => {
+    const f = await seed({ notification: kind === 'absent' ? 'NONE' : 'FAILED', status: kind === 'stale' ? 'PENDING' : 'FAILED' });
+    if (kind === 'bad-key') await db.clientStatementDeliveryLedger.update({ where: { id: f.ledger.id }, data: { dedupeKey: 'wrong-' + f.key } });
+    if (kind === 'failed-with-stamp') await db.clientNotification.update({ where: { id: f.notification!.id }, data: { sentAt: new Date() } });
+    if (kind === 'delivered') await db.clientNotification.update({ where: { id: f.notification!.id }, data: { deliveredAt: new Date() } });
+    if (kind === 'case-bound') await db.clientNotification.update({ where: { id: f.notification!.id }, data: { caseId: f.caseId } });
+    if (kind === 'stamped-ledger') await db.clientStatementDeliveryLedger.update({ where: { id: f.ledger.id }, data: { sentAt: new Date() } });
+    const result = await noWrite(f, () => post(f.statement.id), kind === 'bad-key' ? 404 : 201);
+    if (kind !== 'bad-key') expect(result.body.target.outcome).toBe('RECONCILIATION_REQUIRED');
+    const summary = await app.get(ClientNotificationService).getNotificationOverview(tenant.tenantId, undefined, tenant.userId);
+    expect(summary.monthlyDeliveries?.find(r => r.statementId === f.statement.id)?.canRecover).toBe(false);
+  });
+
   it('recipient change is visible and cannot silently retarget the original delivery', async () => {
     const f = await seed({ notification: 'FAILED' }); await db.client.update({ where: { id: f.clientId }, data: { email: 'changed@example.test' } });
     const result = await noWrite(f, () => post(f.statement.id), 201); expect(result.body.target.reason).toBe('recipient-scope-changed');
@@ -237,6 +385,24 @@ describeDb('CL-R07 monthly PDF safe retry and reconciliation (real HTTP / dispos
       periodKey: '2000-01', dedupeKey: `invalid-other-period:${f.statement.id}`, recipientEmail: f.ledger.recipientEmail, status: 'FAILED', attempts: 1 } });
     await noWrite(f, () => post(f.statement.id), 404);
   });
+  it.each(['duplicate', 'delivered', 'replaced'])('after claim, %s evidence never permits a send', async change => {
+    const f = await seed({ notification: 'FAILED' });
+    office.getOfficeIdentity.mockImplementationOnce(async () => {
+      if (change === 'delivered') {
+        await db.clientNotification.update({ where: { id: f.notification!.id }, data: { status: 'DELIVERED' } });
+      } else {
+        if (change === 'replaced') await db.clientNotification.delete({ where: { id: f.notification!.id } });
+        await db.clientNotification.create({ data: { tenantId: tenant.tenantId, clientId: f.clientId,
+          channel: 'EMAIL', type: 'STATEMENT_READY', body: 'new attempt', status: 'FAILED', dedupeKey: f.key, sentById: tenant.userId } });
+      }
+      return { name: 'CI CL-R07' };
+    });
+    const result = await post(f.statement.id);
+    expect(result.body.target.outcome).toBe('RECONCILIATION_REQUIRED');
+    expect(mail).not.toHaveBeenCalled();
+    expect((await state(f)).notifications.every(row => row.status === 'FAILED' || row.status === 'DELIVERED')).toBe(true);
+  });
+
   it('recipient changing after claim but before transport is rejected by the shared sender', async () => {
     const f = await seed({ notification: 'FAILED' }); office.getOfficeIdentity.mockImplementationOnce(async () => {
       await db.client.update({ where: { id: f.clientId }, data: { email: 'late-change@example.test' } }); return { name: 'CI CL-R07' };
@@ -270,8 +436,8 @@ describeDb('CL-R07 monthly PDF safe retry and reconciliation (real HTTP / dispos
     const pending = await seed({ notification: 'PENDING' }), sent = await seed({ notification: 'SENT' });
     const before = await state(pending), service = app.get(ClientNotificationService);
     const view = await service.getNotificationOverview(tenant.tenantId, undefined, tenant.userId);
-    expect(view.monthlyDeliveries.find(r => r.statementId === pending.statement.id)).toMatchObject({ state: 'RECONCILIATION_REQUIRED', canRecover: false });
-    expect(view.monthlyDeliveries.find(r => r.statementId === sent.statement.id)).toMatchObject({ state: 'RECONCILE_SENT', canRecover: true });
+    expect(view.monthlyDeliveries?.find(r => r.statementId === pending.statement.id)).toMatchObject({ state: 'RECONCILIATION_REQUIRED', canRecover: false });
+    expect(view.monthlyDeliveries?.find(r => r.statementId === sent.statement.id)).toMatchObject({ state: 'RECONCILE_SENT', canRecover: true });
     expect(JSON.stringify(view.monthlyDeliveries)).not.toContain('@example.test'); expect(JSON.stringify(view.monthlyDeliveries)).not.toContain('prior attempt');
     expect(await state(pending)).toEqual(before); expect(mail).not.toHaveBeenCalled();
   });

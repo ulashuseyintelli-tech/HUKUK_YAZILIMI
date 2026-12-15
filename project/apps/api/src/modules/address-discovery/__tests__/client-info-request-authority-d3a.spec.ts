@@ -49,6 +49,8 @@ function buildHarness(opts: { eligible?: boolean; emailOk?: boolean; requestFoun
         debtors: [{ debtor: { id: 'debtor-1', name: 'Borclu', identityNo: '11111111111' } }],
       }),
     },
+    user: { findFirst: jest.fn().mockResolvedValue({ id: 'user-1' }) },
+    $queryRaw: jest.fn().mockResolvedValue([{ id: REQUEST_ID }]),
     client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, displayName: 'Muvekkil', email: 'muvekkil@example.test' }) },
     office: { findFirst: jest.fn().mockResolvedValue({ name: 'Buro', phone: null, email: null }) },
     clientInfoRequest: {
@@ -61,6 +63,7 @@ function buildHarness(opts: { eligible?: boolean; emailOk?: boolean; requestFoun
         requestFound
           ? {
               id: REQUEST_ID,
+              caseId: CASE_ID,
               clientId: CLIENT_ID,
               tenantId: TENANT,
               emailTo: 'muvekkil@example.test',
@@ -145,7 +148,11 @@ describe('D-3a — gonderim komutlari WORKSPACE esiginde (ADMIN VEYA elevated)',
         });
         expectNoSend(h);
         expect(h.officeApproval.isApproverEligible).toHaveBeenCalledTimes(1);
-        expect(h.officeApproval.isApproverEligible).toHaveBeenCalledWith('user-1', TENANT);
+        if (op.commandType === CLIENT_WORKSPACE_COMMAND.INFO_REQUEST_REMINDER_SEND) {
+          expect(h.officeApproval.isApproverEligible).toHaveBeenCalledWith('user-1', TENANT, h.prisma);
+        } else {
+          expect(h.officeApproval.isApproverEligible).toHaveBeenCalledWith('user-1', TENANT);
+        }
       });
 
       it('cross-tenant aktor -> 403 TENANT_MISMATCH (ADMIN olsa bile); gonderim YOK', async () => {
@@ -161,8 +168,12 @@ describe('D-3a — gonderim komutlari WORKSPACE esiginde (ADMIN VEYA elevated)',
         await op.invoke(h, 'ADMIN');
         expect(h.emailProvider.send).toHaveBeenCalledTimes(1);
         expect(h.officeApproval.isApproverEligible).not.toHaveBeenCalled();
-        expect(h.audit.log).toHaveBeenCalledTimes(1);
-        expect(h.audit.log).toHaveBeenCalledWith(
+        const reminder = op.commandType === CLIENT_WORKSPACE_COMMAND.INFO_REQUEST_REMINDER_SEND;
+        expect(h.audit.log).toHaveBeenCalledTimes(reminder ? 0 : 1);
+        expect(h.audit.logInTransaction).toHaveBeenCalledTimes(reminder ? 1 : 0);
+        const entry = reminder ? h.audit.logInTransaction.mock.calls[0][1] : h.audit.log.mock.calls[0][0];
+        if (reminder) expect(h.audit.logInTransaction.mock.calls[0][0]).toBe(h.prisma);
+        expect(entry).toEqual(
           expect.objectContaining({
             tenantId: TENANT,
             userId: 'user-1',
@@ -176,10 +187,18 @@ describe('D-3a — gonderim komutlari WORKSPACE esiginde (ADMIN VEYA elevated)',
 
       it('elevated USER -> gonderim calisir + TEK audit', async () => {
         const h = buildHarness({ eligible: true });
+        const tx = { ...h.prisma };
+        h.prisma.$transaction.mockImplementationOnce((run: (db: AnyRecord) => unknown) => run(tx));
         await op.invoke(h, 'USER');
         expect(h.emailProvider.send).toHaveBeenCalledTimes(1);
         expect(h.officeApproval.isApproverEligible).toHaveBeenCalledTimes(1);
-        expect(h.audit.log).toHaveBeenCalledTimes(1);
+        const reminder = op.commandType === CLIENT_WORKSPACE_COMMAND.INFO_REQUEST_REMINDER_SEND;
+        expect(h.audit.log).toHaveBeenCalledTimes(reminder ? 0 : 1);
+        expect(h.audit.logInTransaction).toHaveBeenCalledTimes(reminder ? 1 : 0);
+        if (reminder) {
+          expect(h.officeApproval.isApproverEligible.mock.calls[0][2]).toBe(tx);
+          expect(h.audit.logInTransaction.mock.calls[0][0]).toBe(tx);
+        }
       });
     });
   }
