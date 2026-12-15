@@ -1,3 +1,4 @@
+import { F03ReadGuard } from "../../common/f03-read.guard";
 import {
   Controller,
   Get,
@@ -70,7 +71,7 @@ export class ClientNotificationController {
 
   // E-posta gönder
   @Post("send-email")
-  @UseGuards(ViewerWriteDenyGuard)
+  @UseGuards(ViewerWriteDenyGuard, F03ReadGuard)
   sendEmail(
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,
@@ -88,7 +89,7 @@ export class ClientNotificationController {
 
   // SMS gönder
   @Post("send-sms")
-  @UseGuards(ViewerWriteDenyGuard)
+  @UseGuards(ViewerWriteDenyGuard, F03ReadGuard)
   sendSms(
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,
@@ -181,14 +182,14 @@ export class ClientNotificationController {
 
   // SMTP bağlantı testi
   @Post("test-smtp")
-  @UseGuards(ViewerWriteDenyGuard)
+  @UseGuards(ViewerWriteDenyGuard, F03ReadGuard)
   testSmtpConnection(@CurrentUser("tenantId") tenantId: string) {
     return this.service.testSmtpConnection(tenantId);
   }
 
   // SMS bağlantı testi
   @Post("test-sms")
-  @UseGuards(ViewerWriteDenyGuard)
+  @UseGuards(ViewerWriteDenyGuard, F03ReadGuard)
   testSmsConnection(@CurrentUser("tenantId") tenantId: string) {
     return this.service.testSmsConnection(tenantId);
   }
@@ -197,7 +198,7 @@ export class ClientNotificationController {
   // ADMIN gate + confirm zorunlu (yanlışlıkla gerçek gönderimi engeller). Mevcut send yolu kullanılır;
   // sonuç ClientNotification'a loglanır ve "Son Gönderimler"de Test etiketiyle görünür.
   @Post("test-send")
-  @UseGuards(ViewerWriteDenyGuard)
+  @UseGuards(ViewerWriteDenyGuard, F03ReadGuard)
   async testSend(
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,
@@ -229,7 +230,7 @@ export class ClientNotificationController {
 
   // Toplu e-posta gönder
   @Post("bulk-email")
-  @UseGuards(ViewerWriteDenyGuard)
+  @UseGuards(ViewerWriteDenyGuard, F03ReadGuard)
   sendBulkEmail(
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,

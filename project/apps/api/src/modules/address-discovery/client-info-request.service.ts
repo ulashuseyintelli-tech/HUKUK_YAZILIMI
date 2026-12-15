@@ -1,3 +1,4 @@
+import { limited } from '../../common/f03-boundary';
 import { ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException, BadRequestException, ConflictException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { EmailProviderService } from '../notification/email-provider.service';
@@ -707,7 +708,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       },
       orderBy: { sentAt: 'desc' },
     });
-    const sameTenant = actor?.tenantId === tenantId;
+    const sameTenant = !limited && actor?.tenantId === tenantId;
     const operational = sameTenant && decideClientOperationalCommand({ userId: actor?.userId, role: actor?.role }).allowed;
     const coarseSend = sameTenant && decideClientWorkspaceCommand({ userId: actor?.userId, role: actor?.role, elevatedAuthority: false }).allowed;
     const elevated = operational && !coarseSend && rows.length > 0

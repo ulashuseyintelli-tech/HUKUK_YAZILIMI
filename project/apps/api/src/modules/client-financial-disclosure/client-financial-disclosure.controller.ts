@@ -1,3 +1,5 @@
+import { CanActivate, Injectable } from '@nestjs/common';
+import { limited } from '../../common/f03-boundary';
 import {
   Body,
   Controller,
@@ -31,6 +33,15 @@ import {
   CreateClientFinancialDisclosureCorrectionDto,
 } from './dto/client-financial-disclosure.dto';
 
+// The limited database role has no read or write access to disclosure tables.
+@Injectable()
+class FinancialDisclosureAccessGuard implements CanActivate {
+  canActivate(): boolean {
+    if (limited) throw new ForbiddenException({ code: 'F03_READ_ONLY' });
+    return true;
+  }
+}
+
 /**
  * Financial Disclosure approval/publication HTTP adapter.
  *
@@ -39,7 +50,7 @@ import {
  * provider allowlist ve conditional-update kuralları servislerin canonical uygulamasında kalır.
  */
 @Controller('client-financial-disclosures')
-@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
+@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard, FinancialDisclosureAccessGuard)
 export class ClientFinancialDisclosureController {
   constructor(
     private readonly approval: ClientFinancialDisclosureApprovalService,

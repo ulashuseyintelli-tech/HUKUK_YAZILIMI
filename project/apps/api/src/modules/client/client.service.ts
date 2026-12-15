@@ -734,9 +734,7 @@ export class ClientService {
               channel: true,
               status: true,
               caseId: true,
-              notificationId: true,
-              attemptCount: true,
-              createdAt: true,
+              ...(!f03.limited && { notificationId: true, attemptCount: true, createdAt: true }),
               updatedAt: true,
             },
           })
@@ -748,13 +746,10 @@ export class ClientService {
             take: scanTake,
             select: {
               id: true,
-              requestedDocumentCodes: true,
-              templateCode: true,
               channel: true,
               status: true,
               caseId: true,
-              notificationId: true,
-              attemptCount: true,
+              ...(!f03.limited && { requestedDocumentCodes: true, templateCode: true, notificationId: true, attemptCount: true }),
               sentAt: true,
               createdAt: true,
               updatedAt: true,
@@ -1461,8 +1456,10 @@ export class ClientService {
       caseId: row.caseId ?? null,
       metadataSafe: {
         channel: row.channel ?? null,
-        notificationId: row.notificationId ?? null,
-        attemptCount: safeCount(row.attemptCount),
+        ...(!f03.limited && {
+          notificationId: row.notificationId ?? null,
+          attemptCount: safeCount(row.attemptCount),
+        }),
       },
     };
   }
@@ -1481,10 +1478,12 @@ export class ClientService {
       caseId: row.caseId ?? null,
       metadataSafe: {
         channel: row.channel ?? null,
-        templateCode: row.templateCode ?? null,
-        documentCodes: safeStringList(row.requestedDocumentCodes),
-        notificationId: row.notificationId ?? null,
-        attemptCount: safeCount(row.attemptCount),
+        ...(!f03.limited && {
+          templateCode: row.templateCode ?? null,
+          documentCodes: safeStringList(row.requestedDocumentCodes),
+          notificationId: row.notificationId ?? null,
+          attemptCount: safeCount(row.attemptCount),
+        }),
       },
     };
   }

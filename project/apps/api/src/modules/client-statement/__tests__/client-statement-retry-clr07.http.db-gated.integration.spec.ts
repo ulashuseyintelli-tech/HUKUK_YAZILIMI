@@ -1,4 +1,10 @@
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import { ClientBankAccountController } from '../../client/client-bank-account.controller';
+import { ClientFinancialDisclosureController } from '../../client-financial-disclosure/client-financial-disclosure.controller';
+import { ClientIntelStatementController } from '../../client-intel-statement/client-intel-statement.controller';
+import { ClientIntakeLinkController } from '../../client-intake-link/client-intake-link.controller';
+import { ClientApprovalController } from '../../client-approval/client-approval.controller';
+import { AddressDiscoveryController } from '../../address-discovery/address-discovery.controller';
 import { limited } from '../../../common/f03-boundary';
 import { ClientNotificationController } from '../../client-notification/client-notification.controller';
 import { ClientNotificationHistoryAccessService } from '../../client-notification/client-notification-history-access.service';
@@ -64,12 +70,15 @@ if (limited) {
         return true;
       } };
       const retry = jest.fn();
-      const mod = await Test.createTestingModule({ controllers: [ClientNotificationController, ClientStatementController],
+      const mod = await Test.createTestingModule({ controllers: [ClientNotificationController, ClientStatementController,
+          ClientApprovalController, ClientIntakeLinkController, ClientBankAccountController, ClientIntelStatementController,
+          ClientFinancialDisclosureController, AddressDiscoveryController],
         providers: [ClientNotificationService, { provide: PrismaService, useValue: prisma }, { provide: OfficeService, useValue: office },
           { provide: OfficeApprovalService, useValue: { isApproverEligible: async () => true } },
           { provide: ClientNotificationAuthorityAdapter, useValue: {} }, { provide: ClientNotificationHistoryAccessService, useValue: {} },
           { provide: ClientStatementService, useValue: {} },
           { provide: ClientStatementMonthlyDeliveryService, useValue: { retryDeliveryForActor: retry, runMonthlyDelivery: retry } }] })
+        .useMocker(() => ({}))
         .overrideGuard(AuthGuard('jwt')).useValue(identity).overrideGuard(JwtAuthGuard).useValue(identity).compile();
       const app = mod.createNestApplication();
       try {
@@ -80,6 +89,12 @@ if (limited) {
         expect(response.body.data).not.toHaveProperty('monthlyDeliveries');
         for (const part of ['example/monthly-delivery/retry', 'monthly-delivery/run-now']) {
           const denied = await http.post('/client-statements/' + part).expect(403);
+          expect(denied.body.code).toBe('F03_READ_ONLY');
+        }
+        for (const part of ['client-notifications/bulk-email', 'client-notifications/test-smtp', 'clients/example/bank-accounts',
+          'address-discovery/client-info-request/one/reminder', 'client-approvals/one/send',
+          'client-intel-statements/one/retract', 'client-intake-links/case/example', 'client-financial-disclosures/one/retry-publication']) {
+          const denied = await http.post('/' + part).expect(403);
           expect(denied.body.code).toBe('F03_READ_ONLY');
         }
         expect(queries.length).toBeGreaterThan(0);

@@ -1,3 +1,4 @@
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import { Body, Controller, Get, Param, Post, Put, Request, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ClientBankAccountService } from './client-bank-account.service';
@@ -6,7 +7,7 @@ import { CreateClientBankAccountDto, UpdateClientBankAccountDto } from './dto/cl
 interface AuthRequest { user: { id: string; tenantId: string } }
 
 @Controller('clients/:clientId/bank-accounts')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, F03ReadGuard)
 export class ClientBankAccountController {
   constructor(private readonly accounts: ClientBankAccountService) {}
 
