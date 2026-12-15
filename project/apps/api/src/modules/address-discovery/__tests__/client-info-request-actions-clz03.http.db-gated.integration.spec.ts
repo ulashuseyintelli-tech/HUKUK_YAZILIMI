@@ -33,6 +33,7 @@ describeDb('CL-Z03 existing info-request actions (HTTP + disposable DB)', () => 
   const admin = `clz03-admin-${s}`, ordinary = `clz03-user-${s}`, elevated = `clz03-elevated-${s}`;
   const viewer = `clz03-viewer-${s}`, outsider = `clz03-outsider-${s}`, foreign = `clz03-foreign-${s}`, inactive = `clz03-inactive-${s}`;
   let http: INestApplication;
+  let reminderFault: 'audit' | 'counter' | undefined;
   let failAudit = false, auditFailureHits = 0, providerCalls = 0;
   let barrierId: string | null = null, reads = 0, release = () => {};
   let barrier: Promise<void> = Promise.resolve();
@@ -41,7 +42,11 @@ describeDb('CL-Z03 existing info-request actions (HTTP + disposable DB)', () => 
     const row = await query(args);
     if (barrierId && args.where?.id === barrierId) { if (++reads === 2) release(); await barrier; }
     return row;
+  }, async update({ args, query }) {
+    if (reminderFault === 'counter' && args.data.reminderSentAt) throw new Error('synthetic counter fault');
+    return query(args);
   } }, auditLog: { async create({ args, query }) {
+    if (reminderFault === 'audit' && args.data.action === 'CLIENT_WORKSPACE_COMMAND') throw new Error('synthetic audit fault');
     if (failAudit && args.data.action === 'CLIENT_INFO_REQUEST_STATUS') {
       auditFailureHits++;
       throw new Error('isolated CL-Z03 audit write fault');
@@ -261,6 +266,20 @@ describeDb('CL-Z03 existing info-request actions (HTTP + disposable DB)', () => 
       .set('x-test-user', ordinary).send({}).expect(409);
     expect(await prisma.clientInfoRequest.findUniqueOrThrow({ where: { id: row.id } })).toEqual(saved);
     expect(await prisma.auditLog.count({ where: { tenantId: tenant } })).toBe(1);
+  });
+
+  it.each(['counter', 'audit'] as const)('post-acceptance %s failure is indeterminate, atomic and never retried', async fault => {
+    const row = await seed();
+    reminderFault = fault;
+    try {
+      const response = await request(http.getHttpServer()).post(path(row.id, 'reminder')).set('x-test-user', admin);
+      expect(providerCalls).toBe(1);
+      expect(response.status).toBe(503);
+      expect(response.body.reasonCode).toBe('CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE');
+      expect(JSON.stringify(response.body)).not.toContain('synthetic');
+      expect(await prisma.clientInfoRequest.findUniqueOrThrow({ where: { id: row.id } })).toEqual(row);
+      expect(await prisma.auditLog.count({ where: { tenantId: tenant } })).toBe(0);
+    } finally { reminderFault = undefined; }
   });
 
   it('only one reminder for overlapping attempts read from the same request version', async () => {

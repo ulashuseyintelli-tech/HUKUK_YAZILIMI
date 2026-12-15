@@ -517,28 +517,42 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     }
     // Keep the workspace command's explicit tenant mismatch response.
     if (actor?.tenantId === tenantId) await this.assertActionScope(this.prisma, tenantId, actor, owner, scope);
-    return runAuthorizedClientWorkspaceCommand(
-      this.workspaceCommandDeps(),
-      actor,
-      { tenantId, clientId: owner.clientId, commandType: CLIENT_WORKSPACE_COMMAND.INFO_REQUEST_REMINDER_SEND },
-      () => this.prisma.$transaction(async tx => {
-        // Serialize this request only. A concurrent sender must not queue a second
-        // provider call after the winner completes. Never retry the provider on error.
-        const locked = await tx.$queryRaw<{ id: string }[]>`
-          SELECT id FROM "ClientInfoRequest" WHERE id = ${requestId} AND "tenantId" = ${tenantId}
-          FOR UPDATE SKIP LOCKED`;
-        if (locked.length !== 1) throw new ConflictException('Bilgi talebi değişti; güncel kaydı kontrol edin.');
-        await this.assertActionScope(tx, tenantId, actor, owner, scope);
-        return this.sendReminderUnchecked(tx, tenantId, requestId, owner);
-      }, { timeout: 60_000 }),
-      (r: any) => ({ requestId, status: 'reminder_sent', reminderCount: r?.reminderCount ?? null }),
-    );
+    let accepted = false;
+    try {
+      return await this.prisma.$transaction(async tx => {
+        const deps = this.workspaceCommandDeps();
+        return runAuthorizedClientWorkspaceCommand(
+          { ...deps, auditLog: input => this.audit.logInTransaction(tx, input) },
+          actor,
+          { tenantId, clientId: owner.clientId, commandType: CLIENT_WORKSPACE_COMMAND.INFO_REQUEST_REMINDER_SEND },
+          async () => {
+            // Serialize this request only. A concurrent sender must not queue a second
+            // provider call after the winner completes. Never retry the provider on error.
+            const locked = await tx.$queryRaw<{ id: string }[]>`
+              SELECT id FROM "ClientInfoRequest" WHERE id = ${requestId} AND "tenantId" = ${tenantId}
+              FOR UPDATE SKIP LOCKED`;
+            if (locked.length !== 1) throw new ConflictException('Bilgi talebi değişti; güncel kaydı kontrol edin.');
+            await this.assertActionScope(tx, tenantId, actor, owner, scope);
+            return this.sendReminderUnchecked(tx, tenantId, requestId, owner, () => { accepted = true; });
+          },
+          r => ({ requestId, status: 'reminder_sent', reminderCount: r.reminderCount }),
+        );
+      }, { timeout: 60_000 });
+    } catch (error) {
+      if (!accepted) throw error;
+      // SMTP acceptance cannot be rolled back with the counter and audit.
+      throw new ServiceUnavailableException({
+        reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE',
+        message: 'Sağlayıcı hatırlatmayı kabul etti. Kayıt sonucu doğrulanamadı. Yeniden göndermeden önce alıcıyla teyit edin.',
+      });
+    }
   }
 
   /** Hatırlatma gövdesi — yetki KARARI YOKTUR; yalnız `sendReminder()` çağırır. */
   private async sendReminderUnchecked(
     tx: Prisma.TransactionClient, tenantId: string, requestId: string,
     owner: { clientId: string; caseId: string; updatedAt: Date; reminderCount: number },
+    onAccepted: () => void,
   ) {
     const request = await tx.clientInfoRequest.findFirst({
       where: { id: requestId, tenantId, ...owner },
@@ -613,7 +627,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       );
     }
 
-    // Güncelle
+    onAccepted();
     const updated = await tx.clientInfoRequest.update({
       where: { id: requestId },
       data: {

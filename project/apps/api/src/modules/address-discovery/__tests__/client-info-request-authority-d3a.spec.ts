@@ -164,8 +164,12 @@ describe('D-3a — gonderim komutlari WORKSPACE esiginde (ADMIN VEYA elevated)',
         await op.invoke(h, 'ADMIN');
         expect(h.emailProvider.send).toHaveBeenCalledTimes(1);
         expect(h.officeApproval.isApproverEligible).not.toHaveBeenCalled();
-        expect(h.audit.log).toHaveBeenCalledTimes(1);
-        expect(h.audit.log).toHaveBeenCalledWith(
+        const reminder = op.commandType === CLIENT_WORKSPACE_COMMAND.INFO_REQUEST_REMINDER_SEND;
+        expect(h.audit.log).toHaveBeenCalledTimes(reminder ? 0 : 1);
+        expect(h.audit.logInTransaction).toHaveBeenCalledTimes(reminder ? 1 : 0);
+        const entry = reminder ? h.audit.logInTransaction.mock.calls[0][1] : h.audit.log.mock.calls[0][0];
+        if (reminder) expect(h.audit.logInTransaction.mock.calls[0][0]).toBe(h.prisma);
+        expect(entry).toEqual(
           expect.objectContaining({
             tenantId: TENANT,
             userId: 'user-1',
@@ -182,7 +186,9 @@ describe('D-3a — gonderim komutlari WORKSPACE esiginde (ADMIN VEYA elevated)',
         await op.invoke(h, 'USER');
         expect(h.emailProvider.send).toHaveBeenCalledTimes(1);
         expect(h.officeApproval.isApproverEligible).toHaveBeenCalledTimes(1);
-        expect(h.audit.log).toHaveBeenCalledTimes(1);
+        const reminder = op.commandType === CLIENT_WORKSPACE_COMMAND.INFO_REQUEST_REMINDER_SEND;
+        expect(h.audit.log).toHaveBeenCalledTimes(reminder ? 0 : 1);
+        expect(h.audit.logInTransaction).toHaveBeenCalledTimes(reminder ? 1 : 0);
       });
     });
   }
