@@ -520,9 +520,11 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     let accepted = false;
     try {
       return await this.prisma.$transaction(async tx => {
-        const deps = this.workspaceCommandDeps();
         return runAuthorizedClientWorkspaceCommand(
-          { ...deps, auditLog: input => this.audit.logInTransaction(tx, input) },
+          {
+            isApproverEligible: (userId, actorTenantId) => this.officeApproval.isApproverEligible(userId, actorTenantId, tx),
+            auditLog: input => this.audit.logInTransaction(tx, input),
+          },
           actor,
           { tenantId, clientId: owner.clientId, commandType: CLIENT_WORKSPACE_COMMAND.INFO_REQUEST_REMINDER_SEND },
           async () => {
