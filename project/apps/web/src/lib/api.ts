@@ -2247,7 +2247,7 @@ class ApiClient {
     if (filters?.startDate) params.set('startDate', filters.startDate);
     if (filters?.endDate) params.set('endDate', filters.endDate);
     const query = params.toString() ? `?${params}` : '';
-    return this.request<PersonelReport[]>(`/reports/personel${query}`);
+    return this.request<import("./work-distribution-api").PersonelReportResponse>(`/reports/personel${query}`);
   }
 
   async getRiskReport(riskId?: string) {
@@ -4481,17 +4481,7 @@ export interface ClientReport {
   byRisk: Array<{ risk: string; color?: string; count: number; totalAmount: number }>;
 }
 
-export interface PersonelReport {
-  personel: string;
-  personelId: string;
-  totalCases: number;
-  closedCases: number;
-  totalCollection: number;
-  closureRate: number;
-  // M2-G5b: gerçek kişi (LAWYER/STAFF) vs legacy (LEGACY_USER) ayrımı. Eski response'larda yok → opsiyonel.
-  ownerType?: "LAWYER" | "STAFF" | "LEGACY_USER";
-  ownerId?: string;
-}
+export type PersonelReport = import("./work-distribution-api").PersonelReportResponse["data"][number];
 
 export interface RiskReport {
   summary: Array<{ risk: string; color?: string; count: number; totalAmount: number }>;

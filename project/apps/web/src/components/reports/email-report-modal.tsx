@@ -14,7 +14,6 @@ const REPORT_TYPES = [
   { id: 'collection', name: 'Tahsilat Raporu', description: 'Tahsilat detayları ve toplamları' },
   { id: 'client', name: 'Müvekkil Raporu', description: 'Müvekkil bazlı dosya ve tahsilat bilgileri' },
   { id: 'risk', name: 'Risk Analiz Raporu', description: 'Risk sınıflandırması ve dağılımı' },
-  { id: 'performance', name: 'Performans Raporu', description: 'Personel ve dosya performansı' },
   { id: 'expiring-poa', name: 'Vekalet Uyarı Raporu', description: 'Süresi dolacak vekaletler' },
 ];
 

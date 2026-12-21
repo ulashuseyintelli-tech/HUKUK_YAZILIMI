@@ -1,7 +1,7 @@
 /**
  * PR-K3 — Kategori bazlı görev performansı raporu (ham metrik).
  * Doğrular: (1) people YALNIZ MANUAL+completedByUserId, (2) AUTO_SYSTEM → system bloğu (kişiye değil),
- * (3) resolutionType=null → unattributed, (4) K1 köprüsü ile personType resolve, (5) avgCompletionHours.
+ * (3) resolutionType=null → unattributed, (4) K1 köprüsü ile personType resolve, (5) süre ve sıralama yok.
  */
 
 import { ReportService } from "../report.service";
@@ -31,13 +31,13 @@ const buildPrisma = () => ({
 });
 
 describe("ReportService.getTaskPerformanceReport", () => {
-  it("MANUAL→people, AUTO_SYSTEM→system, null→unattributed; personType ve avg doğru", async () => {
+  it("MANUAL→people, AUTO_SYSTEM→system, null→unattributed; kişi türü doğru, ortalama yok", async () => {
     const prisma = buildPrisma() as any;
     const svc = new ReportService(prisma, {} as any, {} as any);
 
     const res = await svc.getTaskPerformanceReport("t1", {});
 
-    // people: uA (3) önce, uB (1) sonra (count'a göre sıralı)
+    for (const row of res.people) expect(row).not.toHaveProperty('avgCompletionHours');
     expect(res.people).toHaveLength(2);
     const a = res.people[0];
     expect(a).toMatchObject({
@@ -45,12 +45,11 @@ describe("ReportService.getTaskPerformanceReport", () => {
       personType: "STAFF_MEMBER",
       displayName: "Ayşe Muhasebe",
       completedManualCount: 3,
-      avgCompletionHours: 4, // (2+4+6)/3
     });
     expect(a.byCategory).toEqual({ LEGAL_WORKFLOW: 2, OPERATIONAL_COMPLETENESS: 1 });
 
     const b = res.people[1];
-    expect(b).toMatchObject({ personId: "uB", personType: "USER_ONLY", displayName: "Beta User", completedManualCount: 1, avgCompletionHours: 10 });
+    expect(b).toMatchObject({ personId: "uB", personType: "USER_ONLY", displayName: "Beta User", completedManualCount: 1 });
 
     // AUTO_SYSTEM kişiye DEĞİL, system bloğunda
     expect(res.system).toEqual({ autoSystemCount: 1, byCategory: { LEGAL_WORKFLOW: 1, OPERATIONAL_COMPLETENESS: 0 } });
@@ -79,6 +78,6 @@ describe("ReportService.getTaskPerformanceReport", () => {
     const svc = new ReportService(prisma, {} as any, {} as any);
 
     const res = await svc.getTaskPerformanceReport("t1", {});
-    expect(res.people[0]).toMatchObject({ personId: "uA", personType: "LAWYER", displayName: "Av. Cem Ortak" });
+    expect(res.people.find(p => p.personId === "uA")).toMatchObject({ personId: "uA", personType: "LAWYER", displayName: "Av. Cem Ortak" });
   });
 });
