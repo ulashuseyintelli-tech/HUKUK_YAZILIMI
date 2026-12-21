@@ -148,6 +148,8 @@ const NON_RUNTIME_ALLOWLIST: readonly string[] = [
   // C14-R2-R01 CLI env-loading harness'ı: yalnız kendi `owp-cli-env-*` fixture'ını kurar ve
   // siler; membership/anchor yazımı CLI'ın KENDİ primitive yolundan olur, testten DEĞİL.
   'modules/office/work-pool/__tests__/office-work-pool-anchor-catchup-cli.db-gated.integration.spec.ts',
+  // F05: yalnız sentetik ayrılış, gelecekte başlayacak üyelik ve geçmiş dönem fixture'ları.
+  'modules/task/__tests__/assignment-pool-lifecycle.db-gated.integration.spec.ts',
   // Bu guard'ın kendisi: kalıp literalleri kaynakta geçtiği için kendini eşler.
   'modules/office/work-pool/__tests__/office-work-pool-writer.static-guard.spec.ts',
 ];
@@ -198,7 +200,7 @@ describe('OFFICE-WR01-B02 A4 — tek writer ve yapisal kilitler', () => {
     expect(clockCalls).toHaveLength(1);
     // Tek çağrı `readEffectiveAt` içindedir ve dönüşü tüm yazmalara BİR değişkenden dağıtılır.
     expect(MUTATION_SERVICE_SOURCE).toMatch(
-      /private async readEffectiveAt[\s\S]*?clock_timestamp\s*\(\s*\)/,
+      /private static async readEffectiveAt[\s\S]*?clock_timestamp\s*\(\s*\)/,
     );
   });
 
@@ -213,6 +215,9 @@ describe('OFFICE-WR01-B02 A4 — tek writer ve yapisal kilitler', () => {
     const firstLock = body.indexOf('FOR UPDATE');
     expect(firstTxCall).toBeGreaterThan(-1);
     expect(body.slice(firstTxCall, firstLock)).toContain('$queryRaw');
+    const departure = MUTATION_SERVICE_SOURCE.slice(MUTATION_SERVICE_SOURCE.indexOf('static async beginDepartureInTx('));
+    expect(departure).toMatch(/^[^{}]*\{\s*const \[office\] = await tx\.\$queryRaw[\s\S]*?FOR UPDATE[\s\S]*?readEffectiveAt\(tx\)/);
+    expect(departure.match(/readEffectiveAt\(tx\)/g)).toHaveLength(1);
   });
 
   it('(6) retry bounded; sonsuz dongu ve recursive yeniden deneme YOKTUR', () => {
