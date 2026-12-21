@@ -52,10 +52,10 @@ export async function recordTransfer(
   }
 }
 
-/** Çağrıldığı yerler: OfficeLifecycleService.transfer. Kişiler, dosyalar, görevler ve üyelikler kilitlidir. */
+/** Çağrıldığı yerler: OfficeLifecycleService.transfer ve AbsenceTransferService.transfer. Kişiler, dosyalar, görevler ve üyelikler kilitlidir. */
 export async function applyTransfers(
   tx: Tx, input: LifecycleRequest & Person, command: TransferCommand, items: OpenWorkItem[],
-  assignment: TaskAssignmentService, owners: ResponsibleCandidatesService,
+  assignment: TaskAssignmentService, owners: ResponsibleCandidatesService, reason: "OFFBOARDING" | "MANUAL",
 ): Promise<Result> {
   const { tenantId, actorUserId, cardId, cardType, userId } = input;
   const transfers = items.filter(item => item.resolution === "TRANSFER");
@@ -98,7 +98,7 @@ export async function applyTransfers(
       if (!userId || (target && !nextAssigneeId)) throw new BadRequestException("Etkin hesaplı bir devralan seçin.");
       const result = await assignment.assignInTx(tx, {
         tenantId, actorUserId, taskId: id, nextAssigneeId, expectedAssigneeId: userId,
-        reason: "OFFBOARDING", reasonRef: command.requestId,
+        reason, reasonRef: command.requestId,
       });
       if (!result.changed) refresh();
       if (!nextAssigneeId) unassigned++;

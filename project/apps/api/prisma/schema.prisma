@@ -335,6 +335,9 @@ model WorkflowTemplate {
 }
 
 model User {
+  substituteAbsences PersonAbsence[] @relation("AbsenceSubstitute")
+  createdAbsences    PersonAbsence[] @relation("AbsenceCreator")
+  cancelledAbsences  PersonAbsence[] @relation("AbsenceCancellation")
   assignmentMemberships AssignmentPoolMember[]
   delegatedApprovals ApprovalDelegation[] @relation("ApprovalDelegator")
   receivedApprovals  ApprovalDelegation[] @relation("ApprovalDelegate")
@@ -2554,6 +2557,7 @@ model Court {
 // ==================== BÜRO BİLGİLERİ ====================
 
 model Office {
+  personAbsences PersonAbsence[]
   assignmentPools AssignmentPool[]
   approvalDelegations ApprovalDelegation[]
 
@@ -2679,6 +2683,7 @@ model OfficeBankAccount {
 // ==================== AVUKAT ====================
 
 model Lawyer {
+  personAbsences PersonAbsence[]
   id       String  @id @default(cuid())
   tenantId String
   tenant   Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -4688,6 +4693,7 @@ enum StaffType {
 
 // Ofis Personeli (Avukat hariç tüm çalışanlar)
 model StaffMember {
+  personAbsences PersonAbsence[]
   id       String  @id @default(cuid())
   tenantId String
   officeId String?
@@ -11251,4 +11257,30 @@ model AssignmentPoolMember {
   @@unique([tenantId, poolId, id])
   @@unique([tenantId, poolId, userId])
   @@index([tenantId, userId, isActive])
+}
+
+/// İstanbul takviminde başlangıç dahil, işe dönüş günü hariç. Öneri yetki devretmez.
+model PersonAbsence {
+  id               String    @id @default(cuid())
+  tenantId         String
+  lawyerId         String?
+  staffMemberId    String?
+  startsAt         DateTime  @db.Date
+  endsAt           DateTime? @db.Date
+  substituteUserId String?
+  createdById      String
+  cancelledAt      DateTime?
+  cancelledById    String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  office      Office       @relation(fields: [tenantId], references: [tenantId], onDelete: Restrict, onUpdate: Restrict)
+  lawyer      Lawyer?      @relation(fields: [lawyerId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict)
+  staffMember StaffMember? @relation(fields: [staffMemberId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  substitute  User?        @relation("AbsenceSubstitute", fields: [substituteUserId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict)
+  createdBy   User         @relation("AbsenceCreator", fields: [createdById, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict)
+  cancelledBy User?        @relation("AbsenceCancellation", fields: [cancelledById, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([tenantId, lawyerId, startsAt])
+  @@index([tenantId, staffMemberId, startsAt])
 }

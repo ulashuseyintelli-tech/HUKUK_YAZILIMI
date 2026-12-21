@@ -727,6 +727,15 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /pdf/generate", "DOSYA_DISI", "gövdeden üretim"],
     ["POST /pdf/generate-table", "DOSYA_DISI", "gövdeden üretim"],
   ],
+  "person-absence/person-absence.controller.ts": [
+    ["GET /office-lifecycle/people/on-leave", "DOSYA_DISI", "yalnız izinli kart kimlikleri"],
+    ["GET /office-lifecycle/people/me/absences", "DOSYA_DISI", "kendi izin dönemleri, devir geçmişi yok"],
+    ["GET /office-lifecycle/people/:type/:id/absences", "BASKA_KAPI", "kişi veya yönetici, geçmişte AbsenceTransferService.history dosya kapsamı"],
+    ["POST /office-lifecycle/people/:type/:id/absences", "YAZIM", ""],
+    ["POST /office-lifecycle/people/:type/:id/absences/:absenceId/cancel", "YAZIM", ""],
+    ["GET /office-lifecycle/people/:type/:id/absences/:absenceId/open-work", "KAPILI_ICERDE", "person-absence/absence-transfer.service.ts::openWork"],
+    ["POST /office-lifecycle/people/:type/:id/absences/:absenceId/transfer", "YAZIM", ""],
+  ],
   "poa/poa.controller.ts": [
     ["GET /poa/:id/cases", "BASKA_KAPI", "Mevcut POA okuma yetkisi + her hedefte K16 canonical CaseClient ve aktör-dosya kapsamı; yalnız yetkili dosya bağlantıları"],
     ["GET /poa/:id/case-candidates", "BASKA_KAPI", "Mevcut POA okuma yetkisi + K16 canonical CaseClient ve aktör-dosya kapsamıyla sayfalı adaylar"],
