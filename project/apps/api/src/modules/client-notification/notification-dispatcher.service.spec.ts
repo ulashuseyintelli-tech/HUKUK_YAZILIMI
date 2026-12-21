@@ -3,6 +3,13 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { ClientNotificationService } from './client-notification.service';
 import { MessageTemplateService } from '@/modules/message-template/message-template.service';
 import { NotificationDispatcherService, DispatchInput } from './notification-dispatcher.service';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { UnresolvedTemplateTokenError } from '@/modules/message-template/message-template.service';
+import { assertClientObjectScope } from '../client/client-object-scope';
+
+// F07 R03 PR-7: resendForActor'ın müvekkil kapsam denetimi bu saf dosyada ölçülmez (gerçek
+// PostgreSQL eşi: client-notification-f07-write-paths.http.db-gated.integration.spec.ts).
+jest.mock('../client/client-object-scope', () => ({ assertClientObjectScope: jest.fn(async () => undefined) }));
 
 const TENANT = 'tenant-1';
 const USER = 'user-1';
@@ -179,6 +186,137 @@ describe('NotificationDispatcherService (G4 atomik claim/reclaim)', () => {
       expect(res.status).toBe('failed');
       expect(mockClientNotification.claimNotificationSlot).not.toHaveBeenCalled();
       expect(mockClientNotification.sendEmail).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('F07 PR-7 — çözülemeyen alan ayrı neden koduyla bildirilir (gönderim yok)', () => {
+    it('render UnresolvedTemplateTokenError → failed + TEMPLATE_FIELD_UNRESOLVED + alan ADLARI; onay/claim/send çağrılmaz', async () => {
+      const expenseApproval: any = { prepare: jest.fn(), reconcile: jest.fn(), begin: jest.fn() };
+      const withApproval = new NotificationDispatcherService(mockPrisma, mockClientNotification, mockTemplate, expenseApproval);
+      mockTemplate.renderTemplate.mockImplementation(() => {
+        throw new UnresolvedTemplateTokenError(['aEksik', 'zEksik']);
+      });
+
+      const res = await withApproval.dispatch(TENANT, USER, baseInput);
+
+      expect(res).toMatchObject({
+        status: 'failed',
+        dedupeKey: DEDUPE,
+        failureCode: 'TEMPLATE_FIELD_UNRESOLVED',
+        unresolvedTokens: ['aEksik', 'zEksik'],
+      });
+      expect(res.notificationId).toBeUndefined();
+      expect(expenseApproval.prepare).not.toHaveBeenCalled();
+      expect(mockClientNotification.claimNotificationSlot).not.toHaveBeenCalled();
+      expect(mockClientNotification.reclaimFailedNotificationSlot).not.toHaveBeenCalled();
+      expect(mockClientNotification.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('force=true iken de aynı: reclaim ve send çağrılmaz', async () => {
+      mockTemplate.renderTemplate.mockImplementation(() => {
+        throw new UnresolvedTemplateTokenError(['eksik']);
+      });
+      const res = await service.dispatch(TENANT, USER, { ...baseInput, force: true });
+      expect(res).toMatchObject({ status: 'failed', failureCode: 'TEMPLATE_FIELD_UNRESOLVED', unresolvedTokens: ['eksik'] });
+      expect(mockClientNotification.reclaimFailedNotificationSlot).not.toHaveBeenCalled();
+      expect(mockClientNotification.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('eksik şablon (findByCode NotFound) FARKLI kalır: failureCode / unresolvedTokens YOK', async () => {
+      mockTemplate.findByCode.mockRejectedValue(new NotFoundException('Şablon bulunamadı: APPROVAL_REQUEST'));
+      const res = await service.dispatch(TENANT, USER, baseInput);
+      expect(res.status).toBe('failed');
+      expect(res).not.toHaveProperty('failureCode');
+      expect(res).not.toHaveProperty('unresolvedTokens');
+      expect(mockClientNotification.claimNotificationSlot).not.toHaveBeenCalled();
+    });
+
+    it('taşıyıcı hatası çözülemeyen alan sayılmaz: failureCode YOK', async () => {
+      mockClientNotification.claimNotificationSlot.mockResolvedValue({ kind: 'ACQUIRED', notificationId: 'claim-y' });
+      mockClientNotification.sendEmail.mockRejectedValue(new Error('sentetik taşıyıcı hatası'));
+      const res = await service.dispatch(TENANT, USER, baseInput);
+      expect(res.status).toBe('failed');
+      expect(res).not.toHaveProperty('failureCode');
+    });
+  });
+
+  describe('F07 PR-7 — resendForActor ekstre şablonunu kendi kuralları dışında göndermez', () => {
+    const neutral: DispatchInput = {
+      clientId: 'c-1', caseId: 'case-1', templateCode: 'OZEL_BILGI', type: 'GENEL_BILGILENDIRME',
+      tokens: {}, refType: 'Other', refId: 'ref-1',
+    };
+    const expectStatementRefusal = async (input: DispatchInput) => {
+      let caught: any;
+      try {
+        await service.resendForActor(TENANT, USER, input);
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBeInstanceOf(ForbiddenException);
+      expect(caught.getStatus()).toBe(403);
+      expect(caught.getResponse()).toEqual({ code: 'STATEMENT_SEND_DOMAIN_REQUIRED' });
+      expect(mockTemplate.renderTemplate).not.toHaveBeenCalled();
+      expect(mockClientNotification.claimNotificationSlot).not.toHaveBeenCalled();
+      expect(mockClientNotification.reclaimFailedNotificationSlot).not.toHaveBeenCalled();
+      expect(mockClientNotification.sendEmail).not.toHaveBeenCalled();
+    };
+
+    it.each([
+      ['templateCode STATEMENT_READY', { templateCode: 'STATEMENT_READY' }],
+      ['type STATEMENT_READY', { type: 'STATEMENT_READY' }],
+      ['refType ClientStatement', { refType: 'ClientStatement' }],
+      ['refType ClientStatementNativeSet', { refType: 'ClientStatementNativeSet' }],
+      ['templateCode STATEMENT_MONTHLY öneki', { templateCode: 'STATEMENT_MONTHLY:ClientStatement:x:2026-01' }],
+      ['templateCode STATEMENT_READY + force', { templateCode: 'STATEMENT_READY', force: true }],
+    ])('%s → 403 STATEMENT_SEND_DOMAIN_REQUIRED; kapsam ve şablon okunmadan', async (_label, patch) => {
+      await expectStatementRefusal({ ...neutral, ...patch });
+      expect(assertClientObjectScope).not.toHaveBeenCalled();
+      expect(mockTemplate.findByCode).not.toHaveBeenCalled();
+    });
+
+    it('nötr etiketli ama kategorisi STATEMENT_READY olan özel kodlu şablon → aynı 403 (kapsam denetiminden SONRA)', async () => {
+      mockTemplate.findByCode.mockResolvedValue({ id: 't-s', category: 'STATEMENT_READY', subject: 'K', body: 'G' });
+      await expectStatementRefusal(neutral);
+      expect(assertClientObjectScope).toHaveBeenCalledTimes(1);
+    });
+
+    it('masraf reddi önce ve değişmeden: EXPENSE_SEND_DOMAIN_REQUIRED', async () => {
+      await expect(
+        service.resendForActor(TENANT, USER, { ...neutral, templateCode: 'EXPENSE_REQUEST', refType: 'ClientStatement' }),
+      ).rejects.toMatchObject({ response: { code: 'EXPENSE_SEND_DOMAIN_REQUIRED' } });
+    });
+
+    it('ekstre dışı şablon geçer: dispatch yolu değişmedi → sent', async () => {
+      mockTemplate.findByCode.mockResolvedValue({ id: 't-i', category: 'CLIENT_INFO', subject: 'Konu', body: 'Merhaba' });
+      mockClientNotification.claimNotificationSlot.mockResolvedValue({ kind: 'ACQUIRED', notificationId: 'claim-i' });
+      mockClientNotification.sendEmail.mockResolvedValue({ notificationId: 'claim-i' });
+      const res = await service.resendForActor(TENANT, USER, neutral);
+      expect(res).toMatchObject({ status: 'sent', notificationId: 'claim-i' });
+    });
+
+    it('şablon yoksa ret üretilmez; dispatch eksik şablonu failed olarak bildirir (mevcut sözleşme)', async () => {
+      mockTemplate.findByCode.mockRejectedValue(new NotFoundException('Şablon bulunamadı: OZEL_BILGI'));
+      const res = await service.resendForActor(TENANT, USER, neutral);
+      expect(res.status).toBe('failed');
+      expect(mockClientNotification.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('şablon okuması beklenmeyen hata verirse yutulmaz (fail-closed): gönderim yok', async () => {
+      mockTemplate.findByCode.mockRejectedValue(new Error('sentetik okuma hatası'));
+      await expect(service.resendForActor(TENANT, USER, neutral)).rejects.toThrow('sentetik okuma hatası');
+      expect(mockClientNotification.claimNotificationSlot).not.toHaveBeenCalled();
+      expect(mockClientNotification.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('dispatch (ekstrenin kendi iç yolu) ETKİLENMEZ: STATEMENT_READY + ClientStatement → sent', async () => {
+      mockTemplate.findByCode.mockResolvedValue({ id: 't-s', category: 'STATEMENT_READY', subject: 'Konu', body: 'Merhaba' });
+      mockClientNotification.claimNotificationSlot.mockResolvedValue({ kind: 'ACQUIRED', notificationId: 'claim-s' });
+      mockClientNotification.sendEmail.mockResolvedValue({ notificationId: 'claim-s' });
+      const res = await service.dispatch(TENANT, USER, {
+        ...neutral, templateCode: 'STATEMENT_READY', type: 'STATEMENT_READY', refType: 'ClientStatement',
+        dedupeKey: 'STATEMENT_MONTHLY:ClientStatement:s-1:2026-01',
+      });
+      expect(res).toMatchObject({ status: 'sent', notificationId: 'claim-s' });
     });
   });
 });

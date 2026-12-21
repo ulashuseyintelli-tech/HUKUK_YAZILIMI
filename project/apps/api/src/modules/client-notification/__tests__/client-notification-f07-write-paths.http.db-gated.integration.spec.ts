@@ -1,0 +1,265 @@
+jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('pdf-poppler is stubbed in tests'); } }));
+
+import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import { AuthGuard } from '@nestjs/passport';
+import { Test } from '@nestjs/testing';
+import { PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import * as net from 'node:net';
+import * as request from 'supertest';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { PrismaService } from '../../../prisma/prisma.service';
+import { AuditService } from '../../audit/audit.service';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { MessageTemplateService } from '../../message-template/message-template.service';
+import { OfficeApprovalService } from '../../office-approval/office-approval.service';
+import { ClientNotificationAuthorityAdapter } from '../client-notification-authority.adapter';
+import { ClientNotificationHistoryAccessService } from '../client-notification-history-access.service';
+import { ClientNotificationController } from '../client-notification.controller';
+import { ClientNotificationService } from '../client-notification.service';
+import { NotificationDispatchController } from '../notification-dispatch.controller';
+import { NotificationDispatcherService } from '../notification-dispatcher.service';
+
+/**
+ * F07 R03 PR-7 — şablonun ikinci yazım yolu + ekstre şablonunun genel yeniden gönderimi.
+ *
+ * Ölçülen katman: gerçek HTTP (ValidationPipe üretim seçenekleri) → gerçek denetleyiciler ve kapılar
+ * (OfficeF01AuthorizationGuard, ViewerWriteDenyGuard, komut yetkisi adaptörü) → gerçek servisler →
+ * atılabilir PostgreSQL 16. Test ikamesi: kimlik (başlıktaki kullanıcı DB'den okunur) ve yalnız
+ * 127.0.0.1'de dinleyen sahte SMTP sayacı. Gerçek e-posta / dış servis yok; bütün veriler sentetik.
+ *
+ * 1) PUT /client-notifications/templates/:id — MessageTemplateService.update ile AYNI politika:
+ *    sistem şablonunda ad / etkinlik sessizce düşer, konu / gövde yazılır; büro kapsamı korunur.
+ * 2) POST /client-notifications/resend — ekstre şablonu (kod, tür, başvuru türü, kategori) kendi
+ *    teslim kuralları dışında gönderilemez: 403 STATEMENT_SEND_DOMAIN_REQUIRED, satır / gönderim yok.
+ */
+const url = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !url) throw new Error('F07-PR7 write paths: disposable TEST_DATABASE_URL is required in CI');
+const dbDescribe = url ? describe : describe.skip;
+
+dbDescribe('F07 PR-7 — şablon ikinci yazım yolu ve ekstre resend kapısı (HTTP + atılabilir DB + sahte SMTP)', () => {
+  jest.setTimeout(120_000);
+  let db: PrismaClient, app: INestApplication, templates: MessageTemplateService;
+  let tenantId: string, otherTenantId: string, clientId: string, outsideClientId: string, caseId: string, port: number;
+  let actorId: string;
+  const suffix = randomUUID().slice(0, 8);
+  const sockets = new Set<net.Socket>();
+  let attempts = 0;
+  const smtp = net.createServer(socket => {
+    sockets.add(socket); socket.on('close', () => sockets.delete(socket)); socket.on('error', () => undefined);
+    let buffer = '', data = false, auth = 0;
+    const reply = (s: string) => socket.write(s + '\r\n');
+    reply('220 localhost ESMTP');
+    socket.on('data', chunk => {
+      buffer += chunk.toString();
+      let end: number;
+      while ((end = buffer.indexOf('\r\n')) >= 0) {
+        const line = buffer.slice(0, end); buffer = buffer.slice(end + 2); const upper = line.toUpperCase();
+        if (data) { if (line === '.') { data = false; attempts++; reply('250 accepted'); } }
+        else if (auth) { if (auth === 1) { auth = 2; reply('334 UGFzc3dvcmQ6'); } else { auth = 0; reply('235 authenticated'); } }
+        else if (upper.startsWith('EHLO')) { socket.write('250-localhost\r\n250 AUTH PLAIN LOGIN\r\n'); }
+        else if (upper.startsWith('AUTH PLAIN')) reply('235 authenticated');
+        else if (upper.startsWith('AUTH LOGIN')) { auth = 1; reply('334 VXNlcm5hbWU6'); }
+        else if (upper === 'DATA') { data = true; reply('354 send data'); }
+        else if (upper === 'QUIT') { reply('221 bye'); socket.end(); }
+        else reply('250 ok');
+      }
+    });
+  });
+
+  const http = () => request(app.getHttpServer());
+  const put = (id: string, body: object) => http().put(`/client-notifications/templates/${id}`).set('x-test-user-id', actorId).send(body);
+  const resend = (body: object) => http().post('/client-notifications/resend').set('x-test-user-id', actorId).send(body);
+  const makeTemplate = (data: { code: string; category: string; isSystem: boolean; tenant?: string; subject?: string; body?: string }) =>
+    db.messageTemplate.create({ data: {
+      tenantId: data.tenant ?? tenantId, code: `${data.code}`, name: `Özgün ad ${data.code}`, category: data.category as never,
+      channel: 'EMAIL', subject: data.subject ?? 'Özgün konu', body: data.body ?? 'Özgün gövde', isActive: true, isSystem: data.isSystem,
+    } });
+  const row = (id: string) => db.messageTemplate.findUniqueOrThrow({
+    where: { id }, select: { tenantId: true, code: true, name: true, subject: true, body: true, isActive: true, isSystem: true, category: true },
+  });
+  const sideEffects = async () => ({
+    notifications: await db.clientNotification.count({ where: { tenantId } }),
+    commandAudits: await db.auditLog.count({ where: { tenantId, action: 'CLIENT_WORKSPACE_COMMAND' } }),
+    attempts,
+  });
+
+  beforeAll(async () => {
+    db = new PrismaClient({ datasources: { db: { url } } }); await db.$connect();
+    port = await new Promise<number>(resolve => smtp.listen(0, '127.0.0.1', () => resolve((smtp.address() as net.AddressInfo).port)));
+    tenantId = (await db.tenant.create({ data: { name: `f07p7-${suffix}`, slug: `f07p7-${suffix}` } })).id;
+    otherTenantId = (await db.tenant.create({ data: { name: `f07p7-other-${suffix}`, slug: `f07p7-other-${suffix}` } })).id;
+    const actor = await db.user.create({ data: { tenantId, email: `f07p7-admin-${suffix}@example.test`, name: 'Sentetik', surname: 'Yonetici', role: 'ADMIN' } });
+    actorId = actor.id;
+    const lawyer = await db.lawyer.create({ data: { tenantId, userId: actor.id, name: 'Sentetik', surname: 'Yonetici', tckn: '10000000146', lawyerRank: 'PARTNER' as never } });
+    clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', displayName: 'Sentetik Muvekkil', email: `f07p7-alici-${suffix}@example.test` } })).id;
+    outsideClientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', displayName: 'Sentetik Kapsam Disi', email: `f07p7-disi-${suffix}@example.test` } })).id;
+    caseId = (await db.case.create({ data: { tenantId, fileNumber: `f07p7-${suffix}`, type: 'GENERAL_EXECUTION', clientId } })).id;
+    await db.caseClient.create({ data: { caseId, clientId } });
+    await db.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
+
+    const prisma = db as unknown as PrismaService;
+    const audit = new AuditService(prisma);
+    const approval = new OfficeApprovalService(prisma, audit);
+    const office = { getFullSmtpSettings: async () => ({ smtpHost: '127.0.0.1', smtpPort: port, smtpUser: 'fixture@example.test', smtpPass: 'disposable-only', smtpSecure: false }) };
+    const transport = new ClientNotificationService(prisma, office as never);
+    templates = new MessageTemplateService(prisma);
+    const dispatcher = new NotificationDispatcherService(prisma, transport, templates);
+    const identity: CanActivate = { canActivate: async (ctx: ExecutionContext) => {
+      const req = ctx.switchToHttp().getRequest(); const user = await db.user.findUnique({ where: { id: String(req.headers['x-test-user-id']) } });
+      if (!user?.isActive) throw new UnauthorizedException(); req.user = user; return true;
+    } };
+    const module = await Test.createTestingModule({
+      controllers: [ClientNotificationController, NotificationDispatchController],
+      providers: [
+        { provide: PrismaService, useValue: prisma }, { provide: AuditService, useValue: audit },
+        { provide: OfficeApprovalService, useValue: approval }, { provide: ClientNotificationService, useValue: transport },
+        { provide: NotificationDispatcherService, useValue: dispatcher },
+        { provide: ClientNotificationHistoryAccessService, useValue: {} },
+        { provide: ClientNotificationAuthorityAdapter, useValue: new ClientNotificationAuthorityAdapter(approval, audit) },
+      ],
+    }).overrideGuard(JwtAuthGuard).useValue(identity).overrideGuard(AuthGuard('jwt')).useValue(identity).compile();
+    app = module.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    await app.listen(0, '127.0.0.1');
+  });
+
+  afterAll(async () => {
+    await app?.close(); sockets.forEach(socket => socket.destroy()); await new Promise<void>(resolve => smtp.close(() => resolve()));
+    const tenants = [tenantId, otherTenantId].filter(Boolean);
+    await db?.auditLog.deleteMany({ where: { tenantId: { in: tenants } } });
+    await db?.tenant.deleteMany({ where: { id: { in: tenants } } });
+    await db?.$disconnect();
+  });
+
+  describe('PUT /client-notifications/templates/:id — sistem şablonu politikası', () => {
+    const CHANGE = { isActive: false, name: 'Yeni ad', subject: 'Yeni konu', body: 'Yeni gövde' };
+
+    it('sistem şablonu pasifleştirilemez / yeniden adlandırılamaz; konu ve gövde yazılır; gönderim şablonu bulmaya devam eder', async () => {
+      const system = await makeTemplate({ code: `SYS_A_${suffix}`, category: 'CLIENT_INFO', isSystem: true });
+      const before = await row(system.id);
+
+      const response = await put(system.id, CHANGE);
+
+      expect(response.status).toBe(200);
+      expect(await row(system.id)).toEqual({ ...before, subject: 'Yeni konu', body: 'Yeni gövde' });
+      expect(response.body).toMatchObject({ id: system.id, isActive: true, name: before.name, subject: 'Yeni konu', body: 'Yeni gövde' });
+      await expect(templates.findByCode(tenantId, system.code)).resolves.toMatchObject({ id: system.id, isActive: true });
+    });
+
+    it.each([
+      ['yalnız isActive:false', { isActive: false }],
+      ['yalnız name', { name: 'Yeni ad' }],
+      ['isActive:false + name', { isActive: false, name: 'Yeni ad' }],
+    ])('sistem şablonunda %s → 200, satırın içeriği hiç değişmez', async (_label, body) => {
+      const system = await makeTemplate({ code: `SYS_B_${randomUUID().slice(0, 6)}`, category: 'CLIENT_INFO', isSystem: true });
+      const before = await row(system.id);
+      const stamp = async () => (await db.messageTemplate.findUniqueOrThrow({ where: { id: system.id }, select: { updatedAt: true } })).updatedAt.getTime();
+      const stampBefore = await stamp();
+
+      const response = await put(system.id, body);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({ id: system.id, isActive: true, name: before.name });
+      expect(await row(system.id)).toEqual(before);
+      // Yazım hiç yapılmadı (yalnız düşen alanlar): güncelleme damgası da aynı.
+      expect(await stamp()).toBe(stampBefore);
+    });
+
+    it('iki yazım yolu aynı sonucu verir: PUT ve MessageTemplateService.update', async () => {
+      const viaHttp = await makeTemplate({ code: `SYS_C1_${suffix}`, category: 'CLIENT_INFO', isSystem: true });
+      const viaService = await makeTemplate({ code: `SYS_C2_${suffix}`, category: 'CLIENT_INFO', isSystem: true });
+
+      expect((await put(viaHttp.id, CHANGE)).status).toBe(200);
+      await templates.update(tenantId, viaService.id, CHANGE as never);
+
+      const pick = ({ subject, body, isActive, isSystem }: Awaited<ReturnType<typeof row>>) => ({ subject, body, isActive, isSystem });
+      const [a, b] = [await row(viaHttp.id), await row(viaService.id)];
+      expect(pick(a)).toEqual(pick(b));
+      expect(a.name).toBe(`Özgün ad SYS_C1_${suffix}`);
+      expect(b.name).toBe(`Özgün ad SYS_C2_${suffix}`);
+    });
+
+    it('özel (sistem olmayan) şablonda dört alan da değişir (mevcut davranış korunur)', async () => {
+      const custom = await makeTemplate({ code: `OZEL_${suffix}`, category: 'CLIENT_INFO', isSystem: false });
+      const before = await row(custom.id);
+
+      const response = await put(custom.id, CHANGE);
+
+      expect(response.status).toBe(200);
+      expect(await row(custom.id)).toEqual({ ...before, ...CHANGE });
+    });
+
+    it('başka büronun şablonu (sistem ve özel) → 404, satır değişmez; var olmayan kimlikle aynı yanıt', async () => {
+      const foreignSystem = await makeTemplate({ code: `SYS_X_${suffix}`, category: 'CLIENT_INFO', isSystem: true, tenant: otherTenantId });
+      const foreignCustom = await makeTemplate({ code: `OZEL_X_${suffix}`, category: 'CLIENT_INFO', isSystem: false, tenant: otherTenantId });
+      const before = [await row(foreignSystem.id), await row(foreignCustom.id)];
+
+      const responses = [await put(foreignSystem.id, CHANGE), await put(foreignCustom.id, CHANGE), await put(`yok-${suffix}`, CHANGE)];
+
+      expect(responses.map(r => r.status)).toEqual([404, 404, 404]);
+      expect(responses[0].body).toEqual(responses[2].body);
+      expect(responses[1].body).toEqual(responses[2].body);
+      expect([await row(foreignSystem.id), await row(foreignCustom.id)]).toEqual(before);
+    });
+  });
+
+  describe('POST /client-notifications/resend — ekstre şablonu', () => {
+    let customStatementCode: string, infoCode: string;
+    const base = () => ({ clientId, caseId, templateCode: infoCode, type: 'GENEL_BILGILENDIRME', refType: 'Other', refId: randomUUID(), tokens: {} });
+
+    beforeAll(async () => {
+      await makeTemplate({ code: 'STATEMENT_READY', category: 'STATEMENT_READY', isSystem: true, subject: 'Ekstre {{caseFileSuffix}}', body: 'Sentetik ekstre gövdesi {{clientName}}' });
+      customStatementCode = (await makeTemplate({ code: `OZEL_EKSTRE_${suffix}`, category: 'STATEMENT_READY', isSystem: false, body: 'Sentetik özel ekstre gövdesi' })).code;
+      infoCode = (await makeTemplate({ code: `BILGI_${suffix}`, category: 'CLIENT_INFO', isSystem: false, subject: 'Bilgi', body: 'Sentetik bilgi {{clientName}}' })).code;
+      await makeTemplate({ code: 'EXPENSE_REQUEST', category: 'EXPENSE_REQUEST', isSystem: true, body: 'Sentetik masraf gövdesi' });
+    });
+
+    it.each([
+      ['şablon kodu STATEMENT_READY', () => ({ templateCode: 'STATEMENT_READY', tokens: { caseFileSuffix: '', clientName: 'Sentetik' } })],
+      ['şablon kodu STATEMENT_READY + force', () => ({ templateCode: 'STATEMENT_READY', force: true, tokens: { caseFileSuffix: '', clientName: 'Sentetik' } })],
+      ['tür STATEMENT_READY', () => ({ type: 'STATEMENT_READY', tokens: { clientName: 'Sentetik' } })],
+      ['başvuru türü ClientStatement', () => ({ refType: 'ClientStatement', tokens: { clientName: 'Sentetik' } })],
+      ['başvuru türü ClientStatementNativeSet', () => ({ refType: 'ClientStatementNativeSet', tokens: { clientName: 'Sentetik' } })],
+      ['nötr etiketler + kategorisi STATEMENT_READY olan özel kodlu şablon', () => ({ templateCode: customStatementCode })],
+    ])('%s → 403 STATEMENT_SEND_DOMAIN_REQUIRED; bildirim satırı, komut denetimi ve SMTP sayacı değişmez', async (_label, patch) => {
+      const before = await sideEffects();
+
+      const response = await resend({ ...base(), ...patch() });
+
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ code: 'STATEMENT_SEND_DOMAIN_REQUIRED' });
+      expect(await sideEffects()).toEqual(before);
+    });
+
+    it('kapsam dışı müvekkil için kategori reddi sızmaz: kapsam denetimi önce (404), yan etki yok', async () => {
+      const before = await sideEffects();
+      const response = await resend({ ...base(), clientId: outsideClientId, caseId: undefined, templateCode: customStatementCode });
+      expect(response.status).toBe(404);
+      expect(await sideEffects()).toEqual(before);
+    });
+
+    it('denetim: ekstre dışı (CLIENT_INFO) şablon hâlâ gönderilir', async () => {
+      const before = await sideEffects();
+
+      const response = await resend({ ...base(), tokens: { clientName: 'Sentetik' } });
+
+      expect(response.status).toBe(201);
+      expect(response.body.status).toBe('sent');
+      const after = await sideEffects();
+      expect(after.attempts - before.attempts).toBe(1);
+      expect(after.notifications - before.notifications).toBe(1);
+      expect(await db.clientNotification.findUniqueOrThrow({ where: { id: response.body.notificationId } })).toMatchObject({ status: 'SENT', clientId });
+    });
+
+    it('denetim: masraf reddi değişmedi (EXPENSE_SEND_DOMAIN_REQUIRED) ve ekstre reddinden önce gelir', async () => {
+      const before = await sideEffects();
+      const plain = await resend({ ...base(), templateCode: 'EXPENSE_REQUEST' });
+      const mixed = await resend({ ...base(), templateCode: 'EXPENSE_REQUEST', refType: 'ClientStatement' });
+      expect([plain.status, mixed.status]).toEqual([403, 403]);
+      expect(plain.body).toEqual({ code: 'EXPENSE_SEND_DOMAIN_REQUIRED' });
+      expect(mixed.body).toEqual({ code: 'EXPENSE_SEND_DOMAIN_REQUIRED' });
+      expect(await sideEffects()).toEqual(before);
+    });
+  });
+});
