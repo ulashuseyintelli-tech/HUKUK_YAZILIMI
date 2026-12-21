@@ -47,17 +47,17 @@ function buildHarness(opts: { emailOk?: boolean; expiresAt?: Date | null } = {})
         client: { id: CLIENT_ID, displayName: 'Muvekkil' },
         lawyers: [],
         debtors: [{ debtor: { id: 'debtor-1', name: 'Borclu', identityNo: '11111111111' } }],
-      }),
-      findUnique: jest.fn().mockResolvedValue({
-        caseClients: [{ client: { id: CLIENT_ID, displayName: 'Muvekkil', email: 'muvekkil@example.test', contacts: [] } }],
-        debtors: [{ debtor: { id: 'debtor-1', name: 'Borclu' } }],
+        // F08 R03 PR-1: otomatik yol da ayni buro suzgecli findFirst okumasini kullanir.
+        caseClients: [{ client: { id: CLIENT_ID, displayName: 'Muvekkil', email: 'muvekkil@example.test', isActive: true, contacts: [] } }],
       }),
     },
-    client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, displayName: 'Muvekkil', email: 'muvekkil@example.test' }) },
+    user: { findFirst: jest.fn().mockResolvedValue({ id: 'user-1' }) },
+    client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, displayName: 'Muvekkil', email: 'muvekkil@example.test', isActive: true }) },
     office: { findFirst: jest.fn().mockResolvedValue({ name: 'Buro' }) },
     clientInfoRequest: {
       create: jest.fn().mockResolvedValue({ id: 'req-1', clientId: CLIENT_ID, caseId: CASE_ID }),
       delete: jest.fn().mockResolvedValue({}),
+      findFirst: jest.fn().mockResolvedValue(null),
     },
     clientNotification: { create: jest.fn().mockResolvedValue({}) },
     addressAuditLog: { create: jest.fn().mockResolvedValue({}) },

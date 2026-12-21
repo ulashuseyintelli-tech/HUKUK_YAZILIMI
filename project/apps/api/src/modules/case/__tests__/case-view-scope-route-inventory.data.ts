@@ -558,6 +558,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /expense-requests/:id/cancel", "YAZIM", ""],
     ["POST /expense-requests/case/:caseId/opening", "YAZIM", ""],
     ["GET /expense-requests/case/:caseId/opening-status", "BASKA_KAPI", "masraf görünüm kapsamı (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED; owner S2 09.11.2026): dosyanın bütün taleplerinden üretilen okuma → büro geneli izin ya da dosya bağı (assertCaseExpensesVisible)"],
+    ["GET /expense-requests/case/:caseId/automatic-sets", "BASKA_KAPI", "masraf görünüm kapsamı (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED; owner S2 09.11.2026): dosyanın otomatik masraf setlerinden üretilen okuma → büro geneli izin ya da dosya bağı (assertCaseExpensesVisible)"],
     ["POST /expense-requests/case/:caseId/stage/:stageCode", "YAZIM", ""],
     ["POST /expense-requests/:id/finalize", "YAZIM", ""],
     ["POST /expense-requests/:id/approve", "YAZIM", ""],
@@ -845,6 +846,15 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /summary-engine/rules", "DOSYA_DISI", "kural / sabit"],
     ["GET /summary-engine/buckets", "DOSYA_DISI", "kural / sabit"],
     ["GET /summary-engine/allocation-order", "DOSYA_DISI", "kural / sabit"],
+  ],
+  "task/assignment-pool.controller.ts": [
+    ["GET /assignment-pools", "BASKA_KAPI", "Etkin görev yazarı, üyeler yalnız ADMIN"],
+    ["GET /assignment-pools/candidates", "BASKA_KAPI", "Etkin ADMIN, kendi bürosu"],
+    ["GET /assignment-pools/operations/:key", "BASKA_KAPI", "Aynı aktör, güncel görev görünümü veya ADMIN yönetim işlemi"],
+    ["POST /assignment-pools", "YAZIM", ""],
+  ],
+  "task/task-pool-assignment.controller.ts": [
+    ["POST /tasks/:id/assign-from-pool", "YAZIM", ""],
   ],
   "task/task.controller.ts": [
     ["GET /tasks", "BASKA_KAPI", "görev görünüm kapsamı (task.service.ts:139)"],
