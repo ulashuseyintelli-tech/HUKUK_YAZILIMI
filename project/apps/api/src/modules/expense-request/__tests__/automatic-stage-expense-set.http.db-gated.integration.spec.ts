@@ -160,14 +160,29 @@ describeWithDisposableDb('Otomatik aşama masraf seti — geçişe bağlı anaht
       expect((await status(caseId)).body).toMatchObject({ caseId, gaps: [] });
     });
 
-    it('iki AYRI geçiş (aynı aşamaya iki kez): her geçiş kendi anahtarıyla bir set yazar', async () => {
+    it('iki AYRI geçiş (aşamadan çıkıp yeniden girme): her geçiş kendi anahtarıyla bir set yazar', async () => {
       const caseId = await openCase('iki-gecis', [clientA]);
 
       const first = await advance(caseId, 'ENFORCEMENT');
+      await engine.updateCaseStage(caseId, tenantId, 'PARTIAL_PAYMENT', 'sentetik geçiş');
       const second = await advance(caseId, 'ENFORCEMENT');
 
       expect(first.key).not.toBe(second.key);
       expect((await setsOf(caseId)).map((set) => set.idempotencyKey).sort()).toEqual([first.key, second.key].sort());
+    });
+
+    it('AYNI geçişin yinelenmesi (dosya zaten o aşamada; ardışık ve EŞZAMANLI): tek geçiş satırı, tek set', async () => {
+      const caseId = await openCase('yinele', [clientA]);
+      const spy = jest.spyOn(expense, 'createStageExpenseSet');
+
+      await Promise.all([1, 2, 3, 4].map(() => engine.updateCaseStage(caseId, tenantId, 'ENFORCEMENT', 'sentetik geçiş')));
+      await engine.updateCaseStage(caseId, tenantId, 'ENFORCEMENT', 'sentetik geçiş');
+      await Promise.all(spy.mock.results.map((result) => Promise.resolve(result.value).catch(() => undefined)));
+
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(await prisma.caseLifecycle.count({ where: { caseId, stage: 'ENFORCEMENT' } })).toBe(1);
+      expect(await setsOf(caseId)).toHaveLength(1);
+      expect((await prisma.case.findUniqueOrThrow({ where: { id: caseId } })).workflowStage).toBe('ENFORCEMENT');
     });
 
     it('masraf seti beklemeyen aşama (PARTIAL_PAYMENT): geçiş satırı işaret taşımaz, set denenmez', async () => {
@@ -211,6 +226,41 @@ describeWithDisposableDb('Otomatik aşama masraf seti — geçişe bağlı anaht
       expect(sets.map((set) => ({ key: set.idempotencyKey, clientId: set.clientId, createdById: set.createdById }))).toEqual([{ key, clientId: clientB, createdById: adminId }]);
       expect(await prisma.accountingJournalEntry.count({ where: { tenantId, caseId, sourceType: 'EXPENSE_REQUEST' } })).toBe(1);
       expect((await status(caseId)).body.gaps).toEqual([]);
+    });
+
+    it('EŞZAMANLI TAMAMLAMA (iki alacaklı): aynı hedefle iki istek tek set yazar; farklı hedefle ikinci istek 409 alır, yine tek set', async () => {
+      const same = await openCase('yaris-ayni', [clientA, clientB]);
+      const { transitionId } = await advance(same, 'ENFORCEMENT');
+      const sameResults = await Promise.all([1, 2, 3].map(() => complete(same, 'RE_NOTIFICATION', { automationTransitionId: transitionId, clientId: clientB })));
+      expect(sameResults.map((res) => res.status)).toEqual([201, 201, 201]);
+      expect(new Set(sameResults.map((res) => res.body.id)).size).toBe(1);
+      expect(await setsOf(same)).toHaveLength(1);
+
+      const differ = await openCase('yaris-farkli', [clientA, clientB]);
+      const other = await advance(differ, 'ENFORCEMENT');
+      const differResults = await Promise.all([clientA, clientB].map((clientId) => complete(differ, 'RE_NOTIFICATION', { automationTransitionId: other.transitionId, clientId })));
+      expect(differResults.map((res) => res.status).sort()).toEqual([201, 409]);
+      expect(differResults.find((res) => res.status === 409)?.body).toMatchObject({ code: 'IDEMPOTENCY_KEY_CONFLICT' });
+      expect(await setsOf(differ)).toHaveLength(1);
+      expect(await stageGaps(differ)).toEqual([]);
+    });
+
+    it('DÖVİZLİ MATRAH + iki alacaklı: neden dövizli matrahtır ve oluşturulamaz (hedef seçimi boşuna istenmez)', async () => {
+      const caseId = await openCase('usd-iki', [clientA, clientB], 'USD');
+      await advance(caseId, 'SEIZURE');
+
+      expect(await stageGaps(caseId)).toEqual([expect.objectContaining({ stageCode: 'SEIZURE', reasonCode: 'STAGE_EXPENSE_FX_BASIS_POLICY_MISSING', creatable: false })]);
+    });
+
+    it('İPTAL EDİLEN açılış talebi "eksik açılış seti" üretmez', async () => {
+      const caseId = await openCase('acilis-iptal', [clientA, clientB]);
+      const before = ((await status(caseId)).body.gaps as Array<Record<string, unknown>>).filter((gap) => gap.kind === 'OPENING');
+      expect(before).toEqual([expect.objectContaining({ reasonCode: 'EXPENSE_TARGET_REQUIRED', creatable: true })]);
+      const created = await http().post(`/expense-requests/case/${caseId}/opening`).set('x-test-user-id', adminId).send({ clientId: clientA });
+      expect(created.status).toBe(201);
+      await prisma.expenseRequest.update({ where: { id: created.body.id }, data: { status: 'CANCELLED' } });
+
+      expect(((await status(caseId)).body.gaps as Array<Record<string, unknown>>).filter((gap) => gap.kind === 'OPENING')).toEqual([]);
     });
 
     it('AÇILIŞ SETİ (iki alacaklı): hedef seçilerek açılış ucundan oluşturulur; eksik set kalmaz', async () => {

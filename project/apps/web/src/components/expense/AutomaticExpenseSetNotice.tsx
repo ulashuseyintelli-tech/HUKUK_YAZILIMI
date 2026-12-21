@@ -100,8 +100,16 @@ export function AutomaticExpenseSetNotice({ caseId, refreshKey, onCreated }: Pro
       try { await onCreated?.(); } catch { /* liste yenilenemedi: set oluştu, bölüm kendi durumunu yazar */ }
     } catch (error) {
       if (currentCase.current !== forCase) return;
-      setResult({ key, ok: false, message: toActionError(error, "Masraf seti oluşturulamadı.").message });
-      setReloadTick((tick) => tick + 1); // neden değişmiş olabilir (ör. alacaklı eklendi / kaldırıldı)
+      const failure = toActionError(error, "Masraf seti oluşturulamadı.");
+      setResult({
+        key,
+        ok: false,
+        message: failure.code === "IDEMPOTENCY_KEY_CONFLICT"
+          ? "Bu masraf seti başka bir hedefle zaten oluşturulmuş. Masraf Talepleri listesini kontrol edin."
+          : failure.message,
+      });
+      setReloadTick((tick) => tick + 1); // neden değişmiş olabilir (ör. alacaklı eklendi / set başkasınca oluşturuldu)
+      try { await onCreated?.(); } catch { /* liste yenilenemedi: bölüm kendi durumunu yazar */ }
     } finally {
       if (currentCase.current === forCase) { inFlight.current = false; setBusyKey(null); }
     }
@@ -118,7 +126,13 @@ export function AutomaticExpenseSetNotice({ caseId, refreshKey, onCreated }: Pro
 
   const gaps = status?.gaps ?? [];
   if (gaps.length === 0) {
-    return result?.ok ? <p role="status" data-testid="otomatik-masraf-seti-sonuc" className="text-xs text-emerald-700">{result.message}</p> : null;
+    // Eksik kalmadıysa da son işlemin sonucu görünür (başarısız sonuç sessizce kaybolmaz)
+    if (!result) return null;
+    return (
+      <p role={result.ok ? "status" : "alert"} data-testid="otomatik-masraf-seti-sonuc" className={result.ok ? "text-xs text-emerald-700" : "text-xs text-red-700"}>
+        {result.message}
+      </p>
+    );
   }
   const candidates = status?.target.candidates ?? [];
   const selectionRequired = status?.target.selectionRequired === true;

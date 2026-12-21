@@ -491,12 +491,17 @@ export class WorkflowEngine {
 
     // Aşama masraf seti bekleyen geçiş, beklenen seti kendi satırında taşır; setin istek anahtarı bu satırın kimliğinden türetilir.
     const expenseStageCode = STAGE_TO_EXPENSE_CODE[newStage];
-    const [, lifecycle] = await this.prisma.$transaction([
-      this.prisma.case.update({
-        where: { id: caseId },
+    // Geçiş KOŞULLU yazılır: dosya zaten bu aşamadaysa (eşzamanlı ikinci işleme / yeniden deneme) yeni geçiş satırı ve yeni
+    // masraf seti YOKTUR — anahtar geçiş satırına bağlı olduğundan, aynı geçişin iki satırı iki set demektir.
+    const lifecycle = await this.prisma.$transaction(async (tx) => {
+      const moved = await tx.case.updateMany({
+        where: { id: caseId, tenantId, workflowStage: { not: newStage } },
         data: { workflowStage: newStage },
-      }),
-      this.prisma.caseLifecycle.create({
+      });
+      if (moved.count === 0) {
+        return null;
+      }
+      return tx.caseLifecycle.create({
         data: {
           caseId,
           stage: newStage,
@@ -505,8 +510,12 @@ export class WorkflowEngine {
           triggeredBy: triggerType,
           ...(expenseStageCode ? { metadata: automationExpenseSetMetadata(expenseStageCode) as Prisma.InputJsonValue } : {}),
         },
-      }),
-    ]);
+      });
+    });
+    if (!lifecycle) {
+      this.logger.log(`Case ${caseId} already at stage ${newStage}; no transition written`);
+      return;
+    }
 
     this.logger.log(`Case ${caseId} stage updated to ${newStage}`);
 
