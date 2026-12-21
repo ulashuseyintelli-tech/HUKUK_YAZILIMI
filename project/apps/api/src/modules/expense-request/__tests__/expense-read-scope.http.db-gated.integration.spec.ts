@@ -280,6 +280,16 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
       }
     });
 
+    it("`due-reminders?days=`: sayı olmayan / aralık dışı değer 400 döner (geçersiz tarihle 500'e düşmez); geçerli değer 200", async () => {
+      for (const bad of ["abc", "5abc", "-1", "366", "1.5", "999999999999"]) {
+        const res = await http.get(w.u.nobody, `/expense-requests/due-reminders?days=${bad}`);
+        expect([bad, res.status]).toEqual([bad, 400]);
+      }
+      for (const good of ["0", "30", "365"]) {
+        expect([good, (await http.get(w.u.nobody, `/expense-requests/due-reminders?days=${good}`)).status]).toEqual([good, 200]);
+      }
+    });
+
     it("eksik bağlam fail-closed: aktör çözümlenemezse 403 (liste kapsamıyla aynı gövde)", async () => {
       const service = app.get(ExpenseRequestService);
       const unresolved = { response: { code: "EXPENSE_VIEW_SCOPE_UNRESOLVED" } };

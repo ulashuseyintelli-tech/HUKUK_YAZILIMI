@@ -68,7 +68,11 @@ export class ExpenseRequestController {
    */
   @Get('due-reminders')
   async getDueReminders(@Req() req: AuthRequest, @Query('days') days?: string) {
-    const daysBeforeDue = days ? parseInt(days, 10) : 2;
+    // Uç artık erişilebilir: `days` doğrulanır (sayı olmayan / aralık dışı değer geçersiz tarih üretip 500'e düşmesin)
+    const daysBeforeDue = days === undefined || days === '' ? 2 : Number(days);
+    if (!Number.isInteger(daysBeforeDue) || daysBeforeDue < 0 || daysBeforeDue > 365) {
+      throw new BadRequestException('days 0 ile 365 arasında tam sayı olmalıdır');
+    }
     // S2: kuyruk aktörün masraf kapsamıyla daralır
     return this.notificationService.findDueReminders(req.user.tenantId, daysBeforeDue, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
   }
