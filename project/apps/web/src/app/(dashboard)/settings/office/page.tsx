@@ -10,6 +10,8 @@ import { buildLawyerUpdatePayload } from "@/lib/lawyer-update-payload";
 import { ActionError } from "@/components/ui/action-error";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { runMutation, runRefreshOnly } from "@/lib/mutation-outcome";
+import { LawyerReactivation } from "./lawyer-reactivation";
+import { lawyerCreationReviewMessage } from "@/lib/office-lifecycle-api";
 import { classifyLawyerDeactivationFailure } from "@/lib/lawyer-deactivation";
 import {
   classifyStaffReactivationFailure,
@@ -719,6 +721,8 @@ function OfficeSettingsInner() {
       }
       await loadOffice(); setShowLawyerModal(false); setEditingLawyer(null); setLawyerSimilar(null); showSaved();
     } catch (e: any) {
+      const lawyerReview = !editingLawyer && lawyerCreationReviewMessage(e);
+      if (lawyerReview) { alert(lawyerReview); return; }
       // PR-U1: isim benzerliği → review diyaloğu (güncellemeyi onayla/vazgeç). Kimlik collision → hard block.
       if (e?.body?.code === "SIMILAR_NAME_REVIEW") { setLawyerSimilar({ candidates: e.body.candidates || [], data }); return; }
       if (e?.body?.code === "DUPLICATE_IDENTITY") { alert(e.body.message || "Bu kimlik/baro numarasına sahip başka bir avukat mevcut."); return; }
@@ -983,8 +987,7 @@ function OfficeSettingsInner() {
     } finally { setSaving(false); }
   };
 
-  // O-5: yöneticinin onayladığı izinlerle ayrı yeniden etkinleştirme (F01). Giriş hesabı / rol / büro geneli izin
-  // DEĞİŞMEZ; sonuç mesajı yanıttaki gerçek hesap durumunu söyler. Otomatik yeniden deneme YOK.
+  // O-5: davet hesabı karttan ayrılabilir. O-5b incelemesi yalnız işlem sonrası bağlı ve kapalı hesap içindir.
   const confirmStaffReactivation = async (values: StaffReactivationValues): Promise<StaffReactivationOutcome> => {
     const target = staffReactivation;
     if (!target) return { ok: false, message: "Gözden geçirilecek personel kaydı yok; hiçbir değişiklik yapılmadı." };
@@ -994,7 +997,11 @@ function OfficeSettingsInner() {
       const body = (res as any)?.data?.data ?? (res as any)?.data;
       setShowStaffModal(false); setEditingStaff(null);
       await loadStaff();
-      return { ok: true, message: reactivationResultMessage(body) };
+      return {
+        ok: true,
+        message: reactivationResultMessage(body),
+        canReviewAccount: body?.linkedAccount?.exists === true && body.linkedAccount.isActive === false,
+      };
     } catch (e: unknown) {
       return { ok: false, message: classifyStaffReactivationFailure(e) };
     }
@@ -1384,6 +1391,7 @@ function OfficeSettingsInner() {
         {drawerSection === "lawyers" && (
         <div className="h-full flex flex-col bg-white">
           <CollectionHeader title="Avukatlar" description="Büro avukatları — sıra ve yeni-takip varsayılanı" actionLabel="Ekle" onAction={() => { setEditingLawyer(null); setShowLawyerModal(true); }} />
+          {!lawyerStale && <LawyerReactivation refresh={() => loadOffice({ propagateError: true })} onStale={setLawyerStale} />}
           <ActionError message={lawyerActionError} />
           {lawyerStale ? (
             <div role="status" className="mb-2 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">

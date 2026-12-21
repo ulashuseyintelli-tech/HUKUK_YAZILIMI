@@ -49,7 +49,9 @@ export class StaffController {
   @UseGuards(OfficeF01AuthorizationGuard)
   async create(@Request() req: any, @Body() body: CreateStaffDto) {
     const tenantId = req.user.tenantId;
-    const staff = await this.staffService.create(tenantId, body);
+    const staff = await this.staffService.create(tenantId, body, {
+      userId: req.user.id, role: req.user.role, requestId: getRequestId(req) ?? randomUUID(), source: 'OFFICE',
+    });
     return { data: staff };
   }
 
@@ -58,7 +60,9 @@ export class StaffController {
   @UseGuards(OfficeF01AuthorizationGuard)
   async update(@Request() req: any, @Param('id') id: string, @Body() body: UpdateStaffDto) {
     const tenantId = req.user.tenantId;
-    const staff = await this.staffService.update(id, tenantId, body);
+    const staff = await this.staffService.update(id, tenantId, body, {
+      userId: req.user.id, role: req.user.role, requestId: getRequestId(req) ?? randomUUID(), source: 'OFFICE',
+    });
     return { data: staff };
   }
 

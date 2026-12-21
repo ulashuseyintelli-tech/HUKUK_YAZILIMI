@@ -118,7 +118,7 @@ describeWithDisposableDatabase('OFFICE E2E A-J - controlled Nest HTTP and dispos
     officeApproval = new OfficeApprovalService(prisma as never, audit);
     const officeService = new OfficeService(prisma as never, audit, officeApproval);
     const lawyerService = new LawyerService(prisma as never, audit, officeApproval);
-    const staffService = new StaffService(prisma as never, audit);
+    const staffService = new StaffService(prisma as never, audit, undefined, officeApproval);
     const reportingLineService = new ReportingLineService(prisma as never, audit);
     const emailProvider = {
       send: jest.fn(async (options: { text?: string }) => {

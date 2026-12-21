@@ -188,6 +188,39 @@ describeDb("OFFICE-AUTH-P02 — password reset (integration)", () => {
       ).resolves.toBeDefined();
     });
 
+    it('F04: erişim ön okuma sonrasında kapanırsa eski istek yeni bağlantı üretemez', async () => {
+      const u = await registerUser('closing');
+      let resume!: () => void;
+      let signal!: () => void;
+      const held = new Promise<void>(resolve => { resume = resolve; });
+      const read = new Promise<void>(resolve => { signal = resolve; });
+      let pending = true;
+      prisma.$use(async (params, next) => {
+        const value = await next(params);
+        if (pending && params.model === 'User' && params.action === 'findFirst' && value?.id === u.userId) {
+          pending = false;
+          signal();
+          await held;
+        }
+        return value;
+      });
+      const send = jest.spyOn(EmailProviderService.prototype, 'send').mockResolvedValue({
+        success: true, messageId: 'MOCK-CLOSING', provider: 'mock',
+      });
+      try {
+        const work = passwordReset.forgotPassword({ email: u.email, tenantSlug: u.tenantSlug });
+        await read;
+        await prisma.user.update({ where: { id: u.userId, tenantId: u.tenantId }, data: { isActive: false } });
+        resume();
+        await expect(work).resolves.toEqual({ success: true });
+        expect(await prisma.passwordResetToken.count({ where: { tenantId: u.tenantId, userId: u.userId } })).toBe(0);
+        expect(send).not.toHaveBeenCalled();
+      } finally {
+        resume();
+        send.mockRestore();
+      }
+    });
+
     it("GERÇEK eşzamanlı forgotPassword: aynı kullanıcı için 2 paralel istek de başarıyla döner, DB'de tam olarak 1 çözülmemiş token kalır", async () => {
       const u = await registerUser("concurrent-req");
       const sendSpy = jest.spyOn(EmailProviderService.prototype, "send").mockResolvedValue({

@@ -4,7 +4,7 @@
  * ("Ali Veli" açıp düzenleyip "Mehmet Yılmaz" yaparak mevcut personelin ikizine dönüştürme).
  */
 import { ConflictException } from "@nestjs/common";
-import { StaffService } from "../staff.service";
+import { staffWriteFixture } from './staff-write.fixture';
 
 describe("StaffService.update — duplicate guard (PR-U3)", () => {
   const self = { id: "self", firstName: "Ali", lastName: "Veli", tckn: null };
@@ -16,7 +16,7 @@ describe("StaffService.update — duplicate guard (PR-U3)", () => {
         update: jest.fn().mockImplementation(({ data }: any) => Promise.resolve({ id: "self", ...data })),
       },
     };
-    return { svc: new StaffService(prisma), prisma };
+    return { svc: staffWriteFixture(prisma), prisma };
   };
 
   it("isim değişti + başka aktif kayıtta aynı isim + confirm yok → 409 SIMILAR_NAME_REVIEW", async () => {

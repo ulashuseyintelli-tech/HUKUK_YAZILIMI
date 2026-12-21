@@ -36,6 +36,7 @@ const build = (
   const prisma: any = {
     $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
       sql.join('?').includes('"StaffMember"') ? [existing] : [{ id: 'u-linked' }]),
+    permissionGrant: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
     auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-test' }) },
     staffMember: {

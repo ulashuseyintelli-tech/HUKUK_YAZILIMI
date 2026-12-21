@@ -51,6 +51,7 @@ const buildTransactionalHarness = (options: { failAudit?: boolean } = {}) => {
       const tx = {
         $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
           sql.join('?').includes('"StaffMember"') ? [{ ...draft.staff }] : [{ id: LINKED_USER_ID }]),
+        permissionGrant: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
         clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
         user: {
           updateMany: jest.fn().mockImplementation(({ where, data }: any) => {

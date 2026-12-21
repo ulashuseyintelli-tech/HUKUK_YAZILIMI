@@ -72,7 +72,7 @@ const CONFIRM = 'İzinleri onayla ve yeniden etkinleştir';
 const drawer = () => screen.getByRole('dialog');
 
 /** Yeni personel formunu doldurup kaydeder; 409 incelemesiyle açılan diyaloğu AYNI adımda bekler (act dışı güncelleme yok). */
-async function submitNewStaff(): Promise<HTMLElement> {
+async function submitNewStaff(review = REVIEW): Promise<HTMLElement> {
   search = new URLSearchParams('section=staff');
   render(<OfficeSettingsPage />);
   await waitFor(() => expect(within(drawer()).getByRole('button', { name: /Ekle/ })).toBeTruthy());
@@ -83,7 +83,7 @@ async function submitNewStaff(): Promise<HTMLElement> {
   fireEvent.change(ad, { target: { value: 'Ayse' } });
   fireEvent.change(soyad, { target: { value: 'Yeni' } });
   fireEvent.change(eposta, { target: { value: 'ayse@ornek.test' } });
-  mocked.post.mockRejectedValueOnce(REVIEW);
+  mocked.post.mockRejectedValueOnce(review);
   fireEvent.click(kaydet);
   return screen.findByRole('alertdialog', { name: DIALOG });
 }
@@ -127,7 +127,8 @@ describe('O-5 pasif personel — gözden geçirerek yeniden etkinleştirme', () 
     expect(etki).toContain('Kartın 2 dosya ataması var; yeniden etkinleştirilirse bu atamalar yeniden etkili olur.');
     expect(etki).toContain('1 dosyada dosya sorumlusu');
     expect(etki).toContain('Bağlı giriş hesabı KAPALI');
-    expect(etki).toContain('personel giriş yapamaz');
+    expect(etki).toContain('giriş erişimini açmaz');
+    expect(etki).toContain('davet iptal edilir');
     expect(dlg.textContent).toContain('her yeni takibe otomatik atanır; bu, giriş hesabı kapalı olsa bile işler');
 
     // Düzenlenebilir: tür + iki etkili izin + otomatik atama; mevcut değerlerle dolu.
@@ -139,6 +140,29 @@ describe('O-5 pasif personel — gözden geçirerek yeniden etkinleştirme', () 
     expect(box(dlg, 'Dosya oluşturabilir')).toMatchObject({ checked: true, disabled: true });
     expect(box(dlg, 'Belge onaylayabilir')).toMatchObject({ checked: true, disabled: true });
     expect(box(dlg, 'Tebligat gönderebilir')).toMatchObject({ checked: false, disabled: true });
+  });
+
+  it('açık hesaba bağlı pasif kartın etkinleştirilmesine izin vermez', async () => {
+    const staff = { ...REVIEW.body.staff, linkedAccount: { exists: true, isActive: true } };
+    const dlg = await submitNewStaff({ ...REVIEW, body: { ...REVIEW.body, staff } });
+    expect(dlg.textContent).toContain('etkinleştirilemez');
+    const confirm = within(dlg).getByRole('button', { name: CONFIRM }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(confirm);
+    expect(mocked.post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['davet hesabı karttan ayrıldı', { exists: false, isActive: false }],
+    ['hesap durumu okunamadı', undefined],
+    ['hesap durumu eksik', { exists: true }],
+  ])('%s — önceki kapalı hesaba dayanarak giriş incelemesi sunmaz', async (_, linkedAccount) => {
+    const dlg = await submitNewStaff();
+    mocked.post.mockResolvedValueOnce({ data: { data: { ...SUCCESS.data.data, linkedAccount } } });
+    fireEvent.click(within(dlg).getByRole('button', { name: CONFIRM }));
+    await within(dlg).findByRole('status');
+    expect(within(dlg).queryByRole('button', { name: 'Giriş erişimini gözden geçir' })).toBeNull();
+    expect(mocked.post).toHaveBeenCalledTimes(2);
   });
 
   it('Vazgeç hiçbir istek göndermez; personel formu açık kalır', async () => {

@@ -6,6 +6,7 @@ import Link from "next/link";
 import { ArrowLeft, ArrowRight, Loader2, Check, Plus, X, AlertTriangle, Calculator, TrendingUp, Receipt, Banknote, FileCheck, Calendar, XCircle, Info, Search, Users, Building2, Landmark, Edit2, Trash2, Phone, Mail, AlertCircle, Settings } from "lucide-react";
 import { ProfessionalClaimItemForm } from "@/components/claim-item";
 import { assertCaseClaimDraftCurrencies, CASE_CLAIM_CURRENCY_MESSAGE } from "@/lib/case-claim-currency";
+import { lawyerCreationReviewMessage } from "@/lib/office-lifecycle-api";
 import { api } from "@/lib/api";
 import { OpeningClaimPreviewCard } from "@/components/claim-item/opening/OpeningClaimPreviewCard";
 import {
@@ -2043,6 +2044,11 @@ export default function NewCasePage() {
     } catch (err: any) {
       // Evrak kabul reddi (MANUAL/OCR kaynağı kapalı, işlenemeyen evrak) koda göre kaynağa uygun mesaja çevrilir.
       // Taslak (localStorage) ve tarama sonucu (instruments) TEMİZLENMEZ; kaynak değiştirilmez → yeniden giriş yok.
+      const lawyerReview = lawyerCreationReviewMessage(err);
+      if (lawyerReview) {
+        setError(lawyerReview);
+        return;
+      }
       const openingClaimError = formatOpeningClaimCreateError(err);
       if (openingClaimError) {
         // Dosya oluşmadı: taslak korunur, önizleme yenilenir ve kullanıcı kalemler adımına döner.

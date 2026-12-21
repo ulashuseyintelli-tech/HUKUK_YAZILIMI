@@ -1028,18 +1028,15 @@ export class CaseService {
       for (const l of inlineLawyers) {
         // AK-2 — ortak transaction'da ön kontrol de AYNI client'tan okur: yetki kararı ile create
         // aynı snapshot üzerinde konuşur (yarış penceresi daralır, ikinci bağlantı istenmez).
-        await this.lawyerService.assertCreateAuthorized(tenantId, this.toInlineLawyerCreateData(l), undefined, txCtx); // AK-2
+        // Yetkili kullanıcıya inceleme yanıtı verilebilir. Ön kontrol hiçbir kartı etkinleştirmez.
+        const reviewer = clientMutationActor?.userId
+          ? { userId: clientMutationActor.userId, role: clientMutationActor.role }
+          : undefined;
+        await this.lawyerService.assertCreateAuthorized(tenantId, this.toInlineLawyerCreateData(l), reviewer, txCtx);
       }
     }
 
-    // 1) Avukat — LawyerService.create: bar/tckn VEYA isim eşleşmesi → mevcut döndür (reactivate). Throw etmez.
-    //    AK-1a ARDIL (`/cases` ön kontrol yarışı): avukat OLUŞTURMA adım 0'dan SONRA, müvekkil yazmasından ÖNCE
-    //    gelir. Gerekçe: adım 0 ile bu create arasında eşleşen kayıt ayrıcalıklı hale gelirse create yine 403
-    //    verir (fail-closed) — eski sırada o ana dek inline müvekkil YAZILMIŞ oluyordu ve istek yarıda kalıyordu.
-    //    Bu sıra, avukat yetki kararı KESİNLEŞMEDEN hiçbir müvekkil satırının yazılmamasını sağlar. Genel
-    //    transaction refactor'ı hâlâ YAPILMADI: adım 1 ile adım 2 arası hata kalıcı avukat satırı bırakabilir
-    //    (avukat kaydı kimlik/isim eşleşmesiyle tekilleştirilen dizin kaydıdır; müvekkil yazması D01 yetkisine
-    //    tabi CLIENT mutasyonudur — öncelik müvekkil tarafındadır).
+    // 1) Avukat: doğrulanmış aktif kayıt bağlanır. İnceleme gerekiyorsa aynı işlem geri alınır.
     if (dto.lawyers?.length) {
       for (const l of dto.lawyers) {
         if (l.id || !l.name || !l.surname) continue;

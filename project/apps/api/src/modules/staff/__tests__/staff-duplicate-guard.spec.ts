@@ -5,7 +5,7 @@
 
 import { ConflictException } from "@nestjs/common";
 import { normalizePersonName } from "../../../common/name-match.util";
-import { StaffService } from "../staff.service";
+import { staffWriteFixture } from './staff-write.fixture';
 import { LawyerService } from "../../lawyer/lawyer.service";
 
 describe("normalizePersonName", () => {
@@ -34,7 +34,7 @@ describe("StaffService.create — duplicate handling (PR-S)", () => {
       case: { count: jest.fn().mockResolvedValue(1) },
       user: { findFirst: jest.fn().mockResolvedValue({ isActive: false }) },
     };
-    return { svc: new StaffService(prisma), prisma };
+    return { svc: staffWriteFixture(prisma), prisma };
   };
 
   it("aynı TCKN → kesin duplicate: yeni AÇMAZ, mevcut döner", async () => {
@@ -164,11 +164,11 @@ describe("LawyerService.create — duplicate guard", () => {
     return { svc: new LawyerService(prisma, audit), prisma };
   };
 
-  it("aynı ad-soyad → yeni AÇMAZ, mevcut + bayrak", async () => {
-    const { svc, prisma } = build([{ id: "l1", name: "Ulaş Hüseyin", surname: "Telli", isActive: true }]);
-    const res = await svc.create("t1", { name: "ulaş hüseyin", surname: "telli" });
+  it("yalnız benzer ad → inceleme, otomatik eşleştirme veya yeni kayıt yok", async () => {
+    const { svc, prisma } = build([{ id: "l1", name: "Ada", surname: "Test", isActive: true }]);
+    await expect(svc.create("t1", { name: "ada", surname: "test" }))
+      .rejects.toMatchObject({ status: 409, response: { code: "LAWYER_IDENTITY_REVIEW" } });
     expect(prisma.lawyer.create).not.toHaveBeenCalled();
-    expect((res as any)._existingReturned).toBe(true);
   });
 
   it("aynı baro no → yeni AÇMAZ", async () => {

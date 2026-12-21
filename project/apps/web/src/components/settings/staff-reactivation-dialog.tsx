@@ -18,7 +18,9 @@ import {
  * yeniden etkili olacağı, yeni takiplere otomatik atama ve bağlı giriş hesabının GERÇEK durumu açıklanır.
  * "Vazgeç" hiçbir istek göndermez. Ağ çağrısını sayfa yapar (onConfirm); diyalog yalnız sonucu gösterir.
  */
-export type StaffReactivationOutcome = { ok: true; message: string } | { ok: false; message: string };
+export type StaffReactivationOutcome =
+  | { ok: true; message: string; canReviewAccount: boolean }
+  | { ok: false; message: string };
 
 /** O-5b: yeniden etkinleştirme sonrası bağlı hesap KAPALI kaldıysa ADMIN'e hesap açma incelemesine geçiş (yazım yok). */
 function ReviewAccountButton({ onClick }: { onClick: () => void }) {
@@ -60,11 +62,12 @@ export function StaffReactivationDialog({
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<StaffReactivationOutcome | null>(null);
   const done = outcome?.ok === true;
+  const blocked = review.linkedAccount.isActive;
   const set = <K extends keyof StaffReactivationValues>(k: K, v: StaffReactivationValues[K]) =>
     setValues((p) => ({ ...p, [k]: v }));
 
   const submit = async () => {
-    if (busy || done) return;
+    if (busy || done || blocked) return;
     setBusy(true);
     setOutcome(null);
     try {
@@ -109,7 +112,7 @@ export function StaffReactivationDialog({
               <li>{linkedAccountNotice(review.linkedAccount)}</li>
             </ul>
 
-            <fieldset className="mt-3 border-t pt-3" disabled={busy}>
+            <fieldset className="mt-3 border-t pt-3" disabled={busy || blocked}>
               <legend className="font-medium mb-2">İzinler</legend>
               <label className="block mb-2">
                 <span className="block text-gray-700">Personel türü</span>
@@ -173,7 +176,7 @@ export function StaffReactivationDialog({
         <div className="mt-4 flex flex-col gap-2">
           {done ? (
             <>
-              {onReviewAccount && review.linkedAccount.exists && !review.linkedAccount.isActive && (
+              {onReviewAccount && outcome.canReviewAccount && (
                 <ReviewAccountButton onClick={onReviewAccount} />
               )}
               <button type="button" onClick={onClose} className="w-full px-3 py-2 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200">
@@ -185,7 +188,7 @@ export function StaffReactivationDialog({
               <button
                 type="button"
                 onClick={() => void submit()}
-                disabled={busy}
+                disabled={busy || blocked}
                 className="w-full px-3 py-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
               >
                 {busy ? "Kaydediliyor…" : "İzinleri onayla ve yeniden etkinleştir"}

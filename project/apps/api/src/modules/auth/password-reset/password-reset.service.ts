@@ -71,8 +71,8 @@ export class PasswordResetService {
     // Pasif veya henüz parolası belirlenmemiş (pending invite) kullanıcılar için de generic
     // yanıt dönülür; token üretilmez (login'in aynı null-guard/isActive mantığıyla tutarlı).
     if (user && user.isActive && user.passwordHash) {
-      const { rawToken } = await this.createResetTokenWithRetry(user.id, user.tenantId, user.email);
-      await this.dispatchResetEmailOrCompensate(user.tenantId, user.id, user.email, rawToken);
+      const issued = await this.createResetTokenWithRetry(user.id, user.tenantId, user.email);
+      if (issued) await this.dispatchResetEmailOrCompensate(user.tenantId, user.id, user.email, issued.rawToken);
     }
 
     return { success: true };
@@ -92,12 +92,17 @@ export class PasswordResetService {
     userId: string,
     tenantId: string,
     userEmail: string,
-  ): Promise<{ rawToken: string }> {
+  ): Promise<{ rawToken: string } | null> {
     let lastError: unknown;
     for (let attempt = 1; attempt <= REQUEST_TRANSACTION_MAX_ATTEMPTS; attempt++) {
       try {
         return await this.prisma.$transaction(
           async (tx) => {
+            // Erişim kapanışı ve tüketimle aynı sıra: önce hesap, sonra bağlantı.
+            const active = await tx.$queryRaw<Array<{ id: string }>>`
+              SELECT "id" FROM "User" WHERE "id" = ${userId} AND "tenantId" = ${tenantId}
+                AND "email" = ${userEmail} AND "isActive" AND "passwordHash" IS NOT NULL FOR UPDATE`;
+            if (!active.length) return null;
             const rawToken = generateRawInviteToken();
             const tokenHash = hashInviteToken(rawToken);
             const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS);
@@ -142,7 +147,9 @@ export class PasswordResetService {
    * olarak karakterize edildi (target dizisi gerçek çakışan kolon adlarını taşır).
    */
   private isRetryableRequestConflict(error: unknown): boolean {
-    const err = error as { code?: string; meta?: { target?: unknown } };
+    const err = error as { code?: string; meta?: { target?: unknown; code?: string } };
+    // Kilitli ham sorgu aynı Serializable çakışmasını PostgreSQL koduyla iletir.
+    if (err?.code === "P2010" && err.meta?.code === "40001") return true;
     if (err?.code === "P2034") return true;
     if (err?.code === "P2002" && Array.isArray(err.meta?.target)) {
       const target = err.meta!.target as unknown[];
@@ -244,8 +251,14 @@ export class PasswordResetService {
     const passwordHash = await bcrypt.hash(dto.password, 10);
 
     await this.prisma.$transaction(async (tx) => {
+      const tokenRow = await tx.passwordResetToken.findUnique({
+        where: { tokenHash }, select: { id: true, tenantId: true, userId: true },
+      });
+      if (!tokenRow) throw new BadRequestException("Geçersiz veya süresi dolmuş token");
+      await tx.$queryRaw`SELECT "id" FROM "User"
+        WHERE "tenantId" = ${tokenRow.tenantId} AND "id" = ${tokenRow.userId} FOR UPDATE`;
       const consumed = await tx.passwordResetToken.updateMany({
-        where: { tokenHash, consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
+        where: { tokenHash, id: tokenRow.id, userId: tokenRow.userId, tenantId: tokenRow.tenantId, consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
         data: { consumedAt: new Date() },
       });
       // count===0: token yok/expired/consumed/revoked — hepsi AYNI generic hata (enumeration-safe).
@@ -254,7 +267,6 @@ export class PasswordResetService {
         throw new BadRequestException("Geçersiz veya süresi dolmuş token");
       }
 
-      const tokenRow = await tx.passwordResetToken.findUniqueOrThrow({ where: { tokenHash } });
       const user = await tx.user.findFirst({
         where: { id: tokenRow.userId, tenantId: tokenRow.tenantId },
       });
@@ -272,7 +284,7 @@ export class PasswordResetService {
       });
 
       await tx.passwordResetToken.updateMany({
-        where: { userId: user.id, consumedAt: null, revokedAt: null, NOT: { id: tokenRow.id } },
+        where: { tenantId: user.tenantId, userId: user.id, consumedAt: null, revokedAt: null, NOT: { id: tokenRow.id } },
         data: { revokedAt: new Date() },
       });
 

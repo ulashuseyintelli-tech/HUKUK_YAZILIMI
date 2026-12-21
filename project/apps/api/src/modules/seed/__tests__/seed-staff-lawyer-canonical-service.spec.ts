@@ -32,7 +32,7 @@ describe('P5-B02 — seedStaff kanonik StaffService yolu', () => {
     const staffService = { create: jest.fn().mockResolvedValue({ id: 'sX' }) };
     const { svc, prisma } = build({ staffService });
 
-    const res: any = await svc.seedStaff('t1');
+    const res: any = await svc.seedStaff('t1', { userId: 'seed-actor', tenantId: 't1', role: 'USER' });
 
     expect(staffService.create).toHaveBeenCalledTimes(10);
     expect(res.created).toBe(10);
@@ -60,7 +60,7 @@ describe('P5-B02 — seedStaff kanonik StaffService yolu', () => {
     };
     const { svc } = build({ staffService });
 
-    const res: any = await svc.seedStaff('t1');
+    const res: any = await svc.seedStaff('t1', { userId: 'seed-actor', tenantId: 't1', role: 'USER' });
 
     expect(staffService.create).toHaveBeenCalledTimes(10); // satır-bazlı devam
     expect(res.created).toBe(9);
@@ -80,7 +80,7 @@ describe('P5-B02 — seedStaff kanonik StaffService yolu', () => {
     };
     const { svc } = build({ staffService });
 
-    const res: any = await svc.seedStaff('t1');
+    const res: any = await svc.seedStaff('t1', { userId: 'seed-actor', tenantId: 't1', role: 'USER' });
 
     expect(staffService.create).toHaveBeenCalledTimes(10);
     expect(res.created).toBe(9);
@@ -93,7 +93,7 @@ describe('P5-B02 — seedStaff kanonik StaffService yolu', () => {
     const staffService = { create: jest.fn().mockRejectedValue(new Error('db down')) };
     const { svc } = build({ staffService });
 
-    await expect(svc.seedStaff('t1')).rejects.toThrow('db down');
+    await expect(svc.seedStaff('t1', { userId: 'seed-actor', tenantId: 't1', role: 'USER' })).rejects.toThrow('db down');
   });
 
   it('review-dışı ConflictException da YUTULMAZ (yalnız SIMILAR_NAME_REVIEW atlanır)', async () => {
@@ -102,7 +102,7 @@ describe('P5-B02 — seedStaff kanonik StaffService yolu', () => {
     };
     const { svc } = build({ staffService });
 
-    await expect(svc.seedStaff('t1')).rejects.toThrow(ConflictException);
+    await expect(svc.seedStaff('t1', { userId: 'seed-actor', tenantId: 't1', role: 'USER' })).rejects.toThrow(ConflictException);
   });
 });
 

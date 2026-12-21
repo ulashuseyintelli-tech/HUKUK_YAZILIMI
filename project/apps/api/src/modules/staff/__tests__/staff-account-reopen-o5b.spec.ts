@@ -53,8 +53,9 @@ const build = (opts: Opts = {}) => {
     $queryRaw: jest.fn(async (s: TemplateStringsArray) => {
       const sql = s.join('?');
       calls.push(sql.includes('"StaffMember"') ? 'LOCK_CARD' : sql.includes('"User"') ? 'LOCK_USER' : 'SQL');
-      return [];
+      return sql.includes('"User"') ? [{ id: USER.id }] : [];
     }),
+    clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
     staffMember: { findFirst: jest.fn(async () => card), update: jest.fn(), updateMany: jest.fn() },
     user: {
       findFirst: jest.fn(async ({ where }: any) => {
@@ -76,7 +77,7 @@ const build = (opts: Opts = {}) => {
         if (where.id) return allow.filter((g) => where.id.in.includes(g.id));
         return where.effect === 'ALLOW' ? allow : DENY;
       }),
-      updateMany: jest.fn(async ({ where }: any) => { calls.push('GRANT_EXPIRE'); return { count: where.id.in.length }; }),
+      updateMany: jest.fn(async ({ where }: any) => { if (where.NOT) return { count: 0 }; calls.push('GRANT_EXPIRE'); return { count: where.id.in.length }; }),
       deleteMany: jest.fn(),
       create: jest.fn(),
     },
@@ -173,6 +174,7 @@ describe('O-5b StaffService.reopenAccount — tek transaction', () => {
       'USER_UPDATE',
       'GRANT_EXPIRE',
       'AUDIT:UPDATE', // görev anahtarı (g-gorev + g-ileri)
+      'LOCK_USER', // K7.3: aynı transaction içindeki özne kilidi
       'RESET_REVOKE',
       'AUDIT:STAFF_ACCOUNT_REOPEN',
     ]);
