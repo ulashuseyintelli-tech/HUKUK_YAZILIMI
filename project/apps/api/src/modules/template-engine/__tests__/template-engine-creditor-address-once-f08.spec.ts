@@ -48,11 +48,12 @@ function buildService(caseData: TemplateData) {
 
 const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
 
-/** DOCX gövdesindeki görünür metin (etiketler atılır). */
+/** DOCX gövdesindeki görünür metin: yalnız `w:t` metin düğümleri okunur (etiket silme yapılmaz). */
 function docxText(docx: Buffer): string {
   const entry = new AdmZip(docx).getEntry('word/document.xml');
   if (!entry) throw new Error('DOCX gövdesi bulunamadı');
-  return entry.getData().toString('utf8').replace(/<[^>]+>/g, '');
+  const xml = entry.getData().toString('utf8');
+  return Array.from(xml.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g), (match) => match[1]).join('');
 }
 
 afterEach(() => jest.restoreAllMocks());
