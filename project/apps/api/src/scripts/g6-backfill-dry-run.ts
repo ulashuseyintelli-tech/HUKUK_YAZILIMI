@@ -26,6 +26,7 @@ import { NestFactory } from "@nestjs/core";
 import * as fs from "fs";
 import * as path from "path";
 import { PrismaModule } from "../prisma/prisma.module";
+import { OfficeWorkPoolReader } from "../modules/office/work-pool/office-work-pool-reader.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { classifyG6, G6Bucket, G6Action } from "./g6-backfill-classifier";
 
@@ -51,7 +52,7 @@ function parseArgs(argv: string[]) {
 }
 
 /** founder zinciri: escalationFounder → manager → teamLead; ilk AKTİF lawyer (tenant-scoped). */
-async function resolveFounder(prisma: PrismaService, tenantId: string): Promise<string | null> {
+export async function resolveFounder(prisma: PrismaService, tenantId: string, pools: OfficeWorkPoolReader): Promise<string | null> {
   const office = await prisma.office.findFirst({
     where: { tenantId },
     select: {
@@ -61,9 +62,10 @@ async function resolveFounder(prisma: PrismaService, tenantId: string): Promise<
     },
   });
   if (!office) return null;
+  const at = new Date();
   const chain = [
-    ...office.escalationFounderLawyerIds,
-    ...office.escalationManagerLawyerIds,
+    ...await pools.lawyers(tenantId, "ESCALATION_FOUNDER", office.escalationFounderLawyerIds, at),
+    ...await pools.lawyers(tenantId, "ESCALATION_MANAGER", office.escalationManagerLawyerIds, at),
     ...office.escalationTeamLeadLawyerIds,
   ];
   if (chain.length === 0) return null;
@@ -100,6 +102,7 @@ async function main() {
 
   const app = await NestFactory.createApplicationContext(PrismaModule, { logger: ["error", "warn"] });
   const prisma = app.get(PrismaService);
+  const pools = OfficeWorkPoolReader.fromPrisma(prisma);
   try {
     // Hedef tenant'lar (legacy = both real-FK null)
     const tenantIds = args.tenant
@@ -114,7 +117,7 @@ async function main() {
 
     const rows: ReportRow[] = [];
     for (const tenantId of tenantIds) {
-      const founderLawyerId = await resolveFounder(prisma, tenantId);
+      const founderLawyerId = await resolveFounder(prisma, tenantId, pools);
       const legacy = await prisma.case.findMany({
         where: { tenantId, responsibleLawyerId: null, responsibleStaffId: null },
         select: {
@@ -177,7 +180,7 @@ async function main() {
   }
 }
 
-main().catch((e) => {
+if (require.main === module) main().catch((e) => {
   console.error("G6 dry-run HATA:", e);
   process.exit(1);
 });

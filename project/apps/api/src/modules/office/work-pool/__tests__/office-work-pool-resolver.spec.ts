@@ -410,6 +410,7 @@ describe('OFFICE-WR01-B02 A3 — katman ayrimi ve orchestration', () => {
 
       expect(resolution).toEqual({ status: 'UNKNOWN', reason: 'ANCHOR_MISSING', members: [] });
       expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(TENANT);
       expect(JSON.parse(errorSpy.mock.calls[0][0] as string)).toMatchObject({
         event: 'office_work_pool_anchor_missing',
         poolKind: 'ESCALATION_FOUNDER',
@@ -432,6 +433,7 @@ describe('OFFICE-WR01-B02 A3 — katman ayrimi ve orchestration', () => {
 
       await service.resolveLawyerPool('ESCALATION_MANAGER', KNOWN_FROM, TENANT);
       expect(warnSpy).toHaveBeenCalledTimes(1);
+      for (const raw of [TENANT, LAWYER_A, 'm-d1', 'm-d2']) expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(raw);
       expect(JSON.parse(warnSpy.mock.calls[0][0] as string)).toMatchObject({
         event: 'office_work_pool_structural_anomaly',
         code: 'DUPLICATE_ACTIVE_MEMBER',
@@ -498,9 +500,11 @@ describe('OFFICE-WR01-B02 A3 — AS AMA 3 negatif sinirlari (kaynak uzerinden me
     }
   });
 
-  it('resolver hicbir Nest module providers listesine BAGLI DEGILDIR (0/6 tuketici)', () => {
-    const officeModule = readFileSync(join(WORK_POOL_DIR, '..', 'office.module.ts'), 'utf8');
-    expect(officeModule).not.toMatch(/WorkPool/);
+  it('çözümleyici ve ortak okuyucu tek modülde kayıtlıdır', () => {
+    const module = read('office-work-pool.module.ts');
+    expect(module).toContain('OfficeWorkPoolResolverService');
+    expect(module).toContain('OFFICE_WORK_POOL_READ_PORT');
+    expect(module).toContain('exports: [OfficeWorkPoolReader]');
   });
 });
 

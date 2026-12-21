@@ -380,6 +380,8 @@ src/modules/escalation/__tests__/escalation-logic.spec.ts
 src/modules/escalation/__tests__/operational-escalation.service.spec.ts
 # KI-019 / F02-D: processEscalations kiraci kapsami (cron GLOBAL, manuel tek kiraci) + controller guard/403.
 src/modules/escalation/__tests__/operational-escalation-tenant-scope.spec.ts
+# F05 B02 G8: iki eskalasyon, POA, bildirim, ayarlar ve G6 dry-run okuyucusu.
+src/modules/office/work-pool/__tests__/office-work-pool-g8.spec.ts
 src/modules/escalation/__tests__/tenant-notifier.service.spec.ts
 src/modules/interest-engine/__tests__/payment-boundary.characterization.spec.ts
 src/modules/interest-engine/legal-application-plan/__tests__/i05-unit-property-security.spec.ts
