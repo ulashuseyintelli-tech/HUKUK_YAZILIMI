@@ -44,11 +44,13 @@ const build = (
       update: jest.fn().mockImplementation(({ where, data }: any) => Promise.resolve({ id: where.id, ...data })),
     },
     user: {
+      findUnique: jest.fn().mockResolvedValue({ isActive: true, role: 'ADMIN' }),
       updateMany: jest.fn().mockResolvedValue({ count: opts.userUpdateCount ?? 1 }),
     },
     $transaction: jest.fn().mockImplementation((fn: any) => fn(prisma)),
   };
-  return { svc: new StaffService(prisma), prisma };
+  const approval = { isF01ActorAuthorized: jest.fn().mockResolvedValue(true) };
+  return { svc: new StaffService(prisma, undefined, undefined, approval as any), prisma };
 };
 
 describe('CANDIDATE-A — StaffService.remove() deactivate lifecycle', () => {
@@ -72,8 +74,11 @@ describe('CANDIDATE-A — StaffService.remove() deactivate lifecycle', () => {
   it('bağlı userId VARSA → user.updateMany({id,tenantId}, isActive:false) doğru where ile çağrılır, AYNI transaction içinde', async () => {
     const { svc, prisma } = build({ existing: { ...EXISTING, userId: 'u-linked' } });
     const result = await svc.remove(STAFF_ID, TENANT, { userId: 'admin-test', role: 'ADMIN', requestId: 'test-linked' });
-    expect(prisma.$queryRaw.mock.calls[0][0].join('?')).toMatch(/FROM "StaffMember".*FOR UPDATE/s);
-    expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(prisma.user.updateMany.mock.invocationCallOrder[0]);
+    const locks = prisma.$queryRaw.mock.calls.map(([sql]: [TemplateStringsArray]) => sql.join('?'));
+    const staffLock = locks.findIndex((sql: string) => /FROM "StaffMember".*FOR UPDATE/s.test(sql));
+    expect(locks[0]).toMatch(/FROM "Tenant".*FOR NO KEY UPDATE/s);
+    expect(staffLock).toBeGreaterThan(0);
+    expect(prisma.$queryRaw.mock.invocationCallOrder[staffLock]).toBeLessThan(prisma.user.updateMany.mock.invocationCallOrder[0]);
     expect(prisma.user.updateMany).toHaveBeenCalledWith({
       where: { id: 'u-linked', tenantId: TENANT },
       data: { isActive: false },
@@ -90,7 +95,8 @@ describe('CANDIDATE-A — StaffService.remove() deactivate lifecycle', () => {
     'kilit beklenirken hesap bağı %s → %s değiştiyse hiçbir karta veya hesaba yazılmaz',
     async (before, after) => {
       const { svc, prisma } = build({ existing: { ...EXISTING, userId: before } });
-      prisma.$queryRaw.mockResolvedValueOnce([{ userId: after, isActive: true }]);
+      prisma.$queryRaw.mockImplementation(async (sql: TemplateStringsArray) =>
+        sql.join('?').includes('FROM "StaffMember"') ? [{ userId: after, isActive: true }] : []);
       await expect(svc.remove(STAFF_ID, TENANT, { userId: 'admin-test', role: 'ADMIN', requestId: 'test-stale' }))
         .rejects.toThrow(ConflictException);
       expect(prisma.user.updateMany).not.toHaveBeenCalled();

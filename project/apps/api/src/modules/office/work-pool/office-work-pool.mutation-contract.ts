@@ -65,7 +65,12 @@ export type OfficeWorkPoolTargetStates = {
  * değişiklik yapılmaz. Admin yolu her zaman `EXPLICIT` kullanır.
  */
 export type OfficeWorkPoolTargetStateSource =
-  | { readonly mode: 'EXPLICIT'; readonly targetStates: OfficeWorkPoolTargetStates }
+  | {
+      readonly mode: 'EXPLICIT';
+      readonly targetStates: OfficeWorkPoolTargetStates;
+      /** Yalnız POOL_RESELECTION_REQUIRED sonrası aynı yönetici ve aynı seçim için. */
+      readonly reselectionFingerprint?: string;
+    }
   | { readonly mode: 'ADOPT_LEGACY_SNAPSHOT' };
 
 /**

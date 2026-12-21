@@ -50,6 +50,8 @@ src/modules/staff/__tests__/staff-reactivation-o5.http.db-gated.integration.spec
 # F04 R03 — personel işlem izi ve eski erişimin iptali, gerçek PostgreSQL
 src/modules/staff/__tests__/staff-write-audit.db-gated.integration.spec.ts
 src/modules/person-availability/__tests__/revoke-person-access.db-gated.integration.spec.ts
+# F04 R03: son ADMIN ve son PARTNER koruması, iki gerçek bağlantı
+src/modules/person-availability/__tests__/manager-continuity.db-gated.integration.spec.ts
 src/modules/staff/__tests__/staff-account-reopen-o5b.http.db-gated.integration.spec.ts
 src/modules/office/__tests__/office-contact-g1g2.http.db-gated.integration.spec.ts
 src/modules/poa/__tests__/poa-tenant-safety.db-gated.integration.spec.ts
@@ -339,6 +341,11 @@ src/modules/expense-request/__tests__/stage-expense-idempotency.http.db-gated.in
 #   automation: oneki uc kullanici ucunda 400; iki mesru anahtar iki talep. Paket yolunda kalem satiri sifir kalir.
 #   RED olculdu: duzeltmesiz denetleyiciyle ayni govde 3 talep yaziyor, anahtarsiz istek 201 donuyordu.
 src/modules/expense-request/__tests__/user-expense-idempotency.http.db-gated.integration.spec.ts
+# F06 R03 PR-2 — otomatik asama masraf seti: istek anahtari asama gecisi satirina (CaseLifecycle) baglidir (ayni gecis tek set);
+#   otomasyon hedef secmez; olusmayan set GET .../automatic-sets ile neden koduyla okunur (hedef secimi gerekli / alacakli
+#   iliskisi eksik / dovizli matrah / beklenmeyen hata) ve ayni gecis icin kullanici tarafindan tek kez tamamlanir; olay
+#   yolunda gecis satiri olayin anahtarini tasir; baska buro 404, VIEWER yazamaz; isaretsiz eski gecis eksik sayilmaz.
+src/modules/expense-request/__tests__/automatic-stage-expense-set.http.db-gated.integration.spec.ts
 src/modules/group/__tests__/group-task-tenant-boundary.http.db-gated.integration.spec.ts
 src/modules/greeting/__tests__/configuration-write-boundary.http.db-gated.integration.spec.ts
 src/modules/expense-request/expense-payment-atomic.db-gated.integration.spec.ts
@@ -427,6 +434,9 @@ src/modules/task/__tests__/task-review.http.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-review-consumers.db-gated.integration.spec.ts
 # F04 R03: gorev atama, pasiflestirme, inceleme ve geri alma yarislari.
 src/modules/task/__tests__/task-assignment.db-gated.integration.spec.ts
+# F05 R03 PR-5: sirali atama, ayrilis ve kisisel uyeliklerin atomik iptali.
+src/modules/task/__tests__/assignment-pool-lifecycle.db-gated.integration.spec.ts
+src/modules/task/__tests__/assignment-pool.http.db-gated.integration.spec.ts
 # F03-A2 (R01 par. 8 "otomatik gorev yeniden dogusu"): muvekkil eksik-bilgi gorevinin yeniden dogusu gercek PostgreSQL ile — sistem satiri tablo kisitlarindan gecer, onceki atif saklanir, gecmis yazilamazsa gorev de yeniden acilmaz.
 src/modules/client/__tests__/contact-followup-task-history.db-gated.integration.spec.ts
 # F05 R03 PR-1 — gorev ve dosya izinleri, is dagilimi sayaclari ve yoneticiye ozel gorev raporu.
