@@ -840,11 +840,11 @@ describe("collection summary refresh", () => {
       expect(screen.getByText("Masraf talepleri okunuyor…")).toBeInTheDocument();
       await waitFor(() => expect(select).not.toBeDisabled());
       expect(reimbursableCalls()).toEqual(["/expense-requests/case/case-1/reimbursable?currency=TRY&caseClientId=case-client-1"]);
-      // her seçenek: açıklama + kalan tutar (sunucunun dizgesi)
+      // her seçenek: açıklama + müvekkil + kalan tutar (sunucunun dizgesi)
       expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual([
         "Masraf talebi seçin",
-        "Takip Açılış Masrafları — kalan 100 TRY",
-        "Bilirkişi ücreti — kalan 60 TRY",
+        "Takip Açılış Masrafları · Alacaklı A — kalan 100 TRY",
+        "Bilirkişi ücreti · Alacaklı A — kalan 60 TRY",
       ]);
 
       expect(screen.getByText(SELECTION_REQUIRED)).toBeInTheDocument();
