@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, BadRequestException, ForbiddenException,
 import { PrismaService } from '@/prisma/prisma.service';
 import type { Prisma } from '@prisma/client';
 import { CLIENT_INTAKE_WRITE_TX, lockClientIntakeFieldSubmission, lockClientIntakeSubmission } from '../../common/client-intake-submission-lock';
+import { computeClientIntakeSubmissionStatus } from '../../common/client-intake-submission-status';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isOfficeWriteDeniedForRole } from '../office-approval/office-write-role.policy';
@@ -394,7 +395,7 @@ export class ClientIntakePromotionService {
     }, CLIENT_INTAKE_WRITE_TX);
   }
 
-  /** APPROVED alanların tamamı promote edildiyse COMPLETED, kalan varsa PARTIALLY_PROMOTED.
+  /** Bekleyen alan yoksa ve APPROVED alanların tamamı promote edildiyse COMPLETED, kalan varsa PARTIALLY_PROMOTED.
    * Çağrıldığı yerler: promote(), promoteAddress(), promoteSoftField() (kaynak kilidi altında).
    */
   private async recomputeSubmissionStatus(
@@ -409,12 +410,14 @@ export class ClientIntakePromotionService {
     const promotedTotal = await db.clientIntakeField.count({
       where: { submissionId, reviewStatus: ClientIntakeFieldReviewStatus.APPROVED, promotedRefId: { not: null } },
     });
-    let newStatus = fallback;
-    if (approvedTotal > 0) {
-      newStatus = promotedTotal >= approvedTotal
-        ? ClientIntakeSubmissionStatus.COMPLETED
-        : ClientIntakeSubmissionStatus.PARTIALLY_PROMOTED;
-    }
+    // F08 R03 PR-4 (§3.11): bekleyen alanı olan gönderim "tamamlandı" olmaz (yalnız hesap kuralı).
+    const pendingTotal = await db.clientIntakeField.count({
+      where: { submissionId, reviewStatus: ClientIntakeFieldReviewStatus.PENDING },
+    });
+    const newStatus = computeClientIntakeSubmissionStatus(
+      { pending: pendingTotal, approved: approvedTotal, promoted: promotedTotal },
+      fallback,
+    );
     if (newStatus !== fallback) {
       await db.clientIntakeSubmission.update({
         where: { id: submissionId },
