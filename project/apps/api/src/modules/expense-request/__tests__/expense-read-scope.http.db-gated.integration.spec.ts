@@ -125,6 +125,7 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
     ["GET expense-requests/case/:caseId/finance-items", (c) => `/expense-requests/case/${c}/finance-items`],
     ["GET expense-requests/case/:caseId/opening-status", (c) => `/expense-requests/case/${c}/opening-status`],
     ["GET expense-requests/case/:caseId/automatic-sets", (c) => `/expense-requests/case/${c}/automatic-sets`],
+    ["GET expense-requests/case/:caseId/reimbursable", (c) => `/expense-requests/case/${c}/reimbursable?currency=TRY`],
     ["GET expense-requests/case/:caseId/gate-status", (c) => `/expense-requests/case/${c}/gate-status`],
     ["GET expense-requests/case/:caseId/can-perform/:actionType", (c) => `/expense-requests/case/${c}/can-perform/TEBLIGAT`],
     ["GET expense-requests/case/:caseId/gate-summary", (c) => `/expense-requests/case/${c}/gate-summary`],
