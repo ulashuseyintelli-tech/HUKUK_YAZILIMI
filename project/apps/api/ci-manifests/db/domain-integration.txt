@@ -533,3 +533,5 @@ src/modules/office-approval/__tests__/approval-delegation.http.db-gated.integrat
 # Tahsilat / mahsup kabul matrisi (F02, 17.11.2026): belirlenmedi / muteselsil / payli / tutarla sinirli x tek-iki borclu; kismi / kapatan / asan; dosya duzeyi; haciz bekletmesi; iptal ters kayitlari + yevmiye net sifir; onizleme = kesinlestirme; eszamanlilik + tekrar; bayrak kapali (gercek PostgreSQL).
 src/modules/claim-liability/__tests__/claim-liability-collection-acceptance-matrix.db-gated.integration.spec.ts
 src/modules/case/__tests__/debtor-ledger-balance-stable-order.db-gated.integration.spec.ts
+# F09 R03 PR-1 (tercih 4 ve 5): guncel kaynak kapisi — onay tamamlama ve yayin kapilari kaynagi islem aninda yeniden okur; ofis detayinda okuma ani uyarisi (HTTP + gercek PostgreSQL).
+src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-source-gate.http.db-gated.integration.spec.ts

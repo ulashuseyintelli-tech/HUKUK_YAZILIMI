@@ -6,6 +6,7 @@ import { Card, Spinner } from '@hukuk/ui';
 import { FileClock, FileText } from 'lucide-react';
 import {
   clientFinancialDisclosureApi,
+  type OfficeDisclosureDetail,
   type OfficeDisclosureSummary,
 } from '@/lib/api/client-financial-disclosure';
 import { DisclosureCorrectionPanel } from './DisclosureCorrectionPanel';
@@ -26,6 +27,39 @@ function CurrentEffectiveMark({ active }: { active: boolean }) {
       Güncel geçerli sürüm
     </span>
   ) : null;
+}
+
+/**
+ * Kaynak uyarısı: sunucunun okuma anında türettiği `sourceStatus` değerini gösterir; ekran durumu kendi tahmin etmez.
+ * Yalnız büro ekranındadır. Müvekkile otomatik bildirim ya da otomatik geri alma yapılmaz; metin bunu açıkça söyler.
+ */
+function SourceChangedWarning({ detail }: { detail: OfficeDisclosureDetail }) {
+  if (detail.sourceStatus !== 'CHANGED') return null;
+  // Sunucudaki mevcut kural: gönderimi bekleyen düzeltme sürümü varken önceki yayımlanmış bildirim geri alınamaz.
+  // Uyarı, reddedilecek bir işleme yönlendirmemek için bunu iki sürümde de açıkça söyler (çıkış yolu owner kararıdır).
+  const publishedMessage = detail.supersededByVersionId
+    ? 'Bu bildirimin dayandığı tahsilat veya dağıtım kaydı yayından sonra değişti. Müvekkile otomatik bilgilendirme yapılmadı ve bildirim kendiliğinden geri alınmadı. Bu bildirim için hazırlanmış bir düzeltme sürümü var; düzeltme sürümünün gönderimi beklemedeyken bu bildirim geri alınamaz.'
+    : 'Bu bildirimin dayandığı tahsilat veya dağıtım kaydı yayından sonra değişti. Müvekkile otomatik bilgilendirme yapılmadı ve bildirim kendiliğinden geri alınmadı; geri alma gerekip gerekmediğini değerlendirin.';
+  const pendingCorrectionNote =
+    detail.status === 'SEND_PENDING' && detail.supersedesVersionId
+      ? ' Önceki yayımlanmış bildirim müvekkil portalında güncel kalır; bu düzeltme sürümünün gönderimi beklemedeyken önceki bildirim geri alınamaz.'
+      : '';
+  const message =
+    detail.status === 'PUBLISHED'
+      ? publishedMessage
+      : (detail.delivery.state === 'PROVIDER_ACCEPTED'
+          ? 'Bu bildirimin dayandığı tahsilat veya dağıtım kaydı değişti. Bildirim e-postası gönderim için sağlayıcı tarafından kabul edildi, ancak kaynak kayıt tutmadığı için yayın tamamlanmadı; bildirim müvekkil portalında görünmüyor ve e-posta yeniden gönderilmez.'
+          : 'Bu bildirimin dayandığı tahsilat veya dağıtım kaydı değişti. Kaynak kayıt yeniden tutarlı olmadıkça bu sürüm onaylanamaz ve yayınlanamaz.') +
+        pendingCorrectionNote;
+  return (
+    <p
+      role="alert"
+      data-testid="financial-disclosure-source-changed"
+      className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900"
+    >
+      {message}
+    </p>
+  );
 }
 
 function DisclosureList({
@@ -194,6 +228,7 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
                 <DisclosureStatusBadge status={detail.data.status} />
                 <CurrentEffectiveMark active={detail.data.isCurrentEffective} />
               </div>
+              <SourceChangedWarning detail={detail.data} />
               <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
                 <dt className="text-gray-500">Büro dosya no</dt><dd>{detail.data.officeFileNumber}</dd>
                 <dt className="text-gray-500">Sürüm</dt><dd>v{detail.data.version}</dd>
