@@ -4,6 +4,8 @@ import { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { Building2, Users, Plus, Pencil, Trash2, Check, X, Star, CreditCard, Loader2, Mail, MessageSquare, GripVertical, Clock, ChevronRight, RefreshCw } from "lucide-react";
 import { api } from "@/lib/api";
+import type { DepartureCard } from "@/lib/office-lifecycle-api";
+import { DepartureDialog } from "./departure-dialog";
 import { sanitizeLawyerIbanPayload } from "@/lib/lawyer-iban-payload";
 import { buildBankAccountCreatePayload, buildBankAccountUpdatePayload } from "@/lib/bank-account-payload";
 import { buildLawyerUpdatePayload } from "@/lib/lawyer-update-payload";
@@ -252,6 +254,7 @@ function OfficeSettingsInner() {
   const [editingBank, setEditingBank] = useState<BankAccount | null>(null);
   const [editingStaff, setEditingStaff] = useState<StaffMember | null>(null);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
+  const [departure, setDeparture] = useState<DepartureCard | null>(null);
   // PR-S: kimliksiz benzer-isim review (personel) — { candidates, data(yeniden POST için form) }
   const [staffSimilar, setStaffSimilar] = useState<{ candidates: { id: string; name: string }[]; data: any } | null>(null);
   // PR-U3: personel UPDATE-path benzer-isim review — 2 buton (güncelle/vazgeç). Create'ten ayrı.
@@ -1092,6 +1095,44 @@ function OfficeSettingsInner() {
   const resetOffice = () => setOfficeForm(officeInitial);
 
   const lawyers = office?.lawyers ?? [];
+  // Kaynak kişi de sayılır. Aynı adlı kartların etiketi seçimden sonra değişmez.
+  const departureNames = new Map<string, number>();
+  const nameKey = (type: string, name: string) => type + ":" + name.trim().replace(/\s+/g, " ").toLocaleLowerCase("tr-TR");
+  function countName(type: string, name: string) {
+    const key = nameKey(type, name);
+    departureNames.set(key, (departureNames.get(key) ?? 0) + 1);
+  }
+  for (const l of lawyers) countName("LAWYER", [l.name, l.surname].join(" "));
+  for (const s of staffList) countName("STAFF", [s.firstName, s.lastName].join(" "));
+  function cardSuffix(type: DepartureCard["cardType"], id: string, name: string, barNumber?: string | null) {
+    if ((departureNames.get(nameKey(type, name)) ?? 0) < 2) return "";
+    return (barNumber ? " · Sicil " + barNumber : "") + " · Kart " + id;
+  }
+  function candidateNotice(state: ReadState, name: string) {
+    if (state === "ready") return "";
+    if (state === "denied") return name + " listesini görme yetkiniz yok.";
+    return name + (state === "loading" ? " listesi yükleniyor." : " listesi yüklenemedi.");
+  }
+  const candidateWarning = [candidateNotice(readState.office, "Avukat"), candidateNotice(readState.staff, "Personel")].filter(Boolean).join(" ");
+  const departureCandidates: DepartureCard[] = departure ? [
+    ...(readState.office === "ready" ? lawyers.filter(l => l.isActive !== false && !staleLockedIds.includes("lawyer:" + l.id))
+      .map(l => ({ cardType: "LAWYER" as const, cardId: l.id, label: [l.name, l.surname].join(" ") + cardSuffix("LAWYER", l.id, [l.name, l.surname].join(" "), l.barNumber) })) : []),
+    ...(readState.staff === "ready" ? staffList.filter(s => s.isActive !== false && !staleLockedIds.includes("staff:" + s.id))
+      .map(s => ({ cardType: "STAFF" as const, cardId: s.id, label: [s.firstName, s.lastName].join(" ") + cardSuffix("STAFF", s.id, [s.firstName, s.lastName].join(" ")) })) : []),
+  ].filter(c => c.cardType !== departure.cardType || c.cardId !== departure.cardId) : [];
+
+  const refreshAfterDeparture = async (person: DepartureCard) => {
+    const lawyer = person.cardType === "LAWYER";
+    const key = (lawyer ? "lawyer:" : "staff:") + person.cardId;
+    const refreshed = await runRefreshOnly(() => lawyer
+      ? loadOffice({ propagateError: true }) : loadStaff({ propagateError: true }));
+    if (!refreshed) {
+      const message = "Ayrılış tamamlandı, ancak liste yenilenemedi.";
+      if (lawyer) setLawyerStale(message);
+      else setStaffStale(message);
+      setStaleLockedIds(prev => prev.includes(key) ? prev : [...prev, key]);
+    }
+  };
   const officeFilledCount = [office?.name, office?.barAssociation, office?.email, office?.phone, office?.city, office?.address].filter(Boolean).length;
   const lawyerRoleCounts = lawyers.reduce<Record<string, number>>((a, l) => { const k = lawyerRankLabel(l); a[k] = (a[k] || 0) + 1; return a; }, {});
   const lawyerDist = Object.keys(lawyerRoleCounts).length > 1 ? Object.entries(lawyerRoleCounts).map(([k, v]) => `${v} ${k}`).join(" · ") : "";
@@ -1543,6 +1584,13 @@ function OfficeSettingsInner() {
                       <div className="min-w-0">
                         <p className="text-[13px] font-semibold text-gray-900 truncate">{(lawyer as any).displayName || `${(lawyer as any).title || "Av."} ${lawyer.name} ${lawyer.surname}`}</p>
                         <p className="text-[11px] text-gray-500 truncate">{lawyer.barNumber || "-"} • <span className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium ${roleBadgeClass(lawyerRankLabel(lawyer))}`}>{lawyerRankLabel(lawyer)}</span>{lawyerPermissionStatuses?.get(lawyer.id) ? <> • <LawyerDefaultPermissionsBadge status={lawyerPermissionStatuses.get(lawyer.id)} /></> : null}</p>
+                        <button type="button"
+                          className="inline-flex items-center text-[11px] font-medium text-stone-600 hover:underline disabled:opacity-40"
+                          disabled={staleLockedIds.includes("lawyer:" + lawyer.id) || deactivatingLawyerIds.includes(lawyer.id)}
+                          aria-label={[lawyer.name, lawyer.surname].join(" ") + cardSuffix("LAWYER", lawyer.id, [lawyer.name, lawyer.surname].join(" "), lawyer.barNumber) + " için ayrılış işlemleri"}
+                          onClick={() => setDeparture({ cardType: "LAWYER", cardId: lawyer.id, label: [lawyer.name, lawyer.surname].join(" ") + cardSuffix("LAWYER", lawyer.id, [lawyer.name, lawyer.surname].join(" "), lawyer.barNumber) })}>
+                          Ayrılış işlemleri{cardSuffix("LAWYER", lawyer.id, [lawyer.name, lawyer.surname].join(" "), lawyer.barNumber)} <ChevronRight aria-hidden="true" className="h-3 w-3" />
+                        </button>
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -1640,6 +1688,13 @@ function OfficeSettingsInner() {
                       <div className="min-w-0">
                         <p className="text-[13px] font-semibold text-gray-900 truncate">{staff.firstName} {staff.lastName}</p>
                         <p className="text-[11px] text-gray-500 truncate"><span className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium ${getStaffTypeColor(staff.staffType)}`}>{getStaffTypeLabel(staff.staffType)}</span></p>
+                        <button type="button"
+                          className="inline-flex items-center text-[11px] font-medium text-stone-600 hover:underline disabled:opacity-40"
+                          disabled={staleLockedIds.includes("staff:" + staff.id)}
+                          aria-label={[staff.firstName, staff.lastName].join(" ") + cardSuffix("STAFF", staff.id, [staff.firstName, staff.lastName].join(" ")) + " için ayrılış işlemleri"}
+                          onClick={() => setDeparture({ cardType: "STAFF", cardId: staff.id, label: [staff.firstName, staff.lastName].join(" ") + cardSuffix("STAFF", staff.id, [staff.firstName, staff.lastName].join(" ")) })}>
+                          Ayrılış işlemleri{cardSuffix("STAFF", staff.id, [staff.firstName, staff.lastName].join(" "))} <ChevronRight aria-hidden="true" className="h-3 w-3" />
+                        </button>
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -1965,6 +2020,19 @@ function OfficeSettingsInner() {
       )}
 
       {/* Modals */}
+      {departure && (
+        <DepartureDialog
+          key={departure.cardType + ":" + departure.cardId}
+          person={departure}
+          activeAtOpen={departure.cardType === "LAWYER"
+            ? lawyers.some(l => l.id === departure.cardId && l.isActive !== false)
+            : staffList.some(s => s.id === departure.cardId && s.isActive !== false)}
+          candidates={departureCandidates}
+          candidateWarning={candidateWarning}
+          onClose={() => setDeparture(null)}
+          onCompleted={() => refreshAfterDeparture(departure)}
+        />
+      )}
       {showLawyerModal && <LawyerModal lawyer={editingLawyer} permissionStatus={editingLawyer?.id ? lawyerPermissionStatuses?.get(editingLawyer.id) ?? null : null} onSave={handleSaveLawyer} onClose={() => { setShowLawyerModal(false); setEditingLawyer(null); setLawyerEditError(null); }} saving={saving} errorMessage={lawyerEditError && lawyerEditError.id === editingLawyer?.id ? lawyerEditError.message : null} />}
 
       {/* PR-U1: avukat update-path benzer-isim review (2 buton: güncelle / vazgeç; merge YOK) */}
