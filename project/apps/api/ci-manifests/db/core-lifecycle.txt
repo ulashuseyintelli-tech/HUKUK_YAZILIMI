@@ -333,6 +333,12 @@ src/modules/expense-request/__tests__/stage-expense-fx-basis.http.db-gated.integ
 #   (bugunku davranis sabitlenir); dovizli dosyada 409 davranisi degismez ve anahtar kaydi birakmaz; benzersiz indeks son
 #   savunma. Duzeltmesiz servis / denetleyici koduyla 15 testin 9'u DUSER, 6 kontrol GECER (RED kanitlandi).
 src/modules/expense-request/__tests__/stage-expense-idempotency.http.db-gated.integration.spec.ts
+# F06 R03 PR-1 — elle ve paket masraf talebi ISTEK ANAHTARI: POST /expense-requests ve /from-package anahtari zorunlu tutar
+#   (eksik 400); ayni anahtar + icerik ardisik ve 3 eszamanli istekte tek talep, tek kalem seti, tek RECORDED ve (avukat
+#   karsiladiysa) tek bakiye kredisi; farkli icerik / hedef / yol 409 IDEMPOTENCY_KEY_CONFLICT; iptal edilmis anahtar 409;
+#   automation: oneki uc kullanici ucunda 400; iki mesru anahtar iki talep. Paket yolunda kalem satiri sifir kalir.
+#   RED olculdu: duzeltmesiz denetleyiciyle ayni govde 3 talep yaziyor, anahtarsiz istek 201 donuyordu.
+src/modules/expense-request/__tests__/user-expense-idempotency.http.db-gated.integration.spec.ts
 src/modules/group/__tests__/group-task-tenant-boundary.http.db-gated.integration.spec.ts
 src/modules/greeting/__tests__/configuration-write-boundary.http.db-gated.integration.spec.ts
 src/modules/expense-request/expense-payment-atomic.db-gated.integration.spec.ts
