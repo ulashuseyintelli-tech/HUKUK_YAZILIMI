@@ -302,6 +302,8 @@ describeDb("F06 R03 PR-4 — iade satırına bağlanabilir masraf talepleri (ger
     const REJECTED: Array<[string, () => object[], string]> = [
       ["başka müvekkilin onaylı talebi", () => [{ type: "CLIENT_EXPENSE_REIMBURSEMENT", amount: "1000", expenseRequestId: req.otherClient }], "EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH"],
       ["başka müvekkilin talebi — firma masraf mahsubu (tek alacaklı kapsamı)", () => [{ type: "FIRM_EXPENSE_REIMBURSEMENT", amount: "400", expenseRequestId: req.otherClient }, { type: "CLIENT_PAYABLE", amount: "600" }], "EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH"],
+      ["tek alacaklı kapsamında satıra BAŞKA alacaklı yazılan firma mahsubu (etkin alacaklı dağıtımınkidir)", () => [{ type: "FIRM_EXPENSE_REIMBURSEMENT", amount: "400", caseClientId: cc.b, expenseRequestId: req.otherClient }, { type: "CLIENT_PAYABLE", amount: "600" }], "EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH"],
+      ["dizge olmayan expenseRequestId", () => [{ type: "CLIENT_EXPENSE_REIMBURSEMENT", amount: "100", expenseRequestId: { id: req.partial } }, { type: "CLIENT_PAYABLE", amount: "900" }], undefined as unknown as string],
       ["iptal edilmiş talep", () => [{ type: "CLIENT_EXPENSE_REIMBURSEMENT", amount: "100", expenseRequestId: req.cancelled }, { type: "CLIENT_PAYABLE", amount: "900" }], "EXPENSE_REIMBURSEMENT_CANCELLED"],
       ["onay bekleyen talep", () => [{ type: "CLIENT_EXPENSE_REIMBURSEMENT", amount: "100", expenseRequestId: req.pending }, { type: "CLIENT_PAYABLE", amount: "900" }], "EXPENSE_REIMBURSEMENT_NOT_APPROVED"],
       ["reddedilmiş talep", () => [{ type: "CLIENT_EXPENSE_REIMBURSEMENT", amount: "100", expenseRequestId: req.rejected }, { type: "CLIENT_PAYABLE", amount: "900" }], "EXPENSE_REIMBURSEMENT_NOT_APPROVED"],
@@ -339,8 +341,20 @@ describeDb("F06 R03 PR-4 — iade satırına bağlanabilir masraf talepleri (ger
         { type: "CLIENT_EXPENSE_REIMBURSEMENT", expenseRequestId: req.partial, caseClientId: cc.a },
         { type: "FIRM_EXPENSE_REIMBURSEMENT", expenseRequestId: req.partial, caseClientId: null },
       ]);
-      // öneri finansal etki doğurmaz: talebin kalanı değişmedi
-      expect((await http.get(w.u.link, url(w.c.c4, `?currency=TRY&caseClientId=${cc.a}`))).body[1].remaining).toBe(picked.remaining);
+      // öneri finansal etki doğurmaz (uygulama kaydı yok); ama açık dağıtımın AYIRDIĞI tutar seçicide kalandan düşer:
+      // kalanın tamamı ayrıldığı için talep artık seçicide yok
+      expect(keysOf(await http.get(w.u.link, url(w.c.c4, `?currency=TRY&caseClientId=${cc.a}`)))).toEqual(["ok"]);
+    });
+
+    it("açık (post edilmemiş) dağıtımın ayırdığı kalan ikinci dağıtıma yeniden önerilemez; ilk dağıtım kapanmadan onaylı durumda takılma oluşmaz", async () => {
+      const second = await mkDisposition({ total: 300 });
+      const before = await state(second);
+      const res = await recommend([{ type: "CLIENT_EXPENSE_REIMBURSEMENT", amount: "0.01", expenseRequestId: req.partial }, { type: "CLIENT_PAYABLE", amount: "299.99" }], second);
+      expect([res.status, res.body.code]).toEqual([400, "EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING"]);
+      expect(await state(second)).toEqual(before);
+      // ayrılmamış talep ikinci dağıtıma bağlanabilir
+      const ok = await recommend([{ type: "CLIENT_EXPENSE_REIMBURSEMENT", amount: "50", expenseRequestId: req.ok }, { type: "CLIENT_PAYABLE", amount: "250" }], second);
+      expect([ok.status, ok.body.data?.recommended]).toEqual([201, true]);
     });
 
     it("çoklu alacaklı (CLUSTER) kapsamı: alacaklısı verilen satırda eşleşme aranır; alacaklısız firma satırında aranmaz (mevcut davranış)", async () => {

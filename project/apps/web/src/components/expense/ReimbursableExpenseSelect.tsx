@@ -116,7 +116,7 @@ export function ReimbursableExpenseSelect({ caseId, currency, caseClientId, cred
           <option value="">Masraf talebi seçin</option>
           {candidates.map((candidate) => (
             <option key={candidate.expenseRequestId} value={candidate.expenseRequestId}>
-              {candidate.description} — kalan {candidate.remaining} {candidate.currency}
+              {candidate.description}{candidate.clientName ? ` · ${candidate.clientName}` : ""} — kalan {candidate.remaining} {candidate.currency}
             </option>
           ))}
         </select>

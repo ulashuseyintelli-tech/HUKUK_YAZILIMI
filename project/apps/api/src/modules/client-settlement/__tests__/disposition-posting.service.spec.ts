@@ -37,7 +37,7 @@ const DEFAULT_ELIGIBLE_USER = { isActive: true, tenantId: 't1', lawyer: { id: 'l
 
 const DEFAULT_EXPENSE_REQUEST = { totalAmount: D(50), paidTotal: D(0), currency: 'TRY', status: 'SENT', expenseApprovalStatus: 'APPROVED', clientId: 'client-A' };
 
-function buildPrisma(opts: { disp?: any; col?: any; validCaseClients?: any[]; lines?: any[]; approval?: any; expenseRequest?: any; expenseRequests?: Record<string, any>; user?: any; allocationHold?: any } = {}) {
+function buildPrisma(opts: { disp?: any; col?: any; validCaseClients?: any[]; lines?: any[]; approval?: any; expenseRequest?: any; expenseRequests?: Record<string, any>; user?: any; allocationHold?: any; reservations?: any[] } = {}) {
   const caseClients = opts.validCaseClients ?? [{ id: 'cc-A', clientId: 'client-A' }];
   const tx = {
     // F06 R03 PR-4: post() içindeki alacaklı–müvekkil eşleşmesi (etkin alacaklının müvekkili)
@@ -96,7 +96,11 @@ function buildPrisma(opts: { disp?: any; col?: any; validCaseClients?: any[]; li
           return row ? [{ id, ...row }] : [];
         })),
     },
-    collectionDispositionLine: { findMany: jest.fn().mockResolvedValue(opts.lines ?? []) },
+    collectionDispositionLine: {
+      findMany: jest.fn().mockResolvedValue(opts.lines ?? []),
+      // açık (post edilmemiş) başka dağıtımların aynı talebe ayırdığı tutar — varsayılan: ayrılmış tutar yok
+      groupBy: jest.fn().mockResolvedValue(opts.reservations ?? []),
+    },
     officeApprovalRequest: { findFirst: jest.fn().mockResolvedValue(opts.approval === undefined ? { status: 'APPROVED' } : opts.approval) },
     user: { findUnique: jest.fn().mockResolvedValue(opts.user === undefined ? DEFAULT_ELIGIBLE_USER : opts.user) },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
@@ -618,6 +622,26 @@ describe('F06 R03 PR-4 — iade satırı ↔ onaylı masraf talebi', () => {
       await expect(svc(prisma, undefined, read).recommend('t1', 'd1', { lines } as any, { userId: 'u1' })).resolves.toMatchObject({ recommended: true, lineCount: 2 });
       expect(read.computeExpenseRemaining).toHaveBeenCalledTimes(1);
       expect(read.computeExpenseRemaining).toHaveBeenCalledWith(prisma, 't1', 'er1', D(50), D(0));
+    });
+
+    it('açık (post edilmemiş) başka dağıtımların ayırdığı tutar kalandan düşer; sorgu büro + açık durum + kendi dağıtımı hariç', async () => {
+      const reservations = [{ expenseRequestId: 'er1', _sum: { amount: D(40) } }];
+      const lines = [clientLine({ amount: '60.01' }), { type: 'CLIENT_PAYABLE', amount: '39.99' }];
+      const rejected = buildPrisma({ reservations });
+      await expect(svc(rejected.prisma, undefined, buildReadService(D(100))).recommend('t1', 'd1', { lines } as any, { userId: 'u1' }))
+        .rejects.toMatchObject({ response: { code: 'EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING' } });
+      const accepted = buildPrisma({ reservations });
+      await expect(svc(accepted.prisma, undefined, buildReadService(D(100))).recommend('t1', 'd1', { lines: [clientLine({ amount: '60' }), { type: 'CLIENT_PAYABLE', amount: '40' }] } as any, { userId: 'u1' }))
+        .resolves.toMatchObject({ recommended: true });
+      expect(accepted.prisma.collectionDispositionLine.groupBy).toHaveBeenCalledWith(expect.objectContaining({
+        where: { expenseRequestId: { in: ['er1'] }, disposition: { tenantId: 't1', status: { in: ['DISTRIBUTION_RECOMMENDED', 'DISTRIBUTION_APPROVED'] }, id: { not: 'd1' } } },
+      }));
+    });
+
+    it('tek alacaklı kapsamı: satıra yazılan BAŞKA alacaklı eşleşmeyi kaydıramaz (etkin alacaklı dağıtımınkidir)', async () => {
+      const { prisma } = buildPrisma({ validCaseClients: TWO_CREDITORS, expenseRequest: ER({ clientId: 'client-B' }) });
+      await expect(svc(prisma, undefined, buildReadService(D(100))).recommend('t1', 'd1', { lines: [firmLine({ amount: '100', caseClientId: 'cc-B' })] } as any, { userId: 'u1' }))
+        .rejects.toMatchObject({ response: { code: 'EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH' } });
     });
 
     it('eşleşen mutlu yol: doğrulama onay isteğinden ÖNCE koşar; satır talep kimliğiyle yazılır', async () => {

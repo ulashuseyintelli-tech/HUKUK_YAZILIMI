@@ -6,6 +6,7 @@ import { CaseBalanceService } from '@/modules/case-balance/case-balance.service'
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { OfficeService } from '@/modules/office/office.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
+import { sumOpenReimbursementReservations } from '../client-settlement/reimbursement-reservation';
 import { WorkScopePermissionService } from '@/modules/work-scope-permission/work-scope-permission.service';
 import { EXPENSE_VIEW_ALL_KEY, assertCaseExpensesVisible, expenseViewWhereFor, isExpenseViewScopeEnabled } from './expense-view-scope';
 import { ExpenseCalculatorService, CaseData, EXPENSE_SET_TEMPLATES } from './expense-calculator.service';
@@ -2320,11 +2321,16 @@ export class ExpenseRequestService {
         client: { select: { name: true, displayName: true } },
       },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: 200,
     });
 
+    // Post edilmemiş açık dağıtımların (önerilmiş / onaylanmış) aynı talebe ayırdığı tutar da kalandan düşülür:
+    // seçici, öneri doğrulamasının kabul edeceği tutarı gösterir.
+    const reservedByExpense = await sumOpenReimbursementReservations(this.prisma, tenantId, requests.map((request) => request.id));
     const candidates: ReimbursableExpenseCandidate[] = [];
     for (const request of requests) {
-      const remaining = await this.settlementRead.computeExpenseRemaining(this.prisma, tenantId, request.id, request.totalAmount, request.paidTotal);
+      const actualRemaining = await this.settlementRead.computeExpenseRemaining(this.prisma, tenantId, request.id, request.totalAmount, request.paidTotal);
+      const remaining = actualRemaining.minus(reservedByExpense.get(request.id) ?? 0);
       if (!remaining.gt(0)) continue;
       const stageName = request.stageCode
         ? (EXPENSE_SET_TEMPLATES as Record<string, { name: string } | undefined>)[request.stageCode]?.name ?? request.stageCode
