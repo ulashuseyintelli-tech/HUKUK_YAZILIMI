@@ -6,7 +6,7 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 
-import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import { CanActivate, ExecutionContext, INestApplication, ServiceUnavailableException, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
+import { AuditService } from '../../audit/audit.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
@@ -180,6 +181,45 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     ]);
     return { cases, instruments, claimItems, dues, clients, lawyers, caseDebtors, approvals, audits, artifacts };
   }
+
+  it('ilk operasyon sorumlusu izi tamamlanamazsa dosya, taraflar ve izler geri alınır; tekrar tek kez yazılır', async () => {
+    process.env.MANUAL_CASE_INSTRUMENTS = 'true';
+    const f = await fixture('owner-rollback');
+    const staff = await prisma.staffMember.create({
+      data: { tenantId: f.tenantId, firstName: 'İlk', lastName: 'Sorumlu', staffType: 'DIGER' },
+    });
+    const body = { ...kambiyoCekBody(f), responsibleStaffId: staff.id };
+    const before = await tenantRowCounts(f.tenantId);
+    const audit = app.get(AuditService);
+    const append = audit.logInTransaction.bind(audit);
+    const failed = jest.spyOn(audit, 'logInTransaction').mockImplementation(async (tx, entry) => {
+      await append(tx, entry);
+      if (entry.tenantId === f.tenantId && entry.metadata?.changeType === 'OPERATION_OWNER_INITIALIZED') {
+        throw new ServiceUnavailableException('Test: ilk sorumlu izi tamamlanamadı');
+      }
+    });
+    try {
+      expect((await postCase(f.userId, body)).status).toBe(503);
+      expect(await tenantRowCounts(f.tenantId)).toEqual(before);
+    } finally {
+      failed.mockRestore();
+    }
+
+    expect((await postCase(f.userId, body)).status).toBe(201);
+    const row = await prisma.case.findFirstOrThrow({ where: { tenantId: f.tenantId, fileNumber: f.fileNumber } });
+    expect(row).toMatchObject({ responsibleLawyerId: null, responsibleStaffId: staff.id });
+    const events = await prisma.auditLog.findMany({
+      where: {
+        tenantId: f.tenantId, entityType: 'CASE', entityId: row.id,
+        metadata: { path: ['changeType'], equals: 'OPERATION_OWNER_INITIALIZED' },
+      },
+    });
+    expect(events).toMatchObject([{
+      userId: f.userId,
+      oldValues: { responsibleLawyerId: null, responsibleStaffId: null },
+      newValues: { responsibleLawyerId: null, responsibleStaffId: staff.id },
+    }]);
+  });
 
   it('KAMBİYO - ÇEK: sınıflandırma alanları satıra yazılır; kayıtlı takip türü + çek kaydı Örnek 1 kambiyo çek / Örnek 10 şablonuna ulaşır (explicit)', async () => {
     process.env.MANUAL_CASE_INSTRUMENTS = 'true';
