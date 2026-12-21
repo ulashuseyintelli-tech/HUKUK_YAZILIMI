@@ -399,12 +399,23 @@ export class TaskService {
 
     this.requireHistoryAudit();
     return this.prisma.$transaction(async tx => {
-      await this.assignment.requireEligibleInTx(tx, tenantId, userId, dto.assigneeId);
+      // Ayrılışta kapalı işler devredilmez. Yeniden açarken eski atanan da yeni hedef gibi
+      // dosya ve görevden önce kilitlenir. Açık null atamayı kaldırır.
+      const opens = dto.status === "PENDING" || dto.status === "IN_PROGRESS";
+      const willReopen = (row: Pick<typeof current, "status" | "reviewRequired">) =>
+        (opens && CLOSED_TASK_STATUSES.has(row.status)) ||
+        (dto.status === "COMPLETED" && row.status === "CANCELLED" && row.reviewRequired);
+      const reopens = willReopen(current);
+      const target = reopens && dto.assigneeId === undefined ? current.assigneeId : dto.assigneeId;
+      await this.assignment.requireEligibleInTx(tx, tenantId, userId, target);
       await this.assignment.lockCasesInTx(tx, tenantId, current.caseId, dto.caseId);
       await this.assignment.lockTaskInTx(tx, tenantId, id);
       const existing = await tx.task.findFirst({ where: { id, tenantId } });
       if (!existing) throw new NotFoundException("Görev bulunamadı");
-      if (dto.assigneeId !== undefined || dto.caseId !== undefined) this.assignment.assertUnchanged(current, existing);
+      if (dto.assigneeId !== undefined || dto.caseId !== undefined || reopens || willReopen(existing)) {
+        this.assignment.assertUnchanged(current, existing);
+        if (current.reviewRequired !== existing.reviewRequired) throw new ConflictException("Kontrol gereksinimi değişti. Görevi yeniden yükleyin.");
+      }
       if (dto.caseId !== existing.caseId) await this.recheckCaseBinding(tx, tenantId, userId, dto.caseId);
       // An unchanged CANCELLED field is not authority to cancel again after a concurrent reopen.
       if (dto.status === "CANCELLED" && existing.status !== "CANCELLED") {
@@ -426,7 +437,8 @@ export class TaskService {
         assigneeId: nextAssigneeId,
         caseId: dto.caseId !== undefined ? dto.caseId || null : existing.caseId,
       };
-      if (existing.reviewRequired && !awaiting && !CLOSED_TASK_STATUSES.has(existing.status) && nextAssigneeId && nextAssigneeId !== existing.assigneeId) {
+      if (existing.reviewRequired && !awaiting && nextAssigneeId &&
+        ((reopens && opens) || (!CLOSED_TASK_STATUSES.has(existing.status) && nextAssigneeId !== existing.assigneeId))) {
         await this.assignment.assertReviewerExists(tx, tenantId, reviewShape, nextAssigneeId, "ASSIGN");
       }
 
