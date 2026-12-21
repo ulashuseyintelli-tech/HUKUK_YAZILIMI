@@ -50,6 +50,31 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("OfficeApprovalDecisionActions", () => {
+  it.each(["CHANGE_STATUS", "EXPENSE_REQUEST_SEND"])("devirle %s için yalnız onay, ret ve revizyon sunar", (actionCode) => {
+    render(
+      <OfficeApprovalDecisionActions
+        detail={{ ...DETAIL, actionCode, viaDelegation: true }}
+        currentUserId="approver-9"
+        onDecided={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Değiştirerek Onayla" })).toBeNull();
+    expect(screen.getByRole("note")).toHaveTextContent("Süreli onay devriyle karar veriyorsunuz.");
+    expect(screen.getAllByRole("button").map(button => button.textContent)).toEqual(["Onayla", "Revizyon İste", "Reddet"]);
+  });
+
+  it("doğrudan yetki yerine devir geçerli olunca açık değişiklik panelini kapatır", () => {
+    const props = { currentUserId: "approver-9", onDecided: vi.fn() };
+    const view = render(<OfficeApprovalDecisionActions {...props} detail={DETAIL} />);
+    fireEvent.click(screen.getByRole("button", { name: "Değiştirerek Onayla" }));
+    expect(screen.getByLabelText(/Değiştirilmiş Niyet/)).toBeInTheDocument();
+    view.rerender(<OfficeApprovalDecisionActions {...props} detail={{ ...DETAIL, viaDelegation: true }} />);
+    expect(screen.queryByLabelText(/Değiştirilmiş Niyet/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Değiştirerek Onayla" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Onayla" })).toBeInTheDocument();
+    expect(officeApprovalApi.approveWithChanges).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["approver-9", false, false],
     ["approver-9", undefined, undefined],

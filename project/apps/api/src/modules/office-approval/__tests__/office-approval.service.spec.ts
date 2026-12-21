@@ -58,11 +58,12 @@ const make = (opts: {
       create: jest.fn().mockResolvedValue(opts.createReturn ?? mkReq()),
       updateMany: jest.fn().mockResolvedValue({ count: opts.updateCount ?? 1 }),
     },
+    approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
     user: { findUnique: userFindUnique, findMany: jest.fn().mockResolvedValue([]) },
   };
   (prisma as any).$transaction = jest.fn().mockImplementation(async (cb: any) => cb(prisma));
   // K4-1: karar tx'i aktörün Lawyer → User satırlarını FOR SHARE kilitler (sahte: satır döndürmez).
-  (prisma as any).$queryRaw = jest.fn().mockResolvedValue([]);
+  (prisma as any).$queryRaw = jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('clock_timestamp()') ? [{ at: new Date() }] : []);
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const svc = new OfficeApprovalService(prisma as never, audit as never, opts.domainSync);
   return { svc, prisma, audit };
@@ -187,6 +188,8 @@ describe('P4-1 OfficeApprovalService — createPendingRequest', () => {
         create: jest.fn().mockRejectedValue(p2002), // bu çağıran yarışı kaybetti
         updateMany: jest.fn().mockResolvedValue({ count: 0 }), // CAS'i KAYBETTİ (başka çağıran zaten boşalttı) — no-op
       },
+      $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('clock_timestamp()') ? [{ at: new Date() }] : []),
+      approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
       user: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     };
     const audit = { log: jest.fn().mockResolvedValue(undefined) };
@@ -639,6 +642,8 @@ describe('P4-1A OfficeApprovalService — idempotency P2002 race', () => {
     const p2002 = new Prisma.PrismaClientKnownRequestError('unique violation', { code: 'P2002', clientVersion: '5.22.0' });
     const prisma = {
       officeApprovalRequest: { findUnique, create: jest.fn().mockRejectedValue(p2002), updateMany: jest.fn() },
+      $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('clock_timestamp()') ? [{ at: new Date() }] : []),
+      approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
       user: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     };
     const audit = { log: jest.fn().mockResolvedValue(undefined) };
@@ -652,6 +657,8 @@ describe('P4-1A OfficeApprovalService — idempotency P2002 race', () => {
     const p2002 = new Prisma.PrismaClientKnownRequestError('unique violation', { code: 'P2002', clientVersion: '5.22.0' });
     const prisma = {
       officeApprovalRequest: { findUnique: jest.fn(), create: jest.fn().mockRejectedValue(p2002), updateMany: jest.fn() },
+      $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('clock_timestamp()') ? [{ at: new Date() }] : []),
+      approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
       user: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     };
     const svc = new OfficeApprovalService(prisma as never, { log: jest.fn() } as never);

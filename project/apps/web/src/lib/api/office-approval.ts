@@ -38,6 +38,7 @@ export interface OfficeApprovalSummary {
   /** Bekleyen taleplerde sunucunun güncel eylem ve kullanıcı değerlendirmesi. */
   independentApproverCount?: number;
   canDecide?: boolean;
+  viaDelegation?: true;
   canCancel?: boolean;
 }
 

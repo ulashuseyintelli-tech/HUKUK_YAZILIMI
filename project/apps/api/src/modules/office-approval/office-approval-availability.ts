@@ -1,4 +1,6 @@
 import type { OfficeApprovalRequest, Prisma } from '@prisma/client';
+import type { CaseViewScopeService } from '../case/case-view-scope.service';
+import { applicableDelegations, currentDelegations, isDelegable } from './approval-delegation-policy';
 import { readApprovalPeople } from '../../common/approval-identity';
 import { isDisclosureApproverEligible } from '../client-financial-disclosure/client-financial-disclosure-approval-eligibility';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
@@ -6,8 +8,8 @@ import { isPayoutApprover } from './client-payout-approval.policy';
 import { isDomainOwnedApprovalActionCode } from './office-approval-domain-ownership';
 import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
 
-export type Availability = { independentApproverCount: number; canDecide: boolean; canCancel: boolean };
-type Pending = Pick<OfficeApprovalRequest, 'id' | 'tenantId' | 'requesterUserId' | 'actionCode' | 'targetRef' | 'targetType'>;
+export type Availability = { independentApproverCount: number; canDecide: boolean; canCancel: boolean; viaDelegation?: true };
+type Pending = { savedIntent: unknown; payloadHash: string; expiresAt?: Date | null } & Pick<OfficeApprovalRequest, 'id' | 'tenantId' | 'requesterUserId' | 'actionCode' | 'targetRef' | 'targetType'>;
 type Candidate = {
   tenantId: string | null; isActive: boolean; staffMember: unknown;
   lawyer: { lawyerRank: string; canApproveOfficeActions: boolean } | null;
@@ -25,7 +27,7 @@ export function isDirectOfficeApprover(user: Candidate | null, tenantId: string)
  * bağımsız ikinci bir kişi üretmez. FD kararları kendi ekranında kalır.
  */
 export async function readApprovalAvailability(
-  db: Prisma.TransactionClient, requests: Pending[], actorId: string,
+  db: Prisma.TransactionClient, requests: Pending[], actorId: string, scope?: CaseViewScopeService,
 ): Promise<Map<string, Availability>> {
   const output = new Map<string, Availability>();
   if (!requests.length) return output;
@@ -39,12 +41,16 @@ export async function readApprovalAvailability(
   const related = new Set([...requests.map(r => r.requesterUserId), ...creators.values()]);
   const people = await readApprovalPeople(db, tenantId, related);
 
+  const grants = requests.some(isDelegable) ? await currentDelegations(db, tenantId) : [];
+  const byRequest = await applicableDelegations(db, requests, grants, scope, people);
   for (const req of requests) {
     const expense = req.actionCode === 'EXPENSE_REQUEST_SEND';
     const creatorId = creators.get(req.targetRef);
     const generic = !isDomainOwnedApprovalActionCode(req.actionCode);
     const eligible = new Set<number>();
     let canDecide = false;
+    let viaDelegation = false;
+    const delegates = new Set(byRequest.get(req.id)?.map(row => row.delegateUserId));
     if (!expense || (req.targetType === 'ExpenseRequest' && creatorId)) {
       const excluded = expense && creatorId !== 'system' ? creatorId : undefined;
       for (const user of people.independent(req.requesterUserId, excluded)) {
@@ -52,7 +58,8 @@ export async function readApprovalAvailability(
         const authorized = req.actionCode === ActionCode.CLIENT_PAYOUT_POST ? isPayoutApprover(user, tenantId)
           : req.actionCode === ActionCode.CLIENT_FINANCIAL_DISCLOSURE_APPROVE ? isDisclosureApproverEligible(user, tenantId)
           : isDirectOfficeApprover(user, tenantId);
-        if (!authorized) continue;
+        if (!authorized && !delegates.has(user.id)) continue;
+        if (user.id === actorId && !authorized) viaDelegation = true;
         eligible.add(user.person);
         if (generic && user.id === actorId) canDecide = true;
       }
@@ -60,6 +67,7 @@ export async function readApprovalAvailability(
     output.set(req.id, {
       independentApproverCount: eligible.size,
       canDecide,
+      ...(viaDelegation ? { viaDelegation: true as const } : {}),
       canCancel: generic && actorId === req.requesterUserId,
     });
   }

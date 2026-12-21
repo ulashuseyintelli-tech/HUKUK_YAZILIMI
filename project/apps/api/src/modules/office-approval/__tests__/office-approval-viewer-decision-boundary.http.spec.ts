@@ -246,6 +246,7 @@ const fakePrisma: any = {
   },
   // B1: F01 hedef ofisi verilmezse tenant'ın tek ofisi (Office.tenantId @unique) okunur.
   office: { findUnique: jest.fn(async () => ({ id: 'office-A' })) },
+  approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
   officeApprovalRequest: {
     findUnique: jest.fn(async ({ where }: { where: { id: string } }) =>
       db.requests.has(where.id) ? { ...db.requests.get(where.id) } : null,
@@ -281,7 +282,7 @@ const fakePrisma: any = {
     }),
   },
   $executeRaw: jest.fn(async () => 1), // pg_advisory_xact_lock
-  $queryRaw: jest.fn(async () => []), // B10: aktör satırı FOR SHARE kilidi
+  $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('clock_timestamp()') ? [{ at: new Date() }] : []), // B10: aktör satırı FOR SHARE kilidi
 };
 fakePrisma.$transaction = jest.fn(async (fn: (tx: unknown) => unknown) => fn(fakePrisma));
 

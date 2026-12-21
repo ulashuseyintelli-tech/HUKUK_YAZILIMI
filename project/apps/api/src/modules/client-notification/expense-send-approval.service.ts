@@ -2,6 +2,7 @@ import { ConflictException, ForbiddenException, Injectable, NotFoundException } 
 import { Prisma, type OfficeApprovalRequest } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { applicableDelegations, currentDelegations, decisionTime, lockApprovalPeople, lockDelegationTarget } from '../office-approval/approval-delegation-policy';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { lockAndAssertExecutionRole } from '../office-approval/office-approval-execution-authority';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
@@ -48,12 +49,73 @@ export class ExpenseSendApprovalService {
     private readonly audit: AuditService,
   ) {}
 
+  /** Masraf kilidinden sonra, gönderici dahil tüm olası karar taraflarını tek sırada kilitle. */
+  private async lockSendParties(tx: Prisma.TransactionClient, tenantId: string, id: string, sender: string, creator: string) {
+    const approved = await tx.officeApprovalRequest.findMany({
+      where: { tenantId, targetRef: id, actionCode: EXPENSE_SEND_ACTION, targetType: 'ExpenseRequest', status: 'APPROVED' },
+      select: { id: true, approverUserId: true, requesterUserId: true },
+    });
+    const users = new Set([sender]);
+    if (creator !== 'system') users.add(creator);
+    for (const item of approved) {
+      if (item.approverUserId) users.add(item.approverUserId);
+      users.add(item.requesterUserId);
+    }
+    const entries = approved.length ? await tx.auditLog.findMany({
+      where: { tenantId, entityType: 'OFFICE_APPROVAL', entityId: { in: approved.map(item => item.id) }, action: 'OFFICE_APPROVAL_APPROVED' },
+      select: { metadata: true },
+    }) : [];
+    for (const entry of entries) {
+      const principal = (entry.metadata as { delegatorUserId?: unknown } | null)?.delegatorUserId;
+      if (typeof principal === 'string') users.add(principal);
+    }
+    await lockApprovalPeople(tx, tenantId, [...users]);
+    return users;
+  }
+
+  /** Hazırlık ve taşıyıcıdan önce aynı kararın tekil, değişmez dayanağı doğrulanır. */
+  private async assertRecordedAuthority(tx: Prisma.TransactionClient, row: OfficeApprovalRequest, locked: Set<string>) {
+    const tenantId = row.tenantId;
+    const actor = row.approverUserId;
+    const denied = () => new ForbiddenException({ code: 'EXPENSE_SEND_APPROVER_NOT_ELIGIBLE' });
+    if (!actor || !locked.has(actor) || !locked.has(row.requesterUserId) || !row.decidedAt) throw denied();
+    const audits = await tx.auditLog.findMany({
+      where: { tenantId, entityType: 'OFFICE_APPROVAL', entityId: row.id, action: 'OFFICE_APPROVAL_APPROVED' },
+      select: { metadata: true, userId: true }, take: 2,
+    });
+    const proof = audits[0]?.metadata as Record<string, unknown> | null;
+    if (audits.length !== 1 || audits[0].userId !== actor || !proof || proof.approverUserId !== actor ||
+      proof.targetRef !== row.targetRef || proof.targetType !== row.targetType || proof.actionCode !== row.actionCode ||
+      proof.status !== 'APPROVED' || proof.payloadHash !== row.payloadHash || proof.requesterUserId !== row.requesterUserId) throw denied();
+    if (proof.authority !== undefined && (proof.approvalRequestId !== row.id || proof.decidedAt !== row.decidedAt.toISOString())) throw denied();
+    if (proof.authority === 'DELEGATED') {
+      if (typeof proof.delegatorUserId !== 'string' || !locked.has(proof.delegatorUserId) || typeof proof.delegationId !== 'string') throw denied();
+      const target = await tx.expenseRequest.findFirstOrThrow({ where: { tenantId, id: row.targetRef }, select: { caseId: true } });
+      await lockDelegationTarget(tx, tenantId, target.caseId);
+      await tx.$queryRaw`SELECT id FROM "ApprovalDelegation" WHERE "tenantId" = ${tenantId} AND id = ${proof.delegationId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM "OfficeApprovalRequest" WHERE "tenantId" = ${tenantId} AND id = ${row.id} FOR UPDATE`;
+      const at = await decisionTime(tx);
+      const grants = await currentDelegations(tx, tenantId, actor, proof.delegationId, at);
+      const grant = (await applicableDelegations(tx, [row], grants)).get(row.id)?.[0];
+      if (!grant || grant.delegatorUserId !== proof.delegatorUserId || grant.startsAt > row.decidedAt ||
+        grant.createdAt > row.decidedAt ||
+        grant.endsAt <= row.decidedAt || (row.expiresAt && row.expiresAt <= at)) throw denied();
+      return;
+    }
+    // Önceki doğrudan kararların da tanımlı özgün denetim izi gerekir. Eksik kayıt yeni yetkiyle tamamlanmaz.
+    if ((proof.authority !== 'DIRECT' && proof.authority !== undefined) ||
+      proof.delegationId !== undefined || proof.delegatorUserId !== undefined) throw denied();
+    await lockAndAssertExecutionRole(tx, actor);
+    if (!(await this.approval.isApproverEligibleInTx(tx, actor, tenantId))) throw denied();
+  }
+
   private async snapshot(tx: Prisma.TransactionClient, tenantId: string, userId: string, id: string, content: ExpenseSendContent) {
     await lockExpenseRequest(tx, tenantId, id);
     const request = await tx.expenseRequest.findFirst({
       where: { id, tenantId }, include: { requestItems: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] }, client: { include: { contacts: true } } },
     });
     if (!request) throw new NotFoundException('Masraf talebi bulunamadı');
+    const locked = await this.lockSendParties(tx, tenantId, id, userId, request.createdById);
     await lockAndAssertExecutionRole(tx, userId);
     await assertClientObjectScope(tx, tenantId, userId, request.clientId, request.caseId);
     if (content.clientId !== request.clientId || content.caseId !== request.caseId) {
@@ -97,10 +159,10 @@ export class ExpenseSendApprovalService {
         .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, email => maskEmail(email))
         .replace(/\b\d{11}\b/g, value => maskTckn(value)),
     };
-    return { request, intent, recipient };
+    return { request, intent, recipient, locked };
   }
 
-  private async assertDecision(tx: Prisma.TransactionClient, tenantId: string, row: OfficeApprovalRequest, contentHash: string, createdById: string) {
+  private async assertDecision(tx: Prisma.TransactionClient, tenantId: string, row: OfficeApprovalRequest, contentHash: string, createdById: string, locked: Set<string>) {
     const intent = row.savedIntent as Record<string, unknown>;
     if (row.actionCode !== EXPENSE_SEND_ACTION || row.targetType !== 'ExpenseRequest'
       || row.tenantId !== tenantId || intent?.version !== EXPENSE_SEND_VERSION || intent.contentHash !== contentHash
@@ -108,10 +170,7 @@ export class ExpenseSendApprovalService {
       || !row.approverUserId || (row.expiresAt && row.expiresAt <= new Date())) {
       throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_STALE' });
     }
-    await lockAndAssertExecutionRole(tx, row.approverUserId);
-    if (!(await this.approval.isApproverEligibleInTx(tx, row.approverUserId, tenantId))) {
-      throw new ForbiddenException({ code: 'EXPENSE_SEND_APPROVER_NOT_ELIGIBLE' });
-    }
+    await this.assertRecordedAuthority(tx, row, locked);
     if (!(await resolveApprovalIdentityCandidates(tx, row.approverUserId, tenantId)).size
       || !(await resolveApprovalIdentityCandidates(tx, row.requesterUserId, tenantId)).size) {
       throw new ForbiddenException({ code: 'APPROVAL_IDENTITY_UNPROVEN' });
@@ -124,7 +183,7 @@ export class ExpenseSendApprovalService {
 
   async prepare(tenantId: string, userId: string, id: string, content: ExpenseSendContent) {
     return this.prisma.$transaction(async tx => {
-      const { request, intent } = await this.snapshot(tx, tenantId, userId, id, content);
+      const { request, intent, locked } = await this.snapshot(tx, tenantId, userId, id, content);
       const key = `expense-send:${id}:${intent.contentHash}`;
       let row = await tx.officeApprovalRequest.findUnique({ where: { tenantId_idempotencyKey: { tenantId, idempotencyKey: key } } });
       if (!row) {
@@ -148,7 +207,7 @@ export class ExpenseSendApprovalService {
         }
         return { allowed: false as const, outcome };
       }
-      await this.assertDecision(tx, tenantId, row, intent.contentHash, request.createdById);
+      await this.assertDecision(tx, tenantId, row, intent.contentHash, request.createdById, locked);
       return { allowed: true as const, context: { expenseRequestId: id, approvalRequestId: row.id } };
     });
   }
@@ -159,7 +218,7 @@ export class ExpenseSendApprovalService {
       const snap = await this.snapshot(tx, tenantId, userId, context.expenseRequestId, content);
       const row = await tx.officeApprovalRequest.findFirst({ where: { id: context.approvalRequestId, tenantId, targetRef: context.expenseRequestId } });
       if (!row || recipient !== snap.recipient) throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_STALE' });
-      await this.assertDecision(tx, tenantId, row, snap.intent.contentHash, snap.request.createdById);
+      await this.assertDecision(tx, tenantId, row, snap.intent.contentHash, snap.request.createdById, snap.locked);
       const moved = await tx.officeApprovalRequest.updateMany({
         where: { id: row.id, status: 'APPROVED', executionStatus: { in: ['NOT_RUN', 'FAILED'] } },
         data: { executionStatus: 'RUNNING', runningStartedAt: new Date() },
