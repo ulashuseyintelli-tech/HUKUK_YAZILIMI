@@ -266,6 +266,10 @@ src/modules/expense-request/expense-request.spec.ts
 #     servis koduyla 51 testin 49'u DUSER (RED kanitlandi); gecen 2 test mevcut davranisi sabitler.
 src/modules/expense-request/__tests__/expense-gate-tenant-scope.spec.ts
 src/modules/expense-request/__tests__/expense-view-scope.spec.ts
+#     F06 R03 PR-5 — dagitim karari gorunurlugu, saf (DB yok): bagimsiz onayci sayaci (system talebi, talep eden dislanir,
+#     ayni kisinin iki hesabi, personel / pasif / VIEWER / baska buro sayilmaz) ve satir zenginlestirme (tek havuz okumasi,
+#     karar veren adi, en son dagitim reddinin gerekcesi). Gercek HTTP + PostgreSQL esi db/core-lifecycle'da.
+src/modules/expense-request/__tests__/expense-distribution-decision-view.spec.ts
 src/modules/cost-package/__tests__/cost-package-compute-tenant-scope.spec.ts
 
 # ── TOPLU CI KAPATMA (owner EK TALIMAT 2026-09-18 "TOPLU CI KAPATMA"; olculen main 1736a4e6) ──

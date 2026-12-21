@@ -15,6 +15,10 @@
 //  - Karar kaydedildikten sonra yeniden okuma düşerse "karar kaydedildi, görünüm yenilenemedi" ayrı gösterilir ve
 //    o talep için bu görünümde yeni karar yazımı ENGELLENİR.
 //  - Okunmayan / tanınmayan durumda düğme sunulmaz (durum tahmin edilmez).
+//  - F06 R03 PR-5: sunucunun `distributionDecision` alanı salt okunur gösterilir. Kararı bekleyen talepte bağımsız onaycı
+//    sayısı SIFIR ise "Uygun bağımsız onaycı yok" ve sonucu (bağlı masraf iadesi satırı kesinleşemez) aynı yerde yazılır;
+//    sayı bilinmiyorsa (alan yok / okunamadı) hiçbir şey yazılmaz. Karar verilmiş talepte kararı veren, karar zamanı ve
+//    ret gerekçesi görünür; ad çözülemezse zaman yine gösterilir. Web bu alanlardan yetki kuralı ÜRETMEZ.
 //
 // Çağrıldığı yer: components/case-detail/OperationDeck.tsx (Finans sekmesi, "Masraf Talepleri" satırları).
 
@@ -22,13 +26,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { financeApi } from "@/lib/api/finance";
 import { toActionError } from "@/lib/action-error";
+import { formatDateTime } from "@/lib/utils";
 import {
   DISTRIBUTION_APPROVE_EXPLANATION,
   DISTRIBUTION_DECISION_FALLBACK,
+  DISTRIBUTION_NO_APPROVER_EXPLANATION,
+  DISTRIBUTION_NO_APPROVER_TITLE,
   DISTRIBUTION_REJECT_EXPLANATION,
   DISTRIBUTION_STATUS_LABEL,
   canOfferDistributionDecision,
   classifyDistributionDecisionFailure,
+  hasNoIndependentDistributionApprover,
   readDistributionState,
   type DistributionApprovalStatus,
   type ExpenseDistributionState,
@@ -265,6 +273,18 @@ export function ExpenseDistributionDecisionRow({
     statusText = DISTRIBUTION_STATUS_LABEL[state.approvalStatus];
   }
 
+  // Sunucudan okunan güncel durum gösteriliyorsa (bayat / yenilenemeyen görünümde DEĞİL) karar bilgisi de gösterilir.
+  const current = state?.kind === "KNOWN" && !rt.stale && !(rt.decided !== null && rt.refreshFailed) ? state : undefined;
+  const noApprover = hasNoIndependentDistributionApprover(current);
+  const decision = current && current.approvalStatus !== "PENDING_APPROVAL" ? current.decision : undefined;
+  const decidedLine = decision
+    ? [
+        decision.decidedByName ? `Kararı veren: ${decision.decidedByName}` : null,
+        decision.decidedAt ? `Karar zamanı: ${formatDateTime(decision.decidedAt)}` : null,
+      ].filter((part): part is string => part !== null).join(" · ")
+    : "";
+  const rejectionNote = current?.approvalStatus === "REJECTED" ? current.decision.rejectionNote : null;
+
   const needsReadRetry = rt.refreshFailed || rt.stale || (state === undefined && decisions.loadStatus === "ERROR");
 
   return (
@@ -278,6 +298,22 @@ export function ExpenseDistributionDecisionRow({
         <span className="font-medium">Dağıtım uygunluğu:</span>{" "}
         <span data-testid={`expense-distribution-status-${expenseId}`}>{statusText}</span>
       </p>
+
+      {decidedLine !== "" && (
+        <p className="mt-1 text-slate-600" data-testid={`expense-distribution-decided-${expenseId}`}>
+          {decidedLine}
+        </p>
+      )}
+      {rejectionNote !== null && (
+        <p className="mt-1 text-slate-600" data-testid={`expense-distribution-rejection-note-${expenseId}`}>
+          <span className="font-medium">Ret gerekçesi:</span> <span className="whitespace-pre-wrap">{rejectionNote}</span>
+        </p>
+      )}
+      {noApprover && (
+        <p role="note" className="mt-1 text-amber-700" data-testid={`expense-distribution-no-approver-${expenseId}`}>
+          <span className="font-medium">{DISTRIBUTION_NO_APPROVER_TITLE}.</span> {DISTRIBUTION_NO_APPROVER_EXPLANATION}
+        </p>
+      )}
 
       {rt.decided !== null && rt.refreshFailed && (
         <p role="status" className="mt-1 text-amber-700">

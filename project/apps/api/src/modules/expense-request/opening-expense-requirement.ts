@@ -22,6 +22,7 @@
  * tarife verisi sessiz 0 ya da varsayılan üretmez).
  */
 import type { PrismaClient } from '@prisma/client';
+import { loadExpenseTargetStatus } from './expense-target';
 import {
   evaluateOpeningExpenseBasis,
   openingExpenseBasisInputOfCase,
@@ -64,13 +65,23 @@ export type OpeningExpenseRequirement = OpeningExpenseTariffCalculable | Opening
 
 export interface OpeningExpenseRequirementInput {
   readonly basis: OpeningExpenseBasisDecision;
-  /** Dosyaya müvekkil atanmış mı (masraf talebi müvekkil adına oluşturulur). */
+  /**
+   * Dosyada masraf talebinin kanonik hedefi var mı: en az bir uygun alacaklı müvekkil ilişkisi (CaseClient ALACAKLI /
+   * ORTAK_ALACAKLI; bkz. expense-target.ts `expenseTargetStatus().available`). `Case.clientId` bu karar için OKUNMAZ.
+   */
   readonly clientAssigned: boolean;
   /** İptal edilmemiş masraf taleplerinde tutarı (> 0) kayıtlı kalem kodları. */
   readonly recordedItemCodes: readonly string[];
 }
 
 const CONSEQUENCE = 'Açılış masrafı belirlenmediği için masraf şartı sağlanmış sayılmaz.';
+
+/**
+ * Kanonik masraf hedefi eksikken "tamamlama yolu"nun ilk adımı. Masraf talebi dosyanın ALACAKLI müvekkil ilişkisine
+ * yazılır (expense-target.ts); bu yüzden metin "müvekkil atanmamış" demez, eksik olan ilişkiyi söyler.
+ */
+export const OPENING_EXPENSE_TARGET_MISSING_STEP =
+  'Dosyada alacaklı müvekkil ilişkisi eksik; masraf talebi için önce dosyaya alacaklı müvekkil bağlanmalıdır. ';
 
 /**
  * <remarks>
@@ -92,7 +103,7 @@ export function evaluateOpeningExpenseRequirement(input: OpeningExpenseRequireme
 
   const labels = missing.map((item) => `"${item.label}"`).join(', ');
   const itemWord = missing.length > 1 ? 'kalemlerini' : 'kalemini';
-  const clientStep = input.clientAssigned ? '' : 'Dosyaya müvekkil atanmamış; masraf talebi için önce müvekkil atanmalıdır. ';
+  const clientStep = input.clientAssigned ? '' : OPENING_EXPENSE_TARGET_MISSING_STEP;
   return {
     status: 'NOT_DETERMINED',
     reasonCode: OPENING_EXPENSE_NOT_DETERMINED,
@@ -110,9 +121,10 @@ export function evaluateOpeningExpenseRequirement(input: OpeningExpenseRequireme
 }
 
 /**
- * Masraf kapısı (durum uçları) TALEP bazlıdır: müvekkilsiz dosyada otomatik açılış talebi hiç denenmez (TL dosyayla
- * aynı) ve kapı bu nedenle kilitlenmez. UYAP gönderim hazırlığı ise paket bazlıdır, müvekkilden bağımsızdır: orada
- * belirlenmemiş açılış masrafı her durumda engeldir (bkz. StageTriggerService.triggerStage).
+ * Masraf kapısı (durum uçları) TALEP bazlıdır: masraf hedefi (alacaklı müvekkil ilişkisi) olmayan dosyada otomatik açılış
+ * talebi hiç denenmez (TL dosyayla aynı) ve kapı bu nedenle kilitlenmez. UYAP gönderim hazırlığı ise paket bazlıdır,
+ * müvekkilden ve masraf hedefinden bağımsızdır: orada belirlenmemiş açılış masrafı her durumda engeldir
+ * (bkz. StageTriggerService.triggerStage).
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -124,11 +136,16 @@ export function openingExpenseBlocksExpenseGate(requirement: OpeningExpenseRequi
 }
 
 /** Şartın okunması için gereken en küçük okuma yüzeyi (PrismaService ve işlem istemcisi bu şekle uyar). */
-export type OpeningExpenseRequirementReadClient = Pick<PrismaClient, 'case' | 'expenseRequestItem'>;
+export type OpeningExpenseRequirementReadClient = Pick<PrismaClient, 'case' | 'expenseRequestItem' | 'caseClient'>;
 
 /**
  * Dosyanın açılış masrafı şartını okur. SALT OKUMA; kiracı kapsamlıdır — dosya çağıranın bürosuna ait değilse `null`
  * döner (çağıran "bulunamadı" yanıtı verir; başka büronun dosyası hakkında bilgi sızmaz).
+ *
+ * F06 R03 PR-5: "müvekkil atanmış" bilgisi `Case.clientId`'den DEĞİL kanonik masraf hedefinden türetilir
+ * (`loadExpenseTargetStatus().available`: dosyada bu büroya ait en az bir ALACAKLI / ORTAK_ALACAKLI CaseClient). Masraf
+ * talebini yazan bütün yollar aynı kaynağı kullanır (`resolveExpenseTarget`); iki kaynak ayrışınca kapı, talebin
+ * oluşturulamayacağı dosyayı kilitliyor ya da oluşturulabileceği dosyayı serbest bırakıyordu.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -144,7 +161,6 @@ export async function loadOpeningExpenseRequirement(
   const caseItem = await client.case.findFirst({
     where: { id: caseId, tenantId },
     select: {
-      clientId: true,
       currency: true,
       claimItems: { where: { itemType: 'PRINCIPAL' }, select: { currency: true } },
       dues: { where: { type: 'PRINCIPAL' }, select: { currency: true } },
@@ -155,10 +171,11 @@ export async function loadOpeningExpenseRequirement(
   }
 
   const basis = evaluateOpeningExpenseBasis(openingExpenseBasisInputOfCase(caseItem));
-  const clientAssigned = !!caseItem.clientId;
   if (basis.calculable) {
-    return evaluateOpeningExpenseRequirement({ basis, clientAssigned, recordedItemCodes: [] });
+    // TL dosya: sonuç masraf hedefinden bağımsızdır (TARIFF_CALCULABLE); hedef okunmaz, tek sorgu kalır.
+    return { status: 'TARIFF_CALCULABLE' };
   }
+  const clientAssigned = (await loadExpenseTargetStatus(client, caseId, tenantId)).available;
 
   // Tutarı 0 olan satır "kayıtlı" sayılmaz: eksik tutar 0 kabul edilmez.
   const recorded = await client.expenseRequestItem.findMany({

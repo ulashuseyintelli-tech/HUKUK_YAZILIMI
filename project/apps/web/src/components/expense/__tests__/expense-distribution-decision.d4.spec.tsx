@@ -9,10 +9,16 @@ import { ACTION_ERROR_NETWORK } from "@/lib/action-error";
 import {
   DISTRIBUTION_APPROVE_EXPLANATION,
   DISTRIBUTION_MESSAGES,
+  DISTRIBUTION_NO_APPROVER_EXPLANATION,
+  DISTRIBUTION_NO_APPROVER_TITLE,
   DISTRIBUTION_REJECT_EXPLANATION,
   DISTRIBUTION_STATUS_LABEL,
+  UNKNOWN_DISTRIBUTION_DECISION_INFO,
   classifyDistributionDecisionFailure,
+  hasNoIndependentDistributionApprover,
+  readDistributionState,
 } from "@/lib/expense-distribution-decision";
+import { formatDateTime } from "@/lib/utils";
 
 /**
  * D4 — Masraf DAĞITIM UYGUNLUĞU kararı ekranı (dosya Finans bölümü, "Masraf Talepleri" satırları).
@@ -537,6 +543,182 @@ describe("D4 — durum tahmin edilmez", () => {
     await bekleyenGorunsun("e1");
     expect(satirEl("e1").getByRole("button", { name: "Onayla" })).toBeEnabled();
     expect(kararIstekleri()).toEqual([]);
+  });
+});
+
+/**
+ * F06 R03 PR-5 — sunucunun salt okunur `distributionDecision` alanı: bağımsız onaycı sayısı, kararı veren, karar zamanı,
+ * ret gerekçesi. Alan yoksa (eski yanıt) ya da değer tanınmıyorsa BİLİNMİYOR'dur; bilinmeyen, sıfır gibi gösterilmez.
+ */
+describe("PR-5 — karar görünürlüğü (distributionDecision)", () => {
+  const karar = (over: Record<string, unknown> = {}) => ({
+    independentApproverCount: null,
+    decidedByName: null,
+    decidedAt: null,
+    rejectionNote: null,
+    ...over,
+  });
+  const onayciYok = (id: string) => screen.queryByTestId(`expense-distribution-no-approver-${id}`);
+  const kararSatiri = (id: string) => screen.queryByTestId(`expense-distribution-decided-${id}`);
+  const gerekceSatiri = (id: string) => screen.queryByTestId(`expense-distribution-rejection-note-${id}`);
+
+  it("kararı bekleyen talepte bağımsız onaycı sayısı SIFIR: 'Uygun bağımsız onaycı yok' ve iade satırının kesinleşemeyeceği aynı yerde yazılır", async () => {
+    db = { e1: satir("e1", { distributionDecision: karar({ independentApproverCount: 0 }) }) };
+    render(<Harness ids={["e1"]} />);
+    await bekleyenGorunsun("e1");
+
+    const uyari = satirEl("e1").getByRole("note");
+    expect(uyari).toBe(onayciYok("e1"));
+    expect(uyari).toHaveTextContent(`${DISTRIBUTION_NO_APPROVER_TITLE}. ${DISTRIBUTION_NO_APPROVER_EXPLANATION}`);
+    expect(DISTRIBUTION_NO_APPROVER_TITLE).toBe("Uygun bağımsız onaycı yok");
+    expect(DISTRIBUTION_NO_APPROVER_EXPLANATION).toContain("masraf iadesi satırı dağıtımda kesinleşemez");
+    expect(DISTRIBUTION_NO_APPROVER_EXPLANATION).toContain("iade satırı yalnız dağıtım onayı verilmiş talebe bağlanabilir");
+    // Durum metni ve karar akışı değişmez: yetkiyi sunucu belirler.
+    expect(durum("e1")).toBe(DISTRIBUTION_STATUS_LABEL.PENDING_APPROVAL);
+    expect(kararSatiri("e1")).toBeNull();
+    expect(kararIstekleri()).toEqual([]);
+  });
+
+  it("sayı sıfırdan büyükse ek metin yok", async () => {
+    db = {
+      e1: satir("e1", { distributionDecision: karar({ independentApproverCount: 1 }) }),
+      e2: satir("e2", { distributionDecision: karar({ independentApproverCount: 4 }) }),
+    };
+    render(<Harness ids={["e1", "e2"]} />);
+    for (const id of ["e1", "e2"]) {
+      await bekleyenGorunsun(id);
+      expect(onayciYok(id)).toBeNull();
+      expect(satirEl(id).getByRole("button", { name: "Onayla" })).toBeEnabled();
+    }
+  });
+
+  it("alan yokken (eski yanıt) ya da sayı okunamadığında 'onaycı yok' DENMEZ: bilinmeyen sıfır sayılmaz", async () => {
+    db = {
+      eski: satir("eski"), // alan hiç yok
+      bos: satir("bos", { distributionDecision: null }),
+      nul: satir("nul", { distributionDecision: karar({ independentApproverCount: null }) }),
+      metin: satir("metin", { distributionDecision: karar({ independentApproverCount: "0" }) }),
+      eksi: satir("eksi", { distributionDecision: karar({ independentApproverCount: -1 }) }),
+      kesir: satir("kesir", { distributionDecision: karar({ independentApproverCount: 0.5 }) }),
+      dizi: satir("dizi", { distributionDecision: "0" }),
+    };
+    const ids = Object.keys(db);
+    render(<Harness ids={ids} />);
+    for (const id of ids) {
+      await bekleyenGorunsun(id);
+      expect(onayciYok(id)).toBeNull();
+      expect(satirEl(id).queryByRole("note")).toBeNull();
+      expect(satirEl(id).getByRole("button", { name: "Onayla" })).toBeEnabled();
+    }
+  });
+
+  it("durum bilinmiyorsa, talep iptal edilmişse ya da karar verilmişse sıfır sayısı uyarı üretmez", async () => {
+    const sifir = { distributionDecision: karar({ independentApproverCount: 0 }) };
+    db = {
+      bilinmeyen: satir("bilinmeyen", { ...sifir, expenseApprovalStatus: "BEKLEMEDE" }),
+      iptal: satir("iptal", { ...sifir, status: "CANCELLED" }),
+      onayli: satir("onayli", { ...sifir, expenseApprovalStatus: "APPROVED" }),
+    };
+    render(<Harness ids={["bilinmeyen", "iptal", "onayli"]} />);
+    await waitFor(() => expect(durum("onayli")).toBe(DISTRIBUTION_STATUS_LABEL.APPROVED));
+    await waitFor(() => expect(durum("bilinmeyen")).toBe("Durum bilinmiyor; karar sunulmaz"));
+    for (const id of ["bilinmeyen", "iptal", "onayli"]) expect(onayciYok(id)).toBeNull();
+  });
+
+  it("onaylanmış talep: kararı veren ve karar zamanı görünür; gerekçe satırı yok", async () => {
+    const at = "2026-11-04T09:15:00.000Z";
+    db = { e1: satir("e1", { expenseApprovalStatus: "APPROVED", approvedAt: at, approvedById: "u-ortak", distributionDecision: karar({ decidedByName: "Sentetik Ortak", decidedAt: at }) }) };
+    render(<Harness ids={["e1"]} />);
+    await waitFor(() => expect(durum("e1")).toBe(DISTRIBUTION_STATUS_LABEL.APPROVED));
+
+    expect(kararSatiri("e1")).toHaveTextContent(`Kararı veren: Sentetik Ortak · Karar zamanı: ${formatDateTime(at)}`);
+    expect(gerekceSatiri("e1")).toBeNull();
+    kararDugmesiYok("e1");
+  });
+
+  it("reddedilmiş talep: kararı veren, karar zamanı ve ret gerekçesi görünür", async () => {
+    const at = "2026-11-05T13:40:00.000Z";
+    db = {
+      e1: satir("e1", {
+        expenseApprovalStatus: "REJECTED",
+        approvedAt: at,
+        approvedById: "u-ortak",
+        distributionDecision: karar({ decidedByName: "Sentetik Ortak", decidedAt: at, rejectionNote: "Belge eksik: dekont yok" }),
+      }),
+    };
+    render(<Harness ids={["e1"]} />);
+    await waitFor(() => expect(durum("e1")).toBe(DISTRIBUTION_STATUS_LABEL.REJECTED));
+
+    expect(kararSatiri("e1")).toHaveTextContent(`Kararı veren: Sentetik Ortak · Karar zamanı: ${formatDateTime(at)}`);
+    expect(gerekceSatiri("e1")).toHaveTextContent("Ret gerekçesi: Belge eksik: dekont yok");
+  });
+
+  it("ad çözülemezse satır yine karar zamanını gösterir; onaylı talepte gerekçe alanı dolu gelse de gösterilmez", async () => {
+    const at = "2026-11-06T08:05:00.000Z";
+    db = {
+      adsiz: satir("adsiz", { expenseApprovalStatus: "REJECTED", distributionDecision: karar({ decidedAt: at, rejectionNote: "Tutar hatalı" }) }),
+      onayli: satir("onayli", { expenseApprovalStatus: "APPROVED", distributionDecision: karar({ decidedAt: at, rejectionNote: "yanlış eksen" }) }),
+    };
+    render(<Harness ids={["adsiz", "onayli"]} />);
+    await waitFor(() => expect(durum("adsiz")).toBe(DISTRIBUTION_STATUS_LABEL.REJECTED));
+    await waitFor(() => expect(durum("onayli")).toBe(DISTRIBUTION_STATUS_LABEL.APPROVED));
+
+    expect(kararSatiri("adsiz")?.textContent).toBe(`Karar zamanı: ${formatDateTime(at)}`);
+    expect(gerekceSatiri("adsiz")).toHaveTextContent("Ret gerekçesi: Tutar hatalı");
+    expect(kararSatiri("onayli")?.textContent).toBe(`Karar zamanı: ${formatDateTime(at)}`);
+    expect(gerekceSatiri("onayli")).toBeNull();
+  });
+
+  it("karar alanları yokken (eski yanıt) ya da zaman ayrıştırılamıyorsa karar satırı uydurulmaz", async () => {
+    db = {
+      eski: satir("eski", { expenseApprovalStatus: "APPROVED", approvedAt: "2026-11-04T09:00:00.000Z", approvedById: "u-ortak" }),
+      bozuk: satir("bozuk", { expenseApprovalStatus: "REJECTED", distributionDecision: karar({ decidedAt: "dün", decidedByName: "  " }) }),
+    };
+    render(<Harness ids={["eski", "bozuk"]} />);
+    await waitFor(() => expect(durum("eski")).toBe(DISTRIBUTION_STATUS_LABEL.APPROVED));
+    await waitFor(() => expect(durum("bozuk")).toBe(DISTRIBUTION_STATUS_LABEL.REJECTED));
+    for (const id of ["eski", "bozuk"]) {
+      expect(kararSatiri(id)).toBeNull();
+      expect(gerekceSatiri(id)).toBeNull();
+    }
+  });
+
+  it("karardan sonra yeniden okunan satır kararı vereni ve gerekçeyi gösterir; 'onaycı yok' uyarısı kalkar", async () => {
+    db = { e1: satir("e1", { distributionDecision: karar({ independentApproverCount: 0 }) }) };
+    const at = "2026-11-07T10:00:00.000Z";
+    kararKuyrugu["e1:reject"] = [
+      () => {
+        db.e1 = { ...db.e1, expenseApprovalStatus: "REJECTED", approvedAt: at, approvedById: "u-ortak", distributionDecision: karar({ decidedByName: "Sentetik Ortak", decidedAt: at, rejectionNote: "Belge eksik" }) };
+        return { status: 201, body: db.e1 };
+      },
+    ];
+    render(<Harness ids={["e1"]} />);
+    await bekleyenGorunsun("e1");
+    expect(onayciYok("e1")).not.toBeNull();
+
+    reddetFormu("e1", "Belge eksik");
+    fireEvent.click(satirEl("e1").getByRole("button", { name: "Reddi kaydet" }));
+    await waitFor(() => expect(durum("e1")).toBe(DISTRIBUTION_STATUS_LABEL.REJECTED));
+
+    expect(onayciYok("e1")).toBeNull();
+    expect(kararSatiri("e1")).toHaveTextContent(`Kararı veren: Sentetik Ortak · Karar zamanı: ${formatDateTime(at)}`);
+    expect(gerekceSatiri("e1")).toHaveTextContent("Ret gerekçesi: Belge eksik");
+    expect(kararIstekleri()).toHaveLength(1);
+  });
+
+  it("saf okuma: readDistributionState mevcut alanları aynen üretir, karar bilgisini ayrı ayrı doğrular", () => {
+    expect(readDistributionState(satir("e1"))).toEqual({ kind: "KNOWN", approvalStatus: "PENDING_APPROVAL", cancelled: false, decision: UNKNOWN_DISTRIBUTION_DECISION_INFO });
+    expect(readDistributionState(satir("e1", { status: "CANCELLED", distributionDecision: karar({ independentApproverCount: 2 }) }))).toEqual({
+      kind: "KNOWN",
+      approvalStatus: "PENDING_APPROVAL",
+      cancelled: true,
+      decision: karar({ independentApproverCount: 2 }),
+    });
+    expect(readDistributionState(satir("e1", { expenseApprovalStatus: undefined, distributionDecision: karar({ independentApproverCount: 0 }) }))).toEqual({ kind: "UNKNOWN" });
+    expect(hasNoIndependentDistributionApprover(undefined)).toBe(false);
+    expect(hasNoIndependentDistributionApprover({ kind: "UNKNOWN" })).toBe(false);
+    expect(hasNoIndependentDistributionApprover(readDistributionState(satir("e1", { distributionDecision: karar({ independentApproverCount: 0 }) })))).toBe(true);
+    expect(hasNoIndependentDistributionApprover(readDistributionState(satir("e1")))).toBe(false);
   });
 });
 
