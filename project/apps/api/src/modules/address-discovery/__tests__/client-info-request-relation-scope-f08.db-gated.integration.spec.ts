@@ -257,41 +257,21 @@ describeWithDatabase('F08 PR-1 bilgi talebi: iliski + aktiflik + nesne kapsami (
     });
   });
 
-  describe('okuma kapsami', () => {
-    it('liste: muvekkil kimligi verilmeden de kapsam uygulanir (iceride 1; disarida sessiz bos liste DEGIL 404)', async () => {
+  // Okuma yollari BU birimde degismez: dosya kimlikli liste ve tek kayit okumasi F02 P3 S4
+  // sozlesmesindedir (D1 dosya kapsami, CaseViewScopeGuard / nesne kapisi; bayrak kapaliyken
+  // bugunku davranis) ve o sozlesmenin kendi testiyle korunur. Asagidaki iki test yalniz mevcut
+  // davranisi sabitler; okumaya 1b nesne kapsami eklenmesi ayri urun karari olarak raporlanir.
+  describe('okuma (degismedi)', () => {
+    it('muvekkil kimligi verilen liste yolunda mevcut 1b korumasi yerinde: kapsam disi aktor 404', async () => {
       await service.createRequest(tenantId, { ...dto(activeClientId), attachIntakeLink: false }, insider());
-      expect(await service.getRequestsForCase(tenantId, caseId, insider())).toHaveLength(1);
-      await expect(service.getRequestsForCase(tenantId, caseId, outsider())).rejects.toMatchObject({ status: 404 });
-      // Muvekkil kimligi verilen yol ile AYNI sonuc.
+      expect(await service.getRequestsForCase(tenantId, caseId, insider(), activeClientId)).toHaveLength(1);
       await expect(service.getRequestsForCase(tenantId, caseId, outsider(), activeClientId)).rejects.toMatchObject({ status: 404 });
     });
 
-    it('liste: kapsamdaki aktor, dosya iliskisi sonradan kalkmis muvekkilin gecmis talebini de gorur', async () => {
-      await service.createRequest(tenantId, { ...dto(activeClientId), attachIntakeLink: false }, insider());
-      await prisma.caseClient.deleteMany({ where: { caseId, clientId: activeClientId } });
-      expect(await service.getRequestsForCase(tenantId, caseId, insider())).toHaveLength(1);
-    });
-
-    it('VIEWER: liste 403; tek kayitta var olan ve olmayan kimlik AYNI 403 (varlik ayirt edilemez)', async () => {
+    it('dosya kimlikli liste ve tek kayit okumasi servis duzeyinde bugunku gibi calisir (kapsam F02 kapisindadir)', async () => {
       const created: any = await service.createRequest(tenantId, { ...dto(activeClientId), attachIntakeLink: false }, insider());
-      await prisma.user.update({ where: { id: outsiderId }, data: { role: 'VIEWER' } });
-      const viewer = { userId: outsiderId, tenantId, role: 'VIEWER' };
-      await expect(service.getRequestsForCase(tenantId, caseId, viewer)).rejects.toMatchObject({ status: 403 });
-      await expect(service.getRequest(tenantId, created.id, viewer)).rejects.toMatchObject({ status: 403 });
-      await expect(service.getRequest(tenantId, 'olmayan-kimlik', viewer)).rejects.toMatchObject({ status: 403 });
-    });
-
-    it('tek kayit: kapsam disi aktor 404 alir, kapsamdaki aktor kaydi okur', async () => {
-      const created: any = await service.createRequest(tenantId, { ...dto(activeClientId), attachIntakeLink: false }, insider());
-      await expect(service.getRequest(tenantId, created.id, outsider())).rejects.toMatchObject({ status: 404 });
-      const detail: any = await service.getRequest(tenantId, created.id, insider());
-      expect(detail.id).toBe(created.id);
-    });
-
-    it('aktor baglami baska buro ise liste ve tek kayit 403', async () => {
-      const foreign = { userId: insiderId, tenantId: otherTenantId, role: 'ADMIN' };
-      await expect(service.getRequestsForCase(tenantId, caseId, foreign)).rejects.toMatchObject({ status: 403 });
-      await expect(service.getRequest(tenantId, 'yok', foreign)).rejects.toMatchObject({ status: 403 });
+      expect(await service.getRequestsForCase(tenantId, caseId)).toHaveLength(1);
+      expect(((await service.getRequest(tenantId, created.id)) as any).id).toBe(created.id);
     });
   });
 

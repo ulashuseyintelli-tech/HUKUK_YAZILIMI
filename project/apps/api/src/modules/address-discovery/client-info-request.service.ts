@@ -10,7 +10,7 @@ import {
   type ClientWorkspaceCommandActor,
 } from '../client/client-workspace-command-authority';
 import { decideClientOperationalCommand, decideClientWorkspaceCommand } from '../client/client-mutation-policy';
-import { assertClientObjectScope, clientCaseObjectScope } from '../client/client-object-scope';
+import { assertClientObjectScope } from '../client/client-object-scope';
 import { ClientIntakeLinkService } from '../client-intake-link/client-intake-link.service';
 import { ClientIntakeFieldCategory, type Prisma } from '@prisma/client';
 import {
@@ -772,14 +772,6 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       if (actor?.tenantId !== tenantId) throw new ForbiddenException('Aktör bağlamı geçersiz.');
       await assertClientObjectScope(this.prisma, tenantId, actor?.userId, clientId, caseId);
     }
-    // F08 R03 PR-1 (§3.1): müvekkil kimliği verilmediğinde de AYNI nesne kapsamı uygulanır.
-    // Kapsam dosya düzeyinde ikilidir (aktör dosyada avukat / canView personel mi); kapsam dışı
-    // aktöre sessiz boş liste DEĞİL, müvekkil kimliği verilen yolla aynı 404 döner. Kapsamdaki
-    // aktör dosyanın bütün taleplerini görür (ilişkisi sonradan kalkmış müvekkilin geçmişi dahil).
-    if (actor?.tenantId !== tenantId) throw new ForbiddenException('Aktör bağlamı geçersiz.');
-    const caseScope = await clientCaseObjectScope(this.prisma, tenantId, actor?.userId, caseId);
-    const visibleCase = await this.prisma.case.findFirst({ where: caseScope, select: { id: true } });
-    if (!visibleCase) throw new NotFoundException('Dosya bulunamadı');
     // GUVENLIK: okuma yolu da redakte edilir (duzeltme oncesi kayitlar baglanti tasiyabilir).
     const rows = await this.prisma.clientInfoRequest.findMany({
       where: { tenantId, caseId, ...(clientId !== undefined ? { clientId } : {}) },
@@ -821,11 +813,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
   /**
    * Tek bir talebi getir
    */
-  async getRequest(tenantId: string, requestId: string, actor: ClientWorkspaceCommandActor) {
-    if (actor?.tenantId !== tenantId) throw new ForbiddenException('Aktör bağlamı geçersiz.');
-    // Aktör uygunluğu satır okunmadan ÖNCE çözülür: uygun olmayan rol var olan ve olmayan kimlik
-    // için aynı 403'ü alır (kimlik varlığı ayırt edilemez).
-    await clientCaseObjectScope(this.prisma, tenantId, actor.userId);
+  async getRequest(tenantId: string, requestId: string) {
     const request = await this.prisma.clientInfoRequest.findFirst({
       where: { id: requestId, tenantId },
       include: {
@@ -837,13 +825,6 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
 
     if (!request) {
       throw new NotFoundException('Bilgi talebi bulunamadı');
-    }
-    // F08 R03 PR-1 (§3.1): tek kayıt okuması da nesne kapsamındadır (liste ile aynı kural).
-    try {
-      await assertClientObjectScope(this.prisma, tenantId, actor.userId, request.clientId, request.caseId);
-    } catch (error) {
-      if (error instanceof NotFoundException) throw new NotFoundException('Bilgi talebi bulunamadı');
-      throw error;
     }
 
     // GUVENLIK: detay yolu da redakte edilir.

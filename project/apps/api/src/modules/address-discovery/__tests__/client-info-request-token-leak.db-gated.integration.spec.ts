@@ -210,7 +210,7 @@ describeWithDatabase('D-3b guvenlik: intake token DB/yanit/audit sizintisi (gerc
 
   it('LISTE YOLU: ham token/URL DONMEZ', async () => {
     await createWithLink();
-    const rows: any[] = await service.getRequestsForCase(tenantId, caseId, { userId, tenantId, role: 'ADMIN' });
+    const rows: any[] = await service.getRequestsForCase(tenantId, caseId);
     expect(rows).toHaveLength(1);
     const serialized = JSON.stringify(rows);
     expect(serialized).not.toContain(RAW_TOKEN);
@@ -219,7 +219,7 @@ describeWithDatabase('D-3b guvenlik: intake token DB/yanit/audit sizintisi (gerc
 
   it('DETAY YOLU: ham token/URL DONMEZ', async () => {
     const created: any = await createWithLink();
-    const detail: any = await service.getRequest(tenantId, created.id, { userId, tenantId, role: 'ADMIN' });
+    const detail: any = await service.getRequest(tenantId, created.id);
     const serialized = JSON.stringify(detail);
     expect(serialized).not.toContain(RAW_TOKEN);
     expect(serialized).not.toContain(INTAKE_URL);
@@ -233,11 +233,11 @@ describeWithDatabase('D-3b guvenlik: intake token DB/yanit/audit sizintisi (gerc
       data: { emailBody: `Eski kayit\n\nBaglanti: ${INTAKE_URL}\n\nSaygilarimizla` },
     });
 
-    const detail: any = await service.getRequest(tenantId, created.id, { userId, tenantId, role: 'ADMIN' });
+    const detail: any = await service.getRequest(tenantId, created.id);
     expect(JSON.stringify(detail)).not.toContain(RAW_TOKEN);
     expect(detail.emailBody).toContain(INTAKE_URL_REDACTED);
 
-    const rows: any[] = await service.getRequestsForCase(tenantId, caseId, { userId, tenantId, role: 'ADMIN' });
+    const rows: any[] = await service.getRequestsForCase(tenantId, caseId);
     expect(JSON.stringify(rows)).not.toContain(RAW_TOKEN);
   });
 
