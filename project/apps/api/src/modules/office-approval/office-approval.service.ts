@@ -53,6 +53,7 @@ import {
   isSameApprovalIdentity,
   resolveApprovalIdentityCandidates,
 } from '../../common/approval-identity';
+import { isDirectOfficeApprover, readApprovalAvailability } from './office-approval-availability';
 import { assertGenericDecisionAllowed } from './office-approval-domain-ownership';
 import { assertApprovalDecisionRole, isOfficeWriteDeniedForRole } from './office-write-role.policy';
 import { lockAndAssertExecutionRole, lockExecutionActorRows } from './office-approval-execution-authority';
@@ -102,25 +103,31 @@ export class OfficeApprovalService {
     return this.createPendingRequestWithTransaction(input, tx);
   }
 
+  /** OfficeApprovalController.inbox, mine ve detail. Durum ve yetki her okumada yeniden hesaplanır. */
+  approvalAvailability(rows: OfficeApprovalRequest[], actorUserId: string, db: Prisma.TransactionClient = this.prisma) {
+    return readApprovalAvailability(db, rows.filter(r => r.status === OfficeApprovalStatus.PENDING_APPROVAL), actorUserId);
+  }
+
   private async createPendingRequestWithTransaction(input: CreatePendingRequestInput, tx?: Prisma.TransactionClient): Promise<OfficeApprovalRequest> {
     const db = tx ?? this.prisma;
-    if (input.idempotencyKey) {
-      const existing = await db.officeApprovalRequest.findUnique({
-        where: { tenantId_idempotencyKey: { tenantId: input.tenantId, idempotencyKey: input.idempotencyKey } },
-      });
-      if (existing) {
-        if (existing.status === OfficeApprovalStatus.PENDING_APPROVAL) {
-          return existing; // idempotent: aynı niyet, hâlâ karar bekliyor → mevcut talep
-        }
-        // H7: terminal kayıt bu anahtarı işgal ediyor — canlı bir çakışma DEĞİL. Anahtarı CAS ile boşalt (yalnız
-        // hâlâ bu tam değeri taşıyorsa; eşzamanlı ikinci çağrı no-op görür, aşağıda create()'e düşer).
-        await db.officeApprovalRequest.updateMany({
-          where: { id: existing.id, idempotencyKey: input.idempotencyKey },
-          data: { idempotencyKey: `${input.idempotencyKey}::superseded:${existing.id}` },
-        });
-      }
-    }
+    const withAvailability = async (row: OfficeApprovalRequest) => {
+      const state = (await this.approvalAvailability([row], input.requesterUserId, db)).get(row.id);
+      return state ? Object.assign(row, { independentApproverCount: state.independentApproverCount }) : row;
+    };
+    const existing = input.idempotencyKey ? await db.officeApprovalRequest.findUnique({
+      where: { tenantId_idempotencyKey: { tenantId: input.tenantId, idempotencyKey: input.idempotencyKey } },
+    }) : null;
+    if (existing?.status === OfficeApprovalStatus.PENDING_APPROVAL) return withAvailability(existing);
+
+    // Gösterge ve hash, dış transaction yokken de ilk yazmadan (terminal anahtar CAS'ı dahil) önce hazırdır.
+    const state = (await readApprovalAvailability(db, [{ ...input, id: 'pending' }], input.requesterUserId)).get('pending')!;
     const payloadHash = stableJsonHash(input.savedIntent);
+    if (existing && input.idempotencyKey) {
+      await db.officeApprovalRequest.updateMany({
+        where: { id: existing.id, idempotencyKey: input.idempotencyKey },
+        data: { idempotencyKey: `${input.idempotencyKey}::superseded:${existing.id}` },
+      });
+    }
     let created: OfficeApprovalRequest;
     try {
       created = await db.officeApprovalRequest.create({
@@ -149,12 +156,12 @@ export class OfficeApprovalService {
         const existing = await db.officeApprovalRequest.findUnique({
           where: { tenantId_idempotencyKey: { tenantId: input.tenantId, idempotencyKey: input.idempotencyKey } },
         });
-        if (existing) return existing;
+        if (existing) return withAvailability(existing);
       }
       throw e;
     }
     await this.auditLog('OFFICE_APPROVAL_REQUESTED', created, input.requesterUserId, tx);
-    return created;
+    return Object.assign(created, { independentApproverCount: state.independentApproverCount });
   }
 
   /** Approver (≠requester, yetkili) PENDING talebi APPROVED yapar. Dış-etki YÜRÜTÜLMEZ (yalnız karar). */
@@ -359,7 +366,7 @@ export class OfficeApprovalService {
   /**
    * P4-4 — Inbox/Mine listesi (tenant-scoped). view='inbox' → tenant'ın PENDING havuzu, requester'ın KENDİ talebi HARİÇ
    * (self-approval paritesi); view='mine' → caller'ın KENDİ talepleri (tüm statüler). status verilirse filtreler.
-   * NOT: inbox eligibility KONTROLÜ controller'da (yetkisiz→boş liste); bu metod yalnız tenant+view filtresi uygular.
+   * NOT: inbox eligibility KONTROLÜ controller'da (yetkisiz→403); bu metod yalnız tenant+view filtresi uygular.
    *
    * /// <remarks>
    * /// Çağrıldığı yerler:
@@ -387,7 +394,13 @@ export class OfficeApprovalService {
    * Callers: OfficeApprovalController.inbox/detail and payoutExecutionState below.
    */
   async isPayoutApproverEligible(userId: string, tenantId: string): Promise<boolean> {
-    return this.payoutApprovalPolicy.isEligible(userId, tenantId);
+    try {
+      await this.payoutApprovalPolicy.assertEligible(userId, tenantId);
+      return true;
+    } catch (error) {
+      if (error instanceof ForbiddenException) return false;
+      throw error;
+    }
   }
 
   /** Caller: payout detail projection. This is advisory UI state, not execution authority. */
@@ -540,12 +553,7 @@ export class OfficeApprovalService {
         staffMember: { select: { id: true } },
       },
     });
-    if (!user || !user.isActive || user.tenantId !== tenantId) return false;
-    // Staff/personnel hiçbir koşulda final approver değildir. User hesabının
-    // Lawyer bağlantısı bulunsa bile personel bağlantısı varsa fail-closed kalır.
-    if (user.staffMember) return false;
-    const lw = user.lawyer;
-    return !!lw && (lw.lawyerRank === 'PARTNER' || lw.canApproveOfficeActions === true);
+    return isDirectOfficeApprover(user, tenantId);
   }
 
   /**
@@ -757,6 +765,23 @@ export class OfficeApprovalService {
     await lockExecutionActorRows(tx, approverUserId);
     // K-A1 SINIR: kişi kimliği kanıtı (bayrak açıkken) — öz-onay ve uygunluk kurallarından ÖNCE, ilk yazmadan ÖNCE.
     await this.assertApprovalIdentityProven(req, approverUserId, tx);
+    // F05: kanıtlı talep eden karşısında belirsiz veya pasif bir karar vereni kabul etme.
+    // K-A1'in kartsız talep eden için koruduğu doğrudan hesap kuralı ve mali kararlar ayrıdır.
+    if (req.actionCode === ActionCode.CHANGE_STATUS || req.actionCode === 'EXPENSE_REQUEST_SEND') {
+      const actor = await tx.user.findUnique({
+        where: { id: approverUserId },
+        select: { lawyer: { select: { tenantId: true, isActive: true } } },
+      });
+      if (!actor?.lawyer || actor.lawyer.isActive === false ||
+        (actor.lawyer.tenantId && actor.lawyer.tenantId !== req.tenantId)) {
+        throw new ForbiddenException('Geçerli avukat kartı gerekiyor.');
+      }
+      if (req.actionCode === ActionCode.CHANGE_STATUS &&
+        (await resolveApprovalIdentityCandidates(tx, req.requesterUserId, req.tenantId)).size > 0 &&
+        (await resolveApprovalIdentityCandidates(tx, approverUserId, req.tenantId)).size !== 1) {
+        throw new ForbiddenException({ code: APPROVAL_IDENTITY_UNPROVEN });
+      }
+    }
     // 3a/T-3 only: prove both people and preserve the expense creator's independence too.
     // No activation or expansion of the existing identity-proof feature flag for other actions.
     if (req.actionCode === 'EXPENSE_REQUEST_SEND') {

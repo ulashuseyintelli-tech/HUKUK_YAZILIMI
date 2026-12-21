@@ -1,3 +1,4 @@
+import { readApprovalAvailability } from '../../office-approval/office-approval-availability';
 import { randomUUID } from 'node:crypto';
 import {
   OfficeApprovalExecutionStatus,
@@ -108,15 +109,25 @@ export interface PersistClaimItemFormationBatchInput {
 }
 
 export interface ClaimItemFormationBatchAdmissionResult {
-  readonly approval: OfficeApprovalRequest;
+  readonly approval: OfficeApprovalRequest & { independentApproverCount?: number };
   readonly intents: readonly ClaimItemFormationIntent[];
   readonly replayed: boolean;
 }
 
 export interface ClaimItemFormationAdmissionResult {
   readonly intent: ClaimItemFormationIntent;
-  readonly approval: OfficeApprovalRequest;
+  readonly approval: OfficeApprovalRequest & { independentApproverCount?: number };
   readonly replayed: boolean;
+}
+
+/** Called after creation or replay validation by the adapter and CekAutoGenerateFormationService.replayResult. */
+export async function withPendingFormationApprovalCount(
+  db: Prisma.TransactionClient,
+  approval: OfficeApprovalRequest,
+): Promise<ClaimItemFormationAdmissionResult['approval']> {
+  if (approval.status !== OfficeApprovalStatus.PENDING_APPROVAL) return approval;
+  const state = (await readApprovalAvailability(db, [approval], approval.requesterUserId)).get(approval.id)!;
+  return { ...approval, independentApproverCount: state.independentApproverCount };
 }
 
 /**
@@ -150,7 +161,7 @@ export class ClaimItemFormationOfficeApprovalAdapter {
       if (!this.isUniqueConflict(error)) throw error;
       const existing = await this.findExisting(input.tenantId, input.idempotencyKey);
       if (!existing) throw error;
-      return this.reconcileExisting(existing, input.intentChecksum, projectionBinding);
+      return this.reconcileExisting(this.prisma, existing, input.intentChecksum, projectionBinding);
     }
   }
 
@@ -172,6 +183,7 @@ export class ClaimItemFormationOfficeApprovalAdapter {
         where: { id: existing.approvalRequestId, tenantId: input.tenantId },
       });
       return this.reconcileExisting(
+        tx,
         { intent: existing, approval },
         input.intentChecksum,
         projectionBinding,
@@ -219,6 +231,7 @@ export class ClaimItemFormationOfficeApprovalAdapter {
       }),
     });
 
+    const pending = await withPendingFormationApprovalCount(tx, approval);
     await this.audit.logInTransaction(tx, {
       tenantId: input.tenantId,
       action: 'OFFICE_APPROVAL_REQUESTED',
@@ -237,7 +250,7 @@ export class ClaimItemFormationOfficeApprovalAdapter {
       },
     });
 
-    return Object.freeze({ intent, approval, replayed: false });
+    return Object.freeze({ intent, approval: pending, replayed: false });
   }
 
   /** Tekli ve toplu yolun ORTAK intent satırı (alan eşlemesi tek yerde). */
@@ -344,7 +357,7 @@ export class ClaimItemFormationOfficeApprovalAdapter {
         input.batchIdempotencyKey,
       );
       if (!existing) throw error;
-      return this.reconcileBatch(existing, input.items, bindings);
+      return this.reconcileBatch(this.prisma, existing, input.items, bindings);
     }
   }
 
@@ -415,7 +428,7 @@ export class ClaimItemFormationOfficeApprovalAdapter {
     if (input.authorizeInTransaction) await input.authorizeInTransaction(tx);
 
     const existing = await this.findExistingBatch(tx, first.tenantId, input.batchIdempotencyKey);
-    if (existing) return this.reconcileBatch(existing, input.items, bindings);
+    if (existing) return this.reconcileBatch(tx, existing, input.items, bindings);
 
     const reusedKey = await tx.claimItemFormationIntent.findFirst({
       where: {
@@ -428,7 +441,7 @@ export class ClaimItemFormationOfficeApprovalAdapter {
       // Eşzamanlı aynı istek: diğer transaction bu arada commit etmiş olabilir (READ COMMITTED) → toplu kaydı yeniden
       // oku ve aynı içerikse replay olarak uzlaştır; yoksa anahtar başka bir içeriğe bağlıdır.
       const committed = await this.findExistingBatch(tx, first.tenantId, input.batchIdempotencyKey);
-      if (committed) return this.reconcileBatch(committed, input.items, bindings);
+      if (committed) return this.reconcileBatch(tx, committed, input.items, bindings);
       throw new ClaimItemFormationAdmissionError('DUPLICATE_FORMATION_CONFLICT');
     }
 
@@ -489,6 +502,7 @@ export class ClaimItemFormationOfficeApprovalAdapter {
       );
     }
 
+    const pending = await withPendingFormationApprovalCount(tx, approval);
     await this.audit.logInTransaction(tx, {
       tenantId: first.tenantId,
       action: 'OFFICE_APPROVAL_REQUESTED',
@@ -508,7 +522,7 @@ export class ClaimItemFormationOfficeApprovalAdapter {
       },
     });
 
-    return Object.freeze({ approval, intents: Object.freeze(intents), replayed: false });
+    return Object.freeze({ approval: pending, intents: Object.freeze(intents), replayed: false });
   }
 
   private async findExistingBatch(
@@ -532,11 +546,12 @@ export class ClaimItemFormationOfficeApprovalAdapter {
     return { approval, intents };
   }
 
-  private reconcileBatch(
+  private async reconcileBatch(
+    db: Prisma.TransactionClient,
     existing: { approval: OfficeApprovalRequest; intents: ClaimItemFormationIntent[] },
     requested: readonly PersistClaimItemFormationIntentInput[],
     bindings: readonly LegalBasisProjectionBindingPersistenceEnvelopeV1[],
-  ): ClaimItemFormationBatchAdmissionResult {
+  ): Promise<ClaimItemFormationBatchAdmissionResult> {
     const { approval, intents } = existing;
     const reference = approval.savedIntent as unknown as ClaimItemFormationBatchApprovalRefV1 | null;
     const consistent =
@@ -568,7 +583,11 @@ export class ClaimItemFormationOfficeApprovalAdapter {
         );
       });
     if (!consistent) throw new ClaimItemFormationAdmissionError('DUPLICATE_FORMATION_CONFLICT');
-    return Object.freeze({ approval, intents: Object.freeze([...intents]), replayed: true });
+    return Object.freeze({
+      approval: await withPendingFormationApprovalCount(db, approval),
+      intents: Object.freeze([...intents]),
+      replayed: true,
+    });
   }
 
   private batchApprovalIdempotencyKey(batchIdempotencyKey: string): string {
@@ -589,14 +608,15 @@ export class ClaimItemFormationOfficeApprovalAdapter {
     return { intent, approval };
   }
 
-  private reconcileExisting(
+  private async reconcileExisting(
+    db: Prisma.TransactionClient,
     existing: {
       intent: ClaimItemFormationIntent;
       approval: OfficeApprovalRequest | null;
     },
     requestedIntentChecksum: string,
     requestedProjectionBinding: LegalBasisProjectionBindingPersistenceEnvelopeV1,
-  ): ClaimItemFormationAdmissionResult {
+  ): Promise<ClaimItemFormationAdmissionResult> {
     if (
       existing.intent.intentChecksum !== requestedIntentChecksum ||
       existing.intent.legalBasisProjectionBindingContractVersion !==
@@ -615,7 +635,7 @@ export class ClaimItemFormationOfficeApprovalAdapter {
     }
     return Object.freeze({
       intent: existing.intent,
-      approval: existing.approval,
+      approval: await withPendingFormationApprovalCount(db, existing.approval),
       replayed: true,
     });
   }

@@ -172,6 +172,7 @@ export interface OfficeDisclosureTimelineSurface {
 }
 
 export interface DisclosureApprovalTransitionResult {
+  readonly independentApproverCount?: number;
   readonly disclosureVersionId: string;
   readonly previousStatus: OfficeDisclosureStatus;
   readonly status: OfficeDisclosureStatus;

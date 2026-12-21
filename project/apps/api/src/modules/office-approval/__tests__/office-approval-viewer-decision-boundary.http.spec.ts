@@ -230,6 +230,7 @@ const DISPOSITION = {
 /** Sahte prisma — yalnız bu yolların okuduğu/yazdığı şekiller; yazmalar bellek içi kayda uygulanır. */
 const fakePrisma: any = {
   user: {
+    findMany: jest.fn().mockResolvedValue([]),
     findUnique: jest.fn(async ({ where }: { where: { id: string } }) => {
       const actor = Object.values(ACTORS).find((a) => a.id === where.id);
       if (!actor) return null;
@@ -652,7 +653,7 @@ describe('VIEWER ONAY KARARI SINIRI — gerçek HTTP giriş yolları', () => {
     });
   });
 
-  describe('OKUMA DEĞİŞMEDİ — bağlı VIEWER inbox ve detayı bugünkü gibi görür', () => {
+  describe('Bağlı VIEWER yetkili okumayı korur, karar veremez', () => {
     it.each(['viewer-partner', 'viewer-delegate'])('GET /office-approvals/inbox (%s) → 200, bekleyen talepler listelenir', async (actor) => {
       const res = await get('/office-approvals/inbox', actor);
       expect(res.status).toBe(200);
@@ -662,13 +663,13 @@ describe('VIEWER ONAY KARARI SINIRI — gerçek HTTP giriş yolları', () => {
     it.each(['viewer-partner', 'viewer-delegate'])('GET /office-approvals/oar-generic (%s) → 200 detay', async (actor) => {
       const res = await get('/office-approvals/oar-generic', actor);
       expect(res.status).toBe(200);
-      expect(res.body.data).toMatchObject({ id: 'oar-generic', status: 'PENDING_APPROVAL' });
+      expect(res.body.data).toMatchObject({ id: 'oar-generic', status: 'PENDING_APPROVAL', canDecide: false });
     });
 
-    it('bağsız VIEWER inbox → boş liste (değişmedi)', async () => {
+    it('bağsız VIEWER inbox → 403', async () => {
       const res = await get('/office-approvals/inbox', 'viewer');
-      expect(res.status).toBe(200);
-      expect(res.body.data).toEqual([]);
+      expect(res.status).toBe(403);
+      expect(res.body).not.toHaveProperty('data');
     });
   });
 

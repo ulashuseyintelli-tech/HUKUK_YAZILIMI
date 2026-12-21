@@ -4,6 +4,15 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { lockAndAssertExecutionRole } from './office-approval-execution-authority';
 import { Capacity } from '../policy-engine/types/effective-permission.types';
 
+/** PayoutApprovalPolicy.assertEligible ve onay kutusundaki bağımsız kişi sayımı. */
+export function isPayoutApprover(
+  user: { isActive: boolean; tenantId: string | null; lawyer: { lawyerRank: string; canApproveOfficeActions: boolean } | null } | null,
+  tenantId: string,
+): boolean {
+  const lw = user && user.isActive && user.tenantId === tenantId ? user.lawyer : null;
+  return !!lw && (lw.lawyerRank === 'PARTNER' || lw.lawyerRank === 'MANAGER' || lw.canApproveOfficeActions === true);
+}
+
 const PAYOUT_APPROVAL_VALIDITY_MS = 168 * 60 * 60 * 1000;
 
 /** M-4/J-08: payout-only read projection; enforcement uses fresh server time inside the financial transaction. */
@@ -53,14 +62,12 @@ export class PayoutApprovalPolicy {
       where: { id: userId },
       include: { lawyer: { select: { lawyerRank: true, canApproveOfficeActions: true } } },
     });
-    const lw = user && user.isActive && user.tenantId === tenantId ? user.lawyer : null;
-    const eligible = !!lw && (lw.lawyerRank === 'PARTNER' || lw.lawyerRank === 'MANAGER' || lw.canApproveOfficeActions === true);
-    if (!eligible) {
+    if (!isPayoutApprover(user, tenantId)) {
       throw new ForbiddenException(
         'Payout onay yetkisi yok (aktif, aynı tenant, PARTNER/MANAGER veya yetkilendirilmiş avukat gerekir).',
       );
     }
-    return lw!.lawyerRank as Capacity;
+    return user!.lawyer!.lawyerRank as Capacity;
   }
 
   /**

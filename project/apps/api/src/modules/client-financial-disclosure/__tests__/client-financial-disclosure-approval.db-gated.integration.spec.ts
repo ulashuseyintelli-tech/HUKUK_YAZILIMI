@@ -75,6 +75,7 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
       disclosureVersionId: versionId,
       requesterUserId: uRequester,
     });
+    expect(r).toHaveProperty("independentApproverCount", 0);
     return { versionId, approvalRequestId: r.approvalRequestId as string };
   };
 

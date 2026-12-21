@@ -23,6 +23,9 @@ const DETAIL = {
   status: "PENDING_APPROVAL" as const,
   executionStatus: "NOT_RUN",
   requesterUserId: "user-1",
+  canDecide: true,
+  canCancel: false,
+  independentApproverCount: 2,
   approverUserId: null,
   hasReplacement: false,
   reason: null,
@@ -47,6 +50,22 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("OfficeApprovalDecisionActions", () => {
+  it.each([
+    ["approver-9", false, false],
+    ["approver-9", undefined, undefined],
+    [null, true, true],
+    ["user-1", true, false],
+  ] as const)("okuma ve pozitif sayı yetki vermez (aktör %s, karar %s, iptal %s)", (currentUserId, canDecide, canCancel) => {
+    render(
+      <OfficeApprovalDecisionActions
+        detail={{ ...DETAIL, canDecide, canCancel }}
+        currentUserId={currentUserId}
+        onDecided={vi.fn()}
+      />,
+    );
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+  });
+
   it("PENDING olmayan statü → hiç render etmez", () => {
     const { container } = render(
       <OfficeApprovalDecisionActions
@@ -130,7 +149,7 @@ describe("OfficeApprovalDecisionActions", () => {
   it("geri çekme: requester için görünür, onaylayınca api.cancel çağrılır", async () => {
     (officeApprovalApi.cancel as any).mockResolvedValue({ ...DETAIL, status: "CANCELLED" });
     const onDecided = vi.fn();
-    render(<OfficeApprovalDecisionActions detail={DETAIL} currentUserId="user-1" onDecided={onDecided} />);
+    render(<OfficeApprovalDecisionActions detail={{ ...DETAIL, canDecide: false, canCancel: true }} currentUserId="user-1" onDecided={onDecided} />);
 
     expect(screen.queryByText("Onayla")).toBeNull(); // requester karar butonlarını görmez
     fireEvent.click(screen.getByText("Talebi Geri Çek"));
@@ -200,7 +219,7 @@ describe("OfficeApprovalDecisionActions — müvekkile ödeme talebi (CLIENT_PAY
   });
 
   it("talep sahibi için geri çekme görünür (ödeme talebinde de)", () => {
-    render(<OfficeApprovalDecisionActions detail={PAYOUT} currentUserId="user-1" onDecided={vi.fn()} />);
+    render(<OfficeApprovalDecisionActions detail={{ ...PAYOUT, canDecide: false, canCancel: true }} currentUserId="user-1" onDecided={vi.fn()} />);
     expect(screen.getByText("Talebi Geri Çek")).toBeInTheDocument();
   });
 });

@@ -112,6 +112,37 @@ describe('DisclosureApprovalPanel X1-B04', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('Ofis onay talebi oluşturuldu.');
   });
 
+  it('bağımsız onaycı yoksa talep bekler ve yalnız Taleplerim bağlantısı eklenir', async () => {
+    requestOfficeApproval.mockResolvedValueOnce({ status: 'OFFICE_APPROVAL_PENDING', independentApproverCount: 0 });
+    renderPanel({ ...noActions, canRequestOfficeApproval: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Ofis onayına gönder' }));
+
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent('Ofis onay talebi oluşturuldu.');
+    expect(status).toHaveTextContent('Uygun bağımsız onaycı yok');
+    expect(screen.getByRole('link', { name: 'Taleplerim' })).toHaveAttribute('href', '/office-approvals?view=mine');
+    expect(screen.queryByRole('button', { name: /tamamla|geri çek/i })).toBeNull();
+    expect(getInbox).not.toHaveBeenCalled();
+    expect(completeOfficeApproval).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 1])('onaycı sayısı %s olduğunda yokluk uyarısı göstermez', async independentApproverCount => {
+    requestOfficeApproval.mockResolvedValueOnce({ status: 'OFFICE_APPROVAL_PENDING', independentApproverCount });
+    renderPanel({ ...noActions, canRequestOfficeApproval: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Ofis onayına gönder' }));
+    expect(await screen.findByRole('status')).not.toHaveTextContent('Uygun bağımsız onaycı yok');
+    expect(screen.queryByRole('link', { name: 'Taleplerim' })).toBeNull();
+  });
+
+  it('kutu 403 ise yetki reddini gösterir ve ofis onayına devam etmez', async () => {
+    getInbox.mockRejectedValueOnce({ status: 403, message: 'private' });
+    renderPanel({ ...noActions, canCompleteOfficeApproval: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Ofis onayını tamamla' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Yetkiniz yok');
+    expect(completeOfficeApproval).not.toHaveBeenCalled();
+    expect(screen.queryByText('private')).toBeNull();
+  });
+
   it('eligible approver inbox bağını internal ID göstermeden canonical complete komutuna taşır', async () => {
     getInbox.mockResolvedValue([
       {

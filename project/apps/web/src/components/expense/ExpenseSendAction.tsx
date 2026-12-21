@@ -29,6 +29,6 @@ export function ExpenseSendAction({ expenseId, status }: { expenseId: string; st
       {busy ? 'Kontrol ediliyor…' : 'Gönderim Onayını Kontrol Et ve Gönder'}
     </button>
     {result && <p role={result.kind === 'accepted' ? 'status' : 'alert'} className="mt-1">{result.message}</p>}
-    {result?.kind === 'approval' && <a className="underline" href="/office-approvals">Onay Kutusu — {result.approvalStatus}</a>}
+    {result?.kind === 'approval' && <a className="underline" href="/office-approvals?view=mine">Onay Kutusu — {result.approvalStatus}</a>}
   </div>;
 }

@@ -7,7 +7,7 @@ import {
   type PrismaClient,
 } from '@prisma/client';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
-import { findUnprovenApprovalIdentities, isSameApprovalIdentity, type ApprovalIdentityParty } from '../../common/approval-identity';
+import { readApprovalPeople, findUnprovenApprovalIdentities, isSameApprovalIdentity, type ApprovalIdentityParty } from '../../common/approval-identity';
 import { canonicalMoney, domainSeparatedHash } from './client-financial-disclosure-canonical';
 import {
   DISCLOSURE_APPROVER_CANDIDATE_SELECT,
@@ -147,6 +147,13 @@ export class ClientFinancialDisclosureApprovalService {
         this.assertNotTerminal(version);
         await this.assertActorInTenant(tx, input.requesterUserId, input.tenantId);
 
+        const countIndependent = async () => {
+          const people = await readApprovalPeople(tx, input.tenantId, new Set([input.requesterUserId]));
+          const candidates = people.independent(input.requesterUserId).filter(user =>
+            !isDisclosureDecisionRoleDenied(user.role) && isDisclosureApproverEligible(user, input.tenantId));
+          return new Set(candidates.map(user => user.person)).size;
+        };
+
         // Idempotent replay: aynı requester + aynı hash için zaten aktif bir talep varsa
         // ikinci talep AÇILMAZ, canonical mevcut sonuç döner.
         if (version.status === ClientFinancialDisclosureStatus.OFFICE_APPROVAL_PENDING) {
@@ -177,6 +184,7 @@ export class ClientFinancialDisclosureApprovalService {
               status: version.status,
               replayed: true,
               approvalRequestId: existing.id,
+              independentApproverCount: await countIndependent(),
             };
           }
           throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_STATUS_INVALID');
@@ -231,6 +239,7 @@ export class ClientFinancialDisclosureApprovalService {
           status: ClientFinancialDisclosureStatus.OFFICE_APPROVAL_PENDING,
           replayed: false,
           approvalRequestId: request.id,
+          independentApproverCount: await countIndependent(),
         };
       });
     } catch (error) {

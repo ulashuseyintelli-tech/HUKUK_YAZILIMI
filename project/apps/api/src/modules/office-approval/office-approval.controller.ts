@@ -6,6 +6,7 @@ import {
   Param,
   Query,
   UseGuards,
+  ForbiddenException,
   NotFoundException,
   BadRequestException,
   Logger,
@@ -58,7 +59,7 @@ export class OfficeApprovalController {
     @Optional() private readonly displayContext?: OfficeApprovalDisplayContextService,
   ) {}
 
-  // Inbox — approver'ın eyleme geçebileceği bekleyenler (KENDİ talepleri hariç). Yetkisiz → boş liste (403 DEĞİL).
+  // Inbox — approver'ın eyleme geçebileceği bekleyenler (KENDİ talepleri hariç). Yetkisiz → 403, yetkili ve kayıtsız → boş liste.
   @Get('inbox')
   async inbox(
     @CurrentUser('id') actorUserId: string,
@@ -67,7 +68,7 @@ export class OfficeApprovalController {
   ) {
     const genericEligible = await this.service.isApproverEligible(actorUserId, tenantId);
     if (!genericEligible && !(await this.service.isPayoutApproverEligible(actorUserId, tenantId))) {
-      return { success: true, data: [] }; // yetki yok → boş liste; sınır = tenant + eligibility (ifşa yok)
+      throw new ForbiddenException('Yetkiniz yok');
     }
     const rows = await this.service.listForTenant(tenantId, {
       view: 'inbox',
@@ -75,7 +76,7 @@ export class OfficeApprovalController {
       status: parseStatus(status),
       ...(!genericEligible ? { actionCode: ActionCode.CLIENT_PAYOUT_POST } : {}),
     });
-    return { success: true, data: await this.withRequesterNames(tenantId, rows) };
+    return { success: true, data: await this.withRequesterNames(tenantId, rows, actorUserId) };
   }
 
   // Mine — caller'ın KENDİ talepleri (tüm statüler; her authenticated kullanıcı, kendi tenant'ı).
@@ -90,7 +91,7 @@ export class OfficeApprovalController {
       callerUserId: actorUserId,
       status: parseStatus(status),
     });
-    return { success: true, data: await this.withRequesterNames(tenantId, rows) };
+    return { success: true, data: await this.withRequesterNames(tenantId, rows, actorUserId) };
   }
 
   // Detail — tenant-scoped (çapraz-tenant→404) + görünürlük: requester ∨ eligible-approver; aksi → 404 (existence-oracle yok).
@@ -195,7 +196,8 @@ export class OfficeApprovalController {
   }
 
   /** Liste satırlarına talep edenin adı (yalnız talebin kiracısından; okunamazsa null — liste bozulmaz). */
-  private async withRequesterNames(tenantId: string, rows: OfficeApprovalRequest[]) {
+  private async withRequesterNames(tenantId: string, rows: OfficeApprovalRequest[], actorUserId: string) {
+    const availability = await this.service.approvalAvailability(rows, actorUserId);
     const dtos = rows.map(toSummaryDto);
     let names = new Map<string, string>();
     if (this.displayContext && rows.length > 0) {
@@ -205,7 +207,7 @@ export class OfficeApprovalController {
         this.logger.warn('Approval requester names unavailable; list returned without names.');
       }
     }
-    return dtos.map((dto) => ({ ...dto, requesterName: names.get(dto.requesterUserId) ?? null }));
+    return dtos.map((dto) => ({ ...dto, ...availability.get(dto.id), requesterName: names.get(dto.requesterUserId) ?? null }));
   }
 
   private async presentDetail(request: OfficeApprovalRequest, context: OfficeApprovalDetailViewerContext) {
@@ -226,6 +228,8 @@ export class OfficeApprovalController {
         this.logger.warn('Payout execution projection unavailable; refresh detail before execution.');
       }
     }
-    return detail;
+    if (request.status !== OfficeApprovalStatus.PENDING_APPROVAL) return detail;
+    const availability = await this.service.approvalAvailability([request], context.actorUserId);
+    return { ...detail, ...availability.get(request.id) };
   }
 }

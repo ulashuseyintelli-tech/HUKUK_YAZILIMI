@@ -21,6 +21,7 @@ export interface ExpenseSendApprovalOutcome {
   approvalRequired: true;
   approvalRequestId: string;
   approvalStatus: string;
+  independentApproverCount?: number;
   reasonCode: 'OFFICE_APPROVAL_REQUIRED';
   retryable: false;
   message: string;
@@ -136,7 +137,17 @@ export class ExpenseSendApprovalService {
         || stableJsonHash(row.savedIntent) !== row.payloadHash || (row.savedIntent as Record<string, unknown>)?.contentHash !== intent.contentHash) {
         throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_STALE' });
       }
-      if (row.status !== 'APPROVED') return { allowed: false as const, outcome: expenseSendApprovalOutcome(row.id, row.status) };
+      if (row.status !== 'APPROVED') {
+        const outcome = expenseSendApprovalOutcome(row.id, row.status);
+        if (row.status === 'PENDING_APPROVAL') {
+          const count = 'independentApproverCount' in row && typeof row.independentApproverCount === 'number'
+            ? row.independentApproverCount
+            : (await this.approval.approvalAvailability([row], userId, tx)).get(row.id)!.independentApproverCount;
+          outcome.independentApproverCount = count;
+          if (count === 0) outcome.message = 'Masraf kaydedildi. E-posta gönderilmedi. Uygun bağımsız onaycı yok.';
+        }
+        return { allowed: false as const, outcome };
+      }
       await this.assertDecision(tx, tenantId, row, intent.contentHash, request.createdById);
       return { allowed: true as const, context: { expenseRequestId: id, approvalRequestId: row.id } };
     });

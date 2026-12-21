@@ -1,12 +1,12 @@
 /** @jest-environment node */
 import 'reflect-metadata';
-import { NotFoundException, BadRequestException } from '@nestjs/common';
+import { NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { OfficeApprovalController } from '../office-approval.controller';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 
 /**
  * P4-4 — OfficeApprovalController testleri (servis mock'lu; controller mantığı).
- * KESİN: inbox yetkisiz→[] · detail tenant+visibility→404 · action'lar thin pass-through · raw Prisma entity SIZMAZ ·
+ * KESİN: inbox yetkisiz→403 · detail tenant+visibility→404 · action'lar thin pass-through · raw Prisma entity SIZMAZ ·
  *   DETAIL ham savedIntent/replacementSavedIntent EXPOSE (Ulaş kilidi) · decision-only (controller execution çağırmaz).
  */
 
@@ -20,6 +20,9 @@ const mkReq = (over: Record<string, unknown> = {}) => ({
 
 const mk = (over: Record<string, unknown> = {}) => {
   const service: any = {
+    approvalAvailability: jest.fn().mockResolvedValue(new Map([
+      ['r1', { independentApproverCount: 1, canDecide: true, canCancel: false }],
+    ])),
     isApproverEligible: jest.fn().mockResolvedValue(false),
     isPayoutApproverEligible: jest.fn().mockResolvedValue(false),
     payoutExecutionState: jest.fn().mockResolvedValue({ validUntil: null, approvalExpired: true, canFinalize: false, canRequestRenewal: false, recordedPayoutId: null }),
@@ -36,10 +39,9 @@ const mk = (over: Record<string, unknown> = {}) => {
 };
 
 describe('P4-4 OfficeApprovalController — inbox / mine', () => {
-  it('inbox: yetkisiz → boş liste (403 DEĞİL); listForTenant ÇAĞRILMAZ', async () => {
+  it('inbox: yetkisiz → 403; listForTenant ÇAĞRILMAZ', async () => {
     const { ctrl, service } = mk({ isApproverEligible: jest.fn().mockResolvedValue(false) });
-    const res = await ctrl.inbox('u1', 't1', undefined);
-    expect(res).toEqual({ success: true, data: [] });
+    await expect(ctrl.inbox('u1', 't1', undefined)).rejects.toThrow(ForbiddenException);
     expect(service.listForTenant).not.toHaveBeenCalled();
   });
 
@@ -47,7 +49,10 @@ describe('P4-4 OfficeApprovalController — inbox / mine', () => {
     const { ctrl, service } = mk({ isApproverEligible: jest.fn().mockResolvedValue(true) });
     const res: any = await ctrl.inbox('u1', 't1', undefined);
     expect(service.listForTenant).toHaveBeenCalledWith('t1', { view: 'inbox', callerUserId: 'u1', status: undefined });
-    expect(res.data[0]).toMatchObject({ id: 'r1', status: 'PENDING_APPROVAL', hasReplacement: false });
+    expect(res.data[0]).toMatchObject({
+      id: 'r1', status: 'PENDING_APPROVAL', hasReplacement: false,
+      independentApproverCount: 1, canDecide: true, canCancel: false,
+    });
     expect(res.data[0]).not.toHaveProperty('savedIntent'); // summary: raw payload YOK
     expect(res.data[0]).not.toHaveProperty('tenantId');     // raw entity sızmaz
     expect(res.data[0]).not.toHaveProperty('idempotencyKey');

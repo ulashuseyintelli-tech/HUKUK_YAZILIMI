@@ -26,6 +26,8 @@ const detail = (actionCode: string) =>
     targetRef: 'ver-1',
     status: 'PENDING_APPROVAL',
     requesterUserId: 'user-req',
+    canDecide: true,
+    canCancel: true,
     approverUserId: null,
     createdAt: '2026-08-10T21:55:53.239Z',
     decidedAt: null,
