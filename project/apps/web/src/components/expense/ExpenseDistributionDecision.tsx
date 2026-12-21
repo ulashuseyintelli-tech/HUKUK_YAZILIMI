@@ -306,7 +306,7 @@ export function ExpenseDistributionDecisionRow({
       )}
       {rejectionNote !== null && (
         <p className="mt-1 text-slate-600" data-testid={`expense-distribution-rejection-note-${expenseId}`}>
-          <span className="font-medium">Ret gerekçesi:</span> <span className="whitespace-pre-wrap">{rejectionNote}</span>
+          <span className="font-medium">Ret gerekçesi:</span> <span className="whitespace-pre-wrap break-words">{rejectionNote}</span>
         </p>
       )}
       {noApprover && (
