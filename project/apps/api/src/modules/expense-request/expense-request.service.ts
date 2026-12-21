@@ -897,7 +897,7 @@ export class ExpenseRequestService {
    * - Aşama seti: aşama geçişi satırı (`CaseLifecycle`, `metadata.automationExpenseSet`) bir set bekliyor ve o setin istek
    *   anahtarıyla kayıtlı talep yoksa eksiktir. İşaretsiz (eski) geçişler sayılmaz; iptal edilmiş talep "eksik" değildir.
    * - Açılış seti: dosyada hiç (iptal edilmemiş) masraf talebi yokken ve neden belirlenebiliyorsa (hedef / matrah) bildirilir.
-   * Neden sırası yazım yolundaki denetim sırasıdır: alacaklı yok → hedef seçimi gerekli → dövizli matrah → beklenmeyen hata.
+   * Neden sırası: alacaklı yok → dövizli matrah (hedef seçilse de oluşturulamaz) → hedef seçimi gerekli → beklenmeyen hata.
    *
    * <remarks>
    * Çağrıldığı yerler:

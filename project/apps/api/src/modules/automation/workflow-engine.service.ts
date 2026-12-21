@@ -511,7 +511,7 @@ export class WorkflowEngine {
           ...(expenseStageCode ? { metadata: automationExpenseSetMetadata(expenseStageCode) as Prisma.InputJsonValue } : {}),
         },
       });
-    });
+    }, { maxWait: 10_000, timeout: 10_000 }); // toplu işlemede havuz beklemesi: önceki dizi biçimli işlemle aynı tolerans
     if (!lifecycle) {
       this.logger.log(`Case ${caseId} already at stage ${newStage}; no transition written`);
       return;

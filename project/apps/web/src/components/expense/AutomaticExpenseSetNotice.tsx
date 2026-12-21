@@ -134,12 +134,19 @@ export function AutomaticExpenseSetNotice({ caseId, refreshKey, onCreated }: Pro
       </p>
     );
   }
+  // Sonucun satırı artık listede yoksa (set oluştu / başkasınca oluşturuldu, başka eksikler duruyor) sonuç kutunun üstünde görünür
+  const orphanResult = result && !gaps.some((gap) => gapKey(gap) === result.key) ? result : null;
   const candidates = status?.target.candidates ?? [];
   const selectionRequired = status?.target.selectionRequired === true;
 
   return (
     <div data-testid="otomatik-masraf-seti-uyari" className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2">
       <p className="text-xs font-semibold text-amber-800 uppercase tracking-wide">Oluşturulmamış otomatik masraf setleri</p>
+      {orphanResult && (
+        <p role={orphanResult.ok ? "status" : "alert"} data-testid="otomatik-masraf-seti-sonuc" className={orphanResult.ok ? "text-xs text-emerald-700" : "text-xs text-red-700"}>
+          {orphanResult.message}
+        </p>
+      )}
       {gaps.map((gap) => {
         const key = gapKey(gap);
         const chosen = selected[key] ?? "";

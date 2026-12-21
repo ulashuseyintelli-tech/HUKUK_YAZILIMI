@@ -134,4 +134,17 @@ describe("AutomaticExpenseSetNotice", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("başka bir hedefle zaten oluşturulmuş");
     expect(onCreated).toHaveBeenCalledTimes(1);
   });
+
+  it("ÇAKIŞMA + başka eksik duruyor: çakışan satır kalksa da hata kutunun üstünde görünür kalır", async () => {
+    apiGet.mockResolvedValueOnce(durum([openingGap(), stageGap()])).mockResolvedValue(durum([openingGap()]));
+    apiPost.mockRejectedValue(Object.assign(new Error("HTTP 409"), { body: { code: "IDEMPOTENCY_KEY_CONFLICT", message: "Aynı idempotencyKey farklı içerikle kullanılamaz." } }));
+    render(<AutomaticExpenseSetNotice caseId="case-1" />);
+
+    fireEvent.change(await screen.findByLabelText("Yeniden Tebligat Masrafları masraf hedefi"), { target: { value: "client-a" } });
+    fireEvent.click(createButtons()[1]);
+
+    await waitFor(() => expect(screen.getAllByTestId("otomatik-masraf-seti-satir")).toHaveLength(1));
+    expect(screen.getByRole("alert")).toHaveTextContent("başka bir hedefle zaten oluşturulmuş");
+    expect(screen.getByText("Takip Açılış Masrafları")).toBeInTheDocument();
+  });
 });
