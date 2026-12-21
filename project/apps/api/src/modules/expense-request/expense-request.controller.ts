@@ -14,6 +14,7 @@ import { CpeRequired, CpeRequiredGuard } from '@/modules/policy-engine';
 import { ActionCode } from '@/modules/policy-engine/types/action-code.enum';
 import { expensePaymentReversalReason } from './expense-payment-reversal-http.dto';
 import { checkUserExpenseIdempotencyKey } from './user-expense-idempotency';
+import { AUTOMATION_TRANSITION_KEY_EXCLUSIVE } from './automatic-stage-expense-set';
 
 interface AuthRequest extends Request {
   user: { id: string; tenantId: string };
@@ -185,20 +186,40 @@ export class ExpenseRequestController {
   }
 
   /**
+   * Oluşmamış otomatik masraf setleri ve nedeni (salt okuma): hedef seçimi gerekli / alacaklı ilişkisi eksik / dövizli
+   * matrah / beklenmeyen hata. Dosyanın Finans bölümü okur.
+   * GET /expense-requests/case/:caseId/automatic-sets
+   */
+  @Get('case/:caseId/automatic-sets')
+  async getAutomaticExpenseSetStatus(@Req() req: AuthRequest, @Param('caseId') caseId: string) {
+    await this.service.assertCaseExpensesVisible(req.user.tenantId, caseId, req.user.id);
+    return this.service.getAutomaticExpenseSetStatus(caseId, req.user.tenantId);
+  }
+
+  /**
    * Aşama bazlı masraf seti oluştur
    * POST /expense-requests/case/:caseId/stage/:stageCode
    *
    * Gövde `idempotencyKey` (isteğe bağlı): aynı kullanıcı işleminin tekrarı (çift tıklama, yeniden deneme) AYNI anahtarı,
    * meşru yeni işlem YENİ anahtarı gönderir. Aynı büro + anahtar + aynı içerik → mevcut talep (`idempotentReplay: true`);
    * farklı içerik → 409. Anahtarsız çağrılar mükerrer korumasının DIŞINDADIR. `automation:` önekli anahtar 400 (sunucuya ayrılmış).
+   *
+   * Gövde `automationTransitionId` (isteğe bağlı): oluşmamış otomatik seti tamamlar. Anahtar kullanıcıdan alınmaz, aşama
+   * geçişinden türetilir (aynı geçiş için tek set); `idempotencyKey` ile birlikte gönderilemez (400).
    */
   @Post('case/:caseId/stage/:stageCode')
   async createStageExpenses(
     @Req() req: AuthRequest,
     @Param('caseId') caseId: string,
     @Param('stageCode') stageCode: string,
-    @Body() body?: { idempotencyKey?: unknown; clientId?: unknown },
+    @Body() body?: { idempotencyKey?: unknown; clientId?: unknown; automationTransitionId?: unknown },
   ) {
+    if (body?.automationTransitionId !== undefined && body.automationTransitionId !== null) {
+      if (body.idempotencyKey !== undefined && body.idempotencyKey !== null) {
+        throw new BadRequestException({ code: AUTOMATION_TRANSITION_KEY_EXCLUSIVE, message: 'automationTransitionId ile idempotencyKey birlikte gönderilemez' });
+      }
+      return this.service.createStageExpenseSetForTransition(caseId, stageCode, req.user.tenantId, req.user.id, body.automationTransitionId, body.clientId);
+    }
     return this.service.createStageExpenseSet(caseId, stageCode, req.user.tenantId, req.user.id, {
       idempotencyKey: this.userIdempotencyKey(body?.idempotencyKey, false),
       clientId: body?.clientId,

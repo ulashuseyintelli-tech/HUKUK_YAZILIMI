@@ -7,6 +7,7 @@ import { resolveFinanceSourceView, type FinanceSourceStatus } from "@/lib/operat
 import { recordCurrencySuffix } from "@/lib/record-currency-display";
 import { FinanceSourceListNotice, FinanceSourceRefreshNote } from "./FinanceSourceNotice";
 import { ExpenseDistributionDecisionRow, useExpenseDistributionDecisions } from "@/components/expense/ExpenseDistributionDecision";
+import { AutomaticExpenseSetNotice } from "@/components/expense/AutomaticExpenseSetNotice";
 import { ExpenseSendAction } from '@/components/expense/ExpenseSendAction';
 import { ExpenseCancelAction } from '@/components/expense/ExpenseCancelAction';
 import { ExpensePaymentReversalAction } from '@/components/expense/ExpensePaymentReversalAction';
@@ -1326,6 +1327,9 @@ export function OperationDeck({
                   )}
                 </div>}
               </div>
+
+              {/* F06: oluşmamış otomatik masraf setleri ve nedeni (sunucu kararı); hedef seçilerek buradan oluşturulur */}
+              {caseId && <AutomaticExpenseSetNotice caseId={caseId} onCreated={onRetryExpenseRequests} />}
 
               {/* Masraf Talepleri (Expense Requests): kaynak okunmadıkça bölüm "talep yok" gibi gizlenmez, durumu yazılır */}
               {(expenseRequestItems.length > 0 || expenseRequestsView.status !== "READY") && (
