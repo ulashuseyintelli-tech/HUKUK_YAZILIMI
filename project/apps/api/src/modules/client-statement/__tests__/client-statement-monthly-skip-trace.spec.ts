@@ -316,6 +316,12 @@ describe('buildMonthlyStatementNoRecipientTask (saf)', () => {
     expect(task.description).toContain('Dönem: 2026-02');
     expect(task.description).toContain('kayıtlı e-posta adresi yok');
     expect(task.description).toContain('ÜRETİLMEDİ ve GÖNDERİLMEDİ; gönderilmiş sayılmaz');
+    // Hüküm yalnız BU KOŞU içindir: aynı dönemde daha önce üretilmiş / gönderilmiş ekstre olabilir, görev onu yok saymaz.
+    expect(task.description).toContain(
+      'Bu koşuda otomatik aylık ekstre ÜRETİLMEDİ ve GÖNDERİLMEDİ; gönderilmiş sayılmaz. ' +
+        'Aynı dönem için daha önce üretilmiş ya da gönderilmiş bir ekstre varsa bu görev onu değiştirmez.',
+    );
+    expect(task.description).not.toContain('Bu dönem için otomatik aylık ekstre ÜRETİLMEDİ');
     expect(task.description).toContain('yeniden koşu bu görevi tekrarlamaz');
     // Tutar, kayıt kimliği ya da e-posta adresi taşımaz: dönem dışında rakam ve "@" yok.
     expect(task.description.replace(PERIOD, '')).not.toMatch(/\d/);

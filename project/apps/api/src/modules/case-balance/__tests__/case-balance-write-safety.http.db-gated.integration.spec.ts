@@ -516,6 +516,15 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
         const res=await debit(c,key);expect(res.status).toBe(400);expect(res.body.code).toBe('ADVANCE_DEBIT_KEY_INVALID');
         expect(await rows(c)).toEqual({balances:1,ledger:1});expect(await balanceOf(c)).toBe('100');
       });
+      // Başlık VAR ama boş ('' ya da yalnız boşluk): kredi ile AYNI davranış (400, yazım yok). Boş başlık "başlık yok" sayılıp
+      // anahtarsız düşüme DÜŞMEZ; kredi tarafı da aynı girdide kimlik üretmeden reddeder.
+      it.each([['empty',''],['whitespace-only','   ']])('an %s Idempotency-Key header is rejected on debit exactly as on credit: 400 and no write',async(_label,key)=>{
+        const c=await funded('blankkey');
+        const res=await debit(c,key);expect(res.status).toBe(400);expect(res.body.code).toBe('ADVANCE_DEBIT_KEY_INVALID');
+        const credit=await request(server()).post('/cases/'+c+'/balance/credit').set('x-test-user-id',adminId).set('Idempotency-Key',key).send(command);
+        expect(credit.status).toBe(400);expect(credit.body.code).toBe('ADVANCE_CREDIT_KEY_REQUIRED');
+        expect(await rows(c)).toEqual({balances:1,ledger:1});expect(await balanceOf(c)).toBe('100');expect(await debitRows(c)).toHaveLength(0);
+      });
       it('keeps the legacy keyless debit: two identical requests are two separate debits with no posting key',async()=>{
         const c=await funded('legacy');
         const a=await debit(c,undefined),b=await debit(c,undefined);expect([a.status,b.status]).toEqual([201,201]);
