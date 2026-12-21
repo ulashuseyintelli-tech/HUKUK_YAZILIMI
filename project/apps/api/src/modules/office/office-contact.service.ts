@@ -178,10 +178,10 @@ export class OfficeContactService {
       for (const id of ids) await this.workScope.lockPersonInTx(tx, actor.tenantId, { personType: 'staff', personId: id });
       const target = targetId ? await this.subject(tx, actor, targetId, false) : null;
       const users = [...new Set([actor.userId, ...(target?.userId ? [target.userId] : [])])].sort();
-      // Match the existing F01 withdrawal order: Lawyer before User (LawyerService.delete).
+      // Match task assignment and staff account reopening: Lawyer → StaffMember → User.
       await tx.$queryRaw`SELECT "id" FROM "Lawyer" WHERE "userId" = ${actor.userId} FOR SHARE`;
-      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${actor.tenantId} AND "id" IN (${Prisma.join(users)}) ORDER BY "id" FOR UPDATE`;
       if (ids.length) await tx.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "tenantId" = ${actor.tenantId} AND "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${actor.tenantId} AND "id" IN (${Prisma.join(users)}) ORDER BY "id" FOR UPDATE`;
       await this.officeApproval.isF01WriteActorAuthorizedInTx(tx, actor.userId, actor.tenantId);
       const fresh = await this.context(tx, actor);
       if (fresh.user.staffMember?.id !== pre.user.staffMember?.id) throw new ConflictException('Aktör bağlantısı değişti; işlem uygulanmadı.');

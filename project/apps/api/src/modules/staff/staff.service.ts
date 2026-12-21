@@ -358,10 +358,17 @@ export class StaffService {
 
     const existing = await this.prisma.staffMember.findFirst({
       where: { id, tenantId },
+      select: { userId: true },
     });
     if (!existing) throw new NotFoundException('Personel bulunamadı');
 
     return this.prisma.$transaction(async (tx) => {
+      // Atama ve hesap açmayla aynı sıra: kart → hesap. Beklerken değişen bağ eski hesabı kapatmamalı.
+      const [card] = await tx.$queryRaw<Pick<StaffMember, 'userId' | 'isActive'>[]>`
+        SELECT "userId", "isActive" FROM "StaffMember" WHERE "tenantId" = ${tenantId} AND "id" = ${id} FOR UPDATE
+      `;
+      if (!card) throw new NotFoundException('Personel bulunamadı');
+      if (card.userId !== existing.userId) throw new ConflictException('Personel hesap bağlantısı değişti; pasifleştirme iptal edildi.');
       if (existing.userId) {
         if (!actor?.userId) throw new ConflictException('Özel veri yetki kaldırma aktörü eksik; pasifleştirme iptal edildi.');
         const userResult = await tx.user.updateMany({
@@ -396,7 +403,7 @@ export class StaffService {
           requestId: actor.requestId,
           policyRef: 'OFFICE-GOVERNANCE:OFF-INV-08',
           policyVersion: '2026-08-13',
-          oldValues: { isActive: existing.isActive },
+          oldValues: { isActive: card.isActive },
           newValues: { isActive: false },
           metadata: {
             actorRole: actor.role,
@@ -552,7 +559,7 @@ export class StaffService {
    * gözden geçirdiği haliyle açar. Hepsi TEK transaction'da (biri başarısızsa hiçbiri yazılmaz):
    *  1. grant / revoke ile AYNI danışma kilidi (WorkScopePermissionService.lockPersonInTx);
    *  2. güncel DB rolü ADMIN (aynı tx; ön kontrol);
-   *  3. kilit sırası pasifleştirmeyle aynı: User satırları (sıralı) → personel kartı. Yazıma esas yetki kararı User
+   *  3. kilit sırası pasifleştirmeyle aynı: personel kartı → User satırları (sıralı). Yazıma esas yetki kararı User
    *     kilitleri ALINDIKTAN SONRA yeniden okunur: istek kilitte beklerken aktörün rolü kaldırılır ya da hesabı kapatılırsa
    *     kilit açıldığında 403 olur ve hiçbir şey yazılmaz;
    *  4. inceleme yeniden okunur; uygulanamıyorsa 409 STAFF_ACCOUNT_REOPEN_NOT_APPLICABLE, parmak izi tutmuyorsa
@@ -583,14 +590,14 @@ export class StaffService {
         const pre = await tx.staffMember.findFirst({ where: { id, tenantId }, select: { userId: true } });
         if (!pre) throw new NotFoundException('Personel bulunamadı');
         const users = [...new Set([actor.userId, ...(pre.userId ? [pre.userId] : [])])].sort();
-        // Only the added contact path needs F01's Lawyer -> User locking; retain the original F02-only path.
+        // İletişim izni varsa F01 için önce avukat, ardından her iki yolda kart → hesaplar.
         const hasContactGrants = (await readContactReopenGrants(tx, tenantId, pre.userId, new Date())).length > 0;
         if (hasContactGrants) await tx.$queryRaw`SELECT "id" FROM "Lawyer" WHERE "userId" = ${actor.userId} FOR SHARE`;
+        await tx.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "tenantId" = ${tenantId} AND "id" = ${id} FOR UPDATE`;
         await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId} AND "id" IN (${Prisma.join(users)}) ORDER BY "id" FOR UPDATE`;
         // Yazıma esas yetki kararı: aktörün User satırı artık bu transaction'ın kilidinde; kilit beklenirken commit olan rol
         // kaldırma / pasifleştirme burada görülür (READ COMMITTED yeni anlık görüntü) ve commit'e kadar değişemez.
         await this.assertCurrentAdmin(tx, tenantId, actor.userId);
-        await tx.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "tenantId" = ${tenantId} AND "id" = ${id} FOR UPDATE`;
 
         const now = new Date();
         const state = await this.readAccountReopenState(tx, tenantId, id, now);

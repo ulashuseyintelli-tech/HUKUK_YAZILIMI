@@ -60,10 +60,11 @@ dbDescribe('G1/G2 contacts and O-5 — real Nest DI, JWT, HTTP and disposable Po
   const patchStaff = async (body: unknown, id = actorId, target = targetId) => request(server()).patch(`/office-contact/staff/${target}`).set(await headers(id)).send(body);
   const review = async () => request(server()).get(`/staff/${staffId}/account-reopen-review`).set(await headers(adminId));
   const reopen = async (body: unknown) => request(server()).post(`/staff/${staffId}/account-reopen`).set(await headers(adminId)).send(body);
-  const waitForBlockedRequest = async () => {
+  const waitForBlockedRequest = async (blocker: number | null = null) => {
     const deadline = Date.now() + 5000;
     while (Date.now() < deadline) {
-      const rows = await db.$queryRaw<Array<{ count: number }>>`SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+      const rows = await db.$queryRaw<Array<{ count: number }>>`SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+        AND (${blocker}::int IS NULL OR ${blocker}::int = ANY(pg_blocking_pids(pid)))`;
       if (rows[0].count > 0) return true;
       await new Promise(resolve => setTimeout(resolve, 25));
     }
@@ -247,16 +248,20 @@ dbDescribe('G1/G2 contacts and O-5 — real Nest DI, JWT, HTTP and disposable Po
   });
   it('rechecks a revoked G1 after an observed real User-row lock wait', async () => {
     const g = await grant(); const h = await headers();
-    let release!: () => void, ready!: () => void;
-    const gate = new Promise<void>(r => { release = r; }), locked = new Promise<void>(r => { ready = r; });
+    let release!: () => void, ready!: (pid: number) => void;
+    const gate = new Promise<void>(r => { release = r; }), locked = new Promise<number>(r => { ready = r; });
     const holder = db.$transaction(async tx => {
-      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${actorId} FOR UPDATE`;
-      ready(); await gate;
+      const [row] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid FROM "User" WHERE "id" = ${actorId} FOR UPDATE`;
+      ready(row.pid); await gate;
       await tx.permissionGrant.update({ where: { id: g.id }, data: { validUntil: new Date() } });
     }, { timeout: 15_000 });
-    await locked;
+    const holderPid = await locked;
     const pending = request(server()).patch('/office-contact/office').set(h).send({ phone: 'must-not-write' }).then(r => r);
-    try { expect(await waitForBlockedRequest()).toBe(true); } finally { release(); await holder; }
+    try {
+      expect(await waitForBlockedRequest(holderPid)).toBe(true);
+      // The contact mutation must already hold the staff row while waiting for the User lock.
+      expect(await db.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "id" = ${staffId} FOR UPDATE SKIP LOCKED`).toEqual([]);
+    } finally { release(); await holder; }
     expect((await pending).status).toBe(403);
     expect((await db.office.findUniqueOrThrow({ where: { id: officeId } })).phone).toBeNull();
     expect(await db.auditLog.count({ where: { tenantId } })).toBe(0);
