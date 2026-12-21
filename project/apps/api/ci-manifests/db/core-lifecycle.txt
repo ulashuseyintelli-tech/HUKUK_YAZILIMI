@@ -333,6 +333,12 @@ src/modules/expense-request/__tests__/stage-expense-fx-basis.http.db-gated.integ
 #   (bugunku davranis sabitlenir); dovizli dosyada 409 davranisi degismez ve anahtar kaydi birakmaz; benzersiz indeks son
 #   savunma. Duzeltmesiz servis / denetleyici koduyla 15 testin 9'u DUSER, 6 kontrol GECER (RED kanitlandi).
 src/modules/expense-request/__tests__/stage-expense-idempotency.http.db-gated.integration.spec.ts
+# F06 R03 PR-1 — elle ve paket masraf talebi ISTEK ANAHTARI: POST /expense-requests ve /from-package anahtari zorunlu tutar
+#   (eksik 400); ayni anahtar + icerik ardisik ve 3 eszamanli istekte tek talep, tek kalem seti, tek RECORDED ve (avukat
+#   karsiladiysa) tek bakiye kredisi; farkli icerik / hedef / yol 409 IDEMPOTENCY_KEY_CONFLICT; iptal edilmis anahtar 409;
+#   automation: oneki uc kullanici ucunda 400; iki mesru anahtar iki talep. Paket yolunda kalem satiri sifir kalir.
+#   RED olculdu: duzeltmesiz denetleyiciyle ayni govde 3 talep yaziyor, anahtarsiz istek 201 donuyordu.
+src/modules/expense-request/__tests__/user-expense-idempotency.http.db-gated.integration.spec.ts
 src/modules/group/__tests__/group-task-tenant-boundary.http.db-gated.integration.spec.ts
 src/modules/greeting/__tests__/configuration-write-boundary.http.db-gated.integration.spec.ts
 src/modules/expense-request/expense-payment-atomic.db-gated.integration.spec.ts
@@ -344,6 +350,8 @@ src/modules/task/__tests__/task-list-pagination.http.db-gated.integration.spec.t
 src/modules/task/__tests__/task-view-scope.http.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-cancellation.http.db-gated.integration.spec.ts
 src/modules/case/__tests__/legal-responsible-lawyer-admin-staff.http.db-gated.integration.spec.ts
+# F04 R03: operasyon sorumlusu, kapsam, iki oturum ve zorunlu iz
+src/modules/case/__tests__/operation-owner.http.db-gated.integration.spec.ts
 # 3a/T-3: internal pre-send approval, real HTTP/disposable DB and isolated SMTP; distribution is separate.
 src/modules/expense-request/__tests__/expense-send-approval.http.db-gated.integration.spec.ts
 # 3b/KI-221–MK-13: canonical expense target, real HTTP and disposable DB with transaction race/rollback acceptance.

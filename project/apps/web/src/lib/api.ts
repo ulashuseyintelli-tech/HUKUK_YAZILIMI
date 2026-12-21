@@ -2571,7 +2571,7 @@ class ApiClient {
     return this.request<any[]>(`/expense-requests/by-case/${caseId}`);
   }
 
-  async createExpenseRequest(data: { caseId: string; clientId?: string; items: any[]; dueDate?: string; notes?: string; paidByLawyer?: boolean }) {
+  async createExpenseRequest(data: { caseId: string; clientId?: string; items: any[]; dueDate?: string; notes?: string; paidByLawyer?: boolean; idempotencyKey: string }) {
     return this.request<any>('/expense-requests', {
       method: 'POST',
       body: JSON.stringify(data),
@@ -2595,6 +2595,7 @@ class ApiClient {
     sendSms?: boolean;
     sendWhatsapp?: boolean;
     paidByLawyer?: boolean;
+    idempotencyKey: string;
   }) {
     return this.request<any>('/expense-requests/from-package', {
       method: 'POST',
@@ -5838,7 +5839,7 @@ declare module './api' {
     getExpenseRequests(params?: { caseId?: string; clientId?: string; status?: ExpenseRequestStatus }): Promise<ExpenseRequest[]>;
     getExpenseRequest(id: string): Promise<ExpenseRequest>;
     getExpenseRequestsByCase(caseId: string): Promise<ExpenseRequest[]>;
-    createExpenseRequest(data: { caseId: string; clientId?: string; items: ExpenseItem[]; dueDate?: string; notes?: string }): Promise<ExpenseRequest>;
+    createExpenseRequest(data: { caseId: string; clientId?: string; items: ExpenseItem[]; dueDate?: string; notes?: string; paidByLawyer?: boolean; idempotencyKey: string }): Promise<ExpenseRequest>;
     updateExpenseRequest(id: string, data: Partial<ExpenseRequest>): Promise<ExpenseRequest>;
     sendExpenseRequest(id: string, channel: string): Promise<ExpenseRequest>;
     remindExpenseRequest(id: string): Promise<ExpenseRequest>;

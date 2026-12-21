@@ -13,6 +13,7 @@ import { Request } from 'express';
 import { CpeRequired, CpeRequiredGuard } from '@/modules/policy-engine';
 import { ActionCode } from '@/modules/policy-engine/types/action-code.enum';
 import { expensePaymentReversalReason } from './expense-payment-reversal-http.dto';
+import { checkUserExpenseIdempotencyKey } from './user-expense-idempotency';
 
 interface AuthRequest extends Request {
   user: { id: string; tenantId: string };
@@ -78,9 +79,23 @@ export class ExpenseRequestController {
       expensePaymentReversalReason(body), req.user.id);
   }
 
+  /**
+   * Elle masraf talebi. Gövde `idempotencyKey` ZORUNLUDUR (F06 R03 PR-1): aynı kullanıcı işleminin tekrarı AYNI anahtarı,
+   * meşru yeni talep YENİ anahtarı gönderir. Eksik anahtar 400; `automation:` önekli anahtar 400.
+   */
   @Post()
-  async create(@Req() req: AuthRequest, @Body() dto: CreateExpenseRequestDto) {
-    return this.service.create(req.user.tenantId, req.user.id, dto);
+  async create(@Req() req: AuthRequest, @Body() dto: CreateExpenseRequestDto & { idempotencyKey?: unknown }) {
+    return this.service.create(req.user.tenantId, req.user.id, dto, { idempotencyKey: this.userIdempotencyKey(dto?.idempotencyKey, true) });
+  }
+
+  /**
+   * Kullanıcı uçlarının istek anahtarı kapısı: zorunluluk (elle, paket) ve sunucuya ayrılmış önek reddi (elle, paket, aşama).
+   * Callers: create, createFromPackage, createStageExpenses.
+   */
+  private userIdempotencyKey(raw: unknown, required: boolean): string | undefined {
+    const check = checkUserExpenseIdempotencyKey(raw, { required });
+    if (!check.ok) throw new BadRequestException({ code: check.code, message: check.message });
+    return check.key ?? undefined;
   }
 
   @Post('from-package')
@@ -103,9 +118,10 @@ export class ExpenseRequestController {
       sendSms?: boolean;
       sendWhatsapp?: boolean;
       paidByLawyer?: boolean;
+      idempotencyKey?: unknown;
     },
   ) {
-    return this.service.createFromPackage(req.user.tenantId, req.user.id, dto);
+    return this.service.createFromPackage(req.user.tenantId, req.user.id, dto, { idempotencyKey: this.userIdempotencyKey(dto?.idempotencyKey, true) });
   }
 
   @Put(':id')
@@ -174,7 +190,7 @@ export class ExpenseRequestController {
    *
    * Gövde `idempotencyKey` (isteğe bağlı): aynı kullanıcı işleminin tekrarı (çift tıklama, yeniden deneme) AYNI anahtarı,
    * meşru yeni işlem YENİ anahtarı gönderir. Aynı büro + anahtar + aynı içerik → mevcut talep (`idempotentReplay: true`);
-   * farklı içerik → 409. Anahtarsız çağrılar mükerrer korumasının DIŞINDADIR.
+   * farklı içerik → 409. Anahtarsız çağrılar mükerrer korumasının DIŞINDADIR. `automation:` önekli anahtar 400 (sunucuya ayrılmış).
    */
   @Post('case/:caseId/stage/:stageCode')
   async createStageExpenses(
@@ -184,7 +200,7 @@ export class ExpenseRequestController {
     @Body() body?: { idempotencyKey?: unknown; clientId?: unknown },
   ) {
     return this.service.createStageExpenseSet(caseId, stageCode, req.user.tenantId, req.user.id, {
-      idempotencyKey: body?.idempotencyKey,
+      idempotencyKey: this.userIdempotencyKey(body?.idempotencyKey, false),
       clientId: body?.clientId,
     });
   }

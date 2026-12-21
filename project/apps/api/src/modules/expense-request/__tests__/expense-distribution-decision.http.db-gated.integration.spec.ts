@@ -203,7 +203,7 @@ describeWithDisposableDb('O-7 masraf dağıtım kararı — öz-onay, yeterlilik
 
     it('ELLE oluşturulan talep istisnaya giremez: HTTP ile açılan talebin talep edeni oturum sahibidir ve kendi kararı reddedilir', async () => {
       const created = await postAs(ids.TALEP, '/expense-requests', {
-        caseId, clientId, items: [{ type: 'BASVURMA_HARCI', description: 'O7 elle talep', amount: 120 }],
+        idempotencyKey: randomUUID(), caseId, clientId, items: [{ type: 'BASVURMA_HARCI', description: 'O7 elle talep', amount: 120 }],
       });
       expect(created.status).toBe(201);
       const row = await prisma.expenseRequest.findUniqueOrThrow({ where: { id: created.body.id } });

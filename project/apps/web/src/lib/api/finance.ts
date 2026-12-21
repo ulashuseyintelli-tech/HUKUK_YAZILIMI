@@ -89,13 +89,6 @@ export const financeApi = {
     return apiClient.request<any>(`/expense-requests?${query}`);
   },
 
-  async createExpenseRequest(data: any) {
-    return apiClient.request<any>("/expense-requests", {
-      method: "POST",
-      body: JSON.stringify(data),
-    });
-  },
-
   async approveExpenseRequest(id: string) {
     return apiClient.request<any>(`/expense-requests/${id}/approve`, {
       method: "POST",
