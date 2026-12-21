@@ -50,7 +50,7 @@ function parseReplacementIntent(raw: string): Record<string, unknown> | null {
 }
 
 export function OfficeApprovalDecisionActions({ detail, currentUserId, onDecided }: Props) {
-  const [activeAction, setActiveAction] = useState<DecisionKind | null>(null);
+  const [selectedAction, setActiveAction] = useState<DecisionKind | null>(null);
   const [note, setNote] = useState("");
   const [replacementJson, setReplacementJson] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -61,7 +61,11 @@ export function OfficeApprovalDecisionActions({ detail, currentUserId, onDecided
   const isRequester = currentUserId !== null && currentUserId === detail.requesterUserId;
   // Müvekkile ödeme talebi "değiştirerek onaylanamaz": kesinleştirme yalnız ORİJİNAL niyetle çalışır, değiştirilmiş onay
   // talebi çıkışsız bırakırdı. Bu YALNIZ görünürlüktür — kapı sunucudadır (400); doğrudan istek de reddedilir.
-  const supportsApproveWithChanges = detail.actionCode !== PAYOUT_ACTION_CODE && detail.actionCode !== 'EXPENSE_REQUEST_SEND';
+  const viaDelegation = !isRequester && detail.viaDelegation === true;
+  const supportsApproveWithChanges =
+    !viaDelegation && detail.actionCode !== PAYOUT_ACTION_CODE && detail.actionCode !== "EXPENSE_REQUEST_SEND";
+  // Yetki panel açıkken değişirse eski düzenleyici ve gönderme yolu da kapanır.
+  const activeAction = !supportsApproveWithChanges && selectedAction === "approve-with-changes" ? null : selectedAction;
 
   const openAction = (kind: DecisionKind) => {
     setActiveAction(kind);
@@ -147,6 +151,9 @@ export function OfficeApprovalDecisionActions({ detail, currentUserId, onDecided
     <div className="border-t pt-4 mt-4" data-testid="decision-actions">
       <div className="text-xs text-gray-500 mb-2">Karar</div>
 
+      {viaDelegation && (
+        <p role="note" className="mb-2 text-sm text-gray-600">Süreli onay devriyle karar veriyorsunuz.</p>
+      )}
       {activeAction === null ? (
         <div className="flex flex-wrap gap-2">
           {!isRequester && (

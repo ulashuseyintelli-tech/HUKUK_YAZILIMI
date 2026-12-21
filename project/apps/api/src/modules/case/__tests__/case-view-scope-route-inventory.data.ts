@@ -688,6 +688,12 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /office-approvals/:id/execute", "YAZIM", ""],
     ["POST /office-approvals/:id/reconcile", "YAZIM", ""],
   ],
+  "office-approval/approval-delegation.controller.ts": [
+    ["GET /approval-delegations", "BASKA_KAPI", "Yalnız devredenin ve devralanın kendi kayıtları"],
+    ["GET /approval-delegations/candidates", "BASKA_KAPI", "Büro içi doğrudan karar yetkisi ve etkin avukat kartı"],
+    ["POST /approval-delegations", "YAZIM", ""],
+    ["POST /approval-delegations/:id/revoke", "YAZIM", ""],
+  ],
   "office-approval/office-approval.controller.ts": [
     ["GET /office-approvals/inbox", "BASKA_KAPI", "F01 onay kuralı (talep sahibi ∨ onaya yetkili)"],
     ["GET /office-approvals/mine", "BASKA_KAPI", "F01 onay kuralı (talep sahibi ∨ onaya yetkili)"],

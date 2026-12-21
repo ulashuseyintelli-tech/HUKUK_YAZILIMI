@@ -25,6 +25,7 @@ const mk = (over: Record<string, unknown> = {}) => {
     ])),
     isApproverEligible: jest.fn().mockResolvedValue(false),
     isPayoutApproverEligible: jest.fn().mockResolvedValue(false),
+    hasDelegatedInbox: jest.fn().mockResolvedValue(false),
     payoutExecutionState: jest.fn().mockResolvedValue({ validUntil: null, approvalExpired: true, canFinalize: false, canRequestRenewal: false, recordedPayoutId: null }),
     listForTenant: jest.fn().mockResolvedValue([mkReq()]),
     getByIdForTenant: jest.fn().mockResolvedValue(mkReq()),
@@ -39,6 +40,16 @@ const mk = (over: Record<string, unknown> = {}) => {
 };
 
 describe('P4-4 OfficeApprovalController — inbox / mine', () => {
+  it('süreli karar detayında erişim ile düğme aynı uygunluk okumasından gelir', async () => {
+    const { ctrl, service } = mk();
+    service.approvalAvailability.mockResolvedValueOnce(new Map([['r1', {
+      independentApproverCount: 2, canDecide: true, canCancel: false, viaDelegation: true,
+    }]])).mockResolvedValue(new Map());
+    const res = await ctrl.detail('delegate', 't1', 'r1');
+    expect(service.approvalAvailability).toHaveBeenCalledTimes(1);
+    expect(res.data).toMatchObject({ viaDelegation: true, canDecide: true });
+  });
+
   it('inbox: yetkisiz → 403; listForTenant ÇAĞRILMAZ', async () => {
     const { ctrl, service } = mk({ isApproverEligible: jest.fn().mockResolvedValue(false) });
     await expect(ctrl.inbox('u1', 't1', undefined)).rejects.toThrow(ForbiddenException);

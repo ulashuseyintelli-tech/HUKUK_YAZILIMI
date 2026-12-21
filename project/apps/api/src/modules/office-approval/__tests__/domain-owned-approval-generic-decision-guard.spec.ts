@@ -105,6 +105,7 @@ function harness(requests: Row[]) {
         };
       }),
     },
+    approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
     officeApprovalRequest: {
       findUnique: jest.fn(async ({ where }: { where: { id: string } }) =>
         store.has(where.id) ? { ...store.get(where.id) } : null,
@@ -119,7 +120,7 @@ function harness(requests: Row[]) {
   };
   prisma.$transaction = jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma));
   // K4-1: karar tx'i aktörün Lawyer → User satırlarını FOR SHARE kilitler (sahte: satır döndürmez).
-  prisma.$queryRaw = jest.fn(async () => []);
+  prisma.$queryRaw = jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('clock_timestamp()') ? [{ at: new Date() }] : []);
   const audit = { log: jest.fn(async (_entry: Record<string, unknown>) => undefined) };
   const domainSync = { syncAfterDecision: jest.fn(async (_tx: unknown, _updated: unknown) => undefined) };
   const svc = new OfficeApprovalService(prisma, audit as never, domainSync as never);

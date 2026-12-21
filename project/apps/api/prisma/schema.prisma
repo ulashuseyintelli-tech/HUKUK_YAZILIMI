@@ -335,6 +335,10 @@ model WorkflowTemplate {
 }
 
 model User {
+  delegatedApprovals ApprovalDelegation[] @relation("ApprovalDelegator")
+  receivedApprovals  ApprovalDelegation[] @relation("ApprovalDelegate")
+  revokedDelegations ApprovalDelegation[] @relation("ApprovalRevoker")
+
   id           String   @id @default(cuid())
   tenantId     String
   tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -2549,6 +2553,8 @@ model Court {
 // ==================== BÜRO BİLGİLERİ ====================
 
 model Office {
+  approvalDelegations ApprovalDelegation[]
+
   id       String @id @default(cuid())
   tenantId String @unique // Her tenant'ın tek bir ofisi var
   tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -11176,4 +11182,30 @@ model ClientStatementNativeDelivery {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@unique([tenantId, clientId, periodKey])
+}
+
+/// F05. Yalnız karar yetkisi. Büro ve taraflar aynı tenant ile bağlanır.
+/// Oluşturan her zaman devredendir. Proof alanları kalıcı yetki kaybı olaylarına bağlanır.
+model ApprovalDelegation {
+  id              String    @id @default(cuid())
+  tenantId        String
+  delegatorUserId String
+  delegateUserId  String
+  createdById     String
+  actionCodes     String[]
+  startsAt        DateTime
+  endsAt          DateTime
+  revokedAt       DateTime?
+  revokedById     String?
+  createdAt       DateTime  @default(now())
+  delegatorProof  String
+  delegateProof   String
+
+  office    Office @relation(fields: [tenantId], references: [tenantId], onDelete: Restrict, onUpdate: Restrict)
+  delegator User   @relation("ApprovalDelegator", fields: [tenantId, delegatorUserId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  delegate  User   @relation("ApprovalDelegate", fields: [tenantId, delegateUserId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  revoker   User?  @relation("ApprovalRevoker", fields: [tenantId, revokedById], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([tenantId, delegateUserId, endsAt])
+  @@index([tenantId, delegatorUserId, endsAt])
 }
