@@ -472,10 +472,9 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
       const self = await post(`/office-approvals/${requested.approvalRequestId}/approve`, f.requester.userId, {});
       expect(self.status).toBe(400);
       expect(JSON.stringify(self.body)).toContain('SELF_APPROVAL_FORBIDDEN');
-      for (const userId of [f.viewerPartner.userId, other.approver.userId]) {
-        const res = await post(`/office-approvals/${requested.approvalRequestId}/approve`, userId, {});
-        expect(res.status).toBe(403);
-      }
+      const url = `/office-approvals/${requested.approvalRequestId}/approve`;
+      expect((await post(url, f.viewerPartner.userId, {})).status).toBe(403);
+      expect((await post(url, other.approver.userId, {})).status).toBe(404);
       await expectNothingFormed(f, requested.approvalRequestId);
     });
 
