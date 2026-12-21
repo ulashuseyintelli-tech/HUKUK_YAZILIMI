@@ -586,6 +586,20 @@ describeDb("F05 — görev dağıtım havuzları (JWT, HTTP, PostgreSQL)", () =>
     expect(await cursor(pool)).toBeNull();
   });
 
+  it("etkin saklanmış eski üyelik için güncel seçim kanıtı gerekir", async () => {
+    const pool = await createPool([a]);
+    await db.assignmentPoolMember.update({
+      where: { tenantId_poolId_userId: { tenantId, poolId: pool.id, userId: a } }, data: { proof: "0".repeat(64) },
+    });
+    const current = (await get(admin).expect(200)).body.data.find((item: Pool) => item.id === pool.id);
+    expect(current.memberUserIds).toEqual([]);
+    expect(current.version).toBe(pool.version);
+    expect(current.selectionRevision).toMatch(/^[0-9a-f]{64}$/);
+    await change(pool, [a]).expect(409);
+    await change({ ...current, selectionRevision: "0".repeat(64) }, [a]).expect(409);
+    await change(current, [a]).expect(200);
+  });
+
   it("personel kartı ve hesabı açılsa da ayrılan kişi ancak açık yönetici seçimiyle geri döner", async () => {
     const person = await account("USER", "10000000214", tenantId, true);
     await db.user.update({ where: { id: person }, data: { passwordHash: randomUUID() } });
@@ -608,7 +622,18 @@ describeDb("F05 — görev dağıtım havuzları (JWT, HTTP, PostgreSQL)", () =>
     await expectUntouched(taskId);
     const current = (await get(admin).expect(200)).body.data.find((item: Pool) => item.id === pool.id);
     expect(current.memberUserIds).toEqual([]);
-    expect(current.selectionRevision).toMatch(/^[0-9a-f]{64}$/);
+    // F04 bağlantısı eski üyeliği kapattığında liste sürümü artar. Önceki yazıcıda
+    // etkin satırın dayanağı eskir ve aynı sürümde ayrıca seçim kanıtı gerekir.
+    const member = await db.assignmentPoolMember.findUniqueOrThrow({
+      where: { tenantId_poolId_userId: { tenantId, poolId: pool.id, userId: person } },
+    });
+    if (member.isActive) {
+      expect(current.version).toBe(pool.version);
+      expect(current.selectionRevision).toMatch(/^[0-9a-f]{64}$/);
+    } else {
+      expect(current.version).toBe(pool.version + 1);
+      expect(current.selectionRevision).toBeUndefined();
+    }
     await change({ ...pool, name: "eski liste" }, [person]).expect(409);
     await change({ ...current, selectionRevision: "0".repeat(64) }, [person]).expect(409);
     await assign(taskId, pool.id).expect(409);

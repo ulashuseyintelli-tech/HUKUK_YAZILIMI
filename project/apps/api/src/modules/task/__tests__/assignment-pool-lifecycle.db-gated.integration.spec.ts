@@ -272,6 +272,32 @@ describeDb('F05 — dağıtım yetkisinin işlem içi kaldırılması', () => {
     expect(await grants.valid()).toEqual([grants.other]);
   });
 
+  it('avukat değişiminde yeni sorumlu ve bağlı hesabı dış işlem bitene kadar kilitlenir', async () => {
+    const input = { ...departure(lawyer), replacementLawyerId: colleague.cardId };
+    const pool = await createPool(lawyer, colleague);
+    await db.$transaction(async tx => {
+      await revokeDistributionAccessInTx(tx, input);
+      const conflict = { code: 'P2010', meta: { code: '55P03' } };
+      await expect(blocker.$queryRaw`SELECT id FROM "Lawyer" WHERE id = ${colleague.cardId} FOR UPDATE NOWAIT`)
+        .rejects.toMatchObject(conflict);
+      await expect(blocker.$queryRaw`SELECT id FROM "User" WHERE id = ${colleague.userId} FOR UPDATE NOWAIT`)
+        .rejects.toMatchObject(conflict);
+    });
+    expect((await readPool(pool.id)).members.filter(m => m.isActive).map(m => m.userId)).toEqual([colleague.userId]);
+  });
+
+  it('eksik veya geçersiz yeni sorumlu ayrılışta eski bağları değiştirmez', async () => {
+    const pool = await createPool(lawyer);
+    const before = await readPool(pool.id);
+    for (const [replacementLawyerId, failure] of [[randomUUID(), NotFoundException],
+      [lawyer.cardId, BadRequestException], ['', BadRequestException]] as const) {
+      const input = { ...departure(lawyer), replacementLawyerId };
+      await expect(db.$transaction(tx => revokeDistributionAccessInTx(tx, input))).rejects.toBeInstanceOf(failure);
+    }
+    expect(await readPool(pool.id)).toEqual(before);
+    expect(await logs()).toEqual([]);
+  });
+
   it('personel ayrılışı OP_STAFF_TYPE veya diğer kişilerin yetkisini değiştirmez', async () => {
     const dates = await seedB02();
     const grants = await seedDelegations();

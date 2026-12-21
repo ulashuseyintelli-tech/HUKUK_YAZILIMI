@@ -9,6 +9,7 @@ type Departure = {
   cardType: 'LAWYER' | 'STAFF';
   cardId: string;
   userId: string | null;
+  replacementLawyerId?: string;
   reason: 'OFFBOARDING' | 'FREEZE';
 };
 
@@ -18,10 +19,14 @@ type Departure = {
  * Başarısızlık dış işlemi de iptal etmelidir. Yeni transaction veya otomatik tekrar yoktur.
  */
 export async function revokeDistributionAccessInTx(tx: Prisma.TransactionClient, input: Departure): Promise<void> {
-  const { tenantId, actorUserId, cardType, cardId, userId, reason } = input;
+  const { tenantId, actorUserId, cardType, cardId, userId, replacementLawyerId, reason } = input;
   if (!['OFFBOARDING', 'FREEZE'].includes(reason) || !['LAWYER', 'STAFF'].includes(cardType) ||
       !tenantId?.trim() || !cardId?.trim() || !actorUserId?.trim() || (userId !== null && !userId?.trim())) {
     throw new BadRequestException('Geçersiz ayrılış işlemi.');
+  }
+  if (replacementLawyerId !== undefined && (cardType !== 'LAWYER' || reason !== 'OFFBOARDING' ||
+      !replacementLawyerId?.trim() || replacementLawyerId === cardId)) {
+    throw new BadRequestException('Geçersiz yeni sorumlu avukat.');
   }
   const departure = await OfficeWorkPoolMutationService.beginDepartureInTx(tx, tenantId);
   const { effectiveAt, officeId } = departure;
@@ -30,11 +35,19 @@ export async function revokeDistributionAccessInTx(tx: Prisma.TransactionClient,
   await tx.$queryRaw`SELECT id FROM "AssignmentPool" WHERE "tenantId" = ${tenantId} ORDER BY id FOR UPDATE`;
   // F04 son yönetici denetimiyle aynı sırada, kart kilitlerinden önce.
   await tx.$queryRaw`SELECT id FROM "Tenant" WHERE id = ${tenantId} FOR NO KEY UPDATE`;
-  const ids = Prisma.join(userId ? [actorUserId, userId] : [actorUserId]);
+  const accounts = userId ? [actorUserId, userId] : [actorUserId];
   type Card = { id: string; officeId: string | null; userId: string | null };
   const lawyers = await tx.$queryRaw<Card[]>`
     SELECT id, "officeId", "userId" FROM "Lawyer" WHERE "tenantId" = ${tenantId}
-      AND ("userId" IN (${ids}) OR id = ${cardType === 'LAWYER' ? cardId : null}) ORDER BY id FOR UPDATE`;
+      AND ("userId" IN (${Prisma.join(accounts)}) OR id = ${cardType === 'LAWYER' ? cardId : null}
+        OR id = ${replacementLawyerId ?? null}) ORDER BY id FOR UPDATE`;
+  // H1 uygunluğunu çağıran doğrular. Bağlı hesap, ön okumadan değil kilitli karttan alınır.
+  const replacement = lawyers.find(row => row.id === replacementLawyerId);
+  if (replacementLawyerId && (!replacement || (replacement.officeId !== null && replacement.officeId !== officeId))) {
+    throw new NotFoundException('Yeni sorumlu avukat bulunamadı.');
+  }
+  if (replacement?.userId) accounts.push(replacement.userId);
+  const ids = Prisma.join(accounts);
   const staff = await tx.$queryRaw<Card[]>`
     SELECT id, "officeId", "userId" FROM "StaffMember" WHERE "tenantId" = ${tenantId}
       AND ("userId" IN (${ids}) OR id = ${cardType === 'STAFF' ? cardId : null}) ORDER BY id FOR UPDATE`;
@@ -42,6 +55,9 @@ export async function revokeDistributionAccessInTx(tx: Prisma.TransactionClient,
     SELECT id, "isActive", role FROM "User" WHERE "tenantId" = ${tenantId} AND id IN (${ids}) ORDER BY id FOR UPDATE`;
   const actor = users.find(u => u.id === actorUserId);
   if (!actor?.isActive || actor.role === 'VIEWER') throw new ForbiddenException();
+  if (replacement?.userId && !users.some(u => u.id === replacement.userId)) {
+    throw new NotFoundException('Yeni sorumlu avukatın hesabı bulunamadı.');
+  }
   const card = (cardType === 'LAWYER' ? lawyers : staff).find(row => row.id === cardId);
   if (!card || (card.officeId !== null && card.officeId !== officeId)) throw new NotFoundException('Kart bulunamadı.');
   if (card.userId !== userId) throw new ConflictException('Kart bağlantısı değişti.');
