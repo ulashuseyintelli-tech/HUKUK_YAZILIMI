@@ -420,15 +420,46 @@ export class CaseBalanceService {
    */
   /// <remarks>
   /// Çağrıldığı yerler:
-  /// - CaseBalanceController.debit() → POST /cases/:caseId/balance/debit (direct masraf/avans debit)
+  /// - CaseBalanceController.debit() → POST /cases/:caseId/balance/debit (direct masraf/avans debit;
+  ///   isteğe bağlı Idempotency-Key başlığı beşinci parametre olarak gelir)
   /// </remarks>
-  async debit(tenantId: string, caseId: string, dto: DebitBalanceDto, userId: string) {
+  async debit(tenantId: string, caseId: string, dto: DebitBalanceDto, userId: string, directIdempotencyKey?: string) {
     this.validateDirectInput(dto);
+    // Anahtar İSTEĞE BAĞLIDIR: verilmezse (undefined) eski anahtarsız düşüm aynen sürer. Verilirse doğrudan
+    // kredi anahtarıyla aynı sözleşme uygulanır (biçim, büro kapsamı, içerik karşılaştırması).
+    let directPostingKey: string | undefined;
+    if (directIdempotencyKey !== undefined) {
+      if (typeof directIdempotencyKey !== 'string' || !/^[A-Za-z0-9._:-]{1,96}$/.test(directIdempotencyKey)) {
+        throw new BadRequestException({ code: 'ADVANCE_DEBIT_KEY_INVALID', message: 'Idempotency-Key biçimi geçersiz.' });
+      }
+      directPostingKey = `advance-debit|${directIdempotencyKey}`;
+    }
     const currency = this.requireAdvanceCurrency(dto.currency);
     // Transaction ile güncelle
     const result = await this.prisma.$transaction(async (tx) => {
       await this.assertDirectActor(tx, tenantId, userId);
+      if (directPostingKey) {
+        // Kilit sırası kredi ile aynı: önce anahtar kilidi, sonra dosya para birimi kilidi.
+        const keyLock = `advance-debit-key|${tenantId}|${directPostingKey}`;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${keyLock}, 0))`;
+      }
       const balance = await this.resolveCurrencyBalance(tx, tenantId, caseId, currency, false);
+      if (directPostingKey) {
+        // Yetersiz bakiye denetiminden ÖNCE: işlenmiş düşümün tekrarı, bakiye azaldığı için reddedilmemelidir.
+        const existing = await tx.balanceLedger.findUnique({ where: { tenantId_postingKey: { tenantId, postingKey: directPostingKey } } });
+        if (existing) {
+          // Düşüm satırı eksi işaretli saklanır; karşılaştırma kesin ondalık aritmetikle yapılır.
+          if (existing.caseBalanceId !== balance.id || existing.type !== 'DEBIT' || existing.currency !== currency
+            || existing.entryKind != null
+            || !new Prisma.Decimal(existing.amount).eq(new Prisma.Decimal(dto.amount).neg()) || existing.source !== dto.source
+            || existing.sourceId !== (dto.sourceId ?? null) || existing.description !== (dto.description || 'Masraf harcandı')
+            || existing.createdById !== userId) {
+            throw new ConflictException({ code: 'ADVANCE_DEBIT_KEY_CONFLICT', message: 'Aynı düşüm anahtarı farklı içerikle kullanılamaz.' });
+          }
+          // Tekrar: yeni defter satırı, bakiye düşümü ve yevmiye YOK; önceki kayıt güncel bakiyeyle döner.
+          return { balance, ledger: existing, lowThreshold: balance.lowThreshold };
+        }
+      }
       if (new Prisma.Decimal(balance.balance).lt(dto.amount)) {
         throw new BadRequestException(`Yetersiz bakiye. Mevcut: ${balance.balance} ${currency}, Gerekli: ${dto.amount} ${currency}`);
       }
@@ -440,6 +471,7 @@ export class CaseBalanceService {
           type: BalanceLedgerType.DEBIT,
           amount: -dto.amount, // Negatif
           currency,
+          ...(directPostingKey ? { postingKey: directPostingKey } : {}),
           source: dto.source,
           sourceId: dto.sourceId,
           description: dto.description || 'Masraf harcandı',
@@ -609,10 +641,15 @@ export class CaseBalanceService {
         },
       });
 
-      const updatedBalance = await tx.caseBalance.update({
-        where: { id: balance.id },
+      // Koşullu düşüm (debit() ile birebir): dosya danışma kilidini almayan bir yazar (ör. satır kilidiyle çalışan
+      // ödeme ters kaydı) okuma ile yazım arasında bakiyeyi düşürdüyse koşul güncel satırda tutmaz; işlem tamamen
+      // geri alınır (defter satırı, yevmiye, gönderim niyeti yazılmaz) ve bakiye eksiye inmez.
+      const changed = await tx.caseBalance.updateMany({
+        where: { id: balance.id, tenantId, currency, balance: { gte: dto.amount } },
         data: { balance: { decrement: dto.amount } },
       });
+      if (changed.count !== 1) throw new BadRequestException('Yetersiz bakiye veya işlem sırasında bakiye değişti.');
+      const updatedBalance = await tx.caseBalance.findUniqueOrThrow({ where: { id: balance.id } });
 
       // Journal: mevcut BalanceLedger DEBIT yolu birebir (suppress prefix'lerine düşmez).
       const journalDraft = this.buildBalanceLedgerJournalDraft(tenantId, caseId, ledger as JournalableBalanceLedgerRow);

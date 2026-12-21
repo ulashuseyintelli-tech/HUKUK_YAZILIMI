@@ -460,6 +460,95 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
       expect(await rows(c)).toEqual({balances:0,ledger:0});expect(await prisma.accountingJournalEntry.count({where:{tenantId}})).toBe(before);
       await request(app.getHttpServer()).post('/cases/'+c+'/balance/credit').set(as(adminId)).set('Idempotency-Key',key).send(command).expect(201);expect(await rows(c)).toEqual({balances:1,ledger:1});
     });
+
+    // F07 R03 PR-8 (8.1): doğrudan düşümde isteğe bağlı Idempotency-Key. Sentetik veri; gerçek HTTP + gerçek PostgreSQL.
+    describe('F07 PR-8: keyed direct debit', () => {
+      const server=()=>app.getHttpServer();
+      const funded=async(label:string,amount=100)=>{const c=await newCase('f07-'+label+'-'+randomUUID().slice(0,6));await request(server()).post('/cases/'+c+'/balance/credit').set(as(adminId)).send({...command,amount}).expect(201);return c;};
+      const debit=(caseId:string,key:string|undefined,body:Record<string,unknown>={...command,amount:30},id=adminId)=>{
+        const req=request(server()).post('/cases/'+caseId+'/balance/debit').set('x-test-user-id',id);
+        return (key===undefined?req:req.set('Idempotency-Key',key)).send(body);
+      };
+      const balanceOf=async(caseId:string)=>(await prisma.caseBalance.findUniqueOrThrow({where:{caseId}})).balance.toString();
+      const debitRows=(caseId:string)=>prisma.balanceLedger.findMany({where:{caseBalance:{caseId},type:'DEBIT'}});
+
+      it('same debit key concurrently and after completion has one ledger row, one decrement and one journal',async()=>{
+        const c=await funded('idem'),key=randomUUID();
+        const results=await Promise.all([debit(c,key),debit(c,key)]);expect(results.map(x=>x.status)).toEqual([201,201]);
+        const replay=await debit(c,key);expect(replay.status).toBe(201);
+        expect(new Set([...results,replay].map(x=>x.body.ledgerId)).size).toBe(1);
+        expect(await rows(c)).toEqual({balances:1,ledger:2});expect(await balanceOf(c)).toBe('70');
+        expect(replay.body).toMatchObject({success:true,newBalance:70,isLow:true});
+        expect(await prisma.accountingJournalEntry.count({where:{tenantId,sourceId:replay.body.ledgerId,sourceType:'BALANCE_LEDGER'}})).toBe(1);
+        const saved=await prisma.balanceLedger.findUniqueOrThrow({where:{id:replay.body.ledgerId}});
+        expect(saved.postingKey).toBe('advance-debit|'+key);expect(saved.amount.toString()).toBe('-30');expect(saved.entryKind).toBeNull();
+        // Özel ad alanı gerçekleşen-masraf anahtarı olarak dışarıdan verilemez.
+        await request(server()).post('/cases/'+c+'/balance/expense-actual').set(as(adminId)).send({amount:1,currency:'TRY',postingKey:saved.postingKey}).expect(400);
+        expect(await rows(c)).toEqual({balances:1,ledger:2});
+      });
+      it('same debit key with changed amount, source, case or actor is rejected with the conflict code and no second write',async()=>{
+        const c=await funded('conflict'),other=await funded('other'),key=randomUUID();
+        await debit(c,key).expect(201);
+        for(const attempt of [debit(c,key,{...command,amount:31}),debit(c,key,{...command,amount:30.01}),debit(c,key,{...command,amount:30,source:'different'}),
+          debit(c,key,{...command,amount:30,sourceId:'s-1'}),debit(c,key,{...command,amount:30,description:'farklı açıklama'}),debit(other,key),debit(c,key,undefined,memberId)]){
+          const res=await attempt;expect(res.status).toBe(409);expect(res.body.code).toBe('ADVANCE_DEBIT_KEY_CONFLICT');
+        }
+        expect(await rows(c)).toEqual({balances:1,ledger:2});expect(await balanceOf(c)).toBe('70');
+        expect(await rows(other)).toEqual({balances:1,ledger:1});expect(await balanceOf(other)).toBe('100');
+      });
+      it('a processed debit key replays after the balance fell below the amount instead of failing as insufficient',async()=>{
+        const c=await funded('drained'),key=randomUUID();
+        const first=await debit(c,key,{...command,amount:80});expect(first.status).toBe(201);
+        const replay=await debit(c,key,{...command,amount:80});expect(replay.status).toBe(201);
+        expect(replay.body.ledgerId).toBe(first.body.ledgerId);expect(replay.body.newBalance).toBe(20);
+        expect(await balanceOf(c)).toBe('20');expect(await rows(c)).toEqual({balances:1,ledger:2});
+        // Yeni anahtar aynı tutarla hâlâ yetersiz bakiyedir: anahtar bakiye denetimini gevşetmez.
+        await debit(c,randomUUID(),{...command,amount:80}).expect(400);expect(await balanceOf(c)).toBe('20');
+      });
+      it('authorization is checked again before a debit replay',async()=>{
+        const id=await actor('USER','PARTNER'),c=await funded('revoked'),key=randomUUID();
+        await debit(c,key,undefined,id).expect(201);await prisma.lawyer.updateMany({where:{userId:id},data:{isActive:false}});
+        await debit(c,key,undefined,id).expect(403);
+        expect(await rows(c)).toEqual({balances:1,ledger:2});expect(await balanceOf(c)).toBe('70');
+      });
+      it.each(['a b','a|b','x'.repeat(97)])('rejects malformed debit key %j with the invalid-key code and no write',async key=>{
+        const c=await funded('badkey');
+        const res=await debit(c,key);expect(res.status).toBe(400);expect(res.body.code).toBe('ADVANCE_DEBIT_KEY_INVALID');
+        expect(await rows(c)).toEqual({balances:1,ledger:1});expect(await balanceOf(c)).toBe('100');
+      });
+      it('keeps the legacy keyless debit: two identical requests are two separate debits with no posting key',async()=>{
+        const c=await funded('legacy');
+        const a=await debit(c,undefined),b=await debit(c,undefined);expect([a.status,b.status]).toEqual([201,201]);
+        expect(a.body.ledgerId).not.toBe(b.body.ledgerId);
+        const saved=await debitRows(c);expect(saved).toHaveLength(2);expect(saved.map(x=>x.postingKey)).toEqual([null,null]);
+        expect(await balanceOf(c)).toBe('40');
+      });
+      it('a journal failure rolls back the keyed debit completely and leaves the key free for the retry',async()=>{
+        const c=await funded('rollback'),key=randomUUID(),svc=app.get(CaseBalanceService),writer=(svc as any).journalWriter,write=writer.write.bind(writer);
+        const before=await prisma.accountingJournalEntry.count({where:{tenantId}});
+        const spy=jest.spyOn(writer,'write').mockImplementationOnce(async(...args:unknown[])=>{await write(...args);throw new Error('F07 synthetic post-journal failure');});
+        try{await debit(c,key).expect(500);}finally{spy.mockRestore();}
+        expect(await rows(c)).toEqual({balances:1,ledger:1});expect(await balanceOf(c)).toBe('100');
+        expect(await prisma.balanceLedger.count({where:{tenantId,postingKey:'advance-debit|'+key}})).toBe(0);
+        expect(await prisma.accountingJournalEntry.count({where:{tenantId}})).toBe(before);
+        const retry=await debit(c,key);expect(retry.status).toBe(201);
+        expect(await rows(c)).toEqual({balances:1,ledger:2});expect(await balanceOf(c)).toBe('70');
+        expect(await prisma.accountingJournalEntry.count({where:{tenantId,sourceId:retry.body.ledgerId,sourceType:'BALANCE_LEDGER'}})).toBe(1);
+      });
+      it('the same raw key on a credit and on a debit are independent commands',async()=>{
+        const c=await newCase('f07-shared-'+randomUUID().slice(0,6)),key=randomUUID();
+        const credit=await request(server()).post('/cases/'+c+'/balance/credit').set('x-test-user-id',adminId).set('Idempotency-Key',key).send(command);expect(credit.status).toBe(201);
+        const spent=await debit(c,key);expect(spent.status).toBe(201);expect(spent.body.ledgerId).not.toBe(credit.body.ledgerId);
+        const saved=await prisma.balanceLedger.findMany({where:{caseBalance:{caseId:c}},orderBy:{createdAt:'asc'}});
+        expect(saved.map(x=>x.postingKey).sort()).toEqual(['advance-credit|'+key,'advance-debit|'+key]);expect(await balanceOf(c)).toBe('70');
+      });
+      it('insufficient balance on a new key writes nothing and does not consume the key',async()=>{
+        const c=await funded('short',20),key=randomUUID();
+        await debit(c,key).expect(400);
+        expect(await prisma.balanceLedger.count({where:{tenantId,postingKey:'advance-debit|'+key}})).toBe(0);expect(await balanceOf(c)).toBe('20');
+        await debit(c,key,{...command,amount:20}).expect(201);expect(await balanceOf(c)).toBe('0');
+      });
+    });
   });
 
 });

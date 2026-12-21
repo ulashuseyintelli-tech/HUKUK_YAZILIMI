@@ -6,6 +6,10 @@ import {
   buildMonthlyStatementSkipTask,
 } from '../client-statement-monthly-skip-trace';
 import { ClientStatementMonthlyDeliveryService } from '../client-statement-monthly-delivery.service';
+import {
+  MONTHLY_STATEMENT_NO_RECIPIENT_REASON,
+  buildMonthlyStatementNoRecipientTask,
+} from '../client-statement-monthly-no-recipient-trace';
 
 /**
  * ATLANAN AYLIK EKSTRE — KALICI İZ (owner kararı 2026-10-03, "7 — B").
@@ -252,12 +256,10 @@ describe('ClientStatementMonthlyDeliveryService — atlanan ekstrenin kalıcı i
     expect(h.errorReporter.report.mock.calls[0][0].tenantId).toBe(TENANT);
   });
 
-  it('para birimi dışındaki başka atlamalar iz YAZMAZ (kapsam yalnız E1 atlaması)', async () => {
-    const noRecipient = harness({ clients: [makeClient({ contacts: [], email: null })] });
-    const r1 = await noRecipient.service.runMonthlyDelivery(NOW);
-    expect(r1.targets[0].outcome).toBe('SKIPPED_NO_RECIPIENT');
-    expect(noRecipient.taskCreate).not.toHaveBeenCalled();
-
+  // F07 R03 PR-8 (8.4): e-postasız atlama artık KALICI iz bırakır. Bu testin eski hâli "e-postasız atlama iz yazmaz"
+  // diyordu; o beklenti giderilen kusurun kendisiydi (atlama yalnız koşu sayacında kalıyordu). Hareketsiz dönem
+  // beklentisi aynen korunur.
+  it('hareketsiz dönem atlaması iz YAZMAZ (kalıcı iz yalnız para birimi ve e-postasız atlamada)', async () => {
     const emptyPeriod = harness();
     emptyPeriod.statements.createClientLevel.mockResolvedValue({ id: 'stmt-1' });
     emptyPeriod.statements.findOne.mockResolvedValue({ id: 'stmt-1', lines: [], status: 'ACTIVE' });
@@ -285,5 +287,138 @@ describe('ClientStatementMonthlyDeliveryService — atlanan ekstrenin kalıcı i
     expect(result.enabled).toBe(false);
     expect(h.prisma.client.findMany).not.toHaveBeenCalled();
     expect(h.taskCreate).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * F07 R03 PR-8 (8.4) — E-POSTASIZ MÜVEKKİLDE AYLIK EKSTRE ATLAMASININ KALICI İZİ.
+ *
+ * Kusur: kayıtlı e-postası olmayan müvekkil aylık koşuda iz bırakmadan atlanıyordu. Düzeltme mevcut görev mekanizmasını
+ * kullanır (yeni tablo / enum / migration yok): (büro, müvekkil, dönem) başına tek görev, anahtar mevcut
+ * `buildMonthlyStatementSkipDedupeKey(..., 'NO_RECIPIENT')`. Yeniden gönderim, alıcı değiştirme ve otomatik kapanış YOKTUR.
+ */
+describe('buildMonthlyStatementNoRecipientTask (saf)', () => {
+  it('görev içeriği: müvekkil + dönem + açık neden; PENDING / sistem kaynaklı; anahtar NO_RECIPIENT nedeniyle kurulur', () => {
+    const task = buildMonthlyStatementNoRecipientTask({ tenantId: TENANT, clientId: CLIENT, clientName: 'Deneme Müvekkil', periodKey: PERIOD });
+    expect(MONTHLY_STATEMENT_NO_RECIPIENT_REASON).toBe('NO_RECIPIENT');
+    expect(task).toEqual({
+      tenantId: TENANT,
+      clientId: CLIENT,
+      title: 'Aylık ekstre gönderilemedi: Deneme Müvekkil (2026-02)',
+      description: expect.any(String),
+      status: 'PENDING',
+      priority: 'MEDIUM',
+      dedupeKey: `${MONTHLY_STATEMENT_SKIP_TRACE_PREFIX}:tenant-1:client-1:2026-02:NO_RECIPIENT`,
+      createdById: null,
+    });
+    expect(task.dedupeKey).toBe(buildMonthlyStatementSkipDedupeKey(TENANT, CLIENT, PERIOD, 'NO_RECIPIENT'));
+    expect(task.description).toContain('Müvekkil: Deneme Müvekkil');
+    expect(task.description).toContain('Dönem: 2026-02');
+    expect(task.description).toContain('kayıtlı e-posta adresi yok');
+    expect(task.description).toContain('ÜRETİLMEDİ ve GÖNDERİLMEDİ; gönderilmiş sayılmaz');
+    expect(task.description).toContain('yeniden koşu bu görevi tekrarlamaz');
+    // Tutar, kayıt kimliği ya da e-posta adresi taşımaz: dönem dışında rakam ve "@" yok.
+    expect(task.description.replace(PERIOD, '')).not.toMatch(/\d/);
+    expect(`${task.title} ${task.description}`).not.toContain('@');
+    // Görev inceleme alanlarına yazılmaz.
+    expect(Object.keys(task).some(key => key.toLowerCase().includes('review'))).toBe(false);
+  });
+
+  it('para birimi atlamalarından AYRI kimlik: aynı müvekkil ve dönemde üç neden üç ayrı anahtar', () => {
+    const keys = ['NO_RECIPIENT', 'NON_TRY_SOURCE', 'CURRENCY_UNDETERMINED'].map(reason => buildMonthlyStatementSkipDedupeKey(TENANT, CLIENT, PERIOD, reason));
+    expect(new Set(keys).size).toBe(3);
+    expect(buildMonthlyStatementNoRecipientTask({ tenantId: TENANT, clientId: CLIENT, clientName: 'x', periodKey: PERIOD }).dedupeKey).toBe(keys[0]);
+  });
+});
+
+describe('ClientStatementMonthlyDeliveryService — e-postasız atlamanın kalıcı izi (F07 PR-8)', () => {
+  const NOW = new Date('2026-03-01T00:30:00.000Z'); // dönem 2026-02
+  const NO_RECIPIENT_KEY = `${MONTHLY_STATEMENT_SKIP_TRACE_PREFIX}:${TENANT}:${CLIENT}:2026-02:NO_RECIPIENT`;
+  const noEmail = () => makeClient({ contacts: [{ type: 'PHONE', value: 'sentetik-telefon', isPrimary: true }], email: null });
+  let previous: string | undefined;
+  beforeEach(() => {
+    previous = process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY;
+    process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY = 'true';
+  });
+  afterEach(() => {
+    if (previous === undefined) delete process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY;
+    else process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY = previous;
+  });
+
+  it('e-postasız müvekkil: TEK kalıcı görev (anahtar …:NO_RECIPIENT), sonuç CREATED; ekstre üretimi, PDF, defter, gönderim YOK', async () => {
+    const h = harness({ clients: [noEmail()], withPortAndLedger: true });
+
+    const result = await h.service.runMonthlyDelivery(NOW);
+
+    expect(h.taskCreate).toHaveBeenCalledTimes(1);
+    expect(h.taskCreate.mock.calls[0][0]).toEqual({
+      data: buildMonthlyStatementNoRecipientTask({ tenantId: TENANT, clientId: CLIENT, clientName: 'Deneme Müvekkil', periodKey: '2026-02' }),
+    });
+    expect(h.taskCreate.mock.calls[0][0].data.dedupeKey).toBe(NO_RECIPIENT_KEY);
+    expect(result.targets[0]).toEqual({ tenantId: TENANT, clientId: CLIENT, outcome: 'SKIPPED_NO_RECIPIENT', statementSource: 'NONE', skipTrace: 'CREATED' });
+    expect(result).toMatchObject({ scanned: 1, generated: 0, reused: 0, delivered: 0, planned: 0, failed: 0, skipped: 1 });
+    expect(h.statements.createClientLevel).not.toHaveBeenCalled();
+    expect(h.statements.findOne).not.toHaveBeenCalled();
+    expect(h.statements.resolveCurrencySkipTasks).not.toHaveBeenCalled();
+    expect(h.prisma.$transaction).not.toHaveBeenCalled();
+    expect(h.ledger.claim).not.toHaveBeenCalled();
+    expect(h.port.send).not.toHaveBeenCalled();
+    expect(h.errorReporter.report).not.toHaveBeenCalled();
+  });
+
+  it('YENİDEN KOŞU ve EŞZAMANLI koşu: tek kalıcı iz; sonraki yazım ALREADY_RECORDED ve hata raporu değildir', async () => {
+    const h = harness({ clients: [noEmail()] });
+
+    const first = await h.service.runMonthlyDelivery(NOW);
+    const second = await h.service.runMonthlyDelivery(NOW);
+    const parallel = await Promise.all([h.service.runMonthlyDelivery(NOW), h.service.runMonthlyDelivery(NOW)]);
+
+    expect(first.targets[0].skipTrace).toBe('CREATED');
+    expect([second, ...parallel].map(run => run.targets[0].skipTrace)).toEqual(['ALREADY_RECORDED', 'ALREADY_RECORDED', 'ALREADY_RECORDED']);
+    expect([...h.keys]).toEqual([NO_RECIPIENT_KEY]);
+    expect(h.errorReporter.report).not.toHaveBeenCalled();
+  });
+
+  it('iz yazımı BAŞARISIZ olursa gizlenmez: WRITE_FAILED + cron arıza raporu; atlama yine "başarısız" / "gönderildi" değil', async () => {
+    const h = harness({ clients: [noEmail()], taskCreate: jest.fn().mockRejectedValue(new Error('bağlantı koptu')) });
+
+    const result = await h.service.runMonthlyDelivery(NOW);
+
+    expect(result.targets[0]).toMatchObject({ outcome: 'SKIPPED_NO_RECIPIENT', skipTrace: 'WRITE_FAILED' });
+    expect(result).toMatchObject({ delivered: 0, failed: 0, skipped: 1 });
+    expect(h.errorReporter.report).toHaveBeenCalledTimes(1);
+    expect(h.errorReporter.report.mock.calls[0][0].tenantId).toBe(TENANT);
+    expect(h.errorReporter.report.mock.calls[0][0].metadata).toMatchObject({ reasonCode: 'STATEMENT_SKIP_TRACE_WRITE_FAILED', outcome: 'FAILED_TERMINAL' });
+  });
+
+  it('dönem ve müvekkil başına ayrı iz; e-postası olan müvekkile e-postasız izi YAZILMAZ', async () => {
+    const h = harness({ clients: [noEmail(), makeClient({ id: 'client-2', displayName: 'İkinci Müvekkil' })] });
+    h.statements.createClientLevel.mockResolvedValue({ id: 'stmt-1' });
+    h.statements.findOne.mockResolvedValue({ id: 'stmt-1', lines: [], status: 'ACTIVE' });
+
+    const march = await h.service.runMonthlyDelivery(NOW);
+    await h.service.runMonthlyDelivery(new Date('2026-04-01T00:30:00.000Z')); // dönem 2026-03
+
+    expect(march.targets.map(target => [target.clientId, target.outcome, target.skipTrace])).toEqual([
+      [CLIENT, 'SKIPPED_NO_RECIPIENT', 'CREATED'],
+      ['client-2', 'SKIPPED_EMPTY_PERIOD', undefined],
+    ]);
+    expect([...h.keys].sort()).toEqual([
+      NO_RECIPIENT_KEY,
+      `${MONTHLY_STATEMENT_SKIP_TRACE_PREFIX}:${TENANT}:${CLIENT}:2026-03:NO_RECIPIENT`,
+    ]);
+  });
+
+  it('müvekkile sonradan e-posta eklenince yeni koşu e-postasız izi yazmaz ve mevcut göreve dokunmaz (otomatik kapanış yok)', async () => {
+    const h = harness({ clients: [noEmail()] });
+    await h.service.runMonthlyDelivery(NOW);
+    h.prisma.client.findMany.mockResolvedValue([makeClient()]);
+    h.statements.createClientLevel.mockResolvedValue({ id: 'stmt-1' });
+    h.statements.findOne.mockResolvedValue({ id: 'stmt-1', lines: [], status: 'ACTIVE' });
+
+    const second = await h.service.runMonthlyDelivery(NOW);
+
+    expect(second.targets[0].outcome).toBe('SKIPPED_EMPTY_PERIOD');
+    expect(h.taskCreate).toHaveBeenCalledTimes(1); // yeni yazım yok; görev durumunun değişmediği gerçek veritabanı testinde ölçülür
   });
 });
