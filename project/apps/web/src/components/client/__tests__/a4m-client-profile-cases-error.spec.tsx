@@ -169,7 +169,7 @@ describe('ClientProfile — CL-R06 ortak alacaklı gösterimi', () => {
     const label = await screen.findByText('Dosya');
     const card = label.closest('div')!.parentElement as HTMLElement;
     await vi.waitFor(() => expect(card.textContent).toContain('137'));
-    expect(await tabCount()).toContain('137');
+    expect(await tabCount()).toBe('Dosyalar137');
 
     await clickCasesTab();
     expect(await screen.findByText('Toplam 137 dosyadan ilk 100 tanesi gösteriliyor.')).toBeTruthy();
@@ -182,8 +182,36 @@ describe('ClientProfile — CL-R06 ortak alacaklı gösterimi', () => {
     await clickCasesTab();
 
     expect(await screen.findByText('2026/1')).toBeTruthy();
-    expect(await tabCount()).toContain('1');
+    expect(await tabCount()).toBe('Dosyalar1');
     expect(screen.queryByText(/dosyadan ilk/)).toBeNull();
+  });
+
+  it('ilk yükleme HATASINDA sekme sayacı "0" göstermez (sayaç hiç yok); gerçekten boşta "0" gösterir', async () => {
+    mocked.getClient.mockResolvedValue(CLIENT);
+    mocked.getClientCases.mockRejectedValue(new Error('network down'));
+    const first = render(<ClientProfile clientId="c1" />);
+    await clickCasesTab();
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(await tabCount()).toBe('Dosyalar');
+    first.unmount();
+
+    mocked.getClientCases.mockResolvedValue({ cases: [], total: 0 });
+    render(<ClientProfile clientId="c1" />);
+    await vi.waitFor(async () => expect(await tabCount()).toBe('Dosyalar0'));
+  });
+
+  it('başarılı okumadan sonraki yenileme hatasında önceki doğrulanmış sayı korunur', async () => {
+    let attempt = 0;
+    mocked.getClient.mockResolvedValue(CLIENT);
+    mocked.getClientCases.mockImplementation(() => {
+      attempt += 1;
+      return attempt === 1 ? Promise.reject(new Error('geçici')) : attempt === 2 ? Promise.resolve(CASES) : Promise.reject(new Error('geçici'));
+    });
+    render(<ClientProfile clientId="c1" />);
+    await clickCasesTab();
+    expect(await tabCount()).toBe('Dosyalar');
+    fireEvent.click(await screen.findByRole('button', { name: 'Tekrar dene' }));
+    await vi.waitFor(async () => expect(await tabCount()).toBe('Dosyalar1'));
   });
 
   it('"Ortak alacaklı" etiketi YALNIZ müvekkilin ortak alacaklı olduğu dosyada görünür', async () => {

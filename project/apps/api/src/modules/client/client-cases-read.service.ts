@@ -8,11 +8,10 @@ import { assertClientObjectScope } from './client-object-scope';
 import { clientCaseMembershipWhere, resolveClientCaseRole, type ClientCaseMembershipRole } from './client-case-membership';
 
 export const CLIENT_CASES_DEFAULT_LIMIT = 20;
-/**
- * Üst sınır: dosya detayındaki müvekkil istatistiği bugün `limit: 500` ile okur; sınır o çağrıyı kesmeyecek en küçük
- * değerdir. Sayfa içi ek sorgu sayısı sabit olduğundan (dosya başına sorgu yok) 500 satır güvenlidir.
- */
-export const CLIENT_CASES_MAX_LIMIT = 500;
+/** Sayfa başına üst sınır (tek tüketici, müvekkil çalışma alanı, 100 ister). */
+export const CLIENT_CASES_MAX_LIMIT = 200;
+/** Sayfa numarası üst sınırı: `skip = (page − 1) × limit` 32 bit tam sayıyı aşmasın (aşarsa sorgu 500 verirdi). */
+export const CLIENT_CASES_MAX_PAGE = 100_000;
 
 /** `CaseService.findAll` ile AYNI "son işlem" olay kümesi (dosya listesi `lastActionDate`). */
 const LAST_ACTION_LIFECYCLE_ACTIONS = ['ICRA_ISLEMI', 'TEBLIGAT', 'HACIZ', 'TAHSILAT', 'STATUS_CHANGE'];
@@ -57,8 +56,9 @@ function parsePositiveInt(raw: string | undefined, name: string, fallback: numbe
  * F06 R03 PR-6 (owner kararı CL-R06) — müvekkilin dosyaları okuması (ortak alacaklı dahil).
  *
  * `GET /cases?clientId=` yalnız `Case.clientId`'ye bakar (dosya modülü; bu PR'da değişmez). Müvekkil çalışma alanı
- * ve dosya detayındaki müvekkil istatistiği bu yüzden ortak alacaklı olunan dosyaları görmüyordu. Bu servis aynı
- * okumayı üyelik kuralıyla (client-case-membership.ts) verir; yeni yetki / kapsam kuralı TANIMLAMAZ.
+ * bu yüzden ortak alacaklı olunan dosyaları görmüyordu. Bu servis aynı okumayı üyelik kuralıyla
+ * (client-case-membership.ts) verir; yeni yetki / kapsam kuralı TANIMLAMAZ. Tek tüketici müvekkil çalışma alanıdır
+ * (web `client-profile.tsx`); dosya detayındaki müvekkil istatistiği bu ucu ÇAĞIRMAZ (eski `GET /cases` kaynağında).
  *
  * @remarks Çağrıldığı yerler:
  *  - ClientController.clientCases() → GET /clients/:clientId/cases
@@ -84,7 +84,7 @@ export class ClientCasesReadService {
     actorUserId: string | undefined,
     query: { page?: string; limit?: string } = {},
   ): Promise<ClientCasesResponse> {
-    const page = parsePositiveInt(query.page, 'page', 1);
+    const page = parsePositiveInt(query.page, 'page', 1, CLIENT_CASES_MAX_PAGE);
     const limit = parsePositiveInt(query.limit, 'limit', CLIENT_CASES_DEFAULT_LIMIT, CLIENT_CASES_MAX_LIMIT);
     await assertClientObjectScope(this.prisma, tenantId, actorUserId, clientId);
     const client = await this.prisma.client.findFirst({ where: { id: clientId, tenantId, isActive: true }, select: { id: true } });

@@ -99,7 +99,7 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
     const mkClient = async (key: string, tenantId: string) => {
       client[key] = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', name: `CLR06 ${key} ${suffix}` } })).id;
     };
-    for (const key of ['A', 'B', 'C', 'D', 'E']) await mkClient(key, T);
+    for (const key of ['A', 'B', 'C', 'D', 'E', 'G']) await mkClient(key, T);
     await mkClient('AF', F);
 
     const mkActor = async (key: string, kind: 'lawyer' | 'staff', tenantId = T, role: 'USER' | 'VIEWER' = 'USER') => {
@@ -171,12 +171,16 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
     await link('d2', 'D', 'ORTAK_ALACAKLI');
     await mkCase('e1', T, { clientId: null });
     await link('e1', 'E', 'ORTAK_ALACAKLI');
+    // G: birincil müvekkilin KENDİ CaseClient satırı alacaklı olmayan rolde → dosya yalnız birincil yoldan, bir kez sayılır
+    await mkCase('g1', T, { clientId: client.G });
+    await link('g1', 'G', 'MUDAHIL');
 
     const onCase = (caseKey: string, lawyerId: string) => db.caseLawyer.create({ data: { caseId: k[caseKey], lawyerId } });
     for (const key of ['k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7', 'k7b']) {
       await onCase(key, L.full);
       await onCase(key, L.viewer);
     }
+    await onCase('g1', L.full);
     await onCase('k1', L.creator);
     await onCase('k1', L.allow);
     await onCase('d1', L.dActor);
@@ -284,7 +288,7 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
       expect((await get(u.full, `/clients/${client.A}/cases?limit=2&page=9`).expect(200)).body).toMatchObject({ cases: [], total: 5 });
     });
 
-    it.each(['limit=0', 'limit=501', 'limit=abc', 'limit=-1', 'limit=1.5', 'page=0', 'page=x'])('geçersiz %s → 400', async (query) => {
+    it.each(['limit=0', 'limit=201', 'limit=501', 'limit=abc', 'limit=-1', 'limit=1.5', 'page=0', 'page=x', 'page=100001', 'page=999999999&limit=200', 'page=999999999&limit=500', 'page=99999999999999999999'])('geçersiz %s → 400', async (query) => {
       await get(u.full, `/clients/${client.A}/cases?${query}`).expect(400);
     });
 
@@ -336,26 +340,37 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
     it('liste: A, B, C için kurala göre ayrık dosya sayısı (arşivli dahil; başka büro ve alacaklı olmayan rol hariç)', async () => {
       const rows = (await get(u.full, '/clients').expect(200)).body.data;
       // A: k1,k2,k3,k4,k5 + arşivli k7,k7b = 7 (eski sayım yalnız Case.clientId: k1,k5,k7 = 3). B: k2,k6. C: yalnız MUDAHIL → 0.
-      expect(countsFrom(rows)).toEqual({ A: 7, B: 2, C: 0 });
+      // G: Case.clientId = G, kendi CaseClient satırı MUDAHIL → birincil yoldan tam 1.
+      expect(countsFrom(rows)).toEqual({ A: 7, B: 2, C: 0, G: 1 });
       for (const row of rows) expect(Object.keys(row._count)).toEqual(['cases']);
+      const forG = await get(u.full, `/clients/${client.G}/cases`).expect(200);
+      expect(forG.body).toMatchObject({ total: 1, cases: [{ id: k.g1, clientRole: 'ALACAKLI' }] });
+    });
+
+    it('sayfa üst sınırındaki geçerli istek 200 (boş sayfa); taşma 500 üretmez', async () => {
+      const res = await get(u.full, `/clients/${client.A}/cases?page=100000&limit=200`).expect(200);
+      expect(res.body).toMatchObject({ cases: [], total: 5, page: 100000, limit: 200 });
     });
 
     it('arama yolu aynı sayıları verir', async () => {
       const rows = (await get(u.full, `/clients?search=${suffix}`).expect(200)).body.data;
-      expect(countsFrom(rows)).toEqual({ A: 7, B: 2, C: 0 });
+      expect(countsFrom(rows)).toEqual({ A: 7, B: 2, C: 0, G: 1 });
     });
 
-    it('müvekkil sayısından bağımsız sabit sorgu: liste için TAM iki sayım sorgusu (N+1 yok)', async () => {
-      const groupBy = jest.spyOn(db.case, 'groupBy');
+    it('müvekkil sayısından bağımsız sabit sorgu: liste için TEK sayım sorgusu; belleğe CaseClient / Case satırı çekilmez', async () => {
+      const raw = jest.spyOn(db, '$queryRaw');
       const memberships = jest.spyOn(db.caseClient, 'findMany');
+      const groupBy = jest.spyOn(db.case, 'groupBy');
       try {
         const rows = (await get(u.full, '/clients').expect(200)).body.data;
-        expect(rows.length).toBeGreaterThanOrEqual(3);
-        expect(groupBy).toHaveBeenCalledTimes(1);
-        expect(memberships).toHaveBeenCalledTimes(1);
+        expect(rows.length).toBeGreaterThanOrEqual(4);
+        expect(raw).toHaveBeenCalledTimes(1);
+        expect(memberships).not.toHaveBeenCalled();
+        expect(groupBy).not.toHaveBeenCalled();
       } finally {
-        groupBy.mockRestore();
+        raw.mockRestore();
         memberships.mockRestore();
+        groupBy.mockRestore();
       }
     });
 

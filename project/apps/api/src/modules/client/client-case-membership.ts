@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 
 /**
  * F06 R03 PR-6 (owner kararı CL-R06) — "bir müvekkilin dosyası" kuralının TEK kaynağı.
@@ -15,8 +15,8 @@ import type { Prisma } from '@prisma/client';
  * verilmez; ayrıca masraf modülü başka fazın dosyasıdır, müvekkil modülünün ona bağlanması ters bağımlılık olur).
  * Bu yüzden müvekkil modülü kendi tek sabitini tanımlar.
  *
- * Bu dosyadaki sorgularda `NOT` / `not` / `notIn` YOKTUR: `Case.clientId` boş (NULL) olan dosyalar "eşit değil"
- * süzgeciyle düşmesin diye örtüşme (aynı dosya iki yoldan bağlı) bellekte, açık eşitlikle ayıklanır.
+ * Bu dosyadaki sorgularda Prisma `NOT` / `not` / `notIn` YOKTUR. Sayımdaki örtüşme (aynı dosya iki yoldan bağlı)
+ * SQL `IS DISTINCT FROM` ile ayıklanır: boş (NULL) `Case.clientId` "eşit değil" karşılaştırmasındaki gibi DÜŞMEZ.
  *
  * @remarks Çağrıldığı yerler:
  *  - ClientService.findAll / search → GET /clients (`_count.cases`) — countClientCases
@@ -53,50 +53,56 @@ export function resolveClientCaseRole(caseClientRoles: ReadonlyArray<string | nu
   return 'ALACAKLI';
 }
 
-export interface ClientCasePrimaryCountRow {
-  clientId: string | null;
+export interface ClientCaseCountRow {
+  clientId: string;
   count: number;
 }
-export interface ClientCaseMembershipRow {
-  clientId: string;
-  caseId: string;
-  /** Aynı dosyanın `Case.clientId` değeri (boş olabilir). */
-  casePrimaryClientId: string | null;
-}
 
-/**
- * Saf birleştirme: müvekkil başına AYRIK dosya sayısı = `Case.clientId` sayısı + `Case.clientId`'si BU müvekkil
- * OLMAYAN (başka müvekkil ya da boş) ayrık alacaklı `CaseClient` dosyaları. İstenen her müvekkil sonuçta yer alır (0 dahil).
- */
-export function mergeClientCaseCounts(
-  clientIds: readonly string[],
-  primary: readonly ClientCasePrimaryCountRow[],
-  memberships: readonly ClientCaseMembershipRow[],
-): Map<string, number> {
+/** Saf birleştirme: istenen her müvekkil sonuçta yer alır (satırı olmayan 0); istenmeyen kimlik yok sayılır. */
+export function mergeClientCaseCounts(clientIds: readonly string[], rows: readonly ClientCaseCountRow[]): Map<string, number> {
   const counts = new Map<string, number>();
   for (const id of clientIds) counts.set(id, 0);
-  for (const row of primary) {
-    if (row.clientId && counts.has(row.clientId)) counts.set(row.clientId, (counts.get(row.clientId) ?? 0) + row.count);
-  }
-  const seen = new Set<string>();
-  for (const row of memberships) {
-    if (!counts.has(row.clientId)) continue;
-    // Dosya zaten `Case.clientId` yoluyla sayıldı → ikinci kez sayılmaz (açık eşitlik; boş değer eşleşmez, satır kalır).
-    if (row.casePrimaryClientId === row.clientId) continue;
-    const key = `${row.clientId}\u0000${row.caseId}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    counts.set(row.clientId, (counts.get(row.clientId) ?? 0) + 1);
+  for (const row of rows) {
+    if (typeof row.clientId === 'string' && counts.has(row.clientId)) counts.set(row.clientId, Number(row.count));
   }
   return counts;
 }
 
-type ClientCaseCountDb = Pick<Prisma.TransactionClient, 'case' | 'caseClient'>;
+/** Yalnız `$queryRaw` taşıyan istemci (PrismaService ya da transaction istemcisi). */
+export type ClientCaseCountDb = Pick<Prisma.TransactionClient, '$queryRaw'>;
 
 /**
- * Bir müvekkil kümesi için kurala göre dosya sayısı — küme büyüklüğünden bağımsız İKİ sorgu (müvekkil başına sorgu yok).
+ * Sayım sorgusu (saf kurucu; testler metni ve parametreleri ölçer). Tablo / kolon adları şemadaki model adlarıdır
+ * (`Case`, `CaseClient`; @@map / @map yok). Kimlik listesi TEK dizi parametresidir (bağlama parametresi sınırına takılmaz).
+ *  - 1. dal: `Case.clientId` yoluyla bağlı dosyalar;
+ *  - 2. dal: alacaklı rollü `CaseClient` dosyaları, `Case.clientId` BU müvekkil OLMAYANLAR. `IS DISTINCT FROM` boş (NULL)
+ *    `Case.clientId`'yi "farklı" sayar → boş birincil müvekkilli dosya DÜŞMEZ; müvekkilin kendi birincil dosyası ikinci kez sayılmaz.
+ * Büro sınırı iki dalda da dosya satırından (`CaseClient`'ta tenantId yok).
+ */
+export function clientCaseCountSql(tenantId: string, clientIds: readonly string[]): Prisma.Sql {
+  const roles = Prisma.join([...CLIENT_CASE_MEMBERSHIP_ROLES]);
+  return Prisma.sql`
+    SELECT m."clientId" AS "clientId", COUNT(DISTINCT m."caseId")::int AS "count"
+    FROM (
+      SELECT c."clientId" AS "clientId", c."id" AS "caseId"
+      FROM "Case" c
+      WHERE c."tenantId" = ${tenantId} AND c."clientId" = ANY(${[...clientIds]}::text[])
+      UNION ALL
+      SELECT cc."clientId" AS "clientId", cc."caseId" AS "caseId"
+      FROM "CaseClient" cc
+      JOIN "Case" c ON c."id" = cc."caseId"
+      WHERE c."tenantId" = ${tenantId}
+        AND cc."clientId" = ANY(${[...clientIds]}::text[])
+        AND cc."role" IN (${roles})
+        AND c."clientId" IS DISTINCT FROM cc."clientId"
+    ) m
+    GROUP BY m."clientId"`;
+}
+
+/**
+ * Bir müvekkil kümesi için kurala göre AYRIK dosya sayısı — küme büyüklüğünden bağımsız TEK sorgu; sayım veritabanında
+ * yapılır (belleğe `CaseClient` satırı çekilmez; müvekkil listesi sayfalamasız olduğundan bu önemlidir).
  * Değişmeyen mevcut davranış (`_count.cases` ile aynı): arşivli dosyalar SAYILIR, dosya görünüm kapsamı UYGULANMAZ.
- * Büro sınırı her iki sorguda da açıktır (`CaseClient`'ta tenantId yok → bağlı dosyadan).
  */
 export async function countClientCases(
   db: ClientCaseCountDb,
@@ -106,22 +112,8 @@ export async function countClientCases(
   if (typeof tenantId !== 'string' || !tenantId) throw new Error('countClientCases: tenantId zorunlu');
   const ids = [...new Set(clientIds.filter((id): id is string => typeof id === 'string' && id.length > 0))];
   if (ids.length === 0) return new Map();
-  const [primary, memberships] = await Promise.all([
-    db.case.groupBy({
-      by: ['clientId'],
-      where: { tenantId, clientId: { in: ids } },
-      _count: { _all: true },
-    }),
-    db.caseClient.findMany({
-      where: { clientId: { in: ids }, role: { in: [...CLIENT_CASE_MEMBERSHIP_ROLES] }, case: { tenantId } },
-      select: { clientId: true, caseId: true, case: { select: { clientId: true } } },
-    }),
-  ]);
-  return mergeClientCaseCounts(
-    ids,
-    primary.map((row) => ({ clientId: row.clientId, count: row._count._all })),
-    memberships.map((row) => ({ clientId: row.clientId, caseId: row.caseId, casePrimaryClientId: row.case.clientId })),
-  );
+  const rows = await db.$queryRaw<ClientCaseCountRow[]>(clientCaseCountSql(tenantId, ids));
+  return mergeClientCaseCounts(ids, rows);
 }
 
 /** Liste satırlarına kurala göre `_count.cases` yazar; yanıt biçimi (`_count: { cases }`) değişmez. */

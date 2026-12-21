@@ -165,8 +165,7 @@ export class ClientController {
    * dosya görünüm kapsamıyla daraltılır. `:id` rotasından ÖNCE tanımlı kalmalıdır.
    *
    * @remarks Çağrıldığı yerler:
-   * - Müvekkil çalışma alanı (Dosyalar sekmesi, "Dosya" kartı) → api.getClientCases
-   * - Dosya detayı müvekkil istatistiği (fetchClientStats) → api.getClientCases
+   * - Müvekkil çalışma alanı (client-profile.tsx: Dosyalar sekmesi, "Dosya" kartı) → api.getClientCases (tek tüketici)
    */
   @Get(':clientId/cases')
   async clientCases(

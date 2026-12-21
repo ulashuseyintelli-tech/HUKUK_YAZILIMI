@@ -371,7 +371,8 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
   const tabs: { id: TabId; label: string; count?: number }[] = [
     { id: 'overview', label: 'Genel' },
     { id: 'identity', label: 'Kimlik & İletişim' },
-    { id: 'cases', label: 'Dosyalar', count: casesTotal ?? cases.length },
+    // Okuma hatasında doğrulanmış sayı yoksa sayaç GÖSTERİLMEZ ("0" dosya yok demektir; kart "—" gösterir).
+    { id: 'cases', label: 'Dosyalar', count: casesError && casesTotal === null ? undefined : casesTotal ?? cases.length },
     { id: 'poa', label: 'Vekalet', count: poas.length },
     { id: 'portal', label: 'Portal' },
     { id: 'info-requests', label: 'Bilgi Talepleri' },
