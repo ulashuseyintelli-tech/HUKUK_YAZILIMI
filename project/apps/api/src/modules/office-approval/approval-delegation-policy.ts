@@ -72,7 +72,8 @@ export async function delegationPrincipals(db: Db, tenantId: string, userIds?: s
   if (!office) return result;
   const users = await db.user.findMany({
     where: { tenantId, isActive: true, ...(userIds ? { id: { in: userIds } } : {}),
-      staffMember: null, lawyer: { tenantId, officeId: office.id, isActive: true } },
+      staffMember: null, lawyer: { tenantId, officeId: office.id, isActive: true,
+        role: { not: 'INTERN' }, lawyerRank: { not: 'INTERN' } } },
     select: { id: true, name: true, surname: true, role: true,
       lawyer: { select: { id: true, tenantId: true, tckn: true, lawyerRank: true, canApproveOfficeActions: true } } },
   });

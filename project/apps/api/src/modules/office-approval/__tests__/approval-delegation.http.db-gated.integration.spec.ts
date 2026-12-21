@@ -183,6 +183,26 @@ describeDb('F05 süreli onay devri — gerçek JWT, Nest ve PostgreSQL', () => {
     expect(await db.approvalDelegation.count({ where: { tenantId } })).toBe(0);
   });
 
+  it.each(['role', 'lawyerRank'] as const)('%s üzerinden stajyer kartı devir adayı olamaz', async field => {
+    const { owner, delegate, tenantId } = await fixture();
+    await db.lawyer.update({ where: { userId: delegate }, data: { [field]: 'INTERN' } });
+    const candidates = await get(owner, route + '/candidates');
+    expect(candidates.status).toBe(200);
+    expect(candidates.body.data).not.toContainEqual(expect.objectContaining({ userId: delegate }));
+    expect((await post(owner, route, grant(delegate))).status).toBe(403);
+    expect(await db.approvalDelegation.count({ where: { tenantId } })).toBe(0);
+  });
+
+  it.each(['role', 'lawyerRank'] as const)('önceki devir %s stajyer olduğunda karar verdirmez', async field => {
+    const { owner, delegate, pending } = await fixture();
+    await delegateTo(owner, delegate);
+    const row = await pending();
+    await db.lawyer.update({ where: { userId: delegate }, data: { [field]: 'INTERN' } });
+    expect((await get(delegate, inbox)).status).toBe(403);
+    expect((await approve(delegate, row.id)).status).toBe(403);
+    expect(await db.officeApprovalRequest.findUnique({ where: { id: row.id } })).toMatchObject({ status: 'PENDING_APPROVAL', approverUserId: null });
+  });
+
   it('aynı kişi, kanıtsız kimlik, personel, VIEWER, pasif hesap ve eksik büro bağı yetki alamaz', async () => {
     const { owner, actor, delegate, tenantId, officeId } = await fixture();
     const alias = await actor(A), unknown = await actor(null), viewer = await actor(B, 'LAWYER', 'VIEWER');
