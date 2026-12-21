@@ -100,6 +100,12 @@ describeWithDatabase('D-3b guvenlik: intake token DB/yanit/audit sizintisi (gerc
     caseId = kase.id;
 
     await prisma.caseClient.create({ data: { caseId, clientId } });
+    // F08 R03 PR-1: elle yol 1b nesne kapsamini arar (aktor -> dosya -> CaseClient); aktor dosyanin avukatidir.
+    const scopeLawyer = await prisma.lawyer.create({
+      data: { tenantId, userId, name: 'Kapsam', surname: 'Avukat', lawyerRank: 'LAWYER', isActive: true },
+      select: { id: true },
+    });
+    await prisma.caseLawyer.create({ data: { caseId, lawyerId: scopeLawyer.id } });
 
     const debtor = await prisma.debtor.create({
       data: { tenantId, name: 'Borclu Probe', type: 'INDIVIDUAL' },
@@ -151,6 +157,8 @@ describeWithDatabase('D-3b guvenlik: intake token DB/yanit/audit sizintisi (gerc
     await prisma.clientNotification.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await prisma.caseDebtor.deleteMany({ where: { case: { tenantId } } }).catch(() => undefined);
     await prisma.debtor.deleteMany({ where: { tenantId } }).catch(() => undefined);
+    await prisma.caseLawyer.deleteMany({ where: { case: { tenantId } } }).catch(() => undefined);
+    await prisma.lawyer.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await prisma.caseClient.deleteMany({ where: { case: { tenantId } } }).catch(() => undefined);
     await prisma.case.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await prisma.client.deleteMany({ where: { tenantId } }).catch(() => undefined);
@@ -202,7 +210,7 @@ describeWithDatabase('D-3b guvenlik: intake token DB/yanit/audit sizintisi (gerc
 
   it('LISTE YOLU: ham token/URL DONMEZ', async () => {
     await createWithLink();
-    const rows: any[] = await service.getRequestsForCase(tenantId, caseId);
+    const rows: any[] = await service.getRequestsForCase(tenantId, caseId, { userId, tenantId, role: 'ADMIN' });
     expect(rows).toHaveLength(1);
     const serialized = JSON.stringify(rows);
     expect(serialized).not.toContain(RAW_TOKEN);
@@ -211,7 +219,7 @@ describeWithDatabase('D-3b guvenlik: intake token DB/yanit/audit sizintisi (gerc
 
   it('DETAY YOLU: ham token/URL DONMEZ', async () => {
     const created: any = await createWithLink();
-    const detail: any = await service.getRequest(tenantId, created.id);
+    const detail: any = await service.getRequest(tenantId, created.id, { userId, tenantId, role: 'ADMIN' });
     const serialized = JSON.stringify(detail);
     expect(serialized).not.toContain(RAW_TOKEN);
     expect(serialized).not.toContain(INTAKE_URL);
@@ -225,11 +233,11 @@ describeWithDatabase('D-3b guvenlik: intake token DB/yanit/audit sizintisi (gerc
       data: { emailBody: `Eski kayit\n\nBaglanti: ${INTAKE_URL}\n\nSaygilarimizla` },
     });
 
-    const detail: any = await service.getRequest(tenantId, created.id);
+    const detail: any = await service.getRequest(tenantId, created.id, { userId, tenantId, role: 'ADMIN' });
     expect(JSON.stringify(detail)).not.toContain(RAW_TOKEN);
     expect(detail.emailBody).toContain(INTAKE_URL_REDACTED);
 
-    const rows: any[] = await service.getRequestsForCase(tenantId, caseId);
+    const rows: any[] = await service.getRequestsForCase(tenantId, caseId, { userId, tenantId, role: 'ADMIN' });
     expect(JSON.stringify(rows)).not.toContain(RAW_TOKEN);
   });
 
