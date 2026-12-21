@@ -28,6 +28,28 @@ describe('api.createStageExpenses — çağıranın anahtarı aynen gider', () =
   });
 });
 
+describe('api.createExpenseRequest / createExpenseRequestFromPackage — anahtar gövdede aynen gider (F06 R03 PR-1)', () => {
+  it('elle talep: uç ve yöntem değişmez; çağıranın anahtarı gövdede değiştirilmeden taşınır', async () => {
+    const request = spyRequest();
+
+    await api.createExpenseRequest({ caseId: 'case-1', items: [], idempotencyKey: 'elle-anahtar-0001' });
+
+    const [endpoint, options] = request.mock.calls[0] as [string, RequestInit];
+    expect([endpoint, options.method]).toEqual(['/expense-requests', 'POST']);
+    expect(JSON.parse(String(options.body))).toEqual({ caseId: 'case-1', items: [], idempotencyKey: 'elle-anahtar-0001' });
+  });
+
+  it('paketten talep: uç ve yöntem değişmez; çağıranın anahtarı gövdede değiştirilmeden taşınır', async () => {
+    const request = spyRequest();
+
+    await api.createExpenseRequestFromPackage({ caseId: 'case-1', packageCode: 'OPENING', items: [], idempotencyKey: 'paket-anahtar-0001' });
+
+    const [endpoint, options] = request.mock.calls[0] as [string, RequestInit];
+    expect([endpoint, options.method]).toEqual(['/expense-requests/from-package', 'POST']);
+    expect(JSON.parse(String(options.body)).idempotencyKey).toBe('paket-anahtar-0001');
+  });
+});
+
 describe('startStageExpenseOperation — işlem başına tek anahtar', () => {
   it('3b: seçilen hedef aynı işlem boyunca anahtarla birlikte korunur', async () => {
     const request = spyRequest();

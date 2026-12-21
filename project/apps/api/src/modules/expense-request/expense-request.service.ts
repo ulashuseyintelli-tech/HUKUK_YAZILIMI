@@ -59,6 +59,7 @@ import {
 } from './stage-expense-idempotency';
 
 import { loadExpenseTargetStatus, resolveExpenseTarget } from './expense-target';
+import { fingerprintDueDate, manualExpenseRequestFingerprint, packageExpenseRequestFingerprint } from './user-expense-idempotency';
 
 const OPENING_EXPENSE_ALREADY_CREATED = 'Bu takip için açılış masrafları zaten oluşturulmuş';
 
@@ -278,7 +279,19 @@ export class ExpenseRequestService {
     });
   }
 
-  async create(tenantId: string, userId: string, dto: CreateExpenseRequestDto) {
+  /**
+   * Elle masraf talebi.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseRequestController.create() → POST /expense-requests (istek anahtarı HTTP katmanında ZORUNLU)
+   * </remarks>
+   *
+   * İSTEK ANAHTARI (F06 R03 PR-1): `options.idempotencyKey` verilirse aynı (büro, anahtar) + aynı içerik tekrarı yeni talep,
+   * kalem, günlük ya da bakiye kredisi YAZMAZ; mevcut talep `idempotentReplay: true` ile döner. Farklı içerik ya da iptal
+   * edilmiş talebin anahtarı 409. Anahtarsız iç çağrı bu korumanın dışındadır.
+   */
+  async create(tenantId: string, userId: string, dto: CreateExpenseRequestDto, options?: { idempotencyKey?: unknown }) {
     // Validate case exists
     const caseItem = await this.prisma.case.findFirst({
       where: { id: dto.caseId, tenantId },
@@ -312,13 +325,17 @@ export class ExpenseRequestService {
     // Calculate total
     const totalAmount = normalizedItems.reduce((sum, item) => sum + item.amount, 0);
 
-    const expenseRequest = await this.prisma.$transaction(async (tx) => {
-      const clientId = await resolveExpenseTarget(tx, dto.caseId, tenantId, dto.clientId);
+    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, (clientId) => manualExpenseRequestFingerprint({
+      caseId: dto.caseId, clientId, items: normalizedItems,
+      // Yazım `dto.paidByLawyer`'ı doğruluk değeriyle okur; özet de aynı okumayı kullanır (ikisi ayrışmasın).
+      dueDate: fingerprintDueDate(dto.dueDate), paidByLawyer: Boolean(dto.paidByLawyer),
+    }), async (tx, clientId, idempotency) => {
       const created = await tx.expenseRequest.create({
         data: {
           tenantId,
           caseId: dto.caseId,
           clientId,
+          ...idempotency,
           items: dto.items as any,
           totalAmount,
           dueDate: dto.dueDate ? new Date(dto.dueDate) : undefined,
@@ -367,6 +384,15 @@ export class ExpenseRequestService {
    * Paket bazlı masraf talebi oluştur
    * Yeni masraf otomasyon sistemi için
    */
+  /**
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseRequestController.createFromPackage() → POST /expense-requests/from-package (istek anahtarı HTTP katmanında ZORUNLU)
+   * </remarks>
+   *
+   * İSTEK ANAHTARI (F06 R03 PR-1): `create` ile aynı sözleşme; parmak izi ayrıca paket kodunu taşır. Kalem satırı / paket kodu
+   * yazım davranışı DEĞİŞMEZ (bekleyen sahip kararı).
+   */
   async createFromPackage(tenantId: string, userId: string, dto: {
     caseId: string;
     clientId?: string;
@@ -384,7 +410,7 @@ export class ExpenseRequestService {
     sendSms?: boolean;
     sendWhatsapp?: boolean;
     paidByLawyer?: boolean; // Avukat kendisi karşıladı
-  }) {
+  }, options?: { idempotencyKey?: unknown }) {
     // Validate case exists
     const caseItem = await this.prisma.case.findFirst({
       where: { id: dto.caseId, tenantId },
@@ -432,13 +458,16 @@ export class ExpenseRequestService {
       amount: item.finalAmount,
     }));
 
-    const expenseRequest = await this.prisma.$transaction(async (tx) => {
-      const clientId = await resolveExpenseTarget(tx, dto.caseId, tenantId, dto.clientId);
+    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, (clientId) => packageExpenseRequestFingerprint({
+      caseId: dto.caseId, clientId, packageCode: dto.packageCode, items: dto.items,
+      dueDate: fingerprintDueDate(dto.dueDate), paidByLawyer: Boolean(dto.paidByLawyer),
+    }), async (tx, clientId, idempotency) => {
       const created = await tx.expenseRequest.create({
         data: {
           tenantId,
           caseId: dto.caseId,
           clientId,
+          ...idempotency,
           // Yeni alanlar (migration sonrası aktif olacak)
           // packageCode: dto.packageCode,
           // totalSuggested,
@@ -474,6 +503,60 @@ export class ExpenseRequestService {
     // gönderim bu yoldan yapılamaz ve pencere bunu sunmaz.
 
     return expenseRequest;
+  }
+
+  /**
+   * Elle ve paket talebinin ortak yazım kabuğu: istek anahtarı varsa aşama yolundaki sırayı izler — anahtar başına danışma
+   * kilidi → hedef çözümü (dosya kilidi) → kilit altında anahtarla yeniden okuma → parmak izi kararı → yazım → P2002'de
+   * kazananı taze işlemde yeniden okuma. Kilit metni aşama yoluyla AYNIDIR: benzersiz kısıt (büro, anahtar) yollar arasında
+   * ortaktır, bu yüzden aynı anahtarın elle / paket / aşama yazımları birbirini bekler.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseRequestService.create()
+   * - ExpenseRequestService.createFromPackage()
+   * </remarks>
+   */
+  private async writeUserExpenseRequest<T extends { id: string }>(
+    tenantId: string, caseId: string, rawClientId: unknown, rawKey: unknown,
+    fingerprintOf: (clientId: string) => string,
+    write: (tx: Prisma.TransactionClient, clientId: string, idempotency: { idempotencyKey?: string; requestFingerprint?: string }) => Promise<T>,
+  ): Promise<T> {
+    const keyCheck = checkStageExpenseIdempotencyKey(rawKey);
+    if (!keyCheck.ok) throw new BadRequestException({ code: keyCheck.code, message: keyCheck.message });
+    const idempotencyKey = keyCheck.key;
+    if (!idempotencyKey) {
+      return this.prisma.$transaction(async (tx) => write(tx, await resolveExpenseTarget(tx, caseId, tenantId, rawClientId), {}));
+    }
+    const include = {
+      case: { select: { id: true, fileNumber: true, executionFileNumber: true } },
+      client: { select: { id: true, name: true, displayName: true } },
+    } as const;
+    const replay = async (tx: Prisma.TransactionClient, clientId: string): Promise<T | null> => {
+      const existing = await tx.expenseRequest.findFirst({ where: { tenantId, idempotencyKey }, include });
+      if (!existing) return null;
+      const decision = decideStageExpenseIdempotency(existing, fingerprintOf(clientId));
+      if (decision.outcome !== 'REPLAY') throw new ConflictException({ code: decision.code, message: decision.message });
+      this.logger.log(`Expense request replayed for idempotency key (request ${existing.id})`);
+      return { ...existing, idempotentReplay: true } as unknown as T;
+    };
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await this.lockStageExpenseIdempotencyKey(tx, tenantId, idempotencyKey);
+        const clientId = await resolveExpenseTarget(tx, caseId, tenantId, rawClientId);
+        const replayed = await replay(tx, clientId);
+        if (replayed) return replayed;
+        const created = await write(tx, clientId, { idempotencyKey, requestFingerprint: fingerprintOf(clientId) });
+        return { ...created, idempotentReplay: false };
+      });
+    } catch (error) {
+      // Danışma kilidini kullanmayan eşzamanlı bir yazıcı kazanmış olabilir: benzersiz kısıt son savunmadır.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const replayed = await this.prisma.$transaction(async (tx) => replay(tx, await resolveExpenseTarget(tx, caseId, tenantId, rawClientId)));
+        if (replayed) return replayed;
+      }
+      throw error;
+    }
   }
 
   /** Callers: update/send/remind/cancel/delete/recordPayment/finalizeAndSend. */

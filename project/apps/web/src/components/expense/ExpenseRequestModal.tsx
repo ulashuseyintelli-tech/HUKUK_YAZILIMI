@@ -5,6 +5,7 @@ import { X, Plus, Trash2, Send, Loader2, Package, AlertCircle, CheckCircle } fro
 import { api, ExpenseItem } from "@/lib/api";
 import { notCalculableLabels, type CostPackageIncompleteSuggestion } from "@/lib/cost-package-suggestion";
 import { expenseSendRequestFailed, interpretExpenseSendResponse, type ExpenseSendUiState } from "@/lib/expense-send-result";
+import { createIdempotencyKey } from "@/lib/idempotency-key";
 
 interface ExpenseRequestModalProps {
   isOpen: boolean;
@@ -216,6 +217,28 @@ export function ExpenseRequestModal({
   // (kalem yazım sözleşmesi owner kararı bekliyor). Paket kipinde kutu kapalı ve nedeni yazılıdır; "gönderildi" iddiası yok.
   const willSend = mode === "manual" && !paidByLawyer && sendAfterCreate;
 
+  // İSTEK ANAHTARI (F06 R03 PR-1): oluşturma isteği kullanıcı işlemi başına TEK anahtar taşır. Anahtar form açılışında
+  // üretilir; yanıt kaybında / yeniden denemede AYNI anahtar gider (sunucu tek talep döndürür). Form içeriği değişince ya da
+  // talep oluştuktan sonra form sıfırlanınca yeni işlem başlar ve anahtar yenilenir. Güvenli entropi yoksa anahtar üretilmez;
+  // gönderimde hata görünür olur ve istek başlatılmaz.
+  const createKeyRef = useRef<string | null>(null);
+  const createSignature = JSON.stringify([
+    caseId, mode, selectedClientId, dueDate, notes, paidByLawyer,
+    mode === "package"
+      ? [selectedPackage, computedItems.map((item) => [item.itemCode, item.label, item.suggestedAmount, item.finalAmount])]
+      : items.map((item) => [item.type, item.description, item.amount]),
+  ]);
+  // Anahtar İÇERİĞE bağlıdır, pencerenin açık olmasına değil: yanıtı kaybolan istekten sonra pencere kapatılıp aynı içerikle
+  // yeniden açılırsa AYNI anahtar gider (sunucu mevcut talebi döndürür). Yeni anahtar yalnız içerik değişince ya da talep
+  // oluşup form sıfırlanınca (resetForm) üretilir.
+  useEffect(() => {
+    try {
+      createKeyRef.current = createIdempotencyKey("expense-request");
+    } catch {
+      createKeyRef.current = null;
+    }
+  }, [createSignature]);
+
   const resetForm = () => {
     setItems([{ type: "TEBLIGAT_GIDERI", description: "Tebligat gönderim gideri", amount: 0 }]);
     setComputedItems([]);
@@ -225,6 +248,7 @@ export function ExpenseRequestModal({
     setSendAfterCreate(false);
     setPaidByLawyer(false);
     createdRequestRef.current = null;
+    createKeyRef.current = null; // başarıdan sonra: bir sonraki talep yeni işlem, yeni anahtar
     setCreatedRequestId(null);
     setSendState(null);
   };
@@ -270,6 +294,8 @@ export function ExpenseRequestModal({
       let requestId = createdRequestRef.current;
 
       if (requestId === null) {
+        // Aynı form içeriğinin yeniden denemesi aynı anahtarı gönderir (yanıt kaybolduysa sunucu mevcut talebi döndürür).
+        const idempotencyKey = createKeyRef.current ?? (createKeyRef.current = createIdempotencyKey("expense-request"));
         let request;
         if (mode === "package") {
           // Paket modunda - yeni API kullan
@@ -291,6 +317,7 @@ export function ExpenseRequestModal({
             // Gönderim bu çağrıda DEĞİL, aşağıda gerçek gönderim ucuyla yapılır (sonucu pencerede gösterilir)
             sendEmail: false,
             paidByLawyer, // Avukat karşıladı flag'i
+            idempotencyKey,
           });
         } else {
           // Manuel mod - eski API
@@ -303,6 +330,7 @@ export function ExpenseRequestModal({
               ? `${notes ? notes + '\n' : ''}[Avukat tarafından karşılandı - Müvekkilden tahsil edilecek]`
               : notes || undefined,
             paidByLawyer, // Avukat karşıladı flag'i
+            idempotencyKey,
           });
         }
         requestId = request?.id ?? null;
@@ -368,7 +396,8 @@ export function ExpenseRequestModal({
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-5">
           {/* Talep oluşturulduktan sonra alanlar kilitlenir: yeniden deneme AYNI talebi kullanır, formdaki değer o talebe yansımaz */}
-          <fieldset disabled={createdRequestId !== null} className="space-y-4 min-w-0">
+          {/* İstek sürerken de kilitlidir: uçuştaki isteğin içeriği değişirse anahtar yenilenir ve yanıt kaybında ikinci talep yazılabilirdi */}
+          <fieldset disabled={createdRequestId !== null || loading} className="space-y-4 min-w-0">
           <div>
             <label htmlFor="expense-target" className="block text-sm font-medium">Masraf hedefi</label>
             <select id="expense-target" value={target ? selectedClientId : ''} onChange={event => setSelectedClientId(event.target.value)} className="w-full border rounded px-3 py-2">

@@ -36,8 +36,8 @@ dbDescribe('3b canonical expense target (HTTP + disposable PostgreSQL)', () => {
   type Path = typeof paths[number];
   const create = (path: Path, caseId: string, target: unknown = undefined, actor = userId, key?: string) => {
     const body = { ...(target !== undefined ? { clientId: target } : {}), ...(key ? { idempotencyKey: key } : {}) };
-    if (path === 'manual') return send(actor, '/expense-requests', { ...body, caseId, items: [{ type: 'TEBLIGAT_GIDERI', description: 'Tebligat gideri', amount: 100 }] });
-    if (path === 'package') return send(actor, '/expense-requests/from-package', { ...body, caseId, packageCode: '3b-fixture', items: [{ itemCode: 'TEBLIGAT_GIDERI', label: 'Gider', suggestedAmount: 100, finalAmount: 100 }] });
+    if (path === 'manual') return send(actor, '/expense-requests', { idempotencyKey: randomUUID(), ...body, caseId, items: [{ type: 'TEBLIGAT_GIDERI', description: 'Tebligat gideri', amount: 100 }] });
+    if (path === 'package') return send(actor, '/expense-requests/from-package', { idempotencyKey: randomUUID(), ...body, caseId, packageCode: '3b-fixture', items: [{ itemCode: 'TEBLIGAT_GIDERI', label: 'Gider', suggestedAmount: 100, finalAmount: 100 }] });
     return send(actor, `/expense-requests/case/${caseId}/${path === 'opening' ? 'opening' : 'stage/RE_NOTIFICATION'}`, body);
   };
   const fixture = async (clients: string[], legacy: string | null = outsider) => {
