@@ -432,6 +432,9 @@ src/modules/task/__tests__/task-review.http.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-review-consumers.db-gated.integration.spec.ts
 # F04 R03: gorev atama, pasiflestirme, inceleme ve geri alma yarislari.
 src/modules/task/__tests__/task-assignment.db-gated.integration.spec.ts
+# F05 R03 PR-5: sirali atama, ayrilis ve kisisel uyeliklerin atomik iptali.
+src/modules/task/__tests__/assignment-pool-lifecycle.db-gated.integration.spec.ts
+src/modules/task/__tests__/assignment-pool.http.db-gated.integration.spec.ts
 # F03-A2 (R01 par. 8 "otomatik gorev yeniden dogusu"): muvekkil eksik-bilgi gorevinin yeniden dogusu gercek PostgreSQL ile — sistem satiri tablo kisitlarindan gecer, onceki atif saklanir, gecmis yazilamazsa gorev de yeniden acilmaz.
 src/modules/client/__tests__/contact-followup-task-history.db-gated.integration.spec.ts
 # F05 R03 PR-1 — gorev ve dosya izinleri, is dagilimi sayaclari ve yoneticiye ozel gorev raporu.

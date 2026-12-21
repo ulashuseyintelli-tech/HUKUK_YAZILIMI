@@ -132,6 +132,8 @@ export class UpdatePoaExpirySettingsDto {
 }
 
 export class UpdateEscalationSettingsDto {
+  // Ayrılış sonrası açık yeniden seçim içindir, Office sütunu değildir.
+  @IsOptional() @IsString() reselectionFingerprint?: string;
   @IsOptional() @IsArray() @IsString({ each: true }) escalationManagerLawyerIds?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) escalationFounderLawyerIds?: string[];
   @IsOptional() @IsInt() opReminderDays?: number;

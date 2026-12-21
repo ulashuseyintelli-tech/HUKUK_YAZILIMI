@@ -52,10 +52,10 @@ export async function decisionTime(tx: Db): Promise<Date> {
 }
 
 /** F04 işlem içi pasifleştirme / dondurma bağlantısı. Gelecek başlangıçlı kayıtları da kapatır. */
-export async function revokeApprovalDelegationsInTx(tx: Db, tenantId: string, userId: string, actorUserId: string) {
+export async function revokeApprovalDelegationsInTx(tx: Db, tenantId: string, userId: string, actorUserId: string, effectiveAt?: Date) {
   return tx.approvalDelegation.updateMany({
     where: { tenantId, revokedAt: null, OR: [{ delegatorUserId: userId }, { delegateUserId: userId }] },
-    data: { revokedAt: await decisionTime(tx), revokedById: actorUserId },
+    data: { revokedAt: effectiveAt ?? await decisionTime(tx), revokedById: actorUserId },
   });
 }
 
