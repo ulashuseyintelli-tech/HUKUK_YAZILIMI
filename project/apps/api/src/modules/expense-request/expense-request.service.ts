@@ -58,7 +58,16 @@ import {
   stageExpenseRequestFingerprint,
 } from './stage-expense-idempotency';
 
-import { loadExpenseTargetStatus, resolveExpenseTarget } from './expense-target';
+import { EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED, loadExpenseTargetStatus, resolveExpenseTarget } from './expense-target';
+import {
+  AUTOMATIC_EXPENSE_SET_UNEXPECTED_FAILURE,
+  AUTOMATION_EXPENSE_SET_METADATA_KEY,
+  AUTOMATION_TRANSITION_NOT_FOUND,
+  AutomaticExpenseSetGap,
+  AutomaticExpenseSetStatus,
+  AutomationExpenseSetMarker,
+  readAutomationExpenseSetMarker,
+} from './automatic-stage-expense-set';
 import { fingerprintDueDate, manualExpenseRequestFingerprint, packageExpenseRequestFingerprint } from './user-expense-idempotency';
 
 const OPENING_EXPENSE_ALREADY_CREATED = 'Bu takip için açılış masrafları zaten oluşturulmuş';
@@ -883,6 +892,128 @@ export class ExpenseRequestService {
   }
 
   /**
+   * Otomatik masraf setlerinden OLUŞMAMIŞ olanlar ve nedeni (SALT OKUMA; karar okuma anındaki dosya durumundan türetilir).
+   *
+   * - Aşama seti: aşama geçişi satırı (`CaseLifecycle`, `metadata.automationExpenseSet`) bir set bekliyor ve o setin istek
+   *   anahtarıyla kayıtlı talep yoksa eksiktir. İşaretsiz (eski) geçişler sayılmaz; iptal edilmiş talep "eksik" değildir.
+   * - Açılış seti: dosyada hiç (iptal edilmemiş) masraf talebi yokken ve neden belirlenebiliyorsa (hedef / matrah) bildirilir.
+   * Neden sırası: alacaklı yok → dövizli matrah (hedef seçilse de oluşturulamaz) → hedef seçimi gerekli → beklenmeyen hata.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseRequestController.getAutomaticExpenseSetStatus() → GET /expense-requests/case/:caseId/automatic-sets
+   * </remarks>
+   */
+  async getAutomaticExpenseSetStatus(caseId: string, tenantId: string): Promise<AutomaticExpenseSetStatus> {
+    const caseItem = await this.prisma.case.findFirst({
+      where: { id: caseId, tenantId },
+      select: { currency: true, claimItems: { where: { itemType: 'PRINCIPAL' }, select: { currency: true } } },
+    });
+    if (!caseItem) {
+      throw new NotFoundException('Takip bulunamadı');
+    }
+
+    const [target, lifecycles, openingRequest, activeExpenseRequestCount, openingBasis] = await Promise.all([
+      loadExpenseTargetStatus(this.prisma, caseId, tenantId),
+      this.prisma.caseLifecycle.findMany({
+        // Yalnız masraf seti işareti taşıyan geçişler (işaretsiz not / tebligat satırları sınırı tüketmesin)
+        where: { caseId, case: { tenantId }, metadata: { path: [AUTOMATION_EXPENSE_SET_METADATA_KEY, 'stageCode'], not: Prisma.AnyNull } },
+        orderBy: { createdAt: 'desc' },
+        take: 500,
+        select: { id: true, metadata: true, createdAt: true },
+      }),
+      // İptal edilmiş açılış talebi de "açılış seti oluşturuldu" sayılır (iptal kullanıcı kararıdır; eksik set değildir)
+      this.prisma.expenseRequest.findFirst({ where: { caseId, tenantId, stageCode: 'OPENING' }, select: { id: true } }),
+      this.prisma.expenseRequest.count({ where: { caseId, tenantId, status: { not: 'CANCELLED' } } }),
+      this.evaluateOpeningExpenseBasisForCase(caseId, tenantId),
+    ]);
+
+    const expected = lifecycles
+      .map((row) => ({ row, marker: readAutomationExpenseSetMarker(row) }))
+      .filter((entry): entry is { row: typeof lifecycles[number]; marker: AutomationExpenseSetMarker } => entry.marker !== null);
+    const written = expected.length === 0 ? [] : await this.prisma.expenseRequest.findMany({
+      where: { tenantId, idempotencyKey: { in: expected.map((entry) => entry.marker.idempotencyKey) } },
+      select: { idempotencyKey: true },
+    });
+    const writtenKeys = new Set(written.map((row) => row.idempotencyKey));
+
+    // Neden önceliği: alacaklı yok → matrah hesaplanamıyor (hedef seçilse de oluşturulamaz) → hedef seçimi gerekli → beklenmeyen hata
+    const missingTarget = target.available
+      ? null
+      : { reasonCode: EXPENSE_TARGET_MISSING, message: 'Alacaklı ilişkisi eksik: dosyaya bağlı uygun alacaklı müvekkil yok. Önce dosyaya alacaklı müvekkil ekleyin.', creatable: false };
+    const selectTarget = target.available && target.selectionRequired
+      ? { reasonCode: EXPENSE_TARGET_REQUIRED, message: 'Hedef seçimi gerekli: dosyada birden fazla alacaklı var. Masrafın isteneceği müvekkili seçip seti oluşturun.', creatable: true }
+      : null;
+
+    const gaps: AutomaticExpenseSetGap[] = [];
+    if (!openingRequest && activeExpenseRequestCount === 0) {
+      const openingGap = missingTarget
+        ?? (openingBasis.calculable ? null : { reasonCode: openingBasis.reasonCode, message: openingBasis.message, creatable: false })
+        ?? selectTarget;
+      if (openingGap) {
+        gaps.push({ kind: 'OPENING', stageCode: 'OPENING', stageName: EXPENSE_SET_TEMPLATES.OPENING.name, ...openingGap });
+      }
+    }
+    for (const { row, marker } of expected) {
+      if (writtenKeys.has(marker.idempotencyKey)) continue;
+      const template = EXPENSE_SET_TEMPLATES[marker.stageCode as keyof typeof EXPENSE_SET_TEMPLATES];
+      if (!template || template.code === 'OPENING') continue;
+      const basis = evaluateStageExpenseBasis(template, {
+        caseCurrency: caseItem.currency,
+        basisRecordCurrencies: caseItem.claimItems.map((item) => item.currency),
+      });
+      const gap = missingTarget
+        ?? (basis.calculable ? null : { reasonCode: basis.reasonCode, message: basis.message, creatable: false })
+        ?? selectTarget
+        ?? {
+          reasonCode: AUTOMATIC_EXPENSE_SET_UNEXPECTED_FAILURE,
+          message: 'Otomatik masraf seti beklenmeyen bir hata nedeniyle oluşturulmadı. Seti buradan oluşturabilirsiniz.',
+          creatable: true,
+        };
+      gaps.push({ kind: 'STAGE_TRANSITION', stageCode: template.code, stageName: template.name, transitionId: row.id, occurredAt: row.createdAt, ...gap });
+    }
+
+    return {
+      caseId,
+      target: { available: target.available, selectionRequired: target.selectionRequired, candidates: target.candidates },
+      gaps,
+    };
+  }
+
+  /**
+   * Oluşmamış otomatik aşama setini KULLANICI oluşturur: istek anahtarı kullanıcıdan alınmaz, aşama geçişi satırından
+   * türetilir (otomasyonun kullandığı anahtarın aynısı) → aynı geçiş için otomasyon ve kullanıcı toplamda TEK set yazar;
+   * tekrar `idempotentReplay: true` döner. Geçiş bu büronun bu dosyasına ait ve bu aşama setini bekliyor olmalıdır.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseRequestController.createStageExpenses() → POST /expense-requests/case/:caseId/stage/:stageCode (`automationTransitionId` ile)
+   * </remarks>
+   */
+  async createStageExpenseSetForTransition(
+    caseId: string,
+    stageCode: string,
+    tenantId: string,
+    userId: string,
+    transitionId: unknown,
+    clientId?: unknown,
+  ) {
+    const notFound = () => new NotFoundException({ code: AUTOMATION_TRANSITION_NOT_FOUND, message: 'Bu dosyada bu masraf setini bekleyen aşama geçişi bulunamadı.' });
+    if (typeof transitionId !== 'string' || !transitionId.trim()) {
+      throw new BadRequestException({ code: AUTOMATION_TRANSITION_NOT_FOUND, message: 'automationTransitionId metin olmalıdır' });
+    }
+    const lifecycle = await this.prisma.caseLifecycle.findFirst({
+      where: { id: transitionId.trim(), caseId, case: { tenantId } },
+      select: { id: true, metadata: true },
+    });
+    const marker = lifecycle ? readAutomationExpenseSetMarker(lifecycle) : null;
+    if (!marker || marker.stageCode !== stageCode || stageCode === 'OPENING') {
+      throw notFound();
+    }
+    return this.createStageExpenseSet(caseId, stageCode, tenantId, userId, { idempotencyKey: marker.idempotencyKey, clientId });
+  }
+
+  /**
    * Açılış masraf talebinin istenen e-postası GÖNDERİLEMEDİ: nedeni son e-posta denemesinin denetim kaydından çözer
    * (dosya sayfasının okuduğu kayıtla aynı) ve talep başına TEK takip görevi yazar. Görev yazımı en-iyi-çabadır:
    * yazılamazsa neden yine döner, akış bozulmaz. Talep durumunu, denetim kaydını ve e-posta gönderimini DEĞİŞTİRMEZ.
@@ -1187,7 +1318,8 @@ export class ExpenseRequestService {
    *
    * İSTEK ANAHTARI (isteğe bağlı, owner 2026-10-03): `options.idempotencyKey` verilirse aynı (büro, anahtar, dosya, aşama, hedef)
    * tekrarı yeni talep YAZMAZ, mevcut talebi `idempotentReplay: true` ile döndürür; aynı anahtar farklı içerikle ya da iptal
-   * edilmiş talebin anahtarıyla gelirse 409. Anahtarsız çağrılar (iş akışı yolu dahil) bu korumanın DIŞINDADIR.
+   * edilmiş talebin anahtarıyla gelirse 409. Anahtarsız çağrılar bu korumanın DIŞINDADIR; iş akışı yolu anahtarı aşama
+   * geçişi satırından türetir (F06 R03 PR-2).
    */
   async createStageExpenseSet(
     caseId: string,
