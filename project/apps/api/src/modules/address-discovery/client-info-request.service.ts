@@ -149,6 +149,14 @@ export class ClientInfoRequestService {
     dto: CreateClientInfoRequestDto,
     actorUserId: string | null,
   ) {
+    // F08 R03 PR-1 (§3.1): aktörlü (elle) yolda 1b nesne kapsamı HER yan etkiden önce aranır
+    // (aktör → dosya → CaseClient). Kapsam dışı aktör dosyanın / müvekkilin varlığını öğrenemez;
+    // bağlantı, e-posta, talep, bildirim ve dosya notu oluşmaz. SİSTEM yolu aktör taşımaz ve bu
+    // denetimden yetki KAZANMAZ: ilişki + aktiflik şartı aşağıda iki yol için de ortaktır.
+    if (actorUserId) {
+      await assertClientObjectScope(this.prisma, tenantId, actorUserId, dto.clientId, dto.caseId);
+    }
+
     // Case ve Client'ı doğrula
     const caseData = await this.prisma.case.findFirst({
       where: { id: dto.caseId, tenantId },
@@ -169,13 +177,21 @@ export class ClientInfoRequestService {
       throw new NotFoundException('Dosya bulunamadı');
     }
 
+    // F08 R03 PR-1 (§3.1): müvekkil BU dosyada `CaseClient` olmalı ve aktif olmalı. Eski
+    // `Case.clientId` tek başına ilişki sayılmaz. Ret gönderimden ÖNCE gelir: yan kayıt 0.
     const client = await this.prisma.client.findFirst({
-      where: { id: dto.clientId, tenantId },
-      select: { id: true, displayName: true, email: true },
+      where: { id: dto.clientId, tenantId, caseClients: { some: { caseId: dto.caseId } } },
+      select: { id: true, displayName: true, email: true, isActive: true },
     });
 
     if (!client) {
       throw new NotFoundException('Müvekkil bulunamadı');
+    }
+    if (!client.isActive) {
+      throw new ConflictException({
+        message: 'Pasif müvekkile bilgi talebi gönderilemez.',
+        reasonCode: 'CLIENT_INFO_REQUEST_CLIENT_INACTIVE',
+      });
     }
 
     // Office bilgilerini al
@@ -437,8 +453,9 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       }
 
       // Case bilgilerini al
-      const caseData = await this.prisma.case.findUnique({
-        where: { id: caseId },
+      // F08 R03 PR-1 (§3.6): dosya büro süzgeciyle okunur; başka büronun dosya kimliği işlenmez.
+      const caseData = await this.prisma.case.findFirst({
+        where: { id: caseId, tenantId },
         include: {
           caseClients: {
             include: {
@@ -472,6 +489,11 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       // Her müvekkil için bilgi talebi gönder
       for (const caseClient of caseData.caseClients) {
         const client = caseClient.client;
+        // F08 R03 PR-1 (§3.6): pasif müvekkil atlanır (gönderim de kayıt da oluşmaz).
+        if (!client.isActive) {
+          this.logger.log('Pasif müvekkil otomatik bilgi talebinde atlandı');
+          continue;
+        }
         const email = client.email || client.contacts?.[0]?.value;
 
         if (!email) {
@@ -482,6 +504,13 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
         // Her borçlu için ayrı talep gönder
         for (const caseDebtor of caseData.debtors) {
           try {
+            // F08 R03 PR-1 (§3.6): aynı dosya + müvekkil + borçlu için daha önce talep varsa
+            // (durumu ne olursa olsun) yenisi üretilmez → ikinci çağrı ikinci e-posta göndermez.
+            const already = await this.prisma.clientInfoRequest.findFirst({
+              where: { tenantId, caseId, clientId: client.id, debtorId: caseDebtor.debtor.id },
+              select: { id: true },
+            });
+            if (already) continue;
             // D-3a: SİSTEM yolu — manuel kapıdan geçmez, aktör taşımaz (audit 'system').
             await this.createRequestUnchecked(tenantId, {
               caseId,
@@ -578,6 +607,21 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
 
     if (request.status !== 'SENT') {
       throw new BadRequestException('Sadece gönderilmiş taleplere hatırlatma yapılabilir');
+    }
+
+    // F08 R03 PR-1 (§3.1): pasif müvekkile ya da dosya ilişkisi kalkmış müvekkile hatırlatma
+    // gönderilmez. Aynı işlemde, sağlayıcı çağrısından ÖNCE okunur: e-posta 0, sayaç değişmez,
+    // denetim oluşmaz (başarısız komut denetim üretmez).
+    const liveClient = await tx.client.findFirst({
+      where: { id: owner.clientId, tenantId, caseClients: { some: { caseId: owner.caseId } } },
+      select: { id: true, isActive: true },
+    });
+    if (!liveClient) throw new NotFoundException('Bilgi talebi bulunamadı');
+    if (!liveClient.isActive) {
+      throw new ConflictException({
+        message: 'Pasif müvekkile hatırlatma gönderilemez.',
+        reasonCode: 'CLIENT_INFO_REQUEST_CLIENT_INACTIVE',
+      });
     }
 
     // Office bilgilerini al

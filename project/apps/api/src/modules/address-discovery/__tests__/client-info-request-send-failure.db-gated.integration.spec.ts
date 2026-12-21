@@ -325,7 +325,7 @@ describeWithDatabase('D-3a gonderim durumu: kalici kayit dogrulanmis sonuca daya
     providerMode = 'fail';
     await expect(send()).rejects.toBeDefined();
 
-    const list: any[] = await service.getRequestsForCase(tenantId, caseId);
+    const list: any[] = await service.getRequestsForCase(tenantId, caseId, { userId, tenantId, role: 'ADMIN' });
     expect(list).toHaveLength(0);
     expect(await persistedRows()).toHaveLength(0);
   });
