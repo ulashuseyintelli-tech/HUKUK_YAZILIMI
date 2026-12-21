@@ -111,6 +111,32 @@ describe("ClientService.findAll — aktif vekalet include (FIX B)", () => {
     const arg = prisma.client.findMany.mock.calls[0][0];
     expect(arg.where).toEqual({ tenantId: "t1", isActive: true });
     expect(arg.include.powerOfAttorneys).toEqual({ where: { isActive: true }, orderBy: { createdAt: "desc" } });
-    expect(arg.include._count).toEqual({ select: { cases: true } });
+    // F06 R03 PR-6 (CL-R06): ilişki sayımı (`_count.cases` = yalnız Case.clientId) include'dan kalktı; sayı üyelik
+    // kuralıyla ayrı sorgudan gelir (aşağıdaki test). Boş listede sayım sorgusu yapılmaz.
+    expect(arg.include._count).toBeUndefined();
+  });
+
+  it("_count.cases üyelik kuralıyla hesaplanır: Case.clientId + ortak alacaklı CaseClient, büro sınırı açık, yanıt biçimi aynı", async () => {
+    const prisma: any = {
+      client: { findMany: jest.fn().mockResolvedValue([{ id: "c1", name: "Sentetik" }, { id: "c2", name: "Sentetik 2" }]) },
+      case: { groupBy: jest.fn().mockResolvedValue([{ clientId: "c1", _count: { _all: 2 } }]) },
+      caseClient: { findMany: jest.fn().mockResolvedValue([
+        { clientId: "c1", caseId: "k1", case: { clientId: "c1" } }, // birincil yoldan zaten sayıldı
+        { clientId: "c1", caseId: "k3", case: { clientId: null } }, // boş Case.clientId → sayılır
+        { clientId: "c2", caseId: "k1", case: { clientId: "c1" } }, // ortak alacaklı
+      ]) },
+    };
+    const svc = new ClientService(prisma, { logInTransaction: jest.fn() } as any, {} as any);
+
+    const rows = await svc.findAll("t1");
+
+    expect(rows).toEqual([
+      { id: "c1", name: "Sentetik", _count: { cases: 3 } },
+      { id: "c2", name: "Sentetik 2", _count: { cases: 1 } },
+    ]);
+    expect(prisma.case.groupBy.mock.calls[0][0].where).toEqual({ tenantId: "t1", clientId: { in: ["c1", "c2"] } });
+    expect(prisma.caseClient.findMany.mock.calls[0][0].where).toEqual({
+      clientId: { in: ["c1", "c2"] }, role: { in: ["ALACAKLI", "ORTAK_ALACAKLI"] }, case: { tenantId: "t1" },
+    });
   });
 });

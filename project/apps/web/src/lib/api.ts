@@ -135,6 +135,31 @@ export interface AccountCardLinkResult { userId: string; cardType: "LAWYER" | "S
 export interface ClientOperatingSnapshotResponse {
   data: ClientOperatingSnapshot;
 }
+/** F06 R03 PR-6 (CL-R06): GET /clients/:clientId/cases satırı — müvekkilin dosyası (ortak alacaklı dahil). */
+export interface ClientCaseListRow {
+  id: string;
+  fileNumber: string;
+  status: string;
+  caseStatus: string;
+  currency: string;
+  principalAmount: number | null;
+  caseDate: string;
+  updatedAt: string;
+  lastAutoActionAt: string | null;
+  lastActionDate: string | null;
+  daysUntilPassive: number | null;
+  totalClaim: number;
+  totalCollected: number;
+  totalExpense: number;
+  expenseCollected: number;
+  clientRole: "ALACAKLI" | "ORTAK_ALACAKLI";
+}
+export interface ClientCasesResponse {
+  cases: ClientCaseListRow[];
+  total: number;
+  page: number;
+  limit: number;
+}
 export interface ErrorLogRecord {
   id: string;
   tenantId?: string | null;
@@ -983,6 +1008,20 @@ class ApiClient {
 
   async getClientOperatingSnapshot(id: string) {
     return this.request<ClientOperatingSnapshotResponse>(`/clients/${id}/operating-snapshot`);
+  }
+
+  /**
+   * F06 R03 PR-6 (CL-R06): müvekkilin dosyaları — Case.clientId YA DA alacaklı / ortak alacaklı CaseClient.
+   * Cagrildigi yerler:
+   * - ClientProfile.loadCases -> GET /clients/:clientId/cases (Dosyalar sekmesi, "Dosya" kartı)
+   * - CaseDetailPage.fetchClientStats -> GET /clients/:clientId/cases (müvekkil iş kartı istatistikleri)
+   */
+  async getClientCases(clientId: string, params?: { page?: number; limit?: number }) {
+    const query = new URLSearchParams();
+    if (params?.page) query.set("page", params.page.toString());
+    if (params?.limit) query.set("limit", params.limit.toString());
+    const suffix = query.toString();
+    return this.request<ClientCasesResponse>(`/clients/${encodeURIComponent(clientId)}/cases${suffix ? `?${suffix}` : ""}`);
   }
 
   async createClientWorkspaceIntakeLink(clientId: string, caseId: string, input: CreateClientWorkspaceIntakeLinkInput) {

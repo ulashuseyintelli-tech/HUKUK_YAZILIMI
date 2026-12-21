@@ -46,8 +46,14 @@ describe('KI-168 ClientService safe logging', () => {
   it('logs only the list count and tenant identifier, returning the original rows unchanged', async () => {
     const log = jest.spyOn(Logger.prototype, 'debug').mockImplementation(() => undefined);
     const rows = [{ id: 'client-id', displayName: 'Private Person', email: 'private@example.test', phone: '05559998877' }];
-    const svc = new ClientService({ client: { findMany: jest.fn().mockResolvedValue(rows) } } as any, {} as any, {} as any);
-    await expect(svc.findAll('tenant-id')).resolves.toBe(rows);
+    // F06 R03 PR-6 (CL-R06): `_count.cases` artık üyelik kuralıyla ayrı sayım sorgularından gelir; satır alanları DEĞİŞMEZ.
+    const svc = new ClientService({
+      client: { findMany: jest.fn().mockResolvedValue(rows) },
+      case: { groupBy: jest.fn().mockResolvedValue([]) },
+      caseClient: { findMany: jest.fn().mockResolvedValue([]) },
+    } as any, {} as any, {} as any);
+    await expect(svc.findAll('tenant-id')).resolves.toEqual([{ ...rows[0], _count: { cases: 0 } }]);
+    expect(rows).toEqual([{ id: 'client-id', displayName: 'Private Person', email: 'private@example.test', phone: '05559998877' }]);
     expect(log).toHaveBeenCalledWith('CLIENT_LIST count=1 tenantId=tenant-id');
     expect(JSON.stringify(log.mock.calls)).not.toContain('Private Person');
     expect(JSON.stringify(log.mock.calls)).not.toContain('private@example.test');
