@@ -844,6 +844,15 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /summary-engine/buckets", "DOSYA_DISI", "kural / sabit"],
     ["GET /summary-engine/allocation-order", "DOSYA_DISI", "kural / sabit"],
   ],
+  "task/assignment-pool.controller.ts": [
+    ["GET /assignment-pools", "BASKA_KAPI", "Etkin görev yazarı, üyeler yalnız ADMIN"],
+    ["GET /assignment-pools/candidates", "BASKA_KAPI", "Etkin ADMIN, kendi bürosu"],
+    ["GET /assignment-pools/operations/:key", "BASKA_KAPI", "Aynı aktör, güncel görev görünümü veya ADMIN yönetim işlemi"],
+    ["POST /assignment-pools", "YAZIM", ""],
+  ],
+  "task/task-pool-assignment.controller.ts": [
+    ["POST /tasks/:id/assign-from-pool", "YAZIM", ""],
+  ],
   "task/task.controller.ts": [
     ["GET /tasks", "BASKA_KAPI", "görev görünüm kapsamı (task.service.ts:139)"],
     ["GET /tasks/:id", "KAPILI_ICERDE", "findOneForActor"],
