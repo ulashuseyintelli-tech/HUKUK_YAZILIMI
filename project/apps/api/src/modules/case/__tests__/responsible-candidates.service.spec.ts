@@ -71,19 +71,22 @@ describe("ResponsibleCandidatesService (M2-G2)", () => {
 });
 
 describe("ResponsibleCandidatesService.assignResponsiblePerson (M2-G3a)", () => {
-  // case varsayılan: var ({id:"c1", owner null/null}); lawyer/staff varsayılan: null (aday değil)
+  // case varsayılan: var (owner null/null); lawyer/staff varsayılan: null (aday değil)
   const makeAssign = (opts: { case?: any; lawyer?: any; staff?: any } = {}) => {
-    const audit = { log: jest.fn(async () => undefined) };
+    const audit = { logInTransaction: jest.fn(async () => undefined) };
     const prisma = {
+      $transaction: jest.fn((run) => run(prisma)),
+      $queryRaw: jest.fn(async () => [opts.lawyer, opts.staff].filter(Boolean)),
+      user: { findFirst: jest.fn(async () => ({ id: "u1", role: "USER" })) },
       case: {
         findFirst: jest.fn((..._a: any[]) =>
           Promise.resolve(
             "case" in opts
               ? opts.case
-              : { id: "c1", responsibleLawyerId: null, responsibleStaffId: null }
+              : { responsibleLawyerId: null, responsibleStaffId: null }
           )
         ),
-        update: jest.fn((..._a: any[]) => Promise.resolve({})),
+        updateMany: jest.fn((..._a: any[]) => Promise.resolve({ count: 1 })),
       },
       lawyer: { findFirst: jest.fn((..._a: any[]) => Promise.resolve(opts.lawyer ?? null)) },
       staffMember: { findFirst: jest.fn((..._a: any[]) => Promise.resolve(opts.staff ?? null)) },
@@ -95,8 +98,8 @@ describe("ResponsibleCandidatesService.assignResponsiblePerson (M2-G3a)", () => 
     const { service, prisma } = makeAssign({ lawyer: { id: "L1" } });
     const out = await service.assignResponsiblePerson("t1", "c1", { responsibleLawyerId: "L1" }, "u1");
     expect(out).toEqual({ responsibleLawyerId: "L1", responsibleStaffId: null });
-    expect(prisma.case.update).toHaveBeenCalledWith({
-      where: { id: "c1" },
+    expect(prisma.case.updateMany).toHaveBeenCalledWith({
+      where: { id: "c1", tenantId: "t1", responsibleLawyerId: null, responsibleStaffId: null },
       data: { responsibleLawyerId: "L1", responsibleStaffId: null },
     });
   });
@@ -105,8 +108,8 @@ describe("ResponsibleCandidatesService.assignResponsiblePerson (M2-G3a)", () => 
     const { service, prisma } = makeAssign({ staff: { id: "S1" } });
     const out = await service.assignResponsiblePerson("t1", "c1", { responsibleStaffId: "S1" }, "u1");
     expect(out).toEqual({ responsibleLawyerId: null, responsibleStaffId: "S1" });
-    expect(prisma.case.update).toHaveBeenCalledWith({
-      where: { id: "c1" },
+    expect(prisma.case.updateMany).toHaveBeenCalledWith({
+      where: { id: "c1", tenantId: "t1", responsibleLawyerId: null, responsibleStaffId: null },
       data: { responsibleStaffId: "S1", responsibleLawyerId: null },
     });
   });
@@ -116,7 +119,7 @@ describe("ResponsibleCandidatesService.assignResponsiblePerson (M2-G3a)", () => 
     await expect(
       service.assignResponsiblePerson("t1", "c1", { responsibleLawyerId: "L1", responsibleStaffId: "S1" }, "u1")
     ).rejects.toThrow(BadRequestException);
-    expect(prisma.case.update).not.toHaveBeenCalled();
+    expect(prisma.case.updateMany).not.toHaveBeenCalled();
   });
 
   it("hiçbiri → 400 (BadRequest), update çağrılmaz", async () => {
@@ -125,7 +128,7 @@ describe("ResponsibleCandidatesService.assignResponsiblePerson (M2-G3a)", () => 
     await expect(
       service.assignResponsiblePerson("t1", "c1", { responsibleLawyerId: "  ", responsibleStaffId: "" }, "u1")
     ).rejects.toThrow(BadRequestException);
-    expect(prisma.case.update).not.toHaveBeenCalled();
+    expect(prisma.case.updateMany).not.toHaveBeenCalled();
   });
 
   it("pasif/aday-olmayan avukat → 400, update çağrılmaz", async () => {
@@ -133,7 +136,7 @@ describe("ResponsibleCandidatesService.assignResponsiblePerson (M2-G3a)", () => 
     await expect(
       service.assignResponsiblePerson("t1", "c1", { responsibleLawyerId: "Lx" }, "u1")
     ).rejects.toThrow(BadRequestException);
-    expect(prisma.case.update).not.toHaveBeenCalled();
+    expect(prisma.case.updateMany).not.toHaveBeenCalled();
   });
 
   it("pasif/aday-olmayan personel → 400, update çağrılmaz", async () => {
@@ -141,7 +144,7 @@ describe("ResponsibleCandidatesService.assignResponsiblePerson (M2-G3a)", () => 
     await expect(
       service.assignResponsiblePerson("t1", "c1", { responsibleStaffId: "Sx" }, "u1")
     ).rejects.toThrow(BadRequestException);
-    expect(prisma.case.update).not.toHaveBeenCalled();
+    expect(prisma.case.updateMany).not.toHaveBeenCalled();
   });
 
   it("dosya bu tenant'ta yok → 404 (NotFound)", async () => {
@@ -167,12 +170,13 @@ describe("ResponsibleCandidatesService.assignResponsiblePerson (M2-G3a)", () => 
   // AuditLog'a old→new + actor(userId) + tenant ile yazılır. Bu test, değişiklik-öncesi kodda KIRMIZIYDI
   // (assignResponsiblePerson audit üretmiyordu = K2 blind spot); WP-1a impl ile yeşil.
   it("owner değişince CASE UPDATE audit (old→new owner + actor userId + tenant + changeType)", async () => {
-    const { service, audit } = makeAssign({
-      case: { id: "c1", responsibleLawyerId: null, responsibleStaffId: "S_OLD" },
+    const { service, audit, prisma } = makeAssign({
+      case: { responsibleLawyerId: null, responsibleStaffId: "S_OLD" },
       lawyer: { id: "L1" },
     });
     await service.assignResponsiblePerson("t1", "c1", { responsibleLawyerId: "L1" }, "u99");
-    expect(audit.log).toHaveBeenCalledWith(
+    expect(audit.logInTransaction).toHaveBeenCalledWith(
+      prisma,
       expect.objectContaining({
         tenantId: "t1",
         action: "UPDATE",
@@ -186,10 +190,10 @@ describe("ResponsibleCandidatesService.assignResponsiblePerson (M2-G3a)", () => 
     );
   });
 
-  it("geçersiz seçim (400) → audit YAZILMAZ (DB'ye dokunulmadan reddedildi)", async () => {
+  it("geçersiz seçim (400) → audit YAZILMAZ", async () => {
     const { service, audit } = makeAssign();
     await expect(service.assignResponsiblePerson("t1", "c1", {}, "u1")).rejects.toThrow(BadRequestException);
-    expect(audit.log).not.toHaveBeenCalled();
+    expect(audit.logInTransaction).not.toHaveBeenCalled();
   });
 });
 

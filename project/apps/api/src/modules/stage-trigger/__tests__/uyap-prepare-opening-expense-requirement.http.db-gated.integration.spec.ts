@@ -246,7 +246,7 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
   };
 
   const createManualRequest = async (caseId: string, items: Array<{ type: string; description: string; amount: number }>) => {
-    const res = await post('/expense-requests', { caseId, clientId, items });
+    const res = await post('/expense-requests', { idempotencyKey: randomUUID(), caseId, clientId, items });
     expect(res.status).toBe(201);
     return res.body.id as string;
   };
@@ -485,6 +485,7 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
     it('paket modu talebi dövizli dosyada oluşturulmaz (peşin harç hesaplanamayan eksik paket, 409) — açılış masrafı belirlenmemiş kalır', async () => {
       const caseId = await openUsdCase('usd-paket');
       const res = await post('/expense-requests/from-package', {
+        idempotencyKey: randomUUID(),
         caseId,
         clientId,
         packageCode: 'UYAP_PRE',

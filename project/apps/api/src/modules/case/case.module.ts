@@ -56,6 +56,6 @@ import { CaseDueApprovalHandlerService } from "./case-due-approval-handler.servi
   ],
   controllers: [CaseController, CasePaymentPreviewController],
   providers: [CaseService, CasePaymentPreviewService, ResponsibleCandidatesService, TemporalResponsibilityService, ResponsibilityHistoryService, LegalResponsibleLawyerService, CaseOpeningClaimRequestsService, CaseDueApprovalHandlerService],
-  exports: [CaseService, TemporalResponsibilityService, ResponsibilityHistoryService],
+  exports: [CaseService, ResponsibleCandidatesService, TemporalResponsibilityService, ResponsibilityHistoryService],
 })
 export class CaseModule {}
