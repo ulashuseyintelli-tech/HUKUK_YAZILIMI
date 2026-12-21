@@ -276,6 +276,8 @@ src/modules/client/__tests__/client-intake-review-authority-extension.spec.ts
 #     (veri kaybi yok, cift satir yok). Seed/import/OCR/case yollari create
 #     uzerinden ayni kapidan gecer.
 src/modules/client/__tests__/client-flat-writer-closure-e1.spec.ts
+# F08 R03 PR-9: maskeli deger kaynagi ezemez (saf kural)
+src/modules/client/__tests__/client-masked-write-guard-f08.spec.ts
 #
 #   C2-I08 E4 — I08 executor cekirdegi (SAF, DB-siz)
 #     A4-parity siniflandirma · fail-closed plan · uc kapi + DB hedef guard'i ·
