@@ -130,12 +130,15 @@ describeDb('UserInvite atomic consumption — independent pools and disposable P
     expect(await snapshot()).toEqual(before);
   });
 
-  it('lawyer deactivation and revoke use Lawyer before User, without a deadlock or partial unlink', async () => {
-    const lawyer = await db.lawyer.create({ data: { tenantId, userId, name: 'Pending', surname: 'Lawyer' } });
+  it.each(['Lawyer', 'StaffMember'] as const)('%s deactivation and revoke lock the card before User, without a deadlock or partial unlink', async kind => {
+    const card = kind === 'Lawyer'
+      ? await db.lawyer.create({ data: { tenantId, userId, name: 'Pending', surname: 'Lawyer' } })
+      : await db.staffMember.create({ data: { tenantId, userId, firstName: 'Pending', lastName: 'Staff', staffType: 'SEKRETER' } });
     const profileHeld = deferred(), profileAttempted = deferred(), accountHeld = deferred(), proceed = deferred();
-    // Exact mutation order used by LawyerService.delete; no HTTP/role-policy acceptance claim.
+    // Same row lock order as LawyerService.delete and StaffService.remove. No HTTP/role-policy acceptance claim.
     const deactivation = db.$transaction(async tx => {
-      await tx.lawyer.update({ where: { id: lawyer.id }, data: { isActive: false } });
+      if (kind === 'Lawyer') await tx.lawyer.update({ where: { id: card.id }, data: { isActive: false } });
+      else await tx.staffMember.update({ where: { id: card.id }, data: { isActive: false } });
       profileHeld.resolve(); await bounded(proceed.promise);
       await tx.user.update({ where: { id: userId }, data: { isActive: false } });
     }).then(() => ({ ok: true, error: undefined as unknown }), error => ({ ok: false, error }));
@@ -152,7 +155,7 @@ describeDb('UserInvite atomic consumption — independent pools and disposable P
         return fn(new Proxy(tx, { get(inner, property) {
           if (property === 'user') return user;
           if (property === '$queryRaw') return (...args: any[]) => {
-            if (Array.isArray(args[0]) && args[0].join('').includes('"Lawyer"')) profileAttempted.resolve();
+            if (Array.isArray(args[0]) && args[0].join('').includes(`"${kind}"`)) profileAttempted.resolve();
             return (inner.$queryRaw as any)(...args);
           };
           const value = Reflect.get(inner, property); return typeof value === 'function' ? value.bind(inner) : value;
@@ -174,7 +177,9 @@ describeDb('UserInvite atomic consumption — independent pools and disposable P
       revokePrismaCode: revoked.error ? errorTag(revoked.error) : undefined,
       revokeHttpStatus: revoked.error?.status,
     }).toMatchObject({ first: 'profile', deactivationStatus: 'COMMITTED', revokeHttpStatus: 409 });
-    expect((await db.lawyer.findUniqueOrThrow({ where: { id: lawyer.id } }))).toMatchObject({ isActive: false, userId });
+    const after = kind === 'Lawyer' ? await db.lawyer.findUniqueOrThrow({ where: { id: card.id } })
+      : await db.staffMember.findUniqueOrThrow({ where: { id: card.id } });
+    expect(after).toMatchObject({ isActive: false, userId });
     expect((await db.user.findUniqueOrThrow({ where: { id: userId } })).isActive).toBe(false);
     expect((await db.userInvite.findUniqueOrThrow({ where: { id: inviteId } })).revokedAt).toBeNull();
     expect(await db.auditLog.count({ where: { tenantId } })).toBe(0);
@@ -233,6 +238,48 @@ describeDb('UserInvite atomic consumption — independent pools and disposable P
     expect((await db.lawyer.findUniqueOrThrow({ where: { id: lawyer.id } })).userId).toBe(userId);
   });
 
+  it.each(['lawyer', 'staff'])('revoke cannot unlink a %s card added after the empty profile lock', async kind => {
+    const wrapped = other.$extends({ query: { user: { async update({ args, query }) {
+      if (kind === 'lawyer') await db.lawyer.create({ data: { tenantId, userId, name: 'New', surname: 'Link' } });
+      else await db.staffMember.create({ data: { tenantId, userId, firstName: 'New', lastName: 'Link', staffType: 'SEKRETER' } });
+      return query(args);
+    } } } });
+    const before = await snapshot();
+    await expect(service(wrapped).revoke(actor, inviteId)).rejects.toMatchObject({ status: 409 });
+    const after = await snapshot();
+    expect(after.users).toEqual(before.users);
+    expect(after.invites).toEqual(before.invites);
+    expect(after.audit).toEqual(before.audit);
+    expect((kind === 'lawyer' ? after.lawyers : after.staff)[0]).toMatchObject({ userId });
+  });
+
+  it('W5: concurrent adoption of one revoked account by two card types links exactly one card', async () => {
+    await service().revoke(actor, inviteId);
+    const lawyer = await db.lawyer.create({ data: { tenantId, name: 'Pending', surname: 'Lawyer' } });
+    const staff = await db.staffMember.create({ data: { tenantId, firstName: 'Pending', lastName: 'Staff', staffType: 'SEKRETER' } });
+    const gate = deferred();
+    let arrived = 0;
+    const wrap = (client: PrismaClient) => client.$extends({ query: { userInvite: { async findMany({ args, query }) {
+      const rows = await query(args);
+      if (++arrived === 2) gate.resolve();
+      await bounded(gate.promise);
+      return rows;
+    } } } });
+    const results = await Promise.allSettled([
+      service(wrap(db)).issue(actor, { email: 'pending@example.test', lawyerId: lawyer.id }),
+      service(wrap(other)).issue(actor, { email: 'pending@example.test', staffMemberId: staff.id }),
+    ]);
+    expect(arrived).toBe(2);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find(r => r.status === 'rejected')).toMatchObject({ reason: { status: 409 } });
+    const linkedLawyer = await db.lawyer.count({ where: { tenantId, userId } });
+    const linkedStaff = await db.staffMember.count({ where: { tenantId, userId } });
+    expect(linkedLawyer + linkedStaff).toBe(1);
+    expect(await db.userInvite.count({ where: { tenantId, userId, revokedAt: null } })).toBe(1);
+    expect(await db.auditLog.count({ where: { tenantId, action: 'USER_INVITE_ISSUED' } })).toBe(1);
+    expect(email.send).toHaveBeenCalledTimes(1);
+  });
+
   it('new unlinked pending invite remains accepted without a profile requirement', async () => {
     await expect(service().accept(raw, 'isolated-password')).resolves.toEqual({ ok: true, userId });
   });
@@ -285,6 +332,41 @@ describeDb('UserInvite atomic consumption — independent pools and disposable P
     expect(r.unchanged).toBe(true);
     expect(r.sent).toBe(0);
     expect((await db.lawyer.findUniqueOrThrow({ where: { id: linked.id } })).userId).toBe(userId);
+  });
+
+  it.each(['lawyerId', 'staffMemberId'] as const)('K-A1: %s pasifleştirilirken pending hesap devralınmaz', async key => {
+    await db.userInvite.update({ where: { id: inviteId }, data: { revokedAt: new Date() } });
+    const card = key === 'lawyerId'
+      ? await db.lawyer.create({ data: { tenantId, name: 'Pending', surname: 'Lawyer' } })
+      : await db.staffMember.create({ data: { tenantId, firstName: 'Pending', lastName: 'Staff', staffType: 'SEKRETER' } });
+    const before = await snapshot();
+    const held = deferred();
+    const deactivate = db.$transaction(async tx => {
+      if (key === 'lawyerId') await tx.lawyer.update({ where: { id: card.id }, data: { isActive: false } });
+      else await tx.staffMember.update({ where: { id: card.id }, data: { isActive: false } });
+      held.resolve();
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        const waiting = await tx.$queryRaw<Array<{ pid: number }>>`
+          SELECT pid FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`;
+        if (waiting.length > 0) {
+          return tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE SKIP LOCKED`;
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      throw new Error('Davet kart kilidini beklemedi');
+    });
+    await bounded(held.promise);
+    const issue = service(other).issue(actor, { email: 'pending@example.test', [key]: card.id }).catch(error => error);
+    const [available, result] = await Promise.all([deactivate, issue]);
+    expect(available).toEqual([{ id: userId }]);
+    expect(result).toBeInstanceOf(BadRequestException);
+    const after = await snapshot();
+    expect(after.users).toEqual(before.users);
+    expect(after.invites).toEqual(before.invites);
+    expect(after.audit).toEqual(before.audit);
+    expect((key === 'lawyerId' ? after.lawyers : after.staff)[0]).toMatchObject({ isActive: false, userId: null });
+    expect(email.send).not.toHaveBeenCalled();
   });
 
   it('K-A1: pasif kart 400 — yan etki YOK', async () => {

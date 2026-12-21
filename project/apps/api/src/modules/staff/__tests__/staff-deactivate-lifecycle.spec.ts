@@ -34,7 +34,8 @@ const build = (
   const existing = opts.existing === undefined ? EXISTING : opts.existing;
 
   const prisma: any = {
-    $queryRaw: jest.fn().mockResolvedValue([{ id: 'u-linked' }]),
+    $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
+      sql.join('?').includes('"StaffMember"') ? [existing] : [{ id: 'u-linked' }]),
     clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
     auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-test' }) },
     staffMember: {
@@ -70,6 +71,8 @@ describe('CANDIDATE-A — StaffService.remove() deactivate lifecycle', () => {
   it('bağlı userId VARSA → user.updateMany({id,tenantId}, isActive:false) doğru where ile çağrılır, AYNI transaction içinde', async () => {
     const { svc, prisma } = build({ existing: { ...EXISTING, userId: 'u-linked' } });
     const result = await svc.remove(STAFF_ID, TENANT, { userId: 'admin-test', role: 'ADMIN', requestId: 'test-linked' });
+    expect(prisma.$queryRaw.mock.calls[0][0].join('?')).toMatch(/FROM "StaffMember".*FOR UPDATE/s);
+    expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(prisma.user.updateMany.mock.invocationCallOrder[0]);
     expect(prisma.user.updateMany).toHaveBeenCalledWith({
       where: { id: 'u-linked', tenantId: TENANT },
       data: { isActive: false },
@@ -81,6 +84,19 @@ describe('CANDIDATE-A — StaffService.remove() deactivate lifecycle', () => {
     expect(result.isActive).toBe(false);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
   });
+
+  it.each([['u-linked', null], [null, 'u-new'], ['u-linked', 'u-new']])(
+    'kilit beklenirken hesap bağı %s → %s değiştiyse hiçbir karta veya hesaba yazılmaz',
+    async (before, after) => {
+      const { svc, prisma } = build({ existing: { ...EXISTING, userId: before } });
+      prisma.$queryRaw.mockResolvedValueOnce([{ userId: after, isActive: true }]);
+      await expect(svc.remove(STAFF_ID, TENANT, { userId: 'admin-test', role: 'ADMIN', requestId: 'test-stale' }))
+        .rejects.toThrow(ConflictException);
+      expect(prisma.user.updateMany).not.toHaveBeenCalled();
+      expect(prisma.staffMember.update).not.toHaveBeenCalled();
+      expect(prisma.auditLog.create).not.toHaveBeenCalled();
+    },
+  );
 
   it('bağlı User ZATEN inactive olsa bile updateMany count=1 döner → idempotent, hata FIRLATILMAZ', async () => {
     const { svc } = build({ existing: { ...EXISTING, userId: 'u-linked' }, userUpdateCount: 1 });

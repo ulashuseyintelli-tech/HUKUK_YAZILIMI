@@ -39,7 +39,7 @@ const build = (opts: { self?: Record<string, unknown>; actorUser?: unknown } = {
 
 const ADMIN = { userId: "admin1", role: "ADMIN" };
 const PARTNER_ACTOR = { userId: "p1", role: "USER" };
-const partnerUser = { tenantId: TENANT, isActive: true, lawyer: { lawyerRank: "PARTNER" } };
+const partnerUser = { tenantId: TENANT, isActive: true, lawyer: { tenantId: TENANT, isActive: true, lawyerRank: "PARTNER" } };
 const NONPARTNER_ACTOR = { userId: "u1", role: "USER" };
 const nonPartnerUser = { tenantId: TENANT, isActive: true, lawyer: { lawyerRank: "LAWYER" } };
 const staffUser = { tenantId: TENANT, isActive: true, lawyer: null };

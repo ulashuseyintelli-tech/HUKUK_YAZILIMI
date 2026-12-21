@@ -65,6 +65,9 @@ export class UserInviteService {
    * K-A1 (owner ek talimatı 30.10.2026): kart ZORUNLU (tam biri); kart aynı kiracıda, AKTİF ve bağsız olmalı; kişi kimliği
    * (ad / soyad) karttan türetilir — istemci beyanı yok sayılır. Kartsız / çift kartlı / yabancı / pasif / bağlı kart denemeleri
    * hesap, davet, bağ, audit ya da e-posta yan etkisi üretmez (kart kontrolü transaction içinde, ilk yazmadan önce).
+   * Cagrildigi yerler:
+   * - UserInviteController.create() -> POST /auth/invites
+   * - office-cap02-identity-binding-invite-issue.ts -> onaylı kart daveti
    */
   async issue(actor: InviteActor, dto: CreateInviteDto) {
     if (!this.enabled()) throw new ForbiddenException("Login invite provisioning devre dışı");
@@ -113,25 +116,27 @@ export class UserInviteService {
     const expiresAt = new Date(Date.now() + this.ttlHours() * 3600_000);
 
     const created = await this.prisma.$transaction(async (tx) => {
-      // Deterministik ön-kontrol: hedef profil var mı, aynı tenant'ta mı, zaten bağlı mı.
-      // Gerçek race-guard aşağıdaki updateMany(...userId:null) koşuludur (bu yalnız erken/dost hata).
+      // Pasifleştirme ve iptalle aynı sıra: bağlı hesap açılmadan veya devralınmadan önce
+      // kart kilitlenir. Bekleme sonrası aktiflik ve hesap bağı güncel satırdan okunur.
       // K-A1: kart aynı kiracıda, AKTİF (davete uygun) ve henüz bir hesaba bağlı değil; ad / soyad KARTTAN.
       let person: { name: string; surname: string; source: "LAWYER_CARD" | "STAFF_CARD" } | null = null;
       if (dto.lawyerId) {
+        const locked = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "Lawyer" WHERE "id" = ${dto.lawyerId} AND "tenantId" = ${actor.tenantId} FOR UPDATE`;
         const lawyer = await tx.lawyer.findFirst({
           where: { id: dto.lawyerId, tenantId: actor.tenantId, isActive: true },
           select: { id: true, userId: true, name: true, surname: true },
         });
-        if (!lawyer) throw new BadRequestException("Avukat bulunamadı, tenant dışı ya da pasif");
+        if (!lawyer || locked.length !== 1) throw new BadRequestException("Avukat bulunamadı, tenant dışı ya da pasif");
         if (lawyer.userId) throw new ConflictException("Bu avukat zaten bir kullanıcıya bağlı");
         person = { name: lawyer.name, surname: lawyer.surname, source: "LAWYER_CARD" };
       }
       if (dto.staffMemberId) {
+        const locked = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "StaffMember" WHERE "id" = ${dto.staffMemberId} AND "tenantId" = ${actor.tenantId} FOR UPDATE`;
         const staff = await tx.staffMember.findFirst({
           where: { id: dto.staffMemberId, tenantId: actor.tenantId, isActive: true },
           select: { id: true, userId: true, firstName: true, lastName: true },
         });
-        if (!staff) throw new BadRequestException("Personel bulunamadı, tenant dışı ya da pasif");
+        if (!staff || locked.length !== 1) throw new BadRequestException("Personel bulunamadı, tenant dışı ya da pasif");
         if (staff.userId) throw new ConflictException("Bu personel zaten bir kullanıcıya bağlı");
         person = { name: staff.firstName, surname: staff.lastName, source: "STAFF_CARD" };
       }
@@ -143,8 +148,18 @@ export class UserInviteService {
       // günceller; başka bir akış hesabı aktive ettiyse count=0 → fail-closed.
       let user: { id: string };
       if (adoptable && existing) {
+        // İki farklı kartın aynı hesabı devralma yarışında her biri kendi kartını tutar.
+        // User kilidinden sonraki ayrı sorgu, beklerken commit edilen diğer kart bağını görür.
+        await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${existing.id} AND "tenantId" = ${actor.tenantId} FOR UPDATE`;
         const claimed = await tx.user.updateMany({
-          where: { id: existing.id, tenantId: actor.tenantId, isActive: false, passwordHash: null },
+          where: {
+            id: existing.id, tenantId: actor.tenantId, email, isActive: false, passwordHash: null,
+            lawyer: null, staffMember: null,
+            userInvites: {
+              some: { tenantId: actor.tenantId, revokedAt: { not: null } },
+              none: { tenantId: actor.tenantId, consumedAt: { not: null } },
+            },
+          },
           data: { name: person.name, surname: person.surname, role }, // K-A1: karttan
         });
         if (claimed.count === 0) {
@@ -256,6 +271,8 @@ export class UserInviteService {
    * OWN-01: bu invite'ın hedef User'ına issue() sırasında bağlanmış bir Lawyer/StaffMember varsa
    * (userId eşleşmesiyle, deterministik), bağlantı da AYNI transaction'da çözülür — aksi halde
    * profil kalıcı biçimde ölü bir pending kullanıcıya kilitli kalır ve yeni davet açılamaz.
+   * Cagrildigi yerler:
+   * - UserInviteController.revoke() -> POST /auth/invites/:id/revoke
    */
   async revoke(actor: InviteActor, inviteId: string) {
     if (!this.enabled()) throw new ForbiddenException("Login invite provisioning devre dışı");
@@ -270,23 +287,28 @@ export class UserInviteService {
 
     try {
       await this.prisma.$transaction(async (tx) => {
-        // LawyerService.delete locks Lawyer then User. Lock the linked Lawyer before
-        // the account CAS so revoke cannot invert that order. Staff.remove already
-        // uses User then Staff, matching the remaining unlink order below.
-        await tx.$queryRaw`SELECT "id" FROM "Lawyer" WHERE "userId" = ${invite.userId} AND "tenantId" = ${actor.tenantId} FOR UPDATE`;
-        await tx.user.update({ where: this.pendingUserWhere(invite), data: { isActive: false } });
+        // Match deactivation and assignment: Lawyer → StaffMember → User.
+        const [lawyer] = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "Lawyer" WHERE "userId" = ${invite.userId} AND "tenantId" = ${actor.tenantId} FOR UPDATE`;
+        const [staff] = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "StaffMember" WHERE "userId" = ${invite.userId} AND "tenantId" = ${actor.tenantId} FOR UPDATE`;
+        const current = await tx.user.update({
+          where: this.pendingUserWhere(invite), data: { isActive: false },
+          select: { lawyer: { select: { id: true } }, staffMember: { select: { id: true } } },
+        });
+        // Boş kilit sonucu yeni bağı engellemez. Yalnız kilitlenmiş kartları çöz.
+        if (current.lawyer?.id !== lawyer?.id || current.staffMember?.id !== staff?.id) {
+          throw new ConflictException("Davetin kişi bağlantısı değişti; iptal edilmedi");
+        }
         await tx.userInvite.update({
           where: { id: invite.id, tenantId: actor.tenantId, tokenHash: invite.tokenHash, consumedAt: null, revokedAt: null },
           data: { revokedAt: new Date() },
         });
-        const [lawyerUnlink, staffUnlink] = await Promise.all([
-          tx.lawyer.updateMany({ where: { userId: invite.userId, tenantId: actor.tenantId }, data: { userId: null } }),
-          tx.staffMember.updateMany({ where: { userId: invite.userId, tenantId: actor.tenantId }, data: { userId: null } }),
-        ]);
+        const link = { userId: invite.userId, tenantId: actor.tenantId };
+        if (lawyer) await tx.lawyer.update({ where: { id: lawyer.id, ...link }, data: { userId: null } });
+        if (staff) await tx.staffMember.update({ where: { id: staff.id, ...link }, data: { userId: null } });
         await this.writeAudit("USER_INVITE_REVOKED", actor.tenantId, actor.id, {
           inviteId: invite.id, userId: invite.userId, result: "REVOKED",
-          ...(lawyerUnlink.count > 0 ? { unlinkedLawyer: true } : {}),
-          ...(staffUnlink.count > 0 ? { unlinkedStaffMember: true } : {}),
+          ...(lawyer ? { unlinkedLawyer: true } : {}),
+          ...(staff ? { unlinkedStaffMember: true } : {}),
         }, tx);
       });
     } catch (error) {

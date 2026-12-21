@@ -27,14 +27,17 @@ function make(opts?: { enabled?: boolean }) {
   // K-A1 (30.10.2026): davet kişi kartından ZORUNLU → varsayılan sahte kartlar "L1" (avukat) ve "S1" (personel): aynı tenant,
   // aktif, bağsız. Başka kimlik → bulunamaz (null) / bağlanamaz (count 0). mockResolvedValueOnce ile tek çağrılık geçersiz kılma sürer.
   const lawyer = {
+    update: jest.fn(),
     findFirst: jest.fn(async (args: any): Promise<any> => (args?.where?.id === "L1" ? { id: "L1", userId: null, name: "Kart", surname: "Avukat" } : null)),
     updateMany: jest.fn(async (args: any): Promise<any> => ({ count: args?.where?.id === "L1" ? 1 : 0 })),
   };
   const staffMember = {
+    update: jest.fn(),
     findFirst: jest.fn(async (args: any): Promise<any> => (args?.where?.id === "S1" ? { id: "S1", userId: null, firstName: "Kart", lastName: "Personel" } : null)),
     updateMany: jest.fn(async (args: any): Promise<any> => ({ count: args?.where?.id === "S1" ? 1 : 0 })),
   };
-  const tx = { user, userInvite, lawyer, staffMember, $queryRaw: jest.fn().mockResolvedValue([]) };
+  const tx = { user, userInvite, lawyer, staffMember, $queryRaw: jest.fn(async (sql: TemplateStringsArray, id: string) =>
+    sql.join("?").includes('WHERE "id"') ? [{ id }] : []) };
   const prisma = { user, userInvite, lawyer, staffMember, $transaction: jest.fn(async (cb: any) => cb(tx)) } as any;
   const audit = { log: jest.fn().mockResolvedValue(undefined), logInTransaction: jest.fn() } as any;
   audit.logInTransaction.mockImplementation(async (_tx: unknown, input: unknown) => audit.log(input));
@@ -46,7 +49,7 @@ function make(opts?: { enabled?: boolean }) {
   } as any;
   return {
     svc: new UserInviteService(prisma, audit, email, config),
-    prisma, audit, email, user, userInvite, lawyer, staffMember,
+    prisma, audit, email, user, userInvite, lawyer, staffMember, lock: tx.$queryRaw,
   };
 }
 
@@ -314,20 +317,23 @@ describe("UserInviteService", () => {
   });
 
   it("[OWN-01] revoke bağlı Lawyer'ı unlink eder (userId→null) + audit'e unlinkedLawyer eklenir", async () => {
-    const { svc, prisma, lawyer, audit } = make();
+    const { svc, prisma, lawyer, audit, lock } = make();
     prisma.userInvite.findFirst.mockResolvedValue({ id: "inv1", tenantId: "t1", userId: "u9", email: "a@x.com" });
-    lawyer.updateMany.mockResolvedValueOnce({ count: 1 });
+    lock.mockResolvedValueOnce([{ id: "L1" }]);
+    prisma.user.update.mockResolvedValueOnce({ lawyer: { id: "L1" } });
     await svc.revoke(ACTOR, "inv1");
-    expect(lawyer.updateMany).toHaveBeenCalledWith({ where: { userId: "u9", tenantId: "t1" }, data: { userId: null } });
+    expect(lawyer.update).toHaveBeenCalledWith({ where: { id: "L1", userId: "u9", tenantId: "t1" }, data: { userId: null } });
     const call = audit.log.mock.calls.find((c: any) => c[0].action === "USER_INVITE_REVOKED")![0];
     expect(call.metadata.unlinkedLawyer).toBe(true);
   });
 
   it("[OWN-01] revoke bağlı StaffMember'ı unlink eder + audit'e unlinkedStaffMember eklenir", async () => {
-    const { svc, prisma, staffMember, audit } = make();
+    const { svc, prisma, staffMember, audit, lock } = make();
     prisma.userInvite.findFirst.mockResolvedValue({ id: "inv1", tenantId: "t1", userId: "u9", email: "a@x.com" });
-    staffMember.updateMany.mockResolvedValueOnce({ count: 1 });
+    lock.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: "S1" }]);
+    prisma.user.update.mockResolvedValueOnce({ staffMember: { id: "S1" } });
     await svc.revoke(ACTOR, "inv1");
+    expect(staffMember.update).toHaveBeenCalledWith({ where: { id: "S1", userId: "u9", tenantId: "t1" }, data: { userId: null } });
     const call = audit.log.mock.calls.find((c: any) => c[0].action === "USER_INVITE_REVOKED")![0];
     expect(call.metadata.unlinkedStaffMember).toBe(true);
   });

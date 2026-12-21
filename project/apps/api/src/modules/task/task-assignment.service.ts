@@ -1,0 +1,222 @@
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional, ServiceUnavailableException } from "@nestjs/common";
+import { Prisma, Task, UserRole } from "@prisma/client";
+import { isSameApprovalIdentity } from "@/common/approval-identity";
+import { AuditService } from "@/modules/audit/audit.service";
+import { PersonAvailabilityService } from "@/modules/person-availability/person-availability.service";
+import { WorkScopePermissionService } from "@/modules/work-scope-permission/work-scope-permission.service";
+import { TASK_HISTORY_EVENT, TaskHistoryChange, diffTaskHistory, newTaskHistoryCorrelationId, taskHistoryUserAuthority, userTaskHistoryRows } from "./task-history";
+import { TASK_REVIEW_ERROR, TASK_REVIEW_EVENT, isAwaitingReview } from "./task-review";
+import { TASK_VIEW_ALL_KEY, isTaskViewScopeEnabled, taskViewCaseLinkWhere } from "./task-view-scope";
+
+export interface TaskAssignment {
+  tenantId: string;
+  taskId: string;
+  actorUserId: string;
+  nextAssigneeId: string | null;
+  reason: "MANUAL" | "OFFBOARDING" | "POOL";
+  reasonRef?: string;
+  expectedAssigneeId?: string | null;
+}
+
+/** F03-C (K5-b / K8): ekran bu iletiyi aynen gösterir — neden ve O ANDAKİ çıkış yolu birlikte. */
+const REVIEWERS_HINT = "(kontrol edebilenler: görevi görebilen büro yöneticileri ve görevi oluşturan)";
+const NO_ELIGIBLE_REVIEWER_MESSAGE = {
+  /** İşaret konurken (oluşturma / sonradan işaretleme). */
+  PLAN: `Bu görevi, işi yapacak kişiden başka kontrol edebilecek kişi yok ${REVIEWERS_HINT}. Görevi başka birine atayın ya da görevi kontrol işareti olmadan kaydedin.`,
+  /** İşaretli görev atanırken. */
+  ASSIGN: `Bu görevi, işi yapacak kişiden başka kontrol edebilecek kişi yok ${REVIEWERS_HINT}. Görevi başka birine atayın ya da önce kontrol işaretini gerekçeyle kaldırın.`,
+  /** Tamamlanırken (K8). */
+  COMPLETE: `Bu görevi, işi yapan kişiden başka kontrol edebilecek kişi yok ${REVIEWERS_HINT}. Görevi görebilen bir yönetici bulunmalı ya da kontrol işareti gerekçeyle kaldırılmalıdır.`,
+} as const;
+type NoReviewerMoment = keyof typeof NO_ELIGIBLE_REVIEWER_MESSAGE;
+
+export type ReviewTaskShape = { createdById: string | null; assigneeId: string | null; caseId: string | null };
+
+@Injectable()
+export class TaskAssignmentService {
+  constructor(
+    @Optional() private readonly audit?: AuditService,
+    private readonly availability: PersonAvailabilityService = new PersonAvailabilityService(),
+    @Optional() private readonly workScope?: WorkScopePermissionService,
+  ) {}
+
+  /**
+   * Cagrildigi yerler:
+   * - TaskService.create/update/review() -> kişi kilitleri dosya ve görevden önce alınır.
+   * - TaskAssignmentService.assignInTx() -> toplu dağıtım ve devir
+   *
+   * Aktörün işlem yetkisi ile hedefin atanabilirliği farklı kararlardır.
+   * Revizyonda uygun olmayan kişiye geri atama yapılmaz, karar yine kaydedilir.
+   */
+  async lockPeopleInTx(tx: Prisma.TransactionClient, tenantId: string, actorId: string, targetId?: string | null) {
+    if (!targetId) {
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId} AND "id" = ${actorId} FOR SHARE`;
+      return true;
+    }
+    const people = await this.availability.getAvailability(tx, tenantId, [actorId, targetId], new Date());
+    return people.get(targetId)?.eligible === true;
+  }
+
+  /** Cagrildigi yerler: TaskService.create/update() ve assignInTx() -> J1. */
+  async requireEligibleInTx(tx: Prisma.TransactionClient, tenantId: string, actorId: string, targetId?: string | null) {
+    if (!(await this.lockPeopleInTx(tx, tenantId, actorId, targetId))) {
+      throw new BadRequestException("Geçersiz atanan: aktif ve aynı ofise ait bir kullanıcı değil.");
+    }
+  }
+
+  /** Cagrildigi yerler: TaskService.create/update/review() ve assignInTx() -> Case, Task'tan önce. */
+  async lockCasesInTx(tx: Prisma.TransactionClient, tenantId: string, ...ids: (string | null | undefined)[]) {
+    const keys = [...new Set(ids.filter((id): id is string => !!id))];
+    if (!keys.length) return;
+    const locked = await tx.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "Case" WHERE "tenantId" = ${tenantId} AND "id" IN (${Prisma.join(keys)}) ORDER BY "id" FOR SHARE`;
+    if (locked.length !== keys.length) throw new NotFoundException("Görev bulunamadı");
+  }
+
+  /** Cagrildigi yerler: TaskService.update/review() ve assignInTx() -> son kilit. */
+  async lockTaskInTx(tx: Prisma.TransactionClient, tenantId: string, id: string) {
+    await tx.$queryRaw`SELECT "id" FROM "Task" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
+  }
+
+  /** Cagrildigi yerler: TaskService.update/review() ve assignInTx() -> kilitsiz ön okuma artık geçersizse dur. */
+  assertUnchanged(before: Task, task: Task) {
+    if (before.caseId !== task.caseId || before.status !== task.status || before.reviewStatus !== task.reviewStatus
+      || before.reviewSubmittedByUserId !== task.reviewSubmittedByUserId || before.assigneeId !== task.assigneeId
+      || before.reviewSubmittedAt?.getTime() !== task.reviewSubmittedAt?.getTime()) {
+      throw new ConflictException("Görev değişti. Güncel görevi yeniden yükleyin.");
+    }
+  }
+
+  /** Cagrildigi yerler: TaskService.create/update() ve assignInTx(). F03-A2: aktör aktif ve aynı büroda olmalı; rolü geçmiş satırına anlık görüntü olarak yazılır (iptal yoluyla aynı doğrulama). */
+  async historyActor(db: Prisma.TransactionClient, tenantId: string, userId: string) {
+    const actor = await db.user.findFirst({ where: { id: userId, tenantId, isActive: true }, select: { id: true, role: true } });
+    if (!actor || actor.role === "VIEWER") throw new ForbiddenException("Görev aktörü doğrulanamadı.");
+    return actor;
+  }
+
+  /**
+   * Cagrildigi yerler:
+   * - Büro içi görev devri ve dağıtımı (iç servis sözleşmesi).
+   * Yetki ve nesne kapsamı çağıranda. İşlem sahibi önce havuz ve varsa toplu kişi kilitlerini alır.
+   */
+  async assignInTx(tx: Prisma.TransactionClient, input: TaskAssignment): Promise<{ changed: boolean }> {
+    const { tenantId, taskId, actorUserId, nextAssigneeId, expectedAssigneeId, reason, reasonRef } = input;
+    if (![tenantId, taskId, actorUserId].every(value => value?.trim()) || (nextAssigneeId !== null && !nextAssigneeId?.trim())) {
+      throw new BadRequestException("Görev ataması için eksik kimlik.");
+    }
+    const where = { id: taskId, tenantId };
+    const before = await tx.task.findFirst({ where });
+    if (!before) throw new NotFoundException("Görev bulunamadı");
+    await this.requireEligibleInTx(tx, tenantId, actorUserId, nextAssigneeId);
+    const actor = await this.historyActor(tx, tenantId, actorUserId);
+    await this.lockCasesInTx(tx, tenantId, before.caseId);
+    await this.lockTaskInTx(tx, tenantId, taskId);
+    const task = await tx.task.findFirst({ where });
+    if (!task) throw new NotFoundException("Görev bulunamadı");
+    if (expectedAssigneeId !== undefined && task.assigneeId !== expectedAssigneeId) {
+      throw new ConflictException("Görev ataması değişti.");
+    }
+    if (task.assigneeId === nextAssigneeId) return { changed: false };
+    this.assertUnchanged(before, task);
+    if (task.status === "CANCELLED" || task.status === "COMPLETED") {
+      throw new ConflictException("Kapalı görev devredilemez.");
+    }
+    if (task.reviewRequired && !isAwaitingReview(task) && nextAssigneeId) {
+      await this.assertReviewerExists(tx, tenantId, { ...task, assigneeId: nextAssigneeId }, nextAssigneeId, "ASSIGN");
+    }
+    await this.updateLockedInTx(tx, task, actor, { assigneeId: nextAssigneeId }, false, reason, reasonRef);
+    return { changed: true };
+  }
+
+  /**
+   * Cagrildigi yerler:
+   * - TaskService.update() -> PUT /tasks/:id (görev alanları ve atama tek yazımdır)
+   * - TaskAssignmentService.assignInTx() -> yalnız atama
+   */
+  async updateLockedInTx(
+    tx: Prisma.TransactionClient, existing: Task, actor: { id: string; role: UserRole },
+    data: Prisma.TaskUncheckedUpdateInput, submittedForReview: boolean, reason: TaskAssignment["reason"], reasonRef?: string,
+  ) {
+    const { id, tenantId } = existing;
+    const audit = this.audit;
+    if (!audit) throw new ServiceUnavailableException("Görev geçmişi denetim kaydı kullanılamıyor.");
+    const updated = await tx.task.update({ where: { id, tenantId }, data });
+    // F03-A2 (OFP-03a / OFF-INV-08): yalnız DEĞİŞEN izlenen alanlar (atama, durum, öncelik, son tarih, dosya bağı, yeniden açma)
+    // geçmişe yazılır; değişmeyen değer ve izlenmeyen alan (başlık, açıklama) satır üretmez. Geçmiş + denetim kaydı bu
+    // işlemin parçasıdır: yazılamazsa görev değişikliği de geri alınır.
+    let changes: TaskHistoryChange[] = diffTaskHistory(existing, updated);
+    if (submittedForReview) {
+      // Kontrole gönderme tek olaydır: "bekliyor → devam ediyor" durum satırı yerine REVIEW_SUBMITTED yazılır.
+      changes = [
+        ...changes.filter(change => change.eventType !== TASK_HISTORY_EVENT.STATUS_CHANGED),
+        { eventType: TASK_REVIEW_EVENT.SUBMITTED, fromValue: existing.status, toValue: updated.status },
+      ];
+    }
+    if (changes.length > 0) {
+      const correlationId = newTaskHistoryCorrelationId();
+      const authoritySource = taskHistoryUserAuthority(actor, existing);
+      await tx.taskHistoryEvent.createMany({ data: userTaskHistoryRows({ tenantId, taskId: id, actor, authoritySource, correlationId, changes }) });
+      await audit.logInTransaction(tx, {
+        tenantId, userId: actor.id, action: "TASK_UPDATED", entityType: "TASK", entityId: id,
+        description: "Görev güncellendi.",
+        oldValues: Object.fromEntries(changes.map(change => [change.eventType, change.fromValue])),
+        newValues: Object.fromEntries(changes.map(change => [change.eventType, change.toValue])),
+        correlationId,
+        metadata: {
+          authoritySource, historyEvents: changes.map(change => change.eventType),
+          ...(changes.some(change => change.eventType === TASK_HISTORY_EVENT.ASSIGNEE_CHANGED)
+            ? { assignmentReason: reason, ...(reasonRef ? { reasonRef } : {}) } : {}),
+        },
+      });
+    }
+    return updated;
+  }
+
+  /**
+   * F03-C (K5b-a) — kontrol edebilenler: aynı büronun aktif ADMIN'leri + görevi oluşturan (aktif, VIEWER değil). `doerUserId`
+   * verilirse onunla AYNI KİŞİ olanlar (aynı hesap ya da aynı kişinin başka hesabı; `common/approval-identity`) çıkarılır.
+   * Karar ucu görev görünüm kapsamına bağlıdır (review() → cancellationContext); sayım da AYNI kapsamı uygular: görevi göremeyen
+   * yönetici "kontrol edebilecek kişi" SAYILMAZ (rol tek başına kapsam üretmez). Sorgular sıralıdır (işlem istemcisi eşzamanlı
+   * sorgu çalıştırmaz).
+   *
+   * @remarks Çağrıldığı yer: assertReviewerExists() → create / update / setReviewRequirement.
+   */
+  private async eligibleReviewerIds(db: Prisma.TransactionClient, tenantId: string, shape: ReviewTaskShape, doerUserId: string | null): Promise<string[]> {
+    const admins = await db.user.findMany({ where: { tenantId, isActive: true, role: "ADMIN" }, select: { id: true } });
+    const candidates = new Set(admins.map(admin => admin.id));
+    if (shape.createdById) {
+      const creator = await db.user.findFirst({ where: { id: shape.createdById, tenantId, isActive: true, role: { not: "VIEWER" } }, select: { id: true } });
+      if (creator) candidates.add(creator.id);
+    }
+    const eligible: string[] = [];
+    for (const candidate of candidates) {
+      if (doerUserId && (await isSameApprovalIdentity(db, candidate, doerUserId, tenantId))) continue;
+      if (!(await this.reviewerSeesTask(db, tenantId, candidate, shape))) continue;
+      eligible.push(candidate);
+    }
+    return eligible;
+  }
+
+  /**
+   * F03-C: adayın görevi görüp göremeyeceği — liste kapsamıyla AYNI kural (`taskViewWhereFor`): bayrak kapalı → büro geneli;
+   * açık → `office.tasks.view_all` ALLOW (DENY yoksa) ya da atanan ∪ oluşturan ∪ dosya bağı. Bayrak açık + izin servisi yok →
+   * fail-closed. Görev henüz yazılmamış olabilir (oluşturma / atama değişikliği) → satır yerine yazılacak değerlerle sınanır.
+   */
+  private async reviewerSeesTask(db: Prisma.TransactionClient, tenantId: string, candidateId: string, shape: ReviewTaskShape): Promise<boolean> {
+    if (!isTaskViewScopeEnabled()) return true;
+    if (!this.workScope) {
+      throw new ForbiddenException({ code: "TASK_VIEW_SCOPE_UNRESOLVED", message: "Görev görünüm kapsamı çözümlenemedi" });
+    }
+    if (shape.createdById === candidateId || shape.assigneeId === candidateId) return true;
+    if ((await this.workScope.resolve(db, tenantId, candidateId, TASK_VIEW_ALL_KEY)) === "ALLOW") return true;
+    if (!shape.caseId) return false;
+    return (await db.case.count({ where: { id: shape.caseId, ...taskViewCaseLinkWhere(tenantId, candidateId) } })) > 0;
+  }
+
+  /** Cagrildigi yerler: TaskService.create/update/setReviewRequirement(), assignInTx(). F03-C: işi yapandan (yapacak olandan) başka kontrol edebilecek kişi yoksa 409; ekran nedeni yazar. */
+  async assertReviewerExists(db: Prisma.TransactionClient, tenantId: string, shape: ReviewTaskShape, doerUserId: string | null, moment: NoReviewerMoment): Promise<void> {
+    if ((await this.eligibleReviewerIds(db, tenantId, shape, doerUserId)).length === 0) {
+      throw new ConflictException({ code: TASK_REVIEW_ERROR.NO_ELIGIBLE_REVIEWER, message: NO_ELIGIBLE_REVIEWER_MESSAGE[moment] });
+    }
+  }
+}

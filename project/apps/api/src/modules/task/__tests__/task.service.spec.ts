@@ -16,12 +16,21 @@ import { TaskService } from "../task.service";
  * F03-A1: update() durum geçişi kararını satır kilidi altında verir (işlem + `FOR UPDATE`).
  * F03-A2: create() / update() görev yazımını, geçmiş satırlarını ve denetim kaydını TEK işlemde yazar; aktör işlem içinde okunur.
  * Sahte işlem istemcisi (`$tx`) kök nesnenin `task` sahtelerini paylaşır (aynı `findFirst` / `update` / `create`), aktör okuması
- * ve geçmiş yazımı ise kendi sahteleridir: kök `user.findFirst` yalnız ATANAN uygunluğu için sayılmaya devam eder.
+ * ve geçmiş yazımı ise kendi sahteleridir. Atanan işlem dışında sorgulanamaz.
  */
 function withTx<T extends Record<string, any>>(prisma: T, actor: { role: string } | null = { role: "USER" }): T {
   const db = prisma as any;
   const tx = {
-    $queryRaw: jest.fn().mockResolvedValue([]),
+    $queryRaw: jest.fn(async (sql: TemplateStringsArray, tenantId: string, keys: { values: string[] }) => {
+      if (sql[0].includes('FROM "Case"')) return keys.values.map(id => ({ id }));
+      if (!sql[0].includes('FROM "User"') || !keys?.values) return [];
+      if (sql[0].includes("EXISTS")) return keys.values.map(id => ({ id, hasLawyer: false, hasStaff: false }));
+      return keys.values.flatMap(id => {
+        const row = db.accounts?.find((account: any) => account.id === id && account.tenantId === tenantId);
+        return db.accounts ? (row ? [row] : []) : [{ id, isActive: true }];
+      });
+    }),
+    case: db.case,
     task: db.task,
     taskHistoryEvent: { createMany: jest.fn().mockResolvedValue({ count: 0 }) },
     user: { findFirst: jest.fn(async ({ where }: any) => (actor ? { id: where.id, role: actor.role } : null)) },
@@ -100,9 +109,10 @@ describe("TaskService.update — kapanış atfı", () => {
     await serviceOf(prisma).update("t1", "tk", "user-9", { status: "COMPLETED" } as any);
 
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(prisma.$queryRaw.mock.calls[1][0].join("")).toContain('FROM "Task"');
     // kilit sorgusu, kilit altındaki okumadan ÖNCE çalışır
-    expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(prisma.task.findFirst.mock.invocationCallOrder[1]);
+    expect(prisma.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(prisma.task.findFirst.mock.invocationCallOrder[1]);
     const data = prisma.task.update.mock.calls[0][0].data;
     for (const key of ["completedAt", "completedByUserId", "resolutionType"]) expect(data).not.toHaveProperty(key);
   });
@@ -138,8 +148,7 @@ describe("TaskService.update — kapanış atfı", () => {
 describe("TaskService — CANDIDATE-J1 assignee uygunluk kapısı (tenant + aktiflik)", () => {
   const TENANT = "tenant-1";
 
-  // In-memory user tablosu: assertAssigneeEligible'ın `where: { id, tenantId, isActive: true }`
-  // sorgusunu gerçekten uygular; böylece 4 senaryo (tenant + aktiflik eksenleri) anlamlı test edilir.
+  // Kilitli User sorgusunda kiracı ve aktiflik ayrı doğrulanır.
   const USERS = [
     { id: "u-active-same", tenantId: TENANT, isActive: true }, // uygun aday
     { id: "u-inactive-same", tenantId: TENANT, isActive: false }, // pasif, aynı tenant
@@ -153,15 +162,16 @@ describe("TaskService — CANDIDATE-J1 assignee uygunluk kapısı (tenant + akti
         create: jest.fn().mockResolvedValue({ id: "tk-new" }),
         update: jest.fn().mockResolvedValue({ id: "tk" }),
       },
-      user: {
-        findFirst: jest.fn(({ where }: any) => {
-          const match = USERS.find(
-            (u) => u.id === where.id && u.tenantId === where.tenantId && u.isActive === where.isActive
-          );
-          return Promise.resolve(match ? { id: match.id } : null);
-        }),
-      },
+      accounts: USERS,
+      user: { findFirst: jest.fn() },
     });
+
+  it("create: atama uygunluğu kök istemcide okunmaz, işlemde ve yazımdan önce kilitlenir", async () => {
+    const prisma = buildPrismaWithUsers() as any;
+    await serviceOf(prisma).create(TENANT, "creator-1", { title: "İş", assigneeId: "u-active-same" } as any);
+    expect(prisma.user.findFirst).not.toHaveBeenCalled();
+    expect(prisma.$tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(prisma.task.create.mock.invocationCallOrder[0]);
+  });
 
   // 1) aynı-tenant + aktif → KABUL
   it("create: aynı-tenant + aktif assignee → kabul (task.create çağrılır)", async () => {
@@ -170,12 +180,10 @@ describe("TaskService — CANDIDATE-J1 assignee uygunluk kapısı (tenant + akti
 
     await svc.create(TENANT, "creator-1", { title: "İş", assigneeId: "u-active-same" } as any);
 
-    expect(prisma.user.findFirst).toHaveBeenCalledTimes(1);
-    expect(prisma.user.findFirst.mock.calls[0][0].where).toEqual({
-      id: "u-active-same",
-      tenantId: TENANT,
-      isActive: true,
-    });
+    expect(prisma.user.findFirst).not.toHaveBeenCalled();
+    const lock = prisma.$tx.$queryRaw.mock.calls.find(([sql]: any) => sql[0].includes('FROM "User"') && !sql[0].includes("EXISTS"));
+    expect(lock[1]).toBe(TENANT);
+    expect(lock[2].values).toContain("u-active-same");
     expect(prisma.task.create).toHaveBeenCalledTimes(1);
     expect(prisma.task.create.mock.calls[0][0].data.assigneeId).toBe("u-active-same");
   });
@@ -222,7 +230,7 @@ describe("TaskService — CANDIDATE-J1 assignee uygunluk kapısı (tenant + akti
 
     await svc.update(TENANT, "tk", "editor-1", { assigneeId: "u-active-same" } as any);
 
-    expect(prisma.user.findFirst).toHaveBeenCalledTimes(1);
+    expect(prisma.user.findFirst).not.toHaveBeenCalled();
     expect(prisma.task.update).toHaveBeenCalledTimes(1);
   });
 
@@ -375,7 +383,7 @@ describe("TaskService — F03-B2 dosya süzgeci ve dosyaya bağlama kapsamı", (
       },
       case: { findFirst: jest.fn().mockResolvedValue(caseFound ? { id: "c1" } : null) },
     });
-  const scopeOf = (visible: string[] | null) => ({ visibleCaseIds: jest.fn().mockResolvedValue(visible === null ? null : new Set(visible)) });
+  const scopeOf = (visible: string[] | null) => ({ scopeWhere: jest.fn().mockResolvedValue(null), visibleCaseIds: jest.fn().mockResolvedValue(visible === null ? null : new Set(visible)) });
 
   it("findAll: caseId kapsam katmanına girer — data, total ve summary aynı dosyada", async () => {
     delete process.env[FLAG];
@@ -445,6 +453,22 @@ describe("TaskService — F03-B2 dosya süzgeci ve dosyaya bağlama kapsamı", (
     expect(prisma.task.create).not.toHaveBeenCalled();
     await serviceOf(prisma).create("t1", "u1", { title: "Dosyasız" } as any);
     expect(prisma.task.create).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["create", "update"])("%s: kilit beklerken kaybolan dosya kapsamı bağ kurdurmaz", async operation => {
+    process.env[FLAG] = "true";
+    const prisma = buildWritePrisma() as any;
+    const scope = scopeOf(["c1"]);
+    scope.scopeWhere.mockResolvedValue({ id: "artık-görünmüyor" });
+    prisma.case.findFirst.mockResolvedValueOnce({ id: "c1" }).mockResolvedValue(null);
+    const service = serviceOf(prisma, scope);
+    const write = operation === "create"
+      ? service.create("t1", "u1", { title: "T", caseId: "c1" })
+      : service.update("t1", "tk", "u1", { caseId: "c1" });
+    await expect(write).rejects.toMatchObject({ status: 400, message: INVALID_CASE });
+    expect(scope.scopeWhere).toHaveBeenCalledWith("t1", "u1", prisma.$tx);
+    expect(prisma.task.create).not.toHaveBeenCalled();
+    expect(prisma.task.update).not.toHaveBeenCalled();
   });
 
   it("update: dosya bağı DEĞİŞMİYORSA kapsam sorgulanmaz; değişiyor ve görünmüyorsa 400; kaldırma (null) kapsam istemez", async () => {
@@ -717,6 +741,16 @@ describe("TaskService — F03-C görev içi bağımsız ilk kontrol", () => {
     }
     await expect(noReason.svc.review("t1", "tk", "admin", { decision: "BASKA" } as any)).rejects.toBeInstanceOf(BadRequestException);
     expect(noReason.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("onayda tamamlama atfı yapılacak hesap görevden önce kilitlenir", async () => {
+    const { prisma, svc } = world(awaitingTask(), { admins: ["admin"], actorRole: "ADMIN" });
+    await svc.review("t1", "tk", "admin", { decision: "APPROVE" } as any);
+    const calls = prisma.$tx.$queryRaw.mock.calls;
+    const userLock = calls.findIndex(([sql]: any) => sql[0].includes('FROM "User"'));
+    const taskLock = calls.findIndex(([sql]: any) => sql[0].includes('FROM "Task"'));
+    expect(userLock).toBeLessThan(taskLock);
+    expect(calls[userLock][2].values).toEqual(["admin", "doer"]);
   });
 
   it("review (K9): revizyon görevi işi yapana döndürür (atanan başkasıysa ona atar); ret görevi HAVUZA alır — 'bekliyor' ve atanmamış", async () => {

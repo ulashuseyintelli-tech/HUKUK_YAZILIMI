@@ -147,27 +147,27 @@ describeWithDisposableDb('O-5b kapalı giriş hesabını açma — yetki, tek tr
     return r.body.data.reviewFingerprint as string;
   };
 
-  const waitForLockWaiters = async (min: number, filter: string) => {
-    let n = 0;
+  const waitForLockWaiters = async (min: number, filter: string, blocker: number | null = null) => {
     const deadline = Date.now() + 15_000;
     while (Date.now() < deadline) {
-      const rows = await prisma.$queryRawUnsafe<Array<{ n: number }>>(
-        `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND ${filter}`,
+      const rows = await prisma.$queryRawUnsafe<Array<{ pid: number }>>(
+        `SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+         AND ($1::int IS NULL OR $1::int = ANY(pg_blocking_pids(pid))) AND ${filter}`, blocker,
       );
-      n = rows[0]?.n ?? 0;
-      if (n >= min) break;
+      if (rows.length >= min) return rows.map(row => row.pid);
       await new Promise((r) => setTimeout(r, 50));
     }
-    return n;
+    return [];
   };
   const holdInTx = (work: (tx: any) => Promise<void>) => {
     let release!: () => void;
     const released = new Promise<void>((r) => { release = r; });
-    let ready!: () => void;
-    const readyNow = new Promise<void>((r) => { ready = r; });
+    let ready!: (pid: number) => void;
+    const readyNow = new Promise<number>((r) => { ready = r; });
     const done = prisma.$transaction(async (tx) => {
       await work(tx);
-      ready();
+      const [holder] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+      ready(holder.pid);
       await released;
     }, { timeout: 60_000, maxWait: 10_000 });
     return { readyNow, release, done };
@@ -383,7 +383,7 @@ describeWithDisposableDb('O-5b kapalı giriş hesabını açma — yetki, tek tr
       holder.release();
       await holder.done;
       const [ra, rb] = await Promise.all([pa, pb]);
-      expect(waiting).toBeGreaterThanOrEqual(2);
+      expect(waiting.length).toBeGreaterThanOrEqual(2);
       expect([ra.status, rb.status].sort()).toEqual([201, 409]);
       const loser = ra.status === 201 ? rb : ra;
       // Kaybeden sırası gelince hesabı AÇIK bulur (kilit altında yeniden okuma) → uygulanamaz; hiçbir şey yazmaz.
@@ -404,7 +404,7 @@ describeWithDisposableDb('O-5b kapalı giriş hesabını açma — yetki, tek tr
       });
       await holder.readyNow;
       const p = reopen('ADMIN', t.staffId, { reviewFingerprint: fp, keepGrantIds: [] });
-      expect(await waitForLockWaiters(1, `wait_event = 'advisory'`)).toBeGreaterThanOrEqual(1);
+      expect((await waitForLockWaiters(1, `wait_event = 'advisory'`)).length).toBeGreaterThanOrEqual(1);
       const mid = await snapshot(t);
       holder.release();
       await holder.done;
@@ -415,23 +415,45 @@ describeWithDisposableDb('O-5b kapalı giriş hesabını açma — yetki, tek tr
       expect(after.reopenAudits).toHaveLength(0);
     });
 
-    /**
-     * Pasifleştirme (remove) önce User'ı, sonra kartı kilitler. Engel User satırını tutarken önce GERÇEK DELETE, sonra hesap
-     * açma User kilidinde sıraya girer (sıra pg_stat_activity ile beklenir). Engel kalkınca DELETE User'ı alır ve kartı ister:
-     * hesap açma kartı User'dan ÖNCE kilitleseydi burada kesin kilitlenme (40P01) olurdu. Doğru sırada DELETE biter, hesap
-     * açma kartı pasif bulur → 409 NOT_APPLICABLE, hiçbir şey yazmaz.
-     */
-    it('pasifleştirmeyle aynı kilit sırası (User → kart): sırada önde olan gerçek DELETE ile kilitlenme yok; hesap açma yazımsız 409', async () => {
+    it('kart kilidini beklerken hesap bağı değişirse DELETE eski hesabı kapatmaz, kartı pasifleştirmez', async () => {
+      const t = await hedef();
+      await prisma.user.update({ where: { id: t.userId }, data: { isActive: true } });
+      const before = await prisma.auditLog.count({ where: { tenantId, entityId: t.staffId } });
+      const holder = holdInTx(async (tx) => {
+        await tx.staffMember.update({ where: { id: t.staffId }, data: { userId: null } });
+      });
+      const holderPid = await holder.readyNow;
+      const pending = request(server()).delete(`/staff/${t.staffId}`).set(await as('ADMIN_IKI')).then(r => r);
+      try {
+        expect(await waitForLockWaiters(1, `query ILIKE '%"StaffMember"%'`, holderPid)).toHaveLength(1);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
+      expect((await pending).status).toBe(409);
+      const after = await snapshot(t);
+      expect(after.staff).toMatchObject({ userId: null, isActive: true });
+      expect(after.user.isActive).toBe(true);
+      expect(await prisma.auditLog.count({ where: { tenantId, entityId: t.staffId } })).toBe(before);
+    });
+
+    // DELETE kartı kilitler ve engelin tuttuğu User satırını bekler. Hesap açma önce aynı kartta
+    // beklemeli, DELETE tamamlanınca güncel pasif kartı görmelidir.
+    it('pasifleştirmeyle aynı kilit sırası (kart → User): sırada önde olan gerçek DELETE ile kilitlenme yok; hesap açma yazımsız 409', async () => {
       const t = await hedef();
       const fp = await fingerprint(t);
       const holder = holdInTx(async (tx) => { await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${t.userId} FOR UPDATE`; });
-      await holder.readyNow;
-      const pDelete = (async () => request(server()).delete(`/staff/${t.staffId}`).set(await as('ADMIN_IKI')))();
-      expect(await waitForLockWaiters(1, `query ILIKE '%"User"%'`)).toBeGreaterThanOrEqual(1);
+      const holderPid = await holder.readyNow;
+      const pDelete = request(server()).delete(`/staff/${t.staffId}`).set(await as('ADMIN_IKI')).then(r => r);
+      const [deletePid] = await waitForLockWaiters(1, `query ILIKE '%"User"%'`, holderPid);
       const pReopen = reopen('ADMIN', t.staffId, { reviewFingerprint: fp, keepGrantIds: [] });
-      expect(await waitForLockWaiters(2, `query ILIKE '%"User"%'`)).toBeGreaterThanOrEqual(2);
-      holder.release();
-      await holder.done;
+      try {
+        expect(deletePid).toBeDefined();
+        expect(await waitForLockWaiters(1, `query ILIKE '%"StaffMember"%' AND query ILIKE '%FOR UPDATE%'`, deletePid)).toHaveLength(1);
+      } finally {
+        holder.release();
+        await holder.done;
+      }
       const [rd, rr] = await Promise.all([pDelete, pReopen]);
       expect(rd.status).toBe(200); // pasifleştirme kilitlenmeden tamamlandı
       expect({ status: rr.status, code: rr.body.code, reason: rr.body.reason }).toEqual({
@@ -460,15 +482,15 @@ describeWithDisposableDb('O-5b kapalı giriş hesabını açma — yetki, tek tr
       const token = await tokenFor(aktor.id);
       const before = await snapshot(t);
       const holder = holdInTx(async (tx) => { await tx.user.update({ where: { id: aktor.id }, data: demote }); });
-      await holder.readyNow;
+      const holderPid = await holder.readyNow;
       // supertest isteği then() çağrılınca gönderir: engel commit etmeden ÖNCE başlat (ön kontroller eski değerle geçsin).
       const p = request(server()).post(`/staff/${t.staffId}/account-reopen`).set(bearer(token)).send({ reviewFingerprint: fp, keepGrantIds: [] })
         .then((r) => r);
-      const waiting = await waitForLockWaiters(1, `query ILIKE '%"User"%' AND query ILIKE '%FOR UPDATE%'`);
+      const waiting = await waitForLockWaiters(1, `query ILIKE '%"User"%' AND query ILIKE '%FOR UPDATE%'`, holderPid);
       holder.release();
       await holder.done;
       const res = await p;
-      expect(waiting).toBeGreaterThanOrEqual(1); // istek ön kontrolleri geçip User kilidinde gerçekten bekledi
+      expect(waiting).toHaveLength(1); // istek ön kontrolleri geçip User kilidinde gerçekten bekledi
       expect({ status: res.status, code: res.body.code }).toEqual({ status: 403, code: 'STAFF_ACCOUNT_REOPEN_ADMIN_REQUIRED' });
       expect(await prisma.user.findUniqueOrThrow({ where: { id: aktor.id }, select: { role: true, isActive: true } }))
         .toEqual({ role: demote.role ?? 'ADMIN', isActive: demote.isActive ?? true });

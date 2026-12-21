@@ -5,7 +5,7 @@
  *  1) Yetki: F01 kapısı (controller) + GÜNCEL DB rolü ADMIN (servis; inceleme ve yazımda).
  *  2) İnceleme: rol, hesap durumu, iki F02 anahtarındaki GLOBAL bitmemiş ALLOW kayıtları (ileri tarihliler dahil),
  *     bilgi olarak DENY anahtarları ve içerik parmak izi; parola / e-posta / TCKN yok.
- *  3) Yazım TEK transaction: danışma kilidi → ADMIN → User kilidi → kart kilidi → yeniden okuma → koşullu hesap açma +
+ *  3) Yazım TEK transaction: danışma kilidi → ADMIN → kart kilidi → User kilidi → ADMIN → yeniden okuma → koşullu hesap açma +
  *     tokenVersion artışı → seçilmeyen ALLOW'ların sona ermesi → sıfırlama belirteçlerinin iptali → denetim.
  *  4) Bayat inceleme (içerik / süre / updatedAt), bilinmeyen korunacak kimlik, uygulanamayan durum → yazım YOK.
  *  5) DENY ve F02 dışı izinler, rol ve parola yazılmaz.
@@ -161,15 +161,15 @@ describe('O-5b StaffService.reopenAccount — tek transaction', () => {
   const onayla = async (b: ReturnType<typeof build>, keepGrantIds: string[] = ['g-masraf'], fp?: string | null) =>
     b.svc.reopenAccount(ID, TENANT, { reviewFingerprint: (fp ?? (await fingerprintOf())) as string, keepGrantIds }, ACTOR);
 
-  it('başarı: kilit → ADMIN → User → ADMIN (kilit sonrası) → kart sırası; hesap açılır + tokenVersion artar; yalnız seçilmeyen ALLOW biter; belirteç iptal; denetim', async () => {
+  it('başarı: kilit → ADMIN → kart → User → ADMIN (kilit sonrası) sırası; hesap açılır + tokenVersion artar; yalnız seçilmeyen ALLOW biter; belirteç iptal; denetim', async () => {
     const b = build();
     const res = await onayla(b);
     expect(b.calls).toEqual([
       'ADVISORY:work-scope-permission:t1:staff:s1',
       'ADMIN_CHECK',
+      'LOCK_CARD',
       'LOCK_USER',
       'ADMIN_CHECK', // yazıma esas karar User kilidinden SONRA
-      'LOCK_CARD',
       'USER_UPDATE',
       'GRANT_EXPIRE',
       'AUDIT:UPDATE', // görev anahtarı (g-gorev + g-ileri)
@@ -246,13 +246,13 @@ describe('O-5b StaffService.reopenAccount — tek transaction', () => {
     yazimYok(b.tx, b.calls);
   });
 
-  it('ön kontrol geçer ama User kilidinden sonra aktör ADMIN değil → 403; kart kilidi ve hiçbir yazım yok', async () => {
+  it('ön kontrol geçer ama User kilidinden sonra aktör ADMIN değil → 403; kart kilitli olsa da hiçbir yazım yok', async () => {
     const fp = await fingerprintOf();
     const b = build({ actorAdmin: 'lostWhileLocked' });
     const err = await onayla(b, ['g-masraf'], fp).catch((e) => e);
     expect(err).toBeInstanceOf(ForbiddenException);
     expect(err.getResponse().code).toBe('STAFF_ACCOUNT_REOPEN_ADMIN_REQUIRED');
-    expect(b.calls).toEqual(['ADVISORY:work-scope-permission:t1:staff:s1', 'ADMIN_CHECK', 'LOCK_USER', 'ADMIN_CHECK']);
+    expect(b.calls).toEqual(['ADVISORY:work-scope-permission:t1:staff:s1', 'ADMIN_CHECK', 'LOCK_CARD', 'LOCK_USER', 'ADMIN_CHECK']);
     yazimYok(b.tx, b.calls);
   });
 
