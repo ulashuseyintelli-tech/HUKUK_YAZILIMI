@@ -202,6 +202,25 @@ dbDescribe('F07 PR-7 — şablon ikinci yazım yolu ve ekstre resend kapısı (H
       expect(responses[1].body).toEqual(responses[2].body);
       expect([await row(foreignSystem.id), await row(foreignCustom.id)]).toEqual(before);
     });
+
+    // Yalnız düşen alan taşıyan istekte servis yazım yerine SAYIM yapar (count dalı). O sayımın da
+    // büro kapsamlı olduğu gerçek veritabanında ölçülür: başka büronun sistem şablonu "var" sayılmaz.
+    it.each([
+      ['{ isActive: false }', { isActive: false }],
+      ['{ name }', { name: 'Yeni ad' }],
+    ])('başka büronun SİSTEM şablonuna yalnız düşen alan %s → 404, satır ve güncelleme damgası değişmez', async (_label, body) => {
+      const foreign = await makeTemplate({ code: `SYS_Y_${randomUUID().slice(0, 6)}`, category: 'CLIENT_INFO', isSystem: true, tenant: otherTenantId });
+      const snapshot = () => db.messageTemplate.findUniqueOrThrow({ where: { id: foreign.id } });
+      const before = await snapshot();
+
+      const [response, missing] = [await put(foreign.id, body), await put(`yok-${suffix}`, body)];
+
+      expect(response.status).toBe(404);
+      expect(response.body).toEqual(missing.body);
+      const after = await snapshot();
+      expect(after).toEqual(before);
+      expect(after).toMatchObject({ tenantId: otherTenantId, isSystem: true, isActive: true, name: before.name });
+    });
   });
 
   describe('POST /client-notifications/resend — ekstre şablonu', () => {
@@ -222,6 +241,8 @@ dbDescribe('F07 PR-7 — şablon ikinci yazım yolu ve ekstre resend kapısı (H
       ['başvuru türü ClientStatement', () => ({ refType: 'ClientStatement', tokens: { clientName: 'Sentetik' } })],
       ['başvuru türü ClientStatementNativeSet', () => ({ refType: 'ClientStatementNativeSet', tokens: { clientName: 'Sentetik' } })],
       ['nötr etiketler + kategorisi STATEMENT_READY olan özel kodlu şablon', () => ({ templateCode: customStatementCode })],
+      ['şablon kodu STATEMENT_MONTHLY önekli (aylık teslim anahtarı biçimi)', () => ({ templateCode: `STATEMENT_MONTHLY:ClientStatement:${randomUUID()}` })],
+      ['şablon kodu yalın STATEMENT_MONTHLY + force', () => ({ templateCode: 'STATEMENT_MONTHLY', force: true })],
     ])('%s → 403 STATEMENT_SEND_DOMAIN_REQUIRED; bildirim satırı, komut denetimi ve SMTP sayacı değişmez', async (_label, patch) => {
       const before = await sideEffects();
 
@@ -250,6 +271,94 @@ dbDescribe('F07 PR-7 — şablon ikinci yazım yolu ve ekstre resend kapısı (H
       expect(after.attempts - before.attempts).toBe(1);
       expect(after.notifications - before.notifications).toBe(1);
       expect(await db.clientNotification.findUniqueOrThrow({ where: { id: response.body.notificationId } })).toMatchObject({ status: 'SENT', clientId });
+    });
+
+    describe('karşılığı verilmeyen şablon alanı (gerçek zincir: HTTP → kapılar → dağıtıcı → render)', () => {
+      const SECRET = 'Sentetik-Gizli-Deger-7Q';
+      let fieldCode: string;
+      const fieldRows = (refId: string) => db.clientNotification.findMany({
+        where: { tenantId, dedupeKey: { contains: refId } }, select: { id: true, status: true },
+      });
+
+      beforeAll(async () => {
+        fieldCode = (await makeTemplate({
+          code: `ALANLI_${suffix}`, category: 'CLIENT_INFO', isSystem: false,
+          subject: 'Bilgi {{ konuAlani }}', body: 'Sayın {{clientName}}, dosya {{dosyaAlani}} / {{ ekAlan }} / {{dosyaAlani}}',
+        })).code;
+      });
+
+      it('alanlar eksik → failed + TEMPLATE_FIELD_UNRESOLVED + yalnız alan adları; bildirim satırı YOK, SMTP sayacı değişmez', async () => {
+        const refId = randomUUID();
+        const before = await sideEffects();
+
+        const response = await resend({ ...base(), templateCode: fieldCode, refId, tokens: { clientName: SECRET } });
+
+        expect(response.status).toBe(201);
+        expect(response.body).toMatchObject({ status: 'failed', failureCode: 'TEMPLATE_FIELD_UNRESOLVED' });
+        // Sıralı, tekil, yalnız ADLAR (konu + gövde; boşluklu biçim aynı alan).
+        expect(response.body.unresolvedTokens).toEqual(['dosyaAlani', 'ekAlan', 'konuAlani']);
+        expect(response.body.notificationId).toBeUndefined();
+        // Verilen alanın DEĞERİ yanıta sızmaz.
+        expect(JSON.stringify(response.body)).not.toContain(SECRET);
+        // Bu gönderim için hiçbir durumda (SENT / PENDING / FAILED / QUEUED) satır oluşmadı.
+        expect(await fieldRows(refId)).toEqual([]);
+        const after = await sideEffects();
+        expect(after.notifications).toBe(before.notifications);
+        expect(after.attempts).toBe(before.attempts);
+      });
+
+      it('force:true ile de aynı sonuç: satır ve gönderim yok', async () => {
+        const refId = randomUUID();
+        const before = await sideEffects();
+
+        const response = await resend({ ...base(), templateCode: fieldCode, refId, force: true, tokens: {} });
+
+        expect(response.status).toBe(201);
+        expect(response.body).toMatchObject({ status: 'failed', failureCode: 'TEMPLATE_FIELD_UNRESOLVED' });
+        expect(response.body.unresolvedTokens).toEqual(['clientName', 'dosyaAlani', 'ekAlan', 'konuAlani']);
+        expect(await fieldRows(refId)).toEqual([]);
+        const after = await sideEffects();
+        expect(after.notifications).toBe(before.notifications);
+        expect(after.attempts).toBe(before.attempts);
+      });
+
+      it('denetim: aynı şablonda bütün alanlar verilince gönderilir (SENT, tek SMTP teslimi, değer düz metin)', async () => {
+        const refId = randomUUID();
+        const before = await sideEffects();
+
+        const response = await resend({
+          ...base(), templateCode: fieldCode, refId,
+          tokens: { clientName: 'Sentetik', dosyaAlani: '{{ekAlan}}', ekAlan: 'EK', konuAlani: 'KONU' },
+        });
+
+        expect(response.status).toBe(201);
+        expect(response.body.status).toBe('sent');
+        expect(response.body.failureCode).toBeUndefined();
+        expect(response.body.unresolvedTokens).toBeUndefined();
+        const after = await sideEffects();
+        expect(after.attempts - before.attempts).toBe(1);
+        expect(after.notifications - before.notifications).toBe(1);
+        expect(await fieldRows(refId)).toEqual([{ id: response.body.notificationId, status: 'SENT' }]);
+        // Tek geçiş: değer içindeki {{ekAlan}} yeniden çözülmez, aynen kalır.
+        expect(await db.clientNotification.findUniqueOrThrow({ where: { id: response.body.notificationId }, select: { subject: true, body: true } }))
+          .toEqual({ subject: 'Bilgi KONU', body: 'Sayın Sentetik, dosya {{ekAlan}} / EK / {{ekAlan}}' });
+      });
+
+      it('denetim: eksik şablon bu kodu ALMAZ (failed, failureCode yok), satır / gönderim yok', async () => {
+        const refId = randomUUID();
+        const before = await sideEffects();
+
+        const response = await resend({ ...base(), templateCode: `YOK_${suffix}`, refId });
+
+        expect(response.status).toBe(201);
+        expect(response.body.status).toBe('failed');
+        expect(response.body.failureCode).toBeUndefined();
+        expect(response.body.unresolvedTokens).toBeUndefined();
+        expect(await fieldRows(refId)).toEqual([]);
+        const after = await sideEffects();
+        expect(after.notifications).toBe(before.notifications);
+        expect(after.attempts).toBe(before.attempts);
+      });
     });
 
     it('denetim: masraf reddi değişmedi (EXPENSE_SEND_DOMAIN_REQUIRED) ve ekstre reddinden önce gelir', async () => {
