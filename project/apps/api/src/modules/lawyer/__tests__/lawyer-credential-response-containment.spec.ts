@@ -205,11 +205,9 @@ describe('LawyerService — her yuzeyde credential alanlari YOK', () => {
     assertContained(res, 'create-new');
   });
 
-  it('create — duplicate/reactivate dali (mevcut kayit dondurulur)', async () => {
-    const { svc } = buildLawyerSvc([{ ...FULL_ROW, isActive: false }]);
-    // AK-2 (mükerrer yeniden etkinleştirme): FULL_ROW pasif bir PARTNER — ayrıcalıklı kaydı yalnız H2
-    // otoritesi (ADMIN / bağlı PARTNER) yeniden etkinleştirir. Bu spec yanıt sınırını sınar; aktör ADMIN.
-    const res: any = await svc.create(TENANT, { name: 'Ada', surname: 'Lovelace' }, { userId: 'U1', role: 'ADMIN' });
+  it('create — aktif mükerrer yanıtı da credential içermez', async () => {
+    const { svc } = buildLawyerSvc([{ ...FULL_ROW, isActive: true }]);
+    const res: any = await svc.create(TENANT, { name: 'Ada', surname: 'Lovelace', barNumber: 'B-1' }, { userId: 'U1', role: 'ADMIN' });
     expect(res._existingReturned).toBe(true);
     expect('uyapToken' in res).toBe(false);
     assertContained(res, 'create-duplicate');

@@ -8,7 +8,7 @@
  * EZER (bilinen tam-form POST veri-kaybı deseni). Sözleşme: '*' içeren tckn NO-CHANGE
  * sayılır — gerçek TCKN 11 hane rakamdır, '*' asla meşru değer değildir.
  */
-import { StaffService } from '../staff.service';
+import { staffWriteFixture } from './staff-write.fixture';
 
 const EXISTING = {
   id: 's1',
@@ -27,7 +27,7 @@ const build = () => {
       update: jest.fn().mockImplementation(({ data }: any) => Promise.resolve({ ...EXISTING, ...data })),
     },
   };
-  return { svc: new StaffService(prisma), prisma };
+  return { svc: staffWriteFixture(prisma), prisma };
 };
 
 describe('P5-B04 — StaffService.update maskeli tckn no-change sözleşmesi', () => {

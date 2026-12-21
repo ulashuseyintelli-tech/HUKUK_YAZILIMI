@@ -63,10 +63,18 @@ describe('O-5 buildStaffReactivationPayload', () => {
 });
 
 describe('O-5 metinler', () => {
-  it('kapalı hesap: giriş erişimi açılmaz; hesap / rol / büro geneli izin değişmez', () => {
-    expect(linkedAccountNotice({ exists: true, isActive: false })).toMatch(/KAPALI.*değiştirmez; personel giriş yapamaz/);
+  it('kapalı hesapta giriş erişimi açılmaz, bekleyen davetin iptali ve yeni davet kararı açıklanır', () => {
+    const notice = linkedAccountNotice({ exists: true, isActive: false });
+    expect(notice).toContain('giriş erişimini açmaz');
+    expect(notice).toContain('davet iptal edilir');
+    expect(notice).toContain('hesap karttan ayrılır');
+    expect(notice).toContain('Yeni davet');
+    expect(notice).not.toContain('değiştirmez');
+  });
+
+  it('hesabı olmayan kartla açık hesaba bağlı kartı ayırır', () => {
     expect(linkedAccountNotice({ exists: false, isActive: false })).toMatch(/bağlı giriş hesabı yok.*giriş hesabı açmaz/);
-    expect(linkedAccountNotice({ exists: true, isActive: true })).toMatch(/açık.*değiştirmez/);
+    expect(linkedAccountNotice({ exists: true, isActive: true })).toMatch(/açık.*etkinleştirilemez/);
   });
 
   it('dosya atamaları ve sorumluluk yeniden etkili olur', () => {
@@ -82,8 +90,9 @@ describe('O-5 metinler', () => {
       'Personel yeniden etkinleştirildi. Bağlı giriş hesabı kapalı kaldı; giriş erişimi açılmadı.',
     );
     expect(reactivationResultMessage({ linkedAccount: { exists: false, isActive: false } })).toContain('giriş erişimi açılmadı');
-    expect(reactivationResultMessage({ linkedAccount: { exists: true, isActive: true } })).toContain('zaten açıktı');
+    expect(reactivationResultMessage({ linkedAccount: { exists: true, isActive: true } })).toContain('hesabı açık');
     expect(reactivationResultMessage({})).toContain('durumu okunamadı');
+    expect(reactivationResultMessage({})).not.toContain('değiştirmez');
   });
 
   it('hata sınıfları: yarış, zaten etkin, kimlik çakışması, yetki, bilinmeyen', () => {

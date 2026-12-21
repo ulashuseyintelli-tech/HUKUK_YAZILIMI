@@ -172,7 +172,7 @@ describe('AK-1a — POST /cases: avukat yetki reddi İLK kalıcı yazmadan ÖNCE
       user: { findUnique: jest.fn(async () => null) },
       $transaction: jest.fn(),
     };
-    const realLawyer = new LawyerService(prisma, { log: jest.fn(), logInTransaction: jest.fn() } as any, {} as any);
+    const realLawyer = new LawyerService(prisma, { log: jest.fn(), logInTransaction: jest.fn() } as any, { isF01ActorAuthorized: async () => false } as any);
     const svc = buildCase(realLawyer);
     const dto: any = { creditors: [INLINE_CREDITOR], lawyers: [{ name: 'Ayse', surname: 'Kaya' }] };
     await expect(svc.resolveInlinePartiesInTx(TENANT, dto, user)).rejects.toThrow(ForbiddenException);
@@ -271,11 +271,11 @@ describe('AK-1a/AK-2 — LawyerService.assertCreateAuthorized: yazmasız ön kon
     const prisma: any = {
       lawyer: { findMany: jest.fn(async () => rows), update: jest.fn(), create: jest.fn(), aggregate: jest.fn() },
       office: { findUnique: jest.fn(), create: jest.fn() },
-      user: { findUnique: jest.fn(async () => null) },
+      user: { findFirst: jest.fn(async ({ where }) => ({ role: where.id === 'a1' ? 'ADMIN' : 'USER' })) },
       $transaction: jest.fn(),
     };
     // B3: ayrıcalıksız pasif eşleşme yaşam döngüsü yüklemini (isApproverEligible) sorar.
-    const officeApproval: any = { isApproverEligible: jest.fn(async () => approverEligible) };
+    const officeApproval: any = { isF01ActorAuthorized: jest.fn(async () => true), isApproverEligible: jest.fn(async () => approverEligible) };
     return { svc: new LawyerService(prisma, { log: jest.fn(), logInTransaction: jest.fn() } as any, officeApproval), prisma, officeApproval };
   };
   const passive = (over: Record<string, unknown>) => ({
@@ -315,16 +315,16 @@ describe('AK-1a/AK-2 — LawyerService.assertCreateAuthorized: yazmasız ön kon
     noWrite(a.prisma);
   });
 
-  it('B3: yaşam döngüsü yetkili aktör + ayrıcalıksız pasif eşleşme → geçer; yazma YOK', async () => {
+  it('B3: yaşam döngüsü yetkili aktör + ayrıcalıksız pasif eşleşme → inceleme; yazma YOK', async () => {
     const a = build([passive({})], true);
-    await expect((a.svc as any).assertCreateAuthorized(TENANT, DATA, { userId: 'd1', role: 'USER' })).resolves.toBeUndefined();
-    expect(a.officeApproval.isApproverEligible).toHaveBeenCalledWith('d1', TENANT);
+    await expect((a.svc as any).assertCreateAuthorized(TENANT, DATA, { userId: 'd1', role: 'USER' })).rejects.toMatchObject({ status: 409 });
+    expect(a.officeApproval.isApproverEligible).toHaveBeenCalledWith('d1', TENANT, a.prisma);
     noWrite(a.prisma);
   });
 
-  it('ADMIN aktörle pasif PARTNER eşleşmesi → geçer (H2); yazma YOK', async () => {
+  it('ADMIN aktörle pasif PARTNER eşleşmesi → inceleme (H2); yazma YOK', async () => {
     const { svc, prisma } = build([passive({ lawyerRank: 'PARTNER' })]);
-    await expect((svc as any).assertCreateAuthorized(TENANT, DATA, { userId: 'a1', role: 'ADMIN' })).resolves.toBeUndefined();
+    await expect((svc as any).assertCreateAuthorized(TENANT, DATA, { userId: 'a1', role: 'ADMIN' })).rejects.toMatchObject({ status: 409 });
     noWrite(prisma);
   });
 });

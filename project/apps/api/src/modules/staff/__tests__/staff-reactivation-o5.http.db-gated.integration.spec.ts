@@ -301,4 +301,42 @@ describeWithDisposableDb('O-5 personel yeniden etkinleştirme — gözden geçir
       expect((await reactivate('ADMIN', t.staffId)).status).toBe(201); // sonraki temiz istek çalışır
     });
   });
+
+  it('F04: returns a pending card without restoring an old invitation or the pending login', async () => {
+    const email = `o5-pending-${suffix}@example.test`;
+    const user = await prisma.user.create({ data: {
+      tenantId, email, isActive: false, name: 'Sentetik', surname: 'Davet', role: 'USER',
+    } });
+    const card = await prisma.staffMember.create({ data: {
+      tenantId, userId: user.id, firstName: 'Sentetik', lastName: 'Davet', email, staffType: 'SEKRETER', isActive: false,
+    } });
+    const invite = await prisma.userInvite.create({ data: {
+      tenantId, userId: user.id, email, tokenHash: randomUUID(), expiresAt: new Date(Date.now() + 3600000),
+    } });
+    const response = await reactivate('ADMIN', card.id);
+    expect(response.status).toBe(201);
+    expect(response.body.data.linkedAccount).toEqual({ exists: false, isActive: false });
+    expect(await prisma.staffMember.findUniqueOrThrow({ where: { id: card.id } })).toMatchObject({ userId: null, isActive: true });
+    expect((await prisma.userInvite.findUniqueOrThrow({ where: { id: invite.id } })).revokedAt).toBeInstanceOf(Date);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: user.id } })).isActive).toBe(false);
+  });
+
+  it('F04: staff closure ends future grants outside account review without altering DENY', async () => {
+    const user = await prisma.user.create({ data: {
+      tenantId, email: `o5-other-${suffix}@example.test`, isActive: true, name: 'Sentetik', surname: 'Personel',
+    } });
+    const card = await prisma.staffMember.create({ data: {
+      tenantId, userId: user.id, firstName: 'Sentetik', lastName: 'Personel', staffType: 'SEKRETER',
+    } });
+    const grant = { tenantId, subjectUserId: user.id, reason: 'F04', validFrom: new Date(Date.now() + 86400000) };
+    const allow = await prisma.permissionGrant.create({ data: {
+      ...grant, effect: 'ALLOW', scope: 'GLOBAL', permissionKey: 'client.intake.review',
+    } });
+    const deny = await prisma.permissionGrant.create({ data: {
+      ...grant, effect: 'DENY', scope: 'GLOBAL', permissionKey: 'client.intake.review',
+    } });
+    expect((await request(app.getHttpServer()).delete('/staff/' + card.id).set(as('ADMIN'))).status).toBe(200);
+    expect((await prisma.permissionGrant.findUniqueOrThrow({ where: { id: allow.id } })).validUntil).toBeInstanceOf(Date);
+    expect(await prisma.permissionGrant.findUniqueOrThrow({ where: { id: deny.id } })).toEqual(deny);
+  });
 });

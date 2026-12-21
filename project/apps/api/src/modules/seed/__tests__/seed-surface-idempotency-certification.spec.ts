@@ -78,7 +78,7 @@ describe('SeedService — kalan yüzeylerin idempotency sertifikasyonu (C1-B06)'
   it('seedStaff: mevcut kimlik (_existingReturned) created SAYILMAZ; yazım kanonik StaffService yoluyla, doğrudan prisma YOK (P5-B02)', async () => {
     const staffService = { create: jest.fn().mockResolvedValue({ id: 's1', _existingReturned: true }) };
     const prisma: any = { staffMember: { findFirst: jest.fn(), create: jest.fn() } };
-    const res: any = await svcWith(prisma, { staffService }).seedStaff('t1');
+    const res: any = await svcWith(prisma, { staffService }).seedStaff('t1', { userId: 'seed-actor', tenantId: 't1', role: 'USER' });
     expect(res.created).toBe(0);
     expect(res.existing).toBe(10);
     expect(staffService.create).toHaveBeenCalledTimes(10);
