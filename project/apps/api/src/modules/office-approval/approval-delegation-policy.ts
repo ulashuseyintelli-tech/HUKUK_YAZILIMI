@@ -1,5 +1,6 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
-import { Prisma, type ApprovalDelegation, type OfficeApprovalRequest } from '@prisma/client';
+import { FINANCIAL_CASE_CLOSE_STATUSES } from "../case-status/financial-case-close.constants";
+import { LegalCaseStatus, Prisma, type ApprovalDelegation, type OfficeApprovalRequest } from '@prisma/client';
 import { approvalIdentityCandidates, readApprovalPeople } from '../../common/approval-identity';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
@@ -9,7 +10,7 @@ import { clientCaseObjectScope } from '../client/client-object-scope';
 
 type Db = Prisma.TransactionClient;
 export const DELEGABLE_ACTIONS = ['EXPENSE_REQUEST_SEND', 'CHANGE_STATUS'] as const;
-type Request = { expiresAt?: Date | null } & Pick<OfficeApprovalRequest, 'id' | 'tenantId' | 'actionCode' | 'targetType' | 'targetRef' | 'requesterUserId'>;
+type Request = { expiresAt?: Date | null; savedIntent: unknown; payloadHash: string } & Pick<OfficeApprovalRequest, 'id' | 'tenantId' | 'actionCode' | 'targetType' | 'targetRef' | 'requesterUserId'>;
 
 export function isDelegable(request: Pick<Request, 'actionCode' | 'targetType'>) {
   return (request.actionCode === 'CHANGE_STATUS' && request.targetType === 'LegalCase') ||
@@ -20,7 +21,7 @@ export function isDelegable(request: Pick<Request, 'actionCode' | 'targetType'>)
 export async function lockApprovalPeople(tx: Db, tenantId: string, userIds: string[]) {
   const ids = [...new Set(userIds)];
   if (!ids.length) throw new ForbiddenException();
-  // Mevcut ayrıcalık yazıcısı önce işlemi yapanı kilitler. Döngü oluşmadan
+  // F04 kişi kilitlerini sıralar. Eski sürümlerle birlikte çalışırken olası ters sırada
   // yalnız bu üç kilit için beklemeyi sınırla, daha dar oturum sınırını genişletme.
   const [previous] = await tx.$queryRaw<{ setting: string }[]>`
     SELECT current_setting('lock_timeout') AS setting`;
@@ -127,7 +128,18 @@ export async function applicableDelegations(
   people?: Awaited<ReturnType<typeof readApprovalPeople>>,
 ) {
   const matches = new Map<string, ApprovalDelegation[]>();
-  const relevant = requests.filter(isDelegable);
+  // Yeni üretici mali kapanışları ayrı koda yönlendirir. Eski veya tutarsız
+  // kayıtların yalnız işlem koduna bakarak aynı yetkiyi kazanmasına izin verme.
+  const relevant = requests.filter(req => {
+    if (!isDelegable(req) || stableJsonHash(req.savedIntent) !== req.payloadHash) return false;
+    const intent = req.savedIntent as Record<string, unknown> | null;
+    if (req.actionCode === 'CHANGE_STATUS') {
+      const status = intent?.status;
+      return typeof status === 'string' && Object.values(LegalCaseStatus).includes(status as LegalCaseStatus)
+        && !FINANCIAL_CASE_CLOSE_STATUSES.has(status);
+    }
+    return intent?.version === 'EXPENSE_SEND_V1' && intent.expenseRequestId === req.targetRef;
+  });
   if (!rows.length || !relevant.length) return matches;
   const tenantId = relevant[0].tenantId;
   if (relevant.some(r => r.tenantId !== tenantId) || rows.some(r => r.tenantId !== tenantId)) throw new ForbiddenException();
@@ -169,7 +181,11 @@ export async function applicableDelegations(
   for (const req of relevant) {
     if (req.expiresAt && req.expiresAt <= rows[0].assessedAt) continue;
     const creator = req.targetType === 'ExpenseRequest' ? byId.get(req.targetRef)?.createdById : undefined;
-    if (req.targetType === 'ExpenseRequest' && !creator) continue;
+    if (req.targetType === 'ExpenseRequest') {
+      const expense = byId.get(req.targetRef);
+      const intent = req.savedIntent as Record<string, unknown>;
+      if (!creator || !expense || intent.caseId !== expense.caseId || intent.clientId !== expense.clientId) continue;
+    }
     const ids = new Set(accounts.independent(req.requesterUserId, creator === 'system' ? undefined : creator).map(u => u.id));
     const target = req.targetType + ':' + req.targetRef;
     matches.set(req.id, rows.filter(row => row.actionCodes.includes(req.actionCode) &&

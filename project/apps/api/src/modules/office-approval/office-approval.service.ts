@@ -127,8 +127,8 @@ export class OfficeApprovalService {
     if (existing?.status === OfficeApprovalStatus.PENDING_APPROVAL) return withAvailability(existing);
 
     // Gösterge ve hash, dış transaction yokken de ilk yazmadan (terminal anahtar CAS'ı dahil) önce hazırdır.
-    const state = (await readApprovalAvailability(db, [{ ...input, id: 'pending' }], input.requesterUserId, this.caseScope)).get('pending')!;
     const payloadHash = stableJsonHash(input.savedIntent);
+    const state = (await readApprovalAvailability(db, [{ ...input, payloadHash, id: 'pending' }], input.requesterUserId, this.caseScope)).get('pending')!;
     if (existing && input.idempotencyKey) {
       await db.officeApprovalRequest.updateMany({
         where: { id: existing.id, idempotencyKey: input.idempotencyKey },
@@ -469,10 +469,11 @@ export class OfficeApprovalService {
    *
    * /// <remarks>
    * /// Çağrıldığı yerler:
-   * ///  - OfficeApprovalController.detail() → GET /office-approvals/:id.
+   * ///  - OfficeApprovalController.detail() ve approve / reject / requestRevision / approveWithChanges / cancel ön kontrolü.
    * /// </remarks>
    */
   async getByIdForTenant(id: string, tenantId: string): Promise<OfficeApprovalRequest> {
+    if (!tenantId) throw new NotFoundException('Onay talebi bulunamadı.');
     const req = await this.prisma.officeApprovalRequest.findFirst({ where: { id, tenantId } });
     if (!req) throw new NotFoundException('Onay talebi bulunamadı.');
     return req;

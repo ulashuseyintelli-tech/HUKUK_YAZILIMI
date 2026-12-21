@@ -1,3 +1,6 @@
+import { OfficeApprovalExecutorService } from '../office-approval-executor.service';
+import { OfficeApprovalControlledExecutionService } from '../office-approval-controlled-execution.service';
+import { CaseStatusService } from '../../case-status/case-status.service';
 import { lockExecutionActorRows } from '../office-approval-execution-authority';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
@@ -107,7 +110,7 @@ describeDb('F05 süreli onay devri — gerçek JWT, Nest ve PostgreSQL', () => {
     await db.caseLawyer.createMany({ data: lawyers.map(l => ({ lawyerId: l.id, caseId })) });
     const pending = (actionCode = change, targetType = 'LegalCase', requesterUserId = requester, targetRef = caseId) =>
       approvals.createPendingRequest({
-        tenantId, actionCode, targetType, targetRef, requesterUserId, savedIntent: { status: 'HITAM' },
+        tenantId, actionCode, targetType, targetRef, requesterUserId, savedIntent: { status: 'ISLEMDE' },
         idempotencyKey: randomUUID(),
       });
     return { tenantId, officeId, caseId, actor, owner, delegate, requester, pending };
@@ -170,6 +173,8 @@ describeDb('F05 süreli onay devri — gerçek JWT, Nest ve PostgreSQL', () => {
     }
     for (const body of [
       grant(delegate, []), grant(delegate, [change, change]),
+      { ...grant(delegate), startsAt: '2026-01-01T10:00:00' },
+      { ...grant(delegate), startsAt: '2026-01-01T10:00:00.7777777777Z' },
       { ...grant(delegate), startsAt: iso(-60_000).replace('Z', '') },
       { ...grant(delegate), endsAt: iso(-1000) },
       { ...grant(delegate), endsAt: undefined }, { ...grant(delegate), endsAt: iso(-120_000) },
@@ -258,17 +263,38 @@ describeDb('F05 süreli onay devri — gerçek JWT, Nest ve PostgreSQL', () => {
   });
 
   it('masrafı oluşturanın diğer hesabı devreden veya devralansa karar verilemez', async () => {
-    const { owner, delegate, actor, pending, requester, tenantId, caseId } = await fixture();
+    const { owner, delegate, actor, requester, tenantId, caseId } = await fixture();
     const client = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'F05' } });
     await db.caseClient.create({ data: { caseId, clientId: client.id } });
     await delegateTo(owner, delegate, [send]);
     for (const createdById of [await actor(A), await actor(B)]) {
       const expense = await db.expenseRequest.create({ data: { tenantId, caseId, clientId: client.id, createdById, totalAmount: 1 } });
-      const row = await pending(send, 'ExpenseRequest', requester, expense.id);
+      const row = await approvals.createPendingRequest({
+        tenantId, actionCode: send, targetType: 'ExpenseRequest', targetRef: expense.id, requesterUserId: requester,
+        savedIntent: { version: 'EXPENSE_SEND_V1', expenseRequestId: expense.id, caseId, clientId: client.id, contentHash: 'a'.repeat(64) },
+      });
       expect((await get(delegate, detail(row.id))).status).toBe(404);
       expect([400, 403]).toContain((await approve(delegate, row.id)).status);
       expect((await db.expenseRequest.findUniqueOrThrow({ where: { id: expense.id } })).sentAt).toBeNull();
     }
+  });
+
+  it('masrafın güncel bağı ve kayıtlı niyeti uyuşmadığında devralan göremez veya karar veremez', async () => {
+    const { owner, delegate, requester, tenantId, caseId } = await fixture();
+    const client = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'F05' } });
+    await db.caseClient.create({ data: { caseId, clientId: client.id } });
+    await delegateTo(owner, delegate, [send]);
+    const expense = await db.expenseRequest.create({ data: { tenantId, caseId, clientId: client.id, createdById: requester, totalAmount: 1 } });
+    const intent = { version: 'EXPENSE_SEND_V1', expenseRequestId: expense.id, caseId, clientId: client.id, contentHash: 'a'.repeat(64) };
+    for (const field of ['expenseRequestId', 'clientId', 'caseId', 'version']) {
+      const row = await approvals.createPendingRequest({
+        tenantId, actionCode: send, targetType: 'ExpenseRequest', targetRef: expense.id, requesterUserId: requester,
+        savedIntent: { ...intent, [field]: randomUUID() },
+      });
+      expect((await get(delegate, detail(row.id))).status).toBe(404);
+      expect((await approve(delegate, row.id)).status).toBe(403);
+    }
+    expect((await get(delegate, inbox)).body.data).toEqual([]);
   });
 
   it('denetim yazılamazsa karar bütünüyle geri alınır; sonrasında devirle ret verebilir', async () => {
@@ -416,14 +442,96 @@ describeDb('F05 süreli onay devri — gerçek JWT, Nest ve PostgreSQL', () => {
     return false;
   }
 
-  it('rütbe yazıcısının ters sıradaki kilidi devirde kısmi karara veya deadlock hatasına yol açmaz', async () => {
+  it.each(['pending', 'approved'])('karar uçları başka büroda her durumda 404 döner (%s)', async stage => {
+    const a = await fixture();
+    const b = await fixture();
+    await delegateTo(a.owner, a.delegate);
+    const own = await a.pending();
+    if (stage === 'approved') expect((await approve(a.delegate, own.id)).status).toBe(201);
+    const outcomes = [];
+    for (const command of ['approve', 'reject', 'request-revision', 'approve-with-changes', 'cancel']) {
+      const data = command === 'cancel' ? {} : { note: 'test',
+        ...(command === 'approve-with-changes' && { replacementSavedIntent: { status: 'ACIZ' } }) };
+      const response = await post(b.owner, detail(own.id) + '/' + command, data);
+      outcomes.push(response.status);
+    }
+    expect(outcomes).toEqual([404, 404, 404, 404, 404]);
+    expect((await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: own.id } })).status)
+      .toBe(stage === 'approved' ? 'APPROVED' : 'PENDING_APPROVAL');
+  });
+
+  it('K4: devralan karar verir, kontrollü yürütmeyi tetikleyemez. İç yürütücü gerçek onaylayanı kaydeder', async () => {
+    const { owner, delegate, tenantId, caseId, pending } = await fixture();
+    await delegateTo(owner, delegate);
+    const req = await pending();
+    expect((await approve(delegate, req.id)).status).toBe(201);
+    const client = db as PrismaService;
+    const executor = new OfficeApprovalExecutorService(client, approvals, new CaseStatusService(client));
+    const controlled = new OfficeApprovalControlledExecutionService(client, approvals, executor);
+    const original = process.env.OFFICE_APPROVAL_CONTROLLED_EXECUTION_ENABLED;
+    try {
+      process.env.OFFICE_APPROVAL_CONTROLLED_EXECUTION_ENABLED = 'true';
+      await expect(controlled.execute(req.id, tenantId, delegate, 'USER')).rejects.toThrow('OFFICE_CONTROLLED_EXECUTION_ADMIN_REQUIRED');
+    } finally {
+      if (original === undefined) delete process.env.OFFICE_APPROVAL_CONTROLLED_EXECUTION_ENABLED;
+      else process.env.OFFICE_APPROVAL_CONTROLLED_EXECUTION_ENABLED = original;
+    }
+    expect(await db.caseStatusHistory.count({ where: { caseId } })).toBe(0);
+    const outcome = await executor.execute(req.id, tenantId, 'SYSTEM_CRON');
+    expect(outcome.executionStatus).toBe('SUCCEEDED');
+    expect(await db.caseStatusHistory.findMany({ where: { caseId } })).toEqual([
+      expect.objectContaining({ approvalRequestId: req.id, approvalAttempt: 0, changedById: delegate, toStatus: 'ISLEMDE' }),
+    ]);
+  });
+
+  it('Office kilidi beklenirken yeni devir iki kartın kilidini tutmaz', async () => {
+    const { owner, delegate, tenantId } = await fixture();
+    let creation!: Promise<number>;
+    const free = await db.$transaction(async tx => {
+      const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`
+        SELECT pg_backend_pid() AS pid FROM "Office" WHERE "tenantId" = ${tenantId} FOR UPDATE`;
+      creation = post(owner, route, grant(delegate)).then(r => r.status);
+      expect(await blockedBy(pid)).toBe(true);
+      return db.$transaction(async probe => {
+        const cards = await probe.$queryRaw<{ id: string }[]>`
+          SELECT id FROM "Lawyer" WHERE "tenantId" = ${tenantId} AND "userId" IN (${owner}, ${delegate})
+          ORDER BY id FOR UPDATE SKIP LOCKED`;
+        return cards.length;
+      });
+    });
+    expect(await creation).toBe(201);
+    expect(free).toBe(2);
+  });
+
+  it('F04 sıralı kişi kilidinde bekleyen karar rütbe kaybını yeniden denetler', async () => {
+    const { owner, delegate, requester, pending, tenantId } = await fixture();
+    await delegateTo(owner, delegate);
+    const row = await pending();
+    let decision!: Promise<number>;
+    const waited = await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "Lawyer" WHERE "tenantId" = ${tenantId}
+        AND "userId" IN (${requester}, ${owner}) ORDER BY id FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM "User" WHERE "tenantId" = ${tenantId} AND id = ${requester} FOR SHARE`;
+      const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      decision = approve(delegate, row.id).then(r => r.status);
+      const blocked = await blockedBy(pid);
+      await tx.lawyer.update({ where: { userId: owner }, data: { lawyerRank: 'LAWYER' } });
+      return blocked;
+    });
+    expect(waited).toBe(true);
+    expect(await decision).toBe(403);
+    expect((await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: row.id } })).status).toBe('PENDING_APPROVAL');
+    expect(await db.auditLog.count({ where: { tenantId, entityId: row.id, action: 'OFFICE_APPROVAL_APPROVED' } })).toBe(0);
+  });
+
+  it('eski bir yazıcının sentetik ters kilidi devirde kısmi karara veya deadlock hatasına yol açmaz', async () => {
     const { owner, delegate, requester, pending, tenantId } = await fixture();
     await db.lawyer.update({ where: { userId: requester }, data: { lawyerRank: 'PARTNER' } });
     await delegateTo(owner, delegate);
     const row = await pending();
     let decision!: Promise<number>;
     const waited = await db.$transaction(async tx => {
-      // LawyerService.update önce değiştiren PARTNER'ı, sonra güncellediği kartı kilitler.
+      // F04 öncesi ters sıra simülasyonu. Güncel LawyerService iki kartı sıralı kilitler.
       await lockExecutionActorRows(tx, requester);
       const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
       decision = approve(delegate, row.id).then(r => r.status);
@@ -502,5 +610,31 @@ describeDb('F05 süreli onay devri — gerçek JWT, Nest ve PostgreSQL', () => {
     expect(await db.auditLog.count({ where: { tenantId, entityId: row.id, action: 'OFFICE_APPROVAL_APPROVED' } }))
       .toBe(revokeFirst ? 0 : 1);
     expect((await get(delegate, inbox)).status).toBe(403);
+  });
+  it.each(['HITAM', 'INFAZ', 'MUVEKKILE_IADE', 'ACIZ', 'BATAK', 'MAHSUP', 'TEMLIK', 'UNKNOWN', null])(
+    'eski CHANGE_STATUS mali veya geçersiz durumla devir kapsamına girmez (%s)', async status => {
+      const { owner, delegate, tenantId, requester, caseId } = await fixture();
+      await delegateTo(owner, delegate);
+      const req = await approvals.createPendingRequest({
+        tenantId, requesterUserId: requester, targetType: 'LegalCase', targetRef: caseId,
+        actionCode: change, savedIntent: { status }, idempotencyKey: randomUUID(),
+      });
+      expect(req).toMatchObject({ independentApproverCount: 1 });
+      expect((await get(delegate, inbox)).body.data).toEqual([]);
+      expect((await get(delegate, detail(req.id))).status).toBe(404);
+      expect((await approve(delegate, req.id)).status).toBe(403);
+      expect((await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: req.id } })).status).toBe('PENDING_APPROVAL');
+      expect(await db.caseStatusHistory.count({ where: { caseId } })).toBe(0);
+    },
+  );
+
+  it('niyet bağı bozulmuş devir listeye ve detaya alınmaz', async () => {
+    const { owner, delegate, pending } = await fixture();
+    await delegateTo(owner, delegate);
+    const req = await pending();
+    await db.officeApprovalRequest.update({ where: { id: req.id }, data: { savedIntent: { status: 'DERKENAR' } } });
+    expect((await get(delegate, inbox)).body.data).toEqual([]);
+    expect((await get(delegate, detail(req.id))).status).toBe(404);
+    expect((await approve(delegate, req.id)).status).toBe(403);
   });
 });

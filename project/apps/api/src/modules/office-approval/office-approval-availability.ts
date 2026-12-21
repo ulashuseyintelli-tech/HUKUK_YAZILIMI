@@ -9,7 +9,7 @@ import { isDomainOwnedApprovalActionCode } from './office-approval-domain-owners
 import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
 
 export type Availability = { independentApproverCount: number; canDecide: boolean; canCancel: boolean; viaDelegation?: true };
-type Pending = Pick<OfficeApprovalRequest, 'id' | 'tenantId' | 'requesterUserId' | 'actionCode' | 'targetRef' | 'targetType'>;
+type Pending = { savedIntent: unknown; payloadHash: string; expiresAt?: Date | null } & Pick<OfficeApprovalRequest, 'id' | 'tenantId' | 'requesterUserId' | 'actionCode' | 'targetRef' | 'targetType'>;
 type Candidate = {
   tenantId: string | null; isActive: boolean; staffMember: unknown;
   lawyer: { lawyerRank: string; canApproveOfficeActions: boolean } | null;

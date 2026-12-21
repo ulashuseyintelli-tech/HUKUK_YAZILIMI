@@ -128,9 +128,11 @@ export class OfficeApprovalController {
   @Post(':id/approve')
   async approve(
     @CurrentUser('id') actorUserId: string,
+    @CurrentUser('tenantId') tenantId: string,
     @Param('id') id: string,
     @Body() dto: ApproveOfficeApprovalDto,
   ) {
+    await this.service.getByIdForTenant(id, tenantId);
     const r = await this.service.approve(id, actorUserId, dto.note);
     return { success: true, data: await this.presentDetail(r, {
         actorUserId,
@@ -144,9 +146,11 @@ export class OfficeApprovalController {
   @Post(':id/reject')
   async reject(
     @CurrentUser('id') actorUserId: string,
+    @CurrentUser('tenantId') tenantId: string,
     @Param('id') id: string,
     @Body() dto: RejectOfficeApprovalDto,
   ) {
+    await this.service.getByIdForTenant(id, tenantId);
     const r = await this.service.reject(id, actorUserId, dto.note);
     return { success: true, data: await this.presentDetail(r, {
         actorUserId,
@@ -160,9 +164,11 @@ export class OfficeApprovalController {
   @Post(':id/request-revision')
   async requestRevision(
     @CurrentUser('id') actorUserId: string,
+    @CurrentUser('tenantId') tenantId: string,
     @Param('id') id: string,
     @Body() dto: RequestRevisionOfficeApprovalDto,
   ) {
+    await this.service.getByIdForTenant(id, tenantId);
     const r = await this.service.requestRevision(id, actorUserId, dto.note);
     return { success: true, data: await this.presentDetail(r, {
         actorUserId,
@@ -176,9 +182,11 @@ export class OfficeApprovalController {
   @Post(':id/approve-with-changes')
   async approveWithChanges(
     @CurrentUser('id') actorUserId: string,
+    @CurrentUser('tenantId') tenantId: string,
     @Param('id') id: string,
     @Body() dto: ApproveWithChangesOfficeApprovalDto,
   ) {
+    await this.service.getByIdForTenant(id, tenantId);
     const r = await this.service.approveWithChanges(id, actorUserId, dto.replacementSavedIntent, dto.note);
     return { success: true, data: await this.presentDetail(r, {
         actorUserId,
@@ -190,7 +198,12 @@ export class OfficeApprovalController {
 
   // Cancel — YALNIZ requester (servis ForbiddenException ile enforce); PENDING dışında 409. Execution yok.
   @Post(':id/cancel')
-  async cancel(@CurrentUser('id') actorUserId: string, @Param('id') id: string) {
+  async cancel(
+    @CurrentUser('id') actorUserId: string,
+    @CurrentUser('tenantId') tenantId: string,
+    @Param('id') id: string,
+  ) {
+    await this.service.getByIdForTenant(id, tenantId);
     const r = await this.service.cancel(id, actorUserId);
     return {
       success: true,

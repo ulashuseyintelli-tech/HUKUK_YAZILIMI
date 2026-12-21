@@ -22,7 +22,7 @@ function requireActor(tenantId: string, actorUserId: string) {
   if (!tenantId || !actorUserId) throw new ForbiddenException('Yetkiniz yok');
 }
 
-export const WITH_TIME_ZONE = /T.*(?:Z|[+-]\d{2}:?\d{2})$/;
+export const WITH_TIME_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})$/;
 
 function timestamp(value: string) {
   // Saat dilimi belirtilmeyen zamanı sunucunun yerel saatine göre yorumlama.
@@ -105,6 +105,9 @@ export class ApprovalDelegationManagementService {
     if (endsAt <= startsAt) throw new BadRequestException('Bitiş başlangıçtan sonra olmalıdır.');
 
     return this.prisma.$transaction(async tx => {
+      // Office FK kontrolünü kişi kilitlerinden önce al. Ayrılış Office FOR UPDATE ile başlar.
+      const office = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Office" WHERE "tenantId" = ${tenantId} FOR KEY SHARE`;
+      if (!office.length) throw new NotFoundException('Büro bulunamadı.');
       const ids = [actorUserId, delegateUserId];
       // İki tarafın kilidi aynı çiftin eşzamanlı isteklerini de sıraya alır.
       await lockApprovalPeople(tx, tenantId, ids);
