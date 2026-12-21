@@ -58,7 +58,15 @@ import {
   stageExpenseRequestFingerprint,
 } from './stage-expense-idempotency';
 
-import { loadExpenseTargetStatus, resolveExpenseTarget } from './expense-target';
+import { EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED, loadExpenseTargetStatus, resolveExpenseTarget } from './expense-target';
+import {
+  AUTOMATIC_EXPENSE_SET_UNEXPECTED_FAILURE,
+  AUTOMATION_TRANSITION_NOT_FOUND,
+  AutomaticExpenseSetGap,
+  AutomaticExpenseSetStatus,
+  AutomationExpenseSetMarker,
+  readAutomationExpenseSetMarker,
+} from './automatic-stage-expense-set';
 import { fingerprintDueDate, manualExpenseRequestFingerprint, packageExpenseRequestFingerprint } from './user-expense-idempotency';
 
 const OPENING_EXPENSE_ALREADY_CREATED = 'Bu takip için açılış masrafları zaten oluşturulmuş';
@@ -880,6 +888,121 @@ export class ExpenseRequestService {
       // Eklemeli alan: yalnız e-posta denemesi başarısız olmuş ve talep hâlâ gönderilmemişse yanıtta yer alır
       ...(openingRequestEmail ? { openingRequestEmail } : {}),
     };
+  }
+
+  /**
+   * Otomatik masraf setlerinden OLUŞMAMIŞ olanlar ve nedeni (SALT OKUMA; karar okuma anındaki dosya durumundan türetilir).
+   *
+   * - Aşama seti: aşama geçişi satırı (`CaseLifecycle`, `metadata.automationExpenseSet`) bir set bekliyor ve o setin istek
+   *   anahtarıyla kayıtlı talep yoksa eksiktir. İşaretsiz (eski) geçişler sayılmaz; iptal edilmiş talep "eksik" değildir.
+   * - Açılış seti: dosyada hiç (iptal edilmemiş) masraf talebi yokken ve neden belirlenebiliyorsa (hedef / matrah) bildirilir.
+   * Neden sırası yazım yolundaki denetim sırasıdır: alacaklı yok → hedef seçimi gerekli → dövizli matrah → beklenmeyen hata.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseRequestController.getAutomaticExpenseSetStatus() → GET /expense-requests/case/:caseId/automatic-sets
+   * </remarks>
+   */
+  async getAutomaticExpenseSetStatus(caseId: string, tenantId: string): Promise<AutomaticExpenseSetStatus> {
+    const caseItem = await this.prisma.case.findFirst({
+      where: { id: caseId, tenantId },
+      select: { currency: true, claimItems: { where: { itemType: 'PRINCIPAL' }, select: { currency: true } } },
+    });
+    if (!caseItem) {
+      throw new NotFoundException('Takip bulunamadı');
+    }
+
+    const [target, lifecycles, openingRequest, activeExpenseRequestCount, openingBasis] = await Promise.all([
+      loadExpenseTargetStatus(this.prisma, caseId, tenantId),
+      this.prisma.caseLifecycle.findMany({
+        where: { caseId, case: { tenantId } },
+        orderBy: { createdAt: 'desc' },
+        take: 500,
+        select: { id: true, metadata: true, createdAt: true },
+      }),
+      this.prisma.expenseRequest.findFirst({ where: { caseId, tenantId, stageCode: 'OPENING', status: { not: 'CANCELLED' } }, select: { id: true } }),
+      this.prisma.expenseRequest.count({ where: { caseId, tenantId, status: { not: 'CANCELLED' } } }),
+      this.evaluateOpeningExpenseBasisForCase(caseId, tenantId),
+    ]);
+
+    const expected = lifecycles
+      .map((row) => ({ row, marker: readAutomationExpenseSetMarker(row) }))
+      .filter((entry): entry is { row: typeof lifecycles[number]; marker: AutomationExpenseSetMarker } => entry.marker !== null);
+    const written = expected.length === 0 ? [] : await this.prisma.expenseRequest.findMany({
+      where: { tenantId, idempotencyKey: { in: expected.map((entry) => entry.marker.idempotencyKey) } },
+      select: { idempotencyKey: true },
+    });
+    const writtenKeys = new Set(written.map((row) => row.idempotencyKey));
+
+    const targetGap = !target.available
+      ? { reasonCode: EXPENSE_TARGET_MISSING, message: 'Alacaklı ilişkisi eksik: dosyaya bağlı uygun alacaklı müvekkil yok. Önce dosyaya alacaklı müvekkil ekleyin.', creatable: false }
+      : target.selectionRequired
+        ? { reasonCode: EXPENSE_TARGET_REQUIRED, message: 'Hedef seçimi gerekli: dosyada birden fazla alacaklı var. Masrafın isteneceği müvekkili seçip seti oluşturun.', creatable: true }
+        : null;
+
+    const gaps: AutomaticExpenseSetGap[] = [];
+    if (!openingRequest && activeExpenseRequestCount === 0) {
+      const openingGap = targetGap ?? (openingBasis.calculable ? null : { reasonCode: openingBasis.reasonCode, message: openingBasis.message, creatable: false });
+      if (openingGap) {
+        gaps.push({ kind: 'OPENING', stageCode: 'OPENING', stageName: EXPENSE_SET_TEMPLATES.OPENING.name, ...openingGap });
+      }
+    }
+    for (const { row, marker } of expected) {
+      if (writtenKeys.has(marker.idempotencyKey)) continue;
+      const template = EXPENSE_SET_TEMPLATES[marker.stageCode as keyof typeof EXPENSE_SET_TEMPLATES];
+      if (!template || template.code === 'OPENING') continue;
+      const basis = evaluateStageExpenseBasis(template, {
+        caseCurrency: caseItem.currency,
+        basisRecordCurrencies: caseItem.claimItems.map((item) => item.currency),
+      });
+      const gap = targetGap
+        ?? (basis.calculable ? null : { reasonCode: basis.reasonCode, message: basis.message, creatable: false })
+        ?? {
+          reasonCode: AUTOMATIC_EXPENSE_SET_UNEXPECTED_FAILURE,
+          message: 'Otomatik masraf seti beklenmeyen bir hata nedeniyle oluşturulmadı. Seti buradan oluşturabilirsiniz.',
+          creatable: true,
+        };
+      gaps.push({ kind: 'STAGE_TRANSITION', stageCode: template.code, stageName: template.name, transitionId: row.id, occurredAt: row.createdAt, ...gap });
+    }
+
+    return {
+      caseId,
+      target: { available: target.available, selectionRequired: target.selectionRequired, candidates: target.candidates },
+      gaps,
+    };
+  }
+
+  /**
+   * Oluşmamış otomatik aşama setini KULLANICI oluşturur: istek anahtarı kullanıcıdan alınmaz, aşama geçişi satırından
+   * türetilir (otomasyonun kullandığı anahtarın aynısı) → aynı geçiş için otomasyon ve kullanıcı toplamda TEK set yazar;
+   * tekrar `idempotentReplay: true` döner. Geçiş bu büronun bu dosyasına ait ve bu aşama setini bekliyor olmalıdır.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseRequestController.createStageExpenses() → POST /expense-requests/case/:caseId/stage/:stageCode (`automationTransitionId` ile)
+   * </remarks>
+   */
+  async createStageExpenseSetForTransition(
+    caseId: string,
+    stageCode: string,
+    tenantId: string,
+    userId: string,
+    transitionId: unknown,
+    clientId?: unknown,
+  ) {
+    const notFound = () => new NotFoundException({ code: AUTOMATION_TRANSITION_NOT_FOUND, message: 'Bu dosyada bu masraf setini bekleyen aşama geçişi bulunamadı.' });
+    if (typeof transitionId !== 'string' || !transitionId.trim()) {
+      throw new BadRequestException({ code: AUTOMATION_TRANSITION_NOT_FOUND, message: 'automationTransitionId metin olmalıdır' });
+    }
+    const lifecycle = await this.prisma.caseLifecycle.findFirst({
+      where: { id: transitionId.trim(), caseId, case: { tenantId } },
+      select: { id: true, metadata: true },
+    });
+    const marker = lifecycle ? readAutomationExpenseSetMarker(lifecycle) : null;
+    if (!marker || marker.stageCode !== stageCode || stageCode === 'OPENING') {
+      throw notFound();
+    }
+    return this.createStageExpenseSet(caseId, stageCode, tenantId, userId, { idempotencyKey: marker.idempotencyKey, clientId });
   }
 
   /**

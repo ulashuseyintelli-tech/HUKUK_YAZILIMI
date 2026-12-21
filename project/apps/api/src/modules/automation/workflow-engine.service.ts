@@ -16,6 +16,7 @@ import { ActionCode } from "../policy-engine/types/action-code.enum";
 import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { sumConfirmedCollections } from "../../common/collection-confirmed.util";
 import { claimNotificationEvent, eventIdempotencyKey } from "./event-consumption";
+import { automationExpenseSetMetadata, stageTransitionIdempotencyKey } from "../expense-request/automatic-stage-expense-set";
 
 // Workflow stage to expense stage code mapping
 const STAGE_TO_EXPENSE_CODE: Partial<Record<WorkflowStage, string>> = {
@@ -388,7 +389,9 @@ export class WorkflowEngine {
       });
 
       if (rule.nextStage) {
-        await this.applyStageChangeInTx(tx, caseId, tenantId, rule.nextStage, rule.reason);
+        // Geçiş satırı beklenen masraf setini ve olayın istek anahtarını taşır (set yazılamadıysa Finans bölümünde görünür).
+        await this.applyStageChangeInTx(tx, caseId, tenantId, rule.nextStage, rule.reason,
+          expenseStageCode ? { stageCode: expenseStageCode, idempotencyKey: eventIdempotencyKey(rule.action, eventRef.id) } : undefined);
       }
 
       await tx.case.update({
@@ -448,6 +451,7 @@ export class WorkflowEngine {
     tenantId: string,
     newStage: WorkflowStage,
     reason: string,
+    expenseSet?: { stageCode: string; idempotencyKey: string },
   ): Promise<void> {
     const caseRow = await tx.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } });
     if (!caseRow) {
@@ -461,6 +465,7 @@ export class WorkflowEngine {
         action: `Aşama değişikliği: ${newStage}`,
         description: reason,
         triggeredBy: TriggerType.AUTO,
+        ...(expenseSet ? { metadata: automationExpenseSetMetadata(expenseSet.stageCode, expenseSet.idempotencyKey) as Prisma.InputJsonValue } : {}),
       },
     });
   }
@@ -484,7 +489,9 @@ export class WorkflowEngine {
       throw new NotFoundException("Dosya bulunamadı");
     }
 
-    await this.prisma.$transaction([
+    // Aşama masraf seti bekleyen geçiş, beklenen seti kendi satırında taşır; setin istek anahtarı bu satırın kimliğinden türetilir.
+    const expenseStageCode = STAGE_TO_EXPENSE_CODE[newStage];
+    const [, lifecycle] = await this.prisma.$transaction([
       this.prisma.case.update({
         where: { id: caseId },
         data: { workflowStage: newStage },
@@ -496,6 +503,7 @@ export class WorkflowEngine {
           action: `Aşama değişikliği: ${newStage}`,
           description: reason,
           triggeredBy: triggerType,
+          ...(expenseStageCode ? { metadata: automationExpenseSetMetadata(expenseStageCode) as Prisma.InputJsonValue } : {}),
         },
       }),
     ]);
@@ -503,13 +511,14 @@ export class WorkflowEngine {
     this.logger.log(`Case ${caseId} stage updated to ${newStage}`);
 
     // Aşama değişikliğinde otomatik masraf seti oluştur (arka planda)
-    // NOT: bu çağrı istek anahtarı (idempotencyKey) GÖNDERMEZ → aşama masraf seti mükerrer korumasının DIŞINDADIR
-    // (aynı aşama değişimi tekrar işlenirse ikinci talep yazılabilir); anahtarlı koruma yalnız POST .../stage/:stageCode
-    // çağıranlarındadır. Bu yolun mükerrer kuralı ayrı owner kararıdır.
-    const expenseStageCode = STAGE_TO_EXPENSE_CODE[newStage];
+    // İstek anahtarı AYNI transaction'da yazılan geçiş satırının kimliğine bağlıdır: aynı geçiş için tek set (yeniden deneme
+    // ya da kullanıcının Finans bölümünden tamamlaması ikinci talep yazmaz). Hedefi otomasyon SEÇMEZ: çok alacaklı /
+    // alacaklısız dosyada set yazılmaz, neden Finans bölümünde okunur.
     if (expenseStageCode && caseData?.tenantId) {
       this.expenseRequestService
-        .createStageExpenseSet(caseId, expenseStageCode, caseData.tenantId, 'system')
+        .createStageExpenseSet(caseId, expenseStageCode, caseData.tenantId, 'system', {
+          idempotencyKey: stageTransitionIdempotencyKey(lifecycle.id),
+        })
         .then(() => {
           this.logger.log(`Otomatik ${expenseStageCode} masrafları oluşturuldu: ${caseId}`);
         })

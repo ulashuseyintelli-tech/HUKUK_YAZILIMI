@@ -339,6 +339,11 @@ src/modules/expense-request/__tests__/stage-expense-idempotency.http.db-gated.in
 #   automation: oneki uc kullanici ucunda 400; iki mesru anahtar iki talep. Paket yolunda kalem satiri sifir kalir.
 #   RED olculdu: duzeltmesiz denetleyiciyle ayni govde 3 talep yaziyor, anahtarsiz istek 201 donuyordu.
 src/modules/expense-request/__tests__/user-expense-idempotency.http.db-gated.integration.spec.ts
+# F06 R03 PR-2 — otomatik asama masraf seti: istek anahtari asama gecisi satirina (CaseLifecycle) baglidir (ayni gecis tek set);
+#   otomasyon hedef secmez; olusmayan set GET .../automatic-sets ile neden koduyla okunur (hedef secimi gerekli / alacakli
+#   iliskisi eksik / dovizli matrah / beklenmeyen hata) ve ayni gecis icin kullanici tarafindan tek kez tamamlanir; olay
+#   yolunda gecis satiri olayin anahtarini tasir; baska buro 404, VIEWER yazamaz; isaretsiz eski gecis eksik sayilmaz.
+src/modules/expense-request/__tests__/automatic-stage-expense-set.http.db-gated.integration.spec.ts
 src/modules/group/__tests__/group-task-tenant-boundary.http.db-gated.integration.spec.ts
 src/modules/greeting/__tests__/configuration-write-boundary.http.db-gated.integration.spec.ts
 src/modules/expense-request/expense-payment-atomic.db-gated.integration.spec.ts

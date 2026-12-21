@@ -1,0 +1,362 @@
+// CaseModule grafiği `pdf-poppler`'ı yükler; paket Linux'ta yükleme anında process.exit(1) verir.
+jest.mock('pdf-poppler', () => ({
+  convert: async () => {
+    throw new Error('pdf-poppler is stubbed in unit tests');
+  },
+}));
+
+import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { AuthGuard } from '@nestjs/passport';
+import { SchedulerRegistry } from '@nestjs/schedule';
+import { Test } from '@nestjs/testing';
+import { PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import * as request from 'supertest';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { StorageModule } from '../../../common/storage/storage.module';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { AutomationModule } from '../../automation/automation.module';
+import { eventIdempotencyKey } from '../../automation/event-consumption';
+import { WorkflowEngine } from '../../automation/workflow-engine.service';
+import { CaseModule } from '../../case/case.module';
+import { ErrorLogModule } from '../../error-log/error-log.module';
+import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
+import { automationExpenseSetMetadata, stageTransitionIdempotencyKey } from '../automatic-stage-expense-set';
+import { ExpenseRequestService } from '../expense-request.service';
+
+/**
+ * Otomatik aşama masraf seti — aşama geçişine bağlı istek anahtarı ve Finans bölümü görünürlüğü (F06 R03 PR-2).
+ * GERÇEK HTTP + disposable PostgreSQL; veriler sentetiktir.
+ *
+ * Ölçülen kusur: `WorkflowEngine.updateCaseStage` aşama masraf setini anahtarsız ve arka planda yazıyordu; aynı geçiş yeniden
+ * işlenirse ikinci talep yazılabiliyordu ve set yazılamadığında (çok alacaklı, alacaklısız, dövizli matrah, hata) neden yalnız
+ * günlükte kalıyordu.
+ *
+ * Sözleşme: anahtar, aşama değişikliğiyle aynı transaction'da yazılan geçiş satırına bağlıdır; otomasyon hedef SEÇMEZ;
+ * oluşmayan set dosyanın Finans bölümünde neden koduyla okunur ve aynı geçiş için kullanıcı tarafından tek kez tamamlanır.
+ */
+const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !TEST_DB_URL) {
+  throw new Error('AUTOMATIC-STAGE-EXPENSE-SET DB gate blocked: CI requires an approved TEST_DATABASE_URL.');
+}
+const describeWithDisposableDb = TEST_DB_URL ? describe : describe.skip;
+
+class DbUserIdentityGuard implements CanActivate {
+  constructor(private readonly db: () => PrismaClient) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const req = context.switchToHttp().getRequest();
+    const user = await this.db().user.findUnique({ where: { id: String(req.headers['x-test-user-id']) }, include: { tenant: true } });
+    if (!user || !user.isActive) throw new UnauthorizedException();
+    req.user = user;
+    return true;
+  }
+}
+
+describeWithDisposableDb('Otomatik aşama masraf seti — geçişe bağlı anahtar ve görünürlük (HTTP + disposable PostgreSQL)', () => {
+  jest.setTimeout(300_000);
+
+  let prisma: PrismaClient;
+  let app: INestApplication;
+  let engine: WorkflowEngine;
+  let expense: ExpenseRequestService;
+  let tenantId: string;
+  let otherTenantId: string;
+  let adminId: string;
+  let viewerId: string;
+  let otherAdminId: string;
+  let clientA: string;
+  let clientB: string;
+  const suffix = randomUUID().slice(0, 8);
+
+  beforeAll(async () => {
+    prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+    await prisma.$connect();
+    const identity = new DbUserIdentityGuard(() => prisma);
+    const moduleRef = await Test.createTestingModule({
+      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), StorageModule, ErrorLogModule, MetricsRegistryModule, CaseModule, AutomationModule],
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue(identity)
+      .overrideGuard(AuthGuard('jwt'))
+      .useValue(identity)
+      .compile();
+    app = moduleRef.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    await app.init();
+    await app.listen(0, '127.0.0.1');
+    for (const job of app.get(SchedulerRegistry, { strict: false }).getCronJobs().values()) job.stop();
+    engine = app.get(WorkflowEngine);
+    expense = app.get(ExpenseRequestService, { strict: false });
+
+    tenantId = `test-ci-ases-${suffix}`;
+    otherTenantId = `test-ci-ases-b-${suffix}`;
+    await prisma.tenant.create({ data: { id: tenantId, name: 'CI ASES', slug: tenantId } });
+    await prisma.tenant.create({ data: { id: otherTenantId, name: 'CI ASES B', slug: otherTenantId } });
+    const user = (tenant: string, label: string, role: 'ADMIN' | 'VIEWER') =>
+      prisma.user.create({ data: { tenantId: tenant, email: `${label}-${suffix}@example.test`, name: label, surname: 'ASES', role } });
+    adminId = (await user(tenantId, 'admin', 'ADMIN')).id;
+    viewerId = (await user(tenantId, 'viewer', 'VIEWER')).id;
+    otherAdminId = (await user(otherTenantId, 'admin-b', 'ADMIN')).id;
+    const client = (label: string) => prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: label, displayName: label } });
+    clientA = (await client('Sentetik alacaklı A')).id;
+    clientB = (await client('Sentetik alacaklı B')).id;
+  });
+
+  afterAll(async () => {
+    await app.close();
+    for (const id of [tenantId, otherTenantId]) {
+      await prisma.auditLog.deleteMany({ where: { tenantId: id } });
+      await prisma.tenant.delete({ where: { id } });
+    }
+    expect(await prisma.tenant.count({ where: { id: { in: [tenantId, otherTenantId] } } })).toBe(0);
+    await prisma.$disconnect();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const http = () => request(app.getHttpServer());
+  const status = (caseId: string, userId = adminId) => http().get(`/expense-requests/case/${caseId}/automatic-sets`).set('x-test-user-id', userId);
+  const complete = (caseId: string, stageCode: string, body: Record<string, unknown>, userId = adminId) =>
+    http().post(`/expense-requests/case/${caseId}/stage/${stageCode}`).set('x-test-user-id', userId).send(body);
+
+  const openCase = async (label: string, creditors: string[], currency = 'TRY'): Promise<string> => {
+    const row = await prisma.case.create({ data: { tenantId, fileNumber: `CI-ASES-${label}-${suffix}`, type: 'GENERAL_EXECUTION', currency } });
+    for (const clientId of creditors) await prisma.caseClient.create({ data: { caseId: row.id, clientId } });
+    return row.id;
+  };
+
+  /** Aşamayı otomasyon yoluyla değiştirir ve arka plandaki masraf seti denemesinin SONUÇLANMASINI bekler (boş kanıt olmasın). */
+  const advance = async (caseId: string, stage: 'ENFORCEMENT' | 'SEIZURE' | 'SALE_REQUEST') => {
+    const spy = jest.spyOn(expense, 'createStageExpenseSet');
+    const before = spy.mock.results.length;
+    await engine.updateCaseStage(caseId, tenantId, stage, 'sentetik geçiş');
+    expect(spy.mock.results.length).toBe(before + 1);
+    await Promise.resolve(spy.mock.results[before].value).catch(() => undefined);
+    const lifecycle = await prisma.caseLifecycle.findFirstOrThrow({ where: { caseId, stage }, orderBy: { createdAt: 'desc' } });
+    return { transitionId: lifecycle.id, key: stageTransitionIdempotencyKey(lifecycle.id), keyArg: (spy.mock.calls[before][4] as { idempotencyKey?: string }).idempotencyKey };
+  };
+  const setsOf = (caseId: string) => prisma.expenseRequest.findMany({ where: { caseId }, orderBy: { createdAt: 'asc' } });
+  const stageGaps = async (caseId: string) => ((await status(caseId)).body.gaps as Array<Record<string, unknown>>).filter((gap) => gap.kind === 'STAGE_TRANSITION');
+
+  describe('anahtar aşama geçişine bağlıdır', () => {
+    it('tek alacaklı: set geçiş satırının anahtarıyla yazılır; aynı geçişin yeniden denemesi ikinci talep yazmaz; eksik set görünmez', async () => {
+      const caseId = await openCase('tek', [clientA]);
+
+      const { transitionId, key, keyArg } = await advance(caseId, 'ENFORCEMENT');
+
+      expect(keyArg).toBe(key);
+      expect(key).toBe(`automation:STAGE_TRANSITION:${transitionId}`);
+      const [set, ...rest] = await setsOf(caseId);
+      expect(rest).toEqual([]);
+      expect({ key: set.idempotencyKey, stageCode: set.stageCode, clientId: set.clientId, createdById: set.createdById }).toEqual({ key, stageCode: 'RE_NOTIFICATION', clientId: clientA, createdById: 'system' });
+
+      const retried = await expense.createStageExpenseSet(caseId, 'RE_NOTIFICATION', tenantId, 'system', { idempotencyKey: key });
+      expect({ id: retried.id, replay: (retried as { idempotentReplay?: boolean }).idempotentReplay }).toEqual({ id: set.id, replay: true });
+      expect(await setsOf(caseId)).toHaveLength(1);
+      expect((await status(caseId)).body).toMatchObject({ caseId, gaps: [] });
+    });
+
+    it('iki AYRI geçiş (aynı aşamaya iki kez): her geçiş kendi anahtarıyla bir set yazar', async () => {
+      const caseId = await openCase('iki-gecis', [clientA]);
+
+      const first = await advance(caseId, 'ENFORCEMENT');
+      const second = await advance(caseId, 'ENFORCEMENT');
+
+      expect(first.key).not.toBe(second.key);
+      expect((await setsOf(caseId)).map((set) => set.idempotencyKey).sort()).toEqual([first.key, second.key].sort());
+    });
+
+    it('masraf seti beklemeyen aşama (PARTIAL_PAYMENT): geçiş satırı işaret taşımaz, set denenmez', async () => {
+      const caseId = await openCase('eslemesiz', [clientA]);
+      const spy = jest.spyOn(expense, 'createStageExpenseSet');
+
+      await engine.updateCaseStage(caseId, tenantId, 'PARTIAL_PAYMENT', 'sentetik geçiş');
+
+      expect(spy).not.toHaveBeenCalled();
+      expect((await prisma.caseLifecycle.findFirstOrThrow({ where: { caseId } })).metadata).toBeNull();
+      expect(await stageGaps(caseId)).toEqual([]);
+    });
+  });
+
+  describe('otomasyon hedef seçmez; oluşmayan set neden koduyla okunur ve aynı ekrandan tamamlanır', () => {
+    it('HEDEF SEÇİMİ GEREKLİ (iki alacaklı): set yazılmaz; neden + adaylar okunur; hedef seçilerek geçişin anahtarıyla TEK set oluşur', async () => {
+      const caseId = await openCase('iki-alacakli', [clientA, clientB]);
+      const { transitionId, key } = await advance(caseId, 'ENFORCEMENT');
+      expect(await setsOf(caseId)).toEqual([]);
+
+      const read = await status(caseId);
+      expect(read.status).toBe(200);
+      expect(read.body.target).toEqual({ available: true, selectionRequired: true, candidates: [{ clientId: clientA, name: 'Sentetik alacaklı A' }, { clientId: clientB, name: 'Sentetik alacaklı B' }].sort((x, y) => x.clientId.localeCompare(y.clientId)) });
+      expect(read.body.gaps).toEqual([
+        expect.objectContaining({ kind: 'OPENING', stageCode: 'OPENING', reasonCode: 'EXPENSE_TARGET_REQUIRED', creatable: true }),
+        expect.objectContaining({ kind: 'STAGE_TRANSITION', stageCode: 'RE_NOTIFICATION', transitionId, reasonCode: 'EXPENSE_TARGET_REQUIRED', creatable: true }),
+      ]);
+
+      const withoutTarget = await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: transitionId });
+      expect({ status: withoutTarget.status, code: withoutTarget.body.code }).toEqual({ status: 409, code: 'EXPENSE_TARGET_REQUIRED' });
+      expect(await setsOf(caseId)).toEqual([]);
+
+      const created = await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: transitionId, clientId: clientB });
+      expect({ status: created.status, clientId: created.body.clientId, replay: created.body.idempotentReplay }).toEqual({ status: 201, clientId: clientB, replay: false });
+      const repeated = await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: transitionId, clientId: clientB });
+      expect({ status: repeated.status, id: repeated.body.id, replay: repeated.body.idempotentReplay }).toEqual({ status: 201, id: created.body.id, replay: true });
+      const otherTarget = await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: transitionId, clientId: clientA });
+      expect({ status: otherTarget.status, code: otherTarget.body.code }).toEqual({ status: 409, code: 'IDEMPOTENCY_KEY_CONFLICT' });
+
+      const sets = await setsOf(caseId);
+      expect(sets.map((set) => ({ key: set.idempotencyKey, clientId: set.clientId, createdById: set.createdById }))).toEqual([{ key, clientId: clientB, createdById: adminId }]);
+      expect(await prisma.accountingJournalEntry.count({ where: { tenantId, caseId, sourceType: 'EXPENSE_REQUEST' } })).toBe(1);
+      expect((await status(caseId)).body.gaps).toEqual([]);
+    });
+
+    it('AÇILIŞ SETİ (iki alacaklı): hedef seçilerek açılış ucundan oluşturulur; eksik set kalmaz', async () => {
+      const caseId = await openCase('acilis-hedef', [clientA, clientB]);
+      expect((await status(caseId)).body.gaps).toEqual([expect.objectContaining({ kind: 'OPENING', reasonCode: 'EXPENSE_TARGET_REQUIRED', creatable: true })]);
+
+      const created = await http().post(`/expense-requests/case/${caseId}/opening`).set('x-test-user-id', adminId).send({ clientId: clientA });
+
+      expect({ status: created.status, clientId: created.body.clientId }).toEqual({ status: 201, clientId: clientA });
+      expect((await status(caseId)).body.gaps).toEqual([]);
+    });
+
+    it('ALACAKLI İLİŞKİSİ EKSİK (aday yok): set yazılmaz; neden okunur; ekrandan oluşturulamaz (409)', async () => {
+      const caseId = await openCase('alacaklisiz', []);
+      const { transitionId } = await advance(caseId, 'ENFORCEMENT');
+
+      const read = await status(caseId);
+      expect(read.body.target).toEqual({ available: false, selectionRequired: false, candidates: [] });
+      expect(read.body.gaps).toEqual([
+        expect.objectContaining({ kind: 'OPENING', reasonCode: 'EXPENSE_TARGET_MISSING', creatable: false }),
+        expect.objectContaining({ kind: 'STAGE_TRANSITION', transitionId, reasonCode: 'EXPENSE_TARGET_MISSING', creatable: false }),
+      ]);
+      expect(String(read.body.gaps[1].message)).toContain('Alacaklı ilişkisi eksik');
+
+      const attempt = await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: transitionId });
+      expect({ status: attempt.status, code: attempt.body.code }).toEqual({ status: 409, code: 'EXPENSE_TARGET_MISSING' });
+      expect(await setsOf(caseId)).toEqual([]);
+    });
+
+    it('DÖVİZLİ MATRAH (haciz seti, USD dosya): set yazılmaz; neden okunur; ekrandan oluşturulamaz (409)', async () => {
+      const caseId = await openCase('dovizli', [clientA], 'USD');
+      const { transitionId } = await advance(caseId, 'SEIZURE');
+
+      expect(await stageGaps(caseId)).toEqual([
+        expect.objectContaining({ stageCode: 'SEIZURE', transitionId, reasonCode: 'STAGE_EXPENSE_FX_BASIS_POLICY_MISSING', creatable: false }),
+      ]);
+      const attempt = await complete(caseId, 'SEIZURE', { automationTransitionId: transitionId });
+      expect({ status: attempt.status, code: attempt.body.code }).toEqual({ status: 409, code: 'STAGE_EXPENSE_FX_BASIS_POLICY_MISSING' });
+      expect(await setsOf(caseId)).toEqual([]);
+    });
+
+    it('BEKLENMEYEN HATA: otomatik yazım hata verirse neden okunur; ekrandan tamamlanınca tek set ve eksik kalmaz', async () => {
+      const caseId = await openCase('hata', [clientA]);
+      await prisma.expenseRequest.create({ data: { tenantId, caseId, clientId: clientA, totalAmount: 10, createdById: adminId } }); // açılış boşluğu bu vakanın konusu değil
+      jest.spyOn(expense, 'createStageExpenseSet').mockRejectedValueOnce(new Error('sentetik geçici hata'));
+      await engine.updateCaseStage(caseId, tenantId, 'ENFORCEMENT', 'sentetik geçiş');
+      await new Promise((resolve) => setImmediate(resolve));
+      jest.restoreAllMocks();
+      const lifecycle = await prisma.caseLifecycle.findFirstOrThrow({ where: { caseId, stage: 'ENFORCEMENT' } });
+
+      expect((await status(caseId)).body.gaps).toEqual([
+        expect.objectContaining({ kind: 'STAGE_TRANSITION', transitionId: lifecycle.id, reasonCode: 'AUTOMATIC_EXPENSE_SET_UNEXPECTED_FAILURE', creatable: true }),
+      ]);
+
+      const created = await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: lifecycle.id });
+      expect(created.status).toBe(201);
+      expect((await setsOf(caseId)).filter((set) => set.stageCode === 'RE_NOTIFICATION').map((set) => set.idempotencyKey)).toEqual([stageTransitionIdempotencyKey(lifecycle.id)]);
+      expect((await status(caseId)).body.gaps).toEqual([]);
+    });
+
+    it('İPTAL EDİLEN set "eksik" sayılmaz (kullanıcı kararı); aynı geçiş için yeniden oluşturulamaz', async () => {
+      const caseId = await openCase('iptal', [clientA]);
+      const { transitionId, key } = await advance(caseId, 'ENFORCEMENT');
+      await prisma.expenseRequest.updateMany({ where: { tenantId, idempotencyKey: key }, data: { status: 'CANCELLED' } });
+
+      expect(await stageGaps(caseId)).toEqual([]);
+      const attempt = await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: transitionId });
+      expect({ status: attempt.status, code: attempt.body.code }).toEqual({ status: 409, code: 'IDEMPOTENCY_KEY_CANCELLED' });
+    });
+  });
+
+  describe('olay yolu (tebligat süresi doldu): geçiş satırı olayın anahtarını taşır', () => {
+    it('iki alacaklı dosyada set kesin reddedilir, aşama değişir; eksik set okunur ve OLAYIN anahtarıyla tamamlanır', async () => {
+      const caseId = await openCase('olay', [clientA, clientB]);
+      await prisma.case.update({ where: { id: caseId }, data: { isAutoMode: true, workflowStage: 'WAITING_RESPONSE' } });
+      const past = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+      const eventId = (await prisma.notificationQueue.create({
+        data: { tenantId, caseId, type: 'PAYMENT_ORDER', channel: 'E_TEBLIGAT', recipient: `borclu-${suffix}@example.test`, status: 'DELIVERED', deliveredAt: past, expiresAt: past } as never,
+      })).id;
+
+      await engine.processCase(caseId, tenantId, { propagateErrors: true });
+
+      expect((await prisma.case.findUniqueOrThrow({ where: { id: caseId } })).workflowStage).toBe('ENFORCEMENT');
+      const [gap, ...rest] = await stageGaps(caseId);
+      expect(rest).toEqual([]);
+      expect(gap).toMatchObject({ stageCode: 'RE_NOTIFICATION', reasonCode: 'EXPENSE_TARGET_REQUIRED', creatable: true });
+
+      const created = await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: gap.transitionId, clientId: clientA });
+      expect(created.status).toBe(201);
+      expect((await setsOf(caseId)).map((set) => set.idempotencyKey)).toEqual([eventIdempotencyKey('NOTIFICATION_EXPIRED', eventId)]);
+      expect(await stageGaps(caseId)).toEqual([]);
+    });
+  });
+
+  describe('sınırlar', () => {
+    it('anahtar kullanıcıdan alınmaz: automationTransitionId + idempotencyKey birlikte 400; kullanıcı `automation:` anahtarı 400', async () => {
+      const caseId = await openCase('sinir-anahtar', [clientA, clientB]);
+      const { transitionId, key } = await advance(caseId, 'ENFORCEMENT');
+
+      const both = await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: transitionId, idempotencyKey: 'kullanici-anahtari-0001', clientId: clientA });
+      const reserved = await complete(caseId, 'RE_NOTIFICATION', { idempotencyKey: key, clientId: clientA });
+
+      expect({ status: both.status, code: both.body.code }).toEqual({ status: 400, code: 'AUTOMATION_TRANSITION_KEY_EXCLUSIVE' });
+      expect({ status: reserved.status, code: reserved.body.code }).toEqual({ status: 400, code: 'IDEMPOTENCY_KEY_RESERVED' });
+      expect(await setsOf(caseId)).toEqual([]);
+    });
+
+    it('geçiş bu dosyaya ve bu aşama setine ait olmalıdır: başka dosyanın geçişi, başka aşama kodu, işaretsiz (eski) geçiş → 404; eski geçiş eksik sayılmaz', async () => {
+      const caseId = await openCase('sinir-gecis', [clientA, clientB]);
+      const otherCaseId = await openCase('sinir-gecis-b', [clientA, clientB]);
+      const { transitionId } = await advance(caseId, 'ENFORCEMENT');
+      const legacy = await prisma.caseLifecycle.create({ data: { caseId, stage: 'ENFORCEMENT', action: 'Aşama değişikliği: ENFORCEMENT', description: 'eski kayıt', triggeredBy: 'AUTO' } });
+
+      const attempts = [
+        await complete(otherCaseId, 'RE_NOTIFICATION', { automationTransitionId: transitionId, clientId: clientA }),
+        await complete(caseId, 'SEIZURE', { automationTransitionId: transitionId, clientId: clientA }),
+        await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: legacy.id, clientId: clientA }),
+        await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: 'olmayan-gecis', clientId: clientA }),
+      ];
+
+      expect(attempts.map((res) => [res.status, res.body.code])).toEqual(Array(4).fill([404, 'AUTOMATION_TRANSITION_NOT_FOUND']));
+      expect((await stageGaps(caseId)).map((gap) => gap.transitionId)).toEqual([transitionId]);
+      expect(await setsOf(caseId)).toEqual([]);
+      expect(await setsOf(otherCaseId)).toEqual([]);
+    });
+
+    it('başka büro dosyayı göremez (okuma ve tamamlama 404); VIEWER okur ama yazamaz (403)', async () => {
+      const caseId = await openCase('sinir-buro', [clientA, clientB]);
+      const { transitionId } = await advance(caseId, 'ENFORCEMENT');
+
+      const foreignRead = await status(caseId, otherAdminId);
+      const foreignWrite = await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: transitionId, clientId: clientA }, otherAdminId);
+      const viewerRead = await status(caseId, viewerId);
+      const viewerWrite = await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: transitionId, clientId: clientA }, viewerId);
+
+      expect([foreignRead.status, foreignWrite.status, viewerRead.status, viewerWrite.status]).toEqual([404, 404, 200, 403]);
+      expect(viewerWrite.body.code).toBe('VIEWER_WRITE_DENIED');
+      expect(await setsOf(caseId)).toEqual([]);
+    });
+
+    it('işaret biçimi: olay anahtarı yalnız `automation:` önekiyle kabul edilir (bozuk işaret eksik set üretmez)', async () => {
+      const caseId = await openCase('sinir-isaret', [clientA, clientB]);
+      await prisma.caseLifecycle.create({ data: { caseId, stage: 'ENFORCEMENT', action: 'test', description: 'bozuk işaret', triggeredBy: 'AUTO', metadata: { automationExpenseSet: { stageCode: 'RE_NOTIFICATION', idempotencyKey: 'kullanici-anahtari' } } } });
+      const valid = await prisma.caseLifecycle.create({ data: { caseId, stage: 'ENFORCEMENT', action: 'test', description: 'geçerli işaret', triggeredBy: 'AUTO', metadata: automationExpenseSetMetadata('RE_NOTIFICATION', eventIdempotencyKey('NOTIFICATION_EXPIRED', `sentetik-${suffix}`)) as never } });
+
+      expect((await stageGaps(caseId)).map((gap) => gap.transitionId)).toEqual([valid.id]);
+    });
+  });
+});

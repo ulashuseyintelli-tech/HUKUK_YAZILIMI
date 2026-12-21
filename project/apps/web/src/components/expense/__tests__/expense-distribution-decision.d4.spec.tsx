@@ -115,6 +115,10 @@ beforeEach(() => {
       }
       // Bölümdeki mevcut ViewScopeBadge kendi kapsam okumasını yapar (D4 dışı); nötr yanıt, iddialara girmez.
       if (method === "GET" && url.pathname.endsWith("/api/office/view-scope")) return json(200, {});
+      // Finans bölümü oluşmamış otomatik masraf setlerini okur (F06 R03 PR-2; D4 dışı): "eksik set yok" yanıtı.
+      if (method === "GET" && url.pathname.endsWith("/api/expense-requests/case/case-1/automatic-sets")) {
+        return json(200, { caseId: "case-1", target: { available: true, selectionRequired: false, candidates: [] }, gaps: [] });
+      }
       beklenmeyen.push(`${method} ${url.pathname}`);
       return json(404, { statusCode: 404, message: "Not Found" });
     }),
@@ -555,14 +559,19 @@ describe("D4 — dosya Finans bölümü (OperationDeck)", () => {
     const grup = screen.getByRole("group", { name: "Dağıtım uygunluğu kararı" });
     expect(within(grup).getByRole("button", { name: "Onayla" })).toBeEnabled();
     expect(within(grup).getByRole("button", { name: "Reddet" })).toBeEnabled();
-    expect(masrafIstekleri().map((i) => `${i.method} ${i.path}`)).toEqual(["GET /api/expense-requests/by-case/case-1"]);
+    // F06 R03 PR-2: Finans bölümü ayrıca oluşmamış otomatik masraf setlerini okur (dağıtım durumu yine yalnız by-case ucundan)
+    expect(masrafIstekleri().map((i) => `${i.method} ${i.path}`).sort()).toEqual([
+      "GET /api/expense-requests/by-case/case-1",
+      "GET /api/expense-requests/case/case-1/automatic-sets",
+    ]);
   });
 
   it("bölümde talep yoksa (sekme açık) dağıtım durumu okunmaz", async () => {
     render(<OperationDeck caseId="case-1" expenseRequestsSource="READY" financeItems={[]} />);
     fireEvent.click(finansSekmesi());
     await act(async () => {});
-    expect(masrafIstekleri()).toEqual([]);
+    // Talep yokken de oluşmamış otomatik setler okunur (F06 R03 PR-2); dağıtım durumu (by-case) okunmaz
+    expect(masrafIstekleri().map((i) => `${i.method} ${i.path}`)).toEqual(["GET /api/expense-requests/case/case-1/automatic-sets"]);
     expect(screen.queryByRole("group", { name: "Dağıtım uygunluğu kararı" })).toBeNull();
   });
 });
