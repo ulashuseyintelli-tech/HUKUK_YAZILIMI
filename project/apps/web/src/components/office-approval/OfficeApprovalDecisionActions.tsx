@@ -3,8 +3,7 @@
 // P4 Decision UI — PENDING talep için karar aksiyonları (drawer altı bölümü).
 // İlke: "approver gördüğünü onaylar" → aksiyonlar detail'de, savedIntent'in ALTINDA; liste satırından tek-tık onay YOK.
 // Yetki backend'de otoriter (self-approval yasağı, approver-eligibility, requester-only cancel); burada yalnız
-// backend davranışının görünürlük yansıması var: requester → geri çek, requester-olmayan görüntüleyici → karar
-// (detail görünürlük kuralı gereği requester-olmayan görüntüleyici zaten eligible-approver'dır).
+// detay yanıtındaki açık izni gösteririz. Görüntüleme yetkisi ve onaycı sayısı karar izni vermez.
 import { useState } from "react";
 import { officeApprovalApi, type OfficeApprovalDetail } from "@/lib/api/office-approval";
 import {
@@ -80,7 +79,7 @@ export function OfficeApprovalDecisionActions({ detail, currentUserId, onDecided
   };
 
   const submit = async () => {
-    if (!activeAction || submitting) return; // double-submit koruması
+    if (!activeAction || submitting || isRequester !== (activeAction === "cancel")) return; // double-submit koruması
     setError(null);
 
     let replacement: Record<string, unknown> = {};
@@ -141,6 +140,8 @@ export function OfficeApprovalDecisionActions({ detail, currentUserId, onDecided
       </div>
     );
   }
+
+  if (!currentUserId || (isRequester ? detail.canCancel !== true : detail.canDecide !== true)) return null;
 
   return (
     <div className="border-t pt-4 mt-4" data-testid="decision-actions">

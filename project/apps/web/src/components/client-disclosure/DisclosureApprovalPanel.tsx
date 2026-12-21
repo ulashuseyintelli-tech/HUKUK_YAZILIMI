@@ -67,7 +67,7 @@ export function DisclosureApprovalPanel({
   const currentContext = useRef(contextKey);
   currentContext.current = contextKey;
   const [selection, setSelection] = useState({ contextKey, email: '' });
-  const [notice, setNotice] = useState<{ contextKey: string; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ contextKey: string; text: React.ReactNode } | null>(null);
   const [error, setError] = useState<{ contextKey: string; text: string } | null>(null);
   const recipientStage = actions.canRequestContentApproval || actions.canCompleteContentApproval || actions.canPublish;
   const recipients = useQuery({
@@ -120,7 +120,20 @@ export function DisclosureApprovalPanel({
         if (action.kind === 'publish' && (!_result || typeof _result !== 'object' || !('status' in _result) || _result.status !== 'PUBLISHED')) {
           setError({ contextKey: action.contextKey, text: 'Bildirim yayımlanmadı; teslim durumu denetim panelinden kontrol edilmelidir.' });
         } else {
-          setNotice({ contextKey: action.contextKey, text: successMessage[action.kind] });
+          const noApprover = action.kind === 'request-office' &&
+            !!_result && typeof _result === 'object' &&
+            'status' in _result && _result.status === 'OFFICE_APPROVAL_PENDING' &&
+            'independentApproverCount' in _result && _result.independentApproverCount === 0;
+          setNotice({
+            contextKey: action.contextKey,
+            text: noApprover ? (
+              <>
+                {successMessage[action.kind]}{' '}
+                <span className="font-medium text-amber-800">Uygun bağımsız onaycı yok</span>{' '}
+                <a className="underline" href="/office-approvals?view=mine">Taleplerim</a>
+              </>
+            ) : successMessage[action.kind],
+          });
         }
         if (action.kind === 'request-content') setSelection({ contextKey: action.contextKey, email: '' });
       }
@@ -139,10 +152,11 @@ export function DisclosureApprovalPanel({
         }),
       ]);
     },
-    onError: (_cause, action) => {
+    onError: (cause, action) => {
       // Provider/backend ayrıntısı ve teknik hata kimlikleri office UI'a taşınmaz.
       if (currentContext.current === action.contextKey) {
-        setError({ contextKey: action.contextKey, text: errorMessage[action.kind] });
+        const denied = action.kind === 'complete-office' && (cause as { status?: number } | null)?.status === 403;
+        setError({ contextKey: action.contextKey, text: denied ? 'Yetkiniz yok' : errorMessage[action.kind] });
       }
     },
   });

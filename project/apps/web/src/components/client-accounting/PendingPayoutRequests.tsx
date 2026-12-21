@@ -23,6 +23,7 @@ import { AlertCircle, ClipboardCheck } from 'lucide-react';
 import { officeApprovalApi, type OfficeApprovalDetail, type OfficeApprovalSummary } from '@/lib/api/office-approval';
 import { formatMoneyString } from '@/lib/api/client-accounting';
 import { PayoutFinalizeAction } from '@/components/office-approval/PayoutFinalizeAction';
+import { ApproverAvailability } from '@/components/office-approval/ApproverAvailability';
 import { STATUS_LABELS } from '@/components/office-approval/status-labels';
 import { isPayoutIntent, type PayoutIntent } from './payout-intent';
 
@@ -152,6 +153,7 @@ export function PendingPayoutRequests({ caseId, caseClientId }: PendingPayoutReq
             <div key={detail.id} className="flex items-center justify-between border rounded-lg p-3 text-sm">
               <div>
                 <div className="font-medium">{formatMoneyString(intent.amount, intent.currency)}</div>
+                <ApproverAvailability request={detail} />
                 {intent.note && <div className="text-xs text-gray-500 mt-0.5">{intent.note}</div>}
               </div>
               <div className="flex items-center gap-2">

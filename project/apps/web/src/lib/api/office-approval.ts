@@ -2,7 +2,7 @@
  * Office Approval API Client — inbox/detail okuma + karar aksiyonları (P4 Decision UI).
  *
  * Backend: office-approval.controller.ts
- *  - GET  /office-approvals/inbox · GET /office-approvals/:id
+ *  - GET  /office-approvals/inbox · GET /office-approvals/mine · GET /office-approvals/:id
  *  - POST /office-approvals/:id/{approve,reject,request-revision,approve-with-changes,cancel}
  * Karar uçları DECISION-ONLY: yalnız status geçişi yapar, execution TETİKLEMEZ (deferred, P4-5).
  * Yetki backend'de (self-approval yasağı, approver-eligibility, requester-only cancel) — FE taklit etmez.
@@ -35,6 +35,10 @@ export interface OfficeApprovalSummary {
   expiresAt: string | null;
   /** Talep edenin görünen adı (sunucu, talebin kiracısından çözer); bulunamazsa / eski sunucuda yok. */
   requesterName?: string | null;
+  /** Bekleyen taleplerde sunucunun güncel eylem ve kullanıcı değerlendirmesi. */
+  independentApproverCount?: number;
+  canDecide?: boolean;
+  canCancel?: boolean;
 }
 
 /**
@@ -90,7 +94,7 @@ interface OfficeApprovalDetailResponse {
 export const officeApprovalApi = {
   /**
    * GET /office-approvals/inbox — approver'ın eyleme geçebileceği bekleyenler (kendi talepleri hariç).
-   * Yetkisiz kullanıcı için backend boş liste döner (403 değil) — bu istemci de aynen geçirir.
+   * Kutu izni yoksa 403 iletilir. Boş liste, yetkili kullanıcıya ait sonuç bulunmadığını belirtir.
    */
   getInbox: async (status?: OfficeApprovalStatusValue | ""): Promise<OfficeApprovalSummary[]> => {
     const qs = status ? `?status=${encodeURIComponent(status)}` : "";

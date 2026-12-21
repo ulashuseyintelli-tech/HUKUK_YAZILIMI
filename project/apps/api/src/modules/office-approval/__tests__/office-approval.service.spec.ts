@@ -58,7 +58,7 @@ const make = (opts: {
       create: jest.fn().mockResolvedValue(opts.createReturn ?? mkReq()),
       updateMany: jest.fn().mockResolvedValue({ count: opts.updateCount ?? 1 }),
     },
-    user: { findUnique: userFindUnique },
+    user: { findUnique: userFindUnique, findMany: jest.fn().mockResolvedValue([]) },
   };
   (prisma as any).$transaction = jest.fn().mockImplementation(async (cb: any) => cb(prisma));
   // K4-1: karar tx'i aktörün Lawyer → User satırlarını FOR SHARE kilitler (sahte: satır döndürmez).
@@ -84,6 +84,37 @@ describe('P4-1 OfficeApprovalService — createPendingRequest', () => {
     expect(audit.log).toHaveBeenCalledTimes(1);
     expect(audit.log.mock.calls[0][0].action).toBe('OFFICE_APPROVAL_REQUESTED');
     expect(res).toBe(created);
+    expect(res).toMatchObject({ independentApproverCount: 0 });
+    expect(data).not.toHaveProperty('independentApproverCount');
+  });
+
+  it('onaycı sayımı hata verirse kayıt veya audit oluşmaz', async () => {
+    const { svc, prisma, audit } = make({});
+    prisma.user.findMany.mockRejectedValueOnce(new Error('read unavailable'));
+    await expect(svc.createPendingRequest({
+      tenantId: TENANT, actionCode: 'CHANGE_STATUS', targetType: 'LegalCase',
+      targetRef: 'case-1', requesterUserId: REQUESTER, savedIntent: {},
+    })).rejects.toThrow('read unavailable');
+    expect(prisma.officeApprovalRequest.create).not.toHaveBeenCalled();
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
+  it('sayım hatasında terminal tekrar anahtarını değiştirmez', async () => {
+    const { svc, prisma } = make({ reqSeq: [mkReq({ idempotencyKey: 'k1', status: 'REJECTED' })] });
+    prisma.user.findMany.mockRejectedValueOnce(new Error('read unavailable'));
+    await expect(svc.createPendingRequest({
+      tenantId: TENANT, actionCode: 'CHANGE_STATUS', targetType: 'LegalCase',
+      targetRef: 'case-1', requesterUserId: REQUESTER, savedIntent: {}, idempotencyKey: 'k1',
+    })).rejects.toThrow('read unavailable');
+    expect(prisma.officeApprovalRequest.updateMany).not.toHaveBeenCalled();
+    expect(prisma.officeApprovalRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('payout görünümü teknik arızayı yetki reddi olarak sunmaz', async () => {
+    const { svc, prisma } = make({});
+    prisma.user.findUnique.mockRejectedValueOnce(new Error('read unavailable'));
+    await expect(svc.isPayoutApproverEligible(APPROVER, TENANT)).rejects.toThrow('read unavailable');
+    await expect(svc.isPayoutApproverEligible(APPROVER, TENANT)).resolves.toBe(false);
   });
 
   it('idempotencyKey mevcutsa create ETMEZ, mevcut talebi döner', async () => {
@@ -156,7 +187,7 @@ describe('P4-1 OfficeApprovalService — createPendingRequest', () => {
         create: jest.fn().mockRejectedValue(p2002), // bu çağıran yarışı kaybetti
         updateMany: jest.fn().mockResolvedValue({ count: 0 }), // CAS'i KAYBETTİ (başka çağıran zaten boşalttı) — no-op
       },
-      user: { findUnique: jest.fn() },
+      user: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     };
     const audit = { log: jest.fn().mockResolvedValue(undefined) };
     const svc = new OfficeApprovalService(prisma as never, audit as never);
@@ -608,7 +639,7 @@ describe('P4-1A OfficeApprovalService — idempotency P2002 race', () => {
     const p2002 = new Prisma.PrismaClientKnownRequestError('unique violation', { code: 'P2002', clientVersion: '5.22.0' });
     const prisma = {
       officeApprovalRequest: { findUnique, create: jest.fn().mockRejectedValue(p2002), updateMany: jest.fn() },
-      user: { findUnique: jest.fn() },
+      user: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     };
     const audit = { log: jest.fn().mockResolvedValue(undefined) };
     const svc = new OfficeApprovalService(prisma as never, audit as never);
@@ -621,7 +652,7 @@ describe('P4-1A OfficeApprovalService — idempotency P2002 race', () => {
     const p2002 = new Prisma.PrismaClientKnownRequestError('unique violation', { code: 'P2002', clientVersion: '5.22.0' });
     const prisma = {
       officeApprovalRequest: { findUnique: jest.fn(), create: jest.fn().mockRejectedValue(p2002), updateMany: jest.fn() },
-      user: { findUnique: jest.fn() },
+      user: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     };
     const svc = new OfficeApprovalService(prisma as never, { log: jest.fn() } as never);
     await expect(svc.createPendingRequest({ tenantId: TENANT, actionCode: 'X', targetType: 'LegalCase', targetRef: 'c', requesterUserId: REQUESTER, savedIntent: {} })).rejects.toBe(p2002);

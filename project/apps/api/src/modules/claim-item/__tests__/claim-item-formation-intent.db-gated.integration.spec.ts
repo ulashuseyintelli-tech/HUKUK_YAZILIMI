@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
@@ -217,6 +218,7 @@ describeWithDisposableDb(
 
       expect(first.replayed).toBe(false);
       expect(first.approval).toMatchObject({
+        independentApproverCount: 0,
         actionCode: 'CLAIM_ITEM_HIGH_IMPACT_CHANGE',
         targetType: 'CLAIM_ITEM_FORMATION_INTENT',
         targetRef: first.intent.id,
@@ -244,12 +246,35 @@ describeWithDisposableDb(
       expect(replay.replayed).toBe(true);
       expect(replay.intent.id).toBe(first.intent.id);
       expect(replay.approval.id).toBe(first.approval.id);
+      expect(replay.approval).toHaveProperty('independentApproverCount', 0);
       expect(afterReplay).toEqual(beforeReplay);
 
       await expect(
         admission.admit(context(), command(idempotencyKey, '7000')),
       ).rejects.toMatchObject({ code: 'DUPLICATE_FORMATION_CONFLICT' });
       expect(await counts(idempotencyKey)).toEqual(beforeReplay);
+    });
+
+    it('reads the winning pending request after a P2002 without duplicate writes or terminal counts', async () => {
+      const key = `i02b-unique-${randomUUID()}`;
+      const admission = service();
+      const first = await admission.admit(context(), command(key));
+      const before = await counts(key);
+      const race = jest.spyOn(prisma, '$transaction').mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError('unique conflict', { code: 'P2002', clientVersion: Prisma.prismaVersion.client }),
+      );
+      try {
+        const replay = await admission.admit(context(), command(key));
+        expect(replay.replayed).toBe(true);
+        expect(replay.approval).toMatchObject({ id: first.approval.id, independentApproverCount: 0 });
+      } finally {
+        race.mockRestore();
+      }
+      expect(await counts(key)).toEqual(before);
+      await prisma.officeApprovalRequest.update({ where: { id: first.approval.id }, data: { status: 'CANCELLED' } });
+      const terminal = await admission.admit(context(), command(key));
+      expect(terminal.approval.status).toBe('CANCELLED');
+      expect(terminal.approval).not.toHaveProperty('independentApproverCount');
     });
 
     it('invalid source produces zero intent/approval/audit/ClaimItem/snapshot writes', async () => {

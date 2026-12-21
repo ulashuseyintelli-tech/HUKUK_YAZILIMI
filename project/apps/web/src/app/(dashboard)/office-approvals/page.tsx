@@ -3,7 +3,10 @@
 // P4 — Office Approval Inbox. error-logs sayfasıyla AYNI desen (filtre + liste + drawer).
 // Karar aksiyonları (onay/red/revizyon/geri çekme) drawer İÇİNDE (Decision UI); karar sonrası liste
 // onDecided ile yenilenir. Executor, dashboard widget, notification badge — kapsam dışı.
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect } from "react";
+import { useAuth } from "@/lib/auth-context";
+import { toActionErrorMessage } from "@/lib/action-error";
+import { ApproverAvailability } from "@/components/office-approval/ApproverAvailability";
 import { ClipboardCheck } from "lucide-react";
 import { officeApprovalApi, type OfficeApprovalSummary, type OfficeApprovalStatusValue } from "@/lib/api/office-approval";
 import { OfficeApprovalDetailDrawer } from "@/components/office-approval/OfficeApprovalDetailDrawer";
@@ -11,31 +14,54 @@ import { STATUS_LABELS, STATUS_OPTIONS } from "@/components/office-approval/stat
 import { actionLabel, targetTypeLabel } from "@/components/office-approval/labels";
 import { relativeTime } from "@/lib/relative-time";
 
+type ApprovalView = "inbox" | "mine";
+
 export default function OfficeApprovalsPage() {
+  const { user } = useAuth();
+  return <ApprovalInbox key={`${user?.tenantId}:${user?.id}`} />;
+}
+
+function ApprovalInbox() {
+  const [view, setView] = useState<ApprovalView | null>(null);
+  const [refresh, setRefresh] = useState(0);
   const [items, setItems] = useState<OfficeApprovalSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<OfficeApprovalStatusValue>("PENDING_APPROVAL");
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  const fetchData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      // Durum HER ZAMAN gönderilir: kutu ucu durum verilmezse yalnız bekleyenleri döndürür.
-      const rows = await officeApprovalApi.getInbox(statusFilter);
-      setItems(rows);
-    } catch (e: any) {
-      setError(e?.message || "Onay talepleri yüklenemedi");
-      setItems([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [statusFilter]);
+  useEffect(() => {
+    setView(new URLSearchParams(window.location.search).get("view") === "mine" ? "mine" : "inbox");
+  }, []);
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    if (!view) return;
+    let current = true;
+    setLoading(true);
+    setError(null);
+    const list = view === "mine" ? officeApprovalApi.getMine : officeApprovalApi.getInbox;
+    list(statusFilter)
+      .then((rows) => {
+        if (current) setItems(rows);
+      })
+      .catch((e) => {
+        if (!current) return;
+        setItems([]);
+        setError(e?.status === 403 ? "Yetkiniz yok" : toActionErrorMessage(e, e?.message || "Onay talepleri yüklenemedi"));
+      })
+      .finally(() => {
+        if (current) setLoading(false);
+      });
+    return () => { current = false; };
+  }, [view, statusFilter, refresh]);
+
+  const fetchData = () => setRefresh((value) => value + 1);
+  const switchView = (next: ApprovalView) => {
+    if (view === next) return;
+    setSelectedId(null);
+    setLoading(true);
+    setView(next);
+  };
 
   return (
     <div className="p-6">
@@ -52,7 +78,20 @@ export default function OfficeApprovalsPage() {
         </button>
       </div>
 
-      <div className="flex gap-3 mb-4">
+      <div className="flex flex-wrap gap-3 mb-4">
+        <div role="group" aria-label="Talep görünümü" className="flex rounded-lg border p-1">
+          {(["inbox", "mine"] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              aria-pressed={view === tab}
+              onClick={() => switchView(tab)}
+              className="rounded-md px-3 py-1.5 text-sm aria-pressed:bg-blue-50 aria-pressed:text-blue-800 aria-pressed:font-medium"
+            >
+              {tab === "mine" ? "Taleplerim" : "Gelen talepler"}
+            </button>
+          ))}
+        </div>
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value as OfficeApprovalStatusValue)}
@@ -71,7 +110,7 @@ export default function OfficeApprovalsPage() {
         {loading ? (
           <div className="p-8 text-center text-gray-500">Yükleniyor...</div>
         ) : error ? (
-          <div className="p-8 text-center text-red-600">{error}</div>
+          <div role="alert" className="p-8 text-center text-red-600">{error}</div>
         ) : items.length === 0 ? (
           <div className="p-8 text-center text-gray-500">
             {statusFilter === "PENDING_APPROVAL" ? "Bekleyen onay yok" : "Bu durumda onay talebi yok"}
@@ -92,6 +131,7 @@ export default function OfficeApprovalsPage() {
                   </div>
                   <div className="font-medium mt-1 truncate">{actionLabel(item.actionCode)}</div>
                   <div className="text-sm text-gray-500 truncate">Talep eden: {item.requesterName || "adı bulunamadı"}</div>
+                  <ApproverAvailability request={item} />
                   <div className="text-xs text-gray-400 mt-1">
                     <span title={new Date(item.createdAt).toLocaleString("tr-TR")}>
                       Oluşturuldu {relativeTime(item.createdAt)}

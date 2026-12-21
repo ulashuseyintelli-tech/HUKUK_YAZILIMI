@@ -1,0 +1,197 @@
+import { INestApplication } from '@nestjs/common';
+import { LawyerRank, PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import { buildScopeApp, scopeHttp } from '../../../../test/p3-scope-world';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { OfficeApprovalModule } from '../office-approval.module';
+import { OfficeApprovalService } from '../office-approval.service';
+
+const dbUrl = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !dbUrl) throw new Error('Office approval availability requires TEST_DATABASE_URL in CI.');
+const describeDb = dbUrl ? describe : describe.skip;
+
+// F02-A ile aynı üç sentetik kişi. İki hesap aynı kanıtı taşıyabilir.
+const A = '10000000146';
+const B = '20000000046';
+const C = '30000000014';
+
+describeDb('F05 — bağımsız onaycı ve okuma kapsamı (gerçek HTTP + PostgreSQL)', () => {
+  jest.setTimeout(180_000);
+  let db: PrismaClient;
+  let app: INestApplication;
+  let approvals: OfficeApprovalService;
+  const tenants: string[] = [];
+  const http = scopeHttp(() => app);
+  const inbox = (actor: string) => http.get(actor, '/office-approvals/inbox');
+  const mine = (actor: string) => http.get(actor, '/office-approvals/mine');
+  const detail = (actor: string, id: string) => http.get(actor, '/office-approvals/' + id);
+
+  beforeAll(async () => {
+    db = new PrismaClient({ datasources: { db: { url: dbUrl } } });
+    await db.$connect();
+    app = await buildScopeApp(() => db, [OfficeApprovalModule]);
+    approvals = app.get(OfficeApprovalService);
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    const where = { tenantId: { in: tenants } };
+    await db.officeApprovalRequest.deleteMany({ where });
+    await db.auditLog.deleteMany({ where });
+    await db.expenseRequest.deleteMany({ where });
+    await db.case.deleteMany({ where });
+    await db.client.deleteMany({ where });
+    await db.lawyer.deleteMany({ where });
+    await db.staffMember.deleteMany({ where });
+    await db.user.deleteMany({ where });
+    await db.office.deleteMany({ where });
+    await db.tenant.deleteMany({ where: { id: { in: tenants } } });
+    await db.$disconnect();
+  });
+
+  async function fixture() {
+    const tenantId = 'test-f05-approval-' + randomUUID();
+    tenants.push(tenantId);
+    await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } });
+    const office = await db.office.create({ data: { tenantId, name: 'Sentetik' } });
+    const target = await db.case.create({ data: { tenantId, fileNumber: tenantId, type: 'GENERAL_EXECUTION' } });
+    const account = async (tckn: string | null, lawyerRank: LawyerRank = 'PARTNER', role: 'USER' | 'VIEWER' = 'USER') => {
+      const { id } = await db.user.create({
+        data: { tenantId, name: 'Test', surname: 'F05', email: randomUUID() + '@example.test', role },
+      });
+      await db.lawyer.create({
+        data: { tenantId, officeId: office.id, userId: id, name: 'Test', surname: 'F05', lawyerRank, tckn },
+      });
+      return id;
+    };
+    const requester = await account(A, 'LAWYER');
+    const request = {
+      tenantId, requesterUserId: requester, actionCode: 'CHANGE_STATUS', targetType: 'LegalCase',
+      targetRef: target.id, savedIntent: { status: 'HITAM' }, idempotencyKey: randomUUID(),
+    };
+    return { tenantId, requester, account, request };
+  }
+
+  it('yetkisiz kutu 403, yetkili boş kutu 200; sıfır onaycı talebi kapatmaz, sahibi okuyup geri çeker', async () => {
+    const { tenantId, requester, account, request } = await fixture();
+    const other = await fixture();
+    const outside = await other.account(B);
+    const alias = await account(A);
+    const unknown = await account(null);
+    const viewer = await account(B, 'PARTNER', 'VIEWER');
+    const inactive = await account(C);
+    await db.user.update({ where: { id: inactive }, data: { isActive: false } });
+    const inactiveCard = await account(C);
+    await db.lawyer.updateMany({ where: { tenantId, userId: inactiveCard }, data: { isActive: false } });
+    expect((await inbox(requester)).status).toBe(403);
+    const initial = await inbox(alias);
+    expect(initial.status).toBe(200);
+    expect(initial.body.data).toEqual([]);
+
+    const created = await approvals.createPendingRequest(request);
+    expect(created).toMatchObject({ status: 'PENDING_APPROVAL', independentApproverCount: 0 });
+    const expected = { id: created.id, independentApproverCount: 0, canDecide: false, canCancel: true };
+    const own = await mine(requester);
+    expect(own.status).toBe(200);
+    expect(own.body.data).toEqual([expect.objectContaining(expected)]);
+    expect(own.body.data[0]).not.toHaveProperty('savedIntent');
+    expect((await detail(requester, created.id)).body.data).toMatchObject(expected);
+    expect((await detail(outside, created.id)).status).toBe(404);
+    for (const actor of [alias, unknown, viewer]) {
+      const response = await detail(actor, created.id);
+      expect(response.status).toBe(200);
+      expect(response.body.data).toMatchObject({ independentApproverCount: 0, canDecide: false, canCancel: false });
+      expect(JSON.stringify(response.body)).not.toContain(A);
+    }
+    for (const actor of [unknown, inactiveCard]) {
+      expect((await http.post(actor, '/office-approvals/' + created.id + '/approve')).status).toBe(403);
+    }
+    expect((await http.post(alias, `/office-approvals/${created.id}/approve`)).status).toBe(400);
+    expect((await http.post(alias, `/office-approvals/${created.id}/cancel`)).status).toBe(403);
+    expect((await http.post(requester, `/office-approvals/${created.id}/cancel`)).status).toBe(201);
+    const terminal = await detail(requester, created.id);
+    expect(terminal.status).toBe(200);
+    expect(terminal.body.data.status).toBe('CANCELLED');
+    expect(terminal.body.data).not.toHaveProperty('independentApproverCount');
+    expect(terminal.body.data).not.toHaveProperty('canDecide');
+    expect(terminal.body.data).not.toHaveProperty('canCancel');
+  });
+
+  it('aynı kişiyi bir kez sayar; sonraki okumalarda ve aynı anahtarın tekrarında yetki kaybını görür', async () => {
+    const { tenantId, requester, request, account } = await fixture();
+    const b = await account(B);
+    const b2 = await account(B);
+    const c = await account(C);
+    const created = await approvals.createPendingRequest(request);
+    expect(created).toMatchObject({ independentApproverCount: 2 });
+    const expected = { id: created.id, independentApproverCount: 2, canDecide: true, canCancel: false };
+    expect((await inbox(b)).body.data).toEqual([expect.objectContaining(expected)]);
+    expect((await detail(b2, created.id)).body.data).toMatchObject(expected);
+    await db.user.updateMany({ where: { tenantId, id: { in: [b, b2] } }, data: { isActive: false } });
+    expect((await mine(requester)).body.data[0]).toMatchObject({ independentApproverCount: 1, canDecide: false });
+    expect((await detail(c, created.id)).body.data).toMatchObject({ independentApproverCount: 1, canDecide: true });
+    await db.lawyer.updateMany({ where: { tenantId, userId: c }, data: { lawyerRank: 'LAWYER' } });
+    expect((await http.post(c, `/office-approvals/${created.id}/approve`)).status).toBe(403);
+    expect((await detail(c, created.id)).status).toBe(404);
+    expect(await approvals.createPendingRequest(request)).toMatchObject({ id: created.id, independentApproverCount: 0 });
+    expect(await db.officeApprovalRequest.count({ where: { tenantId } })).toBe(1);
+    expect((await detail(requester, created.id)).body.data).toMatchObject({ independentApproverCount: 0, canCancel: true });
+  });
+
+  it('talep edenin kimliği kanıtlanmadıysa bağımsızlık varsaymaz', async () => {
+    const { account, request } = await fixture();
+    const actor = await account(B);
+    const requesterUserId = await account(null, 'LAWYER');
+    const created = await approvals.createPendingRequest({ ...request, requesterUserId });
+    expect(created).toMatchObject({ independentApproverCount: 0 });
+    expect((await detail(actor, created.id)).body.data).toMatchObject({ independentApproverCount: 0, canDecide: false });
+  });
+
+  it('MANAGER yalnız payout kutusunu görür; FD sayımı eyleme özgüdür, genel yüzey karara ve iptale kapalıdır', async () => {
+    const { requester, account, request } = await fixture();
+    const manager = await account(B, 'MANAGER');
+    const partner = await account(C);
+    const generic = await approvals.createPendingRequest(request);
+    const payout = await approvals.createPendingRequest({
+      ...request, actionCode: 'CLIENT_PAYOUT_POST', targetType: 'CLIENT_PAYOUT_REQUEST', idempotencyKey: randomUUID(),
+    });
+    const fd = await approvals.createPendingRequest({
+      ...request, actionCode: 'CLIENT_FINANCIAL_DISCLOSURE_APPROVE',
+      targetType: 'ClientFinancialDisclosureVersion', idempotencyKey: randomUUID(),
+    });
+    expect(generic).toMatchObject({ independentApproverCount: 1 });
+    expect(payout).toMatchObject({ independentApproverCount: 2 });
+    expect(fd).toMatchObject({ independentApproverCount: 2 });
+    expect((await inbox(manager)).body.data).toEqual([expect.objectContaining({ id: payout.id, canDecide: true })]);
+    expect((await detail(manager, generic.id)).status).toBe(404);
+    expect((await detail(manager, fd.id)).status).toBe(404);
+    expect((await detail(manager, payout.id)).body.data).toHaveProperty('payoutExecution');
+    expect((await detail(partner, fd.id)).body.data).toMatchObject({ canDecide: false, independentApproverCount: 2 });
+    expect((await detail(requester, fd.id)).body.data).toMatchObject({ canCancel: false });
+    expect((await http.post(partner, `/office-approvals/${fd.id}/approve`)).status).toBe(409);
+    expect((await http.post(requester, `/office-approvals/${fd.id}/cancel`)).status).toBe(409);
+    expect((await detail(requester, fd.id)).body.data.status).toBe('PENDING_APPROVAL');
+  });
+
+  it('masraf üreticisinin ikinci hesabını dışlar, işlemde henüz kaydedilmemiş yetkiyi aynı işlemden okur', async () => {
+    const { tenantId, request, account } = await fixture();
+    const creator = await account(B, 'LAWYER');
+    const alias = await account(B);
+    const independent = await account(C, 'LAWYER');
+    const client = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik' } });
+    const expense = await db.expenseRequest.create({
+      data: { tenantId, createdById: creator, caseId: request.targetRef, clientId: client.id, totalAmount: 1 },
+    });
+    const created = await db.$transaction(async tx => {
+      await tx.lawyer.updateMany({ where: { tenantId, userId: independent }, data: { canApproveOfficeActions: true } });
+      return approvals.createPendingRequestInTransaction({
+        ...request, actionCode: 'EXPENSE_REQUEST_SEND', targetType: 'ExpenseRequest', targetRef: expense.id,
+      }, tx);
+    });
+    expect(created).toMatchObject({ independentApproverCount: 1 });
+    expect((await detail(alias, created.id)).body.data).toMatchObject({ independentApproverCount: 1, canDecide: false });
+    expect((await detail(independent, created.id)).body.data).toMatchObject({ independentApproverCount: 1, canDecide: true });
+    expect((await http.post(alias, `/office-approvals/${created.id}/approve`)).status).toBe(400);
+    expect((await db.expenseRequest.findUniqueOrThrow({ where: { id: expense.id } })).sentAt).toBeNull();
+  });
+});

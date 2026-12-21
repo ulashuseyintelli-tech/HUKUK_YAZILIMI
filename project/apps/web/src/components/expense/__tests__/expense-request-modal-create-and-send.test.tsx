@@ -132,7 +132,7 @@ describe("ExpenseRequestModal — Oluştur ve Gönder", () => {
   it('3a: onay beklerken gönderildi demez; onay sonrası aynı talebi kullanır, ikinci masraf oluşturmaz', async () => {
     mocked.sendExpenseEmail.mockResolvedValueOnce({ success: false, approvalRequired: true, approvalRequestId: 'approval-3a', approvalStatus: 'PENDING_APPROVAL', message: 'İç onay bekleniyor; e-posta gönderilmedi.' }).mockResolvedValueOnce(ACCEPTED);
     renderModal(); await fillManualAndCheckSend(); fireEvent.click(sendButton());
-    await screen.findByRole('link', { name: 'Onay Kutusu' });
+    expect(await screen.findByRole('link', { name: 'Onay Kutusu' })).toHaveAttribute('href', '/office-approvals?view=mine');
     expect(resultBox().textContent).toContain('gönderilmedi');
     fireEvent.click(screen.getByRole('button', { name: 'Onay Durumunu Kontrol Et ve Gönder' }));
     await waitFor(() => expect(mocked.sendExpenseEmail).toHaveBeenCalledTimes(2));

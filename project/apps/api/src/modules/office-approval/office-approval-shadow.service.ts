@@ -178,7 +178,9 @@ export class OfficeApprovalShadowService {
         actionCode: ActionCode.CHANGE_STATUS,
         target: { resourceType: input.targetType, caseId: input.targetRef },
         reasonCode,
-        message: 'Onay talebi oluşturuldu, yetkili onayı bekleniyor.',
+        message: 'independentApproverCount' in request && request.independentApproverCount === 0
+          ? 'Onay talebi oluşturuldu. Uygun bağımsız onaycı yok.'
+          : 'Onay talebi oluşturuldu, yetkili onayı bekleniyor.',
         approval: { requestId: request.id, status: 'PENDING_APPROVAL' },
       });
       return { flagMode, evaluated: true, decision, reasonCode, requesterCapacity: capacity, requestId: request.id, block: true, envelope };

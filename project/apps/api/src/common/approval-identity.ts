@@ -30,6 +30,14 @@ export async function resolveApprovalIdentityCandidates(
       staffMember: { select: { tenantId: true, tckn: true } },
     },
   });
+  return approvalIdentityCandidates(user, tenantId);
+}
+
+/** Tek hesap ve toplu onay kutusu okumasının ortak kimlik doğrulaması. */
+export function approvalIdentityCandidates(
+  user: { lawyer: { tenantId: string; tckn: string | null } | null; staffMember: { tenantId: string; tckn: string | null } | null } | null,
+  tenantId: string,
+): Set<string> {
   const candidates = new Set<string>();
   if (user?.lawyer && user.lawyer.tenantId === tenantId && isValidTckn(user.lawyer.tckn)) {
     candidates.add(String(user.lawyer.tckn).replace(/\D/g, ''));
@@ -119,4 +127,41 @@ const PARTY_LABEL: Record<ApprovalIdentityParty, string> = {
 export function approvalIdentityUnprovenMessage(unproven: ReadonlyArray<ApprovalIdentityParty>): string {
   const who = unproven.map((p) => PARTY_LABEL[p]).join(' ve ');
   return `Kişi kimliği kanıtlanamadı: ${who} kişi kartı (geçerli TCKN) yok — kart bağlayın.`;
+}
+
+/** Toplu okuma için kişi bağı. Kimlik değerleri bu fonksiyon dışına verilmez. */
+export async function readApprovalPeople(db: Prisma.TransactionClient, tenantId: string, related: Set<string>) {
+  const users = await db.user.findMany({
+    where: { tenantId, OR: [{ id: { in: [...related] } }, { isActive: true, lawyer: { tenantId, isActive: true } }] },
+    select: {
+      id: true, tenantId: true, role: true, isActive: true,
+      lawyer: { select: { tenantId: true, isActive: true, tckn: true, lawyerRank: true, canApproveOfficeActions: true } },
+      staffMember: { select: { tenantId: true, tckn: true } },
+    },
+  });
+  const identities = new Map(users.map(user => {
+    const keys = approvalIdentityCandidates(user, tenantId);
+    return [user.id, keys.size === 1 ? [...keys][0] : null];
+  }));
+  const candidates = users.filter(u => u.isActive && u.tenantId === tenantId && !u.staffMember &&
+    u.lawyer?.tenantId === tenantId && u.lawyer.isActive && identities.get(u.id));
+
+  const persons = new Map([...new Set(identities.values())].map((key, index) => [key, index]));
+  return {
+    independent(requesterId: string, excludedId?: string) {
+      const requester = identities.get(requesterId);
+      const excluded = excludedId && identities.get(excludedId);
+      if (!requester || (excludedId && !excluded)) return [];
+      return candidates.flatMap(u => {
+        const key = identities.get(u.id);
+        if (!key || key === requester || key === excluded) return [];
+        const { id, role, isActive, tenantId, lawyer } = u;
+        return [{
+          id, role, isActive, tenantId, staffMember: null,
+          lawyer: lawyer && { lawyerRank: lawyer.lawyerRank, canApproveOfficeActions: lawyer.canApproveOfficeActions },
+          person: persons.get(key)!,
+        }];
+      });
+    },
+  };
 }

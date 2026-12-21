@@ -172,6 +172,7 @@ export interface DisclosureApprovalTransitionResult {
   readonly replayed: boolean;
   /** Yalnız ofis onayı adımlarında dolu. */
   readonly approvalRequestId?: string;
+  readonly independentApproverCount?: number;
 }
 
 function approvalMessage(code: ClientFinancialDisclosureApprovalErrorCode): string {

@@ -84,6 +84,7 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
   const send = (id: string, actor = 'REQUESTER') => post(actor, `/expense-requests/${id}/send-email`);
   const requestApproval = async (id: string) => {
     const response = await send(id); expect(response.status).toBe(201); expect(response.body.approvalRequired).toBe(true);
+    expect(response.body.independentApproverCount).toEqual(expect.any(Number));
     return response.body.approvalRequestId as string;
   };
   const approve = (id: string, actor = 'APPROVER') => post(actor, `/office-approvals/${id}/approve`);

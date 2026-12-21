@@ -683,7 +683,7 @@ export function ExpenseRequestModal({
             </p>
             <p className="mt-1">{sendState.message}</p>
             {sendState.kind === 'approval' && (
-              <p className="mt-2"><a href="/office-approvals" target="_blank" rel="noreferrer" className="underline">Onay Kutusu</a> — karar: {sendState.approvalStatus}. Onaydan sonra gönderimi kontrol edin.</p>
+              <p className="mt-2"><a href="/office-approvals?view=mine" target="_blank" rel="noreferrer" className="underline">Onay Kutusu</a> — karar: {sendState.approvalStatus}. Onaydan sonra gönderimi kontrol edin.</p>
             )}
             {sendState.kind !== "accepted" && sendState.requiredInfo.length > 0 && (
               <p className="mt-1">Gereken bilgi: {sendState.requiredInfo.join("; ")}</p>

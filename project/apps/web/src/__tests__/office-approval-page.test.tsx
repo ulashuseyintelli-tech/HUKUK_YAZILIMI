@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent } from "@testing-library/react";
 
 vi.mock("@/lib/api/office-approval", () => ({
   officeApprovalApi: {
     getInbox: vi.fn(),
+    getMine: vi.fn(),
     getDetail: vi.fn(),
     approve: vi.fn(),
     reject: vi.fn(),
@@ -21,6 +22,8 @@ import OfficeApprovalsPage from "@/app/(dashboard)/office-approvals/page";
 
 beforeEach(() => {
   (officeApprovalApi.getInbox as any).mockReset();
+  (officeApprovalApi.getMine as any).mockReset();
+  (officeApprovalApi.cancel as any).mockReset();
   (officeApprovalApi.getDetail as any).mockReset();
   (officeApprovalApi.approve as any).mockReset();
 });
@@ -34,6 +37,9 @@ const ROW = {
   status: "PENDING_APPROVAL" as const,
   executionStatus: "NOT_RUN",
   requesterUserId: "user-1",
+  canDecide: true,
+  canCancel: false,
+  independentApproverCount: 2,
   approverUserId: null,
   hasReplacement: false,
   reason: null,
@@ -42,7 +48,68 @@ const ROW = {
   expiresAt: null,
 };
 
-describe("OfficeApprovalsPage (P4-4 read-only inbox)", () => {
+describe("OfficeApprovalsPage", () => {
+  it("kutu 403 olsa da talep sahibi kendi bekleyen talebini görür ve geri çekebilir", async () => {
+    const mine = { ...ROW, requesterUserId: "approver-9", independentApproverCount: 0, canDecide: false, canCancel: true };
+    const detail = { ...mine, savedIntent: { status: "HITAM" } };
+    (officeApprovalApi.getInbox as any).mockRejectedValue({ status: 403, message: "Erişim reddedildi" });
+    (officeApprovalApi.getMine as any).mockResolvedValueOnce([mine]).mockResolvedValue([]);
+    (officeApprovalApi.getDetail as any).mockResolvedValue(detail);
+    (officeApprovalApi.cancel as any).mockResolvedValue({ ...detail, status: "CANCELLED" });
+    render(<OfficeApprovalsPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Yetkiniz yok");
+    expect(screen.queryByText("Bekleyen onay yok")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Taleplerim" }));
+    fireEvent.click(await screen.findByText("Uygun bağımsız onaycı yok"));
+    expect(officeApprovalApi.getMine).toHaveBeenCalledWith("PENDING_APPROVAL");
+    expect(officeApprovalApi.getDetail).toHaveBeenCalledWith("req1");
+    const withdraw = await screen.findByRole("button", { name: "Talebi Geri Çek" });
+    expect(screen.getAllByText("Uygun bağımsız onaycı yok")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Onayla" })).toBeNull();
+    fireEvent.click(withdraw);
+    fireEvent.click(screen.getByRole("button", { name: "Talebi Geri Çek" }));
+    await waitFor(() => expect(officeApprovalApi.cancel).toHaveBeenCalledWith("req1"));
+    await waitFor(() => expect(officeApprovalApi.getMine).toHaveBeenCalledTimes(2));
+    expect(officeApprovalApi.getInbox).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Uygun bağımsız onaycı yok")).toBeNull();
+  });
+
+  it("doğrudan Taleplerim bağlantısı kutu izni sorgulamaz, filtreyi mine'a gönderir", async () => {
+    (officeApprovalApi.getInbox as any).mockResolvedValue([]);
+    const url = window.location.href;
+    window.history.replaceState(null, "", "/office-approvals?view=mine");
+    try {
+      (officeApprovalApi.getMine as any).mockResolvedValue([]);
+      render(<OfficeApprovalsPage />);
+      await waitFor(() => expect(officeApprovalApi.getMine).toHaveBeenCalledWith("PENDING_APPROVAL"));
+      fireEvent.change(screen.getByLabelText("Durum filtresi"), { target: { value: "APPROVED" } });
+      await waitFor(() => expect(officeApprovalApi.getMine).toHaveBeenCalledWith("APPROVED"));
+      expect(officeApprovalApi.getInbox).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState(null, "", url);
+    }
+  });
+
+  it("geç dönen kutu yanıtı Taleplerim listesini değiştirmez", async () => {
+    let resolveInbox!: (rows: unknown[]) => void;
+    (officeApprovalApi.getInbox as any).mockReturnValue(new Promise(resolve => { resolveInbox = resolve; }));
+    (officeApprovalApi.getMine as any).mockResolvedValue([]);
+    render(<OfficeApprovalsPage />);
+    await waitFor(() => expect(officeApprovalApi.getInbox).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Taleplerim" }));
+    await screen.findByText("Bekleyen onay yok");
+    await act(async () => { resolveInbox([ROW]); });
+    expect(screen.queryByText("Dosya durumu değişikliği")).toBeNull();
+  });
+
+  it("bağımsız onaycı sayısı eksikse sıfır varsaymaz", async () => {
+    (officeApprovalApi.getInbox as any).mockResolvedValue([{ ...ROW, independentApproverCount: undefined }]);
+    render(<OfficeApprovalsPage />);
+    await screen.findByText("Dosya durumu değişikliği");
+    expect(screen.queryByText("Uygun bağımsız onaycı yok")).toBeNull();
+  });
+
   it("varsayılan filtre PENDING_APPROVAL ile çağrılır", async () => {
     (officeApprovalApi.getInbox as any).mockResolvedValue([]);
     render(<OfficeApprovalsPage />);
@@ -80,6 +147,7 @@ describe("OfficeApprovalsPage (P4-4 read-only inbox)", () => {
     expect(screen.queryByText(/user-1/)).toBeNull();
     expect(screen.getByText("Talep eden: adı bulunamadı")).toBeInTheDocument();
     expect(screen.getByText("Dosya")).toBeInTheDocument();
+    expect(screen.getByText("Uygun bağımsız onaycı sayısı 2")).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("Dosya durumu değişikliği"));
     expect(screen.getByText("Onay Talebi Detayı")).toBeInTheDocument();
