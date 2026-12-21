@@ -1,3 +1,4 @@
+import { OfficeWorkPoolReader } from './work-pool/office-work-pool-reader.service';
 import {
   BadRequestException,
   Injectable,
@@ -78,6 +79,7 @@ export class OfficeService {
     private prisma: PrismaService,
     private audit: AuditService,
     private readonly officeApproval?: OfficeApprovalService,
+    private readonly pools: OfficeWorkPoolReader = OfficeWorkPoolReader.fromPrisma(prisma),
   ) {
     this.workPoolMutation = new OfficeWorkPoolMutationService(prisma);
   }
@@ -657,15 +659,21 @@ export class OfficeService {
   // Görev & Eskalasyon ayarlarını getir (büro-geneli politika; motor PR-3b okur)
   async getEscalationSettings(tenantId: string) {
     const office = await this.getOrCreate(tenantId);
+    const at = new Date();
+    const [escalationManagerLawyerIds, escalationFounderLawyerIds, opStaffTypes] = await Promise.all([
+      this.pools.lawyers(tenantId, "ESCALATION_MANAGER", office.escalationManagerLawyerIds, at),
+      this.pools.lawyers(tenantId, "ESCALATION_FOUNDER", office.escalationFounderLawyerIds, at),
+      this.pools.staffTypes(tenantId, office.opStaffTypes, at),
+    ]);
     return {
-      escalationManagerLawyerIds: office.escalationManagerLawyerIds,
-      escalationFounderLawyerIds: office.escalationFounderLawyerIds,
+      escalationManagerLawyerIds,
+      escalationFounderLawyerIds,
       opReminderDays: office.opReminderDays,
       opFounderDays: office.opFounderDays,
       opRepeatMonths: office.opRepeatMonths,
       opEmailEnabled: office.opEmailEnabled,
       opSmsEnabled: office.opSmsEnabled,
-      opStaffTypes: office.opStaffTypes, // L1 alıcı personel türleri
+      opStaffTypes, // L1 alıcı personel türleri
       // D-G5: dosya görevi (case-task) owner-first eskalasyon ayarları (operasyonelden AYRI)
       escalationTeamLeadLawyerIds: office.escalationTeamLeadLawyerIds,
       caseTaskOwnerDays: office.caseTaskOwnerDays,

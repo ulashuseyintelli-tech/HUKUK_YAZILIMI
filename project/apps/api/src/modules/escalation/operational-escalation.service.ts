@@ -1,3 +1,4 @@
+import { OfficeWorkPoolReader, WorkPoolReadError } from '../office/work-pool/office-work-pool-reader.service';
 import { ForbiddenException, Injectable, Logger } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { PrismaService } from "../../prisma/prisma.service";
@@ -56,7 +57,8 @@ export class OperationalEscalationService {
     private tenantNotifier: TenantNotifier,
     private errorReporter: IntegrationErrorReporter,
     // J-26 (owner kararı 2026-10-29): manuel tetik eşiği = scheduler ile AYNI elevated yüklem (isApproverEligible).
-    private officeApproval: OfficeApprovalService
+    private officeApproval: OfficeApprovalService,
+    private readonly pools: OfficeWorkPoolReader = OfficeWorkPoolReader.fromPrisma(prisma),
   ) {}
 
   /**
@@ -275,7 +277,7 @@ export class OperationalEscalationService {
   private async resolveRecipients(tenantId: string, office: any, tier: EscalationTier): Promise<Recipients> {
     if (tier === "STAFF") {
       const staff = await this.prisma.staffMember.findMany({
-        where: { tenantId, isActive: true, staffType: { in: office.opStaffTypes || [] } },
+        where: { tenantId, isActive: true, staffType: { in: await this.pools.staffTypes(tenantId, office.opStaffTypes) } },
         select: { firstName: true, lastName: true, email: true },
       });
       return {
@@ -287,8 +289,9 @@ export class OperationalEscalationService {
     }
 
     if (tier === "MANAGER") {
-      const lawyers = office.escalationManagerLawyerIds?.length
-        ? await this.prisma.lawyer.findMany({ where: { tenantId, isActive: true, id: { in: office.escalationManagerLawyerIds } }, select: { name: true, surname: true, email: true } })
+      const managerIds = await this.pools.lawyers(tenantId, "ESCALATION_MANAGER", office.escalationManagerLawyerIds);
+      const lawyers = managerIds.length
+        ? await this.prisma.lawyer.findMany({ where: { tenantId, isActive: true, id: { in: managerIds } }, select: { name: true, surname: true, email: true } })
         : await this.prisma.lawyer.findMany({ where: { tenantId, isActive: true, lawyerRank: "MANAGER" }, select: { name: true, surname: true, email: true } });
       return {
         emails: lawyers
@@ -299,8 +302,9 @@ export class OperationalEscalationService {
     }
 
     // FOUNDER
-    const founders = office.escalationFounderLawyerIds?.length
-      ? await this.prisma.lawyer.findMany({ where: { tenantId, isActive: true, id: { in: office.escalationFounderLawyerIds } }, select: { name: true, surname: true, email: true, mobilePhone: true } })
+    const founderIds = await this.pools.lawyers(tenantId, "ESCALATION_FOUNDER", office.escalationFounderLawyerIds);
+    const founders = founderIds.length
+      ? await this.prisma.lawyer.findMany({ where: { tenantId, isActive: true, id: { in: founderIds } }, select: { name: true, surname: true, email: true, mobilePhone: true } })
       : await this.prisma.lawyer.findMany({ where: { tenantId, isActive: true, role: { in: ["OWNER", "PARTNER"] } }, select: { name: true, surname: true, email: true, mobilePhone: true } });
     return {
       emails: founders
@@ -327,7 +331,13 @@ export class OperationalEscalationService {
     nextEscalationAt: Date | null
   ): Promise<DispatchOutcome> {
     const { email, sms } = channelsForTier(tier);
-    const recipients = await this.resolveRecipients(tenantId, office, tier);
+    let recipients;
+    try {
+      recipients = await this.resolveRecipients(tenantId, office, tier);
+    } catch (error) {
+      if (!(error instanceof WorkPoolReadError)) throw error;
+      return { result: "FAILED", channels: [], emailRecipients: 0, smsRecipients: 0 };
+    }
 
     if (recipients.emails.length === 0 && recipients.phones.length === 0) {
       this.logger.warn(`Eskalasyon skipped: ${tier} alıcısı yok (tenant ${tenantId}, task ${task.id})`);

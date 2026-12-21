@@ -233,20 +233,16 @@ describe('OFFICE-WR01-B02 A4 — tek writer ve yapisal kilitler', () => {
     expect(MUTATION_SERVICE_SOURCE).toContain('isOfficeWorkPoolMembershipActiveAt');
   });
 
-  it('(8) admin GET hala legacy duz dizileri okur (read-path DEGISMEDI)', () => {
+  it('(8) admin GET üç havuzu ortak okuyucudan alır', () => {
     const getter = OFFICE_SERVICE_SOURCE.slice(
       OFFICE_SERVICE_SOURCE.indexOf('async getEscalationSettings'),
       OFFICE_SERVICE_SOURCE.indexOf('async updateEscalationSettings'),
     );
-    expect(getter).toContain('office.escalationManagerLawyerIds');
-    expect(getter).toContain('office.escalationFounderLawyerIds');
-    expect(getter).toContain('office.opStaffTypes');
-    expect(getter).not.toContain('WorkPool');
-    expect(getter).not.toContain('resolve');
+    expect(getter).toContain('this.pools.lawyers');
+    expect(getter).toContain('this.pools.staffTypes');
   });
 
-  it('(9) alti tuketicinin HICBIRI resolveri cagirmaz — CONSUMER WIRING 0/6', () => {
-    // AŞAMA 3'ün kaydettiği ALTI okuma yüzeyi — exact yollar (§2.3 envanteri).
+  it('(9) altı tüketici doğrudan veya büro okuyucusuyla aynı seçimi kullanır', () => {
     const consumers = [
       'modules/escalation/operational-escalation.service.ts',
       'modules/escalation/case-task-escalation.service.ts',
@@ -260,6 +256,7 @@ describe('OFFICE-WR01-B02 A4 — tek writer ve yapisal kilitler', () => {
       // Yol yanlışsa test SESSİZCE geçmez: dosyanın varlığı ayrıca doğrulanır.
       expect(allKeys).toContain(key);
       const source = readFileSync(join(API_SRC, key), 'utf8');
+      expect(source).toContain(key.includes('client-notification') ? 'this.officeService.getEscalationSettings(tenantId)' : 'pools.lawyers');
       expect(source).not.toContain('OfficeWorkPoolResolverService');
       expect(source).not.toContain('office-work-pool-resolver.service');
     }

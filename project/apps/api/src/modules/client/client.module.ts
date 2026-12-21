@@ -1,3 +1,4 @@
+import { OfficeWorkPoolModule } from '../office/work-pool/office-work-pool.module';
 import { Module } from '@nestjs/common';
 import { ClientAddressController } from './client-address.controller';
 import { ClientAddressService } from './client-address.service';
@@ -35,7 +36,7 @@ import { ClientNotificationModule } from '../client-notification/client-notifica
 import { PoaModule } from '../poa/poa.module';
 
 @Module({
-  imports: [PrismaModule, AuditModule, ClientIntakeLinkModule, OfficeApprovalModule, EscalationModule, ClientNotificationModule, PoaModule],
+  imports: [OfficeWorkPoolModule, PrismaModule, AuditModule, ClientIntakeLinkModule, OfficeApprovalModule, EscalationModule, ClientNotificationModule, PoaModule],
   // ROUTE PRECEDENCE (CAD-BACKEND-ROUTE-SHADOW-REMEDIATION-R01): ClientKvkkRightsController ve
   // ClientLegalHoldController, ClientController'DAN ÖNCE kayıtlı olmalıdır. NestJS controller'ları
   // dizi sırasıyla kaydeder; ClientController'ın `@Get(':id')` catch-all'u, sonra kaydedilen

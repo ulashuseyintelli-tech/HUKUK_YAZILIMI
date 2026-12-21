@@ -73,6 +73,23 @@ function build(overrides: any = {}) {
 }
 
 describe("PoaExpiryDeliveryService", () => {
+  it("havuz okunamazsa yalnız etkilenen kaydı durdurur, sıradaki birincil avukata devam eder", async () => {
+    const previous = process.env.OFFICE_WORK_POOL_READ_SOURCE;
+    process.env.OFFICE_WORK_POOL_READ_SOURCE = "EFFECTIVE_DATED";
+    try {
+      const { service, notifier, delivery, prisma } = build({
+        poas: [poa(), poa({ id: "poa-2", lawyers: [link(lawyer(), { isPrimary: true })] })],
+      });
+      expect(await service.sendExpiringPoaNotifications(NOW)).toMatchObject({ scanned: 2, failed: 1, sent: 1 });
+      expect(notifier.sendEmail).toHaveBeenCalledTimes(1);
+      expect(prisma.user.findMany).not.toHaveBeenCalled();
+      expect(delivery.create.mock.calls[0][0].data.recipientSource).toBe("PRIMARY_ATTORNEY");
+    } finally {
+      if (previous === undefined) delete process.env.OFFICE_WORK_POOL_READ_SOURCE;
+      else process.env.OFFICE_WORK_POOL_READ_SOURCE = previous;
+    }
+  });
+
   it("primary attorney varsa yalniz onu recipient yapar ve dedupe expiry tarihini kullanir", async () => {
     const primary = lawyer({ id: "law-primary", email: " PRIMARY@LAW.TEST ", userId: "user-primary" });
     const secondary = lawyer({ id: "law-secondary", email: "secondary@law.test" });

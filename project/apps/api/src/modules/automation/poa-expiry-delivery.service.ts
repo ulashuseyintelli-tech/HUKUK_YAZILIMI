@@ -1,3 +1,4 @@
+import { OfficeWorkPoolReader, WorkPoolReadError } from '../office/work-pool/office-work-pool-reader.service';
 import { Injectable, Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
@@ -79,6 +80,7 @@ export class PoaExpiryDeliveryService {
   constructor(
     private prisma: PrismaService,
     private tenantNotifier: TenantNotifier,
+    private readonly pools: OfficeWorkPoolReader = OfficeWorkPoolReader.fromPrisma(prisma),
   ) {}
 
   /// <remarks>
@@ -175,7 +177,14 @@ export class PoaExpiryDeliveryService {
       }
 
       const windowKey = this.buildWindowKey(settings.thresholdDays);
-      const recipients = await this.resolveRecipientsForPoa(poa, tenantId, settings.recipientLawyerIds);
+      let recipients: PoaRecipient[];
+      try {
+        recipients = await this.resolveRecipientsForPoa(poa, tenantId, settings.recipientLawyerIds);
+      } catch (error) {
+        if (!(error instanceof WorkPoolReadError)) throw error;
+        result.failed += 1;
+        continue;
+      }
       result.recipients += recipients.length;
 
       for (const recipient of recipients) {
@@ -333,7 +342,7 @@ export class PoaExpiryDeliveryService {
       where: { tenantId },
       select: { escalationManagerLawyerIds: true },
     });
-    const ids: string[] = office?.escalationManagerLawyerIds || [];
+    const ids = await this.pools.lawyers(tenantId, "ESCALATION_MANAGER", office?.escalationManagerLawyerIds);
     if (ids.length === 0) return [];
 
     const lawyers: LawyerRecipientRow[] = await (this.prisma as any).lawyer.findMany({

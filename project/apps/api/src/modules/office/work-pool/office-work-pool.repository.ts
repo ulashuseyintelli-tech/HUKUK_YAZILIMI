@@ -9,9 +9,7 @@ import { OfficeWorkPoolSnapshot } from './office-work-pool.evaluator';
  * KAPSAM SINIRI: bu dosya YALNIZ okur. INSERT/UPDATE/DELETE, dual-write, anchor catch-up ve
  * `applyTargetState()` primitive'i AŞAMA 4'ün konusudur ve burada YOKTUR.
  *
- * NEST WIRING YOKTUR: bu sınıflar hiçbir `@Module` providers listesine EKLENMEMİŞTİR; AŞAMA 3'te
- * hiçbir runtime tüketici resolver'ı inject etmez (CONSUMER WIRING = 0/6). `@Injectable()`
- * dekoratörü yalnız AŞAMA 4'ün wiring'ini hazır tutar ve tek başına hiçbir örnek üretmez.
+ * OfficeWorkPoolModule salt okunur portu bu adapter'a bağlar.
  *
  * @see office-work-pool.evaluator.ts (predikat; bu dosyada predikat KOPYASI yoktur)
  */
