@@ -6,7 +6,6 @@ import { normalizePersonName } from "@/common/name-match.util";
 import { maskTckn, maskIban } from "@/common/pii-mask.util";
 import { AuditService } from "../audit/audit.service";
 import { OfficeApprovalService } from "../office-approval/office-approval.service";
-import { lockExecutionActorRows } from "../office-approval/office-approval-execution-authority";
 import type { AuditActor } from "@/modules/client/client.service";
 import { toPublicLawyer, toPublicLawyers } from "./lawyer-public-projection";
 import { projectF01Lawyer, F01ProjectionAccess } from "../office/office-f01-projection";
@@ -636,7 +635,7 @@ export class LawyerService {
     const lawyer = needsPrivilegeAudit
       ? await this.prisma.$transaction(async (tx) => {
           // K4-2 (owner GO 2026-09-28): tx dışındaki kapı ucuz erken-fail; YETKİLİ karar burada, ilk yazmadan ÖNCE.
-          await this.assertPrivilegeAuthorityInTx(tx, actor, tenantId, delegationChange !== null, privilegedChangedFields.length > 0);
+          await this.assertPrivilegeAuthorityInTx(tx, actor, tenantId, id, delegationChange !== null, privilegedChangedFields.length > 0);
           const updated = await tx.lawyer.update({ where: { id }, data: writeData });
           // K1-4b: delegation kaydi MEVCUT eylem ve MEVCUT metadata bicimiyle, TEK kez yazilir (ham PII yok, from/to bool).
           if (delegationChange) {
@@ -683,7 +682,7 @@ export class LawyerService {
 
   /**
    * K4-2 (owner GO 2026-09-28) — delegasyon (`canApproveOfficeActions`) ve rütbe/yetki alanı DEĞİŞİKLİĞİNİN yazma
-   * transaction'ı içindeki yetkili kontrolü. Aktörün `Lawyer` → `User` satırları `FOR SHARE` kilitlenir (iptal
+   * transaction'ı içindeki yetkili kontrolü. Çağıran: LawyerService.update(). Hedef ve aktör avukatları → hesap (iptal
    * yollarıyla aynı sıra) ve AYNI kural (ADMIN VEYA aktif + aynı tenant + bağlı PARTNER) GÜNCEL satırdan yeniden
    * değerlendirilir: ADMIN kısa yolu istek anındaki rol beyanıyla değil, kilitli satırdaki rol + aktiflik + tenant
    * ile doğrulanır. Pasifleştirilmekte olan bir PARTNER/ADMIN'in eşzamanlı olarak kalıcı onaylayıcı ataması kapanır.
@@ -692,6 +691,7 @@ export class LawyerService {
     tx: Prisma.TransactionClient,
     actor: LawyerUpdateActor | undefined,
     tenantId: string,
+    targetId: string,
     delegationChanged: boolean,
     privilegedFieldsChanged: boolean,
   ): Promise<void> {
@@ -701,16 +701,20 @@ export class LawyerService {
     if (!actor?.userId || (!delegationChanged && !privilegedFieldsChanged)) {
       throw new ForbiddenException(message);
     }
-    await lockExecutionActorRows(tx, actor.userId);
+    // F04: hesap kilidinden sonra hedef avukatı beklemek görev atamasıyla döngü kurar.
+    await tx.$queryRaw`SELECT "id" FROM "Lawyer"
+      WHERE "tenantId" = ${tenantId} AND ("id" = ${targetId} OR "userId" = ${actor.userId})
+      ORDER BY "id" FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId} AND "id" = ${actor.userId} FOR SHARE`;
     const fresh = await tx.user.findUnique({
       where: { id: actor.userId },
-      select: { role: true, tenantId: true, isActive: true, lawyer: { select: { lawyerRank: true } } },
+      select: { role: true, tenantId: true, isActive: true, lawyer: { select: { lawyerRank: true, tenantId: true, isActive: true } } },
     });
     const authorized =
       !!fresh &&
       fresh.isActive &&
       fresh.tenantId === tenantId &&
-      (fresh.role === "ADMIN" || fresh.lawyer?.lawyerRank === "PARTNER");
+      (fresh.role === "ADMIN" || (fresh.lawyer?.tenantId === tenantId && fresh.lawyer.isActive && fresh.lawyer.lawyerRank === "PARTNER"));
     if (!authorized) throw new ForbiddenException(message);
   }
 

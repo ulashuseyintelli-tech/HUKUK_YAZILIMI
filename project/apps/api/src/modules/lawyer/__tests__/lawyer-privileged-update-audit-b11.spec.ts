@@ -139,7 +139,7 @@ describe('B11 — yetkili değişiklik: güncelleme + audit AYNI transaction', (
 
   it('bağlı PARTNER ayrıcalıklı alan değiştirir → kapı geçer, audit doğrulanmış aktöre bağlanır', async () => {
     const partner = { userId: 'partner-b11', role: 'USER' };
-    const h = build({ actorUser: { tenantId: TENANT, isActive: true, lawyer: { lawyerRank: 'PARTNER' } } });
+    const h = build({ actorUser: { tenantId: TENANT, isActive: true, lawyer: { lawyerRank: 'PARTNER', isActive: true, tenantId: TENANT } } });
 
     await h.svc.update(TENANT, LAWYER_ID, { permissionsLocked: true } as never, partner);
 
