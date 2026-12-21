@@ -789,8 +789,9 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
   "report/report.controller.ts": [
     ["GET /reports/dashboard", "ISTISNA", "owner kapsam dışı: raporlar"],
     ["GET /reports/client", "ISTISNA", "owner kapsam dışı: raporlar"],
-    ["GET /reports/personel", "ISTISNA", "owner kapsam dışı: raporlar"],
-    ["GET /reports/task-performance", "ISTISNA", "owner kapsam dışı: raporlar"],
+    ["GET /reports/personel", "BASKA_KAPI", "F05: ADMIN veya görev ALLOW, dosya kapsamı ayrıca süzülür"],
+    ["GET /reports/lawyer-workload", "BASKA_KAPI", "F05: ADMIN veya görev ALLOW, dosya kapsamı ayrıca süzülür"],
+    ["GET /reports/task-performance", "BASKA_KAPI", "Yalnız ADMIN"],
     ["GET /reports/pre-haciz-risk-distribution", "ISTISNA", "owner kapsam dışı: raporlar"],
     ["GET /reports/risk", "ISTISNA", "owner kapsam dışı: raporlar"],
     ["GET /reports/group/:groupId", "ISTISNA", "owner kapsam dışı: raporlar"],

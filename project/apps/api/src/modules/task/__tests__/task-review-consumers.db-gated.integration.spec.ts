@@ -13,6 +13,7 @@ import { buildScopeApp, scopeFlag } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { CASE_VIEW_SCOPE_FLAG } from "../../case/case-view-scope";
 import { CaseTaskEscalationService } from "../../escalation/case-task-escalation.service";
+import { ReportModule } from "../../report/report.module";
 import { ReportService } from "../../report/report.service";
 import { TaskModule } from "../task.module";
 import { TASK_VIEW_SCOPE_FLAG } from "../task-view-scope";
@@ -20,8 +21,8 @@ import { TASK_VIEW_SCOPE_FLAG } from "../task-view-scope";
 /**
  * F03-C (OFP-04; F03 R02 §2 sıra 5 ve §6 kabul ölçütü) — "kontrolde" görevin TÜKETİCİLERİ, gerçek tüketici koduyla.
  *
- * "Kontrolde" ayrı bir `TaskStatus` değeri değildir (`IN_PROGRESS` + `reviewStatus = AWAITING`). Bu yüzden tüketicilerde kod
- * değişikliği yoktur; bu takım o iddiayı tüketicilerin KENDİ koduyla sınar (süzgeç metni kopyalanmaz):
+ * "Kontrolde" ayrı bir `TaskStatus` değeri değildir (`IN_PROGRESS` + `reviewStatus = AWAITING`). Bu takım her tüketiciyi
+ * kendi koduyla sınar (süzgeç metni kopyalanmaz):
  *  1. Dosya görevi eskalasyonu (`CaseTaskEscalationService`): kontrolde bekleyen görev AÇIK iş olarak taranır (süzgeçten
  *     düşmez); tamamlanmış görev taranmaz. Tarama kontrol durumunu bozmaz.
  *  2. Görev performans raporu (`ReportService.getTaskPerformanceReport`): kontrolde bekleyen görev "tamamlandı" sayılmaz;
@@ -29,7 +30,8 @@ import { TASK_VIEW_SCOPE_FLAG } from "../task-view-scope";
  *  3. Operasyonel eskalasyon ve zamanlayıcı: bu iki tüketicinin okuduğu görevler kontrole GİREMEZ — kullanıcının açtığı görev
  *     her zaman `LEGAL_WORKFLOW` doğar (operasyonel motorun kümesi ayrıktır) ve oluşturanı olmayan zamanlayıcı görevi
  *     işaretlenemez (mükerrer denetiminin okuduğu durum değişmez).
- * Gerçek HTTP (TaskModule) + tek kullanımlık PostgreSQL; dış gönderim yok (bildirim taklidi hiç çağrılmaz).
+ *  4. F05 iş dağılımı: kontrolde bekleyen görev açık sayılır, onayda düşer ve rette atanmamış toplamına geçer.
+ * Gerçek HTTP (TaskModule + ReportModule) + tek kullanımlık PostgreSQL; dış gönderim yok (bildirim taklidi hiç çağrılmaz).
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("Task review consumer spec requires TEST_DATABASE_URL in CI.");
@@ -62,7 +64,7 @@ describeDb("F03-C — 'kontrolde' görevin tüketicileri (gerçek tüketici kodu
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await db.$connect();
-    app = await buildScopeApp(() => db, [TaskModule]);
+    app = await buildScopeApp(() => db, [TaskModule, ReportModule]);
     taskFlag.off();
     caseFlag.off();
     await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } });
@@ -85,6 +87,7 @@ describeDb("F03-C — 'kontrolde' görevin tüketicileri (gerçek tüketici kodu
     await db.task.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.case.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
+    await db.lawyer.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.office.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.user.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
@@ -115,7 +118,7 @@ describeDb("F03-C — 'kontrolde' görevin tüketicileri (gerçek tüketici kodu
   });
 
   it("performans raporu: kontrolde bekleyen görev sayılmaz; onayda işi yapana yazılır, kontrol edene yazılmaz; ret sayılmaz", async () => {
-    const report = new ReportService(db as never, {} as never, {} as never);
+    const report = app.get(ReportService);
     const countOf = async (userId: string) =>
       (await report.getTaskPerformanceReport(tenantId)).people.find((person) => person.personId === userId)?.completedManualCount ?? 0;
     const before = await countOf(u.doer); // önceki testte işaretsiz tamamlanan görev(ler)
@@ -139,6 +142,33 @@ describeDb("F03-C — 'kontrolde' görevin tüketicileri (gerçek tüketici kodu
     // reddedilen görev havuzdadır: tamamlanmamış, atanmamış
     const rejected = await row(rejectedId);
     expect([rejected.status, rejected.assigneeId, rejected.completedByUserId]).toEqual(["PENDING", null, null]);
+  });
+
+  it("iş dağılımı: kontrol bekleyen açık iş onayla kapanır, retle atanmamışa geçer", async () => {
+    const lawyer = await db.lawyer.create({ data: { tenantId, userId: u.doer, name: "Test", surname: "F05" } });
+    const report = app.get(ReportService);
+    const read = async () => {
+      const lawyers = await report.getLawyerWorkload(tenantId, u.admin);
+      const people = await report.getPersonelReport(tenantId, u.admin);
+      const owner = lawyers.data.find((person) => person.id === lawyer.id);
+      const person = people.data.find((row) => row.ownerId === lawyer.id);
+      if (!owner || owner.openTasks === null || owner.awaitingReview === null) throw new Error("İşi yapanın sayaçları eksik");
+      expect(person?.openTasks ?? 0).toBe(owner.openTasks);
+      expect(person?.awaitingReview ?? 0).toBe(owner.awaitingReview);
+      expect(people.meta.unassignedTasks).toBe(lawyers.meta.unassignedTasks);
+      return { open: owner.openTasks, awaiting: owner.awaitingReview, unassigned: lawyers.meta.unassignedTasks };
+    };
+    const before = await read();
+    const approve = await createTask("dagilim-onay", { reviewRequired: true });
+    const reject = await createTask("dagilim-ret", { reviewRequired: true });
+    await submit(approve);
+    await submit(reject);
+    expect(await read()).toEqual({ open: before.open + 2, awaiting: before.awaiting + 2, unassigned: before.unassigned });
+
+    expect((await post(u.admin, `/tasks/${approve}/review`, { decision: "APPROVE" })).status).toBe(201);
+    expect(await read()).toEqual({ open: before.open + 1, awaiting: before.awaiting + 1, unassigned: before.unassigned });
+    expect((await post(u.admin, `/tasks/${reject}/review`, { decision: "REJECT", note: "Sentetik ret" })).status).toBe(201);
+    expect(await read()).toEqual({ ...before, unassigned: before.unassigned + 1 });
   });
 
   it("operasyonel eskalasyon ve zamanlayıcının okuduğu görevler kontrole giremez", async () => {
