@@ -91,24 +91,26 @@ describe('AVUKAT — LawyerService.create transaction sözleşmesi', () => {
     expect(prisma.lawyer.findMany).toHaveBeenCalled(); // okumalar servisin kendi client'ından
   });
 
-  it('(A) REAKTİVASYON dalı da ortak tx\'e yazılır (dosya düşerse geri alınabilsin)', async () => {
-    const outerTx = buildOuterTx();
+  it('(A) pasif avukat ortak tx içinde doğrulanır, yazmadan 409 ile reddedilir', async () => {
+    const outerTx = Object.assign(buildOuterTx(), {
+      user: { findFirst: jest.fn(async () => ({ role: 'USER', isActive: true })) },
+    });
     outerTx.lawyer.findMany = jest.fn(async () => [
-      { id: 'lawyer-pasif', name: 'Ada', surname: 'Lovelace', isActive: false, lawyerRank: null, canModifyOtherPermissions: false, permissionsLocked: false, canApproveOfficeActions: false },
+      { id: 'lawyer-pasif', name: 'Ada', surname: 'Lovelace', barNumber: 'B-1', isActive: false, lawyerRank: 'LAWYER' },
     ]);
     const prisma = { $transaction: jest.fn(), lawyer: { findMany: jest.fn() } } as any;
     const auditSvc = audit();
     const approval = officeApproval();
+    approval.isF01ActorAuthorized.mockResolvedValue(true);
     const svc = new LawyerService(prisma, auditSvc as any, approval as any);
     const { ctx } = createPartyWriteTxContext(outerTx);
-
-    // B3: ayrıcalıksız pasif kaydın yeniden etkinleşmesi yaşam döngüsü yetkisi ister → yetkili aktör.
-    await svc.create(TENANT, { name: 'Ada', surname: 'Lovelace' }, { userId: 'u-yetkili', role: 'USER' } as any, undefined, ctx);
-
-    expect(approval.isApproverEligible).toHaveBeenCalledWith('u-yetkili', TENANT);
+    await expect(svc.create(TENANT, { name: 'Ada', surname: 'Lovelace', barNumber: 'B-1' },
+      { userId: 'u-yetkili', role: 'USER' }, undefined, ctx))
+      .rejects.toMatchObject({ status: 409, response: { code: 'LAWYER_REACTIVATION_REVIEW' } });
+    expect(approval.isApproverEligible).toHaveBeenCalledWith('u-yetkili', TENANT, outerTx);
     expect(prisma.$transaction).not.toHaveBeenCalled();
-    expect(outerTx.lawyer.updateMany).toHaveBeenCalled();
-    expect(auditSvc.logInTransaction).toHaveBeenCalledWith(outerTx, expect.objectContaining({ action: 'LAWYER_REACTIVATE' }));
+    expect(outerTx.lawyer.updateMany).not.toHaveBeenCalled();
+    expect(auditSvc.logInTransaction).not.toHaveBeenCalled();
   });
 });
 

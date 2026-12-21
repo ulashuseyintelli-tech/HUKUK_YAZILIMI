@@ -356,7 +356,6 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
       ...kambiyoCekBody(f),
       fileNumber,
       takipTuruId,
-      lawyers: [{ name: 'Ada', surname: 'Vekil', barNumber: `BR-${fileNumber}` }],
       instruments: [manualCek(`CK-${fileNumber}`)],
     });
     expect(res.status).toBe(201);

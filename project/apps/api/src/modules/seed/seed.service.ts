@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
@@ -38,7 +39,7 @@ export class SeedService {
    * (CLIENT-dışı) seed adımları bu kapıdan ETKİLENMEZ — yalnız authentication + runtime
    * closure (A/B) onlara uygulanır, yeni bir capability modeli İCAT EDİLMEZ.
    */
-  async seedAll(tenantId: string, actor: ClientMutationActorContext) {
+  async seedAll(tenantId: string, actor: ClientMutationActorContext, requestId: string = randomUUID()) {
     await this.clientService.assertCanRunElevatedClientBulkOperation(tenantId, actor);
     this.logger.log('Tüm seed verileri oluşturuluyor...');
     // C1-B03 (F-SEED-05/06) — atomiklik modeli KANITLA seçildi: RESUMABLE/IDEMPOTENT STAGES.
@@ -55,7 +56,7 @@ export class SeedService {
       ['lookups', () => this.seedLookups(tenantId)],
       // AK-2: avukat oluşturma audit'i seed'i başlatan kullanıcıya bağlanır (yalnız atıf; yetki değil).
       ['lawyers', () => this.seedLawyers(tenantId, { userId: actor.userId || undefined })],
-      ['staff', () => this.seedStaff(tenantId)],
+      ['staff', () => this.seedStaff(tenantId, actor, requestId)],
       ['clients', () => this.seedClients(tenantId, actor)],
       ['debtors', () => this.seedDebtors(tenantId)],
       ['executionOffices', () => this.seedExecutionOffices(tenantId)],
@@ -210,7 +211,7 @@ export class SeedService {
    * ve `skippedForReactivationReview` ile ayrıca raporlanır (pasif kart seed ile AÇILMAZ).
    * Satır-bazlı devam korunur (D07 emsali); review-dışı hatalar YUTULMAZ.
    */
-  async seedStaff(tenantId: string) {
+  async seedStaff(tenantId: string, actor: ClientMutationActorContext, requestId: string = randomUUID()) {
     const staff = [
       { firstName: 'Ahmet', lastName: 'Yılmaz', staffType: 'OFIS_KATIBI', email: 'ahmet@hukuk.com', phone: '05331234567' },
       { firstName: 'Merve', lastName: 'Kara', staffType: 'STAJYER_AVUKAT', email: 'merve@hukuk.com', phone: '05331234568' },
@@ -229,7 +230,9 @@ export class SeedService {
     let skippedForReactivationReview = 0;
     for (const s of staff) {
       try {
-        const res: any = await this.staffService!.create(tenantId, s);
+        const res: any = await this.staffService!.create(tenantId, s, {
+          userId: actor.userId, role: actor.role, requestId, source: 'SEED',
+        });
         if (res?._existingReturned) existing++;
         else created++;
       } catch (e: any) {

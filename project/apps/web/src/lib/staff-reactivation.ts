@@ -5,8 +5,8 @@
  *  - POST /staff aynı TCKN / e-postayla PASİF karta denk gelirse HİÇBİR YAZIM YAPMAZ ve
  *    409 { code: 'STAFF_REACTIVATION_REVIEW', message, staff } döner. `staff` kartın MEVCUT izinlerini ve
  *    etkisini taşır (bağlı giriş hesabının durumu, dosya ataması ve dosya sorumluluğu sayısı).
- *  - POST /staff/:id/reactivate (F01) bütün izin kümesini açık gövdeden alır; giriş hesabını, rolünü ve
- *    büro geneli izinleri DEĞİŞTİRMEZ; yanıt bağlı hesabın GERÇEK durumunu döner.
+ *  - POST /staff/:id/reactivate (F01) kart izinlerini açık gövdeden alır. Giriş erişimi açmaz.
+ *    Kullanılmamış parolasız davet hesabını karttan ayırır. Yanıt, işlem sonrası hesap durumunu taşır.
  * Bu modül yalnız okur / metin üretir; ağ çağrısı yapmaz.
  */
 
@@ -95,9 +95,9 @@ export const STAFF_REACTIVATION_REVIEW_FALLBACK =
 export function linkedAccountNotice(acc: StaffLinkedAccount): string {
   if (!acc.exists) return 'Bu kartın bağlı giriş hesabı yok. Yeniden etkinleştirme giriş hesabı açmaz.';
   if (!acc.isActive) {
-    return 'Bağlı giriş hesabı KAPALI. Yeniden etkinleştirme giriş hesabını, rolünü ve büro geneli izinleri değiştirmez; personel giriş yapamaz.';
+    return 'Bağlı giriş hesabı KAPALI. Kartı etkinleştirmek giriş erişimini açmaz. Henüz parola oluşturulmamış ve davet kabul edilmemişse davet iptal edilir, hesabın erişim izinleri kaldırılır ve hesap karttan ayrılır. Yeni davet göndermek için ayrıca karar vermeniz gerekir.';
   }
-  return 'Bağlı giriş hesabı açık. Yeniden etkinleştirme giriş hesabını, rolünü ve büro geneli izinleri değiştirmez.';
+  return 'Bağlı giriş hesabı açık. Hesap açıkken bu kart yeniden etkinleştirilemez. Hesap bağlantısını kontrol edin.';
 }
 
 /** Onay öncesi etki: pasifleştirmede silinmeyen dosya atamaları ve sorumluluklar yeniden etkili olur. */
@@ -122,11 +122,11 @@ export function reactivationResultMessage(body: unknown): string {
   const acc = asRecord(asRecord(body)?.linkedAccount);
   const head = 'Personel yeniden etkinleştirildi.';
   if (!acc || typeof acc.exists !== 'boolean' || typeof acc.isActive !== 'boolean') {
-    return `${head} Bağlı giriş hesabının durumu okunamadı; bu işlem giriş hesabını değiştirmez.`;
+    return `${head} Bağlı giriş hesabının durumu okunamadı. Kartı kontrol edin.`;
   }
   if (!acc.exists) return `${head} Bağlı giriş hesabı yok; giriş erişimi açılmadı.`;
   if (!acc.isActive) return `${head} Bağlı giriş hesabı kapalı kaldı; giriş erişimi açılmadı.`;
-  return `${head} Bağlı giriş hesabı zaten açıktı; bu işlem değiştirmedi.`;
+  return `${head} Bağlı giriş hesabı açık.`;
 }
 
 /** Hata: sunucu kodları; hiçbir dalda otomatik yeniden deneme yok. */

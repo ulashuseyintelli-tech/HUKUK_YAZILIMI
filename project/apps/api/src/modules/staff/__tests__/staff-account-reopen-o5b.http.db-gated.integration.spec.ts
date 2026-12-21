@@ -252,6 +252,25 @@ describeWithDisposableDb('O-5b kapalı giriş hesabını açma — yetki, tek tr
     expect(await snapshot(t)).toEqual(before);
   });
 
+  it('F04: eski kapalı hesabın inceleme dışı ALLOW kaydı açılışta biter, DENY korunur', async () => {
+    const t = await hedef();
+    const grant = { tenantId, subjectUserId: t.userId, reason: 'F04', permissionKey: 'client.intake.review',
+      validFrom: new Date(Date.now() + DAY), scope: 'GLOBAL' as const };
+    const allow = await prisma.permissionGrant.create({ data: { ...grant, effect: 'ALLOW' } });
+    const deny = await prisma.permissionGrant.create({ data: { ...grant, effect: 'DENY' } });
+    const result = await reopen('ADMIN', t.staffId, { reviewFingerprint: await fingerprint(t), keepGrantIds: [] });
+    expect(result.status).toBe(201);
+    const after = await snapshot(t);
+    expect(ended(grantOf(after, allow.id))).toBe(true);
+    expect(grantOf(after, deny.id)).toEqual(deny);
+    const event = await prisma.auditLog.findFirstOrThrow({ where: {
+      tenantId, action: 'STAFF_UNREVIEWED_ALLOWS_EXPIRED', entityId: t.userId,
+    }, orderBy: { createdAt: 'desc' } });
+    expect(event).toMatchObject({
+      decisionResult: 'SUCCESS', reasonCode: 'STAFF_ACCOUNT_REOPEN', correlationId: after.reopenAudits[0].requestId,
+    });
+  });
+
   it('yetkili ADMIN: tek transaction sonucu — seçilmeyen ALLOW (ileri tarihli dahil) biter; DENY, GLOBAL olmayan ve F02 dışı izin, rol, parola, kart ve atama korunur', async () => {
     const t = await hedef();
     const before = await snapshot(t);
