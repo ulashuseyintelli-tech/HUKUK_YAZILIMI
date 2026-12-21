@@ -104,7 +104,7 @@ import { buildCalculationSummaryCurrencyStatus } from "./case-calculation-summar
 import { assertCaseClaimCurrency } from "../claim-item/case-claim-currency-policy";
 import { resolveInitialPolicy } from "../interest-engine/interest-strategy.config";
 import { mapDtoCaseTypeToInterestCaseType } from "./case-type-mapping";
-import { validateResponsibleSelection } from "./responsible-candidates.service"; // M2-A3a: create'te ortak Dosya Sorumlusu validator
+import { lockOperationOwnerInTx, validateResponsibleSelection } from "./responsible-candidates.service"; // M2-A3a: create'te ortak Dosya Sorumlusu validator
 // F02 P3-D1: dosya liste + detay görünüm kapsamı (saf sözleşme) ve büro geneli izin çözümü (DENY > ALLOW > NONE).
 import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseViewScopeService } from "./case-view-scope.service";
@@ -2785,6 +2785,13 @@ export class CaseService {
       let deferredAfterCommit: Array<() => Promise<void>> = [];
 
       const result = await this.prisma.$transaction(async (tx) => {
+        // Ön kontrolden sonra pasifleşen veya uygunluğunu kaybeden adayı yazma.
+        if (resolvedResponsible.responsibleLawyerId || resolvedResponsible.responsibleStaffId) {
+          await lockOperationOwnerInTx(tx, tenantId, userId, {
+            responsibleLawyerId: resolvedResponsible.responsibleLawyerId ?? undefined,
+            responsibleStaffId: resolvedResponsible.responsibleStaffId ?? undefined,
+          });
+        }
         const { ctx: partyTxCtx, deferred } = createPartyWriteTxContext(tx);
         deferredAfterCommit = deferred; // DİZİ REFERANSI: kuyruğa sonradan eklenenler de görünür
 
@@ -2892,7 +2899,7 @@ export class CaseService {
             // A2: sorumlu boşsa oluşturan kullanıcıya (userId; yukarıda zorunlu) düşer — yeni dosya
             // sahipsiz kalamaz. Eski null kayıtlar için backfill YOK (ayrı PR).
             sorumluPersonelId: dto.sorumluPersonelId || userId,
-            // M2-A3a: gerçek kişi Dosya Sorumlusu — tx-öncesi validate edildi (resolvedResponsible).
+            // M2-A3a: gerçek kişi Dosya Sorumlusu — tx içinde kilit altında yeniden doğrulandı.
             // none → ikisi de null (sahipsiz, meşru); DB CHECK both-set'i ayrıca engeller.
             responsibleLawyerId: resolvedResponsible.responsibleLawyerId,
             responsibleStaffId: resolvedResponsible.responsibleStaffId,
@@ -3265,6 +3272,28 @@ export class CaseService {
               })
             : undefined;
 
+        // WP-1d-pre: ilk operasyon sorumlusu izi, dosya ile birlikte kalıcılaşır.
+        if (resolvedResponsible.responsibleLawyerId || resolvedResponsible.responsibleStaffId) {
+          await this.auditService.logInTransaction(tx, {
+            tenantId,
+            action: 'CREATE',
+            entityType: 'CASE',
+            entityId: newCase.id,
+            userId,
+            oldValues: { responsibleLawyerId: null, responsibleStaffId: null },
+            newValues: {
+              responsibleLawyerId: resolvedResponsible.responsibleLawyerId,
+              responsibleStaffId: resolvedResponsible.responsibleStaffId,
+            },
+            metadata: {
+              changeType: 'OPERATION_OWNER_INITIALIZED',
+              source: 'CaseService.create',
+              createdById: userId,
+              temporalOrigin: true,
+            },
+          });
+        }
+
         return { case: createdCase, clientIds, lawyerIds: dto.lawyers?.map(l => l.id).filter(Boolean) || [], staffResult, responsibleKeptId, responsibleDemotedIds, openingClaimRequests };
       }, CASE_CREATE_TRANSACTION_OPTIONS);
 
@@ -3358,32 +3387,6 @@ export class CaseService {
           newValues: { fileNumber: result.case.fileNumber, type: result.case.type },
           description: `Yeni takip oluşturuldu: ${result.case.fileNumber}`,
         });
-
-        // WP-1d-pre: creation-anı canonical operasyon owner audit (sorumluluk yaşam-döngüsünün
-        // BAŞLANGIÇ event'i; WP-1a değişim + WP-1b createdById ile temporal sorgunun ön-koşulu).
-        // YALNIZ create payload'ında gerçek-kişi owner (responsibleLawyer/Staff) SET edildiyse yazılır;
-        // legacy sorumluPersonelId BAŞKA kavram, buraya GİRMEZ (karıştırma yasağı). tx commit SONRASI →
-        // create başarısızsa yazılmaz. AuditLog tek otorite (yeni tablo/migration YOK).
-        if (resolvedResponsible.responsibleLawyerId || resolvedResponsible.responsibleStaffId) {
-          await this.auditService.log({
-            tenantId,
-            action: 'CREATE',
-            entityType: 'CASE',
-            entityId: result.case.id,
-            userId,
-            oldValues: { responsibleLawyerId: null, responsibleStaffId: null },
-            newValues: {
-              responsibleLawyerId: resolvedResponsible.responsibleLawyerId,
-              responsibleStaffId: resolvedResponsible.responsibleStaffId,
-            },
-            metadata: {
-              changeType: 'OPERATION_OWNER_INITIALIZED',
-              source: 'CaseService.create',
-              createdById: userId,
-              temporalOrigin: true,
-            },
-          });
-        }
 
         // ASSIGN-4b: create dedupe fazla sorumlu düşürdüyse CASE_LAWYER UPDATE olarak audit'le
         // (avukat CREATE/DELETE audit'i 4c kapsamında; burada YALNIZ otomatik demote loglanır).
