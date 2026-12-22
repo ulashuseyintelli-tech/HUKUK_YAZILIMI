@@ -9,7 +9,7 @@ import {
   runAuthorizedClientWorkspaceCommand,
   type ClientWorkspaceCommandActor,
 } from '../client/client-workspace-command-authority';
-import { decideClientOperationalCommand, decideClientWorkspaceCommand } from '../client/client-mutation-policy';
+import { CLIENT_MUTATION_REASON, decideClientOperationalCommand, decideClientWorkspaceCommand } from '../client/client-mutation-policy';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { ClientIntakeLinkService } from '../client-intake-link/client-intake-link.service';
 import { clientEmailRecipient } from '../client-notification/client-email-recipient';
@@ -186,6 +186,75 @@ export class ClientInfoRequestService {
     );
   }
 
+  /**
+   * Bilgi talebinin müvekkil okuması: müvekkil BU dosyada `CaseClient` ve aktif olmalıdır; e-posta
+   * satırları kanonik çözümleyicinin beklediği sırayla gelir. Gönderim ve varsayılan alıcı okuması
+   * AYNI sorguyu kullanır: pencerenin önerdiği adres ile sunucunun seçeceği adres ayrışamaz.
+   * @remarks Çağrıldığı yerler: createRequestUnchecked(), getDefaultRecipient().
+   */
+  private async loadActiveCaseClientForInfoRequest(tenantId: string, clientId: string, caseId: string) {
+    const client = await this.prisma.client.findFirst({
+      where: { id: clientId, tenantId, caseClients: { some: { caseId } } },
+      select: {
+        id: true, displayName: true, email: true, isActive: true,
+        contacts: {
+          where: { type: 'EMAIL' },
+          // Birden çok satırda seçim rastlantıya kalmasın: birincil → en eski → kimlik.
+          orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
+          select: { type: true, isPrimary: true, value: true },
+        },
+      },
+    });
+
+    if (!client) {
+      throw new NotFoundException('Müvekkil bulunamadı');
+    }
+    if (!client.isActive) {
+      throw new ConflictException({
+        message: 'Pasif müvekkile bilgi talebi gönderilemez.',
+        reasonCode: 'CLIENT_INFO_REQUEST_CLIENT_INACTIVE',
+      });
+    }
+    return client;
+  }
+
+  /**
+   * F08 R03 (§3.5): talep penceresinin varsayılan alıcısı — açık alıcı verilmeden yapılan gönderimin
+   * kullanacağı adres (kanonik çözümleyici). Yan etkisi yoktur: e-posta, kayıt ve denetim üretmez.
+   *
+   * Yetki GÖNDERİMLE AYNIDIR ve ondan geniş değildir: `INFO_REQUEST_SEND` eşiği (ADMIN veya
+   * yükseltilmiş yetki; VIEWER / tanımsız rol / başka büro ret), 1b nesne kapsamı, dosyada aktif
+   * `CaseClient`. Bu aktör aynı adresi gönderim yanıtında zaten görür; gönderemeyen aktöre adres
+   * dönmez. Maskeleme sözleşmesi değişmez (yeni okuma alanı yalnız bu tek adrestir).
+   * @remarks Caller: AddressDiscoveryController.getClientInfoRequestDefaultRecipient().
+   */
+  async getDefaultRecipient(
+    tenantId: string,
+    caseId: string,
+    clientId: string | undefined,
+    actor: ClientWorkspaceCommandActor,
+  ): Promise<{ emailTo: string | null }> {
+    if (typeof clientId !== 'string' || !clientId) throw new BadRequestException('Müvekkil bağlamı geçersiz.');
+    const userId = String(actor?.userId ?? '').trim();
+    // Kısıtlı profilde gönderim ucu kapalıdır; gönderemeyen aktör alıcıyı da okuyamaz.
+    const sameTenant = !limited && !!userId && actor?.tenantId === tenantId;
+    if (!sameTenant) throw new ForbiddenException('Aktör bağlamı geçersiz.');
+    let decision = decideClientWorkspaceCommand({ userId, role: actor.role, elevatedAuthority: false });
+    if (!decision.allowed && decision.reasonCode === CLIENT_MUTATION_REASON.WORKSPACE_COMMAND_DENIED) {
+      const elevatedAuthority = await this.officeApproval.isApproverEligible(userId, tenantId);
+      decision = decideClientWorkspaceCommand({ userId, role: actor.role, elevatedAuthority });
+    }
+    if (!decision.allowed) {
+      throw new ForbiddenException({
+        message: 'Bilgi talebi gönderme yetkiniz yok.',
+        reasonCode: decision.reasonCode,
+      });
+    }
+    await assertClientObjectScope(this.prisma, tenantId, userId, clientId, caseId);
+    const client = await this.loadActiveCaseClientForInfoRequest(tenantId, clientId, caseId);
+    return { emailTo: clientEmailRecipient(client) };
+  }
+
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - ClientInfoRequestService.createRequest() → D-3a kapısından SONRA (manuel yol)
@@ -231,28 +300,7 @@ export class ClientInfoRequestService {
 
     // F08 R03 PR-1 (§3.1): müvekkil BU dosyada `CaseClient` olmalı ve aktif olmalı. Eski
     // `Case.clientId` tek başına ilişki sayılmaz. Ret gönderimden ÖNCE gelir: yan kayıt 0.
-    const client = await this.prisma.client.findFirst({
-      where: { id: dto.clientId, tenantId, caseClients: { some: { caseId: dto.caseId } } },
-      select: {
-        id: true, displayName: true, email: true, isActive: true,
-        contacts: {
-          where: { type: 'EMAIL' },
-          // Birden çok satırda seçim rastlantıya kalmasın: birincil → en eski → kimlik.
-          orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
-          select: { type: true, isPrimary: true, value: true },
-        },
-      },
-    });
-
-    if (!client) {
-      throw new NotFoundException('Müvekkil bulunamadı');
-    }
-    if (!client.isActive) {
-      throw new ConflictException({
-        message: 'Pasif müvekkile bilgi talebi gönderilemez.',
-        reasonCode: 'CLIENT_INFO_REQUEST_CLIENT_INACTIVE',
-      });
-    }
+    const client = await this.loadActiveCaseClientForInfoRequest(tenantId, dto.clientId, dto.caseId);
 
     // Office bilgilerini al
     const office = await this.prisma.office.findFirst({

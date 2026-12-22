@@ -574,3 +574,7 @@ src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-ex
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-approval-chain-visibility.http.db-gated.integration.spec.ts
 # F09 R03 PR-10 (22.12.2026): kapanis kabul senaryosu (paket §8) — tek dosyada hazirla > ofis onayi (MANAGER) > icerik onayi > yayin + e-posta metni > portal karti > kaynak degisimi uyarisi > geri al > yeni bildirim > duzeltme; iptal kolu; pasif muvekkil; belge goruntuleme + karar denetimi; en yeni 50 mesaj + imlec (gercek HTTP + portal JWT + gercek PG16)
 src/modules/portal/__tests__/f09-r03-closure-acceptance.http.db-gated.integration.spec.ts
+# F08 R03 PR-11 (22.12.2026): muvekkil okumalarinda (GET /clients, ?search=, /clients/:id) ic ice vekalet satiri ic dosya yolu (filePath) tasimaz, hasFile doner (gercek HTTP + gercek PG16).
+src/modules/client/__tests__/client-read-poa-no-file-path-f08.http.db-gated.integration.spec.ts
+# F08 R03 PR-11 (22.12.2026): bilgi talebi penceresi varsayilan alici okumasi — okunan adres acik alicisiz gonderimin kullandigi adresle ayni (birincil satir / en eski satir / duz e-posta); gonderemeyen aktor (yetkisiz USER, VIEWER, dosya disi ADMIN, baska buro), pasif muvekkil ve dosyaya bagli olmayan muvekkil icin adres donmez; okuma yan kayit uretmez (HTTP + gercek PostgreSQL).
+src/modules/address-discovery/__tests__/client-info-request-default-recipient-f08.http.db-gated.integration.spec.ts

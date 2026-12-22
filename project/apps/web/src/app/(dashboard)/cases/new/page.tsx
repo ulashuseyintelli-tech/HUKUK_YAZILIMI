@@ -29,6 +29,8 @@ import { aggregateListedClaimItems } from "@/lib/case-claim-live-aggregate";
 import { isPoaDuplicateSuppressed, hasPoaInput, buildPoaCreatePayload, stripPoaFields, poaCreateFailureMessage } from "@/lib/poa-ux";
 // OWN-12 ADIM C: uc muvekkil formunun ORTAK alan modeli.
 import { applyScannedClientFields, emptyClientSharedFormFields } from "@/lib/client-form-fields";
+import { buildWizardClientEditPayload, readWizardClientEditDetail, seedWizardClientEditForm, wizardClientEditErrorMessage, wizardClientMaskedFieldsMessage, type WizardClientEditForm } from "@/lib/client-wizard-edit";
+import { clientResolvedAddress } from "@/lib/client-display";
 import { resolveLawyerIdsFromScan } from "@/lib/lawyer-match";
 import { buildStaffPayload } from "@/lib/case-staff-payload";
 import { CASE_STAFF_ROLE_OPTIONS, CASE_STAFF_ROLE_GROUP_LABEL, CASE_STAFF_ROLE_HELP_TEXT, normalizeCaseStaffRole } from "@/lib/case-staff-role";
@@ -4529,30 +4531,56 @@ function CompactClientSelection({
 
 // Müvekkil Detay Modal
 function ClientDetailModal({ client, onClose }: { client: any; onClose: () => void }) {
+  // F08 R03 PR-9 (§3.17): `client` propu çoğu yerde MASKELİ liste satırıdır; kaynak değer değildir.
+  // Düzenleme yalnız yetkili tekil okumadan (GET /clients/:id) kurulur; okuma başarısızsa kip açılmaz.
   const [editing, setEditing] = useState(false);
-  const [form, setForm] = useState({ 
-    ...client,
-    poaNumber: client.poaNumber || "",
-    poaDate: client.poaDate || "",
-    notaryName: client.notaryName || "",
-    notaryCity: client.notaryCity || "",
-    isLimitedPoa: client.isLimitedPoa || false,
-    poaValidUntil: client.poaValidUntil || "",
-    poaScopeType: client.poaScopeType || "GENEL",
-  });
+  const [editDetail, setEditDetail] = useState<Record<string, any> | null>(null);
+  const [editSeed, setEditSeed] = useState<WizardClientEditForm | null>(null);
+  const [form, setForm] = useState<WizardClientEditForm>(() => seedWizardClientEditForm({ type: client.type }));
+  const [editLoading, setEditLoading] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const startEditing = async () => {
+    setEditError(null);
+    setEditLoading(true);
+    try {
+      const detail = readWizardClientEditDetail(await api.get(`/clients/${client.id}`), client.id);
+      const seed = seedWizardClientEditForm(detail);
+      setEditDetail(detail);
+      setEditSeed(seed);
+      setForm(seed);
+      setEditing(true);
+    } catch (err) {
+      setEditing(false);
+      setEditError(toActionErrorMessage(err, "Müvekkil kaydı okunamadı; düzenleme açılamadı."));
+    }
+    setEditLoading(false);
+  };
+
   const handleSave = async () => {
+    if (!editDetail || !editSeed) return;
+    // Yalnız değişen ve sunucunun yazdığı alanlar gider; maske kalıbı taşıyan değer gönderilmez.
+    const { changes, maskedFields } = buildWizardClientEditPayload(form, editSeed);
+    if (maskedFields.length > 0) {
+      alert(wizardClientMaskedFieldsMessage(maskedFields));
+      return;
+    }
+    if (Object.keys(changes).length === 0) {
+      alert("Değişiklik yapılmadı; kaydedilecek bir şey yok.");
+      return;
+    }
     setSaving(true);
     try {
-      await api.put(`/clients/${client.id}`, { ...form, expectedVersion: client.version });
+      await api.put(`/clients/${client.id}`, { ...changes, expectedVersion: editDetail.version });
       alert("Müvekkil bilgileri güncellendi");
       onClose();
     } catch (err: any) {
-      alert(err.message || "Güncelleme başarısız");
+      alert(wizardClientEditErrorMessage(err));
     }
     setSaving(false);
   };
+  const editAddress = editDetail ? clientResolvedAddress(editDetail as any).text : null;
 
   const isPerson = client.type === "PERSON" || client.type === "INDIVIDUAL";
   const typeLabels: Record<string, string> = { INDIVIDUAL: "Şahıs", PERSON: "Şahıs", COMPANY: "Kurum", PUBLIC: "Kamu" };
@@ -4576,7 +4604,7 @@ function ClientDetailModal({ client, onClose }: { client: any; onClose: () => vo
                 {editing 
                   ? (isPerson 
                       ? `${form.firstName || ''} ${form.lastName || ''}`.trim() || client.name 
-                      : form.companyName || form.name || client.name)
+                      : form.companyName || client.name)
                   : (isPerson 
                       ? `${client.firstName || ''} ${client.lastName || ''}`.trim() || client.name || client.displayName
                       : client.companyName || client.name || client.displayName)}
@@ -4586,7 +4614,7 @@ function ClientDetailModal({ client, onClose }: { client: any; onClose: () => vo
           </div>
           <div className="flex items-center gap-2">
             {!editing && (
-              <button onClick={() => setEditing(true)} className="px-3 py-1.5 text-xs font-medium bg-gradient-to-r from-amber-500 to-orange-500 text-white rounded-lg hover:from-amber-600 hover:to-orange-600 shadow-sm hover:shadow-md transition-all flex items-center gap-1.5">
+              <button onClick={() => void startEditing()} disabled={editLoading} className="px-3 py-1.5 text-xs font-medium bg-gradient-to-r from-amber-500 to-orange-500 text-white rounded-lg hover:from-amber-600 hover:to-orange-600 shadow-sm hover:shadow-md transition-all flex items-center gap-1.5 disabled:opacity-50">
                 <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
                 Düzenle
               </button>
@@ -4596,19 +4624,22 @@ function ClientDetailModal({ client, onClose }: { client: any; onClose: () => vo
         </div>
         
         <div className="p-4 space-y-4">
+          {editError && !editing && (
+            <div role="alert" className="p-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">{editError}</div>
+          )}
           {editing ? (
             <div className="space-y-3">
               {isPerson ? (
                 <div className="grid grid-cols-2 gap-3">
                   <div><label className="block text-xs font-medium mb-1">Ad</label><input value={form.firstName || ""} onChange={e => setForm({...form, firstName: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
                   <div><label className="block text-xs font-medium mb-1">Soyad</label><input value={form.lastName || ""} onChange={e => setForm({...form, lastName: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
-                  <div className="col-span-2"><label className="block text-xs font-medium mb-1">TC Kimlik No</label><input value={form.tckn || form.identityNo || ""} onChange={e => setForm({...form, tckn: e.target.value, identityNo: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm font-mono" /></div>
+                  <div className="col-span-2"><label className="block text-xs font-medium mb-1">TC Kimlik No</label><input value={form.tckn || ""} onChange={e => setForm({...form, tckn: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm font-mono" /></div>
                 </div>
               ) : (
                 <div className="space-y-3">
-                  <div><label className="block text-xs font-medium mb-1">Kurum Adı</label><input value={form.companyName || form.name || ""} onChange={e => setForm({...form, companyName: e.target.value, name: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
+                  <div><label className="block text-xs font-medium mb-1">Kurum Adı</label><input value={form.companyName || ""} onChange={e => setForm({...form, companyName: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
                   <div className="grid grid-cols-2 gap-3">
-                    <div><label className="block text-xs font-medium mb-1">VKN</label><input value={form.vkn || form.identityNo || ""} onChange={e => setForm({...form, vkn: e.target.value, identityNo: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm font-mono" /></div>
+                    <div><label className="block text-xs font-medium mb-1">VKN</label><input value={form.vkn || ""} onChange={e => setForm({...form, vkn: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm font-mono" /></div>
                     <div><label className="block text-xs font-medium mb-1">Vergi Dairesi</label><input value={form.taxOffice || ""} onChange={e => setForm({...form, taxOffice: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
                   </div>
                 </div>
@@ -4617,10 +4648,11 @@ function ClientDetailModal({ client, onClose }: { client: any; onClose: () => vo
                 <div><label className="block text-xs font-medium mb-1">Telefon</label><input value={form.phone || ""} onChange={e => setForm({...form, phone: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
                 <div><label className="block text-xs font-medium mb-1">E-posta</label><input value={form.email || ""} onChange={e => setForm({...form, email: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
               </div>
-              <div><label className="block text-xs font-medium mb-1">Adres</label><textarea value={form.address || ""} onChange={e => setForm({...form, address: e.target.value})} rows={2} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
-              <div className="grid grid-cols-2 gap-3">
-                <div><label className="block text-xs font-medium mb-1">İl</label><input value={form.city || ""} onChange={e => setForm({...form, city: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
-                <div><label className="block text-xs font-medium mb-1">İlçe</label><input value={form.district || ""} onChange={e => setForm({...form, district: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
+              {/* F08 R03 PR-9: PUT /clients/:id düz adres alanlarını yazmaz → burada salt okunur. */}
+              <div className="text-sm">
+                <span className="text-xs font-medium">Adres</span>
+                <p className="mt-1">{editAddress || "Kayıtlı adres yok"}</p>
+                <p className="mt-1 text-xs text-muted-foreground">Adres bu pencereden değiştirilemez; müvekkil kartındaki Adres bölümünü kullanın.</p>
               </div>
               
               {/* Vekalet Bilgileri - Düzenleme */}
@@ -4629,37 +4661,8 @@ function ClientDetailModal({ client, onClose }: { client: any; onClose: () => vo
                   <span className="w-1.5 h-1.5 bg-indigo-500 rounded-full"></span>
                   Vekalet Bilgileri
                 </p>
-                <div className="grid grid-cols-2 gap-3">
-                  <div><label className="block text-xs font-medium mb-1">Yevmiye No</label><input value={form.poaNumber || ""} onChange={e => setForm({...form, poaNumber: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" placeholder="12345" /></div>
-                  <div><label className="block text-xs font-medium mb-1">Vekalet Tarihi</label><input type="date" value={form.poaDate || ""} onChange={e => setForm({...form, poaDate: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
-                  <div><label className="block text-xs font-medium mb-1">Noter Adı</label><input value={form.notaryName || ""} onChange={e => setForm({...form, notaryName: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" placeholder="1. Noter" /></div>
-                  <div><label className="block text-xs font-medium mb-1">Noter İli</label><input value={form.notaryCity || ""} onChange={e => setForm({...form, notaryCity: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" placeholder="İstanbul" /></div>
-                </div>
-                
-                {/* Süreli Vekalet */}
-                <div className="mt-3 p-3 bg-amber-50 border border-amber-200 rounded-lg">
-                  <div className="flex items-center gap-2 mb-2">
-                    <input type="checkbox" id="isLimitedPoa" checked={form.isLimitedPoa || false} onChange={e => setForm({...form, isLimitedPoa: e.target.checked})} className="rounded border-amber-400 text-amber-600 focus:ring-amber-500" />
-                    <label htmlFor="isLimitedPoa" className="text-xs font-medium text-amber-800">⏰ Süreli Vekalet</label>
-                  </div>
-                  {form.isLimitedPoa && (
-                    <div className="grid grid-cols-2 gap-3 mt-2">
-                      <div>
-                        <label className="block text-xs font-medium mb-1 text-amber-700">Vekalet Bitiş Tarihi</label>
-                        <input type="date" value={form.poaValidUntil || ""} onChange={e => setForm({...form, poaValidUntil: e.target.value})} className="w-full border border-amber-300 rounded px-2 py-1.5 text-sm bg-white focus:ring-amber-500 focus:border-amber-500" />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium mb-1 text-amber-700">Kapsam</label>
-                        <select value={form.poaScopeType || "GENEL"} onChange={e => setForm({...form, poaScopeType: e.target.value})} className="w-full border border-amber-300 rounded px-2 py-1.5 text-sm bg-white focus:ring-amber-500 focus:border-amber-500">
-                          <option value="GENEL">Genel Vekalet</option>
-                          <option value="ICRA_TAKIP">İcra Takipleri</option>
-                          <option value="BU_DOSYA">Bu Dosya İçin</option>
-                          <option value="OZEL">Özel Kapsam</option>
-                        </select>
-                      </div>
-                    </div>
-                  )}
-                </div>
+                {/* F08 R03 PR-9: vekâletname kaydı müvekkil güncellemesiyle yazılmaz → girdi sunulmaz. */}
+                <p className="text-xs text-muted-foreground">Yevmiye no, tarih, noter ve süre bilgileri bu pencereden değiştirilemez; müvekkil kartındaki vekâletname kaydını kullanın.</p>
                 
                 {/* Vekalet Yetkileri - Düzenleme */}
                 <div className="mt-3">

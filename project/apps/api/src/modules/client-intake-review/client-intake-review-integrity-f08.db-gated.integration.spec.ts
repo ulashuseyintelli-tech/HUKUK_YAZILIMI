@@ -156,6 +156,29 @@ dbDescribe('F08 PR-4 — intake inceleme bütünlüğü (gerçek PostgreSQL)', (
     });
   });
 
+  describe('F08 R03 PR-11 — §3.7 gönderim reddi denetimi alan kimliğini taşır', () => {
+    it('ret denetim satırı YALNIZ bu kararla reddedilen alanların kimliklerini taşır; ham beyan değeri taşımaz', async () => {
+      await controller.reviewField(req(reviewerA), fields[0], { decision: 'APPROVE' } as any); // onaylı: ret dokunmaz
+      await controller.reviewField(req(reviewerA), fields[1], { decision: 'REJECT' } as any); // önceki ayrı kararla reddedildi
+      await controller.reject(req(reviewerA), submissionId, { note: 'Belgeler eksik' } as any);
+      expect((await fieldRow(fields[2])).reviewStatus).toBe('REJECTED');
+      const row = (await reviewAudits()).at(-1)!;
+      expect(row.metadata).toMatchObject({
+        commandType: 'INTAKE_REVIEW_SUBMISSION_REJECT', submissionId, decision: 'REJECT',
+        rejectedFieldCount: 1, rejectedFieldIds: [fields[2]],
+      });
+      const serialized = JSON.stringify(row);
+      for (const raw of RAW_VALUES) expect(serialized).not.toContain(raw);
+    });
+
+    it('üç bekleyen alanın tamamı reddedilince denetim üç alan kimliğini de taşır', async () => {
+      await controller.reject(req(reviewerA), submissionId, {} as any);
+      const meta: any = (await reviewAudits()).at(-1)!.metadata;
+      expect(meta.rejectedFieldCount).toBe(3);
+      expect([...meta.rejectedFieldIds].sort()).toEqual([...fields].sort());
+    });
+  });
+
   describe('§3.8 izin kararla aynı işlemde yeniden okunur', () => {
     it('izni geri alınmış aktörün kararı 403; alan değişmez, denetim satırı yok', async () => {
       await db.permissionGrant.updateMany({ where: { tenantId, subjectUserId: reviewerA }, data: { validUntil: new Date(Date.now() - 1000) } });
@@ -223,6 +246,56 @@ dbDescribe('F08 PR-4 — intake inceleme bütünlüğü (gerçek PostgreSQL)', (
       await expect(controller.reject(actor, submissionId, { note: 'x' } as any)).rejects.toMatchObject({ status: 403 });
       for (const id of fields) expect((await fieldRow(id)).reviewStatus).toBe('PENDING');
       expect(await submission()).toMatchObject({ status: 'IN_REVIEW', reviewedById: null });
+      expect(await reviewAudits()).toHaveLength(0);
+    });
+  });
+
+  // F08 R03 PR-11 (§7.16): rol ve yeterlilik ayrımı. İstek kimliği, kimlik doğrulamanın yaptığı gibi
+  // VERİTABANINDAKİ kullanıcı satırından kurulur (JwtStrategy.validate → AuthService.validateUser).
+  describe('F08 R03 PR-11 — §7.16 VIEWER ve inceleme / aktarım ayrımı', () => {
+    const dbReq = async (userId: string) => {
+      const user = await db.user.findUniqueOrThrow({ where: { id: userId }, select: { id: true, tenantId: true, role: true } });
+      return { user } as any;
+    };
+
+    it('veritabanında VIEWER: geçerli izin satırı olsa da alan kararı, toplu karar, üstlenme ve ret 403; kayıt ve denetim değişmez', async () => {
+      const viewer = await reviewer('izleyici'); // geçerli GLOBAL ALLOW satırı + aktif avukat profili
+      await db.user.update({ where: { id: viewer }, data: { role: 'VIEWER' } });
+      expect(await db.permissionGrant.count({ where: { tenantId, subjectUserId: viewer, permissionKey: CLIENT_INTAKE_REVIEW_PERMISSION_KEY, effect: 'ALLOW' } })).toBe(1);
+      const actor = await dbReq(viewer);
+      expect(actor.user.role).toBe('VIEWER');
+      await expect(controller.reviewField(actor, fields[0], { decision: 'APPROVE' } as any)).rejects.toMatchObject({ status: 403 });
+      await expect(controller.bulkReview(actor, submissionId, { fieldIds: fields, decision: 'REJECT' } as any)).rejects.toMatchObject({ status: 403 });
+      await expect(controller.reject(actor, submissionId, { note: 'x' } as any)).rejects.toMatchObject({ status: 403 });
+      await db.clientIntakeSubmission.update({ where: { id: submissionId }, data: { status: 'CLIENT_SUBMITTED' } });
+      await expect(controller.claim(actor, submissionId)).rejects.toMatchObject({ status: 403 });
+      for (const id of fields) expect((await fieldRow(id)).reviewStatus).toBe('PENDING');
+      expect(await submission()).toMatchObject({ status: 'CLIENT_SUBMITTED', reviewedById: null, claimedById: null });
+      expect(await reviewAudits()).toHaveLength(0);
+    });
+
+    it('inceleme izni olup aktarım yeterliliği olmayan aktör inceler ama AKTARAMAZ (403); kanonik kayıt ve alan değişmez', async () => {
+      const onlyReviewer = await reviewer('yalniz-inceleme');
+      await db.lawyer.updateMany({ where: { tenantId, userId: onlyReviewer }, data: { lawyerRank: 'LAWYER', canApproveOfficeActions: false } });
+      const actor = await dbReq(onlyReviewer);
+      await controller.reviewField(actor, fields[0], { decision: 'APPROVE' } as any); // inceleme izni çalışır
+      expect((await fieldRow(fields[0])).reviewStatus).toBe('APPROVED');
+      const promotionService = new ClientIntakePromotionService(db, audit, new OfficeApprovalService(db, audit), new CaseDebtorLifecycleGuardService(db));
+      expect(await promotionService.getPromotionCapability(tenantId, submissionId, onlyReviewer)).toEqual({ canPromote: false });
+      await expect(promotionService.promoteSoftField(tenantId, fields[0], onlyReviewer, debtorId)).rejects.toMatchObject({ status: 403 });
+      await expect(promotionService.promote(tenantId, submissionId, onlyReviewer, debtorId)).rejects.toMatchObject({ status: 403 });
+      expect((await fieldRow(fields[0])).promotedRefId).toBeNull();
+      expect(await db.clientIntelStatement.count({ where: { tenantId } })).toBe(0);
+      expect((await submission()).status).toBe('IN_REVIEW');
+    });
+
+    it('tersi: aktarım yeterliliği olup inceleme izni olmayan aktör İNCELEYEMEZ (403)', async () => {
+      const id = (await db.user.create({ data: { tenantId, email: `yalniz-aktarim-${tenantId}@test.invalid`, name: 'Sentetik', surname: 'Aktarim', role: 'USER' } })).id;
+      await db.lawyer.create({ data: { tenantId, name: 'Sentetik', surname: 'Aktarim', userId: id, lawyerRank: 'PARTNER' } });
+      const promotionService = new ClientIntakePromotionService(db, audit, new OfficeApprovalService(db, audit), new CaseDebtorLifecycleGuardService(db));
+      expect(await promotionService.getPromotionCapability(tenantId, submissionId, id)).toEqual({ canPromote: true });
+      await expect(controller.reviewField(await dbReq(id), fields[0], { decision: 'APPROVE' } as any)).rejects.toMatchObject({ status: 403 });
+      expect((await fieldRow(fields[0])).reviewStatus).toBe('PENDING');
       expect(await reviewAudits()).toHaveLength(0);
     });
   });
@@ -421,6 +494,37 @@ dbDescribe('F08 PR-4 — intake inceleme bütünlüğü (gerçek PostgreSQL)', (
       // Onaylanmış ama aktarılmamış alan reddedilebilir; bekleyen kalmadı ve onaylıların tamamı aktarılmış.
       await controller.reviewField(req(reviewerA), fields[2], { decision: 'REJECT' } as any);
       expect((await submission()).status).toBe('COMPLETED');
+    });
+
+    // F08 R03 PR-11 (§7.10): BEŞ alanlı gönderim — biri aktarıldıktan sonra kalan DÖRT bekleyen alan kararlanabilir.
+    it('beş alandan biri aktarıldıktan sonra kalan dört bekleyen alan kararlanır; bekleyen varken gönderim "tamamlandı" değildir', async () => {
+      const extra = await Promise.all((['COMMERCIAL_RELATION', 'FAMILY_CIRCLE'] as const).map(category =>
+        db.clientIntakeField.create({ data: { submissionId, category, value: `sentetik ek beyan ${category}`, reviewStatus: 'PENDING' }, select: { id: true } })));
+      const all = [...fields, ...extra.map(field => field.id)];
+      expect(all).toHaveLength(5);
+
+      await controller.reviewField(req(reviewerA), all[0], { decision: 'APPROVE' } as any);
+      const promoted = await promotion().promoteSoftField(tenantId, all[0], reviewerA, debtorId);
+      expect(promoted.submissionStatus).toBe('PARTIALLY_PROMOTED');
+      expect(await db.clientIntakeField.count({ where: { submissionId, reviewStatus: 'PENDING' } })).toBe(4);
+
+      // Kalan dört bekleyen alanın her biri ayrı ayrı kararlanır (tek alan + toplu yol); her adımda bekleyen kaldıkça COMPLETED değildir.
+      await controller.reviewField(req(reviewerA), all[1], { decision: 'APPROVE' } as any);
+      expect((await fieldRow(all[1])).reviewStatus).toBe('APPROVED');
+      expect((await submission()).status).toBe('PARTIALLY_PROMOTED');
+      await controller.reviewField(req(reviewerB), all[2], { decision: 'REJECT' } as any);
+      expect((await fieldRow(all[2])).reviewStatus).toBe('REJECTED');
+      expect((await submission()).status).toBe('PARTIALLY_PROMOTED');
+      const bulk: any = await controller.bulkReview(req(reviewerA), submissionId, { fieldIds: [all[3], all[4]], decision: 'REJECT' } as any);
+      expect(bulk.bulkResult).toMatchObject({ requested: 2, applied: 2, rejected: 0 });
+      expect((await fieldRow(all[3])).reviewStatus).toBe('REJECTED');
+      expect((await fieldRow(all[4])).reviewStatus).toBe('REJECTED');
+      expect(await db.clientIntakeField.count({ where: { submissionId, reviewStatus: 'PENDING' } })).toBe(0);
+      // Bekleyen kalmadı ama onaylı + aktarılmamış alan (all[1]) var: gönderim hâlâ "tamamlandı" değildir.
+      expect((await submission()).status).toBe('PARTIALLY_PROMOTED');
+      // Aktarılmış alan değişmemiştir.
+      expect(await fieldRow(all[0])).toMatchObject({ reviewStatus: 'APPROVED' });
+      expect((await fieldRow(all[0])).promotedRefId).not.toBeNull();
     });
 
     it('aktarılmış alan değiştirilemez (aktarım kapısı gevşemez) ve tamamlanmış gönderimde karar verilemez', async () => {

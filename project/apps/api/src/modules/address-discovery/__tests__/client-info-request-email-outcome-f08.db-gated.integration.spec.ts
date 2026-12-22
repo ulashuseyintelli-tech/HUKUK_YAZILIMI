@@ -191,6 +191,25 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       expect(sent.map(mail => mail.to)).toEqual(['birincil@test.invalid']);
     });
 
+    // F08 R03 PR-11 (§7.4): e-postası YALNIZ iletişim satırında olan müvekkil; elle ve otomatik yol aynı alıcı.
+    it.each([
+      ['düz e-posta BOŞ + tek EMAIL satırı (birincil)', null, true],
+      ['düz e-posta BOŞ + tek EMAIL satırı (birincil değil)', null, false],
+      ['düz e-posta dolu + birincil OLMAYAN EMAIL satırı', 'duz-alan@test.invalid', false],
+    ] as const)('%s: elle talep alıcıyı bulur; otomatik ve elle yol AYNI alıcıyı seçer', async (_label, flatEmail, isPrimary) => {
+      await prisma.client.update({ where: { id: clientId }, data: { email: flatEmail } });
+      await prisma.clientContact.create({ data: { clientId, type: 'EMAIL', value: 'yalniz-satir@test.invalid', isPrimary } });
+      // Otomatik yol önce koşar (aynı üçlü için önceki talep varken otomatik yol yeniden göndermez).
+      await service.sendAutoRequestOnCaseCreate(tenantId, caseId);
+      expect(sent.map(mail => mail.to)).toEqual(['yalniz-satir@test.invalid']);
+      const manual: any = await service.createRequest(tenantId, base() as any, actor());
+      expect(manual).toMatchObject({ status: 'SENT', emailSent: true });
+      expect(sent).toHaveLength(2);
+      expect(sent[1].to).toBe('yalniz-satir@test.invalid');
+      expect(sent[1].to).toBe(sent[0].to);
+      expect((await requests()).map(row => row.emailTo)).toEqual(['yalniz-satir@test.invalid', 'yalniz-satir@test.invalid']);
+    });
+
     it('hiç e-posta yoksa 400: gönderim ve form bağlantısı BAŞLAMAZ', async () => {
       await prisma.client.update({ where: { id: clientId }, data: { email: null } });
       const { status, body } = await rejects(service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor()));

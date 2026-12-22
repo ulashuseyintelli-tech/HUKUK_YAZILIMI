@@ -35,6 +35,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
   "address-discovery/address-discovery.controller.ts": [
     ["POST /address-discovery/client-info-request", "YAZIM", ""],
     ["GET /address-discovery/client-info-request/case/:caseId", "KAPILI", ""],
+    ["GET /address-discovery/client-info-request/case/:caseId/default-recipient", "KAPILI", ""],
     ["GET /address-discovery/client-info-request/:id", "KAPILI", ""],
     ["POST /address-discovery/client-info-request/:id/reminder", "YAZIM", ""],
     ["GET /address-discovery/cross-file/:debtorId", "KAPILI_ICERDE", "caseRowFilter"],

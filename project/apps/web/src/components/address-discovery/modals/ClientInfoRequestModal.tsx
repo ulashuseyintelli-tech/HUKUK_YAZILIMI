@@ -1,13 +1,18 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Spinner } from '@hukuk/ui';
 import { X, Mail, Send } from 'lucide-react';
 import { api, CreateClientInfoRequestDTO } from '@/lib/api';
 import {
+  addressDiscoveryApi,
   describeClientInfoRequestSendFailure,
   type ClientInfoRequestSendFailure,
 } from '@/lib/api/address-discovery';
+
+// F08 R03 (§3.5): varsayılan alıcının okuma durumu. `loaded` = sunucunun seçeceği adres alana
+// yazıldı; `none` = kayıtlı adres yok; `error` = okunamadı (alan sessizce doldurulmaz).
+type RecipientDefaultState = 'idle' | 'loading' | 'loaded' | 'none' | 'error' | 'denied';
 
 interface ClientInfoRequestModalProps {
   open: boolean;
@@ -45,7 +50,59 @@ export function ClientInfoRequestModal({
   // YOL1 (owner GO 2026-09-06): guvenli form baglantisi VARSAYILAN OLARAK KAPALI.
   // Kapali kaldigi surece mevcut davranis (serbest metin yaniti) hicbir sekilde degismez.
   const [attachIntakeLink, setAttachIntakeLink] = useState(false);
-  const [emailTo, setEmailTo] = useState(clientEmail);
+  // F08 R03 (§3.5): alıcı alanı düz müvekkil e-postasından (`clientEmail`) DOLDURULMAZ; varsayılan,
+  // sunucunun kanonik çözümleyicisinin seçeceği adrestir ve pencere her açıldığında okunur. Okuma
+  // bitene kadar alan boştur. Kullanıcının yazdığı adres okuma sonucuyla değiştirilmez.
+  const [emailTo, setEmailTo] = useState('');
+  const [recipientDefault, setRecipientDefault] = useState<RecipientDefaultState>('idle');
+  const recipientEdited = useRef(false);
+  useEffect(() => {
+    recipientEdited.current = false;
+    setEmailTo('');
+    setRecipientDefault('idle');
+  }, [caseId, clientId]);
+  useEffect(() => {
+    if (!open || !clientId || recipientEdited.current) {
+      // Okuma yapılmayacak: önceki açılıştan yarım kalmış "okunuyor" durumu takılı kalmasın.
+      setRecipientDefault((current) => (current === 'loading' ? 'idle' : current));
+      return;
+    }
+    let stale = false;
+    setRecipientDefault('loading');
+    addressDiscoveryApi.getClientInfoRequestDefaultRecipient(caseId, clientId).then(
+      (result) => {
+        if (stale) return;
+        const address = typeof result?.emailTo === 'string' ? result.emailTo.trim() : '';
+        if (!recipientEdited.current) setEmailTo(address);
+        // Kullanıcı bu arada kendi adresini yazdıysa "varsayılan alıcı" notu gösterilmez.
+        setRecipientDefault(!address ? 'none' : recipientEdited.current ? 'idle' : 'loaded');
+      },
+      (error: unknown) => {
+        if (stale) return;
+        // Sessiz geri düşüş yok: alan boşaltılır (önceki açılıştan kalan varsayılan da güncel
+        // sayılmaz); düz e-posta yalnız aşağıdaki etiketli öneri olarak sunulur.
+        if (!recipientEdited.current) setEmailTo('');
+        // 403 / 404 / 409: sunucu bu aktör + dosya + müvekkil için gönderimi de aynı kapıda reddeder;
+        // kullanıcıya "yazarak gönderebilirsiniz" denmez ve düz e-posta önerilmez.
+        const status = (error as { status?: unknown } | null)?.status;
+        setRecipientDefault(status === 403 || status === 404 || status === 409 ? 'denied' : 'error');
+      },
+    );
+    return () => {
+      stale = true;
+    };
+  }, [open, caseId, clientId]);
+  const editRecipient = (value: string) => {
+    recipientEdited.current = true;
+    setEmailTo(value);
+    // Alan artık kullanıcının yazdığını taşır: "varsayılan alıcı" notu onun adresi için söylenmez.
+    setRecipientDefault((current) => (current === 'loaded' || current === 'loading' ? 'idle' : current));
+  };
+  // Maske kalıbı taşıyan değer gönderilebilir bir adres değildir; öneri olarak sunulmaz.
+  const storedEmail = clientEmail.trim().includes('*') ? '' : clientEmail.trim();
+  // Okuma sürerken (kullanıcı kendi adresini yazmadıkça) gönderim kapalıdır: yeniden açılışta alanda
+  // duran önceki varsayılan, taze okuma bitmeden gönderilmez.
+  const recipientPending = recipientDefault === 'loading';
   const [emailSubject, setEmailSubject] = useState(
     debtorName 
       ? `${debtorName} - Borçlu Adres Bilgisi Talebi`
@@ -74,7 +131,7 @@ Saygılarımızla`
       return;
     }
 
-    if (resendLocked) return;
+    if (resendLocked || recipientPending) return;
 
     // Tek metin (§3.3): boş gövde sunucuda varsayılan şablona dönüşür; kullanıcının gördüğü (boş)
     // ile giden içerik ayrışmasın diye boş mesaj gönderilmez.
@@ -155,12 +212,48 @@ Saygılarımızla`
             </label>
             <input
               type="email"
+              data-testid="client-info-request-recipient"
               value={emailTo}
-              onChange={(e) => setEmailTo(e.target.value)}
+              onChange={(e) => editRecipient(e.target.value)}
               className="w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
               placeholder="muvekkil@email.com"
               required
             />
+            {recipientDefault !== 'idle' && (
+              <p
+                role="status"
+                data-testid="client-info-request-recipient-note"
+                data-recipient-state={recipientDefault}
+                className={`mt-1 text-xs ${recipientDefault === 'error' || recipientDefault === 'denied' ? 'text-amber-800' : 'text-gray-500'}`}
+              >
+                {recipientDefault === 'loading' && 'Varsayılan alıcı okunuyor…'}
+                {recipientDefault === 'loaded' &&
+                  'Varsayılan alıcı müvekkilin kayıtlı iletişim e-postasıdır (otomatik gönderimle aynı adres). Göndermeden önce değiştirebilirsiniz.'}
+                {recipientDefault === 'none' && 'Müvekkilin kayıtlı e-posta adresi yok; alıcı adresini yazın.'}
+                {recipientDefault === 'denied' &&
+                  'Bu müvekkile bu dosyadan bilgi talebi gönderilemiyor (gönderim yetkisi, dosya ilişkisi ya da müvekkilin durumu). Varsayılan alıcı okunmadı.'}
+                {recipientDefault === 'error' && (
+                  <>
+                    Varsayılan alıcı okunamadı; alan kendiliğinden doldurulmadı. Alıcı adresini yazarak
+                    gönderebilirsiniz.
+                    {storedEmail && (
+                      <>
+                        {' '}
+                        Müvekkil kaydındaki e-posta: {storedEmail} (birincil iletişim satırı farklı olabilir).{' '}
+                        <button
+                          type="button"
+                          data-testid="client-info-request-use-stored-email"
+                          onClick={() => editRecipient(storedEmail)}
+                          className="underline"
+                        >
+                          Bu adresi kullan
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
+              </p>
+            )}
           </div>
 
           {/* Subject */}
@@ -251,7 +344,7 @@ Saygılarımızla`
             <Button type="button" variant="outline" onClick={onClose}>
               {resendLocked ? 'Kapat' : 'İptal'}
             </Button>
-            <Button type="submit" disabled={loading || resendLocked}>
+            <Button type="submit" disabled={loading || resendLocked || recipientPending}>
               {loading ? <Spinner size="sm" /> : <Send className="w-4 h-4 mr-1" />}
               Gönder
             </Button>

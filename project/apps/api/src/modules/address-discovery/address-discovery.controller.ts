@@ -75,6 +75,20 @@ export class AddressDiscoveryController {
   }
 
   /**
+   * F08 R03 (§3.5): talep penceresinin varsayılan alıcısı (sunucunun kanonik çözümleyicisinin
+   * seçeceği adres). Yetki gönderimle aynıdır; servis kapısı uygular.
+   */
+  @CaseViewScoped()
+  @Get('client-info-request/case/:caseId/default-recipient')
+  async getClientInfoRequestDefaultRecipient(
+    @Request() req: any,
+    @Param('caseId') caseId: string,
+    @Query('clientId') clientId?: string,
+  ) {
+    return this.clientInfoRequestService.getDefaultRecipient(req.user.tenantId, caseId, clientId, this.actorOf(req));
+  }
+
+  /**
    * Tek bir talebi getir
    */
   @CaseViewScopedByObject('clientInfoRequest', 'id') // F02 P3 tarama S4: dosya talep satırından çözülür
