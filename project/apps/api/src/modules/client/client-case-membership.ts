@@ -21,6 +21,7 @@ import { Prisma } from '@prisma/client';
  * @remarks Çağrıldığı yerler:
  *  - ClientService.findAll / search → GET /clients (`_count.cases`) — countClientCases
  *  - ClientCasesReadService.listClientCases → GET /clients/:clientId/cases — clientCaseMembershipWhere, resolveClientCaseRole
+ *  - CaseService.findAll → GET /cases?clientId= (dosya listesi müvekkil süzgeci; FINAL-R01 B13-a1) — clientCaseMembershipWhere
  */
 export const CLIENT_CASE_MEMBERSHIP_ROLES = ['ALACAKLI', 'ORTAK_ALACAKLI'] as const;
 export type ClientCaseMembershipRole = (typeof CLIENT_CASE_MEMBERSHIP_ROLES)[number];

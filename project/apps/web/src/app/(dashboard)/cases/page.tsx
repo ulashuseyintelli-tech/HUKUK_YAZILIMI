@@ -30,6 +30,8 @@ interface CaseItem {
   status: string;
   caseStatus?: string;
   client?: { id: string; name: string; displayName?: string };
+  // FINAL-R01 B13-a1: satırın alacaklı üyelikleri (sunucu yalnız ALACAKLI / ORTAK_ALACAKLI satırlarını döner).
+  caseClients?: { clientId: string; role?: string }[];
   debtors: { debtor: { id: string; name: string; address?: string; identityNo?: string; phone?: string; email?: string } }[];
   lawyers?: { lawyer: { id: string; name: string; surname: string } }[];
   principalAmount?: number;
@@ -61,6 +63,19 @@ interface CaseItem {
     dueDate?: string;
     sentAt?: string;
   };
+}
+
+/**
+ * FINAL-R01 B13-a1 — müvekkil süzgeci sunucudaki üyelik kuralını okur (api: modules/client/client-case-membership.ts):
+ * dosya müvekkile aittir ⇔ birincil müvekkili odur YA DA `caseClients`'ta ALACAKLI / ORTAK_ALACAKLI rolüyle kayıtlıdır.
+ * Yalnız birincil müvekkile bakmak, sunucunun döndüğü ortak alacaklı satırını istemcide yeniden eliyordu.
+ */
+const CLIENT_CASE_MEMBERSHIP_ROLES: readonly string[] = ["ALACAKLI", "ORTAK_ALACAKLI"];
+function caseBelongsToAnyClient(c: Pick<CaseItem, "client" | "caseClients">, clientIds: readonly string[]): boolean {
+  if (c.client?.id && clientIds.includes(c.client.id)) return true;
+  return (c.caseClients ?? []).some(
+    (cc) => typeof cc.role === "string" && CLIENT_CASE_MEMBERSHIP_ROLES.includes(cc.role) && clientIds.includes(cc.clientId),
+  );
 }
 
 interface FilterState {
@@ -1270,7 +1285,7 @@ export default function CasesPage() {
     }
     if (filters.city.length > 0 && !filters.city.includes(c.executionOffice?.city || '')) return false;
     if (filters.executionOfficeId.length > 0 && !filters.executionOfficeId.includes(c.executionOffice?.id || '')) return false;
-    if (filters.clientId.length > 0 && !filters.clientId.includes(c.client?.id || '')) return false;
+    if (filters.clientId.length > 0 && !caseBelongsToAnyClient(c, filters.clientId)) return false;
     if (filters.lawyerId.length > 0 && !c.lawyers?.some(l => filters.lawyerId.includes(l.lawyer.id))) return false;
     // M2-G5d-1b: "Dosya Sorumlusu" filtresi server-side'a taşındı (responsibleLawyerId/StaffId); client-side staffId filtresi kaldırıldı.
     

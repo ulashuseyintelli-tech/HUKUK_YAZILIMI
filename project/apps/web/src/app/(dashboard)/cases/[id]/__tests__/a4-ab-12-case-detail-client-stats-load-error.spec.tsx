@@ -349,3 +349,48 @@ describe('Müvekkil iş kartı drawer — hata sırasında önceki veri', () => 
     }
   });
 });
+
+/**
+ * FINAL-R01 B13-a1 — müvekkil kartı sunucudaki üyelik kuralını okur: `GET /cases?clientId=` artık müvekkilin ortak
+ * alacaklı olduğu dosyaları da döner; kartın DOSYA SAYILARI bu kümeden hesaplanır.
+ * TUTAR toplamı DEĞİŞMEZ: ortak alacaklı satırının tutarının kişiye atfı owner kararıdır (FINAL R01 D05-3 / K-03);
+ * karar verilene kadar tutarlar bugünkü gibi yalnız birincil müvekkili bu müvekkil olan dosyalardan toplanır.
+ */
+describe('Müvekkil iş kartı drawer — ortak alacaklı dosyalar (FINAL-R01 B13-a1)', () => {
+  const row = (id: string, extra: Record<string, unknown>) => ({
+    id, status: 'ACTIVE', currency: 'TRY', lastActionDate: new Date().toISOString(), ...extra,
+  });
+  const PRIMARY = row('k-birincil', { clientId: TEST_CLIENT.id, client: { id: TEST_CLIENT.id, name: TEST_CLIENT.name }, totalClaim: 1000 });
+  const CO_CREDITOR = row('k-ortak', {
+    clientId: 'client-9', client: { id: 'client-9', name: 'Sentetik Diğer Müvekkil' }, totalClaim: 5000,
+    caseClients: [{ clientId: 'client-9', role: 'ALACAKLI' }, { clientId: TEST_CLIENT.id, role: 'ORTAK_ALACAKLI' }],
+  });
+  const panelValue = (heading: string, label: string) => {
+    const h = screen.getByText((_content, el) => el?.tagName === 'H4' && (el.textContent || '').includes(heading));
+    const panel = h.closest('div');
+    if (!panel) throw new Error(`${heading} paneli yok`);
+    return within(panel).getByText(label).previousElementSibling?.textContent ?? null;
+  };
+  const digits = (text: string | null) => (text ?? '').replace(/[^0-9]/g, '');
+
+  it('olumlu: ortak alacaklı olduğu dosya kartın sayılarına girer; tutar toplamı yalnız birincil dosyalardan', async () => {
+    mocked.getCases.mockResolvedValue({ data: [PRIMARY, CO_CREDITOR] });
+    renderPage();
+    await openClientDrawer();
+
+    await waitFor(() => expect(panelValue('Dosya Yoğunluğu', 'Toplam')).toBe('2'));
+    expect(panelValue('Dosya Yoğunluğu', 'Aktif')).toBe('2');
+    expect(mocked.getCases).toHaveBeenCalledWith(expect.objectContaining({ clientId: TEST_CLIENT.id }));
+    // Tutar: ortak alacaklı dosyanın 5000'i müvekkile ATFEDİLMEZ (karar bekliyor)
+    expect(digits(panelValue('Finansal Durum', 'Alacak'))).toBe('1000');
+  });
+
+  it('karşı örnek: iki dosya da birincil müvekkilin ise sayı ve tutar bugünkü gibi toplanır', async () => {
+    mocked.getCases.mockResolvedValue({ data: [PRIMARY, row('k-birincil-2', { clientId: TEST_CLIENT.id, client: { id: TEST_CLIENT.id, name: TEST_CLIENT.name }, totalClaim: 5000 })] });
+    renderPage();
+    await openClientDrawer();
+
+    await waitFor(() => expect(panelValue('Dosya Yoğunluğu', 'Toplam')).toBe('2'));
+    expect(digits(panelValue('Finansal Durum', 'Alacak'))).toBe('6000');
+  });
+});
