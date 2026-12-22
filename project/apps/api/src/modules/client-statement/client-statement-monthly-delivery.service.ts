@@ -9,6 +9,7 @@ import { assertClientObjectScope } from '../client/client-object-scope';
 import { ACTIVE_TENANT_WHERE } from '@/modules/tenant/tenant-lifecycle';
 import { resolveSchedulerTimezone } from '../../common/scheduler-timezone';
 import { ClientStatementNativeMonthlyService, resolveStatementRecipient } from './client-statement-native-monthly.service';
+import { buildMonthlyStatementNoRecipientTask } from './client-statement-monthly-no-recipient-trace';
 import { ClientStatementService } from './client-statement.service';
 import {
   CLIENT_STATEMENT_UNSUPPORTED_CURRENCY_CODE,
@@ -105,7 +106,7 @@ export interface MonthlyDeliveryTargetResult {
   /** Üretim kararı: yeni ekstre mi, aynı dönemde zaten ACTIVE olan mı, hiç üretilmedi mi. */
   statementSource: 'GENERATED' | 'REUSED' | 'NONE';
   reason?: string;
-  /** Yalnız SKIPPED_UNSUPPORTED_CURRENCY: atlamanın kalıcı izi (görev) yazıldı mı? Atlama hiçbir koşulda "gönderildi" sayılmaz. */
+  /** SKIPPED_UNSUPPORTED_CURRENCY ve SKIPPED_NO_RECIPIENT: atlamanın kalıcı izi (görev) yazıldı mı? Atlama hiçbir koşulda "gönderildi" sayılmaz. */
   skipTrace?: MonthlyStatementSkipTraceResult;
   skipResolution?: import('./client-statement-monthly-skip-trace').MonthlyStatementSkipResolution;
 }
@@ -274,7 +275,13 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
 
     const recipientEmail = this.resolveRecipientEmail(client);
     if (!recipientEmail) {
-      return { ...base, outcome: 'SKIPPED_NO_RECIPIENT', statementSource: 'NONE' };
+      // Kalıcı iz: e-postasız atlama yalnız koşu sayacında kalmaz; müvekkil + dönem başına TEK görev yazılır.
+      return {
+        ...base,
+        outcome: 'SKIPPED_NO_RECIPIENT',
+        statementSource: 'NONE',
+        skipTrace: await this.recordNoRecipientSkipTrace(client, period.periodKey),
+      };
     }
 
     const nativeTarget = await this.nativeMonthly?.existingTarget(client.tenantId, client.id, period, now);
@@ -673,5 +680,42 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
       reconciliationRequired: 0,
       targets: [],
     };
+  }
+
+  /**
+   * E-postasız atlamanın KALICI izi: (büro, müvekkil, dönem) başına tek görev. `Task.dedupeKey` UNIQUE olduğundan ikinci yazım
+   * P2002 alır → `ALREADY_RECORDED` (yeniden koşu ve eşzamanlı koşu tek kayıt bırakır; tamamlanmış görev diriltilmez). Yazım
+   * hatası GİZLENMEZ: `WRITE_FAILED` döner, günlüğe yazılır ve cron arıza raporuna düşer. Ekstre üretilmez, teslim defterine
+   * kayıt yazılmaz, gönderim denenmez. Yeniden gönderim, alıcı değiştirme ve otomatik kapanış YOKTUR: müvekkile sonradan
+   * e-posta eklenmesi bu görevi kapatmaz.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - processClient() → kanonik alıcı çözümü e-posta bulamadığında (SKIPPED_NO_RECIPIENT)
+   * </remarks>
+   */
+  private async recordNoRecipientSkipTrace(client: ClientRow, periodKey: string): Promise<MonthlyStatementSkipTraceResult> {
+    const data = buildMonthlyStatementNoRecipientTask({
+      tenantId: client.tenantId,
+      clientId: client.id,
+      clientName: this.resolveClientName(client),
+      periodKey,
+    });
+    try {
+      await this.prisma.task.create({ data });
+      return 'CREATED';
+    } catch (error: any) {
+      if (error?.code === 'P2002') return 'ALREADY_RECORDED';
+      const detail = truncateLedgerError(error?.message);
+      this.logger.error(`E-postasız aylık ekstre atlamasının izi yazılamadı (${client.tenantId}/${client.id}/${periodKey}): ${detail}`);
+      if (this.errorReporter) {
+        reportCronJobFailure(this.errorReporter, CLIENT_STATEMENT_MONTHLY_JOB_ID, new Error(detail), {
+          tenantId: client.tenantId,
+          reasonCode: 'STATEMENT_SKIP_TRACE_WRITE_FAILED',
+          metadata: { periodKey },
+        });
+      }
+      return 'WRITE_FAILED';
+    }
   }
 }

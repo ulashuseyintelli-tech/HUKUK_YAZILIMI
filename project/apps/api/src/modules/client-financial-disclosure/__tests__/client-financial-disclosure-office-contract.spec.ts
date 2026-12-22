@@ -13,6 +13,15 @@ import {
 } from '../client-financial-disclosure-office-contract';
 import { ClientFinancialDisclosureOfficeService } from '../client-financial-disclosure-office-service';
 import * as renderer from '../client-financial-disclosure-renderer';
+import { evaluateDisclosureSourceState } from '../client-financial-disclosure-source';
+
+// F09 R03 PR-1: kaynak güncelliğinin kendisi bu saf testin konusu değil (sahte istemcide kaynak tabloları yok);
+// gerçek okuma `client-financial-disclosure-source-gate.http.db-gated.integration.spec.ts` içinde gerçek
+// PostgreSQL ile kanıtlanır. Burada yalnız ofis detayının bu sonucu nasıl taşıdığı doğrulanır.
+jest.mock('../client-financial-disclosure-source', () => ({
+  evaluateDisclosureSourceState: jest.fn(),
+}));
+const evaluateSource = evaluateDisclosureSourceState as jest.MockedFunction<typeof evaluateDisclosureSourceState>;
 
 const T = 'tenant-a';
 const U = 'user-a';
@@ -140,6 +149,8 @@ describe('CODEX-X1 PRE01 — office financial disclosure contract', () => {
   beforeEach(() => {
     process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG] = 'true';
     process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'true';
+    evaluateSource.mockReset();
+    evaluateSource.mockResolvedValue('CURRENT');
   });
 
   afterAll(() => {
@@ -459,6 +470,59 @@ describe('CODEX-X1 PRE01 — office financial disclosure contract', () => {
     expect(history.surface).toBe('OFFICE_HISTORY');
     expect(history.items.map((item) => item.versionId)).toEqual([V, 'version-old']);
     expect(history.currentEffectiveVersionId).toBe(V);
+  });
+
+  it('F09 PR-1 tercih 5: detay kaynak durumunu okuma anında, kiracı kapsamıyla türetir ve yüzeye yalnız sonucu taşır', async () => {
+    for (const status of [ClientFinancialDisclosureStatus.DRAFT, ClientFinancialDisclosureStatus.PUBLISHED]) {
+      for (const state of ['CURRENT', 'CHANGED'] as const) {
+        evaluateSource.mockReset();
+        evaluateSource.mockResolvedValue(state);
+        const prisma = buildPrisma({ versions: [version(status)] });
+        const detail = await new ClientFinancialDisclosureOfficeService(prisma as any).getDetail(
+          { tenantId: T, actorUserId: U, clientId: C },
+          V,
+        );
+        expect(detail.sourceStatus).toBe(state);
+        expect(evaluateSource).toHaveBeenCalledTimes(1);
+        expect(evaluateSource).toHaveBeenCalledWith(prisma, { tenantId: T, disclosureVersionId: V });
+        expect(() => assertOfficeDisclosureProjectionSafe(detail)).not.toThrow();
+      }
+    }
+  });
+
+  it('F09 PR-1 tercih 5: kapanmış sürümde kaynak okunmaz; liste ve geçmiş yüzeyi kaynak alanı taşımaz', async () => {
+    for (const status of [
+      ClientFinancialDisclosureStatus.SUPERSEDED,
+      ClientFinancialDisclosureStatus.REVERSED,
+      ClientFinancialDisclosureStatus.CANCELLED,
+    ]) {
+      const prisma = buildPrisma({ versions: [version(status)] });
+      const detail = await new ClientFinancialDisclosureOfficeService(prisma as any).getDetail(
+        { tenantId: T, actorUserId: U, clientId: C },
+        V,
+      );
+      expect(detail.sourceStatus).toBeNull();
+    }
+    expect(evaluateSource).not.toHaveBeenCalled();
+
+    const service = new ClientFinancialDisclosureOfficeService(buildPrisma() as any);
+    const list = await service.getList({ tenantId: T, actorUserId: U, clientId: C });
+    const history = await service.getHistory({ tenantId: T, actorUserId: U, clientId: C }, D);
+    expect(JSON.stringify([list, history])).not.toContain('sourceStatus');
+    expect(evaluateSource).not.toHaveBeenCalled();
+  });
+
+  it('F09 PR-1 tercih 5: kapsam dışı sürümde kaynak okunmaz; altyapı hatası "kaynak değişti" diye gösterilmez', async () => {
+    const outOfScope = buildPrisma({ caseClients: [] });
+    await expect(
+      new ClientFinancialDisclosureOfficeService(outOfScope as any).getDetail({ tenantId: T, actorUserId: U, clientId: C }, V),
+    ).rejects.toBeInstanceOf(OfficeDisclosureProjectionNotFoundError);
+    expect(evaluateSource).not.toHaveBeenCalled();
+
+    evaluateSource.mockRejectedValue(new Error('synthetic connection failure'));
+    await expect(
+      new ClientFinancialDisclosureOfficeService(buildPrisma() as any).getDetail({ tenantId: T, actorUserId: U, clientId: C }, V),
+    ).rejects.toThrow('synthetic connection failure');
   });
 
   it('salt-okunur projeksiyon duplicate send veya lifecycle mutation çağrısı üretmez', async () => {

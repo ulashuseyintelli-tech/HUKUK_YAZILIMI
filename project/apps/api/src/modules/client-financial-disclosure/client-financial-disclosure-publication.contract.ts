@@ -80,6 +80,9 @@ export const CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_INVARIANT_ERROR_CODES = [
   'DISCLOSURE_PUBLICATION_ALREADY_PUBLISHED',
   'DISCLOSURE_PUBLICATION_SUPERSESSION_INVALID',
   'DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION',
+  // F09 R03 PR-1 (tercih 4): gönderim / yayın kapısında kaynak (POSTED dağıtım + CONFIRMED tahsilat + parmak izi)
+  // işlem anında yeniden okundu ve sürümün kayıtlı kaynağıyla tutmadı.
+  'DISCLOSURE_PUBLICATION_SOURCE_CHANGED',
 ] as const;
 
 export type ClientFinancialDisclosurePublicationAuthorizationErrorCode =
@@ -233,6 +236,8 @@ function publicationMessage(code: ClientFinancialDisclosurePublicationErrorCode)
       'Disclosure version is already published; a second publication is refused.',
     DISCLOSURE_PUBLICATION_SUPERSESSION_INVALID:
       'Supersession pair is not a valid published-to-approved succession within one disclosure.',
+    DISCLOSURE_PUBLICATION_SOURCE_CHANGED:
+      'The collection or distribution record this disclosure is based on has changed; this version may not be sent or published.',
     DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION:
       'A concurrent lifecycle transition already advanced this disclosure version.',
   };
