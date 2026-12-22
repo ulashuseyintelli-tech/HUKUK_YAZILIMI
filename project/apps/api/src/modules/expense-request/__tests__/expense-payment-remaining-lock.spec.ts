@@ -1,0 +1,101 @@
+import { clientOffsetLockKey } from '../../client-settlement/expense-remaining-lock';
+import { ExpenseRequestService } from '../expense-request.service';
+
+/**
+ * F07 R03 PR-1 — ödeme ve iptalin kilit sırası (saf; veritabanı yok).
+ *
+ * Mahsup (ClientOffsetService), masraf iadesi (DispositionPostingService) ve iade ters kaydı (CollectionReversalService)
+ * aynı masraf talebinin "kalan" değerini `pg_advisory_xact_lock(hashtext(clientOffsetLockKey(büro, müvekkil, para birimi)))`
+ * altında okuyup yazar. Ödeme ve iptal aynı kilidi BİREBİR tüketmelidir: aynı yardımcı, aynı `hashtext` çağrısı
+ * (`hashtextextended` başka bir kilit üretir). Sıra: ödeme anahtarı → ortak kilit → talep satırı.
+ * Gerçek PostgreSQL'deki bekleme / yarış kanıtı: expense-payment-remaining-race.db-gated.integration.spec.ts.
+ */
+describe('F07 R03 PR-1 — ödeme ve iptal ortak kalan kilidini talep satırından önce alır (saf)', () => {
+  const TENANT = 'tenant-synthetic';
+  const REQUEST = 'expense-synthetic';
+  const SHARED_LOCK_SQL = 'SELECT pg_advisory_xact_lock(hashtext(?))';
+  const sql = (strings: TemplateStringsArray) => Array.from(strings).join('?').replace(/\s+/g, ' ').trim();
+
+  function build(rows: { probe: Record<string, unknown> | null; locked: Record<string, unknown> | null }) {
+    const calls: Array<{ kind: string; sql?: string; values?: unknown[] }> = [];
+    let rowLocked = false;
+    const tx = {
+      $executeRaw: jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        calls.push({ kind: 'advisory', sql: sql(strings), values }); return 1;
+      }),
+      $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const text = sql(strings);
+        if (/"ExpenseRequest".*FOR UPDATE/.test(text)) { rowLocked = true; calls.push({ kind: 'row-lock', sql: text, values }); }
+        return [{ id: REQUEST }];
+      }),
+      expenseRequest: {
+        findFirst: jest.fn(async () => {
+          calls.push({ kind: rowLocked ? 'locked-read' : 'probe-read' });
+          return rowLocked ? rows.locked : rows.probe;
+        }),
+      },
+      user: { findFirst: jest.fn(async () => null) },
+      balanceLedger: { findUnique: jest.fn(async () => null) },
+    };
+    const prisma = { $transaction: jest.fn(async (fn: (inner: typeof tx) => unknown) => fn(tx)) };
+    const service = new ExpenseRequestService(prisma as never, {} as never, {} as never, {} as never, {} as never, {} as never,
+      {} as never, {} as never);
+    return { service, calls, tx };
+  }
+  const row = (overrides: Record<string, unknown> = {}) => ({
+    id: REQUEST, tenantId: TENANT, caseId: 'case-synthetic', clientId: 'client-synthetic', currency: 'TRY',
+    status: 'CANCELLED', totalAmount: 100, paidTotal: 0, ...overrides,
+  });
+  const payment = { idempotencyKey: 'synthetic-key', amount: 10, method: 'CASH', paymentDate: new Date('2026-01-05T10:00:00Z') };
+  const sharedKey = clientOffsetLockKey(TENANT, 'client-synthetic', 'TRY');
+
+  it('ortak anahtar mahsup ve iadenin kullandığı metindir (büro, müvekkil, para birimi)', () => {
+    expect(sharedKey).toBe('client-offset:tenant-synthetic:client-synthetic:TRY');
+  });
+
+  it('ödeme: ödeme anahtarı kilidi → ortak kilit (hashtext + clientOffsetLockKey) → talep satırı kilidi → kilit altında okuma', async () => {
+    const { service, calls } = build({ probe: row(), locked: row() });
+    // Kilitli satır CANCELLED: komut kilitlerden hemen sonra mevcut 409 ile durur (yalnız sıra ölçülür).
+    await expect(service.recordPayment(TENANT, REQUEST, payment as never, 'actor-synthetic')).rejects.toMatchObject({
+      response: { code: 'EXPENSE_PAYMENT_PARENT_CANCELLED' },
+    });
+    expect(calls.map((c) => c.kind)).toEqual(['advisory', 'probe-read', 'advisory', 'row-lock', 'locked-read']);
+    expect(calls[0]).toMatchObject({ sql: 'SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', values: [`expense-payment-key:${TENANT}:synthetic-key`] });
+    expect(calls[2]).toMatchObject({ sql: SHARED_LOCK_SQL, values: [sharedKey] });
+  });
+
+  it('iptal: ortak kilit (hashtext + clientOffsetLockKey) → talep satırı kilidi → kilit altında okuma', async () => {
+    const { service, calls } = build({ probe: row({ status: 'SENT' }), locked: row({ status: 'SENT' }) });
+    // Aktör bulunamaz: komut kilitlerden hemen sonra mevcut 403 ile durur (yalnız sıra ölçülür).
+    await expect(service.cancel(TENANT, REQUEST, 'sentetik gerekçe', 'actor-synthetic')).rejects.toMatchObject({ status: 403 });
+    expect(calls.map((c) => c.kind)).toEqual(['probe-read', 'advisory', 'row-lock', 'locked-read']);
+    expect(calls[1]).toMatchObject({ sql: SHARED_LOCK_SQL, values: [sharedKey] });
+  });
+
+  it.each([
+    ['müvekkil', { clientId: 'client-other' }],
+    ['para birimi', { currency: 'USD' }],
+  ])('kilit öncesi okunan %s kilitli satırla uyuşmuyorsa ödeme ve iptal 409 ile durur (yanlış kilit altında karar verilmez)', async (_label, change) => {
+    for (const run of [
+      (s: ExpenseRequestService) => s.recordPayment(TENANT, REQUEST, payment as never, 'actor-synthetic'),
+      (s: ExpenseRequestService) => s.cancel(TENANT, REQUEST, 'sentetik gerekçe', 'actor-synthetic'),
+    ]) {
+      const { service, tx } = build({ probe: row({ status: 'SENT' }), locked: row({ status: 'SENT', ...change }) });
+      await expect(run(service)).rejects.toMatchObject({ status: 409, response: { code: 'EXPENSE_REMAINING_LOCK_TARGET_CHANGED' } });
+      expect(tx.user.findFirst).not.toHaveBeenCalled();
+      expect(tx.balanceLedger.findUnique).not.toHaveBeenCalled();
+    }
+  });
+
+  it('talep yoksa ortak kilit alınmadan mevcut 404 döner', async () => {
+    for (const run of [
+      (s: ExpenseRequestService) => s.recordPayment(TENANT, REQUEST, payment as never, 'actor-synthetic'),
+      (s: ExpenseRequestService) => s.cancel(TENANT, REQUEST, 'sentetik gerekçe', 'actor-synthetic'),
+    ]) {
+      const { service, calls } = build({ probe: null, locked: null });
+      await expect(run(service)).rejects.toMatchObject({ status: 404, message: 'Masraf talebi bulunamadı' });
+      expect(calls.filter((c) => c.sql === SHARED_LOCK_SQL)).toHaveLength(0);
+      expect(calls.filter((c) => c.kind === 'row-lock')).toHaveLength(0);
+    }
+  });
+});
