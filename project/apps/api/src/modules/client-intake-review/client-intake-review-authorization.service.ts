@@ -36,6 +36,32 @@ export class ClientIntakeReviewAuthorizationService {
     }
   }
 
+  /**
+   * F08 R03 PR-4 (§3.8) — izin, inceleme yazımıyla AYNI işlemde yeniden okunur.
+   *
+   * Kilit sırası izin yönetimi servisiyle (`ClientIntakeReviewPermissionService.authorizeAndLock`)
+   * aynıdır: önce kişi başına danışma kilidi, sonra kullanıcı satırı; gönderim satırı bundan SONRA
+   * kilitlenir (izin yönetimi gönderim satırını hiç kilitlemez → döngü yok). Böylece geri alma
+   * (revoke) ile yarışan karar ya geri almadan önce tamamlanır ya da geri almayı görüp reddedilir.
+   * Kullanıcı satırı `FOR SHARE` ile okunur: pasifleştirme / rol yazımıyla ve izin yönetiminin
+   * `FOR UPDATE` kilidiyle sıralanır, aynı kullanıcının diğer yazımlarını bekletmez.
+   *
+   * @remarks Çağrıldığı yer: ClientIntakeReviewController.runReviewCommand() (işlem içi).
+   */
+  async isAuthorizedForWrite(tx: Prisma.TransactionClient, actorUserId: string, tenantId: string): Promise<boolean> {
+    if ([tenantId, actorUserId].some(value => typeof value !== 'string' || !value || value !== value.trim())) return false;
+    const key = `intake-review-permission:${tenantId}:${actorUserId}`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+    await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId} AND "id" = ${actorUserId} FOR SHARE`;
+    try {
+      await this.assertAuthorized({ actorUserId, tenantId }, tx);
+      return true;
+    } catch (error) {
+      if (error instanceof ForbiddenException) return false;
+      throw error;
+    }
+  }
+
   async assertAuthorized(
     input: ClientIntakeReviewAuthorizationInput,
     client: Prisma.TransactionClient | PrismaService = this.prisma,

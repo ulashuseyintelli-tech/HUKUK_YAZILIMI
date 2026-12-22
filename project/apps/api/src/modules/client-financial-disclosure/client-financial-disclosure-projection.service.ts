@@ -7,9 +7,11 @@ import { canonicalMoney } from './client-financial-disclosure-canonical';
 import {
   CLIENT_DISCLOSURE_ALLOWED_FIELDS,
   CLIENT_DISCLOSURE_ALLOWED_LINE_FIELDS,
+  CLIENT_DISCLOSURE_PORTAL_LIST_FIELDS,
   type ClientDisclosureCurrentSurface,
   type ClientDisclosureHistorySurface,
   type ClientDisclosureLineProjection,
+  type ClientDisclosurePortalListItem,
   ClientDisclosureProjectionForbiddenError,
   ClientDisclosureProjectionNotFoundError,
   type ClientDisclosureProjection,
@@ -86,7 +88,7 @@ export class ClientFinancialDisclosureProjectionService {
     const versions = await this.loadAuthorisedVersions(scope);
     const items = versions
       .filter((v) => v.status === ClientFinancialDisclosureStatus.PUBLISHED && this.isCurrent(v))
-      .map((v) => this.project(v));
+      .map((v) => this.projectForPortalList(v));
     return { surface: 'CURRENT', items };
   }
 
@@ -100,7 +102,7 @@ export class ClientFinancialDisclosureProjectionService {
     const items = versions
       .filter((v) => !(v.status === ClientFinancialDisclosureStatus.PUBLISHED && this.isCurrent(v)))
       .sort((a, b) => b.version - a.version)
-      .map((v) => this.project(v));
+      .map((v) => this.projectForPortalList(v));
     return { surface: 'HISTORY', items };
   }
 
@@ -162,6 +164,23 @@ export class ClientFinancialDisclosureProjectionService {
   }
 
   // ── §35.14 alan projeksiyonu ─────────────────────────────────────────────────
+
+  /**
+   * F09 R03 PR-5 — portal liste öğesi. İzinli projeksiyon (kendi şekil denetimiyle) AYNEN
+   * kurulur; üstüne yalnız iki portal alanı eklenir ve birleşik anahtar kümesi yeniden
+   * fail-closed doğrulanır. Tekil okuma (`getById`) bu yolu KULLANMAZ.
+   */
+  private projectForPortalList(
+    v: Parameters<ClientFinancialDisclosureProjectionService['project']>[0],
+  ): ClientDisclosurePortalListItem {
+    const item: ClientDisclosurePortalListItem = {
+      ...this.project(v),
+      reversedAt: this.iso(v.reversedAt),
+      isCurrentVersion: this.isCurrent(v),
+    };
+    assertPortalListItemShape(item);
+    return item;
+  }
 
   private project(v: {
     id: string;
@@ -257,5 +276,17 @@ export function assertProjectionShape(projection: ClientDisclosureProjection): v
     if (lineKeys.length !== expectedLine.length || lineKeys.some((k, i) => k !== expectedLine[i])) {
       throw new ClientDisclosureProjectionForbiddenError('DISCLOSURE_PROJECTION_OUT_OF_SCOPE');
     }
+  }
+}
+
+/**
+ * F09 R03 PR-5 — portal liste öğesi şekil guard'ı: anahtar kümesi "izinli 16 alan + iki portal
+ * alanı" ile BİREBİR aynı olmalıdır; fazla ya da eksik anahtar fail-closed hatadır.
+ */
+export function assertPortalListItemShape(item: ClientDisclosurePortalListItem): void {
+  const actual = Object.keys(item).sort();
+  const expected = [...CLIENT_DISCLOSURE_PORTAL_LIST_FIELDS].sort();
+  if (actual.length !== expected.length || actual.some((k, i) => k !== expected[i])) {
+    throw new ClientDisclosureProjectionForbiddenError('DISCLOSURE_PROJECTION_OUT_OF_SCOPE');
   }
 }

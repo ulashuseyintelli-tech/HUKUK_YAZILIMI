@@ -345,7 +345,8 @@ export class ClientIntakeLinkService {
     const caseItem = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } });
     if (!caseItem) throw new NotFoundException('Takip bulunamadı');
 
-    const client = await this.prisma.client.findFirst({ where: { id: clientId, tenantId }, select: { id: true } });
+    // F08 R03 PR-3 (§3.1): pasif müvekkile eski uçtan da bağlantı üretilmez (çalışma alanı sınırıyla aynı).
+    const client = await this.prisma.client.findFirst({ where: { id: clientId, tenantId, isActive: true }, select: { id: true } });
     if (!client) throw new NotFoundException('Müvekkil bulunamadı');
   }
 

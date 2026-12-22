@@ -54,6 +54,7 @@ const buildTransactionalHarness = (options: { failAudit?: boolean } = {}) => {
         permissionGrant: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
         clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
         user: {
+          findUnique: jest.fn().mockResolvedValue({ isActive: true, role: 'ADMIN' }),
           updateMany: jest.fn().mockImplementation(({ where, data }: any) => {
             if (where.id !== draft.user.id || where.tenantId !== draft.user.tenantId) {
               return Promise.resolve({ count: 0 });
@@ -86,7 +87,7 @@ const buildTransactionalHarness = (options: { failAudit?: boolean } = {}) => {
 
   const audit = new AuditService(prisma);
   const auditSpy = jest.spyOn(audit, 'logInTransaction');
-  const service = new StaffService(prisma, audit);
+  const service = new StaffService(prisma, audit, undefined, { isF01ActorAuthorized: async () => true } as any);
   const actor = {
     userId: ACTOR_USER_ID,
     role: 'ADMIN',
@@ -151,7 +152,7 @@ describe('OFFICE-CAP-09A-CONSUMER-01-R01 — Staff lifecycle audit consumer', ()
 
   it('doğrudan HTTP fixture kurulumunda da mevcut AuditService consumer API ile audit-siz mutation bırakmaz', async () => {
     const harness = buildTransactionalHarness();
-    const directlyConstructedService = new StaffService(harness.prisma);
+    const directlyConstructedService = new StaffService(harness.prisma, undefined, undefined, { isF01ActorAuthorized: async () => true } as any);
 
     await directlyConstructedService.remove(STAFF_ID, TENANT, harness.actor);
 

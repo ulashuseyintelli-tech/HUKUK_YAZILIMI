@@ -351,7 +351,8 @@ export class ClientFinancialDisclosureApprovalService {
         // VIEWER ONAY KARARI SINIRI — rol karar anında, sürüm/talep yazmalarından ÖNCE okunur.
         await this.assertDecisionRoleAllowed(tx, input.approverUserId);
         await this.assertApproverEligible(tx, input.approverUserId, version.tenantId);
-        await this.assertSnapshotFresh(tx, version);
+        // Tercih 4: anlık görüntü + işlem anındaki kaynak; ret halinde sürüm de talep de yazılmaz.
+        await this.assertSnapshotAndSourceCurrent(tx, version);
 
         const moved = await tx.clientFinancialDisclosureVersion.updateMany({
           where: {
@@ -513,7 +514,8 @@ export class ClientFinancialDisclosureApprovalService {
         // B4: kayıtlı kararın kurtarılması da YÜRÜTMEDİR — kurtarma anında VIEWER olan aktör kurtaramaz.
         await this.assertDecisionRoleAllowed(tx, request.approverUserId);
         await this.assertApproverEligible(tx, request.approverUserId, version.tenantId);
-        await this.assertSnapshotFresh(tx, version);
+        // Tercih 4: kurtarma da aynı geçişi yapar; kayıtlı karar, kaynağı tutmayan sürüme taşınmaz.
+        await this.assertSnapshotAndSourceCurrent(tx, version);
 
         // KAYITLI karar aynen taşınır; recovery zamani onay zamani DEGILDIR.
         const moved = await tx.clientFinancialDisclosureVersion.updateMany({
@@ -730,7 +732,8 @@ export class ClientFinancialDisclosureApprovalService {
         // VIEWER ONAY KARARI SINIRI — rol karar anında, sürüm yazmasından ÖNCE okunur.
         await this.assertDecisionRoleAllowed(tx, input.contentApproverUserId);
         await this.assertApproverEligible(tx, input.contentApproverUserId, version.tenantId);
-        await this.assertSnapshotFresh(tx, version);
+        // Tercih 4: anlık görüntü + işlem anındaki kaynak.
+        await this.assertSnapshotAndSourceCurrent(tx, version);
 
         const moved = await tx.clientFinancialDisclosureVersion.updateMany({
           where: {
@@ -815,6 +818,33 @@ export class ClientFinancialDisclosureApprovalService {
       tenantId: version.tenantId,
       versionId: version.id,
     });
+    if (verdict.verdict !== 'MATCH') {
+      throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_STALE_SNAPSHOT');
+    }
+  }
+
+  /**
+   * F09 R03 PR-1 — GÜNCEL KAYNAK KAPISI (tercih 4). Onay TAMAMLAMA geçişlerinden (ofis onayı, tüketilmiş ofis
+   * onayının kurtarılması, içerik onayı) HEMEN ÖNCE, diğer bütün kapılardan sonra çalışır: kalıcı anlık görüntü
+   * MATCH olmalı VE dağıtım POSTED, tahsilat CONFIRMED, kaynak parmak izi sürümde kayıtlı değerle aynı olmalıdır.
+   * Kaynak aynı işlem içinde, işlem anında yeniden okunur; tutmazsa `DISCLOSURE_APPROVAL_SOURCE_CHANGED` (409)
+   * ve hiçbir yazım yok. Mevcut ret kodlarının önceliği korunur (anlık görüntü bozuksa yine STALE_SNAPSHOT).
+   *
+   * Idempotent tekrar dalları bu kapıya GİRMEZ: verilmiş karar yeniden yargılanmaz. Onay TALEBİ geçişleri
+   * (`requestOfficeApproval`, `requestContentApproval`) kapsam dışıdır; onlar `assertSnapshotFresh` ile kalır.
+   */
+  private async assertSnapshotAndSourceCurrent(
+    tx: Prisma.TransactionClient,
+    version: LoadedVersion,
+  ): Promise<void> {
+    const verdict = await verifyPersistedDisclosureSnapshot(tx, {
+      tenantId: version.tenantId,
+      versionId: version.id,
+      requireCurrentSource: true,
+    });
+    if (verdict.verdict === 'SOURCE_CHANGED') {
+      throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_SOURCE_CHANGED');
+    }
     if (verdict.verdict !== 'MATCH') {
       throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_STALE_SNAPSHOT');
     }
