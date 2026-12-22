@@ -2,7 +2,7 @@ import { Controller, Get, Post, Body, Param, Query, UseGuards, Req, Optional } f
 import { AuthGuard } from '@nestjs/passport';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { Request } from 'express';
-import { ClientIntakeSubmissionStatus } from '@prisma/client';
+import { ClientIntakeSubmissionStatus, type Prisma } from '@prisma/client';
 import { ClientIntakeReviewService } from './client-intake-review.service';
 import { ReviewFieldDto, BulkReviewFieldsDto, ReviewTransitionDto } from './dto/client-intake-review.dto';
 import { AuditService } from '../audit/audit.service';
@@ -41,25 +41,35 @@ export class ClientIntakeReviewController {
    * bunu hiç çağırmaz; mapping drift ederse review fail-closed kalır, promotion yetkisi
    * review'a sızmaz.
    *
+   * F08 R03 PR-4 (§3.7, §3.8): yetki okuması, karar ve denetim kaydı TEK veritabanı işlemindedir.
+   * - İzin, kararla aynı işlemde ve izin yönetimiyle aynı kilit sırasıyla yeniden okunur
+   *   (`isAuthorizedForWrite`); geri alınmış izinle yarışan yazım reddedilir.
+   * - Denetim `logInTransaction` ile yazılır: denetim hatası kararı geri alır (yutulmaz).
+   * - Denetim kaydı gönderim / alan kimliğini ve karar özetini taşır; ham beyan değeri taşımaz.
+   * Yalnız inceleme sınıfı bu yoldan geçer; diğer komut sınıflarının davranışı değişmedi.
+   *
    * @remarks Çağrıldığı yerler: claim, reject, bulkReview ve reviewField mutation'ları.
    */
   private runReviewCommand<T>(
     req: AuthRequest,
     clientId: string,
     commandType: ClientWorkspaceCommandType,
-    execute: () => Promise<T>,
+    execute: (tx: Prisma.TransactionClient) => Promise<T>,
+    auditMeta: (result: T) => Record<string, unknown>,
   ): Promise<T> {
-    return runAuthorizedClientWorkspaceCommand(
-      {
-        isApproverEligible: async () => false,
-        isIntakeReviewAuthorized: (userId, tenantId) =>
-          this.reviewAuthorization.isAuthorized(userId, tenantId),
-        auditLog: (input) => this.audit.log(input),
-      },
-      { userId: req.user.id, tenantId: req.user.tenantId, role: req.user.role },
-      { tenantId: req.user.tenantId, clientId, commandType },
-      execute,
-      (result) => ({ status: (result as { status?: string })?.status ?? null }),
+    return this.service.runInReviewTransaction((tx) =>
+      runAuthorizedClientWorkspaceCommand(
+        {
+          isApproverEligible: async () => false,
+          isIntakeReviewAuthorized: (userId, tenantId) =>
+            this.reviewAuthorization.isAuthorizedForWrite(tx, userId, tenantId),
+          auditLog: (input) => this.audit.logInTransaction(tx, input),
+        },
+        { userId: req.user.id, tenantId: req.user.tenantId, role: req.user.role },
+        { tenantId: req.user.tenantId, clientId, commandType },
+        () => execute(tx),
+        (result) => ({ status: (result as { status?: string })?.status ?? null, ...auditMeta(result) }),
+      ),
     );
   }
 
@@ -91,7 +101,8 @@ export class ClientIntakeReviewController {
       req,
       target.clientId,
       CLIENT_WORKSPACE_COMMAND.INTAKE_REVIEW_CLAIM,
-      () => this.service.claim(req.user.tenantId, id, req.user.id),
+      (tx) => this.service.claim(req.user.tenantId, id, req.user.id, { tx }),
+      () => ({ submissionId: target.submissionId }),
     );
   }
 
@@ -103,7 +114,15 @@ export class ClientIntakeReviewController {
       req,
       target.clientId,
       CLIENT_WORKSPACE_COMMAND.INTAKE_REVIEW_SUBMISSION_REJECT,
-      () => this.service.rejectSubmission(req.user.tenantId, id, req.user.id, body.note),
+      (tx) => this.service.rejectSubmission(req.user.tenantId, id, req.user.id, body.note, { tx }),
+      (result) => ({
+        submissionId: target.submissionId,
+        decision: 'REJECT',
+        rejectedFieldCount: result.rejection.rejectedFieldCount,
+        rejectionNoteStoredOn: result.rejection.noteStoredOn,
+        // §3.10: gerekçeyi taşıyacak alan yoksa gerekçe denetim kaydına yazılır.
+        ...(result.rejection.noteStoredOn === 'AUDIT' ? { rejectionNote: body.note?.trim() } : {}),
+      }),
     );
   }
 
@@ -111,11 +130,13 @@ export class ClientIntakeReviewController {
   @Post('client-intake-submissions/:id/fields/bulk-review')
   async bulkReview(@Req() req: AuthRequest, @Param('id') id: string, @Body() dto: BulkReviewFieldsDto) {
     const target = await this.service.getCommandTargetBySubmission(req.user.tenantId, id);
+    // §3.9: anlık görüntü işlem (ve kişi başına yetki kilidi) açılmadan ÖNCE alınır.
+    const seenBeforeTransaction = await this.service.snapshotFieldReviewStatuses(req.user.tenantId, dto.fieldIds);
     return this.runReviewCommand(
       req,
       target.clientId,
       CLIENT_WORKSPACE_COMMAND.INTAKE_REVIEW_FIELD_DECIDE,
-      () =>
+      (tx) =>
         this.service.bulkReviewFields(
           req.user.tenantId,
           id,
@@ -123,7 +144,22 @@ export class ClientIntakeReviewController {
           dto.fieldIds,
           dto.decision,
           dto.note,
+          { tx, expectedReviewStatus: dto.expectedReviewStatus, seenBeforeTransaction },
         ),
+      (result) => ({
+        submissionId: target.submissionId,
+        decision: dto.decision,
+        fieldIds: Array.from(new Set(dto.fieldIds)).filter(
+          (fieldId) => !result.bulkResult.rejectedFields.some((rejected) => rejected.fieldId === fieldId),
+        ),
+        requested: result.bulkResult.requested,
+        applied: result.bulkResult.applied,
+        rejected: result.bulkResult.rejected,
+        // Gönderimde bulunmayan kimlik çağıranın serbest girdisidir: denetime yalnız sayısı yazılır.
+        rejectedFields: result.bulkResult.rejectedFields.filter((rejected) => rejected.reason !== 'NOT_IN_SUBMISSION'),
+        notInSubmissionCount: result.bulkResult.rejectedFields.filter((rejected) => rejected.reason === 'NOT_IN_SUBMISSION')
+          .length,
+      }),
     );
   }
 
@@ -131,18 +167,22 @@ export class ClientIntakeReviewController {
   @Post('client-intake-fields/:fieldId/review')
   async reviewField(@Req() req: AuthRequest, @Param('fieldId') fieldId: string, @Body() dto: ReviewFieldDto) {
     const target = await this.service.getCommandTargetByField(req.user.tenantId, fieldId);
+    // §3.9: anlık görüntü işlem (ve kişi başına yetki kilidi) açılmadan ÖNCE alınır.
+    const seenBeforeTransaction = await this.service.snapshotFieldReviewStatuses(req.user.tenantId, [fieldId]);
     return this.runReviewCommand(
       req,
       target.clientId,
       CLIENT_WORKSPACE_COMMAND.INTAKE_REVIEW_FIELD_DECIDE,
-      () =>
+      (tx) =>
         this.service.reviewField(
           req.user.tenantId,
           fieldId,
           req.user.id,
           dto.decision,
           dto.note,
+          { tx, expectedReviewStatus: dto.expectedReviewStatus, seenBeforeTransaction },
         ),
+      () => ({ submissionId: target.submissionId, fieldId, decision: dto.decision }),
     );
   }
 }

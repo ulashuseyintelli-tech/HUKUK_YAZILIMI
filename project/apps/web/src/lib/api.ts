@@ -6047,6 +6047,7 @@ export interface PostCollectionDispositionLineDTO {
   amount: string | number;
   caseClientId?: string | null;
   note?: string;
+  expenseRequestId?: string;
 }
 
 export interface PostCollectionDispositionDTO {

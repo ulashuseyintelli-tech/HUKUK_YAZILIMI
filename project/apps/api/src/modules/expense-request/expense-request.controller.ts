@@ -213,6 +213,22 @@ export class ExpenseRequestController {
   }
 
   /**
+   * Dağıtım kararındaki masraf iadesi satırına bağlanabilecek masraf talepleri (salt okuma; sunucu taraflı seçici) — F06 R03 PR-4.
+   * GET /expense-requests/case/:caseId/reimbursable?currency=<ISO>&caseClientId=<CaseClient.id>
+   * `currency` zorunludur; `caseClientId` isteğe bağlıdır (verilirse bu dosyanın ALACAKLI / ORTAK_ALACAKLI kaydı olmalıdır).
+   */
+  @Get('case/:caseId/reimbursable')
+  async getReimbursableExpenses(
+    @Req() req: AuthRequest,
+    @Param('caseId') caseId: string,
+    @Query('currency') currency?: string,
+    @Query('caseClientId') caseClientId?: string,
+  ) {
+    await this.service.assertCaseExpensesVisible(req.user.tenantId, caseId, req.user.id); // S2: kapsam dışı / başka büro dosyası = 404
+    return this.service.listReimbursableExpensesForCase(req.user.tenantId, caseId, currency, caseClientId);
+  }
+
+  /**
    * Aşama bazlı masraf seti oluştur
    * POST /expense-requests/case/:caseId/stage/:stageCode
    *
