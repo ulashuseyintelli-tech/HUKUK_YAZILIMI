@@ -55,13 +55,14 @@ const build = (
       delete: jest.fn(), // hard-delete ÇAĞRILMAMALI
     },
     user: {
+      findFirst: jest.fn().mockResolvedValue({ role: "USER" }),
       // CANDIDATE-A (OFF/OD-14, RATIFIED Contract): bağlı UserAccount fail-closed deaktivasyonu
       updateMany: jest.fn().mockResolvedValue({ count: opts.userUpdateCount ?? 1 }),
     },
     caseLawyer: {
       deleteMany: jest.fn(), // ÇAĞRILMAMALI (L1A: ilişkiler korunur)
       findMany: jest.fn().mockImplementation(({ where }: any) => {
-        if (where.lawyerId === LAWYER_ID) return Promise.resolve(responsibleCaseLawyers);
+        if (where.lawyerId === LAWYER_ID) return Promise.resolve(responsibleCaseLawyers.map(link => ({ ...link, case: { tenantId: TENANT } })));
         if (where.lawyerId === REPLACEMENT_ID) return Promise.resolve(replacementCaseLawyers);
         return Promise.resolve([]);
       }),
@@ -70,7 +71,7 @@ const build = (
     $transaction: jest.fn().mockImplementation((fn: any) => fn(prisma)),
   };
   const audit: any = { log: jest.fn(), logInTransaction: jest.fn().mockResolvedValue(undefined) };
-  const officeApproval: any = { isApproverEligible: jest.fn().mockResolvedValue(opts.isEligible ?? true) };
+  const officeApproval: any = { isF01ActorAuthorized: jest.fn().mockResolvedValue(true), isApproverEligible: jest.fn().mockResolvedValue(opts.isEligible ?? true) };
   return { svc: new LawyerService(prisma, audit, officeApproval), prisma, audit, officeApproval };
 };
 
@@ -157,7 +158,7 @@ describe("H1 — LawyerService.delete() sorumlu avukat devri", () => {
     const result = await svc.delete(TENANT, LAWYER_ID, { userId: "u1" });
     expect(prisma.caseLawyer.findMany).toHaveBeenCalledWith({
       where: { lawyerId: LAWYER_ID, isResponsible: true },
-      select: { id: true, caseId: true },
+      select: { id: true, caseId: true, case: { select: { tenantId: true } } },
     });
     expect(prisma.caseLawyer.update).not.toHaveBeenCalled();
     expect(result.isActive).toBe(false);

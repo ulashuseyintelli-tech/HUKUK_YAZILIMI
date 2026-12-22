@@ -238,6 +238,40 @@ export interface UdfDocument {
   };
 }
 
+/**
+ * F08 R03 PR-8 (§3.18) — takip talebi çıktılarında alacaklı adres satırı.
+ *
+ * Dosya yolunda `address` kanonik çözümleyicinin (`resolveClientAddress`) satırıdır ve ilçe / ili
+ * ZATEN taşır ("Sokak, İlçe/İl, …"); ilçe ve il ayrıca eklenince çıktıda ikişer kez görünüyordu.
+ * Taslak (sihirbaz) yolunda `address` yalnız sokak olabilir; o durumda ekleme sürer.
+ *
+ * Kural: ilçe / il, adres satırının `,` ya da `/` ile ayrılmış bir PARÇASINA eşitse (tr-TR
+ * harf duyarsız) yeniden eklenmez. Parça eşitliği aranır, alt dize DEĞİL: "İstanbul Caddesi"
+ * sokağı, "İstanbul" ilinin yazılmasını engellemez. İlçe / il değerinin kendisi ayırıcı
+ * içeriyorsa ("İlçe / İl" tek alana yazılmış) bütün parçaları satırda aranır.
+ * Çözümleyici sırası ve veri değişmez.
+ *
+ * @remarks Çağrıldığı yerler:
+ * - TemplateEngineService.generateTakipTalebiPdfFormatted()
+ * - TemplateEngineService.generateTakipTalebiWordFormatted()
+ */
+export function formatCreditorAddressLine(creditor: {
+  address?: string | null;
+  district?: string | null;
+  city?: string | null;
+}): string {
+  const fold = (value: string) => value.trim().toLocaleLowerCase('tr-TR');
+  const line = String(creditor.address ?? '');
+  const pieces = (value: string) => value.split(/[,/]/).map(fold).filter(Boolean);
+  const present = new Set(pieces(line));
+  const extras = [creditor.district, creditor.city].filter((part): part is string => {
+    if (typeof part !== 'string' || !part.trim()) return false;
+    const wanted = pieces(part);
+    return wanted.length === 0 || !wanted.every((piece) => present.has(piece));
+  });
+  return [line, ...extras].filter(Boolean).join(' / ');
+}
+
 @Injectable()
 export class TemplateEngineService {
   private readonly logger = new Logger(TemplateEngineService.name);
@@ -2173,8 +2207,7 @@ Borclu: ............................    Yediemin: ..............................
     }
     // Alacaklı adresi - tam format
     if (creditor.address) {
-      const fullAddress = [creditor.address, creditor.district, creditor.city].filter(Boolean).join(' / ');
-      creditorText += `\n${fullAddress}`;
+      creditorText += `\n${formatCreditorAddressLine(creditor)}`;
     }
     
     // Avukat bilgisi ekle - tam format
@@ -2513,8 +2546,7 @@ Borclu: ............................    Yediemin: ..............................
     }
     // Alacaklı adresi - tam format
     if (creditor.address) {
-      const fullAddress = [creditor.address, creditor.district, creditor.city].filter(Boolean).join(' / ');
-      creditorText += `\n${fullAddress}`;
+      creditorText += `\n${formatCreditorAddressLine(creditor)}`;
     }
     
     // Avukat bilgisi ekle - tam format
