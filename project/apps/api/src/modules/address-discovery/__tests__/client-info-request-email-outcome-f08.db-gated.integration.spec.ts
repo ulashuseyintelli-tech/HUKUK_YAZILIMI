@@ -444,7 +444,25 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       const held = new Promise<void>(resolve => { release = resolve; });
       return { held, release };
     };
-    const pause = (ms = 400) => new Promise(resolve => setTimeout(resolve, ms));
+    /**
+     * FINAL-R01 G-4: sabit bekleme YOK — koşul ÜST SÜRELİ yoklanır. Koşul sağlanınca hemen dönülür; süre dolarsa
+     * test açık bir iletiyle kırılır (sessizce ilerlenmez). Yavaş koşucuda servis ilgili adıma geç ulaşsa da yanlış
+     * kırmızı oluşmaz.
+     */
+    const until = async (label: string, condition: () => boolean | Promise<boolean>, timeoutMs = 30_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!(await condition())) {
+        if (Date.now() >= deadline) throw new Error(`koşul ${timeoutMs} ms içinde sağlanmadı: ${label}`);
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    };
+    /** Bu veritabanında müvekkil satırı kilidini BEKLEYEN oturum sayısı ("bekliyor" durumu doğrudan ölçülür). */
+    const clientRowLockWaiters = async () => {
+      const [row] = await prisma.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query LIKE '%"Client"%'`;
+      return row.n;
+    };
     const sideRecords = async () => ({
       notifications: await prisma.clientNotification.count({ where: { tenantId } }),
       notes: await prisma.addressAuditLog.count({ where: { tenantId } }),
@@ -495,7 +513,8 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       await withSecondConnection(async other => {
         const deactivation = await pendingDeactivation(other);
         const { state, outcome } = settle(service.createRequest(tenantId, { ...base(), attachIntakeLink } as any, actor()));
-        await pause();
+        // Talep müvekkil satırı kilidinde BEKLİYOR olmalı; kusurlu (kilitsiz) akış beklemeden sonuçlanır.
+        await until('talep müvekkil satırı kilidini bekliyor', async () => state.settled || (await clientRowLockWaiters()) >= 1);
         // Eski (işlem dışı) okuma, tamamlanmamış pasifleştirmeyi görmeden bağlantıyı üretip e-postayı gönderirdi.
         expect(state.settled).toBe(false);
         expect(sent).toHaveLength(0);
@@ -519,11 +538,11 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       providerHold = hold.held;
       const creating = service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor());
       creating.catch(() => undefined);
-      await pause();
+      await until('sağlayıcı çağrıldı', () => sent.length >= 1);
       expect(sent).toHaveLength(1); // sağlayıcı çağrıldı, yanıtı bekletiliyor
       let passivated = false;
       const passivate = prisma.client.update({ where: { id: clientId }, data: { isActive: false } }).then(() => { passivated = true; });
-      await pause();
+      await until('pasifleştirme müvekkil satırı kilidini bekliyor', async () => passivated || (await clientRowLockWaiters()) >= 1);
       // Eski (işlemsiz) akışta pasifleştirme beklemeden biter; e-posta ve kayıt pasif müvekkile yazılırdı.
       expect(passivated).toBe(false);
       hold.release();
@@ -539,16 +558,16 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       // Bağlantı üretimi ayrı bağlantıda kendi işlemini açar ve AYNI müvekkil satırını FOR SHARE ile ister.
       const hold = gate();
       const realCreate = intakeLink.createForClientWorkspace.bind(intakeLink);
-      jest.spyOn(intakeLink, 'createForClientWorkspace').mockImplementationOnce(async (...args: any[]) => {
+      const createSpy = jest.spyOn(intakeLink, 'createForClientWorkspace').mockImplementationOnce(async (...args: any[]) => {
         await hold.held;
         return (realCreate as any)(...args);
       });
       const creating = service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor());
       creating.catch(() => undefined);
-      await pause();
+      await until('bağlantı üretimi çağrıldı', () => createSpy.mock.calls.length >= 1);
       let passivated = false;
       const passivate = prisma.client.update({ where: { id: clientId }, data: { isActive: false } }).then(() => { passivated = true; });
-      await pause();
+      await until('pasifleştirme müvekkil satırı kilidini bekliyor', async () => passivated || (await clientRowLockWaiters()) >= 1);
       expect(passivated).toBe(false);
       expect(sent).toHaveLength(0);
       hold.release();
@@ -581,7 +600,7 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       await withSecondConnection(async other => {
         const deactivation = await pendingDeactivation(other);
         const { state, outcome } = settle(service.sendAutoRequestOnCaseCreate(tenantId, caseId));
-        await pause();
+        await until('otomatik talep müvekkil satırı kilidini bekliyor', async () => state.settled || (await clientRowLockWaiters()) >= 1);
         expect(state.settled).toBe(false);
         expect(sent).toHaveLength(0);
         deactivation.release();

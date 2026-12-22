@@ -131,6 +131,25 @@ dbDescribe('F08 PR-3 onay kaydi + form baglantisi: pasif muvekkil, kopmus iliski
     });
   const approvalCount = () => db.clientApprovalRequest.count({ where: { tenantId: tenant } });
 
+  /**
+   * FINAL-R01 G-4: sabit bekleme YOK — kosul UST SURELI yoklanir. Kosul saglaninca hemen donulur; sure dolarsa
+   * test acik bir iletiyle kirilir (sessizce ilerlenmez). Yavas kosucuda yanlis kirmizi olusmaz.
+   */
+  const until = async (label: string, condition: () => boolean | Promise<boolean>, timeoutMs = 30_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!(await condition())) {
+      if (Date.now() >= deadline) throw new Error(`kosul ${timeoutMs} ms icinde saglanmadi: ${label}`);
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  };
+  /** Bu veritabaninda, sorgusu verilen tabloya dokunan ve kilit BEKLEYEN oturum sayisi. */
+  const lockWaiters = async (table: 'Client' | 'ClientIntakeLink') => {
+    const [row] = await db.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM pg_stat_activity
+      WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query LIKE ${`%"${table}"%`}`;
+    return row.n;
+  };
+
   describe('onay kaydi olusturma', () => {
     it('OLUMLU: aktif muvekkil + ayni dosyanin masraf talebi -> DRAFT; etikette talebin para birimi', async () => {
       const er = await expense({ currency: 'EUR' });
@@ -237,7 +256,7 @@ dbDescribe('F08 PR-3 onay kaydi + form baglantisi: pasif muvekkil, kopmus iliski
         await lockTaken;
         let done = false;
         const passivate = db.client.update({ where: { id: clientId }, data: { isActive: false } }).then(() => { done = true; });
-        await new Promise(resolve => setTimeout(resolve, 400));
+        await until('pasiflestirme muvekkil satiri kilidini bekliyor', async () => done || (await lockWaiters('Client')) >= 1);
         expect(done).toBe(false); // paylasimli satir kilidi pasiflestirmeyi bekletir
         release();
         await holder;
@@ -287,7 +306,7 @@ dbDescribe('F08 PR-3 onay kaydi + form baglantisi: pasif muvekkil, kopmus iliski
           value => { settled = true; return { ok: true as const, value }; },
           error => { settled = true; return { ok: false as const, error }; },
         );
-        await new Promise(resolve => setTimeout(resolve, 400));
+        await until('baglanti yazimi muvekkil satiri kilidini bekliyor', async () => settled || (await lockWaiters('Client')) >= 1);
         // Eski (islem disi) okuma, tamamlanmamis pasiflestirmeyi gormeden baglantiyi yazardi.
         expect(settled).toBe(false);
         expect(await db.clientIntakeLink.count({ where: { tenantId: tenant } })).toBe(0);
@@ -321,10 +340,10 @@ dbDescribe('F08 PR-3 onay kaydi + form baglantisi: pasif muvekkil, kopmus iliski
         await lockTaken;
         const creating = links.create(tenant, caseId, actorId, linkDto() as any);
         creating.catch(() => undefined);
-        await new Promise(resolve => setTimeout(resolve, 400));
+        await until('baglanti yazimi tablo kilidini bekliyor', async () => (await lockWaiters('ClientIntakeLink')) >= 1);
         let passivated = false;
         const passivate = db.client.update({ where: { id: clientId }, data: { isActive: false } }).then(() => { passivated = true; });
-        await new Promise(resolve => setTimeout(resolve, 400));
+        await until('pasiflestirme muvekkil satiri kilidini bekliyor', async () => passivated || (await lockWaiters('Client')) >= 1);
         // Eski (islem disi) denetimde pasiflestirme beklemeden biter, baglanti pasif muvekkile yazilirdi.
         expect(passivated).toBe(false);
         release();
@@ -404,7 +423,8 @@ dbDescribe('F08 PR-3 onay kaydi + form baglantisi: pasif muvekkil, kopmus iliski
             value => { settled = true; return { ok: true as const, value }; },
             error => { settled = true; return { ok: false as const, error }; },
           );
-          await new Promise(resolve => setTimeout(resolve, 400));
+          // Baglanti yazimi muvekkil satiri kilidinde BEKLIYOR olmali; kusurlu (islem disi) okuma beklemeden sonuclanir.
+          await until('baglanti yazimi muvekkil satiri kilidini bekliyor', async () => settled || (await lockWaiters('Client')) >= 1);
           // Eski (islem disi) okuma, tamamlanmamis pasiflestirmeyi gormeden baglantiyi yazardi.
           expect(settled).toBe(false);
           expect(await linkCount()).toBe(0);
@@ -440,10 +460,10 @@ dbDescribe('F08 PR-3 onay kaydi + form baglantisi: pasif muvekkil, kopmus iliski
           await lockTaken;
           const creating = invoke();
           creating.catch(() => undefined);
-          await new Promise(resolve => setTimeout(resolve, 400));
+          await until('baglanti yazimi tablo kilidini bekliyor', async () => (await lockWaiters('ClientIntakeLink')) >= 1);
           let passivated = false;
           const passivate = db.client.update({ where: { id: clientId }, data: { isActive: false } }).then(() => { passivated = true; });
-          await new Promise(resolve => setTimeout(resolve, 400));
+          await until('pasiflestirme muvekkil satiri kilidini bekliyor', async () => passivated || (await lockWaiters('Client')) >= 1);
           // Eski (islem disi) denetimde pasiflestirme beklemeden biter, baglanti pasif muvekkile yazilirdi.
           expect(passivated).toBe(false);
           release();

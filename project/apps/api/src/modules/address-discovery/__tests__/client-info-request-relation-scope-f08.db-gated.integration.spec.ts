@@ -309,7 +309,17 @@ describeWithDatabase('F08 PR-1 bilgi talebi: iliski + aktiflik + nesne kapsami (
         const held = new Promise<void>(resolve => { release = resolve; });
         return { held, release };
       };
-      const pause = (ms = 400) => new Promise(resolve => setTimeout(resolve, ms));
+      /**
+       * FINAL-R01 G-4: sabit bekleme YOK — kosul UST SURELI yoklanir. Kosul saglaninca hemen donulur; sure dolarsa
+       * test acik bir iletiyle kirilir (sessizce ilerlenmez). Yavas kosucuda yanlis kirmizi olusmaz.
+       */
+      const until = async (label: string, condition: () => boolean | Promise<boolean>, timeoutMs = 30_000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (!(await condition())) {
+          if (Date.now() >= deadline) throw new Error(`kosul ${timeoutMs} ms icinde saglanmadi: ${label}`);
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+      };
       const requestCount = (where: Record<string, unknown> = {}) => prisma.clientInfoRequest.count({ where: { tenantId, ...where } });
       /** Bu veritabaninda tutulan / beklenen danisma kilitleri (baska veritabanlari sayilmaz). */
       const advisoryLocks = async () => {
@@ -326,10 +336,11 @@ describeWithDatabase('F08 PR-1 bilgi talebi: iliski + aktiflik + nesne kapsami (
         const first = service.sendAutoRequestOnCaseCreate(tenantId, caseId);
         let second: Promise<void> = Promise.resolve();
         try {
-          await pause();
+          await until('ilk gonderim saglayiciya ulasti', () => sent.length >= 1);
           expect(sent).toHaveLength(1);
           second = service.sendAutoRequestOnCaseCreate(tenantId, caseId);
-          await pause();
+          // Ikinci tetik danisma kilidinde BEKLIYOR olmali; kusurlu (kilitsiz) akis ikinci e-postayi gonderir.
+          await until('ikinci tetik danisma kilidini bekliyor', async () => sent.length >= 2 || (await advisoryLocks()).waiting >= 1);
           // Eski (kilitsiz) akista ikinci tetik on okumada kayit gormez ve ikinci e-postayi gonderirdi.
           expect(sent).toHaveLength(1);
           expect(await advisoryLocks()).toEqual({ held: 1, waiting: 1 });
@@ -366,7 +377,7 @@ describeWithDatabase('F08 PR-1 bilgi talebi: iliski + aktiflik + nesne kapsami (
         providerHold = hold.held; // ilk dosyanin gonderimi "yolda" kalir
         const first = service.sendAutoRequestOnCaseCreate(tenantId, caseId);
         try {
-          await pause();
+          await until('ilk dosyanin gonderimi saglayiciya ulasti', () => sent.length >= 1);
           expect(sent).toHaveLength(1);
           await service.sendAutoRequestOnCaseCreate(tenantId, otherCaseId); // beklemeden tamamlanir
           expect(sent).toHaveLength(2);
