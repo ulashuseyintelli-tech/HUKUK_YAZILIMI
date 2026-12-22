@@ -8,6 +8,12 @@ import { maskEmail } from '@/common/pii-mask.util';
 import { findExpenseCatalogEntry } from './expense-item-catalog';
 import type { ExpenseEmailDispatchFailureReason } from './opening-expense-email-outcome';
 import { lockExpenseRequest } from './expense-request-lock';
+// Ayrı satır: dosyanın ilk içe aktarma satırı eşzamanlı çalışmalarla çakışmasın diye değiştirilmedi.
+import { ConflictException } from '@nestjs/common';
+import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
+import { decideOverdueEligibility } from './expense-overdue-eligibility';
+import { hasRecordedExpenseSend } from './expense-send-evidence';
+import { expenseOverdueTaskKey, expenseOverdueTaskKeyPrefix, nextExpenseOverdueTaskSequence, openExpenseOverdueTaskWhere } from './expense-task-link';
 
 export interface EmailContent {
   subject: string;
@@ -755,7 +761,8 @@ export class ExpenseNotificationService {
     return this.prisma.expenseRequest.findMany({
       where: {
         tenantId,
-        status: { in: ['SENT', 'REMINDED'] },
+        // OVERDUE: vadesi geçmiş diye işaretlenen talep kuyruktan düşmez (F07 R03 PR-2). Vadesiz satır `lte` ile zaten dışarıdadır.
+        status: { in: ['SENT', 'REMINDED', 'OVERDUE'] },
         dueDate: { lte: targetDate },
         ...(scope ? { AND: [scope] } : {}),
       },
@@ -781,26 +788,124 @@ export class ExpenseNotificationService {
         },
       });
       if (!request) throw new NotFoundException('Masraf talebi bulunamadı');
-      if (['PAID', 'PARTIAL', 'RECEIVED', 'CANCELLED'].includes(request.status)
-        || new Prisma.Decimal(request.paidTotal).gt(0)) {
-        throw new BadRequestException('Ödeme alınmış veya iptal edilmiş talep gecikmiş durumuna taşınamaz');
-      }
+      // F07 R03 PR-2 (§3.5): yalnız gerçekten gönderilmiş, vadesi geçmiş ve ortak kalanı pozitif talep işaretlenir; talep
+      // başına en fazla bir AÇIK gecikme görevi bulunur (satır kilidi altında). Açık görev varsa yeni görev açılmaz.
+      const overdue = await this.planOverdueTask(tx, tenantId, request);
+      if (overdue.openTask) return this.reuseOpenOverdueTask(tx, request, overdue.openTask, overdue.auditDetails, userId);
       const formattedTotal = request.totalAmount.toNumber().toLocaleString('tr-TR', { minimumFractionDigits: 2 });
       const created = await tx.task.create({
         data: {
           tenantId, caseId: request.caseId,
           // Existing G4a behavior: unassigned task; no responsible-lawyer attribution.
           title: `Masraf takibi - ${request.client?.displayName || 'Müvekkil'}`,
-          description: `${request.case.fileNumber} dosyası için ${formattedTotal} TL masraf talebi vadesi geçti. Müvekkil ile iletişime geçilmeli.`,
-          status: 'PENDING', priority: 'HIGH', createdById: userId,
+          description: `${request.case.fileNumber} dosyası için ${overdue.remainingText} ${request.currency} kalan masraf talebinin (talep toplamı ${formattedTotal} ${request.currency}) vadesi geçti. Müvekkil ile iletişime geçilmeli.`,
+          status: 'PENDING', priority: 'HIGH', createdById: userId, dedupeKey: overdue.dedupeKey,
         },
       });
       await tx.expenseRequest.update({
-        where: { id: requestId }, data: { status: 'OVERDUE', taskId: created.id },
+        where: { id: requestId },
+        // Ödenen toplam ve ödeme satırlarına dokunulmaz (kısmi ödeme geçmişi korunur). Durum değişimi aynı yazımda denetime işlenir.
+        data: {
+          status: 'OVERDUE', taskId: created.id,
+          auditLogs: { create: { action: 'STATUS_CHANGED', userId, details: { ...overdue.auditDetails, taskId: created.id } } },
+        },
       });
       return created;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
     this.logger.log(`Overdue task created for expense request ${requestId}: ${task.id}`);
     return task;
+  }
+
+  /**
+   * Gecikme görevi ön koşulları ve görev planı (F07 R03 PR-2, §3.5). Çağıran talep satırı kilidini (`lockExpenseRequest`)
+   * AYNI işlemde almış olmalıdır: açık görev denetimi ve sıra numarası o kilit altında yarışsızdır. Başka kilit alınmaz
+   * (ödeme / iptalin "ödeme anahtarı → ortak kalan kilidi → talep satırı" sırasıyla çelişmez); kalan, ortak hesapla
+   * (`computeExpenseRemaining`) anlık okunur — burada mali yazım yapılmaz.
+   *
+   * Uygun değilse reddeder: iptal edilmiş / ödenmiş / eski alındı kaydı mevcut 400'ü (kod eklenerek), diğerleri 409 alır.
+   * Uygunsa açık gecikme görevinin kimliğini (varsa) ya da yeni görevin anahtarını ve metin tutarını, ikisinde de denetim
+   * ayrıntısını döner.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseNotificationService.createOverdueTask() → POST /expense-requests/:id/create-overdue-task
+   * </remarks>
+   */
+  private async planOverdueTask(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    request: {
+      id: string; caseId: string; status: string; dueDate: Date | null; totalAmount: Prisma.Decimal; paidTotal: Prisma.Decimal;
+      currency: string; taskId: string | null;
+    },
+  ) {
+    const remaining = await new ClientSettlementReadService(this.prisma)
+      .computeExpenseRemaining(tx, tenantId, request.id, request.totalAmount, request.paidTotal);
+    const decision = decideOverdueEligibility({
+      status: request.status,
+      dueDate: request.dueDate,
+      now: new Date(),
+      remaining,
+      hasSendEvidence: await hasRecordedExpenseSend(tx, tenantId, request),
+    });
+    if (!decision.ok) {
+      const body = { code: decision.code, message: decision.message };
+      throw decision.code === 'EXPENSE_OVERDUE_CANCELLED' || decision.code === 'EXPENSE_OVERDUE_STATUS_NOT_ELIGIBLE'
+        ? new BadRequestException(body)
+        : new ConflictException(body);
+    }
+    const auditBase = {
+      reason: 'OVERDUE_MARKED',
+      statusBefore: request.status,
+      statusAfter: 'OVERDUE',
+      dueDate: request.dueDate?.toISOString() ?? null,
+      remaining: remaining.toString(),
+      currency: request.currency,
+    };
+    const openTask = await tx.task.findFirst({
+      where: openExpenseOverdueTaskWhere(tenantId, request), orderBy: { createdAt: 'desc' }, select: { id: true, dedupeKey: true },
+    });
+    if (openTask) return { openTask, auditDetails: { ...auditBase, taskDedupeKey: openTask.dedupeKey, existingTask: true } };
+    const previous = await tx.task.findMany({
+      where: { dedupeKey: { startsWith: expenseOverdueTaskKeyPrefix(request.id) } }, select: { dedupeKey: true },
+    });
+    const dedupeKey = expenseOverdueTaskKey(request.id, nextExpenseOverdueTaskSequence(request.id, previous.map((task) => task.dedupeKey)));
+    return {
+      openTask: null,
+      dedupeKey,
+      remainingText: remaining.toNumber().toLocaleString('tr-TR', { minimumFractionDigits: 2 }),
+      auditDetails: { ...auditBase, taskDedupeKey: dedupeKey },
+    };
+  }
+
+  /**
+   * Açık gecikme görevi bulunan uygun talep (F07 R03 PR-2, §3.5): yeni görev AÇILMAZ, görev satırı değişmez. Talep zaten
+   * OVERDUE ise hiçbir yazım yapılmaz (yinelenen çağrı). Değilse — ör. işaretlendikten sonra kısmi ödemeyle PARTIAL olmuş
+   * talep — yalnız durum OVERDUE yapılır ve aynı yazımda denetime işlenir; aksi halde çağrı başarılı görünür ama talep
+   * "gecikmiş" olmazdı. Ödenen toplam ve ödeme satırlarına dokunulmaz. Çağıran, talep satırı kilidini aynı işlemde tutar.
+   * Yanıt yalnız görev kimliğidir: var olan görevin başlık / açıklaması (müvekkil adı, tutar) bu komutla okunmaz.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseNotificationService.createOverdueTask() → POST /expense-requests/:id/create-overdue-task
+   * </remarks>
+   */
+  private async reuseOpenOverdueTask(
+    tx: Prisma.TransactionClient,
+    request: { id: string; status: string },
+    openTask: { id: string },
+    auditDetails: Prisma.InputJsonObject,
+    userId: string,
+  ): Promise<{ id: string }> {
+    if (request.status !== 'OVERDUE') {
+      await tx.expenseRequest.update({
+        where: { id: request.id },
+        data: {
+          status: 'OVERDUE', taskId: openTask.id,
+          auditLogs: { create: { action: 'STATUS_CHANGED', userId, details: { ...auditDetails, taskId: openTask.id } } },
+        },
+      });
+    }
+    return { id: openTask.id };
   }
 }
