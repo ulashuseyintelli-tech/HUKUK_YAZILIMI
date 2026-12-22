@@ -487,4 +487,91 @@ dbDescribe('F09 R03 PR-8 — pasif müvekkil okuma anı kapısı + ilk şifre as
       expect(await snapshot(freshClientId)).toEqual(before);
     });
   });
+
+  /**
+   * FINAL-R01 B06-a2 — maskeli e-posta portal hesabına yazılamaz (F08 R03 §3.17 "maskeli değer kaynağı ezemez" ilkesinin
+   * portal hesabı tablosuna uygulanması). Ölçülen kusur: büro müvekkil listesi e-postayı maskeli döndürür ("sy****@alan");
+   * "Portal Erişimi" penceresi alanı o değerle önden dolduruyor ve sunucu hiçbir denetim yapmadan giriş adresi olarak
+   * yazıyordu. Kural müvekkil güncellemesindekiyle AYNI: üç ya da daha çok ardışık yıldız. Genel e-posta biçim denetimi
+   * EKLENMEDİ (kapsam dışı).
+   */
+  describe('FINAL-R01 B06-a2 — maskeli e-posta portal hesabına yazılmaz', () => {
+    let freshClientId: string; let freshEmail: string;
+    const MINIMAL = 'Abc12345';
+    const MASKED_LIST = 'sy****@example.test'; // iç liste gösterimi (dört yıldız)
+    const MASKED_AUDIT = 's***@example.test'; // denetim gösterimi (üç yıldız)
+    beforeEach(async () => {
+      freshEmail = `${randomUUID()}@portal-pr8.test`;
+      freshClientId = (await db.client.create({ data: { tenantId: tenant, type: 'PERSON', name: 'Sentetik a2 yeni', displayName: 'Sentetik a2 yeni' } })).id;
+    });
+    const create = (address: unknown, who = partner, id = freshClientId, password = MINIMAL) => office('post', '/portal/admin/create-user', who, { clientId: id, email: address, password });
+    const expectMaskRejection = (body: any, masked: string) => {
+      expect(body).toMatchObject({ reasonCode: 'CLIENT_MASKED_VALUE_REJECTED', fields: ['email'] });
+      expect(JSON.stringify(body)).not.toContain(masked); // yanıt yalnız alan adını taşır, değeri taşımaz
+    };
+
+    it.each([['liste gösterimi (dört yıldız)', MASKED_LIST], ['denetim gösterimi (üç yıldız)', MASKED_AUDIT], ['yalnız yıldız', '****']])(
+      'OLUMSUZ: %s 400 ile reddedilir; hesap, erişim bayrağı, sürüm ve denetim kaydı oluşmaz', async (_label, masked) => {
+        const before = await snapshot(freshClientId);
+        const denied = await create(masked).expect(400);
+        expectMaskRejection(denied.body, masked);
+        const after = await snapshot(freshClientId);
+        expect(after).toEqual(before); expect(after.account).toBeNull();
+        expect(after.client).toMatchObject({ hasPortalAccess: false, portalUserId: null, version: 0 });
+        expect(await db.clientPortalUser.count({ where: { email: masked } })).toBe(0);
+      });
+
+    it('OLUMSUZ: büro listesinden OKUNAN maskeli e-posta ile kapalı hesap yeniden açılamaz; hesap kapalı, e-posta ve parola eski değerinde kalır', async () => {
+      // Pencerenin gerçek kaynağı: GET /clients satırı (e-posta maskeli gelir).
+      const list = await server().get('/clients').set('x-test-user-id', partner).expect(200);
+      const row = list.body.data.find((c: { id: string }) => c.id === clientId);
+      expect(row.email).toMatch(/\*{3,}/); expect(row.email).not.toBe(email);
+      await office('post', '/portal/admin/disable-user', partner, { clientId }).expect(201);
+      const before = await snapshot();
+      expect(before.account?.isActive).toBe(false);
+      const denied = await create(row.email, partner, clientId).expect(400);
+      expectMaskRejection(denied.body, row.email);
+      expect(await snapshot()).toEqual(before);
+      expect((await db.clientPortalUser.findUniqueOrThrow({ where: { clientId } })).email).toBe(email);
+      await login().expect(401);
+    });
+
+    it('OLUMLU: geçerli e-posta ile hesap açılır, adres aynen yazılır ve o adresle giriş yapılır', async () => {
+      await create(freshEmail).expect(201);
+      const state = await snapshot(freshClientId);
+      expect(state.account?.isActive).toBe(true); expect(state.client?.hasPortalAccess).toBe(true);
+      expect((await db.clientPortalUser.findUniqueOrThrow({ where: { clientId: freshClientId } })).email).toBe(freshEmail);
+      await login(freshEmail, MINIMAL).expect(201);
+    });
+
+    it('OLUMLU: kapalı hesap geçerli (maskesiz) e-posta ile yeniden açılır', async () => {
+      await office('post', '/portal/admin/disable-user', partner, { clientId }).expect(201);
+      await create(email, partner, clientId).expect(201);
+      expect((await snapshot()).account?.isActive).toBe(true);
+      await login(email, MINIMAL).expect(201);
+    });
+
+    it.each([['tek yıldız', 'a*b'], ['iki yıldız', 'a**b']])('KARŞI ÖRNEK: yerel kısmında %s bulunan adres maske sayılmaz (kalıp en az üç ardışık yıldız)', async (_label, local) => {
+      const address = `${local}.${randomUUID()}@portal-pr8.test`;
+      await create(address).expect(201);
+      expect((await db.clientPortalUser.findUniqueOrThrow({ where: { clientId: freshClientId } })).email).toBe(address);
+    });
+
+    it('yetki sırası korunur: yetkisiz aktör maskeli e-postayla da 403 görür (maske iletisini değil); başka kiracı 404', async () => {
+      const before = await snapshot(freshClientId);
+      const denied = await create(MASKED_LIST, ordinary).expect(403);
+      expect(denied.body.reasonCode).toBeUndefined();
+      await expect(portal.createPortalUser(freshClientId, MASKED_LIST, MINIMAL, foreign, { userId: partner })).rejects.toMatchObject({ status: 404 });
+      expect(await snapshot(freshClientId)).toEqual(before);
+    });
+
+    it('servis doğrudan çağrıldığında da kural geçerlidir (yetkisiz → 403, yetkili + maskeli → 400)', async () => {
+      const before = await snapshot(freshClientId);
+      await expect(portal.createPortalUser(freshClientId, MASKED_LIST, MINIMAL, tenant, { userId: ordinary })).rejects.toMatchObject({ status: 403 });
+      await expect(portal.createPortalUser(freshClientId, MASKED_LIST, MINIMAL, tenant, { userId: partner })).rejects.toMatchObject({
+        status: 400, response: { reasonCode: 'CLIENT_MASKED_VALUE_REJECTED', fields: ['email'] },
+      });
+      expect(await snapshot(freshClientId)).toEqual(before);
+    });
+  });
 });

@@ -144,3 +144,49 @@ describe('ClientPortalTab — access VAR: portalUser bilgisi + disable (A2B)', (
     alertSpy.mockRestore();
   });
 });
+
+/**
+ * FINAL-R01 B06-a2 — müvekkil detayı portal hesabı e-postasını MASKELİ verir (`portalUser.email`). Kapalı hesabı
+ * yeniden açma formu o değerle önden dolmaz ve maske kalıbı taşıyan değeri göndermez. Veriler sentetiktir.
+ */
+describe('ClientPortalTab — FINAL-R01 B06-a2: maskeli e-posta taşınmaz', () => {
+  beforeEach(() => vi.clearAllMocks());
+  const MASKED = 'sy****@example.test';
+  const closed = (email: string) => ({ email, lastLoginAt: null, loginCount: 0 });
+  const emailInput = () => document.querySelector('input[type="email"]') as HTMLInputElement;
+  const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Portal Erişimini Aç' }));
+
+  it('kapalı hesabın maskeli e-postası forma önden DOLMAZ (alan boş gelir)', () => {
+    render(<ClientPortalTab clientId="c1" hasPortalAccess={false} portalUser={closed(MASKED)} onChanged={vi.fn()} />);
+    expect(emailInput().value).toBe('');
+  });
+
+  it('kullanıcı tam adresi yazınca yalnız o adres gönderilir; maskeli dize gönderilmez', async () => {
+    apiMock.enablePortalAccess.mockResolvedValue({ data: { success: true, portalUserId: 'pu-1' } });
+    render(<ClientPortalTab clientId="c1" hasPortalAccess={false} portalUser={closed(MASKED)} onChanged={vi.fn()} />);
+    fireEvent.change(emailInput(), { target: { value: 'sentetik@example.test' } });
+    fireEvent.change(document.querySelector('input[type="password"]')!, { target: { value: 'Abc12345' } });
+    submit();
+    await waitFor(() => expect(apiMock.enablePortalAccess).toHaveBeenCalledWith('c1', 'sentetik@example.test', 'Abc12345'));
+    expect(JSON.stringify(apiMock.enablePortalAccess.mock.calls)).not.toContain(MASKED);
+  });
+
+  it('alana maskeli değer yazılırsa istek gönderilmez, satır içi uyarı gösterilir', async () => {
+    render(<ClientPortalTab clientId="c1" hasPortalAccess={false} onChanged={vi.fn()} />);
+    fireEvent.change(emailInput(), { target: { value: MASKED } });
+    fireEvent.change(document.querySelector('input[type="password"]')!, { target: { value: 'Abc12345' } });
+    submit();
+    await waitFor(() => expect(screen.getByText(/maskeli/)).toBeTruthy());
+    expect(apiMock.enablePortalAccess).not.toHaveBeenCalled();
+  });
+
+  it('KARŞI ÖRNEK: maskesiz e-posta önceki gibi önden dolar; tek / iki yıldızlı adres maske sayılmaz', async () => {
+    apiMock.enablePortalAccess.mockResolvedValue({ data: { success: true, portalUserId: 'pu-1' } });
+    render(<ClientPortalTab clientId="c1" hasPortalAccess={false} portalUser={closed('acik@example.test')} onChanged={vi.fn()} />);
+    expect(emailInput().value).toBe('acik@example.test');
+    fireEvent.change(emailInput(), { target: { value: 'a**b@example.test' } });
+    fireEvent.change(document.querySelector('input[type="password"]')!, { target: { value: 'Abc12345' } });
+    submit();
+    await waitFor(() => expect(apiMock.enablePortalAccess).toHaveBeenCalledWith('c1', 'a**b@example.test', 'Abc12345'));
+  });
+});

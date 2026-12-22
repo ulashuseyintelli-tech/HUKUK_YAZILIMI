@@ -10,6 +10,7 @@ import { readClientCreateResult, CLIENT_EXISTING_RETURNED_MESSAGE } from "@/lib/
 import { isPoaDuplicateSuppressed, POA_DUPLICATE_MESSAGE, stripPoaFields, isPoaAuthorizationDenied, poaCreateFailureMessage } from "@/lib/poa-ux";
 import { hasStructuredAddresses } from "@/lib/client-write";
 import { isUnchangedClientIdentityMask, preserveMaskedClientFields } from "@/lib/client-masked-edit";
+import { isMaskedPortalEmail, PORTAL_MASKED_EMAIL_MESSAGE, portalAccessEmailSeed } from "@/lib/portal-access-form";
 // OWN-12 ADIM C: uc muvekkil formunun ORTAK cekirdek alan modeli.
 import { buildClientCoreFields } from "@/lib/client-form-fields";
 import {
@@ -2231,7 +2232,8 @@ function ClientPoaModal({ client, onClose }: { client: any; onClose: () => void 
 
 // Portal Erişimi Modal
 function PortalAccessModal({ client, onClose, onSuccess }: { client: any; onClose: () => void; onSuccess: () => void }) {
-  const [email, setEmail] = useState(client.email || "");
+  // FINAL-R01 B06-a2: liste satırındaki e-posta MASKELİ gelir; alan o değerle önden dolmaz.
+  const [email, setEmail] = useState(portalAccessEmailSeed(client.email));
   const [password, setPassword] = useState("");
   const [saving, setSaving] = useState(false);
   const [disabling, setDisabling] = useState(false);
@@ -2239,6 +2241,11 @@ function PortalAccessModal({ client, onClose, onSuccess }: { client: any; onClos
   const handleCreate = async () => {
     if (!email || !password) {
       alert("E-posta ve şifre zorunludur");
+      return;
+    }
+    // FINAL-R01 B06-a2: maskeli gösterim değeri portal hesabına gönderilmez (sunucu ayrıca reddeder).
+    if (isMaskedPortalEmail(email)) {
+      alert(PORTAL_MASKED_EMAIL_MESSAGE);
       return;
     }
     if (password.length < 6) {

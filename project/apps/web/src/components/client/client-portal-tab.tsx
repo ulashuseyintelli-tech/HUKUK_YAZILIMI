@@ -20,6 +20,7 @@ import { useState, type FormEvent } from 'react';
 import { CheckCircle2, Circle } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useHydrated } from '@/lib/use-hydrated';
+import { isMaskedPortalEmail, PORTAL_MASKED_EMAIL_MESSAGE, portalAccessEmailSeed } from '@/lib/portal-access-form';
 
 export interface ClientPortalTabProps {
   clientId: string;
@@ -44,7 +45,8 @@ function formatDateTime(value: string | null): string {
 export function ClientPortalTab({ clientId, hasPortalAccess, portalUser, onChanged }: ClientPortalTabProps) {
   const active = !!hasPortalAccess;
   const hydrated = useHydrated();
-  const [email, setEmail] = useState(portalUser?.email ?? '');
+  // FINAL-R01 B06-a2: müvekkil detayı hesap e-postasını MASKELİ verir; form o değerle önden dolmaz.
+  const [email, setEmail] = useState(portalAccessEmailSeed(portalUser?.email));
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -54,6 +56,11 @@ export function ClientPortalTab({ clientId, hasPortalAccess, portalUser, onChang
     if (busy) return;
     if (!email.trim() || !password) {
       setError('E-posta ve şifre zorunludur.');
+      return;
+    }
+    // FINAL-R01 B06-a2: maskeli gösterim değeri portal hesabına gönderilmez (sunucu ayrıca reddeder).
+    if (isMaskedPortalEmail(email)) {
+      setError(PORTAL_MASKED_EMAIL_MESSAGE);
       return;
     }
     if (password.length < 6) {

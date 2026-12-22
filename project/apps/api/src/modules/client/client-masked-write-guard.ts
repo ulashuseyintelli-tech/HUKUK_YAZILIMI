@@ -17,7 +17,8 @@ import { BadRequestException } from '@nestjs/common';
  * kapsamı değişmez. Yanıt alan ADINI taşır, değerini taşımaz.
  *
  * @remarks Çağrıldığı yer: ClientService.update() (yetki, nesne kapsamı ve sürüm okumasından sonra,
- * her kayıt okuması / yazımından önce).
+ * her kayıt okuması / yazımından önce). FINAL-R01 B06-a2: `findMaskedClientWriteFields` ve ret kodu ayrıca
+ * PortalService.createPortalUser() tarafından portal hesabı e-postası için kullanılır (aynı kalıp, aynı kod).
  */
 export const CLIENT_MASKED_VALUE_REJECTED = 'CLIENT_MASKED_VALUE_REJECTED';
 
