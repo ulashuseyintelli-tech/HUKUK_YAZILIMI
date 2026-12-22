@@ -190,6 +190,10 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
       });
 
       it('tam mahsupla kapanmış talep: listeler "Kalan: toplam" yazmaz; kalan 0,00 dır ve satır listede kalır (durum alanı değişmez)', async () => {
+        // Kontrol: dokunulmamış (hiç ödenmemiş) talebin müvekkil satırı.
+        const untouched = await clientRow();
+        expect(untouched).toMatchObject({ content: 'Masraf Talebi - 1.000,00 TL', amount: 1000, status: 'BEKLIYOR' });
+
         await offsets.createOffset(w.tenantId, w.adminId, offsetDto(w, 1000, 'b02-full') as never);
         expect((await sharedRemaining()).toFixed(2)).toBe('0.00');
 
@@ -197,7 +201,11 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
         expect(queued?.description).toBe('Toplam: 1.000,00 TL - Kalan: 0,00 TL');
         expect(queued?.metadata).toMatchObject({ totalAmount: 1000, paidAmount: 0, remainingAmount: 0 });
         const requested = await clientRow();
-        expect(requested).toMatchObject({ content: 'Masraf Talebi - 1.000,00 TL', amount: 1000, status: 'BEKLIYOR' });
+        // İnceleme F-2: müvekkil satırı hiç ödenmemiş taleple AYNI çıktıyı vermez; ortak kalan 0,00 olarak yazılır.
+        // Durum alanı ve liste koşulu DEĞİŞMEZ (karma kapanış ayrı karar): satır listede, durum BEKLIYOR.
+        expect(requested).toMatchObject({ content: 'Masraf Talebi - 1.000,00 TL (Kalan: 0,00 TL)', amount: 1000, status: 'BEKLIYOR' });
+        expect(requested?.content).not.toBe(untouched?.content);
+        expect(requested?.content).toBe((await single()).clientRequest.content);
         expect((await db.expenseRequest.findUniqueOrThrow({ where: { id: w.expenseRequestId } })).status).toBe('SENT');
       });
 
@@ -205,7 +213,16 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
         await seedPostedReimbursement(db, w, 1200);
         expect((await sharedRemaining()).toFixed(2)).toBe('-200.00');
         expect((await queueRow())?.metadata.remainingAmount).toBe(0);
-        expect((await clientRow())?.content).toBe('Masraf Talebi - 1.000,00 TL');
+        // İnceleme F-2: fazla uygulamada da müvekkil satırı kalanı (kırpılmış 0,00) yazar; eksi tutar yazılmaz.
+        expect((await clientRow())?.content).toBe('Masraf Talebi - 1.000,00 TL (Kalan: 0,00 TL)');
+      });
+
+      it('karşı örnek (F-2): tam ÖDENMİŞ talebin müvekkil satırı eskisiyle aynıdır (durum TAMAMLANDI, "Kalan" eklenmez)', async () => {
+        expect((await pay(1000, `f2-paid-${w.suffix}`)).status).toBe(201);
+        expect((await sharedRemaining()).toFixed(2)).toBe('0.00');
+        const requested = await clientRow();
+        expect(requested).toMatchObject({ content: 'Masraf Talebi - 1.000,00 TL', amount: 1000, status: 'TAMAMLANDI' });
+        expect(requested?.content).toBe((await single()).clientRequest.content);
       });
 
       it('karşı örnek: mahsup ve iadesi olmayan talepte çıktı eskisiyle aynıdır (dokunulmamış ve kısmi ödenmiş)', async () => {

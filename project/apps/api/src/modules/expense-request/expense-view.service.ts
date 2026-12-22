@@ -267,7 +267,10 @@ export class ExpenseViewService {
     let content = `${title} - ${money(totalAmount)}`;
     const remainingAmount = this.shownRemaining(totalAmount, paidAmount, extras);
     // Ek bilgi yokken eski kural (kısmi ödeme); ortak kalan biliniyorsa mahsup / iade ile azalmış kalan da yazılır.
-    if (extras ? remainingAmount > 0 && remainingAmount < totalAmount : paidAmount > 0 && paidAmount < totalAmount) {
+    // Kalan 0 iken de yazılır (inceleme F-2): tam mahsupla / fazla uygulamayla kapanmış talep, hiç ödenmemiş taleple aynı
+    // metni vermez. Tam ödenmiş talep (TAMAMLANDI) zaten durumuyla ayrışır; metni değişmez. Durum alanı burada DEĞİŞMEZ.
+    const showKnownRemaining = remainingAmount < totalAmount && (remainingAmount > 0 || status !== 'TAMAMLANDI');
+    if (extras ? showKnownRemaining : paidAmount > 0 && paidAmount < totalAmount) {
       content += ` (Kalan: ${money(remainingAmount)})`;
     }
 
