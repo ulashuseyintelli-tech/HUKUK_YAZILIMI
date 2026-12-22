@@ -22,8 +22,10 @@ function setup() {
   const ownerAudit = jest.fn(async () => undefined);
   const createdCase = { id: 'case-1', fileNumber: 'F1', type: 'GENERAL_EXECUTION', clientId: null };
   const tx = {
+    auditLog: { findFirst: jest.fn().mockResolvedValue(null) },
     $queryRaw: jest.fn(async (sql: TemplateStringsArray) => {
       const query = sql.join('?');
+      if (query.includes('FROM "User"')) return [{ role: 'USER' }];
       if (query.includes('FROM "Lawyer"')) return [{ id: 'law-X' }];
       if (query.includes('FROM "StaffMember"')) return [{ id: 'stf-Y' }];
       return [];

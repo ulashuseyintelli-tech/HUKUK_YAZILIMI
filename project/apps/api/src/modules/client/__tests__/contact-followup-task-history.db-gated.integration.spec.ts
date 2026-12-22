@@ -5,7 +5,7 @@ jest.mock("pdf-poppler", () => ({
   },
 }));
 
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { ClientService, contactTaskDedupeKey } from "../client.service";
@@ -58,12 +58,83 @@ describeDb("F03-A2 — müvekkil eksik-bilgi görevinin yeniden doğuşu görev 
   });
 
   afterAll(async () => {
+    await db.auditLog.deleteMany({ where: { tenantId } });
     await db.taskHistoryEvent.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.task.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.client.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.user.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     await db.$disconnect();
+  });
+
+  it("ayrılan kişiye ait kapalı iş yeniden atanmadan açılır, aynı tetik ikinci atama izi üretmez", async () => {
+    const { clientId, taskId } = await clientWithOpenTask();
+    const former = await db.user.create({ data: {
+      tenantId, email: randomUUID() + "@example.test", name: "F04", surname: "Test", role: "USER", isActive: false,
+    } });
+    await db.task.update({ where: { tenantId, id: taskId }, data: {
+      status: "COMPLETED", completedAt: new Date(), resolutionType: "AUTO_SYSTEM", assigneeId: former.id,
+    } });
+    await sync({ id: clientId, contactFollowUpStatus: "ACTIVE" });
+    await sync({ id: clientId, contactFollowUpStatus: "ACTIVE" });
+    expect(await taskOf(clientId)).toMatchObject({ status: "PENDING", assigneeId: null });
+    const rows = await historyOf(taskId);
+    const changes = rows.filter(row => row.eventType === "ASSIGNEE_CHANGED");
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({ actorType: "SYSTEM", fromValue: former.id, toValue: null });
+    expect(rows.find(row => row.eventType === "REOPENED")?.correlationId).toBe(changes[0].correlationId);
+    expect(await db.auditLog.findMany({ where: { tenantId, entityType: "TASK", entityId: taskId } })).toEqual([
+      expect.objectContaining({
+        action: "TASK_UPDATED", actorType: "SYSTEM", correlationId: changes[0].correlationId,
+        oldValues: { ASSIGNEE_CHANGED: former.id }, newValues: { ASSIGNEE_CHANGED: null },
+      }),
+    ]);
+  });
+
+  it("atama denetimi yazılamazsa geçmiş ve yeniden açılış da geri alınır", async () => {
+    const { clientId, taskId } = await clientWithOpenTask();
+    await db.task.update({ where: { tenantId, id: taskId }, data: { status: "CANCELLED", assigneeId: closerId } });
+    const occupied = await db.auditLog.create({ data: { tenantId, action: "TEST", entityType: "TASK" } });
+    const failingAudit = {
+      task: db.task, taskHistoryEvent: db.taskHistoryEvent, $transaction: db.$transaction.bind(db),
+      auditLog: { create: ({ data }: { data: Prisma.AuditLogCreateInput }) => db.auditLog.create({ data: { ...data, id: occupied.id } }) },
+    };
+    await expect(sync({ id: clientId, contactFollowUpStatus: "ACTIVE" }, { prisma: failingAudit })).rejects.toMatchObject({ code: "P2002" });
+    expect(await taskOf(clientId)).toMatchObject({ status: "CANCELLED", assigneeId: closerId });
+    expect(await historyOf(taskId)).toEqual([]);
+  });
+
+  it("kilit beklerken yapılan açık atama eski kapanış okumasıyla silinemez", async () => {
+    const { clientId, taskId } = await clientWithOpenTask();
+    await db.task.update({ where: { tenantId, id: taskId }, data: { status: "COMPLETED", resolutionType: "AUTO_SYSTEM" } });
+    const second = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+    let attempt: Promise<unknown> | undefined;
+    let blocked = false;
+    try {
+      await second.$connect();
+      await db.$transaction(async tx => {
+        await tx.task.update({ where: { tenantId, id: taskId }, data: {
+          status: "PENDING", resolutionType: null, assigneeId: closerId,
+        } });
+        attempt = sync({ id: clientId, contactFollowUpStatus: "ACTIVE" }, { prisma: second }).catch(error => error);
+        const until = Date.now() + 5000;
+        while (!blocked && Date.now() < until) {
+          const [row] = await tx.$queryRaw<{ waiting: boolean }[]>`
+            SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+              WHERE datname = current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting`;
+          blocked = row.waiting;
+          if (!blocked) await new Promise(resolve => setTimeout(resolve, 25));
+        }
+      }, { timeout: 10000 });
+      expect(await attempt).toMatchObject({ code: "P2025" });
+      expect(blocked).toBe(true);
+      expect(await taskOf(clientId)).toMatchObject({ status: "PENDING", assigneeId: closerId });
+      expect(await historyOf(taskId)).toEqual([]);
+      expect(await db.auditLog.count({ where: { tenantId, entityId: taskId } })).toBe(0);
+    } finally {
+      await attempt;
+      await second.$disconnect();
+    }
   });
 
   it("tamamlanmış görev yeniden doğar: sistem satırları kısıtlardan geçer, önceki tamamlama atfı geçmişte saklanır", async () => {

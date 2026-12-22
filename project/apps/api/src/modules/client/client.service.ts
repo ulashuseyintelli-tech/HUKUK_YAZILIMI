@@ -10,7 +10,8 @@ import { ClientNotificationHistoryAccessService } from '../client-notification/c
 import { buildClientFieldDiff, buildContactsDiff, buildClientRemoveSnapshot } from './client-audit.util';
 import { Prisma, type Client } from '@prisma/client';
 import { partyDb, runPartyWrite, type PartyWriteTxContext } from '../../common/party-write-tx';
-import { TASK_HISTORY_PRODUCER_CLIENT_CONTACT, diffTaskHistory, newTaskHistoryCorrelationId, systemTaskHistoryRow } from '../task/task-history';
+import { TASK_HISTORY_PRODUCER_CLIENT_CONTACT } from '../task/task-history';
+import { reopenOperationalTask } from '../task/operational-task-reopen';
 import {
   assertChangedIdentityChecksum,
   assertCreateIdentityChecksum,
@@ -2164,12 +2165,13 @@ export class ClientService {
     }
   }
 
+  /** Çağrıldığı yer: syncContactFollowUpTaskSafe. */
   private async syncContactFollowUpTask(
     tenantId: string,
     client: { id: string; phone?: string | null; email?: string | null; contactFollowUpStatus?: string | null }
   ): Promise<ContactSyncResult | void> {
     const dedupeKey = contactTaskDedupeKey(client.id);
-    const existing = await this.prisma.task.findUnique({ where: { dedupeKey } });
+    const existing = await this.prisma.task.findUnique({ where: { tenantId, clientId: client.id, dedupeKey } });
 
     // WAIVED: kalıcı karar → görev üretme; açık görev varsa iptal et.
     if (client.contactFollowUpStatus === 'WAIVED') {
@@ -2203,37 +2205,13 @@ export class ClientService {
     const now = new Date();
     const due = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000); // +3 gün SLA
     const description = `Eksik iletişim bilgisi: ${missing.join(', ')}`;
-    const reopening = !!existing && (existing.status === 'COMPLETED' || existing.status === 'CANCELLED');
-
-    if (existing) {
-      const updateTask = this.prisma.task.update({
-        where: { id: existing.id },
-        data: {
-          missingFields: missing,
-          description,
-          // Kapalı görevi yeniden aç + SLA/eskalasyonu sıfırla; açık görevse sadece eksik listesini güncelle.
-          // PR-PERF-1: yeniden açılışta eski kapanış izini de temizle (stale atıf bırakmaz).
-          ...(reopening
-            ? { status: 'PENDING', completedAt: null, completedByUserId: null, resolutionType: null, dueDate: due, escalationLevel: 'STAFF', nextFollowUpAt: due }
-            : {}),
-        },
+    if (existing && (existing.status === 'COMPLETED' || existing.status === 'CANCELLED')) {
+      await reopenOperationalTask(this.prisma, existing, TASK_HISTORY_PRODUCER_CLIENT_CONTACT, due, { description, missingFields: missing });
+    } else if (existing) {
+      await this.prisma.task.update({
+        where: { id: existing.id, tenantId, clientId: client.id, dedupeKey },
+        data: { description, missingFields: missing },
       });
-      if (reopening) {
-        // F03-A2 (OFP-03a): kapalı (tamamlanmış / iptal edilmiş) görevin sistemce YENİDEN DOĞUŞU görev geçmişine yazılır. Yeniden
-        // açma davranışı DEĞİŞMEZ (yukarıdaki güncelleme aynıdır); güncelleme ve geçmiş satırları tek işlemdedir. Aktör kullanıcı
-        // yoktur (sistem üreticisi); önceki kapanış atfı geçmiş satırında saklanır.
-        const correlationId = newTaskHistoryCorrelationId();
-        const before = {
-          status: existing.status, priority: existing.priority, assigneeId: existing.assigneeId, dueDate: existing.dueDate, caseId: existing.caseId,
-          completedAt: existing.completedAt, completedByUserId: existing.completedByUserId, resolutionType: existing.resolutionType,
-        };
-        const rows = diffTaskHistory(before, { ...before, status: 'PENDING', dueDate: due }).map((change) =>
-          systemTaskHistoryRow({ tenantId: existing.tenantId, taskId: existing.id, producer: TASK_HISTORY_PRODUCER_CLIENT_CONTACT, change, correlationId }),
-        );
-        await this.prisma.$transaction([updateTask, this.prisma.taskHistoryEvent.createMany({ data: rows })]);
-      } else {
-        await updateTask;
-      }
     } else {
       await this.prisma.task.create({
         data: {

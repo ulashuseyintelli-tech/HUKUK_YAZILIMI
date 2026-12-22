@@ -1,3 +1,4 @@
+import { OfficeApprovalService } from "../../office-approval/office-approval.service";
 /**
  * PR-AUDIT: Staff + Lawyer duplicate guard (kimlik VEYA ad-soyad) + name normalize.
  * Eskiden guard yoktu → "Fatih engin"/"Ulaş Hüseyin Telli" mükerrer açılıyordu.
@@ -161,7 +162,7 @@ describe("LawyerService.create — duplicate guard", () => {
       log: jest.fn().mockResolvedValue(undefined),
       logInTransaction: jest.fn().mockResolvedValue(undefined),
     };
-    return { svc: new LawyerService(prisma, audit), prisma };
+    return { svc: new LawyerService(prisma, audit, new OfficeApprovalService(prisma, audit)), prisma };
   };
 
   it("yalnız benzer ad → inceleme, otomatik eşleştirme veya yeni kayıt yok", async () => {

@@ -52,6 +52,10 @@ src/modules/staff/__tests__/staff-write-audit.db-gated.integration.spec.ts
 src/modules/person-availability/__tests__/revoke-person-access.db-gated.integration.spec.ts
 # F04 R03: son ADMIN ve son PARTNER koruması, iki gerçek bağlantı
 src/modules/person-availability/__tests__/manager-continuity.db-gated.integration.spec.ts
+# F04 R03: açık iş envanteri, erişim kapatma ve eşzamanlı devir
+src/modules/office-lifecycle/__tests__/open-work.db-gated.integration.spec.ts
+src/modules/office-lifecycle/__tests__/office-lifecycle.db-gated.integration.spec.ts
+src/modules/office-lifecycle/__tests__/lifecycle-concurrency.db-gated.integration.spec.ts
 src/modules/staff/__tests__/staff-account-reopen-o5b.http.db-gated.integration.spec.ts
 src/modules/office/__tests__/office-contact-g1g2.http.db-gated.integration.spec.ts
 src/modules/poa/__tests__/poa-tenant-safety.db-gated.integration.spec.ts

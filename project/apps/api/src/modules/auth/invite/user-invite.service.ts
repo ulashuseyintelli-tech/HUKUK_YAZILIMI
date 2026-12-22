@@ -1,3 +1,5 @@
+import { assertCardOfficeInTx } from "../../person-availability/manager-continuity";
+import { assertNotOffboardingInTx } from "../../office-lifecycle/access-state";
 // K1-7: Güvenli login provisioning servisi (Option C: pending User + UserInvite).
 // Gerçek kullanıcı yaratma/davet gönderme YALNIZ admin çağrısıyla + feature flag ON iken olur.
 // Bu PR otomatik provisioning YAPMAZ. Ham token/parola asla DB/audit'e yazılmaz.
@@ -124,23 +126,29 @@ export class UserInviteService {
         const locked = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "Lawyer" WHERE "id" = ${dto.lawyerId} AND "tenantId" = ${actor.tenantId} FOR UPDATE`;
         const lawyer = await tx.lawyer.findFirst({
           where: { id: dto.lawyerId, tenantId: actor.tenantId, isActive: true },
-          select: { id: true, userId: true, name: true, surname: true },
+          select: { id: true, userId: true, officeId: true, name: true, surname: true },
         });
         if (!lawyer || locked.length !== 1) throw new BadRequestException("Avukat bulunamadı, tenant dışı ya da pasif");
+        await assertCardOfficeInTx(tx, actor.tenantId, lawyer.officeId);
         if (lawyer.userId) throw new ConflictException("Bu avukat zaten bir kullanıcıya bağlı");
+        await assertNotOffboardingInTx(tx, actor.tenantId, "LAWYER", lawyer.id);
         person = { name: lawyer.name, surname: lawyer.surname, source: "LAWYER_CARD" };
       }
       if (dto.staffMemberId) {
         const locked = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "StaffMember" WHERE "id" = ${dto.staffMemberId} AND "tenantId" = ${actor.tenantId} FOR UPDATE`;
         const staff = await tx.staffMember.findFirst({
           where: { id: dto.staffMemberId, tenantId: actor.tenantId, isActive: true },
-          select: { id: true, userId: true, firstName: true, lastName: true },
+          select: { id: true, userId: true, officeId: true, firstName: true, lastName: true },
         });
         if (!staff || locked.length !== 1) throw new BadRequestException("Personel bulunamadı, tenant dışı ya da pasif");
+        await assertCardOfficeInTx(tx, actor.tenantId, staff.officeId);
         if (staff.userId) throw new ConflictException("Bu personel zaten bir kullanıcıya bağlı");
+        await assertNotOffboardingInTx(tx, actor.tenantId, "STAFF", staff.id);
         person = { name: staff.firstName, surname: staff.lastName, source: "STAFF_CARD" };
       }
       if (!person) throw new BadRequestException("Davet kişi kartından açılır: lawyerId ya da staffMemberId zorunludur");
+
+      await this.lockInviteAccountsInTx(tx, actor, existing?.id);
 
       // W5-INVITE-LIFECYCLE-I01: adoptable orphan pending User varsa YENİ user AÇILMAZ —
       // aynı kayıt devralınır (tenant/e-posta DEĞİŞMEZ; pending durum korunur). Aksi hâlde
@@ -150,7 +158,6 @@ export class UserInviteService {
       if (adoptable && existing) {
         // İki farklı kartın aynı hesabı devralma yarışında her biri kendi kartını tutar.
         // User kilidinden sonraki ayrı sorgu, beklerken commit edilen diğer kart bağını görür.
-        await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${existing.id} AND "tenantId" = ${actor.tenantId} FOR UPDATE`;
         const claimed = await tx.user.updateMany({
           where: {
             id: existing.id, tenantId: actor.tenantId, email, isActive: false, passwordHash: null,
@@ -216,7 +223,10 @@ export class UserInviteService {
     return { inviteId: created.invite.id, userId: created.user.id, email: redactEmail(email), expiresAt: expiresAt.toISOString() };
   }
 
-  /** Admin: yeni token üret (eski token aynı kaydı güncelleyerek GEÇERSİZ olur), tekrar e-posta. */
+  /** Admin: yeni token üret (eski token aynı kaydı güncelleyerek GEÇERSİZ olur), tekrar e-posta.
+   * Cagrildigi yerler:
+   * - UserInviteController.resend() -> POST /auth/invites/:id/resend
+   */
   async resend(actor: InviteActor, inviteId: string) {
     if (!this.enabled()) throw new ForbiddenException("Login invite provisioning devre dışı");
     const invite = await this.prisma.userInvite.findFirst({
@@ -245,7 +255,8 @@ export class UserInviteService {
     const expiresAt = new Date(Date.now() + this.ttlHours() * 3600_000);
     try {
       await this.prisma.$transaction(async tx => {
-        await tx.user.update({ where: this.pendingUserWhere(invite), data: { isActive: false } });
+        const cards = await this.lockPendingInviteInTx(tx, invite, { action: "resend", actor });
+        await tx.user.update({ where: this.pendingUserWhere(invite, cards), data: { isActive: false } });
         await tx.userInvite.update({
           where: { id: invite.id, tenantId: actor.tenantId, tokenHash: invite.tokenHash, consumedAt: null, revokedAt: null },
           data: { tokenHash, expiresAt },
@@ -287,17 +298,9 @@ export class UserInviteService {
 
     try {
       await this.prisma.$transaction(async (tx) => {
-        // Match deactivation and assignment: Lawyer → StaffMember → User.
-        const [lawyer] = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "Lawyer" WHERE "userId" = ${invite.userId} AND "tenantId" = ${actor.tenantId} FOR UPDATE`;
-        const [staff] = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "StaffMember" WHERE "userId" = ${invite.userId} AND "tenantId" = ${actor.tenantId} FOR UPDATE`;
-        const current = await tx.user.update({
-          where: this.pendingUserWhere(invite), data: { isActive: false },
-          select: { lawyer: { select: { id: true } }, staffMember: { select: { id: true } } },
-        });
-        // Boş kilit sonucu yeni bağı engellemez. Yalnız kilitlenmiş kartları çöz.
-        if (current.lawyer?.id !== lawyer?.id || current.staffMember?.id !== staff?.id) {
-          throw new ConflictException("Davetin kişi bağlantısı değişti; iptal edilmedi");
-        }
+        const cards = await this.lockPendingInviteInTx(tx, invite, { action: "revoke", actor });
+        const { lawyer, staff } = cards;
+        await tx.user.update({ where: this.pendingUserWhere(invite, cards), data: { isActive: false } });
         await tx.userInvite.update({
           where: { id: invite.id, tenantId: actor.tenantId, tokenHash: invite.tokenHash, consumedAt: null, revokedAt: null },
           data: { revokedAt: new Date() },
@@ -340,6 +343,7 @@ export class UserInviteService {
   }
 
   /** Public: ham token + kullanıcının belirlediği parola → User aktifleşir. */
+  // Çağıran: UserInviteController.accept().
   async accept(rawToken: string, password: string) {
     if (!rawToken || !password) throw new BadRequestException("Token ve parola zorunludur");
     const tokenHash = hashInviteToken(rawToken);
@@ -370,7 +374,8 @@ export class UserInviteService {
     const passwordHash = await bcrypt.hash(password, 10);
     try {
       await this.prisma.$transaction(async (tx) => {
-        await tx.user.update({ where: this.pendingUserWhere(invite, true), data: { passwordHash, isActive: true } });
+        const cards = await this.lockPendingInviteInTx(tx, invite, { action: "accept" });
+        await tx.user.update({ where: this.pendingUserWhere(invite, cards, true), data: { passwordHash, isActive: true } });
         await tx.userInvite.update({
           where: { id: invite.id, tenantId: invite.tenantId, userId: invite.userId, tokenHash, consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
           data: { consumedAt: new Date() },
@@ -402,17 +407,64 @@ export class UserInviteService {
     if (!r.success) this.logger.warn(`Invite e-postası gönderilemedi: ${r.errorCode}`);
   }
 
-  /** Callers: accept/resend/revoke. Pending snapshots cannot reactivate a changed account/profile. */
-  private pendingUserWhere(invite: { userId: string; tenantId: string; email: string; user?: { updatedAt?: Date } | null }, activation = false): Prisma.UserWhereUniqueInput {
+  /** Çağıranlar: accept, resend, revoke. Pasifleştirmeyle aynı sırada önce kartları, sonra hesapları kilitle. */
+  private async lockPendingInviteInTx(
+    tx: Prisma.TransactionClient,
+    invite: { tenantId: string; userId: string },
+    request: { action: "accept" } | { action: "resend" | "revoke"; actor: InviteActor },
+  ) {
+    const { tenantId, userId } = invite;
+    type Card = { id: string; officeId: string | null };
+    const [lawyer] = await tx.$queryRaw<Card[]>`
+      SELECT "id", "officeId" FROM "Lawyer" WHERE "userId" = ${userId} AND "tenantId" = ${tenantId} FOR UPDATE`;
+    const [staff] = await tx.$queryRaw<Card[]>`
+      SELECT "id", "officeId" FROM "StaffMember" WHERE "userId" = ${userId} AND "tenantId" = ${tenantId} FOR UPDATE`;
+    if (request.action === "accept") {
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} AND "tenantId" = ${tenantId} FOR UPDATE`;
+    } else {
+      await this.lockInviteAccountsInTx(tx, request.actor, userId);
+    }
+    try {
+      if (lawyer) await assertCardOfficeInTx(tx, tenantId, lawyer.officeId);
+      if (staff) await assertCardOfficeInTx(tx, tenantId, staff.officeId);
+      if (request.action !== "revoke") {
+        if (lawyer) await assertNotOffboardingInTx(tx, tenantId, "LAWYER", lawyer.id);
+        if (staff) await assertNotOffboardingInTx(tx, tenantId, "STAFF", staff.id);
+      }
+    } catch (error) {
+      if (request.action === "accept" && (error instanceof NotFoundException || error instanceof ConflictException)) {
+        throw new BadRequestException("Geçersiz veya süresi dolmuş davet");
+      }
+      throw error;
+    }
+    return { lawyer, staff };
+  }
+
+  /** Çağıranlar: issue, lockPendingInviteInTx. Kart kilidini beklerken yönetici yetkisi değişebilir. */
+  private async lockInviteAccountsInTx(tx: Prisma.TransactionClient, actor: InviteActor, targetId?: string) {
+    const ids = Prisma.join(targetId ? [actor.id, targetId] : [actor.id]);
+    const accounts = await tx.$queryRaw<{ id: string; role: UserRole; isActive: boolean }[]>`
+      SELECT "id", "role", "isActive" FROM "User" WHERE "tenantId" = ${actor.tenantId}
+        AND "id" IN (${ids}) ORDER BY "id" FOR UPDATE`;
+    if (!accounts.some(account => account.id === actor.id && account.isActive && account.role === "ADMIN")) {
+      throw new ForbiddenException("Bu işlem için ADMIN yetkisi gerekir");
+    }
+  }
+
+  /** Çağıranlar: accept, resend, revoke. Boş kart kilidi sırasında eklenmiş bir bağı da reddet. */
+  private pendingUserWhere(
+    invite: { userId: string; tenantId: string; email: string; user?: { updatedAt?: Date } | null },
+    cards: { lawyer?: { id: string }; staff?: { id: string } },
+    activation = false,
+  ): Prisma.UserWhereUniqueInput {
+    // Aynı bürodaki pasif kartın daveti iptal edilebilir. Yalnız kabul için aktiflik zorunludur.
+    const scope = { tenantId: invite.tenantId, ...(activation ? { isActive: true } : {}) };
     return {
       id: invite.userId, tenantId: invite.tenantId, email: invite.email,
       isActive: false, passwordHash: null, updatedAt: invite.user?.updatedAt,
-      // Revocation must remain possible for an inactive tenant/profile; only activation checks these states.
       ...(activation ? { tenant: { lifecycle: ACTIVE_TENANT_LIFECYCLE } } : {}),
-      AND: activation ? [
-        { OR: [{ lawyer: null }, { lawyer: { tenantId: invite.tenantId, isActive: true } }] },
-        { OR: [{ staffMember: null }, { staffMember: { tenantId: invite.tenantId, isActive: true } }] },
-      ] : undefined,
+      lawyer: cards.lawyer ? { ...scope, id: cards.lawyer.id } : null,
+      staffMember: cards.staff ? { ...scope, id: cards.staff.id } : null,
     };
   }
 

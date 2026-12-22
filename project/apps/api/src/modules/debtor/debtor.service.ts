@@ -7,6 +7,7 @@ import {
   Optional,
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
+import { reopenOperationalTask } from "../task/operational-task-reopen";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
 import { normalizePersonName } from "@/common/name-match.util";
 import { Prisma } from "@prisma/client";
@@ -1165,7 +1166,7 @@ export class DebtorService {
    * AUTO_SYSTEM COMPLETED yapar. dedupeKey "OPCOMP:DEBTOR:{debtorId}" → tek aktif görev.
    * <remarks>
    * Çağrıldığı yerler:
-   * - DebtorService.create()/update()/addAddress()/deleteAddress() → completeness senkronu
+   * - syncDebtorTaskByIdSafe → create()/update()/addAddress()/deleteAddress() sonrası completeness senkronu
    * </remarks>
    */
   private async syncDebtorTask(
@@ -1173,7 +1174,7 @@ export class DebtorService {
     debtor: { id: string; type: string; [k: string]: any }
   ): Promise<void> {
     const dedupeKey = debtorTaskDedupeKey(debtor.id);
-    const existing = await this.prisma.task.findUnique({ where: { dedupeKey } });
+    const existing = await this.prisma.task.findUnique({ where: { tenantId, debtorId: debtor.id, dedupeKey } });
     const missing = computeDebtorMissingFields(debtor);
 
     // Eksik yok → tamamlandı (sistem kapanışı).
@@ -1191,20 +1192,12 @@ export class DebtorService {
     const now = new Date();
     const due = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000); // +3 gün SLA
     const description = `Eksik borçlu bilgisi: ${missing.join(', ')}`;
-    const reopening = !!existing && (existing.status === 'COMPLETED' || existing.status === 'CANCELLED');
-
-    if (existing) {
+    if (existing && (existing.status === 'COMPLETED' || existing.status === 'CANCELLED')) {
+      await reopenOperationalTask(this.prisma, existing, 'DEBTOR_INFO', due, { description, missingFields: missing });
+    } else if (existing) {
       await this.prisma.task.update({
-        where: { id: existing.id },
-        data: {
-          missingFields: missing,
-          description,
-          // Kapalı görevi yeniden aç + SLA/eskalasyon sıfırla + kapanış izini temizle; açık görevse
-          // sadece eksik listesini güncelle.
-          ...(reopening
-            ? { status: 'PENDING', completedAt: null, completedByUserId: null, resolutionType: null, dueDate: due, escalationLevel: 'STAFF', nextFollowUpAt: due }
-            : {}),
-        },
+        where: { id: existing.id, tenantId, debtorId: debtor.id, dedupeKey },
+        data: { description, missingFields: missing },
       });
     } else {
       await this.prisma.task.create({
@@ -1250,14 +1243,14 @@ export class DebtorService {
       if (checkRecentVerified && addressId) {
         const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
         const recent = await this.prisma.debtorIntelligence.findFirst({
-          where: { debtorId, addressId, result: 'VERIFIED_PRESENT', createdAt: { gte: ninetyDaysAgo } },
+          where: { tenantId, debtorId, addressId, result: 'VERIFIED_PRESENT', createdAt: { gte: ninetyDaysAgo } },
           select: { id: true },
         });
         if (recent) return;
       }
 
       const dedupeKey = intelligenceLocationDedupeKey(debtorId, addressId);
-      const existing = await this.prisma.task.findUnique({ where: { dedupeKey } });
+      const existing = await this.prisma.task.findUnique({ where: { tenantId, debtorId, dedupeKey } });
 
       // Mükerrer aktif görev açma.
       if (existing && (existing.status === 'PENDING' || existing.status === 'IN_PROGRESS')) return;
@@ -1268,15 +1261,7 @@ export class DebtorService {
       const description = 'Bu borçlu/adres için saha teyidi (fiili lokasyon doğrulama) gerekli.';
 
       if (existing) {
-        // Kapalı görev (COMPLETED/CANCELLED) + yeni tetik → yeniden aç.
-        await this.prisma.task.update({
-          where: { id: existing.id },
-          data: {
-            status: 'PENDING', completedAt: null, completedByUserId: null, resolutionType: null,
-            dueDate: due, escalationLevel: 'STAFF', nextFollowUpAt: due,
-            ...(addressId ? { addressId } : {}),
-          },
-        });
+        await reopenOperationalTask(this.prisma, existing, 'DEBTOR_INTELLIGENCE', due, addressId ? { addressId } : {});
       } else {
         await this.prisma.task.create({
           data: {

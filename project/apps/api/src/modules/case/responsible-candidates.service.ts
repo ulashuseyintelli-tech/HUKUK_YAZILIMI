@@ -1,3 +1,4 @@
+import { assertNotOffboardingInTx } from "../office-lifecycle/access-state";
 import {
   BadRequestException,
   ConflictException,
@@ -194,6 +195,8 @@ export async function lockOperationOwnerInTx(
       (staffId && !staff.some(row => row.id === staffId))) {
     throw new ConflictException("Sorumlu adayı değişti. Listeyi yenileyin.");
   }
+  if (lawyerId) await assertNotOffboardingInTx(tx, tenantId, "LAWYER", lawyerId);
+  if (staffId) await assertNotOffboardingInTx(tx, tenantId, "STAFF", staffId);
   return choice;
 }
 
@@ -322,12 +325,13 @@ export class ResponsibleCandidatesService {
   }
 
   /**
-   * Çağrıldığı yerler: assignResponsiblePerson (PATCH /cases/:id/responsible-person).
+   * Çağrıldığı yerler: assignResponsiblePerson (PATCH /cases/:id/responsible-person), applyTransfers.
    * Dosya kapsamı, eski değer ve zorunlu iz çağıranın işlemi içinde doğrulanır.
    */
   async assignOperationOwnerInTx(
     tx: Prisma.TransactionClient, tenantId: string, caseId: string, dto: OwnerChoice, userId: string,
-    expected?: Owner
+    expected?: Owner, source: "PATCH /cases/:id/responsible-person" | "OFFICE_LIFECYCLE_TRANSFER" = "PATCH /cases/:id/responsible-person",
+    requestId?: string,
   ): Promise<Owner> {
     if (!tenantId || !caseId || !userId) throw new NotFoundException("Dosya bulunamadı.");
     const view = requireCaseViewScope(this.caseView);
@@ -360,7 +364,8 @@ export class ResponsibleCandidatesService {
     await this.auditService.logInTransaction(tx, {
       tenantId, action: "UPDATE", entityType: "CASE", entityId: caseId, userId,
       oldValues: old, newValues: next,
-      metadata: { changeType: "OPERATION_OWNER", source: "PATCH /cases/:id/responsible-person" },
+      ...(requestId ? { requestId, correlationId: requestId } : {}),
+      metadata: { changeType: "OPERATION_OWNER", source },
     });
     return next;
   }

@@ -24,6 +24,7 @@ function setup(opts: { lawyerFound?: any; staffFound?: any } = {}) {
 
   const lock = jest.fn(async (sql: TemplateStringsArray) => {
     const query = sql.join('?');
+    if (query.includes('FROM "User"')) return [{ role: 'USER' }];
     if (query.includes('FROM "Lawyer"') && opts.lawyerFound) return [opts.lawyerFound];
     if (query.includes('FROM "StaffMember"') && opts.staffFound) return [opts.staffFound];
     return [];
@@ -42,6 +43,7 @@ function setup(opts: { lawyerFound?: any; staffFound?: any } = {}) {
     staffMember: { findFirst: staffFindFirst },
     $transaction: jest.fn(async (cb: any) =>
       cb({
+        auditLog: { findFirst: jest.fn().mockResolvedValue(null) },
         $queryRaw: lock,
         user: { findFirst: jest.fn(async () => ({ id: 'user-1', role: 'LAWYER' })) },
         lawyer: { findFirst: lockedLawyer },

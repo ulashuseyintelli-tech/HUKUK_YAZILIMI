@@ -15,6 +15,12 @@
 import { BadRequestException } from '@nestjs/common';
 import { CaseService, planResponsible } from '../case.service';
 
+// Bu testin çıkarılan avukatı hesapsızdır. Gerçek kilit sırası K7.3 PG16 testindedir.
+jest.mock('../../office-lifecycle/lifecycle-locks', () => ({
+  ...jest.requireActual('../../office-lifecycle/lifecycle-locks'),
+  lockPeople: jest.fn(async () => ({ userId: null })),
+}));
+
 // ============================ SAF HELPER: planResponsible ============================
 describe('ASSIGN-4b planResponsible (tam-1 sorumlu kararı, saf)', () => {
   it('boş liste → keepId null, demote yok', () => {
@@ -157,7 +163,7 @@ describe('WP-1d-5-7 CaseService.updateCaseLawyer (hukuki sorumlu ekseni kanonik-
     const { service, update } = setup({ targetResponsible: false });
     await call(service, { role: 'ASSISTANT' });
     expect(update).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'cl-1' }, data: expect.objectContaining({ role: 'ASSISTANT' }) }),
+      expect.objectContaining({ where: { id: 'cl-1', caseId: 'case-1', isResponsible: false }, data: expect.objectContaining({ role: 'ASSISTANT' }) }),
     );
     expect(update.mock.calls[0][0].data).not.toHaveProperty('isResponsible');
   });
@@ -190,6 +196,9 @@ describe('WP-1d-5-9 CaseService.addCaseLawyer (lifecycle — mevcut sorumlu koru
     const auditLog = jest.fn(async (_input?: unknown) => undefined);
     const mockPrisma = {
       case: { findFirst: jest.fn(async () => ({ id: 'case-1', tenantId: 'tenant-1' })) },
+      $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
+        sql.join('?').includes('FROM "Lawyer"') ? [{ id: 'law-1', isActive: true }] : []),
+      auditLog: { findFirst: jest.fn().mockResolvedValue(null) },
       lawyer: { findFirst: jest.fn(async () => ({ id: 'law-1', tenantId: 'tenant-1', lawyerRank: opts.lawyerRank ?? 'PARTNER', isActive: true })) },
       caseLawyer: {
         findFirst: jest.fn(async () => null), // henüz ekli değil
@@ -249,8 +258,8 @@ describe('WP-1d-5-9 CaseService.removeCaseLawyer (lifecycle — mevcut sorumlu s
   // Mock: caseLawyer.findFirst + caseLawyer.delete (doğrudan).
   function setup(opts: { removedResponsible: boolean }) {
     const service = makeService();
-    const del = jest.fn(async () => ({}));
-    const auditLog = jest.fn(async () => undefined);
+    const del = jest.fn(async () => ({ count: 1 }));
+    const auditLog = jest.fn(async (_input?: unknown) => undefined);
     const mockPrisma = {
       case: { findFirst: jest.fn(async () => ({ id: 'case-1', tenantId: 'tenant-1' })) },
       caseLawyer: {
@@ -262,7 +271,7 @@ describe('WP-1d-5-9 CaseService.removeCaseLawyer (lifecycle — mevcut sorumlu s
           isResponsible: opts.removedResponsible,
           lawyer: { userId: null },
         })),
-        delete: del,
+        deleteMany: del,
       },
     };
     (service as any).prisma = mockPrisma;
@@ -272,6 +281,13 @@ describe('WP-1d-5-9 CaseService.removeCaseLawyer (lifecycle — mevcut sorumlu s
 
   const remove = (service: any) => service.removeCaseLawyer('tenant-1', 'case-1', 'cl-1', 'actor-1');
   const REMOVAL_REQ = /LEGAL_RESPONSIBLE_REMOVAL_REQUIRES_CANONICAL_REPLACEMENT/;
+
+  it('eşzamanlı sorumluluk promosyonu silinemez, yanlış çıkarma izi yazılmaz', async () => {
+    const { service, del, auditLog } = setup({ removedResponsible: false });
+    del.mockResolvedValueOnce({ count: 0 });
+    await expect(remove(service)).rejects.toMatchObject({ status: 409 });
+    expect(auditLog).not.toHaveBeenCalled();
+  });
 
   it('L5: mevcut hukuki sorumlu silme → reddedilir; delete YOK, audit YOK', async () => {
     const { service, del, auditLog } = setup({ removedResponsible: true });
@@ -283,7 +299,7 @@ describe('WP-1d-5-9 CaseService.removeCaseLawyer (lifecycle — mevcut sorumlu s
   it('L6: sorumlu-OLMAYAN avukat silme → delete + DELETE audit; auto-promote YOK', async () => {
     const { service, del, auditLog } = setup({ removedResponsible: false });
     const res = await remove(service);
-    expect(del).toHaveBeenCalledWith({ where: { id: 'cl-1' } });
+    expect(del).toHaveBeenCalledWith({ where: { id: 'cl-1', caseId: 'case-1', isResponsible: false, case: { tenantId: 'tenant-1' } } });
     expect(auditLog).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'DELETE', entityType: 'CASE_LAWYER', entityId: 'cl-1' }),
     );

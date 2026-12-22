@@ -1,12 +1,12 @@
 // K1-7: UserInviteService + AdminGuard testleri (mock prisma/audit/email/config).
-import { BadRequestException, ConflictException, ForbiddenException, ExecutionContext } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException, ExecutionContext } from "@nestjs/common";
 import { UserInviteService } from "../user-invite.service";
 import { AdminGuard } from "../../guards/admin.guard";
 import { hashInviteToken } from "../user-invite-token.util";
 
 const ACTOR = { id: "admin1", tenantId: "t1", role: "ADMIN" };
 
-function make(opts?: { enabled?: boolean }) {
+function make(opts?: { enabled?: boolean; actor?: { id: string; role: string; isActive: boolean } | null }) {
   const enabled = opts?.enabled ?? true;
   const user = {
     findFirst: jest.fn().mockResolvedValue(null),
@@ -36,8 +36,12 @@ function make(opts?: { enabled?: boolean }) {
     findFirst: jest.fn(async (args: any): Promise<any> => (args?.where?.id === "S1" ? { id: "S1", userId: null, firstName: "Kart", lastName: "Personel" } : null)),
     updateMany: jest.fn(async (args: any): Promise<any> => ({ count: args?.where?.id === "S1" ? 1 : 0 })),
   };
-  const tx = { user, userInvite, lawyer, staffMember, $queryRaw: jest.fn(async (sql: TemplateStringsArray, id: string) =>
-    sql.join("?").includes('WHERE "id"') ? [{ id }] : []) };
+  const admin = opts?.actor === undefined ? { ...ACTOR, isActive: true } : opts.actor;
+  const office = { findUnique: jest.fn().mockResolvedValue({ id: "own" }) };
+  const tx = { office, auditLog: { findFirst: jest.fn().mockResolvedValue(null) }, user, userInvite, lawyer, staffMember, $queryRaw: jest.fn(async (sql: TemplateStringsArray, id: string): Promise<{ id: string; officeId?: string }[]> => {
+    if (sql.join("?").includes('FROM "User"')) return admin ? [admin] : [];
+    return sql.join("?").includes('WHERE "id"') ? [{ id }] : [];
+  }) };
   const prisma = { user, userInvite, lawyer, staffMember, $transaction: jest.fn(async (cb: any) => cb(tx)) } as any;
   const audit = { log: jest.fn().mockResolvedValue(undefined), logInTransaction: jest.fn() } as any;
   audit.logInTransaction.mockImplementation(async (_tx: unknown, input: unknown) => audit.log(input));
@@ -49,7 +53,7 @@ function make(opts?: { enabled?: boolean }) {
   } as any;
   return {
     svc: new UserInviteService(prisma, audit, email, config),
-    prisma, audit, email, user, userInvite, lawyer, staffMember, lock: tx.$queryRaw,
+    prisma, audit, email, user, userInvite, lawyer, staffMember, lock: tx.$queryRaw, lifecycle: tx.auditLog.findFirst,
   };
 }
 
@@ -125,6 +129,14 @@ describe("UserInviteService", () => {
     expect(user.create.mock.calls[0][0].data.passwordHash).toBeNull();
     const sent = email.send.mock.calls[0][0];
     expect(sent.text.toLowerCase()).not.toMatch(/parola\s*[:=]\s*\S/); // maile parola konmaz (yalnız link)
+  });
+
+  it("ayrılışta bekleyen hesapsız karta yeni davet açılamaz", async () => {
+    const { svc, user, lifecycle } = make();
+    lifecycle.mockResolvedValueOnce({ action: "OFFICE_ACCESS_FROZEN" });
+    await expect(svc.issue(ACTOR, { email: "a@x.com", name: "Test", lawyerId: "L1" }))
+      .rejects.toMatchObject({ status: 409, response: { code: "OFFBOARDING_IN_PROGRESS" } });
+    expect(user.create).not.toHaveBeenCalled();
   });
 
   // ---- OWN-01: invite → Lawyer/StaffMember deterministik bağlama ----
@@ -238,6 +250,51 @@ describe("UserInviteService", () => {
     user: { id: "u9", tenantId: "t1", email: "a@x.com", isActive: false, passwordHash: null },
   });
 
+  describe.each(["lawyer", "staffMember"] as const)("F04: %s büro sınırı", kind => {
+    it("aynı kiracıda yabancı büroya bağlı kart için davet açmaz", async () => {
+      const m = make();
+      const id = kind === "lawyer" ? "L1" : "S1";
+      m[kind].findFirst.mockResolvedValueOnce({ id, userId: null, officeId: "foreign" });
+      await expect(m.svc.issue(ACTOR, { email: "a@x.com", [kind + "Id"]: id })).rejects.toBeInstanceOf(NotFoundException);
+      expect(m[kind].findFirst).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ officeId: true }) }));
+      expect(m.user.create).not.toHaveBeenCalled();
+      expect(m.userInvite.create).not.toHaveBeenCalled();
+      expect(m[kind].updateMany).not.toHaveBeenCalled();
+      expect(m.email.send).not.toHaveBeenCalled();
+      expect(m.audit.log).not.toHaveBeenCalled();
+    });
+
+    it.each(["accept", "resend", "revoke"] as const)("%s yabancı büro kartındaki eski daveti değiştirmez", async operation => {
+      const m = make();
+      m.userInvite.findUnique.mockResolvedValue(validInvite());
+      m.userInvite.findFirst.mockResolvedValue(validInvite());
+      if (kind === "staffMember") m.lock.mockResolvedValueOnce([]);
+      m.lock.mockResolvedValueOnce([{ id: "card", officeId: "foreign" }]);
+      m.user.update.mockResolvedValueOnce({ [kind]: { id: "card" } });
+      const result = operation === "accept" ? m.svc.accept("raw", "newpassword123") : m.svc[operation](ACTOR, "inv1");
+      await expect(result).rejects.toBeInstanceOf(operation === "accept" ? BadRequestException : NotFoundException);
+      expect(m.user.update).not.toHaveBeenCalled();
+      expect(m.userInvite.update).not.toHaveBeenCalled();
+      expect(m[kind].update).not.toHaveBeenCalled();
+      expect(m.email.send).not.toHaveBeenCalled();
+      expect(m.audit.log).not.toHaveBeenCalled();
+    });
+
+    it.each(["accept", "resend"] as const)("%s dondurulmuş kartı eski davetle açmaz", async operation => {
+      const m = make();
+      m.userInvite.findUnique.mockResolvedValue(validInvite());
+      m.userInvite.findFirst.mockResolvedValue(validInvite());
+      if (kind === "staffMember") m.lock.mockResolvedValueOnce([]);
+      m.lock.mockResolvedValueOnce([{ id: "card", officeId: "own" }]);
+      m.lifecycle.mockResolvedValueOnce({ action: "OFFICE_ACCESS_FROZEN" });
+      const result = operation === "accept" ? m.svc.accept("raw", "newpassword123") : m.svc.resend(ACTOR, "inv1");
+      await expect(result).rejects.toBeInstanceOf(operation === "accept" ? BadRequestException : ConflictException);
+      expect(m.user.update).not.toHaveBeenCalled();
+      expect(m.userInvite.update).not.toHaveBeenCalled();
+      expect(m.email.send).not.toHaveBeenCalled();
+    });
+  });
+
   it("[10][11][12] accept geçerli token ile parola set eder, user aktifleşir, consumedAt set", async () => {
     const { svc, prisma, user, userInvite } = make();
     prisma.userInvite.findUnique.mockResolvedValue(validInvite());
@@ -294,6 +351,23 @@ describe("UserInviteService", () => {
     await expect(svc.accept("badtoken", "newpassword123")).rejects.toBeInstanceOf(BadRequestException);
     // tenant bilinmiyor → tenant-scoped AuditLog'a 'unknown' tenant kaydı YAZILMAZ
     expect(audit.log).not.toHaveBeenCalled();
+  });
+
+  describe.each(["issue", "resend", "revoke"] as const)("F04: %s", operation => {
+    it.each([
+      { id: ACTOR.id, role: "ADMIN", isActive: false },
+      { id: ACTOR.id, role: "USER", isActive: true },
+      { id: "other", role: "ADMIN", isActive: true },
+      null,
+    ])("güncel ADMIN yetkisi yoksa yazma ve gönderim yapmaz %#", async actor => {
+      const { svc, user, userInvite, lawyer, audit, email } = make({ actor });
+      userInvite.findFirst.mockResolvedValue({ id: "inv1", tenantId: ACTOR.tenantId, userId: "u9", email: "a@x.com" });
+      const result = operation === "issue" ? svc.issue(ACTOR, { lawyerId: "L1", email: "a@x.com" })
+        : svc[operation](ACTOR, "inv1");
+      await expect(result).rejects.toBeInstanceOf(ForbiddenException);
+      for (const write of [user.create, user.update, user.updateMany, lawyer.updateMany, userInvite.create,
+        userInvite.update, audit.log, email.send]) expect(write).not.toHaveBeenCalled();
+    });
   });
 
   // ---- resend / revoke ----

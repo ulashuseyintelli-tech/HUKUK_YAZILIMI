@@ -45,6 +45,9 @@ describe("computeDebtorMissingFields (tür-bazlı, makul default)", () => {
 });
 
 const buildPrisma = (existingTask: any = null) => ({
+  $transaction: jest.fn(async (operations: unknown[]) => Promise.all(operations)),
+  taskHistoryEvent: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+  auditLog: { create: jest.fn().mockResolvedValue({}) },
   task: {
     findUnique: jest.fn().mockResolvedValue(existingTask),
     create: jest.fn().mockResolvedValue({}),
@@ -89,13 +92,30 @@ describe("DebtorService.syncDebtorTask (client deseni ikizi)", () => {
   });
 
   it("eksik var + kapalı görev → yeniden açılır (PENDING + STAFF, kapanış izi temizlenir)", async () => {
-    const prisma = buildPrisma({ id: "tk", status: "COMPLETED" }) as any;
+    const prisma = buildPrisma({
+      id: "tk", tenantId: "t1", debtorId: "d1", status: "COMPLETED", assigneeId: "old", dedupeKey: "OPCOMP:DEBTOR:d1",
+      resolutionType: "AUTO_SYSTEM", updatedAt: new Date(),
+    }) as any;
     const svc = new DebtorService(prisma, { logInTransaction: jest.fn().mockResolvedValue(undefined), log: jest.fn().mockResolvedValue(undefined) } as any, {} as any);
 
     await callSync(svc, "t1", { id: "d1", type: "INDIVIDUAL" });
 
     expect(prisma.task.create).not.toHaveBeenCalled();
     const data = prisma.task.update.mock.calls[0][0].data;
+    expect(data.assigneeId).toBeNull();
+    expect(prisma.task.findUnique).toHaveBeenCalledWith({ where: { tenantId: "t1", debtorId: "d1", dedupeKey: "OPCOMP:DEBTOR:d1" } });
+    expect(prisma.task.update.mock.calls[0][0].where).toMatchObject({
+      id: "tk", tenantId: "t1", debtorId: "d1", status: "COMPLETED", assigneeId: "old", updatedAt: expect.any(Date),
+    });
+    const rows = prisma.taskHistoryEvent.createMany.mock.calls[0][0].data;
+    expect(rows).toEqual([expect.objectContaining({
+      tenantId: "t1", taskId: "tk", eventType: "ASSIGNEE_CHANGED", actorType: "SYSTEM", fromValue: "old", toValue: null,
+      details: expect.objectContaining({ producer: "DEBTOR_INFO" }),
+    })]);
+    expect(prisma.auditLog.create.mock.calls[0][0].data).toMatchObject({
+      tenantId: "t1", entityId: "tk", actorType: "SYSTEM", correlationId: rows[0].correlationId,
+    });
+    expect(prisma.$transaction.mock.calls[0][0]).toHaveLength(3);
     expect(data.status).toBe("PENDING");
     expect(data.escalationLevel).toBe("STAFF");
     expect(data.completedAt).toBeNull();

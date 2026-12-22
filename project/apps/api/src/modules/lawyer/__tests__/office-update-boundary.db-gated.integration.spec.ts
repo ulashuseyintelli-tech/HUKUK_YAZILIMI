@@ -61,10 +61,6 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
     model: 'Lawyer' | 'StaffMember'; id: string; arrived: () => void; release: Promise<void>;
   } | undefined;
   let heldReplacementRead: { lawyerId: string; arrived: () => void; release: Promise<void> } | undefined;
-  let transferTrace: {
-    oldAssignmentId: string; replacementAssignmentId: string;
-    demotionCompletedInTransaction: boolean; failureInTransaction: boolean; failureCode?: string;
-  } | undefined;
 
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DATABASE_URL } } });
@@ -79,31 +75,16 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
       const interceptReplacement = replacementBarrier && params.model === 'CaseLawyer'
         && params.action === 'findMany' && params.args?.where?.lawyerId === replacementBarrier.lawyerId;
       if (interceptReplacement) heldReplacementRead = undefined;
-      const trace = transferTrace;
-      try {
-        const result = await next(params);
-        if (trace && params.model === 'CaseLawyer' && params.action === 'update'
-          && params.args?.where?.id === trace.oldAssignmentId && result.isResponsible === false) {
-          trace.demotionCompletedInTransaction = params.runInTransaction;
-        }
-        if (intercept) {
-          barrier.arrived();
-          await barrier.release;
-        }
-        if (interceptReplacement) {
-          replacementBarrier.arrived();
-          await replacementBarrier.release;
-        }
-        return result;
-      } catch (error) {
-        if (trace && params.model === 'CaseLawyer' && params.action === 'update'
-          && params.args?.where?.id === trace.replacementAssignmentId
-          && error instanceof Prisma.PrismaClientKnownRequestError) {
-          trace.failureCode = error.code;
-          trace.failureInTransaction = params.runInTransaction;
-        }
-        throw error;
+      const result = await next(params);
+      if (intercept) {
+        barrier.arrived();
+        await barrier.release;
       }
+      if (interceptReplacement) {
+        replacementBarrier.arrived();
+        await replacementBarrier.release;
+      }
+      return result;
     });
     await prisma.$connect();
     passwordHash = await bcrypt.hash(PASSWORD, 4);
@@ -183,12 +164,15 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
   afterEach(async () => {
     heldRead = undefined;
     heldReplacementRead = undefined;
-    transferTrace = undefined;
     if (!prisma || tenantIds.length === 0) return;
     const where = { tenantId: { in: tenantIds } };
     // Only this test's generated fixture tenants are removed, including red-baseline
     // rows whose tenant/office link was changed by an otherwise valid ORM write.
     await prisma.auditLog.deleteMany({ where });
+    await prisma.task.deleteMany({ where });
+    await prisma.permissionGrant.deleteMany({ where });
+    await prisma.passwordResetToken.deleteMany({ where });
+    await prisma.userInvite.deleteMany({ where });
     await prisma.caseLawyer.deleteMany({ where: { case: where } });
     await prisma.case.deleteMany({ where });
     await prisma.lawyer.deleteMany({ where });
@@ -631,7 +615,7 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
       ? await prisma.lawyer.findUniqueOrThrow({ where: { id: lawyerId } })
       : await prisma.staffMember.findUniqueOrThrow({ where: { id: staffId } });
     expect(profile).toMatchObject({ phone: 'concurrent-profile-edit', isActive: false });
-    expect(await prisma.user.findUniqueOrThrow({ where: { id: user.id } })).toMatchObject({ isActive: false, tokenVersion: user.tokenVersion });
+    expect(await prisma.user.findUniqueOrThrow({ where: { id: user.id } })).toMatchObject({ isActive: false, tokenVersion: user.tokenVersion + 1 });
     await request(app.getHttpServer()).get('/api/staff').set('Authorization', `Bearer ${loginBefore.token}`).expect(401);
     await expect(auth.login({ tenantSlug, email: user.email, password: PASSWORD })).rejects.toMatchObject({ status: 401 });
     expect(await approval.isApproverEligible(user.id, tenantIds[0])).toBe(false);
@@ -659,6 +643,83 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
       .send(replacementLawyerId ? { replacementLawyerId } : {});
   }
 
+  describe.each(['lawyers', 'staff'] as const)('F04 legacy DELETE /%s', kind => {
+    const close = (replacement?: string) => kind === 'lawyers'
+      ? deactivateLawyer('partner', replacement)
+      : request(app.getHttpServer()).delete(`/api/staff/${staffId}`).set('Authorization', `Bearer ${token(actors.admin)}`);
+    const subject = () => kind === 'lawyers' ? targetUser : staffUser;
+
+    it.each(['PENDING', 'IN_PROGRESS'] as const)('rejects assigned %s without a partial transfer or account closure', async status => {
+      const legal = kind === 'lawyers' ? await createResponsibilityFixture() : null;
+      const task = await prisma.task.create({ data: {
+        tenantId: tenantIds[0], assigneeId: subject().id, title: 'F04', status,
+        reviewStatus: status === 'IN_PROGRESS' ? 'AWAITING' : null,
+      } });
+      const before = await businessSnapshot();
+      const res = await close(legal?.replacement.id);
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ code: 'OPEN_WORK_REMAINS' });
+      expect(await businessSnapshot()).toEqual(before);
+      expect(await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).toEqual(task);
+      expect(await prisma.auditLog.count({ where: { tenantId: tenantIds[0] } })).toBe(0);
+    });
+
+    it('preserves the operation owner even when a legal replacement is supplied', async () => {
+      const legal = kind === 'lawyers' ? await createResponsibilityFixture() : null;
+      await prisma.case.create({ data: {
+        tenantId: tenantIds[0], fileNumber: randomUUID(), type: 'GENERAL_EXECUTION',
+        ...(kind === 'lawyers' ? { responsibleLawyerId: lawyerId } : { responsibleStaffId: staffId }),
+      } });
+      const before = await businessSnapshot();
+      const res = await close(legal?.replacement.id);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('OPEN_WORK_REMAINS');
+      expect(await businessSnapshot()).toEqual(before);
+    });
+
+    it('ignores closed and unassigned tasks, invalidates sessions, grants, reset links and pending invites', async () => {
+      const tenantId = tenantIds[0], userId = subject().id;
+      const future = new Date(Date.now() + 86_400_000);
+      await prisma.task.createMany({ data: [
+        { tenantId, assigneeId: userId, title: 'done', status: 'COMPLETED' },
+        { tenantId, createdById: userId, title: 'pool', status: 'PENDING', reviewStatus: 'REJECTED' },
+      ] });
+      const grant = await prisma.permissionGrant.create({ data: {
+        tenantId, subjectUserId: userId, permissionKey: 'office.tasks.view_all', scope: 'GLOBAL', effect: 'ALLOW', validFrom: future,
+      } });
+      const invite = await prisma.userInvite.create({ data: {
+        tenantId, userId, email: subject().email, expiresAt: future, tokenHash: randomUUID(),
+      } });
+      const reset = await prisma.passwordResetToken.create({ data: { tenantId, userId, expiresAt: future, tokenHash: randomUUID() } });
+      await close().expect(200);
+      expect(await prisma.user.findUniqueOrThrow({ where: { id: userId } })).toMatchObject({
+        isActive: false, tokenVersion: subject().tokenVersion + 1,
+      });
+      expect((await prisma.permissionGrant.findUniqueOrThrow({ where: { id: grant.id } })).validUntil?.getTime()).toBeLessThanOrEqual(Date.now());
+      expect((await prisma.userInvite.findUniqueOrThrow({ where: { id: invite.id } })).revokedAt).toBeInstanceOf(Date);
+      expect((await prisma.passwordResetToken.findUniqueOrThrow({ where: { id: reset.id } })).revokedAt).toBeInstanceOf(Date);
+      expect(await prisma.auditLog.count({ where: { tenantId, entityId: userId, action: 'PERSON_ACCESS_REVOKED' } })).toBe(1);
+    });
+  });
+
+  it('F04 legacy DELETE rejects a replacement whose linked account is closed', async () => {
+    const fixture = await createResponsibilityFixture();
+    await prisma.user.update({ where: { id: actors.delegate.id }, data: { isActive: false } });
+    await expectWholeRequestRejected(deactivateLawyer('partner', fixture.replacement.id), 409);
+  });
+
+  it('F04 legacy DELETE rejects a frozen replacement even without a linked account', async () => {
+    const { replacement } = await createResponsibilityFixture();
+    const tenantId = tenantIds[0];
+    await prisma.lawyer.update({ where: { id: replacement.id }, data: { userId: null } });
+    await prisma.auditLog.create({ data: {
+      tenantId, action: 'OFFICE_ACCESS_FROZEN', entityType: 'LAWYER', entityId: replacement.id,
+      actorType: 'USER', userId: actors.admin.id, decisionResult: 'SUCCESS',
+      metadata: { subjectId: null, tokenVersion: null },
+    } });
+    await expectWholeRequestRejected(deactivateLawyer('partner', replacement.id), 409);
+  });
+
   it('preserves real DELETE authority and the required responsibility replacement', async () => {
     const fixture = await createResponsibilityFixture();
     await expectWholeRequestRejected(deactivateLawyer('admin', fixture.replacement.id), 403);
@@ -666,7 +727,7 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
     await expectWholeRequestRejected(deactivateLawyer('partner'), 400);
   });
 
-  it('commits an authorized responsibility transfer with linked-account deactivation and both audits', async () => {
+  it('commits an authorized responsibility transfer with linked-account deactivation and all audits', async () => {
     const fixture = await createResponsibilityFixture();
     await deactivateLawyer('partner', fixture.replacement.id).expect(200);
     expect(await prisma.lawyer.findUniqueOrThrow({ where: { id: lawyerId } })).toMatchObject({ isActive: false });
@@ -679,52 +740,96 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
     expect(await prisma.caseLawyer.count({ where: { caseId: fixture.legalCase.id, isResponsible: true } })).toBe(1);
     expect(await prisma.case.findUniqueOrThrow({ where: { id: fixture.legalCase.id } })).toEqual(fixture.legalCase);
     const audits = await prisma.auditLog.findMany({ where: { tenantId: tenantIds[0] } });
-    expect(audits).toHaveLength(2);
+    expect(audits).toHaveLength(4);
     expect(audits).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: 'DISTRIBUTION_ACCESS_REVOKED', entityType: 'LAWYER', entityId: lawyerId,
+        userId: actors.partner.id, metadata: expect.objectContaining({ reason: 'OFFBOARDING' }) }),
+      expect.objectContaining({ action: 'PERSON_ACCESS_REVOKED', entityType: 'USER', entityId: targetUser.id }),
       expect.objectContaining({ action: 'UPDATE', entityType: 'CASE_LAWYER', entityId: fixture.replacementAssignment.id,
         metadata: expect.objectContaining({ source: 'LAWYER_DEACTIVATE_TRANSFER', previousLawyerId: lawyerId, newLawyerId: fixture.replacement.id }) }),
       expect.objectContaining({ action: 'LAWYER_DEACTIVATE', entityType: 'LAWYER', entityId: lawyerId }),
     ]));
   });
 
-  it('rolls back real transaction writes when a validated replacement assignment disappears before transfer', async () => {
+  it('rolls back both real assignment changes and access when the final deactivation audit fails', async () => {
     const fixture = await createResponsibilityFixture();
+    const before = await businessSnapshot();
+    const audit = app.get(AuditService);
+    const original = audit.logInTransaction.bind(audit);
+    let observed = false;
+    const fail = jest.spyOn(audit, 'logInTransaction').mockImplementation(async (tx, input) => {
+      if (input.action === 'LAWYER_DEACTIVATE') {
+        const rows = await tx.caseLawyer.findMany({
+          where: { caseId: fixture.legalCase.id, isResponsible: true }, select: { id: true },
+        });
+        observed = rows.length === 1 && rows[0].id === fixture.replacementAssignment.id;
+        throw new Error('synthetic final audit failure');
+      }
+      return original(tx, input);
+    });
+    try {
+      const response = await deactivateLawyer('partner', fixture.replacement.id);
+      expect(response.status).toBe(500);
+      expect(observed).toBe(true);
+      expect(await businessSnapshot()).toEqual(before);
+      expect(await prisma.auditLog.count({ where: { tenantId: tenantIds[0] } })).toBe(0);
+    } finally {
+      fail.mockRestore();
+    }
+  });
+
+  it('rejects an assignment removed before the locked validation without changing access or responsibility', async () => {
+    const fixture = await createResponsibilityFixture();
+    await prisma.caseLawyer.delete({ where: { id: fixture.replacementAssignment.id } });
+    const before = await businessSnapshot();
+    const response = await deactivateLawyer('partner', fixture.replacement.id);
+    expect(response.status).toBe(400);
+    expect(response.body.code).toBe('REPLACEMENT_NOT_ASSIGNED_TO_CASES');
+    expect(await businessSnapshot()).toEqual(before);
+    expect(await prisma.auditLog.count({ where: { tenantId: tenantIds[0] } })).toBe(0);
+  });
+
+  it('serializes conditional removal behind the validated replacement and preserves one responsible lawyer', async () => {
+    const fixture = await createResponsibilityFixture();
+    const url = new URL(TEST_DATABASE_URL!);
+    url.searchParams.set('connection_limit', '1');
+    const other = new PrismaClient({ datasources: { db: { url: url.toString() } } });
+    const [{ pid }] = await other.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
     let announceRead!: () => void;
     let releaseRead!: () => void;
     const readArrived = new Promise<void>((resolve) => { announceRead = resolve; });
     const release = new Promise<void>((resolve) => { releaseRead = resolve; });
     heldReplacementRead = { lawyerId: fixture.replacement.id, arrived: announceRead, release };
-    transferTrace = {
-      oldAssignmentId: fixture.oldAssignment.id, replacementAssignmentId: fixture.replacementAssignment.id,
-      demotionCompletedInTransaction: false, failureInTransaction: false,
-    };
     const pendingDelete = deactivateLawyer('partner', fixture.replacement.id).then((response) => response);
-    let before: Awaited<ReturnType<typeof businessSnapshot>> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let removal: Promise<Prisma.BatchPayload> | undefined;
     try {
       await Promise.race([readArrived, new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Real replacement-assignment read barrier was not reached')), 10_000);
+        timer = setTimeout(() => reject(new Error('Replacement read barrier was not reached')), 4000);
       })]);
-      if (timer) clearTimeout(timer);
-      // A separate, committed DB operation removes the assignment AFTER its
-      // existence was actually read. No query/transaction outcome is mocked.
-      // The subsequent real tx demotes the old assignment, then PostgreSQL-backed
-      // Prisma update raises P2025 for the disappeared replacement assignment.
-      await prisma.caseLawyer.delete({ where: { id: fixture.replacementAssignment.id } });
-      before = await businessSnapshot();
+      // The old test expected P2025 here. lockWork now holds this row throughout the transfer.
+      removal = other.caseLawyer.deleteMany({
+        where: { id: fixture.replacementAssignment.id, isResponsible: false },
+      }).then(result => result);
+      const until = Date.now() + 2500;
+      for (;;) {
+        const [lock] = await prisma.$queryRaw<{ waiting: boolean }[]>`
+          SELECT cardinality(pg_blocking_pids(${pid}::int)) > 0 AS waiting`;
+        if (lock.waiting) break;
+        if (Date.now() > until) throw new Error('Removal did not wait for the transfer');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
     } finally {
       if (timer) clearTimeout(timer);
       heldReplacementRead = undefined;
       releaseRead();
-      await pendingDelete;
+      await Promise.allSettled([pendingDelete, removal]);
+      await other.$disconnect();
     }
-    expect((await pendingDelete).status).toBe(500);
-    expect(transferTrace).toMatchObject({ demotionCompletedInTransaction: true, failureInTransaction: true, failureCode: 'P2025' });
-    // Baseline is AFTER the deliberate competing write. Everything attempted by
-    // DELETE (profile, account, old responsibility and audit) must be rolled back.
-    expect(await businessSnapshot()).toEqual(before);
-    expect(await prisma.auditLog.findMany({ where: { tenantId: tenantIds[0] } })).toEqual([]);
-    expect(await prisma.caseLawyer.findUniqueOrThrow({ where: { id: fixture.oldAssignment.id } }))
-      .toEqual(fixture.oldAssignment);
+    expect((await pendingDelete).status).toBe(200);
+    expect(await removal).toEqual({ count: 0 });
+    expect(await prisma.caseLawyer.findMany({
+      where: { caseId: fixture.legalCase.id, isResponsible: true }, select: { id: true },
+    })).toEqual([{ id: fixture.replacementAssignment.id }]);
   });
 });

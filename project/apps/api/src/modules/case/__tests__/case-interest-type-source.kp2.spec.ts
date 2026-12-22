@@ -29,7 +29,11 @@ function createHarness() {
     user: { findFirst: jest.fn(async () => ({ id: 'u1' })) },
     case: { findFirst: jest.fn(async () => null) },
     $transaction: jest.fn(async (cb: any) =>
-      cb({ executionOffice: { findUnique: jest.fn(async () => null) }, case: { create: caseCreate } }),
+      cb({
+        $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql.join('?').includes('FROM "User"') ? [{ role: 'USER' }] : []),
+        executionOffice: { findUnique: jest.fn(async () => null) },
+        case: { create: caseCreate },
+      }),
     ),
   };
   return { service, caseCreate };

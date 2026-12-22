@@ -20,6 +20,8 @@ describe('CaseService.assignCaseStaff (PR-ASSIGN-2a)', () => {
   function mockTx(opts: { owned?: any[]; defaults?: any[] } = {}) {
     const created: any[] = [];
     const tx = {
+      lockedStaffIds: new Set((opts.defaults ?? []).map(s => s.id)),
+      auditLog: { findFirst: jest.fn().mockResolvedValue(null) },
       staffMember: {
         findMany: jest.fn(async ({ where }: any) => {
           if (where?.id?.in) return opts.owned ?? []; // ownership sorgusu
@@ -38,7 +40,7 @@ describe('CaseService.assignCaseStaff (PR-ASSIGN-2a)', () => {
   }
 
   const call = (tx: any, dtoStaff?: CaseStaffInputDto[]) =>
-    (service as any).assignCaseStaff(tx, 'tenant-1', 'case-1', dtoStaff);
+    (service as any).assignCaseStaff(tx, 'tenant-1', 'case-1', dtoStaff, tx.lockedStaffIds);
 
   it('(a) dto.staff verilince SADECE seçim yazılır; default OTOMATİK eklenmez', async () => {
     const { tx, created } = mockTx({ owned: [{ id: 's1', staffType: 'AVUKAT_KATIBI' }] });
@@ -82,6 +84,39 @@ describe('CaseService.assignCaseStaff (PR-ASSIGN-2a)', () => {
         where: expect.objectContaining({ tenantId: 'tenant-1', isDefaultForNewCases: true, isActive: true }),
       }),
     );
+  });
+
+  it('F04: dondurulmuş varsayılanlar açılışı durdurmaz, çalışan personel eklenir', async () => {
+    const defaults = [{ id: 's1', staffType: 'DIGER' }, { id: 's2', staffType: 'DIGER' }];
+    const { tx, created } = mockTx({ defaults });
+    const card = (id: string) => ({ id, isDefaultForNewCases: true, isActive: true });
+    tx.$queryRaw = jest.fn().mockResolvedValueOnce([card('l1')]).mockResolvedValueOnce(defaults.map(d => card(d.id)));
+    tx.auditLog.findFirst.mockImplementation(async ({ where }: any) =>
+      ({ action: where.entityId === 's2' ? 'STAFF_REACTIVATE' : 'OFFICE_ACCESS_FROZEN' }));
+    const team = await (service as any).lockTeamEntriesInTx(tx, 'tenant-1', 'actor', {
+      opening: true, defaultLawyers: true, defaultStaff: true,
+    });
+    await (service as any).assignCaseStaff(tx, 'tenant-1', 'case-1', undefined, team.staffIds);
+    expect(created).toEqual([{ caseId: 'case-1', staffMemberId: 's2', roleOnCase: 'DIGER' }]);
+  });
+
+  it.each(['LAWYER', 'STAFF'])('F04: açık seçimde dondurulmuş varsayılan %s reddedilir', async kind => {
+    const { tx } = mockTx();
+    const card = { id: 'frozen', isDefaultForNewCases: true, isActive: true };
+    tx.$queryRaw = jest.fn().mockResolvedValueOnce(kind === 'LAWYER' ? [card] : [])
+      .mockResolvedValueOnce(kind === 'STAFF' ? [card] : []);
+    tx.auditLog.findFirst.mockResolvedValue({ action: 'OFFICE_ACCESS_FROZEN' });
+    await expect((service as any).lockTeamEntriesInTx(tx, 'tenant-1', 'actor', {
+      opening: true, defaultLawyers: true, defaultStaff: false,
+      ...(kind === 'LAWYER' ? { lawyerIds: [card.id] } : { staffIds: [card.id] }),
+    })).rejects.toMatchObject({ status: 409, response: { code: 'OFFBOARDING_IN_PROGRESS' } });
+  });
+
+  it('F04: kilitli kümeden sonra eklenen varsayılan personel için hiçbir atama yazılmaz', async () => {
+    const { tx, created } = mockTx({ defaults: [{ id: 'late', staffType: 'PERSONEL' }] });
+    await expect((service as any).assignCaseStaff(tx, 'tenant-1', 'case-1', undefined, new Set()))
+      .rejects.toMatchObject({ status: 409 });
+    expect(created).toEqual([]);
   });
 
   it('(FU) dto.staff null → crash YOK, default davranışa düşer (Array.isArray guard; undefined gibi)', async () => {

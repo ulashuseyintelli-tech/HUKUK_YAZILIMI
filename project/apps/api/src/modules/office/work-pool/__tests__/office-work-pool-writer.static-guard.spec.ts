@@ -150,6 +150,8 @@ const NON_RUNTIME_ALLOWLIST: readonly string[] = [
   'modules/office/work-pool/__tests__/office-work-pool-anchor-catchup-cli.db-gated.integration.spec.ts',
   // F05: yalnız sentetik ayrılış, gelecekte başlayacak üyelik ve geçmiş dönem fixture'ları.
   'modules/task/__tests__/assignment-pool-lifecycle.db-gated.integration.spec.ts',
+  // F04: yalnız sentetik alıcı dönemi, geçerlilik ve iptal fixture'ları.
+  'modules/office-lifecycle/__tests__/open-work.db-gated.integration.spec.ts',
   // Bu guard'ın kendisi: kalıp literalleri kaynakta geçtiği için kendini eşler.
   'modules/office/work-pool/__tests__/office-work-pool-writer.static-guard.spec.ts',
 ];

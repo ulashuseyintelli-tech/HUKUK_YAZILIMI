@@ -409,7 +409,7 @@ describeWithDisposableDb('K3-A dosya açılışında yönetim varsayılan yetkis
     expect((await prisma.lawyer.findUniqueOrThrow({ where: { id: a.opener.lawyerId } })).defaultPermissions).toBeNull();
   });
 
-  it('PASİF avukat: yönetimce yetkilendirilmiş olsa da varsayılan UYGULANMAZ (LAWYER_INACTIVE)', async () => {
+  it('PASİF avukat: LAWYER_INACTIVE korunur, yeni sorumluluk ve varsayılan yetki uygulaması oluşmaz', async () => {
     const o = await office('inactive');
     const intern = await prisma.lawyer.create({
       data: { tenantId: o.tenantId, officeId: (await prisma.office.findFirstOrThrow({ where: { tenantId: o.tenantId } })).id, name: 'Pasif', surname: 'Avukat', lawyerRank: 'LAWYER' },
@@ -421,17 +421,30 @@ describeWithDisposableDb('K3-A dosya açılışında yönetim varsayılan yetkis
       reason: 'LAWYER_INACTIVE',
       storedPermissions: FINANCE_GRANT,
     });
+    const authority = await prisma.auditLog.findMany({
+      where: { tenantId: o.tenantId, entityId: intern.id, action: 'LAWYER_PRIVILEGE_CHANGED' },
+    });
+    expect(authority.length).toBeGreaterThan(0);
     const payload = await caseOpenPayload(o, o.opener.lawyerId, 'inactive');
     const res = await as(o.admin.userId).post('/cases', {
       ...payload,
       checkPenaltyFormation: undefined,
       lawyers: [{ id: intern.id, name: 'Pasif', surname: 'Avukat' }],
     });
-    expect(res.status).toBe(201);
-    expect((await prisma.caseLawyer.findFirstOrThrow({ where: { caseId: res.body.id, lawyerId: intern.id } })).casePermissions).toBeNull();
-    expect(((await openingAudit(o.tenantId, res.body.id))?.metadata as any).assignments).toEqual([
-      expect.objectContaining({ lawyerId: intern.id, outcome: 'NOT_APPLIED', reason: 'LAWYER_INACTIVE' }),
-    ]);
+    // Tek avukatı pasif dosya oluşturulursa planResponsible onu sorumluya yükseltir.
+    // F04 açılışı reddeder. Eski yönetim kararı kalır, yeni bir uygulama denetimi yazılmaz.
+    expect(res.status).toBe(400);
+    expect(await prisma.case.count({ where: { tenantId: o.tenantId } })).toBe(0);
+    expect(await prisma.caseLawyer.count({ where: { lawyerId: intern.id } })).toBe(0);
+    expect(await prisma.auditLog.count({
+      where: { tenantId: o.tenantId, action: 'CASE_OPEN_LAWYER_DEFAULT_PERMISSIONS' },
+    })).toBe(0);
+    expect(await prisma.auditLog.findMany({
+      where: { tenantId: o.tenantId, entityId: intern.id, action: 'LAWYER_PRIVILEGE_CHANGED' },
+    })).toEqual(authority);
+    expect(await statusOf(o, intern.id)).toMatchObject({
+      appliesAtCaseOpen: false, reason: 'LAWYER_INACTIVE', storedPermissions: FINANCE_GRANT,
+    });
   });
   it('KANIT BAĞI: yönetim bir küme kaydettikten SONRA denetimsiz yoldan yazılmış değer yönetim onaylı SAYILMAZ (SOURCE_VALUE_MISMATCH); aynı değeri no-op kaydetmek onay üretmez', async () => {
     const o = await office('drift');

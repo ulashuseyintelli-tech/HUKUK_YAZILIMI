@@ -1,3 +1,4 @@
+import { assertNotOffboardingInTx } from "../../office-lifecycle/access-state";
 // F02 K-A1 — hesabı kişi kartına bağlama (owner kararı 31.10.2026; karar listesi R04 §B B-1 seçenek (b): dar ürün ucu).
 // Paket A E-2 önkoşulu: geçiş öncesi KARTSIZ AKTİF hesaplar kimlik bayrağı açılınca duyarlı onaylarda 403 alır; bu uç
 // mevcut OWN-01 bağ modelini (Lawyer.userId / StaffMember.userId @unique) kullanır — yeni kimlik mimarisi AÇILMAZ.
@@ -113,6 +114,7 @@ export class AccountCardLinkService {
         if (!card || !candidate || !inOffice(candidate)) throw new NotFoundException("Avukat kartı bulunamadı, kiracı dışı ya da pasif");
         if (card.userId) throw new ConflictException("Bu avukat kartı zaten bir hesaba bağlı");
         // Yarış güvenliği: WHERE userId IS NULL — eşzamanlı iki bağlama denemesinden yalnız biri satırı günceller.
+        await assertNotOffboardingInTx(tx, actor.tenantId, "LAWYER", card.id);
         const linked = await tx.lawyer.updateMany({ where: { id: card.id, tenantId: actor.tenantId, isActive: true, userId: null }, data: { userId: user.id } });
         if (linked.count !== 1) throw new ConflictException("Avukat kartı eşzamanlı olarak başka bir hesaba bağlandı");
         cardType = "LAWYER"; cardId = card.id; tckn = card.tckn;
@@ -124,6 +126,7 @@ export class AccountCardLinkService {
         if (!card || !candidate || !inOffice(candidate)) throw new NotFoundException("Personel kartı bulunamadı, kiracı dışı ya da pasif");
         if (card.userId) throw new ConflictException("Bu personel kartı zaten bir hesaba bağlı");
         await assertManagerContinuityInTx(tx, actor.tenantId, user.id, "STAFF_LINK");
+        await assertNotOffboardingInTx(tx, actor.tenantId, "STAFF", card.id);
         const linked = await tx.staffMember.updateMany({ where: { id: card.id, tenantId: actor.tenantId, isActive: true, userId: null }, data: { userId: user.id } });
         if (linked.count !== 1) throw new ConflictException("Personel kartı eşzamanlı olarak başka bir hesaba bağlandı");
         cardType = "STAFF"; cardId = card.id; tckn = card.tckn;

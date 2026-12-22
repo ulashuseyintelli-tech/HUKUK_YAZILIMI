@@ -87,11 +87,13 @@ describeWithDisposableDb('O-5 personel yeniden etkinleştirme — gözden geçir
       data: { tenantId, subjectUserId: user.id, permissionKey: 'o5.test.buro-geneli', effect: 'ALLOW', scope: 'TEAM', reason: 'O-5 sentetik' },
     });
     const kase = await prisma.case.create({
-      data: { tenantId, fileNumber: `O5-${seq}-${suffix}`, type: 'GENERAL_EXECUTION', responsibleStaffId: staff.id },
+      data: { tenantId, fileNumber: `O5-${seq}-${suffix}`, type: 'GENERAL_EXECUTION' },
     });
     await prisma.caseStaff.create({ data: { caseId: kase.id, staffMemberId: staff.id, roleOnCase: 'MUHASEBE', canEdit: true, canApprove: true } });
     const del = await request(app.getHttpServer()).delete(`/staff/${staff.id}`).set(as('ADMIN'));
     expect(del.status).toBe(200);
+    // F04 artık açık dosyayla kapatmaz. O-5 için geçmişten kalan bağı ayrıca kur.
+    await prisma.case.update({ where: { id: kase.id }, data: { responsibleStaffId: staff.id } });
     return { staffId: staff.id, userId: user.id, grantId: grant.id, caseId: kase.id, email };
   };
 
