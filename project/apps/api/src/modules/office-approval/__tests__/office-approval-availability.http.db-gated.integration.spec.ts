@@ -193,6 +193,47 @@ describeDb('F05 — bağımsız onaycı ve okuma kapsamı (gerçek HTTP + Postgr
     expect((await detail(independent, system.id)).body.data).toMatchObject({ independentApproverCount: 1, canDecide: true });
   });
 
+  // FINAL-R01 inceleme bulgusu O-8: masraf gönderim talebinde hedef masraf kaydı okunamıyorsa (kayıt yok / silinmiş /
+  // başka büronun / hedef türü masraf değil) dışlanacak üretici BİLİNMEZ; kişiler hiç sayılmadan 0 yazılıyordu. Büroda
+  // uygun bağımsız onaycı VARKEN dönen bu 0 "onaycı yok" demek değildir: sayılamamıştır → null.
+  it('masraf hedefi bulunamayan talepte sayı 0 değil null döner; hedef okunabildiğinde aynı büroda sayı 1\'dir', async () => {
+    const { tenantId, requester, request, account } = await fixture();
+    const independent = await account(C);
+    const other = await fixture();
+    const client = (tenant: string) => db.client.create({ data: { tenantId: tenant, type: 'INDIVIDUAL', displayName: 'Sentetik' } });
+    const send = { ...request, actionCode: 'EXPENSE_REQUEST_SEND', targetType: 'ExpenseRequest' };
+    const open = (overrides: Record<string, unknown>) => approvals.createPendingRequest({ ...send, idempotencyKey: randomUUID(), ...overrides });
+
+    // Karşı örnek (aynı büro, aynı kişiler): hedef okunabiliyorsa sayı hesaplanır.
+    const expense = await db.expenseRequest.create({
+      data: { tenantId, createdById: 'system', caseId: request.targetRef, clientId: (await client(tenantId)).id, totalAmount: 1 },
+    });
+    const present = await open({ targetRef: expense.id });
+    expect(present).toMatchObject({ independentApproverCount: 1 });
+    expect((await detail(independent, present.id)).body.data).toMatchObject({ independentApproverCount: 1, canDecide: true });
+
+    // Hedef kayıt yok.
+    const missing = await open({ targetRef: 'yok-' + randomUUID() });
+    expect(missing).toMatchObject({ independentApproverCount: null });
+    expect((await detail(independent, missing.id)).body.data).toMatchObject({ independentApproverCount: null, canDecide: false });
+    expect((await mine(requester)).body.data.find((row: { id: string }) => row.id === missing.id)).toMatchObject({
+      independentApproverCount: null, canDecide: false, canCancel: true,
+    });
+    // Hedef başka büronun masrafı: bu büro için okunamaz.
+    const foreign = await db.expenseRequest.create({
+      data: { tenantId: other.tenantId, createdById: 'system', caseId: other.request.targetRef, clientId: (await client(other.tenantId)).id, totalAmount: 1 },
+    });
+    expect(await open({ targetRef: foreign.id })).toMatchObject({ independentApproverCount: null });
+    // Hedef türü masraf değil (kimlik gerçek bir masrafı gösterse de üretici bu yoldan okunmaz).
+    expect(await open({ targetType: 'LegalCase', targetRef: expense.id })).toMatchObject({ independentApproverCount: null });
+
+    // Hedef sonradan silinirse aynı talebin sayısı 1'den null'a döner (0'a değil); karar yolu DEĞİŞMEDİ: 404.
+    await db.expenseRequest.delete({ where: { id: expense.id } });
+    expect((await detail(independent, present.id)).body.data).toMatchObject({ independentApproverCount: null, canDecide: false });
+    expect((await http.post(independent, `/office-approvals/${present.id}/approve`)).status).toBe(404);
+    expect((await detail(requester, present.id)).body.data).toMatchObject({ status: 'PENDING_APPROVAL', independentApproverCount: null, canCancel: true });
+  });
+
   it('statü değişikliği kapısı yalnız TAM 0\'da "onaycı yok" der; sayılamayan talepte demez', async () => {
     const { tenantId, requester, account, request } = await fixture();
     const unproven = await account(null, 'LAWYER');

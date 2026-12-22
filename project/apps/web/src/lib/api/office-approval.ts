@@ -38,7 +38,8 @@ export interface OfficeApprovalSummary {
   /**
    * Bekleyen taleplerde sunucunun güncel eylem ve kullanıcı değerlendirmesi.
    * `independentApproverCount`: 0 = uygun bağımsız onaycı gerçekten yok; null = sayılamadı (talep edenin kişi kimliği
-   * çözülemedi). null hiçbir yerde 0 gibi ele alınmaz ve karar yetkisi üretmez (`canDecide` sunucudan gelir).
+   * çözülemedi ya da masraf gönderim talebinin hedef masraf kaydı okunamadı). null hiçbir yerde 0 gibi ele alınmaz ve
+   * karar yetkisi üretmez (`canDecide` sunucudan gelir).
    */
   independentApproverCount?: number | null;
   canDecide?: boolean;

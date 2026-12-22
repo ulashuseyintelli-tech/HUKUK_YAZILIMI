@@ -8,7 +8,10 @@ import { isPayoutApprover } from './client-payout-approval.policy';
 import { isDomainOwnedApprovalActionCode } from './office-approval-domain-ownership';
 import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
 
-/** `independentApproverCount: null` = sayılamadı (talep edenin / dışlananın kişi anahtarı yok); 0 = gerçekten yok. */
+/**
+ * `independentApproverCount: null` = sayılamadı (talep edenin / dışlananın kişi anahtarı yok, ya da masraf gönderim
+ * talebinde hedef masraf kaydı okunamadığı için dışlanacak üretici bilinmiyor); 0 = gerçekten yok.
+ */
 export type Availability = { independentApproverCount: number | null; canDecide: boolean; canCancel: boolean; viaDelegation?: true };
 type Pending = { savedIntent: unknown; payloadHash: string; expiresAt?: Date | null } & Pick<OfficeApprovalRequest, 'id' | 'tenantId' | 'requesterUserId' | 'actionCode' | 'targetRef' | 'targetType'>;
 type Candidate = {
@@ -66,6 +69,10 @@ export async function readApprovalAvailability(
         eligible.add(user.person);
         if (generic && user.id === actorId) canDecide = true;
       }
+    } else {
+      // Masraf gönderimi ama hedef masraf kaydı okunamadı (kayıt yok / silinmiş / başka büronun / hedef türü masraf
+      // değil): dışlanacak üretici bilinmez, kişiler hiç sayılmadı → 0 değil "sayılamadı". Yetki üretmez (canDecide false).
+      countable = false;
     }
     output.set(req.id, {
       independentApproverCount: countable ? eligible.size : null,
