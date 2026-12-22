@@ -19,10 +19,16 @@ import {
 function visibleHtmlBody(html: string): { paragraphs: string[]; outside: string; hrefs: string[] } {
   const decode = (value: string) =>
     value.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+  /** Etiketler arasındaki metin parçaları; geriye ham `<` / `>` kalırsa (yarım etiket) test düşer, sessizce silinmez. */
+  const textOf = (markup: string) => {
+    const text = markup.split(/<[^<>]+>/).join('');
+    if (/[<>]/.test(text)) throw new Error('HTML gövdede kaçışlanmamış ya da yarım etiket var');
+    return decode(text);
+  };
   const container = /<div class="container">([\s\S]*)<\/div>\s*<\/body>/.exec(html)?.[1] ?? '<<kapsayıcı yok>>';
   const paragraph = /<p\b[^>]*>([\s\S]*?)<\/p>/g;
   return {
-    paragraphs: [...container.matchAll(paragraph)].map(match => decode(match[1].replace(/<br\s*\/?>\n/g, '\n').replace(/<[^>]+>/g, ''))),
+    paragraphs: [...container.matchAll(paragraph)].map(match => textOf(match[1].replace(/<br\s*\/?>\n/g, '\n'))),
     outside: container.replace(paragraph, '').trim(),
     hrefs: [...html.matchAll(/href="([^"]*)"/g)].map(match => decode(match[1])),
   };
