@@ -1472,6 +1472,14 @@ export class ClientNotificationService {
   // CLIENT-SEC-H2B: atomik tenant-scoped update. `updateMany({id,tenantId})` + count===0 kontrolü
   // ile cross-tenant ve nonexistent template AYNI güvenli sonucu üretir (varlık ifşası yok);
   // read-then-write TOCTOU'suna dönülmez (bkz. office-approval.service.ts'in aynı deseni).
+  //
+  // F07 R03 PR-7 — sistem şablonu politikası `MessageTemplateService.update` ile AYNIDIR: sistem
+  // şablonunda yalnız konu ve gövde yazılır; ad ve etkinlik sessizce düşer (pasifleştirilemez /
+  // yeniden adlandırılamaz). Ayrım yine atomik ve büro kapsamlıdır: iki koşullu `updateMany`
+  // (`isSystem` hiçbir güncelleme yolunda yazılmaz, bu yüzden iki adım arasında yarış yoktur).
+  //
+  // Çağrıldığı yerler:
+  // - ClientNotificationController.updateEmailTemplate() → PUT /client-notifications/templates/:id
   async updateEmailTemplate(
     tenantId: string,
     templateId: string,
@@ -1483,8 +1491,8 @@ export class ClientNotificationService {
       isDefault?: boolean;
     }
   ) {
-    const result = await this.prisma.messageTemplate.updateMany({
-      where: { id: templateId, tenantId },
+    let result = await this.prisma.messageTemplate.updateMany({
+      where: { id: templateId, tenantId, isSystem: false },
       data: {
         name: data.name,
         subject: data.subject,
@@ -1492,6 +1500,15 @@ export class ClientNotificationService {
         isActive: data.isActive,
       },
     });
+    if (result.count === 0) {
+      const systemWhere = { id: templateId, tenantId, isSystem: true };
+      // Prisma, yazılacak alanı olmayan updateMany için 0 döndürür (gerçek PostgreSQL'de ölçüldü).
+      // İstek yalnız düşen alanları taşıyorsa (ör. `{ isActive: false }`) satır YAZILMAZ; varlığı
+      // aynı büro kapsamıyla sayılır ve mevcut satır döndürülür (birinci yazım yoluyla aynı sonuç).
+      result = data.subject !== undefined || data.body !== undefined
+        ? await this.prisma.messageTemplate.updateMany({ where: systemWhere, data: { subject: data.subject, body: data.body } })
+        : { count: await this.prisma.messageTemplate.count({ where: systemWhere }) };
+    }
     if (result.count === 0) {
       throw new NotFoundException("Şablon bulunamadı");
     }

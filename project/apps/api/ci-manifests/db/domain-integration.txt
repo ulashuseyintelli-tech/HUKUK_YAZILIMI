@@ -227,6 +227,12 @@ src/modules/collection/__tests__/receipt-object-scope-authorization.db-gated.int
 #     manifestine girer (ci.yml bu adimda TEST_DATABASE_URL saglar). Bu ise ait disposable DB'de
 #     migrate deploy (130/130) + kosum: 1/1 spec, 4 test PASS, atlama 0.
 src/modules/client-notification/__tests__/g4-claim-concurrency.db-gated.integration.spec.ts
+#   F07 R03 PR-7: sablonun ikinci yazim yolu (PUT /client-notifications/templates/:id) sistem sablonunu
+#     pasiflestiremez / yeniden adlandiramaz (MessageTemplateService.update ile ayni politika; buro kapsami
+#     korunur) + POST /client-notifications/resend ekstre sablonunu (kod / tur / basvuru turu / kategori)
+#     403 STATEMENT_SEND_DOMAIN_REQUIRED ile reddeder. Gercek HTTP + gercek kapilar + PostgreSQL; SMTP yalniz
+#     127.0.0.1 sahte sayac. DB env TANIMSIZ kosumda suite SKIPPED olur -> DB manifestinde.
+src/modules/client-notification/__tests__/client-notification-f07-write-paths.http.db-gated.integration.spec.ts
 src/modules/greeting/__tests__/greeting-delivery-outcome.db-gated.integration.spec.ts
 #
 #   F04 (posting / cancellation / reversal race): gercek PostgreSQL uzerinde iki commit
