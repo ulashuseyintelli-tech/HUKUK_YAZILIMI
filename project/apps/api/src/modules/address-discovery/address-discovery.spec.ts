@@ -256,6 +256,106 @@ describeDb('AddressDiscoveryModule Integration Tests', () => {
       expect(timeline.length).toBeGreaterThan(0);
       expect(timeline[0].type).toBe('CLIENT_INFO');
     });
+
+    // FINAL-R01 B04-2 — KİRACI SINIRI: zaman çizelgesi ve araştırma durumu bilgi taleplerini yalnız dosya
+    // kimliğiyle okuyordu. `ClientInfoRequest` satırının bürosu ile dosyanın bürosu arasında veritabanı kısıtı
+    // yoktur; bürosu uyuşmayan satır alıcı adresi ve yanıt notuyla dönüyor, sayıma giriyordu.
+    describe('FINAL-R01 B04-2 — bilgi talebi sorgularında büro süzgeci', () => {
+      const otherTenantId = 'test-tenant-integration-b042';
+      let otherClient: any;
+
+      const infoRequest = (data: Record<string, unknown>) =>
+        prisma.clientInfoRequest.create({
+          data: {
+            tenantId,
+            caseId: testCase.id,
+            clientId: testClient.id,
+            emailTo: 'ayni-buro@example.test',
+            emailSubject: 'Sentetik konu',
+            emailBody: 'Sentetik gövde',
+            status: 'SENT',
+            sentAt: new Date('2026-01-10T09:00:00.000Z'),
+            ...data,
+          } as any,
+        });
+
+      const cleanupOtherTenant = async () => {
+        await prisma.clientInfoRequest.deleteMany({ where: { tenantId: otherTenantId } });
+        await prisma.client.deleteMany({ where: { tenantId: otherTenantId } });
+        await prisma.tenant.deleteMany({ where: { id: otherTenantId } });
+      };
+
+      beforeEach(async () => {
+        await cleanupOtherTenant();
+        await prisma.tenant.create({ data: { id: otherTenantId, name: 'B04-2 Diger Buro', slug: 'test-tenant-int-b042' } });
+        otherClient = await prisma.client.create({
+          data: { tenantId: otherTenantId, displayName: 'Diger Buro Muvekkili', type: 'INDIVIDUAL' },
+        });
+        await addressDiscoveryService.startResearch(tenantId, testCaseDebtor.id);
+        // Aynı büronun iki satırı: biri gönderilmiş, biri yanıtlanmış.
+        await infoRequest({});
+        await infoRequest({
+          emailTo: 'ayni-buro-2@example.test',
+          status: 'RESPONDED',
+          sentAt: new Date('2026-01-11T09:00:00.000Z'),
+          respondedAt: new Date('2026-01-12T09:00:00.000Z'),
+          responseNotes: 'AYNI-BURO-YANIT-NOTU',
+        });
+      });
+
+      // Dış büro satırı dosyaya bağlı kaldıkça üst düzey temizlik dosyayı silemez; önce o satır kalkar.
+      afterEach(cleanupOtherTenant);
+
+      it('olumlu: aynı büronun satırları zaman çizelgesinde ve sayımda aynen yer alır', async () => {
+        const timeline = await addressDiscoveryService.getResearchTimeline(tenantId, testCaseDebtor.id);
+        const clientInfo = timeline.filter((item) => item.type === 'CLIENT_INFO');
+        expect(clientInfo.map((item) => item.description)).toEqual([
+          'AYNI-BURO-YANIT-NOTU',
+          'E-posta gönderildi: ayni-buro-2@example.test',
+          'E-posta gönderildi: ayni-buro@example.test',
+        ]);
+        const status = await addressDiscoveryService.getResearchStatus(tenantId, testCaseDebtor.id);
+        expect(status.statistics.clientInfoRequests).toEqual({ total: 2, responded: 1 });
+      });
+
+      /** Bürosu dosyanın bürosundan FARKLI, ama bu dosyaya bağlı satır (kusur verisi). */
+      const foreignTenantRow = async () => {
+        await infoRequest({
+          tenantId: otherTenantId,
+          clientId: otherClient.id,
+          emailTo: 'diger-buro@example.test',
+          status: 'RESPONDED',
+          sentAt: new Date('2026-01-13T09:00:00.000Z'),
+          respondedAt: new Date('2026-01-14T09:00:00.000Z'),
+          responseNotes: 'DIGER-BURO-YANIT-NOTU',
+        });
+        // Ön koşul: bozuk satır gerçekten bu dosyaya bağlı.
+        expect(await prisma.clientInfoRequest.count({ where: { caseId: testCase.id } })).toBe(3);
+      };
+
+      it('olumsuz: bürosu dosyanın bürosundan farklı satır zaman çizelgesinde yer almaz', async () => {
+        await foreignTenantRow();
+        const timeline = await addressDiscoveryService.getResearchTimeline(tenantId, testCaseDebtor.id);
+        const flat = JSON.stringify(timeline);
+        expect(flat).not.toContain('diger-buro@example.test');
+        expect(flat).not.toContain('DIGER-BURO-YANIT-NOTU');
+        // Aynı büronun satırları değişmedi.
+        expect(timeline.filter((item) => item.type === 'CLIENT_INFO')).toHaveLength(3);
+        expect(flat).toContain('ayni-buro@example.test');
+        expect(flat).toContain('AYNI-BURO-YANIT-NOTU');
+      });
+
+      it('olumsuz: bürosu dosyanın bürosundan farklı satır araştırma durumu sayımına girmez', async () => {
+        await foreignTenantRow();
+        const status = await addressDiscoveryService.getResearchStatus(tenantId, testCaseDebtor.id);
+        expect(status.statistics.clientInfoRequests).toEqual({ total: 2, responded: 1 });
+      });
+
+      it('karşı örnek: dış büro bu dosya borçlusunu hiç okuyamaz (mevcut ret değişmedi)', async () => {
+        await expect(addressDiscoveryService.getResearchTimeline(otherTenantId, testCaseDebtor.id)).rejects.toThrow('Dosya borçlusu bulunamadı');
+        await expect(addressDiscoveryService.getResearchStatus(otherTenantId, testCaseDebtor.id)).rejects.toThrow();
+      });
+    });
   });
 
   // ============================================
