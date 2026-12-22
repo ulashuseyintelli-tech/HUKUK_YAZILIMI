@@ -22,6 +22,7 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG,
   CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG,
 } from '../client-financial-disclosure-activation';
+import { CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS } from '../client-financial-disclosure-publication.contract';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { PrismaService } from '../../../prisma/prisma.service';
 
@@ -64,6 +65,11 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
   const REISSUE_NOT_ALLOWED = 'DISCLOSURE_REISSUE_NOT_ALLOWED';
   const AUDIT_CANCELLED = 'CLIENT_FINANCIAL_DISCLOSURE_CANCELLED';
   const AUDIT_REISSUE = 'CLIENT_FINANCIAL_DISCLOSURE_REISSUE_CREATED';
+
+  // F09 R03 PR-4: onay zinciri adımları (talep / onay) artık kendi denetim kayıtlarını yazar. Bu dosyanın sınadığı
+  // gönderim / yayın / iptal kayıtları, zincir kayıtları ayıklanarak eskisiyle AYNI beklentiyle karşılaştırılır.
+  const CHAIN_ACTIONS: readonly string[] = Object.values(CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS);
+  const withoutChain = <T extends { action: string }>(rows: readonly T[]): T[] => rows.filter((row) => !CHAIN_ACTIONS.includes(row.action));
 
   const providerCalls: Array<{ to: string }> = [];
   const OK = (n: number) => ({ success: true, messageId: `smtp-ep-${n}`, provider: 'smtp', deliveryOutcome: 'ACCEPTED' });
@@ -540,7 +546,7 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
         if (state.version.status === 'CANCELLED') {
           expect(providerCalls).toHaveLength(0);
           expect(state.version).toMatchObject({ sendRequestedAt: null, providerMessageId: null, publishedAt: null });
-          expect(state.audits.map((a) => a.action)).toEqual([AUDIT_CANCELLED]);
+          expect(withoutChain(state.audits).map((a) => a.action)).toEqual([AUDIT_CANCELLED]);
         } else {
           expect(state.version.status).toBe('PUBLISHED');
           expect(providerCalls).toHaveLength(1);

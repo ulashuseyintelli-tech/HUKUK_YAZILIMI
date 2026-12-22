@@ -213,7 +213,8 @@ export class ClientFinancialDisclosureController {
     return this.approval.completeOfficeApproval({
       tenantId,
       disclosureVersionId,
-      approvalRequestId: body.approvalRequestId,
+      // F09 R03 PR-4: istemci talep kimliği göndermek zorunda değildir; servis sürümün kendi bağından çözer.
+      approvalRequestId: body?.approvalRequestId,
       approverUserId: actorUserId,
     });
   }

@@ -131,8 +131,12 @@ export interface OfficeDisclosureHistorySurface {
 
 export type OfficeDisclosureTimelineEventType =
   | 'VERSION_CREATED'
+  // F09 R03 PR-4: sürüm bir düzeltme taslağı olarak açıldıysa `VERSION_CREATED` yerine bu olay görünür.
+  | 'CORRECTION_DRAFT_CREATED'
   | 'OFFICE_APPROVAL_REQUESTED'
   | 'OFFICE_APPROVED'
+  // F09 R03 PR-4: içerik ve alıcı onayının istendiği an (alıcının seçildiği adım).
+  | 'CONTENT_APPROVAL_REQUESTED'
   | 'CONTENT_APPROVED'
   | 'SEND_REQUESTED'
   | 'PROVIDER_ACCEPTED'

@@ -128,6 +128,11 @@ export interface CreateDisclosureVersionInput {
    * Caller versiyon numarası VEREMEZ — sequence transaction içinde hesaplanır (§19).
    */
   readonly sendIdempotencyKey: string;
+  /**
+   * F09 R03 PR-4 — ilk sürümü hazırlayan büro kullanıcısı. YALNIZ denetim kaydı içindir; yetki kararı vermez
+   * (yetki çağıran komut servisindedir). Verilmezse denetim kaydı yazılmaz.
+   */
+  readonly actorUserId?: string;
 }
 
 export interface CreateDisclosureVersionResult {

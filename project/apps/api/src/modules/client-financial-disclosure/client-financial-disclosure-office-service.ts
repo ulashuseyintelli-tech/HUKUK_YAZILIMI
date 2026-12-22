@@ -29,6 +29,8 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS,
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
   CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES,
+  CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS,
+  CLIENT_FINANCIAL_DISCLOSURE_CHAIN_TIMELINE_AUDIT_ACTIONS,
 } from './client-financial-disclosure-publication.contract';
 import {
   createClientFinancialDisclosureRenderInput,
@@ -442,14 +444,33 @@ export class ClientFinancialDisclosureOfficeService {
         tenantId: scope.tenantId,
         entityType: CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
         entityId: version.id,
-        action: { in: Object.values(CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS) },
+        // F09 R03 PR-4: sürümü / taslağı açan ve içerik onayını isteyen kişi SINIFI için zincir eylemlerinin dar alt
+        // kümesi de okunur. Ofis onayı talebi, ofis onayı ve içerik onayı sürümün / talebin kendi damgalarından
+        // üretilmeye devam eder (çift olay olmasın diye o eylemler süzgece girmez).
+        action: { in: [...Object.values(CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS), ...CLIENT_FINANCIAL_DISCLOSURE_CHAIN_TIMELINE_AUDIT_ACTIONS] },
       },
       select: { action: true, createdAt: true, actorType: true, userId: true },
       orderBy: { createdAt: 'asc' },
     });
+    const isOfficeUser = (audit: { actorType: string | null; userId: string | null }) =>
+      audit.actorType === 'USER' && typeof audit.userId === 'string' && audit.userId.trim().length > 0;
 
+    // Sürümün açılış olayı TEK kalır ve zamanı sürümün kendi damgasıdır. Açılışın denetim kaydı varsa yalnız iki şey
+    // ondan gelir: kişi sınıfı (büro kullanıcısı / sistem) ve olayın düzeltme taslağı olup olmadığı. Kişi adı ya da
+    // kimliği yüzeye ÇIKMAZ (KI-230). Denetim kaydı olmayan (eski) sürüm bugünkü gibi `SYSTEM` görünür.
+    const creationActions: readonly string[] = [
+      CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.VERSION_CREATED,
+      CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.CORRECTION_CREATED,
+      CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.REISSUE_CREATED,
+    ];
+    const creation = audits.find((audit) => creationActions.includes(audit.action));
     const events: OfficeDisclosureTimelineEvent[] = [
-      { type: 'VERSION_CREATED', occurredAt: this.isoRequired(version.createdAt), actor: 'SYSTEM' },
+      {
+        type: creation?.action === CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.CORRECTION_CREATED
+          ? 'CORRECTION_DRAFT_CREATED' : 'VERSION_CREATED',
+        occurredAt: this.isoRequired(version.createdAt),
+        actor: creation && isOfficeUser(creation) ? 'OFFICE_USER' : 'SYSTEM',
+      },
     ];
     if (request) {
       events.push({
@@ -466,9 +487,7 @@ export class ClientFinancialDisclosureOfficeService {
     for (const audit of audits) {
       const type = this.auditEventType(audit.action);
       if (type) {
-        const actor = audit.actorType === 'USER' && typeof audit.userId === 'string' && audit.userId.trim().length > 0
-          ? 'OFFICE_USER' : 'SYSTEM';
-        events.push({ type, occurredAt: this.isoRequired(audit.createdAt), actor });
+        events.push({ type, occurredAt: this.isoRequired(audit.createdAt), actor: isOfficeUser(audit) ? 'OFFICE_USER' : 'SYSTEM' });
       }
     }
     events.sort((left, right) => left.occurredAt.localeCompare(right.occurredAt));
@@ -859,6 +878,7 @@ export class ClientFinancialDisclosureOfficeService {
       [CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.PUBLISHED]: 'PUBLISHED',
       [CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.REVERSED]: 'REVERSED',
       [CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SUPERSEDED]: 'SUPERSEDED',
+      [CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.CONTENT_APPROVAL_REQUESTED]: 'CONTENT_APPROVAL_REQUESTED',
     };
     return map[action] ?? null;
   }

@@ -147,7 +147,11 @@ export interface RequestOfficeApprovalInput {
 export interface CompleteOfficeApprovalInput {
   readonly tenantId: string;
   readonly disclosureVersionId: string;
-  readonly approvalRequestId: string;
+  /**
+   * F09 R03 PR-4 — İSTEĞE BAĞLI. Verilmezse talep, sürümün kendi bağından sunucuda çözülür; verilirse bu sürüme
+   * ait olduğu aynen doğrulanır.
+   */
+  readonly approvalRequestId?: string;
   readonly approverUserId: string;
 }
 
@@ -175,6 +179,10 @@ export interface DisclosureApprovalTransitionResult {
   readonly replayed: boolean;
   /** Yalnız ofis onayı adımlarında dolu. */
   readonly approvalRequestId?: string;
+  /**
+   * Ofis onayı talebi ve içerik onayı talebi sonucunda dolu (talep edenden bağımsız onaycı sayısı; yalnız bilgi).
+   * İçerik onayı talebinde, ofis onayını isteyenin kişi anahtarı yoksa sayım yapılamaz ve alan DÖNMEZ.
+   */
   readonly independentApproverCount?: number;
 }
 

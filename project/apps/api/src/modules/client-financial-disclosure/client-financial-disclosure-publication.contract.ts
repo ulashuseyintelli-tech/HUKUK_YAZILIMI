@@ -84,6 +84,38 @@ export type ClientFinancialDisclosureCancellableStatus =
 /** İptal gerekçesi büro içidir (yalnız denetim kaydına yazılır); üst sınır. */
 export const CLIENT_FINANCIAL_DISCLOSURE_CANCEL_REASON_MAX_LENGTH = 500;
 
+/**
+ * F09 R03 PR-4 (tercih 7) — MÜVEKKİLE GÖSTERİLEN gerekçenin (düzeltme gerekçesi ve geri alma gerekçesi; ikisi de
+ * `correctionReason` alanına yazılır ve portalda görünür) üst sınırı. TEK tanım: HTTP doğrulaması ve servis savunması
+ * bu sabiti kullanır; ofis ekranındaki sınır aynı değerdir. İptal gerekçesinden (büro içi) ayrı tutulur.
+ */
+export const CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH = 500;
+
+/**
+ * F09 R03 PR-4 — ONAY ZİNCİRİ denetim eylemleri (kim hazırladı / kim onaya gönderdi / kim onayladı / alıcıyı kim seçti).
+ * BİLEREK `CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS` nesnesinin dışındadır: ofis zaman çizelgesi ofis onayı talebi,
+ * ofis onayı ve içerik onayı olaylarını sürümün / talebin kendi damgalarından üretir; bu eylemler o süzgece girseydi
+ * aynı olay iki kez görünürdü. Çizelge bu nesneden yalnız aşağıdaki `..._TIMELINE_AUDIT_ACTIONS` alt kümesini okur.
+ * `CORRECTION_CREATED` ve `REISSUE_CREATED` değerleri yazar servisinin öteden beri yazdığı dizelerle AYNIDIR.
+ */
+export const CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS = {
+  VERSION_CREATED: 'CLIENT_FINANCIAL_DISCLOSURE_VERSION_CREATED',
+  CORRECTION_CREATED: 'CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_CREATED',
+  REISSUE_CREATED: 'CLIENT_FINANCIAL_DISCLOSURE_REISSUE_CREATED',
+  OFFICE_APPROVAL_REQUESTED: 'CLIENT_FINANCIAL_DISCLOSURE_OFFICE_APPROVAL_REQUESTED',
+  OFFICE_APPROVED: 'CLIENT_FINANCIAL_DISCLOSURE_OFFICE_APPROVED',
+  CONTENT_APPROVAL_REQUESTED: 'CLIENT_FINANCIAL_DISCLOSURE_CONTENT_APPROVAL_REQUESTED',
+  CONTENT_APPROVED: 'CLIENT_FINANCIAL_DISCLOSURE_CONTENT_APPROVED',
+} as const;
+
+/** Zaman çizelgesinin okuduğu zincir eylemleri: sürümü / taslağı açan kişi sınıfı ve içerik onayı talebi. */
+export const CLIENT_FINANCIAL_DISCLOSURE_CHAIN_TIMELINE_AUDIT_ACTIONS = [
+  CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.VERSION_CREATED,
+  CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.CORRECTION_CREATED,
+  CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.REISSUE_CREATED,
+  CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.CONTENT_APPROVAL_REQUESTED,
+] as const;
+
 /** 403 — yetkilendirme / production-hazırlık reddi. */
 export const CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_AUTHORIZATION_ERROR_CODES = [
   'DISCLOSURE_PUBLICATION_NOT_ELIGIBLE',
