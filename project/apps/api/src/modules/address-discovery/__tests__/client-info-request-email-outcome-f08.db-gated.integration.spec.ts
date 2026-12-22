@@ -15,7 +15,7 @@
  */
 import { Logger } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -555,7 +555,8 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
     });
 
     it('pasifleştirme kuyruktayken bağlantı üretimi kilitlenmez: talep tamamlanır, pasifleştirme ardından biter', async () => {
-      // Bağlantı üretimi ayrı bağlantıda kendi işlemini açar ve AYNI müvekkil satırını FOR SHARE ile ister.
+      // Bağlantı üretimi (G-1'den beri aynı işlemde) müvekkil satırını yeniden FOR SHARE ile ister; kuyruktaki
+      // pasifleştirme bunu bekletmemelidir.
       const hold = gate();
       const realCreate = intakeLink.createForClientWorkspace.bind(intakeLink);
       const createSpy = jest.spyOn(intakeLink, 'createForClientWorkspace').mockImplementationOnce(async (...args: any[]) => {
@@ -610,6 +611,123 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
         expect(await requests()).toEqual([]);
         expect(await sideRecords()).toEqual({ notifications: 0, notes: 0 });
       });
+    });
+  });
+
+  // FINAL-R01 G-1 — form bağlantılı elle talep, işlemi bir havuz bağlantısını tutarken İKİNCİ bağlantı istemez.
+  // Önceki kusur: bağlantı üretimi (ve başarısız gönderimde iptal) işlem açıkken kendi işlemini açıyordu; eşzamanlı
+  // talep sayısı havuz boyutuna ulaşınca hepsi P2028 ile düşüyordu. Ölçüm küçük havuzlu ayrı istemciyle yapılır.
+  describe('FINAL-R01 G-1 — küçük havuzda form bağlantılı talep', () => {
+    const withPool = async (
+      limit: number,
+      run: (pooled: { db: PrismaClient; service: ClientInfoRequestService; intakeLink: ClientIntakeLinkService }) => Promise<void>,
+    ) => {
+      const url = new URL(TEST_DATABASE_URL!);
+      url.searchParams.set('connection_limit', String(limit));
+      const db = new PrismaClient({ datasources: { db: { url: url.toString() } } });
+      await db.$connect();
+      try {
+        const audit = new AuditService(db as unknown as PrismaService);
+        const pooledLinks = new ClientIntakeLinkService(
+          db as unknown as PrismaService, (intakeLink as any).dispatcher, (intakeLink as any).office, audit,
+        );
+        const pooledService = new ClientInfoRequestService(
+          db as unknown as PrismaService, (service as any).emailProvider, audit, (service as any).officeApproval, pooledLinks,
+        );
+        await run({ db, service: pooledService, intakeLink: pooledLinks });
+      } finally {
+        await db.$disconnect();
+      }
+    };
+    const linked = () => ({ ...base(), attachIntakeLink: true }) as any;
+    const revokeAudits = () => prisma.auditLog.count({ where: { tenantId, action: 'CLIENT_INTAKE_LINK_REVOKE' } });
+
+    it('havuz 3 + aynı anda 3 bağlantılı talep: üçü de tamamlanır (e-posta 3, kayıt 3, bağlantı 3 ACTIVE)', async () => {
+      await withPool(3, async pooled => {
+        // Üç işlemin ÜÇÜ DE açıkken bağlantı üretimine geçilir: havuzda boş bağlantı kalmadığı an, zamanlamaya bağlı olmadan.
+        let arrived = 0;
+        let openAll!: () => void;
+        const allArrived = new Promise<void>(resolve => { openAll = resolve; });
+        const realCreate = pooled.intakeLink.createForClientWorkspace.bind(pooled.intakeLink) as any;
+        jest.spyOn(pooled.intakeLink, 'createForClientWorkspace').mockImplementation(async (...args: any[]) => {
+          arrived += 1;
+          if (arrived === 3) openAll();
+          await allArrived;
+          return realCreate(...args);
+        });
+        const results = await Promise.allSettled([1, 2, 3].map(() => pooled.service.createRequest(tenantId, linked(), actor())));
+        expect(results.map(result => (result.status === 'rejected' ? (result.reason?.code ?? String(result.reason)) : 'ok'))).toEqual(['ok', 'ok', 'ok']);
+      });
+      expect(sent).toHaveLength(3);
+      expect(await requests()).toHaveLength(3);
+      expect((await links()).map(link => link.status)).toEqual(['ACTIVE', 'ACTIVE', 'ACTIVE']);
+    });
+
+    it('havuz 1: tek bağlantılı talep tamamlanır; e-postadaki bağlantı kayıttaki ACTIVE bağlantıdır', async () => {
+      let result: any;
+      await withPool(1, async pooled => { result = await pooled.service.createRequest(tenantId, linked(), actor()); });
+      expect(result).toMatchObject({ status: 'SENT', emailSent: true, intakeLinkId: expect.any(String) });
+      const rawToken = /\/intake\/([^\s"<]+)/.exec(sent[0].text)![1];
+      expect(await prisma.clientIntakeLink.findMany({ where: { tenantId }, select: { id: true, status: true, tokenHash: true } })).toEqual([
+        { id: result.intakeLinkId, status: 'ACTIVE', tokenHash: createHash('sha256').update(rawToken).digest('hex') },
+      ]);
+    });
+
+    it.each([
+      ['kesin ret', { success: false, deliveryOutcome: 'REJECTED' } as ProviderResult, 'CLIENT_INFO_REQUEST_EMAIL_FAILED'],
+      ['belirsiz yanıt', { success: false, deliveryOutcome: 'INDETERMINATE' } as ProviderResult, 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE'],
+    ])('havuz 1, %s: 503 ve bağlantı İPTAL — iptal de işlem açıkken ikinci bağlantı istemez', async (_label, result, reasonCode) => {
+      providerResult = result;
+      await withPool(1, async pooled => {
+        const { status, body } = await rejects(pooled.service.createRequest(tenantId, linked(), actor()));
+        expect(status).toBe(503);
+        expect(body).toMatchObject({ reasonCode, intakeLinkRevoked: true });
+      });
+      expect(await requests()).toEqual([]);
+      expect(await links()).toEqual([{ id: expect.any(String), status: 'REVOKED' }]);
+      expect(await revokeAudits()).toBe(1);
+    });
+
+    it('havuz 1, e-posta gitti ama işlem tamamlanamadı: 503 "gönderildi ama kaydedilemedi"; e-postadaki bağlantı İPTAL olarak durur', async () => {
+      await withPool(1, async pooled => {
+        const realTransaction = pooled.db.$transaction.bind(pooled.db) as any;
+        jest.spyOn(pooled.db, '$transaction').mockImplementationOnce(((run: any, options: any) =>
+          realTransaction(async (tx: any) => {
+            await run(tx);
+            throw new Error('sentetik: işlem tamamlanamadı');
+          }, options)) as any);
+        const { status, body } = await rejects(pooled.service.createRequest(tenantId, linked(), actor()));
+        expect(status).toBe(503);
+        expect(body).toMatchObject({ reasonCode: 'CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED', intakeLinkRevoked: true });
+      });
+      expect(sent).toHaveLength(1);
+      expect(await requests()).toEqual([]);
+      const rawToken = /\/intake\/([^\s"<]+)/.exec(sent[0].text)![1];
+      expect(await prisma.clientIntakeLink.findMany({ where: { tenantId }, select: { status: true, tokenHash: true, createdById: true } })).toEqual([
+        { status: 'REVOKED', tokenHash: createHash('sha256').update(rawToken).digest('hex'), createdById: actorId },
+      ]);
+      expect(await revokeAudits()).toBe(1);
+    });
+
+    it('veritabanı yazım hatası (gerçek PostgreSQL hatası): kayıt 0, bağlantı İPTAL, neden kodu aynı', async () => {
+      await withPool(1, async pooled => {
+        const realTransaction = pooled.db.$transaction.bind(pooled.db) as any;
+        jest.spyOn(pooled.db, '$transaction').mockImplementationOnce(((run: any, options: any) =>
+          realTransaction((tx: any) => {
+            const realCreate = tx.clientInfoRequest.create.bind(tx.clientInfoRequest);
+            // Var olmayan dosya kimliği → yabancı anahtar ihlali: işlem PostgreSQL tarafında "aborted" duruma düşer.
+            jest.spyOn(tx.clientInfoRequest, 'create').mockImplementationOnce(((args: any) =>
+              realCreate({ ...args, data: { ...args.data, caseId: 'olmayan-dosya' } })) as any);
+            return run(tx);
+          }, options)) as any);
+        const { status, body } = await rejects(pooled.service.createRequest(tenantId, linked(), actor()));
+        expect(status).toBe(503);
+        expect(body).toMatchObject({ reasonCode: 'CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED', intakeLinkRevoked: true });
+      });
+      expect(sent).toHaveLength(1);
+      expect(await requests()).toEqual([]);
+      expect(await links()).toEqual([{ id: expect.any(String), status: 'REVOKED' }]);
+      expect(await revokeAudits()).toBe(1);
     });
   });
 

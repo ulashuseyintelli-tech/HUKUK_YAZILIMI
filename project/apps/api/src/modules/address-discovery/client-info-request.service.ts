@@ -48,6 +48,20 @@ function safeErrorCodeForLog(value: unknown): string {
  */
 class AutoInfoRequestAlreadyExists extends Error {}
 
+type AttemptIntakeLink = Awaited<ReturnType<ClientIntakeLinkService['createForClientWorkspace']>>;
+
+/**
+ * Bilgi talebi girişiminin işlem DIŞINDA da bilinmesi gereken durumu (işlem geri alınsa bile sonuç doğru bildirilir).
+ * `intakeLink` ham jetonu yalnız bellekte taşır; günlüğe / yanıta / kayda yazılmaz.
+ */
+interface InfoRequestAttempt {
+  /** Sağlayıcı e-postayı kabul etti (geri alınamaz). */
+  accepted: boolean;
+  /** Sağlayıcı kabul ETMEDİ: kesin ret ya da belirsiz sonuç. */
+  sendFailure?: 'failed' | 'indeterminate';
+  intakeLink?: AttemptIntakeLink;
+}
+
 export interface ClientInfoRequestActionScope {
   clientId?: string;
   caseId?: string;
@@ -93,15 +107,24 @@ export class ClientInfoRequestService {
   /**
    * F08 R03 PR-2 (§3.4): talep kaydı oluşmadıysa bu girişimde üretilen form bağlantısı yaşamaz.
    * İptal hatası asıl sonucu maskelemez; sonuç çağırana bildirilir.
+   *
+   * FINAL-R01 G-1: YALNIZ bilgi talebi işlemi kapandıktan SONRA çağrılır (işlem açıkken ikinci havuz bağlantısı
+   * istenmez). Bağlantı o işlemde yazıldığı için işlem geri alındıysa satır yoktur ve bağlantı zaten yaşamaz;
+   * e-postayla gitmiş olabilecek bağlantının izi kalsın diye satır iptal edilmiş olarak yazılır.
    */
   private async revokeAttemptIntakeLink(
     tenantId: string,
-    intakeLinkId: string | undefined,
+    intakeLink: AttemptIntakeLink | undefined,
     actorUserId: string | null,
   ): Promise<'none' | 'revoked' | 'revoke_failed'> {
-    if (!intakeLinkId || !actorUserId) return 'none';
+    if (!intakeLink || !actorUserId) return 'none';
     try {
-      await this.intakeLink.revoke(tenantId, intakeLinkId, actorUserId);
+      try {
+        await this.intakeLink.revoke(tenantId, intakeLink.link.id, actorUserId);
+      } catch (e) {
+        if (!(e instanceof NotFoundException)) throw e;
+        await this.intakeLink.recordRolledBackLinkAsRevoked(tenantId, actorUserId, intakeLink);
+      }
       return 'revoked';
     } catch (e: any) {
       this.logger.error(`Talep kaydi olusmayan girisimin form baglantisi iptal edilemedi: ${e?.message}`);
@@ -298,21 +321,28 @@ export class ClientInfoRequestService {
     // bekler ya da burada güncel (pasif) değer okunur. "Önce gönder, sonra yaz" sırası ve üç neden kodu aynıdır.
     // Sağlayıcı kabulü işlemle geri ALINAMAZ: kabulden sonra kayıt yazılamaz ya da işlem tamamlanamazsa sonuç
     // "gönderildi ama kaydedilemedi" olarak bildirilir (aşağıdaki catch).
-    const attempt: { accepted: boolean; intakeLinkId?: string } = { accepted: false };
-    let committed: Awaited<ReturnType<ClientInfoRequestService['createRequestInTransaction']>>;
+    // FINAL-R01 G-1: form bağlantısı da BU işlemde yazılır; iptali ve hata yanıtı işlem kapandıktan sonra yürür.
+    // İşlem gövdesi `null` dönerse talep kaydı yoktur ama işlem tamamlanır: bağlantı satırı kalıcılaşır ve iptal edilir.
+    const attempt: InfoRequestAttempt = { accepted: false };
+    let committed: Awaited<ReturnType<ClientInfoRequestService['createRequestInTransaction']>> = null;
     try {
       committed = await this.prisma.$transaction(
         tx => this.createRequestInTransaction(tx, tenantId, dto, actorUserId, attempt, autoTripleGuard),
         { timeout: 60_000 },
       );
     } catch (e: any) {
-      if (!attempt.accepted) throw e;
+      // Sağlayıcı sonucu belliyse (kabul / ret / belirsiz) işlem hatası onu maskelemez; sonuç aşağıda bildirilir.
+      if (!attempt.accepted && !attempt.sendFailure) throw e;
+      if (attempt.accepted) this.logger.error(`E-posta gonderildi ancak talep kaydi olusturulamadi: ${e?.message}`);
+      else this.logger.error(`Basarisiz gonderimin islemi kapatilamadi: ${safeErrorCodeForLog(e?.code)}`);
+    }
+
+    if (!committed) {
+      // F08 R03 PR-2 (§3.4): talep kaydı yok → bu girişimin form bağlantısı da yaşamaz.
+      const linkOutcome = await this.revokeAttemptIntakeLink(tenantId, attempt.intakeLink, actorUserId);
+      if (attempt.sendFailure) throw ClientInfoRequestService.sendFailureException(attempt.sendFailure, linkOutcome);
       // E-POSTA GITTI ama kayit yazilamadi — UCUNCU ve AYRI durum. Kullaniciya "gonderilmedi"
       // DENMEZ (yanlis olurdu ve mukerrer gonderime yol acardi); tekrar gondermemesi soylenir.
-      this.logger.error(`E-posta gonderildi ancak talep kaydi olusturulamadi: ${e?.message}`);
-      // F08 R03 PR-2 (§3.4): talep kaydı yokken e-postadaki form bağlantısı da yaşamaz; kullanıcıya
-      // alıcıyla teyit etmesi söylenir.
-      const linkOutcome = await this.revokeAttemptIntakeLink(tenantId, attempt.intakeLinkId, actorUserId);
       throw new ServiceUnavailableException({
         message:
           `Bilgi talebi e-postası GÖNDERİLDİ ancak talep kaydı oluşturulamadı. Tekrar göndermeyin; alıcıyla teyit edin ve sistem yöneticisine bildirin.${ClientInfoRequestService.intakeLinkOutcomeText(linkOutcome)}`,
@@ -385,17 +415,41 @@ export class ClientInfoRequestService {
     };
   }
 
+  /** Sağlayıcı kabul etmedi: kesin ret ile belirsiz sonuç ayrı neden koduyla bildirilir (çağıran: createRequestUnchecked). */
+  private static sendFailureException(
+    sendOutcome: 'failed' | 'indeterminate',
+    linkOutcome: 'none' | 'revoked' | 'revoke_failed',
+  ): ServiceUnavailableException {
+    const linkText = ClientInfoRequestService.intakeLinkOutcomeText(linkOutcome);
+    const linkFields = linkOutcome === 'none' ? {} : { intakeLinkRevoked: linkOutcome === 'revoked' };
+    return new ServiceUnavailableException(
+      sendOutcome === 'failed'
+        ? {
+            message: `Bilgi talebi e-postası gönderilemedi; talep kaydı oluşturulmadı.${linkText}`,
+            reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED',
+            ...linkFields,
+          }
+        : {
+            ...linkFields,
+            message:
+              `Bilgi talebi e-postasının gönderim sonucu DOĞRULANAMADI; talep kaydı oluşturulmadı ve otomatik tekrar gönderim YAPILMADI. E-posta iletilmiş olabilir — tekrar denemeden önce alıcıyla teyit edin.${linkText}`,
+            reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE',
+          },
+    );
+  }
+
   /**
    * Bilgi talebi işlem gövdesi — yetki KARARI YOKTUR; yalnız `createRequestUnchecked()` çağırır.
-   * Okumalar ve talep kaydı `tx` ile yapılır. Form bağlantısı üretimi / iptali mevcut bağlantı servisinin kendi
-   * işleminde kalır: bağlantı bu işlem geri alınsa da görünür olmalı ki iptal edilebilsin (§3.4).
+   * Bütün okuma ve yazımlar (form bağlantısı DAHİL) `tx` ile yapılır: işlem açıkken ikinci havuz bağlantısı istenmez.
+   * `null` = talep kaydı oluşmadı (nedeni `attempt` taşır); işlem yine tamamlanır ki bağlantı satırı kalıcı olsun ve
+   * çağıran onu iptal edebilsin (§3.4).
    */
   private async createRequestInTransaction(
     tx: Prisma.TransactionClient,
     tenantId: string,
     dto: CreateClientInfoRequestDto,
     actorUserId: string | null,
-    attempt: { accepted: boolean; intakeLinkId?: string },
+    attempt: InfoRequestAttempt,
     autoTripleGuard: boolean,
   ) {
     if (autoTripleGuard) {
@@ -496,11 +550,12 @@ export class ClientInfoRequestService {
           expiresAt: dto.intakeExpiresAt ?? ClientInfoRequestService.defaultIntakeExpiry(),
           maxUses: dto.intakeMaxUses,
         },
+        tx,
       );
       intakeUrl = created.intakeUrl;
       intakeExpiresAt = created.link.expiresAt ?? null;
       intakeLinkId = created.link.id;
-      attempt.intakeLinkId = intakeLinkId;
+      attempt.intakeLink = created;
     }
 
     // E-posta şablonu verilerini hazırla
@@ -598,24 +653,8 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       // Basarisiz komut audit URETMEZ (primitive sozlesmesi) ve kalici kayit OLUSMAZ.
       // FINAL-R01 B07: ham saglayici iletisi (`emailError`) gunluge yazilmaz; yalniz hata kodu.
       this.logger.warn(`E-posta gönderilemedi (${sendOutcome}): ${safeErrorCodeForLog(emailErrorCode)}`);
-      // F08 R03 PR-2 (§3.4): talep kaydı yok → bu girişimin form bağlantısı da yaşamaz.
-      const linkOutcome = await this.revokeAttemptIntakeLink(tenantId, intakeLinkId, actorUserId);
-      const linkText = ClientInfoRequestService.intakeLinkOutcomeText(linkOutcome);
-      const linkFields = linkOutcome === 'none' ? {} : { intakeLinkRevoked: linkOutcome === 'revoked' };
-      throw new ServiceUnavailableException(
-        sendOutcome === 'failed'
-          ? {
-              message: `Bilgi talebi e-postası gönderilemedi; talep kaydı oluşturulmadı.${linkText}`,
-              reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED',
-              ...linkFields,
-            }
-          : {
-              ...linkFields,
-              message:
-                `Bilgi talebi e-postasının gönderim sonucu DOĞRULANAMADI; talep kaydı oluşturulmadı ve otomatik tekrar gönderim YAPILMADI. E-posta iletilmiş olabilir — tekrar denemeden önce alıcıyla teyit edin.${linkText}`,
-              reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE',
-            },
-      );
+      attempt.sendFailure = sendOutcome;
+      return null;
     }
 
     // Gonderim DOGRULANDI → kalici kayit simdi olusur; `sentAt` gercek gonderim anidir.
@@ -623,7 +662,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     // kaydedilemedi" olarak bildirilir; sağlayıcı kabulü geri alınamaz.
     attempt.accepted = true;
     const sentAt = new Date();
-    const request = await tx.clientInfoRequest.create({
+    const writeRequest = () => tx.clientInfoRequest.create({
       data: {
         tenantId,
         caseId: dto.caseId,
@@ -641,8 +680,18 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
         debtor: { select: { id: true, name: true } },
       },
     });
+    if (!intakeLinkId) return { request: await writeRequest(), emailTo, emailSubject, debtor, client, intakeLinkId };
 
-    return { request, emailTo, emailSubject, debtor, client, intakeLinkId };
+    // FINAL-R01 G-1: bağlantı satırı aynı işlemdedir. Kayıt yazılamazsa yalnız kayıt adımı geri alınır; bağlantı satırı
+    // kalıcı olur ve çağıran onu mevcut iptal yoluyla (denetim kaydıyla) iptal eder.
+    await tx.$executeRaw`SAVEPOINT client_info_request_record`;
+    try {
+      return { request: await writeRequest(), emailTo, emailSubject, debtor, client, intakeLinkId };
+    } catch (e: any) {
+      this.logger.error(`E-posta gonderildi ancak talep kaydi olusturulamadi: ${e?.message}`);
+      await tx.$executeRaw`ROLLBACK TO SAVEPOINT client_info_request_record`;
+      return null;
+    }
   }
 
   /**
