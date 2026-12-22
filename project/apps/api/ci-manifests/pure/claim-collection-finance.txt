@@ -257,6 +257,8 @@ src/modules/expense-request/__tests__/expense-gate-overdue.spec.ts
 src/modules/expense-request/__tests__/expense-overdue-eligibility.spec.ts
 #   F07 R03 PR-3: gonderim / hatirlatma sonucu (yeni gonderim ayrimi, durum korunmasi, cozulemeyen sablon alani, hatirlatma kaniti / kalan / sayac) (saf).
 src/modules/expense-request/__tests__/expense-send-result-f07.spec.ts
+#   F07 R03 PR-4: masraf talebi <-> gorev bagi; takip / gonderim hatasi anahtarlari, otomatik kapanabilir durum suzgeci (bos inceleme durumu dali) (saf).
+src/modules/expense-request/__tests__/expense-task-link.spec.ts
 src/modules/expense-request/__tests__/expense-notification-dispatcher-migration.spec.ts
 src/modules/expense-request/__tests__/expense-request-controller-cpe.spec.ts
 src/modules/expense-request/expense-calculator.spec.ts

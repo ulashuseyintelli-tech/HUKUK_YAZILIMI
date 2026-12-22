@@ -69,7 +69,7 @@ function makeService(
       const id = where.details?.equals;
       return (id ? deliveries.has(id) : deliveries.size > 0) ? { action: 'EMAIL_SENT' } : null;
     }) },
-    task: { create: taskCreate },
+    task: { create: taskCreate, updateMany: jest.fn().mockResolvedValue({ count: 0 }), findFirst: jest.fn().mockResolvedValue(null) },
   };
   let serial: Promise<unknown> = Promise.resolve();
   const prisma: any = {

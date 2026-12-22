@@ -12,7 +12,10 @@ import { ConflictException } from '@nestjs/common';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
 import { decideOverdueEligibility } from './expense-overdue-eligibility';
 import { hasRecordedExpenseSend } from './expense-send-evidence';
-import { expenseOverdueTaskKey, expenseOverdueTaskKeyPrefix, nextExpenseOverdueTaskSequence, openExpenseOverdueTaskWhere } from './expense-task-link';
+import {
+  closableExpenseEmailNotSentTaskWhere, expenseOverdueTaskKey, expenseOverdueTaskKeyPrefix, expenseSentFollowupTaskKey, expenseTaskAutoCloseData,
+  nextExpenseOverdueTaskSequence, openExpenseOverdueTaskWhere,
+} from './expense-task-link';
 // F07 R03 PR-3: gönderim / hatırlatma sonucunun adlandırılması ve 3a onay eyleminin kodu (yalnız okuma).
 import { EXPENSE_SEND_ACTION } from '@/modules/client-notification/expense-send-approval.service';
 import {
@@ -473,11 +476,22 @@ export class ExpenseNotificationService {
       await this.prisma.$transaction(async (tx) => {
         // New approved business content gets its own truthful delivery trace; transport replay does not.
         await lockExpenseRequest(tx, tenantId, requestId);
+        // F07 R03 PR-4 (§3.8): gönderim hatası görevi YALNIZ gerçek gönderim kanıtıyla (kalıcı SENT + bildirim kimliği) kapanır.
+        // Yalnız bu talebin, aynı büro ve dosyadaki AÇIK görevi; kullanıcının kapattığı / iptal ettiği görev değişmez (0 satır
+        // hata değildir). Kayıtlı teslime denk gelen tekrar çağrı da aynı koşullu yazımı yapar (idempotent).
+        await tx.task.updateMany({
+          where: closableExpenseEmailNotSentTaskWhere(tenantId, { id: requestId, caseId: request.caseId }),
+          data: expenseTaskAutoCloseData(now),
+        });
         const existingDelivery = await tx.expenseAuditLog.findFirst({ where: {
           expenseRequestId: requestId, action: 'EMAIL_SENT', details: { path: ['notificationId'], equals: dispatch.notificationId },
         } });
         if (existingDelivery) return;
-        const previousDelivery = await tx.expenseAuditLog.findFirst({ where: { expenseRequestId: requestId, action: 'EMAIL_SENT' } });
+        // F07 R03 PR-4: takip görevi talebe üretici anahtarıyla bağlıdır. Anahtar bütün görevlerde tekildir (büro süzgeci
+        // tekilliği daraltamaz); bu talebin anahtarını taşıyan görev zaten varsa ikincisi açılmaz.
+        const followupTaskKey = expenseSentFollowupTaskKey(requestId);
+        const previousDelivery = await tx.expenseAuditLog.findFirst({ where: { expenseRequestId: requestId, action: 'EMAIL_SENT' } })
+          ?? await tx.task.findFirst({ where: { dedupeKey: followupTaskKey }, select: { id: true } });
         const sendTrace = {
           sentAt: now,
           sentVia: 'EMAIL',
@@ -520,6 +534,7 @@ export class ExpenseNotificationService {
             caseId: request.caseId,
             title: `Masraf Takibi - ${request.case.fileNumber}`,
             description: `${formattedTotal} TL masraf talebi müvekkile gönderildi. Ödeme takibi yapılmalı.\n\nGönderim: ${formattedDate}`,
+            dedupeKey: followupTaskKey,
             status: 'PENDING',
             priority: 'MEDIUM',
             createdById: userId === 'system' ? null : userId,
