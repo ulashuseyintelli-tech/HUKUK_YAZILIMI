@@ -29,6 +29,23 @@ if (process.env.CI && !TEST_DATABASE_URL) {
 }
 const describeWithDatabase = TEST_DATABASE_URL ? describe : describe.skip;
 
+/**
+ * FINAL-R01 B15-5 — HTML gövdenin GÖRÜNÜR metni (test yardımcısı).
+ * Kapsayıcının paragrafları sırayla döner: satır kırılımı satır sonuna çevrilir, etiketler sökülür, kaçış BİR KEZ
+ * çözülür (`&amp;` en son). Kapsayıcıda paragraf DIŞINDA içerik (başlık, kutu, imza) varsa `outside` doludur.
+ */
+function visibleHtmlBody(html: string): { paragraphs: string[]; outside: string; hrefs: string[] } {
+  const decode = (value: string) =>
+    value.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+  const container = /<div class="container">([\s\S]*)<\/div>\s*<\/body>/.exec(html)?.[1] ?? '<<kapsayıcı yok>>';
+  const paragraph = /<p\b[^>]*>([\s\S]*?)<\/p>/g;
+  return {
+    paragraphs: [...container.matchAll(paragraph)].map(match => decode(match[1].replace(/<br\s*\/?>\n/g, '\n').replace(/<[^>]+>/g, ''))),
+    outside: container.replace(paragraph, '').trim(),
+    hrefs: [...html.matchAll(/href="([^"]*)"/g)].map(match => decode(match[1])),
+  };
+}
+
 type ProviderResult = { success: boolean; deliveryOutcome?: 'ACCEPTED' | 'REJECTED' | 'INDETERMINATE'; errorMessage?: string; errorCode?: string };
 
 describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (gerçek PostgreSQL)', () => {
@@ -179,6 +196,50 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       expect(sent[0].html).toContain('Borçlu Bilgi Talebi');
       expect(sent[0].html).toContain('Sentetik &lt;b&gt;Muvekkil&lt;/b&gt;');
       expect(sent[0].html).not.toContain('<b>Muvekkil</b>');
+    });
+  });
+
+  // FINAL-R01 B15-5 — gerçek gönderim yolunda (servisin sağlayıcıya verdiği yük) TAM EŞİTLİK. Önceki testler HTML
+  // için yalnız "içerir / içermez" denetliyordu.
+  describe('FINAL-R01 B15-5 — HTML / düz metin eşliği (tam eşitlik)', () => {
+    const edited = 'Sayın müvekkilimiz,\n\nSentetik <metin> & "özel" \'tek\' karakterler\n  girintili satır';
+
+    it('bağlantısız: gönderilen HTML\'in görünür metni düz metne ve kayda EŞİTTİR; başka içerik yoktur', async () => {
+      await service.createRequest(tenantId, { ...base(), emailBody: edited }, actor());
+      expect(sent).toHaveLength(1);
+      const body = visibleHtmlBody(sent[0].html);
+      expect(sent[0].text).toBe(edited);
+      expect(body.paragraphs).toEqual([sent[0].text]);
+      expect(body.outside).toBe('');
+      expect(body.hrefs).toEqual([]);
+      expect((await requests())[0].emailBody).toBe(edited);
+    });
+
+    it('bağlantılı: düzenlenen metin birebir; AYNI adres ve AYNI son tarih iki biçimde de vardır; varsayılan şablon cümlesi yoktur', async () => {
+      await service.createRequest(tenantId, { ...base(), emailBody: edited, attachIntakeLink: true } as any, actor());
+      expect(sent).toHaveLength(1);
+      const link = await prisma.clientIntakeLink.findFirstOrThrow({ where: { tenantId }, select: { expiresAt: true } });
+      const deadline = link.expiresAt!.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+      const intro = 'Bilgileri güvenli formumuz üzerinden iletebilirsiniz:';
+      const url = /https:\/\/form\.example\.test\/intake\/\S+/.exec(sent[0].text)?.[0];
+      expect(url).toBeTruthy();
+      expect(sent[0].text).toBe(`${edited}\n\n${intro}\n${url}\n(Bağlantı ${deadline} tarihine kadar geçerlidir.)`);
+      const body = visibleHtmlBody(sent[0].html);
+      expect(body.paragraphs).toEqual([edited, intro, 'Bilgi Formunu Aç', `Bağlantı ${deadline} tarihine kadar geçerlidir.`]);
+      expect(body.outside).toBe('');
+      expect(body.hrefs).toEqual([url]);
+      for (const templateOnly of ['Borçlu Bilgi Talebi', 'Tarafınız adına başlatılan icra dosyasında', 'Saygılarımızla']) {
+        expect(sent[0].html).not.toContain(templateOnly);
+        expect(sent[0].text).not.toContain(templateOnly);
+      }
+    });
+
+    it('karşı örnek: metin düzenlenmediyse varsayılan şablon gider — eşitlik yalnız düzenlenen metin için geçerlidir', async () => {
+      await service.createRequest(tenantId, base() as any, actor());
+      const body = visibleHtmlBody(sent[0].html);
+      expect(body.outside).not.toBe(''); // başlık / bilgi kutusu / imza
+      expect(sent[0].html).toContain('Borçlu Bilgi Talebi');
+      expect(sent[0].text).toContain('Tarafınız adına başlatılan icra dosyasında');
     });
   });
 
