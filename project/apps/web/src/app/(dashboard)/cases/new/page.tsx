@@ -1533,6 +1533,16 @@ export default function NewCasePage() {
       const refreshed = clientsRes.data?.data;
       if (!Array.isArray(refreshed)) throw new Error("Müvekkil listesi okunamadı");
       setExistingClients(refreshed);
+      // İnceleme sonrası (T-01): kayıt SEÇİLİ karttan yapıldıysa karttaki kopya da aynı kimlikli taze liste satırıyla
+      // eşitlenir (rehberden çıkarıp yeniden eklemenin vereceği değerler). Mevcut müvekkilde dosya açılışı yalnız
+      // kimliği (id) kullanır; diğer alanlar gösterim / önizleme içindir. Kopyaya özgü alan (liste satırında olmayan,
+      // ör. adres) korunur. "Yeni" işaretli kopyanın alanları sunucuya gönderildiği için o kopya EZİLMEZ; kayıt taze
+      // listede yoksa kopya olduğu gibi kalır.
+      setCreditors(prev => prev.map(c => {
+        if (!c.id || c.isNew) return c;
+        const fresh = refreshed.find((row: any) => row?.id === c.id);
+        return fresh ? { ...c, ...fresh, isNew: false } : c;
+      }));
     } catch (refreshErr: any) {
       alert(`Müvekkil bilgileri güncellendi, ancak liste yenilenemedi: ${refreshErr?.message || "Bilinmeyen hata"}`);
     }

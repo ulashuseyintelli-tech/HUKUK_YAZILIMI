@@ -2,12 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import NewCasePage from '../page';
 import { api } from '@/lib/api';
-import { saveCaseWizardDraftState } from '@/lib/case-wizard-draft';
+import { loadCaseWizardDraftState, saveCaseWizardDraftState } from '@/lib/case-wizard-draft';
 
 // FINAL-R01 B15-7 — dosya açma sihirbazı: müvekkil penceresinde kayıt başarılı olunca müvekkil
 // rehberi listesi YENİDEN okunur ve satır yeni değeri gösterir. Kusur: pencere yalnız kapanıyor,
 // rehber satırı eski değeri göstermeye devam ediyordu. Kayıt reddedilirse (409 sürüm çakışması)
 // liste okunmaz ve pencere açık kalır. Yeni uç yok: mevcut `GET /clients` okuması yinelenir.
+// İnceleme sonrası (T-01 / T-02): kayıt SEÇİLİ karttan yapıldıysa karttaki kopya da (aynı kimlik) taze liste
+// satırıyla eşitlenir; kart ve yeniden açılan pencere yeni değeri gösterir. Kopyaya özgü alan (liste satırında
+// olmayan) korunur; liste okunamazsa ya da kayıt listede yoksa kopya olduğu gibi kalır.
 // Bütün değerler sentetiktir.
 const fixture = vi.hoisted(() => ({ scan: {} as Record<string, unknown> }));
 vi.mock('@/lib/api', () => ({ api: { getLawyers: vi.fn(), searchDebtors: vi.fn(), getNextFileNumber: vi.fn(), createCase: vi.fn(), get: vi.fn(), post: vi.fn(), put: vi.fn() } }));
@@ -47,10 +50,14 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks(); });
 
-/** Sihirbazı müvekkil adımında açar; `selected` doluysa müvekkil "seçili" kartta, boşsa rehber listesindedir. */
-async function openEdit(selected: boolean) {
+/**
+ * Sihirbazı müvekkil adımında açar; `selected` doluysa müvekkil "seçili" kartta, boşsa rehber listesindedir.
+ * `selected` bir nesneyse seçili kopya o nesnedir (kopyaya özgü alanları sınamak için).
+ */
+async function openEdit(selected: boolean | Record<string, unknown>) {
+  const selectedCopy = selected === true ? { ...listRow, isNew: false } : selected;
   window.history.replaceState(null, '', '/cases/new');
-  saveCaseWizardDraftState({ currentStep: 3, showDocumentSelector: true, formSelection: { formCode: 'FORM_7', subFormCode: null }, creditors: selected ? [{ ...listRow, isNew: false }] : [] }, scope);
+  saveCaseWizardDraftState({ currentStep: 3, showDocumentSelector: true, formSelection: { formCode: 'FORM_7', subFormCode: null }, creditors: selectedCopy ? [selectedCopy] : [] }, scope);
   render(<NewCasePage />);
   await waitFor(() => expect(api.get).toHaveBeenCalledWith('/clients'));
   // Rehber satırındaki (ya da seçili karttaki) "Düzenle" düğmesi pencereyi açar.
@@ -64,6 +71,12 @@ async function openEdit(selected: boolean) {
 const save = (modal: HTMLElement) => fireEvent.click(within(modal).getByRole('button', { name: 'Kaydet' }));
 /** Rehber satırı: adı taşıyan, pencere başlığı (H3) OLMAYAN öğe. */
 const directoryRow = (name: string) => screen.queryAllByText(name).filter(e => e.tagName !== 'H3');
+/** Seçili kart: seçili müvekkil rehberde gizlendiği için adı taşıyan, başlık OLMAYAN tek öğe karttır. */
+const selectedCard = directoryRow;
+/** Pencere başlığı (H3). */
+const modalTitle = (name: string) => screen.queryAllByText(name).filter(e => e.tagName === 'H3');
+/** Tarayıcıda saklanan taslaktaki seçili müvekkil kopyası. */
+const draftCreditor = () => loadCaseWizardDraftState(scope)?.creditors?.[0] as Record<string, unknown> | undefined;
 
 describe('FINAL-R01 B15-7 sihirbaz müvekkil penceresi — kayıttan sonra rehber listesi yenilenir', () => {
   it('rehber satırından kayıt: liste BİR kez daha okunur, satır yeni değeri gösterir, pencere kapanır', async () => {
@@ -84,9 +97,10 @@ describe('FINAL-R01 B15-7 sihirbaz müvekkil penceresi — kayıttan sonra rehbe
     expect(api.post).not.toHaveBeenCalled(); // yeni uç / ek yazım yok
   });
 
-  it('seçili karttan kayıt: liste yine BİR kez daha okunur', async () => {
+  it('seçili karttan kayıt: liste yine BİR kez daha okunur; kart ve yeniden açılan pencere YENİ değeri gösterir', async () => {
     vi.mocked(api.put).mockImplementation(async () => { serverList = [savedRow]; return {} as any; });
     const modal = await openEdit(true);
+    expect(selectedCard(OLD_NAME)).toHaveLength(1); // kontrol: kart eski değerle
     const readsBefore = listReads();
 
     save(modal);
@@ -94,6 +108,67 @@ describe('FINAL-R01 B15-7 sihirbaz müvekkil penceresi — kayıttan sonra rehbe
     await waitFor(() => expect(listReads()).toBe(readsBefore + 1));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Kaydet' })).toBeNull());
     expect(api.put).toHaveBeenCalledTimes(1);
+    // T-01 / T-02: kullanıcıya görünen sonuç. Kart yeni adı gösterir; müvekkil seçili kaldığı için rehberde
+    // ikinci bir satır AÇILMAZ (ad tam bir kez görünür).
+    await waitFor(() => expect(selectedCard(NEW_NAME)).toHaveLength(1));
+    expect(selectedCard(OLD_NAME)).toHaveLength(0);
+    // Karttan yeniden açılan pencerenin başlığı da yeni değerdir.
+    fireEvent.click(screen.getByTitle('Düzenle'));
+    expect(modalTitle(NEW_NAME)).toHaveLength(1);
+    expect(modalTitle(OLD_NAME)).toHaveLength(0);
+    // Seçim bozulmadı: kopya aynı kimlikle, "yeni değil" olarak taslakta durur.
+    await waitFor(() => expect(draftCreditor()).toMatchObject({ id: 'b157-client', name: NEW_NAME, displayName: NEW_NAME, firstName: 'Yenilenen', isNew: false }));
+  });
+
+  it('seçili karttan kayıt: kopyaya özgü alan (liste satırında OLMAYAN) korunur, ortak alanlar taze satırdan gelir', async () => {
+    vi.mocked(api.put).mockImplementation(async () => { serverList = [savedRow]; return {} as any; });
+    // Liste satırı adres taşımaz; yeni kayıt sonucundan seçilen kopya taşıyabilir.
+    const modal = await openEdit({ ...listRow, address: 'Sentetik Sokak No: 1', isNew: false });
+
+    save(modal);
+
+    await waitFor(() => expect(selectedCard(NEW_NAME)).toHaveLength(1));
+    await waitFor(() => expect(draftCreditor()).toMatchObject({ id: 'b157-client', name: NEW_NAME, version: 9, address: 'Sentetik Sokak No: 1', isNew: false }));
+  });
+
+  it('seçili karttan kayıt, kayıt taze listede YOK: kopya olduğu gibi kalır (seçim düşmez, alan silinmez)', async () => {
+    vi.mocked(api.put).mockImplementation(async () => { serverList = []; return {} as any; });
+    const modal = await openEdit(true);
+    const readsBefore = listReads();
+
+    save(modal);
+
+    await waitFor(() => expect(listReads()).toBe(readsBefore + 1));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Kaydet' })).toBeNull());
+    expect(selectedCard(OLD_NAME)).toHaveLength(1);
+    expect(draftCreditor()).toMatchObject({ id: 'b157-client', name: OLD_NAME, version: 7, isNew: false });
+  });
+
+  it('seçili karttan kayıt, liste okuması başarısız: kopya ezilmez, kart eski değerde kalır, kullanıcı uyarılır', async () => {
+    vi.mocked(api.put).mockImplementation(async () => {
+      listRead = async () => { throw new Error('Sentetik ağ hatası'); };
+      return {} as any;
+    });
+    const modal = await openEdit(true);
+
+    save(modal);
+
+    await waitFor(() => expect(window.alert).toHaveBeenCalledWith(expect.stringContaining('liste yenilenemedi')));
+    expect(selectedCard(OLD_NAME)).toHaveLength(1);
+    expect(selectedCard(NEW_NAME)).toHaveLength(0);
+  });
+
+  it('"yeni" işaretli kopya eşitlenmez: alanları dosya açılışında sunucuya gönderildiği için taze satırla EZİLMEZ', async () => {
+    vi.mocked(api.put).mockImplementation(async () => { serverList = [savedRow]; return {} as any; });
+    const modal = await openEdit({ ...listRow, isNew: true });
+    const readsBefore = listReads();
+
+    save(modal);
+
+    await waitFor(() => expect(listReads()).toBe(readsBefore + 1));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Kaydet' })).toBeNull());
+    expect(selectedCard(OLD_NAME)).toHaveLength(1);
+    expect(draftCreditor()).toMatchObject({ id: 'b157-client', name: OLD_NAME, isNew: true });
   });
 
   it('409 sürüm çakışması: liste YENİDEN okunmaz, pencere açık kalır, taslak ve rehber satırı korunur', async () => {
