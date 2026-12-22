@@ -109,14 +109,14 @@ export interface PersistClaimItemFormationBatchInput {
 }
 
 export interface ClaimItemFormationBatchAdmissionResult {
-  readonly approval: OfficeApprovalRequest & { independentApproverCount?: number };
+  readonly approval: OfficeApprovalRequest & { independentApproverCount?: number | null };
   readonly intents: readonly ClaimItemFormationIntent[];
   readonly replayed: boolean;
 }
 
 export interface ClaimItemFormationAdmissionResult {
   readonly intent: ClaimItemFormationIntent;
-  readonly approval: OfficeApprovalRequest & { independentApproverCount?: number };
+  readonly approval: OfficeApprovalRequest & { independentApproverCount?: number | null };
   readonly replayed: boolean;
 }
 

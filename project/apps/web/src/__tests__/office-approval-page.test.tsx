@@ -18,6 +18,7 @@ vi.mock("@/lib/auth-context", () => ({
   useAuth: () => ({ user: { id: "approver-9" } }),
 }));
 import { officeApprovalApi } from "@/lib/api/office-approval";
+import type { OfficeApprovalSummary } from "@/lib/api/office-approval";
 import OfficeApprovalsPage from "@/app/(dashboard)/office-approvals/page";
 
 beforeEach(() => {
@@ -108,6 +109,27 @@ describe("OfficeApprovalsPage", () => {
     render(<OfficeApprovalsPage />);
     await screen.findByText("Dosya durumu değişikliği");
     expect(screen.queryByText("Uygun bağımsız onaycı yok")).toBeNull();
+  });
+
+  // FINAL-R01 B03-a: sunucu sayılamayan talepte null döner (0 değil).
+  it("sayılamayan talepte (null) 'alınamadı' yazar; 'onaycı yok' demez ve karar düğmesi çizmez", async () => {
+    const uncounted: OfficeApprovalSummary = { ...ROW, independentApproverCount: null, canDecide: false };
+    (officeApprovalApi.getInbox as any).mockResolvedValue([uncounted]);
+    (officeApprovalApi.getDetail as any).mockResolvedValue({ ...uncounted, savedIntent: { status: "HITAM" } });
+    render(<OfficeApprovalsPage />);
+    fireEvent.click(await screen.findByText("Bağımsız onaycı sayısı alınamadı"));
+    await waitFor(() => expect(officeApprovalApi.getDetail).toHaveBeenCalledWith("req1"));
+    await waitFor(() => expect(screen.getAllByText("Bağımsız onaycı sayısı alınamadı")).toHaveLength(2));
+    expect(screen.queryByText("Uygun bağımsız onaycı yok")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Onayla" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reddet" })).toBeNull();
+  });
+
+  it("karşı örnek: gerçek 0'da 'Uygun bağımsız onaycı yok' görünür, 'alınamadı' görünmez", async () => {
+    (officeApprovalApi.getInbox as any).mockResolvedValue([{ ...ROW, independentApproverCount: 0, canDecide: false }]);
+    render(<OfficeApprovalsPage />);
+    expect(await screen.findByText("Uygun bağımsız onaycı yok")).toBeInTheDocument();
+    expect(screen.queryByText("Bağımsız onaycı sayısı alınamadı")).toBeNull();
   });
 
   it("varsayılan filtre PENDING_APPROVAL ile çağrılır", async () => {

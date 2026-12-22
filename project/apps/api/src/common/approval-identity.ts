@@ -148,6 +148,14 @@ export async function readApprovalPeople(db: Prisma.TransactionClient, tenantId:
 
   const persons = new Map([...new Set(identities.values())].map((key, index) => [key, index]));
   return {
+    /**
+     * `independent()` boş listesinin iki anlamını ayırır: talep edenin (ya da dışlananın) kişi anahtarı yoksa
+     * "ondan bağımsız" kişi SAYILAMAZ (false); anahtar varsa boş liste gerçekten sıfır kişidir (true).
+     * Yalnız bilgidir; yetki üretmez. Koşul `independent()` içindeki erken dönüşle AYNIDIR.
+     */
+    resolvable(requesterId: string, excludedId?: string) {
+      return !!identities.get(requesterId) && (!excludedId || !!identities.get(excludedId));
+    },
     independent(requesterId: string, excludedId?: string) {
       const requester = identities.get(requesterId);
       const excluded = excludedId && identities.get(excludedId);

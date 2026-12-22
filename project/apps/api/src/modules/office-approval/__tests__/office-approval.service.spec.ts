@@ -85,7 +85,8 @@ describe('P4-1 OfficeApprovalService — createPendingRequest', () => {
     expect(audit.log).toHaveBeenCalledTimes(1);
     expect(audit.log.mock.calls[0][0].action).toBe('OFFICE_APPROVAL_REQUESTED');
     expect(res).toBe(created);
-    expect(res).toMatchObject({ independentApproverCount: 0 });
+    // FINAL-R01 B03-a: sahte okuma talep edeni döndürmez (kişi anahtarı çözülemez) → sayı 0 değil null (sayılamadı).
+    expect(res).toMatchObject({ independentApproverCount: null });
     expect(data).not.toHaveProperty('independentApproverCount');
   });
 
