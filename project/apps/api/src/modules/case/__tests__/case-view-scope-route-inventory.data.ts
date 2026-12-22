@@ -759,6 +759,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /portal/documents/upload", "YAZIM", ""],
     ["GET /portal/documents/:id/download", "ISTISNA", "owner T3 (09.11.2026): portal bu teslimin dışında, açık sınır"],
     ["GET /portal/admin/documents/pending", "ISTISNA", "owner T3 (09.11.2026): portal bu teslimin dışında, açık sınır"],
+    ["GET /portal/admin/documents/:id/content", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
     ["POST /portal/admin/documents/:id/approve", "YAZIM", ""],
     ["POST /portal/admin/documents/:id/reject", "YAZIM", ""],
     ["GET /portal/messages", "ISTISNA", "owner T3 (09.11.2026): portal bu teslimin dışında, açık sınır"],

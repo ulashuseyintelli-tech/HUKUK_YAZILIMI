@@ -535,3 +535,5 @@ src/modules/claim-liability/__tests__/claim-liability-collection-acceptance-matr
 src/modules/case/__tests__/debtor-ledger-balance-stable-order.db-gated.integration.spec.ts
 # F09 R03 PR-6 (tercih 11): portal buro yuzeyi — izinli alan projeksiyonu, VIEWER yazim reddi, kapali/pasif portala mesaj reddi (409), mesaj metni dogrulamasi, mesaj+bildirim atomikligi ve kapatma yarisi (HTTP + gercek PostgreSQL).
 src/modules/portal/__tests__/portal-office-surface-pr6.http.db-gated.integration.spec.ts
+# F09 R03 PR-9 (tercih 13): buro belge goruntuleme ucu — kiraci + muvekkil nesne kapsami (baska kiraci / kapsam disi / VIEWER reddi), sabit icerik turu + nosniff + attachment, kova disi yol reddi; belge karari ayni islemde denetim kaydi (tek kazanan = tek kayit, geri alma); 4b saklama gerilemesi (HTTP + gercek PostgreSQL).
+src/modules/portal/__tests__/portal-office-document-view.http.db-gated.integration.spec.ts
