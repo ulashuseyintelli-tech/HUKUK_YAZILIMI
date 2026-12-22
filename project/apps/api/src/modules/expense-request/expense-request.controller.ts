@@ -370,6 +370,8 @@ export class ExpenseRequestController {
    */
   @Post(':id/send-email')
   async sendExpenseEmail(@Req() req: AuthRequest, @Param('id') id: string) {
+    // F07 R03 PR-3: aktör / görünüm kapsamı bütün gönderim kapılarından ÖNCE; kapsam dışı = var olmayan talep (404), iz yok.
+    await this.service.assertSendActorScope(req.user.tenantId, id, req.user.id);
     return this.service.sendExpenseEmailWithOutcome(req.user.tenantId, id, req.user.id);
   }
 
@@ -379,6 +381,8 @@ export class ExpenseRequestController {
    */
   @Post(':id/send-reminder')
   async sendReminder(@Req() req: AuthRequest, @Param('id') id: string) {
+    // F07 R03 PR-3: aktör / görünüm kapsamı hatırlatmanın bütün kapılarından ÖNCE (bkz. send-email).
+    await this.service.assertSendActorScope(req.user.tenantId, id, req.user.id);
     return this.notificationService.sendReminder(req.user.tenantId, id, req.user.id);
   }
 

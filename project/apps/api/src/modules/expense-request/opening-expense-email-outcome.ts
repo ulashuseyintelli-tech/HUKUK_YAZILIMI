@@ -28,6 +28,8 @@ export const OPENING_EXPENSE_EMAIL_REASON_CODES = [
   'PAYMENT_ACCOUNT_HOLDER_MISSING',
   'REQUEST_ITEMS_INVALID',
   'TEMPLATE_MISSING',
+  // F07 R03 PR-3 (7.2b): şablon VAR ama karşılığı bulunmayan alan içeriyor (eksik şablondan ayrı neden).
+  'TEMPLATE_FIELD_UNRESOLVED',
   'RECIPIENT_MISSING',
   'SMTP_NOT_CONFIGURED',
   'DELIVERY_REJECTED',
@@ -42,6 +44,7 @@ export type OpeningExpenseEmailReasonCode = (typeof OPENING_EXPENSE_EMAIL_REASON
 /** Dağıtıcı düzeyindeki başarısızlığın güvenli (ham sağlayıcı metni içermeyen) nedeni. */
 export const EXPENSE_EMAIL_DISPATCH_FAILURE_REASONS = [
   'TEMPLATE_MISSING',
+  'TEMPLATE_FIELD_UNRESOLVED',
   'RECIPIENT_MISSING',
   'SMTP_NOT_CONFIGURED',
   'DELIVERY_REJECTED',
@@ -123,6 +126,11 @@ const FAILURES: Record<OpeningExpenseEmailReasonCode, Omit<OpeningExpenseEmailFa
   TEMPLATE_MISSING: {
     message: `Masraf talebi e-posta şablonu tanımlı değil; masraf e-postası gönderilmedi. ${NOT_RESENT}`,
     requiredInfo: ['Masraf talebi e-posta şablonu (EXPENSE_REQUEST)'],
+    taskTitle: TITLE_NOT_SENT,
+  },
+  TEMPLATE_FIELD_UNRESOLVED: {
+    message: `Masraf talebi e-posta şablonunda karşılığı bulunmayan alan var; masraf e-postası gönderilmedi. ${NOT_RESENT}`,
+    requiredInfo: ['Masraf talebi e-posta şablonundaki (EXPENSE_REQUEST) alan adlarının düzeltilmesi'],
     taskTitle: TITLE_NOT_SENT,
   },
   RECIPIENT_MISSING: {
@@ -267,6 +275,35 @@ export interface ExpenseEmailAcceptedOutcome {
   readonly message: string;
 }
 
+/**
+ * Değişmemiş içerikle yinelenen gönderim / hatırlatma, ÖNCEDEN gönderilmiş kayda denk geldi (F07 R03 PR-3, §3.6): bu
+ * çağrıda e-posta GÖNDERİLMEDİ. Çağrı hata değildir (önceki gönderimin kalıcı kanıtı var), ama YENİ kabul de değildir:
+ * `status` "kabul edildi" demez ve metin "Yeniden gönderilmedi" ile başlar.
+ */
+export interface ExpenseEmailNotResentOutcome {
+  readonly status: 'EMAIL_ALREADY_SENT';
+  readonly resent: false;
+  readonly deliveryConfirmed: false;
+  readonly message: string;
+}
+
+/**
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ExpenseRequestService.sendExpenseEmailWithOutcome() → POST /expense-requests/:id/send-email (kayıtlı gönderime denk gelen çağrı)
+ * - ExpenseNotificationService.sendReminder() → POST /expense-requests/:id/send-reminder (kayıtlı hatırlatmaya denk gelen çağrı)
+ * </remarks>
+ */
+export function buildExpenseEmailNotResentOutcome(): ExpenseEmailNotResentOutcome {
+  return {
+    status: 'EMAIL_ALREADY_SENT',
+    resent: false,
+    deliveryConfirmed: false,
+    message:
+      'Yeniden gönderilmedi. Bu içerik daha önce e-posta gönderim sunucusuna iletilmişti; yeni e-posta gönderilmedi. Alıcıya teslim edildiği doğrulanmaz.',
+  };
+}
+
 /** Sonucu belirsiz denemeler: gönderilmiş olabilir; başarı sayılmaz ve mükerrer e-posta riski yüzünden tekrar gönderilmez. */
 export const EXPENSE_EMAIL_UNCERTAIN_REASON_CODES = ['DELIVERY_UNCERTAIN', 'DELIVERY_NOT_CONFIRMED'] as const;
 
@@ -293,6 +330,7 @@ interface OpeningExpenseEmailFailureOutcomeFields {
  * <remarks>
  * Çağrıldığı yerler:
  * - ExpenseRequestService.sendExpenseEmailWithOutcome() → POST /expense-requests/:id/send-email (başarı)
+ * - ExpenseNotificationService.sendReminder() → POST /expense-requests/:id/send-reminder (yeni gönderim)
  * </remarks>
  */
 export function buildExpenseEmailAcceptedOutcome(): ExpenseEmailAcceptedOutcome {
@@ -307,6 +345,7 @@ export function buildExpenseEmailAcceptedOutcome(): ExpenseEmailAcceptedOutcome 
  * <remarks>
  * Çağrıldığı yerler:
  * - ExpenseRequestService.sendExpenseEmailWithOutcome() → POST /expense-requests/:id/send-email (başarısızlık)
+ * - ExpenseNotificationService.sendReminder() → POST /expense-requests/:id/send-reminder (gönderilemeyen hatırlatma)
  * </remarks>
  */
 export function buildExpenseEmailNotSentResult(failure: OpeningExpenseEmailFailure): ExpenseEmailNotSentResult {
