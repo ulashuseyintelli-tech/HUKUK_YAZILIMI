@@ -546,6 +546,8 @@ src/modules/claim-liability/__tests__/claim-liability-selection.http.db-gated.in
 src/modules/claim-liability/__tests__/claim-liability-rollback-compat.db-gated.integration.spec.ts
 src/modules/client-intel-statement/__tests__/client-intel-terminal-race.http.db-gated.integration.spec.ts
 src/modules/poa/__tests__/poa-case-links.http.db-gated.integration.spec.ts
+# F08 R03 PR-7: vekalet atomik yazim + okuma yanitinda ic dosya yolu yok (gercek PostgreSQL)
+src/modules/poa/__tests__/poa-atomic-write-f08.db-gated.integration.spec.ts
 src/modules/client-statement/__tests__/client-statement-native-e2.http.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/client-accounting-native-summary.http.db-gated.integration.spec.ts
 # Onay Kutusu okunur baglam (U-1...U-4, 17.11.2026): kisi adlari + guncel dosya; dosya gorme kapsami, kiraci siniri, liste adlari (gercek HTTP + PostgreSQL).

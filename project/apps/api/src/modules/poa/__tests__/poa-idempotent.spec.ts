@@ -14,7 +14,26 @@ jest.mock('../../client/client-object-scope', () => ({
 
 // D-4: create() artik aktor ZORUNLU; idempotency vakalari ADMIN aktorle (eligibility sorgusuz) kosar.
 const ADMIN = { userId: "u1", tenantId: "t1", role: "ADMIN" };
-import { PoaService, normalizeNotaryName, sameIssueDay, buildPoaEnrichment } from "../poa.service";
+import { PoaService, normalizeNotaryName, sameIssueDay, buildPoaEnrichment, presentPoaRead, presentPoaValidation } from "../poa.service";
+
+describe("presentPoaRead / presentPoaValidation (F08 R03 PR-7: dış yanıtta iç dosya yolu yok)", () => {
+  it("filePath düşer, hasFile dosyanın varlığını söyler; diğer alanlar aynen kalır", () => {
+    const row = { id: "poa-1", clientId: "cli1", filePath: "tenant/poa/ic-yol.pdf", fileSize: 10, mimeType: "application/pdf", lawyers: [{ lawyerId: "law1" }] };
+    const out = presentPoaRead(row);
+    expect(out).toEqual({ id: "poa-1", clientId: "cli1", fileSize: 10, mimeType: "application/pdf", lawyers: [{ lawyerId: "law1" }], hasFile: true });
+    expect(out).not.toHaveProperty("filePath");
+    expect(row.filePath).toBe("tenant/poa/ic-yol.pdf"); // kaynak nesne değişmez
+  });
+  it.each([[null], [undefined], [""]])("dosya yolu %p ise hasFile=false", (filePath) => {
+    expect(presentPoaRead({ id: "p", filePath } as any)).toEqual({ id: "p", hasFile: false });
+  });
+  it("geçerlilik sonucunda yalnız poa satırı daralır; Model A alanları aynen kalır", () => {
+    const result = { isValid: true, scopeStatus: "NOT_EVALUATED", scopeMessage: "m", daysRemaining: 5, poa: { id: "p", filePath: "x.pdf" } };
+    expect(presentPoaValidation(result)).toEqual({ isValid: true, scopeStatus: "NOT_EVALUATED", scopeMessage: "m", daysRemaining: 5, poa: { id: "p", hasFile: true } });
+    const invalid = { isValid: false, scopeStatus: "NOT_EVALUATED", message: "yok" };
+    expect(presentPoaValidation(invalid)).toBe(invalid);
+  });
+});
 
 describe("normalizeNotaryName (PR-2b hardening: diakritik + noktalama folding)", () => {
   it("trim + tek boşluk + uppercase + diakritik folding", () => {
@@ -59,6 +78,8 @@ describe("buildPoaEnrichment", () => {
 describe("PoaService.create — idempotency", () => {
   const build = (activePoas: any[]) => {
     const prisma: any = {
+      // F08 R03 PR-7 (§3.16): olusturma govdesi tek islemde kosar; sahte islem ayni istemciyi verir.
+      $transaction: jest.fn(async (fn: any) => fn(prisma)),
       client: { findFirst: jest.fn().mockResolvedValue({ id: "cli1", displayName: "ŞÜKRÜ AKDOĞAN" }) },
       clientPowerOfAttorney: {
         findMany: jest.fn().mockResolvedValue(activePoas),
@@ -131,6 +152,8 @@ describe("PoaService.create — idempotency", () => {
 describe("PoaService.create — suppress lawyer reconcile (Fix E)", () => {
   const build = (activePoas: any[], opts: any = {}) => {
     const prisma: any = {
+      // F08 R03 PR-7 (§3.16): olusturma govdesi tek islemde kosar; sahte islem ayni istemciyi verir.
+      $transaction: jest.fn(async (fn: any) => fn(prisma)),
       client: { findFirst: jest.fn().mockResolvedValue({ id: "cli1", displayName: "ŞÜKRÜ AKDOĞAN" }) },
       clientPowerOfAttorney: {
         findMany: jest.fn().mockResolvedValue(activePoas),
