@@ -21,6 +21,7 @@ import { ResponsibleCandidateSelect, type ResponsibleSelection } from "@/compone
 import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
 import { MultiSelectDropdown, QuickFilterChip, ActiveFilterPill, QuickFilterHelpBanner, MissingBadge } from "@/components/ui";
 import { caseMatchesExpenseFilter, countCaseExpenseBuckets, readCaseExpenseBuckets } from "@/lib/case-expense-buckets";
+import { loadAllCasePages } from "@/lib/case-list-pages";
 
 interface CaseItem {
   id: string;
@@ -737,6 +738,11 @@ export default function CasesPage() {
   // WSMR-A4o: okuma HATASI "Takip bulunamadı" ile AYNI gorunemez — ana takip
   // listesi sayfasi bu bulgu icin en yuksek trafikli yuzey.
   const [casesLoadError, setCasesLoadError] = useState<string | null>(null);
+  // FINAL-R01 B09-A: yüklenen dosya sayısı sunucunun toplamından azsa (güvenlik üst sınırı / yükleme sırasında değişen
+  // liste) ekranda açıkça yazılır; liste sessizce kesilmez.
+  const [casesIncomplete, setCasesIncomplete] = useState<{ loaded: number; total: number } | null>(null);
+  // Bayat (yerini yeni yüklemeye bırakmış) çok sayfalı okumanın sonucu uygulanmaz.
+  const casesFetchTokenRef = useRef(0);
   const [selectedCases, setSelectedCases] = useState<string[]>([]);
   const [showBulkDocModal, setShowBulkDocModal] = useState(false);
   const [processingIds, setProcessingIds] = useState<string[]>([]);
@@ -1203,6 +1209,7 @@ export default function CasesPage() {
   };
 
   const fetchCases = async () => {
+    const token = ++casesFetchTokenRef.current;
     try {
       setLoading(true);
       setCasesLoadError(null);
@@ -1218,18 +1225,19 @@ export default function CasesPage() {
       // URL'den gelen clientId varsa API'ye gönder
       if (urlClientId) params.clientId = urlClientId;
 
-      const response = await api.getCases(params);
-      // Govde SOZLESMEYE karsi dogrulanir: HTTP 200 ile donen malformed/bos bir
-      // govde BASARI SAYILMAZ. Aksi halde `response.data` erisimi dogal bir
+      // FINAL-R01 B09-A: sunucu sayfalıdır (varsayılan 20 dosya); `meta` okunur ve BÜTÜN sayfalar sırayla çekilir.
+      // Önceden tek istek atılıyor, `meta` okunmuyordu → 20'den fazla dosyada liste ve sayaçlar sessizce eksikti.
+      // Govde SOZLESMEYE karsi dogrulanir (lib/case-list-pages): HTTP 200 ile donen malformed/bos ya da `meta`'siz
+      // bir govde BASARI SAYILMAZ. Aksi halde `response.data` erisimi dogal bir
       // `TypeError` firlatir — bu da asagidaki `toActionErrorMessage`'in AG
       // HATASI sezgisiyle (`.name === "TypeError"`) yanlislikla "sunucuya
       // ulasilamadi" olarak siniflandirilir (bkz. lib/action-error.ts
       // `isNetworkError`). Sunucu aslinda YANIT VERDI, yalniz govde bozuk —
-      // kullaniciya dogru mesaj gitmesi icin acikca `Error` firlatilir.
-      if (!response || typeof response !== "object" || !Array.isArray(response.data)) {
-        throw new Error("MALFORMED_CASES_RESPONSE");
-      }
-      setCases(response.data);
+      // kullaniciya dogru mesaj gitmesi icin acikca `Error` firlatilir (MALFORMED_CASES_RESPONSE).
+      const loaded = await loadAllCasePages<CaseItem>((page, limit) => api.getCases({ ...params, page, limit }));
+      if (token !== casesFetchTokenRef.current) return;
+      setCases(loaded.cases);
+      setCasesIncomplete(loaded.incomplete ? { loaded: loaded.cases.length, total: loaded.total } : null);
       // SAHIPSIZ-DOSYALAR-G1b: doğru sahipsiz toplamı (server-side; chip rozeti).
       // WSMR-A4-AB-11: artık fire-and-forget silent-swallow DEĞİL — bkz. fetchStats().
       fetchStats();
@@ -1239,9 +1247,10 @@ export default function CasesPage() {
       // bulunamadı" (gercekten bos) render'i ile AYNI ekrana dusuyordu — okuma
       // hatasi yokluk gibi gorunuyordu. Artik gorunur olur; mevcut `cases`
       // (bir onceki basarili yuklemeden kalan) SILINMEZ.
+      if (token !== casesFetchTokenRef.current) return;
       setCasesLoadError(toActionErrorMessage(error, "Takipler yüklenemedi."));
     } finally {
-      setLoading(false);
+      if (token === casesFetchTokenRef.current) setLoading(false);
     }
   };
 
@@ -1779,6 +1788,13 @@ export default function CasesPage() {
           >
             Tekrar dene
           </button>
+        </div>
+      )}
+      {casesIncomplete && (
+        /* FINAL-R01 B09-A: liste sessizce kesilmez — eksikse sayilariyla yazilir. */
+        <div role="alert" data-testid="cases-list-incomplete-notice" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          Liste eksik: toplam {casesIncomplete.total} dosyadan {casesIncomplete.loaded} tanesi yüklendi. Sayaçlar ve süzgeçler yalnız
+          yüklenen dosyalar üzerinden hesaplanır.
         </div>
       )}
       {lookupFailures.length > 0 && (

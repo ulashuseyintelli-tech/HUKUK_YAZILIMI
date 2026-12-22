@@ -545,4 +545,79 @@ describeDb("F02 P3-D1 — GET /cases + GET /cases/:id görünüm kapsamı (gerç
       for (const row of rows) for (const cc of row.caseClients ?? []) expect(Object.keys(cc).sort()).toEqual(["clientId", "role"]);
     });
   });
+
+  /**
+   * FINAL-R01 B09-A — dosya listesi sunucu sayfalaması (web ekranı bütün sayfaları bu sözleşmeyle çeker).
+   * Sunucu davranışı DEĞİŞMEDİ; bu blok web'in dayandığı sözleşmeyi gerçek PostgreSQL'de sabitler: varsayılan sayfa 20,
+   * `meta` her yanıtta, sayfalar kesişmez ve birleşimi bütün kümedir. Kendi bürosu (t4) kullanılır. Veri sentetiktir.
+   */
+  describe("FINAL-R01 B09-A — 25 dosyalı büroda sayfalama sözleşmesi", () => {
+    const t4 = `test-casescope-d-${suffix}`;
+    let viewer = "";
+    const all: string[] = [];
+    const page = async (query: string) => {
+      const res = await http().get(`/cases${query}`).set("x-test-user-id", viewer).expect(200);
+      const body = res.body as ListBody;
+      return { ids: body.data.map((row) => row.id), meta: body.meta };
+    };
+
+    beforeAll(async () => {
+      delete process.env[CASE_VIEW_SCOPE_FLAG];
+      delete process.env[TASK_VIEW_SCOPE_FLAG];
+      await db.tenant.create({ data: { id: t4, name: t4, slug: t4 } });
+      viewer = (await db.user.create({ data: { tenantId: t4, email: `b09-viewer-${suffix}@example.test`, name: "viewer", surname: "B09", role: "USER" } })).id;
+      const base = Date.now();
+      // updatedAt açıkça verilir → sıralama (updatedAt desc) kararlı; sayfa sınırı tekrarlanabilir ölçülür.
+      for (let index = 0; index < 25; index += 1) {
+        const row = await db.case.create({
+          data: { tenantId: t4, fileNumber: `B09-${index}-${suffix}`, type: "GENERAL_EXECUTION", updatedAt: new Date(base - index * 60_000) } as never,
+        });
+        all.push(row.id);
+      }
+      await db.case.create({ data: { tenantId: t4, fileNumber: `B09-arsiv-${suffix}`, type: "GENERAL_EXECUTION", isArchived: true } as never });
+    });
+
+    beforeEach(() => {
+      delete process.env[CASE_VIEW_SCOPE_FLAG];
+      delete process.env[TASK_VIEW_SCOPE_FLAG];
+    });
+
+    afterAll(async () => {
+      await db.case.deleteMany({ where: { tenantId: t4 } }).catch(() => undefined);
+      await db.tenant.deleteMany({ where: { id: t4 } }).catch(() => undefined);
+    });
+
+    it("olumlu: sayfa / sınır verilmezse ilk 20 dosya döner; meta toplam 25 ve 2 sayfa (web'in okuduğu kusurun kaynağı)", async () => {
+      const first = await page("");
+      expect(first.ids).toEqual(all.slice(0, 20));
+      expect(first.meta).toEqual({ total: 25, page: 1, limit: 20, totalPages: 2 });
+    });
+
+    it("olumlu: sayfa 1 = 20, sayfa 2 = 5; kesişim yok, birleşim 25 dosyanın tamamı; meta iki sayfada da toplam 25", async () => {
+      const p1 = await page("?page=1&limit=20");
+      const p2 = await page("?page=2&limit=20");
+      expect(p1.ids).toHaveLength(20);
+      expect(p2.ids).toHaveLength(5);
+      expect(p1.meta).toEqual({ total: 25, page: 1, limit: 20, totalPages: 2 });
+      expect(p2.meta).toEqual({ total: 25, page: 2, limit: 20, totalPages: 2 });
+      expect(p1.ids.filter((id) => p2.ids.includes(id))).toEqual([]);
+      expect([...p1.ids, ...p2.ids]).toEqual(all);
+    });
+
+    it("karşı örnek: web'in kullandığı sayfa boyutu (100) tek sayfada 25 dosyanın tamamını verir; son sayfadan sonrası boş ama toplam korunur", async () => {
+      const whole = await page("?page=1&limit=100");
+      expect(whole.ids).toEqual(all);
+      expect(whole.meta).toEqual({ total: 25, page: 1, limit: 100, totalPages: 1 });
+      const beyond = await page("?page=3&limit=20");
+      expect(beyond.ids).toEqual([]);
+      expect(beyond.meta).toEqual({ total: 25, page: 3, limit: 20, totalPages: 2 });
+    });
+
+    it("olumsuz: arşivli dosya ve başka büronun dosyaları toplamı ve sayfaları şişirmez", async () => {
+      const whole = await page("?page=1&limit=100");
+      expect(whole.ids).not.toContain(c.c1);
+      expect(whole.meta.total).toBe(25);
+      expect((await page("?page=1&limit=100&includeArchived=true")).meta.total).toBe(26);
+    });
+  });
 });
