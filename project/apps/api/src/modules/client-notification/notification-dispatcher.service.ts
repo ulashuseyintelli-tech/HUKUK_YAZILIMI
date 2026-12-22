@@ -35,6 +35,13 @@ export interface DispatchResult {
   error?: string;
   approval?: ExpenseSendApprovalOutcome;
   existingStatus?: 'PENDING' | 'SENT' | 'FAILED' | 'MISSING';
+  /**
+   * F07 R03 PR-7: yalnız `failed` sonuçta ve yalnız özgün şablonda karşılığı olmayan alan varsa
+   * dolar (eksik şablon ve taşıyıcı hatası bu kodu ALMAZ). Gönderim / claim oluşmamıştır.
+   */
+  failureCode?: 'TEMPLATE_FIELD_UNRESOLVED';
+  /** Yalnız alan ADLARI (değer / kişisel veri taşımaz); `failureCode` ile birlikte dolar. */
+  unresolvedTokens?: string[];
 }
 
 /**
@@ -179,6 +186,14 @@ export class NotificationDispatcherService {
         (expenseContext && error instanceof NotFoundException))) throw error;
       // BEST-EFFORT: hata yutulur, çağırana fırlatılmaz (state bozulmaz).
       this.logger.warn(`Mail dispatch başarısız (dedupeKey=${dedupeKey}): ${error.message}`);
+      // F07 R03 PR-7: çözülemeyen alan eksik şablondan AYRI kodla bildirilir (render claim'den önce
+      // fırlattığı için satır / gönderim yoktur). Sınıf adıyla tanınır: dispatchQueuedIntent ile aynı desen.
+      if (error?.name === 'UnresolvedTemplateTokenError') {
+        return {
+          status: 'failed', dedupeKey, error: error.message, failureCode: 'TEMPLATE_FIELD_UNRESOLVED',
+          unresolvedTokens: Array.isArray(error.tokenNames) ? [...error.tokenNames] : [],
+        };
+      }
       return { status: 'failed', dedupeKey, error: error.message };
     }
   }
@@ -197,7 +212,27 @@ export class NotificationDispatcherService {
     if (input.refType === 'ExpenseRequest' || ['EXPENSE_REQUEST', 'EXPENSE_REMINDER'].includes(input.templateCode) || input.type === 'MASRAF_ISTEK') {
       throw new ForbiddenException({ code: 'EXPENSE_SEND_DOMAIN_REQUIRED' });
     }
+    // F07 R03 PR-7: ekstre e-postası yalnız kendi teslim yolundan (teslim defteri, alıcı doğrulaması,
+    // PDF eki, dönem başına tek teslim) çıkar; o yollar `dispatch`i doğrudan çağırır. Çağıranın yazdığı
+    // alanlarla genel yeniden gönderim, masraf reddiyle aynı biçimde (403 + kod) reddedilir.
+    // Sabitler literal: client-statement modülü bu servisi içe aktarır (döngü oluşmasın).
+    if (input.templateCode === 'STATEMENT_READY' || input.type === 'STATEMENT_READY' ||
+      ['ClientStatement', 'ClientStatementNativeSet'].includes(input.refType) ||
+      input.templateCode.startsWith('STATEMENT_MONTHLY')) {
+      throw new ForbiddenException({ code: 'STATEMENT_SEND_DOMAIN_REQUIRED' });
+    }
     await assertClientObjectScope(this.prisma, tenantId, userId, input.clientId, input.caseId ?? undefined);
+    // Etiketleri nötr ama kategorisi ekstre olan özel kodlu şablon da aynı kapıdadır. Kapsam
+    // denetiminden SONRA okunur (kapsam dışı aktöre şablon bilgisi sızmaz). Şablon yoksa ret
+    // üretilmez: `dispatch` eksik şablonu mevcut sözleşmesiyle `failed` bildirir. Başka okuma
+    // hatası yutulmaz (fail-closed).
+    const template = await this.messageTemplate.findByCode(tenantId, input.templateCode).catch((error: unknown) => {
+      if (error instanceof NotFoundException) return null;
+      throw error;
+    });
+    if (template?.category === 'STATEMENT_READY') {
+      throw new ForbiddenException({ code: 'STATEMENT_SEND_DOMAIN_REQUIRED' });
+    }
     return this.resend(tenantId, userId, input);
   }
 

@@ -63,7 +63,7 @@ function buildService(over: any = {}) {
 
 describe('createResetToken', () => {
   it('[1] kullanıcı mevcut → hash DB\'ye yazılır, ham token DB\'ye YAZILMAZ, tek e-posta allowlisted URL ile gönderilir', async () => {
-    const { svc, prisma, emailProvider } = buildService({ foundUser: { id: 'PU1', email: 'a@x.com', client: { tenant: { lifecycle: 'ACTIVE' } } } });
+    const { svc, prisma, emailProvider } = buildService({ foundUser: { id: 'PU1', email: 'a@x.com', client: { isActive: true, tenant: { lifecycle: 'ACTIVE' } } } });
 
     const res = await svc.createResetToken('a@x.com');
     expect(res).toEqual({ success: true });
@@ -71,7 +71,7 @@ describe('createResetToken', () => {
     expect(prisma.clientPortalUser.update).not.toHaveBeenCalled();
     expect(prisma.clientPortalUser.updateMany).toHaveBeenCalledTimes(1);
     // D5-SEC-R01: yazım koşullu — yalnız hâlâ AKTİF hesaba.
-    expect(prisma.clientPortalUser.updateMany.mock.calls[0][0].where).toEqual({ id: 'PU1', isActive: true });
+    expect(prisma.clientPortalUser.updateMany.mock.calls[0][0].where).toEqual({ id: 'PU1', isActive: true, client: { isActive: true } });
     const updateData = prisma.clientPortalUser.updateMany.mock.calls[0][0].data;
     expect(updateData.resetToken).toMatch(/^[0-9a-f]{64}$/); // sha256 hex
     expect(updateData.resetTokenExp).toBeInstanceOf(Date);
@@ -96,7 +96,7 @@ describe('createResetToken', () => {
   });
 
   it('[1a] CLIENT-SEC-P01: reset linkinde `?token=` query parametresi YOK, token yalnız fragment\'ta', async () => {
-    const { svc, emailProvider } = buildService({ foundUser: { id: 'PU1', email: 'a@x.com', client: { tenant: { lifecycle: 'ACTIVE' } } } });
+    const { svc, emailProvider } = buildService({ foundUser: { id: 'PU1', email: 'a@x.com', client: { isActive: true, tenant: { lifecycle: 'ACTIVE' } } } });
     await svc.createResetToken('a@x.com');
 
     const emailArg = emailProvider.send.mock.calls[0][0];
@@ -121,7 +121,7 @@ describe('createResetToken', () => {
     // yaptığı fragment-parse işlemi birebir tekrarlanır, (3) çıkarılan ham token
     // resetPassword()'a verilir ve backend'in beklediği hash ile eşleşir.
     const { svc, prisma, emailProvider } = buildService({
-      foundUser: { id: 'PU1', email: 'a@x.com', client: { tenant: { lifecycle: 'ACTIVE' } } },
+      foundUser: { id: 'PU1', email: 'a@x.com', client: { isActive: true, tenant: { lifecycle: 'ACTIVE' } } },
       updateManyResult: { count: 1 },
     });
 
@@ -153,7 +153,7 @@ describe('createResetToken', () => {
 
   it('[2b] D5-SEC-R01: hesap okunduktan sonra kapatıldı (koşullu yazım 0 satır) → aynı cevap, e-posta YOK', async () => {
     const { svc, prisma, emailProvider } = buildService({
-      foundUser: { id: 'PU1', email: 'a@x.com', client: { tenant: { lifecycle: 'ACTIVE' } } },
+      foundUser: { id: 'PU1', email: 'a@x.com', client: { isActive: true, tenant: { lifecycle: 'ACTIVE' } } },
       updateManyResult: { count: 0 },
     });
     await expect(svc.createResetToken('a@x.com')).resolves.toEqual({ success: true });
@@ -163,7 +163,7 @@ describe('createResetToken', () => {
 
   it('[3] e-posta sağlayıcısı {success:false} döner → yine {success:true}, dış cevap DEĞİŞMEZ', async () => {
     const { svc } = buildService({
-      foundUser: { id: 'PU1', email: 'a@x.com', client: { tenant: { lifecycle: 'ACTIVE' } } },
+      foundUser: { id: 'PU1', email: 'a@x.com', client: { isActive: true, tenant: { lifecycle: 'ACTIVE' } } },
       emailProvider: { send: jest.fn().mockResolvedValue({ success: false, errorCode: 'SMTP_ERROR', provider: 'smtp' }) },
     });
     const res = await svc.createResetToken('a@x.com');
@@ -172,7 +172,7 @@ describe('createResetToken', () => {
 
   it('[3b] e-posta gönderimi THROW eder → yine {success:true}, throw dışa YANSIMAZ', async () => {
     const { svc } = buildService({
-      foundUser: { id: 'PU1', email: 'a@x.com', client: { tenant: { lifecycle: 'ACTIVE' } } },
+      foundUser: { id: 'PU1', email: 'a@x.com', client: { isActive: true, tenant: { lifecycle: 'ACTIVE' } } },
       emailProvider: { send: jest.fn().mockRejectedValue(new Error('network down')) },
     });
     const res = await svc.createResetToken('a@x.com');

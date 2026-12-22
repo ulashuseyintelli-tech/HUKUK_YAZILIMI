@@ -8,6 +8,7 @@ import { recordCurrencySuffix } from "@/lib/record-currency-display";
 import { FinanceSourceListNotice, FinanceSourceRefreshNote } from "./FinanceSourceNotice";
 import { ExpenseDistributionDecisionRow, useExpenseDistributionDecisions } from "@/components/expense/ExpenseDistributionDecision";
 import { AutomaticExpenseSetNotice } from "@/components/expense/AutomaticExpenseSetNotice";
+import { ReimbursableExpenseSelect } from "@/components/expense/ReimbursableExpenseSelect";
 import { ExpenseSendAction } from '@/components/expense/ExpenseSendAction';
 import { ExpenseCancelAction } from '@/components/expense/ExpenseCancelAction';
 import { ExpensePaymentReversalAction } from '@/components/expense/ExpensePaymentReversalAction';
@@ -73,6 +74,8 @@ interface DispositionPostingLineInput {
   amount: string | number;
   caseClientId?: string | null;
   note?: string;
+  /** F06 R03 PR-4 — yalnız masraf iadesi / masraf mahsubu satırında: bağlanan onaylı masraf talebi. */
+  expenseRequestId?: string;
 }
 
 interface DispositionPostingRecord {
@@ -125,6 +128,9 @@ interface DistributionDecisionLineState {
   // FAZ-2 — backend provenance (yalnız recommend()'den prefill edilen satırlarda dolu; FE hesaplamaz).
   origin?: "FEE_MANUAL" | "FEE_AGREEMENT" | "CLIENT_PAYABLE_RESIDUAL";
   feeAgreementId?: string;
+  // F06 R03 PR-4 — iade satırına bağlanan masraf talebi ve sunucunun bildirdiği kalanı (FE hesaplamaz).
+  expenseRequestId?: string;
+  expenseRemaining?: string;
 }
 
 // Eski Note tipi (geriye uyumluluk)
@@ -371,6 +377,10 @@ const clientAttributedDistributionTypes = new Set<DispositionPostingLineType>([
 
 const isClientAttributedDistributionType = (type: DispositionPostingLineType) =>
   clientAttributedDistributionTypes.has(type);
+
+/** F06 R03 PR-4 — onaylı masraf talebine bağlanması zorunlu satır türleri. */
+const isExpenseReimbursementDistributionType = (type: DispositionPostingLineType) =>
+  type === "CLIENT_EXPENSE_REIMBURSEMENT" || type === "FIRM_EXPENSE_REIMBURSEMENT";
 
 const parseAmountCents = (value: string | number | null | undefined) => {
   if (value === null || value === undefined || value === "") return 0;
@@ -706,6 +716,11 @@ export function OperationDeck({
         if (updates.type && !isClientAttributedDistributionType(updates.type)) {
           nextLine.caseClientId = "";
         }
+        // F06 R03 PR-4: tür ya da alacaklı değişince masraf talebi seçimi temizlenir (aday listesi değişir).
+        if (nextLine.type !== line.type || nextLine.caseClientId !== line.caseClientId) {
+          nextLine.expenseRequestId = undefined;
+          nextLine.expenseRemaining = undefined;
+        }
         return nextLine;
       }),
     );
@@ -735,6 +750,16 @@ export function OperationDeck({
     setDistributionSubmitError(null);
   };
 
+  // F06 R03 PR-4 — iade satırının ETKİN alacaklısı (sunucudaki kuralla aynı): tek alacaklı kapsamında dağıtımın alacaklısı;
+  // değilse müvekkile atfedilen satırda satırın alacaklısı; çoklu alacaklıda firma satırında alacaklı yoktur.
+  const getReimbursementCreditorId = (line: DistributionDecisionLineState) => {
+    const disposition = distributionModalRecord?.disposition;
+    const singleCreditorId =
+      String(disposition?.beneficiaryScope || "").toUpperCase() === "SINGLE_CASE_CLIENT" ? disposition?.caseClientId || "" : "";
+    if (singleCreditorId) return singleCreditorId;
+    return isClientAttributedDistributionType(line.type) ? line.caseClientId : "";
+  };
+
   const getDistributionValidationMessage = () => {
     const disposition = distributionModalRecord?.disposition;
     if (!distributionModalRecord || !disposition) return "Dağıtım kaydı bulunamadı.";
@@ -758,6 +783,21 @@ export function OperationDeck({
       }
       if (requiresClientSelection && isClientAttributedDistributionType(line.type) && !line.caseClientId) {
         return "Müvekkil payı ve müvekkil masraf iadesi için alacaklı seçimi zorunlu.";
+      }
+      if (isExpenseReimbursementDistributionType(line.type) && !line.expenseRequestId) {
+        return "Masraf iadesi ve masraf mahsubu satırında masraf talebi seçimi zorunlu.";
+      }
+    }
+
+    // Aynı talebe bağlanan satırların toplamı talebin kalanını aşamaz (kalan sunucudan gelir; otorite yine sunucudur).
+    const reimbursementLines = distributionLines.filter((line) => isExpenseReimbursementDistributionType(line.type) && line.expenseRequestId);
+    for (const line of reimbursementLines) {
+      const requestedCents = reimbursementLines
+        .filter((other) => other.expenseRequestId === line.expenseRequestId)
+        .reduce((sum, other) => sum + parseAmountCents(other.amount), 0);
+      const remainingCents = parseAmountCents(line.expenseRemaining);
+      if (!Number.isFinite(remainingCents) || requestedCents > remainingCents) {
+        return "Masraf iadesi tutarı seçilen masraf talebinin kalanını aşamaz.";
       }
     }
 
@@ -787,6 +827,9 @@ export function OperationDeck({
       }
       if (line.note.trim()) {
         payloadLine.note = line.note.trim();
+      }
+      if (isExpenseReimbursementDistributionType(line.type) && line.expenseRequestId) {
+        payloadLine.expenseRequestId = line.expenseRequestId;
       }
       return payloadLine;
     });
@@ -2175,6 +2218,19 @@ export function OperationDeck({
                           </div>
                         )}
                       </div>
+
+                      {isExpenseReimbursementDistributionType(line.type) && (
+                        <ReimbursableExpenseSelect
+                          caseId={caseId}
+                          currency={activeDistributionCurrency}
+                          caseClientId={getReimbursementCreditorId(line)}
+                          creditorRequired={requiresClientField}
+                          value={line.expenseRequestId ?? ""}
+                          onChange={(expenseRequestId, candidate) =>
+                            updateDistributionLine(line.id, { expenseRequestId: expenseRequestId || undefined, expenseRemaining: candidate?.remaining })
+                          }
+                        />
+                      )}
 
                       <label className="mt-3 block text-xs font-medium text-slate-600">
                         Not

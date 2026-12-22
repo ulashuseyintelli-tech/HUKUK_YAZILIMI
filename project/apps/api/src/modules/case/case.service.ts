@@ -40,7 +40,6 @@ import {
   planDueOnlyEffectiveChange,
 } from "./due-canonical-item-guard";
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from "./due-canonical-overlay";
-import { lockExecutionActorRows } from "../office-approval/office-approval-execution-authority";
 import { assertClaimItemLifecycleMutation } from "../claim-item/claim-item-lifecycle-contract";
 import { CLAIM_ITEM_CASE_TARGET_TYPE, CLAIM_ITEM_HIGH_IMPACT_ACTION_CODE, CLAIM_ITEM_TARGET_TYPE } from "../claim-item/claim-item-approval.constants";
 import {
@@ -727,8 +726,8 @@ export class CaseService {
   /**
    * Due (dosya kalemi) yazımının YETKİLİ kararı — owner kararı 18.11.2026 (K3): yalnız aynı büroda bulunmak yetmez.
    * Yazma transaction'ı İÇİNDE, ilk yazımdan ÖNCE çalışır:
-   *  1. Aktörün yetkiyi taşıyan satırları `FOR SHARE` kilitlenir: `Lawyer` → `User` (mevcut yürütme kilidi, iptal
-   *     yollarıyla aynı sıra), `StaffMember`, ve bu dosyadaki `CaseLawyer` / `CaseStaff` ataması. İptal (pasifleştirme,
+   *  1. Aktörün yetkiyi taşıyan satırları `FOR SHARE` kilitlenir: `Lawyer` → `StaffMember` → `User`
+   *     (hesap kapatma ve kart bağlama ile aynı sıra) ve bu dosyadaki `CaseLawyer` / `CaseStaff` ataması. İptal (pasifleştirme,
    *     izin kaldırma, ekipten çıkarma) bu satırları UPDATE / DELETE eder: iptal önce commit ettiyse kilitli okuma
    *     yeni durumu görür → ret, yazım yok; bu kilit önce alındıysa iptal yazım commit / rollback olana dek bekler.
    *  2. Dosya kapsamı: dosya aynı büroda VE (bayrak açıksa) aktörün dosya görünüm kapsamında olmalı; değilse 404
@@ -754,8 +753,9 @@ export class CaseService {
     if (typeof actorUserId !== "string" || !actorUserId) {
       throw new DueWriteForbiddenException("HUMAN_ACTOR_NOT_ACTIVE_IN_TENANT");
     }
-    await lockExecutionActorRows(tx, actorUserId);
-    await tx.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "userId" = ${actorUserId} FOR SHARE`;
+    await tx.$queryRaw`SELECT "id" FROM "Lawyer" WHERE "tenantId" = ${tenantId} AND "userId" = ${actorUserId} FOR SHARE`;
+    await tx.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "tenantId" = ${tenantId} AND "userId" = ${actorUserId} FOR SHARE`;
+    await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId} AND "id" = ${actorUserId} FOR SHARE`;
     await tx.$queryRaw`
       SELECT cl."id" FROM "CaseLawyer" cl
       JOIN "Lawyer" l ON l."id" = cl."lawyerId"

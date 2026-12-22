@@ -1,3 +1,4 @@
+import { assertCardOfficeInTx, lockManagerScopeInTx, assertManagerContinuityInTx } from '../person-availability/manager-continuity';
 import * as f03 from '../../common/f03-boundary';
 import { Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException, Optional } from '@nestjs/common';
 import { revokeK73ForSubjectInTx } from '../client/client-special-category-access';
@@ -130,9 +131,9 @@ export class StaffService {
   // (önceden raw dönüyordu — herhangi bir authenticated tenant kullanıcısı ham TCKN
   // okuyabiliyordu). CANDIDATE-F1 kaydındaki "findOne DEĞİŞMEZ" cümlesi o task'in kapsam
   // sınırıydı, kalıcı sözleşme değil; S3 bunu açıkça genişletir. Ölçülen hiçbir tüketici
-  // Çağrıldığı yerler: create, update. Aynı kullanıcı bağını iki kart türünde birden kabul etme.
+  // Çağrıldığı yerler: create, update, remove. Aynı kullanıcı bağını iki kart türünde birden kabul etme.
   private async lockStaffWriter(
-    tx: Prisma.TransactionClient, tenantId: string, actor: StaffWriteActor, targetId?: string,
+    tx: Prisma.TransactionClient, tenantId: string, actor: StaffWriteActor, targetId?: string, targetUserId?: string | null,
   ) {
     if (!actor?.userId || !actor.requestId) throw new ForbiddenException('İşlem aktörü doğrulanamadı.');
     await tx.$queryRaw`SELECT "id" FROM "Lawyer"
@@ -141,7 +142,8 @@ export class StaffService {
       WHERE "tenantId" = ${tenantId} AND ("userId" = ${actor.userId} OR "id" = ${targetId ?? null})
       ORDER BY "id" FOR UPDATE`;
     await tx.$queryRaw`SELECT "id" FROM "User"
-      WHERE "tenantId" = ${tenantId} AND "id" = ${actor.userId} FOR UPDATE`;
+      WHERE "tenantId" = ${tenantId} AND ("id" = ${actor.userId} OR "id" = ${targetUserId ?? null})
+      ORDER BY "id" FOR UPDATE`;
     const user = await tx.user.findUnique({
       where: { tenantId, id: actor.userId },
       select: { role: true, isActive: true, lawyer: { select: { isActive: true, tenantId: true } } },
@@ -436,14 +438,18 @@ export class StaffService {
     if (!existing) throw new NotFoundException('Personel bulunamadı');
 
     return this.prisma.$transaction(async (tx) => {
+      await lockManagerScopeInTx(tx, tenantId);
+      if (actor) await this.lockStaffWriter(tx, tenantId, { ...actor, source: 'OFFICE' }, id, existing.userId);
       // Atama ve hesap açmayla aynı sıra: kart → hesap. Beklerken değişen bağ eski hesabı kapatmamalı.
-      const [card] = await tx.$queryRaw<Pick<StaffMember, 'userId' | 'isActive'>[]>`
-        SELECT "userId", "isActive" FROM "StaffMember" WHERE "tenantId" = ${tenantId} AND "id" = ${id} FOR UPDATE
+      const [card] = await tx.$queryRaw<Pick<StaffMember, 'userId' | 'isActive' | 'officeId'>[]>`
+        SELECT "userId", "isActive", "officeId" FROM "StaffMember" WHERE "tenantId" = ${tenantId} AND "id" = ${id} FOR UPDATE
       `;
       if (!card) throw new NotFoundException('Personel bulunamadı');
+      await assertCardOfficeInTx(tx, tenantId, card.officeId);
       if (card.userId !== existing.userId) throw new ConflictException('Personel hesap bağlantısı değişti; pasifleştirme iptal edildi.');
       if (existing.userId) {
         if (!actor?.userId) throw new ConflictException('Özel veri yetki kaldırma aktörü eksik; pasifleştirme iptal edildi.');
+        await assertManagerContinuityInTx(tx, tenantId, existing.userId, 'CLOSE_ACCOUNT');
         const userResult = await tx.user.updateMany({
           where: { id: existing.userId, tenantId },
           data: { isActive: false },
@@ -489,7 +495,7 @@ export class StaffService {
       }
 
       return deactivated;
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
   /**

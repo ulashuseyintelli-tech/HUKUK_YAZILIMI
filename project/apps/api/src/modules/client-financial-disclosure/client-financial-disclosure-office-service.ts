@@ -744,10 +744,10 @@ export class ClientFinancialDisclosureOfficeService {
         (status === 'CONTENT_APPROVED' || (status === 'SEND_PENDING' && evidence === 'NONE')),
       canRetryPublication: publish && eligible &&
         ((status === 'SEND_FAILED' && evidence === 'REJECTED') || (status === 'SEND_PENDING' && evidence === 'ACCEPTED')),
-      // F09 R03 PR-3: gönderimi bekleyen (SEND_PENDING) ya da kesin retle kalmış (SEND_FAILED) düzeltme varken geri alma
-      // gösterilmez; servis aynı durumda 409 verir (aksi hâlde kök çıkışsız kalır).
-      canReverse: publish && eligible && status === 'PUBLISHED' &&
-        version.supersededByVersion?.status !== 'SEND_PENDING' && version.supersededByVersion?.status !== 'SEND_FAILED',
+      // F09 R03 PR-3: yalnız gönderimi bekleyen (SEND_PENDING) düzeltme varken geri alma gösterilmez; servis aynı
+      // durumda 409 verir (PR-1 N9). Gönderimi başarısız kalmış (SEND_FAILED) düzeltme geri almayı kilitlemez:
+      // servis geri alırken o düzeltmeyi bağdan çözer.
+      canReverse: publish && eligible && status === 'PUBLISHED' && version.supersededByVersion?.status !== 'SEND_PENDING',
       canSupersede: publish && eligible && status === 'PUBLISHED',
       canCreateCorrection: write && resolved.prepareEligible && status === 'PUBLISHED' && !version.supersededByVersion,
       // F09 R03 PR-3 — iptal yayın bayrağına bağlı DEĞİL (gönderim yapmaz); gönderimi sahiplenilmiş ya da sağlayıcı

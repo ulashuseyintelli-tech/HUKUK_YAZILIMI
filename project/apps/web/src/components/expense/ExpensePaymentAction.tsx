@@ -25,7 +25,8 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
     setAmount(''); setDate(''); setReference(''); setOutcome(null);
     return () => { current.current = ''; };
   }, [key]);
-  if (!user || user.role === 'VIEWER' || status === 'CANCELLED' || status === 'PAID') return null;
+  // LAWYER_PAID: sunucu ödemeyi 409 ile reddeder (F07 R03 PR-1 §3.3); reddedilecek eylem sunulmaz.
+  if (!user || user.role === 'VIEWER' || status === 'CANCELLED' || status === 'PAID' || status === 'LAWYER_PAID') return null;
   const result = outcome?.key === key ? outcome : null;
   const currency = source?.key === key ? source.currency : null;
   const open = async () => {

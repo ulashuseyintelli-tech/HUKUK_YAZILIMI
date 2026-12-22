@@ -258,15 +258,15 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     expect(await snapshot()).toEqual(before);
   });
 
-  it.each(['cancel', 'delete', 'send', 'remind'] as const)('payment winning the parent lock prevents stale %s from overwriting PARTIAL', async action => {
+  // F06 R03 PR-3: delete / send / remind servis yöntemleri kaldırıldı; satır kilidini paylaşan kalan durum yazarı iptaldir.
+  it.each(['cancel'] as const)('payment winning the parent lock prevents stale %s from overwriting PARTIAL', async () => {
     const s = service(a); const other = service(b);
     let held!: () => void; let release!: () => void;
     const locked = new Promise<void>(r => { held = r; }); const proceed = new Promise<void>(r => { release = r; });
     const find = (s as any).findLockedRequest.bind(s);
     jest.spyOn(s as any, 'findLockedRequest').mockImplementation(async (...args) => { const row = await find(...args); held(); await proceed; return row; });
     const paying = pay(s); await locked;
-    const writing = (action === 'cancel' ? other.cancel(tenantId, requestId, 'Synthetic unpaid cancellation', userId) : action === 'delete' ? other.delete(tenantId, requestId)
-      : action === 'send' ? other.markAsSent(tenantId, requestId, 'EMAIL') : other.markAsReminded(tenantId, requestId));
+    const writing = other.cancel(tenantId, requestId, 'Synthetic unpaid cancellation', userId);
     // Attach rejection before releasing the lock to avoid an unhandled rejection in the harness.
     const rejected = expect(writing).rejects.toMatchObject({ status: 400 }); release();
     await paying; await rejected;

@@ -8,6 +8,7 @@ import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { AccountingJournalWriterService, reverseAccountingJournalEntryInTransaction } from '../../accounting-journal';
 import { CaseBalanceController } from '../../case-balance/case-balance.controller';
 import { CaseBalanceService } from '../../case-balance/case-balance.service';
+import { ClientNotificationService } from '../../client-notification/client-notification.service';
 import { CpeRequiredGuard } from '../../policy-engine';
 import { CasePolicyEngine } from '../../policy-engine/case-policy-engine.service';
 import { ExpenseRequestController } from '../expense-request.controller';
@@ -167,7 +168,9 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     for (const key of ['expenseApplications', 'legalLedger', 'tasks'] as const) expect(after[key]).toEqual(before[key]);
     expect(dispatch).not.toHaveBeenCalled();
     await expect(active.cancel(tenantId, requestId, reason, actorId)).rejects.toMatchObject({ status: 400 });
-    await expect(active.delete(tenantId, requestId)).rejects.toMatchObject({ status: 400 });
+    // F06 R03 PR-3: silme ucu ve servis yöntemi kaldırıldı — rota yok (404), ters kayıtlı talep ve geçmişi durur.
+    expect((await http(app.getHttpServer()).delete(`/expense-requests/${requestId}`).set('x-test-user-id', actorId)).status).toBe(404);
+    expect(await db.expenseRequest.count({ where: { id: requestId } })).toBe(1); expect((await snapshot()).reversals).toEqual(after.reversals);
     const done = await options(); expect(done.body.payments[0]).toMatchObject({ eligible: false, completedAt: response.body.completedAt });
   });
   it('negative result 300 - 600 returns 409 with every financial record and success audit unchanged', async () => {
@@ -307,6 +310,100 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
       expect(await db.balanceLedger.count({where:{tenantId,source:'manual'}})).toBe(0);
       expect(await db.expensePaymentReversal.count({where:{tenantId,status:'COMPLETED'}})).toBe(1);
     } finally {spy.mockRestore();}
+  });
+
+  // F07 R03 PR-8 (8.2): yetkili gerçekleşen-masraf düşümü (postExpenseActual) ile gerçek 3c ters kaydı arasındaki yarış.
+  // Sıra DENETLENİR (ayrı bağlantılar + gerçek satır kilidi / pg_blocking_pids); rastgele bekleme yoktur. Veri sentetiktir.
+  // Rota AdminGuard ister, düzenek aktörü USER'dır: servis doğrudan çağrılır; ters kayıt gerçek HTTP ile işlenir.
+  describe('F07 PR-8: typed expense-actual posting against the real 3c correction', () => {
+    let posting: CaseBalanceService, notifications: ClientNotificationService, dispatchQueuedIntent: jest.Mock;
+    const actual = (postingKey: string, amount: number) => posting.postExpenseActual(tenantId, caseId, { amount, currency: 'TRY', postingKey }, actorId);
+    const balanceNow = async () => (await db.caseBalance.findUniqueOrThrow({ where: { id: balanceId } })).balance.toFixed(2);
+    const actualRows = (postingKey?: string) => db.balanceLedger.findMany({ where: { tenantId, entryKind: 'EXPENSE_ACTUAL', ...(postingKey ? { postingKey } : {}) } });
+    const ledgerJournals = () => db.accountingJournalEntry.count({ where: { tenantId, sourceType: 'BALANCE_LEDGER' } });
+    const intents = () => db.clientNotification.findMany({ where: { tenantId } });
+    beforeEach(() => {
+      dispatchQueuedIntent = jest.fn(async () => ({ status: 'sent' }));
+      notifications = new ClientNotificationService(db as any, {} as any);
+      posting = new CaseBalanceService(db, new AccountingJournalWriterService(db), notifications, { dispatchQueuedIntent } as any);
+    });
+    // Dıştaki temizlikten ÖNCE koşar: gönderim niyeti satırı müvekkil / dosya silinmeden kaldırılır.
+    afterEach(async () => { await db.clientNotification.deleteMany({ where: { tenantId } }); });
+
+    it('cannot overdraw after the actual 3c HTTP correction commits between its read and its write; nothing of the rejected posting persists and its key stays usable', async () => {
+      const postingKey = `f07-actual-${randomUUID()}`;
+      const original = (posting as any).resolveCurrencyBalance.bind(posting);
+      let corrected = false, journalsAfterCorrection = -1;
+      const spy = jest.spyOn(posting as any, 'resolveCurrencyBalance').mockImplementationOnce(async (...args: unknown[]) => {
+        const before = await original(...args);
+        expect(before.balance.toString()).toBe('800');
+        const reversal = await post(); expect(reversal.status).toBe(201); corrected = true;
+        expect(await balanceNow()).toBe('200.00');
+        journalsAfterCorrection = await ledgerJournals();
+        return before; // eski (800) okuma: yazım anındaki koşul gerçek satırda yeniden değerlendirilmelidir
+      });
+      try {
+        await expect(actual(postingKey, 500)).rejects.toMatchObject({ status: 400 });
+        expect(corrected).toBe(true);
+        expect(await balanceNow()).toBe('200.00');
+        expect(await actualRows()).toHaveLength(0);
+        expect(await db.balanceLedger.count({ where: { tenantId, postingKey } })).toBe(0);
+        expect(await ledgerJournals()).toBe(journalsAfterCorrection);
+        expect(await intents()).toHaveLength(0);
+        expect(dispatchQueuedIntent).not.toHaveBeenCalled();
+        expect(await db.expensePaymentReversal.count({ where: { tenantId, status: 'COMPLETED' } })).toBe(1);
+      } finally { spy.mockRestore(); }
+
+      // Reddedilen işlem anahtarı TÜKETMEZ: aynı anahtar, karşılanabilir tutarla ilk kez işlenir.
+      const retry = await actual(postingKey, 200);
+      expect(retry).toMatchObject({ success: true, alreadyPosted: false, newBalance: 0 });
+      expect(await balanceNow()).toBe('0.00');
+      const saved = await actualRows(postingKey); expect(saved).toHaveLength(1); expect(saved[0].amount.toFixed(2)).toBe('-200.00');
+      expect(await ledgerJournals()).toBe(journalsAfterCorrection + 1);
+      const queued = await intents(); expect(queued).toHaveLength(1);
+      expect(queued[0]).toMatchObject({ status: 'QUEUED', dedupeKey: `EXPENSE_ACTUAL_POSTED:BalanceLedger:${saved[0].id}:1` });
+      expect(dispatchQueuedIntent).toHaveBeenCalledTimes(1);
+      // İşlenmiş anahtarın tekrarı ikinci defter satırı, yevmiye ya da niyet üretmez.
+      expect(await actual(postingKey, 200)).toMatchObject({ success: true, alreadyPosted: true, ledgerId: saved[0].id });
+      expect(await actualRows()).toHaveLength(1); expect(await intents()).toHaveLength(1); expect(await balanceNow()).toBe('0.00');
+      expect(dispatchQueuedIntent).toHaveBeenCalledTimes(1);
+    });
+
+    it('a correction that waits on the posting row lock re-reads the reduced balance and is rejected; the posting stays whole', async () => {
+      const postingKey = `f07-actual-${randomUUID()}`;
+      let release!: () => void, ready!: (pid: number) => void;
+      const signal = new Promise<number>(resolve => { ready = resolve; }), hold = new Promise<void>(resolve => { release = resolve; });
+      const enqueue = notifications.enqueueEmailIntentInTransaction.bind(notifications) as (...args: any[]) => Promise<any>;
+      // Tutma noktası: koşullu düşüm yazıldıktan SONRA, commit'ten ÖNCE (işlem bakiye satır kilidini tutuyor).
+      jest.spyOn(notifications, 'enqueueEmailIntentInTransaction').mockImplementationOnce(async (tx: any, ...rest: any[]) => {
+        const rows = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`; ready(rows[0].pid); await hold;
+        return enqueue(tx, ...rest);
+      });
+      const pendingPosting = actual(postingKey, 500);
+      let pendingReversal: Promise<{ status: number; body: any }> | undefined;
+      try {
+        const pid = await Promise.race([signal, pendingPosting.then(() => { throw new Error('posting finished before its hold point'); })]);
+        pendingReversal = post().then(response => response);
+        await blockedOn(pid);
+      } finally { release(); }
+      expect(await pendingPosting).toMatchObject({ success: true, alreadyPosted: false, newBalance: 300 });
+      const reversal = await pendingReversal!; expect(reversal.status).toBe(409);
+      expect(reversal.body.code).toBe('EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE');
+      expect(await balanceNow()).toBe('300.00');
+      expect(await db.expensePaymentReversal.count({ where: { tenantId } })).toBe(0);
+      expect(await actualRows(postingKey)).toHaveLength(1); expect(await intents()).toHaveLength(1);
+    });
+
+    it('two postings with different keys cannot both spend the same sufficient balance', async () => {
+      const keys = [`f07-actual-${randomUUID()}`, `f07-actual-${randomUUID()}`];
+      const journalsBefore = await ledgerJournals();
+      const results = await Promise.allSettled(keys.map(postingKey => actual(postingKey, 500)));
+      expect(results.map(row => row.status).sort()).toEqual(['fulfilled', 'rejected']);
+      expect((results.find(row => row.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ status: 400 });
+      expect(await balanceNow()).toBe('300.00');
+      expect(await actualRows()).toHaveLength(1); expect(await ledgerJournals()).toBe(journalsBefore + 1);
+      expect(await intents()).toHaveLength(1); expect(dispatchQueuedIntent).toHaveBeenCalledTimes(1);
+    });
   });
 
 });

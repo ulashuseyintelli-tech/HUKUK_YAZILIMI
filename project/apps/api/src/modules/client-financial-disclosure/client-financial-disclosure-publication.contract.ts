@@ -66,6 +66,13 @@ export const CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS = {
 export const CLIENT_FINANCIAL_DISCLOSURE_CANCELLED_AUDIT_ACTION = 'CLIENT_FINANCIAL_DISCLOSURE_CANCELLED';
 
 /**
+ * F09 R03 PR-3 — bu düzeltmeden önce geri alınmış sürüme hâlâ bağlı kalmış SEND_FAILED düzeltmenin, geri alma
+ * isteğinin tekrarında bağdan çözülmesinin denetim eylemi (geri alınan sürüme yazılır; `releasedCorrectionVersionId`).
+ * Aynı nedenle yukarıdaki nesnenin dışındadır: ikinci bir `REVERSED` olayı zaman çizelgesinde görünmemelidir.
+ */
+export const CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_RELEASED_AUDIT_ACTION = 'CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_RELEASED';
+
+/**
  * F09 R03 PR-3 (tercih 1) — iptal edilebilen durumlar. `SEND_PENDING` yalnız gönderimi HİÇ sahiplenilmemişse
  * iptal edilir (servis ayrıca denetler); `SEND_FAILED` ve sonrası hiçbir zaman iptal edilmez (tercih 3, K1 / K2).
  */
