@@ -22,7 +22,11 @@ vi.mock('@/lib/api', () => ({
 const mocked = api as unknown as { get: ReturnType<typeof vi.fn<(url: string) => Promise<unknown>>>; post: ReturnType<typeof vi.fn> };
 
 const PENDING_DOCS = [
-  { id: 'd1', clientId: 'c1', type: 'VEKALET', title: 'Vekaletname', fileName: 'v.pdf', fileSize: 1024, createdAt: '2026-08-01T10:00:00.000Z' },
+  // F09 R03 PR-6: büro inceleme listesi ham clientId yerine müvekkil adı + dosya numarası taşır.
+  {
+    id: 'd1', type: 'VEKALET', title: 'Vekaletname', fileName: 'v.pdf', fileSize: 1024, createdAt: '2026-08-01T10:00:00.000Z',
+    client: { id: 'c1', displayName: 'Sentetik Müvekkil' }, case: { id: 'k1', fileNumber: 'SENTETIK-2026/1' },
+  },
 ];
 const CLIENTS = [{ id: 'c1', displayName: 'Ayşe Yılmaz', type: 'PERSON', unreadCount: 2 }];
 const MESSAGES = { messages: [{ id: 'm1', content: 'Merhaba', senderType: 'CLIENT', senderName: 'Ayşe', createdAt: '2026-08-01T10:00:00.000Z' }] };
@@ -100,6 +104,34 @@ describe('4c — iç not ve müvekkile gösterilen ret gerekçesi', () => {
     expect(waiting).toHaveProperty('disabled', true); fireEvent.click(waiting);
     expect(mocked.post).toHaveBeenCalledTimes(1);
     complete({ data: {} }); await waitFor(() => expect(screen.queryByRole('form', { name: 'Belge ret kararı' })).toBeNull());
+  });
+});
+
+describe('F09 R03 PR-6 — bekleyen belge listesinde müvekkil ve dosya; mesaj uzunluk sınırı', () => {
+  it('müvekkil adı ve dosya numarası kendi sütunlarında görünür', async () => {
+    routeApi();
+    render(<PortalManagementPage />);
+    expect(await screen.findByText('Sentetik Müvekkil')).toBeTruthy();
+    expect(screen.getByText('SENTETIK-2026/1')).toBeTruthy();
+    expect(screen.getAllByRole('columnheader').map(th => th.textContent)).toEqual(['Belge', 'Müvekkil', 'Dosya', 'Tür', 'Boyut', 'Tarih', 'İşlem']);
+  });
+
+  it('müvekkil / dosya eşleşmesi yoksa ad uydurulmaz: "—" gösterilir, satır ve karar düğmeleri kalır', async () => {
+    routeApi({ docs: () => ({ data: [{ ...PENDING_DOCS[0], client: null, case: null }] }) });
+    render(<PortalManagementPage />);
+    expect((await screen.findByTestId('pending-doc-client-d1')).textContent).toBe('—');
+    expect(screen.getByTestId('pending-doc-case-d1').textContent).toBe('—');
+    expect(screen.getByRole('button', { name: 'Onayla' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reddet' })).toBeTruthy();
+  });
+
+  it('büro mesaj girişi sunucudaki üst sınırla (5000) sınırlıdır', async () => {
+    routeApi();
+    render(<PortalManagementPage />);
+    fireEvent.click(await screen.findByRole('button', { name: /Mesajlar/ }));
+    fireEvent.click(await screen.findByText('Ayşe Yılmaz'));
+    const input = await screen.findByPlaceholderText('Mesajınızı yazın...');
+    expect(input.getAttribute('maxlength')).toBe('5000');
   });
 });
 
