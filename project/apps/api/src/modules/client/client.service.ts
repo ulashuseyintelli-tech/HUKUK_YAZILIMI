@@ -1826,6 +1826,20 @@ export class ClientService {
       assertReactivationIdentityChecksum(effectiveIdentity);
     }
 
+    // FINAL-R01 B06-b: birleşik kimlik (`identityNo`) GELEN değil YAZILACAK SON değerlerden hesaplanır.
+    // Kural AYNI kalır (tckn → vkn → serbest değer); istek tckn ya da vkn taşımıyorsa davranış aynen
+    // korunur. İki kimlikli kayıtta yalnız biri boşaltılınca / değişince eski ifade (`data.tckn ||
+    // data.vkn || data.identityNo`) mevcut öteki kimliği görmüyor ve alan bayat kalıyordu.
+    // Son iki kimlik de boşsa: gönderilen serbest değer yazılır; gönderilmemişse mevcut değer yalnız
+    // eski tckn / vkn'den türemişse boşaltılır, serbest (pasaport benzeri) değer DOKUNULMADAN kalır.
+    const identityFieldSent = data.tckn !== undefined || data.vkn !== undefined;
+    const identityNoDerivedFromExisting =
+      !!existing.identityNo && (existing.identityNo === existing.tckn || existing.identityNo === existing.vkn);
+    const nextIdentityNo: string | undefined = !identityFieldSent
+      ? (data.tckn || data.vkn || data.identityNo)
+      : (effectiveIdentity.tckn || effectiveIdentity.vkn
+        || (data.identityNo !== undefined ? data.identityNo : identityNoDerivedFromExisting ? '' : undefined));
+
     // PR-U4: UPDATE-PATH kimlik-block (önce guard YOKTU). Müvekkilde TCKN zorunlu/kesin ayrıştırıcı →
     // isim-review YOK (false-positive riski); yalnız kesin kimlik (TCKN/VKN) collision block.
     // Self (id) HARİÇ, yalnız AKTİF kayıtlar, yalnız kimlik GERÇEKTEN değişince.
@@ -1925,7 +1939,7 @@ export class ClientService {
         tckn: data.tckn,
         companyName: data.companyName,
         vkn: data.vkn,
-        identityNo: data.tckn || data.vkn || data.identityNo,
+        identityNo: nextIdentityNo,
         taxOffice: data.taxOffice,
         email: primaryEmail,
         phone: primaryPhone,
