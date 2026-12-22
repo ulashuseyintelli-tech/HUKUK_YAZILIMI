@@ -13,6 +13,7 @@ import { ExpenseCalculatorService, CaseData, EXPENSE_SET_TEMPLATES } from './exp
 import { ExpenseNotificationService } from './expense-notification.service';
 import { ExpensePaymentReversalContractService, ExpensePaymentReversalRequestKind } from './expense-payment-reversal-contract.service';
 import { lockExpenseRequest } from './expense-request-lock';
+import { closableExpenseFollowupTasksWhere, expenseTaskAutoCloseData } from './expense-task-link';
 import { EXPENSE_GATE_OPEN_STATUSES } from './expense-gate.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { capacityFromUser, isOfficeAdminCapacity } from '../policy-engine/effective-permission-mapping';
@@ -38,6 +39,7 @@ import { findExpenseCatalogEntry } from './expense-item-catalog';
 import { incompleteSuggestionConflictBody, loadIncompleteSuggestion } from '@/modules/cost-package/cost-package-basis';
 import {
   buildExpenseEmailAcceptedOutcome,
+  buildExpenseEmailNotResentOutcome,
   buildExpenseEmailNotSentResult,
   buildOpeningExpenseEmailNotSentStatus,
   describeOpeningExpenseEmailFailure,
@@ -702,6 +704,9 @@ export class ExpenseRequestService {
         expenseRequestId: existing.id, action: 'CANCELLED', userId: actor.id,
         details: { statusBefore: existing.status, statusAfter: 'CANCELLED', reason: cancellationReason },
       } });
+      // F07 R03 PR-4 (§3.8): iptal, YALNIZ bu talebe bağlı açık takip / gecikme görevlerini aynı işlemde (talep satırı
+      // kilidinden sonra) kapatır. Tamamlanmış, iptal edilmiş ve Kontrolde görev değişmez; sıfır satır hata değildir.
+      await tx.task.updateMany({ where: closableExpenseFollowupTasksWhere(tenantId, existing), data: expenseTaskAutoCloseData(new Date()) });
       return cancelled;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
@@ -1823,14 +1828,22 @@ export class ExpenseRequestService {
           },
         },
       });
-      if (newStatus === 'PAID' && updated.taskId) {
-        const moved = await tx.task.updateMany({
-          where: { id: updated.taskId, tenantId, caseId: request.caseId },
-          data: { status: 'COMPLETED', completedAt: new Date(), resolutionType: 'AUTO_SYSTEM', completedByUserId: null },
-        });
-        if (moved.count !== 1) {
-          throw new ConflictException({ code: 'EXPENSE_PAYMENT_TASK_SCOPE_MISMATCH', message: 'Ödeme görevi aynı büro ve dosyada bulunamadı' });
+      // F07 R03 PR-4 (§3.8): tam ödeme, YALNIZ bu talebe bağlı açık takip / gecikme görevlerini kapatır (talep satırı
+      // kilidinden sonra, aynı işlemde). Kapsam denetimi ile kapanış AYRIDIR: `taskId` bağı başka büro ya da dosyayı
+      // gösteriyorsa ödeme 409 ile geri alınır (satır kilitlenerek okunur); doğru kapsamdaki görev önceden kapanmış, iptal
+      // edilmiş ya da Kontrolde ise ödeme geçer ve görev değişmez — koşullu yazımın sıfır satır etkilemesi hata değildir.
+      if (newStatus === 'PAID') {
+        if (updated.taskId) {
+          const scoped = await tx.$queryRaw<{ id: string }[]>`
+            SELECT id FROM "Task" WHERE id = ${updated.taskId} AND "tenantId" = ${tenantId} AND "caseId" = ${request.caseId} FOR UPDATE`;
+          if (scoped.length !== 1) {
+            throw new ConflictException({ code: 'EXPENSE_PAYMENT_TASK_SCOPE_MISMATCH', message: 'Ödeme görevi aynı büro ve dosyada bulunamadı' });
+          }
         }
+        await tx.task.updateMany({
+          where: closableExpenseFollowupTasksWhere(tenantId, { id: requestId, caseId: request.caseId, taskId: updated.taskId }),
+          data: expenseTaskAutoCloseData(new Date()),
+        });
       }
       return { updated, request, replayed: false, paymentId: createdPayment.id };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
@@ -2262,10 +2275,41 @@ export class ExpenseRequestService {
   }
 
   /**
+   * F07 R03 PR-3 — gönderim ve hatırlatma komutlarının ÖN kapısı: aktör ve görünüm kapsamı, diğer bütün kapılardan
+   * (ödeme hesabı, kalem, şablon, alıcı, iç onay) ÖNCE doğrulanır. Kapsam dışı kullanıcı var olmayan taleple AYNI 404'ü
+   * alır; hiçbir denetim kaydı (`EMAIL_FAILED` dahil), onay satırı ya da neden üretilmez.
+   * - Görünüm kapsamı: mevcut bayrak açıkken `assertRequestVisible` (kapalıyken ek sorgu yok).
+   * - Aktör kapsamı: 3a iç onay kapısının kullandığı müvekkil / dosya nesne kapsamı (`assertClientObjectScope`; dosyaya
+   *   bağlı avukat ya da görüntüleme yetkili personel). Kural burada YENİDEN tanımlanmaz, aynı yüklem öne alınır; roller
+   *   değişmez. Etkin USER / ADMIN olmayan hesap mevcut 403'ü alır.
+   * Dosya açılış otomasyonu bu kapıyı KULLANMAZ (o yol `sendExpenseEmail` çağırır; kapsamı onay kapısında denetlenir).
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseRequestController.sendExpenseEmail() → POST /expense-requests/:id/send-email
+   * - ExpenseRequestController.sendReminder() → POST /expense-requests/:id/send-reminder
+   * </remarks>
+   */
+  async assertSendActorScope(tenantId: string, requestId: string, actorUserId: string): Promise<void> {
+    await this.assertRequestVisible(tenantId, requestId, actorUserId);
+    const request = await this.prisma.expenseRequest.findFirst({ where: { id: requestId, tenantId }, select: { clientId: true, caseId: true } });
+    if (!request) throw new NotFoundException('Masraf talebi bulunamadı');
+    try {
+      await assertClientObjectScope(this.prisma, tenantId, actorUserId, request.clientId, request.caseId);
+    } catch (error) {
+      // Kapsam dışı müvekkil / dosya: talebin varlığı açıklanmaz.
+      if (error instanceof NotFoundException) throw new NotFoundException('Masraf talebi bulunamadı');
+      throw error;
+    }
+  }
+
+  /**
    * Masraf talebi penceresinin gönderim denemesi: gerçek gönderim (`sendExpenseRequest`) + sonucun mevcut sonuç
    * sözleşmesiyle adlandırılması. Başarıda sağlayıcı KABULÜ bildirilir (alıcıya teslim doğrulanmaz); başarısızlıkta neden son
    * e-posta denemesinin denetim kaydından çözülür (dosya açılış sonucuyla aynı eşleme) ve yeniden denenebilirlik bildirilir.
    * Talep durumunu ve gönderim kurallarını DEĞİŞTİRMEZ; yeniden deneme aynı talep üzerinden aynı uçla yapılır (ikinci talep yok).
+   * F07 R03 PR-3 (§3.6): çağrı önceden gönderilmiş kayda denk geldiyse (`newlySent: false`) yeni kabul bildirilmez;
+   * `EMAIL_ALREADY_SENT` + "Yeniden gönderilmedi" döner (`success` alanı #3103 sözleşmesi gereği `true` kalır).
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -2276,7 +2320,8 @@ export class ExpenseRequestService {
     const result = await this.expenseNotification.sendExpenseRequest(tenantId, requestId, userId);
     if ('approvalRequired' in result && result.approvalRequired) return result;
     if (result.success === true) {
-      return { ...result, ...buildExpenseEmailAcceptedOutcome() };
+      const notResent = 'newlySent' in result && result.newlySent === false;
+      return { ...result, ...(notResent ? buildExpenseEmailNotResentOutcome() : buildExpenseEmailAcceptedOutcome()) };
     }
 
     const request = await this.prisma.expenseRequest.findFirst({

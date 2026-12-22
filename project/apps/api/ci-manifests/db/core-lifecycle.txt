@@ -361,6 +361,11 @@ src/modules/expense-request/__tests__/expense-payment-remaining-race.db-gated.in
 # F07 R03 PR-2: OVERDUE masraf kapisi / dosya ozeti / vade kuyrugu; gecikme gorevi on kosullari, tek acik gorev (yaris), okuma kapsami.
 src/modules/expense-request/__tests__/expense-overdue-gate.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-overdue-task.http.db-gated.integration.spec.ts
+# F07 R03 PR-3: gonderim / hatirlatma kapsam on denetimi, yeni gonderim ayrimi, durum korunmasi, kalan + para birimi, sayac (gercek SMTP ikamesi); ters kayit sonrasi vade gostergesi.
+src/modules/expense-request/__tests__/expense-send-reminder-f07.http.db-gated.integration.spec.ts
+src/modules/expense-request/__tests__/expense-reversal-past-due.http.db-gated.integration.spec.ts
+# F07 R03 PR-4: takip gorevi anahtari + tekillik; tam odeme / iptalde yalniz talebe bagli acik gorevlerin kapanisi (tamamlanmis / iptal / Kontrolde korunur), kapsam 409, kullanici kapanisi yarisi; gonderim hatasi gorevi gercek gonderim kanitiyla kapanir.
+src/modules/expense-request/__tests__/expense-task-closure.http.db-gated.integration.spec.ts
 src/modules/auth/invite/__tests__/user-invite-atomic.db-gated.integration.spec.ts
 # F02 K-A1 B-1 (31.10.2026): hesabı karta bağlama HTTP+DB kabulü (eşzamanlı bağlama dahil)
 src/modules/auth/account-card-link/__tests__/account-card-link.http.db-gated.integration.spec.ts

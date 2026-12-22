@@ -3,7 +3,8 @@
 import { useEffect, useState, useRef } from "react";
 import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
-import { Globe, FileText, MessageCircle, CheckCircle, XCircle, Clock, Send, User } from "lucide-react";
+import { downloadVerified, validateDownloadBody } from "@/lib/verified-download";
+import { Globe, FileText, MessageCircle, CheckCircle, XCircle, Clock, Send, User, Eye } from "lucide-react";
 
 // F09 R03 PR-6: büro inceleme listesi ham clientId yerine müvekkil adı + dosya numarası döndürür;
 // eşleşme yoksa alan null gelir (ad / numara uydurulmaz).
@@ -51,6 +52,40 @@ function mergeLatestPage<T extends { id: string }>(previous: T[], page: T[]): { 
   const overlap = previous.findIndex(row => pageIds.has(row.id));
   if (overlap < 0) return { rows: page, replaced: true };
   return { rows: [...previous.slice(0, overlap), ...page], replaced: false };
+}
+
+// F09 R03 PR-9 (tercih 13): büro belgeyi görerek karar verir. Yeni sekmede YALNIZ güvenle gösterilebilen türler açılır.
+// Karar sunucunun bildirdiği türe göre verilir (sunucu türü saklanan dosyanın denetimli uzantısından üretir; müvekkilin
+// beyan ettiği türü kullanmaz) ve blob, buradaki SABİT türle yeniden sarılır: tarayıcı içeriği başka bir tür olarak
+// yorumlayamaz. Betik çalıştırabilecek tür (text/html, image/svg+xml …) listede yoktur; diğer her şey indirme olur.
+const INLINE_VIEWABLE_TYPES: ReadonlyMap<string, string> = new Map([
+  ["application/pdf", "application/pdf"],
+  ["image/png", "image/png"],
+  ["image/jpeg", "image/jpeg"],
+]);
+// Sekme, açılır pencere engeline takılmamak için tıklama anında (istekten ÖNCE) alınır; yalnız adı güvenle
+// gösterilebilir türe işaret eden belgede. Sekmenin kullanılıp kullanılmayacağına yine sunucu türü karar verir.
+const VIEWABLE_FILE_NAME = /\.(pdf|png|jpe?g)$/i;
+const OBJECT_URL_POLL_MS = 2000;
+const OBJECT_URL_MAX_LIFETIME_MS = 10 * 60 * 1000;
+
+/** Object URL sekme kapanınca (en geç üst sürede) serbest bırakılır; açık sekmedeki belge o ana kadar okunur kalır. */
+function releaseObjectUrlWhenTabCloses(tab: Window, url: string) {
+  const startedAt = Date.now();
+  const timer = window.setInterval(() => {
+    if (tab.closed || Date.now() - startedAt >= OBJECT_URL_MAX_LIFETIME_MS) {
+      window.clearInterval(timer);
+      window.URL.revokeObjectURL(url);
+    }
+  }, OBJECT_URL_POLL_MS);
+}
+
+/** Belge açma hatasının görünen metni: kapsam dışı / bulunmayan belge ile yetkisizlik anlaşılır biçimde ayrılır. */
+function documentOpenErrorMessage(error: unknown): string {
+  const status = (error as { status?: unknown } | null)?.status;
+  if (status === 403) return "Bu belgeyi açma yetkiniz yok.";
+  if (status === 404) return "Belge bulunamadı ya da bu belgeyi görme yetkiniz yok.";
+  return toActionErrorMessage(error, "Belge açılamadı.");
 }
 
 const DOC_TYPES: Record<string, string> = {
@@ -107,6 +142,10 @@ export default function PortalManagementPage() {
   const [internalReviewNote, setInternalReviewNote] = useState("");
   const [rejectionError, setRejectionError] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState(false);
+  // F09 R03 PR-9: belge başına "açılıyor" durumu ve AYRI, görünür hata ("boş liste" ya da karar hatasıyla karışmaz).
+  const [openingDocs, setOpeningDocs] = useState<Record<string, boolean>>({});
+  const [openErrors, setOpenErrors] = useState<Record<string, string>>({});
+  const openInFlightRef = useRef(new Set<string>());
 
   useEffect(() => {
     if (activeTab === "documents") {
@@ -163,6 +202,44 @@ export default function PortalManagementPage() {
       fetchPendingDocs();
     } catch (e) {
       console.error(e);
+    }
+  };
+
+  /**
+   * F09 R03 PR-9: belgeyi büro kapsamlı görüntüleme ucundan alır. Salt okumadır; karar vermez, listeyi değiştirmez.
+   * Gövde doğrulanmadan (boş / sıfır bayt / JSON hata gövdesi) hiçbir sekme ya da indirme tetiklenmez.
+   */
+  const handleOpen = async (doc: PendingDocument) => {
+    if (openInFlightRef.current.has(doc.id)) return;
+    openInFlightRef.current.add(doc.id);
+    setOpeningDocs(prev => ({ ...prev, [doc.id]: true }));
+    setOpenErrors(prev => { const next = { ...prev }; delete next[doc.id]; return next; });
+    const tab = VIEWABLE_FILE_NAME.test(doc.fileName) ? window.open("", "_blank") : null;
+    if (tab) tab.opener = null; // açılan belge bu pencereye geri erişemez
+    try {
+      const res = await api.get<Blob>(`/portal/admin/documents/${encodeURIComponent(doc.id)}/content`, { responseType: "blob" });
+      const body: unknown = res?.data;
+      if (!(body instanceof Blob) || !validateDownloadBody(body).ok) throw new Error("INVALID_DOCUMENT_BODY");
+      const fixedType = INLINE_VIEWABLE_TYPES.get(body.type.split(";")[0].trim().toLowerCase());
+      if (tab && !tab.closed && fixedType) {
+        const url = window.URL.createObjectURL(new Blob([body], { type: fixedType }));
+        tab.location.replace(url);
+        releaseObjectUrlWhenTabCloses(tab, url);
+      } else {
+        // Tarayıcıda güvenle gösterilemeyen tür (ör. Word) ya da sekme açılamadı: indirme olarak sunulur.
+        tab?.close();
+        const outcome = downloadVerified(body, { fileName: doc.fileName, fallbackFileName: "belge" });
+        if (!outcome.ok) throw new Error("INVALID_DOCUMENT_BODY");
+      }
+    } catch (e) {
+      tab?.close();
+      const message = e instanceof Error && e.message === "INVALID_DOCUMENT_BODY"
+        ? "Sunucudan geçerli bir belge alınamadı; belge açılmadı."
+        : documentOpenErrorMessage(e);
+      setOpenErrors(prev => ({ ...prev, [doc.id]: message }));
+    } finally {
+      openInFlightRef.current.delete(doc.id);
+      setOpeningDocs(prev => { const next = { ...prev }; delete next[doc.id]; return next; });
     }
   };
 
@@ -401,6 +478,9 @@ export default function PortalManagementPage() {
                     <td className="px-4 py-3 text-gray-600">{new Date(doc.createdAt).toLocaleDateString("tr-TR")}</td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex items-center justify-end gap-2">
+                        <button type="button" disabled={!!openingDocs[doc.id]} onClick={() => void handleOpen(doc)} className="px-3 py-1 border border-gray-300 text-gray-700 text-xs rounded hover:bg-gray-100 disabled:opacity-50 flex items-center gap-1">
+                          <Eye className="h-3 w-3" /> {openingDocs[doc.id] ? "Açılıyor…" : "Aç"}
+                        </button>
                         <button disabled={rejecting} onClick={() => handleApprove(doc.id)} className="px-3 py-1 bg-green-600 text-white text-xs rounded hover:bg-green-700 flex items-center gap-1">
                           <CheckCircle className="h-3 w-3" /> Onayla
                         </button>
@@ -408,6 +488,7 @@ export default function PortalManagementPage() {
                           <XCircle className="h-3 w-3" /> Reddet
                         </button>
                       </div>
+                      {openErrors[doc.id] && <p role="alert" data-testid={`pending-doc-open-error-${doc.id}`} className="mt-1 text-xs text-red-700">{openErrors[doc.id]}</p>}
                     </td>
                   </tr>
                 ))}
