@@ -822,48 +822,346 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
     });
   });
 
-  it('R10 N9 kesin ret kolu: SEND_FAILED düzeltme varken önceki yayımlanmış sürüm geri alınamaz (kök çıkışsız kalmaz); sağlayıcı düzelince yeniden gönderim düzeltmeyi yayımlar', async () => {
-    const key = 'r10';
+  // ── Başarısız gönderimli (SEND_FAILED) düzeltme varken geri alma: büro yanlış yayımlanmış bildirimi HER ZAMAN geri
+  //    çekebilir; düzeltme aynı işlemde bağdan çözülür (kök ölmez). Yalnız gönderimi bekleyen (SEND_PENDING) düzeltme kilitler. ──
+  const INDETERMINATE = () => ({ success: false, errorCode: 'ETIMEDOUT', provider: 'smtp', deliveryOutcome: 'INDETERMINATE' });
+  const REVERSE_REASON = 'Sentetik geri alma gerekçesi';
+  const RECONCILIATION_REQUIRED = 'DISCLOSURE_PUBLICATION_RECONCILIATION_REQUIRED';
+  const SEALED_FIELDS = ['snapshotHash', 'notificationContent', 'notificationContentHash', 'approvedRecipientEmail', 'approvedRecipientPortalUserId',
+    'correctionReason', 'officeApprovedById', 'contentApprovedById', 'sendIdempotencyKey'] as const;
+  const sealOf = (version: Record<string, unknown>) => Object.fromEntries(SEALED_FIELDS.map((field) => [field, version[field]]));
+
+  /** v1 PUBLISHED + ona bağlı düzeltme v2: ikinci sağlayıcı çağrısının yanıtı v2'nin gönderim sonucudur. */
+  const publishedWithFailedCorrection = async (ctx: Ctx, key: string) => {
+    const v1 = await published(ctx, key);
+    const v2 = (await officePost(ctx.http, v1, 'corrections', uP1, { correctionReason: 'Sentetik düzeltme gerekçesi' }).expect(201)).body.disclosureVersionId as string;
+    await advanceExisting(ctx, v2, key, 'CONTENT_APPROVED');
+    await post(ctx.http, v2, 'publish', uP1).expect(201).expect((r) => expect(r.body.status).toBe('SEND_FAILED'));
+    const failed = (await persisted(v2)).version;
+    expect(failed).toMatchObject({ status: 'SEND_FAILED', supersedesVersionId: v1, providerMessageId: null, providerAcceptedAt: null, publishedAt: null });
+    expect(failed.sendRequestedAt).toBeInstanceOf(Date);
+    expect(providerCalls).toHaveLength(2);
+    return { v1, v2, failed };
+  };
+
+  /** Geri alma kabul edilir: v1 REVERSED; v2 AYNI işlemde bağdan çözülür, başka hiçbir alanı değişmez; iz denetim kaydında. */
+  const reverseAndAssertReleased = async (ctx: Ctx, v1: string, v2: string, failed: Record<string, unknown>) => {
+    await detail(ctx.http, v1).expect(200).expect((r) => {
+      expect(r.body).toMatchObject({ status: 'PUBLISHED', isCurrentEffective: true, supersededByVersionId: v2 });
+      expect(r.body.actions).toMatchObject({ canReverse: true, canCreateCorrection: false });
+    });
+    await post(ctx.http, v1, 'reverse', uP2, { correctionReason: REVERSE_REASON }).expect(201)
+      .expect((r) => expect(r.body).toMatchObject({ disclosureVersionId: v1, previousStatus: 'PUBLISHED', status: 'REVERSED', replayed: false }));
+    const after = { v1: await persisted(v1), v2: await persisted(v2) };
+    expect(after.v1.version).toMatchObject({ status: 'REVERSED', correctionReason: REVERSE_REASON });
+    expect(after.v1.version.reversedAt).toBeInstanceOf(Date);
+    // Düzeltme: yalnız bağ kalktı; durum, gönderim sahiplenmesi, ret kodu ve mühür alanları AYNI.
+    expect(after.v2.version).toMatchObject({
+      status: 'SEND_FAILED', supersedesVersionId: null, sendRequestedAt: failed.sendRequestedAt, sendFailureCode: failed.sendFailureCode,
+      providerMessageId: null, providerAcceptedAt: null, publishedAt: null, cancelledAt: null, ...sealOf(failed),
+    });
+    const reversedAudits = after.v1.audits.filter((a) => a.action === 'CLIENT_FINANCIAL_DISCLOSURE_REVERSED');
+    expect(reversedAudits).toHaveLength(1);
+    expect(reversedAudits[0]).toMatchObject({ actorType: 'USER', userId: uP2, decisionResult: 'ALLOWED' });
+    expect(reversedAudits[0].metadata).toMatchObject({ releasedCorrectionVersionId: v2 });
+    // Kök işaretçisi geri almada TAŞINMAZ; müvekkil: güncel yüzeyde iki sürüm de yok, geçmişte geri alınan.
+    expect((await rootOf(v1)).root.currentVersionId).toBe(v1);
+    const current = JSON.stringify((await portal(ctx.http).expect(200)).body);
+    expect(current).not.toContain(v1);
+    expect(current).not.toContain(v2);
+    const history = (await portal(ctx.http, '/history').expect(200)).body;
+    expect(history.items.find((i: { disclosureId: string }) => i.disclosureId === v1)).toMatchObject({ remittanceStatus: 'REVERSED', isReversed: true, supersededByDisclosureId: null });
+    expect(JSON.stringify(history)).not.toContain(v2);
+    // Ofis bayrakları bağ kalktıktan sonra tutarlı: geri alınan sürümde hiçbir çıkış komutu gösterilmez.
+    await detail(ctx.http, v1).expect(200).expect((r) => {
+      expect(r.body).toMatchObject({ status: 'REVERSED', isCurrentEffective: false, supersededByVersionId: null });
+      expect(r.body.actions).toMatchObject({ canReverse: false, canCreateCorrection: false, canPrepareNew: false });
+    });
+    // Aynı geri alma isteğinin tekrarı idempotent; ikinci kez bağ çözme / denetim kaydı YOK.
+    await post(ctx.http, v1, 'reverse', uP2, { correctionReason: REVERSE_REASON }).expect(201).expect((r) => expect(r.body.replayed).toBe(true));
+    expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(after);
+    expect(providerCalls).toHaveLength(2);
+    return after;
+  };
+
+  it('R10a kesin ret + geri al: v1 REVERSED, düzeltme bağsız SEND_FAILED kalır; sağlayıcı düzelince yeniden gönderim onu yayımlar, kök işaretçisi ona taşınır; sağlayıcı kabulü tam bir kez; mühürlü metin değişmez', async () => {
+    const key = 'r10a';
     // 1: v1 kabul, 2: v2 KESİN RET, 3: v2 yeniden gönderim kabul.
     await withHttp((n) => (n === 2 ? REJECTED() : OK(n)), async (ctx) => {
-      const v1 = await published(ctx, key);
-      const v2 = (await officePost(ctx.http, v1, 'corrections', uP1, { correctionReason: 'Sentetik düzeltme gerekçesi' }).expect(201)).body.disclosureVersionId as string;
-      await advanceExisting(ctx, v2, key, 'CONTENT_APPROVED');
-      await post(ctx.http, v2, 'publish', uP1).expect(201).expect((r) => expect(r.body.status).toBe('SEND_FAILED'));
-      const failed = { v1: await persisted(v1), v2: await persisted(v2) };
-      expect(failed.v1.version.status).toBe('PUBLISHED');
-      expect(failed.v2.version).toMatchObject({ status: 'SEND_FAILED', supersedesVersionId: v1, providerMessageId: null, publishedAt: null });
-      expect(providerCalls).toHaveLength(2);
-
-      // (i) Ofis okuması: önceki sürümde geri alma GÖSTERİLMEZ; düzeltmenin çıkışı yeniden gönderimdir.
-      await detail(ctx.http, v1).expect(200).expect((r) => {
-        expect(r.body).toMatchObject({ status: 'PUBLISHED', isCurrentEffective: true });
-        expect(r.body.actions.canReverse).toBe(false);
-      });
+      const { v1, v2, failed } = await publishedWithFailedCorrection(ctx, key);
       await detail(ctx.http, v2).expect(200).expect((r) => {
         expect(r.body.status).toBe('SEND_FAILED');
         expect(r.body.actions).toMatchObject({ canRetryPublication: true, canCancel: false });
       });
+      await reverseAndAssertReleased(ctx, v1, v2, failed);
 
-      // (ii) Geri alma reddedilir; iki sürüm ve kök işaretçisi DEĞİŞMEZ. İptal kuralı da değişmedi (tercih 3).
-      await post(ctx.http, v1, 'reverse', uP2, { correctionReason: 'Sentetik geri alma gerekçesi' }).expect(409)
-        .expect((r) => expect(r.body.code).toBe(CONCURRENT));
+      // İptal kuralı DEĞİŞMEDİ (tercih 3); açık sürüm durduğu için yeni bildirim de hazırlanamaz.
+      await detail(ctx.http, v2).expect(200).expect((r) => {
+        expect(r.body).toMatchObject({ status: 'SEND_FAILED', supersedesVersionId: null });
+        expect(r.body.actions).toMatchObject({ canRetryPublication: true, canCancel: false, canPrepareNew: false, canPublish: false });
+      });
       await cancel(ctx.http, v2, uP1, 'SEND_PENDING').expect(409).expect((r) => expect(r.body.code).toBe(CANCEL_NOT_ALLOWED));
-      expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(failed);
-      expect((await rootOf(v1)).root.currentVersionId).toBe(v1);
+      await officePost(ctx.http, v1, 'reissue', uP1).expect(409).expect((r) => expect(r.body.code).toBe(REISSUE_NOT_ALLOWED));
+      await officePost(ctx.http, v2, 'reissue', uP1).expect(409).expect((r) => expect(r.body.code).toBe(REISSUE_NOT_ALLOWED));
       expect(providerCalls).toHaveLength(2);
 
-      // (iii) Sağlayıcı düzeldi: yeniden gönderim düzeltmeyi yayımlar ve öncekinin yerine geçirir.
+      // Sağlayıcı düzeldi: bağsız düzeltme bütün kapılardan (mühür, alıcı, güncel kaynak) geçerek yayımlanır.
       await post(ctx.http, v2, 'retry-publication', uP1).expect(201).expect((r) => expect(r.body.status).toBe('PUBLISHED'));
       const { root, versions } = await rootOf(v1);
-      expect(versions.map((v) => [v.version, v.status])).toEqual([[1, 'SUPERSEDED'], [2, 'PUBLISHED']]);
+      expect(versions.map((v) => [v.version, v.status, v.supersedesVersionId])).toEqual([[1, 'REVERSED', null], [2, 'PUBLISHED', null]]);
       expect(root.currentVersionId).toBe(v2);
-      // Düzeltme e-postası TAM BİR KEZ kabul edildi (ret + kabul = iki çağrı; v1 ile toplam üç).
+      // Düzeltme e-postası TAM BİR KEZ kabul edildi (ret + kabul = iki çağrı; v1 ile toplam üç), hep mühürlü alıcıya.
       expect(providerCalls).toEqual([{ to: recipient(key) }, { to: recipient(key) }, { to: recipient(key) }]);
-      expect((await persisted(v2)).version).toMatchObject({ status: 'PUBLISHED', providerMessageId: 'smtp-ep-3', supersedesVersionId: v1 });
+      const live = (await persisted(v2)).version;
+      expect(live).toMatchObject({ status: 'PUBLISHED', providerMessageId: 'smtp-ep-3', supersedesVersionId: null, ...sealOf(failed) });
+      // Mühürlü e-posta metni yeniden ÜRETİLMEDİ: düzeltme ibaresi yerinde.
+      expect(live.notificationContent).toContain('önceki bildirimin düzeltilmiş hâlidir');
+      // Geri alınan sürüm yerine geçilmiş SAYILMAZ.
+      expect((await persisted(v1)).version).toMatchObject({ status: 'REVERSED', supersededAt: null });
+
+      // Portal (gerçek rota): güncel = düzeltme, geçmiş = geri alınan.
+      const current = (await portal(ctx.http).expect(200)).body;
+      const history = (await portal(ctx.http, '/history').expect(200)).body;
+      expect(current.items.find((i: { disclosureId: string }) => i.disclosureId === v2)).toMatchObject({ isCurrentEffective: true, remittanceStatus: 'PUBLISHED', version: 2, isReversed: false });
+      expect(JSON.stringify(current)).not.toContain(v1);
+      expect(history.items.find((i: { disclosureId: string }) => i.disclosureId === v1)).toMatchObject({ remittanceStatus: 'REVERSED', isCurrentEffective: false });
+      expect(JSON.stringify(history)).not.toContain(v2);
+      await detail(ctx.http, v2).expect(200).expect((r) => {
+        expect(r.body).toMatchObject({ status: 'PUBLISHED', isCurrentEffective: true });
+        expect(r.body.actions).toMatchObject({ canRetryPublication: false, canReverse: true, canCreateCorrection: true });
+      });
+
+      // Yinelenen yeniden gönderim e-postayı ikinci kez göndermez.
       await post(ctx.http, v2, 'retry-publication', uP1).expect(409);
       expect(providerCalls).toHaveLength(3);
     });
+  });
+
+  it('R10b belirsiz sonuç (zaman aşımı) + geri al: geri alma KABUL edilir; düzeltme için yeniden gönderim uzlaştırma ister, iptal ve yeni bildirim reddedilir (KARAKTERİZASYON — mevcut sınır, owner kararı)', async () => {
+    const key = 'r10b';
+    await withHttp((n) => (n === 2 ? INDETERMINATE() : OK(n)), async (ctx) => {
+      const { v1, v2, failed } = await publishedWithFailedCorrection(ctx, key);
+      await detail(ctx.http, v2).expect(200).expect((r) => {
+        expect(r.body.delivery.state).toBe('RECONCILIATION_REQUIRED');
+        expect(r.body.actions).toMatchObject({ canRetryPublication: false, canCancel: false });
+      });
+      const after = await reverseAndAssertReleased(ctx, v1, v2, failed);
+
+      // E-posta gitmiş olabilir: kör yeniden gönderim YOK, iptal YOK; açık sürüm durduğu için yeni bildirim YOK.
+      await detail(ctx.http, v2).expect(200).expect((r) => {
+        expect(r.body).toMatchObject({ status: 'SEND_FAILED', supersedesVersionId: null });
+        expect(r.body.delivery.state).toBe('RECONCILIATION_REQUIRED');
+        expect(r.body.actions).toMatchObject({ canRetryPublication: false, canPublish: false, canCancel: false, canPrepareNew: false });
+      });
+      await post(ctx.http, v2, 'retry-publication', uP1).expect(409).expect((r) => expect(r.body.code).toBe(RECONCILIATION_REQUIRED));
+      await post(ctx.http, v2, 'publish', uP1).expect(409);
+      await cancel(ctx.http, v2, uP1, 'SEND_PENDING').expect(409).expect((r) => expect(r.body.code).toBe(CANCEL_NOT_ALLOWED));
+      await officePost(ctx.http, v1, 'reissue', uP1).expect(409).expect((r) => expect(r.body.code).toBe(REISSUE_NOT_ALLOWED));
+      await officePost(ctx.http, v2, 'reissue', uP1).expect(409).expect((r) => expect(r.body.code).toBe(REISSUE_NOT_ALLOWED));
+      expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(after);
+      expect((await rootOf(v1)).versions.map((v) => [v.version, v.status])).toEqual([[1, 'REVERSED'], [2, 'SEND_FAILED']]);
+      expect(providerCalls).toHaveLength(2);
+    });
+  });
+
+  it('R10c kesin ret + kaynak değişimi + geri al: geri alma KABUL edilir (kaynağı tutmayan bildirim müvekkilden çekilir); düzeltme için yeniden gönderim kaynak kapısında düşer (KARAKTERİZASYON — mevcut sınır, owner kararı)', async () => {
+    const key = 'r10c';
+    await withHttp((n) => (n === 2 ? REJECTED() : OK(n)), async (ctx) => {
+      const { v1, v2, failed } = await publishedWithFailedCorrection(ctx, key);
+      await cancelCollection(key);
+      // Geri almadan ÖNCE de yeniden gönderim kaynak kapısında düşer; kalıcıdır (sağlayıcının düzelmesi çözmez).
+      await post(ctx.http, v2, 'retry-publication', uP1).expect(409).expect((r) => expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_SOURCE_CHANGED'));
+      expect((await persisted(v2)).version).toEqual(failed);
+      const after = await reverseAndAssertReleased(ctx, v1, v2, failed);
+
+      await post(ctx.http, v2, 'retry-publication', uP1).expect(409).expect((r) => expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_SOURCE_CHANGED'));
+      await cancel(ctx.http, v2, uP1, 'SEND_PENDING').expect(409).expect((r) => expect(r.body.code).toBe(CANCEL_NOT_ALLOWED));
+      await officePost(ctx.http, v1, 'reissue', uP1).expect(409).expect((r) => expect(r.body.code).toBe(REISSUE_NOT_ALLOWED));
+      await officePost(ctx.http, v2, 'reissue', uP1).expect(409).expect((r) => expect(r.body.code).toBe(REISSUE_NOT_ALLOWED));
+      expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(after);
+      expect((await rootOf(v1)).versions.map((v) => [v.version, v.status])).toEqual([[1, 'REVERSED'], [2, 'SEND_FAILED']]);
+      expect(providerCalls).toHaveLength(2);
+    });
+  });
+
+  it('R10d gerileme: gönderimi sahiplenilmiş, sonucu bilinmeyen SEND_PENDING düzeltme varken önceki sürüm HÂLÂ geri alınamaz (e-posta yolda olabilir); hiçbir kayıt değişmez', async () => {
+    const key = 'r10d';
+    // 2. çağrı: taşıma yanıt vermeden kesilir → sahiplenme kalır, sonuç kaydı yok.
+    await withHttp((n) => { if (n === 2) throw new Error('isolated transport fault'); return OK(n); }, async (ctx) => {
+      const v1 = await published(ctx, key);
+      const v2 = (await officePost(ctx.http, v1, 'corrections', uP1, { correctionReason: 'Sentetik düzeltme gerekçesi' }).expect(201)).body.disclosureVersionId as string;
+      await advanceExisting(ctx, v2, key, 'CONTENT_APPROVED');
+      await post(ctx.http, v2, 'publish', uP1).expect(500);
+      const stuck = { v1: await persisted(v1), v2: await persisted(v2) };
+      expect(stuck.v2.version).toMatchObject({ status: 'SEND_PENDING', supersedesVersionId: v1, providerMessageId: null, publishedAt: null });
+      expect(stuck.v2.version.sendRequestedAt).toBeInstanceOf(Date);
+      expect(providerCalls).toHaveLength(2);
+
+      await detail(ctx.http, v1).expect(200).expect((r) => {
+        expect(r.body).toMatchObject({ status: 'PUBLISHED', isCurrentEffective: true });
+        expect(r.body.actions.canReverse).toBe(false);
+      });
+      await post(ctx.http, v1, 'reverse', uP2, { correctionReason: REVERSE_REASON }).expect(409).expect((r) => expect(r.body.code).toBe(CONCURRENT));
+      await cancel(ctx.http, v2, uP1, 'SEND_PENDING').expect(409).expect((r) => expect(r.body.code).toBe(CANCEL_NOT_ALLOWED));
+      await post(ctx.http, v2, 'retry-publication', uP1).expect(409).expect((r) => expect(r.body.code).toBe(RECONCILIATION_REQUIRED));
+      expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(stuck);
+      expect((await rootOf(v1)).root.currentVersionId).toBe(v1);
+      expect(providerCalls).toHaveLength(2);
+    });
+  });
+
+  it('R10e yetki ve girdi: SEND_FAILED düzeltme varken geri alma onaycı olmayan kişi, başka kiracı ve gerekçesiz istek için reddedilir; düzeltmenin bağı ÇÖZÜLMEZ', async () => {
+    const key = 'r10e';
+    await withHttp((n) => (n === 2 ? REJECTED() : OK(n)), async (ctx) => {
+      const { v1, v2 } = await publishedWithFailedCorrection(ctx, key);
+      const before = { v1: await persisted(v1), v2: await persisted(v2) };
+      await post(ctx.http, v1, 'reverse', uL, { correctionReason: REVERSE_REASON }).expect(403);
+      await post(ctx.http, v1, 'reverse', uReq, { correctionReason: REVERSE_REASON }).expect(403);
+      await post(ctx.http, v1, 'reverse', uViewer, { correctionReason: REVERSE_REASON }).expect(403);
+      await post(ctx.http, v1, 'reverse', uForeign, { correctionReason: REVERSE_REASON }).expect(409)
+        .expect((r) => expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_VERSION_NOT_FOUND'));
+      expect((await post(ctx.http, v1, 'reverse', uP2, { correctionReason: '   ' })).status).toBeGreaterThanOrEqual(400);
+      // Düzeltme sürümünün kendisi geri alınamaz (yayımlanmadı).
+      await post(ctx.http, v2, 'reverse', uP2, { correctionReason: REVERSE_REASON }).expect(409);
+      expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(before);
+      expect(before.v2.version.supersedesVersionId).toBe(v1);
+    });
+  });
+
+  it('R10f denetim kaydı yazılamazsa geri alma bütünüyle geri sarılır: v1 PUBLISHED kalır, düzeltmenin bağı yerinde', async () => {
+    let attempts = 0;
+    const wrap = (client: PrismaClient) => client.$extends({ query: { auditLog: { async create({ args, query }) {
+      if ((args.data as { action?: string }).action === 'CLIENT_FINANCIAL_DISCLOSURE_REVERSED') { attempts += 1; throw new Error('isolated audit write fault'); }
+      return query(args);
+    } } } }) as unknown as PrismaClient;
+    await withHttp((n) => (n === 2 ? REJECTED() : OK(n)), async (ctx) => {
+      const { v1, v2 } = await publishedWithFailedCorrection(ctx, 'r10f');
+      const before = { v1: await persisted(v1), v2: await persisted(v2) };
+      await post(ctx.http, v1, 'reverse', uP2, { correctionReason: REVERSE_REASON }).expect(500);
+      expect(attempts).toBe(1);
+      expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(before);
+      expect(before.v1.version.status).toBe('PUBLISHED');
+      expect(before.v2.version).toMatchObject({ status: 'SEND_FAILED', supersedesVersionId: v1 });
+    }, { wrap });
+  });
+
+  it.each([1, 2, 3, 4])('R10g eşzamanlı geri alma + yeniden gönderim (tur %i): tek tutarlı sonuç; düzeltme tam bir kez kabul edilir ve güncel olur; kilitlenme yok', async (round) => {
+    const key = `r10g${round}`;
+    await withHttp((n) => (n === 2 ? REJECTED() : OK(n)), async (ctx) => {
+      const { v1, v2 } = await publishedWithFailedCorrection(ctx, key);
+      // İsteklerin çıkış sırası turdan tura değişir (tek tur: önce geri alma; çift tur: önce yeniden gönderim).
+      const reverseFirst = round % 2 === 1;
+      const calls = {
+        reverse: () => post(ctx.http, v1, 'reverse', uP2, { correctionReason: REVERSE_REASON }).then((response) => response),
+        retry: () => post(ctx.http, v2, 'retry-publication', uP1).then((response) => response),
+      };
+      const [first, second] = await Promise.all(reverseFirst ? [calls.reverse(), calls.retry()] : [calls.retry(), calls.reverse()]);
+      const [reversed, retried] = reverseFirst ? [first, second] : [second, first];
+      // Yeniden gönderim her iki sırada da tamamlanır: önce geri alma girdiyse bağsız, sonra girdiyse bağlı yayımlanır.
+      expect(retried.status).toBe(201);
+      expect(retried.body.status).toBe('PUBLISHED');
+      expect([201, 409]).toContain(reversed.status);
+      const { root, versions } = await rootOf(v1);
+      expect(root.currentVersionId).toBe(v2);
+      expect(versions.map((v) => [v.version, v.status, v.supersedesVersionId])).toEqual(
+        reversed.status === 201 ? [[1, 'REVERSED', null], [2, 'PUBLISHED', null]] : [[1, 'SUPERSEDED', null], [2, 'PUBLISHED', v1]],
+      );
+      const reversedAudits = (await persisted(v1)).audits.filter((a) => a.action === 'CLIENT_FINANCIAL_DISCLOSURE_REVERSED');
+      expect(reversedAudits).toHaveLength(reversed.status === 201 ? 1 : 0);
+      if (reversed.status === 201) expect(reversedAudits[0].metadata).toMatchObject({ releasedCorrectionVersionId: v2 });
+      expect(providerCalls).toHaveLength(3);
+      expect((await persisted(v2)).version.providerMessageId).toBe('smtp-ep-3');
+      // Müvekkil tek güncel bildirim görür: düzeltme.
+      const current = (await portal(ctx.http).expect(200)).body;
+      expect(current.items.find((i: { disclosureId: string }) => i.disclosureId === v2)).toMatchObject({ isCurrentEffective: true, remittanceStatus: 'PUBLISHED' });
+      expect(current.items.find((i: { disclosureId: string }) => i.disclosureId === v1)).toBeUndefined();
+      const history = (await portal(ctx.http, '/history').expect(200)).body;
+      expect(history.items.find((i: { disclosureId: string }) => i.disclosureId === v1))
+        .toMatchObject({ remittanceStatus: reversed.status === 201 ? 'REVERSED' : 'CORRECTED', isCurrentEffective: false });
+    });
+  });
+
+  /**
+   * Bu düzeltmeden ÖNCE oluşmuş kayıt: önceki kural SEND_FAILED düzeltme varken geri almaya izin veriyor ama bağı
+   * çözmüyordu → v1 REVERSED, v2 hâlâ v1'e bağlı SEND_FAILED. Bu durum yeni akışta oluşmaz; test onu doğrudan yazar.
+   */
+  const legacyReversedWithLinkedFailedCorrection = async (ctx: Ctx, key: string) => {
+    const { v1, v2, failed } = await publishedWithFailedCorrection(ctx, key);
+    await prisma.clientFinancialDisclosureVersion.update({
+      where: { id: v1 }, data: { status: 'REVERSED', reversedAt: new Date(), correctionReason: REVERSE_REASON },
+    });
+    await prisma.auditLog.create({ data: {
+      tenantId: tA, action: 'CLIENT_FINANCIAL_DISCLOSURE_REVERSED', entityType: 'ClientFinancialDisclosureVersion', entityId: v1,
+      actorType: 'USER', userId: uP2, decisionResult: 'ALLOWED', reasonCode: 'CLIENT_FINANCIAL_DISCLOSURE_REVERSED', metadata: { provider: 'smtp' },
+    } });
+    expect((await persisted(v2)).version).toEqual(failed);
+    return { v1, v2, failed };
+  };
+  const RELEASED_AUDIT = 'CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_RELEASED';
+
+  it('R10h önceden oluşmuş kayıt (v1 REVERSED + hâlâ bağlı kesin retli SEND_FAILED düzeltme): geri alma isteğinin tekrarı düzeltmeyi bağdan çözer (ayrı denetim kaydı, tam bir kez); ardından yeniden gönderim onu yayımlar', async () => {
+    const key = 'r10h';
+    await withHttp((n) => (n === 2 ? REJECTED() : OK(n)), async (ctx) => {
+      const { v1, v2, failed } = await legacyReversedWithLinkedFailedCorrection(ctx, key);
+      // Onarımdan önce kök çıkışsız: yeniden gönderim zincir kapısında düşer (ebeveyn PUBLISHED değil).
+      await post(ctx.http, v2, 'retry-publication', uP1).expect(409).expect((r) => expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_SUPERSESSION_INVALID'));
+      const legacy = { v1: await persisted(v1), v2: await persisted(v2) };
+
+      // Yetkisiz kişi / başka kiracı onarımı tetikleyemez; kayıt değişmez.
+      await post(ctx.http, v1, 'reverse', uL, { correctionReason: REVERSE_REASON }).expect(403);
+      await post(ctx.http, v1, 'reverse', uForeign, { correctionReason: REVERSE_REASON }).expect(409);
+      expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(legacy);
+
+      await post(ctx.http, v1, 'reverse', uP2, { correctionReason: REVERSE_REASON }).expect(201)
+        .expect((r) => expect(r.body).toMatchObject({ disclosureVersionId: v1, status: 'REVERSED', replayed: true }));
+      const healed = { v1: await persisted(v1), v2: await persisted(v2) };
+      // v1 satırı AYNI (ikinci geri alma damgası / gerekçe yazımı yok); ikinci REVERSED denetim kaydı YOK (zaman çizelgesi çiftlenmez).
+      expect(healed.v1.version).toEqual(legacy.v1.version);
+      expect(healed.v1.audits.filter((a) => a.action === 'CLIENT_FINANCIAL_DISCLOSURE_REVERSED')).toHaveLength(1);
+      const released = healed.v1.audits.filter((a) => a.action === RELEASED_AUDIT);
+      expect(released).toHaveLength(1);
+      expect(released[0]).toMatchObject({ actorType: 'USER', userId: uP2, decisionResult: 'ALLOWED' });
+      expect(released[0].metadata).toMatchObject({ releasedCorrectionVersionId: v2 });
+      // Düzeltme: yalnız bağ kalktı (satırın güncellenme damgası dışında başka hiçbir alan değişmedi).
+      expect(healed.v2.version).toEqual({ ...failed, supersedesVersionId: null, updatedAt: healed.v2.version.updatedAt });
+
+      // Tekrar: ikinci kez bağ çözme / denetim kaydı YOK.
+      await post(ctx.http, v1, 'reverse', uP2, { correctionReason: REVERSE_REASON }).expect(201).expect((r) => expect(r.body.replayed).toBe(true));
+      expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(healed);
+      expect(providerCalls).toHaveLength(2);
+
+      // Çıkış açıldı: R10a ile aynı yol.
+      await post(ctx.http, v2, 'retry-publication', uP1).expect(201).expect((r) => expect(r.body.status).toBe('PUBLISHED'));
+      const { root, versions } = await rootOf(v1);
+      expect(versions.map((v) => [v.version, v.status, v.supersedesVersionId])).toEqual([[1, 'REVERSED', null], [2, 'PUBLISHED', null]]);
+      expect(root.currentVersionId).toBe(v2);
+      expect(providerCalls).toHaveLength(3);
+      expect((await persisted(v2)).version).toMatchObject({ providerMessageId: 'smtp-ep-3', ...sealOf(failed) });
+    });
+  });
+
+  it('R10i önceden oluşmuş kayıt, onarım sınırları: denetim kaydı yazılamazsa bağ çözme geri sarılır; SEND_FAILED dışındaki bağlı düzeltmeye (taslak) dokunulmaz', async () => {
+    let attempts = 0;
+    let failAudit = true;
+    const wrap = (client: PrismaClient) => client.$extends({ query: { auditLog: { async create({ args, query }) {
+      if (failAudit && (args.data as { action?: string }).action === RELEASED_AUDIT) { attempts += 1; throw new Error('isolated audit write fault'); }
+      return query(args);
+    } } } }) as unknown as PrismaClient;
+    await withHttp((n) => (n === 2 ? REJECTED() : OK(n)), async (ctx) => {
+      const { v1, v2 } = await legacyReversedWithLinkedFailedCorrection(ctx, 'r10i');
+      const legacy = { v1: await persisted(v1), v2: await persisted(v2) };
+      await post(ctx.http, v1, 'reverse', uP2, { correctionReason: REVERSE_REASON }).expect(500);
+      expect(attempts).toBe(1);
+      expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(legacy);
+
+      // Bağlı düzeltme SEND_FAILED değilse (R4: ebeveyni geri alınmış taslak; çıkışı iptal + yeni bildirim) tekrar hiçbir şey yazmaz.
+      failAudit = false;
+      await prisma.clientFinancialDisclosureVersion.update({ where: { id: v2 }, data: { status: 'DRAFT' } });
+      const draft = { v1: await persisted(v1), v2: await persisted(v2) };
+      await post(ctx.http, v1, 'reverse', uP2, { correctionReason: REVERSE_REASON }).expect(201).expect((r) => expect(r.body.replayed).toBe(true));
+      expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(draft);
+      expect(draft.v2.version.supersedesVersionId).toBe(v1);
+    }, { wrap });
   });
 
   // ── Yeni bildirim — OLUMSUZ ─────────────────────────────────────────────────────────────────────────────

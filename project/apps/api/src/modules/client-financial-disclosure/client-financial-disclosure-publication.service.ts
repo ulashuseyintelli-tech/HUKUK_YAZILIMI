@@ -26,6 +26,7 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_CANCEL_REASON_MAX_LENGTH,
   CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES,
   CLIENT_FINANCIAL_DISCLOSURE_CANCELLED_AUDIT_ACTION,
+  CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_RELEASED_AUDIT_ACTION,
   ClientFinancialDisclosurePublicationAuthorizationError,
   ClientFinancialDisclosurePublicationError,
   type DisclosureNotificationDispatcher,
@@ -396,7 +397,7 @@ export class ClientFinancialDisclosurePublicationService {
    * kaydında `releasedSupersedesVersionId` olarak kalır): `[tenantId, supersedesVersionId]` tekilliği aynı
    * yayımlanmış sürüm için yeni bir düzeltme taslağına yer açar ve geri almayı kilitleyen "gönderimi bekleyen
    * düzeltme" kuralı (PR-1 N9) sahiplenilmemiş kolda çözülür. Önceki yayımlanmış sürüm ve kök işaretçisi DEĞİŞMEZ.
-   * F09 R03 PR-3: kural SEND_FAILED düzeltmeyi de kapsar; aksi hâlde kök çıkışsız kalır (o kol iptalle DEĞİL, yeniden gönderimle çözülür).
+   * F09 R03 PR-3: SEND_FAILED düzeltme iptal EDİLEMEZ ama geri almayı da kilitlemez; geri alma onu bağdan çözer (`reversePublishedVersion`).
    *
    * Gerekçe büro içidir: yalnız denetim kaydına yazılır; müvekkile gösterilen `correctionReason` DOLDURULMAZ.
    */
@@ -513,22 +514,41 @@ export class ClientFinancialDisclosurePublicationService {
 
         await this.assertEligibleActor(tx, input.actorUserId, version.tenantId);
         if (version.status === ClientFinancialDisclosureStatus.REVERSED) {
+          // Bu düzeltmeden ÖNCE geri alınmış kayıt: önceki kural SEND_FAILED düzeltme varken geri almaya izin veriyor ama
+          // bağı çözmüyordu (kök çıkışsız kalıyordu). Tekrar isteği aynı son duruma yakınsar: hâlâ bağlı SEND_FAILED
+          // düzeltme varsa aynı koşullu yazımla çözülür. İkinci REVERSED kaydı YAZILMAZ (ofis zaman çizelgesi çiftlenmez);
+          // iz ayrı denetim eylemindedir. Bağlı düzeltme yoksa ya da SEND_FAILED değilse hiçbir şey yazılmaz.
+          const orphan = await tx.clientFinancialDisclosureVersion.findFirst({
+            where: { tenantId: version.tenantId, supersedesVersionId: version.id, status: ClientFinancialDisclosureStatus.SEND_FAILED },
+            select: { id: true },
+          });
+          if (orphan) {
+            await this.releaseFailedCorrection(tx, version, orphan.id);
+            await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_RELEASED_AUDIT_ACTION, {
+              provider: this.dispatcher.providerName,
+              releasedCorrectionVersionId: orphan.id,
+            }, { actorType: 'USER', userId: input.actorUserId });
+          }
           return this.result(version, version.status, version.status, true);
         }
         this.assertNotTerminal(version);
         // Yalnız PUBLISHED'ten ulaşılabilir (§35.7).
         this.assertExactStatus(version, ClientFinancialDisclosureStatus.PUBLISHED);
-        // "Gönderimi bekleyen düzeltme" kuralı (PR-1 N9). F09 R03 PR-3: SEND_FAILED düzeltme de kapsamda; aksi
-        // hâlde kök çıkışsız kalır (ebeveyn REVERSED olunca düzeltme ne yeniden gönderilebilir ne iptal edilebilir).
+        // "Gönderimi bekleyen düzeltme" kuralı (PR-1 N9): YALNIZ SEND_PENDING düzeltme geri almayı kilitler (e-posta
+        // yolda olabilir). Gönderimi başarısız kalmış (SEND_FAILED) düzeltme geri almayı KİLİTLEMEZ: büro yanlış
+        // yayımlanmış bildirimi her zaman geri çekebilmelidir; o düzeltme aşağıda aynı işlemde bağdan çözülür.
+        // `[tenantId, supersedesVersionId]` tekil olduğundan bu sürüme bağlı en çok bir düzeltme vardır.
         const sendingCorrection = await tx.clientFinancialDisclosureVersion.findFirst({
           where: {
             tenantId: version.tenantId,
             supersedesVersionId: version.id,
             status: { in: [ClientFinancialDisclosureStatus.SEND_PENDING, ClientFinancialDisclosureStatus.SEND_FAILED] },
           },
-          select: { id: true },
+          select: { id: true, status: true },
         });
-        if (sendingCorrection) throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION');
+        if (sendingCorrection?.status === ClientFinancialDisclosureStatus.SEND_PENDING) {
+          throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION');
+        }
         if (reason.length === 0) {
           throw new ClientFinancialDisclosurePublicationError(
             'DISCLOSURE_PUBLICATION_STATUS_INVALID',
@@ -549,8 +569,18 @@ export class ClientFinancialDisclosurePublicationService {
           },
         });
         this.assertSingleTransition(moved.count);
+        // F09 R03 PR-3: gönderimi başarısız kalmış düzeltme AYNI işlemde bağdan çözülür (iptaldeki bağ kaldırma ile
+        // aynı desen; iz denetim kaydında `releasedCorrectionVersionId`). Ebeveyni REVERSED olan bağlı düzeltme hiçbir
+        // kapıdan geçemezdi (`assertPublishablePayload`); bağsız sürüm olarak kanıtı kesin ret ise ve mühür / alıcı /
+        // güncel kaynak kapıları tutuyorsa yeniden gönderimle yayımlanır, kök işaretçisi ona taşınır
+        // (`advanceCurrentPointerPastClosedVersion`). Düzeltmenin durumu, gönderim sahiplenmesi, ret kanıtı ve mühürlü
+        // e-posta metni DEĞİŞMEZ; iptal kuralı da değişmez (SEND_FAILED iptal edilemez — tercih 3). Yazım koşulludur:
+        // düzeltme bu arada başka duruma geçtiyse geri alma bütünüyle geri sarılır (409). Aynı kök danışma kilidi
+        // altında çalışır; yeniden gönderim / yayın yazarlarıyla serileşir.
+        if (sendingCorrection) await this.releaseFailedCorrection(tx, version, sendingCorrection.id);
         await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.REVERSED, {
           provider: this.dispatcher.providerName,
+          ...(sendingCorrection ? { releasedCorrectionVersionId: sendingCorrection.id } : {}),
         }, { actorType: 'USER', userId: input.actorUserId });
 
         return this.result(
@@ -657,6 +687,26 @@ export class ClientFinancialDisclosurePublicationService {
     } catch (error) {
       throw this.mapError(error);
     }
+  }
+
+  /**
+   * Geri alınan sürüme bağlı SEND_FAILED düzeltmenin `supersedesVersionId` bağını kaldırır. Koşullu yazım (kiracı +
+   * kök + bağ + durum + yayımlanmamış): düzeltme bu arada başka duruma geçtiyse çağıran işlem geri sarılır (409).
+   * Çağıran kök danışma kilidini tutar.
+   */
+  private async releaseFailedCorrection(tx: Prisma.TransactionClient, reversed: LoadedVersion, correctionVersionId: string): Promise<void> {
+    const released = await tx.clientFinancialDisclosureVersion.updateMany({
+      where: {
+        id: correctionVersionId,
+        tenantId: reversed.tenantId,
+        disclosureId: reversed.disclosureId,
+        supersedesVersionId: reversed.id,
+        status: ClientFinancialDisclosureStatus.SEND_FAILED,
+        publishedAt: null,
+      },
+      data: { supersedesVersionId: null },
+    });
+    this.assertSingleTransition(released.count);
   }
 
   // ── Ortak kapılar ────────────────────────────────────────────────────────────
@@ -805,7 +855,9 @@ export class ClientFinancialDisclosurePublicationService {
    * sürümün geri alınmasını da reddeder. Kural burada GEVŞETİLMEDİ; davranış kaynak kapısı db-gated testinde (N9) kilitli.
    * F09 R03 PR-3: gönderimi HİÇ sahiplenilmemiş düzeltme `cancelUnsentVersion` ile iptal edilince bu kilit çözülür
    * (çıkış yolları db-gated testi R5). Sağlayıcının kabul ettiği düzeltmede kilit KALIR (R6; K1 / K2).
-   * F09 R03 PR-3: SEND_FAILED düzeltme de kapsamda; aksi hâlde kök çıkışsız kalır (R10) — çıkışı yeniden gönderimdir.
+   * F09 R03 PR-3: SEND_FAILED düzeltme geri almayı KİLİTLEMEZ; geri alma onu bağdan çözer (R10a). Bu kapı bağsız kalan
+   * düzeltmenin yeniden gönderimini düşürürse ya da kanıtı belirsizse sürüm SEND_FAILED kalır ve kök için yeni bildirim
+   * açılamaz (R10b / R10c; kapatma yolu owner kararıdır — K1).
    */
   private async assertSourceCurrent(tx: Prisma.TransactionClient, version: LoadedVersion): Promise<void> {
     const state = await evaluateDisclosureSourceState(tx, {
