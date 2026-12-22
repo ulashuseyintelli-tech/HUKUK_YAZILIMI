@@ -38,8 +38,7 @@ export function expenseSendApprovalOutcome(id: string, status: string): ExpenseS
 }
 
 /** 3a/T-3 adapter: one action on the existing OfficeApproval substrate, not a second engine.
- * Callers: NotificationDispatcherService (prepare/reconcile); ClientNotificationService (begin);
- * ExpenseRequestService (assertRecordedSend on legacy status-only endpoints).
+ * Callers: NotificationDispatcherService (prepare/reconcile); ClientNotificationService (begin).
  */
 @Injectable()
 export class ExpenseSendApprovalService {
@@ -241,20 +240,5 @@ export class ExpenseSendApprovalService {
       });
       if (moved.count) await this.audit.logInTransaction(tx, { tenantId, userId, action: `OFFICE_APPROVAL_EXECUTION_${next}`, entityType: 'OFFICE_APPROVAL', entityId: context.approvalRequestId, metadata: { notificationId } });
     });
-  }
-
-  /** Legacy status-only endpoints cannot fabricate a pre-send approval or delivery evidence. */
-  async assertRecordedSend(tx: Prisma.TransactionClient, tenantId: string, id: string) {
-    const request = await tx.expenseRequest.findFirst({ where: { id, tenantId }, select: { notificationId: true } });
-    const notification = request?.notificationId
-      ? await tx.clientNotification.findFirst({ where: { id: request.notificationId, tenantId, status: 'SENT' } }) : null;
-    const prefix = `EXPENSE_REQUEST:ExpenseRequest:${id}:`;
-    const approvalId = notification?.dedupeKey?.startsWith(prefix) ? notification.dedupeKey.slice(prefix.length) : null;
-    const approval = approvalId ? await tx.officeApprovalRequest.findFirst({
-      where: { id: approvalId, tenantId, actionCode: EXPENSE_SEND_ACTION, targetType: 'ExpenseRequest', targetRef: id, status: 'APPROVED', executionStatus: 'SUCCEEDED' },
-    }) : null;
-    if (!approval) {
-      throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_REQUIRED', message: 'Gönderim için masraf e-postası ve iç onay akışını kullanın.' });
-    }
   }
 }
