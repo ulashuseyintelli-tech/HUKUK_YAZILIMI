@@ -69,6 +69,14 @@ const cardVersion = (row: unknown): { expectedUpdatedAt?: string } => {
 };
 const staleCardMessage = (card: "Avukat" | "Personel") =>
   `${card} kartı siz formu açtıktan sonra değişti; kaydınız yazılmadı. Formu kapatıp güncel kartı listeden yeniden açın.`;
+// FINAL-R01 K2-01: avukat listesi bu alanları hiç taşımaz; formda boş görünürler ve araya giren değişiklikleri
+// karşılaştırmayla ANLAŞILAMAZ. Bu alanlardan biri yazılıyorsa kayıt, formun açıldığı andaki sürümle gönderilir.
+const LAWYER_FIELDS_ABSENT_FROM_LIST = ["tckn", "vergiNo", "iban", "bankName", "branchName"] as const;
+const lawyerCardVersion = (row: unknown, payload: Record<string, unknown>) => {
+  const openedUpdatedAt = (row as { openedUpdatedAt?: string } | null)?.openedUpdatedAt;
+  const writesUnseenField = LAWYER_FIELDS_ABSENT_FROM_LIST.some((field) => field in payload);
+  return cardVersion(writesUnseenField && openedUpdatedAt ? { updatedAt: openedUpdatedAt } : row);
+};
 /**
  * Düzenleme formunun başlangıç değerleri (kart satırından). Modal formu bununla kurar; FINAL-R01 K-02 sürüm yenilemesi de
  * yenilenen satırın, formun açıldığı andaki değerlerle AYNI formu verip vermediğini bununla ölçer.
@@ -321,6 +329,7 @@ function OfficeSettingsInner() {
   const [staffEditError, setStaffEditError] = useState<{ id: string; message: string } | null>(null);
   // FINAL-R01 K-02: açık kartın sürümü yenilenirken (> 0) kart formunun Kaydet düğmesi kapalıdır.
   const [cardVersionRefreshes, setCardVersionRefreshes] = useState(0);
+  const [staffReordering, setStaffReordering] = useState(false);
   const [lawyerStale, setLawyerStale] = useState<string | null>(null);
   const [bankStale, setBankStale] = useState<string | null>(null);
   const [staffStale, setStaffStale] = useState<string | null>(null);
@@ -830,7 +839,7 @@ function OfficeSettingsInner() {
       // Çözüm: boş/whitespace ise alanı body'den TAMAMEN ÇIKAR (mevcut değer korunur),
       // doluysa normalize edip (boşluksuz, büyük harf) gönder. Backend guard'ı DEĞİŞMEZ.
       const payload = sanitizeLawyerIbanPayload(data);
-      if (editingLawyer?.id) await api.put(`/lawyers/${editingLawyer.id}`, { ...payload, confirmSimilarNameUpdate, ...cardVersion(editingLawyer) });
+      if (editingLawyer?.id) await api.put(`/lawyers/${editingLawyer.id}`, { ...payload, confirmSimilarNameUpdate, ...lawyerCardVersion(editingLawyer, payload) });
       else {
         const res = await api.post("/lawyers", payload);
         const body = (res as any)?.data?.data ?? (res as any)?.data;
@@ -883,7 +892,11 @@ function OfficeSettingsInner() {
       const version = cardVersion(fresh).expectedUpdatedAt;
       if (!version || JSON.stringify(freshForm) !== openedFormJson) return;
       if (kind === "staff") setEditingStaff((cur) => (cur?.id === id ? ({ ...cur, updatedAt: version } as StaffMember) : cur));
-      else setEditingLawyer((cur) => (cur?.id === id ? ({ ...cur, updatedAt: version } as Lawyer) : cur));
+      else setEditingLawyer((cur) => {
+        if (cur?.id !== id) return cur;
+        const row = cur as Lawyer & { updatedAt?: string; openedUpdatedAt?: string };
+        return { ...row, updatedAt: version, openedUpdatedAt: row.openedUpdatedAt ?? row.updatedAt } as Lawyer;
+      });
     } finally {
       if (pageMountedRef.current) setCardVersionRefreshes((n) => n - 1);
     }
@@ -1831,27 +1844,34 @@ function OfficeSettingsInner() {
                       const draggedIndex = parseInt(e.dataTransfer.getData('staffIndex'));
                       if (draggedId === staff.id) return;
 
-                      // Yeni sıralama oluştur
-                      const newList = [...staffList];
-                      const [draggedStaff] = newList.splice(draggedIndex, 1);
-                      newList.splice(index, 0, draggedStaff);
+                      // FINAL-R01 K2-02: sıralama + yenileme bitene kadar ikinci sürükleme başlamaz; geç dönen eski okuma yeni
+                      // sırayı ezemez (avukat sıralamasıyla aynı kilit kalıbı).
+                      await rowLock.run('office:staff-order', async () => {
+                        // Yeni sıralama oluştur
+                        const newList = [...staffList];
+                        const [draggedStaff] = newList.splice(draggedIndex, 1);
+                        newList.splice(index, 0, draggedStaff);
 
-                      // Optimistic update
-                      setStaffList(newList);
+                        // Optimistic update
+                        setStaffList(newList);
+                        setStaffReordering(true);
 
-                      // API'ye gönder
-                      try {
-                        await api.put('/staff/order/update', { staffIds: newList.map(s => s.id) });
-                        // FINAL-R01 K-01: sıralama HER satırın sürümünü (updatedAt) değiştirir. Liste yeniden okunmazsa
-                        // sonradan açılan kart formu eski sürümü gönderir ve tek kullanıcı yanlış 409 alır (avukat
-                        // sıralamasıyla aynı kalıp: başarıdan sonra kanonik liste).
-                        await loadStaff();
-                        showSaved();
-                      } catch (err) {
-                        console.error(err);
-                        // Hata durumunda geri al
-                        await loadStaff();
-                      }
+                        // API'ye gönder
+                        try {
+                          await api.put('/staff/order/update', { staffIds: newList.map(s => s.id) });
+                          // FINAL-R01 K-01: sıralama HER satırın sürümünü (updatedAt) değiştirir. Liste yeniden okunmazsa
+                          // sonradan açılan kart formu eski sürümü gönderir ve tek kullanıcı yanlış 409 alır (avukat
+                          // sıralamasıyla aynı kalıp: başarıdan sonra kanonik liste).
+                          await loadStaff();
+                          if (rowLock.isMounted()) showSaved();
+                        } catch (err) {
+                          console.error(err);
+                          // Hata durumunda geri al
+                          await loadStaff();
+                        } finally {
+                          if (rowLock.isMounted()) setStaffReordering(false);
+                        }
+                      });
                     }}
                     className={`flex items-center justify-between gap-2 px-2.5 py-2 border-l-2 ${staff.isDefaultForNewCases ? 'border-amber-400' : 'border-transparent'} hover:bg-white/60 cursor-move transition-colors`}
                   >
@@ -1896,7 +1916,7 @@ function OfficeSettingsInner() {
                       >
                         {staff.isDefaultForNewCases ? '⭐ Varsayılan' : '☆ Seç'}
                       </button>
-                      <button onClick={() => { setEditingStaff(staff); setShowStaffModal(true); }} className="p-1.5 hover:bg-indigo-100 rounded-md" title="Düzenle"><Pencil className="h-3.5 w-3.5 text-gray-500" /></button>
+                      <button onClick={() => { setEditingStaff(staff); setShowStaffModal(true); }} disabled={staffReordering} className="p-1.5 hover:bg-indigo-100 rounded-md disabled:opacity-40 disabled:cursor-not-allowed" title="Düzenle"><Pencil className="h-3.5 w-3.5 text-gray-500" /></button>
                       <button type="button" onClick={() => handleDeleteStaff(staff.id)} disabled={staleLockedIds.includes(`staff:${staff.id}`)} aria-label={`${staff.firstName ?? ''} ${staff.lastName ?? ''} personelini sil`} className="p-1.5 hover:bg-red-100 rounded-md disabled:opacity-40" title="Sil"><Trash2 className="h-3.5 w-3.5 text-red-500" /></button>
                     </div>
                   </div>

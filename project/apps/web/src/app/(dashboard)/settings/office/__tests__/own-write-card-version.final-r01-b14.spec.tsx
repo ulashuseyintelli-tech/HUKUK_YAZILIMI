@@ -435,3 +435,74 @@ describe('FINAL-R01 K-02 — avukat: başka yöneticinin varsayılan yetki deği
     expect(readsAfterWrite).toBe(readsBefore + 1);
   });
 });
+
+describe('FINAL-R01 K2-01 — avukat listesinin hiç taşımadığı alan yazılırken araya giren değişiklik ezilmez', () => {
+  /** Gerçek GET /office izdüşümü bu alanları taşımaz; taklit sunucu da listeden çıkarır. */
+  const hideFromList = () => {
+    const base = mocked.get.getMockImplementation() as (url: string) => Promise<unknown>;
+    mocked.get.mockImplementation(async (url: string) => {
+      const res = (await base(url)) as { data: { lawyers?: Row[] } };
+      if (url === '/office') for (const row of res.data.lawyers ?? []) delete row.bankName;
+      return res;
+    });
+  };
+  const inviteThenWait = async () => {
+    fireEvent.click(await panel().findByRole('button', { name: /Giriş Daveti Gönder/ }));
+    await panel().findByText('Cevap bekleniyor');
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
+  };
+
+  it('başka yöneticinin yazdığı banka adı korunur: banka yazan kayıt açılış sürümüyle gider ve 409 alır', async () => {
+    hideFromList();
+    await renderSection('lawyers');
+    await openEdit('lawyers');
+    const versionAtOpen = rowOf('lawyers', 'l1').updatedAt;
+    otherAdminWrites('lawyers', 'l1', { bankName: 'DIGER BANKA' });
+    await inviteThenWait();
+
+    fireEvent.change(fieldInput('Banka'), { target: { value: 'BU OTURUM BANKASI' } });
+    fireEvent.click(saveButton());
+    expect((await panel().findByRole('alert')).textContent).toMatch(KINDS.lawyers.notice);
+    expect(cardPuts()).toEqual([[KINDS.lawyers.putUrl('l1'), expect.objectContaining({ expectedUpdatedAt: versionAtOpen })]]);
+    expect(rowOf('lawyers', 'l1').bankName).toBe('DIGER BANKA');
+  });
+
+  it('taşınmayan alan yazılmıyorsa kendi davetinden sonraki kayıt yeni sürümle geçer', async () => {
+    hideFromList();
+    await renderSection('lawyers');
+    await openEdit('lawyers');
+    await inviteThenWait();
+    const versionAfterInvite = rowOf('lawyers', 'l1').updatedAt;
+    fireEvent.change(phoneInput(), { target: { value: TYPED_PHONE } });
+    await saveAndExpectClosed('lawyers');
+    expect(cardPuts()).toEqual([[KINDS.lawyers.putUrl('l1'), expect.objectContaining({ expectedUpdatedAt: versionAfterInvite })]]);
+  });
+});
+
+describe('FINAL-R01 K2-02 — personel sıralaması bitmeden ikinci sürükleme ve kart açma başlamaz', () => {
+  it('yenileme beklerken ikinci bırakma istek göndermez ve Düzenle kapalıdır; bitince ekran sunucu sırasıyla aynıdır', async () => {
+    const k = KINDS.staff;
+    await renderSection('staff');
+    let release!: () => void;
+    holdListRead = new Promise<void>((resolve) => { release = resolve; });
+    const drop = (onto: string, id: string, index: string) =>
+      fireEvent.drop(listRow('staff', onto), { dataTransfer: { getData: (key: string) => (key === k.dragKey ? id : index) } });
+
+    drop('Birinci', 's2', '1');
+    await waitFor(() => expect(holdListRead).toBeNull()); // sıralama yazıldı, yenileme bekliyor
+    const orderPuts = () => mocked.put.mock.calls.filter(([url]) => url === k.orderUrl).length;
+    const editButton = () => within(listRow('staff', 'Birinci')).getByTitle('Düzenle') as HTMLButtonElement;
+    expect(editButton().disabled).toBe(true);
+    drop('İkinci', 's1', '1');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(orderPuts()).toBe(1);
+
+    release();
+    await waitFor(() => expect(editButton().disabled).toBe(false));
+    expect(server.staff.map((row) => row.id)).toEqual(['s2', 's1']);
+    drop('İkinci', 's1', '1');
+    await waitFor(() => expect(orderPuts()).toBe(2));
+    await waitFor(() => expect(server.staff.map((row) => row.id)).toEqual(['s1', 's2']));
+    await waitFor(() => expect(editButton().disabled).toBe(false));
+  });
+});
