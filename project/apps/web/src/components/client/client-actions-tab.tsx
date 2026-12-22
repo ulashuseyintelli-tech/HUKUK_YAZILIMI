@@ -339,9 +339,9 @@ function endOfDayIso(dateStr: string): string {
 
 function deliveryStatusText(result: ClientWorkspaceCreateAndDeliverResult) {
   if (result.delivery.status === 'sent') return 'Link oluşturuldu ve e-posta gönderildi.';
-  if (result.delivery.status === 'failed') return 'Link oluşturuldu ancak e-posta gonderilemedi.';
+  if (result.delivery.status === 'failed') return 'Link oluşturuldu ancak e-posta gönderilemedi.';
   if (result.delivery.status === 'sending') return 'Link oluşturuldu; e-posta gönderimi işleniyor.';
-  return 'Link oluşturuldu; e-posta gonderimi bekliyor.';
+  return 'Link oluşturuldu; e-posta gönderimi bekliyor.';
 }
 
 function deliveryStatusClass(status: ClientWorkspaceCreateAndDeliverResult['delivery']['status']) {
@@ -365,7 +365,7 @@ function poaReminderStatusClass(status: ClientWorkspacePoaReminderResult['status
 
 function templateNotificationStatusText(result: ClientWorkspaceTemplateNotificationResult) {
   if (result.status === 'sent') return 'Sablon bildirimi gonderildi.';
-  if (result.status === 'skipped') return 'Bu sablon bildirimi daha once gonderildigi icin tekrar gonderilmedi.';
+  if (result.status === 'skipped') return 'Bu işlemde yeni şablon bildirimi gönderilmedi; önceki gönderimin sonucu burada doğrulanmıyor. Bildirim geçmişini kontrol edin.';
   return 'Sablon bildirimi gonderilemedi.';
 }
 
@@ -377,7 +377,7 @@ function templateNotificationStatusClass(status: ClientWorkspaceTemplateNotifica
 
 function documentRequestStatusText(result: ClientWorkspaceDocumentRequestResult) {
   if (result.status === 'sent') return 'Belge talebi gonderildi.';
-  if (result.status === 'skipped') return 'Bu belge talebi daha once islendigi icin tekrar gonderilmedi.';
+  if (result.status === 'skipped') return 'Bu işlemde yeni belge talebi gönderilmedi; önceki talebin sonucu burada doğrulanmıyor. Bildirim geçmişini kontrol edin.';
   return 'Belge talebi gonderilemedi.';
 }
 
