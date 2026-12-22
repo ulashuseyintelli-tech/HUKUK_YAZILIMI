@@ -54,7 +54,7 @@ const PENDING = envelope('APPROVAL_REQUIRED', 'FINANCIAL_CASE_CLOSE_REQUIRES_APP
 const EXISTS = envelope('APPROVAL_REQUIRED', 'FINANCIAL_CASE_CLOSE_PENDING_EXISTS');
 const OK = { success: true, data: { id: 'case-1' }, message: 'Statü başarıyla değiştirildi' };
 const SENT = 'Statü değişmedi: değişiklik yetkili onayına gönderildi.';
-const ALREADY = 'Statü değişmedi: bu dosya için bekleyen başka bir kapanış onayı var, yeni talep oluşturulmadı.';
+const ALREADY = 'Statü değişmedi: bu dosya için zaten bekleyen bir kapanış onayı var, yeni talep oluşturulmadı.';
 
 const CASE = {
   id: 'case-1', fileNumber: '2026/1', type: 'GENERAL_EXECUTION', status: 'ACTIVE', caseStatus: 'DERDEST', currency: 'TRY',
@@ -108,19 +108,29 @@ describe('Dosya ekranı', () => {
     await screen.findByTitle('Statüyü Değiştir', undefined, WAIT);
   }
 
-  it('onaya düşünce statünün değişmediğini ve Onay Kutusu bağlantısını gösterir', async () => {
+  it('onaya düşünce statünün değişmediğini ve Taleplerim bağlantısını gösterir', async () => {
     mocked.changeCaseStatus.mockResolvedValue(PENDING);
     await changeStatus();
     const notice = (await screen.findByText(SENT, { exact: false }, WAIT)).closest('[role=status]') as HTMLElement;
-    expect(within(notice).getByRole('link').getAttribute('href')).toBe('/office-approvals');
+    expect(within(notice).getByRole('link').getAttribute('href')).toBe('/office-approvals?view=mine');
     fireEvent.click(screen.getByTitle('Statüyü Değiştir'));
     expect(screen.queryByText(SENT, { exact: false })).toBeNull();
   });
 
-  it('farklı bir kapanış onayı zaten bekliyorsa yeni talep oluşmadığını söyler', async () => {
+  it('kapanış onayı zaten bekliyorsa yeni talep oluşmadığını söyler', async () => {
     mocked.changeCaseStatus.mockResolvedValue(EXISTS);
     await changeStatus();
     expect(await screen.findByText(ALREADY, { exact: false }, WAIT)).toBeTruthy();
+  });
+
+  it('büro onayı kapısında sunucunun "uygun onaycı yok" bilgisi kaybolmaz', async () => {
+    mocked.changeCaseStatus.mockResolvedValue({
+      ...envelope('APPROVAL_REQUIRED', 'STAFF_NOT_APPROVER'),
+      actionCode: 'CHANGE_STATUS',
+      message: 'Onay talebi oluşturuldu. Uygun bağımsız onaycı yok.',
+    });
+    await changeStatus();
+    expect(await screen.findByText(/Statü değişmedi\. Onay talebi oluşturuldu\. Uygun bağımsız onaycı yok\./, undefined, WAIT)).toBeTruthy();
   });
 
   it('statü gerçekten değişince uyarı çıkmaz', async () => {
@@ -146,6 +156,12 @@ describe('Düzenleme formu', () => {
     expect(screen.queryByText(/yönlendiriliyorsunuz/)).toBeNull();
     expect(selectWith('INFAZ').value).toBe('DERDEST');
     expect(push).not.toHaveBeenCalled();
+
+    // Yeniden kaydetme: statü artık değişmemiş sayılır, ikinci onay talebi doğmaz.
+    fireEvent.submit(document.querySelector('form') as HTMLFormElement);
+    expect(await screen.findByText(/Değişiklikler kaydedildi, yönlendiriliyorsunuz/, undefined, WAIT)).toBeTruthy();
+    expect(mocked.changeCaseStatus).toHaveBeenCalledTimes(1);
+    expect(mocked.put.mock.calls.at(-1)?.[1]).toMatchObject({ caseStatus: 'DERDEST' });
   });
 
   it('statü değişince başarı iletisi sürer', async () => {

@@ -2670,7 +2670,7 @@ export default function CaseDetailPage() {
                 {caseStatusNotice && (
                   <p role="status" className="rounded border border-amber-200 bg-amber-50 px-1.5 py-1 text-[10px] text-amber-800">
                     {caseStatusNotice}{' '}
-                    <Link href="/office-approvals" className="underline">Onay Kutusu</Link>
+                    <Link href="/office-approvals?view=mine" className="underline">Taleplerim</Link>
                   </p>
                 )}
               </div>

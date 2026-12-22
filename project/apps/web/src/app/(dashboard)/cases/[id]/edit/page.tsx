@@ -206,7 +206,7 @@ export default function EditCasePage() {
           <AlertCircle className="h-5 w-5" />
           <span>
             {notice}{" "}
-            <Link href="/office-approvals" className="underline">Onay Kutusu</Link>
+            <Link href="/office-approvals?view=mine" className="underline">Taleplerim</Link>
           </span>
         </div>
       )}
