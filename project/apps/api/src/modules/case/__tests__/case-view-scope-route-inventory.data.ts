@@ -274,6 +274,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /public/intake/:token", "YAZIM", ""],
   ],
   "client-intake-review/client-intake-review.controller.ts": [
+    ["GET /client-intake-review-capability", "DOSYA_DISI", "yalnız aktör yetkisi döner"],
     ["GET /client-intake-submissions", "KAPILI", ""],
     ["GET /client-intake-submissions/:id", "KAPILI", ""],
     ["POST /client-intake-submissions/:id/claim", "YAZIM", ""],
