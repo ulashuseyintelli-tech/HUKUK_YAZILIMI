@@ -6,6 +6,7 @@ import {
   evaluateOpeningExpenseRequirement,
   loadOpeningExpenseRequirement,
   openingExpenseBlocksExpenseGate,
+  OPENING_EXPENSE_TARGET_MISSING_STEP,
   OpeningExpenseNotDetermined,
   OpeningExpenseRequirementReadClient,
 } from '../opening-expense-requirement';
@@ -59,14 +60,18 @@ describe('evaluateOpeningExpenseRequirement', () => {
     expect(requirement).not.toHaveProperty('totalAmount');
   });
 
-  it('müvekkilsiz dövizli dosya → düzeltme yolu önce müvekkil atanmasını söyler', () => {
+  it('masraf hedefi (alacaklı müvekkil ilişkisi) olmayan dövizli dosya → düzeltme yolu önce alacaklı müvekkil bağlanmasını söyler', () => {
     const requirement = notDetermined({ basis: USD_BASIS, clientAssigned: false, recordedItemCodes: [] });
 
     expect(requirement.clientAssigned).toBe(false);
     expect(requirement.completionPath).toBe(
-      'Dosyaya müvekkil atanmamış; masraf talebi için önce müvekkil atanmalıdır. Bu engelin kalkması için "Peşin Harç" kalemini TL ' +
-        'tutarıyla içeren masraf talebi, kalemleri elle girilerek oluşturulmalı ve karşılanmalıdır (ödeme alındı ya da avukat karşıladı).',
+      'Dosyada alacaklı müvekkil ilişkisi eksik; masraf talebi için önce dosyaya alacaklı müvekkil bağlanmalıdır. Bu engelin kalkması ' +
+        'için "Peşin Harç" kalemini TL tutarıyla içeren masraf talebi, kalemleri elle girilerek oluşturulmalı ve karşılanmalıdır ' +
+        '(ödeme alındı ya da avukat karşıladı).',
     );
+    // F06 R03 PR-5: alacaklısız dosyada metin "müvekkil atanmamış" demez (Case.clientId dolu olabilir; eksik olan ilişkidir).
+    expect(requirement.completionPath).not.toContain('müvekkil atanmamış');
+    expect(requirement.completionPath.startsWith(OPENING_EXPENSE_TARGET_MISSING_STEP)).toBe(true);
   });
 
   it('hesaplanamayan birden fazla kalem: yalnız KAYITLI OLMAYANLAR eksik sayılır; hepsi kayıtlıysa kayıtlı', () => {
@@ -125,11 +130,22 @@ describe('openingExpenseBlocksExpenseGate', () => {
 
 type CaseRow = { clientId: string | null; currency: string; claimItems: { currency: string }[]; dues: { currency: string }[] };
 
-function makeReadClient(caseRow: CaseRow | null, recordedItemCodes: string[] = []) {
+/** Dosyanın müvekkil ilişkisi satırı (CaseClient + Client) — kanonik masraf hedefinin kaynağı (expense-target.ts). */
+type LinkRow = { clientId: string; role: string; client: { tenantId: string; name: string | null; displayName: string | null } };
+const link = (role: string, tenantId = 'tenant-a', clientId = 'client-1'): LinkRow => ({ clientId, role, client: { tenantId, name: 'Sentetik', displayName: null } });
+const CREDITOR = [link('ALACAKLI')];
+
+/** `links` varsayılanı: dosyada tek ALACAKLI müvekkil ilişkisi (masraf hedefi var). `Case.clientId` bu kararı ETKİLEMEZ. */
+function makeReadClient(caseRow: CaseRow | null, recordedItemCodes: string[] = [], links: LinkRow[] = CREDITOR) {
   const caseFindFirst = jest.fn().mockResolvedValue(caseRow);
   const itemFindMany = jest.fn().mockResolvedValue(recordedItemCodes.map((itemCode) => ({ itemCode })));
-  const client = { case: { findFirst: caseFindFirst }, expenseRequestItem: { findMany: itemFindMany } } as unknown as OpeningExpenseRequirementReadClient;
-  return { client, caseFindFirst, itemFindMany };
+  const linkFindMany = jest.fn().mockResolvedValue(links);
+  const client = {
+    case: { findFirst: caseFindFirst },
+    expenseRequestItem: { findMany: itemFindMany },
+    caseClient: { findMany: linkFindMany },
+  } as unknown as OpeningExpenseRequirementReadClient;
+  return { client, caseFindFirst, itemFindMany, linkFindMany };
 }
 
 const usdCase = (clientId: string | null = 'client-1'): CaseRow => ({ clientId, currency: 'USD', claimItems: [], dues: [{ currency: 'USD' }] });
@@ -144,11 +160,12 @@ describe('loadOpeningExpenseRequirement', () => {
     expect(itemFindMany).not.toHaveBeenCalled();
   });
 
-  it('TL dosya: tek okuma; masraf kalemi sorgulanmaz', async () => {
-    const { client, itemFindMany } = makeReadClient(tryCase());
+  it('TL dosya: tek okuma; masraf kalemi ve masraf hedefi sorgulanmaz', async () => {
+    const { client, itemFindMany, linkFindMany } = makeReadClient(tryCase());
 
     expect(await loadOpeningExpenseRequirement(client, 'tenant-a', 'case-1')).toEqual({ status: 'TARIFF_CALCULABLE' });
     expect(itemFindMany).not.toHaveBeenCalled();
+    expect(linkFindMany).not.toHaveBeenCalled();
   });
 
   it('dövizli dosya: yalnız bu büro + bu dosya + İPTAL EDİLMEMİŞ talep + tutarı > 0 olan peşin harç satırı aranır', async () => {
@@ -175,10 +192,56 @@ describe('loadOpeningExpenseRequirement', () => {
     expect(await loadOpeningExpenseRequirement(client, 'tenant-a', 'case-1')).toEqual({ status: 'RATE_ITEMS_RECORDED' });
   });
 
-  it('müvekkilsiz dövizli dosya → belirlenmedi, müvekkil atanmamış', async () => {
-    const { client } = makeReadClient(usdCase(null));
+  it('alacaklı müvekkil ilişkisi olmayan dövizli dosya → belirlenmedi, masraf hedefi yok', async () => {
+    const { client } = makeReadClient(usdCase(null), [], []);
 
     expect(await loadOpeningExpenseRequirement(client, 'tenant-a', 'case-1')).toMatchObject({ status: 'NOT_DETERMINED', clientAssigned: false });
+  });
+
+  describe('F06 R03 PR-5 — "müvekkil atanmış" kanonik masraf hedefinden okunur (Case.clientId değil)', () => {
+    it('kaynak: Case.clientId SEÇİLMEZ; hedef yalnız bu dosya + bu büronun dosyası + bu büronun müvekkili ilişkilerinden okunur', async () => {
+      const { client, caseFindFirst, linkFindMany } = makeReadClient(usdCase());
+
+      await loadOpeningExpenseRequirement(client, 'tenant-a', 'case-1');
+
+      expect(Object.keys(caseFindFirst.mock.calls[0][0].select)).toEqual(['currency', 'claimItems', 'dues']);
+      expect(linkFindMany).toHaveBeenCalledTimes(1);
+      expect(linkFindMany.mock.calls[0][0].where).toEqual({ caseId: 'case-1', case: { tenantId: 'tenant-a' }, client: { tenantId: 'tenant-a' } });
+    });
+
+    // Dört kombinasyon: Case.clientId (eski kaynak) × alacaklı CaseClient (kanonik kaynak). Sonucu YALNIZ ikincisi belirler.
+    it.each([
+      ['Case.clientId dolu + alacaklı var', 'client-1', CREDITOR, true],
+      ['Case.clientId dolu + alacaklı YOK (DAVRANIŞ DEĞİŞTİ: artık hedef yok)', 'client-1', [], false],
+      ['Case.clientId boş + alacaklı var (DAVRANIŞ DEĞİŞTİ: artık hedef var)', null, CREDITOR, true],
+      ['Case.clientId boş + alacaklı YOK', null, [], false],
+    ] as const)('%s → clientAssigned=%s ve masraf kapısı aynı yönde', async (_name, clientId, links, expected) => {
+      const { client } = makeReadClient(usdCase(clientId), [], [...links]);
+
+      const requirement = await loadOpeningExpenseRequirement(client, 'tenant-a', 'case-1');
+
+      expect(requirement).toMatchObject({ status: 'NOT_DETERMINED', clientAssigned: expected });
+      expect(openingExpenseBlocksExpenseGate(requirement!)).toBe(expected);
+      const path = (requirement as OpeningExpenseNotDetermined).completionPath;
+      expect(path.startsWith(OPENING_EXPENSE_TARGET_MISSING_STEP)).toBe(!expected);
+    });
+
+    it.each([
+      ['ORTAK_ALACAKLI', [link('ORTAK_ALACAKLI')], true],
+      ['iki alacaklı (hedef seçimi gerekir ama hedef VARDIR)', [link('ALACAKLI'), link('ORTAK_ALACAKLI', 'tenant-a', 'client-2')], true],
+      ['yalnız alacaklı olmayan ilişki', [link('BORCLU'), link('MUDAHIL', 'tenant-a', 'client-2')], false],
+      ['başka büronun müvekkiline bağlı alacaklı satırı', [link('ALACAKLI', 'tenant-b')], false],
+    ] as const)('uygun alacaklı kuralı masraf yazım yollarıyla aynıdır: %s → %s', async (_name, links, expected) => {
+      const { client } = makeReadClient(usdCase(), [], [...links]);
+
+      expect(await loadOpeningExpenseRequirement(client, 'tenant-a', 'case-1')).toMatchObject({ status: 'NOT_DETERMINED', clientAssigned: expected });
+    });
+
+    it('peşin harç kayıtlıysa sonuç hedeften bağımsızdır (kayıtlı)', async () => {
+      const { client } = makeReadClient(usdCase(null), ['PESIN_HARC'], []);
+
+      expect(await loadOpeningExpenseRequirement(client, 'tenant-a', 'case-1')).toEqual({ status: 'RATE_ITEMS_RECORDED' });
+    });
   });
 });
 
@@ -186,8 +249,8 @@ describe('ExpenseGateService — büro kapsamlı masraf kapısı ve açılış m
   const D = (n: number) => new Prisma.Decimal(n);
   const pending = (id: string, total: number) => ({ id, tenantId: 'tenant-a', stageCode: null, totalAmount: D(total), paidTotal: D(0), status: 'PENDING' });
 
-  function makeGate(caseRow: CaseRow | null, opts: { recordedItemCodes?: string[]; candidates?: ReturnType<typeof pending>[] } = {}) {
-    const { client, itemFindMany } = makeReadClient(caseRow, opts.recordedItemCodes);
+  function makeGate(caseRow: CaseRow | null, opts: { recordedItemCodes?: string[]; candidates?: ReturnType<typeof pending>[]; links?: LinkRow[] } = {}) {
+    const { client, itemFindMany } = makeReadClient(caseRow, opts.recordedItemCodes, opts.links);
     const candidates = opts.candidates ?? [];
     const requestFindMany = jest.fn().mockResolvedValue(candidates);
     const requestCount = jest.fn().mockResolvedValue(candidates.length);
@@ -260,10 +323,22 @@ describe('ExpenseGateService — büro kapsamlı masraf kapısı ve açılış m
       expect(await service.checkGateForCase('tenant-a', 'case-1')).toEqual({ isBlocked: false, blockingExpenses: [], totalPending: 0 });
     });
 
-    it('müvekkilsiz dövizli dosya: masraf kapısı TL dosyadaki gibi talep bazlı kalır', async () => {
-      const { service } = makeGate(usdCase(null));
+    it('alacaklı müvekkil ilişkisi olmayan dövizli dosya: masraf kapısı TL dosyadaki gibi talep bazlı kalır', async () => {
+      const { service } = makeGate(usdCase(null), { links: [] });
 
       expect(await service.checkGateForCase('tenant-a', 'case-1')).toEqual({ isBlocked: false, blockingExpenses: [], totalPending: 0 });
+    });
+
+    it('F06 R03 PR-5: Case.clientId dolu ama alacaklı ilişkisi yok → kapı KİLİTLENMEZ; Case.clientId boş ama alacaklı var → kilitlenir', async () => {
+      const stale = makeGate(usdCase('client-1'), { links: [] });
+      expect(await stale.service.checkGateForCase('tenant-a', 'case-1')).toEqual({ isBlocked: false, blockingExpenses: [], totalPending: 0 });
+      expect(await stale.service.canPerformUyapActionForCase('tenant-a', 'case-1', 'SUBMIT')).toBe(true);
+      expect(await stale.service.getGateSummaryForCase('tenant-a', 'case-1')).toMatchObject({ isBlocked: false, canSubmitToUyap: true });
+
+      const linked = makeGate(usdCase(null), { links: CREDITOR });
+      expect(await linked.service.checkGateForCase('tenant-a', 'case-1')).toMatchObject({ isBlocked: true, openingExpense: { status: 'NOT_DETERMINED', clientAssigned: true } });
+      expect(await linked.service.canPerformUyapActionForCase('tenant-a', 'case-1', 'SUBMIT')).toBe(false);
+      expect(await linked.service.getGateSummaryForCase('tenant-a', 'case-1')).toMatchObject({ isBlocked: true, canSubmitToUyap: false });
     });
 
     it('başka büronun dosyası: bulunamadı; masraf talepleri OKUNMAZ', async () => {

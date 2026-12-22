@@ -23,6 +23,7 @@ import { normalizeExpensePayment, type PaymentInput } from './expense-payment-co
 import { OfficeApprovalService } from '@/modules/office-approval/office-approval.service';
 import { ExpenseSendApprovalService } from '@/modules/client-notification/expense-send-approval.service';
 import { isSameApprovalIdentity } from '@/common/approval-identity';
+import { attachDistributionDecisionView } from './expense-distribution-decision-view';
 export type { PaymentInput } from './expense-payment-command';
 import {
   AccountingJournalWriterService,
@@ -303,14 +304,29 @@ export class ExpenseRequestService {
     return request;
   }
 
+  /**
+   * Dosyanın masraf talepleri + her satırda SALT OKUNUR `distributionDecision` (F06 R03 PR-5): kararı verebilecek bağımsız
+   * kişi sayısı, kararı veren, karar zamanı, ret gerekçesi. Mevcut alanlar aynen kalır. Ek alan yalnız `scope` ile zaten
+   * süzülmüş satırlara eklenir (kapsam genişlemez); kurallar: bkz. expense-distribution-decision-view.ts.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseRequestController.findByCaseId() → GET /expense-requests/by-case/:caseId
+   * </remarks>
+   */
   async findByCaseId(tenantId: string, caseId: string, scope?: Prisma.ExpenseRequestWhereInput | null) {
     // scope (F02 P3 tarama S2): verilirse liste yalnız aktörün masraf kapsamındaki talepleri taşır (GET /expense-requests ile aynı).
-    return this.prisma.expenseRequest.findMany({
+    const rows = await this.prisma.expenseRequest.findMany({
       where: { tenantId, caseId, ...(scope ? { AND: [scope] } : {}) },
       include: {
         client: { select: { id: true, name: true, displayName: true } },
       },
       orderBy: { createdAt: 'desc' },
+    });
+    // Onaycı yeterliliği doğrulanamıyorsa (officeApproval yok) gerçek karar da reddeder: sayım üretilmez (null), 0 yazılmaz.
+    return attachDistributionDecisionView(this.prisma, tenantId, rows, {
+      systemRequesterId: SYSTEM_EXPENSE_REQUESTER,
+      approverCountAvailable: !!this.officeApproval,
     });
   }
 

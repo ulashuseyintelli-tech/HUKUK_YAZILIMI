@@ -292,6 +292,13 @@ src/modules/expense-request/__tests__/expense-distribution-decision.http.db-gate
 #   currency / yabanci caseClientId 400. Ayni dosyada gercek recommend: seciciden gelen kimlik kabul edilir; secicinin
 #   vermedigi her talep kararli kodla 400 alir (EXPENSE_REIMBURSEMENT_*) ve onay istegi olusmaz.
 src/modules/expense-request/__tests__/expense-reimbursable-candidates.http.db-gated.integration.spec.ts
+# F06 R03 PR-5 — dagitim kararinda gorunurluk ve masraf hedefi: GET /expense-requests/by-case/:caseId satirindaki
+#   distributionDecision.independentApproverCount, her hesabin GERCEK approve cagrisiyla olculen kabul edilen kisi sayisiyla
+#   ayni (0 / 1 / cok onayci, system talebi, ayni kisinin iki hesabi, kimlik numarasiz yetkili avukat, VIEWER, pasif, baska
+#   buro); karar veren adi / karar zamani / ret gerekcesi, buro sizintisi yok, kapsam disi aktor satiri gormez; F05 sureli
+#   onay devriyle yetkilenen kisi gonderim onayini verir (pozitif kontrol) ama dagitim kararinda 403 alir ve sayilmaz;
+#   masraf kapisi "muvekkil atanmis" bilgisini Case.clientId yerine alacakli CaseClient iliskisinden okur (dort kombinasyon).
+src/modules/expense-request/__tests__/expense-distribution-visibility.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-view-scope.http.db-gated.integration.spec.ts
 
 # Alacak ozeti para birimi baglami (GET /claim-items/case/:caseId/summary), GERCEK HTTP + disposable PostgreSQL. Olculen
