@@ -209,3 +209,31 @@ describe('Büro yönetiminde son etkin ortak veya yönetici korunur', () => {
     expect(mocked.delete.mock.calls).toEqual([['/lawyers/l1']]);
   });
 });
+
+describe('Kişi listesinden ayrılış işlemi', () => {
+  it('aynı adlı personeli kart numarası ile ayırır', async () => {
+    search = new URLSearchParams('section=staff');
+    primeReads(['s1', 's2'].map(id => ({ id, firstName: 'AYLA', lastName: 'TEST', staffType: 'DIGER', isActive: true })));
+    render(<OfficeSettingsPage />);
+    const choice = await screen.findByRole('button', { name: 'AYLA TEST · Kart s2 için ayrılış işlemleri' });
+    fireEvent.click(choice);
+    expect(await screen.findByRole('dialog', { name: 'Bürodan ayrılış' })).toHaveTextContent('AYLA TEST · Kart s2');
+    await waitFor(() => expect(mocked.get.mock.calls.some(([url]) =>
+      url === '/office-lifecycle/people/STAFF/s2/open-work')).toBe(true));
+  });
+
+  it.each([
+    ['lawyers', 'MERT YETKILI', 'LAWYER/l2'],
+    ['staff', 'AYLA TEST', 'STAFF/s1'],
+  ])('%s satırının güncel durumu okunur, silme veya dondurma yapılmaz', async (section, name, path) => {
+    search = new URLSearchParams('section=' + section);
+    primeReads([{ id: 's1', firstName: 'AYLA', lastName: 'TEST', staffType: 'DIGER', isActive: true }]);
+    render(<OfficeSettingsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: name + ' için ayrılış işlemleri' }));
+    expect(await screen.findByRole('dialog', { name: 'Bürodan ayrılış' })).toBeTruthy();
+    await waitFor(() => expect(mocked.get.mock.calls.some(([url]) =>
+      url === '/office-lifecycle/people/' + path + '/open-work')).toBe(true));
+    expect(mocked.delete).not.toHaveBeenCalled();
+    expect(mocked.post.mock.calls.filter(([url]) => String(url).includes('office-lifecycle'))).toEqual([]);
+  });
+});
