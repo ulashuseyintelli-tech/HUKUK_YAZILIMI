@@ -9,9 +9,12 @@ import { classifyExpensePaymentFailure, type ExpensePaymentRow } from '@/lib/exp
  * GET /expense-requests/:id/three-view, POST /expense-requests/:id/payment) sarılır; yanıt kaynağa göre doğrulanır ve sunucunun
  * kararlı hata kodları ekran metnine eşlenir. İşlem anahtarı mevcut sözleşmedeki gibi GÖVDEDE (`idempotencyKey`) gider.
  *
+ * OKUMA ALANLARI (F07 R03 PR-5): sunucu `finance.remaining` (ortak kalan: toplam − ödenen − net mahsup − net iade; sıfırın altı
+ * "0.00"), `finance.remainingNeedsReview`, ödeme satırında `reversedAt` ve `idempotencyKeyDigest` verir. Bu alanlar varsa kullanılır;
+ * yoksa (eski yanıt) eski yol çalışır: `remainingAmount` "kayıtlı ödemelere göre kalan" diye sunulur, ters kayıt satırı ayrılmaz.
+ * Kesin tavanı her durumda sunucu ödeme anında uygular.
+ *
  * BİLİNEN SINIRLAR (sunucu okuma yanıtlarında bulunmayan alanlar; istemci UYDURMAZ):
- * - `remainingAmount` sunucunun `toplam − ödenen` değeridir; mahsup ve iadeyi kapsamaz. Kesin tavanı sunucu ödeme anında uygular.
- * - Ödeme satırında ters kayıt bilgisi ve işlem anahtarı izi yoktur.
  * - Ödeme yanıtında e-posta sonucu yoktur; `describeExpensePaymentEmail` yalnız bilinen iki kesin durumu (tekrar, TRY dışı) söyler.
  *
  * <remarks>
@@ -29,10 +32,16 @@ export interface ExpensePaymentSource {
 export interface ExpensePaymentHistory {
   readonly totalAmount: number;
   readonly paidAmount: number;
-  /** Sunucunun `toplam − ödenen` değeri (mahsup ve iade hariç). */
+  /** Sunucunun `remainingAmount` alanı (eski yanıtta `toplam − ödenen`; yeni yanıtta ortak kalanla aynı). */
   readonly remainingAmount: number;
+  /** Ortak kalan (mahsup ve iade dahil; sunucunun `remaining` alanı). Alan yoksa / bozuksa bu anahtar da yoktur — eski yol. */
+  readonly commonRemaining?: number;
+  /** Uygulanan tutarlar talebi aşıyor (ham ortak kalan negatif): kayıt incelenmelidir. Yalnız `commonRemaining` varken bulunur. */
+  readonly remainingNeedsReview?: boolean;
   readonly payments: readonly ExpensePaymentRow[];
-  /** Listelenen satırların toplamı ödenen toplamı aşıyor: satırların bir kısmı ters çevrilmiş (liste bunu ayırmaz). */
+  /** Ödeme satırları ters kayıt bilgisini taşıyor (`reversedAt` alanı var): ters çevrilmiş satır ayrı gösterilir. */
+  readonly reversalsMarked?: true;
+  /** Ters çevrilmemiş (ya da işaretlenmemiş) satırların toplamı ödenen toplamı aşıyor: liste ters kaydı ayıramıyor. */
   readonly listExceedsPaid: boolean;
 }
 
@@ -78,10 +87,22 @@ export async function readExpensePaymentHistory(expenseId: string): Promise<Expe
     if (!row || typeof row.id !== 'string' || !row.id || amount === null || typeof row.date !== 'string' || typeof row.method !== 'string') {
       throw new Error('Ödeme geçmişi doğrulanamadı');
     }
-    payments.push({ id: row.id, amount, date: row.date, method: row.method, ...(typeof row.reference === 'string' && row.reference ? { reference: row.reference } : {}) });
+    payments.push({
+      id: row.id, amount, date: row.date, method: row.method,
+      ...(typeof row.reference === 'string' && row.reference ? { reference: row.reference } : {}),
+      ...(row.reversedAt === null || (typeof row.reversedAt === 'string' && row.reversedAt) ? { reversedAt: row.reversedAt as string | null } : {}),
+      ...(typeof row.idempotencyKeyDigest === 'string' && /^[0-9a-f]{64}$/.test(row.idempotencyKeyDigest) ? { idempotencyKeyDigest: row.idempotencyKeyDigest } : {}),
+    });
   }
-  const listed = payments.reduce((sum, row) => sum + Math.round(row.amount * 100), 0);
-  return { totalAmount, paidAmount, remainingAmount, payments, listExceedsPaid: listed > Math.round(paidAmount * 100) };
+  const reversalsMarked = payments.length > 0 && payments.every((row) => row.reversedAt !== undefined);
+  const listed = payments.reduce((sum, row) => sum + (row.reversedAt ? 0 : Math.round(row.amount * 100)), 0);
+  const commonRemaining = typeof finance.remaining === 'string' && /^\d+\.\d{2}$/.test(finance.remaining) ? Number(finance.remaining) : null;
+  // Yeni alanlar yalnız sunucu verdiğinde eklenir: eski yanıtın çıktısı eskisiyle birebir aynıdır.
+  return {
+    totalAmount, paidAmount, remainingAmount, payments, listExceedsPaid: listed > Math.round(paidAmount * 100),
+    ...(commonRemaining !== null ? { commonRemaining, remainingNeedsReview: finance.remainingNeedsReview === true } : {}),
+    ...(reversalsMarked ? { reversalsMarked: true as const } : {}),
+  };
 }
 
 /** POST /expense-requests/:id/payment — mevcut istemci çağrısı; anahtar gövdededir. Otomatik tekrar YOKTUR. */

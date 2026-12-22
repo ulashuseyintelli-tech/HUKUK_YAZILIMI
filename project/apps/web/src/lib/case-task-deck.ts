@@ -65,6 +65,16 @@ const DECK_PRIORITY: Record<string, CaseDeckTask["priority"]> = {
   LOW: "LOW",
 };
 
+/**
+ * Kaynağın öncelik değerinin dosya ekranı karşılığı (üç kademe + kaynağın kendi adı). Tanınmayan değer için null döner:
+ * çağıran kendi varsayılanını korur. Masraf talebinden türeyen görevlerde de kullanılır (gecikmiş talep `URGENT` → "Acil").
+ */
+export function deckPriorityOf(priority: unknown): Pick<CaseDeckTask, "priority" | "priorityLabel"> | null {
+  const key = typeof priority === "string" ? priority : "";
+  if (!Object.hasOwn(DECK_PRIORITY, key)) return null;
+  return { priority: DECK_PRIORITY[key], priorityLabel: TASK_PRIORITY_LABEL[key] };
+}
+
 /** Görevler ekranındaki öncelik adları (tasks/page.tsx formu): dosyada "Yüksek" görev "Acil" diye görünmez. */
 const TASK_PRIORITY_LABEL: Record<string, string> = {
   URGENT: "Acil",

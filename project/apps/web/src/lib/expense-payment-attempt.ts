@@ -57,6 +57,10 @@ export interface ExpensePaymentRow {
   readonly date: string;
   readonly method: string;
   readonly reference?: string;
+  /** F07 R03 PR-5: tamamlanmış ters kaydın anı; ters çevrilmemişse `null`; sunucu alanı göndermediyse `undefined`. */
+  readonly reversedAt?: string | null;
+  /** F07 R03 PR-5: ödemenin işlem anahtarının SHA-256 özeti (ham anahtar sunucudan dönmez); yoksa `undefined`. */
+  readonly idempotencyKeyDigest?: string;
 }
 
 export type ExpensePaymentAttemptDecision =
@@ -64,7 +68,7 @@ export type ExpensePaymentAttemptDecision =
   | { readonly kind: 'REUSE'; readonly attempt: StoredExpensePaymentAttempt }
   | { readonly kind: 'BLOCKED_UNRESOLVED' };
 
-export type ExpensePaymentReconciliation = 'MATCH' | 'NO_MATCH' | 'INCONCLUSIVE';
+export type ExpensePaymentReconciliation = 'KEY_MATCH' | 'MATCH' | 'NO_MATCH' | 'INCONCLUSIVE';
 
 type AttemptStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -240,11 +244,15 @@ function rowContent(row: ExpensePaymentRow): ExpensePaymentContent | null {
 
 /**
  * Sonucu bilinmeyen denemeyi geri okunan ödeme listesiyle karşılaştırır (yalnız bilgi; hiçbir kaydı değiştirmez).
+ * - `KEY_MATCH`: bir ödeme satırının işlem anahtarı özeti bu denemenin anahtarının özetiyle aynı (F07 R03 PR-5; sunucu
+ *   alanı veriyorsa). Kesin eşleşmedir; deneme öncesi liste bilinmese de geçerlidir. Alan yoksa aşağıdaki eski yol çalışır.
  * - `MATCH`: deneme öncesinde bulunmayan ve içerik özeti denemeyle aynı olan bir ödeme satırı var.
  * - `NO_MATCH`: deneme öncesi liste biliniyor ve böyle bir satır yok (istek hâlâ işleniyor olabilir).
  * - `INCONCLUSIVE`: deneme öncesi liste bilinmiyor; eşleşen satır eski bir ödeme de olabilir.
  */
 export function reconcileExpensePaymentAttempt(attempt: StoredExpensePaymentAttempt, payments: readonly ExpensePaymentRow[]): ExpensePaymentReconciliation {
+  const keyDigest = sha256Hex(attempt.idempotencyKey);
+  if (payments.some((row) => filled(row?.id) && row.idempotencyKeyDigest === keyDigest)) return 'KEY_MATCH';
   const baseline = attempt.baselinePaymentIds ? new Set(attempt.baselinePaymentIds) : null;
   if (!baseline) return 'INCONCLUSIVE';
   for (const row of payments) {

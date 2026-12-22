@@ -15,6 +15,7 @@ import {
 
 const METHOD_LABELS: Record<string, string> = { BANK_TRANSFER: 'Banka kaydı', CASH: 'Nakit', OTHER: 'Diğer' };
 const RECONCILIATION_TEXT: Record<ExpensePaymentReconciliation | 'UNREAD', string> = {
+  KEY_MATCH: 'Geri okumada bu denemenin işlem anahtarıyla kaydedilmiş bir ödeme görünüyor; deneme kaydedildi.',
   MATCH: 'Geri okumada bu denemeyle aynı içerikte yeni bir ödeme kaydı görünüyor; deneme büyük olasılıkla kaydedildi.',
   NO_MATCH: 'Geri okumada bu denemeye uyan yeni bir ödeme kaydı görünmüyor; istek hâlâ işleniyor olabilir.',
   INCONCLUSIVE: 'Deneme öncesi ödeme listesi bilinmediği için geri okuma bu denemeyi ayırt edemiyor.',
@@ -182,13 +183,18 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
     {opened && currency && !closed && <div>
       <p>Talep para birimi: {currency}. Mevcut ve aynı para biriminde avans hesabı gerekir.</p>
       {shownHistory?.value ? <>
-        <p data-testid="expense-payment-remaining">
+        {shownHistory.value.commonRemaining !== undefined ? <p data-testid="expense-payment-remaining">
+          Kalan: {money(shownHistory.value.commonRemaining)} · Toplam: {money(shownHistory.value.totalAmount)} · Ödenen: {money(shownHistory.value.paidAmount)}.
+          {' '}Mahsup ve iade bu tutara dahildir; kesin tavanı sunucu ödeme anında uygular.
+        </p> : <p data-testid="expense-payment-remaining">
           Kayıtlı ödemelere göre kalan: {money(shownHistory.value.remainingAmount)} · Toplam: {money(shownHistory.value.totalAmount)} · Ödenen: {money(shownHistory.value.paidAmount)}.
           {' '}Mahsup ve iade bu tutara dahil değildir; kesin tavanı sunucu ödeme anında uygular.
-        </p>
+        </p>}
+        {shownHistory.value.remainingNeedsReview && <p data-testid="expense-payment-remaining-review">Uygulanan tutarlar talebi aşıyor; kayıt için inceleme gerekir.</p>}
         {shownHistory.value.payments.length === 0 ? <p>Kayıtlı ödeme yok.</p> : <ul aria-label="Önceki ödemeler">
-          {shownHistory.value.payments.map(row => <li key={row.id}>
+          {shownHistory.value.payments.map(row => <li key={row.id} data-reversed={row.reversedAt ? 'true' : undefined}>
             {displayDate(row.date)} · {money(row.amount)} · {METHOD_LABELS[row.method] ?? row.method}{row.reference ? ` · ${row.reference}` : ''}
+            {row.reversedAt ? ` · ters çevrildi (${displayDate(row.reversedAt)})` : ''}
           </li>)}
         </ul>}
         {shownHistory.value.listExceedsPaid && <p>Listedeki kayıtların bir kısmı ters çevrilmiş; bu liste ters kaydı ayrı göstermez.</p>}

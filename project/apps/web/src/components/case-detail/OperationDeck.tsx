@@ -13,6 +13,8 @@ import { ExpenseSendAction } from '@/components/expense/ExpenseSendAction';
 import { ExpenseCancelAction } from '@/components/expense/ExpenseCancelAction';
 import { ExpensePaymentReversalAction } from '@/components/expense/ExpensePaymentReversalAction';
 import { ExpensePaymentAction } from '@/components/expense/ExpensePaymentAction';
+import { ExpenseRequestRow } from '@/components/expense/ExpenseRequestRow';
+import { expenseCardTotals, formatExpenseAmount, type ExpenseLastEmailAttempt } from '@/lib/expense-status-badge';
 import { CaseFinanceCard, type CaseFinanceCardsContext } from '@/components/expense/CaseFinanceCard';
 import {
   FileText, ListTodo, Receipt, Database, FolderOpen, MessageSquare,
@@ -175,6 +177,15 @@ interface FinanceItem {
   hasPaymentHistory?: boolean;
   remainingAmount?: number;
   items?: Array<{ code: string; label: string; suggestedAmount?: number; finalAmount: number; wasOverridden?: boolean }>;
+  // F07 R03 PR-5 (yalnız MASRAF_TALEP; sunucunun okuma anında verdiği alanlar — bkz. components/expense/ExpenseRequestRow.tsx)
+  remaining?: string;
+  remainingNeedsReview?: boolean;
+  dueDate?: string | null;
+  pastDue?: boolean;
+  hasSendEvidence?: boolean;
+  lastEmailAttempt?: ExpenseLastEmailAttempt | null;
+  reminderCount?: number;
+  lastReminderAt?: string | null;
 }
 
 interface UyapQuery {
@@ -1021,6 +1032,7 @@ export function OperationDeck({
   const collectionsView = resolveFinanceSourceView(collectionsSource);
   const expenseRequestsView = resolveFinanceSourceView(expenseRequestsSource);
   const expenseRequestItems = expenseRequestsView.hasData ? financeItems.filter(f => f.type === "MASRAF_TALEP") : [];
+  const expenseRequestTotals = expenseCardTotals(expenseRequestItems, confirmedExpenseCancellations.caseId === caseId ? confirmedExpenseCancellations.ids : []);
   // D4: masraf dağıtım uygunluğu durumu ve kararı. Durum yalnız Finans sekmesi açıkken ve bölümde talep varken okunur
   // (GET /expense-requests/by-case/:caseId); bölümün satır kaynağı (three-view) bu alanı taşımaz. Sekme her açıldığında
   // durum yeniden okunur.
@@ -1340,11 +1352,18 @@ export function OperationDeck({
                 ) : (
                 <div className="p-3 rounded-lg bg-amber-50 border border-amber-200">
                   <p className="text-[10px] text-amber-600 uppercase tracking-wide">Masraf Talebi</p>
-                  <p className="text-lg font-bold text-amber-700" data-testid="finance-expense-request-total">
-                    {formatTL(expenseRequestItems.reduce((s, f) => s + f.amount, 0))}
-                  </p>
-                  <p className="text-[9px] text-amber-500">
-                    Ödenen: {formatTL(expenseRequestItems.reduce((s, f) => s + (f.paidAmount || 0), 0))}
+                  {/* Toplam para birimi başına ayrı yazılır; iptal edilmiş talep toplama girmez (F07 R03 PR-5). */}
+                  {expenseRequestTotals.length <= 1 ? (
+                    <p className="text-lg font-bold text-amber-700" data-testid="finance-expense-request-total">
+                      {formatExpenseAmount(expenseRequestTotals[0]?.total ?? 0, expenseRequestTotals[0]?.currency)}
+                    </p>
+                  ) : (
+                    <div className="font-bold text-amber-700" data-testid="finance-expense-request-total">
+                      {expenseRequestTotals.map(line => <p key={line.currency} className="text-sm">{formatExpenseAmount(line.total, line.currency)}</p>)}
+                    </div>
+                  )}
+                  <p className="text-[9px] text-amber-500" data-testid="finance-expense-request-paid">
+                    Ödenen: {expenseRequestTotals.length === 0 ? formatTL(0) : expenseRequestTotals.map(line => formatExpenseAmount(line.paid, line.currency)).join(" · ")}
                   </p>
                   <FinanceSourceRefreshNote view={expenseRequestsView} testId="finance-expense-request-refresh" />
                 </div>
@@ -1384,59 +1403,20 @@ export function OperationDeck({
                   <div className="space-y-2 max-h-[360px] overflow-y-auto">
                     {expenseRequestItems.map(item => {
                       const rowStatus = confirmedExpenseCancellations.caseId === caseId && confirmedExpenseCancellations.ids.includes(item.id) ? 'CANCELLED' : item.status;
-                      return <div key={`${caseId}:${item.id}`} className={`p-3 rounded-lg border ${
-                        rowStatus === 'PAID' ? 'border-emerald-200 bg-emerald-50/50' :
-                        rowStatus === 'PARTIAL' ? 'border-amber-200 bg-amber-50/50' :
-                        'border-slate-200 bg-white'
-                      }`}>
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="text-sm font-medium text-slate-700">{item.description}</span>
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-medium ${
-                            rowStatus === 'PAID' ? 'bg-emerald-100 text-emerald-700' :
-                            rowStatus === 'PARTIAL' ? 'bg-amber-100 text-amber-700' :
-                            'bg-slate-100 text-slate-600'
-                          }`}>
-                            {rowStatus === 'PAID' ? 'Ödendi' : rowStatus === 'PARTIAL' ? 'Kısmi' : rowStatus === 'CANCELLED' ? 'İptal Edildi' : 'Bekliyor'}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-slate-500">{formatDate(item.date)}</span>
-                          <div className="text-right">
-                            <span className="font-semibold text-slate-700">{formatTL(item.amount)}</span>
-                            {item.paidAmount !== undefined && item.paidAmount > 0 && item.paidAmount < item.amount && (
-                              <span className="text-emerald-600 ml-2">({formatTL(item.paidAmount)} ödendi)</span>
-                            )}
-                          </div>
-                        </div>
-                        {/* Kalem detayları */}
-                        {item.items && item.items.length > 0 && (
-                          <div className="mt-2 pt-2 border-t border-slate-100">
-                            <div className="space-y-1">
-                              {item.items.slice(0, 3).map((subItem, idx) => (
-                                <div key={idx} className="flex justify-between text-[10px] text-slate-500">
-                                  <span>{subItem.label}</span>
-                                  <span>{formatTL(subItem.finalAmount)}</span>
-                                </div>
-                              ))}
-                              {item.items.length > 3 && (
-                                <p className="text-[10px] text-slate-400 italic">+{item.items.length - 3} kalem daha</p>
-                              )}
-                            </div>
-                          </div>
-                        )}
+                      return <ExpenseRequestRow key={`${caseId}:${item.id}`} item={item} status={rowStatus}>
                         {/* D4: dağıtım uygunluğu durumu ve kararı (ödeme / müvekkile gönderim / finalize DEĞİL) */}
                         {caseId && (
                           <ExpenseDistributionDecisionRow expenseId={item.id} decisions={expenseDistributionDecisions} />
                         )}
                         {caseId && <ExpenseSendAction expenseId={item.id} status={rowStatus} />}
-                        {caseId && financeCardsContext && <ExpensePaymentAction expenseId={item.id} caseId={caseId} status={rowStatus ?? ''} onRecorded={onRetryExpenseRequests} />}
+                        {caseId && financeCardsContext && rowStatus !== 'RECEIVED' && <ExpensePaymentAction expenseId={item.id} caseId={caseId} status={rowStatus ?? ''} onRecorded={onRetryExpenseRequests} />}
                         {caseId && item.hasPaymentHistory === true && <ExpensePaymentReversalAction expenseId={item.id} caseId={caseId} onReversed={onRetryExpenseRequests} />}
                         {caseId && canCancelExpenseRequests && <ExpenseCancelAction expenseId={item.id} status={rowStatus}
                           paidAmount={item.paidAmount} hasPaymentHistory={item.hasPaymentHistory} onCancelled={() => {
                             setConfirmedExpenseCancellations(previous => ({ caseId, ids: previous.caseId === caseId ? [...new Set([...previous.ids, item.id])] : [item.id] }));
                             onRetryExpenseRequests?.();
                           }} />}
-                      </div>;
+                      </ExpenseRequestRow>;
                     })}
                   </div>
                   )}
