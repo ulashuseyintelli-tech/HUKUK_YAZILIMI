@@ -158,8 +158,12 @@ dbDescribe('F07 R03 PR-9 — çözülemeyen şablon alanı: gerçek dağıtıcı
   beforeEach(async () => { await setTemplate(BROKEN); });
   afterAll(async () => {
     await app?.close(); sockets.forEach(socket => socket.destroy()); await new Promise<void>(resolve => smtp.close(() => resolve()));
-    await db?.auditLog.deleteMany({ where: { tenantId } });
-    await db?.tenant.deleteMany({ where: { id: tenantId } }); await db?.$disconnect();
+    if (tenantId) {
+      await db?.auditLog.deleteMany({ where: { tenantId } });
+      await db?.taskHistoryEvent.deleteMany({ where: { tenantId } });
+      await db?.tenant.deleteMany({ where: { id: tenantId } });
+    }
+    await db?.$disconnect();
   });
 
   it('gönderim engellenir: ayrı neden koduyla tek EMAIL_FAILED kaydı düşer (yalnız alan ADLARI); talep SENT olmaz, sayaç / bildirim / onay / görev / taşıyıcı çağrısı oluşmaz', async () => {

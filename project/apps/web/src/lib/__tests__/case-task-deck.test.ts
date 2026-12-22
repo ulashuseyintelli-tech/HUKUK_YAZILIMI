@@ -6,6 +6,18 @@ import { CASE_TASK_AWAITING_REVIEW_TEXT, CASE_TASK_DECK_TYPE, taskRowToDeckTask,
  * stable key: lib/case-task-deck.ts
  */
 describe('taskRowToDeckTask', () => {
+  it('eksik veya eşleşmeyen atanan adını kimlikten türetmez, yalnız açık atamasız durumu etiketler', () => {
+    const row = { id: 't1', title: 'Görev', status: 'PENDING' };
+    expect(taskRowToDeckTask({ ...row, assigneeId: null })?.assigneeLabel).toBe('Atanmamış');
+    expect(taskRowToDeckTask({ ...row, assigneeId: null, assignee: null, assigneeRestricted: true })?.assigneeLabel)
+      .toBe('Atanan bilgisi görüntülenemiyor');
+    expect(taskRowToDeckTask({ ...row, assigneeId: 'u2', assignee: { id: 'u2', name: 'Gizli', surname: 'Kişi' }, assigneeRestricted: true })?.assigneeLabel)
+      .toBe('Atanan bilgisi görüntülenemiyor');
+    expect(taskRowToDeckTask({ ...row, assigneeId: 'u2', assignee: null })?.assigneeLabel).toBe('Atanan bilgisi görüntülenemiyor');
+    expect(taskRowToDeckTask({ ...row, assigneeId: 'u2', assignee: { id: 'u3', name: 'Başka', surname: 'Kişi' } })?.assigneeLabel).toBe('Atanan bilgisi görüntülenemiyor');
+    expect(taskRowToDeckTask({ ...row, assigneeId: 'u2', assignee: { id: 'u2', name: 'Duru', surname: 'Deneme' } })?.assigneeLabel).toBe('Duru Deneme');
+  });
+
   it('açık durumlar "BEKLIYOR", tamamlanan "YAPILDI", iptal "IPTAL"; tür TASK; kategori süreye bağlı', () => {
     const base = { id: 't1', title: 'Sentetik görev', createdById: 'u1' };
     expect(taskRowToDeckTask({ ...base, status: 'PENDING' })).toMatchObject({ id: 't1', status: 'BEKLIYOR', taskType: CASE_TASK_DECK_TYPE, category: 'SURE_BAGLI', source: 'MANUEL' });
@@ -37,6 +49,12 @@ describe('taskRowToDeckTask', () => {
     expect(taskRowToDeckTask({ ...row, priority: undefined })?.priorityLabel).toBe('Orta');
   });
 
+  it('bağlı veri saklıysa görev başlığı ve açıklama nötr kalır', () => {
+    const task = taskRowToDeckTask({ id: 't', status: 'PENDING', title: 'Eski ad', description: 'Özel', scopeRestricted: true });
+    expect(task?.title).toBe('Kapsamı sınırlı görev');
+    expect(task?.description).toBeUndefined();
+  });
+
   it('son tarih ve açıklama aynen taşınır; null alan tanımsız olur', () => {
     const t = taskRowToDeckTask({ id: 't1', title: 'x', status: 'PENDING', dueDate: '2026-12-01T00:00:00.000Z', description: null });
     expect(t?.dueDate).toBe('2026-12-01T00:00:00.000Z');
@@ -45,15 +63,37 @@ describe('taskRowToDeckTask', () => {
 });
 
 describe('taskRowsFromListResponse', () => {
-  it('zarf { data, meta.totalPages } okunur', () => {
-    expect(taskRowsFromListResponse({ data: [{ id: 'a' }], meta: { totalPages: 3 } })).toEqual({ rows: [{ id: 'a' }], totalPages: 3 });
+  const scope = { tenantId: 't1', caseId: 'c1', status: 'PENDING' as const, page: 1 };
+  const row = { id: 'task1', tenantId: 't1', caseId: 'c1', case: { id: 'c1' }, status: 'PENDING', title: 'Örnek' };
+  const meta = { total: 1, page: 1, limit: 100, totalPages: 1 };
+
+  it('boş başlık geçerli diğer görevleri gizlemez', () => {
+    const data = [row, { ...row, id: 'task2', title: '' }];
+    const result = taskRowsFromListResponse({ data, meta: { ...meta, total: 2 } }, scope);
+    expect(result?.rows.map(item => taskRowToDeckTask(item)?.title)).toEqual(['Örnek', 'Başlıksız görev']);
   });
 
-  it('beklenmeyen biçim (dizi, null, eksik meta) satırsız tek sayfadır', () => {
-    expect(taskRowsFromListResponse([])).toEqual({ rows: [], totalPages: 1 });
-    expect(taskRowsFromListResponse(null)).toEqual({ rows: [], totalPages: 1 });
-    expect(taskRowsFromListResponse({ data: [{ id: 'a' }] })).toEqual({ rows: [{ id: 'a' }], totalPages: 1 });
-    expect(taskRowsFromListResponse({ data: 'x', meta: { totalPages: 0 } })).toEqual({ rows: [], totalPages: 1 });
+  it('yetkili sayfa ve gerçek boş sayfa ayrılır', () => {
+    expect(taskRowsFromListResponse({ data: [row], meta }, scope)).toMatchObject({ rows: [{ id: 'task1' }], totalPages: 1 });
+    expect(taskRowsFromListResponse({ data: [], meta: { ...meta, total: 0, totalPages: 0 } }, scope))
+      .toEqual({ rows: [], totalPages: 0 });
+  });
+
+  it('bozuk zarf, çelişkili sayfa ve hatalı satırları reddeder', () => {
+    for (const value of [
+      { data: [row, row], meta: { ...meta, total: 2 } },
+      [], null, { data: [row] }, { meta }, { data: null, meta }, { data: [], meta },
+      { data: [null], meta }, { data: [{ id: 'task1' }], meta },
+      { data: [row], meta: { ...meta, page: 2 } }, { data: [row], meta: { ...meta, totalPages: '1' } },
+      { data: [row], meta: { ...meta, totalPages: 0 } }, { data: [row], meta: { ...meta, total: 2 } },
+    ]) expect(taskRowsFromListResponse(value, scope)).toBeNull();
+  });
+
+  it.each([
+    { tenantId: 'foreign' }, { caseId: null }, { caseId: 'c2' }, { case: { id: 'c2' } },
+    { status: 'IN_PROGRESS' }, { status: 'UNKNOWN' }, { title: {} }, { id: '' },
+  ])('kapsam veya satır sözleşmesi eşleşmeyen görev reddedilir %j', patch => {
+    expect(taskRowsFromListResponse({ data: [{ ...row, ...patch }], meta }, scope)).toBeNull();
   });
 });
 

@@ -56,7 +56,11 @@ dbDescribe('F08 R03 PR-11 — müvekkil okumalarında vekâlet satırı iç dosy
     withoutFileId = (await db.clientPowerOfAttorney.create({ data: { tenantId: tenant, clientId, notaryName: 'Sentetik Noter',
       journalNo: 'S-2' } })).id;
   });
-  afterEach(async () => { await db.tenant.delete({ where: { id: tenant } }); });
+  afterEach(async () => {
+    if (!tenant) return;
+    await db.taskHistoryEvent.deleteMany({ where: { tenantId: tenant } });
+    await db.tenant.delete({ where: { id: tenant } });
+  });
   afterAll(async () => { await app?.close(); await db?.$disconnect(); });
 
   const get = (path: string) => http(app.getHttpServer()).get(path).set('x-test-user-id', actorUserId);

@@ -15,6 +15,8 @@ export interface TaskReviewFields {
   reviewSubmittedByUserId?: string | null;
   reviewedByUserId?: string | null;
   reviewNote?: string | null;
+  scopeRestricted?: boolean;
+  reviewApplicable?: boolean;
   /** Sistem üreticisi izleri: biri doluysa görev kullanıcının açtığı görev değildir ve kontrole tabi tutulamaz. */
   dedupeKey?: string | null;
   taskSubType?: string | null;
@@ -72,7 +74,9 @@ export function canOfferReviewRequirementRemoval(viewer: ReviewViewer | null | u
 export function canOfferReviewRequirementSet(viewer: ReviewViewer | null | undefined, task: TaskReviewFields): boolean {
   if (!viewer || viewer.role === "VIEWER" || task.reviewRequired || !isOpen(task)) return false;
   if (!task.createdById || task.createdById !== viewer.id) return false;
-  return !(task.dedupeKey || task.taskSubType || task.clientId || task.debtorId || task.addressId);
+  // Maskelenen üretici alanlarının boş görünmesi tek başına kontrol uygunluğu sağlamaz.
+  if (task.reviewApplicable !== undefined) return task.reviewApplicable === true;
+  return !(task.scopeRestricted || task.dedupeKey || task.taskSubType || task.clientId || task.debtorId || task.addressId);
 }
 
 export type ReviewDecisionKind = "APPROVE" | "REQUEST_REVISION" | "REJECT";
@@ -160,7 +164,7 @@ export const REVIEW_AWAITING_STATUS_HINT = "Görev kontrolde; durumu yalnız kon
 
 /** Son kontrol kararının kart üzerindeki tek satırlık özeti (karar yoksa null). */
 export function lastReviewDecisionText(task: TaskReviewFields): string | null {
-  const note = task.reviewNote?.trim();
+  const note = task.scopeRestricted ? undefined : task.reviewNote?.trim();
   if (task.reviewStatus === "REVISION_REQUESTED") return `Revizyon istendi${note ? `: ${note}` : ""}`;
   if (task.reviewStatus === "REJECTED") return `Kontrolde reddedildi${note ? `: ${note}` : ""}`;
   if (task.reviewStatus === "APPROVED") return `Kontrol edildi${note ? `: ${note}` : ""}`;

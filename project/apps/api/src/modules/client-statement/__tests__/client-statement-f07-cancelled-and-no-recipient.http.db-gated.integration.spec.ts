@@ -110,7 +110,10 @@ describeWithDisposableDb('F07 PR-8: iptal talep dosya ekstresinde + e-postasız 
     if (savedMonthlyEnv === undefined) delete process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY;
     else process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY = savedMonthlyEnv;
     await app?.close();
-    for (const t of [t1, t2]) if (t) await cleanupTenant(prisma, t.tenantId);
+    for (const t of [t1, t2]) if (t) {
+      await prisma.taskHistoryEvent.deleteMany({ where: { tenantId: t.tenantId } });
+      await cleanupTenant(prisma, t.tenantId);
+    }
     await prisma?.$disconnect();
   });
 
@@ -287,6 +290,12 @@ describeWithDisposableDb('F07 PR-8: iptal talep dosya ekstresinde + e-postasız 
         completedAt: null,
         dedupeKey: noRecipientKey(t1.tenantId, f.clientId),
       });
+      expect(tasks[0].assigneeId).toBeNull();
+      const history = await prisma.taskHistoryEvent.findMany({ where: { tenantId: t1.tenantId, taskId: tasks[0].id } });
+      expect(history).toMatchObject([{
+        eventType: 'CREATED', actorType: 'SYSTEM', actorUserId: null, actorRole: null,
+        authoritySource: 'SYSTEM_PRODUCER', details: { producer: 'MONTHLY_STATEMENT_NO_RECIPIENT' },
+      }]);
       expect(tasks[0].title).toContain(period.periodKey);
       expect(tasks[0].description).toContain('kayıtlı e-posta adresi yok');
       expect(tasks[0].description).toContain('ÜRETİLMEDİ ve GÖNDERİLMEDİ');

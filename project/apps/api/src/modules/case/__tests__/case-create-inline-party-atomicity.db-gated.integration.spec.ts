@@ -108,6 +108,7 @@ describeWithDatabase('DAR ATOMİKLİK — gerçek DB üzerinde geri alma', () =>
     await prisma.auditLog.deleteMany({ where: { tenantId } });
     await prisma.caseClient.deleteMany({ where: { case: { tenantId } } });
     await prisma.caseLawyer.deleteMany({ where: { case: { tenantId } } });
+    await prisma.taskHistoryEvent.deleteMany({ where: { tenantId } });
     await prisma.caseStaff.deleteMany({ where: { case: { tenantId } } });
     await prisma.staffMember.deleteMany({ where: { tenantId } });
     await prisma.case.deleteMany({ where: { tenantId } });

@@ -1,8 +1,33 @@
-import type { PrismaClient, Task } from "@prisma/client";
+import { NotFoundException } from "@nestjs/common";
+import type { AuditService } from "../audit/audit.service";
+import type { Prisma, Task } from "@prisma/client";
 import {
   diffTaskHistory, newTaskHistoryCorrelationId, systemTaskHistoryRow,
-  TASK_HISTORY_AUTHORITY, TASK_HISTORY_EVENT, TASK_HISTORY_PRODUCER_CLIENT_CONTACT,
+  TASK_HISTORY_AUTHORITY, TASK_HISTORY_PRODUCER_CLIENT_CONTACT,
 } from "./task-history";
+
+/**
+ * Müvekkil iletişim, borçlu bilgi ve saha teyidi üreticileri.
+ * Satır yoksa da aynı ana kayıttan ikinci üretimi beklet. Manuel güncellemenin
+ * bitmesini beklemeden okunan durum, vade veya önceki kapanış atfı kullanılamaz.
+ */
+export async function lockProducerTask(
+  tx: Prisma.TransactionClient, tenantId: string, dedupeKey: string,
+  owner: { clientId: string } | { debtorId: string },
+) {
+  const parent = "clientId" in owner
+    ? await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Client" WHERE "tenantId" = ${tenantId} AND id = ${owner.clientId} FOR UPDATE`
+    : await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Debtor" WHERE "tenantId" = ${tenantId} AND id = ${owner.debtorId} FOR UPDATE`;
+  if (parent.length !== 1) throw new NotFoundException("Görev sahibi bulunamadı.");
+  if ("clientId" in owner) {
+    await tx.$queryRaw`SELECT id FROM "Task" WHERE "tenantId" = ${tenantId}
+      AND "dedupeKey" = ${dedupeKey} AND "clientId" = ${owner.clientId} FOR UPDATE`;
+  } else {
+    await tx.$queryRaw`SELECT id FROM "Task" WHERE "tenantId" = ${tenantId}
+      AND "dedupeKey" = ${dedupeKey} AND "debtorId" = ${owner.debtorId} FOR UPDATE`;
+  }
+  return tx.task.findUnique({ where: { tenantId, dedupeKey, ...owner } });
+}
 
 type Producer = typeof TASK_HISTORY_PRODUCER_CLIENT_CONTACT | "DEBTOR_INFO" | "DEBTOR_INTELLIGENCE";
 
@@ -12,12 +37,12 @@ type Producer = typeof TASK_HISTORY_PRODUCER_CLIENT_CONTACT | "DEBTOR_INFO" | "D
  * koşullu UPDATE başarısız olur. Daha yeni atama, kapanış ve geçmiş korunur.
  */
 export async function reopenOperationalTask(
-  db: PrismaClient, task: Task, producer: Producer, dueDate: Date,
+  tx: Prisma.TransactionClient, audit: AuditService, task: Task, producer: Producer, dueDate: Date,
   fields: { description: string; missingFields: string[] } | { addressId?: string },
 ) {
   const { tenantId, id, status, assigneeId } = task;
   if (status !== "CANCELLED" && status !== "COMPLETED") throw new Error("Task is not closed");
-  const update = db.task.update({
+  await tx.task.update({
     where: {
       id, tenantId, status, assigneeId, updatedAt: task.updatedAt,
       clientId: task.clientId, debtorId: task.debtorId, caseId: task.caseId, addressId: task.addressId,
@@ -32,23 +57,16 @@ export async function reopenOperationalTask(
     },
   });
 
-  // F03-A2 kapsamını koru. Borçlu üreticilerinde sadece F04 atama değişikliği izlenir.
-  const changes = diffTaskHistory(task, { ...task, status: "PENDING", dueDate, assigneeId: null })
-    .filter(change => producer === TASK_HISTORY_PRODUCER_CLIENT_CONTACT || change.eventType === TASK_HISTORY_EVENT.ASSIGNEE_CHANGED);
-  if (!changes.length) {
-    await update;
-    return;
-  }
+  const changes = diffTaskHistory(task, { ...task, status: "PENDING", dueDate, assigneeId: null });
   const correlationId = newTaskHistoryCorrelationId();
   const rows = changes.map(change => systemTaskHistoryRow({ tenantId, taskId: id, producer, change, correlationId }));
-  await db.$transaction([
-    update,
-    db.taskHistoryEvent.createMany({ data: rows }),
-    ...(assigneeId ? [db.auditLog.create({ data: {
-      tenantId, action: "TASK_UPDATED", entityType: "TASK", entityId: id, actorType: "SYSTEM",
-      reasonCode: "SYSTEM_REOPEN", decisionResult: "SUCCESS", correlationId,
-      oldValues: { ASSIGNEE_CHANGED: assigneeId }, newValues: { ASSIGNEE_CHANGED: null },
-      metadata: { producer, authoritySource: TASK_HISTORY_AUTHORITY.SYSTEM_PRODUCER, historyEvents: changes.map(c => c.eventType) },
-    } })] : []),
-  ]);
+  await tx.taskHistoryEvent.createMany({ data: rows });
+  await audit.logInTransaction(tx, {
+    tenantId, action: "TASK_UPDATED", entityType: "TASK", entityId: id, actorType: "SYSTEM",
+    reasonCode: "SYSTEM_REOPEN", decisionResult: "SUCCESS", correlationId,
+    description: "Sistem görevi atanmamış olarak yeniden açıldı.",
+    oldValues: { status, assigneeId, ...(assigneeId && { ASSIGNEE_CHANGED: assigneeId }) },
+    newValues: { status: "PENDING", assigneeId: null, ...(assigneeId && { ASSIGNEE_CHANGED: null }) },
+    metadata: { producer, authoritySource: TASK_HISTORY_AUTHORITY.SYSTEM_PRODUCER, historyEvents: changes.map(c => c.eventType) },
+  });
 }

@@ -237,6 +237,7 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
     await app?.close();
     for (const tenantId of tenantIds) {
       await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
+      await prisma.taskHistoryEvent.deleteMany({ where: { tenantId } });
       await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     }
     await prisma.$disconnect();

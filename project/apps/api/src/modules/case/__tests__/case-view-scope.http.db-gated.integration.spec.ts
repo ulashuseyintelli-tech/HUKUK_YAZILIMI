@@ -17,6 +17,7 @@ import { StorageModule } from "../../../common/storage/storage.module";
 import { JwtAuthGuard } from "../../auth/guards/jwt-auth.guard";
 import { ErrorLogModule } from "../../error-log/error-log.module";
 import { MetricsRegistryModule } from "../../metrics-registry/metrics-registry.module";
+import { TASK_VIEW_ALL_KEY, TASK_VIEW_SCOPE_FLAG } from "../../task/task-view-scope";
 import { CaseModule } from "../case.module";
 import { CaseService } from "../case.service";
 import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from "../case-view-scope";
@@ -59,6 +60,7 @@ describeDb("F02 P3-D1 — GET /cases + GET /cases/:id görünüm kapsamı (gerç
   const suffix = randomUUID().slice(0, 8);
   const t1 = `test-casescope-a-${suffix}`;
   const t2 = `test-casescope-b-${suffix}`;
+  const previousTaskFlag = process.env[TASK_VIEW_SCOPE_FLAG];
   const originalFlag = process.env[CASE_VIEW_SCOPE_FLAG];
   let db: PrismaClient;
   let app: INestApplication;
@@ -165,6 +167,8 @@ describeDb("F02 P3-D1 — GET /cases + GET /cases/:id görünüm kapsamı (gerç
   });
 
   afterAll(async () => {
+    if (previousTaskFlag === undefined) delete process.env[TASK_VIEW_SCOPE_FLAG];
+    else process.env[TASK_VIEW_SCOPE_FLAG] = previousTaskFlag;
     if (originalFlag === undefined) delete process.env[CASE_VIEW_SCOPE_FLAG];
     else process.env[CASE_VIEW_SCOPE_FLAG] = originalFlag;
     await app?.close();
@@ -190,6 +194,7 @@ describeDb("F02 P3-D1 — GET /cases + GET /cases/:id görünüm kapsamı (gerç
   describe("bayrak KAPALI (varsayılan) — bugünkü davranış karakterize edilir", () => {
     beforeAll(() => {
       delete process.env[CASE_VIEW_SCOPE_FLAG];
+      delete process.env[TASK_VIEW_SCOPE_FLAG];
     });
 
     it("bağsız USER büro A'nın arşivsiz bütün dosyalarını görür; total aynı; büro B görünmez", async () => {
@@ -313,6 +318,119 @@ describeDb("F02 P3-D1 — GET /cases + GET /cases/:id görünüm kapsamı (gerç
 
     it("iç findOne çağrısı (güncelleme / sayaç yolları) bu dilimde kapsamsız kalır", async () => {
       await expect(service.findOne(t1, c.c6)).resolves.toMatchObject({ id: c.c6 });
+    });
+  });
+
+  describe("F05 — dosya okumasındaki görevler", () => {
+    const privateText = `F05-ozel-${suffix}`;
+    const id = (index: number) => `gorev-${suffix}-${index}`;
+    const task = (index: number) => ({ id: id(index), status: index % 2 ? "IN_PROGRESS" as const : "PENDING" as const });
+    const latest = (index: number) => Array.from({ length: 10 }, (_, offset) => task(index - offset));
+
+    beforeAll(async () => {
+      // C1'de 12 atanmış/oluşturulmuş görev, daha yeni 2 kapsam dışı görev ve en yeni
+      // satırda başka bürodan hatalı FK. Görünürlük take: 10'dan önce uygulanmalıdır.
+      await db.task.createMany({
+        data: Array.from({ length: 17 }, (_, index) => ({
+          ...task(index),
+          tenantId: index === 14 ? t2 : t1,
+          caseId: index === 15 ? c.c4 : index === 16 ? c.c5 : c.c1,
+          // Hatalı satır aktöre atanmış olsa bile görev bürosu denetlenmeli.
+          assigneeId: (index < 12 && index % 2 === 0) || index === 14 ? u.allow : null,
+          createdById: index < 12 && index % 2 === 1 ? u.allow : null,
+          title: `Masraf takibi - ${privateText}`, description: privateText, reviewNote: privateText,
+          dedupeKey: `${privateText}-${index}`, missingFields: [privateText],
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)),
+        })),
+      });
+      await db.permissionGrant.createMany({
+        data: (["ALLOW", "DENY"] as const).map(effect => ({
+          tenantId: t1, subjectUserId: u.deny, permissionKey: TASK_VIEW_ALL_KEY, scope: "GLOBAL" as const, effect,
+        })),
+      });
+    });
+
+    beforeEach(() => {
+      process.env[CASE_VIEW_SCOPE_FLAG] = "true";
+      process.env[TASK_VIEW_SCOPE_FLAG] = "true";
+    });
+
+    afterAll(async () => {
+      await db.task.deleteMany({ where: { tenantId: { in: [t1, t2] }, id: { startsWith: `gorev-${suffix}-` } } });
+    });
+
+    async function taskCount(actor: string, key = "c1") {
+      const res = await http().get("/cases?limit=100").set("x-test-user-id", actor).expect(200);
+      const item = res.body.data.find((entry: { id: string }) => entry.id === c[key]);
+      expect(item).toBeDefined();
+      expect(item).not.toHaveProperty("tasks");
+      return item._count.tasks;
+    }
+
+    async function embedded(actor: string, key = "c1") {
+      const res = await detail(actor, key).expect(200);
+      expect(Array.isArray(res.body.tasks)).toBe(true);
+      return res.body.tasks as { id: string; status: string }[];
+    }
+
+    it("dosya view_all görev izni vermez, sayaç yalnız aynı bürodaki atanmış ve oluşturulmuş görevlerdir", async () => {
+      expect(await taskCount(u.allow)).toBe(12);
+      expect(await taskCount(u.allow, "c4")).toBe(0);
+    });
+
+    it("detay son on görünür görevi getirir, başka büro veya daha yeni kapsam dışı görevler sırayı tüketmez", async () => {
+      const tasks = await embedded(u.allow);
+      expect(tasks.map(row => row.id)).toEqual(latest(11).map(row => row.id));
+      expect(tasks).toEqual(latest(11));
+    });
+
+    it("avukat ve personel dosya bağında yalnız görev kimliği ve durumu döner", async () => {
+      for (const [actor, key, index] of [[u.linkLawyer, "c4", 15], [u.linkStaff, "c5", 16]] as const) {
+        expect(await taskCount(actor, key)).toBe(1);
+        const tasks = await embedded(actor, key);
+        expect(JSON.stringify(tasks).includes(privateText)).toBe(false);
+        expect(tasks).toEqual([task(index)]);
+      }
+    });
+
+    it("salt dosya sorumlusu ve dosyayı açan ADMIN görev bağı olmadan sayıyı ve görevleri göremez", async () => {
+      for (const actor of [u.respLawyer, u.admin]) {
+        expect(await taskCount(actor)).toBe(0);
+        expect(await embedded(actor)).toEqual([]);
+      }
+    });
+
+    it("görev bayrağı kapalıyken bile yabancı görev sayılmaz, özel alanlar dönmez", async () => {
+      process.env[TASK_VIEW_SCOPE_FLAG] = "false";
+      expect(await taskCount(u.allow)).toBe(14);
+      expect(await embedded(u.allow)).toEqual(latest(13));
+    });
+
+    it("dosya bayrağından bağımsız görev ALLOW büro içinde genişletir, DENY üstün gelir ve dosya bağını korur", async () => {
+      expect((await detail(u.taskAllow, "c1")).status).toBe(404);
+      process.env[CASE_VIEW_SCOPE_FLAG] = "false";
+      expect(await taskCount(u.taskAllow)).toBe(14);
+      expect(await embedded(u.taskAllow)).toEqual(latest(13));
+      expect(await taskCount(u.deny)).toBe(0);
+      expect(await embedded(u.deny)).toEqual([]);
+      expect(await taskCount(u.deny, "c4")).toBe(1);
+      expect(await embedded(u.deny, "c4")).toEqual([task(15)]);
+    });
+
+    it("dosya bayrağı kapalıyken bile görev kapsamı aktörsüz liste ve detayı engeller", async () => {
+      process.env[CASE_VIEW_SCOPE_FLAG] = "false";
+      const denied = { status: 403, response: { code: "TASK_VIEW_SCOPE_UNRESOLVED" } };
+      await expect(service.findAll(t1, { limit: 100 })).rejects.toMatchObject(denied);
+      await expect(service.findOneVisible(t1, c.c6)).rejects.toMatchObject(denied);
+    });
+
+    it("aktörsüz iç findOne çağrısında görev satırları taşınmaz", async () => {
+      for (const value of ["true", "false"]) {
+        process.env[TASK_VIEW_SCOPE_FLAG] = value;
+        const record = await service.findOne(t1, c.c1);
+        expect(record.id).toBe(c.c1);
+        expect(record).not.toHaveProperty("tasks");
+      }
     });
   });
 });

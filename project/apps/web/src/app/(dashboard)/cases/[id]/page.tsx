@@ -71,7 +71,7 @@ import { dueApprovalNotice, dueBlockNotice } from "@/components/finance/DueModal
 import { FaizDokumuPanel } from "@/components/interest";
 import { OperationDeck } from "@/components/case-detail";
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from "@/lib/iik78-inactivity";
-import { CaseTaskCreateModal } from "@/components/case-detail/CaseTaskCreateModal";
+import { CaseTaskCancelModal, CaseTaskCreateModal } from "@/components/case-detail/CaseTaskCreateModal";
 import {
   CASE_TASK_MAX_PAGES,
   CASE_TASK_OPEN_STATUSES,
@@ -1007,10 +1007,18 @@ export default function CaseDetailPage() {
   const [taskActionNotice, setTaskActionNotice] = useState<string | null>(null);
   // F03-B2 (OFP-02): dosyaya bağlı Task satırları (GET /tasks?caseId=). Adres görevi ve masraf türevi görevden AYRI kaynaktır;
   // eylemleri yalnız `/tasks` uçlarına gider. Okuma hatası sessiz kalmaz; liste kısaltıldıysa ekran bunu söyler.
-  const [caseTasks, setCaseTasks] = useState<CaseDeckTask[]>([]);
+  const taskTenantId = user?.tenantId;
+  const taskActorId = user?.id;
+  const taskActorRole = user?.role;
+  const taskScope = JSON.stringify([params.id, taskTenantId, taskActorId, taskActorRole]);
+  const caseTasksRequest = useRef({ scope: taskScope, sequence: 0 });
+  const [taskList, setTaskList] = useState<{ scope: string; rows: CaseDeckTask[] } | null>(null);
+  const caseTasks = taskList?.scope === taskScope ? taskList.rows : [];
   const [caseTasksLoadError, setCaseTasksLoadError] = useState<string | null>(null);
-  const [caseTasksTruncated, setCaseTasksTruncated] = useState(false);
-  const [taskCreateOpen, setTaskCreateOpen] = useState(false);
+  const [caseTasksIncomplete, setCaseTasksIncomplete] = useState<"truncated" | "invalid" | null>(null);
+  const [taskCreateScope, setTaskCreateScope] = useState<string | null>(null);
+  const [cancelTaskId, setCancelTaskId] = useState<string | null>(null);
+  const cancelTask = caseTasks.find(task => task.id === cancelTaskId && task.canCancel);
 
   // Expense Three-View State (OperationDeck entegrasyonu)
   const [expenseThreeViewData, setExpenseThreeViewData] = useState<Array<{
@@ -1546,30 +1554,59 @@ export default function CaseDetailPage() {
   // F03-B2: dosyanın açık Task satırları. Durum başına sayfalı okunur (sunucu üst sınırı 100); sayfa sınırı aşılırsa
   // liste kısaltılmış sayılır ve ekranda yazılır (eksik liste "hepsi bu" gibi sunulmaz).
   const fetchCaseTasks = useCallback(async () => {
-    if (!params.id) return;
+    if (typeof params.id !== "string" || !params.id || !taskTenantId || !taskActorId || !taskActorRole || caseTasksRequest.current.scope !== taskScope) return;
+    const sequence = ++caseTasksRequest.current.sequence;
+    const current = () => isMountedRef.current && caseTasksRequest.current.scope === taskScope
+      && caseTasksRequest.current.sequence === sequence;
     try {
       setCaseTasksLoadError(null);
+      setCaseTasksIncomplete(null);
       const collected: CaseDeckTask[] = [];
+      const seen = new Set<string>();
       let truncated = false;
       for (const status of CASE_TASK_OPEN_STATUSES) {
         for (let page = 1; ; page++) {
-          const { rows, totalPages } = taskRowsFromListResponse(
-            await api.getTasks({ caseId: params.id as string, status, page, limit: CASE_TASK_PAGE_SIZE }),
-          );
+          const response = await api.getTasks({ caseId: params.id, status, page, limit: CASE_TASK_PAGE_SIZE });
+          if (!current()) return;
+          const result = taskRowsFromListResponse(response, { caseId: params.id, tenantId: taskTenantId, status, page });
+          if (!result || result.rows.some(row => seen.has(row.id))) {
+            setTaskList(null);
+            setCaseTasksIncomplete("invalid");
+            return;
+          }
+          const { rows, totalPages } = result;
           for (const row of rows) {
-            const deckTask = taskRowToDeckTask(row);
+            seen.add(row.id);
+            const deckTask = taskRowToDeckTask(row, { id: taskActorId, role: taskActorRole });
             if (deckTask) collected.push(deckTask);
           }
           if (page >= totalPages) break;
           if (page >= CASE_TASK_MAX_PAGES) { truncated = true; break; }
         }
       }
-      setCaseTasks(collected);
-      setCaseTasksTruncated(truncated);
+      setTaskList({ scope: taskScope, rows: collected });
+      setCaseTasksIncomplete(truncated ? "truncated" : null);
     } catch (error) {
-      setCaseTasksLoadError(toActionErrorMessage(error, "Dosya görevleri yüklenemedi."));
+      if (!current()) return;
+      setTaskList(null);
+      setCaseTasksIncomplete(null);
+      setCaseTasksLoadError((error as { status?: number })?.status === 403
+        ? "Dosya görevlerini görme yetkiniz yok."
+        : toActionErrorMessage(error, "Dosya görevleri yüklenemedi."));
     }
-  }, [params.id]);
+  }, [params.id, taskScope, taskTenantId, taskActorId, taskActorRole]);
+
+  useEffect(() => {
+    caseTasksRequest.current.scope = taskScope;
+    caseTasksRequest.current.sequence++;
+    setTaskList(null);
+    setCaseTasksLoadError(null);
+    setCaseTasksIncomplete(null);
+    setTaskCreateScope(null);
+    setCancelTaskId(null);
+    setTaskActionNotice(null);
+    setTaskActionError(null);
+  }, [taskScope]);
 
   // Fetch expense three-view data for OperationDeck
   const fetchExpenseThreeViewData = useCallback(async () => {
@@ -3352,7 +3389,15 @@ export default function CaseDetailPage() {
                   </button>
                 </div>
               )}
-              {caseTasksTruncated && !caseTasksLoadError && (
+              {caseTasksIncomplete === "invalid" && (
+                <div role="status" className="m-2 flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  <span>Dosya görevleri doğrulanamadı. Yapılacaklar listesi eksik olabilir.</span>
+                  <button type="button" onClick={fetchCaseTasks} className="shrink-0 rounded bg-amber-100 px-2 py-1 hover:bg-amber-200">
+                    Dosya görevlerini yeniden yükle
+                  </button>
+                </div>
+              )}
+              {caseTasksIncomplete === "truncated" && !caseTasksLoadError && (
                 <div role="status" className="m-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
                   Bu dosyanın açık görevlerinin tamamı burada listelenmiyor; tam liste Görevler ekranındadır.
                 </div>
@@ -3532,22 +3577,25 @@ export default function CaseDetailPage() {
                 }}
                 // F03-B2 (owner kararı K2-a): gerçek görev oluşturma penceresi. VIEWER görev yazamaz (sunucu da reddeder) →
                 // düğme hiç sunulmaz; API'nin reddedeceği bir eylem ekranda gösterilmez.
-                onAddTask={user && user.role !== 'VIEWER' ? () => setTaskCreateOpen(true) : undefined}
+                caseTasksUnavailable={taskList?.scope !== taskScope || !!caseTasksLoadError}
+                onAddTask={user && user.role !== 'VIEWER' ? () => setTaskCreateScope(taskScope) : undefined}
                 onTaskAction={async (taskId, action) => {
                   // F03-B2: dosyaya bağlı Task satırı kendi uçlarına gider (`/tasks`); adres görevi uçlarıyla karışmaz.
-                  // İptal gerekçe ister (POST /tasks/:id/cancel) ve bu listede iptal penceresi yoktur → istek gönderilmez.
-                  if (caseTasks.some((task) => task.id === taskId)) {
-                    if (action !== 'complete') {
-                      setTaskActionError('Görev iptali gerekçe ister; iptal için Görevler ekranını kullanın.');
+                  const task = caseTasks.find(row => row.id === taskId);
+                  if (task) {
+                    if (action === 'cancel') {
+                      if (task.canCancel) setCancelTaskId(taskId);
                       return;
                     }
                     try {
                       const saved = await api.updateTask(taskId, { status: 'COMPLETED' });
+                      if (caseTasksRequest.current.scope !== taskScope) return;
                       setTaskActionError(null);
                       // F03-C: sunucu görevi kontrole aldıysa (devam ediyor + kontrol bekliyor) "tamamlandı" denmez.
                       setTaskActionNotice(saved?.status === 'IN_PROGRESS' && saved?.reviewStatus === 'AWAITING' ? CASE_TASK_REVIEW_SUBMITTED_TEXT : null);
                       fetchCaseTasks();
                     } catch (error) {
+                      if (caseTasksRequest.current.scope !== taskScope) return;
                       setTaskActionNotice(null);
                       const reason = toActionErrorMessage(error, 'Görev tamamlanamadı.').trim();
                       setTaskActionError(`${/[.!?…]$/.test(reason) ? reason : `${reason}.`} Görev listede duruyor.`);
@@ -4696,12 +4744,27 @@ export default function CaseDetailPage() {
       )}
 
       {/* F03-B2: DOSYADAN GÖREV OLUŞTURMA */}
-      {caseData && taskCreateOpen && (
+      {caseData && caseData.id === params.id && taskCreateScope === taskScope && (
         <CaseTaskCreateModal
           caseId={caseData.id}
           caseLabel={caseData.fileNumber || undefined}
-          onClose={() => setTaskCreateOpen(false)}
+          onClose={() => setTaskCreateScope(null)}
           onCreated={fetchCaseTasks}
+        />
+      )}
+      {caseData && caseData.id === params.id && cancelTask && (
+        <CaseTaskCancelModal
+          key={cancelTask.id}
+          taskId={cancelTask.id}
+          title={cancelTask.title}
+          onClose={() => setCancelTaskId(null)}
+          onCancelled={() => {
+            setCancelTaskId(null);
+            setTaskActionError(null);
+            setTaskActionNotice("Görev iptal edildi.");
+            setTaskList({ scope: taskScope, rows: caseTasks.filter(row => row.id !== cancelTask.id) });
+            void fetchCaseTasks();
+          }}
         />
       )}
 

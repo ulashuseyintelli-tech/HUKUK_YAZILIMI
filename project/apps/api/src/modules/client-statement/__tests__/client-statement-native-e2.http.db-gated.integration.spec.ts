@@ -238,11 +238,36 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     expect((await get(`/client-statement-sets/${newer.body.id}/pdf/USD`)).status).toBe(409);
   });
 
+  it('rolls back the statement and its audit with a 409 if the skip task changes after the snapshot', async () => {
+    const f = await seed();
+    const task = await db.task.create({ data: buildMonthlyStatementSkipTask({
+      tenantId: f.tenantId, clientId: f.clientId, clientName: 'CI', periodKey: period.periodKey,
+      reasonCode: 'NON_TRY_SOURCE', currencies: ['USD'], sources: ['CollectionDisposition'],
+    }) });
+    const before = await counts();
+    const real = audit.logInTransaction.bind(audit);
+    jest.spyOn(audit, 'logInTransaction').mockImplementationOnce(async (tx, event) => {
+      const saved = await real(tx, event);
+      await db.task.update({ where: { id: task.id }, data: { status: 'IN_PROGRESS' } });
+      return saved;
+    });
+    const response = await create(f);
+    expect([response.status, response.body.message]).toEqual([409, 'E2_CONCURRENT_SET_CHANGE']);
+    expect(await counts()).toEqual(before);
+    expect((await db.task.findUniqueOrThrow({ where: { id: task.id } })).status).toBe('IN_PROGRESS');
+    expect(await db.taskHistoryEvent.count({ where: { tenantId: f.tenantId, taskId: task.id } })).toBe(0);
+    expect(await db.auditLog.count({ where: { entityId: task.id, action: 'MONTHLY_STATEMENT_SKIP_RESOLVED' } })).toBe(0);
+  });
+
   it('currency skip task resolves only on full generation+audit commit; it never asserts delivery', async () => {
     const f = await seed(); const task = await db.task.create({ data: buildMonthlyStatementSkipTask({ tenantId: tenant.tenantId, clientId: f.clientId, clientName: 'CI', periodKey: period.periodKey, reasonCode: 'NON_TRY_SOURCE', currencies: ['USD'], sources: ['CollectionDisposition'] }) });
     const real = pdf.render.bind(pdf); jest.spyOn(pdf, 'render').mockImplementationOnce(real).mockRejectedValueOnce(new Error('pdf-test'));
     const r = await create(f); expect(r.status).toBe(201); expect(r.body.artifactOutcome).toBe('FAILED');
     expect((await db.task.findUniqueOrThrow({ where: { id: task.id } })).status).toBe('COMPLETED');
+    expect(await db.taskHistoryEvent.findMany({ where: { tenantId: tenant.tenantId, taskId: task.id } })).toEqual([
+      expect.objectContaining({ eventType: 'STATUS_CHANGED', fromValue: 'PENDING', toValue: 'COMPLETED',
+        actorType: 'SYSTEM', authoritySource: 'SYSTEM_PRODUCER', details: { producer: 'MONTHLY_STATEMENT_SKIP' } }),
+    ]);
     const resolved = await db.auditLog.findFirstOrThrow({ where: { entityId: task.id, action: 'MONTHLY_STATEMENT_SKIP_RESOLVED' } });
     expect(resolved.metadata).toMatchObject({ nativeSetId: r.body.id, deliveryProven: false }); expect(mail).not.toHaveBeenCalled();
   });

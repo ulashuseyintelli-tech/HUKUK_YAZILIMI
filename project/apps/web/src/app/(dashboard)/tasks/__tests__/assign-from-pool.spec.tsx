@@ -189,3 +189,44 @@ it('doğrulama geçici olarak yapılamazsa pencereyi kapatıp işlemi aynı anah
   expect(api.post).toHaveBeenCalledOnce();
   expect(operations.mock.calls[1]).toEqual(operations.mock.calls[0]);
 });
+
+it.each(['ret', 'aktör değişimi'])('ikinci işin yenilemesinde ilk belirsiz atamayı aynı anahtarla doğrular (%s)', async scenario => {
+  const other = { ...task, id: 't2', title: 'Görev B' };
+  tasks.mockResolvedValue(envelope([task, other]));
+  api.post.mockRejectedValueOnce({ status: 503 }).mockResolvedValueOnce(envelope({ ...result, taskId: other.id }));
+  operations.mockRejectedValue({ status: 404 });
+  const { rerender } = render(<TasksPage />);
+  const assign = async (button: HTMLElement) => {
+    fireEvent.click(button);
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(await dialog.findByLabelText('Atama havuzu'), { target: { value: 'p1' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Atamayı yap' }));
+  };
+  await assign((await screen.findAllByRole('button', { name: 'Havuza ata' }))[0]);
+  await screen.findByRole('button', { name: 'Aynı işlemle tekrar dene' });
+  click('Kapat');
+  tasks.mockResolvedValue(envelope([task]));
+  await assign(screen.getByRole('button', { name: 'Havuza ata' }));
+  await waitFor(() => expect(tasks).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.queryByText('Görev B')).toBeNull());
+  fireEvent.click(await screen.findByRole('button', { name: 'Atama sonucunu kontrol et' }));
+  expect(screen.queryByRole('button', { name: 'Atamayı yap' })).toBeNull();
+  click('Sonucu doğrula');
+  await screen.findByRole('button', { name: 'Aynı işlemle tekrar dene' });
+  expect(operations.mock.calls[1]).toEqual(operations.mock.calls[0]);
+  expect(api.post).toHaveBeenCalledTimes(2);
+  if (scenario === 'ret') {
+    api.post.mockRejectedValueOnce({ status: 409, body: { code: 'NO_ELIGIBLE_MEMBER' } });
+    click('Aynı işlemle tekrar dene');
+    expect(await screen.findByText('Uygun üye yok. Görev atanmadı.')).toBeTruthy();
+    expect(screen.queryByText('Etkin havuz yok.')).toBeNull();
+    expect(api.post.mock.calls[2]).toEqual(api.post.mock.calls[0]);
+    click('Vazgeç');
+    expect(screen.getByRole('button', { name: 'Havuza ata' })).toBeTruthy();
+    return;
+  }
+  auth.user = { ...auth.user, id: 'other' };
+  rerender(<TasksPage />);
+  expect(await screen.findByRole('button', { name: 'Havuza ata' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Atama sonucunu kontrol et' })).toBeNull();
+});

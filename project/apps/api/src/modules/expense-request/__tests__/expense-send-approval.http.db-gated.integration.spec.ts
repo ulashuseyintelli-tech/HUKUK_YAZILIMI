@@ -167,6 +167,7 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
     await app?.close(); sockets.forEach(socket => socket.destroy()); await new Promise<void>(resolve => smtp.close(() => resolve()));
     await db?.approvalDelegation.deleteMany({ where: { tenantId, delegateUserId: ids.DELEGATE } });
     await db?.auditLog.deleteMany({ where: { tenantId: { in: [tenantId, otherTenantId].filter(Boolean) } } });
+    await db?.taskHistoryEvent.deleteMany({ where: { tenantId: { in: [tenantId, otherTenantId].filter(Boolean) } } });
     await db?.tenant.deleteMany({ where: { id: { in: [tenantId, otherTenantId].filter(Boolean) } } }); await db?.$disconnect();
   });
   afterEach(() => { smtpMode = 'accept'; jest.restoreAllMocks(); });
@@ -403,7 +404,7 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
       await db.$executeRawUnsafe(`DROP FUNCTION IF EXISTS "${name}"()`);
     }
     const responses = await Promise.all([send(id), send(id)]);
-    expect(responses.every(r => r.status === 201 && r.body.success === true)).toBe(true);
+    expect(responses.map(r => [r.status, r.body.success, r.body.code])).toEqual([[201, true, undefined], [201, true, undefined]]);
     expect(attempts - before).toBe(1);
     expect(await db.expenseAuditLog.count({ where: { expenseRequestId: id, action: 'EMAIL_SENT' } })).toBe(1);
     expect(await db.task.count({ where: { tenantId, caseId } })).toBe(tasksBefore + 1);

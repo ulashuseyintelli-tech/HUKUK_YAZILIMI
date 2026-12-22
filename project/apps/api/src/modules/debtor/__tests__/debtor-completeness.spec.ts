@@ -1,3 +1,4 @@
+import { AuditService } from "../../audit/audit.service";
 /**
  * PR-D4c — Borçlu completeness: computeDebtorMissingFields (tür-bazlı) + syncDebtorTask davranışı
  * (client deseninin borçlu ikizi). Yalnız global veri eksikliği; istihbarat/tebligat/CaseDebtor yok.
@@ -45,9 +46,10 @@ describe("computeDebtorMissingFields (tür-bazlı, makul default)", () => {
 });
 
 const buildPrisma = (existingTask: any = null) => ({
-  $transaction: jest.fn(async (operations: unknown[]) => Promise.all(operations)),
-  taskHistoryEvent: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
   auditLog: { create: jest.fn().mockResolvedValue({}) },
+  taskHistoryEvent: { createMany: jest.fn() },
+  $queryRaw: jest.fn().mockResolvedValue([{ id: "locked" }]),
+  $transaction: jest.fn(function (this: any, run: any) { return run(this); }),
   task: {
     findUnique: jest.fn().mockResolvedValue(existingTask),
     create: jest.fn().mockResolvedValue({}),
@@ -58,7 +60,10 @@ const buildPrisma = (existingTask: any = null) => ({
   },
 });
 
-const callSync = (svc: any, tenantId: string, debtor: any) => (svc as any).syncDebtorTask(tenantId, debtor);
+const callSync = (svc: any, tenantId: string, debtor: any) => {
+  svc.prisma.debtor.findFirstOrThrow = jest.fn().mockResolvedValue(debtor);
+  return svc.syncDebtorTask(tenantId, debtor.id);
+};
 
 describe("DebtorService.syncDebtorTask (client deseni ikizi)", () => {
   it("eksik var + görev yok → DEBTOR_INFO görevi create (debtorId + dedupe + subtype)", async () => {
@@ -73,6 +78,7 @@ describe("DebtorService.syncDebtorTask (client deseni ikizi)", () => {
       debtorId: "d1",
       taskCategory: "OPERATIONAL_COMPLETENESS",
       taskSubType: "DEBTOR_INFO",
+      historyEvents: { create: expect.objectContaining({ eventType: 'CREATED', actorType: 'SYSTEM' }) },
       dedupeKey: debtorTaskDedupeKey("d1"),
       status: "PENDING",
       escalationLevel: "STAFF",
@@ -96,7 +102,7 @@ describe("DebtorService.syncDebtorTask (client deseni ikizi)", () => {
       id: "tk", tenantId: "t1", debtorId: "d1", status: "COMPLETED", assigneeId: "old", dedupeKey: "OPCOMP:DEBTOR:d1",
       resolutionType: "AUTO_SYSTEM", updatedAt: new Date(),
     }) as any;
-    const svc = new DebtorService(prisma, { logInTransaction: jest.fn().mockResolvedValue(undefined), log: jest.fn().mockResolvedValue(undefined) } as any, {} as any);
+    const svc = new DebtorService(prisma, new AuditService(prisma), {} as any);
 
     await callSync(svc, "t1", { id: "d1", type: "INDIVIDUAL" });
 
@@ -108,16 +114,19 @@ describe("DebtorService.syncDebtorTask (client deseni ikizi)", () => {
       id: "tk", tenantId: "t1", debtorId: "d1", status: "COMPLETED", assigneeId: "old", updatedAt: expect.any(Date),
     });
     const rows = prisma.taskHistoryEvent.createMany.mock.calls[0][0].data;
-    expect(rows).toEqual([expect.objectContaining({
+    expect(rows.map((row: { eventType: string }) => row.eventType).sort()).toEqual(["ASSIGNEE_CHANGED", "DUE_DATE_CHANGED", "REOPENED"]);
+    expect(rows).toContainEqual(expect.objectContaining({
       tenantId: "t1", taskId: "tk", eventType: "ASSIGNEE_CHANGED", actorType: "SYSTEM", fromValue: "old", toValue: null,
       details: expect.objectContaining({ producer: "DEBTOR_INFO" }),
-    })]);
+    }));
     expect(prisma.auditLog.create.mock.calls[0][0].data).toMatchObject({
       tenantId: "t1", entityId: "tk", actorType: "SYSTEM", correlationId: rows[0].correlationId,
     });
-    expect(prisma.$transaction.mock.calls[0][0]).toHaveLength(3);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function));
     expect(data.status).toBe("PENDING");
     expect(data.escalationLevel).toBe("STAFF");
+    expect(data.assigneeId).toBeNull();
     expect(data.completedAt).toBeNull();
     expect(data.resolutionType).toBeNull();
   });

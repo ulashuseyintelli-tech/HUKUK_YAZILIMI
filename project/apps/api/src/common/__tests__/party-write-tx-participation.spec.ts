@@ -139,6 +139,7 @@ describe('MÜVEKKİL — ClientService.create transaction sözleşmesi', () => {
   it('(A) commit-sonrası görev senkronizasyonu ERTELENİR (tx içinde çalışmaz)', async () => {
     const outerTx = buildOuterTx();
     const prisma = { $transaction: jest.fn(), client: { findFirst: jest.fn(), update: jest.fn() }, task: { findUnique: jest.fn(async () => null), create: jest.fn() } } as any;
+    prisma.$transaction.mockImplementation(async (work: any) => work({ ...prisma, $queryRaw: jest.fn().mockResolvedValue([{ id: 'client' }]) }));
     const svc = new ClientService(prisma, audit() as any, officeApproval() as any);
     const { ctx, deferred } = createPartyWriteTxContext(outerTx);
 
@@ -146,16 +147,20 @@ describe('MÜVEKKİL — ClientService.create transaction sözleşmesi', () => {
 
     // Görev senkronu HENÜZ çalışmadı — kuyruğa alındı.
     expect(prisma.task.findUnique).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(deferred).toHaveLength(1);
 
     await deferred[0]!(); // commit sonrası
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(prisma.task.findUnique).toHaveBeenCalled();
   });
 
   it('(B) txCtx YOKKEN geriye uyumlu: kendi $transaction\'ı + görev senkronu ANINDA', async () => {
     const ownTx = buildOuterTx();
     const prisma = {
-      $transaction: jest.fn(async (cb: any) => cb(ownTx)),
+      $transaction: jest.fn()
+        .mockImplementationOnce(async (cb: any) => cb(ownTx))
+        .mockImplementationOnce(async (cb: any) => cb({ ...prisma, $queryRaw: jest.fn().mockResolvedValue([{ id: 'client' }]) })),
       client: { findFirst: jest.fn(async () => null), update: jest.fn() },
       task: { findUnique: jest.fn(async () => null), create: jest.fn(async () => ({ id: 't1' })) },
     } as any;
@@ -163,7 +168,7 @@ describe('MÜVEKKİL — ClientService.create transaction sözleşmesi', () => {
 
     await svc.create(TENANT, { type: 'PERSON', firstName: 'Ahmet', lastName: 'Yılmaz' }, actor);
 
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2); // Ana kayıt ve commit sonrası görev işlemi.
     expect(prisma.task.findUnique).toHaveBeenCalled(); // ertelenmedi
   });
 });

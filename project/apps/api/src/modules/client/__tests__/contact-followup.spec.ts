@@ -1,3 +1,4 @@
+import { AuditService } from "../../audit/audit.service";
 // Existing action/lifecycle/response unit fixture explicitly has object access.
 // The real intersection and transaction checks are exercised without this mock in client-object-scope-1b.http.db-gated.integration.spec.ts.
 jest.mock('../client-object-scope', () => ({
@@ -94,20 +95,23 @@ describe('ClientService.syncContactFollowUpTask', () => {
         update: jest.fn().mockResolvedValue({}),
       },
       client: { update: jest.fn().mockResolvedValue({}) },
-      // F03-A2: yeniden doğuşta görev güncellemesi + geçmiş satırları tek (toplu) işlemde yazılır.
+      // F03-A2: yeniden doğuşta görev güncellemesi + geçmiş satırları aynı kilitli işlemde yazılır.
       auditLog: { create: jest.fn().mockResolvedValue({}) },
       taskHistoryEvent: { createMany: jest.fn().mockResolvedValue({ count: 0 }) },
-      $transaction: jest.fn(async (operations: unknown[]) => Promise.all(operations)),
+      $queryRaw: jest.fn().mockResolvedValue([{ id: "locked" }]),
+      $transaction: jest.fn(function (this: any, run: any) { return run(this); }),
     }) as any;
 
-  const sync = (prisma: any, client: any) =>
-    (new ClientService(prisma, { logInTransaction: jest.fn() } as any, {} as any) as any).syncContactFollowUpTask('t1', client);
+  const sync = (prisma: any, client: any) => {
+    prisma.client.findFirstOrThrow = jest.fn().mockResolvedValue(client);
+    return (new ClientService(prisma, new AuditService(prisma), {} as any) as any).syncContactFollowUpTask('t1', client);
+  };
 
   it('eksik var + görev yok → OPERATIONAL_COMPLETENESS görevi oluşturur + client ACTIVE', async () => {
     const prisma = buildPrisma(null);
     await sync(prisma, { id: 'c1', phone: null, email: null, contactFollowUpStatus: null });
 
-    expect(prisma.task.findUnique).toHaveBeenCalledWith({ where: { tenantId: 't1', clientId: 'c1', dedupeKey: 'OPCOMP:CONTACT:c1' } });
+    expect(prisma.task.findUnique).toHaveBeenCalledWith({ where: { dedupeKey: 'OPCOMP:CONTACT:c1', tenantId: 't1', clientId: 'c1' } });
     expect(prisma.task.create).toHaveBeenCalledTimes(1);
     const data = prisma.task.create.mock.calls[0][0].data;
     expect(data.tenantId).toBe('t1');
@@ -128,7 +132,8 @@ describe('ClientService.syncContactFollowUpTask', () => {
     const prisma = buildPrisma({ id: 'tk', status: 'PENDING' });
     await sync(prisma, { id: 'c1', phone: null, email: null, contactFollowUpStatus: 'WAIVED' });
 
-    expect(prisma.task.update).toHaveBeenCalledWith({ where: { id: 'tk' }, data: { status: 'CANCELLED' } });
+    expect(prisma.task.update).toHaveBeenCalledWith({ where: { id: 'tk', tenantId: 't1', clientId: 'c1', dedupeKey: 'OPCOMP:CONTACT:c1', status: 'PENDING' },
+      data: { status: 'CANCELLED', historyEvents: { create: [expect.objectContaining({ toValue: 'CANCELLED' })] } } });
     expect(prisma.task.create).not.toHaveBeenCalled();
   });
 
@@ -144,9 +149,9 @@ describe('ClientService.syncContactFollowUpTask', () => {
     await sync(prisma, { id: 'c1', phone: '05321234567', email: 'a@b.com', contactFollowUpStatus: 'ACTIVE' });
 
     expect(prisma.task.update).toHaveBeenCalledWith({
-      where: { id: 'tk' },
+      where: { id: 'tk', tenantId: 't1', clientId: 'c1', dedupeKey: 'OPCOMP:CONTACT:c1', status: 'PENDING' },
       // PR-PERF-1: sistem kapanışı AUTO_SYSTEM + completedByUserId null damgalanır.
-      data: { status: 'COMPLETED', completedAt: expect.any(Date), resolutionType: 'AUTO_SYSTEM', completedByUserId: null },
+      data: { status: 'COMPLETED', completedAt: expect.any(Date), resolutionType: 'AUTO_SYSTEM', completedByUserId: null, historyEvents: { create: [expect.objectContaining({ toValue: 'COMPLETED' })] } },
     });
     expect(prisma.client.update).toHaveBeenCalledWith({
       where: { id: 'c1' },
@@ -160,7 +165,7 @@ describe('ClientService.syncContactFollowUpTask', () => {
 
     expect(prisma.task.create).not.toHaveBeenCalled();
     const upd = prisma.task.update.mock.calls[0][0];
-    expect(upd.where).toEqual({ id: 'tk', tenantId: 't1', clientId: 'c1', dedupeKey: 'OPCOMP:CONTACT:c1' });
+    expect(upd.where).toEqual({ id: 'tk', tenantId: 't1', clientId: 'c1', dedupeKey: 'OPCOMP:CONTACT:c1', status: 'PENDING' });
     expect(upd.data.missingFields).toEqual(['email']);
     expect(upd.data.status).toBeUndefined(); // re-arm yok
     expect(upd.data).not.toHaveProperty('assigneeId');
@@ -199,7 +204,8 @@ describe('ClientService.syncContactFollowUpTask', () => {
       tenantId: 't1', entityId: 'tk', actorType: 'SYSTEM', correlationId: rows[0].correlationId,
       oldValues: { ASSIGNEE_CHANGED: 'old' }, newValues: { ASSIGNEE_CHANGED: null },
     });
-    expect(prisma.$transaction.mock.calls[0][0]).toHaveLength(3);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function));
   });
 
   // ── F03-A2 (OFP-03a): yeniden doğuş görev geçmişine yazılır; yeniden açma davranışı değişmez ────────────────
@@ -211,9 +217,9 @@ describe('ClientService.syncContactFollowUpTask', () => {
     });
     await sync(prisma, { id: 'c1', phone: null, email: null, contactFollowUpStatus: 'ACTIVE' });
 
-    // güncelleme ve geçmiş TEK işlemde: iki işlem birlikte verilir
+    // güncelleme ve geçmiş TEK işlemde: kilitten sonra yazılır
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(prisma.$transaction.mock.calls[0][0]).toHaveLength(2);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
     expect(prisma.task.update).toHaveBeenCalledTimes(1);
     expect(prisma.task.update.mock.calls[0][0].data).toMatchObject({ status: 'PENDING', completedAt: null, completedByUserId: null, resolutionType: null, escalationLevel: 'STAFF' });
 
@@ -228,11 +234,11 @@ describe('ClientService.syncContactFollowUpTask', () => {
     expect(rows[0].details).toMatchObject({ previousCompletedAt: completedAt.toISOString(), previousCompletedByUserId: 'u-closer', previousResolutionType: 'MANUAL' });
   });
 
-  it('F03-A2: açık görevde eksik listesi güncellemesi geçmiş satırı ÜRETMEZ ve işlem açmaz (yeniden doğuş değil)', async () => {
+  it('F03-A2: açık görevde eksik listesi güncellemesi geçmiş satırı ÜRETMEZ (yeniden doğuş değil)', async () => {
     const prisma = buildPrisma({ id: 'tk', tenantId: 't1', status: 'PENDING' });
     await sync(prisma, { id: 'c1', phone: '05321234567', email: null, contactFollowUpStatus: 'ACTIVE' });
     expect(prisma.task.update).toHaveBeenCalledTimes(1);
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(prisma.taskHistoryEvent.createMany).not.toHaveBeenCalled();
   });
 });

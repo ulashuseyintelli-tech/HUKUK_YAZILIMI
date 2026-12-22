@@ -16,6 +16,8 @@ export interface TaskHistoryItem {
   authoritySource: string;
   fromValue: string | null;
   toValue: string | null;
+  fromRestricted?: boolean;
+  toRestricted?: boolean;
   fromLabel: string | null;
   toLabel: string | null;
   reason: string | null;
@@ -26,8 +28,10 @@ export interface TaskHistoryItem {
 export interface TaskHistoryCoverage {
   /** Görevin oluşturulması geçmişte kayıtlı mı (kayıt başlamadan önce açılan görevde `false`). */
   creationRecorded: boolean;
-  /** Sistem üreticilerinin BÜTÜN yazımları geçmişe giriyor mu (bugün `false`: yalnız müvekkil eksik-bilgi yeniden doğuşu girer). */
+  /** Eski kayıtlar dahil tüm sistem yazımları için kapsama güvencesi. */
   systemWritersRecorded: boolean;
+  /** Bu görevin geçmişinde kaydedilmiş sistem olayı var mı? Eski yanıtlarda yoktur. */
+  systemEventsRecorded?: boolean;
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -57,8 +61,14 @@ const date = (v: string | null) => {
   return Number.isNaN(d.getTime()) ? v : d.toLocaleDateString("tr-TR");
 };
 /** Ad çözülemediyse (kişi kaldırılmış / dosya aktöre görünmüyor) ad UYDURULMAZ. */
-const person = (value: string | null, label: string | null) => (value ? label ?? "adı görüntülenemeyen kullanıcı" : "atanmamış");
-const caseRef = (value: string | null, label: string | null) => (value ? label ?? "görüntüleme yetkiniz olmayan dosya" : "dosyasız");
+const person = (value: string | null, label: string | null, restricted?: boolean) => {
+  if (restricted || (value && !label?.trim())) return "adı görüntülenemeyen kullanıcı";
+  return value ? label : "atanmamış";
+};
+const caseRef = (value: string | null, label: string | null, restricted?: boolean) => {
+  if (restricted || (value && !label)) return "görüntüleme yetkiniz olmayan dosya";
+  return value ? label : "dosyasız";
+};
 
 /** Olayın tek satırlık açıklaması. */
 export function describeTaskHistoryEvent(item: TaskHistoryItem): string {
@@ -66,7 +76,7 @@ export function describeTaskHistoryEvent(item: TaskHistoryItem): string {
     case "CREATED":
       return "Görev oluşturuldu";
     case "ASSIGNEE_CHANGED":
-      return `Atanan: ${person(item.fromValue, item.fromLabel)} → ${person(item.toValue, item.toLabel)}`;
+      return `Atanan: ${person(item.fromValue, item.fromLabel, item.fromRestricted)} → ${person(item.toValue, item.toLabel, item.toRestricted)}`;
     case "STATUS_CHANGED":
       return `Durum: ${status(item.fromValue)} → ${status(item.toValue)}`;
     case "REOPENED":
@@ -76,7 +86,7 @@ export function describeTaskHistoryEvent(item: TaskHistoryItem): string {
     case "DUE_DATE_CHANGED":
       return `Bitiş tarihi: ${date(item.fromValue)} → ${date(item.toValue)}`;
     case "CASE_LINK_CHANGED":
-      return `Dosya: ${caseRef(item.fromValue, item.fromLabel)} → ${caseRef(item.toValue, item.toLabel)}`;
+      return `Dosya: ${caseRef(item.fromValue, item.fromLabel, item.fromRestricted)} → ${caseRef(item.toValue, item.toLabel, item.toRestricted)}`;
     case "CANCELLED":
       return `İptal edildi: ${status(item.fromValue)} → ${status(item.toValue)}`;
     // F03-C: görev içi bağımsız ilk kontrol. "Kontrolde" ayrı bir durum değeri değildir; olay adı ne olduğunu söyler.
@@ -97,9 +107,9 @@ export function describeTaskHistoryEvent(item: TaskHistoryItem): string {
   }
 }
 
-/** Değişikliği yapan: kullanıcı adı (çözülemezse kimliği) ya da "Sistem"; yanında hangi sıfatla yaptığı. */
+/** Değişikliği yapan: kullanıcı adı (çözülemezse nötr ifade) ya da "Sistem"; yanında hangi sıfatla yaptığı. */
 export function describeTaskHistoryActor(item: TaskHistoryItem): string {
-  const who = item.actorType === "SYSTEM" ? "Sistem" : item.actorName || item.actorUserId || "bilinmeyen kullanıcı";
+  const who = item.actorType === "SYSTEM" ? "Sistem" : item.actorName?.trim() || "bilinmeyen kullanıcı";
   const as = AUTHORITY_LABEL[item.authoritySource];
   return as && item.actorType !== "SYSTEM" ? `${who} (${as})` : who;
 }
@@ -112,7 +122,9 @@ export function taskHistoryCoverageNotes(coverage: TaskHistoryCoverage | null | 
     notes.push("Bu görevin geçmiş kaydı sonradan başladı: oluşturulması ve kayıt başlamadan önceki değişiklikleri burada yer almaz.");
   }
   if (!coverage.systemWritersRecorded) {
-    notes.push("Görev ekranından ve dosyadan yapılan değişiklikler kayıtlıdır. Sistemin kendiliğinden yaptığı değişiklikler (borçlu, masraf, ekstre, zamanlayıcı kaynaklı) bu geçmişte yer almaz.");
+    const recorded = coverage.systemEventsRecorded === true ? "Bu görevde sistem olayları kayıtlıdır. "
+      : coverage.systemEventsRecorded === false ? "Bu görevde kayıtlı sistem olayı yok. " : "";
+    notes.push(recorded + "Sistem değişiklikleri için kayıt başlamadan önceki işlemler bu geçmişte yer almaz.");
   }
   return notes;
 }

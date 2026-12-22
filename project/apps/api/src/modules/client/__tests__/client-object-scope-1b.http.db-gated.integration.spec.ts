@@ -137,6 +137,7 @@ dbDescribe('1b canonical Client object boundary — real Nest HTTP and PostgreSQ
   afterEach(async () => {
     jest.restoreAllMocks();
     // Only this test's synthetic tenants; the surrounding PostgreSQL itself is disposable.
+    await db.taskHistoryEvent.deleteMany({ where: { tenantId: { in: [tenant, foreignTenant] } } });
     await db.clientApprovalRequest.deleteMany({ where: { tenantId: tenant } });
     await db.clientIntakeLinkDelivery.deleteMany({ where: { tenantId: tenant } });
     await db.clientIntakeLink.deleteMany({ where: { tenantId: tenant } });

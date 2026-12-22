@@ -341,6 +341,61 @@ describeDb("F03-C — görev içi bağımsız ilk kontrol (gerçek HTTP + tek ku
       expect((await row(sys)).reviewRequired).toBe(false);
     });
 
+    it("F05 manuel görevde masraf metni kartı gizlemez ve kontrol hakkını kaldırmaz", async () => {
+      const body = { title: "Masraf Takibi - sentetik etkinlik", description: "Sentetik TL masraf talebi müvekkile gönderildi." };
+      const created = await post(u.creator, "/tasks", body);
+      expect(created.status).toBe(201);
+      const id = created.body.id as string;
+      const detail = await get(u.creator, `/tasks/${id}`);
+      const list = await get(u.creator, "/tasks?limit=100");
+      for (const card of [created.body, detail.body, list.body.data.find((task: { id: string }) => task.id === id)]) {
+        expect(card).toMatchObject({ ...body, scopeRestricted: false, reviewApplicable: true });
+      }
+      const decision = await post(u.creator, `/tasks/${id}/review-requirement`, { required: true });
+      expect(decision.status).toBe(201);
+      expect(decision.body).toMatchObject({ ...body, reviewRequired: true, scopeRestricted: false });
+    });
+
+    it.each(["EXPENSE_OVERDUE:", "EXPENSE_SENT_FOLLOWUP:"])("F07 %s anahtarı geçmiş öncesi üretilip adı değişmiş görevde de korunur", async prefix => {
+      const { id } = await db.task.create({ data: {
+        tenantId: tA, title: title("yeni"), description: "Sentetik açıklama", createdById: u.creator,
+        dedupeKey: prefix + suffix + (prefix === "EXPENSE_OVERDUE:" ? ":1" : ""),
+      } });
+      const card = await get(u.creator, "/tasks/" + id);
+      expect(card.body).toMatchObject({ scopeRestricted: true, title: "Masraf takibi", description: null, reviewApplicable: false });
+      const res = await post(u.creator, "/tasks/" + id + "/review-requirement", { required: true });
+      expect([res.status, res.body.code]).toEqual([409, "TASK_REVIEW_NOT_APPLICABLE"]);
+      expect(await events(id)).toEqual([]);
+    });
+
+    it.each([
+      ["EXPENSE_SENT_FOLLOWUP", "SYSTEM"],
+      ["EXPENSE_OVERDUE_FOLLOWUP", "USER"],
+      ["SENTETIK_SISTEM", "SYSTEM"],
+    ])("F05 %s için oluşturucu hesabı bulunsa bile kontrol etkinleştirilemez", async (producer, actorType) => {
+      const { id } = await db.task.create({ data: {
+        tenantId: tA, title: title("duzenlendi"), description: "Sentetik açıklama", createdById: u.creator,
+      } });
+      await db.taskHistoryEvent.create({ data: {
+        tenantId: tA, taskId: id, eventType: "CREATED", actorType,
+        actorUserId: actorType === "USER" ? u.creator : null, actorRole: actorType === "USER" ? "USER" : null,
+        authoritySource: actorType === "USER" ? "CREATOR" : "SYSTEM_PRODUCER",
+        toValue: "PENDING", details: { producer }, correlationId: randomUUID(),
+      } });
+      const res = await post(u.creator, `/tasks/${id}/review-requirement`, { required: true });
+      expect([res.status, res.body.code]).toEqual([409, "TASK_REVIEW_NOT_APPLICABLE"]);
+      expect((await row(id)).reviewRequired).toBe(false);
+      expect(await events(id)).toEqual(["CREATED"]);
+      const card = await get(u.creator, `/tasks/${id}`);
+      expect(card.body.reviewApplicable).toBe(false);
+      if (producer.startsWith("EXPENSE_")) {
+        expect(card.body).toMatchObject({ scopeRestricted: true, title: "Masraf takibi", description: null });
+      }
+      const history = await get(u.creator, `/tasks/${id}/history`);
+      expect(history.body.data).toMatchObject([{ actorType, eventType: "CREATED" }]);
+      expect(history.body.data[0]).not.toHaveProperty("details");
+    });
+
     it("masraf talebine bağlı görev kontrole tabi tutulamaz; masraf–görev bağı değişmez", async () => {
       const client = await db.client.create({ data: { tenantId: tA, displayName: `F03C Sentetik Müvekkil ${suffix}`, type: "COMPANY" } });
       const legalCase = await db.case.create({ data: { tenantId: tA, fileNumber: `F03C-${suffix}`, type: "GENERAL_EXECUTION" } as never });

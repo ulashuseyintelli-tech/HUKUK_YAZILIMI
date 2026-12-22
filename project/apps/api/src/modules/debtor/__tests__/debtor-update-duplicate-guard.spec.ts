@@ -5,6 +5,7 @@
  */
 import { ConflictException } from "@nestjs/common";
 import { DebtorService } from "../debtor.service";
+import { debtorTaskSyncTransaction } from "./debtor-task-sync.fixture";
 import { DebtorType } from "../dto/debtor.dto";
 
 describe("DebtorService.update — duplicate guard (PR-U2)", () => {
@@ -14,6 +15,7 @@ describe("DebtorService.update — duplicate guard (PR-U2)", () => {
   };
   const build = (others: any[], identityDup: any = null) => {
     const prisma: any = {
+      $transaction: debtorTaskSyncTransaction(),
       debtor: {
         // findOne + syncDebtorTaskByIdSafe → self; checkDuplicateInternal (where.OR) → identityDup
         findFirst: jest.fn().mockImplementation(({ where }: any) =>

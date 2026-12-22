@@ -6,12 +6,14 @@
  * DEĞİL — yalnız delete() gate'li, owner kararı).
  */
 import { DebtorService } from "../debtor.service";
+import { debtorTaskSyncTransaction } from "./debtor-task-sync.fixture";
 
 const TENANT = "t1";
 const RAW_TCKN = "10000000146";
 
 function buildHarness(opts: { existing?: any; created?: any; updated?: any } = {}) {
   const prisma: any = {
+    $transaction: debtorTaskSyncTransaction(),
     debtor: {
       // where.OR → duplicate/dedup sorgusu (null=yok); aksi hâlde findOne (update'in "existing"i).
       findFirst: jest.fn().mockImplementation(({ where }: any) =>
@@ -45,7 +47,6 @@ function buildHarness(opts: { existing?: any; created?: any; updated?: any } = {
         },
       ),
     },
-    task: { findUnique: jest.fn().mockResolvedValue(null) },
   };
   const audit = { logInTransaction: jest.fn().mockResolvedValue(undefined), log: jest.fn().mockResolvedValue(undefined) };
   const officeApproval = { isApproverEligible: jest.fn().mockResolvedValue(true) };

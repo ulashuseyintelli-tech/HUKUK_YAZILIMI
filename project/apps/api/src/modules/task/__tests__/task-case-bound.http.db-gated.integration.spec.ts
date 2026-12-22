@@ -64,6 +64,7 @@ describeDb("F03-B2 — dosyaya bağlı görev: oluşturma kapsamı + dosya süzg
     caseFlag.restore();
     await app?.close();
     await w?.cleanup(async (tenants) => {
+      await db.taskCancellationEvent.deleteMany({ where: { tenantId: { in: tenants } } });
       await db.taskHistoryEvent.deleteMany({ where: { tenantId: { in: tenants } } }).catch(() => undefined); // F03-A2: geçmiş satırları göreve Restrict FK ile bağlı → görevden önce silinir
       await db.task.deleteMany({ where: { tenantId: { in: tenants } } }).catch(() => undefined);
     });
@@ -178,12 +179,105 @@ describeDb("F03-B2 — dosyaya bağlı görev: oluşturma kapsamı + dosya süzg
   describe("görev görünüm kapsamı AÇIK — dosya süzgeci kapsamı GENİŞLETMEZ", () => {
     beforeAll(() => flags(true, true));
 
-    it("dosyada ilişkisi olan avukat dosyanın görevlerini görür; ilişkisiz kullanıcı yalnız kendisine atananı görür", async () => {
+    it("gizli dosya filtresi bağlantıyı doğrulamaz, atanan görevi normal listesinde görür", async () => {
       const link = await listByCase(w.u.link, w.c.c4);
       expect(link.ids).toEqual(expect.arrayContaining([seeded.c4a, seeded.c4b, seeded.c4AssignedNobody]));
       const nobody = await listByCase(w.u.nobody, w.c.c4);
-      expect(nobody.ids).toEqual([seeded.c4AssignedNobody]);
-      expect(nobody.total).toBe(1);
+      expect(nobody).toEqual({ ids: [], total: 0, summary: { pending: 0, inProgress: 0, operationalOpen: 0 } });
+      const list = await http.get(w.u.nobody, "/tasks?limit=100");
+      expect(list.body.data).toContainEqual(expect.objectContaining({
+        id: seeded.c4AssignedNobody, caseId: null, case: null, scopeRestricted: true,
+      }));
+    });
+
+    it("gizli dosya bağı kaldırıldıktan sonra bile açıklama ve gerekçe görünmez, önceden yetkili aktör görür", async () => {
+      const actor = w.u.nobody;
+      const secret = w.fileNo("c4");
+      const { id } = await db.task.create({ data: {
+        tenantId: w.tA, caseId: w.c.c4, title: title("sakli"), description: secret, createdById: actor, assigneeId: w.u.link,
+      } });
+      const path = `/tasks/${id}`;
+      const unlinked = await put(actor, path, { caseId: null });
+      expect(unlinked.status).toBe(200);
+      expect(unlinked.body).toMatchObject({ description: null, scopeRestricted: true });
+      const cancelled = await http.post(actor, path + "/cancel", { reason: secret });
+      expect(cancelled.status).toBe(201);
+      expect(cancelled.body.task).toMatchObject({ description: null, scopeRestricted: true });
+      const hidden = await http.get(actor, path + "/history");
+      expect(hidden.body.data).toContainEqual(expect.objectContaining({
+        eventType: "CASE_LINK_CHANGED", fromRestricted: true, fromValue: null, fromLabel: null,
+      }));
+      expect(hidden.body.data).toContainEqual(expect.objectContaining({ kind: "CANCELLATION", reason: null }));
+      expect(JSON.stringify(hidden.body)).not.toContain(secret);
+      expect((await http.get(actor, path + "/cancellations")).body.data[0].reason).toBeNull();
+      expect((await http.get(w.u.link, path + "/cancellations")).body.data[0].reason).toBe(secret);
+    });
+
+    it("yabancı aktör ve atanan kimliği geçmişin iki ucundan sızmaz, SYSTEM olayı sayfa dışında da ölçülür", async () => {
+      const { id: taskId } = await db.task.create({ data: { tenantId: w.tA, title: title("iz"), createdById: w.u.nobody } });
+      const where = { tenantId: w.tA, taskId };
+      const foreign = w.v.allow;
+      await db.taskHistoryEvent.createMany({ data: [
+        { ...where, eventType: "CREATED", actorType: "SYSTEM", authoritySource: "SYSTEM_PRODUCER", toValue: "PENDING",
+          createdAt: new Date("2026-01-01T00:00:00Z"), correlationId: "synthetic-a" },
+        { ...where, eventType: "ASSIGNEE_CHANGED", actorType: "USER", actorUserId: foreign, actorRole: "ADMIN",
+          authoritySource: "ADMIN", toValue: foreign, reason: foreign, correlationId: "synthetic-b" },
+      ] });
+      await db.taskCancellationEvent.create({ data: {
+        ...where, actorUserId: foreign, actorRole: "ADMIN", authoritySource: "ADMIN", fromStatus: "PENDING", reason: foreign,
+      } });
+      const path = `/tasks/${taskId}`;
+      const history = await http.get(w.u.nobody, path + "/history");
+      const cancellations = await http.get(w.u.nobody, path + "/cancellations");
+      for (const result of [history, cancellations]) {
+        expect(result.status).toBe(200);
+        expect(JSON.stringify(result.body)).not.toContain(foreign);
+        expect(result.body.data).toContainEqual(expect.objectContaining({ actorUserId: null, actorName: null, actorRole: null, reason: null }));
+      }
+      expect(history.body.data).toContainEqual(expect.objectContaining({ eventType: "ASSIGNEE_CHANGED", toValue: null, toLabel: null, toRestricted: true }));
+      const first = await http.get(w.u.nobody, path + "/history?limit=1");
+      expect(first.body.meta.coverage).toMatchObject({ systemWritersRecorded: false, systemEventsRecorded: true });
+    });
+
+    it("yabancı atananın metin ve kimlikleri filtre, sayaç ve yanıtta sızmaz", async () => {
+      const actor = w.u.nobody;
+      const foreign = w.v.allow;
+      const { id } = await db.task.create({ data: {
+        tenantId: w.tA, title: title("yabancı"), description: foreign, createdById: actor, assigneeId: foreign,
+      } });
+      const detail = await http.get(actor, `/tasks/${id}`);
+      expect(detail.status).toBe(200);
+      expect(detail.body).toMatchObject({ assigneeId: null, assignee: null, assigneeRestricted: true, scopeRestricted: true });
+      expect(JSON.stringify(detail.body)).not.toContain(foreign);
+      const filtered = await http.get(actor, `/tasks?assigneeId=${foreign}`);
+      expect(filtered.status).toBe(200);
+      expect(filtered.body).toMatchObject({ data: [], meta: { total: 0, summary: { pending: 0 } } });
+    });
+
+    it("geçerli düzenleme okunamayan görevin alanlarını döndürmez", async () => {
+      const path = `/tasks/${seeded.c6}`;
+      expect((await http.get(w.u.nobody, path)).status).toBe(404);
+      const updated = await put(w.u.nobody, path, { priority: "HIGH" });
+      expect(updated.status).toBe(200);
+      expect(updated.body).toEqual({ id: seeded.c6, scopeRestricted: true });
+      expect((await db.task.findUniqueOrThrow({ where: { id: seeded.c6 } })).priority).toBe("HIGH");
+    });
+
+    it("başlığı değişmiş masraf takibi işlem geçmişine veya eski açıklama biçimine göre yine gizlenir", async () => {
+      const actor = w.u.link;
+      for (const legacy of [true, false]) {
+        const { id } = await db.task.create({ data: {
+          tenantId: w.tA, title: title("yeni"), createdById: actor, caseId: w.c.c4,
+          description: legacy ? "Sentetik TL masraf talebi müvekkile gönderildi." : "Sentetik mali açıklama",
+        } });
+        if (!legacy) await db.taskHistoryEvent.create({ data: {
+          tenantId: w.tA, taskId: id, eventType: "CREATED", actorType: "SYSTEM", authoritySource: "SYSTEM_PRODUCER",
+          details: { producer: "EXPENSE_SENT_FOLLOWUP" }, toValue: "PENDING", correlationId: "synthetic-expense",
+        } });
+        const detail = await http.get(actor, `/tasks/${id}`);
+        expect(detail.status).toBe(200);
+        expect(detail.body).toMatchObject({ description: null, scopeRestricted: true, caseId: w.c.c4 });
+      }
     });
 
     it("ilişkisiz ve atanmamış kullanıcı için dosya süzgeci boş sonuçtur (200; sıfır sayaçlar)", async () => {

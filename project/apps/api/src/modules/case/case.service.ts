@@ -107,6 +107,8 @@ import { resolveInitialPolicy } from "../interest-engine/interest-strategy.confi
 import { mapDtoCaseTypeToInterestCaseType } from "./case-type-mapping";
 import { lockOperationOwnerInTx, validateResponsibleSelection } from "./responsible-candidates.service"; // M2-A3a: create'te ortak Dosya Sorumlusu validator
 // F02 P3-D1: dosya liste + detay görünüm kapsamı (saf sözleşme) ve büro geneli izin çözümü (DENY > ALLOW > NONE).
+import { isTaskViewScopeEnabled, TASK_VIEW_ALL_KEY, taskViewWhereFor } from "../task/task-view-scope";
+import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
 import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseViewScopeService } from "./case-view-scope.service";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
@@ -699,7 +701,20 @@ export class CaseService {
     // sonrası. Yoksa beyan içeren açılış FAIL-CLOSED reddedilir (dosya oluşmaz); beyansız açılış etkilenmez.
     @Optional()
     private openingClaimRequests?: CaseOpeningClaimRequestsService,
+    @Optional()
+    private workScope?: WorkScopePermissionService,
   ) {}
+
+  /** Çağıranlar: findAll ve findOneVisible. Dosya erişimi bağlı görevleri görme izni vermez. */
+  private async embeddedTaskWhere(tenantId: string, actorUserId?: string): Promise<Prisma.TaskWhereInput> {
+    if (!isTaskViewScopeEnabled()) return { tenantId };
+    if (!actorUserId || !this.workScope) {
+      throw new ForbiddenException({ code: "TASK_VIEW_SCOPE_UNRESOLVED", message: "Görev görünüm kapsamı çözümlenemedi" });
+    }
+    const resolution = await this.workScope.resolve(this.prisma, tenantId, actorUserId, TASK_VIEW_ALL_KEY);
+    const scope = taskViewWhereFor(resolution, tenantId, actorUserId);
+    return scope ? { tenantId, AND: [scope] } : { tenantId };
+  }
 
   /**
    * F02 P3-D1 (owner kararı 07.11.2026; OFP-09 ikinci dilimi / E-2) — dosya LİSTE + DETAY görünüm kapsamı.
@@ -1666,7 +1681,7 @@ export class CaseService {
             take: 1,
             select: { id: true, status: true, totalAmount: true, dueDate: true, sentAt: true },
           },
-          _count: { select: { tasks: true } },
+          _count: { select: { tasks: { where: await this.embeddedTaskWhere(tenantId, actorUserId) } } },
         },
         orderBy: { updatedAt: "desc" },
         skip: (page - 1) * limit,
@@ -1798,7 +1813,7 @@ export class CaseService {
    */
   async findOneVisible(tenantId: string, id: string, actorUserId?: string) {
     const viewScope = await this.caseViewScope(tenantId, actorUserId);
-    const caseItem = await this.findOne(tenantId, id, viewScope);
+    const caseItem = await this.findOne(tenantId, id, viewScope, await this.embeddedTaskWhere(tenantId, actorUserId));
     const clientIds = [...new Set([
       ...(caseItem.client ? [caseItem.client.id] : []),
       ...caseItem.caseClients.map(row => row.client.id),
@@ -1833,8 +1848,8 @@ export class CaseService {
     };
   }
 
-  /** `viewScope` yalnız findOneVisible'dan gelir; iç çağıranlar (güncelleme / sayaç yolları) kapsamsız okur. */
-  async findOne(tenantId: string, id: string, viewScope: Prisma.CaseWhereInput | null = null) {
+  /** findOneVisible iki kapsamı ayrı çözer. İç güncelleme ve sayaç çağrıları görev taşımaz. */
+  async findOne(tenantId: string, id: string, viewScope: Prisma.CaseWhereInput | null = null, taskWhere?: Prisma.TaskWhereInput) {
     const caseItem = await this.prisma.case.findFirst({
       where: { id, tenantId, ...(viewScope ? { AND: [viewScope] } : {}) },
       include: {
@@ -1913,7 +1928,10 @@ export class CaseService {
             } 
           } 
         },
-        tasks: { orderBy: { createdAt: "desc" }, take: 10 },
+        tasks: taskWhere ? {
+          where: taskWhere, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 10,
+          select: { id: true, status: true },
+        } : false,
         collections: { orderBy: { date: "desc" } },
         dues: true,
         claimItems: { orderBy: { sortOrder: "asc" } },

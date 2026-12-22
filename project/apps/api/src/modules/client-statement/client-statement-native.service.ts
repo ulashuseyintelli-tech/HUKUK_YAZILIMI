@@ -1,3 +1,4 @@
+import { systemCompletion } from '../task/task-history';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
@@ -199,10 +200,14 @@ export class ClientStatementNativeService {
     const tasks = await tx.task.findMany({ where: { tenantId: set.tenantId, clientId: set.clientId, createdById: null,
       status: { in: ['PENDING', 'IN_PROGRESS'] }, createdAt: { lte: set.createdAt },
       dedupeKey: { in: ['NON_TRY_SOURCE', 'CURRENCY_UNDETERMINED'].map(reason => buildMonthlyStatementSkipDedupeKey(set.tenantId, set.clientId, period.periodKey, reason)) } }, select: { id: true, status: true } });
-    for (const task of tasks) {
-      const changed = await tx.task.updateMany({ where: { id: task.id, tenantId: set.tenantId, status: { in: ['PENDING', 'IN_PROGRESS'] } },
+    for (const task of tasks.sort((a, b) => a.id.localeCompare(b.id))) {
+      // RepeatableRead: aynı görüntüdeki durumu koşullu güncelle. Yarış P2034 ile
+      // ortak 409 yoluna düşer, görev olayı ve set birlikte geri alınır.
+      const changed = await tx.task.updateMany({ where: { id: task.id, tenantId: set.tenantId, status: task.status },
         data: { status: 'COMPLETED', completedAt: new Date(), completedByUserId: null, resolutionType: 'AUTO_SYSTEM' } });
-      if (changed.count === 1) await tx.auditLog.create({ data: { tenantId: set.tenantId, action: 'MONTHLY_STATEMENT_SKIP_RESOLVED', entityType: 'Task', entityId: task.id,
+      if (changed.count !== 1) continue;
+      await tx.taskHistoryEvent.create({ data: systemCompletion(set.tenantId, task.id, 'MONTHLY_STATEMENT_SKIP', task.status) });
+      await tx.auditLog.create({ data: { tenantId: set.tenantId, action: 'MONTHLY_STATEMENT_SKIP_RESOLVED', entityType: 'Task', entityId: task.id,
         userId: null, actorType: 'SYSTEM', decisionResult: 'SUCCESS', reasonCode: 'STATEMENT_GENERATED', oldValues: { status: task.status },
         newValues: { status: 'COMPLETED', resolutionType: 'AUTO_SYSTEM' }, metadata: { nativeSetId: set.id, memberHash: set.memberHash, periodKey: period.periodKey, deliveryProven: false } } });
     }

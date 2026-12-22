@@ -41,7 +41,11 @@ function harness(fault?: 'denied' | 'missing' | 'audit') {
     },
     async $transaction<T>(work: (t: typeof tx) => Promise<T>) {
       try {
-        const value = await work(tx);
+        const current = {
+          ...tx, task: db.task, client: { ...tx.client, update: db.client.update, findFirstOrThrow: jest.fn(async () => after) },
+          $queryRaw: jest.fn(async () => [{ id: original.id }]),
+        };
+        const value = await work(current);
         events.push('commit');
         return value;
       } catch (error) {
@@ -77,7 +81,7 @@ describe.each(['create', 'update'] as const)('ClientService.%s response', (opera
   it('materializes the response before commit and defers operational work', async () => {
     const h = harness();
     expect(await h[operation]()).toMatchObject({ id: original.id, bankAccounts: [] });
-    expect(h.events).toEqual(['write', expect.any(String), expect.any(String), 'commit', 'follow-up']);
+    expect(h.events).toEqual(['write', expect.any(String), expect.any(String), 'commit', 'follow-up', 'commit']);
     expect(h.events).toEqual(expect.arrayContaining(['tx-read', 'audit']));
     expect(h.events).not.toContain('outside-read');
   });

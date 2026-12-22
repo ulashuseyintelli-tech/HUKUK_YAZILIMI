@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { CASE_TASK_DECK_TYPE } from "@/lib/case-task-deck";
 import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
 import { collectionFinanceTotalCurrencies, splitCollectionFinanceTotals } from "@/lib/collection-allocation-hold";
 import { resolveFinanceSourceView, type FinanceSourceStatus } from "@/lib/operation-deck-finance-sources";
@@ -155,6 +156,8 @@ interface Task {
   priority?: "HIGH" | "MEDIUM" | "LOW";
   /** F03-B2: kaynağın kendi öncelik adı (Task satırı: Acil / Yüksek / Orta / Düşük). Verilmezse üç kademeli varsayılan ad yazılır. */
   priorityLabel?: string;
+  assigneeLabel?: string;
+  canCancel?: boolean;
   /** Doluysa satırda tamamlama eylemi sunulmaz; bu metin gösterilir (F03-C: kontrolde bekleyen görev). */
   passiveText?: string;
   category?: "SONRAKI_HAMLE" | "SURE_BAGLI" | "RISK";
@@ -301,6 +304,7 @@ interface OperationDeckProps {
   onAddIcraNote?: () => void;
   onAddClientRequest?: (type: ClientRequest['type']) => void;
   onCompleteRequest?: (requestId: string) => void;
+  caseTasksUnavailable?: boolean;
   onAddTask?: () => void;
   onOpenChat?: () => void;
   onTaskAction?: (taskId: string, action: "complete" | "cancel") => void;
@@ -506,6 +510,7 @@ export function OperationDeck({
   onAddIcraNote,
   onAddClientRequest,
   onCompleteRequest,
+  caseTasksUnavailable,
   onAddTask,
   onOpenChat,
   onTaskAction,
@@ -1155,6 +1160,11 @@ export function OperationDeck({
                       <div key={task.id} className="flex items-center justify-between p-2 rounded border border-slate-200 bg-white">
                         <div>
                           <p className="text-sm text-slate-700">{task.title}</p>
+                          {task.taskType === CASE_TASK_DECK_TYPE && task.assigneeLabel && (
+                            <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">
+                              <User aria-hidden="true" className="h-3 w-3" /> {task.assigneeLabel}
+                            </p>
+                          )}
                           {task.dueDate && (
                             <p className="text-xs text-slate-400 flex items-center gap-1 mt-0.5">
                               <Calendar className="w-3 h-3" /> {formatDate(task.dueDate)}
@@ -1194,6 +1204,17 @@ export function OperationDeck({
                               <Check aria-hidden="true" className="w-4 h-4 text-emerald-600" />
                             </button>
                           )}
+                          {task.taskType === CASE_TASK_DECK_TYPE && task.canCancel && onTaskAction && (
+                            <button
+                              type="button"
+                              onClick={() => onTaskAction(task.id, "cancel")}
+                              aria-label={`Görevi iptal et: ${task.title}`}
+                              title="Görevi iptal et"
+                              className="rounded p-1 hover:bg-red-100"
+                            >
+                              <X aria-hidden="true" className="h-4 w-4 text-red-600" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -1223,7 +1244,7 @@ export function OperationDeck({
               )}
 
               {/* Boş durum */}
-              {tasks.filter(t => t.status === "BEKLIYOR").length === 0 && (
+              {!caseTasksUnavailable && tasks.filter(t => t.status === "BEKLIYOR").length === 0 && (
                 <div className="text-center py-6 text-slate-400">
                   <ListTodo className="w-8 h-8 mx-auto mb-2 opacity-50" />
                   <p className="text-sm">Bekleyen iş yok</p>

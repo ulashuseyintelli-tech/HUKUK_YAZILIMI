@@ -92,6 +92,15 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
     status: 'SENT', expenseApprovalStatus: 'APPROVED',
   } })).id;
   const closedBySystem = { status: 'COMPLETED', resolutionType: 'AUTO_SYSTEM', completedByUserId: null };
+  const completedEvents = (id: string) => db.taskHistoryEvent.findMany({
+    where: { tenantId: w.tenantId, taskId: id, eventType: 'STATUS_CHANGED' },
+  });
+  const expectTrace = async (id: string, producer: string, fromValue = 'PENDING') => {
+    expect(await completedEvents(id)).toEqual([expect.objectContaining({
+      actorType: 'SYSTEM', actorUserId: null, authoritySource: 'SYSTEM_PRODUCER',
+      fromValue, toValue: 'COMPLETED', details: { producer },
+    })]);
+  };
   const expectClosedBySystem = async (id: string) => {
     const task = await taskRow(id);
     expect({ status: task.status, resolutionType: task.resolutionType, completedByUserId: task.completedByUserId }).toEqual(closedBySystem);
@@ -211,6 +220,45 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
       expect(tasks.map((t) => [t.id, t.dedupeKey, t.status])).toEqual([[first.id, followupKey(), 'PENDING']]);
     });
 
+    it.each(['User', 'Case'])('teslim izi %s kilidini beklerken eski görev satırını tutmaz', async parent => {
+      const old = await seedTask({ dedupeKey: notSentKey() });
+      const dispatch = sendDispatcher.dispatch;
+      let ready!: () => void;
+      const delivered = new Promise<void>(resolve => { ready = resolve; });
+      let resume!: () => void;
+      const proceed = new Promise<void>(resolve => { resume = resolve; });
+      sendDispatcher.dispatch = async (...args) => {
+        const receipt = await dispatch(...args);
+        ready();
+        await proceed;
+        return receipt;
+      };
+      const sending = send().then(res => res.status);
+      try {
+        await Promise.race([delivered, sending.then(() => { throw new Error('Teslimden önce yanıt'); })]);
+        const available = await db.$transaction(async tx => {
+          const [{ pid }] = parent === 'User'
+            ? await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid FROM "User" WHERE id = ${w.adminId} FOR UPDATE`
+            : await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid FROM "Case" WHERE id = ${w.caseId} FOR UPDATE`;
+          resume();
+          for (let i = 0; i < 100; i++) {
+            const [block] = await tx.$queryRaw<{ waiting: boolean }[]>`SELECT EXISTS (
+              SELECT 1 FROM pg_locks WHERE NOT granted AND ${pid}::int = ANY(pg_blocking_pids(pid))) AS waiting`;
+            if (block.waiting) return tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Task" WHERE id = ${old} FOR UPDATE SKIP LOCKED`;
+            await new Promise(resolve => setTimeout(resolve, 15));
+          }
+          throw new Error('Kilit beklemesi gözlenmedi');
+        }, { timeout: 15_000 });
+        expect(await sending).toBe(201);
+        expect(available).toEqual([{ id: old }]);
+        await expectTrace(old, 'EXPENSE_EMAIL_SENT');
+      } finally {
+        resume();
+        sendDispatcher.dispatch = dispatch;
+        await sending;
+      }
+    });
+
     it('eşzamanlı iki gerçek gönderim (iki ayrı teslim) tek takip görevi üretir', async () => {
       // İki ayrı bildirim satırı = iki ayrı kalıcı teslim; ikisi de teslim işlemine girer, talep satırı kilidi sıraya koyar.
       const dispatch = sendDispatcher.dispatch;
@@ -266,7 +314,9 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
       const paid = await pay(1000, 'full');
       expect([paid.status, paid.body.status]).toEqual([201, 'PAID']);
       await expectClosedBySystem(a);
+      await expectTrace(a, 'EXPENSE_PAYMENT');
       await expectClosedBySystem(b);
+      await expectTrace(b, 'EXPENSE_PAYMENT');
       expect(await snapshot(untouched)).toEqual(before);
       expect((await requestRow()).taskId).toBe(b);
     });
@@ -276,6 +326,7 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
       await db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { taskId: legacy } });
       expect((await pay(1000, 'legacy')).status).toBe(201);
       await expectClosedBySystem(legacy);
+      await expectTrace(legacy, 'EXPENSE_PAYMENT');
     });
 
     it.each([
@@ -290,6 +341,7 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
         expect({ status: task.status, resolutionType: task.resolutionType, completedByUserId: task.completedByUserId }).toEqual(closedBySystem);
         // İnceleme alanına yazılmaz: önceki değer aynen kalır.
         expect(task.reviewStatus).toBe(state.reviewStatus);
+        await expectTrace(id, 'EXPENSE_PAYMENT', 'IN_PROGRESS');
       }
     });
 
@@ -299,6 +351,7 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
       const paid = await pay(1000, 'protected');
       expect([paid.status, paid.body.status]).toEqual([201, 'PAID']);
       expect(await snapshot(ids)).toEqual(before);
+      for (const id of ids) expect(await completedEvents(id)).toEqual([]);
       expect(await db.expensePayment.count({ where: { expenseRequestId: w.expenseRequestId } })).toBe(1);
     });
 
@@ -311,7 +364,9 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
       const rest = await pay(600, 'rest');
       expect([rest.status, rest.body.status]).toEqual([201, 'PAID']);
       await expectClosedBySystem(a);
+      await expectTrace(a, 'EXPENSE_PAYMENT');
       await expectClosedBySystem(b);
+      await expectTrace(b, 'EXPENSE_PAYMENT');
     });
 
     it('aynı anahtarla tekrarlanan tam ödeme görevlere ikinci kez yazmaz', async () => {
@@ -320,6 +375,7 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
       const before = await snapshot([a, b]);
       const replay = await pay(1000, 'replay');
       expect([replay.status, replay.body.idempotentReplay]).toEqual([201, true]);
+      for (const id of [a, b]) await expectTrace(id, 'EXPENSE_PAYMENT');
       expect(await snapshot([a, b])).toEqual(before);
     });
   });
@@ -356,9 +412,41 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
     });
   });
 
+  it.each([false, true])('rol değişimi işlemi bekleyen gecikme komutunu durdurur (açık görev %s)', async existing => {
+    await realFirstSend();
+    await db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { dueDate: new Date(Date.now() - DAY) } });
+    if (existing) await seedTask({ dedupeKey: overdueKey(1) });
+    const before = await requestRow();
+    const count = await db.taskHistoryEvent.count({ where: { tenantId: w.tenantId } });
+    let result!: Promise<number>;
+    let waiting = false;
+    await db.$transaction(async tx => {
+      const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid FROM "User"
+        WHERE "tenantId" = ${w.tenantId} AND id = ${w.adminId} FOR UPDATE`;
+      await tx.user.update({ where: { id: w.adminId }, data: { role: 'VIEWER' } });
+      result = mark().then(res => res.status);
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const [block] = await tx.$queryRaw<{ waiting: boolean }[]>`SELECT EXISTS (
+          SELECT 1 FROM pg_locks WHERE NOT granted AND ${pid}::int = ANY(pg_blocking_pids(pid))) AS waiting`;
+        if (block.waiting) { waiting = true; break; }
+        await new Promise(resolve => setTimeout(resolve, 15));
+      }
+    }, { timeout: 15_000 });
+    expect(await result).toBe(403);
+    expect(waiting).toBe(true);
+    expect(await requestRow()).toEqual(before);
+    expect(await db.taskHistoryEvent.count({ where: { tenantId: w.tenantId } })).toBe(count);
+    expect(!!(await taskByKey(overdueKey(1)))).toBe(existing);
+  });
+
   describe('yarış: kullanıcı görevi kapatırken gelen tam ödeme', () => {
-    it('ödeme görev satırı kilidinde bekler; kullanıcının kapanışı commit olunca ödeme geçer ve kullanıcı atfı korunur', async () => {
-      const { a, b } = await sendAndMarkOverdue();
+    it.each(['açık', 'yeniden açma', 'bağlama'])('ödeme kilidi bekler. Kullanıcı kapanışı korunur. İkinci görev %s', async kind => {
+      const reopen = kind !== 'açık';
+      const { a, b } = reopen ? {
+        b: await seedTask({ id: w.suffix + '-1', dedupeKey: overdueKey(1) }),
+        a: await seedTask({ id: w.suffix + '-2', dedupeKey: followupKey(), ...(kind === 'bağlama' ? { caseId: null } : { status: 'CANCELLED' }) }),
+      } : await sendAndMarkOverdue();
+      if (reopen) await db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { taskId: b } });
       const holder = new PrismaClient({ datasources: { db: { url } } });
       let release!: () => void;
       const released = new Promise<void>((resolve) => { release = resolve; });
@@ -371,6 +459,7 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
         holderPid = (await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`)[0].pid;
         locked();
         await released;
+        if (reopen) await tx.task.update({ where: { id: a }, data: kind === 'bağlama' ? { caseId: w.caseId } : { status: 'PENDING' } });
       }, { timeout: 60_000, maxWait: 20_000 });
       const waiters = async () => Number((await db.$queryRaw<Array<{ n: bigint }>>`
         SELECT count(*) AS n FROM pg_stat_activity WHERE ${holderPid}::int = ANY(pg_blocking_pids(pid))`)[0].n);
@@ -389,7 +478,14 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
 
         release();
         await hold;
-        const paid = await paying;
+        let paid = await paying;
+        if (kind === 'bağlama') {
+          expect(paid.status).toBe(409);
+          expect(await db.expensePayment.count({ where: { expenseRequestId: w.expenseRequestId } })).toBe(0);
+          expect((await remainingFootprint(db, w)).ledger).toEqual([]);
+          expect(await completedEvents(a)).toEqual([]);
+          paid = await pay(1000, 'race');
+        }
         expect([paid.status, paid.body.status]).toEqual([201, 'PAID']);
       } finally {
         release();
@@ -399,10 +495,12 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
       expect(await db.expensePayment.count({ where: { expenseRequestId: w.expenseRequestId } })).toBe(1);
       expect((await remainingFootprint(db, w)).ledger).toEqual(['CREDIT:1000.00']);
       const kept = await taskRow(b);
+      expect(await completedEvents(b)).toEqual([]);
       expect({ status: kept.status, resolutionType: kept.resolutionType, completedByUserId: kept.completedByUserId, completedAt: kept.completedAt })
         .toEqual({ status: 'COMPLETED', resolutionType: 'MANUAL', completedByUserId: w.adminId, completedAt: FIXED });
       // Aynı talebin açık takip görevi aynı ödemede kapanır.
       await expectClosedBySystem(a);
+      await expectTrace(a, 'EXPENSE_PAYMENT');
     });
   });
 
@@ -420,7 +518,9 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
       const cancelled = await cancel();
       expect([cancelled.status, cancelled.body.status]).toEqual([201, 'CANCELLED']);
       await expectClosedBySystem(a);
+      await expectTrace(a, 'EXPENSE_CANCEL');
       await expectClosedBySystem(b);
+      await expectTrace(b, 'EXPENSE_CANCEL');
       expect(await snapshot(untouched)).toEqual(before);
 
       const closed = await snapshot([a, b]);
@@ -437,6 +537,7 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
       const cancelled = await cancel();
       expect([cancelled.status, cancelled.body.status]).toEqual([201, 'CANCELLED']);
       await expectClosedBySystem(legacy);
+      await expectTrace(legacy, 'EXPENSE_CANCEL');
       expect(await taskRow(unrelated)).toEqual(before);
       expect((await requestRow()).taskId).toBe(legacy);
     });
@@ -447,6 +548,7 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
       expect((await cancel()).status).toBe(201);
       expect((await requestRow()).status).toBe('CANCELLED');
       expect(await snapshot(ids)).toEqual(before);
+      for (const id of ids) expect(await completedEvents(id)).toEqual([]);
     });
 
     it('`taskId` bağı başka dosyanın görevini gösteriyorsa o görev kapatılmaz; iptal geçer, talebin kendi takip görevi kapanır', async () => {
@@ -458,6 +560,7 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
       expect((await cancel()).status).toBe(201);
       expect(await taskRow(foreign)).toEqual(before);
       await expectClosedBySystem(a.id);
+      await expectTrace(a.id, 'EXPENSE_CANCEL');
     });
 
     it('reddedilen iptal (etkin mahsup) hiçbir görevi değiştirmez', async () => {
@@ -487,6 +590,7 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
       const before = await taskRow(otherC);
       await realFirstSend();
       await expectClosedBySystem(c);
+      await expectTrace(c, 'EXPENSE_EMAIL_SENT');
       expect(await taskRow(otherC)).toEqual(before);
     });
 
@@ -509,6 +613,7 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
       const reconciled = await send();
       expect([reconciled.status, reconciled.body.success, reconciled.body.newlySent]).toEqual([201, true, false]);
       await expectClosedBySystem(c);
+      await expectTrace(c, 'EXPENSE_EMAIL_SENT');
     });
 
     it.each(Object.keys(PROTECTED).slice(0, 2))('%s gönderim hatası görevi gerçek gönderimde değişmez', async (name) => {

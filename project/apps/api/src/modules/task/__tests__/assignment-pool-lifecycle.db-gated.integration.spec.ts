@@ -1,3 +1,6 @@
+import { turkeyToday } from '../../../common/turkey-calendar';
+import { AbsenceTransferService } from '../../person-absence/absence-transfer.service';
+import { PersonAbsenceService } from '../../person-absence/person-absence.service';
 import { CaseViewScopeService } from '../../case/case-view-scope.service';
 import { ResponsibleCandidatesService } from '../../case/responsible-candidates.service';
 import { PayoutApprovalPolicy } from '../../office-approval/client-payout-approval.policy';
@@ -86,6 +89,7 @@ describeDb('F05 — dağıtım yetkisinin işlem içi kaldırılması', () => {
     if (originalSource === undefined) delete process.env.OFFICE_WORK_POOL_READ_SOURCE;
     else process.env.OFFICE_WORK_POOL_READ_SOURCE = originalSource;
     const where = { tenantId };
+    await db.personAbsence.deleteMany({ where });
     await db.taskHistoryEvent.deleteMany({ where });
     await db.auditLog.deleteMany({ where });
     await db.task.deleteMany({ where });
@@ -597,6 +601,34 @@ describeDb('F05 — dağıtım yetkisinin işlem içi kaldırılması', () => {
     await db.lawyer.update({ where: { tenantId, id: card.id }, data: { isActive: false } });
     for (const task of tasks) expect((await lookup(task)).emails).toEqual([]);
     expect((await poa['resolveRecipientsForPoa'](links, tenantId)).map(r => r.email)).not.toContain(email);
+  });
+
+  it('normal izin yalnız seçimi etkiler, alıcı üyeliği, devir ve sıra kaydı iptal olmaz', async () => {
+    await seedB02();
+    const grants = await seedDelegations();
+    const pool = await createPool(lawyer, staff);
+    const initial = await readPool(pool.id);
+    const previous = await rows();
+    const before = await office();
+    const view = new CaseViewScopeService(prisma, scope);
+    const transfers = new AbsenceTransferService(prisma, lifecycle(), new TaskAssignmentService(audit, availability, scope),
+      new ResponsibleCandidatesService(prisma, audit, view), view);
+    const service = new PersonAbsenceService(prisma, new OfficeApprovalService(prisma, audit), audit, transfers);
+    const input = { tenantId, actorUserId: admin.userId, cardId: lawyer.cardId, cardType: 'LAWYER' as const };
+    const absence = await service.create(input, { startsAt: turkeyToday(), substituteUserId: colleague.userId });
+    expect(await readPool(pool.id)).toEqual(initial);
+    const first = await task();
+    expect(await assign(first.id, pool.id)).toMatchObject({ assigneeId: staff.userId });
+    expect((await readPool(pool.id)).members).toEqual(initial.members);
+    expect(await rows()).toEqual(previous);
+    expect(await delegations()).toEqual(grants.initial);
+    expect(await office()).toEqual(before);
+    const period = await db.personAbsence.findFirstOrThrow({ where: { tenantId, id: absence.id } });
+    await service.cancel(input, absence.id, { version: period.updatedAt.toISOString() });
+    expect(await assign((await task()).id, pool.id)).toMatchObject({ assigneeId: lawyer.userId });
+    expect(await rows()).toEqual(previous);
+    expect(await delegations()).toEqual(grants.initial);
+    expect(await logs()).toEqual([]);
   });
 
   function lifecycle() {

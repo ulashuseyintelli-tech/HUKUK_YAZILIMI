@@ -37,15 +37,17 @@ describe("computeIntelAddressUpdate — asimetrik overwrite (M-c/M-d)", () => {
 });
 
 describe("DebtorService.createIntelligence (transaction)", () => {
-  const buildPrisma = (over: { debtor?: any; address?: any; task?: any } = {}) => {
+  const buildPrisma = (over: { debtor?: any; address?: any; task?: any; actor?: { id: string; role: string } | null } = {}) => {
     const tx = {
       debtorIntelligence: { create: jest.fn().mockResolvedValue({ id: "intel1" }) },
       debtorAddress: { update: jest.fn().mockResolvedValue({}) },
+      $queryRaw: jest.fn().mockResolvedValue(over.task ? [over.task] : []),
+      taskHistoryEvent: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
       task: {
-        findUnique: jest.fn().mockResolvedValue(over.task ?? null),
         update: jest.fn().mockResolvedValue({}),
       },
     };
+    tx.$queryRaw.mockResolvedValueOnce(over.actor === null ? [] : [over.actor ?? { id: "u9", role: "USER" }]);
     return {
       _tx: tx,
       debtor: { findFirst: jest.fn().mockResolvedValue("debtor" in over ? over.debtor : { id: "d1" }) },
@@ -67,6 +69,66 @@ describe("DebtorService.createIntelligence (transaction)", () => {
     expect(intelData).toMatchObject({ tenantId: "t1", debtorId: "d1", addressId: "a1", result: "VERIFIED_PRESENT", createdById: "u9" });
     expect(prisma._tx.debtorAddress.update.mock.calls[0][0].data).toMatchObject({ verified: true, verifiedSource: "FIELD", confidenceScore: 80 });
     expect(prisma._tx.task.update.mock.calls[0][0].data).toMatchObject({ status: "COMPLETED", resolutionType: "MANUAL", completedByUserId: "u9" });
+    expect(prisma._tx.$queryRaw).toHaveBeenCalledTimes(2);
+    const [actorSql, ...actorArgs] = prisma._tx.$queryRaw.mock.calls[0];
+    expect(actorSql.join("?")).toMatch(/FROM "User".*"tenantId".*"isActive".*FOR SHARE/s);
+    expect(actorArgs).toEqual(["t1", "u9"]);
+    const [sql, ...args] = prisma._tx.$queryRaw.mock.calls[1];
+    expect(sql.join("?")).toMatch(/FROM "Task".*"tenantId".*"debtorId".*FOR UPDATE/s);
+    expect(args).toEqual(expect.arrayContaining(["INTEL:LOCATION:d1:a1", "t1", "d1"]));
+    expect(prisma._tx.taskHistoryEvent.createMany).toHaveBeenCalledWith({
+      data: [{
+        tenantId: "t1", taskId: "tk", actorType: "USER", actorUserId: "u9", actorRole: "USER",
+        authoritySource: "TENANT_WRITER", eventType: "STATUS_CHANGED", fromValue: "PENDING", toValue: "COMPLETED",
+        correlationId: expect.stringMatching(/\S/),
+      }],
+    });
+  });
+
+  it.each([
+    ["USER", "u9", null, "ASSIGNEE"],
+    ["ADMIN", "u9", null, "ASSIGNEE"],
+    ["ADMIN", "u9", "u9", "CREATOR"],
+    ["ADMIN", null, null, "ADMIN"],
+  ])("IN_PROGRESS kapanışında gerçek rol %s, atanan %s, oluşturan %s → %s", async (role, assigneeId, createdById, authoritySource) => {
+    const prisma = buildPrisma({ task: { id: "tk", status: "IN_PROGRESS", assigneeId, createdById }, actor: { id: "u9", role } });
+    const svc = new DebtorService(prisma as any, {} as any, {} as any);
+    await svc.createIntelligence("t1", "d1", "u9", {
+      intelType: "LOCATION_VERIFICATION", result: "NOT_FOUND", note: "Saha notu", evidence: { source: "Özel delil" },
+    });
+    expect(prisma._tx.taskHistoryEvent.createMany).toHaveBeenCalledTimes(1);
+    expect(prisma._tx.taskHistoryEvent.createMany.mock.calls[0][0].data).toEqual([{
+      tenantId: "t1", taskId: "tk", actorType: "USER", actorUserId: "u9", actorRole: role,
+      authoritySource, eventType: "STATUS_CHANGED", fromValue: "IN_PROGRESS", toValue: "COMPLETED",
+      correlationId: expect.stringMatching(/\S/),
+    }]);
+  });
+
+  it.each(["COMPLETED", "CANCELLED"])("terminal görev %s için ikinci kapanış ve geçmiş üretilmez", async status => {
+    const prisma = buildPrisma({ task: { id: "tk", status } });
+    const svc = new DebtorService(prisma as any, {} as any, {} as any);
+    await svc.createIntelligence("t1", "d1", "u9", { intelType: "LOCATION_VERIFICATION", result: "NOT_FOUND" });
+    expect(prisma._tx.task.update).not.toHaveBeenCalled();
+    expect(prisma._tx.taskHistoryEvent.createMany).not.toHaveBeenCalled();
+  });
+
+  it("aktif büro aktörü doğrulanamazsa kapanışa rol uydurulmaz", async () => {
+    const prisma = buildPrisma({ task: { id: "tk", status: "PENDING" }, actor: null });
+    const svc = new DebtorService(prisma as any, {} as any, {} as any);
+    await expect(svc.createIntelligence("t1", "d1", "u9", { intelType: "LOCATION_VERIFICATION", result: "NOT_FOUND" }))
+      .rejects.toMatchObject({ status: 403 });
+    expect(prisma._tx.task.update).not.toHaveBeenCalled();
+    expect(prisma._tx.taskHistoryEvent.createMany).not.toHaveBeenCalled();
+  });
+
+  it("geçmiş yazımı reddedilirse tek transaction da reddedilir", async () => {
+    const prisma = buildPrisma({ task: { id: "tk", status: "PENDING" } });
+    prisma._tx.taskHistoryEvent.createMany.mockRejectedValue(new Error("history failed"));
+    const svc = new DebtorService(prisma as any, {} as any, {} as any);
+    await expect(svc.createIntelligence("t1", "d1", "u9", { intelType: "LOCATION_VERIFICATION", result: "NOT_FOUND" }))
+      .rejects.toThrow("history failed");
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma._tx.task.update).toHaveBeenCalledTimes(1);
   });
 
   it("INCONCLUSIVE → yalnız kayıt, adres update YOK", async () => {
@@ -77,6 +139,7 @@ describe("DebtorService.createIntelligence (transaction)", () => {
 
     expect(prisma._tx.debtorIntelligence.create).toHaveBeenCalled();
     expect(prisma._tx.debtorAddress.update).not.toHaveBeenCalled();
+    expect(prisma._tx.taskHistoryEvent.createMany).not.toHaveBeenCalled();
   });
 
   it("tenant guard: borçlu yoksa NotFound", async () => {

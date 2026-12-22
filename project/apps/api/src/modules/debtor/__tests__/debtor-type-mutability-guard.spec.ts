@@ -13,6 +13,7 @@
  */
 import { BadRequestException } from "@nestjs/common";
 import { DebtorService } from "../debtor.service";
+import { debtorTaskSyncTransaction } from "./debtor-task-sync.fixture";
 import { DebtorType } from "../dto/debtor.dto";
 
 const VALID_VKN = "1234567890"; // sentetik, checksum geçerli (bkz. debtor-identity-format.spec.ts)
@@ -37,6 +38,7 @@ describe("DebtorService.update — DBND-D1 type mutability + cross-type field gu
 
   const build = (existing: any) => {
     const prisma: any = {
+      $transaction: debtorTaskSyncTransaction(),
       debtor: {
         // findOne + syncDebtorTaskByIdSafe → existing; checkDuplicateInternal (where.OR) → null (dup yok)
         findFirst: jest.fn().mockImplementation(({ where }: any) =>

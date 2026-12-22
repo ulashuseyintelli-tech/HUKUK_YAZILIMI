@@ -5,9 +5,11 @@ jest.mock("pdf-poppler", () => ({
   },
 }));
 
-import { Prisma, PrismaClient } from "@prisma/client";
+import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
+import { AuditService } from "../../audit/audit.service";
+import { PrismaService } from "../../../prisma/prisma.service";
 import { ClientService, contactTaskDedupeKey } from "../client.service";
 
 /**
@@ -18,14 +20,14 @@ import { ClientService, contactTaskDedupeKey } from "../client.service";
  *  1. Sistem satırı tablo kısıtlarından geçer (aktör kullanıcı yok, yetki kaynağı SYSTEM_PRODUCER) ve önceki kapanış atfını saklar.
  *  2. Görev güncellemesi ile geçmiş satırları TEK işlemdedir: geçmiş yazılamazsa görev de yeniden açılmaz.
  *  3. Açık görevde eksik listesi güncellemesi geçmiş satırı üretmez (yeniden doğuş değildir).
- * Ürün kodu taklit edilmez; servis yöntemi yalnız veritabanı istemcisiyle çağrılır (yöntem başka bağımlılık kullanmaz).
+ *  4. Önceki atanan geçmişte kalır. Zorunlu denetim başarısızsa görev ve geçmiş birlikte geri alınır.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("Contact follow-up history spec requires TEST_DATABASE_URL in CI.");
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 
 type FollowUpClient = { id: string; phone?: string | null; email?: string | null; contactFollowUpStatus?: string | null };
-type SyncHost = { prisma: unknown };
+type SyncHost = { prisma: unknown; audit?: AuditService };
 const syncContactFollowUpTask = (ClientService.prototype as unknown as {
   syncContactFollowUpTask(this: SyncHost, tenantId: string, client: FollowUpClient): Promise<void>;
 }).syncContactFollowUpTask;
@@ -38,7 +40,7 @@ describeDb("F03-A2 — müvekkil eksik-bilgi görevinin yeniden doğuşu görev 
   let closerId = "";
   let clientSeq = 0;
 
-  const sync = (client: FollowUpClient, host: SyncHost = { prisma: db }) => syncContactFollowUpTask.call(host, tenantId, client);
+  const sync = (client: FollowUpClient, host: SyncHost = { prisma: db }) => syncContactFollowUpTask.call({ audit: new AuditService(db as unknown as PrismaService), ...host }, tenantId, client);
   const taskOf = (clientId: string) => db.task.findUniqueOrThrow({ where: { dedupeKey: contactTaskDedupeKey(clientId) } });
   const historyOf = (taskId: string) => db.taskHistoryEvent.findMany({ where: { taskId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
   /** Eksik iletişim bilgili sentetik müvekkil + açık eksik-bilgi görevi. */
@@ -47,6 +49,10 @@ describeDb("F03-A2 — müvekkil eksik-bilgi görevinin yeniden doğuşu görev 
     await sync({ id: client.id, phone: null, email: null, contactFollowUpStatus: null });
     const task = await taskOf(client.id);
     expect([task.status, task.taskCategory, task.clientId]).toEqual(["PENDING", "OPERATIONAL_COMPLETENESS", client.id]);
+    expect(await historyOf(task.id)).toEqual([expect.objectContaining({
+      eventType: "CREATED", actorType: "SYSTEM", actorUserId: null, actorRole: null,
+      authoritySource: "SYSTEM_PRODUCER", details: expect.objectContaining({ producer: "CLIENT_CONTACT_FOLLOWUP" }),
+    })]);
     return { clientId: client.id, taskId: task.id };
   };
 
@@ -65,6 +71,21 @@ describeDb("F03-A2 — müvekkil eksik-bilgi görevinin yeniden doğuşu görev 
     await db.user.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await db.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     await db.$disconnect();
+  });
+
+  it.each(["WAIVED", "COMPLETED"] as const)("otomatik kapanış %s tek geçiş yazar", async state => {
+    const { clientId, taskId } = await clientWithOpenTask();
+    const client = { id: clientId, phone: "5550000000", email: "test@example.test", contactFollowUpStatus: state };
+    await db.client.update({ where: { id: clientId }, data: {
+      phone: client.phone, email: client.email, contactFollowUpStatus: state,
+    } });
+    await sync(client);
+    await sync(client);
+    const target = state === "WAIVED" ? "CANCELLED" : "COMPLETED";
+    expect(await historyOf(taskId)).toEqual([
+      expect.objectContaining({ eventType: "CREATED" }),
+      expect.objectContaining({ eventType: "STATUS_CHANGED", fromValue: "PENDING", toValue: target, actorType: "SYSTEM" }),
+    ]);
   });
 
   it("ayrılan kişiye ait kapalı iş yeniden atanmadan açılır, aynı tetik ikinci atama izi üretmez", async () => {
@@ -86,7 +107,9 @@ describeDb("F03-A2 — müvekkil eksik-bilgi görevinin yeniden doğuşu görev 
     expect(await db.auditLog.findMany({ where: { tenantId, entityType: "TASK", entityId: taskId } })).toEqual([
       expect.objectContaining({
         action: "TASK_UPDATED", actorType: "SYSTEM", correlationId: changes[0].correlationId,
-        oldValues: { ASSIGNEE_CHANGED: former.id }, newValues: { ASSIGNEE_CHANGED: null },
+        reasonCode: "SYSTEM_REOPEN", decisionResult: "SUCCESS",
+        oldValues: { status: "COMPLETED", assigneeId: former.id, ASSIGNEE_CHANGED: former.id },
+        newValues: { status: "PENDING", assigneeId: null, ASSIGNEE_CHANGED: null },
       }),
     ]);
   });
@@ -95,13 +118,13 @@ describeDb("F03-A2 — müvekkil eksik-bilgi görevinin yeniden doğuşu görev 
     const { clientId, taskId } = await clientWithOpenTask();
     await db.task.update({ where: { tenantId, id: taskId }, data: { status: "CANCELLED", assigneeId: closerId } });
     const occupied = await db.auditLog.create({ data: { tenantId, action: "TEST", entityType: "TASK" } });
-    const failingAudit = {
-      task: db.task, taskHistoryEvent: db.taskHistoryEvent, $transaction: db.$transaction.bind(db),
-      auditLog: { create: ({ data }: { data: Prisma.AuditLogCreateInput }) => db.auditLog.create({ data: { ...data, id: occupied.id } }) },
-    };
-    await expect(sync({ id: clientId, contactFollowUpStatus: "ACTIVE" }, { prisma: failingAudit })).rejects.toMatchObject({ code: "P2002" });
+    const audit = new AuditService(db as unknown as PrismaService);
+    jest.spyOn(audit, "logInTransaction").mockImplementationOnce(async tx => {
+      await tx.auditLog.create({ data: { id: occupied.id, tenantId, action: "TEST", entityType: "TASK" } });
+    });
+    await expect(sync({ id: clientId, contactFollowUpStatus: "ACTIVE" }, { prisma: db, audit })).rejects.toMatchObject({ code: "P2002" });
     expect(await taskOf(clientId)).toMatchObject({ status: "CANCELLED", assigneeId: closerId });
-    expect(await historyOf(taskId)).toEqual([]);
+    expect((await historyOf(taskId)).map(row => row.eventType)).toEqual(["CREATED"]);
   });
 
   it("kilit beklerken yapılan açık atama eski kapanış okumasıyla silinemez", async () => {
@@ -126,10 +149,11 @@ describeDb("F03-A2 — müvekkil eksik-bilgi görevinin yeniden doğuşu görev 
           if (!blocked) await new Promise(resolve => setTimeout(resolve, 25));
         }
       }, { timeout: 10000 });
-      expect(await attempt).toMatchObject({ code: "P2025" });
+      // Kilit sonrası güncel PENDING okunur. Kapalıdan açığa geçiş yapılmaz.
+      expect(await attempt).toBeUndefined();
       expect(blocked).toBe(true);
       expect(await taskOf(clientId)).toMatchObject({ status: "PENDING", assigneeId: closerId });
-      expect(await historyOf(taskId)).toEqual([]);
+      expect((await historyOf(taskId)).map(row => row.eventType)).toEqual(["CREATED"]);
       expect(await db.auditLog.count({ where: { tenantId, entityId: taskId } })).toBe(0);
     } finally {
       await attempt;
@@ -142,11 +166,12 @@ describeDb("F03-A2 — müvekkil eksik-bilgi görevinin yeniden doğuşu görev 
     const completedAt = new Date("2026-01-05T10:00:00.000Z");
     await db.task.update({ where: { id: taskId }, data: { status: "COMPLETED", completedAt, completedByUserId: closerId, resolutionType: "MANUAL" } });
 
+    await db.client.update({ where: { id: clientId }, data: { contactFollowUpStatus: "COMPLETED" } });
     await sync({ id: clientId, phone: null, email: null, contactFollowUpStatus: "COMPLETED" });
 
     const task = await taskOf(clientId);
     expect([task.status, task.completedAt, task.completedByUserId, task.resolutionType, task.escalationLevel]).toEqual(["PENDING", null, null, null, "STAFF"]);
-    const rows = await historyOf(taskId);
+    const rows = (await historyOf(taskId)).filter(row => row.eventType !== "CREATED");
     expect(rows.map((row) => row.eventType).sort()).toEqual(["DUE_DATE_CHANGED", "REOPENED"]);
     for (const row of rows) {
       expect([row.actorType, row.actorUserId, row.actorRole, row.authoritySource, row.tenantId]).toEqual(["SYSTEM", null, null, "SYSTEM_PRODUCER", tenantId]);
@@ -157,6 +182,62 @@ describeDb("F03-A2 — müvekkil eksik-bilgi görevinin yeniden doğuşu görev 
     expect([reopened.fromValue, reopened.toValue]).toEqual(["COMPLETED", "PENDING"]);
     // yeniden açma atfı siler; önceki atıf geçmiş satırında durur
     expect(reopened.details).toMatchObject({ previousCompletedAt: completedAt.toISOString(), previousCompletedByUserId: closerId, previousResolutionType: "MANUAL" });
+  });
+
+  it("açık işi eşitlerken önceki atananı korur, kapanıştan sonra atamayı ve denetimi birlikte yazar", async () => {
+    const { clientId, taskId } = await clientWithOpenTask();
+    const client = { id: clientId, phone: null, email: null, contactFollowUpStatus: "ACTIVE" } as const;
+    const audits = () => db.auditLog.findMany({ where: { tenantId, entityType: "TASK", entityId: taskId } });
+    await db.task.update({ where: { id: taskId }, data: { status: "IN_PROGRESS", assigneeId: closerId } });
+    await sync(client);
+    expect(await taskOf(clientId)).toMatchObject({ status: "IN_PROGRESS", assigneeId: closerId });
+    expect(await audits()).toEqual([]);
+    const closed = await db.task.update({ where: { id: taskId }, data: {
+      status: "COMPLETED", completedAt: new Date(), completedByUserId: closerId, resolutionType: "MANUAL",
+    } });
+    const audit = new AuditService(db as unknown as PrismaService);
+    const write = audit.logInTransaction.bind(audit);
+    jest.spyOn(audit, "logInTransaction").mockImplementationOnce(async (tx, input) => {
+      await write(tx, input);
+      throw new Error("denetim sonrasında hata");
+    });
+    await expect(sync(client, { prisma: db, audit })).rejects.toThrow("denetim sonrasında hata");
+    expect(await taskOf(clientId)).toEqual(closed);
+    expect(await audits()).toEqual([]);
+    expect((await historyOf(taskId)).map(row => row.eventType)).toEqual(["CREATED"]);
+
+    await sync(client);
+    await sync(client);
+    expect(await taskOf(clientId)).toMatchObject({ status: "PENDING", assigneeId: null });
+    const events = await historyOf(taskId);
+    const opened = events.find(row => row.eventType === "REOPENED")!;
+    expect(opened.details).toMatchObject({ previousCompletedByUserId: closerId });
+    expect(events.filter(row => row.eventType === "ASSIGNEE_CHANGED")).toEqual([expect.objectContaining({
+      fromValue: closerId, toValue: null, correlationId: opened.correlationId, actorType: "SYSTEM",
+    })]);
+    expect(await audits()).toEqual([expect.objectContaining({
+      action: "TASK_UPDATED", actorType: "SYSTEM", userId: null, correlationId: opened.correlationId,
+      oldValues: { status: "COMPLETED", assigneeId: closerId, ASSIGNEE_CHANGED: closerId },
+      newValues: { status: "PENDING", assigneeId: null, ASSIGNEE_CHANGED: null },
+      metadata: expect.objectContaining({ producer: "CLIENT_CONTACT_FOLLOWUP", authoritySource: "SYSTEM_PRODUCER" }),
+    })]);
+  });
+
+  it("pasif hesaba ait kapalı iş sistemce yeniden doğduğunda atanmamış olur", async () => {
+    const { clientId, taskId } = await clientWithOpenTask();
+    const former = await db.user.create({ data: {
+      tenantId, email: `f05-former-${suffix}@example.test`, name: "Önceki", surname: "F05", role: "USER",
+    } });
+    await db.task.update({ where: { id: taskId }, data: { status: "CANCELLED", assigneeId: former.id } });
+    await db.user.update({ where: { id: former.id }, data: { isActive: false } });
+    await sync({ id: clientId, phone: null, email: null, contactFollowUpStatus: "ACTIVE" });
+    expect(await taskOf(clientId)).toMatchObject({ status: "PENDING", assigneeId: null });
+    const events = await historyOf(taskId);
+    const reopened = events.find(event => event.eventType === "REOPENED")!;
+    expect(events.filter(event => event.eventType === "ASSIGNEE_CHANGED")).toEqual([expect.objectContaining({
+      actorType: "SYSTEM", actorUserId: null, authoritySource: "SYSTEM_PRODUCER", fromValue: former.id, toValue: null,
+      correlationId: reopened.correlationId,
+    })]);
   });
 
   it("iptal edilmiş görev de yeniden doğar ve kaydı yazılır", async () => {
@@ -170,34 +251,95 @@ describeDb("F03-A2 — müvekkil eksik-bilgi görevinin yeniden doğuşu görev 
     expect(rows.filter((row) => row.eventType === "REOPENED").map((row) => [row.fromValue, row.toValue, row.actorType])).toEqual([["CANCELLED", "PENDING", "SYSTEM"]]);
   });
 
+  it.each(["WAIVED", "COMPLETED"] as const)("kilitteyken iletişim %s olduysa eski eksiklik işi yeniden açmaz", async state => {
+    const { clientId, taskId } = await clientWithOpenTask();
+    const before = await db.task.update({ where: { id: taskId }, data: { status: "CANCELLED", assigneeId: closerId } });
+    let pending: Promise<unknown> | undefined;
+    let waiting = false;
+    await db.$transaction(async tx => {
+      const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      await tx.client.update({ where: { id: clientId }, data: {
+        contactFollowUpStatus: state, ...(state === "COMPLETED" ? { phone: "5550000000", email: "test@example.test" } : {}),
+      } });
+      pending = sync({ id: clientId, phone: null, email: null, contactFollowUpStatus: "ACTIVE" });
+      for (let i = 0; i < 100; i++) {
+        const [block] = await tx.$queryRaw<{ waiting: boolean }[]>`
+          SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND ${pid}::int = ANY(pg_blocking_pids(pid))) AS waiting`;
+        if (block.waiting) { waiting = true; break; }
+        await new Promise(resolve => setTimeout(resolve, 15));
+      }
+    });
+    await pending;
+    expect(waiting).toBe(true);
+    expect(await taskOf(clientId)).toEqual(before);
+    expect((await historyOf(taskId)).map(row => row.eventType)).toEqual(["CREATED"]);
+    expect(await db.auditLog.count({ where: { tenantId, entityType: "TASK", entityId: taskId } })).toBe(0);
+  });
+
+  it("satır kilidini bekleyen sistem kapanışı son durumu kaydeder", async () => {
+    const { clientId, taskId } = await clientWithOpenTask();
+    let pending: Promise<unknown> | undefined;
+    let waiting = false;
+    await db.$transaction(async tx => {
+      const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      await tx.client.update({ where: { id: clientId }, data: { phone: "5550000000", email: "example@example.invalid" } });
+      pending = sync({ id: clientId, phone: "5550000000", email: "example@example.invalid", contactFollowUpStatus: "ACTIVE" })
+        .then(() => "ok", () => "failed");
+      for (let i = 0; i < 100; i++) {
+        const [block] = await tx.$queryRaw<{ waiting: boolean }[]>`
+          SELECT EXISTS (SELECT 1 FROM pg_locks
+            WHERE NOT granted AND ${pid}::int = ANY(pg_blocking_pids(pid))) AS waiting`;
+        if (block.waiting) { waiting = true; break; }
+        await new Promise(resolve => setTimeout(resolve, 15));
+      }
+      await db.$queryRaw`SELECT 1::int FROM pg_sleep(0.035)`;
+      await db.task.update({ where: { id: taskId }, data: {
+        status: "IN_PROGRESS", historyEvents: { create: {
+          eventType: "STATUS_CHANGED", actorType: "USER", actorUserId: closerId, actorRole: "USER",
+          authoritySource: "TENANT_WRITER", fromValue: "PENDING", toValue: "IN_PROGRESS", correlationId: randomUUID(),
+        } },
+      } });
+    });
+    expect(await pending).toBe("ok");
+    expect(waiting).toBe(true);
+    expect((await taskOf(clientId)).status).toBe("COMPLETED");
+    const changes = (await historyOf(taskId)).filter(row => row.eventType === "STATUS_CHANGED");
+    expect(changes[1].createdAt.getTime()).toBeGreaterThan(changes[0].createdAt.getTime());
+    expect(changes).toEqual([
+      expect.objectContaining({ actorType: "USER", fromValue: "PENDING", toValue: "IN_PROGRESS" }),
+      expect.objectContaining({ actorType: "SYSTEM", fromValue: "IN_PROGRESS", toValue: "COMPLETED" }),
+    ]);
+  });
+
   it("ATOMİKLİK: geçmiş satırı yazılamazsa görev de yeniden açılmaz", async () => {
     const { clientId, taskId } = await clientWithOpenTask();
     await db.task.update({ where: { id: taskId }, data: { status: "COMPLETED", completedAt: new Date(), completedByUserId: closerId, resolutionType: "MANUAL" } });
     // Aynı gerçek istemci; yalnız geçmiş yazımı tablo kısıtını (boş korelasyon) ihlal edecek biçimde bozulur.
     const failingHistory = {
-      task: db.task,
-      client: db.client,
-      $transaction: db.$transaction.bind(db),
-      taskHistoryEvent: {
-        createMany: (args: { data: Array<Record<string, unknown>> }) =>
-          db.taskHistoryEvent.createMany({ data: args.data.map((row) => ({ ...row, correlationId: " " })) as never }),
-      },
+      $transaction: (run: (tx: unknown) => Promise<unknown>) => db.$transaction(tx => run({
+        task: tx.task, client: tx.client, $queryRaw: tx.$queryRaw.bind(tx),
+        taskHistoryEvent: {
+          createMany: (args: { data: Array<Record<string, unknown>> }) =>
+            tx.taskHistoryEvent.createMany({ data: args.data.map((row) => ({ ...row, correlationId: " " })) as never }),
+        },
+      })),
     };
 
     await expect(sync({ id: clientId, phone: null, email: null, contactFollowUpStatus: "ACTIVE" }, { prisma: failingHistory })).rejects.toThrow();
 
     const task = await taskOf(clientId);
     expect([task.status, task.completedByUserId, task.resolutionType]).toEqual(["COMPLETED", closerId, "MANUAL"]);
-    expect(await historyOf(taskId)).toEqual([]);
+    expect((await historyOf(taskId)).map(row => row.eventType)).toEqual(["CREATED"]);
   });
 
   it("açık görevde eksik listesi güncellemesi yeniden doğuş değildir: geçmiş satırı üretmez", async () => {
     const { clientId, taskId } = await clientWithOpenTask();
 
+    await db.client.update({ where: { id: clientId }, data: { phone: "5550000000" } });
     await sync({ id: clientId, phone: "5550000000", email: null, contactFollowUpStatus: "ACTIVE" });
 
     const task = await taskOf(clientId);
     expect(task.status).toBe("PENDING");
-    expect(await historyOf(taskId)).toEqual([]);
+    expect((await historyOf(taskId)).map(row => row.eventType)).toEqual(["CREATED"]);
   });
 });

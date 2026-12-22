@@ -358,7 +358,13 @@ describe('ClientStatementMonthlyDeliveryService — e-postasız atlamanın kalı
 
     expect(h.taskCreate).toHaveBeenCalledTimes(1);
     expect(h.taskCreate.mock.calls[0][0]).toEqual({
-      data: buildMonthlyStatementNoRecipientTask({ tenantId: TENANT, clientId: CLIENT, clientName: 'Deneme Müvekkil', periodKey: '2026-02' }),
+      data: {
+        ...buildMonthlyStatementNoRecipientTask({ tenantId: TENANT, clientId: CLIENT, clientName: 'Deneme Müvekkil', periodKey: '2026-02' }),
+        historyEvents: { create: expect.objectContaining({
+          eventType: 'CREATED', actorType: 'SYSTEM', actorUserId: null, actorRole: null, authoritySource: 'SYSTEM_PRODUCER',
+          details: expect.objectContaining({ producer: 'MONTHLY_STATEMENT_NO_RECIPIENT', assigneeId: null }),
+        }) },
+      },
     });
     expect(h.taskCreate.mock.calls[0][0].data.dedupeKey).toBe(NO_RECIPIENT_KEY);
     expect(result.targets[0]).toEqual({ tenantId: TENANT, clientId: CLIENT, outcome: 'SKIPPED_NO_RECIPIENT', statementSource: 'NONE', skipTrace: 'CREATED' });

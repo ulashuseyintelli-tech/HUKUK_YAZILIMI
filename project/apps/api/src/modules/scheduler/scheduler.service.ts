@@ -1,3 +1,4 @@
+import { withSystemCreation } from '../task/task-history';
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -669,7 +670,7 @@ export class SchedulerService {
 
     // Yeni task oluştur
     await this.db.task.create({
-      data: {
+      data: withSystemCreation({
         tenantId: caseData.tenantId,
         caseId: caseData.id,
         // G4a (A5 reversal): otomatik görev ATANMAMIŞ doğar (Dosya Sorumlusu DOER değil; assignee=doer sonradan manuel atanır).
@@ -678,7 +679,7 @@ export class SchedulerService {
         status: 'PENDING',
         priority: 'HIGH',
         dueDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000), // 2 gün içinde
-      },
+      }, 'THIRD_PARTY_NOTICE'),
     });
 
     this.logger.log(`✅ Task oluşturuldu: ${nextIhbarname} - ${thirdParty.name} (${caseData.fileNumber})`);
@@ -761,7 +762,7 @@ export class SchedulerService {
 
     // Yeni task oluştur
     await this.db.task.create({
-      data: {
+      data: withSystemCreation({
         tenantId: caseData.tenantId,
         caseId: caseData.id,
         // G4a (A5 reversal): otomatik görev ATANMAMIŞ doğar (Dosya Sorumlusu DOER değil; assignee=doer sonradan manuel atanır).
@@ -770,7 +771,7 @@ export class SchedulerService {
         status: 'PENDING',
         priority: 'MEDIUM',
         dueDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000), // 3 gün içinde
-      },
+      }, 'EXTERNAL_CASE_FOLLOWUP'),
     });
 
     this.logger.log(`✅ Task oluşturuldu: Alacak Haczi Takip - ${externalCase.externalCaseNo}`);

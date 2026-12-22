@@ -5,9 +5,11 @@
  */
 
 import { DebtorService } from "../debtor.service";
+import { debtorTaskSyncTransaction } from "./debtor-task-sync.fixture";
 import { DebtorType } from "../dto/debtor.dto";
 
 const buildPrisma = (existing: any) => ({
+  $transaction: debtorTaskSyncTransaction(),
   debtor: {
     // 1. çağrı: findOne (mevcut), 2. çağrı: checkDuplicateInternal (dup yok → null)
     findFirst: jest.fn().mockResolvedValueOnce(existing).mockResolvedValueOnce(null),
