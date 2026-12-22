@@ -183,3 +183,96 @@ describe('eksik ya da doğrulanamayan liste sessizce başarı sayılmaz', () => 
     expect(shownCount(all)).toBe(25);
   });
 });
+
+/**
+ * FINAL-R01 inceleme bulguları O-1 / O-5.
+ * O-1: yükleme sırasında bir dosya listeden çıkarsa satırlar bir kayar, toplam da bir azalır; sayılar tuttuğu için
+ *      atlanan canlı dosya uyarısız kayboluyordu. Kural: kayma görülürse yükleme bir kez baştan tekrarlanır; ikinci
+ *      deneme de kararsızsa açık uyarı çıkar (sessiz eksik liste yok).
+ * O-5: kalıcı silme listeyi yerelde daraltır; "Liste eksik" uyarısındaki sayılar eski hâliyle kalıyordu.
+ */
+describe('yükleme sırasında değişen liste ve yerel silme (O-1 / O-5)', () => {
+  /** `removed` sırasındaki dosya listeden çıkmış gibi davranan sunucu (sıra korunur, toplam bir azalır). */
+  const without = (all: Row[], removedId: string) => serverPaging(all.filter((c) => c.id !== removedId));
+  /** 120 satırlık liste iki kez çekilir; tam koşuda (paralel yük) varsayılan 5 sn / 1 sn beklemeler yetmeyebilir. */
+  const HEAVY_LIST_TIMEOUT_MS = 20_000;
+  const rowOf = (fileNumber: string) => {
+    const row = screen.getByText(fileNumber).closest('tr');
+    if (!row) throw new Error(`satır yok: ${fileNumber}`);
+    return row;
+  };
+
+  it('O-1 olumlu: sayfalar arasında bir dosya listeden çıkarsa liste baştan yüklenir; atlanan dosya görünür, uyarı yok', async () => {
+    const all = rows(120);
+    applyDefaults([]);
+    // 1. istek (sayfa 1) eski listeyi görür; sonraki bütün istekler dosya 1'siz listeyi görür.
+    let calls = 0;
+    mocked.getCases.mockImplementation((params?: { page?: number; limit?: number }) => {
+      calls += 1;
+      return calls === 1 ? serverPaging(all)(params) : without(all, 'case-1')(params);
+    });
+    render(<CasesPage />);
+
+    await waitFor(() => expect(screen.getByText(/^119 takip/)).toBeTruthy(), { timeout: HEAVY_LIST_TIMEOUT_MS / 2 });
+    const pages = mocked.getCases.mock.calls.map(([params]) => (params as { page?: number }).page);
+    expect(pages).toEqual([1, 2, 1, 2]);
+    // Eski davranışta dosya 101 hiçbir sayfada dönmüyor, listeden çıkan dosya 1 ise ekranda kalıyordu.
+    expect(screen.queryByText('SENT-101/1')).toBeTruthy();
+    expect(screen.queryByText('SENT-1/1')).toBeNull();
+    expect(screen.queryByTestId('cases-list-incomplete-notice')).toBeNull();
+  }, HEAVY_LIST_TIMEOUT_MS);
+
+  it('O-1 olumsuz: ikinci denemede de liste değişirse açık uyarı çıkar; uyarı "N dosyadan N tanesi" demez', async () => {
+    const all = rows(120);
+    applyDefaults([]);
+    // Her denemede sayfa 1 eski listeyi, sayfa 2 bir dosya eksilmiş listeyi görür (liste sürekli değişiyor).
+    mocked.getCases.mockImplementation((params?: { page?: number; limit?: number }) =>
+      (params?.page ?? 1) === 1 ? serverPaging(all)(params) : without(all, 'case-1')(params));
+    render(<CasesPage />);
+
+    const notice = await screen.findByTestId('cases-list-incomplete-notice', undefined, { timeout: HEAVY_LIST_TIMEOUT_MS / 2 });
+    const text = norm(notice.textContent);
+    expect(text).toMatch(/^Liste eksik olabilir/);
+    expect(text).toMatch(/yükleme sırasında dosya listesi değişti/);
+    expect(text).toContain('119 dosya yüklendi');
+    expect(text).not.toMatch(/toplam 119 dosyadan 119 tanesi/);
+    expect(mocked.getCases).toHaveBeenCalledTimes(4);
+    expect(screen.getByText(/^119 takip/)).toBeTruthy();
+  }, HEAVY_LIST_TIMEOUT_MS);
+
+  it('O-5: kalıcı silmeden sonra "Liste eksik" uyarısındaki sayılar da düşer (tek dosya, sonra toplu)', async () => {
+    const all = rows(25);
+    applyDefaults([]);
+    mocked.getCases.mockImplementation((params?: { page?: number; limit?: number }) =>
+      serverPaging(all)(params).then((body) => ({ ...body, meta: { ...body.meta, total: 30 } })));
+    (api as unknown as { delete: ReturnType<typeof vi.fn> }).delete.mockResolvedValue({});
+    render(<CasesPage />);
+
+    const notice = () => norm(screen.getByTestId('cases-list-incomplete-notice').textContent);
+    await screen.findByTestId('cases-list-incomplete-notice');
+    expect(notice()).toMatch(/toplam 30 dosyadan 25 tanesi yüklendi/);
+
+    // Tek dosya: satır menüsü → Sil / Arşivle → Kalıcı Sil
+    const menuButton = rowOf('SENT-3/1').querySelector('td:last-child button');
+    if (!menuButton) throw new Error('satır menüsü yok');
+    fireEvent.click(menuButton);
+    fireEvent.click(screen.getByText('Sil / Arşivle'));
+    fireEvent.click(screen.getByRole('button', { name: 'Kalıcı Sil' }));
+    await waitFor(() => expect(screen.queryByText('SENT-3/1')).toBeNull());
+    expect(notice()).toMatch(/toplam 29 dosyadan 24 tanesi yüklendi/);
+
+    // Toplu: iki dosya seç → Sil → onay
+    for (const fileNumber of ['SENT-5/1', 'SENT-6/1']) {
+      const box = rowOf(fileNumber).querySelector('input[type="checkbox"]');
+      if (!box) throw new Error(`seçim kutusu yok: ${fileNumber}`);
+      fireEvent.click(box);
+    }
+    fireEvent.click(screen.getByTitle('Sil'));
+    fireEvent.click(screen.getByRole('button', { name: '2 Dosyayı Sil' }));
+    await waitFor(() => expect(screen.queryByText('SENT-6/1')).toBeNull());
+    expect(screen.queryByText('SENT-5/1')).toBeNull();
+    expect(notice()).toMatch(/toplam 27 dosyadan 22 tanesi yüklendi/);
+    // Karşı örnek: silme yeniden yükleme başlatmaz (yerel daraltma aynen).
+    expect(mocked.getCases).toHaveBeenCalledTimes(1);
+  });
+});

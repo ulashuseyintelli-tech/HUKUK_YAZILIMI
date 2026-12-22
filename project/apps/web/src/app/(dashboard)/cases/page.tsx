@@ -21,7 +21,7 @@ import { ResponsibleCandidateSelect, type ResponsibleSelection } from "@/compone
 import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
 import { MultiSelectDropdown, QuickFilterChip, ActiveFilterPill, QuickFilterHelpBanner, MissingBadge } from "@/components/ui";
 import { caseMatchesExpenseFilter, countCaseExpenseBuckets, readCaseExpenseBuckets } from "@/lib/case-expense-buckets";
-import { loadAllCasePages } from "@/lib/case-list-pages";
+import { caseListIncompleteCounts, loadAllCasePages, type CaseListIncompleteNotice } from "@/lib/case-list-pages";
 
 interface CaseItem {
   id: string;
@@ -740,7 +740,7 @@ export default function CasesPage() {
   const [casesLoadError, setCasesLoadError] = useState<string | null>(null);
   // FINAL-R01 B09-A: yüklenen dosya sayısı sunucunun toplamından azsa (güvenlik üst sınırı / yükleme sırasında değişen
   // liste) ekranda açıkça yazılır; liste sessizce kesilmez.
-  const [casesIncomplete, setCasesIncomplete] = useState<{ loaded: number; total: number } | null>(null);
+  const [casesIncomplete, setCasesIncomplete] = useState<CaseListIncompleteNotice | null>(null);
   // Bayat (yerini yeni yüklemeye bırakmış) çok sayfalı okumanın sonucu uygulanmaz.
   const casesFetchTokenRef = useRef(0);
   const [selectedCases, setSelectedCases] = useState<string[]>([]);
@@ -1237,7 +1237,7 @@ export default function CasesPage() {
       const loaded = await loadAllCasePages<CaseItem>((page, limit) => api.getCases({ ...params, page, limit }));
       if (token !== casesFetchTokenRef.current) return;
       setCases(loaded.cases);
-      setCasesIncomplete(loaded.incomplete ? { loaded: loaded.cases.length, total: loaded.total } : null);
+      setCasesIncomplete(loaded.incomplete ? { loaded: loaded.cases.length, total: loaded.total, changed: loaded.changedDuringLoad === true } : null);
       // SAHIPSIZ-DOSYALAR-G1b: doğru sahipsiz toplamı (server-side; chip rozeti).
       // WSMR-A4-AB-11: artık fire-and-forget silent-swallow DEĞİL — bkz. fetchStats().
       fetchStats();
@@ -1790,13 +1790,29 @@ export default function CasesPage() {
           </button>
         </div>
       )}
-      {casesIncomplete && (
-        /* FINAL-R01 B09-A: liste sessizce kesilmez — eksikse sayilariyla yazilir. */
-        <div role="alert" data-testid="cases-list-incomplete-notice" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-          Liste eksik: toplam {casesIncomplete.total} dosyadan {casesIncomplete.loaded} tanesi yüklendi. Sayaçlar ve süzgeçler yalnız
-          yüklenen dosyalar üzerinden hesaplanır.
-        </div>
-      )}
+      {casesIncomplete && (() => {
+        /* FINAL-R01 B09-A: liste sessizce kesilmez — eksikse sayilariyla yazilir.
+           O-5: sayilar ekrandaki listenin SU ANKI uzunlugundan turetilir (kalici silme listeyi yerelde daraltir).
+           O-1: liste iki denemede de yukleme sirasinda degistiyse sayilar tutsa bile bir dosya atlanmis olabilir;
+           "N dosyadan N tanesi" yazilmaz, durum ayri metinle bildirilir. */
+        const shown = caseListIncompleteCounts(casesIncomplete, cases.length);
+        return (
+          <div role="alert" data-testid="cases-list-incomplete-notice" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            {casesIncomplete.changed ? (
+              <>
+                Liste eksik olabilir: yükleme sırasında dosya listesi değişti (yeniden denendi, yine değişti). {shown.loaded} dosya
+                yüklendi; sunucunun bildirdiği son toplam {shown.total}. Sayaçlar ve süzgeçler yalnız yüklenen dosyalar üzerinden
+                hesaplanır. Güncel liste için yenileyin.
+              </>
+            ) : (
+              <>
+                Liste eksik: toplam {shown.total} dosyadan {shown.loaded} tanesi yüklendi. Sayaçlar ve süzgeçler yalnız
+                yüklenen dosyalar üzerinden hesaplanır.
+              </>
+            )}
+          </div>
+        );
+      })()}
       {lookupFailures.length > 0 && (
         /* WSMR-A4k: filtre menusu BOS acildiysa bunun nedeni gorunur olmali. */
         <div role="alert" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
