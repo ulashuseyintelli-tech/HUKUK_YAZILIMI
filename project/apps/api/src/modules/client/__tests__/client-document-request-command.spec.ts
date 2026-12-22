@@ -317,6 +317,11 @@ describe('ClientService.sendDocumentRequest', () => {
       const result = await send(replay.svc);
 
       expect(result.status).not.toBe('sent');
+      // İnceleme sonrası (P-03): kesin değer sabitlenir. İlk yanıt 'skipped' idi; kalıcı kayıt FAILED
+      // yazıldığı için aynı anahtarla tekrar 'failed' döner (ölçüldü). Belirsiz / atlanan gönderim için
+      // ayrı durum modeli karar koludur; bu test bugünkü sonucu sabitler.
+      expect(persisted.status).toBe('FAILED');
+      expect(result.status).toBe('failed');
       expect(replay.dispatcher.dispatch).not.toHaveBeenCalled();
       expect(replay.prisma.clientDocumentRequest.create).not.toHaveBeenCalled();
     });

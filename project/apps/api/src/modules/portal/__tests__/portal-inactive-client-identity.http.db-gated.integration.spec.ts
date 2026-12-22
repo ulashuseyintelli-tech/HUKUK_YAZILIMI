@@ -420,6 +420,72 @@ dbDescribe('F09 R03 PR-8 — pasif müvekkil okuma anı kapısı + ilk şifre as
         await reactivate(403, ordinary);
         expect(await snapshot()).toEqual(before);
       });
+
+      /**
+       * İnceleme sonrası (P-03): bayrak ile hesap durumunun AYRIŞTIĞI iki tarihsel kayıt biçimi. Bu iki test bugünkü
+       * davranışı ÖLÇÜP sabitler (yeni kural koymaz): her iki biçimde de yeniden etkinleştirme sonunda bayrak kapalı,
+       * hesap kapalı ve tek `CLIENT_REACTIVATION` denetim kaydı vardır; erişim geri dönmez.
+       */
+      const followUpStatus = async () => (await db.client.findUniqueOrThrow({ where: { id: clientId }, select: { contactFollowUpStatus: true } })).contactFollowUpStatus;
+
+      it('KARIŞIK DURUM (bayrak açık + hesap kapalı): bayrak kapanır, kapalı hesaba dokunulmaz, tek denetim kaydı (accountRevoked:false)', async () => {
+        const signed = await login().expect(201);
+        await makeHistoricalPassive();
+        await db.clientPortalUser.update({ where: { id: portalId }, data: { isActive: false } });
+        const before = await snapshot();
+        expect(before.client).toMatchObject({ isActive: false, hasPortalAccess: true }); expect(before.account?.isActive).toBe(false);
+
+        const res = await reactivate(200);
+        const after = await snapshot();
+        expect(after.client).toMatchObject({ isActive: true, hasPortalAccess: false, portalUserId: portalId });
+        // Ölçülen sürüm artışı 3: güncelleme (+1) + bayrağın kapanması (+1) + işlem SONRASI iletişim takip görevi
+        // senkronu (+1; bu düzenekte müvekkilin telefonu yok, durum ACTIVE olur). Yanıt kalıcı son sürümü taşır.
+        expect(await followUpStatus()).toBe('ACTIVE');
+        expect(after.client!.version).toBe(before.client!.version + 3);
+        expect(res.body.data.version).toBe(after.client!.version);
+        // Zaten kapalı hesap satırı AYNEN kalır: belirteç sürümü artmaz, satırdaki eski sıfırlama bağı silinmez.
+        expect(after.account).toEqual(before.account);
+        expect(after.account?.resetToken).toBe(RESET_HASH);
+        const rows = await disableAudits();
+        expect(rows).toHaveLength(1);
+        expect(rows[0].userId).toBe(partner);
+        expect(rows[0].metadata).toMatchObject({ portalAction: 'DISABLE', source: 'CLIENT_REACTIVATION', accountRevoked: false });
+        // Erişim geri dönmez; satırda kalan eski sıfırlama bağı kapalı hesapta parolayı değiştirmez ve tüketilmez.
+        await login().expect(401);
+        for (const path of PROTECTED_READS()) await get(path, signed.body.token).expect(401);
+        emails.send.mockClear();
+        await server().post('/portal/forgot-password').send({ email }).expect(201, { success: true });
+        expect(emails.send).not.toHaveBeenCalled();
+        await server().post('/portal/reset-password').send({ token: RESET, password: NEW_PASSWORD }).expect(400);
+        expect((await snapshot()).account).toEqual(before.account);
+        await login(email, NEW_PASSWORD).expect(401);
+      });
+
+      it('KARIŞIK DURUM (bayrak kapalı + hesap açık): açık hesap kapanır, belirteç sürümü artar, bayrak kapalı kalır, tek denetim kaydı (accountRevoked:true)', async () => {
+        const signed = await login().expect(201);
+        await makeHistoricalPassive();
+        await db.client.update({ where: { id: clientId }, data: { hasPortalAccess: false } });
+        const before = await snapshot();
+        expect(before.client).toMatchObject({ isActive: false, hasPortalAccess: false }); expect(before.account?.isActive).toBe(true);
+
+        const res = await reactivate(200);
+        const after = await snapshot();
+        expect(after.client).toMatchObject({ isActive: true, hasPortalAccess: false, portalUserId: portalId });
+        // Bayrak zaten kapalı: yardımcı müvekkil sürümünü ARTIRMAZ. Ölçülen artış 2: güncelleme (+1) + işlem
+        // SONRASI iletişim takip görevi senkronu (+1; öteki karışık durumdan tam bir eksik).
+        expect(await followUpStatus()).toBe('ACTIVE');
+        expect(after.client!.version).toBe(before.client!.version + 2);
+        expect(res.body.data.version).toBe(after.client!.version);
+        expect(after.account).toEqual({ ...before.account, isActive: false, tokenVersion: before.account!.tokenVersion + 1, resetToken: null, resetTokenExp: null });
+        const rows = await disableAudits();
+        expect(rows).toHaveLength(1);
+        expect(rows[0].userId).toBe(partner);
+        expect(rows[0].metadata).toMatchObject({ portalAction: 'DISABLE', source: 'CLIENT_REACTIVATION', accountRevoked: true });
+        await login().expect(401);
+        for (const path of PROTECTED_READS()) await get(path, signed.body.token).expect(401);
+        await server().post('/portal/reset-password').send({ token: RESET, password: NEW_PASSWORD }).expect(400);
+        expect((await snapshot()).account).toEqual(after.account);
+      });
     });
   });
 
