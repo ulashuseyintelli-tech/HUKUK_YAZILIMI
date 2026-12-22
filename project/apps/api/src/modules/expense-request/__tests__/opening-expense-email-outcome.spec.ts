@@ -137,7 +137,7 @@ describe('ExpenseNotificationService.sendExpenseRequest — dağıtım başarıs
       $queryRaw: jest.fn().mockResolvedValue([]),
       expenseRequest: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) }, // SENT geçişi: atomik koşullu güncelleme
       expenseAuditLog: { create: auditCreate, findFirst: jest.fn().mockResolvedValue(null) },
-      task: { create: jest.fn().mockResolvedValue({}) },
+      task: { create: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({ count: 0 }), findFirst: jest.fn().mockResolvedValue(null) },
     };
     const notificationFindFirst =
       options.notification instanceof Error ? jest.fn().mockRejectedValue(options.notification) : jest.fn().mockResolvedValue(options.notification ?? null);
