@@ -163,10 +163,21 @@ describe('CaseTaskCreateModal', () => {
         code: 'ON_LEAVE_CONFIRMATION_STALE', message: 'Özel izin bilgisi',
       }, 409));
       const { onCreated } = await prepare();
+      let selectionAtReload: string | undefined;
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      getUsers.mockImplementationOnce(async () => {
+        selectionAtReload = (screen.queryByLabelText('Atanan kişi') as HTMLSelectElement | null)?.value;
+        await pending;
+        return { data: { data: [active] } };
+      });
       fireEvent.click(saveButton());
       await screen.findByText(/Atama teyidi geçersiz/);
-      expect(getUsers).toHaveBeenCalledTimes(2);
-      expect(screen.getByLabelText('Atanan kişi')).toHaveValue('');
+      await waitFor(() => expect(getUsers).toHaveBeenCalledTimes(2));
+      expect(selectionAtReload).toBeUndefined();
+      expect(screen.queryByLabelText('Atanan kişi')).toBeNull();
+      await act(async () => { release(); });
+      expect(await screen.findByLabelText('Atanan kişi')).toHaveValue('');
       expect(screen.getByLabelText('Başlık *')).toHaveValue('Görev');
       expect(screen.queryByText('Özel izin bilgisi')).toBeNull();
       expect(confirm).toHaveBeenCalledOnce();

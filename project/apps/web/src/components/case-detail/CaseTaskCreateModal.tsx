@@ -47,10 +47,15 @@ export function CaseTaskCreateModal({ caseId, caseLabel, onClose, onCreated }: C
   const [reload, setReload] = useState(0);
   const { run, isMounted } = useSubmitLock();
 
-  useEffect(() => {
-    let active = true;
+  const reloadAssignees = () => {
+    // Geçersiz teyit gösterildiği anda eski seçim de kalkmalı. Sonraki effect'i bekleme.
     setAssignees("loading");
     setAssigneeId("");
+    setReload(value => value + 1);
+  };
+
+  useEffect(() => {
+    let active = true;
     const load = async () => {
       try {
         const res = await api.get<{ data: { id: string; name: string; surname: string; isActive: boolean }[] }>("/users");
@@ -100,7 +105,7 @@ export function CaseTaskCreateModal({ caseId, caseLabel, onClose, onCreated }: C
     } catch (e) {
       if (current()) {
         setError(taskSaveErrorMessage(e, "Görev oluşturulamadı."));
-        if (staleLeaveConfirmation(e)) setReload(value => value + 1);
+        if (staleLeaveConfirmation(e)) reloadAssignees();
       }
       return;
     } finally {
@@ -200,7 +205,7 @@ export function CaseTaskCreateModal({ caseId, caseLabel, onClose, onCreated }: C
             {assignees === "failed" && (
               <div role="status" className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
                 Kişiler yüklenemedi. Görevi atanmadan oluşturabilirsiniz.{" "}
-                <button type="button" disabled={saving} className="font-medium underline" onClick={() => setReload(value => value + 1)}>
+                <button type="button" disabled={saving} className="font-medium underline" onClick={reloadAssignees}>
                   Kişileri yeniden yükle
                 </button>
               </div>
