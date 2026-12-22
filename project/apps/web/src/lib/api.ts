@@ -30,11 +30,6 @@ export interface ActualExpenseSummary {
   totals: Array<{ currency: string; amount: string; count: number }>;
 }
 
-export type ExpenseReceiptPaymentCommand = Omit<ExpensePaymentCommand, 'amount'> & {
-  paidAmount: number;
-  receiptDocId?: string;
-};
-
 function generateClientWorkspaceIdempotencyKey() {
   // WSMR-A4c: Math.random fallback KALDIRILDI — bu anahtar backend dedupe
   // sozlesmesine (`Idempotency-Key`) gider; guvenli entropy yoksa ATAR.
