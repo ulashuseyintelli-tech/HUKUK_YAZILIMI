@@ -1983,6 +1983,11 @@ describe('Property 6: Task Completion on Payment', () => {
     jest.clearAllMocks();
     mockJournalWriter.write.mockReset();
     mockJournalWriter.write.mockResolvedValue(defaultJournalWriteResult);
+    // F07 R03 PR-1: ödeme tavanı artık ortak kalan hesabını çağırır. Önceki describe'ların bu ortak taklitte bıraktığı sabit
+    // dönüş (0) burada temizlenir; varsayılan davranış dosya başındakiyle aynıdır (toplam − ödenen).
+    mockClientSettlementReadService.computeExpenseRemaining.mockReset();
+    mockClientSettlementReadService.computeExpenseRemaining.mockImplementation((_prisma, _tenantId, _expenseRequestId, totalAmount, paidTotal) =>
+      Promise.resolve(totalAmount.minus(paidTotal)));
     mockPrismaService.expensePayment.create.mockResolvedValue({ id: 'pay-default', createdAt: PAYMENT_CREATED_AT });
 
     const module: TestingModule = await Test.createTestingModule({

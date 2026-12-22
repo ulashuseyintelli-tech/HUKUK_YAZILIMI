@@ -12,6 +12,12 @@
  * büro mesajı + bildirim tek işlemde ve müvekkil satırı kilidi altında yazılır. [16] ve [17]
  * eski "raw DEĞİŞMEDİ" beklentisinden yeni sözleşmeye çevrildi; [20]+ PR-6 ile eklendi.
  * getUnreadMessageCount()/markMessagesAsRead() davranışı DEĞİŞMEDİ.
+ *
+ * F09 R03 PR-7 (paket §3 tercih 12, §4 PR-7) — BİLİNÇLİ SÖZLEŞME DEĞİŞİKLİĞİ: iki mesaj listesi artık EN ESKİ
+ * değil EN YENİ `limit` kaydı seçer (azalan + kararlı ikincil anahtar `id`) ve sayfayı artan sırada döndürür;
+ * eski mesajlar `before` (mesaj kimliği) ile sayfalanır. [2] ve [17]'deki `orderBy: { createdAt: "asc" }`
+ * beklentisi bu yüzden güncellendi (eski beklenti 51+ mesajlı yazışmada en yeni mesajı erişilmez kılıyordu).
+ * Açık alan seçimi, kiracı + müvekkil süzgeci ve varsayılan sayfa boyu (50) DEĞİŞMEDİ; [27]+ PR-7 ile eklendi.
  */
 import { PortalService, PORTAL_MESSAGE_RECIPIENT_CLOSED } from "../portal.service";
 import { PORTAL_MESSAGE_MAX_LENGTH, PortalSendMessageDto } from "../dto/portal-message.dto";
@@ -54,6 +60,8 @@ const RAW_MESSAGE_ROW = {
 };
 
 const PORTAL_MESSAGE_STAFF_SELECT_SHAPE = { ...PORTAL_MESSAGE_CLIENT_SELECT_SHAPE };
+// F09 R03 PR-7 (tercih 12): en yeni kayıtlar seçilir; `id` aynı milisaniyedeki mesajlar için kararlı ikincil anahtardır.
+const NEWEST_FIRST_ORDER = [{ createdAt: "desc" }, { id: "desc" }];
 const OPEN_PORTAL_STATE = { id: CLIENT_ID, isActive: true, hasPortalAccess: true, portalUserId: "portal-user-1" };
 
 function buildService(over: any = {}) {
@@ -68,6 +76,8 @@ function buildService(over: any = {}) {
     // CLIENT-K1: caseId referansı artık sunucuda doğrulanır; bu spec write-contract'ı ölçer → geçerli ilişki döner.
     case: { findFirst: jest.fn(async ({ where }: any) => ({ id: where.id })) },
     portalMessage: {
+      // F09 R03 PR-7: `before` imleç satırı kiracı + müvekkil süzgeciyle okunur.
+      findFirst: jest.fn().mockResolvedValue(over.cursorResult === undefined ? null : over.cursorResult),
       findMany: jest.fn().mockResolvedValue(over.findManyResult === undefined ? [BOUNDED_MESSAGE_ROW] : over.findManyResult),
       create: jest.fn().mockResolvedValue(over.createResult === undefined ? BOUNDED_MESSAGE_ROW : over.createResult),
       count: jest.fn().mockResolvedValue(over.countResult === undefined ? 0 : over.countResult),
@@ -92,12 +102,14 @@ describe("PortalService.getMessages/sendMessageFromClient — CLIENT-P2-U03-I03 
     expect(call.select).toEqual(PORTAL_MESSAGE_CLIENT_SELECT_SHAPE);
   });
 
+  // F09 R03 PR-7 (tercih 12) — bilinçli güncelleme: seçim en yeni kayıtlardır (eski beklenti: { createdAt: "asc" }).
   it("[2] getMessages() where/orderBy/take/select tam olarak onaylı şekildedir", async () => {
     const { svc, prisma } = buildService();
     await svc.getMessages(CLIENT_ID, TENANT_ID, 25);
     const call = prisma.portalMessage.findMany.mock.calls[0][0];
     expect(call.where).toEqual({ clientId: CLIENT_ID, tenantId: TENANT_ID });
-    expect(call.orderBy).toEqual({ createdAt: "asc" });
+    expect(call.orderBy).toEqual(NEWEST_FIRST_ORDER);
+    expect(prisma.portalMessage.findFirst).not.toHaveBeenCalled();
     expect(call.take).toBe(25);
     expect(call.select).toEqual(PORTAL_MESSAGE_CLIENT_SELECT_SHAPE);
   });
@@ -235,7 +247,8 @@ describe("PortalService.getMessages/sendMessageFromClient — CLIENT-P2-U03-I03 
     });
     const call = prisma.portalMessage.findMany.mock.calls[0][0];
     expect(call.where).toEqual({ clientId: CLIENT_ID, tenantId: TENANT_ID });
-    expect(call.orderBy).toEqual({ createdAt: "asc" });
+    // F09 R03 PR-7 (tercih 12) — bilinçli güncelleme: büro listesi de en yeni kayıtları seçer.
+    expect(call.orderBy).toEqual(NEWEST_FIRST_ORDER);
     expect(call.take).toBe(50);
     expect(call.select).toEqual(PORTAL_MESSAGE_STAFF_SELECT_SHAPE);
     expect(call.select).not.toHaveProperty("senderId");
@@ -333,5 +346,80 @@ describe("F09 R03 PR-6 — mesaj metni doğrulaması ve tercih 11 (servis düzey
       expect(await errors({ content: "Merhaba" })).toEqual([]);
       expect(await errors({ content: "x".repeat(PORTAL_MESSAGE_MAX_LENGTH), caseId: "case-1" })).toEqual([]);
     });
+  });
+});
+
+describe("F09 R03 PR-7 — en yeni sayfa ve `before` sayfalaması (servis düzeyi)", () => {
+  const row = (id: string, at: string) => ({ ...BOUNDED_MESSAGE_ROW, id, createdAt: new Date(at) });
+  const NEWEST_FIRST = [row("msg-3", "2026-01-03"), row("msg-2", "2026-01-02"), row("msg-1", "2026-01-01")];
+  const CURSOR = { id: "msg-9", createdAt: new Date("2026-02-01T10:00:00.000Z") };
+  const CURSOR_WHERE = {
+    clientId: CLIENT_ID, tenantId: TENANT_ID,
+    OR: [{ createdAt: { lt: CURSOR.createdAt } }, { createdAt: CURSOR.createdAt, id: { lt: CURSOR.id } }],
+  };
+
+  it("[27] iki liste de azalan seçilen sayfayı ARTAN (eski → yeni) döndürür", async () => {
+    const client = buildService({ findManyResult: [...NEWEST_FIRST] });
+    expect((await client.svc.getMessages(CLIENT_ID, TENANT_ID) as any[]).map(m => m.id)).toEqual(["msg-1", "msg-2", "msg-3"]);
+    const staff = buildService({ findManyResult: [...NEWEST_FIRST] });
+    expect((await staff.svc.getClientMessages(CLIENT_ID, TENANT_ID)).messages.map((m: any) => m.id)).toEqual(["msg-1", "msg-2", "msg-3"]);
+  });
+
+  it("[28] before: imleç kiracı + müvekkil süzgeciyle okunur; sayfa anahtar kümesiyle (createdAt, id) sınırlanır", async () => {
+    for (const read of [
+      (svc: PortalService) => svc.getMessages(CLIENT_ID, TENANT_ID, undefined, CURSOR.id),
+      (svc: PortalService) => svc.getClientMessages(CLIENT_ID, TENANT_ID, undefined, CURSOR.id),
+    ]) {
+      const { svc, prisma } = buildService({ cursorResult: CURSOR });
+      await read(svc);
+      expect(prisma.portalMessage.findFirst).toHaveBeenCalledWith({
+        where: { id: CURSOR.id, clientId: CLIENT_ID, tenantId: TENANT_ID }, select: { id: true, createdAt: true },
+      });
+      const call = prisma.portalMessage.findMany.mock.calls[0][0];
+      expect(call.where).toEqual(CURSOR_WHERE);
+      expect(call.orderBy).toEqual(NEWEST_FIRST_ORDER);
+      expect(call.take).toBe(50);
+      expect(call).not.toHaveProperty("cursor");
+      expect(call).not.toHaveProperty("skip");
+    }
+  });
+
+  it("[29] before bulunamazsa (başka müvekkil / kiracı / yok) 404; sayfa sorgusu ÇALIŞMAZ", async () => {
+    const client = buildService({ cursorResult: null });
+    await expect(client.svc.getMessages(CLIENT_ID, TENANT_ID, undefined, "msg-x")).rejects.toMatchObject({ status: 404 });
+    expect(client.prisma.portalMessage.findMany).not.toHaveBeenCalled();
+    const staff = buildService({ cursorResult: null });
+    await expect(staff.svc.getClientMessages(CLIENT_ID, TENANT_ID, undefined, "msg-x")).rejects.toMatchObject({ status: 404 });
+    expect(staff.prisma.portalMessage.findMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["null", null], ["boş metin", ""], ["yalnız boşluk", " \t"], ["201 karakter", "x".repeat(201)], ["sayı", 7],
+    ["dizi", ["a", "b"]], ["ORM biçimli nesne", { not: "x" }],
+  ] as Array<[string, unknown]>)("[30] geçersiz before (%s) → 400; hiçbir mesaj sorgusu ÇALIŞMAZ", async (_label, before) => {
+    const client = buildService();
+    await expect(client.svc.getMessages(CLIENT_ID, TENANT_ID, undefined, before)).rejects.toMatchObject({ status: 400 });
+    const staff = buildService();
+    await expect(staff.svc.getClientMessages(CLIENT_ID, TENANT_ID, undefined, before)).rejects.toMatchObject({ status: 400 });
+    for (const { prisma } of [client, staff]) {
+      expect(prisma.portalMessage.findFirst).not.toHaveBeenCalled();
+      expect(prisma.portalMessage.findMany).not.toHaveBeenCalled();
+    }
+  });
+
+  it("[31] büro listesinde müvekkil bulunamazsa 404 imleç okumasından ÖNCE verilir", async () => {
+    const { svc, prisma } = buildService({ clientFindFirstResult: null, cursorResult: CURSOR });
+    await expect(svc.getClientMessages(CLIENT_ID, TENANT_ID, undefined, CURSOR.id)).rejects.toMatchObject({ status: 404 });
+    expect(prisma.portalMessage.findFirst).not.toHaveBeenCalled();
+    expect(prisma.portalMessage.findMany).not.toHaveBeenCalled();
+  });
+
+  it("[32] listeleme (before ile de) hiçbir şey yazmaz (4d: okundu yalnız açılışta)", async () => {
+    const { svc, prisma } = buildService({ cursorResult: CURSOR });
+    await svc.getMessages(CLIENT_ID, TENANT_ID, undefined, CURSOR.id);
+    await svc.getClientMessages(CLIENT_ID, TENANT_ID, undefined, CURSOR.id);
+    expect(prisma.portalMessage.updateMany).not.toHaveBeenCalled();
+    expect(prisma.portalMessage.create).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 });

@@ -17,7 +17,7 @@ import * as path from 'path';
 import { PortalService } from '../portal.service';
 
 function buildService(configMap: Record<string, string | undefined>) {
-  const user = { id: 'PU1', email: 'muvekkil@example.com', client: { tenant: { lifecycle: 'ACTIVE' } } };
+  const user = { id: 'PU1', email: 'muvekkil@example.com', client: { isActive: true, tenant: { lifecycle: 'ACTIVE' } } };
   const prisma = {
     $queryRaw: jest.fn().mockResolvedValue([user]),
     clientPortalUser: {

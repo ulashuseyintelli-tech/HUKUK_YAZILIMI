@@ -266,6 +266,7 @@ src/modules/expense-request/expense-calculator.spec.ts
 src/modules/expense-request/expense-payment-reversal-contract.service.spec.ts
 src/modules/expense-request/expense-payment-reversal-runtime.service.spec.ts
 src/modules/expense-request/expense-request.spec.ts
+src/modules/expense-request/__tests__/expense-payment-remaining-lock.spec.ts
 #   Masraf kapisi (ExpenseGateService) ve paket hesabi (CostPackageService.computeExpenseRequest) — buro (tenant) siniri,
 #     saf birim (DB yok): dosya sahipligi dosya kimligi + cagiranin burosu ile TEK sorguda aranir, bulunamazsa "Takip
 #     bulunamadi" ve talep / paket okunmaz; bos ya da metin olmayan buro / dosya kimliginde sorguya HIC gidilmez (Prisma

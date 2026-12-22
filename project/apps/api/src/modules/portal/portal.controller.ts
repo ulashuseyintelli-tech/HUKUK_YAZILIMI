@@ -30,7 +30,7 @@ import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { PortalLoginRateLimitGuard } from "../auth/guards/login-rate-limit.guard";
 import { CredentialRecoveryRateLimitGuard } from "../auth/guards/credential-recovery-rate-limit.guard";
-import { PortalChangePasswordDto, PortalResetPasswordDto } from "./dto/portal-password.dto";
+import { PortalChangePasswordDto, PortalCreateUserDto, PortalResetPasswordDto } from "./dto/portal-password.dto";
 import { PortalSendMessageDto } from "./dto/portal-message.dto";
 
 // Dosya yükleme ayarları
@@ -208,7 +208,7 @@ export class PortalController {
   @UseGuards(JwtAuthGuard)
   async createPortalUser(
     @Request() req: any,
-    @Body() body: { clientId: string; email: string; password: string }
+    @Body() body: PortalCreateUserDto
   ) {
     return this.portalService.createPortalUser(
       body.clientId,
@@ -432,13 +432,14 @@ export class PortalController {
   // ==================== MESAJLAŞMA ENDPOINTS ====================
 
   /**
-   * Mesajlarımı getir (müvekkil)
+   * Mesajlarımı getir (müvekkil) — en yeni sayfa; `?before=<mesajId>` o mesajdan eski sayfayı okur (F09 R03 PR-7).
+   * Sayfa boyu sunucuda sabittir; istemciden limit kabul edilmez.
    * GET /api/portal/messages
    */
   @Get("messages")
   @UseGuards(PortalAuthGuard)
-  async getMessages(@Request() req: any) {
-    return this.portalService.getMessages(req.portalUser.clientId, req.portalUser.tenantId);
+  async getMessages(@Request() req: any, @Query("before") before?: unknown) {
+    return this.portalService.getMessages(req.portalUser.clientId, req.portalUser.tenantId, undefined, before);
   }
 
   /**
@@ -492,13 +493,13 @@ export class PortalController {
   }
 
   /**
-   * Müvekkil mesajlarını getir (büro)
+   * Müvekkil mesajlarını getir (büro) — en yeni sayfa; `?before=<mesajId>` eski sayfayı okur (F09 R03 PR-7).
    * GET /api/portal/admin/messages/:clientId
    */
   @Get("admin/messages/:clientId")
   @UseGuards(JwtAuthGuard)
-  async getClientMessages(@Param("clientId") clientId: string, @Request() req: any) {
-    return this.portalService.getClientMessages(clientId, req.user.tenantId);
+  async getClientMessages(@Param("clientId") clientId: string, @Request() req: any, @Query("before") before?: unknown) {
+    return this.portalService.getClientMessages(clientId, req.user.tenantId, undefined, before);
   }
 
   /** Explicit recipient open; listing the conversation does not acknowledge it. */

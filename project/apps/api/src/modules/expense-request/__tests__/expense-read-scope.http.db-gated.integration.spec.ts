@@ -302,7 +302,10 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
 
     // F06 R03 PR-3: `POST :id/remind` kaldırıldı; aynı iddia hâlâ var olan yazım ucuyla (gerekçeli iptal) ölçülür. Her bayrak
     // durumu için ayrı, bu teste özgü talep kullanılır (dünyanın T-c5 talebi değişmez).
-    it("yazım / işlem yolları kapsama bağlanmadı: kapsam dışı aktörün iptal işlemi bayrakla değişmez", async () => {
+    // F07 R03 PR-1 (§3.12): iptal artık okuma kapsamına bağlıdır. Bu testin eski beklentisi ("bayrakla değişmez": bayrak açıkken
+    // kapsam dışı aktör iptal edebilir) kapatılan açığı sabitliyordu; bayrak açık beklentisi 404 + talep değişmez oldu.
+    // Bayrak kapalı davranışı aynıdır. Ödeme / alındı / iptal matrisi: expense-payment-remaining.http.db-gated.integration.spec.ts.
+    it("iptal bayrak açıkken okuma kapsamına bağlıdır: kapsam dışı aktör var olmayan taleple aynı 404'ü alır; bayrak kapalıyken davranış değişmez", async () => {
       const mk = async () =>
         (await db.expenseRequest.create({ data: { tenantId: w.tA, caseId: w.c.c5, clientId: client[w.tA], totalAmount: 111, createdById: w.u.admin, status: "SENT" } as never })).id;
       const [offId, onId] = [await mk(), await mk()];
@@ -315,10 +318,9 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
         flag.on();
         const after = await http.post(w.u.nobody, `/expense-requests/${onId}/cancel`, { reason });
         expect([before.status, before.body.status]).toEqual([201, "CANCELLED"]);
-        expect([after.status, after.body.status]).toEqual([before.status, before.body.status]);
-        expect(after.body).not.toEqual(REQ_NOT_FOUND);
-        const rows = await db.expenseRequest.findMany({ where: { id: { in: [offId, onId] } }, select: { status: true } });
-        expect(rows.map((x) => x.status)).toEqual(["CANCELLED", "CANCELLED"]);
+        expect([after.status, after.body]).toEqual([404, REQ_NOT_FOUND]);
+        const rows = await db.expenseRequest.findMany({ where: { id: { in: [offId, onId] } }, select: { id: true, status: true } });
+        expect(rows.map((x) => [x.id === offId ? "off" : "on", x.status]).sort()).toEqual([["off", "CANCELLED"], ["on", "SENT"]]);
         // kaldırılan uç: rota yok (404, `:id` gövdesi değil); dünyanın talebi değişmez
         const removed = await http.post(w.u.nobody, `/expense-requests/${req.c5}/remind`, {});
         expect([removed.status, removed.body]).not.toEqual([404, REQ_NOT_FOUND]);

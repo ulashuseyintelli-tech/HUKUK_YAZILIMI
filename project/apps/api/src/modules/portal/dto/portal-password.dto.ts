@@ -24,6 +24,23 @@ export class PortalResetPasswordDto {
   password: string;
 }
 
+/**
+ * F09 R03 tercih 10 — büronun portal hesabı AÇMA / YENİDEN AÇMA gövdesi. İlk parola, sıfırlama ve değiştirme ile AYNI tek
+ * tanıma (`PORTAL_PASSWORD_MIN_LENGTH`) tabidir. Önceden gövde satır içi tipti; global ValidationPipe hiç doğrulamıyordu
+ * (boş parola dahi kabul ediliyordu). Servis aynı kuralı ayrıca uygular (`createPortalUser`).
+ */
+export class PortalCreateUserDto {
+  @IsString({ message: "Müvekkil, e-posta ve şifre alanları gerekli" })
+  clientId: string;
+
+  @IsString({ message: "Müvekkil, e-posta ve şifre alanları gerekli" })
+  email: string;
+
+  @IsString({ message: `Şifre en az ${PORTAL_PASSWORD_MIN_LENGTH} karakter olmalıdır` })
+  @MinLength(PORTAL_PASSWORD_MIN_LENGTH, { message: `Şifre en az ${PORTAL_PASSWORD_MIN_LENGTH} karakter olmalıdır` })
+  password: string;
+}
+
 export class PortalChangePasswordDto {
   @IsString({ message: "Mevcut şifre gerekli" })
   @IsNotEmpty({ message: "Mevcut şifre gerekli" })

@@ -70,6 +70,7 @@ import {
   readAutomationExpenseSetMarker,
 } from './automatic-stage-expense-set';
 import { fingerprintDueDate, manualExpenseRequestFingerprint, packageExpenseRequestFingerprint } from './user-expense-idempotency';
+import { clientOffsetLockKey } from '@/modules/client-settlement/expense-remaining-lock';
 
 const OPENING_EXPENSE_ALREADY_CREATED = 'Bu takip için açılış masrafları zaten oluşturulmuş';
 
@@ -245,7 +246,9 @@ export class ExpenseRequestService {
 
   /**
    * S2 — tek masraf talebi OKUMASI: kapsam dışı talep var olmayan taleple AYNI 404'ü alır (içerik üretilmeden önce).
-   * Yazım / işlem yolları `findOne` kullanmayı sürdürür; mevcut işlem yetkileri değişmez.
+   * F07 R03 PR-1 (§3.12): ödeme kaydı (alındı işaretleme dahil) ve iptal de bu kapıyı YAZIM kapısı olarak kullanır;
+   * kapsam dışı aktör bu işlemlerde de aynı 404'ü alır, hiçbir kayıt yazılmaz. Buradaki kural değişirse o üç işlem de
+   * etkilenir. Diğer yazım / işlem yolları `findOne` kullanmayı sürdürür.
    */
   async assertRequestVisible(tenantId: string, id: string, actorUserId?: string): Promise<void> {
     const scope = await this.viewScopeWhere(tenantId, actorUserId);
@@ -595,6 +598,27 @@ export class ExpenseRequestService {
     return request;
   }
 
+  /**
+   * F07 R03 PR-1 — "kalan" üzerinde karar veren komutların (ödeme, iptal) kilit sırası: ORTAK kalan kilidi → talep satırı.
+   * Ortak kilit, mahsup (ClientOffsetService), masraf iadesi (DispositionPostingService) ve iade ters kaydının
+   * (CollectionReversalService) aldığı kilidin BİREBİR aynısıdır: aynı `clientOffsetLockKey` yardımcısı ve aynı
+   * `pg_advisory_xact_lock(hashtext(...))` çağrısı (`hashtextextended` AYRI bir kilit üretir, burada kullanılmaz).
+   * Kilit öncesi okuma yalnız kilit anahtarı girdilerini (müvekkil, para birimi) verir; karar verisi kilit altında
+   * yeniden okunan satırdır. Girdiler kilitli satırla uyuşmuyorsa yanlış kilit altında karar verilmez (409).
+   * Client-settlement talep satırını kilitlemediği için ortak kilit → satır sırası döngü kurmaz.
+   * Callers: recordPayment (markAsReceived dahil), cancel.
+   */
+  private async findRemainingLockedRequest(tx: Prisma.TransactionClient, tenantId: string, id: string) {
+    const probe = await tx.expenseRequest.findFirst({ where: { id, tenantId }, select: { clientId: true, currency: true } });
+    if (!probe) throw new NotFoundException('Masraf talebi bulunamadı');
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${clientOffsetLockKey(tenantId, probe.clientId, probe.currency)}))`;
+    const request = await this.findLockedRequest(tx, tenantId, id);
+    if (request.clientId !== probe.clientId || request.currency !== probe.currency) {
+      throw new ConflictException({ code: 'EXPENSE_REMAINING_LOCK_TARGET_CHANGED', message: 'Talebin müvekkili ya da para birimi işlem sırasında değişti; işlemi yeniden deneyin' });
+    }
+    return request;
+  }
+
   async update(tenantId: string, id: string, dto: UpdateExpenseRequestDto) {
     // Caller: ExpenseRequestController.update (PUT); metadata only, financial echoes may be unchanged.
     if (!dto || typeof dto !== 'object' || Array.isArray(dto)) throw new BadRequestException('Güncelleme girdisi geçersiz');
@@ -641,10 +665,17 @@ export class ExpenseRequestService {
     if (typeof reason !== 'string' || !reason.trim()) throw new BadRequestException('İptal gerekçesi zorunludur');
     if (typeof actorUserId !== 'string' || !actorUserId.trim()) throw new ForbiddenException('İptal işlemi için doğrulanmış aktör gereklidir');
     const cancellationReason = reason.trim();
+    // F07 R03 PR-1 (§3.12): mevcut masraf görünüm bayrağı açıkken iptal de okuma kapsamına bağlıdır; kapsam dışı talep var
+    // olmayan taleple aynı 404'ü alır (yazım yok). Bayrak kapalıyken ek sorgu yoktur; roller değişmez.
+    await this.assertRequestVisible(tenantId, id, actorUserId);
     return this.prisma.$transaction(async tx => {
-      const existing = await this.findLockedRequest(tx, tenantId, id);
+      const existing = await this.findRemainingLockedRequest(tx, tenantId, id);
       const actor = await tx.user.findFirst({ where: { id: actorUserId, tenantId, isActive: true }, select: { id: true, role: true } });
       if (!actor || isOfficeWriteDeniedForRole(actor.role)) throw new ForbiddenException('Masraf talebi iptaline izin yok');
+      // §3.3: avukatın karşıladığı talebin oluşturma kredisinin akıbeti (K5) karara bağlanana kadar iptal edilmez.
+      if (existing.status === 'LAWYER_PAID') {
+        throw new ConflictException({ code: 'EXPENSE_CANCEL_LAWYER_PAID_BLOCKED', message: 'Avukatın karşıladığı masraf talebi bu işlemle iptal edilemez' });
+      }
       if (['RECEIVED', 'PAID', 'PARTIAL'].includes(existing.status) || new Prisma.Decimal(existing.paidTotal).gt(0)) {
         throw new BadRequestException('Ödeme alınmış talepler iptal edilemez');
       }
@@ -654,6 +685,16 @@ export class ExpenseRequestService {
         if (existing.responseNotes !== cancellationReason) throw new ConflictException('İlk iptal gerekçesi değiştirilemez');
         return existing;
       }
+      // §3.2: ters çevrilmemiş mahsup ya da iade uygulaması varken iptal reddedilir; otomatik ters kayıt oluşturulmaz.
+      // Ters kayıtlar ayrı ve tam tutarlı satırlardır → etkin tutar = Σ APPLY − Σ REVERSAL (ortak kilit altında okunur).
+      const activeOffset = await this.activeApplicationAmount(tx.clientOffset, tenantId, existing.id);
+      if (activeOffset.gt(0)) {
+        throw new ConflictException({ code: 'EXPENSE_CANCEL_ACTIVE_OFFSET', message: 'Talebe uygulanmış, ters çevrilmemiş mahsup var; önce mahsup ters çevrilmelidir' });
+      }
+      const activeReimbursement = await this.activeApplicationAmount(tx.collectionDispositionExpenseApplication, tenantId, existing.id);
+      if (activeReimbursement.gt(0)) {
+        throw new ConflictException({ code: 'EXPENSE_CANCEL_ACTIVE_REIMBURSEMENT', message: 'Talebe uygulanmış, ters çevrilmemiş masraf iadesi var; önce iade ters çevrilmelidir' });
+      }
       const cancelled = await tx.expenseRequest.update({ where: { id }, data: { status: 'CANCELLED', responseNotes: cancellationReason } });
       await tx.expenseAuditLog.create({ data: {
         expenseRequestId: existing.id, action: 'CANCELLED', userId: actor.id,
@@ -661,6 +702,17 @@ export class ExpenseRequestService {
       } });
       return cancelled;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+  }
+
+  /** Caller: cancel. Bir masraf talebine uygulanmış ve ters çevrilmemiş tutar (mahsup ya da iade uygulaması tablosu). */
+  private async activeApplicationAmount(
+    table: { aggregate(args: { _sum: { amount: true }; where: { tenantId: string; expenseRequestId: string; kind: 'APPLY' | 'REVERSAL' } }): Promise<{ _sum: { amount: Prisma.Decimal | null } }> },
+    tenantId: string,
+    expenseRequestId: string,
+  ): Promise<Prisma.Decimal> {
+    const applied = await table.aggregate({ _sum: { amount: true }, where: { tenantId, expenseRequestId, kind: 'APPLY' } });
+    const reversed = await table.aggregate({ _sum: { amount: true }, where: { tenantId, expenseRequestId, kind: 'REVERSAL' } });
+    return new Prisma.Decimal(applied._sum.amount ?? 0).minus(reversed._sum.amount ?? 0);
   }
 
   /**
@@ -1653,6 +1705,11 @@ export class ExpenseRequestService {
   async recordPayment(tenantId: string, requestId: string, payment: PaymentInput, userId: string) {
     // Callers: ExpenseRequestController.recordPayment; markAsReceived legacy alias (same CPE command).
     const command = normalizeExpensePayment(tenantId, requestId, userId, payment);
+    // F07 R03 PR-1 (§3.12): mevcut masraf görünüm bayrağı açıkken ödeme / alındı da okuma kapsamına bağlıdır; kapsam dışı
+    // talep var olmayan taleple aynı 404'ü alır (yazım yok). Bayrak kapalıyken ek sorgu yoktur; roller değişmez.
+    await this.assertRequestVisible(tenantId, requestId, userId);
+    // Bu ödemeden SONRAKİ ortak kalan (işlem içinde, kilit altında hesaplanır); kısmi ödeme e-postası bunu kullanır.
+    let remainingAfterPayment: Prisma.Decimal | null = null;
     const responseInclude = {
       case: { select: { id: true, fileNumber: true } },
       client: { select: { id: true, name: true } },
@@ -1661,7 +1718,8 @@ export class ExpenseRequestService {
     const result = await this.prisma.$transaction(async (tx) => {
       const keyLock = `expense-payment-key:${tenantId}:${command.idempotencyKey}`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${keyLock}, 0))`;
-      const request = await this.findLockedRequest(tx, tenantId, requestId);
+      // Sıra: ödeme anahtarı → ortak kalan kilidi (mahsup / iade ile aynı) → talep satırı.
+      const request = await this.findRemainingLockedRequest(tx, tenantId, requestId);
       if (request.status === 'CANCELLED') {
         throw new ConflictException({ code: 'EXPENSE_PAYMENT_PARENT_CANCELLED', message: 'İptal edilmiş talebe ödeme kaydedilemez' });
       }
@@ -1693,6 +1751,10 @@ export class ExpenseRequestService {
         return { updated: updated!, request, replayed: true, paymentId: previousPayment.id };
       }
 
+      // §3.3: avukatın karşıladığı talebe ödeme yazılmaz (avansa ikinci kredi oluşmaz); K5 kararına kadar 409.
+      if (request.status === 'LAWYER_PAID') {
+        throw new ConflictException({ code: 'EXPENSE_PAYMENT_LAWYER_PAID_BLOCKED', message: 'Avukatın karşıladığı masraf talebine ödeme kaydedilemez' });
+      }
       // Historical receive-only rows are not silently converted or credited a second time.
       if (request.status === 'RECEIVED') {
         throw new ConflictException({ code: 'EXPENSE_PAYMENT_LEGACY_RECEIPT_REQUIRES_RECONCILIATION', message: 'Eski alındı kaydı otomatik olarak yeni ödemeye dönüştürülemez' });
@@ -1707,10 +1769,17 @@ export class ExpenseRequestService {
       if (typeof request.currency !== 'string' || request.currency.length === 0) {
         throw new ConflictException({ code: 'EXPENSE_PAYMENT_CURRENCY_MISSING', message: 'Talep para birimi açıkça belirtilmelidir' });
       }
+      // §3.1: tavan ortak kalan hesabıdır (toplam − ödenen − net mahsup − net iade), ortak kilit altında okunur.
+      // Mahsup ya da iadeyle kapanmış talepte kalan sıfırdır → her yeni ödeme aynı 400 ile reddedilir.
+      const remaining = await (this.settlementRead ?? new ClientSettlementReadService(this.prisma))
+        .computeExpenseRemaining(tx, tenantId, request.id, total, paid);
       const newPaid = paid.plus(command.amount);
-      if (newPaid.gt(total)) {
-        throw new BadRequestException(`Ödeme tutarı kalan tutarı aşıyor. Kalan: ${total.minus(paid).toFixed(2)} ${request.currency}`);
+      if (command.amount.gt(remaining) || newPaid.gt(total)) {
+        const shown = remaining.isNegative() ? new Prisma.Decimal(0) : remaining;
+        throw new BadRequestException(`Ödeme tutarı kalan tutarı aşıyor. Kalan: ${shown.toFixed(2)} ${request.currency}`);
       }
+      remainingAfterPayment = remaining.minus(command.amount);
+      // Statü kuralı değişmedi: PAID yalnız DOĞRUDAN ödenen toplam = talep toplamı iken (mahsup / iade nakit ödemeye eklenmez).
       const newStatus: ExpenseRequestStatus = newPaid.eq(total) ? 'PAID' : 'PARTIAL';
       const createdPayment = await tx.expensePayment.create({
         data: {
@@ -1768,7 +1837,7 @@ export class ExpenseRequestService {
     if (!result.replayed) {
       await this.notifyPayment(tenantId, userId, result.request.clientId, result.request.caseId,
         result.updated.status, command.amount.toNumber(), Number(result.updated.paidTotal),
-        Number(result.request.totalAmount), result.paymentId, result.request.currency);
+        Number(result.request.totalAmount), result.paymentId, result.request.currency, remainingAfterPayment);
       this.logger.log(`Payment recorded for expense ${requestId}: ${command.amount.toFixed(2)} ${result.request.currency}`);
     }
     return { ...result.updated, idempotentReplay: result.replayed };
@@ -2129,6 +2198,8 @@ export class ExpenseRequestService {
     totalAmount: number,
     paymentId: string | null,
     currency: string,
+    // F07 R03 PR-1: ödeme işleminde kilit altında hesaplanan ortak kalan (mahsup ve iade düşülmüş). Yoksa eski hesap.
+    canonicalRemaining?: Prisma.Decimal | null,
   ): Promise<void> {
     if (newStatus !== 'PAID' && newStatus !== 'PARTIAL') return; // yalnız PAID/PARTIAL
     if (!paymentId) return;
@@ -2164,7 +2235,7 @@ export class ExpenseRequestService {
       const templateCode = newStatus === 'PAID' ? 'PAYMENT_RECEIVED' : 'PARTIAL_PAYMENT_BALANCE';
       if (newStatus === 'PARTIAL') {
         tokens.paidAmount = paymentAmount.toFixed(2); // bu ödeme (m35-2)
-        tokens.remainingAmount = new Prisma.Decimal(totalAmount).minus(newPaidTotal).toFixed(2);
+        tokens.remainingAmount = (canonicalRemaining ?? new Prisma.Decimal(totalAmount).minus(newPaidTotal)).toFixed(2);
       }
 
       await this.dispatcher.dispatch(tenantId, userId, {
