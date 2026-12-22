@@ -69,7 +69,7 @@ function makeService(
       const id = where.details?.equals;
       return (id ? deliveries.has(id) : deliveries.size > 0) ? { action: 'EMAIL_SENT' } : null;
     }) },
-    task: { create: taskCreate },
+    task: { create: taskCreate, updateMany: jest.fn().mockResolvedValue({ count: 0 }), findFirst: jest.fn().mockResolvedValue(null) },
   };
   let serial: Promise<unknown> = Promise.resolve();
   const prisma: any = {
@@ -210,7 +210,8 @@ describe('C1-B05-A ExpenseNotificationService migration', () => {
     expect(reqUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'SENT' }) }));
     expect(auditCreate).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: 'EMAIL_SENT' }) }));
     // Geçiş TEK atomik koşullu güncelleme: kiracı + "zaten SENT değil" koşulu aynı sorguda
-    expect(reqUpdate).toHaveBeenCalledWith(expect.objectContaining({ where: { id: REQ, tenantId: TENANT, status: { notIn: ['PAID', 'PARTIAL', 'RECEIVED', 'CANCELLED'] } } }));
+    // F07 R03 PR-3: OVERDUE ve LAWYER_PAID de SENT ile ezilmez (koşul iki durum genişledi).
+    expect(reqUpdate).toHaveBeenCalledWith(expect.objectContaining({ where: { id: REQ, tenantId: TENANT, status: { notIn: ['PAID', 'PARTIAL', 'RECEIVED', 'CANCELLED', 'OVERDUE', 'LAWYER_PAID'] } } }));
     expect(taskCreate).toHaveBeenCalledTimes(1);
   });
 
@@ -255,7 +256,7 @@ describe('dispatch skipped — talep SENT yalnız mevcut bildirim satırı gerç
       { requestStatus: 'PENDING', notificationStatus: 'SENT' },
     );
     const res = await svc.sendExpenseRequest(TENANT, REQ, USER);
-    expect(res).toEqual({ success: true, notificationId: 'ex-1' });
+    expect(res).toEqual({ success: true, notificationId: 'ex-1', newlySent: false });
     expect(reqUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'SENT', sentVia: 'EMAIL' }) }));
     expect(emailSentAudits(auditCreate)).toHaveLength(1);
     expect(emailSentAudits(auditCreate)[0][0].data.details).toEqual({ via: 'dispatcher', notificationId: 'ex-1', reconciled: true });
@@ -345,7 +346,7 @@ describe('dispatch skipped — talep SENT yalnız mevcut bildirim satırı gerç
   it('dispatch sent → bildirim satırı OKUNMAZ (normal gönderim yolunda ek sorgu yok)', async () => {
     const { svc, notificationFindFirst } = makeService({ status: 'sent', notificationId: 'n-1' }, { notificationStatus: 'FAILED' });
     const res = await svc.sendExpenseRequest(TENANT, REQ, USER);
-    expect(res).toEqual({ success: true, notificationId: 'n-1' });
+    expect(res).toEqual({ success: true, notificationId: 'n-1', newlySent: true });
     expect(notificationFindFirst).not.toHaveBeenCalled();
   });
 
@@ -434,7 +435,7 @@ describe('dispatch skipped — talep SENT yalnız mevcut bildirim satırı gerç
       const { svc, row, clientNotification, dispatchSpy, reqUpdate, auditCreate, taskCreate } = machine('FAILED', 'ok');
       const res = await svc.sendExpenseRequest(TENANT, REQ, USER);
 
-      expect(res).toEqual({ success: true, notificationId: 'ex-1' });
+      expect(res).toEqual({ success: true, notificationId: 'ex-1', newlySent: true });
       expect(dispatchSpy).toHaveBeenCalledTimes(2);
       expect(dispatchSpy.mock.calls[0][2]).not.toHaveProperty('force');
       expect(dispatchSpy.mock.calls[1][2]).toMatchObject({ force: true, dedupeKey: DEDUPE_KEY, templateCode: 'EXPENSE_REQUEST' });
@@ -519,8 +520,8 @@ describe('dispatch skipped — talep SENT yalnız mevcut bildirim satırı gerç
         svc.sendExpenseRequest(TENANT, REQ, USER),
       ]);
 
-      expect(a).toEqual({ success: true, notificationId: 'ex-1' });
-      expect(b).toEqual({ success: true, notificationId: 'ex-1' });
+      expect(a).toEqual({ success: true, notificationId: 'ex-1', newlySent: false });
+      expect(b).toEqual({ success: true, notificationId: 'ex-1', newlySent: false });
       expect(clientNotification.sendEmail).not.toHaveBeenCalled();
       expect(reqUpdate).toHaveBeenCalledTimes(1); // parent lock + recorded notification skips the second write
       expect(emailSentAudits(auditCreate)).toHaveLength(1); // yalnız count=1 olan yazar
@@ -542,7 +543,7 @@ describe('dispatch skipped — talep SENT yalnız mevcut bildirim satırı gerç
 
       await expect(dispatchSpy.mock.results[0].value).resolves.toEqual({ status: 'skipped', notificationId: 'ex-1', dedupeKey: DEDUPE_KEY });
       expect(clientNotification.sendEmail).not.toHaveBeenCalled();
-      expect(res).toEqual({ success: true, notificationId: 'ex-1' });
+      expect(res).toEqual({ success: true, notificationId: 'ex-1', newlySent: false });
       expect(reqUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'SENT' }) }));
       expect(emailSentAudits(auditCreate)).toHaveLength(1);
       expect(taskCreate).toHaveBeenCalledTimes(1);

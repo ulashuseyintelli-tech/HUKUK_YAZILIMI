@@ -9,7 +9,7 @@ import { ExpenseGateService } from '../expense-gate.service';
 
 const D = (n: number) => new Prisma.Decimal(n);
 const FLAG = 'EXPENSE_REMAINING_GATE_ENABLED';
-const OPEN_STATUSES = { in: ['PENDING', 'SENT', 'REMINDED', 'PARTIAL'] };
+const OPEN_STATUSES = { in: ['PENDING', 'SENT', 'REMINDED', 'PARTIAL', 'OVERDUE'] }; // F07 R03 PR-2: OVERDUE de aday
 
 function makeService(opts: { caseInTenant?: boolean } = {}) {
   const prisma = {

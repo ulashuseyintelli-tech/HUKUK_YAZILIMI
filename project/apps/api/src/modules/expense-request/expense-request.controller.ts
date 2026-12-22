@@ -213,6 +213,22 @@ export class ExpenseRequestController {
   }
 
   /**
+   * Dağıtım kararındaki masraf iadesi satırına bağlanabilecek masraf talepleri (salt okuma; sunucu taraflı seçici) — F06 R03 PR-4.
+   * GET /expense-requests/case/:caseId/reimbursable?currency=<ISO>&caseClientId=<CaseClient.id>
+   * `currency` zorunludur; `caseClientId` isteğe bağlıdır (verilirse bu dosyanın ALACAKLI / ORTAK_ALACAKLI kaydı olmalıdır).
+   */
+  @Get('case/:caseId/reimbursable')
+  async getReimbursableExpenses(
+    @Req() req: AuthRequest,
+    @Param('caseId') caseId: string,
+    @Query('currency') currency?: string,
+    @Query('caseClientId') caseClientId?: string,
+  ) {
+    await this.service.assertCaseExpensesVisible(req.user.tenantId, caseId, req.user.id); // S2: kapsam dışı / başka büro dosyası = 404
+    return this.service.listReimbursableExpensesForCase(req.user.tenantId, caseId, currency, caseClientId);
+  }
+
+  /**
    * Aşama bazlı masraf seti oluştur
    * POST /expense-requests/case/:caseId/stage/:stageCode
    *
@@ -370,6 +386,8 @@ export class ExpenseRequestController {
    */
   @Post(':id/send-email')
   async sendExpenseEmail(@Req() req: AuthRequest, @Param('id') id: string) {
+    // F07 R03 PR-3: aktör / görünüm kapsamı bütün gönderim kapılarından ÖNCE; kapsam dışı = var olmayan talep (404), iz yok.
+    await this.service.assertSendActorScope(req.user.tenantId, id, req.user.id);
     return this.service.sendExpenseEmailWithOutcome(req.user.tenantId, id, req.user.id);
   }
 
@@ -379,6 +397,8 @@ export class ExpenseRequestController {
    */
   @Post(':id/send-reminder')
   async sendReminder(@Req() req: AuthRequest, @Param('id') id: string) {
+    // F07 R03 PR-3: aktör / görünüm kapsamı hatırlatmanın bütün kapılarından ÖNCE (bkz. send-email).
+    await this.service.assertSendActorScope(req.user.tenantId, id, req.user.id);
     return this.notificationService.sendReminder(req.user.tenantId, id, req.user.id);
   }
 
@@ -388,6 +408,9 @@ export class ExpenseRequestController {
    */
   @Post(':id/create-overdue-task')
   async createOverdueTask(@Req() req: AuthRequest, @Param('id') id: string) {
+    // F07 R03 PR-2 (§3.12): mevcut masraf görünüm bayrağı açıkken gecikme işaretleme de okuma kapsamına bağlıdır; kapsam
+    // dışı talep var olmayan taleple aynı 404'ü alır (yazım yok). Bayrak kapalıyken ek sorgu yoktur; roller değişmez.
+    await this.service.assertRequestVisible(req.user.tenantId, id, req.user.id);
     return this.notificationService.createOverdueTask(req.user.tenantId, id, req.user.id);
   }
 

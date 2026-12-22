@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { api, ClientInfoRequestDTO, UyapQueryDTO } from '@/lib/api';
 import { toActionErrorMessage } from '@/lib/action-error';
+import { describeClientInfoRequestSendFailure } from '@/lib/api/address-discovery';
 import { ClientInfoRequestModal } from './modals/ClientInfoRequestModal';
 import { UyapQueryModal } from './modals/UyapQueryModal';
 import { UyapQueryResponseModal } from './modals/UyapQueryResponseModal';
@@ -89,6 +90,10 @@ export function AddressResearchWidget({
   const [selectedUyapQuery, setSelectedUyapQuery] = useState<UyapQueryDTO | null>(null);
   
   const [sendingEmail, setSendingEmail] = useState(false);
+  // F08 R03 PR-2: hızlı gönderim hatası satır içinde gösterilir.
+  const [quickEmailMessage, setQuickEmailMessage] = useState<string | null>(null);
+  const [quickEmailLocked, setQuickEmailLocked] = useState(false);
+  const [quickEmailSentTo, setQuickEmailSentTo] = useState<string | null>(null);
 
   /**
    * WSMR-A4k · UYDURMA ADRES İSTATİSTİĞİ KALDIRILDI.
@@ -192,25 +197,44 @@ export function AddressResearchWidget({
     onAddressAdded?.();
   };
 
+  // Talep penceresinden başarılı gönderim: eski hızlı gönderim uyarısı ekranda kalmasın.
+  const handleRequestSent = () => {
+    setQuickEmailMessage(null);
+    setQuickEmailLocked(false);
+    handleRefresh();
+  };
+
   // Müvekkile hızlı mail
   const handleQuickEmail = async () => {
-    if (readOnly) return;
-    if (!clientId || !clientEmail) {
+    if (readOnly || quickEmailLocked) return;
+    if (!clientId) {
       setClientModalOpen(true);
       return;
     }
     setSendingEmail(true);
+    setQuickEmailMessage(null);
+    setQuickEmailSentTo(null);
     try {
-      await api.createClientInfoRequest({
+      // F08 R03 PR-2 (§3.5): alıcı GÖNDERİLMEZ; sunucu otomatik yolla AYNI kanonik alıcıyı seçer
+      // (birincil e-posta satırı → e-posta satırı → müvekkil e-postası). Kullanılan adres
+      // yanıttan okunup kullanıcıya gösterilir.
+      const created = await api.createClientInfoRequest({
         caseId,
         clientId,
         debtorId,
-        emailTo: clientEmail,
       });
+      const sentTo = (created as { emailTo?: unknown } | null)?.emailTo;
+      setQuickEmailSentTo(typeof sentTo === 'string' ? sentTo : '');
       handleRefresh();
     } catch (error: any) {
-      console.error('Mail gönderilemedi:', error);
-      setClientModalOpen(true);
+      // F08 R03 PR-2: yeniden gönderim formu YALNIZ kesin başarısızlıkta açılır. Belirsiz sonuçta
+      // ya da "gönderildi ama kaydedilemedi" durumunda e-posta alıcıya ulaşmış olabilir; form
+      // kendiliğinden açılmaz, kullanıcıya ne olduğu söylenir.
+      const failure = describeClientInfoRequestSendFailure(error);
+      setQuickEmailMessage(failure.text);
+      // E-posta gitmiş olabilecekse hızlı düğme de kilitlenir (tek tıkla mükerrer gönderim olmasın).
+      if (failure.kind === 'indeterminate' || failure.kind === 'sent_not_recorded') setQuickEmailLocked(true);
+      if (failure.allowRetry) setClientModalOpen(true);
     } finally {
       setSendingEmail(false);
     }
@@ -282,9 +306,10 @@ export function AddressResearchWidget({
 
           <button
             onClick={handleQuickEmail}
-            disabled={sendingEmail || readOnly}
+            disabled={sendingEmail || readOnly || quickEmailLocked}
             className="flex items-center gap-1 px-2 py-1 rounded text-xs bg-blue-50 text-blue-700 hover:bg-blue-100 transition-colors disabled:opacity-50"
-            title="Müvekkile adres sor"
+            data-testid="quick-email-button"
+            title={quickEmailLocked ? 'Önceki gönderimin sonucu doğrulanmadan yeniden gönderilemez' : 'Müvekkile adres sor'}
           >
             {sendingEmail ? (
               <Loader2 className="h-3 w-3 animate-spin" />
@@ -293,6 +318,17 @@ export function AddressResearchWidget({
             )}
           </button>
         </div>
+
+        {quickEmailMessage && (
+          <p role="alert" data-testid="quick-email-message" className="mt-1 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-xs text-amber-900">
+            {quickEmailMessage}
+          </p>
+        )}
+        {quickEmailSentTo !== null && !quickEmailMessage && (
+          <p role="status" data-testid="quick-email-sent" className="mt-1 rounded border border-green-200 bg-green-50 px-2 py-1 text-xs text-green-900">
+            {quickEmailSentTo ? `Bilgi talebi e-postası gönderildi: ${quickEmailSentTo}` : 'Bilgi talebi e-postası gönderildi.'}
+          </p>
+        )}
 
         {!readOnly && (
           <ClientInfoRequestModal
@@ -303,7 +339,7 @@ export function AddressResearchWidget({
             clientEmail={clientEmail}
             debtorId={debtorId}
             debtorName={debtorName}
-            onSuccess={handleRefresh}
+            onSuccess={handleRequestSent}
           />
         )}
       </>
@@ -509,7 +545,7 @@ export function AddressResearchWidget({
           clientEmail={clientEmail}
           debtorId={debtorId}
           debtorName={debtorName}
-          onSuccess={handleRefresh}
+          onSuccess={handleRequestSent}
         />
       )}
 

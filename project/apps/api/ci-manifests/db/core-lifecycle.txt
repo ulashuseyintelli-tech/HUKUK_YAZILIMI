@@ -287,6 +287,12 @@ src/modules/expense-request/__tests__/expense-stage-independent-actions.http.db-
 #   iptal, zorunlu ret gerekcesi, ayni kararin tekrari / ters karar, GERCEK ayri transaction yarislari (cift onay, onay-ret)
 #   ve denetim hatasinda geri alma. Duzeltmesiz kodla 16 testin 13u DUSER (iki yarista iki denetim satiri), 3 korunan davranis GECER.
 src/modules/expense-request/__tests__/expense-distribution-decision.http.db-gated.integration.spec.ts
+# F06 R03 PR-4 — dagitim kararindaki masraf iadesi satirina baglanabilir masraf talepleri (GET /expense-requests/case/:caseId/
+#   reimbursable): yalniz ayni buro + ayni dosya + iptal degil + dagitim icin onayli + ayni para birimi + kalan > 0 (odeme /
+#   mahsup / onceki iade uygulamasi dusulmus) + alacakli verildiyse ayni muvekkil; baska buro 404, VIEWER okur, gecersiz
+#   currency / yabanci caseClientId 400. Ayni dosyada gercek recommend: seciciden gelen kimlik kabul edilir; secicinin
+#   vermedigi her talep kararli kodla 400 alir (EXPENSE_REIMBURSEMENT_*) ve onay istegi olusmaz.
+src/modules/expense-request/__tests__/expense-reimbursable-candidates.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-view-scope.http.db-gated.integration.spec.ts
 
 # Alacak ozeti para birimi baglami (GET /claim-items/case/:caseId/summary), GERCEK HTTP + disposable PostgreSQL. Olculen
@@ -351,6 +357,16 @@ src/modules/group/__tests__/group-task-tenant-boundary.http.db-gated.integration
 src/modules/greeting/__tests__/configuration-write-boundary.http.db-gated.integration.spec.ts
 src/modules/expense-request/expense-payment-atomic.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-unpaid-cancellation.http.db-gated.integration.spec.ts
+src/modules/expense-request/__tests__/expense-payment-remaining.http.db-gated.integration.spec.ts
+src/modules/expense-request/__tests__/expense-payment-remaining-race.db-gated.integration.spec.ts
+# F07 R03 PR-2: OVERDUE masraf kapisi / dosya ozeti / vade kuyrugu; gecikme gorevi on kosullari, tek acik gorev (yaris), okuma kapsami.
+src/modules/expense-request/__tests__/expense-overdue-gate.http.db-gated.integration.spec.ts
+src/modules/expense-request/__tests__/expense-overdue-task.http.db-gated.integration.spec.ts
+# F07 R03 PR-3: gonderim / hatirlatma kapsam on denetimi, yeni gonderim ayrimi, durum korunmasi, kalan + para birimi, sayac (gercek SMTP ikamesi); ters kayit sonrasi vade gostergesi.
+src/modules/expense-request/__tests__/expense-send-reminder-f07.http.db-gated.integration.spec.ts
+src/modules/expense-request/__tests__/expense-reversal-past-due.http.db-gated.integration.spec.ts
+# F07 R03 PR-4: takip gorevi anahtari + tekillik; tam odeme / iptalde yalniz talebe bagli acik gorevlerin kapanisi (tamamlanmis / iptal / Kontrolde korunur), kapsam 409, kullanici kapanisi yarisi; gonderim hatasi gorevi gercek gonderim kanitiyla kapanir.
+src/modules/expense-request/__tests__/expense-task-closure.http.db-gated.integration.spec.ts
 src/modules/auth/invite/__tests__/user-invite-atomic.db-gated.integration.spec.ts
 # F02 K-A1 B-1 (31.10.2026): hesabı karta bağlama HTTP+DB kabulü (eşzamanlı bağlama dahil)
 src/modules/auth/account-card-link/__tests__/account-card-link.http.db-gated.integration.spec.ts
