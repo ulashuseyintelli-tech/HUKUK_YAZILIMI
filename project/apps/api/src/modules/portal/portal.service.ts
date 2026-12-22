@@ -16,7 +16,7 @@ import { PORTAL_MESSAGE_CONTENT_INVALID, PORTAL_MESSAGE_MAX_LENGTH } from "./dto
 import { buildClientFieldDiff, PORTAL_ACCESS_FIELDS } from "../client/client-audit.util";
 import { disableClientPortalAccessInTx, lockClientPortalState } from "../client/client-portal-access-state";
 import { hasActiveClientLegalHold, lockClientLegalHoldState } from "../client/client-legal-hold-state";
-import { assertClientObjectScope } from "../client/client-object-scope";
+import { assertClientObjectScope, clientCaseObjectScope } from "../client/client-object-scope";
 import type { AuditActor } from "../client/client.service";
 import { generateRawInviteToken, hashInviteToken } from "../auth/invite/user-invite-token.util";
 import * as bcrypt from "bcrypt";
@@ -1352,7 +1352,41 @@ export class PortalService {
   }
 
   /**
+   * Büro incelemesi için tek belgenin depolama kaydı (F09 R03 PR-9, tercih 13). Caller: PortalController.viewDocumentForOffice.
+   *
+   * Kiracı + müvekkil nesne kapsamı (`assertClientObjectScope`: dosyanın avukatı ∪ görme yetkili dosya personeli; ADMIN /
+   * unvan kısayolu yok, VIEWER reddedilir). Belge bir dosyaya bağlıysa aktör O dosyada olmalıdır.
+   *  - Aktör denetimi belge aramasından ÖNCE yapılır: yetkisiz kullanıcı (403) belgenin var / yok olduğunu ayırt edemez.
+   *  - Kapsam dışı belge ile bulunmayan belge AYNI 404 yanıtını verir.
+   *  - Salt okuma: durum, karar, bildirim ve denetim kaydı değişmez. Dönen yol YALNIZ controller'ın kova içi okumasında
+   *    kullanılır; dış yanıta girmez. Saklanan (istemci beyanı) `mimeType` bilerek seçilmez.
+   * Müvekkil indirme yardımcısı `getDocument` bu uç için KULLANILMAZ (principal'ı müvekkildir, nesne kapsamı taşımaz).
+   */
+  async getDocumentForOfficeReview(documentId: string, tenantId: string, actorUserId: string) {
+    await clientCaseObjectScope(this.prisma, tenantId, actorUserId);
+    // Prisma tanımsız süzgeci düşürür; boş / metin olmayan kimlik hiçbir belgeyle eşleşmemelidir.
+    if (typeof documentId !== "string" || !documentId) throw new NotFoundException("Belge bulunamadı");
+    const doc = await this.prisma.portalDocument.findFirst({
+      where: { id: documentId, tenantId },
+      select: { id: true, clientId: true, caseId: true, filePath: true },
+    });
+    if (!doc) throw new NotFoundException("Belge bulunamadı");
+    try {
+      await assertClientObjectScope(this.prisma, tenantId, actorUserId, doc.clientId, doc.caseId ?? undefined);
+    } catch (error) {
+      if (error instanceof NotFoundException) throw new NotFoundException("Belge bulunamadı");
+      throw error;
+    }
+    return { id: doc.id, filePath: doc.filePath };
+  }
+
+  /**
    * Belgeyi onayla/reddet (büro için)
+   *
+   * F09 R03 PR-9: karar, bildirimle AYNI işlemde denetim kaydı yazar (kişi + karar). Denetim yazılamazsa karar da geri
+   * alınır. İç not ve müvekkile gösterilen gerekçe METNİ, belge başlığı, dosya adı ve yol denetim kaydına girmez (4c
+   * ayrımı korunur; yalnız "var / yok" bayrağı yazılır).
+   * Bilinen sınır: karar ucu kiracı denetimlidir; kullanıcıya özgü nesne kapsamı burada uygulanmaz (paket §9 K11).
    */
   async reviewDocument(documentId: string, tenantId: string, userId: string, approved: boolean, note?: string, clientRejectionReason?: string) {
     // Callers: PortalController.approveDocument / rejectDocument; existing JWT access policy is unchanged.
@@ -1376,6 +1410,16 @@ export class PortalService {
         message: approved ? `"${doc.title}" başlıklı belgeniz onaylandı.` : clientDocumentRejectionMessage(publicReason),
         ...(publicReason === undefined ? {} : { clientRejectionReason: publicReason }),
       }, tx);
+      await this.audit.logInTransaction(tx, {
+        tenantId, entityType: "PortalDocument", entityId: doc.id, action: approved ? "APPROVE" : "REJECT",
+        userId, actorType: "USER", decisionResult: "SUCCESS",
+        description: approved ? "Portal belgesi onaylandı" : "Portal belgesi reddedildi",
+        oldValues: { status: "PENDING" }, newValues: { status: approved ? "APPROVED" : "REJECTED" },
+        metadata: {
+          clientId: doc.clientId, ...(doc.caseId ? { caseId: doc.caseId } : {}),
+          internalNotePresent: !!note?.trim(), clientRejectionReasonPresent: publicReason !== undefined,
+        },
+      });
       return { success: true };
     }, PORTAL_ACCESS_WRITE_TX);
   }

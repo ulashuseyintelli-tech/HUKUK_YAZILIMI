@@ -376,7 +376,8 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
       expect(state.notifications).toEqual([{ status: 'SENT', errorMessage: null }]);
       expect(state.tasks.map((task) => task.title)).toEqual([`Masraf Takibi - ${run.fileNumber}`]);
       expect(state.tasks[0].description).toContain('1.431,10 TL masraf talebi müvekkile gönderildi. Ödeme takibi yapılmalı.');
-      expect(state.tasks[0].dedupeKey).toBeNull();
+      // F07 R03 PR-4 (§3.8): takip görevi talebe üretici anahtarıyla bağlıdır (önceki beklenti: anahtar yok).
+      expect(state.tasks[0].dedupeKey).toBe(`EXPENSE_SENT_FOLLOWUP:${state.requests[0].id}`);
     });
 
     it('TAŞIMA: e-posta sahte alıcıya ulaştı', () => {

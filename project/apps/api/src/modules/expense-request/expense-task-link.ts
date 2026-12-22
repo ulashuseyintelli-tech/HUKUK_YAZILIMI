@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { TASK_REVIEW_STATUS } from '../task/task-review';
 
 /**
  * F07 R03 PR-2 (§3.5) — masraf talebi ↔ görev bağı: üretici anahtarı (`Task.dedupeKey`).
@@ -8,12 +9,22 @@ import type { Prisma } from '@prisma/client';
  * açılabilmesini sağlar (eski görev yeniden açılmaz). Aynı talep için en fazla bir AÇIK gecikme görevi bulunur; bunu
  * çağıran, talep satırı kilidi altında `openExpenseOverdueTaskWhere` ile denetler.
  *
+ * F07 R03 PR-4 (§3.8) — ilk gerçek gönderimde açılan "Masraf Takibi" görevi `EXPENSE_SENT_FOLLOWUP:<talep>` anahtarıyla
+ * talebe bağlanır (talep başına tek görev). Tam ödeme ve iptal YALNIZ bu talebe bağlı, otomatik kapanabilir görevleri
+ * kapatır (bkz. `closableExpenseFollowupTasksWhere`); gönderim hatası görevi (`EXPENSE_EMAIL_NOT_SENT:<talep>`) yalnız
+ * gerçek gönderim kanıtıyla kapanır. Kapanış sorguları sıfır satır etkileyebilir; bu hata değildir.
+ *
  * <remarks>
  * Çağrıldığı yerler:
  * - ExpenseNotificationService.createOverdueTask() → POST /expense-requests/:id/create-overdue-task
+ * - ExpenseNotificationService.sendExpenseRequest() → POST /expense-requests/:id/send-email ve dosya açılış gönderimi
+ * - ExpenseRequestService.recordPayment() → POST /expense-requests/:id/payment ve /:id/receive
+ * - ExpenseRequestService.cancel() → POST /expense-requests/:id/cancel
  * </remarks>
  */
 const EXPENSE_OVERDUE_TASK_KEY = 'EXPENSE_OVERDUE';
+const EXPENSE_SENT_FOLLOWUP_TASK_KEY = 'EXPENSE_SENT_FOLLOWUP';
+const EXPENSE_EMAIL_NOT_SENT_TASK_KEY = 'EXPENSE_EMAIL_NOT_SENT';
 
 /** Açık görev durumları. "Kontrolde" (IN_PROGRESS + reviewStatus AWAITING) görev de açıktır. */
 export const EXPENSE_OVERDUE_OPEN_TASK_STATUSES = ['PENDING', 'IN_PROGRESS'] as const;
@@ -53,4 +64,63 @@ export function openExpenseOverdueTaskWhere(
     status: { in: [...EXPENSE_OVERDUE_OPEN_TASK_STATUSES] },
     OR: [{ dedupeKey: { startsWith: expenseOverdueTaskKeyPrefix(request.id) } }, ...(request.taskId ? [{ id: request.taskId }] : [])],
   };
+}
+
+/** İlk gerçek gönderimde açılan "Masraf Takibi" görevinin anahtarı: talep başına tek görev. */
+export function expenseSentFollowupTaskKey(requestId: string): string {
+  return `${EXPENSE_SENT_FOLLOWUP_TASK_KEY}:${requestId}`;
+}
+
+/** Gönderim hatası görevinin anahtarı (üretici: `recordOpeningExpenseEmailNotSent`). */
+export function expenseEmailNotSentTaskKey(requestId: string): string {
+  return `${EXPENSE_EMAIL_NOT_SENT_TASK_KEY}:${requestId}`;
+}
+
+/**
+ * Sistemin kendiliğinden kapatabileceği görev durumu: bekleyen ya da "Kontrolde" OLMAYAN devam eden görev.
+ * Tamamlanmış, iptal edilmiş ve Kontrolde (IN_PROGRESS + reviewStatus AWAITING) görev bu süzgece girmez; kullanıcının
+ * kapanış atfı ve inceleme kararı korunur. `not` süzgeci boş (NULL) satırı düşürdüğü için boş dal açıkça yazılır.
+ */
+export function closableExpenseTaskStateWhere(): Prisma.TaskWhereInput {
+  return {
+    OR: [
+      { status: 'PENDING' },
+      { status: 'IN_PROGRESS', OR: [{ reviewStatus: null }, { reviewStatus: { not: TASK_REVIEW_STATUS.AWAITING } }] },
+    ],
+  };
+}
+
+/**
+ * Tam ödeme ve iptalde kapatılacak görevler: aynı büro ve dosyada, YALNIZ bu talebe bağlı (gönderim takibi anahtarı,
+ * gecikme anahtarı öneki ya da — anahtar öncesi düzenden kalan — `taskId` bağı) ve otomatik kapanabilir durumdaki
+ * görevler. Gönderim hatası görevi burada yer almaz. Ad, tarih ya da metin benzerliğiyle eşleştirme yapılmaz.
+ */
+export function closableExpenseFollowupTasksWhere(
+  tenantId: string,
+  request: { id: string; caseId: string; taskId?: string | null },
+): Prisma.TaskWhereInput {
+  return {
+    tenantId,
+    caseId: request.caseId,
+    AND: [
+      closableExpenseTaskStateWhere(),
+      {
+        OR: [
+          { dedupeKey: expenseSentFollowupTaskKey(request.id) },
+          { dedupeKey: { startsWith: expenseOverdueTaskKeyPrefix(request.id) } },
+          ...(request.taskId ? [{ id: request.taskId }] : []),
+        ],
+      },
+    ],
+  };
+}
+
+/** Gerçek gönderim kanıtıyla kapatılacak gönderim hatası görevi (aynı büro ve dosya, otomatik kapanabilir durum). */
+export function closableExpenseEmailNotSentTaskWhere(tenantId: string, request: { id: string; caseId: string }): Prisma.TaskWhereInput {
+  return { tenantId, caseId: request.caseId, dedupeKey: expenseEmailNotSentTaskKey(request.id), AND: [closableExpenseTaskStateWhere()] };
+}
+
+/** Sistem kapanışının yazdığı alanlar (mevcut ödeme kapanışıyla aynı). `Task.reviewStatus` alanlarına yazılmaz. */
+export function expenseTaskAutoCloseData(now: Date) {
+  return { status: 'COMPLETED' as const, completedAt: now, resolutionType: 'AUTO_SYSTEM' as const, completedByUserId: null };
 }
