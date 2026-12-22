@@ -1,3 +1,5 @@
+import { lockTaskProducerActor } from '../task/task-producer-actor';
+import { withSystemCreation, createdTaskHistory, TASK_HISTORY_AUTHORITY, userTaskHistoryRows, newTaskHistoryCorrelationId } from '../task/task-history';
 import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
@@ -13,7 +15,7 @@ import { ClientSettlementReadService } from '@/modules/client-settlement/client-
 import { decideOverdueEligibility } from './expense-overdue-eligibility';
 import { hasRecordedExpenseSend } from './expense-send-evidence';
 import {
-  closableExpenseEmailNotSentTaskWhere, expenseOverdueTaskKey, expenseOverdueTaskKeyPrefix, expenseSentFollowupTaskKey, expenseTaskAutoCloseData,
+  closeExpenseTasksInTx, expenseOverdueTaskKey, expenseOverdueTaskKeyPrefix, expenseSentFollowupTaskKey,
   nextExpenseOverdueTaskSequence, openExpenseOverdueTaskWhere,
 } from './expense-task-link';
 // F07 R03 PR-3: gönderim / hatırlatma sonucunun adlandırılması ve 3a onay eyleminin kodu (yalnız okuma).
@@ -474,15 +476,18 @@ export class ExpenseNotificationService {
       const formattedTotal = formatMoney(emailData.totalAmount);
       const formattedDate = now.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
       await this.prisma.$transaction(async (tx) => {
-        // New approved business content gets its own truthful delivery trace; transport replay does not.
+        // Onay hazırlığıyla aynı sırada önce talep, sonra takip görevinin FK
+        // kilitleri (kullanıcı ve dosya), en son görev satırları.
         await lockExpenseRequest(tx, tenantId, requestId);
+        if (userId !== 'system') {
+          await tx.$queryRaw`SELECT id FROM "User" WHERE "tenantId" = ${tenantId} AND id = ${userId} FOR KEY SHARE`;
+        }
+        await tx.$queryRaw`SELECT id FROM "Case" WHERE "tenantId" = ${tenantId} AND id = ${request.caseId} FOR KEY SHARE`;
+        // New approved business content gets its own truthful delivery trace; transport replay does not.
         // F07 R03 PR-4 (§3.8): gönderim hatası görevi YALNIZ gerçek gönderim kanıtıyla (kalıcı SENT + bildirim kimliği) kapanır.
         // Yalnız bu talebin, aynı büro ve dosyadaki AÇIK görevi; kullanıcının kapattığı / iptal ettiği görev değişmez (0 satır
         // hata değildir). Kayıtlı teslime denk gelen tekrar çağrı da aynı koşullu yazımı yapar (idempotent).
-        await tx.task.updateMany({
-          where: closableExpenseEmailNotSentTaskWhere(tenantId, { id: requestId, caseId: request.caseId }),
-          data: expenseTaskAutoCloseData(now),
-        });
+        await closeExpenseTasksInTx(tx, tenantId, { id: requestId, caseId: request.caseId }, 'EXPENSE_EMAIL_SENT', now);
         const existingDelivery = await tx.expenseAuditLog.findFirst({ where: {
           expenseRequestId: requestId, action: 'EMAIL_SENT', details: { path: ['notificationId'], equals: dispatch.notificationId },
         } });
@@ -529,7 +534,7 @@ export class ExpenseNotificationService {
           },
         });
         if (!previousDelivery && moved.count === 1) await tx.task.create({
-          data: {
+          data: withSystemCreation({
             tenantId,
             caseId: request.caseId,
             title: `Masraf Takibi - ${request.case.fileNumber}`,
@@ -538,7 +543,7 @@ export class ExpenseNotificationService {
             status: 'PENDING',
             priority: 'MEDIUM',
             createdById: userId === 'system' ? null : userId,
-          },
+          }, 'EXPENSE_SENT_FOLLOWUP'),
         });
       });
       this.logger.log(`Masraf talebi bildirimi gönderildi (dispatcher, ${dispatch.status}): requestId=${requestId}`);
@@ -943,9 +948,10 @@ export class ExpenseNotificationService {
    * Vadesi geçmiş masraf talepleri için manuel görev oluştur
    */
   async createOverdueTask(tenantId: string, requestId: string, userId: string) {
-    // Callers: ExpenseRequestController.createOverdueTask and the existing reminder workflow.
+    // Caller: ExpenseRequestController.createOverdueTask. This is an explicit user command.
     const task = await this.prisma.$transaction(async tx => {
       await lockExpenseRequest(tx, tenantId, requestId);
+      const actor = await lockTaskProducerActor(tx, tenantId, userId);
       const request = await tx.expenseRequest.findFirst({
         where: { id: requestId, tenantId },
         include: {
@@ -968,6 +974,12 @@ export class ExpenseNotificationService {
           status: 'PENDING', priority: 'HIGH', createdById: userId, dedupeKey: overdue.dedupeKey,
         },
       });
+      await tx.taskHistoryEvent.createMany({
+        data: userTaskHistoryRows({
+          tenantId, taskId: created.id, actor, authoritySource: TASK_HISTORY_AUTHORITY.CREATOR,
+          correlationId: newTaskHistoryCorrelationId(), changes: [createdTaskHistory(created, 'EXPENSE_OVERDUE_FOLLOWUP')],
+        }),
+      });
       await tx.expenseRequest.update({
         where: { id: requestId },
         // Ödenen toplam ve ödeme satırlarına dokunulmaz (kısmi ödeme geçmişi korunur). Durum değişimi aynı yazımda denetime işlenir.
@@ -976,7 +988,8 @@ export class ExpenseNotificationService {
           auditLogs: { create: { action: 'STATUS_CHANGED', userId, details: { ...overdue.auditDetails, taskId: created.id } } },
         },
       });
-      return created;
+      // The command grants no right to read the case, client or financial description.
+      return { id: created.id };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
     this.logger.log(`Overdue task created for expense request ${requestId}: ${task.id}`);
     return task;

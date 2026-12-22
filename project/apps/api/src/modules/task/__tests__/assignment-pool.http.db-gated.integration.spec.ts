@@ -1,3 +1,4 @@
+import { turkeyTodayAsUtcMidnight } from "../../../common/turkey-calendar";
 import { INestApplication, ValidationPipe } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { JwtModule, JwtService } from "@nestjs/jwt";
@@ -421,6 +422,33 @@ describeDb("F05 — görev dağıtım havuzları (JWT, HTTP, PostgreSQL)", () =>
 
   const holdPool = (pool: Pool) => (tx: Prisma.TransactionClient) =>
     tx.$queryRaw`SELECT "id" FROM "AssignmentPool" WHERE "tenantId" = ${tenantId} AND "id" = ${pool.id} FOR UPDATE`;
+
+  it("izin bittiği gün eski aday listesiyle ilk üyeyi atlamaz", async () => {
+    const pool = await createPool([a, b]);
+    const id = await task();
+    const key = randomUUID();
+    const card = await db.lawyer.findFirstOrThrow({ where: { tenantId, userId: a } });
+    const today = turkeyTodayAsUtcMidnight();
+    const yesterday = new Date(today.getTime() - 86_400_000);
+    const absence = await db.personAbsence.create({ data: {
+      tenantId, lawyerId: card.id, createdById: admin, startsAt: yesterday, endsAt: today,
+    } });
+    const clock = jest.spyOn(policy, "decisionTime").mockResolvedValueOnce(yesterday).mockResolvedValue(today);
+    try {
+      const [result] = await race(
+        tx => tx.$queryRaw`SELECT "id" FROM "Task" WHERE "tenantId" = ${tenantId} AND id = ${id} FOR UPDATE`,
+        [() => assign(id, pool.id, admin, key)],
+      );
+      expect(result.status).toBe(409);
+      await expectUntouched(id);
+      expect(await cursor(pool)).toBeNull();
+      await assign(id, pool.id, admin, key).expect(201);
+      await expectAssignment(id, pool, a);
+    } finally {
+      clock.mockRestore();
+      await db.personAbsence.delete({ where: { id: absence.id, tenantId } });
+    }
+  });
 
   it.each([0, 1])("İstanbul günü değişirse sıra korunur ve anahtar kullanılabilir (atama çağrısı: %i)", async writes => {
     const pool = await createPool([a, b]);

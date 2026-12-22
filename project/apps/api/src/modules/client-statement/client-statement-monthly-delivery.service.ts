@@ -1,3 +1,4 @@
+import { withSystemCreation } from '../task/task-history';
 import { INTERACTIVE_ONLY } from '../../common/interactive-only';
 import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional, type OnModuleInit } from '@nestjs/common';
 import { SchedulerRegistry } from '@nestjs/schedule';
@@ -558,7 +559,7 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
       sources: Array.isArray(response?.sources) ? (response.sources as ClientStatementCurrencySource[]) : [],
     });
     try {
-      await this.prisma.task.create({ data });
+      await this.prisma.task.create({ data: withSystemCreation(data, 'MONTHLY_STATEMENT_SKIP') });
       return 'CREATED';
     } catch (error: any) {
       if (error?.code === 'P2002') return 'ALREADY_RECORDED';
@@ -702,7 +703,7 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
       periodKey,
     });
     try {
-      await this.prisma.task.create({ data });
+      await this.prisma.task.create({ data: withSystemCreation(data, 'MONTHLY_STATEMENT_NO_RECIPIENT') });
       return 'CREATED';
     } catch (error: any) {
       if (error?.code === 'P2002') return 'ALREADY_RECORDED';

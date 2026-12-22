@@ -92,6 +92,7 @@ describeIf("DBND-D6A-2 — DebtorCrossCaseNotification Integration", () => {
     await prisma.lawyer.deleteMany({ where: { tenantId } });
     await prisma.debtorAddress.deleteMany({ where: { debtor: { tenantId } } });
     await prisma.caseDebtor.deleteMany({ where: { case: { tenantId } } });
+    await prisma.taskHistoryEvent.deleteMany({ where: { tenantId } });
     await prisma.case.deleteMany({ where: { tenantId } });
     await prisma.debtor.deleteMany({ where: { tenantId } });
     await prisma.client.deleteMany({ where: { tenantId } });

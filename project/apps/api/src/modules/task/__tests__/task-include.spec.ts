@@ -1,6 +1,6 @@
 /**
  * PR-2: GET /tasks artık müvekkili de döndürmeli (operasyonel görevlerde "Müvekkile git"
- * linki + müvekkil adı için). Bu test include kontratını ve tenant-scope'u korur.
+ * linki + müvekkil adı için). K16 sınırı ayrı toplu sorguda uygulanır.
  *
  * F01-A (OFP-01): sunucu taraflı süzgeç + sınırlı sayfalama + `meta.summary`. Doğrular:
  * (1) assigneeId süzgeci hem listeye hem sayaç kapsamına (groupBy where) uygulanır;
@@ -20,7 +20,7 @@ const buildPrisma = (groups: unknown[] = []) => ({
 });
 
 describe('TaskService.findAll include kontratı', () => {
-  it('client include + tenantId where ile sorgular', async () => {
+  it('müvekkil veya dosya ayrıntılarını kapsam denetiminden önce yüklemez', async () => {
     const prisma = buildPrisma();
     const svc = new TaskService(prisma as any);
 
@@ -29,12 +29,8 @@ describe('TaskService.findAll include kontratı', () => {
     expect(prisma.task.findMany).toHaveBeenCalledTimes(1);
     const arg = prisma.task.findMany.mock.calls[0][0];
     expect(arg.where.tenantId).toBe('t1'); // tenant izolasyonu
-    expect(arg.include.client).toBeDefined(); // müvekkil bilgisi (görev→müvekkil bağı)
-    expect(arg.include.client.select).toMatchObject({
-      id: true,
-      displayName: true,
-      companyName: true,
-    });
+    expect(arg.include?.client).toBeUndefined();
+    expect(arg.include?.case).toBeUndefined();
   });
 
   it('status filtresi where.status olarak geçer', async () => {

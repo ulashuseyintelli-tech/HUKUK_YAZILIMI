@@ -1,5 +1,6 @@
 import { BadRequestException } from "@nestjs/common";
 import { DebtorService } from "./debtor.service";
+import { debtorTaskSyncTransaction } from "./__tests__/debtor-task-sync.fixture";
 
 /**
  * GATE-4 — Kimlik FORMAT validasyonu (TCKN/VKN checksum + tip-katı cross-field).
@@ -20,13 +21,13 @@ describe("DebtorService — Gate-4 kimlik format validasyonu", () => {
 
   function makePrisma() {
     return {
+      $transaction: debtorTaskSyncTransaction(),
       debtor: {
         findFirst: jest.fn().mockResolvedValue(null), // dedup → yok
         findMany: jest.fn().mockResolvedValue([]), // similar-name → yok
         create: jest.fn().mockResolvedValue({ id: "d1", name: "X", debtorAddresses: [], estateHeirs: [] }),
         update: jest.fn().mockResolvedValue({ id: "d1", name: "X", debtorAddresses: [], estateHeirs: [] }),
       },
-      task: { findUnique: jest.fn().mockResolvedValue(null) },
     } as any;
   }
   function makeSvc(prisma: any) {

@@ -185,6 +185,7 @@ export async function cleanupRemainingWorld(db: PrismaClient, w: RemainingWorld)
   await quiet(db.collection.deleteMany({ where: { tenantId } }));
   await quiet(db.expenseRequest.deleteMany({ where: { tenantId } }));
   await quiet(db.caseBalance.deleteMany({ where: { tenantId } }));
+  await db.taskHistoryEvent.deleteMany({ where: { tenantId } });
   await quiet(db.task.deleteMany({ where: { tenantId } }));
   await quiet(db.auditLog.deleteMany({ where: { tenantId } }));
   await quiet(db.permissionGrant.deleteMany({ where: { tenantId } }));

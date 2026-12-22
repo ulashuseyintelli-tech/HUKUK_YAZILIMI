@@ -137,7 +137,7 @@ describe('ExpenseNotificationService.sendExpenseRequest — dağıtım başarıs
       $queryRaw: jest.fn().mockResolvedValue([]),
       expenseRequest: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) }, // SENT geçişi: atomik koşullu güncelleme
       expenseAuditLog: { create: auditCreate, findFirst: jest.fn().mockResolvedValue(null) },
-      task: { create: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({ count: 0 }), findFirst: jest.fn().mockResolvedValue(null) },
+      task: { findMany: jest.fn().mockResolvedValue([]), create: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({ count: 0 }), findFirst: jest.fn().mockResolvedValue(null) },
     };
     const notificationFindFirst =
       options.notification instanceof Error ? jest.fn().mockRejectedValue(options.notification) : jest.fn().mockResolvedValue(options.notification ?? null);
@@ -336,6 +336,8 @@ describe('ExpenseRequestService — açılış talebinin e-posta durumu ve takip
           status: 'PENDING',
           priority: 'MEDIUM',
           dedupeKey: 'EXPENSE_EMAIL_NOT_SENT:exp-1',
+          historyEvents: { create: expect.objectContaining({ eventType: 'CREATED', actorType: 'SYSTEM',
+            authoritySource: 'SYSTEM_PRODUCER', details: expect.objectContaining({ producer: 'EXPENSE_EMAIL_NOT_SENT' }) }) },
           createdById: null,
         },
       });

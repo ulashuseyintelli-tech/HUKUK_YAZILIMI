@@ -1,3 +1,5 @@
+import { ConflictException } from '@nestjs/common';
+import { systemCompletion } from '../task/task-history';
 import type { Prisma } from '@prisma/client';
 import { TASK_REVIEW_STATUS } from '../task/task-review';
 
@@ -90,6 +92,19 @@ export function closableExpenseTaskStateWhere(): Prisma.TaskWhereInput {
   };
 }
 
+/** Aynı büro ve dosyada talebe bağlı tüm durumlar. Çağıranlar: closableExpenseFollowupTasksWhere, closeExpenseTasksInTx. */
+function expenseFollowupLinks(tenantId: string, request: { id: string; caseId: string; taskId?: string | null }) {
+  return {
+    tenantId,
+    caseId: request.caseId,
+    OR: [
+      { dedupeKey: expenseSentFollowupTaskKey(request.id) },
+      { dedupeKey: { startsWith: expenseOverdueTaskKeyPrefix(request.id) } },
+      ...(request.taskId ? [{ id: request.taskId }] : []),
+    ],
+  };
+}
+
 /**
  * Tam ödeme ve iptalde kapatılacak görevler: aynı büro ve dosyada, YALNIZ bu talebe bağlı (gönderim takibi anahtarı,
  * gecikme anahtarı öneki ya da — anahtar öncesi düzenden kalan — `taskId` bağı) ve otomatik kapanabilir durumdaki
@@ -99,20 +114,8 @@ export function closableExpenseFollowupTasksWhere(
   tenantId: string,
   request: { id: string; caseId: string; taskId?: string | null },
 ): Prisma.TaskWhereInput {
-  return {
-    tenantId,
-    caseId: request.caseId,
-    AND: [
-      closableExpenseTaskStateWhere(),
-      {
-        OR: [
-          { dedupeKey: expenseSentFollowupTaskKey(request.id) },
-          { dedupeKey: { startsWith: expenseOverdueTaskKeyPrefix(request.id) } },
-          ...(request.taskId ? [{ id: request.taskId }] : []),
-        ],
-      },
-    ],
-  };
+  const { caseId, OR } = expenseFollowupLinks(tenantId, request);
+  return { tenantId, caseId, AND: [closableExpenseTaskStateWhere(), { OR }] };
 }
 
 /** Gerçek gönderim kanıtıyla kapatılacak gönderim hatası görevi (aynı büro ve dosya, otomatik kapanabilir durum). */
@@ -123,4 +126,56 @@ export function closableExpenseEmailNotSentTaskWhere(tenantId: string, request: 
 /** Sistem kapanışının yazdığı alanlar (mevcut ödeme kapanışıyla aynı). `Task.reviewStatus` alanlarına yazılmaz. */
 export function expenseTaskAutoCloseData(now: Date) {
   return { status: 'COMPLETED' as const, completedAt: now, resolutionType: 'AUTO_SYSTEM' as const, completedByUserId: null };
+}
+
+type ExpenseClosure = 'EXPENSE_PAYMENT' | 'EXPENSE_CANCEL' | 'EXPENSE_EMAIL_SENT';
+
+/**
+ * Çağıranlar: ExpenseRequestService.recordPayment, cancel ve ExpenseNotificationService.sendExpenseRequest.
+ * Talep kilidinden sonra aynı büro ve dosyadaki adayları kimlik sırasıyla kilitle.
+ * Beklerken değişebilen durum ve bağı koşullu yazımda yeniden denetle.
+ */
+export async function closeExpenseTasksInTx(
+  tx: Prisma.TransactionClient, tenantId: string, request: { id: string; caseId: string; taskId?: string | null },
+  producer: ExpenseClosure, now: Date,
+) {
+  const where = producer === 'EXPENSE_EMAIL_SENT'
+    ? closableExpenseEmailNotSentTaskWhere(tenantId, request)
+    : closableExpenseFollowupTasksWhere(tenantId, request);
+  // Ödeme, eski taskId bağını görev kapalı veya kontrolde olsa da doğrular.
+  // Kapsam kilidini beklerken yeniden açılabilen diğer görevleri de kimlik sırasına al.
+  const requiredId = producer === 'EXPENSE_PAYMENT' ? request.taskId : null;
+  const candidates = await tx.task.findMany({
+    where: requiredId ? expenseFollowupLinks(tenantId, request) : where, select: { id: true },
+  });
+  const ids = candidates.map(t => t.id);
+  const verifyScope = (found: boolean) => {
+    if (!found) throw new ConflictException({ code: 'EXPENSE_PAYMENT_TASK_SCOPE_MISMATCH', message: 'Ödeme görevi aynı büro ve dosyada bulunamadı' });
+  };
+  if (requiredId) verifyScope(ids.includes(requiredId));
+  if (ids.length === 0) return;
+  const locked = await tx.$queryRaw<{ id: string; status: string }[]>`
+    SELECT id, status FROM "Task"
+    WHERE "tenantId" = ${tenantId} AND "caseId" = ${request.caseId} AND id = ANY(${ids}::text[])
+    ORDER BY id FOR UPDATE`;
+  if (requiredId) {
+    verifyScope(locked.some(task => task.id === requiredId));
+    // Beklerken dosyaya yeni bir açık takip görevi bağlanmış olabilir. Kimlik
+    // sırasını tersine çevirerek ek kilit alma. Ödemeyi de aynı işlemde geri al.
+    const added = await tx.task.findFirst({
+      where: { ...where, id: { notIn: locked.map(task => task.id) } }, select: { id: true },
+    });
+    if (added) throw new ConflictException({
+      code: 'EXPENSE_PAYMENT_TASK_SET_CHANGED', message: 'Ödeme görevleri değişti. Talebi yenileyin.',
+    });
+  }
+  for (const task of locked) {
+    if (task.status !== 'PENDING' && task.status !== 'IN_PROGRESS') continue;
+    const result = await tx.task.updateMany({
+      where: { ...where, id: task.id }, data: expenseTaskAutoCloseData(now),
+    });
+    if (result.count) {
+      await tx.taskHistoryEvent.create({ data: systemCompletion(tenantId, task.id, producer, task.status) });
+    }
+  }
 }

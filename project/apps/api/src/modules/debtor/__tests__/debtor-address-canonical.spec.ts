@@ -4,6 +4,7 @@
  */
 
 import { DebtorService, mapAddressTypeToCanonical, canonicalToAddressType } from "../debtor.service";
+import { debtorTaskSyncTransaction } from "./debtor-task-sync.fixture";
 
 describe("mapAddressTypeToCanonical (N-a enum eşleme)", () => {
   it("EV→DECLARED, IS→BUSINESS_HQ, TEBLIGAT→DECLARED, KEP→KEP (source=USER_INPUT)", () => {
@@ -44,6 +45,7 @@ describe("canonicalToAddressType (R-a ters eşleme — görüntüleme/init)", ()
 
 describe("DebtorService.addAddress — kanonik type/source yazımı (PR-D5-a)", () => {
   const buildPrisma = () => ({
+    $transaction: debtorTaskSyncTransaction(),
     debtor: { findFirst: jest.fn().mockResolvedValue({ id: "d1", debtorAddresses: [], estateHeirs: [], type: "INDIVIDUAL" }) },
     debtorAddress: {
       // RFA-006: addAddress artık findOrCreateDebtorAddress → findFirst (hash dedup). null → create'e geçer.
@@ -51,7 +53,6 @@ describe("DebtorService.addAddress — kanonik type/source yazımı (PR-D5-a)", 
       updateMany: jest.fn().mockResolvedValue({}),
       create: jest.fn().mockImplementation((a: any) => Promise.resolve({ id: "a1", verified: false, ...a.data })),
     },
-    task: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({}) },
   });
 
   it("IS adresi → DebtorAddress.type=BUSINESS_HQ + source=USER_INPUT (deprecated kolona YAZILMAZ — D5-final-1)", async () => {

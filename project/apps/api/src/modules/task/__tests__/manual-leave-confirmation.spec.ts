@@ -49,7 +49,10 @@ function setup() {
         return { count: 1 };
       }),
     },
+    expenseRequest: { findMany: jest.fn().mockResolvedValue([]) },
     taskHistoryEvent: {
+      groupBy: jest.fn().mockResolvedValue([]),
+      findMany: jest.fn().mockResolvedValue([]),
       createMany: jest.fn(async ({ data }) => { rows.push(...data); }),
     },
   };

@@ -102,7 +102,8 @@ const mockPrismaService: any = {
   },
   caseClient: { findMany: jest.fn() },
   // F07 R03 PR-4: tam ödeme, talebe anahtarla bağlı açık takip görevlerini koşullu kapatır (bağlı görev yoksa 0 satır).
-  task: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+  taskHistoryEvent: { create: jest.fn() },
+  task: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
   // Paket modu talebi: paket tanımı okunur (bulunamazsa eksik-öneri denetimi atlanır — bugünkü davranış)
   costPackage: {
     findFirst: jest.fn(),
@@ -2037,7 +2038,12 @@ describe('Property 6: Task Completion on Payment', () => {
       paidTotal: new Decimal(1000),
       status: 'PAID',
     });
+    mockPrismaService.$queryRaw.mockImplementation((strings: TemplateStringsArray) => Promise.resolve(
+      strings.join('?').includes('FROM "Task"') ? [{ id: 'task-123', status: 'IN_PROGRESS' }] : [{ id: 'exp-1' }],
+    ));
     mockPrismaService.task = {
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([{ id: 'task-123' }]),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     };
 
@@ -2050,11 +2056,16 @@ describe('Property 6: Task Completion on Payment', () => {
 
     await service.recordPayment('tenant-1', 'exp-1', payment, 'user-1');
 
+    expect(mockPrismaService.taskHistoryEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ taskId: 'task-123', tenantId: 'tenant-1', eventType: 'STATUS_CHANGED',
+        actorType: 'SYSTEM', actorUserId: null, authoritySource: 'SYSTEM_PRODUCER',
+        fromValue: 'IN_PROGRESS', toValue: 'COMPLETED', details: { producer: 'EXPENSE_PAYMENT' } }),
+    });
     // Task should be updated to COMPLETED
     expect(mockPrismaService.task.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         // F07 R03 PR-4: kapanış koşulludur — yalnız bu talebe bağlı, açık (tamamlanmamış / iptal edilmemiş / Kontrolde olmayan) görev.
-        where: closableExpenseFollowupTasksWhere('tenant-1', { id: 'exp-1', caseId: 'case-1', taskId: 'task-123' }),
+        where: { ...closableExpenseFollowupTasksWhere('tenant-1', { id: 'exp-1', caseId: 'case-1', taskId: 'task-123' }), id: 'task-123' },
         data: expect.objectContaining({
           status: 'COMPLETED',
         }),
@@ -2108,6 +2119,7 @@ describe('Property 6: Task Completion on Payment', () => {
       status: 'PAID',
     });
     mockPrismaService.task = {
+      findMany: jest.fn().mockResolvedValue([]),
       updateMany: jest.fn(),
     };
 
@@ -2125,8 +2137,8 @@ describe('Property 6: Task Completion on Payment', () => {
 
     // F07 R03 PR-4 (§3.8): `taskId` bağı olmasa da tam ödeme, talebe ANAHTARLA bağlı açık takip / gecikme görevlerini
     // koşullu kapatır; kimlik dalı yoktur (bağlı görev yoksa 0 satır etkilenir, hata değildir).
-    expect(mockPrismaService.task.updateMany).toHaveBeenCalledTimes(1);
-    expect(mockPrismaService.task.updateMany).toHaveBeenCalledWith(
+    expect(mockPrismaService.task.updateMany).not.toHaveBeenCalled();
+    expect(mockPrismaService.task.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: closableExpenseFollowupTasksWhere('tenant-1', { id: 'exp-1', caseId: 'case-1', taskId: null }) }),
     );
   });

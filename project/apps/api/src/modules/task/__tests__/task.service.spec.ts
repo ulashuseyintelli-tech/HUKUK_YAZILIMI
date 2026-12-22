@@ -30,10 +30,14 @@ function withTx<T extends Record<string, any>>(prisma: T, actor: { role: string 
         return db.accounts ? (row ? [row] : []) : [{ id, isActive: true }];
       });
     }),
-    case: db.case,
+    case: { ...db.case, findMany: jest.fn().mockResolvedValue([]) },
     task: db.task,
-    taskHistoryEvent: { createMany: jest.fn().mockResolvedValue({ count: 0 }) },
-    user: { findFirst: jest.fn(async ({ where }: any) => (actor ? { id: where.id, role: actor.role } : null)) },
+    expenseRequest: { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
+    taskHistoryEvent: { createMany: jest.fn().mockResolvedValue({ count: 0 }), groupBy: jest.fn().mockResolvedValue([]), findMany: jest.fn().mockResolvedValue([]) },
+    user: {
+      findFirst: jest.fn(async ({ where }: any) => (actor ? { id: where.id, role: actor.role } : null)),
+      findMany: jest.fn(async ({ where }: any) => where.id.in.map((id: string) => ({ id }))),
+    },
   };
   db.$tx = tx;
   db.$queryRaw = tx.$queryRaw;
@@ -606,7 +610,6 @@ describe("TaskService — F03-C görev içi bağımsız ilk kontrol", () => {
     );
     prisma.$tx.user.findMany = jest.fn().mockResolvedValue((opts.admins ?? []).map(id => ({ id })));
     prisma.$tx.user.findUnique = jest.fn().mockResolvedValue({ lawyer: null, staffMember: null });
-    prisma.$tx.expenseRequest = { count: jest.fn().mockResolvedValue(0) };
     const audit = auditMock();
     return { prisma, audit, svc: serviceOf(prisma, undefined, audit) };
   };

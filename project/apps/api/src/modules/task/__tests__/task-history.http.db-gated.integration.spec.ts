@@ -277,7 +277,7 @@ describeDb("F03-A2 — genel görev geçmişi (gerçek HTTP + tek kullanımlık 
       expect([seen.toValue, seen.toLabel]).toEqual([w.c.c4, w.fileNo("c4")]);
       const hiddenBody = (await history(w.u.nobody, id)).body;
       const hidden = hiddenBody.data.find((e) => e.eventType === "CASE_LINK_CHANGED")!;
-      expect([hidden.toValue, hidden.toLabel]).toEqual([w.c.c4, null]);
+      expect(hidden).toMatchObject({ toValue: null, toLabel: null, toRestricted: true });
       expect(JSON.stringify(hiddenBody)).not.toContain(w.fileNo("c4"));
     });
 

@@ -223,7 +223,7 @@ describeDb("F02 P3 tarama S10 — tek görev okuması görev kapsamı + gömül�
       expect(res.body.meta.total).toBe(3);
       const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
       expect(byId[t.c4Other].case?.fileNumber).toBe(w.fileNo("c4"));
-      expect([byId[t.c6Created].case, byId[t.c6Created].caseId]).toEqual([null, w.c.c6]);
+      expect([byId[t.c6Created].case, byId[t.c6Created].caseId]).toEqual([null, null]);
       expect(JSON.stringify(res.body)).not.toContain(w.fileNo("c6"));
     });
 

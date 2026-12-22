@@ -75,6 +75,9 @@ describe('canOfferReviewRequirementRemoval — işaret kaldırma sunumu', () => 
 });
 
 describe('lastReviewDecisionText', () => {
+  it('kapsam dışı kararda notu açmaz', () => {
+    expect(lastReviewDecisionText(task({ reviewStatus: 'REJECTED', scopeRestricted: true, reviewNote: 'Gizli' }))).toBe('Kontrolde reddedildi');
+  });
   it('son karar gerekçesiyle özetlenir; karar yoksa metin yok', () => {
     expect(lastReviewDecisionText(task({ reviewStatus: 'REVISION_REQUESTED', reviewNote: ' Eksik belge ' }))).toBe('Revizyon istendi: Eksik belge');
     expect(lastReviewDecisionText(task({ reviewStatus: 'REJECTED', reviewNote: 'Yanlış dosya' }))).toBe('Kontrolde reddedildi: Yanlış dosya');
@@ -86,6 +89,15 @@ describe('lastReviewDecisionText', () => {
 
 describe('canOfferReviewRequirementSet — "kontrol gerekli yap" sunumu (K4-b)', () => {
   const unmarked = (over: Partial<TaskReviewFields> = {}) => task({ status: 'PENDING', reviewRequired: false, reviewStatus: null, reviewSubmittedByUserId: null, ...over });
+
+  it('sunucunun olumsuz uygunluk kararını ve belirsiz maskeli kaydı sistem işareti yokluğuyla aşmaz', () => {
+    const viewer = { id: 'creator', role: 'USER' };
+    expect(canOfferReviewRequirementSet(viewer, unmarked({ reviewApplicable: false }))).toBe(false);
+    expect(canOfferReviewRequirementSet(viewer, unmarked({ scopeRestricted: true }))).toBe(false);
+    expect(canOfferReviewRequirementSet(viewer, unmarked({ reviewApplicable: true }))).toBe(true);
+    expect(canOfferReviewRequirementSet({ ...viewer, role: 'VIEWER' }, unmarked({ reviewApplicable: true }))).toBe(false);
+    expect(canOfferReviewRequirementSet({ ...viewer, id: 'other' }, unmarked({ reviewApplicable: true }))).toBe(false);
+  });
 
   it('yalnız görevi oluşturana, kullanıcının açtığı açık ve işaretsiz görevde sunulur', () => {
     expect(canOfferReviewRequirementSet({ id: 'creator', role: 'USER' }, unmarked())).toBe(true);

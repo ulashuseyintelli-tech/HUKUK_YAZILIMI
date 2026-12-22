@@ -204,6 +204,7 @@ dbDescribe('F09 R03 PR-10 — kapanış kabul senaryosu (gerçek HTTP, portal JW
       fs.rmdirSync(bucket);
     }
     await db.auditLog.deleteMany({ where: { tenantId: { in: tids } } });
+    await db.taskHistoryEvent.deleteMany({ where: { tenantId: { in: tids } } });
     await db.task.deleteMany({ where: { tenantId: { in: tids } } });
     await db.portalMessage.deleteMany({ where: { tenantId: { in: tids } } });
     await db.portalNotification.deleteMany({ where: { clientId: { in: (await db.client.findMany({ where: { tenantId: { in: tids } }, select: { id: true } })).map((row) => row.id) } } });

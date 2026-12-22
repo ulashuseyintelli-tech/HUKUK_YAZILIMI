@@ -1,3 +1,4 @@
+import { withSystemCreation } from '../task/task-history';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Inject, forwardRef, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
@@ -13,7 +14,7 @@ import { ExpenseCalculatorService, CaseData, EXPENSE_SET_TEMPLATES } from './exp
 import { ExpenseNotificationService } from './expense-notification.service';
 import { ExpensePaymentReversalContractService, ExpensePaymentReversalRequestKind } from './expense-payment-reversal-contract.service';
 import { lockExpenseRequest } from './expense-request-lock';
-import { closableExpenseFollowupTasksWhere, expenseTaskAutoCloseData } from './expense-task-link';
+import { closeExpenseTasksInTx } from './expense-task-link';
 import { EXPENSE_GATE_OPEN_STATUSES } from './expense-gate.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { capacityFromUser, isOfficeAdminCapacity } from '../policy-engine/effective-permission-mapping';
@@ -722,7 +723,7 @@ export class ExpenseRequestService {
       } });
       // F07 R03 PR-4 (§3.8): iptal, YALNIZ bu talebe bağlı açık takip / gecikme görevlerini aynı işlemde (talep satırı
       // kilidinden sonra) kapatır. Tamamlanmış, iptal edilmiş ve Kontrolde görev değişmez; sıfır satır hata değildir.
-      await tx.task.updateMany({ where: closableExpenseFollowupTasksWhere(tenantId, existing), data: expenseTaskAutoCloseData(new Date()) });
+      await closeExpenseTasksInTx(tx, tenantId, existing, 'EXPENSE_CANCEL', new Date());
       return cancelled;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
@@ -1103,7 +1104,7 @@ export class ExpenseRequestService {
     const requiredInfo = failure.requiredInfo.length > 0 ? `\n\nGereken bilgi: ${failure.requiredInfo.join('; ')}` : '';
     try {
       await this.prisma.task.create({
-        data: {
+        data: withSystemCreation({
           tenantId,
           caseId: request.caseId,
           title: `${failure.taskTitle} - ${request.case.fileNumber}`,
@@ -1113,7 +1114,7 @@ export class ExpenseRequestService {
           // Talep başına tek görev: aynı talep için ikinci kayıt benzersizlik kısıtına takılır
           dedupeKey: `EXPENSE_EMAIL_NOT_SENT:${request.id}`,
           createdById: null,
-        },
+        }, 'EXPENSE_EMAIL_NOT_SENT'),
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -1849,17 +1850,8 @@ export class ExpenseRequestService {
       // gösteriyorsa ödeme 409 ile geri alınır (satır kilitlenerek okunur); doğru kapsamdaki görev önceden kapanmış, iptal
       // edilmiş ya da Kontrolde ise ödeme geçer ve görev değişmez — koşullu yazımın sıfır satır etkilemesi hata değildir.
       if (newStatus === 'PAID') {
-        if (updated.taskId) {
-          const scoped = await tx.$queryRaw<{ id: string }[]>`
-            SELECT id FROM "Task" WHERE id = ${updated.taskId} AND "tenantId" = ${tenantId} AND "caseId" = ${request.caseId} FOR UPDATE`;
-          if (scoped.length !== 1) {
-            throw new ConflictException({ code: 'EXPENSE_PAYMENT_TASK_SCOPE_MISMATCH', message: 'Ödeme görevi aynı büro ve dosyada bulunamadı' });
-          }
-        }
-        await tx.task.updateMany({
-          where: closableExpenseFollowupTasksWhere(tenantId, { id: requestId, caseId: request.caseId, taskId: updated.taskId }),
-          data: expenseTaskAutoCloseData(new Date()),
-        });
+        await closeExpenseTasksInTx(tx, tenantId, { id: requestId, caseId: request.caseId, taskId: updated.taskId },
+          'EXPENSE_PAYMENT', new Date());
       }
       return { updated, request, replayed: false, paymentId: createdPayment.id };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });

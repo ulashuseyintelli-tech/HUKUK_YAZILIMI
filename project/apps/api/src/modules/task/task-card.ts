@@ -23,8 +23,8 @@ async function visibleClients(db: Db, tenantId: string, actorId: string | undefi
   });
 }
 
-/** projectTaskCards yalnız aktörün görebildiği dosya numaralarını alır. */
-async function visibleTaskCases(
+/** projectTaskCards ve TaskService.findHistory yalnız aktörün görebildiği dosya numaralarını alır. */
+export async function visibleTaskCases(
   db: Db, tenantId: string, actorId: string | undefined, ids: string[], caseViewScope: CaseViewScopeService | undefined,
 ) {
   if (!ids.length) return [];
@@ -36,11 +36,11 @@ async function visibleTaskCases(
 }
 
 /**
- * Çağıranlar: projectTaskCards.
+ * Çağıranlar: projectTaskCards ve TaskService.setReviewRequirement.
  * Masraf gecikmesini kullanıcı başlatır. Görev sahibi ve üretici ayrı olgulardır.
  * Geçmişi olan bir kullanıcı görevinin başlığı veya açıklaması üretici kanıtı olamaz.
  */
-async function taskProducerIds(db: Db, tenantId: string, rows: Task[]) {
+export async function taskProducerIds(db: Db, tenantId: string, rows: Task[]) {
   const creation = await db.taskHistoryEvent.findMany({
     where: { tenantId, taskId: { in: rows.map(row => row.id) }, eventType: TASK_HISTORY_EVENT.CREATED },
     select: { taskId: true, actorType: true, details: true },
@@ -65,7 +65,7 @@ async function taskProducerIds(db: Db, tenantId: string, rows: Task[]) {
 }
 
 /**
- * TaskService.findOneForActor tek görev ayrıntısı. Bağ yalnız doğrulanmış FK'den gelir.
+ * TaskService liste, detay ve yazım yanıtları. Bağ yalnız doğrulanmış FK'den gelir.
  * Görev izni K16, dosya veya masraf okuma yetkisi vermez. Satır başına sorgu yapılmaz.
  */
 export async function projectTaskCards(

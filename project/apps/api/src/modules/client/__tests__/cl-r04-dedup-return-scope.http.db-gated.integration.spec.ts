@@ -90,7 +90,10 @@ dbDescribe('CL-R04 — POST /clients dedup dönüşü: K16 kapsamı, genel 409, 
     } })).id;
   });
 
-  afterEach(async () => { await db.tenant.delete({ where: { id: tenant } }); });
+  afterEach(async () => {
+    await db.taskHistoryEvent.deleteMany({ where: { tenantId: tenant } });
+    await db.tenant.delete({ where: { id: tenant } });
+  });
   afterAll(async () => { await app?.close(); await db?.$disconnect(); });
 
   /** Aktör: rol + isteğe bağlı avukat kartı (rütbe). Dosyaya ATANMAZ → K16 okuma kapsamı BOŞ. */

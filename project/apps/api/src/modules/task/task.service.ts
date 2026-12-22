@@ -18,7 +18,7 @@ export function normalizeDueDate(value: string | null | undefined): Date | null 
   }
   return d;
 }
-import { Prisma, TaskCategory as PrismaTaskCategory, TaskStatus as PrismaTaskStatus } from "@prisma/client";
+import { Prisma, type Task, TaskCategory as PrismaTaskCategory, TaskStatus as PrismaTaskStatus } from "@prisma/client";
 import { PrismaService } from "@/prisma/prisma.service";
 import { CancelTaskDto, CreateTaskDto, ListTaskCancellationsQueryDto, ListTaskHistoryQueryDto, ReviewTaskDto, SetTaskReviewRequirementDto, TASK_LIST_DEFAULT_LIMIT, UpdateTaskDto } from "./dto/task.dto";
 import {
@@ -48,8 +48,8 @@ import { AuditService } from "@/modules/audit/audit.service";
 import { WorkScopePermissionService } from "@/modules/work-scope-permission/work-scope-permission.service";
 import { TASK_VIEW_ALL_KEY, isTaskViewScopeEnabled, taskViewWhereFor } from "./task-view-scope";
 import { isCaseViewScopeEnabled } from "../case/case-view-scope";
-import { projectTaskCards } from "./task-card";
-import { CaseViewScopeService } from "../case/case-view-scope.service";
+import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
+import { projectTaskCards, taskProducerIds, visibleTaskCases } from "./task-card";
 
 /** TaskController.findAll → TaskService.findAll sorgu parametreleri (ListTasksQueryDto ile uyumlu). */
 export interface TaskListParams {
@@ -118,6 +118,20 @@ function summarizeTaskGroups(groups: TaskStatusGroup[]): { summary: TaskListSumm
   return { summary, awaitingReview };
 }
 
+/** findCancellations ve findHistory. Eski aktör atfı skaler, yalnız aynı büroda doğrulanır. */
+function historyAttribution(
+  event: { actorUserId: string | null; actorRole: string | null; reason: string | null },
+  names: Map<string, string>, restricted: boolean,
+) {
+  const actorUserId = event.actorUserId && names.has(event.actorUserId) ? event.actorUserId : null;
+  return {
+    actorUserId,
+    actorName: (actorUserId && names.get(actorUserId)) || null,
+    actorRole: actorUserId ? event.actorRole : null,
+    reason: actorUserId && !restricted ? event.reason : null,
+  };
+}
+
 @Injectable()
 export class TaskService {
   constructor(
@@ -125,26 +139,22 @@ export class TaskService {
     // F02-B dilim 3: görev liste görünüm kapsamı (bayrak açıkken zorunlu; bkz. viewScopeWhere)
     @Optional() private readonly workScope?: WorkScopePermissionService,
     @Optional() private readonly audit?: AuditService,
-    // F02 P3 tarama S10: gömülü dosya nesnesinin görünürlüğü (bayrak açıkken zorunlu; bkz. maskHiddenCases)
+    // F02 P3 tarama S10: gömülü dosya nesnesinin görünürlüğü (bayrak açıkken zorunlu; bkz. projectTaskCards)
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
     @Optional() private readonly assignment: TaskAssignmentService = new TaskAssignmentService(audit, undefined, workScope),
   ) {}
 
   /**
-   * F02 P3 tarama S10 (owner kararı 09.11.2026) — görev erişimi dosya erişimi ÜRETMEZ: yanıta gömülen dosya nesnesi yalnız dosya
-   * aktöre görünürse kalır (dosya görünüm kapsamı; `OFFICE_CASE_VIEW_SCOPE_ENABLED`). Görevin kendi sütunları değişmez.
-   * Bayrak kapalı ya da büro geneli dosya izni → dokunulmaz (ek sorgu yok / süzme yok). Bayrak açık + servis yok → fail-closed.
-   *
-   * @remarks Çağrıldığı yerler: findAll() → GET /tasks.
+   * Çağıranlar: create, update, cancel, review, setReviewRequirement.
+   * Yazma yetkisi görevi okuma yetkisi sağlamaz. Atama değiştikten sonra da güncel
+   * kapsam geçerlidir. Yanıtı aynı işlemde üret, hata hâlinde yazımı da geri al.
    */
-  private async maskHiddenCases<T extends { caseId: string | null; case: unknown }>(tenantId: string, actorUserId: string | undefined, tasks: T[]): Promise<T[]> {
-    if (!isCaseViewScopeEnabled()) return tasks;
-    if (!this.caseViewScope) {
-      throw new ForbiddenException({ code: "CASE_VIEW_SCOPE_UNRESOLVED", message: "Dosya görünüm kapsamı çözümlenemedi" });
+  private async writeCard(tx: Prisma.TransactionClient, tenantId: string, userId: string, task: Task) {
+    const scope = await this.viewScopeWhere(tenantId, userId, tx);
+    if (scope && !(await tx.task.findFirst({ where: { id: task.id, tenantId, AND: [scope] }, select: { id: true } }))) {
+      return { id: task.id, scopeRestricted: true };
     }
-    const visible = await this.caseViewScope.visibleCaseIds(tenantId, actorUserId, tasks.map((task) => task.caseId));
-    if (!visible) return tasks;
-    return tasks.map((task) => (task.caseId && !visible.has(task.caseId) ? { ...task, case: null } : task));
+    return (await projectTaskCards(tx, tenantId, userId, [task], this.caseViewScope))[0];
   }
 
   /**
@@ -154,7 +164,7 @@ export class TaskService {
    * (atanan ∪ oluşturan ∪ dosya bağı; dosyasız yalnız atanan/oluşturan — taskViewScopeWhere). Aktör kimliği ya da
    * izin servisi yoksa FAIL-CLOSED.
    *
-   * @remarks Çağrıldığı yer: findAll() → GET /tasks.
+   * @remarks Çağıranlar: findAll, findOneForActor, writeCard, cancellationContext.
    */
   private async viewScopeWhere(tenantId: string, actorUserId?: string, db: TaskDb = this.prisma): Promise<Prisma.TaskWhereInput | null> {
     if (!isTaskViewScopeEnabled()) return null;
@@ -217,9 +227,16 @@ export class TaskService {
     const { status, assigneeId, caseId, taskCategory, review, page = 1, limit = TASK_LIST_DEFAULT_LIMIT } = params || {};
 
     const scopeWhere: Prisma.TaskWhereInput = { tenantId, OR: [{ caseId: null }, { case: { tenantId } }] };
-    if (assigneeId) scopeWhere.assigneeId = assigneeId;
+    if (assigneeId) {
+      scopeWhere.assigneeId = assigneeId;
+      scopeWhere.assignee = { tenantId };
+    }
     // F03-B2: dosya süzgeci tenant sınırıyla (case.tenantId) VE görünüm kapsamıyla kesişir; kapsam genişletmez.
-    if (caseId) scopeWhere.caseId = caseId;
+    if (caseId) {
+      scopeWhere.caseId = caseId;
+      const caseScope = await requireCaseViewScope(this.caseViewScope)?.scopeWhere(tenantId, actorUserId);
+      if (caseScope) scopeWhere.case = { tenantId, AND: [caseScope] };
+    }
     // F02-B dilim 3: görünüm kapsamı scopeWhere katmanına → data, total VE summary birlikte daralır.
     const viewScope = await this.viewScopeWhere(tenantId, actorUserId);
     if (viewScope) scopeWhere.AND = [viewScope];
@@ -240,13 +257,6 @@ export class TaskService {
     const [tasks, total, groups] = await Promise.all([
       this.prisma.task.findMany({
         where,
-        include: {
-          case: { select: { id: true, fileNumber: true } },
-          // Operasyonel görevler (ör. iletişim eksiği) müvekkile bağlı, dosyaya değil →
-          // görev kartında müvekkil adını gösterip "Müvekkile git" linki kurabilmek için.
-          client: { select: { id: true, displayName: true, companyName: true, firstName: true, lastName: true } },
-          assignee: { select: { id: true, name: true, surname: true } },
-        },
         orderBy: [{ priority: "desc" }, { dueDate: "asc" }, { id: "asc" }],
         skip: (page - 1) * limit,
         take: limit,
@@ -261,7 +271,7 @@ export class TaskService {
 
     const counts = summarizeTaskGroups(groups as TaskStatusGroup[]);
     return {
-      data: await this.maskHiddenCases(tenantId, actorUserId, tasks),
+      data: await projectTaskCards(this.prisma, tenantId, actorUserId, tasks, this.caseViewScope),
       meta: {
         total,
         page,
@@ -274,16 +284,10 @@ export class TaskService {
     };
   }
 
-  // Çağıranlar: TaskController.findOne; TaskService.update/delete.
-  async findOne(tenantId: string, id: string) {
+  // Yalnız update() kilit öncesi görüntüsü. Aktöre dönen tek görev findOneForActor üzerinden geçer.
+  private async findOne(tenantId: string, id: string) {
     const task = await this.prisma.task.findFirst({
       where: { id, tenantId, OR: [{ caseId: null }, { case: { tenantId } }] },
-      include: {
-        case: true,
-        client: { select: { id: true, displayName: true, companyName: true, firstName: true, lastName: true } },
-        assignee: { select: { id: true, name: true, surname: true, email: true } },
-        createdBy: { select: { id: true, name: true, surname: true } },
-      },
     });
 
     if (!task) {
@@ -358,7 +362,7 @@ export class TaskService {
         correlationId,
         metadata: { authoritySource: TASK_HISTORY_AUTHORITY.CREATOR, historyEvents: changes.map(item => item.eventType) },
       });
-      return created;
+      return this.writeCard(tx, tenantId, userId, created);
     });
   }
 
@@ -471,7 +475,8 @@ export class TaskService {
         if (CLOSED_TASK_STATUSES.has(existing.status) && existing.reviewStatus) Object.assign(data, CLEARED_REVIEW_TRACE);
       }
 
-      return this.assignment.updateLockedInTx(tx, existing, actor, data, submittedForReview, "MANUAL");
+      const updated = await this.assignment.updateLockedInTx(tx, existing, actor, data, submittedForReview, "MANUAL");
+      return this.writeCard(tx, tenantId, userId, updated);
     });
   }
 
@@ -531,7 +536,7 @@ export class TaskService {
         metadata: { cancellationId: event.id, authoritySource: event.authoritySource,
           reasonPresent: true, reasonLength: reason.length, reasonHash: createHash("sha256").update(reason).digest("hex") },
       });
-      return { task: updated, cancellationId: event.id };
+      return { task: await this.writeCard(tx, tenantId, userId, updated), cancellationId: event.id };
     });
   }
 
@@ -566,10 +571,14 @@ export class TaskService {
       if (CLOSED_TASK_STATUSES.has(task.status) || (required && !isReviewApplicable(task))) {
         throw new ConflictException({ code: TASK_REVIEW_ERROR.NOT_APPLICABLE, message: "Bu görev kontrole tabi tutulamaz (kapalı görev ya da sistem görevi)." });
       }
-      // Masraf talebine bağlı görev (`ExpenseRequest.taskId`) sistem türevidir: ödeme tamamlanınca sistem kapatır (AUTO_SYSTEM).
-      // Kullanıcının açtığı görev sayılmaz → kontrole girmez. Yalnız OKUMA: masraf–görev bağı ve masraf servisi değişmez.
-      if (required && (await tx.expenseRequest.count({ where: { tenantId, taskId: id } })) > 0) {
-        throw new ConflictException({ code: TASK_REVIEW_ERROR.NOT_APPLICABLE, message: "Masraf talebine bağlı görev kontrole tabi tutulamaz." });
+      if (required) {
+        // Üreticinin oluşturduğu görevde kullanıcı kimliği bulunabilir. Masrafın taskId bağı da
+        // sonraki gecikme komutunda değişebilir. Kartla aynı oluşum kaydını kilit altında oku.
+        const sources = await taskProducerIds(tx, tenantId, [task]);
+        if (sources.produced.has(id) || sources.expenses.has(id) ||
+            (await tx.expenseRequest.count({ where: { tenantId, taskId: id } })) > 0) {
+          throw new ConflictException({ code: TASK_REVIEW_ERROR.NOT_APPLICABLE, message: "Üreticiye veya masraf talebine bağlı görev kontrole tabi tutulamaz." });
+        }
       }
       if (task.reviewRequired === required) {
         throw new ConflictException({
@@ -604,7 +613,7 @@ export class TaskService {
           ...(required ? {} : { reasonPresent: true, reasonLength: reason.length, reasonHash: createHash("sha256").update(reason).digest("hex") }),
         },
       });
-      return updated;
+      return this.writeCard(tx, tenantId, userId, updated);
     });
   }
 
@@ -699,7 +708,7 @@ export class TaskService {
           notePresent: !!note, ...(note ? { noteLength: note.length, noteHash: createHash("sha256").update(note).digest("hex") } : {}),
         },
       });
-      return updated;
+      return this.writeCard(tx, tenantId, userId, updated);
     });
   }
 
@@ -709,7 +718,7 @@ export class TaskService {
     const page = query.page ?? 1, limit = query.limit ?? TASK_LIST_DEFAULT_LIMIT;
     if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 100) throw new BadRequestException("Geçersiz geçmiş sayfası.");
     return this.prisma.$transaction(async tx => {
-      await this.cancellationContext(tx, tenantId, id, userId);
+      const { task } = await this.cancellationContext(tx, tenantId, id, userId);
       const where = { tenantId, taskId: id };
       const [events, total] = await Promise.all([
         tx.taskCancellationEvent.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (page - 1) * limit, take: limit,
@@ -718,7 +727,11 @@ export class TaskService {
       ]);
       const actors = await tx.user.findMany({ where: { tenantId, id: { in: [...new Set(events.map(event => event.actorUserId))] } }, select: { id: true, name: true, surname: true } });
       const names = new Map(actors.map(actor => [actor.id, `${actor.name ?? ""} ${actor.surname ?? ""}`.trim()]));
-      return { data: events.map(event => ({ ...event, actorName: names.get(event.actorUserId) || null })), meta: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+      const [card] = await projectTaskCards(tx, tenantId, userId, [task], this.caseViewScope);
+      return {
+        data: events.map(event => ({ ...event, ...historyAttribution(event, names, card.scopeRestricted) })),
+        meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      };
     });
   }
 
@@ -726,10 +739,8 @@ export class TaskService {
    * TaskController.findHistory -> GET /tasks/:id/history (F03-A2 / OFP-03a). Genel geçmiş (`TaskHistoryEvent`) ile gerekçeli
    * iptaller (`TaskCancellationEvent`) TEK listede, yeni → eski sıralı döner. Yetki iptal geçmişiyle AYNIDIR (aktif büro kullanıcısı
    * + görev görünüm kapsamı; kapsam dışı görev var olmayanla aynı 404). Ham denetim ucu DEĞİLDİR: alan izdüşümü sabittir
-   * (`details`, kiracı ve görev kimliği dönmez). Dosya bağı değişikliğinde dosya NUMARASI yalnız dosya aktöre görünüyorsa yazılır
-   * (görev erişimi dosya erişimi üretmez); dosya kimliği görevin kendi sütunudur ve bugünkü görev yanıtıyla aynı kalır.
-   * `meta.coverage` kapsam sınırını bildirir: eski görevde oluşturma kaydı yoktur ve sistem üreticilerinin yazımları (müvekkil
-   * eksik-bilgi yeniden doğuşu dışında) bu geçmişe girmez — ekran kayıtlı olmayanı "değişmedi" gibi göstermez.
+   * (`details`, kiracı ve görev kimliği dönmez). Görünmeyen bağlarda hem kimlik hem etiket gizlenir.
+   * `meta.coverage` bu görevin kayıtlı olgularını gösterir. Sistem olayları geriye dönük doldurulmaz.
    */
   async findHistory(tenantId: string, id: string, userId: string, query: ListTaskHistoryQueryDto = {}) {
     this.assertCancellationIdentity(tenantId, id, userId);
@@ -740,7 +751,7 @@ export class TaskService {
     if (window > TASK_HISTORY_MAX_WINDOW) throw new BadRequestException("Geçmiş sayfası sınırın ötesinde.");
 
     const read = await this.prisma.$transaction(async tx => {
-      await this.cancellationContext(tx, tenantId, id, userId);
+      const { task } = await this.cancellationContext(tx, tenantId, id, userId);
       const where = { tenantId, taskId: id };
       const orderBy = [{ createdAt: "desc" as const }, { id: "desc" as const }];
       // İşlem istemcisi eşzamanlı sorgu çalıştırmaz → sorgular sıralıdır.
@@ -750,6 +761,7 @@ export class TaskService {
         select: { id: true, actorUserId: true, actorRole: true, authoritySource: true, fromStatus: true, toStatus: true, reason: true, createdAt: true } });
       const total = (await tx.taskHistoryEvent.count({ where })) + (await tx.taskCancellationEvent.count({ where }));
       const creationRecorded = (await tx.taskHistoryEvent.count({ where: { ...where, eventType: TASK_HISTORY_EVENT.CREATED } })) > 0;
+      const systemEventsRecorded = (await tx.taskHistoryEvent.count({ where: { ...where, actorType: TASK_HISTORY_ACTOR.SYSTEM } })) > 0;
 
       const merged = [
         ...history.map(event => ({ ...event, kind: "HISTORY" as const, actorRole: event.actorRole as string | null })),
@@ -774,39 +786,38 @@ export class TaskService {
         }
       }
       const users = userIds.size ? await tx.user.findMany({ where: { tenantId, id: { in: [...userIds] } }, select: { id: true, name: true, surname: true } }) : [];
-      const cases = caseIds.size ? await tx.case.findMany({ where: { tenantId, id: { in: [...caseIds] } }, select: { id: true, fileNumber: true } }) : [];
-      return { merged, users, cases, total, creationRecorded };
+      const cases = caseIds.size
+        ? await visibleTaskCases(tx, tenantId, userId, [...caseIds], requireCaseViewScope(this.caseViewScope))
+        : [];
+      const [card] = await projectTaskCards(tx, tenantId, userId, [task], this.caseViewScope);
+      return { merged, users, cases, total, creationRecorded, systemEventsRecorded, scopeRestricted: card.scopeRestricted };
     });
 
-    // Dosya numarası yalnız aktörün gördüğü dosya için yazılır (bayrak kapalı / büro geneli izin → null = süzme yok).
-    let visibleCases: Set<string> | null = null;
-    if (read.cases.length > 0 && isCaseViewScopeEnabled()) {
-      if (!this.caseViewScope) {
-        throw new ForbiddenException({ code: "CASE_VIEW_SCOPE_UNRESOLVED", message: "Dosya görünüm kapsamı çözümlenemedi" });
-      }
-      visibleCases = await this.caseViewScope.visibleCaseIds(tenantId, userId, read.cases.map(row => row.id));
-    }
     const userNames = new Map(read.users.map(user => [user.id, `${user.name ?? ""} ${user.surname ?? ""}`.trim()]));
-    const fileNumbers = new Map(read.cases.filter(row => !visibleCases || visibleCases.has(row.id)).map(row => [row.id, row.fileNumber]));
-    const labelOf = (eventType: string, value: string | null): string | null => {
-      if (!value) return null;
-      if (eventType === TASK_HISTORY_EVENT.ASSIGNEE_CHANGED) return userNames.get(value) || null;
-      if (eventType === TASK_HISTORY_EVENT.CASE_LINK_CHANGED) return fileNumbers.get(value) ?? null;
-      return null;
+    const fileNumbers = new Map(read.cases.map(row => [row.id, row.fileNumber]));
+    const endpoint = (type: string, value: string | null) => {
+      const labels = type === TASK_HISTORY_EVENT.CASE_LINK_CHANGED ? fileNumbers
+        : type === TASK_HISTORY_EVENT.ASSIGNEE_CHANGED ? userNames : null;
+      const restricted = labels !== null && value !== null && !labels.has(value);
+      return { value: restricted ? null : value, label: (value && labels?.get(value)) || null, restricted };
     };
 
     return {
-      data: read.merged.map(event => ({
-        id: event.id, kind: event.kind, eventType: event.eventType, actorType: event.actorType,
-        actorUserId: event.actorUserId, actorName: (event.actorUserId && userNames.get(event.actorUserId)) || null,
-        actorRole: event.actorRole, authoritySource: event.authoritySource,
-        fromValue: event.fromValue, toValue: event.toValue,
-        fromLabel: labelOf(event.eventType, event.fromValue), toLabel: labelOf(event.eventType, event.toValue),
-        reason: event.reason, correlationId: event.correlationId, createdAt: event.createdAt,
-      })),
+      data: read.merged.map(event => {
+        const from = endpoint(event.eventType, event.fromValue);
+        const to = endpoint(event.eventType, event.toValue);
+        return {
+          id: event.id, kind: event.kind, eventType: event.eventType, actorType: event.actorType,
+          ...historyAttribution(event, userNames, read.scopeRestricted || from.restricted || to.restricted),
+          authoritySource: event.authoritySource,
+          fromValue: from.value, fromLabel: from.label, fromRestricted: from.restricted,
+          toValue: to.value, toLabel: to.label, toRestricted: to.restricted,
+          correlationId: event.correlationId, createdAt: event.createdAt,
+        };
+      }),
       meta: {
         page, limit, total: read.total, totalPages: Math.ceil(read.total / limit),
-        coverage: { creationRecorded: read.creationRecorded, systemWritersRecorded: false },
+        coverage: { creationRecorded: read.creationRecorded, systemWritersRecorded: false, systemEventsRecorded: read.systemEventsRecorded },
       },
     };
   }

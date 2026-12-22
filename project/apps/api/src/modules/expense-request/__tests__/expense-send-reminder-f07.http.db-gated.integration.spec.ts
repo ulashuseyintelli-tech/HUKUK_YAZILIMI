@@ -176,6 +176,7 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
   afterAll(async () => {
     if (originalFlag === undefined) delete process.env[FLAG]; else process.env[FLAG] = originalFlag;
     await app?.close(); sockets.forEach(socket => socket.destroy()); await new Promise<void>(resolve => smtp.close(() => resolve()));
+    await db?.taskHistoryEvent.deleteMany({ where: { tenantId: { in: [tenantId, otherTenantId].filter(Boolean) } } });
     await db?.auditLog.deleteMany({ where: { tenantId: { in: [tenantId, otherTenantId].filter(Boolean) } } });
     await db?.tenant.deleteMany({ where: { id: { in: [tenantId, otherTenantId].filter(Boolean) } } }); await db?.$disconnect();
   });
@@ -220,11 +221,17 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
 
   describe('gönderim: yeni gönderim ile "Yeniden gönderilmedi" ayrımı (§3.6, kabul 07)', () => {
     it('ilk gönderim yeni başarıdır; aynı içerikle tekrar çağrı "Yeniden gönderilmedi" döner: SMTP, denetim, görev ve onay artmaz', async () => {
+      const creationCount = () => db.taskHistoryEvent.count({
+        where: { tenantId, eventType: 'CREATED', actorType: 'SYSTEM', authoritySource: 'SYSTEM_PRODUCER',
+          details: { path: ['producer'], equals: 'EXPENSE_SENT_FOLLOWUP' } },
+      });
+      const eventsBefore = await creationCount();
       const id = await makeExpense(), before = attempts, tasksBefore = await tasks();
       const sent = await firstSend(id);
       expect(sent.body).toMatchObject({ success: true, newlySent: true, status: 'EMAIL_ACCEPTED', deliveryConfirmed: false });
       expect(attempts - before).toBe(1);
       const after = { approvals: await approvals(id), tasks: await tasks() };
+      expect(await creationCount()).toBe(eventsBefore + 1);
       expect(after.tasks).toBe(tasksBefore + 1);
       for (let i = 0; i < 2; i++) {
         const again = await send(id);
@@ -236,6 +243,7 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       expect(attempts - before).toBe(1);
       expect(await audits(id, 'EMAIL_SENT')).toHaveLength(1);
       expect(await audits(id, 'EMAIL_FAILED')).toHaveLength(0);
+      expect(await creationCount()).toBe(eventsBefore + 1);
       expect({ approvals: await approvals(id), tasks: await tasks() }).toEqual(after);
       expect((await row(id)).status).toBe('SENT');
     });

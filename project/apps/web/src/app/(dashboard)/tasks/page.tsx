@@ -1,8 +1,8 @@
 "use client";
 
-import { Suspense, useState, useEffect, useCallback, useRef } from "react";
+import { Suspense, useState, useEffect, useCallback, useRef, useLayoutEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { getLinkedTask, isLinkedTaskId } from "@/lib/work-distribution-api";
+import { getLinkedTask, isLinkedTaskId, type PoolCommand } from "@/lib/work-distribution-api";
 import { Plus, CheckCircle2, Circle, Clock, AlertCircle, LayoutGrid, Loader2, History, Edit2, X, User, Ban, ShieldCheck } from "lucide-react";
 import { Badge } from "@hukuk/ui";
 import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
@@ -13,7 +13,8 @@ import { AssignFromPool } from "@/components/tasks/AssignFromPool";
 import { ActionError } from "@/components/ui/action-error";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { runMutation, runRefreshOnly } from "@/lib/mutation-outcome";
-import { useKeyedSubmitLock } from "@/lib/use-submit-lock";
+import { useKeyedSubmitLock, useSubmitLock } from "@/lib/use-submit-lock";
+import { staleLeaveConfirmation, TASK_LEAVE_QUESTION, taskLeaveConfirmation, taskSaveErrorMessage, taskStatusErrorMessage } from "@/lib/task-leave-confirmation";
 import {
   describeTaskHistoryActor,
   describeTaskHistoryEvent,
@@ -41,19 +42,23 @@ import {
 interface Task {
   id: string;
   title: string;
-  description?: string;
+  description?: string | null;
+  scopeRestricted?: boolean;
+  reviewApplicable?: boolean;
   status: string;
   priority: string;
   dueDate?: string;
-  case?: { id: string; fileNumber: string };
+  caseId?: string | null;
+  case?: { id: string; fileNumber: string } | null;
   assigneeId?: string | null;
   assigneeRestricted?: boolean;
   assignee?: { id: string; name: string; surname: string } | null;
   createdAt: string;
   createdById?: string | null;
   taskCategory?: string;
-  clientId?: string;
-  client?: { id: string; displayName?: string; companyName?: string; firstName?: string; lastName?: string };
+  clientId?: string | null;
+  client?: { id: string; displayName?: string; companyName?: string; firstName?: string; lastName?: string } | null;
+  debtor?: { id: string; name: string } | null;
   missingFields?: string[];
   // F03-C: görev içi bağımsız ilk kontrol alanları (sunucu AYRI kolonlarda tutar; "kontrolde" ayrı bir durum değeri değildir).
   reviewRequired?: boolean | null;
@@ -162,6 +167,27 @@ const REVIEW_BADGE_TONE: Record<string, string> = {
   neutral: "bg-slate-100 text-slate-700",
 };
 
+// Ham kimlik tek başına bağlantı veya düzenleme yetkisi değildir.
+function visibleTask(row: Task): Task {
+  const file = row.case?.id && (row.caseId === undefined || row.caseId === row.case.id) ? row.case : null;
+  const client = row.clientId && row.clientId === row.client?.id ? row.client : null;
+  const debtor = row.debtorId && row.debtorId === row.debtor?.id ? row.debtor : null;
+  const assignee = row.assignee?.id && (row.assigneeId === undefined || row.assigneeId === row.assignee.id)
+    ? row.assignee : null;
+  const assigneeRestricted = !!(row.assigneeRestricted || (row.assigneeId && !assignee) || (row.assignee && !assignee));
+  const restricted = !!(row.scopeRestricted || (row.caseId && !file) || (row.clientId && !client) || (row.debtorId && !debtor));
+  return {
+    ...row, case: file, client, debtor, scopeRestricted: restricted,
+    assigneeRestricted, assignee: assigneeRestricted ? null : assignee,
+    ...(restricted ? {
+      title: row.title === "Masraf takibi" ? "Masraf takibi" : "Kapsamı sınırlı görev",
+      description: null, reviewNote: null,
+    } : {}),
+  };
+}
+
+const accessDenied = (error: unknown) => [401, 403].includes((error as { status?: number })?.status ?? 0);
+
 function TaskRoute({ user }: { user: { id: string; role: string; tenantId: string } }) {
   const params = useSearchParams();
   if (!params?.has("taskId")) return <TaskList currentUser={user} />;
@@ -255,9 +281,14 @@ export default function TasksPage() {
 
 function TaskList({ currentUser }: { currentUser: { id: string; role: string } }) {
   const currentUserId = currentUser.id;
+  // TaskRoute anahtarı büro, aktör veya rol değiştiğinde bu belleği de sıfırlar.
+  const [pendingAssignments, setPendingAssignments] = useState(() =>
+    new Map<string, Extract<PoolCommand, { operation: "ASSIGN" }>>());
+  const taskFetchTokenRef = useRef(0);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [meta, setMeta] = useState<TaskListMeta | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   // PR-2A1: durum degisikligi hatasi GORUNUR; gorev durumu uydurulmaz.
   const [actionError, setActionError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -286,6 +317,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [reviewSubmitting, setReviewSubmitting] = useState(false);
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
+  const [staleEdit, setStaleEdit] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [historyTarget, setHistoryTarget] = useState<Task | null>(null);
   const [history, setHistory] = useState<TaskHistoryItem[]>([]);
@@ -354,31 +386,64 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
     return q.toString();
   }, [page, filter, categoryFilter, assigneeFilter, currentUserId]);
 
+  const query = buildTasksQuery();
+  const currentQuery = useRef(query);
+
   // PR-2A1 DEPENDENCY_FIXED: hata YUTULMAZ; malformed yanit GERCEK EMPTY sayilmaz.
   const loadTasks = useCallback(
     async (opts?: { propagateError?: boolean }): Promise<void> => {
+      if (!isMountedRef.current || currentQuery.current !== query) return;
+      const token = ++taskFetchTokenRef.current;
+      const current = () => isMountedRef.current && token === taskFetchTokenRef.current;
+      setRefreshing(true);
+      setTasks([]);
+      setMeta(null);
       setLoadError(null);
       try {
-        const res = await api.get(`/tasks?${buildTasksQuery()}`);
+        const res = await api.get(`/tasks?${query}`);
+        if (!current()) return;
         const raw = (res as { data?: unknown })?.data as { data?: unknown; meta?: unknown } | unknown[];
         const rows = Array.isArray(raw) ? raw : (raw as { data?: unknown })?.data;
         if (!Array.isArray(rows)) throw new Error("MALFORMED_LIST_RESPONSE");
-        setTasks(rows as Task[]);
+        setTasks((rows as Task[]).map(visibleTask));
+        setStaleNotice(null);
         setMeta(Array.isArray(raw) ? null : parseMeta((raw as { meta?: unknown }).meta));
       } catch (e) {
-        setLoadError(toActionErrorMessage(e, "Görevler yüklenemedi."));
+        if (!current()) return;
+        setLoadError(accessDenied(e) ? "Görevleri görme yetkiniz yok." : toActionErrorMessage(e, "Görevler yüklenemedi."));
+        if (accessDenied(e)) {
+          ++historyRequestRef.current;
+          setHistoryTarget(null);
+          setHistory([]);
+          setHistoryMeta(null);
+          setHistoryCoverage(null);
+          setCancelTarget(null);
+          setReviewAction(null);
+          setEditingTask(null);
+          setShowModal(false);
+        }
         if (opts?.propagateError) throw e;
       } finally {
-        setLoading(false);
+        if (current()) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
-    [buildTasksQuery]
+    [query]
   );
+
+  // Yenileme sırasında kartlar ekrandan kalkar. Kesinleşen atamanın okuma hatasını liste taşır.
+  const refreshAfterAssignment = async () => {
+    const ok = await runRefreshOnly(() => loadTasks({ propagateError: true }));
+    if (!ok) setStaleNotice("Görev atandı ancak liste yenilenemedi.");
+  };
 
   // Süzgeç/sayfa değişince sunucudan yeniden oku (ilk yükleme dahil).
   useEffect(() => {
+    currentQuery.current = query;
     void loadTasks();
-  }, [loadTasks]);
+  }, [loadTasks, query]);
 
   // Son sayfadaki kayıtlar azalınca (silme/durum) boş sayfada kalma: son geçerli sayfaya dön.
   useEffect(() => {
@@ -401,8 +466,11 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
       setCasesLoadError(null);
     } catch (e) {
       if (!isMountedRef.current || token !== casesFetchTokenRef.current) return;
-      // cases BİLEREK dokunulmaz — önceki başarıyla yüklenmiş liste (varsa)
-      // SİLİNMEZ; yalnız bayat olduğu bantta görünür olur.
+      // Yetki reddinde eski seçenekler korunmaz.
+      if (accessDenied(e)) {
+        setCases([]);
+        setForm(prev => ({ ...prev, caseId: "" }));
+      }
       setCasesLoadError(toActionErrorMessage(e, "Dosyalar yüklenemedi."));
     } finally {
       if (token === casesFetchTokenRef.current) casesFetchInFlightRef.current = false;
@@ -426,6 +494,10 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
       setUsersLoadError(null);
     } catch (e) {
       if (!isMountedRef.current || token !== usersFetchTokenRef.current) return;
+      if (accessDenied(e)) {
+        setUsers([]);
+        setForm(prev => ({ ...prev, assigneeId: "" }));
+      }
       setUsersLoadError(toActionErrorMessage(e, "Kullanıcılar yüklenemedi."));
     } finally {
       if (token === usersFetchTokenRef.current) usersFetchInFlightRef.current = false;
@@ -474,37 +546,80 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
   }, []);
 
-  const handleSave = async () => {
-    if (!form.title) return;
+  const saveLock = useSubmitLock();
+  // Form, görev veya oturum değişince önceki isteğin geç gelen teyidi geçersizdir.
+  const saveVersion = useRef(0);
+  // Seçenekler yüklenirken gelen 403 seçimi temizler. Teyit geçersizleşse de
+  // gönderilmiş isteğin sonucu aynı açık formda görünmelidir.
+  const modalVersion = useRef(0);
+  useLayoutEffect(() => () => { ++modalVersion.current; }, [editingTask, showModal]);
+  useLayoutEffect(() => () => { ++saveVersion.current; }, [form, editingTask, showModal]);
+
+  const handleSave = () => saveLock.run(async () => {
+    if (!form.title || staleEdit) return;
+    const modal = modalVersion.current;
+    const sameModal = () => modal === modalVersion.current && saveLock.isMounted();
+    const version = saveVersion.current;
+    const current = () => version === saveVersion.current;
     setSaving(true);
     setSaveError(null);
     try {
       // F03-C: "kontrol gerekli" yalnız OLUŞTURMADA gönderilir (PUT bu alanı kabul etmez; sonradan değişiklik kendi ucundadır).
-      const { reviewRequired, ...fields } = form;
+      // Maske metinlerini ve görünmeyen bağı PUT ile gerçek kaydın üzerine yazma.
+      const { reviewRequired } = form;
       const payload = {
-        ...fields,
+        status: form.status,
+        priority: form.priority,
         dueDate: form.dueDate || undefined,
-        caseId: form.caseId || undefined,
-        assigneeId: form.assigneeId || undefined,
+        ...(!editingTask?.scopeRestricted ? {
+          title: form.title, description: form.description, caseId: form.caseId || undefined,
+        } : {}),
+        ...(!editingTask?.assigneeRestricted ? { assigneeId: form.assigneeId || undefined } : {}),
+        ...(!editingTask && reviewRequired ? { reviewRequired: true } : {}),
       };
 
-      if (editingTask) {
-        await api.put(`/tasks/${editingTask.id}`, payload);
-      } else {
-        await api.post("/tasks", reviewRequired ? { ...payload, reviewRequired: true } : payload);
+      const send = (body: typeof payload & { leaveConfirmation?: string }) =>
+        editingTask ? api.put(`/tasks/${editingTask.id}`, body) : api.post("/tasks", body);
+      try {
+        await send(payload);
+      } catch (error) {
+        const confirmation = taskLeaveConfirmation(error, payload.assigneeId);
+        if (!confirmation) throw error;
+        if (!current() || !window.confirm(TASK_LEAVE_QUESTION) || !current()) return;
+        await send({ ...payload, leaveConfirmation: confirmation });
       }
 
+      if (!sameModal()) return;
       setShowModal(false);
       setEditingTask(null);
       resetForm();
       loadTasks();
     } catch (e: unknown) {
       // Sunucunun nedeni (ör. kontrol edebilecek kişi yok) pencerede görünür; pencere açık kalır.
-      setSaveError(toActionErrorMessage(e, "Görev kaydedilemedi."));
+      if (!sameModal()) return;
+      const stale = staleLeaveConfirmation(e);
+      if (stale) {
+        // Önceki sürüme yazma. Yenilenen seçeneklerde bulunmayan gizli kimlik gönderme.
+        if (editingTask) {
+          setStaleEdit(true);
+          void loadTasks();
+        } else {
+          setCases([]);
+          setUsers([]);
+          setForm(prev => ({ ...prev, assigneeId: "", caseId: "" }));
+        }
+        void retryUsers();
+        void retryCases();
+        setSaveError(editingTask
+          ? "Atama teyidi geçersiz. Güncel kaydı listeden yeniden açın."
+          : "Atama teyidi geçersiz. Dosya ve atanan seçimlerini yeniden kontrol edin.");
+      } else {
+        setSaveError(taskSaveErrorMessage(e, "Görev kaydedilemedi."));
+      }
     } finally {
-      setSaving(false);
+      if (saveLock.isMounted()) setSaving(false);
     }
-  };
+  });
 
   const canCancel = (task: Task) => !!currentUser && !!currentUser.role && currentUser.role !== "VIEWER"
     && task.status !== "CANCELLED" && (currentUser.role === "ADMIN" || task.createdById === currentUser.id);
@@ -602,7 +717,10 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
       const coverage = body.meta?.coverage;
       setHistoryCoverage(
         coverage && typeof coverage.creationRecorded === "boolean" && typeof coverage.systemWritersRecorded === "boolean"
-          ? { creationRecorded: coverage.creationRecorded, systemWritersRecorded: coverage.systemWritersRecorded }
+          ? {
+            creationRecorded: coverage.creationRecorded, systemWritersRecorded: coverage.systemWritersRecorded,
+            systemEventsRecorded: typeof coverage.systemEventsRecorded === "boolean" ? coverage.systemEventsRecorded : undefined,
+          }
           : null,
       );
     } catch (error) {
@@ -628,7 +746,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
       });
       if (!rowLock.isMounted()) return;
       if (outcome.status === "FAILED") {
-        setActionError(outcome.error.message);
+        setActionError(taskStatusErrorMessage(outcome.error));
         // Eski durum GERI gorunur: canonical liste yeniden okunur (select geri doner).
         await runRefreshOnly(() => loadTasks({ propagateError: true }));
         return;
@@ -641,6 +759,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
   };
 
   const openEditModal = (task: Task) => {
+    setStaleEdit(false);
     setSaveError(null);
     setEditingTask(task);
     setForm({
@@ -657,6 +776,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
   };
 
   const resetForm = () => {
+    setStaleEdit(false);
     setForm({
       title: "",
       description: "",
@@ -669,6 +789,19 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
     });
     setSaveError(null);
   };
+
+  // Eski görev alanlarını yalnız aynı kapsam yeniden okunmuşsa taslak olarak göster.
+  useLayoutEffect(() => {
+    if (!staleEdit || !editingTask || refreshing) return;
+    const row = tasks.find(item => item.id === editingTask.id);
+    if (row && !row.scopeRestricted && !row.assigneeRestricted &&
+      row.case?.id === editingTask.case?.id && row.client?.id === editingTask.client?.id &&
+      row.debtor?.id === editingTask.debtor?.id && row.assignee?.id === editingTask.assignee?.id) return;
+    setEditingTask(null);
+    setShowModal(false);
+    setStaleEdit(false);
+    setActionError("Atama teyidi geçersiz. Görev aynı kapsamda doğrulanamadı.");
+  }, [staleEdit, editingTask, refreshing, tasks]);
 
   const selectStatusTab = (value: StatusFilter) => {
     setFilter(value);
@@ -685,7 +818,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
 
   const summary = meta?.summary;
   const scopeLabel =
-    assigneeFilter === "me" ? "bana atananlar" : assigneeFilter ? "seçili atanan" : "büro geneli";
+    assigneeFilter === "me" ? "bana atananlar" : assigneeFilter ? "seçili atanan" : "görebildiğiniz görevler";
   const rangeStart = meta && meta.total > 0 ? (meta.page - 1) * meta.limit + 1 : 0;
   const rangeEnd = meta ? Math.min(meta.page * meta.limit, meta.total) : 0;
 
@@ -705,13 +838,13 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
   return (
     <div className="space-y-6">
       {/* PR-2A1: okuma ve mutation hatalari GORUNUR. */}
-      <ActionError message={loadError} />
+      <ActionError message={loadError} onRetry={staleNotice ? undefined : () => void loadTasks()} />
       <ActionError message={actionError} />
       {staleNotice ? (
         <div role="status" data-testid="stale-notice" className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
           <span className="flex-1">{staleNotice}</span>
           <button type="button" onClick={handleStaleRefresh} disabled={refreshingStale} data-testid="stale-refresh" className="shrink-0 rounded border border-amber-300 px-1.5 py-0.5 font-medium hover:bg-amber-100 disabled:opacity-50">
-            Listeyi yenile
+            Listeyi yeniden yükle
           </button>
         </div>
       ) : null}
@@ -867,24 +1000,28 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
                     </span>
                   )}
                 </div>
+                {task.scopeRestricted && (
+                  <p className="mb-2 text-sm text-muted-foreground">Bazı görev ayrıntıları görüntüleme kapsamınız dışında.</p>
+                )}
                 {task.description && (
                   <p className="text-sm text-muted-foreground mb-2">{task.description}</p>
                 )}
                 {reviewDecision && reviewDecision !== reviewBadge?.label && (
                   <p data-testid="task-review-decision" className="mb-2 whitespace-pre-wrap text-sm text-amber-900">{reviewDecision}</p>
                 )}
-                <div className="flex items-center gap-4 text-sm">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
                   {task.case && (
-                    <Link href={`/cases/${task.case.id}`} className="text-muted-foreground hover:text-primary">
+                    <Link href={`/cases/${encodeURIComponent(task.case.id)}`} prefetch={false} className="text-muted-foreground hover:text-primary">
                       Dosya: <span className="text-primary">{task.case.fileNumber}</span>
                     </Link>
                   )}
-                  {task.clientId && (
+                  {task.client && task.clientId && (
                     <Link
                       // OWN-11 (D01): "Müvekkile git" ARTIK kanonik Client Workspace'e gider;
                       // eskiden compatibility düzenleme modalını açıyordu (link metniyle varış
                       // noktası uyuşmuyordu).
                       href={`/clients/${task.clientId}`}
+                      prefetch={false}
                       className="flex items-center gap-1 text-primary hover:underline font-medium"
                       title="Müvekkil detayına git"
                     >
@@ -892,6 +1029,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
                       {clientLabel(task.client) || "Müvekkil"} — Müvekkile git
                     </Link>
                   )}
+                  {task.debtor?.name && <span className="text-muted-foreground">Borçlu: {task.debtor.name}</span>}
                   {task.dueDate && (
                     <span className={`flex items-center gap-1 ${isOverdue(task.dueDate) && task.status !== "COMPLETED" && task.status !== "CANCELLED" ? "text-red-600" : "text-muted-foreground"}`}>
                       <Clock className="h-4 w-4" />
@@ -899,11 +1037,10 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
                       {isOverdue(task.dueDate) && task.status !== "COMPLETED" && task.status !== "CANCELLED" && " (Gecikmiş)"}
                     </span>
                   )}
-                  {task.assignee && (
-                    <span className="text-muted-foreground">
-                      Atanan: {task.assignee.name} {task.assignee.surname}
-                    </span>
-                  )}
+                  <span className="text-muted-foreground">
+                    {task.assigneeRestricted ? "Atanan bilgisi görüntülenemiyor"
+                      : task.assignee ? `Atanan: ${task.assignee.name} ${task.assignee.surname}` : "Atanmamış"}
+                  </span>
                 </div>
                 {(offerDecision || offerRemoval || offerSet || awaiting) && (
                   <div className="mt-3 flex flex-wrap items-center gap-2" data-testid="task-review-actions">
@@ -936,6 +1073,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
               </div>
               <div className="flex items-center gap-1">
                 <button
+                  aria-label={`${task.title} görevini düzenle`}
                   onClick={() => openEditModal(task)}
                   className="p-2 text-gray-400 hover:text-blue-500 hover:bg-blue-50 rounded"
                 >
@@ -949,7 +1087,13 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
                     <Ban className="h-4 w-4" />
                   </button>
                 )}
-                <AssignFromPool task={task} onAssigned={() => loadTasks({ propagateError: true })} />
+                <AssignFromPool task={task} onAssigned={refreshAfterAssignment} resume={pendingAssignments.get(task.id)}
+                  onPending={command => setPendingAssignments(previous => {
+                    const next = new Map(previous);
+                    if (command) next.set(task.id, command);
+                    else next.delete(task.id);
+                    return next;
+                  })} />
               </div>
               {task.priority === "URGENT" && task.status !== "COMPLETED" && task.status !== "CANCELLED" && (
                 <AlertCircle className="h-5 w-5 text-destructive" />
@@ -960,7 +1104,8 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
         })}
 
       {/* Boş durum yalnız GERÇEK sıfırda: okuma hatası / erişim reddi boş listeyle KARIŞTIRILMAZ (deny ≠ empty). */}
-        {!loadError && tasks.length === 0 && (
+        {refreshing && <p role="status" className="py-6 text-center text-muted-foreground">Görevler yükleniyor…</p>}
+        {!refreshing && !loadError && tasks.length === 0 && (
           <div className="text-center py-12 bg-white rounded-xl border">
             <CheckCircle2 className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
             <p className="text-muted-foreground">Görev bulunamadı</p>
@@ -1046,7 +1191,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
                 <li key={`${event.kind}-${event.id}`} className="border rounded p-3">
                   <p className="text-sm text-muted-foreground">{describeTaskHistoryActor(event)} · {new Date(event.createdAt).toLocaleString("tr-TR")}</p>
                   <p className="font-medium">{describeTaskHistoryEvent(event)}</p>
-                  {event.reason && <p className="whitespace-pre-wrap mt-2">{event.reason}</p>}
+                  {!historyTarget.scopeRestricted && event.reason && <p className="whitespace-pre-wrap mt-2">{event.reason}</p>}
                 </li>
               ))}
             </ul>
@@ -1095,7 +1240,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
       )}
 
       {/* Add/Edit Modal */}
-      {showModal && (
+      {showModal && !(staleEdit && refreshing) && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           {/* Yükseklik sınırı: "Kontrol gerekli" satırıyla uzayan pencerenin düğmeleri küçük ekranda da erişilir kalır. */}
           <div className="bg-white rounded-xl p-6 w-full max-w-lg max-h-[92vh] overflow-auto">
@@ -1103,16 +1248,22 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
               <h2 className="text-lg font-semibold">
                 {editingTask ? "Görevi Düzenle" : "Yeni Görev"}
               </h2>
-              <button onClick={() => { setShowModal(false); setEditingTask(null); setSaveError(null); }} className="text-gray-400 hover:text-gray-600">
+              <button aria-label="Görev formunu kapat" disabled={saving} onClick={() => { setShowModal(false); setEditingTask(null); setSaveError(null); }} className="text-gray-400 hover:text-gray-600">
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="space-y-4">
+            <fieldset disabled={saving || staleEdit} className="min-w-0 space-y-4">
               <div>
+                {editingTask?.scopeRestricted && (
+                  <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                    Bazı ayrıntılar kapsamınız dışında. Başlık, açıklama ve dosya bağı değişmeden korunur.
+                  </p>
+                )}
                 <label className="block text-sm font-medium mb-1">Başlık *</label>
                 <input
                   type="text"
+                  disabled={editingTask?.scopeRestricted}
                   value={form.title}
                   onChange={(e) => setForm({ ...form, title: e.target.value })}
                   className="w-full border rounded-lg px-3 py-2"
@@ -1123,6 +1274,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
               <div>
                 <label className="block text-sm font-medium mb-1">Açıklama</label>
                 <textarea
+                  disabled={editingTask?.scopeRestricted}
                   value={form.description}
                   onChange={(e) => setForm({ ...form, description: e.target.value })}
                   className="w-full border rounded-lg px-3 py-2"
@@ -1200,11 +1352,15 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
                 )}
                 <select
                   id="task-case"
+                  disabled={editingTask?.scopeRestricted}
                   value={form.caseId}
                   onChange={(e) => setForm({ ...form, caseId: e.target.value })}
                   className="w-full border rounded-lg px-3 py-2"
                 >
-                  <option value="">Seçiniz</option>
+                  <option value="">{editingTask?.scopeRestricted ? "Dosya bağı korunur" : "Seçiniz"}</option>
+                  {!casesLoadError && editingTask?.case && !cases.some(c => c.id === editingTask.case?.id) && (
+                    <option value={editingTask.case.id}>{editingTask.case.fileNumber}</option>
+                  )}
                   {cases.map((c) => (
                     <option key={c.id} value={c.id}>{c.fileNumber}</option>
                   ))}
@@ -1231,11 +1387,18 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
                 )}
                 <select
                   id="task-assignee"
+                  disabled={editingTask?.assigneeRestricted}
                   value={form.assigneeId}
                   onChange={(e) => setForm({ ...form, assigneeId: e.target.value })}
                   className="w-full border rounded-lg px-3 py-2"
                 >
-                  <option value="">Seçiniz</option>
+                  <option value="">{editingTask?.assigneeRestricted ? "Mevcut atama korunur" : "Seçiniz"}</option>
+                  {editingTask?.assignee && form.assigneeId === editingTask.assignee.id &&
+                    !users.some(u => u.id === form.assigneeId) && (
+                      <option disabled value={form.assigneeId}>
+                        {editingTask.assignee.name} {editingTask.assignee.surname}
+                      </option>
+                    )}
                   {users.map((u) => (
                     <option key={u.id} value={u.id}>{u.name} {u.surname}</option>
                   ))}
@@ -1260,7 +1423,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
               {editingTask && isAwaitingReview(editingTask) && (
                 <p data-testid="task-edit-review-hint" className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">{REVIEW_AWAITING_STATUS_HINT}</p>
               )}
-            </div>
+            </fieldset>
 
             {/* Alt şerit yapışkandır: pencere kaydırılsa da kayıt hatası ve düğmeler görünür kalır (1366×768'de gerçek sayfada
                 "Kaydet" ve hata iletisi kaydırma alanının altında kalıyordu). */}
@@ -1268,6 +1431,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
               {saveError && <div role="alert" data-testid="task-save-error" className="mb-3 rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{saveError}</div>}
               <div className="flex justify-end gap-2">
               <button
+                disabled={saving}
                 onClick={() => { setShowModal(false); setEditingTask(null); setSaveError(null); }}
                 className="px-4 py-2 border rounded-lg hover:bg-gray-50"
               >
@@ -1275,7 +1439,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
               </button>
               <button
                 onClick={handleSave}
-                disabled={saving || !form.title}
+                disabled={saving || staleEdit || !form.title}
                 className="px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 disabled:opacity-50"
               >
                 {saving ? "Kaydediliyor..." : editingTask ? "Güncelle" : "Kaydet"}

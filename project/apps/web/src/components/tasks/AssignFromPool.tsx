@@ -12,7 +12,13 @@ import {
 const button = 'rounded-lg bg-primary px-3 py-2 text-sm font-medium text-white hover:bg-primary/90 disabled:opacity-50';
 const secondary = 'rounded-lg border px-3 py-2 text-sm hover:bg-slate-50 disabled:opacity-50';
 
-interface PoolActionProps {
+type AssignmentCommand = Extract<PoolCommand, { operation: 'ASSIGN' }>;
+type AssignmentReceipt = {
+  resume?: AssignmentCommand;
+  onPending?: (pending: AssignmentCommand | null) => void;
+};
+
+interface PoolActionProps extends AssignmentReceipt {
   intent: PoolIntent | null;
   label: string;
   onLock: (locked: boolean) => void;
@@ -20,9 +26,9 @@ interface PoolActionProps {
 }
 
 // Hesap veya nesne değiştiğinde çağıran yeni bir anahtarla bileşeni yeniden kurar.
-export function PoolAction({ intent, label, onLock, onConfirmed }: PoolActionProps) {
+export function PoolAction({ intent, label, onLock, onConfirmed, resume, onPending }: PoolActionProps) {
   const { run, isMounted } = useSubmitLock();
-  const [pending, setPending] = useState<PoolCommand | null>(null);
+  const [pending, setPending] = useState<PoolCommand | null>(resume ?? null);
   const [outcome, setOutcome] = useState<PoolOutcome | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -41,8 +47,11 @@ export function PoolAction({ intent, label, onLock, onConfirmed }: PoolActionPro
       if (!command) return;
       setBusy(true);
       onLock(true);
+      // Satır, yanıt gelmeden de yenilenebilir. Yalnız kullanıcının bu görevdeki komutunu sakla.
+      if (command.operation === 'ASSIGN') onPending?.(command);
       const result = await submitPoolOperation(command, mode, isMounted);
       if (!isMounted()) return;
+      if (command.operation === 'ASSIGN' && result.state !== 'pending') onPending?.(null);
       setOutcome(result);
       setPending(result.state === 'pending' ? command : null);
       // Doğrulanan yazımda kilidi yeni formun sahibi yönetir. Yenileme sonrası eski işlem tekrar kilitlemez.
@@ -63,7 +72,7 @@ export function PoolAction({ intent, label, onLock, onConfirmed }: PoolActionPro
             <button type="button" className={button} disabled={busy} onClick={() => submit('retry')}>Aynı işlemle tekrar dene</button>
           )}
         </div>
-      ) : (
+      ) : !intent && outcome?.state === 'rejected' ? null : (
         <button type="button" className={button} disabled={!intent || busy} onClick={() => submit('submit')}>
           {busy ? 'İşlem doğrulanıyor…' : label}
         </button>
@@ -72,26 +81,26 @@ export function PoolAction({ intent, label, onLock, onConfirmed }: PoolActionPro
   );
 }
 
-type Props = {
+type Props = AssignmentReceipt & {
   task: { id: string; title: string; status: string; reviewStatus?: string | null;
     assigneeId?: string | null; assignee?: unknown; assigneeRestricted?: boolean };
   onAssigned: () => Promise<void>;
 };
 
-export function AssignFromPool({ task, onAssigned }: Props) {
+export function AssignFromPool({ task, onAssigned, resume, onPending }: Props) {
   const { user, loading } = useAuth();
   if (loading || !user || !['ADMIN', 'USER'].includes(user.role) || task.assigneeId !== null || task.assignee
     || task.assigneeRestricted || !['PENDING', 'IN_PROGRESS'].includes(task.status) || task.reviewStatus === 'AWAITING') return null;
   return <AssignDialog key={JSON.stringify([user.tenantId, user.id, user.role, task.id])}
-    task={task} onAssigned={onAssigned} admin={user.role === 'ADMIN'} />;
+    task={task} onAssigned={onAssigned} resume={resume} onPending={onPending} admin={user.role === 'ADMIN'} />;
 }
 
-function AssignDialog({ task, onAssigned, admin }: Props & { admin: boolean }) {
+function AssignDialog({ task, onAssigned, admin, resume, onPending }: Props & { admin: boolean }) {
   const { run, isMounted } = useSubmitLock();
   const [open, setOpen] = useState(false);
-  const [locked, setLocked] = useState(false);
+  const [locked, setLocked] = useState(!!resume);
   const [loading, setLoading] = useState(false);
-  const [pools, setPools] = useState<PoolOption[]>([]);
+  const [pools, setPools] = useState<PoolOption[] | null>(null);
   const [poolId, setPoolId] = useState('');
   const [error, setError] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -148,6 +157,9 @@ function AssignDialog({ task, onAssigned, admin }: Props & { admin: boolean }) {
               {confirmed ? 'Listeyi yeniden yükle' : 'Tekrar dene'}
             </button>
           </div>
+        ) : pools === null ? (
+          <PoolAction label="Atamayı yap" intent={null} resume={resume} onPending={onPending}
+            onLock={setLocked} onConfirmed={refresh} />
         ) : !pools.length ? <p role="status">Etkin havuz yok.</p> : (
           <>
             <label className="block text-sm font-medium">
@@ -159,7 +171,7 @@ function AssignDialog({ task, onAssigned, admin }: Props & { admin: boolean }) {
               </select>
             </label>
             <p className="text-sm text-muted-foreground">Görev, seçilen havuzda sırası gelen ilk uygun üyeye atanır.</p>
-            <PoolAction label="Atamayı yap" onLock={setLocked} onConfirmed={refresh}
+            <PoolAction label="Atamayı yap" onPending={onPending} onLock={setLocked} onConfirmed={refresh}
               intent={poolId ? { operation: 'ASSIGN', taskId: task.id, input: { poolId } } : null} />
           </>
         )}

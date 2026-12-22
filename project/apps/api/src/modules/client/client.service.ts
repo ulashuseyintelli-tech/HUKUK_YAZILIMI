@@ -1,3 +1,4 @@
+import { lockProducerTask, reopenOperationalTask } from '../task/operational-task-reopen';
 import * as f03 from '../../common/f03-boundary';
 import { assertClientObjectScope, clientObjectScope, isClientObjectInScope } from './client-object-scope';
 import { Injectable, Inject, BadRequestException, ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException, Logger } from '@nestjs/common';
@@ -10,8 +11,7 @@ import { ClientNotificationHistoryAccessService } from '../client-notification/c
 import { buildClientFieldDiff, buildContactsDiff, buildClientRemoveSnapshot } from './client-audit.util';
 import { Prisma, type Client } from '@prisma/client';
 import { partyDb, runPartyWrite, type PartyWriteTxContext } from '../../common/party-write-tx';
-import { TASK_HISTORY_PRODUCER_CLIENT_CONTACT } from '../task/task-history';
-import { reopenOperationalTask } from '../task/operational-task-reopen';
+import { withSystemCreation, systemTransition, TASK_HISTORY_PRODUCER_CLIENT_CONTACT } from '../task/task-history';
 import {
   assertChangedIdentityChecksum,
   assertCreateIdentityChecksum,
@@ -2145,7 +2145,7 @@ export class ClientService {
    */
   private async syncContactFollowUpTaskSafe(
     tenantId: string,
-    client: { id: string; phone?: string | null; email?: string | null; contactFollowUpStatus?: string | null },
+    client: { id: string; phone?: string | null; email?: string | null; contactFollowUpStatus?: string | null; backfillActorId?: string },
     response?: ContactSyncResult,
   ): Promise<boolean> {
     try {
@@ -2168,75 +2168,97 @@ export class ClientService {
   /** Çağrıldığı yer: syncContactFollowUpTaskSafe. */
   private async syncContactFollowUpTask(
     tenantId: string,
-    client: { id: string; phone?: string | null; email?: string | null; contactFollowUpStatus?: string | null }
+    source: { id: string; phone?: string | null; email?: string | null; contactFollowUpStatus?: string | null; backfillActorId?: string }
   ): Promise<ContactSyncResult | void> {
-    const dedupeKey = contactTaskDedupeKey(client.id);
-    const existing = await this.prisma.task.findUnique({ where: { tenantId, clientId: client.id, dedupeKey } });
-
-    // WAIVED: kalıcı karar → görev üretme; açık görev varsa iptal et.
-    if (client.contactFollowUpStatus === 'WAIVED') {
-      if (existing && existing.status !== 'CANCELLED' && existing.status !== 'COMPLETED') {
-        await this.prisma.task.update({ where: { id: existing.id }, data: { status: 'CANCELLED' } });
-      }
-      return;
-    }
-
-    const missing = computeMissingContactFields(client);
-
-    // Eksik yok → tamamlandı.
-    if (missing.length === 0) {
-      if (existing && existing.status !== 'COMPLETED' && existing.status !== 'CANCELLED') {
-        await this.prisma.task.update({
-          where: { id: existing.id },
-          // PR-PERF-1: sistem kapanışı → AUTO_SYSTEM + completedByUserId null (insan kapanışından ayrılır).
-          data: { status: 'COMPLETED', completedAt: new Date(), resolutionType: 'AUTO_SYSTEM', completedByUserId: null },
-        });
-      }
-      if (client.contactFollowUpStatus === 'ACTIVE') {
-        return this.prisma.client.update({
-          where: { id: client.id },
-          data: { contactFollowUpStatus: 'COMPLETED', version: { increment: 1 } },
-        });
-      }
-      return;
-    }
-
-    // Eksik var, WAIVED değil → tek satır upsert (dedupe ile tek aktif görev).
-    const now = new Date();
-    const due = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000); // +3 gün SLA
-    const description = `Eksik iletişim bilgisi: ${missing.join(', ')}`;
-    if (existing && (existing.status === 'COMPLETED' || existing.status === 'CANCELLED')) {
-      await reopenOperationalTask(this.prisma, existing, TASK_HISTORY_PRODUCER_CLIENT_CONTACT, due, { description, missingFields: missing });
-    } else if (existing) {
-      await this.prisma.task.update({
-        where: { id: existing.id, tenantId, clientId: client.id, dedupeKey },
-        data: { description, missingFields: missing },
-      });
-    } else {
-      await this.prisma.task.create({
-        data: {
-          tenantId,
-          clientId: client.id,
-          title: 'Müvekkil iletişim bilgilerini tamamla',
-          description,
-          status: 'PENDING',
-          priority: 'MEDIUM',
-          taskCategory: 'OPERATIONAL_COMPLETENESS',
-          dedupeKey,
-          missingFields: missing,
-          dueDate: due,
-          escalationLevel: 'STAFF',
-          nextFollowUpAt: due,
+    const dedupeKey = contactTaskDedupeKey(source.id);
+    return this.prisma.$transaction(async tx => {
+      const existing = await lockProducerTask(tx, tenantId, dedupeKey, { clientId: source.id });
+      // Commit sonrasındaki eski eksiklik bilgisi daha yeni bir tamamlama veya muafiyeti geri çeviremez.
+      const bulk = source.backfillActorId;
+      const client = await tx.client.findFirstOrThrow({
+        where: { id: source.id, tenantId,
+          ...(bulk ? { isActive: true, contactFollowUpStatus: null, AND: [await clientObjectScope(tx, tenantId, bulk)] } : {}),
         },
+        select: { id: true, phone: true, email: true, contactFollowUpStatus: true },
       });
-    }
+      if (bulk && (source.phone !== client.phone || source.email !== client.email)) {
+        throw new ConflictException('İletişim bilgisi tarama sırasında değişti.');
+      }
 
-    if (client.contactFollowUpStatus !== 'ACTIVE') {
-      return this.prisma.client.update({
-        where: { id: client.id },
-        data: { contactFollowUpStatus: 'ACTIVE', version: { increment: 1 } },
-      });
-    }
+      // WAIVED: kalıcı karar → görev üretme; açık görev varsa iptal et.
+      if (client.contactFollowUpStatus === 'WAIVED') {
+        if (existing && existing.status !== 'CANCELLED' && existing.status !== 'COMPLETED') {
+          await tx.task.update({
+            where: { id: existing.id, tenantId, clientId: client.id, dedupeKey, status: existing.status },
+            data: { status: 'CANCELLED', historyEvents: systemTransition(existing, TASK_HISTORY_PRODUCER_CLIENT_CONTACT, 'CANCELLED') },
+          });
+        }
+        return;
+      }
+
+      const missing = computeMissingContactFields(client);
+
+      // Eksik yok → tamamlandı.
+      if (missing.length === 0) {
+        if (existing && existing.status !== 'COMPLETED' && existing.status !== 'CANCELLED') {
+          await tx.task.update({
+            where: { id: existing.id, tenantId, clientId: client.id, dedupeKey, status: existing.status },
+            // PR-PERF-1: sistem kapanışı → AUTO_SYSTEM + completedByUserId null (insan kapanışından ayrılır).
+            data: {
+              status: 'COMPLETED', completedAt: new Date(), resolutionType: 'AUTO_SYSTEM', completedByUserId: null,
+              historyEvents: systemTransition(existing, TASK_HISTORY_PRODUCER_CLIENT_CONTACT, 'COMPLETED'),
+            },
+          });
+        }
+        if (client.contactFollowUpStatus === 'ACTIVE') {
+          return tx.client.update({
+            where: { id: client.id },
+            data: { contactFollowUpStatus: 'COMPLETED', version: { increment: 1 } },
+          });
+        }
+        return;
+      }
+
+      // Eksik var, WAIVED değil → tek satır upsert (dedupe ile tek aktif görev).
+      const now = new Date();
+      const due = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000); // +3 gün SLA
+      const description = `Eksik iletişim bilgisi: ${missing.join(', ')}`;
+      const reopening = !!existing && (existing.status === 'COMPLETED' || existing.status === 'CANCELLED');
+
+      if (existing && reopening) {
+        await reopenOperationalTask(tx, this.audit, existing, TASK_HISTORY_PRODUCER_CLIENT_CONTACT, due,
+          { missingFields: missing, description });
+      } else if (existing) {
+        await tx.task.update({
+          where: { id: existing.id, tenantId, clientId: client.id, dedupeKey, status: existing.status },
+          data: { missingFields: missing, description },
+        });
+      } else {
+        await tx.task.create({
+          data: withSystemCreation({
+            tenantId,
+            clientId: client.id,
+            title: 'Müvekkil iletişim bilgilerini tamamla',
+            description,
+            status: 'PENDING',
+            priority: 'MEDIUM',
+            taskCategory: 'OPERATIONAL_COMPLETENESS',
+            dedupeKey,
+            missingFields: missing,
+            dueDate: due,
+            escalationLevel: 'STAFF',
+            nextFollowUpAt: due,
+          }, TASK_HISTORY_PRODUCER_CLIENT_CONTACT),
+        });
+      }
+
+      if (client.contactFollowUpStatus !== 'ACTIVE') {
+        return tx.client.update({
+          where: { id: client.id },
+          data: { contactFollowUpStatus: 'ACTIVE', version: { increment: 1 } },
+        });
+      }
+    });
   }
 
   /**
@@ -2288,6 +2310,7 @@ export class ClientService {
         phone: c.phone,
         email: c.email,
         contactFollowUpStatus: null,
+        backfillActorId: actor.userId,
       });
       if (!ok) { failed++; continue; }
       createdOrUpdated++;

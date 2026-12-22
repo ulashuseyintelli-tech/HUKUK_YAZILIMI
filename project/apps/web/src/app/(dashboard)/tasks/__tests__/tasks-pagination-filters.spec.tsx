@@ -104,7 +104,7 @@ describe('tasks#loadTasks — sunucu sayfalaması ve sayaçlar', () => {
     expect(cards()).toHaveLength(20);
     // Sayfadaki kayıtlardan hesaplansaydı 5 bekleyen / 5 devam eden olurdu; sunucu toplamı 7 / 6.
     expect(screen.getByTestId('tasks-summary').textContent).toContain('7 bekleyen, 6 devam eden görev');
-    expect(screen.getByTestId('tasks-summary').textContent).toContain('(büro geneli)');
+    expect(screen.getByTestId('tasks-summary').textContent).toContain('(görebildiğiniz görevler)');
     expect(screen.getByTestId('tasks-pagination').textContent).toContain('1–20 / 25 görev');
     expect(screen.getByTestId('tasks-pagination').textContent).toContain('Sayfa 1/2');
     expect(screen.getByRole('button', { name: 'Önceki' })).toBeDisabled();
@@ -140,7 +140,7 @@ describe('tasks#loadTasks — sunucu sayfalaması ve sayaçlar', () => {
     expect(cards()).toHaveLength(6); // 3, 7, 11, 15, 19, 23
     expect(screen.getAllByText('İptal edildi').length).toBeGreaterThan(0);
     for (const btn of screen.getAllByTitle('İptal edilmiş görev')) expect(btn).toBeDisabled();
-    // Sekme sayaçları değiştirmez (kapsam = büro geneli).
+    // Sekme sayaçları değiştirmez (kapsam = görebildiğiniz görevler).
     expect(screen.getByTestId('tasks-summary').textContent).toContain('7 bekleyen, 6 devam eden görev');
   });
 

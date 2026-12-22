@@ -1,4 +1,8 @@
 import {
+  withSystemCreation, systemTransition, TASK_HISTORY_EVENT, newTaskHistoryCorrelationId,
+  taskHistoryUserAuthority, userTaskHistoryRows,
+} from '../task/task-history';
+import {
   Injectable,
   NotFoundException,
   BadRequestException,
@@ -7,10 +11,11 @@ import {
   Optional,
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
-import { reopenOperationalTask } from "../task/operational-task-reopen";
+import { lockTaskProducerActor } from "../task/task-producer-actor";
+import { lockProducerTask, reopenOperationalTask } from "../task/operational-task-reopen";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
 import { normalizePersonName } from "@/common/name-match.util";
-import { Prisma } from "@prisma/client";
+import { Prisma, type Task } from "@prisma/client";
 import { partyDb, type PartyWriteTxContext } from "@/common/party-write-tx";
 // RFA-006: adres dedup (normalize + hash); tüm write yolları ortak helper kullanır.
 import { computeAddressHash, findOrCreateDebtorAddress } from "@/common/address-hash.util";
@@ -1145,16 +1150,7 @@ export class DebtorService {
    */
   private async syncDebtorTaskByIdSafe(tenantId: string, debtorId: string): Promise<void> {
     try {
-      const debtor = await this.prisma.debtor.findFirst({
-        where: { id: debtorId, tenantId },
-        select: {
-          id: true, type: true, tckn: true, vkn: true, detsisNo: true,
-          institutionName: true, deceasedName: true, phone: true, email: true,
-          debtorAddresses: { select: { id: true } },
-          estateHeirs: { select: { id: true } },
-        },
-      });
-      if (debtor) await this.syncDebtorTask(tenantId, debtor as any);
+      await this.syncDebtorTask(tenantId, debtorId);
     } catch (e: any) {
       console.error(`[DebtorService] completeness sync hatası (debtor ${debtorId}): ${e?.message}`);
     }
@@ -1169,55 +1165,70 @@ export class DebtorService {
    * - syncDebtorTaskByIdSafe → create()/update()/addAddress()/deleteAddress() sonrası completeness senkronu
    * </remarks>
    */
-  private async syncDebtorTask(
-    tenantId: string,
-    debtor: { id: string; type: string; [k: string]: any }
-  ): Promise<void> {
-    const dedupeKey = debtorTaskDedupeKey(debtor.id);
-    const existing = await this.prisma.task.findUnique({ where: { tenantId, debtorId: debtor.id, dedupeKey } });
-    const missing = computeDebtorMissingFields(debtor);
-
-    // Eksik yok → tamamlandı (sistem kapanışı).
-    if (missing.length === 0) {
-      if (existing && existing.status !== 'COMPLETED' && existing.status !== 'CANCELLED') {
-        await this.prisma.task.update({
-          where: { id: existing.id },
-          data: { status: 'COMPLETED', completedAt: new Date(), resolutionType: 'AUTO_SYSTEM', completedByUserId: null },
-        });
-      }
-      return;
-    }
-
-    // Eksik var → tek satır upsert.
-    const now = new Date();
-    const due = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000); // +3 gün SLA
-    const description = `Eksik borçlu bilgisi: ${missing.join(', ')}`;
-    if (existing && (existing.status === 'COMPLETED' || existing.status === 'CANCELLED')) {
-      await reopenOperationalTask(this.prisma, existing, 'DEBTOR_INFO', due, { description, missingFields: missing });
-    } else if (existing) {
-      await this.prisma.task.update({
-        where: { id: existing.id, tenantId, debtorId: debtor.id, dedupeKey },
-        data: { description, missingFields: missing },
-      });
-    } else {
-      await this.prisma.task.create({
-        data: {
-          tenantId,
-          debtorId: debtor.id,
-          title: 'Borçlu bilgilerini tamamla',
-          description,
-          status: 'PENDING',
-          priority: 'MEDIUM',
-          taskCategory: 'OPERATIONAL_COMPLETENESS',
-          taskSubType: 'DEBTOR_INFO',
-          dedupeKey,
-          missingFields: missing,
-          dueDate: due,
-          escalationLevel: 'STAFF',
-          nextFollowUpAt: due,
+  private async syncDebtorTask(tenantId: string, debtorId: string): Promise<void> {
+    const dedupeKey = debtorTaskDedupeKey(debtorId);
+    return this.prisma.$transaction(async tx => {
+      const existing = await lockProducerTask(tx, tenantId, dedupeKey, { debtorId });
+      // Eksik alanları, beklediğimiz eşzamanlı düzeltme kesinleştikten sonra değerlendir.
+      const debtor = await tx.debtor.findFirstOrThrow({
+        where: { id: debtorId, tenantId },
+        select: {
+          id: true, type: true, tckn: true, vkn: true, detsisNo: true,
+          institutionName: true, deceasedName: true, phone: true, email: true,
+          debtorAddresses: { select: { id: true } },
+          estateHeirs: { select: { id: true } },
         },
       });
-    }
+      const missing = computeDebtorMissingFields(debtor);
+
+      // Eksik yok → tamamlandı (sistem kapanışı).
+      if (missing.length === 0) {
+        if (existing && existing.status !== 'COMPLETED' && existing.status !== 'CANCELLED') {
+          await tx.task.update({
+            where: { id: existing.id, tenantId, debtorId: debtor.id, dedupeKey, status: existing.status },
+            data: {
+              status: 'COMPLETED', completedAt: new Date(), resolutionType: 'AUTO_SYSTEM', completedByUserId: null,
+              historyEvents: systemTransition(existing, 'DEBTOR_INFO', 'COMPLETED'),
+            },
+          });
+        }
+        return;
+      }
+
+      // Eksik var → tek satır upsert.
+      const now = new Date();
+      const due = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000); // +3 gün SLA
+      const description = `Eksik borçlu bilgisi: ${missing.join(', ')}`;
+      const reopening = !!existing && (existing.status === 'COMPLETED' || existing.status === 'CANCELLED');
+
+      if (existing && reopening) {
+        await reopenOperationalTask(tx, this.audit, existing, 'DEBTOR_INFO', due,
+          { missingFields: missing, description });
+      } else if (existing) {
+        await tx.task.update({
+          where: { id: existing.id, tenantId, debtorId: debtor.id, dedupeKey, status: existing.status },
+          data: { missingFields: missing, description },
+        });
+      } else {
+        await tx.task.create({
+          data: withSystemCreation({
+            tenantId,
+            debtorId: debtor.id,
+            title: 'Borçlu bilgilerini tamamla',
+            description,
+            status: 'PENDING',
+            priority: 'MEDIUM',
+            taskCategory: 'OPERATIONAL_COMPLETENESS',
+            taskSubType: 'DEBTOR_INFO',
+            dedupeKey,
+            missingFields: missing,
+            dueDate: due,
+            escalationLevel: 'STAFF',
+            nextFollowUpAt: due,
+          }, 'DEBTOR_INFO'),
+        });
+      }
+    });
   }
 
   // ==================== PR-D4e-2: İSTİHBARAT TETİKLERİ ====================
@@ -1239,48 +1250,51 @@ export class DebtorService {
     checkRecentVerified = false
   ): Promise<void> {
     try {
-      // B: son 90 gün içinde bu adres VERIFIED_PRESENT ise yeniden teyide gerek yok.
-      if (checkRecentVerified && addressId) {
-        const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
-        const recent = await this.prisma.debtorIntelligence.findFirst({
-          where: { tenantId, debtorId, addressId, result: 'VERIFIED_PRESENT', createdAt: { gte: ninetyDaysAgo } },
-          select: { id: true },
-        });
-        if (recent) return;
-      }
-
       const dedupeKey = intelligenceLocationDedupeKey(debtorId, addressId);
-      const existing = await this.prisma.task.findUnique({ where: { tenantId, debtorId, dedupeKey } });
+      return await this.prisma.$transaction(async tx => {
+        const existing = await lockProducerTask(tx, tenantId, dedupeKey, { debtorId });
 
-      // Mükerrer aktif görev açma.
-      if (existing && (existing.status === 'PENDING' || existing.status === 'IN_PROGRESS')) return;
+        // B: son 90 gün içinde bu adres VERIFIED_PRESENT ise yeniden teyide gerek yok.
+        if (checkRecentVerified && addressId) {
+          const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+          const recent = await tx.debtorIntelligence.findFirst({
+            where: { tenantId, debtorId, addressId, result: 'VERIFIED_PRESENT', createdAt: { gte: ninetyDaysAgo } },
+            select: { id: true },
+          });
+          if (recent) return;
+        }
 
-      const now = new Date();
-      const due = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000); // +3g SLA
-      const title = 'Saha teyidi (lokasyon doğrulama)';
-      const description = 'Bu borçlu/adres için saha teyidi (fiili lokasyon doğrulama) gerekli.';
+        // Mükerrer aktif görev açma.
+        if (existing && (existing.status === 'PENDING' || existing.status === 'IN_PROGRESS')) return;
 
-      if (existing) {
-        await reopenOperationalTask(this.prisma, existing, 'DEBTOR_INTELLIGENCE', due, addressId ? { addressId } : {});
-      } else {
-        await this.prisma.task.create({
-          data: {
-            tenantId,
-            debtorId,
-            ...(addressId ? { addressId } : {}),
-            title,
-            description,
-            status: 'PENDING',
-            priority: 'MEDIUM',
-            taskCategory: 'OPERATIONAL_COMPLETENESS',
-            taskSubType: 'DEBTOR_INTELLIGENCE',
-            dedupeKey,
-            dueDate: due,
-            escalationLevel: 'STAFF',
-            nextFollowUpAt: due,
-          },
-        });
-      }
+        const now = new Date();
+        const due = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000); // +3g SLA
+        const title = 'Saha teyidi (lokasyon doğrulama)';
+        const description = 'Bu borçlu/adres için saha teyidi (fiili lokasyon doğrulama) gerekli.';
+
+        if (existing) {
+          await reopenOperationalTask(tx, this.audit, existing, 'DEBTOR_INTELLIGENCE', due,
+            addressId ? { addressId } : {});
+        } else {
+          await tx.task.create({
+            data: withSystemCreation({
+              tenantId,
+              debtorId,
+              ...(addressId ? { addressId } : {}),
+              title,
+              description,
+              status: 'PENDING',
+              priority: 'MEDIUM',
+              taskCategory: 'OPERATIONAL_COMPLETENESS',
+              taskSubType: 'DEBTOR_INTELLIGENCE',
+              dedupeKey,
+              dueDate: due,
+              escalationLevel: 'STAFF',
+              nextFollowUpAt: due,
+            }, 'DEBTOR_INTELLIGENCE'),
+          });
+        }
+      });
     } catch (e: any) {
       console.error(`[DebtorService] intelligence sync hatası (debtor ${debtorId}): ${e?.message}`);
     }
@@ -1288,7 +1302,7 @@ export class DebtorService {
 
   /**
    * PR-D4e-3a: Saha istihbaratı SONUCU yaz. DebtorIntelligence kaydı + (PRESENT/ABSENT'te)
-   * DebtorAddress asimetrik besleme + ilgili INTEL:LOCATION görevini kapat — HEPSİ TEK TRANSACTION.
+   * DebtorAddress asimetrik besleme + ilgili INTEL:LOCATION görevinin kapanışı ve kullanıcı geçmişi tek işlemdedir.
    * <remarks>
    * Çağrıldığı yerler:
    * - DebtorController.createIntelligence() → POST /debtors/:id/intelligence (saha sonucu girişi)
@@ -1326,6 +1340,7 @@ export class DebtorService {
     const isResolved = dto.result === "VERIFIED_PRESENT" || dto.result === "VERIFIED_ABSENT" || dto.result === "INCONCLUSIVE" || dto.result === "NOT_FOUND";
 
     return this.prisma.$transaction(async (tx) => {
+      const actor = await lockTaskProducerActor(tx, tenantId, userId);
       const intel = await tx.debtorIntelligence.create({
         data: {
           tenantId,
@@ -1352,11 +1367,22 @@ export class DebtorService {
 
       // İlgili INTEL:LOCATION görevini kapat (varsa + açıksa) — sonuç girildi = saha işi bitti.
       const dedupeKey = intelligenceLocationDedupeKey(debtorId, dto.addressId || null);
-      const task = await tx.task.findUnique({ where: { dedupeKey } });
+      const [task] = await tx.$queryRaw<Pick<Task, "id" | "status" | "createdById" | "assigneeId">[]>`
+        SELECT "id", "status"::text AS "status", "createdById", "assigneeId"
+        FROM "Task" WHERE "tenantId" = ${tenantId} AND "debtorId" = ${debtorId} AND "dedupeKey" = ${dedupeKey}
+        FOR UPDATE`;
       if (task && (task.status === "PENDING" || task.status === "IN_PROGRESS")) {
+        // Görevi sistem açmış olsa da saha sonucunu kaydeden kullanıcı kapatır.
         await tx.task.update({
-          where: { id: task.id },
+          where: { id: task.id, tenantId, debtorId, status: task.status },
           data: { status: "COMPLETED", completedAt: new Date(), resolutionType: "MANUAL", completedByUserId: userId },
+        });
+        await tx.taskHistoryEvent.createMany({
+          data: userTaskHistoryRows({
+            tenantId, taskId: task.id, actor, authoritySource: taskHistoryUserAuthority(actor, task),
+            correlationId: newTaskHistoryCorrelationId(),
+            changes: [{ eventType: TASK_HISTORY_EVENT.STATUS_CHANGED, fromValue: task.status, toValue: "COMPLETED" }],
+          }),
         });
       }
 

@@ -148,6 +148,7 @@ dbDescribe('F09 R03 PR-8 — pasif müvekkil okuma anı kapısı + ilk şifre as
     if (!tenant || !foreign) return;
     const tids = [tenant, foreign];
     await db.auditLog.deleteMany({ where: { tenantId: { in: tids } } });
+    await db.taskHistoryEvent.deleteMany({ where: { tenantId: { in: tids } } });
     await db.task.deleteMany({ where: { tenantId: { in: tids } } });
     await sql(`DELETE FROM "ClientFinancialDisclosureLine" WHERE "tenantId" = '${tenant}'`);
     await sql(`UPDATE "ClientFinancialDisclosure" SET "currentVersionId" = NULL WHERE "tenantId" = '${tenant}'`);

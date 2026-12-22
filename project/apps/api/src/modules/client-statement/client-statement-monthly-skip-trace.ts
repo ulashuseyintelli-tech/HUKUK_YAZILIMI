@@ -1,3 +1,4 @@
+import { systemCompletion } from '../task/task-history';
 import {
   CLIENT_STATEMENT_SOURCE_LABELS,
   type ClientStatementCurrencyReason,
@@ -48,7 +49,7 @@ export async function resolveMonthlyStatementSkipTasks(
       select: { id: true, status: true, createdAt: true, dedupeKey: true },
     });
     let completed = 0;
-    for (const task of tasks) {
+    for (const task of tasks.sort((a, b) => a.id.localeCompare(b.id))) {
       // Historical snapshot presence is not generation proof. Only a committed, source-checked
       // generation/supersession after this task and carrying the server marker qualifies.
       const generation = await tx.auditLog.findFirst({
@@ -62,15 +63,19 @@ export async function resolveMonthlyStatementSkipTasks(
         }, select: { id: true },
       });
       if (!generation) continue;
+      const [before] = await tx.$queryRaw<{ status: string }[]>`
+        SELECT status::text FROM "Task" WHERE id = ${task.id} AND "tenantId" = ${tenantId} FOR UPDATE`;
+      if (!before) continue;
       const changed = await tx.task.updateMany({
         where: { id: task.id, tenantId, clientId: statement.clientId, dedupeKey: task.dedupeKey, status: { in: ['PENDING', 'IN_PROGRESS'] } },
         data: { status: 'COMPLETED', completedAt: new Date(), completedByUserId: null, resolutionType: 'AUTO_SYSTEM' },
       });
       if (changed.count !== 1) continue;
+      await tx.taskHistoryEvent.create({ data: systemCompletion(tenantId, task.id, 'MONTHLY_STATEMENT_SKIP', before.status) });
       await tx.auditLog.create({ data: {
         tenantId, action: 'MONTHLY_STATEMENT_SKIP_RESOLVED', entityType: 'Task', entityId: task.id,
         userId: null, actorType: 'SYSTEM', decisionResult: 'SUCCESS', reasonCode: 'STATEMENT_GENERATED',
-        oldValues: { status: task.status }, newValues: { status: 'COMPLETED', resolutionType: 'AUTO_SYSTEM' },
+        oldValues: { status: before.status }, newValues: { status: 'COMPLETED', resolutionType: 'AUTO_SYSTEM' },
         metadata: { statementId, generationAuditId: generation.id, periodKey: period.periodKey, reasonCode: task.dedupeKey!.split(':').pop(), deliveryProven: false },
       } });
       completed++;

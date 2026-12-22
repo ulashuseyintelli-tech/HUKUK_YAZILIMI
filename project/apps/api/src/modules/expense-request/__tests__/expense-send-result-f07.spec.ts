@@ -47,7 +47,7 @@ function world(options: {
   const auditFindFirst = jest.fn(async ({ where }: any) => audits.find(a => a.action === where.action
     && (!where.details || a.details?.notificationId === where.details.equals)) ?? null);
   const taskCreate = jest.fn().mockResolvedValue({});
-  const tx = { $queryRaw: jest.fn().mockResolvedValue([]), expenseRequest: { updateMany }, expenseAuditLog: { create: auditCreate, findFirst: auditFindFirst }, task: { create: taskCreate, updateMany: jest.fn().mockResolvedValue({ count: 0 }), findFirst: jest.fn().mockResolvedValue(null) } };
+  const tx = { $queryRaw: jest.fn().mockResolvedValue([]), expenseRequest: { updateMany }, expenseAuditLog: { create: auditCreate, findFirst: auditFindFirst }, task: { findMany: jest.fn().mockResolvedValue([]), create: taskCreate, updateMany: jest.fn().mockResolvedValue({ count: 0 }), findFirst: jest.fn().mockResolvedValue(null) } };
   const zero = { _sum: { amount: null } };
   const prisma: any = {
     expenseRequest: { findFirst: jest.fn(async () => request) },
