@@ -275,6 +275,14 @@ src/modules/client-settlement/__tests__/tm47d-happy-path-financial-qa.integratio
 src/modules/client-statement/__tests__/client-statement-currency.http.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/client-accounting-currency-scope.http.db-gated.integration.spec.ts
 #
+#   F07 R03 PR-8 — IPTAL TALEP DOSYA EKSTRESINDE + E-POSTASIZ AYLIK EKSTRE IZI (gercek HTTP + disposable PostgreSQL; sentetik veri):
+#     (1) gonderilmis + iptal edilmis talep -> dosya ekstresinde tek talep satiri, "(islemde)" notu yok, muvekkil duzeyi ile ayni kume;
+#     iptal edilmis TL disi talep dosya ekstresini reddettirmez; BalanceLedger sayisi / toplami ve bakiye degismez.
+#     (2) e-postasiz muvekkilde aylik kosu (buro, muvekkil, donem) basina TEK gorev birakir (`Task.dedupeKey` UNIQUE; anahtar nedeni
+#     NO_RECIPIENT): iki sirali + uc es zamanli kosu -> 1 gorev; ekstre / teslim defteri / bildirim 0; e-posta eklenince gorev durumu
+#     degismez (otomatik kapanis ve yeniden gonderim YOK). Duzeltmesiz kodla 9 testin 8'i DUSER (RED kanitlandi).
+src/modules/client-statement/__tests__/client-statement-f07-cancelled-and-no-recipient.http.db-gated.integration.spec.ts
+#
 #   DEBTOR-LIFECYCLE-ADJACENT-CI-COVERAGE-RECONCILIATION-P1-I11 (R02-E, MAP_NOW)
 #     collection-cancel-reversal.db-gated.integration.spec.ts: already follows the
 #     .db-gated.integration.spec.ts suffix convention (describeWithDisposableDb),
