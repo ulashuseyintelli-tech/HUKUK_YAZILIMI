@@ -1895,11 +1895,18 @@ describe('ExpenseViewService - Property Tests', () => {
         officeFindFirst = jest.fn().mockResolvedValue({ bankAccounts: [{ iban: OFFICE_IBAN }] });
         mockPrismaService.office = { findFirst: officeFindFirst };
         mockPrismaService.expensePayment.findMany = jest.fn().mockResolvedValue(mockExpenseData.payments);
+        // F07 R03 PR-5: üç görünüm okuması talebin gönderim kanıtını, ters kayıtlarını ve ödeme denetim kayıtlarını da okur (burada iz yok).
+        mockPrismaService.clientNotification = { findFirst: jest.fn().mockResolvedValue(null) };
+        mockPrismaService.expensePaymentReversal = { findMany: jest.fn().mockResolvedValue([]) };
+        mockPrismaService.expenseAuditLog.findMany = jest.fn().mockResolvedValue([]);
       });
 
       afterEach(() => {
         delete mockPrismaService.office;
         delete mockPrismaService.expensePayment.findMany;
+        delete mockPrismaService.clientNotification;
+        delete mockPrismaService.expensePaymentReversal;
+        delete mockPrismaService.expenseAuditLog.findMany;
       });
 
       const expectNoOfficeIban = (clientRequests: ExpenseClientRequestView[]) => {
