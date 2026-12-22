@@ -62,7 +62,15 @@ export function ClientInfoRequestModal({
     setRecipientDefault('idle');
   }, [caseId, clientId]);
   useEffect(() => {
-    if (!open || !clientId || recipientEdited.current) {
+    if (!open) {
+      // Pencere kapandı (bileşen sökülmez): bir sonraki açılış yeni bir girişimdir. Önceki girişimde
+      // yazılan tek seferlik adres ve eski okuma notu taşınmaz; açılışta varsayılan yeniden okunur.
+      recipientEdited.current = false;
+      setEmailTo('');
+      setRecipientDefault('idle');
+      return;
+    }
+    if (!clientId || recipientEdited.current) {
       // Okuma yapılmayacak: önceki açılıştan yarım kalmış "okunuyor" durumu takılı kalmasın.
       setRecipientDefault((current) => (current === 'loading' ? 'idle' : current));
       return;
