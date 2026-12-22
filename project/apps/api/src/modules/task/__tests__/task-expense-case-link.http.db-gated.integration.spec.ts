@@ -283,6 +283,8 @@ dbDescribe("FINAL-R01 B11 — masraf talebine bağlı görevin dosya bağı koru
   });
 
   describe("yarış: taşıma ile tam ödeme ayrı bağlantılarda aynı görev satırını bekler", () => {
+    /** İlgisiz kilit bekleyişi için danışma kilidi anahtarı: ürün kodunun `hashtext` (int4) anahtar aralığının dışında. */
+    const STRANGER_LOCK_KEY = "7301406110001";
     it("taşıma 409 ile sonuçlanır, ödeme mevcut sözleşmeyle geçer; kısmi durum kalmaz", async () => {
       const { a, b } = await realOverdue();
       const holder = new PrismaClient({ datasources: { db: { url } } });
@@ -290,30 +292,62 @@ dbDescribe("FINAL-R01 B11 — masraf talebine bağlı görevin dosya bağı koru
       const released = new Promise<void>(resolve => { release = resolve; });
       let locked!: () => void;
       const holding = new Promise<void>(resolve => { locked = resolve; });
+      let holderPid = 0;
       const hold = holder.$transaction(async tx => {
+        holderPid = (await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`)[0].pid;
         await tx.$queryRaw`SELECT "id" FROM "Task" WHERE "id" = ${b} FOR UPDATE`;
         locked();
         await released;
       }, { timeout: 60_000, maxWait: 20_000 });
-      /** Kilit bekleyen oturum sayısı (bu veritabanında, sahibi kim olursa olsun). */
-      const blocked = async () => Number((await db.$queryRaw<Array<{ n: bigint }>>`
-        SELECT count(*) AS n FROM pg_stat_activity
-        WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`)[0].n);
-      const waitFor = async (expected: number) => {
+      // Aynı veritabanında bu testle İLGİSİZ bir kilit bekleyişi: sayım yalnız bu testin kilit zincirini saymalıdır
+      // (manifest ileride paralel koşarsa başka dosyanın bekleyen oturumu sayıyı bozmasın).
+      const stranger = new PrismaClient({ datasources: { db: { url } } });
+      let releaseStranger!: () => void;
+      const strangerReleased = new Promise<void>(resolve => { releaseStranger = resolve; });
+      let strangerLocked!: () => void;
+      const strangerHolding = new Promise<void>(resolve => { strangerLocked = resolve; });
+      let strangerPid = 0;
+      const strangerHold = stranger.$transaction(async tx => {
+        strangerPid = (await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`)[0].pid;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${STRANGER_LOCK_KEY}::bigint)`;
+        strangerLocked();
+        await strangerReleased;
+      }, { timeout: 60_000, maxWait: 20_000 });
+      let strangerWait: Promise<unknown> = Promise.resolve();
+      /**
+       * `rootPid` oturumunun tuttuğu kilidi doğrudan ya da zincirleme (bekleyenin arkasında) bekleyen oturum sayısı.
+       * Sayım kilit sahibine bağlıdır: aynı veritabanında başka bir kilidi bekleyen oturumlar sayılmaz.
+       */
+      const blockedBehind = async (rootPid: number) => Number((await db.$queryRaw<Array<{ n: bigint }>>`
+        WITH RECURSIVE waiting AS (
+          SELECT pid, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity
+          WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0
+        ), chain(pid) AS (
+          SELECT pid FROM waiting WHERE ${rootPid}::int = ANY(blockers)
+          UNION
+          SELECT waiting.pid FROM waiting JOIN chain ON chain.pid = ANY(waiting.blockers)
+        )
+        SELECT count(*) AS n FROM chain`)[0].n);
+      const waitFor = async (rootPid: number, expected: number) => {
         let waiting = 0;
         for (let attempt = 0; attempt < 200 && waiting !== expected; attempt += 1) {
-          waiting = await blocked();
+          waiting = await blockedBehind(rootPid);
           if (waiting !== expected) await new Promise(resolve => setTimeout(resolve, 50));
         }
         return waiting;
       };
       try {
         await holding;
+        await strangerHolding;
+        strangerWait = Promise.all([0, 1].map(() => stranger.$transaction(async tx => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(${STRANGER_LOCK_KEY}::bigint)`;
+        }, { timeout: 60_000, maxWait: 20_000 })));
+        expect(await waitFor(strangerPid, 2)).toBe(2); // ilgisiz iki bekleyiş gerçekten var
         // supertest isteği `then` çağrılınca gönderir. Önce taşıma kuyruğa girer, sonra ödeme.
         const moving = put(b, { caseId: otherCaseId }).then(res => res);
-        expect(await waitFor(1)).toBe(1);
+        expect(await waitFor(holderPid, 1)).toBe(1);
         const paying = pay(1000, "race").then(res => res);
-        expect(await waitFor(2)).toBe(2);
+        expect(await waitFor(holderPid, 2)).toBe(2);
         expect(await db.expensePayment.count({ where: { expenseRequestId: w.expenseRequestId } })).toBe(0);
         expect((await taskRow(b)).caseId).toBe(w.caseId);
 
@@ -325,8 +359,12 @@ dbDescribe("FINAL-R01 B11 — masraf talebine bağlı görevin dosya bağı koru
         expect([paid.status, paid.body.status]).toEqual([201, "PAID"]);
       } finally {
         release();
+        releaseStranger();
         await hold.catch(() => undefined);
+        await strangerHold.catch(() => undefined);
+        await strangerWait.catch(() => undefined);
         await holder.$disconnect();
+        await stranger.$disconnect();
       }
       expect(await db.expensePayment.count({ where: { expenseRequestId: w.expenseRequestId } })).toBe(1);
       await expectClosedByPayment(a);
