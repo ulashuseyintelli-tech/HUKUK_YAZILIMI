@@ -789,9 +789,9 @@ export class ExpenseNotificationService {
       });
       if (!request) throw new NotFoundException('Masraf talebi bulunamadı');
       // F07 R03 PR-2 (§3.5): yalnız gerçekten gönderilmiş, vadesi geçmiş ve ortak kalanı pozitif talep işaretlenir; talep
-      // başına en fazla bir AÇIK gecikme görevi bulunur (satır kilidi altında). Açık görev varsa o döner, yazım yapılmaz.
+      // başına en fazla bir AÇIK gecikme görevi bulunur (satır kilidi altında). Açık görev varsa yeni görev açılmaz.
       const overdue = await this.planOverdueTask(tx, tenantId, request);
-      if (overdue.openTask) return overdue.openTask;
+      if (overdue.openTask) return this.reuseOpenOverdueTask(tx, request, overdue.openTask, overdue.auditDetails, userId);
       const formattedTotal = request.totalAmount.toNumber().toLocaleString('tr-TR', { minimumFractionDigits: 2 });
       const created = await tx.task.create({
         data: {
@@ -823,7 +823,8 @@ export class ExpenseNotificationService {
    * (`computeExpenseRemaining`) anlık okunur — burada mali yazım yapılmaz.
    *
    * Uygun değilse reddeder: iptal edilmiş / ödenmiş / eski alındı kaydı mevcut 400'ü (kod eklenerek), diğerleri 409 alır.
-   * Uygunsa açık gecikme görevini (varsa) ya da yeni görevin anahtarını, metin tutarını ve denetim ayrıntısını döner.
+   * Uygunsa açık gecikme görevinin kimliğini (varsa) ya da yeni görevin anahtarını ve metin tutarını, ikisinde de denetim
+   * ayrıntısını döner.
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -835,7 +836,7 @@ export class ExpenseNotificationService {
     tenantId: string,
     request: {
       id: string; caseId: string; status: string; dueDate: Date | null; totalAmount: Prisma.Decimal; paidTotal: Prisma.Decimal;
-      currency: string; notificationId: string | null; taskId: string | null;
+      currency: string; taskId: string | null;
     },
   ) {
     const remaining = await new ClientSettlementReadService(this.prisma)
@@ -853,8 +854,18 @@ export class ExpenseNotificationService {
         ? new BadRequestException(body)
         : new ConflictException(body);
     }
-    const openTask = await tx.task.findFirst({ where: openExpenseOverdueTaskWhere(tenantId, request), orderBy: { createdAt: 'desc' } });
-    if (openTask) return { openTask };
+    const auditBase = {
+      reason: 'OVERDUE_MARKED',
+      statusBefore: request.status,
+      statusAfter: 'OVERDUE',
+      dueDate: request.dueDate?.toISOString() ?? null,
+      remaining: remaining.toString(),
+      currency: request.currency,
+    };
+    const openTask = await tx.task.findFirst({
+      where: openExpenseOverdueTaskWhere(tenantId, request), orderBy: { createdAt: 'desc' }, select: { id: true, dedupeKey: true },
+    });
+    if (openTask) return { openTask, auditDetails: { ...auditBase, taskDedupeKey: openTask.dedupeKey, existingTask: true } };
     const previous = await tx.task.findMany({
       where: { dedupeKey: { startsWith: expenseOverdueTaskKeyPrefix(request.id) } }, select: { dedupeKey: true },
     });
@@ -863,15 +874,38 @@ export class ExpenseNotificationService {
       openTask: null,
       dedupeKey,
       remainingText: remaining.toNumber().toLocaleString('tr-TR', { minimumFractionDigits: 2 }),
-      auditDetails: {
-        reason: 'OVERDUE_MARKED',
-        statusBefore: request.status,
-        statusAfter: 'OVERDUE',
-        taskDedupeKey: dedupeKey,
-        dueDate: request.dueDate?.toISOString() ?? null,
-        remaining: remaining.toString(),
-        currency: request.currency,
-      },
+      auditDetails: { ...auditBase, taskDedupeKey: dedupeKey },
     };
+  }
+
+  /**
+   * Açık gecikme görevi bulunan uygun talep (F07 R03 PR-2, §3.5): yeni görev AÇILMAZ, görev satırı değişmez. Talep zaten
+   * OVERDUE ise hiçbir yazım yapılmaz (yinelenen çağrı). Değilse — ör. işaretlendikten sonra kısmi ödemeyle PARTIAL olmuş
+   * talep — yalnız durum OVERDUE yapılır ve aynı yazımda denetime işlenir; aksi halde çağrı başarılı görünür ama talep
+   * "gecikmiş" olmazdı. Ödenen toplam ve ödeme satırlarına dokunulmaz. Çağıran, talep satırı kilidini aynı işlemde tutar.
+   * Yanıt yalnız görev kimliğidir: var olan görevin başlık / açıklaması (müvekkil adı, tutar) bu komutla okunmaz.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseNotificationService.createOverdueTask() → POST /expense-requests/:id/create-overdue-task
+   * </remarks>
+   */
+  private async reuseOpenOverdueTask(
+    tx: Prisma.TransactionClient,
+    request: { id: string; status: string },
+    openTask: { id: string },
+    auditDetails: Prisma.InputJsonObject,
+    userId: string,
+  ): Promise<{ id: string }> {
+    if (request.status !== 'OVERDUE') {
+      await tx.expenseRequest.update({
+        where: { id: request.id },
+        data: {
+          status: 'OVERDUE', taskId: openTask.id,
+          auditLogs: { create: { action: 'STATUS_CHANGED', userId, details: { ...auditDetails, taskId: openTask.id } } },
+        },
+      });
+    }
+    return { id: openTask.id };
   }
 }

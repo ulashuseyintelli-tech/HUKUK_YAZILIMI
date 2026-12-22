@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import * as http from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { turkeyTodayAsUtcMidnight } from '../../../common/turkey-calendar';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AccountingJournalWriterService } from '../../accounting-journal';
 import { AuditService } from '../../audit/audit.service';
@@ -31,8 +32,9 @@ const dbDescribe = url ? describe : describe.skip;
  * Ölçülen katman: gerçek HTTP + controller + rol koruması + gerçek `ExpenseNotificationService.createOverdueTask` +
  * gerçek `ExpenseRequestService` (okuma kapsamı, kısmi ödeme) + tek kullanımlık PostgreSQL. Kimlik doğrulama (JWT) test
  * kimliğiyle, CPE kararı "izinli" ikamesiyle değiştirilir. E-posta sağlayıcısı ve dağıtıcı ikamedir: hiçbir gerçek
- * gönderim yapılmaz; "gönderilmiş" kanıtı gönderim yolunun bıraktığı izle (talepte bildirim kimliği + SENT bildirim
- * satırı) doğrudan kurulur. Mahsup GERÇEK `ClientOffsetService` ile yazılır. Bütün kayıtlar sentetiktir.
+ * gönderim yapılmaz; "gönderilmiş" kanıtı çoğu testte gönderim yolunun bıraktığı izle (SENT bildirim satırı) doğrudan
+ * kurulur, "gerçek gönderim yolunun izi" bölümünde ise GERÇEK `sendExpenseRequest` (dağıtıcı ikamesi SENT satırını
+ * yazar) ile üretilir. Mahsup GERÇEK `ClientOffsetService` ile yazılır. Bütün kayıtlar sentetiktir.
  *
  * Yarış testinde sıra denetlenir: ayrı bağlantı talep satırını kilitli tutar, iki isteğin o kilidin ardında beklediği
  * `pg_blocking_pids` ile doğrulanır, kilit bırakılır ve son durum okunur.
@@ -56,15 +58,37 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
   const applyOffset = (amount: number, key: string) => offsets.createOffset(w.tenantId, w.adminId, offsetDto(w, amount, key) as never);
   const prefix = () => `EXPENSE_OVERDUE:${w.expenseRequestId}:`;
 
-  /** Gönderim yolunun bıraktığı iz: bildirim satırı (verilen durumda) + talepte bildirim kimliği. */
-  async function recordSend(options: { status?: string; dedupeKey?: string; tenantId?: string } = {}) {
+  /** Gönderim yolunun bıraktığı iz: bildirim satırı (verilen durumda) + (`link: false` değilse) talepte bildirim kimliği. */
+  async function recordSend(options: { status?: string; dedupeKey?: string; tenantId?: string; link?: boolean } = {}) {
     const notification = await db.clientNotification.create({ data: {
       tenantId: options.tenantId ?? w.tenantId, clientId: w.clientId, caseId: w.caseId, channel: 'EMAIL', type: 'MASRAF_ISTEK',
       subject: 'Synthetic', body: 'Synthetic', status: options.status ?? 'SENT', sentById: w.adminId,
       dedupeKey: options.dedupeKey ?? `EXPENSE_REQUEST:ExpenseRequest:${w.expenseRequestId}:1`,
     } });
-    await setRequest({ notificationId: notification.id, sentAt: new Date() });
+    await setRequest({ ...(options.link === false ? {} : { notificationId: notification.id }), sentAt: new Date() });
     return notification.id;
+  }
+  const pay = (amount: number, key: string) => http(app.getHttpServer()).post(`/expense-requests/${w.expenseRequestId}/payment`)
+    .set('x-test-user-id', w.adminId)
+    .send({ idempotencyKey: `synthetic-${key}-${w.suffix}`, amount, paymentDate: '2026-01-05T10:00:00.000Z', method: 'BANK_TRANSFER', reference: 'SYNTHETIC-REF' });
+  /**
+   * GERÇEK gönderim yolu (`sendExpenseRequest`): kapılar, durum geçişi ve denetim kaydı üretim kodudur. Yalnız dağıtıcı
+   * ikamedir; gerçek dağıtıcının kalıcı teslimde bıraktığı SENT bildirim satırını aynı anahtarla yazar (e-posta çıkmaz).
+   */
+  async function realSend() {
+    await db.expenseRequestItem.create({ data: {
+      expenseRequestId: w.expenseRequestId, itemCode: 'SYNTHETIC_ITEM', label: 'Sentetik kalem', suggestedAmount: D(1000), finalAmount: D(1000),
+    } });
+    const config: Record<string, string> = { BANK_IBAN: 'TR000000000000000000000000', BANK_ACCOUNT_HOLDER: 'Synthetic Office' };
+    const dispatcher = { dispatch: async (tenantId: string, _userId: string, input: { clientId: string; caseId?: string; dedupeKey: string }) => {
+      const row = await db.clientNotification.create({ data: {
+        tenantId, clientId: input.clientId, caseId: input.caseId, channel: 'EMAIL', type: 'MASRAF_ISTEK', subject: 'Synthetic', body: 'Synthetic',
+        status: 'SENT', sentById: w.adminId, dedupeKey: input.dedupeKey,
+      } });
+      return { status: 'sent' as const, notificationId: row.id, dedupeKey: input.dedupeKey };
+    } };
+    const sender = new ExpenseNotificationService(db, {} as never, { get: (key: string) => config[key] } as never, dispatcher as never);
+    return sender.sendExpenseRequest(w.tenantId, w.expenseRequestId, w.adminId);
   }
   /** Uygun talep: gerçekten gönderilmiş + vadesi dün geçmiş (durum fixture'dan SENT, kalan 1.000,00 TRY). */
   async function makeEligible() {
@@ -184,6 +208,12 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
       await rejected(409, 'EXPENSE_OVERDUE_NOT_DUE');
     });
 
+    it('vade günü (Türkiye takvimine göre bugün) henüz dolmamıştır: 409 EXPENSE_OVERDUE_NOT_DUE', async () => {
+      await recordSend();
+      await setRequest({ dueDate: turkeyTodayAsUtcMidnight() }); // ekranın gönderdiği biçim: yalnız tarih = UTC gece yarısı
+      await rejected(409, 'EXPENSE_OVERDUE_NOT_DUE');
+    });
+
     it('ortak kalanı kalmamış talep (tam mahsup): 409 EXPENSE_OVERDUE_NO_REMAINING', async () => {
       await makeEligible();
       await applyOffset(1000, 'off-full');
@@ -242,8 +272,7 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
     });
 
     it('uygun kısmi ödenmiş talep geçer: ödeme geçmişi ve ödenen toplam değişmez; görev ve denetim kalan tutarı ve talebin para birimini taşır', async () => {
-      const paid = await http(app.getHttpServer()).post(`/expense-requests/${w.expenseRequestId}/payment`).set('x-test-user-id', w.adminId)
-        .send({ idempotencyKey: `synthetic-partial-${w.suffix}`, amount: 400, paymentDate: '2026-01-05T10:00:00.000Z', method: 'BANK_TRANSFER', reference: 'SYNTHETIC-REF' });
+      const paid = await pay(400, 'partial');
       expect([paid.status, paid.body.status]).toEqual([201, 'PARTIAL']);
       await applyOffset(100, 'off-part');
       await makeEligible();
@@ -276,6 +305,62 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
     });
   });
 
+  describe('gerçek gönderim yolunun izi (kanıt talepteki bildirim kimliği alanına bağlı değildir)', () => {
+    const overdueTasks = () => db.task.findMany({ where: { tenantId: w.tenantId, dedupeKey: { startsWith: prefix() } } });
+    const requestRow = () => db.expenseRequest.findUniqueOrThrow({ where: { id: w.expenseRequestId } });
+
+    it('önce gönderilip sonra kısmi ödenen talep işaretlenir', async () => {
+      await setRequest({ status: 'PENDING' });
+      expect(await realSend()).toMatchObject({ success: true });
+      const sent = await requestRow();
+      expect([sent.status, typeof sent.notificationId]).toEqual(['SENT', 'string']);
+      expect([(await pay(400, 'after-send')).body.status]).toEqual(['PARTIAL']);
+      await setRequest({ dueDate: new Date(Date.now() - DAY) });
+
+      const res = await mark();
+
+      expect(res.status).toBe(201);
+      expect((await overdueTasks()).map((t) => t.id)).toEqual([res.body.id]);
+      expect([(await requestRow()).status, (await overdueAudits()).at(-1)?.details]).toMatchObject(['OVERDUE', { statusBefore: 'PARTIAL', remaining: '600' }]);
+    });
+
+    it('önce kısmi ödenip sonra gönderilen talep işaretlenir (gönderim yolu bu talebe bildirim kimliği YAZMAZ)', async () => {
+      await setRequest({ status: 'PENDING' });
+      expect([(await pay(400, 'before-send')).body.status]).toEqual(['PARTIAL']);
+      expect(await realSend()).toMatchObject({ success: true });
+      const sent = await requestRow();
+      // Gönderim yolunun bıraktığı gerçek iz: durum PARTIAL kalır, talepte bildirim kimliği yoktur; SENT bildirim satırı ve EMAIL_SENT kaydı vardır.
+      expect([sent.status, sent.notificationId]).toEqual(['PARTIAL', null]);
+      expect((await footprint()).audits).toContain('EMAIL_SENT');
+      await setRequest({ dueDate: new Date(Date.now() - DAY) });
+
+      const res = await mark();
+
+      expect(res.status).toBe(201);
+      expect((await overdueTasks()).map((t) => t.id)).toEqual([res.body.id]);
+      expect([(await requestRow()).status, (await overdueAudits()).at(-1)?.details]).toMatchObject(['OVERDUE', { statusBefore: 'PARTIAL', remaining: '600' }]);
+    });
+
+    it('bildirim kimliği alanı yazılmadan önce gönderilmiş talep (SENT bildirim satırı var, alan boş) işaretlenir', async () => {
+      await recordSend({ link: false });
+      await setRequest({ dueDate: new Date(Date.now() - DAY) });
+      expect((await requestRow()).notificationId).toBeNull();
+
+      const res = await mark();
+
+      expect(res.status).toBe(201);
+      expect((await requestRow()).status).toBe('OVERDUE');
+    });
+
+    it('talepteki bildirim kimliği teslim edilmemiş satırı gösterse de bu talebin SENT gönderim satırı kanıttır', async () => {
+      await recordSend({ link: false });
+      await recordSend({ status: 'FAILED', dedupeKey: `EXPENSE_REQUEST:ExpenseRequest:${w.expenseRequestId}:synthetic-later` });
+      await setRequest({ dueDate: new Date(Date.now() - DAY) });
+
+      expect((await mark()).status).toBe(201);
+    });
+  });
+
   describe('talep başına en fazla bir açık gecikme görevi', () => {
     it('tekrar: ikinci çağrı aynı görevi döndürür; ikinci görev, ikinci denetim kaydı ve durum yazımı oluşmaz', async () => {
       await makeEligible();
@@ -285,7 +370,7 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
       const second = await mark();
 
       expect([first.status, second.status]).toEqual([201, 201]);
-      expect(second.body.id).toBe(first.body.id);
+      expect(second.body).toEqual({ id: first.body.id }); // tekrar yanıtı yalnız görev kimliğini taşır (dosya / müvekkil / tutar metni dönmez)
       expect(await footprint()).toEqual(afterFirst);
       expect(afterFirst.tasks).toHaveLength(1);
       expect(afterFirst.audits).toEqual(['STATUS_CHANGED']);
@@ -342,6 +427,32 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
         await hold.catch(() => undefined);
         await holder.$disconnect();
       }
+    });
+
+    it('açık görev varken durumu OVERDUE olmayan talep (kısmi ödeme sonrası PARTIAL): yeni görev açılmadan OVERDUE yapılır ve denetime işlenir', async () => {
+      await makeEligible();
+      const first = await mark();
+      expect([(await pay(400, 'after-mark')).body.status]).toEqual(['PARTIAL']);
+      const before = await footprint();
+      expect([before.status, before.taskId, before.tasks]).toEqual(['PARTIAL', first.body.id, [`${first.body.id}:PENDING:${prefix()}1`]]);
+      const taskBefore = await db.task.findUniqueOrThrow({ where: { id: first.body.id } });
+
+      const second = await mark();
+
+      expect([second.status, second.body]).toEqual([201, { id: first.body.id }]);
+      const after = await footprint();
+      expect([after.status, after.taskId, after.paidTotal, after.payments, after.tasks]).toEqual(['OVERDUE', first.body.id, '400.00', ['400.00'], before.tasks]);
+      expect(await db.task.findUniqueOrThrow({ where: { id: first.body.id } })).toEqual(taskBefore); // görev satırı değişmez
+      const audits = await overdueAudits();
+      expect(audits).toHaveLength(2);
+      expect([audits[1].userId, audits[1].details]).toEqual([w.adminId, {
+        reason: 'OVERDUE_MARKED', statusBefore: 'PARTIAL', statusAfter: 'OVERDUE', taskId: first.body.id, taskDedupeKey: `${prefix()}1`,
+        existingTask: true, dueDate: expect.any(String), remaining: '600', currency: 'TRY',
+      }]);
+
+      const third = await mark(); // durum artık OVERDUE: yazımsız tekrar
+      expect([third.status, third.body]).toEqual([201, { id: first.body.id }]);
+      expect(await footprint()).toEqual(after);
     });
 
     it.each(['COMPLETED', 'CANCELLED'])('görev %s olduktan sonra hâlâ uygun talebe YENİ görev açılır; eski görev yeniden açılmaz', async (closed) => {

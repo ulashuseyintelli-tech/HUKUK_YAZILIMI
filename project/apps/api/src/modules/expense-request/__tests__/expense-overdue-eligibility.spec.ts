@@ -16,9 +16,11 @@ import {
 } from '../expense-task-link';
 
 const D = (n: number | string) => new Prisma.Decimal(n);
+// Şimdi: 10 Ocak 15:00 TSİ. Vadeler ekranın gönderdiği biçimde yalnız tarihtir (UTC gece yarısı olarak saklanır).
 const NOW = new Date('2030-01-10T12:00:00.000Z');
-const PAST = new Date(NOW.getTime() - 1);
-const FUTURE = new Date(NOW.getTime() + 1);
+const PAST = new Date('2030-01-09T00:00:00.000Z');
+const TODAY = new Date('2030-01-10T00:00:00.000Z');
+const FUTURE = new Date('2030-01-11T00:00:00.000Z');
 
 const eligible = { status: 'SENT', dueDate: PAST, now: NOW, remaining: D('0.01'), hasSendEvidence: true };
 const decide = (over: Partial<typeof eligible> & { dueDate?: Date | null }) => decideOverdueEligibility({ ...eligible, ...over });
@@ -28,12 +30,32 @@ const codeOf = (over: Parameters<typeof decide>[0]) => {
 };
 
 describe('F07 R03 PR-2 — gecikme görevi uygunluğu (saf karar)', () => {
-  it('vade yüklemi an bazındadır: vadesiz ve vade = şimdi gecikmiş DEĞİL; 1 ms geçmiş gecikmiş', () => {
+  it('vade yüklemi Türkiye takvim günüyledir: vadesiz, geçersiz, vade günü ve ileri vade gecikmiş DEĞİL; önceki gün gecikmiş', () => {
     expect(isExpensePastDue(null, NOW)).toBe(false);
     expect(isExpensePastDue(undefined, NOW)).toBe(false);
+    expect(isExpensePastDue(new Date('synthetic-invalid'), NOW)).toBe(false);
+    expect(isExpensePastDue(TODAY, NOW)).toBe(false);
     expect(isExpensePastDue(NOW, NOW)).toBe(false);
     expect(isExpensePastDue(FUTURE, NOW)).toBe(false);
     expect(isExpensePastDue(PAST, NOW)).toBe(true);
+  });
+
+  it('gün sınırı: vade günü tümüyle ödenebilir sayılır; gecikme ertesi gün 00:00 TSİ’de başlar (UTC günü değil)', () => {
+    // Vade 10 Ocak (yalnız tarih). 10 Ocak 03:00 TSİ, 09:00 TSİ ve 23:59:59.999 TSİ: henüz gecikmedi.
+    expect(isExpensePastDue(TODAY, new Date('2030-01-10T00:00:00.000Z'))).toBe(false);
+    expect(isExpensePastDue(TODAY, new Date('2030-01-10T06:00:00.000Z'))).toBe(false);
+    expect(isExpensePastDue(TODAY, new Date('2030-01-10T20:59:59.999Z'))).toBe(false);
+    // 11 Ocak 00:00 TSİ (UTC'de hâlâ 10 Ocak): gecikti.
+    expect(isExpensePastDue(TODAY, new Date('2030-01-10T21:00:00.000Z'))).toBe(true);
+    // 10 Ocak 00:00–02:59 TSİ, UTC'de 9 Ocak'tır: 9 Ocak vadeli talep TSİ gününe göre gecikmiştir.
+    expect(isExpensePastDue(PAST, new Date('2030-01-09T21:00:00.000Z'))).toBe(true);
+    expect(isExpensePastDue(PAST, new Date('2030-01-09T20:59:59.999Z'))).toBe(false);
+  });
+
+  it('saatli vade (sistemin ürettiği an) da TSİ gününe indirgenir', () => {
+    const instant = new Date('2030-01-10T21:30:00.000Z'); // 11 Ocak 00:30 TSİ
+    expect(isExpensePastDue(instant, new Date('2030-01-11T20:59:59.999Z'))).toBe(false);
+    expect(isExpensePastDue(instant, new Date('2030-01-11T21:00:00.000Z'))).toBe(true);
   });
 
   it.each(['SENT', 'REMINDED', 'PARTIAL', 'OVERDUE'])('uygun: %s + gönderim kanıtı + vadesi geçmiş + kalan pozitif', (status) => {
@@ -49,7 +71,7 @@ describe('F07 R03 PR-2 — gecikme görevi uygunluğu (saf karar)', () => {
     ['hiç gönderilmemiş (PENDING)', { status: 'PENDING' }, 'EXPENSE_OVERDUE_NOT_SENT'],
     ['durumu SENT ama gönderim kanıtı yok', { hasSendEvidence: false }, 'EXPENSE_OVERDUE_NOT_SENT'],
     ['vadesiz', { dueDate: null }, 'EXPENSE_OVERDUE_NO_DUE_DATE'],
-    ['vadesi tam şimdi', { dueDate: NOW }, 'EXPENSE_OVERDUE_NOT_DUE'],
+    ['vadesi bugün (vade günü ödenebilir)', { dueDate: TODAY }, 'EXPENSE_OVERDUE_NOT_DUE'],
     ['vadesi gelmemiş', { dueDate: FUTURE }, 'EXPENSE_OVERDUE_NOT_DUE'],
     ['kalanı sıfır (mahsup / iadeyle kapanmış)', { remaining: D(0) }, 'EXPENSE_OVERDUE_NO_REMAINING'],
     ['kalanı negatif', { remaining: D('-0.01') }, 'EXPENSE_OVERDUE_NO_REMAINING'],
@@ -71,27 +93,19 @@ describe('F07 R03 PR-2 — gecikme görevi uygunluğu (saf karar)', () => {
 describe('F07 R03 PR-2 — gerçek gönderim kanıtı okuyucusu', () => {
   const reader = (row: unknown) => ({ clientNotification: { findFirst: jest.fn().mockResolvedValue(row) } });
 
-  it('kanıt: talebin bildirim kimliği + aynı büro + SENT + talebin gönderim anahtarı öneki', async () => {
+  it('kanıt kalıcı izden okunur: aynı büro + SENT + talebin gönderim anahtarı öneki (talepteki bildirim kimliği alanına bağlı DEĞİL)', async () => {
     const db = reader({ id: 'n-1' });
 
-    expect(await hasRecordedExpenseSend(db, 'tenant-1', { id: 'er-1', notificationId: 'n-1' })).toBe(true);
+    expect(await hasRecordedExpenseSend(db, 'tenant-1', { id: 'er-1' })).toBe(true);
     expect(expenseSendDedupeKeyPrefix('er-1')).toBe('EXPENSE_REQUEST:ExpenseRequest:er-1:');
     expect(db.clientNotification.findFirst.mock.calls).toEqual([[{
-      where: { id: 'n-1', tenantId: 'tenant-1', status: 'SENT', dedupeKey: { startsWith: 'EXPENSE_REQUEST:ExpenseRequest:er-1:' } },
+      where: { tenantId: 'tenant-1', status: 'SENT', dedupeKey: { startsWith: 'EXPENSE_REQUEST:ExpenseRequest:er-1:' } },
       select: { id: true },
     }]]);
   });
 
-  it('bildirim kimliği yoksa sorguya gidilmeden kanıt YOK (durum alanı tek başına kanıt değildir)', async () => {
-    for (const notificationId of [null, undefined, '']) {
-      const db = reader({ id: 'n-1' });
-      expect(await hasRecordedExpenseSend(db, 'tenant-1', { id: 'er-1', notificationId })).toBe(false);
-      expect(db.clientNotification.findFirst).not.toHaveBeenCalled();
-    }
-  });
-
-  it('eşleşen SENT satırı yoksa (PENDING / FAILED / başka büro / başka talep) kanıt YOK', async () => {
-    expect(await hasRecordedExpenseSend(reader(null), 'tenant-1', { id: 'er-1', notificationId: 'n-1' })).toBe(false);
+  it('eşleşen SENT satırı yoksa (PENDING / FAILED / başka büro / başka talep / hatırlatma) kanıt YOK', async () => {
+    expect(await hasRecordedExpenseSend(reader(null), 'tenant-1', { id: 'er-1' })).toBe(false);
   });
 });
 

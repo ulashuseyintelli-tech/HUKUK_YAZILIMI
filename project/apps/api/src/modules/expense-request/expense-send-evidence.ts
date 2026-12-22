@@ -1,11 +1,16 @@
 /**
  * F07 R03 PR-2 (§3.5) — "gerçekten gönderilmiş" kanıtı. SALT OKUMA.
  *
- * Gönderim yolu (ExpenseNotificationService.sendExpenseRequest) kalıcı teslimde talebe bildirim kimliğini yazar; bildirim
- * satırı SENT durumundadır ve anahtarı `EXPENSE_REQUEST:ExpenseRequest:<talep>:<kova>` biçimindedir. Kanıt bu üçünün
- * birlikte bulunmasıdır: talebin durum alanı (SENT / REMINDED) tek başına kanıt DEĞİLDİR; PENDING / FAILED bildirim,
- * başka büronun ya da başka talebin bildirimi ve hatırlatma bildirimi kanıt sayılmaz. İç gönderim onayı burada aranmaz
- * (onay sözleşmesi F05'e aittir: ExpenseSendApprovalService).
+ * Kanıt, dağıtıcının kalıcı teslimde bıraktığı izdir: aynı büroda, SENT durumunda, anahtarı
+ * `EXPENSE_REQUEST:ExpenseRequest:<talep>:<kova>` biçiminde olan bildirim satırı. Talebin durum alanı (SENT / REMINDED)
+ * tek başına kanıt DEĞİLDİR; PENDING / FAILED bildirim, başka büronun ya da başka talebin bildirimi ve hatırlatma
+ * bildirimi kanıt sayılmaz.
+ *
+ * Talepteki `notificationId` alanı kanıt için ARANMAZ: gönderim yolu bu alanı yalnız talep ödenmemiş / iptal edilmemişken
+ * yazar (önce kısmi ödenip sonra gönderilen talepte e-posta gider ama alan boş kalır) ve alan, yazılmaya başlamadan önce
+ * gönderilmiş taleplerde de boştur. İç gönderim onayı burada aranmaz (onay sözleşmesi F05'e aittir:
+ * ExpenseSendApprovalService). Bildirim satırı bırakmayan daha eski gönderimler (yalnız EMAIL_SENT denetim kaydı) bu
+ * okuyucuda kanıt sayılmaz.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -15,7 +20,7 @@
 export interface ExpenseSendEvidenceReader {
   clientNotification: {
     findFirst(args: {
-      where: { id: string; tenantId: string; status: 'SENT'; dedupeKey: { startsWith: string } };
+      where: { tenantId: string; status: 'SENT'; dedupeKey: { startsWith: string } };
       select: { id: true };
     }): Promise<{ id: string } | null>;
   };
@@ -29,11 +34,10 @@ export function expenseSendDedupeKeyPrefix(requestId: string): string {
 export async function hasRecordedExpenseSend(
   db: ExpenseSendEvidenceReader,
   tenantId: string,
-  request: { id: string; notificationId?: string | null },
+  request: { id: string },
 ): Promise<boolean> {
-  if (!request.notificationId) return false;
   const delivered = await db.clientNotification.findFirst({
-    where: { id: request.notificationId, tenantId, status: 'SENT', dedupeKey: { startsWith: expenseSendDedupeKeyPrefix(request.id) } },
+    where: { tenantId, status: 'SENT', dedupeKey: { startsWith: expenseSendDedupeKeyPrefix(request.id) } },
     select: { id: true },
   });
   return delivered !== null;

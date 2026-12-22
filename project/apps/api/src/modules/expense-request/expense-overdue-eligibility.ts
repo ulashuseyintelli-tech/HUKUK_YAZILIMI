@@ -1,3 +1,5 @@
+import { turkeyCalendarDate } from '../../common/turkey-calendar';
+
 /**
  * F07 R03 PR-2 (§3.5) — gecikme görevi uygunluğu: SAF karar (veritabanı / saat okumaz; girdiler çağırandan gelir).
  *
@@ -34,9 +36,15 @@ export interface ExpenseOverdueInput {
 /** Gecikmeye aday durumlar. OVERDUE: görevi kapanmış talep, hâlâ uygunsa yeniden işaretlenebilir. */
 const OVERDUE_CANDIDATE_STATUSES: readonly string[] = ['SENT', 'REMINDED', 'PARTIAL', 'OVERDUE'];
 
-/** Vade yüklemi (an bazında): vadesi olan ve vade anı geçmiş talep. Vadesiz talep gecikmiş SAYILMAZ. */
+/**
+ * Vade yüklemi (Türkiye takvim günü): vade günü tümüyle ödenebilir sayılır; gecikme ertesi gün 00:00 TSİ'de başlar.
+ * Vade yalnız tarih olarak girilir ve UTC gece yarısı saklanır (TSİ 03:00); an karşılaştırması talebi, müvekkile
+ * "son ödeme tarihi" diye bildirilen günün içinde gecikmiş sayardı. Saatli vade de TSİ gününe indirgenir.
+ * Vadesiz ya da geçersiz vadeli talep gecikmiş SAYILMAZ.
+ */
 export function isExpensePastDue(dueDate: Date | null | undefined, now: Date): boolean {
-  return dueDate instanceof Date && dueDate.getTime() < now.getTime();
+  if (!(dueDate instanceof Date) || Number.isNaN(dueDate.getTime())) return false;
+  return turkeyCalendarDate(dueDate) < turkeyCalendarDate(now);
 }
 
 const reject = (code: ExpenseOverdueRejectionCode, message: string): ExpenseOverdueDecision => ({ ok: false, code, message });
