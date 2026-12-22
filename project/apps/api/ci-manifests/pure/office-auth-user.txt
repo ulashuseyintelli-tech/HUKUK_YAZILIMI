@@ -159,6 +159,9 @@ src/modules/office/__tests__/office-f01-lawyer-contact-tier.spec.ts
 # gercek OfficeApprovalService uzerinden in-process HTTP, DB YOK; uretim modulunun DI grafigi de
 # derlenir. Yeni job / Jest cagrisi YOK; mevcut OFFICE process'ine eklenir.
 src/modules/message-template/__tests__/message-template-write-gate.http.spec.ts
+# F07 R03 PR-7: renderTemplate tek gecis + duz metin sozlesmesi (deger ici {{...}} / $& / $' / $$ aynen
+# kalir; {{ ad }} bosluklu bicim; cozulemeyen alan yalniz ozgun sablondan; prototip adi sizmaz). Saf, DB YOK.
+src/modules/message-template/__tests__/render-template-single-pass.spec.ts
 # OFFICE-P6A-RUNTIME-TRUTH-AND-RELEASE-R01 temporary manifest lease
 src/scripts/__tests__/office-runtime-release-readiness.core.spec.ts
 

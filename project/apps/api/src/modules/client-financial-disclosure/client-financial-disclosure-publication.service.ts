@@ -29,6 +29,13 @@ import {
   isClientFinancialDisclosureApprovedProvider,
 } from './client-financial-disclosure-publication.contract';
 import { verifyPersistedDisclosureSnapshot } from './client-financial-disclosure-writer.service';
+import { evaluateDisclosureSourceState } from './client-financial-disclosure-source';
+
+/**
+ * F09 R03 PR-2 — sağlayıcı kabul etti, ama gönderim sırasında satırın mühür alanları değişti. Kabul kanıtı bu
+ * işaretle yazılır; `loadDisclosureDeliveryEvidence` dolu `sendFailureCode` ile kanıtı ACCEPTED saymaz (UNKNOWN).
+ */
+const SEND_SEAL_CHANGED_FAILURE_CODE = 'DISCLOSURE_SEND_SEAL_CHANGED';
 
 const TERMINAL_STATUSES: readonly ClientFinancialDisclosureStatus[] = [
   ClientFinancialDisclosureStatus.SUPERSEDED,
@@ -136,6 +143,8 @@ export class ClientFinancialDisclosurePublicationService {
         this.assertExactStatus(version, ClientFinancialDisclosureStatus.CONTENT_APPROVED);
         await this.assertEligibleActor(tx, input.actorUserId, version.tenantId);
         await this.assertPublishablePayload(tx, version);
+        // Tercih 4: kaynağı tutmayan sürüm için gönderim niyeti yazılmaz.
+        await this.assertSourceCurrent(tx, version);
 
         const moved = await tx.clientFinancialDisclosureVersion.updateMany({
           where: {
@@ -187,6 +196,8 @@ export class ClientFinancialDisclosurePublicationService {
           throw new ClientFinancialDisclosurePublicationError(version.sendRequestedAt !== null && version.providerMessageId === null
             ? 'DISCLOSURE_PUBLICATION_SEND_ALREADY_CLAIMED' : 'DISCLOSURE_PUBLICATION_RECONCILIATION_REQUIRED');
         }
+        // Tercih 4: sağlayıcı çağrısından ÖNCEKİ son nokta. Kaynak tutmuyorsa gönderim sahiplenilmez, e-posta gitmez.
+        await this.assertSourceCurrent(tx, version);
         const sendRequestedAt = new Date();
         const claim = await tx.clientFinancialDisclosureVersion.updateMany({
           where: {
@@ -254,30 +265,49 @@ export class ClientFinancialDisclosurePublicationService {
       };
     }
 
-    // Persist transport facts with their audit BEFORE the publication transaction.
-    // If publication later rolls back, retry completes publication without another transport call.
+    // F09 R03 PR-2 — KABUL KANITI BAŞKA HİÇBİR KAPIDAN ÖNCE KALICILAŞIR.
+    // Sağlayıcı e-postayı kabul etmiştir; bu olgu geri alınamaz. Kanıt (ileti kimliği, kabul zamanı, SENT denetim
+    // kaydı) bu işlemde YALNIZ gönderim denemesinin kimliğine bağlı koşullu yazımla yazılır: sürüm hâlâ
+    // SEND_PENDING, `sendRequestedAt` bu denemenin değeri, kanıt alanları boş. Alıcı / mühür / snapshot / zincir /
+    // güncel kaynak kapıları burada ÇALIŞMAZ; hepsi aşağıda `publishAccepted` içinde çalışır. Kapı düşerse yayın
+    // TAMAMLANMAZ ama kanıt kalır; kapı sonradan tutarsa yinelenen komut AYNI kanıtla tamamlar ve e-posta ikinci
+    // kez gitmez. (Önceki sırada kapı kanıt yazımından önceydi: kapı düşünce kanıt hiç yazılmıyor, kabul edilmiş
+    // gönderim kalıcı olarak "belirsiz" kalıyordu.)
+    //
+    // Gönderim SIRASINDA satırın mühür alanları (snapshot, alıcı, metin, özet) değişmişse giden e-posta artık
+    // satırla tutmaz. Kanıt yine yazılır, ama `sendFailureCode` işaretiyle: türetilen kanıt ACCEPTED OLMAZ →
+    // yayın ve yeniden gönderim sonraki BÜTÜN denemelerde bloklu kalır (uzlaştırma gerekir). Bu işaret olmasaydı
+    // yinelenen komut değişmiş satırı kendisiyle karşılaştırıp yayımlayabilirdi.
+    const sent = claimed;
+    let sealChange: ClientFinancialDisclosurePublicationError | null;
     try {
-      claimed = await this.prisma.$transaction(async (tx) => {
+      [claimed, sealChange] = await this.prisma.$transaction(async (tx): Promise<[LoadedVersion, ClientFinancialDisclosurePublicationError | null]> => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
         const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
         this.assertExactStatus(version, ClientFinancialDisclosureStatus.SEND_PENDING);
-        await this.assertPublishablePayload(tx, version);
-        this.assertSameSend(claimed, version);
+        const changed = this.sealChangeSince(sent, version);
+        const sendFailureCode = changed ? SEND_SEAL_CHANGED_FAILURE_CODE : null;
         const providerAcceptedAt = new Date();
         const moved = await tx.clientFinancialDisclosureVersion.updateMany({
           where: {
             id: version.id, tenantId: version.tenantId, status: ClientFinancialDisclosureStatus.SEND_PENDING,
-            sendRequestedAt: claimed.sendRequestedAt, publishedAt: null, providerMessageId: null, providerAcceptedAt: null,
+            sendRequestedAt: sent.sendRequestedAt, publishedAt: null, providerMessageId: null, providerAcceptedAt: null,
           },
-          data: { providerMessageId: messageId, providerAcceptedAt, sendFailureCode: null, sendFailureDetail: null },
+          data: { providerMessageId: messageId, providerAcceptedAt, sendFailureCode, sendFailureDetail: null },
         });
         this.assertSingleTransition(moved.count);
         await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SENT, {
           provider: dispatch.provider, providerMessageId: messageId,
-          providerAcceptedAt: providerAcceptedAt.toISOString(), sendRequestedAt: claimed.sendRequestedAt!.toISOString(),
+          providerAcceptedAt: providerAcceptedAt.toISOString(), sendRequestedAt: sent.sendRequestedAt!.toISOString(),
         }, { actorType: 'SYSTEM' });
-        return { ...version, providerMessageId: messageId, providerAcceptedAt, sendFailureCode: null };
+        // GÖNDERİLEN anlık görüntü (mühürlenen alıcı + metin + snapshot) + kanıt: yayın kapısı bununla karşılaştırır.
+        return [{ ...sent, providerMessageId: messageId, providerAcceptedAt, sendFailureCode }, changed];
       });
+    } catch (error) {
+      throw this.mapError(error);
+    }
+    if (sealChange) throw sealChange;
+    try {
       return await this.publishAccepted(input, claimed);
     } catch (error) {
       throw this.mapError(error);
@@ -312,6 +342,8 @@ export class ClientFinancialDisclosurePublicationService {
         if (evidence !== 'REJECTED') {
           throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_RECONCILIATION_REQUIRED');
         }
+        // Tercih 4: kaynağı tutmayan sürümün gönderim sahiplenmesi yeniden deneme için serbest bırakılmaz.
+        await this.assertSourceCurrent(tx, version);
         const moved = await tx.clientFinancialDisclosureVersion.updateMany({
           where: {
             id: version.id, tenantId: version.tenantId, status: ClientFinancialDisclosureStatus.SEND_FAILED,
@@ -612,6 +644,35 @@ export class ClientFinancialDisclosurePublicationService {
   }
 
   /**
+   * F09 R03 PR-1 — GÜNCEL KAYNAK KAPISI (tercih 4). Dağıtımın POSTED, tahsilatın CONFIRMED olduğunu ve kaynak
+   * parmak izini AYNI işlem içinde, işlem anında kaynak kayıttan yeniden okur; sürümde kayıtlı değerle tutmazsa
+   * `DISCLOSURE_PUBLICATION_SOURCE_CHANGED` (409) ve hiçbir yazım yok.
+   *
+   * Cagrildigi yerler (her birinde mevcut kapılardan SONRA, koşullu yazımdan HEMEN ÖNCE):
+   * - beginSend()            -> CONTENT_APPROVED → SEND_PENDING
+   * - dispatchAndPublish()   -> gönderim sahiplenmesi (sağlayıcı çağrısından önceki son nokta)
+   * - retrySend()            -> SEND_FAILED → SEND_PENDING (sahiplenmenin serbest bırakılması)
+   * - publishAccepted()      -> SEND_PENDING → PUBLISHED
+   *
+   * BİLEREK çağrılmayan yerler: idempotent tekrar dalları; sağlayıcı kabul kanıtını ve gönderim hatasını yazan
+   * işlemler (gönderim olgusu kaynaktan bağımsız kalıcılaşır; F09 R03 PR-2: kabul kanıtı yazımında HİÇBİR kapı çalışmaz); `reversePublishedVersion` ve
+   * `supersedePublishedVersion` (kaynak değiştiğinde bunlar çıkış yoludur).
+   *
+   * BİLİNEN SINIR (owner kararı, K1 / K2; PR-3 çıkış yolu matrisi): bu kapı bir DÜZELTME sürümünü SEND_PENDING'de
+   * tutarsa, `reversePublishedVersion` içindeki mevcut "gönderimi bekleyen düzeltme" kuralı önceki yayımlanmış
+   * sürümün geri alınmasını da reddeder. Kural burada GEVŞETİLMEDİ; davranış kaynak kapısı db-gated testinde (N9) kilitli.
+   */
+  private async assertSourceCurrent(tx: Prisma.TransactionClient, version: LoadedVersion): Promise<void> {
+    const state = await evaluateDisclosureSourceState(tx, {
+      tenantId: version.tenantId,
+      disclosureVersionId: version.id,
+    });
+    if (state !== 'CURRENT') {
+      throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_SOURCE_CHANGED');
+    }
+  }
+
+  /**
    * §41.3 canonical yeterlilik — I03 ile AYNI saf predikat; ikinci kural ÜRETİLMEZ.
    *
    * B10 (owner GO 2026-09-27): aktörün `Lawyer` ve `User` satırları ÖNCE `FOR SHARE` ile kilitlenir (sıra, yetki
@@ -675,6 +736,10 @@ export class ClientFinancialDisclosurePublicationService {
           version.providerAcceptedAt?.getTime() !== accepted.providerAcceptedAt?.getTime()) {
         throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_SEND_PROOF_MISSING');
       }
+      // Tercih 4: yayın tamamlama kapısı. Sağlayıcı kabul kanıtı bu işlemden ÖNCE, ayrı işlemde kalıcılaşmıştır ve
+      // burada geri alınmaz; kaynak tutmuyorsa yayın TAMAMLANMAZ, sürüm kabul kanıtıyla SEND_PENDING kalır ve
+      // yinelenen komutlar e-postayı yeniden göndermez (sahiplenme dalı kabul kanıtını görüp buraya döner).
+      await this.assertSourceCurrent(tx, version);
       const moved = await tx.clientFinancialDisclosureVersion.updateMany({
         where: {
           id: version.id, tenantId: version.tenantId, status: ClientFinancialDisclosureStatus.SEND_PENDING,
@@ -711,16 +776,27 @@ export class ClientFinancialDisclosurePublicationService {
     if (before.sendRequestedAt?.getTime() !== after.sendRequestedAt?.getTime()) {
       throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION');
     }
+    const sealChange = this.sealChangeSince(before, after);
+    if (sealChange) throw sealChange;
+  }
+
+  /**
+   * Gönderilen anlık görüntü ile satırın mühür alanlarını (snapshot, alıcı, metin, özet) karşılaştırır; fark varsa
+   * fırlatılacak hatayı DÖNDÜRÜR (fırlatmaz). Kabul kanıtı yazımı bunu kapı olarak DEĞİL, kanıtı işaretlemek için
+   * kullanır; `assertSameSend` aynı karşılaştırmayı kapı olarak uygular.
+   */
+  private sealChangeSince(before: LoadedVersion, after: LoadedVersion): ClientFinancialDisclosurePublicationError | null {
     if (before.snapshotHash !== after.snapshotHash) {
-      throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_STALE_SNAPSHOT');
+      return new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_STALE_SNAPSHOT');
     }
     if (before.approvedRecipientEmail !== after.approvedRecipientEmail ||
         before.approvedRecipientPortalUserId !== after.approvedRecipientPortalUserId) {
-      throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_RECIPIENT_CHANGED');
+      return new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_RECIPIENT_CHANGED');
     }
     if (before.notificationContent !== after.notificationContent || before.notificationContentHash !== after.notificationContentHash) {
-      throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CONTENT_HASH_MISMATCH');
+      return new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CONTENT_HASH_MISMATCH');
     }
+    return null;
   }
 
   private async writeAudit(

@@ -227,6 +227,12 @@ src/modules/collection/__tests__/receipt-object-scope-authorization.db-gated.int
 #     manifestine girer (ci.yml bu adimda TEST_DATABASE_URL saglar). Bu ise ait disposable DB'de
 #     migrate deploy (130/130) + kosum: 1/1 spec, 4 test PASS, atlama 0.
 src/modules/client-notification/__tests__/g4-claim-concurrency.db-gated.integration.spec.ts
+#   F07 R03 PR-7: sablonun ikinci yazim yolu (PUT /client-notifications/templates/:id) sistem sablonunu
+#     pasiflestiremez / yeniden adlandiramaz (MessageTemplateService.update ile ayni politika; buro kapsami
+#     korunur) + POST /client-notifications/resend ekstre sablonunu (kod / tur / basvuru turu / kategori)
+#     403 STATEMENT_SEND_DOMAIN_REQUIRED ile reddeder. Gercek HTTP + gercek kapilar + PostgreSQL; SMTP yalniz
+#     127.0.0.1 sahte sayac. DB env TANIMSIZ kosumda suite SKIPPED olur -> DB manifestinde.
+src/modules/client-notification/__tests__/client-notification-f07-write-paths.http.db-gated.integration.spec.ts
 src/modules/greeting/__tests__/greeting-delivery-outcome.db-gated.integration.spec.ts
 #
 #   F04 (posting / cancellation / reversal race): gercek PostgreSQL uzerinde iki commit
@@ -268,6 +274,14 @@ src/modules/client-settlement/__tests__/tm47d-happy-path-financial-qa.integratio
 #     web hucre / serit / rozet). Fikstur: apps/api/test/client-currency-fixture.ts (dogrudan Prisma; yalniz kendi buro kayitlarini siler).
 src/modules/client-statement/__tests__/client-statement-currency.http.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/client-accounting-currency-scope.http.db-gated.integration.spec.ts
+#
+#   F07 R03 PR-8 — IPTAL TALEP DOSYA EKSTRESINDE + E-POSTASIZ AYLIK EKSTRE IZI (gercek HTTP + disposable PostgreSQL; sentetik veri):
+#     (1) gonderilmis + iptal edilmis talep -> dosya ekstresinde tek talep satiri, "(islemde)" notu yok, muvekkil duzeyi ile ayni kume;
+#     iptal edilmis TL disi talep dosya ekstresini reddettirmez; BalanceLedger sayisi / toplami ve bakiye degismez.
+#     (2) e-postasiz muvekkilde aylik kosu (buro, muvekkil, donem) basina TEK gorev birakir (`Task.dedupeKey` UNIQUE; anahtar nedeni
+#     NO_RECIPIENT): iki sirali + uc es zamanli kosu -> 1 gorev; ekstre / teslim defteri / bildirim 0; e-posta eklenince gorev durumu
+#     degismez (otomatik kapanis ve yeniden gonderim YOK). Duzeltmesiz kodla 9 testin 8'i DUSER (RED kanitlandi).
+src/modules/client-statement/__tests__/client-statement-f07-cancelled-and-no-recipient.http.db-gated.integration.spec.ts
 #
 #   DEBTOR-LIFECYCLE-ADJACENT-CI-COVERAGE-RECONCILIATION-P1-I11 (R02-E, MAP_NOW)
 #     collection-cancel-reversal.db-gated.integration.spec.ts: already follows the
@@ -505,6 +519,8 @@ src/modules/client/__tests__/client-internal-read.http.db-gated.integration.spec
 src/modules/client/__tests__/cl-r04-dedup-return-scope.http.db-gated.integration.spec.ts
 src/modules/export-import/__tests__/generic-export-privacy.http.db-gated.integration.spec.ts
 src/modules/client-intake-review/client-intake-review-permission.http.db-gated.integration.spec.ts
+# F08 R03 PR-4: inceleme karari + denetim tek islem, izin yeniden okuma, zit karar 409, ret gerekcesi, kismi aktarim
+src/modules/client-intake-review/client-intake-review-integrity-f08.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-object-scope-1b.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-deactivation-portal.http.db-gated.integration.spec.ts
 src/modules/client-approval/__tests__/client-approval-ledger-read.http.db-gated.integration.spec.ts
@@ -515,6 +531,8 @@ src/modules/client-settlement/__tests__/client-payout-approval-window.http.db-ga
 #   UyapQueryService.getSuggestedQueries tenantId'yi kullanmiyordu; gercek HTTP + tek kullanimlik PostgreSQL.
 src/modules/address-discovery/__tests__/uyap-query-suggestions-tenant-boundary.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-special-category-k73.http.db-gated.integration.spec.ts
+# F08 R03 PR-9: maskeli muvekkil yazimi reddi (gercek HTTP + PostgreSQL)
+src/modules/client/__tests__/client-masked-write-reject-f08.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-bank-account-h13a.http.db-gated.integration.spec.ts
 src/modules/portal/__tests__/portal-email-uniqueness-a.http.db-gated.integration.spec.ts
 src/modules/client-statement/__tests__/client-statement-retry-clr07.http.db-gated.integration.spec.ts
@@ -536,3 +554,11 @@ src/modules/office-approval/__tests__/approval-delegation.http.db-gated.integrat
 # Tahsilat / mahsup kabul matrisi (F02, 17.11.2026): belirlenmedi / muteselsil / payli / tutarla sinirli x tek-iki borclu; kismi / kapatan / asan; dosya duzeyi; haciz bekletmesi; iptal ters kayitlari + yevmiye net sifir; onizleme = kesinlestirme; eszamanlilik + tekrar; bayrak kapali (gercek PostgreSQL).
 src/modules/claim-liability/__tests__/claim-liability-collection-acceptance-matrix.db-gated.integration.spec.ts
 src/modules/case/__tests__/debtor-ledger-balance-stable-order.db-gated.integration.spec.ts
+# F09 R03 PR-6 (tercih 11): portal buro yuzeyi — izinli alan projeksiyonu, VIEWER yazim reddi, kapali/pasif portala mesaj reddi (409), mesaj metni dogrulamasi, mesaj+bildirim atomikligi ve kapatma yarisi (HTTP + gercek PostgreSQL).
+src/modules/portal/__tests__/portal-office-surface-pr6.http.db-gated.integration.spec.ts
+# F09 R03 PR-1 (tercih 4 ve 5): guncel kaynak kapisi — onay tamamlama ve yayin kapilari kaynagi islem aninda yeniden okur; ofis detayinda okuma ani uyarisi (HTTP + gercek PostgreSQL).
+src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-source-gate.http.db-gated.integration.spec.ts
+# F09 R03 PR-8 (22.12.2026): portal kimlik — pasif muvekkil okuma ani kapisi (giris, acik oturum, sifre sifirlama istek + tamamlama, FD portal okumasi) + ilk portal sifresi asgari 8 (DTO + servis); gercek HTTP + JWT + PostgreSQL, sentetik veri.
+src/modules/portal/__tests__/portal-inactive-client-identity.http.db-gated.integration.spec.ts
+# F09 R03 PR-2 (tercih 6): e-posta metni ve gonderim durustlugu — "Yayin tarihi" satiri yok, duzeltme ibaresi, muhurlu metin yeniden uretilmez, kabul kaniti kapilardan once kalicilasir (HTTP + gercek PostgreSQL).
+src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-email-send-honesty.http.db-gated.integration.spec.ts

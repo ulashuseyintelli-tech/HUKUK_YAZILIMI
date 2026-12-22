@@ -31,8 +31,10 @@ import {
 } from './client-financial-disclosure-publication.contract';
 import {
   createClientFinancialDisclosureRenderInput,
+  parseClientFinancialDisclosureRenderOutput,
 } from './client-financial-disclosure-renderer.contract';
 import { renderClientFinancialDisclosure } from './client-financial-disclosure-renderer';
+import { evaluateDisclosureSourceState } from './client-financial-disclosure-source';
 import {
   OFFICE_DISCLOSURE_STATUSES,
   OfficeDisclosureProjectionForbiddenError,
@@ -46,6 +48,7 @@ import {
   type OfficeDisclosurePreparationSurface,
   type OfficeDisclosurePreviewSurface,
   type OfficeDisclosureReadScope,
+  type OfficeDisclosureSourceStatus,
   type OfficeDisclosureStatus,
   type OfficeDisclosureSummary,
   type OfficeDisclosureTimelineEvent,
@@ -104,6 +107,9 @@ const OFFICE_VERSION_SELECT = {
   correctionReason: true,
   cancelledAt: true,
   createdAt: true,
+  // F09 R03 PR-2: YALNIZ `getPreview` mühürlü metni göstermek için okur; hiçbir yüzeye ham hâliyle çıkmaz
+  // (`assertOfficeDisclosureProjectionSafe` bu anahtarı zaten reddeder).
+  notificationContent: true,
   lines: {
     select: { type: true, amount: true, sortOrder: true },
   },
@@ -296,13 +302,39 @@ export class ClientFinancialDisclosureOfficeService {
       correctionReason: version.correctionReason,
       reversedAt: this.iso(version.reversedAt),
       cancelledAt: this.iso(version.cancelledAt),
+      sourceStatus: await this.sourceStatus(scope.tenantId, version),
     };
     return this.safe(detail);
   }
 
   /**
+   * F09 R03 PR-1 (tercih 5) — kaynağın okuma anındaki hâli. Kapsam (kiracı + müvekkil + dosya) `loadVersion`
+   * ile ÖNCEDEN doğrulanmıştır; burada yalnız o sürümün kaynağı kiracı süzgeciyle yeniden okunur. Yazım YOK,
+   * otomatik geri alma YOK, portal yüzeyine taşınmaz. Kapanmış sürümlerde (yerine geçilmiş / geri alınmış /
+   * iptal) uyarı anlamsızdır → `null`.
+   */
+  private async sourceStatus(
+    tenantId: string,
+    version: { readonly id: string; readonly status: ClientFinancialDisclosureStatus },
+  ): Promise<OfficeDisclosureSourceStatus | null> {
+    if (
+      version.status === ClientFinancialDisclosureStatus.SUPERSEDED ||
+      version.status === ClientFinancialDisclosureStatus.REVERSED ||
+      version.status === ClientFinancialDisclosureStatus.CANCELLED
+    ) {
+      return null;
+    }
+    return evaluateDisclosureSourceState(this.prisma, { tenantId, disclosureVersionId: version.id });
+  }
+
+  /**
    * Cagrildigi yerler:
    * - ClientFinancialDisclosureController.getOfficePreview() -> X2 renderer kaynakli onizleme
+   *
+   * F09 R03 PR-2 (tercih 6): sürümün KALICI (mühürlenmiş) metni varsa önizleme O metni gösterir; canlı üretim
+   * yalnız henüz mühürlenmemiş sürümde yapılır. Böylece içerik onaycısının ekranda gördüğü metin, onayladığı ve
+   * müvekkile giden metinle AYNIDIR; metin biçimi sonradan değişse de eski mühürlü sürüm yeniden üretilmez.
+   * Kalıcı metin ayrıştırılamıyorsa başka bir metin UYDURULMAZ (fail-closed).
    */
   async getPreview(
     scope: OfficeDisclosureReadScope,
@@ -310,6 +342,14 @@ export class ClientFinancialDisclosureOfficeService {
   ): Promise<OfficeDisclosurePreviewSurface> {
     const resolved = await this.resolveScope(scope);
     const version = await this.loadVersion(scope, resolved.caseClientIds, disclosureVersionId);
+    if (typeof version.notificationContent === 'string') {
+      try {
+        const sealed = parseClientFinancialDisclosureRenderOutput(version.notificationContent);
+        return this.safe({ surface: 'OFFICE_PREVIEW', rendered: sealed });
+      } catch {
+        throw new OfficeDisclosureProjectionForbiddenError();
+      }
+    }
     const rendered = renderClientFinancialDisclosure(
       createClientFinancialDisclosureRenderInput({
         disclosureId: version.id,

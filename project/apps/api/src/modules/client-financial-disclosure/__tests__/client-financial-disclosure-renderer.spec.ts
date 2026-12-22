@@ -31,7 +31,8 @@ const BASE_INPUT = {
 } as const;
 
 describe('CLIENT-ACCOUNTING-DELIVERY R01 / X2-B02 — deterministic Turkish renderer', () => {
-  it('owner-ratified fileNumber, Turkish labels, exact decimal and UTC date formatını üretir', () => {
+  // F09 R03 PR-2 (tercih 6): "Yayın tarihi" satırı kaldırıldı — tam metin beklentisi bilinçli güncellendi.
+  it('owner-ratified fileNumber, Turkish labels ve exact decimal formatını üretir', () => {
     const result = renderClientFinancialDisclosure(
       createClientFinancialDisclosureRenderInput(BASE_INPUT),
     );
@@ -44,7 +45,6 @@ describe('CLIENT-ACCOUNTING-DELIVERY R01 / X2-B02 — deterministic Turkish rend
         'Müvekkil finansal bilgilendirmesi',
         '',
         'Büro dosya no: 2026/42',
-        'Yayın tarihi: 08.08.2026 12:34 UTC',
         'Para birimi: TRY',
         'Tahsil edilen toplam: 1.234.567,89 TRY',
         'Müvekkil net payı: 1.000.000,00 TRY',
@@ -76,11 +76,57 @@ describe('CLIENT-ACCOUNTING-DELIVERY R01 / X2-B02 — deterministic Turkish rend
     ).toEqual(first);
   });
 
-  it('publishedAt yoksa deterministik client-safe durum metni üretir', () => {
+  // F09 R03 PR-2 (tercih 6): metin mühürlenirken sürüm HENÜZ yayımlanmamıştır; eski "Yayın tarihi: Henüz
+  // yayımlanmadı" satırı giden her e-postaya giriyordu. Beklenti bilinçli olarak tersine çevrildi.
+  it.each([null, '2026-08-08T12:34:56.000Z'])('publishedAt=%s: metinde ve konuda "Yayın tarihi" / "Henüz yayımlanmadı" yoktur', (publishedAt) => {
     const result = renderClientFinancialDisclosure(
-      createClientFinancialDisclosureRenderInput({ ...BASE_INPUT, publishedAt: null }),
+      createClientFinancialDisclosureRenderInput({ ...BASE_INPUT, publishedAt }),
     );
-    expect(result.text).toContain('Yayın tarihi: Henüz yayımlanmadı');
+    for (const part of [result.subject, result.text]) {
+      expect(part).not.toContain('Yayın tarihi');
+      expect(part).not.toContain('Henüz yayımlanmadı');
+      expect(part).not.toContain('08.08.2026');
+    }
+    // Yayın anı metne girmediği için çıktı ondan bağımsızdır (mühür yayınla bayatlamaz).
+    expect(result).toEqual(renderClientFinancialDisclosure(createClientFinancialDisclosureRenderInput(BASE_INPUT)));
+  });
+
+  it('düzeltme sürümü: konu ve metin "önceki bildirimin düzeltilmiş hâlidir" der; gerekçe metni e-postaya girmez', () => {
+    const correction = renderClientFinancialDisclosure(
+      createClientFinancialDisclosureRenderInput({
+        ...BASE_INPUT,
+        version: 2,
+        supersedesDisclosureId: 'opaque-previous-version',
+        correctionReason: 'GİZLİ-GEREKÇE sentetik iç not',
+      }),
+    );
+    expect(correction.subject).toBe(
+      'Müvekkil finansal bilgilendirmesi (önceki bildirimin düzeltilmiş hâlidir) — Büro dosya no: 2026/42',
+    );
+    expect(correction.text.split('\n').slice(0, 4)).toEqual([
+      'Müvekkil finansal bilgilendirmesi',
+      'Bu bildirim, önceki bildirimin düzeltilmiş hâlidir.',
+      '',
+      'Büro dosya no: 2026/42',
+    ]);
+    for (const part of [correction.subject, correction.text]) {
+      expect(part).not.toContain('GİZLİ-GEREKÇE');
+      expect(part).not.toContain('sentetik iç not');
+      expect(part).not.toContain('opaque-previous-version');
+    }
+    // Mühür sözleşmesi aynı: V1, üç anahtar, serileştir → ayrıştır gidiş-dönüşü.
+    expect(parseClientFinancialDisclosureRenderOutput(serializeClientFinancialDisclosureRenderOutput(correction))).toEqual(correction);
+    expect(correction.contractVersion).toBe('ClientFinancialDisclosureRenderV1');
+  });
+
+  it('ilk sürüm (yerine geçtiği sürüm yok): düzeltme ibaresi yoktur; gerekçe alanı dolu olsa da metne girmez', () => {
+    const first = renderClientFinancialDisclosure(
+      createClientFinancialDisclosureRenderInput({ ...BASE_INPUT, correctionReason: 'GİZLİ-GEREKÇE' }),
+    );
+    for (const part of [first.subject, first.text]) {
+      expect(part).not.toContain('düzeltilmiş');
+      expect(part).not.toContain('GİZLİ-GEREKÇE');
+    }
   });
 
   it.each([

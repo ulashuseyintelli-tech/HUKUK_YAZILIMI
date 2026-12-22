@@ -88,6 +88,13 @@ export interface OfficeDisclosureDeliveryEvidence {
   readonly publishedAt: string | null;
 }
 
+/**
+ * F09 R03 PR-1 (tercih 5) — sürümün dayandığı kaynağın OKUMA ANINDAKİ hâli. Kalıcı bir alan DEĞİLDİR; her
+ * okumada yeniden türetilir. `CHANGED`: dağıtım artık POSTED değil, tahsilat artık CONFIRMED değil ya da kaynak
+ * parmak izi sürümde kayıtlı değerden farklı. Kaynak kimliği, durumu ve parmak izi yüzeye ÇIKMAZ.
+ */
+export type OfficeDisclosureSourceStatus = 'CURRENT' | 'CHANGED';
+
 export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly lines: readonly OfficeDisclosureLine[];
   readonly approval: OfficeDisclosureApprovalState;
@@ -97,6 +104,11 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly correctionReason: string | null;
   readonly reversedAt: string | null;
   readonly cancelledAt: string | null;
+  /**
+   * Yalnız ofis detayında; liste, geçmiş ve portal yüzeylerinde YOKTUR. Yerine geçilmiş, geri alınmış ya da
+   * iptal edilmiş sürümde hesaplanmaz (`null`).
+   */
+  readonly sourceStatus: OfficeDisclosureSourceStatus | null;
 }
 
 export interface OfficeDisclosureHistorySurface {
