@@ -562,5 +562,7 @@ src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-so
 src/modules/portal/__tests__/portal-inactive-client-identity.http.db-gated.integration.spec.ts
 # F09 R03 PR-2 (tercih 6): e-posta metni ve gonderim durustlugu — "Yayin tarihi" satiri yok, duzeltme ibaresi, muhurlu metin yeniden uretilmez, kabul kaniti kapilardan once kalicilasir (HTTP + gercek PostgreSQL).
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-email-send-honesty.http.db-gated.integration.spec.ts
+# F09 R03 PR-9 (tercih 13): buro belge goruntuleme ucu — kiraci + muvekkil nesne kapsami (baska kiraci / kapsam disi / VIEWER reddi), sabit icerik turu + nosniff + attachment, kova disi yol reddi; belge karari ayni islemde denetim kaydi (tek kazanan = tek kayit, geri alma); 4b saklama gerilemesi (HTTP + gercek PostgreSQL).
+src/modules/portal/__tests__/portal-office-document-view.http.db-gated.integration.spec.ts
 # F09 R03 PR-3 (tercih 1 / 2 / 3): cikis yollari — gerekceli iptal, iptal / geri alma sonrasi yeni bildirim, sahiplenilmis gonderimde iptal yok (HTTP + gercek PostgreSQL).
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-exit-paths.http.db-gated.integration.spec.ts

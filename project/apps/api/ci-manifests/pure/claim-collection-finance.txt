@@ -263,6 +263,8 @@ src/modules/expense-request/__tests__/expense-gate-faz1b.spec.ts
 #   F07 R03 PR-2: OVERDUE kapi aday suzgeclerinde (iki bayrak degeri + eski yol); gecikme gorevi uygunlugu, gonderim kaniti, gorev anahtari (saf).
 src/modules/expense-request/__tests__/expense-gate-overdue.spec.ts
 src/modules/expense-request/__tests__/expense-overdue-eligibility.spec.ts
+#   F07 R03 PR-3: gonderim / hatirlatma sonucu (yeni gonderim ayrimi, durum korunmasi, cozulemeyen sablon alani, hatirlatma kaniti / kalan / sayac) (saf).
+src/modules/expense-request/__tests__/expense-send-result-f07.spec.ts
 src/modules/expense-request/__tests__/expense-notification-dispatcher-migration.spec.ts
 src/modules/expense-request/__tests__/expense-request-controller-cpe.spec.ts
 src/modules/expense-request/expense-calculator.spec.ts
