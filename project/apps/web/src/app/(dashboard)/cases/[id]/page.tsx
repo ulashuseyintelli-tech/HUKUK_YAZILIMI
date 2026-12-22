@@ -81,6 +81,7 @@ import {
   taskRowsFromListResponse,
   type CaseDeckTask,
 } from "@/lib/case-task-deck";
+import { deckPriorityOf } from "@/lib/case-task-deck";
 import IntakeLinksCard from "@/components/case/IntakeLinksCard";
 import { IntelStatementSection } from "@/components/case/IntelStatementSection";
 import { ClientApprovalLedgerCard } from "@/components/case/ClientApprovalLedgerCard";
@@ -3411,8 +3412,8 @@ export default function CaseDetailPage() {
                       createdAt: note.createdAt,
                       createdBy: note.createdBy,
                     })),
-                  // Masraf talepleri (expense three-view'dan)
-                  ...expenseThreeViewData.map((item) => ({
+                  // Masraf talepleri (expense three-view'dan); iptal edilmiş talep bekleyen talep DEĞİLDİR, listelenmez
+                  ...expenseThreeViewData.filter((item) => item.clientRequest.status !== 'IPTAL').map((item) => ({
                     id: item.clientRequest.id,
                     type: 'MASRAF_TALEBI' as const,
                     content: item.clientRequest.content,
@@ -3437,7 +3438,7 @@ export default function CaseDetailPage() {
                   ...caseTasks,
                   // Masraf görevleri (expense three-view'dan)
                   ...expenseThreeViewData
-                    .filter((item) => item.task.status !== 'YAPILDI')
+                    .filter((item) => item.task.status !== 'YAPILDI' && item.task.status !== 'IPTAL')
                     .map((item) => ({
                       id: item.task.id,
                       title: item.task.title,
@@ -3447,7 +3448,9 @@ export default function CaseDetailPage() {
                       taskType: 'EXPENSE_REQUEST',
                       status: item.task.status,
                       dueDate: item.task.dueDate,
-                      priority: item.task.priority,
+                      // Gecikmiş talebin görevi URGENT gelir: üç kademeye indirilir, adı "Acil" yazılır (lib/case-task-deck).
+                      // Diğer öncelik değerleri eskisi gibi aktarılır.
+                      ...((item.task.priority === 'URGENT' ? deckPriorityOf(item.task.priority) : null) ?? { priority: item.task.priority }),
                       category: 'SURE_BAGLI' as const,
                     })),
                   // Örnek sistem önerisi - workflowStage'e göre
@@ -3487,6 +3490,16 @@ export default function CaseDetailPage() {
                     hasPaymentHistory: item.finance.hasPaymentHistory,
                     remainingAmount: item.finance.remainingAmount,
                     items: item.finance.items,
+                    // F07 R03 PR-5: sunucunun okuma anında verdiği alanlar (eski yanıtta yoksa satır eski biçimde çizilir)
+                    currency: item.finance.currency,
+                    remaining: item.finance.remaining,
+                    remainingNeedsReview: item.finance.remainingNeedsReview,
+                    dueDate: item.finance.dueDate,
+                    pastDue: item.finance.pastDue,
+                    hasSendEvidence: item.finance.hasSendEvidence,
+                    lastEmailAttempt: item.finance.lastEmailAttempt,
+                    reminderCount: item.finance.reminderCount,
+                    lastReminderAt: item.finance.lastReminderAt,
                   })),
                 ]}
                 caseCurrency={caseData.currency}

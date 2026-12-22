@@ -88,6 +88,18 @@ export class ExpenseRequestController {
     return this.viewService.getPendingExpenseTasks(req.user.tenantId, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
   }
 
+  /**
+   * Dosya listesinin masraf kovaları: verilen dosyaların (aktörün kapsamındaki) bütün masraf taleplerinin durum kümesi (salt okuma).
+   * GET /expense-requests/case-buckets?caseIds=<kimlik>,<kimlik>… (en çok 100 kimlik)
+   * DİKKAT: ':id' route'undan ÖNCE tanımlı (route-shadow önlemi). F07 R03 PR-5.
+   */
+  @Get('case-buckets')
+  async getCaseBuckets(@Req() req: AuthRequest, @Query('caseIds') caseIds?: string | string[]) {
+    const ids = (Array.isArray(caseIds) ? caseIds : [caseIds ?? '']).flatMap((value) => String(value).split(',')).map((value) => value.trim()).filter(Boolean);
+    // Satır süzgeci büro sınırı + aktörün masraf kapsamıdır (GET /expense-requests ile aynı kural).
+    return this.viewService.getCaseExpenseBuckets(req.user.tenantId, ids, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
+  }
+
   @Get(':id')
   async findOne(@Req() req: AuthRequest, @Param('id') id: string) {
     await this.service.assertRequestVisible(req.user.tenantId, id, req.user.id); // S2: kapsam dışı = var olmayan (404)

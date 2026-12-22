@@ -20,6 +20,7 @@ import { BulkDocumentGenerator } from "@/components/case";
 import { ResponsibleCandidateSelect, type ResponsibleSelection } from "@/components/case/responsible-candidate-select";
 import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
 import { MultiSelectDropdown, QuickFilterChip, ActiveFilterPill, QuickFilterHelpBanner, MissingBadge } from "@/components/ui";
+import { caseMatchesExpenseFilter, countCaseExpenseBuckets, readCaseExpenseBuckets } from "@/lib/case-expense-buckets";
 
 interface CaseItem {
   id: string;
@@ -648,8 +649,8 @@ const allQuickFilters: QuickFilter[] = [
     countKey: "expenseSent",
     helpText: {
       title: "Masraf Talebi Gönderildi",
-      effect: "Müvekkile masraf talebi gönderilmiş, ödeme bekleniyor.",
-      solution: "Ödeme geldiğinde durumu 'Alındı' olarak güncelleyin.",
+      effect: "Müvekkile masraf talebi gönderilmiş ya da hatırlatılmış, ödeme bekleniyor.",
+      solution: "Ödeme geldiğinde dosyadaki masraf talebine ödeme kaydedin.",
     },
     hasFix: false,
   },
@@ -663,7 +664,7 @@ const allQuickFilters: QuickFilter[] = [
     countKey: "expenseOverdue",
     helpText: {
       title: "Masraf Süresi Geçti",
-      effect: "Masraf talebinin son ödeme tarihi geçmiş, ödeme alınamamış.",
+      effect: "Bu dosyalarda durumu 'Gecikmiş' olan masraf talebi var.",
       solution: "Müvekkile hatırlatma gönderin veya iletişime geçin.",
       tip: "Hatırlatma mesajı göndermek için dosyaya girin.",
     },
@@ -679,7 +680,7 @@ const allQuickFilters: QuickFilter[] = [
     countKey: "expenseReceived",
     helpText: {
       title: "Masraf Alındı",
-      effect: "Müvekkilden masraf ödemesi alınmış.",
+      effect: "Bu dosyalarda tamamı ödenmiş masraf talebi var. Eski 'alındı' kayıtları ödeme sayılmaz.",
       solution: "Takip işlemlerine devam edebilirsiniz.",
     },
     hasFix: false,
@@ -752,6 +753,10 @@ export default function CasesPage() {
   const [activeQuickFilters, setActiveQuickFilters] = useState<string[]>([]);
   const [visibleFilterIds, setVisibleFilterIds] = useState<string[]>(defaultVisibleFilterIds);
   const [showFilterPicker, setShowFilterPicker] = useState(false);
+  // F07 R03 PR-5: dosyaların BÜTÜN masraf taleplerinin durum kümesi (GET /expense-requests/case-buckets).
+  // `byCaseId` null: henüz okunmadı ya da okunamadı — sayaç / süzgeç dosyanın son talep durumuna döner (`failed` ekranda yazılır).
+  const [expenseBuckets, setExpenseBuckets] = useState<{ byCaseId: Map<string, string[]> | null; failed: boolean }>({ byCaseId: null, failed: false });
+  const expenseBucketsTokenRef = useRef(0);
   const [filterCounts, setFilterCounts] = useState<FilterCounts>({
     // Aksiyon
     active: 0,
@@ -875,6 +880,21 @@ export default function CasesPage() {
     if (cases.length > 0) {
       calculateFilterCounts(cases);
     }
+  }, [cases, expenseBuckets]);
+
+  // Masraf kovaları: liste her yüklendiğinde ekrandaki dosyalar için yeniden okunur; bayat yanıt uygulanmaz.
+  useEffect(() => {
+    const token = ++expenseBucketsTokenRef.current;
+    if (cases.length === 0) {
+      setExpenseBuckets({ byCaseId: null, failed: false });
+      return;
+    }
+    // Önceki listenin haritası yeni dosyalara uygulanmaz: yanıt gelene kadar dosyanın son talep durumu kullanılır.
+    setExpenseBuckets((prev) => (prev.byCaseId === null ? prev : { byCaseId: null, failed: false }));
+    readCaseExpenseBuckets((url) => api.get(url), cases.map((c) => c.id)).then((byCaseId) => {
+      if (token !== expenseBucketsTokenRef.current) return;
+      setExpenseBuckets({ byCaseId, failed: byCaseId === null });
+    });
   }, [cases]);
 
   const calculateFilterCounts = (allCases: CaseItem[]) => {
@@ -969,11 +989,13 @@ export default function CasesPage() {
       if (c.automationStatus === "PENDING") counts.automationPending++;
       
       // === MASRAF TALEBİ ===
-      if (c.expenseRequestStatus === "PENDING") counts.expensePending++;
-      if (c.expenseRequestStatus === "SENT" || c.expenseRequestStatus === "REMINDED") counts.expenseSent++;
-      if (c.expenseRequestStatus === "OVERDUE") counts.expenseOverdue++;
-      if (c.expenseRequestStatus === "RECEIVED") counts.expenseReceived++;
+      // Aşağıda `countCaseExpenseBuckets` ile tek seferde hesaplanır (süzgeçle aynı kural).
     });
+    const expenseCounts = countCaseExpenseBuckets(allCases, expenseBuckets.byCaseId);
+    counts.expensePending = expenseCounts.pending;
+    counts.expenseSent = expenseCounts.sent;
+    counts.expenseOverdue = expenseCounts.overdue;
+    counts.expenseReceived = expenseCounts.received;
 
     setFilterCounts(counts);
   };
@@ -1007,6 +1029,12 @@ export default function CasesPage() {
             (newFilters[filterDef.filterKey] as string) = filterDef.filterValue;
           }
           setFilters(newFilters);
+        }
+        // Masraf süzgeci tek değerlidir: masraf çipleri tek seçimlidir. Yenisi etkinleşince diğeri etkinlikten çıkar;
+        // böylece etkin çipin sayacı ile listelenen dosya kümesi aynı kalır.
+        if (filterDef.filterKey === 'expenseRequestStatus') {
+          const others = prev.filter(id => allQuickFilters.find(f => f.id === id)?.filterKey !== 'expenseRequestStatus');
+          return [...others, filterId];
         }
         return [...prev, filterId];
       }
@@ -1259,6 +1287,8 @@ export default function CasesPage() {
     }
     
     if (filters.asamaId.length > 0 && !filters.asamaId.includes(c.asama?.id || '')) return false;
+    // Masraf hızlı süzgeci: sayaçla aynı kova kuralı (lib/case-expense-buckets)
+    if (!caseMatchesExpenseFilter(c, filters.expenseRequestStatus, expenseBuckets.byCaseId)) return false;
     if (filters.dateFrom) {
       const caseDate = new Date(c.startDate || c.createdAt);
       if (caseDate < new Date(filters.dateFrom)) return false;
@@ -2000,6 +2030,12 @@ export default function CasesPage() {
           Görünüm Kaydet
         </button>
       </div>
+
+      {expenseBuckets.failed && (
+        <p data-testid="expense-buckets-fallback-notice" className="mb-3 text-xs text-amber-700">
+          Masraf talepleri okunamadı; masraf süzgeçleri ve sayaçları dosyanın yalnız son talebine göre hesaplandı.
+        </p>
+      )}
 
       {/* Aktif Hızlı Filtre Help Banner */}
       {activeQuickFilters.length > 0 && (() => {
