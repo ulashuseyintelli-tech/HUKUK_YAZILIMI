@@ -178,7 +178,7 @@ describe('ClientIntakeReviewService', () => {
         where: { submissionId: 'sub-1', reviewStatus: 'PENDING', promotedRefId: null },
         data: { reviewStatus: 'REJECTED', reviewNote: 'eksik' },
       });
-      expect(res.rejection).toEqual({ rejectedFieldCount: 1, noteStoredOn: 'FIELDS' });
+      expect(res.rejection).toEqual({ rejectedFieldCount: 1, noteStoredOn: 'FIELDS', rejectedFieldIds: [] });
       assertNoCanonicalWrite();
     });
 
@@ -200,7 +200,7 @@ describe('ClientIntakeReviewService', () => {
         .mockResolvedValue({ id: 'sub-1', fields: [] });
       mockPrisma.clientIntakeField.updateMany.mockResolvedValue({ count: 0 });
       const res = await service.rejectSubmission(TENANT, 'sub-1', USER, 'eksik');
-      expect(res.rejection).toEqual({ rejectedFieldCount: 0, noteStoredOn: 'AUDIT' });
+      expect(res.rejection).toEqual({ rejectedFieldCount: 0, noteStoredOn: 'AUDIT', rejectedFieldIds: [] });
     });
 
     it('terminal submission reddedilemez', async () => {

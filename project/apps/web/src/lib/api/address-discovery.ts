@@ -106,6 +106,17 @@ export const addressDiscoveryApi = {
     });
   },
 
+  /**
+   * F08 R03 (§3.5): talep penceresinin varsayılan alıcısı — sunucunun kanonik çözümleyicisinin
+   * seçeceği adres (birincil e-posta satırı → uygun e-posta satırı → müvekkil e-postası).
+   * Kayıtlı adres yoksa `emailTo` null döner. Yetki gönderimle aynıdır.
+   */
+  async getClientInfoRequestDefaultRecipient(caseId: string, clientId: string) {
+    return apiClient.request<{ emailTo: string | null }>(
+      `/address-discovery/client-info-request/case/${encodeURIComponent(caseId)}/default-recipient?clientId=${encodeURIComponent(clientId)}`,
+    );
+  },
+
   async getClientInfoRequests(caseId: string) {
     return apiClient.request<ClientInfoRequestDTO[]>(`/address-discovery/client-info-request/case/${caseId}`);
   },

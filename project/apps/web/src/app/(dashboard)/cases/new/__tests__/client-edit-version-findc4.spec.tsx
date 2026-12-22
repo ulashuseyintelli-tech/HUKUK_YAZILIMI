@@ -21,6 +21,7 @@ beforeEach(() => {
   vi.mocked(api.getLawyers).mockResolvedValue([]); vi.mocked(api.searchDebtors).mockResolvedValue([]); vi.mocked(api.getNextFileNumber).mockResolvedValue('2026/CAS');
   vi.mocked(api.get).mockImplementation(async url => {
     if (url === '/clients') return { data: { data: [saved] } } as any;
+    if (url === '/clients/cas-client') return { data: { data: saved } } as any;
     if (url === '/lookups') return { data: { data: { takipTuru: [], asama: [], risk: [], durumEtiketi: [], mahiyetTipi: [] } } } as any;
     return { data: { data: [] } } as any;
   });
@@ -33,7 +34,7 @@ async function edit() {
   fireEvent.click(await screen.findByTitle('Düzenle'));
   const modal = screen.getAllByText('Synthetic Client').find(e => e.tagName === 'H3')!.closest('.max-w-lg') as HTMLElement;
   fireEvent.click(within(modal).getByRole('button', { name: 'Düzenle' }));
-  const input = within(modal).getAllByRole('textbox')[0]; fireEvent.change(input, { target: { value: 'Draft name' } });
+  const input = (await within(modal).findAllByRole('textbox'))[0]; fireEvent.change(input, { target: { value: 'Draft name' } });
   fireEvent.click(within(modal).getByRole('button', { name: 'Kaydet' }));
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1)); return modal;
 }

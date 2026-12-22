@@ -28,6 +28,7 @@ const mockPrisma: any = {
   clientIntakeLink: { create: jest.fn(), update: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() },
   clientIntakeLinkDelivery: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
   $transaction: jest.fn(),
+  $queryRaw: jest.fn(), // F08 R03 PR-11: eski uç create() müvekkil satırını işlem içinde FOR SHARE ile tutar
 };
 const mockDispatcher: any = { dispatch: jest.fn().mockResolvedValue({ status: 'sent' }) };
 const mockOffice: any = { getOfficeIdentity: jest.fn().mockResolvedValue({ name: 'Test Buro' }) };

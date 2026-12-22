@@ -34,6 +34,7 @@ import { withClientCaseCounts } from './client-case-membership';
 import { clientUpdateBusinessPayload, requireClientUpdateVersion, clientVersionConflict } from './client-update-version';
 import { assertNoMaskedClientWrite } from './client-masked-write-guard';
 import { disableClientPortalAccessInTx } from './client-portal-access-state';
+import { presentPoaRead } from '../poa/poa.service';
 
 /** C0-a: audit actor — YALNIZ auth context'ten (req.user.id); body/data'dan ASLA türetilmez. */
 export interface AuditActor {
@@ -622,7 +623,10 @@ export class ClientService {
   private async mutationResult(tx: Prisma.TransactionClient, id: string, tenantId: string) {
     const result = await this.findOne(id, tenantId, { includeInactive: true }, tx);
     if (!result) throw new NotFoundException('Müvekkil bulunamadı');
-    return result;
+    // F08 R03 PR-11 (§3.16): yazma yanıtı da vekâlet satırında iç dosya yolu taşımaz (okumalarla aynı
+    // sınırlı projeksiyon: `filePath` yerine `hasFile`); diğer alanlar ve sözleşme değişmez.
+    if (!Array.isArray(result.powerOfAttorneys)) return result;
+    return { ...result, powerOfAttorneys: result.powerOfAttorneys.map((poa) => presentPoaRead(poa)) };
   }
 
   /**

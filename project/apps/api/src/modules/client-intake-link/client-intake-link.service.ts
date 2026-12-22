@@ -87,9 +87,15 @@ export class ClientIntakeLinkService {
    * </remarks>
    */
   async create(tenantId: string, caseId: string, userId: string, dto: CreateClientIntakeLinkDto) {
-    await assertClientObjectScope(this.prisma, tenantId, userId, dto.clientId, caseId);
-    await this.assertLegacyCreateBoundary(tenantId, caseId, dto.clientId);
-    const result = await this.createLinkRecord(this.prisma, tenantId, dto.clientId, caseId, userId, dto);
+    // F08 R03 PR-11 (§3.1): nesne kapsamı, aktiflik sınırı ve bağlantı yazımı TEK işlemdedir. Müvekkil satırı
+    // `FOR SHARE` ile tutulur (emsal: client-approval.service assertActiveClient): eşzamanlı pasifleştirme ya bu
+    // işlemin bitmesini bekler ya da burada güncel (pasif) değer okunur. Denetim sırası ve ret yanıtları aynıdır.
+    const result = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Client" WHERE "id" = ${dto.clientId} AND "tenantId" = ${tenantId} FOR SHARE`;
+      await assertClientObjectScope(tx, tenantId, userId, dto.clientId, caseId);
+      await this.assertLegacyCreateBoundary(tx, tenantId, caseId, dto.clientId);
+      return this.createLinkRecord(tx, tenantId, dto.clientId, caseId, userId, dto);
+    });
 
     // best-effort mail (state'i bozmaz)
     const emailDispatchStatus = await this.notifyLink(tenantId, userId, result.link.id, dto.clientId, caseId, result.intakeUrl, result.link.expiresAt);
@@ -349,12 +355,12 @@ export class ClientIntakeLinkService {
     return error?.code === 'P2002' || (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002');
   }
 
-  private async assertLegacyCreateBoundary(tenantId: string, caseId: string, clientId: string): Promise<void> {
-    const caseItem = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } });
+  private async assertLegacyCreateBoundary(db: Prisma.TransactionClient, tenantId: string, caseId: string, clientId: string): Promise<void> {
+    const caseItem = await db.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } });
     if (!caseItem) throw new NotFoundException('Takip bulunamadı');
 
     // F08 R03 PR-3 (§3.1): pasif müvekkile eski uçtan da bağlantı üretilmez (çalışma alanı sınırıyla aynı).
-    const client = await this.prisma.client.findFirst({ where: { id: clientId, tenantId, isActive: true }, select: { id: true } });
+    const client = await db.client.findFirst({ where: { id: clientId, tenantId, isActive: true }, select: { id: true } });
     if (!client) throw new NotFoundException('Müvekkil bulunamadı');
   }
 

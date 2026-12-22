@@ -15,6 +15,22 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ClientInfoRequestModal } from '@/components/address-discovery/modals/ClientInfoRequestModal';
 import { api } from '@/lib/api';
+import { addressDiscoveryApi } from '@/lib/api/address-discovery';
+
+// F08 R03 (§3.5): pencere varsayilan aliciyi sunucudan okur; bu suite'te okuma, muvekkilin
+// kayitli adresini dondurur ve gonderim adimlari okuma bittikten sonra baslar.
+vi.mock('@/lib/api/address-discovery', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/address-discovery')>();
+  return {
+    ...actual,
+    addressDiscoveryApi: {
+      ...actual.addressDiscoveryApi,
+      getClientInfoRequestDefaultRecipient: vi.fn(async () => ({ emailTo: 'muvekkil@test.invalid' })),
+    },
+  };
+});
+const recipientLoaded = () =>
+  waitFor(() => expect((screen.getByTestId('client-info-request-recipient') as HTMLInputElement).value).toBe('muvekkil@test.invalid'));
 
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>();
@@ -26,7 +42,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 
 const apiMock = api as unknown as { createClientInfoRequest: ReturnType<typeof vi.fn> };
 
-function renderModal() {
+async function renderModal() {
   const onSuccess = vi.fn();
   const onClose = vi.fn();
   render(
@@ -41,6 +57,7 @@ function renderModal() {
       onSuccess={onSuccess}
     />,
   );
+  await recipientLoaded();
   return { onSuccess, onClose };
 }
 
@@ -50,14 +67,14 @@ describe('YOL1 — guvenli form baglantisi secenegi', () => {
     apiMock.createClientInfoRequest.mockResolvedValue({ id: 'ir-1' });
   });
 
-  it('secenek VARSAYILAN OLARAK KAPALIDIR', () => {
-    renderModal();
+  it('secenek VARSAYILAN OLARAK KAPALIDIR', async () => {
+    await renderModal();
     const box = screen.getByTestId('attach-intake-link') as HTMLInputElement;
     expect(box.checked).toBe(false);
   });
 
   it('KAPALI iken govdede `attachIntakeLink` alani HIC GONDERILMEZ', async () => {
-    renderModal();
+    await renderModal();
     fireEvent.click(screen.getByRole('button', { name: /Gönder/i }));
 
     await waitFor(() => expect(apiMock.createClientInfoRequest).toHaveBeenCalledTimes(1));
@@ -69,7 +86,7 @@ describe('YOL1 — guvenli form baglantisi secenegi', () => {
   });
 
   it('ISARETLENINCE yalniz `attachIntakeLink: true` eklenir (kapsam/sure arayuzden GELMEZ)', async () => {
-    renderModal();
+    await renderModal();
     fireEvent.click(screen.getByTestId('attach-intake-link'));
     fireEvent.click(screen.getByRole('button', { name: /Gönder/i }));
 
@@ -84,8 +101,8 @@ describe('YOL1 — guvenli form baglantisi secenegi', () => {
     expect(payload.emailBody.length).toBeGreaterThan(0);
   });
 
-  it('kullaniciya tek kullanim, 7 gun ve INCELEME KUYRUGU bilgisi gosterilir', () => {
-    renderModal();
+  it('kullaniciya tek kullanim, 7 gun ve INCELEME KUYRUGU bilgisi gosterilir', async () => {
+    await renderModal();
     expect(screen.getByText(/Güvenli form bağlantısı ekle/)).toBeTruthy();
     expect(screen.getByText(/tek kullanımlıktır/)).toBeTruthy();
     expect(screen.getByText(/7 gün/)).toBeTruthy();
@@ -96,7 +113,7 @@ describe('YOL1 — guvenli form baglantisi secenegi', () => {
   it('secenek isaretli olsa da gonderim hatasi kullaniciya bildirilir (sessiz basari YOK)', async () => {
     const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
     apiMock.createClientInfoRequest.mockRejectedValue(new Error('Gonderim basarisiz'));
-    const { onSuccess, onClose } = renderModal();
+    const { onSuccess, onClose } = await renderModal();
 
     fireEvent.click(screen.getByTestId('attach-intake-link'));
     fireEvent.click(screen.getByRole('button', { name: /Gönder/i }));
@@ -124,7 +141,7 @@ describe('F08 R03 PR-2 — gonderim sonucu: uc neden kodu, uc ayri metin', () =>
 
   it('kesin basarisiz: "gonderilemedi" denir, form yeniden gonderilebilir kalir', async () => {
     reject({ reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED' });
-    const { onSuccess } = renderModal();
+    const { onSuccess } = await renderModal();
     submit();
 
     const alert = await screen.findByRole('alert');
@@ -146,7 +163,7 @@ describe('F08 R03 PR-2 — gonderim sonucu: uc neden kodu, uc ayri metin', () =>
     ['CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED', 'sent_not_recorded', 'E-posta gönderildi ancak talep kaydı oluşturulamadı. Yeniden göndermeyin;'],
   ])('%s: ayri metin; ayni pencereden yeniden gonderim KAPANIR', async (reasonCode, kind, text) => {
     reject({ reasonCode });
-    const { onSuccess, onClose } = renderModal();
+    const { onSuccess, onClose } = await renderModal();
     submit();
 
     const alert = await screen.findByRole('alert');
@@ -171,14 +188,14 @@ describe('F08 R03 PR-2 — gonderim sonucu: uc neden kodu, uc ayri metin', () =>
     [false, 'form bağlantısı iptal edilemedi'],
   ])('form baglantisinin akibeti kullaniciya soylenir (iptal=%s)', async (intakeLinkRevoked, text) => {
     reject({ reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE', intakeLinkRevoked });
-    renderModal();
+    await renderModal();
     submit();
     expect((await screen.findByRole('alert')).textContent).toContain(text);
   });
 
   it('baglanti uretilmediyse baglanti cumlesi YOKTUR', async () => {
     reject({ reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED' });
-    renderModal();
+    await renderModal();
     submit();
     expect((await screen.findByRole('alert')).textContent).not.toContain('form bağlantısı');
   });
@@ -199,7 +216,7 @@ describe('F08 R03 PR-2 — sonucu bilinmeyen hata, kilit ve yeniden acilis', () 
     ['neden kodu tasimayan 500', { status: 500 }],
   ])('%s: e-posta gitmis olabilir → kilit; ham metin gosterilmez', async (_label, extra) => {
     failWith(extra);
-    renderModal();
+    await renderModal();
     submit();
     const alert = await screen.findByRole('alert');
     expect(alert.getAttribute('data-failure-kind')).toBe('indeterminate');
@@ -211,7 +228,7 @@ describe('F08 R03 PR-2 — sonucu bilinmeyen hata, kilit ve yeniden acilis', () 
 
   it('sunucunun acik reddi (4xx): sunucunun kendi aciklamasi gosterilir, kilit YOK', async () => {
     failWith({ status: 400, body: { message: 'Müvekkil bu dosyaya bağlı değil' } });
-    renderModal();
+    await renderModal();
     submit();
     const alert = await screen.findByRole('alert');
     expect(alert.getAttribute('data-failure-kind')).toBe('other');
@@ -221,7 +238,7 @@ describe('F08 R03 PR-2 — sonucu bilinmeyen hata, kilit ve yeniden acilis', () 
 
   it('dogrulama katmaninin dizi / yabanci dil metni gosterilmez (4xx, message dizi)', async () => {
     failWith({ status: 400, body: { message: ['emailTo must be an email'] } });
-    renderModal();
+    await renderModal();
     submit();
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Talep kabul edilmedi; hiçbir e-posta gönderilmedi.');
@@ -231,7 +248,7 @@ describe('F08 R03 PR-2 — sonucu bilinmeyen hata, kilit ve yeniden acilis', () 
 
   it('saglayici yapilandirilmamis: "adresi duzeltin" DENMEZ', async () => {
     failWith({ status: 503, body: { reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED', emailProviderUnavailable: true } });
-    renderModal();
+    await renderModal();
     submit();
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('bu ortamda yapılandırılmamış');
@@ -240,7 +257,7 @@ describe('F08 R03 PR-2 — sonucu bilinmeyen hata, kilit ve yeniden acilis', () 
 
   it('belirsiz sonuc: kilit YALNIZ bilincli "teyit ettim" adimiyla acilir', async () => {
     failWith({ status: 503, body: { reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE' } });
-    const { onSuccess } = renderModal();
+    const { onSuccess } = await renderModal();
     submit();
     await screen.findByRole('alert');
     expect(sendButton().disabled).toBe(true);
@@ -257,34 +274,36 @@ describe('F08 R03 PR-2 — sonucu bilinmeyen hata, kilit ve yeniden acilis', () 
 
   it('"gonderildi ama kaydedilemedi": kilit acma adimi SUNULMAZ', async () => {
     failWith({ status: 500, body: { reasonCode: 'CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED' } });
-    renderModal();
+    await renderModal();
     submit();
     await screen.findByRole('alert');
     expect(screen.queryByTestId('client-info-request-unlock')).toBeNull();
     expect(sendButton().disabled).toBe(true);
   });
 
-  function reopenable() {
+  async function reopenable() {
     const node = (open: boolean) => (
       <ClientInfoRequestModal open={open} onClose={() => undefined} caseId="case-1" clientId="client-1" clientEmail="muvekkil@test.invalid" />
     );
     const view = render(node(true));
+    await recipientLoaded();
     return { reopen: () => { view.rerender(node(false)); view.rerender(node(true)); } };
   }
 
   it('kapat / yeniden ac: KESIN hata metni yeni girisimin basinda durmaz', async () => {
     failWith({ status: 503, body: { reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED' } });
-    const { reopen } = reopenable();
+    const { reopen } = await reopenable();
     submit();
     await screen.findByRole('alert');
     reopen();
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(sendButton().disabled).toBe(false);
+    // Yeniden açılışta varsayılan alıcı yeniden okunur; okuma bitince gönderim açıktır (hata kilidi yok).
+    await waitFor(() => expect(sendButton().disabled).toBe(false));
   });
 
   it('kapat / yeniden ac: kilitleyen sonuc SILINMEZ (pencereyi kapatip acmak kilidi asmaz)', async () => {
     failWith({ status: 503, body: { reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE' } });
-    const { reopen } = reopenable();
+    const { reopen } = await reopenable();
     submit();
     await screen.findByRole('alert');
     reopen();
@@ -293,7 +312,7 @@ describe('F08 R03 PR-2 — sonucu bilinmeyen hata, kilit ve yeniden acilis', () 
   });
 
   it('bos mesaj gonderilmez (onizlenen = gonderilen): istek GITMEZ, kullaniciya soylenir', async () => {
-    renderModal();
+    await renderModal();
     fireEvent.change(screen.getByTestId('client-info-request-body'), { target: { value: '   ' } });
     submit();
     expect((await screen.findByRole('alert')).textContent).toContain('Mesaj boş olamaz');

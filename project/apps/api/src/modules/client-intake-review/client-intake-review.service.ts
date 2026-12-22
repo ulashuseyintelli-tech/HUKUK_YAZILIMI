@@ -339,14 +339,19 @@ export class ClientIntakeReviewService {
       });
       const reason = typeof note === 'string' && note.trim() ? note.trim() : null;
       // YALNIZ PENDING → REJECTED; APPROVED alanlara dokunma.
+      const pendingWhere = { submissionId: id, reviewStatus: ClientIntakeFieldReviewStatus.PENDING, promotedRefId: null };
+      // F08 R03 PR-11 (§3.7): bu kararla reddedilen alanların kimlikleri denetim kaydı için okunur (yalnız kimlik;
+      // ham beyan değeri okunmaz). Gönderim satırı yukarıda kilitlidir: okuma ile yazım arasında alan durumu değişmez.
+      const pendingFields = await tx.clientIntakeField.findMany({ where: pendingWhere, select: { id: true }, orderBy: { createdAt: 'asc' } });
       const rejectedFields = await tx.clientIntakeField.updateMany({
-        where: { submissionId: id, reviewStatus: ClientIntakeFieldReviewStatus.PENDING, promotedRefId: null },
+        where: pendingWhere,
         data: { reviewStatus: ClientIntakeFieldReviewStatus.REJECTED, ...(reason ? { reviewNote: reason } : {}) },
       });
       const rejectedFieldCount = rejectedFields?.count ?? 0;
+      const rejectedFieldIds = (pendingFields ?? []).map(field => field.id);
       const submission = await this.getOne(tenantId, id, tx);
       const noteStoredOn: 'FIELDS' | 'AUDIT' | 'NONE' = !reason ? 'NONE' : rejectedFieldCount > 0 ? 'FIELDS' : 'AUDIT';
-      return { ...submission, rejection: { rejectedFieldCount, noteStoredOn } };
+      return { ...submission, rejection: { rejectedFieldCount, noteStoredOn, rejectedFieldIds } };
     });
   }
 

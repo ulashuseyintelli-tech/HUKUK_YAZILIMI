@@ -265,6 +265,139 @@ dbDescribe('F08 PR-3 onay kaydi + form baglantisi: pasif muvekkil, kopmus iliski
       expect(await db.clientIntakeLink.count({ where: { tenantId: tenant } })).toBe(0);
       expect(dispatcher.dispatch).not.toHaveBeenCalled();
     });
+
+    // F08 R03 PR-11 (§3.1 "ayni islemde"): kapsam + aktiflik denetimi ve baglanti yazimi TEK islemdedir.
+    it('ayni islem: tamamlanmamis pasiflestirme surerken baglanti yazimi bekler; pasiflestirme bitince 404, baglanti 0, e-posta 0', async () => {
+      const other = new PrismaService({ datasources: { db: { url } } });
+      await other.$connect();
+      try {
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let locked!: () => void;
+        const lockTaken = new Promise<void>(resolve => { locked = resolve; });
+        // Ikinci baglantida pasiflestirme yazilir ama islem henuz TAMAMLANMAZ.
+        const passivate = other.$transaction(async tx => {
+          await tx.client.update({ where: { id: clientId }, data: { isActive: false } });
+          locked();
+          await held;
+        });
+        await lockTaken;
+        let settled = false;
+        const creating = links.create(tenant, caseId, actorId, linkDto() as any).then(
+          value => { settled = true; return { ok: true as const, value }; },
+          error => { settled = true; return { ok: false as const, error }; },
+        );
+        await new Promise(resolve => setTimeout(resolve, 400));
+        // Eski (islem disi) okuma, tamamlanmamis pasiflestirmeyi gormeden baglantiyi yazardi.
+        expect(settled).toBe(false);
+        expect(await db.clientIntakeLink.count({ where: { tenantId: tenant } })).toBe(0);
+        release();
+        await passivate;
+        const outcome = await creating;
+        expect(outcome.ok).toBe(false);
+        expect((outcome as any).error).toMatchObject({ status: 404 });
+        expect(await db.clientIntakeLink.count({ where: { tenantId: tenant } })).toBe(0);
+        expect(dispatcher.dispatch).not.toHaveBeenCalled();
+      } finally {
+        await other.$disconnect();
+      }
+    });
+
+    it('ayni islem: baglanti yazimi surerken eszamanli pasiflestirme bekler; baglanti yazildiktan SONRA tamamlanir', async () => {
+      const other = new PrismaService({ datasources: { db: { url } } });
+      await other.$connect();
+      try {
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let locked!: () => void;
+        const lockTaken = new Promise<void>(resolve => { locked = resolve; });
+        // Baglanti tablosuna ekleme ikinci baglantida bekletilir: olusturma islemi denetimlerini gecmis,
+        // muvekkil satirini tutuyor ve yazim adiminda duruyor olur.
+        const holder = other.$transaction(async tx => {
+          await tx.$executeRawUnsafe('LOCK TABLE "ClientIntakeLink" IN SHARE ROW EXCLUSIVE MODE');
+          locked();
+          await held;
+        });
+        await lockTaken;
+        const creating = links.create(tenant, caseId, actorId, linkDto() as any);
+        creating.catch(() => undefined);
+        await new Promise(resolve => setTimeout(resolve, 400));
+        let passivated = false;
+        const passivate = db.client.update({ where: { id: clientId }, data: { isActive: false } }).then(() => { passivated = true; });
+        await new Promise(resolve => setTimeout(resolve, 400));
+        // Eski (islem disi) denetimde pasiflestirme beklemeden biter, baglanti pasif muvekkile yazilirdi.
+        expect(passivated).toBe(false);
+        release();
+        await holder;
+        const result: any = await creating;
+        await passivate;
+        expect(result.link.status).toBe('ACTIVE');
+        expect(passivated).toBe(true);
+        expect(await db.clientIntakeLink.count({ where: { tenantId: tenant } })).toBe(1);
+      } finally {
+        await other.$disconnect();
+      }
+    });
+  });
+
+  // F08 R03 PR-11 (§3.1 / §7.1): muvekkil o dosyada CaseClient DEGIL, aktor dosyada gorevli.
+  // CaseClient iliskisi olmadan dosya gorevi tek basina onay / baglanti yetkisi degildir.
+  describe('muvekkil dosyada CaseClient degil (aktor dosyada gorevli)', () => {
+    let outsiderId: string; // aktif; yalniz DIGER dosyada CaseClient
+
+    beforeEach(async () => {
+      outsiderId = (await db.client.create({ data: { tenantId: tenant, type: 'PERSON', name: 'Sentetik Dosya Disi', email: 'dosya-disi@test.invalid' } })).id;
+      await db.caseClient.create({ data: { caseId: otherCaseId, clientId: outsiderId } });
+    });
+    const eventCount = () => db.clientApprovalEvent.count({ where: { approvalRequest: { tenantId: tenant } } });
+    const expect4xx = async (promise: Promise<unknown>) => {
+      const error: any = await promise.then(() => null, reason => reason);
+      expect(error).not.toBeNull();
+      expect(error.status).toBeGreaterThanOrEqual(400);
+      expect(error.status).toBeLessThan(500);
+    };
+
+    it('onay kaydi olusturma -> 4xx; kayit 0, olay 0, e-posta 0', async () => {
+      await expect4xx(approvals.create(tenant, caseId, actorId, { clientId: outsiderId, subjectType: 'OTHER' as any }));
+      expect(await approvalCount()).toBe(0);
+      expect(await eventCount()).toBe(0);
+      expect(dispatcher.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('gonderme: iliski sonradan kalkti -> 4xx; durum DRAFT kalir, yeni olay 0, e-posta 0', async () => {
+      const id = (await approvals.create(tenant, caseId, actorId, { clientId, subjectType: 'OTHER' as any })).id;
+      await db.caseClient.deleteMany({ where: { caseId, clientId } }); // muvekkil diger dosyada CaseClient kalir
+      dispatcher.dispatch.mockClear();
+      await expect4xx(approvals.send(tenant, id, actorId));
+      const row = await db.clientApprovalRequest.findUniqueOrThrow({ where: { id } });
+      expect(row.status).toBe('DRAFT');
+      expect(row.sentAt).toBeNull();
+      expect(await approvalCount()).toBe(1);
+      expect(await eventCount()).toBe(1); // yalniz olusturma olayi
+      expect(dispatcher.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('karar: iliski sonradan kalkti -> 4xx; durum SENT kalir, karar alanlari bos, yeni olay 0, e-posta 0', async () => {
+      const id = (await approvals.create(tenant, caseId, actorId, { clientId, subjectType: 'OTHER' as any })).id;
+      await approvals.send(tenant, id, actorId);
+      await db.caseClient.deleteMany({ where: { caseId, clientId } });
+      dispatcher.dispatch.mockClear();
+      for (const decision of ['APPROVE', 'REJECT']) {
+        await expect4xx(approvals.decision(tenant, id, actorId, { decision: decision as any, note: 'sentetik' }));
+      }
+      const row = await db.clientApprovalRequest.findUniqueOrThrow({ where: { id } });
+      expect(row.status).toBe('SENT');
+      expect(row.decision).toBeNull();
+      expect(row.decidedAt).toBeNull();
+      expect(await eventCount()).toBe(2); // olusturma + gonderme
+      expect(dispatcher.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('eski form baglantisi ucu -> 4xx; baglanti 0, e-posta 0', async () => {
+      await expect4xx(links.create(tenant, caseId, actorId, { clientId: outsiderId, scope: ['ADDRESS'] } as any));
+      expect(await db.clientIntakeLink.count({ where: { tenantId: tenant } })).toBe(0);
+      expect(dispatcher.dispatch).not.toHaveBeenCalled();
+    });
   });
 
   describe('herkese acik form (kullanim aninda denetim)', () => {

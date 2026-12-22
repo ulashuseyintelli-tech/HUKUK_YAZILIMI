@@ -143,6 +143,8 @@ export class ClientIntakeReviewController {
         submissionId: target.submissionId,
         decision: 'REJECT',
         rejectedFieldCount: result.rejection.rejectedFieldCount,
+        // F08 R03 PR-11 (§3.7): bu kararla reddedilen alan kimlikleri (ham beyan değeri taşınmaz).
+        rejectedFieldIds: result.rejection.rejectedFieldIds,
         rejectionNoteStoredOn: result.rejection.noteStoredOn,
         // §3.10: gerekçeyi taşıyacak alan yoksa gerekçe denetim kaydına yazılır.
         ...(result.rejection.noteStoredOn === 'AUDIT' ? { rejectionNote: body.note?.trim() } : {}),
