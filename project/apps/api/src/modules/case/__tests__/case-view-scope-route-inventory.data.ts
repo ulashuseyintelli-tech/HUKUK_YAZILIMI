@@ -556,6 +556,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /expense-requests/:id/cancel", "YAZIM", ""],
     ["POST /expense-requests/case/:caseId/opening", "YAZIM", ""],
     ["GET /expense-requests/case/:caseId/opening-status", "BASKA_KAPI", "masraf görünüm kapsamı (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED; owner S2 09.11.2026): dosyanın bütün taleplerinden üretilen okuma → büro geneli izin ya da dosya bağı (assertCaseExpensesVisible)"],
+    ["GET /expense-requests/case/:caseId/reimbursable", "BASKA_KAPI", "masraf görünüm kapsamı (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED; owner S2 09.11.2026): dosyanın bütün taleplerinden üretilen okuma → büro geneli izin ya da dosya bağı (assertCaseExpensesVisible)"],
     ["GET /expense-requests/case/:caseId/automatic-sets", "BASKA_KAPI", "masraf görünüm kapsamı (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED; owner S2 09.11.2026): dosyanın otomatik masraf setlerinden üretilen okuma → büro geneli izin ya da dosya bağı (assertCaseExpensesVisible)"],
     ["POST /expense-requests/case/:caseId/stage/:stageCode", "YAZIM", ""],
     ["POST /expense-requests/:id/approve", "YAZIM", ""],
