@@ -19,7 +19,9 @@ interface GateStatus {
     totalAmount: number;
     paidTotal: number;
   }>;
-  totalPending: number;
+  /** Birden çok para biriminde null gelir (tek sayı yoktur); ayrım `totalPendingByCurrency` alanındadır. */
+  totalPending: number | null;
+  totalPendingByCurrency?: Array<{ currency: string; amount: number }>;
   message?: string;
 }
 
@@ -56,6 +58,19 @@ export function ExpenseGateWarning({
 
   const formatTL = (amount: number) => {
     return amount.toLocaleString('tr-TR', { minimumFractionDigits: 2 }) + ' TL';
+  };
+
+  // Toplam bekleyen: sunucu para birimi ayrımı verdiyse o yazılır (TRY "TL", diğerleri ISO koduyla; toplanmaz).
+  // Ayrım yoksa yanıt yalnız TRY'dir ve eski metin aynen kalır. Toplam null ise tutar uydurulmaz.
+  const formatPendingTotal = (status: GateStatus) => {
+    if (status.totalPendingByCurrency && status.totalPendingByCurrency.length > 0) {
+      return status.totalPendingByCurrency
+        .map(({ currency, amount }) => (currency === 'TRY'
+          ? formatTL(amount)
+          : `${amount.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ${currency}`))
+        .join(' + ');
+    }
+    return status.totalPending === null ? '—' : formatTL(status.totalPending);
   };
 
   const getStageLabel = (stageCode: string) => {
@@ -129,7 +144,7 @@ export function ExpenseGateWarning({
               })}
               <div className="flex items-center justify-between pt-2 border-t border-amber-200">
                 <span className="font-medium text-amber-800">Toplam Bekleyen:</span>
-                <span className="font-bold text-amber-900">{formatTL(gateStatus.totalPending)}</span>
+                <span className="font-bold text-amber-900">{formatPendingTotal(gateStatus)}</span>
               </div>
             </div>
           )}
