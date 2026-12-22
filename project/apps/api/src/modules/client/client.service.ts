@@ -31,6 +31,7 @@ import {
 import { assertClientConsentGateForWrite } from './client-consent.service';
 import { presentInternalClient } from './client-internal-read.presenter';
 import { clientUpdateBusinessPayload, requireClientUpdateVersion, clientVersionConflict } from './client-update-version';
+import { assertNoMaskedClientWrite } from './client-masked-write-guard';
 import { disableClientPortalAccessInTx } from './client-portal-access-state';
 
 /** C0-a: audit actor — YALNIZ auth context'ten (req.user.id); body/data'dan ASLA türetilmez. */
@@ -1767,6 +1768,8 @@ export class ClientService {
     await assertClientObjectScope(this.prisma, tenantId, actor?.userId, id);
     const expectedVersion = requireClientUpdateVersion(data);
     data = clientUpdateBusinessPayload(data);
+    // F08 R03 PR-9 (§3.17): maskeli gösterim değeri (kimlik / telefon / e-posta) kaynağı ezemez.
+    assertNoMaskedClientWrite(data);
     // Lifecycle kapısı (assertCanManageLifecycle) AŞAĞIDA, kendi yerinde AYNEN korunur;
     // OWN-13 onu ne gevşetir ne değiştirir.
     // C0-a (acceptance #2): contacts diff için old snapshot CONTACTS ile alınır.

@@ -17,6 +17,18 @@ function isExpenseRemainingGateEnabled(): boolean {
   return process.env.EXPENSE_REMAINING_GATE_ENABLED?.toLowerCase() === 'true';
 }
 
+/**
+ * Masraf kapısının ve dosya özetinin "ödenmemiş (açık)" saydığı talep durumları. OVERDUE (vadesi geçmiş diye işaretlenen)
+ * talep ödenmemiş kalır → adaydır (F07 R03 PR-2, §3.4). LAWYER_PAID (K5) ve eski RECEIVED (K18) kayıtları bilerek dışarıdadır.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ExpenseGateService.evaluateGate() / isUyapBlockedLegacy() (iki aday süzgeci)
+ * - ExpenseRequestService.getExpenseSummaryForCase() → GET /expense-requests/case/:caseId/summary
+ * </remarks>
+ */
+export const EXPENSE_GATE_OPEN_STATUSES = ['PENDING', 'SENT', 'REMINDED', 'PARTIAL', 'OVERDUE'] as const;
+
 export interface GateCheckResult {
   isBlocked: boolean;
   blockingExpenses: Array<{
@@ -125,7 +137,7 @@ export class ExpenseGateService {
         caseId,
         tenantId,
         gateType: 'BLOCKING',
-        status: { in: ['PENDING', 'SENT', 'REMINDED', 'PARTIAL'] },
+        status: { in: [...EXPENSE_GATE_OPEN_STATUSES] },
       },
       select: {
         id: true,
@@ -318,7 +330,7 @@ export class ExpenseGateService {
           caseId,
           tenantId,
           gateType: 'BLOCKING',
-          status: { in: ['PENDING', 'SENT', 'REMINDED', 'PARTIAL'] },
+          status: { in: [...EXPENSE_GATE_OPEN_STATUSES] },
         },
       });
       return count > 0;

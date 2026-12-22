@@ -260,6 +260,9 @@ src/modules/accounting-journal/__tests__/client-offset-journal-source.adapter.sp
 #     DB env tanimsiz kosum: 7/7 spec, 127 test PASS; FAIL 0, skip/todo 0. Urun/fixture/mock/beklenti
 #     DEGISMEDI; skip/todo EKLENMEDI; yeni Jest cagrisi YOK (CI-8 bütce kapisi korunur).
 src/modules/expense-request/__tests__/expense-gate-faz1b.spec.ts
+#   F07 R03 PR-2: OVERDUE kapi aday suzgeclerinde (iki bayrak degeri + eski yol); gecikme gorevi uygunlugu, gonderim kaniti, gorev anahtari (saf).
+src/modules/expense-request/__tests__/expense-gate-overdue.spec.ts
+src/modules/expense-request/__tests__/expense-overdue-eligibility.spec.ts
 src/modules/expense-request/__tests__/expense-notification-dispatcher-migration.spec.ts
 src/modules/expense-request/__tests__/expense-request-controller-cpe.spec.ts
 src/modules/expense-request/expense-calculator.spec.ts
