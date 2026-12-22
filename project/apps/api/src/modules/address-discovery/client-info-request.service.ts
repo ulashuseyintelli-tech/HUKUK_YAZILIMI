@@ -202,8 +202,12 @@ export class ClientInfoRequestService {
    * AYNI sorguyu kullanır: pencerenin önerdiği adres ile sunucunun seçeceği adres ayrışamaz.
    * @remarks Çağrıldığı yerler: createRequestUnchecked(), getDefaultRecipient().
    */
-  private async loadActiveCaseClientForInfoRequest(tenantId: string, clientId: string, caseId: string) {
-    const client = await this.prisma.client.findFirst({
+  private async loadActiveCaseClientForInfoRequest(
+    tenantId: string, clientId: string, caseId: string,
+    // FINAL-R01 B15-1: gönderim yolu bu okumayı kendi işleminde yapar; yan etkisiz okuma varsayılan bağlantıyı kullanır.
+    db: Pick<Prisma.TransactionClient, 'client'> = this.prisma,
+  ) {
+    const client = await db.client.findFirst({
       where: { id: clientId, tenantId, caseClients: { some: { caseId } } },
       select: {
         id: true, displayName: true, email: true, isActive: true,
@@ -280,16 +284,122 @@ export class ClientInfoRequestService {
     dto: CreateClientInfoRequestDto,
     actorUserId: string | null,
   ) {
+    // FINAL-R01 B15-1 (§3.1 "aynı işlemde"): denetim + gönderim + kayıt TEK işlemdedir (emsal: `sendReminder`).
+    // Müvekkil satırı işlem boyunca `FOR SHARE` ile tutulur: eşzamanlı pasifleştirme ya bu işlemin bitmesini
+    // bekler ya da burada güncel (pasif) değer okunur. "Önce gönder, sonra yaz" sırası ve üç neden kodu aynıdır.
+    // Sağlayıcı kabulü işlemle geri ALINAMAZ: kabulden sonra kayıt yazılamaz ya da işlem tamamlanamazsa sonuç
+    // "gönderildi ama kaydedilemedi" olarak bildirilir (aşağıdaki catch).
+    const attempt: { accepted: boolean; intakeLinkId?: string } = { accepted: false };
+    let committed: Awaited<ReturnType<ClientInfoRequestService['createRequestInTransaction']>>;
+    try {
+      committed = await this.prisma.$transaction(
+        tx => this.createRequestInTransaction(tx, tenantId, dto, actorUserId, attempt),
+        { timeout: 60_000 },
+      );
+    } catch (e: any) {
+      if (!attempt.accepted) throw e;
+      // E-POSTA GITTI ama kayit yazilamadi — UCUNCU ve AYRI durum. Kullaniciya "gonderilmedi"
+      // DENMEZ (yanlis olurdu ve mukerrer gonderime yol acardi); tekrar gondermemesi soylenir.
+      this.logger.error(`E-posta gonderildi ancak talep kaydi olusturulamadi: ${e?.message}`);
+      // F08 R03 PR-2 (§3.4): talep kaydı yokken e-postadaki form bağlantısı da yaşamaz; kullanıcıya
+      // alıcıyla teyit etmesi söylenir.
+      const linkOutcome = await this.revokeAttemptIntakeLink(tenantId, attempt.intakeLinkId, actorUserId);
+      throw new ServiceUnavailableException({
+        message:
+          `Bilgi talebi e-postası GÖNDERİLDİ ancak talep kaydı oluşturulamadı. Tekrar göndermeyin; alıcıyla teyit edin ve sistem yöneticisine bildirin.${ClientInfoRequestService.intakeLinkOutcomeText(linkOutcome)}`,
+        reasonCode: 'CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED',
+        ...(linkOutcome === 'none' ? {} : { intakeLinkRevoked: linkOutcome === 'revoked' }),
+      });
+    }
+    const { request, emailTo, emailSubject, debtor, client, intakeLinkId } = committed;
+
+    // Yan kayıtlar (bildirim, dosya notu) işlem TAMAMLANDIKTAN sonra ve en iyi çabayla yazılır: buradaki bir
+    // yazım hatası talep kaydını geri almaz (önceki davranış).
+    {
+      this.logger.log(`Müvekkil bilgi talebi gönderildi: ${maskEmail(emailTo)}`);
+      
+      // Müvekkil Bildirimleri'ne kayıt ekle
+      try {
+        const now = new Date();
+        
+        await this.prisma.clientNotification.create({
+          data: {
+            tenantId,
+            clientId: dto.clientId,
+            caseId: dto.caseId,
+            channel: 'EMAIL',
+            type: 'ADRES_TALEP',
+            subject: emailSubject,
+            body: `📬 Adres bilgisi talep e-postası gönderildi.\n\nBorçlu: ${debtor?.name || 'Belirtilmemiş'}\nAlıcı: ${emailTo}`,
+            status: 'SENT',
+            sentAt: now,
+            // D-3a: ortak aktör — manuel yolda gerçek kullanıcı, otomatik yolda 'system'.
+            sentById: actorUserId ?? 'system',
+          },
+        });
+        
+        // AddressAuditLog'a da kayıt ekle (UI'da görünmesi için)
+        await this.prisma.addressAuditLog.create({
+          data: {
+            tenantId,
+            caseId: dto.caseId,
+            debtorId: dto.debtorId,
+            action: 'CLIENT_NOTIFICATION_SENT',
+            details: {
+              emailTo,
+              debtorName: debtor?.name,
+              clientName: client.displayName,
+            },
+            showInNotes: true,
+            noteText: `📬 Müvekkile adres bilgisi talebi gönderildi\nBorçlu: ${debtor?.name || 'Belirtilmemiş'}\nAlıcı: ${emailTo}`,
+            // D-3a: mevcut AddressAuditLog kaydı KORUNUR; yalnız aktör alanı doldurulur.
+            userId: actorUserId ?? undefined,
+          },
+        });
+        
+        this.logger.log(`Müvekkil bildirimi oluşturuldu: ${dto.clientId}`);
+      } catch (notifError: any) {
+        this.logger.error(`Müvekkil bildirimi oluşturulamadı: ${notifError.message}`);
+      }
+    }
+
+    return {
+      // GUVENLIK: yanit redakte edilir (kayit zaten baglanti tasimaz; bu ikinci katman
+      // duzeltme oncesi yazilmis kayitlari ve gelecekteki regresyonu da kapsar).
+      ...redactInfoRequestRecord(request),
+      // Bu noktaya YALNIZ dogrulanmis gonderimde gelinir (digerleri throw eder), bu yuzden
+      // sozlesme alani her zaman true'dur; `emailError` yalniz geriye uyumluluk icin durur.
+      emailSent: true,
+      emailError: undefined as string | undefined,
+      // D-3b: yalniz link KIMLIGI doner; ham token/URL yanit govdesine YAZILMAZ.
+      intakeLinkId,
+    };
+  }
+
+  /**
+   * Bilgi talebi işlem gövdesi — yetki KARARI YOKTUR; yalnız `createRequestUnchecked()` çağırır.
+   * Okumalar ve talep kaydı `tx` ile yapılır. Form bağlantısı üretimi / iptali mevcut bağlantı servisinin kendi
+   * işleminde kalır: bağlantı bu işlem geri alınsa da görünür olmalı ki iptal edilebilsin (§3.4).
+   */
+  private async createRequestInTransaction(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    dto: CreateClientInfoRequestDto,
+    actorUserId: string | null,
+    attempt: { accepted: boolean; intakeLinkId?: string },
+  ) {
+    await tx.$queryRaw`SELECT "id" FROM "Client" WHERE "id" = ${dto.clientId} AND "tenantId" = ${tenantId} FOR SHARE`;
+
     // F08 R03 PR-1 (§3.1): aktörlü (elle) yolda 1b nesne kapsamı HER yan etkiden önce aranır
     // (aktör → dosya → CaseClient). Kapsam dışı aktör dosyanın / müvekkilin varlığını öğrenemez;
     // bağlantı, e-posta, talep, bildirim ve dosya notu oluşmaz. SİSTEM yolu aktör taşımaz ve bu
     // denetimden yetki KAZANMAZ: ilişki + aktiflik şartı aşağıda iki yol için de ortaktır.
     if (actorUserId) {
-      await assertClientObjectScope(this.prisma, tenantId, actorUserId, dto.clientId, dto.caseId);
+      await assertClientObjectScope(tx, tenantId, actorUserId, dto.clientId, dto.caseId);
     }
 
     // Case ve Client'ı doğrula
-    const caseData = await this.prisma.case.findFirst({
+    const caseData = await tx.case.findFirst({
       where: { id: dto.caseId, tenantId },
       include: {
         client: { select: { id: true, displayName: true } },
@@ -310,10 +420,10 @@ export class ClientInfoRequestService {
 
     // F08 R03 PR-1 (§3.1): müvekkil BU dosyada `CaseClient` olmalı ve aktif olmalı. Eski
     // `Case.clientId` tek başına ilişki sayılmaz. Ret gönderimden ÖNCE gelir: yan kayıt 0.
-    const client = await this.loadActiveCaseClientForInfoRequest(tenantId, dto.clientId, dto.caseId);
+    const client = await this.loadActiveCaseClientForInfoRequest(tenantId, dto.clientId, dto.caseId, tx);
 
     // Office bilgilerini al
-    const office = await this.prisma.office.findFirst({
+    const office = await tx.office.findFirst({
       where: { tenantId },
       select: { name: true, phone: true, email: true },
     });
@@ -364,6 +474,7 @@ export class ClientInfoRequestService {
       intakeUrl = created.intakeUrl;
       intakeExpiresAt = created.link.expiresAt ?? null;
       intakeLinkId = created.link.id;
+      attempt.intakeLinkId = intakeLinkId;
     }
 
     // E-posta şablonu verilerini hazırla
@@ -482,101 +593,30 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     }
 
     // Gonderim DOGRULANDI → kalici kayit simdi olusur; `sentAt` gercek gonderim anidir.
+    // Bu noktadan sonraki her hata (kayıt yazımı ya da işlemin tamamlanması) çağıranda "gönderildi ama
+    // kaydedilemedi" olarak bildirilir; sağlayıcı kabulü geri alınamaz.
+    attempt.accepted = true;
     const sentAt = new Date();
-    let request;
-    try {
-      request = await this.prisma.clientInfoRequest.create({
-        data: {
-          tenantId,
-          caseId: dto.caseId,
-          clientId: dto.clientId,
-          debtorId: dto.debtorId,
-          emailTo,
-          emailSubject,
-          // GUVENLIK: kalici gövde baglanti TASIMAZ.
-          emailBody: persistedBody,
-          status: 'SENT',
-          sentAt,
-        },
-        include: {
-          client: { select: { id: true, displayName: true } },
-          debtor: { select: { id: true, name: true } },
-        },
-      });
-    } catch (e: any) {
-      // E-POSTA GITTI ama kayit yazilamadi — UCUNCU ve AYRI durum. Kullaniciya "gonderilmedi"
-      // DENMEZ (yanlis olurdu ve mukerrer gonderime yol acardi); tekrar gondermemesi soylenir.
-      this.logger.error(`E-posta gonderildi ancak talep kaydi olusturulamadi: ${e?.message}`);
-      // F08 R03 PR-2 (§3.4): talep kaydı yokken e-postadaki form bağlantısı da yaşamaz; kullanıcıya
-      // alıcıyla teyit etmesi söylenir.
-      const linkOutcome = await this.revokeAttemptIntakeLink(tenantId, intakeLinkId, actorUserId);
-      throw new ServiceUnavailableException({
-        message:
-          `Bilgi talebi e-postası GÖNDERİLDİ ancak talep kaydı oluşturulamadı. Tekrar göndermeyin; alıcıyla teyit edin ve sistem yöneticisine bildirin.${ClientInfoRequestService.intakeLinkOutcomeText(linkOutcome)}`,
-        reasonCode: 'CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED',
-        ...(linkOutcome === 'none' ? {} : { intakeLinkRevoked: linkOutcome === 'revoked' }),
-      });
-    }
+    const request = await tx.clientInfoRequest.create({
+      data: {
+        tenantId,
+        caseId: dto.caseId,
+        clientId: dto.clientId,
+        debtorId: dto.debtorId,
+        emailTo,
+        emailSubject,
+        // GUVENLIK: kalici gövde baglanti TASIMAZ.
+        emailBody: persistedBody,
+        status: 'SENT',
+        sentAt,
+      },
+      include: {
+        client: { select: { id: true, displayName: true } },
+        debtor: { select: { id: true, name: true } },
+      },
+    });
 
-    {
-      this.logger.log(`Müvekkil bilgi talebi gönderildi: ${maskEmail(emailTo)}`);
-      
-      // Müvekkil Bildirimleri'ne kayıt ekle
-      try {
-        const now = new Date();
-        
-        await this.prisma.clientNotification.create({
-          data: {
-            tenantId,
-            clientId: dto.clientId,
-            caseId: dto.caseId,
-            channel: 'EMAIL',
-            type: 'ADRES_TALEP',
-            subject: emailSubject,
-            body: `📬 Adres bilgisi talep e-postası gönderildi.\n\nBorçlu: ${debtor?.name || 'Belirtilmemiş'}\nAlıcı: ${emailTo}`,
-            status: 'SENT',
-            sentAt: now,
-            // D-3a: ortak aktör — manuel yolda gerçek kullanıcı, otomatik yolda 'system'.
-            sentById: actorUserId ?? 'system',
-          },
-        });
-        
-        // AddressAuditLog'a da kayıt ekle (UI'da görünmesi için)
-        await this.prisma.addressAuditLog.create({
-          data: {
-            tenantId,
-            caseId: dto.caseId,
-            debtorId: dto.debtorId,
-            action: 'CLIENT_NOTIFICATION_SENT',
-            details: {
-              emailTo,
-              debtorName: debtor?.name,
-              clientName: client.displayName,
-            },
-            showInNotes: true,
-            noteText: `📬 Müvekkile adres bilgisi talebi gönderildi\nBorçlu: ${debtor?.name || 'Belirtilmemiş'}\nAlıcı: ${emailTo}`,
-            // D-3a: mevcut AddressAuditLog kaydı KORUNUR; yalnız aktör alanı doldurulur.
-            userId: actorUserId ?? undefined,
-          },
-        });
-        
-        this.logger.log(`Müvekkil bildirimi oluşturuldu: ${dto.clientId}`);
-      } catch (notifError: any) {
-        this.logger.error(`Müvekkil bildirimi oluşturulamadı: ${notifError.message}`);
-      }
-    }
-
-    return {
-      // GUVENLIK: yanit redakte edilir (kayit zaten baglanti tasimaz; bu ikinci katman
-      // duzeltme oncesi yazilmis kayitlari ve gelecekteki regresyonu da kapsar).
-      ...redactInfoRequestRecord(request),
-      // Bu noktaya YALNIZ dogrulanmis gonderimde gelinir (digerleri throw eder), bu yuzden
-      // sozlesme alani her zaman true'dur; `emailError` yalniz geriye uyumluluk icin durur.
-      emailSent: true,
-      emailError: undefined as string | undefined,
-      // D-3b: yalniz link KIMLIGI doner; ham token/URL yanit govdesine YAZILMAZ.
-      intakeLinkId,
-    };
+    return { request, emailTo, emailSubject, debtor, client, intakeLinkId };
   }
 
   /**

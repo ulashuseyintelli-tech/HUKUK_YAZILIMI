@@ -15,6 +15,9 @@ describe('ClientInfoRequestService debtor ownership guard', () => {
       clientInfoRequest: { create: jest.fn() },
       clientNotification: { create: jest.fn() },
     };
+    // FINAL-R01 B15-1: bilgi talebi tek işlemde yürür (müvekkil satırı FOR SHARE); taklit işlem aynı istemciyi verir.
+    prisma.$queryRaw = jest.fn().mockResolvedValue([{ id: 'client-1' }]);
+    prisma.$transaction = jest.fn((run: (tx: any) => unknown) => run(prisma));
     emailProvider = { send: jest.fn() };
     // D-3a: ctor'a AuditService + OfficeApprovalService eklendi; bu vaka ADMIN aktorle kosar
     // (eligibility sorgusuz) — olculen sey debtor ownership guard'idir.

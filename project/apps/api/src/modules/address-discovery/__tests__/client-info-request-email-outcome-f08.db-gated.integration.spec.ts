@@ -40,6 +40,8 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
   let sent: any[];
   let providerName: string;
   let providerResult: ProviderResult | Error;
+  /** FINAL-R01 B15-1: doluysa sağlayıcı yanıtı bu söz çözülene kadar bekletilir (gönderim "yolda" iken ölçüm). */
+  let providerHold: Promise<void> | undefined;
   let tenantId: string;
   let caseId: string;
   let debtorId: string;
@@ -69,6 +71,7 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
     sent = [];
     providerName = 'smtp';
     providerResult = { success: true, deliveryOutcome: 'ACCEPTED' };
+    providerHold = undefined;
     const sfx = randomUUID().slice(0, 8);
     tenantId = (await prisma.tenant.create({ data: { name: `F08P2 ${sfx}`, slug: `f08p2-${sfx}` }, select: { id: true } })).id;
     actorId = (await prisma.user.create({
@@ -101,6 +104,7 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       get providerName() { return providerName; },
       send: jest.fn(async (payload: any) => {
         sent.push(payload);
+        if (providerHold) await providerHold;
         if (providerResult instanceof Error) throw providerResult;
         return providerResult;
       }),
@@ -115,6 +119,19 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
     jest.restoreAllMocks();
     await prisma.tenant.delete({ where: { id: tenantId } }).catch(() => undefined);
   });
+
+  /**
+   * FINAL-R01 B15-1: talep kaydı artık bilgi talebi işleminin İÇİNDE yazılır; yazım hatası kök istemcide değil
+   * işlem istemcisinde taklit edilir. Yalnız İLK işlem (bilgi talebi işlemi) etkilenir; beklentiler aynıdır.
+   */
+  function failRequestWriteOnce() {
+    const realTransaction = prisma.$transaction.bind(prisma) as any;
+    jest.spyOn(prisma, '$transaction').mockImplementationOnce(((run: any, options: any) =>
+      realTransaction((tx: any) => {
+        jest.spyOn(tx.clientInfoRequest, 'create').mockRejectedValueOnce(new Error('sentetik yazım hatası') as never);
+        return run(tx);
+      }, options)) as any);
+  }
 
   async function rejects(promise: Promise<unknown>) {
     try {
@@ -252,7 +269,7 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
     });
 
     it('e-posta gitti ama talep kaydı yazılamadı → ayrı kod; form bağlantısı İPTAL; "alıcıyla teyit edin"', async () => {
-      jest.spyOn(prisma.clientInfoRequest, 'create').mockRejectedValueOnce(new Error('sentetik yazım hatası') as never);
+      failRequestWriteOnce();
       const { status, body } = await rejects(service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor()));
       expect(status).toBe(503);
       expect(body).toMatchObject({ reasonCode: 'CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED', intakeLinkRevoked: true });
@@ -264,7 +281,7 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
     });
 
     it('e-posta gitti, kayıt yazılamadı VE iptal de başarısız: asıl kod korunur, bağlantının yaşadığı söylenir', async () => {
-      jest.spyOn(prisma.clientInfoRequest, 'create').mockRejectedValueOnce(new Error('sentetik yazım hatası') as never);
+      failRequestWriteOnce();
       jest.spyOn(intakeLink, 'revoke').mockRejectedValueOnce(new Error('sentetik iptal hatası'));
       const { status, body } = await rejects(service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor()));
       expect(status).toBe(503);
@@ -353,6 +370,166 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       expect(flat()).toContain('Hatırlatma e-postası gönderilemedi (kesin ret): EENVELOPE');
       assertNoLeak(flat());
       expect((await requests())[0]).toMatchObject({ reminderCount: 0, reminderSentAt: null });
+    });
+  });
+
+  // FINAL-R01 B15-1 (§3.1 "aynı işlemde") — bilgi talebi oluşturma, hatırlatma (`sendReminder`) ile AYNI desene
+  // bağlandı: müvekkil satırı `FOR SHARE` + işlem içi 1b + aktiflik + gönderim + kayıt TEK işlemdedir.
+  // Önceki kusur: denetim, gönderim ve kayıt ayrı adımlardı; tamamlanmamış pasifleştirme görülmeden e-posta
+  // gidiyor, gönderim sürerken pasifleştirme beklemeden tamamlanıyordu.
+  describe('FINAL-R01 B15-1 — bilgi talebi: aktiflik denetimi ve işlem atomikliği', () => {
+    const gate = () => {
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      return { held, release };
+    };
+    const pause = (ms = 400) => new Promise(resolve => setTimeout(resolve, ms));
+    const sideRecords = async () => ({
+      notifications: await prisma.clientNotification.count({ where: { tenantId } }),
+      notes: await prisma.addressAuditLog.count({ where: { tenantId } }),
+    });
+    const withSecondConnection = async (run: (other: PrismaClient) => Promise<void>) => {
+      const other = new PrismaClient({ datasources: { db: { url: TEST_DATABASE_URL! } } });
+      await other.$connect();
+      try {
+        await run(other);
+      } finally {
+        await other.$disconnect();
+      }
+    };
+    /** İkinci bağlantıda pasifleştirme yazılır ama işlem `release()` çağrılana kadar TAMAMLANMAZ. */
+    const pendingDeactivation = async (other: PrismaClient) => {
+      const hold = gate();
+      const taken = gate();
+      const done = other.$transaction(async tx => {
+        await tx.client.update({ where: { id: clientId }, data: { isActive: false } });
+        taken.release();
+        await hold.held;
+      });
+      await taken.held;
+      return { release: hold.release, done };
+    };
+    const settle = <T>(promise: Promise<T>) => {
+      const state = { settled: false };
+      const outcome = promise.then(
+        value => { state.settled = true; return { ok: true as const, value }; },
+        error => { state.settled = true; return { ok: false as const, error }; },
+      );
+      return { state, outcome };
+    };
+
+    it('OLUMLU: aktif müvekkilde sonuç aynı (talep SENT, bağlantı ACTIVE, bildirim ve dosya notu birer adet)', async () => {
+      const result: any = await service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor());
+      expect(result).toMatchObject({ status: 'SENT', emailSent: true, intakeLinkId: expect.any(String), caseId, clientId, debtorId });
+      expect(sent).toHaveLength(1);
+      expect(await requests()).toHaveLength(1);
+      expect(await links()).toEqual([{ id: result.intakeLinkId, status: 'ACTIVE' }]);
+      expect(await sideRecords()).toEqual({ notifications: 1, notes: 1 });
+    });
+
+    it.each([
+      ['form bağlantısız', false],
+      ['form bağlantılı', true],
+    ] as const)('tamamlanmamış pasifleştirme sürerken talep (%s) bekler; pasifleştirme bitince 409; bağlantı 0, e-posta 0, kayıt 0', async (_label, attachIntakeLink) => {
+      await withSecondConnection(async other => {
+        const deactivation = await pendingDeactivation(other);
+        const { state, outcome } = settle(service.createRequest(tenantId, { ...base(), attachIntakeLink } as any, actor()));
+        await pause();
+        // Eski (işlem dışı) okuma, tamamlanmamış pasifleştirmeyi görmeden bağlantıyı üretip e-postayı gönderirdi.
+        expect(state.settled).toBe(false);
+        expect(sent).toHaveLength(0);
+        expect(await links()).toEqual([]);
+        expect(await requests()).toEqual([]);
+        deactivation.release();
+        await deactivation.done;
+        const result = await outcome;
+        expect(result.ok).toBe(false);
+        expect((result as any).error.getStatus()).toBe(409);
+        expect((result as any).error.getResponse()).toMatchObject({ reasonCode: 'CLIENT_INFO_REQUEST_CLIENT_INACTIVE' });
+        expect(sent).toHaveLength(0);
+        expect(await links()).toEqual([]);
+        expect(await requests()).toEqual([]);
+        expect(await sideRecords()).toEqual({ notifications: 0, notes: 0 });
+      });
+    });
+
+    it('gönderim sürerken eşzamanlı pasifleştirme bekler; talep yazıldıktan SONRA tamamlanır', async () => {
+      const hold = gate();
+      providerHold = hold.held;
+      const creating = service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor());
+      creating.catch(() => undefined);
+      await pause();
+      expect(sent).toHaveLength(1); // sağlayıcı çağrıldı, yanıtı bekletiliyor
+      let passivated = false;
+      const passivate = prisma.client.update({ where: { id: clientId }, data: { isActive: false } }).then(() => { passivated = true; });
+      await pause();
+      // Eski (işlemsiz) akışta pasifleştirme beklemeden biter; e-posta ve kayıt pasif müvekkile yazılırdı.
+      expect(passivated).toBe(false);
+      hold.release();
+      const result: any = await creating;
+      await passivate;
+      expect(passivated).toBe(true);
+      expect(result).toMatchObject({ status: 'SENT', emailSent: true });
+      expect(await requests()).toHaveLength(1);
+      expect(await links()).toEqual([{ id: result.intakeLinkId, status: 'ACTIVE' }]);
+    });
+
+    it('pasifleştirme kuyruktayken bağlantı üretimi kilitlenmez: talep tamamlanır, pasifleştirme ardından biter', async () => {
+      // Bağlantı üretimi ayrı bağlantıda kendi işlemini açar ve AYNI müvekkil satırını FOR SHARE ile ister.
+      const hold = gate();
+      const realCreate = intakeLink.createForClientWorkspace.bind(intakeLink);
+      jest.spyOn(intakeLink, 'createForClientWorkspace').mockImplementationOnce(async (...args: any[]) => {
+        await hold.held;
+        return (realCreate as any)(...args);
+      });
+      const creating = service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor());
+      creating.catch(() => undefined);
+      await pause();
+      let passivated = false;
+      const passivate = prisma.client.update({ where: { id: clientId }, data: { isActive: false } }).then(() => { passivated = true; });
+      await pause();
+      expect(passivated).toBe(false);
+      expect(sent).toHaveLength(0);
+      hold.release();
+      const result: any = await creating;
+      await passivate;
+      expect(result).toMatchObject({ status: 'SENT', emailSent: true });
+      expect(sent).toHaveLength(1);
+      expect(await links()).toEqual([{ id: result.intakeLinkId, status: 'ACTIVE' }]);
+    });
+
+    it('karşı örnek: sağlayıcı kabul etti ama işlem tamamlanamadı → "gönderildi ama kaydedilemedi"; kayıt 0, bağlantı İPTAL', async () => {
+      const realTransaction = prisma.$transaction.bind(prisma) as any;
+      // Yalnız İLK işlem (bilgi talebi işlemi) gövdesi bittikten sonra geri alınır; sonraki işlemler gerçektir.
+      jest.spyOn(prisma, '$transaction').mockImplementationOnce(((run: any, options: any) =>
+        realTransaction(async (tx: any) => {
+          await run(tx);
+          throw new Error('sentetik: işlem tamamlanamadı');
+        }, options)) as any);
+      const { status, body } = await rejects(service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor()));
+      expect(status).toBe(503);
+      expect(body).toMatchObject({ reasonCode: 'CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED', intakeLinkRevoked: true });
+      expect(body.message).toContain('alıcıyla teyit edin');
+      expect(sent).toHaveLength(1); // e-posta gitti; otomatik tekrar yok
+      expect(await requests()).toEqual([]);
+      expect(await links()).toEqual([{ id: expect.any(String), status: 'REVOKED' }]);
+      expect(await sideRecords()).toEqual({ notifications: 0, notes: 0 });
+    });
+
+    it('otomatik yol: tamamlanmamış pasifleştirme sürerken bekler; pasifleştirme bitince e-posta 0, kayıt 0', async () => {
+      await withSecondConnection(async other => {
+        const deactivation = await pendingDeactivation(other);
+        const { state, outcome } = settle(service.sendAutoRequestOnCaseCreate(tenantId, caseId));
+        await pause();
+        expect(state.settled).toBe(false);
+        expect(sent).toHaveLength(0);
+        deactivation.release();
+        await deactivation.done;
+        expect((await outcome).ok).toBe(true); // otomatik yol hatayı yutar; yan etki üretmez
+        expect(sent).toHaveLength(0);
+        expect(await requests()).toEqual([]);
+        expect(await sideRecords()).toEqual({ notifications: 0, notes: 0 });
+      });
     });
   });
 

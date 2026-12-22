@@ -340,6 +340,126 @@ dbDescribe('F08 PR-3 onay kaydi + form baglantisi: pasif muvekkil, kopmus iliski
     });
   });
 
+  // FINAL-R01 B15-1 (§3.1 "ayni islemde"): calisma alani baglanti uclari (olustur / olustur ve gonder) eski uc
+  // `create` ile AYNI desene baglandi: muvekkil satiri FOR SHARE + 1b + sinir denetimi + baglanti yazimi TEK islem.
+  // Onceki kusur: aktiflik islem DISINDA okunuyordu; tamamlanmamis pasiflestirme gorulmeden baglanti yaziliyor,
+  // yazim surerken pasiflestirme beklemeden tamamlaniyordu.
+  describe('FINAL-R01 B15-1 calisma alani baglanti uclari: aktiflik denetimi ve yazim ayni islemde', () => {
+    const wsDto = () => ({ scope: ['ADDRESS'] as any });
+    const linkCount = () => db.clientIntakeLink.count({ where: { tenantId: tenant } });
+    const deliveryCount = () => db.clientIntakeLinkDelivery.count({ where: { tenantId: tenant } });
+
+    afterEach(async () => {
+      await db.clientIntakeLinkDelivery.deleteMany({ where: { tenantId: { in: [tenant, foreignTenant] } } });
+    });
+
+    describe.each([
+      ['olustur', false, () => links.createForClientWorkspace(tenant, clientId, caseId, actorId, wsDto())],
+      [
+        'olustur ve gonder',
+        true,
+        () => links.createAndDeliverForClientWorkspace(tenant, clientId, caseId, actorId, `anahtar-${randomUUID()}`, wsDto()),
+      ],
+    ] as const)('%s', (_label, delivers, invoke) => {
+      it('OLUMLU: aktif muvekkilde sonuc ayni (baglanti ACTIVE; gonderen ucta teslim "sent")', async () => {
+        const result: any = await invoke();
+        expect(result.link.status).toBe('ACTIVE');
+        expect(await linkCount()).toBe(1);
+        if (delivers) {
+          expect(result.delivery).toMatchObject({ status: 'sent', channel: 'EMAIL', attemptCount: 1 });
+          expect(await deliveryCount()).toBe(1);
+          expect(dispatcher.dispatch).toHaveBeenCalledTimes(1);
+        } else {
+          expect(result.intakeUrl).toContain(result.rawToken);
+          expect(await deliveryCount()).toBe(0);
+          expect(dispatcher.dispatch).not.toHaveBeenCalled();
+        }
+      });
+
+      it('pasif muvekkil -> 404; baglanti 0, teslim 0, e-posta 0 (mevcut ret degismedi)', async () => {
+        await deactivate();
+        await expect(invoke()).rejects.toMatchObject({ status: 404 });
+        expect(await linkCount()).toBe(0);
+        expect(await deliveryCount()).toBe(0);
+        expect(dispatcher.dispatch).not.toHaveBeenCalled();
+      });
+
+      it('ayni islem: tamamlanmamis pasiflestirme surerken baglanti yazimi bekler; pasiflestirme bitince 404, baglanti 0, teslim 0, e-posta 0', async () => {
+        const other = new PrismaService({ datasources: { db: { url } } });
+        await other.$connect();
+        try {
+          let release!: () => void;
+          const held = new Promise<void>(resolve => { release = resolve; });
+          let locked!: () => void;
+          const lockTaken = new Promise<void>(resolve => { locked = resolve; });
+          // Ikinci baglantida pasiflestirme yazilir ama islem henuz TAMAMLANMAZ.
+          const passivate = other.$transaction(async tx => {
+            await tx.client.update({ where: { id: clientId }, data: { isActive: false } });
+            locked();
+            await held;
+          });
+          await lockTaken;
+          let settled = false;
+          const creating = invoke().then(
+            value => { settled = true; return { ok: true as const, value }; },
+            error => { settled = true; return { ok: false as const, error }; },
+          );
+          await new Promise(resolve => setTimeout(resolve, 400));
+          // Eski (islem disi) okuma, tamamlanmamis pasiflestirmeyi gormeden baglantiyi yazardi.
+          expect(settled).toBe(false);
+          expect(await linkCount()).toBe(0);
+          expect(await deliveryCount()).toBe(0);
+          release();
+          await passivate;
+          const outcome = await creating;
+          expect(outcome.ok).toBe(false);
+          expect((outcome as any).error).toMatchObject({ status: 404 });
+          expect(await linkCount()).toBe(0);
+          expect(await deliveryCount()).toBe(0);
+          expect(dispatcher.dispatch).not.toHaveBeenCalled();
+        } finally {
+          await other.$disconnect();
+        }
+      });
+
+      it('ayni islem: baglanti yazimi surerken eszamanli pasiflestirme bekler; baglanti yazildiktan SONRA tamamlanir', async () => {
+        const other = new PrismaService({ datasources: { db: { url } } });
+        await other.$connect();
+        try {
+          let release!: () => void;
+          const held = new Promise<void>(resolve => { release = resolve; });
+          let locked!: () => void;
+          const lockTaken = new Promise<void>(resolve => { locked = resolve; });
+          // Baglanti tablosuna ekleme ikinci baglantida bekletilir: olusturma islemi denetimlerini gecmis,
+          // muvekkil satirini tutuyor ve yazim adiminda duruyor olur.
+          const holder = other.$transaction(async tx => {
+            await tx.$executeRawUnsafe('LOCK TABLE "ClientIntakeLink" IN SHARE ROW EXCLUSIVE MODE');
+            locked();
+            await held;
+          });
+          await lockTaken;
+          const creating = invoke();
+          creating.catch(() => undefined);
+          await new Promise(resolve => setTimeout(resolve, 400));
+          let passivated = false;
+          const passivate = db.client.update({ where: { id: clientId }, data: { isActive: false } }).then(() => { passivated = true; });
+          await new Promise(resolve => setTimeout(resolve, 400));
+          // Eski (islem disi) denetimde pasiflestirme beklemeden biter, baglanti pasif muvekkile yazilirdi.
+          expect(passivated).toBe(false);
+          release();
+          await holder;
+          const result: any = await creating;
+          await passivate;
+          expect(result.link.status).toBe('ACTIVE');
+          expect(passivated).toBe(true);
+          expect(await linkCount()).toBe(1);
+        } finally {
+          await other.$disconnect();
+        }
+      });
+    });
+  });
+
   // F08 R03 PR-11 (§3.1 / §7.1): muvekkil o dosyada CaseClient DEGIL, aktor dosyada gorevli.
   // CaseClient iliskisi olmadan dosya gorevi tek basina onay / baglanti yetkisi degildir.
   describe('muvekkil dosyada CaseClient degil (aktor dosyada gorevli)', () => {
