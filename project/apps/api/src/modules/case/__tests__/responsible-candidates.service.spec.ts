@@ -76,6 +76,7 @@ describe("ResponsibleCandidatesService.assignResponsiblePerson (M2-G3a)", () => 
     const audit = { logInTransaction: jest.fn(async () => undefined) };
     const prisma = {
       $transaction: jest.fn((run) => run(prisma)),
+      auditLog: { findFirst: jest.fn().mockResolvedValue(null) },
       $queryRaw: jest.fn(async () => [opts.lawyer, opts.staff].filter(Boolean)),
       user: { findFirst: jest.fn(async () => ({ id: "u1", role: "USER" })) },
       case: {

@@ -16,7 +16,7 @@ type RevocationInput = {
 };
 
 /**
- * Çağıran: reactivateLawyerInTx (LawyerService.reactivate).
+ * Çağrıldığı yerler: OfficeLifecycleService.freezeAccess, LawyerService.delete, StaffService.remove.
  * Çağrıldığı yerler: reactivateLawyerInTx, StaffService.reactivate (bekleyen davet).
  * Çağıran kartı ve hesabı sırayla kilitler, aktörü ve güncel bağı doğrular, hesabı kapalı tutar.
  * Bekleyen davet hesabının kart bağını yalnız çağıran aynı işlemde çözebilir.

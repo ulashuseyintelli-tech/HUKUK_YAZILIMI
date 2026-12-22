@@ -1,8 +1,16 @@
+import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
+import { approvalIdentityCandidates } from "../../common/approval-identity";
+import { revokeApprovalDelegationsInTx } from "../office-approval/approval-delegation-policy";
+import { lockWork } from "../office-lifecycle/lifecycle-locks";
 import { assertCardOfficeInTx, lockManagerScopeInTx, assertManagerContinuityInTx } from '../person-availability/manager-continuity';
-import { Injectable, NotFoundException, ConflictException, ForbiddenException, BadRequestException } from "@nestjs/common";
-import { revokeK73ForSubjectInTx } from '../client/client-special-category-access';
+import { Injectable, Optional, NotFoundException, ConflictException, ForbiddenException, BadRequestException } from "@nestjs/common";
+import { randomUUID } from 'node:crypto';
+import { revokePersonAccessInTx } from '../person-availability/revoke-person-access';
+import { runDeparture } from '../office-lifecycle/departure-transaction';
+import { assertLegacyWorkClearedInTx } from '../office-lifecycle/legacy-deactivation';
+import { assertNotOffboardingInTx } from '../office-lifecycle/access-state';
 import { PrismaService } from "@/prisma/prisma.service";
-import { LawyerRole, LawyerRank, Prisma } from "@prisma/client";
+import { Lawyer, LawyerRole, LawyerRank, Prisma } from "@prisma/client";
 import { normalizePersonName } from "@/common/name-match.util";
 import { maskTckn, maskIban } from "@/common/pii-mask.util";
 import { AuditService } from "../audit/audit.service";
@@ -95,6 +103,7 @@ export class LawyerService {
     private prisma: PrismaService,
     private audit: AuditService,
     private officeApproval: OfficeApprovalService,
+    @Optional() private readonly caseView?: CaseViewScopeService,
   ) {}
 
   /** F01 response boundary for Lawyer mutation and secondary consumers. */
@@ -426,8 +435,8 @@ export class LawyerService {
     // (örn. "Ulaş Telli" açıp sonra "Hüseyin" ekleyerek mükerrer üretmek). Self (id) HARİÇ,
     // yalnız AKTİF diğer kayıtlara bakılır. confirmSimilarNameUpdate yalnız İSİM review'ını geçer
     // (kimlik collision'ı GEÇMEZ). Yalnız ilgili alan GERÇEKTEN değişince tetiklenir.
-    const mergedTckn = data.tckn ?? existing.tckn;
-    const mergedBar = data.barNumber ?? existing.barNumber;
+    const mergedTckn = data.tckn === undefined ? existing.tckn : data.tckn;
+    const mergedBar = data.barNumber === undefined ? existing.barNumber : data.barNumber;
     const tcknChanged = data.tckn !== undefined && data.tckn !== existing.tckn;
     const barChanged = data.barNumber !== undefined && data.barNumber !== existing.barNumber;
 
@@ -569,11 +578,19 @@ export class LawyerService {
     const needsPrivilegeAudit = delegationChange !== null || privilegedChangedFields.length > 0;
     // Dönüşten önce okunmuş bir profil, değişmemiş görünen rütbeyi/izinleri geri yazamaz.
     // Yalnız iletişim bilgileri gönderilmişse mevcut eşzamanlı düzenleme davranışı korunur.
+    // Bir süreli yetki, eski kimliğe veya stajyerlik öncesi duruma dönüşte canlanamaz.
+    const identity = (tckn: string | null) =>
+      [...approvalIdentityCandidates({ lawyer: { tenantId, tckn }, staffMember: null }, tenantId)][0];
+    const internChanged = (data.role !== undefined && (data.role === "INTERN") !== (existing.role === "INTERN")) ||
+      (lawyerRank !== undefined && (lawyerRank === "INTERN") !== (existing.lawyerRank === "INTERN"));
+    const revokeFor = internChanged || (tcknChanged && identity(mergedTckn) !== identity(existing.tckn))
+      ? existing.userId : null;
     const versioned = ['lawyerRank', 'defaultPermissions', 'permissionsLocked', 'canModifyOtherPermissions',
       'canApproveOfficeActions', 'role', 'canSign', 'canAppearInUyap', 'canBeResponsible',
       'isDefaultForNewCases', 'tckn', 'barNumber'].some(key => Object.prototype.hasOwnProperty.call(writeData, key));
     const where = versioned
-      ? { id, tenantId, updatedAt: existing.updatedAt, isActive: existing.isActive }
+      ? { id, tenantId, updatedAt: existing.updatedAt, isActive: existing.isActive, AND: { userId: existing.userId },
+          officeId: existing.officeId, role: existing.role, lawyerRank: existing.lawyerRank, tckn: existing.tckn }
       : { id, tenantId };
     const write = (db: Prisma.TransactionClient) => db.lawyer.update({ where, data: writeData }).catch(error => {
       if (versioned && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
@@ -581,37 +598,50 @@ export class LawyerService {
       }
       throw error;
     });
-    const lawyer = needsPrivilegeAudit || tcknChanged || barChanged
+    const lawyer = needsPrivilegeAudit || tcknChanged || barChanged || revokeFor
       ? await this.prisma.$transaction(async (tx) => {
           const demoting = existing.lawyerRank === "PARTNER" && privilegedChangedFields.includes("lawyerRank");
           if (demoting) await lockManagerScopeInTx(tx, tenantId);
-          if (tcknChanged || barChanged) {
+          if (tcknChanged || barChanged || revokeFor) {
             // Pasif kart dönüşüyle aynı sırada, başka karta taşınan kimliğin tüm adaylarını kilitle.
             const candidates = await tx.$queryRaw<Array<{ id: string; isActive: boolean; collision: boolean }>>`
               SELECT "id", "isActive", ("tckn" = ${mergedTckn || null} OR "barNumber" = ${mergedBar || null}) AS collision
               FROM "Lawyer" WHERE "tenantId" = ${tenantId} AND ("id" = ${id} OR "userId" = ${actor?.userId ?? null}
                 OR "tckn" = ${mergedTckn || null} OR "barNumber" = ${mergedBar || null})
               ORDER BY "id" FOR UPDATE`;
-            if (candidates.some(row => row.id !== id && row.isActive && row.collision)) {
+            if ((tcknChanged || barChanged) && candidates.some(row => row.id !== id && row.isActive && row.collision)) {
               throw new ConflictException({ code: 'DUPLICATE_IDENTITY', message: 'Kimlik veya sicil bilgilerini kontrol edin.' });
             }
           }
+          if (revokeFor) {
+            if (!actor?.userId) throw new ForbiddenException();
+            await tx.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "tenantId" = ${tenantId}
+              AND "userId" IN (${actor.userId}, ${revokeFor}) ORDER BY "id" FOR UPDATE`;
+            await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId}
+              AND "id" IN (${actor.userId}, ${revokeFor}) ORDER BY "id" FOR UPDATE`;
+          }
           // K4-2 (owner GO 2026-09-28): tx dışındaki kapı ucuz erken-fail; YETKİLİ karar burada, ilk yazmadan ÖNCE.
-          if (needsPrivilegeAudit) await this.assertPrivilegeAuthorityInTx(tx, actor, tenantId, id, delegationChange !== null, privilegedChangedFields.length > 0, demoting ? existing.userId : null);
-          if (demoting) {
+          if (needsPrivilegeAudit) await this.assertPrivilegeAuthorityInTx(tx, actor, tenantId, id, delegationChange !== null, privilegedChangedFields.length > 0, demoting ? existing.userId : null, !!revokeFor);
+          if (demoting || revokeFor) {
             await assertCardOfficeInTx(tx, tenantId, existing.officeId);
             if (!actor?.userId || !await this.officeApproval.isF01ActorAuthorized(actor.userId, tenantId, undefined, { write: true, db: tx })) {
-              throw new ForbiddenException("Rütbe değişikliği için büro yetkiniz yok.");
+              throw new ForbiddenException("Avukat kartını güncellemek için büro yetkiniz yok.");
             }
           }
-          if (demoting && existing.userId) {
+          if ((demoting || revokeFor) && existing.userId) {
             const linked = await tx.user.findFirst({
               where: { tenantId, id: existing.userId, lawyer: { tenantId, id } }, select: { id: true },
             });
             if (!linked) throw new NotFoundException("Avukat bulunamadı.");
-            await assertManagerContinuityInTx(tx, tenantId, existing.userId, "DEMOTE_PARTNER");
+            if (demoting) await assertManagerContinuityInTx(tx, tenantId, existing.userId, "DEMOTE_PARTNER");
           }
           const updated = await write(tx);
+          if (revokeFor && actor?.userId) {
+            await tx.$queryRaw`SELECT "id" FROM "ApprovalDelegation" WHERE "tenantId" = ${tenantId}
+              AND "revokedAt" IS NULL AND ("delegateUserId" = ${revokeFor} OR "delegatorUserId" = ${revokeFor})
+              ORDER BY "id" FOR UPDATE`;
+            await revokeApprovalDelegationsInTx(tx, tenantId, revokeFor, actor.userId);
+          }
           // K1-4b: delegation kaydi MEVCUT eylem ve MEVCUT metadata bicimiyle, TEK kez yazilir (ham PII yok, from/to bool).
           if (delegationChange) {
             await this.audit.logInTransaction(tx, {
@@ -667,6 +697,7 @@ export class LawyerService {
     delegationChanged: boolean,
     privilegedFieldsChanged: boolean,
     demotedUserId: string | null,
+    peopleLocked: boolean,
   ): Promise<void> {
     const message = delegationChanged
       ? "Office approval delegation (canApproveOfficeActions) yalnızca ADMIN veya PARTNER tarafından değiştirilebilir"
@@ -674,12 +705,14 @@ export class LawyerService {
     if (!actor?.userId || (!delegationChanged && !privilegedFieldsChanged)) {
       throw new ForbiddenException(message);
     }
-    // F04: hesap kilidinden sonra hedef avukatı beklemek görev atamasıyla döngü kurar.
-    await tx.$queryRaw`SELECT "id" FROM "Lawyer"
-      WHERE "tenantId" = ${tenantId} AND ("id" = ${targetId} OR "userId" = ${actor.userId})
-      ORDER BY "id" FOR UPDATE`;
-    await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId}
-      AND ("id" = ${actor.userId} OR "id" = ${demotedUserId}) ORDER BY "id" FOR SHARE`;
+    if (!peopleLocked) {
+      // F04: hesap kilidinden sonra hedef avukatı beklemek görev atamasıyla döngü kurar.
+      await tx.$queryRaw`SELECT "id" FROM "Lawyer"
+        WHERE "tenantId" = ${tenantId} AND ("id" = ${targetId} OR "userId" = ${actor.userId})
+        ORDER BY "id" FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId}
+        AND ("id" = ${actor.userId} OR "id" = ${demotedUserId}) ORDER BY "id" FOR SHARE`;
+    }
     const fresh = await tx.user.findUnique({
       where: { id: actor.userId },
       select: { role: true, tenantId: true, isActive: true, lawyer: { select: { lawyerRank: true, tenantId: true, isActive: true } } },
@@ -939,16 +972,20 @@ export class LawyerService {
     // L1A: pasifleştirme yetkisi — transaction'dan ÖNCE (yetkisiz aktör hiçbir yazma yapmaz).
     await this.assertCanManageLawyerLifecycle(actor?.userId, tenantId);
 
-    const deactivated = await this.prisma.$transaction(async (tx) => {
-      await lockManagerScopeInTx(tx, tenantId);
-      const actorId = actor?.userId;
-      if (!actorId) throw new ForbiddenException("Pasifleştirme aktörü eksik.");
-      await tx.$queryRaw`SELECT "id" FROM "Lawyer" WHERE "tenantId" = ${tenantId}
+    const actorId = actor?.userId;
+    if (!actorId) throw new ForbiddenException("Pasifleştirme aktörü eksik.");
+    const deactivated = await runDeparture<Lawyer>(this.prisma, {
+      tenantId, actorUserId: actorId, cardType: "LAWYER", cardId: id, userId: existing.userId, reason: "OFFBOARDING", replacementLawyerId,
+    }, async (tx, unchanged) => {
+      const cards = await tx.$queryRaw<Array<{ id: string; userId: string | null }>>`
+        SELECT "id", "userId" FROM "Lawyer" WHERE "tenantId" = ${tenantId}
         AND ("id" = ${id} OR "id" = ${replacementLawyerId ?? null} OR "userId" = ${actorId})
         ORDER BY "id" FOR UPDATE`;
+      const replacement = cards.find(card => card.id === replacementLawyerId);
       await tx.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "tenantId" = ${tenantId} AND "userId" = ${actorId} FOR SHARE`;
       await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId}
-        AND ("id" = ${actorId} OR "id" = ${existing.userId ?? null}) ORDER BY "id" FOR UPDATE`;
+        AND ("id" = ${actorId} OR "id" = ${existing.userId ?? null} OR "id" = ${replacement?.userId ?? null})
+        ORDER BY "id" FOR UPDATE`;
       const current = await tx.lawyer.findFirst({ where: { id, tenantId } });
       if (!current) throw new NotFoundException("Avukat bulunamadı");
       if (current.userId !== existing.userId || current.updatedAt?.getTime() !== existing.updatedAt?.getTime()) {
@@ -965,6 +1002,21 @@ export class LawyerService {
       });
       if (!writer || writer.role === "VIEWER") throw new ForbiddenException("Pasifleştirme yetkiniz yok.");
       if (current.userId) await assertManagerContinuityInTx(tx, tenantId, current.userId, "CLOSE_ACCOUNT");
+      await assertLegacyWorkClearedInTx(tx, { tenantId, cardType: "LAWYER", cardId: id, userId: current.userId });
+      if (!current.isActive && current.userId) {
+        const account = await tx.user.findUnique({
+          where: { tenantId, id: current.userId }, select: { isActive: true },
+        });
+        if (!account || account.isActive) throw new ConflictException("Pasif kart ve bağlı hesap uyuşmuyor.");
+        if (await tx.caseLawyer.findFirst({
+          where: { lawyerId: id, isResponsible: true, case: { tenantId } }, select: { id: true },
+        })) throw new ConflictException({
+          code: "OPEN_WORK_REMAINS", message: "Hukuki sorumluluk sürüyor. Ayrılış ekranında açık işleri inceleyin.",
+          openWorkPath: `/office-lifecycle/people/LAWYER/${id}/open-work`,
+        });
+        return unchanged(current);
+      }
+
 
       // H1: son yönetici korunduktan sonra devir planını aynı işlemde doğrula.
       const responsibleCaseLawyers = await tx.caseLawyer.findMany({
@@ -977,6 +1029,14 @@ export class LawyerService {
 
       let transferPlan: { oldCaseLawyerId: string; newCaseLawyerId: string; caseId: string }[] = [];
       if (responsibleCaseLawyers.length > 0) {
+        await lockWork(tx, tenantId, responsibleCaseLawyers.map(row => ({
+          id: row.id, caseId: row.caseId, kind: "LEGAL", resolution: "TRANSFER",
+        })));
+        const scope = requireCaseViewScope(this.caseView);
+        const ids = responsibleCaseLawyers.map(row => row.caseId);
+        if (scope && await tx.case.count({
+          where: { tenantId, AND: [{ id: { in: ids } }, await scope.scopeWhere(tenantId, actorId, tx) ?? {}] },
+        }) !== ids.length) throw new NotFoundException("Dosya bulunamadı.");
         if (!replacementLawyerId) {
           throw new BadRequestException(
             "Bu avukat bir veya daha fazla dosyada sorumlu; pasifleştirmeden önce yeni sorumlu avukat (replacementLawyerId) seçilmelidir."
@@ -987,7 +1047,10 @@ export class LawyerService {
         }
         const candidate = await tx.lawyer.findFirst({
           where: { id: replacementLawyerId, tenantId },
-          select: { id: true, isActive: true, officeId: true },
+          select: {
+            id: true, isActive: true, officeId: true, userId: true,
+            user: { select: { isActive: true, tenantId: true, staffMember: { select: { id: true } } } },
+          },
         });
         if (!candidate) {
           throw new BadRequestException("Yeni sorumlu avukat bulunamadı veya bu tenant'a ait değil.");
@@ -996,6 +1059,12 @@ export class LawyerService {
         if (!candidate.isActive) {
           throw new BadRequestException("Yeni sorumlu avukat aktif olmalıdır.");
         }
+
+        if (!replacement || candidate.userId !== replacement.userId ||
+          (candidate.userId && (!candidate.user?.isActive || candidate.user.tenantId !== tenantId || candidate.user.staffMember))) {
+          throw new ConflictException("Devralan avukatın hesap bağlantısı uygun değil.");
+        }
+        await assertNotOffboardingInTx(tx, tenantId, "LAWYER", candidate.id);
 
         const caseIds = responsibleCaseLawyers.map((cl) => cl.caseId);
         const replacementCaseLawyers = await tx.caseLawyer.findMany({
@@ -1040,19 +1109,19 @@ export class LawyerService {
             "Bağlı kullanıcı hesabı deaktive edilemedi (tenant uyuşmazlığı veya veri bütünlüğü sorunu); pasifleştirme iptal edildi."
           );
         }
-        // Preserve Lawyer → User locking and the existing 409 integrity contract.
-        // The User update already holds the subject lock until this transaction commits.
-        if (!actor?.userId) throw new ConflictException('Özel veri yetki kaldırma aktörü eksik; pasifleştirme iptal edildi.');
-        await revokeK73ForSubjectInTx(tx, tenantId, existing.userId, actor.userId, 'LAWYER_DEACTIVATED', this.audit);
+        await revokePersonAccessInTx(tx, {
+          tenantId, userId: existing.userId, actorUserId: actorId, actorRole: writer.role,
+          requestId: randomUUID(), authoritySource: 'OFFICE_APPROVER', source: 'OFFBOARDING',
+        }, this.audit);
       }
 
       for (const t of transferPlan) {
         await tx.caseLawyer.update({
-          where: { id: t.oldCaseLawyerId },
+          where: { id: t.oldCaseLawyerId, caseId: t.caseId, lawyerId: id, isResponsible: true },
           data: { isResponsible: false, role: "ASSIGNED" },
         });
         await tx.caseLawyer.update({
-          where: { id: t.newCaseLawyerId },
+          where: { id: t.newCaseLawyerId, caseId: t.caseId, lawyerId: replacementLawyerId, isResponsible: false },
           data: { isResponsible: true, role: "RESPONSIBLE" },
         });
         await this.audit.logInTransaction(tx, {
@@ -1103,7 +1172,7 @@ export class LawyerService {
       // F01: lifecycle yaniti de actor-bound projection'dan geçer.
       const deactivatedRow = { ...existing, isActive: false };
       return deactivatedRow;
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+    });
 
     return this.projectLawyerResponse(
       tenantId,

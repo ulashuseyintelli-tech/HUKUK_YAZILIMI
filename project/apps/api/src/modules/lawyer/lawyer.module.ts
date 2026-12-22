@@ -1,3 +1,4 @@
+import { CaseViewScopeModule } from "../case/case-view-scope.module";
 import { Module } from "@nestjs/common";
 import { LawyerController } from "./lawyer.controller";
 import { LawyerService } from "./lawyer.service";
@@ -10,7 +11,7 @@ import { OfficeApprovalModule } from "../office-approval/office-approval.module"
 // UYAP-ACTING-LAWYER-RESOLVER-I01: canonical acting-lawyer çözümlemesi Lawyer domain'ine aittir
 // (UYAP-BC-OFFICE-001 — connector authority truth ÜRETMEZ, tüketir); tüketiciler export ile alır.
 @Module({
-  imports: [PrismaModule, OfficeApprovalModule],
+  imports: [PrismaModule, OfficeApprovalModule, CaseViewScopeModule],
   controllers: [LawyerController],
   providers: [LawyerService, ActingLawyerResolverService],
   exports: [LawyerService, ActingLawyerResolverService],

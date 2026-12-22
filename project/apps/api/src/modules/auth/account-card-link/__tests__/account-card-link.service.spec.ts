@@ -45,7 +45,7 @@ function make(opts?: { inactiveActor?: boolean; missingLock?: boolean; user?: an
       ...(linked ? [{ id: linked.id, officeId: null, userId: target.id }] : []),
     ];
   });
-  const tx = { user, lawyer, staffMember, $queryRaw };
+  const tx = { auditLog: { findFirst: jest.fn().mockResolvedValue(null) }, user, lawyer, staffMember, $queryRaw };
   const prisma = { user, lawyer, staffMember, $transaction: jest.fn(async (cb: any) => cb(tx)) } as any;
   const audit = { logInTransaction: jest.fn().mockResolvedValue(undefined), log: jest.fn().mockResolvedValue(undefined) } as any;
   return { svc: new AccountCardLinkService(prisma, audit), prisma, audit, user, lawyer, staffMember, tx };
@@ -59,6 +59,14 @@ function noWrites(m: ReturnType<typeof make>) {
 }
 
 describe("AccountCardLinkService.link (F02 K-A1 B-1)", () => {
+  it("ayrılışta bekleyen personel kartına başka bir hesap bağlanamaz", async () => {
+    const m = make();
+    m.tx.auditLog.findFirst.mockResolvedValueOnce({ action: "OFFICE_ACCESS_FROZEN" });
+    await expect(m.svc.link(ACTOR, { userId: "u1", staffMemberId: "S1" }))
+      .rejects.toMatchObject({ status: 409, response: { code: "OFFBOARDING_IN_PROGRESS" } });
+    noWrites(m);
+  });
+
   it("iki kart birden → 400; transaction AÇILMAZ, yazma 0", async () => {
     const m = make();
     await expect(m.svc.link(ACTOR, { userId: "u1", lawyerId: "L1", staffMemberId: "S1" })).rejects.toBeInstanceOf(BadRequestException);

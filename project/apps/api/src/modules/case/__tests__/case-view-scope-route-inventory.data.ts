@@ -707,6 +707,12 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /office-approvals/:id/approve-with-changes", "YAZIM", ""],
     ["POST /office-approvals/:id/cancel", "YAZIM", ""],
   ],
+  "office-lifecycle/office-lifecycle.controller.ts": [
+    ["GET /office-lifecycle/people/:type/:id/open-work", "KAPILI_ICERDE", "office-lifecycle/office-lifecycle.service.ts::openWork"],
+    ["POST /office-lifecycle/people/:type/:id/freeze-access", "YAZIM", ""],
+    ["POST /office-lifecycle/people/:type/:id/transfer", "YAZIM", ""],
+    ["POST /office-lifecycle/people/:type/:id/complete", "YAZIM", ""],
+  ],
   "payment-instruction/payment-instruction.controller.ts": [
     ["POST /payment-instructions", "KAPILI", ""],
     ["POST /payment-instructions/debtor", "KAPILI", ""],

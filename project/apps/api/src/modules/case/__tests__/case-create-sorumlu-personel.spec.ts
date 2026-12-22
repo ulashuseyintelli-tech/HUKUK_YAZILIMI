@@ -37,6 +37,7 @@ function setup(opts: { userFound?: any } = {}) {
     user: { findFirst: userFindFirst },
     $transaction: jest.fn(async (cb: any) =>
       cb({
+        $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql.join('?').includes('FROM "User"') ? [{ role: 'USER' }] : []),
         executionOffice: { findUnique: jest.fn(async () => null) },
         case: { create: caseCreate },
       }),

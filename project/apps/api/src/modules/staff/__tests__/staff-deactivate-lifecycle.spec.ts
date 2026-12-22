@@ -13,6 +13,12 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { StaffService } from '../staff.service';
 
+// Dağıtım iptalinin kendisi PG16 yaşam döngüsü testindedir. Yerel fixture'da kiracı kilidini koru.
+jest.mock('../../task/assignment-pool-lifecycle', () => ({
+  revokeDistributionAccessInTx: (tx: unknown, input: { tenantId: string }) =>
+    jest.requireActual('../../person-availability/manager-continuity').lockManagerScopeInTx(tx, input.tenantId),
+}));
+
 const TENANT = 't1';
 const STAFF_ID = 'S1';
 
@@ -36,15 +42,22 @@ const build = (
   const prisma: any = {
     $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
       sql.join('?').includes('"StaffMember"') ? [existing] : [{ id: 'u-linked' }]),
+    case: { findFirst: jest.fn().mockResolvedValue(null) },
+    task: { findFirst: jest.fn().mockResolvedValue(null) },
+    userInvite: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    passwordResetToken: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     permissionGrant: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
-    auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-test' }) },
+    auditLog: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({ id: 'audit-test' }) },
     staffMember: {
       findFirst: jest.fn().mockResolvedValue(existing),
       update: jest.fn().mockImplementation(({ where, data }: any) => Promise.resolve({ id: where.id, ...data })),
     },
     user: {
-      findUnique: jest.fn().mockResolvedValue({ isActive: true, role: 'ADMIN' }),
+      findUnique: jest.fn(async ({ select }) => select.tokenVersion
+        ? { isActive: false, tokenVersion: 0, email: 'staff@example.test' }
+        : { isActive: true, role: 'ADMIN' }),
+      findFirst: jest.fn().mockResolvedValue(null),
       updateMany: jest.fn().mockResolvedValue({ count: opts.userUpdateCount ?? 1 }),
     },
     $transaction: jest.fn().mockImplementation((fn: any) => fn(prisma)),
@@ -56,13 +69,19 @@ const build = (
 describe('CANDIDATE-A — StaffService.remove() deactivate lifecycle', () => {
   it('kayıt bulunamaz (yok/başka tenant) → NotFoundException, transaction hiç açılmaz', async () => {
     const { svc, prisma } = build({ existing: null });
-    await expect(svc.remove(STAFF_ID, TENANT)).rejects.toThrow(NotFoundException);
+    await expect(svc.remove(STAFF_ID, TENANT, { userId: 'admin-test', role: 'ADMIN', requestId: 'test-profile' })).rejects.toThrow(NotFoundException);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('aktör eksikse dağıtım iptalini ve kart yazımını başlatmaz', async () => {
+    const { svc, prisma } = build();
+    await expect(svc.remove(STAFF_ID, TENANT)).rejects.toMatchObject({ status: 409 });
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
   it('userId NULL ise user.updateMany HİÇ ÇAĞRILMAZ (mevcut profile-only davranış korunur)', async () => {
     const { svc, prisma } = build(); // EXISTING'de userId yok
-    const result = await svc.remove(STAFF_ID, TENANT);
+    const result = await svc.remove(STAFF_ID, TENANT, { userId: 'admin-test', role: 'ADMIN', requestId: 'test-profile' });
     expect(prisma.user.updateMany).not.toHaveBeenCalled();
     expect(prisma.staffMember.update).toHaveBeenCalledWith({
       where: { id: STAFF_ID },
@@ -126,7 +145,7 @@ describe('CANDIDATE-A — StaffService.remove() deactivate lifecycle', () => {
 
   it('REGRESYON: zaten pasif bir StaffMember tekrar deactivate edilirse idempotent no-op görünümlü davranır', async () => {
     const { svc, prisma } = build({ existing: { ...EXISTING, isActive: false } });
-    const result = await svc.remove(STAFF_ID, TENANT);
+    const result = await svc.remove(STAFF_ID, TENANT, { userId: 'admin-test', role: 'ADMIN', requestId: 'test-profile' });
     expect(prisma.staffMember.update).toHaveBeenCalledTimes(1);
     expect(result.isActive).toBe(false);
   });

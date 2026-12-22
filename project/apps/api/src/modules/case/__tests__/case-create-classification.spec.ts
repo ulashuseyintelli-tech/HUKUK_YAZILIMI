@@ -26,7 +26,11 @@ function setup(foreign: LookupTable[] = []) {
     throw new Error(STOP);
   });
   const transaction = jest.fn(async (cb: any) =>
-    cb({ executionOffice: { findUnique: jest.fn(async () => null) }, case: { create: caseCreate } }),
+    cb({
+      $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql.join('?').includes('FROM "User"') ? [{ role: 'USER' }] : []),
+      executionOffice: { findUnique: jest.fn(async () => null) },
+      case: { create: caseCreate },
+    }),
   );
   (service as any).validateSubCategoryRules = () => {};
   (service as any).resolveInlinePartiesInTx = jest.fn(async () => {});

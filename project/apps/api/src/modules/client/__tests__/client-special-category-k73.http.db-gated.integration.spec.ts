@@ -354,6 +354,38 @@ dbDescribe('K7.3 — real JWT/HTTP, bounded grants and atomic lifecycle on dispo
     expect(await scopes().count({ where: { tenantId: tenant } })).toBe(0);
     expect(await db.permissionGrant.count({ where: { tenantId: tenant } })).toBe(0);
   });
+  it.each(['removeStaff', 'hideStaff', 'removeLawyer'] as const)(
+    '%s waits on the earlier subject without first holding the later ADMIN account', async action => {
+      const actorId = 'z-' + randomUUID();
+      await db.user.create({ data: {
+        id: actorId, tenantId: tenant, role: 'ADMIN', name: 'Test', surname: 'K73',
+        email: randomUUID() + '@example.test', passwordHash,
+      } });
+      const member = await db.caseStaff.findFirstOrThrow({ where: { caseId, staffMemberId: staffId } });
+      const assignment = await db.caseLawyer.findFirstOrThrow({ where: { caseId, lawyerId: readerLawyer } });
+      const subjectId = action === 'removeLawyer' ? reader : staffAdmin;
+      let waiting: Promise<unknown> | undefined;
+      const unlocked = await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${subjectId} FOR UPDATE`;
+        waiting = action === 'removeLawyer' ? cases.removeCaseLawyer(tenant, caseId, assignment.id, actorId)
+          : action === 'removeStaff' ? cases.removeCaseStaff(tenant, caseId, member.id, actorId)
+          : cases.updateCaseStaff(tenant, caseId, member.id, { canView: false }, actorId);
+        const until = Date.now() + 4000;
+        while (Date.now() < until) {
+          const [row] = await tx.$queryRaw<{ blocked: boolean }[]>`
+            SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+              AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`;
+          if (row.blocked) return tx.$queryRaw<{ id: string }[]>`
+            SELECT "id" FROM "User" WHERE "id" = ${actorId} FOR UPDATE SKIP LOCKED`;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        throw new Error('Member update did not reach the subject lock');
+      }, { timeout: 10000 });
+      await waiting;
+      expect(unlocked).toEqual([{ id: actorId }]);
+    },
+  );
+
   it('removing Staff assignment closes affected grants; re-adding the assignment does not revive them', async () => {
     const g = data(await grant('READ', { subjectUserId: staffAdmin }));
     const assignment = await db.caseStaff.findUniqueOrThrow({ where: { caseId_staffMemberId: { caseId, staffMemberId: staffId } } });

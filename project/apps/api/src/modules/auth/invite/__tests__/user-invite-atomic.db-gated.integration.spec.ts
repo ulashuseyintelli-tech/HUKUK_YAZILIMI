@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as bcrypt from 'bcrypt';
 import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
@@ -24,13 +24,39 @@ describeDb('UserInvite atomic consumption — independent pools and disposable P
   let email: { send: jest.Mock };
   const config = { get: (key: string) => key === 'LOGIN_INVITE_PROVISIONING_ENABLED' ? 'true' : key === 'WEB_BASE_URL' ? 'https://isolated.example.test' : undefined };
   const service = (client: any = db, audit: any = new AuditService(client)) => new UserInviteService(client, audit, email as any, config as any);
-  const snapshot = async () => JSON.parse(JSON.stringify({
-    users: await db.user.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
-    invites: await db.userInvite.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
-    lawyers: await db.lawyer.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
-    staff: await db.staffMember.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
-    audit: await db.auditLog.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
+  const snapshot = async (client: Prisma.TransactionClient = db) => JSON.parse(JSON.stringify({
+    users: await client.user.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
+    invites: await client.userInvite.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
+    lawyers: await client.lawyer.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
+    staff: await client.staffMember.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
+    audit: await client.auditLog.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
   }));
+  // Hold the account until the second connection is actually blocked, then commit the competing change.
+  const whileAccountBlocked = async (
+    accountId: string, write: () => Promise<unknown>, change: (tx: Prisma.TransactionClient) => Promise<unknown>,
+  ) => {
+    let outcome!: Promise<PromiseSettledResult<unknown>[]>;
+    const beforeRelease = await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId} AND "id" = ${accountId} FOR UPDATE`;
+      outcome = Promise.allSettled([write()]);
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        const waiting = await tx.$queryRaw<{ pid: number }[]>`
+          SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`;
+        if (waiting.length > 0) {
+          await change(tx);
+          return snapshot(tx);
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    }, { timeout: 10_000 });
+    const [result] = await outcome;
+    expect(beforeRelease).toBeDefined();
+    expect(await snapshot()).toEqual(beforeRelease);
+    expect(email.send).not.toHaveBeenCalled();
+    return result;
+  };
+
   const pausedAccept = () => {
     const reached = deferred(), release = deferred();
     const client = other.$extends({ query: { userInvite: { async findUnique({ args, query }) {
@@ -238,19 +264,25 @@ describeDb('UserInvite atomic consumption — independent pools and disposable P
     expect((await db.lawyer.findUniqueOrThrow({ where: { id: lawyer.id } })).userId).toBe(userId);
   });
 
+  it.each(['issue', 'adopt', 'resend', 'revoke'] as const)('%s rechecks admin access after an account lock wait', async operation => {
+    if (operation === 'adopt') await db.userInvite.update({ where: { id: inviteId }, data: { revokedAt: new Date() } });
+    const isIssue = operation === 'issue' || operation === 'adopt';
+    const card = await db.lawyer.create({ data: { tenantId, userId: isIssue ? null : userId, name: 'Pending', surname: 'Lawyer' } });
+    const invites = service(other);
+    const result = await whileAccountBlocked(actor.id, () => isIssue
+      ? invites.issue(actor, { lawyerId: card.id, email: operation === 'adopt' ? 'pending@example.test' : 'new@example.test' })
+      : invites[operation](actor, inviteId),
+    tx => tx.user.update({ where: { id: actor.id }, data: { isActive: false, tokenVersion: { increment: 1 } } }));
+    expect(result).toMatchObject({ status: 'rejected', reason: { status: 403 } });
+    expect(await db.user.findUniqueOrThrow({ where: { id: actor.id } })).toMatchObject({ isActive: false, tokenVersion: 1 });
+  });
+
   it.each(['lawyer', 'staff'])('revoke cannot unlink a %s card added after the empty profile lock', async kind => {
-    const wrapped = other.$extends({ query: { user: { async update({ args, query }) {
-      if (kind === 'lawyer') await db.lawyer.create({ data: { tenantId, userId, name: 'New', surname: 'Link' } });
-      else await db.staffMember.create({ data: { tenantId, userId, firstName: 'New', lastName: 'Link', staffType: 'SEKRETER' } });
-      return query(args);
-    } } } });
-    const before = await snapshot();
-    await expect(service(wrapped).revoke(actor, inviteId)).rejects.toMatchObject({ status: 409 });
-    const after = await snapshot();
-    expect(after.users).toEqual(before.users);
-    expect(after.invites).toEqual(before.invites);
-    expect(after.audit).toEqual(before.audit);
-    expect((kind === 'lawyer' ? after.lawyers : after.staff)[0]).toMatchObject({ userId });
+    const result = await whileAccountBlocked(userId, () => service(other).revoke(actor, inviteId), async tx => {
+      if (kind === 'lawyer') await tx.lawyer.create({ data: { tenantId, userId, name: 'New', surname: 'Link' } });
+      else await tx.staffMember.create({ data: { tenantId, userId, firstName: 'New', lastName: 'Link', staffType: 'SEKRETER' } });
+    });
+    expect(result).toMatchObject({ status: 'rejected', reason: { status: 409 } });
   });
 
   it('W5: concurrent adoption of one revoked account by two card types links exactly one card', async () => {
@@ -323,6 +355,57 @@ describeDb('UserInvite atomic consumption — independent pools and disposable P
       await db.lawyer.deleteMany({ where: { tenantId: otherTenant } });
       await db.tenant.deleteMany({ where: { id: otherTenant } });
     }
+  });
+
+  it.each(['lawyer', 'staff'])('%s: same-tenant card with a foreign office cannot issue or mutate a pending invitation', async kind => {
+    const foreign = 'test-invite-foreign-' + randomUUID();
+    await db.tenant.create({ data: { id: foreign, name: foreign, slug: foreign, lifecycle: 'ACTIVE' } });
+    try {
+      const own = await db.office.create({ data: { tenantId, name: 'Own' } });
+      const { id: officeId } = await db.office.create({ data: { tenantId: foreign, name: 'Other' } });
+      const card = kind === 'lawyer'
+        ? await db.lawyer.create({ data: { tenantId, officeId, name: 'Pending', surname: 'Lawyer' } })
+        : await db.staffMember.create({ data: { tenantId, officeId, firstName: 'Pending', lastName: 'Staff', staffType: 'DIGER' } });
+      const target = kind === 'lawyer' ? { lawyerId: card.id } : { staffMemberId: card.id };
+      const attempt = await issueAttempt({ ...target, email: 'new@example.test' });
+      expect(attempt).toMatchObject({ result: { error: { status: 404 } }, unchanged: true, sent: 0 });
+
+      // Simulate a previously issued invitation with a mismatched card.
+      const where = { id: card.id };
+      if (kind === 'lawyer') await db.lawyer.update({ where, data: { userId } });
+      else await db.staffMember.update({ where, data: { userId } });
+      const before = await snapshot();
+      await expect(service().accept(raw, 'isolated-password')).rejects.toMatchObject({ status: 400 });
+      await expect(service().resend(actor, inviteId)).rejects.toMatchObject({ status: 404 });
+      await expect(service().revoke(actor, inviteId)).rejects.toMatchObject({ status: 404 });
+      expect(await snapshot()).toEqual(before);
+      expect(email.send).not.toHaveBeenCalled();
+
+      if (kind === 'lawyer') await db.lawyer.update({ where, data: { officeId: own.id } });
+      else await db.staffMember.update({ where, data: { officeId: own.id } });
+      await expect(service().accept(raw, 'isolated-password')).resolves.toMatchObject({ ok: true, userId });
+    } finally {
+      await db.lawyer.deleteMany({ where: { tenantId } });
+      await db.staffMember.deleteMany({ where: { tenantId } });
+      await db.tenant.deleteMany({ where: { id: foreign } });
+    }
+  });
+
+  it.each(['LAWYER', 'STAFF'])('%s: a freeze committed during an account lock wait blocks old invite activation and resend', async entityType => {
+    const card = entityType === 'LAWYER'
+      ? await db.lawyer.create({ data: { tenantId, userId, name: 'Pending', surname: 'Lawyer' } })
+      : await db.staffMember.create({ data: { tenantId, userId, firstName: 'Pending', lastName: 'Staff', staffType: 'DIGER' } });
+    const result = await whileAccountBlocked(userId, () => service(other).accept(raw, 'isolated-password'), tx =>
+      tx.auditLog.create({ data: {
+        tenantId, userId: actor.id, entityType, entityId: card.id, actorType: 'USER',
+        action: 'OFFICE_ACCESS_FROZEN', decisionResult: 'SUCCESS',
+      } }));
+    expect(result).toMatchObject({ status: 'rejected', reason: { status: 400 } });
+    const before = await snapshot();
+    await expect(service().resend(actor, inviteId)).rejects.toMatchObject({ status: 409 });
+    expect(await snapshot()).toEqual(before);
+    expect(email.send).not.toHaveBeenCalled();
+    await expect(service().revoke(actor, inviteId)).resolves.toEqual({ inviteId, revoked: true });
   });
 
   it('K-A1: zaten bağlı kart 409 — yan etki YOK; mevcut bağ değişmez', async () => {

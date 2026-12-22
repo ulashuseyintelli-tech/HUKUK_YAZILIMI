@@ -32,6 +32,7 @@ import { LookupModule } from "./modules/lookup/lookup.module";
 import { GroupModule } from "./modules/group/group.module";
 import { ReportModule } from "./modules/report/report.module";
 import { OfficeModule } from "./modules/office/office.module";
+import { OfficeLifecycleModule } from "./modules/office-lifecycle/office-lifecycle.module";
 import { PermissionDiagnosticsModule } from "./modules/permission-diagnostics/permission-diagnostics.module";
 import { OfficeApprovalModule } from "./modules/office-approval/office-approval.module";
 import { OfficeApprovalExecutorModule } from "./modules/office-approval/office-approval-executor.module";
@@ -198,6 +199,7 @@ function getConditionalImports(): Type<unknown>[] {
     GroupModule,
     ReportModule,
     OfficeModule,
+    OfficeLifecycleModule,
     PermissionDiagnosticsModule,
     OfficeApprovalModule,
     OfficeApprovalExecutorModule, // P4-5A: CHANGE_STATUS deferred executor (internal callable; route YOK; config-gated @Cron sweep VAR — default-OFF no-op; bkz. office-approval-executor-cron.service.ts)

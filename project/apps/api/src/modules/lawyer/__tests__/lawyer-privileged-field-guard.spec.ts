@@ -1,3 +1,4 @@
+import { OfficeApprovalService } from "../../office-approval/office-approval.service";
 /**
  * H2 — Yetki/rütbe alanları (lawyerRank, defaultPermissions, permissionsLocked,
  * canModifyOtherPermissions) write-path guard'ı.
@@ -34,7 +35,10 @@ const build = (opts: { self?: Record<string, unknown>; actorUser?: unknown } = {
     $transaction: jest.fn(async (cb: any) => cb(prisma)),
   };
   const audit: any = { log: jest.fn().mockResolvedValue(undefined), logInTransaction: jest.fn().mockResolvedValue(undefined) };
-  return { svc: new LawyerService(prisma, audit), prisma, audit };
+  // H2 sorgu sayısına yanıt projeksiyonundaki ayrı F01 okumasını katma.
+  const approval = new OfficeApprovalService(prisma, audit);
+  jest.spyOn(approval, "isF01ActorAuthorized").mockResolvedValue(false);
+  return { svc: new LawyerService(prisma, audit, approval), prisma, audit };
 };
 
 const ADMIN = { userId: "admin1", role: "ADMIN" };

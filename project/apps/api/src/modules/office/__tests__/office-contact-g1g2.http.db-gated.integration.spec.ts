@@ -71,7 +71,9 @@ dbDescribe('G1/G2 contacts and O-5 — real Nest DI, JWT, HTTP and disposable Po
     return false;
   };
   const closeAccount = async () => {
-    expect((await request(server()).delete(`/staff/${staffId}`).set(await headers(adminId))).status).toBe(200);
+    // F04 DELETE bütün ALLOW izinlerini sona erdirir. G1/G2 incelemesi için tarihsel kapalı hesap.
+    await db.user.update({ where: { id: actorId }, data: { isActive: false } });
+    await db.staffMember.update({ where: { id: staffId }, data: { isActive: false } });
     const re = await request(server()).post(`/staff/${staffId}/reactivate`).set(await headers(adminId)).send(REACTIVATE);
     expect(re.status).toBe(201);
     expect(re.body.data.linkedAccount).toEqual({ exists: true, isActive: false });
@@ -245,6 +247,49 @@ dbDescribe('G1/G2 contacts and O-5 — real Nest DI, JWT, HTTP and disposable Po
     });
     const done = await reopen({ reviewFingerprint: r.body.data.reviewFingerprint, keepGrantIds: [], keepContactGrantIds: [] });
     expect(done.status).toBe(500); expect(await state()).toEqual(before); expect(c.id).toBeTruthy();
+  });
+  it.each(['ADMIN', 'STAFF'] as const)('G1 %s waits for departure before locking the actor and rechecks access', async kind => {
+    const writerId = kind === 'ADMIN' ? adminId : actorId;
+    if (kind === 'ADMIN') {
+      await db.lawyer.create({ data: { tenantId, officeId, userId: adminId, lawyerRank: 'PARTNER', name: 'G1', surname: 'Test' } });
+    } else await grant();
+    const removeHeaders = await headers(adminId), patchHeaders = await headers(writerId);
+    const pending: Array<Promise<request.Response>> = [];
+    try {
+      await db.$transaction(async tx => {
+        const waiter = async (holder: number) => {
+          const until = Date.now() + 5000;
+          do {
+            const [row] = await tx.$queryRaw<Array<{ pid: number }>>`
+              SELECT pid FROM pg_locks WHERE NOT granted AND ${holder}::int = ANY(pg_blocking_pids(pid)) LIMIT 1`;
+            if (row) return row.pid;
+            await new Promise(resolve => setTimeout(resolve, 15));
+          } while (Date.now() < until);
+          throw new Error('Expected PostgreSQL lock wait was not observed');
+        };
+        // The DELETE holds Office and waits at Tenant. Its actor and target are still unlocked.
+        const [gate] = await tx.$queryRaw<Array<{ pid: number }>>`
+          SELECT pg_backend_pid() AS pid FROM "Tenant" WHERE id = ${tenantId} FOR NO KEY UPDATE`;
+        pending.push(request(server()).delete(`/staff/${staffId}`).set(removeHeaders).then(r => r));
+        const departure = await waiter(gate.pid);
+        pending.push(request(server()).patch('/office-contact/office').set(patchHeaders).send({ phone: 'after-wait' }).then(r => r));
+        await waiter(departure);
+        // No holder can be waiting on Office with a prior card or account lock.
+        const cards = kind === 'ADMIN'
+          ? await tx.$queryRaw`SELECT id FROM "Lawyer" WHERE "tenantId" = ${tenantId} AND "userId" = ${writerId} FOR UPDATE SKIP LOCKED`
+          : await tx.$queryRaw`SELECT id FROM "StaffMember" WHERE "tenantId" = ${tenantId} AND id = ${staffId} FOR UPDATE SKIP LOCKED`;
+        expect(cards).toHaveLength(1);
+        expect(await tx.$queryRaw`SELECT id FROM "User" WHERE "tenantId" = ${tenantId} AND id = ${writerId} FOR UPDATE SKIP LOCKED`)
+          .toHaveLength(1);
+      }, { timeout: 15000 });
+    } finally { await Promise.allSettled(pending); }
+    const [removed, edited] = await Promise.all(pending);
+    expect(removed.status).toBe(200);
+    expect(edited.status).toBe(kind === 'ADMIN' ? 200 : 403);
+    expect((await db.user.findUniqueOrThrow({ where: { tenantId, id: actorId } })).isActive).toBe(false);
+    expect((await db.office.findUniqueOrThrow({ where: { tenantId } })).phone).toBe(kind === 'ADMIN' ? 'after-wait' : null);
+    expect(await db.auditLog.count({ where: { tenantId, entityType: 'OFFICE', action: 'UPDATE', userId: writerId } }))
+      .toBe(kind === 'ADMIN' ? 1 : 0);
   });
   it('rechecks a revoked G1 after an observed real User-row lock wait', async () => {
     const g = await grant(); const h = await headers();

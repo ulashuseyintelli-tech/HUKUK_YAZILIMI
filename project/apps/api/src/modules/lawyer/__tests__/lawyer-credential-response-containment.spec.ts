@@ -15,6 +15,12 @@ import {
   withPublicLawyers,
 } from '../lawyer-public-projection';
 
+// Dağıtım iptalinin kendisi PG16 yaşam döngüsü testindedir. Yerel fixture'da kiracı kilidini koru.
+jest.mock('../../task/assignment-pool-lifecycle', () => ({
+  revokeDistributionAccessInTx: (tx: unknown, input: { tenantId: string }) =>
+    jest.requireActual('../../person-availability/manager-continuity').lockManagerScopeInTx(tx, input.tenantId),
+}));
+
 const TENANT = 't1';
 const audit: any = { log: jest.fn(), logInTransaction: jest.fn() };
 
@@ -155,6 +161,8 @@ const buildLawyerSvc = (rows: any[], withF01 = false) => {
               create: (args: any) => prisma.lawyer.create(args),
             },
             user: { findFirst: jest.fn().mockResolvedValue({ role: 'USER' }), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+            case: { findFirst: jest.fn().mockResolvedValue(null) },
+            auditLog: { findFirst: jest.fn().mockResolvedValue(null) },
             caseLawyer: { findMany: prisma.caseLawyer.findMany, update: jest.fn() },
           })
         : Promise.resolve([]),
