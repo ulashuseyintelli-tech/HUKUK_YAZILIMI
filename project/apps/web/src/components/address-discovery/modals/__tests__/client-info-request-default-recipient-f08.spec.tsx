@@ -218,4 +218,74 @@ describe('Bilgi talebi penceresi — okuma yalnız gerektiğinde yapılır', () 
     render(<ClientInfoRequestModal open={false} onClose={() => undefined} caseId="case-1" clientId="client-1" clientEmail={FLAT} />);
     expect(readDefault).not.toHaveBeenCalled();
   });
+  describe('yeniden açılış ve bağlam değişimi (pencere sökülmez)', () => {
+    const node = (open: boolean, clientId = 'client-1') => (
+      <ClientInfoRequestModal open={open} onClose={() => undefined} caseId="case-1" clientId={clientId}
+        clientEmail={FLAT} debtorId="debtor-1" debtorName="Sentetik Borçlu" />
+    );
+
+    it('her açılışta varsayılan yeniden okunur; önceki girişimde yazılan tek seferlik adres taşınmaz', async () => {
+      readDefault.mockResolvedValue({ emailTo: PRIMARY });
+      const view = render(node(true));
+      await waitFor(() => expect(recipient().value).toBe(PRIMARY));
+      fireEvent.change(recipient(), { target: { value: 'gecici@example.test' } });
+      view.rerender(node(false));
+      view.rerender(node(true));
+      await waitFor(() => expect(recipient().value).toBe(PRIMARY));
+      expect(readDefault).toHaveBeenCalledTimes(2);
+      expect(note().getAttribute('data-recipient-state')).toBe('loaded');
+    });
+
+    it('yeniden açılışta taze okuma bitmeden gönderim kapalıdır ve alan boştur', async () => {
+      readDefault.mockResolvedValueOnce({ emailTo: PRIMARY });
+      const view = render(node(true));
+      await waitFor(() => expect(recipient().value).toBe(PRIMARY));
+      let release: (value: { emailTo: string }) => void = () => undefined;
+      readDefault.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+      view.rerender(node(false));
+      view.rerender(node(true));
+      expect(recipient().value).toBe('');
+      expect(sendButton().disabled).toBe(true);
+      release({ emailTo: 'yeni@example.test' });
+      await waitFor(() => expect(recipient().value).toBe('yeni@example.test'));
+      expect(sendButton().disabled).toBe(false);
+    });
+
+    it('önceki açılışın ret notu bayat kalmaz: yeniden açılışta okuma tekrarlanır', async () => {
+      readDefault.mockRejectedValueOnce({ status: 403 });
+      const view = render(node(true));
+      await waitFor(() => expect(note().getAttribute('data-recipient-state')).toBe('denied'));
+      fireEvent.change(recipient(), { target: { value: 'elle@example.test' } });
+      readDefault.mockResolvedValueOnce({ emailTo: PRIMARY });
+      view.rerender(node(false));
+      view.rerender(node(true));
+      await waitFor(() => expect(note().getAttribute('data-recipient-state')).toBe('loaded'));
+      expect(recipient().value).toBe(PRIMARY);
+    });
+
+    it('kapanmış pencereye geç gelen eski yanıt yazılmaz', async () => {
+      let release: (value: { emailTo: string }) => void = () => undefined;
+      readDefault.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+      const view = render(node(true));
+      view.rerender(node(false));
+      readDefault.mockResolvedValueOnce({ emailTo: PRIMARY });
+      view.rerender(node(true));
+      await waitFor(() => expect(recipient().value).toBe(PRIMARY));
+      release({ emailTo: 'bayat@example.test' });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(recipient().value).toBe(PRIMARY);
+    });
+
+    it('müvekkil değişince önceki müvekkilin adresi ve elle yazılan değer taşınmaz', async () => {
+      readDefault.mockImplementation(async (_caseId: string, clientId: string) => ({
+        emailTo: clientId === 'client-1' ? PRIMARY : 'ikinci@example.test',
+      }));
+      const view = render(node(true, 'client-1'));
+      await waitFor(() => expect(recipient().value).toBe(PRIMARY));
+      fireEvent.change(recipient(), { target: { value: 'elle@example.test' } });
+      view.rerender(node(true, 'client-2'));
+      await waitFor(() => expect(recipient().value).toBe('ikinci@example.test'));
+      expect(readDefault).toHaveBeenLastCalledWith('case-1', 'client-2');
+    });
+  });
 });
