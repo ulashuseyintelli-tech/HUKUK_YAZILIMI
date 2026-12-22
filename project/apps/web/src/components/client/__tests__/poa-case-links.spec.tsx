@@ -55,7 +55,7 @@ describe('POA Case links — bounded authorized subset and single-case changes',
   });
 
   it('rejects a malformed list instead of treating missing data as an empty authorized result', async () => {
-    mocked.getPoaCaseLinks.mockResolvedValueOnce({ data: [], poaUpdatedAt: stamp } as PoaCaseLinksResult);
+    mocked.getPoaCaseLinks.mockResolvedValueOnce({ data: [], poaUpdatedAt: stamp } as unknown as PoaCaseLinksResult);
     open(); await screen.findByRole('alert');
     expect(screen.queryByText('Bu görünümde dosya bağlantısı bulunmuyor.')).toBeNull();
   });
