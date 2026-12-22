@@ -111,6 +111,37 @@ describe("ClientService.findAll — aktif vekalet include (FIX B)", () => {
     const arg = prisma.client.findMany.mock.calls[0][0];
     expect(arg.where).toEqual({ tenantId: "t1", isActive: true });
     expect(arg.include.powerOfAttorneys).toEqual({ where: { isActive: true }, orderBy: { createdAt: "desc" } });
-    expect(arg.include._count).toEqual({ select: { cases: true } });
+    // F06 R03 PR-6 (CL-R06): ilişki sayımı (`_count.cases` = yalnız Case.clientId) include'dan kalktı; sayı üyelik
+    // kuralıyla ayrı sorgudan gelir (aşağıdaki test). Boş listede sayım sorgusu yapılmaz.
+    expect(arg.include._count).toBeUndefined();
+  });
+
+  it("_count.cases üyelik kuralıyla tek sayım sorgusundan gelir: büro ve rol listesi parametre, kimlikler tek dizi, yanıt biçimi aynı", async () => {
+    const prisma: any = {
+      client: { findMany: jest.fn().mockResolvedValue([{ id: "c1", name: "Sentetik" }, { id: "c2", name: "Sentetik 2" }]) },
+      $queryRaw: jest.fn().mockResolvedValue([{ clientId: "c1", count: 3 }]),
+    };
+    const svc = new ClientService(prisma, { logInTransaction: jest.fn() } as any, {} as any);
+
+    const rows = await svc.findAll("t1");
+
+    expect(rows).toEqual([
+      { id: "c1", name: "Sentetik", _count: { cases: 3 } },
+      { id: "c2", name: "Sentetik 2", _count: { cases: 0 } },
+    ]);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    const query = prisma.$queryRaw.mock.calls[0][0];
+    expect(query.values).toEqual(["t1", ["c1", "c2"], "t1", ["c1", "c2"], "ALACAKLI", "ORTAK_ALACAKLI"]);
+    expect(query.sql).toContain('c."clientId" IS DISTINCT FROM cc."clientId"');
+  });
+
+  it("arama yolu da aynı sayım sorgusunu kullanır; boş sonuçta sayım sorgusu yapılmaz", async () => {
+    const prisma: any = { client: { findMany: jest.fn().mockResolvedValue([{ id: "c9" }]) }, $queryRaw: jest.fn().mockResolvedValue([{ clientId: "c9", count: 1 }]) };
+    const svc = new ClientService(prisma, { logInTransaction: jest.fn() } as any, {} as any);
+    expect(await svc.search("t1", "sentetik")).toEqual([{ id: "c9", _count: { cases: 1 } }]);
+    expect(prisma.$queryRaw.mock.calls[0][0].values.slice(0, 2)).toEqual(["t1", ["c9"]]);
+    prisma.client.findMany.mockResolvedValue([]);
+    expect(await svc.search("t1", "yok")).toEqual([]);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
   });
 });

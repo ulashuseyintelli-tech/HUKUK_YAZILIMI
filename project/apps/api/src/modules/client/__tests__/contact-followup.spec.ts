@@ -43,11 +43,16 @@ describe('KI-168 ClientService safe logging', () => {
     expect(log).not.toHaveBeenCalled();
   });
 
-  it('logs only the list count and tenant identifier, returning the original rows unchanged', async () => {
+  it('logs only the list count and tenant identifier; row fields are returned unchanged with the rule-based _count.cases', async () => {
     const log = jest.spyOn(Logger.prototype, 'debug').mockImplementation(() => undefined);
     const rows = [{ id: 'client-id', displayName: 'Private Person', email: 'private@example.test', phone: '05559998877' }];
-    const svc = new ClientService({ client: { findMany: jest.fn().mockResolvedValue(rows) } } as any, {} as any, {} as any);
-    await expect(svc.findAll('tenant-id')).resolves.toBe(rows);
+    // F06 R03 PR-6 (CL-R06): `_count.cases` artık üyelik kuralıyla tek sayım sorgusundan gelir; satır alanları DEĞİŞMEZ.
+    const queryRaw = jest.fn().mockResolvedValue([{ clientId: 'client-id', count: 2 }]);
+    const svc = new ClientService({ client: { findMany: jest.fn().mockResolvedValue(rows) }, $queryRaw: queryRaw } as any, {} as any, {} as any);
+    await expect(svc.findAll('tenant-id')).resolves.toEqual([{ ...rows[0], _count: { cases: 2 } }]);
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(queryRaw.mock.calls[0][0].values).toEqual(['tenant-id', ['client-id'], 'tenant-id', ['client-id'], 'ALACAKLI', 'ORTAK_ALACAKLI']);
+    expect(rows).toEqual([{ id: 'client-id', displayName: 'Private Person', email: 'private@example.test', phone: '05559998877' }]);
     expect(log).toHaveBeenCalledWith('CLIENT_LIST count=1 tenantId=tenant-id');
     expect(JSON.stringify(log.mock.calls)).not.toContain('Private Person');
     expect(JSON.stringify(log.mock.calls)).not.toContain('private@example.test');

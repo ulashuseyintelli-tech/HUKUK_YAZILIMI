@@ -14,6 +14,7 @@ import {
 import { CreateClientWorkspaceIntakeLinkDto } from '../client-intake-link/dto/client-intake-link.dto';
 import { buildClientMutationActor, CLIENT_DOCUMENT_REQUEST_CODES, CLIENT_TEMPLATE_NOTIFICATION_CODES, ClientService, type ClientDocumentRequestCode, type ClientTemplateNotificationCode } from './client.service';
 import { CreateClientDto, UpdateClientDto } from './dto/create-client.dto';
+import { ClientCasesReadService } from './client-cases-read.service';
 
 /** C0-a: actor compile-time shape â€” req.user JWT validate'ten gelen User; id+tenantId auth context. */
 interface AuthRequest {
@@ -53,6 +54,9 @@ export class ClientController {
     // bağımlılık runWorkspaceCommand'daki fail-closed guard'a takılır (sessiz izin YOK).
     @Optional() private officeApproval?: OfficeApprovalService,
     @Optional() private audit?: AuditService,
+    // F06 R03 PR-6: müvekkilin dosyaları okuması. `@Optional()` yalnız bu servisi sağlamayan test bağlamları
+    // içindir; eksikse uç fail-closed hata verir (aşağıda), sessizce boş liste dönmez.
+    @Optional() private clientCasesRead?: ClientCasesReadService,
   ) {}
 
   /**
@@ -153,6 +157,25 @@ export class ClientController {
     @Param('clientId') clientId: string,
   ) {
     return this.clientService.getOperatingSnapshot(clientId, req.user.tenantId, req.user.id);
+  }
+
+  /**
+   * F06 R03 PR-6 (owner kararı CL-R06) — müvekkilin dosyaları: `Case.clientId` YA DA alacaklı / ortak alacaklı
+   * `CaseClient`. Yetki diğer müvekkil okuma uçlarıyla aynıdır (müvekkil nesne kapsamı); dönen dosyalar ayrıca
+   * dosya görünüm kapsamıyla daraltılır. `:id` rotasından ÖNCE tanımlı kalmalıdır.
+   *
+   * @remarks Çağrıldığı yerler:
+   * - Müvekkil çalışma alanı (client-profile.tsx: Dosyalar sekmesi, "Dosya" kartı) → api.getClientCases (tek tüketici)
+   */
+  @Get(':clientId/cases')
+  async clientCases(
+    @Request() req: any,
+    @Param('clientId') clientId: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    if (!this.clientCasesRead) throw new Error('Client cases read service is not configured');
+    return this.clientCasesRead.listClientCases(clientId, req.user.tenantId, req.user.id, { page, limit });
   }
 
   // Client Workspace POA reminder manual typed command

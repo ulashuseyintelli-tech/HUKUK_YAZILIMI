@@ -433,6 +433,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /clients/:clientId/timeline", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
     ["GET /clients/:clientId/action-catalog", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
     ["GET /clients/:clientId/operating-snapshot", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
+    ["GET /clients/:clientId/cases", "KAPILI_ICERDE", "client/client-cases-read.service.ts::listClientCases"],
     ["POST /clients/:clientId/poa-reminders/send", "YAZIM", ""],
     ["POST /clients/:clientId/template-notifications/send", "YAZIM", ""],
     ["POST /clients/:clientId/document-requests/send", "YAZIM", ""],
