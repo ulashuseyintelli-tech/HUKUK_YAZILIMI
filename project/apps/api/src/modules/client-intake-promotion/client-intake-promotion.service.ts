@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException, Logger } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import type { Prisma } from '@prisma/client';
-import { CLIENT_INTAKE_WRITE_TX, lockClientIntakeFieldSubmission, lockClientIntakeSubmission } from '../../common/client-intake-submission-lock';
+import { CLIENT_INTAKE_WRITE_TX, assertIntakeClientActive, lockClientIntakeFieldSubmission, lockClientIntakeSubmission } from '../../common/client-intake-submission-lock';
 import { computeClientIntakeSubmissionStatus } from '../../common/client-intake-submission-status';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
@@ -122,12 +122,13 @@ export class ClientIntakePromotionService {
 
       const sub = await tx.clientIntakeSubmission.findFirst({
         where: { id: submissionId, tenantId },
-        select: { id: true, status: true, caseId: true },
+        select: { id: true, status: true, caseId: true, clientId: true },
       });
       if (!sub) throw new NotFoundException('Gönderim bulunamadı');
 
       // I1A: promote yetkisi — herhangi bir yazmadan/detaydan ÖNCE.
       await this.assertCanManagePromotion(userId, tenantId, tx);
+      await assertIntakeClientActive(tx, tenantId, sub.clientId);
 
       if (
         sub.status !== ClientIntakeSubmissionStatus.IN_REVIEW &&
@@ -230,13 +231,14 @@ export class ClientIntakePromotionService {
         where: { id: fieldId, submission: { tenantId } },
         select: {
           id: true, category: true, value: true, reviewStatus: true, promotedRefId: true,
-          submission: { select: { id: true, status: true, caseId: true } },
+          submission: { select: { id: true, status: true, caseId: true, clientId: true } },
         },
       });
       if (!field) throw new NotFoundException('Alan bulunamadı');
 
       // I1A: promote yetkisi — herhangi bir yazmadan/detaydan ÖNCE.
       await this.assertCanManagePromotion(userId, tenantId, tx);
+      await assertIntakeClientActive(tx, tenantId, field.submission.clientId);
 
       if (field.category !== 'ADDRESS') throw new BadRequestException('Yalnız ADDRESS alanı bu uçtan promote edilir');
       if (field.reviewStatus !== ClientIntakeFieldReviewStatus.APPROVED) throw new BadRequestException('Yalnız onaylı (APPROVED) alan promote edilir');
@@ -328,13 +330,14 @@ export class ClientIntakePromotionService {
         where: { id: fieldId, submission: { tenantId } },
         select: {
           id: true, category: true, label: true, value: true, reviewStatus: true, promotedRefId: true,
-          submission: { select: { id: true, status: true, caseId: true } },
+          submission: { select: { id: true, status: true, caseId: true, clientId: true } },
         },
       });
       if (!field) throw new NotFoundException('Alan bulunamadı');
 
       // I1A: promote yetkisi — herhangi bir yazmadan/detaydan ÖNCE.
       await this.assertCanManagePromotion(userId, tenantId, tx);
+      await assertIntakeClientActive(tx, tenantId, field.submission.clientId);
 
       // SOFT_TO_INTEL kapsamındaki 8 kategori (soft-6 + ASSET/CONTACT). ADDRESS bu uçtan promote EDİLMEZ.
       const intelCategory = SOFT_TO_INTEL[field.category];

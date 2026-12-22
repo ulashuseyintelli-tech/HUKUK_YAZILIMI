@@ -7,6 +7,7 @@ import { ExpenseViewService } from './expense-view.service';
 import { ExpenseCalculatorService } from './expense-calculator.service';
 import { AuthGuard } from '@nestjs/passport';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import { ExpenseRequestStatus } from '@prisma/client';
 import { Request } from 'express';
 // CPE Integration - Phase 3
@@ -21,7 +22,7 @@ interface AuthRequest extends Request {
 }
 
 @Controller('expense-requests')
-@UseGuards(AuthGuard('jwt'), ViewerWriteDenyGuard, CpeRequiredGuard)
+@UseGuards(AuthGuard('jwt'), F03ReadGuard, ViewerWriteDenyGuard, CpeRequiredGuard)
 export class ExpenseRequestController {
   constructor(
     private readonly service: ExpenseRequestService,

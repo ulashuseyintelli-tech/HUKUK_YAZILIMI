@@ -418,6 +418,16 @@ export class ExpenseRequestService {
         });
       }
 
+      // FINAL-R01 A-05: açılış / aşama setleriyle aynı denetim satırı; tekrar (idempotent replay) bu gövdeye girmez.
+      await tx.expenseAuditLog.create({
+        data: {
+          expenseRequestId: created.id,
+          action: 'CREATED',
+          details: { source: 'MANUAL', itemCount: normalizedItems.length, totalAmount },
+          userId,
+        },
+      });
+
       await this.writeExpenseRequestRecordedJournal(tx, tenantId, userId, created as JournalableExpenseRequestRow);
       if (dto.paidByLawyer) {
         await this.caseBalanceService.credit(tenantId, dto.caseId, {
@@ -536,6 +546,16 @@ export class ExpenseRequestService {
         include: {
           case: { select: { id: true, fileNumber: true, executionFileNumber: true } },
           client: { select: { id: true, name: true, displayName: true } },
+        },
+      });
+
+      // FINAL-R01 A-05: açılış / aşama setleriyle aynı denetim satırı; tekrar (idempotent replay) bu gövdeye girmez.
+      await tx.expenseAuditLog.create({
+        data: {
+          expenseRequestId: created.id,
+          action: 'CREATED',
+          details: { source: 'PACKAGE', packageCode: dto.packageCode, itemCount: dto.items.length, totalAmount },
+          userId,
         },
       });
 

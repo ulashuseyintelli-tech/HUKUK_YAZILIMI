@@ -25,6 +25,7 @@ import { HistoricalCaseImportDto } from "./dto/historical-case-import.dto";
 import { isCaseHistoricalImportEnabled } from "./historical-import/case-historical-import";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
+import { F03ReadGuard } from "../../common/f03-read.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
 import { CaseViewScoped } from "./case-view-scope.guard";
 import { OcrService } from "../ocr/ocr.service";
@@ -46,7 +47,7 @@ import {
 } from "../collection/receipt-object-scope-authorization.service";
 
 @Controller("cases")
-@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
+@UseGuards(JwtAuthGuard, F03ReadGuard, ViewerWriteDenyGuard)
 export class CaseController {
   constructor(
     private caseService: CaseService,

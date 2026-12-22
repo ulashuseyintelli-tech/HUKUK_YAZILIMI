@@ -247,6 +247,49 @@ dbDescribe('Client intake source transitions — independent PostgreSQL pools', 
     expect(new Set(s.fields.map(f => f.promotedRefId)).size).toBe(2);
   });
 
+  it.each(['single', 'bulk', 'address'] as const)('FINAL-R01 S09-B1: %s promotion for a passive client is a 404 and writes nothing', async kind => {
+    if (kind === 'address') await a.clientIntakeField.update({ where: { id: fields[0] }, data: { category: 'ADDRESS' } });
+    await a.client.update({ where: { id: clientId }, data: { isActive: false } });
+    const before = await state();
+    const { promote } = services(a);
+    const operation = kind === 'single' ? promote.promoteSoftField(tenantId, fields[0], userId, debtorId)
+      : kind === 'bulk' ? promote.promote(tenantId, submissionId, userId, debtorId)
+        : promote.promoteAddress(tenantId, fields[0], userId, { debtorId, street: 'Synthetic 1', city: 'Test' });
+    await expect(operation).rejects.toMatchObject({ status: 404 });
+    expect(await state()).toEqual(before);
+  });
+
+  it('FINAL-R01 S09-B1: a promotion that waits for a concurrent deactivation observes it', async () => {
+    const before = await state();
+    const updated = deferred();
+    const release = deferred();
+    const deactivation = b.$transaction(async tx => {
+      await tx.client.update({ where: { id: clientId }, data: { isActive: false } });
+      updated.resolve();
+      await release.promise;
+    }, { timeout: 30_000 });
+    await updated.promise;
+    const promotion = services(a).promote.promoteSoftField(tenantId, fields[0], userId, debtorId)
+      .then(() => 'fulfilled', (error: { status?: number }) => error.status);
+    try {
+      const deadline = Date.now() + 4_000;
+      let waiting = 0;
+      while (!waiting && Date.now() < deadline) {
+        const rows = await b.$queryRaw<Array<{ n: number }>>`
+          SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%"Client"%FOR SHARE%'`;
+        waiting = rows[0].n;
+        if (!waiting) await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      expect(waiting).toBe(1);
+    } finally {
+      release.resolve();
+      await deactivation;
+    }
+    expect(await promotion).toBe(404);
+    expect(await state()).toEqual(before);
+  });
+
   it('foreign source identifiers and an ineligible actor leave all records unchanged', async () => {
     const before = await state();
     const s = services(a);

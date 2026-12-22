@@ -289,6 +289,9 @@ describe('OWN-29-C OfficeApprovalDomainSyncService financial case close', () => 
         reason: 'tam ödeme',
         changedById: 'approver-u',
         automationWasEnabled: false,
+        // FINAL-R01 A-10: kapanış satırı, onu yürüten onay talebine bağlıdır.
+        approvalRequestId: 'financial-close-appr-1',
+        approvalAttempt: 0,
       },
     });
     expect(db.decisionLog.create).toHaveBeenCalledWith({

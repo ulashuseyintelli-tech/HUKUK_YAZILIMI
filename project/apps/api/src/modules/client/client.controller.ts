@@ -2,6 +2,7 @@ import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards, Request, Qu
 import { ArrayNotEmpty, IsArray, IsIn, IsOptional, IsString } from 'class-validator';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { ClientIntakeLinkService } from '../client-intake-link/client-intake-link.service';
@@ -179,6 +180,7 @@ export class ClientController {
   }
 
   // Client Workspace POA reminder manual typed command
+  @UseGuards(F03ReadGuard) // kısıtlı profilde bu ilişkiler salt okunur (müvekkil kartı yazımı etkilenmez)
   @Post(':clientId/poa-reminders/send')
   async sendPoaReminder(
     @Request() req: AuthRequest,
@@ -195,6 +197,7 @@ export class ClientController {
   }
 
   // Client Workspace template notification manual typed command
+  @UseGuards(F03ReadGuard) // kısıtlı profilde bu ilişkiler salt okunur (müvekkil kartı yazımı etkilenmez)
   @Post(':clientId/template-notifications/send')
   async sendTemplateNotification(
     @Request() req: AuthRequest,
@@ -221,6 +224,7 @@ export class ClientController {
   }
 
   // Client Workspace document request manual typed command
+  @UseGuards(F03ReadGuard) // kısıtlı profilde bu ilişkiler salt okunur (müvekkil kartı yazımı etkilenmez)
   @Post(':clientId/document-requests/send')
   async sendDocumentRequest(
     @Request() req: AuthRequest,
@@ -246,6 +250,7 @@ export class ClientController {
     return { data: result };
   }
   // Client Workspace intake link create command (create-only; dispatch yok)
+  @UseGuards(F03ReadGuard) // kısıtlı profilde bu ilişkiler salt okunur (müvekkil kartı yazımı etkilenmez)
   @Post(':clientId/cases/:caseId/intake-links')
   async createIntakeLink(
     @Request() req: AuthRequest,
@@ -272,6 +277,7 @@ export class ClientController {
   }
 
   // Client Workspace intake link create-and-deliver typed command (raw URL response yok)
+  @UseGuards(F03ReadGuard) // kısıtlı profilde bu ilişkiler salt okunur (müvekkil kartı yazımı etkilenmez)
   @Post(':clientId/cases/:caseId/intake-links/create-and-deliver')
   async createAndDeliverIntakeLink(
     @Request() req: AuthRequest,
@@ -302,6 +308,7 @@ export class ClientController {
 
 
   // Client Workspace POA file upload safe endpoint (client-scoped response; raw filePath yok)
+  @UseGuards(F03ReadGuard) // kısıtlı profilde bu ilişkiler salt okunur (müvekkil kartı yazımı etkilenmez)
   @Post(':clientId/poas/:poaId/file')
   @UseInterceptors(FileInterceptor('file'))
   async uploadPoaFile(
