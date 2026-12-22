@@ -437,12 +437,17 @@ describe('FINAL-R01 K-02 — avukat: başka yöneticinin varsayılan yetki deği
 });
 
 describe('FINAL-R01 K2-01 — avukat listesinin hiç taşımadığı alan yazılırken araya giren değişiklik ezilmez', () => {
+  const UNSEEN = [
+    ['TCKN', 'tckn', '10000000146', '10000000078'], ['Vergi No', 'vergiNo', '1111111111', '2222222222'],
+    ['Banka', 'bankName', 'DIGER BANKA', 'BU OTURUM BANKASI'], ['Şube', 'branchName', 'DIGER SUBE', 'BU OTURUM SUBESI'],
+    ['IBAN', 'iban', 'TR330006100519786457841326', 'TR320010009999901234567890'],
+  ] as const;
   /** Gerçek GET /office izdüşümü bu alanları taşımaz; taklit sunucu da listeden çıkarır. */
   const hideFromList = () => {
     const base = mocked.get.getMockImplementation() as (url: string) => Promise<unknown>;
     mocked.get.mockImplementation(async (url: string) => {
       const res = (await base(url)) as { data: { lawyers?: Row[] } };
-      if (url === '/office') for (const row of res.data.lawyers ?? []) delete row.bankName;
+      if (url === '/office') for (const row of res.data.lawyers ?? []) for (const [, field] of UNSEEN) delete row[field];
       return res;
     });
   };
@@ -452,19 +457,49 @@ describe('FINAL-R01 K2-01 — avukat listesinin hiç taşımadığı alan yazıl
     await waitFor(() => expect(saveButton().disabled).toBe(false));
   };
 
-  it('başka yöneticinin yazdığı banka adı korunur: banka yazan kayıt açılış sürümüyle gider ve 409 alır', async () => {
+  it.each(UNSEEN)('%s: başka yöneticinin yazdığı değer korunur; bu alanı yazan kayıt açılış sürümüyle gider ve 409 alır', async (label, field, other, mine) => {
     hideFromList();
     await renderSection('lawyers');
     await openEdit('lawyers');
     const versionAtOpen = rowOf('lawyers', 'l1').updatedAt;
-    otherAdminWrites('lawyers', 'l1', { bankName: 'DIGER BANKA' });
+    otherAdminWrites('lawyers', 'l1', { [field]: other });
     await inviteThenWait();
 
-    fireEvent.change(fieldInput('Banka'), { target: { value: 'BU OTURUM BANKASI' } });
+    fireEvent.change(fieldInput(label), { target: { value: mine } });
     fireEvent.click(saveButton());
     expect((await panel().findByRole('alert')).textContent).toMatch(KINDS.lawyers.notice);
     expect(cardPuts()).toEqual([[KINDS.lawyers.putUrl('l1'), expect.objectContaining({ expectedUpdatedAt: versionAtOpen })]]);
-    expect(rowOf('lawyers', 'l1').bankName).toBe('DIGER BANKA');
+    expect(rowOf('lawyers', 'l1')[field]).toBe(other);
+  });
+
+  it('davet + davet iptali (iki pencere içi yazım) sonrasında da banka yazan kayıt İLK açılış sürümünü gönderir', async () => {
+    hideFromList();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await renderSection('lawyers');
+    await openEdit('lawyers');
+    const versionAtOpen = rowOf('lawyers', 'l1').updatedAt;
+    await inviteThenWait();
+    fireEvent.click(await panel().findByRole('button', { name: /İptal Et/ }));
+    await panel().findByText('İptal edildi');
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
+    fireEvent.change(fieldInput('Banka'), { target: { value: 'BU OTURUM BANKASI' } });
+    fireEvent.click(saveButton());
+    await panel().findByRole('alert');
+    expect(cardPuts()).toEqual([[KINDS.lawyers.putUrl('l1'), expect.objectContaining({ expectedUpdatedAt: versionAtOpen })]]);
+  });
+
+  it('varsayılan yetki durumu okunamıyorsa sürüm alınmaz: başka yöneticinin yetki değişikliği uyarısız ezilmez', async () => {
+    server.permissionStatuses = [];
+    await renderSection('lawyers');
+    await openEdit('lawyers');
+    const versionAtOpen = rowOf('lawyers', 'l1').updatedAt;
+    otherAdminWrites('lawyers', 'l1', {});
+    await inviteThenWait();
+    fireEvent.change(phoneInput(), { target: { value: TYPED_PHONE } });
+    fireEvent.click(saveButton());
+    await panel().findByRole('alert');
+    expect(cardPuts()).toEqual([[KINDS.lawyers.putUrl('l1'), expect.objectContaining({ expectedUpdatedAt: versionAtOpen })]]);
+    expect(rowOf('lawyers', 'l1').phone).toBe(OPEN_PHONE);
   });
 
   it('taşınmayan alan yazılmıyorsa kendi davetinden sonraki kayıt yeni sürümle geçer', async () => {
@@ -493,6 +528,10 @@ describe('FINAL-R01 K2-02 — personel sıralaması bitmeden ikinci sürükleme 
     const orderPuts = () => mocked.put.mock.calls.filter(([url]) => url === k.orderUrl).length;
     const editButton = () => within(listRow('staff', 'Birinci')).getByTitle('Düzenle') as HTMLButtonElement;
     expect(editButton().disabled).toBe(true);
+    const cardOpeners = Array.from(document.querySelectorAll('button')).filter((item) =>
+      item.textContent?.includes('Birinci Personel') && !item.closest('[role="dialog"]') && !item.getAttribute('aria-label'));
+    expect(cardOpeners.length).toBeGreaterThan(0);
+    expect(cardOpeners.every((item) => item.disabled)).toBe(true); // özet listesindeki kart satırı da kapalıdır
     drop('İkinci', 's1', '1');
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(orderPuts()).toBe(1);

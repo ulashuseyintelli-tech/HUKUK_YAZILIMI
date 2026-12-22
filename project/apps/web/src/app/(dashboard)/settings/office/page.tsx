@@ -887,7 +887,10 @@ function OfficeSettingsInner() {
       } else {
         const read = await loadOffice();
         fresh = read?.lawyers.find((l) => l.id === id);
-        freshForm = lawyerFormFrom(fresh, read?.permissionStatuses?.get(id) ?? null);
+        // Varsayılan yetki durumu okunamadıysa form iki kez aynı yedeği üretir; değişiklik ANLAŞILAMAZ → sürüm alınmaz.
+        const status = read?.permissionStatuses?.get(id);
+        if (!status) return;
+        freshForm = lawyerFormFrom(fresh, status);
       }
       const version = cardVersion(fresh).expectedUpdatedAt;
       if (!version || JSON.stringify(freshForm) !== openedFormJson) return;
@@ -1454,7 +1457,7 @@ function OfficeSettingsInner() {
                 <div className="max-h-[300px] overflow-auto">
                   {readState.staff !== "ready" && <div className="px-4 py-6"><ReadNotice state={readState.staff} onRetry={() => retryRead("staff")} /></div>}
                   {readState.staff === "ready" && staffList.map((s) => { const rl = getStaffTypeLabel(s.staffType); return (
-                    <button key={s.id} onClick={() => { setEditingStaff(s); setShowStaffModal(true); }} className="w-full text-left flex items-center gap-2 px-4 py-2 border-b border-stone-100 hover:bg-indigo-50/40 transition">
+                    <button key={s.id} disabled={staffReordering} onClick={() => { setEditingStaff(s); setShowStaffModal(true); }} className="disabled:cursor-not-allowed w-full text-left flex items-center gap-2 px-4 py-2 border-b border-stone-100 hover:bg-indigo-50/40 transition">
                       <span className="text-[13px] font-medium text-gray-900 truncate flex-1">{s.firstName} {s.lastName}</span>
                       {leave.badge("STAFF", s.id)}
                       <span className={`text-[11px] font-medium rounded-full px-2 py-0.5 ${roleBadgeClass(rl)}`}>{rl}</span>
