@@ -6,10 +6,12 @@ import {
   IsBoolean,
   IsEnum,
   IsInt,
+  IsISO8601,
   IsNotEmpty,
   IsOptional,
   IsString,
   Matches,
+  ValidateIf,
 } from 'class-validator';
 import { StaffType } from '@prisma/client';
 
@@ -92,6 +94,11 @@ export class UpdateStaffDto extends StaffMutationPassthroughDto {
 
   // PR-U3 duplicate-handling kontratı: isim-benzerliği review onayı (persist edilmez).
   @IsOptional() @IsBoolean() confirmSimilarNameUpdate?: boolean;
+
+  // FINAL-R01 B14: formun açıldığı andaki kart sürümü (okunan `updatedAt`, ISO-8601). Verilirse kart kilit altında
+  // hâlâ o sürümde değilse 409 STAFF_REVIEW_STALE döner ve hiçbir alan yazılmaz. Persist edilmez. Alan verilmezse
+  // davranış eskisiyle birebir aynıdır; satır yankısındaki `updatedAt` (yukarıdaki passthrough) sürüm SAYILMAZ.
+  @ValidateIf((_object, value) => value !== undefined) @IsISO8601({ strict: true }) expectedUpdatedAt?: string;
 }
 
 /**

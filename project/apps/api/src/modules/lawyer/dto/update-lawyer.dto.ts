@@ -1,5 +1,5 @@
 import { BadRequestException, ValidationPipe } from '@nestjs/common';
-import { Allow, IsBoolean, IsEnum, IsInt, IsOptional, IsString, ValidateIf, validate } from 'class-validator';
+import { Allow, IsBoolean, IsEnum, IsISO8601, IsInt, IsOptional, IsString, ValidateIf, validate } from 'class-validator';
 import { LawyerRank, LawyerRole, Prisma } from '@prisma/client';
 
 /** PATCH keeps its existing contact/bank/delegation fields. isActive is echo-only. */
@@ -55,6 +55,10 @@ export class UpdateLawyerDto extends PatchLawyerDto {
 
   // Transient name-review acknowledgement, never persisted.
   @IsOptional() @IsBoolean() confirmSimilarNameUpdate?: boolean;
+
+  // FINAL-R01 B14: formun açıldığı andaki kart sürümü (okunan `updatedAt`, ISO-8601). Verilirse kart hâlâ o sürümde
+  // değilse 409 LAWYER_REVIEW_STALE döner ve hiçbir alan yazılmaz. Persist edilmez; verilmezse davranış değişmez.
+  @ValidateIf((_object, value) => value !== undefined) @IsISO8601({ strict: true }) expectedUpdatedAt?: string;
 }
 
 const validationException = new ValidationPipe().createExceptionFactory();

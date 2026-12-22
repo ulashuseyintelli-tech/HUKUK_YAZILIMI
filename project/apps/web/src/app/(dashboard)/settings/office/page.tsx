@@ -57,6 +57,18 @@ const bankAccountTitle = (acc: Pick<BankAccount, "bankName" | "iban">): string =
  */
 const hasBankAccountId = (acc: { id?: unknown }): boolean => typeof acc.id === "string" && acc.id.trim() !== "";
 const BANK_ROW_UNREADABLE_REASON = "Hesap kimliği okunamadı; bu satır düzenlenemez ve silinemez. Sayfayı yenileyip tekrar deneyin.";
+/**
+ * FINAL-R01 B14: düzenleme formunun açıldığı andaki kart sürümü (okunan satırın `updatedAt` metni). Kayıtta
+ * `expectedUpdatedAt` olarak gider; kart o andan sonra değiştiyse sunucu 409 döner ve hiçbir alan yazılmaz. Satırda
+ * sürüm yoksa alan hiç gönderilmez. Sürüm YALNIZ formun açıldığı satırdan okunur: 409 sonrası yenilenen listeden
+ * alınmaz, yoksa bayat form değerleri güncel sürümle gidip başka yöneticinin değişikliğini sessizce ezerdi.
+ */
+const cardVersion = (row: unknown): { expectedUpdatedAt?: string } => {
+  const value = (row as { updatedAt?: unknown } | null)?.updatedAt;
+  return typeof value === "string" && value ? { expectedUpdatedAt: value } : {};
+};
+const staleCardMessage = (card: "Avukat" | "Personel") =>
+  `${card} kartı siz formu açtıktan sonra değişti; kaydınız yazılmadı. Formu kapatıp güncel kartı listeden yeniden açın.`;
 interface Lawyer { 
   id: string; 
   name: string; 
@@ -265,6 +277,7 @@ function OfficeSettingsInner() {
   const [lawyerEditError, setLawyerEditError] = useState<{ id: string; message: string } | null>(null);
   const [bankActionError, setBankActionError] = useState<string | null>(null);
   const [staffActionError, setStaffActionError] = useState<string | null>(null);
+  const [staffEditError, setStaffEditError] = useState<{ id: string; message: string } | null>(null);
   const [lawyerStale, setLawyerStale] = useState<string | null>(null);
   const [bankStale, setBankStale] = useState<string | null>(null);
   const [staffStale, setStaffStale] = useState<string | null>(null);
@@ -770,7 +783,7 @@ function OfficeSettingsInner() {
       // Çözüm: boş/whitespace ise alanı body'den TAMAMEN ÇIKAR (mevcut değer korunur),
       // doluysa normalize edip (boşluksuz, büyük harf) gönder. Backend guard'ı DEĞİŞMEZ.
       const payload = sanitizeLawyerIbanPayload(data);
-      if (editingLawyer?.id) await api.put(`/lawyers/${editingLawyer.id}`, { ...payload, confirmSimilarNameUpdate });
+      if (editingLawyer?.id) await api.put(`/lawyers/${editingLawyer.id}`, { ...payload, confirmSimilarNameUpdate, ...cardVersion(editingLawyer) });
       else {
         const res = await api.post("/lawyers", payload);
         const body = (res as any)?.data?.data ?? (res as any)?.data;
@@ -782,6 +795,13 @@ function OfficeSettingsInner() {
       if (continuity) {
         setLawyerSimilar(null);
         setLawyerEditError({ id: editingLawyer.id, message: continuity });
+        return;
+      }
+      // FINAL-R01 B14: kart başka oturumda değişti. Açık formda uyar, listeyi yenile; form kapanmaz, istek yeniden gönderilmez.
+      if (editingLawyer && e?.body?.code === "LAWYER_REVIEW_STALE") {
+        setLawyerSimilar(null);
+        setLawyerEditError({ id: editingLawyer.id, message: staleCardMessage("Avukat") });
+        await loadOffice();
         return;
       }
       const lawyerReview = !editingLawyer && lawyerCreationReviewMessage(e);
@@ -1022,9 +1042,10 @@ function OfficeSettingsInner() {
   // update: confirmSimilarNameUpdate ("Benzerliğe rağmen güncelle").
   const submitStaff = async (data: any, opts: { forceCreate?: boolean; confirmSimilarNameUpdate?: boolean } = {}) => {
     if (writeBlocked("staff")) return;
+    setStaffEditError(null);
     setSaving(true);
     try {
-      if (editingStaff?.id) await api.put(`/staff/${editingStaff.id}`, { ...data, confirmSimilarNameUpdate: opts.confirmSimilarNameUpdate });
+      if (editingStaff?.id) await api.put(`/staff/${editingStaff.id}`, { ...data, confirmSimilarNameUpdate: opts.confirmSimilarNameUpdate, ...cardVersion(editingStaff) });
       else {
         const res = await api.post("/staff", { ...data, forceCreate: opts.forceCreate });
         const body = (res as any)?.data?.data ?? (res as any)?.data;
@@ -1032,6 +1053,13 @@ function OfficeSettingsInner() {
       }
       await loadStaff(); setShowStaffModal(false); setEditingStaff(null); setStaffSimilar(null); setStaffUpdateReview(null); showSaved();
     } catch (e: any) {
+      // FINAL-R01 B14: kart başka oturumda değişti. Açık formda uyar, listeyi yenile; form kapanmaz, istek yeniden gönderilmez.
+      if (editingStaff?.id && e?.body?.code === "STAFF_REVIEW_STALE") {
+        setStaffUpdateReview(null);
+        setStaffEditError({ id: editingStaff.id, message: staleCardMessage("Personel") });
+        await loadStaff();
+        return;
+      }
       // benzer-isim → review diyaloğu (otomatik kaydetme yok). create=3 buton, update=2 buton.
       if (e?.body?.code === "SIMILAR_NAME_REVIEW") {
         if (editingStaff?.id) setStaffUpdateReview({ candidates: e.body.candidates || [], data });
@@ -2149,7 +2177,7 @@ function OfficeSettingsInner() {
         </div>
       )}
       {showBankModal && <BankModal account={editingBank} onSave={handleSaveBankAccount} onClose={() => { setShowBankModal(false); setEditingBank(null); setBankActionError(null); }} saving={saving} errorMessage={bankActionError} />}
-      {showStaffModal && <StaffModal staff={editingStaff} onSave={handleSaveStaff} onClose={() => { setShowStaffModal(false); setEditingStaff(null); }} saving={saving} />}
+      {showStaffModal && <StaffModal staff={editingStaff} onSave={handleSaveStaff} onClose={() => { setShowStaffModal(false); setEditingStaff(null); setStaffEditError(null); }} saving={saving} errorMessage={staffEditError && staffEditError.id === editingStaff?.id ? staffEditError.message : null} />}
 
       {/* PR-S: benzer-isim review diyaloğu (kimliksiz personel, otomatik karar YOK) */}
       {staffSimilar && (
@@ -2576,7 +2604,7 @@ function BankModal({ account, onSave, onClose, saving, errorMessage }: { account
 
 
 // Personel Modal
-function StaffModal({ staff, onSave, onClose, saving }: { staff: any; onSave: (data: any) => void; onClose: () => void; saving: boolean }) {
+function StaffModal({ staff, onSave, onClose, saving, errorMessage = null }: { staff: any; onSave: (data: any) => void; onClose: () => void; saving: boolean; errorMessage?: string | null }) {
   const [form, setForm] = useState({
     firstName: staff?.firstName || "", lastName: staff?.lastName || "", tckn: staff?.tckn || "",
     email: staff?.email || "", phone: staff?.phone || "", staffType: staff?.staffType || "DIGER",
@@ -2600,7 +2628,7 @@ function StaffModal({ staff, onSave, onClose, saving }: { staff: any; onSave: (d
   };
 
   return (
-    <PersonModalFrame title={staff ? "Personel Düzenle" : "Yeni Personel"} widthClass="max-w-md" onSubmit={handleSubmit} onClose={onClose} saving={saving}>
+    <PersonModalFrame title={staff ? "Personel Düzenle" : "Yeni Personel"} widthClass="max-w-md" onSubmit={handleSubmit} onClose={onClose} saving={saving} errorMessage={errorMessage}>
           <div className="grid grid-cols-2 gap-2">
             <div><label>Ad *</label><input value={form.firstName} onChange={e => setForm({...form, firstName: e.target.value})} required className="w-full border rounded px-2 py-1" /></div>
             <div><label>Soyad *</label><input value={form.lastName} onChange={e => setForm({...form, lastName: e.target.value})} required className="w-full border rounded px-2 py-1" /></div>

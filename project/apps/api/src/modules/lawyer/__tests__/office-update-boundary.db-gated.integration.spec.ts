@@ -326,6 +326,108 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
     else expect((await prisma.staffMember.findUniqueOrThrow({ where: { id } })).canEditCase).toBe(false);
   });
 
+  // FINAL-R01 B14: düzenleme formu, açıldığı andaki kart sürümünü (`expectedUpdatedAt`) gönderir. Kart o andan sonra
+  // değiştiyse kayıt 409 ile reddedilir ve HİÇBİR alan yazılmaz; böylece bayat form başka yöneticinin değişikliğini
+  // sessizce geri alamaz. Alanı göndermeyen eski gövde birebir eskisi gibi çalışır.
+  describe('FINAL-R01 B14: bayat form başka yöneticinin değişikliğini ezemez (expectedUpdatedAt)', () => {
+    const kinds = ['lawyers', 'staff'] as const;
+    const staleCode = (kind: ProfileKind) => kind === 'lawyers' ? 'LAWYER_REVIEW_STALE' : 'STAFF_REVIEW_STALE';
+    const cardId = (kind: ProfileKind) => kind === 'lawyers' ? lawyerId : staffId;
+    const card = (kind: ProfileKind): Promise<{ updatedAt: Date; phone: string | null; email: string | null }> => kind === 'lawyers'
+      ? prisma.lawyer.findUniqueOrThrow({ where: { id: lawyerId } })
+      : prisma.staffMember.findUniqueOrThrow({ where: { id: staffId } });
+    const cardAudits = (kind: ProfileKind) => prisma.auditLog.count({ where: { tenantId: { in: tenantIds }, entityId: cardId(kind) } });
+
+    /** Formun açıldığı anda ekranın okuduğu kart sürümü: HTTP yanıtındaki `updatedAt` metni. */
+    async function openForm(kind: ProfileKind, actor: ActorName): Promise<string> {
+      const http = request(app.getHttpServer());
+      const response = await (kind === 'lawyers' ? http.get(`/api/lawyers/${lawyerId}`) : http.get('/api/staff'))
+        .set('Authorization', `Bearer ${token(actors[actor])}`).expect(200);
+      const row = kind === 'lawyers'
+        ? response.body
+        : (response.body.data as Array<{ id: string; updatedAt: string }>).find(item => item.id === staffId);
+      expect(row.updatedAt).toBe((await card(kind)).updatedAt.toISOString());
+      return row.updatedAt;
+    }
+
+    it.each(kinds)('%s: iki oturum — bayat form 409 alır ve hiçbir alan yazılmaz; güncel sürümle gönderim yazılır', async kind => {
+      const staleVersion = await openForm(kind, 'manager');
+      // İkinci yönetici aynı kartı açar, değiştirir ve kaydeder.
+      await update('put', kind, 'partner', { phone: 'second-session-phone', expectedUpdatedAt: await openForm(kind, 'partner') }).expect(200);
+      expect((await card(kind)).updatedAt.toISOString()).not.toBe(staleVersion);
+
+      // İlk yöneticinin formu hâlâ eski değerleri taşır. Yalnız iletişim alanı gönderse de reddedilir.
+      const before = await businessSnapshot();
+      const auditsBefore = await cardAudits(kind);
+      const refused = await update('put', kind, 'manager', {
+        phone: 'original-phone', email: 'stale-form@example.test', expectedUpdatedAt: staleVersion,
+      });
+      expect([refused.status, refused.body.code]).toEqual([409, staleCode(kind)]);
+      expect(await businessSnapshot()).toEqual(before);
+      expect(await cardAudits(kind)).toBe(auditsBefore);
+      expect(await card(kind)).toMatchObject({ phone: 'second-session-phone' });
+
+      // Liste yenilenip form güncel kartla yeniden açılınca kayıt yazılır; diğer yöneticinin değişikliği yerinde kalır.
+      await update('put', kind, 'manager', { email: 'fresh-form@example.test', expectedUpdatedAt: await openForm(kind, 'manager') }).expect(200);
+      expect(await card(kind)).toMatchObject({ phone: 'second-session-phone', email: 'fresh-form@example.test' });
+    });
+
+    it.each(kinds)('%s: eşzamanlı iki kayıt — kart okunduktan sonra araya giren yazım, bekleyen formu 409 yapar', async kind => {
+      const version = await openForm(kind, 'manager');
+      let arrived!: () => void;
+      let release!: () => void;
+      const read = new Promise<void>(done => { arrived = done; });
+      heldRead = { model: kind === 'lawyers' ? 'Lawyer' : 'StaffMember', id: cardId(kind), arrived, release: new Promise<void>(done => { release = done; }) };
+      // Bekletilen istek kartı GÜNCEL sürümle okumuştur; yazımından önce ikinci oturum aynı sürümle kaydeder.
+      const held = update('put', kind, 'manager', { phone: 'held-form-phone', expectedUpdatedAt: version }).then(response => response);
+      try {
+        await read;
+        await update('put', kind, 'partner', { phone: 'winner-phone', expectedUpdatedAt: version }).expect(200);
+      } finally {
+        heldRead = undefined;
+        release();
+        await held;
+      }
+      const response = await held;
+      expect([response.status, response.body.code]).toEqual([409, staleCode(kind)]);
+      expect(await card(kind)).toMatchObject({ phone: 'winner-phone' });
+    });
+
+    it.each(kinds)('%s: aynı sürümle aynı anda gönderilen iki formdan yalnız biri yazılır', async kind => {
+      const version = await openForm(kind, 'manager');
+      const responses = await Promise.all([
+        update('put', kind, 'manager', { phone: 'first-form-phone', expectedUpdatedAt: version }),
+        update('put', kind, 'partner', { phone: 'second-form-phone', expectedUpdatedAt: version }),
+      ]);
+      expect(responses.map(response => response.status).sort()).toEqual([200, 409]);
+      expect(responses.find(response => response.status === 409)?.body.code).toBe(staleCode(kind));
+      const winner = responses[0].status === 200 ? 'first-form-phone' : 'second-form-phone';
+      expect(await card(kind)).toMatchObject({ phone: winner });
+    });
+
+    it.each(kinds)('%s: alanı göndermeyen eski gövde birebir eskisi gibi yazılır (sürüm denetimi yok)', async kind => {
+      const staleVersion = await openForm(kind, 'manager');
+      await update('put', kind, 'partner', { phone: 'second-session-phone' }).expect(200);
+      expect((await card(kind)).updatedAt.toISOString()).not.toBe(staleVersion);
+      // Personel kartında satırın tamamını geri gönderen tüketicinin `updatedAt` yankısı sürüm SAYILMAZ (yok sayılır).
+      await update('put', kind, 'manager', kind === 'staff'
+        ? { phone: 'legacy-form-phone', updatedAt: staleVersion }
+        : { phone: 'legacy-form-phone' }).expect(200);
+      expect(await card(kind)).toMatchObject({ phone: 'legacy-form-phone' });
+    });
+
+    it.each(kinds)('%s: biçimi bozuk ya da boş sürüm değeri yazmadan reddedilir (400)', async kind => {
+      for (const value of ['not-a-date', '', 1_700_000_000_000, null, {}]) {
+        await expectWholeRequestRejected(update('put', kind, 'manager', { phone: 'must-not-write', expectedUpdatedAt: value }));
+      }
+    });
+
+    it('avukat dar PATCH gövdesi sürüm alanını tanımaz (PATCH, PUT\'tan dar kalır)', async () => {
+      const version = (await card('lawyers')).updatedAt.toISOString();
+      await expectWholeRequestRejected(update('patch', 'lawyers', 'manager', { phone: 'must-not-write', expectedUpdatedAt: version }));
+    });
+  });
+
   it('F04: only one concurrent reactivation wins, with minimal privileges, closed account and a single audit', async () => {
     await inactiveLawyer();
     const restore = () => postLawyer('partner', '/' + lawyerId + '/reactivate', {});
