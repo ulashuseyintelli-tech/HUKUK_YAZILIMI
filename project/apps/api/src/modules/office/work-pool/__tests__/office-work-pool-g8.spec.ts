@@ -74,14 +74,16 @@ function fixture(scenario: Scenario, unknown?: OfficeWorkPoolKind, effective?: t
   const findStaff = jest.fn(async ({ where }: { where: { staffType: { in: StaffType[] } } }) => {
     expect(where).toMatchObject({ tenantId: TENANT, isActive: true });
     return linked && active && where.staffType.in.includes('ADLI_KATIP')
-      ? [{ firstName: 'Test', lastName: 'G8', email: email('staff') }] : [];
+      ? [{ id: 'staff', firstName: 'Test', lastName: 'G8', email: email('staff') }] : [];
   });
   const findAdmins = jest.fn(async ({ where }: { where: unknown }) => {
     expect(where).toMatchObject({ tenantId: TENANT, isActive: true, role: 'ADMIN' });
     return [{ id: 'admin', tenantId: TENANT, isActive: true, email: email('admin') }];
   });
   const noDeliveries = { groupBy: async () => [], findMany: async () => [], findFirst: async () => null };
+  const auditLog = { findMany: jest.fn().mockResolvedValue([]) };
   const db = {
+    auditLog,
     office: { findUnique: async () => office, findFirst: async () => office },
     lawyer: { findMany: findLawyers }, staffMember: { findMany: findStaff }, user: { findMany: findAdmins },
     clientNotification: noDeliveries, escalationEvent: noDeliveries, poaExpiryNotificationDelivery: noDeliveries,
@@ -113,7 +115,7 @@ function fixture(scenario: Scenario, unknown?: OfficeWorkPoolKind, effective?: t
     office: () => settings.getEscalationSettings(TENANT),
     dryRun: () => resolveFounder(db, TENANT, reader),
   };
-  return { resolve, readPoolSnapshot, findLawyers, findAdmins, findStaff, notifier, op, ct, office, task };
+  return { auditLog, resolve, readPoolSnapshot, findLawyers, findAdmins, findStaff, notifier, op, ct, office, task };
 }
 
 afterEach(() => {
@@ -230,6 +232,42 @@ describe('G8 — alıcı kümesi ve sıra', () => {
     expect(notifier.sendEmail).not.toHaveBeenCalled();
     expect(notifier.sendSms).not.toHaveBeenCalled();
     expect(JSON.stringify(errors.mock.calls)).not.toMatch(/@|manager-[az]|founder-[az]/);
+  });
+
+  it.each(['LEGACY', 'EFFECTIVE_DATED'])('%s — dondurma okunamazsa alıcı yedeği veya ileti yok', async source => {
+    process.env[FLAG] = source;
+    const errors = jest.spyOn(Logger, 'error').mockImplementation(() => undefined);
+    const { auditLog, op, ct, office, task, resolve, findAdmins, notifier } = fixture('dolu');
+    auditLog.findMany.mockRejectedValue(new Error('private@example.test'));
+    for (const result of [
+      await op['dispatch'](TENANT, office, task, 'MANAGER', new Date(), null),
+      await ct['dispatch'](TENANT, office, task, 'FOUNDER', new Date(), null),
+    ]) {
+      expect(result).toMatchObject({ result: 'FAILED', emailRecipients: 0, smsRecipients: 0 });
+    }
+    await expect(resolve.poa()).rejects.toBeInstanceOf(ServiceUnavailableException);
+    await expect(resolve.dryRun()).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(findAdmins).not.toHaveBeenCalled();
+    expect(notifier.sendEmail).not.toHaveBeenCalled();
+    expect(notifier.sendSms).not.toHaveBeenCalled();
+    expect(JSON.stringify(errors.mock.calls)).toContain('office_recipient_check_failed');
+    expect(JSON.stringify(errors.mock.calls)).not.toMatch(/@|manager-[az]|founder-[az]/);
+  });
+
+  it.each(['LEGACY', 'EFFECTIVE_DATED'])('%s — ilk teslim sırasında erişimi dondurulan ikinci adrese göndermez', async source => {
+    process.env[FLAG] = source;
+    for (const kind of ['op', 'ct'] as const) {
+      const { op, ct, task, office, notifier, auditLog } = fixture('dolu');
+      notifier.sendEmail.mockImplementationOnce(async () => {
+        auditLog.findMany.mockResolvedValue([{ entityId: 'manager-z', action: 'OFFICE_ACCESS_FROZEN' }]);
+        return 'SENT';
+      });
+      const result = kind === 'op'
+        ? await op['dispatch'](TENANT, office, task, 'MANAGER', new Date(), null)
+        : await ct['dispatch'](TENANT, office, task, 'MANAGER', new Date(), null);
+      expect(notifier.sendEmail.mock.calls.map(call => call[1])).toEqual([email('manager-a')]);
+      expect(result).toMatchObject({ result: 'SENT', emailRecipients: 1 });
+    }
   });
 
   it('STAFF UNKNOWN, yönetici grubunun okunmasını engellemez', async () => {

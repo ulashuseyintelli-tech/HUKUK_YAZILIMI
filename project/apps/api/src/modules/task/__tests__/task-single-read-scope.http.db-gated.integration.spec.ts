@@ -95,12 +95,25 @@ describeDb("F02 P3 tarama S10 — tek görev okuması görev kapsamı + gömül�
   describe("iki bayrak KAPALI — bugünkü davranış (karakterizasyon)", () => {
     beforeAll(() => flags(false, false));
 
-    it("ilişkisiz kullanıcı kiracının her görevini okur; yanıt dosya kaydını bütün alanlarıyla gömer", async () => {
+    it.each(["EXPENSE_OVERDUE", "EXPENSE_SENT_FOLLOWUP"])("%s — başlığı değişen, ters bağı ve geçmişi kalmayan masraf görevini maskeler", async key => {
+      const task = await db.task.create({ data: {
+        tenantId: w.tA, caseId: w.c.c4, title: title("edited"),
+        description: "kalan masraf talebinin (talep toplamı TEST) vadesi geçti",
+        dedupeKey: key + ":" + w.suffix + (key === "EXPENSE_OVERDUE" ? ":1" : ""), status: "COMPLETED",
+      } });
+      const res = await one(w.u.link, task.id);
+      await db.task.delete({ where: { tenantId: w.tA, id: task.id } });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ title: "Masraf takibi", caseId: w.c.c4, description: null, scopeRestricted: true });
+      expect(res.body).not.toHaveProperty("dedupeKey");
+    });
+
+    it("ilişkisiz kullanıcı kiracının her görevini okur; dosya kartı kimlik ve numarayla sınırlıdır", async () => {
       for (const key of A_TASKS) {
         const res = await one(w.u.nobody, t[key]);
         expect([key, res.status, res.body.title]).toEqual([key, 200, title(key)]);
         const k = caseOf[key];
-        if (k) expect([res.body.case.id, res.body.case.fileNumber, res.body.case.tenantId]).toEqual([w.c[k], w.fileNo(k), w.tA]);
+        if (k) expect(res.body.case).toEqual({ id: w.c[k], fileNumber: w.fileNo(k) });
         else expect(res.body.case).toBeNull();
       }
     });
@@ -156,21 +169,23 @@ describeDb("F02 P3 tarama S10 — tek görev okuması görev kapsamı + gömül�
   describe("dosya bayrağı AÇIK — görev erişimi dosya erişimi üretmez", () => {
     afterAll(() => flags(false, false));
 
-    it("görev bayrağı kapalı: görev okunur; gömülü dosya yalnız dosya aktöre görünürse döner, görevin kendi alanları değişmez", async () => {
+    it("görev bayrağı kapalı: görev okunur; gömülü dosya yalnız dosya aktöre görünürse döner, görünmeyen bağ ve metinler saklanır", async () => {
       flags(false, true);
       const scope = app.get(CaseViewScopeService);
       for (const [label, actor] of Object.entries(actors())) {
         for (const key of A_TASKS) {
           const res = await one(actor, t[key]);
-          expect([label, key, res.status, res.body.title]).toEqual([label, key, 200, title(key)]);
+          expect([label, key, res.status]).toEqual([label, key, 200]);
           const k = caseOf[key];
           if (!k) {
             expect(res.body.case).toBeNull();
             continue;
           }
-          expect(res.body.caseId).toBe(w.c[k]); // görevin kendi sütunu
-          if (await scope.isCaseVisible(w.tA, actor, w.c[k])) expect([label, key, res.body.case?.fileNumber]).toEqual([label, key, w.fileNo(k)]);
+          if (await scope.isCaseVisible(w.tA, actor, w.c[k])) {
+            expect([res.body.caseId, res.body.case?.fileNumber, res.body.title]).toEqual([w.c[k], w.fileNo(k), title(key)]);
+          }
           else {
+            expect(res.body).toMatchObject({ caseId: null, scopeRestricted: true, title: "Kapsamı sınırlı görev" });
             expect([label, key, res.body.case]).toEqual([label, key, null]);
             expect(JSON.stringify(res.body)).not.toContain(w.fileNo(k));
           }
@@ -181,7 +196,7 @@ describeDb("F02 P3 tarama S10 — tek görev okuması görev kapsamı + gömül�
     it("iki bayrak açık: atanan görevi okur ama dosyayı göremez (dosya gömülmez); dosya bağı olan görevi dosyasıyla okur", async () => {
       flags(true, true);
       const assigned = await one(w.u.nobody, t.c4Assigned);
-      expect([assigned.status, assigned.body.case, assigned.body.caseId]).toEqual([200, null, w.c.c4]);
+      expect([assigned.status, assigned.body.case, assigned.body.caseId]).toEqual([200, null, null]);
       expect(JSON.stringify(assigned.body)).not.toContain(w.fileNo("c4"));
       await expect(app.get(CaseViewScopeService).isCaseVisible(w.tA, w.u.nobody, w.c.c4)).resolves.toBe(false);
 

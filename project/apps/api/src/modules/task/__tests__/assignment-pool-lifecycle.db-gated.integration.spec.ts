@@ -1,3 +1,11 @@
+import { CaseViewScopeService } from '../../case/case-view-scope.service';
+import { ResponsibleCandidatesService } from '../../case/responsible-candidates.service';
+import { PayoutApprovalPolicy } from '../../office-approval/client-payout-approval.policy';
+import { OfficeApprovalService } from '../../office-approval/office-approval.service';
+import { OfficeLifecycleService } from '../../office-lifecycle/office-lifecycle.service';
+import { PoaExpiryDeliveryService } from '../../automation/poa-expiry-delivery.service';
+import { CaseTaskEscalationService } from '../../escalation/case-task-escalation.service';
+import { OperationalEscalationService } from '../../escalation/operational-escalation.service';
 import { ConfigModule } from '@nestjs/config';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
@@ -81,6 +89,7 @@ describeDb('F05 — dağıtım yetkisinin işlem içi kaldırılması', () => {
     await db.taskHistoryEvent.deleteMany({ where });
     await db.auditLog.deleteMany({ where });
     await db.task.deleteMany({ where });
+    await db.case.deleteMany({ where });
     await db.assignmentPool.updateMany({ where, data: { lastMemberId: null } });
     await db.assignmentPoolMember.deleteMany({ where });
     await db.assignmentPool.deleteMany({ where });
@@ -535,6 +544,209 @@ describeDb('F05 — dağıtım yetkisinin işlem içi kaldırılması', () => {
     } finally {
       await app.close();
     }
+  });
+
+  it('iki özel alıcı listesi bulunmayan veya büro dışındaki kartı yeni seçim olarak yazmaz', async () => {
+    const api = new OfficeService(prisma, audit);
+    const before = await office();
+    const missing = randomUUID();
+    await expect(api.updateEscalationSettings(tenantId, {
+      escalationTeamLeadLawyerIds: [lawyer.cardId, missing],
+    }, admin.userId)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(api.updatePoaExpirySettings(tenantId, {
+      poaExpiryRecipientLawyerIds: [missing],
+    }, admin.userId)).rejects.toBeInstanceOf(NotFoundException);
+    const other = 'test-f05-other-' + randomUUID();
+    await db.tenant.create({ data: { id: other, slug: other, name: other } });
+    try {
+      const foreign = await db.lawyer.create({
+        data: { tenantId: other, name: 'F05', surname: 'Test', tckn: '10000000146' },
+      });
+      await expect(api.updatePoaExpirySettings(tenantId, {
+        poaExpiryRecipientLawyerIds: [foreign.id],
+      }, admin.userId)).rejects.toBeInstanceOf(NotFoundException);
+      expect(await office()).toEqual(before);
+    } finally {
+      await db.lawyer.deleteMany({ where: { tenantId: other } });
+      await db.tenant.deleteMany({ where: { id: other } });
+    }
+  });
+
+  it('tur başından kalan kart ve hesap önbelleği kapanmış alıcıyı geri getirmez', async () => {
+    const email = 'recipient@example.test';
+    const card = await db.lawyer.update({ where: { id: lawyer.cardId, tenantId }, data: { email } });
+    const user = await db.user.update({ where: { id: lawyer.userId, tenantId }, data: { email } });
+    const owner = await db.case.create({ data: {
+      tenantId, fileNumber: randomUUID(), type: 'GENERAL_EXECUTION', responsibleLawyerId: card.id,
+    } });
+    const legacy = await db.case.create({ data: {
+      tenantId, fileNumber: randomUUID(), type: 'GENERAL_EXECUTION', sorumluPersonelId: user.id,
+    } });
+    const ct = new CaseTaskEscalationService(prisma, {} as never, {} as never, reader);
+    const poa = new PoaExpiryDeliveryService(prisma, {} as never, reader);
+    const current = await office();
+    const tasks = [
+      { caseId: legacy.id, case: { tenantId, sorumluPersonel: user } },
+      { caseId: owner.id, case: { tenantId, responsibleLawyer: card } },
+    ];
+    const lookup = (task: typeof tasks[number]) => ct['resolveRecipients'](tenantId, current, task, 'RESPONSIBLE');
+    for (const task of tasks) expect((await lookup(task)).emails[0].email).toBe(email);
+    const links = { lawyers: [{ isPrimary: true, lawyer: card }] };
+    expect((await poa['resolveRecipientsForPoa'](links, tenantId))[0].email).toBe(email);
+    await db.user.update({ where: { tenantId, id: user.id }, data: { isActive: false } });
+    await db.lawyer.update({ where: { tenantId, id: card.id }, data: { isActive: false } });
+    for (const task of tasks) expect((await lookup(task)).emails).toEqual([]);
+    expect((await poa['resolveRecipientsForPoa'](links, tenantId)).map(r => r.email)).not.toContain(email);
+  });
+
+  function lifecycle() {
+    const view = new CaseViewScopeService(prisma, scope);
+    return new OfficeLifecycleService(prisma, new OfficeApprovalService(prisma, audit), audit,
+      new TaskAssignmentService(audit, availability, scope), new ResponsibleCandidatesService(prisma, audit, view),
+      view, scope, new PayoutApprovalPolicy(prisma));
+  }
+
+  it.each([true, false])('F04 dondurma etkin kartı yedek ve kişisel alıcılardan çıkarır (hesaplı: %s)', async hasUser => {
+    const email = 'recipient@example.test';
+    const cardId = lawyer.cardId;
+    const card = await db.lawyer.update({
+      where: { tenantId, id: cardId },
+      data: { email, mobilePhone: 'test-phone', role: 'OWNER', lawyerRank: 'MANAGER', ...(!hasUser && { userId: null }) },
+    });
+    await seedB02();
+    await db.office.update({
+      where: { tenantId }, data: { escalationTeamLeadLawyerIds: [cardId], poaExpiryRecipientLawyerIds: [cardId] },
+    });
+    const command = (id: string) => ({ tenantId, actorUserId: admin.userId, cardId: id, cardType: 'LAWYER' as const });
+    const service = lifecycle();
+    await service.freezeAccess(command(colleague.cardId));
+    const before = await office();
+    const op = new OperationalEscalationService(prisma, {} as never, {} as never, {} as never, reader);
+    const ct = new CaseTaskEscalationService(prisma, {} as never, {} as never, reader);
+    const poa = new PoaExpiryDeliveryService(prisma, {} as never, reader);
+    const links = { lawyers: [{ isPrimary: true, lawyer: card }] };
+    process.env.OFFICE_WORK_POOL_READ_SOURCE = 'LEGACY';
+    expect((await op['resolveRecipients'](tenantId, before, 'MANAGER')).emails).toHaveLength(1);
+    expect((await ct['resolveRecipients'](tenantId, before, {}, 'TEAM_LEAD')).emails).toHaveLength(1);
+    expect((await poa['resolveRecipientsForPoa'](links, tenantId))[0].email).toBe(email);
+
+    const owner = await db.case.create({ data: {
+      tenantId, fileNumber: randomUUID(), type: 'GENERAL_EXECUTION', responsibleLawyerId: cardId,
+    } });
+    const frozen = await service.freezeAccess(command(cardId));
+    expect(await service.freezeAccess(command(cardId))).toEqual(frozen);
+    const after = await office();
+    expect(after).toMatchObject({ escalationManagerLawyerIds: [], escalationFounderLawyerIds: [],
+      escalationTeamLeadLawyerIds: [], poaExpiryRecipientLawyerIds: [], opStaffTypes: ['DIGER'] });
+    expect((await db.lawyer.findUniqueOrThrow({ where: { id: cardId } })).isActive).toBe(true);
+    for (const source of ['LEGACY', 'EFFECTIVE_DATED']) {
+      process.env.OFFICE_WORK_POOL_READ_SOURCE = source;
+      for (const tier of ['MANAGER', 'FOUNDER'] as const) {
+        for (const snapshot of [before, after]) {
+          expect(await op['resolveRecipients'](tenantId, snapshot, tier)).toEqual({ emails: [], phones: [] });
+          expect(await ct['resolveRecipients'](tenantId, snapshot, {}, tier)).toEqual({ emails: [], phones: [] });
+        }
+      }
+      expect((await ct['resolveRecipients'](tenantId, before, {}, 'TEAM_LEAD')).emails).toEqual([]);
+      expect((await ct['resolveRecipients'](tenantId, before, { caseId: owner.id, case: { tenantId, responsibleLawyer: card } }, 'RESPONSIBLE')).emails).toEqual([]);
+      const recipients = await poa['resolveRecipientsForPoa'](links, tenantId);
+      expect(recipients.map(recipient => recipient.email)).not.toContain(email);
+      expect(recipients.map(recipient => recipient.source)).toEqual(['ADMIN_FALLBACK']);
+    }
+    const settings = new OfficeService(prisma, audit);
+    const blocked = { response: { code: 'OFFBOARDING_IN_PROGRESS' } };
+    await expect(selectLawyers(admin.userId)).rejects.toMatchObject(blocked);
+    await expect(settings.updateEscalationSettings(tenantId, {
+      escalationTeamLeadLawyerIds: [cardId],
+    }, admin.userId)).rejects.toMatchObject(blocked);
+    await expect(settings.updatePoaExpirySettings(tenantId, {
+      poaExpiryRecipientLawyerIds: [cardId],
+    }, admin.userId)).rejects.toMatchObject(blocked);
+    expect(await office()).toEqual(after);
+  });
+
+  it.each(['LEGACY', 'EFFECTIVE_DATED'])('%s — tur başındaki kişisel seçim dondurma ve dönüşten sonra geçersizdir', async source => {
+    process.env.OFFICE_WORK_POOL_READ_SOURCE = source;
+    const email = 'returned@example.test';
+    await db.lawyer.update({ where: { tenantId, id: lawyer.cardId }, data: { email } });
+    await seedB02();
+    const snapshot = await db.office.update({
+      where: { tenantId }, data: { escalationTeamLeadLawyerIds: [lawyer.cardId], poaExpiryRecipientLawyerIds: [lawyer.cardId] },
+    });
+    const op = new OperationalEscalationService(prisma, {} as never, {} as never, {} as never, reader);
+    const ct = new CaseTaskEscalationService(prisma, {} as never, {} as never, reader);
+    const poa = new PoaExpiryDeliveryService(prisma, {} as never, reader);
+    const recipients = async () => [
+      (await ct['resolveRecipients'](tenantId, snapshot, {}, 'TEAM_LEAD')).emails,
+      (await ct['resolveRecipients'](tenantId, snapshot, {}, 'MANAGER')).emails,
+      (await op['resolveRecipients'](tenantId, snapshot, 'FOUNDER')).emails,
+      await poa['resolveRecipientsForPoa']({ lawyers: [] }, tenantId),
+    ].map(list => list.some(row => row.email === email));
+    expect(await recipients()).toEqual([true, true, true, true]);
+    await freezeThenReactivate();
+    expect(await recipients()).toEqual([false, false, false, false]);
+  });
+
+  it('F04 dondurma personel türüne dokunmadan yalnız dondurulan kartı süzer', async () => {
+    await seedB02();
+    const backup = await account('50000000050', 'STAFF');
+    const set = async (id: string, email: string) => db.staffMember.update({ where: { id, tenantId }, data: { email } });
+    const person = await set(staff.cardId, 'person@example.test');
+    await set(backup.cardId, 'other@example.test');
+    const current = await office();
+    const op = new OperationalEscalationService(prisma, {} as never, {} as never, {} as never, reader);
+    const ct = new CaseTaskEscalationService(prisma, {} as never, {} as never, reader);
+    process.env.OFFICE_WORK_POOL_READ_SOURCE = 'LEGACY';
+    expect((await op['resolveRecipients'](tenantId, current, 'STAFF')).emails).toHaveLength(2);
+    const owner = await db.case.create({ data: {
+      tenantId, fileNumber: randomUUID(), type: 'GENERAL_EXECUTION', responsibleStaffId: person.id,
+    } });
+    await lifecycle().freezeAccess({ tenantId, actorUserId: admin.userId, cardType: 'STAFF', cardId: staff.cardId });
+    expect((await office()).opStaffTypes).toEqual(['DIGER']);
+    for (const source of ['LEGACY', 'EFFECTIVE_DATED']) {
+      process.env.OFFICE_WORK_POOL_READ_SOURCE = source;
+      const result = await op['resolveRecipients'](tenantId, current, 'STAFF');
+      expect(result.emails.map(item => item.email)).toEqual(['other@example.test']);
+      const task = { caseId: owner.id, case: { tenantId, responsibleStaff: person } };
+      expect((await ct['resolveRecipients'](tenantId, current, task, 'RESPONSIBLE')).emails).toEqual([]);
+    }
+  });
+
+  it('iki özel alıcı seçimi ayrılışta aynı işlemde kalkar, eski form ve başka alana ait teyit geri getirmez', async () => {
+    await seedB02();
+    const service = new OfficeService(prisma, audit);
+    const team = { escalationTeamLeadLawyerIds: [colleague.cardId, lawyer.cardId] };
+    const override = { poaExpiryRecipientLawyerIds: [colleague.cardId, lawyer.cardId] };
+    const saveTeam = (reselectionFingerprint?: string) =>
+      service.updateEscalationSettings(tenantId, { ...team, reselectionFingerprint }, admin.userId);
+    const saveOverride = (reselectionFingerprint?: string) => {
+      const input = { ...override, reselectionFingerprint };
+      return service.updatePoaExpirySettings(tenantId, input, admin.userId);
+    };
+    await saveTeam();
+    await saveOverride();
+    const prior = await office();
+    await expect(db.$transaction(async tx => {
+      await revokeDistributionAccessInTx(tx, departure(lawyer));
+      throw new Error('late failure');
+    })).rejects.toThrow('late failure');
+    expect(await office()).toEqual(prior);
+    await freezeThenReactivate();
+    const off = await office();
+    expect(off.escalationTeamLeadLawyerIds).toEqual([colleague.cardId]);
+    expect(off.poaExpiryRecipientLawyerIds).toEqual([colleague.cardId]);
+    expect((await logs())[0].metadata).toMatchObject({
+      removedFrom: expect.arrayContaining(['escalationTeamLeadLawyerIds', 'poaExpiryRecipientLawyerIds']),
+    });
+    const teamProof = await requireConfirmation(saveTeam());
+    const overrideProof = await requireConfirmation(saveOverride(teamProof));
+    expect(overrideProof).not.toBe(teamProof);
+    expect(await requireConfirmation(saveTeam(overrideProof))).toBe(teamProof);
+    expect(await office()).toEqual(off);
+    await saveTeam(teamProof);
+    await saveOverride(overrideProof);
+    expect(await office()).toMatchObject({ ...team, ...override });
+    expect((await rows()).every(r => [...kinds, 'OP_STAFF_TYPE'].includes(r.poolKind))).toBe(true);
   });
 
   it('B02 aynı yönetici formu ayrılıştan sonra yeni karar sayılmaz, onay aktör, hedef ve son ayrılışa bağlıdır', async () => {

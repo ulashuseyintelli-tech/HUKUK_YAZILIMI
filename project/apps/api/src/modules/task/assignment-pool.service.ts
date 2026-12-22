@@ -2,6 +2,7 @@ import {
   BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional, ServiceUnavailableException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { turkeyCalendarDate } from '../../common/turkey-calendar';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { PersonAvailabilityService } from '../person-availability/person-availability.service';
@@ -236,7 +237,8 @@ export class AssignmentPoolService {
         select: { id: true },
       }) : [];
       const ids = [...new Set([actor, ...pool.members.map(m => m.userId), ...reviewers.map(u => u.id)])];
-      const availability = await this.availability.getAvailability(tx, tenantId, ids, await decisionTime(tx));
+      const checkedAt = await decisionTime(tx);
+      const availability = await this.availability.getAvailability(tx, tenantId, ids, checkedAt);
       const writer = availability.get(actor);
       if (!writer?.eligible && writer?.reason !== 'ON_LEAVE') throw new ForbiddenException();
       const user = await this.tasks.historyActor(tx, tenantId, actor);
@@ -257,6 +259,9 @@ export class AssignmentPoolService {
         if (reviewer?.person == null || (reviewer.role !== 'ADMIN' && id !== task.createdById)) continue;
         if (await this.visibleTask(tx, tenantId, id, taskId)) independent.add(reviewer.person);
       }
+      // Kilit beklerken izin günü değişmişse eski sırayla seçim yapma.
+      const day = turkeyCalendarDate(checkedAt);
+      if (turkeyCalendarDate(await decisionTime(tx)) !== day) throw conflict();
       const skipped: { userId: string; reason: string }[] = [];
       for (const member of afterCursor(pool.members, pool.lastMember)) {
         const userId = member.userId;
@@ -274,7 +279,7 @@ export class AssignmentPoolService {
           tenantId, actorUserId: actor, taskId, reason: 'POOL', reasonRef: poolId,
           nextAssigneeId: userId, expectedAssigneeId: null,
         });
-        if (!written.changed) throw conflict();
+        if (!written.changed || turkeyCalendarDate(await decisionTime(tx)) !== day) throw conflict();
         await tx.assignmentPool.update({
           where: { tenantId_id: { tenantId, id: poolId } }, data: { lastMemberId: member.id },
         });

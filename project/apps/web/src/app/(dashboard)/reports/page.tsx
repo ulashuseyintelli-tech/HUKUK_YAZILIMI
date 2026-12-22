@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { api, type PersonelReport } from "@/lib/api";
 import { getPersonelWorkload } from "@/lib/work-distribution-api";
 import { WorkloadReport } from "@/components/reports/workload-report";
@@ -334,6 +335,11 @@ export default function ReportsPage() {
       {/* Tabs */}
       <div className="border-b">
         <div className="flex gap-1 overflow-x-auto">
+          <Link href="/reports/work-management" prefetch={false}
+            className="flex items-center gap-2 whitespace-nowrap border-b-2 border-transparent px-4 py-2 font-medium text-muted-foreground hover:text-foreground">
+            <BarChart3 aria-hidden="true" className="h-4 w-4" />
+            İş yönetimi
+          </Link>
           {tabs.map((tab) => (
             <button
               key={tab.id}

@@ -1,4 +1,4 @@
-import { OfficeWorkPoolReader, WorkPoolReadError } from '../office/work-pool/office-work-pool-reader.service';
+import { currentRecipientOffice, EscalationRecipients, escalationDeliveryCheck, activeRecipientWhere, filterFrozenRecipients, OfficeWorkPoolReader, WorkPoolReadError } from '../office/work-pool/office-work-pool-reader.service';
 import { ForbiddenException, Injectable, Logger } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { PrismaService } from "../../prisma/prisma.service";
@@ -16,11 +16,6 @@ import { IntegrationErrorReporter } from "../error-log/integration-error-reporte
 import { ACTIVE_TENANT_WHERE } from "../tenant/tenant-lifecycle";
 import { OfficeApprovalService } from "../office-approval/office-approval.service";
 import { decideManualSchedulerRun, type SchedulerActor } from "../scheduler/scheduler-manual-run-policy";
-
-interface Recipients {
-  emails: { name: string; email: string }[]; // ad-soyad ile hitap için isim taşınır
-  phones: { name: string; phone: string }[]; // yalnız FOUNDER için doldurulur
-}
 
 /** Dispatch çıktısı (K2): sonuç + denenen kanallar/alıcı sayıları (EscalationEvent metadata'sı için). */
 interface DispatchOutcome {
@@ -274,45 +269,50 @@ export class OperationalEscalationService {
   }
 
   /** Bir tier için alıcıları çözer (config → fallback rank/role). */
-  private async resolveRecipients(tenantId: string, office: any, tier: EscalationTier): Promise<Recipients> {
+  private async resolveRecipients(tenantId: string, _office: unknown, tier: EscalationTier): Promise<EscalationRecipients> {
+    const office = await currentRecipientOffice(this.prisma, tenantId);
+    if (!office) throw new WorkPoolReadError();
     if (tier === "STAFF") {
-      const staff = await this.prisma.staffMember.findMany({
-        where: { tenantId, isActive: true, staffType: { in: await this.pools.staffTypes(tenantId, office.opStaffTypes) } },
-        select: { firstName: true, lastName: true, email: true },
+      const candidates = await this.prisma.staffMember.findMany({
+        where: { ...activeRecipientWhere(tenantId), staffType: { in: await this.pools.staffTypes(tenantId, office.opStaffTypes) } },
+        select: { id: true, firstName: true, lastName: true, email: true },
       });
+      const staff = await filterFrozenRecipients(this.prisma, tenantId, "STAFF", candidates);
       return {
         emails: staff
           .filter((s) => !!s.email)
-          .map((s) => ({ name: `${s.firstName} ${s.lastName}`.trim(), email: s.email as string })),
+          .map((s) => ({ id: s.id, name: `${s.firstName} ${s.lastName}`.trim(), email: s.email as string })),
         phones: [],
       };
     }
 
     if (tier === "MANAGER") {
       const managerIds = await this.pools.lawyers(tenantId, "ESCALATION_MANAGER", office.escalationManagerLawyerIds);
-      const lawyers = managerIds.length
-        ? await this.prisma.lawyer.findMany({ where: { tenantId, isActive: true, id: { in: managerIds } }, select: { name: true, surname: true, email: true } })
-        : await this.prisma.lawyer.findMany({ where: { tenantId, isActive: true, lawyerRank: "MANAGER" }, select: { name: true, surname: true, email: true } });
+      const candidates = managerIds.length
+        ? await this.prisma.lawyer.findMany({ where: { ...activeRecipientWhere(tenantId), id: { in: managerIds } }, select: { id: true, name: true, surname: true, email: true } })
+        : await this.prisma.lawyer.findMany({ where: { ...activeRecipientWhere(tenantId), lawyerRank: "MANAGER" }, select: { id: true, name: true, surname: true, email: true } });
+      const lawyers = await filterFrozenRecipients(this.prisma, tenantId, "LAWYER", candidates);
       return {
         emails: lawyers
           .filter((l) => !!l.email)
-          .map((l) => ({ name: `${l.name} ${l.surname}`.trim(), email: l.email as string })),
+          .map((l) => ({ id: l.id, name: `${l.name} ${l.surname}`.trim(), email: l.email as string })),
         phones: [],
       };
     }
 
     // FOUNDER
     const founderIds = await this.pools.lawyers(tenantId, "ESCALATION_FOUNDER", office.escalationFounderLawyerIds);
-    const founders = founderIds.length
-      ? await this.prisma.lawyer.findMany({ where: { tenantId, isActive: true, id: { in: founderIds } }, select: { name: true, surname: true, email: true, mobilePhone: true } })
-      : await this.prisma.lawyer.findMany({ where: { tenantId, isActive: true, role: { in: ["OWNER", "PARTNER"] } }, select: { name: true, surname: true, email: true, mobilePhone: true } });
+    const candidates = founderIds.length
+      ? await this.prisma.lawyer.findMany({ where: { ...activeRecipientWhere(tenantId), id: { in: founderIds } }, select: { id: true, name: true, surname: true, email: true, mobilePhone: true } })
+      : await this.prisma.lawyer.findMany({ where: { ...activeRecipientWhere(tenantId), role: { in: ["OWNER", "PARTNER"] } }, select: { id: true, name: true, surname: true, email: true, mobilePhone: true } });
+    const founders = await filterFrozenRecipients(this.prisma, tenantId, "LAWYER", candidates);
     return {
       emails: founders
         .filter((l) => !!l.email)
-        .map((l) => ({ name: `${l.name} ${l.surname}`.trim(), email: l.email as string })),
+        .map((l) => ({ id: l.id, name: `${l.name} ${l.surname}`.trim(), email: l.email as string })),
       phones: founders
         .filter((l) => !!l.mobilePhone)
-        .map((l) => ({ name: `${l.name} ${l.surname}`.trim(), phone: l.mobilePhone as string })),
+        .map((l) => ({ id: l.id, name: `${l.name} ${l.surname}`.trim(), phone: l.mobilePhone as string })),
     };
   }
 
@@ -331,9 +331,11 @@ export class OperationalEscalationService {
     nextEscalationAt: Date | null
   ): Promise<DispatchOutcome> {
     const { email, sms } = channelsForTier(tier);
+    const resolve = () => this.resolveRecipients(tenantId, office, tier);
+    const eligible = escalationDeliveryCheck(resolve);
     let recipients;
     try {
-      recipients = await this.resolveRecipients(tenantId, office, tier);
+      recipients = await resolve();
     } catch (error) {
       if (!(error instanceof WorkPoolReadError)) throw error;
       return { result: "FAILED", channels: [], emailRecipients: 0, smsRecipients: 0 };
@@ -365,9 +367,15 @@ export class OperationalEscalationService {
     let smsRecipients = 0;
 
     if (email && office.opEmailEnabled !== false && recipients.emails.length > 0) {
-      channels.push("EMAIL");
-      emailRecipients = recipients.emails.length;
       for (const r of recipients.emails) {
+        try {
+          if (!(await eligible(r))) continue;
+        } catch {
+          anyFailed = true;
+          break;
+        }
+        if (!emailRecipients) channels.push("EMAIL");
+        emailRecipients++;
         const html = intel
           ? // PR-D4e-1: SAHA İSTİHBARATI içeriği (veri eksikliği değil).
             `Sayın ${r.name},<br><br>` +
@@ -397,9 +405,15 @@ export class OperationalEscalationService {
       }
     }
     if (sms && office.opSmsEnabled !== false && recipients.phones.length > 0) {
-      channels.push("SMS");
-      smsRecipients = recipients.phones.length;
       for (const r of recipients.phones) {
+        try {
+          if (!(await eligible(r))) continue;
+        } catch {
+          anyFailed = true;
+          break;
+        }
+        if (!smsRecipients) channels.push("SMS");
+        smsRecipients++;
         const msg = intel
           ? `Sayın ${r.name}, ${entity.name} için saha teyidi bekliyor${addressText ? ` (${addressText})` : ""}. ` +
             `Kalan süre: ${remainingStr}.` +

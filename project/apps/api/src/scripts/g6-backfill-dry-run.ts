@@ -26,7 +26,7 @@ import { NestFactory } from "@nestjs/core";
 import * as fs from "fs";
 import * as path from "path";
 import { PrismaModule } from "../prisma/prisma.module";
-import { OfficeWorkPoolReader } from "../modules/office/work-pool/office-work-pool-reader.service";
+import { activeRecipientWhere, filterFrozenRecipients, OfficeWorkPoolReader } from "../modules/office/work-pool/office-work-pool-reader.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { classifyG6, G6Bucket, G6Action } from "./g6-backfill-classifier";
 
@@ -70,10 +70,10 @@ export async function resolveFounder(prisma: PrismaService, tenantId: string, po
   ];
   if (chain.length === 0) return null;
   const active = await prisma.lawyer.findMany({
-    where: { id: { in: chain }, tenantId, isActive: true },
+    where: { ...activeRecipientWhere(tenantId), id: { in: chain } },
     select: { id: true },
   });
-  const activeSet = new Set(active.map((l) => l.id));
+  const activeSet = new Set((await filterFrozenRecipients(prisma, tenantId, "LAWYER", active)).map(l => l.id));
   return chain.find((id) => activeSet.has(id)) ?? null;
 }
 

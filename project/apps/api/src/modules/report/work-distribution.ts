@@ -10,13 +10,12 @@ type OwnerType = 'LAWYER' | 'STAFF' | 'LEGACY_USER';
 type Filters = { personelId?: string; startDate?: string; endDate?: string };
 type CaseCounts = { totalCases: number; activeCases: number; closedCases: number };
 
-/** ReportService.getPersonelReport ve getLawyerWorkload aynı anlık görüntüyü ve izinleri kullanır. */
-export async function readWorkDistribution(
+/** Çağıranlar: readWorkDistribution, WorkManagementService.getWorkManagement. */
+export async function resolveWorkTaskScope(
   db: Prisma.TransactionClient,
   permissions: WorkScopePermissionService,
   tenantId: string,
   actorId: string,
-  filters: Filters = {},
 ) {
   if (!actorId || !tenantId) throw new ForbiddenException('Yetkiniz yok');
   const asOf = new Date();
@@ -27,6 +26,18 @@ export async function readWorkDistribution(
 
   // ADMIN raporu açar, görev listesindeki nesne sınırını aşamaz. DENY genişleme sağlamaz.
   const taskScope = isTaskViewScopeEnabled() || grant === 'DENY' ? taskViewWhereFor(grant, tenantId, actorId) : null;
+  return { asOf, taskScope, role: actor.role };
+}
+
+/** ReportService.getPersonelReport ve getLawyerWorkload aynı anlık görüntüyü ve izinleri kullanır. */
+export async function readWorkDistribution(
+  db: Prisma.TransactionClient,
+  permissions: WorkScopePermissionService,
+  tenantId: string,
+  actorId: string,
+  filters: Filters = {},
+) {
+  const { asOf, taskScope } = await resolveWorkTaskScope(db, permissions, tenantId, actorId);
   const caseGrant = await permissions.resolve(db, tenantId, actorId, CASE_VIEW_ALL_KEY, asOf);
   const caseScope = caseViewWhereFor(caseGrant, tenantId, actorId);
   const { startDate, endDate } = filters;

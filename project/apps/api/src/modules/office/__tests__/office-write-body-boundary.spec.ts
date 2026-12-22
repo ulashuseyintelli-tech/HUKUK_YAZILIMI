@@ -228,7 +228,7 @@ describe('OfficeService — açık alan haritası: gövdede ne olursa olsun pris
     { ad: 'updateSmsSettings', allowed: OFFICE_SMS_FIELDS, section: 'SMS', call: (s) => s.updateSmsSettings('tenant-A', { ...HOSTILE } as any, 'u1') },
     { ad: 'updateGreetingSettings', allowed: OFFICE_GREETING_FIELDS, section: 'GREETING', call: (s) => s.updateGreetingSettings('tenant-A', { ...HOSTILE, autoGreetingEnabled: false } as any, 'u1') },
     { ad: 'updateIik78Settings', allowed: OFFICE_IIK78_FIELDS, section: 'IIK78', call: (s) => s.updateIik78Settings('tenant-A', { ...HOSTILE, inactivityThresholdDays: 400 } as any, 'u1') },
-    { ad: 'updatePoaExpirySettings', allowed: OFFICE_POA_EXPIRY_FIELDS, section: 'POA_EXPIRY', call: (s) => s.updatePoaExpirySettings('tenant-A', { ...HOSTILE, poaExpiryThresholdDays: 20 } as any, 'u1') },
+    { ad: 'updatePoaExpirySettings', allowed: OFFICE_POA_EXPIRY_FIELDS, section: 'POA_EXPIRY', call: (s) => s.updatePoaExpirySettings('tenant-A', { ...HOSTILE, poaExpiryThresholdDays: 20, poaExpiryRecipientLawyerIds: [] } as any, 'u1') },
   ];
 
   it.each(cases)('$ad: prisma.office.update(data) ve denetim kaydı haritanın DIŞINA çıkmaz', async ({ allowed, call, section }) => {
@@ -258,6 +258,24 @@ describe('OfficeService — açık alan haritası: gövdede ne olursa olsun pris
     expect(String(data.smtpPass).startsWith('enc:v1:')).toBe(true);
     expect(data.smtpHost).toBe('h');
     expect(Object.prototype.hasOwnProperty.call(data, 'smsApiKey')).toBe(false);
+  });
+
+  it('vekalet özel alıcısı yalnız büro kilidi altında ve izinli alanlarla yazılır', async () => {
+    const { service, prisma, applyTargetState, audit } = make();
+    await service.updatePoaExpirySettings('tenant-A', {
+      ...HOSTILE, poaExpiryThresholdDays: 20, reselectionFingerprint: 'proof',
+    } as any, 'u1');
+    expect(prisma.office.update).not.toHaveBeenCalled();
+    expect(applyTargetState).toHaveBeenCalledWith({
+      tenantId: 'tenant-A', actorUserId: 'u1',
+      source: { mode: 'EXPLICIT', targetStates: {}, reselectionFingerprint: 'proof' },
+      legacyPassthrough: { poaExpiryRecipientLawyerIds: ['x'], poaExpiryThresholdDays: 20 },
+    });
+    const entry = audit.log.mock.calls[0][0];
+    expect(entry.metadata).toEqual({ section: 'POA_EXPIRY' });
+    for (const key of [...Object.keys(entry.newValues), ...Object.keys(entry.oldValues)]) {
+      expect(OFFICE_POA_EXPIRY_FIELDS).toContain(key);
+    }
   });
 
   it('updateEscalationSettings: havuz DIŞI passthrough yalnız eskalasyon haritasından; kimlik / SMTP / tenantId geçmez', async () => {

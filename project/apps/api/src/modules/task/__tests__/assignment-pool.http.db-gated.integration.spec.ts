@@ -15,6 +15,8 @@ import { JwtStrategy } from "../../auth/strategies/jwt.strategy";
 import { StaffModule } from "../../staff/staff.module";
 import { StaffService } from "../../staff/staff.service";
 import { TASK_VIEW_SCOPE_FLAG } from "../task-view-scope";
+import * as policy from "../../office-approval/approval-delegation-policy";
+import { TaskAssignmentService } from "../task-assignment.service";
 import { TaskModule } from "../task.module";
 
 const url = resolveTestDatabaseUrl(process.env);
@@ -419,6 +421,33 @@ describeDb("F05 — görev dağıtım havuzları (JWT, HTTP, PostgreSQL)", () =>
 
   const holdPool = (pool: Pool) => (tx: Prisma.TransactionClient) =>
     tx.$queryRaw`SELECT "id" FROM "AssignmentPool" WHERE "tenantId" = ${tenantId} AND "id" = ${pool.id} FOR UPDATE`;
+
+  it.each([0, 1])("İstanbul günü değişirse sıra korunur ve anahtar kullanılabilir (atama çağrısı: %i)", async writes => {
+    const pool = await createPool([a, b]);
+    const id = await task();
+    const key = randomUUID();
+    const before = new Date("2026-12-01T20:59:59.999Z");
+    const clock = jest.spyOn(policy, "decisionTime").mockResolvedValueOnce(before);
+    if (writes) clock.mockResolvedValueOnce(before);
+    clock.mockResolvedValue(new Date("2026-12-01T21:00:00.000Z"));
+    const assignment = jest.spyOn(app.get(TaskAssignmentService), "assignInTx");
+    try {
+      const [result] = await race(
+        tx => tx.$queryRaw`SELECT "id" FROM "Task" WHERE "tenantId" = ${tenantId} AND id = ${id} FOR UPDATE`,
+        [() => assign(id, pool.id, admin, key)],
+      );
+      expect(result.status).toBe(409);
+      expect(assignment).toHaveBeenCalledTimes(writes);
+      await expectUntouched(id);
+      expect(await cursor(pool)).toBeNull();
+      await operation(key).expect(404);
+    } finally {
+      assignment.mockRestore();
+      clock.mockRestore();
+    }
+    await assign(id, pool.id, admin, key).expect(201);
+    await expectAssignment(id, pool, a);
+  });
 
   it("bekleyen havuz işleminin kanıtı önce biten elle kaldırmadan sonra yazılır", async () => {
     const pool = await createPool([b]);

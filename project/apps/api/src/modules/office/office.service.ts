@@ -648,10 +648,14 @@ export class OfficeService {
     const office = await this.getOrCreate(tenantId);
     const data = pickOfficeFields(body, OFFICE_POA_EXPIRY_FIELDS);
 
-    const updated = await this.prisma.office.update({
-      where: { id: office.id },
-      data,
-    });
+    // Alıcılar Office üzerinde kalır. Kişisel seçimler ayrılış ile aynı kilitte doğrulanır.
+    const updated = body.poaExpiryRecipientLawyerIds?.length
+      ? (await this.workPoolMutation.applyTargetState({
+          tenantId, actorUserId: userId,
+          source: { mode: "EXPLICIT", targetStates: {}, reselectionFingerprint: body.reselectionFingerprint },
+          legacyPassthrough: data,
+        })).office
+      : await this.prisma.office.update({ where: { id: office.id }, data });
     await this.logSettingsChange(tenantId, userId, "POA_EXPIRY", office, data);
     return this.projectForActor(tenantId, updated, actor);
   }

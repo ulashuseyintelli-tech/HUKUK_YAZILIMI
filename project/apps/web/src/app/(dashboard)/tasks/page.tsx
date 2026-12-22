@@ -1,6 +1,8 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { Suspense, useState, useEffect, useCallback, useRef } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { getLinkedTask, isLinkedTaskId } from "@/lib/work-distribution-api";
 import { Plus, CheckCircle2, Circle, Clock, AlertCircle, LayoutGrid, Loader2, History, Edit2, X, User, Ban, ShieldCheck } from "lucide-react";
 import { Badge } from "@hukuk/ui";
 import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
@@ -160,9 +162,99 @@ const REVIEW_BADGE_TONE: Record<string, string> = {
   neutral: "bg-slate-100 text-slate-700",
 };
 
+function TaskRoute({ user }: { user: { id: string; role: string; tenantId: string } }) {
+  const params = useSearchParams();
+  if (!params?.has("taskId")) return <TaskList currentUser={user} />;
+  // Bağlantı yalnız istenen tek görev içindir. Liste, dosya ve kişi sorguları açılışta çalışmaz.
+  const ids = params.getAll("taskId");
+  const id = ids.length === 1 && isLinkedTaskId(ids[0]) ? ids[0] : null;
+  const remaining = new URLSearchParams(params.toString());
+  remaining.delete("taskId");
+  return <LinkedTaskDialog key={JSON.stringify(ids)} id={id} tenantId={user.tenantId} remaining={remaining.toString()} />;
+}
+
+type LinkedTask = Awaited<ReturnType<typeof getLinkedTask>>;
+
+function LinkedTaskDialog({ id, tenantId, remaining }: { id: string | null; tenantId: string; remaining: string }) {
+  const router = useRouter();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [closed, setClosed] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [result, setResult] = useState<LinkedTask | "loading" | "missing" | "forbidden" | "failed">("loading");
+
+  useEffect(() => {
+    const node = dialog.current;
+    if (!node) return;
+    if (node.showModal) node.showModal();
+    else node.open = true;
+    return () => { node.close?.(); };
+  }, []);
+
+  useEffect(() => {
+    if (!id || closed) return;
+    let current = true;
+    getLinkedTask(id, tenantId).then(
+      row => { if (current) setResult(row); },
+      (error: { status?: number }) => {
+        if (current) setResult(error?.status === 404 ? "missing" : error?.status === 403 ? "forbidden" : "failed");
+      },
+    );
+    return () => { current = false; };
+  }, [id, tenantId, closed, revision]);
+
+  function close() {
+    setClosed(true);
+    router.replace("/tasks" + (remaining ? "?" + remaining : ""), { scroll: false });
+  }
+
+  if (closed) return null;
+  return (
+    <dialog ref={dialog} onCancel={close} aria-labelledby="linked-task-title"
+      className="m-auto w-[calc(100%-2rem)] max-w-md space-y-4 rounded-xl bg-white p-6 shadow-lg backdrop:bg-black/50">
+      <h2 id="linked-task-title" className="text-lg font-semibold">Görev ayrıntısı</h2>
+      {!id ? <p role="alert">Görev bağlantısı geçersiz.</p>
+        : result === "loading" ? <p role="status">Görev yükleniyor…</p>
+        : typeof result === "string" ? (
+          <p role="alert" className="text-sm text-red-700">
+            {result === "missing" ? "Görev bulunamadı veya erişim kapsamınız dışında."
+              : result === "forbidden" ? "Görevi görme yetkiniz yok." : "Görev ayrıntısı yüklenemedi."}
+          </p>
+        ) : (
+          <>
+            <h3 className="break-words font-medium">{result.title}</h3>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+              <dt className="text-muted-foreground">Durum</dt>
+              <dd>{isAwaitingReview(result) ? "Kontrolde" : statusLabels[result.status]}</dd>
+              <dt className="text-muted-foreground">Öncelik</dt><dd>{priorityLabels[result.priority]}</dd>
+              <dt className="text-muted-foreground">Son tarih</dt>
+              <dd>{result.dueDate ? (
+                <time dateTime={result.dueDate}>{new Date(result.dueDate).toLocaleDateString("tr-TR", { timeZone: "Europe/Istanbul" })}</time>
+              ) : "Belirlenmedi"}</dd>
+            </dl>
+          </>
+        )}
+      <div className="flex justify-end gap-2">
+        {result === "failed" && (
+          <button type="button" className="rounded-lg border px-3 py-2 text-sm"
+            onClick={() => { setResult("loading"); setRevision(n => n + 1); }}>Tekrar dene</button>
+        )}
+        <button type="button" onClick={close} className="rounded-lg bg-primary px-3 py-2 text-sm text-white">Kapat</button>
+      </div>
+    </dialog>
+  );
+}
+
 export default function TasksPage() {
-  const { user: currentUser } = useAuth();
-  const currentUserId = currentUser?.id ?? null;
+  const { user, loading } = useAuth();
+  if (loading || !user) return null;
+  const actor = JSON.stringify([user.tenantId, user.id, user.role]);
+  return (
+    <Suspense fallback={null}><TaskRoute key={actor} user={user} /></Suspense>
+  );
+}
+
+function TaskList({ currentUser }: { currentUser: { id: string; role: string } }) {
+  const currentUserId = currentUser.id;
   const [tasks, setTasks] = useState<Task[]>([]);
   const [meta, setMeta] = useState<TaskListMeta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -373,10 +465,9 @@ export default function TasksPage() {
   }, [loadLookups]);
 
   // F01-C: kanban "Yeni Görev" → /tasks#yeni (eski /tasks/new route'u yoktu → 404). Hash yalnız
-  // açılışta okunur ve temizlenir; yenileme modalı tekrar açmaz. useSearchParams bilerek kullanılmadı
-  // (Next 14'te Suspense sınırı ister; build kapısı riski).
+  // açılışta okunur ve temizlenir. Görev bağlantısı varsa yalnız ayrıntı açılır.
   useEffect(() => {
-    if (typeof window === "undefined" || window.location.hash !== "#yeni") return;
+    if (typeof window === "undefined" || window.location.hash !== "#yeni" || new URLSearchParams(window.location.search).has("taskId")) return;
     setEditingTask(null);
     resetForm();
     setShowModal(true);
