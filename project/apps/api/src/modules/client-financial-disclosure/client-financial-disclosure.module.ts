@@ -88,7 +88,8 @@ import { CaseViewScopeModule } from '../case/case-view-scope.module';
       provide: ClientFinancialDisclosureApprovalService,
       inject: [PrismaService],
       useFactory: (prisma: PrismaService) =>
-        new ClientFinancialDisclosureApprovalService(prisma),
+        // F09 R03 PR-4: onay zinciri denetim kayıtları ve içerik talebindeki onaycı sayımı üretim bileşiminde AÇIKTIR.
+        new ClientFinancialDisclosureApprovalService(prisma, { chainVisibility: true }),
     },
     {
       provide: ClientFinancialDisclosurePublicationService,

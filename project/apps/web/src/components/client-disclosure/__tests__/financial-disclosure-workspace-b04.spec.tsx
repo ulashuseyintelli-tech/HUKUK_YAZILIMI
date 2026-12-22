@@ -134,16 +134,23 @@ describe('DisclosureApprovalPanel X1-B04', () => {
     expect(screen.queryByRole('link', { name: 'Taleplerim' })).toBeNull();
   });
 
-  it('kutu 403 ise yetki reddini gösterir ve ofis onayına devam etmez', async () => {
-    getInbox.mockRejectedValueOnce({ status: 403, message: 'private' });
+  // F09 R03 PR-4 — BİLİNÇLİ GÜNCELLEME: panel artık genel Onay Kutusu'nu sorgulamaz (kutu FD talebini MANAGER
+  // onaycıya göstermediği için onay ekrandan tamamlanamıyordu). Yetki reddi artık komutun KENDİ yanıtından gelir;
+  // beklenti aynıdır: 403 → "Yetkiniz yok", teknik ayrıntı ekrana çıkmaz, onay tamamlandı denmez.
+  it('sunucu 403 dönerse yetki reddini gösterir; kutu sorgulanmaz ve onay tamamlandı denmez', async () => {
+    completeOfficeApproval.mockRejectedValueOnce({ status: 403, message: 'private' });
     renderPanel({ ...noActions, canCompleteOfficeApproval: true });
     fireEvent.click(screen.getByRole('button', { name: 'Ofis onayını tamamla' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Yetkiniz yok');
-    expect(completeOfficeApproval).not.toHaveBeenCalled();
+    expect(getInbox).not.toHaveBeenCalled();
+    expect(completeOfficeApproval).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('status')).toBeNull();
     expect(screen.queryByText('private')).toBeNull();
   });
 
-  it('eligible approver inbox bağını internal ID göstermeden canonical complete komutuna taşır', async () => {
+  // F09 R03 PR-4 — BİLİNÇLİ GÜNCELLEME: talep kimliği artık istemciye hiç gelmez; komut yalnız sürüm kimliğiyle gider
+  // ve talebi sunucu çözer. Korunan beklenti: iç kimlik ekrana çıkmaz. Kutuda kayıt olsa bile kullanılmaz.
+  it('ofis onayını kutuya başvurmadan, internal ID taşımadan canonical complete komutuyla ister', async () => {
     getInbox.mockResolvedValue([
       {
         id: 'unrelated-request-id',
@@ -161,13 +168,10 @@ describe('DisclosureApprovalPanel X1-B04', () => {
     const view = renderPanel({ ...noActions, canCompleteOfficeApproval: true });
     fireEvent.click(screen.getByRole('button', { name: 'Ofis onayını tamamla' }));
 
-    await waitFor(() => {
-      expect(getInbox).toHaveBeenCalledWith('PENDING_APPROVAL');
-      expect(completeOfficeApproval).toHaveBeenCalledWith(
-        'version-scope',
-        'approval-request-secret-id',
-      );
-    });
+    await waitFor(() => expect(completeOfficeApproval).toHaveBeenCalledTimes(1));
+    expect(completeOfficeApproval.mock.calls[0]).toStrictEqual(['version-scope']);
+    expect(getInbox).not.toHaveBeenCalled();
+    expect(await screen.findByRole('status')).toHaveTextContent('Ofis onayı tamamlandı.');
     expect(view.container.textContent).not.toContain('approval-request-secret-id');
   });
 

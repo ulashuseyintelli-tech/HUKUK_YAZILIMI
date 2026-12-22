@@ -151,10 +151,18 @@ export interface OfficeDisclosurePreviewSurface {
   };
 }
 
+/**
+ * F09 R03 PR-4 (tercih 7) — müvekkile gösterilen gerekçenin (düzeltme ve geri alma) üst sınırı. Ekrandaki TEK tanım;
+ * sunucudaki `CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH` ile aynı değerdir (sunucu ayrıca doğrular).
+ */
+export const CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH = 500;
+
 export const OFFICE_DISCLOSURE_TIMELINE_EVENT_TYPES = [
   'VERSION_CREATED',
+  'CORRECTION_DRAFT_CREATED',
   'OFFICE_APPROVAL_REQUESTED',
   'OFFICE_APPROVED',
+  'CONTENT_APPROVAL_REQUESTED',
   'CONTENT_APPROVED',
   'SEND_REQUESTED',
   'PROVIDER_ACCEPTED',
@@ -381,14 +389,15 @@ export const clientFinancialDisclosureApi = {
     return response.data;
   },
 
-  /** Pending OfficeApprovalRequest bağını tüketerek OFFICE_APPROVED geçişini ister. */
-  async completeOfficeApproval(
-    versionId: string,
-    approvalRequestId: string,
-  ): Promise<DisclosureApprovalTransitionResult> {
+  /**
+   * OFFICE_APPROVED geçişini ister. F09 R03 PR-4: talep kimliği GÖNDERİLMEZ; bekleyen talebi sunucu sürümün kendi
+   * kaydından çözer. Böylece kutusunda FD talebi görünmeyen onaycı (ör. MANAGER) da onayı buradan tamamlar ve
+   * talep kimliği hiçbir ofis yanıtına / ekranına taşınmaz. Yetki ve kişi ayrılığı sunucuda aynen denetlenir.
+   */
+  async completeOfficeApproval(versionId: string): Promise<DisclosureApprovalTransitionResult> {
     const response = await apiClient.post<DisclosureApprovalTransitionResult>(
       `/client-financial-disclosures/${encodeURIComponent(versionId)}/complete-office-approval`,
-      { approvalRequestId },
+      {},
     );
     return response.data;
   },

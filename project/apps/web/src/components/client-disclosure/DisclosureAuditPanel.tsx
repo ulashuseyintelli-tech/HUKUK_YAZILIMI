@@ -14,8 +14,10 @@ import {
 
 const eventLabel: Record<OfficeDisclosureTimelineEventType, string> = {
   VERSION_CREATED: 'Bildirim sürümü oluşturuldu',
+  CORRECTION_DRAFT_CREATED: 'Düzeltme taslağı açıldı',
   OFFICE_APPROVAL_REQUESTED: 'Ofis onayı istendi',
   OFFICE_APPROVED: 'Ofis onayı tamamlandı',
+  CONTENT_APPROVAL_REQUESTED: 'İçerik ve alıcı onayı istendi',
   CONTENT_APPROVED: 'İçerik ve alıcı onayı tamamlandı',
   SEND_REQUESTED: 'Gönderim işlemi başlatıldı',
   PROVIDER_ACCEPTED: 'E-posta sağlayıcısı kabul etti',

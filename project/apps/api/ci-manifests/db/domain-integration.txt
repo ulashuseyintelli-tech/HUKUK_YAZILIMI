@@ -538,6 +538,7 @@ src/modules/portal/__tests__/portal-email-uniqueness-a.http.db-gated.integration
 src/modules/client-statement/__tests__/client-statement-retry-clr07.http.db-gated.integration.spec.ts
 src/modules/address-discovery/__tests__/client-info-request-actions-clz03.http.db-gated.integration.spec.ts
 src/modules/address-discovery/__tests__/client-info-request-relation-scope-f08.db-gated.integration.spec.ts
+src/modules/address-discovery/__tests__/client-info-request-email-outcome-f08.db-gated.integration.spec.ts
 # Secimlik kalem bazli borclu sorumlulugu (karar gunlugu 2026-11-15): tahsilat / mahsup / asan odeme / iptal / eszamanlilik / kiraci yalitimi + secim, onay yurutmesi, bayat onizleme, toplu uygulama, bayrak (gercek PostgreSQL).
 src/modules/claim-liability/__tests__/claim-liability-collection.db-gated.integration.spec.ts
 src/modules/claim-liability/__tests__/claim-liability-selection.http.db-gated.integration.spec.ts
@@ -566,3 +567,5 @@ src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-em
 src/modules/portal/__tests__/portal-office-document-view.http.db-gated.integration.spec.ts
 # F09 R03 PR-3 (tercih 1 / 2 / 3): cikis yollari — gerekceli iptal, iptal / geri alma sonrasi yeni bildirim, sahiplenilmis gonderimde iptal yok (HTTP + gercek PostgreSQL).
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-exit-paths.http.db-gated.integration.spec.ts
+# F09 R03 PR-4 (tercih 7 / 8): onay zinciri gorunurlugu — MANAGER onayci talep kimligi tasimadan ofis onayini tamamlar, zincir adimlari denetim kaydi yazar, eski gerekce korunur, 500 karakter siniri, zaman cizelgesi kisi sinifi, icerik talebinde onayci sayimi (HTTP + gercek PostgreSQL).
+src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-approval-chain-visibility.http.db-gated.integration.spec.ts

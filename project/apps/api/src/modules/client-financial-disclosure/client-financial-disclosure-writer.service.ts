@@ -28,6 +28,10 @@ import {
 } from './client-financial-disclosure-source';
 import { PREPARE_ELIGIBILITY_SELECT, isPrepareEligibleUser } from './client-financial-disclosure-prepare-eligibility';
 import { OfficeDisclosureProjectionForbiddenError, OfficeDisclosureProjectionNotFoundError } from './client-financial-disclosure-office-contract';
+import {
+  CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS,
+  CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH,
+} from './client-financial-disclosure-publication.contract';
 
 /**
  * CLIENT-P2-U03-TRACK-B-I02 — DISCLOSURE SERVICE FOUNDATION AND INVARIANT ENFORCEMENT
@@ -140,6 +144,17 @@ export class ClientFinancialDisclosureWriterService {
           throw new ClientFinancialDisclosureError('DISCLOSURE_CONCURRENT_MODIFICATION');
         }
 
+        // F09 R03 PR-4: ilk sürümü HAZIRLAYAN kişi denetim kaydına yazılır (aynı işlem; yazılamazsa sürüm de oluşmaz).
+        // Yinelemede (yukarıdaki erken dönüş) kayıt YAZILMAZ. Kişi bilgisi vermeyen çağıran için kayıt uydurulmaz.
+        // Metadata yalnız kök kimliği ve sürüm numarasıdır; tutar, alıcı ya da özet taşımaz.
+        if (typeof input.actorUserId === 'string' && input.actorUserId.trim().length > 0) {
+          const action = CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.VERSION_CREATED;
+          await tx.auditLog.create({ data: { tenantId: input.tenantId, userId: input.actorUserId, actorType: 'USER',
+            entityType: 'ClientFinancialDisclosureVersion', entityId: created.versionId,
+            action, decisionResult: 'ALLOWED', reasonCode: action,
+            metadata: { disclosureId: disclosure.id, version: created.version } } });
+        }
+
         return created;
       });
     } catch (error) {
@@ -154,7 +169,10 @@ export class ClientFinancialDisclosureWriterService {
    */
   async createCorrectionVersion(input: CreateDisclosureCorrectionInput): Promise<CreateDisclosureCorrectionResult> {
     const reason = input.correctionReason?.trim() ?? '';
-    if (!reason) throw new ClientFinancialDisclosureError('DISCLOSURE_SOURCE_STATE_INVALID');
+    // F09 R03 PR-4 (tercih 7): gerekçe müvekkile gösterilir; üst sınır HTTP doğrulamasından bağımsız burada da uygulanır.
+    if (!reason || reason.length > CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH) {
+      throw new ClientFinancialDisclosureError('DISCLOSURE_SOURCE_STATE_INVALID');
+    }
     try {
       return await this.prisma.$transaction(async tx => {
         const actor = typeof input.actorUserId === 'string' && input.actorUserId.length > 0
