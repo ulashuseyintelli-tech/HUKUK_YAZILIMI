@@ -59,6 +59,9 @@ export const CLIENT_FINANCIAL_DISCLOSURE_APPROVAL_INVARIANT_ERROR_CODES = [
   // PR-1.3: generic yuzey tarafindan tuketilmis fakat FD yasam dongusune
   // RECONCILE EDILEMEYEN karar (REJECTED / APPROVED_WITH_CHANGES / eksik karar kaydi).
   'DISCLOSURE_APPROVAL_UNSUPPORTED_CONSUMED_DECISION',
+  // F09 R03 PR-1 (tercih 4): onay tamamlanırken kaynak (POSTED dağıtım + CONFIRMED tahsilat + parmak izi)
+  // işlem anında yeniden okundu ve sürümün kayıtlı kaynağıyla tutmadı.
+  'DISCLOSURE_APPROVAL_SOURCE_CHANGED',
 ] as const;
 
 export type ClientFinancialDisclosureApprovalAuthorizationErrorCode =
@@ -144,7 +147,11 @@ export interface RequestOfficeApprovalInput {
 export interface CompleteOfficeApprovalInput {
   readonly tenantId: string;
   readonly disclosureVersionId: string;
-  readonly approvalRequestId: string;
+  /**
+   * F09 R03 PR-4 — İSTEĞE BAĞLI. Verilmezse talep, sürümün kendi bağından sunucuda çözülür; verilirse bu sürüme
+   * ait olduğu aynen doğrulanır.
+   */
+  readonly approvalRequestId?: string;
   readonly approverUserId: string;
 }
 
@@ -172,6 +179,10 @@ export interface DisclosureApprovalTransitionResult {
   readonly replayed: boolean;
   /** Yalnız ofis onayı adımlarında dolu. */
   readonly approvalRequestId?: string;
+  /**
+   * Ofis onayı talebi ve içerik onayı talebi sonucunda dolu (talep edenden bağımsız onaycı sayısı; yalnız bilgi).
+   * İçerik onayı talebinde, ofis onayını isteyenin kişi anahtarı yoksa sayım yapılamaz ve alan DÖNMEZ.
+   */
   readonly independentApproverCount?: number;
 }
 
@@ -204,6 +215,8 @@ function approvalMessage(code: ClientFinancialDisclosureApprovalErrorCode): stri
       'Persisted notification content failed hash re-verification.',
     DISCLOSURE_APPROVAL_UNSUPPORTED_CONSUMED_DECISION:
       'The approval request was consumed with a decision that cannot be reconciled into the disclosure lifecycle.',
+    DISCLOSURE_APPROVAL_SOURCE_CHANGED:
+      'The collection or distribution record this disclosure is based on has changed; this version may not be approved.',
     DISCLOSURE_APPROVAL_CONCURRENT_TRANSITION:
       'A concurrent lifecycle transition already advanced this disclosure version.',
   };

@@ -12,6 +12,7 @@ import {
 import { decideClientOperationalCommand, decideClientWorkspaceCommand } from '../client/client-mutation-policy';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { ClientIntakeLinkService } from '../client-intake-link/client-intake-link.service';
+import { clientEmailRecipient } from '../client-notification/client-email-recipient';
 import { ClientIntakeFieldCategory, type Prisma } from '@prisma/client';
 import {
   redactInfoRequestRecord,
@@ -25,6 +26,7 @@ import {
   generateClientInfoEmailText,
   generateIntakeLinkTextBlock,
   generateClientInfoEmailHtml,
+  generateClientInfoEmailHtmlFromText,
   generateReminderEmailSubject,
   generateReminderEmailText,
 } from './templates/client-info-email.template';
@@ -47,6 +49,56 @@ export class ClientInfoRequestService {
     // sozlesmesini URETMEZ.
     private intakeLink: ClientIntakeLinkService,
   ) {}
+
+  /**
+   * F08 R03 PR-2: üretim kipinde test (mock) sağlayıcısının "kabul" yanıtı gerçek gönderim sayılmaz.
+   * Sağlayıcı yapılandırılmamışsa gönderim BAŞLAMAZ; bağlantı ve kayıt da oluşmaz (kesin başarısız).
+   * Sağlayıcı servisinin kendisi değişmez; yalnız bilgi talebi yolu kendi sonucunu güvenli kurar.
+   *
+   * Denetim İZİN LİSTESİDİR: sağlayıcı servisi tanımadığı her adı (boş, yanlış yazılmış, büyük
+   * harfli, sonunda boşluklu) test sağlayıcısına düşürür; bu yüzden yalnız "mock" adını aramak
+   * yetmez. Gerçek taşıyıcı adlarından biri değilse gönderim başlamaz.
+   */
+  private static readonly REAL_EMAIL_PROVIDERS: ReadonlySet<string> = new Set(['smtp', 'sendgrid', 'ses']);
+
+  private assertRealEmailProviderInProduction(failureMessage: string): void {
+    if (process.env.NODE_ENV !== 'production') return;
+    if (ClientInfoRequestService.REAL_EMAIL_PROVIDERS.has(this.emailProvider.providerName)) return;
+    this.logger.error('Uretim kipinde gercek e-posta saglayicisi yapilandirilmamis; bilgi talebi gonderimi baslatilmadi');
+    throw new ServiceUnavailableException({
+      message: failureMessage,
+      reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED',
+      // Arayüz bu durumda "alıcı adresini düzeltin" demez; sorun adreste değil yapılandırmadadır.
+      emailProviderUnavailable: true,
+    });
+  }
+
+  /**
+   * F08 R03 PR-2 (§3.4): talep kaydı oluşmadıysa bu girişimde üretilen form bağlantısı yaşamaz.
+   * İptal hatası asıl sonucu maskelemez; sonuç çağırana bildirilir.
+   */
+  private async revokeAttemptIntakeLink(
+    tenantId: string,
+    intakeLinkId: string | undefined,
+    actorUserId: string | null,
+  ): Promise<'none' | 'revoked' | 'revoke_failed'> {
+    if (!intakeLinkId || !actorUserId) return 'none';
+    try {
+      await this.intakeLink.revoke(tenantId, intakeLinkId, actorUserId);
+      return 'revoked';
+    } catch (e: any) {
+      this.logger.error(`Talep kaydi olusmayan girisimin form baglantisi iptal edilemedi: ${e?.message}`);
+      return 'revoke_failed';
+    }
+  }
+
+  private static intakeLinkOutcomeText(outcome: 'none' | 'revoked' | 'revoke_failed'): string {
+    if (outcome === 'revoked') return ' Bu girişim için üretilen form bağlantısı iptal edildi.';
+    if (outcome === 'revoke_failed') {
+      return ' Bu girişim için üretilen form bağlantısı İPTAL EDİLEMEDİ; bağlantıyı müvekkil ekranından elle iptal edin.';
+    }
+    return '';
+  }
 
   /**
    * D-3b: bilgi talebinin dogal kapsami — talep metni adres ve iletisim bilgisi ister.
@@ -181,7 +233,15 @@ export class ClientInfoRequestService {
     // `Case.clientId` tek başına ilişki sayılmaz. Ret gönderimden ÖNCE gelir: yan kayıt 0.
     const client = await this.prisma.client.findFirst({
       where: { id: dto.clientId, tenantId, caseClients: { some: { caseId: dto.caseId } } },
-      select: { id: true, displayName: true, email: true, isActive: true },
+      select: {
+        id: true, displayName: true, email: true, isActive: true,
+        contacts: {
+          where: { type: 'EMAIL' },
+          // Birden çok satırda seçim rastlantıya kalmasın: birincil → en eski → kimlik.
+          orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
+          select: { type: true, isPrimary: true, value: true },
+        },
+      },
     });
 
     if (!client) {
@@ -210,6 +270,20 @@ export class ClientInfoRequestService {
     } else if (caseData.debtors.length > 0) {
       debtor = caseData.debtors[0].debtor;
     }
+
+    // F08 R03 PR-2 (§3.5): varsayılan alıcı kanonik çözümleyiciden gelir (birincil e-posta satırı →
+    // uygun e-posta satırı → müvekkil e-postası); açıkça verilen alıcı değiştirilmez. Alıcı ve
+    // sağlayıcı denetimi bağlantı üretiminden ÖNCE yapılır: reddedilen işlem yetim bağlantı bırakmaz.
+    const emailTo = dto.emailTo || clientEmailRecipient(client);
+    if (!emailTo) {
+      throw new BadRequestException({
+        message: 'Müvekkilin e-posta adresi bulunamadı',
+        reasonCode: 'CLIENT_INFO_REQUEST_NO_RECIPIENT',
+      });
+    }
+    this.assertRealEmailProviderInProduction(
+      'Bilgi talebi e-postası gönderilemedi: e-posta sağlayıcısı yapılandırılmamış. Talep kaydı oluşturulmadı.',
+    );
 
     // D-3b ("Yol1"): istenirse mevcut intake altyapisiyla guvenli form baglantisi uretilir.
     // Yalniz AKTOR'lu (manuel, yetkilendirilmis) yolda mumkundur: link `createdById` gercek
@@ -271,12 +345,6 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       : generateClientInfoEmailText(emailData);
     const persistedBody =
       dto.emailBody || generateClientInfoEmailText({ ...emailData, intakeUrl: undefined, intakeExpiresAt: null });
-    const emailTo = dto.emailTo || client.email;
-
-    if (!emailTo) {
-      throw new BadRequestException('Müvekkilin e-posta adresi bulunamadı');
-    }
-
     // GONDERIM-SONRA-YAZ (owner GO 2026-09-06, adim 1) — KALICI DURUM YALNIZ DOGRULANMIS
     // SAGLAYICI SONUCUNA DAYANIR.
     //
@@ -302,7 +370,11 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
         to: emailTo,
         subject: emailSubject,
         text: transportBody,
-        html: generateClientInfoEmailHtml(emailData),
+        // F08 R03 PR-2 (§3.3): kullanıcı metni düzenlediyse HTML de AYNI metinden üretilir;
+        // varsayılan şablon ayrıca gönderilmez. Metin yoksa varsayılan şablon kullanılır.
+        html: dto.emailBody
+          ? generateClientInfoEmailHtmlFromText(dto.emailBody, intakeUrl, intakeExpiresAt)
+          : generateClientInfoEmailHtml(emailData),
       });
       // KESINLIK SAGLAYICI SOZLESMESINDEN OKUNUR (owner GO 2026-09-07).
       // ONCEKI KUSUR: `success === false` KESIN RET sayiliyordu. Gercek saglayici yollari
@@ -327,15 +399,21 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     if (sendOutcome !== 'sent') {
       // Basarisiz komut audit URETMEZ (primitive sozlesmesi) ve kalici kayit OLUSMAZ.
       this.logger.warn(`E-posta gönderilemedi (${sendOutcome}): ${emailError}`);
+      // F08 R03 PR-2 (§3.4): talep kaydı yok → bu girişimin form bağlantısı da yaşamaz.
+      const linkOutcome = await this.revokeAttemptIntakeLink(tenantId, intakeLinkId, actorUserId);
+      const linkText = ClientInfoRequestService.intakeLinkOutcomeText(linkOutcome);
+      const linkFields = linkOutcome === 'none' ? {} : { intakeLinkRevoked: linkOutcome === 'revoked' };
       throw new ServiceUnavailableException(
         sendOutcome === 'failed'
           ? {
-              message: 'Bilgi talebi e-postası gönderilemedi; talep kaydı oluşturulmadı',
+              message: `Bilgi talebi e-postası gönderilemedi; talep kaydı oluşturulmadı.${linkText}`,
               reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED',
+              ...linkFields,
             }
           : {
+              ...linkFields,
               message:
-                'Bilgi talebi e-postasının gönderim sonucu DOĞRULANAMADI; talep kaydı oluşturulmadı ve otomatik tekrar gönderim YAPILMADI. E-posta iletilmiş olabilir — tekrar denemeden önce alıcıyla teyit edin.',
+                `Bilgi talebi e-postasının gönderim sonucu DOĞRULANAMADI; talep kaydı oluşturulmadı ve otomatik tekrar gönderim YAPILMADI. E-posta iletilmiş olabilir — tekrar denemeden önce alıcıyla teyit edin.${linkText}`,
               reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE',
             },
       );
@@ -367,10 +445,14 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       // E-POSTA GITTI ama kayit yazilamadi — UCUNCU ve AYRI durum. Kullaniciya "gonderilmedi"
       // DENMEZ (yanlis olurdu ve mukerrer gonderime yol acardi); tekrar gondermemesi soylenir.
       this.logger.error(`E-posta gonderildi ancak talep kaydi olusturulamadi: ${e?.message}`);
+      // F08 R03 PR-2 (§3.4): talep kaydı yokken e-postadaki form bağlantısı da yaşamaz; kullanıcıya
+      // alıcıyla teyit etmesi söylenir.
+      const linkOutcome = await this.revokeAttemptIntakeLink(tenantId, intakeLinkId, actorUserId);
       throw new ServiceUnavailableException({
         message:
-          'Bilgi talebi e-postası GÖNDERİLDİ ancak talep kaydı oluşturulamadı. Tekrar göndermeyin; kaydı elle oluşturun veya sistem yöneticisine bildirin.',
+          `Bilgi talebi e-postası GÖNDERİLDİ ancak talep kaydı oluşturulamadı. Tekrar göndermeyin; alıcıyla teyit edin ve sistem yöneticisine bildirin.${ClientInfoRequestService.intakeLinkOutcomeText(linkOutcome)}`,
         reasonCode: 'CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED',
+        ...(linkOutcome === 'none' ? {} : { intakeLinkRevoked: linkOutcome === 'revoked' }),
       });
     }
 
@@ -461,9 +543,11 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
             include: {
               client: {
                 include: {
+                  // F08 R03 PR-2 (§3.5): kanonik alıcı sırası için bütün e-posta satırları okunur.
                   contacts: {
-                    where: { type: 'EMAIL', isPrimary: true },
-                    take: 1,
+                    where: { type: 'EMAIL' },
+                    orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
+                    select: { type: true, isPrimary: true, value: true },
                   },
                 },
               },
@@ -494,7 +578,8 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
           this.logger.log('Pasif müvekkil otomatik bilgi talebinde atlandı');
           continue;
         }
-        const email = client.email || client.contacts?.[0]?.value;
+        // Elle yol ile AYNI kanonik çözümleyici: birincil satır → uygun satır → müvekkil e-postası.
+        const email = clientEmailRecipient(client);
 
         if (!email) {
           this.logger.warn(`Müvekkilin e-postası yok: ${client.displayName}`);
@@ -516,7 +601,6 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
               caseId,
               clientId: client.id,
               debtorId: caseDebtor.debtor.id,
-              emailTo: email,
             }, null);
           } catch (error: any) {
             this.logger.error(`Bilgi talebi gönderilemedi: ${error.message}`);
@@ -642,6 +726,10 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     };
 
     const newReminderCount = request.reminderCount + 1;
+
+    this.assertRealEmailProviderInProduction(
+      'Hatırlatma e-postası gönderilemedi: e-posta sağlayıcısı yapılandırılmamış. Hatırlatma kaydedilmedi.',
+    );
 
     // E-postayı gönder
     const emailResult = await this.emailProvider.send({

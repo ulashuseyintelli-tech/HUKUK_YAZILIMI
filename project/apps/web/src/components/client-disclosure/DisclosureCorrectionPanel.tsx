@@ -4,7 +4,11 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button, Card } from '@hukuk/ui';
 import { useAuth } from '@/lib/auth-context';
-import { clientFinancialDisclosureApi, type OfficeDisclosureActionCapabilities } from '@/lib/api/client-financial-disclosure';
+import {
+  CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH as REASON_MAX_LENGTH,
+  clientFinancialDisclosureApi,
+  type OfficeDisclosureActionCapabilities,
+} from '@/lib/api/client-financial-disclosure';
 
 type Operation = 'CREATE' | 'REVERSE';
 type Form = { context: string; operation: Operation; reason: string; confirmed: boolean };
@@ -66,17 +70,23 @@ export function DisclosureCorrectionPanel({ clientId, versionId, actions, succes
     {form ? <form className="mt-3 space-y-3" onSubmit={event => {
       event.preventDefault();
       const allowed = form.operation === 'CREATE' ? actions.canCreateCorrection : actions.canReverse;
-      if (!allowed || !form.reason.trim() || !form.confirmed || mutation.isPending) return;
-      mutation.mutate({ ...form, reason: form.reason.trim(), clientId, versionId });
+      const reason = form.reason.trim();
+      // Üst sınır alanda da uygulanır; yapıştırma / betikle aşılırsa komut gönderilmez (sunucu da reddeder).
+      if (!allowed || !reason || reason.length > REASON_MAX_LENGTH || !form.confirmed || mutation.isPending) return;
+      mutation.mutate({ ...form, reason, clientId, versionId });
     }}>
       <label className="block text-sm">Müvekkile gösterilecek gerekçe
         <textarea aria-label="Müvekkile gösterilecek gerekçe" className="mt-1 block w-full rounded border p-2" value={form.reason}
-          disabled={mutation.isPending} onChange={event => setState({ ...form, reason: event.target.value })} />
+          maxLength={REASON_MAX_LENGTH} disabled={mutation.isPending} onChange={event => setState({ ...form, reason: event.target.value })} />
       </label>
+      <p className="flex flex-wrap justify-between gap-2 text-sm">
+        <span className="font-medium text-amber-800">Bu metin müvekkile gösterilir.</span>
+        <span className="text-gray-500">{form.reason.length} / {REASON_MAX_LENGTH}</span>
+      </p>
       <p className="text-sm text-gray-600">İç not veya strateji yazmayın. Eski bildirim ve mali işlem geçmişi korunur.</p>
       <label className="block text-sm"><input type="checkbox" checked={form.confirmed} disabled={mutation.isPending}
         onChange={event => setState({ ...form, confirmed: event.target.checked })} /> Gerekçenin müvekkile görüneceğini ve işlemin para iadesi olmadığını onaylıyorum.</label>
-      <Button type="submit" disabled={mutation.isPending || !form.reason.trim() || !form.confirmed}>
+      <Button type="submit" disabled={mutation.isPending || !form.reason.trim() || form.reason.trim().length > REASON_MAX_LENGTH || !form.confirmed}>
         {form.operation === 'CREATE' ? 'Düzeltme taslağını oluştur' : 'Bildirimi geri al'}
       </Button>
       <Button type="button" variant="outline" disabled={mutation.isPending} onClick={() => setState(null)}>Vazgeç</Button>
