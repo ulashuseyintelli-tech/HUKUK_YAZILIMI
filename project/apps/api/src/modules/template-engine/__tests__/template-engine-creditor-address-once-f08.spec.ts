@@ -142,3 +142,102 @@ describe('F08 PR-8 — üretilen takip talebi çıktısı', () => {
     }
   });
 });
+
+/**
+ * FINAL-R01 B15-6a — "Vergi Dairesi" değeri PDF ve Word'de AYNI kaynaktan: kayıtlı vergi dairesi, boşsa ilçe.
+ *
+ * Kusur: PDF üreticisi `taxOffice` alanını hiç okumuyor, doğrudan ilçeyi basıyordu; Word ise
+ * `taxOffice`, boşsa ilçe okuyordu → aynı veriden iki farklı satır. Vergi dairesi BOŞKEN bugünkü yedek
+ * (ilçe; o da yoksa "...") AYNEN kalır: yedeğin kaldırılması B15-6b owner kararıdır, bu testler onu
+ * bugünkü hâliyle sabitler. Vergi dairesi adı belgenin başka yerinde geçmeyecek biçimde seçilmiştir.
+ */
+describe('FINAL-R01 B15-6a — takip talebi: kayıtlı vergi dairesi (PDF = Word)', () => {
+  const VKN = '1234567890';
+  const CREDITOR_TAX_OFFICE = 'Sentetikvergi';
+  const DEBTOR_TAX_OFFICE = 'Borçluvergi';
+  const DEBTOR_DISTRICT = 'Borçluilçe';
+  const compact = (s: string) => s.replace(/\s+/gu, '');
+
+  function companyData(taxOffices: { creditor?: string; debtor?: string }, districts: { creditor?: string; debtor?: string } = { creditor: DISTRICT, debtor: DEBTOR_DISTRICT }): TemplateData {
+    return data(
+      { address: CANONICAL_LINE },
+      {
+        creditors: [{ type: 'COMPANY', name: 'Sentetik Ticaret A.Ş.', taxNo: VKN, taxOffice: taxOffices.creditor, address: CANONICAL_LINE, district: districts.creditor, city: CITY }],
+        debtors: [{ type: 'COMPANY', name: 'Sentetik Borçlu Ltd.', taxNo: VKN, taxOffice: taxOffices.debtor, role: 'ASIL_BORCLU', address: 'Borçlu Sok. No:3', district: districts.debtor, city: 'Borçluil' }],
+      },
+    );
+  }
+
+  async function outputs(caseData: TemplateData) {
+    const service = buildService(caseData);
+    return {
+      // PDF metni boşluksuz çıkarılır (bkz. pdf-text-extract.ts); Word metni boşluklarıyla okunur.
+      pdf: extractPdfText(await service.generatePdfFromCase('case-1', 'takip-talebi', 't1')).text,
+      word: docxText(await service.generateWordFromCase('case-1', 'takip-talebi', 't1')),
+    };
+  }
+
+  it('vergi dairesi DOLU tüzel kişi: PDF ve Word aynı vergi dairesi adını basar; ilçe yalnız adres satırında bir kez', async () => {
+    const { pdf, word } = await outputs(companyData({ creditor: CREDITOR_TAX_OFFICE, debtor: DEBTOR_TAX_OFFICE }));
+    const creditorLine = `(Vergi Dairesi: ${CREDITOR_TAX_OFFICE} Vergi Numarası: ${VKN})`;
+    const debtorLine = `(Vergi Dairesi: ${DEBTOR_TAX_OFFICE} Vergi No: ${VKN})`;
+
+    expect(word).toContain(creditorLine);
+    expect(word).toContain(debtorLine);
+    // PDF, Word'ün bastığı satırın AYNISINI basar (boşluksuz karşılaştırma).
+    expect(pdf).toContain(compact(creditorLine));
+    expect(pdf).toContain(compact(debtorLine));
+    for (const text of [pdf, word]) {
+      expect(count(text, CREDITOR_TAX_OFFICE)).toBe(1);
+      expect(count(text, DEBTOR_TAX_OFFICE)).toBe(1);
+      // İlçe "Vergi Dairesi" satırına taşmaz: yalnız adres satırında.
+      expect(count(text, DISTRICT)).toBe(1);
+      expect(count(text, DEBTOR_DISTRICT)).toBe(1);
+    }
+  });
+
+  it('karşı örnek — vergi dairesi BOŞ tüzel kişi: bugünkü yedek (ilçe) PDF ve Word\'de aynen basılır', async () => {
+    const { pdf, word } = await outputs(companyData({}));
+    const creditorLine = `(Vergi Dairesi: ${DISTRICT} Vergi Numarası: ${VKN})`;
+    const debtorLine = `(Vergi Dairesi: ${DEBTOR_DISTRICT} Vergi No: ${VKN})`;
+
+    expect(word).toContain(creditorLine);
+    expect(word).toContain(debtorLine);
+    expect(pdf).toContain(compact(creditorLine));
+    expect(pdf).toContain(compact(debtorLine));
+  });
+
+  it('karşı örnek — vergi dairesi de ilçe de BOŞ: "..." yer tutucusu aynen kalır', async () => {
+    const { pdf, word } = await outputs(companyData({}, {}));
+    const creditorLine = `(Vergi Dairesi: ... Vergi Numarası: ${VKN})`;
+    const debtorLine = `(Vergi Dairesi: ... Vergi No: ${VKN})`;
+
+    expect(word).toContain(creditorLine);
+    expect(word).toContain(debtorLine);
+    expect(pdf).toContain(compact(creditorLine));
+    expect(pdf).toContain(compact(debtorLine));
+  });
+
+  it('gerçek kişi (vergi numarası yok): satır değişmez — kimlik numarası basılır, "Vergi Dairesi" hiç geçmez', async () => {
+    // Gerçek kişi kaydında vergi dairesi dolu olsa bile vergi numarası yoksa satır kimlik numarasıyla kurulur.
+    const individual = data(
+      { address: CANONICAL_LINE, district: DISTRICT, city: CITY },
+      {
+        creditors: [{ type: 'INDIVIDUAL', name: 'Sentetik Alacaklı', identityNo: '10000000146', taxOffice: CREDITOR_TAX_OFFICE, address: CANONICAL_LINE, district: DISTRICT, city: CITY }],
+        debtors: [{ type: 'INDIVIDUAL', name: 'Sentetik Borçlu', identityNo: '10000000146', taxOffice: DEBTOR_TAX_OFFICE, role: 'ASIL_BORCLU', address: 'Borçlu Sok. No:3', district: DEBTOR_DISTRICT, city: 'Borçluil' }],
+      },
+    );
+    const { pdf, word } = await outputs(individual);
+
+    expect(word).toContain('Sentetik Alacaklı (T.C. Kimlik No: 10000000146)');
+    expect(word).toContain('Sentetik Borçlu (T.C. Kimlik No: 10000000146)');
+    expect(pdf).toContain(compact('Sentetik Alacaklı (T.C. Kimlik No: 10000000146)'));
+    expect(pdf).toContain(compact('Sentetik Borçlu (T.C. Kimlik No: 10000000146)'));
+    for (const text of [pdf, word]) {
+      expect(text).not.toContain(compact('Vergi Dairesi'));
+      expect(text).not.toContain('Vergi Dairesi');
+      expect(count(text, CREDITOR_TAX_OFFICE)).toBe(0);
+      expect(count(text, DEBTOR_TAX_OFFICE)).toBe(0);
+    }
+  });
+});
