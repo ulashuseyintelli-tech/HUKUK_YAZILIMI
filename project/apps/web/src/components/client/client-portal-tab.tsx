@@ -20,7 +20,13 @@ import { useState, type FormEvent } from 'react';
 import { CheckCircle2, Circle } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useHydrated } from '@/lib/use-hydrated';
-import { isMaskedPortalEmail, PORTAL_MASKED_EMAIL_MESSAGE, portalAccessEmailSeed } from '@/lib/portal-access-form';
+import {
+  isMaskedPortalEmail,
+  PORTAL_ACCESS_PASSWORD_MIN_LENGTH,
+  PORTAL_ACCESS_PASSWORD_MIN_LENGTH_MESSAGE,
+  PORTAL_MASKED_EMAIL_MESSAGE,
+  portalAccessEmailSeed,
+} from '@/lib/portal-access-form';
 
 export interface ClientPortalTabProps {
   clientId: string;
@@ -63,8 +69,9 @@ export function ClientPortalTab({ clientId, hasPortalAccess, portalUser, onChang
       setError(PORTAL_MASKED_EMAIL_MESSAGE);
       return;
     }
-    if (password.length < 6) {
-      setError('Şifre en az 6 karakter olmalıdır.');
+    // FINAL-R01 B06-c (KI-101): sunucudaki portal şifre kuralıyla aynı asgari uzunluk (personel kuralı değil).
+    if (password.length < PORTAL_ACCESS_PASSWORD_MIN_LENGTH) {
+      setError(`${PORTAL_ACCESS_PASSWORD_MIN_LENGTH_MESSAGE}.`);
       return;
     }
     setBusy(true);
@@ -167,7 +174,7 @@ export function ClientPortalTab({ clientId, hasPortalAccess, portalUser, onChang
               value={password}
               onChange={(event) => setPassword(event.target.value)}
               className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-normal"
-              minLength={6}
+              minLength={PORTAL_ACCESS_PASSWORD_MIN_LENGTH}
             />
           </label>
           <button

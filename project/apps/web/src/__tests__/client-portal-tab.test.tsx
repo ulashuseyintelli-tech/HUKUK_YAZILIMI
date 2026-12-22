@@ -190,3 +190,36 @@ describe('ClientPortalTab — FINAL-R01 B06-a2: maskeli e-posta taşınmaz', () 
     await waitFor(() => expect(apiMock.enablePortalAccess).toHaveBeenCalledWith('c1', 'a**b@example.test', 'Abc12345'));
   });
 });
+
+/**
+ * FINAL-R01 B06-c (KI-101) — ilk portal şifresi için büro ekranı sunucuyla AYNI asgari uzunluğu (8) uygular.
+ * Önceden ekran 6 karakteri kabul edip isteği gönderiyor, sunucu 400 veriyordu. Personel parolası kuralı (6) ayrıdır.
+ */
+describe('ClientPortalTab — FINAL-R01 B06-c: ilk portal şifresi en az 8 karakter', () => {
+  beforeEach(() => vi.clearAllMocks());
+  const fill = (password: string) => {
+    fireEvent.change(document.querySelector('input[type="email"]')!, { target: { value: 'sentetik@example.test' } });
+    fireEvent.change(document.querySelector('input[type="password"]')!, { target: { value: password } });
+    fireEvent.click(screen.getByRole('button', { name: 'Portal Erişimini Aç' }));
+  };
+
+  it.each([['6 karakter', 'Abc123'], ['7 karakter', 'Abc1234']])('OLUMSUZ: %s → istek gönderilmez, "en az 8" iletisi gösterilir', async (_label, password) => {
+    render(<ClientPortalTab clientId="c1" hasPortalAccess={false} onChanged={vi.fn()} />);
+    fill(password);
+    await waitFor(() => expect(screen.getByText('Şifre en az 8 karakter olmalıdır.')).toBeTruthy());
+    expect(apiMock.enablePortalAccess).not.toHaveBeenCalled();
+  });
+
+  it('OLUMLU: tam 8 karakter → istek gönderilir', async () => {
+    apiMock.enablePortalAccess.mockResolvedValue({ data: { success: true, portalUserId: 'pu-1' } });
+    render(<ClientPortalTab clientId="c1" hasPortalAccess={false} onChanged={vi.fn()} />);
+    fill('Abc12345');
+    await waitFor(() => expect(apiMock.enablePortalAccess).toHaveBeenCalledWith('c1', 'sentetik@example.test', 'Abc12345'));
+    expect(screen.queryByText(/en az 8/)).toBeNull();
+  });
+
+  it('şifre alanının tarayıcı asgari uzunluğu da 8 dir', () => {
+    render(<ClientPortalTab clientId="c1" hasPortalAccess={false} onChanged={vi.fn()} />);
+    expect((document.querySelector('input[type="password"]') as HTMLInputElement).minLength).toBe(8);
+  });
+});

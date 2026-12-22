@@ -10,7 +10,14 @@ import { readClientCreateResult, CLIENT_EXISTING_RETURNED_MESSAGE } from "@/lib/
 import { isPoaDuplicateSuppressed, POA_DUPLICATE_MESSAGE, stripPoaFields, isPoaAuthorizationDenied, poaCreateFailureMessage } from "@/lib/poa-ux";
 import { hasStructuredAddresses } from "@/lib/client-write";
 import { isUnchangedClientIdentityMask, preserveMaskedClientFields } from "@/lib/client-masked-edit";
-import { isMaskedPortalEmail, PORTAL_MASKED_EMAIL_MESSAGE, portalAccessEmailSeed } from "@/lib/portal-access-form";
+import {
+  isMaskedPortalEmail,
+  PORTAL_ACCESS_PASSWORD_MIN_LENGTH,
+  PORTAL_ACCESS_PASSWORD_MIN_LENGTH_MESSAGE,
+  PORTAL_ACCESS_PASSWORD_PLACEHOLDER,
+  PORTAL_MASKED_EMAIL_MESSAGE,
+  portalAccessEmailSeed,
+} from "@/lib/portal-access-form";
 // OWN-12 ADIM C: uc muvekkil formunun ORTAK cekirdek alan modeli.
 import { buildClientCoreFields } from "@/lib/client-form-fields";
 import {
@@ -2248,8 +2255,9 @@ function PortalAccessModal({ client, onClose, onSuccess }: { client: any; onClos
       alert(PORTAL_MASKED_EMAIL_MESSAGE);
       return;
     }
-    if (password.length < 6) {
-      alert("Şifre en az 6 karakter olmalıdır");
+    // FINAL-R01 B06-c (KI-101): sunucudaki portal şifre kuralıyla aynı asgari uzunluk (personel kuralı değil).
+    if (password.length < PORTAL_ACCESS_PASSWORD_MIN_LENGTH) {
+      alert(PORTAL_ACCESS_PASSWORD_MIN_LENGTH_MESSAGE);
       return;
     }
 
@@ -2341,7 +2349,7 @@ function PortalAccessModal({ client, onClose, onSuccess }: { client: any; onClos
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="En az 6 karakter"
+                  placeholder={PORTAL_ACCESS_PASSWORD_PLACEHOLDER}
                   className="w-full border rounded px-3 py-2 text-sm"
                 />
               </div>

@@ -1,5 +1,5 @@
 /**
- * FINAL-R01 B06-a2 — Ayarlar › Müvekkiller "Portal Erişimi" penceresi (tüketici testi; gerçek sayfa, taklit ağ).
+ * FINAL-R01 B06-a2 / B06-c — Ayarlar › Müvekkiller "Portal Erişimi" penceresi (tüketici testi; gerçek sayfa, taklit ağ).
  *
  * Liste okuması (`GET /clients`) e-postayı MASKELİ verir. Pencere alanı o değerle önden doldurmaz ve maske kalıbı
  * taşıyan değeri sunucuya göndermez (sunucudaki ret ikinci savunmadır).
@@ -106,5 +106,35 @@ describe('FINAL-R01 B06-a2 — Portal Erişimi penceresi maskeli e-postayı taş
     fireEvent.click(submit);
     await waitFor(() => expect(createCalls()).toHaveLength(1));
     expect(createCalls()[0][1]).toMatchObject({ email: 'a**b@example.test' });
+  });
+});
+
+/**
+ * FINAL-R01 B06-c (KI-101) — ilk portal şifresi için bu pencere sunucuyla AYNI asgari uzunluğu (8) uygular.
+ * Önceden 6 karakteri kabul edip isteği gönderiyor, sunucu 400 veriyordu. Personel parolası kuralı (6) ayrıdır.
+ */
+describe('FINAL-R01 B06-c — Portal Erişimi penceresi: ilk portal şifresi en az 8 karakter', () => {
+  it.each([['6 karakter', 'Abc123'], ['7 karakter', 'Abc1234']])('OLUMSUZ: %s → istek gönderilmez, "en az 8" uyarısı verilir', async (_label, value) => {
+    const { email, password, submit } = await openPortalModal();
+    fireEvent.change(email, { target: { value: 'sentetik@example.test' } });
+    fireEvent.change(password, { target: { value } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(window.alert).toHaveBeenCalledWith('Şifre en az 8 karakter olmalıdır'));
+    expect(createCalls()).toHaveLength(0);
+  });
+
+  it('OLUMLU: tam 8 karakter → istek gönderilir', async () => {
+    const { email, password, submit } = await openPortalModal();
+    fireEvent.change(email, { target: { value: 'sentetik@example.test' } });
+    fireEvent.change(password, { target: { value: 'Abc12345' } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(createCalls()).toHaveLength(1));
+    expect(window.alert).not.toHaveBeenCalledWith(expect.stringContaining('en az'));
+  });
+
+  it('alan ipucu 8 karakteri söyler; eski "En az 6 karakter" ipucu yoktur', async () => {
+    const { password } = await openPortalModal();
+    expect(password.placeholder).toBe('En az 8 karakter');
+    expect(screen.queryByPlaceholderText('En az 6 karakter')).toBeNull();
   });
 });
