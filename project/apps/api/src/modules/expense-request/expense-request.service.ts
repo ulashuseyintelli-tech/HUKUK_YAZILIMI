@@ -12,6 +12,7 @@ import { ExpenseCalculatorService, CaseData, EXPENSE_SET_TEMPLATES } from './exp
 import { ExpenseNotificationService } from './expense-notification.service';
 import { ExpensePaymentReversalContractService, ExpensePaymentReversalRequestKind } from './expense-payment-reversal-contract.service';
 import { lockExpenseRequest } from './expense-request-lock';
+import { EXPENSE_GATE_OPEN_STATUSES } from './expense-gate.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { capacityFromUser, isOfficeAdminCapacity } from '../policy-engine/effective-permission-mapping';
 import { expensePaymentReversalReason } from './expense-payment-reversal-http.dto';
@@ -229,7 +230,8 @@ export class ExpenseRequestService {
    * S2 — tek masraf talebi OKUMASI: kapsam dışı talep var olmayan taleple AYNI 404'ü alır (içerik üretilmeden önce).
    * F07 R03 PR-1 (§3.12): ödeme kaydı (alındı işaretleme dahil) ve iptal de bu kapıyı YAZIM kapısı olarak kullanır;
    * kapsam dışı aktör bu işlemlerde de aynı 404'ü alır, hiçbir kayıt yazılmaz. Buradaki kural değişirse o üç işlem de
-   * etkilenir. Diğer yazım / işlem yolları `findOne` kullanmayı sürdürür.
+   * etkilenir. F07 R03 PR-2: gecikme işaretleme (POST :id/create-overdue-task; controller) de aynı kapıyı kullanır.
+   * Diğer yazım / işlem yolları `findOne` kullanmayı sürdürür.
    */
   async assertRequestVisible(tenantId: string, id: string, actorUserId?: string): Promise<void> {
     const scope = await this.viewScopeWhere(tenantId, actorUserId);
@@ -2317,7 +2319,7 @@ export class ExpenseRequestService {
 
       if (req.status === 'PAID') {
         summary.paidCount++;
-      } else if (['PENDING', 'SENT', 'REMINDED', 'PARTIAL'].includes(req.status)) {
+      } else if ((EXPENSE_GATE_OPEN_STATUSES as readonly string[]).includes(req.status)) {
         summary.pendingCount++;
         if (req.gateType === 'BLOCKING') {
           summary.blockingUnpaid += (total - paid);

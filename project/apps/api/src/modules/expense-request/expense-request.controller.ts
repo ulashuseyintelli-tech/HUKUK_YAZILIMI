@@ -388,6 +388,9 @@ export class ExpenseRequestController {
    */
   @Post(':id/create-overdue-task')
   async createOverdueTask(@Req() req: AuthRequest, @Param('id') id: string) {
+    // F07 R03 PR-2 (§3.12): mevcut masraf görünüm bayrağı açıkken gecikme işaretleme de okuma kapsamına bağlıdır; kapsam
+    // dışı talep var olmayan taleple aynı 404'ü alır (yazım yok). Bayrak kapalıyken ek sorgu yoktur; roller değişmez.
+    await this.service.assertRequestVisible(req.user.tenantId, id, req.user.id);
     return this.notificationService.createOverdueTask(req.user.tenantId, id, req.user.id);
   }
 
