@@ -10,6 +10,7 @@ import {
   type OfficeDisclosureSummary,
 } from '@/lib/api/client-financial-disclosure';
 import { DisclosureCorrectionPanel } from './DisclosureCorrectionPanel';
+import { DisclosureCancelPanel } from './DisclosureCancelPanel';
 import { DisclosureStatusBadge } from './DisclosureStatusBadge';
 import { DisclosurePreparationPanel } from './DisclosurePreparationPanel';
 import { DisclosurePreviewPanel } from './DisclosurePreviewPanel';
@@ -128,9 +129,18 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
     queryFn: () => clientFinancialDisclosureApi.list(clientId),
   });
 
+  // F09 R03 PR-3: liste her bildirimin yalnız SON sürümünü taşır. İptal edilen bir düzeltme taslağından sonra
+  // güncel kalan önceki sürüm ancak sürüm geçmişinden açılabilir; geçmişten seçilen sürüm, kökü bu müvekkilin
+  // listesinde bulunduğu sürece seçili kalır.
+  const [historySelection, setHistorySelection] = useState<{ versionId: string; disclosureId: string } | null>(null);
+
   // Route parametresi değişirse eski müvekkilin seçimi yeni scope'a taşınmaz.
-  const selection =
+  const selection: { versionId: string; disclosureId: string } | null =
     list.data?.items.find((item) => item.versionId === selectedVersionId) ??
+    (historySelection && historySelection.versionId === selectedVersionId &&
+      list.data?.items.some((item) => item.disclosureId === historySelection.disclosureId)
+      ? historySelection
+      : null) ??
     list.data?.items[0] ??
     null;
 
@@ -192,6 +202,12 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
       {detail.isSuccess && (detail.data.actions.canReverse || detail.data.actions.canCreateCorrection || detail.data.supersededByVersionId) ? (
         <DisclosureCorrectionPanel key={`correction-${clientId}-${detail.data.versionId}`} clientId={clientId}
           versionId={detail.data.versionId} actions={detail.data.actions} successorVersionId={detail.data.supersededByVersionId}
+          onSelectVersion={setSelectedVersionId} />
+      ) : null}
+
+      {detail.isSuccess ? (
+        <DisclosureCancelPanel key={`cancel-${clientId}-${detail.data.versionId}`} clientId={clientId}
+          versionId={detail.data.versionId} status={detail.data.status} actions={detail.data.actions}
           onSelectVersion={setSelectedVersionId} />
       ) : null}
 
@@ -273,7 +289,10 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
                   return (
                     <li key={item.versionId} className="rounded-md border p-3 text-sm">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <button type="button" className="font-medium underline" onClick={() => setSelectedVersionId(item.versionId)}>Sürüm {item.version}</button>
+                        <button type="button" className="font-medium underline" onClick={() => {
+                          setHistorySelection({ versionId: item.versionId, disclosureId: history.data.disclosureId });
+                          setSelectedVersionId(item.versionId);
+                        }}>Sürüm {item.version}</button>
                         <div className="flex flex-wrap gap-1">
                           <DisclosureStatusBadge status={item.status} />
                           <CurrentEffectiveMark active={isCurrentEffective} />

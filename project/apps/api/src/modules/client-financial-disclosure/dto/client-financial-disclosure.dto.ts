@@ -1,4 +1,8 @@
-import { IsEmail, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsEmail, IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import {
+  CLIENT_FINANCIAL_DISCLOSURE_CANCEL_REASON_MAX_LENGTH,
+  CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES,
+} from '../client-financial-disclosure-publication.contract';
 
 /** OFFICE_APPROVAL_PENDING -> OFFICE_APPROVED için mevcut approval request bağı. */
 export class CompleteDisclosureOfficeApprovalDto {
@@ -22,6 +26,21 @@ export class ReverseClientFinancialDisclosureDto {
   @IsString()
   @MinLength(1)
   correctionReason: string;
+}
+
+/**
+ * F09 R03 PR-3 — gönderimi hiç sahiplenilmemiş sürümün gerekçeli iptali. Gerekçe zorunludur (yalnız boşluk
+ * kabul edilmez) ve büro içidir; `expectedStatus` ekranın gördüğü durumdur, kayıtla tutmazsa işlem yapılmaz.
+ * Kiracı ve kişi JWT'den gelir; gövdede taşınmaz.
+ */
+export class CancelClientFinancialDisclosureDto {
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(CLIENT_FINANCIAL_DISCLOSURE_CANCEL_REASON_MAX_LENGTH)
+  reason: string;
+
+  @IsIn([...CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES])
+  expectedStatus: string;
 }
 
 /** Only a client-safe reason is accepted; financial values, ownership and actor are server-derived. */

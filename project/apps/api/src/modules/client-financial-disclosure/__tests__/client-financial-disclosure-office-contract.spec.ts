@@ -363,6 +363,71 @@ describe('CODEX-X1 PRE01 — office financial disclosure contract', () => {
     expect((await read(partner)).canCreateCorrection).toBe(false);
   });
 
+  it('F09 PR-3 iptal yeteneği: onaycı yeterliliği + yazım bayrağı + gönderimi sahiplenilmemiş açık sürüm; yayın bayrağına bağlı değil', async () => {
+    const read = async (row: ReturnType<typeof version>, actor: typeof partner | typeof staff = partner) => {
+      const prisma = buildPrisma({ actor, versions: [row] });
+      return (await new ClientFinancialDisclosureOfficeService(prisma as any).getDetail({ tenantId: T, actorUserId: U, clientId: C }, V)).actions;
+    };
+    for (const status of ['DRAFT', 'OFFICE_APPROVAL_PENDING', 'OFFICE_APPROVED', 'CONTENT_APPROVAL_PENDING', 'CONTENT_APPROVED'] as const) {
+      expect((await read(version(status))).canCancel).toBe(true);
+      expect((await read(version(status), staff)).canCancel).toBe(false);
+    }
+    // Gönderim niyeti kalıcı, sahiplenme yok → iptal edilebilir; sahiplenilmiş → edilemez.
+    expect((await read({ ...version('SEND_PENDING'), sendRequestedAt: null })).canCancel).toBe(true);
+    expect((await read(version('SEND_PENDING'))).canCancel).toBe(false);
+    // Sağlayıcı izi taşıyan satır, sahiplenme alanı boş olsa da iptal edilemez.
+    expect((await read({ ...version('SEND_PENDING'), sendRequestedAt: null, providerMessageId: 'PROVIDER-SECRET-ID' })).canCancel).toBe(false);
+    expect((await read({ ...version('SEND_PENDING'), sendRequestedAt: null, sendFailureCode: 'SMTP_RAW_FAILURE_CODE' })).canCancel).toBe(false);
+    for (const status of ['SEND_FAILED', 'PUBLISHED', 'SUPERSEDED', 'REVERSED', 'CANCELLED'] as const) {
+      expect((await read(version(status))).canCancel).toBe(false);
+    }
+    process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'false';
+    expect((await read(version('OFFICE_APPROVED'))).canCancel).toBe(true);
+    process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG] = 'false';
+    expect((await read(version('OFFICE_APPROVED'))).canCancel).toBe(false);
+  });
+
+  it('F09 PR-3 yeni bildirim yeteneği: hazırlama yeterliliği + kökün kapanmış SON sürümü + kökte açık / yayımlanmış sürüm yok', async () => {
+    const read = async (
+      row: ReturnType<typeof version>,
+      siblings: Array<{ id: string; disclosureId: string; version: number; status: string }>,
+      actor: typeof partner | typeof staff = partner,
+    ) => {
+      const prisma = buildPrisma({ actor, versions: [row] });
+      prisma.clientFinancialDisclosureVersion.findMany.mockResolvedValue(siblings as any);
+      const actions = (await new ClientFinancialDisclosureOfficeService(prisma as any).getDetail({ tenantId: T, actorUserId: U, clientId: C }, V)).actions;
+      return { actions, prisma };
+    };
+    const self = (status: string, n = 1) => ({ id: V, disclosureId: D, version: n, status });
+    const other = (status: string, n: number) => ({ id: `other-${n}`, disclosureId: D, version: n, status });
+
+    for (const status of ['CANCELLED', 'REVERSED'] as const) {
+      const only = await read(version(status), [self(status)]);
+      expect(only.actions.canPrepareNew).toBe(true);
+      // Kök durumu kiracı süzgeciyle ve yalnız bu kök için okunur.
+      expect(only.prisma.clientFinancialDisclosureVersion.findMany).toHaveBeenCalledWith({
+        where: { tenantId: T, disclosureId: { in: [D] } },
+        select: { id: true, disclosureId: true, version: true, status: true },
+      });
+      expect((await read(version(status), [self(status)], staff)).actions.canPrepareNew).toBe(false);
+      // Daha yeni bir sürüm varsa (açık, yayımlanmış ya da kapanmış) bu sürümden hazırlanmaz.
+      for (const newer of ['DRAFT', 'SEND_PENDING', 'SEND_FAILED', 'PUBLISHED', 'CANCELLED']) {
+        expect((await read(version(status), [self(status), other(newer, 2)])).actions.canPrepareNew).toBe(false);
+      }
+      // Kökte daha eski bir YAYIMLANMIŞ sürüm duruyorsa yol düzeltmedir, yeni bildirim değil.
+      expect((await read(version(status), [other('PUBLISHED', 1), self(status, 2)])).actions.canPrepareNew).toBe(false);
+      expect((await read(version(status), [other('SUPERSEDED', 1), self(status, 2)])).actions.canPrepareNew).toBe(true);
+    }
+    // Açık ya da yayımlanmış sürümde kök durumu hiç okunmaz ve yetenek kapalıdır.
+    for (const status of ['DRAFT', 'CONTENT_APPROVED', 'SEND_PENDING', 'SEND_FAILED', 'PUBLISHED', 'SUPERSEDED'] as const) {
+      const open = await read(version(status), [self(status)]);
+      expect(open.actions.canPrepareNew).toBe(false);
+      expect(open.prisma.clientFinancialDisclosureVersion.findMany).not.toHaveBeenCalled();
+    }
+    process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG] = 'false';
+    expect((await read(version('CANCELLED'), [self('CANCELLED')])).actions.canPrepareNew).toBe(false);
+  });
+
   it('kanıtsız eski SEND_FAILED retry capability üretmez ve ham provider hata kodu/detayı sızdırmaz', async () => {
     const prisma = buildPrisma({ versions: [version(ClientFinancialDisclosureStatus.SEND_FAILED)] });
     const result = await new ClientFinancialDisclosureOfficeService(prisma as any).getDetail(

@@ -16,6 +16,7 @@ import {
   type CreateDisclosureVersionResult,
   type CreateDisclosureCorrectionInput,
   type CreateDisclosureCorrectionResult,
+  type CreateDisclosureReissueInput,
   type VerifyDisclosureSnapshotResult,
   type VerifyDisclosureSnapshotWithSourceResult,
 } from './client-financial-disclosure.contract';
@@ -187,14 +188,21 @@ export class ClientFinancialDisclosureWriterService {
           throw new ClientFinancialDisclosureError('DISCLOSURE_IMMUTABLE');
         }
         const root = previous.disclosure;
-        const createInput = { tenantId: input.tenantId, caseId: root.caseId, caseClientId: root.caseClientId,
-          collectionDispositionId: root.collectionDispositionId,
-          sendIdempotencyKey: `client-financial-disclosure-correction:${root.id}:${previous.id}` };
-        const source = await this.loadAuthorisedSource(tx, createInput);
         const sequence = await tx.clientFinancialDisclosureVersion.aggregate({
           where: { tenantId: input.tenantId, disclosureId: root.id }, _max: { version: true },
         });
         const version = (sequence._max.version ?? 0) + 1;
+        // F09 R03 PR-3: bu sürümün önceki düzeltme taslağı İPTAL edilmişse eski anahtar o satırda kalır
+        // (`[tenantId, sendIdempotencyKey]` tekil). Yalnız o durumda anahtar sürüm numarasıyla türetilir; ilk
+        // düzeltmenin anahtarı değişmez. Kök kilidi altında okunur.
+        const baseKey = `client-financial-disclosure-correction:${root.id}:${previous.id}`;
+        const keyTaken = await tx.clientFinancialDisclosureVersion.findFirst({
+          where: { tenantId: input.tenantId, sendIdempotencyKey: baseKey }, select: { id: true },
+        });
+        const createInput = { tenantId: input.tenantId, caseId: root.caseId, caseClientId: root.caseClientId,
+          collectionDispositionId: root.collectionDispositionId,
+          sendIdempotencyKey: keyTaken ? `${baseKey}:v${version}` : baseKey };
+        const source = await this.loadAuthorisedSource(tx, createInput);
         const created = await this.persistSnapshotVersion(tx, createInput, source, root.id, version,
           { previousVersionId: previous.id, reason });
         const reread = await this.loadAuthorisedSource(tx, createInput);
@@ -204,6 +212,81 @@ export class ClientFinancialDisclosureWriterService {
           action: 'CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_CREATED', decisionResult: 'ALLOWED',
           reasonCode: 'CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_CREATED', metadata: { disclosureId: root.id, version, supersedesVersionId: previous.id } } });
         // The existing publication remains current until accepted delivery and the atomic replacement commit.
+        return { ...created, status: ClientFinancialDisclosureStatus.DRAFT };
+      });
+    } catch (error) { throw this.mapError(error); }
+  }
+
+  /**
+   * F09 R03 PR-3 (tercih 2) — İPTAL ya da GERİ ALMA sonrası aynı dağıtım için YENİ BİLDİRİM sürümü.
+   *
+   * Cagrildigi yerler:
+   * - ClientFinancialDisclosureController.createReissue() -> Office "Yeni bildirim hazırla".
+   *
+   * Aynı kökte (dağıtım başına tek kök kuralı korunur) yeni bir DRAFT sürüm açar. Kaynak, güncel dağıtım ve
+   * tahsilat kaydından YENİDEN okunur (kaynak tutmuyorsa mevcut kaynak kapısı reddeder). Yeni sürüm önceki
+   * sürüme BAĞLI DEĞİLDİR (`supersedesVersionId` boş) ve hiçbir onay, alıcı, içerik ya da gönderim alanı
+   * taşımaz: iki onay ve alıcı seçimi baştan alınır; eski onay talebi ve eski mühür bu sürümde kullanılamaz.
+   *
+   * Kapılar (hepsi kök kilidi altında, AYNI işlemde): yetki = düzeltme taslağıyla aynı (hazırlamaya yetkili,
+   * VIEWER değil); kapsam = kiracı + müvekkil + dosya süzgeci; verilen sürüm kökün EN YÜKSEK numaralı sürümü ve
+   * durumu CANCELLED ya da REVERSED; kökte açık (DRAFT … SEND_FAILED) ya da PUBLISHED sürüm YOK. Yayımlanmış
+   * sürüm duruyorsa yol düzeltmedir (`createCorrectionVersion`), yeni bildirim değil.
+   *
+   * Kök işaretçisi (`currentVersionId`) burada TAŞINMAZ: taslak müvekkil yüzeyini değiştirmez; işaretçi yeni
+   * sürüm yayımlanırken taşınır (`publishAccepted`). Eşzamanlı iki istekte ikincisi, ilkinin açtığı taslağı
+   * görür ve 409 alır; sürüm sayısı yalnız bir artar.
+   */
+  async createReissueVersion(input: CreateDisclosureReissueInput): Promise<CreateDisclosureCorrectionResult> {
+    try {
+      return await this.prisma.$transaction(async tx => {
+        const actor = typeof input.actorUserId === 'string' && input.actorUserId.length > 0
+          ? await tx.user.findFirst({ where: { id: input.actorUserId, tenantId: input.tenantId, isActive: true },
+            select: { isActive: true, tenantId: true, role: true, ...PREPARE_ELIGIBILITY_SELECT } }) : null;
+        if (!actor || actor.role === 'VIEWER' || !isPrepareEligibleUser(actor, input.tenantId)) {
+          throw new OfficeDisclosureProjectionForbiddenError();
+        }
+        const where = {
+          id: input.disclosureVersionId, tenantId: input.tenantId,
+          disclosure: { tenantId: input.tenantId,
+            case: { ...(input.caseFilter ?? {}), tenantId: input.tenantId },
+            caseClient: { clientId: input.clientId, client: { tenantId: input.tenantId } } },
+        };
+        const select = { id: true, version: true, status: true,
+          disclosure: { select: { id: true, caseId: true, caseClientId: true, collectionDispositionId: true } },
+        } as const;
+        const located = await tx.clientFinancialDisclosureVersion.findFirst({ where, select });
+        if (!located) throw new OfficeDisclosureProjectionNotFoundError();
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-financial-disclosure:${input.tenantId}:${located.disclosure.collectionDispositionId}`}, 0))`;
+        const closed = await tx.clientFinancialDisclosureVersion.findFirst({ where, select });
+        if (!closed) throw new OfficeDisclosureProjectionNotFoundError();
+        const root = closed.disclosure;
+        const siblings = await tx.clientFinancialDisclosureVersion.findMany({
+          where: { tenantId: input.tenantId, disclosureId: root.id }, select: { version: true, status: true },
+        });
+        const latest = Math.max(...siblings.map(sibling => sibling.version));
+        const closedStatuses: readonly ClientFinancialDisclosureStatus[] = [
+          ClientFinancialDisclosureStatus.CANCELLED, ClientFinancialDisclosureStatus.REVERSED, ClientFinancialDisclosureStatus.SUPERSEDED,
+        ];
+        if (
+          closed.version !== latest ||
+          (closed.status !== ClientFinancialDisclosureStatus.CANCELLED && closed.status !== ClientFinancialDisclosureStatus.REVERSED) ||
+          siblings.some(sibling => !closedStatuses.includes(sibling.status))
+        ) {
+          throw new ClientFinancialDisclosureError('DISCLOSURE_REISSUE_NOT_ALLOWED');
+        }
+        const version = latest + 1;
+        const createInput = { tenantId: input.tenantId, caseId: root.caseId, caseClientId: root.caseClientId,
+          collectionDispositionId: root.collectionDispositionId,
+          sendIdempotencyKey: `client-financial-disclosure-reissue:${root.id}:v${version}` };
+        const source = await this.loadAuthorisedSource(tx, createInput);
+        const created = await this.persistSnapshotVersion(tx, createInput, source, root.id, version);
+        const reread = await this.loadAuthorisedSource(tx, createInput);
+        if (reread.fingerprint !== source.fingerprint) throw new ClientFinancialDisclosureError('DISCLOSURE_CONCURRENT_MODIFICATION');
+        await tx.auditLog.create({ data: { tenantId: input.tenantId, userId: input.actorUserId, actorType: 'USER',
+          entityType: 'ClientFinancialDisclosureVersion', entityId: created.versionId,
+          action: 'CLIENT_FINANCIAL_DISCLOSURE_REISSUE_CREATED', decisionResult: 'ALLOWED',
+          reasonCode: 'CLIENT_FINANCIAL_DISCLOSURE_REISSUE_CREATED', metadata: { disclosureId: root.id, version, replacesVersionId: closed.id } } });
         return { ...created, status: ClientFinancialDisclosureStatus.DRAFT };
       });
     } catch (error) { throw this.mapError(error); }

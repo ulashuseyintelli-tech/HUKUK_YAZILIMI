@@ -36,6 +36,10 @@ export interface OfficeDisclosureActionCapabilities {
   readonly canReverse: boolean;
   readonly canSupersede: boolean;
   readonly canCreateCorrection?: boolean;
+  /** F09 R03 PR-3 — gönderimi başlamamış bildirimin gerekçeli iptali (görünürlük; nihai kapı sunucuda). */
+  readonly canCancel?: boolean;
+  /** F09 R03 PR-3 — iptal / geri alma sonrası aynı tahsilat için yeni bildirim taslağı (görünürlük). */
+  readonly canPrepareNew?: boolean;
 }
 
 export interface OfficeDisclosureRecipientSelection {
@@ -211,6 +215,34 @@ export const clientFinancialDisclosureApi = {
         result.disclosureVersionId === versionId || !Number.isInteger(result.version) || result.version < 2 ||
         !OFFICE_DISCLOSURE_STATUSES.includes(result.status) || typeof result.replayed !== 'boolean') {
       throw new Error('Disclosure correction result unavailable');
+    }
+    return result;
+  },
+
+  /**
+   * F09 R03 PR-3 — gönderimi başlamamış bildirimi gerekçeyle iptal eder. `expectedStatus` ekranın gördüğü
+   * durumdur; kayıtla tutmazsa sunucu 409 döner ve hiçbir şey değişmez. Gerekçe büro içidir.
+   */
+  async cancel(versionId: string, reason: string, expectedStatus: OfficeDisclosureStatus) {
+    const response = await apiClient.post<{ disclosureVersionId: string; status: string }>(
+      `/client-financial-disclosures/${encodeURIComponent(versionId)}/cancel`, { reason, expectedStatus });
+    const result = response.data;
+    if (!result || result.disclosureVersionId !== versionId || result.status !== 'CANCELLED') {
+      throw new Error('Disclosure cancellation result unavailable');
+    }
+    return { disclosureVersionId: versionId, status: 'CANCELLED' as const };
+  },
+
+  /** F09 R03 PR-3 — iptal / geri alma sonrası aynı tahsilat için yeni taslak; onaylar ve alıcı baştan alınır. */
+  async reissue(clientId: string, versionId: string) {
+    const response = await apiClient.post<{
+      disclosureId: string; disclosureVersionId: string; version: number; status: OfficeDisclosureStatus; replayed: boolean;
+    }>(`/client-financial-disclosures/office/clients/${encodeURIComponent(clientId)}/versions/${encodeURIComponent(versionId)}/reissue`);
+    const result = response.data;
+    if (!result || typeof result.disclosureId !== 'string' || typeof result.disclosureVersionId !== 'string' ||
+        result.disclosureVersionId === versionId || !Number.isInteger(result.version) || result.version < 2 ||
+        result.status !== 'DRAFT' || typeof result.replayed !== 'boolean') {
+      throw new Error('Disclosure reissue result unavailable');
     }
     return result;
   },

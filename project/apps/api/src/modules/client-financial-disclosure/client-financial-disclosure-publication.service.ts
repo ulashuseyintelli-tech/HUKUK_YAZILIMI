@@ -2,6 +2,7 @@ import { assertDisclosureRecipient } from './client-financial-disclosure-recipie
 import { loadDisclosureDeliveryEvidence } from './client-financial-disclosure-delivery-evidence';
 import {
   ClientFinancialDisclosureStatus,
+  OfficeApprovalStatus,
   Prisma,
   type PrismaClient,
 } from '@prisma/client';
@@ -11,12 +12,21 @@ import {
   isDisclosureApproverEligible,
   isDisclosureDecisionRoleDenied,
 } from './client-financial-disclosure-approval-eligibility';
-import { CLIENT_FINANCIAL_DISCLOSURE_NOTIFICATION_CONTENT_CONTRACT_VERSION } from './client-financial-disclosure-approval.contract';
+import {
+  CLIENT_FINANCIAL_DISCLOSURE_APPROVAL_TARGET_TYPE,
+  CLIENT_FINANCIAL_DISCLOSURE_APPROVE_ACTION_CODE,
+  CLIENT_FINANCIAL_DISCLOSURE_NOTIFICATION_CONTENT_CONTRACT_VERSION,
+} from './client-financial-disclosure-approval.contract';
 import { parseClientFinancialDisclosureRenderOutput } from './client-financial-disclosure-renderer.contract';
 import {
   type BeginDisclosureSendInput,
+  type CancelDisclosureInput,
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS,
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
+  CLIENT_FINANCIAL_DISCLOSURE_CANCEL_REASON_MAX_LENGTH,
+  CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES,
+  CLIENT_FINANCIAL_DISCLOSURE_CANCELLED_AUDIT_ACTION,
+  CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_RELEASED_AUDIT_ACTION,
   ClientFinancialDisclosurePublicationAuthorizationError,
   ClientFinancialDisclosurePublicationError,
   type DisclosureNotificationDispatcher,
@@ -50,6 +60,7 @@ const VERSION_SELECT = {
   version: true,
   status: true,
   snapshotHash: true,
+  officeApprovalRequestId: true,
   officeApprovedById: true,
   contentApprovedById: true,
   notificationContent: true,
@@ -75,6 +86,7 @@ type LoadedVersion = {
   version: number;
   status: ClientFinancialDisclosureStatus;
   snapshotHash: string;
+  officeApprovalRequestId: string | null;
   officeApprovedById: string | null;
   contentApprovedById: string | null;
   notificationContent: string | null;
@@ -363,6 +375,131 @@ export class ClientFinancialDisclosurePublicationService {
   }
 
   /**
+   * F09 R03 PR-3 (tercih 1 / 3) — GEREKÇELİ İPTAL. Gönderimi HİÇ sahiplenilmemiş sürümü `CANCELLED` yapar.
+   *
+   * Cagrildigi yerler:
+   * - ClientFinancialDisclosureController.cancel() -> POST /client-financial-disclosures/:disclosureVersionId/cancel
+   *
+   * İptal edilebilen durumlar: DRAFT, OFFICE_APPROVAL_PENDING, OFFICE_APPROVED, CONTENT_APPROVAL_PENDING,
+   * CONTENT_APPROVED ve gönderimi hiç sahiplenilmemiş SEND_PENDING (`sendRequestedAt` boş, sağlayıcı kanıtı yok,
+   * bu sürüm için hiç gönderim denetim kaydı yok). Gönderimi bir kez sahiplenilmiş, sağlayıcı kanıtı taşıyan,
+   * `SEND_FAILED` ya da yayımlanmış sürüm İPTAL EDİLEMEZ (tercih 3; K1 / K2 owner kararı): e-posta gitmiş
+   * olabilir. Kesin retten sonra yeniden deneme için serbest bırakılan `SEND_PENDING` de bu yüzden iptal
+   * edilemez (sağlayıcı bir kez çağrılmıştır); onun çıkışı yeniden gönderimdir.
+   *
+   * Tek işlem, sıra: kök danışma kilidi (yayın / geri alma / yeni sürüm yazarlarıyla serileşir) → sürüm onay
+   * kilidi (onay geçişleriyle serileşir; onay servisi yalnız bu kilidi alır, kök kilidini almaz → döngü yok) →
+   * yetki → durum → koşullu yazım → bağlı bekleyen ofis onayı talebinin kapanması → denetim kaydı. Yarışta
+   * tek terminal sonuç oluşur; öteki istek 409 alır. Aynı isteğin tekrarı "başarılı" DÖNMEZ (409): iptal
+   * yalnız bir kez, tek kişi ve tek gerekçeyle kayda geçer.
+   *
+   * Düzeltme taslağı iptal edilirken `supersedesVersionId` bağı sürüm satırından KALDIRILIR (iz denetim
+   * kaydında `releasedSupersedesVersionId` olarak kalır): `[tenantId, supersedesVersionId]` tekilliği aynı
+   * yayımlanmış sürüm için yeni bir düzeltme taslağına yer açar ve geri almayı kilitleyen "gönderimi bekleyen
+   * düzeltme" kuralı (PR-1 N9) sahiplenilmemiş kolda çözülür. Önceki yayımlanmış sürüm ve kök işaretçisi DEĞİŞMEZ.
+   * F09 R03 PR-3: SEND_FAILED düzeltme iptal EDİLEMEZ ama geri almayı da kilitlemez; geri alma onu bağdan çözer (`reversePublishedVersion`).
+   *
+   * Gerekçe büro içidir: yalnız denetim kaydına yazılır; müvekkile gösterilen `correctionReason` DOLDURULMAZ.
+   */
+  async cancelUnsentVersion(
+    input: CancelDisclosureInput,
+  ): Promise<DisclosurePublicationTransitionResult> {
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-financial-disclosure-approval:${input.tenantId}:${input.disclosureVersionId}`}, 0))`;
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
+
+        await this.assertEligibleActor(tx, input.actorUserId, version.tenantId);
+        this.assertNotTerminal(version);
+        if (reason.length === 0 || reason.length > CLIENT_FINANCIAL_DISCLOSURE_CANCEL_REASON_MAX_LENGTH) {
+          throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CANCEL_NOT_ALLOWED');
+        }
+        if (
+          !(CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES as readonly string[]).includes(version.status) ||
+          version.sendRequestedAt !== null ||
+          version.providerMessageId !== null ||
+          version.providerAcceptedAt !== null ||
+          version.sendFailureCode !== null ||
+          version.publishedAt !== null
+        ) {
+          throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CANCEL_NOT_ALLOWED');
+        }
+        if (version.status === ClientFinancialDisclosureStatus.SEND_PENDING) {
+          // "Hiç sahiplenilmedi" kanıtı: bu sürüm için sağlayıcı çağrısının HİÇBİR izi yok. Sahiplenme sonradan
+          // serbest bırakılmış olsa bile (kesin ret → yeniden deneme) gönderim denetim kaydı kalır.
+          const attempted = await tx.auditLog.findFirst({
+            where: {
+              tenantId: version.tenantId,
+              entityType: CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
+              entityId: version.id,
+              action: { in: [CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SENT, CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SEND_FAILED] },
+            },
+            select: { id: true },
+          });
+          if (attempted) {
+            throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CANCEL_NOT_ALLOWED');
+          }
+        }
+        // Ekranın gördüğü durum kayıttakiyle tutmuyorsa (araya onay / gönderim niyeti girdi) işlem yapılmaz.
+        if (input.expectedStatus !== version.status) {
+          throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION');
+        }
+
+        const moved = await tx.clientFinancialDisclosureVersion.updateMany({
+          where: {
+            id: version.id,
+            tenantId: version.tenantId,
+            status: version.status,
+            cancelledAt: null,
+            sendRequestedAt: null,
+            providerMessageId: null,
+            providerAcceptedAt: null,
+            publishedAt: null,
+          },
+          data: {
+            status: ClientFinancialDisclosureStatus.CANCELLED,
+            cancelledAt: new Date(),
+            supersedesVersionId: null,
+          },
+        });
+        this.assertSingleTransition(moved.count);
+
+        // Bağlı ofis onayı talebi bekliyorsa AYNI işlemde kapanır (genel onay kutusunda asılı kalmaz). Kararı
+        // verilmiş talebe dokunulmaz. Talep yalnız bu sürüme ve bu eyleme aitse kapanır (kiracı süzgeçli).
+        const closed = version.officeApprovalRequestId === null ? { count: 0 } : await tx.officeApprovalRequest.updateMany({
+          where: {
+            id: version.officeApprovalRequestId,
+            tenantId: version.tenantId,
+            actionCode: CLIENT_FINANCIAL_DISCLOSURE_APPROVE_ACTION_CODE,
+            targetType: CLIENT_FINANCIAL_DISCLOSURE_APPROVAL_TARGET_TYPE,
+            targetRef: version.id,
+            status: OfficeApprovalStatus.PENDING_APPROVAL,
+          },
+          data: { status: OfficeApprovalStatus.CANCELLED, decidedAt: new Date() },
+        });
+
+        await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_CANCELLED_AUDIT_ACTION, {
+          previousStatus: version.status,
+          reason,
+          approvalRequestClosed: closed.count === 1,
+          ...(version.supersedesVersionId ? { releasedSupersedesVersionId: version.supersedesVersionId } : {}),
+        }, { actorType: 'USER', userId: input.actorUserId });
+
+        return {
+          disclosureVersionId: version.id,
+          previousStatus: version.status,
+          status: ClientFinancialDisclosureStatus.CANCELLED,
+          replayed: false,
+        };
+      });
+    } catch (error) {
+      throw this.mapError(error);
+    }
+  }
+
+  /**
    * §35.13 — `PUBLISHED → REVERSED`. Geçmiş ASLA silinmez: satır korunur, yalnız
    * `reversedAt` + client-safe `correctionReason` damgalanır.
    */
@@ -377,16 +514,41 @@ export class ClientFinancialDisclosurePublicationService {
 
         await this.assertEligibleActor(tx, input.actorUserId, version.tenantId);
         if (version.status === ClientFinancialDisclosureStatus.REVERSED) {
+          // Bu düzeltmeden ÖNCE geri alınmış kayıt: önceki kural SEND_FAILED düzeltme varken geri almaya izin veriyor ama
+          // bağı çözmüyordu (kök çıkışsız kalıyordu). Tekrar isteği aynı son duruma yakınsar: hâlâ bağlı SEND_FAILED
+          // düzeltme varsa aynı koşullu yazımla çözülür. İkinci REVERSED kaydı YAZILMAZ (ofis zaman çizelgesi çiftlenmez);
+          // iz ayrı denetim eylemindedir. Bağlı düzeltme yoksa ya da SEND_FAILED değilse hiçbir şey yazılmaz.
+          const orphan = await tx.clientFinancialDisclosureVersion.findFirst({
+            where: { tenantId: version.tenantId, supersedesVersionId: version.id, status: ClientFinancialDisclosureStatus.SEND_FAILED },
+            select: { id: true },
+          });
+          if (orphan) {
+            await this.releaseFailedCorrection(tx, version, orphan.id);
+            await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_RELEASED_AUDIT_ACTION, {
+              provider: this.dispatcher.providerName,
+              releasedCorrectionVersionId: orphan.id,
+            }, { actorType: 'USER', userId: input.actorUserId });
+          }
           return this.result(version, version.status, version.status, true);
         }
         this.assertNotTerminal(version);
         // Yalnız PUBLISHED'ten ulaşılabilir (§35.7).
         this.assertExactStatus(version, ClientFinancialDisclosureStatus.PUBLISHED);
+        // "Gönderimi bekleyen düzeltme" kuralı (PR-1 N9): YALNIZ SEND_PENDING düzeltme geri almayı kilitler (e-posta
+        // yolda olabilir). Gönderimi başarısız kalmış (SEND_FAILED) düzeltme geri almayı KİLİTLEMEZ: büro yanlış
+        // yayımlanmış bildirimi her zaman geri çekebilmelidir; o düzeltme aşağıda aynı işlemde bağdan çözülür.
+        // `[tenantId, supersedesVersionId]` tekil olduğundan bu sürüme bağlı en çok bir düzeltme vardır.
         const sendingCorrection = await tx.clientFinancialDisclosureVersion.findFirst({
-          where: { tenantId: version.tenantId, supersedesVersionId: version.id, status: ClientFinancialDisclosureStatus.SEND_PENDING },
-          select: { id: true },
+          where: {
+            tenantId: version.tenantId,
+            supersedesVersionId: version.id,
+            status: { in: [ClientFinancialDisclosureStatus.SEND_PENDING, ClientFinancialDisclosureStatus.SEND_FAILED] },
+          },
+          select: { id: true, status: true },
         });
-        if (sendingCorrection) throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION');
+        if (sendingCorrection?.status === ClientFinancialDisclosureStatus.SEND_PENDING) {
+          throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION');
+        }
         if (reason.length === 0) {
           throw new ClientFinancialDisclosurePublicationError(
             'DISCLOSURE_PUBLICATION_STATUS_INVALID',
@@ -407,8 +569,18 @@ export class ClientFinancialDisclosurePublicationService {
           },
         });
         this.assertSingleTransition(moved.count);
+        // F09 R03 PR-3: gönderimi başarısız kalmış düzeltme AYNI işlemde bağdan çözülür (iptaldeki bağ kaldırma ile
+        // aynı desen; iz denetim kaydında `releasedCorrectionVersionId`). Ebeveyni REVERSED olan bağlı düzeltme hiçbir
+        // kapıdan geçemezdi (`assertPublishablePayload`); bağsız sürüm olarak kanıtı kesin ret ise ve mühür / alıcı /
+        // güncel kaynak kapıları tutuyorsa yeniden gönderimle yayımlanır, kök işaretçisi ona taşınır
+        // (`advanceCurrentPointerPastClosedVersion`). Düzeltmenin durumu, gönderim sahiplenmesi, ret kanıtı ve mühürlü
+        // e-posta metni DEĞİŞMEZ; iptal kuralı da değişmez (SEND_FAILED iptal edilemez — tercih 3). Yazım koşulludur:
+        // düzeltme bu arada başka duruma geçtiyse geri alma bütünüyle geri sarılır (409). Aynı kök danışma kilidi
+        // altında çalışır; yeniden gönderim / yayın yazarlarıyla serileşir.
+        if (sendingCorrection) await this.releaseFailedCorrection(tx, version, sendingCorrection.id);
         await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.REVERSED, {
           provider: this.dispatcher.providerName,
+          ...(sendingCorrection ? { releasedCorrectionVersionId: sendingCorrection.id } : {}),
         }, { actorType: 'USER', userId: input.actorUserId });
 
         return this.result(
@@ -515,6 +687,26 @@ export class ClientFinancialDisclosurePublicationService {
     } catch (error) {
       throw this.mapError(error);
     }
+  }
+
+  /**
+   * Geri alınan sürüme bağlı SEND_FAILED düzeltmenin `supersedesVersionId` bağını kaldırır. Koşullu yazım (kiracı +
+   * kök + bağ + durum + yayımlanmamış): düzeltme bu arada başka duruma geçtiyse çağıran işlem geri sarılır (409).
+   * Çağıran kök danışma kilidini tutar.
+   */
+  private async releaseFailedCorrection(tx: Prisma.TransactionClient, reversed: LoadedVersion, correctionVersionId: string): Promise<void> {
+    const released = await tx.clientFinancialDisclosureVersion.updateMany({
+      where: {
+        id: correctionVersionId,
+        tenantId: reversed.tenantId,
+        disclosureId: reversed.disclosureId,
+        supersedesVersionId: reversed.id,
+        status: ClientFinancialDisclosureStatus.SEND_FAILED,
+        publishedAt: null,
+      },
+      data: { supersedesVersionId: null },
+    });
+    this.assertSingleTransition(released.count);
   }
 
   // ── Ortak kapılar ────────────────────────────────────────────────────────────
@@ -661,6 +853,11 @@ export class ClientFinancialDisclosurePublicationService {
    * BİLİNEN SINIR (owner kararı, K1 / K2; PR-3 çıkış yolu matrisi): bu kapı bir DÜZELTME sürümünü SEND_PENDING'de
    * tutarsa, `reversePublishedVersion` içindeki mevcut "gönderimi bekleyen düzeltme" kuralı önceki yayımlanmış
    * sürümün geri alınmasını da reddeder. Kural burada GEVŞETİLMEDİ; davranış kaynak kapısı db-gated testinde (N9) kilitli.
+   * F09 R03 PR-3: gönderimi HİÇ sahiplenilmemiş düzeltme `cancelUnsentVersion` ile iptal edilince bu kilit çözülür
+   * (çıkış yolları db-gated testi R5). Sağlayıcının kabul ettiği düzeltmede kilit KALIR (R6; K1 / K2).
+   * F09 R03 PR-3: SEND_FAILED düzeltme geri almayı KİLİTLEMEZ; geri alma onu bağdan çözer (R10a). Bu kapı bağsız kalan
+   * düzeltmenin yeniden gönderimini düşürürse ya da kanıtı belirsizse sürüm SEND_FAILED kalır ve kök için yeni bildirim
+   * açılamaz (R10b / R10c; kapatma yolu owner kararıdır — K1).
    */
   private async assertSourceCurrent(tx: Prisma.TransactionClient, version: LoadedVersion): Promise<void> {
     const state = await evaluateDisclosureSourceState(tx, {
@@ -764,12 +961,45 @@ export class ClientFinancialDisclosurePublicationService {
         const old = await this.loadVersion(tx, version.tenantId, version.supersedesVersionId);
         await this.writeAudit(tx, old, CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SUPERSEDED,
           { provider: this.dispatcher.providerName, supersedingVersion: version.version }, { actorType: 'USER', userId: input.actorUserId });
+      } else {
+        await this.advanceCurrentPointerPastClosedVersion(tx, version);
       }
       await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.PUBLISHED, {
         provider: this.dispatcher.providerName, providerMessageId: version.providerMessageId!,
       }, { actorType: 'USER', userId: input.actorUserId });
       return this.result(version, ClientFinancialDisclosureStatus.SEND_PENDING, ClientFinancialDisclosureStatus.PUBLISHED, false);
     });
+  }
+
+  /**
+   * F09 R03 PR-3 (tercih 2) — iptal ya da geri alma sonrası hazırlanan, önceki sürüme BAĞLI OLMAYAN yeni sürüm
+   * yayımlanırken kökün "güncel sürüm" işaretçisini ona taşır. Taşınmazsa müvekkil portalı (güncel = PUBLISHED ve
+   * kökün işaretçisi) yeni bildirimi hiçbir yüzeyde göstermez, geri alınanı "yerine yenisi gelmemiş" sayar.
+   *
+   * Cagrildigi yerler:
+   * - publishAccepted() -> SEND_PENDING → PUBLISHED geçişiyle AYNI işlemde, bağsız sürüm için.
+   *
+   * İşaretçi YALNIZ aynı kökte, kapanmış (CANCELLED / REVERSED) bir sürümü gösteriyorsa taşınır. Kendisini
+   * gösteriyorsa (ilk sürüm) ya da başka bir açık / yayımlanmış sürümü gösteriyorsa DOKUNULMAZ — o durumların
+   * mevcut davranışı (ör. `supersedePublishedVersion` ile sonradan bağlama) aynen kalır. Yazım, okunan işaretçi
+   * değerine koşulludur; araya giren başka bir taşıma yayını 409 ile geri sarar.
+   */
+  private async advanceCurrentPointerPastClosedVersion(tx: Prisma.TransactionClient, version: LoadedVersion): Promise<void> {
+    const root = await tx.clientFinancialDisclosure.findFirst({
+      where: { id: version.disclosureId, tenantId: version.tenantId },
+      select: { currentVersionId: true },
+    });
+    if (!root?.currentVersionId || root.currentVersionId === version.id) return;
+    const pointed = await tx.clientFinancialDisclosureVersion.findFirst({
+      where: { id: root.currentVersionId, tenantId: version.tenantId, disclosureId: version.disclosureId },
+      select: { status: true },
+    });
+    if (pointed?.status !== ClientFinancialDisclosureStatus.CANCELLED && pointed?.status !== ClientFinancialDisclosureStatus.REVERSED) return;
+    const moved = await tx.clientFinancialDisclosure.updateMany({
+      where: { id: version.disclosureId, tenantId: version.tenantId, currentVersionId: root.currentVersionId },
+      data: { currentVersionId: version.id },
+    });
+    this.assertSingleTransition(moved.count);
   }
 
   private assertSameSend(before: LoadedVersion, after: LoadedVersion): void {
@@ -803,7 +1033,7 @@ export class ClientFinancialDisclosurePublicationService {
     tx: Prisma.TransactionClient,
     version: LoadedVersion,
     action: string,
-    metadata: Record<string, string | number>,
+    metadata: Record<string, string | number | boolean>,
     actor: { actorType: 'SYSTEM' } | { actorType: 'USER'; userId: string },
   ): Promise<void> {
     if (actor.actorType === 'USER' && (typeof actor.userId !== 'string' || actor.userId.trim().length === 0)) {

@@ -46,6 +46,17 @@ export interface OfficeDisclosureActionCapabilities {
   readonly canReverse: boolean;
   readonly canSupersede: boolean;
   readonly canCreateCorrection?: boolean;
+  /**
+   * F09 R03 PR-3 (tercih 1) — "Vazgeç / iptal et" GÖRÜNÜRLÜK bayrağı: onaycı yeterliliği + iptal edilebilir durum
+   * + gönderimi sahiplenilmemiş. Nihai kapı komut yolundadır (kesin retten sonra yeniden deneme için serbest
+   * bırakılmış gönderim burada ayırt edilmez; komut onu 409 ile reddeder).
+   */
+  readonly canCancel?: boolean;
+  /**
+   * F09 R03 PR-3 (tercih 2) — "Yeni bildirim hazırla" GÖRÜNÜRLÜK bayrağı: hazırlama yeterliliği + sürüm kökün
+   * kapanmış (iptal / geri alınmış) SON sürümü + kökte açık ya da yayımlanmış sürüm yok.
+   */
+  readonly canPrepareNew?: boolean;
 }
 
 export interface OfficeDisclosureSummary {
