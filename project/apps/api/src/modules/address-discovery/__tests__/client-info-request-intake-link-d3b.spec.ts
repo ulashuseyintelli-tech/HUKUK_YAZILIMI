@@ -65,6 +65,8 @@ function buildHarness(opts: { emailOk?: boolean; expiresAt?: Date | null } = {})
   };
   // FINAL-R01 B15-1: bilgi talebi tek islemde yurur (muvekkil satiri FOR SHARE); taklit islem ayni istemciyi verir.
   prisma.$queryRaw = jest.fn().mockResolvedValue([{ id: CLIENT_ID }]);
+  // FINAL-R01 B15-2: otomatik yol ucluye ozgu danisma kilidini islem icinde alir.
+  prisma.$executeRaw = jest.fn().mockResolvedValue(1);
   prisma.$transaction = jest.fn((run: (tx: AnyRecord) => unknown) => run(prisma));
   const emailProvider: AnyRecord = {
     send: jest.fn().mockResolvedValue(emailOk ? { success: true } : { success: false, errorMessage: 'smtp down' }),

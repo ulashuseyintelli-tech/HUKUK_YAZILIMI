@@ -41,6 +41,13 @@ function safeErrorCodeForLog(value: unknown): string {
   return typeof value === 'string' && /^[A-Za-z0-9_]{1,60}$/.test(value) ? value : 'UNKNOWN';
 }
 
+/**
+ * FINAL-R01 B15-2 — otomatik yolda "bu dosya + müvekkil + borçlu için talep zaten var" işareti. Hata DEĞİLDİR:
+ * danışma kilidi altındaki yeniden okuma kayıt bulduğunda işlem hiçbir yan etki üretmeden kapanır; işareti
+ * yalnız `sendAutoRequestOnCaseCreate()` yakalar.
+ */
+class AutoInfoRequestAlreadyExists extends Error {}
+
 export interface ClientInfoRequestActionScope {
   clientId?: string;
   caseId?: string;
@@ -283,6 +290,8 @@ export class ClientInfoRequestService {
     tenantId: string,
     dto: CreateClientInfoRequestDto,
     actorUserId: string | null,
+    // FINAL-R01 B15-2: YALNIZ otomatik (SİSTEM) yol `true` verir; elle yol kilit almaz ve tekrar kuralı taşımaz.
+    autoTripleGuard = false,
   ) {
     // FINAL-R01 B15-1 (§3.1 "aynı işlemde"): denetim + gönderim + kayıt TEK işlemdedir (emsal: `sendReminder`).
     // Müvekkil satırı işlem boyunca `FOR SHARE` ile tutulur: eşzamanlı pasifleştirme ya bu işlemin bitmesini
@@ -293,7 +302,7 @@ export class ClientInfoRequestService {
     let committed: Awaited<ReturnType<ClientInfoRequestService['createRequestInTransaction']>>;
     try {
       committed = await this.prisma.$transaction(
-        tx => this.createRequestInTransaction(tx, tenantId, dto, actorUserId, attempt),
+        tx => this.createRequestInTransaction(tx, tenantId, dto, actorUserId, attempt, autoTripleGuard),
         { timeout: 60_000 },
       );
     } catch (e: any) {
@@ -387,7 +396,24 @@ export class ClientInfoRequestService {
     dto: CreateClientInfoRequestDto,
     actorUserId: string | null,
     attempt: { accepted: boolean; intakeLinkId?: string },
+    autoTripleGuard: boolean,
   ) {
+    if (autoTripleGuard) {
+      // FINAL-R01 B15-2: ön okuma + gönderim + kayıt, bu dosya + müvekkil + borçlu üçlüsüne özgü İŞLEM DÜZEYİ
+      // danışma kilidi altındadır; kilit işlem kapanınca (kayıtla birlikte) bırakılır. Eşzamanlı ikinci tetik
+      // burada bekler, kilidi alınca kazananın kaydını görür ve e-posta göndermeden çıkar.
+      // KİLİT SIRASI: danışma kilidi her zaman İLK kilittir (bekleyen hiçbir satır kilidi tutmaz); ardından
+      // müvekkil satırı `FOR SHARE` gelir. Müvekkil satırını yazan işlemler (pasifleştirme vb.) bu anahtarı hiç
+      // almaz, elle yol da almaz → bekleme döngüsü kurulamaz. Anahtar öneklidir; dosya kimliğiyle alınan diğer
+      // danışma kilitleriyle (dosya / alacak kalemi yazımı) aynı metni paylaşmaz.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-info-request-auto:${tenantId}:${dto.caseId}:${dto.clientId}:${dto.debtorId}`}, 0))`;
+      const already = await tx.clientInfoRequest.findFirst({
+        where: { tenantId, caseId: dto.caseId, clientId: dto.clientId, debtorId: dto.debtorId },
+        select: { id: true },
+      });
+      if (already) throw new AutoInfoRequestAlreadyExists();
+    }
+
     await tx.$queryRaw`SELECT "id" FROM "Client" WHERE "id" = ${dto.clientId} AND "tenantId" = ${tenantId} FOR SHARE`;
 
     // F08 R03 PR-1 (§3.1): aktörlü (elle) yolda 1b nesne kapsamı HER yan etkiden önce aranır
@@ -699,12 +725,16 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
             });
             if (already) continue;
             // D-3a: SİSTEM yolu — manuel kapıdan geçmez, aktör taşımaz (audit 'system').
+            // FINAL-R01 B15-2: yukarıdaki kilitsiz ön okuma yalnız erken çıkıştır; bağlayıcı denetim, gönderim ve
+            // kayıt üçlüye özgü danışma kilidi altında (aynı işlemde) yinelenir.
             await this.createRequestUnchecked(tenantId, {
               caseId,
               clientId: client.id,
               debtorId: caseDebtor.debtor.id,
-            }, null);
+            }, null, true);
           } catch (error: any) {
+            // FINAL-R01 B15-2: eşzamanlı tetik aynı üçlü için talebi yazdı → gönderim yok, hata değil.
+            if (error instanceof AutoInfoRequestAlreadyExists) continue;
             this.logger.error(`Bilgi talebi gönderilemedi: ${error.message}`);
           }
         }
