@@ -257,6 +257,7 @@ src/modules/address-discovery/__tests__/client-info-request-authority-d3a.spec.t
 #     link kimligi doner. Otomatik SISTEM yolu aktor tasimadigi icin link URETMEZ.
 #     review != promotion ayrimi DEGISMEZ.
 src/modules/address-discovery/__tests__/client-info-request-intake-link-d3b.spec.ts
+src/modules/address-discovery/__tests__/client-info-email-template-escape-f08.spec.ts
 # CLIENT-P5-PROVIDER-OUTCOME-R01: SMTP ve SES yollarinin kesinlik siniflandirmasi (gercek servis,
 # dis cagri kontrollu). Timeout/soket kopmasi BELIRSIZ; kimlik hatasi, zarf reddi, 5xx ve
 # baglantinin hic kurulmamasi KESIN ret.

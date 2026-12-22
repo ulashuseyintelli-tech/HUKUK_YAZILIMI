@@ -1,9 +1,13 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button, Spinner } from '@hukuk/ui';
 import { X, Mail, Send } from 'lucide-react';
 import { api, CreateClientInfoRequestDTO } from '@/lib/api';
+import {
+  describeClientInfoRequestSendFailure,
+  type ClientInfoRequestSendFailure,
+} from '@/lib/api/address-discovery';
 
 interface ClientInfoRequestModalProps {
   open: boolean;
@@ -27,6 +31,17 @@ export function ClientInfoRequestModal({
   onSuccess,
 }: ClientInfoRequestModalProps) {
   const [loading, setLoading] = useState(false);
+  // F08 R03 PR-2: gönderim hatası satır içinde gösterilir. E-posta alıcıya ulaşmış olabilecekse
+  // (belirsiz sonuç / gönderildi ama kaydedilemedi) aynı pencereden yeniden gönderim KAPANIR.
+  const [failure, setFailure] = useState<ClientInfoRequestSendFailure | null>(null);
+  const resendLocked = failure?.kind === 'indeterminate' || failure?.kind === 'sent_not_recorded';
+  // Pencere bağlı kalır (kapatılınca sökülmez): yeniden açılışta eski KESİN hata metni yeni
+  // girişimin başında durmasın. Kilitleyen sonuçlar (e-posta gitmiş olabilir) silinmez; belirsiz
+  // sonuçta kilit yalnız kullanıcının bilinçli "teyit ettim" adımıyla açılır.
+  useEffect(() => {
+    if (!open) return;
+    setFailure((current) => (current && (current.kind === 'failed' || current.kind === 'other') ? null : current));
+  }, [open]);
   // YOL1 (owner GO 2026-09-06): guvenli form baglantisi VARSAYILAN OLARAK KAPALI.
   // Kapali kaldigi surece mevcut davranis (serbest metin yaniti) hicbir sekilde degismez.
   const [attachIntakeLink, setAttachIntakeLink] = useState(false);
@@ -59,8 +74,18 @@ Saygılarımızla`
       return;
     }
 
+    if (resendLocked) return;
+
+    // Tek metin (§3.3): boş gövde sunucuda varsayılan şablona dönüşür; kullanıcının gördüğü (boş)
+    // ile giden içerik ayrışmasın diye boş mesaj gönderilmez.
+    if (!emailBody.trim()) {
+      setFailure({ kind: 'other', allowRetry: false, text: 'Mesaj boş olamaz; gönderilecek metni yazın.' });
+      return;
+    }
+
     try {
       setLoading(true);
+      setFailure(null);
       const data: CreateClientInfoRequestDTO = {
         caseId,
         clientId,
@@ -76,7 +101,7 @@ Saygılarımızla`
       onSuccess?.();
       onClose();
     } catch (error: any) {
-      alert(error.message || 'Talep oluşturulamadı');
+      setFailure(describeClientInfoRequestSendFailure(error));
     } finally {
       setLoading(false);
     }
@@ -157,6 +182,7 @@ Saygılarımızla`
               Mesaj
             </label>
             <textarea
+              data-testid="client-info-request-body"
               value={emailBody}
               onChange={(e) => setEmailBody(e.target.value)}
               rows={6}
@@ -192,12 +218,40 @@ Saygılarımızla`
             </p>
           )}
 
+          {failure && (
+            <p
+              role="alert"
+              data-testid="client-info-request-failure"
+              data-failure-kind={failure.kind}
+              className={`rounded border px-3 py-2 text-sm ${
+                failure.kind === 'failed' || failure.kind === 'other'
+                  ? 'border-red-200 bg-red-50 text-red-800'
+                  : 'border-amber-200 bg-amber-50 text-amber-900'
+              }`}
+            >
+              {failure.text}
+            </p>
+          )}
+
+          {/* Belirsiz sonuçta kilit yalnız bilinçli kullanıcı adımıyla açılır; "gönderildi ama
+              kaydedilemedi" sonucunda e-posta kesin gittiği için bu pencereden yeniden gönderilmez. */}
+          {failure?.kind === 'indeterminate' && (
+            <button
+              type="button"
+              data-testid="client-info-request-unlock"
+              onClick={() => setFailure(null)}
+              className="text-xs text-amber-900 underline"
+            >
+              Alıcıyla teyit ettim, e-posta ulaşmamış; kilidi kaldır
+            </button>
+          )}
+
           {/* Actions */}
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="outline" onClick={onClose}>
-              İptal
+              {resendLocked ? 'Kapat' : 'İptal'}
             </Button>
-            <Button type="submit" disabled={loading}>
+            <Button type="submit" disabled={loading || resendLocked}>
               {loading ? <Spinner size="sm" /> : <Send className="w-4 h-4 mr-1" />}
               Gönder
             </Button>
