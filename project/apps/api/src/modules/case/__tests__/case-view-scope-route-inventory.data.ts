@@ -256,6 +256,8 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /client-financial-disclosures/:disclosureVersionId/reverse", "YAZIM", ""],
     ["POST /client-financial-disclosures/:supersededVersionId/supersede", "YAZIM", ""],
     ["POST /client-financial-disclosures/office/clients/:clientId/versions/:disclosureVersionId/corrections", "YAZIM", ""],
+    ["POST /client-financial-disclosures/:disclosureVersionId/cancel", "YAZIM", ""],
+    ["POST /client-financial-disclosures/office/clients/:clientId/versions/:disclosureVersionId/reissue", "YAZIM", ""],
   ],
   "client-intake-link/client-intake-link.controller.ts": [
     ["POST /client-intake-links/case/:caseId", "YAZIM", ""],

@@ -26,6 +26,7 @@ import { ClientFinancialDisclosurePublicationService } from './client-financial-
 import { ClientFinancialDisclosureWriterService } from './client-financial-disclosure-writer.service';
 import { ClientFinancialDisclosureOfficeQueryDto } from './dto/client-financial-disclosure-office.dto';
 import {
+  CancelClientFinancialDisclosureDto,
   CompleteDisclosureOfficeApprovalDto,
   RequestDisclosureContentApprovalDto,
   ReverseClientFinancialDisclosureDto,
@@ -320,6 +321,33 @@ export class ClientFinancialDisclosureController {
   }
 
   /**
+   * F09 R03 PR-3 (tercih 1) — gönderimi hiç sahiplenilmemiş sürümün gerekçeli iptali.
+   *
+   * Cagrildigi yerler:
+   * - clientFinancialDisclosureApi.cancel() -> Office DisclosureCancelPanel ("Vazgeç / iptal et").
+   *
+   * Yalnız yazım kapısına bağlıdır (yayın kapısına DEĞİL): iptal gönderim yapmaz ve yayın kapalıyken de bekleyen
+   * bir sürümden vazgeçilebilmelidir. Yetki (onaycı yeterliliği), durum, gönderim sahiplenmesi ve eşzamanlılık
+   * kapıları yayın servisindedir; kapsam `reverse` ile aynıdır (kiracı + sürüm).
+   */
+  @Post(':disclosureVersionId/cancel')
+  cancel(
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') actorUserId: string,
+    @Param('disclosureVersionId') disclosureVersionId: string,
+    @Body() body: CancelClientFinancialDisclosureDto,
+  ) {
+    this.assertWriteEnabled();
+    return this.publication.cancelUnsentVersion({
+      tenantId,
+      disclosureVersionId,
+      actorUserId,
+      reason: body.reason,
+      expectedStatus: body.expectedStatus,
+    });
+  }
+
+  /**
    * Cagrildigi yerler:
    * - ClientFinancialDisclosureController.reverse() -> POST /client-financial-disclosures/:disclosureVersionId/reverse (yayinlanmis versiyonu geri alir)
    */
@@ -377,6 +405,28 @@ export class ClientFinancialDisclosureController {
     if (!this.writer) throw new ForbiddenException('Disclosure correction writer is unavailable.');
     const created = await this.writer.createCorrectionVersion({ tenantId, actorUserId, clientId, disclosureVersionId,
       correctionReason: body.correctionReason, caseFilter: await this.caseFilter(tenantId, actorUserId) });
+    return { disclosureId: created.disclosureId, disclosureVersionId: created.versionId,
+      version: created.version, status: created.status, replayed: created.replayed };
+  }
+
+  /**
+   * F09 R03 PR-3 (tercih 2) — iptal ya da geri alma sonrası aynı dağıtım için yeni bildirim taslağı.
+   *
+   * Cagrildigi yerler:
+   * - clientFinancialDisclosureApi.reissue() -> Office DisclosureCancelPanel ("Yeni bildirim hazırla").
+   * Düzeltme taslağıyla aynı hazırlama yetkisini ve aynı büro dosya süzgecini kullanır; gövde almaz.
+   */
+  @Post('office/clients/:clientId/versions/:disclosureVersionId/reissue')
+  async createReissue(
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') actorUserId: string,
+    @Param('clientId') clientId: string,
+    @Param('disclosureVersionId') disclosureVersionId: string,
+  ) {
+    this.assertWriteEnabled();
+    if (!this.writer) throw new ForbiddenException('Disclosure reissue writer is unavailable.');
+    const created = await this.writer.createReissueVersion({ tenantId, actorUserId, clientId, disclosureVersionId,
+      caseFilter: await this.caseFilter(tenantId, actorUserId) });
     return { disclosureId: created.disclosureId, disclosureVersionId: created.versionId,
       version: created.version, status: created.status, replayed: created.replayed };
   }

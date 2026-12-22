@@ -28,6 +28,7 @@ import { CLIENT_FINANCIAL_DISCLOSURE_APPROVAL_TARGET_TYPE } from './client-finan
 import {
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS,
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
+  CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES,
 } from './client-financial-disclosure-publication.contract';
 import {
   createClientFinancialDisclosureRenderInput,
@@ -153,6 +154,7 @@ export class ClientFinancialDisclosureOfficeService {
     const versions = await this.loadVersions(scope, resolved.caseClientIds);
     const requests = await this.loadApprovalRequests(scope.tenantId, versions);
     const evidence = await loadDisclosureDeliveryEvidence(this.prisma, versions);
+    const reissuable = await this.loadReissuableVersionIds(scope.tenantId, versions);
     const seenRoots = new Set<string>();
     const items: OfficeDisclosureSummary[] = [];
 
@@ -166,6 +168,7 @@ export class ClientFinancialDisclosureOfficeService {
           resolved,
           scope.actorUserId,
           evidence.get(version.id),
+          reissuable.has(version.id),
         ),
       );
     }
@@ -286,8 +289,9 @@ export class ClientFinancialDisclosureOfficeService {
       version.id,
     );
     const evidence = (await loadDisclosureDeliveryEvidence(this.prisma, [version])).get(version.id);
+    const reissuable = await this.loadReissuableVersionIds(scope.tenantId, [version]);
     const detail: OfficeDisclosureDetail = {
-      ...this.summary(version, request, resolved, scope.actorUserId, evidence),
+      ...this.summary(version, request, resolved, scope.actorUserId, evidence, reissuable.has(version.id)),
       lines: [...version.lines]
         .sort((left, right) => left.sortOrder - right.sortOrder)
         .map((line) => ({ type: line.type, amount: canonicalMoney(line.amount) })),
@@ -400,6 +404,7 @@ export class ClientFinancialDisclosureOfficeService {
     const requests = await this.loadApprovalRequests(scope.tenantId, versions);
     const current = versions.find((version) => this.isCurrentEffective(version));
     const evidence = await loadDisclosureDeliveryEvidence(this.prisma, versions);
+    const reissuable = await this.loadReissuableVersionIds(scope.tenantId, versions);
     return this.safe({
       surface: 'OFFICE_HISTORY',
       disclosureId,
@@ -411,6 +416,7 @@ export class ClientFinancialDisclosureOfficeService {
           resolved,
           scope.actorUserId,
           evidence.get(version.id),
+          reissuable.has(version.id),
         ),
       ),
     });
@@ -618,6 +624,7 @@ export class ClientFinancialDisclosureOfficeService {
     resolved: ResolvedOfficeScope,
     actorUserId: string,
     evidence: DisclosureDeliveryEvidence = 'UNKNOWN',
+    reissuable = false,
   ): OfficeDisclosureSummary {
     const status = this.status(version.status);
     return {
@@ -633,17 +640,56 @@ export class ClientFinancialDisclosureOfficeService {
       updatedAt: this.isoRequired(version.updatedAt),
       publishedAt: this.iso(version.publishedAt),
       isCurrentEffective: this.isCurrentEffective(version),
-      actions: this.actions(status, request, version, resolved, actorUserId, evidence),
+      actions: this.actions(status, request, version, resolved, actorUserId, evidence, reissuable),
     };
+  }
+
+  /**
+   * F09 R03 PR-3 (tercih 2) — "yeni bildirim hazırlanabilir" sürümler: kökünün EN YÜKSEK numaralı sürümü olup
+   * durumu CANCELLED ya da REVERSED olan ve kökünde açık / yayımlanmış sürüm bulunmayanlar. Yalnız kapanmış aday
+   * varsa sorgu atılır; sorgu kiracı süzgeçlidir ve kökler, kapsamı ÖNCEDEN doğrulanmış sürümlerden gelir.
+   * Yazarın (`createReissueVersion`) kök kilidi altındaki kapısının GÖRÜNÜRLÜK karşılığıdır; nihai kapı odur.
+   */
+  private async loadReissuableVersionIds(
+    tenantId: string,
+    versions: readonly { id: string; disclosureId: string; status: ClientFinancialDisclosureStatus }[],
+  ): Promise<Set<string>> {
+    const isClosedLeaf = (status: ClientFinancialDisclosureStatus) =>
+      status === ClientFinancialDisclosureStatus.CANCELLED || status === ClientFinancialDisclosureStatus.REVERSED;
+    const rootIds = [...new Set(versions.filter((version) => isClosedLeaf(version.status)).map((version) => version.disclosureId))];
+    if (rootIds.length === 0) return new Set();
+    const siblings = await this.prisma.clientFinancialDisclosureVersion.findMany({
+      where: { tenantId, disclosureId: { in: rootIds } },
+      select: { id: true, disclosureId: true, version: true, status: true },
+    });
+    const result = new Set<string>();
+    for (const rootId of rootIds) {
+      const ofRoot = siblings.filter((sibling) => sibling.disclosureId === rootId);
+      if (ofRoot.length === 0) continue;
+      const latest = ofRoot.reduce((left, right) => (right.version > left.version ? right : left));
+      const allClosed = ofRoot.every(
+        (sibling) => isClosedLeaf(sibling.status) || sibling.status === ClientFinancialDisclosureStatus.SUPERSEDED,
+      );
+      if (allClosed && isClosedLeaf(latest.status)) result.add(latest.id);
+    }
+    return result;
   }
 
   private actions(
     status: OfficeDisclosureStatus,
     request: ApprovalRequestProjection | undefined,
-    version: { officeApprovedById: string | null; supersededByVersion?: { id: string } | null },
+    version: {
+      officeApprovedById: string | null;
+      supersededByVersion?: { id: string } | null;
+      sendRequestedAt: Date | null;
+      providerMessageId: string | null;
+      providerAcceptedAt: Date | null;
+      sendFailureCode: string | null;
+    },
     resolved: ResolvedOfficeScope,
     actorUserId: string,
     evidence: DisclosureDeliveryEvidence = 'UNKNOWN',
+    reissuable = false,
   ): OfficeDisclosureActionCapabilities {
     const write = isDisclosureWriteEnabled();
     const publish = write && isDisclosurePublicationEnabled();
@@ -682,6 +728,14 @@ export class ClientFinancialDisclosureOfficeService {
       canReverse: publish && eligible && status === 'PUBLISHED',
       canSupersede: publish && eligible && status === 'PUBLISHED',
       canCreateCorrection: write && resolved.prepareEligible && status === 'PUBLISHED' && !version.supersededByVersion,
+      // F09 R03 PR-3 — iptal yayın bayrağına bağlı DEĞİL (gönderim yapmaz); gönderimi sahiplenilmiş ya da sağlayıcı
+      // kanıtı taşıyan sürümde gösterilmez (tercih 3).
+      canCancel: write && eligible &&
+        (CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES as readonly string[]).includes(status) &&
+        version.sendRequestedAt === null && version.providerMessageId === null &&
+        version.providerAcceptedAt === null && version.sendFailureCode === null &&
+        (status !== 'SEND_PENDING' || evidence === 'NONE'),
+      canPrepareNew: write && resolved.prepareEligible && reissuable,
     };
   }
 

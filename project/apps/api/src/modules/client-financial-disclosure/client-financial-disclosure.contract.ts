@@ -37,6 +37,8 @@ export const CLIENT_FINANCIAL_DISCLOSURE_ERROR_CODES = [
   'DISCLOSURE_HASH_MISMATCH',
   'DISCLOSURE_IMMUTABLE',
   'DISCLOSURE_CONCURRENT_MODIFICATION',
+  // F09 R03 PR-3 (tercih 2): yeni bildirim yalnız kökün kapanmış (iptal / geri alınmış) SON sürümünden hazırlanır.
+  'DISCLOSURE_REISSUE_NOT_ALLOWED',
 ] as const;
 
 export type ClientFinancialDisclosureErrorCode =
@@ -152,6 +154,16 @@ export interface CreateDisclosureCorrectionResult extends CreateDisclosureVersio
   readonly status: ClientFinancialDisclosureStatus;
 }
 
+/** F09 R03 PR-3 (tercih 2) — iptal ya da geri alma sonrası aynı dağıtım için yeni bildirim sürümü. */
+export interface CreateDisclosureReissueInput {
+  readonly tenantId: string;
+  readonly clientId: string;
+  readonly actorUserId: string;
+  /** Kökün kapanmış (CANCELLED / REVERSED) SON sürümü. */
+  readonly disclosureVersionId: string;
+  readonly caseFilter?: Prisma.CaseWhereInput;
+}
+
 export type DisclosureIntegrityVerdict = 'MATCH' | 'MISMATCH';
 
 export interface VerifyDisclosureSnapshotResult {
@@ -190,6 +202,8 @@ function disclosureMessage(code: ClientFinancialDisclosureErrorCode): string {
       'Idempotency key was already used with a different disclosure payload.',
     DISCLOSURE_HASH_MISMATCH: 'Persisted disclosure snapshot failed hash re-verification.',
     DISCLOSURE_IMMUTABLE: 'Disclosure version is immutable in its current lifecycle state.',
+    DISCLOSURE_REISSUE_NOT_ALLOWED:
+      'A new disclosure may only be prepared from the latest cancelled or reversed version while no other version is open or published.',
     DISCLOSURE_CONCURRENT_MODIFICATION:
       'Disclosure source changed while the snapshot was being prepared.',
   };

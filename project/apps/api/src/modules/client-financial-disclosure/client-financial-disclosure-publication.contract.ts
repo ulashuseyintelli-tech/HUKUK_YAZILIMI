@@ -58,6 +58,32 @@ export const CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS = {
   SUPERSEDED: 'CLIENT_FINANCIAL_DISCLOSURE_SUPERSEDED',
 } as const;
 
+/**
+ * F09 R03 PR-3 (tercih 1) — gerekçeli iptalin denetim eylemi. BİLEREK yukarıdaki nesnenin dışında tutulur:
+ * ofis zaman çizelgesi o nesnenin değerlerini denetim süzgeci olarak kullanır ve `CANCELLED` olayını zaten
+ * sürümün `cancelledAt` damgasından üretir; eylem oraya eklenseydi aynı olay iki kez görünürdü.
+ */
+export const CLIENT_FINANCIAL_DISCLOSURE_CANCELLED_AUDIT_ACTION = 'CLIENT_FINANCIAL_DISCLOSURE_CANCELLED';
+
+/**
+ * F09 R03 PR-3 (tercih 1) — iptal edilebilen durumlar. `SEND_PENDING` yalnız gönderimi HİÇ sahiplenilmemişse
+ * iptal edilir (servis ayrıca denetler); `SEND_FAILED` ve sonrası hiçbir zaman iptal edilmez (tercih 3, K1 / K2).
+ */
+export const CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES = [
+  'DRAFT',
+  'OFFICE_APPROVAL_PENDING',
+  'OFFICE_APPROVED',
+  'CONTENT_APPROVAL_PENDING',
+  'CONTENT_APPROVED',
+  'SEND_PENDING',
+] as const;
+
+export type ClientFinancialDisclosureCancellableStatus =
+  (typeof CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES)[number];
+
+/** İptal gerekçesi büro içidir (yalnız denetim kaydına yazılır); üst sınır. */
+export const CLIENT_FINANCIAL_DISCLOSURE_CANCEL_REASON_MAX_LENGTH = 500;
+
 /** 403 — yetkilendirme / production-hazırlık reddi. */
 export const CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_AUTHORIZATION_ERROR_CODES = [
   'DISCLOSURE_PUBLICATION_NOT_ELIGIBLE',
@@ -83,6 +109,9 @@ export const CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_INVARIANT_ERROR_CODES = [
   // F09 R03 PR-1 (tercih 4): gönderim / yayın kapısında kaynak (POSTED dağıtım + CONFIRMED tahsilat + parmak izi)
   // işlem anında yeniden okundu ve sürümün kayıtlı kaynağıyla tutmadı.
   'DISCLOSURE_PUBLICATION_SOURCE_CHANGED',
+  // F09 R03 PR-3 (tercih 1 / 3): sürüm iptal edilebilir durumda değil — gönderimi sahiplenilmiş, sağlayıcı
+  // kanıtı taşıyor, yayımlanmış ya da gerekçe geçersiz.
+  'DISCLOSURE_PUBLICATION_CANCEL_NOT_ALLOWED',
 ] as const;
 
 export type ClientFinancialDisclosurePublicationAuthorizationErrorCode =
@@ -183,6 +212,17 @@ export interface ReverseDisclosureInput {
   readonly correctionReason: string;
 }
 
+/** F09 R03 PR-3 (tercih 1) — gönderimi hiç sahiplenilmemiş sürümün gerekçeli iptali. */
+export interface CancelDisclosureInput {
+  readonly tenantId: string;
+  readonly disclosureVersionId: string;
+  readonly actorUserId: string;
+  /** Büro içi gerekçe; zorunlu. Müvekkile gösterilmez, yalnız denetim kaydına yazılır. */
+  readonly reason: string;
+  /** Ekranın gördüğü durum; kayıttaki durumla tutmazsa işlem yapılmaz (409). */
+  readonly expectedStatus: string;
+}
+
 export interface SupersedeDisclosureInput {
   readonly tenantId: string;
   /** Yayınlanmış, yerine geçilecek versiyon. */
@@ -240,6 +280,8 @@ function publicationMessage(code: ClientFinancialDisclosurePublicationErrorCode)
       'The collection or distribution record this disclosure is based on has changed; this version may not be sent or published.',
     DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION:
       'A concurrent lifecycle transition already advanced this disclosure version.',
+    DISCLOSURE_PUBLICATION_CANCEL_NOT_ALLOWED:
+      'Disclosure version may not be cancelled: its send was already claimed, it carries provider evidence, it is published, or the reason is invalid.',
   };
   return messages[code];
 }

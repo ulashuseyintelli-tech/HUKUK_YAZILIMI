@@ -538,3 +538,5 @@ src/modules/case/__tests__/debtor-ledger-balance-stable-order.db-gated.integrati
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-source-gate.http.db-gated.integration.spec.ts
 # F09 R03 PR-2 (tercih 6): e-posta metni ve gonderim durustlugu — "Yayin tarihi" satiri yok, duzeltme ibaresi, muhurlu metin yeniden uretilmez, kabul kaniti kapilardan once kalicilasir (HTTP + gercek PostgreSQL).
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-email-send-honesty.http.db-gated.integration.spec.ts
+# F09 R03 PR-3 (tercih 1 / 2 / 3): cikis yollari — gerekceli iptal, iptal / geri alma sonrasi yeni bildirim, sahiplenilmis gonderimde iptal yok (HTTP + gercek PostgreSQL).
+src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-exit-paths.http.db-gated.integration.spec.ts
