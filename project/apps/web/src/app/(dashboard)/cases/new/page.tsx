@@ -1525,6 +1525,18 @@ export default function NewCasePage() {
   const removeLawyer = (index: number) => setLawyers(lawyers.filter((_, i) => i !== index));
 
   const addExistingCreditor = (client: any) => { if (!creditors.find(c => c.id === client.id)) setCreditors([...creditors, { ...client, isNew: false }]); };
+  // FINAL-R01 B15-7: müvekkil penceresinde kayıt başarılı olunca rehber listesi yeniden okunur (mevcut GET /clients).
+  // Okuma başarısızsa ya da gövde liste değilse eldeki liste korunur; kayıt sonucu kesindir, geri alınmaz.
+  const refreshExistingClientsAfterSave = async () => {
+    try {
+      const clientsRes = await api.get("/clients");
+      const refreshed = clientsRes.data?.data;
+      if (!Array.isArray(refreshed)) throw new Error("Müvekkil listesi okunamadı");
+      setExistingClients(refreshed);
+    } catch (refreshErr: any) {
+      alert(`Müvekkil bilgileri güncellendi, ancak liste yenilenemedi: ${refreshErr?.message || "Bilinmeyen hata"}`);
+    }
+  };
   const addNewCreditor = () => setCreditors([...creditors, { type: "INDIVIDUAL", name: "", isNew: true }]);
   const updateCreditor = (index: number, field: keyof Party, value: any) => { const updated = [...creditors]; updated[index] = { ...updated[index], [field]: value }; setCreditors(updated); };
   const removeCreditor = (index: number) => setCreditors(creditors.filter((_, i) => i !== index));
@@ -2672,6 +2684,7 @@ export default function NewCasePage() {
                     onEditClient={(client) => {
                       setShowNewClientModal(true);
                     }}
+                    onSaved={refreshExistingClientsAfterSave}
                   />
                 </div>
               </div>
@@ -2704,6 +2717,7 @@ export default function NewCasePage() {
                         key={creditor.id || index}
                         creditor={creditor}
                         onRemove={() => removeCreditor(index)}
+                        onSaved={refreshExistingClientsAfterSave}
                       />
                     ))}
                   </div>
@@ -4530,7 +4544,7 @@ function CompactClientSelection({
 }
 
 // Müvekkil Detay Modal
-function ClientDetailModal({ client, onClose }: { client: any; onClose: () => void }) {
+function ClientDetailModal({ client, onClose, onSaved }: { client: any; onClose: () => void; onSaved?: () => void | Promise<void> }) {
   // F08 R03 PR-9 (§3.17): `client` propu çoğu yerde MASKELİ liste satırıdır; kaynak değer değildir.
   // Düzenleme yalnız yetkili tekil okumadan (GET /clients/:id) kurulur; okuma başarısızsa kip açılmaz.
   const [editing, setEditing] = useState(false);
@@ -4574,6 +4588,8 @@ function ClientDetailModal({ client, onClose }: { client: any; onClose: () => vo
     try {
       await api.put(`/clients/${client.id}`, { ...changes, expectedVersion: editDetail.version });
       alert("Müvekkil bilgileri güncellendi");
+      // FINAL-R01 B15-7: yalnız BAŞARILI kayıtta üst bileşene haber verilir (liste yeniden okunur).
+      void onSaved?.();
       onClose();
     } catch (err: any) {
       alert(wizardClientEditErrorMessage(err));
@@ -5036,10 +5052,11 @@ function NewClientModal({ onSave, onClose, saving }: {
 
 // Müvekkil Rehberi Paneli - DebtorStep gibi sol panel
 function CreditorDirectoryPanel({
-  existingClients, selectedClients, onAddClient, onEditClient
+  existingClients, selectedClients, onAddClient, onEditClient, onSaved
 }: {
   existingClients: any[]; selectedClients: any[];
   onAddClient: (client: any) => void; onEditClient?: (client: any) => void;
+  onSaved?: () => void | Promise<void>;
 }) {
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<string>("ALL");
@@ -5178,14 +5195,14 @@ function CreditorDirectoryPanel({
 
       {/* Müvekkil Detay Modal */}
       {viewingClient && (
-        <ClientDetailModal client={viewingClient} onClose={() => setViewingClient(null)} />
+        <ClientDetailModal client={viewingClient} onClose={() => setViewingClient(null)} onSaved={onSaved} />
       )}
     </div>
   );
 }
 
 // Seçili Müvekkil Kartı - DebtorStep'teki SelectedDebtorCard gibi
-function SelectedCreditorCard({ creditor, onRemove }: { creditor: any; onRemove: () => void }) {
+function SelectedCreditorCard({ creditor, onRemove, onSaved }: { creditor: any; onRemove: () => void; onSaved?: () => void | Promise<void> }) {
   const [viewingClient, setViewingClient] = useState(false);
   const isCompany = creditor.type === 'COMPANY';
   const isPublic = creditor.type === 'PUBLIC';
@@ -5246,7 +5263,7 @@ function SelectedCreditorCard({ creditor, onRemove }: { creditor: any; onRemove:
 
       {/* Müvekkil Detay Modal */}
       {viewingClient && (
-        <ClientDetailModal client={creditor} onClose={() => setViewingClient(false)} />
+        <ClientDetailModal client={creditor} onClose={() => setViewingClient(false)} onSaved={onSaved} />
       )}
     </>
   );
