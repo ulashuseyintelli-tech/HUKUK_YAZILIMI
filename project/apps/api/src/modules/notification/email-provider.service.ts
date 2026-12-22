@@ -404,9 +404,14 @@ export class EmailProviderService {
    */
   private async sendViaMock(options: EmailOptions): Promise<EmailResult> {
     this.logger.log('[MOCK EMAIL] To: (gizlendi)');
-    this.logger.log(`[MOCK EMAIL] Subject: ${options.subject}`);
-    this.logger.log(`[MOCK EMAIL] Body: ${(options.text || options.html || '').substring(0, 100)}...`);
-    
+    // FINAL-R01 B07 — GUNLUK MAHREMIYETI: konu ve govde gunluge YAZILMAZ. Davet / parola sifirlama govdesi tek
+    // kullanimlik baglantiyla baslar; govdenin on eki belirtecin bir bolumunu tasir. Yalniz uzunluk ve bicim
+    // ozeti yazilir (icerik geri uretilemez). Donus degeri ve gercek tasiyici yollari DEGISMEZ.
+    const mockBody = options.text || options.html || '';
+    this.logger.log(
+      `[MOCK EMAIL] subjectLength=${String(options.subject ?? '').length} bodyLength=${mockBody.length} hasText=${!!options.text} hasHtml=${!!options.html}`,
+    );
+
     // Simüle edilmiş gecikme
     await new Promise(resolve => setTimeout(resolve, 100));
     

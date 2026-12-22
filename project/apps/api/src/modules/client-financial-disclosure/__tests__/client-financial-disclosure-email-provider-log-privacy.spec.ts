@@ -174,6 +174,94 @@ describe('F09 R03 PR-2 — e-posta sağlayıcısı alıcı adresini ve ham hata 
     assertNoRecipientAndNoRawError();
   });
 
+  // FINAL-R01 B07 — sahte taşıyıcı (varsayılan ve tanınmayan sağlayıcı adının düştüğü yol) konu ve gövdeyi
+  // günlüğe YAZMAZ. Davet / parola sıfırlama gövdesi tek kullanımlık bağlantıyla başlar; ilk 100 karakter
+  // belirtecin bir bölümünü taşır. Günlüğe yalnız uzunluk ve biçim özeti girer; dönüş değeri değişmez.
+  describe('FINAL-R01 B07 — sahte taşıyıcı günlüğünde konu ve gövde yok', () => {
+    const SUBJECT = 'KONU-SENTETIK-7f3a Parola sıfırlama';
+    const TOKEN = 'BELIRTEC-SENTETIK-0f9e8d7c6b5a';
+    const TEXT = `Parolanızı sıfırlamak için: https://uygulama.example.test/sifre#token=${TOKEN} GOVDE-SENTETIK-METIN`;
+    const HTML = `<p>GOVDE-SENTETIK-HTML <a href="https://uygulama.example.test/sifre#token=${TOKEN}">bağlantı</a></p>`;
+
+    /** Konu, gövde ve gömülü belirteç günlükte alt dizgi olarak YOK (ön ekler dahil). */
+    const assertNoContent = (flat: string, bodies: string[]) => {
+      expect(flat).not.toContain(SUBJECT);
+      expect(flat).not.toContain('KONU-SENTETIK');
+      expect(flat).not.toContain(TOKEN);
+      expect(flat).not.toContain('BELIRTEC');
+      expect(flat).not.toContain('example.test');
+      for (const body of bodies) {
+        expect(flat).not.toContain(body);
+        expect(flat).not.toContain(body.substring(0, 100));
+        expect(flat).not.toContain(body.substring(0, 12));
+      }
+      expect(flat).not.toContain('GOVDE-SENTETIK');
+    };
+
+    const expectMockResult = (result: Awaited<ReturnType<EmailProviderService['send']>>) => {
+      expect(Object.keys(result).sort()).toEqual(['deliveryOutcome', 'messageId', 'provider', 'success']);
+      expect(result).toMatchObject({ success: true, provider: 'mock', deliveryOutcome: 'ACCEPTED' });
+      expect(result.messageId).toMatch(/^MOCK-\d+$/);
+    };
+
+    it('olumlu: günlükte uzunluk ve biçim özeti var; dönüş değeri değişmedi', async () => {
+      const result = await buildProvider('mock').send({ to: RECIPIENT, subject: SUBJECT, text: TEXT });
+      expectMockResult(result);
+      const flat = assertNoRecipientAndNoRawError();
+      expect(flat).toContain('[MOCK EMAIL]');
+      expect(flat).toContain(`subjectLength=${SUBJECT.length}`);
+      expect(flat).toContain(`bodyLength=${TEXT.length}`);
+      expect(flat).toContain('hasText=true');
+      expect(flat).toContain('hasHtml=false');
+    });
+
+    it('olumsuz (düz metin): konu, gövde ve gömülü belirteç günlükte yok', async () => {
+      const result = await buildProvider('mock').send({ to: RECIPIENT, subject: SUBJECT, text: TEXT });
+      expectMockResult(result);
+      assertNoContent(assertNoRecipientAndNoRawError(), [TEXT]);
+    });
+
+    it('olumsuz (yalnız HTML): konu, HTML gövde ve gömülü belirteç günlükte yok', async () => {
+      const result = await buildProvider('mock').send({ to: RECIPIENT, subject: SUBJECT, html: HTML });
+      expectMockResult(result);
+      const flat = assertNoRecipientAndNoRawError();
+      assertNoContent(flat, [HTML]);
+      expect(flat).toContain(`bodyLength=${HTML.length}`);
+      expect(flat).toContain('hasText=false');
+      expect(flat).toContain('hasHtml=true');
+    });
+
+    it('olumsuz (metin + HTML birlikte): iki gövde de günlükte yok', async () => {
+      const result = await buildProvider('mock').send({ to: RECIPIENT, subject: SUBJECT, text: TEXT, html: HTML });
+      expectMockResult(result);
+      const flat = assertNoRecipientAndNoRawError();
+      assertNoContent(flat, [TEXT, HTML]);
+      expect(flat).toContain('hasText=true');
+      expect(flat).toContain('hasHtml=true');
+    });
+
+    it('karşı örnek: tanınmayan / boş sağlayıcı adı da sahte yola düşer ve içerik yine günlükte yok', async () => {
+      for (const provider of ['SMTP ', 'bilinmeyen', '']) {
+        for (const spy of spies) spy.mockClear();
+        const result = await buildProvider(provider).send({ to: RECIPIENT, subject: SUBJECT, text: TEXT, html: HTML });
+        expectMockResult(result);
+        assertNoContent(assertNoRecipientAndNoRawError(), [TEXT, HTML]);
+      }
+      expect(sendMailMock).not.toHaveBeenCalled();
+      expect(sesSendMock).not.toHaveBeenCalled();
+    });
+
+    it('karşı örnek: gövde hiç yoksa özet sıfır uzunluk yazar, hata atmaz', async () => {
+      const result = await buildProvider('mock').send({ to: RECIPIENT, subject: SUBJECT });
+      expectMockResult(result);
+      const flat = assertNoRecipientAndNoRawError();
+      expect(flat).toContain('bodyLength=0');
+      expect(flat).toContain('hasText=false');
+      expect(flat).toContain('hasHtml=false');
+      expect(flat).not.toContain('KONU-SENTETIK');
+    });
+  });
+
   it('geçersiz adres: taşıma çağrısı yok, günlükte adres yok (olumsuz yol değişmedi)', async () => {
     const result = await buildProvider('smtp').send({ ...OPTIONS, to: `${LOCAL_PART} example.test` });
     expect(result).toMatchObject({ success: false, errorCode: 'INVALID_EMAIL', deliveryOutcome: 'REJECTED' });

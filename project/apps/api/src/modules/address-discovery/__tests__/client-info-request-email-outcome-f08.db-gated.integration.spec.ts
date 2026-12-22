@@ -13,6 +13,7 @@
  * Form bağlantısı servisi GERÇEKTİR (üretim + iptal veritabanında ölçülür). E-posta sağlayıcısı
  * TAKLİTTİR: gerçek alıcıya e-posta gitmez.
  */
+import { Logger } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 
@@ -28,7 +29,7 @@ if (process.env.CI && !TEST_DATABASE_URL) {
 }
 const describeWithDatabase = TEST_DATABASE_URL ? describe : describe.skip;
 
-type ProviderResult = { success: boolean; deliveryOutcome?: 'ACCEPTED' | 'REJECTED' | 'INDETERMINATE'; errorMessage?: string };
+type ProviderResult = { success: boolean; deliveryOutcome?: 'ACCEPTED' | 'REJECTED' | 'INDETERMINATE'; errorMessage?: string; errorCode?: string };
 
 describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (gerçek PostgreSQL)', () => {
   jest.setTimeout(120_000);
@@ -291,6 +292,67 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       expect(result).toMatchObject({ status: 'SENT', emailSent: true, intakeLinkId: expect.any(String) });
       expect(await links()).toEqual([{ id: result.intakeLinkId, status: 'ACTIVE' }]);
       expect(await requests()).toHaveLength(1);
+    });
+  });
+
+  // FINAL-R01 B07 — sağlayıcının ham hata iletisi (SMTP yanıtı, istisna metni) alıcı adresini taşıyabilir; bilgi
+  // talebi servisi günlüğe yalnız kapalı biçimli hata kodunu yazar. Çağırana dönen neden kodları değişmez.
+  describe('FINAL-R01 B07 — günlükte ham sağlayıcı hata iletisi yok', () => {
+    const LEAK_ADDRESS = 'sizan.alici@example.test';
+    const LEAK_MESSAGE = `550 5.1.1 <${LEAK_ADDRESS}>: Recipient address rejected SIZINTI-ISARETI`;
+
+    const captureLogs = () => {
+      const spies = (['log', 'error', 'warn', 'debug', 'verbose'] as const).map((level) =>
+        jest.spyOn(Logger.prototype, level).mockImplementation(() => undefined),
+      );
+      return () => spies.flatMap((spy) => spy.mock.calls.flat()).map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg))).join('\n');
+    };
+    const assertNoLeak = (flat: string) => {
+      expect(flat).not.toContain(LEAK_ADDRESS);
+      expect(flat).not.toContain('sizan.alici');
+      expect(flat).not.toContain('SIZINTI-ISARETI');
+      expect(flat).not.toContain('Recipient address rejected');
+    };
+
+    it('kesin ret: günlükte hata kodu var, ham ileti yok; neden kodu değişmedi', async () => {
+      providerResult = { success: false, deliveryOutcome: 'REJECTED', errorCode: 'EENVELOPE', errorMessage: LEAK_MESSAGE };
+      const flat = captureLogs();
+      const { status, body } = await rejects(service.createRequest(tenantId, base() as any, actor()));
+      expect(status).toBe(503);
+      expect(body.reasonCode).toBe('CLIENT_INFO_REQUEST_EMAIL_FAILED');
+      expect(flat()).toContain('E-posta gönderilemedi (failed): EENVELOPE');
+      assertNoLeak(flat());
+      expect(JSON.stringify(body)).not.toContain(LEAK_ADDRESS);
+    });
+
+    it('karşı örnek: kapalı biçime uymayan hata kodu (adres taşıyan serbest metin) günlüğe UNKNOWN yazılır', async () => {
+      providerResult = { success: false, deliveryOutcome: 'INDETERMINATE', errorCode: `REJECT <${LEAK_ADDRESS}>`, errorMessage: LEAK_MESSAGE };
+      const flat = captureLogs();
+      const { body } = await rejects(service.createRequest(tenantId, base() as any, actor()));
+      expect(body.reasonCode).toBe('CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE');
+      expect(flat()).toContain('E-posta gönderilemedi (indeterminate): UNKNOWN');
+      assertNoLeak(flat());
+    });
+
+    it('sağlayıcı istisnası: günlükte sınıf adı + güvenli kod var, istisna iletisi yok', async () => {
+      providerResult = Object.assign(new TypeError(`fetch failed for ${LEAK_ADDRESS} SIZINTI-ISARETI`), { code: 'ECONNRESET' });
+      const flat = captureLogs();
+      const { body } = await rejects(service.createRequest(tenantId, base() as any, actor()));
+      expect(body.reasonCode).toBe('CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE');
+      expect(flat()).toContain('E-posta saglayicisi istisna atti: TypeError (ECONNRESET)');
+      assertNoLeak(flat());
+    });
+
+    it('hatırlatma: sağlayıcı reddinde günlükte hata kodu var, ham ileti yok; sayaç değişmez', async () => {
+      const created: any = await service.createRequest(tenantId, base() as any, actor());
+      providerResult = { success: false, deliveryOutcome: 'REJECTED', errorCode: 'EENVELOPE', errorMessage: LEAK_MESSAGE };
+      const flat = captureLogs();
+      const { status, body } = await rejects(service.sendReminder(tenantId, created.id, actor()));
+      expect(status).toBe(503);
+      expect(body.reasonCode).toBe('CLIENT_INFO_REQUEST_EMAIL_FAILED');
+      expect(flat()).toContain('Hatırlatma e-postası gönderilemedi (kesin ret): EENVELOPE');
+      assertNoLeak(flat());
+      expect((await requests())[0]).toMatchObject({ reminderCount: 0, reminderSentAt: null });
     });
   });
 

@@ -31,6 +31,16 @@ import {
   generateReminderEmailText,
 } from './templates/client-info-email.template';
 
+/**
+ * FINAL-R01 B07 — GUNLUK MAHREMIYETI: saglayici hata iletisi (SMTP yaniti, istisna metni) alici adresini
+ * tasiyabilir; gunluge ham ileti YAZILMAZ, yalniz kapali bicimli hata kodu / sinif adi girer. Bicime uymayan
+ * ya da bos deger `UNKNOWN` yazilir (emsal: ortak saglayicidaki `describeTransportErrorForLog`). Cagirana
+ * donen sonuc ve neden kodlari DEGISMEZ.
+ */
+function safeErrorCodeForLog(value: unknown): string {
+  return typeof value === 'string' && /^[A-Za-z0-9_]{1,60}$/.test(value) ? value : 'UNKNOWN';
+}
+
 export interface ClientInfoRequestActionScope {
   clientId?: string;
   caseId?: string;
@@ -413,6 +423,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     // GUVENLIK: baglantili `transportBody` YALNIZ burada kullanilir.
     let sendOutcome: 'sent' | 'failed' | 'indeterminate' = 'indeterminate';
     let emailError: string | undefined;
+    let emailErrorCode: string | undefined;
     try {
       const emailResult = await this.emailProvider.send({
         to: emailTo,
@@ -437,16 +448,19 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
         sendOutcome = emailResult.deliveryOutcome === 'REJECTED' ? 'failed' : 'indeterminate';
       }
       emailError = emailResult.errorMessage;
+      emailErrorCode = emailResult.errorCode;
     } catch (e: any) {
       // Saglayici katmani disina kacan istisna: sonuc DOGRULANAMADI.
       sendOutcome = 'indeterminate';
       emailError = 'Gönderim sonucu doğrulanamadı (sağlayıcı yanıt vermedi)';
-      this.logger.error(`E-posta saglayicisi istisna atti: ${e?.message}`);
+      // FINAL-R01 B07: ham istisna iletisi gunluge yazilmaz (sinif adi + kapali bicimli kod).
+      this.logger.error(`E-posta saglayicisi istisna atti: ${safeErrorCodeForLog(e?.name)} (${safeErrorCodeForLog(e?.code)})`);
     }
 
     if (sendOutcome !== 'sent') {
       // Basarisiz komut audit URETMEZ (primitive sozlesmesi) ve kalici kayit OLUSMAZ.
-      this.logger.warn(`E-posta gönderilemedi (${sendOutcome}): ${emailError}`);
+      // FINAL-R01 B07: ham saglayici iletisi (`emailError`) gunluge yazilmaz; yalniz hata kodu.
+      this.logger.warn(`E-posta gönderilemedi (${sendOutcome}): ${safeErrorCodeForLog(emailErrorCode)}`);
       // F08 R03 PR-2 (§3.4): talep kaydı yok → bu girişimin form bağlantısı da yaşamaz.
       const linkOutcome = await this.revokeAttemptIntakeLink(tenantId, intakeLinkId, actorUserId);
       const linkText = ClientInfoRequestService.intakeLinkOutcomeText(linkOutcome);
@@ -793,7 +807,8 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       // ZATEN gonderimden SONRA yaziliyordu; degisen yalniz kullaniciya bildirilen KESINLIK.
       const definiteReject = emailResult.deliveryOutcome === 'REJECTED';
       this.logger.warn(
-        `Hatırlatma e-postası gönderilemedi (${definiteReject ? 'kesin ret' : 'belirsiz'}): ${emailResult.errorMessage}`,
+        // FINAL-R01 B07: ham saglayici iletisi gunluge yazilmaz; yalniz hata kodu.
+        `Hatırlatma e-postası gönderilemedi (${definiteReject ? 'kesin ret' : 'belirsiz'}): ${safeErrorCodeForLog(emailResult.errorCode)}`,
       );
       throw new ServiceUnavailableException(
         definiteReject
