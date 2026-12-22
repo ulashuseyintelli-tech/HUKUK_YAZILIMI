@@ -33,6 +33,7 @@ import {
   createClientFinancialDisclosureRenderInput,
 } from './client-financial-disclosure-renderer.contract';
 import { renderClientFinancialDisclosure } from './client-financial-disclosure-renderer';
+import { evaluateDisclosureSourceState } from './client-financial-disclosure-source';
 import {
   OFFICE_DISCLOSURE_STATUSES,
   OfficeDisclosureProjectionForbiddenError,
@@ -46,6 +47,7 @@ import {
   type OfficeDisclosurePreparationSurface,
   type OfficeDisclosurePreviewSurface,
   type OfficeDisclosureReadScope,
+  type OfficeDisclosureSourceStatus,
   type OfficeDisclosureStatus,
   type OfficeDisclosureSummary,
   type OfficeDisclosureTimelineEvent,
@@ -296,8 +298,29 @@ export class ClientFinancialDisclosureOfficeService {
       correctionReason: version.correctionReason,
       reversedAt: this.iso(version.reversedAt),
       cancelledAt: this.iso(version.cancelledAt),
+      sourceStatus: await this.sourceStatus(scope.tenantId, version),
     };
     return this.safe(detail);
+  }
+
+  /**
+   * F09 R03 PR-1 (tercih 5) — kaynağın okuma anındaki hâli. Kapsam (kiracı + müvekkil + dosya) `loadVersion`
+   * ile ÖNCEDEN doğrulanmıştır; burada yalnız o sürümün kaynağı kiracı süzgeciyle yeniden okunur. Yazım YOK,
+   * otomatik geri alma YOK, portal yüzeyine taşınmaz. Kapanmış sürümlerde (yerine geçilmiş / geri alınmış /
+   * iptal) uyarı anlamsızdır → `null`.
+   */
+  private async sourceStatus(
+    tenantId: string,
+    version: { readonly id: string; readonly status: ClientFinancialDisclosureStatus },
+  ): Promise<OfficeDisclosureSourceStatus | null> {
+    if (
+      version.status === ClientFinancialDisclosureStatus.SUPERSEDED ||
+      version.status === ClientFinancialDisclosureStatus.REVERSED ||
+      version.status === ClientFinancialDisclosureStatus.CANCELLED
+    ) {
+      return null;
+    }
+    return evaluateDisclosureSourceState(this.prisma, { tenantId, disclosureVersionId: version.id });
   }
 
   /**

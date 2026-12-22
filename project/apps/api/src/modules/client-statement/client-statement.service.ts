@@ -900,7 +900,9 @@ export class ClientStatementService {
     let requestRows: { id: string; totalAmount: Prisma.Decimal; currency: string; status: string; createdAt: Date }[] = [];
     if (includeRequests) {
       requestRows = await this.prisma.expenseRequest.findMany({
-        where: { tenantId, caseId, createdAt: { gte: periodStart, lte: periodEnd } },
+        // İptal edilmiş talep dosya ekstresine girmez (müvekkil düzeyi okumalarla aynı süzgeç). `status` zorunlu enum
+        // olduğundan `not` süzgecinde boş (NULL) satır düşmesi söz konusu değildir.
+        where: { tenantId, caseId, status: { not: 'CANCELLED' }, createdAt: { gte: periodStart, lte: periodEnd } },
         select: {
           id: true, totalAmount: true, currency: true, status: true, createdAt: true,
           requestItems: { select: { label: true, itemCode: true }, orderBy: { sortOrder: 'asc' } },
@@ -1437,7 +1439,8 @@ export class ClientStatementService {
         'ExpenseRequest',
         await this.prisma.expenseRequest.groupBy({
           by: ['currency'],
-          where: { tenantId, caseId, createdAt: inPeriod },
+          // Ekstreye girmeyen (iptal edilmiş) talep para birimi denetimine de girmez; `collect()` okumasıyla aynı süzgeç.
+          where: { tenantId, caseId, status: { not: 'CANCELLED' }, createdAt: inPeriod },
           _count: { _all: true },
         }),
       );

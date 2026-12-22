@@ -6,6 +6,7 @@ import { CaseBalanceService } from '@/modules/case-balance/case-balance.service'
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { OfficeService } from '@/modules/office/office.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
+import { sumOpenReimbursementReservations } from '../client-settlement/reimbursement-reservation';
 import { WorkScopePermissionService } from '@/modules/work-scope-permission/work-scope-permission.service';
 import { EXPENSE_VIEW_ALL_KEY, assertCaseExpensesVisible, expenseViewWhereFor, isExpenseViewScopeEnabled } from './expense-view-scope';
 import { ExpenseCalculatorService, CaseData, EXPENSE_SET_TEMPLATES } from './expense-calculator.service';
@@ -153,6 +154,24 @@ export interface ExpenseSummary {
   /** Opt-in only: same existing remaining computation, scoped to the explicitly requested currency. */
   expenseUnpaid?: string;
   expenseUnpaidCurrency?: string;
+}
+
+/** F06 R03 PR-4 — `GET /expense-requests/case/:caseId/reimbursable` 400 kodları. */
+export const EXPENSE_REIMBURSABLE_CURRENCY_INVALID = 'EXPENSE_REIMBURSABLE_CURRENCY_INVALID';
+export const EXPENSE_REIMBURSABLE_CASE_CLIENT_INVALID = 'EXPENSE_REIMBURSABLE_CASE_CLIENT_INVALID';
+
+/** F06 R03 PR-4 — iade satırına bağlanabilir masraf talebi (seçici satırı). Tutarlar ondalık dizgedir. */
+export interface ReimbursableExpenseCandidate {
+  expenseRequestId: string;
+  /** Talebin notu; yoksa aşama adı; aşamasız talepte "Manuel Masraf Talebi". */
+  description: string;
+  stageCode: string | null;
+  clientId: string;
+  clientName: string;
+  currency: string;
+  totalAmount: string;
+  remaining: string;
+  createdAt: string;
 }
 
 @Injectable()
@@ -2337,6 +2356,71 @@ export class ExpenseRequestService {
       summary.expenseUnpaidCurrency = remainingCurrency;
     }
     return summary;
+  }
+
+  /**
+   * F06 R03 PR-4 — dağıtım kararındaki masraf iadesi satırına bağlanabilecek masraf talepleri (sunucu taraflı seçici; salt okuma).
+   * Yalnız şu şartların HEPSİNİ sağlayan talepler döner: aynı büro, aynı dosya, iptal değil, dağıtım için onaylı (APPROVED),
+   * para birimi = `currency`, kalan > 0 ve (`caseClientId` verildiyse) talebin müvekkili o dosya alacaklısının müvekkili.
+   * Kalan, post() ile AYNI hesaptır (ClientSettlementReadService.computeExpenseRemaining). İstemci süzgeç uydurmaz.
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseRequestController.getReimbursableExpenses() → GET /expense-requests/case/:caseId/reimbursable.
+   * </remarks>
+   */
+  async listReimbursableExpensesForCase(tenantId: string, caseId: string, currency: unknown, caseClientId?: unknown): Promise<ReimbursableExpenseCandidate[]> {
+    if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) {
+      throw new BadRequestException({ code: EXPENSE_REIMBURSABLE_CURRENCY_INVALID, message: 'Para birimi (currency) üç harfli ISO kodu olmalıdır.' });
+    }
+    let clientId: string | undefined;
+    if (caseClientId !== undefined) {
+      const creditor = typeof caseClientId === 'string' && caseClientId.trim()
+        ? await this.prisma.caseClient.findFirst({
+            where: { id: caseClientId, caseId, role: { in: ['ALACAKLI', 'ORTAK_ALACAKLI'] }, client: { tenantId } },
+            select: { clientId: true },
+          })
+        : null;
+      if (!creditor) {
+        throw new BadRequestException({ code: EXPENSE_REIMBURSABLE_CASE_CLIENT_INVALID, message: 'Alacaklı (caseClientId) bu dosyaya ait değil ya da alacaklı rolünde değil.' });
+      }
+      clientId = creditor.clientId;
+    }
+    if (!this.settlementRead) throw new ServiceUnavailableException('Kalan masraf hesabı kullanılamıyor.');
+
+    const requests = await this.prisma.expenseRequest.findMany({
+      where: { tenantId, caseId, status: { not: 'CANCELLED' }, expenseApprovalStatus: 'APPROVED', currency, ...(clientId ? { clientId } : {}) },
+      select: {
+        id: true, notes: true, stageCode: true, clientId: true, currency: true, totalAmount: true, paidTotal: true, createdAt: true,
+        client: { select: { name: true, displayName: true } },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: 200,
+    });
+
+    // Post edilmemiş açık dağıtımların (önerilmiş / onaylanmış) aynı talebe ayırdığı tutar da kalandan düşülür:
+    // seçici, öneri doğrulamasının kabul edeceği tutarı gösterir.
+    const reservedByExpense = await sumOpenReimbursementReservations(this.prisma, tenantId, requests.map((request) => request.id));
+    const candidates: ReimbursableExpenseCandidate[] = [];
+    for (const request of requests) {
+      const actualRemaining = await this.settlementRead.computeExpenseRemaining(this.prisma, tenantId, request.id, request.totalAmount, request.paidTotal);
+      const remaining = actualRemaining.minus(reservedByExpense.get(request.id) ?? 0);
+      if (!remaining.gt(0)) continue;
+      const stageName = request.stageCode
+        ? (EXPENSE_SET_TEMPLATES as Record<string, { name: string } | undefined>)[request.stageCode]?.name ?? request.stageCode
+        : 'Manuel Masraf Talebi';
+      candidates.push({
+        expenseRequestId: request.id,
+        description: request.notes?.trim() || stageName,
+        stageCode: request.stageCode,
+        clientId: request.clientId,
+        clientName: request.client?.displayName || request.client?.name || '',
+        currency: request.currency,
+        totalAmount: request.totalAmount.toString(),
+        remaining: remaining.toString(),
+        createdAt: request.createdAt.toISOString(),
+      });
+    }
+    return candidates;
   }
 
   /**

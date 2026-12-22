@@ -261,6 +261,7 @@ export default function PortalMessagesPage() {
               onChange={(e) => setNewMessage(e.target.value)}
               onKeyPress={handleKeyPress}
               placeholder="Mesajınızı yazın..."
+              maxLength={5000} /* F09 R03 PR-6: sunucudaki üst sınırla aynı (API: PORTAL_MESSAGE_MAX_LENGTH) */
               className="flex-1 border rounded-lg px-3 py-2 resize-none"
               rows={2}
             />
