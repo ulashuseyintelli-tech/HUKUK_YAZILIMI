@@ -10,6 +10,7 @@ describe('ClientInfoRequestService debtor ownership guard', () => {
     prisma = {
       case: { findFirst: jest.fn() },
       client: { findFirst: jest.fn() },
+      user: { findFirst: jest.fn().mockResolvedValue({ id: 'u1' }) },
       office: { findFirst: jest.fn() },
       clientInfoRequest: { create: jest.fn() },
       clientNotification: { create: jest.fn() },
@@ -34,6 +35,7 @@ describe('ClientInfoRequestService debtor ownership guard', () => {
       id: 'client-1',
       displayName: 'Müvekkil',
       email: 'client@example.com',
+      isActive: true,
     });
     prisma.office.findFirst.mockResolvedValue(null);
 
