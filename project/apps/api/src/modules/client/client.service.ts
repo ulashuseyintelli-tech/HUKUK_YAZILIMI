@@ -2108,6 +2108,18 @@ export class ClientService {
       }
     }
 
+      // FINAL-R01 B06-d1 (CLIENT-PORTAL-DEACTIVATION-4A-SA01 / Charter §50.3): müvekkilin yeniden
+      // etkinleştirilmesi portal erişimini kendiliğinden AÇMAZ. 4a'dan önce pasifleşmiş kayıtta hesap
+      // satırı açık kalmış olabilir; GERÇEK pasif → aktif geçişinde o hesap AYNI işlemde mevcut kapatma
+      // mekanizmasıyla kapatılır (hesap pasif, belirteç sürümü artar, sıfırlama bağı silinir, bayrak
+      // kapanır, ayrı kaynak etiketli denetim kaydı). Yalnız bu kayıt; toplu kapatma / geri doldurma YOK.
+      // Değişmeyen `isActive:true` yankısı buraya girmez; hesabı olmayan kayıtta hesap oluşturulmaz.
+      // Portal sonrasında yalnız mevcut yetkili açma işlemiyle (portal/admin/create-user) açılır.
+      // İletişim / adres yazımlarından SONRA çağrılır: bayrak kapanırken sürüm bir kez daha artar.
+      if (reactivating) {
+        await disableClientPortalAccessInTx(tx, this.audit, tenantId, id, actor?.userId, 'CLIENT_REACTIVATION');
+      }
+
       const updated = await this.mutationResult(tx, id, tenantId);
       await this.audit.logInTransaction(tx, {
         tenantId,

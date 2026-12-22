@@ -194,4 +194,26 @@ describe('4a transaction-local portal closure', () => {
     const { tx, audit } = fixture(); audit.logInTransaction.mockRejectedValueOnce(new Error('4a audit failure'));
     await expect(disableClientPortalAccessInTx(tx as any, audit as any, 'tenant-4a', 'client-4a', 'actor-4a', 'CLIENT_DEACTIVATION')).rejects.toThrow('4a audit failure');
   });
+
+  // FINAL-R01 B06-d1: yeniden etkinleştirme kaynağı yalnız HÂLÂ AÇIK hesabı hedefler.
+  it('CLIENT_REACTIVATION yalnız açık hesabı kapatır ve ayrı kaynak etiketiyle denetim kaydı yazar', async () => {
+    const { tx, audit, order } = fixture(true, 1);
+    await disableClientPortalAccessInTx(tx as any, audit as any, 'tenant-4a', 'client-4a', 'actor-4a', 'CLIENT_REACTIVATION');
+    expect(order).toEqual(['parent', 'account', 'flag', 'audit']);
+    expect(tx.clientPortalUser.updateMany).toHaveBeenCalledWith({
+      where: { clientId: 'client-4a', client: { tenantId: 'tenant-4a' }, isActive: true },
+      data: { isActive: false, tokenVersion: { increment: 1 }, resetToken: null, resetTokenExp: null },
+    });
+    expect(audit.logInTransaction).toHaveBeenCalledWith(tx, expect.objectContaining({
+      userId: 'actor-4a', action: 'CLIENT_PORTAL_ACCESS_DISABLE',
+      metadata: expect.objectContaining({ source: 'CLIENT_REACTIVATION', accountRevoked: true }),
+    }));
+  });
+
+  it('CLIENT_REACTIVATION açık hesap ve açık bayrak yoksa hiçbir şey yazmaz (hesap icat edilmez, denetim kaydı yok)', async () => {
+    const { tx, audit } = fixture(false, 0);
+    await disableClientPortalAccessInTx(tx as any, audit as any, 'tenant-4a', 'client-4a', 'actor-4a', 'CLIENT_REACTIVATION');
+    expect(tx.client.updateMany).not.toHaveBeenCalled();
+    expect(audit.logInTransaction).not.toHaveBeenCalled();
+  });
 });
