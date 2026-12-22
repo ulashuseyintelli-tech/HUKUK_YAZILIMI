@@ -131,6 +131,25 @@ dbDescribe('F08 PR-3 onay kaydi + form baglantisi: pasif muvekkil, kopmus iliski
     });
   const approvalCount = () => db.clientApprovalRequest.count({ where: { tenantId: tenant } });
 
+  /**
+   * FINAL-R01 G-4: sabit bekleme YOK — kosul UST SURELI yoklanir. Kosul saglaninca hemen donulur; sure dolarsa
+   * test acik bir iletiyle kirilir (sessizce ilerlenmez). Yavas kosucuda yanlis kirmizi olusmaz.
+   */
+  const until = async (label: string, condition: () => boolean | Promise<boolean>, timeoutMs = 30_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!(await condition())) {
+      if (Date.now() >= deadline) throw new Error(`kosul ${timeoutMs} ms icinde saglanmadi: ${label}`);
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  };
+  /** Bu veritabaninda, sorgusu verilen tabloya dokunan ve kilit BEKLEYEN oturum sayisi. */
+  const lockWaiters = async (table: 'Client' | 'ClientIntakeLink') => {
+    const [row] = await db.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM pg_stat_activity
+      WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query LIKE ${`%"${table}"%`}`;
+    return row.n;
+  };
+
   describe('onay kaydi olusturma', () => {
     it('OLUMLU: aktif muvekkil + ayni dosyanin masraf talebi -> DRAFT; etikette talebin para birimi', async () => {
       const er = await expense({ currency: 'EUR' });
@@ -237,7 +256,7 @@ dbDescribe('F08 PR-3 onay kaydi + form baglantisi: pasif muvekkil, kopmus iliski
         await lockTaken;
         let done = false;
         const passivate = db.client.update({ where: { id: clientId }, data: { isActive: false } }).then(() => { done = true; });
-        await new Promise(resolve => setTimeout(resolve, 400));
+        await until('pasiflestirme muvekkil satiri kilidini bekliyor', async () => done || (await lockWaiters('Client')) >= 1);
         expect(done).toBe(false); // paylasimli satir kilidi pasiflestirmeyi bekletir
         release();
         await holder;
@@ -287,7 +306,7 @@ dbDescribe('F08 PR-3 onay kaydi + form baglantisi: pasif muvekkil, kopmus iliski
           value => { settled = true; return { ok: true as const, value }; },
           error => { settled = true; return { ok: false as const, error }; },
         );
-        await new Promise(resolve => setTimeout(resolve, 400));
+        await until('baglanti yazimi muvekkil satiri kilidini bekliyor', async () => settled || (await lockWaiters('Client')) >= 1);
         // Eski (islem disi) okuma, tamamlanmamis pasiflestirmeyi gormeden baglantiyi yazardi.
         expect(settled).toBe(false);
         expect(await db.clientIntakeLink.count({ where: { tenantId: tenant } })).toBe(0);
@@ -321,10 +340,10 @@ dbDescribe('F08 PR-3 onay kaydi + form baglantisi: pasif muvekkil, kopmus iliski
         await lockTaken;
         const creating = links.create(tenant, caseId, actorId, linkDto() as any);
         creating.catch(() => undefined);
-        await new Promise(resolve => setTimeout(resolve, 400));
+        await until('baglanti yazimi tablo kilidini bekliyor', async () => (await lockWaiters('ClientIntakeLink')) >= 1);
         let passivated = false;
         const passivate = db.client.update({ where: { id: clientId }, data: { isActive: false } }).then(() => { passivated = true; });
-        await new Promise(resolve => setTimeout(resolve, 400));
+        await until('pasiflestirme muvekkil satiri kilidini bekliyor', async () => passivated || (await lockWaiters('Client')) >= 1);
         // Eski (islem disi) denetimde pasiflestirme beklemeden biter, baglanti pasif muvekkile yazilirdi.
         expect(passivated).toBe(false);
         release();
@@ -337,6 +356,127 @@ dbDescribe('F08 PR-3 onay kaydi + form baglantisi: pasif muvekkil, kopmus iliski
       } finally {
         await other.$disconnect();
       }
+    });
+  });
+
+  // FINAL-R01 B15-1 (§3.1 "ayni islemde"): calisma alani baglanti uclari (olustur / olustur ve gonder) eski uc
+  // `create` ile AYNI desene baglandi: muvekkil satiri FOR SHARE + 1b + sinir denetimi + baglanti yazimi TEK islem.
+  // Onceki kusur: aktiflik islem DISINDA okunuyordu; tamamlanmamis pasiflestirme gorulmeden baglanti yaziliyor,
+  // yazim surerken pasiflestirme beklemeden tamamlaniyordu.
+  describe('FINAL-R01 B15-1 calisma alani baglanti uclari: aktiflik denetimi ve yazim ayni islemde', () => {
+    const wsDto = () => ({ scope: ['ADDRESS'] as any });
+    const linkCount = () => db.clientIntakeLink.count({ where: { tenantId: tenant } });
+    const deliveryCount = () => db.clientIntakeLinkDelivery.count({ where: { tenantId: tenant } });
+
+    afterEach(async () => {
+      await db.clientIntakeLinkDelivery.deleteMany({ where: { tenantId: { in: [tenant, foreignTenant] } } });
+    });
+
+    describe.each([
+      ['olustur', false, () => links.createForClientWorkspace(tenant, clientId, caseId, actorId, wsDto())],
+      [
+        'olustur ve gonder',
+        true,
+        () => links.createAndDeliverForClientWorkspace(tenant, clientId, caseId, actorId, `anahtar-${randomUUID()}`, wsDto()),
+      ],
+    ] as const)('%s', (_label, delivers, invoke) => {
+      it('OLUMLU: aktif muvekkilde sonuc ayni (baglanti ACTIVE; gonderen ucta teslim "sent")', async () => {
+        const result: any = await invoke();
+        expect(result.link.status).toBe('ACTIVE');
+        expect(await linkCount()).toBe(1);
+        if (delivers) {
+          expect(result.delivery).toMatchObject({ status: 'sent', channel: 'EMAIL', attemptCount: 1 });
+          expect(await deliveryCount()).toBe(1);
+          expect(dispatcher.dispatch).toHaveBeenCalledTimes(1);
+        } else {
+          expect(result.intakeUrl).toContain(result.rawToken);
+          expect(await deliveryCount()).toBe(0);
+          expect(dispatcher.dispatch).not.toHaveBeenCalled();
+        }
+      });
+
+      it('pasif muvekkil -> 404; baglanti 0, teslim 0, e-posta 0 (mevcut ret degismedi)', async () => {
+        await deactivate();
+        await expect(invoke()).rejects.toMatchObject({ status: 404 });
+        expect(await linkCount()).toBe(0);
+        expect(await deliveryCount()).toBe(0);
+        expect(dispatcher.dispatch).not.toHaveBeenCalled();
+      });
+
+      it('ayni islem: tamamlanmamis pasiflestirme surerken baglanti yazimi bekler; pasiflestirme bitince 404, baglanti 0, teslim 0, e-posta 0', async () => {
+        const other = new PrismaService({ datasources: { db: { url } } });
+        await other.$connect();
+        try {
+          let release!: () => void;
+          const held = new Promise<void>(resolve => { release = resolve; });
+          let locked!: () => void;
+          const lockTaken = new Promise<void>(resolve => { locked = resolve; });
+          // Ikinci baglantida pasiflestirme yazilir ama islem henuz TAMAMLANMAZ.
+          const passivate = other.$transaction(async tx => {
+            await tx.client.update({ where: { id: clientId }, data: { isActive: false } });
+            locked();
+            await held;
+          });
+          await lockTaken;
+          let settled = false;
+          const creating = invoke().then(
+            value => { settled = true; return { ok: true as const, value }; },
+            error => { settled = true; return { ok: false as const, error }; },
+          );
+          // Baglanti yazimi muvekkil satiri kilidinde BEKLIYOR olmali; kusurlu (islem disi) okuma beklemeden sonuclanir.
+          await until('baglanti yazimi muvekkil satiri kilidini bekliyor', async () => settled || (await lockWaiters('Client')) >= 1);
+          // Eski (islem disi) okuma, tamamlanmamis pasiflestirmeyi gormeden baglantiyi yazardi.
+          expect(settled).toBe(false);
+          expect(await linkCount()).toBe(0);
+          expect(await deliveryCount()).toBe(0);
+          release();
+          await passivate;
+          const outcome = await creating;
+          expect(outcome.ok).toBe(false);
+          expect((outcome as any).error).toMatchObject({ status: 404 });
+          expect(await linkCount()).toBe(0);
+          expect(await deliveryCount()).toBe(0);
+          expect(dispatcher.dispatch).not.toHaveBeenCalled();
+        } finally {
+          await other.$disconnect();
+        }
+      });
+
+      it('ayni islem: baglanti yazimi surerken eszamanli pasiflestirme bekler; baglanti yazildiktan SONRA tamamlanir', async () => {
+        const other = new PrismaService({ datasources: { db: { url } } });
+        await other.$connect();
+        try {
+          let release!: () => void;
+          const held = new Promise<void>(resolve => { release = resolve; });
+          let locked!: () => void;
+          const lockTaken = new Promise<void>(resolve => { locked = resolve; });
+          // Baglanti tablosuna ekleme ikinci baglantida bekletilir: olusturma islemi denetimlerini gecmis,
+          // muvekkil satirini tutuyor ve yazim adiminda duruyor olur.
+          const holder = other.$transaction(async tx => {
+            await tx.$executeRawUnsafe('LOCK TABLE "ClientIntakeLink" IN SHARE ROW EXCLUSIVE MODE');
+            locked();
+            await held;
+          });
+          await lockTaken;
+          const creating = invoke();
+          creating.catch(() => undefined);
+          await until('baglanti yazimi tablo kilidini bekliyor', async () => (await lockWaiters('ClientIntakeLink')) >= 1);
+          let passivated = false;
+          const passivate = db.client.update({ where: { id: clientId }, data: { isActive: false } }).then(() => { passivated = true; });
+          await until('pasiflestirme muvekkil satiri kilidini bekliyor', async () => passivated || (await lockWaiters('Client')) >= 1);
+          // Eski (islem disi) denetimde pasiflestirme beklemeden biter, baglanti pasif muvekkile yazilirdi.
+          expect(passivated).toBe(false);
+          release();
+          await holder;
+          const result: any = await creating;
+          await passivate;
+          expect(result.link.status).toBe('ACTIVE');
+          expect(passivated).toBe(true);
+          expect(await linkCount()).toBe(1);
+        } finally {
+          await other.$disconnect();
+        }
+      });
     });
   });
 

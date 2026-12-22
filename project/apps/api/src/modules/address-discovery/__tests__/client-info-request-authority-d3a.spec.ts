@@ -51,6 +51,8 @@ function buildHarness(opts: { eligible?: boolean; emailOk?: boolean; requestFoun
     },
     user: { findFirst: jest.fn().mockResolvedValue({ id: 'user-1' }) },
     $queryRaw: jest.fn().mockResolvedValue([{ id: REQUEST_ID }]),
+    // FINAL-R01 B15-2: otomatik yol ucluye ozgu danisma kilidini islem icinde alir.
+    $executeRaw: jest.fn().mockResolvedValue(1),
     client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, displayName: 'Muvekkil', email: 'muvekkil@example.test', isActive: true }) },
     office: { findFirst: jest.fn().mockResolvedValue({ name: 'Buro', phone: null, email: null }) },
     clientInfoRequest: {

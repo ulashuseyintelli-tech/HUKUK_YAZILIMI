@@ -31,6 +31,37 @@ import {
   generateReminderEmailText,
 } from './templates/client-info-email.template';
 
+/**
+ * FINAL-R01 B07 — GUNLUK MAHREMIYETI: saglayici hata iletisi (SMTP yaniti, istisna metni) alici adresini
+ * tasiyabilir; gunluge ham ileti YAZILMAZ, yalniz kapali bicimli hata kodu / sinif adi girer. Bicime uymayan
+ * ya da bos deger `UNKNOWN` yazilir (emsal: ortak saglayicidaki `describeTransportErrorForLog`). Cagirana
+ * donen sonuc ve neden kodlari DEGISMEZ.
+ */
+function safeErrorCodeForLog(value: unknown): string {
+  return typeof value === 'string' && /^[A-Za-z0-9_]{1,60}$/.test(value) ? value : 'UNKNOWN';
+}
+
+/**
+ * FINAL-R01 B15-2 — otomatik yolda "bu dosya + müvekkil + borçlu için talep zaten var" işareti. Hata DEĞİLDİR:
+ * danışma kilidi altındaki yeniden okuma kayıt bulduğunda işlem hiçbir yan etki üretmeden kapanır; işareti
+ * yalnız `sendAutoRequestOnCaseCreate()` yakalar.
+ */
+class AutoInfoRequestAlreadyExists extends Error {}
+
+type AttemptIntakeLink = Awaited<ReturnType<ClientIntakeLinkService['createForClientWorkspace']>>;
+
+/**
+ * Bilgi talebi girişiminin işlem DIŞINDA da bilinmesi gereken durumu (işlem geri alınsa bile sonuç doğru bildirilir).
+ * `intakeLink` ham jetonu yalnız bellekte taşır; günlüğe / yanıta / kayda yazılmaz.
+ */
+interface InfoRequestAttempt {
+  /** Sağlayıcı e-postayı kabul etti (geri alınamaz). */
+  accepted: boolean;
+  /** Sağlayıcı kabul ETMEDİ: kesin ret ya da belirsiz sonuç. */
+  sendFailure?: 'failed' | 'indeterminate';
+  intakeLink?: AttemptIntakeLink;
+}
+
 export interface ClientInfoRequestActionScope {
   clientId?: string;
   caseId?: string;
@@ -76,15 +107,24 @@ export class ClientInfoRequestService {
   /**
    * F08 R03 PR-2 (§3.4): talep kaydı oluşmadıysa bu girişimde üretilen form bağlantısı yaşamaz.
    * İptal hatası asıl sonucu maskelemez; sonuç çağırana bildirilir.
+   *
+   * FINAL-R01 G-1: YALNIZ bilgi talebi işlemi kapandıktan SONRA çağrılır (işlem açıkken ikinci havuz bağlantısı
+   * istenmez). Bağlantı o işlemde yazıldığı için işlem geri alındıysa satır yoktur ve bağlantı zaten yaşamaz;
+   * e-postayla gitmiş olabilecek bağlantının izi kalsın diye satır iptal edilmiş olarak yazılır.
    */
   private async revokeAttemptIntakeLink(
     tenantId: string,
-    intakeLinkId: string | undefined,
+    intakeLink: AttemptIntakeLink | undefined,
     actorUserId: string | null,
   ): Promise<'none' | 'revoked' | 'revoke_failed'> {
-    if (!intakeLinkId || !actorUserId) return 'none';
+    if (!intakeLink || !actorUserId) return 'none';
     try {
-      await this.intakeLink.revoke(tenantId, intakeLinkId, actorUserId);
+      try {
+        await this.intakeLink.revoke(tenantId, intakeLink.link.id, actorUserId);
+      } catch (e) {
+        if (!(e instanceof NotFoundException)) throw e;
+        await this.intakeLink.recordRolledBackLinkAsRevoked(tenantId, actorUserId, intakeLink);
+      }
       return 'revoked';
     } catch (e: any) {
       this.logger.error(`Talep kaydi olusmayan girisimin form baglantisi iptal edilemedi: ${e?.message}`);
@@ -192,8 +232,12 @@ export class ClientInfoRequestService {
    * AYNI sorguyu kullanır: pencerenin önerdiği adres ile sunucunun seçeceği adres ayrışamaz.
    * @remarks Çağrıldığı yerler: createRequestUnchecked(), getDefaultRecipient().
    */
-  private async loadActiveCaseClientForInfoRequest(tenantId: string, clientId: string, caseId: string) {
-    const client = await this.prisma.client.findFirst({
+  private async loadActiveCaseClientForInfoRequest(
+    tenantId: string, clientId: string, caseId: string,
+    // FINAL-R01 B15-1: gönderim yolu bu okumayı kendi işleminde yapar; yan etkisiz okuma varsayılan bağlantıyı kullanır.
+    db: Pick<Prisma.TransactionClient, 'client'> = this.prisma,
+  ) {
+    const client = await db.client.findFirst({
       where: { id: clientId, tenantId, caseClients: { some: { caseId } } },
       select: {
         id: true, displayName: true, email: true, isActive: true,
@@ -269,233 +313,36 @@ export class ClientInfoRequestService {
     tenantId: string,
     dto: CreateClientInfoRequestDto,
     actorUserId: string | null,
+    // FINAL-R01 B15-2: YALNIZ otomatik (SİSTEM) yol `true` verir; elle yol kilit almaz ve tekrar kuralı taşımaz.
+    autoTripleGuard = false,
   ) {
-    // F08 R03 PR-1 (§3.1): aktörlü (elle) yolda 1b nesne kapsamı HER yan etkiden önce aranır
-    // (aktör → dosya → CaseClient). Kapsam dışı aktör dosyanın / müvekkilin varlığını öğrenemez;
-    // bağlantı, e-posta, talep, bildirim ve dosya notu oluşmaz. SİSTEM yolu aktör taşımaz ve bu
-    // denetimden yetki KAZANMAZ: ilişki + aktiflik şartı aşağıda iki yol için de ortaktır.
-    if (actorUserId) {
-      await assertClientObjectScope(this.prisma, tenantId, actorUserId, dto.clientId, dto.caseId);
-    }
-
-    // Case ve Client'ı doğrula
-    const caseData = await this.prisma.case.findFirst({
-      where: { id: dto.caseId, tenantId },
-      include: {
-        client: { select: { id: true, displayName: true } },
-        lawyers: {
-          where: { isResponsible: true },
-          include: { lawyer: { select: { name: true, surname: true } } },
-          take: 1,
-        },
-        debtors: {
-          include: { debtor: { select: { id: true, name: true, identityNo: true } } },
-        },
-      },
-    });
-
-    if (!caseData) {
-      throw new NotFoundException('Dosya bulunamadı');
-    }
-
-    // F08 R03 PR-1 (§3.1): müvekkil BU dosyada `CaseClient` olmalı ve aktif olmalı. Eski
-    // `Case.clientId` tek başına ilişki sayılmaz. Ret gönderimden ÖNCE gelir: yan kayıt 0.
-    const client = await this.loadActiveCaseClientForInfoRequest(tenantId, dto.clientId, dto.caseId);
-
-    // Office bilgilerini al
-    const office = await this.prisma.office.findFirst({
-      where: { tenantId },
-      select: { name: true, phone: true, email: true },
-    });
-
-    // Borçlu bilgisi (opsiyonel)
-    let debtor = null;
-    if (dto.debtorId) {
-      debtor = caseData.debtors.find(d => d.debtor.id === dto.debtorId)?.debtor;
-      if (!debtor) {
-        throw new NotFoundException('Borçlu bu dosyaya bağlı değil');
-      }
-    } else if (caseData.debtors.length > 0) {
-      debtor = caseData.debtors[0].debtor;
-    }
-
-    // F08 R03 PR-2 (§3.5): varsayılan alıcı kanonik çözümleyiciden gelir (birincil e-posta satırı →
-    // uygun e-posta satırı → müvekkil e-postası); açıkça verilen alıcı değiştirilmez. Alıcı ve
-    // sağlayıcı denetimi bağlantı üretiminden ÖNCE yapılır: reddedilen işlem yetim bağlantı bırakmaz.
-    const emailTo = dto.emailTo || clientEmailRecipient(client);
-    if (!emailTo) {
-      throw new BadRequestException({
-        message: 'Müvekkilin e-posta adresi bulunamadı',
-        reasonCode: 'CLIENT_INFO_REQUEST_NO_RECIPIENT',
-      });
-    }
-    this.assertRealEmailProviderInProduction(
-      'Bilgi talebi e-postası gönderilemedi: e-posta sağlayıcısı yapılandırılmamış. Talep kaydı oluşturulmadı.',
-    );
-
-    // D-3b ("Yol1"): istenirse mevcut intake altyapisiyla guvenli form baglantisi uretilir.
-    // Yalniz AKTOR'lu (manuel, yetkilendirilmis) yolda mumkundur: link `createdById` gercek
-    // kullanici ister; otomatik SISTEM yolu aktor tasimaz ve link URETMEZ.
-    let intakeUrl: string | undefined;
-    let intakeExpiresAt: Date | null = null;
-    let intakeLinkId: string | undefined;
-    if (dto.attachIntakeLink && actorUserId) {
-      const created = await this.intakeLink.createForClientWorkspace(
-        tenantId,
-        dto.clientId,
-        dto.caseId,
-        actorUserId,
-        {
-          scope: dto.intakeScope ?? ClientInfoRequestService.DEFAULT_INTAKE_SCOPE,
-          expiresAt: dto.intakeExpiresAt ?? ClientInfoRequestService.defaultIntakeExpiry(),
-          maxUses: dto.intakeMaxUses,
-        },
-      );
-      intakeUrl = created.intakeUrl;
-      intakeExpiresAt = created.link.expiresAt ?? null;
-      intakeLinkId = created.link.id;
-    }
-
-    // E-posta şablonu verilerini hazırla
-    const emailData: ClientInfoEmailData = {
-      clientName: client.displayName || 'Müvekkil',
-      debtorName: debtor?.name || 'Borçlu',
-      debtorIdentityNo: debtor?.identityNo || undefined,
-      caseNumber: caseData.fileNumber,
-      lawyerName: caseData.lawyers[0]
-        ? `Av. ${caseData.lawyers[0].lawyer.name} ${caseData.lawyers[0].lawyer.surname}`
-        : 'Avukat',
-      firmName: office?.name || 'Hukuk Bürosu',
-      firmPhone: office?.phone || undefined,
-      firmEmail: office?.email || undefined,
-      intakeUrl,
-      intakeExpiresAt,
-    };
-
-    // E-posta içeriğini oluştur
-    const emailSubject = dto.emailSubject || generateClientInfoEmailSubject(emailData);
-    // GUVENLIK (2026-09-06): iki AYRI govde.
-    //  - `transportBody`: e-posta saglayicisina gidecek metin; intake baglantisini (ham token)
-    //    TASIR ve hicbir kalici yere yazilmaz.
-    //  - `persistedBody`: DB'ye/yanita/audit'e giden metin; baglanti OLMADAN uretilir.
-    // Cagiranin kendi `dto.emailBody`'si baglanti TASIMAZ (link bu serviste uretilir); kalici
-    // govde bu yuzden her durumda baglantisizdir.
-    // YOL1 KULLANILABILIRLIGI (owner GO Faz 2): arayuz her zaman bir `emailBody` gonderir.
-    // Eskiden kullanici govdesi varsa baglanti e-postaya HIC girmiyordu → "Guvenli form
-    // baglantisi ekle" secenegi link URETIYOR ama gondermiyordu (sessiz islevsizlik).
-    // Artik baglanti blogu kullanicinin mesajinin SONUNA eklenir; blok TEK KAYNAKTAN gelir.
-    const transportBody = dto.emailBody
-      ? intakeUrl
-        ? `${dto.emailBody}
-
-${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
-        : dto.emailBody
-      : generateClientInfoEmailText(emailData);
-    const persistedBody =
-      dto.emailBody || generateClientInfoEmailText({ ...emailData, intakeUrl: undefined, intakeExpiresAt: null });
-    // GONDERIM-SONRA-YAZ (owner GO 2026-09-06, adim 1) — KALICI DURUM YALNIZ DOGRULANMIS
-    // SAGLAYICI SONUCUNA DAYANIR.
-    //
-    // ONCEKI KUSUR: satir `status: 'SENT'` ile saglayici cagrisindan ONCE yaziliyor, basarisizlikta
-    // silinmeye calisiliyordu. Silme de basarisiz olursa DB'de "gonderildi" satiri KALIYORDU; onceki
-    // duzeltme yalniz hata MESAJINI degistirmis, kalici yanlis durumu birakmisti. Artik kayit
-    // GONDERIM DOGRULANDIKTAN SONRA olusturulur → basarisiz/dogrulanamayan gonderim kalici kayitta,
-    // listede ve detayda GORUNMEZ; "gonderilmis talebe hatirlatma" yoluna da giremez (kayit yok).
-    // Bu, ayni dosyadaki `sendReminderUnchecked` ile AYNI desendir (once gonder, sonra yaz).
-    //
-    // UC SONUC AYRI DEGERLENDIRILIR (kesinlik saglayicinin `deliveryOutcome` alanindan gelir):
-    //   sent          → saglayici mesaji KABUL etti; kayit yazilir. (Teslim kaniti DEGILDIR.)
-    //   failed        → DOGRULANABILIR ret (sunucu yaniti, kimlik hatasi, baglanti kurulmamis,
-    //                   gecersiz adres); kayit YAZILMAZ.
-    //   indeterminate → sonuc dogrulanamadi (timeout, yanit kaybi, istisna, ya da saglayici
-    //                   kesinlik bildirmedi); e-posta iletilmis OLABILIR. Kayit YAZILMAZ ve
-    //                   KOR OTOMATIK TEKRAR GONDERIM YAPILMAZ; karar kullanicinin.
-    // GUVENLIK: baglantili `transportBody` YALNIZ burada kullanilir.
-    let sendOutcome: 'sent' | 'failed' | 'indeterminate' = 'indeterminate';
-    let emailError: string | undefined;
+    // FINAL-R01 B15-1 (§3.1 "aynı işlemde"): denetim + gönderim + kayıt TEK işlemdedir (emsal: `sendReminder`).
+    // Müvekkil satırı işlem boyunca `FOR SHARE` ile tutulur: eşzamanlı pasifleştirme ya bu işlemin bitmesini
+    // bekler ya da burada güncel (pasif) değer okunur. "Önce gönder, sonra yaz" sırası ve üç neden kodu aynıdır.
+    // Sağlayıcı kabulü işlemle geri ALINAMAZ: kabulden sonra kayıt yazılamaz ya da işlem tamamlanamazsa sonuç
+    // "gönderildi ama kaydedilemedi" olarak bildirilir (aşağıdaki catch).
+    // FINAL-R01 G-1: form bağlantısı da BU işlemde yazılır; iptali ve hata yanıtı işlem kapandıktan sonra yürür.
+    // İşlem gövdesi `null` dönerse talep kaydı yoktur ama işlem tamamlanır: bağlantı satırı kalıcılaşır ve iptal edilir.
+    const attempt: InfoRequestAttempt = { accepted: false };
+    let committed: Awaited<ReturnType<ClientInfoRequestService['createRequestInTransaction']>> = null;
     try {
-      const emailResult = await this.emailProvider.send({
-        to: emailTo,
-        subject: emailSubject,
-        text: transportBody,
-        // F08 R03 PR-2 (§3.3): kullanıcı metni düzenlediyse HTML de AYNI metinden üretilir;
-        // varsayılan şablon ayrıca gönderilmez. Metin yoksa varsayılan şablon kullanılır.
-        html: dto.emailBody
-          ? generateClientInfoEmailHtmlFromText(dto.emailBody, intakeUrl, intakeExpiresAt)
-          : generateClientInfoEmailHtml(emailData),
-      });
-      // KESINLIK SAGLAYICI SOZLESMESINDEN OKUNUR (owner GO 2026-09-07).
-      // ONCEKI KUSUR: `success === false` KESIN RET sayiliyordu. Gercek saglayici yollari
-      // (SMTP/SendGrid/SES) istisnalari YAKALAYIP `success:false` donduruyor — bir SendGrid
-      // timeout'u `NETWORK_ERROR` ile ayni degeri uretiyordu. Sonuc: mesaj iletilmis olabilecek
-      // bir gonderim kullaniciya "gonderilemedi" diye bildiriliyor, kullanici tekrar gonderiyor
-      // ve MUKERRER e-posta olusuyordu. Artik yalniz DOGRULANABILIR ret kesin sayilir; alan
-      // yoksa (eski/bilinmeyen saglayici) FAIL-SAFE olarak BELIRSIZ kabul edilir.
-      if (emailResult.success === true) {
-        sendOutcome = 'sent';
-      } else {
-        sendOutcome = emailResult.deliveryOutcome === 'REJECTED' ? 'failed' : 'indeterminate';
-      }
-      emailError = emailResult.errorMessage;
+      committed = await this.prisma.$transaction(
+        tx => this.createRequestInTransaction(tx, tenantId, dto, actorUserId, attempt, autoTripleGuard),
+        { timeout: 60_000 },
+      );
     } catch (e: any) {
-      // Saglayici katmani disina kacan istisna: sonuc DOGRULANAMADI.
-      sendOutcome = 'indeterminate';
-      emailError = 'Gönderim sonucu doğrulanamadı (sağlayıcı yanıt vermedi)';
-      this.logger.error(`E-posta saglayicisi istisna atti: ${e?.message}`);
+      // Sağlayıcı sonucu belliyse (kabul / ret / belirsiz) işlem hatası onu maskelemez; sonuç aşağıda bildirilir.
+      if (!attempt.accepted && !attempt.sendFailure) throw e;
+      if (attempt.accepted) this.logger.error(`E-posta gonderildi ancak talep kaydi olusturulamadi: ${e?.message}`);
+      else this.logger.error(`Basarisiz gonderimin islemi kapatilamadi: ${safeErrorCodeForLog(e?.code)}`);
     }
 
-    if (sendOutcome !== 'sent') {
-      // Basarisiz komut audit URETMEZ (primitive sozlesmesi) ve kalici kayit OLUSMAZ.
-      this.logger.warn(`E-posta gönderilemedi (${sendOutcome}): ${emailError}`);
+    if (!committed) {
       // F08 R03 PR-2 (§3.4): talep kaydı yok → bu girişimin form bağlantısı da yaşamaz.
-      const linkOutcome = await this.revokeAttemptIntakeLink(tenantId, intakeLinkId, actorUserId);
-      const linkText = ClientInfoRequestService.intakeLinkOutcomeText(linkOutcome);
-      const linkFields = linkOutcome === 'none' ? {} : { intakeLinkRevoked: linkOutcome === 'revoked' };
-      throw new ServiceUnavailableException(
-        sendOutcome === 'failed'
-          ? {
-              message: `Bilgi talebi e-postası gönderilemedi; talep kaydı oluşturulmadı.${linkText}`,
-              reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED',
-              ...linkFields,
-            }
-          : {
-              ...linkFields,
-              message:
-                `Bilgi talebi e-postasının gönderim sonucu DOĞRULANAMADI; talep kaydı oluşturulmadı ve otomatik tekrar gönderim YAPILMADI. E-posta iletilmiş olabilir — tekrar denemeden önce alıcıyla teyit edin.${linkText}`,
-              reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE',
-            },
-      );
-    }
-
-    // Gonderim DOGRULANDI → kalici kayit simdi olusur; `sentAt` gercek gonderim anidir.
-    const sentAt = new Date();
-    let request;
-    try {
-      request = await this.prisma.clientInfoRequest.create({
-        data: {
-          tenantId,
-          caseId: dto.caseId,
-          clientId: dto.clientId,
-          debtorId: dto.debtorId,
-          emailTo,
-          emailSubject,
-          // GUVENLIK: kalici gövde baglanti TASIMAZ.
-          emailBody: persistedBody,
-          status: 'SENT',
-          sentAt,
-        },
-        include: {
-          client: { select: { id: true, displayName: true } },
-          debtor: { select: { id: true, name: true } },
-        },
-      });
-    } catch (e: any) {
+      const linkOutcome = await this.revokeAttemptIntakeLink(tenantId, attempt.intakeLink, actorUserId);
+      if (attempt.sendFailure) throw ClientInfoRequestService.sendFailureException(attempt.sendFailure, linkOutcome);
       // E-POSTA GITTI ama kayit yazilamadi — UCUNCU ve AYRI durum. Kullaniciya "gonderilmedi"
       // DENMEZ (yanlis olurdu ve mukerrer gonderime yol acardi); tekrar gondermemesi soylenir.
-      this.logger.error(`E-posta gonderildi ancak talep kaydi olusturulamadi: ${e?.message}`);
-      // F08 R03 PR-2 (§3.4): talep kaydı yokken e-postadaki form bağlantısı da yaşamaz; kullanıcıya
-      // alıcıyla teyit etmesi söylenir.
-      const linkOutcome = await this.revokeAttemptIntakeLink(tenantId, intakeLinkId, actorUserId);
       throw new ServiceUnavailableException({
         message:
           `Bilgi talebi e-postası GÖNDERİLDİ ancak talep kaydı oluşturulamadı. Tekrar göndermeyin; alıcıyla teyit edin ve sistem yöneticisine bildirin.${ClientInfoRequestService.intakeLinkOutcomeText(linkOutcome)}`,
@@ -503,7 +350,10 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
         ...(linkOutcome === 'none' ? {} : { intakeLinkRevoked: linkOutcome === 'revoked' }),
       });
     }
+    const { request, emailTo, emailSubject, debtor, client, intakeLinkId } = committed;
 
+    // Yan kayıtlar (bildirim, dosya notu) işlem TAMAMLANDIKTAN sonra ve en iyi çabayla yazılır: buradaki bir
+    // yazım hatası talep kaydını geri almaz (önceki davranış).
     {
       this.logger.log(`Müvekkil bilgi talebi gönderildi: ${maskEmail(emailTo)}`);
       
@@ -563,6 +413,285 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       // D-3b: yalniz link KIMLIGI doner; ham token/URL yanit govdesine YAZILMAZ.
       intakeLinkId,
     };
+  }
+
+  /** Sağlayıcı kabul etmedi: kesin ret ile belirsiz sonuç ayrı neden koduyla bildirilir (çağıran: createRequestUnchecked). */
+  private static sendFailureException(
+    sendOutcome: 'failed' | 'indeterminate',
+    linkOutcome: 'none' | 'revoked' | 'revoke_failed',
+  ): ServiceUnavailableException {
+    const linkText = ClientInfoRequestService.intakeLinkOutcomeText(linkOutcome);
+    const linkFields = linkOutcome === 'none' ? {} : { intakeLinkRevoked: linkOutcome === 'revoked' };
+    return new ServiceUnavailableException(
+      sendOutcome === 'failed'
+        ? {
+            message: `Bilgi talebi e-postası gönderilemedi; talep kaydı oluşturulmadı.${linkText}`,
+            reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED',
+            ...linkFields,
+          }
+        : {
+            ...linkFields,
+            message:
+              `Bilgi talebi e-postasının gönderim sonucu DOĞRULANAMADI; talep kaydı oluşturulmadı ve otomatik tekrar gönderim YAPILMADI. E-posta iletilmiş olabilir — tekrar denemeden önce alıcıyla teyit edin.${linkText}`,
+            reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE',
+          },
+    );
+  }
+
+  /**
+   * Bilgi talebi işlem gövdesi — yetki KARARI YOKTUR; yalnız `createRequestUnchecked()` çağırır.
+   * Bütün okuma ve yazımlar (form bağlantısı DAHİL) `tx` ile yapılır: işlem açıkken ikinci havuz bağlantısı istenmez.
+   * `null` = talep kaydı oluşmadı (nedeni `attempt` taşır); işlem yine tamamlanır ki bağlantı satırı kalıcı olsun ve
+   * çağıran onu iptal edebilsin (§3.4).
+   */
+  private async createRequestInTransaction(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    dto: CreateClientInfoRequestDto,
+    actorUserId: string | null,
+    attempt: InfoRequestAttempt,
+    autoTripleGuard: boolean,
+  ) {
+    if (autoTripleGuard) {
+      // FINAL-R01 B15-2: ön okuma + gönderim + kayıt, bu dosya + müvekkil + borçlu üçlüsüne özgü İŞLEM DÜZEYİ
+      // danışma kilidi altındadır; kilit işlem kapanınca (kayıtla birlikte) bırakılır. Eşzamanlı ikinci tetik
+      // burada bekler, kilidi alınca kazananın kaydını görür ve e-posta göndermeden çıkar.
+      // KİLİT SIRASI: danışma kilidi her zaman İLK kilittir (bekleyen hiçbir satır kilidi tutmaz); ardından
+      // müvekkil satırı `FOR SHARE` gelir. Müvekkil satırını yazan işlemler (pasifleştirme vb.) bu anahtarı hiç
+      // almaz, elle yol da almaz → bekleme döngüsü kurulamaz. Anahtar öneklidir; dosya kimliğiyle alınan diğer
+      // danışma kilitleriyle (dosya / alacak kalemi yazımı) aynı metni paylaşmaz.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-info-request-auto:${tenantId}:${dto.caseId}:${dto.clientId}:${dto.debtorId}`}, 0))`;
+      const already = await tx.clientInfoRequest.findFirst({
+        where: { tenantId, caseId: dto.caseId, clientId: dto.clientId, debtorId: dto.debtorId },
+        select: { id: true },
+      });
+      if (already) throw new AutoInfoRequestAlreadyExists();
+    }
+
+    await tx.$queryRaw`SELECT "id" FROM "Client" WHERE "id" = ${dto.clientId} AND "tenantId" = ${tenantId} FOR SHARE`;
+
+    // F08 R03 PR-1 (§3.1): aktörlü (elle) yolda 1b nesne kapsamı HER yan etkiden önce aranır
+    // (aktör → dosya → CaseClient). Kapsam dışı aktör dosyanın / müvekkilin varlığını öğrenemez;
+    // bağlantı, e-posta, talep, bildirim ve dosya notu oluşmaz. SİSTEM yolu aktör taşımaz ve bu
+    // denetimden yetki KAZANMAZ: ilişki + aktiflik şartı aşağıda iki yol için de ortaktır.
+    if (actorUserId) {
+      await assertClientObjectScope(tx, tenantId, actorUserId, dto.clientId, dto.caseId);
+    }
+
+    // Case ve Client'ı doğrula
+    const caseData = await tx.case.findFirst({
+      where: { id: dto.caseId, tenantId },
+      include: {
+        client: { select: { id: true, displayName: true } },
+        lawyers: {
+          where: { isResponsible: true },
+          include: { lawyer: { select: { name: true, surname: true } } },
+          take: 1,
+        },
+        debtors: {
+          include: { debtor: { select: { id: true, name: true, identityNo: true } } },
+        },
+      },
+    });
+
+    if (!caseData) {
+      throw new NotFoundException('Dosya bulunamadı');
+    }
+
+    // F08 R03 PR-1 (§3.1): müvekkil BU dosyada `CaseClient` olmalı ve aktif olmalı. Eski
+    // `Case.clientId` tek başına ilişki sayılmaz. Ret gönderimden ÖNCE gelir: yan kayıt 0.
+    const client = await this.loadActiveCaseClientForInfoRequest(tenantId, dto.clientId, dto.caseId, tx);
+
+    // Office bilgilerini al
+    const office = await tx.office.findFirst({
+      where: { tenantId },
+      select: { name: true, phone: true, email: true },
+    });
+
+    // Borçlu bilgisi (opsiyonel)
+    let debtor = null;
+    if (dto.debtorId) {
+      debtor = caseData.debtors.find(d => d.debtor.id === dto.debtorId)?.debtor;
+      if (!debtor) {
+        throw new NotFoundException('Borçlu bu dosyaya bağlı değil');
+      }
+    } else if (caseData.debtors.length > 0) {
+      debtor = caseData.debtors[0].debtor;
+    }
+
+    // F08 R03 PR-2 (§3.5): varsayılan alıcı kanonik çözümleyiciden gelir (birincil e-posta satırı →
+    // uygun e-posta satırı → müvekkil e-postası); açıkça verilen alıcı değiştirilmez. Alıcı ve
+    // sağlayıcı denetimi bağlantı üretiminden ÖNCE yapılır: reddedilen işlem yetim bağlantı bırakmaz.
+    const emailTo = dto.emailTo || clientEmailRecipient(client);
+    if (!emailTo) {
+      throw new BadRequestException({
+        message: 'Müvekkilin e-posta adresi bulunamadı',
+        reasonCode: 'CLIENT_INFO_REQUEST_NO_RECIPIENT',
+      });
+    }
+    this.assertRealEmailProviderInProduction(
+      'Bilgi talebi e-postası gönderilemedi: e-posta sağlayıcısı yapılandırılmamış. Talep kaydı oluşturulmadı.',
+    );
+
+    // D-3b ("Yol1"): istenirse mevcut intake altyapisiyla guvenli form baglantisi uretilir.
+    // Yalniz AKTOR'lu (manuel, yetkilendirilmis) yolda mumkundur: link `createdById` gercek
+    // kullanici ister; otomatik SISTEM yolu aktor tasimaz ve link URETMEZ.
+    let intakeUrl: string | undefined;
+    let intakeExpiresAt: Date | null = null;
+    let intakeLinkId: string | undefined;
+    if (dto.attachIntakeLink && actorUserId) {
+      const created = await this.intakeLink.createForClientWorkspace(
+        tenantId,
+        dto.clientId,
+        dto.caseId,
+        actorUserId,
+        {
+          scope: dto.intakeScope ?? ClientInfoRequestService.DEFAULT_INTAKE_SCOPE,
+          expiresAt: dto.intakeExpiresAt ?? ClientInfoRequestService.defaultIntakeExpiry(),
+          maxUses: dto.intakeMaxUses,
+        },
+        tx,
+      );
+      intakeUrl = created.intakeUrl;
+      intakeExpiresAt = created.link.expiresAt ?? null;
+      intakeLinkId = created.link.id;
+      attempt.intakeLink = created;
+    }
+
+    // E-posta şablonu verilerini hazırla
+    const emailData: ClientInfoEmailData = {
+      clientName: client.displayName || 'Müvekkil',
+      debtorName: debtor?.name || 'Borçlu',
+      debtorIdentityNo: debtor?.identityNo || undefined,
+      caseNumber: caseData.fileNumber,
+      lawyerName: caseData.lawyers[0]
+        ? `Av. ${caseData.lawyers[0].lawyer.name} ${caseData.lawyers[0].lawyer.surname}`
+        : 'Avukat',
+      firmName: office?.name || 'Hukuk Bürosu',
+      firmPhone: office?.phone || undefined,
+      firmEmail: office?.email || undefined,
+      intakeUrl,
+      intakeExpiresAt,
+    };
+
+    // E-posta içeriğini oluştur
+    const emailSubject = dto.emailSubject || generateClientInfoEmailSubject(emailData);
+    // GUVENLIK (2026-09-06): iki AYRI govde.
+    //  - `transportBody`: e-posta saglayicisina gidecek metin; intake baglantisini (ham token)
+    //    TASIR ve hicbir kalici yere yazilmaz.
+    //  - `persistedBody`: DB'ye/yanita/audit'e giden metin; baglanti OLMADAN uretilir.
+    // Cagiranin kendi `dto.emailBody`'si baglanti TASIMAZ (link bu serviste uretilir); kalici
+    // govde bu yuzden her durumda baglantisizdir.
+    // YOL1 KULLANILABILIRLIGI (owner GO Faz 2): arayuz her zaman bir `emailBody` gonderir.
+    // Eskiden kullanici govdesi varsa baglanti e-postaya HIC girmiyordu → "Guvenli form
+    // baglantisi ekle" secenegi link URETIYOR ama gondermiyordu (sessiz islevsizlik).
+    // Artik baglanti blogu kullanicinin mesajinin SONUNA eklenir; blok TEK KAYNAKTAN gelir.
+    const transportBody = dto.emailBody
+      ? intakeUrl
+        ? `${dto.emailBody}
+
+${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
+        : dto.emailBody
+      : generateClientInfoEmailText(emailData);
+    const persistedBody =
+      dto.emailBody || generateClientInfoEmailText({ ...emailData, intakeUrl: undefined, intakeExpiresAt: null });
+    // GONDERIM-SONRA-YAZ (owner GO 2026-09-06, adim 1) — KALICI DURUM YALNIZ DOGRULANMIS
+    // SAGLAYICI SONUCUNA DAYANIR.
+    //
+    // ONCEKI KUSUR: satir `status: 'SENT'` ile saglayici cagrisindan ONCE yaziliyor, basarisizlikta
+    // silinmeye calisiliyordu. Silme de basarisiz olursa DB'de "gonderildi" satiri KALIYORDU; onceki
+    // duzeltme yalniz hata MESAJINI degistirmis, kalici yanlis durumu birakmisti. Artik kayit
+    // GONDERIM DOGRULANDIKTAN SONRA olusturulur → basarisiz/dogrulanamayan gonderim kalici kayitta,
+    // listede ve detayda GORUNMEZ; "gonderilmis talebe hatirlatma" yoluna da giremez (kayit yok).
+    // Bu, ayni dosyadaki `sendReminderUnchecked` ile AYNI desendir (once gonder, sonra yaz).
+    //
+    // UC SONUC AYRI DEGERLENDIRILIR (kesinlik saglayicinin `deliveryOutcome` alanindan gelir):
+    //   sent          → saglayici mesaji KABUL etti; kayit yazilir. (Teslim kaniti DEGILDIR.)
+    //   failed        → DOGRULANABILIR ret (sunucu yaniti, kimlik hatasi, baglanti kurulmamis,
+    //                   gecersiz adres); kayit YAZILMAZ.
+    //   indeterminate → sonuc dogrulanamadi (timeout, yanit kaybi, istisna, ya da saglayici
+    //                   kesinlik bildirmedi); e-posta iletilmis OLABILIR. Kayit YAZILMAZ ve
+    //                   KOR OTOMATIK TEKRAR GONDERIM YAPILMAZ; karar kullanicinin.
+    // GUVENLIK: baglantili `transportBody` YALNIZ burada kullanilir.
+    let sendOutcome: 'sent' | 'failed' | 'indeterminate' = 'indeterminate';
+    let emailError: string | undefined;
+    let emailErrorCode: string | undefined;
+    try {
+      const emailResult = await this.emailProvider.send({
+        to: emailTo,
+        subject: emailSubject,
+        text: transportBody,
+        // F08 R03 PR-2 (§3.3): kullanıcı metni düzenlediyse HTML de AYNI metinden üretilir;
+        // varsayılan şablon ayrıca gönderilmez. Metin yoksa varsayılan şablon kullanılır.
+        html: dto.emailBody
+          ? generateClientInfoEmailHtmlFromText(dto.emailBody, intakeUrl, intakeExpiresAt)
+          : generateClientInfoEmailHtml(emailData),
+      });
+      // KESINLIK SAGLAYICI SOZLESMESINDEN OKUNUR (owner GO 2026-09-07).
+      // ONCEKI KUSUR: `success === false` KESIN RET sayiliyordu. Gercek saglayici yollari
+      // (SMTP/SendGrid/SES) istisnalari YAKALAYIP `success:false` donduruyor — bir SendGrid
+      // timeout'u `NETWORK_ERROR` ile ayni degeri uretiyordu. Sonuc: mesaj iletilmis olabilecek
+      // bir gonderim kullaniciya "gonderilemedi" diye bildiriliyor, kullanici tekrar gonderiyor
+      // ve MUKERRER e-posta olusuyordu. Artik yalniz DOGRULANABILIR ret kesin sayilir; alan
+      // yoksa (eski/bilinmeyen saglayici) FAIL-SAFE olarak BELIRSIZ kabul edilir.
+      if (emailResult.success === true) {
+        sendOutcome = 'sent';
+      } else {
+        sendOutcome = emailResult.deliveryOutcome === 'REJECTED' ? 'failed' : 'indeterminate';
+      }
+      emailError = emailResult.errorMessage;
+      emailErrorCode = emailResult.errorCode;
+    } catch (e: any) {
+      // Saglayici katmani disina kacan istisna: sonuc DOGRULANAMADI.
+      sendOutcome = 'indeterminate';
+      emailError = 'Gönderim sonucu doğrulanamadı (sağlayıcı yanıt vermedi)';
+      // FINAL-R01 B07: ham istisna iletisi gunluge yazilmaz (sinif adi + kapali bicimli kod).
+      this.logger.error(`E-posta saglayicisi istisna atti: ${safeErrorCodeForLog(e?.name)} (${safeErrorCodeForLog(e?.code)})`);
+    }
+
+    if (sendOutcome !== 'sent') {
+      // Basarisiz komut audit URETMEZ (primitive sozlesmesi) ve kalici kayit OLUSMAZ.
+      // FINAL-R01 B07: ham saglayici iletisi (`emailError`) gunluge yazilmaz; yalniz hata kodu.
+      this.logger.warn(`E-posta gönderilemedi (${sendOutcome}): ${safeErrorCodeForLog(emailErrorCode)}`);
+      attempt.sendFailure = sendOutcome;
+      return null;
+    }
+
+    // Gonderim DOGRULANDI → kalici kayit simdi olusur; `sentAt` gercek gonderim anidir.
+    // Bu noktadan sonraki her hata (kayıt yazımı ya da işlemin tamamlanması) çağıranda "gönderildi ama
+    // kaydedilemedi" olarak bildirilir; sağlayıcı kabulü geri alınamaz.
+    attempt.accepted = true;
+    const sentAt = new Date();
+    const writeRequest = () => tx.clientInfoRequest.create({
+      data: {
+        tenantId,
+        caseId: dto.caseId,
+        clientId: dto.clientId,
+        debtorId: dto.debtorId,
+        emailTo,
+        emailSubject,
+        // GUVENLIK: kalici gövde baglanti TASIMAZ.
+        emailBody: persistedBody,
+        status: 'SENT',
+        sentAt,
+      },
+      include: {
+        client: { select: { id: true, displayName: true } },
+        debtor: { select: { id: true, name: true } },
+      },
+    });
+    if (!intakeLinkId) return { request: await writeRequest(), emailTo, emailSubject, debtor, client, intakeLinkId };
+
+    // FINAL-R01 G-1: bağlantı satırı aynı işlemdedir. Kayıt yazılamazsa yalnız kayıt adımı geri alınır; bağlantı satırı
+    // kalıcı olur ve çağıran onu mevcut iptal yoluyla (denetim kaydıyla) iptal eder.
+    await tx.$executeRaw`SAVEPOINT client_info_request_record`;
+    try {
+      return { request: await writeRequest(), emailTo, emailSubject, debtor, client, intakeLinkId };
+    } catch (e: any) {
+      this.logger.error(`E-posta gonderildi ancak talep kaydi olusturulamadi: ${e?.message}`);
+      await tx.$executeRaw`ROLLBACK TO SAVEPOINT client_info_request_record`;
+      return null;
+    }
   }
 
   /**
@@ -645,12 +774,16 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
             });
             if (already) continue;
             // D-3a: SİSTEM yolu — manuel kapıdan geçmez, aktör taşımaz (audit 'system').
+            // FINAL-R01 B15-2: yukarıdaki kilitsiz ön okuma yalnız erken çıkıştır; bağlayıcı denetim, gönderim ve
+            // kayıt üçlüye özgü danışma kilidi altında (aynı işlemde) yinelenir.
             await this.createRequestUnchecked(tenantId, {
               caseId,
               clientId: client.id,
               debtorId: caseDebtor.debtor.id,
-            }, null);
+            }, null, true);
           } catch (error: any) {
+            // FINAL-R01 B15-2: eşzamanlı tetik aynı üçlü için talebi yazdı → gönderim yok, hata değil.
+            if (error instanceof AutoInfoRequestAlreadyExists) continue;
             this.logger.error(`Bilgi talebi gönderilemedi: ${error.message}`);
           }
         }
@@ -793,7 +926,8 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       // ZATEN gonderimden SONRA yaziliyordu; degisen yalniz kullaniciya bildirilen KESINLIK.
       const definiteReject = emailResult.deliveryOutcome === 'REJECTED';
       this.logger.warn(
-        `Hatırlatma e-postası gönderilemedi (${definiteReject ? 'kesin ret' : 'belirsiz'}): ${emailResult.errorMessage}`,
+        // FINAL-R01 B07: ham saglayici iletisi gunluge yazilmaz; yalniz hata kodu.
+        `Hatırlatma e-postası gönderilemedi (${definiteReject ? 'kesin ret' : 'belirsiz'}): ${safeErrorCodeForLog(emailResult.errorCode)}`,
       );
       throw new ServiceUnavailableException(
         definiteReject

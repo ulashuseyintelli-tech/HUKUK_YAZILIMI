@@ -13,8 +13,9 @@
  * Form bağlantısı servisi GERÇEKTİR (üretim + iptal veritabanında ölçülür). E-posta sağlayıcısı
  * TAKLİTTİR: gerçek alıcıya e-posta gitmez.
  */
+import { Logger } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -28,7 +29,30 @@ if (process.env.CI && !TEST_DATABASE_URL) {
 }
 const describeWithDatabase = TEST_DATABASE_URL ? describe : describe.skip;
 
-type ProviderResult = { success: boolean; deliveryOutcome?: 'ACCEPTED' | 'REJECTED' | 'INDETERMINATE'; errorMessage?: string };
+/**
+ * FINAL-R01 B15-5 — HTML gövdenin GÖRÜNÜR metni (test yardımcısı).
+ * Kapsayıcının paragrafları sırayla döner: satır kırılımı satır sonuna çevrilir, etiketler sökülür, kaçış BİR KEZ
+ * çözülür (`&amp;` en son). Kapsayıcıda paragraf DIŞINDA içerik (başlık, kutu, imza) varsa `outside` doludur.
+ */
+function visibleHtmlBody(html: string): { paragraphs: string[]; outside: string; hrefs: string[] } {
+  const decode = (value: string) =>
+    value.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+  /** Etiketler arasındaki metin parçaları; geriye ham `<` / `>` kalırsa (yarım etiket) test düşer, sessizce silinmez. */
+  const textOf = (markup: string) => {
+    const text = markup.split(/<[^<>]+>/).join('');
+    if (/[<>]/.test(text)) throw new Error('HTML gövdede kaçışlanmamış ya da yarım etiket var');
+    return decode(text);
+  };
+  const container = /<div class="container">([\s\S]*)<\/div>\s*<\/body>/.exec(html)?.[1] ?? '<<kapsayıcı yok>>';
+  const paragraph = /<p\b[^>]*>([\s\S]*?)<\/p>/g;
+  return {
+    paragraphs: [...container.matchAll(paragraph)].map(match => textOf(match[1].replace(/<br\s*\/?>\n/g, '\n'))),
+    outside: container.replace(paragraph, '').trim(),
+    hrefs: [...html.matchAll(/href="([^"]*)"/g)].map(match => decode(match[1])),
+  };
+}
+
+type ProviderResult = { success: boolean; deliveryOutcome?: 'ACCEPTED' | 'REJECTED' | 'INDETERMINATE'; errorMessage?: string; errorCode?: string };
 
 describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (gerçek PostgreSQL)', () => {
   jest.setTimeout(120_000);
@@ -39,6 +63,8 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
   let sent: any[];
   let providerName: string;
   let providerResult: ProviderResult | Error;
+  /** FINAL-R01 B15-1: doluysa sağlayıcı yanıtı bu söz çözülene kadar bekletilir (gönderim "yolda" iken ölçüm). */
+  let providerHold: Promise<void> | undefined;
   let tenantId: string;
   let caseId: string;
   let debtorId: string;
@@ -68,6 +94,7 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
     sent = [];
     providerName = 'smtp';
     providerResult = { success: true, deliveryOutcome: 'ACCEPTED' };
+    providerHold = undefined;
     const sfx = randomUUID().slice(0, 8);
     tenantId = (await prisma.tenant.create({ data: { name: `F08P2 ${sfx}`, slug: `f08p2-${sfx}` }, select: { id: true } })).id;
     actorId = (await prisma.user.create({
@@ -100,6 +127,7 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       get providerName() { return providerName; },
       send: jest.fn(async (payload: any) => {
         sent.push(payload);
+        if (providerHold) await providerHold;
         if (providerResult instanceof Error) throw providerResult;
         return providerResult;
       }),
@@ -114,6 +142,19 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
     jest.restoreAllMocks();
     await prisma.tenant.delete({ where: { id: tenantId } }).catch(() => undefined);
   });
+
+  /**
+   * FINAL-R01 B15-1: talep kaydı artık bilgi talebi işleminin İÇİNDE yazılır; yazım hatası kök istemcide değil
+   * işlem istemcisinde taklit edilir. Yalnız İLK işlem (bilgi talebi işlemi) etkilenir; beklentiler aynıdır.
+   */
+  function failRequestWriteOnce() {
+    const realTransaction = prisma.$transaction.bind(prisma) as any;
+    jest.spyOn(prisma, '$transaction').mockImplementationOnce(((run: any, options: any) =>
+      realTransaction((tx: any) => {
+        jest.spyOn(tx.clientInfoRequest, 'create').mockRejectedValueOnce(new Error('sentetik yazım hatası') as never);
+        return run(tx);
+      }, options)) as any);
+  }
 
   async function rejects(promise: Promise<unknown>) {
     try {
@@ -161,6 +202,50 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       expect(sent[0].html).toContain('Borçlu Bilgi Talebi');
       expect(sent[0].html).toContain('Sentetik &lt;b&gt;Muvekkil&lt;/b&gt;');
       expect(sent[0].html).not.toContain('<b>Muvekkil</b>');
+    });
+  });
+
+  // FINAL-R01 B15-5 — gerçek gönderim yolunda (servisin sağlayıcıya verdiği yük) TAM EŞİTLİK. Önceki testler HTML
+  // için yalnız "içerir / içermez" denetliyordu.
+  describe('FINAL-R01 B15-5 — HTML / düz metin eşliği (tam eşitlik)', () => {
+    const edited = 'Sayın müvekkilimiz,\n\nSentetik <metin> & "özel" \'tek\' karakterler\n  girintili satır';
+
+    it('bağlantısız: gönderilen HTML\'in görünür metni düz metne ve kayda EŞİTTİR; başka içerik yoktur', async () => {
+      await service.createRequest(tenantId, { ...base(), emailBody: edited }, actor());
+      expect(sent).toHaveLength(1);
+      const body = visibleHtmlBody(sent[0].html);
+      expect(sent[0].text).toBe(edited);
+      expect(body.paragraphs).toEqual([sent[0].text]);
+      expect(body.outside).toBe('');
+      expect(body.hrefs).toEqual([]);
+      expect((await requests())[0].emailBody).toBe(edited);
+    });
+
+    it('bağlantılı: düzenlenen metin birebir; AYNI adres ve AYNI son tarih iki biçimde de vardır; varsayılan şablon cümlesi yoktur', async () => {
+      await service.createRequest(tenantId, { ...base(), emailBody: edited, attachIntakeLink: true } as any, actor());
+      expect(sent).toHaveLength(1);
+      const link = await prisma.clientIntakeLink.findFirstOrThrow({ where: { tenantId }, select: { expiresAt: true } });
+      const deadline = link.expiresAt!.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+      const intro = 'Bilgileri güvenli formumuz üzerinden iletebilirsiniz:';
+      const url = /https:\/\/form\.example\.test\/intake\/\S+/.exec(sent[0].text)?.[0];
+      expect(url).toBeTruthy();
+      expect(sent[0].text).toBe(`${edited}\n\n${intro}\n${url}\n(Bağlantı ${deadline} tarihine kadar geçerlidir.)`);
+      const body = visibleHtmlBody(sent[0].html);
+      expect(body.paragraphs).toEqual([edited, intro, 'Bilgi Formunu Aç', `Bağlantı ${deadline} tarihine kadar geçerlidir.`]);
+      expect(body.outside).toBe('');
+      expect(body.hrefs).toEqual([url]);
+      for (const templateOnly of ['Borçlu Bilgi Talebi', 'Tarafınız adına başlatılan icra dosyasında', 'Saygılarımızla']) {
+        expect(sent[0].html).not.toContain(templateOnly);
+        expect(sent[0].text).not.toContain(templateOnly);
+      }
+    });
+
+    it('karşı örnek: metin düzenlenmediyse varsayılan şablon gider — eşitlik yalnız düzenlenen metin için geçerlidir', async () => {
+      await service.createRequest(tenantId, base() as any, actor());
+      const body = visibleHtmlBody(sent[0].html);
+      expect(body.outside).not.toBe(''); // başlık / bilgi kutusu / imza
+      expect(sent[0].html).toContain('Borçlu Bilgi Talebi');
+      expect(sent[0].text).toContain('Tarafınız adına başlatılan icra dosyasında');
     });
   });
 
@@ -251,7 +336,7 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
     });
 
     it('e-posta gitti ama talep kaydı yazılamadı → ayrı kod; form bağlantısı İPTAL; "alıcıyla teyit edin"', async () => {
-      jest.spyOn(prisma.clientInfoRequest, 'create').mockRejectedValueOnce(new Error('sentetik yazım hatası') as never);
+      failRequestWriteOnce();
       const { status, body } = await rejects(service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor()));
       expect(status).toBe(503);
       expect(body).toMatchObject({ reasonCode: 'CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED', intakeLinkRevoked: true });
@@ -263,7 +348,7 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
     });
 
     it('e-posta gitti, kayıt yazılamadı VE iptal de başarısız: asıl kod korunur, bağlantının yaşadığı söylenir', async () => {
-      jest.spyOn(prisma.clientInfoRequest, 'create').mockRejectedValueOnce(new Error('sentetik yazım hatası') as never);
+      failRequestWriteOnce();
       jest.spyOn(intakeLink, 'revoke').mockRejectedValueOnce(new Error('sentetik iptal hatası'));
       const { status, body } = await rejects(service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor()));
       expect(status).toBe(503);
@@ -291,6 +376,364 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       expect(result).toMatchObject({ status: 'SENT', emailSent: true, intakeLinkId: expect.any(String) });
       expect(await links()).toEqual([{ id: result.intakeLinkId, status: 'ACTIVE' }]);
       expect(await requests()).toHaveLength(1);
+    });
+  });
+
+  // FINAL-R01 B07 — sağlayıcının ham hata iletisi (SMTP yanıtı, istisna metni) alıcı adresini taşıyabilir; bilgi
+  // talebi servisi günlüğe yalnız kapalı biçimli hata kodunu yazar. Çağırana dönen neden kodları değişmez.
+  describe('FINAL-R01 B07 — günlükte ham sağlayıcı hata iletisi yok', () => {
+    const LEAK_ADDRESS = 'sizan.alici@example.test';
+    const LEAK_MESSAGE = `550 5.1.1 <${LEAK_ADDRESS}>: Recipient address rejected SIZINTI-ISARETI`;
+
+    const captureLogs = () => {
+      const spies = (['log', 'error', 'warn', 'debug', 'verbose'] as const).map((level) =>
+        jest.spyOn(Logger.prototype, level).mockImplementation(() => undefined),
+      );
+      return () => spies.flatMap((spy) => spy.mock.calls.flat()).map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg))).join('\n');
+    };
+    const assertNoLeak = (flat: string) => {
+      expect(flat).not.toContain(LEAK_ADDRESS);
+      expect(flat).not.toContain('sizan.alici');
+      expect(flat).not.toContain('SIZINTI-ISARETI');
+      expect(flat).not.toContain('Recipient address rejected');
+    };
+
+    it('kesin ret: günlükte hata kodu var, ham ileti yok; neden kodu değişmedi', async () => {
+      providerResult = { success: false, deliveryOutcome: 'REJECTED', errorCode: 'EENVELOPE', errorMessage: LEAK_MESSAGE };
+      const flat = captureLogs();
+      const { status, body } = await rejects(service.createRequest(tenantId, base() as any, actor()));
+      expect(status).toBe(503);
+      expect(body.reasonCode).toBe('CLIENT_INFO_REQUEST_EMAIL_FAILED');
+      expect(flat()).toContain('E-posta gönderilemedi (failed): EENVELOPE');
+      assertNoLeak(flat());
+      expect(JSON.stringify(body)).not.toContain(LEAK_ADDRESS);
+    });
+
+    it('karşı örnek: kapalı biçime uymayan hata kodu (adres taşıyan serbest metin) günlüğe UNKNOWN yazılır', async () => {
+      providerResult = { success: false, deliveryOutcome: 'INDETERMINATE', errorCode: `REJECT <${LEAK_ADDRESS}>`, errorMessage: LEAK_MESSAGE };
+      const flat = captureLogs();
+      const { body } = await rejects(service.createRequest(tenantId, base() as any, actor()));
+      expect(body.reasonCode).toBe('CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE');
+      expect(flat()).toContain('E-posta gönderilemedi (indeterminate): UNKNOWN');
+      assertNoLeak(flat());
+    });
+
+    it('sağlayıcı istisnası: günlükte sınıf adı + güvenli kod var, istisna iletisi yok', async () => {
+      providerResult = Object.assign(new TypeError(`fetch failed for ${LEAK_ADDRESS} SIZINTI-ISARETI`), { code: 'ECONNRESET' });
+      const flat = captureLogs();
+      const { body } = await rejects(service.createRequest(tenantId, base() as any, actor()));
+      expect(body.reasonCode).toBe('CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE');
+      expect(flat()).toContain('E-posta saglayicisi istisna atti: TypeError (ECONNRESET)');
+      assertNoLeak(flat());
+    });
+
+    it('hatırlatma: sağlayıcı reddinde günlükte hata kodu var, ham ileti yok; sayaç değişmez', async () => {
+      const created: any = await service.createRequest(tenantId, base() as any, actor());
+      providerResult = { success: false, deliveryOutcome: 'REJECTED', errorCode: 'EENVELOPE', errorMessage: LEAK_MESSAGE };
+      const flat = captureLogs();
+      const { status, body } = await rejects(service.sendReminder(tenantId, created.id, actor()));
+      expect(status).toBe(503);
+      expect(body.reasonCode).toBe('CLIENT_INFO_REQUEST_EMAIL_FAILED');
+      expect(flat()).toContain('Hatırlatma e-postası gönderilemedi (kesin ret): EENVELOPE');
+      assertNoLeak(flat());
+      expect((await requests())[0]).toMatchObject({ reminderCount: 0, reminderSentAt: null });
+    });
+  });
+
+  // FINAL-R01 B15-1 (§3.1 "aynı işlemde") — bilgi talebi oluşturma, hatırlatma (`sendReminder`) ile AYNI desene
+  // bağlandı: müvekkil satırı `FOR SHARE` + işlem içi 1b + aktiflik + gönderim + kayıt TEK işlemdedir.
+  // Önceki kusur: denetim, gönderim ve kayıt ayrı adımlardı; tamamlanmamış pasifleştirme görülmeden e-posta
+  // gidiyor, gönderim sürerken pasifleştirme beklemeden tamamlanıyordu.
+  describe('FINAL-R01 B15-1 — bilgi talebi: aktiflik denetimi ve işlem atomikliği', () => {
+    const gate = () => {
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      return { held, release };
+    };
+    /**
+     * FINAL-R01 G-4: sabit bekleme YOK — koşul ÜST SÜRELİ yoklanır. Koşul sağlanınca hemen dönülür; süre dolarsa
+     * test açık bir iletiyle kırılır (sessizce ilerlenmez). Yavaş koşucuda servis ilgili adıma geç ulaşsa da yanlış
+     * kırmızı oluşmaz.
+     */
+    const until = async (label: string, condition: () => boolean | Promise<boolean>, timeoutMs = 30_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!(await condition())) {
+        if (Date.now() >= deadline) throw new Error(`koşul ${timeoutMs} ms içinde sağlanmadı: ${label}`);
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    };
+    /** Bu veritabanında müvekkil satırı kilidini BEKLEYEN oturum sayısı ("bekliyor" durumu doğrudan ölçülür). */
+    const clientRowLockWaiters = async () => {
+      const [row] = await prisma.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query LIKE '%"Client"%'`;
+      return row.n;
+    };
+    const sideRecords = async () => ({
+      notifications: await prisma.clientNotification.count({ where: { tenantId } }),
+      notes: await prisma.addressAuditLog.count({ where: { tenantId } }),
+    });
+    const withSecondConnection = async (run: (other: PrismaClient) => Promise<void>) => {
+      const other = new PrismaClient({ datasources: { db: { url: TEST_DATABASE_URL! } } });
+      await other.$connect();
+      try {
+        await run(other);
+      } finally {
+        await other.$disconnect();
+      }
+    };
+    /** İkinci bağlantıda pasifleştirme yazılır ama işlem `release()` çağrılana kadar TAMAMLANMAZ. */
+    const pendingDeactivation = async (other: PrismaClient) => {
+      const hold = gate();
+      const taken = gate();
+      const done = other.$transaction(async tx => {
+        await tx.client.update({ where: { id: clientId }, data: { isActive: false } });
+        taken.release();
+        await hold.held;
+      });
+      await taken.held;
+      return { release: hold.release, done };
+    };
+    const settle = <T>(promise: Promise<T>) => {
+      const state = { settled: false };
+      const outcome = promise.then(
+        value => { state.settled = true; return { ok: true as const, value }; },
+        error => { state.settled = true; return { ok: false as const, error }; },
+      );
+      return { state, outcome };
+    };
+
+    it('OLUMLU: aktif müvekkilde sonuç aynı (talep SENT, bağlantı ACTIVE, bildirim ve dosya notu birer adet)', async () => {
+      const result: any = await service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor());
+      expect(result).toMatchObject({ status: 'SENT', emailSent: true, intakeLinkId: expect.any(String), caseId, clientId, debtorId });
+      expect(sent).toHaveLength(1);
+      expect(await requests()).toHaveLength(1);
+      expect(await links()).toEqual([{ id: result.intakeLinkId, status: 'ACTIVE' }]);
+      expect(await sideRecords()).toEqual({ notifications: 1, notes: 1 });
+    });
+
+    it.each([
+      ['form bağlantısız', false],
+      ['form bağlantılı', true],
+    ] as const)('tamamlanmamış pasifleştirme sürerken talep (%s) bekler; pasifleştirme bitince 409; bağlantı 0, e-posta 0, kayıt 0', async (_label, attachIntakeLink) => {
+      await withSecondConnection(async other => {
+        const deactivation = await pendingDeactivation(other);
+        const { state, outcome } = settle(service.createRequest(tenantId, { ...base(), attachIntakeLink } as any, actor()));
+        // Talep müvekkil satırı kilidinde BEKLİYOR olmalı; kusurlu (kilitsiz) akış beklemeden sonuçlanır.
+        await until('talep müvekkil satırı kilidini bekliyor', async () => state.settled || (await clientRowLockWaiters()) >= 1);
+        // Eski (işlem dışı) okuma, tamamlanmamış pasifleştirmeyi görmeden bağlantıyı üretip e-postayı gönderirdi.
+        expect(state.settled).toBe(false);
+        expect(sent).toHaveLength(0);
+        expect(await links()).toEqual([]);
+        expect(await requests()).toEqual([]);
+        deactivation.release();
+        await deactivation.done;
+        const result = await outcome;
+        expect(result.ok).toBe(false);
+        expect((result as any).error.getStatus()).toBe(409);
+        expect((result as any).error.getResponse()).toMatchObject({ reasonCode: 'CLIENT_INFO_REQUEST_CLIENT_INACTIVE' });
+        expect(sent).toHaveLength(0);
+        expect(await links()).toEqual([]);
+        expect(await requests()).toEqual([]);
+        expect(await sideRecords()).toEqual({ notifications: 0, notes: 0 });
+      });
+    });
+
+    it('gönderim sürerken eşzamanlı pasifleştirme bekler; talep yazıldıktan SONRA tamamlanır', async () => {
+      const hold = gate();
+      providerHold = hold.held;
+      const creating = service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor());
+      creating.catch(() => undefined);
+      await until('sağlayıcı çağrıldı', () => sent.length >= 1);
+      expect(sent).toHaveLength(1); // sağlayıcı çağrıldı, yanıtı bekletiliyor
+      let passivated = false;
+      const passivate = prisma.client.update({ where: { id: clientId }, data: { isActive: false } }).then(() => { passivated = true; });
+      await until('pasifleştirme müvekkil satırı kilidini bekliyor', async () => passivated || (await clientRowLockWaiters()) >= 1);
+      // Eski (işlemsiz) akışta pasifleştirme beklemeden biter; e-posta ve kayıt pasif müvekkile yazılırdı.
+      expect(passivated).toBe(false);
+      hold.release();
+      const result: any = await creating;
+      await passivate;
+      expect(passivated).toBe(true);
+      expect(result).toMatchObject({ status: 'SENT', emailSent: true });
+      expect(await requests()).toHaveLength(1);
+      expect(await links()).toEqual([{ id: result.intakeLinkId, status: 'ACTIVE' }]);
+    });
+
+    it('pasifleştirme kuyruktayken bağlantı üretimi kilitlenmez: talep tamamlanır, pasifleştirme ardından biter', async () => {
+      // Bağlantı üretimi (G-1'den beri aynı işlemde) müvekkil satırını yeniden FOR SHARE ile ister; kuyruktaki
+      // pasifleştirme bunu bekletmemelidir.
+      const hold = gate();
+      const realCreate = intakeLink.createForClientWorkspace.bind(intakeLink);
+      const createSpy = jest.spyOn(intakeLink, 'createForClientWorkspace').mockImplementationOnce(async (...args: any[]) => {
+        await hold.held;
+        return (realCreate as any)(...args);
+      });
+      const creating = service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor());
+      creating.catch(() => undefined);
+      await until('bağlantı üretimi çağrıldı', () => createSpy.mock.calls.length >= 1);
+      let passivated = false;
+      const passivate = prisma.client.update({ where: { id: clientId }, data: { isActive: false } }).then(() => { passivated = true; });
+      await until('pasifleştirme müvekkil satırı kilidini bekliyor', async () => passivated || (await clientRowLockWaiters()) >= 1);
+      expect(passivated).toBe(false);
+      expect(sent).toHaveLength(0);
+      hold.release();
+      const result: any = await creating;
+      await passivate;
+      expect(result).toMatchObject({ status: 'SENT', emailSent: true });
+      expect(sent).toHaveLength(1);
+      expect(await links()).toEqual([{ id: result.intakeLinkId, status: 'ACTIVE' }]);
+    });
+
+    it('karşı örnek: sağlayıcı kabul etti ama işlem tamamlanamadı → "gönderildi ama kaydedilemedi"; kayıt 0, bağlantı İPTAL', async () => {
+      const realTransaction = prisma.$transaction.bind(prisma) as any;
+      // Yalnız İLK işlem (bilgi talebi işlemi) gövdesi bittikten sonra geri alınır; sonraki işlemler gerçektir.
+      jest.spyOn(prisma, '$transaction').mockImplementationOnce(((run: any, options: any) =>
+        realTransaction(async (tx: any) => {
+          await run(tx);
+          throw new Error('sentetik: işlem tamamlanamadı');
+        }, options)) as any);
+      const { status, body } = await rejects(service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor()));
+      expect(status).toBe(503);
+      expect(body).toMatchObject({ reasonCode: 'CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED', intakeLinkRevoked: true });
+      expect(body.message).toContain('alıcıyla teyit edin');
+      expect(sent).toHaveLength(1); // e-posta gitti; otomatik tekrar yok
+      expect(await requests()).toEqual([]);
+      expect(await links()).toEqual([{ id: expect.any(String), status: 'REVOKED' }]);
+      expect(await sideRecords()).toEqual({ notifications: 0, notes: 0 });
+    });
+
+    it('otomatik yol: tamamlanmamış pasifleştirme sürerken bekler; pasifleştirme bitince e-posta 0, kayıt 0', async () => {
+      await withSecondConnection(async other => {
+        const deactivation = await pendingDeactivation(other);
+        const { state, outcome } = settle(service.sendAutoRequestOnCaseCreate(tenantId, caseId));
+        await until('otomatik talep müvekkil satırı kilidini bekliyor', async () => state.settled || (await clientRowLockWaiters()) >= 1);
+        expect(state.settled).toBe(false);
+        expect(sent).toHaveLength(0);
+        deactivation.release();
+        await deactivation.done;
+        expect((await outcome).ok).toBe(true); // otomatik yol hatayı yutar; yan etki üretmez
+        expect(sent).toHaveLength(0);
+        expect(await requests()).toEqual([]);
+        expect(await sideRecords()).toEqual({ notifications: 0, notes: 0 });
+      });
+    });
+  });
+
+  // FINAL-R01 G-1 — form bağlantılı elle talep, işlemi bir havuz bağlantısını tutarken İKİNCİ bağlantı istemez.
+  // Önceki kusur: bağlantı üretimi (ve başarısız gönderimde iptal) işlem açıkken kendi işlemini açıyordu; eşzamanlı
+  // talep sayısı havuz boyutuna ulaşınca hepsi P2028 ile düşüyordu. Ölçüm küçük havuzlu ayrı istemciyle yapılır.
+  describe('FINAL-R01 G-1 — küçük havuzda form bağlantılı talep', () => {
+    const withPool = async (
+      limit: number,
+      run: (pooled: { db: PrismaClient; service: ClientInfoRequestService; intakeLink: ClientIntakeLinkService }) => Promise<void>,
+    ) => {
+      const url = new URL(TEST_DATABASE_URL!);
+      url.searchParams.set('connection_limit', String(limit));
+      const db = new PrismaClient({ datasources: { db: { url: url.toString() } } });
+      await db.$connect();
+      try {
+        const audit = new AuditService(db as unknown as PrismaService);
+        const pooledLinks = new ClientIntakeLinkService(
+          db as unknown as PrismaService, (intakeLink as any).dispatcher, (intakeLink as any).office, audit,
+        );
+        const pooledService = new ClientInfoRequestService(
+          db as unknown as PrismaService, (service as any).emailProvider, audit, (service as any).officeApproval, pooledLinks,
+        );
+        await run({ db, service: pooledService, intakeLink: pooledLinks });
+      } finally {
+        await db.$disconnect();
+      }
+    };
+    const linked = () => ({ ...base(), attachIntakeLink: true }) as any;
+    const revokeAudits = () => prisma.auditLog.count({ where: { tenantId, action: 'CLIENT_INTAKE_LINK_REVOKE' } });
+
+    it('havuz 3 + aynı anda 3 bağlantılı talep: üçü de tamamlanır (e-posta 3, kayıt 3, bağlantı 3 ACTIVE)', async () => {
+      await withPool(3, async pooled => {
+        // Üç işlemin ÜÇÜ DE açıkken bağlantı üretimine geçilir: havuzda boş bağlantı kalmadığı an, zamanlamaya bağlı olmadan.
+        let arrived = 0;
+        let openAll!: () => void;
+        const allArrived = new Promise<void>(resolve => { openAll = resolve; });
+        const realCreate = pooled.intakeLink.createForClientWorkspace.bind(pooled.intakeLink) as any;
+        jest.spyOn(pooled.intakeLink, 'createForClientWorkspace').mockImplementation(async (...args: any[]) => {
+          arrived += 1;
+          if (arrived === 3) openAll();
+          await allArrived;
+          return realCreate(...args);
+        });
+        const results = await Promise.allSettled([1, 2, 3].map(() => pooled.service.createRequest(tenantId, linked(), actor())));
+        expect(results.map(result => (result.status === 'rejected' ? (result.reason?.code ?? String(result.reason)) : 'ok'))).toEqual(['ok', 'ok', 'ok']);
+      });
+      expect(sent).toHaveLength(3);
+      expect(await requests()).toHaveLength(3);
+      expect((await links()).map(link => link.status)).toEqual(['ACTIVE', 'ACTIVE', 'ACTIVE']);
+    });
+
+    it('havuz 1: tek bağlantılı talep tamamlanır; e-postadaki bağlantı kayıttaki ACTIVE bağlantıdır', async () => {
+      let result: any;
+      await withPool(1, async pooled => { result = await pooled.service.createRequest(tenantId, linked(), actor()); });
+      expect(result).toMatchObject({ status: 'SENT', emailSent: true, intakeLinkId: expect.any(String) });
+      const rawToken = /\/intake\/([^\s"<]+)/.exec(sent[0].text)![1];
+      expect(await prisma.clientIntakeLink.findMany({ where: { tenantId }, select: { id: true, status: true, tokenHash: true } })).toEqual([
+        { id: result.intakeLinkId, status: 'ACTIVE', tokenHash: createHash('sha256').update(rawToken).digest('hex') },
+      ]);
+    });
+
+    it.each([
+      ['kesin ret', { success: false, deliveryOutcome: 'REJECTED' } as ProviderResult, 'CLIENT_INFO_REQUEST_EMAIL_FAILED'],
+      ['belirsiz yanıt', { success: false, deliveryOutcome: 'INDETERMINATE' } as ProviderResult, 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE'],
+    ])('havuz 1, %s: 503 ve bağlantı İPTAL — iptal de işlem açıkken ikinci bağlantı istemez', async (_label, result, reasonCode) => {
+      providerResult = result;
+      await withPool(1, async pooled => {
+        const { status, body } = await rejects(pooled.service.createRequest(tenantId, linked(), actor()));
+        expect(status).toBe(503);
+        expect(body).toMatchObject({ reasonCode, intakeLinkRevoked: true });
+      });
+      expect(await requests()).toEqual([]);
+      expect(await links()).toEqual([{ id: expect.any(String), status: 'REVOKED' }]);
+      expect(await revokeAudits()).toBe(1);
+    });
+
+    it('havuz 1, e-posta gitti ama işlem tamamlanamadı: 503 "gönderildi ama kaydedilemedi"; e-postadaki bağlantı İPTAL olarak durur', async () => {
+      await withPool(1, async pooled => {
+        const realTransaction = pooled.db.$transaction.bind(pooled.db) as any;
+        jest.spyOn(pooled.db, '$transaction').mockImplementationOnce(((run: any, options: any) =>
+          realTransaction(async (tx: any) => {
+            await run(tx);
+            throw new Error('sentetik: işlem tamamlanamadı');
+          }, options)) as any);
+        const { status, body } = await rejects(pooled.service.createRequest(tenantId, linked(), actor()));
+        expect(status).toBe(503);
+        expect(body).toMatchObject({ reasonCode: 'CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED', intakeLinkRevoked: true });
+      });
+      expect(sent).toHaveLength(1);
+      expect(await requests()).toEqual([]);
+      const rawToken = /\/intake\/([^\s"<]+)/.exec(sent[0].text)![1];
+      expect(await prisma.clientIntakeLink.findMany({ where: { tenantId }, select: { status: true, tokenHash: true, createdById: true } })).toEqual([
+        { status: 'REVOKED', tokenHash: createHash('sha256').update(rawToken).digest('hex'), createdById: actorId },
+      ]);
+      expect(await revokeAudits()).toBe(1);
+    });
+
+    it('veritabanı yazım hatası (gerçek PostgreSQL hatası): kayıt 0, bağlantı İPTAL, neden kodu aynı', async () => {
+      await withPool(1, async pooled => {
+        const realTransaction = pooled.db.$transaction.bind(pooled.db) as any;
+        jest.spyOn(pooled.db, '$transaction').mockImplementationOnce(((run: any, options: any) =>
+          realTransaction((tx: any) => {
+            const realCreate = tx.clientInfoRequest.create.bind(tx.clientInfoRequest);
+            // Var olmayan dosya kimliği → yabancı anahtar ihlali: işlem PostgreSQL tarafında "aborted" duruma düşer.
+            jest.spyOn(tx.clientInfoRequest, 'create').mockImplementationOnce(((args: any) =>
+              realCreate({ ...args, data: { ...args.data, caseId: 'olmayan-dosya' } })) as any);
+            return run(tx);
+          }, options)) as any);
+        const { status, body } = await rejects(pooled.service.createRequest(tenantId, linked(), actor()));
+        expect(status).toBe(503);
+        expect(body).toMatchObject({ reasonCode: 'CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED', intakeLinkRevoked: true });
+      });
+      expect(sent).toHaveLength(1);
+      expect(await requests()).toEqual([]);
+      expect(await links()).toEqual([{ id: expect.any(String), status: 'REVOKED' }]);
+      expect(await revokeAudits()).toBe(1);
     });
   });
 

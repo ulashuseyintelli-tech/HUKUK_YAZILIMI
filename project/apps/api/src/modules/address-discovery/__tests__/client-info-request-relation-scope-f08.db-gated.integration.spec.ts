@@ -40,6 +40,8 @@ describeWithDatabase('F08 PR-1 bilgi talebi: iliski + aktiflik + nesne kapsami (
   let auditLog: jest.Mock;
   let auditLogInTransaction: jest.Mock;
   let intakeLink: { createForClientWorkspace: jest.Mock };
+  /** FINAL-R01 B15-2: doluysa YALNIZ sonraki saglayici cagrisi bu soz cozulene kadar bekletilir. */
+  let providerHold: Promise<void> | undefined;
 
   let tenantId: string;
   let otherTenantId: string;
@@ -97,6 +99,7 @@ describeWithDatabase('F08 PR-1 bilgi talebi: iliski + aktiflik + nesne kapsami (
 
   beforeEach(async () => {
     sent = [];
+    providerHold = undefined;
     const sfx = randomUUID().slice(0, 8);
     tenantId = (await prisma.tenant.create({ data: { name: `F08P1 ${sfx}`, slug: `f08p1-${sfx}` }, select: { id: true } })).id;
     otherTenantId = (await prisma.tenant.create({ data: { name: `F08P1 B ${sfx}`, slug: `f08p1-b-${sfx}` }, select: { id: true } })).id;
@@ -131,6 +134,9 @@ describeWithDatabase('F08 PR-1 bilgi talebi: iliski + aktiflik + nesne kapsami (
     const emailProvider = {
       send: jest.fn(async (payload: any) => {
         sent.push(payload);
+        const hold = providerHold;
+        providerHold = undefined;
+        if (hold) await hold;
         return { success: true, deliveryOutcome: 'ACCEPTED' };
       }),
     };
@@ -292,6 +298,108 @@ describeWithDatabase('F08 PR-1 bilgi talebi: iliski + aktiflik + nesne kapsami (
       await service.sendAutoRequestOnCaseCreate(tenantId, caseId);
       expect(sent).toHaveLength(1);
       expect(await prisma.clientInfoRequest.count({ where: { tenantId, caseId, clientId: activeClientId, debtorId } })).toBe(1);
+    });
+
+    // FINAL-R01 B15-2 — otomatik yolda on okuma + gonderim + kayit, dosya + muvekkil + borclu uclusune ozgu islem
+    // duzeyi danisma kilidi altindadir. Onceki kusur: on okuma kilitsizdi; eszamanli iki tetik ayni ucluye iki
+    // e-posta gonderip iki kayit yaziyordu.
+    describe('FINAL-R01 B15-2 eszamanli otomatik tetik', () => {
+      const gate = () => {
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        return { held, release };
+      };
+      /**
+       * FINAL-R01 G-4: sabit bekleme YOK — kosul UST SURELI yoklanir. Kosul saglaninca hemen donulur; sure dolarsa
+       * test acik bir iletiyle kirilir (sessizce ilerlenmez). Yavas kosucuda yanlis kirmizi olusmaz.
+       */
+      const until = async (label: string, condition: () => boolean | Promise<boolean>, timeoutMs = 30_000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (!(await condition())) {
+          if (Date.now() >= deadline) throw new Error(`kosul ${timeoutMs} ms icinde saglanmadi: ${label}`);
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+      };
+      const requestCount = (where: Record<string, unknown> = {}) => prisma.clientInfoRequest.count({ where: { tenantId, ...where } });
+      /** Bu veritabaninda tutulan / beklenen danisma kilitleri (baska veritabanlari sayilmaz). */
+      const advisoryLocks = async () => {
+        const rows = await prisma.$queryRaw<{ granted: boolean; n: number }[]>`
+          SELECT l.granted, count(*)::int AS n FROM pg_locks l
+          WHERE l.locktype = 'advisory' AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+          GROUP BY l.granted`;
+        return { held: rows.find(row => row.granted)?.n ?? 0, waiting: rows.find(row => !row.granted)?.n ?? 0 };
+      };
+
+      it('ayni uclu icin iki eszamanli tetik -> TEK e-posta ve TEK kayit', async () => {
+        const hold = gate();
+        providerHold = hold.held; // ilk gonderim "yolda" kalir
+        const first = service.sendAutoRequestOnCaseCreate(tenantId, caseId);
+        let second: Promise<void> = Promise.resolve();
+        try {
+          await until('ilk gonderim saglayiciya ulasti', () => sent.length >= 1);
+          expect(sent).toHaveLength(1);
+          second = service.sendAutoRequestOnCaseCreate(tenantId, caseId);
+          // Ikinci tetik danisma kilidinde BEKLIYOR olmali; kusurlu (kilitsiz) akis ikinci e-postayi gonderir.
+          await until('ikinci tetik danisma kilidini bekliyor', async () => sent.length >= 2 || (await advisoryLocks()).waiting >= 1);
+          // Eski (kilitsiz) akista ikinci tetik on okumada kayit gormez ve ikinci e-postayi gonderirdi.
+          expect(sent).toHaveLength(1);
+          expect(await advisoryLocks()).toEqual({ held: 1, waiting: 1 });
+        } finally {
+          hold.release(); // beklenti kirilsa da yoldaki gonderim serbest kalir
+          await Promise.all([first, second]);
+        }
+        expect(sent).toHaveLength(1);
+        expect(await requestCount({ caseId, clientId: activeClientId, debtorId })).toBe(1);
+        expect(await prisma.clientNotification.count({ where: { tenantId } })).toBe(1);
+        expect(await advisoryLocks()).toEqual({ held: 0, waiting: 0 }); // kilit islemle birlikte birakildi
+      });
+
+      it('OLUMLU: farkli borclular icin ayri talepler surer (eszamanli iki tetikte borclu basina TEK e-posta)', async () => {
+        const secondDebtorId = (await prisma.debtor.create({ data: { tenantId, name: 'Sentetik Ikinci Borclu', type: 'INDIVIDUAL' }, select: { id: true } })).id;
+        await prisma.caseDebtor.create({ data: { caseId, debtorId: secondDebtorId } });
+        await Promise.all([service.sendAutoRequestOnCaseCreate(tenantId, caseId), service.sendAutoRequestOnCaseCreate(tenantId, caseId)]);
+        expect(sent).toHaveLength(2);
+        expect(await requestCount({ clientId: activeClientId, debtorId })).toBe(1);
+        expect(await requestCount({ clientId: activeClientId, debtorId: secondDebtorId })).toBe(1);
+        expect(await requestCount()).toBe(2);
+      });
+
+      it('karsi ornek: kilit ucluye ozgudur; baska dosyanin otomatik talebi yoldaki gonderimi BEKLEMEZ', async () => {
+        const otherCaseId = (
+          await prisma.case.create({
+            data: { tenantId, fileNumber: `F08P1-IKINCI-${randomUUID().slice(0, 8)}`, type: 'GENERAL_EXECUTION', clientId: activeClientId, caseStatus: 'DERDEST' },
+            select: { id: true },
+          })
+        ).id;
+        await prisma.caseClient.create({ data: { caseId: otherCaseId, clientId: activeClientId } });
+        await prisma.caseDebtor.create({ data: { caseId: otherCaseId, debtorId } });
+        const hold = gate();
+        providerHold = hold.held; // ilk dosyanin gonderimi "yolda" kalir
+        const first = service.sendAutoRequestOnCaseCreate(tenantId, caseId);
+        try {
+          await until('ilk dosyanin gonderimi saglayiciya ulasti', () => sent.length >= 1);
+          expect(sent).toHaveLength(1);
+          await service.sendAutoRequestOnCaseCreate(tenantId, otherCaseId); // beklemeden tamamlanir
+          expect(sent).toHaveLength(2);
+          expect(await requestCount({ caseId: otherCaseId })).toBe(1);
+          expect(await requestCount({ caseId })).toBe(0); // ilk dosyanin kaydi henuz yazilmadi
+        } finally {
+          hold.release();
+          await first;
+        }
+        expect(await requestCount({ caseId })).toBe(1);
+        expect(sent).toHaveLength(2);
+      });
+
+      it('karsi ornek: sirali ikinci tetik de (kilit bosken) ikinci e-posta uretmez; elle talep kilide takilmaz', async () => {
+        await service.sendAutoRequestOnCaseCreate(tenantId, caseId);
+        await service.sendAutoRequestOnCaseCreate(tenantId, caseId);
+        expect(sent).toHaveLength(1);
+        // Elle (yetkili) yol danisma kilidini ve "daha once talep var" kuralini KULLANMAZ: kullanici karariyla yeni talep gider.
+        await service.createRequest(tenantId, { ...dto(activeClientId), attachIntakeLink: false }, insider());
+        expect(sent).toHaveLength(2);
+        expect(await requestCount({ caseId, clientId: activeClientId, debtorId })).toBe(2);
+      });
     });
 
     it('baska buronun dosya kimligi islenmez (dosya okumasi buro suzgecli; gonderim yoluna hic girilmez)', async () => {

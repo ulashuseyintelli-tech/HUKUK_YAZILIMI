@@ -71,9 +71,13 @@ describeWithDatabase('D-3a gonderim durumu: kalici kayit dogrulanmis sonuca daya
     await prisma.$disconnect();
   });
 
-  /** Gercek PrismaClient'i saran proxy: `clientInfoRequest.create/delete` gozlenir, create bozulabilir. */
-  function buildPrismaProxy(): any {
-    const delegate: any = new Proxy((prisma as any).clientInfoRequest, {
+  /**
+   * Gercek PrismaClient'i saran proxy: `clientInfoRequest.create/delete` gozlenir, create bozulabilir.
+   * FINAL-R01 B15-1: talep kaydi artik bilgi talebi isleminin ICINDE yazilir; ayni gozlem islem istemcisine de
+   * uygulanir (`$transaction` geri cagrisina sarili istemci verilir). Beklentiler degismedi.
+   */
+  function buildPrismaProxy(client: any = prisma): any {
+    const delegate: any = new Proxy(client.clientInfoRequest, {
       get(target, prop, receiver) {
         const value = Reflect.get(target, prop, receiver);
         if (prop === 'create' && typeof value === 'function') {
@@ -94,9 +98,13 @@ describeWithDatabase('D-3a gonderim durumu: kalici kayit dogrulanmis sonuca daya
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
-    return new Proxy(prisma as any, {
+    return new Proxy(client, {
       get(target, prop, receiver) {
         if (prop === 'clientInfoRequest') return delegate;
+        if (prop === '$transaction' && typeof target.$transaction === 'function') {
+          return (run: any, options?: any) =>
+            typeof run === 'function' ? target.$transaction((tx: any) => run(buildPrismaProxy(tx)), options) : target.$transaction(run, options);
+        }
         const value = Reflect.get(target, prop, receiver);
         return typeof value === 'function' ? value.bind(target) : value;
       },
