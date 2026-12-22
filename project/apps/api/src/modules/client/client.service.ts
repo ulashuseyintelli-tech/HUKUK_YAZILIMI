@@ -313,6 +313,9 @@ const CLIENT_POA_DELIVERY_LOCK_TIMEOUT_MS = 15 * 60 * 1000;
 const CLIENT_POA_DELIVERY_MAX_ATTEMPTS = 3;
 const CLIENT_TEMPLATE_NOTIFICATION_DEDUPE_PREFIX = 'CLIENT_WORKSPACE_TEMPLATE_NOTIFICATION';
 const CLIENT_DOCUMENT_REQUEST_TEMPLATE_CODE = 'CLIENT_DOCUMENT_REQUEST_V1';
+/** FINAL-R01 B05: dağıtıcı gönderimi atladığında belge talebi kaydına yazılan sabit, veri taşımayan açıklama. */
+export const CLIENT_DOCUMENT_REQUEST_NOT_SENT_ERROR =
+  'E-posta bu işlemde gönderilmedi: bildirim atlandı. Önceki bildirim kaydını kontrol edin.';
 const CLIENT_DOCUMENT_REQUEST_DEDUPE_PREFIX = 'CLIENT_WORKSPACE_DOCUMENT_REQUEST';
 const CLIENT_FOLLOW_UP_FRESH_MS = 15 * 60 * 1000;
 
@@ -1213,13 +1216,18 @@ export class ClientService {
       dedupeKey,
     });
 
-    const finalStatus = dispatch.status === 'failed' ? 'FAILED' : 'SENT';
+    // FINAL-R01 B05: yalnız dağıtıcının "sent" sonucu SENT + sentAt yazar. "Atlandı" (aynı bildirim için
+    // önceki kayıt) bu işlemde e-posta gitmediği anlamına gelir; "gönderildi" diye kaydedilmez. Enum değeri
+    // eklenmez: form bağlantısı tesliminde olduğu gibi kayıt FAILED + sabit, veri taşımayan açıklama alır.
+    const finalStatus = dispatch.status === 'sent' ? 'SENT' : 'FAILED';
     await (this.prisma as any).clientDocumentRequest.update({
       where: { id: artifact.id },
       data: {
         status: finalStatus,
         ...(dispatch.notificationId ? { notificationId: dispatch.notificationId } : {}),
-        ...(finalStatus === 'SENT' ? { sentAt: new Date(), lastError: null } : { lastError: 'Document request delivery failed.' }),
+        ...(finalStatus === 'SENT'
+          ? { sentAt: new Date(), lastError: null }
+          : { lastError: dispatch.status === 'skipped' ? CLIENT_DOCUMENT_REQUEST_NOT_SENT_ERROR : 'Document request delivery failed.' }),
       },
     });
 
@@ -1818,6 +1826,30 @@ export class ClientService {
       assertReactivationIdentityChecksum(effectiveIdentity);
     }
 
+    // FINAL-R01 B06-b: birleşik kimlik (`identityNo`) GELEN değil YAZILACAK SON değerlerden hesaplanır.
+    // Şahıs kaydında kural AYNI kalır (tckn → vkn → serbest değer); istek tckn ya da vkn taşımıyorsa davranış aynen
+    // korunur. İki kimlikli kayıtta yalnız biri boşaltılınca / değişince eski ifade (`data.tckn ||
+    // data.vkn || data.identityNo`) mevcut öteki kimliği görmüyor ve alan bayat kalıyordu.
+    // Son iki kimlik de boşsa: gönderilen serbest değer yazılır; gönderilmemişse mevcut değer yalnız
+    // eski tckn / vkn'den türemişse boşaltılır, serbest (pasaport benzeri) değer DOKUNULMADAN kalır.
+    // İnceleme sonrası (P-01): kimlik alanı gönderildiğinde öncelik ETKİN TÜRE göre kurulur (etkin tür =
+    // istekteki tür, yoksa kayıttaki tür). Şirket / kamu: son VKN → son TCKN → kuyruk; şahıs: son TCKN →
+    // son VKN → kuyruk. Türden bağımsız TCKN önceliği şahıs → şirket tür değişiminde (ekran yalnız VKN
+    // gönderir, eski TCKN kolonu yerinde kalır) birleşik kimliği eski TCKN'de bırakıyordu; taban ifadesi
+    // bu istekte VKN yazıyordu. Kimlik alanı gönderilmeyen istek bu daldan geçmez.
+    const identityFieldSent = data.tckn !== undefined || data.vkn !== undefined;
+    const identityNoDerivedFromExisting =
+      !!existing.identityNo && (existing.identityNo === existing.tckn || existing.identityNo === existing.vkn);
+    const identityEffectiveType = data.type ?? existing.type;
+    const identityVknFirst = identityEffectiveType === 'COMPANY' || identityEffectiveType === 'PUBLIC';
+    const effectiveTypedIdentity = identityVknFirst
+      ? (effectiveIdentity.vkn || effectiveIdentity.tckn)
+      : (effectiveIdentity.tckn || effectiveIdentity.vkn);
+    const nextIdentityNo: string | undefined = !identityFieldSent
+      ? (data.tckn || data.vkn || data.identityNo)
+      : (effectiveTypedIdentity
+        || (data.identityNo !== undefined ? data.identityNo : identityNoDerivedFromExisting ? '' : undefined));
+
     // PR-U4: UPDATE-PATH kimlik-block (önce guard YOKTU). Müvekkilde TCKN zorunlu/kesin ayrıştırıcı →
     // isim-review YOK (false-positive riski); yalnız kesin kimlik (TCKN/VKN) collision block.
     // Self (id) HARİÇ, yalnız AKTİF kayıtlar, yalnız kimlik GERÇEKTEN değişince.
@@ -1917,7 +1949,7 @@ export class ClientService {
         tckn: data.tckn,
         companyName: data.companyName,
         vkn: data.vkn,
-        identityNo: data.tckn || data.vkn || data.identityNo,
+        identityNo: nextIdentityNo,
         taxOffice: data.taxOffice,
         email: primaryEmail,
         phone: primaryPhone,
@@ -2085,6 +2117,18 @@ export class ClientService {
         addressesSkipped = true;
       }
     }
+
+      // FINAL-R01 B06-d1 (CLIENT-PORTAL-DEACTIVATION-4A-SA01 / Charter §50.3): müvekkilin yeniden
+      // etkinleştirilmesi portal erişimini kendiliğinden AÇMAZ. 4a'dan önce pasifleşmiş kayıtta hesap
+      // satırı açık kalmış olabilir; GERÇEK pasif → aktif geçişinde o hesap AYNI işlemde mevcut kapatma
+      // mekanizmasıyla kapatılır (hesap pasif, belirteç sürümü artar, sıfırlama bağı silinir, bayrak
+      // kapanır, ayrı kaynak etiketli denetim kaydı). Yalnız bu kayıt; toplu kapatma / geri doldurma YOK.
+      // Değişmeyen `isActive:true` yankısı buraya girmez; hesabı olmayan kayıtta hesap oluşturulmaz.
+      // Portal sonrasında yalnız mevcut yetkili açma işlemiyle (portal/admin/create-user) açılır.
+      // İletişim / adres yazımlarından SONRA çağrılır: bayrak kapanırken sürüm bir kez daha artar.
+      if (reactivating) {
+        await disableClientPortalAccessInTx(tx, this.audit, tenantId, id, actor?.userId, 'CLIENT_REACTIVATION');
+      }
 
       const updated = await this.mutationResult(tx, id, tenantId);
       await this.audit.logInTransaction(tx, {

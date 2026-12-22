@@ -15,6 +15,7 @@ import { PORTAL_PASSWORD_MIN_LENGTH } from "./dto/portal-password.dto";
 import { PORTAL_MESSAGE_CONTENT_INVALID, PORTAL_MESSAGE_MAX_LENGTH } from "./dto/portal-message.dto";
 import { buildClientFieldDiff, PORTAL_ACCESS_FIELDS } from "../client/client-audit.util";
 import { disableClientPortalAccessInTx, lockClientPortalState } from "../client/client-portal-access-state";
+import { CLIENT_MASKED_VALUE_REJECTED, findMaskedClientWriteFields } from "../client/client-masked-write-guard";
 import { hasActiveClientLegalHold, lockClientLegalHoldState } from "../client/client-legal-hold-state";
 import { assertClientObjectScope, clientCaseObjectScope } from "../client/client-object-scope";
 import type { AuditActor } from "../client/client.service";
@@ -385,6 +386,18 @@ export class PortalService {
 
     // Task 10-S: yetkisiz aktör hiçbir yazma yapmaz (mutasyondan/audit'ten ÖNCE).
     await this.assertCanManagePortalAccess(actor?.userId, tenantId);
+
+    // FINAL-R01 B06-a2 (F08 R03 §3.17 ilkesi): maskeli gösterim değeri portal hesabının giriş adresi olamaz. Büro
+    // müvekkil listesi e-postayı maskeli döndürür; o değer geri gelirse hesap açma / yeniden açma reddedilir. Kural
+    // müvekkil güncellemesindekiyle AYNI (üç ya da daha çok ardışık yıldız). Yetki kontrolünden SONRA, her yazma ve
+    // denetim kaydından ÖNCE; yanıt alan ADINI taşır, değerini taşımaz. Genel e-posta biçim denetimi DEĞİLDİR.
+    if (findMaskedClientWriteFields({ email }).length > 0) {
+      throw new BadRequestException({
+        message: "Maskeli (yıldızlı) e-posta portal hesabına yazılamaz. E-posta adresinin tamamını yazın.",
+        reasonCode: CLIENT_MASKED_VALUE_REJECTED,
+        fields: ["email"],
+      });
+    }
 
     // F09 R03 tercih 10: ilk portal parolası (ve yeniden açmada verilen parola) sıfırlama / değiştirme ile AYNI tek
     // tanıma tabidir. Yetki kontrolünden SONRA, her yazma ve denetim kaydından ÖNCE; HTTP'de ayrıca DTO doğrular.

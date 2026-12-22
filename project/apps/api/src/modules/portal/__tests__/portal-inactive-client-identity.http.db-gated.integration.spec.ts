@@ -297,24 +297,195 @@ dbDescribe('F09 R03 PR-8 — pasif müvekkil okuma anı kapısı + ilk şifre as
       expect(await snapshot()).toEqual(state);
     });
     /**
-     * ÖLÇÜM — BİLİNEN SINIR (DİĞER FAZDAN İSTENEN / owner kararı). Bu test bir KABUL değildir; bugünkü gerçek davranışı
-     * kaydeder ki sınır sessizce unutulmasın. Tarihsel pasif müvekkilde portal hesabı satırı hiç kapatılmamıştır; okuma anı
-     * kapısı yalnız `Client.isActive`'e bakar. Müvekkil yeniden etkinleştirilince `ClientService.update` (F08 sahipliği)
-     * hesaba dokunmaz → erişim geri döner. F09 dosyalarıyla kapatılamaz (toplu kapatma K8; yeniden etkinleştirme dalı F08).
-     * F08 düzeltmesi geldiğinde bu beklentiler BİLİNÇLİ olarak "kapalı kalır" yönüne çevrilir.
+     * FINAL-R01 B06-d1 — dayanak: karar günlüğü `CLIENT-PORTAL-DEACTIVATION-4A-SA01` ve Charter §50.3 ("Client yeniden
+     * etkinleştirilince portal hesabı kendiliğinden açılmaz. Ayrı mevcut portal açma yetkisi gerekir").
+     * Bu blok F09 R03 PR-8'de "ÖLÇÜM (bilinen sınır)" adıyla bugünkü kusurlu davranışı (tarihsel pasif müvekkil yeniden
+     * etkinleştirilince erişim geri döner: giriş 201, eski oturum 200) KAYDEDİYORDU; o testin kendi notunda öngörüldüğü gibi
+     * beklentiler BİLİNÇLİ olarak "erişim kapalı kalır" yönüne çevrildi. Kayıt başına ve yalnız gerçek pasif → aktif
+     * geçişinde; toplu kapatma / geri doldurma YOKTUR (o kol owner kararıdır).
      */
-    it('ÖLÇÜM (bilinen sınır): tarihsel pasif müvekkil yeniden etkinleştirilince hesap satırı değişmediği için erişim geri döner', async () => {
-      const signed = await login().expect(201);
-      await makeHistoricalPassive();
-      await login().expect(401); await get('/portal/cases', signed.body.token).expect(401);
-      const before = await snapshot();
-      await office('put', `/clients/${clientId}`, partner, { expectedVersion: before.client!.version, isActive: true }).expect(200);
-      const after = await snapshot();
-      expect(after.client?.isActive).toBe(true);
-      // Yeniden etkinleştirme hesap satırına dokunmuyor (ne kapatıyor ne oturumu iptal ediyor):
-      expect(after.account).toEqual(before.account);
-      // Sonuç: giriş ve pasifleşmeden önceki oturum yeniden geçerli.
-      await login().expect(201); await get('/portal/cases', signed.body.token).expect(200);
+    describe('FINAL-R01 B06-d1 — tarihsel pasif müvekkil: yeniden etkinleştirme açık kalmış hesabı aynı işlemde kapatır', () => {
+      const disableAudits = (id = clientId) => db.auditLog.findMany({
+        where: { tenantId: tenant, entityId: id, action: 'CLIENT_PORTAL_ACCESS_DISABLE' }, select: { userId: true, metadata: true },
+      });
+      /** Güncel sürümle `isActive:true` gönderir ve beklenen durum kodunu doğrular. */
+      const reactivate = async (status: number, who = partner, id = clientId) => {
+        const { version } = await db.client.findUniqueOrThrow({ where: { id } });
+        return office('put', `/clients/${id}`, who, { expectedVersion: version, isActive: true }).expect(status);
+      };
+
+      it('OLUMLU: hesap pasif, bayrak kapalı, belirteç sürümü artar, sıfırlama bağı silinir; giriş ve eski oturum 401; tek denetim kaydı', async () => {
+        const signed = await login().expect(201);
+        await makeHistoricalPassive();
+        await login().expect(401); await get('/portal/cases', signed.body.token).expect(401);
+        const before = await snapshot(); const neighbourBefore = await snapshot(otherClientId);
+        expect(before.client).toMatchObject({ isActive: false, hasPortalAccess: true }); expect(before.account?.isActive).toBe(true);
+        expect(await disableAudits()).toEqual([]);
+
+        const res = await reactivate(200);
+        const after = await snapshot();
+        expect(after.client).toMatchObject({ isActive: true, hasPortalAccess: false, portalUserId: portalId });
+        expect(after.account).toEqual({ ...before.account, isActive: false, tokenVersion: before.account!.tokenVersion + 1, resetToken: null, resetTokenExp: null });
+        // Yanıttaki sürüm kalıcı sürümle aynıdır (ekranın sonraki yazımı bayat sürümle çakışmaz).
+        expect(res.body.data.version).toBe(after.client!.version);
+        // Erişim geri DÖNMEZ: giriş, pasifleşmeden önceki oturum, sıfırlama isteği ve eski sıfırlama bağı.
+        await login().expect(401);
+        for (const path of PROTECTED_READS()) await get(path, signed.body.token).expect(401);
+        emails.send.mockClear();
+        await server().post('/portal/forgot-password').send({ email }).expect(201, { success: true });
+        expect(emails.send).not.toHaveBeenCalled();
+        await server().post('/portal/reset-password').send({ token: RESET, password: NEW_PASSWORD }).expect(400);
+        expect((await snapshot()).account).toEqual(after.account);
+        // Tek denetim kaydı: ayrı kaynak etiketi, kişi ile; gizli değer taşımaz.
+        const rows = await disableAudits();
+        expect(rows).toHaveLength(1);
+        expect(rows[0].userId).toBe(partner);
+        expect(rows[0].metadata).toMatchObject({ portalAction: 'DISABLE', source: 'CLIENT_REACTIVATION', accountRevoked: true });
+        for (const secret of [PASSWORD, RESET, RESET_HASH, signed.body.token, email]) expect(JSON.stringify(rows)).not.toContain(secret);
+        // Aynı kiracıdaki başka müvekkil ve başka kiracı etkilenmez.
+        expect(await snapshot(otherClientId)).toMatchObject({ client: neighbourBefore.client, account: neighbourBefore.account });
+        for (const address of [otherEmail, foreignEmail]) await login(address, OTHER_PASSWORD).expect(201);
+      });
+
+      it('OLUMLU: sonrasında portal yalnız mevcut yetkili açma işlemiyle açılır (yetkisiz aktör açamaz)', async () => {
+        const signed = await login().expect(201);
+        await makeHistoricalPassive();
+        await reactivate(200);
+        const closed = await snapshot();
+        expect(closed.account?.isActive).toBe(false);
+        await office('post', '/portal/admin/create-user', ordinary, { clientId, email, password: NEW_PASSWORD }).expect(403);
+        expect((await snapshot()).account).toEqual(closed.account);
+        await office('post', '/portal/admin/create-user', partner, { clientId, email, password: NEW_PASSWORD }).expect(201);
+        const opened = await snapshot();
+        expect(opened.client?.hasPortalAccess).toBe(true);
+        expect(opened.account).toMatchObject({ isActive: true, tokenVersion: closed.account!.tokenVersion + 1 });
+        const fresh = await login(email, NEW_PASSWORD).expect(201);
+        await get('/portal/cases', fresh.body.token).expect(200);
+        // Pasifleşmeden önceki oturum ve eski parola yetkili açmadan sonra da geçersizdir.
+        await get('/portal/cases', signed.body.token).expect(401); await login(email, PASSWORD).expect(401);
+      });
+
+      it('KARŞI ÖRNEK: değişmeyen isActive:true yankısı açık hesaba dokunmaz, kapatma denetim kaydı yazmaz', async () => {
+        const signed = await login().expect(201);
+        const before = await snapshot();
+        await reactivate(200); // müvekkil zaten aktif: gerçek geçiş yok
+        const after = await snapshot();
+        expect(after.client).toEqual(before.client); expect(after.account).toEqual(before.account);
+        expect(await disableAudits()).toEqual([]);
+        await login().expect(201); await get('/portal/cases', signed.body.token).expect(200);
+      });
+
+      it('KARŞI ÖRNEK: hesabı olmayan tarihsel pasif müvekkilde hesap icat edilmez, kapatma denetim kaydı oluşmaz', async () => {
+        await db.client.update({ where: { id: clientId }, data: { portalUserId: null, hasPortalAccess: false } });
+        await db.clientPortalUser.delete({ where: { id: portalId } });
+        await makeHistoricalPassive();
+        await reactivate(200);
+        const after = await snapshot();
+        expect(after.account).toBeNull();
+        expect(after.client).toMatchObject({ isActive: true, hasPortalAccess: false, portalUserId: null });
+        expect(await disableAudits()).toEqual([]);
+        expect(await db.clientPortalUser.count({ where: { clientId } })).toBe(0);
+      });
+
+      it('KARŞI ÖRNEK: 4a yolunda zaten kapatılmış hesap yeniden etkinleştirmede ikinci kez kapatılmaz (sürüm artmaz, ikinci kayıt yok)', async () => {
+        await office('delete', `/clients/${clientId}`).expect(200);
+        const closed = await snapshot();
+        expect(closed.account?.isActive).toBe(false);
+        expect((await disableAudits()).map(row => (row.metadata as { source?: string }).source)).toEqual(['CLIENT_DEACTIVATION']);
+        await reactivate(200);
+        const after = await snapshot();
+        expect(after.client).toMatchObject({ isActive: true, hasPortalAccess: false });
+        expect(after.account).toEqual(closed.account);
+        expect((await disableAudits()).map(row => (row.metadata as { source?: string }).source)).toEqual(['CLIENT_DEACTIVATION']);
+      });
+
+      it('OLUMSUZ: kapatma denetim kaydı yazılamazsa yeniden etkinleştirme de geri alınır (tek işlem)', async () => {
+        await makeHistoricalPassive();
+        const before = await snapshot();
+        const original = audit.logInTransaction.bind(audit);
+        jest.spyOn(audit, 'logInTransaction').mockImplementation(async (tx: any, entry: any) => {
+          if (entry?.action === 'CLIENT_PORTAL_ACCESS_DISABLE') throw new Error('sentetik denetim yazım hatası');
+          return original(tx, entry);
+        });
+        await reactivate(500);
+        jest.restoreAllMocks();
+        expect(await snapshot()).toEqual(before);
+        expect(before.client?.isActive).toBe(false);
+        await login().expect(401);
+      });
+
+      it('OLUMSUZ: yaşam döngüsü yetkisi olmayan aktör yeniden etkinleştiremez (403); müvekkil ve hesap değişmez', async () => {
+        await makeHistoricalPassive();
+        const before = await snapshot();
+        await reactivate(403, ordinary);
+        expect(await snapshot()).toEqual(before);
+      });
+
+      /**
+       * İnceleme sonrası (P-03): bayrak ile hesap durumunun AYRIŞTIĞI iki tarihsel kayıt biçimi. Bu iki test bugünkü
+       * davranışı ÖLÇÜP sabitler (yeni kural koymaz): her iki biçimde de yeniden etkinleştirme sonunda bayrak kapalı,
+       * hesap kapalı ve tek `CLIENT_REACTIVATION` denetim kaydı vardır; erişim geri dönmez.
+       */
+      const followUpStatus = async () => (await db.client.findUniqueOrThrow({ where: { id: clientId }, select: { contactFollowUpStatus: true } })).contactFollowUpStatus;
+
+      it('KARIŞIK DURUM (bayrak açık + hesap kapalı): bayrak kapanır, kapalı hesaba dokunulmaz, tek denetim kaydı (accountRevoked:false)', async () => {
+        const signed = await login().expect(201);
+        await makeHistoricalPassive();
+        await db.clientPortalUser.update({ where: { id: portalId }, data: { isActive: false } });
+        const before = await snapshot();
+        expect(before.client).toMatchObject({ isActive: false, hasPortalAccess: true }); expect(before.account?.isActive).toBe(false);
+
+        const res = await reactivate(200);
+        const after = await snapshot();
+        expect(after.client).toMatchObject({ isActive: true, hasPortalAccess: false, portalUserId: portalId });
+        // Ölçülen sürüm artışı 3: güncelleme (+1) + bayrağın kapanması (+1) + işlem SONRASI iletişim takip görevi
+        // senkronu (+1; bu düzenekte müvekkilin telefonu yok, durum ACTIVE olur). Yanıt kalıcı son sürümü taşır.
+        expect(await followUpStatus()).toBe('ACTIVE');
+        expect(after.client!.version).toBe(before.client!.version + 3);
+        expect(res.body.data.version).toBe(after.client!.version);
+        // Zaten kapalı hesap satırı AYNEN kalır: belirteç sürümü artmaz, satırdaki eski sıfırlama bağı silinmez.
+        expect(after.account).toEqual(before.account);
+        expect(after.account?.resetToken).toBe(RESET_HASH);
+        const rows = await disableAudits();
+        expect(rows).toHaveLength(1);
+        expect(rows[0].userId).toBe(partner);
+        expect(rows[0].metadata).toMatchObject({ portalAction: 'DISABLE', source: 'CLIENT_REACTIVATION', accountRevoked: false });
+        // Erişim geri dönmez; satırda kalan eski sıfırlama bağı kapalı hesapta parolayı değiştirmez ve tüketilmez.
+        await login().expect(401);
+        for (const path of PROTECTED_READS()) await get(path, signed.body.token).expect(401);
+        emails.send.mockClear();
+        await server().post('/portal/forgot-password').send({ email }).expect(201, { success: true });
+        expect(emails.send).not.toHaveBeenCalled();
+        await server().post('/portal/reset-password').send({ token: RESET, password: NEW_PASSWORD }).expect(400);
+        expect((await snapshot()).account).toEqual(before.account);
+        await login(email, NEW_PASSWORD).expect(401);
+      });
+
+      it('KARIŞIK DURUM (bayrak kapalı + hesap açık): açık hesap kapanır, belirteç sürümü artar, bayrak kapalı kalır, tek denetim kaydı (accountRevoked:true)', async () => {
+        const signed = await login().expect(201);
+        await makeHistoricalPassive();
+        await db.client.update({ where: { id: clientId }, data: { hasPortalAccess: false } });
+        const before = await snapshot();
+        expect(before.client).toMatchObject({ isActive: false, hasPortalAccess: false }); expect(before.account?.isActive).toBe(true);
+
+        const res = await reactivate(200);
+        const after = await snapshot();
+        expect(after.client).toMatchObject({ isActive: true, hasPortalAccess: false, portalUserId: portalId });
+        // Bayrak zaten kapalı: yardımcı müvekkil sürümünü ARTIRMAZ. Ölçülen artış 2: güncelleme (+1) + işlem
+        // SONRASI iletişim takip görevi senkronu (+1; öteki karışık durumdan tam bir eksik).
+        expect(await followUpStatus()).toBe('ACTIVE');
+        expect(after.client!.version).toBe(before.client!.version + 2);
+        expect(res.body.data.version).toBe(after.client!.version);
+        expect(after.account).toEqual({ ...before.account, isActive: false, tokenVersion: before.account!.tokenVersion + 1, resetToken: null, resetTokenExp: null });
+        const rows = await disableAudits();
+        expect(rows).toHaveLength(1);
+        expect(rows[0].userId).toBe(partner);
+        expect(rows[0].metadata).toMatchObject({ portalAction: 'DISABLE', source: 'CLIENT_REACTIVATION', accountRevoked: true });
+        await login().expect(401);
+        for (const path of PROTECTED_READS()) await get(path, signed.body.token).expect(401);
+        await server().post('/portal/reset-password').send({ token: RESET, password: NEW_PASSWORD }).expect(400);
+        expect((await snapshot()).account).toEqual(after.account);
+      });
     });
   });
 
@@ -379,6 +550,93 @@ dbDescribe('F09 R03 PR-8 — pasif müvekkil okuma anı kapısı + ilk şifre as
       await db.caseLawyer.create({ data: { caseId: foreignCase.id, lawyerId: l.id } });
       const before = await snapshot(freshClientId);
       await create(MINIMAL, u.id).expect(404);
+      expect(await snapshot(freshClientId)).toEqual(before);
+    });
+  });
+
+  /**
+   * FINAL-R01 B06-a2 — maskeli e-posta portal hesabına yazılamaz (F08 R03 §3.17 "maskeli değer kaynağı ezemez" ilkesinin
+   * portal hesabı tablosuna uygulanması). Ölçülen kusur: büro müvekkil listesi e-postayı maskeli döndürür ("sy****@alan");
+   * "Portal Erişimi" penceresi alanı o değerle önden dolduruyor ve sunucu hiçbir denetim yapmadan giriş adresi olarak
+   * yazıyordu. Kural müvekkil güncellemesindekiyle AYNI: üç ya da daha çok ardışık yıldız. Genel e-posta biçim denetimi
+   * EKLENMEDİ (kapsam dışı).
+   */
+  describe('FINAL-R01 B06-a2 — maskeli e-posta portal hesabına yazılmaz', () => {
+    let freshClientId: string; let freshEmail: string;
+    const MINIMAL = 'Abc12345';
+    const MASKED_LIST = 'sy****@example.test'; // iç liste gösterimi (dört yıldız)
+    const MASKED_AUDIT = 's***@example.test'; // denetim gösterimi (üç yıldız)
+    beforeEach(async () => {
+      freshEmail = `${randomUUID()}@portal-pr8.test`;
+      freshClientId = (await db.client.create({ data: { tenantId: tenant, type: 'PERSON', name: 'Sentetik a2 yeni', displayName: 'Sentetik a2 yeni' } })).id;
+    });
+    const create = (address: unknown, who = partner, id = freshClientId, password = MINIMAL) => office('post', '/portal/admin/create-user', who, { clientId: id, email: address, password });
+    const expectMaskRejection = (body: any, masked: string) => {
+      expect(body).toMatchObject({ reasonCode: 'CLIENT_MASKED_VALUE_REJECTED', fields: ['email'] });
+      expect(JSON.stringify(body)).not.toContain(masked); // yanıt yalnız alan adını taşır, değeri taşımaz
+    };
+
+    it.each([['liste gösterimi (dört yıldız)', MASKED_LIST], ['denetim gösterimi (üç yıldız)', MASKED_AUDIT], ['yalnız yıldız', '****']])(
+      'OLUMSUZ: %s 400 ile reddedilir; hesap, erişim bayrağı, sürüm ve denetim kaydı oluşmaz', async (_label, masked) => {
+        const before = await snapshot(freshClientId);
+        const denied = await create(masked).expect(400);
+        expectMaskRejection(denied.body, masked);
+        const after = await snapshot(freshClientId);
+        expect(after).toEqual(before); expect(after.account).toBeNull();
+        expect(after.client).toMatchObject({ hasPortalAccess: false, portalUserId: null, version: 0 });
+        expect(await db.clientPortalUser.count({ where: { email: masked } })).toBe(0);
+      });
+
+    it('OLUMSUZ: büro listesinden OKUNAN maskeli e-posta ile kapalı hesap yeniden açılamaz; hesap kapalı, e-posta ve parola eski değerinde kalır', async () => {
+      // Pencerenin gerçek kaynağı: GET /clients satırı (e-posta maskeli gelir).
+      const list = await server().get('/clients').set('x-test-user-id', partner).expect(200);
+      const row = list.body.data.find((c: { id: string }) => c.id === clientId);
+      expect(row.email).toMatch(/\*{3,}/); expect(row.email).not.toBe(email);
+      await office('post', '/portal/admin/disable-user', partner, { clientId }).expect(201);
+      const before = await snapshot();
+      expect(before.account?.isActive).toBe(false);
+      const denied = await create(row.email, partner, clientId).expect(400);
+      expectMaskRejection(denied.body, row.email);
+      expect(await snapshot()).toEqual(before);
+      expect((await db.clientPortalUser.findUniqueOrThrow({ where: { clientId } })).email).toBe(email);
+      await login().expect(401);
+    });
+
+    it('OLUMLU: geçerli e-posta ile hesap açılır, adres aynen yazılır ve o adresle giriş yapılır', async () => {
+      await create(freshEmail).expect(201);
+      const state = await snapshot(freshClientId);
+      expect(state.account?.isActive).toBe(true); expect(state.client?.hasPortalAccess).toBe(true);
+      expect((await db.clientPortalUser.findUniqueOrThrow({ where: { clientId: freshClientId } })).email).toBe(freshEmail);
+      await login(freshEmail, MINIMAL).expect(201);
+    });
+
+    it('OLUMLU: kapalı hesap geçerli (maskesiz) e-posta ile yeniden açılır', async () => {
+      await office('post', '/portal/admin/disable-user', partner, { clientId }).expect(201);
+      await create(email, partner, clientId).expect(201);
+      expect((await snapshot()).account?.isActive).toBe(true);
+      await login(email, MINIMAL).expect(201);
+    });
+
+    it.each([['tek yıldız', 'a*b'], ['iki yıldız', 'a**b']])('KARŞI ÖRNEK: yerel kısmında %s bulunan adres maske sayılmaz (kalıp en az üç ardışık yıldız)', async (_label, local) => {
+      const address = `${local}.${randomUUID()}@portal-pr8.test`;
+      await create(address).expect(201);
+      expect((await db.clientPortalUser.findUniqueOrThrow({ where: { clientId: freshClientId } })).email).toBe(address);
+    });
+
+    it('yetki sırası korunur: yetkisiz aktör maskeli e-postayla da 403 görür (maske iletisini değil); başka kiracı 404', async () => {
+      const before = await snapshot(freshClientId);
+      const denied = await create(MASKED_LIST, ordinary).expect(403);
+      expect(denied.body.reasonCode).toBeUndefined();
+      await expect(portal.createPortalUser(freshClientId, MASKED_LIST, MINIMAL, foreign, { userId: partner })).rejects.toMatchObject({ status: 404 });
+      expect(await snapshot(freshClientId)).toEqual(before);
+    });
+
+    it('servis doğrudan çağrıldığında da kural geçerlidir (yetkisiz → 403, yetkili + maskeli → 400)', async () => {
+      const before = await snapshot(freshClientId);
+      await expect(portal.createPortalUser(freshClientId, MASKED_LIST, MINIMAL, tenant, { userId: ordinary })).rejects.toMatchObject({ status: 403 });
+      await expect(portal.createPortalUser(freshClientId, MASKED_LIST, MINIMAL, tenant, { userId: partner })).rejects.toMatchObject({
+        status: 400, response: { reasonCode: 'CLIENT_MASKED_VALUE_REJECTED', fields: ['email'] },
+      });
       expect(await snapshot(freshClientId)).toEqual(before);
     });
   });
