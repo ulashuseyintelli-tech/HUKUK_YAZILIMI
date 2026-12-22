@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { PrismaService } from "@/prisma/prisma.service";
 import { AuditService } from "../../audit/audit.service";
+import { OfficeApprovalService } from "../../office-approval/office-approval.service";
 import { StaffService } from "../../staff/staff.service";
 import { WorkScopePermissionService } from "../../work-scope-permission/work-scope-permission.service";
 import { TaskReviewDecisionValue, TaskStatus } from "../dto/task.dto";
@@ -111,7 +112,8 @@ describeDb("F04 — görev atama (tek kullanımlık PostgreSQL)", () => {
     const card = await db.staffMember.create({ data: { tenantId, userId: assigneeId, firstName: "F04", lastName: "Test", staffType: "DIGER" } });
     const { id } = await tasks.create(tenantId, actor, { title: "Ayrılış" });
     const staffDb = new PrismaClient(options);
-    const staff = new StaffService(staffDb as PrismaService, audit);
+    const staff = new StaffService(staffDb as PrismaService, audit, undefined,
+      new OfficeApprovalService(staffDb as PrismaService, audit));
     let removal!: Promise<unknown>;
     let finished = false;
     try {

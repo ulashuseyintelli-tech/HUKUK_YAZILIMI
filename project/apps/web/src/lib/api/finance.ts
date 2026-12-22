@@ -81,14 +81,6 @@ export const financeApi = {
   },
 
   // Expense Requests
-  async getExpenseRequests(params?: { status?: string; page?: number; limit?: number }) {
-    const query = new URLSearchParams();
-    if (params?.status) query.set("status", params.status);
-    if (params?.page) query.set("page", params.page.toString());
-    if (params?.limit) query.set("limit", params.limit.toString());
-    return apiClient.request<any>(`/expense-requests?${query}`);
-  },
-
   async approveExpenseRequest(id: string) {
     return apiClient.request<any>(`/expense-requests/${id}/approve`, {
       method: "POST",

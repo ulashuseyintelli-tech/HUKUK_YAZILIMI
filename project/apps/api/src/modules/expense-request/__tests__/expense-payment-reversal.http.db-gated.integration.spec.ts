@@ -168,7 +168,9 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     for (const key of ['expenseApplications', 'legalLedger', 'tasks'] as const) expect(after[key]).toEqual(before[key]);
     expect(dispatch).not.toHaveBeenCalled();
     await expect(active.cancel(tenantId, requestId, reason, actorId)).rejects.toMatchObject({ status: 400 });
-    await expect(active.delete(tenantId, requestId)).rejects.toMatchObject({ status: 400 });
+    // F06 R03 PR-3: silme ucu ve servis yöntemi kaldırıldı — rota yok (404), ters kayıtlı talep ve geçmişi durur.
+    expect((await http(app.getHttpServer()).delete(`/expense-requests/${requestId}`).set('x-test-user-id', actorId)).status).toBe(404);
+    expect(await db.expenseRequest.count({ where: { id: requestId } })).toBe(1); expect((await snapshot()).reversals).toEqual(after.reversals);
     const done = await options(); expect(done.body.payments[0]).toMatchObject({ eligible: false, completedAt: response.body.completedAt });
   });
   it('negative result 300 - 600 returns 409 with every financial record and success audit unchanged', async () => {
