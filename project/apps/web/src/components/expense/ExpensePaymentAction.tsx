@@ -39,12 +39,13 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
   const current = useRef(key); current.current = key;
   const pending = useRef(false);
   // Sonucu doğrulanmamış deneme: bellekteki kopya + (yazılabildiyse) sekme kaydı. Kapsam değişince yeni kapsamın kaydı okunur.
-  const attempt = useRef<{ key: string; value: StoredExpensePaymentAttempt | null }>({ key: '', value: null });
-  if (attempt.current.key !== key) attempt.current = { key, value: readStoredAttempt(attemptStorage(), scope) };
+  // `persisted: false` → sekme kaydına yazılamadı; anahtar yalnız bellekte, sayfa yenilenirse kaybolur (kullanıcıya söylenir).
+  const attempt = useRef<{ key: string; value: StoredExpensePaymentAttempt | null; persisted: boolean }>({ key: '', value: null, persisted: true });
+  if (attempt.current.key !== key) attempt.current = { key, value: readStoredAttempt(attemptStorage(), scope), persisted: true };
   const [opened, setOpened] = useState(false), [busy, setBusy] = useState(false);
   const [source, setSource] = useState<{ key: string; currency: string } | null>(null);
   const [history, setHistory] = useState<{ key: string; value: ExpensePaymentHistory | null } | null>(null);
-  const [unresolved, setUnresolved] = useState<{ key: string; startedAt: string; reconciliation: ExpensePaymentReconciliation | 'UNREAD' | null } | null>(null);
+  const [unresolved, setUnresolved] = useState<{ key: string; startedAt: string; persisted: boolean; reconciliation: ExpensePaymentReconciliation | 'UNREAD' | null } | null>(null);
   const [amount, setAmount] = useState(''), [date, setDate] = useState(''), [method, setMethod] = useState('BANK_TRANSFER');
   const [reference, setReference] = useState('');
   const [outcome, setOutcome] = useState<{ key: string; ok: boolean; message: string; email?: string; closed?: boolean } | null>(null);
@@ -52,7 +53,7 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
     pending.current = false; setOpened(false); setBusy(false); setSource(null); setHistory(null);
     setAmount(''); setDate(''); setReference(''); setOutcome(null);
     const stored = attempt.current.key === key ? attempt.current.value : null;
-    setUnresolved(stored ? { key, startedAt: stored.startedAt, reconciliation: null } : null);
+    setUnresolved(stored ? { key, startedAt: stored.startedAt, persisted: attempt.current.persisted, reconciliation: null } : null);
     return () => { current.current = ''; };
   }, [key]);
   // LAWYER_PAID: sunucu ödemeyi 409 ile reddeder (F07 R03 PR-1 §3.3); reddedilecek eylem sunulmaz.
@@ -78,12 +79,14 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
     if (current.current !== key) return value;
     setHistory({ key, value });
     const stored = attempt.current.key === key ? attempt.current.value : null;
-    setUnresolved(stored ? { key, startedAt: stored.startedAt, reconciliation: value ? reconcileExpensePaymentAttempt(stored, value.payments) : 'UNREAD' } : null);
+    setUnresolved(stored ? { key, startedAt: stored.startedAt, persisted: attempt.current.persisted, reconciliation: value ? reconcileExpensePaymentAttempt(stored, value.payments) : 'UNREAD' } : null);
     return value;
   };
   const setAttempt = (value: StoredExpensePaymentAttempt | null) => {
-    attempt.current = { key, value };
-    if (value) writeStoredAttempt(attemptStorage(), value); else clearStoredAttempt(attemptStorage(), scope);
+    // Yazım başarısızsa (kayıt alanı kapalı / dolu) istek yine gider: anahtar bellekte kalır ve sınır uyarı satırında söylenir.
+    const persisted = value ? writeStoredAttempt(attemptStorage(), value) : true;
+    if (!value) clearStoredAttempt(attemptStorage(), scope);
+    attempt.current = { key, value, persisted };
   };
   const open = async () => {
     if (pending.current) return;
@@ -134,7 +137,9 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
         });
       } catch (error) {
         if (current.current !== key) return;
-        const failure = describeExpensePaymentFailure(error);
+        // Yalnız İLK gönderimin reddi kesindir. Aynı anahtarla yinelemenin reddi ilk isteğin yazmadığını kanıtlamaz:
+        // deneme ve anahtarı korunur (kapanış: doğrulanmış başarı ya da "Denemeyi bırak").
+        const failure = describeExpensePaymentFailure(error, decision.kind === 'REUSE');
         if (failure.kind === 'REJECTED') { setAttempt(null); setUnresolved(null); }
         setOutcome({ key, ok: false, message: failure.message });
         await readBack(); // salt okuma; POST yinelenmez
@@ -170,6 +175,9 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
       {opened
         ? ' Aynı içeriği girip onaylarsanız istek aynı işlem anahtarıyla yinelenir; ödeme ikinci kez yazılmaz.'
         : ' Ayrıntı için "Ödeme kaydet" ile ekranı açın.'}
+      {openAttempt.persisted
+        ? ' Bu deneme kaydı yalnız bu sekmede tutulur; sekmeyi kapatmadan ya da talebi başka sekmede açmadan önce önceki ödemeleri kontrol edin.'
+        : ' Bu deneme tarayıcı kaydına yazılamadı; işlem anahtarı yalnız bu sayfada duruyor. Sonuç doğrulanana kadar sayfayı yenilemeyin ve sekmeyi kapatmayın; önceki ödemeleri kontrol edin.'}
     </p>}
     {opened && currency && !closed && <div>
       <p>Talep para birimi: {currency}. Mevcut ve aynı para biriminde avans hesabı gerekir.</p>

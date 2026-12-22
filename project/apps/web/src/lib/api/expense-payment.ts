@@ -42,7 +42,7 @@ export interface ExpensePaymentResult {
 }
 
 export interface ExpensePaymentFailure {
-  readonly kind: 'REJECTED' | 'UNKNOWN';
+  readonly kind: 'REJECTED' | 'RESEND_REJECTED' | 'UNKNOWN';
   readonly code?: string;
   readonly message: string;
 }
@@ -118,9 +118,22 @@ export const EXPENSE_PAYMENT_REJECTION_TEXT: Readonly<Record<string, string>> = 
 const UNKNOWN_RESULT = 'Ödeme isteğinin sonucu alınamadı; ödeme kaydedilmiş olabilir. Otomatik tekrar yapılmadı.';
 const REJECTED_FALLBACK = 'Ödeme kaydedilmedi.';
 
-/** Başarısız ödeme isteğini kesin ret / bilinmeyen sonuç olarak ayırır ve gösterilecek metni seçer. */
-export function describeExpensePaymentFailure(error: unknown): ExpensePaymentFailure {
-  if (classifyExpensePaymentFailure(error) === 'UNKNOWN') return { kind: 'UNKNOWN', message: UNKNOWN_RESULT };
+/**
+ * Başarısız ödeme isteğini kesin ret / yinelemenin reddi / bilinmeyen sonuç olarak ayırır ve gösterilecek metni seçer.
+ * `resend`: istek, sonucu bilinmeyen bir denemenin AYNI anahtarla yinelemesiydi. O durumda "Ödeme kaydedilmedi" DENMEZ:
+ * ret yalnız yinelemeye aittir, ilk isteğin sonucu bilinmez.
+ */
+export function describeExpensePaymentFailure(error: unknown, resend = false): ExpensePaymentFailure {
+  const kind = classifyExpensePaymentFailure(error, resend);
+  if (kind === 'UNKNOWN') return { kind: 'UNKNOWN', message: UNKNOWN_RESULT };
+  if (kind === 'RESEND_REJECTED') {
+    const code = toActionError(error, REJECTED_FALLBACK).code;
+    const status = (error as { status: number }).status;
+    return {
+      kind, ...(code ? { code } : {}),
+      message: `Bu yineleme reddedildi (${code ?? `HTTP ${status}`}); ilk denemenin sonucu hâlâ bilinmiyor. Deneme ve işlem anahtarı korundu, otomatik tekrar yapılmadı. Önceki ödemeleri kontrol edin; gerekirse oturumu yenileyip aynı içeriği yeniden onaylayın.`,
+    };
+  }
   const surface = toActionError(error, REJECTED_FALLBACK);
   const mapped = surface.code ? EXPENSE_PAYMENT_REJECTION_TEXT[surface.code] : undefined;
   return { kind: 'REJECTED', ...(surface.code ? { code: surface.code } : {}), message: mapped ?? surface.message };

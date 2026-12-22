@@ -6,7 +6,8 @@
  * tutardaki iki ayrı meşru ödeme aynı anahtarı paylaşıyor, sunucu ikincisini "tekrar" sayıp yazmıyordu.
  *
  * KURAL:
- * - Deneme, POST'tan ÖNCE kalıcı kayda yazılır; doğrulanmış başarıda ya da kesin rette silinir; sonucu bilinmeyen hatada kalır.
+ * - Deneme, POST'tan ÖNCE kalıcı kayda yazılır; doğrulanmış başarıda ya da İLK gönderimin kesin reddinde silinir; sonucu
+ *   bilinmeyen hatada kalır. Aynı anahtarla YİNELEMENİN reddi denemeyi kapatmaz (ilk isteğin sonucu hâlâ bilinmiyor).
  * - Saklama adı kapsamın (büro, kullanıcı, dosya, talep) özetidir: başka kapsam aynı kaydı okuyamaz.
  * - Kayda HAM tutar, tarih, yöntem, referans, açıklama ya da erişim bilgisi YAZILMAZ. Yazılanlar: işlem anahtarı, kapsam özeti,
  *   içerik özeti (SHA-256; işlem anahtarı ve kapsamla tuzlanır), deneme öncesi ödeme kimlikleri ve denemenin başlangıç zamanı.
@@ -254,12 +255,18 @@ export function reconcileExpensePaymentAttempt(attempt: StoredExpensePaymentAtte
   return 'NO_MATCH';
 }
 
+export type ExpensePaymentFailureKind = 'REJECTED' | 'RESEND_REJECTED' | 'UNKNOWN';
+
 /**
  * Başarısız ödeme isteğinin sonucu kesin mi?
- * - `REJECTED`: sunucu 4xx ile yanıt verdi (408 hariç) → ödeme YAZILMADI; deneme kapanır.
+ * - `REJECTED`: İLK gönderim (bu anahtarla daha önce istek gitmedi) 4xx aldı (408 hariç) → ödeme YAZILMADI; deneme kapanır.
+ * - `RESEND_REJECTED`: sonucu bilinmeyen denemenin AYNI anahtarla yinelemesi (`resend`) 4xx aldı. Bu yalnız YİNELEMENİN
+ *   yazmadığını gösterir; ilk isteğin yazıp yazmadığını göstermez (401 / 403 / 404 / 429 işleyiciden önce, bazı 409'lar sunucunun
+ *   tekrar bakışından önce döner). Deneme ve anahtarı KORUNUR; kapanış yalnız doğrulanmış başarı ya da kullanıcının bırakmasıdır.
  * - `UNKNOWN`: yanıt yok, 408 ya da 5xx → ödeme yazılmış OLABİLİR; deneme ve anahtarı korunur.
  */
-export function classifyExpensePaymentFailure(error: unknown): 'REJECTED' | 'UNKNOWN' {
+export function classifyExpensePaymentFailure(error: unknown, resend = false): ExpensePaymentFailureKind {
   const status = error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
-  return typeof status === 'number' && status >= 400 && status < 500 && status !== 408 ? 'REJECTED' : 'UNKNOWN';
+  if (!(typeof status === 'number' && status >= 400 && status < 500 && status !== 408)) return 'UNKNOWN';
+  return resend ? 'RESEND_REJECTED' : 'REJECTED';
 }
