@@ -338,7 +338,9 @@ export class ClientOffsetService {
     if (pre) return this.replayOrConflict(pre, { tenantId, dto, amount, kind: 'APPLY', reversesOffsetId: null });
 
     // Leg sahipliği + same tenant/client/currency (cross-tenant/client/currency YASAK). previewOffset ile ORTAK.
-    const er = await this.validateLegs(this.prisma, tenantId, dto);
+    // Kilit ÖNCESİ yalnız erken rettir (geçersiz istek kilit almadan düşer); karar verisi DEĞİLDİR — aşağıda ortak
+    // kilit altında yeniden okunur.
+    await this.validateLegs(this.prisma, tenantId, dto);
 
     const created = await this.prisma.$transaction(async (tx) => {
       // B4+B10: yetkili kontrol (kilit + VIEWER reddi + office-admin) tx başında, ilk yazmadan ÖNCE.
@@ -357,6 +359,12 @@ export class ClientOffsetService {
       if (dup) return this.replayOrConflict(dup, { tenantId, dto, amount, kind: 'APPLY', reversesOffsetId: null });
 
       // RE-VALIDATE (lock altında; bayat-approval reddi). computeOutstanding offset terimlerini içerir. previewOffset ile ORTAK.
+      // Masraf ayağı (durum + toplam + ödenen) ortak kilit ALTINDA yeniden okunur: ödeme ve iptal aynı kilidi tutarak
+      // yazar (ExpenseRequestService.findRemainingLockedRequest), bu yüzden kilit öncesi okunan satır bayat olabilir.
+      // Bayat satırla hesap, ödenmiş talebe ikinci kez mahsup (kalan < 0) ya da iptal edilmiş talebe mahsup yazardı.
+      // Talep satırı burada KİLİTLENMEZ (yalnız okunur): ortak kilit → satır sırası ödeme/iptal tarafındadır; burada
+      // satır kilidi almak ters sırayı kurar.
+      const er = await this.validateLegs(tx, tenantId, dto);
       const { payableAvailable, expenseUnpaid, max } = await this.computeAvailability(tx, tenantId, dto, er);
       if (amount.gt(max)) {
         throw new BadRequestException({

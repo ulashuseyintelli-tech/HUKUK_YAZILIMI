@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { Currency, Prisma, PrismaClient } from '@prisma/client';
 
 /**
  * F07 R03 PR-1 — ödeme / iptal / mahsup / iade "tek kalan" testlerinin ortak sentetik dünyası (tek kullanımlık PostgreSQL).
@@ -26,12 +26,18 @@ export interface RemainingWorld {
   caseClientId: string;
   expenseRequestId: string;
   suffix: string;
+  /** Dünyanın para birimi (dosya, avans hesabı, masraf talebi, tahsilat ve dağıtım). Verilmezse TRY. */
+  currency?: Currency;
 }
+
+/** Dünyanın para birimi; eski çağıranlar için varsayılan TRY. */
+const currencyOf = (w: Pick<RemainingWorld, 'currency'>): Currency => w.currency ?? 'TRY';
 
 export async function createRemainingWorld(
   db: PrismaClient,
-  options: { total?: string | number; status?: string; payable?: string | number } = {},
+  options: { total?: string | number; status?: string; payable?: string | number; currency?: Currency } = {},
 ): Promise<RemainingWorld> {
+  const currency: Currency = options.currency ?? 'TRY';
   const suffix = randomUUID().slice(0, 12);
   const tenantId = `f07p1-${suffix}`;
   const foreignTenantId = `${tenantId}-foreign`;
@@ -42,16 +48,16 @@ export async function createRemainingWorld(
   const foreignAdminId = await mkUser(foreignTenantId, 'foreign');
   await db.lawyer.create({ data: { tenantId, name: 'Synthetic', surname: 'Partner', lawyerRank: 'PARTNER', userId: adminId } });
   const clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Client' } })).id;
-  const caseId = (await db.case.create({ data: { tenantId, type: 'GENERAL_EXECUTION', fileNumber: `F07P1-${suffix}`, clientId, currency: 'TRY' } })).id;
+  const caseId = (await db.case.create({ data: { tenantId, type: 'GENERAL_EXECUTION', fileNumber: `F07P1-${suffix}`, clientId, currency } })).id;
   const caseClientId = (await db.caseClient.create({ data: { caseId, clientId, role: 'ALACAKLI' } })).id;
-  await db.caseBalance.create({ data: { tenantId, caseId, balance: 0, currency: 'TRY' } });
+  await db.caseBalance.create({ data: { tenantId, caseId, balance: 0, currency } });
   const expenseRequestId = (await db.expenseRequest.create({
     data: {
-      tenantId, caseId, clientId, createdById: adminId, totalAmount: D(options.total ?? 1000), paidTotal: D(0), currency: 'TRY',
+      tenantId, caseId, clientId, createdById: adminId, totalAmount: D(options.total ?? 1000), paidTotal: D(0), currency,
       status: (options.status ?? 'SENT') as never, expenseApprovalStatus: 'APPROVED',
     },
   })).id;
-  const world: RemainingWorld = { tenantId, foreignTenantId, adminId, foreignAdminId, clientId, caseId, caseClientId, expenseRequestId, suffix };
+  const world: RemainingWorld = { tenantId, foreignTenantId, adminId, foreignAdminId, clientId, caseId, caseClientId, expenseRequestId, suffix, currency };
   await seedPostedDisposition(db, world, [{ type: 'CLIENT_PAYABLE', amount: options.payable ?? 5000 }]);
   return world;
 }
@@ -66,7 +72,7 @@ type LineSeed = { type: 'CLIENT_PAYABLE' | 'FIRM_EXPENSE_REIMBURSEMENT' | 'CLIEN
 async function seedCollection(db: PrismaClient, w: RemainingWorld, amount: Prisma.Decimal): Promise<string> {
   return (await db.collection.create({
     data: {
-      tenantId: w.tenantId, caseId: w.caseId, idempotencyKey: `f07p1-col-${randomUUID()}`, amount, currency: 'TRY', type: 'TAHSILAT',
+      tenantId: w.tenantId, caseId: w.caseId, idempotencyKey: `f07p1-col-${randomUUID()}`, amount, currency: currencyOf(w), type: 'TAHSILAT',
       channel: 'BANKA', sourceType: 'MANUAL', status: 'CONFIRMED', confirmedAt: new Date(), date: new Date(), createdById: w.adminId,
     } as never,
   })).id;
@@ -79,7 +85,7 @@ export async function seedPostedDisposition(db: PrismaClient, w: RemainingWorld,
   const dispositionId = (await db.collectionDisposition.create({
     data: {
       tenantId: w.tenantId, caseId: w.caseId, collectionId, caseClientId: w.caseClientId, beneficiaryScope: 'SINGLE_CASE_CLIENT',
-      status: 'POSTED', totalAmount: total, currency: 'TRY', createdById: w.adminId, postedById: w.adminId, postedAt: new Date(),
+      status: 'POSTED', totalAmount: total, currency: currencyOf(w), createdById: w.adminId, postedById: w.adminId, postedAt: new Date(),
     } as never,
   })).id;
   const lineIds: string[] = [];
@@ -102,7 +108,7 @@ export async function seedPostedReimbursement(db: PrismaClient, w: RemainingWorl
   const { dispositionId, lineIds } = await seedPostedDisposition(db, w, [{ type: 'FIRM_EXPENSE_REIMBURSEMENT', amount }]);
   const base = {
     tenantId: w.tenantId, caseId: w.caseId, expenseRequestId: w.expenseRequestId, collectionDispositionId: dispositionId,
-    collectionDispositionLineId: lineIds[0], amount: D(amount), currency: 'TRY', reimbursementScope: 'FIRM_FRONTED' as const, createdById: w.adminId,
+    collectionDispositionLineId: lineIds[0], amount: D(amount), currency: currencyOf(w), reimbursementScope: 'FIRM_FRONTED' as const, createdById: w.adminId,
   };
   const application = await db.collectionDispositionExpenseApplication.create({ data: { ...base, kind: 'APPLY' } });
   return {
@@ -126,7 +132,7 @@ export async function seedApprovedReimbursement(db: PrismaClient, w: RemainingWo
   return (await db.collectionDisposition.create({
     data: {
       tenantId: w.tenantId, caseId: w.caseId, collectionId, beneficiaryScope: 'SINGLE_CASE_CLIENT', caseClientId: w.caseClientId,
-      status: 'DISTRIBUTION_APPROVED', totalAmount: D(amount), currency: 'TRY', approvalRequestId: approval.id, approvedById: w.adminId,
+      status: 'DISTRIBUTION_APPROVED', totalAmount: D(amount), currency: currencyOf(w), approvalRequestId: approval.id, approvedById: w.adminId,
       lines: { create: [{ type: 'CLIENT_EXPENSE_REIMBURSEMENT', amount: D(amount), expenseRequestId: w.expenseRequestId, caseClientId: w.caseClientId }] },
     } as never,
   })).id;
@@ -134,7 +140,7 @@ export async function seedApprovedReimbursement(db: PrismaClient, w: RemainingWo
 
 export function offsetDto(w: RemainingWorld, amount: string | number, key: string) {
   return {
-    clientId: w.clientId, currency: 'TRY', payableCaseId: w.caseId, payableCaseClientId: w.caseClientId,
+    clientId: w.clientId, currency: currencyOf(w), payableCaseId: w.caseId, payableCaseClientId: w.caseClientId,
     expenseCaseId: w.caseId, expenseRequestId: w.expenseRequestId, amount: String(amount), idempotencyKey: `${key}-${w.suffix}`,
   };
 }
