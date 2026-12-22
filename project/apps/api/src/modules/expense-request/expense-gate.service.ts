@@ -204,7 +204,8 @@ export class ExpenseGateService {
     }
 
     // Toplam talebin PARA BİRİMİYLE tutulur: dövizli talep "TL" diye yazılmaz, farklı para birimleri tek sayıda toplanmaz.
-    const currencies = [...totals.keys()].sort((a, b) => (a === 'TRY' ? -1 : b === 'TRY' ? 1 : a.localeCompare(b)));
+    // Sıra çalışma ortamının yerel ayarına bağlı değildir: kodlar büyük harfli ISO kodudur, düz karşılaştırma yeter.
+    const currencies = [...totals.keys()].sort((a, b) => (a === 'TRY' ? -1 : b === 'TRY' ? 1 : a < b ? -1 : a > b ? 1 : 0));
     // Yalnız TRY (ya da hiç) bloklayan talep: yanıt eski biçimiyle BİREBİR aynıdır (para birimi alanı eklenmez).
     const onlyTry = currencies.every((currency) => currency === 'TRY');
 

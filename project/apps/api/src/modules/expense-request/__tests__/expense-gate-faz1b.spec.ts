@@ -157,6 +157,35 @@ describe('ExpenseGateService — kapı iletisi ve toplamı para birimiyle (nihai
       .toBe('Masraf ödenmeden UYAP işlemi yapılamaz. Bekleyen: 1431.10 TL + 40.00 EUR + 100.00 USD');
   });
 
+  // İnceleme F-7: para birimi sırası çalışma ortamının yerel ayarına bağlı OLMAMALI. Yerel ayar karşılaştırması ters
+  // sıra verse de (başka bir ortamı temsilen) çıktı sırası aynıdır: TRY önce, sonra kod sırası (düz karşılaştırma).
+  it('para birimi sırası yerel ayardan bağımsızdır: yerel karşılaştırma ters sonuç verse de sıra TRY, sonra kod sırasıdır', async () => {
+    const candidates = [
+      inCurrency('er-usd', 100, 0, 'USD'), inCurrency('er-gbp', 7, 0, 'GBP'), inCurrency('er-try', 1000, 0, 'TRY'),
+      inCurrency('er-chf', 5, 0, 'CHF'), inCurrency('er-eur', 40, 0, 'EUR'),
+    ];
+    const expectedOrder = ['TRY', 'CHF', 'EUR', 'GBP', 'USD'];
+    const expectedMessage = '5 adet ödenmemiş masraf talebi var. Toplam: 1000.00 TL + 5.00 CHF + 40.00 EUR + 7.00 GBP + 100.00 USD';
+
+    const plain = await makeService({ candidates }).checkGate('case1', 't1');
+    expect(plain.totalPendingByCurrency?.map((total) => total.currency)).toEqual(expectedOrder);
+    expect(plain.message).toBe(expectedMessage);
+
+    const original = String.prototype.localeCompare;
+    const reversed = jest.spyOn(String.prototype, 'localeCompare').mockImplementation(function (this: string, that: string) {
+      return -original.call(this, that);
+    });
+    try {
+      const gate = await makeService({ candidates }).checkGate('case1', 't1');
+      expect(gate.totalPendingByCurrency?.map((total) => total.currency)).toEqual(expectedOrder);
+      expect(gate.message).toBe(expectedMessage);
+      expect((await makeService({ candidates }).getGateSummary('case1', 't1')).message)
+        .toBe('Masraf ödenmeden UYAP işlemi yapılamaz. Bekleyen: 1000.00 TL + 5.00 CHF + 40.00 EUR + 7.00 GBP + 100.00 USD');
+    } finally {
+      reversed.mockRestore();
+    }
+  });
+
   it('kilit kararı para biriminden etkilenmez: bayrak kapalıyken her aday, bayrak açıkken yalnız ortak kalanı pozitif olan bloklar', async () => {
     const candidates = [inCurrency('er-usd', 100, 0, 'USD'), inCurrency('er-try', 1000, 0, 'TRY')];
     const remaining = { 'er-usd': D(0), 'er-try': D(700) };
