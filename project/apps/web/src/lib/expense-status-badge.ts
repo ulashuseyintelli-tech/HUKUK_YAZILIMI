@@ -68,7 +68,7 @@ export interface ExpenseLastEmailAttempt {
   at: string;
   reasonCode?: string;
   message?: string;
-  requiredInfo?: string;
+  requiredInfo?: readonly string[];
 }
 
 const dateText = (value: string | null | undefined): string => {

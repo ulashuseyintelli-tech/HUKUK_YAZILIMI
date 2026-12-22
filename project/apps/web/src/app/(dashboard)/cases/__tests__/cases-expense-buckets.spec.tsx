@@ -45,6 +45,9 @@ let bucketCalls: string[] = [];
 function applyDefaults(buckets: () => Promise<unknown>) {
   mocked.getLawyers.mockResolvedValue([]);
   mocked.getCases.mockResolvedValue({ data: CASES, meta: { total: CASES.length, totalPages: 1 } });
+  applyBuckets(buckets);
+}
+function applyBuckets(buckets: () => Promise<unknown>) {
   mocked.get.mockImplementation((url: string) => {
     const u = String(url);
     if (u.startsWith('/expense-requests/case-buckets')) { bucketCalls.push(u); return buckets(); }
@@ -135,5 +138,76 @@ describe('kova okuması düşerse eksik veri "talep yok" sayılmaz', () => {
     render(<CasesPage />);
     await showExpenseChips();
     expect(await screen.findByTestId('expense-buckets-fallback-notice')).toBeTruthy();
+  });
+});
+
+/** Etkin çipler: sayaç rozeti etkin çipte farklı sınıf taşır (components/ui/QuickFilterChip). */
+const EXPENSE_CHIP_LABELS = ['Masraf Bekleniyor', 'Masraf Talebi Gönderildi', 'Masraf Süresi Geçti', 'Masraf Alındı'];
+const activeExpenseChips = () => EXPENSE_CHIP_LABELS.filter((label) => chip(label).querySelector('span + span')?.className.includes('bg-white/20'));
+
+describe('masraf çipleri tek seçimlidir: listelenen küme her zaman etkin çipin kümesidir', () => {
+  /**
+   * Kusur (ölçüldü): süzgeç tek değerli alandan okunur, ama iki masraf çipi aynı anda etkin kalabiliyordu. İkinci çip
+   * değeri eziyor, kapatılınca süzgeç "tümü"ne dönüyor, ilk çip ise etkin görünmeye devam ediyordu (sayaç 2, liste 5 dosya).
+   */
+  it('ikinci masraf çipi birincinin yerini alır; kapatılınca etkin masraf çipi kalmaz ve liste geri gelir', async () => {
+    applyDefaults(() => Promise.resolve({ data: BUCKETS }));
+    render(<CasesPage />);
+    await showExpenseChips();
+    await waitFor(() => expect(chipCount('Masraf Süresi Geçti')).toBe('2'));
+
+    fireEvent.click(chip('Masraf Süresi Geçti'));
+    await waitFor(() => expect(shownFiles()).toEqual(['SENT-A/1', 'SENT-B/1']));
+    expect(activeExpenseChips()).toEqual(['Masraf Süresi Geçti']);
+
+    fireEvent.click(chip('Masraf Bekleniyor'));
+    await waitFor(() => expect(shownFiles()).toEqual(['SENT-A/1']));
+    expect(activeExpenseChips()).toEqual(['Masraf Bekleniyor']);
+
+    fireEvent.click(chip('Masraf Bekleniyor'));
+    await waitFor(() => expect(shownFiles()).toHaveLength(5));
+    expect(activeExpenseChips()).toEqual([]);
+  });
+
+  it('yerini bırakan çip yeniden seçilebilir: liste yine onun kümesidir', async () => {
+    applyDefaults(() => Promise.resolve({ data: BUCKETS }));
+    render(<CasesPage />);
+    await showExpenseChips();
+    await waitFor(() => expect(chipCount('Masraf Süresi Geçti')).toBe('2'));
+    fireEvent.click(chip('Masraf Süresi Geçti'));
+    fireEvent.click(chip('Masraf Alındı'));
+    await waitFor(() => expect(shownFiles()).toEqual(['SENT-D/1']));
+    fireEvent.click(chip('Masraf Süresi Geçti'));
+    await waitFor(() => expect(shownFiles()).toEqual(['SENT-A/1', 'SENT-B/1']));
+    expect(activeExpenseChips()).toEqual(['Masraf Süresi Geçti']);
+  });
+});
+
+describe('liste yeniden yüklenince önceki listenin kova haritası yeni dosyalara uygulanmaz', () => {
+  /**
+   * Kusur (ölçüldü): yeni dosyalar geldiğinde, kova yanıtı dönene kadar ÖNCEKİ listenin haritası duruyordu; haritada
+   * olmayan yeni dosya "talebi yok" sayılıyor, sayaçlar 0 yazıyordu. Kural: yanıt gelene kadar son talep durumu kullanılır.
+   */
+  it('yanıt beklenirken sayaç son talep durumundan hesaplanır; yanıt gelince bütün taleplerden', async () => {
+    applyDefaults(() => Promise.resolve({ data: BUCKETS }));
+    render(<CasesPage />);
+    await showExpenseChips();
+    await waitFor(() => expect(chipCount('Masraf Süresi Geçti')).toBe('2'));
+
+    const NEXT = [aCase('F', 'OVERDUE'), aCase('G')];
+    let release: (value: unknown) => void = () => undefined;
+    mocked.getCases.mockResolvedValue({ data: NEXT, meta: { total: NEXT.length, totalPages: 1 } });
+    applyBuckets(() => new Promise((resolve) => { release = resolve; }));
+    fireEvent.click(screen.getByTitle('Yenile'));
+
+    await screen.findByText('SENT-F/1');
+    await waitFor(() => expect(bucketCalls).toHaveLength(2));
+    expect(chipCount('Masraf Süresi Geçti')).toBe('1');
+    expect(chipCount('Masraf Bekleniyor')).toBe('0');
+    expect(screen.queryByTestId('expense-buckets-fallback-notice')).toBeNull();
+
+    release({ data: [{ caseId: 'case-F', statuses: ['OVERDUE', 'PENDING'] }] });
+    await waitFor(() => expect(chipCount('Masraf Bekleniyor')).toBe('1'));
+    expect(chipCount('Masraf Süresi Geçti')).toBe('1');
   });
 });

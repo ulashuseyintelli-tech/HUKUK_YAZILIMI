@@ -889,6 +889,8 @@ export default function CasesPage() {
       setExpenseBuckets({ byCaseId: null, failed: false });
       return;
     }
+    // Önceki listenin haritası yeni dosyalara uygulanmaz: yanıt gelene kadar dosyanın son talep durumu kullanılır.
+    setExpenseBuckets((prev) => (prev.byCaseId === null ? prev : { byCaseId: null, failed: false }));
     readCaseExpenseBuckets((url) => api.get(url), cases.map((c) => c.id)).then((byCaseId) => {
       if (token !== expenseBucketsTokenRef.current) return;
       setExpenseBuckets({ byCaseId, failed: byCaseId === null });
@@ -1027,6 +1029,12 @@ export default function CasesPage() {
             (newFilters[filterDef.filterKey] as string) = filterDef.filterValue;
           }
           setFilters(newFilters);
+        }
+        // Masraf süzgeci tek değerlidir: masraf çipleri tek seçimlidir. Yenisi etkinleşince diğeri etkinlikten çıkar;
+        // böylece etkin çipin sayacı ile listelenen dosya kümesi aynı kalır.
+        if (filterDef.filterKey === 'expenseRequestStatus') {
+          const others = prev.filter(id => allQuickFilters.find(f => f.id === id)?.filterKey !== 'expenseRequestStatus');
+          return [...others, filterId];
         }
         return [...prev, filterId];
       }
