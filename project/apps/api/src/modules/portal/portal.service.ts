@@ -1361,15 +1361,42 @@ export class PortalService {
   // ==================== MESAJLAŞMA ====================
 
   /**
-   * Mesajları getir (müvekkil için)
+   * F09 R03 PR-7 (tercih 12): yazışmanın (kiracı + müvekkil) bir sayfası. EN YENİ `limit` kayıt seçilir ve sayfa
+   * artan (eski → yeni) sırada döner; `before` (mesaj kimliği) verilirse o mesajdan ESKİ kayıtlar okunur.
+   *  - İmleç satırı kiracı + müvekkil süzgeciyle çözülür; başka müvekkilin / kiracının kimliği "bulunamadı"dan
+   *    ayırt edilemez (Prisma `cursor` seçeneği imleci `where` dışında çözdüğü için KULLANILMAZ).
+   *  - Sıra (createdAt, id): aynı milisaniyedeki mesajlar sayfa sınırında ne kaybolur ne yinelenir.
+   *  - Salt okuma: okundu yalnız alıcının o mesajı açmasıdır (4d); listeleme hiçbir şey yazmaz.
    */
-  async getMessages(clientId: string, tenantId: string, limit: number = 50) {
-    return this.prisma.portalMessage.findMany({
-      where: { clientId, tenantId },
-      orderBy: { createdAt: "asc" },
+  private async listConversationPage<S extends Prisma.PortalMessageSelect>(
+    clientId: string, tenantId: string, limit: number, before: unknown, select: S,
+  ) {
+    let older: Prisma.PortalMessageWhereInput = {};
+    if (before !== undefined) {
+      if (typeof before !== "string" || !before.trim() || before.length > 200) {
+        throw new BadRequestException("Geçersiz mesaj referansı");
+      }
+      const cursor = await this.prisma.portalMessage.findFirst({
+        where: { id: before, clientId, tenantId },
+        select: { id: true, createdAt: true },
+      });
+      if (!cursor) throw new NotFoundException("Mesaj bulunamadı");
+      older = { OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] };
+    }
+    const newestFirst = await this.prisma.portalMessage.findMany({
+      where: { clientId, tenantId, ...older },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit,
-      select: PORTAL_MESSAGE_CLIENT_SELECT,
+      select,
     });
+    return newestFirst.reverse();
+  }
+
+  /**
+   * Mesajları getir (müvekkil için) — en yeni sayfa; eski mesajlar `before` ile sayfalanır (F09 R03 PR-7).
+   */
+  async getMessages(clientId: string, tenantId: string, limit: number = 50, before?: unknown) {
+    return this.listConversationPage(clientId, tenantId, limit, before, PORTAL_MESSAGE_CLIENT_SELECT);
   }
 
   /**
@@ -1561,9 +1588,9 @@ export class PortalService {
   }
 
   /**
-   * Müvekkil mesajlarını getir (büro için)
+   * Müvekkil mesajlarını getir (büro için) — en yeni sayfa; eski mesajlar `before` ile sayfalanır (F09 R03 PR-7).
    */
-  async getClientMessages(clientId: string, tenantId: string, limit: number = 50) {
+  async getClientMessages(clientId: string, tenantId: string, limit: number = 50, before?: unknown) {
     // Müvekkil kontrolü — F09 R03 PR-6: yanıta yalnız müvekkil referansı + görünen ad çıkar (kimlik, adres, iç not yok).
     const client = await this.prisma.client.findFirst({
       where: { id: clientId, tenantId },
@@ -1575,12 +1602,7 @@ export class PortalService {
     }
 
     // Mesajları getir
-    const messages = await this.prisma.portalMessage.findMany({
-      where: { clientId, tenantId },
-      orderBy: { createdAt: "asc" },
-      take: limit,
-      select: PORTAL_MESSAGE_STAFF_SELECT,
-    });
+    const messages = await this.listConversationPage(clientId, tenantId, limit, before, PORTAL_MESSAGE_STAFF_SELECT);
 
     return { client, messages };
   }
