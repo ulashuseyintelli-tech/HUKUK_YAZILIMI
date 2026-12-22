@@ -313,6 +313,9 @@ const CLIENT_POA_DELIVERY_LOCK_TIMEOUT_MS = 15 * 60 * 1000;
 const CLIENT_POA_DELIVERY_MAX_ATTEMPTS = 3;
 const CLIENT_TEMPLATE_NOTIFICATION_DEDUPE_PREFIX = 'CLIENT_WORKSPACE_TEMPLATE_NOTIFICATION';
 const CLIENT_DOCUMENT_REQUEST_TEMPLATE_CODE = 'CLIENT_DOCUMENT_REQUEST_V1';
+/** FINAL-R01 B05: dağıtıcı gönderimi atladığında belge talebi kaydına yazılan sabit, veri taşımayan açıklama. */
+export const CLIENT_DOCUMENT_REQUEST_NOT_SENT_ERROR =
+  'E-posta bu işlemde gönderilmedi: bildirim atlandı. Önceki bildirim kaydını kontrol edin.';
 const CLIENT_DOCUMENT_REQUEST_DEDUPE_PREFIX = 'CLIENT_WORKSPACE_DOCUMENT_REQUEST';
 const CLIENT_FOLLOW_UP_FRESH_MS = 15 * 60 * 1000;
 
@@ -1213,13 +1216,18 @@ export class ClientService {
       dedupeKey,
     });
 
-    const finalStatus = dispatch.status === 'failed' ? 'FAILED' : 'SENT';
+    // FINAL-R01 B05: yalnız dağıtıcının "sent" sonucu SENT + sentAt yazar. "Atlandı" (aynı bildirim için
+    // önceki kayıt) bu işlemde e-posta gitmediği anlamına gelir; "gönderildi" diye kaydedilmez. Enum değeri
+    // eklenmez: form bağlantısı tesliminde olduğu gibi kayıt FAILED + sabit, veri taşımayan açıklama alır.
+    const finalStatus = dispatch.status === 'sent' ? 'SENT' : 'FAILED';
     await (this.prisma as any).clientDocumentRequest.update({
       where: { id: artifact.id },
       data: {
         status: finalStatus,
         ...(dispatch.notificationId ? { notificationId: dispatch.notificationId } : {}),
-        ...(finalStatus === 'SENT' ? { sentAt: new Date(), lastError: null } : { lastError: 'Document request delivery failed.' }),
+        ...(finalStatus === 'SENT'
+          ? { sentAt: new Date(), lastError: null }
+          : { lastError: dispatch.status === 'skipped' ? CLIENT_DOCUMENT_REQUEST_NOT_SENT_ERROR : 'Document request delivery failed.' }),
       },
     });
 
