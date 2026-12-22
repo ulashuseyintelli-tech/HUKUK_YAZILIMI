@@ -7,6 +7,7 @@ import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { AssignFromPool } from "@/components/tasks/AssignFromPool";
 import { ActionError } from "@/components/ui/action-error";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { runMutation, runRefreshOnly } from "@/lib/mutation-outcome";
@@ -43,7 +44,9 @@ interface Task {
   priority: string;
   dueDate?: string;
   case?: { id: string; fileNumber: string };
-  assignee?: { id: string; name: string; surname: string };
+  assigneeId?: string | null;
+  assigneeRestricted?: boolean;
+  assignee?: { id: string; name: string; surname: string } | null;
   createdAt: string;
   createdById?: string | null;
   taskCategory?: string;
@@ -855,6 +858,7 @@ export default function TasksPage() {
                     <Ban className="h-4 w-4" />
                   </button>
                 )}
+                <AssignFromPool task={task} onAssigned={() => loadTasks({ propagateError: true })} />
               </div>
               {task.priority === "URGENT" && task.status !== "COMPLETED" && task.status !== "CANCELLED" && (
                 <AlertCircle className="h-5 w-5 text-destructive" />

@@ -29,6 +29,7 @@ import {
   isClientFinancialDisclosureApprovedProvider,
 } from './client-financial-disclosure-publication.contract';
 import { verifyPersistedDisclosureSnapshot } from './client-financial-disclosure-writer.service';
+import { evaluateDisclosureSourceState } from './client-financial-disclosure-source';
 
 const TERMINAL_STATUSES: readonly ClientFinancialDisclosureStatus[] = [
   ClientFinancialDisclosureStatus.SUPERSEDED,
@@ -136,6 +137,8 @@ export class ClientFinancialDisclosurePublicationService {
         this.assertExactStatus(version, ClientFinancialDisclosureStatus.CONTENT_APPROVED);
         await this.assertEligibleActor(tx, input.actorUserId, version.tenantId);
         await this.assertPublishablePayload(tx, version);
+        // Tercih 4: kaynağı tutmayan sürüm için gönderim niyeti yazılmaz.
+        await this.assertSourceCurrent(tx, version);
 
         const moved = await tx.clientFinancialDisclosureVersion.updateMany({
           where: {
@@ -187,6 +190,8 @@ export class ClientFinancialDisclosurePublicationService {
           throw new ClientFinancialDisclosurePublicationError(version.sendRequestedAt !== null && version.providerMessageId === null
             ? 'DISCLOSURE_PUBLICATION_SEND_ALREADY_CLAIMED' : 'DISCLOSURE_PUBLICATION_RECONCILIATION_REQUIRED');
         }
+        // Tercih 4: sağlayıcı çağrısından ÖNCEKİ son nokta. Kaynak tutmuyorsa gönderim sahiplenilmez, e-posta gitmez.
+        await this.assertSourceCurrent(tx, version);
         const sendRequestedAt = new Date();
         const claim = await tx.clientFinancialDisclosureVersion.updateMany({
           where: {
@@ -312,6 +317,8 @@ export class ClientFinancialDisclosurePublicationService {
         if (evidence !== 'REJECTED') {
           throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_RECONCILIATION_REQUIRED');
         }
+        // Tercih 4: kaynağı tutmayan sürümün gönderim sahiplenmesi yeniden deneme için serbest bırakılmaz.
+        await this.assertSourceCurrent(tx, version);
         const moved = await tx.clientFinancialDisclosureVersion.updateMany({
           where: {
             id: version.id, tenantId: version.tenantId, status: ClientFinancialDisclosureStatus.SEND_FAILED,
@@ -612,6 +619,35 @@ export class ClientFinancialDisclosurePublicationService {
   }
 
   /**
+   * F09 R03 PR-1 — GÜNCEL KAYNAK KAPISI (tercih 4). Dağıtımın POSTED, tahsilatın CONFIRMED olduğunu ve kaynak
+   * parmak izini AYNI işlem içinde, işlem anında kaynak kayıttan yeniden okur; sürümde kayıtlı değerle tutmazsa
+   * `DISCLOSURE_PUBLICATION_SOURCE_CHANGED` (409) ve hiçbir yazım yok.
+   *
+   * Cagrildigi yerler (her birinde mevcut kapılardan SONRA, koşullu yazımdan HEMEN ÖNCE):
+   * - beginSend()            -> CONTENT_APPROVED → SEND_PENDING
+   * - dispatchAndPublish()   -> gönderim sahiplenmesi (sağlayıcı çağrısından önceki son nokta)
+   * - retrySend()            -> SEND_FAILED → SEND_PENDING (sahiplenmenin serbest bırakılması)
+   * - publishAccepted()      -> SEND_PENDING → PUBLISHED
+   *
+   * BİLEREK çağrılmayan yerler: idempotent tekrar dalları; sağlayıcı kabul kanıtını ve gönderim hatasını yazan
+   * işlemler (gönderim olgusu kaynaktan bağımsız kalıcılaşır); `reversePublishedVersion` ve
+   * `supersedePublishedVersion` (kaynak değiştiğinde bunlar çıkış yoludur).
+   *
+   * BİLİNEN SINIR (owner kararı, K1 / K2; PR-3 çıkış yolu matrisi): bu kapı bir DÜZELTME sürümünü SEND_PENDING'de
+   * tutarsa, `reversePublishedVersion` içindeki mevcut "gönderimi bekleyen düzeltme" kuralı önceki yayımlanmış
+   * sürümün geri alınmasını da reddeder. Kural burada GEVŞETİLMEDİ; davranış kaynak kapısı db-gated testinde (N9) kilitli.
+   */
+  private async assertSourceCurrent(tx: Prisma.TransactionClient, version: LoadedVersion): Promise<void> {
+    const state = await evaluateDisclosureSourceState(tx, {
+      tenantId: version.tenantId,
+      disclosureVersionId: version.id,
+    });
+    if (state !== 'CURRENT') {
+      throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_SOURCE_CHANGED');
+    }
+  }
+
+  /**
    * §41.3 canonical yeterlilik — I03 ile AYNI saf predikat; ikinci kural ÜRETİLMEZ.
    *
    * B10 (owner GO 2026-09-27): aktörün `Lawyer` ve `User` satırları ÖNCE `FOR SHARE` ile kilitlenir (sıra, yetki
@@ -675,6 +711,10 @@ export class ClientFinancialDisclosurePublicationService {
           version.providerAcceptedAt?.getTime() !== accepted.providerAcceptedAt?.getTime()) {
         throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_SEND_PROOF_MISSING');
       }
+      // Tercih 4: yayın tamamlama kapısı. Sağlayıcı kabul kanıtı bu işlemden ÖNCE, ayrı işlemde kalıcılaşmıştır ve
+      // burada geri alınmaz; kaynak tutmuyorsa yayın TAMAMLANMAZ, sürüm kabul kanıtıyla SEND_PENDING kalır ve
+      // yinelenen komutlar e-postayı yeniden göndermez (sahiplenme dalı kabul kanıtını görüp buraya döner).
+      await this.assertSourceCurrent(tx, version);
       const moved = await tx.clientFinancialDisclosureVersion.updateMany({
         where: {
           id: version.id, tenantId: version.tenantId, status: ClientFinancialDisclosureStatus.SEND_PENDING,

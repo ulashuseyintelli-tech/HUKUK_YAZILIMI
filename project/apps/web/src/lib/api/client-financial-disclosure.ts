@@ -89,6 +89,11 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly correctionReason: string | null;
   readonly reversedAt: string | null;
   readonly cancelledAt: string | null;
+  /**
+   * Sürümün dayandığı tahsilat / dağıtım kaydının OKUMA ANINDAKİ hâli (sunucuda türetilir, kalıcı değildir).
+   * `CHANGED`: kaynak artık bu sürümü taşımıyor. Kapanmış sürümlerde `null`; alanı göndermeyen eski yanıtlarda yok.
+   */
+  readonly sourceStatus?: 'CURRENT' | 'CHANGED' | null;
 }
 
 export interface OfficeDisclosureHistorySurface {
