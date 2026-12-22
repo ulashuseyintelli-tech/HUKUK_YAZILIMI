@@ -75,6 +75,62 @@ describe('CaseBalanceService ACCT-1D-1 BalanceLedger journal wiring', () => {
       await expect(h.service.debit('tenant-1','case-1',{amount:100,currency:'TRY',source:'manual'},'user-1')).rejects.toMatchObject({status:400});
       expect(h.journalWriter.write).not.toHaveBeenCalled();
     });
+    // F07 R03 PR-8 (8.1): isteğe bağlı düşüm anahtarı. Sözleşme doğrudan kredi anahtarıyla aynıdır;
+    // tek fark anahtarın ZORUNLU olmamasıdır (anahtarsız eski çağrı aynen sürer).
+    describe('F07 PR-8: keyed direct debit', () => {
+      const debitRow = (over: Record<string, unknown> = {}) => ({
+        id: 'original', caseBalanceId: 'case-balance-1', type: 'DEBIT', amount: D(-100), currency: 'TRY', entryKind: null,
+        source: 'manual', sourceId: null, description: 'Masraf harcandı', createdById: 'user-1', ...over,
+      });
+      const dto = { amount: 100, currency: 'TRY', source: 'manual' };
+
+      it('replays one matching debit without a second ledger, balance decrement or journal', async () => {
+        const h = buildHarness(); h.tx.balanceLedger.findUnique.mockResolvedValue(debitRow() as any);
+        await expect(h.service.debit('tenant-1', 'case-1', dto, 'user-1', 'same')).resolves.toMatchObject({ success: true, ledgerId: 'original', newBalance: 1000 });
+        expect(h.tx.balanceLedger.findUnique).toHaveBeenCalledWith({ where: { tenantId_postingKey: { tenantId: 'tenant-1', postingKey: 'advance-debit|same' } } });
+        expect(h.tx.balanceLedger.create).not.toHaveBeenCalled(); expect(h.tx.caseBalance.updateMany).not.toHaveBeenCalled();
+        expect(h.tx.caseBalance.update).not.toHaveBeenCalled(); expect(h.journalWriter.write).not.toHaveBeenCalled();
+      });
+      it.each([
+        ['amount', { amount: D(-99) }], ['exact decimal amount', { amount: D('-100.01') }], ['source', { source: 'other' }], ['sourceId', { sourceId: 'x' }],
+        ['description', { description: 'başka' }], ['actor', { createdById: 'user-2' }], ['account', { caseBalanceId: 'other-balance' }],
+        ['currency', { currency: 'USD' }], ['type', { type: 'CREDIT', amount: D(100) }], ['typed entry', { entryKind: 'EXPENSE_ACTUAL' }],
+      ])('rejects debit key reuse with different %s and writes nothing', async (_label, over) => {
+        const h = buildHarness(); h.tx.balanceLedger.findUnique.mockResolvedValue(debitRow(over) as any);
+        await expect(h.service.debit('tenant-1', 'case-1', dto, 'user-1', 'same')).rejects.toMatchObject({ status: 409, response: { code: 'ADVANCE_DEBIT_KEY_CONFLICT' } });
+        expect(h.tx.balanceLedger.create).not.toHaveBeenCalled(); expect(h.tx.caseBalance.updateMany).not.toHaveBeenCalled(); expect(h.journalWriter.write).not.toHaveBeenCalled();
+      });
+      it('replays a processed key even when the remaining balance is below the amount', async () => {
+        const h = buildHarness({ balance: D(0) }); h.tx.balanceLedger.findUnique.mockResolvedValue(debitRow() as any);
+        await expect(h.service.debit('tenant-1', 'case-1', dto, 'user-1', 'same')).resolves.toMatchObject({ success: true, ledgerId: 'original', newBalance: 0, isLow: true });
+        expect(h.tx.balanceLedger.create).not.toHaveBeenCalled(); expect(h.tx.caseBalance.updateMany).not.toHaveBeenCalled();
+      });
+      it.each(['', 'a b', 'a|b', 'x'.repeat(97), 42 as any, null as any])('rejects malformed debit key %j before the transaction', async key => {
+        const h = buildHarness();
+        await expect(h.service.debit('tenant-1', 'case-1', dto, 'user-1', key)).rejects.toMatchObject({ status: 400, response: { code: 'ADVANCE_DEBIT_KEY_INVALID' } });
+        expect(h.prisma.$transaction).not.toHaveBeenCalled(); expect(h.tx.balanceLedger.create).not.toHaveBeenCalled();
+      });
+      it('stores the namespaced key on the first keyed debit and serialises on it after the actor check', async () => {
+        const h = buildHarness();
+        h.tx.balanceLedger.create.mockResolvedValue({ id: 'bl-keyed', tenantId: 'tenant-1', caseBalanceId: 'case-balance-1', type: 'DEBIT', amount: D(-100), currency: 'TRY', source: 'manual', sourceId: null, description: 'Masraf harcandı', createdById: 'user-1', createdAt: CREATED_AT });
+        await expect(h.service.debit('tenant-1', 'case-1', dto, 'user-1', 'k')).resolves.toMatchObject({ success: true, ledgerId: 'bl-keyed' });
+        const data = h.tx.balanceLedger.create.mock.calls[0][0].data;
+        expect(data.postingKey).toBe('advance-debit|k'); expect(data.entryKind).toBeUndefined(); expect(data.amount).toBe(-100);
+        // Kilit sırası kredi ile aynı: yetki → anahtar kilidi → dosya para birimi kilidi.
+        const locks = ((h.tx as any).$executeRaw as jest.Mock).mock.calls.map(call => String(call[1]));
+        expect(locks).toEqual(['advance-debit-key|tenant-1|advance-debit|k', 'advance-currency|tenant-1|case-1']);
+        expect(((h.tx as any).user.findFirst as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(((h.tx as any).$executeRaw as jest.Mock).mock.invocationCallOrder[0]);
+        expect(h.journalWriter.write).toHaveBeenCalledTimes(1);
+      });
+      it('keeps the legacy keyless debit unchanged: no key lookup, no posting key', async () => {
+        const h = buildHarness();
+        h.tx.balanceLedger.create.mockResolvedValue({ id: 'bl-legacy', tenantId: 'tenant-1', caseBalanceId: 'case-balance-1', type: 'DEBIT', amount: D(-100), currency: 'TRY', source: 'manual', sourceId: null, description: 'Masraf harcandı', createdById: 'user-1', createdAt: CREATED_AT });
+        await expect(h.service.debit('tenant-1', 'case-1', dto, 'user-1')).resolves.toMatchObject({ success: true, ledgerId: 'bl-legacy' });
+        expect(h.tx.balanceLedger.findUnique).not.toHaveBeenCalled();
+        expect('postingKey' in h.tx.balanceLedger.create.mock.calls[0][0].data).toBe(false);
+        expect(((h.tx as any).$executeRaw as jest.Mock).mock.calls.map(call => String(call[1]))).toEqual(['advance-currency|tenant-1|case-1']);
+      });
+    });
     it.each([0,-1,NaN,Infinity,1.001,10000000000000])('rejects invalid direct monetary input %s', async amount => {
       const h=buildHarness(); await expect(h.service.credit('tenant-1','case-1',{amount,currency:'TRY',source:'manual'},'user-1',undefined,'invalid')).rejects.toMatchObject({status:400});
       expect(h.tx.balanceLedger.create).not.toHaveBeenCalled();

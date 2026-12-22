@@ -359,7 +359,7 @@ describe('ExpenseRequestService - Property Tests', () => {
       });
 
       it('sendEmail:true talebi "gönderildi" YAPMAZ ve e-posta göndermez (eski sahte işaretleme kaldırıldı)', async () => {
-        // Eski kod markAsSent → findOne ile talebi okuyup update çağırırdı: okunabilir PENDING talep hazırlanır ki geri dönüş testi DÜŞÜRSÜN
+        // Eski kod (F06 R03 PR-3 ile kaldırılan) markAsSent → findOne ile talebi okuyup update çağırırdı: okunabilir PENDING talep hazırlanır ki geri dönüş testi DÜŞÜRSÜN
         mockPrismaService.expenseRequest.findFirst.mockResolvedValue({ ...mockExpenseRequest, id: 'package-exp-2', status: 'PENDING' });
         mockPrismaService.expenseRequest.update.mockResolvedValue({ ...mockExpenseRequest, id: 'package-exp-2', status: 'SENT', sentVia: 'EMAIL' });
         const result = await service.createFromPackage('tenant-1', 'user-1', {
@@ -1983,6 +1983,11 @@ describe('Property 6: Task Completion on Payment', () => {
     jest.clearAllMocks();
     mockJournalWriter.write.mockReset();
     mockJournalWriter.write.mockResolvedValue(defaultJournalWriteResult);
+    // F07 R03 PR-1: ödeme tavanı artık ortak kalan hesabını çağırır. Önceki describe'ların bu ortak taklitte bıraktığı sabit
+    // dönüş (0) burada temizlenir; varsayılan davranış dosya başındakiyle aynıdır (toplam − ödenen).
+    mockClientSettlementReadService.computeExpenseRemaining.mockReset();
+    mockClientSettlementReadService.computeExpenseRemaining.mockImplementation((_prisma, _tenantId, _expenseRequestId, totalAmount, paidTotal) =>
+      Promise.resolve(totalAmount.minus(paidTotal)));
     mockPrismaService.expensePayment.create.mockResolvedValue({ id: 'pay-default', createdAt: PAYMENT_CREATED_AT });
 
     const module: TestingModule = await Test.createTestingModule({

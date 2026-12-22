@@ -21,7 +21,7 @@ interface PortalTokenPayload {
 
 /** Oturum doğrulaması neden tamamlanamadı? Üç sınıf da erişimi KAPALI tutar; yalnız yanıt kodu ayrışır. */
 export type PortalAuthFailureKind =
-  /** Kimlik doğrulama hatası: kapının kendi verdiği ret (imza / süre / tür / sürüm / kapatılmış hesap) → 401. */
+  /** Kimlik doğrulama hatası: kapının kendi verdiği ret (imza / süre / tür / sürüm / kapatılmış hesap / pasif müvekkil) → 401. */
   | "AUTH"
   /** TANINAN veritabanı erişim / bağlantı hatası: doğrulama yapılamadı → 503. */
   | "DATABASE_UNAVAILABLE"
@@ -69,7 +69,7 @@ export class PortalAuthGuard implements CanActivate {
   /**
    * CLIENT-P2-U02: imza/type doğrulamasından sonra credential-state'i database'den
    * doğrular (fail-closed) — ham JWT claim'i downstream authority olarak bırakılmaz.
-   * Tüm OTURUM RETLERİ kasıtlı olarak AYNI genel 401 mesajına düşer (disabled/stale/not-found
+   * Tüm OTURUM RETLERİ kasıtlı olarak AYNI genel 401 mesajına düşer (disabled/stale/not-found/pasif müvekkil
    * ayrımı response'ta açıklanmaz).
    *
    * Doğrulama TAMAMLANAMAZSA da erişim kapalıdır (korunan işlem çalışmaz, `request.portalUser`
@@ -110,11 +110,19 @@ export class PortalAuthGuard implements CanActivate {
           clientId: true,
           isActive: true,
           tokenVersion: true,
-          client: { select: { tenantId: true, tenant: { select: { lifecycle: true } } } },
+          client: { select: { isActive: true, tenantId: true, tenant: { select: { lifecycle: true } } } },
         },
       });
 
       if (!portalUser || !portalUser.client || !portalUser.isActive) {
+        throw new UnauthorizedException("Geçersiz token");
+      }
+
+      // F09 R03 tercih 9: müvekkil PASİFSE (Client.isActive) açık oturum bir SONRAKİ istekte reddedilir. Kontrol okuma
+      // anındadır; hesap satırına YAZILMAZ (4a pasifleştirme anında hesabı ayrıca kapatır; bu kapı, hesabı açık kalmış
+      // pasif müvekkili de kapsar). Kapalı yön: alan okunamazsa da ret. Ret diğerleriyle AYNI genel mesaja düşer
+      // (müvekkil durumu yanıta yansımaz).
+      if (portalUser.client.isActive !== true) {
         throw new UnauthorizedException("Geçersiz token");
       }
 

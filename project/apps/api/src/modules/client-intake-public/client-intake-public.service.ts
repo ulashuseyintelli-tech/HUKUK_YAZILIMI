@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException, GoneException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { PrismaService } from '@/prisma/prisma.service';
-import { ClientIntakeLinkStatus, ClientIntakeSubmissionStatus } from '@prisma/client';
+import { ClientIntakeLinkStatus, ClientIntakeSubmissionStatus, type Prisma } from '@prisma/client';
 import { SubmitIntakeDto } from './dto/submit-intake.dto';
 
 // Geçersiz/expired/limit-dolu için TEK generic mesaj (enumerasyon'a ipucu verme).
@@ -20,7 +20,9 @@ interface ValidLink {
 /**
  * Public İntake servisi (Faz 4.4) — AUTH'suz dış form.
  *
- * KIRMIZI ÇİZGİ: public uç hiçbir mevcut dosya verisini OKUMAZ.
+ * KIRMIZI ÇİZGİ: public uç hiçbir mevcut dosya verisini yanıta TAŞIMAZ. Tek okuma, bağlantının
+ * müvekkilinin hâlâ aktif ve o dosyada `CaseClient` olduğunun varlık denetimidir (F08 R03 PR-3,
+ * §3.2); sonucu neden ayrımı yapmayan aynı generic yanıta düşer.
  * - getForm → yalnız { title, scope } (PII yok).
  * - submit → yalnız ClientIntakeSubmission (CLIENT_SUBMITTED) + Field YAZAR.
  * Kanonik modellere YAZMAZ (promote 4.6). tenant/case/client TOKEN kaydından.
@@ -70,6 +72,10 @@ export class ClientIntakePublicService {
     const ua = (userAgent || '').slice(0, 256);
 
     await this.prisma.$transaction(async (tx) => {
+      // §3.2: kullanım ANINDA, sayaç ve gönderimle aynı işlemde yeniden okunur (ret → sayaç 0, kayıt 0).
+      // Müvekkil satırı `FOR SHARE` ile tutulur: eşzamanlı pasifleştirme bu işlemle sıralanır.
+      await tx.$queryRaw`SELECT "id" FROM "Client" WHERE "id" = ${link.clientId} AND "tenantId" = ${link.tenantId} FOR SHARE`;
+      await this.assertLiveClientRelation(tx, link);
       // ATOMİK limit: yalnız ACTIVE & useCount<maxUses iken artır. 0 satır → yarış/limit.
       const inc = await tx.clientIntakeLink.updateMany({
         where: { id: link.id, status: ClientIntakeLinkStatus.ACTIVE, useCount: { lt: link.maxUses } },
@@ -126,6 +132,22 @@ export class ClientIntakePublicService {
     if (link.status !== ClientIntakeLinkStatus.ACTIVE) throw new NotFoundException(GENERIC_INVALID);
     if (link.expiresAt && link.expiresAt.getTime() <= Date.now()) throw new NotFoundException(GENERIC_INVALID);
     if (link.useCount >= link.maxUses) throw new NotFoundException(GENERIC_INVALID);
+    await this.assertLiveClientRelation(this.prisma, link);
     return { id: link.id, tenantId: link.tenantId, caseId: link.caseId, clientId: link.clientId, scope: link.scope, maxUses: link.maxUses, useCount: link.useCount };
+  }
+
+  /**
+   * F08 R03 PR-3 (§3.2): müvekkil pasifleşmiş ya da dosya ilişkisi kalkmışsa bağlantı kullanılamaz.
+   * Neden ayrımı yok (aynı generic 404); bağlantı durumu DEĞİŞMEZ, toplu iptal yazılmaz.
+   */
+  private async assertLiveClientRelation(
+    db: Pick<Prisma.TransactionClient, 'client'>,
+    link: { tenantId: string; caseId: string; clientId: string },
+  ): Promise<void> {
+    const client = await db.client.findFirst({
+      where: { id: link.clientId, tenantId: link.tenantId, isActive: true, caseClients: { some: { caseId: link.caseId } } },
+      select: { id: true },
+    });
+    if (!client) throw new NotFoundException(GENERIC_INVALID);
   }
 }

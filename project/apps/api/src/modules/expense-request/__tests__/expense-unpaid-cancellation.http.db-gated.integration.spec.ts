@@ -58,7 +58,6 @@ dbDescribe('3c unpaid cancellation and payment-history preservation (HTTP + disp
     }
     const commands = {
       cancel: (...args: Parameters<ExpenseRequestService['cancel']>) => active.cancel(...args),
-      delete: (...args: Parameters<ExpenseRequestService['delete']>) => active.delete(...args),
       findOne: (...args: Parameters<ExpenseRequestService['findOne']>) => active.findOne(...args),
       // F02 P3 tarama S2: tek kayıt okumaları (GET :id, :id/three-view) masraf kapsamı kapısından geçer (bayrak kapalı → geçer).
       assertRequestVisible: (...args: Parameters<ExpenseRequestService['assertRequestVisible']>) => active.assertRequestVisible(...args),
@@ -167,21 +166,29 @@ dbDescribe('3c unpaid cancellation and payment-history preservation (HTTP + disp
     } });
     active = service(access); expect((await post()).status).toBe(500); expect(await snapshot()).toEqual(before); expect(dispatch).not.toHaveBeenCalled();
   });
-  it('zero paidTotal with a real legacy payment row is not unpaid: cancel and delete both refuse', async () => {
+  it('zero paidTotal with a real legacy payment row is not unpaid: cancel refuses and the removed DELETE route is 404', async () => {
     await db.expensePayment.create({ data: { expenseRequestId: id, amount: 40, paymentDate: new Date(), method: 'CASH' } });
-    const before = await snapshot(); expect((await post()).status).toBe(400); expect((await remove()).status).toBe(400); expect(await snapshot()).toEqual(before);
+    const before = await snapshot(); expect((await post()).status).toBe(400); expect((await remove()).status).toBe(404); expect(await snapshot()).toEqual(before);
   });
   it('a fully reversed historical payment remains protected even after paidTotal becomes zero', async () => {
     await pay(); const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: id } });
     await active.reversePayment(tenantId, payment.id, { reason: 'Synthetic historical payment correction' }, actorId);
     const before = await snapshot(); expect(before.requests[0].paidTotal.toString()).toBe('0'); expect(before.reversals).toHaveLength(1);
-    expect((await post()).status).toBe(400); expect((await remove()).status).toBe(400); expect(await snapshot()).toEqual(before);
+    expect((await post()).status).toBe(400); expect((await remove()).status).toBe(404); expect(await snapshot()).toEqual(before);
   });
-  it('retains the existing deletion of an unpaid PENDING request, but refuses a SENT request', async () => {
+  // F06 R03 PR-3: `DELETE :id` kaldırıldı (silme, talebin denetim izini de siliyordu). Geri çekme yolu gerekçeli iptaldir.
+  it('no longer deletes any request (DELETE route removed → 404; row and audit trail remain); an unpaid PENDING request is withdrawn by reasoned cancellation', async () => {
+    await db.expenseAuditLog.create({ data: { expenseRequestId: id, action: 'CREATED', userId: actorId, details: { fixture: 'synthetic-prior-audit' } } });
     await db.expenseRequest.update({ where: { id }, data: { status: 'SENT' } });
-    const before = await snapshot(); expect((await remove()).status).toBe(400); expect(await snapshot()).toEqual(before);
+    const sent = await snapshot(); expect((await remove()).status).toBe(404); expect(await snapshot()).toEqual(sent);
     await db.expenseRequest.update({ where: { id }, data: { status: 'PENDING' } });
-    expect((await remove()).status).toBe(200); expect(await db.expenseRequest.count({ where: { id } })).toBe(0);
+    const before = await snapshot(); expect(before.audits.map(x => x.action)).toEqual(['CREATED']);
+    const removed = await remove(); expect([removed.status, removed.body.error]).toEqual([404, 'Not Found']);
+    expect(await db.expenseRequest.count({ where: { id } })).toBe(1); expect(await snapshot()).toEqual(before);
+    const cancelled = await post(); expect(cancelled.status).toBe(201); expect(cancelled.body).toMatchObject({ id, status: 'CANCELLED', responseNotes: reason });
+    const after = await snapshot(); expect(after.requests).toHaveLength(1); expect(after.requests[0].status).toBe('CANCELLED');
+    expect(after.audits.map(x => x.action).sort()).toEqual(['CANCELLED', 'CREATED']);
+    expect((await remove()).status).toBe(404); expect(await snapshot()).toEqual(after);
   });
   it('does not reverse an already-recorded actual expense or its balanced journal on cancellation', async () => {
     const balance = await db.caseBalance.findUniqueOrThrow({ where: { caseId } });
