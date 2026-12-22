@@ -7,6 +7,8 @@ import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
 import { DebtorService, debtorTaskDedupeKey, intelligenceLocationDedupeKey } from '../../debtor/debtor.service';
+import { PersonAvailabilityService } from '../../person-availability/person-availability.service';
+import { turkeyToday } from '../../../common/turkey-calendar';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Debtor task reopening requires TEST_DATABASE_URL in CI.');
@@ -202,6 +204,91 @@ describeDb('F05 PR-8 — otomatik borçlu görevi yeniden açıldığında atama
       });
       expect(await read(before.id)).toEqual({ ...before, historyEvents: [] });
       expect(await db.auditLog.count({ where: { tenantId } })).toBe(0);
+    });
+
+    /**
+     * FINAL-R01 B08 Ç2 — F04 izin ile F05 üreticinin çapraz ölçümü. Atanan İZİNLİDİR (ON_LEAVE);
+     * ayrılmış ya da pasif DEĞİLDİR: kartı ve hesabı etkindir. İzin satırı doğrudan ekilir; kişinin
+     * gerçekten izinli sayıldığı her testte ürünün kendi okuyucusuyla (PersonAvailabilityService) ölçülür.
+     * Beklenen: kapalı görev izinli kişiye bırakılmadan atanmamış doğar; açık görevde izinli atanan
+     * korunur; üretici izin kaydına, karta ve hesaba dokunmaz.
+     */
+    describe('FINAL-R01 B08 Ç2 — atanan izinli (ayrılmamış)', () => {
+      const onLeave = randomUUID();
+      let lawyerId = '';
+      const state = async () => ({
+        availability: (await db.$transaction(tx =>
+          new PersonAvailabilityService().getAvailability(tx, tenantId, [onLeave], new Date()))).get(onLeave),
+        absences: await db.personAbsence.findMany({ where: { tenantId } }),
+        card: await db.lawyer.findUniqueOrThrow({ where: { id: lawyerId }, select: { isActive: true, userId: true, updatedAt: true } }),
+        account: await db.user.findUniqueOrThrow({ where: { id: onLeave }, select: { isActive: true, updatedAt: true } }),
+      });
+
+      beforeAll(async () => {
+        await db.user.create({ data: { tenantId, id: onLeave, email: onLeave + '@example.test', name: 'Sentetik', surname: 'İzinli' } });
+        const office = await db.office.create({ data: { tenantId, name: 'Sentetik Büro' } });
+        lawyerId = (await db.lawyer.create({
+          data: { tenantId, userId: onLeave, officeId: office.id, name: 'Sentetik', surname: 'İzinli' },
+        })).id;
+        // Başlangıç dündür: test gece yarısını aşsa da izin sürer. Bitiş yoktur (açık uçlu izin).
+        const startsAt = new Date(new Date(turkeyToday() + 'T00:00:00.000Z').getTime() - 86_400_000);
+        await db.personAbsence.create({ data: { tenantId, lawyerId, startsAt, createdById: active } });
+      });
+
+      afterAll(async () => {
+        await db.personAbsence.deleteMany({ where: { tenantId } });
+        await db.lawyer.deleteMany({ where: { tenantId } });
+        await db.office.deleteMany({ where: { tenantId } });
+        await db.user.deleteMany({ where: { tenantId, id: onLeave } });
+      });
+
+      it.each(['COMPLETED', 'CANCELLED'] as const)('%s görev yeniden doğarken izinli kişiye bırakılmaz, atanmamış açılır', async status => {
+        const before = await state();
+        expect(before.availability).toEqual({ eligible: false, reason: 'ON_LEAVE' });
+        expect(before).toMatchObject({ card: { isActive: true, userId: onLeave }, account: { isActive: true } });
+        const { id } = await seed(status, onLeave);
+        await sync();
+        const task = await read(id);
+        expect(task).toMatchObject({ status: 'PENDING', assigneeId: null, completedAt: null, completedByUserId: null, resolutionType: null });
+        expect(task.historyEvents.map(e => e.eventType).sort()).toEqual(['ASSIGNEE_CHANGED', 'DUE_DATE_CHANGED', 'REOPENED']);
+        for (const event of task.historyEvents) {
+          expect(event).toMatchObject({
+            actorType: 'SYSTEM', actorUserId: null, actorRole: null, authoritySource: 'SYSTEM_PRODUCER', details: { producer },
+          });
+        }
+        expect(task.historyEvents.find(e => e.eventType === 'ASSIGNEE_CHANGED')).toMatchObject({ fromValue: onLeave, toValue: null });
+        // Aynı tetik yinelenince izinli kişiye dönen ya da ikinci kez yazılan atama izi oluşmaz.
+        await sync();
+        const again = await read(id);
+        expect(again).toMatchObject({ status: 'PENDING', assigneeId: null });
+        expect(again.historyEvents).toHaveLength(3);
+        expect(again.historyEvents.some(e => e.toValue === onLeave)).toBe(false);
+        expect(await state()).toEqual(before);
+      });
+
+      it.each(['PENDING', 'IN_PROGRESS'] as const)('%s görevde üretici yeniden tetiklenince izinli atanan korunur, iz yazılmaz', async status => {
+        const before = await state();
+        expect(before.availability).toEqual({ eligible: false, reason: 'ON_LEAVE' });
+        const { id } = await seed(status, onLeave);
+        await sync();
+        await sync();
+        expect(await read(id)).toMatchObject({ status, assigneeId: onLeave, historyEvents: [] });
+        expect(await db.auditLog.count({ where: { tenantId, action: 'TASK_UPDATED' } })).toBe(0);
+        expect(await state()).toEqual(before);
+      });
+
+      it('karşı örnek: izin iptal edilince aynı kişi uygun sayılır (ölçülen durum izindir, pasiflik değil)', async () => {
+        const [row] = await db.personAbsence.findMany({ where: { tenantId } });
+        await db.personAbsence.update({ where: { id: row.id }, data: { cancelledAt: new Date(), cancelledById: active } });
+        try {
+          expect((await state()).availability).toEqual({ eligible: true, reason: 'OK' });
+        } finally {
+          await db.personAbsence.update({
+            where: { id: row.id }, data: { cancelledAt: null, cancelledById: null, updatedAt: row.updatedAt },
+          });
+        }
+        expect((await state()).availability).toEqual({ eligible: false, reason: 'ON_LEAVE' });
+      });
     });
   });
 });
