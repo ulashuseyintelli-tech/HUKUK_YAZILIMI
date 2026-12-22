@@ -505,9 +505,13 @@ src/modules/client/__tests__/client-internal-read.http.db-gated.integration.spec
 src/modules/client/__tests__/cl-r04-dedup-return-scope.http.db-gated.integration.spec.ts
 src/modules/export-import/__tests__/generic-export-privacy.http.db-gated.integration.spec.ts
 src/modules/client-intake-review/client-intake-review-permission.http.db-gated.integration.spec.ts
+# F08 R03 PR-4: inceleme karari + denetim tek islem, izin yeniden okuma, zit karar 409, ret gerekcesi, kismi aktarim
+src/modules/client-intake-review/client-intake-review-integrity-f08.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-object-scope-1b.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-deactivation-portal.http.db-gated.integration.spec.ts
 src/modules/client-approval/__tests__/client-approval-ledger-read.http.db-gated.integration.spec.ts
+# F08 R03 PR-3: onay kaydi + form baglantisi — pasif muvekkil, kopmus iliski, konu bagi (gercek PostgreSQL)
+src/modules/client-approval/__tests__/client-approval-intake-active-f08.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/client-payout-approval-window.http.db-gated.integration.spec.ts
 # F02 P3 taramasi (09.11.2026) — kiraci siniri: GET /address-discovery/uyap-query/debtor/:caseDebtorId/suggestions
 #   UyapQueryService.getSuggestedQueries tenantId'yi kullanmiyordu; gercek HTTP + tek kullanimlik PostgreSQL.
@@ -534,5 +538,7 @@ src/modules/office-approval/__tests__/approval-delegation.http.db-gated.integrat
 # Tahsilat / mahsup kabul matrisi (F02, 17.11.2026): belirlenmedi / muteselsil / payli / tutarla sinirli x tek-iki borclu; kismi / kapatan / asan; dosya duzeyi; haciz bekletmesi; iptal ters kayitlari + yevmiye net sifir; onizleme = kesinlestirme; eszamanlilik + tekrar; bayrak kapali (gercek PostgreSQL).
 src/modules/claim-liability/__tests__/claim-liability-collection-acceptance-matrix.db-gated.integration.spec.ts
 src/modules/case/__tests__/debtor-ledger-balance-stable-order.db-gated.integration.spec.ts
+# F09 R03 PR-6 (tercih 11): portal buro yuzeyi — izinli alan projeksiyonu, VIEWER yazim reddi, kapali/pasif portala mesaj reddi (409), mesaj metni dogrulamasi, mesaj+bildirim atomikligi ve kapatma yarisi (HTTP + gercek PostgreSQL).
+src/modules/portal/__tests__/portal-office-surface-pr6.http.db-gated.integration.spec.ts
 # F09 R03 PR-8 (22.12.2026): portal kimlik — pasif muvekkil okuma ani kapisi (giris, acik oturum, sifre sifirlama istek + tamamlama, FD portal okumasi) + ilk portal sifresi asgari 8 (DTO + servis); gercek HTTP + JWT + PostgreSQL, sentetik veri.
 src/modules/portal/__tests__/portal-inactive-client-identity.http.db-gated.integration.spec.ts

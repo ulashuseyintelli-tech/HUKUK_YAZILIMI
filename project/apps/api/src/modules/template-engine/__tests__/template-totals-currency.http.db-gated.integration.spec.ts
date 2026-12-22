@@ -119,13 +119,17 @@ const REJECTION_CODE = 'BELGE_TOPLAMI_PARA_BIRIMI_GECERSIZ';
 type Fingerprints = Record<string, string>;
 
 // Bu değişiklikten ÖNCEKİ kodla (main 6681b1d5) üretilen parmak izleri — bkz. dosya başındaki not.
+// F08 R03 PR-8 (§3.18): yalnız takip talebi Word + PDF parmak izleri (TRY, USD ve merkezi uç; 8 değer)
+// yenilendi. Bu düzenekte alacaklı adresi çözümleyiciden "Sokak, İlçe/İl" olarak gelir; eski çıktı
+// ilçe / ili ikinci kez ekliyordu, yenisi bir kez yazar. Tutar satırları ve diğer 19 çıktı aynıdır;
+// metin kanıtı: template-engine-creditor-address-once-f08.spec.ts.
 const GOLDEN: Record<string, Fingerprints> = {
   TRY: {
     'metin:takip-talebi': 'f2ee2ef82cb9cd4e7a0e59956f6357c546e0b5209f8cdcff3491af83e72e2ae9',
     'xml:takip-talebi': 'e145e7ea83cfa74a89b035f042145b559bb55b7049f173241460f977a1bdf21d',
     'udf:takip-talebi': '2cdc5791a1158791a2375803cd15e037a6769b89996ce57f18928b654e96398c',
-    'word:takip-talebi': 'e08bd8413607bef9d101393b57ecd7553c8e049499d2c31190d3a0d6c0738619',
-    'pdf:takip-talebi': '49c75e73554eed4c179e6c41b2b93c98752d71074d20ef96a4891626119f9b1b',
+    'word:takip-talebi': '1fa43ca7a910b83daa2a7c39295edb07f52d4f7e8f47d382900a60fe8b5595cb',
+    'pdf:takip-talebi': '39019ef3ebcf956df299982008f643c328689beefc79a1d9527cb03e43ac82f1',
     'metin:odeme-emri': '6591c2be5b2c039d231e93ca4a9cfffd671a42e72bfaf12ae184044b6cfa43e0',
     'xml:odeme-emri': '5ee9f4915d0c2740610b62377f5f6ed93375ed48d81d4f63dad8e0c5ad462e07',
     'udf:odeme-emri': '0d24f8786d6aa545b1c47e613b5daea09a78259e99c746d4da7707a0c7f3486e',
@@ -147,8 +151,8 @@ const GOLDEN: Record<string, Fingerprints> = {
     'metin:takip-talebi': 'd08dbd19426295a43349f965fc5283c414ee862229e7ee0723287a951569bb05',
     'xml:takip-talebi': '265de0a7764b548a431a39efee1b54afcc02a366e7b28fc067940bd24637f7fc',
     'udf:takip-talebi': '726d469c8014c8c6984200595875ae4d08bb829df2b25292927016c5e270a2eb',
-    'word:takip-talebi': 'c6210bbc137e94b548eb21720845dece86eaf179a2a7357dce226638576ee859',
-    'pdf:takip-talebi': '35519e5d2bf64df5aaa0aae87a32a7828dd32ebe12c48c5e85d91c3de204cfa6',
+    'word:takip-talebi': 'bebd5d1c082b2ba6013e638f20b6a96f4e8be539dcb43f7b05e5f199d7caee10',
+    'pdf:takip-talebi': '26c50fdf4954a28b19beb047439a4ac8c014397ac02b4be898395634f37cfe27',
     'metin:odeme-emri': '70b7e88967903eae740c6cc7339f97f0e8069e6457f13027ef2d5dd8bf560617',
     'xml:odeme-emri': '2683cde64fdf8179e9f24c78a2e6e20a980bd09730f6e0ade9a4be0e6b05962c',
     'udf:odeme-emri': 'f429761c988079efa6c0d959d746f70e0fb515f0191243b46dc47a95cf9ebf7c',
@@ -162,14 +166,14 @@ const GOLDEN: Record<string, Fingerprints> = {
   },
   MERKEZI_TRY: {
     'xml': 'ce388662b8af1e6e09e044dbfb15bd7cddaf133dae657632e25fb6a47c2d67b3',
-    'docx': 'e08bd8413607bef9d101393b57ecd7553c8e049499d2c31190d3a0d6c0738619',
-    'pdf': '49c75e73554eed4c179e6c41b2b93c98752d71074d20ef96a4891626119f9b1b',
+    'docx': '1fa43ca7a910b83daa2a7c39295edb07f52d4f7e8f47d382900a60fe8b5595cb',
+    'pdf': '39019ef3ebcf956df299982008f643c328689beefc79a1d9527cb03e43ac82f1',
     'dataHash': '059909485d151caf',
   },
   MERKEZI_USD: {
     'xml': '00cfc25fec8a18815b79a380b130f9b200acddd4bcefc81151688801b5e88c37',
-    'docx': 'c6210bbc137e94b548eb21720845dece86eaf179a2a7357dce226638576ee859',
-    'pdf': '35519e5d2bf64df5aaa0aae87a32a7828dd32ebe12c48c5e85d91c3de204cfa6',
+    'docx': 'bebd5d1c082b2ba6013e638f20b6a96f4e8be539dcb43f7b05e5f199d7caee10',
+    'pdf': '26c50fdf4954a28b19beb047439a4ac8c014397ac02b4be898395634f37cfe27',
     'dataHash': '0267e081cb2136a4',
   },
 };

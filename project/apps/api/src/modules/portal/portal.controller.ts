@@ -31,6 +31,7 @@ import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { PortalLoginRateLimitGuard } from "../auth/guards/login-rate-limit.guard";
 import { CredentialRecoveryRateLimitGuard } from "../auth/guards/credential-recovery-rate-limit.guard";
 import { PortalChangePasswordDto, PortalCreateUserDto, PortalResetPasswordDto } from "./dto/portal-password.dto";
+import { PortalSendMessageDto } from "./dto/portal-message.dto";
 
 // Dosya yükleme ayarları
 //
@@ -446,7 +447,7 @@ export class PortalController {
    */
   @Post("messages")
   @UseGuards(PortalAuthGuard)
-  async sendMessage(@Request() req: any, @Body() body: { content: string; caseId?: string }) {
+  async sendMessage(@Request() req: any, @Body() body: PortalSendMessageDto) {
     const userData = await this.portalService.getClientPoas(req.portalUser.clientId);
     const senderName = "Müvekkil"; // Basit tutuyoruz
     return this.portalService.sendMessageFromClient(
@@ -454,7 +455,7 @@ export class PortalController {
       req.portalUser.tenantId,
       body.content,
       senderName,
-      body.caseId
+      body.caseId as string | undefined
     );
   }
 
@@ -512,11 +513,11 @@ export class PortalController {
    * POST /api/portal/admin/messages/:clientId
    */
   @Post("admin/messages/:clientId")
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard) // F09 R03 PR-6: salt okuyucu büro mesajı yazamaz (belge kararı / okundu ile aynı kapı)
   async sendMessageToClient(
     @Param("clientId") clientId: string,
     @Request() req: any,
-    @Body() body: { content: string; caseId?: string }
+    @Body() body: PortalSendMessageDto
   ) {
     return this.portalService.sendMessageFromOffice(
       clientId,
@@ -524,7 +525,7 @@ export class PortalController {
       body.content,
       req.user.id,
       req.user.name || "Büro",
-      body.caseId
+      body.caseId as string | undefined
     );
   }
 }
