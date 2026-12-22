@@ -429,6 +429,18 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
       expect(await snapshot([a, b])).toEqual(closed);
     });
 
+    it('anahtar öncesi düzenden kalan, yalnız `taskId` ile bağlı açık görev iptalde de kapanır; aynı dosyadaki anahtarsız başka görev değişmez', async () => {
+      const legacy = await seedTask({ title: 'Masraf takibi - eski bağ' });
+      const unrelated = await seedTask({ title: 'İlgisiz elle görev' });
+      await db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { taskId: legacy } });
+      const before = await taskRow(unrelated);
+      const cancelled = await cancel();
+      expect([cancelled.status, cancelled.body.status]).toEqual([201, 'CANCELLED']);
+      await expectClosedBySystem(legacy);
+      expect(await taskRow(unrelated)).toEqual(before);
+      expect((await requestRow()).taskId).toBe(legacy);
+    });
+
     it.each(Object.keys(PROTECTED))('%s görev iptalde değişmez (üç bağ yolunda da satır bayt bayt aynı)', async (name) => {
       const ids = await seedBoundTasks(protectedState(name));
       const before = await snapshot(ids);
