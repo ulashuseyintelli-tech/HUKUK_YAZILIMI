@@ -161,6 +161,17 @@ export interface VerifyDisclosureSnapshotResult {
   readonly recomputedSnapshotHash: string;
 }
 
+/**
+ * F09 R03 PR-1 — kaynak güncelliği de istenen doğrulamanın sonucu. `SOURCE_CHANGED`: kalıcı anlık görüntü
+ * kendi içinde tutarlı, fakat dayandığı dağıtım / tahsilat kaydı işlem anında artık bu sürümü taşımıyor.
+ */
+export type DisclosureIntegrityWithSourceVerdict = DisclosureIntegrityVerdict | 'SOURCE_CHANGED';
+
+export interface VerifyDisclosureSnapshotWithSourceResult
+  extends Omit<VerifyDisclosureSnapshotResult, 'verdict'> {
+  readonly verdict: DisclosureIntegrityWithSourceVerdict;
+}
+
 function disclosureMessage(code: ClientFinancialDisclosureErrorCode): string {
   const messages: Record<ClientFinancialDisclosureErrorCode, string> = {
     DISCLOSURE_TENANT_MISMATCH: 'Disclosure tenant binding is inconsistent.',

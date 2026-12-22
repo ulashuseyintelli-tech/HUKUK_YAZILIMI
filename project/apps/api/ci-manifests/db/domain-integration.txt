@@ -554,3 +554,5 @@ src/modules/claim-liability/__tests__/claim-liability-collection-acceptance-matr
 src/modules/case/__tests__/debtor-ledger-balance-stable-order.db-gated.integration.spec.ts
 # F09 R03 PR-6 (tercih 11): portal buro yuzeyi — izinli alan projeksiyonu, VIEWER yazim reddi, kapali/pasif portala mesaj reddi (409), mesaj metni dogrulamasi, mesaj+bildirim atomikligi ve kapatma yarisi (HTTP + gercek PostgreSQL).
 src/modules/portal/__tests__/portal-office-surface-pr6.http.db-gated.integration.spec.ts
+# F09 R03 PR-1 (tercih 4 ve 5): guncel kaynak kapisi — onay tamamlama ve yayin kapilari kaynagi islem aninda yeniden okur; ofis detayinda okuma ani uyarisi (HTTP + gercek PostgreSQL).
+src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-source-gate.http.db-gated.integration.spec.ts
