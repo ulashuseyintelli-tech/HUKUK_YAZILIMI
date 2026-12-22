@@ -558,3 +558,5 @@ src/modules/portal/__tests__/portal-office-surface-pr6.http.db-gated.integration
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-source-gate.http.db-gated.integration.spec.ts
 # F09 R03 PR-8 (22.12.2026): portal kimlik — pasif muvekkil okuma ani kapisi (giris, acik oturum, sifre sifirlama istek + tamamlama, FD portal okumasi) + ilk portal sifresi asgari 8 (DTO + servis); gercek HTTP + JWT + PostgreSQL, sentetik veri.
 src/modules/portal/__tests__/portal-inactive-client-identity.http.db-gated.integration.spec.ts
+# F09 R03 PR-2 (tercih 6): e-posta metni ve gonderim durustlugu — "Yayin tarihi" satiri yok, duzeltme ibaresi, muhurlu metin yeniden uretilmez, kabul kaniti kapilardan once kalicilasir (HTTP + gercek PostgreSQL).
+src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-email-send-honesty.http.db-gated.integration.spec.ts

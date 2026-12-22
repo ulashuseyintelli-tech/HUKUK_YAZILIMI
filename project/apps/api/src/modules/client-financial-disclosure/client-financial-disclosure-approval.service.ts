@@ -577,7 +577,14 @@ export class ClientFinancialDisclosureApprovalService {
         }
         await assertDisclosureRecipient(tx, version.tenantId, version.id, recipientEmail, recipientPortalUserId);
         await this.assertSnapshotFresh(tx, version);
-        const content = this.renderNotificationContent(version);
+        // F09 R03 PR-2 (tercih 6): mühürlenmiş sürüm YENİDEN ÜRETİLMEZ. Yinelemede (durum zaten
+        // CONTENT_APPROVAL_PENDING) özet, bugünkü renderer çıktısından değil KALICI metinden hesaplanır; böylece
+        // metin biçimi değişmeden önce mühürlenmiş sürümün yinelemesi bozulmaz ve içerik onaycısının onaylayacağı
+        // metin değişmez. Kalıcı metin yoksa / bozuksa özet tutmaz → aşağıdaki 409. Renderer yalnız ilk
+        // mühürlemede (OFFICE_APPROVED) çalışır.
+        const content = version.status === ClientFinancialDisclosureStatus.CONTENT_APPROVAL_PENDING
+          ? version.notificationContent ?? ''
+          : this.renderNotificationContent(version);
         const contentHash = this.notificationContentHash({
           tenantId: version.tenantId,
           disclosureVersionId: version.id,

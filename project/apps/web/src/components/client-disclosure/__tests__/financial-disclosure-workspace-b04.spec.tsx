@@ -87,7 +87,7 @@ describe('DisclosureApprovalPanel X1-B04', () => {
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
     expect(await screen.findByRole('alert')).toHaveTextContent('Bildirim yayımlanmadı');
-    expect(screen.queryByText('Yayın ve teslim işlemi tamamlandı.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Yayın ve gönderim işlemi tamamlandı.')).not.toBeInTheDocument();
     expect(publish).toHaveBeenCalledTimes(1);
   });
 
@@ -211,10 +211,40 @@ describe('DisclosureApprovalPanel X1-B04', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Yayınla ve gönder' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Yayın ve teslim işlemi tamamlanamadı.',
+      'Yayın tamamlanamadı; gönderim durumu denetim panelinden kontrol edilmelidir.',
     );
     expect(view.container.textContent).not.toContain('providerMessageId');
     expect(view.container.textContent).not.toContain('SMTP');
+  });
+
+  it('F09 R03 PR-2: yayın hatası gönderim hakkında hüküm vermez ve detay / liste / geçmiş sorgularını yeniler', async () => {
+    // Sağlayıcı e-postayı kabul ettikten sonra yayın kapısı düşebilir (409): kabul kanıtı sunucuda kayıtlıdır.
+    // Ekran "gönderim tamamlanamadı" diyemez; denetim panelinin güncel kanıtı göstermesi için sorgular yenilenir.
+    publish.mockRejectedValue({ status: 409, message: 'private' });
+    getRecipientSelection.mockResolvedValue({ surface: 'OFFICE_RECIPIENT_SELECTION', options: [], selectedRecipient: { email: 'client@example.test' } });
+    const view = renderPanel({ ...noActions, canPublish: true });
+    const invalidate = vi.spyOn(view.queryClient, 'invalidateQueries');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Yayınla ve gönder' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Yayınla ve gönder' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Yayın tamamlanamadı; gönderim durumu denetim panelinden kontrol edilmelidir.');
+    expect(alert.textContent).not.toContain('gönderim işlemi tamamlanamadı');
+    expect(alert.textContent).not.toMatch(/gönderilemedi|gönderilmedi/);
+    await waitFor(() => {
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['client-financial-disclosures', 'office-detail', 'client-scope', 'version-scope'] });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['client-financial-disclosures', 'office-list', 'client-scope'] });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['client-financial-disclosures', 'office-history', 'client-scope'] });
+    });
+  });
+
+  it('F09 R03 PR-2: yayın dışındaki komut hatası sorgu yenilemez (dar kapsam)', async () => {
+    requestOfficeApproval.mockRejectedValue(new Error('private'));
+    const view = renderPanel({ ...noActions, canRequestOfficeApproval: true });
+    const invalidate = vi.spyOn(view.queryClient, 'invalidateQueries');
+    fireEvent.click(screen.getByRole('button', { name: 'Ofis onayına gönder' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Ofis onay talebi oluşturulamadı.');
+    expect(invalidate).not.toHaveBeenCalled();
   });
 
   it('5a serbest adres alanı açmaz; kayıtlı olmayan adresle onay istemez', async () => {
