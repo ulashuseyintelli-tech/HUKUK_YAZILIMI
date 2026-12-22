@@ -312,8 +312,8 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
     const reminder = await post('REQUESTER', `/expense-requests/${id}/send-reminder`); expect(reminder.body.approvalRequired).toBe(true);
     const raw = await post('APPROVER', '/client-notifications/send-email', { clientId, caseId, type: 'MASRAF_ISTEK', subject: 'Expense', body: 'Pay' }); expect(raw.status).toBe(403);
     const sms = await post('APPROVER', '/client-notifications/send-sms', { clientId, caseId, type: 'MASRAF_ISTEK', body: 'Pay' }); expect(sms.status).toBe(403);
-    expect((await post('REQUESTER', `/expense-requests/${id}/send`, { channel: 'EMAIL' })).status).toBe(409);
-    expect((await post('REQUESTER', `/expense-requests/${id}/finalize`, { channel: 'EMAIL' })).status).toBe(409);
+    // F06 R03 PR-3: yalnız durum yazan eski uçlar (`send`, `finalize`, `remind`) KALDIRILDI — rota yok (404), onay atlanamaz.
+    for (const legacy of ['send', 'finalize', 'remind']) expect([legacy, (await post('REQUESTER', `/expense-requests/${id}/${legacy}`, { channel: 'EMAIL' })).status]).toEqual([legacy, 404]);
     expect(attempts).toBe(before); expect((await db.expenseRequest.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING');
   });
   it('opening automation threads its real initiating actor and returns approval-pending rather than sent', async () => {
@@ -414,7 +414,8 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
     // Simulate an unfinished business-state reconciliation, retaining the real approved receipt.
     await db.expenseRequest.update({ where: { id }, data: { status: 'PENDING' } });
     const before = await state(id);
-    expect((await post('REQUESTER', `/expense-requests/${id}/send`, { channel: 'EMAIL', notificationId: 'unrelated-notification' })).status).toBe(400);
+    // F06 R03 PR-3: eski durum uzlaştırma ucu (`POST :id/send`) kaldırıldı — rota yok (404); çağıranın verdiği bildirim kimliği hiçbir yere yazılamaz.
+    expect((await post('REQUESTER', `/expense-requests/${id}/send`, { channel: 'EMAIL', notificationId: 'unrelated-notification' })).status).toBe(404);
     expect(await state(id)).toEqual(before);
   });
   it('the real ClientNotificationModule wires the approval gate into both dispatcher and transport', async () => {
