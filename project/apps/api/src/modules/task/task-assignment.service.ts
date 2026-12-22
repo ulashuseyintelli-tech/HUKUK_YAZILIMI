@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional, ServiceUnavailableException } from "@nestjs/common";
 import { Prisma, Task, UserRole } from "@prisma/client";
+import { assertAssignmentDay, manualAssignmentTarget, pendingLeaveUpdate, confirmManualLeaveInTx } from "./manual-leave-confirmation";
 import { isSameApprovalIdentity } from "@/common/approval-identity";
 import { AuditService } from "@/modules/audit/audit.service";
 import { PersonAvailabilityService } from "@/modules/person-availability/person-availability.service";
@@ -34,6 +35,9 @@ export type ReviewTaskShape = { createdById: string | null; assigneeId: string |
 
 @Injectable()
 export class TaskAssignmentService {
+  // review() kişi ve görev kilitlerini ayrı çağrılarda alır. Yalnız bu iki adım arasındaki uygunluk anı.
+  private readonly reviewCheckedAt = new WeakMap<Prisma.TransactionClient, Date>();
+
   constructor(
     @Optional() private readonly audit?: AuditService,
     private readonly availability: PersonAvailabilityService = new PersonAvailabilityService(),
@@ -42,25 +46,42 @@ export class TaskAssignmentService {
 
   /**
    * Cagrildigi yerler:
-   * - TaskService.create/update/review() -> kişi kilitleri dosya ve görevden önce alınır.
-   * - TaskAssignmentService.assignInTx() -> toplu dağıtım ve devir
+   * - TaskService.review() -> kişi kilitleri dosya ve görevden önce alınır.
    *
    * Aktörün işlem yetkisi ile hedefin atanabilirliği farklı kararlardır.
    * Revizyonda uygun olmayan kişiye geri atama yapılmaz, karar yine kaydedilir.
    */
   async lockPeopleInTx(tx: Prisma.TransactionClient, tenantId: string, actorId: string, targetId?: string | null) {
-    if (!targetId) {
-      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId} AND "id" = ${actorId} FOR SHARE`;
-      return true;
-    }
-    const people = await this.availability.getAvailability(tx, tenantId, [actorId, targetId], new Date());
-    return people.get(targetId)?.eligible === true;
+    const at = new Date();
+    const availability = await this.lockAvailabilityInTx(tx, tenantId, actorId, targetId, at);
+    if (targetId) this.reviewCheckedAt.set(tx, at);
+    return availability?.eligible === true;
   }
 
-  /** Cagrildigi yerler: TaskService.create/update() ve assignInTx() -> J1. */
+  /** Çağıranlar: lockPeopleInTx (revizyon), assignInTx (havuz, devir), requireEligibleInTx (görev yazımı). */
+  private async lockAvailabilityInTx(
+    tx: Prisma.TransactionClient, tenantId: string, actorId: string, targetId: string | null | undefined, at: Date,
+  ) {
+    if (!targetId) {
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId} AND "id" = ${actorId} FOR SHARE`;
+      return { eligible: true, reason: "OK" as const };
+    }
+    const people = await this.availability.getAvailability(tx, tenantId, [actorId, targetId], at);
+    assertAssignmentDay(at);
+    return people.get(targetId);
+  }
+
+  /** Çağıranlar: TaskService.create/update(). Yalnız doğrulanan manuel uç izin istisnasını kullanabilir. */
   async requireEligibleInTx(tx: Prisma.TransactionClient, tenantId: string, actorId: string, targetId?: string | null) {
-    if (!(await this.lockPeopleInTx(tx, tenantId, actorId, targetId))) {
-      throw new BadRequestException("Geçersiz atanan: aktif ve aynı ofise ait bir kullanıcı değil.");
+    const at = new Date();
+    const availability = await this.lockAvailabilityInTx(tx, tenantId, actorId, targetId, at);
+    if (!targetId) return;
+    const manual = manualAssignmentTarget(tx, tenantId, actorId, targetId, availability?.reason === "ON_LEAVE", at);
+    if (availability?.eligible) return;
+    if (!manual) throw new BadRequestException("Geçersiz atanan: aktif ve aynı ofise ait bir kullanıcı değil.");
+    if (manual.taskId === null) {
+      await this.historyActor(tx, tenantId, actorId);
+      await confirmManualLeaveInTx(tx, manual);
     }
   }
 
@@ -75,7 +96,10 @@ export class TaskAssignmentService {
 
   /** Cagrildigi yerler: TaskService.update/review() ve assignInTx() -> son kilit. */
   async lockTaskInTx(tx: Prisma.TransactionClient, tenantId: string, id: string) {
+    const at = this.reviewCheckedAt.get(tx);
+    this.reviewCheckedAt.delete(tx);
     await tx.$queryRaw`SELECT "id" FROM "Task" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
+    assertAssignmentDay(at);
   }
 
   /** Cagrildigi yerler: TaskService.update/review() ve assignInTx() -> kilitsiz ön okuma artık geçersizse dur. */
@@ -107,7 +131,11 @@ export class TaskAssignmentService {
     const where = { id: taskId, tenantId };
     const before = await tx.task.findFirst({ where });
     if (!before) throw new NotFoundException("Görev bulunamadı");
-    await this.requireEligibleInTx(tx, tenantId, actorUserId, nextAssigneeId);
+    const checkedAt = new Date();
+    const availability = await this.lockAvailabilityInTx(tx, tenantId, actorUserId, nextAssigneeId, checkedAt);
+    if (!availability?.eligible) {
+      throw new BadRequestException("Geçersiz atanan: aktif ve aynı ofise ait bir kullanıcı değil.");
+    }
     const actor = await this.historyActor(tx, tenantId, actorUserId);
     await this.lockCasesInTx(tx, tenantId, before.caseId);
     await this.lockTaskInTx(tx, tenantId, taskId);
@@ -124,6 +152,7 @@ export class TaskAssignmentService {
     if (task.reviewRequired && !isAwaitingReview(task) && nextAssigneeId) {
       await this.assertReviewerExists(tx, tenantId, { ...task, assigneeId: nextAssigneeId }, nextAssigneeId, "ASSIGN");
     }
+    if (nextAssigneeId) assertAssignmentDay(checkedAt);
     await this.updateLockedInTx(tx, task, actor, { assigneeId: nextAssigneeId }, false, reason, reasonRef);
     return { changed: true };
   }
@@ -140,6 +169,13 @@ export class TaskAssignmentService {
     const { id, tenantId } = existing;
     const audit = this.audit;
     if (!audit) throw new ServiceUnavailableException("Görev geçmişi denetim kaydı kullanılamıyor.");
+    const manual = pendingLeaveUpdate(tx, existing, actor.id, data);
+    if (manual) {
+      if (reason !== "MANUAL" || !(await this.reviewerSeesTask(tx, tenantId, actor.id, existing))) {
+        throw new NotFoundException("Görev bulunamadı");
+      }
+      await confirmManualLeaveInTx(tx, manual, existing);
+    }
     const updated = await tx.task.update({ where: { id, tenantId }, data });
     // F03-A2 (OFP-03a / OFF-INV-08): yalnız DEĞİŞEN izlenen alanlar (atama, durum, öncelik, son tarih, dosya bağı, yeniden açma)
     // geçmişe yazılır; değişmeyen değer ve izlenmeyen alan (başlık, açıklama) satır üretmez. Geçmiş + denetim kaydı bu

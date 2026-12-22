@@ -8,7 +8,10 @@ import {
   Param,
   Query,
   UseGuards,
+  Optional,
 } from "@nestjs/common";
+import { ConfirmationTokenService } from "../permission-diagnostics/guided-edge/confirmation-token.service";
+import { manualTaskWrite } from "./manual-leave-confirmation";
 import { TaskService } from "./task.service";
 import { CancelTaskDto, CreateTaskDto, ListTaskCancellationsQueryDto, ListTaskHistoryQueryDto, ListTasksQueryDto, ReviewTaskDto, SetTaskReviewRequirementDto, UpdateTaskDto } from "./dto/task.dto";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
@@ -19,7 +22,10 @@ import { CurrentUser } from "../auth/decorators/current-user.decorator";
 // F02-D / J-27: VIEWER görev oluşturamaz/düzenleyemez/silemez (kapalı kural; B4/B6 yüklemi). Liste/kanban okuması değişmez.
 @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
 export class TaskController {
-  constructor(private taskService: TaskService) {}
+  constructor(
+    private taskService: TaskService,
+    @Optional() private readonly confirmations?: ConfirmationTokenService,
+  ) {}
 
   /**
    * GET /tasks — sorgu sözleşmesi `ListTasksQueryDto` (F01-A). Geçersiz `status`/`page`/`limit` ve
@@ -43,7 +49,8 @@ export class TaskController {
     @CurrentUser("id") userId: string,
     @Body() dto: CreateTaskDto
   ) {
-    return this.taskService.create(tenantId, userId, dto);
+    return manualTaskWrite(this.confirmations, tenantId, userId, null, dto,
+      body => this.taskService.create(tenantId, userId, body));
   }
 
   @Get(":id/cancellations")
@@ -115,7 +122,8 @@ export class TaskController {
     @Param("id") id: string,
     @Body() dto: UpdateTaskDto
   ) {
-    return this.taskService.update(tenantId, id, userId, dto);
+    return manualTaskWrite(this.confirmations, tenantId, userId, id, dto,
+      body => this.taskService.update(tenantId, id, userId, body));
   }
 
   @Delete(":id")

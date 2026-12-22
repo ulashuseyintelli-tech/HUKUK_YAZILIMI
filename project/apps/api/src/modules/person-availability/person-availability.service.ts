@@ -1,10 +1,11 @@
 import { Injectable } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
+import { turkeyCalendarDate } from "../../common/turkey-calendar";
 import type { PersonAvailability, PersonAvailabilityContract } from "./person-availability.contract";
 
 type LockedCard = { userId: string; isActive: boolean; officeId: string | null };
 type Account = { id: string; isActive: boolean };
-type CardLinks = { id: string; hasLawyer: boolean; hasStaff: boolean };
+type CardLinks = { id: string; hasLawyer: boolean; hasStaff: boolean; onLeave: boolean };
 
 @Injectable()
 export class PersonAvailabilityService implements PersonAvailabilityContract {
@@ -25,6 +26,7 @@ export class PersonAvailabilityService implements PersonAvailabilityContract {
     const result = new Map<string, PersonAvailability>();
     if (userIds.length === 0) return result;
 
+    const day = turkeyCalendarDate(at);
     const ids = [...new Set(userIds)].sort();
     const candidates = Prisma.join(ids);
     const lawyers = await tx.$queryRaw<LockedCard[]>`
@@ -40,15 +42,25 @@ export class PersonAvailabilityService implements PersonAvailabilityContract {
       WHERE "tenantId" = ${tenantId} AND "id" IN (${candidates})
       ORDER BY "id" FOR UPDATE`;
 
-    // Kartların userId FK'leri tenant içermiyor. Yeni bağ FK kilidinde bekler;
-    // User kilidinden önce tamamlanmış veya yabancı bağlantıyı kartsız hesap
-    // sanmamak için yalnız bağların varlığını yeni bir sorguda karşılaştır.
+    // Kartın userId bağı tenant içermiyor. Yabancı ya da kilit beklerken eklenmiş
+    // bağı da tespit et, izin bilgisini yalnız aynı kiracıdaki karttan al.
+    // startsAt ve endsAt İstanbul takvim günleridir. Dönüş günü izne dahil değildir.
     const links = await tx.$queryRaw<CardLinks[]>`
-      SELECT u."id",
-        EXISTS (SELECT 1 FROM "Lawyer" WHERE "userId" = u."id") AS "hasLawyer",
-        EXISTS (SELECT 1 FROM "StaffMember" WHERE "userId" = u."id") AS "hasStaff"
-      FROM "User" u
-      WHERE u."tenantId" = ${tenantId} AND u."id" IN (${candidates})`;
+      SELECT u."id", l."id" IS NOT NULL AS "hasLawyer", s."id" IS NOT NULL AS "hasStaff",
+        EXISTS (
+          SELECT 1 FROM "PersonAbsence" a
+          WHERE a."tenantId" = u."tenantId" AND a."cancelledAt" IS NULL
+            AND a."startsAt" <= d.day AND (a."endsAt" IS NULL OR a."endsAt" > d.day)
+            AND ((l."tenantId" = u."tenantId" AND a."lawyerId" = l."id")
+              OR (s."tenantId" = u."tenantId" AND a."staffMemberId" = s."id"))
+        ) AS "onLeave"
+      FROM (
+        SELECT "id", "tenantId" FROM "User"
+        WHERE "tenantId" = ${tenantId} AND "id" IN (${candidates})
+      ) u
+      LEFT JOIN "Lawyer" l ON l."userId" = u."id"
+      LEFT JOIN "StaffMember" s ON s."userId" = u."id"
+      CROSS JOIN (SELECT ${day}::date AS day) d`;
 
     // officeId bağı tenant ile bileşik değil. Doluysa tekil büro kaydıyla
     // eşleştir. Kart kilitlerinden sonra Office satırı kilidi alınmaz.
@@ -67,14 +79,15 @@ export class PersonAvailabilityService implements PersonAvailabilityContract {
       }
 
       // J1: kartı olmayan aktif hesap kabul edilir. Bir hesap iki farklı
-      // karta bağlıysa kişiyi tahmin etme. İzin dönemi aynı imzayla eklenecek.
+      // karta bağlıysa kişiyi tahmin etme. Geçersiz bağda izin bilgisi dönme.
       const lawyer = lawyerByUser.get(id);
       const member = staffByUser.get(id);
       const card = lawyer ?? member;
       const link = linksByUser.get(id);
       const eligible = account.isActive && link?.hasLawyer === !!lawyer && link?.hasStaff === !!member
         && !(lawyer && member) && (!card || (card.isActive && (card.officeId === null || card.officeId === office?.id)));
-      result.set(id, { eligible, reason: eligible ? "OK" : "INACTIVE" });
+      if (eligible && link.onLeave) result.set(id, { eligible: false, reason: "ON_LEAVE" });
+      else result.set(id, { eligible, reason: eligible ? "OK" : "INACTIVE" });
     }
     return result;
   }

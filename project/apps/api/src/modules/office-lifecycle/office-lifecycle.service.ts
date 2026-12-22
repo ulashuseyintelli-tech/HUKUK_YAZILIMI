@@ -36,8 +36,8 @@ export class OfficeLifecycleService {
     private readonly payout: PayoutApprovalPolicy,
   ) {}
 
-  /** Çağrıldığı yerler: openWork, freezeAccess, transfer, complete. */
-  private async authorize(tx: Tx, input: LifecycleRequest) {
+  /** Çağrıldığı yerler: openWork, freezeAccess, transfer, complete, AbsenceTransferService.inventory ve transfer. */
+  async authorize(tx: Tx, input: LifecycleRequest) {
     const { tenantId, actorUserId, cardType } = input;
     const deny = () => new ForbiddenException("Kişi yönetimi yetkisi doğrulanamadı.");
     if (!tenantId || !actorUserId ||
@@ -53,8 +53,8 @@ export class OfficeLifecycleService {
     return actor.role;
   }
 
-  /** Çağrıldığı yerler: inventory. Kısmi liste tamamlamaya veya devre dayanak olamaz. */
-  private async assertScope(tx: Tx, input: LifecycleRequest, items: OpenWorkItem[], view: CaseViewScopeService | undefined) {
+  /** Çağrıldığı yerler: inventory, AbsenceTransferService.transfer ve history. Kısmi liste tamamlamaya veya devre dayanak olamaz. */
+  async assertScope(tx: Tx, input: LifecycleRequest, items: OpenWorkItem[], view: CaseViewScopeService | undefined) {
     const { tenantId, actorUserId } = input;
     const cases = [...new Set(items.flatMap(item => item.caseId ? [item.caseId] : []))];
     const tasks = items.filter(x => ["TASK", "REJECTED_UNASSIGNED", "AUTO_SYSTEM"].includes(x.kind)).map(x => x.id);
@@ -100,8 +100,8 @@ export class OfficeLifecycleService {
     };
   }
 
-  /** Çağrıldığı yerler: openWork, transfer, complete. */
-  private async inventory(tx: Tx, input: LifecycleRequest, person: Person, lock: boolean, view = requireCaseViewScope(this.view)) {
+  /** Çağrıldığı yerler: openWork, transfer, complete, AbsenceTransferService.inventory. */
+  async inventory(tx: Tx, input: LifecycleRequest, person: Person, lock: boolean, view = requireCaseViewScope(this.view)) {
     const { tenantId, actorUserId } = input;
     const actor = await tx.user.findFirstOrThrow({ where: { tenantId, id: actorUserId, isActive: true }, select: { role: true } });
     const visibility = {
@@ -187,7 +187,7 @@ export class OfficeLifecycleService {
       if (!access.frozen) throw new ConflictException("Önce erişim kapatma işlemini doğrulayın.");
       const current = await this.inventory(tx, input, person, true);
       if (digest([current.fingerprint, access.receiptId]) !== command.fingerprint) refresh();
-      const result = await applyTransfers(tx, person, command, current.items, this.assignment, this.owners);
+      const result = await applyTransfers(tx, person, command, current.items, this.assignment, this.owners, "OFFBOARDING");
       await recordTransfer(tx, input, command, result, access.receiptId!, role, current.items);
       return result;
     }, write);

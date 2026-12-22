@@ -158,6 +158,48 @@ describe("DebtorCrossCaseNotificationTaskLinkService.createTaskForNotification",
     expect(tx.task.create).not.toHaveBeenCalled();
   });
 
+  it.each(["recipient", "notification", "actor", "insert"])("rejects yesterday's assignment if the Istanbul day changes during %s", async step => {
+    jest.useFakeTimers({ now: new Date("2026-12-21T20:59:59.999Z") });
+    try {
+      mockPrisma.debtorCrossCaseNotification.findFirst.mockResolvedValue({ id: "notif-1", debtorId: "debtor-1" });
+      mockPrisma.task.findUnique.mockResolvedValue(null);
+      const midnight = () => jest.setSystemTime(new Date("2026-12-21T21:00:00Z"));
+      if (step === "recipient") availability.getAvailability.mockImplementationOnce(async () => {
+        midnight();
+        return new Map([["user-1", { eligible: true, reason: "OK" }]]);
+      });
+      if (step === "notification") tx.$queryRaw.mockImplementationOnce(async () => {
+        midnight();
+        return [{ changeSummary: "x", severity: "WARNING" }];
+      });
+      if (step === "actor") tx.user.findFirst.mockImplementationOnce(async () => {
+        midnight();
+        return { role: "USER" };
+      });
+      if (step === "insert") tx.task.create.mockImplementationOnce(async () => {
+        midnight();
+        return { id: "new-task" };
+      });
+      await expect(service.createTaskForNotification("tenant-1", "notif-1", "user-1")).rejects.toMatchObject({ status: 409 });
+      expect(tx.task.create).toHaveBeenCalledTimes(step === "insert" ? 1 : 0);
+    } finally { jest.useRealTimers(); }
+  });
+
+  it("still returns the concurrent winner after Istanbul midnight", async () => {
+    jest.useFakeTimers({ now: new Date("2026-12-21T20:59:59.999Z") });
+    try {
+      mockPrisma.debtorCrossCaseNotification.findFirst.mockResolvedValue({ id: "notif-1", debtorId: "debtor-1" });
+      mockPrisma.task.findUnique.mockResolvedValue(null);
+      tx.$queryRaw.mockImplementationOnce(async () => {
+        jest.setSystemTime(new Date("2026-12-21T21:00:00Z"));
+        return [{ changeSummary: "x", severity: "WARNING" }];
+      });
+      tx.task.findUnique.mockResolvedValue({ id: "winner" });
+      await expect(service.createTaskForNotification("tenant-1", "notif-1", "user-1")).resolves.toEqual({ id: "winner" });
+      expect(tx.task.create).not.toHaveBeenCalled();
+    } finally { jest.useRealTimers(); }
+  });
+
   it("returns a winner committed during lock acquisition without a second write", async () => {
     mockPrisma.debtorCrossCaseNotification.findFirst.mockResolvedValue({ id: "notif-1", debtorId: "debtor-1" });
     mockPrisma.task.findUnique.mockResolvedValue(null);

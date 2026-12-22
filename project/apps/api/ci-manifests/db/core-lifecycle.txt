@@ -56,6 +56,7 @@ src/modules/person-availability/__tests__/manager-continuity.db-gated.integratio
 src/modules/office-lifecycle/__tests__/open-work.db-gated.integration.spec.ts
 src/modules/office-lifecycle/__tests__/office-lifecycle.db-gated.integration.spec.ts
 src/modules/office-lifecycle/__tests__/lifecycle-concurrency.db-gated.integration.spec.ts
+src/modules/person-absence/__tests__/person-absence.db-gated.integration.spec.ts
 src/modules/staff/__tests__/staff-account-reopen-o5b.http.db-gated.integration.spec.ts
 src/modules/office/__tests__/office-contact-g1g2.http.db-gated.integration.spec.ts
 src/modules/poa/__tests__/poa-tenant-safety.db-gated.integration.spec.ts

@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import type { DebtorCrossCaseNotification } from "@prisma/client";
 import { isOfficeWriteDeniedForRole } from "../office-approval/office-write-role.policy";
 import { PersonAvailabilityService } from "../person-availability/person-availability.service";
+import { assertAssignmentDay } from "../task/manual-leave-confirmation";
 import { PrismaService } from "@/prisma/prisma.service";
 
 /**
@@ -51,7 +52,8 @@ export class DebtorCrossCaseNotificationTaskLinkService {
 
     try {
       return await this.prisma.$transaction(async tx => {
-        const people = await this.availability.getAvailability(tx, tenantId, [recipientUserId], new Date());
+        const checkedAt = new Date();
+        const people = await this.availability.getAvailability(tx, tenantId, [recipientUserId], checkedAt);
 
         // Kullanıcı kilidini beklerken bildirim veya borçlu bağı değişmiş olabilir.
         // D6A-2 durumuna dokunmadan aynı alıcıyı ve büroyu yazıma kadar koru.
@@ -76,7 +78,9 @@ export class DebtorCrossCaseNotificationTaskLinkService {
         if (!actor?.role || isOfficeWriteDeniedForRole(actor.role)) {
           throw new ForbiddenException("Görev aktörü doğrulanamadı.");
         }
-        return tx.task.create({
+        // Kazanan görev yukarıda döner. Yalnız yeni atamada İstanbul günü değişmişse işlemi geri al.
+        assertAssignmentDay(checkedAt);
+        const created = await tx.task.create({
           data: {
             tenantId,
             debtorId: notification.debtorId,
@@ -93,6 +97,8 @@ export class DebtorCrossCaseNotificationTaskLinkService {
             dueDate: null,
           },
         });
+        assertAssignmentDay(checkedAt);
+        return created;
       });
     } catch (e: any) {
       if (e?.code === "P2002") {

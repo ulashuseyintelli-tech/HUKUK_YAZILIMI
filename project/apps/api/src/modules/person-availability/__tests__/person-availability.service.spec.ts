@@ -118,6 +118,74 @@ describe("PersonAvailabilityService.getAvailability", () => {
     expect([...result.values()]).toEqual([inactive, inactive, inactive]);
   });
 
+  it.each([
+    ["2026-12-20T20:59:59.999Z", "2026-12-20"],
+    ["2026-12-20T21:00:00.000Z", "2026-12-21"],
+  ])("izin sorgusu %s anını İstanbul takvim günü %s ile sınar", async (instant, day) => {
+    const { query, tx } = fixture();
+    query
+      .mockResolvedValueOnce([{ userId: "l", isActive: true, officeId: null }])
+      .mockResolvedValueOnce([{ userId: "s", isActive: true, officeId: null }])
+      .mockResolvedValueOnce(["l", "s"].map(id => ({ id, isActive: true })))
+      .mockResolvedValueOnce([
+        { id: "l", hasLawyer: true, hasStaff: false, onLeave: true },
+        { id: "s", hasLawyer: false, hasStaff: true, onLeave: true },
+      ]);
+
+    const result = await service.getAvailability(tx, "tenant", ["s", "l", "l"], new Date(instant));
+    expect(result).toEqual(new Map([
+      ["l", { eligible: false, reason: "ON_LEAVE" }],
+      ["s", { eligible: false, reason: "ON_LEAVE" }],
+    ]));
+    expect(query).toHaveBeenCalledTimes(4);
+    const [parts, tenant, ids, date] = query.mock.calls[3];
+    const sql = parts.join("?").replace(/\s+/g, " ");
+    expect(tenant).toBe("tenant");
+    expect(ids.values).toEqual(["l", "s"]);
+    expect(date).toBe(day);
+    expect(sql).toContain("?::date");
+    expect(sql).toContain('FROM "PersonAbsence"');
+    expect(sql).toContain('a."tenantId" = u."tenantId"');
+    expect(sql).toContain('a."cancelledAt" IS NULL');
+    expect(sql).toContain('a."startsAt" <= d.day');
+    expect(sql).toContain('(a."endsAt" IS NULL OR a."endsAt" > d.day)');
+    expect(sql).toContain('a."lawyerId" = l."id"');
+    expect(sql).toContain('a."staffMemberId" = s."id"');
+  });
+
+  it("pasif veya belirsiz hesabın izin durumunu açıklamaz", async () => {
+    const { query, tx, office } = fixture();
+    office.findUnique.mockResolvedValue({ id: "own" });
+    query
+      .mockResolvedValueOnce([
+        { userId: "passive", isActive: true, officeId: null },
+        { userId: "both", isActive: true, officeId: null },
+        { userId: "foreign", isActive: true, officeId: "other" },
+      ])
+      .mockResolvedValueOnce([
+        { userId: "both", isActive: true, officeId: null },
+        { userId: "inactive", isActive: false, officeId: null },
+      ])
+      .mockResolvedValueOnce(["passive", "both", "foreign", "inactive"].map(id => ({ id, isActive: id !== "passive" })))
+      .mockResolvedValueOnce([
+        { id: "passive", hasLawyer: true, hasStaff: false, onLeave: true },
+        { id: "both", hasLawyer: true, hasStaff: true, onLeave: true },
+        { id: "foreign", hasLawyer: true, hasStaff: false, onLeave: true },
+        { id: "inactive", hasLawyer: false, hasStaff: true, onLeave: true },
+        { id: "outside", hasLawyer: false, hasStaff: true, onLeave: true },
+      ]);
+
+    const result = await service.getAvailability(tx, "tenant", ["passive", "both", "foreign", "inactive", "outside"], at);
+    expect(result.get("outside")).toEqual({ eligible: false, reason: "NOT_FOUND" });
+    for (const id of ["passive", "both", "foreign", "inactive"]) expect(result.get(id)).toEqual(inactive);
+  });
+
+  it("geçersiz an için bugüne geri dönmez", async () => {
+    const { query, tx } = fixture();
+    await expect(service.getAvailability(tx, "tenant", ["a"], new Date(NaN))).rejects.toThrow(RangeError);
+    expect(query).not.toHaveBeenCalled();
+  });
+
   it("kilit hatasında uygunluk üretmez", async () => {
     const { query, tx } = fixture();
     const error = new Error("lock conflict");

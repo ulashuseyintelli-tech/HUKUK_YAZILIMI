@@ -1,3 +1,4 @@
+import { confirmedLeaveEvent } from "./manual-leave-confirmation";
 import { randomUUID } from "node:crypto";
 import type { Prisma, UserRole } from "@prisma/client";
 import type { TaskReviewEventType } from "./task-review";
@@ -136,6 +137,10 @@ export function userTaskHistoryRows(input: {
   correlationId: string;
   changes: TaskHistoryChange[];
 }): Prisma.TaskHistoryEventCreateManyInput[] {
+  const confirmed = confirmedLeaveEvent(input.tenantId, input.actor.id, input.taskId);
+  if (confirmed && !input.changes.some(change => change.eventType === confirmed)) {
+    throw new Error("İzinli atama için beklenen geçmiş olayı bulunamadı.");
+  }
   return input.changes.map((change) => ({
     tenantId: input.tenantId,
     taskId: input.taskId,
@@ -146,7 +151,9 @@ export function userTaskHistoryRows(input: {
     authoritySource: input.authoritySource,
     fromValue: change.fromValue,
     toValue: change.toValue,
-    ...(change.details !== undefined ? { details: change.details } : {}),
+    ...(change.eventType === confirmed
+      ? { details: { ...(change.details as Prisma.InputJsonObject | undefined), leaveConfirmed: true } }
+      : change.details !== undefined ? { details: change.details } : {}),
     ...(change.reason !== undefined ? { reason: change.reason } : {}),
     correlationId: input.correlationId,
   }));
