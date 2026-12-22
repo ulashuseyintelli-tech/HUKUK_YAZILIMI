@@ -187,6 +187,13 @@ describe("Portal messages page — CLIENT-P2-U03-I03 explicit projection", () =>
     );
   });
 
+  it("[11b] F09 R03 PR-6: mesaj girişi sunucudaki üst sınırla (5000) sınırlıdır", async () => {
+    vi.stubGlobal("fetch", buildFetchRouter({ list: [] }));
+    render(<PortalMessagesPage />);
+    await waitFor(() => expect(screen.getByText("Henüz mesaj yok")).toBeTruthy());
+    expect(screen.getByPlaceholderText("Mesajınızı yazın...").getAttribute("maxlength")).toBe("5000");
+  });
+
   it("[12] 4d listing does not acknowledge; only the opened incoming ID is sent", async () => {
     const fetchMock = buildFetchRouter({ list: [{ ...OFFICE_MSG, isRead: false }, CLIENT_MSG] });
     vi.stubGlobal("fetch", fetchMock);

@@ -5,9 +5,12 @@ import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { Globe, FileText, MessageCircle, CheckCircle, XCircle, Clock, Send, User } from "lucide-react";
 
+// F09 R03 PR-6: büro inceleme listesi ham clientId yerine müvekkil adı + dosya numarası döndürür;
+// eşleşme yoksa alan null gelir (ad / numara uydurulmaz).
 interface PendingDocument {
   id: string;
-  clientId: string;
+  client: { id: string; displayName: string | null } | null;
+  case: { id: string; fileNumber: string } | null;
   type: string;
   title: string;
   fileName: string;
@@ -31,6 +34,9 @@ interface Message {
   createdAt: string;
   isRead?: boolean;
 }
+
+// Sunucudaki üst sınırla aynı (API: PORTAL_MESSAGE_MAX_LENGTH).
+const MESSAGE_MAX_LENGTH = 5000;
 
 const DOC_TYPES: Record<string, string> = {
   VEKALET: "Vekaletname",
@@ -296,6 +302,8 @@ export default function PortalManagementPage() {
               <thead className="bg-gray-50 border-b">
                 <tr>
                   <th className="text-left px-4 py-3 font-medium">Belge</th>
+                  <th className="text-left px-4 py-3 font-medium">Müvekkil</th>
+                  <th className="text-left px-4 py-3 font-medium">Dosya</th>
                   <th className="text-left px-4 py-3 font-medium">Tür</th>
                   <th className="text-left px-4 py-3 font-medium">Boyut</th>
                   <th className="text-left px-4 py-3 font-medium">Tarih</th>
@@ -309,6 +317,8 @@ export default function PortalManagementPage() {
                       <div className="font-medium">{doc.title}</div>
                       <div className="text-xs text-gray-500">{doc.fileName}</div>
                     </td>
+                    <td className="px-4 py-3" data-testid={`pending-doc-client-${doc.id}`}>{doc.client?.displayName || "—"}</td>
+                    <td className="px-4 py-3 text-gray-600" data-testid={`pending-doc-case-${doc.id}`}>{doc.case?.fileNumber || "—"}</td>
                     <td className="px-4 py-3">{DOC_TYPES[doc.type] || doc.type}</td>
                     <td className="px-4 py-3 text-gray-600">{formatFileSize(doc.fileSize)}</td>
                     <td className="px-4 py-3 text-gray-600">{new Date(doc.createdAt).toLocaleDateString("tr-TR")}</td>
@@ -417,7 +427,7 @@ export default function PortalManagementPage() {
                     </div>
                   )}
                   <div className="flex gap-2">
-                    <input type="text" value={newMessage} onChange={e => setNewMessage(e.target.value)} onKeyPress={e => e.key === "Enter" && sendMessage()} placeholder="Mesajınızı yazın..." className="flex-1 border rounded-lg px-3 py-2" />
+                    <input type="text" value={newMessage} onChange={e => setNewMessage(e.target.value)} onKeyPress={e => e.key === "Enter" && sendMessage()} placeholder="Mesajınızı yazın..." maxLength={MESSAGE_MAX_LENGTH} className="flex-1 border rounded-lg px-3 py-2" />
                     <button onClick={sendMessage} disabled={sending || !newMessage.trim()} className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-2">
                       <Send className="h-4 w-4" /> Gönder
                     </button>
