@@ -82,7 +82,7 @@ const OFFICE_SUMMARY_SELECT = {
   officeApprovedAt: true,
   officeApprovedById: true,
   publishedAt: true,
-  supersededByVersion: { select: { id: true } },
+  supersededByVersion: { select: { id: true, status: true } },
   updatedAt: true,
   disclosure: {
     select: {
@@ -114,7 +114,7 @@ const OFFICE_VERSION_SELECT = {
   lines: {
     select: { type: true, amount: true, sortOrder: true },
   },
-  supersededByVersion: { select: { id: true } },
+  supersededByVersion: { select: { id: true, status: true } },
 } as const;
 
 type OfficeSummaryVersion = Prisma.ClientFinancialDisclosureVersionGetPayload<{
@@ -680,7 +680,7 @@ export class ClientFinancialDisclosureOfficeService {
     request: ApprovalRequestProjection | undefined,
     version: {
       officeApprovedById: string | null;
-      supersededByVersion?: { id: string } | null;
+      supersededByVersion?: { id: string; status?: string } | null;
       sendRequestedAt: Date | null;
       providerMessageId: string | null;
       providerAcceptedAt: Date | null;
@@ -725,7 +725,10 @@ export class ClientFinancialDisclosureOfficeService {
         (status === 'CONTENT_APPROVED' || (status === 'SEND_PENDING' && evidence === 'NONE')),
       canRetryPublication: publish && eligible &&
         ((status === 'SEND_FAILED' && evidence === 'REJECTED') || (status === 'SEND_PENDING' && evidence === 'ACCEPTED')),
-      canReverse: publish && eligible && status === 'PUBLISHED',
+      // F09 R03 PR-3: gönderimi bekleyen (SEND_PENDING) ya da kesin retle kalmış (SEND_FAILED) düzeltme varken geri alma
+      // gösterilmez; servis aynı durumda 409 verir (aksi hâlde kök çıkışsız kalır).
+      canReverse: publish && eligible && status === 'PUBLISHED' &&
+        version.supersededByVersion?.status !== 'SEND_PENDING' && version.supersededByVersion?.status !== 'SEND_FAILED',
       canSupersede: publish && eligible && status === 'PUBLISHED',
       canCreateCorrection: write && resolved.prepareEligible && status === 'PUBLISHED' && !version.supersededByVersion,
       // F09 R03 PR-3 — iptal yayın bayrağına bağlı DEĞİL (gönderim yapmaz); gönderimi sahiplenilmiş ya da sağlayıcı
