@@ -51,7 +51,10 @@ function formatDateTime(value: string | null): string {
 export function ClientPortalTab({ clientId, hasPortalAccess, portalUser, onChanged }: ClientPortalTabProps) {
   const active = !!hasPortalAccess;
   const hydrated = useHydrated();
-  // FINAL-R01 B06-a2: müvekkil detayı hesap e-postasını MASKELİ verir; form o değerle önden dolmaz.
+  // FINAL-R01 B06-a2: bu sekme müvekkil AYRINTI okumasıyla (GET /clients/:id) beslenir; o okuma portal hesabı
+  // e-postasını MASKELEMEZ (maske yalnız liste okumasındadır), bu yüzden kapalı hesabın tam adresi önden dolar.
+  // Tohumlama ve aşağıdaki gönderim öncesi denetim İKİNCİ SAVUNMADIR: maske kalıbı taşıyan bir değer bu bileşene
+  // ulaşırsa (ör. liste kaynağından) forma taşınmaz ve gönderilmez. Kusur bu ekranda tetiklenmez.
   const [email, setEmail] = useState(portalAccessEmailSeed(portalUser?.email));
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);

@@ -1,9 +1,11 @@
 /**
  * Büronun müvekkil portal hesabı AÇMA / YENİDEN AÇMA formlarının ortak kuralları (saf; ağ / DOM yok).
  *
- * FINAL-R01 B06-a2: büro okuma yanıtları e-postayı MASKELİ verir (liste satırı `email`, müvekkil detayı
- * `portalUser.email`; ör. "sy****@alan"). Maskeli gösterim bir okuma projeksiyonudur; portal hesabının giriş adresi
- * olamaz. Form o değerle önden dolmaz ve maske kalıbı taşıyan değeri göndermez. Sunucu aynı kuralı ayrıca uygular
+ * FINAL-R01 B06-a2: büro LİSTE okuması (`GET /clients`) e-postayı MASKELİ verir (satırın `email` ve
+ * `portalUser.email` alanları; ör. "sy****@alan"). Müvekkil AYRINTI okuması (`GET /clients/:id`) portal hesabı
+ * e-postasını maskelemez; ayrıntıdan beslenen sekmedeki denetim ikinci savunmadır. Maskeli gösterim bir okuma
+ * projeksiyonudur; portal hesabının giriş adresi olamaz. Form maskeli değerle önden dolmaz ve maske kalıbı taşıyan
+ * değeri göndermez. Sunucu aynı kuralı ayrıca uygular
  * (`PortalService.createPortalUser` → `CLIENT_MASKED_VALUE_REJECTED`); buradaki denetim ilk savunmadır.
  *
  * FINAL-R01 B06-c (KI-101): ilk portal şifresi (ve yeniden açmada verilen şifre) için asgari uzunluk sunucudaki tek

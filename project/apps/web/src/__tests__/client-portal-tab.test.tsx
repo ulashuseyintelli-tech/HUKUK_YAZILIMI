@@ -146,8 +146,10 @@ describe('ClientPortalTab — access VAR: portalUser bilgisi + disable (A2B)', (
 });
 
 /**
- * FINAL-R01 B06-a2 — müvekkil detayı portal hesabı e-postasını MASKELİ verir (`portalUser.email`). Kapalı hesabı
- * yeniden açma formu o değerle önden dolmaz ve maske kalıbı taşıyan değeri göndermez. Veriler sentetiktir.
+ * FINAL-R01 B06-a2 — sekme müvekkil AYRINTI okumasıyla beslenir; o okuma `portalUser.email` değerini MASKELEMEZ
+ * (maske yalnız liste okumasındadır), yani gerçek akışta kapalı hesabın tam adresi önden dolar (aşağıdaki karşı örnek).
+ * Bu blok İKİNCİ SAVUNMAYI sınar: bileşene maske kalıbı taşıyan bir değer verilirse form o değerle önden dolmaz ve
+ * maskeli değeri göndermez. Kusur bu ekranda tetiklenmez; maskeli değer burada yapay girdidir. Veriler sentetiktir.
  */
 describe('ClientPortalTab — FINAL-R01 B06-a2: maskeli e-posta taşınmaz', () => {
   beforeEach(() => vi.clearAllMocks());
