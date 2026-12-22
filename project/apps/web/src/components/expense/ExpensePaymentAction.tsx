@@ -196,12 +196,12 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
       <button type="button" onClick={refresh} disabled={busy} className="rounded border px-2 py-1">Kalanı ve geçmişi yeniden oku</button>
       {openAttempt && <button type="button" onClick={discard} disabled={busy} className="rounded border px-2 py-1"
         title="Bırakılan deneme sunucuda kaydedildiyse önceki ödemelerde görünür; sonraki ödeme yeni işlem anahtarıyla gönderilir.">Denemeyi bırak</button>}
-      <label>Tutar<input aria-label="Masraf ödeme tutarı" value={amount} onChange={e => setAmount(e.target.value)} disabled={busy} inputMode="decimal" /></label>
-      <label>Ödeme tarihi<input aria-label="Masraf ödeme tarihi" type="date" value={date} onChange={e => setDate(e.target.value)} disabled={busy} /></label>
-      <label>Yöntem<select aria-label="Masraf ödeme yöntemi" value={method} onChange={e => setMethod(e.target.value)} disabled={busy}>
+      <label>Tutar<input aria-label="Masraf ödeme tutarı" value={amount} onChange={e => setAmount(e.target.value)} disabled={busy} inputMode="decimal" className="ml-1 w-24 rounded border px-1 py-0.5" /></label>
+      <label>Ödeme tarihi<input aria-label="Masraf ödeme tarihi" type="date" value={date} onChange={e => setDate(e.target.value)} disabled={busy} className="ml-1 rounded border px-1 py-0.5" /></label>
+      <label>Yöntem<select aria-label="Masraf ödeme yöntemi" value={method} onChange={e => setMethod(e.target.value)} disabled={busy} className="ml-1 rounded border px-1 py-0.5">
         <option value="BANK_TRANSFER">Banka kaydı</option><option value="CASH">Nakit</option><option value="OTHER">Diğer</option>
       </select></label>
-      <label>Referans<input aria-label="Masraf ödeme referansı" value={reference} onChange={e => setReference(e.target.value)} disabled={busy} /></label>
+      <label>Referans<input aria-label="Masraf ödeme referansı" value={reference} onChange={e => setReference(e.target.value)} disabled={busy} className="ml-1 w-32 rounded border px-1 py-0.5" /></label>
       <button type="button" onClick={pay} disabled={busy} className="rounded border px-2 py-1">{busy ? 'İşleniyor…' : 'Ödeme kaydını onayla'}</button>
     </div>}
     {resultLines}
