@@ -506,7 +506,7 @@ export class ExpenseRequestService {
       }
       return created;
     });
-    // `dto.sendEmail` bu uçta E-POSTA GÖNDERMEZ ve talebi "gönderildi" YAPMAZ: önceden burada `markAsSent` çağrılıyordu
+    // `dto.sendEmail` bu uçta E-POSTA GÖNDERMEZ ve talebi "gönderildi" YAPMAZ: önceden burada (F06 R03 PR-3 ile kaldırılan) `markAsSent` çağrılıyordu
     // (e-posta gönderilmeden SENT / sentVia EMAIL yazılıyor, hata yutuluyordu). Paket talebi kalem SATIRI yazmaz (yalnız JSON +
     // toplam; kalem yazım sözleşmesi owner kararı bekliyor), bu yüzden e-posta kapısı ITEMS_MISSING ile reddeder: paket kipinde
     // gönderim bu yoldan yapılamaz ve pencere bunu sunmaz.
@@ -568,7 +568,7 @@ export class ExpenseRequestService {
     }
   }
 
-  /** Callers: update/send/remind/cancel/delete/recordPayment/finalizeAndSend. */
+  /** Callers: update/cancel/recordPayment ve dağıtım kararı. (send / remind / delete / finalizeAndSend F06 R03 PR-3 ile kaldırıldı.) */
   private async findLockedRequest(tx: Prisma.TransactionClient, tenantId: string, id: string) {
     await lockExpenseRequest(tx, tenantId, id);
     const request = await tx.expenseRequest.findFirst({ where: { id, tenantId } });
@@ -612,39 +612,6 @@ export class ExpenseRequestService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
-  async markAsSent(tenantId: string, id: string, channel: string, notificationId?: string) {
-    // Caller: ExpenseRequestController.markAsSent; preserve the existing eligible states.
-    if (typeof channel !== 'string' || !channel.trim()
-      || (notificationId !== undefined && typeof notificationId !== 'string')) throw new BadRequestException('Gönderim girdisi geçersiz');
-    return this.prisma.$transaction(async tx => {
-      const existing = await this.findLockedRequest(tx, tenantId, id);
-      if (existing.status !== 'PENDING' && existing.status !== 'REMINDED') {
-        throw new BadRequestException('Bu talep zaten gönderilmiş veya tamamlanmış');
-      }
-      if (!this.sendApproval) throw new ForbiddenException({ code: 'EXPENSE_SEND_APPROVAL_REQUIRED' });
-      await this.sendApproval.assertRecordedSend(tx, tenantId, id);
-      if (notificationId !== undefined && notificationId !== existing.notificationId) {
-        throw new BadRequestException('Gönderim bildirimi doğrulanmış kayıtla eşleşmiyor');
-      }
-      return tx.expenseRequest.update({
-        where: { id }, data: { status: 'SENT', sentAt: new Date(), sentVia: channel, notificationId },
-      });
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
-  }
-
-  async markAsReminded(tenantId: string, id: string) {
-    // Caller: ExpenseRequestController.markAsReminded.
-    return this.prisma.$transaction(async tx => {
-      const existing = await this.findLockedRequest(tx, tenantId, id);
-      if (existing.status !== 'SENT' && existing.status !== 'REMINDED') {
-        throw new BadRequestException('Sadece gönderilmiş talepler için hatırlatma yapılabilir');
-      }
-      return tx.expenseRequest.update({
-        where: { id }, data: { status: 'REMINDED', reminderCount: { increment: 1 }, lastReminderAt: new Date() },
-      });
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
-  }
-
   async markAsReceived(tenantId: string, id: string, payment: PaymentInput, userId: string) {
     // Caller: ExpenseRequestController.markAsReceived. Same atomic command, key and CPE gate as payment.
     return this.recordPayment(tenantId, id, payment, userId);
@@ -679,8 +646,8 @@ export class ExpenseRequestService {
 
   /**
    * S8-B FAZ-1b — Masraf DAĞITIM-UYGUNLUĞU onayı (collection-lifecycle status'tan AYRI eksen). PENDING_APPROVAL → APPROVED.
-   * Yalnız APPROVED masraf otomatik dağıtıma (CollectionDisposition reimbursement) girer. finalizeAndSend (müvekkile
-   * gönder) ile KARIŞTIRILMAZ — bu iç dağıtım-onayı. Kurallar: bkz. decideDistribution (O-7).
+   * Yalnız APPROVED masraf otomatik dağıtıma (CollectionDisposition reimbursement) girer. Müvekkile gönderim (send-email)
+   * ile KARIŞTIRILMAZ — bu iç dağıtım-onayı. Kurallar: bkz. decideDistribution (O-7).
    */
   async approveForDistribution(tenantId: string, id: string, userId: string) {
     return this.decideDistribution(tenantId, id, userId, 'APPROVED');
@@ -754,20 +721,6 @@ export class ExpenseRequestService {
           : { expenseRequestId: id, action: 'APPROVAL_REJECTED', details: { scope: 'DISTRIBUTION', note: note ?? null }, userId },
       });
       return { ...existing, expenseApprovalStatus: decision, approvedAt: decidedAt, approvedById: userId };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
-  }
-
-  async delete(tenantId: string, id: string) {
-    // Caller: ExpenseRequestController.delete. Parent delete and payment serialize on the same row.
-    return this.prisma.$transaction(async tx => {
-      const existing = await this.findLockedRequest(tx, tenantId, id);
-      if (existing.status !== 'PENDING' || new Prisma.Decimal(existing.paidTotal).gt(0)) {
-        throw new BadRequestException('Sadece bekleyen ve ödeme alınmamış talepler silinebilir');
-      }
-      const payment = await tx.expensePayment.findFirst({ where: { expenseRequestId: existing.id }, select: { id: true } });
-      if (payment) throw new BadRequestException('Ödeme geçmişi bulunan talep silinemez');
-      await tx.expenseRequest.delete({ where: { id } });
-      return { success: true };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
@@ -2207,32 +2160,6 @@ export class ExpenseRequestService {
     } catch (e: any) {
       this.logger.warn(`Ödeme maili tetiklenemedi (${newStatus}, payment=${paymentId}): ${e.message}`);
     }
-  }
-
-  /**
-   * Masraf talebi kesinleştir ve gönder
-   */
-  async finalizeAndSend(tenantId: string, requestId: string, channel: string = 'EMAIL', userId: string) {
-    // Caller: ExpenseRequestController.finalizeAndSend. Existing dispatch semantics are unchanged.
-    if (typeof channel !== 'string' || !channel.trim()) throw new BadRequestException('Gönderim kanalı geçersiz');
-    const result = await this.prisma.$transaction(async tx => {
-      const request = await this.findLockedRequest(tx, tenantId, requestId);
-      if (request.status !== 'PENDING') throw new BadRequestException('Sadece bekleyen talepler gönderilebilir');
-      if (!this.sendApproval) throw new ForbiddenException({ code: 'EXPENSE_SEND_APPROVAL_REQUIRED' });
-      await this.sendApproval.assertRecordedSend(tx, tenantId, requestId);
-      const updated = await tx.expenseRequest.update({
-        where: { id: requestId }, data: { status: 'SENT', sentAt: new Date(), sentVia: channel },
-      });
-      await tx.expenseAuditLog.create({
-        data: {
-          expenseRequestId: requestId, action: 'SENT',
-          details: { channel, sentAt: new Date().toISOString() }, userId,
-        },
-      });
-      return updated;
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
-    this.logger.log(`Expense request ${requestId} finalized and sent via ${channel}`);
-    return result;
   }
 
   /**

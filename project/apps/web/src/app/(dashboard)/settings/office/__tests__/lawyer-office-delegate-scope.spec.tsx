@@ -20,7 +20,10 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('@/lib/api', () => ({
-  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() },
+  api: {
+    get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn(),
+    listUnlinkedAccounts: vi.fn(), getWorkScopePermissions: vi.fn(),
+  },
 }));
 
 vi.mock('@/lib/auth-context', () => ({
@@ -38,7 +41,7 @@ const OFFICE = {
   bankAccounts: [],
 };
 
-function primeReads() {
+function primeReads(staff: unknown[] = []) {
   mocked.get.mockImplementation((url: string) => {
     const map: Record<string, unknown> = {
       '/office': { data: OFFICE },
@@ -47,7 +50,7 @@ function primeReads() {
       '/office/sms-settings': { data: {} },
       '/office/greeting-settings': { data: {} },
       '/office/escalation-settings': { data: {} },
-      '/staff': { data: { data: [] } },
+      '/staff': { data: { data: staff } },
     };
     return Promise.resolve(map[url] ?? { data: {} });
   });
@@ -79,6 +82,8 @@ let consoleErrors: unknown[][] = [];
 beforeEach(() => {
   for (const fn of Object.values(mocked)) fn.mockReset();
   primeReads();
+  mocked.listUnlinkedAccounts.mockResolvedValue([]);
+  mocked.getWorkScopePermissions.mockResolvedValue({ linked: true, permissions: [] });
   consoleErrors = [];
   vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
     consoleErrors.push(args);
@@ -134,5 +139,73 @@ describe('Büro yönetim ve onay yetkisi (delege) — ad ve görünür kapsam', 
     const call = [...mocked.put.mock.calls, ...mocked.patch.mock.calls].find(([url]) => String(url).startsWith('/lawyers/l2'));
     expect(call).toBeTruthy();
     expect((call as unknown[])[1]).toEqual(expect.objectContaining({ canApproveOfficeActions: true }));
+  });
+});
+
+describe('Büro yönetiminde son etkin ortak veya yönetici korunur', () => {
+  const reasons = [
+    ['LAST_ACTIVE_PARTNER', 'etkin ortak avukat'],
+    ['LAST_ACTIVE_ADMIN', 'etkin yönetici'],
+  ];
+
+  it.each(reasons)('%s güncelleme hatasını açık kartta gösterir ve yeni karta taşımaz', async (code, reason) => {
+    const view = await renderLawyers();
+    await openEdit(view, 'AYSE ORTAK');
+    const panel = within(screen.getByTestId('person-modal-panel'));
+    fireEvent.click(panel.getByRole('button', { name: /Avukat Temel yetkiler/ }));
+    mocked.put.mockRejectedValueOnce({ status: 409, body: { code } });
+    fireEvent.click(panel.getByRole('button', { name: 'Kaydet' }));
+
+    const alert = await panel.findByRole('alert');
+    expect(alert.textContent).toContain(reason);
+    expect(alert.closest('[data-testid="person-modal-body"]')).toBeNull();
+    expect(mocked.put.mock.calls).toEqual([['/lawyers/l1', expect.objectContaining({ lawyerRank: 'LAWYER' })]]);
+    fireEvent.click(panel.getByRole('button', { name: 'İptal' }));
+    await openEdit(view, 'MERT YETKILI');
+    expect(within(screen.getByTestId('person-modal-panel')).queryByRole('alert')).toBeNull();
+  });
+
+  it('geciken hata sonradan açılan farklı avukatın kartında görünmez', async () => {
+    const view = await renderLawyers();
+    await openEdit(view, 'AYSE ORTAK');
+    const panel = within(screen.getByTestId('person-modal-panel'));
+    let reject!: (error: unknown) => void;
+    mocked.put.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    fireEvent.click(panel.getByRole('button', { name: /Avukat Temel yetkiler/ }));
+    fireEvent.click(panel.getByRole('button', { name: 'Kaydet' }));
+    fireEvent.click(panel.getByRole('button', { name: 'İptal' }));
+    await openEdit(view, 'MERT YETKILI');
+    reject({ status: 409, body: { code: 'LAST_ACTIVE_PARTNER' } });
+    const current = within(screen.getByTestId('person-modal-panel'));
+    await current.findByRole('button', { name: 'Kaydet' });
+    expect(current.queryByRole('alert')).toBeNull();
+  });
+
+  it('personelin silinmesi son etkin yönetici hesabını kapatacaksa satır korunur', async () => {
+    search = new URLSearchParams('section=staff');
+    const staff = { id: 's1', firstName: 'AYLA', lastName: 'TEST', staffType: 'SEKRETER' };
+    primeReads([staff]);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    mocked.delete.mockRejectedValueOnce({ status: 409, body: { code: 'LAST_ACTIVE_ADMIN' } });
+    render(<OfficeSettingsPage />);
+    const view = within(await screen.findByRole('dialog'));
+    const button = await view.findByRole('button', { name: 'AYLA TEST personelini sil' });
+    fireEvent.click(button);
+
+    expect((await view.findByRole('alert')).textContent).toContain('etkin yönetici');
+    expect(view.getByRole('button', { name: 'AYLA TEST personelini sil' })).toBe(button);
+    expect(mocked.delete.mock.calls).toEqual([['/staff/s1']]);
+  });
+
+  it.each(reasons)('%s pasifleştirme hatasını avukatlar listesinde gösterir', async (code, reason) => {
+    const view = await renderLawyers();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    mocked.delete.mockRejectedValueOnce({ status: 409, body: { code } });
+    const button = view.getByRole('button', { name: 'AYSE ORTAK avukatını pasifleştir' });
+    fireEvent.click(button);
+
+    expect((await view.findByRole('alert')).textContent).toContain(reason);
+    expect(view.getByRole('button', { name: 'AYSE ORTAK avukatını pasifleştir' })).toBe(button);
+    expect(mocked.delete.mock.calls).toEqual([['/lawyers/l1']]);
   });
 });
