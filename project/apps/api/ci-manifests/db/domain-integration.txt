@@ -536,3 +536,5 @@ src/modules/claim-liability/__tests__/claim-liability-collection-acceptance-matr
 src/modules/case/__tests__/debtor-ledger-balance-stable-order.db-gated.integration.spec.ts
 # F09 R03 PR-1 (tercih 4 ve 5): guncel kaynak kapisi — onay tamamlama ve yayin kapilari kaynagi islem aninda yeniden okur; ofis detayinda okuma ani uyarisi (HTTP + gercek PostgreSQL).
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-source-gate.http.db-gated.integration.spec.ts
+# F09 R03 PR-2 (tercih 6): e-posta metni ve gonderim durustlugu — "Yayin tarihi" satiri yok, duzeltme ibaresi, muhurlu metin yeniden uretilmez, kabul kaniti kapilardan once kalicilasir (HTTP + gercek PostgreSQL).
+src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-email-send-honesty.http.db-gated.integration.spec.ts

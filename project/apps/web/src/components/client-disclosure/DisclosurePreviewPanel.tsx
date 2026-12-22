@@ -31,7 +31,7 @@ export function DisclosurePreviewPanel({
         <Eye className="h-4 w-4" aria-hidden /> Müvekkile gidecek önizleme
       </h2>
       <p className="mt-1 text-sm text-gray-500">
-        Bu içerik yayın ve teslim zincirinin kullandığı deterministik kaynaktan gelir.
+        Bu içerik yayın ve gönderim zincirinin kullandığı deterministik kaynaktan gelir.
       </p>
 
       {preview.isLoading ? <Spinner data-testid="financial-disclosure-preview-loading" /> : null}

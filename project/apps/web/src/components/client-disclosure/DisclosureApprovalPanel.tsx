@@ -36,7 +36,7 @@ const successMessage: Record<ApprovalAction['kind'], string> = {
   'reconcile-consumed': 'Kayıtlı onay kararı bildirime uygulandı.',
   'request-content': 'İçerik ve alıcı onaya gönderildi.',
   'complete-content': 'İçerik onayı tamamlandı.',
-  publish: 'Yayın ve teslim işlemi tamamlandı.',
+  publish: 'Yayın ve gönderim işlemi tamamlandı.',
 };
 
 const errorMessage: Record<ApprovalAction['kind'], string> = {
@@ -45,7 +45,8 @@ const errorMessage: Record<ApprovalAction['kind'], string> = {
   'reconcile-consumed': 'Kayıtlı onay kararı bildirime uygulanamadı.',
   'request-content': 'İçerik onay talebi oluşturulamadı.',
   'complete-content': 'İçerik onayı tamamlanamadı.',
-  publish: 'Yayın ve teslim işlemi tamamlanamadı.',
+  // Yayın hatası gönderim hakkında hüküm vermez: sağlayıcı e-postayı kabul ettikten sonra yayın kapısı düşmüş olabilir.
+  publish: 'Yayın tamamlanamadı; gönderim durumu denetim panelinden kontrol edilmelidir.',
 };
 
 /**
@@ -118,7 +119,7 @@ export function DisclosureApprovalPanel({
     onSuccess: async (_result, action) => {
       if (currentContext.current === action.contextKey) {
         if (action.kind === 'publish' && (!_result || typeof _result !== 'object' || !('status' in _result) || _result.status !== 'PUBLISHED')) {
-          setError({ contextKey: action.contextKey, text: 'Bildirim yayımlanmadı; teslim durumu denetim panelinden kontrol edilmelidir.' });
+          setError({ contextKey: action.contextKey, text: 'Bildirim yayımlanmadı; gönderim durumu denetim panelinden kontrol edilmelidir.' });
         } else {
           const noApprover = action.kind === 'request-office' &&
             !!_result && typeof _result === 'object' &&
@@ -157,6 +158,21 @@ export function DisclosureApprovalPanel({
       if (currentContext.current === action.contextKey) {
         const denied = action.kind === 'complete-office' && (cause as { status?: number } | null)?.status === 403;
         setError({ contextKey: action.contextKey, text: denied ? 'Yetkiniz yok' : errorMessage[action.kind] });
+      }
+      // Yayın komutu hata dönse de sunucuda sağlayıcı kabul kanıtı yazılmış olabilir; denetim paneli eski
+      // hâlde kalmasın diye detay / liste / geçmiş yenilenir. Diğer komutlarda durum değişmediği için yenilenmez.
+      if (action.kind === 'publish') {
+        void Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: ['client-financial-disclosures', 'office-list', action.clientId],
+          }),
+          queryClient.invalidateQueries({
+            queryKey: ['client-financial-disclosures', 'office-detail', action.clientId, action.versionId],
+          }),
+          queryClient.invalidateQueries({
+            queryKey: ['client-financial-disclosures', 'office-history', action.clientId],
+          }),
+        ]);
       }
     },
   });
