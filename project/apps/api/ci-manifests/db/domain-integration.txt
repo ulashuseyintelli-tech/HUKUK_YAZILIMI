@@ -508,6 +508,8 @@ src/modules/client-intake-review/client-intake-review-permission.http.db-gated.i
 src/modules/client/__tests__/client-object-scope-1b.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-deactivation-portal.http.db-gated.integration.spec.ts
 src/modules/client-approval/__tests__/client-approval-ledger-read.http.db-gated.integration.spec.ts
+# F08 R03 PR-3: onay kaydi + form baglantisi — pasif muvekkil, kopmus iliski, konu bagi (gercek PostgreSQL)
+src/modules/client-approval/__tests__/client-approval-intake-active-f08.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/client-payout-approval-window.http.db-gated.integration.spec.ts
 # F02 P3 taramasi (09.11.2026) — kiraci siniri: GET /address-discovery/uyap-query/debtor/:caseDebtorId/suggestions
 #   UyapQueryService.getSuggestedQueries tenantId'yi kullanmiyordu; gercek HTTP + tek kullanimlik PostgreSQL.
@@ -517,6 +519,7 @@ src/modules/client/__tests__/client-bank-account-h13a.http.db-gated.integration.
 src/modules/portal/__tests__/portal-email-uniqueness-a.http.db-gated.integration.spec.ts
 src/modules/client-statement/__tests__/client-statement-retry-clr07.http.db-gated.integration.spec.ts
 src/modules/address-discovery/__tests__/client-info-request-actions-clz03.http.db-gated.integration.spec.ts
+src/modules/address-discovery/__tests__/client-info-request-relation-scope-f08.db-gated.integration.spec.ts
 # Secimlik kalem bazli borclu sorumlulugu (karar gunlugu 2026-11-15): tahsilat / mahsup / asan odeme / iptal / eszamanlilik / kiraci yalitimi + secim, onay yurutmesi, bayat onizleme, toplu uygulama, bayrak (gercek PostgreSQL).
 src/modules/claim-liability/__tests__/claim-liability-collection.db-gated.integration.spec.ts
 src/modules/claim-liability/__tests__/claim-liability-selection.http.db-gated.integration.spec.ts

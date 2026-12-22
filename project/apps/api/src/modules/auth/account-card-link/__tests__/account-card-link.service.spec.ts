@@ -1,13 +1,19 @@
 // F02 K-A1 B-1 (owner kararı 31.10.2026): AccountCardLinkService birim testleri (mock prisma / audit). Yan etki = updateMany + audit; e-posta yok.
-import { BadRequestException, ConflictException, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import { AccountCardLinkService, ACCOUNT_CARD_LINK_AUDIT_ACTION } from "../account-card-link.service";
+import { assertManagerContinuityInTx, lockManagerScopeInTx } from "../../../person-availability/manager-continuity";
 
+jest.mock("../../../person-availability/manager-continuity", () => ({
+  lockManagerScopeInTx: jest.fn(),
+  assertManagerContinuityInTx: jest.fn(),
+}));
+
+beforeEach(() => { jest.clearAllMocks(); });
 const ACTOR = { id: "admin1", tenantId: "t1" };
 const VALID_TCKN = "10000000146";
 
-function make(opts?: { user?: any; lawyer?: any; staff?: any; lawyerCount?: number; staffCount?: number }) {
+function make(opts?: { inactiveActor?: boolean; missingLock?: boolean; user?: any; lawyer?: any; staff?: any; lawyerCount?: number; staffCount?: number }) {
   const user = {
-    findFirst: jest.fn(async (_args?: any): Promise<any> => (opts && "user" in opts ? opts.user : { id: "u1", isActive: true, lawyer: null, staffMember: null })),
     findMany: jest.fn(async (_args?: any): Promise<any> => [
       { id: "u1", email: "a@x.test", name: "A", surname: "B", role: "USER", passwordHash: "h" },
       { id: "u2", email: "c@x.test", name: "C", surname: "D", role: "VIEWER", passwordHash: null },
@@ -21,7 +27,25 @@ function make(opts?: { user?: any; lawyer?: any; staff?: any; lawyerCount?: numb
     findFirst: jest.fn(async (_args?: any): Promise<any> => (opts && "staff" in opts ? opts.staff : { id: "S1", userId: null, tckn: "" })),
     updateMany: jest.fn(async (_args?: any): Promise<any> => ({ count: opts?.staffCount ?? 1 })),
   };
-  const tx = { user, lawyer, staffMember, $queryRaw: jest.fn().mockResolvedValue([]) };
+  const $queryRaw = jest.fn(async (sql: TemplateStringsArray, _tenant: string, id?: string) => {
+    const target = opts && "user" in opts ? opts.user : { id: "u1", isActive: true };
+    const query = sql.join("");
+    if (query.includes('FROM "User" u')) {
+      return [
+        { id: ACTOR.id, hasLawyer: false, hasStaff: false },
+        { id: target?.id, hasLawyer: !!target?.lawyer, hasStaff: !!target?.staffMember },
+      ];
+    }
+    if (query.includes('FROM "User"')) {
+      return [{ id: ACTOR.id, role: "ADMIN", isActive: !opts?.inactiveActor }, ...(target ? [target] : [])];
+    }
+    const linked = query.includes('FROM "Lawyer"') ? target?.lawyer : target?.staffMember;
+    return [
+      ...(id && !opts?.missingLock ? [{ id, officeId: null, userId: null }] : []),
+      ...(linked ? [{ id: linked.id, officeId: null, userId: target.id }] : []),
+    ];
+  });
+  const tx = { user, lawyer, staffMember, $queryRaw };
   const prisma = { user, lawyer, staffMember, $transaction: jest.fn(async (cb: any) => cb(tx)) } as any;
   const audit = { logInTransaction: jest.fn().mockResolvedValue(undefined), log: jest.fn().mockResolvedValue(undefined) } as any;
   return { svc: new AccountCardLinkService(prisma, audit), prisma, audit, user, lawyer, staffMember, tx };
@@ -48,8 +72,23 @@ describe("AccountCardLinkService.link (F02 K-A1 B-1)", () => {
   it("hesap bulunamadı / kiracı dışı → 404; hesap sorgusu kiracı koşullu; yazma 0", async () => {
     const m = make({ user: null });
     await expect(m.svc.link(ACTOR, { userId: "ghost", lawyerId: "L1" })).rejects.toBeInstanceOf(NotFoundException);
-    expect(m.user.findFirst.mock.calls[0][0].where).toEqual({ id: "ghost", tenantId: "t1" });
+    const userQueries = m.tx.$queryRaw.mock.calls.filter(([sql]) => sql.join("").includes('FROM "User"'));
+    expect(userQueries).toHaveLength(2);
+    for (const [sql, tenant] of userQueries) {
+      expect(sql.join("")).toContain('"tenantId" = ');
+      expect(tenant).toBe(ACTOR.tenantId);
+    }
     expect(m.lawyer.findFirst).not.toHaveBeenCalled(); noWrites(m);
+  });
+  it("işlem sırasında kapatılan ADMIN hesabı bağ kuramaz", async () => {
+    const m = make({ inactiveActor: true });
+    await expect(m.svc.link(ACTOR, { userId: "u1", lawyerId: "L1" })).rejects.toBeInstanceOf(ForbiddenException);
+    noWrites(m);
+  });
+  it("kilitte bulunmayan kart daha sonra görünse bile bağlanmaz", async () => {
+    const m = make({ missingLock: true });
+    await expect(m.svc.link(ACTOR, { userId: "u1", lawyerId: "L1" })).rejects.toBeInstanceOf(NotFoundException);
+    noWrites(m);
   });
   it("pasif hesap → 409; yazma 0", async () => {
     const m = make({ user: { id: "u1", isActive: false, lawyer: null, staffMember: null } });
@@ -78,8 +117,16 @@ describe("AccountCardLinkService.link (F02 K-A1 B-1)", () => {
     const m = make();
     const r = await m.svc.link(ACTOR, { userId: "u1", lawyerId: "L1" });
     expect(r).toEqual({ userId: "u1", cardType: "LAWYER", cardId: "L1", identityProofReady: true });
-    expect(m.tx.$queryRaw).toHaveBeenCalledTimes(1);
-    expect(m.lawyer.updateMany).toHaveBeenCalledWith({ where: { id: "L1", tenantId: "t1", userId: null }, data: { userId: "u1" } });
+    expect(m.prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "ReadCommitted" });
+    expect(lockManagerScopeInTx).toHaveBeenCalledWith(m.tx, ACTOR.tenantId);
+    expect(jest.mocked(lockManagerScopeInTx).mock.invocationCallOrder[0]).toBeLessThan(m.tx.$queryRaw.mock.invocationCallOrder[0]);
+    expect(m.tx.$queryRaw.mock.calls.map(([sql]) => sql.join(""))).toEqual([
+      expect.stringMatching(/FROM "Lawyer".*ORDER BY "id" FOR UPDATE/s),
+      expect.stringMatching(/FROM "StaffMember".*ORDER BY "id" FOR UPDATE/s),
+      expect.stringMatching(/FROM "User".*ORDER BY "id" FOR UPDATE/s),
+      expect.stringMatching(/EXISTS .*"Lawyer".*EXISTS .*"StaffMember".*FROM "User" u/s),
+    ]);
+    expect(m.lawyer.updateMany).toHaveBeenCalledWith({ where: { id: "L1", tenantId: "t1", isActive: true, userId: null }, data: { userId: "u1" } });
     expect(m.staffMember.updateMany).not.toHaveBeenCalled();
     expect(m.audit.logInTransaction).toHaveBeenCalledTimes(1);
     const [txArg, input] = m.audit.logInTransaction.mock.calls[0];
@@ -93,7 +140,9 @@ describe("AccountCardLinkService.link (F02 K-A1 B-1)", () => {
     const m = make();
     const r = await m.svc.link(ACTOR, { userId: "u1", staffMemberId: "S1" });
     expect(r).toEqual({ userId: "u1", cardType: "STAFF", cardId: "S1", identityProofReady: false });
-    expect(m.staffMember.updateMany).toHaveBeenCalledWith({ where: { id: "S1", tenantId: "t1", userId: null }, data: { userId: "u1" } });
+    expect(assertManagerContinuityInTx).toHaveBeenCalledWith(m.tx, ACTOR.tenantId, "u1", "STAFF_LINK");
+    expect(jest.mocked(assertManagerContinuityInTx).mock.invocationCallOrder[0]).toBeLessThan(m.staffMember.updateMany.mock.invocationCallOrder[0]);
+    expect(m.staffMember.updateMany).toHaveBeenCalledWith({ where: { id: "S1", tenantId: "t1", isActive: true, userId: null }, data: { userId: "u1" } });
     expect(m.lawyer.updateMany).not.toHaveBeenCalled();
   });
 });

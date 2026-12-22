@@ -247,7 +247,8 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
       expect((await http.get(w.u.noView, `/expense-requests/case/${w.c.c1}/summary`)).body).toEqual(CASE_EXPENSE_NOT_FOUND);
     });
 
-    it("kuyruk servisleri kapsamla daralır; HTTP'de `due-reminders` ve `pending-tasks` bugün `:id` rotasının gölgesindedir", async () => {
+    // F06 R03 PR-3: iki kuyruk ucu `:id` rotasından ÖNCE tanımlıdır (önceden `:id` gölgesinde 404 dönüyorlardı).
+    it("kuyruk servisleri kapsamla daralır; HTTP'de `due-reminders` ve `pending-tasks` 200 döner ve aynı kapsamla daralır", async () => {
       const service = app.get(ExpenseRequestService);
       for (const [label, actor, visible] of EXPECT) {
         const scope = await service.readScopeWhere(w.tA, actor());
@@ -256,13 +257,36 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
         expect([label, due.map((x) => x.id).sort()]).toEqual([label, sorted(visible)]);
         expect([label, pending.length]).toEqual([label, visible.length]);
       }
+      const ALL = ["c1", "c3", "c4", "c5", "c6", "own", "appr"];
       for (const tail of ["due-reminders", "pending-tasks"]) {
+        // bayrak AÇIK: her aktör yalnız kapsamındaki talepleri alır (servis düzeyi iddiayla aynı içerik, HTTP'den)
+        for (const [label, actor, visible] of EXPECT) {
+          const res = await http.get(actor(), `/expense-requests/${tail}`);
+          expect([tail, label, res.status, ids(res)]).toEqual([tail, label, 200, sorted(visible)]);
+          for (const k of ALL) if (!visible.includes(k)) expect([tail, label, k, JSON.stringify(res.body).includes(req[k])]).toEqual([tail, label, k, false]);
+          // başka büronun talebi hiçbir aktöre görünmez
+          expect([tail, label, JSON.stringify(res.body).includes(req.b1)]).toEqual([tail, label, false]);
+        }
+        // başka büronun büro geneli izinli kullanıcısı yalnız kendi bürosunu alır
+        expect([tail, ids(await http.get(expAllB, `/expense-requests/${tail}`))]).toEqual([tail, [req.b1]]);
+        // bayrak KAPALI: kapsam uygulanmaz (büro geneli); kiracı sınırı bayraktan bağımsızdır
         flag.off();
         const before = await http.get(w.u.nobody, `/expense-requests/${tail}`);
         flag.on();
         const after = await http.get(w.u.nobody, `/expense-requests/${tail}`);
-        expect([tail, before.status, before.body]).toEqual([tail, 404, REQ_NOT_FOUND]);
-        expect([tail, after.body]).toEqual([tail, REQ_NOT_FOUND]);
+        expect([tail, before.status, ids(before)]).toEqual([tail, 200, sorted(ALL)]);
+        expect([tail, JSON.stringify(before.body).includes(req.b1)]).toEqual([tail, false]);
+        expect([tail, after.status, after.body]).toEqual([tail, 200, []]);
+      }
+    });
+
+    it("`due-reminders?days=`: sayı olmayan / aralık dışı değer 400 döner (geçersiz tarihle 500'e düşmez); geçerli değer 200", async () => {
+      for (const bad of ["abc", "5abc", "-1", "366", "1.5", "999999999999"]) {
+        const res = await http.get(w.u.nobody, `/expense-requests/due-reminders?days=${bad}`);
+        expect([bad, res.status]).toEqual([bad, 400]);
+      }
+      for (const good of ["0", "30", "365"]) {
+        expect([good, (await http.get(w.u.nobody, `/expense-requests/due-reminders?days=${good}`)).status]).toEqual([good, 200]);
       }
     });
 
@@ -275,13 +299,33 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
       await expect(service.assertCaseExpensesVisible(w.tA, undefined as never, w.u.link)).rejects.toMatchObject({ status: 404 });
     });
 
-    it("yazım / işlem yolları kapsama bağlanmadı: kapsam dışı aktörün hatırlatma işlemi bayrakla değişmez", async () => {
-      flag.off();
-      const before = await http.post(w.u.nobody, `/expense-requests/${req.c5}/remind`, {});
-      flag.on();
-      const after = await http.post(w.u.nobody, `/expense-requests/${req.c5}/remind`, {});
-      expect(after.status).toBe(before.status);
-      expect(after.body).not.toEqual(REQ_NOT_FOUND);
+    // F06 R03 PR-3: `POST :id/remind` kaldırıldı; aynı iddia hâlâ var olan yazım ucuyla (gerekçeli iptal) ölçülür. Her bayrak
+    // durumu için ayrı, bu teste özgü talep kullanılır (dünyanın T-c5 talebi değişmez).
+    it("yazım / işlem yolları kapsama bağlanmadı: kapsam dışı aktörün iptal işlemi bayrakla değişmez", async () => {
+      const mk = async () =>
+        (await db.expenseRequest.create({ data: { tenantId: w.tA, caseId: w.c.c5, clientId: client[w.tA], totalAmount: 111, createdById: w.u.admin, status: "SENT" } as never })).id;
+      const [offId, onId] = [await mk(), await mk()];
+      try {
+        const reason = "kapsam ölçümü";
+        // bayrak açıkken iki talep de aktörün okuma kapsamı DIŞINDADIR
+        expect((await http.get(w.u.nobody, `/expense-requests/${onId}`)).body).toEqual(REQ_NOT_FOUND);
+        flag.off();
+        const before = await http.post(w.u.nobody, `/expense-requests/${offId}/cancel`, { reason });
+        flag.on();
+        const after = await http.post(w.u.nobody, `/expense-requests/${onId}/cancel`, { reason });
+        expect([before.status, before.body.status]).toEqual([201, "CANCELLED"]);
+        expect([after.status, after.body.status]).toEqual([before.status, before.body.status]);
+        expect(after.body).not.toEqual(REQ_NOT_FOUND);
+        const rows = await db.expenseRequest.findMany({ where: { id: { in: [offId, onId] } }, select: { status: true } });
+        expect(rows.map((x) => x.status)).toEqual(["CANCELLED", "CANCELLED"]);
+        // kaldırılan uç: rota yok (404, `:id` gövdesi değil); dünyanın talebi değişmez
+        const removed = await http.post(w.u.nobody, `/expense-requests/${req.c5}/remind`, {});
+        expect([removed.status, removed.body]).not.toEqual([404, REQ_NOT_FOUND]);
+        expect(removed.status).toBe(404);
+        expect((await db.expenseRequest.findUniqueOrThrow({ where: { id: req.c5 } })).status).toBe("SENT");
+      } finally {
+        await db.expenseRequest.deleteMany({ where: { id: { in: [offId, onId] } } });
+      }
     });
   });
 
