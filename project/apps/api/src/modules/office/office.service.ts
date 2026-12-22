@@ -692,10 +692,9 @@ export class OfficeService {
     const data = pickOfficeFields(body, OFFICE_ESCALATION_FIELDS);
 
     // ── OFFICE-WR01-B02 AŞAMA 4 — DUAL-WRITE (§9.2 AŞAMA 4, §9.4) ────────────────────────
-    // API sözleşmesi DEĞİŞMEZ: route, gövde şekli, authorization, response şekli ve admin
-    // panelinin gönderim davranışı aynıdır. Değişen tek şey, üç havuz alanının artık TEK
-    // mutation primitive'i üzerinden — legacy dizi + effective-dated üyelik AYNI transaction'da
-    // — yazılmasıdır. Legacy diziler AUTHORITATIVE kalır; üyelik tablosu MIRROR'dır.
+    // Üç havuzda legacy dizi ve dönemsel üyelik aynı işlemde güncellenir. Ayrılış
+    // sonrasında gereken 409 yanıtındaki doğrulama değeri yalnız primitive'e gider.
+    // Office alan haritasına, kayıtlı ayarlara ve ayar değişikliği günlüğüne girmez.
     //
     // Bu servis AYRICA transaction AÇMAZ (§11.5.7 madde 1): kilit alma, effectiveAt üretimi,
     // fark hesabı ve iki yazma primitive'in içindedir. İç içe transaction, Office kilidinin
@@ -733,7 +732,7 @@ export class OfficeService {
     try {
       const result = await this.workPoolMutation.applyTargetState({
         tenantId,
-        source: { mode: "EXPLICIT", targetStates },
+        source: { mode: "EXPLICIT", targetStates, reselectionFingerprint: body.reselectionFingerprint },
         actorUserId: userId,
         // Havuz DIŞI eskalasyon alanları AYNI transaction'da yazılır; havuz kolonları buradan
         // GEÇEMEZ (primitive fail-closed reddeder).

@@ -2610,19 +2610,6 @@ class ApiClient {
     });
   }
 
-  async sendExpenseRequest(id: string, channel: string, notificationId?: string) {
-    return this.request<any>(`/expense-requests/${id}/send`, {
-      method: 'POST',
-      body: JSON.stringify({ channel, notificationId }),
-    });
-  }
-
-  async remindExpenseRequest(id: string) {
-    return this.request<any>(`/expense-requests/${id}/remind`, {
-      method: 'POST',
-    });
-  }
-
   // The caller keeps the same key/date/payload for a retry; this helper never generates them.
   async receiveExpenseRequest(id: string, payment: ExpenseReceiptPaymentCommand) {
     return this.request<any>(`/expense-requests/${id}/receive`, {
@@ -2666,12 +2653,6 @@ class ApiClient {
     return value;
   }
 
-  async deleteExpenseRequest(id: string) {
-    return this.request<{ success: boolean }>(`/expense-requests/${id}`, {
-      method: 'DELETE',
-    });
-  }
-
   async getExpenseRequestStats(caseId?: string) {
     const query = caseId ? `?caseId=${caseId}` : '';
     return this.request<{ pending: number; sent: number; received: number; totalReceived: number }>(`/expense-requests/stats${query}`);
@@ -2710,16 +2691,6 @@ class ApiClient {
     return this.request<any>(`/expense-requests/case/${caseId}/stage/${stageCode}`, {
       method: 'POST',
       body: JSON.stringify({ idempotencyKey, clientId }),
-    });
-  }
-
-  /**
-   * Masraf talebi kesinleştir ve gönder
-   */
-  async finalizeExpenseRequest(id: string, channel: string = 'EMAIL') {
-    return this.request<any>(`/expense-requests/${id}/finalize`, {
-      method: 'POST',
-      body: JSON.stringify({ channel }),
     });
   }
 
@@ -5841,11 +5812,8 @@ declare module './api' {
     getExpenseRequestsByCase(caseId: string): Promise<ExpenseRequest[]>;
     createExpenseRequest(data: { caseId: string; clientId?: string; items: ExpenseItem[]; dueDate?: string; notes?: string; paidByLawyer?: boolean; idempotencyKey: string }): Promise<ExpenseRequest>;
     updateExpenseRequest(id: string, data: Partial<ExpenseRequest>): Promise<ExpenseRequest>;
-    sendExpenseRequest(id: string, channel: string): Promise<ExpenseRequest>;
-    remindExpenseRequest(id: string): Promise<ExpenseRequest>;
     receiveExpenseRequest(id: string, payment: ExpenseReceiptPaymentCommand): Promise<ExpenseRequest>;
     cancelExpenseRequest(id: string, reason: string): Promise<ExpenseRequest>;
-    deleteExpenseRequest(id: string): Promise<{ success: boolean }>;
     getExpenseRequestStats(caseId?: string): Promise<{ pending: number; sent: number; received: number; totalReceived: number }>;
     
     // Message Template methods

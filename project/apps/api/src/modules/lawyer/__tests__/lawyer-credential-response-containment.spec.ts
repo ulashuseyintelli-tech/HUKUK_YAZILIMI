@@ -124,7 +124,7 @@ describe('projeksiyon sozlesmesi', () => {
 // ---------------------------------------------------------------------------
 // 2) LawyerService — gerçek kod yolları
 // ---------------------------------------------------------------------------
-const buildLawyerSvc = (rows: any[]) => {
+const buildLawyerSvc = (rows: any[], withF01 = false) => {
   const prisma: any = {
     lawyer: {
       findMany: jest.fn().mockResolvedValue(rows),
@@ -148,17 +148,19 @@ const buildLawyerSvc = (rows: any[]) => {
             // AK-2 ARDIL: ofis al/oluştur adımı da ARTIK bu transaction'ın içinde (eskiden tx dışındaydı).
             office: { findUnique: (args: any) => prisma.office.findUnique(args), create: jest.fn() },
             tenant: { findUnique: jest.fn().mockResolvedValue({ id: 'T1', name: 'T' }) },
+            $queryRaw: jest.fn().mockResolvedValue([]),
             lawyer: {
+              findFirst: prisma.lawyer.findFirst,
               updateMany: jest.fn().mockResolvedValue({ count: 1 }),
               create: (args: any) => prisma.lawyer.create(args),
             },
-            user: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-            caseLawyer: { update: jest.fn() },
+            user: { findFirst: jest.fn().mockResolvedValue({ role: 'USER' }), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+            caseLawyer: { findMany: prisma.caseLawyer.findMany, update: jest.fn() },
           })
         : Promise.resolve([]),
     ),
   };
-  const officeApproval: any = { isApproverEligible: jest.fn().mockResolvedValue(true) };
+  const officeApproval: any = { ...(withF01 ? { isF01ActorAuthorized: jest.fn().mockResolvedValue(true) } : {}), isApproverEligible: jest.fn().mockResolvedValue(true) };
   return { svc: new LawyerService(prisma, audit, officeApproval), prisma };
 };
 
@@ -221,7 +223,7 @@ describe('LawyerService — her yuzeyde credential alanlari YOK', () => {
   });
 
   it('delete (DELETE /lawyers/:id) — tum persistence satiri DONMEZ', async () => {
-    const { svc } = buildLawyerSvc([{ ...FULL_ROW }]);
+    const { svc } = buildLawyerSvc([{ ...FULL_ROW }], true);
     const res: any = await svc.delete(TENANT, 'L1', { userId: 'U1' });
     expect(res.isActive).toBe(false);
     expect('uyapToken' in res).toBe(false);

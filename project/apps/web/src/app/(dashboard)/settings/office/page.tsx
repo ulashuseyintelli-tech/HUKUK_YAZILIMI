@@ -128,6 +128,15 @@ const SECTION_READ_KEY: Record<OfficeSection, ReadKey> = {
   office: "office", bank: "office", lawyers: "office", staff: "staff",
   smtp: "smtp", sms: "sms", greeting: "greeting", escalation: "escalation",
 };
+function managerContinuityMessage(code?: string): string | undefined {
+  if (code === "LAST_ACTIVE_PARTNER") {
+    return "Büronun son etkin ortak avukatı korunmalıdır. Önce başka bir ortak avukata giriş erişimi sağlayın.";
+  }
+  if (code === "LAST_ACTIVE_ADMIN") {
+    return "Büronun son etkin yönetici hesabı korunmalıdır. Önce başka bir yönetici hesabını etkinleştirin.";
+  }
+}
+
 const isDeniedError = (e: unknown): boolean => {
   const err = e as { status?: number; response?: { status?: number } } | null | undefined;
   return err?.status === 403 || err?.response?.status === 403;
@@ -213,6 +222,7 @@ function OfficeSettingsInner() {
   // basarisiz oldugunu belirsizlestirirdi.
   const [loadError, setLoadError] = useState<string | null>(null);
   const [lawyerActionError, setLawyerActionError] = useState<string | null>(null);
+  const [lawyerEditError, setLawyerEditError] = useState<{ id: string; message: string } | null>(null);
   const [bankActionError, setBankActionError] = useState<string | null>(null);
   const [staffActionError, setStaffActionError] = useState<string | null>(null);
   const [lawyerStale, setLawyerStale] = useState<string | null>(null);
@@ -704,6 +714,7 @@ function OfficeSettingsInner() {
   // PR-U1: confirmSimilarNameUpdate=true → "Benzerliğe rağmen güncelle" (isim review'ını bilinçli geç).
   const submitLawyer = async (data: any, confirmSimilarNameUpdate: boolean) => {
     if (writeBlocked("office")) return;
+    setLawyerEditError(null);
     setSaving(true);
     try {
       // PR-1 IBAN SÖZLEŞMESİ: backend (lawyer.service.ts CANDIDATE-H1) `iban` alanını
@@ -721,6 +732,12 @@ function OfficeSettingsInner() {
       }
       await loadOffice(); setShowLawyerModal(false); setEditingLawyer(null); setLawyerSimilar(null); showSaved();
     } catch (e: any) {
+      const continuity = editingLawyer && managerContinuityMessage(e?.body?.code);
+      if (continuity) {
+        setLawyerSimilar(null);
+        setLawyerEditError({ id: editingLawyer.id, message: continuity });
+        return;
+      }
       const lawyerReview = !editingLawyer && lawyerCreationReviewMessage(e);
       if (lawyerReview) { alert(lawyerReview); return; }
       // PR-U1: isim benzerliği → review diyaloğu (güncellemeyi onayla/vazgeç). Kimlik collision → hard block.
@@ -774,7 +791,7 @@ function OfficeSettingsInner() {
           }
           // Diğer her hata GİZLENMEZ: backend'in güvenli mesajı (ya da genel metin) görünür.
           setLawyerReplacement((p) => (p?.lawyerId === id ? { ...p, notice: "", missingCaseIds: [] } : p));
-          setLawyerActionError(failure.message);
+          setLawyerActionError(managerContinuityMessage(outcome.error.code) ?? failure.message);
           return;
         }
         setLawyerReplacement((p) => (p?.lawyerId === id ? null : p));
@@ -1025,7 +1042,7 @@ function OfficeSettingsInner() {
       });
       if (!rowLock.isMounted()) return;
       if (outcome.status === "FAILED") {
-        setStaffActionError(outcome.error.message);
+        setStaffActionError(managerContinuityMessage(outcome.error.code) ?? outcome.error.message);
         return; // satır KORUNUR
       }
       showSaved();
@@ -1948,7 +1965,7 @@ function OfficeSettingsInner() {
       )}
 
       {/* Modals */}
-      {showLawyerModal && <LawyerModal lawyer={editingLawyer} permissionStatus={editingLawyer?.id ? lawyerPermissionStatuses?.get(editingLawyer.id) ?? null : null} onSave={handleSaveLawyer} onClose={() => { setShowLawyerModal(false); setEditingLawyer(null); }} saving={saving} />}
+      {showLawyerModal && <LawyerModal lawyer={editingLawyer} permissionStatus={editingLawyer?.id ? lawyerPermissionStatuses?.get(editingLawyer.id) ?? null : null} onSave={handleSaveLawyer} onClose={() => { setShowLawyerModal(false); setEditingLawyer(null); setLawyerEditError(null); }} saving={saving} errorMessage={lawyerEditError && lawyerEditError.id === editingLawyer?.id ? lawyerEditError.message : null} />}
 
       {/* PR-U1: avukat update-path benzer-isim review (2 buton: güncelle / vazgeç; merge YOK) */}
       {lawyerSimilar && (
@@ -2084,7 +2101,7 @@ function OfficeSettingsInner() {
 
 
 // Kişi kartı modal çerçevesi: panel görünür alana sığar, yalnız form gövdesi kayar; başlık, kapatma ve İptal/Kaydet görünür kalır.
-function PersonModalFrame({ title, widthClass, onSubmit, onClose, saving, children }: { title: string; widthClass: string; onSubmit: (e: React.FormEvent) => void; onClose: () => void; saving: boolean; children: React.ReactNode }) {
+function PersonModalFrame({ title, widthClass, onSubmit, onClose, saving, errorMessage, children }: { title: string; widthClass: string; onSubmit: (e: React.FormEvent) => void; onClose: () => void; saving: boolean; errorMessage?: string | null; children: React.ReactNode }) {
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
       <div data-testid="person-modal-panel" className={`bg-white rounded-lg w-full ${widthClass} max-h-full flex flex-col`}>
@@ -2096,6 +2113,7 @@ function PersonModalFrame({ title, widthClass, onSubmit, onClose, saving, childr
           <div data-testid="person-modal-body" className="space-y-3 overflow-y-auto min-h-0 flex-1 px-4">
             {children}
           </div>
+          <ActionError message={errorMessage} className="mx-4 mt-2 shrink-0" />
           <div className="flex justify-end gap-2 p-4 pt-3 shrink-0">
             <button type="button" onClick={onClose} className="px-3 py-1 border rounded">İptal</button>
             <button type="submit" disabled={saving} className="px-3 py-1 bg-primary text-white rounded disabled:opacity-50">{saving ? "..." : "Kaydet"}</button>
@@ -2107,7 +2125,7 @@ function PersonModalFrame({ title, widthClass, onSubmit, onClose, saving, childr
 }
 
 // Avukat Modal
-function LawyerModal({ lawyer, permissionStatus = null, onSave, onClose, saving }: { lawyer: any; permissionStatus?: LawyerDefaultPermissionsStatus | null; onSave: (data: any) => void; onClose: () => void; saving: boolean }) {
+function LawyerModal({ lawyer, permissionStatus = null, onSave, onClose, saving, errorMessage }: { lawyer: any; permissionStatus?: LawyerDefaultPermissionsStatus | null; onSave: (data: any) => void; onClose: () => void; saving: boolean; errorMessage: string | null }) {
   const [form, setForm] = useState({
     name: lawyer?.name || "", surname: lawyer?.surname || "", tckn: lawyer?.tckn || "",
     title: lawyer?.title || "", barNumber: lawyer?.barNumber || "", barCity: lawyer?.barCity || "",
@@ -2207,7 +2225,7 @@ function LawyerModal({ lawyer, permissionStatus = null, onSave, onClose, saving 
   ];
 
   return (
-    <PersonModalFrame title={lawyer ? "Avukat Düzenle" : "Yeni Avukat"} widthClass="max-w-2xl" onSubmit={handleSubmit} onClose={onClose} saving={saving}>
+    <PersonModalFrame title={lawyer ? "Avukat Düzenle" : "Yeni Avukat"} widthClass="max-w-2xl" onSubmit={handleSubmit} onClose={onClose} saving={saving} errorMessage={errorMessage}>
           {/* Kişisel Bilgiler */}
           <div className="grid grid-cols-4 gap-2">
             <div><label>Ad *</label><input value={form.name} onChange={e => setForm({...form, name: e.target.value})} required className="w-full border rounded px-2 py-1" /></div>
