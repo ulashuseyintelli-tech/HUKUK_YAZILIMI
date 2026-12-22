@@ -30,6 +30,7 @@ import {
 // C3-B01 (§13/5 K5.5): rıza-kapılı tercih bayrakları için fail-closed kapı (DI'sız tüketim).
 import { assertClientConsentGateForWrite } from './client-consent.service';
 import { presentInternalClient } from './client-internal-read.presenter';
+import { withClientCaseCounts } from './client-case-membership';
 import { clientUpdateBusinessPayload, requireClientUpdateVersion, clientVersionConflict } from './client-update-version';
 import { assertNoMaskedClientWrite } from './client-masked-write-guard';
 import { disableClientPortalAccessInTx } from './client-portal-access-state';
@@ -573,14 +574,13 @@ export class ClientService {
         // FIX B (PR-1): Vekalet sütunu için aktif vekaletleri getir (liste eskiden POA join etmiyordu
         // → sütun daima "+Ekle" gösteriyordu, aktif vekaleti olan müvekkilde bile).
         powerOfAttorneys: { where: { isActive: true }, orderBy: { createdAt: 'desc' } },
-        _count: {
-          select: { cases: true }
-        }
       },
       orderBy: [{ createdAt: 'desc' }],
     });
     this.logger.debug(`CLIENT_LIST count=${clients.length} tenantId=${tenantId}`);
-    return clients;
+    // F06 R03 PR-6 (CL-R06): `_count.cases` artık üyelik kuralıyla (Case.clientId YA DA alacaklı / ortak alacaklı
+    // CaseClient; ayrık dosya) hesaplanır — eski ilişki sayımı yalnız Case.clientId'yi sayıyordu. Yanıt biçimi aynı.
+    return withClientCaseCounts(this.prisma, tenantId, clients);
   }
 
   // Tek müvekkil getir
@@ -899,7 +899,7 @@ export class ClientService {
       this.prisma.clientIntakeLink.findFirst({
         where: { tenantId, clientId: id },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        select: { id: true, status: true, expiresAt: true, caseId: true },
+        select: { id: true, status: true, expiresAt: true, caseId: true, useCount: true, maxUses: true },
       }),
       this.prisma.clientNotification.findFirst({
         where: { tenantId, clientId: id },
@@ -2351,7 +2351,7 @@ export class ClientService {
 
   // Arama
   async search(tenantId: string, query: string, readScope?: Prisma.ClientWhereInput) {
-    return this.prisma.client.findMany({
+    const clients = await this.prisma.client.findMany({
       where: {
         tenantId,
         isActive: true,
@@ -2368,10 +2368,12 @@ export class ClientService {
           { email: { contains: query, mode: 'insensitive' } },
         ],
       },
-      include: { contacts: true, powerOfAttorneys: { where: { isActive: true }, orderBy: { createdAt: 'desc' } }, _count: { select: { cases: true } } },
+      include: { contacts: true, powerOfAttorneys: { where: { isActive: true }, orderBy: { createdAt: 'desc' } } },
       orderBy: { name: 'asc' },
       take: 20,
     });
+    // F06 R03 PR-6 (CL-R06): findAll ile aynı kural ve aynı yanıt biçimi (`_count.cases`).
+    return withClientCaseCounts(this.prisma, tenantId, clients);
   }
 }
 
@@ -3003,7 +3005,7 @@ function buildClientOperatingSnapshot(
     if (followUpSignal) signals.push(followUpSignal);
   }
 
-  const intakeStatus = computeIntakeStatus(latestSubmission, latestLink);
+  const intakeStatus = computeIntakeStatus(latestSubmission, latestLink, now);
   if (intakeStatus === 'submitted' || intakeStatus === 'in_review') {
     signals.push({
       key: 'intake.pending_review',
@@ -3248,7 +3250,14 @@ function isFreshFollowUp(row: { updatedAt?: Date | string | null; createdAt?: Da
   return !!updatedAt && now.getTime() - updatedAt.getTime() <= CLIENT_FOLLOW_UP_FRESH_MS;
 }
 
-function computeIntakeStatus(latestSubmission: any | null, latestLink: any | null): ClientOperatingSnapshot['intake']['status'] {
+/**
+ * F08 R03 PR-6 (§3.14): "aktif link" yalnız müvekkilin bugün gerçekten kullanabileceği bağlantıdır.
+ * Kayıt durumu ACTIVE olsa da süresi dolmuş ya da kullanım hakkı tükenmiş bağlantı aktif sayılmaz
+ * (herkese açık form bu ikisini zaten reddeder).
+ *
+ * @remarks Çağrıldığı yerler: buildClientOperatingSnapshot().
+ */
+export function computeIntakeStatus(latestSubmission: any | null, latestLink: any | null, now: Date = new Date()): ClientOperatingSnapshot['intake']['status'] {
   if (latestSubmission) {
     const status = String(latestSubmission.status ?? '').toUpperCase();
     if (status === 'CLIENT_SUBMITTED') return 'submitted';
@@ -3256,7 +3265,12 @@ function computeIntakeStatus(latestSubmission: any | null, latestLink: any | nul
     if (status === 'COMPLETED') return 'completed';
     if (status === 'REJECTED') return 'rejected';
   }
-  if (String(latestLink?.status ?? '').toUpperCase() === 'ACTIVE') return 'link_active';
+  if (String(latestLink?.status ?? '').toUpperCase() === 'ACTIVE') {
+    const expired = !!latestLink.expiresAt && new Date(latestLink.expiresAt).getTime() <= now.getTime();
+    const exhausted = typeof latestLink.useCount === 'number' && typeof latestLink.maxUses === 'number'
+      && latestLink.useCount >= latestLink.maxUses;
+    if (!expired && !exhausted) return 'link_active';
+  }
   return 'none';
 }
 

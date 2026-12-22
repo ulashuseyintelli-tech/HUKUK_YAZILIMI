@@ -6,6 +6,9 @@ import { ClientBankAccountController } from './client-bank-account.controller';
 import { ClientBankAccountService } from './client-bank-account.service';
 import { ClientController } from './client.controller';
 import { ClientService } from './client.service';
+// F06 R03 PR-6 (CL-R06): müvekkilin dosyaları okuması — dosya görünüm kapsamı CaseViewScopeModule'den (CaseModule içe aktarılmaz; döngü yok).
+import { ClientCasesReadService } from './client-cases-read.service';
+import { CaseViewScopeModule } from '../case/case-view-scope.module';
 // C3-B01 (§13/5): KVKK açık rıza kaydı — registry + consent servis/controller.
 import { ClientConsentController } from './client-consent.controller';
 import { ClientConsentService } from './client-consent.service';
@@ -36,7 +39,7 @@ import { ClientNotificationModule } from '../client-notification/client-notifica
 import { PoaModule } from '../poa/poa.module';
 
 @Module({
-  imports: [OfficeWorkPoolModule, PrismaModule, AuditModule, ClientIntakeLinkModule, OfficeApprovalModule, EscalationModule, ClientNotificationModule, PoaModule],
+  imports: [OfficeWorkPoolModule, PrismaModule, AuditModule, ClientIntakeLinkModule, OfficeApprovalModule, EscalationModule, ClientNotificationModule, PoaModule, CaseViewScopeModule],
   // ROUTE PRECEDENCE (CAD-BACKEND-ROUTE-SHADOW-REMEDIATION-R01): ClientKvkkRightsController ve
   // ClientLegalHoldController, ClientController'DAN ÖNCE kayıtlı olmalıdır. NestJS controller'ları
   // dizi sırasıyla kaydeder; ClientController'ın `@Get(':id')` catch-all'u, sonra kaydedilen
@@ -44,7 +47,7 @@ import { PoaModule } from '../poa/poa.module';
   // `/clients/data-subject-requests`, `/clients/legal-holds` → 404 "Müvekkil bulunamadı").
   // Bu iki controller'ı öne almak statikleri `:id`'den önce kaydeder; sıra DEĞİŞTİRİLMEMELİDİR.
   controllers: [ClientKvkkRightsController, ClientLegalHoldController, ClientController, ClientAddressController, ClientBankAccountController, ClientConsentController, ClientSpecialCategoryController, ClientSpecialCategoryAccessController, ClientPoaCapabilityController],
-  providers: [ClientService, ClientAddressService, ClientBankAccountService, PoaExpiryDeliveryService, ClientConsentService, ClientDisclosureService, ClientDataSubjectRequestService, ClientLegalHoldService, ClientSpecialCategoryService, ClientSpecialCategoryAccessService, ClientPoaCapabilityService, ClientUyapTransferGateService],
+  providers: [ClientService, ClientCasesReadService, ClientAddressService, ClientBankAccountService, PoaExpiryDeliveryService, ClientConsentService, ClientDisclosureService, ClientDataSubjectRequestService, ClientLegalHoldService, ClientSpecialCategoryService, ClientSpecialCategoryAccessService, ClientPoaCapabilityService, ClientUyapTransferGateService],
   exports: [ClientService, ClientConsentService, ClientDisclosureService, ClientDataSubjectRequestService, ClientLegalHoldService, ClientSpecialCategoryService, ClientPoaCapabilityService, ClientUyapTransferGateService],
 })
 export class ClientModule {}

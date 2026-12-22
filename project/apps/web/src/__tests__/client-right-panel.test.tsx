@@ -20,7 +20,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
     ...actual,
     api: {
       getClient: vi.fn(),
-      getCases: vi.fn(),
+      getClientCases: vi.fn(),
       getClientActionCatalog: vi.fn(),
       getClientOperatingSnapshot: vi.fn(),
     },
@@ -29,7 +29,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 
 const apiMock = api as unknown as {
   getClient: ReturnType<typeof vi.fn>;
-  getCases: ReturnType<typeof vi.fn>;
+  getClientCases: ReturnType<typeof vi.fn>;
   getClientActionCatalog: ReturnType<typeof vi.fn>;
   getClientOperatingSnapshot: ReturnType<typeof vi.fn>;
 };
@@ -120,7 +120,7 @@ describe('ClientRightPanel', () => {
     apiMock.getClientOperatingSnapshot.mockResolvedValue({ data: snapshot() });
     apiMock.getClientActionCatalog.mockResolvedValue({ data: visibleActions() });
     apiMock.getClient.mockResolvedValue({ data: client });
-    apiMock.getCases.mockResolvedValue({ data: [] });
+    apiMock.getClientCases.mockResolvedValue({ cases: [], total: 0 });
   });
 
   it('renders snapshot signals and visible action summaries without running commands', async () => {
@@ -161,7 +161,7 @@ describe('ClientRightPanel', () => {
     await waitFor(() => expect(screen.getByText('Operasyon paneli')).toBeTruthy());
 
     expect(apiMock.getClient).toHaveBeenCalledWith('client-1');
-    expect(apiMock.getCases).toHaveBeenCalledWith({ clientId: 'client-1', limit: 100 });
+    expect(apiMock.getClientCases).toHaveBeenCalledWith('client-1', { limit: 100 });
     expect(apiMock.getClientOperatingSnapshot).toHaveBeenCalledWith('client-1');
     expect(apiMock.getClientActionCatalog).toHaveBeenCalledWith('client-1');
     expect(screen.getByText('Read-only durum ve aksiyon özeti')).toBeTruthy();

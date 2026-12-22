@@ -1202,7 +1202,7 @@ function ClientModal({ client, scannedData, capabilities, onSave, onClose, savin
           </div>
 
           {/* Vekaletname Bilgileri — YALNIZ yeni müvekkilde gösterilir.
-              Düzenlemede vekalet, ayrı "Vekaletler" bölümünden (POST/PUT /poa) yönetilir;
+              Düzenlemede vekalet, ayrı "Vekaletler" bölümünden (ekle / iptal / dosya) yönetilir;
               bu modalda düzenlenebilir POA alanı göstermek "giriliyor ama kaydedilmiyor"
               tuzağı yaratırdı (PUT /clients bu alanları düşürür). */}
           {!client ? (
@@ -1244,7 +1244,7 @@ function ClientModal({ client, scannedData, capabilities, onSave, onClose, savin
             <p className="text-xs font-medium text-blue-800 mb-1">Vekaletname Bilgileri</p>
             <p className="text-xs text-blue-700">
               Bu müvekkilin vekaletnameleri ayrı <span className="font-medium">&quot;Vekaletler&quot;</span> bölümünden yönetilir
-              (ekle / güncelle / dosya yükle). Vekalet bilgisi müvekkil düzenleme formundan değiştirilmez.
+              (ekle / iptal et / dosya yükle). Kayıtlı vekaletin bilgileri bu ekrandan değiştirilemez.
             </p>
           </div>
           )}
@@ -2097,7 +2097,7 @@ function ClientPoaModal({ client, onClose }: { client: any; onClose: () => void 
                       <PoaCaseLinks clientId={client.id} poaId={poa.id} poaUpdatedAt={poa.updatedAt} />
                       {/* Dosya Yükleme/İndirme */}
                       <div className="flex items-center gap-2 mt-2 pt-2 border-t">
-                        {poa.filePath ? (
+                        {(poa.hasFile ?? !!poa.filePath) ? (
                           <>
                             <button onClick={() => handleFileDownload(poa.id, `vekalet_${poa.journalNo || poa.poaNumber}.pdf`)} className="flex items-center gap-1 px-2 py-1 text-xs bg-blue-100 text-blue-700 rounded hover:bg-blue-200">
                               <Download className="h-3 w-3" /> Dosyayı İndir

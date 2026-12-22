@@ -7,7 +7,7 @@ jest.mock('../client-object-scope', () => ({
   isClientObjectInScope: jest.fn(async () => true),
 }));
 import { NotFoundException } from '@nestjs/common';
-import { ClientService } from '../client.service';
+import { ClientService, computeIntakeStatus } from '../client.service';
 
 const d = (value: string) => new Date(value);
 const daysFromNow = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000);
@@ -397,6 +397,40 @@ describe('ClientService.getOperatingSnapshot', () => {
     expect(prisma.auditLog.create).not.toHaveBeenCalled();
     expect(audit.log).not.toHaveBeenCalled();
     expect(audit.logInTransaction).not.toHaveBeenCalled();
+  });
+
+  // F08 R03 PR-6 (§3.14): işlem özeti yalnız bugün kullanılabilir bağlantıyı "aktif" gösterir.
+  describe('intake bağlantı durumu — süre ve kullanım hakkı', () => {
+    it.each([
+      ['süresi dolmuş', { status: 'ACTIVE', expiresAt: daysFromNow(-1), useCount: 0, maxUses: 1 }, 'none'],
+      ['kullanım hakkı tükenmiş', { status: 'ACTIVE', expiresAt: daysFromNow(5), useCount: 1, maxUses: 1 }, 'none'],
+      ['çok kullanımlı, hakkı tükenmiş', { status: 'ACTIVE', expiresAt: null, useCount: 3, maxUses: 3 }, 'none'],
+      ['süresi ve hakkı var', { status: 'ACTIVE', expiresAt: daysFromNow(5), useCount: 0, maxUses: 1 }, 'link_active'],
+      ['süresiz, hakkı var', { status: 'ACTIVE', expiresAt: null, useCount: 1, maxUses: 3 }, 'link_active'],
+      ['iptal edilmiş', { status: 'REVOKED', expiresAt: daysFromNow(5), useCount: 0, maxUses: 1 }, 'none'],
+    ])('%s → %s', async (_label, link, expected) => {
+      const { svc, prisma } = buildHarness({ latestLink: { id: 'link-1', caseId: 'case-1', ...(link as object) } });
+      const result = await svc.getOperatingSnapshot('client-1', 'tenant-1');
+      expect(result.data.intake.status).toBe(expected);
+      // Sorgu, kararı verecek iki alanı gerçekten okur.
+      expect(prisma.clientIntakeLink.findFirst.mock.calls[0][0].select).toMatchObject({ expiresAt: true, useCount: true, maxUses: true });
+    });
+
+    it('gönderim durumu bağlantıdan önce gelir (sıra değişmedi)', () => {
+      const dead = { status: 'ACTIVE', expiresAt: daysFromNow(-1), useCount: 1, maxUses: 1 };
+      expect(computeIntakeStatus({ status: 'CLIENT_SUBMITTED' }, dead)).toBe('submitted');
+      expect(computeIntakeStatus({ status: 'PARTIALLY_PROMOTED' }, dead)).toBe('in_review');
+      expect(computeIntakeStatus({ status: 'COMPLETED' }, dead)).toBe('completed');
+      expect(computeIntakeStatus({ status: 'REJECTED' }, dead)).toBe('rejected');
+    });
+
+    it('sınır: bitiş anı tam şimdi ise aktif değildir; bir milisaniye sonrası aktiftir', () => {
+      const now = new Date('2026-06-01T12:00:00.000Z');
+      const link = (ms: number) => ({ status: 'ACTIVE', expiresAt: new Date(now.getTime() + ms), useCount: 0, maxUses: 1 });
+      expect(computeIntakeStatus(null, link(0), now)).toBe('none');
+      expect(computeIntakeStatus(null, link(1), now)).toBe('link_active');
+      expect(computeIntakeStatus(null, null, now)).toBe('none');
+    });
   });
 
   it('does not expose fallback/demo data or no-touch domain actions', async () => {

@@ -19,7 +19,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
     ...actual,
     api: {
       getClient: vi.fn(),
-      getCases: vi.fn(),
+      getClientCases: vi.fn(),
       getClientActionCatalog: vi.fn(),
       getClientOperatingSnapshot: vi.fn(),
     },
@@ -28,7 +28,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 
 const apiMock = api as unknown as {
   getClient: ReturnType<typeof vi.fn>;
-  getCases: ReturnType<typeof vi.fn>;
+  getClientCases: ReturnType<typeof vi.fn>;
   getClientActionCatalog: ReturnType<typeof vi.fn>;
   getClientOperatingSnapshot: ReturnType<typeof vi.fn>;
 };
@@ -69,7 +69,7 @@ describe('ClientProfile actions tab shell', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     apiMock.getClient.mockResolvedValue({ data: client });
-    apiMock.getCases.mockResolvedValue({ data: [] });
+    apiMock.getClientCases.mockResolvedValue({ cases: [], total: 0 });
     apiMock.getClientActionCatalog.mockResolvedValue({
       data: [
         {

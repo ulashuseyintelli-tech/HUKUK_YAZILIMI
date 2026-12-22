@@ -522,6 +522,7 @@ src/modules/client-intake-review/client-intake-review-permission.http.db-gated.i
 # F08 R03 PR-4: inceleme karari + denetim tek islem, izin yeniden okuma, zit karar 409, ret gerekcesi, kismi aktarim
 src/modules/client-intake-review/client-intake-review-integrity-f08.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-object-scope-1b.http.db-gated.integration.spec.ts
+src/modules/client/__tests__/client-co-creditor-cases.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-deactivation-portal.http.db-gated.integration.spec.ts
 src/modules/client-approval/__tests__/client-approval-ledger-read.http.db-gated.integration.spec.ts
 # F08 R03 PR-3: onay kaydi + form baglantisi — pasif muvekkil, kopmus iliski, konu bagi (gercek PostgreSQL)
@@ -545,6 +546,8 @@ src/modules/claim-liability/__tests__/claim-liability-selection.http.db-gated.in
 src/modules/claim-liability/__tests__/claim-liability-rollback-compat.db-gated.integration.spec.ts
 src/modules/client-intel-statement/__tests__/client-intel-terminal-race.http.db-gated.integration.spec.ts
 src/modules/poa/__tests__/poa-case-links.http.db-gated.integration.spec.ts
+# F08 R03 PR-7: vekalet atomik yazim + okuma yanitinda ic dosya yolu yok (gercek PostgreSQL)
+src/modules/poa/__tests__/poa-atomic-write-f08.db-gated.integration.spec.ts
 src/modules/client-statement/__tests__/client-statement-native-e2.http.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/client-accounting-native-summary.http.db-gated.integration.spec.ts
 # Onay Kutusu okunur baglam (U-1...U-4, 17.11.2026): kisi adlari + guncel dosya; dosya gorme kapsami, kiraci siniri, liste adlari (gercek HTTP + PostgreSQL).
