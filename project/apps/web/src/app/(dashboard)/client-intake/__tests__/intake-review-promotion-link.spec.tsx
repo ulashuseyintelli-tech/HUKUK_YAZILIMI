@@ -4,6 +4,8 @@ import DetailPage from '../[id]/page';
 import { api } from '@/lib/api';
 vi.mock('@/lib/api', () => ({ api: { getIntakeSubmission: vi.fn(), getCase: vi.fn(), getIntakePromotionCapability: vi.fn() } }));
 vi.mock('next/link', () => ({ default: ({ href, children }: any) => <a href={href}>{children}</a> }));
+// F08 R03 PR-5: inceleme yetkisi okuması bu dosyanın konusu değildir; ağ çağrısı yapılmasın.
+vi.mock('@/lib/intake-api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/intake-api')>()), getIntakeReviewCapability: vi.fn(async () => ({ canReview: true })) }));
 const base = { id: 'sub-1', caseId: 'case-1', status: 'IN_REVIEW', fields: [{ id: 'field', category: 'ADDRESS', value: 'sentetik', reviewStatus: 'APPROVED', promotedRefId: null }] };
 const mocks = vi.mocked(api);
 beforeEach(() => { vi.resetAllMocks(); mocks.getIntakeSubmission.mockResolvedValue(base as any); mocks.getCase.mockResolvedValue({ fileNumber: 'TEST' } as any); mocks.getIntakePromotionCapability.mockResolvedValue({ canPromote: true }); });

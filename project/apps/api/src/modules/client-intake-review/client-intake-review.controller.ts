@@ -11,6 +11,7 @@ import {
   ClientWorkspaceCommandType,
   runAuthorizedClientWorkspaceCommand,
 } from '../client/client-workspace-command-authority';
+import { CLIENT_MUTATION_REASON, decideClientIntakeReviewCommand } from '../client/client-mutation-policy';
 import { ClientIntakeReviewAuthorizationService } from './client-intake-review-authorization.service';
 import { CaseViewScopedBy, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
@@ -71,6 +72,29 @@ export class ClientIntakeReviewController {
         (result) => ({ status: (result as { status?: string })?.status ?? null, ...auditMeta(result) }),
       ),
     );
+  }
+
+  /**
+   * F08 R03 PR-5 (§3.12) — çağıranın KENDİ inceleme yetkisi: GET /client-intake-review-capability
+   *
+   * Yalnız `{ canReview }` döner; başka kullanıcının yetkisi, izin kaydı ya da gönderim verisi dönmez.
+   * Karar, yazma kapısıyla (`runReviewCommand`) AYNI kuraldan hesaplanır: kimlik → rol (VIEWER ve
+   * tanınmayan rol kapalı) → inceleme izni. Ekran ipucudur; yazma uçları kendi yetki denetimini
+   * (işlem içinde, kilitle) ayrıca yapmaya devam eder.
+   *
+   * @remarks Çağrıldığı yerler: web inceleme ayrıntı ekranı (client-intake/[id]) — lib/intake-api.ts.
+   */
+  @Get('client-intake-review-capability')
+  async getReviewCapability(@Req() req: AuthRequest): Promise<{ canReview: boolean }> {
+    const userId = String(req.user?.id ?? '').trim();
+    const tenantId = String(req.user?.tenantId ?? '').trim();
+    if (!userId || !tenantId) return { canReview: false };
+    const coarse = decideClientIntakeReviewCommand({ userId, role: req.user.role, reviewAuthority: false });
+    if (!coarse.allowed && coarse.reasonCode !== CLIENT_MUTATION_REASON.INTAKE_REVIEW_DENIED) {
+      return { canReview: false };
+    }
+    const reviewAuthority = await this.reviewAuthorization.isAuthorized(userId, tenantId);
+    return { canReview: decideClientIntakeReviewCommand({ userId, role: req.user.role, reviewAuthority }).allowed };
   }
 
   /** Kuyruk listesi (default CLIENT_SUBMITTED+IN_REVIEW) — GET /client-intake-submissions?status=&caseId= */

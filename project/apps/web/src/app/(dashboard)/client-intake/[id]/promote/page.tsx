@@ -10,6 +10,7 @@ import {
   PromoteAddressInput,
 } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { isDuplicateAddressPromotion } from "@/lib/intake-api";
 
 /**
  * Müvekkil Bilgi Formu — Kanoniğe Aktarım / Promote (Faz 4.7 PR-C2b) — personel/JWT.
@@ -18,7 +19,10 @@ import { toActionErrorMessage } from "@/lib/action-error";
  *   (lib/api.ts'te submission-level promote metodu yok; CI-7 yapısal enforce eder).
  *   - soft-6 → ClientIntelStatement (api.promoteSoftField, #178)
  *   - ADDRESS → DebtorAddress HYBRID (api.promoteAddressField, #168; personel street/city girer)
- *   - ASSET/CONTACT → aktarım ucu YOK (4.6c) → rozet + DISABLED
+ *   - ASSET/CONTACT → bu ekranda KİLİTLİ (rozet + DISABLED). Sunucu bu iki kategoriyi yumuşak
+ *     aktarım ucunda kabul eder; ekrandaki kilit bilinçli üründür ve ayrı karara kadar kalır.
+ * Aktarım düğmesi sunucunun yetenek ucuna ve gönderim durumuna bağlıdır (F08 R03 PR-5, §3.12):
+ * yetkisiz kullanıcıya ya da reddedilmiş / tamamlanmış gönderimde düğme çıkmaz.
  * Review (onay/ret) ile promote (aktarım) AYRI işlerdir (review ekranı: /client-intake/[id]).
  * Yalnız APPROVED + henüz aktarılmamış alanlar, TEK TEK + KALICI açık-onayla aktarılır.
  */
@@ -36,7 +40,7 @@ const CATEGORY_LABELS: Record<IntakeFieldCategory, string> = {
 };
 
 // 6 yumuşak istihbarat kategorisi → promote-soft (ClientIntelStatement).
-// ADDRESS ayrı (HYBRID); ASSET/CONTACT henüz aktarılamaz (4.6c).
+// ADDRESS ayrı (HYBRID); ASSET/CONTACT bu ekranda kilitlidir (bkz. dosya başı).
 const SOFT_CATEGORIES = new Set<IntakeFieldCategory>([
   "INCOME_SOURCE",
   "COMMERCIAL_RELATION",
@@ -74,15 +78,29 @@ export default function IntakePromotePage({ params }: { params: { id: string } }
   const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget | null>(null);
   // Adres HYBRID alanları (yalnız ADDRESS promote onay modalında girilir; ham value korunur)
   const [addr, setAddr] = useState({ street: "", city: "", district: "", postalCode: "", country: "" });
+  // F08 R03 PR-5 (§3.12): aktarım yeteneği sunucudan okunur; `null` = bilinmiyor, yalnız açık
+  // `true` düğmeyi açar. Okuma hatası yetki SAYILMAZ.
+  const [canPromote, setCanPromote] = useState<boolean | null>(null);
+  const [capabilityError, setCapabilityError] = useState(false);
+  // §3.13: mükerrer adres sonucu kalıcı, açık metinle gösterilir.
+  const [duplicateNotice, setDuplicateNotice] = useState("");
 
   const load = useCallback(async () => {
     setError("");
+    setCanPromote(null);
+    setCapabilityError(false);
     setLoadError(null);
     setNotFound(false);
     setDebtorsError(null);
     try {
       const d = await api.getIntakeSubmission(params.id);
       setSub(d);
+      try {
+        setCanPromote((await api.getIntakePromotionCapability(params.id))?.canPromote === true);
+      } catch {
+        setCanPromote(false);
+        setCapabilityError(true);
+      }
       // CaseDebtor listesi → aktarım hedefi (debtorId = Debtor.id, caseDebtorId DEĞİL).
       try {
         const cd = await api.getCaseDebtors(d.caseId);
@@ -149,7 +167,9 @@ export default function IntakePromotePage({ params }: { params: { id: string } }
     }
     setBusy(true);
     setError("");
+    setDuplicateNotice("");
     try {
+      let duplicateAddress = false;
       if (confirmTarget.kind === "soft") {
         await api.promoteSoftField(confirmTarget.field.id, debtorId);
       } else {
@@ -161,10 +181,19 @@ export default function IntakePromotePage({ params }: { params: { id: string } }
           postalCode: addr.postalCode.trim() || undefined,
           country: addr.country.trim() || undefined,
         };
-        await api.promoteAddressField(confirmTarget.field.id, input);
+        duplicateAddress = isDuplicateAddressPromotion(await api.promoteAddressField(confirmTarget.field.id, input));
       }
       setConfirmTarget(null);
       await load(); // yalnız BAŞARIDA yenile; promotedRefId dolunca alan "Aktarıldı" olur
+      if (duplicateAddress) {
+        // Borçlu ve beyan metni bildirime SABİT yazılır: kullanıcı sonradan başka borçlu seçse de
+        // bildirim hangi borçlu ve hangi alan için verildiğini söylemeye devam eder.
+        const debtorLabel = debtors.find((d) => d.id === debtorId)?.label;
+        const declared = confirmTarget.field.value;
+        setDuplicateNotice(
+          `Bu adres ${debtorLabel ? `"${debtorLabel}" borçlusunda` : "seçilen borçluda"} zaten kayıtlı. Yeni adres kaydı oluşturulmadı ve alan aktarılmış sayılmadı.${declared ? ` Beyan: "${declared}"` : ""}`,
+        );
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Aktarım başarısız.");
     } finally {
@@ -201,6 +230,21 @@ export default function IntakePromotePage({ params }: { params: { id: string } }
     return <p className="text-sm text-slate-400 p-6">Yükleniyor…</p>;
   }
 
+  // §3.12: aktarım yalnız incelemedeki / kısmen aktarılmış gönderimde ve sunucu yetenek verdiğinde.
+  const statusAllowsPromotion = sub.status === "IN_REVIEW" || sub.status === "PARTIALLY_PROMOTED";
+  const promotionAllowed = statusAllowsPromotion && canPromote === true;
+  const promotionLockText = sub.status === "REJECTED"
+    ? "Bu gönderim reddedilmiştir; aktarım yapılamaz."
+    : sub.status === "COMPLETED"
+      ? "Bu gönderim tamamlanmıştır; aktarılacak alan kalmamıştır."
+      : sub.status === "CLIENT_SUBMITTED"
+        ? "Bu gönderim henüz incelemeye alınmamıştır; aktarım için önce inceleme üstlenilmeli ve alanlar onaylanmalıdır."
+        : capabilityError
+          ? "Aktarım yetkiniz doğrulanamadı; aktarım düğmeleri kapalıdır. Sayfayı yenileyip tekrar deneyin."
+          : canPromote === false
+            ? "Bu gönderimi görüntüleyebilirsiniz; aktarım için aktarım yetkiniz yok."
+            : "";
+
   return (
     <div className="max-w-3xl mx-auto">
       <Link href={`/client-intake/${sub.id}`} className="text-sm text-blue-600 hover:text-blue-800">← İncelemeye dön</Link>
@@ -222,6 +266,16 @@ export default function IntakePromotePage({ params }: { params: { id: string } }
       </div>
 
       {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
+      {duplicateNotice && (
+        <p role="status" data-testid="duplicate-address-notice" className="mt-3 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          {duplicateNotice}
+        </p>
+      )}
+      {promotionLockText && (
+        <p role="status" data-testid="promotion-lock-notice" className="mt-3 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
+          {promotionLockText}
+        </p>
+      )}
 
       {/* Aktarım hedefi: CaseDebtor (zorunlu) */}
       <div className="mt-4">
@@ -299,7 +353,7 @@ export default function IntakePromotePage({ params }: { params: { id: string } }
                   </div>
 
                   {/* Aktarım kontrolü — yalnız APPROVED & aktarılmamış alanlarda */}
-                  {!promoted && approved && (
+                  {!promoted && approved && promotionAllowed && (
                     <div className="shrink-0">
                       {isDisabledCat ? (
                         <button
