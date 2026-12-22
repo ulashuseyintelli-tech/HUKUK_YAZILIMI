@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { isApprovalRequiredEnvelope, isGuardedEdgeOutcomeEnvelope, statusApprovalPendingMessage } from "@/lib/guarded-edge";
 import { classifyUyapSubmitResult, type UyapGeneralDocumentType } from "@/lib/uyap-submit-result";
 
 // DV-198/e (owner Ek 94): toplu UYAP gönderiminde yalnız genel evrak ucunun kabul ettiği türler.
@@ -165,11 +166,17 @@ export function BulkOperationsPanel({ cases, onComplete }: BulkOperationsPanelPr
           case "status":
             if (newStatus) {
               result = await api.changeCaseStatus(caseId, newStatus, "Toplu işlem");
+              // Onay / teyit zarfında sunucu statüyü değiştirmez; başarı sayılmaz.
+              const unchanged = isGuardedEdgeOutcomeEnvelope(result) && result.outcome !== "ALLOW";
               operationResults.push({
                 caseId,
                 fileNumber: caseData?.fileNumber || caseId,
-                success: true,
-                message: `Durum ${newStatus} olarak güncellendi`,
+                success: !unchanged,
+                message: isApprovalRequiredEnvelope(result)
+                  ? statusApprovalPendingMessage(result)
+                  : unchanged
+                    ? "Statü değişmedi: dosya ekranından teyit gerekiyor."
+                    : `Durum ${newStatus} olarak güncellendi`,
               });
             }
             break;

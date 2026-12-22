@@ -90,6 +90,16 @@ export function isApprovalRequiredEnvelope(
   return isGuardedEdgeOutcomeEnvelope(x) && x.outcome === "APPROVAL_REQUIRED";
 }
 
+/**
+ * Onaya yönlenen statü değişikliğinin kullanıcı metni: statü DEĞİŞMEDİ. Dosyada içeriği farklı bir kapanış talebi zaten
+ * bekliyorsa sunucu yeni talep yazmaz; metin bunu da söyler.
+ */
+export function statusApprovalPendingMessage(env: Pick<GuardedEdgeOutcomeEnvelope, "reasonCode">): string {
+  return env.reasonCode === "FINANCIAL_CASE_CLOSE_PENDING_EXISTS"
+    ? "Statü değişmedi: bu dosya için bekleyen başka bir kapanış onayı var, yeni talep oluşturulmadı."
+    : "Statü değişmedi: değişiklik yetkili onayına gönderildi.";
+}
+
 /** Zarftan confirmation bloğunu çıkarır (yoksa null). */
 export function extractConfirmation(env: GuardedEdgeOutcomeEnvelope): GuardedEdgeConfirmation | null {
   return env.confirmation ?? null;

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { statusApprovalPendingMessage } from "@/lib/guarded-edge";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import { useRouter, useParams } from "next/navigation";
 import Link from "next/link";
@@ -57,6 +58,7 @@ export default function EditCasePage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [caseData, setCaseData] = useState<CaseData | null>(null);
   const [originalStatus, setOriginalStatus] = useState<string | undefined>(undefined);
   // P3-2C-FE: edit-form statü değişimini guarded-edge consumer ile sar (flag OFF → modal hiç açılmaz, davranış değişmez).
@@ -100,6 +102,7 @@ export default function EditCasePage() {
     try {
       setSaving(true);
       setError(null);
+      setNotice(null);
       
       // P3-2B-2: statü DEĞİŞMİŞSE kör PUT'tan çıkar, kanonik /case-status route'una gönder (önce edit, sonra statü).
       const statusChanged = (caseData.caseStatus || undefined) !== (originalStatus || undefined);
@@ -124,6 +127,12 @@ export default function EditCasePage() {
         );
         if (result.status === "cancelled") {
           return; // finally setSaving(false) çalışır; formda kalır
+        }
+        if (result.status === "approval_pending") {
+          // Öteki alanlar PUT ile yazıldı, statü yazılmadı: başarı ekranına geçme, alanı kayıtlı değere döndür.
+          setCaseData((prev) => (prev ? { ...prev, caseStatus: originalStatus } : prev));
+          setNotice(`Diğer değişiklikler kaydedildi. ${statusApprovalPendingMessage(result.envelope)}`);
+          return;
         }
       }
 
@@ -189,6 +198,16 @@ export default function EditCasePage() {
         <div className="bg-green-50 text-green-700 p-4 rounded-lg mb-6 flex items-center gap-2">
           <Check className="h-5 w-5" />
           Değişiklikler kaydedildi, yönlendiriliyorsunuz...
+        </div>
+      )}
+
+      {notice && (
+        <div role="status" className="bg-amber-50 text-amber-800 p-4 rounded-lg mb-6 flex items-center gap-2">
+          <AlertCircle className="h-5 w-5" />
+          <span>
+            {notice}{" "}
+            <Link href="/office-approvals" className="underline">Onay Kutusu</Link>
+          </span>
         </div>
       )}
 
