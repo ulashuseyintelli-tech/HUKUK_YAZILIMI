@@ -397,6 +397,7 @@ export class ClientFinancialDisclosurePublicationService {
    * kaydında `releasedSupersedesVersionId` olarak kalır): `[tenantId, supersedesVersionId]` tekilliği aynı
    * yayımlanmış sürüm için yeni bir düzeltme taslağına yer açar ve geri almayı kilitleyen "gönderimi bekleyen
    * düzeltme" kuralı (PR-1 N9) sahiplenilmemiş kolda çözülür. Önceki yayımlanmış sürüm ve kök işaretçisi DEĞİŞMEZ.
+   * F09 R03 PR-3: kural SEND_FAILED düzeltmeyi de kapsar; aksi hâlde kök çıkışsız kalır (o kol iptalle DEĞİL, yeniden gönderimle çözülür).
    *
    * Gerekçe büro içidir: yalnız denetim kaydına yazılır; müvekkile gösterilen `correctionReason` DOLDURULMAZ.
    */
@@ -518,8 +519,14 @@ export class ClientFinancialDisclosurePublicationService {
         this.assertNotTerminal(version);
         // Yalnız PUBLISHED'ten ulaşılabilir (§35.7).
         this.assertExactStatus(version, ClientFinancialDisclosureStatus.PUBLISHED);
+        // "Gönderimi bekleyen düzeltme" kuralı (PR-1 N9). F09 R03 PR-3: SEND_FAILED düzeltme de kapsamda; aksi
+        // hâlde kök çıkışsız kalır (ebeveyn REVERSED olunca düzeltme ne yeniden gönderilebilir ne iptal edilebilir).
         const sendingCorrection = await tx.clientFinancialDisclosureVersion.findFirst({
-          where: { tenantId: version.tenantId, supersedesVersionId: version.id, status: ClientFinancialDisclosureStatus.SEND_PENDING },
+          where: {
+            tenantId: version.tenantId,
+            supersedesVersionId: version.id,
+            status: { in: [ClientFinancialDisclosureStatus.SEND_PENDING, ClientFinancialDisclosureStatus.SEND_FAILED] },
+          },
           select: { id: true },
         });
         if (sendingCorrection) throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION');
@@ -802,6 +809,7 @@ export class ClientFinancialDisclosurePublicationService {
    * sürümün geri alınmasını da reddeder. Kural burada GEVŞETİLMEDİ; davranış kaynak kapısı db-gated testinde (N9) kilitli.
    * F09 R03 PR-3: gönderimi HİÇ sahiplenilmemiş düzeltme `cancelUnsentVersion` ile iptal edilince bu kilit çözülür
    * (çıkış yolları db-gated testi R5). Sağlayıcının kabul ettiği düzeltmede kilit KALIR (R6; K1 / K2).
+   * F09 R03 PR-3: SEND_FAILED düzeltme de kapsamda; aksi hâlde kök çıkışsız kalır (R10) — çıkışı yeniden gönderimdir.
    */
   private async assertSourceCurrent(tx: Prisma.TransactionClient, version: LoadedVersion): Promise<void> {
     const state = await evaluateDisclosureSourceState(tx, {

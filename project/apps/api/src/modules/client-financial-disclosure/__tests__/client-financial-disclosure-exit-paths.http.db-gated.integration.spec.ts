@@ -828,6 +828,50 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
     });
   });
 
+  it('R10 N9 kesin ret kolu: SEND_FAILED düzeltme varken önceki yayımlanmış sürüm geri alınamaz (kök çıkışsız kalmaz); sağlayıcı düzelince yeniden gönderim düzeltmeyi yayımlar', async () => {
+    const key = 'r10';
+    // 1: v1 kabul, 2: v2 KESİN RET, 3: v2 yeniden gönderim kabul.
+    await withHttp((n) => (n === 2 ? REJECTED() : OK(n)), async (ctx) => {
+      const v1 = await published(ctx, key);
+      const v2 = (await officePost(ctx.http, v1, 'corrections', uP1, { correctionReason: 'Sentetik düzeltme gerekçesi' }).expect(201)).body.disclosureVersionId as string;
+      await advanceExisting(ctx, v2, key, 'CONTENT_APPROVED');
+      await post(ctx.http, v2, 'publish', uP1).expect(201).expect((r) => expect(r.body.status).toBe('SEND_FAILED'));
+      const failed = { v1: await persisted(v1), v2: await persisted(v2) };
+      expect(failed.v1.version.status).toBe('PUBLISHED');
+      expect(failed.v2.version).toMatchObject({ status: 'SEND_FAILED', supersedesVersionId: v1, providerMessageId: null, publishedAt: null });
+      expect(providerCalls).toHaveLength(2);
+
+      // (i) Ofis okuması: önceki sürümde geri alma GÖSTERİLMEZ; düzeltmenin çıkışı yeniden gönderimdir.
+      await detail(ctx.http, v1).expect(200).expect((r) => {
+        expect(r.body).toMatchObject({ status: 'PUBLISHED', isCurrentEffective: true });
+        expect(r.body.actions.canReverse).toBe(false);
+      });
+      await detail(ctx.http, v2).expect(200).expect((r) => {
+        expect(r.body.status).toBe('SEND_FAILED');
+        expect(r.body.actions).toMatchObject({ canRetryPublication: true, canCancel: false });
+      });
+
+      // (ii) Geri alma reddedilir; iki sürüm ve kök işaretçisi DEĞİŞMEZ. İptal kuralı da değişmedi (tercih 3).
+      await post(ctx.http, v1, 'reverse', uP2, { correctionReason: 'Sentetik geri alma gerekçesi' }).expect(409)
+        .expect((r) => expect(r.body.code).toBe(CONCURRENT));
+      await cancel(ctx.http, v2, uP1, 'SEND_PENDING').expect(409).expect((r) => expect(r.body.code).toBe(CANCEL_NOT_ALLOWED));
+      expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(failed);
+      expect((await rootOf(v1)).root.currentVersionId).toBe(v1);
+      expect(providerCalls).toHaveLength(2);
+
+      // (iii) Sağlayıcı düzeldi: yeniden gönderim düzeltmeyi yayımlar ve öncekinin yerine geçirir.
+      await post(ctx.http, v2, 'retry-publication', uP1).expect(201).expect((r) => expect(r.body.status).toBe('PUBLISHED'));
+      const { root, versions } = await rootOf(v1);
+      expect(versions.map((v) => [v.version, v.status])).toEqual([[1, 'SUPERSEDED'], [2, 'PUBLISHED']]);
+      expect(root.currentVersionId).toBe(v2);
+      // Düzeltme e-postası TAM BİR KEZ kabul edildi (ret + kabul = iki çağrı; v1 ile toplam üç).
+      expect(providerCalls).toEqual([{ to: recipient(key) }, { to: recipient(key) }, { to: recipient(key) }]);
+      expect((await persisted(v2)).version).toMatchObject({ status: 'PUBLISHED', providerMessageId: 'smtp-ep-3', supersedesVersionId: v1 });
+      await post(ctx.http, v2, 'retry-publication', uP1).expect(409);
+      expect(providerCalls).toHaveLength(3);
+    });
+  });
+
   // ── Yeni bildirim — OLUMSUZ ─────────────────────────────────────────────────────────────────────────────
   it('R7 yeni bildirim yalnız kapanmış son sürümden hazırlanır: açık sürüm, yayımlanmış sürüm, yetkisiz kişi, başka müvekkil / kiracı reddedilir; sürüm oluşmaz', async () => {
     await withHttp(OK, async (ctx) => {
