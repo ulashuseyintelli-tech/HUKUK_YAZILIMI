@@ -1827,17 +1827,27 @@ export class ClientService {
     }
 
     // FINAL-R01 B06-b: birleşik kimlik (`identityNo`) GELEN değil YAZILACAK SON değerlerden hesaplanır.
-    // Kural AYNI kalır (tckn → vkn → serbest değer); istek tckn ya da vkn taşımıyorsa davranış aynen
+    // Şahıs kaydında kural AYNI kalır (tckn → vkn → serbest değer); istek tckn ya da vkn taşımıyorsa davranış aynen
     // korunur. İki kimlikli kayıtta yalnız biri boşaltılınca / değişince eski ifade (`data.tckn ||
     // data.vkn || data.identityNo`) mevcut öteki kimliği görmüyor ve alan bayat kalıyordu.
     // Son iki kimlik de boşsa: gönderilen serbest değer yazılır; gönderilmemişse mevcut değer yalnız
     // eski tckn / vkn'den türemişse boşaltılır, serbest (pasaport benzeri) değer DOKUNULMADAN kalır.
+    // İnceleme sonrası (P-01): kimlik alanı gönderildiğinde öncelik ETKİN TÜRE göre kurulur (etkin tür =
+    // istekteki tür, yoksa kayıttaki tür). Şirket / kamu: son VKN → son TCKN → kuyruk; şahıs: son TCKN →
+    // son VKN → kuyruk. Türden bağımsız TCKN önceliği şahıs → şirket tür değişiminde (ekran yalnız VKN
+    // gönderir, eski TCKN kolonu yerinde kalır) birleşik kimliği eski TCKN'de bırakıyordu; taban ifadesi
+    // bu istekte VKN yazıyordu. Kimlik alanı gönderilmeyen istek bu daldan geçmez.
     const identityFieldSent = data.tckn !== undefined || data.vkn !== undefined;
     const identityNoDerivedFromExisting =
       !!existing.identityNo && (existing.identityNo === existing.tckn || existing.identityNo === existing.vkn);
+    const identityEffectiveType = data.type ?? existing.type;
+    const identityVknFirst = identityEffectiveType === 'COMPANY' || identityEffectiveType === 'PUBLIC';
+    const effectiveTypedIdentity = identityVknFirst
+      ? (effectiveIdentity.vkn || effectiveIdentity.tckn)
+      : (effectiveIdentity.tckn || effectiveIdentity.vkn);
     const nextIdentityNo: string | undefined = !identityFieldSent
       ? (data.tckn || data.vkn || data.identityNo)
-      : (effectiveIdentity.tckn || effectiveIdentity.vkn
+      : (effectiveTypedIdentity
         || (data.identityNo !== undefined ? data.identityNo : identityNoDerivedFromExisting ? '' : undefined));
 
     // PR-U4: UPDATE-PATH kimlik-block (önce guard YOKTU). Müvekkilde TCKN zorunlu/kesin ayrıştırıcı →

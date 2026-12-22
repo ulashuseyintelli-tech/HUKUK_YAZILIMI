@@ -7,7 +7,9 @@ jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('No ext
  * boşaltılınca ifade `undefined` oluyor ve `identityNo` silinen TCKN değerinde kalıyordu; yalnız
  * VKN değişince de TCKN dururken `identityNo` VKN'ye dönüyordu.
  *
- * Kural DEĞİŞMEZ: tckn → vkn → serbest değer. Kimlik alanı (tckn / vkn) taşımayan istekte davranış
+ * Kural: şahıs kaydında tckn → vkn → serbest değer; şirket / kamu kaydında vkn → tckn → serbest değer
+ * (inceleme sonrası P-01: öncelik ETKİN TÜRE göre; etkin tür = istekteki tür, yoksa kayıttaki tür).
+ * Kimlik alanı (tckn / vkn) taşımayan istekte davranış
  * aynen korunur. Eski bayat satırların toplu onarımı bu testin ve düzeltmenin kapsamı DIŞINDADIR.
  * Kimlik değerleri yalnız denetim hanesi kuralını sağlayan ÜRETİLMİŞ sayılardır (gerçek kişi verisi değildir).
  */
@@ -89,9 +91,14 @@ dbDescribe('FINAL-R01 B06-b — birleşik kimlik yazılacak son değerlerden hes
   afterAll(async () => { await app?.close(); await db?.$disconnect(); });
 
   /** Aktörün nesne kapsamına giren (dosyasına bağlı) sentetik müvekkil. */
-  async function seedClient(identity: { tckn?: string; vkn?: string; identityNo?: string | null }) {
+  async function seedClient(
+    identity: { tckn?: string; vkn?: string; identityNo?: string | null },
+    type: 'INDIVIDUAL' | 'PERSON' | 'COMPANY' | 'PUBLIC' = 'INDIVIDUAL',
+  ) {
+    const companyLike = type === 'COMPANY' || type === 'PUBLIC';
     const id = (await db.client.create({ data: {
-      tenantId: tenant, type: 'INDIVIDUAL', name: 'Sentetik Muvekkil', firstName: 'Sentetik', lastName: 'Muvekkil',
+      tenantId: tenant, type, name: 'Sentetik Muvekkil',
+      ...(companyLike ? { companyName: 'Sentetik Kurum' } : { firstName: 'Sentetik', lastName: 'Muvekkil' }),
       // İletişim bilgisi dolu: güncelleme sonrası iletişim takip görevi doğmaz (bu testin konusu değil).
       email, phone, contacts: { create: [{ type: 'EMAIL', value: email }, { type: 'MOBILE', value: phone }] },
       ...identity,
@@ -104,6 +111,7 @@ dbDescribe('FINAL-R01 B06-b — birleşik kimlik yazılacak son değerlerden hes
     return id;
   }
   const row = (id: string) => db.client.findUniqueOrThrow({ where: { id }, select: { tckn: true, vkn: true, identityNo: true, version: true, firstName: true, notes: true } });
+  const typeOf = async (id: string) => (await db.client.findUniqueOrThrow({ where: { id }, select: { type: true } })).type;
   const put = (id: string, body: Record<string, unknown>) => http(app.getHttpServer()).put(`/clients/${id}`).set('x-test-user-id', adminId).send(body);
   /** İki kimlikli kayıt: birleşik kimlik kural gereği TCKN'dir. */
   const seedDual = () => seedClient({ tckn, vkn, identityNo: tckn });
@@ -206,6 +214,98 @@ dbDescribe('FINAL-R01 B06-b — birleşik kimlik yazılacak son değerlerden hes
       const res = await put(id, { tckn: '', expectedVersion: before.version + 7 }).expect(409);
       expect(res.body).toMatchObject({ code: 'CLIENT_VERSION_CONFLICT' });
       expect(await row(id)).toEqual(before);
+    });
+  });
+
+  /**
+   * İnceleme sonrası (P-01 / P-03): kimlik alanı gönderildiğinde öncelik ETKİN TÜRE göre kurulur.
+   * Etkin tür = istekteki tür, yoksa kayıttaki tür. Şirket / kamu: VKN → TCKN → kuyruk; şahıs: TCKN → VKN → kuyruk.
+   * İlk B06-b düzeltmesi önceliği türden bağımsız (TCKN → VKN) kurduğu için şahıs → şirket tür değişiminde
+   * (ekran yalnız VKN gönderir) birleşik kimlik eski TCKN'de kalıyordu; taban ifadesi VKN veriyordu.
+   */
+  describe('ETKİN TÜR — şirket / kamu kaydında VKN, şahıs kaydında TCKN önceliklidir', () => {
+    it('şahıs → şirket tür değişimi, yalnız VKN gönderilir → birleşik kimlik VKN olur (eski TCKN\'de kalmaz)', async () => {
+      const id = await seedClient({ tckn, identityNo: tckn });
+      const before = await row(id);
+      await put(id, { type: 'COMPANY', companyName: 'Sentetik Kurum', vkn, expectedVersion: before.version }).expect(200);
+      const after = await row(id);
+      expect(await typeOf(id)).toBe('COMPANY');
+      expect(after.vkn).toBe(vkn);
+      // Gönderilmeyen TCKN kolonu yerinde kalır; yalnız birleşik kimlik etkin türün kimliğine geçer.
+      expect(after.tckn).toBe(tckn);
+      expect(after.identityNo).toBe(vkn);
+      expect(after.identityNo).not.toBe(tckn);
+    });
+
+    it('şahıs → kamu tür değişimi, yalnız VKN gönderilir → birleşik kimlik VKN olur', async () => {
+      const id = await seedClient({ tckn, identityNo: tckn }, 'PERSON');
+      const before = await row(id);
+      await put(id, { type: 'PUBLIC', companyName: 'Sentetik Kurum', vkn, expectedVersion: before.version }).expect(200);
+      expect(await typeOf(id)).toBe('PUBLIC');
+      expect(await row(id)).toMatchObject({ tckn, vkn, identityNo: vkn });
+    });
+
+    it('şirket → şahıs tür değişimi, yalnız TCKN gönderilir → birleşik kimlik TCKN olur', async () => {
+      const id = await seedClient({ vkn, identityNo: vkn }, 'COMPANY');
+      const before = await row(id);
+      await put(id, { type: 'PERSON', firstName: 'Sentetik', lastName: 'Muvekkil', tckn, expectedVersion: before.version }).expect(200);
+      expect(await typeOf(id)).toBe('PERSON');
+      expect(await row(id)).toMatchObject({ tckn, vkn, identityNo: tckn });
+    });
+
+    it('iki kimlikli ŞİRKET kaydında VKN değişir → birleşik kimlik yeni VKN olur', async () => {
+      const id = await seedClient({ tckn, vkn, identityNo: vkn }, 'COMPANY');
+      const before = await row(id);
+      const nextVkn = syntheticVkn(nineDigits('5'));
+      await put(id, { vkn: nextVkn, expectedVersion: before.version }).expect(200);
+      expect(await row(id)).toMatchObject({ tckn, vkn: nextVkn, identityNo: nextVkn });
+    });
+
+    it('iki kimlikli şirket kaydında VKN boşaltılır → birleşik kimlik TCKN\'ye düşer (silinen VKN değerinde kalmaz)', async () => {
+      const id = await seedClient({ tckn, vkn, identityNo: vkn }, 'COMPANY');
+      const before = await row(id);
+      await put(id, { vkn: '', expectedVersion: before.version }).expect(200);
+      const after = await row(id);
+      expect(after).toMatchObject({ tckn, vkn: '', identityNo: tckn });
+      expect(after.identityNo).not.toBe(vkn);
+    });
+
+    it('iki kimlikli şirket kaydında yalnız TCKN değişir → birleşik kimlik VKN kalır (şahıs kuralının simetriği)', async () => {
+      const id = await seedClient({ tckn, vkn, identityNo: vkn }, 'COMPANY');
+      const before = await row(id);
+      const nextTckn = syntheticTckn(nineDigits('7'));
+      await put(id, { tckn: nextTckn, expectedVersion: before.version }).expect(200);
+      expect(await row(id)).toMatchObject({ tckn: nextTckn, vkn, identityNo: vkn });
+    });
+
+    it('şirket kaydında TCKN ve VKN birlikte gönderilir → birleşik kimlik VKN olur', async () => {
+      const id = await seedClient({}, 'COMPANY');
+      const before = await row(id);
+      await put(id, { tckn, vkn, expectedVersion: before.version }).expect(200);
+      expect(await row(id)).toMatchObject({ tckn, vkn, identityNo: vkn });
+    });
+
+    it('iki kimlikli ŞAHIS kaydında yalnız VKN değişir → birleşik kimlik TCKN kalır (mevcut kural, PERSON türü)', async () => {
+      const id = await seedClient({ tckn, vkn, identityNo: tckn }, 'PERSON');
+      const before = await row(id);
+      const nextVkn = syntheticVkn(nineDigits('6'));
+      await put(id, { vkn: nextVkn, expectedVersion: before.version }).expect(200);
+      expect(await row(id)).toMatchObject({ tckn, vkn: nextVkn, identityNo: tckn });
+    });
+
+    it('KARŞI ÖRNEK: kimlik alanı taşımayan tür değişimi birleşik kimliğe dokunmaz (davranış aynen korunur)', async () => {
+      const id = await seedDual();
+      const before = await row(id);
+      await put(id, { type: 'COMPANY', companyName: 'Sentetik Kurum', expectedVersion: before.version }).expect(200);
+      expect(await typeOf(id)).toBe('COMPANY');
+      expect(await row(id)).toMatchObject({ tckn, vkn, identityNo: tckn });
+    });
+
+    it('KARŞI ÖRNEK: şirket kaydında serbest birleşik kimlik, boş TCKN / VKN taşıyan istekte korunur', async () => {
+      const id = await seedClient({ identityNo: passport }, 'COMPANY');
+      const before = await row(id);
+      await put(id, { tckn: '', vkn: '', expectedVersion: before.version }).expect(200);
+      expect((await row(id)).identityNo).toBe(passport);
     });
   });
 });
