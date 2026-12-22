@@ -474,3 +474,5 @@ src/modules/task/__tests__/assignment-pool.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/contact-followup-task-history.db-gated.integration.spec.ts
 # F05 R03 PR-1 — gorev ve dosya izinleri, is dagilimi sayaclari ve yoneticiye ozel gorev raporu.
 src/modules/report/__tests__/workload.http.db-gated.integration.spec.ts
+# F05 R03 PR-7 — yetkili yonetim ozeti ve gorev baglantisi.
+src/modules/report/__tests__/work-management.http.db-gated.integration.spec.ts

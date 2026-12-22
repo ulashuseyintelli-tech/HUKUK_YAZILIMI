@@ -1,4 +1,5 @@
-import { ConflictException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { availableRecipientIds } from '../../office-lifecycle/access-state';
+import { ConflictException, ForbiddenException, NotFoundException, Injectable, Logger } from '@nestjs/common';
 import {
   OfficeWorkPoolEpochProvenance,
   OfficeWorkPoolKind,
@@ -295,7 +296,21 @@ export class OfficeWorkPoolMutationService {
     const requestedKinds = OFFICE_WORK_POOL_KINDS.filter(
       (kind) => rawTargets[kind] !== undefined,
     );
+    const lawyerAdditions = new Set<string>();
+    // Bu iki kişisel seçim Office alanıdır. B02 dönemi veya üyeliği üretilmez.
+    const selections: Record<string, string[]> = {};
+    for (const key of ['escalationTeamLeadLawyerIds', 'poaExpiryRecipientLawyerIds'] as const) {
+      const proposed = params.legacyPassthrough?.[key];
+      if (!Array.isArray(proposed)) continue;
+      const existing = new Set((officeRow[key] as string[] | undefined) ?? []);
+      selections[key] = proposed;
+      for (const id of proposed) if (!existing.has(id)) lawyerAdditions.add(id);
+    }
+    const checkSelections = () => this.assertLawyerReselection(
+      tx, tenantId, locked[0].id, lawyerAdditions, source, selections, actorUserId,
+    );
     if (requestedKinds.length === 0) {
+      await checkSelections();
       // Havuz alanı gönderilmemiş: yalnız havuz-dışı legacy alanlar yazılır. Hiçbir havuz
       // "boş hedef" sayılmaz (§3.2 UNCHANGED).
       const office = await this.writeLegacyProjection(tx, tenantId, params.legacyPassthrough, {});
@@ -357,7 +372,6 @@ export class OfficeWorkPoolMutationService {
 
     // ── 4) Fark hesabı ────────────────────────────────────────────────────────────────────
     const revokeRowIds: string[] = [];
-    const lawyerAdditions = new Set<string>();
     const inserts: Prisma.OfficeWorkPoolMembershipCreateManyInput[] = [];
     const changes: OfficeWorkPoolPoolChange[] = [];
 
@@ -446,6 +460,8 @@ export class OfficeWorkPoolMutationService {
       });
     }
 
+    await checkSelections();
+
     // ── 4a) BELİRSİZ COMMIT SONRASI ÇİFT-YÜZEY DOĞRULAMA (C13-R01, §9.4a/5) ───────────────
     // Bir önceki deneme "yazıldı mı?" sorusunu cevapsız bıraktıysa, hedef durum KÖRLEMESİNE
     // yeniden uygulanmaz. Aynı kilitli transaction'da ve aynı taze okumada İKİ yüzey birlikte
@@ -494,7 +510,6 @@ export class OfficeWorkPoolMutationService {
       verification = 'MISMATCH_REAPPLIED';
     }
 
-    await this.assertLawyerReselection(tx, tenantId, locked[0].id, lawyerAdditions, source, actorUserId);
 
     // ── 5) REVOKE — irade beyanı; validUntil DEĞİŞTİRİLMEZ (§11.3) ────────────────────────
     if (revokeRowIds.length > 0) {
@@ -560,6 +575,7 @@ export class OfficeWorkPoolMutationService {
     officeId: string,
     additions: Set<string>,
     source: OfficeWorkPoolTargetStateSource,
+    selections: Record<string, string[]>,
     actorUserId?: string,
   ): Promise<void> {
     if (!additions.size) return;
@@ -578,6 +594,16 @@ export class OfficeWorkPoolMutationService {
       WHERE "tenantId" = ${tenantId}
         AND (id IN (${Prisma.join([...additions])}) OR "userId" = ${events.length ? actorUserId ?? null : null})
       ORDER BY id FOR UPDATE`;
+    const selected = cards.filter(card => additions.has(card.id));
+    const available = await availableRecipientIds(tx, tenantId, 'LAWYER', selected);
+    if (available.length !== selected.length) {
+      throw new ConflictException({ code: 'OFFBOARDING_IN_PROGRESS', message: 'Ayrılış işlemi devam ediyor.' });
+    }
+    // İki özel Office dizisinde kartı doğrulayan bileşik yabancı anahtar yok.
+    const local = new Set(selected.filter(card => card.officeId === null || card.officeId === officeId).map(card => card.id));
+    if (Object.values(selections).flat().some(id => additions.has(id) && !local.has(id))) {
+      throw new NotFoundException('Alıcı bulunamadı.');
+    }
     if (!events.length) return;
     const denied = () => new ForbiddenException('Kişisel havuz üyeliği yeniden etkinleştirilemedi.');
     if (source.mode !== 'EXPLICIT' || !actorUserId) throw denied();
@@ -608,7 +634,7 @@ export class OfficeWorkPoolMutationService {
     // kilit altında güncel olayları okur ve önceki formu yeni karar sayamaz.
     const reselectionFingerprint = stableJsonHash({
       domain: 'OFFICE_WORK_POOL_RESELECTION', tenantId, actorUserId,
-      targetStates: source.targetStates, departureEventIds: events.map(event => event.id),
+      targetStates: source.targetStates, selections, departureEventIds: events.map(event => event.id),
     });
     if (source.reselectionFingerprint !== reselectionFingerprint) {
       throw new ConflictException({
@@ -693,7 +719,10 @@ export class OfficeWorkPoolMutationService {
       async revokeLawyer(lawyerId: string, actorUserId: string) {
         const legacy = await tx.office.findUniqueOrThrow({
           where: { tenantId },
-          select: { escalationManagerLawyerIds: true, escalationFounderLawyerIds: true },
+          select: {
+            escalationManagerLawyerIds: true, escalationFounderLawyerIds: true,
+            escalationTeamLeadLawyerIds: true, poaExpiryRecipientLawyerIds: true,
+          },
         });
         const rows = await tx.officeWorkPoolMembership.findMany({
           where: {
@@ -717,7 +746,10 @@ export class OfficeWorkPoolMutationService {
           revoked.push({ id: row.id, kind: row.poolKind, revokedAt: revokedAt.toISOString() });
         }
         const projection: Partial<typeof legacy> = {};
-        for (const key of ['escalationManagerLawyerIds', 'escalationFounderLawyerIds'] as const) {
+        for (const key of [
+          'escalationManagerLawyerIds', 'escalationFounderLawyerIds',
+          'escalationTeamLeadLawyerIds', 'poaExpiryRecipientLawyerIds',
+        ] as const) {
           if (legacy[key].includes(lawyerId)) projection[key] = legacy[key].filter(id => id !== lawyerId);
         }
         const removedFrom = Object.keys(projection);

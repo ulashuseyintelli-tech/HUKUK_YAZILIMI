@@ -203,3 +203,62 @@ export async function submitPoolOperation(
   if (!isCurrent()) return { state: 'pending', canRetry: false, message: 'İşlem kapsamı değişti.' };
   return readPoolOperation(command);
 }
+
+const taskLinkId = z.string().regex(/^[A-Za-z0-9_:-]+$/);
+const distribution = z.object({
+  displayName: z.string(), openTasks: count, overdueTasks: count, awaitingReview: count,
+});
+const management = z.object({
+  success: z.literal(true),
+  meta: report.shape.meta.pick({ asOf: true, taskScope: true }),
+  data: z.object({
+    openTasks: count, unassignedTasks: count, overdueTasks: count, awaitingReview: count,
+    byPerson: z.array(distribution.extend({ assigneeId: z.string() })),
+    byPool: z.array(distribution.extend({ poolId: z.string() })).nullable(),
+    withoutApprover: z.object({
+      count,
+      scope: z.enum(['OWN', 'OWN_AND_INBOX']),
+      requests: z.array(z.object({
+        id: taskLinkId, actionCode: z.string().min(1), createdAt: z.string().datetime({ offset: true }),
+      })),
+    }).refine(group => group.count === group.requests.length).nullable(),
+    tasks: z.array(z.object({
+      taskId: taskLinkId, taskUrl: z.string(), unassigned: z.boolean(), overdue: z.boolean(),
+      awaitingReview: z.boolean(), reviewSubmittedAt: z.string().datetime({ offset: true }).nullable(),
+      waitingMs: count.nullable(),
+    }).refine(task => task.taskUrl === '/tasks?taskId=' + encodeURIComponent(task.taskId))),
+  }),
+});
+
+export async function getWorkManagement() {
+  const res = await api.get<unknown>('/reports/work-management');
+  return management.parse(res.data);
+}
+
+// Tek görev ucu doğrudan görev döndürür. İlişkiler ve serbest açıklama bu görünümün parçası değildir.
+const linkedTask = z.object({
+  id: taskLinkId, tenantId: z.string().min(1), title: z.string(),
+  status: z.enum(['PENDING', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED']),
+  priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT']),
+  dueDate: z.string().datetime({ offset: true }).nullable(),
+  reviewStatus: z.string().nullable(),
+  scopeRestricted: z.boolean().optional(),
+  caseId: z.string().nullish(), case: z.object({ id: z.string() }).nullish(),
+  clientId: z.string().nullish(), debtorId: z.string().nullish(), addressId: z.string().nullish(),
+  dedupeKey: z.string().nullish(), taskSubType: z.string().nullish(),
+});
+
+export function isLinkedTaskId(value: string) {
+  return taskLinkId.safeParse(value).success;
+}
+
+export async function getLinkedTask(taskId: string, tenantId: string) {
+  const response = await api.get<unknown>('/tasks/' + encodeURIComponent(taskLinkId.parse(taskId)));
+  const row = linkedTask.parse(response.data);
+  if (row.id !== taskId || row.tenantId !== tenantId) throw new Error('Görev kapsamı doğrulanamadı.');
+  // Eski sunucularda scopeRestricted yok. Başlığın saklı kayda ait metin taşıyabildiği satırlarda nötr kal.
+  const restricted = row.scopeRestricted || (row.caseId && row.case?.id !== row.caseId)
+    || (row.scopeRestricted === undefined && (row.clientId || row.debtorId || row.addressId || row.dedupeKey || row.taskSubType));
+  const { status, priority, dueDate, reviewStatus } = row;
+  return { title: restricted ? 'Kapsamı sınırlı görev' : row.title, status, priority, dueDate, reviewStatus };
+}

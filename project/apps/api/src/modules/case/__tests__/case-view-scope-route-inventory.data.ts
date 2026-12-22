@@ -804,6 +804,9 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /related-lawsuits/generate/karsiliksiz-cek/:caseId/preview", "KAPILI", ""],
     ["GET /related-lawsuits/generate/karsiliksiz-cek/:caseId/word", "KAPILI", ""],
   ],
+  "report/work-management.controller.ts": [
+    ["GET /reports/work-management", "BASKA_KAPI", "F05: ADMIN veya görev ALLOW, görev kapsamı ve bağımsız onay erişimi"],
+  ],
   "report/report.controller.ts": [
     ["GET /reports/dashboard", "ISTISNA", "owner kapsam dışı: raporlar"],
     ["GET /reports/client", "ISTISNA", "owner kapsam dışı: raporlar"],

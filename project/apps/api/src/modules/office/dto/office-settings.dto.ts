@@ -126,6 +126,7 @@ export class UpdateIik78SettingsDto {
 }
 
 export class UpdatePoaExpirySettingsDto {
+  @IsOptional() @IsString() reselectionFingerprint?: string;
   @IsOptional() @IsBoolean() poaExpiryNotificationEnabled?: boolean;
   @IsOptional() @IsInt() poaExpiryThresholdDays?: number;
   @IsOptional() @IsArray() @IsString({ each: true }) poaExpiryRecipientLawyerIds?: string[];

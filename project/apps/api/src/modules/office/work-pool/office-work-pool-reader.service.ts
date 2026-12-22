@@ -1,3 +1,4 @@
+import { availableRecipientIds } from '../../office-lifecycle/access-state';
 import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { StaffType } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -63,4 +64,61 @@ export class OfficeWorkPoolReader {
     this.logger.warn({ event: 'office_work_pool_drift', kind, reason: parity.status });
     return [...result.members];
   }
+}
+
+/** Çağıranlar: operasyonel ve dosya eskalasyonu, vekâlet süre bildirimi ve G6.
+ * Seçim dalı belirlendikten sonra uygula. Dondurma, dolu grubu boş grup yedeğine dönüştürmez. */
+export async function filterFrozenRecipients<T extends { id: string }>(
+  prisma: PrismaService, tenantId: string, type: 'LAWYER' | 'STAFF', candidates: T[],
+): Promise<T[]> {
+  if (!candidates.length) return [];
+  try {
+    const eligible = new Set(await availableRecipientIds(prisma, tenantId, type, candidates));
+    return candidates.filter(row => eligible.has(row.id));
+  } catch {
+    Logger.error({ event: 'office_recipient_check_failed', type }, OfficeWorkPoolReader.name);
+    throw new WorkPoolReadError();
+  }
+}
+
+/** Çağıranlar: eskalasyon, vekâlet ve G6. Hesap bağlantısı olmayan etkin kart da alıcı olabilir. */
+export function activeRecipientWhere(tenantId: string) {
+  return { tenantId, isActive: true, OR: [{ userId: null }, { user: { tenantId, isActive: true } }] };
+}
+
+/** Çağıranlar: iki eskalasyon servisi ve POA. Tur başındaki kişisel seçim dönüşte geçersiz olabilir. */
+export async function currentRecipientOffice(prisma: PrismaService, tenantId: string) {
+  try {
+    return await prisma.office.findUnique({
+      where: { tenantId },
+      select: {
+        escalationManagerLawyerIds: true, escalationFounderLawyerIds: true,
+        escalationTeamLeadLawyerIds: true, poaExpiryRecipientLawyerIds: true,
+        poaExpiryNotificationEnabled: true, opStaffTypes: true,
+      },
+    });
+  } catch {
+    throw new WorkPoolReadError();
+  }
+}
+
+export interface EscalationRecipients {
+  emails: { id: string; name: string; email: string }[];
+  phones: { id: string; name: string; phone: string }[];
+}
+
+/** Çağıranlar: operasyonel ve dosya eskalasyonu. İlk çözümlemeden sonraki her dış çağrı
+ * öncesinde kartı, alıcı grubunu ve hedefi yeniden doğrula. Tura yeni alıcı ekleme. */
+export function escalationDeliveryCheck(resolve: () => Promise<EscalationRecipients>) {
+  let first = true;
+  return async (target: EscalationRecipients['emails' | 'phones'][number]) => {
+    if (first) {
+      first = false;
+      return true;
+    }
+    const current = await resolve();
+    return 'email' in target
+      ? current.emails.some(r => r.id === target.id && r.email === target.email && r.name === target.name)
+      : current.phones.some(r => r.id === target.id && r.phone === target.phone && r.name === target.name);
+  };
 }

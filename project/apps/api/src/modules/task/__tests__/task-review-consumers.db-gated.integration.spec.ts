@@ -14,6 +14,7 @@ import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { CASE_VIEW_SCOPE_FLAG } from "../../case/case-view-scope";
 import { CaseTaskEscalationService } from "../../escalation/case-task-escalation.service";
 import { ReportModule } from "../../report/report.module";
+import { WorkManagementService } from "../../report/work-management.service";
 import { ReportService } from "../../report/report.service";
 import { TaskModule } from "../task.module";
 import { TASK_VIEW_SCOPE_FLAG } from "../task-view-scope";
@@ -30,7 +31,7 @@ import { TASK_VIEW_SCOPE_FLAG } from "../task-view-scope";
  *  3. Operasyonel eskalasyon ve zamanlayıcı: bu iki tüketicinin okuduğu görevler kontrole GİREMEZ — kullanıcının açtığı görev
  *     her zaman `LEGAL_WORKFLOW` doğar (operasyonel motorun kümesi ayrıktır) ve oluşturanı olmayan zamanlayıcı görevi
  *     işaretlenemez (mükerrer denetiminin okuduğu durum değişmez).
- *  4. F05 iş dağılımı: kontrolde bekleyen görev açık sayılır, onayda düşer ve rette atanmamış toplamına geçer.
+ *  4. F05 iş dağılımı ve yönetim özeti: kontrolde bekleyen görev açık sayılır, onayda düşer ve rette atanmamış toplamına geçer.
  * Gerçek HTTP (TaskModule + ReportModule) + tek kullanımlık PostgreSQL; dış gönderim yok (bildirim taklidi hiç çağrılmaz).
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
@@ -156,6 +157,11 @@ describeDb("F03-C — 'kontrolde' görevin tüketicileri (gerçek tüketici kodu
       expect(person?.openTasks ?? 0).toBe(owner.openTasks);
       expect(person?.awaitingReview ?? 0).toBe(owner.awaitingReview);
       expect(people.meta.unassignedTasks).toBe(lawyers.meta.unassignedTasks);
+      const digest = await app.get(WorkManagementService).getWorkManagement(tenantId, u.admin);
+      const performer = digest.data.byPerson.find(row => row.assigneeId === u.doer);
+      expect(performer?.openTasks ?? 0).toBe(owner.openTasks);
+      expect(performer?.awaitingReview ?? 0).toBe(owner.awaitingReview);
+      expect(digest.data.unassignedTasks).toBe(lawyers.meta.unassignedTasks);
       return { open: owner.openTasks, awaiting: owner.awaitingReview, unassigned: lawyers.meta.unassignedTasks };
     };
     const before = await read();

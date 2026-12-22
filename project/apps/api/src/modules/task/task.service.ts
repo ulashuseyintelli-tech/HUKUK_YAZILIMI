@@ -48,6 +48,7 @@ import { AuditService } from "@/modules/audit/audit.service";
 import { WorkScopePermissionService } from "@/modules/work-scope-permission/work-scope-permission.service";
 import { TASK_VIEW_ALL_KEY, isTaskViewScopeEnabled, taskViewWhereFor } from "./task-view-scope";
 import { isCaseViewScopeEnabled } from "../case/case-view-scope";
+import { projectTaskCards } from "./task-card";
 import { CaseViewScopeService } from "../case/case-view-scope.service";
 
 /** TaskController.findAll → TaskService.findAll sorgu parametreleri (ListTasksQueryDto ile uyumlu). */
@@ -134,7 +135,7 @@ export class TaskService {
    * aktöre görünürse kalır (dosya görünüm kapsamı; `OFFICE_CASE_VIEW_SCOPE_ENABLED`). Görevin kendi sütunları değişmez.
    * Bayrak kapalı ya da büro geneli dosya izni → dokunulmaz (ek sorgu yok / süzme yok). Bayrak açık + servis yok → fail-closed.
    *
-   * @remarks Çağrıldığı yerler: findAll() → GET /tasks; findOneForActor() → GET /tasks/:id.
+   * @remarks Çağrıldığı yerler: findAll() → GET /tasks.
    */
   private async maskHiddenCases<T extends { caseId: string | null; case: unknown }>(tenantId: string, actorUserId: string | undefined, tasks: T[]): Promise<T[]> {
     if (!isCaseViewScopeEnabled()) return tasks;
@@ -302,19 +303,13 @@ export class TaskService {
     const scope = await this.viewScopeWhere(tenantId, actorUserId);
     const task = await this.prisma.task.findFirst({
       where: { id, tenantId, OR: [{ caseId: null }, { case: { tenantId } }], ...(scope ? { AND: [scope] } : {}) },
-      include: {
-        case: true,
-        client: { select: { id: true, displayName: true, companyName: true, firstName: true, lastName: true } },
-        assignee: { select: { id: true, name: true, surname: true, email: true } },
-        createdBy: { select: { id: true, name: true, surname: true } },
-      },
     });
 
     if (!task) {
       throw new NotFoundException("Görev bulunamadı");
     }
 
-    return (await this.maskHiddenCases(tenantId, actorUserId, [task]))[0];
+    return (await projectTaskCards(this.prisma, tenantId, actorUserId, [task], this.caseViewScope))[0];
   }
 
   // Çağıran: TaskController.create → POST /tasks.
