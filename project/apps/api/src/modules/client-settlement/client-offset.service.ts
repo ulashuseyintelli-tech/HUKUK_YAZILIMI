@@ -338,8 +338,14 @@ export class ClientOffsetService {
     if (pre) return this.replayOrConflict(pre, { tenantId, dto, amount, kind: 'APPLY', reversesOffsetId: null });
 
     // Leg sahipliği + same tenant/client/currency (cross-tenant/client/currency YASAK). previewOffset ile ORTAK.
-    const er = await this.validateLegs(this.prisma, tenantId, dto);
+    // Kilit ÖNCESİ yalnız erken rettir (geçersiz istek kilit almadan düşer); karar verisi DEĞİLDİR — aşağıda ortak
+    // kilit altında yeniden okunur.
+    await this.validateLegs(this.prisma, tenantId, dto);
 
+    // Yalıtım düzeyi AÇIKÇA READ COMMITTED: ortak kilit altındaki yeniden okuma, kilidi bırakan işlemin commit'ini görmek
+    // zorundadır. REPEATABLE READ'de anlık görüntü işlemin ilk sorgusunda (kilit beklemesinden ÖNCE) alınır ve kilit
+    // altındaki okuma bayat kalır. Bağlantının / veritabanının varsayılanına bırakılmaz; ödeme ve iptal de aynı düzeyi
+    // sabitler (ExpenseRequestService.recordPayment / cancel).
     const created = await this.prisma.$transaction(async (tx) => {
       // B4+B10: yetkili kontrol (kilit + VIEWER reddi + office-admin) tx başında, ilk yazmadan ÖNCE.
       await lockAndAssertExecutionRole(tx, actorUserId);
@@ -357,6 +363,12 @@ export class ClientOffsetService {
       if (dup) return this.replayOrConflict(dup, { tenantId, dto, amount, kind: 'APPLY', reversesOffsetId: null });
 
       // RE-VALIDATE (lock altında; bayat-approval reddi). computeOutstanding offset terimlerini içerir. previewOffset ile ORTAK.
+      // Masraf ayağı (durum + toplam + ödenen) ortak kilit ALTINDA yeniden okunur: ödeme ve iptal aynı kilidi tutarak
+      // yazar (ExpenseRequestService.findRemainingLockedRequest), bu yüzden kilit öncesi okunan satır bayat olabilir.
+      // Bayat satırla hesap, ödenmiş talebe ikinci kez mahsup (kalan < 0) ya da iptal edilmiş talebe mahsup yazardı.
+      // Talep satırı burada KİLİTLENMEZ (yalnız okunur): ortak kilit → satır sırası ödeme/iptal tarafındadır; burada
+      // satır kilidi almak ters sırayı kurar.
+      const er = await this.validateLegs(tx, tenantId, dto);
       const { payableAvailable, expenseUnpaid, max } = await this.computeAvailability(tx, tenantId, dto, er);
       if (amount.gt(max)) {
         throw new BadRequestException({
@@ -422,7 +434,7 @@ export class ClientOffsetService {
       });
 
       return { created: true as const, offsetId: offset.id };
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
     return created;
   }
@@ -462,6 +474,9 @@ export class ClientOffsetService {
       });
     }
 
+    // Yalıtım düzeyi AÇIKÇA READ COMMITTED (createOffset ile aynı gerekçe): kilit altındaki çift ters kayıt denetimi,
+    // kilidi bırakan işlemin commit'ini görmek zorundadır; bayat anlık görüntüyle istek iş kuralı reddi (409) yerine
+    // veritabanı tekillik hatasıyla düşerdi.
     const created = await this.prisma.$transaction(async (tx) => {
       // B4+B10: yetkili kontrol (kilit + VIEWER reddi + office-admin) tx başında, ilk yazmadan ÖNCE.
       await lockAndAssertExecutionRole(tx, actorUserId);
@@ -550,7 +565,7 @@ export class ClientOffsetService {
       });
 
       return { created: true as const, offsetId: reversal.id, reversesOffsetId: original.id };
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
     return created;
   }
