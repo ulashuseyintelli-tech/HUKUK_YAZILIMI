@@ -1,4 +1,7 @@
 import { Module } from "@nestjs/common";
+import { AssignmentPoolService } from "./assignment-pool.service";
+import { AssignmentPoolController } from "./assignment-pool.controller";
+import { TaskPoolAssignmentController } from "./task-pool-assignment.controller";
 import { TaskAssignmentService } from "./task-assignment.service";
 import { PersonAvailabilityService } from "../person-availability/person-availability.service";
 import { TaskService } from "./task.service";
@@ -9,8 +12,8 @@ import { CaseViewScopeModule } from "@/modules/case/case-view-scope.module";
 
 @Module({
   imports: [WorkScopePermissionModule, CaseViewScopeModule],
-  controllers: [TaskController],
-  providers: [TaskService, TaskAssignmentService, PersonAvailabilityService],
+  controllers: [TaskController, AssignmentPoolController, TaskPoolAssignmentController],
+  providers: [TaskService, AssignmentPoolService, TaskAssignmentService, PersonAvailabilityService],
   exports: [TaskService, TaskAssignmentService, PersonAvailabilityService],
 })
 export class TaskModule {}

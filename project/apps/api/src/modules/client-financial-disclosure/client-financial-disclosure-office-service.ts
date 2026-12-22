@@ -28,11 +28,16 @@ import { CLIENT_FINANCIAL_DISCLOSURE_APPROVAL_TARGET_TYPE } from './client-finan
 import {
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS,
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
+  CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES,
+  CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS,
+  CLIENT_FINANCIAL_DISCLOSURE_CHAIN_TIMELINE_AUDIT_ACTIONS,
 } from './client-financial-disclosure-publication.contract';
 import {
   createClientFinancialDisclosureRenderInput,
+  parseClientFinancialDisclosureRenderOutput,
 } from './client-financial-disclosure-renderer.contract';
 import { renderClientFinancialDisclosure } from './client-financial-disclosure-renderer';
+import { evaluateDisclosureSourceState } from './client-financial-disclosure-source';
 import {
   OFFICE_DISCLOSURE_STATUSES,
   OfficeDisclosureProjectionForbiddenError,
@@ -46,6 +51,7 @@ import {
   type OfficeDisclosurePreparationSurface,
   type OfficeDisclosurePreviewSurface,
   type OfficeDisclosureReadScope,
+  type OfficeDisclosureSourceStatus,
   type OfficeDisclosureStatus,
   type OfficeDisclosureSummary,
   type OfficeDisclosureTimelineEvent,
@@ -78,7 +84,7 @@ const OFFICE_SUMMARY_SELECT = {
   officeApprovedAt: true,
   officeApprovedById: true,
   publishedAt: true,
-  supersededByVersion: { select: { id: true } },
+  supersededByVersion: { select: { id: true, status: true } },
   updatedAt: true,
   disclosure: {
     select: {
@@ -104,10 +110,13 @@ const OFFICE_VERSION_SELECT = {
   correctionReason: true,
   cancelledAt: true,
   createdAt: true,
+  // F09 R03 PR-2: YALNIZ `getPreview` mühürlü metni göstermek için okur; hiçbir yüzeye ham hâliyle çıkmaz
+  // (`assertOfficeDisclosureProjectionSafe` bu anahtarı zaten reddeder).
+  notificationContent: true,
   lines: {
     select: { type: true, amount: true, sortOrder: true },
   },
-  supersededByVersion: { select: { id: true } },
+  supersededByVersion: { select: { id: true, status: true } },
 } as const;
 
 type OfficeSummaryVersion = Prisma.ClientFinancialDisclosureVersionGetPayload<{
@@ -147,6 +156,7 @@ export class ClientFinancialDisclosureOfficeService {
     const versions = await this.loadVersions(scope, resolved.caseClientIds);
     const requests = await this.loadApprovalRequests(scope.tenantId, versions);
     const evidence = await loadDisclosureDeliveryEvidence(this.prisma, versions);
+    const reissuable = await this.loadReissuableVersionIds(scope.tenantId, versions);
     const seenRoots = new Set<string>();
     const items: OfficeDisclosureSummary[] = [];
 
@@ -160,6 +170,7 @@ export class ClientFinancialDisclosureOfficeService {
           resolved,
           scope.actorUserId,
           evidence.get(version.id),
+          reissuable.has(version.id),
         ),
       );
     }
@@ -280,8 +291,9 @@ export class ClientFinancialDisclosureOfficeService {
       version.id,
     );
     const evidence = (await loadDisclosureDeliveryEvidence(this.prisma, [version])).get(version.id);
+    const reissuable = await this.loadReissuableVersionIds(scope.tenantId, [version]);
     const detail: OfficeDisclosureDetail = {
-      ...this.summary(version, request, resolved, scope.actorUserId, evidence),
+      ...this.summary(version, request, resolved, scope.actorUserId, evidence, reissuable.has(version.id)),
       lines: [...version.lines]
         .sort((left, right) => left.sortOrder - right.sortOrder)
         .map((line) => ({ type: line.type, amount: canonicalMoney(line.amount) })),
@@ -296,13 +308,39 @@ export class ClientFinancialDisclosureOfficeService {
       correctionReason: version.correctionReason,
       reversedAt: this.iso(version.reversedAt),
       cancelledAt: this.iso(version.cancelledAt),
+      sourceStatus: await this.sourceStatus(scope.tenantId, version),
     };
     return this.safe(detail);
   }
 
   /**
+   * F09 R03 PR-1 (tercih 5) — kaynağın okuma anındaki hâli. Kapsam (kiracı + müvekkil + dosya) `loadVersion`
+   * ile ÖNCEDEN doğrulanmıştır; burada yalnız o sürümün kaynağı kiracı süzgeciyle yeniden okunur. Yazım YOK,
+   * otomatik geri alma YOK, portal yüzeyine taşınmaz. Kapanmış sürümlerde (yerine geçilmiş / geri alınmış /
+   * iptal) uyarı anlamsızdır → `null`.
+   */
+  private async sourceStatus(
+    tenantId: string,
+    version: { readonly id: string; readonly status: ClientFinancialDisclosureStatus },
+  ): Promise<OfficeDisclosureSourceStatus | null> {
+    if (
+      version.status === ClientFinancialDisclosureStatus.SUPERSEDED ||
+      version.status === ClientFinancialDisclosureStatus.REVERSED ||
+      version.status === ClientFinancialDisclosureStatus.CANCELLED
+    ) {
+      return null;
+    }
+    return evaluateDisclosureSourceState(this.prisma, { tenantId, disclosureVersionId: version.id });
+  }
+
+  /**
    * Cagrildigi yerler:
    * - ClientFinancialDisclosureController.getOfficePreview() -> X2 renderer kaynakli onizleme
+   *
+   * F09 R03 PR-2 (tercih 6): sürümün KALICI (mühürlenmiş) metni varsa önizleme O metni gösterir; canlı üretim
+   * yalnız henüz mühürlenmemiş sürümde yapılır. Böylece içerik onaycısının ekranda gördüğü metin, onayladığı ve
+   * müvekkile giden metinle AYNIDIR; metin biçimi sonradan değişse de eski mühürlü sürüm yeniden üretilmez.
+   * Kalıcı metin ayrıştırılamıyorsa başka bir metin UYDURULMAZ (fail-closed).
    */
   async getPreview(
     scope: OfficeDisclosureReadScope,
@@ -310,6 +348,14 @@ export class ClientFinancialDisclosureOfficeService {
   ): Promise<OfficeDisclosurePreviewSurface> {
     const resolved = await this.resolveScope(scope);
     const version = await this.loadVersion(scope, resolved.caseClientIds, disclosureVersionId);
+    if (typeof version.notificationContent === 'string') {
+      try {
+        const sealed = parseClientFinancialDisclosureRenderOutput(version.notificationContent);
+        return this.safe({ surface: 'OFFICE_PREVIEW', rendered: sealed });
+      } catch {
+        throw new OfficeDisclosureProjectionForbiddenError();
+      }
+    }
     const rendered = renderClientFinancialDisclosure(
       createClientFinancialDisclosureRenderInput({
         disclosureId: version.id,
@@ -360,6 +406,7 @@ export class ClientFinancialDisclosureOfficeService {
     const requests = await this.loadApprovalRequests(scope.tenantId, versions);
     const current = versions.find((version) => this.isCurrentEffective(version));
     const evidence = await loadDisclosureDeliveryEvidence(this.prisma, versions);
+    const reissuable = await this.loadReissuableVersionIds(scope.tenantId, versions);
     return this.safe({
       surface: 'OFFICE_HISTORY',
       disclosureId,
@@ -371,6 +418,7 @@ export class ClientFinancialDisclosureOfficeService {
           resolved,
           scope.actorUserId,
           evidence.get(version.id),
+          reissuable.has(version.id),
         ),
       ),
     });
@@ -396,14 +444,33 @@ export class ClientFinancialDisclosureOfficeService {
         tenantId: scope.tenantId,
         entityType: CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
         entityId: version.id,
-        action: { in: Object.values(CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS) },
+        // F09 R03 PR-4: sürümü / taslağı açan ve içerik onayını isteyen kişi SINIFI için zincir eylemlerinin dar alt
+        // kümesi de okunur. Ofis onayı talebi, ofis onayı ve içerik onayı sürümün / talebin kendi damgalarından
+        // üretilmeye devam eder (çift olay olmasın diye o eylemler süzgece girmez).
+        action: { in: [...Object.values(CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS), ...CLIENT_FINANCIAL_DISCLOSURE_CHAIN_TIMELINE_AUDIT_ACTIONS] },
       },
       select: { action: true, createdAt: true, actorType: true, userId: true },
       orderBy: { createdAt: 'asc' },
     });
+    const isOfficeUser = (audit: { actorType: string | null; userId: string | null }) =>
+      audit.actorType === 'USER' && typeof audit.userId === 'string' && audit.userId.trim().length > 0;
 
+    // Sürümün açılış olayı TEK kalır ve zamanı sürümün kendi damgasıdır. Açılışın denetim kaydı varsa yalnız iki şey
+    // ondan gelir: kişi sınıfı (büro kullanıcısı / sistem) ve olayın düzeltme taslağı olup olmadığı. Kişi adı ya da
+    // kimliği yüzeye ÇIKMAZ (KI-230). Denetim kaydı olmayan (eski) sürüm bugünkü gibi `SYSTEM` görünür.
+    const creationActions: readonly string[] = [
+      CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.VERSION_CREATED,
+      CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.CORRECTION_CREATED,
+      CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.REISSUE_CREATED,
+    ];
+    const creation = audits.find((audit) => creationActions.includes(audit.action));
     const events: OfficeDisclosureTimelineEvent[] = [
-      { type: 'VERSION_CREATED', occurredAt: this.isoRequired(version.createdAt), actor: 'SYSTEM' },
+      {
+        type: creation?.action === CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.CORRECTION_CREATED
+          ? 'CORRECTION_DRAFT_CREATED' : 'VERSION_CREATED',
+        occurredAt: this.isoRequired(version.createdAt),
+        actor: creation && isOfficeUser(creation) ? 'OFFICE_USER' : 'SYSTEM',
+      },
     ];
     if (request) {
       events.push({
@@ -420,9 +487,7 @@ export class ClientFinancialDisclosureOfficeService {
     for (const audit of audits) {
       const type = this.auditEventType(audit.action);
       if (type) {
-        const actor = audit.actorType === 'USER' && typeof audit.userId === 'string' && audit.userId.trim().length > 0
-          ? 'OFFICE_USER' : 'SYSTEM';
-        events.push({ type, occurredAt: this.isoRequired(audit.createdAt), actor });
+        events.push({ type, occurredAt: this.isoRequired(audit.createdAt), actor: isOfficeUser(audit) ? 'OFFICE_USER' : 'SYSTEM' });
       }
     }
     events.sort((left, right) => left.occurredAt.localeCompare(right.occurredAt));
@@ -578,6 +643,7 @@ export class ClientFinancialDisclosureOfficeService {
     resolved: ResolvedOfficeScope,
     actorUserId: string,
     evidence: DisclosureDeliveryEvidence = 'UNKNOWN',
+    reissuable = false,
   ): OfficeDisclosureSummary {
     const status = this.status(version.status);
     return {
@@ -593,17 +659,56 @@ export class ClientFinancialDisclosureOfficeService {
       updatedAt: this.isoRequired(version.updatedAt),
       publishedAt: this.iso(version.publishedAt),
       isCurrentEffective: this.isCurrentEffective(version),
-      actions: this.actions(status, request, version, resolved, actorUserId, evidence),
+      actions: this.actions(status, request, version, resolved, actorUserId, evidence, reissuable),
     };
+  }
+
+  /**
+   * F09 R03 PR-3 (tercih 2) — "yeni bildirim hazırlanabilir" sürümler: kökünün EN YÜKSEK numaralı sürümü olup
+   * durumu CANCELLED ya da REVERSED olan ve kökünde açık / yayımlanmış sürüm bulunmayanlar. Yalnız kapanmış aday
+   * varsa sorgu atılır; sorgu kiracı süzgeçlidir ve kökler, kapsamı ÖNCEDEN doğrulanmış sürümlerden gelir.
+   * Yazarın (`createReissueVersion`) kök kilidi altındaki kapısının GÖRÜNÜRLÜK karşılığıdır; nihai kapı odur.
+   */
+  private async loadReissuableVersionIds(
+    tenantId: string,
+    versions: readonly { id: string; disclosureId: string; status: ClientFinancialDisclosureStatus }[],
+  ): Promise<Set<string>> {
+    const isClosedLeaf = (status: ClientFinancialDisclosureStatus) =>
+      status === ClientFinancialDisclosureStatus.CANCELLED || status === ClientFinancialDisclosureStatus.REVERSED;
+    const rootIds = [...new Set(versions.filter((version) => isClosedLeaf(version.status)).map((version) => version.disclosureId))];
+    if (rootIds.length === 0) return new Set();
+    const siblings = await this.prisma.clientFinancialDisclosureVersion.findMany({
+      where: { tenantId, disclosureId: { in: rootIds } },
+      select: { id: true, disclosureId: true, version: true, status: true },
+    });
+    const result = new Set<string>();
+    for (const rootId of rootIds) {
+      const ofRoot = siblings.filter((sibling) => sibling.disclosureId === rootId);
+      if (ofRoot.length === 0) continue;
+      const latest = ofRoot.reduce((left, right) => (right.version > left.version ? right : left));
+      const allClosed = ofRoot.every(
+        (sibling) => isClosedLeaf(sibling.status) || sibling.status === ClientFinancialDisclosureStatus.SUPERSEDED,
+      );
+      if (allClosed && isClosedLeaf(latest.status)) result.add(latest.id);
+    }
+    return result;
   }
 
   private actions(
     status: OfficeDisclosureStatus,
     request: ApprovalRequestProjection | undefined,
-    version: { officeApprovedById: string | null; supersededByVersion?: { id: string } | null },
+    version: {
+      officeApprovedById: string | null;
+      supersededByVersion?: { id: string; status?: string } | null;
+      sendRequestedAt: Date | null;
+      providerMessageId: string | null;
+      providerAcceptedAt: Date | null;
+      sendFailureCode: string | null;
+    },
     resolved: ResolvedOfficeScope,
     actorUserId: string,
     evidence: DisclosureDeliveryEvidence = 'UNKNOWN',
+    reissuable = false,
   ): OfficeDisclosureActionCapabilities {
     const write = isDisclosureWriteEnabled();
     const publish = write && isDisclosurePublicationEnabled();
@@ -639,9 +744,20 @@ export class ClientFinancialDisclosureOfficeService {
         (status === 'CONTENT_APPROVED' || (status === 'SEND_PENDING' && evidence === 'NONE')),
       canRetryPublication: publish && eligible &&
         ((status === 'SEND_FAILED' && evidence === 'REJECTED') || (status === 'SEND_PENDING' && evidence === 'ACCEPTED')),
-      canReverse: publish && eligible && status === 'PUBLISHED',
+      // F09 R03 PR-3: yalnız gönderimi bekleyen (SEND_PENDING) düzeltme varken geri alma gösterilmez; servis aynı
+      // durumda 409 verir (PR-1 N9). Gönderimi başarısız kalmış (SEND_FAILED) düzeltme geri almayı kilitlemez:
+      // servis geri alırken o düzeltmeyi bağdan çözer.
+      canReverse: publish && eligible && status === 'PUBLISHED' && version.supersededByVersion?.status !== 'SEND_PENDING',
       canSupersede: publish && eligible && status === 'PUBLISHED',
       canCreateCorrection: write && resolved.prepareEligible && status === 'PUBLISHED' && !version.supersededByVersion,
+      // F09 R03 PR-3 — iptal yayın bayrağına bağlı DEĞİL (gönderim yapmaz); gönderimi sahiplenilmiş ya da sağlayıcı
+      // kanıtı taşıyan sürümde gösterilmez (tercih 3).
+      canCancel: write && eligible &&
+        (CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES as readonly string[]).includes(status) &&
+        version.sendRequestedAt === null && version.providerMessageId === null &&
+        version.providerAcceptedAt === null && version.sendFailureCode === null &&
+        (status !== 'SEND_PENDING' || evidence === 'NONE'),
+      canPrepareNew: write && resolved.prepareEligible && reissuable,
     };
   }
 
@@ -765,6 +881,7 @@ export class ClientFinancialDisclosureOfficeService {
       [CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.PUBLISHED]: 'PUBLISHED',
       [CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.REVERSED]: 'REVERSED',
       [CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SUPERSEDED]: 'SUPERSEDED',
+      [CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.CONTENT_APPROVAL_REQUESTED]: 'CONTENT_APPROVAL_REQUESTED',
     };
     return map[action] ?? null;
   }

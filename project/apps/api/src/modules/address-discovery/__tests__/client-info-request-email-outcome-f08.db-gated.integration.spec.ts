@@ -1,0 +1,342 @@
+/**
+ * F08 R03 PR-2 — BİLGİ TALEBİ E-POSTASI VE GÖNDERİM SONUCU (gerçek PostgreSQL, sentetik veri).
+ *
+ * Ölçülen kurallar (paket §3.3–§3.5, §4 PR-2):
+ *   - Tek metin: kullanıcı gövdeyi düzenlediyse HTML de aynı metinden (kaçışlanarak) üretilir;
+ *     varsayılan şablon ayrıca gönderilmez. Önizlenen = kayda yazılan = sağlayıcıya giden metin.
+ *   - Yetim bağlantı kalmaz: gönderim kesin başarısız / belirsizse ya da e-posta gidip talep kaydı
+ *     yazılamadıysa bu girişimin form bağlantısı iptal edilir.
+ *   - Reddedilen işlemde gönderim ve bağlantı üretimi BAŞLAMAZ (alıcı yok; üretimde test sağlayıcısı).
+ *   - Belirsiz sonuçta otomatik tekrar gönderim yoktur.
+ *   - Varsayılan alıcı kanonik çözümleyicidir; açıkça verilen alıcı değiştirilmez.
+ *
+ * Form bağlantısı servisi GERÇEKTİR (üretim + iptal veritabanında ölçülür). E-posta sağlayıcısı
+ * TAKLİTTİR: gerçek alıcıya e-posta gitmez.
+ */
+import { PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { PrismaService } from '../../../prisma/prisma.service';
+import { AuditService } from '../../audit/audit.service';
+import { ClientIntakeLinkService } from '../../client-intake-link/client-intake-link.service';
+import { ClientInfoRequestService } from '../client-info-request.service';
+
+const TEST_DATABASE_URL = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !TEST_DATABASE_URL) {
+  throw new Error('INFO_REQUEST_EMAIL_OUTCOME_TEST_DATABASE_REQUIRED');
+}
+const describeWithDatabase = TEST_DATABASE_URL ? describe : describe.skip;
+
+type ProviderResult = { success: boolean; deliveryOutcome?: 'ACCEPTED' | 'REJECTED' | 'INDETERMINATE'; errorMessage?: string };
+
+describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (gerçek PostgreSQL)', () => {
+  jest.setTimeout(120_000);
+
+  let prisma: PrismaClient;
+  let service: ClientInfoRequestService;
+  let intakeLink: ClientIntakeLinkService;
+  let sent: any[];
+  let providerName: string;
+  let providerResult: ProviderResult | Error;
+  let tenantId: string;
+  let caseId: string;
+  let debtorId: string;
+  let actorId: string;
+  let clientId: string;
+  const savedEnv = { NODE_ENV: process.env.NODE_ENV, PUBLIC_INTAKE_BASE_URL: process.env.PUBLIC_INTAKE_BASE_URL };
+
+  const actor = () => ({ userId: actorId, tenantId, role: 'ADMIN' });
+  const links = () => prisma.clientIntakeLink.findMany({ where: { tenantId }, select: { id: true, status: true } });
+  const requests = () => prisma.clientInfoRequest.findMany({ where: { tenantId } });
+  const base = () => ({ caseId, clientId, debtorId });
+
+  beforeAll(async () => {
+    prisma = new PrismaClient({ datasources: { db: { url: TEST_DATABASE_URL! } } });
+    await prisma.$connect();
+  });
+  afterAll(async () => {
+    process.env.NODE_ENV = savedEnv.NODE_ENV;
+    if (savedEnv.PUBLIC_INTAKE_BASE_URL === undefined) delete process.env.PUBLIC_INTAKE_BASE_URL;
+    else process.env.PUBLIC_INTAKE_BASE_URL = savedEnv.PUBLIC_INTAKE_BASE_URL;
+    await prisma.$disconnect();
+  });
+
+  beforeEach(async () => {
+    process.env.NODE_ENV = 'test';
+    process.env.PUBLIC_INTAKE_BASE_URL = 'https://form.example.test';
+    sent = [];
+    providerName = 'smtp';
+    providerResult = { success: true, deliveryOutcome: 'ACCEPTED' };
+    const sfx = randomUUID().slice(0, 8);
+    tenantId = (await prisma.tenant.create({ data: { name: `F08P2 ${sfx}`, slug: `f08p2-${sfx}` }, select: { id: true } })).id;
+    actorId = (await prisma.user.create({
+      data: { tenantId, email: `aktor-${sfx}@test.invalid`, passwordHash: 'x'.repeat(20), name: 'Sentetik', surname: 'Aktor', role: 'ADMIN' },
+      select: { id: true },
+    })).id;
+    clientId = (await prisma.client.create({
+      data: {
+        tenantId, type: 'INDIVIDUAL', firstName: 'Sentetik', lastName: 'Muvekkil', displayName: 'Sentetik <b>Muvekkil</b>',
+        name: 'Sentetik Muvekkil', email: 'duz-alan@test.invalid', isActive: true,
+      },
+      select: { id: true },
+    })).id;
+    caseId = (await prisma.case.create({
+      data: { tenantId, fileNumber: `F08P2-${sfx}`, type: 'GENERAL_EXECUTION', clientId, caseStatus: 'DERDEST' },
+      select: { id: true },
+    })).id;
+    await prisma.caseClient.create({ data: { caseId, clientId } });
+    const lawyer = await prisma.lawyer.create({
+      data: { tenantId, userId: actorId, name: 'Sentetik', surname: 'Avukat', lawyerRank: 'LAWYER', isActive: true },
+      select: { id: true },
+    });
+    await prisma.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
+    debtorId = (await prisma.debtor.create({ data: { tenantId, name: 'Sentetik Borclu', type: 'INDIVIDUAL' }, select: { id: true } })).id;
+    await prisma.caseDebtor.create({ data: { caseId, debtorId } });
+
+    const db = prisma as unknown as PrismaService;
+    const audit = new AuditService(db);
+    const emailProvider: any = {
+      get providerName() { return providerName; },
+      send: jest.fn(async (payload: any) => {
+        sent.push(payload);
+        if (providerResult instanceof Error) throw providerResult;
+        return providerResult;
+      }),
+    };
+    const dispatcher: any = { dispatch: jest.fn(async () => { throw new Error('bilgi talebi yolu dagiticiyi cagirmamali'); }) };
+    const office: any = { getOfficeIdentity: jest.fn(async () => ({ name: 'Sentetik Buro' })) };
+    intakeLink = new ClientIntakeLinkService(db, dispatcher, office, audit);
+    service = new ClientInfoRequestService(db, emailProvider, audit, { isApproverEligible: jest.fn().mockResolvedValue(true) } as any, intakeLink);
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await prisma.tenant.delete({ where: { id: tenantId } }).catch(() => undefined);
+  });
+
+  async function rejects(promise: Promise<unknown>) {
+    try {
+      await promise;
+    } catch (error: any) {
+      return { status: error.getStatus?.() as number, body: error.getResponse?.() as any };
+    }
+    throw new Error('ret bekleniyordu');
+  }
+
+  describe('tek metin (§3.3)', () => {
+    const edited = 'Sayın müvekkilimiz,\n<script>alert(1)</script> & "özel" metin\nİkinci satır';
+
+    it('düzenlenen metin: düz metin, HTML ve kayıt aynı metinden gelir; varsayılan şablon gönderilmez; HTML kaçışlıdır', async () => {
+      const result: any = await service.createRequest(tenantId, { ...base(), emailTo: 'secilen@test.invalid', emailBody: edited }, actor());
+      expect(sent).toHaveLength(1);
+      expect(sent[0].to).toBe('secilen@test.invalid');
+      expect(sent[0].text).toBe(edited);
+      expect(sent[0].html).toContain('&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;özel&quot; metin<br>');
+      expect(sent[0].html).toContain('İkinci satır');
+      expect(sent[0].html).not.toContain('<script>');
+      // Varsayılan şablonun cümlesi ve başlığı HTML'de YOK: ikinci bir metin gönderilmez.
+      expect(sent[0].html).not.toContain('Tarafınız adına başlatılan icra dosyasında');
+      expect(sent[0].html).not.toContain('Borçlu Bilgi Talebi');
+      const [row] = await requests();
+      expect(row.emailBody).toBe(edited);
+      expect(result.emailBody).toBe(edited);
+    });
+
+    it('düzenlenen metin + form bağlantısı: bağlantı düz metinde ve HTML\'de aynı adrestir; kayıt bağlantı taşımaz', async () => {
+      await service.createRequest(tenantId, { ...base(), emailBody: edited, attachIntakeLink: true } as any, actor());
+      const url = /https:\/\/form\.example\.test\/intake\/[^\s"<]+/.exec(sent[0].text)?.[0];
+      expect(url).toBeTruthy();
+      expect(sent[0].text.startsWith(edited)).toBe(true);
+      expect(sent[0].html).toContain(`href="${url}"`);
+      expect(sent[0].html).toContain('&lt;script&gt;');
+      const [row] = await requests();
+      expect(row.emailBody).toBe(edited);
+      expect(JSON.stringify(row)).not.toContain('/intake/');
+      expect(await links()).toEqual([{ id: expect.any(String), status: 'ACTIVE' }]);
+    });
+
+    it('metin düzenlenmediyse varsayılan şablon gider; müvekkil adı HTML\'de kaçışlıdır', async () => {
+      await service.createRequest(tenantId, base() as any, actor());
+      expect(sent[0].html).toContain('Borçlu Bilgi Talebi');
+      expect(sent[0].html).toContain('Sentetik &lt;b&gt;Muvekkil&lt;/b&gt;');
+      expect(sent[0].html).not.toContain('<b>Muvekkil</b>');
+    });
+  });
+
+  describe('kanonik alıcı (§3.5)', () => {
+    it('alıcı verilmezse: birincil e-posta satırı → uygun e-posta satırı → müvekkil e-postası', async () => {
+      await service.createRequest(tenantId, base() as any, actor());
+      expect(sent[0].to).toBe('duz-alan@test.invalid');
+
+      await prisma.clientContact.create({ data: { clientId, type: 'EMAIL', value: 'ikincil@test.invalid', isPrimary: false } });
+      await service.createRequest(tenantId, base() as any, actor());
+      expect(sent[1].to).toBe('ikincil@test.invalid');
+
+      await prisma.clientContact.create({ data: { clientId, type: 'EMAIL', value: 'birincil@test.invalid', isPrimary: true } });
+      await service.createRequest(tenantId, base() as any, actor());
+      expect(sent[2].to).toBe('birincil@test.invalid');
+      expect((await requests()).map(row => row.emailTo).sort()).toEqual(['birincil@test.invalid', 'duz-alan@test.invalid', 'ikincil@test.invalid']);
+    });
+
+    it('açıkça verilen alıcı değiştirilmez (birincil satır olsa da)', async () => {
+      await prisma.clientContact.create({ data: { clientId, type: 'EMAIL', value: 'birincil@test.invalid', isPrimary: true } });
+      await service.createRequest(tenantId, { ...base(), emailTo: 'secilen@test.invalid' }, actor());
+      expect(sent[0].to).toBe('secilen@test.invalid');
+    });
+
+    it('otomatik yol aynı çözümleyiciyi kullanır: birincil satır müvekkil e-postasının önündedir', async () => {
+      await prisma.clientContact.create({ data: { clientId, type: 'EMAIL', value: 'birincil@test.invalid', isPrimary: true } });
+      await service.sendAutoRequestOnCaseCreate(tenantId, caseId);
+      expect(sent.map(mail => mail.to)).toEqual(['birincil@test.invalid']);
+    });
+
+    it('hiç e-posta yoksa 400: gönderim ve form bağlantısı BAŞLAMAZ', async () => {
+      await prisma.client.update({ where: { id: clientId }, data: { email: null } });
+      const { status, body } = await rejects(service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor()));
+      expect(status).toBe(400);
+      // Arayüz bu kodla "alıcıyı yazın" penceresini açar (hiçbir şey gönderilmemiştir).
+      expect(body.reasonCode).toBe('CLIENT_INFO_REQUEST_NO_RECIPIENT');
+      expect(sent).toHaveLength(0);
+      expect(await links()).toEqual([]);
+      expect(await requests()).toEqual([]);
+    });
+  });
+
+  describe('gönderim sonucu ve yetim bağlantı (§3.4)', () => {
+    it.each([
+      ['kesin ret', { success: false, deliveryOutcome: 'REJECTED', errorMessage: 'sentetik ret' } as ProviderResult, 'CLIENT_INFO_REQUEST_EMAIL_FAILED'],
+      ['belirsiz yanıt', { success: false, deliveryOutcome: 'INDETERMINATE', errorMessage: 'zaman aşımı' } as ProviderResult, 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE'],
+      ['kesinlik bildirmeyen başarısızlık', { success: false } as ProviderResult, 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE'],
+      ['sağlayıcı istisnası', new Error('sentetik bağlantı koptu'), 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE'],
+    ])('%s → 503 %s; talep kaydı yok, form bağlantısı İPTAL, tek gönderim denemesi', async (_label, result, reasonCode) => {
+      providerResult = result as any;
+      const { status, body } = await rejects(service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor()));
+      expect(status).toBe(503);
+      expect(body).toMatchObject({ reasonCode, intakeLinkRevoked: true });
+      expect(body.message).toContain('form bağlantısı iptal edildi');
+      expect(sent).toHaveLength(1); // otomatik tekrar gönderim yok
+      expect(await requests()).toEqual([]);
+      expect(await links()).toEqual([{ id: expect.any(String), status: 'REVOKED' }]);
+      expect(await prisma.clientNotification.count({ where: { tenantId } })).toBe(0);
+      expect(await prisma.addressAuditLog.count({ where: { tenantId } })).toBe(0);
+      expect(JSON.stringify(body)).not.toContain('/intake/');
+    });
+
+    it('bağlantısız talepte başarısız gönderim: iptal alanı ve iptal cümlesi yoktur', async () => {
+      providerResult = { success: false, deliveryOutcome: 'REJECTED' };
+      const { body } = await rejects(service.createRequest(tenantId, base() as any, actor()));
+      expect(body.reasonCode).toBe('CLIENT_INFO_REQUEST_EMAIL_FAILED');
+      expect(body).not.toHaveProperty('intakeLinkRevoked');
+      expect(body.message).not.toContain('form bağlantısı');
+    });
+
+    it('e-posta gitti ama talep kaydı yazılamadı → ayrı kod; form bağlantısı İPTAL; "alıcıyla teyit edin"', async () => {
+      jest.spyOn(prisma.clientInfoRequest, 'create').mockRejectedValueOnce(new Error('sentetik yazım hatası') as never);
+      const { status, body } = await rejects(service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor()));
+      expect(status).toBe(503);
+      expect(body).toMatchObject({ reasonCode: 'CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED', intakeLinkRevoked: true });
+      expect(body.message).toContain('alıcıyla teyit edin');
+      expect(body.message).toContain('form bağlantısı iptal edildi');
+      expect(sent).toHaveLength(1);
+      expect(await requests()).toEqual([]);
+      expect(await links()).toEqual([{ id: expect.any(String), status: 'REVOKED' }]);
+    });
+
+    it('e-posta gitti, kayıt yazılamadı VE iptal de başarısız: asıl kod korunur, bağlantının yaşadığı söylenir', async () => {
+      jest.spyOn(prisma.clientInfoRequest, 'create').mockRejectedValueOnce(new Error('sentetik yazım hatası') as never);
+      jest.spyOn(intakeLink, 'revoke').mockRejectedValueOnce(new Error('sentetik iptal hatası'));
+      const { status, body } = await rejects(service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor()));
+      expect(status).toBe(503);
+      expect(body).toMatchObject({ reasonCode: 'CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED', intakeLinkRevoked: false });
+      expect(body.message).toContain('İPTAL EDİLEMEDİ');
+      expect(sent).toHaveLength(1);
+      expect(await requests()).toEqual([]);
+      expect(await links()).toEqual([{ id: expect.any(String), status: 'ACTIVE' }]);
+      // Talep kaydı yokken "gönderildi" izlenimi veren yan kayıt (bildirim / adres denetimi) oluşmaz.
+      expect(await prisma.clientNotification.count({ where: { tenantId } })).toBe(0);
+      expect(await prisma.addressAuditLog.count({ where: { tenantId } })).toBe(0);
+    });
+
+    it('iptal de başarısız olursa asıl sonuç korunur ve bağlantının iptal EDİLEMEDİĞİ söylenir', async () => {
+      providerResult = { success: false, deliveryOutcome: 'REJECTED' };
+      jest.spyOn(intakeLink, 'revoke').mockRejectedValueOnce(new Error('sentetik iptal hatası'));
+      const { body } = await rejects(service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor()));
+      expect(body).toMatchObject({ reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED', intakeLinkRevoked: false });
+      expect(body.message).toContain('İPTAL EDİLEMEDİ');
+      expect(await links()).toEqual([{ id: expect.any(String), status: 'ACTIVE' }]);
+    });
+
+    it('OLUMLU: kabul edilen gönderimde talep SENT yazılır ve form bağlantısı ACTIVE kalır', async () => {
+      const result: any = await service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor());
+      expect(result).toMatchObject({ status: 'SENT', emailSent: true, intakeLinkId: expect.any(String) });
+      expect(await links()).toEqual([{ id: result.intakeLinkId, status: 'ACTIVE' }]);
+      expect(await requests()).toHaveLength(1);
+    });
+  });
+
+  describe('test sağlayıcısı ve kip', () => {
+    it('üretim kipinde test (mock) sağlayıcısı: 503 kesin başarısız; gönderim, bağlantı ve kayıt BAŞLAMAZ', async () => {
+      process.env.NODE_ENV = 'production';
+      providerName = 'mock';
+      const { status, body } = await rejects(service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor()));
+      expect(status).toBe(503);
+      expect(body.reasonCode).toBe('CLIENT_INFO_REQUEST_EMAIL_FAILED');
+      expect(body.emailProviderUnavailable).toBe(true);
+      expect(sent).toHaveLength(0);
+      expect(await links()).toEqual([]);
+      expect(await requests()).toEqual([]);
+    });
+
+    // Sağlayıcı servisi tanımadığı her adı test sağlayıcısına düşürür; kapı izin listesidir.
+    it.each(['SMTP', 'smpt', 'mailgun', 'smtp ', '', 'Mock'])(
+      'üretim kipinde tanınmayan sağlayıcı adı %p: gönderim, bağlantı ve kayıt BAŞLAMAZ',
+      async (name) => {
+        process.env.NODE_ENV = 'production';
+        providerName = name;
+        const { status, body } = await rejects(service.createRequest(tenantId, { ...base(), attachIntakeLink: true } as any, actor()));
+        expect(status).toBe(503);
+        expect(body).toMatchObject({ reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED', emailProviderUnavailable: true });
+        expect(sent).toHaveLength(0);
+        expect(await links()).toEqual([]);
+        expect(await requests()).toEqual([]);
+      },
+    );
+
+    it.each(['smtp', 'sendgrid', 'ses'])('üretim kipinde gerçek sağlayıcı %s engellenmez', async (name) => {
+      process.env.NODE_ENV = 'production';
+      providerName = name;
+      await service.createRequest(tenantId, base() as any, actor());
+      expect(sent).toHaveLength(1);
+      expect(await requests()).toHaveLength(1);
+    });
+
+    it('sağlayıcı başarısızlığında (yapılandırma değil) emailProviderUnavailable alanı YOKTUR', async () => {
+      providerResult = { success: false, deliveryOutcome: 'REJECTED' };
+      const { body } = await rejects(service.createRequest(tenantId, base() as any, actor()));
+      expect(body).not.toHaveProperty('emailProviderUnavailable');
+    });
+
+    it('üretim kipinde gerçek sağlayıcı ve yerel kipte test sağlayıcısı engellenmez', async () => {
+      process.env.NODE_ENV = 'production';
+      providerName = 'smtp';
+      await service.createRequest(tenantId, base() as any, actor());
+      process.env.NODE_ENV = 'test';
+      providerName = 'mock';
+      await service.createRequest(tenantId, base() as any, actor());
+      expect(sent).toHaveLength(2);
+      expect(await requests()).toHaveLength(2);
+    });
+
+    it('hatırlatma: üretim kipinde test sağlayıcısı sayaç artırmaz, gönderim başlamaz', async () => {
+      const created: any = await service.createRequest(tenantId, base() as any, actor());
+      process.env.NODE_ENV = 'production';
+      providerName = 'mock';
+      const { status, body } = await rejects(service.sendReminder(tenantId, created.id, actor()));
+      expect(status).toBe(503);
+      expect(body.reasonCode).toBe('CLIENT_INFO_REQUEST_EMAIL_FAILED');
+      expect(sent).toHaveLength(1);
+      expect((await requests())[0]).toMatchObject({ reminderCount: 0, reminderSentAt: null });
+    });
+  });
+});

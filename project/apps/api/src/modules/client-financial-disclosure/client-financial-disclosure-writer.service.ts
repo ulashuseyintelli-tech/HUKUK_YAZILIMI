@@ -1,19 +1,13 @@
 import {
   ClientFinancialDisclosureStatus,
-  CollectionDispositionBeneficiaryScope,
-  CollectionDispositionStatus,
-  CollectionStatus,
   Prisma,
   type PrismaClient,
 } from '@prisma/client';
 import {
   assertDisclosureReconciliation,
   buildDisclosureSnapshotPayload,
-  buildDisclosureSourceFingerprintPayload,
   canonicalDisclosureLines,
-  canonicalMoney,
   disclosureSnapshotHash,
-  disclosureSourceFingerprint,
 } from './client-financial-disclosure-canonical';
 import {
   CLIENT_FINANCIAL_DISCLOSURE_FIRST_VERSION,
@@ -22,11 +16,22 @@ import {
   type CreateDisclosureVersionResult,
   type CreateDisclosureCorrectionInput,
   type CreateDisclosureCorrectionResult,
-  type DisclosureLineSnapshotV1,
+  type CreateDisclosureReissueInput,
   type VerifyDisclosureSnapshotResult,
+  type VerifyDisclosureSnapshotWithSourceResult,
 } from './client-financial-disclosure.contract';
+import {
+  evaluateDisclosureSourceState,
+  loadAuthorisedDisclosureSource,
+  type AuthorisedDisclosureSource,
+  type DisclosureSourceReadClient,
+} from './client-financial-disclosure-source';
 import { PREPARE_ELIGIBILITY_SELECT, isPrepareEligibleUser } from './client-financial-disclosure-prepare-eligibility';
 import { OfficeDisclosureProjectionForbiddenError, OfficeDisclosureProjectionNotFoundError } from './client-financial-disclosure-office-contract';
+import {
+  CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS,
+  CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH,
+} from './client-financial-disclosure-publication.contract';
 
 /**
  * CLIENT-P2-U03-TRACK-B-I02 — DISCLOSURE SERVICE FOUNDATION AND INVARIANT ENFORCEMENT
@@ -139,6 +144,17 @@ export class ClientFinancialDisclosureWriterService {
           throw new ClientFinancialDisclosureError('DISCLOSURE_CONCURRENT_MODIFICATION');
         }
 
+        // F09 R03 PR-4: ilk sürümü HAZIRLAYAN kişi denetim kaydına yazılır (aynı işlem; yazılamazsa sürüm de oluşmaz).
+        // Yinelemede (yukarıdaki erken dönüş) kayıt YAZILMAZ. Kişi bilgisi vermeyen çağıran için kayıt uydurulmaz.
+        // Metadata yalnız kök kimliği ve sürüm numarasıdır; tutar, alıcı ya da özet taşımaz.
+        if (typeof input.actorUserId === 'string' && input.actorUserId.trim().length > 0) {
+          const action = CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.VERSION_CREATED;
+          await tx.auditLog.create({ data: { tenantId: input.tenantId, userId: input.actorUserId, actorType: 'USER',
+            entityType: 'ClientFinancialDisclosureVersion', entityId: created.versionId,
+            action, decisionResult: 'ALLOWED', reasonCode: action,
+            metadata: { disclosureId: disclosure.id, version: created.version } } });
+        }
+
         return created;
       });
     } catch (error) {
@@ -153,7 +169,10 @@ export class ClientFinancialDisclosureWriterService {
    */
   async createCorrectionVersion(input: CreateDisclosureCorrectionInput): Promise<CreateDisclosureCorrectionResult> {
     const reason = input.correctionReason?.trim() ?? '';
-    if (!reason) throw new ClientFinancialDisclosureError('DISCLOSURE_SOURCE_STATE_INVALID');
+    // F09 R03 PR-4 (tercih 7): gerekçe müvekkile gösterilir; üst sınır HTTP doğrulamasından bağımsız burada da uygulanır.
+    if (!reason || reason.length > CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH) {
+      throw new ClientFinancialDisclosureError('DISCLOSURE_SOURCE_STATE_INVALID');
+    }
     try {
       return await this.prisma.$transaction(async tx => {
         const actor = typeof input.actorUserId === 'string' && input.actorUserId.length > 0
@@ -187,14 +206,21 @@ export class ClientFinancialDisclosureWriterService {
           throw new ClientFinancialDisclosureError('DISCLOSURE_IMMUTABLE');
         }
         const root = previous.disclosure;
-        const createInput = { tenantId: input.tenantId, caseId: root.caseId, caseClientId: root.caseClientId,
-          collectionDispositionId: root.collectionDispositionId,
-          sendIdempotencyKey: `client-financial-disclosure-correction:${root.id}:${previous.id}` };
-        const source = await this.loadAuthorisedSource(tx, createInput);
         const sequence = await tx.clientFinancialDisclosureVersion.aggregate({
           where: { tenantId: input.tenantId, disclosureId: root.id }, _max: { version: true },
         });
         const version = (sequence._max.version ?? 0) + 1;
+        // F09 R03 PR-3: bu sürümün önceki düzeltme taslağı İPTAL edilmişse eski anahtar o satırda kalır
+        // (`[tenantId, sendIdempotencyKey]` tekil). Yalnız o durumda anahtar sürüm numarasıyla türetilir; ilk
+        // düzeltmenin anahtarı değişmez. Kök kilidi altında okunur.
+        const baseKey = `client-financial-disclosure-correction:${root.id}:${previous.id}`;
+        const keyTaken = await tx.clientFinancialDisclosureVersion.findFirst({
+          where: { tenantId: input.tenantId, sendIdempotencyKey: baseKey }, select: { id: true },
+        });
+        const createInput = { tenantId: input.tenantId, caseId: root.caseId, caseClientId: root.caseClientId,
+          collectionDispositionId: root.collectionDispositionId,
+          sendIdempotencyKey: keyTaken ? `${baseKey}:v${version}` : baseKey };
+        const source = await this.loadAuthorisedSource(tx, createInput);
         const created = await this.persistSnapshotVersion(tx, createInput, source, root.id, version,
           { previousVersionId: previous.id, reason });
         const reread = await this.loadAuthorisedSource(tx, createInput);
@@ -204,6 +230,81 @@ export class ClientFinancialDisclosureWriterService {
           action: 'CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_CREATED', decisionResult: 'ALLOWED',
           reasonCode: 'CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_CREATED', metadata: { disclosureId: root.id, version, supersedesVersionId: previous.id } } });
         // The existing publication remains current until accepted delivery and the atomic replacement commit.
+        return { ...created, status: ClientFinancialDisclosureStatus.DRAFT };
+      });
+    } catch (error) { throw this.mapError(error); }
+  }
+
+  /**
+   * F09 R03 PR-3 (tercih 2) — İPTAL ya da GERİ ALMA sonrası aynı dağıtım için YENİ BİLDİRİM sürümü.
+   *
+   * Cagrildigi yerler:
+   * - ClientFinancialDisclosureController.createReissue() -> Office "Yeni bildirim hazırla".
+   *
+   * Aynı kökte (dağıtım başına tek kök kuralı korunur) yeni bir DRAFT sürüm açar. Kaynak, güncel dağıtım ve
+   * tahsilat kaydından YENİDEN okunur (kaynak tutmuyorsa mevcut kaynak kapısı reddeder). Yeni sürüm önceki
+   * sürüme BAĞLI DEĞİLDİR (`supersedesVersionId` boş) ve hiçbir onay, alıcı, içerik ya da gönderim alanı
+   * taşımaz: iki onay ve alıcı seçimi baştan alınır; eski onay talebi ve eski mühür bu sürümde kullanılamaz.
+   *
+   * Kapılar (hepsi kök kilidi altında, AYNI işlemde): yetki = düzeltme taslağıyla aynı (hazırlamaya yetkili,
+   * VIEWER değil); kapsam = kiracı + müvekkil + dosya süzgeci; verilen sürüm kökün EN YÜKSEK numaralı sürümü ve
+   * durumu CANCELLED ya da REVERSED; kökte açık (DRAFT … SEND_FAILED) ya da PUBLISHED sürüm YOK. Yayımlanmış
+   * sürüm duruyorsa yol düzeltmedir (`createCorrectionVersion`), yeni bildirim değil.
+   *
+   * Kök işaretçisi (`currentVersionId`) burada TAŞINMAZ: taslak müvekkil yüzeyini değiştirmez; işaretçi yeni
+   * sürüm yayımlanırken taşınır (`publishAccepted`). Eşzamanlı iki istekte ikincisi, ilkinin açtığı taslağı
+   * görür ve 409 alır; sürüm sayısı yalnız bir artar.
+   */
+  async createReissueVersion(input: CreateDisclosureReissueInput): Promise<CreateDisclosureCorrectionResult> {
+    try {
+      return await this.prisma.$transaction(async tx => {
+        const actor = typeof input.actorUserId === 'string' && input.actorUserId.length > 0
+          ? await tx.user.findFirst({ where: { id: input.actorUserId, tenantId: input.tenantId, isActive: true },
+            select: { isActive: true, tenantId: true, role: true, ...PREPARE_ELIGIBILITY_SELECT } }) : null;
+        if (!actor || actor.role === 'VIEWER' || !isPrepareEligibleUser(actor, input.tenantId)) {
+          throw new OfficeDisclosureProjectionForbiddenError();
+        }
+        const where = {
+          id: input.disclosureVersionId, tenantId: input.tenantId,
+          disclosure: { tenantId: input.tenantId,
+            case: { ...(input.caseFilter ?? {}), tenantId: input.tenantId },
+            caseClient: { clientId: input.clientId, client: { tenantId: input.tenantId } } },
+        };
+        const select = { id: true, version: true, status: true,
+          disclosure: { select: { id: true, caseId: true, caseClientId: true, collectionDispositionId: true } },
+        } as const;
+        const located = await tx.clientFinancialDisclosureVersion.findFirst({ where, select });
+        if (!located) throw new OfficeDisclosureProjectionNotFoundError();
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-financial-disclosure:${input.tenantId}:${located.disclosure.collectionDispositionId}`}, 0))`;
+        const closed = await tx.clientFinancialDisclosureVersion.findFirst({ where, select });
+        if (!closed) throw new OfficeDisclosureProjectionNotFoundError();
+        const root = closed.disclosure;
+        const siblings = await tx.clientFinancialDisclosureVersion.findMany({
+          where: { tenantId: input.tenantId, disclosureId: root.id }, select: { version: true, status: true },
+        });
+        const latest = Math.max(...siblings.map(sibling => sibling.version));
+        const closedStatuses: readonly ClientFinancialDisclosureStatus[] = [
+          ClientFinancialDisclosureStatus.CANCELLED, ClientFinancialDisclosureStatus.REVERSED, ClientFinancialDisclosureStatus.SUPERSEDED,
+        ];
+        if (
+          closed.version !== latest ||
+          (closed.status !== ClientFinancialDisclosureStatus.CANCELLED && closed.status !== ClientFinancialDisclosureStatus.REVERSED) ||
+          siblings.some(sibling => !closedStatuses.includes(sibling.status))
+        ) {
+          throw new ClientFinancialDisclosureError('DISCLOSURE_REISSUE_NOT_ALLOWED');
+        }
+        const version = latest + 1;
+        const createInput = { tenantId: input.tenantId, caseId: root.caseId, caseClientId: root.caseClientId,
+          collectionDispositionId: root.collectionDispositionId,
+          sendIdempotencyKey: `client-financial-disclosure-reissue:${root.id}:v${version}` };
+        const source = await this.loadAuthorisedSource(tx, createInput);
+        const created = await this.persistSnapshotVersion(tx, createInput, source, root.id, version);
+        const reread = await this.loadAuthorisedSource(tx, createInput);
+        if (reread.fingerprint !== source.fingerprint) throw new ClientFinancialDisclosureError('DISCLOSURE_CONCURRENT_MODIFICATION');
+        await tx.auditLog.create({ data: { tenantId: input.tenantId, userId: input.actorUserId, actorType: 'USER',
+          entityType: 'ClientFinancialDisclosureVersion', entityId: created.versionId,
+          action: 'CLIENT_FINANCIAL_DISCLOSURE_REISSUE_CREATED', decisionResult: 'ALLOWED',
+          reasonCode: 'CLIENT_FINANCIAL_DISCLOSURE_REISSUE_CREATED', metadata: { disclosureId: root.id, version, replacesVersionId: closed.id } } });
         return { ...created, status: ClientFinancialDisclosureStatus.DRAFT };
       });
     } catch (error) { throw this.mapError(error); }
@@ -279,7 +380,7 @@ export class ClientFinancialDisclosureWriterService {
   private async persistSnapshotVersion(
     tx: Prisma.TransactionClient,
     input: CreateDisclosureVersionInput,
-    source: Awaited<ReturnType<ClientFinancialDisclosureWriterService['loadAuthorisedSource']>>,
+    source: AuthorisedDisclosureSource,
     disclosureId: string,
     version: number,
     correction?: { previousVersionId: string; reason: string },
@@ -352,147 +453,16 @@ export class ClientFinancialDisclosureWriterService {
     };
   }
 
-  /** Tenant and canonical parent-bound source verification (§13); no ID-only authorization. */
+  /**
+   * Tenant and canonical parent-bound source verification (§13); no ID-only authorization.
+   * F09 R03 PR-1: gövde `client-financial-disclosure-source.ts` içine AYNEN taşındı (onay / yayın kapıları ve ofis
+   * okuması aynı okumayı paylaşsın diye); kontrol sırası, hata kodları ve parmak izi DEĞİŞMEDİ.
+   */
   private async loadAuthorisedSource(
     tx: Prisma.TransactionClient,
     input: CreateDisclosureVersionInput,
-  ): Promise<{
-    readonly clientId: string;
-    readonly currency: string;
-    readonly collectionId: string;
-    readonly collectionAmount: Prisma.Decimal;
-    readonly collectionDate: Date;
-    readonly dispositionTotalAmount: Prisma.Decimal;
-    readonly dispositionPostedAt: Date;
-    readonly totalCollected: string;
-    readonly clientNetAmount: string;
-    readonly lines: readonly DisclosureLineSnapshotV1[];
-    readonly fingerprint: string;
-  }> {
-    // Case: tenant-scoped.
-    const kase = await tx.case.findFirst({
-      where: { id: input.caseId, tenantId: input.tenantId },
-      select: { id: true },
-    });
-    if (!kase) throw new ClientFinancialDisclosureError('DISCLOSURE_TENANT_MISMATCH');
-
-    // CaseClient: case-scoped (tabloda tenantId kolonu YOKTUR — §37.3).
-    const caseClient = await tx.caseClient.findFirst({
-      where: { id: input.caseClientId, caseId: input.caseId },
-      select: { id: true, clientId: true, client: { select: { tenantId: true } } },
-    });
-    if (!caseClient) {
-      throw new ClientFinancialDisclosureError('DISCLOSURE_CASE_CLIENT_MISMATCH');
-    }
-    // Client tenant'ı input tenant'ı ile aynı olmalı — CaseClient tenant güvencesi vermez.
-    if (caseClient.client.tenantId !== input.tenantId) {
-      throw new ClientFinancialDisclosureError('DISCLOSURE_TENANT_MISMATCH');
-    }
-
-    // Disposition: tenant + case scoped.
-    const disposition = await tx.collectionDisposition.findFirst({
-      where: {
-        id: input.collectionDispositionId,
-        tenantId: input.tenantId,
-        caseId: input.caseId,
-      },
-      select: {
-        id: true,
-        status: true,
-        beneficiaryScope: true,
-        caseClientId: true,
-        collectionId: true,
-        totalAmount: true,
-        currency: true,
-        postedAt: true,
-        lines: {
-          select: { id: true, type: true, amount: true },
-        },
-      },
-    });
-    if (!disposition) {
-      throw new ClientFinancialDisclosureError('DISCLOSURE_SOURCE_NOT_FOUND');
-    }
-    // §35.4: yalnız POSTED dispozisyon disclosure üretebilir.
-    if (disposition.status !== CollectionDispositionStatus.POSTED || disposition.postedAt === null) {
-      throw new ClientFinancialDisclosureError('DISCLOSURE_SOURCE_STATE_INVALID');
-    }
-    // §35.3: V1 yalnız SINGLE_CASE_CLIENT; cluster fail-closed reddedilir.
-    if (
-      disposition.beneficiaryScope !== CollectionDispositionBeneficiaryScope.SINGLE_CASE_CLIENT
-    ) {
-      throw new ClientFinancialDisclosureError('DISCLOSURE_SOURCE_SCOPE_MISMATCH');
-    }
-    // Dispozisyonun alacaklısı, disclosure'ın canonical client owner'ı ile aynı olmalı.
-    if (disposition.caseClientId !== input.caseClientId) {
-      throw new ClientFinancialDisclosureError('DISCLOSURE_CASE_CLIENT_MISMATCH');
-    }
-
-    // Collection: tenant + case scoped, CONFIRMED (§35.4).
-    const collection = await tx.collection.findFirst({
-      where: { id: disposition.collectionId, tenantId: input.tenantId, caseId: input.caseId },
-      select: { id: true, status: true, amount: true, currency: true, date: true },
-    });
-    if (!collection) throw new ClientFinancialDisclosureError('DISCLOSURE_SOURCE_NOT_FOUND');
-    if (collection.status !== CollectionStatus.CONFIRMED) {
-      throw new ClientFinancialDisclosureError('DISCLOSURE_SOURCE_STATE_INVALID');
-    }
-    // Tek disclosure tek para birimi taşır; cross-currency agregasyon YOK (§35.16).
-    if (collection.currency !== disposition.currency) {
-      throw new ClientFinancialDisclosureError('DISCLOSURE_SOURCE_STATE_INVALID');
-    }
-
-    const lines = canonicalDisclosureLines(
-      disposition.lines.map((line) => ({
-        type: line.type,
-        amount: line.amount,
-        sourceDispositionLineId: line.id,
-      })),
-    );
-
-    const totalCollected = canonicalMoney(
-      lines.reduce((acc, line) => acc.add(new Prisma.Decimal(line.amount)), new Prisma.Decimal(0)),
-    );
-    const clientPayable = lines.filter((line) => line.type === 'CLIENT_PAYABLE');
-    if (clientPayable.length !== 1) {
-      throw new ClientFinancialDisclosureError('DISCLOSURE_RECONCILIATION_MISMATCH');
-    }
-    const clientNetAmount = canonicalMoney(clientPayable[0].amount);
-
-    const fingerprint = disclosureSourceFingerprint(
-      buildDisclosureSourceFingerprintPayload({
-        tenantId: input.tenantId,
-        caseId: input.caseId,
-        caseClientId: input.caseClientId,
-        clientId: caseClient.clientId,
-        dispositionId: disposition.id,
-        dispositionStatus: disposition.status,
-        dispositionBeneficiaryScope: disposition.beneficiaryScope,
-        dispositionTotalAmount: disposition.totalAmount,
-        dispositionCurrency: disposition.currency,
-        dispositionPostedAt: disposition.postedAt,
-        collectionId: collection.id,
-        collectionStatus: collection.status,
-        collectionAmount: collection.amount,
-        collectionCurrency: collection.currency,
-        collectionDate: collection.date,
-        lines,
-      }),
-    );
-
-    return {
-      clientId: caseClient.clientId,
-      currency: disposition.currency,
-      collectionId: collection.id,
-      collectionAmount: collection.amount,
-      collectionDate: collection.date,
-      dispositionTotalAmount: disposition.totalAmount,
-      dispositionPostedAt: disposition.postedAt,
-      totalCollected,
-      clientNetAmount,
-      lines,
-      fingerprint,
-    };
+  ): Promise<AuthorisedDisclosureSource> {
+    return loadAuthorisedDisclosureSource(tx, input);
   }
 
   /**
@@ -543,10 +513,26 @@ export type DisclosureSnapshotReadClient = Pick<
   'clientFinancialDisclosureVersion'
 >;
 
+/**
+ * F09 R03 PR-1 — GÜNCEL KAYNAK KAPISI (tercih 4): `requireCurrentSource: true` ile çağrıldığında kalıcı anlık
+ * görüntü MATCH ise, AYNI işlem istemcisiyle kaynak da (POSTED dağıtım + CONFIRMED tahsilat + parmak izi) işlem
+ * anında yeniden okunur; tutmuyorsa verdict `SOURCE_CHANGED` olur. Seçenek verilmeden yapılan çağrıların sorgusu,
+ * sonucu ve verdict kümesi DEĞİŞMEDİ. Çağıran `MATCH` dışındaki HER verdict'i reddetmek zorundadır (fail-closed).
+ * Bütünlük doğrulamasının tek giriş noktası burası kalır: ofis / içerik onayı tamamlama kapıları ikinci bir
+ * doğrulama yolu açmaz.
+ */
 export async function verifyPersistedDisclosureSnapshot(
   client: DisclosureSnapshotReadClient,
   input: { readonly tenantId: string; readonly versionId: string },
-): Promise<VerifyDisclosureSnapshotResult> {
+): Promise<VerifyDisclosureSnapshotResult>;
+export async function verifyPersistedDisclosureSnapshot(
+  client: DisclosureSnapshotReadClient & DisclosureSourceReadClient,
+  input: { readonly tenantId: string; readonly versionId: string; readonly requireCurrentSource: true },
+): Promise<VerifyDisclosureSnapshotWithSourceResult>;
+export async function verifyPersistedDisclosureSnapshot(
+  client: DisclosureSnapshotReadClient | (DisclosureSnapshotReadClient & DisclosureSourceReadClient),
+  input: { readonly tenantId: string; readonly versionId: string; readonly requireCurrentSource?: true },
+): Promise<VerifyDisclosureSnapshotResult | VerifyDisclosureSnapshotWithSourceResult> {
   const version = await client.clientFinancialDisclosureVersion.findFirst({
     where: { id: input.versionId, tenantId: input.tenantId },
     select: {
@@ -598,10 +584,18 @@ export async function verifyPersistedDisclosureSnapshot(
     }),
   );
 
-  return {
+  const result: VerifyDisclosureSnapshotResult = {
     verdict: recomputed === version.snapshotHash ? 'MATCH' : 'MISMATCH',
     versionId: version.id,
     expectedSnapshotHash: version.snapshotHash,
     recomputedSnapshotHash: recomputed,
   };
+  if (input.requireCurrentSource !== true || result.verdict !== 'MATCH') return result;
+
+  // Anlık görüntü kendi içinde tutarlı; şimdi dayandığı kaynak işlem anında yeniden okunur.
+  const sourceState = await evaluateDisclosureSourceState(
+    client as DisclosureSnapshotReadClient & DisclosureSourceReadClient,
+    { tenantId: input.tenantId, disclosureVersionId: version.id },
+  );
+  return sourceState === 'CURRENT' ? result : { ...result, verdict: 'SOURCE_CHANGED' };
 }

@@ -12,7 +12,7 @@ import 'reflect-metadata';
 import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { PortalService } from '../portal.service';
 import { PortalController } from '../portal.controller';
-import { PortalChangePasswordDto, PortalResetPasswordDto, PORTAL_PASSWORD_MIN_LENGTH } from '../dto/portal-password.dto';
+import { PortalChangePasswordDto, PortalCreateUserDto, PortalResetPasswordDto, PORTAL_PASSWORD_MIN_LENGTH } from '../dto/portal-password.dto';
 
 // main.ts ile AYNI seçenekler.
 const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
@@ -80,7 +80,7 @@ describe('D5-SEC-R01 [2]-[4] servis', () => {
     const { where, data } = prisma.clientPortalUser.updateMany.mock.calls[0][0];
     expect(where.isActive).toBe(true);
     expect(where.resetTokenExp).toEqual({ gt: expect.any(Date) });
-    expect(where.client).toEqual({ tenant: { lifecycle: expect.anything() } });
+    expect(where.client).toEqual({ isActive: true, tenant: { lifecycle: expect.anything() } });
     expect(typeof where.resetToken).toBe('string');
     expect(data).toEqual(expect.objectContaining({ resetToken: null, resetTokenExp: null, tokenVersion: { increment: 1 } }));
     expect(prisma.clientPortalUser.findFirst).not.toHaveBeenCalled(); // ayrı ön-okuma YOK
@@ -105,4 +105,32 @@ describe('D5-SEC-R01 [5] controller gövde tipleri', () => {
   const types = (m: string) => Reflect.getMetadata('design:paramtypes', PortalController.prototype, m) as any[];
   it('resetPassword gövdesi PortalResetPasswordDto (Object DEĞİL)', () => expect(types('resetPassword')).toContain(PortalResetPasswordDto));
   it('changePassword gövdesi PortalChangePasswordDto (Object DEĞİL)', () => expect(types('changePassword')).toContain(PortalChangePasswordDto));
+  it('F09 R03 tercih 10: createPortalUser gövdesi PortalCreateUserDto (Object DEĞİL)', () => expect(types('createPortalUser')).toContain(PortalCreateUserDto));
+});
+
+// F09 R03 PR-8 (tercih 10): büronun portal hesabı açma / yeniden açma gövdesi — ilk parola aynı tek tanıma tabidir.
+describe('F09 R03 tercih 10 — create-user DTO doğrulaması (global pipe seçenekleriyle)', () => {
+  const base = { clientId: 'C-SENTETIK', email: 'sentetik@example.test' };
+  it.each([
+    ['7 karakter parola', { ...base, password: '1234567' }],
+    ['boş parola', { ...base, password: '' }],
+    ['string olmayan parola', { ...base, password: 12345678 }],
+    ['eksik parola', { ...base }],
+    ['string olmayan müvekkil', { ...base, clientId: {}, password: 'Uygun12345' }],
+    ['string olmayan e-posta', { ...base, email: ['a@example.test'], password: 'Uygun12345' }],
+    ['fazladan alan', { ...base, password: 'Uygun12345', tenantId: 'T-BASKA' }],
+  ])('create-user reddi: %s', async (_d, body) => {
+    await expect(run(PortalCreateUserDto, body)).rejects.toBeInstanceOf(BadRequestException);
+  });
+  it('büro ekranlarının gönderdiği gövde ({clientId,email,password}; 8 karakter sınırı dahil) geçer; adres biçimi DEĞİŞTİRİLMEZ', async () => {
+    const dto = await run(PortalCreateUserDto, { clientId: 'C-SENTETIK', email: ' Sentetik@Example.test ', password: '12345678' });
+    expect(dto).toBeInstanceOf(PortalCreateUserDto);
+    expect(dto).toEqual({ clientId: 'C-SENTETIK', email: ' Sentetik@Example.test ', password: '12345678' });
+  });
+  it('kısa parolanın hata mesajı sıfırlama ile AYNI metindir', async () => {
+    const created = await run(PortalCreateUserDto, { ...base, password: '1234567' }).catch((x) => x);
+    const reset = await run(PortalResetPasswordDto, { token: 't'.repeat(43), password: '1234567' }).catch((x) => x);
+    expect(created.getResponse().message).toEqual(reset.getResponse().message);
+    expect(created.getResponse().message).toEqual([`Şifre en az ${PORTAL_PASSWORD_MIN_LENGTH} karakter olmalıdır`]);
+  });
 });

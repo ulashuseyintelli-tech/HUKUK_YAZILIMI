@@ -36,6 +36,10 @@ export interface OfficeDisclosureActionCapabilities {
   readonly canReverse: boolean;
   readonly canSupersede: boolean;
   readonly canCreateCorrection?: boolean;
+  /** F09 R03 PR-3 — gönderimi başlamamış bildirimin gerekçeli iptali (görünürlük; nihai kapı sunucuda). */
+  readonly canCancel?: boolean;
+  /** F09 R03 PR-3 — iptal / geri alma sonrası aynı tahsilat için yeni bildirim taslağı (görünürlük). */
+  readonly canPrepareNew?: boolean;
 }
 
 export interface OfficeDisclosureRecipientSelection {
@@ -89,6 +93,11 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly correctionReason: string | null;
   readonly reversedAt: string | null;
   readonly cancelledAt: string | null;
+  /**
+   * Sürümün dayandığı tahsilat / dağıtım kaydının OKUMA ANINDAKİ hâli (sunucuda türetilir, kalıcı değildir).
+   * `CHANGED`: kaynak artık bu sürümü taşımıyor. Kapanmış sürümlerde `null`; alanı göndermeyen eski yanıtlarda yok.
+   */
+  readonly sourceStatus?: 'CURRENT' | 'CHANGED' | null;
 }
 
 export interface OfficeDisclosureHistorySurface {
@@ -142,10 +151,18 @@ export interface OfficeDisclosurePreviewSurface {
   };
 }
 
+/**
+ * F09 R03 PR-4 (tercih 7) — müvekkile gösterilen gerekçenin (düzeltme ve geri alma) üst sınırı. Ekrandaki TEK tanım;
+ * sunucudaki `CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH` ile aynı değerdir (sunucu ayrıca doğrular).
+ */
+export const CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH = 500;
+
 export const OFFICE_DISCLOSURE_TIMELINE_EVENT_TYPES = [
   'VERSION_CREATED',
+  'CORRECTION_DRAFT_CREATED',
   'OFFICE_APPROVAL_REQUESTED',
   'OFFICE_APPROVED',
+  'CONTENT_APPROVAL_REQUESTED',
   'CONTENT_APPROVED',
   'SEND_REQUESTED',
   'PROVIDER_ACCEPTED',
@@ -206,6 +223,34 @@ export const clientFinancialDisclosureApi = {
         result.disclosureVersionId === versionId || !Number.isInteger(result.version) || result.version < 2 ||
         !OFFICE_DISCLOSURE_STATUSES.includes(result.status) || typeof result.replayed !== 'boolean') {
       throw new Error('Disclosure correction result unavailable');
+    }
+    return result;
+  },
+
+  /**
+   * F09 R03 PR-3 — gönderimi başlamamış bildirimi gerekçeyle iptal eder. `expectedStatus` ekranın gördüğü
+   * durumdur; kayıtla tutmazsa sunucu 409 döner ve hiçbir şey değişmez. Gerekçe büro içidir.
+   */
+  async cancel(versionId: string, reason: string, expectedStatus: OfficeDisclosureStatus) {
+    const response = await apiClient.post<{ disclosureVersionId: string; status: string }>(
+      `/client-financial-disclosures/${encodeURIComponent(versionId)}/cancel`, { reason, expectedStatus });
+    const result = response.data;
+    if (!result || result.disclosureVersionId !== versionId || result.status !== 'CANCELLED') {
+      throw new Error('Disclosure cancellation result unavailable');
+    }
+    return { disclosureVersionId: versionId, status: 'CANCELLED' as const };
+  },
+
+  /** F09 R03 PR-3 — iptal / geri alma sonrası aynı tahsilat için yeni taslak; onaylar ve alıcı baştan alınır. */
+  async reissue(clientId: string, versionId: string) {
+    const response = await apiClient.post<{
+      disclosureId: string; disclosureVersionId: string; version: number; status: OfficeDisclosureStatus; replayed: boolean;
+    }>(`/client-financial-disclosures/office/clients/${encodeURIComponent(clientId)}/versions/${encodeURIComponent(versionId)}/reissue`);
+    const result = response.data;
+    if (!result || typeof result.disclosureId !== 'string' || typeof result.disclosureVersionId !== 'string' ||
+        result.disclosureVersionId === versionId || !Number.isInteger(result.version) || result.version < 2 ||
+        result.status !== 'DRAFT' || typeof result.replayed !== 'boolean') {
+      throw new Error('Disclosure reissue result unavailable');
     }
     return result;
   },
@@ -344,14 +389,15 @@ export const clientFinancialDisclosureApi = {
     return response.data;
   },
 
-  /** Pending OfficeApprovalRequest bağını tüketerek OFFICE_APPROVED geçişini ister. */
-  async completeOfficeApproval(
-    versionId: string,
-    approvalRequestId: string,
-  ): Promise<DisclosureApprovalTransitionResult> {
+  /**
+   * OFFICE_APPROVED geçişini ister. F09 R03 PR-4: talep kimliği GÖNDERİLMEZ; bekleyen talebi sunucu sürümün kendi
+   * kaydından çözer. Böylece kutusunda FD talebi görünmeyen onaycı (ör. MANAGER) da onayı buradan tamamlar ve
+   * talep kimliği hiçbir ofis yanıtına / ekranına taşınmaz. Yetki ve kişi ayrılığı sunucuda aynen denetlenir.
+   */
+  async completeOfficeApproval(versionId: string): Promise<DisclosureApprovalTransitionResult> {
     const response = await apiClient.post<DisclosureApprovalTransitionResult>(
       `/client-financial-disclosures/${encodeURIComponent(versionId)}/complete-office-approval`,
-      { approvalRequestId },
+      {},
     );
     return response.data;
   },

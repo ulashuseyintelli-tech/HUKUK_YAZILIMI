@@ -87,7 +87,7 @@ describe('DisclosureApprovalPanel X1-B04', () => {
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
     expect(await screen.findByRole('alert')).toHaveTextContent('Bildirim yayımlanmadı');
-    expect(screen.queryByText('Yayın ve teslim işlemi tamamlandı.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Yayın ve gönderim işlemi tamamlandı.')).not.toBeInTheDocument();
     expect(publish).toHaveBeenCalledTimes(1);
   });
 
@@ -134,16 +134,23 @@ describe('DisclosureApprovalPanel X1-B04', () => {
     expect(screen.queryByRole('link', { name: 'Taleplerim' })).toBeNull();
   });
 
-  it('kutu 403 ise yetki reddini gösterir ve ofis onayına devam etmez', async () => {
-    getInbox.mockRejectedValueOnce({ status: 403, message: 'private' });
+  // F09 R03 PR-4 — BİLİNÇLİ GÜNCELLEME: panel artık genel Onay Kutusu'nu sorgulamaz (kutu FD talebini MANAGER
+  // onaycıya göstermediği için onay ekrandan tamamlanamıyordu). Yetki reddi artık komutun KENDİ yanıtından gelir;
+  // beklenti aynıdır: 403 → "Yetkiniz yok", teknik ayrıntı ekrana çıkmaz, onay tamamlandı denmez.
+  it('sunucu 403 dönerse yetki reddini gösterir; kutu sorgulanmaz ve onay tamamlandı denmez', async () => {
+    completeOfficeApproval.mockRejectedValueOnce({ status: 403, message: 'private' });
     renderPanel({ ...noActions, canCompleteOfficeApproval: true });
     fireEvent.click(screen.getByRole('button', { name: 'Ofis onayını tamamla' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Yetkiniz yok');
-    expect(completeOfficeApproval).not.toHaveBeenCalled();
+    expect(getInbox).not.toHaveBeenCalled();
+    expect(completeOfficeApproval).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('status')).toBeNull();
     expect(screen.queryByText('private')).toBeNull();
   });
 
-  it('eligible approver inbox bağını internal ID göstermeden canonical complete komutuna taşır', async () => {
+  // F09 R03 PR-4 — BİLİNÇLİ GÜNCELLEME: talep kimliği artık istemciye hiç gelmez; komut yalnız sürüm kimliğiyle gider
+  // ve talebi sunucu çözer. Korunan beklenti: iç kimlik ekrana çıkmaz. Kutuda kayıt olsa bile kullanılmaz.
+  it('ofis onayını kutuya başvurmadan, internal ID taşımadan canonical complete komutuyla ister', async () => {
     getInbox.mockResolvedValue([
       {
         id: 'unrelated-request-id',
@@ -161,13 +168,10 @@ describe('DisclosureApprovalPanel X1-B04', () => {
     const view = renderPanel({ ...noActions, canCompleteOfficeApproval: true });
     fireEvent.click(screen.getByRole('button', { name: 'Ofis onayını tamamla' }));
 
-    await waitFor(() => {
-      expect(getInbox).toHaveBeenCalledWith('PENDING_APPROVAL');
-      expect(completeOfficeApproval).toHaveBeenCalledWith(
-        'version-scope',
-        'approval-request-secret-id',
-      );
-    });
+    await waitFor(() => expect(completeOfficeApproval).toHaveBeenCalledTimes(1));
+    expect(completeOfficeApproval.mock.calls[0]).toStrictEqual(['version-scope']);
+    expect(getInbox).not.toHaveBeenCalled();
+    expect(await screen.findByRole('status')).toHaveTextContent('Ofis onayı tamamlandı.');
     expect(view.container.textContent).not.toContain('approval-request-secret-id');
   });
 
@@ -211,10 +215,40 @@ describe('DisclosureApprovalPanel X1-B04', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Yayınla ve gönder' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Yayın ve teslim işlemi tamamlanamadı.',
+      'Yayın tamamlanamadı; gönderim durumu denetim panelinden kontrol edilmelidir.',
     );
     expect(view.container.textContent).not.toContain('providerMessageId');
     expect(view.container.textContent).not.toContain('SMTP');
+  });
+
+  it('F09 R03 PR-2: yayın hatası gönderim hakkında hüküm vermez ve detay / liste / geçmiş sorgularını yeniler', async () => {
+    // Sağlayıcı e-postayı kabul ettikten sonra yayın kapısı düşebilir (409): kabul kanıtı sunucuda kayıtlıdır.
+    // Ekran "gönderim tamamlanamadı" diyemez; denetim panelinin güncel kanıtı göstermesi için sorgular yenilenir.
+    publish.mockRejectedValue({ status: 409, message: 'private' });
+    getRecipientSelection.mockResolvedValue({ surface: 'OFFICE_RECIPIENT_SELECTION', options: [], selectedRecipient: { email: 'client@example.test' } });
+    const view = renderPanel({ ...noActions, canPublish: true });
+    const invalidate = vi.spyOn(view.queryClient, 'invalidateQueries');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Yayınla ve gönder' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Yayınla ve gönder' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Yayın tamamlanamadı; gönderim durumu denetim panelinden kontrol edilmelidir.');
+    expect(alert.textContent).not.toContain('gönderim işlemi tamamlanamadı');
+    expect(alert.textContent).not.toMatch(/gönderilemedi|gönderilmedi/);
+    await waitFor(() => {
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['client-financial-disclosures', 'office-detail', 'client-scope', 'version-scope'] });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['client-financial-disclosures', 'office-list', 'client-scope'] });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['client-financial-disclosures', 'office-history', 'client-scope'] });
+    });
+  });
+
+  it('F09 R03 PR-2: yayın dışındaki komut hatası sorgu yenilemez (dar kapsam)', async () => {
+    requestOfficeApproval.mockRejectedValue(new Error('private'));
+    const view = renderPanel({ ...noActions, canRequestOfficeApproval: true });
+    const invalidate = vi.spyOn(view.queryClient, 'invalidateQueries');
+    fireEvent.click(screen.getByRole('button', { name: 'Ofis onayına gönder' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Ofis onay talebi oluşturulamadı.');
+    expect(invalidate).not.toHaveBeenCalled();
   });
 
   it('5a serbest adres alanı açmaz; kayıtlı olmayan adresle onay istemez', async () => {
