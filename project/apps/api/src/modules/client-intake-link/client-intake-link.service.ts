@@ -49,6 +49,9 @@ const DELIVERY_WITH_LINK_SELECT = {
 } as const;
 
 const REDACTED_INTAKE_URL = '[REDACTED_INTAKE_LINK]';
+/** F08 R03 PR-6: dağıtıcı gönderimi atladığında teslim kaydına yazılan sabit, veri taşımayan açıklama. */
+export const INTAKE_LINK_DELIVERY_NOT_SENT_ERROR =
+  'E-posta bu işlemde gönderilmedi: bildirim atlandı. Önceki bildirim kaydını kontrol edin.';
 
 type IntakeLinkWriteDb = Pick<PrismaService, 'clientIntakeLink'> | Prisma.TransactionClient;
 
@@ -196,13 +199,18 @@ export class ClientIntakeLinkService {
       created.intakeUrl,
       created.link.expiresAt,
     );
+    // F08 R03 PR-6 (§3.14): yalnız sağlayıcının kabul ettiği gönderim SENT yazılır. Dağıtıcının
+    // "atlandı" sonucu (aynı bildirim için önceki kayıt, gönderim koşulunun oluşmaması) bu işlemde
+    // e-posta gitmediği anlamına gelir; "gönderildi" diye kaydedilmez. Enum değeri eklenmez (§9-K8):
+    // kayıt FAILED + sabit, veri taşımayan açıklama alır.
     const failed = dispatch.status === 'failed';
+    const sent = dispatch.status === 'sent';
     const finalDelivery = await this.prisma.clientIntakeLinkDelivery.update({
       where: { id: created.delivery.id },
       data: {
-        status: failed ? ClientIntakeLinkDeliveryStatus.FAILED : ClientIntakeLinkDeliveryStatus.SENT,
+        status: sent ? ClientIntakeLinkDeliveryStatus.SENT : ClientIntakeLinkDeliveryStatus.FAILED,
         notificationId: dispatch.notificationId,
-        lastError: failed ? this.sanitizeDeliveryError(dispatch.error) : null,
+        lastError: sent ? null : failed ? this.sanitizeDeliveryError(dispatch.error) : INTAKE_LINK_DELIVERY_NOT_SENT_ERROR,
       },
       select: DELIVERY_SELECT,
     });

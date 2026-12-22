@@ -520,6 +520,60 @@ describe('ClientActionsTab', () => {
     expect(apiMock.sendClientWorkspaceDocumentRequest).not.toHaveBeenCalled();
   });
 
+  // F08 R03 PR-6 (§3.14): "atlandı" sonucu, önceki gönderimin başarılı olduğunu söylemez.
+  it('atlanan şablon bildirimi "daha önce gönderildi" demez', async () => {
+    apiMock.sendClientWorkspaceTemplateNotification.mockResolvedValueOnce({ clientId: 'client-1', caseId: 'case-1', templateCode: 'GENEL_BILGILENDIRME', status: 'skipped' });
+    mockReady([
+      action({
+        key: 'notification.template.send',
+        label: 'Sablon bildirimi gonder',
+        category: 'notification',
+        enabled: true,
+        href: undefined,
+        target: { clientId: 'client-1', caseId: 'case-1' },
+        requiredState: 'TEMPLATE_NOTIFICATION_READY',
+        order: 36,
+      }),
+    ]);
+
+    render(<ClientActionsTab clientId="client-1" />);
+
+    await waitFor(() => expect(screen.getByText(/ablon bildirim/i)).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Sec/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Sablon bildirimi gonder$/i }));
+
+    expect(await screen.findByText(/Bu işlemde yeni şablon bildirimi gönderilmedi; önceki gönderimin sonucu burada doğrulanmıyor/)).toBeTruthy();
+    expect(screen.queryByText(/daha .nce g.nderildi/i)).toBeNull();
+    expect(screen.queryByText(/Sablon bildirimi gonderildi/i)).toBeNull();
+  });
+
+  it('atlanan belge talebi "daha önce işlendi" demez', async () => {
+    apiMock.sendClientWorkspaceDocumentRequest.mockResolvedValueOnce({ clientId: 'client-1', caseId: 'case-1', documentCodes: ['GENEL_BELGE'], status: 'skipped' });
+    mockReady([
+      action({
+        key: 'document.request.send',
+        label: 'Belge talebi gonder',
+        category: 'document',
+        enabled: true,
+        href: undefined,
+        target: { clientId: 'client-1', caseId: 'case-1' },
+        requiredState: 'DOCUMENT_REQUEST_READY',
+        order: 37,
+      }),
+    ]);
+
+    render(<ClientActionsTab clientId="client-1" />);
+
+    await waitFor(() => expect(screen.getByText('Belge talebi gonder')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Sec/i }));
+    fireEvent.click(screen.getByLabelText('Dosya evraki'));
+    fireEvent.click(screen.getByRole('button', { name: /^Belge talebi gonder$/i }));
+
+    expect(await screen.findByText(/Bu işlemde yeni belge talebi gönderilmedi; önceki talebin sonucu burada doğrulanmıyor/)).toBeTruthy();
+    expect(screen.queryByText(/daha .nce i.lendi/i)).toBeNull();
+    expect(screen.queryByText(/Belge talebi gonderildi/i)).toBeNull();
+  });
+
   it('shows failed delivery status without optimistic success', async () => {
     apiMock.createClientWorkspaceIntakeLinkAndDeliver.mockResolvedValueOnce({
       link: { id: 'link-2', clientId: 'client-1', caseId: 'case-1', scope: ['ADDRESS'] },

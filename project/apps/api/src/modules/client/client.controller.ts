@@ -271,7 +271,8 @@ export class ClientController {
           idempotencyKey,
           dto as CreateClientWorkspaceIntakeLinkDto,
         ),
-      (r) => ({ status: (r as { status?: string })?.status ?? null }),
+      // F08 R03 PR-6: teslim durumu yanıtın `delivery.status` alanındadır (düz `status` yoktur).
+      (r) => ({ status: (r as { delivery?: { status?: string } })?.delivery?.status ?? null }),
     );
     return { data: result };
   }

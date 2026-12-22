@@ -898,7 +898,7 @@ export class ClientService {
       this.prisma.clientIntakeLink.findFirst({
         where: { tenantId, clientId: id },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        select: { id: true, status: true, expiresAt: true, caseId: true },
+        select: { id: true, status: true, expiresAt: true, caseId: true, useCount: true, maxUses: true },
       }),
       this.prisma.clientNotification.findFirst({
         where: { tenantId, clientId: id },
@@ -3000,7 +3000,7 @@ function buildClientOperatingSnapshot(
     if (followUpSignal) signals.push(followUpSignal);
   }
 
-  const intakeStatus = computeIntakeStatus(latestSubmission, latestLink);
+  const intakeStatus = computeIntakeStatus(latestSubmission, latestLink, now);
   if (intakeStatus === 'submitted' || intakeStatus === 'in_review') {
     signals.push({
       key: 'intake.pending_review',
@@ -3245,7 +3245,14 @@ function isFreshFollowUp(row: { updatedAt?: Date | string | null; createdAt?: Da
   return !!updatedAt && now.getTime() - updatedAt.getTime() <= CLIENT_FOLLOW_UP_FRESH_MS;
 }
 
-function computeIntakeStatus(latestSubmission: any | null, latestLink: any | null): ClientOperatingSnapshot['intake']['status'] {
+/**
+ * F08 R03 PR-6 (§3.14): "aktif link" yalnız müvekkilin bugün gerçekten kullanabileceği bağlantıdır.
+ * Kayıt durumu ACTIVE olsa da süresi dolmuş ya da kullanım hakkı tükenmiş bağlantı aktif sayılmaz
+ * (herkese açık form bu ikisini zaten reddeder).
+ *
+ * @remarks Çağrıldığı yerler: buildClientOperatingSnapshot().
+ */
+export function computeIntakeStatus(latestSubmission: any | null, latestLink: any | null, now: Date = new Date()): ClientOperatingSnapshot['intake']['status'] {
   if (latestSubmission) {
     const status = String(latestSubmission.status ?? '').toUpperCase();
     if (status === 'CLIENT_SUBMITTED') return 'submitted';
@@ -3253,7 +3260,12 @@ function computeIntakeStatus(latestSubmission: any | null, latestLink: any | nul
     if (status === 'COMPLETED') return 'completed';
     if (status === 'REJECTED') return 'rejected';
   }
-  if (String(latestLink?.status ?? '').toUpperCase() === 'ACTIVE') return 'link_active';
+  if (String(latestLink?.status ?? '').toUpperCase() === 'ACTIVE') {
+    const expired = !!latestLink.expiresAt && new Date(latestLink.expiresAt).getTime() <= now.getTime();
+    const exhausted = typeof latestLink.useCount === 'number' && typeof latestLink.maxUses === 'number'
+      && latestLink.useCount >= latestLink.maxUses;
+    if (!expired && !exhausted) return 'link_active';
+  }
   return 'none';
 }
 

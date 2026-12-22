@@ -55,6 +55,7 @@ src/modules/office/__tests__/office-contact-g1g2.http.db-gated.integration.spec.
 src/modules/poa/__tests__/poa-tenant-safety.db-gated.integration.spec.ts
 # Intake delivery replay target/payload identity and real unique-key race recovery.
 src/modules/client-intake-link/client-intake-delivery-replay.db-gated.integration.spec.ts
+src/modules/client-intake-link/client-intake-link-status-honesty-f08.db-gated.integration.spec.ts
 src/modules/reporting-line/__tests__/reporting-line-user-fk.db-gated.integration.spec.ts
 
 # OFFICE-P6B-CI-E2E-EXECUTION-OFFICE-R01 — register/seed lifecycle coverage.
