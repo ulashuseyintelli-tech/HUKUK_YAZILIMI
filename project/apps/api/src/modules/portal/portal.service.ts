@@ -252,7 +252,8 @@ export const PORTAL_CASE_REFERENCE_INVALID = "Geçersiz dosya referansı";
 /**
  * D5-SEC-R01 — sıfırlama parola politikasının (en az 8 karakter, string; sıfırlama sayfasıyla aynı) servis düzeyindeki
  * karşılığı. HTTP'de DTO doğrular; bu kontrol servis doğrudan çağrıldığında da politikayı korur ve token'dan ÖNCE çalışır.
- * resetPassword ve changePassword (yeni parola) kullanır; login mevcut parolaya politika UYGULAMAZ.
+ * resetPassword, changePassword (yeni parola) ve createPortalUser (ilk parola + yeniden açma; F09 R03 tercih 10) kullanır;
+ * login mevcut parolaya politika UYGULAMAZ.
  */
 function assertPortalPasswordPolicy(value: unknown): void {
   if (typeof value !== "string" || value.length < PORTAL_PASSWORD_MIN_LENGTH) {
@@ -336,6 +337,10 @@ export class PortalService {
 
     // Task 10-S: yetkisiz aktör hiçbir yazma yapmaz (mutasyondan/audit'ten ÖNCE).
     await this.assertCanManagePortalAccess(actor?.userId, tenantId);
+
+    // F09 R03 tercih 10: ilk portal parolası (ve yeniden açmada verilen parola) sıfırlama / değiştirme ile AYNI tek
+    // tanıma tabidir. Yetki kontrolünden SONRA, her yazma ve denetim kaydından ÖNCE; HTTP'de ayrıca DTO doğrular.
+    assertPortalPasswordPolicy(password);
 
     if (!client.isActive) {
       throw new ConflictException("Pasif müvekkile portal erişimi açılamaz; önce müvekkili etkinleştirin");
@@ -553,7 +558,7 @@ export class PortalService {
     }
     const include = {
       client: {
-        select: { id: true, displayName: true, tenantId: true, type: true, tenant: { select: { lifecycle: true } } },
+        select: { id: true, displayName: true, tenantId: true, type: true, isActive: true, tenant: { select: { lifecycle: true } } },
       },
     };
     // Owner model A: eski normalize çakışmada birebir yazım da hesap seçemez.
@@ -576,6 +581,13 @@ export class PortalService {
     // `login()` ile aynı yüklem ve aynı sıra: kontrol bcrypt'ten SONRA (personel tarafındaki gerekçeyle aynı kod sırası;
     // süre eşitliği ölçülmüş bir güvence DEĞİLDİR) ve mesaj yanlış-parola dalıyla BİREBİR AYNI. Giriş sayacı/lastLoginAt YAZILMAZ.
     if (!isLoginableLifecycle(portalUser.client?.tenant?.lifecycle)) {
+      throw new UnauthorizedException("Geçersiz e-posta veya şifre");
+    }
+
+    // F09 R03 tercih 9: müvekkil PASİFSE (Client.isActive) giriş reddedilir — hesap satırı açık kalmış olsa da. Kontrol
+    // okuma anındadır (veri toplu değiştirilmez); kiracı kapısıyla aynı yerde: bcrypt'ten SONRA, yazımdan ÖNCE, mesaj
+    // yanlış-parola dalıyla BİREBİR AYNI. Kapalı yön: alan okunamazsa da ret. Giriş sayacı/lastLoginAt YAZILMAZ.
+    if (portalUser.client?.isActive !== true) {
       throw new UnauthorizedException("Geçersiz e-posta veya şifre");
     }
 
@@ -792,7 +804,7 @@ export class PortalService {
       this.logger.log("Şifre sıfırlama talebi: e-posta alanı metin değil — token üretilmedi, e-posta gönderilmedi");
       return { success: true };
     }
-    const include = { client: { select: { tenant: { select: { lifecycle: true } } } } };
+    const include = { client: { select: { isActive: true, tenant: { select: { lifecycle: true } } } } };
     // Owner model A: girişle aynı global normalize tekillik; birebir yazım istisnası yoktur.
     const resolved = await this.resolveActivePortalUserByFoldedEmail(email);
     const portalUser = resolved.id
@@ -822,6 +834,13 @@ export class PortalService {
       return { success: true };
     }
 
+    // F09 R03 tercih 9: müvekkil PASİFSE sıfırlama token'ı ÜRETİLMEZ ve e-posta GÖNDERİLMEZ; dış cevap bilinmeyen
+    // kullanıcıyla AYNI kalır (enumeration-safe). Kapalı yön: alan okunamazsa da token üretilmez.
+    if ((portalUser as any).client?.isActive !== true) {
+      this.logger.log("Şifre sıfırlama talebi: müvekkil pasif — token üretilmedi, e-posta gönderilmedi");
+      return { success: true };
+    }
+
     const rawToken = generateRawInviteToken();
     const resetToken = hashInviteToken(rawToken);
     const resetTokenExp = new Date(Date.now() + 3600000); // 1 saat
@@ -829,12 +848,13 @@ export class PortalService {
     // D5-SEC-R01: token YALNIZ hesap hâlâ aktifse yazılır (koşullu, atomik). Hesap okunduktan sonra eşzamanlı kapatma
     // commit olduysa WHERE yeniden değerlendirilir → 0 satır: pasif hesaba token YAZILMAZ ve e-posta GÖNDERİLMEZ.
     // Dış cevap aynı kalır (enumeration-safe). Talep önce yazılırsa kapatma aynı update'te token'ı siler.
+    // F09 R03 tercih 9: müvekkilin aktifliği de AYNI koşullu yazımdadır (okuma ile yazım arasındaki pasifleşme kapalı yönde).
     const written = await this.prisma.clientPortalUser.updateMany({
-      where: { id: portalUser.id, isActive: true },
+      where: { id: portalUser.id, isActive: true, client: { isActive: true } },
       data: { resetToken, resetTokenExp },
     });
     if (written.count !== 1) {
-      this.logger.log("Şifre sıfırlama talebi: hesap talep sırasında kapandı — token yazılmadı, e-posta gönderilmedi");
+      this.logger.log("Şifre sıfırlama talebi: hesap ya da müvekkil talep sırasında kapandı — token yazılmadı, e-posta gönderilmedi");
       return { success: true };
     }
 
@@ -921,7 +941,9 @@ export class PortalService {
         // D5-SEC-R01: PASİF hesap sıfırlama token'ıyla parola DEĞİŞTİREMEZ. Yüklem aynı atomik WHERE'de (ayrı
         // ön-okuma YOK): eşleşme 0 → geçersiz/süresi dolmuş token ile AYNI 400 (hesap durumu sızdırılmaz).
         isActive: true,
-        client: { tenant: { lifecycle: ACTIVE_TENANT_LIFECYCLE } },
+        // F09 R03 tercih 9: müvekkil PASİFSE (hesap satırı açık kalmış olsa da) önceden üretilmiş token KULLANILAMAZ;
+        // aynı atomik WHERE, aynı 400, token tüketilmez.
+        client: { isActive: true, tenant: { lifecycle: ACTIVE_TENANT_LIFECYCLE } },
       },
       data: {
         passwordHash,

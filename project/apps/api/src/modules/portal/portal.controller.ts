@@ -30,7 +30,7 @@ import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { PortalLoginRateLimitGuard } from "../auth/guards/login-rate-limit.guard";
 import { CredentialRecoveryRateLimitGuard } from "../auth/guards/credential-recovery-rate-limit.guard";
-import { PortalChangePasswordDto, PortalResetPasswordDto } from "./dto/portal-password.dto";
+import { PortalChangePasswordDto, PortalCreateUserDto, PortalResetPasswordDto } from "./dto/portal-password.dto";
 
 // Dosya yükleme ayarları
 //
@@ -207,7 +207,7 @@ export class PortalController {
   @UseGuards(JwtAuthGuard)
   async createPortalUser(
     @Request() req: any,
-    @Body() body: { clientId: string; email: string; password: string }
+    @Body() body: PortalCreateUserDto
   ) {
     return this.portalService.createPortalUser(
       body.clientId,

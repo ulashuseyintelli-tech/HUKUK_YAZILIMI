@@ -65,7 +65,7 @@ const VERSION_SELECT = {
  * ```text
  * portalUserId -> ClientPortalUser (isActive)
  *              -> clientId
- *              -> Client (tenantId ESLESMELI)
+ *              -> Client (isActive; tenantId ESLESMELI)
  *              -> CaseClient (client'in gercekten bagli oldugu dosyalar)
  *              -> ClientFinancialDisclosure (tenant + caseClient scope)
  *              -> ClientFinancialDisclosureVersion (YALNIZ client-gorunur statuler)
@@ -125,9 +125,10 @@ export class ClientFinancialDisclosureProjectionService {
   // ── Yetki ve yükleme ─────────────────────────────────────────────────────────
 
   private async loadAuthorisedVersions(scope: ClientDisclosureReadScope) {
-    // (1) Portal kullanıcısı aktif olmalı.
+    // (1) Portal kullanıcısı aktif olmalı; müvekkili de aktif olmalı (F09 R03 tercih 9 — okuma anı kapısı: hesap satırı
+    //     açık kalmış pasif müvekkil de reddedilir; ret kodu AYNI kalır, müvekkil durumu ayrıştırılmaz).
     const portalUser = await this.prisma.clientPortalUser.findFirst({
-      where: { id: scope.portalUserId, isActive: true },
+      where: { id: scope.portalUserId, isActive: true, client: { isActive: true } },
       select: { id: true, clientId: true, client: { select: { id: true, tenantId: true } } },
     });
     if (!portalUser) {
