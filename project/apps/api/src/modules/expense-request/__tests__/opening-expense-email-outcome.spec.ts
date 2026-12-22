@@ -214,7 +214,7 @@ describe('ExpenseNotificationService.sendExpenseRequest — dağıtım başarıs
   it('başarılı gönderimde sınıflandırma okuması YAPILMAZ; talep SENT + EMAIL_SENT + takip görevi aynen', async () => {
     const { svc, tx, notificationFindFirst, templateFindFirst, failedAudit } = makeService({ dispatch: { status: 'sent', notificationId: 'n-1', dedupeKey: DEDUPE } });
 
-    expect(await svc.sendExpenseRequest(TENANT, REQ, 'system')).toEqual({ success: true, notificationId: 'n-1' });
+    expect(await svc.sendExpenseRequest(TENANT, REQ, 'system')).toEqual({ success: true, notificationId: 'n-1', newlySent: true });
     expect(notificationFindFirst).not.toHaveBeenCalled();
     expect(templateFindFirst).not.toHaveBeenCalled();
     expect(failedAudit()).toBeUndefined();
