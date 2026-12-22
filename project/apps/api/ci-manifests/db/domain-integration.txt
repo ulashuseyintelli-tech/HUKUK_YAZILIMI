@@ -566,29 +566,5 @@ src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-em
 src/modules/portal/__tests__/portal-office-document-view.http.db-gated.integration.spec.ts
 # F09 R03 PR-3 (tercih 1 / 2 / 3): cikis yollari — gerekceli iptal, iptal / geri alma sonrasi yeni bildirim, sahiplenilmis gonderimde iptal yok (HTTP + gercek PostgreSQL).
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-exit-paths.http.db-gated.integration.spec.ts
-#   F07 R03 PR-7: sablonun ikinci yazim yolu (PUT /client-notifications/templates/:id) sistem sablonunu
-#     pasiflestiremez / yeniden adlandiramaz (MessageTemplateService.update ile ayni politika; buro kapsami
-#     korunur) + POST /client-notifications/resend ekstre sablonunu (kod / tur / basvuru turu / kategori)
-#     403 STATEMENT_SEND_DOMAIN_REQUIRED ile reddeder. Gercek HTTP + gercek kapilar + PostgreSQL; SMTP yalniz
-#     127.0.0.1 sahte sayac. DB env TANIMSIZ kosumda suite SKIPPED olur -> DB manifestinde.
-src/modules/client-notification/__tests__/client-notification-f07-write-paths.http.db-gated.integration.spec.ts
-#   F07 R03 PR-8 — IPTAL TALEP DOSYA EKSTRESINDE + E-POSTASIZ AYLIK EKSTRE IZI (gercek HTTP + disposable PostgreSQL; sentetik veri):
-#     (1) gonderilmis + iptal edilmis talep -> dosya ekstresinde tek talep satiri, "(islemde)" notu yok, muvekkil duzeyi ile ayni kume;
-#     iptal edilmis TL disi talep dosya ekstresini reddettirmez; BalanceLedger sayisi / toplami ve bakiye degismez.
-#     (2) e-postasiz muvekkilde aylik kosu (buro, muvekkil, donem) basina TEK gorev birakir (`Task.dedupeKey` UNIQUE; anahtar nedeni
-#     NO_RECIPIENT): iki sirali + uc es zamanli kosu -> 1 gorev; ekstre / teslim defteri / bildirim 0; e-posta eklenince gorev durumu
-#     degismez (otomatik kapanis ve yeniden gonderim YOK). Duzeltmesiz kodla 9 testin 8'i DUSER (RED kanitlandi).
-src/modules/client-statement/__tests__/client-statement-f07-cancelled-and-no-recipient.http.db-gated.integration.spec.ts
-#
-# F08 R03 PR-4: inceleme karari + denetim tek islem, izin yeniden okuma, zit karar 409, ret gerekcesi, kismi aktarim
-src/modules/client-intake-review/client-intake-review-integrity-f08.db-gated.integration.spec.ts
-# F08 R03 PR-3: onay kaydi + form baglantisi — pasif muvekkil, kopmus iliski, konu bagi (gercek PostgreSQL)
-src/modules/client-approval/__tests__/client-approval-intake-active-f08.db-gated.integration.spec.ts
-# F08 R03 PR-9: maskeli muvekkil yazimi reddi (gercek HTTP + PostgreSQL)
-src/modules/client/__tests__/client-masked-write-reject-f08.http.db-gated.integration.spec.ts
-# F09 R03 PR-6 (tercih 11): portal buro yuzeyi — izinli alan projeksiyonu, VIEWER yazim reddi, kapali/pasif portala mesaj reddi (409), mesaj metni dogrulamasi, mesaj+bildirim atomikligi ve kapatma yarisi (HTTP + gercek PostgreSQL).
-src/modules/portal/__tests__/portal-office-surface-pr6.http.db-gated.integration.spec.ts
-# F09 R03 PR-8 (22.12.2026): portal kimlik — pasif muvekkil okuma ani kapisi (giris, acik oturum, sifre sifirlama istek + tamamlama, FD portal okumasi) + ilk portal sifresi asgari 8 (DTO + servis); gercek HTTP + JWT + PostgreSQL, sentetik veri.
-src/modules/portal/__tests__/portal-inactive-client-identity.http.db-gated.integration.spec.ts
 # F09 R03 PR-4 (tercih 7 / 8): onay zinciri gorunurlugu — MANAGER onayci talep kimligi tasimadan ofis onayini tamamlar, zincir adimlari denetim kaydi yazar, eski gerekce korunur, 500 karakter siniri, zaman cizelgesi kisi sinifi, icerik talebinde onayci sayimi (HTTP + gercek PostgreSQL).
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-approval-chain-visibility.http.db-gated.integration.spec.ts
