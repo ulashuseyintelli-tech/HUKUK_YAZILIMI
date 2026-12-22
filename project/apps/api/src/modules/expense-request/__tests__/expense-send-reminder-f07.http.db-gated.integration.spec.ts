@@ -23,6 +23,7 @@ import { ExpenseNotificationService } from '../expense-notification.service';
 import { ExpenseGateService } from '../expense-gate.service';
 import { ExpenseViewService } from '../expense-view.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
+import { ClientSettlementReadService } from '../../client-settlement/client-settlement-read.service';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F07 R03 PR-3 send / reminder result requires disposable TEST_DATABASE_URL');
@@ -239,11 +240,15 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       expect((await row(id)).status).toBe('SENT');
     });
 
-    it.each(['OVERDUE', 'LAWYER_PAID'])('gönderim %s durumunu ezmez: e-posta gider, gönderim izi yazılır, durum aynı kalır', async status => {
-      const id = await makeExpense({ status }), before = attempts;
+    it.each(['OVERDUE', 'LAWYER_PAID'])('gönderim %s durumunu ezmez: e-posta gider, gönderim izi yazılır, durum aynı kalır; ilk gönderimin takip görevi yine açılır', async status => {
+      const id = await makeExpense({ status }), before = attempts, tasksBefore = await tasks();
       const sent = await firstSend(id);
       expect(sent.body).toMatchObject({ success: true, newlySent: true });
       expect(attempts - before).toBe(1);
+      // Durum korunması takip görevini düşürmez (durum korunmadan önce de bu taleplerde açılıyordu); tekrar çağrı ikinci görev açmaz.
+      expect(await tasks()).toBe(tasksBefore + 1);
+      expect((await send(id)).body).toMatchObject({ success: true, newlySent: false });
+      expect(await tasks()).toBe(tasksBefore + 1);
       const after = await row(id);
       expect(after.status).toBe(status);
       expect(after.sentAt).toBeInstanceOf(Date);
@@ -264,6 +269,36 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       const after = await row(id);
       expect([after.status, after.reminderCount, after.lastReminderAt]).toEqual(['PENDING', 0, null]);
       expect(await audits(id, 'REMINDER_SENT')).toHaveLength(0);
+    });
+
+    it('hiç gönderilmemiş talep: bekleyen hatırlatma onayı varken ikinci çağrı 409 alır; onay o çağrı sırasında verilse de e-posta çıkmaz', async () => {
+      const id = await makeExpense(), before = attempts;
+      const asked = await remind(id); expect([asked.status, asked.body.approvalRequired]).toEqual([201, true]);
+      const approvalsBefore = await approvals(id);
+      // Denetlenen sıra: onay, ilk gönderim denetiminden SONRA ve dağıtıcıdan ÖNCE (kalan hesabı sırasında) verilir.
+      const original = ClientSettlementReadService.prototype.computeExpenseRemaining;
+      const spy = jest.spyOn(ClientSettlementReadService.prototype, 'computeExpenseRemaining').mockImplementation(async function (this: ClientSettlementReadService, ...args: Parameters<typeof original>) {
+        await approve(asked.body.approvalRequestId);
+        return original.apply(this, args);
+      });
+      try {
+        const refused = await remind(id);
+        expect([refused.status, refused.body.code]).toEqual([409, 'EXPENSE_REMINDER_FIRST_SEND_REQUIRED']);
+      } finally { spy.mockRestore(); }
+      expect([attempts, await approvals(id)]).toEqual([before, approvalsBefore]);
+      expect(await reminderRows(id)).toHaveLength(0);
+      const after = await row(id);
+      expect([after.status, after.sentAt, after.reminderCount, after.lastReminderAt]).toEqual(['PENDING', null, 0, null]);
+      expect(await audits(id, 'REMINDER_SENT')).toHaveLength(0);
+    });
+
+    it('ilk gönderimi bekleyen onayda olan talep: hatırlatma 409 ile reddedilir, hatırlatma için ayrı onay açılmaz', async () => {
+      const id = await makeExpense(), before = attempts;
+      const asked = await send(id); expect(asked.body.approvalRequired).toBe(true);
+      const approvalsBefore = await approvals(id);
+      const refused = await remind(id);
+      expect([refused.status, refused.body.code]).toEqual([409, 'EXPENSE_REMINDER_FIRST_SEND_REQUIRED']);
+      expect([attempts, await approvals(id)]).toEqual([before, approvalsBefore]);
     });
 
     it('ilk gönderimi onaylanmış ama gönderilmemiş talep: hatırlatma 409 ile reddedilir, yeni onay açılmaz', async () => {
@@ -342,6 +377,7 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       const refused = await remind(id);
       expect(refused.status).toBe(201);
       expect(refused.body).toMatchObject({ success: false, status: 'EMAIL_NOT_SENT', reasonCode: 'PAYMENT_ACCOUNT_MISSING' });
+      expect(refused.body.message).toMatch(/^Hatırlatma gönderilmedi\. /);
       expect({ attempts, approvals: await approvals(id) }).toEqual(before);
       const failures = await audits(id, 'REMINDER_FAILED');
       expect(failures.map(a => (a.details as { outcome?: string }).outcome)).toEqual(['default-account-missing']);

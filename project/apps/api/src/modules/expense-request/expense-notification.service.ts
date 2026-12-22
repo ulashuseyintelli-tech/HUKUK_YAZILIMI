@@ -20,6 +20,7 @@ import {
   buildExpenseEmailNotResentOutcome,
   buildExpenseEmailNotSentResult,
   describeOpeningExpenseEmailFailure,
+  EXPENSE_EMAIL_UNCERTAIN_REASON_CODES,
   openingExpenseEmailReasonOfAuditDetails,
 } from './opening-expense-email-outcome';
 
@@ -484,7 +485,7 @@ export class ExpenseNotificationService {
           renderedSubject: `${emailData.caseFileNumber ?? ''} - Masraf Talebi`,
           renderedBody: `EXPENSE_REQUEST şablonu ile kanonik dispatcher üzerinden gönderildi (bildirim=${dispatch.notificationId ?? 'reconciled'})`,
         };
-        const moved = await tx.expenseRequest.updateMany({
+        let moved = await tx.expenseRequest.updateMany({
           // A provider response must never replace a payment/cancellation that committed meanwhile.
           // F07 R03 PR-3 (§3.7): OVERDUE ve LAWYER_PAID bilgisi de SENT ile ezilmez.
           where: { id: requestId, tenantId, status: { notIn: ['PAID', 'PARTIAL', 'RECEIVED', 'CANCELLED', ...EXPENSE_SEND_PRESERVED_STATUSES] } },
@@ -492,9 +493,10 @@ export class ExpenseNotificationService {
         });
         // Durumu korunan talepte yalnız gönderim izi yazılır; ödeme / iptal koşulu aynen geçerlidir. Talep satırı kilidi bu
         // işlemde tutulduğu için buraya yalnız OVERDUE / LAWYER_PAID (iz yazılır) ya da ödenmiş / iptal edilmiş (yazılmaz)
-        // talep ulaşır. Takip görevi koşulu değişmedi: yalnız talep bu çağrıda SENT durumuna geçtiyse açılır.
+        // talep ulaşır. `moved` gönderim izinin yazıldığı satır sayısını taşır: takip görevi, durum değişmeden önceki
+        // kuralla aynı taleplerde açılır (ilk kalıcı teslim + talep ödenmemiş / iptal edilmemiş; OVERDUE ve LAWYER_PAID dahil).
         if (moved.count === 0) {
-          await tx.expenseRequest.updateMany({
+          moved = await tx.expenseRequest.updateMany({
             where: { id: requestId, tenantId, status: { notIn: ['PAID', 'PARTIAL', 'RECEIVED', 'CANCELLED'] } },
             data: sendTrace,
           });
@@ -737,10 +739,11 @@ export class ExpenseNotificationService {
    *
    * Sıra: (1) gerçek ilk gönderim kanıtı, (2) kanonik kalan, (3) ilk gönderimin kalem / ödeme hesabı kapıları,
    * (4) dağıtıcı (3a iç onayı, alıcı çözümü ve taşıma dağıtıcıdadır), (5) sonuç yazımı.
-   * - Hiç gönderilmemiş talep: gönderim kanıtı yokken ONAYLANMIŞ bir gönderim onayı varsa 409
-   *   `EXPENSE_REMINDER_FIRST_SEND_REQUIRED` (dağıtıcı çağrılmaz, e-posta çıkmaz). Onay yokken mevcut 3a akışı korunur:
-   *   dağıtıcı yalnız iç onay ister (e-posta çıkmaz). Karar ile dağıtıcı arasında onay verilirse o tek çağrı korunmaz;
-   *   ilk çağrıda doğrudan ret ayrı karardır.
+   * - Hiç gönderilmemiş talep: gönderim kanıtı yokken bu talep için HERHANGİ bir gönderim onayı kaydı (bekleyen,
+   *   onaylanmış ya da sonuçlanmış) varsa 409 `EXPENSE_REMINDER_FIRST_SEND_REQUIRED` (dağıtıcı çağrılmaz, e-posta çıkmaz,
+   *   yeni onay açılmaz). Hiç onay kaydı yokken mevcut 3a akışı korunur: dağıtıcı yalnız iç onay ister (e-posta çıkmaz).
+   *   Böylece bekleyen onayın, karar ile dağıtıcı arasında onaylanması hatırlatma gönderemez. İlk çağrıda doğrudan ret
+   *   ayrı karardır.
    * - Kalan `computeExpenseRemaining` ile hesaplanır (toplam − ödenen − net mahsup − net iade); kalan yoksa 409
    *   `EXPENSE_REMINDER_NOTHING_DUE`. Gövdede kalan ve talebin para birimi yazılır. Metin sabittir; şablon, IBAN, yeni
    *   onay ya da sıklık kuralı EKLENMEZ (K1, K10).
@@ -770,11 +773,12 @@ export class ExpenseNotificationService {
     }
 
     if (!(await hasRecordedExpenseSend(this.prisma, tenantId, request))) {
-      const approvedSend = await this.prisma.officeApprovalRequest.findFirst({
-        where: { tenantId, actionCode: EXPENSE_SEND_ACTION, targetType: 'ExpenseRequest', targetRef: requestId, status: 'APPROVED' },
+      // Durum süzgeci YOK: bekleyen kayıt, karar ile dağıtıcı arasında onaylanabilir.
+      const sendApproval = await this.prisma.officeApprovalRequest.findFirst({
+        where: { tenantId, actionCode: EXPENSE_SEND_ACTION, targetType: 'ExpenseRequest', targetRef: requestId },
         select: { id: true },
       });
-      if (approvedSend) {
+      if (sendApproval) {
         throw new ConflictException({
           code: 'EXPENSE_REMINDER_FIRST_SEND_REQUIRED',
           message: 'Hatırlatma gönderilmedi. Bu masraf talebinin müvekkile gönderildiği kayıtlı değil; önce masraf e-postası gönderilmelidir.',
@@ -796,10 +800,15 @@ export class ExpenseNotificationService {
         data: { expenseRequestId: requestId, action: 'REMINDER_FAILED', details: { via: 'dispatcher', ...details }, userId },
       });
       this.logger.warn(`Masraf hatırlatması gönderilmedi (${String(details.reason ?? details.outcome)}) requestId=${requestId}`);
+      const notSent = buildExpenseEmailNotSentResult(describeOpeningExpenseEmailFailure(openingExpenseEmailReasonOfAuditDetails(details)));
       return {
         ...(notificationId ? { notificationId } : {}),
         ...(reason ? { reason } : {}),
-        ...buildExpenseEmailNotSentResult(describeOpeningExpenseEmailFailure(openingExpenseEmailReasonOfAuditDetails(details))),
+        ...notSent,
+        // Neden sözlüğü ilk gönderimindir ("masraf e-postası…"); kullanıcı ilk gönderimin başarısız olduğunu sanmasın.
+        // Belirsiz sonuçta "gönderilmedi" denmez (gönderilmiş olabilir).
+        message: `${(EXPENSE_EMAIL_UNCERTAIN_REASON_CODES as readonly string[]).includes(notSent.reasonCode)
+          ? 'Hatırlatmanın gönderildiği doğrulanamadı.' : 'Hatırlatma gönderilmedi.'} ${notSent.message}`,
       };
     };
 

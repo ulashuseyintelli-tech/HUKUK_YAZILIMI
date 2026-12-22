@@ -23,7 +23,7 @@ const dec = (value: number) => ({
 });
 
 function world(options: {
-  status?: string; currency?: string; total?: number; paid?: number; sendEvidence?: boolean; approvedApproval?: boolean;
+  status?: string; currency?: string; total?: number; paid?: number; sendEvidence?: boolean; approvedApproval?: boolean; pendingApproval?: boolean;
   dispatch?: Record<string, unknown>; notificationStatus?: string | null;
 } = {}) {
   const request = {
@@ -57,7 +57,10 @@ function world(options: {
       if (where.status === 'SENT' && typeof where.dedupeKey === 'object') return options.sendEvidence === false ? null : { id: 'first-send' };
       return options.notificationStatus === undefined || options.notificationStatus === null ? null : { status: options.notificationStatus, errorMessage: null };
     }) },
-    officeApprovalRequest: { findFirst: jest.fn(async () => (options.approvedApproval ? { id: 'approval-synthetic' } : null)) },
+    officeApprovalRequest: { findFirst: jest.fn(async ({ where }: any) => {
+      const status = options.approvedApproval ? 'APPROVED' : options.pendingApproval ? 'PENDING_APPROVAL' : null;
+      return status && (!where.status || where.status === status) ? { id: 'approval-synthetic' } : null;
+    }) },
     messageTemplate: { findFirst: jest.fn().mockResolvedValue({ id: 'template-synthetic' }) },
     clientOffset: { aggregate: jest.fn().mockResolvedValue(zero) },
     collectionDispositionExpenseApplication: { aggregate: jest.fn().mockResolvedValue(zero) },
@@ -109,8 +112,8 @@ describe('F07 R03 PR-3 — gönderim kaynak durumu korur', () => {
     ['PENDING', 'SENT', 1],
     ['SENT', 'SENT', 1],
     ['REMINDED', 'SENT', 1],
-    ['OVERDUE', 'OVERDUE', 0],
-    ['LAWYER_PAID', 'LAWYER_PAID', 0],
+    ['OVERDUE', 'OVERDUE', 1],
+    ['LAWYER_PAID', 'LAWYER_PAID', 1],
   ])('%s kaynağında gönderim sonrası durum %s; gönderim izi her durumda yazılır', async (source, expected, followUpTasks) => {
     const w = world({ status: source });
     await w.service.sendExpenseRequest(TENANT, REQ, USER);
@@ -118,7 +121,7 @@ describe('F07 R03 PR-3 — gönderim kaynak durumu korur', () => {
     expect(w.request.sentAt).toBeInstanceOf(Date);
     expect(w.request.notificationId).toBe('n-1');
     expect(w.audits.filter(a => a.action === 'EMAIL_SENT')).toHaveLength(1);
-    // Takip görevi koşulu değişmez: yalnız talep bu çağrıda SENT durumuna geçtiyse açılır.
+    // Takip görevi, durum korunmadan önceki kuralla aynı taleplerde açılır: ilk kalıcı teslim + ödenmemiş / iptal edilmemiş talep.
     expect(w.taskCreate).toHaveBeenCalledTimes(followUpTasks);
   });
 
@@ -167,6 +170,15 @@ describe('F07 R03 PR-3 (7.2b) — çözülemeyen şablon alanı eksik şablondan
 describe('F07 R03 PR-3 — hatırlatma: ilk gönderim kanıtı, kalan, para birimi, sayaç', () => {
   it('gönderim kanıtı yok + onaylanmış gönderim onayı var → 409; dağıtıcı çağrılmaz', async () => {
     const w = world({ sendEvidence: false, approvedApproval: true });
+    const error = await w.service.sendReminder(TENANT, REQ, USER).catch(e => e);
+    expect(error).toBeInstanceOf(ConflictException);
+    expect(error.getResponse()).toMatchObject({ code: 'EXPENSE_REMINDER_FIRST_SEND_REQUIRED' });
+    expect(w.dispatcher.dispatch).not.toHaveBeenCalled();
+    expect(w.audits).toHaveLength(0);
+  });
+
+  it('gönderim kanıtı yok + BEKLEYEN gönderim onayı var → 409; dağıtıcı çağrılmaz (bekleyen onay sonradan onaylanıp hatırlatma gönderemez)', async () => {
+    const w = world({ sendEvidence: false, pendingApproval: true });
     const error = await w.service.sendReminder(TENANT, REQ, USER).catch(e => e);
     expect(error).toBeInstanceOf(ConflictException);
     expect(error.getResponse()).toMatchObject({ code: 'EXPENSE_REMINDER_FIRST_SEND_REQUIRED' });
@@ -230,12 +242,14 @@ describe('F07 R03 PR-3 — hatırlatma: ilk gönderim kanıtı, kalan, para biri
   });
 
   it.each([
-    ['PENDING', 'DELIVERY_UNCERTAIN', false],
-    ['FAILED', 'DELIVERY_REJECTED', true],
-  ])('gönderilemeyen hatırlatma (bildirim satırı %s): neden %s, REMINDER_FAILED kaydı, sayaç artmaz', async (rowStatus, reasonCode, retryable) => {
+    ['PENDING', 'DELIVERY_UNCERTAIN', false, /^Hatırlatmanın gönderildiği doğrulanamadı\. /],
+    ['FAILED', 'DELIVERY_REJECTED', true, /^Hatırlatma gönderilmedi\. /],
+  ])('gönderilemeyen hatırlatma (bildirim satırı %s): neden %s, REMINDER_FAILED kaydı, sayaç artmaz; metin hatırlatmadan söz eder', async (rowStatus, reasonCode, retryable, opening) => {
     const w = world({ status: 'SENT', dispatch: { status: 'failed', error: 'ham metin' }, notificationStatus: rowStatus });
     const result: any = await w.service.sendReminder(TENANT, REQ, USER);
     expect(result).toMatchObject({ success: false, status: 'EMAIL_NOT_SENT', reasonCode, retryable });
+    expect(result.message).toMatch(opening);
+    expect(result.message).toContain(outcome.describeOpeningExpenseEmailFailure(reasonCode as never).message);
     expect([w.request.status, w.request.reminderCount]).toEqual(['SENT', 0]);
     expect(w.audits.map(a => a.action)).toEqual(['REMINDER_FAILED']);
     expect(w.audits[0].details).toMatchObject({ outcome: 'delivery-not-confirmed', reason: reasonCode });
