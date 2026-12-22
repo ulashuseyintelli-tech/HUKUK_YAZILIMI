@@ -252,6 +252,14 @@ describe('OWN-29-C OfficeApprovalDomainSyncService financial case close', () => 
     },
   });
 
+  it('FINAL-R01 A-10: yeniden denenen kapanışta geçmiş satırı gerçek deneme sayısını taşır', async () => {
+    const db = financialCloseTx();
+    await new OfficeApprovalDomainSyncService().syncAfterDecision(db as any, financialCloseReq({ retryCount: 2 }) as any);
+    expect(db.caseStatusHistory.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ approvalRequestId: 'financial-close-appr-1', approvalAttempt: 2 }),
+    });
+  });
+
   it('APPROVED FINANCIAL_CASE_CLOSE execution lock alir, CaseStatusService helper ile uygular ve SUCCEEDED isaretler', async () => {
     const svc = new OfficeApprovalDomainSyncService();
     const db = financialCloseTx();

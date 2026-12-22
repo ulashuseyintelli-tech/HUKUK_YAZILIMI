@@ -413,6 +413,7 @@ export class ClientController {
   }
 
   // Müvekkil sil
+  @UseGuards(F03ReadGuard) // kısıtlı profilde müvekkilin etkinlik alanı güncellenemez
   @Delete(':id')
   async remove(@Request() req: AuthRequest, @Param('id') id: string) {
     const tenantId = req.user.tenantId;

@@ -1,6 +1,7 @@
 import { Controller, Get, Post, Body, Param, UseGuards, Req } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
+import { F03ReadGuard } from '../../common/f03-read.guard';
 import { Request } from 'express';
 import { ClientIntakePromotionService } from './client-intake-promotion.service';
 import { PromoteSubmissionDto } from './dto/promote-submission.dto';
@@ -17,7 +18,7 @@ interface AuthRequest extends Request {
  */
 // F02-D-2 dilim 5 (owner ek talimatı 30.10.2026): VIEWER intake alanını kanonik kayda promote edemez (servis yalnız rütbe/eligibility sorar; AK-1a rol önce; 3 yazma). Kapalı kural OWN-13 §51 / AK-1a / B4-B6 `ViewerWriteDenyGuard`; okuma uçları DEĞİŞMEZ.
 @Controller()
-@UseGuards(AuthGuard('jwt'), ViewerWriteDenyGuard)
+@UseGuards(AuthGuard('jwt'), F03ReadGuard, ViewerWriteDenyGuard)
 export class ClientIntakePromotionController {
   constructor(private readonly service: ClientIntakePromotionService) {}
 

@@ -10,6 +10,7 @@ import { CanActivate, ExecutionContext, ForbiddenException, RequestMethod, Type 
 import { GUARDS_METADATA, METHOD_METADATA } from '@nestjs/common/constants';
 import { CaseStatusController } from '../modules/case-status/case-status.controller';
 import { CaseController } from '../modules/case/case.controller';
+import { ClientIntakePromotionController } from '../modules/client-intake-promotion/client-intake-promotion.controller';
 import { ClientController } from '../modules/client/client.controller';
 import { ExpenseRequestController } from '../modules/expense-request/expense-request.controller';
 import { F03ReadGuard } from './f03-read.guard';
@@ -17,7 +18,7 @@ import { F03ReadGuard } from './f03-read.guard';
 /**
  * FINAL-R01 K-1 / K-2 / K-3 — kısıtlı profilde salt okunur ilişkilere yazan uçlar 403 F03_READ_ONLY döner.
  *
- * Bağ, dekoratör metadatasından okunur ve GERÇEK koruma her yazma işleyicisi için çalıştırılır; böylece bu dört
+ * Bağ, dekoratör metadatasından okunur ve GERÇEK koruma her yazma işleyicisi için çalıştırılır; böylece bu beş
  * denetleyiciye korumasız yeni bir yazma ucu eklenirse test düşer. Asıl yazma sınırı veritabanı rolüdür; bu test yalnız
  * HTTP katmanını ölçer.
  */
@@ -49,6 +50,7 @@ describe('F03 kısıtlı profil — yazma uçlarının koruma bağı', () => {
     ['ExpenseRequestController', ExpenseRequestController, ['calculatePreview']],
     ['CaseController', CaseController, ['suggestCaseType']],
     ['CaseStatusController', CaseStatusController, []],
+    ['ClientIntakePromotionController', ClientIntakePromotionController, []],
   ] as const)('%s: işaretli hesap uçları dışında her yazma ucu F03_READ_ONLY', (_label, controller, previews) => {
     const rows = writeHandlers(controller as Type<unknown>);
     expect(names(rows, 'KORUMASIZ')).toEqual([]);
@@ -57,12 +59,12 @@ describe('F03 kısıtlı profil — yazma uçlarının koruma bağı', () => {
     expect(rows).toHaveLength(names(rows, 'IZINLI').length + names(rows, 'F03_READ_ONLY').length);
   });
 
-  it('ClientController: çalışma alanı gönderim / bağlantı / vekâlet dosyası uçları kapalı; müvekkil kartı yazımları açık kalır', () => {
+  it('ClientController: çalışma alanı gönderim / bağlantı / vekâlet dosyası uçları ve silme kapalı; müvekkil kartı yazımları açık kalır', () => {
     const rows = writeHandlers(ClientController as Type<unknown>);
     expect(names(rows, 'F03_READ_ONLY')).toEqual([
-      'createAndDeliverIntakeLink', 'createIntakeLink', 'sendDocumentRequest', 'sendPoaReminder', 'sendTemplateNotification', 'uploadPoaFile',
+      'createAndDeliverIntakeLink', 'createIntakeLink', 'remove', 'sendDocumentRequest', 'sendPoaReminder', 'sendTemplateNotification', 'uploadPoaFile',
     ]);
     expect(names(rows, 'IZINLI')).toEqual([]);
-    expect(names(rows, 'KORUMASIZ')).toEqual(['backfillContactFollowUp', 'create', 'remove', 'update']);
+    expect(names(rows, 'KORUMASIZ')).toEqual(['backfillContactFollowUp', 'create', 'update']);
   });
 });
