@@ -154,6 +154,83 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
       expect((await sharedRemaining()).toFixed(2)).toBe('800.00');
     });
 
+    // Nihai kapanış B02 (rutin kol): görev kuyruğu ve müvekkil talepleri listesi de ORTAK kalanı verir. Önceden bu iki uç
+    // "toplam − ödenen" yazıyor, mahsup ve iadeyle azalmış / kapanmış talebi tam borçlu gösteriyordu.
+    describe('görev kuyruğu ve müvekkil talepleri listesi de ortak kalanı verir (nihai kapanış B02)', () => {
+      const queueRow = async (id = w.expenseRequestId) => {
+        const res = await get('/pending-tasks');
+        expect(res.status).toBe(200);
+        return (res.body as Array<{ id: string; description: string; metadata: { totalAmount: number; paidAmount: number; remainingAmount: number } }>)
+          .find((row) => row.id === id);
+      };
+      const clientRow = async (id = w.expenseRequestId) => {
+        const res = await get(`/client/${w.clientId}/requests`);
+        expect(res.status).toBe(200);
+        return (res.body as Array<{ id: string; content: string; amount: number; status: string }>).find((row) => row.id === id);
+      };
+
+      it('300 mahsup + 200 iade: iki liste de 500,00 yazar ve tek talep okumasıyla aynıdır; mahsup ters kaydı kalanı 800,00 e geri açar', async () => {
+        const offset = await offsets.createOffset(w.tenantId, w.adminId, offsetDto(w, 300, 'b02-off') as never) as { offsetId: string };
+        await seedPostedReimbursement(db, w, 200);
+        expect((await sharedRemaining()).toFixed(2)).toBe('500.00');
+
+        const one = await single();
+        const queued = await queueRow();
+        expect(queued?.description).toBe('Toplam: 1.000,00 TL - Kalan: 500,00 TL');
+        expect(queued?.description).toBe(one.task.description);
+        expect(queued?.metadata).toMatchObject({ totalAmount: 1000, paidAmount: 0, remainingAmount: 500 });
+        const requested = await clientRow();
+        expect(requested?.content).toBe('Masraf Talebi - 1.000,00 TL (Kalan: 500,00 TL)');
+        expect(requested?.content).toBe(one.clientRequest.content);
+        expect(requested?.amount).toBe(1000);
+
+        await offsets.reverseOffset(w.tenantId, w.adminId, offset.offsetId, { reason: 'Sentetik mahsup ters kaydı', idempotencyKey: `b02-off-rev-${w.suffix}` } as never);
+        expect((await queueRow())?.metadata.remainingAmount).toBe(800);
+        expect((await clientRow())?.content).toBe('Masraf Talebi - 1.000,00 TL (Kalan: 800,00 TL)');
+      });
+
+      it('tam mahsupla kapanmış talep: listeler "Kalan: toplam" yazmaz; kalan 0,00 dır ve satır listede kalır (durum alanı değişmez)', async () => {
+        await offsets.createOffset(w.tenantId, w.adminId, offsetDto(w, 1000, 'b02-full') as never);
+        expect((await sharedRemaining()).toFixed(2)).toBe('0.00');
+
+        const queued = await queueRow();
+        expect(queued?.description).toBe('Toplam: 1.000,00 TL - Kalan: 0,00 TL');
+        expect(queued?.metadata).toMatchObject({ totalAmount: 1000, paidAmount: 0, remainingAmount: 0 });
+        const requested = await clientRow();
+        expect(requested).toMatchObject({ content: 'Masraf Talebi - 1.000,00 TL', amount: 1000, status: 'BEKLIYOR' });
+        expect((await db.expenseRequest.findUniqueOrThrow({ where: { id: w.expenseRequestId } })).status).toBe('SENT');
+      });
+
+      it('fazla uygulama: iki liste de sıfırın altına inmez', async () => {
+        await seedPostedReimbursement(db, w, 1200);
+        expect((await sharedRemaining()).toFixed(2)).toBe('-200.00');
+        expect((await queueRow())?.metadata.remainingAmount).toBe(0);
+        expect((await clientRow())?.content).toBe('Masraf Talebi - 1.000,00 TL');
+      });
+
+      it('karşı örnek: mahsup ve iadesi olmayan talepte çıktı eskisiyle aynıdır (dokunulmamış ve kısmi ödenmiş)', async () => {
+        expect((await queueRow())?.description).toBe('Toplam: 1.000,00 TL - Kalan: 1.000,00 TL');
+        expect((await clientRow())?.content).toBe('Masraf Talebi - 1.000,00 TL');
+
+        expect((await pay(400, `b02-pay-${w.suffix}`)).status).toBe(201);
+        const queued = await queueRow();
+        expect(queued?.description).toBe('Toplam: 1.000,00 TL - Kalan: 600,00 TL');
+        expect(queued?.metadata).toMatchObject({ totalAmount: 1000, paidAmount: 400, remainingAmount: 600 });
+        expect((await clientRow())?.content).toBe('Masraf Talebi - 1.000,00 TL (Kalan: 600,00 TL)');
+      });
+
+      it('başka büronun mahsubu ve iadesi bu büronun listelerindeki kalanı değiştirmez', async () => {
+        const foreign = await createRemainingWorld(db);
+        extraTenantRows.push(() => cleanupRemainingWorld(db, foreign));
+        await new ClientOffsetService(db, new AuditService(db), new ClientSettlementReadService(db))
+          .createOffset(foreign.tenantId, foreign.adminId, offsetDto(foreign, 700, 'b02-foreign') as never);
+
+        expect((await queueRow())?.metadata.remainingAmount).toBe(1000);
+        expect((await queueRow(foreign.expenseRequestId))).toBeUndefined();
+        expect((await clientRow(foreign.expenseRequestId))).toBeUndefined();
+      });
+    });
+
     it('fazla uygulama: kalan sıfırın altına inmez (0,00) ve inceleme gerektiği ayrıca bildirilir', async () => {
       await seedPostedReimbursement(db, w, 1200);
       expect((await sharedRemaining()).toFixed(2)).toBe('-200.00');

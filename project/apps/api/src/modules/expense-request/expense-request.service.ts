@@ -2221,11 +2221,17 @@ export class ExpenseRequestService {
     totalAmount: number,
     paymentId: string | null,
     currency: string,
-    // F07 R03 PR-1: ödeme işleminde kilit altında hesaplanan ortak kalan (mahsup ve iade düşülmüş). Yoksa eski hesap.
+    // F07 R03 PR-1: ödeme işleminde kilit altında hesaplanan ortak kalan (mahsup ve iade düşülmüş). Kısmi ödeme e-postasının
+    // "kalan" tutarı YALNIZ budur; verilmezse eski `toplam − ödenen` hesabına DÜŞÜLMEZ (nihai kapanış B02), e-posta gitmez.
     canonicalRemaining?: Prisma.Decimal | null,
   ): Promise<void> {
     if (newStatus !== 'PAID' && newStatus !== 'PARTIAL') return; // yalnız PAID/PARTIAL
     if (!paymentId) return;
+    if (newStatus === 'PARTIAL' && !canonicalRemaining) {
+      // Mahsup / iadeyi görmeyen bir "kalan" müvekkile yazılmaz. Ödeme kaydı commit edilmiştir ve değişmez.
+      this.logger.warn(`EXPENSE_PAYMENT_EMAIL_REMAINING_UNAVAILABLE: ödeme kaydı korundu; ortak kalan verilmediği için kısmi ödeme e-postası gönderilmedi (payment=${paymentId})`);
+      return;
+    }
     // Existing PAYMENT_RECEIVED/PARTIAL_PAYMENT_BALANCE system templates label amounts as TL.
     // A committed non-TRY payment must not trigger that incorrect financial statement.
     if (currency !== 'TRY') {
@@ -2258,7 +2264,7 @@ export class ExpenseRequestService {
       const templateCode = newStatus === 'PAID' ? 'PAYMENT_RECEIVED' : 'PARTIAL_PAYMENT_BALANCE';
       if (newStatus === 'PARTIAL') {
         tokens.paidAmount = paymentAmount.toFixed(2); // bu ödeme (m35-2)
-        tokens.remainingAmount = (canonicalRemaining ?? new Prisma.Decimal(totalAmount).minus(newPaidTotal)).toFixed(2);
+        tokens.remainingAmount = canonicalRemaining!.toFixed(2); // yukarıda zorunlu kılındı (eski hesap yedeği yok)
       }
 
       await this.dispatcher.dispatch(tenantId, userId, {

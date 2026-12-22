@@ -87,6 +87,12 @@ export interface ExpenseViewExtras {
   keyDigestByPaymentId: ReadonlyMap<string, string>;
 }
 
+/**
+ * Görev ve müvekkil talebi dönüştürücülerinin okuduğu tek ek bilgi: ortak kalan. Durum ayrıntısı taşımayan listeler
+ * (görev kuyruğu, müvekkil talepleri) yalnız bunu yükler (bkz. ExpenseViewService.loadRemainingOnly).
+ */
+export type ExpenseRemainingExtras = Pick<ExpenseViewExtras, 'remaining'>;
+
 /** GET /expense-requests/case-buckets yanıt satırı: dosyanın (aktörün kapsamındaki) BÜTÜN taleplerinin tekil durum kümesi. */
 export interface ExpenseCaseBucketRow {
   caseId: string;
@@ -135,12 +141,12 @@ export class ExpenseViewService {
   ) {}
 
   /** Kırpılmış ortak kalan (sayı); ek bilgi verilmediyse eski `toplam − ödenen`. */
-  private shownRemaining(totalAmount: number, paidAmount: number, extras?: ExpenseViewExtras): number {
+  private shownRemaining(totalAmount: number, paidAmount: number, extras?: ExpenseRemainingExtras): number {
     if (!extras) return totalAmount - paidAmount;
     return Prisma.Decimal.max(extras.remaining, ZERO).toDecimalPlaces(2).toNumber();
   }
 
-  expenseToTask(expense: any, extras?: ExpenseViewExtras): ExpenseTaskView {
+  expenseToTask(expense: any, extras?: ExpenseRemainingExtras): ExpenseTaskView {
     const totalAmount = Number(expense.totalAmount);
     const paidAmount = Number(expense.paidTotal || 0);
     const remainingAmount = this.shownRemaining(totalAmount, paidAmount, extras);
@@ -241,7 +247,7 @@ export class ExpenseViewService {
    * - ExpenseViewService.getThreeViewDataForCase() -> GET /expense-requests/case/:caseId/three-view (clientRequest)
    * - ExpenseViewService.getExpenseClientRequests() -> GET /expense-requests/client/:clientId/requests
    */
-  expenseToClientRequest(expense: any, extras?: ExpenseViewExtras): ExpenseClientRequestView {
+  expenseToClientRequest(expense: any, extras?: ExpenseRemainingExtras): ExpenseClientRequestView {
     const totalAmount = Number(expense.totalAmount);
     const paidAmount = Number(expense.paidTotal || 0);
     const money = (amount: number) => formatExpenseAmountText(amount, expense.currency);
@@ -360,6 +366,27 @@ export class ExpenseViewService {
     };
   }
 
+  /**
+   * Nihai kapanış B02 — görev kuyruğu ve müvekkil talepleri listesinin kalanı: üç görünüm ve finans kalemleriyle AYNI ortak
+   * hesap (`computeExpenseRemaining`: toplam − ödenen − net mahsup − net iade). Önceden bu iki liste `toplam − ödenen`
+   * yazıyor, mahsup ya da iadeyle azalmış / kapanmış talebi tam borçlu gösteriyordu. Bu listeler durum ayrıntısı (vade
+   * işareti, gönderim kanıtı, ödeme izi) taşımadığı için `loadStatusExtras`'ın diğer okumaları YAPILMAZ. SALT OKUMA; büro
+   * sınırı `tenantId` ile.
+   *
+   * Çağrıldığı yerler: getPendingExpenseTasks(), getExpenseClientRequests().
+   */
+  private async loadRemainingOnly(
+    tenantId: string,
+    expense: { id: string; totalAmount: Prisma.Decimal; paidTotal: Prisma.Decimal | null },
+  ): Promise<ExpenseRemainingExtras> {
+    const db = this.prisma;
+    const settlement = this.settlementRead ?? new ClientSettlementReadService(db);
+    const remaining = await settlement.computeExpenseRemaining(
+      db, tenantId, expense.id, new Prisma.Decimal(expense.totalAmount), new Prisma.Decimal(expense.paidTotal ?? 0),
+    );
+    return { remaining };
+  }
+
   async getThreeViewDataForCase(tenantId: string, caseId: string): Promise<ExpenseThreeViewData[]> {
     // F07 R03 PR-5: iptal edilmiş talep de döner (dosya ekranında "İptal" rozeti sayfa yenilendikten sonra da görünür).
     // İptal satırı görev görünümünde IPTAL, müvekkil talebi görünümünde IPTAL durumuyla gelir; tüketen ekran bunları
@@ -437,7 +464,7 @@ export class ExpenseViewService {
         where: { expenseRequestId: expense.id },
         orderBy: { paymentDate: 'desc' },
       });
-      results.push(this.expenseToTask({ ...expense, payments }));
+      results.push(this.expenseToTask({ ...expense, payments }, await this.loadRemainingOnly(tenantId, expense)));
     }
     return results.sort((a, b) => {
       if (a.metadata.gateType === 'BLOCKING' && b.metadata.gateType !== 'BLOCKING') return -1;
@@ -487,7 +514,7 @@ export class ExpenseViewService {
         where: { expenseRequestId: expense.id },
         orderBy: { paymentDate: 'desc' },
       });
-      results.push(this.expenseToClientRequest({ ...expense, payments }));
+      results.push(this.expenseToClientRequest({ ...expense, payments }, await this.loadRemainingOnly(tenantId, expense)));
     }
     return results;
   }

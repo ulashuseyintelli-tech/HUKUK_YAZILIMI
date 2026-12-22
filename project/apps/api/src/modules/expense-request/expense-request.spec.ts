@@ -1161,6 +1161,28 @@ describe('ExpenseRequestService - Property Tests', () => {
       );
     });
 
+    // Nihai kapanış B02: kısmi ödeme e-postasının "kalan" tutarı yalnız kilit altında hesaplanan ortak kalandır. Verilmezse
+    // eski `toplam − ödenen` hesabına düşülmez (mahsup / iadeyi görmeyen tutar müvekkile yazılmaz): e-posta gönderilmez.
+    it('kısmi ödeme e-postası: ortak kalan verilmezse eski hesapla tutar YAZILMAZ, e-posta gönderilmez; verilirse o tutar yazılır', async () => {
+      mockPrismaService.client.findFirst.mockResolvedValue({ name: 'Test Müvekkil' });
+      mockPrismaService.case.findFirst.mockResolvedValue({ fileNumber: '2024/1', executionFileNumber: '2024/99' });
+      const notify = (remaining?: Decimal | null) => (service as any).notifyPayment(
+        'tenant-1', 'user-1', 'client-1', 'case-1', 'PARTIAL', 400, 400, 1000, 'pay-x', 'TRY', remaining,
+      );
+
+      await notify(undefined);
+      await notify(null);
+      expect(mockDispatcher.dispatch).not.toHaveBeenCalled();
+
+      // Mahsup / iade düşülmüş ortak kalan (250,00), eski hesabın vereceği 600,00 DEĞİL.
+      await notify(new Decimal(250));
+      expect(mockDispatcher.dispatch).toHaveBeenCalledTimes(1);
+      expect(mockDispatcher.dispatch).toHaveBeenCalledWith('tenant-1', 'user-1', expect.objectContaining({
+        templateCode: 'PARTIAL_PAYMENT_BALANCE', refId: 'pay-x',
+        tokens: expect.objectContaining({ paidAmount: '400.00', remainingAmount: '250.00' }),
+      }));
+    });
+
     it('PAID → dispatcher PAYMENT_RECEIVED', async () => {
       const req = { ...mockExpenseRequest, totalAmount: new Decimal(1000), paidTotal: new Decimal(500), clientId: 'client-1', caseId: 'case-1' };
       mockPrismaService.expenseRequest.findFirst.mockResolvedValue(req);
