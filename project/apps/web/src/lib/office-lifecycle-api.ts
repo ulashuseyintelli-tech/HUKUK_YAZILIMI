@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { api } from "./api";
+import { isCalendarDay } from "./turkey-calendar";
 
 export function lawyerCreationReviewMessage(error: unknown): string | null {
   const failure = error as { status?: number; body?: { code?: string } } | null;
@@ -64,7 +65,7 @@ const inventory = z.object({
   receiptId: id.nullable(), accountActive: z.boolean().nullable(),
   restricted: z.array(z.string()).default([]),
 });
-function consistent({ items, counts }: z.infer<typeof inventory>) {
+function consistent({ items, counts }: Pick<z.infer<typeof inventory>, "items" | "counts">) {
   const transfers = items.filter(isTransferItem);
   return counts.total === items.length && counts.transfer === transfers.length &&
     counts.separate === items.filter(item => item.resolution === "SEPARATE").length &&
@@ -100,10 +101,76 @@ export async function freezeDeparture(card: CardRef) {
 }
 export async function transferDeparture(card: CardRef, command: TransferRequest, expected: number) {
   const { data } = await api.post<unknown>(path(card) + "/transfer", command);
+  return transferResult(data, expected);
+}
+function transferResult(data: unknown, expected: number) {
   return z.object({ transferred: count, unassigned: count, addedToCase: count, warnings: z.array(z.string()) })
     .refine(result => result.transferred === expected && expected > 0 &&
       result.unassigned + result.addedToCase <= expected).parse(data);
 }
 export async function completeDeparture(card: CardRef) {
   return done.parse((await api.post<unknown>(path(card) + "/complete", {})).data);
+}
+
+const day = z.string().refine(value => isCalendarDay(value) && !value.startsWith("0000"));
+const card = z.object({ cardType: z.enum(["LAWYER", "STAFF"]), cardId: id });
+const onLeave = z.object({ asOf: day, people: z.array(card) });
+const period = z.object({
+  id, startsAt: day, endsAt: day.nullable(), version: z.string().datetime(),
+  historyRestricted: z.boolean(), cancelled: z.boolean(), active: z.boolean(), substituteUserId: id.nullable(), substituteLabel: id.nullable(),
+  transfers: z.array(z.object({ at: z.string().datetime(), transferred: count, unassigned: count, addedToCase: count })),
+}).refine(p => !(p.cancelled && p.active) && (!p.endsAt || p.startsAt < p.endsAt));
+const absences = z.object({
+  asOf: day, canManage: z.boolean(), canReadHistory: z.boolean().optional(), periods: z.array(period),
+  candidates: z.array(card.extend({ label: id, userId: id.nullable() })),
+}).refine(data =>
+  new Set(data.periods.map(p => p.id)).size === data.periods.length &&
+  new Set(data.candidates.map(c => c.cardType + ":" + c.cardId)).size === data.candidates.length);
+const absenceWork = inventory.omit({ accountActive: true, receiptId: true }).extend({
+  periodVersion: z.string().datetime(),
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/), canAddToCase: z.boolean(), restricted: z.array(z.string()),
+}).refine(consistent);
+export type AbsencePeriod = z.infer<typeof period>;
+export type AbsenceDetails = z.infer<typeof absences>;
+export type AbsenceWork = z.infer<typeof absenceWork>;
+export type AbsenceInput = Pick<AbsencePeriod, "startsAt" | "endsAt" | "substituteUserId">;
+
+const periodsPath = (person: CardRef) => path(person) + "/absences";
+const periodPath = (person: CardRef, periodId: string) => periodsPath(person) + "/" + encodeURIComponent(periodId);
+
+// Kişi listesine tarih aralığı, vekil veya başka profil bilgisi taşınmaz.
+export async function readOnLeave() {
+  return onLeave.parse((await api.get<unknown>("/office-lifecycle/people/on-leave")).data);
+}
+
+export async function readAbsences(person: CardRef | null): Promise<AbsenceDetails> {
+  const endpoint = person ? periodsPath(person) : "/office-lifecycle/people/me/absences";
+  const result = absences.parse((await api.get<unknown>(endpoint)).data);
+  if (person && result.canManage) return result;
+  if (person && result.canReadHistory) return { ...result, candidates: [] };
+  return { asOf: result.asOf, canManage: false, candidates: [], periods: result.periods.map(p => ({ ...p, historyRestricted: false, transfers: [] })) };
+}
+
+export async function saveAbsence(person: CardRef, input: AbsenceInput, prior: AbsencePeriod | null) {
+  const { startsAt, endsAt, substituteUserId } = input;
+  const body = { startsAt, endsAt, substituteUserId };
+  const result = prior
+    ? await api.put<unknown>(periodPath(person, prior.id), { ...body, version: prior.version })
+    : await api.post<unknown>(periodsPath(person), body);
+  return z.object({ id: prior ? z.literal(prior.id) : id }).parse(result.data);
+}
+
+export async function cancelAbsence(person: CardRef, prior: AbsencePeriod) {
+  const result = await api.post<unknown>(periodPath(person, prior.id) + "/cancel", { version: prior.version });
+  return z.object({ id: z.literal(prior.id) }).parse(result.data);
+}
+
+export async function readAbsenceWork(person: CardRef, periodId: string) {
+  const result = await api.get<unknown>(periodPath(person, periodId) + "/open-work");
+  return absenceWork.parse(result.data);
+}
+
+export async function transferAbsenceWork(person: CardRef, periodId: string, command: TransferRequest, expected: number) {
+  const result = await api.post<unknown>(periodPath(person, periodId) + "/transfer", command);
+  return transferResult(result.data, expected);
 }

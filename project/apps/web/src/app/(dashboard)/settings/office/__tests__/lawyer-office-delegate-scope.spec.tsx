@@ -41,8 +41,10 @@ const OFFICE = {
   bankAccounts: [],
 };
 
-function primeReads(staff: unknown[] = []) {
+function primeReads(staff: unknown[] = [], flags?: () => Promise<unknown>) {
   mocked.get.mockImplementation((url: string) => {
+    if (url === '/office-lifecycle/people/on-leave') return flags?.() ?? Promise.resolve({ data: { asOf: '2026-12-22', people: [] } });
+    if (url.endsWith('/absences')) return Promise.resolve({ data: { asOf: '2026-12-22', periods: [], candidates: [], canManage: false } });
     const map: Record<string, unknown> = {
       '/office': { data: OFFICE },
       '/lawyers/default-permissions/status': { data: [] },
@@ -235,5 +237,78 @@ describe('Kişi listesinden ayrılış işlemi', () => {
       url === '/office-lifecycle/people/' + path + '/open-work')).toBe(true));
     expect(mocked.delete).not.toHaveBeenCalled();
     expect(mocked.post.mock.calls.filter(([url]) => String(url).includes('office-lifecycle'))).toEqual([]);
+  });
+});
+
+describe('Büro izinleri', () => {
+  function withLeave(read: () => Promise<unknown>) {
+    primeReads([{ id: 's1', firstName: 'AYLA', lastName: 'TEST', staffType: 'DIGER', isActive: true }], read);
+  }
+
+  it.each([
+    ['lawyers', 'LAWYER', 'l2', 'MERT YETKILI'],
+    ['staff', 'STAFF', 's1', 'AYLA TEST'],
+  ])('%s özetinde ve ayrıntıda yalnız izinli etiketi, doğru kartta açık istek', async (section, type, id, label) => {
+    search = new URLSearchParams('section=' + section);
+    withLeave(async () => ({ data: { asOf: '2026-12-22', people: [
+      { cardType: type, cardId: id, startsAt: '2026-10-01', substituteLabel: 'OZEL' },
+    ] } }));
+    render(<OfficeSettingsPage />);
+    await waitFor(() => expect(screen.getAllByText('İzinli')).toHaveLength(2));
+    expect(document.body).not.toHaveTextContent(/2026-10-01|OZEL/);
+    expect(mocked.get.mock.calls.filter(([url]) => String(url).endsWith('/absences'))).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: label + ' için izin işlemleri' }));
+    await waitFor(() => expect(mocked.get).toHaveBeenCalledWith('/office-lifecycle/people/' + type + '/' + id + '/absences'));
+    expect(mocked.post).not.toHaveBeenCalledWith(expect.stringContaining('/absences'), expect.anything());
+  });
+
+  it.each([401, 403])('açık yönetim penceresinde genel erişim kaybı veriyi kaldırır (%s)', async status => {
+    search = new URLSearchParams('section=staff');
+    const action = vi.fn().mockResolvedValueOnce({ data: { asOf: '2026-12-22', people: [{ cardType: 'STAFF', cardId: 's1' }] } })
+      .mockRejectedValue({ status });
+    withLeave(action);
+    render(<OfficeSettingsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'AYLA TEST için izin işlemleri' }));
+    expect(await screen.findByRole('dialog', { name: 'İzin yönetimi' })).toBeTruthy();
+    fireEvent.focus(window);
+    await waitFor(() => expect(action).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'İzin yönetimi' })).toBeNull());
+    expect(screen.queryByText('İzinli')).toBeNull();
+  });
+
+  it.each([401, 403])('oturum kaybı kişisel bilgileri temizler, F01 reddi kişisel okumayı korur (%s)', async status => {
+    search = new URLSearchParams('');
+    const action = vi.fn().mockResolvedValueOnce({ data: { asOf: '2026-12-22', people: [] } })
+      .mockRejectedValue({ status });
+    withLeave(action);
+    render(<OfficeSettingsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'İzinlerim' }));
+    expect(await screen.findByRole('dialog', { name: 'İzinlerim' })).toBeTruthy();
+    fireEvent.focus(window);
+    await waitFor(() => expect(action).toHaveBeenCalledTimes(2));
+    await screen.findByText(/İzin durumlarını görme yetkiniz yok|Oturumunuz sona erdi/);
+    expect(!!screen.queryByRole('dialog', { name: 'İzinlerim' })).toBe(status === 403);
+  });
+
+  it('genel izin listesi 403 iken yalnız kendi dönemlerini okuyabilir', async () => {
+    search = new URLSearchParams('');
+    withLeave(async () => { throw { status: 403 }; });
+    render(<OfficeSettingsPage />);
+    await screen.findByText(/İzin durumlarını görme yetkiniz yok/);
+    fireEvent.click(screen.getByRole('button', { name: 'İzinlerim' }));
+    await waitFor(() => expect(mocked.get).toHaveBeenCalledWith('/office-lifecycle/people/me/absences'));
+    expect(screen.queryByRole('button', { name: 'İzin ekle' })).toBeNull();
+  });
+
+  it('teknik hatayı boş liste saymaz, yenileme yalnız işaretleri okur', async () => {
+    search = new URLSearchParams('');
+    const action = vi.fn().mockRejectedValueOnce({ status: 503 }).mockResolvedValue({ data: { asOf: '2026-12-22', people: [] } });
+    withLeave(action);
+    render(<OfficeSettingsPage />);
+    await screen.findByText(/İzin durumları yüklenemedi/);
+    fireEvent.click(screen.getByRole('button', { name: 'İzin durumlarını yenile' }));
+    await waitFor(() => expect(screen.queryByText(/İzin durumları yüklenemedi/)).toBeNull());
+    expect(action).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('İzinli')).toBeNull();
   });
 });

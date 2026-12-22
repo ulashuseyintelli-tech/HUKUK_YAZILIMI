@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { Building2, Users, Plus, Pencil, Trash2, Check, X, Star, CreditCard, Loader2, Mail, MessageSquare, GripVertical, Clock, ChevronRight, RefreshCw } from "lucide-react";
 import { api } from "@/lib/api";
-import type { DepartureCard } from "@/lib/office-lifecycle-api";
+import { AbsenceDialog } from "./absence-dialog";
 import { DepartureDialog } from "./departure-dialog";
 import { sanitizeLawyerIbanPayload } from "@/lib/lawyer-iban-payload";
 import { buildBankAccountCreatePayload, buildBankAccountUpdatePayload } from "@/lib/bank-account-payload";
@@ -13,7 +13,7 @@ import { ActionError } from "@/components/ui/action-error";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { runMutation, runRefreshOnly } from "@/lib/mutation-outcome";
 import { LawyerReactivation } from "./lawyer-reactivation";
-import { lawyerCreationReviewMessage } from "@/lib/office-lifecycle-api";
+import { lawyerCreationReviewMessage, readOnLeave, type DepartureCard } from "@/lib/office-lifecycle-api";
 import { classifyLawyerDeactivationFailure } from "@/lib/lawyer-deactivation";
 import {
   classifyStaffReactivationFailure,
@@ -182,6 +182,44 @@ export default function OfficeSettingsPage() {
   );
 }
 
+function useLeaveBadges() {
+  const revision = useRef(0);
+  const [state, setState] = useState<ReadState>("loading");
+  const [asOf, setAsOf] = useState("");
+  const [expired, setExpired] = useState(false);
+  const [cards, setCards] = useState<Set<string>>(new Set());
+  const refresh = useCallback(async () => {
+    const request = ++revision.current;
+    setState("loading");
+    try {
+      const { people, asOf } = await readOnLeave();
+      if (revision.current !== request) return;
+      setAsOf(asOf);
+      setExpired(false);
+      setCards(new Set(people.map(p => p.cardType + ":" + p.cardId)));
+      setState("ready");
+    } catch (error) {
+      if (revision.current !== request) return;
+      setCards(new Set());
+      const status = (error as { status?: number })?.status;
+      if (status === 401 || status === 403) setExpired(status === 401);
+      setState(status === 401 || status === 403 ? "denied" : "error");
+    }
+  }, []);
+  useEffect(() => {
+    void refresh();
+    window.addEventListener("focus", refresh);
+    return () => {
+      ++revision.current;
+      window.removeEventListener("focus", refresh);
+    };
+  }, [refresh]);
+  const badge = (type: DepartureCard["cardType"], id: string) => state === "ready" && cards.has(type + ":" + id)
+    ? <span className="inline-flex shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-950">İzinli</span>
+    : null;
+  return { badge, state, refresh, asOf, expired };
+}
+
 function OfficeSettingsInner() {
   const [office, setOffice] = useState<Office | null>(null);
   const [loading, setLoading] = useState(true);
@@ -254,6 +292,11 @@ function OfficeSettingsInner() {
   const [editingBank, setEditingBank] = useState<BankAccount | null>(null);
   const [editingStaff, setEditingStaff] = useState<StaffMember | null>(null);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
+  const leave = useLeaveBadges();
+  const [absence, setAbsence] = useState<DepartureCard | "mine" | null>(null);
+  useEffect(() => {
+    if (leave.expired || (leave.state === "denied" && absence && absence !== "mine")) setAbsence(null);
+  }, [leave.expired, leave.state, absence]);
   const [departure, setDeparture] = useState<DepartureCard | null>(null);
   // PR-S: kimliksiz benzer-isim review (personel) — { candidates, data(yeniden POST için form) }
   const [staffSimilar, setStaffSimilar] = useState<{ candidates: { id: string; name: string }[]; data: any } | null>(null);
@@ -1150,14 +1193,27 @@ function OfficeSettingsInner() {
       <div className="flex-1 min-h-0 overflow-auto">
         <div className="w-full max-w-[1500px] mx-auto flex flex-col gap-4 py-0.5">
           {/* Header — dashboard ile aynı sol hizada */}
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Building2 className="h-5 w-5 text-primary" />
               <h1 className="text-lg font-bold">Büro Ayarları</h1>
       <ActionError message={loadError} />
             </div>
+            <button type="button" disabled={leave.expired} onClick={() => setAbsence("mine")}
+              className="rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50">
+              İzinlerim
+            </button>
             {saved && <span className="text-green-600 text-xs flex items-center gap-1"><Check className="h-3 w-3" />Kaydedildi</span>}
           </div>
+          {leave.state === "ready" && <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
+            <span>İzin durumları · {leave.asOf.split("-").reverse().join(".")}</span>
+            <button type="button" onClick={() => void leave.refresh()} className="underline underline-offset-2">İzin durumlarını yenile</button>
+          </div>}
+          {leave.state === "denied" && <p role="status" className="text-xs text-stone-600">{leave.expired ? "Oturumunuz sona erdi." : "İzin durumlarını görme yetkiniz yok."}</p>}
+          {leave.state === "error" && <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-amber-900">
+            <span>İzin durumları yüklenemedi.</span>
+            <button type="button" onClick={() => void leave.refresh()} className="underline underline-offset-2">İzin durumlarını yenile</button>
+          </div>}
           <div className="flex gap-4">
             {/* Büro & Banka — mavi/kurumsal */}
             <div className="flex-1 min-w-0 bg-blue-50/30 border border-slate-200 border-t-[3px] border-t-blue-500 rounded-2xl p-4 shadow-sm">
@@ -1264,6 +1320,7 @@ function OfficeSettingsInner() {
                   {readState.office === "ready" && lawyers.map((l) => { const rl = lawyerRankLabel(l); return (
                     <button key={l.id} onClick={() => { setEditingLawyer(l); setShowLawyerModal(true); }} className="w-full text-left flex items-center gap-2 px-4 py-2 border-b border-stone-100 hover:bg-indigo-50/40 transition">
                       <span className="text-[13px] font-medium text-gray-900 truncate flex-1">{(l as any).title || "Av."} {l.name} {l.surname}</span>
+                      {leave.badge("LAWYER", l.id)}
                       <span className={`text-[11px] font-medium rounded-full px-2 py-0.5 ${roleBadgeClass(rl)}`}>{rl}</span>
                     </button>
                   ); })}
@@ -1284,6 +1341,7 @@ function OfficeSettingsInner() {
                   {readState.staff === "ready" && staffList.map((s) => { const rl = getStaffTypeLabel(s.staffType); return (
                     <button key={s.id} onClick={() => { setEditingStaff(s); setShowStaffModal(true); }} className="w-full text-left flex items-center gap-2 px-4 py-2 border-b border-stone-100 hover:bg-indigo-50/40 transition">
                       <span className="text-[13px] font-medium text-gray-900 truncate flex-1">{s.firstName} {s.lastName}</span>
+                      {leave.badge("STAFF", s.id)}
                       <span className={`text-[11px] font-medium rounded-full px-2 py-0.5 ${roleBadgeClass(rl)}`}>{rl}</span>
                     </button>
                   ); })}
@@ -1584,6 +1642,14 @@ function OfficeSettingsInner() {
                       <div className="min-w-0">
                         <p className="text-[13px] font-semibold text-gray-900 truncate">{(lawyer as any).displayName || `${(lawyer as any).title || "Av."} ${lawyer.name} ${lawyer.surname}`}</p>
                         <p className="text-[11px] text-gray-500 truncate">{lawyer.barNumber || "-"} • <span className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium ${roleBadgeClass(lawyerRankLabel(lawyer))}`}>{lawyerRankLabel(lawyer)}</span>{lawyerPermissionStatuses?.get(lawyer.id) ? <> • <LawyerDefaultPermissionsBadge status={lawyerPermissionStatuses.get(lawyer.id)} /></> : null}</p>
+                        {leave.badge("LAWYER", lawyer.id)}
+                        <button type="button"
+                          className="mr-3 inline-flex items-center text-[11px] font-medium text-indigo-700 hover:underline disabled:opacity-40"
+                          disabled={leave.expired || leave.state === "denied" || staleLockedIds.includes("lawyer:" + lawyer.id) || deactivatingLawyerIds.includes(lawyer.id)}
+                          aria-label={[lawyer.name, lawyer.surname].join(" ") + cardSuffix("LAWYER", lawyer.id, [lawyer.name, lawyer.surname].join(" "), lawyer.barNumber) + " için izin işlemleri"}
+                          onClick={() => setAbsence({ cardType: "LAWYER", cardId: lawyer.id, label: [lawyer.name, lawyer.surname].join(" ") + cardSuffix("LAWYER", lawyer.id, [lawyer.name, lawyer.surname].join(" "), lawyer.barNumber) })}>
+                          İzin işlemleri <ChevronRight aria-hidden="true" className="h-3 w-3" />
+                        </button>
                         <button type="button"
                           className="inline-flex items-center text-[11px] font-medium text-stone-600 hover:underline disabled:opacity-40"
                           disabled={staleLockedIds.includes("lawyer:" + lawyer.id) || deactivatingLawyerIds.includes(lawyer.id)}
@@ -1688,6 +1754,14 @@ function OfficeSettingsInner() {
                       <div className="min-w-0">
                         <p className="text-[13px] font-semibold text-gray-900 truncate">{staff.firstName} {staff.lastName}</p>
                         <p className="text-[11px] text-gray-500 truncate"><span className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium ${getStaffTypeColor(staff.staffType)}`}>{getStaffTypeLabel(staff.staffType)}</span></p>
+                        {leave.badge("STAFF", staff.id)}
+                        <button type="button"
+                          className="mr-3 inline-flex items-center text-[11px] font-medium text-indigo-700 hover:underline disabled:opacity-40"
+                          disabled={leave.expired || leave.state === "denied" || staleLockedIds.includes("staff:" + staff.id)}
+                          aria-label={[staff.firstName, staff.lastName].join(" ") + cardSuffix("STAFF", staff.id, [staff.firstName, staff.lastName].join(" ")) + " için izin işlemleri"}
+                          onClick={() => setAbsence({ cardType: "STAFF", cardId: staff.id, label: [staff.firstName, staff.lastName].join(" ") + cardSuffix("STAFF", staff.id, [staff.firstName, staff.lastName].join(" ")) })}>
+                          İzin işlemleri <ChevronRight aria-hidden="true" className="h-3 w-3" />
+                        </button>
                         <button type="button"
                           className="inline-flex items-center text-[11px] font-medium text-stone-600 hover:underline disabled:opacity-40"
                           disabled={staleLockedIds.includes("staff:" + staff.id)}
@@ -2020,6 +2094,14 @@ function OfficeSettingsInner() {
       )}
 
       {/* Modals */}
+      {absence && !leave.expired && (absence === "mine" || leave.state !== "denied") && (
+        <AbsenceDialog
+          key={absence === "mine" ? "mine" : absence.cardType + ":" + absence.cardId}
+          person={absence === "mine" ? null : absence}
+          onClose={() => setAbsence(null)}
+          onChanged={leave.refresh}
+        />
+      )}
       {departure && (
         <DepartureDialog
           key={departure.cardType + ":" + departure.cardId}
