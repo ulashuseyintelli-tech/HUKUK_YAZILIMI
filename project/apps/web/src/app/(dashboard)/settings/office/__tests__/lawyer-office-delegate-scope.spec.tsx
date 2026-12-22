@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, cleanup, within } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, cleanup, within, act } from '@testing-library/react';
 import OfficeSettingsPage from '../page';
 import { api } from '@/lib/api';
 
@@ -94,11 +94,16 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await new Promise((r) => setTimeout(r, 0));
+  // Son beklemeden sonra kalan React işi (oturum kaybında penceresi kapanan sayfanın son çizimi) act içinde
+  // tamamlanır; yavaş koşucuda aksi halde yanlış "act" uyarısı düşüyordu. Test gövdesindeki hatalar yine yakalanır.
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
   const errs = consoleErrors;
   cleanup();
   vi.restoreAllMocks();
-  expect(errs).toHaveLength(0);
+  // console.error / act uyarısı PASS SAYILMAZ (içerik görünür olsun diye metinle karşılaştırılır).
+  expect(errs.map((e) => `${String(e[0]).slice(0, 120)} | ${String(e[1] ?? '')}`)).toEqual([]);
 });
 
 describe('Büro yönetim ve onay yetkisi (delege) — ad ve görünür kapsam', () => {
