@@ -60,6 +60,9 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
   const offset = (amount: number, key: string) => settle(offsets.createOffset(w.tenantId, w.adminId, offsetDto(w, amount, key) as never));
   const post = (dispositionId: string) => settle(posting.post(w.tenantId, dispositionId, { userId: w.adminId }));
   const footprint = () => remainingFootprint(observer, w);
+  const offsetAudits = () => observer.auditLog.findMany({
+    where: { tenantId: w.tenantId, action: 'CLIENT_OFFSET_CREATED' }, select: { entityId: true, metadata: true }, orderBy: { id: 'asc' },
+  });
   const remaining = async () => {
     const row = await observer.expenseRequest.findUniqueOrThrow({ where: { id: w.expenseRequestId } });
     return (await new ClientSettlementReadService(observer as never).computeExpenseRemaining(observer as never, w.tenantId, row.id, row.totalAmount, row.paidTotal)).toFixed(2);
@@ -98,17 +101,18 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
     }) as never);
     return state;
   }
-  /** `holder` bağlantısının bir başka bağlantıyı GERÇEKTEN beklettiğini doğrular (bekleme yoksa hata). */
-  async function waitBlockedBy(holderPid: number): Promise<void> {
+  /** `holder` bağlantısının en az `atLeast` başka bağlantıyı GERÇEKTEN beklettiğini doğrular (bekleme yoksa hata). */
+  async function waitBlockedBy(holderPid: number, atLeast = 1): Promise<void> {
     const deadline = Date.now() + 2_500;
     while (Date.now() < deadline) {
-      const rows = await observer.$queryRaw<Array<{ blocked: boolean }>>`SELECT EXISTS (
-        SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND ${holderPid} = ANY(pg_blocking_pids(pid))
-      ) AS blocked`;
-      if (rows[0]?.blocked) return;
+      const rows = await observer.$queryRaw<Array<{ blocked: number }>>`SELECT count(*)::int AS blocked
+        FROM pg_stat_activity WHERE datname = current_database() AND ${holderPid} = ANY(pg_blocking_pids(pid))`;
+      if (Number(rows[0]?.blocked ?? 0) >= atLeast) return;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    throw new Error('İkinci komut birincinin kilidinde BEKLEMEDİ (ortak kilit paylaşılmıyor)');
+    throw new Error(atLeast === 1
+      ? 'İkinci komut birincinin kilidinde BEKLEMEDİ (ortak kilit paylaşılmıyor)'
+      : `Beklenen ${atLeast} komut birincinin kilidinde BEKLEMEDİ (ortak kilit paylaşılmıyor)`);
   }
   async function reachedOrSettled(state: { reached: Promise<void> }, work: Promise<{ ok: boolean; error?: unknown }>) {
     await Promise.race([state.reached, work.then((r) => { throw new Error(`Bariyere ulaşmadan sonuçlandı: ${status(r)} ${code(r) ?? ''} ${(r.error as Error)?.message ?? ''}`); })]);
@@ -291,9 +295,6 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
   });
 
   describe('nihai kapanış B01 — mahsup, masraf ayağını ortak kilit altında yeniden okur', () => {
-    const offsetAudits = () => observer.auditLog.findMany({
-      where: { tenantId: w.tenantId, action: 'CLIENT_OFFSET_CREATED' }, select: { entityId: true, metadata: true }, orderBy: { id: 'asc' },
-    });
     const reverse = (offsetId: string, key: string) => settle(offsets.reverseOffset(
       w.tenantId, w.adminId, offsetId, { reason: 'Sentetik mahsup ters kaydı', idempotencyKey: `${key}-${w.suffix}` } as never,
     ));
@@ -368,6 +369,8 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
       expect(await remaining()).toBe('0.00');
     });
 
+    // Sıra bekçisi (düzeltmeden bağımsız geçer): bu sırada kararı ÖDEME tarafı verir, mahsup oluşturma yarışa girmez.
+    // Mahsup ters kaydının da aynı ortak kilidi tuttuğunu ve ödemenin onun commit'ini beklediğini sabitler.
     it('önce mahsup ters kaydı (kilit altında, yazmak üzere), sonra tam ödeme: ödeme bekler ve ters kayıtla açılan kalana göre kabul edilir', async () => {
       const offsetId = offsetIdOf(await offset(1000, 'b01-reversal-first-apply'));
       const state = holdAfter(offsets, 'writeClientOffsetJournal');
@@ -378,28 +381,116 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
       expect(await remaining()).toBe('0.00');
     });
 
-    it('dövizli talep (USD): mahsup USD kilidinde bekler; önce iptal edilen talebe yazılmaz, önce tam ödenen talepte reddedilir', async () => {
-      for (const first of ['iptal', 'ödeme'] as const) {
-        await cleanupRemainingWorld(observer, w);
-        w = await createRemainingWorld(observer, { currency: 'USD' });
-        const acting = expenseService(a);
-        const state = holdAfter(acting, 'findLockedRequest');
-        const [done, applied] = await race(
-          state, first === 'iptal' ? cancel(acting) : pay(acting, 1000), () => offset(1000, `b01-usd-${first === 'iptal' ? 'cancel' : 'pay'}`),
-        );
-        expect([first, status(done), status(applied)]).toEqual([first, 'OK', 400]);
-        const after = await footprint();
-        expect([first, after.offsets, after.status]).toEqual([first, [], first === 'iptal' ? 'CANCELLED' : 'PAID']);
-        expect(await offsetAudits()).toEqual([]);
-        if (first === 'ödeme') {
-          expect(code(applied)).toBe('OFFSET_EXCEEDS_AVAILABLE');
-          expect(await remaining()).toBe('0.00');
-          // Para birimi karışmaz: USD talebe TRY mahsup isteği reddedilir, satır oluşmaz.
-          const cross = await settle(offsets.createOffset(w.tenantId, w.adminId, { ...offsetDto(w, 1, 'b01-usd-cross'), currency: 'TRY' } as never));
-          expect([status(cross), String((cross as { error?: Error }).error?.message ?? ''), (await footprint()).offsets])
-            .toEqual([400, expect.stringContaining('Cross-currency'), []]);
-        }
+    // Dövizli talep: iki sıra AYRI test olarak koşar (biri kırılırsa öbürü yine ölçülür).
+    it.each(['iptal', 'ödeme'] as const)('dövizli talep (USD) — önce %s: mahsup USD kilidinde bekler ve talebe yazılmaz', async (first) => {
+      await cleanupRemainingWorld(observer, w);
+      w = await createRemainingWorld(observer, { currency: 'USD' });
+      const acting = expenseService(a);
+      const state = holdAfter(acting, 'findLockedRequest');
+      const [done, applied] = await race(
+        state, first === 'iptal' ? cancel(acting) : pay(acting, 1000), () => offset(1000, `b01-usd-${first === 'iptal' ? 'cancel' : 'pay'}`),
+      );
+      expect([status(done), status(applied)]).toEqual(['OK', 400]);
+      const after = await footprint();
+      expect([after.offsets, after.status]).toEqual([[], first === 'iptal' ? 'CANCELLED' : 'PAID']);
+      expect(await offsetAudits()).toEqual([]);
+      if (first === 'ödeme') {
+        expect(code(applied)).toBe('OFFSET_EXCEEDS_AVAILABLE');
+        expect(await remaining()).toBe('0.00');
       }
+    });
+
+    it('dövizli talep (USD) — rakipsiz mahsup USD olarak yazılır (satır, yevmiye, denetim kaydı); TRY mahsup isteği reddedilir', async () => {
+      await cleanupRemainingWorld(observer, w);
+      w = await createRemainingWorld(observer, { currency: 'USD' });
+      // Para birimi karışmaz: USD talebe TRY mahsup isteği reddedilir, satır oluşmaz.
+      const cross = await settle(offsets.createOffset(w.tenantId, w.adminId, { ...offsetDto(w, 1, 'b01-usd-cross'), currency: 'TRY' } as never));
+      expect([status(cross), String((cross as { error?: Error }).error?.message ?? ''), (await footprint()).offsets])
+        .toEqual([400, expect.stringContaining('Cross-currency'), []]);
+
+      const journalsBefore = (await footprint()).journals;
+      const offsetId = offsetIdOf(await offset(400, 'b01-usd-positive'));
+      const row = await observer.clientOffset.findUniqueOrThrow({ where: { id: offsetId } });
+      expect([row.kind, row.currency, row.amount.toFixed(2)]).toEqual(['APPLY', 'USD', '400.00']);
+      const after = await footprint();
+      expect([after.offsets, after.journals - journalsBefore, after.paidTotal]).toEqual([['APPLY:400.00'], 1, '0.00']);
+      const journalCurrencies = await observer.accountingJournalEntry.findMany({ where: { tenantId: w.tenantId }, select: { currency: true } });
+      expect([...new Set(journalCurrencies.map((entry) => entry.currency))]).toEqual(['USD']);
+      const audits = await offsetAudits();
+      expect(audits.map((entry) => entry.entityId)).toEqual([offsetId]);
+      expect(audits[0].metadata).toMatchObject({ amount: '400', currency: 'USD', expenseRequestId: w.expenseRequestId });
+      expect(await remaining()).toBe('600.00');
+    });
+
+    it('ödeme (700) kilit altındayken mahsup (400) ve iade (400) birlikte bekler: hangisi önce uyanırsa uyansın ikisi de ödemeden sonraki kalana (300) göre reddedilir', async () => {
+      const dispositionId = await seedApprovedReimbursement(observer, w, 400);
+      const journalsBefore = (await footprint()).journals;
+      const paying = expenseService(a);
+      const state = holdAfter(paying, 'findLockedRequest');
+      const first = pay(paying, 700);
+      let second: ReturnType<typeof offset> | undefined;
+      let third: ReturnType<typeof post> | undefined;
+      try {
+        await reachedOrSettled(state, first);
+        second = offset(400, 'b01-ordered-three');
+        third = post(dispositionId);
+        await waitBlockedBy(state.pid, 2);
+      } finally {
+        state.release();
+      }
+      const [paid, applied, posted] = await Promise.all([first, second!, third!]);
+      expect([paid, applied, posted].map(lockFailure)).toEqual([null, null, null]);
+      expect([status(paid), status(applied), code(applied), status(posted), code(posted)])
+        .toEqual(['OK', 400, 'OFFSET_EXCEEDS_AVAILABLE', 400, 'EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING']);
+      const after = await footprint();
+      // Yalnız ödemenin izi vardır: reddedilen mahsup ve iade satır, fiş ya da denetim kaydı üretmez.
+      expect([after.payments, after.offsets, after.applications, after.paidTotal, after.status, after.paymentJournals, after.journals - journalsBefore])
+        .toEqual([['700.00'], [], [], '700.00', 'PARTIAL', 1, 1]);
+      expect(await offsetAudits()).toEqual([]);
+      expect((await observer.collectionDisposition.findUniqueOrThrow({ where: { id: dispositionId } })).status).toBe('DISTRIBUTION_APPROVED');
+      expect(await remaining()).toBe('300.00');
+    });
+
+    // Ortak kilit altındaki okuma, kilidi bırakan işlemin commit'ini görmek zorundadır; bu READ COMMITTED'a bağlıdır.
+    // Mahsup işlemleri yalıtım düzeyini açıkça sabitler: bağlantının varsayılanı REPEATABLE READ olsa da davranış aynıdır.
+    // Varsayılan yalnız BU testin bağlantısında, bağlantı parametresiyle değişir (veritabanı / rol ayarına dokunulmaz).
+    describe('bağlantının varsayılan yalıtımından bağımsızdır (varsayılanı REPEATABLE READ olan bağlantı)', () => {
+      let rr: PrismaService;
+      let rrOffsets: ClientOffsetService;
+      beforeAll(async () => {
+        const options = `options=-c%20default_transaction_isolation%3Drepeatable%5C%20read`;
+        rr = new PrismaService({ datasources: { db: { url: `${url}${String(url).includes('?') ? '&' : '?'}${options}` } } });
+        await rr.$connect();
+      });
+      beforeEach(() => { rrOffsets = new ClientOffsetService(rr, new AuditService(rr), new ClientSettlementReadService(rr)); });
+      afterAll(async () => { await rr?.$disconnect(); });
+      const defaultIsolation = async () =>
+        (await rr.$queryRaw<Array<{ level: string }>>`SELECT current_setting('default_transaction_isolation') AS level`)[0].level;
+
+      it('önce tam ödeme (kilit altında), sonra mahsup: mahsup yine güncel kalanı okur ve reddedilir', async () => {
+        expect(await defaultIsolation()).toBe('repeatable read'); // ön koşul: sınama boş değil
+        const paying = expenseService(a);
+        const state = holdAfter(paying, 'findLockedRequest');
+        const [paid, applied] = await race(state, pay(paying, 1000),
+          () => settle(rrOffsets.createOffset(w.tenantId, w.adminId, offsetDto(w, 1000, 'b01-rr-pay-first') as never)));
+        expect([status(paid), status(applied), code(applied)]).toEqual(['OK', 400, 'OFFSET_EXCEEDS_AVAILABLE']);
+        const after = await footprint();
+        expect([after.offsets, after.payments, after.status, after.paidTotal]).toEqual([[], ['1000.00'], 'PAID', '1000.00']);
+        expect(await offsetAudits()).toEqual([]);
+        expect(await remaining()).toBe('0.00');
+      });
+
+      it('önce mahsup ters kaydı (kilit altında, yazmak üzere), sonra aynı mahsubun ikinci ters kaydı: ikincisi birincinin commit\'ini görür ve iş kuralıyla reddedilir (409)', async () => {
+        expect(await defaultIsolation()).toBe('repeatable read');
+        const offsetId = offsetIdOf(await offset(1000, 'b01-rr-reversal-apply'));
+        const state = holdAfter(offsets, 'writeClientOffsetJournal');
+        const [first, second] = await race(state, reverse(offsetId, 'b01-rr-reversal-first'), () => settle(rrOffsets.reverseOffset(
+          w.tenantId, w.adminId, offsetId, { reason: 'Sentetik ikinci mahsup ters kaydı', idempotencyKey: `b01-rr-reversal-second-${w.suffix}` } as never,
+        )));
+        expect([status(first), status(second), code(second)]).toEqual(['OK', 409, 'OFFSET_ALREADY_REVERSED']);
+        expect([...(await footprint()).offsets].sort()).toEqual(['APPLY:1000.00', 'REVERSAL:1000.00']);
+        expect(await remaining()).toBe('1000.00');
+      });
     });
   });
 
@@ -416,27 +507,30 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
     }
   });
 
-  // Nihai kapanış B01 — üç komut birlikte kalanı AŞARSA: hangisi önce kilidi alırsa alsın kalan sıfırın altına inmez,
-  // kabul edilenlerin toplamı kalanı aşmaz, en az biri iş kuralıyla reddedilir (kilit hatasıyla değil).
-  it('ödeme + mahsup + iade aynı anda (toplamı kalanı AŞAR): kalan sıfırın altına inmez, kabul edilenlerin toplamı 1.000,00 TRY\'yi aşmaz', async () => {
+  // Genel değişmez (sıra KURULMAZ; tek başına B01 kanıtı DEĞİLDİR — sıralı kanıtlar yukarıdaki bariyerli testlerdir):
+  // üç komut birlikte kalanı aşarsa, hangisi önce kilidi alırsa alsın tam olarak biri kendi iş kuralı koduyla reddedilir
+  // (kilit hatasıyla değil), kabul edilenlerin toplamı kalanı aşmaz ve reddedilen komut iz bırakmaz.
+  it('ödeme + mahsup + iade aynı anda (toplamı kalanı AŞAR): tam olarak biri kendi iş kuralıyla reddedilir, kalan sıfırın altına inmez', async () => {
     for (let round = 0; round < 4; round += 1) {
       if (round > 0) { await cleanupRemainingWorld(observer, w); w = await createRemainingWorld(observer); }
       const dispositionId = await seedApprovedReimbursement(observer, w, 400);
       const results = await Promise.all([pay(expenseService(a), 500), offset(400, `b01-over-three-${round}`), post(dispositionId)]);
       expect(results.map(lockFailure)).toEqual([null, null, null]);
+      // 500 + 400 + 400 = 1.300 > 1.000 ve her ikili toplam ≤ 1.000: üç sıranın hepsinde TAM OLARAK bir komut reddedilir.
+      expect(results.filter((result) => !result.ok)).toHaveLength(1);
+      const [paid, applied, posted] = results;
+      // Reddedilen komut KENDİ iş kuralı reddini verir (başka bir 4xx "ret" sayılmaz).
+      if (!paid.ok) expect([status(paid), String((paid.error as Error).message)]).toEqual([400, expect.stringContaining('Ödeme tutarı kalan tutarı aşıyor')]);
+      if (!applied.ok) expect([status(applied), code(applied)]).toEqual([400, 'OFFSET_EXCEEDS_AVAILABLE']);
+      if (!posted.ok) expect([status(posted), code(posted)]).toEqual([400, 'EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING']);
       const after = await footprint();
-      const applied = (rows: string[]) => rows.filter((row) => row.startsWith('APPLY:')).reduce((sum, row) => sum + Number(row.slice(6)), 0);
-      const accepted = Number(after.paidTotal) + applied(after.offsets) + applied(after.applications);
-      expect(accepted).toBeLessThanOrEqual(1000);
-      expect(Number(await remaining())).toBeGreaterThanOrEqual(0);
-      expect(Number(await remaining())).toBe(1000 - accepted);
-      // 500 + 400 + 400 = 1.300 > 1.000: üçü birden kabul edilemez; reddedilen her komut 4xx iş kuralı reddidir.
-      const rejected = results.filter((result) => !result.ok);
-      expect(rejected.length).toBeGreaterThanOrEqual(1);
-      for (const result of rejected) expect([400, 409]).toContain(status(result));
-      // Kabul edilen her komutun izi vardır, reddedilenin yoktur (yarım yazım yok).
-      expect([after.payments.length, after.offsets.length, after.applications.length])
-        .toEqual([results[0].ok ? 1 : 0, results[1].ok ? 1 : 0, results[2].ok ? 1 : 0]);
+      // Kabul edilen her komutun izi vardır, reddedilenin yoktur (yarım yazım yok): satır, ödeme fişi, mahsup denetim kaydı.
+      expect([after.payments, after.offsets, after.applications]).toEqual([
+        paid.ok ? ['500.00'] : [], applied.ok ? ['APPLY:400.00'] : [], posted.ok ? ['APPLY:400.00'] : [],
+      ]);
+      expect([after.paymentJournals, (await offsetAudits()).length]).toEqual([paid.ok ? 1 : 0, applied.ok ? 1 : 0]);
+      // Kalan, veritabanındaki satırlardan (ortak hesap) okunur: reddedilen komuta göre 100,00 ya da 200,00.
+      expect(await remaining()).toBe(paid.ok ? '100.00' : '200.00');
     }
   });
 });

@@ -7,9 +7,9 @@ import { Currency, Prisma, PrismaClient } from '@prisma/client';
  * Bütün kayıtlar sentetiktir ve rastgele bir büro kimliği altında kurulur; `cleanup` yalnız o büroları siler.
  * Kurulan düzen:
  *  - yönetici: ADMIN hesabı + PARTNER avukat kartı (mahsup ve dağıtım kaydı yetkisi için gereken kapasite),
- *  - müvekkil + dosya + alacaklı ilişkisi + TRY avans hesabı,
+ *  - müvekkil + dosya + alacaklı ilişkisi + avans hesabı (dünyanın para biriminde; varsayılan TRY),
  *  - müvekkile ödenecek tutar (kayda geçmiş dağıtımın `CLIENT_PAYABLE` satırı) — gerçek mahsup komutunun kaynağı,
- *  - 1.000,00 TRY masraf talebi (dağıtım için onaylı).
+ *  - 1.000,00 tutarında masraf talebi (dünyanın para biriminde; varsayılan TRY; dağıtım için onaylı).
  * Mahsup satırları testlerde GERÇEK `ClientOffsetService` ile yazılır; iade uygulaması ya gerçek
  * `DispositionPostingService.post` ile (bkz. `seedApprovedReimbursement`) ya da ölçülen katman ödeme / iptal komutu
  * olduğunda doğrudan satırla (bkz. `seedPostedReimbursement`) kurulur.

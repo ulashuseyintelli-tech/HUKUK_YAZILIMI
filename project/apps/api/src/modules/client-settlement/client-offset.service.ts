@@ -342,6 +342,10 @@ export class ClientOffsetService {
     // kilit altında yeniden okunur.
     await this.validateLegs(this.prisma, tenantId, dto);
 
+    // Yalıtım düzeyi AÇIKÇA READ COMMITTED: ortak kilit altındaki yeniden okuma, kilidi bırakan işlemin commit'ini görmek
+    // zorundadır. REPEATABLE READ'de anlık görüntü işlemin ilk sorgusunda (kilit beklemesinden ÖNCE) alınır ve kilit
+    // altındaki okuma bayat kalır. Bağlantının / veritabanının varsayılanına bırakılmaz; ödeme ve iptal de aynı düzeyi
+    // sabitler (ExpenseRequestService.recordPayment / cancel).
     const created = await this.prisma.$transaction(async (tx) => {
       // B4+B10: yetkili kontrol (kilit + VIEWER reddi + office-admin) tx başında, ilk yazmadan ÖNCE.
       await lockAndAssertExecutionRole(tx, actorUserId);
@@ -430,7 +434,7 @@ export class ClientOffsetService {
       });
 
       return { created: true as const, offsetId: offset.id };
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
     return created;
   }
@@ -470,6 +474,9 @@ export class ClientOffsetService {
       });
     }
 
+    // Yalıtım düzeyi AÇIKÇA READ COMMITTED (createOffset ile aynı gerekçe): kilit altındaki çift ters kayıt denetimi,
+    // kilidi bırakan işlemin commit'ini görmek zorundadır; bayat anlık görüntüyle istek iş kuralı reddi (409) yerine
+    // veritabanı tekillik hatasıyla düşerdi.
     const created = await this.prisma.$transaction(async (tx) => {
       // B4+B10: yetkili kontrol (kilit + VIEWER reddi + office-admin) tx başında, ilk yazmadan ÖNCE.
       await lockAndAssertExecutionRole(tx, actorUserId);
@@ -558,7 +565,7 @@ export class ClientOffsetService {
       });
 
       return { created: true as const, offsetId: reversal.id, reversesOffsetId: original.id };
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
     return created;
   }

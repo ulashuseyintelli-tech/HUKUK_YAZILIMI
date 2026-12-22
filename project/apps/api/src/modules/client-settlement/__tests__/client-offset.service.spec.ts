@@ -563,6 +563,22 @@ describe('CBND-5 (H2) createOffset/reverseOffset — payout lock disiplini', () 
     expect(db.clientOffset.create).not.toHaveBeenCalled();
   });
 
+  // Nihai kapanış B01: kilit altındaki okuma kilidi bırakan işlemin commit'ini görmelidir; bu READ COMMITTED'a bağlıdır
+  // ve bağlantının varsayılanına bırakılmaz (gerçek veritabanı kanıtı: expense-payment-remaining-race testleri).
+  it('createOffset ve reverseOffset işlemleri yalıtım düzeyini READ COMMITTED olarak sabitler', async () => {
+    const created = makeDb();
+    await svc(created).service.createOffset('t1', 'u1', CREATE({ amount: '400' }));
+    expect(created.$transaction).toHaveBeenCalledTimes(1);
+    expect((created.$transaction as jest.Mock).mock.calls[0][1]).toEqual({ isolationLevel: 'ReadCommitted' });
+
+    const reversed = makeDb();
+    reversed.clientOffset.findFirst.mockResolvedValueOnce(APPLY_ROW()).mockResolvedValueOnce(null);
+    reversed.clientOffset.create.mockResolvedValue({ id: 'rev-new', createdAt: REVERSAL_CREATED_AT });
+    await svc(reversed).service.reverseOffset('t1', 'u1', 'off-1', REVERSE());
+    expect(reversed.$transaction).toHaveBeenCalledTimes(1);
+    expect((reversed.$transaction as jest.Mock).mock.calls[0][1]).toEqual({ isolationLevel: 'ReadCommitted' });
+  });
+
   it('reverseOffset: İKİ kilit alınır — client-offset sonra payout (original.payableCaseId/payableCaseClientId ile)', async () => {
     const db = makeDb();
     db.clientOffset.findFirst.mockResolvedValueOnce(APPLY_ROW()).mockResolvedValueOnce(null);
