@@ -24,6 +24,7 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS,
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
   CLIENT_FINANCIAL_DISCLOSURE_CANCEL_REASON_MAX_LENGTH,
+  CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH,
   CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES,
   CLIENT_FINANCIAL_DISCLOSURE_CANCELLED_AUDIT_ACTION,
   CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_RELEASED_AUDIT_ACTION,
@@ -549,7 +550,8 @@ export class ClientFinancialDisclosurePublicationService {
         if (sendingCorrection?.status === ClientFinancialDisclosureStatus.SEND_PENDING) {
           throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION');
         }
-        if (reason.length === 0) {
+        // F09 R03 PR-4 (tercih 7): geri alma gerekçesi müvekkile gösterilir; üst sınır burada da uygulanır.
+        if (reason.length === 0 || reason.length > CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH) {
           throw new ClientFinancialDisclosurePublicationError(
             'DISCLOSURE_PUBLICATION_STATUS_INVALID',
           );
@@ -569,6 +571,8 @@ export class ClientFinancialDisclosurePublicationService {
           },
         });
         this.assertSingleTransition(moved.count);
+        // F09 R03 PR-4: geri alma gerekçesi denetim kaydına yazılır; sürümde daha önce bir düzeltme gerekçesi varsa
+        // (bu satırda eziliyor) eski değer de aynı kayıtta korunur. `version` güncellemeden ÖNCE, kilit altında okundu.
         // F09 R03 PR-3: gönderimi başarısız kalmış düzeltme AYNI işlemde bağdan çözülür (iptaldeki bağ kaldırma ile
         // aynı desen; iz denetim kaydında `releasedCorrectionVersionId`). Ebeveyni REVERSED olan bağlı düzeltme hiçbir
         // kapıdan geçemezdi (`assertPublishablePayload`); bağsız sürüm olarak kanıtı kesin ret ise ve mühür / alıcı /
@@ -581,7 +585,7 @@ export class ClientFinancialDisclosurePublicationService {
         await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.REVERSED, {
           provider: this.dispatcher.providerName,
           ...(sendingCorrection ? { releasedCorrectionVersionId: sendingCorrection.id } : {}),
-        }, { actorType: 'USER', userId: input.actorUserId });
+        }, { actorType: 'USER', userId: input.actorUserId }, this.reasonChange(version.correctionReason, reason));
 
         return this.result(
           version,
@@ -947,6 +951,12 @@ export class ClientFinancialDisclosurePublicationService {
       });
       this.assertSingleTransition(moved.count);
       if (version.supersedesVersionId) {
+        // F09 R03 PR-4: önceki sürümün gerekçesi aşağıda bu düzeltmenin gerekçesiyle EZİLİR; eski değer ezilmeden
+        // önce (kiracı süzgeciyle) okunur ve SUPERSEDED denetim kaydında korunur.
+        const replaced = await tx.clientFinancialDisclosureVersion.findFirst({
+          where: { id: version.supersedesVersionId, tenantId: version.tenantId, disclosureId: version.disclosureId },
+          select: { correctionReason: true },
+        });
         const previous = await tx.clientFinancialDisclosureVersion.updateMany({
           where: { id: version.supersedesVersionId, tenantId: version.tenantId, disclosureId: version.disclosureId,
             status: ClientFinancialDisclosureStatus.PUBLISHED, supersededAt: null },
@@ -960,7 +970,8 @@ export class ClientFinancialDisclosurePublicationService {
         this.assertSingleTransition(current.count);
         const old = await this.loadVersion(tx, version.tenantId, version.supersedesVersionId);
         await this.writeAudit(tx, old, CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SUPERSEDED,
-          { provider: this.dispatcher.providerName, supersedingVersion: version.version }, { actorType: 'USER', userId: input.actorUserId });
+          { provider: this.dispatcher.providerName, supersedingVersion: version.version }, { actorType: 'USER', userId: input.actorUserId },
+          this.reasonChange(replaced?.correctionReason ?? null, version.correctionReason));
       } else {
         await this.advanceCurrentPointerPastClosedVersion(tx, version);
       }
@@ -1035,6 +1046,7 @@ export class ClientFinancialDisclosurePublicationService {
     action: string,
     metadata: Record<string, string | number | boolean>,
     actor: { actorType: 'SYSTEM' } | { actorType: 'USER'; userId: string },
+    values: { oldValues?: Record<string, string>; newValues?: Record<string, string> } = {},
   ): Promise<void> {
     if (actor.actorType === 'USER' && (typeof actor.userId !== 'string' || actor.userId.trim().length === 0)) {
       throw new ClientFinancialDisclosurePublicationAuthorizationError('DISCLOSURE_PUBLICATION_NOT_ELIGIBLE');
@@ -1054,8 +1066,26 @@ export class ClientFinancialDisclosurePublicationService {
           version: version.version,
           ...metadata,
         } as unknown as Prisma.InputJsonValue,
+        ...(values.oldValues ? { oldValues: values.oldValues } : {}),
+        ...(values.newValues ? { newValues: values.newValues } : {}),
       },
     });
+  }
+
+  /**
+   * F09 R03 PR-4 — müvekkile gösterilen gerekçenin (`correctionReason`) değişimi için denetim değerleri. Eski değer
+   * yalnız GERÇEKTEN eziliyorsa (dolu ve farklı) yazılır; yeni değer boşsa hiçbir şey yazılmaz. Bu sütunlar ofis
+   * yüzeylerine çıkmaz (zaman çizelgesi sorgusu onları okumaz; projeksiyon koruması da yasaklar).
+   */
+  private reasonChange(
+    previous: string | null,
+    next: string | null,
+  ): { oldValues?: Record<string, string>; newValues?: Record<string, string> } {
+    if (typeof next !== 'string' || next.length === 0) return {};
+    return {
+      ...(typeof previous === 'string' && previous.length > 0 && previous !== next ? { oldValues: { correctionReason: previous } } : {}),
+      newValues: { correctionReason: next },
+    };
   }
 
   private result(

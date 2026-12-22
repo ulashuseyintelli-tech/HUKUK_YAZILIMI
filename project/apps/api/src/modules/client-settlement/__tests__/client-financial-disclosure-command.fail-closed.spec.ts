@@ -133,6 +133,8 @@ describe('CODEX-CLIENT-X2-B06 — Financial Disclosure fail-closed boundary', ()
       caseClientId: 'case-client-a',
       collectionDispositionId: 'disposition-a',
       sendIdempotencyKey: 'client-financial-disclosure:disposition-a',
+      // F09 R03 PR-4: hazırlayan kişi yalnız denetim kaydı için iletilir; kapsam alanları yine sunucuda türetilir.
+      actorUserId: 'actor-a',
     });
   });
 

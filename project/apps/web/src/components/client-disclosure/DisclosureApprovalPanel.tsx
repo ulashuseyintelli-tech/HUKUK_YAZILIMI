@@ -9,10 +9,9 @@ import {
   clientFinancialDisclosureApi,
   type OfficeDisclosureActionCapabilities,
 } from '@/lib/api/client-financial-disclosure';
-import { officeApprovalApi } from '@/lib/api/office-approval';
 
-const DISCLOSURE_APPROVAL_ACTION = 'CLIENT_FINANCIAL_DISCLOSURE_APPROVE';
-const DISCLOSURE_APPROVAL_TARGET = 'ClientFinancialDisclosureVersion';
+/** F09 R03 PR-4 (tercih 8): talep edenden ayrı İKİ onaycı gerekir (ofis onayı + içerik onayı). */
+const INDEPENDENT_APPROVER_THRESHOLD = 2;
 
 type ApprovalAction =
   | { readonly kind: 'request-office' }
@@ -88,19 +87,10 @@ export function DisclosureApprovalPanel({
           return clientFinancialDisclosureApi.requestOfficeApproval(action.versionId);
         case 'reconcile-consumed':
           return clientFinancialDisclosureApi.reconcileConsumedOfficeApproval(action.versionId);
-        case 'complete-office': {
-          // Inbox yalnız eligible approver'a, kendi talepleri hariç, tenant-scoped kayıt döndürür.
-          // ID komut bağlama girdisidir; UI'a render edilmez ve disclosure projection'ına eklenmez.
-          const inbox = await officeApprovalApi.getInbox('PENDING_APPROVAL');
-          const request = inbox.find(
-            (entry) =>
-              entry.actionCode === DISCLOSURE_APPROVAL_ACTION &&
-              entry.targetType === DISCLOSURE_APPROVAL_TARGET &&
-              entry.targetRef === action.versionId,
-          );
-          if (!request) throw new Error('Disclosure approval binding unavailable');
-          return clientFinancialDisclosureApi.completeOfficeApproval(action.versionId, request.id);
-        }
+        case 'complete-office':
+          // F09 R03 PR-4: genel Onay Kutusu sorgulanmaz. Kutu FD talebini yalnız bazı onaycılara gösterir (MANAGER'a
+          // göstermez); bekleyen talebi sunucu sürümün kendi kaydından çözer. Talep kimliği ekrana hiç gelmez.
+          return clientFinancialDisclosureApi.completeOfficeApproval(action.versionId);
         case 'request-content':
           return clientFinancialDisclosureApi.requestContentApproval(
             action.versionId,
@@ -121,19 +111,31 @@ export function DisclosureApprovalPanel({
         if (action.kind === 'publish' && (!_result || typeof _result !== 'object' || !('status' in _result) || _result.status !== 'PUBLISHED')) {
           setError({ contextKey: action.contextKey, text: 'Bildirim yayımlanmadı; gönderim durumu denetim panelinden kontrol edilmelidir.' });
         } else {
-          const noApprover = action.kind === 'request-office' &&
-            !!_result && typeof _result === 'object' &&
-            'status' in _result && _result.status === 'OFFICE_APPROVAL_PENDING' &&
-            'independentApproverCount' in _result && _result.independentApproverCount === 0;
+          // F09 R03 PR-4 (tercih 8): sayım ofis onayı VE içerik onayı talebinin sonucunda döner. Eşiğin (2) altındaysa
+          // sonuç bunu açıkça söyler. Yalnız bilgidir: talep oluşmuştur, kural sunucuda aynen uygulanır.
+          const expectedStatus = action.kind === 'request-office' ? 'OFFICE_APPROVAL_PENDING'
+            : action.kind === 'request-content' ? 'CONTENT_APPROVAL_PENDING' : null;
+          const count = expectedStatus !== null && !!_result && typeof _result === 'object' &&
+            'status' in _result && _result.status === expectedStatus &&
+            'independentApproverCount' in _result && typeof _result.independentApproverCount === 'number'
+            ? _result.independentApproverCount : null;
+          const belowThreshold = count !== null && count < INDEPENDENT_APPROVER_THRESHOLD;
           setNotice({
             contextKey: action.contextKey,
-            text: noApprover ? (
+            text: !belowThreshold ? successMessage[action.kind] : count === 0 ? (
               <>
                 {successMessage[action.kind]}{' '}
-                <span className="font-medium text-amber-800">Uygun bağımsız onaycı yok</span>{' '}
-                <a className="underline" href="/office-approvals?view=mine">Taleplerim</a>
+                <span className="font-medium text-amber-800">Uygun bağımsız onaycı yok</span>
+                {action.kind === 'request-office' ? <>{' '}<a className="underline" href="/office-approvals?view=mine">Taleplerim</a></> : null}
               </>
-            ) : successMessage[action.kind],
+            ) : (
+              <>
+                {successMessage[action.kind]}{' '}
+                <span className="font-medium text-amber-800">
+                  Yalnız bir bağımsız onaycı var; ofis onayı ve içerik onayı için iki ayrı onaycı gerekir.
+                </span>
+              </>
+            ),
           });
         }
         if (action.kind === 'request-content') setSelection({ contextKey: action.contextKey, email: '' });

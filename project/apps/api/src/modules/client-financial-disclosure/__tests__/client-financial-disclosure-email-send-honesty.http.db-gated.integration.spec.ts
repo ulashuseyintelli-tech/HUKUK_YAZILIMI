@@ -19,6 +19,7 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG,
   CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG,
 } from '../client-financial-disclosure-activation';
+import { CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS } from '../client-financial-disclosure-publication.contract';
 import { PrismaService } from '../../../prisma/prisma.service';
 
 /**
@@ -58,6 +59,11 @@ describeDb('F09 R03 PR-2 — e-posta metni ve gönderim dürüstlüğü (HTTP + 
   const SENT = 'CLIENT_FINANCIAL_DISCLOSURE_SENT';
   const SEND_FAILED = 'CLIENT_FINANCIAL_DISCLOSURE_SEND_FAILED';
   const PUBLISHED = 'CLIENT_FINANCIAL_DISCLOSURE_PUBLISHED';
+
+  // F09 R03 PR-4: onay zinciri adımları (talep / onay) artık kendi denetim kayıtlarını yazar. Bu dosyanın sınadığı
+  // gönderim / yayın kayıtları, zincir kayıtları ayıklanarak eskisiyle AYNI beklentiyle karşılaştırılır.
+  const CHAIN_ACTIONS: readonly string[] = Object.values(CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS);
+  const withoutChain = <T extends { action: string }>(rows: readonly T[]): T[] => rows.filter((row) => !CHAIN_ACTIONS.includes(row.action));
 
   const providerCalls: Array<{ to: string; subject: string; text: string }> = [];
   /** Sağlayıcı çağrısı SÜRERKEN bir kez çalışır (başka bir kullanıcının o anda yaptığı değişikliğin benzetimi). */
@@ -567,7 +573,7 @@ describeDb('F09 R03 PR-2 — e-posta metni ve gönderim dürüstlüğü (HTTP + 
       expect(claimed.version.sendRequestedAt).toBeInstanceOf(Date);
       expect(claimed.version.providerMessageId).toBeNull();
       expect(claimed.version.providerAcceptedAt).toBeNull();
-      expect(claimed.audits).toHaveLength(0);
+      expect(withoutChain(claimed.audits)).toHaveLength(0);
       await detail(ctx.http, id).expect(200).expect((r) => expect(r.body.delivery.state).toBe('RECONCILIATION_REQUIRED'));
       await post(ctx.http, id, 'publish', uP1).expect(409)
         .expect((r) => expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_SEND_ALREADY_CLAIMED'));
