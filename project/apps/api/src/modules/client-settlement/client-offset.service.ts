@@ -17,7 +17,7 @@ import { CreateClientOffsetDto, ReverseClientOffsetDto, PreviewClientOffsetDto }
 import { clientOffsetLockKey } from './expense-remaining-lock';
 import { payoutLockKey } from './payout-lock';
 import { lockAndAssertExecutionRole } from '../office-approval/office-approval-execution-authority';
-import { EXPENSE_VIEW_ALL_KEY, expenseViewWhereFor, isExpenseViewScopeEnabled } from '../expense-request/expense-view-scope';
+import { actorExpenseScopeWhere } from './expense-visibility';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 
 const ZERO = new Prisma.Decimal(0);
@@ -242,16 +242,8 @@ export class ClientOffsetService {
 
   // ==================== masraf görünüm kapsamı (K-EK-22: ödemeyle aynı kural) ====================
 
-  /**
-   * Aktörün masraf görünüm kapsamı; ödeme ve iptal ile AYNI kural (ExpenseRequestService.viewScopeWhere). null = süzme yok:
-   * bayrak kapalı (ek sorgu yok) ya da büro geneli `office.expenses.view_all`. Bayrak açık + aktör / çözücü yok → 403.
-   */
-  private async expenseScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.ExpenseRequestWhereInput | null> {
-    if (!isExpenseViewScopeEnabled()) return null;
-    if (!actorUserId || !this.workScope) {
-      throw new ForbiddenException({ code: 'EXPENSE_VIEW_SCOPE_UNRESOLVED', message: 'Masraf görünüm kapsamı çözümlenemedi' });
-    }
-    return expenseViewWhereFor(await this.workScope.resolve(this.prisma, tenantId, actorUserId, EXPENSE_VIEW_ALL_KEY), tenantId, actorUserId);
+  private expenseScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.ExpenseRequestWhereInput | null> {
+    return actorExpenseScopeWhere(this.prisma, this.workScope, tenantId, actorUserId);
   }
 
   /** Bayrak açıkken yalnız aktörün masraf kapsamındaki talep için true (olmayan talep de false). */

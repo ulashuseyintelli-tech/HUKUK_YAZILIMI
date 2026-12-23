@@ -26,6 +26,7 @@ import { ClientSettlementModule } from '../client-settlement.module';
  *  - ödemede ve iptalde 404 alınan masraf mahsupta da yoktur: önizleme / uygulama var olmayan masrafla, ayrıntı / iptal var
  *    olmayan mahsupla AYNI yanıtı alır; onay ya da ödeme durumu öğrenilemez, hiçbir satır yazılmaz,
  *  - uygunluğun iki listesi, mahsup listesi ve dağıtım önerisinin masraf adayları görünmeyen masrafı taşımaz,
+ *  - tahsilattan iade önerisi görünmeyen masrafı hedefleyemez (olmayan masrafla aynı yanıt; onay talebi açılmaz),
  *  - kapsam içi aktörde (büro geneli izin, dosya bağı, oluşturan, onaylayan) bugünkü davranış sürer.
  * Bayrak kapalıyken masraf kapsamı aranmaz. Bütün kayıtlar sentetiktir.
  */
@@ -140,6 +141,14 @@ describeDb('K-EK-22 — mahsup yolunda masraf görünüm kapsamı (gerçek HTTP 
     ).id;
   };
 
+  /** Tahsilattan büro masraf iadesi önerisi ("Firma Masraf Mahsubu" satırı). */
+  const recommend = (actor: string, dispositionId: string, expenseRequestId: string) =>
+    http.post(actor, `/collection-dispositions/${dispositionId}/recommend`, { lines: [{ type: 'FIRM_EXPENSE_REIMBURSEMENT', amount: '300', expenseRequestId }] });
+  const dispositionState = async (dispositionId: string) => {
+    const row = await db.collectionDisposition.findUniqueOrThrow({ where: { id: dispositionId }, include: { lines: true } });
+    return { status: row.status, targets: row.lines.map((l) => l.expenseRequestId), approvals: await db.officeApprovalRequest.count({ where: { tenantId: w.tenantId } }) };
+  };
+
   const HIDDEN: Array<[string, 'none' | 'denied']> = [
     ['masraf izni ve bağı yok', 'none'],
     ['büro geneli masraf izni DENY ile kapatılmış', 'denied'],
@@ -208,6 +217,21 @@ describeDb('K-EK-22 — mahsup yolunda masraf görünüm kapsamı (gerçek HTTP 
       for (const leak of [w.expenseRequestId, hiddenRejected]) expect(JSON.stringify(answers.map((r) => r.body))).not.toContain(leak);
     });
 
+    it.each(HIDDEN)('%s: tahsilattan iade önerisi görünmeyen masrafı hedefleyemez; var olmayan masrafın yanıtı döner, onay talebi açılmaz', async (_label, key) => {
+      const dispositionId = await heldDisposition();
+      flagsOn();
+      for (const expenseApprovalStatus of ['APPROVED', 'REJECTED']) { // dağıtım kararı da öğrenilemez
+        await setRequest({ expenseApprovalStatus });
+        const before = await trace();
+        const missing = await recommend(actors[key], dispositionId, MISSING);
+        const hidden = await recommend(actors[key], dispositionId, w.expenseRequestId);
+        expect([hidden.status, hidden.body]).toEqual([missing.status, missing.body]);
+        expect([missing.status, missing.body.code]).toEqual([400, 'EXPENSE_REIMBURSEMENT_NOT_FOUND']);
+        expect(await dispositionState(dispositionId)).toEqual({ status: 'HELD_PENDING_DISTRIBUTION', targets: [], approvals: 0 });
+        expect(await trace()).toEqual(before);
+      }
+    });
+
     it('kapsam tekrar yanıtından önce aranır (ödemedeki sıra): izni kaldırılan aktörün aynı anahtarlı isteği de var olmayan kaydın yanıtını alır', async () => {
       flagsOn();
       const first = await apply(actors.granted, 'tekrar');
@@ -251,6 +275,13 @@ describeDb('K-EK-22 — mahsup yolunda masraf görünüm kapsamı (gerçek HTTP 
     expect((await trace()).offsets.sort()).toEqual(['APPLY:100.00', 'REVERSAL:100.00']);
   });
 
+  it.each(VISIBLE)('kapsam içi (%s): tahsilattan iade önerisi bugünkü gibi kaydedilir', async (_label, key) => {
+    const dispositionId = await heldDisposition();
+    flagsOn();
+    expect((await recommend(actors[key], dispositionId, w.expenseRequestId)).status).toBe(201);
+    expect(await dispositionState(dispositionId)).toEqual({ status: 'DISTRIBUTION_RECOMMENDED', targets: [w.expenseRequestId], approvals: 1 });
+  });
+
   it('masraf bayrağı kapalı: masraf kapsamı aranmaz; izni ve bağı olmayan yönetici ortağın işlemi bugünkü gibi tamamlanır', async () => {
     caseFlag.on();
     const actor = actors.none;
@@ -261,5 +292,6 @@ describeDb('K-EK-22 — mahsup yolunda masraf görünüm kapsamı (gerçek HTTP 
     expect((await detail(actor, applied.body.offsetId)).status).toBe(200);
     expect(((await list(actor)).body as unknown[]).length).toBe(1);
     expect((await reverse(actor, applied.body.offsetId, 'kapali-iptal')).status).toBe(201);
+    expect((await recommend(actor, await heldDisposition(), w.expenseRequestId)).status).toBe(201);
   });
 });

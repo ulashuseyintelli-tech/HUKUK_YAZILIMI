@@ -575,6 +575,23 @@ describe('F06 R03 PR-4 — iade satırı ↔ onaylı masraf talebi', () => {
       expect(prisma.expenseRequest.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ['er1'] }, tenantId: 't1', caseId: 'case1' } }));
     });
 
+    it('masraf görünüm bayrağı açık ama izin çözücüsü yok → 403 ile kapanır; talep okunmaz, onay talebi açılmaz', async () => {
+      const previous = process.env.OFFICE_EXPENSE_VIEW_SCOPE_ENABLED;
+      process.env.OFFICE_EXPENSE_VIEW_SCOPE_ENABLED = 'true';
+      try {
+        const { prisma } = buildPrisma();
+        const approval = buildApproval();
+        await expect(svc(prisma, approval).recommend('t1', 'd1', { lines: [clientLine()] } as any, { userId: 'u1' })).rejects.toMatchObject({
+          status: 403, response: { code: 'EXPENSE_VIEW_SCOPE_UNRESOLVED' },
+        });
+        expect(prisma.expenseRequest.findMany).not.toHaveBeenCalled();
+        expect(approval.createPendingRequest).not.toHaveBeenCalled();
+      } finally {
+        if (previous === undefined) delete process.env.OFFICE_EXPENSE_VIEW_SCOPE_ENABLED;
+        else process.env.OFFICE_EXPENSE_VIEW_SCOPE_ENABLED = previous;
+      }
+    });
+
     it('iptal edilmiş talep → EXPENSE_REIMBURSEMENT_CANCELLED', async () => {
       await expectRejected('EXPENSE_REIMBURSEMENT_CANCELLED', { expenseRequest: ER({ status: 'CANCELLED' }) }, [clientLine()]);
     });

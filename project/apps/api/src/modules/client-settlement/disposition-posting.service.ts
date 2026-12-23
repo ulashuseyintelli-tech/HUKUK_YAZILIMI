@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException, ConflictException } from '@nestjs/common';
+import { Injectable, Logger, Optional, NotFoundException, BadRequestException, ForbiddenException, ConflictException } from '@nestjs/common';
 import { Prisma, CollectionDispositionLineType, OfficeApprovalStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { assertNoActiveCollectionAllocationHold } from '../collection/collection-allocation-hold';
@@ -23,6 +23,8 @@ import { FinanceApprovalIntentBuilder } from './finance-approval-intent.builder'
 import { FinanceRiskEngine } from './finance-risk.engine';
 import { FinanceRiskCollectionDispositionInput, FinanceRiskDecision, FinanceRiskEvaluation } from './finance-risk.types';
 import { clientOffsetLockKey } from './expense-remaining-lock';
+import { actorExpenseScopeWhere } from './expense-visibility';
+import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 
 const HELD = CollectionDispositionLineType.HELD_PENDING_DISTRIBUTION;
 /** CLUSTER'da caseClientId zorunlu olan müvekkile-atfedilen tipler. */
@@ -108,6 +110,7 @@ export class DispositionPostingService {
     private readonly financeRisk: FinanceRiskEngine = new FinanceRiskEngine(),
     private readonly approvalIntentBuilder: FinanceApprovalIntentBuilder = new FinanceApprovalIntentBuilder(),
     private readonly journalWriter: AccountingJournalWriterService = new AccountingJournalWriterService(prisma),
+    @Optional() private readonly workScope?: WorkScopePermissionService,
   ) {}
 
   /**
@@ -135,7 +138,7 @@ export class DispositionPostingService {
     await this.assertCaseClientRoles(tenantId, disp.caseId, resolved);
     // F06 R03 PR-4: iade satırının bağlandığı masraf talebi öneri anında da doğrulanır — onay isteği OLUŞMADAN önce
     // (reddedilen öneri onay kuyruğuna düşmez). Kilitsiz erken doğrulamadır; yetkili karar post() içindedir.
-    await this.assertReimbursementTargetsBindable(tenantId, disp, resolved);
+    await this.assertReimbursementTargetsBindable(tenantId, disp, resolved, actor.userId);
 
     const riskInput = this.toRiskInput(tenantId, disp, resolved);
     const recommendRisk = this.financeRisk.evaluateCollectionDispositionRecommend(riskInput);
@@ -892,6 +895,7 @@ export class DispositionPostingService {
     tenantId: string,
     disp: { id: string; caseId: string; currency: string; beneficiaryScope: string; caseClientId: string | null },
     resolved: ResolvedLine[],
+    actorUserId: string,
   ): Promise<void> {
     const reimbursements = resolved
       .map((line, index) => ({ line, index }))
@@ -899,8 +903,11 @@ export class DispositionPostingService {
     if (reimbursements.length === 0) return;
 
     const expenseRequestIds = [...new Set(reimbursements.map(({ line }) => line.expenseRequestId as string))];
+    // Önerenin masraf kapsamı dışındaki talep, olmayan taleple aynı yanıtı alır (ödeme ve mahsupla aynı kural). Yalnız önerende
+    // aranır: masrafı satıra o bağlar; onaylayan ve kesinleştiren satırı değiştiremez.
+    const scope = await actorExpenseScopeWhere(this.prisma, this.workScope, tenantId, actorUserId);
     const requests = await this.prisma.expenseRequest.findMany({
-      where: { id: { in: expenseRequestIds }, tenantId, caseId: disp.caseId },
+      where: { id: { in: expenseRequestIds }, tenantId, caseId: disp.caseId, ...(scope ? { AND: [scope] } : {}) },
       select: { id: true, totalAmount: true, paidTotal: true, currency: true, status: true, expenseApprovalStatus: true, clientId: true },
     });
     const requestById = new Map(requests.map((request) => [request.id, request]));
