@@ -299,9 +299,9 @@ describe('Süreli onay devri', () => {
   });
 
   it('ekranın tanıdığı her devir kodu sunucuda tanımlıdır', () => {
-    const module = resolvePath(__dirname, '../../../../../../../api/src/modules/office-approval');
+    const apiModule = resolvePath(__dirname, '../../../../../../../api/src/modules/office-approval');
     const source = ['office-approval-refusal.ts', 'approval-delegation-policy.ts']
-      .map(file => readFileSync(resolvePath(module, file), 'utf8')).join('');
+      .map(file => readFileSync(resolvePath(apiModule, file), 'utf8')).join('');
     expect(DELEGATION_REFUSAL_TEXT.size).toBeGreaterThan(0);
     for (const code of DELEGATION_REFUSAL_TEXT.keys()) expect([code, source.includes("'" + code + "'")]).toEqual([code, true]);
   });
