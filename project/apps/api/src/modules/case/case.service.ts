@@ -949,6 +949,29 @@ export class CaseService {
     return { lawyerIds, staffIds };
   }
 
+  /**
+   * K-EK-17: pasif müvekkille dosya açılamaz. Müvekkil satırları `FOR SHARE` okunur: eşzamanlı pasifleştirme ya önce
+   * tamamlanır ve görülür ya da dosya açılışını bekler. Alacaklı ve ortak alacaklılar ile tarihsel aktarım aynı kuraldadır.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - CaseService.create() → POST /cases, POST /cases/historical-import (dosya satırı yazılmadan önce, aynı işlemde)
+   * </remarks>
+   */
+  private async assertClientsActiveInTx(tx: Prisma.TransactionClient, tenantId: string, clientIds: string[]): Promise<void> {
+    if (clientIds.length === 0) return;
+    const rows = await tx.$queryRaw<Array<{ id: string; isActive: boolean }>>`
+      SELECT "id", "isActive" FROM "Client"
+      WHERE "tenantId" = ${tenantId} AND "id" IN (${Prisma.join([...new Set(clientIds)])})
+      ORDER BY "id" FOR SHARE`;
+    if (rows.some((row) => row.isActive === false)) {
+      throw new ConflictException({
+        code: "CASE_CLIENT_INACTIVE",
+        message: "Pasif müvekkille dosya açılamaz; önce müvekkili etkinleştirin.",
+      });
+    }
+  }
+
   private requireClaimItemWriterRouter(): ClaimItemWriterRouterService {
     if (!this.claimItemWriterRouter) {
       throw new ConflictException("ClaimItem writer router kullanıma hazır değil");
@@ -1163,7 +1186,17 @@ export class CaseService {
           phone: c.phone,
           email: c.email,
           address: c.address,
-        }, clientMutationActor, txCtx);
+        }, clientMutationActor, txCtx).catch((error: unknown) => {
+          // K-EK-17: kapsam içi pasif kayıtla eşleşme — kod aynı kalır, ileti dosyayı açana ne yapacağını söyler.
+          const body = error instanceof ConflictException ? error.getResponse() : null;
+          if (body && typeof body === "object" && (body as { code?: unknown }).code === "DUPLICATE_IDENTITY_INACTIVE") {
+            throw new ConflictException({
+              ...body,
+              message: "Bu kimlik numarası pasif bir müvekkile ait; dosya açmak için önce müvekkili etkinleştirin.",
+            });
+          }
+          throw error;
+        });
         c.id = resolved.id;
       }
     }
@@ -2916,6 +2949,7 @@ export class CaseService {
             if (!primaryClientId) primaryClientId = creditor.id;
           }
         }
+        await this.assertClientsActiveInTx(tx, tenantId, clientIds);
 
         // İcra dairesinin UYAP kodunu al (eğer DTO'da yoksa)
         let uyapBirimKodu = dto.uyapBirimKodu;

@@ -183,6 +183,8 @@ src/modules/case/__tests__/case-create-instrument-admission.http.db-gated.integr
 #   audit 0 (ayri olcum); F02-B view_all izinleri kapsam uretmez; kapsam ICI aktif BAGLANIR (mukerrer yok), kapsam ICI pasif 409
 #   INACTIVE; yeni kimlik 201. Gercek HTTP + CaseModule + disposable PostgreSQL.
 src/modules/case/__tests__/cl-r04-kabul9-case-inline-client.http.db-gated.integration.spec.ts
+# K-EK-17 (dosya acma kolu): pasif muvekkille dosya acilamaz (409, once etkinlestirin); ortak alacakli, tarihsel aktarim ve eszamanli pasiflestirme dahil - gercek HTTP + PostgreSQL.
+src/modules/case/__tests__/case-create-inactive-client.http.db-gated.integration.spec.ts
 
 # Dosya acilisinda takip siniflandirmasi (#2847 bulgusu) — GERCEK HTTP + disposable PostgreSQL. POST /cases
 #   takipTuruId/asamaId/riskId/durumEtiketiId/mahiyetTipiId/mahiyetKodu satira yazilir; kayitli takip turu + evrak
