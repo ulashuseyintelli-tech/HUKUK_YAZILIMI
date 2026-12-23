@@ -46,6 +46,7 @@ const describeDb = TEST_DB_URL ? describe : describe.skip;
 
 type CurrencyTotal = { currency: string; total: number; collected: number };
 type ExpenseFields = { totalExpense: number | null; expenseCollected: number | null; expenseTotals: CurrencyTotal[] | null };
+type ListRow = ExpenseFields & { id: string };
 
 describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
   jest.setTimeout(180_000);
@@ -80,7 +81,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
     expect(cases.status).toBe(200);
     const ofClient = await http("get", `/clients/${ownerId}/cases?limit=100`, actorId);
     expect(ofClient.status).toBe(200);
-    return { cases: expenseFields(rowOf(cases.body.data, key)), ofClient: expenseFields(rowOf(ofClient.body.cases, key)) };
+    return { cases: expenseFields(rowOf<ListRow>(cases.body.data, key)), ofClient: expenseFields(rowOf<ListRow>(ofClient.body.cases, key)) };
   };
   /** Dosya ekranının "Masraf Talebi" kart kuralı: iptal satırı hariç, para birimi başına satır toplamı. */
   const dossierTotals = async (key: string): Promise<CurrencyTotal[]> => {
@@ -368,7 +369,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
         ofClient: (await http("get", `/clients/${ownerId}/cases?limit=100`, actorId)).body,
       });
       const full = await read(actors.allowed);
-      expect(expenseFields(rowOf(full.cases.data, "y4-kapsam-disi"))).toEqual(tryTotals(HIDDEN_AMOUNT, 100));
+      expect(expenseFields(rowOf<ListRow>(full.cases.data, "y4-kapsam-disi"))).toEqual(tryTotals(HIDDEN_AMOUNT, 100));
       expect(await latest("y4-kendi", actors.allowed)).toEqual({ id: requests.newerHidden, status: "OVERDUE" });
 
       for (const flag of flags) delete process.env[flag];
