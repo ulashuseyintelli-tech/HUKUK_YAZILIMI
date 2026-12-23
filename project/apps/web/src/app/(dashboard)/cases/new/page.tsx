@@ -30,7 +30,7 @@ import { isPoaDuplicateSuppressed, hasPoaInput, buildPoaCreatePayload, stripPoaF
 // OWN-12 ADIM C: uc muvekkil formunun ORTAK alan modeli.
 import { applyScannedClientFields, emptyClientSharedFormFields } from "@/lib/client-form-fields";
 import { buildWizardClientEditPayload, readWizardClientEditDetail, seedWizardClientEditForm, wizardClientEditErrorMessage, wizardClientMaskedFieldsMessage, type WizardClientEditForm } from "@/lib/client-wizard-edit";
-import { clientResolvedAddress } from "@/lib/client-display";
+import { clientIdentityNo, clientResolvedAddress, partyIdentityFields } from "@/lib/client-display";
 import { resolveLawyerIdsFromScan } from "@/lib/lawyer-match";
 import { buildStaffPayload } from "@/lib/case-staff-payload";
 import { CASE_STAFF_ROLE_OPTIONS, CASE_STAFF_ROLE_GROUP_LABEL, CASE_STAFF_ROLE_HELP_TEXT, normalizeCaseStaffRole } from "@/lib/case-staff-role";
@@ -3090,7 +3090,8 @@ export default function NewCasePage() {
               creditors={creditors.map(c => ({
                 type: c.type,
                 name: c.name,
-                identityNo: c.identityNo,
+                ...partyIdentityFields(c),
+                taxOffice: c.taxOffice,
                 address: c.address,
               }))}
               lawyers={lawyers.map(l => ({
@@ -3103,7 +3104,8 @@ export default function NewCasePage() {
                 return {
                   type: debtor?.type || 'INDIVIDUAL',
                   name: debtor?.displayName || debtor?.name || '',
-                  identityNo: debtor?.tckn || debtor?.vkn,
+                  ...partyIdentityFields({ type: debtor?.type, tckn: debtor?.tckn, vkn: debtor?.vkn }),
+                  taxOffice: debtor?.taxOffice,
                   address: debtor?.address,
                   role: cd.role,
                 };

@@ -1,0 +1,94 @@
+/**
+ * FINAL-R03 Y-17 (K-EK-20) — sihirbazın taslak "takip talebi" çıktıları (Word, PDF, XML) tarafın kimliğini türüne uygun
+ * alanda ve ÜÇ çıktıda AYNI değerle taşır. Önceden şirketin VKN'si PDF / XML'de `identityNo` alanına yazılıyor (sunucu bunu
+ * "T.C. Kimlik No" diye basar), Word'de hiç gitmiyordu. Form gerçektir; yalnız ağ katmanı taklittir. Numaralar sentetiktir.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { ProfessionalClaimItemForm } from "../ProfessionalClaimItemForm";
+import { apiClient } from "@/lib/api/client";
+import { api } from "@/lib/api";
+
+vi.mock("@/lib/api/client", () => ({ apiClient: { get: vi.fn(), post: vi.fn() } }));
+vi.mock("@/lib/api", () => ({
+  api: {
+    post: vi.fn(),
+    previewCekFormation: vi.fn(),
+    getToken: vi.fn(() => "jeton"),
+    downloadTakipTalebiWord: vi.fn(),
+    downloadTakipTalebiPdf: vi.fn(),
+    downloadTakipTalebiXml: vi.fn(),
+  },
+}));
+
+const TCKN = "10000000146";
+const VKN = "1234567890";
+const BOS: never[] = [];
+const KALEMLER = [{
+  id: "kalem-1", kalemTuru: "ASIL_ALACAK", toplamTutar: 10000, bakiyeTutar: 10000, currency: "TRY", vadeTarihi: "2026-08-01",
+  takipOncesiFaiz: "YOK", takipSonrasiFaiz: "YOK", faizOrani: null, faizsizGerekce: "", hesaplanmisFaiz: false, aciklama: "",
+}];
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(api.getToken).mockReturnValue("jeton");
+  vi.mocked(apiClient.post).mockImplementation((async (url: string, body: any) => url === "/fee-engine/preview"
+    ? { data: { success: true, cached: false, data: { estimatedFees: 1431.1, estimatedAttorneyFee: 11000, tariffYear: 2026, breakdown: { basvurmaHarci: 738.5, vekaletHarci: 105, pesinHarc: 120, dosyaGideri: 50, tebligatGideri: 252, vekaletPulu: 165.6 } } } }
+    : { data: { success: true, cached: false, data: { estimatedInterest: 0, currentRate: 24, days: 0, interestType: body.interestType } } }) as any);
+  for (const fn of [api.downloadTakipTalebiWord, api.downloadTakipTalebiPdf, api.downloadTakipTalebiXml]) {
+    vi.mocked(fn).mockResolvedValue(new Blob(["x"]));
+  }
+  globalThis.URL.createObjectURL = vi.fn(() => "blob:x");
+  globalThis.URL.revokeObjectURL = vi.fn();
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+async function ciktilar(taraflar: { creditors: any[]; debtors: any[] }) {
+  render(
+    <ProfessionalClaimItemForm caseType="GENEL_ICRA" currency="TRY" takipTuruCode="ILAMSIZ_GENEL" takipTarihi="2026-10-01"
+      hesapTarihi="2026-10-01" borcluSayisi={1} caseDebtors={BOS} initialItems={KALEMLER} {...taraflar} />,
+  );
+  await screen.findByText("SON BORÇ", {}, { timeout: 4000 });
+  fireEvent.click(screen.getByRole("button", { name: "Word" }));
+  fireEvent.click(screen.getByTestId("taslak-belge-pdf"));
+  fireEvent.click(screen.getByTestId("taslak-belge-xml"));
+  await waitFor(() => expect(api.downloadTakipTalebiXml).toHaveBeenCalledTimes(1));
+  const kimlik = (p: any) => [p.identityNo, p.taxNo, p.taxOffice];
+  return [api.downloadTakipTalebiWord, api.downloadTakipTalebiPdf, api.downloadTakipTalebiXml].map((fn) => {
+    const veri = vi.mocked(fn).mock.calls[0][0] as any;
+    return { alacakli: veri.creditors.map(kimlik), borclu: veri.debtors.map(kimlik) };
+  });
+}
+
+describe("Y-17 — taslak takip talebinde taraf kimliği", () => {
+  it.each(["COMPANY", "PUBLIC"])("%s müvekkil: VKN üç çıktıda da vergi no alanında; T.C. kimlik alanı boş", async (type) => {
+    const [word, pdf, xml] = await ciktilar({
+      creditors: [{ type, name: "Sentetik Kurum", identityNo: VKN, taxOffice: "Deneme VD" }],
+      debtors: [{ type: "COMPANY", name: "Borçlu Ltd.", identityNo: "", taxNo: VKN, taxOffice: "Borçlu VD" }],
+    });
+    const beklenen = { alacakli: [["", VKN, "Deneme VD"]], borclu: [["", VKN, "Borçlu VD"]] };
+    expect(word).toEqual(beklenen);
+    expect(pdf).toEqual(beklenen);
+    expect(xml).toEqual(beklenen);
+  });
+
+  it("şahıs taraf: TCKN üç çıktıda da T.C. kimlik alanında; vergi no alanı boş", async () => {
+    const [word, pdf, xml] = await ciktilar({
+      creditors: [{ type: "PERSON", name: "Sentetik Kişi", identityNo: TCKN }],
+      debtors: [{ type: "INDIVIDUAL", name: "Borçlu Kişi", identityNo: TCKN }],
+    });
+    const beklenen = { alacakli: [[TCKN, "", ""]], borclu: [[TCKN, "", ""]] };
+    expect(word).toEqual(beklenen);
+    expect(pdf).toEqual(beklenen);
+    expect(xml).toEqual(beklenen);
+  });
+
+  it("şahısta yalnız vergi no varsa hiçbir çıktı onu T.C. kimlik no diye yazmaz ya da düşürmez", async () => {
+    const sonuc = await ciktilar({ creditors: [{ type: "PERSON", name: "Sentetik Kişi", taxNo: VKN }], debtors: [] });
+    for (const cikti of sonuc) expect(cikti.alacakli).toEqual([["", VKN, ""]]);
+  });
+});
