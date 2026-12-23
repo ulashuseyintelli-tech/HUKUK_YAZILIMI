@@ -17,6 +17,8 @@ import { CreateClientOffsetDto, ReverseClientOffsetDto, PreviewClientOffsetDto }
 import { clientOffsetLockKey } from './expense-remaining-lock';
 import { payoutLockKey } from './payout-lock';
 import { syncExpenseTasksWithRemaining } from '../expense-request/expense-task-link';
+import { closeSettledExpenseApprovals } from '../expense-request/expense-settled-approvals';
+import { ExpenseSendApprovalService } from '../client-notification/expense-send-approval.service';
 import { lockAndAssertExecutionRole } from '../office-approval/office-approval-execution-authority';
 import { actorExpenseScopeWhere } from './expense-visibility';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
@@ -196,6 +198,8 @@ export class ClientOffsetService {
     private readonly journalWriter: AccountingJournalWriterService = new AccountingJournalWriterService(prisma),
     // K-EK-22: masraf görünüm kapsamının çözücüsü (ödeme ile aynı). Bayrak açıkken yoksa istek 403 ile kapanır.
     @Optional() private readonly workScope?: WorkScopePermissionService,
+    // F07 K11: kalanı mahsupla biten talebin bekleyen gönderim onayları aynı işlemde kapanır.
+    @Optional() private readonly sendApproval?: ExpenseSendApprovalService,
   ) {}
 
   // ==================== authorization (explicit; dormant decorator'a güvenilmez) ====================
@@ -526,6 +530,7 @@ export class ClientOffsetService {
         remainingAfter: expenseUnpaid.minus(amount),
         producer: 'EXPENSE_OFFSET',
       });
+      await closeSettledExpenseApprovals(tx, this.sendApproval, tenantId, actorUserId, dto.expenseRequestId, expenseUnpaid.minus(amount));
 
       return { created: true as const, offsetId: offset.id };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });

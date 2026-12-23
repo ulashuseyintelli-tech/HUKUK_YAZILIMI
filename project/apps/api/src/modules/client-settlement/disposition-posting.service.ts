@@ -24,6 +24,8 @@ import { FinanceRiskEngine } from './finance-risk.engine';
 import { FinanceRiskCollectionDispositionInput, FinanceRiskDecision, FinanceRiskEvaluation } from './finance-risk.types';
 import { clientOffsetLockKey } from './expense-remaining-lock';
 import { syncExpenseTasksWithRemaining } from '../expense-request/expense-task-link';
+import { closeSettledExpenseApprovals } from '../expense-request/expense-settled-approvals';
+import { ExpenseSendApprovalService } from '../client-notification/expense-send-approval.service';
 import { actorExpenseScopeWhere } from './expense-visibility';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 
@@ -112,6 +114,8 @@ export class DispositionPostingService {
     private readonly approvalIntentBuilder: FinanceApprovalIntentBuilder = new FinanceApprovalIntentBuilder(),
     private readonly journalWriter: AccountingJournalWriterService = new AccountingJournalWriterService(prisma),
     @Optional() private readonly workScope?: WorkScopePermissionService,
+    // F07 K11: kalanı iadeyle biten talebin bekleyen gönderim onayları aynı işlemde kapanır.
+    @Optional() private readonly sendApproval?: ExpenseSendApprovalService,
   ) {}
 
   /**
@@ -428,6 +432,7 @@ export class DispositionPostingService {
         await syncExpenseTasksWithRemaining(tx, tenantId, {
           expenseRequestId, remainingBefore: before, remainingAfter: after, producer: 'EXPENSE_REIMBURSEMENT',
         });
+        await closeSettledExpenseApprovals(tx, this.sendApproval, tenantId, actor.userId!, expenseRequestId, after);
       }
     });
 
