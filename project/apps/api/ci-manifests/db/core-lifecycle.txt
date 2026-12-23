@@ -414,6 +414,9 @@ src/modules/group/__tests__/group-case-scope.http.db-gated.integration.spec.ts
 src/modules/precautionary-order/__tests__/precautionary-order-case-write-scope.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): dogrulama kapisi, asama tetigi, politika, sure golgesi, faiz ve zamanasimi kayit uclari dosya kapsami
 src/modules/validation-gate/__tests__/case-decision-write-scope.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): adres gorevi ve mal varligi sorgusu yazim uclari dosya kapsami ister
+src/modules/address-task/address-task-case-write-scope.http.db-gated.integration.spec.ts
+src/modules/asset-query/__tests__/asset-query-case-write-scope.http.db-gated.integration.spec.ts
 # F02 P3-D3b-1 (owner 08.11.2026): dosya kayitlarinin dosya kimlikli okuma yollari (teminat/cek-senet/ilam/kira, 8 GET) - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-view-scope-records.http.db-gated.integration.spec.ts
 # F02 P3-D3b-2 (owner 08.11.2026): kendi kimlikli dosya nesneleri (kayit :id, ucret sozlesmesi, dosya-muvekkil bagi; 7 GET) - gercek HTTP + disposable PostgreSQL.

@@ -89,6 +89,7 @@ export const CASE_OBJECT_NOT_FOUND: Readonly<Record<CaseScopedObjectKind, string
   clientIntakeSubmission: "Gönderim bulunamadı", // ClientIntakeReviewService.getOne ile aynı gövde
   expenseBlockReason: "Blok gerekçesi bulunamadı", // ExpenseBlockReasonService.findOwned ile aynı gövde
   precautionaryCost: "Masraf kalemi bulunamadı", // PrecautionaryOrderService.updateCost / deleteCost ile aynı gövde
+  addressTask: "Adres görevi bulunamadı", // AddressTaskService iletisi kimliği de yazar; kapıda gizli ve olmayan için tek sabit metin
 };
 
 /**

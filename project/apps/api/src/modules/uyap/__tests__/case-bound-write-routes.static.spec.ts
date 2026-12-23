@@ -23,6 +23,7 @@ const MODULES = [
   "case-balance", "cost-package", "expense-block-reason", "group", "precautionary-order", "related-lawsuits",
   "balance-display-shadow-diff", "balance-shadow-compare", "interest-engine", "legal-time-shadow", "limitation-engine",
   "policy-engine", "stage-trigger", "validation-gate",
+  "address-task", "asset-query",
 ];
 
 type WriteClass = "KAPILI" | "KAPILI_ICERDE" | "DOSYA_DISI" | "KARANTINA";
@@ -297,6 +298,22 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /validation-gate/:caseId/service-of-process", "KAPILI", ""],
     ["POST /validation-gate/:caseId/uyap-integration", "KAPILI", ""],
     ["POST /validation-gate/bank-claim-validation", "DOSYA_DISI", "gövdeden saf banka alacağı doğrulaması; DB okumaz / yazmaz"],
+  ],
+  "address-task/address-task.controller.ts": [
+    ["POST /address-tasks/create", "KAPILI", ""],
+    ["POST /address-tasks/case/:caseId/trigger-address-workflow", "KAPILI", ""],
+    ["POST /address-tasks/:taskId/status", "KAPILI", ""],
+    ["POST /address-tasks/:taskId/complete", "KAPILI", ""],
+    ["POST /address-tasks/:taskId/cancel", "KAPILI", ""],
+    ["POST /address-tasks/:taskId/fail", "KAPILI", ""],
+    ["POST /address-tasks/:taskId/confirm-received", "KAPILI", ""],
+    ["POST /address-tasks/case/:caseId/debtor/:debtorId/address-received", "KAPILI", ""],
+  ],
+  "asset-query/asset-query.controller.ts": [
+    ["POST /asset-queries/debtor/:caseDebtorId/run", "KAPILI", ""],
+    ["PUT /asset-queries/:queryId/result", "KAPILI", ""],
+    ["PUT /asset-queries/:queryId/processing", "KAPILI", ""],
+    ["DELETE /asset-queries/:queryId", "KAPILI", ""],
   ],
 };
 

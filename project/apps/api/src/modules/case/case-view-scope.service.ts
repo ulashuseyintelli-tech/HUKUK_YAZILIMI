@@ -223,6 +223,8 @@ export class CaseViewScopeService {
         const row = await this.prisma.precautionaryCost.findFirst({ where, select: { precautionaryOrderId: true } });
         return row ? this.caseIdOf(tenantId, "precautionaryOrder", row.precautionaryOrderId) : null;
       }
+      case "addressTask": // K-EK-09: satır aktör kiracısında; dosya FK'li
+        return (await this.prisma.addressTask.findFirst({ where, select }))?.caseId ?? null;
       default:
         return null;
     }
@@ -266,7 +268,8 @@ export type CaseScopedObjectKind =
   | "clientIntelStatement" // P3 tarama S5 (10.11.2026): GET /client-intel-statements/:id
   | "clientIntakeSubmission" // P3 tarama S5: GET /client-intake-submissions/:id
   | "expenseBlockReason" // K-EK-09 (23.12.2026): POST /expense-block-reasons/:id/{resolve,cancel}
-  | "precautionaryCost"; // K-EK-09: PUT / DELETE /precautionary-orders/costs/:costId
+  | "precautionaryCost" // K-EK-09: PUT / DELETE /precautionary-orders/costs/:costId
+  | "addressTask"; // K-EK-09: POST /address-tasks/:taskId/{status,complete,cancel,fail,confirm-received}
 
 /**
  * Handler / servis içi kapı yardımcısı: bayrak kapalı → undefined (bugünkü davranış, sorgu yok); bayrak açık + kapsam servisi
