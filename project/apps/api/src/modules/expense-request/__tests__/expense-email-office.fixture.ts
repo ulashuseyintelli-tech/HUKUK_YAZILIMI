@@ -26,6 +26,9 @@ import { ExpenseViewService } from '../expense-view.service';
 /** Sağlama basamakları tutan sentetik kimlik numaraları: onaycı ayrılığı kişi düzeyinde denetlendiği için gerekir. */
 const TCKN = { requester: '10000000146', approver: '20000000046', outsider: '30000000014' } as const;
 
+/** Kurulu bürolarda bulunan varsayılan hatırlatma metninin alanları; para birimi şablonda sabit "TL" yazılıdır. */
+const REMINDER_TEMPLATE = 'Sayın {{clientName}},\n\n{{executionFileNumber}} sayılı dosya için masraf henüz karşılanmadı.\n\nToplam Tutar: {{totalAmount}} TL\nSon Ödeme Tarihi: {{dueDate}}\n\nÖdeme Bilgileri:\n{{officeIban}}\n\n{{officeName}}';
+
 export interface BankAccountSeed {
   bankName: string;
   branchName?: string;
@@ -100,7 +103,8 @@ export async function startExpenseEmailWorld(db: PrismaClient) {
   const world = {
     db, smtp, config, route, expenses, transport, dispatcher, gate,
 
-    async createOffice(options: { bankAccounts?: BankAccountSeed[]; templateBody?: string } = {}): Promise<ExpenseEmailOffice> {
+    /** `reminderTemplateBody: null` → büroda masraf hatırlatma şablonu yoktur. */
+    async createOffice(options: { bankAccounts?: BankAccountSeed[]; templateBody?: string; reminderTemplateBody?: string | null } = {}): Promise<ExpenseEmailOffice> {
       const sfx = randomUUID().slice(0, 8);
       const tenantId = (await db.tenant.create({ data: { name: `r03c-${sfx}`, slug: `r03c-${sfx}` } })).id;
       tenants.push(tenantId);
@@ -127,6 +131,14 @@ export async function startExpenseEmailWorld(db: PrismaClient) {
           body: options.templateBody ?? '{{items}}\n{{totalAmount}}\n{{dueDate}}\nHesap sahibi: {{accountHolder}}\nIBAN: {{officeIban}}',
         },
       });
+      if (options.reminderTemplateBody !== null) {
+        await db.messageTemplate.create({
+          data: {
+            tenantId, code: 'EXPENSE_REMINDER', name: 'Masraf hatırlatma', category: 'EXPENSE_REMINDER',
+            subject: '{{caseFileNumber}} - Masraf Hatırlatma', body: options.reminderTemplateBody ?? REMINDER_TEMPLATE,
+          },
+        });
+      }
       return { tenantId, officeId, clientId, caseId, requesterId, approverId, outsiderId };
     },
 

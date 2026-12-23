@@ -30,6 +30,9 @@ export const OPENING_EXPENSE_EMAIL_REASON_CODES = [
   'TEMPLATE_MISSING',
   // F07 R03 PR-3 (7.2b): şablon VAR ama karşılığı bulunmayan alan içeriyor (eksik şablondan ayrı neden).
   'TEMPLATE_FIELD_UNRESOLVED',
+  // F07 K10: hatırlatma kendi şablonundan gönderilir; nedeni ilk gönderimin şablonundan ayrı bildirilir.
+  'REMINDER_TEMPLATE_MISSING',
+  'REMINDER_TEMPLATE_FIELD_UNRESOLVED',
   'RECIPIENT_MISSING',
   // F09 K20: pasif müvekkile gönderilmez (kesin gönderilmedi; müvekkil etkinleştirilince yeniden denenebilir).
   'CLIENT_INACTIVE',
@@ -51,6 +54,8 @@ export type OpeningExpenseEmailReasonCode = (typeof OPENING_EXPENSE_EMAIL_REASON
 export const EXPENSE_EMAIL_DISPATCH_FAILURE_REASONS = [
   'TEMPLATE_MISSING',
   'TEMPLATE_FIELD_UNRESOLVED',
+  'REMINDER_TEMPLATE_MISSING',
+  'REMINDER_TEMPLATE_FIELD_UNRESOLVED',
   'RECIPIENT_MISSING',
   'CLIENT_INACTIVE',
   'SMTP_NOT_CONFIGURED',
@@ -140,6 +145,16 @@ const FAILURES: Record<OpeningExpenseEmailReasonCode, Omit<OpeningExpenseEmailFa
   TEMPLATE_FIELD_UNRESOLVED: {
     message: `Masraf talebi e-posta şablonunda karşılığı bulunmayan alan var; masraf e-postası gönderilmedi. ${NOT_RESENT}`,
     requiredInfo: ['Masraf talebi e-posta şablonundaki (EXPENSE_REQUEST) alan adlarının düzeltilmesi'],
+    taskTitle: TITLE_NOT_SENT,
+  },
+  REMINDER_TEMPLATE_MISSING: {
+    message: `Büroda etkin bir masraf hatırlatma şablonu yok; önce şablonu Büro Ayarları'ndan yükleyin ya da kapalıysa etkinleştirin. ${NOT_RESENT}`,
+    requiredInfo: ['Büro Ayarları → İleti şablonları: masraf hatırlatma şablonu (EXPENSE_REMINDER)'],
+    taskTitle: TITLE_NOT_SENT,
+  },
+  REMINDER_TEMPLATE_FIELD_UNRESOLVED: {
+    message: `Masraf hatırlatma şablonunda karşılığı bulunmayan alan var; önce şablondaki alan adlarını düzeltin. ${NOT_RESENT}`,
+    requiredInfo: ['Masraf hatırlatma şablonundaki (EXPENSE_REMINDER) alan adlarının düzeltilmesi'],
     taskTitle: TITLE_NOT_SENT,
   },
   RECIPIENT_MISSING: {

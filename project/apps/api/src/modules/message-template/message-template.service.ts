@@ -47,6 +47,23 @@ export class UnresolvedTemplateTokenError extends Error {
   }
 }
 
+/**
+ * Kurulu masraf şablonları tutar alanının yanına sabit "TL" yazar. Döviz talebinde bu etiketin yerine talebin para birimi
+ * konur (F07 K10). Kayıtlı şablon değişmez; `{{currency}}` kullanan şablonda değişecek etiket yoktur.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - NotificationDispatcherService.dispatch() → `amountCurrency` veren çağıran (masraf hatırlatması)
+ * </remarks>
+ */
+export function withAmountCurrency(template: { subject: string | null; body: string }, currency: string): { subject: string | null; body: string } {
+  if (currency === 'TRY') return template;
+  const relabel = (text: string) => text
+    .replace(/(\{\{\s*(?:totalAmount|remainingAmount)\s*\}\}\s*)(?:TL|TRY|₺)(?![\p{L}\d])/gu, (_label, amount: string) => amount + currency)
+    .replace(/₺\s*(\{\{\s*(?:totalAmount|remainingAmount)\s*\}\})/gu, (_label, amount: string) => `${amount} ${currency}`);
+  return { subject: template.subject && relabel(template.subject), body: relabel(template.body) };
+}
+
 /** Eksik varsayılan şablonları yükleme sonucu (F07 K17). `keptCount`: katalogdaki şablonlardan büroda zaten olanlar. */
 export interface DefaultTemplateLoadResult {
   success: true;

@@ -10,6 +10,7 @@ import { assertClientObjectScope } from '../client/client-object-scope';
 import { isSameApprovalIdentity, resolveApprovalIdentityCandidates } from '../../common/approval-identity';
 import { maskEmail, maskIban, maskTckn } from '../../common/pii-mask.util';
 import { lockExpenseRequest } from '../expense-request/expense-request-lock';
+import { expenseReminderTurn } from '../expense-request/expense-reminder-limit';
 import { clientEmailRecipient } from './client-email-recipient';
 
 export const EXPENSE_SEND_ACTION = 'EXPENSE_REQUEST_SEND';
@@ -209,6 +210,34 @@ export class ExpenseSendApprovalService {
     }
   }
 
+  /**
+   * F07 K10: istenen hatırlatmanın sırası ve sınırı. Talep satırının kilidi çağırandadır. Onay sisteminden önce gönderilmiş
+   * hatırlatmalar talepteki sayaçtan gelir; yürütmesi açık kalan onayın sonucu kalıcı bildirim satırından okunur.
+   */
+  private async reminderTurn(tx: Prisma.TransactionClient, tenantId: string, request: { id: string; reminderCount: number; lastReminderAt: Date | null }, exceptApprovalId?: string) {
+    const executed = (await tx.officeApprovalRequest.findMany({
+      where: {
+        tenantId, actionCode: EXPENSE_SEND_ACTION, targetType: 'ExpenseRequest', targetRef: request.id,
+        status: 'APPROVED', executionStatus: { in: ['RUNNING', 'SUCCEEDED'] },
+      },
+      select: { id: true, savedIntent: true, executionStatus: true, runningStartedAt: true, executedAt: true },
+    })).filter(row => row.id !== exceptApprovalId && purposeOf(row.savedIntent) === 'REMINDER');
+    const keyOf = (approvalId: string) => `EXPENSE_REMINDER:ExpenseRequest:${request.id}:${approvalId}`;
+    const running = executed.filter(row => row.executionStatus === 'RUNNING');
+    const outcomes = new Map((running.length ? await tx.clientNotification.findMany({
+      where: { tenantId, dedupeKey: { in: running.map(row => keyOf(row.id)) }, status: { in: ['SENT', 'FAILED'] } },
+      select: { dedupeKey: true, status: true },
+    }) : []).map(row => [row.dedupeKey, row.status]));
+    const counted = executed.filter(row => outcomes.get(keyOf(row.id)) !== 'FAILED');
+    const uncertain = running.filter(row => !outcomes.has(keyOf(row.id))).length;
+    const times = [request.lastReminderAt, ...counted.map(row => row.executedAt ?? row.runningStartedAt)].filter((at): at is Date => at !== null);
+    return expenseReminderTurn({
+      count: Math.max(request.reminderCount, counted.length - uncertain) + uncertain,
+      lastAt: times.length ? new Date(Math.max(...times.map(at => at.getTime()))) : null,
+      unresolved: uncertain > 0,
+    });
+  }
+
   /** Kapanan onayın izi: kayıt silinmez, verilmiş karar değişmez; ham niyet ve karar notu denetime yazılmaz. */
   private auditClosed(tx: Prisma.TransactionClient, row: OfficeApprovalRequest, userId: string, status: OfficeApprovalStatus, reason: 'RESUBMITTED' | 'CONTENT_CHANGED' | 'EXPENSE_CLOSED', successorId?: string) {
     return this.audit.logInTransaction(tx, {
@@ -241,12 +270,16 @@ export class ExpenseSendApprovalService {
   async prepare(tenantId: string, userId: string, id: string, content: ExpenseSendContent, purpose: ExpenseSendPurpose = 'REQUEST') {
     return this.prisma.$transaction(async tx => {
       const { request, intent: snapshotIntent, locked } = await this.snapshot(tx, tenantId, userId, id, content);
-      const intent = purpose === 'REMINDER' ? { ...snapshotIntent, purpose } : snapshotIntent;
+      // F07 K10: hatırlatma onayı o hatırlatmanın sırasına bağlıdır; öncekinin onayı yenisini göndermez.
+      const turn = purpose === 'REMINDER' ? await this.reminderTurn(tx, tenantId, request) : null;
+      const intent = turn ? { ...snapshotIntent, purpose, reminderSequence: turn.sequence } : snapshotIntent;
       const contentKey = `expense-send:${id}:${intent.contentHash}`;
-      const key = `${contentKey}:${intent.paymentAccountHash}`;
+      const key = `${contentKey}:${intent.paymentAccountHash}${turn ? `:reminder:${turn.sequence}` : ''}`;
       const byKey = (idempotencyKey: string) => tx.officeApprovalRequest.findUnique({ where: { tenantId_idempotencyKey: { tenantId, idempotencyKey } } });
       // Yalnız içerik anahtarı taşıyan eski kayıt geçerliliğini korur: gönderilmiş talep yeniden onaya düşmez.
-      const previous = await byKey(key) ?? await byKey(contentKey);
+      const previous = await byKey(key) ?? (turn ? null : await byKey(contentKey));
+      // Süren, belirsiz ya da gönderilmiş hatırlatmanın yinelenmesi o kaydın sonucunu döner; sınır yeni gönderimi durdurur.
+      if (turn?.refusal && !(previous && ['RUNNING', 'SUCCEEDED'].includes(previous.executionStatus))) throw new ConflictException(turn.refusal);
       const resubmitted = previous ? RESUBMITTABLE_DECISIONS[previous.status] : undefined;
       let row = previous;
       if (!row || resubmitted) {
@@ -268,8 +301,9 @@ export class ExpenseSendApprovalService {
             ? row.independentApproverCount
             : (await this.approval.approvalAvailability([row], userId, tx)).get(row.id)!.independentApproverCount;
           outcome.independentApproverCount = count;
-          if (resubmitted) outcome.message = `Masraf e-postası gönderilmedi. ${resubmitted}; aynı içerik yeniden onaya sunuldu. Bağımsız iç onay bekleniyor.`;
-          if (count === 0) outcome.message = 'Masraf kaydedildi. E-posta gönderilmedi. Uygun bağımsız onaycı yok.';
+          if (turn) outcome.message = 'Hatırlatma gönderilmedi. Her hatırlatma ayrı iç onay ister; bağımsız iç onay bekleniyor.';
+          if (resubmitted) outcome.message = `${turn ? 'Hatırlatma' : 'Masraf e-postası'} gönderilmedi. ${resubmitted}; aynı içerik yeniden onaya sunuldu. Bağımsız iç onay bekleniyor.`;
+          if (count === 0) outcome.message = `${turn ? 'Hatırlatma gönderilmedi' : 'Masraf kaydedildi. E-posta gönderilmedi'}. Uygun bağımsız onaycı yok.`;
         }
         return { allowed: false as const, outcome };
       }
@@ -285,6 +319,11 @@ export class ExpenseSendApprovalService {
       const row = await tx.officeApprovalRequest.findFirst({ where: { id: context.approvalRequestId, tenantId, targetRef: context.expenseRequestId } });
       if (!row || recipient !== snap.recipient) throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_STALE' });
       await this.assertDecision(tx, tenantId, row, snap.intent, snap.request.createdById, snap.locked);
+      if (purposeOf(row.savedIntent) === 'REMINDER') {
+        // Onaylı iki farklı hatırlatma yarışabilir: sınır taşıyıcıdan hemen önce, aynı kilit altında yeniden denetlenir.
+        const { refusal } = await this.reminderTurn(tx, tenantId, snap.request, row.id);
+        if (refusal) throw new ConflictException(refusal);
+      }
       const moved = await tx.officeApprovalRequest.updateMany({
         where: { id: row.id, status: 'APPROVED', executionStatus: { in: ['NOT_RUN', 'FAILED'] } },
         data: { executionStatus: 'RUNNING', runningStartedAt: new Date() },

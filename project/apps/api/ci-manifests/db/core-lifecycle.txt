@@ -407,6 +407,8 @@ src/modules/expense-request/__tests__/office-payment-account.db-gated.integratio
 src/modules/expense-request/__tests__/reminder-requires-first-send.db-gated.integration.spec.ts
 # FINAL R03 F07 K11: gecersizlesen masraf gonderim onayinin yeniden sunumu ve eski kaydin denetimli kapanisi; gercek HTTP + yerel sahte SMTP
 src/modules/expense-request/__tests__/expense-approval-resubmission.db-gated.integration.spec.ts
+# F07 K10: masraf hatırlatması büronun şablonundan, her seferinde ayrı onayla ve tekrar sınırı içinde gönderilir (PostgreSQL + yerel sahte SMTP).
+src/modules/expense-request/__tests__/expense-reminder-policy.db-gated.integration.spec.ts
 # 3b/KI-221–MK-13: canonical expense target, real HTTP and disposable DB with transaction race/rollback acceptance.
 src/modules/expense-request/__tests__/expense-canonical-target.http.db-gated.integration.spec.ts
 # F02 P3-D1 (owner 07.11.2026): GET /cases + GET /cases/:id gorunum kapsami - gercek HTTP (CaseModule) + disposable PostgreSQL.

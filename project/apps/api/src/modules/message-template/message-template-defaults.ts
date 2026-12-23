@@ -9,7 +9,8 @@ export function defaultMessageTemplateTokens(category: MessageTemplateCategory):
         // W4-ACT02A/B içerik sözleşmesi: hesap sahibi/unvan + ödeme açıklaması referansı da taşınır.
         return [...commonTokens, 'totalAmount', 'dueDate', 'items', 'officeIban', 'accountHolder', 'paymentReference'];
       case 'EXPENSE_REMINDER':
-        return [...commonTokens, 'totalAmount', 'dueDate', 'items', 'officeIban'];
+        // F07 K10: hatırlatma bu şablondan gönderilir. Tutar alanları talebin KALANIDIR, para birimi talebinkidir.
+        return [...commonTokens, 'totalAmount', 'remainingAmount', 'currency', 'dueDate', 'items', 'officeIban', 'accountHolder', 'paymentReference'];
       case 'COLLECTION_INFO':
         return [...commonTokens, 'totalAmount', 'collectionAmount', 'remainingAmount'];
       case 'CLIENT_INFO':
@@ -95,13 +96,15 @@ Saygılarımızla,
         subject: '{{caseFileNumber}} - Masraf Hatırlatma',
         body: `Sayın {{clientName}},
 
-{{executionFileNumber}} sayılı icra dosyası için daha önce talep edilen masrafların henüz karşılanmadığını hatırlatmak isteriz.
+{{caseFileNumber}} sayılı dosyanız için daha önce talep edilen masrafların henüz karşılanmadığını hatırlatmak isteriz.
 
-Toplam Tutar: {{totalAmount}} TL
+Kalan Tutar: {{remainingAmount}} {{currency}}
 Son Ödeme Tarihi: {{dueDate}}
 
 Ödeme Bilgileri:
-{{officeIban}}
+Hesap Sahibi: {{accountHolder}}
+IBAN: {{officeIban}}
+Ödeme Açıklaması: {{paymentReference}}
 
 Saygılarımızla,
 {{officeName}}`,
