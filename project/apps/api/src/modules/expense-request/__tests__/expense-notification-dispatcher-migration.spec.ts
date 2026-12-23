@@ -18,6 +18,7 @@ function makeRequest(overrides: any = {}) {
     clientId: 'client-1',
     caseId: 'case-1',
     totalAmount: { toNumber: () => 1250.5 },
+    currency: 'TRY',
     dueDate: new Date('2026-09-15T00:00:00Z'),
     requestItems: [
       { label: 'Harç', finalAmount: { toNumber: () => 750.5 } },
