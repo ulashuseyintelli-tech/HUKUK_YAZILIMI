@@ -475,6 +475,8 @@ src/modules/task/__tests__/assignment-pool.http.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-related-visibility.http.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-debtor-reopen.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-scheduled-producers.db-gated.integration.spec.ts
+# FINAL-R01 B11: masraf talebine bagli gorevin dosya bagi PUT /tasks/:id ile degismez / kaldirilmaz (409, yazim yok); bagsiz gorev ve ayni dosya serbest; tasima-odeme yarisi.
+src/modules/task/__tests__/task-expense-case-link.http.db-gated.integration.spec.ts
 # F03-A2 (R01 par. 8 "otomatik gorev yeniden dogusu"): muvekkil eksik-bilgi gorevinin yeniden dogusu gercek PostgreSQL ile — sistem satiri tablo kisitlarindan gecer, onceki atif saklanir, gecmis yazilamazsa gorev de yeniden acilmaz.
 src/modules/client/__tests__/contact-followup-task-history.db-gated.integration.spec.ts
 # F05 R03 PR-1 — gorev ve dosya izinleri, is dagilimi sayaclari ve yoneticiye ozel gorev raporu.

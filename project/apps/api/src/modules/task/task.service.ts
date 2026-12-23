@@ -82,6 +82,9 @@ export const TASK_HISTORY_MAX_WINDOW = 2000;
 /** Dosya kiracıda yoksa VE aktörün dosya kapsamı dışındaysa AYNI ileti (varlık sızmaz). */
 const INVALID_TASK_CASE_MESSAGE = "Geçersiz dosya: aynı ofise ait bir dosya değil.";
 
+/** FINAL-R01 B11: masraf talebine bağlı görevin dosya bağını değiştirme / kaldırma reddinin kararlı kodu (PUT /tasks/:id → 409). */
+export const TASK_CASE_LINK_LOCKED_BY_EXPENSE = "TASK_CASE_LINK_LOCKED_BY_EXPENSE";
+
 const REVIEW_AWAITING_MESSAGE = "Görev kontrolde; durumu yalnız kontrol kararıyla ya da kontrol işaretinin kaldırılmasıyla değişir.";
 const CLOSED_TASK_STATUSES: ReadonlySet<string> = new Set(["COMPLETED", "CANCELLED"]);
 /** Kontrol izinin sıfırlanması (işaretin kaldırılması / kapalı görevin yeniden açılması). İşaretin kendisine dokunmaz. */
@@ -439,6 +442,16 @@ export class TaskService {
       if (existing.reviewRequired && !awaiting && nextAssigneeId &&
         ((reopens && opens) || (!CLOSED_TASK_STATUSES.has(existing.status) && nextAssigneeId !== existing.assigneeId))) {
         await this.assignment.assertReviewerExists(tx, tenantId, reviewShape, nextAssigneeId, "ASSIGN");
+      }
+
+      // FINAL-R01 B11: masraf talebine bağlı görevin dosya bağı değişmez ve kaldırılmaz. Tam ödeme, bağlı görevi talebin
+      // dosyasında arar; taşınmış görev ödemeyi her denemede 409 ile geri aldırır. Bağ, kartla aynı oluşum kaydından ve
+      // talebin `taskId` alanından kilit altında okunur (açık ve kapalı görevde aynı). Aynı dosyayı geri gönderen form serbesttir.
+      if (dto.caseId !== undefined && (dto.caseId || null) !== existing.caseId) {
+        const sources = await taskProducerIds(tx, tenantId, [existing]);
+        if (sources.expenses.has(id) || (await tx.expenseRequest.count({ where: { tenantId, taskId: id } })) > 0) {
+          throw new ConflictException({ code: TASK_CASE_LINK_LOCKED_BY_EXPENSE, message: "Masraf talebine bağlı görevin dosya bağı değiştirilemez." });
+        }
       }
 
       const data: any = { ...dto, dueDate: normalizeDueDate(dto.dueDate) };

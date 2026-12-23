@@ -327,6 +327,12 @@ export class StaffService {
         && (current.isActive !== existing.isActive || current.updatedAt?.getTime() !== existing.updatedAt?.getTime())) {
         throw new ConflictException({ code: 'STAFF_REVIEW_STALE', message: 'Personel kartı değişti. Listeyi yenileyin.' });
       }
+      // FINAL-R01 B14: form, açıldığı andaki kart sürümünü gönderdiyse kilitli kart hâlâ o sürümde olmalıdır. Değilse
+      // bayat form başka yöneticinin değişikliğini sessizce geri alırdı. Okunamayan değer de reddedilir (fail-closed).
+      if (data.expectedUpdatedAt !== undefined
+        && new Date(data.expectedUpdatedAt).getTime() !== current.updatedAt.getTime()) {
+        throw new ConflictException({ code: 'STAFF_REVIEW_STALE', message: 'Personel kartı değişti. Listeyi yenileyin.' });
+      }
       f03.checkFinance(data, current);
       return this.updateInTx(tx, id, tenantId, data, writer, current);
     });

@@ -11,6 +11,8 @@ import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AuditService } from "../../audit/audit.service";
 import { PrismaService } from "../../../prisma/prisma.service";
 import { ClientService, contactTaskDedupeKey } from "../client.service";
+import { PersonAvailabilityService } from "../../person-availability/person-availability.service";
+import { turkeyToday } from "../../../common/turkey-calendar";
 
 /**
  * F03-A2 (OFP-03a; R01 §8 "otomatik görev yeniden doğuşu") — müvekkil eksik-bilgi görevinin YENİDEN DOĞUŞU, gerçek PostgreSQL.
@@ -341,5 +343,94 @@ describeDb("F03-A2 — müvekkil eksik-bilgi görevinin yeniden doğuşu görev 
     const task = await taskOf(clientId);
     expect(task.status).toBe("PENDING");
     expect((await historyOf(taskId)).map(row => row.eventType)).toEqual(["CREATED"]);
+  });
+
+  /**
+   * FINAL-R01 B08 Ç2 — F04 izin ile F05 üreticinin (CLIENT_CONTACT_FOLLOWUP) çapraz ölçümü. Atanan İZİNLİDİR
+   * (ON_LEAVE); ayrılmış ya da pasif DEĞİLDİR: kartı ve hesabı etkindir. İzin satırı doğrudan ekilir; kişinin
+   * gerçekten izinli sayıldığı her testte ürünün kendi okuyucusuyla (PersonAvailabilityService) ölçülür.
+   * Beklenen: kapalı görev izinli kişiye bırakılmadan atanmamış doğar; açık görevde izinli atanan korunur;
+   * üretici izin kaydına, karta ve hesaba dokunmaz.
+   */
+  describe("FINAL-R01 B08 Ç2 — atanan izinli (ayrılmamış)", () => {
+    let onLeave = "";
+    let lawyerId = "";
+    const state = async () => ({
+      availability: (await db.$transaction(tx =>
+        new PersonAvailabilityService().getAvailability(tx, tenantId, [onLeave], new Date()))).get(onLeave),
+      absences: await db.personAbsence.findMany({ where: { tenantId } }),
+      card: await db.lawyer.findUniqueOrThrow({ where: { id: lawyerId }, select: { isActive: true, userId: true, updatedAt: true } }),
+      account: await db.user.findUniqueOrThrow({ where: { id: onLeave }, select: { isActive: true, updatedAt: true } }),
+    });
+
+    beforeAll(async () => {
+      onLeave = (await db.user.create({ data: { tenantId, email: `f03a2-izinli-${suffix}@example.test`, name: "izinli", surname: "B08", role: "USER" } })).id;
+      const office = await db.office.create({ data: { tenantId, name: "Sentetik Büro" } });
+      lawyerId = (await db.lawyer.create({ data: { tenantId, userId: onLeave, officeId: office.id, name: "izinli", surname: "B08" } })).id;
+      // Başlangıç dündür: test gece yarısını aşsa da izin sürer. Bitiş yoktur (açık uçlu izin).
+      const startsAt = new Date(new Date(turkeyToday() + "T00:00:00.000Z").getTime() - 86_400_000);
+      await db.personAbsence.create({ data: { tenantId, lawyerId, startsAt, createdById: closerId } });
+    });
+
+    afterAll(async () => {
+      await db.personAbsence.deleteMany({ where: { tenantId } });
+      await db.lawyer.deleteMany({ where: { tenantId } });
+      await db.office.deleteMany({ where: { tenantId } });
+    });
+
+    it.each(["COMPLETED", "CANCELLED"] as const)("%s görev yeniden doğarken izinli kişiye bırakılmaz, atanmamış açılır", async status => {
+      const before = await state();
+      expect(before.availability).toEqual({ eligible: false, reason: "ON_LEAVE" });
+      expect(before).toMatchObject({ card: { isActive: true, userId: onLeave }, account: { isActive: true } });
+      const { clientId, taskId } = await clientWithOpenTask();
+      await db.task.update({ where: { tenantId, id: taskId }, data: {
+        status, assigneeId: onLeave,
+        ...(status === "COMPLETED" ? { completedAt: new Date(), completedByUserId: onLeave, resolutionType: "MANUAL" as const } : {}),
+      } });
+
+      await sync({ id: clientId, contactFollowUpStatus: "ACTIVE" });
+      await sync({ id: clientId, contactFollowUpStatus: "ACTIVE" });
+
+      expect(await taskOf(clientId)).toMatchObject({ status: "PENDING", assigneeId: null, completedAt: null, completedByUserId: null });
+      const rows = await historyOf(taskId);
+      expect(rows.filter(row => row.eventType === "CREATED")).toHaveLength(1);
+      const reborn = rows.filter(row => row.eventType !== "CREATED");
+      expect(reborn.map(row => row.eventType).sort()).toEqual(["ASSIGNEE_CHANGED", "DUE_DATE_CHANGED", "REOPENED"]);
+      for (const row of reborn) {
+        expect(row).toMatchObject({
+          actorType: "SYSTEM", actorUserId: null, actorRole: null, authoritySource: "SYSTEM_PRODUCER",
+          correlationId: reborn[0].correlationId, details: expect.objectContaining({ producer: "CLIENT_CONTACT_FOLLOWUP" }),
+        });
+      }
+      expect(reborn.find(row => row.eventType === "ASSIGNEE_CHANGED")).toMatchObject({ fromValue: onLeave, toValue: null });
+      expect(rows.some(row => row.toValue === onLeave)).toBe(false);
+      expect(await state()).toEqual(before);
+    });
+
+    it.each(["PENDING", "IN_PROGRESS"] as const)("%s görevde üretici yeniden tetiklenince izinli atanan korunur, iz yazılmaz", async status => {
+      const before = await state();
+      expect(before.availability).toEqual({ eligible: false, reason: "ON_LEAVE" });
+      const { clientId, taskId } = await clientWithOpenTask();
+      await db.task.update({ where: { tenantId, id: taskId }, data: { status, assigneeId: onLeave } });
+
+      await sync({ id: clientId, contactFollowUpStatus: "ACTIVE" });
+      await sync({ id: clientId, contactFollowUpStatus: "ACTIVE" });
+
+      expect(await taskOf(clientId)).toMatchObject({ status, assigneeId: onLeave });
+      expect((await historyOf(taskId)).map(row => row.eventType)).toEqual(["CREATED"]);
+      expect(await db.auditLog.count({ where: { tenantId, entityType: "TASK", entityId: taskId } })).toBe(0);
+      expect(await state()).toEqual(before);
+    });
+
+    it("karşı örnek: izin iptal edilince aynı kişi uygun sayılır (ölçülen durum izindir, pasiflik değil)", async () => {
+      const [row] = await db.personAbsence.findMany({ where: { tenantId } });
+      await db.personAbsence.update({ where: { id: row.id }, data: { cancelledAt: new Date(), cancelledById: closerId } });
+      try {
+        expect((await state()).availability).toEqual({ eligible: true, reason: "OK" });
+      } finally {
+        await db.personAbsence.update({ where: { id: row.id }, data: { cancelledAt: null, cancelledById: null, updatedAt: row.updatedAt } });
+      }
+      expect((await state()).availability).toEqual({ eligible: false, reason: "ON_LEAVE" });
+    });
   });
 });

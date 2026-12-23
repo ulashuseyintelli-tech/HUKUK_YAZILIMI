@@ -431,6 +431,14 @@ export class LawyerService {
       }
     }
 
+    // FINAL-R01 B14: form, açıldığı andaki kart sürümünü gönderdiyse kart hâlâ o sürümde olmalıdır. Değilse bayat form
+    // başka yöneticinin değişikliğini sessizce geri alırdı. Aynı sürüm aşağıda yazımın koşuluna da girer (araya giren
+    // eşzamanlı yazım). Alan verilmezse davranış eskisiyle birebir aynıdır.
+    const expectsVersion = data.expectedUpdatedAt !== undefined;
+    if (expectsVersion && new Date(data.expectedUpdatedAt as string).getTime() !== existing.updatedAt.getTime()) {
+      throw new ConflictException({ code: 'LAWYER_REVIEW_STALE', message: 'Avukat kartı değişti. Listeyi yenileyin.' });
+    }
+
     // PR-U1: UPDATE-PATH DUPLICATE GUARD. create guard'ı vardı ama edit yan kapısı açıktı
     // (örn. "Ulaş Telli" açıp sonra "Hüseyin" ekleyerek mükerrer üretmek). Self (id) HARİÇ,
     // yalnız AKTİF diğer kayıtlara bakılır. confirmSimilarNameUpdate yalnız İSİM review'ını geçer
@@ -591,9 +599,9 @@ export class LawyerService {
     const where = versioned
       ? { id, tenantId, updatedAt: existing.updatedAt, isActive: existing.isActive, AND: { userId: existing.userId },
           officeId: existing.officeId, role: existing.role, lawyerRank: existing.lawyerRank, tckn: existing.tckn }
-      : { id, tenantId };
+      : expectsVersion ? { id, tenantId, updatedAt: existing.updatedAt } : { id, tenantId };
     const write = (db: Prisma.TransactionClient) => db.lawyer.update({ where, data: writeData }).catch(error => {
-      if (versioned && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      if ((versioned || expectsVersion) && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
         throw new ConflictException({ code: 'LAWYER_REVIEW_STALE', message: 'Avukat kartı değişti. Listeyi yenileyin.' });
       }
       throw error;

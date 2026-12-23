@@ -1,3 +1,7 @@
+// FINAL-R01 B08: ClientService içe aktarma grafiği pdf-poppler'a uzanabilir; paket Linux'ta yükleme anında
+// process.exit(1) verir (CI emsali: contact-followup-task-history). Bu testte PDF kullanılmaz.
+jest.mock('pdf-poppler', () => ({ convert: jest.fn() }));
+
 import { turkeyToday } from '../../../common/turkey-calendar';
 import { AbsenceTransferService } from '../../person-absence/absence-transfer.service';
 import { PersonAbsenceService } from '../../person-absence/person-absence.service';
@@ -36,6 +40,9 @@ import { AssignmentPoolService } from '../assignment-pool.service';
 import { TaskStatus } from '../dto/task.dto';
 import { TaskService } from '../task.service';
 import { TaskAssignmentService } from '../task-assignment.service';
+import { ClientService, contactTaskDedupeKey } from '../../client/client.service';
+import { LawyerService } from '../../lawyer/lawyer.service';
+import { StaffService } from '../../staff/staff.service';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Assignment pool lifecycle requires TEST_DATABASE_URL in CI.');
@@ -1137,5 +1144,327 @@ describeDb('F05 — dağıtım yetkisinin işlem içi kaldırılması', () => {
     expect(await db.taskHistoryEvent.count({ where: { tenantId, taskId: open.id } })).toBe(0);
     expect(await readPool(pool.id)).toMatchObject({ version: pool.version + 1, lastMemberId: null, members: [{ isActive: false }] });
     expect(await logs()).toHaveLength(2);
+  });
+
+  /**
+   * FINAL-R01 B08 — F04 (izin, ayrılış) ile F05 (dağıtım yetkisi, otomatik üretici) ARDIŞIK zinciri.
+   * Parçalar yukarıda tek tek sınanır; burada aynı kişi için sırayla GERÇEK ürün servisleri çalışır:
+   * PersonAbsenceService (izin), OfficeLifecycleService (dondurma, ayrılışı tamamlama), LawyerService ve
+   * StaffService (kartın dönüşü, personel hesabının açılması), AssignmentPoolService, OfficeWorkPool yeniden
+   * seçimi, TaskService ve müvekkil iletişim takibi üreticisi (ClientService.syncContactFollowUpTask).
+   * Avukatın KAPATILMIŞ hesabını yeniden açan bir ürün ucu yoktur (yalnız yeni davet); en kötü durum olarak
+   * aynı hesap doğrudan etkinleştirilir. Personelde gerçek hesap açma ucu kullanılır.
+   */
+  describe('FINAL-R01 B08 — F04 izin ve ayrılışı ile F05 dağıtım ve üretici çapraz zinciri', () => {
+    type FollowUpClient = { id: string; phone?: string | null; email?: string | null; contactFollowUpStatus?: string | null };
+    const syncContactFollowUpTask = (ClientService.prototype as unknown as {
+      syncContactFollowUpTask(this: { prisma: unknown; audit: AuditService }, tenantId: string, client: FollowUpClient): Promise<unknown>;
+    }).syncContactFollowUpTask;
+    const produce = (clientId: string) => syncContactFollowUpTask.call({ prisma: db, audit }, tenantId, { id: clientId });
+    const command = (card: Card) => ({ tenantId, actorUserId: admin.userId, cardId: card.cardId, cardType: card.cardType });
+    const actor = () => ({ userId: admin.userId, role: 'ADMIN', requestId: randomUUID() });
+    const historyOf = (taskId: string) => db.taskHistoryEvent.findMany({
+      where: { tenantId, taskId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    const availabilityOf = async (userId: string) =>
+      (await db.$transaction(tx => availability.getAvailability(tx, tenantId, [userId], new Date()))).get(userId);
+    const leaveState = async () => ({
+      periods: await db.personAbsence.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
+      trail: await db.auditLog.findMany({ where: { tenantId, entityType: 'PERSON_ABSENCE' }, orderBy: { id: 'asc' } }),
+    });
+    const activeMembers = async (poolId: string) =>
+      (await readPool(poolId)).members.filter(member => member.isActive).map(member => member.userId);
+    function absences() {
+      const view = new CaseViewScopeService(prisma, scope);
+      const transfers = new AbsenceTransferService(prisma, lifecycle(), new TaskAssignmentService(audit, availability, scope),
+        new ResponsibleCandidatesService(prisma, audit, view), view);
+      return new PersonAbsenceService(prisma, new OfficeApprovalService(prisma, audit), audit, transfers);
+    }
+
+    afterEach(async () => {
+      // Dış afterEach müvekkil satırını silmez; önce göreve bağlı satırlar kaldırılır.
+      await db.taskHistoryEvent.deleteMany({ where: { tenantId } });
+      await db.task.deleteMany({ where: { tenantId } });
+      await db.client.deleteMany({ where: { tenantId } });
+    });
+
+    /** Üreticinin gerçek görevi: yönetici kişiye atar, kişi kendisi kapatır (ikisi de TaskService). */
+    async function closedProducerTask(card: Card) {
+      const client = await db.client.create({ data: { tenantId, displayName: 'B08 Sentetik Müvekkil', type: 'COMPANY' } });
+      await produce(client.id);
+      const { id } = await db.task.findUniqueOrThrow({ where: { dedupeKey: contactTaskDedupeKey(client.id) } });
+      await tasks.update(tenantId, id, admin.userId, { assigneeId: card.userId });
+      await tasks.update(tenantId, id, card.userId, { status: TaskStatus.COMPLETED });
+      const closed = await db.task.findUniqueOrThrow({ where: { id } });
+      expect(closed).toMatchObject({ status: 'COMPLETED', assigneeId: card.userId, completedByUserId: card.userId });
+      const history = await historyOf(id);
+      expect(history.map(row => [row.eventType, row.actorType, row.actorUserId, row.toValue])).toEqual([
+        ['CREATED', 'SYSTEM', null, 'PENDING'],
+        ['ASSIGNEE_CHANGED', 'USER', admin.userId, card.userId],
+        ['STATUS_CHANGED', 'USER', card.userId, 'COMPLETED'],
+      ]);
+      return { clientId: client.id, taskId: id, closed, history };
+    }
+
+    /**
+     * Üretici yeniden tetiklenir. Beklenen: eski satırlar aynen durur, tek CREATED kalır, eklenenler yalnız
+     * SYSTEM aktörlüdür ve tetikten ÖNCEYE tarihlenmez; kişiye yeni atama izi oluşmaz.
+     */
+    async function expectSystemRebirth(work: Awaited<ReturnType<typeof closedProducerTask>>, person: Card) {
+      // İzin, ayrılış ve dönüş göreve de geçmişine de hiçbir şey yazmamıştır.
+      expect(await db.task.findUniqueOrThrow({ where: { id: work.taskId } })).toEqual(work.closed);
+      expect(await historyOf(work.taskId)).toEqual(work.history);
+      const [{ startedAt }] = await db.$queryRaw<{ startedAt: Date }[]>`SELECT clock_timestamp()::timestamp(3) AS "startedAt"`;
+      await produce(work.clientId);
+      await produce(work.clientId);
+      expect(await db.task.findUniqueOrThrow({ where: { id: work.taskId } })).toMatchObject({
+        status: 'PENDING', assigneeId: null, completedAt: null, completedByUserId: null, createdAt: work.closed.createdAt,
+      });
+      const rows = await historyOf(work.taskId);
+      expect(rows.slice(0, work.history.length)).toEqual(work.history);
+      expect(rows.filter(row => row.eventType === 'CREATED')).toHaveLength(1);
+      const added = rows.slice(work.history.length);
+      expect(added.map(row => row.eventType).sort()).toEqual(['ASSIGNEE_CHANGED', 'DUE_DATE_CHANGED', 'REOPENED']);
+      for (const row of added) {
+        expect(row).toMatchObject({
+          actorType: 'SYSTEM', actorUserId: null, actorRole: null, authoritySource: 'SYSTEM_PRODUCER',
+          correlationId: added[0].correlationId, details: expect.objectContaining({ producer: 'CLIENT_CONTACT_FOLLOWUP' }),
+        });
+        expect(row.createdAt.getTime()).toBeGreaterThanOrEqual(startedAt.getTime());
+      }
+      expect(added.find(row => row.eventType === 'ASSIGNEE_CHANGED')).toMatchObject({ fromValue: person.userId, toValue: null });
+      expect(added.some(row => row.toValue === person.userId)).toBe(false);
+      expect(await db.auditLog.findMany({ where: { tenantId, entityType: 'TASK', entityId: work.taskId, reasonCode: 'SYSTEM_REOPEN' } }))
+        .toMatchObject([{ action: 'TASK_UPDATED', actorType: 'SYSTEM', userId: null, correlationId: added[0].correlationId }]);
+    }
+
+    /** Avukat kartı gerçek uçla geri döner; aynı hesabın açılması için ürün ucu olmadığından hesap doğrudan etkinleştirilir. */
+    async function returnLawyer() {
+      const card = await new LawyerService(prisma, audit, new OfficeApprovalService(prisma, audit))
+        .reactivate(tenantId, lawyer.cardId, {}, { userId: admin.userId, requestId: randomUUID() });
+      await db.user.update({ where: { tenantId, id: lawyer.userId }, data: { isActive: true } });
+      return card;
+    }
+
+    /** Ç1 ve Ç5 ortak zinciri: izin → izin sürerken dondurma → ayrılışı tamamlama → kart ve hesabın dönüşü. */
+    async function leaveFreezeReturn() {
+      const dates = await seedB02();
+      const grants = await seedDelegations();
+      const shared = await createPool(lawyer, staff);
+      const solo = await createPool(lawyer);
+      const work = await closedProducerTask(lawyer);
+      const measure = async () => {
+        const sources: Record<string, string[][]> = {};
+        for (const source of ['LEGACY', 'EFFECTIVE_DATED'] as const) {
+          process.env.OFFICE_WORK_POOL_READ_SOURCE = source;
+          const current = await office();
+          sources[source] = [
+            await reader.lawyers(tenantId, 'ESCALATION_MANAGER', current.escalationManagerLawyerIds, dates.later),
+            await reader.lawyers(tenantId, 'ESCALATION_FOUNDER', current.escalationFounderLawyerIds, dates.later),
+          ];
+        }
+        return {
+          availability: await availabilityOf(lawyer.userId), leave: await leaveState(), revocations: await logs(),
+          surfaces: {
+            shared: await activeMembers(shared.id), solo: await activeMembers(solo.id),
+            versions: [(await readPool(shared.id)).version, (await readPool(solo.id)).version],
+            sources, delegations: await grants.valid(),
+          },
+        };
+      };
+      const leave = absences();
+      const absence = await leave.create(command(lawyer), { startsAt: turkeyToday(), substituteUserId: colleague.userId });
+      const onLeave = await measure();
+
+      const service = lifecycle();
+      await service.freezeAccess(command(lawyer));
+      const period = await db.personAbsence.findFirstOrThrow({ where: { tenantId, id: absence.id } });
+      const cancelWhileFrozen: unknown = await leave.cancel(command(lawyer), absence.id, { version: period.updatedAt.toISOString() })
+        .then(() => 'İPTAL EDİLDİ', error => error);
+      const frozen = await measure();
+
+      await service.complete(command(lawyer));
+      const returnedCard = await returnLawyer();
+      const returned = await measure();
+      return { dates, grants, shared, solo, work, leave, absence, measure, onLeave, cancelWhileFrozen, frozen, returnedCard, returned };
+    }
+
+    it('Ç1: izin → izin sürerken dondurma → kart ve hesabın dönüşü; izin kaydı durur, üç dağıtım yüzeyi yeni yönetici seçimine kadar kapalı kalır', async () => {
+      const run = await leaveFreezeReturn();
+      const both = [lawyer.cardId, colleague.cardId];
+      const alone = [colleague.cardId];
+
+      // 1) İzin tek başına hiçbir dağıtım bağını kapatmaz; kişi yalnız "izinli" sayılır.
+      expect(run.onLeave.availability).toEqual({ eligible: false, reason: 'ON_LEAVE' });
+      expect(run.onLeave.surfaces).toEqual({
+        shared: [lawyer.userId, staff.userId], solo: [lawyer.userId], versions: [run.shared.version, run.solo.version],
+        sources: { LEGACY: [both, both], EFFECTIVE_DATED: [both, both] },
+        delegations: [...run.grants.affected, run.grants.other].sort(),
+      });
+      expect(run.onLeave.revocations).toEqual([]);
+      expect(run.onLeave.leave.periods).toMatchObject([{
+        id: run.absence.id, lawyerId: lawyer.cardId, substituteUserId: colleague.userId, createdById: admin.userId, cancelledAt: null,
+      }]);
+      expect(run.onLeave.leave.trail).toMatchObject([{ action: 'PERSON_ABSENCE_CREATE', entityId: run.absence.id, userId: admin.userId }]);
+
+      // 2) İzin sürerken dondurma: üç yüzey birlikte kapanır; izin kaydı ve izi aynen durur, dondurma sürerken değiştirilemez.
+      const closed = {
+        shared: [staff.userId], solo: [], versions: [run.shared.version + 1, run.solo.version + 1],
+        sources: { LEGACY: [alone, alone], EFFECTIVE_DATED: [alone, alone] }, delegations: [run.grants.other],
+      };
+      expect(run.frozen.surfaces).toEqual(closed);
+      expect(run.frozen.availability).toEqual({ eligible: false, reason: 'INACTIVE' });
+      expect(run.frozen.revocations).toMatchObject([{
+        entityType: 'LAWYER', entityId: lawyer.cardId, userId: admin.userId,
+        metadata: { reason: 'FREEZE', poolIds: [run.shared.id, run.solo.id].sort(), delegations: 2 },
+      }]);
+      expect(run.frozen.leave).toEqual(run.onLeave.leave);
+      expect(run.cancelWhileFrozen).toMatchObject({ response: { code: 'OFFBOARDING_IN_PROGRESS' } });
+
+      // 3) Kart geri döner, hesap yeniden etkindir, izin sürmektedir: hiçbir üyelik ve devir kendiliğinden dönmez.
+      expect(run.returnedCard).toMatchObject({ isActive: true, accountOpened: false });
+      expect(await db.lawyer.findUniqueOrThrow({ where: { id: lawyer.cardId } })).toMatchObject({ isActive: true, userId: lawyer.userId });
+      expect(await db.user.findUniqueOrThrow({ where: { id: lawyer.userId } })).toMatchObject({ isActive: true });
+      expect(run.returned.availability).toEqual({ eligible: false, reason: 'ON_LEAVE' });
+      expect(run.returned.leave).toEqual(run.onLeave.leave);
+      expect(run.returned.surfaces).toEqual(closed);
+      expect(run.returned.revocations).toEqual(run.frozen.revocations);
+
+      // 4) İzin biter: kişi artık uygundur, ama yeni yönetici seçimi olmadan hiçbir sıraya girmez.
+      const period = await db.personAbsence.findFirstOrThrow({ where: { tenantId, id: run.absence.id } });
+      await run.leave.cancel(command(lawyer), run.absence.id, { version: period.updatedAt.toISOString() });
+      expect(await availabilityOf(lawyer.userId)).toEqual({ eligible: true, reason: 'OK' });
+      for (let turn = 0; turn < 3; turn++) {
+        expect(await assign((await task()).id, run.shared.id)).toMatchObject({ assigneeId: staff.userId });
+      }
+      const waiting = await task();
+      await expect(assign(waiting.id, run.solo.id)).rejects.toBeInstanceOf(ConflictException);
+      await requireConfirmation(selectLawyers(admin.userId));
+      expect((await run.measure()).surfaces).toEqual(closed);
+
+      // 5) Yalnız güncel sürümle yapılan AÇIK yönetici seçimi kişiyi o sıraya geri alır; diğer yüzeyler kapalı kalır.
+      await pools.save(tenantId, admin.userId, run.solo.id, {
+        name: run.solo.name, memberUserIds: [lawyer.userId], version: run.solo.version + 1, idempotencyKey: randomUUID(),
+      });
+      expect(await assign(waiting.id, run.solo.id)).toMatchObject({ assigneeId: lawyer.userId });
+      expect((await run.measure()).surfaces).toEqual({ ...closed, solo: [lawyer.userId], versions: [run.shared.version + 1, run.solo.version + 2] });
+    });
+
+    it('Ç5: zincirin sonunda görev geçmişinde tek CREATED kalır, yeniden açılış SYSTEM aktörlüdür, dönen kişiye atama izi ve tarihsel olay üretilmez', async () => {
+      const run = await leaveFreezeReturn();
+      await expectSystemRebirth(run.work, lawyer);
+      // Yeniden doğan iş sırayla dağıtılınca da dönen kişiye gitmez; kişiye ait tek atama izi ayrılıştan önceki gerçek atamadır.
+      expect(await assign(run.work.taskId, run.shared.id)).toMatchObject({ assigneeId: staff.userId });
+      const rows = await historyOf(run.work.taskId);
+      expect(rows.filter(row => row.eventType === 'ASSIGNEE_CHANGED' && row.toValue === lawyer.userId).map(row => row.id))
+        .toEqual([run.work.history[1].id]);
+      expect(rows.filter(row => row.eventType === 'CREATED')).toHaveLength(1);
+    });
+
+    it.each(['ASSIGNMENT_POOL', 'OFFICE_WORK_POOL'] as const)('Ç3: ayrılıştan sonra yalnız %s yeniden seçilirse diğer yüzey ve onay devri kendiliğinden açılmaz', async surface => {
+      const dates = await seedB02();
+      const grants = await seedDelegations();
+      const pool = await createPool(lawyer);
+      const service = lifecycle();
+      await service.freezeAccess(command(lawyer));
+      await service.complete(command(lawyer));
+      await returnLawyer();
+      const closedPool = await readPool(pool.id);
+      const closedRows = await rows();
+      const closedOffice = await office();
+      expect(closedPool).toMatchObject({ version: pool.version + 1, members: [{ userId: lawyer.userId, isActive: false }] });
+      for (const source of ['LEGACY', 'EFFECTIVE_DATED'] as const) await expectReader(source, dates.later, [colleague.cardId]);
+
+      if (surface === 'ASSIGNMENT_POOL') {
+        await pools.save(tenantId, admin.userId, pool.id, {
+          name: pool.name, memberUserIds: [lawyer.userId], version: closedPool.version, idempotencyKey: randomUUID(),
+        });
+        expect(await assign((await task()).id, pool.id)).toMatchObject({ assigneeId: lawyer.userId });
+        // Görev sırasına dönüş kişisel bildirim üyeliğini (OfficeWorkPool) geri açmaz.
+        expect(await rows()).toEqual(closedRows);
+        expect(await office()).toEqual(closedOffice);
+        for (const source of ['LEGACY', 'EFFECTIVE_DATED'] as const) await expectReader(source, dates.later, [colleague.cardId]);
+      } else {
+        await confirmSelection();
+        for (const source of ['LEGACY', 'EFFECTIVE_DATED'] as const) {
+          await expectReader(source, dates.later, [lawyer.cardId, colleague.cardId]);
+        }
+        // Kişisel bildirim üyeliğine dönüş görev sırasını (AssignmentPool) geri açmaz.
+        expect(await readPool(pool.id)).toEqual(closedPool);
+        await expect(assign((await task()).id, pool.id)).rejects.toBeInstanceOf(ConflictException);
+      }
+      // İki seçimden hiçbiri kapanan onay devrini geri getirmez; ayrılış kaydı tektir.
+      expect(await grants.valid()).toEqual([grants.other]);
+      expect((await delegations()).filter(row => grants.affected.includes(row.id)).every(row => row.revokedAt !== null)).toBe(true);
+      expect(await logs()).toHaveLength(1);
+    });
+
+    it('Ç4: personel ayrılışı OP_STAFF_TYPE ve kişisel bildirim üyeliklerine dokunmaz; kişinin sıra üyeliği ile onay devri kapanır, dönüşten ve üretici yeniden doğuşundan sonra da kapalı kalır', async () => {
+      const dates = await seedB02();
+      const grants = await seedDelegations();
+      // Ürün personel hesabını devir tarafı olarak kabul etmez (delegationPrincipals); kapanışı ölçmek için eski veri satırı ekilir.
+      const people = await delegationPrincipals(db, tenantId);
+      const legacy = {
+        id: randomUUID(), tenantId, delegatorUserId: admin.userId, delegateUserId: staff.userId, createdById: admin.userId,
+        delegatorProof: people.get(admin.userId)!.proof, delegateProof: '0'.repeat(64), actionCodes: ['CHANGE_STATUS'],
+        startsAt: new Date(Date.now() - 3_600_000), endsAt: new Date(Date.now() + 86_400_000),
+      };
+      await db.approvalDelegation.create({ data: legacy });
+      // Hesap açma ucu yalnız parolası olan kapalı hesabı açar.
+      await db.user.update({ where: { id: staff.userId }, data: { passwordHash: randomUUID() } });
+      const pool = await createPool(staff, lawyer);
+      const work = await closedProducerTask(staff);
+      const prior = await office();
+      const staffService = new StaffService(prisma, audit, scope, new OfficeApprovalService(prisma, audit));
+
+      await staffService.remove(staff.cardId, tenantId, actor());
+
+      // F05 kapanışı: yalnız kişinin sıra üyeliği ve onay devri. revoked / removedFrom boş → revokeLawyer çağrılmadı.
+      expect(await logs()).toMatchObject([{
+        entityType: 'STAFF', entityId: staff.cardId, userId: admin.userId,
+        metadata: { reason: 'OFFBOARDING', poolIds: [pool.id], delegations: 1, revoked: [], removedFrom: [] },
+      }]);
+      const closedPool = await readPool(pool.id);
+      expect(closedPool).toMatchObject({
+        version: pool.version + 1, members: [{ userId: staff.userId, isActive: false }, { userId: lawyer.userId, isActive: true }],
+      });
+      const revoked = await delegations();
+      expect(revoked.filter(row => row.id !== legacy.id)).toEqual(grants.initial);
+      expect(revoked.find(row => row.id === legacy.id)).toMatchObject({ revokedAt: expect.any(Date), revokedById: admin.userId });
+      expect(await rows()).toEqual(dates.initial);
+      expect(await office()).toEqual(prior);
+      for (const source of ['LEGACY', 'EFFECTIVE_DATED'] as const) {
+        await expectReader(source, dates.later, [lawyer.cardId, colleague.cardId]);
+      }
+
+      // Kart ve hesap gerçek uçlarla geri açılır.
+      await staffService.reactivate(staff.cardId, tenantId, {
+        staffType: 'DIGER', canCreateCase: false, canEditCase: false, canGenerateDocuments: false,
+        canApproveDocuments: false, canSeeFinance: false, canApproveFinance: false,
+        canPrepareCollectionDisposition: false, canSendNotifications: false, isDefaultForNewCases: false,
+      }, actor());
+      const review = await staffService.reviewAccountReopen(staff.cardId, tenantId, admin.userId);
+      if (!review.reviewFingerprint) throw new Error('Hesap açma incelemesi eksik');
+      await staffService.reopenAccount(staff.cardId, tenantId, { reviewFingerprint: review.reviewFingerprint, keepGrantIds: [] }, actor());
+      expect(await db.staffMember.findUniqueOrThrow({ where: { id: staff.cardId } })).toMatchObject({ isActive: true, staffType: 'DIGER' });
+      expect(await db.user.findUniqueOrThrow({ where: { id: staff.userId } })).toMatchObject({ isActive: true });
+      expect(await availabilityOf(staff.userId)).toEqual({ eligible: true, reason: 'OK' });
+
+      // Dönüş hiçbirini geri vermez: sıra yalnız diğer üyeye dağıtır, devir kapalıdır, tür ve bildirim üyelikleri aynıdır.
+      expect(await readPool(pool.id)).toEqual(closedPool);
+      for (let turn = 0; turn < 2; turn++) {
+        expect(await assign((await task()).id, pool.id)).toMatchObject({ assigneeId: lawyer.userId });
+      }
+      expect(await delegations()).toEqual(revoked);
+      expect(await rows()).toEqual(dates.initial);
+      expect((await office()).opStaffTypes).toEqual(['DIGER']);
+      expect(await logs()).toHaveLength(1);
+
+      // Üretici yeniden doğuşu dönen personele atama yapmaz ve yukarıdaki kapanışları değiştirmez.
+      await expectSystemRebirth(work, staff);
+      expect(await activeMembers(pool.id)).toEqual([lawyer.userId]);
+      expect(await delegations()).toEqual(revoked);
+      expect(await rows()).toEqual(dates.initial);
+    });
   });
 });
