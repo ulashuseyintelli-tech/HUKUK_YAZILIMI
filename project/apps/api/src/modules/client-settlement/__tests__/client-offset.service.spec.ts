@@ -12,6 +12,8 @@
  *  - listOffsets: tenant+client scope + filtre.
  *  - F07 R03 K8 / K-EK-22: yalnız dağıtım onayı verilmiş masraf; LAWYER_PAID ve RECEIVED kapalı (erken ret, kilit altı
  *    karar, seçici; HTTP + veritabanı kanıtı: client-offset-expense-rules.http.db-gated.integration.spec.ts).
+ *  - K-EK-22 masraf görünüm kapsamı: bayrak kapalıyken ek sorgu yok; çözücü yoksa 403 (HTTP + veritabanı kanıtı:
+ *    client-offset-expense-view-scope.http.db-gated.integration.spec.ts).
  */
 import 'reflect-metadata';
 import { BadRequestException, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
@@ -941,13 +943,53 @@ describe('ClientOffsetService.getOffsetDetail', () => {
 });
 
 describe('ClientOffsetController.detail', () => {
-  it('tenantId request contextten alınır ve service detail projection çağrılır', async () => {
+  it('tenantId ve aktör request contextten alınır ve service detail projection çağrılır', async () => {
     const service = { getOffsetDetail: jest.fn().mockResolvedValue({ offset: { id: 'off-1' }, sourceSummary: {}, auditEvents: [] }) } as any;
     const controller = new ClientOffsetController(service);
 
     await controller.detail({ user: { tenantId: 't1', id: 'u1' } }, 'off-1');
 
-    expect(service.getOffsetDetail).toHaveBeenCalledWith('t1', 'off-1');
+    expect(service.getOffsetDetail).toHaveBeenCalledWith('t1', 'off-1', 'u1');
+  });
+});
+
+describe('K-EK-22 — masraf görünüm kapsamı bütün mahsup uçlarında', () => {
+  const FLAG = 'OFFICE_EXPENSE_VIEW_SCOPE_ENABLED';
+  const original = process.env[FLAG];
+  afterEach(() => {
+    if (original === undefined) delete process.env[FLAG];
+    else process.env[FLAG] = original;
+  });
+  const OPERATIONS: Array<[string, (service: ClientOffsetService) => Promise<unknown>]> = [
+    ['uygunluk', (s) => s.getEligibility('t1', 'u1', 'cl-1')],
+    ['önizleme', (s) => s.previewOffset('t1', 'u1', PREVIEW())],
+    ['uygulama', (s) => s.createOffset('t1', 'u1', CREATE())],
+    ['iptal', (s) => s.reverseOffset('t1', 'u1', 'off-1', REVERSE())],
+    ['liste', (s) => s.listOffsets('t1', 'cl-1', {}, 'u1')],
+    ['ayrıntı', (s) => s.getOffsetDetail('t1', 'off-1', 'u1')],
+  ];
+  const setup = (workScope?: any) => {
+    const db = makeDb({ offsetList: [APPLY_ROW()] });
+    db.clientOffset.findFirst.mockResolvedValueOnce(APPLY_ROW()); // iptal ve ayrıntının okuduğu mahsup
+    const a = audit();
+    const j = journalWriter();
+    return { db, a, j, service: new ClientOffsetService(db, a, new ClientSettlementReadService(db), j, workScope) };
+  };
+
+  it.each(OPERATIONS)('%s: bayrak kapalıyken masraf izni okunmaz, işlem bugünkü gibi tamamlanır', async (_name, run) => {
+    delete process.env[FLAG];
+    const workScope = { resolve: jest.fn() };
+    await expect(run(setup(workScope).service)).resolves.toBeDefined();
+    expect(workScope.resolve).not.toHaveBeenCalled();
+  });
+
+  it.each(OPERATIONS)('%s: bayrak açık ama izin çözücüsü yoksa 403 ile kapanır, hiçbir şey yazılmaz', async (_name, run) => {
+    process.env[FLAG] = 'true';
+    const { db, a, j, service } = setup();
+    await expect(run(service)).rejects.toMatchObject({ status: 403, response: { code: 'EXPENSE_VIEW_SCOPE_UNRESOLVED' } });
+    expect(db.clientOffset.create).not.toHaveBeenCalled();
+    expect(j.write).not.toHaveBeenCalled();
+    expect(a.logInTransaction).not.toHaveBeenCalled();
   });
 });
 describe('B4 + B10 — mahsup yürütmesi transaction içinde, kilit altında yetkilendirilir', () => {

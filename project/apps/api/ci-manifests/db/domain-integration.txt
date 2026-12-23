@@ -265,6 +265,9 @@ src/modules/client-settlement/__tests__/tm47d-happy-path-financial-qa.integratio
 #     reddedilmis talepte onizleme + uygulama kodlu 409 ve iz yok; secici ayni suzgec; mevcut etkin mahsup, tekrari ve iptali korunur.
 #     K-EK-22: LAWYER_PAID / RECEIVED talepte mahsup 409; butun durumlarda gercek odeme komutuyla ayni kabul / ret sonucu.
 src/modules/client-settlement/__tests__/client-offset-expense-rules.http.db-gated.integration.spec.ts
+#   K-EK-22 inceleme sonrasi: masraf gorunum kapsami bayragi acikken odemede 404 alinan masraf mahsupta da yoktur (onizleme, uygulama,
+#     ayrinti, iptal = olmayan kayit; uygunluk, liste ve dagitim onerisi adaylari suzulur); bayrak kapali / kapsam ici davranis ayni.
+src/modules/client-settlement/__tests__/client-offset-expense-view-scope.http.db-gated.integration.spec.ts
 #
 #   G1 + E1 — MUVEKKIL MUHASEBESI PARA BIRIMI SINIRI, GERCEK HTTP + disposable PostgreSQL (owner GO 2026-10-02):
 #     E1 (ekstre): TL kaynaklarla gecerli dosya / genel ekstre uretilir; TL disi / bos para birimi kaynakta (acilis devri dahil, dosya para

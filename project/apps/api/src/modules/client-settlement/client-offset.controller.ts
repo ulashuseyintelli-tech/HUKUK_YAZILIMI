@@ -60,7 +60,7 @@ export class ClientOffsetController {
     @Query('currency') currency?: string,
     @Query('kind') kind?: 'APPLY' | 'REVERSAL',
   ) {
-    return this.service.listOffsets(req.user.tenantId, clientId, { currency, kind });
+    return this.service.listOffsets(req.user.tenantId, clientId, { currency, kind }, req.user.id);
   }
 
   /// <remarks>
@@ -70,7 +70,7 @@ export class ClientOffsetController {
   @Get(':offsetId/detail')
   @CaseViewScopedByObject('clientOffset', 'offsetId') // F02 P3 tarama S3: dosya görünüm kapsamı (bayrak açıkken)
   async detail(@Request() req: AuthRequest, @Param('offsetId') offsetId: string) {
-    return this.service.getOffsetDetail(req.user.tenantId, offsetId);
+    return this.service.getOffsetDetail(req.user.tenantId, offsetId, req.user.id);
   }
   /** Mahsup uygula (kind=APPLY). Service-level PARTNER/MANAGER enforce (CLIENT_OFFSET_APPLY). */
   @Post()
