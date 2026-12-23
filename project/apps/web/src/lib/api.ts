@@ -2956,7 +2956,7 @@ class ApiClient {
   }
 
   async seedMessageTemplates() {
-    return this.request<{ success: boolean; message: string }>('/message-templates/seed', {
+    return this.request<{ success: boolean; message: string; added: Array<{ code: string; name: string }>; keptCount: number }>('/message-templates/seed', {
       method: 'POST',
     });
   }
@@ -5740,7 +5740,7 @@ declare module './api' {
     updateMessageTemplate(id: string, data: Partial<MessageTemplate>): Promise<MessageTemplate>;
     deleteMessageTemplate(id: string): Promise<{ success: boolean }>;
     renderMessageTemplate(id: string, tokens: Record<string, string>): Promise<{ subject?: string; body: string }>;
-    seedMessageTemplates(): Promise<{ success: boolean; message: string }>;
+    seedMessageTemplates(): Promise<{ success: boolean; message: string; added: Array<{ code: string; name: string }>; keptCount: number }>;
   }
 }
 

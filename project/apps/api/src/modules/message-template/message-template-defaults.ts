@@ -30,11 +30,8 @@ export function defaultMessageTemplateTokens(category: MessageTemplateCategory):
     }
   }
 
-/** Both callers supply their own tenant; register supplies its current creation transaction. */
-export async function seedDefaultMessageTemplates(
-  db: Pick<Prisma.TransactionClient, 'messageTemplate'>,
-  tenantId: string,
-): Promise<void> {
+/** The one default catalog: new bureau creation and the explicit load from office settings insert these rows. */
+export function defaultMessageTemplateRows(tenantId: string): Prisma.MessageTemplateCreateManyInput[] {
     const templates = [
       {
         // C1-B05-B: gerçekleşen masraf bildirimi (ayrı template/event — owner kararı).
@@ -256,12 +253,17 @@ Saygılarımızla,
       },
     ];
 
+    return templates.map(template => ({
+      tenantId, ...template, isActive: true, isSystem: true,
+      availableTokens: defaultMessageTemplateTokens(template.category),
+    }));
+}
+
+/** Caller: AuthService.register, inside the transaction that creates the bureau. */
+export async function seedDefaultMessageTemplates(
+  db: Pick<Prisma.TransactionClient, 'messageTemplate'>,
+  tenantId: string,
+): Promise<void> {
     // Existing tenant/code rows, including disabled custom copies, are never updated.
-    await db.messageTemplate.createMany({
-      data: templates.map(template => ({
-        tenantId, ...template, isActive: true, isSystem: true,
-        availableTokens: defaultMessageTemplateTokens(template.category),
-      })),
-      skipDuplicates: true,
-    });
+    await db.messageTemplate.createMany({ data: defaultMessageTemplateRows(tenantId), skipDuplicates: true });
 }

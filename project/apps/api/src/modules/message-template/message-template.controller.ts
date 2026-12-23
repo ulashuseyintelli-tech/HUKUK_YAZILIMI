@@ -19,7 +19,7 @@ interface AuthRequest extends Request {
  *
  * <remarks>
  * Çağrıldığı yerler:
- * - web: yok (şablon yazan arayüz bulunmuyor; `api.seedMessageTemplates` tanımlı, çağrılmıyor)
+ * - web: `components/message/DefaultTemplatesCard` → POST seed (Büro Ayarları); öteki yazma uçlarının arayüzü yok
  * </remarks>
  */
 @Controller('message-templates')
@@ -76,10 +76,10 @@ export class MessageTemplateController {
     return this.service.renderTemplate(template, tokens);
   }
 
-  // Varsayılan şablonları oluştur
+  // Eksik varsayılan şablonları ekle; var olan şablon değişmez (F07 K17)
   @Post('seed')
   @UseGuards(OfficeF01AuthorizationGuard)
   async seedDefaults(@Req() req: AuthRequest) {
-    return this.service.seedDefaultTemplates(req.user.tenantId);
+    return this.service.seedDefaultTemplates(req.user.tenantId, req.user.id);
   }
 }

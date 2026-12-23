@@ -1,6 +1,7 @@
-import { defaultMessageTemplateTokens, seedDefaultMessageTemplates } from './message-template-defaults';
-import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
+import { defaultMessageTemplateRows, defaultMessageTemplateTokens } from './message-template-defaults';
+import { Injectable, NotFoundException, ConflictException, Optional } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
+import { AuditService } from '../audit/audit.service';
 import { MessageTemplateCategory, MessageTemplateChannel } from '@prisma/client';
 import { UpdateMessageTemplateDto, validateMessageTemplateUpdate } from './dto/update-message-template.dto';
 export { UpdateMessageTemplateDto } from './dto/update-message-template.dto';
@@ -46,9 +47,20 @@ export class UnresolvedTemplateTokenError extends Error {
   }
 }
 
+/** Eksik varsayılan şablonları yükleme sonucu (F07 K17). `keptCount`: katalogdaki şablonlardan büroda zaten olanlar. */
+export interface DefaultTemplateLoadResult {
+  success: true;
+  added: Array<{ code: string; name: string }>;
+  keptCount: number;
+  message: string;
+}
+
 @Injectable()
 export class MessageTemplateService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private readonly audit: AuditService = new AuditService(prisma),
+  ) {}
 
   async findAll(tenantId: string, params?: { category?: MessageTemplateCategory; channel?: MessageTemplateChannel; isActive?: boolean }) {
     const where: any = { tenantId };
@@ -194,9 +206,26 @@ export class MessageTemplateService {
     return defaultMessageTemplateTokens(category);
   }
 
-  // Varsayılan şablonları oluştur (seed için)
-  async seedDefaultTemplates(tenantId: string) {
-    await seedDefaultMessageTemplates(this.prisma, tenantId);
-    return { success: true, message: 'Varsayılan şablonlar oluşturuldu' };
+  /**
+   * F07 K17 — büroda EKSİK olan varsayılan şablonları ekler. Var olan şablon (özelleştirilmiş ya da kapalı) değiştirilmez.
+   * Eklenen satırlar ile denetim kaydı aynı işlemde yazılır; denetim yazılamazsa şablon da eklenmez.
+   *
+   * Çağrıldığı yerler:
+   * - MessageTemplateController.seedDefaults() → POST /message-templates/seed (web: `DefaultTemplatesCard`)
+   */
+  async seedDefaultTemplates(tenantId: string, actorUserId?: string): Promise<DefaultTemplateLoadResult> {
+    const rows = defaultMessageTemplateRows(tenantId);
+    return this.prisma.$transaction(async (tx) => {
+      const inserted = await tx.messageTemplate.createManyAndReturn({ data: rows, skipDuplicates: true, select: { code: true, name: true } });
+      const added = inserted.sort((a, b) => a.code.localeCompare(b.code, 'en'));
+      const addedCodes = added.map((row) => row.code);
+      const keptCodes = rows.map((row) => row.code).filter((code) => !addedCodes.includes(code)).sort();
+      await this.audit.logInTransaction(tx, {
+        tenantId, userId: actorUserId, action: 'MESSAGE_TEMPLATE_DEFAULTS_LOADED', entityType: 'MESSAGE_TEMPLATE',
+        metadata: { addedCodes, keptCodes },
+      });
+      const outcome = added.length > 0 ? `${added.length} eksik şablon eklendi.` : 'Eksik şablon yok.';
+      return { success: true, added, keptCount: keptCodes.length, message: `${outcome} Mevcut şablonlar değiştirilmedi.` };
+    });
   }
 }
