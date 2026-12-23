@@ -232,8 +232,9 @@ export class OfficeApprovalShadowService {
     }
     const lw = user.lawyer;
     // B03-c: kartı pasif (ya da başka büronun) avukat onaycı sayılmaz → kendi işlemi için de onay gerekir.
+    const capacity = lw?.lawyerRank ?? 'UNKNOWN';
     if (lw && !isUsableApproverCard(lw, tenantId)) {
-      return { decision: 'WOULD_REQUIRE_APPROVAL', reasonCode: 'INACTIVE_LAWYER_CARD', capacity: lw.lawyerRank };
+      return { decision: 'WOULD_REQUIRE_APPROVAL', reasonCode: 'INACTIVE_LAWYER_CARD', capacity };
     }
     if (lw && lw.lawyerRank === 'PARTNER') {
       return { decision: 'ALLOW', reasonCode: 'PARTNER_SELF_AUTHORITY', capacity: 'PARTNER' };
