@@ -397,7 +397,7 @@ export function ExpenseRequestModal({
                 {target?.name || clientName} • {executionFileNumber || caseFileNumber}
               </p>
             </div>
-            <button onClick={handleClose} className="p-1.5 hover:bg-gray-100 rounded-lg">
+            <button type="button" aria-label="Pencereyi kapat" onClick={handleClose} className="p-1.5 hover:bg-gray-100 rounded-lg">
               <X className="h-5 w-5 text-gray-500" />
             </button>
           </div>
@@ -499,6 +499,7 @@ export function ExpenseRequestModal({
                         <div className="relative">
                           <input
                             type="number"
+                            aria-label={`${item.label} tutarı`}
                             value={item.finalAmount || ""}
                             onChange={(e) => updateComputedItem(index, Number(e.target.value) || 0)}
                             disabled={!item.isEditable}
@@ -573,6 +574,7 @@ export function ExpenseRequestModal({
                 {items.map((item, index) => (
                   <div key={index} className="flex gap-2 items-start">
                     <select
+                      aria-label={`${index + 1}. kalem türü`}
                       value={item.type}
                       onChange={(e) => updateItem(index, "type", e.target.value)}
                       className="w-32 border rounded-lg px-2 py-2 text-sm focus:ring-2 focus:ring-blue-200 focus:border-blue-400"
@@ -590,6 +592,7 @@ export function ExpenseRequestModal({
                     </select>
                     <input
                       type="text"
+                      aria-label={`${index + 1}. kalem açıklaması`}
                       value={item.description}
                       onChange={(e) => updateItem(index, "description", e.target.value)}
                       placeholder="Açıklama"
@@ -598,6 +601,7 @@ export function ExpenseRequestModal({
                     <div className="relative">
                       <input
                         type="number"
+                        aria-label={`${index + 1}. kalem tutarı`}
                         value={item.amount || ""}
                         onChange={(e) => updateItem(index, "amount", e.target.value)}
                         placeholder="0"
@@ -607,6 +611,8 @@ export function ExpenseRequestModal({
                     </div>
                     {items.length > 1 && (
                       <button
+                        type="button"
+                        aria-label={`${index + 1}. kalemi sil`}
                         onClick={() => removeItem(index)}
                         className="p-2 text-red-500 hover:bg-red-50 rounded-lg"
                       >
@@ -645,8 +651,9 @@ export function ExpenseRequestModal({
 
           {/* Son Ödeme Tarihi */}
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Son Ödeme Tarihi</label>
+            <label htmlFor="expense-due-date" className="block text-sm font-medium text-gray-700 mb-1">Son Ödeme Tarihi</label>
             <input
+              id="expense-due-date"
               type="date"
               value={dueDate}
               onChange={(e) => setDueDate(e.target.value)}
@@ -656,8 +663,9 @@ export function ExpenseRequestModal({
 
           {/* Notlar */}
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Notlar (Opsiyonel)</label>
+            <label htmlFor="expense-notes" className="block text-sm font-medium text-gray-700 mb-1">Notlar (Opsiyonel)</label>
             <textarea
+              id="expense-notes"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Ek açıklama..."
