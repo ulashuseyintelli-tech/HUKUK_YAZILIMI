@@ -45,6 +45,7 @@ import {
   RECEIPT_AUTHORIZATION_SURFACES,
   ReceiptObjectScopeAuthorizationService,
 } from "../collection/receipt-object-scope-authorization.service";
+import { CollectionChannel } from "../collection/dto/collection.dto";
 
 @Controller("cases")
 @UseGuards(JwtAuthGuard, F03ReadGuard, ViewerWriteDenyGuard)
@@ -775,6 +776,11 @@ export class CaseController {
     },
     @Req() req: any,
   ) {
+    // Y-28: gövde satır içi tiptir, doğrulayıcıdan geçmez. Geçersiz kanal onay zarfına ve veritabanına ulaşmadan durur.
+    const channels: string[] = Object.values(CollectionChannel);
+    if (body.channel && !channels.includes(body.channel)) {
+      throw new BadRequestException(`Geçersiz ödeme kanalı. Geçerli değerler: ${channels.join(", ")}`);
+    }
     const receiptAuthorization = this.requireReceiptAuthorization();
     const { confirmationToken, ...collectionInput } = body;
     const authorization = await receiptAuthorization.authorize({

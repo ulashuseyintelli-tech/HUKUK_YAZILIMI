@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Param, UseGuards, Res, Query, HttpException, ForbiddenException, Optional } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, UseGuards, Res, Query, ForbiddenException, Optional } from '@nestjs/common';
 import { Response } from 'express';
 import { IsString, IsOptional, IsArray, IsObject, ValidateNested, IsNumber, IsBoolean } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -409,17 +409,12 @@ export class TemplateEngineController {
   @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
   @Post('takip-talebi/pdf')
   async downloadTakipTalebiPdf(@Body() dto: GenerateTakipTalebiDto, @Res() res: Response): Promise<void> {
-    try {
-      console.log('[TemplateEngine] PDF oluşturuluyor:', dto.fileNumber);
-      const pdfBuffer = await this.templateEngineService.generateTakipTalebiPdf(dto as TemplateData);
-      
-      res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.pdf"`);
-      res.send(pdfBuffer);
-    } catch (error: any) {
-      console.error('[TemplateEngine] PDF oluşturma hatası:', error);
-      res.status(500).json({ message: error.message || 'PDF oluşturulamadı' });
-    }
+    console.log('[TemplateEngine] PDF oluşturuluyor:', dto.fileNumber);
+    const pdfBuffer = await this.templateEngineService.generateTakipTalebiPdf(dto as TemplateData);
+    
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.pdf"`);
+    res.send(pdfBuffer);
   }
 
   /**
@@ -454,17 +449,12 @@ export class TemplateEngineController {
   @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
   @Post('takip-talebi/word')
   async downloadTakipTalebiWord(@Body() dto: GenerateTakipTalebiDto, @Res() res: Response): Promise<void> {
-    try {
-      // K3-L Faz 2: istek gövdesi (TCKN/VKN/IBAN/adres) LOGLANMAZ; çıktı sunucu tarafında TASLAK olarak işaretlenir
-      const wordBuffer = await this.templateEngineService.generateTakipTalebiWord(dto as TemplateData);
-      
-      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-      res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.docx"`);
-      res.send(wordBuffer);
-    } catch (error: any) {
-      console.error('[TemplateEngine] Word oluşturma hatası:', error);
-      res.status(500).json({ message: error.message || 'Word oluşturulamadı' });
-    }
+    // K3-L Faz 2: istek gövdesi (TCKN/VKN/IBAN/adres) LOGLANMAZ; çıktı sunucu tarafında TASLAK olarak işaretlenir
+    const wordBuffer = await this.templateEngineService.generateTakipTalebiWord(dto as TemplateData);
+    
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.docx"`);
+    res.send(wordBuffer);
   }
 
   /**
@@ -551,17 +541,12 @@ export class TemplateEngineController {
   @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
   @Post('takip-talebi/xml')
   async downloadTakipTalebiXml(@Body() dto: GenerateTakipTalebiDto, @Res() res: Response): Promise<void> {
-    try {
-      console.log('[TemplateEngine] XML oluşturuluyor:', dto.fileNumber);
-      const xmlContent = this.templateEngineService.generateTakipTalebiXml(dto as any);
-      
-      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.xml"`);
-      res.send(xmlContent);
-    } catch (error: any) {
-      console.error('[TemplateEngine] XML oluşturma hatası:', error);
-      res.status(500).json({ message: error.message || 'XML oluşturulamadı' });
-    }
+    console.log('[TemplateEngine] XML oluşturuluyor:', dto.fileNumber);
+    const xmlContent = this.templateEngineService.generateTakipTalebiXml(dto as any);
+    
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.xml"`);
+    res.send(xmlContent);
   }
 
   /**
@@ -884,47 +869,37 @@ export class TemplateEngineController {
     @CurrentUser('id') actorUserId: string,
     @Res() res: Response
   ): Promise<void> {
-    try {
-      const formatUpper = format.toUpperCase() as 'DOCX' | 'PDF' | 'XML';
-      const result = await this.templateEngineService.generateDocumentFromCase(
-        caseId,
-        formatUpper,
-        documentType,
-        'v1',
-        tenantId,
-        actorUserId,
-      );
-      // K3-L Faz 2: şablonun dayandığı takip yolu seçimi sessiz bırakılmaz (yalnız ASCII kodlar)
-      if (result.selection) {
-        res.setHeader('X-Takip-Yolu-Secimi', `${result.selection.kind};basis=${result.selection.basis};explicit=${result.selection.explicit}`);
-        if (result.selection.warnings.length > 0) res.setHeader('X-Takip-Yolu-Uyari', result.selection.warnings.join(','));
-      }
-      
-      const mimeTypes: Record<string, string> = {
-        DOCX: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        PDF: 'application/pdf',
-        XML: 'application/xml',
-      };
-      
-      const extensions: Record<string, string> = {
-        DOCX: 'docx',
-        PDF: 'pdf',
-        XML: 'xml',
-      };
-      
-      res.setHeader('Content-Type', mimeTypes[formatUpper]);
-      res.setHeader('Content-Disposition', `attachment; filename="${documentType}-${caseId}.${extensions[formatUpper]}"`);
-      res.setHeader('X-From-Cache', result.fromCache ? 'true' : 'false');
-      res.send(result.buffer);
-    } catch (error: any) {
-      // İstemci hatası (ör. resmî çıktı ret kapısı 400 + neden) 500'e ÇEVRİLMEZ: durum kodu ve gövde olduğu gibi döner
-      if (error instanceof HttpException) {
-        res.status(error.getStatus()).json(error.getResponse());
-        return;
-      }
-      console.error('[TemplateEngine] Document generation error:', error);
-      res.status(500).json({ message: error.message || 'Doküman oluşturulamadı' });
+    const formatUpper = format.toUpperCase() as 'DOCX' | 'PDF' | 'XML';
+    const result = await this.templateEngineService.generateDocumentFromCase(
+      caseId,
+      formatUpper,
+      documentType,
+      'v1',
+      tenantId,
+      actorUserId,
+    );
+    // K3-L Faz 2: şablonun dayandığı takip yolu seçimi sessiz bırakılmaz (yalnız ASCII kodlar)
+    if (result.selection) {
+      res.setHeader('X-Takip-Yolu-Secimi', `${result.selection.kind};basis=${result.selection.basis};explicit=${result.selection.explicit}`);
+      if (result.selection.warnings.length > 0) res.setHeader('X-Takip-Yolu-Uyari', result.selection.warnings.join(','));
     }
+    
+    const mimeTypes: Record<string, string> = {
+      DOCX: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      PDF: 'application/pdf',
+      XML: 'application/xml',
+    };
+    
+    const extensions: Record<string, string> = {
+      DOCX: 'docx',
+      PDF: 'pdf',
+      XML: 'xml',
+    };
+    
+    res.setHeader('Content-Type', mimeTypes[formatUpper]);
+    res.setHeader('Content-Disposition', `attachment; filename="${documentType}-${caseId}.${extensions[formatUpper]}"`);
+    res.setHeader('X-From-Cache', result.fromCache ? 'true' : 'false');
+    res.send(result.buffer);
   }
 
   /**

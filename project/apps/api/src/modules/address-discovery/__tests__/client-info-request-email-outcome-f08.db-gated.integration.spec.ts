@@ -53,7 +53,7 @@ function visibleHtmlBody(html: string): { paragraphs: string[]; outside: string;
   };
 }
 
-type ProviderResult = { success: boolean; deliveryOutcome?: 'ACCEPTED' | 'REJECTED' | 'INDETERMINATE'; errorMessage?: string; errorCode?: string };
+type ProviderResult = { success: boolean; deliveryOutcome?: 'ACCEPTED' | 'REJECTED' | 'INDETERMINATE'; errorMessage?: string; errorCode?: string; retryable?: true };
 
 describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (gerçek PostgreSQL)', () => {
   jest.setTimeout(120_000);
@@ -784,6 +784,48 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       providerResult = { success: false, deliveryOutcome: 'REJECTED' };
       const { body } = await rejects(service.createRequest(tenantId, base() as any, actor()));
       expect(body).not.toHaveProperty('emailProviderUnavailable');
+    });
+
+    // FINAL-R03 (K-EK-21 / K-EK-23): kullanıcı ne yapacağını iletiden öğrenir; talep ve hatırlatma aynı kuralı uygular.
+    describe.each([
+      ['talep', 'talep kaydı oluşturulmadı', () => service.createRequest(tenantId, base() as any, actor())],
+      ['hatırlatma', 'hatırlatma kaydedilmedi', async () => {
+        const row = await prisma.clientInfoRequest.create({ data: {
+          tenantId, caseId, clientId, debtorId, emailTo: 'duz-alan@test.invalid', emailSubject: 'Sentetik', emailBody: 'Sentetik', status: 'SENT',
+        } as any });
+        return service.sendReminder(tenantId, row.id, actor());
+      }],
+    ] as const)('%s: kesin gönderilmeyen e-postada ileti', (_name, consequence, act) => {
+      it('geçici arızada "birkaç dakika sonra tekrar deneyin" der; ayar sorunu olduğunu söylemez', async () => {
+        providerResult = { success: false, deliveryOutcome: 'REJECTED', errorCode: 'ECONNREFUSED', retryable: true };
+        const { status, body } = await rejects(act());
+        expect([status, body.reasonCode]).toEqual([503, 'CLIENT_INFO_REQUEST_EMAIL_FAILED']);
+        expect(body.message).toContain(consequence);
+        expect(body.message).toContain('Lütfen birkaç dakika sonra tekrar deneyin.');
+        expect(body).not.toHaveProperty('emailProviderUnavailable');
+      });
+
+      it.each(['EMAIL_PROVIDER_NOT_CONFIGURED', 'OUTBOUND_MESSAGING_DISABLED'])(
+        '%s: emailProviderUnavailable döner; birkaç dakika sonra denemesi istenmez',
+        async (errorCode) => {
+          providerResult = { success: false, deliveryOutcome: 'REJECTED', errorCode };
+          const { status, body } = await rejects(act());
+          expect(status).toBe(503);
+          expect(body).toMatchObject({ reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED', emailProviderUnavailable: true });
+          expect(body.message).toContain(consequence);
+          expect(body.message).toMatch(/[Ss]istem yöneticisi/);
+          expect(body.message).not.toContain('birkaç dakika');
+        },
+      );
+
+      it('kalıcı rette ve belirsiz sonuçta tekrar denemeye çağırmaz', async () => {
+        for (const deliveryOutcome of ['REJECTED', 'INDETERMINATE'] as const) {
+          providerResult = { success: false, deliveryOutcome, errorCode: 'EENVELOPE' };
+          const { body } = await rejects(act());
+          expect(body.message).not.toContain('birkaç dakika');
+          expect(body).not.toHaveProperty('emailProviderUnavailable');
+        }
+      });
     });
 
     it('üretim kipinde gerçek sağlayıcı ve yerel kipte test sağlayıcısı engellenmez', async () => {

@@ -440,7 +440,7 @@ class ApiClient {
     lawyerId?: string;
     staffMemberId?: string;
   }) {
-    return this.request<{ inviteId: string; userId: string; email: string; expiresAt: string }>(
+    return this.request<{ inviteId: string; userId: string; email: string; expiresAt: string; delivery?: "ACCEPTED" | "REJECTED" | "INDETERMINATE" }>(
       "/auth/invites",
       { method: "POST", body: JSON.stringify(data) }
     );
@@ -462,7 +462,7 @@ class ApiClient {
   }
 
   async resendInvite(inviteId: string) {
-    return this.request<{ inviteId: string; expiresAt: string }>(
+    return this.request<{ inviteId: string; expiresAt: string; delivery?: "ACCEPTED" | "REJECTED" | "INDETERMINATE" }>(
       `/auth/invites/${inviteId}/resend`,
       { method: "POST" }
     );

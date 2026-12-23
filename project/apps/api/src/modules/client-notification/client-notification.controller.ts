@@ -242,7 +242,12 @@ export class ClientNotificationController {
       { userId, tenantId, role },
       targetScopeId,
       CLIENT_WORKSPACE_COMMAND.NOTIFICATION_BULK_EMAIL,
-      () => this.service.sendBulkEmailForActor(tenantId, userId, body),
+      () => {
+        const viewScope = requireCaseViewScope(this.caseViewScope);
+        return viewScope
+          ? this.service.sendBulkEmailForActor(tenantId, userId, body, () => viewScope.caseRowFilter(tenantId, userId))
+          : this.service.sendBulkEmailForActor(tenantId, userId, body);
+      },
       (result) => ({
         status: result.success && result.details.failed === 0 ? "sent" : "failed",
         recipientCount: body.recipients.length,

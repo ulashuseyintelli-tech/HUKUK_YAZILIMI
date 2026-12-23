@@ -907,7 +907,9 @@ export class UyapXmlService {
   }
 
   private clientToTaraf(client: any, rolKod: string): UyapTaraf {
-    const isIndividual = client?.type === 'INDIVIDUAL';
+    // Gerçek kişi müvekkil güncel kayıtta PERSON, eski kayıtta INDIVIDUAL türündedir (UyapCaseMapperService ile aynı kural).
+    // Kimlik etkin türden okunur (K-EK-20): kişi bloğu yalnız TCKN, kurum bloğu yalnız VKN yazar.
+    const isIndividual = client?.type === 'PERSON' || client?.type === 'INDIVIDUAL';
     
     return {
       rolTur: rolKod,

@@ -1,4 +1,4 @@
-import { Controller, Post, Body, Res, Get, Param, HttpStatus, HttpException, UseGuards } from '@nestjs/common';
+import { Controller, Post, Body, Res, Get, Param, HttpStatus, UseGuards } from '@nestjs/common';
 import { Response } from 'express';
 import { PdfService } from './pdf.service';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
@@ -9,6 +9,8 @@ import { CaseViewScopeGuard } from '../case/case-view-scope.guard';
 // CLIENT-SEC-H1 (S2): authentication + tenant-scope enforcement. JwtAuthGuard (sınıf-seviyesi;
 // 3 endpoint) + authenticated principal'dan tenantId ile fail-closed case yükleme
 // (template-engine.controller ile aynı güvenli desen).
+// Hata yanıtını genel süzgeç verir (AllExceptionsFilter): ret kapısının durum kodu ve gövdesi aynen döner, beklenmeyen hata genel iletiyle
+// 500 olur ve ham ayrıntı yalnız sunucu hata kaydına yazılır. Bu yüzden uçlarda yerel catch YOKTUR.
 @Controller('pdf')
 @UseGuards(JwtAuthGuard)
 export class PdfController {
@@ -26,34 +28,21 @@ export class PdfController {
     @CurrentUser('tenantId') tenantId: string,
     @Res() res: Response,
   ) {
-    try {
-      const document = await this.templateEngine.generateTakipTalebiFromCase(caseId, tenantId);
-      const pdfBuffer = await this.pdfService.generateTakipTalebiPdf({
-        title: document.title,
-        content: document.content,
-        fileNumber: caseId,
-        date: new Date().toLocaleDateString('tr-TR'),
-      });
+    const document = await this.templateEngine.generateTakipTalebiFromCase(caseId, tenantId);
+    const pdfBuffer = await this.pdfService.generateTakipTalebiPdf({
+      title: document.title,
+      content: document.content,
+      fileNumber: caseId,
+      date: new Date().toLocaleDateString('tr-TR'),
+    });
 
-      res.set({
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="takip-talebi-${caseId}.pdf"`,
-        'Content-Length': pdfBuffer.length,
-      });
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="takip-talebi-${caseId}.pdf"`,
+      'Content-Length': pdfBuffer.length,
+    });
 
-      res.status(HttpStatus.OK).send(pdfBuffer);
-    } catch (error) {
-      // Resmî çıktı ret kapısı (400 + neden) 500'e ÇEVRİLMEZ: durum kodu ve gövde olduğu gibi döner
-      if (error instanceof HttpException) {
-        res.status(error.getStatus()).json(error.getResponse());
-        return;
-      }
-      res.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
-        success: false,
-        message: 'PDF olusturulamadi',
-        error: (error as Error).message,
-      });
-    }
+    res.status(HttpStatus.OK).send(pdfBuffer);
   }
 
   // Metin icerikten PDF olustur
@@ -62,28 +51,20 @@ export class PdfController {
     @Body() body: { title: string; content: string; watermark?: string; footer?: string },
     @Res() res: Response,
   ) {
-    try {
-      const pdfBuffer = await this.pdfService.generateFromText({
-        title: body.title,
-        content: body.content,
-        watermark: body.watermark,
-        footer: body.footer,
-      });
+    const pdfBuffer = await this.pdfService.generateFromText({
+      title: body.title,
+      content: body.content,
+      watermark: body.watermark,
+      footer: body.footer,
+    });
 
-      res.set({
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="${body.title.replace(/\s+/g, '-')}.pdf"`,
-        'Content-Length': pdfBuffer.length,
-      });
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="${body.title.replace(/\s+/g, '-')}.pdf"`,
+      'Content-Length': pdfBuffer.length,
+    });
 
-      res.status(HttpStatus.OK).send(pdfBuffer);
-    } catch (error) {
-      res.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
-        success: false,
-        message: 'PDF olusturulamadi',
-        error: (error as Error).message,
-      });
-    }
+    res.status(HttpStatus.OK).send(pdfBuffer);
   }
 
   // Tablo PDF olustur (alacak listesi vb.)
@@ -92,22 +73,14 @@ export class PdfController {
     @Body() body: { title: string; headers: string[]; rows: string[][]; footer?: string },
     @Res() res: Response,
   ) {
-    try {
-      const pdfBuffer = await this.pdfService.generateTablePdf(body);
+    const pdfBuffer = await this.pdfService.generateTablePdf(body);
 
-      res.set({
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="${body.title.replace(/\s+/g, '-')}.pdf"`,
-        'Content-Length': pdfBuffer.length,
-      });
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="${body.title.replace(/\s+/g, '-')}.pdf"`,
+      'Content-Length': pdfBuffer.length,
+    });
 
-      res.status(HttpStatus.OK).send(pdfBuffer);
-    } catch (error) {
-      res.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
-        success: false,
-        message: 'PDF olusturulamadi',
-        error: (error as Error).message,
-      });
-    }
+    res.status(HttpStatus.OK).send(pdfBuffer);
   }
 }

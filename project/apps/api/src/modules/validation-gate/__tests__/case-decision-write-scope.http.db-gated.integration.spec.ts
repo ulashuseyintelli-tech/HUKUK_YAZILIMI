@@ -35,9 +35,9 @@ import { ValidationGateService } from "../validation-gate.service";
  *
  * Kapsam dışı = var olmayan = AYNI 404; hiçbir kayıt oluşmaz, dosyanın aşaması değişmez, servis çağrılmaz.
  *
- * Kapıdan SONRAKİ bugünkü yanıtlar bu kararın dışındadır ve değişmez: doğrulama uçları kural dosyasındaki eksik alan yüzünden
- * sunucu hatası verir, "eylem yürütüldü" gövdesi doğrulama kipinde reddedilir. Bu yüzden "gören çalıştırır" iddiası bayrak
- * kapalı yanıtla karşılaştırma ve servisin çağrıldığının ölçülmesiyle kurulur.
+ * "Eylem yürütüldü" kancası kapsamdan SONRA yönetici yetkisi ister (Y-46); dosyayı gören ama yönetici olmayan 403 alır ve servis
+ * çağrılmaz. Öteki uçlarda "gören çalıştırır" iddiası bayrak kapalı yanıtla karşılaştırma ve servisin çağrılmasıyla kurulur.
+ * Y-44 / Y-45 / Y-46: aynı uçların gerçek dosyadaki sonucu ve yazdığı satır dosyanın sonundaki bölümde ölçülür.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("Case decision write scope requires TEST_DATABASE_URL in CI.");
@@ -50,6 +50,7 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
   let db: PrismaClient;
   let app: INestApplication;
   let w: ScopeWorld;
+  let executionNo = 0;
   const flag = scopeFlag();
   const shadow = scopeFlag("LEGAL_TIME_SHADOW_ENABLED");
   const http = scopeHttp(() => app);
@@ -75,7 +76,8 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
     ["uyap/prepare", (id) => `/cases/${id}/uyap/prepare`, () => ({})],
     ["operations", (id) => `/cases/${id}/operations`, () => ({ operationCode: "EVT_EXPENSE_APPROVE", amount: 5 })],
   ];
-  const EXECUTED: Op = ["action-executed", (id) => `/policy-engine/cases/${id}/action-executed`, () => ({})];
+  const EXECUTED: Op = ["action-executed", (id) => `/policy-engine/cases/${id}/action-executed`, () => ({ actionCode: "REQUEST_EXPENSE", executionId: `yurutme-${++executionNo}-${w.suffix}`, result: { success: true } })];
+  const NOT_ADMIN = { statusCode: 403, message: "Bu işlem için ADMIN yetkisi gerekir", error: "Forbidden" };
   const CALCULATE: Op = ["interest-engine/calculate", () => "/interest-engine/calculate", (id) => calculation(id)];
   const RISK: Op = ["limitation-engine/log-risk", () => "/limitation-engine/log-risk", (id) => risk(id)];
   const WRITES: readonly Op[] = [...VALIDATION, EXECUTED, CALCULATE, RISK];
@@ -145,9 +147,10 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
     try {
       for (const op of OPS) {
         const calls = watched.total();
-        const res = await run(w.u.nobody, op, w.c.c6);
-        expect([op[0], res.status === 404, watched.total() > calls]).toEqual([op[0], false, true]);
+        const res = await run(op === EXECUTED ? w.u.admin : w.u.nobody, op, w.c.c6);
+        expect([op[0], res.status >= 400, watched.total() > calls]).toEqual([op[0], false, true]);
       }
+      expect((await run(w.u.nobody, EXECUTED, w.c.c6)).body).toEqual(NOT_ADMIN);
     } finally {
       watched.restore();
     }
@@ -159,7 +162,7 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
     // Olmayan dosya: doğrulama 201 + "Dosya bulunamadi" bulgusu; aşama tetiği ve politika 404; faiz ve risk kaydı dosyayı aramaz.
     expect((await run(w.u.nobody, VALIDATION[0], w.missing)).body).toMatchObject({ isValid: false, errors: [{ id: "case_not_found" }] });
     expectHiddenResponse(await run(w.u.nobody, STAGE[0], w.missing), { ...CASE_NOT_FOUND, message: "Takip bulunamadı" }, []);
-    expectHiddenResponse(await run(w.u.nobody, EXECUTED, w.missing), CASE_NOT_FOUND, []);
+    expectHiddenResponse(await run(w.u.admin, EXECUTED, w.missing), CASE_NOT_FOUND, []);
     expect((await run(w.u.nobody, CALCULATE, w.missing)).body.success).toBe(true);
     expect((await run(w.u.nobody, RISK, w.missing)).body).toEqual({ success: true });
     expectHiddenResponse(await compute(w.u.nobody, w.missing), TEBLIGAT_NOT_FOUND, []);
@@ -191,6 +194,7 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
       try {
         for (const [actor, k] of [[w.u.resp, "c1"], [w.u.creator, "c3"], [w.u.link, "c4"], [w.u.staff, "c5"], [w.u.deny, "c4"], [w.u.allow, "c6"]] as Array<[string, CaseKey]>) {
           for (const op of OPS) {
+            if (op === EXECUTED) continue; // yönetici yetkisi ister; aşağıda ayrıca ölçülür
             flag.off();
             const closed = await run(actor, op, w.c[k]);
             flag.on();
@@ -199,8 +203,9 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
             expect([k, op[0], open.status, watched.total() > calls]).toEqual([k, op[0], closed.status, true]);
             expect(open.status).not.toBe(404);
           }
-          expect([dosya("validateGate", 0), dosya("validateAllGates", 0), dosya("triggerStage", 1), dosya("prepareForUyap", 1), dosya("onActionExecuted", 1), dosya("logLimitationRisk", 2)]).toEqual(Array(6).fill(w.c[k]));
+          expect([dosya("validateGate", 0), dosya("validateAllGates", 0), dosya("triggerStage", 1), dosya("prepareForUyap", 1), dosya("logLimitationRisk", 2)]).toEqual(Array(5).fill(w.c[k]));
           expect((await http.get(actor, `/interest-engine/records?caseId=${w.c[k]}`)).body.length).toBeGreaterThan(0);
+          expect((await run(actor, EXECUTED, w.c[k])).body).toEqual(NOT_ADMIN);
         }
       } finally {
         watched.restore();
@@ -249,6 +254,164 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
       expect((await post("/limitation-engine/check", { caseType: "ILAMSIZ" })).status).toBe(201);
       expect((await post("/limitation-engine/recommend", { hasJudgment: false })).status).toBe(201);
       expect((await post("/validation-gate/bank-claim-validation", { mahiyetCode: "DIGER" })).status).toBe(201);
+    });
+  });
+
+  describe("gerçek dosyada sonuç (Y-44, Y-45, Y-46)", () => {
+    beforeAll(() => flag.on());
+
+    const GATES: ReadonlyArray<readonly [path: string, gateId: string]> = [
+      ["validate/GATE_1_CASE_CREATION", "GATE_1_CASE_CREATION"],
+      ["case-creation", "GATE_1_CASE_CREATION"],
+      ["ornek1-generation", "GATE_2_ORNEK1_GENERATION"],
+      ["service-of-process", "GATE_3_SERVICE_OF_PROCESS"],
+      ["uyap-integration", "GATE_4_UYAP_INTEGRATION"],
+    ];
+    const gate = (path: string, caseId = w.c.c4) => http.post(w.u.link, `/validation-gate/${caseId}/${path}`, {});
+    const missing = async (path: string) => (await gate(path)).body.missingFields as string[];
+    const debtors: string[] = [];
+    const addDebtor = async (type: "COMPANY" | "ESTATE", heirs = 0, lifecycleStatus: "ACTIVE" | "PASSIVE" = "ACTIVE") => {
+      const debtor = await db.debtor.create({
+        data: { tenantId: w.tA, type, name: `BORCLU-${w.suffix}`, estateHeirs: { create: Array.from({ length: heirs }, (_, i) => ({ name: `MIRASCI-${i}`, address: "Sentetik adres" })) } },
+      });
+      debtors.push(debtor.id);
+      return { debtorId: debtor.id, id: (await db.caseDebtor.create({ data: { caseId: w.c.c4, debtorId: debtor.id, lifecycleStatus } })).id };
+    };
+
+    afterEach(async () => {
+      await db.caseDebtor.deleteMany({ where: { debtorId: { in: debtors } } });
+      await db.debtor.deleteMany({ where: { id: { in: debtors } } });
+      debtors.length = 0;
+    });
+
+    it("Y-44: altı doğrulama ucu gerçek dosyada sunucu hatası vermez; kapının sonucunu döner ve kaydını yazar", async () => {
+      for (const [path, gateId] of GATES) {
+        const where = { tenantId: w.tA, caseId: w.c.c4, gateId: gateId as never };
+        const before = await db.validationResult.count({ where });
+        const res = await gate(path);
+        expect([path, res.status, res.body.gateId, res.body.isValid]).toEqual([path, 201, gateId, false]);
+        expect(res.body.errors.length).toBeGreaterThan(0);
+        expect(await db.validationResult.count({ where })).toBe(before + 1);
+      }
+      const all = await gate("validate-all");
+      expect([all.status, Object.keys(all.body).sort()]).toEqual([201, [...new Set(GATES.map(([, id]) => id))].sort()]);
+    });
+
+    it("Y-44: tereke kuralı yalnız tereke borçlusu olan dosyada aranır; mirasçısı olmayan tek tereke bile eksik sayılır", async () => {
+      await addDebtor("COMPANY");
+      for (const path of ["case-creation", "ornek1-generation"]) expect([path, await missing(path)]).toEqual([path, expect.not.arrayContaining(["case.estateHeirs"])]);
+      await addDebtor("ESTATE", 1);
+      expect(await missing("case-creation")).not.toContain("case.estateHeirs");
+      await addDebtor("ESTATE", 0);
+      for (const path of ["case-creation", "ornek1-generation"]) expect([path, await missing(path)]).toEqual([path, expect.arrayContaining(["case.estateHeirs"])]);
+      expect((await gate("case-creation")).body.errors).toEqual(expect.arrayContaining([expect.objectContaining({ message: "Tereke takibinde mirasçı bilgileri zorunludur" })]));
+      expect(await missing("service-of-process")).not.toContain("case.estateHeirs");
+    });
+
+    it("Y-44: borçlu adı yanlışlıkla eksik sayılmaz; tebligat kapısı adresi seçilmemiş tek etkin borçluda bile geçmez", async () => {
+      const first = await addDebtor("COMPANY");
+      const second = await addDebtor("COMPANY");
+      await addDebtor("COMPANY", 0, "PASSIVE"); // dosyadan çıkarılmış borçlu için adres aranmaz
+      expect(await missing("case-creation")).not.toContain("case.debtors[0].name");
+      const select = async (row: { id: string; debtorId: string }) => {
+        const address = await db.debtorAddress.create({ data: { debtorId: row.debtorId, street: "Sentetik sokak", city: "Ankara" } as never });
+        await db.caseDebtor.update({ where: { id: row.id }, data: { selectedAddressId: address.id } });
+      };
+      expect((await gate("service-of-process")).body.isValid).toBe(false);
+      await select(first);
+      expect((await gate("service-of-process")).body).toMatchObject({ isValid: false, missingFields: ["case.debtors[*].selectedAddressId"] });
+      await select(second);
+      expect((await gate("service-of-process")).body).toMatchObject({ isValid: true, errors: [] });
+    });
+
+    it("Y-45: uyarının başlangıç tarihi geçersizse 400 ve açık ileti döner, satır yazılmaz; geçerli tarih yazılır", async () => {
+      const where = { tenantId: w.tA, userId: w.u.link };
+      const before = await db.limitationRiskLog.count({ where });
+      const post = (startDateInput?: unknown) => http.post(w.u.link, "/limitation-engine/log-risk", { ...risk(), startDateInput });
+      for (const value of ["15.03.2024", "03.04.2024", "abc", "2024-02-30", "2024-W10", "2024-03-15T10", ""]) {
+        const res = await post(value);
+        expect([value, res.status, JSON.stringify(res.body).includes("YYYY-AA-GG")]).toEqual([value, 400, true]);
+      }
+      expect(await db.limitationRiskLog.count({ where })).toBe(before);
+      for (const value of ["2024-03-15", "2024-03-15T00:00:00.000Z"]) expect([value, (await post(value)).body]).toEqual([value, { success: true }]);
+      const rows = await db.limitationRiskLog.findMany({ where, orderBy: { createdAt: "desc" }, take: 2 });
+      expect(rows.map((r) => r.startDateInput?.toISOString().slice(0, 10))).toEqual(["2024-03-15", "2024-03-15"]);
+    });
+
+    it("Y-45: zamanaşımı uyarısı kaydı gerçekten yazılır ve işlemi yapanın adını taşır; yazılamazsa başarı dönmez", async () => {
+      const where = { tenantId: w.tA, userId: w.u.link };
+      const before = await db.limitationRiskLog.count({ where });
+      expect((await run(w.u.link, RISK, w.c.c4)).body).toEqual({ success: true });
+      expect((await http.post(w.u.link, "/limitation-engine/log-risk", risk())).body).toEqual({ success: true });
+      const rows = await db.limitationRiskLog.findMany({ where, orderBy: { createdAt: "desc" } });
+      expect(rows.length).toBe(before + 2);
+      expect(rows.slice(0, 2).map((r) => [r.caseId, r.claimTypeCode, r.level, r.ackAction])).toEqual([[null, "TBK_10", "RED", "PROCEED"], [w.c.c4, "TBK_10", "RED", "PROCEED"]]);
+      const broken = jest.spyOn((app.get(LimitationEngineService, { strict: false }) as unknown as { prisma: PrismaClient }).prisma.limitationRiskLog, "create").mockRejectedValue(new Error("relation limitation_risk_logs GIZLI"));
+      try {
+        const res = await run(w.u.link, RISK, w.c.c4);
+        expect(res.status).toBe(500);
+        expect(JSON.stringify(res.body)).not.toContain("GIZLI");
+      } finally {
+        broken.mockRestore();
+      }
+      expect(await db.limitationRiskLog.count({ where })).toBe(before + 2);
+    });
+
+    describe("Y-46: eylem yürütüldü kancası", () => {
+      const send = (body: object, actor = w.u.admin, caseId = w.c.c1) => http.post(actor, `/policy-engine/cases/${caseId}/action-executed`, body);
+      const valid = (extra: object = {}) => ({ actionCode: "REQUEST_EXPENSE", executionId: `y46-${++executionNo}-${w.suffix}`, result: { success: true }, ...extra });
+      let relation: string;
+
+      beforeAll(async () => {
+        relation = (await db.lawyer.create({ data: { tenantId: w.tA, userId: w.u.admin, name: "Av", surname: "Yönetici" } })).id;
+        await db.caseLawyer.create({ data: { caseId: w.c.c1, lawyerId: relation } });
+      });
+      afterAll(async () => {
+        await db.caseLawyer.deleteMany({ where: { lawyerId: relation } });
+        await db.lawyer.deleteMany({ where: { id: relation } });
+      });
+
+      it("dolu ve geçerli gövde kabul edilir, bir yürütme kaydı yazar; aynı yürütme kimliği ikinci kayıt açmaz", async () => {
+        const body = valid();
+        const rows = () => db.cpeExecutionRecord.findMany({ where: { tenantId: w.tA, executionId: body.executionId } });
+        expect(await send(body)).toMatchObject({ status: 200, body: { success: true } });
+        expect(await rows()).toMatchObject([{ caseId: w.c.c1, actionCode: "REQUEST_EXPENSE", status: "SUCCESS" }]);
+        expect((await send(body)).body.success).toBe(true);
+        expect(await rows()).toHaveLength(1);
+      });
+
+      it("boş ya da eksik gövde 400 ve açık ileti alır (500 değil); hiçbir kayıt oluşmaz, dosya değişmez", async () => {
+        const before = await footprint();
+        for (const [body, text] of [
+          [{}, "actionCode"],
+          [valid({ actionCode: "YOK_BOYLE" }), "İşlem kodu (actionCode) geçersiz"],
+          [valid({ executionId: "" }), "Yürütme kimliği (executionId) boş olamaz"],
+          [valid({ result: undefined }), "İşlem sonucu (result) zorunludur"],
+          [valid({ result: {} }), "success"],
+          [valid({ result: { success: "evet" } }), "success"],
+        ] as Array<[object, string]>) {
+          const res = await send(body);
+          expect([res.status, JSON.stringify(res.body)]).toEqual([400, expect.stringContaining(text)]);
+        }
+        expect(await footprint()).toEqual(before);
+      });
+
+      it("istemci karar bağlamı ve dosya olgusu gönderemez: 400, kayıt oluşmaz", async () => {
+        const before = await footprint();
+        const withContext = await send(valid({ context: { actingLawyerId: "x" } }));
+        expect([withContext.status, withContext.body.code]).toEqual([400, "CPE_CLIENT_CONTEXT_REJECTED"]);
+        expect((await send(valid({ result: { success: true, newFacts: { "case.x": 1 } } }))).status).toBe(400);
+        expect(await footprint()).toEqual(before);
+      });
+
+      it("aynı denetleyicinin öteki gövdesi ve süzgeci de sözleşmesiyle çalışır", async () => {
+        const can = (body: object) => http.post(w.u.link, `/policy-engine/cases/${w.c.c4}/can-perform-action`, body);
+        expect((await can({ actionCode: "UYAP_QUERY" })).body).toMatchObject({ success: true, data: { allowed: expect.any(Boolean) } });
+        expect((await can({})).status).toBe(400);
+        expect((await can({ actionCode: "UYAP_QUERY", context: {} })).body.code).toBe("CPE_CLIENT_CONTEXT_REJECTED");
+        expect((await http.get(w.u.link, `/policy-engine/cases/${w.c.c4}/next-actions?scope=CASE`)).body).toMatchObject({ success: true, meta: { scope: "CASE" } });
+        expect((await http.get(w.u.link, `/policy-engine/cases/${w.c.c4}/next-actions?scope=YOK`)).status).toBe(400);
+      });
     });
   });
 });

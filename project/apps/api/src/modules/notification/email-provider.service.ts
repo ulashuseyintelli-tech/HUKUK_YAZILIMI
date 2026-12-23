@@ -64,6 +64,11 @@ export interface EmailResult {
    * Alan YOKSA cagiran kesinlik VARSAYMAMALIDIR (fail-safe yorum: belirsiz).
    */
   deliveryOutcome?: EmailDeliveryOutcome;
+  /**
+   * Yalnız ileti KESİN gönderilmediyse ve neden GEÇİCİYSE `true`: birkaç dakika sonra yeniden denemek güvenlidir.
+   * Kalıcı rette, ayar eksiğinde ve BELİRSİZ sonuçta yazılmaz.
+   */
+  retryable?: true;
 }
 
 /**
@@ -87,6 +92,15 @@ function classifyTransportError(error: any): EmailDeliveryOutcome {
   if (Number.isFinite(awsStatus) && awsStatus > 0) return 'REJECTED';
   // Geri kalan her sey (timeout, abort, soket kopmasi, bilinmeyen) BELIRSIZDIR.
   return 'INDETERMINATE';
+}
+
+/** HTTP sağlayıcısının isteği işlemediği geçici durumlar (oran sınırı, sunucu arızası). */
+const isTemporaryHttpStatus = (status: number): boolean => status === 429 || (status >= 500 && status < 600);
+
+/** HTTP sağlayıcısında bağlantı hiç kurulmadıysa ya da yanıt geçici arıza bildiriyorsa yeniden denemek güvenlidir. */
+function isTemporaryTransportError(error: any): boolean {
+  const code = String(error?.code ?? error?.cause?.code ?? '').toUpperCase();
+  return TRANSPORT_NEVER_SENT_CODES.has(code) || isTemporaryHttpStatus(Number(error?.$metadata?.httpStatusCode));
 }
 
 /**
@@ -275,12 +289,14 @@ export class EmailProviderService implements OnModuleInit {
       };
     } catch (error: any) {
       this.logger.error(`SMTP hatası: ${describeTransportErrorForLog(error)}`);
+      const kind = delivery.classify(error);
       return {
         success: false,
         errorCode: error.code || 'SMTP_ERROR',
         errorMessage: error.message,
         provider: 'smtp',
-        deliveryOutcome: delivery.classify(error) === 'UNCERTAIN' ? 'INDETERMINATE' : 'REJECTED',
+        deliveryOutcome: kind === 'UNCERTAIN' ? 'INDETERMINATE' : 'REJECTED',
+        ...(kind === 'TEMPORARY' ? { retryable: true as const } : {}),
       };
     }
   }
@@ -339,6 +355,7 @@ export class EmailProviderService implements OnModuleInit {
         provider: 'sendgrid',
         // HTTP YANITI ALINDI → saglayici istegi degerlendirdi ve KABUL ETMEDI.
         deliveryOutcome: 'REJECTED',
+        ...(isTemporaryHttpStatus(response.status) ? { retryable: true as const } : {}),
       };
     } catch (error: any) {
       this.logger.error(`SendGrid hatası: ${describeTransportErrorForLog(error)}`);
@@ -350,6 +367,7 @@ export class EmailProviderService implements OnModuleInit {
         errorMessage: error.message,
         provider: 'sendgrid',
         deliveryOutcome: classifyTransportError(error),
+        ...(isTemporaryTransportError(error) ? { retryable: true as const } : {}),
       };
     }
   }
@@ -426,6 +444,7 @@ export class EmailProviderService implements OnModuleInit {
         errorMessage: error.message,
         provider: 'ses',
         deliveryOutcome: classifyTransportError(error),
+        ...(isTemporaryTransportError(error) ? { retryable: true as const } : {}),
       };
     }
   }

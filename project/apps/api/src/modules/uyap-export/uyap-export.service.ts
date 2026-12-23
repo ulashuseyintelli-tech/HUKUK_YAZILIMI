@@ -1,5 +1,6 @@
 import { Injectable, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
+import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { UyapXmlBuilderService } from './uyap-xml-builder.service';
 import { UyapCaseMapperService } from './uyap-case-mapper.service';
@@ -226,7 +227,8 @@ export class UyapExportService {
     } else {
       for (const cc of caseData.caseClients) {
         const client = cc.client;
-        if (!client.tckn && !client.vkn) {
+        const identity = effectiveClientIdentityColumns(client);
+        if (!identity.tckn && !identity.vkn) {
           warnings.push(`Müvekkil ${client.displayName || client.name}: Kimlik numarası eksik`);
         }
         // K-3 (owner 22.11.2026): resmî UYAP exchange.dtd gerçek kişide `ad` ve `soyad` ZORUNLU tutar

@@ -1,6 +1,6 @@
 /**
  * `F03_PREVIEW_ROUTES` satırlarının her biri için bir çağrı (sentetik veri). Çağrı işleyiciyi sonuna kadar çalıştırır; istisna,
- * gövde sınıfında doğrulama tanımı olmayan yedi uçtur: genel doğrulama dolu gövdeyi her zaman 400 ile reddeder, bu yüzden
+ * gövde sınıfında doğrulama tanımı olmayan altı uçtur: genel doğrulama dolu gövdeyi her zaman 400 ile reddeder, bu yüzden
  * boş gövdeyle çağrılırlar. Boş gövdede hata veren ikisinde (claim-engine classify, validate) 400 ölçülür.
  * Satır eklenip burada çağrısı yazılmazsa `f03-restricted-role` testi kırılır.
  */
@@ -51,7 +51,6 @@ export function f03PreviewCalls(ids: PreviewIds): Record<string, { path?: string
     'POST /ocr/classify-text': { body: {}, status: 400 },
     'POST /ocr/supported-formats': { body: {} },
     'POST /poa/check/valid-for-lawyers': { body: { clientId: ids.clientId, lawyerIds: [ids.lawyerId] } },
-    'POST /policy-engine/cases/:caseId/can-perform-action': { path: `/policy-engine/cases/${ids.caseId}/can-perform-action`, body: {}, status: 200 },
     ...Object.fromEntries(['haciz-tutanagi', 'icra-emri', 'odeme-emri', 'takip-talebi', 'takip-talebi/download', 'takip-talebi/pdf',
       'takip-talebi/preview', 'takip-talebi/udf', 'takip-talebi/word', 'takip-talebi/xml'].map((name) => [`POST /template-engine/${name}`, { body: document }])),
     'POST /uyap/xml/validate': { body: { xml: '<exchangeData><dosyalar></dosyalar></exchangeData>' } },

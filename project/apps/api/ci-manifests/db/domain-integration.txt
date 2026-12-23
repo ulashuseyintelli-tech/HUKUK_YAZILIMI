@@ -237,6 +237,7 @@ src/modules/client-notification/__tests__/first-read-race.http.db-gated.integrat
 src/modules/client-notification/__tests__/client-notification-f07-write-paths.http.db-gated.integration.spec.ts
 # FINAL R03 F09 K20: pasif muvekkile elle, toplu ve kuyruktan gonderim reddi; nedenli ve sayimli sonuc
 src/modules/client-notification/__tests__/inactive-client-refusal.http.db-gated.integration.spec.ts
+src/modules/client-notification/__tests__/bulk-email-debtor-case-scope.http.db-gated.integration.spec.ts
 # FINAL R03 F07 K17: eksik varsayilan sablonlari yukleme; var olan ezilmez, yukleme denetime yazilir
 src/modules/message-template/__tests__/default-template-load.http.db-gated.integration.spec.ts
 src/modules/greeting/__tests__/greeting-delivery-outcome.db-gated.integration.spec.ts
@@ -291,6 +292,7 @@ src/modules/client-settlement/__tests__/client-offset-expense-view-scope.http.db
 #     denetimi, devir, includeRequests, alacakli / buro kapsami, mahsup araligi, aylik atlama, kapsam siniflari, avans / masraf suzgeci,
 #     web hucre / serit / rozet). Fikstur: apps/api/test/client-currency-fixture.ts (dogrudan Prisma; yalniz kendi buro kayitlarini siler).
 src/modules/client-statement/__tests__/client-statement-currency.http.db-gated.integration.spec.ts
+src/modules/client-statement/__tests__/client-statement-case-write-scope.http.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/client-accounting-currency-scope.http.db-gated.integration.spec.ts
 #
 #   F07 R03 PR-8 — IPTAL TALEP DOSYA EKSTRESINDE + E-POSTASIZ AYLIK EKSTRE IZI (gercek HTTP + disposable PostgreSQL; sentetik veri):

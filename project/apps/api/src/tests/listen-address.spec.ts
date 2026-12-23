@@ -139,6 +139,21 @@ describe("K-EK-23 dinleme ayarı", () => {
     expect(resolveListenHosts({ API_LISTEN_HOST: "  " })).toEqual(resolveListenHosts({}));
   });
 
+  it("kapsayıcı imajı yayımlanan bağlantı noktası için bütün arayüzleri dinler", () => {
+    const dockerfile = readFileSync(resolvePath(__dirname, "../../../../docker/Dockerfile.api"), "utf8");
+    const host = /^ENV API_LISTEN_HOST=(\S+)\s*$/m.exec(dockerfile)?.[1];
+
+    expect(resolveListenHosts({ API_LISTEN_HOST: host })).toEqual(["0.0.0.0"]);
+  });
+
+  it("örnek ortam dosyası dinleme adresini ve form Redis adresini değersiz anlatır", () => {
+    const example = readFileSync(resolvePath(__dirname, "../../.env.example"), "utf8");
+
+    for (const key of ["API_LISTEN_HOST", "PUBLIC_INTAKE_REDIS_URL"]) {
+      expect(example).toMatch(new RegExp(`^#[^\\r\\n]+\\r?\\n${key}=\\r?$`, "m"));
+    }
+  });
+
   it("canlı başlatıcının beklediği bütün adres aileleri varsayılanda vardır", () => {
     const launcher = readFileSync(resolvePath(__dirname, "../../../../ops/runtime-launcher/start-api.ps1"), "utf8");
     const families = /ListenFamilies\s*=\s*@\(([^)]*)\)/.exec(launcher)?.[1].match(/V[46]/g);
