@@ -15,8 +15,10 @@ export class F03JournalReportGuard implements CanActivate {
   }
 }
 
+export const isReadMethod = (method: string | undefined) => method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
+
 export function isReadOnlyRequest(method: string | undefined, handler: object): boolean {
-  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+  if (isReadMethod(method)) return true;
   // Same metadata as AllowViewerReadOnlyPost on the template and offset previews.
   return method === 'POST' && Reflect.getMetadata('allowViewerReadOnlyPost', handler) === true;
 }

@@ -18,7 +18,7 @@ import { AppModule } from '../app.module';
 import { moduleGraph, WriteRoute, writeRoutesOf } from './__tests__/f03-write-routes';
 import * as policy from './f03-boundary';
 import { F03ReadGuard } from './f03-read.guard';
-import { F03_DB_WRITE_RIGHTS, F03_WRITE_ROUTES } from './f03-write-matrix';
+import { F03_DB_WRITE_RIGHTS, F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from './f03-write-matrix';
 
 const { controllers, interceptors } = moduleGraph(AppModule);
 const writeRoutes = writeRoutesOf(controllers);
@@ -42,7 +42,7 @@ function verdict(route: WriteRoute): string {
   }
 }
 
-const listed = (route: WriteRoute) => route.key in F03_WRITE_ROUTES;
+const listed = (route: WriteRoute) => route.key in F03_WRITE_ROUTES || F03_PREVIEW_ROUTES.has(route.key);
 
 describe('F03 kısıtlı profil — yazma izin matrisi ile rotaların karşılaştırılması (K-EK-12)', () => {
   it('rotalar gerçek uygulama grafiğinden okundu; her fiil tanınıyor', () => {
@@ -52,19 +52,26 @@ describe('F03 kısıtlı profil — yazma izin matrisi ile rotaların karşıla�
     expect(writeRoutes.map((route) => route.key)).toEqual(expect.arrayContaining(['POST /tasks', 'POST /cases', 'DELETE /cases/:id', 'POST /seed/clients']));
   });
 
-  it('her yazma ucu ya matriste (ya da yazmadığı işaretli önizleme) ya da 403 F03_READ_ONLY', () => {
-    const open = writeRoutes.filter((route) => !listed(route) && !route.readOnlyPost && verdict(route) !== 'F03_READ_ONLY');
+  it('her yazma ucu ya matriste (ya da belgeli önizleme listesinde) ya da 403 F03_READ_ONLY', () => {
+    const open = writeRoutes.filter((route) => !listed(route) && verdict(route) !== 'F03_READ_ONLY');
     expect(open.map((route) => `${route.key} → ${verdict(route)}`)).toEqual([]);
   });
 
-  it('matristeki her uç ve işaretli her önizleme açık kalır', () => {
-    const closed = writeRoutes.filter((route) => (listed(route) || route.readOnlyPost) && verdict(route) !== 'GECER');
+  it('matristeki her uç ve belgeli her önizleme açık kalır', () => {
+    const closed = writeRoutes.filter((route) => listed(route) && verdict(route) !== 'GECER');
     expect(closed.map((route) => `${route.key} → ${verdict(route)}`)).toEqual([]);
+  });
+
+  it('VIEWER işareti tek başına ucu açmaz: işaretli olup iz yazan UYAP mal varlığı sorgusu kapalıdır, öteki işaretli uçlar belgelidir', () => {
+    const marked = writeRoutes.filter((route) => route.readOnlyPost);
+    expect(marked.filter((route) => !F03_PREVIEW_ROUTES.has(route.key)).map((route) => `${route.key} → ${verdict(route)}`).sort())
+      .toEqual(['POST /claim-items/calculate-interest → F03_READ_ONLY', 'POST /uyap/debtor/assets → F03_READ_ONLY']);
+    expect([...F03_PREVIEW_ROUTES].filter((key) => key in F03_WRITE_ROUTES || !marked.some((route) => route.key === key))).toEqual([]);
   });
 
   it('matristeki her satır uygulamada tam bir uca karşılık gelir', () => {
     const count = (key: string) => writeRoutes.filter((route) => route.key === key).length;
-    expect(Object.keys(F03_WRITE_ROUTES).filter((key) => count(key) !== 1)).toEqual([]);
+    expect([...Object.keys(F03_WRITE_ROUTES), ...F03_PREVIEW_ROUTES].filter((key) => count(key) !== 1)).toEqual([]);
   });
 
   it('matris yalnız belgeli veritabanı haklarını kullanır: başka tablo, silme ya da silme ucu yok', () => {

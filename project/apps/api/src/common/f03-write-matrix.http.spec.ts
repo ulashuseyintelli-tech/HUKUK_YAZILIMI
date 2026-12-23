@@ -56,7 +56,8 @@ class UnlistedController {
   @Post() create(@Body() dto: TitleDto) { reached('create'); return dto; }
   @Patch(':id') patch() { reached('patch'); }
   @Post('yeni-eklenen-uc') brandNew() { reached('brandNew'); }
-  @Post('preview') @SetMetadata('allowViewerReadOnlyPost', true) preview() { reached('preview'); return { toplam: 1 }; }
+  @Post('trace') @SetMetadata('allowViewerReadOnlyPost', true) markedButTraced() { reached('markedButTraced'); }
+  @Post('suggest-type') @SetMetadata('allowViewerReadOnlyPost', true) preview() { reached('preview'); return { toplam: 1 }; }
   @Post('upload')
   @UseInterceptors({ intercept: (_context, next) => { uploadStarted(); return next.handle(); } })
   upload() { reached('upload'); }
@@ -84,7 +85,7 @@ describe('F03 kısıtlı profil — varsayılan ret, gerçek HTTP (K-EK-12)', ()
   const call = (verb: Verb, url: string) => request(app.getHttpServer())[verb](`/api${url}`).set('x-test-user', 'sentetik');
 
   it.each([
-    ['post', '/cases'], ['patch', '/cases/1'], ['delete', '/tasks/1'], ['post', '/cases/yeni-eklenen-uc'],
+    ['post', '/cases'], ['patch', '/cases/1'], ['delete', '/tasks/1'], ['post', '/cases/yeni-eklenen-uc'], ['post', '/cases/trace'],
   ] as const)('matriste olmayan uç: %s %s → 403, işleyici çalışmaz', async (verb, url) => {
     const res = await call(verb, url).send({ title: 'Sentetik' });
     expect({ status: res.status, body: res.body }).toEqual({ status: 403, body: REFUSED });
@@ -111,11 +112,11 @@ describe('F03 kısıtlı profil — varsayılan ret, gerçek HTTP (K-EK-12)', ()
     expect((await call('post', '/tasks').send({ baska: 1 })).status).toBe(400);
   });
 
-  it('okuma fiilleri ve yazmadığı işaretli önizleme etkilenmez', async () => {
+  it('okuma fiilleri ve belgeli önizleme etkilenmez', async () => {
     expect((await call('get', '/cases')).body).toEqual([{ id: 'dosya' }]);
     expect((await call('head', '/cases')).status).toBe(200);
     expect((await call('options', '/cases')).status).toBe(200);
-    expect((await call('post', '/cases/preview')).body).toEqual({ toplam: 1 });
+    expect((await call('post', '/cases/suggest-type')).body).toEqual({ toplam: 1 });
   });
 
   it('adres yazımı kararı değiştirmez: büyük harf, son eğik çizgi, sorgu, yöntem değiştirme başlığı', async () => {

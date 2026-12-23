@@ -2,8 +2,8 @@ import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nes
 import { PATH_METADATA } from '@nestjs/common/constants';
 import type { Observable } from 'rxjs';
 import { limited } from './f03-boundary';
-import { isReadOnlyRequest, readOnlyRefusal } from './f03-read.guard';
-import { F03_WRITE_ROUTES } from './f03-write-matrix';
+import { isReadMethod, readOnlyRefusal } from './f03-read.guard';
+import { F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from './f03-write-matrix';
 
 const segments = (path: unknown) => String(path ?? '').split('/').filter(Boolean);
 const paths = (target: object): unknown[] => [Reflect.getMetadata(PATH_METADATA, target)].flat();
@@ -19,7 +19,8 @@ function routeKeys(method: string | undefined, context: ExecutionContext): strin
 
 /**
  * K-EK-12 — kısıtlı profilde varsayılan ret: belgeli matriste (`F03_WRITE_ROUTES`) olmayan her yazma ucu 403 F03_READ_ONLY
- * döner. Profil kapalıyken hiçbir şey yapmaz.
+ * döner. Yazmayan POST önizlemeleri de belgelidir (`F03_PREVIEW_ROUTES`); VIEWER işareti tek başına ucu açmaz.
+ * Profil kapalıyken hiçbir şey yapmaz.
  *
  * Koruma (guard) değil ara katman olmasının nedeni sıradır: ara katman bütün korumalardan SONRA çalışır. Kimliksiz istek önce
  * 401 alır, kapsam ve rol korumaları aynen işler; doğrulama, dosya yükleme ve işleyici ise ret verildiğinde hiç çalışmaz.
@@ -30,8 +31,8 @@ export class F03WriteMatrixInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     if (limited && context.getType() === 'http') {
       const method = context.switchToHttp().getRequest<{ method?: string }>().method;
-      const allowed = isReadOnlyRequest(method, context.getHandler())
-        || routeKeys(method, context).every((key) => key in F03_WRITE_ROUTES);
+      const allowed = isReadMethod(method)
+        || routeKeys(method, context).every((key) => key in F03_WRITE_ROUTES || F03_PREVIEW_ROUTES.has(key));
       if (!allowed) throw readOnlyRefusal();
     }
     return next.handle();

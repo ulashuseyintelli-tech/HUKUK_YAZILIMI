@@ -6,7 +6,8 @@
  *  1. İzin matrisindeki HER satır çalıştırılır: beklenen yanıtı verir, yalnız bildirdiği tablolara yazar, rol reddi almaz.
  *  2. Uygulamaya kayıtlı öteki BÜTÜN yazma uçları yönetici belirteciyle çağrılır: hiçbiri işleyiciye ulaşmaz, hiçbiri yazmaz.
  *  3. Kişiye atama ve kontrol kararı ek hak olmadan çalışır: izin kaydı okunmaz, izinli kişi teyidi istenmez.
- *  4. Rolün kendi reddi (42501) 500 değil açık 403'tür ve satır bırakmaz; profil kapalıyken 500 kalır.
+ *  4. Belgeli HER önizleme çağrılır ve hiçbir yazma göndermez; iz yazan işaretli uç işleyiciye ulaşmaz.
+ *  5. Rolün kendi reddi (42501) 500 değil açık 403'tür ve satır bırakmaz; profil kapalıyken 500 kalır.
  *
  * Rol burada kurulur, testin sonunda silinir. Bütün veri sentetiktir.
  */
@@ -20,7 +21,8 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
-import { F03_WRITE_ROUTES } from '../f03-write-matrix';
+import { F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from '../f03-write-matrix';
+import { f03PreviewCalls } from './f03-preview-calls';
 import { f03TestRole } from './f03-test-role';
 import { moduleGraph, WriteRoute, writeRoutesOf } from './f03-write-routes';
 
@@ -281,7 +283,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
   });
 
   it('matriste olmayan her yazma ucu kapalıdır: yönetici de 403 alır (ya da ucun kendi girişinde 401) ve hiçbir yazma gitmez', async () => {
-    const closed = [...new Set(writeRoutes.filter((route) => !route.readOnlyPost && !(route.key in F03_WRITE_ROUTES)).map((route) => route.key))];
+    const closed = [...new Set(writeRoutes.filter((route) => !F03_PREVIEW_ROUTES.has(route.key) && !(route.key in F03_WRITE_ROUTES)).map((route) => route.key))];
     expect(closed.length).toBeGreaterThan(450);
     await sent();
     const open: string[] = [];
@@ -294,6 +296,40 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     }
     expect(open).toEqual([]);
     expect((await sent()).writes).toEqual([]);
+  });
+
+  it('işaretli olduğu hâlde iz yazan önizleme kapalıdır: UYAP mal varlığı sorgusu işleyiciye ulaşmaz', async () => {
+    await sent();
+    const response = await call('POST', '/uyap/debtor/assets', { debtorIdentityNo: '10000000146', caseId });
+    const { writes, refusals: refused } = await sent();
+    expect({ status: response.status, code: response.body.code, writes, refused }).toEqual({ status: 403, code: 'F03_READ_ONLY', writes: [], refused: [] });
+  });
+
+  it('belgeli önizlemelerin hiçbiri veritabanına yazma göndermez', async () => {
+    const code = `F03-${suffix}`;
+    const caseClient = await db.caseClient.findFirstOrThrow({ where: { caseId, clientId } });
+    const expense = await db.expenseRequest.create({ data: { tenantId, caseId, clientId, totalAmount: 100, createdById: admin.userId } });
+    const costPackage = await db.costPackage.create({ data: { tenantId, code, name: 'Sentetik paket' } });
+    const template = await db.documentTemplate.create({ data: { code, name: 'Sentetik', title: 'Sentetik', category: 'TAKIP_TALEBI', templateContent: 'Sayın {{ad}}' } });
+    // İşleyici okuma reddiyle yarıda kalırsa yazmadığı ölçülmüş olmaz: rol bu test boyunca her tabloyu OKUYABİLİR.
+    await db.$executeRawUnsafe(`GRANT pg_read_all_data TO "${role}" WITH INHERIT TRUE`);
+    try {
+      const calls = f03PreviewCalls({ caseId, clientId, lawyerId: lawyer.lawyerId, caseClientId: caseClient.id, expenseRequestId: expense.id, code });
+      expect(Object.keys(calls).sort()).toEqual([...F03_PREVIEW_ROUTES].sort());
+      const measured: unknown[] = [];
+      await sent();
+      for (const [key, { path, body, status = 201 }] of Object.entries(calls)) {
+        const response = await call('POST', path ?? key.split(' ')[1], body);
+        const result = { key, status: response.status, ...await sent() };
+        if (result.status !== status || result.writes.length || result.refusals.length) measured.push({ ...result, body: response.body });
+      }
+      expect(measured).toEqual([]);
+    } finally {
+      await db.$executeRawUnsafe(`REVOKE pg_read_all_data FROM "${role}"`);
+      await db.documentTemplate.delete({ where: { id: template.id } });
+      await db.costPackage.delete({ where: { id: costPackage.id } });
+      await db.expenseRequest.delete({ where: { id: expense.id } });
+    }
   });
 
   it('izinli kişiye atama ve kontrol kararı teyit istemeden çalışır; satır ve geçmiş kaydı oluşur (Y-39)', async () => {

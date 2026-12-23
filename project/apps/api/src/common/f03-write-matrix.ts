@@ -7,6 +7,7 @@
  *    (sha256 c3b0ca426a7939d76e8ba2edcaaca95202ae7f64c221caef241a15a06d0255f0). Hiçbir tabloda DELETE hakkı yoktur.
  *  - `F03_WRITE_ROUTES`: bu haklarla çalışan uçlar. Burada OLMAYAN her yazma ucu 403 F03_READ_ONLY döner; yeni eklenen uç
  *    kendiliğinden kapalıdır.
+ *  - `F03_PREVIEW_ROUTES`: fiili POST olduğu hâlde yalnız hesaplayan ya da okuyan, yazmadığı ölçülmüş önizlemeler.
  *
  * Bu dosya veritabanına hak VERMEZ, rolün yerine de geçmez: açık bir uç hakkı olmayan bir sütuna yazarsa veritabanı yine
  * reddeder. Satır eklemek için hak önce belgeli listede olmalıdır. `f03-write-matrix.spec.ts` satırları uygulamanın gerçek
@@ -133,3 +134,48 @@ export const F03_WRITE_ROUTES: Readonly<Record<string, F03WriteRoute>> = {
   'POST /error-logs/log': { writes: ['ErrorLog:INSERT', 'ErrorLog:UPDATE'], basis: COVERED },
   'POST /uyap-export/batch/download': { writes: [], basis: READS },
 };
+
+/**
+ * Hiçbir satır yazmadığı gerçek rolle ölçülen POST önizlemeleri (`f03-restricted-role` HTTP testi her satırı çalıştırır).
+ * `@AllowViewerReadOnlyPost()` işareti tek başına yetmez: o işaret VIEWER için "iş verisi yazmaz" demektir, teknik iz yazan
+ * ucu da kapsar. `POST /uyap/debtor/assets` bu yüzden işaretli olduğu hâlde burada yoktur: `UyapRequestLog`a yazar. Kaldırılmış
+ * `POST /claim-items/calculate-interest` de yoktur: her çağrıda hata verir ve tek etkisi hata kaydı satırıdır.
+ */
+export const F03_PREVIEW_ROUTES: ReadonlySet<string> = new Set([
+  'POST /case-instruments/chain/analyze',
+  'POST /cases/suggest-type',
+  'POST /claim-engine/calculate-penalty',
+  'POST /claim-engine/classify',
+  'POST /claim-engine/generate-items',
+  'POST /claim-engine/route',
+  'POST /claim-engine/validate',
+  'POST /claim-items/calculate-check-penalty',
+  'POST /claim-items/case/:caseId/validate',
+  'POST /claim-items/cek-formation/preview',
+  'POST /cost-packages/compute',
+  'POST /client-offsets/preview',
+  'POST /debtors/check-duplicate',
+  'POST /documents/templates/:code/preview',
+  'POST /expense-requests/calculate-preview',
+  'POST /icrabot/v28/compute/:engineName',
+  'POST /interest-engine/preview',
+  'POST /limitation-engine/check',
+  'POST /limitation-engine/recommend',
+  'POST /notifications/collection-templates',
+  'POST /ocr/classify-text',
+  'POST /ocr/supported-formats',
+  'POST /poa/check/valid-for-lawyers',
+  'POST /policy-engine/cases/:caseId/can-perform-action',
+  'POST /template-engine/haciz-tutanagi',
+  'POST /template-engine/icra-emri',
+  'POST /template-engine/odeme-emri',
+  'POST /template-engine/takip-talebi',
+  'POST /template-engine/takip-talebi/download',
+  'POST /template-engine/takip-talebi/pdf',
+  'POST /template-engine/takip-talebi/preview',
+  'POST /template-engine/takip-talebi/udf',
+  'POST /template-engine/takip-talebi/word',
+  'POST /template-engine/takip-talebi/xml',
+  'POST /uyap/xml/validate',
+  'POST /validation-gate/bank-claim-validation',
+]);
