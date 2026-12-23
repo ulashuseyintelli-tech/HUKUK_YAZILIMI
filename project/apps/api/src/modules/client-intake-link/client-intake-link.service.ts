@@ -58,7 +58,7 @@ export const INTAKE_LINK_DELIVERY_NOT_SENT_ERROR =
 
 /**
  * K-EK-16: `ClientNotificationService.sendEmail` taşıyıcıya HİÇ gitmeden kapattığı talebe bu sabit nedenleri yazar.
- * Böyle bir talep alıcı sunucusunca reddedilmiş DEĞİLDİR (adres ya da büro e-posta ayarı eksiktir).
+ * Böyle bir talep e-posta sunucusunca reddedilmiş DEĞİLDİR (adres ya da büro e-posta ayarı eksiktir).
  */
 const EMAIL_NOT_ATTEMPTED_REASONS: ReadonlySet<string> = new Set(['client-not-found', 'recipient-missing', 'smtp-not-configured']);
 /** K-EK-16: iptal denetim kaydına yazılan, veri taşımayan neden. */
@@ -93,8 +93,9 @@ export class ClientIntakeLinkService {
   /**
    * Link üret (ACTIVE) + best-effort INTAKE_LINK maili. rawToken + intakeUrl TEK sefer döner.
    *
-   * K-EK-16: alıcı sunucusu e-postayı kesin reddederse link iptal edilir ve komut 503 + neden koduyla biter; ölü
-   * adres dönmez (emsal: bilgi talebi). Sonuç belirsizse ya da e-posta hiç denenmediyse link etkin kalır.
+   * K-EK-16: e-posta sunucusu iletiyi kesin reddederse link iptal edilir ve komut 503 + neden koduyla biter; ölü
+   * adres dönmez (emsal: bilgi talebi). Ret alıcı adresinden de büronun kendi SMTP oturumundan da (535) gelebilir;
+   * ileti bu yüzden iki nedeni de söyler. Sonuç belirsizse ya da e-posta hiç denenmediyse link etkin kalır.
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -119,8 +120,8 @@ export class ClientIntakeLinkService {
       const intakeLinkRevoked = link.status !== ClientIntakeLinkStatus.ACTIVE;
       throw new ServiceUnavailableException({
         message: intakeLinkRevoked
-          ? 'Form bağlantısının e-postası alıcı sunucusu tarafından reddedildi; bağlantı iptal edildi. Müvekkilin e-posta adresini kontrol edip yeni bağlantı oluşturun.'
-          : 'Form bağlantısının e-postası alıcı sunucusu tarafından reddedildi, ancak bağlantı iptal edilemedi; bağlantıyı listeden elle iptal edin.',
+          ? 'Form bağlantısının e-postası gönderilemedi: e-posta sunucusu tarafından reddedildi; bağlantı iptal edildi. Müvekkilin e-posta adresini ve büronun e-posta ayarlarını kontrol edip yeni bağlantı oluşturun.'
+          : 'Form bağlantısının e-postası gönderilemedi: e-posta sunucusu tarafından reddedildi, ancak bağlantı iptal edilemedi; bağlantıyı listeden elle iptal edin.',
         reasonCode: 'CLIENT_INTAKE_LINK_EMAIL_REJECTED',
         intakeLinkRevoked,
       });

@@ -19,7 +19,7 @@ describe("K-EK-16 — kesin reddedilen form bağlantısı e-postası dosya ekran
 
   it("ret iletisi okunur; üretilmiş bağlantı kutusu açılmaz ve form açık kalır", async () => {
     const message =
-      "Form bağlantısının e-postası alıcı sunucusu tarafından reddedildi; bağlantı iptal edildi. Müvekkilin e-posta adresini kontrol edip yeni bağlantı oluşturun.";
+      "Form bağlantısının e-postası gönderilemedi: e-posta sunucusu tarafından reddedildi; bağlantı iptal edildi. Müvekkilin e-posta adresini ve büronun e-posta ayarlarını kontrol edip yeni bağlantı oluşturun.";
     listIntakeLinks.mockResolvedValue([]);
     createIntakeLink.mockRejectedValue(
       buildApiHttpError({ message, reasonCode: "CLIENT_INTAKE_LINK_EMAIL_REJECTED", intakeLinkRevoked: true }, 503),

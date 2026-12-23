@@ -35,6 +35,12 @@ if (process.env.CI && !TEST_DB_URL) throw new Error("Intake link email rejection
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 
 const smtpError = (responseCode: number) => Object.assign(new Error(`${responseCode} sentetik sunucu yaniti`), { responseCode });
+/** Büronun kendi SMTP oturumu reddedilir: ileti müvekkilin e-posta sunucusuna hiç ulaşmaz (nodemailer kimlik hatası biçimi). */
+const officeAuthError = () => Object.assign(smtpError(535), { code: "EAUTH", command: "AUTH PLAIN" });
+const DEFINITIVE: Array<[string, () => Error]> = [
+  ["alıcı reddi 550", () => smtpError(550)],
+  ["büro SMTP oturumu reddi 535 EAUTH", officeAuthError],
+];
 const UNCERTAIN: Array<[string, () => Error]> = [
   ["zaman aşımı", () => Object.assign(new Error("sentetik zaman asimi"), { code: "ETIMEDOUT" })],
   ["bağlantı kopması", () => Object.assign(new Error("sentetik kopma"), { code: "ECONNRESET" })],
@@ -136,8 +142,8 @@ describeDb("FINAL-R03 K-EK-16 — kesin reddedilen form bağlantısı e-postası
   });
 
   describe("dosya ekranından bağlantı üretme (POST /client-intake-links/case/:caseId)", () => {
-    it("kesin ret: bağlantı iptal edilir ve 404 verir; yanıt nedenini ve ne yapılacağını söyler, ölü adresi dönmez", async () => {
-      mockSendMail.mockRejectedValue(smtpError(550));
+    it.each(DEFINITIVE)("kesin ret (%s): bağlantı iptal edilir ve 404 verir; yanıt iki olası nedeni ve ne yapılacağını söyler, ölü adresi dönmez", async (_name, error) => {
+      mockSendMail.mockRejectedValue(error());
       const res = await create();
       expect(mockSendMail).toHaveBeenCalledTimes(1);
       const token = mailedToken();
@@ -147,7 +153,7 @@ describeDb("FINAL-R03 K-EK-16 — kesin reddedilen form bağlantısı e-postası
       expect(res.status).toBe(503);
       expect(res.body).toMatchObject({ reasonCode: "CLIENT_INTAKE_LINK_EMAIL_REJECTED", intakeLinkRevoked: true });
       expect(res.body.message).toBe(
-        "Form bağlantısının e-postası alıcı sunucusu tarafından reddedildi; bağlantı iptal edildi. Müvekkilin e-posta adresini kontrol edip yeni bağlantı oluşturun.",
+        "Form bağlantısının e-postası gönderilemedi: e-posta sunucusu tarafından reddedildi; bağlantı iptal edildi. Müvekkilin e-posta adresini ve büronun e-posta ayarlarını kontrol edip yeni bağlantı oluşturun.",
       );
       expect(res.text).not.toContain(token);
       expect(res.text).not.toContain("sentetik sunucu yaniti");
