@@ -344,7 +344,53 @@ export class TaskService {
       throw new ForbiddenException("Görev için oturum eşleşmedi. Sayfayı yenileyin.");
     }
     try {
-      return await this.insertTask(tenantId, userId, fields, manualId);
+      if (dto.status === "CANCELLED") {
+        throw new BadRequestException("İptal için mevcut görevde gerekçeli iptal işlemini kullanın.");
+      }
+      // F03-B2: dosyaya bağlı görev yalnız aktörün gördüğü dosyaya açılır (kiracı sınırı + dosya görünüm kapsamı).
+      await this.assertCaseBindable(tenantId, userId, dto.caseId);
+      const dueDate = normalizeDueDate(dto.dueDate);
+      const audit = this.requireHistoryAudit();
+      // F03-C: kontrol tamamlama anında işler; tamamlanmış olarak açılan görev kontrolü atlamış olurdu.
+      if (dto.reviewRequired === true && dto.status === "COMPLETED") {
+        throw new ConflictException({ code: TASK_REVIEW_ERROR.NOT_APPLICABLE, message: "Tamamlanmış olarak açılan görev kontrole tabi tutulamaz." });
+      }
+
+      // F03-A2 (OFP-03a / OFF-INV-08): görev + geçmiş satırı + denetim kaydı TEK işlemde; biri yazılamazsa hiçbiri kalmaz.
+      return await this.prisma.$transaction(async tx => {
+        await this.assignment.requireEligibleInTx(tx, tenantId, userId, dto.assigneeId);
+        const actor = await this.assignment.historyActor(tx, tenantId, userId);
+        await this.assignment.lockCasesInTx(tx, tenantId, dto.caseId);
+        await this.recheckCaseBinding(tx, tenantId, userId, dto.caseId);
+        // F03-C (K4-b, K5-b): işareti oluşturan koyar; işi yapacak kişiden başka kontrol edebilecek kişi yoksa işaret konamaz.
+        if (dto.reviewRequired === true) {
+          await this.assignment.assertReviewerExists(tx, tenantId, { createdById: userId, assigneeId: dto.assigneeId || null, caseId: dto.caseId || null }, dto.assigneeId || null, "PLAN");
+        }
+        const created = await tx.task.create({
+          data: {
+            tenantId,
+            createdById: userId,
+            ...fields,
+            ...(manualId ? { id: manualId } : {}),
+            dueDate,
+          },
+        });
+        const correlationId = newTaskHistoryCorrelationId();
+        const change = createdTaskHistory(created);
+        const changes: TaskHistoryChange[] = [change];
+        if (created.reviewRequired) changes.push({ eventType: TASK_REVIEW_EVENT.REQUIREMENT_SET, fromValue: "false", toValue: "true" });
+        await tx.taskHistoryEvent.createMany({
+          data: userTaskHistoryRows({ tenantId, taskId: created.id, actor, authoritySource: TASK_HISTORY_AUTHORITY.CREATOR, correlationId, changes }),
+        });
+        await audit.logInTransaction(tx, {
+          tenantId, userId: actor.id, action: "TASK_CREATED", entityType: "TASK", entityId: created.id,
+          description: "Görev oluşturuldu.",
+          newValues: created.reviewRequired ? { ...(change.details as Record<string, unknown>), reviewRequired: true } : (change.details as Record<string, unknown>),
+          correlationId,
+          metadata: { authoritySource: TASK_HISTORY_AUTHORITY.CREATOR, historyEvents: changes.map(item => item.eventType) },
+        });
+        return this.writeCard(tx, tenantId, userId, created);
+      });
     } catch (error) {
       // Aynı deneme daha önce yazıldıysa ret nedeni ne olursa olsun (kimlik çakışması, tüketilmiş izin teyidi…) sonuç "yazılmadı" değildir.
       if (manualId && await this.prisma.task.findFirst({ where: { id: manualId, tenantId, createdById: userId }, select: { id: true } })) {
@@ -352,59 +398,6 @@ export class TaskService {
       }
       throw error;
     }
-  }
-
-  /** Yalnız create() çağırır. */
-  private async insertTask(
-    tenantId: string, userId: string, dto: Omit<CreateTaskDto, "manualAttempt" | "expectedTaskId">, manualId: string | undefined,
-  ) {
-    if (dto.status === "CANCELLED") {
-      throw new BadRequestException("İptal için mevcut görevde gerekçeli iptal işlemini kullanın.");
-    }
-    // F03-B2: dosyaya bağlı görev yalnız aktörün gördüğü dosyaya açılır (kiracı sınırı + dosya görünüm kapsamı).
-    await this.assertCaseBindable(tenantId, userId, dto.caseId);
-    const dueDate = normalizeDueDate(dto.dueDate);
-    const audit = this.requireHistoryAudit();
-    // F03-C: kontrol tamamlama anında işler; tamamlanmış olarak açılan görev kontrolü atlamış olurdu.
-    if (dto.reviewRequired === true && dto.status === "COMPLETED") {
-      throw new ConflictException({ code: TASK_REVIEW_ERROR.NOT_APPLICABLE, message: "Tamamlanmış olarak açılan görev kontrole tabi tutulamaz." });
-    }
-
-    // F03-A2 (OFP-03a / OFF-INV-08): görev + geçmiş satırı + denetim kaydı TEK işlemde; biri yazılamazsa hiçbiri kalmaz.
-    return this.prisma.$transaction(async tx => {
-      await this.assignment.requireEligibleInTx(tx, tenantId, userId, dto.assigneeId);
-      const actor = await this.assignment.historyActor(tx, tenantId, userId);
-      await this.assignment.lockCasesInTx(tx, tenantId, dto.caseId);
-      await this.recheckCaseBinding(tx, tenantId, userId, dto.caseId);
-      // F03-C (K4-b, K5-b): işareti oluşturan koyar; işi yapacak kişiden başka kontrol edebilecek kişi yoksa işaret konamaz.
-      if (dto.reviewRequired === true) {
-        await this.assignment.assertReviewerExists(tx, tenantId, { createdById: userId, assigneeId: dto.assigneeId || null, caseId: dto.caseId || null }, dto.assigneeId || null, "PLAN");
-      }
-      const created = await tx.task.create({
-        data: {
-          tenantId,
-          createdById: userId,
-          ...dto,
-          ...(manualId ? { id: manualId } : {}),
-          dueDate,
-        },
-      });
-      const correlationId = newTaskHistoryCorrelationId();
-      const change = createdTaskHistory(created);
-      const changes: TaskHistoryChange[] = [change];
-      if (created.reviewRequired) changes.push({ eventType: TASK_REVIEW_EVENT.REQUIREMENT_SET, fromValue: "false", toValue: "true" });
-      await tx.taskHistoryEvent.createMany({
-        data: userTaskHistoryRows({ tenantId, taskId: created.id, actor, authoritySource: TASK_HISTORY_AUTHORITY.CREATOR, correlationId, changes }),
-      });
-      await audit.logInTransaction(tx, {
-        tenantId, userId: actor.id, action: "TASK_CREATED", entityType: "TASK", entityId: created.id,
-        description: "Görev oluşturuldu.",
-        newValues: created.reviewRequired ? { ...(change.details as Record<string, unknown>), reviewRequired: true } : (change.details as Record<string, unknown>),
-        correlationId,
-        metadata: { authoritySource: TASK_HISTORY_AUTHORITY.CREATOR, historyEvents: changes.map(item => item.eventType) },
-      });
-      return this.writeCard(tx, tenantId, userId, created);
-    });
   }
 
   /** F03-A2: geçmiş + denetim kaydı domain yazımıyla AYNI işlemdedir; denetim servisi yoksa yazım hiç başlamaz (fail-closed). */
