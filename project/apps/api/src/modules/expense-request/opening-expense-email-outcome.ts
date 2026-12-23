@@ -31,6 +31,8 @@ export const OPENING_EXPENSE_EMAIL_REASON_CODES = [
   // F07 R03 PR-3 (7.2b): şablon VAR ama karşılığı bulunmayan alan içeriyor (eksik şablondan ayrı neden).
   'TEMPLATE_FIELD_UNRESOLVED',
   'RECIPIENT_MISSING',
+  // F09 K20: pasif müvekkile gönderilmez (kesin gönderilmedi; müvekkil etkinleştirilince yeniden denenebilir).
+  'CLIENT_INACTIVE',
   'SMTP_NOT_CONFIGURED',
   // K-EK-23: bu kurulumda gönderim tek anahtarla kapalı (kesin gönderilmedi; gönderim açılınca yeniden denenebilir).
   'OUTBOUND_DISABLED',
@@ -50,6 +52,7 @@ export const EXPENSE_EMAIL_DISPATCH_FAILURE_REASONS = [
   'TEMPLATE_MISSING',
   'TEMPLATE_FIELD_UNRESOLVED',
   'RECIPIENT_MISSING',
+  'CLIENT_INACTIVE',
   'SMTP_NOT_CONFIGURED',
   'OUTBOUND_DISABLED',
   'DELIVERY_TEMPORARILY_UNAVAILABLE',
@@ -144,6 +147,11 @@ const FAILURES: Record<OpeningExpenseEmailReasonCode, Omit<OpeningExpenseEmailFa
     requiredInfo: ['Müvekkilin e-posta adresi'],
     taskTitle: TITLE_NOT_SENT,
   },
+  CLIENT_INACTIVE: {
+    message: `Müvekkil pasif; masraf e-postası gönderilmedi. Göndermek için önce müvekkili etkinleştirin. ${NOT_RESENT}`,
+    requiredInfo: ['Müvekkilin yeniden etkinleştirilmesi'],
+    taskTitle: TITLE_NOT_SENT,
+  },
   SMTP_NOT_CONFIGURED: {
     message: `Büronun e-posta gönderim (SMTP) ayarları yapılmamış; masraf e-postası gönderilmedi. ${NOT_RESENT}`,
     requiredInfo: ['Büro Ayarları → SMTP ayarları'],
@@ -188,6 +196,7 @@ const FAILURES: Record<OpeningExpenseEmailReasonCode, Omit<OpeningExpenseEmailFa
 
 /** Fail-closed kapıların denetim kaydındaki sonuç kodu → neden. */
 const GATE_OUTCOME_REASONS: Record<string, OpeningExpenseEmailReasonCode> = {
+  'client-inactive': 'CLIENT_INACTIVE',
   'default-account-missing': 'PAYMENT_ACCOUNT_MISSING',
   'default-account-ambiguous': 'PAYMENT_ACCOUNT_AMBIGUOUS',
   'iban-missing-fail-closed': 'PAYMENT_IBAN_MISSING',

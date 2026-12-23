@@ -94,6 +94,7 @@ describe('Bildirim Kontrol Merkezi — gönderim durumu', () => {
       ['smtp-not-configured', /SMTP ayarları eksik/],
       ['sms-not-configured', /SMS sağlayıcısı ayarlı değil/],
       ['recipient-missing', /iletişim bilgisi.*yok/],
+      ['client-inactive', /^Müvekkil pasif.*etkinleştirin/],
       ['550 mailbox unavailable', /^550 mailbox unavailable$/],
     ];
     await open({

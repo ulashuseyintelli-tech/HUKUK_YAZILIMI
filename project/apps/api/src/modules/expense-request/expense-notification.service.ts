@@ -5,6 +5,7 @@ import { Prisma } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '@/prisma/prisma.service';
 import { EmailProviderService, EmailOptions } from '@/modules/notification/email-provider.service';
+import { CLIENT_INACTIVE_REASON } from '@/modules/client-notification/inactive-client';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { OUTBOUND_DISABLED_REASON } from '@/modules/notification/outbound-messaging-switch';
 import { SMTP_TEMPORARILY_UNAVAILABLE_REASON } from '@/modules/notification/smtp-delivery';
@@ -304,6 +305,7 @@ export class ExpenseNotificationService {
             displayName: true,
             name: true,
             email: true,
+            isActive: true,
             contacts: { where: { type: 'EMAIL', isPrimary: true }, take: 1 },
           },
         },
@@ -391,7 +393,7 @@ export class ExpenseNotificationService {
       return { success: false as const, reason };
     };
     // Kapılar hatırlatmayla ORTAKTIR (aynı sıra, aynı kodlar): bkz. firstFailedSendGate.
-    const failedGate = this.firstFailedSendGate(paymentAccount, request.requestItems, emailData.totalAmount);
+    const failedGate = this.firstFailedSendGate(request.client, paymentAccount, request.requestItems, emailData.totalAmount);
     if (failedGate) return failClosed(failedGate.outcome, failedGate.reason);
 
     const formatMoney = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -647,6 +649,7 @@ export class ExpenseNotificationService {
       if (notification.status === 'PENDING') return 'DELIVERY_UNCERTAIN';
       if (notification.status !== 'FAILED') return null;
       if (notification.errorMessage === 'recipient-missing') return 'RECIPIENT_MISSING';
+      if (notification.errorMessage === CLIENT_INACTIVE_REASON) return 'CLIENT_INACTIVE';
       if (notification.errorMessage === 'smtp-not-configured') return 'SMTP_NOT_CONFIGURED';
       if (notification.errorMessage === OUTBOUND_DISABLED_REASON) return 'OUTBOUND_DISABLED';
       if (notification.errorMessage === SMTP_TEMPORARILY_UNAVAILABLE_REASON) return 'DELIVERY_TEMPORARILY_UNAVAILABLE';
@@ -735,6 +738,7 @@ export class ExpenseNotificationService {
    * Müvekkile ödeme isteyen e-postanın fail-closed kapıları (owner sözleşmesi W4): eksik / muğlak ödeme talimatı ya da
    * geçersiz kalem setiyle e-posta ÇIKMAZ. İlk başarısız kapının denetim sonucu ve neden kodunu döner; hepsi geçerse
    * `null`. Sıra ve kodlar ilk gönderimin mevcut sözleşmesidir; hatırlatma aynı kapıları kullanır (F07 R03 PR-3).
+   * Pasif müvekkil (F09 K20) ilk kapıdır: iç onay açılmadan durur; taşıyıcıdan hemen önce `sendEmail` yeniden denetler.
    * Kayıt YAZMAZ: denetim kaydını çağıran yazar (ilk gönderim `EMAIL_FAILED`, hatırlatma `REMINDER_FAILED`).
    *
    * <remarks>
@@ -744,10 +748,12 @@ export class ExpenseNotificationService {
    * </remarks>
    */
   private firstFailedSendGate(
+    client: { isActive?: boolean },
     account: { hasEnvIban: boolean; defaultAccountCount: number; finalIban?: string | null; paymentAccountHolder: string },
     items: ReadonlyArray<{ finalAmount: { toNumber(): number } }> | null | undefined,
     totalAmount: number,
   ): { outcome: string; reason: string } | null {
+    if (client.isActive === false) return { outcome: CLIENT_INACTIVE_REASON, reason: 'CLIENT_INACTIVE' };
     if (!account.hasEnvIban && account.defaultAccountCount !== 1) {
       return { outcome: account.defaultAccountCount === 0 ? 'default-account-missing' : 'default-account-ambiguous', reason: 'PAYMENT_ACCOUNT_INVALID' };
     }
@@ -787,7 +793,7 @@ export class ExpenseNotificationService {
       where: { id: requestId, tenantId },
       include: {
         requestItems: { orderBy: { sortOrder: 'asc' } },
-        client: { select: { displayName: true, name: true } },
+        client: { select: { displayName: true, name: true, isActive: true } },
         case: { select: { fileNumber: true } },
       },
     });
@@ -836,7 +842,7 @@ export class ExpenseNotificationService {
       };
     };
 
-    const failedGate = this.firstFailedSendGate(await this.readPaymentAccount(tenantId), request.requestItems, request.totalAmount.toNumber());
+    const failedGate = this.firstFailedSendGate(request.client, await this.readPaymentAccount(tenantId), request.requestItems, request.totalAmount.toNumber());
     if (failedGate) return failed({ outcome: failedGate.outcome }, failedGate.reason);
 
     const formatMoney = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });

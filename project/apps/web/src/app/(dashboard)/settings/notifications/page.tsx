@@ -50,6 +50,7 @@ const FAILURE_REASON_LABEL: Record<string, string> = {
   'sms-not-configured': 'Büronun SMS sağlayıcısı ayarlı değil',
   'recipient-missing': 'Müvekkilin bu kanal için iletişim bilgisi (e-posta / telefon) yok',
   'client-not-found': 'Müvekkil kaydı bulunamadı',
+  'client-inactive': 'Müvekkil pasif; ileti gönderilmedi. Göndermek için önce müvekkili etkinleştirin',
   'statement-recipient-changed': 'Müvekkilin e-posta adresi ekstre hazırlandıktan sonra değişmiş',
   'expense-approval-pre-send-denied': 'Masraf gönderim onayı gönderim anında geçerli değildi',
 };

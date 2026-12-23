@@ -248,6 +248,7 @@ export class ClientNotificationController {
         recipientCount: body.recipients.length,
         sentCount: result.details.sent,
         failedCount: result.details.failed,
+        ...(result.details.rejectedInactive ? { inactiveCount: result.details.rejectedInactive } : {}),
       })
     );
   }

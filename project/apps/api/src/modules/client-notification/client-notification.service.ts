@@ -12,6 +12,7 @@ import * as nodemailer from "nodemailer";
 import { isOutboundMessagingDisabled, missingEmailProviderSettings, OUTBOUND_DISABLED_REASON, OUTBOUND_MESSAGING_DISABLED } from '../notification/outbound-messaging-switch';
 import { EMAIL_TEMPORARILY_UNAVAILABLE, SMTP_TEMPORARILY_UNAVAILABLE_REASON, SmtpDelivery } from '../notification/smtp-delivery';
 import { clientEmailRecipient } from './client-email-recipient';
+import { CLIENT_INACTIVE, CLIENT_INACTIVE_REASON } from './inactive-client';
 import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-send-approval.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isClientObjectInScope } from '../client/client-object-scope';
@@ -805,6 +806,11 @@ export class ClientNotificationService {
       await markClaimFailed("client-not-found");
       throw new BadRequestException("Müvekkil bulunamadı");
     }
+    if (client.isActive === false) {
+      // F09 K20: bütün e-posta üreticileri buradan geçer. Masraf onayı `begin` ile yürütmeye alınmadan önce reddedilir.
+      await markClaimFailed(CLIENT_INACTIVE_REASON);
+      throw new BadRequestException(CLIENT_INACTIVE);
+    }
     const recipientEmail = clientEmailRecipient(client);
     if (!recipientEmail) {
       // Fail-closed: geçerli alıcı yok → provider çağrısı YOK, claim FAILED (güvenli terminal).
@@ -1189,6 +1195,10 @@ export class ClientNotificationService {
     if (!client) {
       await markClaimFailed('client-not-found');
       throw new BadRequestException("Müvekkil bulunamadı");
+    }
+    if (client.isActive === false) {
+      await markClaimFailed(CLIENT_INACTIVE_REASON);
+      throw new BadRequestException(CLIENT_INACTIVE);
     }
 
     // Telefon numarasını bul
@@ -1674,13 +1684,17 @@ export class ClientNotificationService {
 
     // Alıcıları getir
     let recipientList: { id: string; email: string | null; name: string }[] = [];
+    // F09 K20: pasif müvekkile gönderilmez; sessizce düşürülmez, nedeniyle birlikte "başarısız" sayılır.
+    let inactiveRecipients: string[] = [];
     
     if (type === "clients") {
       const clients = await this.prisma.client.findMany({
         where: { id: { in: recipients }, tenantId },
-        select: { id: true, email: true, displayName: true },
+        select: { id: true, email: true, displayName: true, isActive: true },
       });
-      recipientList = clients.map(c => ({ id: c.id, email: c.email, name: c.displayName || "Müvekkil" }));
+      inactiveRecipients = clients.filter(c => c.isActive === false).map(c => c.email || c.displayName || "Müvekkil");
+      recipientList = clients.filter(c => c.isActive !== false)
+        .map(c => ({ id: c.id, email: c.email, name: c.displayName || "Müvekkil" }));
     } else {
       const debtors = await this.prisma.debtor.findMany({
         where: { id: { in: recipients }, tenantId },
@@ -1692,12 +1706,17 @@ export class ClientNotificationService {
     // E-posta adresi olanları filtrele
     const validRecipients = recipientList.filter(r => r.email);
     
-    if (validRecipients.length === 0) {
+    if (validRecipients.length === 0 && inactiveRecipients.length === 0) {
       throw new BadRequestException("Seçilen alıcıların hiçbirinde e-posta adresi yok");
     }
 
     // Her alıcıya e-posta gönder
-    const results = { sent: 0, failed: 0, errors: [] as string[] };
+    const results = {
+      sent: 0,
+      failed: inactiveRecipients.length,
+      errors: inactiveRecipients.map(recipient => `${recipient}: ${CLIENT_INACTIVE.message}`),
+      rejectedInactive: inactiveRecipients.length,
+    };
     
     for (const recipient of validRecipients) {
       const delivery = new SmtpDelivery();
@@ -1741,7 +1760,8 @@ export class ClientNotificationService {
 
     return {
       success: true,
-      message: `${results.sent} e-posta gönderildi, ${results.failed} başarısız`,
+      message: `${results.sent} e-posta gönderildi, ${results.failed} başarısız${
+        results.rejectedInactive ? ` (${results.rejectedInactive} pasif müvekkile gönderilmedi)` : ""}`,
       details: results,
     };
   }

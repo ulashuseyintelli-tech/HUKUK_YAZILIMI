@@ -233,6 +233,8 @@ src/modules/client-notification/__tests__/g4-claim-concurrency.db-gated.integrat
 #     403 STATEMENT_SEND_DOMAIN_REQUIRED ile reddeder. Gercek HTTP + gercek kapilar + PostgreSQL; SMTP yalniz
 #     127.0.0.1 sahte sayac. DB env TANIMSIZ kosumda suite SKIPPED olur -> DB manifestinde.
 src/modules/client-notification/__tests__/client-notification-f07-write-paths.http.db-gated.integration.spec.ts
+# FINAL R03 F09 K20: pasif muvekkile elle, toplu ve kuyruktan gonderim reddi; nedenli ve sayimli sonuc
+src/modules/client-notification/__tests__/inactive-client-refusal.http.db-gated.integration.spec.ts
 src/modules/greeting/__tests__/greeting-delivery-outcome.db-gated.integration.spec.ts
 #
 #   F04 (posting / cancellation / reversal race): gercek PostgreSQL uzerinde iki commit
