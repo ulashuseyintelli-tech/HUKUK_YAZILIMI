@@ -22,7 +22,8 @@ import { CaseViewScopeService } from "../case-view-scope.service";
  * Gerçek HTTP (RelatedLawsuitsModule + PrecautionaryOrderModule + ValidationPipe) + tek kullanımlık PostgreSQL; JWT yerine DB kimliği.
  *
  * Sözleşme D1 ile aynıdır (yeni kural / anahtar / bayrak YOK; CaseViewScopeService). Bayrak kapalı: davranış bugünküyle aynı.
- * Bayrak açık: kapsam dışı ve var olmayan dosya / karar AYNI 404 gövdesini alır; içerik üretilmez. Yazım uçları değişmez.
+ * Bayrak açık: kapsam dışı ve var olmayan dosya / karar AYNI 404 gövdesini alır; içerik üretilmez. K-EK-09 (owner 23.12.2026): yazım uçları da
+ * aynı kapsamı ister (ayrıntısı precautionary-order-case-write-scope spec'inde).
  * Kod okuması gerçek erişim kanıtı değildir; bu spec yalnız yalıtılmış DB'deki davranışı ölçer.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
@@ -216,7 +217,7 @@ describeDb("F02 P3 tarama S8 / S9 — alternatif belge ve ihtiyati haciz okuma y
     });
   });
 
-  describe("yazım uçları ve mevcut işlem yetkileri değişmez", () => {
+  describe("K-EK-09: yazım uçları da dosya kapsamı ister; mevcut işlem yetkileri değişmez", () => {
     afterAll(() => flag.off());
 
     it("VIEWER yazma reddi kapsam kapısından bağımsız 403 verir (bayrak kapalı ve açık)", async () => {
@@ -228,16 +229,16 @@ describeDb("F02 P3 tarama S8 / S9 — alternatif belge ve ihtiyati haciz okuma y
       }
     });
 
-    it("ilişkisiz kullanıcının yazımı bayrak açıkken de kapsam kapısına takılmaz (yazım uçları owner kararıyla kapsam dışı)", async () => {
+    it("ilişkisiz kullanıcının yazımı: bayrak kapalıyken kapıya takılmaz; bayrak açıkken var olmayan kararla aynı 404, karar satırı değişmez", async () => {
+      const lift = (id: string) => http.post(w.u.nobody, `/precautionary-orders/${id}/lift`, { reason: "karakterizasyon" });
+      const row = () => db.precautionaryOrder.findUniqueOrThrow({ where: { id: order.writeOn } });
       flag.off();
-      const before = await http.post(w.u.nobody, `/precautionary-orders/${order.writeOff}/lift`, { reason: "karakterizasyon" });
+      expect((await lift(order.writeOff)).status).not.toBe(404);
+      const before = await row();
       flag.on();
-      const after = await http.post(w.u.nobody, `/precautionary-orders/${order.writeOn}/lift`, { reason: "karakterizasyon" });
+      for (const id of [order.writeOn, w.missing]) expectHiddenResponse(await lift(id), ORDER_NOT_FOUND, [court("writeon"), w.fileNo("c6"), w.c.c6]);
       flag.off();
-      expect(after.status).toBe(before.status);
-      expect(after.status).not.toBe(404);
-      const rows = await db.precautionaryOrder.findMany({ where: { id: { in: [order.writeOff, order.writeOn] } }, select: { status: true } });
-      expect(new Set(rows.map((row) => row.status)).size).toBe(1);
+      expect(await row()).toEqual(before);
     });
   });
 });
