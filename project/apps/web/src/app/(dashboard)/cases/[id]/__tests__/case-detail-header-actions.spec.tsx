@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import CaseDetailPage from '../page';
 import { api } from '@/lib/api';
@@ -21,6 +21,7 @@ vi.mock('@/lib/api/client', () => ({ apiClient: { get: vi.fn(async (path: string
  * FINAL R03 2. bölüm — dosya ekranı başlığı:
  *  F08 K12: işlevsiz "Sil" ve "Paylaş" düğmeleri yok, öteki düğmeler yerinde;
  *  F09 K16: "Müvekkile göster / Müvekkilden gizle" yalnız sunucu izin bildirirse görünür;
+ *  K-EK-04: reddedilen statü değişikliğinde sunucunun gerekçesi görünür.
  */
 const mocked = api as unknown as Record<string, ReturnType<typeof vi.fn>>;
 const unexpectedFetch = vi.fn(() => { throw new Error('Bu test gerçek ağ isteği yapmaz'); });
@@ -57,10 +58,10 @@ afterEach(() => {
 describe('F08 K12 — başlıkta işlevsiz düğme yok', () => {
   it('"Sil" ve "Paylaş" yoktur; öteki başlık düğmeleri yerindedir', async () => {
     renderPage();
-    await screen.findByTitle('Yenile');
+    const header = within((await screen.findByTitle('Yenile')).parentElement as HTMLElement);
     expect(screen.queryByTitle('Sil')).toBeNull();
     expect(screen.queryByTitle('Paylaş')).toBeNull();
-    for (const title of ['Ödeme Talimatı', 'Word İndir', 'PDF İndir', 'XML İndir', 'Düzenle']) expect(screen.getByTitle(title)).toBeTruthy();
+    for (const title of ['Ödeme Talimatı', 'Word İndir', 'PDF İndir', 'XML İndir', 'Düzenle']) expect(header.getByTitle(title)).toBeTruthy();
   });
 });
 
@@ -94,5 +95,17 @@ describe('F09 K16 — müvekkile göster / gizle', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Müvekkilden gizle' }));
     await waitFor(() => expect(alertSpy).toHaveBeenCalledWith('Bu değişikliği yalnız dosya ekibindeki avukat yapabilir.'));
     expect(screen.getByRole('button', { name: 'Müvekkilden gizle' })).toBeTruthy();
+  });
+});
+
+describe('K-EK-04 — reddedilen statü değişikliği', () => {
+  it('sunucunun gerekçesi gösterilir', async () => {
+    mocked.changeCaseStatus.mockRejectedValue(refusal('Bekleyen kapanış talebi var; önce talep sonuçlanmalı.'));
+    renderPage();
+    fireEvent.click(await screen.findByTitle('Statüyü Değiştir'));
+    const select = screen.getAllByRole('combobox').find((s) => Array.from((s as HTMLSelectElement).options).some((o) => o.value === 'INFAZ')) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: 'INFAZ' } });
+    fireEvent.click(select.parentElement!.querySelector('button') as HTMLButtonElement);
+    await waitFor(() => expect(alertSpy).toHaveBeenCalledWith('Bekleyen kapanış talebi var; önce talep sonuçlanmalı.'));
   });
 });

@@ -1629,6 +1629,8 @@ export default function CasesPage() {
   const handleBulkStatusChange = async () => {
     if (selectedCases.length === 0 || !bulkStatus) return;
     const pendingMessages: string[] = []; // onaya düşen dosyalar: statü değişmedi, başarı sayılmaz
+    const labelOf = (caseId: string) => cases.find((c: any) => c.id === caseId)?.fileNumber || caseId;
+    let processed = 0; // yanıtı alınan dosya sayısı; hata sıradaki dosyanındır
     try {
       setProcessingIds(selectedCases);
       // P3-2B-2: her case için kanonik route (generic PATCH /cases yerine). Atomik değil: ilk hatada durur (mevcut davranış korundu).
@@ -1642,16 +1644,24 @@ export default function CasesPage() {
           break; // kullanıcı bu case için vazgeçti → kalan case'ler işlenmez (graceful stop)
         }
         if (result.status === "approval_pending") {
-          const fileNumber = cases.find((c: any) => c.id === caseId)?.fileNumber || caseId;
-          pendingMessages.push(`${fileNumber}: ${statusApprovalPendingMessage(result.envelope)}`);
+          pendingMessages.push(`${labelOf(caseId)}: ${statusApprovalPendingMessage(result.envelope)}`);
         }
+        processed += 1;
       }
       fetchCases();
       setSelectedCases([]);
       setShowBulkStatusModal(false);
       setBulkStatus("");
-    } catch (error: any) {
-      alert(error.message || 'Toplu statü değiştirme başarısız');
+    } catch (error) {
+      // K-EK-04: hangi dosya, neden; kalanlar işlenmedi. İşlenen dosyalar seçimden çıkar, liste gerçek durumu gösterir.
+      const [failedId, ...skipped] = selectedCases.slice(processed);
+      const reason = toActionErrorMessage(error, 'Toplu statü değiştirme başarısız.');
+      alert(
+        (failedId ? `${labelOf(failedId)}: statü değişmedi. ${reason}` : reason) +
+          (skipped.length > 0 ? `\n\nİşlenmeyen dosyalar: ${skipped.map(labelOf).join(', ')}` : ''),
+      );
+      setSelectedCases(selectedCases.slice(processed));
+      fetchCases();
     } finally {
       if (pendingMessages.length > 0) alert(pendingMessages.join('\n'));
       setProcessingIds([]);

@@ -6,6 +6,7 @@ import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import { useRouter, useParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Save, Loader2, AlertCircle, Check } from "lucide-react";
+import { toActionErrorMessage } from "@/lib/action-error";
 import { api } from "@/lib/api";
 import { CASE_STATUS_OPTIONS } from "@/lib/case-statuses";
 
@@ -99,6 +100,7 @@ export default function EditCasePage() {
     e.preventDefault();
     if (!caseData) return;
 
+    let otherFieldsSaved = false; // K-EK-04: hata iletisi neyin kaydedildiğini söyler
     try {
       setSaving(true);
       setError(null);
@@ -117,6 +119,7 @@ export default function EditCasePage() {
         notes: caseData.notes,
         ...(statusChanged ? {} : { caseStatus: caseData.caseStatus }),
       });
+      otherFieldsSaved = true;
 
       if (statusChanged && caseData.caseStatus) {
         // P3-2C-FE: kanonik statü değişimi guarded-edge consumer ile sarıldı. Flag OFF → run normal {ok}, modal açılmaz.
@@ -140,8 +143,14 @@ export default function EditCasePage() {
       setTimeout(() => {
         router.push(`/cases/${caseId}`);
       }, 1000);
-    } catch (err: any) {
-      setError(err.message || "Kaydetme başarısız");
+    } catch (err) {
+      const reason = toActionErrorMessage(err, "Lütfen tekrar deneyin.");
+      if (otherFieldsSaved) {
+        setCaseData((prev) => (prev ? { ...prev, caseStatus: originalStatus } : prev));
+        setError(`Diğer değişiklikler kaydedildi; statü değişmedi. ${reason}`);
+      } else {
+        setError(`Değişiklikler kaydedilmedi. ${reason}`);
+      }
     } finally {
       setSaving(false);
     }

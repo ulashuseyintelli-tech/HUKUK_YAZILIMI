@@ -205,7 +205,7 @@ describe('Dosya listesi — toplu statü', () => {
   });
 
   it('sonraki dosya hata verse de önceki onay bildirimi kaybolmaz', async () => {
-    mocked.changeCaseStatus.mockResolvedValueOnce(PENDING).mockRejectedValueOnce(new Error('Sunucu reddi'));
+    mocked.changeCaseStatus.mockResolvedValueOnce(PENDING).mockRejectedValueOnce(Object.assign(new Error('istek'), { status: 409, body: { message: 'Sunucu reddi' } }));
     render(<CasesPage />);
     for (const no of ['2026/1', '2026/2']) {
       const row = (await screen.findByText(no, undefined, WAIT)).closest('tr') as HTMLElement;
@@ -214,7 +214,7 @@ describe('Dosya listesi — toplu statü', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Statü Ata' }));
     fireEvent.change(screen.getByDisplayValue('Statü Seçin'), { target: { value: 'INFAZ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Uygula' }));
-    await waitFor(() => expect(alertSpy.mock.calls).toEqual([['Sunucu reddi'], [`2026/1: ${SENT}`]]), WAIT);
+    await waitFor(() => expect(alertSpy.mock.calls).toEqual([['2026/2: statü değişmedi. Sunucu reddi'], [`2026/1: ${SENT}`]]), WAIT);
   });
 
   it('hepsi değişince uyarı çıkmaz', async () => {

@@ -1193,7 +1193,7 @@ export default function CaseDetailPage() {
       setEditingCaseStatus(false);
     } catch (error) {
       console.error("Takip statüsü güncellenemedi:", error);
-      alert("Takip statüsü güncellenirken bir hata oluştu");
+      alert(toActionErrorMessage(error, "Takip statüsü güncellenemedi."));
     } finally {
       setSavingCaseStatus(false);
     }
