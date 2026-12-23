@@ -13,7 +13,7 @@ import { OperationDeck } from "@/components/case-detail/OperationDeck";
  * Ölçülen katman: gerçek OperationDeck + gerçek satır bileşeni (jsdom). Satırın eylem bileşenleri (gönderim, ödeme,
  * ters kayıt, iptal, dağıtım kararı) ikame edilir; bu test onların davranışını ölçmez. Veriler sentetiktir.
  */
-vi.mock("@/components/expense/ExpenseSendAction", () => ({ ExpenseSendAction: ({ status, lastSendUncertain }: { status?: string; lastSendUncertain?: boolean }) => <i data-testid="stub-send" data-status={status} data-uncertain={String(lastSendUncertain)} /> }));
+vi.mock("@/components/expense/ExpenseSendAction", () => ({ ExpenseSendAction: ({ status, lastSendUncertain, onSent }: { status?: string; lastSendUncertain?: boolean; onSent?: () => void }) => <i data-testid="stub-send" data-status={status} data-uncertain={String(lastSendUncertain)} onClick={onSent} /> }));
 vi.mock("@/components/expense/ExpensePaymentAction", () => ({ ExpensePaymentAction: ({ status }: { status?: string }) => <i data-testid="stub-payment" data-status={status} /> }));
 vi.mock("@/components/expense/ExpensePaymentReversalAction", () => ({ ExpensePaymentReversalAction: () => <i data-testid="stub-reversal" /> }));
 vi.mock("@/components/expense/ExpenseCancelAction", () => ({ ExpenseCancelAction: () => <i data-testid="stub-cancel" /> }));
@@ -81,7 +81,7 @@ describe("masraf satırı — sekiz durum ayrı rozet", () => {
 describe("masraf satırı — vade, hatırlatma, son gönderim sonucu durumdan ayrı", () => {
   it("'Vadesi geçti' işareti yalnız sunucunun pastDue alanıyla çıkar; rozet kayıtlı durumda kalır", () => {
     openFinance([
-      request("due", "SENT", { dueDate: "2026-01-10T00:00:00.000Z", pastDue: true }),
+      request("due", "SENT", { dueDate: "2026-01-10T00:00:00.000Z", pastDue: true, hasSendEvidence: true }),
       request("old-date-no-flag", "SENT", { dueDate: "2000-01-01T00:00:00.000Z", pastDue: false }),
       request("overdue-no-date", "OVERDUE", { dueDate: null, pastDue: false }),
     ]);
@@ -92,6 +92,18 @@ describe("masraf satırı — vade, hatırlatma, son gönderim sonucu durumdan a
     expect(badge("overdue-no-date")).toBe("Gecikmiş");
     expect(row("overdue-no-date").queryByTestId("expense-row-past-due")).toBeNull();
     expect(row("overdue-no-date").queryByTestId("expense-row-due-date")).toBeNull();
+  });
+
+  it("EK-3: vadesiz 'Gecikmiş' kayıtta rozet kalır, yanında 'vade tanımlı değil' yazar; diğer satırlarda not yoktur", () => {
+    openFinance([
+      request("no-date", "OVERDUE", { dueDate: null }),
+      request("old-response", "OVERDUE", { dueDate: undefined }),
+      request("dated", "OVERDUE", { dueDate: "2026-01-10T00:00:00.000Z", pastDue: true, hasSendEvidence: true }),
+      request("open", "SENT", { dueDate: null }),
+    ]);
+    expect(badge("no-date")).toBe("Gecikmiş");
+    expect(norm(row("no-date").getByTestId("expense-row-no-due-date").textContent)).toBe("vade tanımlı değil");
+    for (const id of ["old-response", "dated", "open"]) expect(row(id).queryByTestId("expense-row-no-due-date")).toBeNull();
   });
 
   it("son gönderim sonucu ayrı satırdır: gönderilemeyen deneme rozeti değiştirmez; deneme yoksa 'Gönderim kaydı yok'", () => {

@@ -2,8 +2,10 @@
 
 import type { ReactNode } from "react";
 import {
+  EXPENSE_NO_DUE_DATE_TEXT,
   EXPENSE_PAST_DUE_TEXT,
   expenseLastSendText,
+  expenseOverdueWithoutDueDate,
   expenseReminderText,
   expenseRowPastDue,
   expenseStatusBadge,
@@ -84,6 +86,9 @@ export function ExpenseRequestRow({ item, status, children }: {
           <span data-testid="expense-row-status-badge" data-status={status ?? ""} className={`px-2 py-0.5 rounded text-[10px] font-medium ${badge.className}`}>
             {badge.label}
           </span>
+          {expenseOverdueWithoutDueDate(item, status) && (
+            <span data-testid="expense-row-no-due-date" className="text-[10px] text-slate-500">{EXPENSE_NO_DUE_DATE_TEXT}</span>
+          )}
         </div>
       </div>
       <div className="flex items-center justify-between text-xs">

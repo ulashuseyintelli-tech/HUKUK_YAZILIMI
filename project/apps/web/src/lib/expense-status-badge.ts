@@ -58,6 +58,16 @@ export function expenseStatusBadge(status: string | null | undefined): ExpenseSt
 
 export const EXPENSE_PAST_DUE_TEXT = "Vadesi geçti";
 
+/**
+ * FINAL R03 F07 EK-3 — kayıtlı durumu "Gecikmiş" olan ama vadesi bulunmayan (eski) talebin notu. Rozet ve kayıt değişmez.
+ * `dueDate === undefined`: sunucu alanı göndermedi (eski yanıt); bilinmeyen vade "yok" diye yazılmaz.
+ */
+export const EXPENSE_NO_DUE_DATE_TEXT = "vade tanımlı değil";
+
+export function expenseOverdueWithoutDueDate(row: { dueDate?: string | null }, shownStatus: string | null | undefined): boolean {
+  return shownStatus === "OVERDUE" && row.dueDate === null;
+}
+
 /** Vade işareti: yalnız sunucunun `pastDue === true` yanıtı. Ekranda iptali doğrulanmış satır işaret taşımaz. */
 export function expenseRowPastDue(row: { pastDue?: boolean | null; dueDate?: string | null }, shownStatus: string | null | undefined): boolean {
   return row.pastDue === true && shownStatus !== "CANCELLED";
