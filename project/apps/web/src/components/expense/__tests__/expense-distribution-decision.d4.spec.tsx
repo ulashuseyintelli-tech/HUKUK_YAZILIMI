@@ -580,6 +580,16 @@ describe("PR-5 — karar görünürlüğü (distributionDecision)", () => {
     expect(DISTRIBUTION_NO_APPROVER_TITLE).toBe("Uygun bağımsız onaycı yok");
     expect(DISTRIBUTION_NO_APPROVER_EXPLANATION).toContain("masraf iadesi satırı dağıtımda kesinleşemez");
     expect(DISTRIBUTION_NO_APPROVER_EXPLANATION).toContain("iade satırı yalnız dağıtım onayı verilmiş talebe bağlanabilir");
+    // Neden + ne yapılacağı; karar mahsubu da belirler (F07 K8: onaysız / reddedilmiş masrafa mahsup reddedilir).
+    expect(DISTRIBUTION_NO_APPROVER_EXPLANATION).toContain("masraf mahsup edilemez");
+    expect(DISTRIBUTION_NO_APPROVER_EXPLANATION).toContain("Çözüm: ");
+    expect(DISTRIBUTION_APPROVE_EXPLANATION).toContain("mahsup");
+    expect(DISTRIBUTION_REJECT_EXPLANATION).toContain("mahsup");
+    expect(DISTRIBUTION_STATUS_LABEL).toEqual({
+      PENDING_APPROVAL: "Onay bekliyor: dağıtımda geri ödenmez, mahsup edilemez",
+      APPROVED: "Onaylandı: dağıtımda geri ödemeye ve mahsuba uygun",
+      REJECTED: "Reddedildi: dağıtımda geri ödemeye ve mahsuba alınmaz",
+    });
     // Durum metni ve karar akışı değişmez: yetkiyi sunucu belirler.
     expect(durum("e1")).toBe(DISTRIBUTION_STATUS_LABEL.PENDING_APPROVAL);
     expect(kararSatiri("e1")).toBeNull();

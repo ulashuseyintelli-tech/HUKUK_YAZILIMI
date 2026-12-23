@@ -1,8 +1,8 @@
 // D4 — Masraf DAĞITIM UYGUNLUĞU kararı (onay / ret): okuma durumunun ve sunucu yanıtlarının saf sınıflandırması.
 //
 // Bu karar ödeme, müvekkile gönderim ya da finalize DEĞİLDİR. Yalnız masrafın tahsilat dağıtımında büroya geri
-// ödenebilecek masraf sayılıp sayılmayacağını belirler (API: dağıtım kesinleştirmesinde geri ödeme satırı yalnız
-// `expenseApprovalStatus = APPROVED` masrafı kabul eder). Karar yalnız PENDING_APPROVAL'dan verilir; sonra değişmez.
+// ödenebilecek ve müvekkil alacağından mahsup edilebilecek masraf sayılıp sayılmayacağını belirler (API: dağıtım
+// kesinleştirmesinde geri ödeme satırı ve mahsup yalnız `expenseApprovalStatus = APPROVED` masrafı kabul eder; F07 K8). Karar yalnız PENDING_APPROVAL'dan verilir; sonra değişmez.
 //
 // Yetki (genel onaycı: PARTNER ya da onay yetkisi verilmiş avukat) ve kişi düzeyi öz-onay kararını SUNUCU verir
 // (#3072, O-7). Web rol, rütbe ya da hesap kimliği karşılaştırmasıyla kural ÜRETMEZ; yalnız sunucunun yanıtını açıklar.
@@ -130,22 +130,22 @@ export function hasNoIndependentDistributionApprover(state: ExpenseDistributionS
 export const DISTRIBUTION_NO_APPROVER_TITLE = 'Uygun bağımsız onaycı yok';
 
 export const DISTRIBUTION_NO_APPROVER_EXPLANATION =
-  'Büroda bu talep için dağıtım kararı verebilecek, talebi oluşturan kişiden bağımsız bir büro ortağı (PARTNER) ya da onay yetkisi verilmiş avukat bulunmuyor. Karar verilemediği sürece bu talebe bağlı masraf iadesi satırı dağıtımda kesinleşemez: iade satırı yalnız dağıtım onayı verilmiş talebe bağlanabilir.';
+  'Büroda bu talep için dağıtım kararı verebilecek, talebi oluşturan kişiden bağımsız bir büro ortağı (PARTNER) ya da onay yetkisi verilmiş avukat bulunmuyor. Karar verilemediği sürece bu talebe bağlı masraf iadesi satırı dağıtımda kesinleşemez: iade satırı yalnız dağıtım onayı verilmiş talebe bağlanabilir. Aynı nedenle bu masraf mahsup edilemez. Çözüm: büroya başka bir büro ortağı eklenmesi ya da bir avukata onay yetkisi verilmesi; bu kişi talebi oluşturandan farklı olmalı ve dosyanın masraflarını görebilmelidir.';
 
 /** Ret gerekçesi kayıtlı ama metni bu kullanıcıya gönderilmedi (FINAL R03 D06-2). */
 export const DISTRIBUTION_NOTE_RESTRICTED = 'kayıtlı; metni yalnız talebi oluşturan ve dağıtım kararı yetkisi olanlar görür.';
 
 export const DISTRIBUTION_STATUS_LABEL: Record<DistributionApprovalStatus, string> = {
-  PENDING_APPROVAL: 'Onay bekliyor',
-  APPROVED: 'Onaylandı: dağıtımda geri ödemeye uygun',
-  REJECTED: 'Reddedildi: dağıtımda geri ödemeye alınmaz',
+  PENDING_APPROVAL: 'Onay bekliyor: dağıtımda geri ödenmez, mahsup edilemez',
+  APPROVED: 'Onaylandı: dağıtımda geri ödemeye ve mahsuba uygun',
+  REJECTED: 'Reddedildi: dağıtımda geri ödemeye ve mahsuba alınmaz',
 };
 
 export const DISTRIBUTION_APPROVE_EXPLANATION =
-  'Onay, bu masrafın tahsilat dağıtımında büroya geri ödenebilecek masraf sayılmasını sağlar. Ödeme yapmaz, müvekkile bir şey göndermez ve talebi sonlandırmaz. Karar verildikten sonra bu ekrandan değiştirilemez.';
+  'Onay, bu masrafın tahsilat dağıtımında büroya geri ödenebilecek ve müvekkil alacağından mahsup edilebilecek masraf sayılmasını sağlar. Ödeme ya da mahsup yapmaz, müvekkile bir şey göndermez ve talebi sonlandırmaz. Karar verildikten sonra bu ekrandan değiştirilemez.';
 
 export const DISTRIBUTION_REJECT_EXPLANATION =
-  'Ret, bu masrafın tahsilat dağıtımında geri ödemeye alınmamasını sağlar. Talebi iptal etmez; ödeme ya da müvekkile bildirim değildir. Karar verildikten sonra bu ekrandan değiştirilemez.';
+  'Ret, bu masrafın tahsilat dağıtımında geri ödemeye alınmamasını ve mahsup edilememesini sağlar. Talebi iptal etmez; ödeme ya da müvekkile bildirim değildir. Karar verildikten sonra bu ekrandan değiştirilemez.';
 
 export const DISTRIBUTION_DECISION_FALLBACK = 'Dağıtım kararı kaydedilemedi.';
 
