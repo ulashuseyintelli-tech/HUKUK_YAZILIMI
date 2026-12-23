@@ -3,6 +3,7 @@ import { ValidationPipe } from "@nestjs/common";
 import { AppModule } from "./app.module";
 import { applyTrustProxy } from "./common/trust-proxy.config";
 import { listenAlsoOn, resolveListenHosts } from "./listen-address";
+import { PublicIntakeRateLimitStore } from "./modules/client-intake-public/public-intake-rate-limit.store";
 
 async function bootstrap() {
   // K-EK-23: ayar yokken yalnız bu bilgisayar. Geçersiz ayarda uygulama kurulmadan durur.
@@ -33,6 +34,7 @@ async function bootstrap() {
   const port = process.env.PORT || 8080;
   await app.listen(port, listenHost);
   await listenAlsoOn(app, otherHosts);
+  void app.get(PublicIntakeRateLimitStore).watch(); // K-EK-15: Redis yayın ön koşuludur; durunca uyarı üretilir.
   console.log(`🚀 API running on http://localhost:${port} (dinleme adresi: ${[listenHost, ...otherHosts].join(", ")})`);
 }
 

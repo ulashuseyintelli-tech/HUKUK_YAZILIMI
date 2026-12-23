@@ -12,8 +12,15 @@ import { networkInterfaces } from "node:os";
 import { resolve as resolvePath } from "node:path";
 import { listenAlsoOn, resolveListenHosts } from "../listen-address";
 
+const mockWatchRedis = jest.fn();
+jest.mock("../modules/client-intake-public/public-intake-rate-limit.store", () => ({
+  PublicIntakeRateLimitStore: class {},
+}));
 jest.mock("../app.module", () => {
   const { Controller, Get, Module } = jest.requireActual("@nestjs/common");
+  const { PublicIntakeRateLimitStore } = jest.requireMock(
+    "../modules/client-intake-public/public-intake-rate-limit.store",
+  );
   class PingController {
     ping() {
       return { ok: true };
@@ -22,7 +29,10 @@ jest.mock("../app.module", () => {
   Controller("ping")(PingController);
   Get()(PingController.prototype, "ping", Object.getOwnPropertyDescriptor(PingController.prototype, "ping"));
   class AppModule {}
-  Module({ controllers: [PingController] })(AppModule);
+  Module({
+    controllers: [PingController],
+    providers: [{ provide: PublicIntakeRateLimitStore, useValue: { watch: mockWatchRedis } }],
+  })(AppModule);
   return { AppModule };
 });
 
@@ -105,6 +115,15 @@ describe("K-EK-23 API dinleme adresi", () => {
     app = undefined;
 
     expect(await Promise.all(["127.0.0.1", "::1"].map((host) => reachable(host, port)))).toEqual([false, false]);
+  }, 60_000);
+});
+
+describe("K-EK-15 Redis izlemesi", () => {
+  it("API açılınca izleme bir kez başlar", async () => {
+    mockWatchRedis.mockClear();
+    await startMain();
+
+    expect(mockWatchRedis).toHaveBeenCalledTimes(1);
   }, 60_000);
 });
 
