@@ -17,12 +17,13 @@ import { CLIENT_INTAKE_REVIEW_PERMISSION_KEY } from "./client-intake-review-auth
 import { ClientIntakeReviewModule } from "./client-intake-review.module";
 
 /**
- * FINAL-R03 F08 K5 (B) = K-EK-18 (1) — müvekkil beyanında KARAR ve AKTARIM, okuma ile aynı dosya görünüm kapsamındadır.
+ * FINAL-R03 F08 K5 (B) = K-EK-18 (1) ve K-EK-28 (2) — müvekkil beyanında KARAR ve AKTARIM, okuma ile aynı dosya görünüm kapsamındadır.
  *
  * Kabul ölçütleri (karar metni):
  *  - "Kapsam ayarı açıkken izinli ama kapsam dışı kullanıcı dört yazma işleminde bulunamadı yanıtı alır, kayıt değişmez;
  *    ayar kapalıyken mevcut testler aynen geçer."
  *  - "Kapsam dışı 404, yazım 0." (aktarım dahil)
+ *  - K-EK-28: dosya üyesi inceleme izni olmadan beyanı okur (200); karar ve aktarım 403; dosyayı göremeyen okuyamaz (404).
  *
  * İzinli = `client.intake.review` ALLOW (karar) ya da PARTNER kartı (aktarım). İzin dosya görünürlüğü ÜRETMEZ.
  * Gerçek HTTP + tek kullanımlık PostgreSQL; bütün veri sentetiktir.
@@ -40,7 +41,7 @@ type Command = {
   call: (actor: string, s: Submission) => request.Test;
 };
 
-describeDb("FINAL-R03 F08 K5 / K-EK-18 — beyan kararı ve aktarımı dosya görünüm kapsamında (gerçek HTTP + PostgreSQL)", () => {
+describeDb("FINAL-R03 F08 K5 / K-EK-18 / K-EK-28 — beyan kararı ve aktarımı dosya görünüm kapsamında (gerçek HTTP + PostgreSQL)", () => {
   jest.setTimeout(240_000);
   const flag = scopeFlag();
   let db: PrismaClient;
@@ -195,5 +196,37 @@ describeDb("FINAL-R03 F08 K5 / K-EK-18 — beyan kararı ve aktarımı dosya gö
     flag.off();
     const open = await http.get(w.u.nobody, path(outside.id));
     expect([open.status, open.body]).toEqual([200, { canPromote: true }]);
+  });
+
+  describe("K-EK-28 — inceleme izni olmayan dosya üyesi", () => {
+    it("beyanı okur (200); dosyayı göremeyen kişi okuyamaz (404)", async () => {
+      const s = await newSubmission("c5", "IN_REVIEW");
+      flag.on();
+      const member = await http.get(w.u.staff, `/client-intake-submissions/${s.id}`);
+      expect(member.status).toBe(200);
+      expect(member.body.fields.map((f: { id: string }) => f.id).sort()).toEqual([s.pending, s.soft, s.address].sort());
+      expect((await http.get(w.u.staff, `/client-intake-submissions?caseId=${s.caseId}`)).body.some((row: { id: string }) => row.id === s.id)).toBe(true);
+      // Kapsam dışı: izni olan (nobody) da olmayan (noView) da aynı 404'ü alır.
+      for (const actor of [w.u.nobody, w.u.noView]) {
+        expectHiddenResponse(await http.get(actor, `/client-intake-submissions/${s.id}`), hidden("Gönderim bulunamadı"), [secret("c5")]);
+      }
+    });
+
+    it.each(ALL)("%s: 403 alır, yazım 0", async (_name, command) => {
+      const s = await newSubmission("c5", command.status);
+      const before = await snapshot();
+      flag.on();
+      const res = await command.call(w.u.staff, s);
+      expect([command.name, res.status]).toEqual([command.name, 403]);
+      expect(JSON.stringify(res.body)).not.toContain(secret("c5"));
+      expect(await snapshot()).toEqual(before);
+    });
+
+    it("yetki sorguları okuma ile yazmayı ayırır: okuyabilen üye karar veremez, aktaramaz", async () => {
+      const s = await newSubmission("c5", "IN_REVIEW");
+      flag.on();
+      expect((await http.get(w.u.staff, "/client-intake-review-capability")).body).toEqual({ canReview: false });
+      expect((await http.get(w.u.staff, `/client-intake-submissions/${s.id}/promotion-capability`)).body).toEqual({ canPromote: false });
+    });
   });
 });
