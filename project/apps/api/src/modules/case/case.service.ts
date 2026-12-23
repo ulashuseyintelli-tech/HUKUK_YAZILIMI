@@ -4031,7 +4031,6 @@ export class CaseService {
       if (!visible) throw new NotFoundException("Dosya bulunamadı");
       if (!(await canChangeCaseClientVisibility(tx, tenantId, id, actorUserId))) throw forbidden();
 
-      await lockCaseStatus(tx, tenantId, id);
       const current = await tx.case.findUniqueOrThrow({ where: { id } });
       const { showToClient, ...rest } = data;
       const changes = current.showToClient === showToClient ? rest : data;

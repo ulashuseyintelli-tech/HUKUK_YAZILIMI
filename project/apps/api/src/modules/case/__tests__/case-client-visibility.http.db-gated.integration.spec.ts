@@ -226,6 +226,25 @@ describeDb("F09 K16 — dosyayı müvekkile göster / gizle (HTTP + PostgreSQL)"
     expect(await shown()).toBe(false);
   });
 
+  it("dosyayı ekip satırlarından önce kilitleyen işlemle (hukuki sorumlu değişikliği) karşılıklı kilitlenmez", async () => {
+    let pending!: Promise<{ status: number }>;
+    await db.$transaction(async (tx) => {
+      const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      await tx.$queryRaw`SELECT "id" FROM "Case" WHERE "id" = ${caseId} FOR UPDATE`;
+      pending = patch("ekip", { showToClient: true }).then((res) => res);
+      let waiting = 0;
+      for (let i = 0; i < 100 && waiting === 0; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        [{ waiting }] = await db.$queryRaw<{ waiting: number }[]>`
+          SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`;
+      }
+      expect(waiting).toBeGreaterThan(0); // istek dosya kilidini bekliyor
+      await tx.$queryRaw`SELECT "id" FROM "CaseLawyer" WHERE "caseId" = ${caseId} FOR UPDATE`;
+    }, { timeout: 15_000 });
+    expect((await pending).status).toBe(200);
+    expect(await shown()).toBe(true);
+  });
+
   it("gizli dosya portal listesinde ve ayrıntısında yoktur, yayımlanmış mali bildirimi görünür; gösterilince liste dosyayı taşır", async () => {
     const listed = async () => (await portal("cases").expect(200)).body.map((c: { id: string }) => c.id);
     const disclosed = async () => (await portal("financial-disclosures").expect(200)).body.items.map((i: { disclosureId: string }) => i.disclosureId);

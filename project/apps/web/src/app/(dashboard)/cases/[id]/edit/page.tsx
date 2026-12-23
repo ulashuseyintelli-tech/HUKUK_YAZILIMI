@@ -6,7 +6,7 @@ import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import { useRouter, useParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Save, Loader2, AlertCircle, Check } from "lucide-react";
-import { toActionErrorMessage } from "@/lib/action-error";
+import { isDefiniteRefusal, toActionErrorMessage } from "@/lib/action-error";
 import { api } from "@/lib/api";
 import { CASE_STATUS_OPTIONS } from "@/lib/case-statuses";
 
@@ -145,7 +145,10 @@ export default function EditCasePage() {
       }, 1000);
     } catch (err) {
       const reason = toActionErrorMessage(err, "Lütfen tekrar deneyin.");
-      if (otherFieldsSaved) {
+      if (otherFieldsSaved && !isDefiniteRefusal(err)) {
+        await loadData(); // yanıt gelmedi: statü yazılmış olabilir, form kayıtlı değeri gösterir
+        setError("Diğer değişiklikler kaydedildi; statünün değişip değişmediği doğrulanamadı. Formdaki statüyü kontrol edin.");
+      } else if (otherFieldsSaved) {
         setCaseData((prev) => (prev ? { ...prev, caseStatus: originalStatus } : prev));
         setError(`Diğer değişiklikler kaydedildi; statü değişmedi. ${reason}`);
       } else {

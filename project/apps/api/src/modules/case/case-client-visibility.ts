@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { lockCaseStatus } from "../case-status/pending-financial-close";
 
 /**
  * F09 K16 (owner kararı: A) — dosyayı müvekkil portalında gösterme / gizleme (`Case.showToClient`) yetkisi.
@@ -42,8 +43,9 @@ export async function canChangeCaseClientVisibility(
 }
 
 /**
- * Yetkiyi taşıyan satırları işlem boyunca sabitler (Lawyer → User → CaseLawyer; hesap kapatma ve ekipten çıkarma ile
- * aynı sıra): eşzamanlı yetki kaldırma ya önce tamamlanır ve görülür ya da bu yazımı bekler.
+ * Yetkiyi taşıyan satırları ve dosyayı işlem boyunca sabitler: eşzamanlı yetki kaldırma ya önce tamamlanır ve görülür ya da
+ * bu yazımı bekler. Sıra Lawyer → User → Case → CaseLawyer: hukuki sorumlu değişikliği de dosyayı ekip satırlarından önce
+ * kilitler, ters sıra iki işlemi karşılıklı kilitlerdi. Dosya bu büroda yoksa 404.
  */
 export async function lockCaseClientVisibilityActor(
   tx: Prisma.TransactionClient,
@@ -53,6 +55,7 @@ export async function lockCaseClientVisibilityActor(
 ): Promise<void> {
   await tx.$queryRaw`SELECT "id" FROM "Lawyer" WHERE "tenantId" = ${tenantId} AND "userId" = ${actorUserId} FOR SHARE`;
   await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId} AND "id" = ${actorUserId} FOR SHARE`;
+  await lockCaseStatus(tx, tenantId, caseId);
   await tx.$queryRaw`
     SELECT cl."id" FROM "CaseLawyer" cl
     JOIN "Lawyer" l ON l."id" = cl."lawyerId"

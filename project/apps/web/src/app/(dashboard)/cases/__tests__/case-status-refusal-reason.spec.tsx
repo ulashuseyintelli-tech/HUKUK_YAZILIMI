@@ -109,6 +109,14 @@ describe('Dosya listesi — toplu statü reddi', () => {
     expect((await checkbox('2026/2')).checked).toBe(true);
     expect((await checkbox('2026/3')).checked).toBe(true);
   });
+
+  it('yanıt gelmediyse "değişmedi" demez, doğrulanamadığını söyler', async () => {
+    mocked.changeCaseStatus.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await applyToAll();
+    expect(alertSpy.mock.calls).toEqual([[
+      '2026/1: statünün değişip değişmediği doğrulanamadı. Yenilenen listeden kontrol edin.\n\nİşlenmeyen dosyalar: 2026/2, 2026/3',
+    ]]);
+  });
 });
 
 describe('Düzenleme formu — statü reddi', () => {
@@ -124,6 +132,19 @@ describe('Düzenleme formu — statü reddi', () => {
     await submit();
     expect(await screen.findByText(`Diğer değişiklikler kaydedildi; statü değişmedi. ${REASON}`, undefined, WAIT)).toBeTruthy();
     expect(selectWith('INFAZ').value).toBe('DERDEST');
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('statü isteğine yanıt gelmediyse "değişmedi" demez; dosyayı yeniden okuyup kayıtlı statüyü gösterir', async () => {
+    mocked.changeCaseStatus.mockImplementation(() => {
+      mocked.get.mockImplementation((url: string) =>
+        Promise.resolve({ data: { data: url === '/cases/case-1' ? { ...CASE, caseStatus: 'INFAZ' } : [] } }));
+      return Promise.reject(new TypeError('Failed to fetch'));
+    });
+    await submit();
+    expect(await screen.findByText(/statünün değişip değişmediği doğrulanamadı/, undefined, WAIT)).toBeTruthy();
+    expect(screen.queryByText(/statü değişmedi/)).toBeNull();
+    expect(selectWith('INFAZ').value).toBe('INFAZ');
     expect(push).not.toHaveBeenCalled();
   });
 

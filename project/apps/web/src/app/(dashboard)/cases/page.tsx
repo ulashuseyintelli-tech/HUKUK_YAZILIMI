@@ -15,7 +15,7 @@ import {
 import { CASE_STATUS_OPTIONS } from "@/lib/case-statuses";
 import { Badge } from "@hukuk/ui";
 import { api } from "@/lib/api";
-import { toActionErrorMessage } from "@/lib/action-error";
+import { isDefiniteRefusal, toActionErrorMessage } from "@/lib/action-error";
 import { bulkAssignResponsible, type BulkAssignResult } from "@/lib/bulk-assign-responsible";
 import { BulkDocumentGenerator } from "@/components/case";
 import { ResponsibleCandidateSelect, type ResponsibleSelection } from "@/components/case/responsible-candidate-select";
@@ -1657,7 +1657,11 @@ export default function CasesPage() {
       const [failedId, ...skipped] = selectedCases.slice(processed);
       const reason = toActionErrorMessage(error, 'Toplu statü değiştirme başarısız.');
       alert(
-        (failedId ? `${labelOf(failedId)}: statü değişmedi. ${reason}` : reason) +
+        (failedId
+          ? isDefiniteRefusal(error)
+            ? `${labelOf(failedId)}: statü değişmedi. ${reason}`
+            : `${labelOf(failedId)}: statünün değişip değişmediği doğrulanamadı. Yenilenen listeden kontrol edin.`
+          : reason) +
           (skipped.length > 0 ? `\n\nİşlenmeyen dosyalar: ${skipped.map(labelOf).join(', ')}` : ''),
       );
       setSelectedCases(selectedCases.slice(processed));
