@@ -79,6 +79,8 @@ export class CaseStatusController {
         reason: body.reason ?? null,
       });
     }
+    // K-EK-04: mali kapanış onayı beklerken statü başka yoldan değişmez (409); onay talebi / teyit isteği üretilmeden önce.
+    await this.caseStatusService.assertNoPendingFinancialClose(tenantId, caseId, body.status, actorUserId);
     // P4-2/P4-3A/P4-3B: OfficeApproval gate (flag OFFICE_APPROVAL_CHANGE_STATUS_GATE; observe'den SONRA, P3 confirm gate ÖNCESİ).
     //  - off (varsayılan) → no-op → mevcut davranış AYNEN.   - observe (P4-2) → GÖLGE (audit; akış/statü DEĞİŞMEZ).
     //  - create (P4-3A)   → PERSIST-ONLY: request PENDING oluşturulur, DÖNÜŞ KULLANILMAZ (statü yine değişir).

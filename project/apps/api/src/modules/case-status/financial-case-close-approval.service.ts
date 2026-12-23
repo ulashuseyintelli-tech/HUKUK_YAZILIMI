@@ -6,6 +6,7 @@ import { buildGuardedEdgeOutcome } from '../permission-diagnostics/guided-edge/g
 import { GuidedOpenDecision } from '../policy-engine/types/effective-permission.types';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
+import { lockCaseStatus } from './pending-financial-close';
 import {
   FINANCIAL_CASE_CLOSE_ACTION_CODE,
   FINANCIAL_CASE_CLOSE_INTENT_VERSION,
@@ -49,15 +50,22 @@ export class FinancialCaseCloseApprovalService {
       reason: input.reason ?? null,
     };
     const idempotencyKey = `financial-case-close:${input.caseId}`;
-    const request = await this.officeApproval.createPendingRequest({
-      tenantId: input.tenantId,
-      actionCode: FINANCIAL_CASE_CLOSE_ACTION_CODE,
-      targetType: FINANCIAL_CASE_CLOSE_TARGET_TYPE,
-      targetRef: input.caseId,
-      requesterUserId: input.actorUserId,
-      savedIntent,
-      reason: 'Finansal dosya kapanışı yetkili onayı gerektirir.',
-      idempotencyKey,
+    // K-EK-04: talep, statü değişikliğiyle aynı dosya kilidinde sıralanır; biri ötekini görmeden yazamaz.
+    const request = await this.prisma.$transaction(async (tx) => {
+      await lockCaseStatus(tx, input.tenantId, input.caseId);
+      return this.officeApproval.createPendingRequestInTransaction(
+        {
+          tenantId: input.tenantId,
+          actionCode: FINANCIAL_CASE_CLOSE_ACTION_CODE,
+          targetType: FINANCIAL_CASE_CLOSE_TARGET_TYPE,
+          targetRef: input.caseId,
+          requesterUserId: input.actorUserId,
+          savedIntent,
+          reason: 'Finansal dosya kapanışı yetkili onayı gerektirir.',
+          idempotencyKey,
+        },
+        tx,
+      );
     });
 
     if (

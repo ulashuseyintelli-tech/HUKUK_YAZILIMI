@@ -112,6 +112,7 @@ import { isTaskViewScopeEnabled, TASK_VIEW_ALL_KEY, taskViewWhereFor } from "../
 import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
 import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseViewScopeService, requireCaseViewScope } from "./case-view-scope.service";
+import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
 import type { ExpenseSendApprovalOutcome } from '../client-notification/expense-send-approval.service';
@@ -3682,10 +3683,10 @@ export class CaseService {
       if (conflict) throw new BadRequestException(conflict);
     }
 
-    let updated;
-    if (guardClassification) {
+    const write = async (db: Prisma.TransactionClient) => {
+      if (!guardClassification) return db.case.update({ where: { id }, data });
       // Denetimden sonra takip türü (eşzamanlı toplu güncelleme) değiştiyse çelişki sızmasın: koşullu yazma
-      const written = await this.prisma.case.updateMany({
+      const written = await db.case.updateMany({
         where: { id, tenantId, takipTuruId: currentTakipTuruId },
         data,
       });
@@ -3695,13 +3696,21 @@ export class CaseService {
           message: 'Dosyanın takip türü bu sırada değişti; sayfayı yenileyip yeniden deneyin. Güncelleme yapılmadı.',
         });
       }
-      updated = await this.prisma.case.findFirst({ where: { id, tenantId } });
-    } else {
-      updated = await this.prisma.case.update({
-        where: { id },
-        data,
-      });
-    }
+      return db.case.findFirst({ where: { id, tenantId } });
+    };
+    // K-EK-04: eski `status` alanı da dosyayı kapatır; değişiyorsa bekleyen mali kapanış onayı dosya kilidi altında denetlenir.
+    // Değişmeyen değer yazılmaz: bayat okumayla eşzamanlı bir durum değişikliğini geri almasın.
+    const statusChanges = data.status !== undefined && data.status !== (existing as any)?.status;
+    if (!statusChanges) delete data.status;
+    const updated = statusChanges
+      ? await auditPendingFinancialCloseRefusal(this.auditService, { tenantId, caseId: id, actorUserId: userId, refusedStatus: data.status }, () =>
+          this.prisma.$transaction(async (tx) => {
+            await lockCaseStatus(tx, tenantId, id);
+            await assertNoPendingFinancialClose(tx, tenantId, id);
+            return write(tx);
+          }),
+        )
+      : await write(this.prisma);
 
     // Audit log
     await this.auditService.log({

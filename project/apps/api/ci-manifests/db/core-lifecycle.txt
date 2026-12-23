@@ -435,6 +435,8 @@ src/modules/expense-request/__tests__/expense-read-scope.http.db-gated.integrati
 src/modules/case/__tests__/case-view-scope-misc-reads.http.db-gated.integration.spec.ts
 # FINAL R03 K-EK-09: cekirdek modul yazma uclari dosya kapsaminda - kapsam disi istek var olmayanla ayni yaniti alir, hicbir satir yazmaz.
 src/modules/case/__tests__/case-write-view-scope.http.db-gated.integration.spec.ts
+# FINAL R03 K-EK-04: mali kapanis onayi beklerken statu degisikligi 409; onay sonuclaninca yeniden mumkun; yarislar
+src/modules/case-status/__tests__/financial-close-pending-status-lock.http.db-gated.integration.spec.ts
 # F02 P3 K1 (owner 11.11.2026): banka hareket okumalari (hesap hareketleri / eslesmemis / istatistik) yalniz ADMIN; kiraci siniri + P3 maskelemesi - gercek HTTP + disposable PostgreSQL.
 src/modules/bank/__tests__/bank-movement-reads-admin.http.db-gated.integration.spec.ts
 # MESE pilot (owner GO-COMPLETE 12.11.2026): tarihsel dosya aktarimi POST /cases/historical-import (bayrak + ADMIN) - normal POST /cases degismedi, varsayilan kisi / bilgi talebi / acilis masraf talebi yok, tekrar 409 - gercek HTTP + disposable PostgreSQL.
