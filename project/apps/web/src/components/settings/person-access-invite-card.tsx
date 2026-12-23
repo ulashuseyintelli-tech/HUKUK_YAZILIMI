@@ -121,6 +121,9 @@ export function PersonAccessInviteCard({
   const [delivery, setDelivery] = useState<ReturnType<typeof deliveryNotice> | null>(null);
   const [ambiguous, setAmbiguous] = useState(false); // aynı maskeye düşen >1 davet → mutasyon güvenliği
 
+  // Bu pencerede iptal edilen davet: iptal kart bağını çözer, `linked` ise pencere kapanana kadar eski değeri taşır.
+  const [revokedHere, setRevokedHere] = useState(false);
+
   const savedEmail = normalizeEmail(email);
   const hasEmail = savedEmail.length > 0;
 
@@ -159,6 +162,7 @@ export function PersonAccessInviteCard({
   // personId/email değişince (modal başka kişiye açılınca) yeniden yükle.
   useEffect(() => {
     setDelivery(null);
+    setRevokedHere(false);
     load();
   }, [load, personId]);
 
@@ -166,6 +170,8 @@ export function PersonAccessInviteCard({
 
   const status = deriveStatus(invite);
   const canInvite = status === "none" && !linked;
+  // İptalden sonra başka hesaba bağlanan kart: sunucu bağlı karta davet açmaz (409).
+  const linkedAfterRevoke = status === "revoked" && linked && !revokedHere;
 
   // Davet GÖNDEREN aksiyonlar için ortak engel: e-posta yok veya kaydedilmemiş değişiklik var.
   const sendBlockedReason = !hasEmail
@@ -221,6 +227,7 @@ export function PersonAccessInviteCard({
     setDelivery(null);
     try {
       await api.revokeInvite(invite.inviteId);
+      setRevokedHere(true);
       flash("Giriş daveti iptal edildi.");
       onCardChanged?.();
       await load();
@@ -267,7 +274,7 @@ export function PersonAccessInviteCard({
             <p className="text-stone-600">Kabul edildi (geçerlilik: {fmt(invite.expiresAt)}).</p>
           )}
           {status === "revoked" && (
-            <p className="text-stone-600">Bu davet iptal edildi.</p>
+            <p className="text-stone-600">Bu davet iptal edildi.{linkedAfterRevoke && " Bu kartın giriş hesabı var; davet gerekmez."}</p>
           )}
           {status === "expired" && invite && (
             <p className="text-stone-600">Geçerlilik doldu: {fmt(invite.expiresAt)}.</p>
@@ -287,8 +294,8 @@ export function PersonAccessInviteCard({
               </button>
             )}
             {/* pending/expired → resend. revoked → yeni davet (Y-24): sunucu iptal edilmiş daveti yeniden göndermez, çünkü iptal kart
-                bağını çözer; issue() bekleyen hesabı devralıp kartı yeniden bağlar. `linked` iptalden sonra tazelenmez, burada ölçüt değildir. */}
-            {(status === "pending" || status === "expired" || status === "revoked") && (
+                bağını çözer; issue() bekleyen hesabı devralıp kartı yeniden bağlar. */}
+            {(status === "pending" || status === "expired" || (status === "revoked" && !linkedAfterRevoke)) && (
               <button
                 type="button"
                 onClick={status === "revoked" ? doCreate : doResend}
@@ -325,7 +332,7 @@ export function PersonAccessInviteCard({
           )}
 
           {/* Engel açıklaması (yalnız gönderen aksiyon varken) */}
-          {sendBlockedReason && status !== "accepted" && (status !== "none" || canInvite) && (
+          {sendBlockedReason && status !== "accepted" && !linkedAfterRevoke && (status !== "none" || canInvite) && (
             <p className="mt-1.5 text-[11px] text-amber-600">{sendBlockedReason}</p>
           )}
 

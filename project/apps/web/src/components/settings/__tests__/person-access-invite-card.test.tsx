@@ -18,8 +18,8 @@ const row = (extra: object = {}) => ({
   inviteId: "i1", userId: "u-davet", email: "ki***@example.test", createdAt: "2026-01-05T08:00:00.000Z", expiresAt: "2099-01-08T08:00:00.000Z",
   consumed: false, revoked: false, accountHasPassword: false, ...extra,
 });
-const show = async (personType: "lawyer" | "staff" = "lawyer") => {
-  render(<PersonAccessInviteCard personType={personType} personId="k1" firstName="Sentetik" lastName="Kişi" email="kisi@example.test" formDirty={false} />);
+const show = async (personType: "lawyer" | "staff" = "lawyer", linked = false) => {
+  render(<PersonAccessInviteCard personType={personType} personId="k1" firstName="Sentetik" lastName="Kişi" email="kisi@example.test" linked={linked} formDirty={false} />);
   await waitFor(() => expect(screen.queryByText(/yükleniyor/)).toBeNull());
 };
 const click = async (name: string) => {
@@ -46,6 +46,22 @@ describe("Y-24 iptal edilmiş davet", () => {
       expect(screen.getByText("Cevap bekleniyor")).toBeTruthy();
       expect(screen.getByRole("status")).toHaveTextContent("Davet e-postası gönderildi");
     });
+
+  it("iptalden sonra başka hesaba bağlanan kartta yeni davet önerilmez", async () => {
+    mocked.listInvites.mockResolvedValue([row({ revoked: true })]);
+    await show("lawyer", true);
+    expect(screen.queryByRole("button", { name: "Yeni Davet Gönder" })).toBeNull();
+    expect(screen.getByText(/davet gerekmez/)).toBeTruthy();
+  });
+
+  it("bu pencerede iptal edilen davette, bağ bilgisi tazelenmese de yeni davet açılabilir", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    mocked.listInvites.mockResolvedValueOnce([row()]).mockResolvedValue([row({ revoked: true })]);
+    mocked.revokeInvite.mockResolvedValue({});
+    await show("lawyer", true);
+    await click("İptal Et");
+    expect(screen.getByRole("button", { name: "Yeni Davet Gönder" })).toBeEnabled();
+  });
 
   it("bekleyen davette “Tekrar Gönder” yeniden gönderme ucunda kalır", async () => {
     mocked.listInvites.mockResolvedValue([row()]);
