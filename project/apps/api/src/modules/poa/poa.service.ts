@@ -482,13 +482,22 @@ export class PoaService {
 
   /** @remarks Çağrıldığı yerler: PoaService.createUnchecked() (tek işlem gövdesi). */
   private async createInTransaction(tx: Prisma.TransactionClient, dto: CreatePoaDto, tenantId: string) {
-    // Müvekkil kontrolü
+    // Müvekkil kontrolü. K-EK-17: pasif müvekkile vekâlet eklenmez (mükerrer tarama dahil). Satır `FOR SHARE` ile
+    // tutulur (emsal: client-approval.service assertActiveClient): eşzamanlı pasifleştirme ya bu işlemin bitmesini
+    // bekler ya da burada güncel (pasif) değer okunur. Yetki ve nesne kapsamı çağıranda ÖNCE denetlenmiştir.
+    await tx.$queryRaw`SELECT "id" FROM "Client" WHERE "id" = ${dto.clientId} AND "tenantId" = ${tenantId} FOR SHARE`;
     const client = await tx.client.findFirst({
       where: { id: dto.clientId, tenantId },
     });
 
     if (!client) {
       throw new NotFoundException("Müvekkil bulunamadı");
+    }
+    if (!client.isActive) {
+      throw new ConflictException({
+        message: "Pasif müvekkile vekalet eklenemez; önce müvekkili etkinleştirin.",
+        reasonCode: "POA_CLIENT_INACTIVE",
+      });
     }
 
     // Süreli vekalet kontrolü

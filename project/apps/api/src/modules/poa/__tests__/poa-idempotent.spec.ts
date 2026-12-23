@@ -80,7 +80,9 @@ describe("PoaService.create — idempotency", () => {
     const prisma: any = {
       // F08 R03 PR-7 (§3.16): olusturma govdesi tek islemde kosar; sahte islem ayni istemciyi verir.
       $transaction: jest.fn(async (fn: any) => fn(prisma)),
-      client: { findFirst: jest.fn().mockResolvedValue({ id: "cli1", displayName: "ŞÜKRÜ AKDOĞAN" }) },
+      // FINAL-R03 K-EK-17: muvekkil satiri kilitlenir ve etkin olmalidir.
+      $queryRaw: jest.fn().mockResolvedValue([{ id: "cli1" }]),
+      client: { findFirst: jest.fn().mockResolvedValue({ id: "cli1", displayName: "ŞÜKRÜ AKDOĞAN", isActive: true }) },
       clientPowerOfAttorney: {
         findMany: jest.fn().mockResolvedValue(activePoas),
         findFirst: jest.fn().mockImplementation(({ where }: any) => Promise.resolve({ id: where.id })), // findOne
@@ -154,7 +156,9 @@ describe("PoaService.create — suppress lawyer reconcile (Fix E)", () => {
     const prisma: any = {
       // F08 R03 PR-7 (§3.16): olusturma govdesi tek islemde kosar; sahte islem ayni istemciyi verir.
       $transaction: jest.fn(async (fn: any) => fn(prisma)),
-      client: { findFirst: jest.fn().mockResolvedValue({ id: "cli1", displayName: "ŞÜKRÜ AKDOĞAN" }) },
+      // FINAL-R03 K-EK-17: muvekkil satiri kilitlenir ve etkin olmalidir.
+      $queryRaw: jest.fn().mockResolvedValue([{ id: "cli1" }]),
+      client: { findFirst: jest.fn().mockResolvedValue({ id: "cli1", displayName: "ŞÜKRÜ AKDOĞAN", isActive: true }) },
       clientPowerOfAttorney: {
         findMany: jest.fn().mockResolvedValue(activePoas),
         findFirst: jest.fn().mockImplementation(({ where }) => Promise.resolve({ id: where.id })),
