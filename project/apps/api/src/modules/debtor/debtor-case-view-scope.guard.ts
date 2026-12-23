@@ -17,7 +17,7 @@ export const DEBTOR_RECORD_NOT_FOUND: Readonly<Record<DebtorScopedRecord, string
 };
 
 /** Aktörün yazabildiği borçlu ana kaydı (kural aşağıda). `visibleCase` = CaseViewScopeService.caseRowFilter sonucu. */
-export function writableDebtorWhere(tenantId: string, visibleCase: Prisma.CaseWhereInput): Prisma.DebtorWhereInput {
+export function writableDebtorWhere(tenantId: string, visibleCase: Prisma.CaseWhereInput | undefined): Prisma.DebtorWhereInput {
   return { tenantId, OR: [{ caseDebtors: { none: {} } }, { caseDebtors: { some: { case: visibleCase } } }] };
 }
 

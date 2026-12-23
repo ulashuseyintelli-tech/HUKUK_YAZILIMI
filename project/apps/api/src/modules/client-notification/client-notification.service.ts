@@ -655,7 +655,7 @@ export class ClientNotificationService {
     tenantId: string,
     userId: string,
     data: Parameters<ClientNotificationService['sendBulkEmail']>[2],
-    visibleCase?: () => Promise<Prisma.CaseWhereInput>,
+    visibleCase?: () => Promise<Prisma.CaseWhereInput | undefined>,
   ) {
     // Authorize the whole Client batch BEFORE any provider/configuration read or partial send.
     if (data.type === 'clients') {
