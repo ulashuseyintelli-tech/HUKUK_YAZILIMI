@@ -148,7 +148,9 @@ describe('ClientActionsTab', () => {
     expect(apiMock.getClientOperatingSnapshot).toHaveBeenCalledWith('client-1');
     expect(screen.getByText('Durum')).toBeTruthy();
     expect(screen.getByText('Dikkat')).toBeTruthy();
-    expect(screen.getByText('Contact information is incomplete')).toBeTruthy();
+    expect(screen.getByText('İletişim bilgileri eksik')).toBeTruthy();
+    expect(screen.getByText('Eksik bilgi: telefon.')).toBeTruthy();
+    expect(screen.queryByText(/Contact information|Missing contact/)).toBeNull();
   });
 
   it('renders enabled navigation and keeps send action disabled', async () => {
@@ -217,17 +219,26 @@ describe('ClientActionsTab', () => {
     expect(apiMock.getClientOperatingSnapshot).toHaveBeenCalledTimes(2);
   });
 
+  it('Y-66: tanınmayan sinyalde sunucunun metni kalır; sinyal gizlenmez', async () => {
+    apiMock.getClientOperatingSnapshot.mockResolvedValue({
+      data: snapshot({ signals: [{ key: 'yeni.sinyal', label: 'Yeni durum', description: 'Yeni açıklama', severity: 'info', target: { clientId: 'client-1' } }] }),
+    });
+    render(<ClientActionsTab clientId="client-1" />);
+    expect(await screen.findByText('Yeni durum')).toBeTruthy();
+    expect(screen.getByText('Yeni açıklama')).toBeTruthy();
+  });
+
   it.each<[string, string, RegExp, RegExp]>([
     // K-EK-16: kesin gönderilemeyen e-postanın linki iptal edilmiştir; belirsiz sonuçta eski link etkin kalır.
-    ['intake.delivery_failed', 'Intake link delivery failed', /Önceki g.nderim ba.ar.s.z oldu/i, /E-posta kesin gönderilemediyse eski link iptal edilmiştir; sonuç belirsizse eski link etkin kalır\./],
-    ['intake.delivery_stuck', 'Intake link delivery is stuck', /Önceki g.nderim tamamlanmadan kald./i, /Eski link otomatik iptal edilmez/i],
+    ['intake.delivery_failed', 'Bilgi formu bağlantısı gönderilemedi', /Önceki g.nderim ba.ar.s.z oldu/i, /E-posta kesin gönderilemediyse eski link iptal edilmiştir; sonuç belirsizse eski link etkin kalır\./],
+    ['intake.delivery_stuck', 'Bilgi formu bağlantısının gönderimi tamamlanmadı', /Önceki g.nderim tamamlanmadan kald./i, /Eski link otomatik iptal edilmez/i],
   ])('opens the retry-as-new flow from %s signal without using existing-link resend', async (key, label, copyMatcher, oldLinkMatcher) => {
     apiMock.getClientOperatingSnapshot.mockResolvedValue({
       data: snapshot({
         signals: [
           {
             key,
-            label,
+            label: 'Intake link delivery needs attention',
             description: 'Delivery needs manual attention.',
             severity: 'warning',
             actionKey: 'intake.link.create',
@@ -240,6 +251,7 @@ describe('ClientActionsTab', () => {
     render(<ClientActionsTab clientId="client-1" />);
 
     await waitFor(() => expect(screen.getByText(label)).toBeTruthy());
+    expect(screen.queryByText(/needs (manual )?attention/)).toBeNull();
     expect(screen.getByText(copyMatcher)).toBeTruthy();
     expect(screen.getByText(oldLinkMatcher)).toBeTruthy();
     expect(screen.getByText('Intake link sending requires dispatch and idempotency contracts.')).toBeTruthy();
