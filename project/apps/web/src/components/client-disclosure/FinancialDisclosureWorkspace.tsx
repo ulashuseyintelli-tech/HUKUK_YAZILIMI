@@ -11,6 +11,8 @@ import {
 } from '@/lib/api/client-financial-disclosure';
 import { DisclosureCorrectionPanel } from './DisclosureCorrectionPanel';
 import { DisclosureCancelPanel } from './DisclosureCancelPanel';
+import { DisclosureSendClosurePanel } from './DisclosureSendClosurePanel';
+import { isDisclosureSendClosed, readDisclosureSendClosure } from './disclosure-send-closure';
 import { DisclosureStatusBadge } from './DisclosureStatusBadge';
 import { DisclosurePreparationPanel } from './DisclosurePreparationPanel';
 import { DisclosurePreviewPanel } from './DisclosurePreviewPanel';
@@ -37,7 +39,7 @@ function CurrentEffectiveMark({ active }: { active: boolean }) {
 function SourceChangedWarning({ detail }: { detail: OfficeDisclosureDetail }) {
   if (detail.sourceStatus !== 'CHANGED') return null;
   // Sunucudaki mevcut kural: gönderimi bekleyen düzeltme sürümü varken önceki yayımlanmış bildirim geri alınamaz.
-  // Uyarı, reddedilecek bir işleme yönlendirmemek için bunu iki sürümde de açıkça söyler (çıkış yolu owner kararıdır).
+  // Uyarı, reddedilecek bir işleme yönlendirmemek için bunu iki sürümde de açıkça söyler (çıkış: düzeltmenin yayınını tamamlamak ya da gönderimini kapatmak, F09 K1).
   const publishedMessage = detail.supersededByVersionId
     ? 'Bu bildirimin dayandığı tahsilat veya dağıtım kaydı yayından sonra değişti. Müvekkile otomatik bilgilendirme yapılmadı ve bildirim kendiliğinden geri alınmadı. Bu bildirim için hazırlanmış bir düzeltme sürümü var; düzeltme sürümünün gönderimi beklemedeyken bu bildirim geri alınamaz.'
     : 'Bu bildirimin dayandığı tahsilat veya dağıtım kaydı yayından sonra değişti. Müvekkile otomatik bilgilendirme yapılmadı ve bildirim kendiliğinden geri alınmadı; geri alma gerekip gerekmediğini değerlendirin.';
@@ -107,7 +109,7 @@ function DisclosureList({
                 <td className="py-2 pr-3">v{item.version}</td>
                 <td className="py-2 pr-3">
                   <div className="flex flex-wrap gap-1">
-                    <DisclosureStatusBadge status={item.status} />
+                    <DisclosureStatusBadge status={item.status} sendClosed={isDisclosureSendClosed(item)} />
                     <CurrentEffectiveMark active={item.isCurrentEffective} />
                   </div>
                 </td>
@@ -212,6 +214,11 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
       ) : null}
 
       {detail.isSuccess ? (
+        <DisclosureSendClosurePanel key={`send-closure-${clientId}-${detail.data.versionId}`} clientId={clientId}
+          versionId={detail.data.versionId} status={detail.data.status} closure={readDisclosureSendClosure(detail.data)} />
+      ) : null}
+
+      {detail.isSuccess ? (
         <DisclosureApprovalPanel
           key={detail.data.versionId}
           clientId={clientId}
@@ -241,7 +248,7 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
           {detail.isSuccess ? (
             <div className="mt-3 space-y-3 text-sm">
               <div className="flex flex-wrap items-center gap-2">
-                <DisclosureStatusBadge status={detail.data.status} />
+                <DisclosureStatusBadge status={detail.data.status} sendClosed={isDisclosureSendClosed(detail.data)} />
                 <CurrentEffectiveMark active={detail.data.isCurrentEffective} />
               </div>
               <SourceChangedWarning detail={detail.data} />
@@ -294,7 +301,7 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
                           setSelectedVersionId(item.versionId);
                         }}>Sürüm {item.version}</button>
                         <div className="flex flex-wrap gap-1">
-                          <DisclosureStatusBadge status={item.status} />
+                          <DisclosureStatusBadge status={item.status} sendClosed={isDisclosureSendClosed(item)} />
                           <CurrentEffectiveMark active={isCurrentEffective} />
                         </div>
                       </div>
