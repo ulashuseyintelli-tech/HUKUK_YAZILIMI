@@ -96,6 +96,13 @@ const mockPrismaService: any = {
   balanceLedger: { findUnique: jest.fn().mockResolvedValue(null) },
   // Dosyanın avans hesabı VAR. Hesapsız dosyada ilk ödeme: expense-first-payment-advance-account (gerçek PostgreSQL, K-EK-02).
   caseBalance: { findUnique: jest.fn().mockResolvedValue({ id: 'case-balance-1' }) },
+  // F07 K5: avukatın karşıladığı talep ortak / yönetici yetkisi ister. Yetkisiz aktörler: expense-lawyer-paid-authority (gerçek PostgreSQL).
+  user: {
+    findFirst: jest.fn().mockResolvedValue({
+      id: 'user-1', tenantId: 'tenant-1', role: 'USER', isActive: true, staffMember: null,
+      lawyer: { tenantId: 'tenant-1', isActive: true, lawyerRank: 'PARTNER' },
+    }),
+  },
   case: {
     findFirst: jest.fn(),
   },

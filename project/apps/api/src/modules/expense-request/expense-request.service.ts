@@ -92,6 +92,12 @@ const EXPENSE_CORRECTION_FORBIDDEN = {
   message: 'Masraf talebini yalnız büro ortağı ya da yöneticisi iptal edebilir ve ödemesini ters kaydedebilir; kayıt değiştirilmedi. İşlemi bir ortaktan ya da yöneticiden isteyin.',
 } as const;
 
+/** FINAL R03 F07 K5 (ilk adım): "avukat karşıladı" talebi müvekkil avansına kredi yazar; bu ilk krediyi yalnız ortak / yönetici yazar. */
+const EXPENSE_LAWYER_PAID_FORBIDDEN = {
+  code: 'EXPENSE_LAWYER_PAID_FORBIDDEN',
+  message: 'Avukatın karşıladığı masrafı yalnız büro ortağı ya da yöneticisi kaydedebilir; talep oluşturulmadı. Kaydı bir ortaktan ya da yöneticiden isteyin.',
+} as const;
+
 export interface ExpenseItem {
   /** Kanonik katalog kodu veya bilinen legacy alias (create anında kanonik koda çözülür). */
   type: string;
@@ -397,7 +403,7 @@ export class ExpenseRequestService {
     // Calculate total
     const totalAmount = normalizedItems.reduce((sum, item) => sum + item.amount, 0);
 
-    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, (clientId) => manualExpenseRequestFingerprint({
+    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, dto.paidByLawyer ? { userId } : null, (clientId) => manualExpenseRequestFingerprint({
       caseId: dto.caseId, clientId, items: normalizedItems,
       // Yazım `dto.paidByLawyer`'ı doğruluk değeriyle okur; özet de aynı okumayı kullanır (ikisi ayrışmasın).
       dueDate: fingerprintDueDate(dto.dueDate), paidByLawyer: Boolean(dto.paidByLawyer),
@@ -540,7 +546,7 @@ export class ExpenseRequestService {
       amount: item.finalAmount,
     }));
 
-    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, (clientId) => packageExpenseRequestFingerprint({
+    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, dto.paidByLawyer ? { userId } : null, (clientId) => packageExpenseRequestFingerprint({
       caseId: dto.caseId, clientId, packageCode: dto.packageCode, items: dto.items,
       dueDate: fingerprintDueDate(dto.dueDate), paidByLawyer: Boolean(dto.paidByLawyer),
     }), async (tx, clientId, idempotency) => {
@@ -603,6 +609,9 @@ export class ExpenseRequestService {
    * kazananı taze işlemde yeniden okuma. Kilit metni aşama yoluyla AYNIDIR: benzersiz kısıt (büro, anahtar) yollar arasında
    * ortaktır, bu yüzden aynı anahtarın elle / paket / aşama yazımları birbirini bekler.
    *
+   * F07 K5 (ilk adım): `advanceCreditor` verilirse ("avukat karşıladı" → avansa kredi) ortak / yönetici yetkisi hedef çözümünden,
+   * anahtar tekrarından ve her yazımdan ÖNCE aranır; yetkisiz aktör anahtarla başkasının talebini de okuyamaz.
+   *
    * <remarks>
    * Çağrıldığı yerler:
    * - ExpenseRequestService.create()
@@ -610,15 +619,19 @@ export class ExpenseRequestService {
    * </remarks>
    */
   private async writeUserExpenseRequest<T extends { id: string }>(
-    tenantId: string, caseId: string, rawClientId: unknown, rawKey: unknown,
+    tenantId: string, caseId: string, rawClientId: unknown, rawKey: unknown, advanceCreditor: { userId: string } | null,
     fingerprintOf: (clientId: string) => string,
     write: (tx: Prisma.TransactionClient, clientId: string, idempotency: { idempotencyKey?: string; requestFingerprint?: string }) => Promise<T>,
   ): Promise<T> {
     const keyCheck = checkStageExpenseIdempotencyKey(rawKey);
     if (!keyCheck.ok) throw new BadRequestException({ code: keyCheck.code, message: keyCheck.message });
     const idempotencyKey = keyCheck.key;
+    const resolveTarget = async (tx: Prisma.TransactionClient): Promise<string> => {
+      if (advanceCreditor) await this.requireOfficeAdminActor(tx, tenantId, advanceCreditor.userId, EXPENSE_LAWYER_PAID_FORBIDDEN);
+      return resolveExpenseTarget(tx, caseId, tenantId, rawClientId);
+    };
     if (!idempotencyKey) {
-      return this.prisma.$transaction(async (tx) => write(tx, await resolveExpenseTarget(tx, caseId, tenantId, rawClientId), {}));
+      return this.prisma.$transaction(async (tx) => write(tx, await resolveTarget(tx), {}));
     }
     const include = {
       case: { select: { id: true, fileNumber: true, executionFileNumber: true } },
@@ -635,7 +648,7 @@ export class ExpenseRequestService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this.lockStageExpenseIdempotencyKey(tx, tenantId, idempotencyKey);
-        const clientId = await resolveExpenseTarget(tx, caseId, tenantId, rawClientId);
+        const clientId = await resolveTarget(tx);
         const replayed = await replay(tx, clientId);
         if (replayed) return replayed;
         const created = await write(tx, clientId, { idempotencyKey, requestFingerprint: fingerprintOf(clientId) });
@@ -644,7 +657,7 @@ export class ExpenseRequestService {
     } catch (error) {
       // Danışma kilidini kullanmayan eşzamanlı bir yazıcı kazanmış olabilir: benzersiz kısıt son savunmadır.
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        const replayed = await this.prisma.$transaction(async (tx) => replay(tx, await resolveExpenseTarget(tx, caseId, tenantId, rawClientId)));
+        const replayed = await this.prisma.$transaction(async (tx) => replay(tx, await resolveTarget(tx)));
         if (replayed) return replayed;
       }
       throw error;
@@ -784,13 +797,14 @@ export class ExpenseRequestService {
   }
 
   /**
-   * FINAL R03 F07 K12 — büro ortağı / yöneticisi yetkisi: aktif hesap ve AYNI büroda aktif avukat kartı (PARTNER / MANAGER).
+   * FINAL R03 F07 K12 / K5 — büro ortağı / yöneticisi yetkisi: aktif hesap ve AYNI büroda aktif avukat kartı (PARTNER / MANAGER).
    * ADMIN rolü tek başına yetmez; personel kartı bu yetkiyi taşımaz. Yazan işlemin içinde, yazımdan önce okunur.
    *
    * <remarks>
    * Çağrıldığı yerler:
    * - ExpenseRequestService.cancel() → POST /expense-requests/:id/cancel
    * - ExpenseRequestService.reversalParentForActor() → ödeme ters kaydı (POST :id/payments/:paymentId/reverse) ve seçenekleri
+   * - ExpenseRequestService.writeUserExpenseRequest() → "avukat karşıladı" talebi (POST /expense-requests, /from-package)
    * </remarks>
    */
   private async requireOfficeAdminActor(

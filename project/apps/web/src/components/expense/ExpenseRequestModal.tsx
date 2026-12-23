@@ -663,6 +663,8 @@ export function ExpenseRequestModal({
               <span className="text-sm text-gray-700">
                 <span className="font-medium">Kendim karşıladım</span>
                 <span className="text-gray-500 text-xs block">Masraf bakiyeye eklenir, müvekkilden tahsil edilecek olarak işaretlenir</span>
+                {/* FINAL R03 F07 K5: yetki sunucuda aranır; oturumda avukat unvanı bulunmadığı için ekran koşulu yazar. */}
+                <span className="text-gray-500 text-xs block">Bu kaydı yalnız büro ortağı ya da yöneticisi yapabilir.</span>
               </span>
             </label>
             
