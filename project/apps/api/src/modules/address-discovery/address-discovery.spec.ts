@@ -173,6 +173,7 @@ describeDb('AddressDiscoveryModule Integration Tests', () => {
     await prisma.case.deleteMany({ where: { tenantId } });
     await prisma.debtor.deleteMany({ where: { tenantId } });
     await prisma.client.deleteMany({ where: { tenantId } });
+    await prisma.lawyer.deleteMany({ where: { tenantId } });
     await prisma.user.deleteMany({ where: { tenantId } });
   }
 
@@ -263,6 +264,8 @@ describeDb('AddressDiscoveryModule Integration Tests', () => {
     describe('FINAL-R01 B04-2 — bilgi talebi sorgularında büro süzgeci', () => {
       const otherTenantId = 'test-tenant-integration-b042';
       let otherClient: any;
+      // F08 K4 / EK-1: adres ve yanıt notunu yalnız dosyada görevli + gönderim yetkili okuyucu açık görür.
+      const reader = () => ({ userId: testUser.id, tenantId, role: 'ADMIN' });
 
       const infoRequest = (data: Record<string, unknown>) =>
         prisma.clientInfoRequest.create({
@@ -291,6 +294,8 @@ describeDb('AddressDiscoveryModule Integration Tests', () => {
         otherClient = await prisma.client.create({
           data: { tenantId: otherTenantId, displayName: 'Diger Buro Muvekkili', type: 'INDIVIDUAL' },
         });
+        const card = await prisma.lawyer.create({ data: { tenantId, userId: testUser.id, name: 'Test', surname: 'User', isActive: true } });
+        await prisma.caseLawyer.create({ data: { caseId: testCase.id, lawyerId: card.id } });
         await addressDiscoveryService.startResearch(tenantId, testCaseDebtor.id);
         // Aynı büronun iki satırı: biri gönderilmiş, biri yanıtlanmış.
         await infoRequest({});
@@ -307,7 +312,7 @@ describeDb('AddressDiscoveryModule Integration Tests', () => {
       afterEach(cleanupOtherTenant);
 
       it('olumlu: aynı büronun satırları zaman çizelgesinde ve sayımda aynen yer alır', async () => {
-        const timeline = await addressDiscoveryService.getResearchTimeline(tenantId, testCaseDebtor.id);
+        const timeline = await addressDiscoveryService.getResearchTimeline(tenantId, testCaseDebtor.id, reader());
         const clientInfo = timeline.filter((item) => item.type === 'CLIENT_INFO');
         expect(clientInfo.map((item) => item.description)).toEqual([
           'AYNI-BURO-YANIT-NOTU',
@@ -335,7 +340,7 @@ describeDb('AddressDiscoveryModule Integration Tests', () => {
 
       it('olumsuz: bürosu dosyanın bürosundan farklı satır zaman çizelgesinde yer almaz', async () => {
         await foreignTenantRow();
-        const timeline = await addressDiscoveryService.getResearchTimeline(tenantId, testCaseDebtor.id);
+        const timeline = await addressDiscoveryService.getResearchTimeline(tenantId, testCaseDebtor.id, reader());
         const flat = JSON.stringify(timeline);
         expect(flat).not.toContain('diger-buro@example.test');
         expect(flat).not.toContain('DIGER-BURO-YANIT-NOTU');

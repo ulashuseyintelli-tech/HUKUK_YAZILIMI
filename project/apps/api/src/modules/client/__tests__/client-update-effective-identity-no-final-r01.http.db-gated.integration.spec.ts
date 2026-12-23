@@ -7,9 +7,11 @@ jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('No ext
  * boşaltılınca ifade `undefined` oluyor ve `identityNo` silinen TCKN değerinde kalıyordu; yalnız
  * VKN değişince de TCKN dururken `identityNo` VKN'ye dönüyordu.
  *
- * Kural: şahıs kaydında tckn → vkn → serbest değer; şirket / kamu kaydında vkn → tckn → serbest değer
+ * Kural: şahıs kaydında tckn → vkn → serbest değer; şirket / kamu kaydında vkn → serbest değer
  * (inceleme sonrası P-01: öncelik ETKİN TÜRE göre; etkin tür = istekteki tür, yoksa kayıttaki tür).
- * Kimlik alanı (tckn / vkn) taşımayan istekte davranış
+ * FINAL-R03 K-EK-20 (seçenek 2): şirket / kamu kaydında eski TCKN kolonda kalır ama birleşik kimliğe YAZILMAZ
+ * (VKN boşsa alan boş kalır) ve yalnız tür değişen istek de türemiş birleşik kimliği yeniden kurar.
+ * Kimlik alanı (tckn / vkn) ve tür değişimi taşımayan istekte davranış
  * aynen korunur. Eski bayat satırların toplu onarımı bu testin ve düzeltmenin kapsamı DIŞINDADIR.
  * Kimlik değerleri yalnız denetim hanesi kuralını sağlayan ÜRETİLMİŞ sayılardır (gerçek kişi verisi değildir).
  */
@@ -219,7 +221,8 @@ dbDescribe('FINAL-R01 B06-b — birleşik kimlik yazılacak son değerlerden hes
 
   /**
    * İnceleme sonrası (P-01 / P-03): kimlik alanı gönderildiğinde öncelik ETKİN TÜRE göre kurulur.
-   * Etkin tür = istekteki tür, yoksa kayıttaki tür. Şirket / kamu: VKN → TCKN → kuyruk; şahıs: TCKN → VKN → kuyruk.
+   * Etkin tür = istekteki tür, yoksa kayıttaki tür. Şirket / kamu: VKN → kuyruk (K-EK-20: eski TCKN yazılmaz);
+   * şahıs: TCKN → VKN → kuyruk.
    * İlk B06-b düzeltmesi önceliği türden bağımsız (TCKN → VKN) kurduğu için şahıs → şirket tür değişiminde
    * (ekran yalnız VKN gönderir) birleşik kimlik eski TCKN'de kalıyordu; taban ifadesi VKN veriyordu.
    */
@@ -261,13 +264,12 @@ dbDescribe('FINAL-R01 B06-b — birleşik kimlik yazılacak son değerlerden hes
       expect(await row(id)).toMatchObject({ tckn, vkn: nextVkn, identityNo: nextVkn });
     });
 
-    it('iki kimlikli şirket kaydında VKN boşaltılır → birleşik kimlik TCKN\'ye düşer (silinen VKN değerinde kalmaz)', async () => {
+    it('iki kimlikli şirket kaydında VKN boşaltılır → birleşik kimlik boş kalır; eski TCKN\'ye düşmez (K-EK-20, P2-02)', async () => {
       const id = await seedClient({ tckn, vkn, identityNo: vkn }, 'COMPANY');
       const before = await row(id);
       await put(id, { vkn: '', expectedVersion: before.version }).expect(200);
       const after = await row(id);
-      expect(after).toMatchObject({ tckn, vkn: '', identityNo: tckn });
-      expect(after.identityNo).not.toBe(vkn);
+      expect(after).toMatchObject({ tckn, vkn: '', identityNo: '' });
     });
 
     it('iki kimlikli şirket kaydında yalnız TCKN değişir → birleşik kimlik VKN kalır (şahıs kuralının simetriği)', async () => {
@@ -293,12 +295,12 @@ dbDescribe('FINAL-R01 B06-b — birleşik kimlik yazılacak son değerlerden hes
       expect(await row(id)).toMatchObject({ tckn, vkn: nextVkn, identityNo: tckn });
     });
 
-    it('KARŞI ÖRNEK: kimlik alanı taşımayan tür değişimi birleşik kimliğe dokunmaz (davranış aynen korunur)', async () => {
+    it('kimlik alanı taşımayan tür değişimi de birleşik kimliği etkin türün numarasına geçirir (K-EK-20, P2-01)', async () => {
       const id = await seedDual();
       const before = await row(id);
       await put(id, { type: 'COMPANY', companyName: 'Sentetik Kurum', expectedVersion: before.version }).expect(200);
       expect(await typeOf(id)).toBe('COMPANY');
-      expect(await row(id)).toMatchObject({ tckn, vkn, identityNo: tckn });
+      expect(await row(id)).toMatchObject({ tckn, vkn, identityNo: vkn });
     });
 
     it('KARŞI ÖRNEK: şirket kaydında serbest birleşik kimlik, boş TCKN / VKN taşıyan istekte korunur', async () => {
