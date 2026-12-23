@@ -2272,14 +2272,16 @@ describe('getExpenseSummaryForCase - clientId filtresi (TM3 Faz7-V)', () => {
     expect(where.clientId).toBeUndefined();
   });
 
-  it('CL-R12: legacy response remains exact and never calls the remaining reader', async () => {
+  // K-EK-06: alan listesi aynı kalır; bekleyen iki toplam artık ortak kalandandır (önceden toplam − ödenen: 800).
+  it('CL-R12 / K-EK-06: legacy field list remains exact; pending totals come from the canonical remaining', async () => {
     mockPrismaService.expenseRequest.findMany.mockResolvedValue([
       { id: 'er', currency: 'TRY', totalAmount: new Decimal(1000), paidTotal: new Decimal(200), status: 'PARTIAL', gateType: 'BLOCKING' },
     ]);
+    mockClientSettlementReadService.computeExpenseRemaining.mockResolvedValueOnce(new Decimal(470));
     expect(await service.getExpenseSummaryForCase('t1', 'case-1', 'client-1')).toEqual({
-      totalRequested: 1000, totalPaid: 200, totalPending: 800, requestCount: 1, paidCount: 0, pendingCount: 1, blockingUnpaid: 800,
+      totalRequested: 1000, totalPaid: 200, totalPending: 470, requestCount: 1, paidCount: 0, pendingCount: 1, blockingUnpaid: 470,
     });
-    expect(mockClientSettlementReadService.computeExpenseRemaining).not.toHaveBeenCalled();
+    expect(mockClientSettlementReadService.computeExpenseRemaining).toHaveBeenCalledTimes(1);
   });
 
   it('CL-R12: real Nest DI resolves the canonical reader; opt-in adds only the explicit-currency remaining', async () => {
@@ -2289,8 +2291,8 @@ describe('getExpenseSummaryForCase - clientId filtresi (TM3 Faz7-V)', () => {
     ]);
     mockClientSettlementReadService.computeExpenseRemaining.mockResolvedValueOnce(new Decimal(470));
     const res = await service.getExpenseSummaryForCase('t1', 'case-1', 'client-1', 'TRY');
-    expect(res).toEqual({ totalRequested: 1500, totalPaid: 200, totalPending: 1300, requestCount: 2, paidCount: 0, pendingCount: 2, blockingUnpaid: 1300, expenseUnpaid: '470', expenseUnpaidCurrency: 'TRY' });
-    expect(mockClientSettlementReadService.computeExpenseRemaining).toHaveBeenCalledTimes(1);
+    expect(res).toEqual({ totalRequested: 1500, totalPaid: 200, totalPending: 970, requestCount: 2, paidCount: 0, pendingCount: 2, blockingUnpaid: 970, expenseUnpaid: '470', expenseUnpaidCurrency: 'TRY' });
+    expect(mockClientSettlementReadService.computeExpenseRemaining).toHaveBeenCalledTimes(2); // her talep bir kez okunur
     expect(mockClientSettlementReadService.computeExpenseRemaining).toHaveBeenCalledWith(mockPrismaService, 't1', 'er-a', a.totalAmount, a.paidTotal);
     expect(Reflect.getMetadata('self:paramtypes', ExpenseRequestService)).toContainEqual(expect.objectContaining({ param: ClientSettlementReadService }));
   });

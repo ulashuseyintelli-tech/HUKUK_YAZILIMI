@@ -29,7 +29,7 @@ if (process.env.CI && !url) throw new Error('FINAL R03 B02-EK-1 remaining and re
 const dbDescribe = url ? describe : describe.skip;
 
 /**
- * FINAL R03 B02-EK-1 — masraf talebinin iki sayısı: KALAN ve DAĞITIMA AYRILAN.
+ * FINAL R03 B02-EK-1 — masraf talebinin iki sayısı: KALAN ve DAĞITIMA AYRILAN. Sondaki blok K-EK-06: dosya özetinin toplamları.
  *
  * Kural değişmedi: ödeme, mahsup ve iade kesinleştirmesi yalnız ortak kalanla (`computeExpenseRemaining`) sınırlıdır; kesinleşmemiş
  * dağıtımın ayırdığı tutar ödemeyi engellemez. Değişen görünürlüktür: ayrılan tutar (`sumOpenReimbursementReservations`) kalanın
@@ -48,6 +48,7 @@ dbDescribe('FINAL R03 B02-EK-1 — kalan ile dağıtıma ayrılan her yerde ayn�
   let offsets: ClientOffsetService;
   let posting: DispositionPostingService;
   let approvals: OfficeApprovalService;
+  let settlementRead: ClientSettlementReadService;
   let w: RemainingWorld;
 
   const call = (method: 'post' | 'get', path: string, body?: object) => {
@@ -99,7 +100,7 @@ dbDescribe('FINAL R03 B02-EK-1 — kalan ile dağıtıma ayrılan her yerde ayn�
     }
     const writer = new AccountingJournalWriterService(db);
     const audit = new AuditService(db);
-    const settlementRead = new ClientSettlementReadService(db);
+    settlementRead = new ClientSettlementReadService(db);
     const requests = new ExpenseRequestService(db, new CaseBalanceService(db, writer), {} as never,
       { sendExpenseRequest: jest.fn() } as never, { dispatch: jest.fn().mockResolvedValue({ status: 'sent' }) } as never,
       { getOfficeIdentity: jest.fn().mockResolvedValue({ name: 'Synthetic Office' }) } as never, writer,
@@ -245,6 +246,62 @@ dbDescribe('FINAL R03 B02-EK-1 — kalan ile dağıtıma ayrılan her yerde ayn�
       // Kalan her sırada aynıdır; iade ilk değilse dağıtım kesinleşmemiş ve takılmıştır.
       const stuck = order[0] !== 'iade';
       expect((await screens())[0]).toEqual({ remaining: '400.00', reserved: stuck ? '600.00' : '0.00', blocked: stuck });
+    });
+  });
+
+  describe('K-EK-06 — mahsuplu ve kısmi ödemeli dosyada bütün toplamlar aynı kalanı verir', () => {
+    const summary = () => ok(`/case/${w.caseId}/summary?clientId=${w.clientId}&remainingCurrency=TRY`);
+    /** Aynı dosyanın kalanını veren her yer: iki özet toplamı, açık para birimli kalan, satırlar, iade seçicisi, mahsup, müvekkil özeti. */
+    const totals = async () => {
+      const { totalPending, blockingUnpaid, expenseUnpaid } = await summary();
+      const sum = (values: Array<string | number>) => values.reduce<ReturnType<typeof D>>((acc, value) => acc.plus(value), D(0)).toFixed(2);
+      const rows = await ok(`/case/${w.caseId}/finance-items`) as any[];
+      const reimbursable = await ok(`/case/${w.caseId}/reimbursable?currency=TRY`) as any[];
+      const offsettable = (await offsets.getEligibility(w.tenantId, w.adminId, w.clientId, 'TRY')).eligibleExpenseRequests;
+      const client = await settlementRead.getClientAccountingSummary(w.tenantId, w.clientId, 'TRY');
+      return {
+        totalPending: sum([totalPending]), blockingUnpaid: sum([blockingUnpaid]), expenseUnpaid: sum([expenseUnpaid]),
+        rows: sum(rows.filter((row) => row.status !== 'CANCELLED').map((row) => row.remaining)), reimbursable: sum(reimbursable.map((row) => row.commonRemaining)),
+        offsettable: sum(offsettable.map((row) => row.unpaidAmount)), client: sum([client.clientScoped.expenseUnpaid]),
+      };
+    };
+    const same = (value: string) => ({ totalPending: value, blockingUnpaid: value, expenseUnpaid: value, rows: value, reimbursable: value, offsettable: value, client: value });
+    const extra = (total: number, data: object = {}) => db.expenseRequest.create({ data: {
+      tenantId: w.tenantId, caseId: w.caseId, clientId: w.clientId, createdById: w.adminId, totalAmount: D(total), currency: 'TRY',
+      status: 'SENT', gateType: 'BLOCKING', expenseApprovalStatus: 'APPROVED', ...data,
+    } as never });
+    const makeNonBlocking = () => db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { gateType: 'NON_BLOCKING' } });
+
+    it('kısmi ödeme, mahsup ve iadeden sonra her toplam aynı adımda aynı kalana iner; ters kayıtla birlikte geri çıkar', async () => {
+      await extra(300, { paidTotal: D(100), status: 'PARTIAL' }); // ikinci talep: kalan 200
+      expect(await totals()).toEqual(same('1200.00'));
+      expect((await pay(200)).status).toBe(201);
+      expect(await totals()).toEqual(same('1000.00'));
+      const { offsetId } = await applyOffset(250);
+      expect(await totals()).toEqual(same('750.00'));
+      await post(await seedApprovedReimbursement(db, w, 80));
+      expect(await totals()).toEqual(same('670.00'));
+      await offsets.reverseOffset(w.tenantId, w.adminId, offsetId, { idempotencyKey: `reserved-rev-${w.suffix}`, reason: 'Sentetik düzeltme gerekçesi' });
+      expect(await totals()).toEqual(same('920.00'));
+    });
+
+    it('zorunlu olmayan talep yalnız bekleyen toplama girer; ödenmiş talep katkı vermez, iptal edilmiş talep sayılmaz; diğer alanlar değişmez', async () => {
+      await makeNonBlocking();
+      await extra(300);
+      await extra(400, { status: 'PAID', paidTotal: D(400) });
+      await extra(500, { status: 'CANCELLED' });
+      await applyOffset(250);
+      const { expenseUnpaid: _unpaid, expenseUnpaidCurrency: _currency, ...rest } = await summary();
+      expect(rest).toEqual({ totalRequested: 1700, totalPaid: 400, totalPending: 1050, requestCount: 3, paidCount: 1, pendingCount: 2, blockingUnpaid: 300 });
+    });
+
+    it('kuruşlu tutarlar ondalık artığı taşımaz; talebin tamamı mahsupla kapanınca bekleyen 0 olur', async () => {
+      await makeNonBlocking();
+      const first = await extra(0.1); const second = await extra(0.2);
+      expect(await summary()).toMatchObject({ totalPending: 1000.3, blockingUnpaid: 0.3 });
+      await db.expenseRequest.deleteMany({ where: { id: { in: [first.id, second.id] } } });
+      await applyOffset(1000);
+      expect(await summary()).toMatchObject({ totalPending: 0, blockingUnpaid: 0, expenseUnpaid: '0', pendingCount: 1 });
     });
   });
 });

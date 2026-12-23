@@ -162,10 +162,12 @@ type JournalableExpensePaymentRow = {
 export interface ExpenseSummary {
   totalRequested: number;
   totalPaid: number;
+  /** Ortak kalan toplamı (toplam − ödenen − net mahsup − net iade); `expenseUnpaid` ile aynı hesap (K-EK-06). */
   totalPending: number;
   requestCount: number;
   paidCount: number;
   pendingCount: number;
+  /** Açık ve zorunlu (BLOCKING) taleplerin ortak kalan toplamı. */
   blockingUnpaid: number;
   /** Opt-in only: same existing remaining computation, scoped to the explicitly requested currency. */
   expenseUnpaid?: string;
@@ -2579,30 +2581,30 @@ export class ExpenseRequestService {
       blockingUnpaid: 0,
     };
 
+    // K-EK-06: bekleyen toplamlar talep satırı, iade seçicisi ve mahsupla AYNI ortak kalandandır; her talep bir kez okunur.
+    const settlement = this.settlementRead ?? new ClientSettlementReadService(this.prisma);
+    let pending = new Prisma.Decimal(0);
+    let blocking = new Prisma.Decimal(0);
+    let unpaid = new Prisma.Decimal(0);
     for (const req of requests) {
-      const total = req.totalAmount.toNumber();
-      const paid = req.paidTotal.toNumber();
+      const remaining = await settlement.computeExpenseRemaining(this.prisma, tenantId, req.id, req.totalAmount, req.paidTotal);
 
-      summary.totalRequested += total;
-      summary.totalPaid += paid;
-      summary.totalPending += (total - paid);
+      summary.totalRequested += req.totalAmount.toNumber();
+      summary.totalPaid += req.paidTotal.toNumber();
+      pending = pending.plus(remaining);
+      if (req.currency === remainingCurrency) unpaid = unpaid.plus(remaining);
 
       if (req.status === 'PAID') {
         summary.paidCount++;
       } else if ((EXPENSE_GATE_OPEN_STATUSES as readonly string[]).includes(req.status)) {
         summary.pendingCount++;
-        if (req.gateType === 'BLOCKING') {
-          summary.blockingUnpaid += (total - paid);
-        }
+        if (req.gateType === 'BLOCKING') blocking = blocking.plus(remaining);
       }
     }
+    summary.totalPending = pending.toNumber();
+    summary.blockingUnpaid = blocking.toNumber();
 
     if (remainingCurrency !== undefined) {
-      let unpaid = new Prisma.Decimal(0);
-      for (const req of requests) {
-        if (req.currency !== remainingCurrency) continue;
-        unpaid = unpaid.plus(await this.settlementRead!.computeExpenseRemaining(this.prisma, tenantId, req.id, req.totalAmount, req.paidTotal));
-      }
       summary.expenseUnpaid = unpaid.toString();
       summary.expenseUnpaidCurrency = remainingCurrency;
     }

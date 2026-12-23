@@ -448,11 +448,11 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
       flag.off(); p3.off();
     });
 
-    it('legacy response stays exact; the explicit TRY read adds canonical 470 without changing any legacy field', async () => {
+    it('legacy field list stays exact and its pending totals are canonical (K-EK-06: 470 TRY + 500 USD); the explicit TRY read adds 470', async () => {
       const before = await totals();
       const legacy = await http.get(w.u.link, url());
       expect(legacy.status).toBe(200);
-      expect(legacy.body).toEqual({ totalRequested: 1500, totalPaid: 200, totalPending: 1300, requestCount: 2, paidCount: 0, pendingCount: 2, blockingUnpaid: 1300 });
+      expect(legacy.body).toEqual({ totalRequested: 1500, totalPaid: 200, totalPending: 970, requestCount: 2, paidCount: 0, pendingCount: 2, blockingUnpaid: 970 });
       const current = await http.get(w.u.link, url(w.c.c4, selectedClient, 'TRY'));
       expect(current.status).toBe(200);
       expect(current.body).toEqual({ ...legacy.body, expenseUnpaid: '470', expenseUnpaidCurrency: 'TRY' });
