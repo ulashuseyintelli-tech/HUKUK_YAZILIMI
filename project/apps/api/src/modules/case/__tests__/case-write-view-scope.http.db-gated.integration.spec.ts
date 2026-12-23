@@ -321,6 +321,20 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     expect(await fingerprint()).toBe(before);
   });
 
+  it.each([["listede olmayan değer", "HAVALE"], ["metin olmayan değer", 5]])(
+    "Y-28: POST /cases/:id/collections — geçersiz ödeme kanalı (%s) 400 ve açık ileti alır; hiçbir satır yazılmaz",
+    async (_n, channel) => {
+      const t = await target();
+      const before = await fingerprint();
+      const res = await send("post", w.u.link, `/cases/${t.caseId}/collections`, { ...receipt(), channel });
+      expect([res.status, res.body.message]).toEqual([
+        400,
+        "Geçersiz ödeme kanalı. Geçerli değerler: NAKIT, BANKA, CEK, SENET, KREDI_KARTI, ICRA_DAIRESI, HACIZ, DIGER",
+      ]);
+      expect(await fingerprint()).toBe(before);
+    },
+  );
+
   describe("toplu dosya işlemleri", () => {
     const riskOf = async (ids: string[]) => (await db.case.findMany({ where: { id: { in: ids } }, orderBy: { fileNumber: "asc" }, select: { riskId: true } })).map((c) => c.riskId);
     const batch = (actor: string, caseIds: unknown, riskId: string) => send("post", actor, "/cases/batch-update", { caseIds, updates: { riskId } });
