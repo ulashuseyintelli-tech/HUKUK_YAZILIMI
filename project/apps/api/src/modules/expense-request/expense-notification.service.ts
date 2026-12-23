@@ -21,8 +21,7 @@ import {
   closeExpenseTasksInTx, expenseOverdueTaskKey, expenseOverdueTaskKeyPrefix, expenseSentFollowupTaskKey,
   nextExpenseOverdueTaskSequence, openExpenseOverdueTaskWhere,
 } from './expense-task-link';
-// F07 R03 PR-3: gönderim / hatırlatma sonucunun adlandırılması ve 3a onay eyleminin kodu (yalnız okuma).
-import { EXPENSE_SEND_ACTION } from '@/modules/client-notification/expense-send-approval.service';
+// F07 R03 PR-3: gönderim / hatırlatma sonucunun adlandırılması (yalnız okuma).
 import {
   buildExpenseEmailAcceptedOutcome,
   buildExpenseEmailNotResentOutcome,
@@ -764,14 +763,11 @@ export class ExpenseNotificationService {
    *
    * Sıra: (1) gerçek ilk gönderim kanıtı, (2) kanonik kalan, (3) ilk gönderimin kalem / ödeme hesabı kapıları,
    * (4) dağıtıcı (3a iç onayı, alıcı çözümü ve taşıma dağıtıcıdadır), (5) sonuç yazımı.
-   * - Hiç gönderilmemiş talep: gönderim kanıtı yokken bu talep için HERHANGİ bir gönderim onayı kaydı (bekleyen,
-   *   onaylanmış ya da sonuçlanmış) varsa 409 `EXPENSE_REMINDER_FIRST_SEND_REQUIRED` (dağıtıcı çağrılmaz, e-posta çıkmaz,
-   *   yeni onay açılmaz). Hiç onay kaydı yokken mevcut 3a akışı korunur: dağıtıcı yalnız iç onay ister (e-posta çıkmaz).
-   *   Böylece bekleyen onayın, karar ile dağıtıcı arasında onaylanması hatırlatma gönderemez. İlk çağrıda doğrudan ret
-   *   ayrı karardır.
+   * - Gönderim kanıtı olmayan talep: onay kaydı olsun olmasın 409 `EXPENSE_REMINDER_FIRST_SEND_REQUIRED` (F07 EK-8).
+   *   Dağıtıcı çağrılmaz, e-posta çıkmaz, yeni onay açılmaz.
    * - Kalan `computeExpenseRemaining` ile hesaplanır (toplam − ödenen − net mahsup − net iade); kalan yoksa 409
    *   `EXPENSE_REMINDER_NOTHING_DUE`. Gövdede kalan ve talebin para birimi yazılır. Metin sabittir; şablon, IBAN, yeni
-   *   onay ya da sıklık kuralı EKLENMEZ (K1, K10).
+   *   onay ya da sıklık kuralı EKLENMEZ (K10).
    * - Sayaç ve `REMINDER_SENT` yalnız bildirim başına bir kez yazılır. Durum yalnız SENT / REMINDED kaynağında REMINDED
    *   olur; PARTIAL, OVERDUE, LAWYER_PAID ve PENDING korunur.
    * - Gönderilemeyen hatırlatma `REMINDER_FAILED` denetim kaydı bırakır (yalnız sabit kodlar; ham sağlayıcı metni yok).
@@ -798,17 +794,10 @@ export class ExpenseNotificationService {
     }
 
     if (!(await hasRecordedExpenseSend(this.prisma, tenantId, request))) {
-      // Durum süzgeci YOK: bekleyen kayıt, karar ile dağıtıcı arasında onaylanabilir.
-      const sendApproval = await this.prisma.officeApprovalRequest.findFirst({
-        where: { tenantId, actionCode: EXPENSE_SEND_ACTION, targetType: 'ExpenseRequest', targetRef: requestId },
-        select: { id: true },
+      throw new ConflictException({
+        code: 'EXPENSE_REMINDER_FIRST_SEND_REQUIRED',
+        message: 'Hatırlatma gönderilmedi. Bu masraf talebinin müvekkile gönderildiği kayıtlı değil; önce masraf e-postası gönderilmelidir.',
       });
-      if (sendApproval) {
-        throw new ConflictException({
-          code: 'EXPENSE_REMINDER_FIRST_SEND_REQUIRED',
-          message: 'Hatırlatma gönderilmedi. Bu masraf talebinin müvekkile gönderildiği kayıtlı değil; önce masraf e-postası gönderilmelidir.',
-        });
-      }
     }
 
     const remaining = await new ClientSettlementReadService(this.prisma)
