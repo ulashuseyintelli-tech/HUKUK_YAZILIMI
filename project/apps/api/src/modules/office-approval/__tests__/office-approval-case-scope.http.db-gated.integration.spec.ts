@@ -26,7 +26,7 @@ const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error('Y-8 onay dosya kapsamı testi CI ortamında TEST_DATABASE_URL ister.');
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 
-type Person = 'talep' | 'bagli' | 'ilgisiz' | 'tumu' | 'adminOrtak' | 'adminBagli' | 'baskaBuro';
+type Person = 'talep' | 'devralan' | 'bagli' | 'ilgisiz' | 'tumu' | 'adminOrtak' | 'adminBagli' | 'baskaBuro';
 type Seeded = { targetType: string; targetRef: string; savedIntent: Prisma.InputJsonObject };
 
 describeDb('Y-8 — onay kutusu, karar ve yürütme talebin dosyasını görmeyi ister', () => {
@@ -72,6 +72,7 @@ describeDb('Y-8 — onay kutusu, karar ve yürütme talebin dosyasını görmeyi
     await person('adminOrtak', 'PARTNER', 'ADMIN'); // rol ve rütbe var, dosya bağı ve izin yok
     await person('adminBagli', 'LAWYER', 'ADMIN'); // onaycı değil; yalnız kontrollü yürütmeyi yapar
     await person('baskaBuro', 'PARTNER');
+    await person('devralan', 'LAWYER'); // onaycı değil; yalnız süreli devir testinde yetki alır
     await db.permissionGrant.create({ data: { tenantId, subjectUserId: id.tumu, permissionKey: CASE_VIEW_ALL_KEY, effect: 'ALLOW', scope: 'GLOBAL' } });
     await db.permissionGrant.create({ data: { tenantId: otherTenantId, subjectUserId: id.baskaBuro, permissionKey: CASE_VIEW_ALL_KEY, effect: 'ALLOW', scope: 'GLOBAL' } });
     clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Y8 müvekkil', displayName: 'Y8 müvekkil' } })).id;
@@ -283,7 +284,7 @@ describeDb('Y-8 — onay kutusu, karar ve yürütme talebin dosyasını görmeyi
 
   // ───────────────────────── Yarış: ön kontrolden sonra dosya bağı kalkar ─────────────────────────
   /** İşlem aktörün satır kilidinde beklerken dosya bağı kalkar; işlem kilidi alınca kapsamı yeniden okumalıdır. */
-  const loseAccessWhileWaiting = async (key: 'bagli' | 'adminBagli', call: () => PromiseLike<{ status: number; body: unknown }>) => {
+  const loseAccessWhileWaiting = async (key: 'bagli' | 'adminBagli' | 'devralan', call: () => PromiseLike<{ status: number; body: unknown }>) => {
     let pending!: Promise<{ status: number; body: unknown }>;
     try {
       await db.$transaction(async (tx) => {
@@ -311,6 +312,24 @@ describeDb('Y-8 — onay kutusu, karar ve yürütme talebin dosyasını görmeyi
     const res = await loseAccessWhileWaiting('bagli', () => act(id.bagli, approvalId, name, body));
     expect([res.status, res.body]).toEqual([404, NOT_FOUND]);
     expect(await snapshot()).toBe(before);
+  });
+
+  it('süreli devirle karar veren: ön kontrolden sonra dosya bağı kalkınca devir reddi değil, var olmayan taleple aynı 404 alır; satır yazılmaz', async () => {
+    await db.caseLawyer.create({ data: { caseId, lawyerId: card.devralan } });
+    try {
+      const at = (delta: number) => new Date(Date.now() + delta).toISOString();
+      const granted = await http.post(id.bagli, '/approval-delegations', { delegateUserId: id.devralan, actionCodes: ['CHANGE_STATUS'], startsAt: at(-60_000), endsAt: at(3_600_000) });
+      expect(granted.status).toBe(201);
+      const approvalId = await open(TYPE['durum değişikliği']);
+      expect((await detail(id.devralan, approvalId)).body.data).toMatchObject({ canDecide: true, viaDelegation: true });
+      const before = await snapshot();
+      const res = await loseAccessWhileWaiting('devralan', () => act(id.devralan, approvalId, 'approve'));
+      expect([res.status, res.body]).toEqual([404, NOT_FOUND]);
+      expect(await snapshot()).toBe(before);
+    } finally {
+      await db.approvalDelegation.deleteMany({ where: { tenantId } });
+      await db.caseLawyer.deleteMany({ where: { caseId, lawyerId: card.devralan } });
+    }
   });
 
   it('execute: ön kontrolden sonra dosya bağı kalkan ADMIN yürütemez; talep NOT_RUN, dosya durumu aynı kalır', async () => {

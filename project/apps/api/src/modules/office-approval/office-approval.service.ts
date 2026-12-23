@@ -24,7 +24,7 @@
 //    (403 OFFICE_APPROVAL_DECISION_DENIED_VIEWER); bağlı avukatın rütbesi/delegasyonu bu yasağı aşmaz. Okuma ve
 //    yürütme bağlamları DEĞİŞMEDİ (bkz. assertApprovalDecisionRoleAllowed).
 
-import { Injectable, Optional, ForbiddenException, ConflictException } from '@nestjs/common';
+import { Injectable, Optional, ForbiddenException, ConflictException, HttpException } from '@nestjs/common';
 import {
   Prisma,
   OfficeApprovalRequest,
@@ -885,7 +885,13 @@ export class OfficeApprovalService {
     }))?.createdById : undefined;
     let basis: DecisionBasis | undefined;
     if (grant) {
-      basis = await lockDelegatedDecision(tx, req, approverUserId, grant, creator, this.caseScope);
+      try {
+        basis = await lockDelegatedDecision(tx, req, approverUserId, grant, creator, this.caseScope);
+      } catch (error) {
+        // Y-8: devir, kilit beklenirken kaybedilen dosya bağı yüzünden düştüyse yanıt devir reddi değil 404'tür.
+        if (error instanceof HttpException) await this.assertCaseVisible(req, approverUserId, tx);
+        throw error;
+      }
     } else if (expense) {
       await lockApprovalPeople(tx, req.tenantId, [req.requesterUserId, approverUserId, ...(creator && creator !== 'system' ? [creator] : [])]);
       basis = { authority: 'DIRECT', decidedAt: (await decisionTime(tx)).toISOString() };
