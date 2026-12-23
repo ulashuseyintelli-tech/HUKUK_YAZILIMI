@@ -468,3 +468,61 @@ describe('Müvekkil iş kartı drawer — masraf ölçüsü (B02-EK-5, Y-4)', ()
     expect(digits(expenseOf('TL')?.textContent)).toBe('40');
   });
 });
+
+/**
+ * FINAL-R03 Z-25 (Y-42) — birincil müvekkili bu müvekkil olan çok alacaklı dosyanın tutarı da dosyanın bütünüdür: toplam böyle bir
+ * dosya içeriyorsa tutarların yanında "Dosya toplamı" yazar (D05-3 ile aynı anlam). Pay hesaplanmaz, tutar değişmez.
+ */
+describe('Müvekkil iş kartı drawer — çok alacaklı dosyada "Dosya toplamı" (Z-25)', () => {
+  const NOTE = 'Dosya toplamı: birden çok alacaklısı olan dosyanın tutarı dosyanın bütünüdür; müvekkilin payı değildir.';
+  const SELF = { clientId: TEST_CLIENT.id, role: 'ALACAKLI' };
+  const row = (id: string, caseClients: unknown, extra: Record<string, unknown> = {}) => ({
+    id, status: 'ACTIVE', currency: 'TRY', lastActionDate: new Date().toISOString(), clientId: TEST_CLIENT.id,
+    client: { id: TEST_CLIENT.id, name: TEST_CLIENT.name }, totalClaim: 9000, totalCollected: 1500, expenseTotals: [], ...(caseClients ? { caseClients } : {}), ...extra,
+  });
+  const SINGLE = row('d-tek', [SELF]);
+  const SHARED = row('d-cok', [SELF, { clientId: 'client-9', role: 'ORTAK_ALACAKLI' }]);
+  const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  const openWith = async (rows: unknown[]) => {
+    mocked.getCases.mockResolvedValue({ data: rows });
+    renderPage();
+    await settle();
+    fireEvent.click(screen.getByText(TEST_CLIENT.displayName));
+    await settle();
+  };
+  const cell = (currency: string, label: string) => {
+    const box = within(screen.getByText((_c, el) => el?.tagName === 'H4' && (el.textContent || '').includes('Finansal Durum')).closest('div')!)
+      .getByText(currency).parentElement!.parentElement!;
+    return within(box).getByText(label).parentElement!.textContent;
+  };
+
+  it('toplam çok alacaklı dosya içeriyorsa alacak ve tahsil etiketlenir, nedeni yazar; tutar bölünmez', async () => {
+    await openWith([SINGLE, SHARED]);
+    expect([cell('TRY', 'Alacak'), cell('TRY', 'Tahsil')]).toEqual(['₺18.000AlacakDosya toplamı', '₺3.000TahsilDosya toplamı']);
+    expect(cell('TRY', 'Masraf')).not.toContain('Dosya toplamı');
+    expect(screen.getAllByText(NOTE)).toHaveLength(1);
+  });
+
+  it('etiket yalnız çok alacaklı dosyayı içeren para biriminde yazar', async () => {
+    await openWith([SINGLE, { ...SHARED, currency: 'USD' }]);
+    expect(cell('TRY', 'Alacak')).toBe('₺9.000Alacak');
+    expect(cell('USD', 'Alacak')).toBe('$9.000AlacakDosya toplamı');
+  });
+
+  it.each([
+    ['tek alacaklı', [SELF]],
+    ['alacaklı olmayan taraf (müdahil) alacaklı sayılmaz', [SELF, { clientId: 'client-9', role: 'MUDAHIL' }]],
+    ['taraf bilgisi taşımayan eski yanıt', undefined],
+  ])('%s: görünüm bugünkü gibi', async (_ad, caseClients) => {
+    await openWith([row('d-1', caseClients)]);
+    expect([cell('TRY', 'Alacak'), cell('TRY', 'Tahsil')]).toEqual(['₺9.000Alacak', '₺1.500Tahsil']);
+    expect(screen.queryByText('Dosya toplamı')).toBeNull();
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+
+  it('toplama girmeyen ortak alacaklı dosyası etiket çıkarmaz', async () => {
+    await openWith([SINGLE, { ...SHARED, id: 'd-ortak', clientId: 'client-9', client: { id: 'client-9', name: 'Sentetik Diğer' } }]);
+    expect(cell('TRY', 'Alacak')).toBe('₺9.000Alacak');
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+});

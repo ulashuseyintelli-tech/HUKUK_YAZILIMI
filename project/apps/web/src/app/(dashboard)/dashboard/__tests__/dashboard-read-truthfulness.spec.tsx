@@ -44,6 +44,8 @@ vi.mock('@/components/dashboard/recent-cases', () => ({ RecentCases: () => null 
 vi.mock('@/components/dashboard/favorite-cases', () => ({ FavoriteCases: () => null }));
 vi.mock('@/components/dashboard/quick-summary', () => ({ QuickSummary: () => null }));
 vi.mock('@/components/reminders/reminder-widget', () => ({ ReminderWidget: () => null }));
+// Z-16 kapsam rozeti kendi ucunu okur; `dashboard-view-scope.spec.tsx` dosyasında gerçek hâliyle denetlenir.
+vi.mock('@/components/scope/ViewScopeBadge', () => ({ ViewScopeBadge: () => null }));
 
 const mocked = api as unknown as { get: ReturnType<typeof vi.fn> };
 

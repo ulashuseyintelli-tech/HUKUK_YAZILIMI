@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, ArrowRight, CheckCircle2, CircleDashed, Loader2, ShieldAlert } from 'lucide-react';
 import { api, type ClientActionCatalogItem, type ClientOperatingSnapshot } from '@/lib/api';
+import { clientActionDescription, clientActionDisabledText, clientActionLabel, clientSignalActionName, clientSignalText } from './client-operating-texts';
 
 interface ClientRightPanelProps {
   clientId: string;
@@ -42,10 +43,6 @@ function severityClass(severity: ClientOperatingSnapshot['signals'][number]['sev
   if (severity === 'critical') return 'border-red-200 bg-red-50 text-red-800';
   if (severity === 'warning') return 'border-amber-200 bg-amber-50 text-amber-800';
   return 'border-blue-200 bg-blue-50 text-blue-800';
-}
-
-function disabledText(item: ClientActionCatalogItem) {
-  return item.disabledReason || item.requiredState || 'Bu işlem şu anda kapalı.';
 }
 
 function sortVisibleActions(items: ClientActionCatalogItem[]) {
@@ -135,7 +132,7 @@ export function ClientRightPanel({ clientId, onNavigateActions, onNavigateActivi
     <aside className="order-2 w-full min-w-0 space-y-4 overflow-hidden rounded-xl border bg-white p-4 xl:sticky xl:top-4 xl:self-start" aria-label="Operasyon paneli">
       <div>
         <p className="text-sm font-semibold text-gray-900">Operasyon paneli</p>
-        <p className="mt-1 text-xs text-gray-500">Read-only durum ve aksiyon özeti</p>
+        <p className="mt-1 text-xs text-gray-500">Salt okunur durum ve işlem özeti</p>
       </div>
 
       <div className={`min-w-0 rounded-lg border px-3 py-2 text-sm ${healthClass(snapshot.health)}`}>
@@ -152,13 +149,17 @@ export function ClientRightPanel({ clientId, onNavigateActions, onNavigateActivi
         </div>
         {importantSignals.length > 0 ? (
           <div className="space-y-2">
-            {importantSignals.map((signal) => (
+            {importantSignals.map((signal) => {
+              const text = clientSignalText(signal, snapshot.contact.missingFields);
+              const actionName = signal.actionKey ? clientSignalActionName(signal.actionKey) : null;
+              return (
               <div key={`${signal.key}-${signal.target.caseId ?? 'client'}`} className={`min-w-0 rounded-lg border px-3 py-2 ${severityClass(signal.severity)}`}>
-                <p className="break-words text-sm font-medium">{signal.label}</p>
-                <p className="mt-1 break-words text-xs opacity-80">{signal.description}</p>
-                {signal.actionKey && <p className="mt-1 break-all text-xs opacity-80">Aksiyon: {signal.actionKey}</p>}
+                <p className="break-words text-sm font-medium">{text.label}</p>
+                <p className="mt-1 break-words text-xs opacity-80">{text.description}</p>
+                {actionName && <p className="mt-1 break-words text-xs opacity-80">İlgili işlem: {actionName}</p>}
               </div>
-            ))}
+              );
+            })}
           </div>
         ) : (
           <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
@@ -195,8 +196,8 @@ export function ClientRightPanel({ clientId, onNavigateActions, onNavigateActivi
           <div className="space-y-2">
             {disabledActions.map((item) => (
               <div key={item.key} className="rounded-lg border bg-gray-50 px-3 py-2">
-                <p className="text-sm font-medium text-gray-700">{item.label}</p>
-                <p className="mt-1 text-xs text-gray-500">{disabledText(item)}</p>
+                <p className="text-sm font-medium text-gray-700">{clientActionLabel(item)}</p>
+                <p className="mt-1 text-xs text-gray-500">{clientActionDisabledText(item)}</p>
               </div>
             ))}
           </div>
@@ -217,17 +218,18 @@ function ActionSummary({
 }) {
   const isActivity = item.key === 'activity.view_timeline';
   const isCommand = isCommandAction(item);
+  const label = clientActionLabel(item);
 
   return (
     <div className="min-w-0 rounded-lg border px-3 py-2">
-      <p className="break-words text-sm font-medium text-gray-900">{item.label}</p>
-      <p className="mt-1 break-words text-xs text-gray-500">{item.description}</p>
+      <p className="break-words text-sm font-medium text-gray-900">{label}</p>
+      <p className="mt-1 break-words text-xs text-gray-500">{clientActionDescription(item)}</p>
       <div className="mt-2">
         {isActivity ? (
           <button
             type="button"
             onClick={onNavigateActivity ?? onNavigateActions}
-            aria-label={`${item.label} aktivite tabında aç`}
+            aria-label={`${label} aktivite tabında aç`}
             className="inline-flex items-center gap-1 rounded-md border border-blue-200 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50"
           >
             Aktiviteyi aç
@@ -236,7 +238,7 @@ function ActionSummary({
         ) : item.href && !isCommand ? (
           <Link
             href={item.href}
-            aria-label={`${item.label} bağlantısını aç`}
+            aria-label={`${label} bağlantısını aç`}
             className="inline-flex items-center gap-1 rounded-md border border-blue-200 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50"
           >
             Aç
@@ -246,7 +248,7 @@ function ActionSummary({
           <button
             type="button"
             onClick={onNavigateActions}
-            aria-label={`${item.label} işlemler tabında aç`}
+            aria-label={`${label} işlemler tabında aç`}
             className="inline-flex items-center gap-1 rounded-md border border-blue-200 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50"
           >
             İşlemler'de aç

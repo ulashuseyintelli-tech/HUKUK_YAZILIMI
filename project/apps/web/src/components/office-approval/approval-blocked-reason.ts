@@ -30,6 +30,16 @@ export const APPROVAL_BLOCKED_TEXT = {
     reason: 'Talep eden kendi talebini, masrafı oluşturan kendi masrafını onaylayamaz; karar için başka bir onaycı gerekir.',
     solution: 'İkinci onaycı ekleyin: ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar) başka bir avukatın kartında "Ortak Avukat" tipini ya da "Büro yönetim ve onay yetkisi (delege)" ayarını seçin, TCKN alanını doldurun ve giriş hesabını karta bağlayın. Talep bekler; onaycı eklenince karara açılır.',
   },
+  NO_APPROVER_WITH_CASE_ACCESS: {
+    title: 'Dosyayı görebilen onaycı yok',
+    reason: 'Onay yetkisi olan avukat var, ancak hiçbiri talebin bağlı olduğu dosyayı göremiyor; karar için onaycının dosyayı görmesi gerekir.',
+    solution: 'Onaycıyı dosyaya ekleyin (dosya ekranında "Dosya Ekibi") ya da ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar) onaycının kartında "Büro Geneli Görünüm İzinleri" bölümünden "Dosyalar" için büro geneli izni verin. Talep bekler; erişim verilince karara açılır.',
+  },
+  APPROVAL_CASE_NOT_FOUND: {
+    title: 'Talep karara kapalı',
+    reason: 'Talebin bağlı olduğu dosya ya da kayıt bulunamıyor; bu talep hiçbir izinle karara açılmaz.',
+    solution: 'Talep eden bu talebi geri çekmeli; işlem hâlâ gerekiyorsa ilgili dosyada yeniden başlatmalı.',
+  },
 } satisfies Record<string, ApprovalBlockedText>;
 
 /** Tanınmayan / olmayan kodda null: ekran neden uydurmaz, eski gösterimine döner. */

@@ -31,6 +31,8 @@ import { OfficeApprovalDisplayContextService } from './office-approval-display-c
 //    (executionStatus NOT_RUN kalır; deferred execution P4-5). markExecution* PUBLIC ROUTE EDİLMEZ (executor-internal).
 //  - Yetki/guard SERVİS-İÇİNDE (assertApproverEligible/self-approval/PENDING/tenant); controller truthful-actor adapter (actor=@CurrentUser, body.userId YOK SAYILIR).
 //  - READ tenant-scoped: inbox/mine tenant filtreli; detail getByIdForTenant (çapraz-tenant→404) + görünürlük (requester ∨ eligible-approver).
+//  - DOSYA KAPSAMI (Y-8; bayrak açıkken): dosyayı görmeyen kişi kutuda, ayrıntıda ve kararda var olmayan taleple AYNI 404'ü alır; talep
+//    sahibi kendi talebini görür ve geri çeker (getForDecision / getForReader / listForTenant).
 //  - Yanıt her zaman { success, data: toSummaryDto/toDetailDtoForViewer } — raw Prisma entity ASLA dönmez. AuditLog'a ham alan girmez (servis hash-only).
 //
 // /// <remarks>
@@ -104,7 +106,7 @@ export class OfficeApprovalController {
     @CurrentUser('tenantId') tenantId: string,
     @Param('id') id: string,
   ) {
-    const req = await this.service.getByIdForTenant(id, tenantId); // çapraz-tenant → 404
+    const req = await this.service.getForReader(id, tenantId, actorUserId); // çapraz-tenant ya da görülemeyen dosya → 404
     const isRequester = req.requesterUserId === actorUserId;
     const direct = isRequester ? false : req.actionCode === ActionCode.CLIENT_PAYOUT_POST
       ? await this.service.isPayoutApproverEligible(actorUserId, tenantId)
@@ -130,7 +132,7 @@ export class OfficeApprovalController {
     @Param('id') id: string,
     @Body() dto: ApproveOfficeApprovalDto,
   ) {
-    await this.service.getByIdForTenant(id, tenantId);
+    await this.service.getForDecision(id, tenantId, actorUserId);
     const r = await this.service.approve(id, actorUserId, dto.note);
     return { success: true, data: await this.presentDetail(r, {
         actorUserId,
@@ -148,7 +150,7 @@ export class OfficeApprovalController {
     @Param('id') id: string,
     @Body() dto: RejectOfficeApprovalDto,
   ) {
-    await this.service.getByIdForTenant(id, tenantId);
+    await this.service.getForDecision(id, tenantId, actorUserId);
     const r = await this.service.reject(id, actorUserId, dto.note);
     return { success: true, data: await this.presentDetail(r, {
         actorUserId,
@@ -166,7 +168,7 @@ export class OfficeApprovalController {
     @Param('id') id: string,
     @Body() dto: RequestRevisionOfficeApprovalDto,
   ) {
-    await this.service.getByIdForTenant(id, tenantId);
+    await this.service.getForDecision(id, tenantId, actorUserId);
     const r = await this.service.requestRevision(id, actorUserId, dto.note);
     return { success: true, data: await this.presentDetail(r, {
         actorUserId,
@@ -184,7 +186,7 @@ export class OfficeApprovalController {
     @Param('id') id: string,
     @Body() dto: ApproveWithChangesOfficeApprovalDto,
   ) {
-    await this.service.getByIdForTenant(id, tenantId);
+    await this.service.getForDecision(id, tenantId, actorUserId);
     const r = await this.service.approveWithChanges(id, actorUserId, dto.replacementSavedIntent, dto.note);
     return { success: true, data: await this.presentDetail(r, {
         actorUserId,
@@ -201,7 +203,7 @@ export class OfficeApprovalController {
     @CurrentUser('tenantId') tenantId: string,
     @Param('id') id: string,
   ) {
-    await this.service.getByIdForTenant(id, tenantId);
+    await this.service.getForReader(id, tenantId, actorUserId);
     const r = await this.service.cancel(id, actorUserId);
     return {
       success: true,

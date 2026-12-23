@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
-import { isUsableApproverCard } from '../../common/approval-identity';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
   DISCLOSURE_APPROVER_CANDIDATE_SELECT,
@@ -23,7 +22,7 @@ import { approvalRefusal } from './office-approval-refusal';
  * Kural: aktif + aynı tenant + linkli Lawyer + (lawyerRank IN (PARTNER, MANAGER) VEYA
  * canApproveOfficeActions=true). Staff DEĞİL (Lawyer linki yok). Predikatın kendisi saf
  * `isDisclosureApproverEligible()` içindedir — dormant approval servisiyle TEK KAYNAK, drift YOK.
- * B03-c: kartı pasif ya da başka büronun kartı olan hesap onaycı sayılmaz (`isUsableApproverCard`, öteki iki politikayla ortak).
+ * B03-c: kartı pasif ya da başka büronun kartı olan hesap onaycı sayılmaz; şart Y-14'ten beri ortak predikatın içindedir.
  */
 @Injectable()
 export class ClientFinancialDisclosureApprovalPolicy {
@@ -38,12 +37,9 @@ export class ClientFinancialDisclosureApprovalPolicy {
   ): Promise<boolean> {
     const candidate = await db.user.findUnique({
       where: { id: userId },
-      select: {
-        ...DISCLOSURE_APPROVER_CANDIDATE_SELECT,
-        lawyer: { select: { ...DISCLOSURE_APPROVER_CANDIDATE_SELECT.lawyer.select, tenantId: true, isActive: true } },
-      },
+      select: DISCLOSURE_APPROVER_CANDIDATE_SELECT,
     });
-    return isUsableApproverCard(candidate?.lawyer, tenantId) && isDisclosureApproverEligible(candidate, tenantId);
+    return isDisclosureApproverEligible(candidate, tenantId);
   }
 
   /** Değilse 403. Finansal payload veya alıcı bilgisi hata gövdesine YAZILMAZ. */

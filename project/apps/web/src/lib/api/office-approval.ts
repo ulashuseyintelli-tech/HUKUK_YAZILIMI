@@ -45,6 +45,8 @@ export interface OfficeApprovalSummary {
   canDecide?: boolean;
   viaDelegation?: true;
   canCancel?: boolean;
+  /** Talebi şu an hiç kimsenin karara bağlayamamasının neden kodu (B03-b, K-EK-03); metni `approval-blocked-reason` verir. Eski sunucuda yok. */
+  blockedReason?: string | null;
 }
 
 /**

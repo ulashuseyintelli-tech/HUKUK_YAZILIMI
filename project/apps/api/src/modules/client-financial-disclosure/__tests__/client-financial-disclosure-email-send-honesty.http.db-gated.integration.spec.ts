@@ -553,7 +553,13 @@ describeDb('F09 R03 PR-2 — e-posta metni ve gönderim dürüstlüğü (HTTP + 
         expect(r.body.delivery.providerAcceptedAt).toBeNull();
         expect(r.body.actions.canRetryPublication).toBe(false);
         expect(r.body.actions.canPublish).toBe(false);
+        expect(r.body.deliveryUnverified).toBe(true);
       });
+      // F09 Y-37: liste de aynı ayrımı taşır; rozet "Gönderim başarısız" demez.
+      await request(ctx.http.getHttpServer()).get(`/client-financial-disclosures/office/clients/${clA}`).set('x-test-user', uP1).expect(200)
+        .expect((r) => expect(r.body.items.find((item: { versionId: string }) => item.versionId === id)).toMatchObject({
+          status: 'SEND_FAILED', deliveryUnverified: true, actions: { canRetryPublication: false },
+        }));
       await post(ctx.http, id, 'retry-publication', uP1).expect(409)
         .expect((r) => expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_RECONCILIATION_REQUIRED'));
       await post(ctx.http, id, 'publish', uP1).expect(409);
