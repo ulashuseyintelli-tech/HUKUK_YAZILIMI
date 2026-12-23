@@ -18,19 +18,19 @@ export type RouteEntry = readonly [route: string, cls: RouteClass, note: string]
 /** Dosyaya bağlı okuma içeren (ya da yolunda dosya kimliği taşıyan) controller'lar: her GET ve POST rotası tek tek sınıflanır. */
 export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEntry[]>> = {
   "accounting-journal/accounting-journal-cutover-readiness.controller.ts": [
-    ["GET /accounting-journal/cutover-readiness", "ISTISNA", "owner S1 (09.11.2026): büro düzeyi mizan / geçiş hazırlığı, mevcut AdminGuard; kısmi mizan üretilmez"],
+    ["GET /accounting-journal/cutover-readiness", "ISTISNA", "owner S1 (09.11.2026): büro düzeyi mizan / geçiş hazırlığı, mevcut AdminGuard; kısmi mizan üretilmez. K-EK-09: tek dosyaya / tarafa / müvekkile daraltan süzgeç ve imza listesindeki kimlikli satırlar dosya kapsamında"],
   ],
   "accounting-journal/accounting-journal-financial-statement.controller.ts": [
     ["GET /accounting-journal/financial-statements", "KAPILI", ""],
   ],
   "accounting-journal/accounting-journal-manual-adjustment.controller.ts": [
-    ["POST /accounting-journal/entries/manual-adjustments", "YAZIM", ""],
+    ["POST /accounting-journal/entries/manual-adjustments", "KAPILI_ICERDE", "accounting-journal/accounting-journal-manual-adjustment.service.ts::createManualAdjustment"],
   ],
   "accounting-journal/accounting-journal-reversal.controller.ts": [
-    ["POST /accounting-journal/entries/:entryId/reverse", "YAZIM", ""],
+    ["POST /accounting-journal/entries/:entryId/reverse", "KAPILI_ICERDE", "accounting-journal/accounting-journal-reversal.service.ts::reverseEntry"],
   ],
   "accounting-journal/accounting-journal-trial-balance.controller.ts": [
-    ["GET /accounting-journal/trial-balance", "ISTISNA", "owner S1 (09.11.2026): büro düzeyi mizan / geçiş hazırlığı, mevcut AdminGuard; kısmi mizan üretilmez"],
+    ["GET /accounting-journal/trial-balance", "ISTISNA", "owner S1 (09.11.2026): büro düzeyi mizan / geçiş hazırlığı, mevcut AdminGuard; kısmi mizan üretilmez. K-EK-09: tek dosyaya / tarafa / müvekkile daraltan süzgeç dosya kapsamında"],
   ],
   "address-discovery/address-discovery.controller.ts": [
     ["POST /address-discovery/client-info-request", "YAZIM", ""],

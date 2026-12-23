@@ -17,7 +17,7 @@ import * as ts from "typescript";
  * Yeni bir modül kapsama alınırken MODULES listesine adı, WRITES tablosuna rotaları eklenir.
  */
 const MODULES_DIR = resolve(__dirname, "../..");
-const MODULES = ["uyap", "uyap-export", "icrabot", "document", "ocr", "payment-instruction", "tebligat", "bank"];
+const MODULES = ["uyap", "uyap-export", "icrabot", "document", "ocr", "payment-instruction", "tebligat", "bank", "accounting-journal"];
 
 type WriteClass = "KAPILI" | "KAPILI_ICERDE" | "DOSYA_DISI" | "KARANTINA";
 type Entry = readonly [route: string, cls: WriteClass, note: string];
@@ -179,6 +179,12 @@ const WRITES: Record<string, readonly Entry[]> = {
   "bank/bank-lifecycle.controller.ts": [
     ["POST /bank/settlement-evidence", "DOSYA_DISI", "değişmez doğrulama kanıtı; harekete / dosyaya bağ taşımaz, `bank.settlement.verify` yetkisi ister"],
     ["POST /bank/transactions/:id/finality", "KAPILI_ICERDE", "bank/bank-candidate-settlement-transition.service.ts::transition"],
+  ],
+  "accounting-journal/accounting-journal-manual-adjustment.controller.ts": [
+    ["POST /accounting-journal/entries/manual-adjustments", "KAPILI_ICERDE", "accounting-journal/accounting-journal-manual-adjustment.service.ts::createManualAdjustment"],
+  ],
+  "accounting-journal/accounting-journal-reversal.controller.ts": [
+    ["POST /accounting-journal/entries/:entryId/reverse", "KAPILI_ICERDE", "accounting-journal/accounting-journal-reversal.service.ts::reverseEntry"],
   ],
 };
 
