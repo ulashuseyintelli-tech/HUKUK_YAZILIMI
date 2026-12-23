@@ -19,7 +19,7 @@ import * as ts from "typescript";
 const MODULES_DIR = resolve(__dirname, "../..");
 const MODULES = [
   "uyap", "uyap-export", "icrabot", "document", "ocr", "payment-instruction", "tebligat", "bank", "accounting-journal",
-  "case-collateral", "case-instrument", "case-judgment", "case-lease",
+  "case-collateral", "case-instrument", "case-judgment", "case-lease", "claim-item", "claim-liability",
 ];
 
 type WriteClass = "KAPILI" | "KAPILI_ICERDE" | "DOSYA_DISI" | "KARANTINA";
@@ -209,6 +209,26 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /case-leases", "KAPILI", ""],
     ["PUT /case-leases/:id", "KAPILI", ""],
     ["DELETE /case-leases/:id", "KAPILI", ""],
+  ],
+  "claim-item/claim-item.controller.ts": [
+    ["POST /claim-items", "KAPILI", ""],
+    ["PUT /claim-items/:id", "KAPILI", ""],
+    ["DELETE /claim-items/:id", "KAPILI", ""],
+    ["POST /claim-items/auto-generate", "KAPILI", ""],
+    ["POST /claim-items/calculate-interest", "DOSYA_DISI", "kaldırılmış hesap: her çağrıda hata verir; DB okumaz / yazmaz"],
+    ["POST /claim-items/cek-formation/preview", "DOSYA_DISI", "gövdeden taslak çek tazminatı önizlemesi (saf işlev); DB okumaz / yazmaz"],
+    ["POST /claim-items/case/:caseId/add-interest", "KAPILI", ""],
+    ["POST /claim-items/case/:caseId/add-expense", "KAPILI", ""],
+    ["POST /claim-items/case/:caseId/add-fee", "KAPILI", ""],
+    ["POST /claim-items/case/:caseId/add-attorney-fee", "KAPILI", ""],
+    ["POST /claim-items/case/:caseId/recalculate-interest", "KAPILI", ""],
+    ["POST /claim-items/case/:caseId/generate-from-rules", "KAPILI", ""],
+    ["POST /claim-items/case/:caseId/validate", "KAPILI", ""],
+    ["POST /claim-items/calculate-check-penalty", "DOSYA_DISI", "gövdeden çek tazminatı hesabı; DB okumaz / yazmaz"],
+  ],
+  "claim-liability/claim-liability.controller.ts": [
+    ["POST /cases/:caseId/claim-liability/preview", "KAPILI", ""],
+    ["POST /cases/:caseId/claim-liability/request", "KAPILI", ""],
   ],
 };
 

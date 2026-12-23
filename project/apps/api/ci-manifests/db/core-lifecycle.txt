@@ -466,6 +466,8 @@ src/modules/case/__tests__/due-change-approval.http.db-gated.integration.spec.ts
 src/modules/case/__tests__/due-derived-outputs-canonical.http.db-gated.integration.spec.ts
 # Kalem degisikligi onayinda dosya-kalem para birimi uyumu (owner E4 karari 19.11.2026): talep aninda 400, yurutmede atomik 409 (neden + kurtarma yolu), eszamanli onay ve kilit altindaki yazar.
 src/modules/claim-item/__tests__/claim-item-approval-currency-admission.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): alacak kalemi + borclu sorumlulugu yazim uclari (12 uc) dosya gorunum kapsami ister; gorunumu kapali personel yazamaz, varlik 403 / 404 farkindan okunmaz - gercek HTTP + disposable PostgreSQL.
+src/modules/claim-item/__tests__/claim-item-case-write-scope.http.db-gated.integration.spec.ts
 # F03-B2 (OFP-02): dosyadan gorev — dosyaya bagli gorev olusturma kapsami (dosya gorunum kapsami; kapsam disi = var olmayanla ayni 400) + GET /tasks?caseId= dosya suzgeci.
 src/modules/task/__tests__/task-case-bound.http.db-gated.integration.spec.ts
 # F03-A1 (K-7): tamamlama atfi yalniz gercek geciste yazilir; COMPLETED -> COMPLETED gidis-donusu ve sistem kapanisi atfi ezmez; yeniden acma sonrasi yeni kisi.
