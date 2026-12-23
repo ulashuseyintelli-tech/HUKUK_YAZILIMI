@@ -302,9 +302,12 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     expect((await sent()).writes).toEqual([]);
   });
 
-  it('işaretli olduğu hâlde iz yazan önizleme kapalıdır: UYAP mal varlığı sorgusu işleyiciye ulaşmaz', async () => {
+  it.each([
+    ['UYAP mal varlığı sorgusu', '/uyap/debtor/assets', { debtorIdentityNo: '10000000146' }],
+    ['işlem yapılabilir mi sorusu (karar kaydı yazar)', '/policy-engine/cases/:caseId/can-perform-action', { actionCode: 'UYAP_SEND' }],
+  ])('işaretli olduğu hâlde iz yazan önizleme kapalıdır: %s işleyiciye ulaşmaz', async (_ad, path, body) => {
     await sent();
-    const response = await call('POST', '/uyap/debtor/assets', { debtorIdentityNo: '10000000146', caseId });
+    const response = await call('POST', path.replace(':caseId', caseId), path.includes(':caseId') ? body : { ...body, caseId });
     const { writes, refusals: refused } = await sent();
     expect({ status: response.status, code: response.body.code, writes, refused }).toEqual({ status: 403, code: 'F03_READ_ONLY', writes: [], refused: [] });
   });
