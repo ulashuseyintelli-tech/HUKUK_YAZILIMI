@@ -312,6 +312,8 @@ export async function seedTm47dHappyPathFixture(
       paidTotal: new Prisma.Decimal(0),
       currency: CURRENCY,
       status: 'SENT',
+      // F07 K8: mahsup yalnız dağıtım onayı verilmiş masrafa uygulanır.
+      expenseApprovalStatus: 'APPROVED',
       sentAt: expenseCreatedAt,
       createdAt: expenseCreatedAt,
       createdById: ids.actorUserId,

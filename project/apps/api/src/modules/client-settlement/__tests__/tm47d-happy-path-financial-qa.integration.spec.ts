@@ -136,8 +136,6 @@ describeDb('TM47D-6 happy path financial QA', () => {
 
   beforeEach(async () => {
     fixture = await seedTm47dHappyPathFixture(prisma, { seedKey: SEED_KEY });
-    // F07 R03 K8: mahsup yalniz dagitim onayi verilmis masrafa uygulanir; ortak tohum talebi onaysiz yazar.
-    await prisma.expenseRequest.update({ where: { id: fixture.expenseRequestId }, data: { expenseApprovalStatus: 'APPROVED' } });
   });
 
   afterEach(async () => {
