@@ -2,6 +2,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { describeDb } from '../../../../test/describe-db';
+import { provenApprovalPersonKey } from '../../../common/approval-identity';
 import { AuditService } from '../../audit/audit.service';
 import { ClientStatementService } from '../../client-statement/client-statement.service';
 import { ClientOffsetService } from '../client-offset.service';
@@ -144,6 +145,17 @@ describeDb('TM47D-6 happy path financial QA', () => {
 
   afterAll(async () => {
     await prisma.$disconnect();
+  });
+
+  it('tohumlanan iki hesabın kişi kimliği kanıtlıdır ve birbirinden farklıdır (onay kararı verebilen yetkili)', async () => {
+    const users = await prisma.user.findMany({
+      where: { tenantId: fixture.tenantId },
+      orderBy: { role: 'asc' },
+      select: { tenantId: true, lawyer: { select: { tenantId: true, tckn: true } }, staffMember: { select: { tenantId: true, tckn: true } } },
+    });
+    const keys = users.map((user) => provenApprovalPersonKey(user, fixture.tenantId));
+    expect(keys).toEqual([expect.stringMatching(/^\d{11}$/), expect.stringMatching(/^\d{11}$/)]);
+    expect(new Set(keys).size).toBe(2);
   });
 
   it('seed -> preview -> apply -> statement -> reverse -> supersede -> audit zincirini finansal invariantlarla dogrular', async () => {

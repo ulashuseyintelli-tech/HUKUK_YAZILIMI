@@ -175,6 +175,8 @@ export async function seedTm47dHappyPathFixture(
         name: 'TM47D',
         surname: 'Admin',
         email: `${key}+admin@example.test`,
+        // Denetim hanesi doğru, üretilmiş (gerçek kişi olmayan) kimlik: kişi kimliği kanıtsız hesap onay kararı veremez (B03-b).
+        tckn: '10000047158',
         lawyerRank: 'PARTNER',
         role: 'PARTNER',
       },
@@ -185,6 +187,7 @@ export async function seedTm47dHappyPathFixture(
         name: 'TM47D',
         surname: 'Plain',
         email: `${key}+plain@example.test`,
+        tckn: '10000047226',
         lawyerRank: 'LAWYER',
         role: 'EMPLOYEE',
       },
