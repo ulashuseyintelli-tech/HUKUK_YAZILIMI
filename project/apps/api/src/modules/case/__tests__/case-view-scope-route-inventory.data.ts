@@ -768,6 +768,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /portal/financial-disclosures/:id", "ISTISNA", "owner T3 (09.11.2026): portal bu teslimin dışında, açık sınır"],
     ["GET /portal/poas", "ISTISNA", "owner T3 (09.11.2026): portal bu teslimin dışında, açık sınır"],
     ["POST /portal/change-password", "YAZIM", ""],
+    ["POST /portal/logout", "YAZIM", ""],
     ["POST /portal/admin/create-user", "YAZIM", ""],
     ["POST /portal/admin/disable-user", "YAZIM", ""],
     ["GET /portal/notifications", "ISTISNA", "owner T3 (09.11.2026): portal bu teslimin dışında, açık sınır"],

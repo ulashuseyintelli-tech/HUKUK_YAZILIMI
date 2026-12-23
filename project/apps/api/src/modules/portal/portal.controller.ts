@@ -213,6 +213,16 @@ export class PortalController {
     return this.portalService.changePassword(req.portalUser.sub, body.oldPassword, body.newPassword);
   }
 
+  /**
+   * Çıkış — oturumu sunucuda da kapatır (F09 K19). Hesap yalnız doğrulanmış oturumdan gelir; gövde okunmaz.
+   * POST /api/portal/logout
+   */
+  @Post("logout")
+  @UseGuards(PortalAuthGuard)
+  async logout(@Request() req: any) {
+    return this.portalService.logout(req.portalUser);
+  }
+
   // ==================== ADMIN ENDPOINTS (Büro Kullanıcısı) ====================
 
   /**

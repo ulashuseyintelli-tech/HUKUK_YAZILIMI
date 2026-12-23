@@ -23,6 +23,7 @@ import { generateRawInviteToken, hashInviteToken } from "../auth/invite/user-inv
 import * as bcrypt from "bcrypt";
 import { toCuratedAssetQuery } from "./asset-query-projection";
 import { assertPortalClientHasCase, isPortalRowVisible, portalRowScope, readPortalOfficeAccess, requirePortalOfficeAccess } from "./portal-office-scope";
+import { clearPasswordChangeAttempts, takePasswordChangeAttempt } from "./portal-password-change-limit";
 import { ACTIVE_TENANT_LIFECYCLE, isLoginableLifecycle } from "../tenant/tenant-lifecycle";
 
 /**
@@ -828,10 +829,12 @@ export class PortalService {
       throw new NotFoundException("Kullanıcı bulunamadı");
     }
 
+    takePasswordChangeAttempt(portalUserId); // F09 K19: karşılaştırmadan ÖNCE sayılır; sınır dolduysa 429
     const isValid = await bcrypt.compare(oldPassword, portalUser.passwordHash);
     if (!isValid) {
       throw new UnauthorizedException("Mevcut şifre yanlış");
     }
+    clearPasswordChangeAttempts(portalUserId);
 
     const passwordHash = await bcrypt.hash(newPassword, 10);
 
@@ -849,6 +852,29 @@ export class PortalService {
       entityId: portalUserId,
     });
 
+    return { success: true };
+  }
+
+  /**
+   * F09 K19 — çıkışta oturum sunucuda da kapanır: sürüm artar, önceki belirteçler sonraki istekte 401 alır.
+   *
+   * Sürüm hesap başınadır (oturum başına kayıt tutulmaz), bu yüzden çıkış hesabın BÜTÜN cihazlardaki oturumlarını kapatır.
+   * Artış, çıkışı isteyen oturumun sürümüne koşulludur: eşzamanlı ikinci istek ya da geciken bir çıkış, sonradan açılmış
+   * oturumu düşürmez ve ikinci iz yazmaz.
+   */
+  async logout(session: { id: string; tenantId: string; tokenVersion: number }) {
+    const closed = await this.prisma.clientPortalUser.updateMany({
+      where: { id: session.id, tokenVersion: session.tokenVersion },
+      data: { tokenVersion: { increment: 1 } },
+    });
+    if (closed.count > 0) {
+      await this.audit.log({
+        tenantId: session.tenantId,
+        action: "PORTAL_LOGOUT",
+        entityType: "CLIENT_PORTAL_USER",
+        entityId: session.id,
+      });
+    }
     return { success: true };
   }
 
