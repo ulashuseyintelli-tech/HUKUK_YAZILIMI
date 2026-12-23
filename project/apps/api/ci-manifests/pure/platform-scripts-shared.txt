@@ -231,6 +231,8 @@ src/common/f03-read-guard-wiring.spec.ts
 # K-EK-12: kisitli profilde varsayilan ret (belgeli izin matrisi <-> gercek rotalar; HTTP sirasi).
 src/common/f03-write-matrix.spec.ts
 src/common/f03-write-matrix.http.spec.ts
+# Y-10: kisitli profilde veritabani rolunun reddi (42501) 500 degil acik 403 F03_ROLE_DENIED.
+src/common/f03-role-refusal.spec.ts
 src/modules/case-debtor-lifecycle-guard/case-debtor-lifecycle-guard-required-ci-coverage.static.spec.ts
 src/modules/case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service.spec.ts
 src/modules/case-debtor-lifecycle-guard/manual-case-debtor-mutation-lifecycle-guard.spec.ts
