@@ -144,14 +144,17 @@ describe('F08 PR-8 — üretilen takip talebi çıktısı', () => {
 });
 
 /**
- * FINAL-R01 B15-6a — "Vergi Dairesi" değeri PDF ve Word'de AYNI kaynaktan: kayıtlı vergi dairesi, boşsa ilçe.
+ * FINAL-R01 B15-6a — "Vergi Dairesi" değeri PDF ve Word'de AYNI kaynaktan: kayıtlı vergi dairesi.
  *
  * Kusur: PDF üreticisi `taxOffice` alanını hiç okumuyor, doğrudan ilçeyi basıyordu; Word ise
- * `taxOffice`, boşsa ilçe okuyordu → aynı veriden iki farklı satır. Vergi dairesi BOŞKEN bugünkü yedek
- * (ilçe; o da yoksa "...") AYNEN kalır: yedeğin kaldırılması B15-6b owner kararıdır, bu testler onu
- * bugünkü hâliyle sabitler. Vergi dairesi adı belgenin başka yerinde geçmeyecek biçimde seçilmiştir.
+ * `taxOffice`, boşsa ilçe okuyordu → aynı veriden iki farklı satır.
+ *
+ * FINAL-R03 F08 EK-4 (A): ilçe yedeği KALDIRILDI. Vergi dairesi boşsa satırda yalnız vergi numarası yazılır; ilçe
+ * (ve eski "..." yer tutucusu) vergi dairesi yerinde basılmaz, ilçe yalnız adres satırında bir kez kalır. Kabul ölçütü:
+ * "Vergi dairesi dolu tüzel kişide iki çıktı biçimi aynı adı basar; boşken satırda ilçe geçmez; ilçe adres satırında
+ * tam bir kez geçer; gerçek kişi satırı değişmez." Vergi dairesi adı belgenin başka yerinde geçmeyecek biçimde seçilmiştir.
  */
-describe('FINAL-R01 B15-6a — takip talebi: kayıtlı vergi dairesi (PDF = Word)', () => {
+describe('F08 EK-4 / B15-6a — takip talebi: vergi dairesi satırı (PDF = Word)', () => {
   const VKN = '1234567890';
   const CREDITOR_TAX_OFFICE = 'Sentetikvergi';
   const DEBTOR_TAX_OFFICE = 'Borçluvergi';
@@ -196,26 +199,32 @@ describe('FINAL-R01 B15-6a — takip talebi: kayıtlı vergi dairesi (PDF = Word
     }
   });
 
-  it('karşı örnek — vergi dairesi BOŞ tüzel kişi: bugünkü yedek (ilçe) PDF ve Word\'de aynen basılır', async () => {
-    const { pdf, word } = await outputs(companyData({}));
-    const creditorLine = `(Vergi Dairesi: ${DISTRICT} Vergi Numarası: ${VKN})`;
-    const debtorLine = `(Vergi Dairesi: ${DEBTOR_DISTRICT} Vergi No: ${VKN})`;
+  it.each([
+    ['ilçe kayıtlı', undefined, { creditor: DISTRICT, debtor: DEBTOR_DISTRICT }],
+    ['vergi dairesi yalnız boşluk', '   ', { creditor: DISTRICT, debtor: DEBTOR_DISTRICT }],
+    ['ilçe de boş', undefined, {}],
+  ])('vergi dairesi BOŞ tüzel kişi (%s): satırda yalnız vergi numarası yazılır; ilçe ve yer tutucu basılmaz', async (_label, blank, districts) => {
+    const { pdf, word } = await outputs(companyData({ creditor: blank, debtor: blank }, districts));
+    const creditorLine = `Sentetik Ticaret A.Ş. (Vergi Numarası: ${VKN})`;
+    const debtorLine = `Sentetik Borçlu Ltd. (Vergi No: ${VKN})`;
 
     expect(word).toContain(creditorLine);
     expect(word).toContain(debtorLine);
     expect(pdf).toContain(compact(creditorLine));
     expect(pdf).toContain(compact(debtorLine));
+    for (const text of [pdf, word]) {
+      expect(text).not.toContain('Vergi Dairesi');
+      expect(text).not.toContain(compact('Vergi Dairesi'));
+      expect(count(text, DISTRICT)).toBe(1); // alacaklı: yalnız adres satırında
+      expect(count(text, DEBTOR_DISTRICT)).toBe(districts.debtor ? 1 : 0); // borçlu: yalnız adres satırında
+    }
   });
 
-  it('karşı örnek — vergi dairesi de ilçe de BOŞ: "..." yer tutucusu aynen kalır', async () => {
-    const { pdf, word } = await outputs(companyData({}, {}));
-    const creditorLine = `(Vergi Dairesi: ... Vergi Numarası: ${VKN})`;
-    const debtorLine = `(Vergi Dairesi: ... Vergi No: ${VKN})`;
-
-    expect(word).toContain(creditorLine);
-    expect(word).toContain(debtorLine);
-    expect(pdf).toContain(compact(creditorLine));
-    expect(pdf).toContain(compact(debtorLine));
+  it('tüzel kişi borçlunun sokak metni ilçeyi zaten taşıyorsa ilçe adres satırında yine bir kez geçer', async () => {
+    const caseData = companyData({});
+    caseData.debtors[0].address = `Borçlu Sok. No:3, ${DEBTOR_DISTRICT}/Borçluil`;
+    const { pdf, word } = await outputs(caseData);
+    for (const text of [pdf, word]) expect(count(text, DEBTOR_DISTRICT)).toBe(1);
   });
 
   it('gerçek kişi (vergi numarası yok): satır değişmez — kimlik numarası basılır, "Vergi Dairesi" hiç geçmez', async () => {
