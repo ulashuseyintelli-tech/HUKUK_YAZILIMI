@@ -26,13 +26,15 @@ import { CaseStatusModule } from "../case-status.module";
  *     Dosya, statü geçmişi ve karar kaydı değişmez; ret denetime yazılır;
  *  2. kural, onaylanmış statü talebinin yürütücüsü ve eski `Case.status` alanı (`PUT /cases/:id`) için de geçerlidir;
  *  3. talep sonuçlanınca (onay, ret, revizyon, geri çekme) statü yeniden değişir; onaylanan kapanış kendi yolundan uygulanır;
- *  4. talebi açan ile statüyü değiştiren aynı dosya satırında sıralanır: yarışta da bekleyen onay aşılmaz.
+ *  4. talebi açan ile statüyü değiştiren aynı dosya satırında sıralanır: yarışta da bekleyen onay aşılmaz;
+ *  5. onaylanan kapanış, ondan önce onaylanmış statü talebiyle geri açılmaz (ilk yürütme, yeniden deneme, yarış).
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("Financial close status lock requires TEST_DATABASE_URL in CI.");
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 
 const LOCKED = "CASE_STATUS_LOCKED_BY_PENDING_FINANCIAL_CLOSE";
+const SUPERSEDED = "CASE_STATUS_APPROVAL_OLDER_THAN_FINANCIAL_CLOSE";
 const lockedMessage = (label: string, day: string) =>
   `Bu dosya "${label}" statüsüyle mali kapanış onayı bekliyor (talep tarihi ${day}). Onay sonuçlanana kadar dosyanın statüsü değiştirilemez. ` +
   "Onay yetkilisi talebi Onay Kutusu'nda onaylayabilir ya da reddedebilir; talebi açan kişi Onay Kutusu'nun Taleplerim sekmesinden geri çekebilir. " +
@@ -230,6 +232,47 @@ describeDb("K-EK-04 — bekleyen mali kapanış onayı statüyü kilitler (gerç
     expect(await state(caseId)).toMatchObject({ caseStatus: "SULH", history: [{ fromStatus: "DERDEST", toStatus: "SULH", changedById: partner, approvalRequestId: changeRequestId }] });
   });
 
+  /** Statü talebi açılır ve onaylanır; henüz yürütülmez (zamanlayıcının işi). */
+  const approvedChange = async (caseId: string, status: string) => {
+    process.env.OFFICE_APPROVAL_CHANGE_STATUS_GATE = "enforce";
+    const asked = await change(w.u.link, caseId, status, REASON);
+    approvalGate.off();
+    const requestId = asked.body.approval?.requestId as string;
+    expect((await decide(partner, requestId, "approve")).status).toBe(201);
+    return requestId;
+  };
+
+  it.each([
+    ["kapanış beklerken reddedilen talebin yeniden denemesi", true],
+    ["kapanıştan önce onaylanmış, henüz yürütülmemiş talep", false],
+  ])("onaylanan kapanış eski onayla geri açılmaz: %s", async (_label, triedWhilePending) => {
+    const caseId = await mkCase();
+    const executor = app.get(OfficeApprovalExecutorService, { strict: false });
+    const changeRequestId = await approvedChange(caseId, "ISLEMDE");
+    const closeRequestId = await requestClose(caseId);
+    if (triedWhilePending) expect((await executor.execute(changeRequestId, w.tA, w.u.admin)).executionStatus).toBe("FAILED");
+    expect((await decide(partner, closeRequestId, "approve")).status).toBe(201);
+    const closed = await state(caseId);
+    expect(closed).toMatchObject({ caseStatus: "HITAM", isAutomationEnabled: false, history: [{ fromStatus: "DERDEST", toStatus: "HITAM" }] });
+
+    const late = triedWhilePending
+      ? await executor.executeRetry(changeRequestId, w.tA, w.u.admin, 3)
+      : await executor.execute(changeRequestId, w.tA, w.u.admin);
+    expect(late.executionStatus).toBe("FAILED");
+    expect(await state(caseId)).toEqual(closed);
+    expect(await db.auditLog.findMany({ where: { tenantId: w.tA, entityType: "CASE", entityId: caseId, reasonCode: SUPERSEDED } })).toEqual([
+      expect.objectContaining({
+        action: "CASE_STATUS_CHANGE_REFUSED", userId: partner, decisionResult: "DENY",
+        metadata: { approvalRequestId: closeRequestId, refusedStatus: "ISLEMDE" },
+      }),
+    ]);
+
+    // Karşı örnek: kapanıştan SONRA onaylanan talep dosyayı bugünkü gibi değiştirir.
+    const reopenId = await approvedChange(caseId, "DERKENAR");
+    expect((await executor.execute(reopenId, w.tA, w.u.admin)).executionStatus).toBe("SUCCEEDED");
+    expect((await state(caseId)).caseStatus).toBe("DERKENAR");
+  });
+
   it("genel dosya güncellemesinin eski durum alanı da kilitlidir; durumu değiştirmeyen güncelleme sürer", async () => {
     const caseId = await mkCase();
     const requestId = await requestClose(caseId);
@@ -288,20 +331,20 @@ describeDb("K-EK-04 — bekleyen mali kapanış onayı statüyü kilitler (gerç
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
     };
-    /** İki isteği verilen sırayla dosya kilidine sokar, sonra kilidi bırakır. */
-    const inOrder = async (caseId: string, first: () => request.Test, second: () => request.Test) => {
+    /** İki işlemi verilen sırayla dosya kilidine sokar, sonra kilidi bırakır. */
+    const inOrder = async <A, B>(caseId: string, first: () => PromiseLike<A>, second: () => PromiseLike<B>): Promise<[A, B]> => {
       const lock = await holdCase(caseId);
-      const started: Array<Promise<request.Response>> = [];
+      const started: Array<Promise<unknown>> = [];
       try {
-        started.push(first().then((res) => res));
+        started.push(Promise.resolve(first().then((res) => res)));
         await waitForCaseWaiters(1);
-        started.push(second().then((res) => res));
+        started.push(Promise.resolve(second().then((res) => res)));
         await waitForCaseWaiters(2);
       } finally {
         await lock.free();
         await Promise.allSettled(started);
       }
-      return Promise.all(started);
+      return Promise.all(started) as Promise<[A, B]>;
     };
 
     it.each([
@@ -380,6 +423,20 @@ describeDb("K-EK-04 — bekleyen mali kapanış onayı statüyü kilitler (gerç
         expect(results.map((res) => res.status)).toEqual([201, 201]);
         expect((await state(caseId)).history).toEqual([{ fromStatus: "DERDEST", toStatus: "HITAM", changedById: partner, approvalRequestId: requestId }]);
       }
+    });
+
+    it.each([true, false])("eski onaylı statü talebi ile kapanış onayı yarışınca dosya kapalı kalır (kilide önce onay girer: %s)", async (approvalFirst) => {
+      const caseId = await mkCase();
+      const changeRequestId = await approvedChange(caseId, "ISLEMDE");
+      const closeRequestId = await requestClose(caseId);
+      const approve = () => decide(partner, closeRequestId, "approve").then((res) => res.status);
+      const execute = () =>
+        app.get(OfficeApprovalExecutorService, { strict: false }).execute(changeRequestId, w.tA, w.u.admin).then((row) => row.executionStatus);
+      const results = approvalFirst ? await inOrder(caseId, approve, execute) : (await inOrder(caseId, execute, approve)).reverse();
+      expect(results).toEqual([201, "FAILED"]);
+      expect(await state(caseId)).toMatchObject({
+        caseStatus: "HITAM", history: [{ fromStatus: "DERDEST", toStatus: "HITAM", changedById: partner, approvalRequestId: closeRequestId }],
+      });
     });
 
     it("bayat okumayla aynı eski durumu gönderen güncelleme eşzamanlı durum değişikliğini geri almaz", async () => {

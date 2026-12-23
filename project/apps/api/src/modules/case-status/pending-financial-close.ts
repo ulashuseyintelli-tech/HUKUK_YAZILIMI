@@ -15,6 +15,8 @@ import {
  * Bekleyen `FINANCIAL_CASE_CLOSE` talebi olan dosyanın statüsü, talep sonuçlanana kadar (onay, ret, revizyon, geri çekme)
  * yalnız o talebin onayıyla değişir. Onayın kendisi (`approveFinancialCaseClose`) bu denetimden geçmez.
  *
+ * Onaylanan kapanış da, ondan ÖNCE onaylanmış bir statü talebiyle geri açılmaz (`assertApprovalNotOlderThanFinancialClose`).
+ *
  * Yarış: talebi açan da statüyü değiştiren de önce dosya satırını kilitler (`lockCaseStatus`), denetim kilit ALTINDA yapılır.
  * Böylece biri ötekinin yazdığını görmeden ilerleyemez.
  *
@@ -27,6 +29,7 @@ import {
  * </remarks>
  */
 export const CASE_STATUS_LOCKED_BY_PENDING_FINANCIAL_CLOSE = 'CASE_STATUS_LOCKED_BY_PENDING_FINANCIAL_CLOSE';
+export const CASE_STATUS_APPROVAL_OLDER_THAN_FINANCIAL_CLOSE = 'CASE_STATUS_APPROVAL_OLDER_THAN_FINANCIAL_CLOSE';
 
 const CLOSE_STATUS_LABELS: Readonly<Record<string, string>> = {
   HITAM: 'Hitam',
@@ -38,19 +41,10 @@ const CLOSE_STATUS_LABELS: Readonly<Record<string, string>> = {
   TEMLIK: 'Temlik',
 };
 
-export class PendingFinancialCloseException extends ConflictException {
-  constructor(readonly approvalRequestId: string, closeStatus: string | undefined, requestedAt: Date) {
-    const label = closeStatus && CLOSE_STATUS_LABELS[closeStatus];
-    const day = turkeyCalendarDate(requestedAt).split('-').reverse().join('.');
-    super({
-      code: CASE_STATUS_LOCKED_BY_PENDING_FINANCIAL_CLOSE,
-      message:
-        `Bu dosya ${label ? `"${label}" statüsüyle ` : ''}mali kapanış onayı bekliyor (talep tarihi ${day}). ` +
-        'Onay sonuçlanana kadar dosyanın statüsü değiştirilemez. ' +
-        "Onay yetkilisi talebi Onay Kutusu'nda onaylayabilir ya da reddedebilir; talebi açan kişi Onay Kutusu'nun Taleplerim sekmesinden geri çekebilir. " +
-        'Talep sonuçlandıktan sonra değişikliği yeniden yapın.',
-      approvalRequestId,
-    });
+/** Mali kapanış onayına takılan statü değişikliği (409). `approvalRequestId` kapanış talebidir; `refusal` ret kaydının açıklaması. */
+export class FinancialCloseStatusRefusal extends ConflictException {
+  constructor(readonly code: string, readonly approvalRequestId: string, message: string, readonly refusal: string) {
+    super({ code, message, approvalRequestId });
   }
 }
 
@@ -67,8 +61,49 @@ export async function assertNoPendingFinancialClose(db: Prisma.TransactionClient
     select: { id: true, savedIntent: true, createdAt: true },
   });
   if (!pending) return;
-  const intent = pending.savedIntent as Partial<FinancialCaseCloseSavedIntent> | null;
-  throw new PendingFinancialCloseException(pending.id, intent?.status, pending.createdAt);
+  const label = CLOSE_STATUS_LABELS[(pending.savedIntent as Partial<FinancialCaseCloseSavedIntent> | null)?.status ?? ''];
+  const day = turkeyCalendarDate(pending.createdAt).split('-').reverse().join('.');
+  throw new FinancialCloseStatusRefusal(
+    CASE_STATUS_LOCKED_BY_PENDING_FINANCIAL_CLOSE,
+    pending.id,
+    `Bu dosya ${label ? `"${label}" statüsüyle ` : ''}mali kapanış onayı bekliyor (talep tarihi ${day}). ` +
+      'Onay sonuçlanana kadar dosyanın statüsü değiştirilemez. ' +
+      "Onay yetkilisi talebi Onay Kutusu'nda onaylayabilir ya da reddedebilir; talebi açan kişi Onay Kutusu'nun Taleplerim sekmesinden geri çekebilir. " +
+      'Talep sonuçlandıktan sonra değişikliği yeniden yapın.',
+    'Statü değişikliği reddedildi: dosya mali kapanış onayı bekliyor',
+  );
+}
+
+/**
+ * Onaylı statü talebini zamanlayıcı sonradan yürütür; bekleyen kapanış yüzünden reddedileni de yeniden dener. Kapanış bu arada
+ * onaylandıysa son karar kapanıştır: ondan önce onaylanmış talep kapanmış dosyayı geri açamaz. Kapanıştan sonra onaylanan talep
+ * etkilenmez. Dosya kilidi altında çağrılır (karar anı okunamazsa kısıtlayıcı davranır).
+ */
+export async function assertApprovalNotOlderThanFinancialClose(
+  db: Prisma.TransactionClient,
+  tenantId: string,
+  caseId: string,
+  approvalRequestId: string,
+): Promise<void> {
+  const change = await db.officeApprovalRequest.findFirst({ where: { id: approvalRequestId, tenantId }, select: { decidedAt: true } });
+  const close = await db.officeApprovalRequest.findFirst({
+    where: {
+      tenantId,
+      actionCode: FINANCIAL_CASE_CLOSE_ACTION_CODE,
+      targetType: FINANCIAL_CASE_CLOSE_TARGET_TYPE,
+      targetRef: caseId,
+      status: 'APPROVED',
+      decidedAt: { gt: change?.decidedAt ?? new Date(0) },
+    },
+    select: { id: true },
+  });
+  if (!close) return;
+  throw new FinancialCloseStatusRefusal(
+    CASE_STATUS_APPROVAL_OLDER_THAN_FINANCIAL_CLOSE,
+    close.id,
+    'Dosya, bu statü talebinin onayından sonra mali kapanış onayıyla kapandı; eski onay uygulanmaz. Statü yine de değişecekse yeni talep açın.',
+    'Onaylı statü talebi uygulanmadı: dosya bu onaydan sonra mali kapanış onayıyla kapandı',
+  );
 }
 
 /** Dosya satırını işlem sonuna kadar kilitler ve kilit altındaki GÜNCEL statüyü döner (alt kayıtların bağları engellenmez). */
@@ -84,7 +119,7 @@ export async function lockCaseStatus(
   return row;
 }
 
-/** Bekleyen kapanış reddini denetime yazar (geri alınan işlemin DIŞINDA) ve hatayı olduğu gibi iletir. Gerekçe metni yazılmaz. */
+/** Mali kapanış reddini denetime yazar (geri alınan işlemin DIŞINDA) ve hatayı olduğu gibi iletir. Gerekçe metni yazılmaz. */
 export async function auditPendingFinancialCloseRefusal<T>(
   audit: AuditService | undefined,
   attempt: { tenantId: string; caseId: string; actorUserId: string; refusedStatus: string },
@@ -93,16 +128,16 @@ export async function auditPendingFinancialCloseRefusal<T>(
   try {
     return await run();
   } catch (error) {
-    if (error instanceof PendingFinancialCloseException) {
+    if (error instanceof FinancialCloseStatusRefusal) {
       await audit?.log({
         tenantId: attempt.tenantId,
         action: 'CASE_STATUS_CHANGE_REFUSED',
         entityType: 'CASE',
         entityId: attempt.caseId,
         userId: attempt.actorUserId,
-        description: 'Statü değişikliği reddedildi: dosya mali kapanış onayı bekliyor',
+        description: error.refusal,
         decisionResult: 'DENY',
-        reasonCode: CASE_STATUS_LOCKED_BY_PENDING_FINANCIAL_CLOSE,
+        reasonCode: error.code,
         metadata: { approvalRequestId: error.approvalRequestId, refusedStatus: attempt.refusedStatus },
       });
     }

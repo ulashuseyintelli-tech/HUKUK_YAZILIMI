@@ -2,7 +2,12 @@ import { Injectable, Logger, NotFoundException, BadRequestException, Optional } 
 import { PrismaService } from '../../prisma/prisma.service';
 import { LegalCaseStatus, type Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
-import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from './pending-financial-close';
+import {
+  assertApprovalNotOlderThanFinancialClose,
+  assertNoPendingFinancialClose,
+  auditPendingFinancialCloseRefusal,
+  lockCaseStatus,
+} from './pending-financial-close';
 
 // Statü -> Otomasyon davranışı mapping (B.15)
 const STATUS_AUTOMATION_CONFIG: Record<LegalCaseStatus, 'ON' | 'OFF' | 'CONDITIONAL'> = {
@@ -190,7 +195,8 @@ export class CaseStatusService {
   /// - CaseStatusController.changeStatus() → POST /case-status/:caseId/change
   /// - OfficeApprovalExecutorService.applyValidatedIntent() → onaylanmış CHANGE_STATUS talebi
   /// P2b-2c-1 hardening: tenant-scoped lookup (cross-tenant/missing → NotFound 404) + truthful actorUserId = changedById.
-  /// K-EK-04: bekleyen mali kapanış onayı varken 409; denetim dosya kilidi altında yapılır.
+  /// K-EK-04: bekleyen mali kapanış onayı varken 409; onaylı talep, ondan sonra onaylanan kapanışı geri açamaz. Denetim dosya
+  /// kilidi altında yapılır.
   /// </remarks>
   // Statü değiştir (B.17)
   async changeStatus(
@@ -206,6 +212,7 @@ export class CaseStatusService {
       applyCaseStatusChange(this.prisma, tenantId, caseId, newStatus, actorUserId, reason, approvalBinding, async (tx) => {
         const current = await lockCaseStatus(tx, tenantId, caseId);
         await assertNoPendingFinancialClose(tx, tenantId, caseId);
+        if (approvalBinding) await assertApprovalNotOlderThanFinancialClose(tx, tenantId, caseId, approvalBinding.approvalRequestId);
         return current;
       }),
     );
