@@ -623,6 +623,12 @@ describeDb('F09 K1 / K2 — gönderimi gerekçeyle kapatma (HTTP + gerçek PG)',
       await post(ctx.http, id, 'close-send', uP1, { reason: CLOSE_REASON, expectedStatus: 'SEND_FAILED', deliveryEvidence: 'REJECTED' }).expect(400);
       // Ekranın gördüğü durum kayıtla tutmuyor.
       await closeSend(ctx.http, id, uP1, 'SEND_PENDING').expect(409).expect((r) => expect(r.body.code).toBe(CONCURRENT));
+      // Sunucu savunması HTTP doğrulamasından bağımsızdır: servis de gerekçesiz / aşırı uzun gerekçeyi reddeder.
+      for (const reason of ['', '   ', 'g'.repeat(501), undefined as unknown as string]) {
+        await expect(ctx.module.get(ClientFinancialDisclosurePublicationService).closeClaimedSend({
+          tenantId: tA, disclosureVersionId: id, actorUserId: uP1, reason, expectedStatus: 'SEND_FAILED',
+        })).rejects.toMatchObject({ code: 'DISCLOSURE_PUBLICATION_SEND_CLOSE_NOT_ALLOWED' });
+      }
       expect(await persisted(id)).toEqual(before);
       expect(await auditCount()).toBe(audits);
       // 500 karakter kabul edilir.

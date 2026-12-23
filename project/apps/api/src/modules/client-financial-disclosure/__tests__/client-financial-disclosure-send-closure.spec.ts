@@ -38,6 +38,8 @@ describe('F09 K1 / K2 — gönderim kapatma kuralı', () => {
     ['ret kaydı satırdaki hata koduyla tutmuyor', { sendFailureCode: 'BASKA_KOD' }, [rejected], 'UNKNOWN'],
     ['ret kaydı başka bir denemeye ait', { sendRequestedAt: acceptedAt }, [rejected], 'UNKNOWN'],
     ['denemelerden biri belirsiz', {}, [uncertain, rejected], 'UNKNOWN'],
+    ['önceki denemesi belirsiz, sonuncusu reddedilmiş gönderim', {}, [outcome('SEND_FAILED', { deliveryOutcome: 'INDETERMINATE', failureCode: 'ETIMEDOUT', sendRequestedAt: '2026-11-30T09:00:00.000Z' }), rejected], 'UNKNOWN'],
+    ['serbest bırakılmış ama denemelerinden biri belirsiz gönderim', { status: 'SEND_PENDING', sendRequestedAt: null, sendFailureCode: null }, [uncertain, rejected], 'UNKNOWN'],
     ['sonuç kaydı içeriksiz', {}, [outcome('SEND_FAILED', null)], 'UNKNOWN'],
     ['sonuç kaydı olmayan eski kayıt', { sendRequestedAt: null }, [], 'UNKNOWN'],
     ['yanıt vermeden kesilmiş gönderim', { status: 'SEND_PENDING', sendFailureCode: null }, [], 'UNKNOWN'],
