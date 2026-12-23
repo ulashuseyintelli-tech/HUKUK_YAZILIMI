@@ -228,6 +228,9 @@ src/modules/case-balance/__tests__/case-balance-tenant-isolation.spec.ts
 src/modules/case-balance/__tests__/f03-balance-read.spec.ts
 # FINAL-R01 K-1/K-2/K-3: kisitli profilde salt okunur iliskilere yazan uclarin koruma bagi (metadata + gercek koruma).
 src/common/f03-read-guard-wiring.spec.ts
+# K-EK-12: kisitli profilde varsayilan ret (belgeli izin matrisi <-> gercek rotalar; HTTP sirasi).
+src/common/f03-write-matrix.spec.ts
+src/common/f03-write-matrix.http.spec.ts
 src/modules/case-debtor-lifecycle-guard/case-debtor-lifecycle-guard-required-ci-coverage.static.spec.ts
 src/modules/case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service.spec.ts
 src/modules/case-debtor-lifecycle-guard/manual-case-debtor-mutation-lifecycle-guard.spec.ts
