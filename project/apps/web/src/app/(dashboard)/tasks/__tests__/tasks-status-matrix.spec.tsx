@@ -83,6 +83,15 @@ afterEach(async () => {
 });
 
 describe('tasks#handleStatusChange', () => {
+  it('Y-15: tamamlama düğmesinin adı görevin başlığını taşır; tamamlanmış görevde yeniden açma yazar', async () => {
+    primeReads({ '/tasks': { data: { data: [TASK, { ...TASK, id: 't2', title: 'Harç makbuzu', status: 'COMPLETED' }] } } });
+    mocked.put.mockResolvedValue({ data: {} });
+    await renderTasks();
+    expect(screen.getByRole('button', { name: 'Harç makbuzu görevini yeniden aç' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Tebligat kontrolu görevini tamamla' }));
+    await waitFor(() => expect(mocked.put).toHaveBeenCalledWith('/tasks/t1', { status: 'COMPLETED' }));
+  });
+
   it('success → PUT /tasks/:id dogru payload + canonical reload', async () => {
     mocked.put.mockResolvedValueOnce({ data: {} });
     await renderTasks();

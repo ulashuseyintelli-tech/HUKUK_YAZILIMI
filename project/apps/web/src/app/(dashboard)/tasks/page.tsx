@@ -991,6 +991,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
               <button
                 onClick={() => handleStatusChange(task, task.status === "COMPLETED" ? "PENDING" : "COMPLETED")}
                 disabled={task.status === "CANCELLED" || awaiting}
+                aria-label={`${task.title} görevini ${task.status === "COMPLETED" ? "yeniden aç" : "tamamla"}`}
                 title={task.status === "CANCELLED" ? "İptal edilmiş görev" : awaiting ? REVIEW_AWAITING_STATUS_HINT : undefined}
                 className="mt-0.5 disabled:cursor-not-allowed"
               >
