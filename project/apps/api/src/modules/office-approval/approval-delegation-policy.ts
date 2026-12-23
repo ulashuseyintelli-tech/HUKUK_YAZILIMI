@@ -2,6 +2,7 @@ import { ConflictException } from '@nestjs/common';
 import { FINANCIAL_CASE_CLOSE_STATUSES } from "../case-status/financial-case-close.constants";
 import { LegalCaseStatus, Prisma, type ApprovalDelegation, type OfficeApprovalRequest } from '@prisma/client';
 import { approvalIdentityCandidates, readApprovalPeople } from '../../common/approval-identity';
+import { limited } from '../../common/f03-boundary';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
 import { approvalRefusal } from './office-approval-refusal';
@@ -109,7 +110,12 @@ export async function delegationPrincipals(db: Db, tenantId: string, userIds?: s
   return result;
 }
 
-export async function currentDelegations(db: Db, tenantId: string, delegateUserId?: string, id?: string, at?: Date) {
+/**
+ * Yürürlükteki süreli devirler. Kısıtlı profilde (F03) süreli devir yoktur ve veritabanı rolü tabloyu okuyamaz: sorgu
+ * göndermeden boş döner; onay okumaları yalnız doğrudan onaycılarla çalışır. Boş sonuç yetki üretmez.
+ */
+export async function currentDelegations(db: Db, tenantId: string, delegateUserId?: string, id?: string, at?: Date): Promise<(ApprovalDelegation & { assessedAt: Date })[]> {
+  if (limited) return [];
   const instant = at ?? await decisionTime(db);
   const rows = await db.approvalDelegation.findMany({
     where: { tenantId, delegateUserId, id, revokedAt: null, startsAt: { lte: instant }, endsAt: { gt: instant } },
