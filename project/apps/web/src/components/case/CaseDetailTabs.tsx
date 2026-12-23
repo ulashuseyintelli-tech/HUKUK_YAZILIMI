@@ -247,7 +247,7 @@ export function CaseDetailTabs({ caseId, caseData, takipTuru, onRefresh }: CaseD
           {activeTab === "bank" && <BankPanel caseId={caseId} />}
 
           {/* Interest Calculator Tab */}
-          {activeTab === "interest" && <InterestCalculator />}
+          {activeTab === "interest" && <InterestCalculator caseId={caseId} />}
 
           {/* Timeline Tab */}
           {activeTab === "timeline" && (
