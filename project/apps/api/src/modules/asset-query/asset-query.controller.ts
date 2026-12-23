@@ -38,7 +38,7 @@ export class AssetQueryController {
     return this.assetQueryService.runQueries(
       req.user.tenantId,
       caseDebtorId,
-      req.user.userId,
+      req.user.id, // JwtStrategy kullanıcı satırını verir; `userId` alanı yoktur (Y-45)
       dto
     );
   }

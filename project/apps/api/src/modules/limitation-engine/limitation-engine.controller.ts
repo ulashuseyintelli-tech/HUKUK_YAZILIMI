@@ -165,7 +165,7 @@ export class LimitationEngineController {
   @Post('log-risk')
   @CaseViewScopedBy('body', 'caseId', { optional: true }) // K-EK-09: dosya verildiyse kapsam ister (kapsam dışı / yok aynı 404); dosya açılmadan da kaydedilir
   async logRisk(@Request() req: any, @Body() dto: LogLimitationRiskDto) {
-    const { tenantId, userId } = req.user;
+    const { tenantId, id: userId } = req.user; // JwtStrategy kullanıcı satırını verir; `userId` alanı yoktur (Y-45)
 
     await this.limitationEngine.logLimitationRisk(tenantId, userId, dto.caseId || null, {
       claimTypeCode: dto.claimTypeCode,
