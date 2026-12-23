@@ -28,6 +28,7 @@ import { StaffReactivationDialog, type StaffReactivationOutcome } from "@/compon
 // O-5b: yeniden etkinleştirilmiş personelin KAPALI giriş hesabını yönetici gözden geçirmesiyle açma (F01 + güncel ADMIN).
 import { StaffAccountReopenDialog } from "@/components/settings/staff-account-reopen-dialog";
 import { StaffAccountReopenCard } from "@/components/settings/staff-account-reopen-card";
+import { LawyerAccountReopenCard } from "@/components/settings/lawyer-account-reopen-card"; // K-EK-10
 import { useKeyedSubmitLock } from "@/lib/use-submit-lock";
 import { SettingsSection, WorkbenchHeader, SettingsDrawer, CollectionHeader } from "@/components/settings/settings-shell";
 import { PersonAccessInviteCard } from "@/components/settings/person-access-invite-card";
@@ -2650,11 +2651,13 @@ function LawyerModal({ lawyer, permissionStatus = null, onSave, onClose, saving,
               firstName={lawyer.name}
               lastName={lawyer.surname}
               email={lawyer.email}
+              linked={!!lawyer.userId}
               formDirty={isLawyerDirty}
               onCardChanged={cardWritten}
             />
           )}
           {lawyer?.id && <AccountCardLinkCard personType="lawyer" personId={lawyer.id} personUserId={lawyer.userId ?? null} formDirty={isLawyerDirty} onLinked={cardWritten} />}
+          {lawyer?.id && <LawyerAccountReopenCard lawyerId={lawyer.id} lawyerName={`${lawyer.name} ${lawyer.surname}`} personUserId={lawyer.userId ?? null} />}
           {lawyer?.id && <WorkScopePermissionCard personType="lawyer" personId={lawyer.id} formDirty={isLawyerDirty} />}
     </PersonModalFrame>
   );
