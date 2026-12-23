@@ -1,12 +1,13 @@
 /**
- * Kısıtlı profil veritabanı testlerinin ortak rolü: yalnız belgeli yazma haklarını taşıyan, gerçekten oturum açan bir rol ve
- * `scripts/f03-guard-v1.sql` kurulumu. Parola her koşuda rastgeledir, hiçbir yere yazılmaz; `drop` hepsini kaldırır.
+ * Kısıtlı profil veritabanı testlerinin ortak rolü: yalnız belgeli okuma ve yazma haklarını taşıyan, gerçekten oturum açan bir
+ * rol ve `scripts/f03-guard-v1.sql` kurulumu. Parola her koşuda rastgeledir, hiçbir yere yazılmaz; `drop` hepsini kaldırır.
  */
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { PrismaClient } from '@prisma/client';
 import { F03_DB_WRITE_RIGHTS } from '../f03-write-matrix';
+import { F03_DB_READ_RIGHTS } from './f03-read-rights';
 
 const INSTALL_FILE = resolve(__dirname, '../../../scripts/f03-guard-v1.sql');
 
@@ -28,14 +29,17 @@ export function f03TestRole(db: PrismaClient, testDatabaseUrl: string) {
     url: url.toString(),
     exists,
 
-    /** Bütün tabloları okur; yazma hakları `F03_DB_WRITE_RIGHTS` ile aynıdır. */
+    /** Hakları belgeli listelerle aynıdır: `F03_DB_READ_RIGHTS` ve `F03_DB_WRITE_RIGHTS`. */
     async create() {
+      const grant = (operation: string, columns: true | readonly string[]) =>
+        operation + (columns === true ? '' : ` (${columns.map((column) => `"${column}"`).join(', ')})`);
       await db.$executeRawUnsafe(`CREATE ROLE "${role}" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '${password}'`);
       await db.$executeRawUnsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
-      await db.$executeRawUnsafe(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO "${role}"`);
+      for (const [table, columns] of Object.entries(F03_DB_READ_RIGHTS)) {
+        await db.$executeRawUnsafe(`GRANT ${grant('SELECT', columns)} ON public."${table}" TO "${role}"`);
+      }
       for (const [table, rights] of Object.entries(F03_DB_WRITE_RIGHTS)) {
-        const list = Object.entries(rights).map(([operation, columns]) =>
-          operation + (columns === true ? '' : ` (${(columns as readonly string[]).map((column) => `"${column}"`).join(', ')})`));
+        const list = Object.entries(rights).map(([operation, columns]) => grant(operation, columns));
         await db.$executeRawUnsafe(`GRANT ${list.join(', ')} ON public."${table}" TO "${role}"`);
       }
     },

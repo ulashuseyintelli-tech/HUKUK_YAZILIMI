@@ -1,11 +1,23 @@
 import { Injectable } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
+import { limited } from "../../common/f03-boundary";
 import { turkeyCalendarDate } from "../../common/turkey-calendar";
 import type { PersonAvailability, PersonAvailabilityContract } from "./person-availability.contract";
 
 type LockedCard = { userId: string; isActive: boolean; officeId: string | null };
 type Account = { id: string; isActive: boolean };
 type CardLinks = { id: string; hasLawyer: boolean; hasStaff: boolean; onLeave: boolean };
+
+/**
+ * Çağrıldığı yer: getAvailability, yalnız F03 kısıtlı profilinde. O profilde izin takibi kapalıdır ve veritabanı rolü
+ * PersonAbsence tablosunu okuyamaz. Tabloya gidilmez, kimse izinli sayılmaz. Kart bağı denetimi aynıdır.
+ */
+const linksWithoutLeave = (tx: Prisma.TransactionClient, tenantId: string, candidates: Prisma.Sql) => tx.$queryRaw<CardLinks[]>`
+  SELECT u."id", l."id" IS NOT NULL AS "hasLawyer", s."id" IS NOT NULL AS "hasStaff", false AS "onLeave"
+  FROM "User" u
+  LEFT JOIN "Lawyer" l ON l."userId" = u."id"
+  LEFT JOIN "StaffMember" s ON s."userId" = u."id"
+  WHERE u."tenantId" = ${tenantId} AND u."id" IN (${candidates})`;
 
 @Injectable()
 export class PersonAvailabilityService implements PersonAvailabilityContract {
@@ -45,7 +57,7 @@ export class PersonAvailabilityService implements PersonAvailabilityContract {
     // Kartın userId bağı tenant içermiyor. Yabancı ya da kilit beklerken eklenmiş
     // bağı da tespit et, izin bilgisini yalnız aynı kiracıdaki karttan al.
     // startsAt ve endsAt İstanbul takvim günleridir. Dönüş günü izne dahil değildir.
-    const links = await tx.$queryRaw<CardLinks[]>`
+    const links = limited ? await linksWithoutLeave(tx, tenantId, candidates) : await tx.$queryRaw<CardLinks[]>`
       SELECT u."id", l."id" IS NOT NULL AS "hasLawyer", s."id" IS NOT NULL AS "hasStaff",
         EXISTS (
           SELECT 1 FROM "PersonAbsence" a

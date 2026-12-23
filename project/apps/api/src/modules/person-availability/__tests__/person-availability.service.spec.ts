@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import * as policy from "../../../common/f03-boundary";
 import { PersonAvailabilityService } from "../person-availability.service";
 
 const at = new Date("2026-12-21T00:00:00Z");
@@ -178,6 +179,41 @@ describe("PersonAvailabilityService.getAvailability", () => {
     const result = await service.getAvailability(tx, "tenant", ["passive", "both", "foreign", "inactive", "outside"], at);
     expect(result.get("outside")).toEqual({ eligible: false, reason: "NOT_FOUND" });
     for (const id of ["passive", "both", "foreign", "inactive"]) expect(result.get(id)).toEqual(inactive);
+  });
+
+  it("F03 kısıtlı profilinde izin tablosuna gitmez; kart, büro ve hesap denetimi aynı kalır (Y-39)", async () => {
+    const { query, tx } = fixture();
+    query
+      .mockResolvedValueOnce([
+        { userId: "lawyer", isActive: true, officeId: null },
+        { userId: "both", isActive: true, officeId: null },
+      ])
+      .mockResolvedValueOnce([
+        { userId: "both", isActive: true, officeId: null },
+        { userId: "passive", isActive: false, officeId: null },
+      ])
+      .mockResolvedValueOnce(["lawyer", "both", "passive", "account"].map(id => ({ id, isActive: true })))
+      .mockResolvedValueOnce([
+        { id: "lawyer", hasLawyer: true, hasStaff: false, onLeave: false },
+        { id: "both", hasLawyer: true, hasStaff: true, onLeave: false },
+        { id: "passive", hasLawyer: false, hasStaff: true, onLeave: false },
+        { id: "account", hasLawyer: false, hasStaff: false, onLeave: false },
+      ]);
+
+    Object.assign(policy, { limited: true });
+    try {
+      const result = await service.getAvailability(tx, "tenant", ["lawyer", "both", "passive", "account", "outside"], at);
+      expect(Object.fromEntries(result)).toEqual({ lawyer: ok, both: inactive, passive: inactive, account: ok, outside: { eligible: false, reason: "NOT_FOUND" } });
+    } finally {
+      Object.assign(policy, { limited: false });
+    }
+    expect(query).toHaveBeenCalledTimes(4);
+    const statements = query.mock.calls.map(([parts]) => parts.join("?").replace(/\s+/g, " "));
+    expect(statements.filter(sql => sql.includes("PersonAbsence"))).toEqual([]);
+    expect(statements.slice(0, 3).every(sql => sql.endsWith('ORDER BY "id" FOR UPDATE'))).toBe(true);
+    const [, tenant, ids] = query.mock.calls[3];
+    expect(statements[3]).toContain('"tenantId" = ?');
+    expect([tenant, ids.values]).toEqual(["tenant", ["account", "both", "lawyer", "outside", "passive"]]);
   });
 
   it("geçersiz an için bugüne geri dönmez", async () => {

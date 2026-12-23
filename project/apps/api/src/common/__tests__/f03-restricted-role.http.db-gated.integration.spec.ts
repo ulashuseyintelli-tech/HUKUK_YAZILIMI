@@ -1,13 +1,13 @@
 /**
- * K-EK-12, K-EK-13 ve Y-10 — kısıtlı profil uçtan uca: gerçek AppModule, gerçek HTTP ve yalnız BELGELİ yazma haklarını
- * taşıyan gerçek bir PostgreSQL rolü.
+ * K-EK-12, K-EK-13, Y-10 ve Y-39 — kısıtlı profil uçtan uca: gerçek AppModule, gerçek HTTP ve yalnız BELGELİ okuma ve
+ * yazma haklarını taşıyan gerçek bir PostgreSQL rolü.
  *
  *  0. `f03_guard` kurulu değilken uygulama açılmaz ve nedenini yazar; kurulumdan sonra açılır ve iletişim güncellemesi çalışır.
  *  1. İzin matrisindeki HER satır çalıştırılır: beklenen yanıtı verir, yalnız bildirdiği tablolara yazar, rol reddi almaz.
  *  2. Uygulamaya kayıtlı öteki BÜTÜN yazma uçları yönetici belirteciyle çağrılır: hiçbiri işleyiciye ulaşmaz, hiçbiri yazmaz.
- *  3. Rolün kendi reddi (42501) 500 değil açık 403'tür ve satır bırakmaz; profil kapalıyken 500 kalır.
+ *  3. Kişiye atama ve kontrol kararı ek hak olmadan çalışır: izin kaydı okunmaz, izinli kişi teyidi istenmez.
+ *  4. Rolün kendi reddi (42501) 500 değil açık 403'tür ve satır bırakmaz; profil kapalıyken 500 kalır.
  *
- * Ölçülen YAZMA haklarıdır; rol 1. ve 2. bölümde bütün tabloları okur. Belgeli listenin okutmadığı tablo 3. bölümdedir.
  * Rol burada kurulur, testin sonunda silinir. Bütün veri sentetiktir.
  */
 // CaseController grafiği `pdf-poppler`'ı yükler; paket Linux'ta yükleme anında process.exit(1) verir.
@@ -296,6 +296,33 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     expect((await sent()).writes).toEqual([]);
   });
 
+  it('izinli kişiye atama ve kontrol kararı teyit istemeden çalışır; satır ve geçmiş kaydı oluşur (Y-39)', async () => {
+    const absence = await db.personAbsence.create({ data: { tenantId, lawyerId: lawyer.lawyerId, startsAt: new Date('2026-01-01'), createdById: admin.userId } });
+    const saved = async (id: string) => ({
+      ...await db.task.findUniqueOrThrow({ where: { id }, select: { assigneeId: true, status: true, reviewStatus: true } }),
+      history: (await db.taskHistoryEvent.findMany({ where: { taskId: id }, orderBy: { createdAt: 'asc' }, select: { eventType: true } })).map((row) => row.eventType),
+    });
+    try {
+      await sent();
+      const created = await call('POST', '/tasks', { title: 'Sentetik atamalı görev', assigneeId: lawyer.userId });
+      expect({ status: created.status, body: created.status === 201 ? undefined : created.body }).toEqual({ status: 201, body: undefined });
+      expect(await saved(created.body.id)).toEqual({ assigneeId: lawyer.userId, status: 'PENDING', reviewStatus: null, history: ['CREATED'] });
+
+      const unassigned = await newTask();
+      expect((await call('PUT', `/tasks/${unassigned.id}`, { assigneeId: lawyer.userId })).status).toBe(200);
+      expect(await saved(unassigned.id)).toEqual({ assigneeId: lawyer.userId, status: 'PENDING', reviewStatus: null, history: ['ASSIGNEE_CHANGED'] });
+
+      const awaiting = await newTask({
+        status: 'IN_PROGRESS', assigneeId: lawyer.userId, reviewRequired: true, reviewStatus: 'AWAITING', reviewSubmittedAt: new Date(), reviewSubmittedByUserId: lawyer.userId,
+      });
+      expect((await call('POST', `/tasks/${awaiting.id}/review`, { decision: 'REQUEST_REVISION', note: 'Sentetik düzeltme notu' })).status).toBe(201);
+      expect(await saved(awaiting.id)).toEqual({ assigneeId: lawyer.userId, status: 'IN_PROGRESS', reviewStatus: 'REVISION_REQUESTED', history: ['REVIEW_REVISION_REQUESTED'] });
+      expect((await sent()).refusals).toEqual([]);
+    } finally {
+      await db.personAbsence.delete({ where: { id: absence.id } });
+    }
+  });
+
   describe('rolün kendi reddi (42501)', () => {
     const rows = (title: string) => db.task.count({ where: { tenantId, title } });
     const errorLogs = () => db.errorLog.count({ where: { tenantId, source: 'API' } });
@@ -309,17 +336,10 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       expect(await errorLogs()).toBe(before);
     });
 
-    it('belgeli listede olmayan tabloyu okuyan uç da 403 verir: izin kayıtları ve kişiye atanan görev', async () => {
-      await db.$executeRawUnsafe(`REVOKE SELECT ON public."PersonAbsence" FROM "${role}"`);
-      try {
-        const read = await call('GET', '/office-lifecycle/people/me/absences');
-        expect({ status: read.status, body: read.body }).toEqual({ status: 403, body: ROLE_REFUSED });
-        const assigned = await call('POST', '/tasks', { title: 'Sentetik atamalı görev', assigneeId: lawyer.userId });
-        expect({ status: assigned.status, body: assigned.body }).toEqual({ status: 403, body: ROLE_REFUSED });
-        expect(await rows('Sentetik atamalı görev')).toBe(0);
-      } finally {
-        await db.$executeRawUnsafe(`GRANT SELECT ON public."PersonAbsence" TO "${role}"`);
-      }
+    it('belgeli listede olmayan tabloyu okuyan uç da 403 verir: izin kayıtları bu profilde kapalıdır', async () => {
+      const response = await call('GET', '/office-lifecycle/people/me/absences');
+      expect({ status: response.status, body: response.body }).toEqual({ status: 403, body: ROLE_REFUSED });
+      expect((await sent()).refusals.join()).toContain('permission denied for table PersonAbsence');
     });
 
     it('okuma fiiliyle yazan uç matriste görünmez; onu rol durdurur ve yanıt yine 403 olur (UYAP sorgu izi)', async () => {
