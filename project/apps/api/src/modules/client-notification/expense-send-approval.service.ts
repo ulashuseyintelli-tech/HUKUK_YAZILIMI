@@ -52,6 +52,11 @@ const RESUBMITTABLE_DECISIONS: Partial<Record<OfficeApprovalStatus, string>> = {
 };
 /** F07 K2: gönderimi kapatılan onay da yeniden sunulur. Kullanıcı iletisinde ve onaycının gördüğü gerekçede aynı cümledir. */
 const CLOSED_SEND_NOTE = 'Önceki gönderim sonucu belirsizken kapatılmıştı (e-posta müvekkile ulaşmış olabilir)';
+/** F07 K2: sonucu belli olmayan ilk gönderim kapatılmadan içeriği, tutarı ya da ödeme hesabı değişmiş yeni e-posta da gönderilmez. */
+const PREVIOUS_SEND_UNCERTAIN = {
+  code: 'EXPENSE_SEND_PREVIOUS_UNCERTAIN',
+  message: 'Yeni e-posta gönderilmedi. Önceki gönderimin sonucu belli değil; müvekkile ulaşmış olabilir. Yeni gönderim için önce büro ortağı ya da yöneticisi bu gönderimi gerekçe yazarak kapatmalıdır.',
+};
 const isSendClosed = (row: Pick<OfficeApprovalRequest, 'status' | 'executionStatus'>) => row.status === 'APPROVED' && row.executionStatus === 'STALE';
 
 /** Türü yazılmadan önce açılmış hatırlatma onayı, o günkü sabit konusundan tanınır. */
@@ -196,7 +201,7 @@ export class ExpenseSendApprovalService {
         .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, email => maskEmail(email))
         .replace(/\b\d{11}\b/g, value => maskTckn(value)),
     };
-    return { request, intent, recipient, locked };
+    return { request, intent, recipient, locked, legacyClosed: !!legacyClosed };
   }
 
   private async assertDecision(tx: Prisma.TransactionClient, tenantId: string, row: OfficeApprovalRequest, current: { contentHash: string; paymentAccountHash: string }, createdById: string, locked: Set<string>) {
@@ -255,6 +260,26 @@ export class ExpenseSendApprovalService {
   }
 
   /**
+   * F07 K2: içeriği ne olursa olsun, talebin sonucu kesinleşmemiş ilk gönderimleri. `unresolved`: süren ya da belirsiz, kapatılmamış
+   * gönderim var. `closed`: belirsizken kapatılanlar. Talep satırının kilidi çağırandadır.
+   */
+  private async uncertainSends(tx: Prisma.TransactionClient, tenantId: string, id: string, exceptApprovalId?: string) {
+    const rows = (await tx.officeApprovalRequest.findMany({
+      where: {
+        tenantId, actionCode: EXPENSE_SEND_ACTION, targetType: 'ExpenseRequest', targetRef: id,
+        status: 'APPROVED', executionStatus: { in: ['RUNNING', 'STALE'] },
+      },
+      select: { id: true, savedIntent: true, executionStatus: true, runningStartedAt: true },
+    })).filter(row => row.id !== exceptApprovalId && expenseSendPurpose(row.savedIntent) === 'REQUEST');
+    const settled = new Set((rows.length ? await tx.clientNotification.findMany({
+      where: { tenantId, status: { in: ['SENT', 'FAILED'] }, dedupeKey: { in: rows.map(row => expenseSendNotificationKey(id, row)) } },
+      select: { dedupeKey: true },
+    }) : []).map(row => row.dedupeKey));
+    const open = rows.filter(row => !settled.has(expenseSendNotificationKey(id, row)));
+    return { unresolved: open.some(row => row.executionStatus === 'RUNNING'), closed: open.filter(row => row.executionStatus === 'STALE') };
+  }
+
+  /**
    * F07 K2: aynı içeriğin (aynı onay anahtarının) kapatılmış gönderimlerinden, kabulü kapatmadan sonra yazılmış olan. Böyle bir
    * gönderim varsa o içerik müvekkile gitmiştir ve yeni onayla bile ikinci kez gönderilmez.
    */
@@ -301,7 +326,7 @@ export class ExpenseSendApprovalService {
 
   async prepare(tenantId: string, userId: string, id: string, content: ExpenseSendContent, purpose: ExpenseSendPurpose = 'REQUEST') {
     return this.prisma.$transaction(async tx => {
-      const { request, intent: snapshotIntent, locked } = await this.snapshot(tx, tenantId, userId, id, content);
+      const { request, intent: snapshotIntent, locked, legacyClosed } = await this.snapshot(tx, tenantId, userId, id, content);
       // F07 K10: hatırlatma onayı o hatırlatmanın sırasına bağlıdır; öncekinin onayı yenisini göndermez.
       const turn = purpose === 'REMINDER' ? await this.reminderTurn(tx, tenantId, request) : null;
       const intent = turn ? { ...snapshotIntent, purpose, reminderSequence: turn.sequence } : snapshotIntent;
@@ -312,15 +337,21 @@ export class ExpenseSendApprovalService {
       // Yalnız içerik anahtarı taşıyan eski kayıt geçerliliğini korur: gönderilmiş talep yeniden onaya düşmez.
       const previous = accepted ?? await byKey(key) ?? (turn ? null : await byKey(contentKey));
       // Süren, belirsiz ya da gönderilmiş hatırlatmanın yinelenmesi o kaydın sonucunu döner; sınır yeni gönderimi durdurur.
-      if (turn?.refusal && !accepted && !(previous && ['RUNNING', 'SUCCEEDED'].includes(previous.executionStatus))) throw new ConflictException(turn.refusal);
-      const closedSend = !!previous && !accepted && isSendClosed(previous);
+      const sends = turn ? null : await this.uncertainSends(tx, tenantId, id);
+      const refusal = turn ? turn.refusal : sends?.unresolved ? PREVIOUS_SEND_UNCERTAIN : null;
+      if (refusal && !accepted && !(previous && ['RUNNING', 'SUCCEEDED'].includes(previous.executionStatus))) throw new ConflictException(refusal);
+      // Kapatılan gönderimden önce verilmiş karar, onaycı o gönderimi bilmeden verilmiştir: yeni onay gerekir.
+      const decidedBeforeClosed = previous?.status === 'APPROVED' && ['NOT_RUN', 'FAILED'].includes(previous.executionStatus)
+        && !!sends?.closed.some(send => send.runningStartedAt && previous.decidedAt && send.runningStartedAt > previous.decidedAt);
+      const closedSend = !!previous && !accepted && (isSendClosed(previous) || decidedBeforeClosed);
       const resubmitted = closedSend ? CLOSED_SEND_NOTE : previous && RESUBMITTABLE_DECISIONS[previous.status];
       let row = previous;
       if (!row || resubmitted) {
         row = await this.approval.createPendingRequestInTransaction({
           tenantId, actionCode: EXPENSE_SEND_ACTION, targetType: 'ExpenseRequest', targetRef: id,
           requesterUserId: userId, savedIntent: intent, idempotencyKey: key,
-          ...(closedSend ? { reason: `${CLOSED_SEND_NOTE}.` } : {}),
+          // İçeriği değişmiş yeni gönderimde de onaycı, öncekinin ulaşmış olabileceğini görür.
+          ...(closedSend || sends?.closed.length || (sends && legacyClosed) ? { reason: `${CLOSED_SEND_NOTE}.` } : {}),
         }, tx);
         if (previous) await this.auditClosed(tx, previous, userId, previous.status, 'RESUBMITTED', row.id);
       }
@@ -364,6 +395,8 @@ export class ExpenseSendApprovalService {
         // Onaylı iki farklı hatırlatma yarışabilir: sınır taşıyıcıdan hemen önce, aynı kilit altında yeniden denetlenir.
         const { refusal } = await this.reminderTurn(tx, tenantId, snap.request, row.id);
         if (refusal) throw new ConflictException(refusal);
+      } else if ((await this.uncertainSends(tx, tenantId, context.expenseRequestId, row.id)).unresolved) {
+        throw new ConflictException(PREVIOUS_SEND_UNCERTAIN);
       }
       const moved = await tx.officeApprovalRequest.updateMany({
         where: { id: row.id, status: 'APPROVED', executionStatus: { in: ['NOT_RUN', 'FAILED'] } },

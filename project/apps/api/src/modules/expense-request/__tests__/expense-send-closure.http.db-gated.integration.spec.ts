@@ -226,6 +226,76 @@ dbDescribe('F07 K2 — sonucu belirsiz masraf gönderiminin gerekçeli kapatılm
     });
   });
 
+  describe('gönderim belirsizken içerik ya da ödeme hesabı değişirse', () => {
+    const useAccount = (digit: number, of: ExpenseEmailOffice) =>
+      db.officeBankAccount.updateMany({ where: { officeId: of.officeId, isDefault: true }, data: { iban: `TR${'0'.repeat(23)}${digit}` } });
+    let own: ExpenseEmailOffice;
+    beforeEach(async () => { own = await world.createOffice({ bankAccounts: [ACCOUNT] }); });
+
+    it.each([
+      ['banka hesabı', () => useAccount(5, own)],
+      ['masraf tutarı', (id: string) => db.expenseRequest.update({ where: { id }, data: { totalAmount: 1200, requestItems: { updateMany: { where: {}, data: { finalAmount: 1200 } } } } })],
+    ] as const)('%s değişse de kapatılmadan yeni onay açılmaz (409, kapatma yolu yazar); kapatılınca onaycı uyarıyı görür', async (_title, change) => {
+      const id = await world.createExpense(own);
+      const approvalId = await uncertain(id, 'send', own);
+      await change(id);
+      const before = await traces(id);
+
+      const refused = await world.send(own, id);
+      expect([refused.status, refused.body.code]).toEqual([409, 'EXPENSE_SEND_PREVIOUS_UNCERTAIN']);
+      expect(refused.body.message).toMatch(/gönderilmedi.*ulaşmış olabilir.*büro ortağı ya da yöneticisi.*kapat/i);
+      expect(await traces(id)).toEqual(before);
+      expect(attempts()).toBe(1);
+
+      await age(id, 16);
+      expect((await close(id, before.notifications[0].id, own.approverId)).status).toBe(201);
+      const asked = await world.send(own, id);
+      expect(asked.body).toMatchObject({ approvalRequired: true, approvalStatus: 'PENDING_APPROVAL' });
+      expect((await traces(id)).approvals.map(row => [row.id, row.reason])).toEqual([
+        [approvalId, null], [asked.body.approvalRequestId, expect.stringMatching(/belirsizken kapatılmıştı .*ulaşmış olabilir/)],
+      ]);
+      expect(attempts()).toBe(1);
+      await world.approve(own, asked.body.approvalRequestId);
+      expect((await world.send(own, id)).body).toMatchObject({ success: true, newlySent: true });
+    });
+
+    it('belirsiz gönderimden önce verilmiş öteki onay da kullanılmaz: önce kapatma, sonra yeni onay gerekir', async () => {
+      const id = await world.createExpense(own);
+      await useAccount(5, own);
+      const early = await world.requestAndApprove(own, id);
+      await useAccount(1, own);
+      await uncertain(id, 'send', own);
+      await useAccount(5, own);
+      expect((await world.send(own, id)).body.code).toBe('EXPENSE_SEND_PREVIOUS_UNCERTAIN');
+
+      const uncertainSend = await notificationOf(id);
+      await db.clientNotification.update({ where: { id: uncertainSend.id }, data: { updatedAt: new Date(Date.now() - 16 * MINUTE) } });
+      // Yalnız kapatma bekleme süresi geriye alınır; erken onayın kararı gönderimden önce kalır.
+      await db.officeApprovalRequest.update({ where: { id: early }, data: { decidedAt: new Date(Date.now() - 30 * MINUTE) } });
+      await db.officeApprovalRequest.updateMany({ where: { targetRef: id, executionStatus: 'RUNNING' }, data: { runningStartedAt: new Date(Date.now() - 16 * MINUTE) } });
+      expect((await close(id, uncertainSend.id, own.approverId)).status).toBe(201);
+      const asked = await world.send(own, id);
+      expect(asked.body).toMatchObject({ approvalRequired: true, approvalStatus: 'PENDING_APPROVAL', message: expect.stringMatching(/ulaşmış olabilir/) });
+      expect(asked.body.approvalRequestId).not.toBe(early);
+      expect(attempts()).toBe(1);
+    });
+
+    it('iki farklı içeriğin onaylı gönderimi yarışırsa ikincisi taşıyıcıdan hemen önce durur', async () => {
+      const id = await world.createExpense(own);
+      const content = (body: string) => ({ clientId: own.clientId, caseId: own.caseId, subject: 'Sentetik', body });
+      const prepared = async (body: string) => {
+        const asked = await world.gate.prepare(own.tenantId, own.requesterId, id, content(body)) as { outcome: { approvalRequestId: string } };
+        await world.approve(own, asked.outcome.approvalRequestId);
+        return (await world.gate.prepare(own.tenantId, own.requesterId, id, content(body)) as { context: ExpenseSendContext }).context;
+      };
+      const [first, second] = [await prepared('birinci metin'), await prepared('ikinci metin')];
+      await world.gate.begin(own.tenantId, own.requesterId, first, content('birinci metin'), 'muvekkil@test.invalid');
+      await expect(world.gate.begin(own.tenantId, own.requesterId, second, content('ikinci metin'), 'muvekkil@test.invalid'))
+        .rejects.toMatchObject({ status: 409, response: { code: 'EXPENSE_SEND_PREVIOUS_UNCERTAIN' } });
+      expect((await world.approvals(id)).map(row => row.executionStatus)).toEqual(['RUNNING', 'NOT_RUN']);
+    });
+  });
+
   it('salt okunur kurulumda ve görüntüleyici hesapta yazma ucu kapıdadır', () => {
     expect(Reflect.getMetadata(GUARDS_METADATA, ExpenseSendClosureController)).toEqual(expect.arrayContaining([F03ReadGuard, ViewerWriteDenyGuard]));
   });
