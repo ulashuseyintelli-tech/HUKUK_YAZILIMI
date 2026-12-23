@@ -93,6 +93,23 @@ describe('E2 set UI and canonical client context', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Gönderim kapalı; e-posta gönderilmedi, deneme hakkı düşmedi'));
   });
 
+  it('adres ya da belge seti değiştiği için gönderilmeyen olağan tekrar nedeni ve yapılacak işi yazar', async () => {
+    api.list.mockResolvedValue([{ ...fixture, artifactOutcome: 'COMPLETE', deliveries: [{ status: 'FAILED', attempts: 1, nextRetryAt: null, sentAt: null }] }]);
+    api.retry.mockResolvedValue({ enabled: true, target: { outcome: 'RECONCILIATION_REQUIRED', reason: 'native-reservation-scope-changed' } });
+    mount(); await screen.findByText(/Aylık teslim: Başarısız/);
+    fireEvent.click(screen.getByRole('button', { name: 'Kayıtlı aylık teslimi uzlaştır / tekrar dene' }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Bu işlemde e-posta gönderilmedi: .*e-posta adresi ya da dönemin belge seti.*değişmiş.*doğrulayın.*yeniden açıp gönderin/));
+    expect(screen.getByRole('status')).not.toHaveTextContent(/tamamlanamadı|sonucu doğrulandı/);
+    expect(screen.getByRole('button', { name: 'Kapanan teslimi yeniden aç ve gönder' })).toBeInTheDocument(); expect(api.reopen).not.toHaveBeenCalled();
+  });
+  it.each([['SENT', 'daha önce gönderilmiş; yeniden gönderilmez'], ['PENDING', 'sonucu belirsiz']] as const)('aynı neden %s teslimde yeniden açmaya yönlendirmez', async (status, text) => {
+    api.list.mockResolvedValue([{ ...fixture, deliveries: [{ status, attempts: 1, nextRetryAt: null, sentAt: null }] }]);
+    api.retry.mockResolvedValue({ enabled: true, target: { outcome: 'RECONCILIATION_REQUIRED', reason: 'native-reservation-scope-changed' } });
+    mount(); fireEvent.click(await screen.findByRole('button', { name: 'Kayıtlı aylık teslimi uzlaştır / tekrar dene' }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(text));
+    expect(screen.getByRole('status')).not.toHaveTextContent('yeniden açıp gönderin');
+  });
+
   describe('F07 K14 — kapanan dövizli aylık teslimi yetkili yeniden açar', () => {
     const delivery = (status: 'PENDING' | 'SENT' | 'FAILED') => ({ ...fixture, deliveries: [{ status, attempts: 3, nextRetryAt: null, sentAt: null }] });
     const open = async () => {
