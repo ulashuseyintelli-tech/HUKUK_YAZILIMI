@@ -22,6 +22,10 @@ import { clientCaseObjectScope } from "../client/client-object-scope";
  *  3. Kapsam dışı istek, bulunmayan kayıtla aynı yanıtı alır (404) ve hiçbir satır yazmaz. Salt okuyucu, pasif ya da
  *     başka büronun kullanıcısı hiçbir kayda bakılmadan reddedilir (403 `CLIENT_READ_DENIED`).
  *
+ *  4. Portal hesabı açma ve kapatma (Y-18) da bu kurala bağlıdır: portal yetkisine EK olarak, dosyası olan müvekkilde o
+ *     dosyalardan birinde görev aranır; dosyasız müvekkilde portal yetkisi yeterlidir (hesap çoğu kez dosyadan önce açılır).
+ *     Yoksa kapsam dışı yetkili hesabı kendi parolasıyla yeniden açıp yazışmayı müvekkil gibi okuyabilirdi.
+ *
  * Belge İÇERİĞİ (`getDocumentForOfficeReview`) 2. maddedeki istisnaya girmez: yalnız 1. madde geçerlidir.
  */
 export interface PortalOfficeAccess {
@@ -80,6 +84,27 @@ export async function requirePortalOfficeAccess(
   const access = (await readPortalOfficeAccess(db, tenantId, actorUserId, { id }, isPortalAuthority)).get(id);
   if (!access) throw new NotFoundException("Müvekkil bulunamadı");
   return access;
+}
+
+/** Kapsam dışı ile bulunmayan müvekkil AYNI yanıtı alır; hesap ekranları bu metni olduğu gibi gösterir. */
+export const PORTAL_ACCOUNT_CLIENT_NOT_FOUND = "Müvekkil bulunamadı ya da bu müvekkilin dosyasında görevli değilsiniz";
+
+/**
+ * Portal hesabı yazımının dosya kapsamı (4. madde). Yalnız kapsamı ölçer: portal yetkisini çağıran ayrıca arar (403).
+ * Yazım işleminde, müvekkil satırı kilitlendikten SONRA yinelenir; yeni dosya bağı aynı satırın kilidini bekler.
+ */
+export async function requirePortalAccountScope(
+  db: PortalScopeDb,
+  tenantId: string,
+  actorUserId: string,
+  clientId: string,
+): Promise<void> {
+  try {
+    await requirePortalOfficeAccess(db, tenantId, actorUserId, clientId, async () => true);
+  } catch (error) {
+    if (error instanceof NotFoundException) throw new NotFoundException(PORTAL_ACCOUNT_CLIENT_NOT_FOUND);
+    throw error;
+  }
 }
 
 /** Mesaj sorgularının satır süzgeci: dosyasız satır ∪ kullanıcının görevli olduğu dosyaların satırları. */

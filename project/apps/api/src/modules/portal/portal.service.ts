@@ -22,7 +22,15 @@ import type { AuditActor } from "../client/client.service";
 import { generateRawInviteToken, hashInviteToken } from "../auth/invite/user-invite-token.util";
 import * as bcrypt from "bcrypt";
 import { toCuratedAssetQuery } from "./asset-query-projection";
-import { assertPortalClientHasCase, isPortalRowVisible, portalRowScope, readPortalOfficeAccess, requirePortalOfficeAccess } from "./portal-office-scope";
+import {
+  assertPortalClientHasCase,
+  isPortalRowVisible,
+  PORTAL_ACCOUNT_CLIENT_NOT_FOUND,
+  portalRowScope,
+  readPortalOfficeAccess,
+  requirePortalAccountScope,
+  requirePortalOfficeAccess,
+} from "./portal-office-scope";
 import { clearPasswordChangeAttempts, takePasswordChangeAttempt } from "./portal-password-change-limit";
 import { ACTIVE_TENANT_LIFECYCLE, isLoginableLifecycle } from "../tenant/tenant-lifecycle";
 
@@ -31,6 +39,8 @@ import { ACTIVE_TENANT_LIFECYCLE, isLoginableLifecycle } from "../tenant/tenant-
  * önceki isteğin commit'ini GÖRMESİNE dayanır; bu yüzden yalıtım düzeyi bağlantı varsayılanına bırakılmaz, sabitlenir.
  */
 const PORTAL_ACCESS_WRITE_TX = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
+
+const PORTAL_ACCESS_MANAGEMENT_DENIED = "Portal erişimi yönetimi için yetki yok (PARTNER veya yetkilendirilmiş avukat gerekir)";
 
 /** D5-DIAG-R01 — biçim farkıyla eşleşmede getirilecek en çok aday; sınır dolarsa sonuç belirsiz sayılır (kapalı yön). */
 export const PORTAL_EMAIL_CANDIDATE_LIMIT = 5;
@@ -338,9 +348,25 @@ export class PortalService {
    */
   private async assertCanManagePortalAccess(userId: string | undefined, tenantId: string): Promise<void> {
     if (!userId || !(await this.officeApproval.isApproverEligible(userId, tenantId))) {
-      throw new ForbiddenException(
-        "Portal erişimi yönetimi için yetki yok (PARTNER veya yetkilendirilmiş avukat gerekir)"
-      );
+      throw new ForbiddenException(PORTAL_ACCESS_MANAGEMENT_DENIED);
+    }
+  }
+
+  /**
+   * Y-18: hesap yazımında dosya kapsamı (`portal-office-scope.ts`, 4. madde). Aktör yoksa, pasifse ya da salt okuyucuysa
+   * portal yetkisi de yoktur: aynı okunur 403 döner.
+   */
+  private async assertPortalAccountScope(
+    db: Prisma.TransactionClient,
+    userId: string | undefined,
+    tenantId: string,
+    clientId: string,
+  ): Promise<void> {
+    try {
+      await requirePortalAccountScope(db, tenantId, userId ?? "", clientId);
+    } catch (error) {
+      if (error instanceof ForbiddenException) throw new ForbiddenException(PORTAL_ACCESS_MANAGEMENT_DENIED);
+      throw error;
     }
   }
 
@@ -360,9 +386,7 @@ export class PortalService {
     tenantId: string,
   ): Promise<void> {
     if (!userId || !(await this.officeApproval.isApproverEligibleInTx(tx, userId, tenantId))) {
-      throw new ForbiddenException(
-        "Portal erişimi yönetimi için yetki yok (PARTNER veya yetkilendirilmiş avukat gerekir)"
-      );
+      throw new ForbiddenException(PORTAL_ACCESS_MANAGEMENT_DENIED);
     }
   }
 
@@ -382,13 +406,14 @@ export class PortalService {
       throw new BadRequestException("Müvekkil, e-posta ve şifre alanları gerekli");
     }
 
-    // Müvekkil kontrolü
+    // Y-18: dosya kapsamı her şeyden önce; kapsam dışı müvekkil bulunmayanla aynı 404'ü alır.
+    await this.assertPortalAccountScope(this.prisma, actor?.userId, tenantId, clientId);
     const client = await this.prisma.client.findFirst({
       where: { id: clientId, tenantId },
     });
 
     if (!client) {
-      throw new NotFoundException("Müvekkil bulunamadı");
+      throw new NotFoundException(PORTAL_ACCOUNT_CLIENT_NOT_FOUND);
     }
 
     // Task 10-S: yetkisiz aktör hiçbir yazma yapmaz (mutasyondan/audit'ten ÖNCE).
@@ -451,6 +476,7 @@ export class PortalService {
       await this.prisma.$transaction(async (tx) => {
         await this.assertCanManagePortalAccessInTx(tx, actor?.userId, tenantId); // K4-3: ilk yazmadan ÖNCE
         const before = await lockClientPortalState(tx, tenantId, clientId);
+        await this.assertPortalAccountScope(tx, actor?.userId, tenantId, clientId); // Y-18: kilit altında, ilk yazmadan ÖNCE
         if (!before.isActive) {
           throw new ConflictException("Pasif müvekkile portal erişimi açılamaz; önce müvekkili etkinleştirin");
         }
@@ -493,6 +519,7 @@ export class PortalService {
     const portalUserId = await this.prisma.$transaction(async (tx) => {
       await this.assertCanManagePortalAccessInTx(tx, actor?.userId, tenantId); // K4-3: ilk yazmadan ÖNCE
       const before = await lockClientPortalState(tx, tenantId, clientId);
+      await this.assertPortalAccountScope(tx, actor?.userId, tenantId, clientId); // Y-18: kilit altında, ilk yazmadan ÖNCE
       if (!before.isActive) {
         throw new ConflictException("Pasif müvekkile portal erişimi açılamaz; önce müvekkili etkinleştirin");
       }
@@ -1064,13 +1091,8 @@ export class PortalService {
    * /// </remarks>
    */
   async disablePortalUser(clientId: string, tenantId: string, actor?: AuditActor) {
-    const client = await this.prisma.client.findFirst({
-      where: { id: clientId, tenantId },
-    });
-
-    if (!client) {
-      throw new NotFoundException("Müvekkil bulunamadı");
-    }
+    // Y-18: dosya kapsamı her şeyden önce; kapsam dışı müvekkil bulunmayanla aynı 404'ü alır.
+    await this.assertPortalAccountScope(this.prisma, actor?.userId, tenantId, clientId);
 
     // Task 10-S: yetkisiz aktör hiçbir yazma yapmaz (mutasyondan/audit'ten ÖNCE).
     await this.assertCanManagePortalAccess(actor?.userId, tenantId);
@@ -1078,8 +1100,10 @@ export class PortalService {
     // C0 bypass fix: portal kullanıcıları pasifle + client erişim-bayrağı kapat + audit AYNI transaction.
     await this.prisma.$transaction(async (tx) => {
       await this.assertCanManagePortalAccessInTx(tx, actor?.userId, tenantId); // K4-3: ilk yazmadan ÖNCE
+      await lockClientPortalState(tx, tenantId, clientId);
+      await this.assertPortalAccountScope(tx, actor?.userId, tenantId, clientId); // Y-18: kilit altında, ilk yazmadan ÖNCE
       await disableClientPortalAccessInTx(tx, this.audit, tenantId, clientId, actor?.userId, 'PORTAL_DISABLE');
-    });
+    }, PORTAL_ACCESS_WRITE_TX);
 
     return { success: true };
   }
