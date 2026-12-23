@@ -65,6 +65,14 @@ export interface UpdateAddressDto {
   sourceCaseId?: string;
 }
 
+/**
+ * PUT /addresses/:addressId gövdesinden yazılabilen adres alanları (UpdateAddressDto'nun kolonları). Gövde süsleyicisiz arayüzdür: doğrulama
+ * katmanı fazladan alanı elemez; `debtorId` ya da ilişki alanı yazılsaydı adres başka bir borçluya (başka büroya bile) taşınabilirdi (K-EK-09).
+ */
+const UPDATABLE_ADDRESS_FIELDS = [
+  "type", "subType", "source", "street", "city", "district", "postalCode", "country", "notes", "verified", "riskFlags",
+] as const satisfies ReadonlyArray<keyof UpdateAddressDto>;
+
 export interface TK21_2RecordDto {
   muhtarDeliveryDate: string;
   doorPostingDate: string;
@@ -204,7 +212,10 @@ export class AddressService {
     // DBND-D6A-1: sourceCaseId DebtorAddress kolonu DEĞİL — Prisma'ya yazılmadan ayrıştırılır,
     // yalnız aşağıdaki audit metadata'sına gider. DBND-D6A-2 de aynı alanı bağımsız olarak
     // kendi fan-out'unda tüketir (kod bağı yok).
-    const { sourceCaseId, ...addressDto } = dto;
+    const { sourceCaseId } = dto;
+    const addressDto = Object.fromEntries(
+      UPDATABLE_ADDRESS_FIELDS.filter((field) => dto[field] !== undefined).map((field) => [field, dto[field]]),
+    ) as Omit<UpdateAddressDto, "sourceCaseId">;
 
     // Recalculate derived fields if type or source changed
     const type = addressDto.type || address.type;

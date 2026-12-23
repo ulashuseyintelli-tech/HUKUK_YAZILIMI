@@ -12,6 +12,8 @@ import { SendSmsDto, SendEmailDto, LogPhoneCallDto } from "./dto/communication.d
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
+import { CaseViewScopedBy } from "../case/case-view-scope.guard";
+import { DebtorCaseViewScoped } from "./debtor-case-view-scope.guard";
 
 // F02-D-2 dilim 1 (owner devam talimatı 30.10.2026): VIEWER borçluya SMS / e-posta GÖNDEREMEZ, çağrı kaydı yazamaz. Ölçülen
 // boşluk: yalnız JWT; servis (DebtorCommunicationService) rol sormuyor — debtorCommunication.create + gönderim. Kapalı kural
@@ -23,6 +25,8 @@ export class CommunicationController {
 
   // ==================== SEND COMMUNICATIONS ====================
 
+  @CaseViewScopedBy("body", "caseId", { optional: true }) // K-EK-09: gövdedeki dosya verilmişse o da görünmeli
+  @DebtorCaseViewScoped("debtorId") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post("debtors/:debtorId/communications/sms")
   sendSms(
     @CurrentUser("tenantId") tenantId: string,
@@ -32,6 +36,8 @@ export class CommunicationController {
     return this.communicationService.sendSms(tenantId, debtorId, dto);
   }
 
+  @CaseViewScopedBy("body", "caseId", { optional: true }) // K-EK-09: gövdedeki dosya verilmişse o da görünmeli
+  @DebtorCaseViewScoped("debtorId") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post("debtors/:debtorId/communications/email")
   sendEmail(
     @CurrentUser("tenantId") tenantId: string,
@@ -41,6 +47,8 @@ export class CommunicationController {
     return this.communicationService.sendEmail(tenantId, debtorId, dto);
   }
 
+  @CaseViewScopedBy("body", "caseId", { optional: true }) // K-EK-09: gövdedeki dosya verilmişse o da görünmeli
+  @DebtorCaseViewScoped("debtorId") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post("debtors/:debtorId/communications/call")
   logPhoneCall(
     @CurrentUser("tenantId") tenantId: string,

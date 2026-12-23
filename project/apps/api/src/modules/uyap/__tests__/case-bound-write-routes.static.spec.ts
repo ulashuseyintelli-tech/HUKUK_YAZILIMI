@@ -23,7 +23,7 @@ const MODULES = [
   "case-balance", "cost-package", "expense-block-reason", "group", "precautionary-order", "related-lawsuits",
   "balance-display-shadow-diff", "balance-shadow-compare", "interest-engine", "legal-time-shadow", "limitation-engine",
   "policy-engine", "stage-trigger", "validation-gate",
-  "address-task", "asset-query",
+  "address-task", "asset-query", "debtor",
 ];
 
 type WriteClass = "KAPILI" | "KAPILI_ICERDE" | "DOSYA_DISI" | "KARANTINA";
@@ -315,10 +315,64 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["PUT /asset-queries/:queryId/processing", "KAPILI", ""],
     ["DELETE /asset-queries/:queryId", "KAPILI", ""],
   ],
+  "debtor/debtor.controller.ts": [
+    ["PUT /debtors/case/:caseId/:caseDebtorId/note", "KAPILI", ""],
+    ["PUT /debtors/case/:caseId/:caseDebtorId/service", "KAPILI", ""],
+    ["POST /debtors/case/:caseId/:caseDebtorId/service/retry", "KAPILI", ""],
+    ["POST /debtors/cross-case-notifications/:id/acknowledge", "KAPILI", ""],
+    ["POST /debtors/cross-case-notifications/:id/create-task", "KAPILI", ""],
+    ["PUT /debtors/:id", "KAPILI", ""],
+    ["DELETE /debtors/:id", "KAPILI", ""],
+    ["POST /debtors/:id/intelligence", "KAPILI", ""],
+    ["POST /debtors/:id/addresses", "KAPILI", ""],
+    ["PUT /debtors/:id/addresses/:addressId", "KAPILI", ""],
+    ["DELETE /debtors/:id/addresses/:addressId", "KAPILI", ""],
+    ["POST /debtors/:id/addresses/:addressId/set-primary", "KAPILI", ""],
+    ["POST /debtors", "DOSYA_DISI", "yeni borçlu büro ana kaydıdır; dosya açma sihirbazı onu dosyadan önce oluşturur"],
+    ["POST /debtors/check-duplicate", "DOSYA_DISI", "mükerrer borçlu araması; yalnız okur, dosyaya yazmaz"],
+  ],
+  "debtor/case-debtor.controller.ts": [
+    ["POST /cases/:caseId/debtors", "KAPILI", ""],
+    ["POST /cases/:caseId/debtors/bulk", "KAPILI", ""],
+    ["PUT /case-debtors/:id", "KAPILI", ""],
+    ["DELETE /case-debtors/:id", "KAPILI", ""],
+  ],
+  "debtor/third-party.controller.ts": [
+    ["POST /case-debtors/:caseDebtorId/third-parties", "KAPILI", ""],
+    ["PUT /third-parties/:id", "KAPILI", ""],
+    ["DELETE /third-parties/:id", "KAPILI", ""],
+    ["POST /third-parties/:id/ihbarname", "KAPILI", ""],
+    ["POST /third-parties/:id/response", "KAPILI", ""],
+    ["POST /third-parties/:id/send-next", "KAPILI", ""],
+    ["POST /case-debtors/:caseDebtorId/external-cases", "KAPILI", ""],
+    ["PUT /external-cases/:id", "KAPILI", ""],
+    ["POST /external-cases/:id/transition-status", "KAPILI", ""],
+    ["POST /external-cases/:id/close", "KAPILI", ""],
+    ["POST /external-cases/:id/collection", "KAPILI", ""],
+    ["DELETE /external-cases/:id", "KAPILI", ""],
+  ],
+  "debtor/communication.controller.ts": [
+    ["POST /debtors/:debtorId/communications/sms", "KAPILI", ""],
+    ["POST /debtors/:debtorId/communications/email", "KAPILI", ""],
+    ["POST /debtors/:debtorId/communications/call", "KAPILI", ""],
+  ],
+  "debtor/address.controller.ts": [
+    ["POST /debtors/:debtorId/addresses", "KAPILI", ""],
+    ["PUT /addresses/:addressId", "KAPILI", ""],
+    ["DELETE /addresses/:addressId", "KAPILI", ""],
+    ["POST /addresses/:addressId/risk-flags", "KAPILI", ""],
+    ["DELETE /addresses/:addressId/risk-flags/:flag", "KAPILI", ""],
+    ["POST /addresses/:addressId/tk21-2", "KAPILI", ""],
+    ["POST /addresses/:addressId/verify/mernis", "KAPILI", ""],
+    ["POST /addresses/:addressId/verify/mersis", "KAPILI", ""],
+    ["POST /debtors/:debtorId/addresses/verify-all", "KAPILI", ""],
+    ["POST /addresses/:addressId/suggest-next", "KAPILI", ""],
+    ["POST /case-debtors/:caseDebtorId/active-address", "KAPILI", ""],
+  ],
 };
 
 const WRITE_VERBS = /^(Post|Put|Patch|Delete|All)$/;
-const GATE = /^(CaseViewScoped|CaseViewScopedBy|CaseViewScopedByObject|ClientTotalViewScoped)\(|^UseGuards\([^)]*\b(CaseViewScopeGuard|CaseObjectViewScopeGuard)\b/;
+const GATE = /^(CaseViewScoped|CaseViewScopedBy|CaseViewScopedByObject|ClientTotalViewScoped|DebtorCaseViewScoped)\(|^UseGuards\([^)]*\b(CaseViewScopeGuard|CaseObjectViewScopeGuard)\b/;
 /** Handler ya da servis yönteminde kapsam uygulandığını gösteren çağrılar (keyfî metin kapı sayılmaz). */
 const SCOPE_CALL = /requireCaseViewScope\(|caseRowFilter\(|visibleCaseIds\(|assertCaseVisible\(|isCaseVisible\(|isCaseObjectVisible\(|caseVisibility\(/;
 const SERVICE_NOTE = /^([\w./-]+\.ts)::(\w+)$/;

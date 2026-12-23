@@ -90,6 +90,9 @@ export const CASE_OBJECT_NOT_FOUND: Readonly<Record<CaseScopedObjectKind, string
   expenseBlockReason: "Blok gerekçesi bulunamadı", // ExpenseBlockReasonService.findOwned ile aynı gövde
   precautionaryCost: "Masraf kalemi bulunamadı", // PrecautionaryOrderService.updateCost / deleteCost ile aynı gövde
   addressTask: "Adres görevi bulunamadı", // AddressTaskService iletisi kimliği de yazar; kapıda gizli ve olmayan için tek sabit metin
+  thirdParty: "Üçüncü şahıs bulunamadı", // ThirdPartyService.update / delete / recordIhbarname ile aynı gövde
+  externalCase: "Dış dosya bulunamadı", // ThirdPartyService.updateExternalCase / deleteExternalCase ile aynı gövde
+  debtorCrossCaseNotification: "Bildirim bulunamadı", // DebtorCrossCaseNotificationTaskLinkService ile aynı gövde
 };
 
 /**

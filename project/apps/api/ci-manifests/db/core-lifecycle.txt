@@ -417,6 +417,8 @@ src/modules/validation-gate/__tests__/case-decision-write-scope.http.db-gated.in
 # K-EK-09 (owner 23.12.2026): adres gorevi ve mal varligi sorgusu yazim uclari dosya kapsami ister
 src/modules/address-task/address-task-case-write-scope.http.db-gated.integration.spec.ts
 src/modules/asset-query/__tests__/asset-query-case-write-scope.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): borclu, adres, dosya borclusu, ucuncu sahis, dis dosya ve borclu iletisimi yazim uclari dosya kapsami ister
+src/modules/debtor/__tests__/debtor-case-write-scope.http.db-gated.integration.spec.ts
 # F02 P3-D3b-1 (owner 08.11.2026): dosya kayitlarinin dosya kimlikli okuma yollari (teminat/cek-senet/ilam/kira, 8 GET) - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-view-scope-records.http.db-gated.integration.spec.ts
 # F02 P3-D3b-2 (owner 08.11.2026): kendi kimlikli dosya nesneleri (kayit :id, ucret sozlesmesi, dosya-muvekkil bagi; 7 GET) - gercek HTTP + disposable PostgreSQL.
