@@ -190,6 +190,8 @@ export interface OfficeDisclosureTimelineSurface {
 
 export interface DisclosureApprovalTransitionResult {
   readonly independentApproverCount?: number;
+  /** F09 K10 — onay yetkisi olduğu hâlde dosyayı göremediği için sayılmayan kişi sayısı (eski sunucuda yoktur). */
+  readonly approversWithoutCaseAccess?: number;
   readonly disclosureVersionId: string;
   readonly previousStatus: OfficeDisclosureStatus;
   readonly status: OfficeDisclosureStatus;

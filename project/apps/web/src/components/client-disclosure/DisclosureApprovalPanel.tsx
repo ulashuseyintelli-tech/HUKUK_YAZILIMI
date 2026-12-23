@@ -7,6 +7,7 @@ import { Button, Card, Spinner } from '@hukuk/ui';
 import { CheckCircle2 } from 'lucide-react';
 import {
   clientFinancialDisclosureApi,
+  type DisclosureApprovalTransitionResult,
   type OfficeDisclosureActionCapabilities,
 } from '@/lib/api/client-financial-disclosure';
 
@@ -56,7 +57,7 @@ const NOT_FOUND_MESSAGE = 'Bildirim bulunamadı ya da bu dosyayı görme yetkini
  * saymadığı kişilerin yalnız SAYISINI döner; alan yoksa ya da geçersizse neden uydurulmaz.
  */
 const hiddenApproverReason = (result: unknown): string | null => {
-  const count = (result as { approversWithoutCaseAccess?: unknown } | null | undefined)?.approversWithoutCaseAccess;
+  const count = (result as Partial<DisclosureApprovalTransitionResult> | null | undefined)?.approversWithoutCaseAccess;
   return typeof count === 'number' && Number.isInteger(count) && count > 0
     ? `Onay yetkisi olan ${count} kişi bu dosyayı göremiyor; onay verebilmesi için dosyada görevlendirilmesi gerekir.`
     : null;

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { DisclosureApprovalPanel } from '@/components/client-disclosure/DisclosureApprovalPanel';
-import type { OfficeDisclosureActionCapabilities } from '@/lib/api/client-financial-disclosure';
+import type { DisclosureApprovalTransitionResult, OfficeDisclosureActionCapabilities } from '@/lib/api/client-financial-disclosure';
 
 /**
  * F09 K10 — onay ve yayın dosya görünüm kapsamına bağlıdır; ofis ekranı.
@@ -93,6 +93,16 @@ describe('F09 K10 — eşik altındaki onaycı sayısının nedeni', () => {
     const result = await screen.findByRole('status');
     expect(result).toHaveTextContent(
       `Yalnız bir bağımsız onaycı var; ofis onayı ve içerik onayı için iki ayrı onaycı gerekir. ${reason(1)}`);
+  });
+
+  it('alan ortak API tipindedir: tam tipli yanıt (döküm yok) nedeni ekrana taşır', async () => {
+    const response: DisclosureApprovalTransitionResult = {
+      disclosureVersionId: 'sentetik-surum', previousStatus: 'DRAFT', status: 'OFFICE_APPROVAL_PENDING', replayed: false,
+      independentApproverCount: 0, approversWithoutCaseAccess: 2,
+    };
+    api.requestOfficeApproval.mockResolvedValueOnce(response);
+    await requestOffice();
+    expect(await screen.findByRole('status')).toHaveTextContent(reason(2));
   });
 
   it('ofis onayı talebinde onaycı yokken Taleplerim bağlantısı nedenle birlikte durur', async () => {
