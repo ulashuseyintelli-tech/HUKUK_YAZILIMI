@@ -10,6 +10,7 @@ import {
 import { PrismaService } from '../../../prisma/prisma.service';
 import { assertStoredCaseClaimCurrency } from '../case-claim-currency-policy';
 import { AuditService } from '../../audit/audit.service';
+import type { CaseViewScopeService } from '../../case/case-view-scope.service';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
 import { CLAIM_ITEM_HIGH_IMPACT_ACTION_CODE } from '../claim-item-approval.constants';
 import {
@@ -124,9 +125,10 @@ export interface ClaimItemFormationAdmissionResult {
 export async function withPendingFormationApprovalCount(
   db: Prisma.TransactionClient,
   approval: OfficeApprovalRequest,
+  caseViewScope?: CaseViewScopeService,
 ): Promise<ClaimItemFormationAdmissionResult['approval']> {
   if (approval.status !== OfficeApprovalStatus.PENDING_APPROVAL) return approval;
-  const state = (await readApprovalAvailability(db, [approval], approval.requesterUserId)).get(approval.id)!;
+  const state = (await readApprovalAvailability(db, [approval], approval.requesterUserId, caseViewScope)).get(approval.id)!;
   return { ...approval, independentApproverCount: state.independentApproverCount };
 }
 
@@ -142,6 +144,7 @@ export class ClaimItemFormationOfficeApprovalAdapter {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   async createAtomic(
@@ -231,7 +234,7 @@ export class ClaimItemFormationOfficeApprovalAdapter {
       }),
     });
 
-    const pending = await withPendingFormationApprovalCount(tx, approval);
+    const pending = await withPendingFormationApprovalCount(tx, approval, this.caseViewScope);
     await this.audit.logInTransaction(tx, {
       tenantId: input.tenantId,
       action: 'OFFICE_APPROVAL_REQUESTED',
@@ -502,7 +505,7 @@ export class ClaimItemFormationOfficeApprovalAdapter {
       );
     }
 
-    const pending = await withPendingFormationApprovalCount(tx, approval);
+    const pending = await withPendingFormationApprovalCount(tx, approval, this.caseViewScope);
     await this.audit.logInTransaction(tx, {
       tenantId: first.tenantId,
       action: 'OFFICE_APPROVAL_REQUESTED',
@@ -584,7 +587,7 @@ export class ClaimItemFormationOfficeApprovalAdapter {
       });
     if (!consistent) throw new ClaimItemFormationAdmissionError('DUPLICATE_FORMATION_CONFLICT');
     return Object.freeze({
-      approval: await withPendingFormationApprovalCount(db, approval),
+      approval: await withPendingFormationApprovalCount(db, approval, this.caseViewScope),
       intents: Object.freeze([...intents]),
       replayed: true,
     });
@@ -635,7 +638,7 @@ export class ClaimItemFormationOfficeApprovalAdapter {
     }
     return Object.freeze({
       intent: existing.intent,
-      approval: await withPendingFormationApprovalCount(db, existing.approval),
+      approval: await withPendingFormationApprovalCount(db, existing.approval, this.caseViewScope),
       replayed: true,
     });
   }

@@ -440,7 +440,7 @@ class ApiClient {
     lawyerId?: string;
     staffMemberId?: string;
   }) {
-    return this.request<{ inviteId: string; userId: string; email: string; expiresAt: string }>(
+    return this.request<{ inviteId: string; userId: string; email: string; expiresAt: string; delivery?: "ACCEPTED" | "REJECTED" | "INDETERMINATE" }>(
       "/auth/invites",
       { method: "POST", body: JSON.stringify(data) }
     );
@@ -462,7 +462,7 @@ class ApiClient {
   }
 
   async resendInvite(inviteId: string) {
-    return this.request<{ inviteId: string; expiresAt: string }>(
+    return this.request<{ inviteId: string; expiresAt: string; delivery?: "ACCEPTED" | "REJECTED" | "INDETERMINATE" }>(
       `/auth/invites/${inviteId}/resend`,
       { method: "POST" }
     );
@@ -944,8 +944,9 @@ class ApiClient {
     return this.request<any>(`/tasks?${query}`);
   }
 
-  async createTask(data: any) {
+  async createTask(data: any, signal?: AbortSignal) {
     return this.request<any>("/tasks", {
+      signal,
       method: "POST",
       body: JSON.stringify(data),
     });
@@ -994,8 +995,8 @@ class ApiClient {
    * F03-A2: görevin genel geçmişi + gerekçeli iptalleri tek sıralı listede. Gövde olduğu gibi döner:
    * `{ data: TaskHistoryItem[], meta: { page, limit, total, totalPages, coverage } }` (ek zarf YOK).
    */
-  async getTaskHistory(id: string, page = 1) {
-    return this.request<any>(`/tasks/${id}/history?page=${page}&limit=20`);
+  async getTaskHistory(id: string, page = 1, signal?: AbortSignal) {
+    return this.request<any>(`/tasks/${id}/history?page=${page}&limit=20`, { signal });
   }
 
   // Clients
@@ -1261,7 +1262,7 @@ class ApiClient {
   }
 
   // Generic HTTP methods
-  async get<T = any>(endpoint: string, options?: { responseType?: "json" | "blob" }): Promise<{ data: T }> {
+  async get<T = any>(endpoint: string, options?: { signal?: AbortSignal; responseType?: "json" | "blob" }): Promise<{ data: T }> {
     if (options?.responseType === "blob") {
       const token = this.getToken();
       const headers: HeadersInit = {
@@ -1276,11 +1277,11 @@ class ApiClient {
       const blob = await response.blob();
       return { data: blob as unknown as T };
     }
-    const data = await this.request<T>(endpoint);
+    const data = await this.request<T>(endpoint, { signal: options?.signal });
     return { data };
   }
 
-  async post<T = any>(endpoint: string, body?: any, options?: { headers?: Record<string, string> }): Promise<{ data: T }> {
+  async post<T = any>(endpoint: string, body?: any, options?: { signal?: AbortSignal; headers?: Record<string, string> }): Promise<{ data: T }> {
     // FormData için özel işlem
     if (body instanceof FormData) {
       const token = this.getToken();
@@ -1308,6 +1309,7 @@ class ApiClient {
     }
     
     const data = await this.request<T>(endpoint, {
+      signal: options?.signal,
       method: "POST",
       body: body ? JSON.stringify(body) : undefined,
     });

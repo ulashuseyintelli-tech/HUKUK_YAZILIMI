@@ -20,6 +20,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { FactStoreService } from './factstore.service';
 import { TimelineService } from './timeline.service';
 import { resolveTenantIdOrThrow } from './tenant-resolver';
+import { assertCaseInScope } from './case-scope';
 import { OutboxScope } from './outbox-scope';
 
 export interface CallbackPayload {
@@ -39,10 +40,12 @@ export class ActionFeedbackService {
   ) {}
 
   /**
-   * External callback'i işler (Python ActionCallbackView)
+   * External callback'i işler (Python ActionCallbackView). `scope` dışındaki dosya var olmayan dosyayla aynı 404'ü alır (Y-25).
    */
-  async processCallback(payload: CallbackPayload): Promise<{ ok: boolean; caseId: string; facts: Record<string, any> }> {
+  async processCallback(payload: CallbackPayload, scope: OutboxScope): Promise<{ ok: boolean; caseId: string; facts: Record<string, any> }> {
     const { case_id, kind, data = {} } = payload;
+
+    await assertCaseInScope(this.prisma as any, case_id, scope);
 
     // External callback path'i: tenantId hiç context'te yok (case_id dış HTTP body'den) →
     // boundary'de TEK SEFER caseId→tenant resolution (fail-closed: case yoksa throw, null yazma).

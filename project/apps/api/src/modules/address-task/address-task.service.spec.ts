@@ -960,6 +960,32 @@ describe('AddressTaskService', () => {
       await expect(service.getNotesForCase('case-1', '')).rejects.toThrow(ForbiddenException);
     });
 
+    it('getNotesForCase eski bildirim satırındaki ham alıcı adresini maskeler; öteki içerik aynen döner (F08 K4, EK-1)', async () => {
+      const createdAt = new Date('2026-01-01T00:00:00Z');
+      const row = (id: string, action: string, noteText: string, details: unknown) => ({ id, action, noteText, details, createdAt });
+      const maskedNote = '📬 Müvekkile adres bilgisi talebi gönderildi\nBorçlu: Sentetik Borçlu\nAlıcı: se****@example.test';
+      const rows = [
+        row('eski', 'CLIENT_NOTIFICATION_SENT', maskedNote.replace('se****@', 'sentetik.alici@'),
+          { requestId: 'r1', emailTo: 'sentetik.alici@example.test', debtorName: 'Sentetik Borçlu', debtorCount: 1, cc: ['a@example.test', null] }),
+        row('yeni', 'CLIENT_NOTIFICATION_SENT', maskedNote, { requestId: 'r2', emailTo: '****@example.test' }),
+        row('hata', 'CLIENT_NOTIFICATION_FAILED', 'Müvekkile e-posta gönderilemedi: 550 <sentetik.alici@example.test>', { error: '550 <sentetik.alici@example.test>' }),
+        row('gorev', 'TASK_CREATED', 'Görev: bilgi@example.test', null),
+      ];
+      const stored = JSON.stringify(rows);
+      mockPrismaService.addressAuditLog.findMany.mockResolvedValue(rows);
+
+      const notes = await service.getNotesForCase('case-1', 'tenant-1');
+
+      expect(JSON.stringify(notes)).not.toContain('sentetik.alici@');
+      expect(notes.map(({ content, details }) => [content, details])).toEqual([
+        [maskedNote, { requestId: 'r1', emailTo: 'se****@example.test', debtorName: 'Sentetik Borçlu', debtorCount: 1, cc: ['****@example.test', null] }],
+        [maskedNote, { requestId: 'r2', emailTo: '****@example.test' }],
+        ['Müvekkile e-posta gönderilemedi: 550 <se****@example.test>', { error: '550 <se****@example.test>' }],
+        ['Görev: bilgi@example.test', null],
+      ]);
+      expect(JSON.stringify(rows)).toBe(stored); // kayıt değişmez; yalnız okuma maskelenir
+    });
+
     it('getTasksByDebtor tenant ile scope eder ve tenantId olmadan fail-closed reddeder (ADDR-TID-06)', async () => {
       mockPrismaService.addressTask.findMany.mockResolvedValue([]);
 

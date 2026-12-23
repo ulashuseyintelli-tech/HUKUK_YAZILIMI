@@ -136,7 +136,7 @@ describe("B1 — action-executed HTTP binding (decorator/guard runtime)", () => 
   const decisionLogger = { getDecisionHistory: jest.fn(), getDecision: jest.fn() };
   const prisma = { case: { findFirst: jest.fn() } };
 
-  const buildApp = async (authedUser: { id: string; tenantId: string } | null): Promise<INestApplication> => {
+  const buildApp = async (authedUser: { id: string; tenantId: string; role: string } | null): Promise<INestApplication> => {
     const moduleRef = await Test.createTestingModule({
       controllers: [PolicyEngineController],
       providers: [
@@ -176,7 +176,7 @@ describe("B1 — action-executed HTTP binding (decorator/guard runtime)", () => 
   });
 
   it("authenticated + cross-tenant (case lookup null) → 404, state mutation ÇAĞRILMAZ", async () => {
-    app = await buildApp({ id: "real-user", tenantId: "tenant-1" });
+    app = await buildApp({ id: "real-user", tenantId: "tenant-1", role: "ADMIN" });
     (prisma.case.findFirst as jest.Mock).mockResolvedValueOnce(null);
     await request(app.getHttpServer())
       .post("/policy-engine/cases/c1/action-executed")
@@ -187,7 +187,7 @@ describe("B1 — action-executed HTTP binding (decorator/guard runtime)", () => 
   });
 
   it("authenticated + same-tenant: @CurrentUser('tenantId')→tenantId + @Param('caseId')→caseId slotları KİLİTLİ", async () => {
-    app = await buildApp({ id: "real-user", tenantId: "tenant-1" });
+    app = await buildApp({ id: "real-user", tenantId: "tenant-1", role: "ADMIN" });
     (prisma.case.findFirst as jest.Mock).mockResolvedValueOnce({ id: "c1" });
     const res = await request(app.getHttpServer())
       .post("/policy-engine/cases/c1/action-executed")

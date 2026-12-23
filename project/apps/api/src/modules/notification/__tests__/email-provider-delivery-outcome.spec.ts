@@ -53,6 +53,33 @@ describe('EmailProviderService — SMTP kesinlik siniflandirmasi', () => {
     expect(result.deliveryOutcome).toBe('ACCEPTED');
   });
 
+  it('yalniz GECICI ve KESIN gonderilmemis sonuc `retryable` tasir (cagiran "tekrar deneyin" der)', async () => {
+    const retryable = async (fields: Record<string, unknown>) => {
+      sendMailMock.mockRejectedValue(smtpError(fields));
+      return (await buildProvider('smtp').send(OPTIONS)).retryable;
+    };
+    expect(await retryable({ code: 'ECONNREFUSED' })).toBe(true);
+    expect(await retryable({ code: 'EENVELOPE', responseCode: 451 })).toBe(true);
+    expect(await retryable({ code: 'EENVELOPE', responseCode: 550 })).toBeUndefined();
+    expect(await retryable({ code: 'EAUTH', responseCode: 535 })).toBeUndefined();
+    expect(await retryable({ code: 'ETIMEDOUT' })).toBeUndefined(); // belirsiz: iletilmis olabilir
+  });
+
+  it('SendGrid: 429 / 5xx yaniti `retryable` tasir, 4xx reddi tasimaz', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch');
+    try {
+      const answers = [];
+      for (const status of [429, 503, 400]) {
+        fetchSpy.mockResolvedValue(new Response('{}', { status }));
+        const { deliveryOutcome, retryable } = await buildProvider('sendgrid').send(OPTIONS);
+        answers.push([status, deliveryOutcome, retryable]);
+      }
+      expect(answers).toEqual([[429, 'REJECTED', true], [503, 'REJECTED', true], [400, 'REJECTED', undefined]]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('TIMEOUT (ETIMEDOUT): BELIRSIZ — veri gonderilmis olabilir', async () => {
     sendMailMock.mockRejectedValue(smtpError({ code: 'ETIMEDOUT' }));
     const result = await buildProvider('smtp').send(OPTIONS);

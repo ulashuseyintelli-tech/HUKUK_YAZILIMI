@@ -48,7 +48,7 @@ describe('İş yönetimi ve günlük özet', () => {
     expect(metric('Atanmamış')).toBe('0');
     expect(metric('Geciken')).toBe('1');
     expect(metric('Kontrolde bekleyen')).toBe('1');
-    expect(metric('Bağımsız onaycısı olmayan talep')).toBe('1');
+    expect(metric('Şu an karara bağlanamayan talep')).toBe('1');
     expect(screen.getByText('Örnek Kişi')).toBeTruthy();
     expect(screen.getByText('Örnek Havuz')).toBeTruthy();
     expect(document.body.innerHTML).not.toContain('hidden-');
@@ -67,7 +67,7 @@ describe('İş yönetimi ve günlük özet', () => {
     expect(pools.queryByText('Bu kapsamda gösterilecek dağılım yok.')).toBeNull();
     expect(pools.queryByRole('table')).toBeNull();
     expect(screen.getByText('Örnek Kişi')).toBeTruthy();
-    expect(metric('Bağımsız onaycısı olmayan talep')).toBe('Kapsam dışı');
+    expect(metric('Şu an karara bağlanamayan talep')).toBe('Kapsam dışı');
     expect(screen.queryByText(/kendi talepleriniz/i)).toBeNull();
     expect(screen.queryByRole('button', { name: /Dosya durumu değişikliği/ })).toBeNull();
   });
@@ -83,7 +83,7 @@ describe('İş yönetimi ve günlük özet', () => {
     expect(screen.queryByText(/yetkili olduğunuz gelen kutusu|Yetkiniz yok|Örnek Havuz/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Kapat' })).toBeNull();
     expect(document.body.innerHTML).not.toContain('hidden-');
-    expect(metric('Bağımsız onaycısı olmayan talep')).toBe('0');
+    expect(metric('Şu an karara bağlanamayan talep')).toBe('0');
   });
 
   it('talep içeriği ve karar yetkisi ayrıntı açılırken yeniden okunur', async () => {
@@ -138,7 +138,7 @@ describe('İş yönetimi ve günlük özet', () => {
     render(<WorkManagementPage />);
     await screen.findByText('Bu kapsamda açık görev yok.');
     expect(metric('Açık görev')).toBe('0');
-    expect(metric('Bağımsız onaycısı olmayan talep')).toBe('0');
+    expect(metric('Şu an karara bağlanamayan talep')).toBe('0');
     expect(screen.getByText('Yalnızca kendi talepleriniz')).toBeTruthy();
     const pools = within(screen.getByRole('heading', { name: 'Havuz bazında dağılım' }).closest('section')!);
     expect(pools.getByText('Bu kapsamda gösterilecek dağılım yok.')).toBeTruthy();
@@ -156,7 +156,7 @@ describe('İş yönetimi ve günlük özet', () => {
     expect(screen.queryByText('Örnek Kişi')).toBeNull();
     expect(screen.queryByRole('link')).toBeNull();
     await screen.findByText('Yalnızca görebildiğiniz görevler');
-    expect(metric('Bağımsız onaycısı olmayan talep')).toBe('Kapsam dışı');
+    expect(metric('Şu an karara bağlanamayan talep')).toBe('Kapsam dışı');
     expect(screen.queryByText('Örnek Havuz')).toBeNull();
   });
 

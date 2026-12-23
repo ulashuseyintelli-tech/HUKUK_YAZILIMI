@@ -378,6 +378,7 @@ src/scripts/__tests__/verified-restore.spec.ts
 # yazmadiklari ve askida kalmadiklari teyit edildi.
 src/modules/bank/__tests__/settlement-verifier-authorization.service.spec.ts
 src/modules/calc-preview/__tests__/calc-preview-trace-security.spec.ts
+src/modules/calc-preview/cache/versioned-cache.lifecycle.spec.ts
 src/modules/calc-preview/diagnostics/__tests__/diagnostics-rate-limit.guard.spec.ts
 src/modules/calc-preview/diagnostics/__tests__/diagnostics-rbac.guard.spec.ts
 src/modules/calc-preview/diagnostics/simulation-api/__tests__/fault/chaos/c3-drift-boundary.chaos.spec.ts
@@ -836,6 +837,7 @@ src/modules/task/__tests__/task-view-scope.spec.ts
 src/modules/task/__tests__/task-history.spec.ts
 src/modules/task/__tests__/manual-leave-confirmation.spec.ts
 src/modules/task/__tests__/task-review.spec.ts
+src/modules/task/__tests__/task-jwt-disconnect.spec.ts
 src/modules/validation-gate/__tests__/pre-haciz-intelligence.spec.ts
 src/modules/validation-gate/__tests__/pre-haciz-risk.spec.ts
 src/modules/validation-gate/__tests__/pre-haciz-scenarios.spec.ts

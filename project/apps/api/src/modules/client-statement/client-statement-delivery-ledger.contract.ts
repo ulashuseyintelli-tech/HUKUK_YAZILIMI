@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { OUTBOUND_MESSAGING_DISABLED } from '../notification/outbound-messaging-switch';
 
 /**
  * CAD C3-B05 — KALICI TESLİM DEFTERİ (OUTBOX) SÖZLEŞMESİ.
@@ -128,13 +129,31 @@ export interface ClientStatementDeliveryEvidence {
   otherPeriodDelivery?: boolean;
 }
 
-/** Only an automatic first delivery can start without either record. */
+/**
+ * Gönderim anahtarı (`OUTBOUND_MESSAGING_DISABLED`) kapalıyken BEKLETİLEN teslim: hiç denenmemiştir (`attempts` 0), hak
+ * tüketmez ve bildirim satırı yoktur. Anahtar açılınca ilk koşu ya da yetkili onu bir kez dener; deneme sayacı o anda 1 olur
+ * ve kayıt bir daha "bekleyen" sayılmaz. Belirsiz (PENDING) teslim ve nedeni bilinmeyen kayıt bekleyen değildir.
+ */
+export const HELD_DELIVERY = { status: 'FAILED', attempts: 0, lastError: OUTBOUND_MESSAGING_DISABLED.code } as const;
+
+export function isHeldDelivery(row: Pick<ClientStatementDeliveryLedgerRecord, 'status' | 'attempts' | 'lastError'> | null | undefined): boolean {
+  return row?.status === HELD_DELIVERY.status && row.attempts === HELD_DELIVERY.attempts && row.lastError === HELD_DELIVERY.lastError;
+}
+
+/** Bekletilen teslim satırının yazılacak alanları (eski ve dövizli defter ortak). */
+export const heldDeliveryData = (now: Date) => ({ ...HELD_DELIVERY, nextRetryAt: now });
+
+/** Bir otomatik koşuda ele alınacak en çok bekleyen teslim; kalanı sonraki koşuya kalır. */
+export const HELD_DELIVERY_BATCH = 500;
+
+/** Only an automatic first delivery can start without either record; a held (never attempted) one can start from its row alone. */
 export function canClaimStatementDelivery(
   ledger: ClientStatementDeliveryLedgerStatus | undefined,
   notification: ClientStatementDeliveryEvidence['notificationStatus'],
   actorUserId?: string,
+  held = false,
 ): boolean {
-  return (ledger === 'FAILED' && notification === 'FAILED') ||
+  return (ledger === 'FAILED' && (notification === 'FAILED' || (notification === 'NONE' && held))) ||
     (!actorUserId && ledger === undefined && notification === 'NONE');
 }
 
@@ -187,6 +206,10 @@ export interface ClientStatementDeliveryLedgerPort {
   inspectDelivery?(input: ClientStatementDeliveryLedgerReservation): Promise<ClientStatementDeliveryEvidence>;
   claimDelivery?(input: ClientStatementDeliveryLedgerReservation): Promise<ClientStatementDeliveryLedgerRecord | null>;
   reconcileSent?(input: ClientStatementDeliveryLedgerReservation): Promise<boolean>;
+  /** Gönderim anahtarı kapalı: hiç kaydı olmayan otomatik teslimi hak tüketmeden bekletir; mevcut kayda dokunmaz. */
+  holdDelivery?(input: ClientStatementDeliveryLedgerReservation): Promise<void>;
+  /** Bekletilen teslimler (`exceptPeriodKey`: koşunun kendi dönemi zaten ayrıca işlenir). */
+  findHeldDeliveries?(scope: { tenantId?: string; clientId?: string }, exceptPeriodKey: string): Promise<{ tenantId: string; clientId: string; statementId: string }[]>;
   finishDelivery?(input: ClientStatementDeliveryLedgerReservation, claim: ClientStatementDeliveryLedgerRecord, sent: boolean, error?: string): Promise<'SENT' | 'FAILED' | 'UNCERTAIN'>;
 }
 

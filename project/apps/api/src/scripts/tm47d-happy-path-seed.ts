@@ -175,6 +175,8 @@ export async function seedTm47dHappyPathFixture(
         name: 'TM47D',
         surname: 'Admin',
         email: `${key}+admin@example.test`,
+        // Denetim hanesi doğru, üretilmiş (gerçek kişi olmayan) kimlik: kişi kimliği kanıtsız hesap onay kararı veremez (B03-b).
+        tckn: '10000047158',
         lawyerRank: 'PARTNER',
         role: 'PARTNER',
       },
@@ -185,6 +187,7 @@ export async function seedTm47dHappyPathFixture(
         name: 'TM47D',
         surname: 'Plain',
         email: `${key}+plain@example.test`,
+        tckn: '10000047226',
         lawyerRank: 'LAWYER',
         role: 'EMPLOYEE',
       },
@@ -312,6 +315,8 @@ export async function seedTm47dHappyPathFixture(
       paidTotal: new Prisma.Decimal(0),
       currency: CURRENCY,
       status: 'SENT',
+      // F07 K8: mahsup yalnız dağıtım onayı verilmiş masrafa uygulanır.
+      expenseApprovalStatus: 'APPROVED',
       sentAt: expenseCreatedAt,
       createdAt: expenseCreatedAt,
       createdById: ids.actorUserId,

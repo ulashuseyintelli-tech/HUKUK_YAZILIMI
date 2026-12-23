@@ -210,7 +210,7 @@ export class UserInviteService {
       return { user, invite, person };
     });
 
-    await this.sendInviteEmail(email, raw);
+    const delivery = await this.deliverInvite(email, raw);
     await this.writeAudit("USER_INVITE_ISSUED", actor.tenantId, actor.id, {
       inviteId: created.invite.id, userId: created.user.id,
       emailRedacted: redactEmail(email), expiresAt: expiresAt.toISOString(), result: "ISSUED",
@@ -220,7 +220,7 @@ export class UserInviteService {
       ...(dto.lawyerId ? { linkedLawyerId: dto.lawyerId } : {}),
       ...(dto.staffMemberId ? { linkedStaffMemberId: dto.staffMemberId } : {}),
     });
-    return { inviteId: created.invite.id, userId: created.user.id, email: redactEmail(email), expiresAt: expiresAt.toISOString() };
+    return { inviteId: created.invite.id, userId: created.user.id, email: redactEmail(email), expiresAt: expiresAt.toISOString(), delivery };
   }
 
   /** Admin: yeni token üret (eski token aynı kaydı güncelleyerek GEÇERSİZ olur), tekrar e-posta.
@@ -277,8 +277,8 @@ export class UserInviteService {
       throw error;
     }
 
-    await this.sendInviteEmail(invite.email, raw);
-    return { inviteId: invite.id, expiresAt: expiresAt.toISOString() };
+    const delivery = await this.deliverInvite(invite.email, raw);
+    return { inviteId: invite.id, expiresAt: expiresAt.toISOString(), delivery };
   }
 
   /**
@@ -429,7 +429,7 @@ export class UserInviteService {
   /** Çağrıldığı yerler: LawyerAccountReopenService.reopen, işlem kaydedildikten sonra. Sonucu döner; kendiliğinden yeniden göndermez. */
   async sendReopenLink(link: { raw: string; inviteId: string; tenantId: string; userId: string; email: string; actorUserId: string }) {
     const { inviteId, tenantId, userId } = link;
-    const delivery = await this.sendInviteEmail(link.email, link.raw, true).catch((): EmailDeliveryOutcome => "INDETERMINATE");
+    const delivery = await this.deliverInvite(link.email, link.raw, true);
     // Kimseye gitmediği kesin olan bağlantı "gönderildi" gibi görünmesin.
     if (delivery === "REJECTED") {
       await this.prisma.userInvite.updateMany({ where: { id: inviteId, tenantId, consumedAt: null, revokedAt: null }, data: { revokedAt: new Date() } });
@@ -438,6 +438,11 @@ export class UserInviteService {
       tenantId, action: "LAWYER_ACCOUNT_REOPEN_EMAIL", entityType: "USER", entityId: userId, userId: link.actorUserId, metadata: { inviteId, delivery },
     });
     return delivery;
+  }
+
+  /** Çağıranlar: issue, resend, sendReopenLink. Teslim sonucunu döner (Y-31); hata metni adres taşıyabilir, yanıta ve günlüğe yazılmaz. */
+  private deliverInvite(email: string, rawToken: string, reopening = false): Promise<EmailDeliveryOutcome> {
+    return this.sendInviteEmail(email, rawToken, reopening).catch((): EmailDeliveryOutcome => "INDETERMINATE");
   }
 
   private async sendInviteEmail(email: string, rawToken: string, reopening = false): Promise<EmailDeliveryOutcome> {

@@ -227,6 +227,8 @@ src/modules/collection/__tests__/receipt-object-scope-authorization.db-gated.int
 #     manifestine girer (ci.yml bu adimda TEST_DATABASE_URL saglar). Bu ise ait disposable DB'de
 #     migrate deploy (130/130) + kosum: 1/1 spec, 4 test PASS, atlama 0.
 src/modules/client-notification/__tests__/g4-claim-concurrency.db-gated.integration.spec.ts
+#   FINAL-R03 Y-21: kaydi ilk okumada acan iki uc, bos buroda eszamanli isteklerde 500 vermez; tek satir kalir.
+src/modules/client-notification/__tests__/first-read-race.http.db-gated.integration.spec.ts
 #   F07 R03 PR-7: sablonun ikinci yazim yolu (PUT /client-notifications/templates/:id) sistem sablonunu
 #     pasiflestiremez / yeniden adlandiramaz (MessageTemplateService.update ile ayni politika; buro kapsami
 #     korunur) + POST /client-notifications/resend ekstre sablonunu (kod / tur / basvuru turu / kategori)
@@ -235,6 +237,7 @@ src/modules/client-notification/__tests__/g4-claim-concurrency.db-gated.integrat
 src/modules/client-notification/__tests__/client-notification-f07-write-paths.http.db-gated.integration.spec.ts
 # FINAL R03 F09 K20: pasif muvekkile elle, toplu ve kuyruktan gonderim reddi; nedenli ve sayimli sonuc
 src/modules/client-notification/__tests__/inactive-client-refusal.http.db-gated.integration.spec.ts
+src/modules/client-notification/__tests__/bulk-email-debtor-case-scope.http.db-gated.integration.spec.ts
 # FINAL R03 F07 K17: eksik varsayilan sablonlari yukleme; var olan ezilmez, yukleme denetime yazilir
 src/modules/message-template/__tests__/default-template-load.http.db-gated.integration.spec.ts
 src/modules/greeting/__tests__/greeting-delivery-outcome.db-gated.integration.spec.ts
@@ -289,6 +292,7 @@ src/modules/client-settlement/__tests__/client-offset-expense-view-scope.http.db
 #     denetimi, devir, includeRequests, alacakli / buro kapsami, mahsup araligi, aylik atlama, kapsam siniflari, avans / masraf suzgeci,
 #     web hucre / serit / rozet). Fikstur: apps/api/test/client-currency-fixture.ts (dogrudan Prisma; yalniz kendi buro kayitlarini siler).
 src/modules/client-statement/__tests__/client-statement-currency.http.db-gated.integration.spec.ts
+src/modules/client-statement/__tests__/client-statement-case-write-scope.http.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/client-accounting-currency-scope.http.db-gated.integration.spec.ts
 #
 #   F07 R03 PR-8 — IPTAL TALEP DOSYA EKSTRESINDE + E-POSTASIZ AYLIK EKSTRE IZI (gercek HTTP + disposable PostgreSQL; sentetik veri):
@@ -481,6 +485,8 @@ src/modules/uyap/operation-writer/uyap-cpe-decision-link-writer.db-gated.integra
 src/modules/uyap/operation-writer/uyap-operation-evidence.orchestrator.db-gated.integration.spec.ts
 src/modules/policy-engine/decision-logger/__tests__/cpe-decision-composite-key.db-gated.integration.spec.ts
 src/modules/policy-engine/decision-logger/__tests__/uyap-attempt-cpe-decision-link.db-gated.integration.spec.ts
+#   FINAL-R03 M: PolicyEngineController dosya uclari gercek HTTP + PostgreSQL (atlanan yer tutucunun yerine).
+src/modules/policy-engine/__tests__/policy-engine-controller.http.db-gated.integration.spec.ts
 #   K4-2..4-GRANT-AUTHORITY-REVOCATION-RACE-R01 (owner GO 2026-09-28): yetki verme / erisim acma yazilari
 #     (K2 dosya yetkisi, avukat delegasyonu/rutbe, portal hesabi, ucret sozlesmesi) tx icinde Lawyer->User FOR SHARE
 #     + guncel satirdan ayni kural; tx ici yetki kapatilinca 6 test kirilir.
@@ -616,6 +622,10 @@ src/modules/office-approval/__tests__/decision-read-parity.http.db-gated.integra
 src/modules/office-approval/__tests__/refusal-reason-codes.http.db-gated.integration.spec.ts
 # FINAL R03 K-EK-03: tek ve iki kisilik buroda masraf e-postasi ve mali kapanis (kilit surer; neden + cozum yazar).
 src/modules/office-approval/__tests__/one-and-two-person-office.http.db-gated.integration.spec.ts
+# O2: kisitli profilde onay okumalari devir tablosunu sorgulamaz (gercek HTTP + gercek kisitli rol).
+src/modules/office-approval/__tests__/f03-limited-profile-inbox.http.db-gated.integration.spec.ts
+# FINAL R03 Y-8: genel onay motorunda dosya kapsami (her onay turu x bagli / iliskisiz / buro geneli izinli / talep sahibi / baska buro; kilit altinda yaris).
+src/modules/office-approval/__tests__/office-approval-case-scope.http.db-gated.integration.spec.ts
 # Tahsilat / mahsup kabul matrisi (F02, 17.11.2026): belirlenmedi / muteselsil / payli / tutarla sinirli x tek-iki borclu; kismi / kapatan / asan; dosya duzeyi; haciz bekletmesi; iptal ters kayitlari + yevmiye net sifir; onizleme = kesinlestirme; eszamanlilik + tekrar; bayrak kapali (gercek PostgreSQL).
 src/modules/claim-liability/__tests__/claim-liability-collection-acceptance-matrix.db-gated.integration.spec.ts
 src/modules/case/__tests__/debtor-ledger-balance-stable-order.db-gated.integration.spec.ts

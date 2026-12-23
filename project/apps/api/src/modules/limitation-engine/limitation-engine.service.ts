@@ -583,31 +583,26 @@ export class LimitationEngineService implements OnModuleInit {
     caseId: string | null,
     entry: LimitationLogEntry,
   ): Promise<void> {
-    if (!this.rules?.settings.enable_logging) return;
+    if (this.rules?.settings.enable_logging === false) return;
 
-    try {
-      // LimitationRiskLog modeli varsa kaydet
-      await (this.prisma as any).limitationRiskLog?.create({
-        data: {
-          tenantId,
-          userId,
-          caseId,
-          riskType: 'LIMITATION',
-          level: entry.level,
-          claimTypeCode: entry.claimTypeCode,
-          role: entry.role,
-          startDateInput: entry.startDateInput,
-          baseStartUsed: entry.baseStartUsed,
-          expiryDate: entry.expiryDate,
-          daysLeft: entry.daysLeft,
-          ackAction: entry.ackAction,
-          ackAt: entry.ackAction ? new Date() : null,
-        },
-      });
-    } catch (error) {
-      // Model henüz migrate edilmemiş olabilir
-      this.logger.debug('LimitationRiskLog kaydedilemedi (model henüz yok olabilir)');
-    }
+    // Avukatın uyarıyı gördüğünün kaydıdır: yazılamazsa hata çağırana gider, başarı dönülmez (Y-45).
+    await this.prisma.limitationRiskLog.create({
+      data: {
+        tenantId,
+        userId,
+        caseId,
+        riskType: 'LIMITATION',
+        level: entry.level,
+        claimTypeCode: entry.claimTypeCode,
+        role: entry.role,
+        startDateInput: entry.startDateInput,
+        baseStartUsed: entry.baseStartUsed,
+        expiryDate: entry.expiryDate,
+        daysLeft: entry.daysLeft,
+        ackAction: entry.ackAction,
+        ackAt: entry.ackAction ? new Date() : null,
+      },
+    });
   }
 
   // ============================================

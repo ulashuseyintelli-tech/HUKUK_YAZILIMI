@@ -81,6 +81,11 @@ export class AddressDiscoveryService {
           caseDebtorId,
           status: 'NOT_STARTED',
         },
+      }).catch(async (error: unknown) => {
+        // Y-21: aynı anda gelen ilk istek satırı önce açtı → onun satırı okunur; başka hata olduğu gibi yayılır.
+        const opened = (error as { code?: string } | null)?.code === 'P2002' ? await this.findResearchForTenant(tenantId, caseDebtorId) : null;
+        if (!opened) throw error;
+        return opened;
       });
     }
 

@@ -33,10 +33,12 @@ import {
   decideDeliveryClaim,
   canClaimStatementDelivery,
   canReopenStatementDelivery,
+  isHeldDelivery,
   type ClientStatementDeliveryLedgerReservation,
   type ClientStatementDeliveryLedgerPort,
   type ClientStatementDeliveryLedgerRecord,
 } from './client-statement-delivery-ledger.contract';
+import { isOutboundMessagingDisabled, OUTBOUND_DISABLED_REASON } from '../notification/outbound-messaging-switch';
 import { reportCronJobFailure } from '../../common/cron-failure-reporting';
 import { IntegrationErrorReporter } from '@/modules/error-log/integration-error-reporter';
 import {
@@ -95,6 +97,8 @@ export type MonthlyDeliveryOutcome =
   | 'SKIPPED_ALREADY_DELIVERED'
   | 'SKIPPED_LEDGER_CLAIM_LOST'
   | 'SKIPPED_DUPLICATE_RUN'
+  /** Gönderim anahtarı kapalı: teslim denenmedi, hak düşmedi; anahtar açılınca bir kez denenir. */
+  | 'SKIPPED_OUTBOUND_DISABLED'
   /** E1: ekstreye girecek kayıtlarda TL dışı / belirlenemeyen para birimi var — ekstre üretilmedi (hata değil, açık atlama). */
   | 'SKIPPED_UNSUPPORTED_CURRENCY'
   | 'FAILED'
@@ -251,9 +255,11 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
     result.scanned = clients.length;
 
     for (const client of clients) {
-      const target = await this.processClient(client, period, deliveredInRun, now);
-      targets.push(target);
+      targets.push(await this.processClient(client, period, deliveredInRun, now));
+    }
+    targets.push(...await this.deliverHeldPeriods(scope, period.periodKey, deliveredInRun, now));
 
+    for (const target of targets) {
       if (target.statementSource === 'GENERATED') result.generated += 1;
       if (target.statementSource === 'REUSED') result.reused += 1;
       if (target.outcome === 'DELIVERED') result.delivered += 1;
@@ -265,6 +271,35 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
     }
 
     return { ...result, targets };
+  }
+
+  /**
+   * Gönderim anahtarı kapalıyken bekletilmiş ÖNCEKİ dönemler: koşu yalnız geçen aya baktığı için anahtar sonraki ay açılırsa
+   * bu dönemleri başka hiçbir otomatik yol göndermez. Gönderilebilen her satır bir kez denenir (deneme sayacı 1 olur, listeden çıkar).
+   * Alıcısı olmayan ya da değişmiş satır denenmez: bekler, sonraki koşuda yeniden seçilir; koşu başına en eski 500 satır ele alınır.
+   * Ekstre yeniden üretilmez; geçersiz kılınmış ekstre, pasif müvekkil ve değişmiş alıcı gönderim almaz.
+   */
+  private async deliverHeldPeriods(scope: { tenantId?: string; clientId?: string }, currentPeriodKey: string,
+    deliveredInRun: Set<string>, now: Date): Promise<MonthlyDeliveryTargetResult[]> {
+    if (!this.deliveryPort || isOutboundMessagingDisabled()) return [];
+    const targets: MonthlyDeliveryTargetResult[] = [];
+    for (const row of await this.ledger?.findHeldDeliveries?.(scope, currentPeriodKey) ?? []) {
+      const base = { tenantId: row.tenantId, clientId: row.clientId };
+      try {
+        const statement = await this.statements.findOne(row.tenantId, row.statementId);
+        const period = identifyMonthlyStatementPeriod(statement.periodStart, statement.periodEnd);
+        const client = await this.prisma.client.findFirst({ where: { tenantId: row.tenantId, id: row.clientId, isActive: true }, include: { contacts: true } });
+        const recipientEmail = client && this.resolveRecipientEmail(client);
+        if (!client || !period || statement.caseId || statement.status !== 'ACTIVE') continue;
+        targets.push(recipientEmail
+          ? await this.deliverStatement(client, statement, period, 'REUSED', recipientEmail, deliveredInRun, now, base)
+          : { ...base, outcome: 'SKIPPED_NO_RECIPIENT', statementSource: 'REUSED' });
+      } catch (error: any) {
+        this.logger.warn(`Bekleyen aylık ekstre işlenemedi (${row.tenantId}/${row.clientId}): ${error?.message || error}`);
+        targets.push({ ...base, outcome: 'FAILED', statementSource: 'REUSED', reason: 'held-delivery-error' });
+      }
+    }
+    return [...targets, ...await this.nativeMonthly?.deliverHeld(scope, currentPeriodKey, now) ?? []];
   }
 
   private async processClient(
@@ -442,7 +477,7 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
         } else {
           const decision = decideDeliveryClaim(evidence.ledger, now);
           if (decision.action === 'SKIP') return { ...base, statementSource, outcome: 'SKIPPED_LEDGER_CLAIM_LOST', reason: decision.reason };
-          if (!canClaimStatementDelivery(evidence.ledger?.status, evidence.notificationStatus, actorUserId)) {
+          if (!canClaimStatementDelivery(evidence.ledger?.status, evidence.notificationStatus, actorUserId, isHeldDelivery(evidence.ledger))) {
             return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: 'failed-pair-required' };
           }
         }
@@ -450,6 +485,17 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
         if (error instanceof ForbiddenException || error instanceof NotFoundException) throw error;
         return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: 'delivery-evidence-unavailable' };
       }
+    }
+
+    if (isOutboundMessagingDisabled()) {
+      // Hiç denenmemiş gönderim hak düşürmez: rezervasyon alınmaz, taşıyıcıya gidilmez. Otomatik koşu dönemi bekletir.
+      try {
+        if (!actorUserId) await this.ledger?.holdDelivery?.(input);
+      } catch (error: any) {
+        this.logger.warn(`Aylık ekstre bekletilemedi (${dedupeKey}): ${error?.message || error}`);
+        return { ...base, outcome: 'RECONCILIATION_REQUIRED', statementSource, reason: 'delivery-evidence-unavailable' };
+      }
+      return { ...base, outcome: 'SKIPPED_OUTBOUND_DISABLED', statementSource, reason: OUTBOUND_DISABLED_REASON };
     }
 
     // Kalici defter bagliysa rezervasyon ONUN unique kisitina dayanir: yarisi

@@ -429,6 +429,133 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
     });
   });
 
+  /**
+   * K-EK-23 açık noktası (Z1-21): gönderim anahtarı kapalıyken aylık ekstre deneme hakkını tüketmez; anahtar açılınca o dönemin
+   * iletisi BİR kez denenir. Koşu ayda birdir ve yalnız önceki aya bakar: açılıştan sonraki ilk koşu bekleyen dönemi de gönderir.
+   */
+  describe('gönderim anahtarı kapalıyken', () => {
+    const nextMonth = new Date(period.periodEnd.getTime() + 45 * 86_400_000);
+    const runAll = async (f: Fixture, now: Date) => (await monthly.runMonthlyDelivery(now, { tenantId: tenant.tenantId, clientId: f.clientId })).targets.map(t => t.outcome);
+    const ledgerOf = async (f: Fixture) => (await state(f)).ledgers.find(l => l.dedupeKey === f.key);
+    const notificationsOf = async (f: Fixture) => (await state(f)).notifications.filter(n => n.dedupeKey === f.key);
+    const switchOff = () => { process.env.OUTBOUND_MESSAGING_DISABLED = '1'; };
+    const switchOn = () => { delete process.env.OUTBOUND_MESSAGING_DISABLED; };
+    beforeEach(switchOff);
+    afterEach(switchOn);
+    /** Anahtar kapalıyken koşulmuş, hiç denenmemiş teslim. */
+    async function held() {
+      const f = await seed(null);
+      expect(await run(f)).toMatchObject({ outcome: 'SKIPPED_OUTBOUND_DISABLED' });
+      return f;
+    }
+
+    it('hiç denenmemiş gönderim hak düşürmez: kaç koşu geçerse geçsin deneme 0, bildirim satırı ve gönderim yok', async () => {
+      const f = await held();
+      const first = await state(f);
+      expect(first.ledgers).toMatchObject([{ status: 'FAILED', attempts: 0, lastAttemptAt: null, sentAt: null, lastError: 'OUTBOUND_MESSAGING_DISABLED' }]);
+      expect(first.notifications).toEqual([]);
+      for (let i = 0; i < 4; i++) expect(await run(f)).toMatchObject({ outcome: 'SKIPPED_OUTBOUND_DISABLED' });
+      expect(await state(f)).toEqual(first);
+      expect(mail).not.toHaveBeenCalled();
+    });
+
+    it('anahtar açılınca aynı dönem koşusu iletiyi bir kez gönderir', async () => {
+      const f = await held();
+      switchOn();
+      expect(await run(f)).toMatchObject({ outcome: 'DELIVERED' });
+      expect(await run(f)).toMatchObject({ outcome: 'RECONCILED' });
+      expect(mail).toHaveBeenCalledTimes(1);
+      expect(await ledgerOf(f)).toMatchObject({ status: 'SENT', attempts: 1, lastError: null });
+    });
+
+    it('anahtar sonraki ay açılırsa ilk koşu bekleyen dönemi de bir kez gönderir; sonraki koşular göndermez', async () => {
+      const f = await held();
+      switchOn();
+      expect(await runAll(f, nextMonth)).toContain('DELIVERED');
+      const toPeriod = () => mail.mock.calls.filter(([message]) => message.to === f.email);
+      expect(toPeriod()).toHaveLength(1);
+      expect(await ledgerOf(f)).toMatchObject({ status: 'SENT', attempts: 1, periodKey: period.periodKey });
+      await runAll(f, nextMonth);
+      expect(toPeriod()).toHaveLength(1);
+    });
+
+    it('bekleyen dönemin tek denemesi kesin reddedilirse sonraki aylık koşu onu yeniden denemez', async () => {
+      const f = await held();
+      switchOn();
+      rejectOnce();
+      expect(await runAll(f, nextMonth)).toContain('FAILED');
+      await makeDue(f);
+      await runAll(f, new Date(nextMonth.getTime() + 86_400_000));
+      expect(mail).toHaveBeenCalledTimes(1);
+      expect(await ledgerOf(f)).toMatchObject({ status: 'FAILED', attempts: 1 });
+    });
+
+    it('bekleyen dönemin sonucu belirsiz kalırsa hiçbir koşu yeniden göndermez', async () => {
+      const f = await held();
+      switchOn();
+      mail.mockRejectedValueOnce(Object.assign(new Error('yanıt yok'), { code: 'ETIMEDOUT' }));
+      expect(await runAll(f, nextMonth)).toContain('RECONCILIATION_REQUIRED');
+      expect(await notificationsOf(f)).toMatchObject([{ status: 'PENDING' }]);
+      await runAll(f, new Date(nextMonth.getTime() + 86_400_000));
+      expect(mail).toHaveBeenCalledTimes(1);
+    });
+
+    it('önceki kesin rettin tekrarı ve yetkilinin elle açması da anahtar kapalıyken hak düşürmez, satır yazmaz', async () => {
+      const due = await seed({ attempts: 1, nextRetryAt: new Date(0) }), exhausted = await seed();
+      const before = [await state(due), await state(exhausted)];
+      expect(await run(due)).toMatchObject({ outcome: 'SKIPPED_OUTBOUND_DISABLED' });
+      expect((await retry(due)).body.target.outcome).toBe('SKIPPED_OUTBOUND_DISABLED');
+      expect((await reopen(exhausted)).body.target.outcome).toBe('SKIPPED_OUTBOUND_DISABLED');
+      expect([await state(due), await state(exhausted)]).toEqual(before);
+      expect(mail).not.toHaveBeenCalled();
+    });
+
+    it('yetkili, anahtar açıldıktan sonra bekleyen teslimi ay sonunu beklemeden gönderebilir', async () => {
+      const f = await held();
+      switchOn();
+      expect((await retry(f)).body.target.outcome).toBe('DELIVERED');
+      expect(mail).toHaveBeenCalledTimes(1);
+      expect((await retry(f)).body.target.outcome).toBe('RECONCILED');
+      expect(mail).toHaveBeenCalledTimes(1);
+    });
+
+    it('bildirim ekranının sunduğu yeniden açma da bekleyen teslimi bir kez gönderir', async () => {
+      const f = await held();
+      expect(await viewRow(f)).toMatchObject({ state: 'NOT_STARTED', canRecover: false, canReopen: true });
+      switchOn();
+      expect((await reopen(f)).body.target.outcome).toBe('DELIVERED');
+      expect(await ledgerOf(f)).toMatchObject({ status: 'SENT', attempts: 1 });
+      await runAll(f, nextMonth);
+      expect(mail.mock.calls.filter(([message]) => message.to === f.email)).toHaveLength(1);
+    });
+
+    it('beklerken geçersiz kılınan ekstre, pasifleşen ya da adresi değişen müvekkil kendiliğinden gönderim almaz', async () => {
+      const voided = await held(), passive = await held(), moved = await held();
+      await db.clientStatement.update({ where: { id: voided.statementId }, data: { status: 'VOID' } });
+      await db.client.update({ where: { id: passive.clientId }, data: { isActive: false } });
+      await changeEmail(moved, 'k14-held-moved@example.test');
+      switchOn();
+      for (const f of [voided, passive, moved]) {
+        await runAll(f, nextMonth);
+        expect(await ledgerOf(f)).toMatchObject({ status: 'FAILED', attempts: 0 });
+        expect(await notificationsOf(f)).toEqual([]);
+      }
+      expect(mail).not.toHaveBeenCalled();
+    });
+
+    it('zamanlanmış koşu askıdaki büronun bekleyen teslimine dokunmaz; bekleme denetim kaydına yazılır', async () => {
+      const f = await held();
+      expect((await state(f)).audits).toMatchObject([{ newValues: { deliveryOutcome: 'HELD_OUTBOUND_DISABLED', attempts: 0, periodKey: period.periodKey } }]);
+      switchOn();
+      const ledger = app.get(ClientStatementPrismaDeliveryLedgerAdapter);
+      const waiting = async () => (await ledger.findHeldDeliveries({}, 'baska-donem')).map(row => row.statementId);
+      expect(await waiting()).toContain(f.statementId);
+      await db.tenant.update({ where: { id: tenant.tenantId }, data: { lifecycle: 'SUSPENDED' } });
+      try { expect(await waiting()).not.toContain(f.statementId); }
+      finally { await db.tenant.update({ where: { id: tenant.tenantId }, data: { lifecycle: 'ACTIVE' } }); }
+    });
+  });
+
   describe('bildirim ekranının özeti', () => {
     it('kapalı teslimin nedenini ve yeniden açılabildiğini gösterir; açık adres vermez', async () => {
       const exhausted = await seed(), changed = await seed({ attempts: 1, nextRetryAt: new Date(0) }), missing = await seed();

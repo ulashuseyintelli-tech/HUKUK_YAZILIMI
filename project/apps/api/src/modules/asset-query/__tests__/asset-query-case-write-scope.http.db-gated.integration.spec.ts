@@ -18,8 +18,7 @@ import { AssetQueryService } from "../asset-query.service";
  * sonuç / işleniyor / iptal uçlarında SORGUDAN çözülür. Gerçek HTTP + tek kullanımlık PostgreSQL. Kapsam dışı = var olmayan =
  * AYNI 404; sorgu satırı ve borçlunun mal varlığı alanları değişmez.
  *
- * Sorgu açma ucu bugün isteyen kullanıcıyı `req.user.userId` alanından okur (alan yok) ve kayıtta sunucu hatası verir. Bu karar
- * onu değiştirmez; "gören kullanır" iddiası o uçta bayrak kapalı yanıtla karşılaştırma + servisin çağrılmasıyla ölçülür.
+ * Y-45: sorgu açma ucu isteyen kullanıcıyı kayda yazar ve 201 döner (önceden her çağrıda 500 verirdi).
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("Asset query write scope requires TEST_DATABASE_URL in CI.");
@@ -77,7 +76,9 @@ describeDb("K-EK-09 — mal varlığı sorgusu yazım uçları dosya görünüm 
     flag.off();
     for (const op of QUERY_OPS) expect([op[0], (await run(w.u.nobody, op, (await query("c6")).id)).status]).toEqual([op[0], 200]);
     expect((await db.caseDebtor.findUniqueOrThrow({ where: { id: cd.c6 } })).assetVehicle).toBe("YES");
-    expect((await run(w.u.nobody, RUN, cd.c6)).status).not.toBe(404);
+    const opened = await run(w.u.nobody, RUN, cd.c6);
+    expect([opened.status, opened.body.queries.length]).toEqual([201, 1]);
+    expect(await db.assetQuery.findUniqueOrThrow({ where: { id: opened.body.jobId } })).toMatchObject({ tenantId: w.tA, caseDebtorId: cd.c6, queryType: "BANK", status: "QUEUED", requestedBy: w.u.nobody });
     expect((await run(w.u.nobody, RUN, w.missing)).status).toBe(404);
     expect((await run(w.u.nobody, QUERY_OPS[0], w.missing)).body).toEqual({ success: true }); // bugün: olmayan sorguda sessiz başarı
     expectHiddenResponse(await run(w.u.nobody, QUERY_OPS[1], w.missing), QUERY_NOT_FOUND, []);
@@ -112,13 +113,10 @@ describeDb("K-EK-09 — mal varlığı sorgusu yazım uçları dosya görünüm 
         for (const [actor, k] of [[w.u.resp, "c1"], [w.u.creator, "c3"], [w.u.link, "c4"], [w.u.staff, "c5"], [w.u.deny, "c4"], [w.u.allow, "c6"]] as Array<[string, CaseKey]>) {
           for (const op of QUERY_OPS) expect([k, op[0], (await run(actor, op, (await query(k)).id)).status]).toEqual([k, op[0], 200]);
           expect((await db.caseDebtor.findUniqueOrThrow({ where: { id: cd[k] } })).assetVehicle).toBe("YES");
-          flag.off();
-          const closed = await run(actor, RUN, cd[k]);
-          flag.on();
+          await db.assetQuery.deleteMany({ where: { caseDebtorId: cd[k] } }); // saatlik üst sınır (5) bu ölçümün konusu değil
           const calls = opened.mock.calls.length;
           const open = await run(actor, RUN, cd[k]);
-          expect([k, open.status, opened.mock.calls.length, opened.mock.calls[calls][1]]).toEqual([k, closed.status, calls + 1, cd[k]]);
-          expect(open.status).not.toBe(404);
+          expect([k, open.status, opened.mock.calls.length, opened.mock.calls[calls][1], open.body.queries[0].requestedBy]).toEqual([k, 201, calls + 1, cd[k], actor]);
         }
       } finally {
         opened.mockRestore();

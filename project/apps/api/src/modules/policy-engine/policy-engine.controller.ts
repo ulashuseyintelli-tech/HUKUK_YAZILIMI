@@ -30,11 +30,14 @@ import {
   BadRequestException,
   Optional,
 } from '@nestjs/common';
+import { Type } from 'class-transformer';
+import { Allow, IsBoolean, IsDefined, IsEnum, IsInt, IsNotEmpty, IsOptional, IsString, ValidateNested } from 'class-validator';
 import { CasePolicyEngine } from './case-policy-engine.service';
 import { DecisionLoggerService } from './decision-logger';
 import { ActionCode } from './types/action-code.enum';
 import { Scope } from './types/scope.enum';
 import { ActionContext, ActionResult } from './types/policy-decision.interface';
+import { AdminGuard } from '../auth/guards/admin.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -49,24 +52,82 @@ import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-sc
 // Güvenlik paketi 01 P1 / K3 (owner Ek 90): karar bağlamı (`context`) istemciden ALINMAZ — sunucuda üretilir.
 // `context` içinde `authenticatedUserId` / `tenantId` / `actingLawyerId` gibi aktör alanları vardı (aktör sahteciliği yüzeyi).
 // Gövdede `context` anahtarı gelirse 400 CPE_CLIENT_CONTEXT_REJECTED (UYUMLULUK DEĞİŞİKLİĞİ; uç korunur).
+// Y-46: alanlar doğrulama işareti taşır; işaretsiz alan üretimdeki doğrulama kipinde (whitelist) 400 ile reddedilirdi.
+const ACTION_CODE_MESSAGE = 'İşlem kodu (actionCode) geçersiz.';
+
 class CanPerformActionDto {
+  @IsEnum(ActionCode, { message: ACTION_CODE_MESSAGE })
   actionCode: ActionCode;
+
+  /** Kabul edilmez; işleyici CPE_CLIENT_CONTEXT_REJECTED ile reddeder. */
+  @Allow()
+  context?: unknown;
 }
 
 export const CPE_CLIENT_CONTEXT_REJECTED = 'CPE_CLIENT_CONTEXT_REJECTED';
 
+/** `newFacts` istemciden ALINMAZ: dosya olgusunu sunucu üretir (listede olmadığı için 400). */
+class ActionExecutedResultDto implements Omit<ActionResult, 'newFacts'> {
+  @IsBoolean({ message: 'İşlem sonucu (result.success) doğru / yanlış olmalıdır.' })
+  success: boolean;
+
+  @IsOptional()
+  @IsString()
+  errorCode?: string;
+
+  @IsOptional()
+  @IsString()
+  errorMessage?: string;
+
+  @IsOptional()
+  @IsInt()
+  expectedStateVersion?: number;
+}
+
 class ActionExecutedDto {
+  @IsEnum(ActionCode, { message: ACTION_CODE_MESSAGE })
   actionCode: ActionCode;
-  context?: ActionContext;
-  result: ActionResult;
+
+  /** Kabul edilmez; işleyici CPE_CLIENT_CONTEXT_REJECTED ile reddeder. */
+  @Allow()
+  context?: unknown;
+
+  @IsDefined({ message: 'İşlem sonucu (result) zorunludur.' })
+  @ValidateNested()
+  @Type(() => ActionExecutedResultDto)
+  result: ActionExecutedResultDto;
+
+  @IsString()
+  @IsNotEmpty({ message: 'Yürütme kimliği (executionId) boş olamaz.' })
   executionId: string;
 }
 
 class NextActionsQueryDto {
+  @IsOptional()
+  @IsEnum(Scope)
   scope?: Scope;
+
+  @IsOptional()
+  @IsString()
   debtorId?: string;
+
+  @IsOptional()
+  @IsString()
   assetId?: string;
+
+  @IsOptional()
+  @IsString()
   expenseId?: string;
+}
+
+/** K3: istemci karar bağlamı göndermez. Dosya sorgusundan ÖNCE reddedilir (yan etki yok). */
+function rejectClientContext(dto: unknown): void {
+  if (dto && typeof dto === 'object' && Object.prototype.hasOwnProperty.call(dto, 'context')) {
+    throw new BadRequestException({
+      code: CPE_CLIENT_CONTEXT_REJECTED,
+      message: 'Karar bağlamı (context) istemciden kabul edilmez; bağlam sunucuda üretilir.',
+    });
+  }
 }
 
 // ============================================
@@ -126,13 +187,7 @@ export class PolicyEngineController {
     @Body() dto: CanPerformActionDto,
     @CurrentUser('id') authenticatedUserId?: string,
   ) {
-    // K3: istemci karar bağlamı göndermez. Tenant / dosya sorgusundan ÖNCE reddedilir (yan etki yok).
-    if (dto && typeof dto === 'object' && Object.prototype.hasOwnProperty.call(dto, 'context')) {
-      throw new BadRequestException({
-        code: CPE_CLIENT_CONTEXT_REJECTED,
-        message: 'Karar bağlamı (context) istemciden kabul edilmez; bağlam sunucuda üretilir.',
-      });
-    }
+    rejectClientContext(dto);
     await this.assertCaseInTenant(tenantId, caseId);
     this.logger.log(`canPerformAction: ${dto?.actionCode} for case ${caseId}`);
 
@@ -215,6 +270,9 @@ export class PolicyEngineController {
    * Aksiyon tamamlandıktan sonra state günceller.
    */
   @Post('cases/:caseId/action-executed')
+  // Y-46: gövde sözleşmesi onarılınca uç ilk kez çalışır hâle geldi. İstemci beyanıyla yürütme kaydı yazdığı için yalnız ADMIN kullanır
+  // (kısıtlayıcı yön; ekrandan çağıranı yok). Kapsamdan SONRA sorulur: kapsam dışı dosya yöneticiye de 404 verir.
+  @UseGuards(AdminGuard)
   @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @HttpCode(HttpStatus.OK)
   async onActionExecuted(
@@ -222,6 +280,7 @@ export class PolicyEngineController {
     @Param('caseId') caseId: string,
     @Body() dto: ActionExecutedDto,
   ) {
+    rejectClientContext(dto);
     await this.assertCaseInTenant(tenantId, caseId);
     this.logger.log(`onActionExecuted: ${dto.actionCode} for case ${caseId}`);
 
@@ -229,7 +288,7 @@ export class PolicyEngineController {
       tenantId,
       caseId,
       dto.actionCode,
-      dto.context,
+      undefined, // bağlam istemciden alınmaz
       dto.result,
       dto.executionId,
     );

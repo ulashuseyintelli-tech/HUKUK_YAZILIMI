@@ -497,12 +497,3 @@ describe('CasePolicyEngine - Integration Tests', () => {
     });
   });
 });
-
-// ============================================
-// API Integration Tests (Skipped - requires supertest)
-// ============================================
-describe.skip('PolicyEngineController - API Integration', () => {
-  it('should be tested with supertest when available', () => {
-    expect(true).toBe(true);
-  });
-});
