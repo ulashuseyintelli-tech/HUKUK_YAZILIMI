@@ -141,4 +141,15 @@ describe('Y-17: kalem formuna giden taraf kimliği türüne uygun alandadır', (
       { name: 'Borçlu Kişi', identityNo: TCKN, taxNo: '', taxOffice: undefined },
     ]);
   });
+
+  it('Y-60: sunucunun gerçek (maskeli) liste yanıtıyla rehberden seçilen müvekkilin numarası forma maskeli ulaşır', async () => {
+    // Belgeye basılmaması kalem formunun işidir: taslak-takip-talebi-kimlik-y17.test.tsx, Y-60.
+    const maskeli = { ...SIRKET, tckn: '100****46', vkn: '123****90', identityNo: '123****90' };
+    serve([maskeli]);
+    seedDraft({ currentStep: 5, hesapTarihi: '2026-09-15', creditors: [{ ...maskeli, isNew: false }] });
+    render(<NewCasePage />);
+
+    await vi.waitFor(() => expect(captured.props?.creditors?.[0]?.name).toBe('Sentetik A.Ş.'));
+    expect(captured.props.creditors[0]).toMatchObject({ type: 'COMPANY', identityNo: '', taxNo: '123****90' });
+  });
 });

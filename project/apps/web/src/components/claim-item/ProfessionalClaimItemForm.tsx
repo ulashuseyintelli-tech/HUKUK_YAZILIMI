@@ -534,10 +534,20 @@ import { CASE_FORM_SELECTION_REQUIRED_FOR_DOCUMENT_MESSAGE } from '@/lib/case-wi
 import { turkeyToday } from "@/lib/turkey-calendar";
 import { isCorporateParty, partyIdentityFields } from "@/lib/client-display";
 
-/** Y-17: taslak takip talebinin Word, PDF ve XML çıktısı taraf kimliğini aynı alanlarla taşır (etiket kimlik türüne göre basılır). */
+/**
+ * Y-17: taslak takip talebinin Word, PDF ve XML çıktısı taraf kimliğini aynı alanlarla taşır (etiket kimlik türüne göre basılır).
+ * Y-60: müvekkil listesi numaraları maskeli döndürür; maskeli değer kimlik numarası gibi basılmaz, alan boş kalır.
+ */
 function draftPartyIdentity(party: any): { identityNo: string; taxNo: string; taxOffice: string } {
-  const fields = partyIdentityFields(party);
-  return { ...fields, taxOffice: fields.taxNo ? party.taxOffice || party.vergiDairesi || '' : '' };
+  const { identityNo, taxNo } = partyIdentityFields(party);
+  if (hasMaskedIdentity(party)) return { identityNo: '', taxNo: '', taxOffice: '' };
+  return { identityNo, taxNo, taxOffice: taxNo ? party.taxOffice || party.vergiDairesi || '' : '' };
+}
+
+/** Y-60: tarafın belgeye gidecek numarası maskeli mi (`123****90`)? */
+function hasMaskedIdentity(party: any): boolean {
+  const { identityNo, taxNo } = partyIdentityFields(party);
+  return (identityNo || taxNo).includes('*');
 }
 
 /**
@@ -1427,6 +1437,7 @@ export function ProfessionalClaimItemForm({
   // Taslak Takip Talebi PDF / XML düğmeleri masraf ve SON BORÇ'u satırlardan alır; masraf hesaplanamadıysa eksik kalem 0 sayılıp
   // toplam basılmaz (owner kararı 12: "eksik bilgi sıfır sayılmasın"): düğmeler pasif ve neden görünür.
   const taslakBelgeEngelli = masrafHesaplanamadi !== null;
+  const maskeliKimlikliTaraflar = [...(creditors || []), ...(debtors || [])].filter(hasMaskedIdentity).map((p) => p.name || 'adsız taraf');
   const TASLAK_BELGE_ENGEL_MESAJI = "Masraf hesaplanamadığı için taslak belge (PDF / XML) üretilemez.";
   const tahsilOranlariGecerli = (!paraBirimiKisitli || satirAlani("tahsil_0")?.durum === "GECERLI") && !masrafHesaplanamadi;
   // Tutar yerine "gösterilemez" / "hesaplanamadı" yazılan toplam satırı vurgulu tutar biçimiyle (büyük, renkli) basılmaz
@@ -2621,6 +2632,13 @@ export function ProfessionalClaimItemForm({
               {isCalculated && hesapOzeti.length > 0 && taslakBelgeEngelli && (
                 <p data-testid="taslak-belge-engel-notu" className="text-[9px] text-amber-800">
                   {TASLAK_BELGE_ENGEL_MESAJI}
+                </p>
+              )}
+              {/* Y-60: maskeli gelen numara hiçbir çıktıya yazılmaz; eksik kaldığı indirmeden önce söylenir */}
+              {isCalculated && hesapOzeti.length > 0 && maskeliKimlikliTaraflar.length > 0 && (
+                <p data-testid="taslak-belge-maskeli-kimlik-notu" className="text-[9px] text-amber-800">
+                  Kimlik / vergi numarası taslak belgeye yazılmaz: {maskeliKimlikliTaraflar.join(', ')}. Numara bu ekrana maskeli
+                  gelir. Belgeyi kullanmadan önce numarayı elle ekleyin.
                 </p>
               )}
               {/* Takip Talebi İndirme Butonları */}

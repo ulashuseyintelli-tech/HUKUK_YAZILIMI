@@ -90,5 +90,26 @@ describe("Y-17 — taslak takip talebinde taraf kimliği", () => {
   it("şahısta yalnız vergi no varsa hiçbir çıktı onu T.C. kimlik no diye yazmaz ya da düşürmez", async () => {
     const sonuc = await ciktilar({ creditors: [{ type: "PERSON", name: "Sentetik Kişi", taxNo: VKN }], debtors: [] });
     for (const cikti of sonuc) expect(cikti.alacakli).toEqual([["", VKN, ""]]);
+    expect(screen.queryByTestId("taslak-belge-maskeli-kimlik-notu")).toBeNull();
+  });
+});
+
+/** `GET /clients` (client-internal-read.presenter, LIST) numaraları ilk 3 + son 2 hane görünecek biçimde maskeler. */
+describe("Y-60 — müvekkil listesinden maskeli gelen numara belgeye yazılmaz", () => {
+  it("üç çıktıda da kimlik alanları boş kalır, neden ekranda taraf adıyla yazar; maskesiz taraf etkilenmez", async () => {
+    const sonuc = await ciktilar({
+      creditors: [
+        { type: "COMPANY", name: "Sentetik Kurum", identityNo: "", taxNo: "123****90", taxOffice: "Deneme VD" },
+        { type: "PERSON", name: "Sentetik Kişi", identityNo: "100****46", taxNo: "" },
+      ],
+      debtors: [{ type: "COMPANY", name: "Borçlu Ltd.", taxNo: VKN, taxOffice: "Borçlu VD" }],
+    });
+    for (const cikti of sonuc) {
+      expect(cikti).toEqual({ alacakli: [["", "", ""], ["", "", ""]], borclu: [["", VKN, "Borçlu VD"]] });
+    }
+    const not = screen.getByTestId("taslak-belge-maskeli-kimlik-notu").textContent!;
+    expect(not).toContain("Sentetik Kurum, Sentetik Kişi");
+    expect(not).toContain("numarayı elle ekleyin");
+    expect(not).not.toContain("Borçlu Ltd.");
   });
 });
