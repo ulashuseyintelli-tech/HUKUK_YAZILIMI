@@ -6,12 +6,15 @@ jest.mock('pdf-poppler', () => ({
 }));
 
 import { INestApplication } from '@nestjs/common';
-import { PrismaClient } from '@prisma/client';
+import { ExpenseRequestStatus, PrismaClient } from '@prisma/client';
 import { buildScopeApp, scopeHttp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { AccountingJournalWriterService } from '../../accounting-journal';
+import { CaseBalanceService } from '../../case-balance/case-balance.service';
 import {
   cleanupRemainingWorld, createRemainingWorld, D, offsetDto, RemainingWorld, remainingFootprint,
 } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { ExpenseRequestService } from '../../expense-request/expense-request.service';
 import { ClientSettlementModule } from '../client-settlement.module';
 
 /**
@@ -19,6 +22,8 @@ import { ClientSettlementModule } from '../client-settlement.module';
  *
  *  - F07 R03 K8: mahsup yalnız dağıtım onayı verilmiş masrafa uygulanır (masraf iadesindeki ölçüt). Onaysız talep ayrı
  *    kodla 409 alır ve iz bırakmaz; seçici aynı süzgeci uygular; kayıtlı mahsuba, tekrar yanıtına ve iptaline dokunulmaz.
+ *  - K-EK-22: avukatın karşıladığı (LAWYER_PAID) ve eski "alındı" (RECEIVED) talebe mahsup da ödeme gibi 409 alır; diğer
+ *    talep durumları değişmez. Eşlik GERÇEK ödeme komutuyla (ExpenseRequestService.recordPayment) ölçülür.
  *
  * Bütün kayıtlar sentetiktir. Yarış davranışı ayrı ölçülür: expense-payment-remaining-race.db-gated.integration.spec.ts.
  */
@@ -50,7 +55,7 @@ describeDb('Mahsubun masraf ayağı kuralları (gerçek HTTP + tek kullanımlık
   });
 
   type Approval = 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
-  const setRequest = (data: { expenseApprovalStatus?: Approval; status?: string }) =>
+  const setRequest = (data: { expenseApprovalStatus?: Approval; status?: string; paidTotal?: number }) =>
     db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: data as never });
   const apply = (amount: number, key: string, actor = w.adminId) => http.post(actor, '/client-offsets', offsetDto(w, amount, key));
   const preview = (amount: number, actor = w.adminId) => {
@@ -196,6 +201,90 @@ describeDb('Mahsubun masraf ayağı kuralları (gerçek HTTP + tek kullanımlık
       const res = await http.post(w.adminId, `/collection-dispositions/${dispositionId}/distribution-recommendation`, {});
       expect(res.status).toBe(201);
       expect(ids(res.body.data.expenseModule.candidates)).toEqual([w.expenseRequestId, pending].sort());
+    });
+  });
+
+  describe('K-EK-22 — mahsubun uygulanabildiği talep durumları (ödemeyle aynı kural)', () => {
+    const BLOCKED: Array<[ExpenseRequestStatus, string, RegExp]> = [
+      ['LAWYER_PAID', 'OFFSET_EXPENSE_LAWYER_PAID_BLOCKED', /Avukatın karşıladığı masraf talebine mahsup uygulanamaz/],
+      ['RECEIVED', 'OFFSET_EXPENSE_LEGACY_RECEIPT_BLOCKED', /eski "alındı" kaydı/],
+    ];
+    const OPEN: ExpenseRequestStatus[] = ['PENDING', 'SENT', 'REMINDED', 'PARTIAL', 'OVERDUE'];
+
+    it.each(BLOCKED)('%s: önizleme ve uygulama 409 alır, iz bırakmaz; seçici talebi listelemez, nedenini bildirir', async (status, code, reason) => {
+      await setRequest({ status });
+      const before = await trace();
+
+      for (const res of [await preview(400), await apply(400, 'durum')]) {
+        expect([res.status, res.body.code]).toEqual([409, code]);
+        expect(res.body.message).toMatch(reason);
+      }
+      const body = await eligibility();
+      expect(ids(body.eligibleExpenseRequests)).toEqual([]);
+      expect((body.offsetBlockedExpenseRequests as Array<Record<string, string>>).map((r) => [r.expenseRequestId, r.blockedCode, r.requestStatus]))
+        .toEqual([[w.expenseRequestId, code, status]]);
+      expect(await trace()).toEqual(before);
+    });
+
+    it.each(OPEN)('%s: değişmez — seçicide yer alır, önizleme ve uygulama kabul edilir', async (status) => {
+      await setRequest({ status, paidTotal: status === 'PARTIAL' ? 200 : 0 });
+      expect(ids((await eligibility()).eligibleExpenseRequests)).toEqual([w.expenseRequestId]);
+      expect((await preview(400)).status).toBe(201);
+      const applied = await apply(400, 'acik');
+      expect([applied.status, applied.body.created]).toEqual([201, true]);
+      expect((await trace()).offsets).toEqual(['APPLY:400.00']);
+    });
+
+    it('PAID (kalansız) ve CANCELLED bugünkü 400 yanıtını verir; hiçbiri seçicide ya da "kapalı" listesinde değildir', async () => {
+      await setRequest({ status: 'PAID', paidTotal: 1000 });
+      const paid = await apply(100, 'odenmis');
+      expect([paid.status, paid.body.code]).toEqual([400, 'OFFSET_EXCEEDS_AVAILABLE']);
+      expect((await eligibility()).offsetBlockedExpenseRequests).toEqual([]);
+
+      await setRequest({ status: 'CANCELLED', paidTotal: 0 });
+      const cancelled = await apply(100, 'iptal');
+      expect([cancelled.status, cancelled.body.code]).toEqual([400, undefined]);
+      const body = await eligibility();
+      expect([body.eligibleExpenseRequests, body.offsetBlockedExpenseRequests]).toEqual([[], []]);
+      expect((await trace()).offsets).toEqual([]);
+    });
+
+    it('ödeme ile aynı kural: şemadaki her talep durumunda mahsup önizlemesi ile gerçek ödeme komutu aynı kabul / ret sonucunu verir', async () => {
+      const prisma = db as never;
+      const writer = new AccountingJournalWriterService(prisma);
+      const payments = new ExpenseRequestService(prisma, new CaseBalanceService(prisma, writer), {} as never, { sendExpenseRequest: jest.fn() } as never,
+        { dispatch: jest.fn().mockResolvedValue({ status: 'sent' }) } as never,
+        { getOfficeIdentity: jest.fn().mockResolvedValue({ name: 'Synthetic Office' }) } as never, writer);
+      const outcome: Array<[string, boolean, boolean]> = [];
+      for (const status of Object.values(ExpenseRequestStatus)) {
+        const paidTotal = status === 'PAID' ? 1000 : status === 'PARTIAL' ? 200 : 0;
+        await setRequest({ status, paidTotal });
+        const offsetAccepted = (await preview(100)).status === 201;
+        const paymentAccepted = await payments
+          .recordPayment(w.tenantId, w.expenseRequestId, {
+            idempotencyKey: `eslik-${status}-${w.suffix}`, amount: 100, paymentDate: new Date('2026-01-05T10:00:00Z'), method: 'BANK_TRANSFER',
+          } as never, w.adminId)
+          .then(() => true, () => false);
+        outcome.push([status, offsetAccepted, paymentAccepted]);
+      }
+      expect(outcome.filter(([, offset, payment]) => offset !== payment)).toEqual([]);
+      expect(outcome.filter(([, offset]) => offset).map(([status]) => status).sort()).toEqual([...OPEN].sort());
+    });
+
+    it('iki engel birlikteyse kalıcı olan bildirilir: onay bekleyen LAWYER_PAID talepte "onaylatın" denmez', async () => {
+      await setRequest({ status: 'LAWYER_PAID', expenseApprovalStatus: 'PENDING_APPROVAL' });
+      const res = await apply(400, 'iki-engel');
+      expect([res.status, res.body.code]).toEqual([409, 'OFFSET_EXPENSE_LAWYER_PAID_BLOCKED']);
+      expect(res.body.message).not.toMatch(/onaylatın/);
+    });
+
+    it('kayıtlı mahsup korunur: talep sonradan bu duruma geçmiş olsa da tekrar yanıtı ve iptal çalışır', async () => {
+      const first = await apply(400, 'eski-durum');
+      expect(first.status).toBe(201);
+      await setRequest({ status: 'RECEIVED' });
+      expect((await apply(400, 'eski-durum')).body).toEqual({ created: false, offsetId: first.body.offsetId, idempotentReplay: true });
+      const undone = await reverse(first.body.offsetId, 'iptal-durum');
+      expect([undone.status, undone.body.created]).toEqual([201, true]);
     });
   });
 });

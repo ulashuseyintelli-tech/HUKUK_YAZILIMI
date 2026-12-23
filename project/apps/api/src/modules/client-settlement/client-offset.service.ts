@@ -66,15 +66,33 @@ export interface OffsetEligibility {
   offsetBlockedExpenseRequests: OffsetBlockedExpenseRequest[];
 }
 
-export type OffsetExpenseBlockCode = 'OFFSET_EXPENSE_NOT_APPROVED';
+export type OffsetExpenseBlockCode =
+  | 'OFFSET_EXPENSE_LAWYER_PAID_BLOCKED'
+  | 'OFFSET_EXPENSE_LEGACY_RECEIPT_BLOCKED'
+  | 'OFFSET_EXPENSE_NOT_APPROVED';
 
 /**
- * F07 R03 K8 — mahsup yalnız dağıtım onayı verilmiş masrafa uygulanır (masraf iadesindeki ölçüt: DispositionPostingService).
+ * Masraf talebi YENİ mahsuba kapalıysa nedeni, açıksa null.
+ *  - K-EK-22: ödemenin reddettiği iki durum (ExpenseRequestService.recordPayment: LAWYER_PAID, RECEIVED) mahsupta da
+ *    reddedilir; avukatın alacağı müvekkilin mahsubuyla karışmaz. Kalıcı engel olduğundan onay kuralından ÖNCE bildirilir.
+ *  - F07 R03 K8: mahsup yalnız dağıtım onayı verilmiş masrafa uygulanır (masraf iadesindeki ölçüt: DispositionPostingService).
  * TEK kural: seçici (getEligibility), önizleme ve uygulama (validateLegs) bu işlevi kullanır; bu yüzden seçicide görünen
- * talep uygulamada başka ölçütle reddedilmez. Yalnız YENİ mahsubu bağlar: kayıtlı mahsuba, kalan hesabına, tekrar yanıtına
- * ve mahsup iptaline uygulanmaz.
+ * talep uygulamada başka ölçütle reddedilmez. Kayıtlı mahsuba, kalan hesabına, tekrar yanıtına ve mahsup iptaline
+ * uygulanmaz. İptal edilmiş talep buraya gelmez (sorgu dışlar; bugünkü 400).
  */
-export function offsetExpenseBlock(er: { expenseApprovalStatus: string }): { code: OffsetExpenseBlockCode; message: string } | null {
+export function offsetExpenseBlock(er: { status: string; expenseApprovalStatus: string }): { code: OffsetExpenseBlockCode; message: string } | null {
+  if (er.status === 'LAWYER_PAID') {
+    return {
+      code: 'OFFSET_EXPENSE_LAWYER_PAID_BLOCKED',
+      message: 'Avukatın karşıladığı masraf talebine mahsup uygulanamaz. Mahsup için başka bir masraf seçin.',
+    };
+  }
+  if (er.status === 'RECEIVED') {
+    return {
+      code: 'OFFSET_EXPENSE_LEGACY_RECEIPT_BLOCKED',
+      message: 'Bu masraf talebinde eski "alındı" kaydı var; mahsup uygulanamaz. Mahsup için başka bir masraf seçin.',
+    };
+  }
   if (er.expenseApprovalStatus !== 'APPROVED') {
     return {
       code: 'OFFSET_EXPENSE_NOT_APPROVED',
@@ -294,7 +312,7 @@ export class ClientOffsetService {
     if (!cc) throw new BadRequestException('payable leg geçersiz/yabancı (caseClientId/case/client/tenant/rol uyuşmuyor)');
     const er = await db.expenseRequest.findFirst({
       where: { id: dto.expenseRequestId, caseId: dto.expenseCaseId, clientId: dto.clientId, tenantId, status: { not: 'CANCELLED' } },
-      select: { totalAmount: true, paidTotal: true, currency: true, expenseApprovalStatus: true },
+      select: { totalAmount: true, paidTotal: true, currency: true, status: true, expenseApprovalStatus: true },
     });
     if (!er) throw new BadRequestException('expense leg geçersiz/yabancı veya CANCELLED (expenseRequestId/case/client/tenant uyuşmuyor)');
     if ((er.currency ?? 'TRY') !== dto.currency) throw new BadRequestException('Cross-currency mahsup yasak (expense leg currency uyuşmuyor)');

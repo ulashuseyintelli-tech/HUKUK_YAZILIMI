@@ -7,7 +7,7 @@ export interface OffsetBlockedExpense extends EligibleExpenseRequest {
 }
 
 /**
- * F07 R03 K8 — uygunluk yanıtının `offsetBlockedExpenseRequests` alanı. Alanı bildirmeyen (eski) sunucuda boş liste
+ * F07 R03 K8 / K-EK-22 — uygunluk yanıtının `offsetBlockedExpenseRequests` alanı. Alanı bildirmeyen (eski) sunucuda boş liste
  * döner; bu durumda "kapalı masraf yok" İDDİA EDİLMEZ, ekran bugünkü metinleri gösterir.
  */
 export function offsetBlockedExpenses(elig?: OffsetEligibility | null): OffsetBlockedExpense[] {

@@ -10,13 +10,13 @@
  *    double-reversal→409; idempotency replay.
  *  - eligibility: available>0 payable bucket + unpaid>0 expense listelenir; sıfır/currency-mismatch elenir.
  *  - listOffsets: tenant+client scope + filtre.
- *  - F07 R03 K8: yalnız dağıtım onayı verilmiş masraf (erken ret, kilit altı karar, seçici; HTTP + veritabanı kanıtı:
- *    client-offset-expense-rules.http.db-gated.integration.spec.ts).
+ *  - F07 R03 K8 / K-EK-22: yalnız dağıtım onayı verilmiş masraf; LAWYER_PAID ve RECEIVED kapalı (erken ret, kilit altı
+ *    karar, seçici; HTTP + veritabanı kanıtı: client-offset-expense-rules.http.db-gated.integration.spec.ts).
  */
 import 'reflect-metadata';
 import { BadRequestException, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { ClientOffsetService } from '../client-offset.service';
+import { ClientOffsetService, offsetExpenseBlock } from '../client-offset.service';
 import { ClientSettlementReadService } from '../client-settlement-read.service';
 import { ClientOffsetController } from '../client-offset.controller';
 import { CPE_ACTION_CODE_KEY } from '../../policy-engine/decorators/cpe-required.decorator';
@@ -781,6 +781,39 @@ describe('F07 R03 K8 — mahsup yalnız dağıtım onayı verilmiş masrafa', ()
       svc(makeDb({ er: ER({ expenseApprovalStatus }) })).service.previewOffset('t1', 'u1', PREVIEW()).then(() => '', (e) => e.getResponse().message as string);
     expect(await messageOf('PENDING_APPROVAL')).toMatch(/dağıtım kararını onaylatın/);
     expect(await messageOf('REJECTED')).toMatch(/başka bir masraf seçin/);
+  });
+
+  it.each([
+    ['LAWYER_PAID', 'OFFSET_EXPENSE_LAWYER_PAID_BLOCKED'],
+    ['RECEIVED', 'OFFSET_EXPENSE_LEGACY_RECEIPT_BLOCKED'],
+  ])('K-EK-22 — %s: erken okumada ve kilit altındaki okumada 409; mahsup, fiş ve denetim kaydı yazılmaz', async (status, code) => {
+    const early = makeDb({ er: ER({ status }) });
+    const first = svc(early);
+    await expect(first.service.createOffset('t1', 'u1', CREATE())).rejects.toMatchObject({ status: 409, response: { code } });
+    expect(early.$transaction).not.toHaveBeenCalled();
+    expectNoTrace(early, first.audit, first.journalWriter);
+
+    const late = makeDb();
+    late.expenseRequest.findFirst.mockResolvedValueOnce(ER()).mockResolvedValueOnce(ER({ status }));
+    const second = svc(late);
+    await expect(second.service.createOffset('t1', 'u1', CREATE())).rejects.toMatchObject({ status: 409, response: { code } });
+    expect(late.$executeRaw).toHaveBeenCalledTimes(2);
+    expectNoTrace(late, second.audit, second.journalWriter);
+  });
+
+  it('neden iletileri ekranın eski metin kalıplarına takılmaz (web friendlyOffsetError bilinmeyen kodda iletiyi aynen gösterir)', () => {
+    const messages = [
+      { status: 'LAWYER_PAID', expenseApprovalStatus: 'APPROVED' },
+      { status: 'RECEIVED', expenseApprovalStatus: 'APPROVED' },
+      { status: 'SENT', expenseApprovalStatus: 'PENDING_APPROVAL' },
+      { status: 'SENT', expenseApprovalStatus: 'REJECTED' },
+    ].map((er) => offsetExpenseBlock(er)!.message);
+    expect(new Set(messages).size).toBe(4);
+    // "taşıyor" gibi bir sözcük /aşıyor/ kalıbına uyar ve kullanıcıya yanlış neden ("tutar bakiyeyi aşıyor") gösterilir.
+    for (const message of messages) {
+      expect(message).not.toMatch(/yetki|aşıyor|exceeds|idempotency|farklı payload|zaten iptal|cross-currency|geçersiz|yabancı|CANCELLED/i);
+    }
+    expect(offsetExpenseBlock({ status: 'SENT', expenseApprovalStatus: 'APPROVED' })).toBeNull();
   });
 
   it('kayıtlı mahsubun tekrarı ve iptali onay durumunu okumaz', async () => {

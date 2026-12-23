@@ -7,7 +7,7 @@ import { OffsetStatusBadge } from '../ClientCariView';
 import { OffsetDrawer } from '../OffsetDrawer';
 
 /**
- * F07 R03 K8 — mahsup seçicisi yalnız mahsuba açık masrafı listeler. Listelenmeyen ödenmemiş masraf "yok" gibi
+ * F07 R03 K8 / K-EK-22 — mahsup seçicisi yalnız mahsuba açık masrafı listeler. Listelenmeyen ödenmemiş masraf "yok" gibi
  * gösterilmez: sayısı, dosyası, tutarı ve sunucunun bildirdiği nedeni yazar. Kural sunucudadır; arayüz neden üretmez.
  */
 vi.mock('@/lib/api/client-offset', async (importOriginal) => {
@@ -19,6 +19,8 @@ const api = clientOffsetApi as unknown as Record<string, ReturnType<typeof vi.fn
 // Sunucu metinleri: apps/api/src/modules/client-settlement/client-offset.service.ts (offsetExpenseBlock).
 const WAITING = 'Bu masrafın dağıtım kararı henüz verilmedi; mahsup yalnız dağıtım onayı verilmiş masrafa uygulanır. Önce masraf talebinin dağıtım kararını onaylatın.';
 const REJECTED = 'Bu masraf için dağıtım onayı reddedildi; mahsup yalnız dağıtım onayı verilmiş masrafa uygulanır. Dağıtım onayı verilmiş başka bir masraf seçin.';
+const LAWYER_PAID = 'Avukatın karşıladığı masraf talebine mahsup uygulanamaz. Mahsup için başka bir masraf seçin.';
+const RECEIVED = 'Bu masraf talebinde eski "alındı" kaydı var; mahsup uygulanamaz. Mahsup için başka bir masraf seçin.';
 const BUCKET = { payableCaseId: 'case-P', payableCaseClientId: 'cc-A', clientId: 'cl-1', currency: 'TRY', availableOutstanding: '10000', caseNumber: '2026/1', role: 'ALACAKLI' };
 const EXPENSE = { expenseCaseId: 'case-E', expenseRequestId: 'er-ok', clientId: 'cl-1', currency: 'TRY', unpaidAmount: '2000', caseNumber: '2026/2', requestStatus: 'SENT' };
 const blocked = (over: Record<string, unknown> = {}) => ({
@@ -84,8 +86,13 @@ describe('OffsetDrawer — mahsuba kapalı masraflar', () => {
     expect(screen.queryByRole('note', { name: 'Listelenmeyen masraflar' })).toBeNull();
   });
 
-  it.each([WAITING, REJECTED])('önizlemede sunucunun 409 nedeni aynen gösterilir; "Uygula" açılmaz ve mahsup gönderilmez (%#)', async (message) => {
-    api.preview.mockRejectedValue({ status: 409, body: { code: 'OFFSET_EXPENSE_NOT_APPROVED', message } });
+  it.each([
+    ['OFFSET_EXPENSE_NOT_APPROVED', WAITING],
+    ['OFFSET_EXPENSE_NOT_APPROVED', REJECTED],
+    ['OFFSET_EXPENSE_LAWYER_PAID_BLOCKED', LAWYER_PAID],
+    ['OFFSET_EXPENSE_LEGACY_RECEIPT_BLOCKED', RECEIVED],
+  ])('önizlemede sunucunun 409 nedeni aynen gösterilir; "Uygula" açılmaz ve mahsup gönderilmez (%s, %#)', async (code, message) => {
+    api.preview.mockRejectedValue({ status: 409, body: { code, message } });
     const select = await openDrawer(elig({ eligibleExpenseRequests: [EXPENSE] }));
     fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'cc-A' } });
     fireEvent.change(select, { target: { value: 'er-ok' } });
