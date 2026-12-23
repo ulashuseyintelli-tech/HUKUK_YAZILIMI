@@ -22,6 +22,7 @@ import {
 import { OfficeApprovalService } from "../office-approval/office-approval.service";
 import { maskIban } from "@/common/pii-mask.util";
 import { resolveClientAddress } from "../client/client-address-resolver";
+import { presentInternalClient } from "../client/client-internal-read.presenter";
 import { CLIENT_CASE_MEMBERSHIP_ROLES, clientCaseMembershipWhere } from "../client/client-case-membership";
 import { loadCasePoaCoverage } from "./case-creditor-clients";
 import { loadCaseExpenseSummaries } from "./case-expense-summary";
@@ -1801,6 +1802,7 @@ export class CaseService {
   /**
    * F02 P3-D1 — GET /cases/:id: aktörün görünüm kapsamıyla detay. Kapsam dışı dosya `findOne` ile AYNI 404'ü alır
    * (varlık sızmaz). Bayrak kapalıyken mevcut dosya erişimi korunur; CL-Z05 yalnız adres okuma alanı ekler.
+   * F08 K13: müvekkil kimliği ve IBAN bu HTTP yanıtında müvekkil ekranının kuralıyla maskelenir; `findOne` ham kalır.
    *
    * @remarks Çağrıldığı yer: CaseController.findOne → GET /cases/:id.
    */
@@ -1830,7 +1832,7 @@ export class CaseService {
     // A stale cross-office relation must not project even the legacy address or client identity.
     const withAddress = <T extends { id: string }>(client: T) => {
       const resolvedAddress = addressByClient.get(client.id);
-      return resolvedAddress ? { ...client, resolvedAddress } : { resolvedAddress: { line: null, source: "none" as const } };
+      return resolvedAddress ? { ...presentInternalClient(client, "CONTACT_DETAIL"), resolvedAddress } : { resolvedAddress: { line: null, source: "none" as const } };
     };
     return {
       ...caseItem,
@@ -3927,7 +3929,12 @@ export class CaseService {
 
     if (Object.keys(data).length === 0) {
       this.logger.warn(`patchFlags: No allowed fields found in dto`);
-      return this.findOne(tenantId, id);
+      // F08 K13: bu dal da HTTP yanıtıdır; müvekkil kimliği ve IBAN dosya ayrıntısındaki kuralla maskelenir.
+      return {
+        ...existing,
+        client: existing.client ? presentInternalClient(existing.client, "CONTACT_DETAIL") : existing.client,
+        caseClients: existing.caseClients?.map((row) => ({ ...row, client: presentInternalClient(row.client, "CONTACT_DETAIL") })),
+      };
     }
 
     // CASE-UPDATE-FK-TENANT: executionOfficeId tenant ownership guard (cross-tenant/geçersiz → 400).
