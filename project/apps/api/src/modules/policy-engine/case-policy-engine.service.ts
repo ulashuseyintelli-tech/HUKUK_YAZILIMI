@@ -1,5 +1,6 @@
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { roleRefusal } from '../../common/f03-role-refusal';
 import { randomUUID } from 'crypto';
 import {
   ActionCode,
@@ -365,6 +366,7 @@ export class CasePolicyEngine {
         true, // Gate pre-check dahil
       );
     } catch (error) {
+      if (roleRefusal(error)) throw error; // kısıtlı profilde rol reddi "öneri yok" gibi görünmez
       this.logger.error(`Error in getNextActions for case ${caseId}:`, error);
       return [];
     }

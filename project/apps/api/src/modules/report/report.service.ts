@@ -6,6 +6,7 @@ import { CollectionService } from "../collection/collection.service";
 import { readActiveAllocationHoldSummary } from "../collection/collection-allocation-hold";
 import { collectionReportCurrency, resolveCollectionReportScope } from '../collection/collection-report-currency';
 import { turkeyTodayAsUtcMidnight } from '../../common/turkey-calendar';
+import { roleRefusal } from '../../common/f03-role-refusal';
 import { ValidationGateService } from "../validation-gate/validation-gate.service"; // D4e-8: pre-haciz risk teşhisi
 import { readWorkDistribution } from './work-distribution';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
@@ -1077,7 +1078,8 @@ export class ReportService {
           }
         }
         evaluatedCaseCount++; // başarıyla değerlendirilen dosya
-      } catch {
+      } catch (error) {
+        if (roleRefusal(error)) throw error; // kısıtlı profilde rol reddi "0 riskli dosya" gibi görünmez
         // best-effort: tek dosya hatası raporu düşürmez (teşhis aracı).
       }
     }
