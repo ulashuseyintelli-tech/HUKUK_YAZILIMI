@@ -55,7 +55,7 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     }
     const commands = {
       assertRequestInWriteScope: (...args: Parameters<ExpenseRequestService['assertRequestInWriteScope']>) => service().assertRequestInWriteScope(...args),
-      assertRequestVisible: (...args: Parameters<ExpenseRequestService['assertRequestVisible']>) => service().assertRequestVisible(...args),
+      assertRequestWritable: (...args: Parameters<ExpenseRequestService['assertRequestWritable']>) => service().assertRequestWritable(...args),
       recordPayment: (...args: Parameters<ExpenseRequestService['recordPayment']>) => service().recordPayment(...args),
       markAsReceived: (...args: Parameters<ExpenseRequestService['markAsReceived']>) => service().markAsReceived(...args),
     };
