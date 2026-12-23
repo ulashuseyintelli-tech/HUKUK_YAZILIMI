@@ -583,19 +583,23 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
 
       const send = (body: typeof payload & { leaveConfirmation?: string }) =>
         editingTask ? api.put(`/tasks/${editingTask.id}`, body) : api.post("/tasks", body);
+      let saved: { data?: unknown } | undefined;
       try {
-        await send(payload);
+        saved = await send(payload);
       } catch (error) {
         const confirmation = taskLeaveConfirmation(error, payload.assigneeId);
         if (!confirmation) throw error;
         if (!current() || !window.confirm(TASK_LEAVE_QUESTION) || !current()) return;
-        await send({ ...payload, leaveConfirmation: confirmation });
+        saved = await send({ ...payload, leaveConfirmation: confirmation });
       }
 
       if (!sameModal()) return;
       setShowModal(false);
       setEditingTask(null);
       resetForm();
+      // Y-50: atama engellenmez; atanan dosyayı göremiyorsa sunucunun uyarısı kayıttan sonra aynen yazılır.
+      const warning = (saved?.data as { assigneeWarning?: { message?: unknown } } | null | undefined)?.assigneeWarning?.message;
+      setInfoNotice(typeof warning === "string" && warning ? `Görev kaydedildi. ${warning}` : null);
       loadTasks();
     } catch (e: unknown) {
       // Sunucunun nedeni (ör. kontrol edebilecek kişi yok) pencerede görünür; pencere açık kalır.
