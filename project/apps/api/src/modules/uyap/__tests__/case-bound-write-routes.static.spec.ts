@@ -1,0 +1,303 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+import * as ts from "typescript";
+
+/**
+ * K-EK-09 (owner 23.12.2026, seçenek 3): "yazma daima dosya kapsamı + işlem yetkisi ile sınırlı" — YAZMA rotalarının kapalı envanteri.
+ *
+ * Bütün-controller rota envanteri (`case/__tests__/case-view-scope-global-route-inventory.static.spec.ts`) yalnız GET ve POST'u izler;
+ * PUT / PATCH / DELETE orada görünmez. Bu spec aşağıdaki modüllerde BÜTÜN yazma fiillerini kaynaktan (TypeScript AST) okur:
+ *  1. Her yazma rotası burada tam bir kez sınıflıdır; yeni rota ya da yeni controller sınıflanmadan geçemez.
+ *  2. KAPILI rotanın dekoratöründe kapı vardır. KAPILI_ICERDE rotanın handler'ında ya da andığı servis yönteminde kapsam çağrısı vardır.
+ *  3. DOSYA_DISI denen rota dosya kimliği okumaz (yolunda ve handler metninde dosya kimliği geçmez) ve nedeni yazılıdır.
+ *  4. KARANTINA yalnız çalışan uygulamada kayıtlı OLMAYAN icrabot controller'larındadır (IcrabotModule AppModule'e bağlı değil);
+ *     bu dosyalarda da dosya kimliği taşıyan yazma kapılıdır. Kalanlar modül bağlanmadan önce nesne → dosya çözümü ister.
+ *
+ * Davranışı HTTP + PostgreSQL spec'leri ölçer; bu spec yalnız kümenin kapalı ve kaynakla uyumlu olduğunu ölçer.
+ * Yeni bir modül kapsama alınırken MODULES listesine adı, WRITES tablosuna rotaları eklenir.
+ */
+const MODULES_DIR = resolve(__dirname, "../..");
+const MODULES = ["uyap", "uyap-export", "icrabot", "document", "ocr", "payment-instruction", "tebligat"];
+
+type WriteClass = "KAPILI" | "KAPILI_ICERDE" | "DOSYA_DISI" | "KARANTINA";
+type Entry = readonly [route: string, cls: WriteClass, note: string];
+
+const OCR_NOTE = "yüklenen belge / metin üzerinde çalışır; dosya kimliği almaz, dosyaya yazmaz";
+const RULES_NOTE = "platform kural paketi yönetimi (AdminGuard); dosya verisi yok";
+const BUNDLE_NOTE = "büro düzeyi otomasyon paketi / parametre / reçete yönetimi; dosya verisi yok (modül kayıtlı da değil)";
+const RECORDER_NOTE = "UI harita kaydı; dosya verisi yok (modül kayıtlı da değil)";
+const QUARANTINE_NOTE = "modül kayıtlı değil; bağlanmadan önce nesnenin dosyası çözülüp kapsam uygulanmalı";
+const QUARANTINE_QUEUE_NOTE = "modül kayıtlı değil; bağlanmadan önce işlenen kuyruk görünen dosyalarla sınırlanmalı";
+const V28_VISIBILITY = "caseVisibility(";
+
+const WRITES: Record<string, readonly Entry[]> = {
+  "uyap/uyap.controller.ts": [
+    ["POST /uyap/test/payment-order", "KAPILI", ""],
+    ["POST /uyap/retry-failed", "DOSYA_DISI", "503 kapalı uç; servis çağrılmaz, satır okunmaz / yazılmaz"],
+    ["POST /uyap/document/submit", "KAPILI", ""],
+    ["POST /uyap/debtor/assets", "KAPILI", ""],
+    ["POST /uyap/haciz", "KAPILI", ""],
+    ["POST /uyap/lawsuit/criminal", "KAPILI", ""],
+    ["POST /uyap/lawsuit/civil", "KAPILI", ""],
+    ["POST /uyap/xml/validate", "DOSYA_DISI", "gövdedeki XML'in saf doğrulaması; DB okumaz / yazmaz"],
+    ["POST /uyap/xml/submit/:caseId", "KAPILI", ""],
+    ["POST /uyap/xml/import", "DOSYA_DISI", "sabit taslak yanıt; DB okumaz / yazmaz"],
+  ],
+  "uyap-export/uyap-export.controller.ts": [
+    ["POST /uyap-export/single", "KAPILI", ""],
+    ["POST /uyap-export/batch", "KAPILI_ICERDE", "uyap-export/uyap-export.service.ts::exportBatchCases"],
+    ["POST /uyap-export/batch/download", "KAPILI_ICERDE", "uyap-export/uyap-export.service.ts::exportBatchCases"],
+  ],
+  "icrabot/v28-engine/v28-engine.controller.ts": [
+    ["POST /icrabot/v28/events", "KAPILI", ""],
+    ["POST /icrabot/v28/events/batch", "KAPILI_ICERDE", V28_VISIBILITY],
+    ["POST /icrabot/v28/facts/:caseId/batch", "KAPILI", ""],
+    ["POST /icrabot/v28/facts/:caseId/fact/:key", "KAPILI", ""],
+    ["POST /icrabot/v28/facts/:caseId/flag/:key", "KAPILI", ""],
+    ["POST /icrabot/v28/facts/:caseId/increment/:key", "KAPILI", ""],
+    ["POST /icrabot/v28/facts/:caseId/append/:key", "KAPILI", ""],
+    ["DELETE /icrabot/v28/facts/:caseId", "KAPILI", ""],
+    ["POST /icrabot/v28/facts/:caseId/clear", "KAPILI", ""],
+    ["POST /icrabot/v28/facts/bulk-snapshot", "KAPILI_ICERDE", V28_VISIBILITY],
+    ["POST /icrabot/v28/outbox/process", "KAPILI_ICERDE", V28_VISIBILITY],
+    ["POST /icrabot/v28/outbox/:actionId/retry", "KAPILI_ICERDE", V28_VISIBILITY],
+    ["POST /icrabot/v28/outbox/process-retryable", "KAPILI_ICERDE", V28_VISIBILITY],
+    ["POST /icrabot/v28/outbox/execute-direct", "KAPILI", ""],
+    ["POST /icrabot/v28/outbox/dispatch-batch", "KAPILI_ICERDE", V28_VISIBILITY],
+    ["POST /icrabot/v28/rules/reload", "DOSYA_DISI", RULES_NOTE],
+    ["POST /icrabot/v28/rules", "DOSYA_DISI", RULES_NOTE],
+    ["POST /icrabot/v28/rules/disable-revision", "DOSYA_DISI", RULES_NOTE],
+    ["POST /icrabot/v28/rules/disable-rule", "DOSYA_DISI", RULES_NOTE],
+    ["POST /icrabot/v28/rules/enable-rule", "DOSYA_DISI", RULES_NOTE],
+    ["POST /icrabot/v28/rules/pin-version", "DOSYA_DISI", RULES_NOTE],
+    ["POST /icrabot/v28/compute/:engineName", "DOSYA_DISI", "saf parametrik hesap; DB okumaz / yazmaz"],
+    ["POST /icrabot/v28/seed/:caseId", "KAPILI", ""],
+    ["POST /icrabot/v28/seed/:caseId/uyap-events", "KAPILI", ""],
+    ["POST /icrabot/v28/scenarios/run/:scenarioKey", "DOSYA_DISI", "yalnız üretilen test- kimliği; gerçek dosya kimliği almaz"],
+    ["POST /icrabot/v28/scenarios/run-all", "DOSYA_DISI", "yalnız üretilen test- kimliği; gerçek dosya kimliği almaz"],
+    ["POST /icrabot/v28/scenarios/run-custom", "KAPILI", ""],
+    ["POST /icrabot/v28/feedback/callback", "KAPILI", ""],
+  ],
+  "icrabot/icrabot.controller.ts": [
+    ["POST /icrabot/cases/:caseId/start", "KAPILI", ""],
+    ["POST /icrabot/cases/:caseId/stop", "KAPILI", ""],
+    ["POST /icrabot/cases/:caseId/run/:recipeId", "KAPILI", ""],
+    ["POST /icrabot/tasks/:taskId/approve", "KARANTINA", QUARANTINE_NOTE],
+    ["POST /icrabot/tasks/:taskId/cancel", "KARANTINA", QUARANTINE_NOTE],
+    ["POST /icrabot/cases/:caseId/check-etebligat", "KAPILI", ""],
+    ["POST /icrabot/cases/:caseId/check-finalization", "KAPILI", ""],
+    ["POST /icrabot/cases/:caseId/run-asset-queries", "KAPILI", ""],
+    ["POST /icrabot/cases/:caseId/sync-safahat", "KAPILI", ""],
+    ["POST /icrabot/cases/:caseId/transition", "KAPILI", ""],
+    ["POST /icrabot/determine-channel", "DOSYA_DISI", "saf tebligat kanalı hesabı; DB okumaz / yazmaz"],
+  ],
+  "icrabot/admin/admin.controller.ts": [
+    ["POST /icrabot/admin/recipes/:id/enable", "DOSYA_DISI", BUNDLE_NOTE],
+    ["POST /icrabot/admin/recipes/:id/disable", "DOSYA_DISI", BUNDLE_NOTE],
+    ["POST /icrabot/admin/recipes/:id/rollback", "DOSYA_DISI", BUNDLE_NOTE],
+    ["PUT /icrabot/admin/params/:bundle", "DOSYA_DISI", BUNDLE_NOTE],
+    ["POST /icrabot/admin/params/:bundle/approve", "DOSYA_DISI", BUNDLE_NOTE],
+    ["POST /icrabot/admin/params/:bundle/activate", "DOSYA_DISI", BUNDLE_NOTE],
+    ["POST /icrabot/admin/locks/:lockType/request-override", "KAPILI", ""],
+    ["POST /icrabot/admin/locks/requests/:requestId/approve", "KARANTINA", QUARANTINE_NOTE],
+    ["POST /icrabot/admin/jobs/:id/retry", "KARANTINA", QUARANTINE_NOTE],
+    ["POST /icrabot/admin/cases/:id/quarantine", "KAPILI", ""],
+    ["POST /icrabot/admin/cases/:id/unquarantine", "KAPILI", ""],
+    ["POST /icrabot/admin/audit/:caseId/export", "KAPILI", ""],
+  ],
+  "icrabot/bundle/bundle.controller.ts": [
+    ["POST /icrabot/bundles", "DOSYA_DISI", BUNDLE_NOTE],
+    ["PUT /icrabot/bundles/:id", "DOSYA_DISI", BUNDLE_NOTE],
+    ["POST /icrabot/bundles/:id/approve", "DOSYA_DISI", BUNDLE_NOTE],
+    ["POST /icrabot/bundles/:id/promote", "DOSYA_DISI", BUNDLE_NOTE],
+    ["POST /icrabot/bundles/:id/archive", "DOSYA_DISI", BUNDLE_NOTE],
+    ["POST /icrabot/bundles/:id/clone", "DOSYA_DISI", BUNDLE_NOTE],
+    ["POST /icrabot/bundles/:id/validate", "DOSYA_DISI", BUNDLE_NOTE],
+    ["POST /icrabot/bundles/audit-export/:caseId/export", "KAPILI", ""],
+    ["POST /icrabot/bundles/scheduler/tick", "KARANTINA", QUARANTINE_QUEUE_NOTE],
+    ["POST /icrabot/bundles/scheduler/process-queue", "KARANTINA", QUARANTINE_QUEUE_NOTE],
+    ["POST /icrabot/bundles/runner/run-job/:jobId", "KARANTINA", QUARANTINE_NOTE],
+  ],
+  "icrabot/enterprise/enterprise.controller.ts": [
+    ["POST /icrabot/enterprise/approval/request", "KAPILI", ""],
+    ["POST /icrabot/enterprise/approval/decide", "KARANTINA", QUARANTINE_NOTE],
+  ],
+  "icrabot/ops/ops.controller.ts": [
+    ["POST /icrabot/ops/pause-recipe", "DOSYA_DISI", BUNDLE_NOTE],
+    ["POST /icrabot/ops/unpause-recipe", "DOSYA_DISI", BUNDLE_NOTE],
+    ["POST /icrabot/ops/cancel-job", "KARANTINA", QUARANTINE_NOTE],
+    ["POST /icrabot/ops/apply-sla-boost", "KARANTINA", QUARANTINE_QUEUE_NOTE],
+  ],
+  "icrabot/recorder/recorder.controller.ts": [
+    ["POST /icrabot/recorder/suggest-by-text", "DOSYA_DISI", RECORDER_NOTE],
+    ["POST /icrabot/recorder/suggest-table-column", "DOSYA_DISI", RECORDER_NOTE],
+    ["POST /icrabot/recorder/approve", "DOSYA_DISI", RECORDER_NOTE],
+    ["DELETE /icrabot/recorder/recordings/:id", "DOSYA_DISI", RECORDER_NOTE],
+    ["POST /icrabot/health/clear-old-logs", "DOSYA_DISI", RECORDER_NOTE],
+    ["POST /icrabot/recorder-test/click-test", "DOSYA_DISI", RECORDER_NOTE],
+  ],
+  "document/document.controller.ts": [
+    ["POST /documents/case/:caseId/seizure-notice", "KAPILI", ""],
+    ["POST /documents/case/:caseId/sale-request", "KAPILI", ""],
+    ["POST /documents/templates/:code/preview", "DOSYA_DISI", "gövdedeki örnek veriyle şablon önizleme; DB okumaz / yazmaz"],
+    ["POST /documents/case/:caseId/ihbarname-89-1", "KAPILI", ""],
+    ["POST /documents/case/:caseId/ihbarname-89-2", "KAPILI", ""],
+    ["POST /documents/case/:caseId/ihbarname-89-3", "KAPILI", ""],
+    ["POST /documents/case/:caseId/alacak-haczi-talebi", "KAPILI", ""],
+  ],
+  "ocr/ocr.controller.ts": [
+    ["POST /ocr/extraction-feedback", "DOSYA_DISI", "alan düzeltme oranı (değer ve dosya kimliği taşımaz; beyaz listeli gövde)"],
+    ["POST /ocr/classify-text", "DOSYA_DISI", OCR_NOTE],
+    ["POST /ocr/classify-file", "DOSYA_DISI", OCR_NOTE],
+    ["POST /ocr/supported-formats", "DOSYA_DISI", "sabit biçim listesi"],
+    ["POST /ocr/scan-debt-document", "DOSYA_DISI", OCR_NOTE],
+    ["POST /ocr/scan-external-case", "DOSYA_DISI", OCR_NOTE],
+    ["POST /ocr/scan-poa", "DOSYA_DISI", OCR_NOTE],
+  ],
+  "payment-instruction/payment-instruction.controller.ts": [
+    ["POST /payment-instructions", "KAPILI", ""],
+    ["POST /payment-instructions/debtor", "KAPILI", ""],
+    ["POST /payment-instructions/fee", "KAPILI", ""],
+  ],
+  "tebligat/tebligat.controller.ts": [
+    ["POST /tebligat", "KAPILI", ""],
+    ["PUT /tebligat/:id", "KAPILI", ""],
+    ["POST /tebligat/:id/send", "KAPILI", ""],
+    ["POST /tebligat/:id/ptt-result", "KAPILI", ""],
+    ["POST /tebligat/:id/electronic-result", "KAPILI", ""],
+    ["POST /tebligat/:id/create-mernis", "KAPILI", ""],
+    ["POST /tebligat/ptt-track-bulk", "DOSYA_DISI", "dış sistem barkod sorgusu; DB okumaz / yazmaz"],
+    ["POST /tebligat/:id/send-uets", "KAPILI", ""],
+    ["POST /tebligat/:id/send-kep", "KAPILI", ""],
+  ],
+};
+
+const WRITE_VERBS = /^(Post|Put|Patch|Delete|All)$/;
+const GATE = /^(CaseViewScoped|CaseViewScopedBy|CaseViewScopedByObject|ClientTotalViewScoped)\(|^UseGuards\([^)]*\b(CaseViewScopeGuard|CaseObjectViewScopeGuard)\b/;
+/** Handler ya da servis yönteminde kapsam uygulandığını gösteren çağrılar (keyfî metin kapı sayılmaz). */
+const SCOPE_CALL = /requireCaseViewScope\(|caseRowFilter\(|visibleCaseIds\(|assertCaseVisible\(|isCaseVisible\(|isCaseObjectVisible\(|caseVisibility\(/;
+const SERVICE_NOTE = /^([\w./-]+\.ts)::(\w+)$/;
+const CASE_ID = /\bcase_?ids?\b/i;
+
+type WriteRoute = { key: string; decorators: string[]; text: string };
+
+function walk(dir: string, out: string[] = []): string[] {
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) {
+      if (name !== "__tests__") walk(full, out);
+    } else if (name.endsWith(".ts") && !name.endsWith(".spec.ts")) out.push(full);
+  }
+  return out;
+}
+
+const parse = (file: string) => ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+const decoratorsOf = (node: ts.Node) => (ts.canHaveDecorators(node) ? (ts.getDecorators(node) ?? []) : []).map((d) => d.expression);
+const firstLiteral = (call: ts.Expression) => (ts.isCallExpression(call) && call.arguments[0] && ts.isStringLiteralLike(call.arguments[0]) ? call.arguments[0].text : "");
+const callName = (call: ts.Expression) => (ts.isCallExpression(call) ? call.expression.getText() : call.getText());
+
+function classes(source: ts.SourceFile): ts.ClassDeclaration[] {
+  return source.statements.filter(ts.isClassDeclaration);
+}
+
+function writeRoutes(file: string): WriteRoute[] {
+  const routes: WriteRoute[] = [];
+  for (const cls of classes(parse(file))) {
+    const controller = decoratorsOf(cls).find((d) => callName(d) === "Controller");
+    if (!controller) continue;
+    for (const member of cls.members) {
+      if (!ts.isMethodDeclaration(member)) continue;
+      const decorators = decoratorsOf(member);
+      for (const verb of decorators.filter((d) => WRITE_VERBS.test(callName(d)))) {
+        const path = [firstLiteral(controller), firstLiteral(verb)].map((p) => p.replace(/^\/+|\/+$/g, "")).filter(Boolean);
+        routes.push({ key: `${callName(verb).toUpperCase()} /${path.join("/")}`, decorators: decorators.map((d) => d.getText().replace(/\s+/g, " ")), text: member.getText() });
+      }
+    }
+  }
+  return routes;
+}
+
+/** Servis dosyasındaki yöntemin metni; yoksa boş dize. */
+function serviceMethod(file: string, name: string): string {
+  for (const cls of classes(parse(join(MODULES_DIR, file)))) {
+    const method = cls.members.find((m): m is ts.MethodDeclaration => ts.isMethodDeclaration(m) && m.name.getText() === name && !!m.body);
+    if (method) return method.getText();
+  }
+  return "";
+}
+
+const parsed: Record<string, WriteRoute[]> = {};
+for (const module of MODULES) {
+  for (const file of walk(join(MODULES_DIR, module))) {
+    if (!/@Controller\(/.test(readFileSync(file, "utf8"))) continue;
+    const routes = writeRoutes(file);
+    if (routes.length > 0) parsed[relative(MODULES_DIR, file).replace(/\\/g, "/")] = routes;
+  }
+}
+const isGated = (route: WriteRoute) => route.decorators.some((d) => GATE.test(d));
+const entries = Object.entries(WRITES).flatMap(([file, list]) => list.map(([key, cls, note]) => ({ file, key, cls, note, route: parsed[file]?.find((r) => r.key === key) })));
+
+describe("K-EK-09 — dosyaya bağlı yazma rotaları (POST / PUT / PATCH / DELETE) kapalı envanteri", () => {
+  it("her yazma rotası tam bir kez sınıflı; fazla / eksik rota ya da controller yok", () => {
+    const source = Object.entries(parsed).flatMap(([file, routes]) => routes.map((r) => `${file} ${r.key}`)).sort();
+    const listed = entries.map((e) => `${e.file} ${e.key}`).sort();
+    expect(new Set(source).size).toBe(source.length);
+    expect(new Set(listed).size).toBe(listed.length);
+    expect({ sınıflanmamış: source.filter((k) => !listed.includes(k)), kaynaktaYok: listed.filter((k) => !source.includes(k)) }).toEqual({ sınıflanmamış: [], kaynaktaYok: [] });
+    expect(source.length).toBeGreaterThan(90);
+  });
+
+  it("KAPILI rotanın dekoratöründe kapı var; başka sınıftaki rota kapı dekoratörü taşımıyor", () => {
+    const problems = entries.filter((e) => e.route && isGated(e.route) !== (e.cls === "KAPILI")).map((e) => `${e.file} ${e.key}: sınıf ${e.cls}, kapı ${isGated(e.route!) ? "var" : "yok"}`);
+    expect(problems).toEqual([]);
+  });
+
+  it("KAPILI_ICERDE rotada kapsam çağrısı handler'da ya da andığı servis yönteminde gerçekten var", () => {
+    const problems: string[] = [];
+    for (const { file, key, cls, note, route } of entries) {
+      if (cls !== "KAPILI_ICERDE" || !route) continue;
+      const service = SERVICE_NOTE.exec(note);
+      if (service) {
+        if (!route.text.includes(`${service[2]}(`)) problems.push(`${file} ${key}: handler ${service[2]}() çağırmıyor`);
+        if (!SCOPE_CALL.test(serviceMethod(service[1], service[2]))) problems.push(`${file} ${key}: ${note} gövdesinde kapsam çağrısı yok`);
+      } else if (!SCOPE_CALL.test(note) || !route.text.includes(note)) problems.push(`${file} ${key}: handler'da "${note}" yok`);
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it("kapısız rota dosya kimliği taşımaz (yol + handler metni) ve gerekçesi yazılıdır", () => {
+    const problems: string[] = [];
+    for (const { file, key, cls, note, route } of entries) {
+      if (cls === "KAPILI" || cls === "KAPILI_ICERDE") continue;
+      if (note.trim().length < 15) problems.push(`${file} ${key}: gerekçesiz`);
+      if (/:caseId\b|\/cases?\/:/.test(key) || (route && CASE_ID.test(route.text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "")))) problems.push(`${file} ${key}: ${cls} ama dosya kimliği geçiyor`);
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it("KARANTINA yalnız kayıtlı olmayan icrabot controller'larında; IcrabotModule AppModule'e bağlı değil, kapı modülü içe aktarılmış", () => {
+    const outside = entries.filter((e) => e.cls === "KARANTINA" && (!e.file.startsWith("icrabot/") || e.file.startsWith("icrabot/v28-engine/"))).map((e) => `${e.file} ${e.key}`);
+    expect(outside).toEqual([]);
+    const identifiers = (file: string) => {
+      const names = new Set<string>();
+      const visit = (node: ts.Node): void => {
+        if (ts.isIdentifier(node)) names.add(node.text);
+        ts.forEachChild(node, visit);
+      };
+      visit(parse(file));
+      return names;
+    };
+    const app = identifiers(join(MODULES_DIR, "../app.module.ts"));
+    expect([app.has("IcrabotModule"), app.has("V28EngineModule")]).toEqual([false, true]);
+    expect(identifiers(join(MODULES_DIR, "icrabot/icrabot.module.ts")).has("CaseViewScopeModule")).toBe(true);
+  });
+
+  it("ayrıştırıcı pozitif kontrol: bilinen kapılı ve kapısız rotalar doğru okunur; olmayan servis yöntemi boş döner", () => {
+    const route = (file: string, key: string) => parsed[file].find((r) => r.key === key)!;
+    expect(isGated(route("tebligat/tebligat.controller.ts", "PUT /tebligat/:id"))).toBe(true);
+    expect(isGated(route("document/document.controller.ts", "POST /documents/case/:caseId/seizure-notice"))).toBe(true);
+    expect(isGated(route("tebligat/tebligat.controller.ts", "POST /tebligat/ptt-track-bulk"))).toBe(false);
+    expect(SCOPE_CALL.test(serviceMethod("uyap-export/uyap-export.service.ts", "exportBatchCases"))).toBe(true);
+    expect(serviceMethod("uyap-export/uyap-export.service.ts", "yokBoyleBirYontem")).toBe("");
+  });
+});
