@@ -9,6 +9,7 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import { buildScopeApp, CASE_NOT_FOUND, CaseKey, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp, ScopeWorld } from "../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../test/test-db-env";
+import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from "../expense-request/expense-view-scope";
 import { ExpenseBlockReasonModule } from "./expense-block-reason.module";
 
 /**
@@ -120,6 +121,57 @@ describeDb("K-EK-09 — masraf blok gerekçesi yazım uçları dosya görünüm 
       for (const k of ["c4", "c6", "missing"] as Target[]) expect((await create(w.u.viewer, k)).body.code).toBe("VIEWER_WRITE_DENIED");
       for (const id of [own, hidden, w.missing]) for (const step of ["resolve", "cancel"] as const) expect((await move(w.u.viewer, id, step)).body.code).toBe("VIEWER_WRITE_DENIED");
       expect(await rows()).toEqual(before);
+    });
+  });
+
+  // Okuma ucu masraf görünüm kapısını arıyordu (S2, owner 09.11.2026), yazma uçları aramıyordu; yazma yanıtı kaydın içeriğini de döndürür.
+  describe("masraf görünüm bayrağı da AÇIK — yazma, okuma ucunun masraf kapısını arar", () => {
+    const expenseFlag = scopeFlag(EXPENSE_VIEW_SCOPE_FLAG);
+    const EXPENSES_NOT_FOUND = { statusCode: 404, message: "Takip bulunamadı", error: "Not Found" };
+    const list = (actor: string, k: CaseKey) => http.get(actor, `/expense-block-reasons/case/${w.c[k]}`);
+    beforeAll(() => {
+      flag.on();
+      expenseFlag.on();
+    });
+    afterAll(() => expenseFlag.restore());
+
+    it("dosyayı gören ama masraflarını göremeyen (Dosya Sorumlusu / oluşturan / büro geneli dosya izni) okuyamadığı gerekçeyi açamaz, çözemez, iptal edemez", async () => {
+      for (const [actor, k] of [[w.u.resp, "c1"], [w.u.creator, "c3"], [w.u.allow, "c6"]] as Array<[string, CaseKey]>) {
+        const id = await seed(k);
+        const before = await rows();
+        expectHiddenResponse(await list(actor, k), EXPENSES_NOT_FOUND, []);
+        expectHiddenResponse(await create(actor, k), EXPENSES_NOT_FOUND, []);
+        for (const step of ["resolve", "cancel"] as const) {
+          expectHiddenResponse(await move(actor, id, step), REASON_NOT_FOUND, [w.c[k], `GEREKCE-${k}-${w.suffix}`]);
+          expectHiddenResponse(await move(actor, w.missing, step), REASON_NOT_FOUND, []);
+        }
+        expect([k, await rows()]).toEqual([k, before]);
+      }
+    });
+
+    it("masrafları gören yazar (CaseLawyer / CaseStaff / büro geneli masraf izni); gövdedeki talep de iki kapsamda aranır", async () => {
+      await db.permissionGrant.create({ data: { tenantId: w.tA, subjectUserId: w.u.allow, permissionKey: EXPENSE_VIEW_ALL_KEY, effect: "ALLOW", scope: "GLOBAL" } });
+      for (const [actor, k] of [[w.u.link, "c4"], [w.u.staff, "c5"], [w.u.allow, "c6"]] as Array<[string, CaseKey]>) {
+        const [a, b] = [await create(actor, k, request[k] ? { expenseRequestId: request[k] } : {}), await create(actor, k)];
+        expect([k, a.status, b.status]).toEqual([k, 201, 201]);
+        expect([k, (await move(actor, a.body.id, "resolve")).body.status, (await move(actor, b.body.id, "cancel")).body.status]).toEqual([k, "RESOLVED", "CANCELLED"]);
+      }
+      expect((await create(w.u.allow, "c4", { expenseRequestId: request.c6 })).body.message).toBe("Masraf talebi bu takibe ait değil");
+    });
+
+    it("dosya görünümü bayrağı KAPALIYKEN de aynı: ilişkisiz kişi yazamaz; görünmeyen dosyanın talebi olmayan taleple aynı 404", async () => {
+      flag.off();
+      try {
+        const id = await seed("c6");
+        const before = await rows();
+        expectHiddenResponse(await create(w.u.nobody, "c6"), EXPENSES_NOT_FOUND, []);
+        expectHiddenResponse(await create(w.u.nobody, "missing"), EXPENSES_NOT_FOUND, []);
+        for (const step of ["resolve", "cancel"] as const) expectHiddenResponse(await move(w.u.nobody, id, step), REASON_NOT_FOUND, [w.c.c6, `GEREKCE-c6-${w.suffix}`]);
+        for (const expenseRequestId of [request.c6, w.missing]) expectHiddenResponse(await create(w.u.link, "c4", { expenseRequestId }), REQUEST_NOT_FOUND, [w.c.c6]);
+        expect(await rows()).toEqual(before);
+      } finally {
+        flag.on();
+      }
     });
   });
 });

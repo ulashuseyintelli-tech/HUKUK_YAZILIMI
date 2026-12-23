@@ -35,7 +35,7 @@ export class ExpenseBlockReasonService {
    * <remarks>
    * Çağrıldığı yerler:
    * - ExpenseBlockReasonController.create() → POST /expense-block-reasons/case/:caseId (savunma kaydı oluştur)
-   * `caseFilter` (K-EK-09): aktöre görünen dosyalar; masraf talebi yalnız bunlardan aranır. Bayrak kapalıyken undefined.
+   * `caseFilter` (K-EK-09): dosya ve masraf görünüm kapsamı; masraf talebi yalnız bu dosyalarda aranır. Bayraklar kapalıyken undefined.
    * </remarks>
    */
   async create(tenantId: string, caseId: string, userId: string, dto: CreateExpenseBlockReasonDto, caseFilter?: Prisma.CaseWhereInput) {
