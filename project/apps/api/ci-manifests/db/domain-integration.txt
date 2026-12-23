@@ -614,6 +614,8 @@ src/modules/office-approval/__tests__/refusal-reason-codes.http.db-gated.integra
 src/modules/office-approval/__tests__/one-and-two-person-office.http.db-gated.integration.spec.ts
 # O2: kisitli profilde onay okumalari devir tablosunu sorgulamaz (gercek HTTP + gercek kisitli rol).
 src/modules/office-approval/__tests__/f03-limited-profile-inbox.http.db-gated.integration.spec.ts
+# FINAL R03 Y-8: genel onay motorunda dosya kapsami (her onay turu x bagli / iliskisiz / buro geneli izinli / talep sahibi / baska buro; kilit altinda yaris).
+src/modules/office-approval/__tests__/office-approval-case-scope.http.db-gated.integration.spec.ts
 # Tahsilat / mahsup kabul matrisi (F02, 17.11.2026): belirlenmedi / muteselsil / payli / tutarla sinirli x tek-iki borclu; kismi / kapatan / asan; dosya duzeyi; haciz bekletmesi; iptal ters kayitlari + yevmiye net sifir; onizleme = kesinlestirme; eszamanlilik + tekrar; bayrak kapali (gercek PostgreSQL).
 src/modules/claim-liability/__tests__/claim-liability-collection-acceptance-matrix.db-gated.integration.spec.ts
 src/modules/case/__tests__/debtor-ledger-balance-stable-order.db-gated.integration.spec.ts

@@ -37,6 +37,12 @@ describe('onay talebi neden karara bağlanamıyor — ortak kod ve metin', () =>
     }
   });
 
+  it('Y-8: dosyayı gören onaycı yoksa çözüm iki yolu ve nerede yapılacağını yazar; "onaycı yok" ile karışmaz', () => {
+    const { title, solution } = APPROVAL_BLOCKED_TEXT.NO_APPROVER_WITH_CASE_ACCESS;
+    expect(title).not.toBe(APPROVAL_BLOCKED_TEXT.NO_INDEPENDENT_APPROVER.title);
+    for (const part of ['Onaycıyı dosyaya ekleyin', 'Dosya Ekibi', 'Büro Ayarları', 'Büro Geneli Görünüm İzinleri', 'Dosyalar', 'Talep bekler']) expect(solution).toContain(part);
+  });
+
   it('neden yoksa ya da kod tanınmıyorsa talep yalnız "onay bekliyor" der; neden uydurulmaz', () => {
     for (const source of [{}, { independentApproverCount: 2 }, { blockedReason: undefined }, { blockedReason: 'BASKA_BIR_KOD' }]) {
       expect(approvalBlockedReasonOf(source)).toBeUndefined();

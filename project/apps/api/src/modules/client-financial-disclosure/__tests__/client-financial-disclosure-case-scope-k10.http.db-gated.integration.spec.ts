@@ -427,6 +427,12 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
     expect(providerCalls).toHaveLength(sent);
   });
 
+  /** Onay kutusunun aynı bildirim için gösterdiği sayı (talep eden: Taleplerim; onaycı: gelen kutusu). */
+  const approvalBoxCount = async (versionId: string, actor: string) => {
+    const res = await request(app.getHttpServer()).get(`/office-approvals/${actor === hz ? 'mine' : 'inbox'}`).set('x-test-user', actor).expect(200);
+    return (res.body.data as Array<{ targetRef: string; independentApproverCount: number | null }>).find((row) => row.targetRef === versionId)?.independentApproverCount;
+  };
+
   // ── Ölçüt 3: bağımsız onaycı sayımı ───────────────────────────────────────────────────────────────────────
   it('sayım yalnız dosyayı görebilen onaycıları sayar ve göremeyenleri ayrı bildirir (ofis onayı ve içerik onayı talebi)', async () => {
     await seedSource('sayim');
@@ -434,6 +440,9 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
     const counts = { independentApproverCount: 3, approversWithoutCaseAccess: 2 }; // mn, p1, p2 görür; dp, dm göremez
     await post(id, 'request-office-approval', hz).expect(201).expect((r) => expect(r.body).toMatchObject({ replayed: false, ...counts }));
     await post(id, 'request-office-approval', hz).expect(201).expect((r) => expect(r.body).toMatchObject({ replayed: true, ...counts }));
+    expect(await approvalBoxCount(id, hz)).toBe(counts.independentApproverCount); // Y-8: onay kutusu = bildirim ekranı
+    expect(await approvalBoxCount(id, p1)).toBe(counts.independentApproverCount);
+    expect(await approvalBoxCount(id, dp)).toBeUndefined(); // dosyayı görmeyen ortağın kutusunda talep yoktur
     await post(id, 'complete-office-approval', mn).expect(201);
     await post(id, 'request-content-approval', hz, { approvedRecipientEmail: recipient('sayim') }).expect(201)
       .expect((r) => expect(r.body).toMatchObject({ status: 'CONTENT_APPROVAL_PENDING', ...counts }));
@@ -458,6 +467,7 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
     await post(id, 'request-office-approval', hz).expect(201)
       .expect((r) => expect(r.body).toMatchObject({ status: 'OFFICE_APPROVAL_PENDING', ...counts }));
     expect((await versionRow(id)).status).toBe('OFFICE_APPROVAL_PENDING');
+    expect(await approvalBoxCount(id, hz)).toBe(counts.independentApproverCount);
   });
 
   // ── Hazırlama (ilk taslak), düzeltme ve yeni bildirim ─────────────────────────────────────────────────────

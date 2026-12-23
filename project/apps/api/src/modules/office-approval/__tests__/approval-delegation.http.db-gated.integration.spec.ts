@@ -424,8 +424,10 @@ describeDb('F05 süreli onay devri — gerçek JWT, Nest ve PostgreSQL', () => {
       expect(count).toBe(1);
       expect((await get(f.delegate, inbox)).body.data).toEqual([]);
       expect((await get(f.delegate, detail(row.id))).status).toBe(404);
-      expect((await approve(f.delegate, row.id)).status).toBe(403);
-      expect((await get(f.requester, detail(row.id))).body.data.independentApproverCount).toBe(1);
+      // Y-8: dosyayı göremeyen kişi var olmayan taleple aynı 404'ü alır; dosyayı gören ama devri geçersiz kalan kişi 403.
+      expect((await approve(f.delegate, row.id)).status).toBe(side === 'delegate' ? 404 : 403);
+      // Dosyayı göremeyen devreden de artık sayılmaz.
+      expect((await get(f.requester, detail(row.id))).body.data.independentApproverCount).toBe(side === 'delegate' ? 1 : 0);
     } finally {
       if (previous === undefined) delete process.env[CASE_VIEW_SCOPE_FLAG];
       else process.env[CASE_VIEW_SCOPE_FLAG] = previous;

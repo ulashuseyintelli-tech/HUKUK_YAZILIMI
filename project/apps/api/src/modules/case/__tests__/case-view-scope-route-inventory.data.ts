@@ -706,8 +706,8 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /notifications/collection-templates", "DOSYA_DISI", "saf şablon"],
   ],
   "office-approval/office-approval-controlled-execution.controller.ts": [
-    ["POST /office-approvals/:id/execute", "YAZIM", ""],
-    ["POST /office-approvals/:id/reconcile", "YAZIM", ""],
+    ["POST /office-approvals/:id/execute", "KAPILI_ICERDE", "office-approval/office-approval-controlled-execution.service.ts::execute"],
+    ["POST /office-approvals/:id/reconcile", "KAPILI_ICERDE", "office-approval/office-approval-controlled-execution.service.ts::reconcile"],
   ],
   "office-approval/approval-delegation.controller.ts": [
     ["GET /approval-delegations", "BASKA_KAPI", "Yalnız devredenin ve devralanın kendi kayıtları"],
@@ -716,14 +716,15 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /approval-delegations/:id/revoke", "YAZIM", ""],
   ],
   "office-approval/office-approval.controller.ts": [
-    ["GET /office-approvals/inbox", "BASKA_KAPI", "F01 onay kuralı (talep sahibi ∨ onaya yetkili)"],
-    ["GET /office-approvals/mine", "BASKA_KAPI", "F01 onay kuralı (talep sahibi ∨ onaya yetkili)"],
-    ["GET /office-approvals/:id", "BASKA_KAPI", "F01 onay kuralı (talep sahibi ∨ onaya yetkili)"],
-    ["POST /office-approvals/:id/approve", "YAZIM", ""],
-    ["POST /office-approvals/:id/reject", "YAZIM", ""],
-    ["POST /office-approvals/:id/request-revision", "YAZIM", ""],
-    ["POST /office-approvals/:id/approve-with-changes", "YAZIM", ""],
-    ["POST /office-approvals/:id/cancel", "YAZIM", ""],
+    // Y-8: talebin dosyası; tek istisna talep sahibinin kendi talebini görmesi ve geri çekmesidir.
+    ["GET /office-approvals/inbox", "KAPILI_ICERDE", "office-approval/office-approval.service.ts::listForTenant"],
+    ["GET /office-approvals/mine", "BASKA_KAPI", "Yalnız talep sahibinin kendi talepleri (Y-8 istisnası)"],
+    ["GET /office-approvals/:id", "KAPILI_ICERDE", "office-approval/office-approval.service.ts::getForReader"],
+    ["POST /office-approvals/:id/approve", "KAPILI_ICERDE", "office-approval/office-approval.service.ts::getForDecision"],
+    ["POST /office-approvals/:id/reject", "KAPILI_ICERDE", "office-approval/office-approval.service.ts::getForDecision"],
+    ["POST /office-approvals/:id/request-revision", "KAPILI_ICERDE", "office-approval/office-approval.service.ts::getForDecision"],
+    ["POST /office-approvals/:id/approve-with-changes", "KAPILI_ICERDE", "office-approval/office-approval.service.ts::getForDecision"],
+    ["POST /office-approvals/:id/cancel", "KAPILI_ICERDE", "office-approval/office-approval.service.ts::getForReader"],
   ],
   "office-lifecycle/office-lifecycle.controller.ts": [
     ["GET /office-lifecycle/people/:type/:id/open-work", "KAPILI_ICERDE", "office-lifecycle/office-lifecycle.service.ts::openWork"],

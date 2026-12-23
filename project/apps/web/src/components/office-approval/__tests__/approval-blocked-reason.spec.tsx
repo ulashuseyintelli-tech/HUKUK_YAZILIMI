@@ -75,6 +75,29 @@ describe('tek ve iki kişilik büro — masraf e-postası ve mali kapanış (K-E
     expect(binding).toContain('title: "Giriş Hesabı Bağlama"');
   });
 
+  it('Y-8 — dosyayı gören onaycı yoksa: talep sahibi ayrı nedeni ve çözümü görür, geri çekebilir; çözümdeki yerler gerçek ekran adlarıdır', async () => {
+    const Y8 = APPROVAL_BLOCKED_TEXT.NO_APPROVER_WITH_CASE_ACCESS;
+    const mine = blocked('NO_APPROVER_WITH_CASE_ACCESS', { independentApproverCount: 0, requesterUserId: 'onayci-1', canCancel: true });
+    vi.mocked(officeApprovalApi.getInbox).mockResolvedValue([]);
+    vi.mocked(officeApprovalApi.getMine).mockResolvedValue([mine]);
+    vi.mocked(officeApprovalApi.getDetail).mockResolvedValue({ ...mine, savedIntent: {} } as never);
+    render(<OfficeApprovalsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Taleplerim' }));
+    fireEvent.click(await screen.findByText(Y8.title));
+    const drawer = await screen.findByRole('dialog', { name: 'Onay talebi detayı' });
+    await within(drawer).findByRole('button', { name: 'Talebi Geri Çek' });
+    for (const text of [Y8.reason, Y8.solution]) expect(within(drawer).getByText(text)).toBeInTheDocument();
+    for (const name of ['Onayla', 'Reddet', 'Revizyon İste']) expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(screen.queryByText(TEK.title)).toBeNull();
+
+    const permission = readFileSync(resolvePath(__dirname, '../../settings/work-scope-permission-card.tsx'), 'utf8');
+    const caseDetail = readFileSync(resolvePath(__dirname, '../../../app/(dashboard)/cases/[id]/page.tsx'), 'utf8');
+    expect(permission).toContain('Büro Geneli Görünüm İzinleri');
+    expect(permission).toContain('key: "office.cases.view_all", label: "Dosyalar"');
+    expect(caseDetail).toContain('>Dosya Ekibi</span>');
+    for (const place of ['"Dosya Ekibi"', '"Büro Geneli Görünüm İzinleri"', '"Dosyalar"']) expect(Y8.solution).toContain(place);
+  });
+
   it('sunucu neden yazmadıysa (ör. müvekkile ödemenin kendi kuralı) yalnız "onaycı yok" görünür; neden uydurulmaz', () => {
     render(<ApproverAvailability request={{ ...ROW, actionCode: 'CLIENT_PAYOUT_POST', independentApproverCount: 0 }} />);
     expect(screen.getByText('Uygun bağımsız onaycı yok')).toBeInTheDocument();

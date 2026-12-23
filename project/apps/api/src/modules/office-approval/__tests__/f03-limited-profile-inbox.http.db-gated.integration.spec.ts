@@ -75,7 +75,9 @@ describeDb('O2 — kısıtlı profilde GET /office-approvals/inbox, /mine, /:id'
         else process.env[key] = original[key];
       }
       const own = { where: { tenantId } };
+      delete process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
       await db.officeApprovalRequest.deleteMany(own);
+      await db.caseLawyer.deleteMany({ where: { case: { tenantId } } });
       await db.case.deleteMany(own);
       await db.auditLog.deleteMany(own);
       await db.lawyer.deleteMany(own);
@@ -106,6 +108,25 @@ describeDb('O2 — kısıtlı profilde GET /office-approvals/inbox, /mine, /:id'
     await restricted.officeApprovalRequest.count(); // işaret sorgusu: önceki sorgu olayları gelmiştir
     expect(statements.some((q) => q.includes('"OfficeApprovalRequest"'))).toBe(true);
     expect(statements.filter((q) => q.includes('"ApprovalDelegation"'))).toEqual([]);
+  });
+
+  it('Y-8 dosya kapsamı açıkken: kutu yine açılır; dosyası bu rolle okunamayan türler gizli kalır, veritabanı rolü reddi oluşmaz', async () => {
+    process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED = 'true';
+    try {
+      const { targetRef } = await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: requestId } });
+      const card = await db.lawyer.findUniqueOrThrow({ where: { userId: ortak } });
+      expect((await http.get(ortak, '/office-approvals/inbox')).body.data).toEqual([]);
+      await db.caseLawyer.create({ data: { caseId: targetRef, lawyerId: card.id } });
+      for (const [actionCode, targetType] of [['CLAIM_ITEM_HIGH_IMPACT_CHANGE', 'CLAIM_ITEM_FORMATION_INTENT'], ['CLIENT_FINANCIAL_DISCLOSURE_APPROVE', 'ClientFinancialDisclosureVersion']]) {
+        await db.officeApprovalRequest.create({ data: { tenantId, actionCode, targetType, targetRef: randomUUID(), requesterUserId: talep, savedIntent: { caseId: targetRef }, payloadHash: 'x' } });
+      }
+      const res = await http.get(ortak, '/office-approvals/inbox');
+      expect([res.status, res.body.data.map((row: { id: string }) => row.id)]).toEqual([200, [requestId]]);
+      expect(res.body.data[0].independentApproverCount).toBe(1);
+      expect((await http.get(talep, '/office-approvals/mine')).body.data).toHaveLength(3);
+    } finally {
+      delete process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
+    }
   });
 
   it('onay yetkisi olmayan kişi (devir de yoktur) kutuda bugünkü yetki reddini alır; veritabanı rolü reddi değil', async () => {

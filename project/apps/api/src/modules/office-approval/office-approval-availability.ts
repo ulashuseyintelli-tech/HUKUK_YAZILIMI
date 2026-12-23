@@ -1,4 +1,5 @@
 import type { OfficeApprovalRequest, Prisma } from '@prisma/client';
+import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import type { CaseViewScopeService } from '../case/case-view-scope.service';
 import { applicableDelegations, currentDelegations, isDelegable } from './approval-delegation-policy';
 import { isUsableApproverCard, readApprovalPeople } from '../../common/approval-identity';
@@ -6,15 +7,19 @@ import { isDisclosureApproverEligible } from '../client-financial-disclosure/cli
 import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { isPayoutApprover } from './client-payout-approval.policy';
 import type { ApprovalBlockedReason } from './office-approval-blocked-reason';
+import { readApprovalCaseAccess, type ApprovalCaseAccess } from './office-approval-case-scope';
 import { isDomainOwnedApprovalActionCode } from './office-approval-domain-ownership';
 import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
 
 /**
  * `independentApproverCount: null` = sayılamadı (talep edenin / dışlananın kişi anahtarı yok, ya da masraf gönderim
- * talebinde hedef masraf kaydı okunamadığı için dışlanacak üretici bilinmiyor); 0 = gerçekten yok.
+ * talebinde hedef masraf kaydı okunamadığı için dışlanacak üretici bilinmiyor, ya da dosya kapsamı açıkken çağıran kapsam
+ * servisini vermedi); 0 = gerçekten yok.
  * `blockedReason` (B03-b, K-EK-03) = talebi şu an HİÇ KİMSENİN karara bağlayamamasının nedeni; karar yolu aynı durumda
  * 400 / 403 / 404 verir. Kendi karar yolu olan türlerde (FD) yazılmaz: o akışın kuralı ayrıdır. Müvekkile ödemede "onaycı yok"
  * nedeni de yazılmaz: DBIND §5 dar istisnasıyla kanıtlı üst seviye talep eden kendi ödeme talebine karar verebilir.
+ * Y-8: dosya kapsamı açıkken yalnız talebin dosyasını GÖREN onaycı sayılır. Yeterli onaycı var ama hiçbiri dosyayı görmüyorsa
+ * neden `NO_APPROVER_WITH_CASE_ACCESS`'tir (sayım kuralı ortak olduğundan mali bildirimde de yazılır).
  */
 export type Availability = {
   independentApproverCount: number | null; canDecide: boolean; canCancel: boolean; viaDelegation?: true;
@@ -37,6 +42,7 @@ export function isDirectOfficeApprover(user: Candidate | null, tenantId: string)
  * Yalnız bekleyen talepler için bilgi amaçlı projeksiyon. Kişi anahtarları dışarı çıkmaz.
  * Yetki kararı transaction içinde kendi politikasıyla doğrulanır. Öz-onay istisnası
  * bağımsız ikinci bir kişi üretmez. FD kararları kendi ekranında kalır.
+ * Y-8: aktör ne talep eden ne de dosyayı görebilen biriyse satır kapalı döner (sayılamadı, karar / geri çekme yok); sayım ve neden sızmaz.
  */
 export async function readApprovalAvailability(
   db: Prisma.TransactionClient, requests: Pending[], actorId: string, scope?: CaseViewScopeService,
@@ -55,11 +61,18 @@ export async function readApprovalAvailability(
 
   const grants = requests.some(isDelegable) ? await currentDelegations(db, tenantId) : [];
   const byRequest = await applicableDelegations(db, requests, grants, scope, people);
+  const scoped = isCaseViewScopeEnabled();
+  const access = scoped && scope ? await readApprovalCaseAccess(db, tenantId, requests, scope) : undefined;
   for (const req of requests) {
+    if (access && req.requesterUserId !== actorId && !(await access.isCaseVisible(actorId, req.id))) {
+      output.set(req.id, { independentApproverCount: null, canDecide: false, canCancel: false });
+      continue;
+    }
     const expense = req.actionCode === 'EXPENSE_REQUEST_SEND';
     const creatorId = creators.get(req.targetRef);
     const generic = !isDomainOwnedApprovalActionCode(req.actionCode);
     const eligible = new Set<number>();
+    let withoutCaseAccess = false; // yeterli ama talebin dosyasını göremeyen onaycı var
     let canDecide = false;
     let viaDelegation = false;
     const delegates = new Set(byRequest.get(req.id)?.map(row => row.delegateUserId));
@@ -77,20 +90,40 @@ export async function readApprovalAvailability(
           : req.actionCode === ActionCode.CLIENT_FINANCIAL_DISCLOSURE_APPROVE ? isDisclosureApproverEligible(user, tenantId)
           : isDirectOfficeApprover(user, tenantId);
         if (!authorized && !delegates.has(user.id)) continue;
+        if (scoped && !(await access?.isCaseVisible(user.id, req.id))) {
+          withoutCaseAccess = true;
+          continue;
+        }
         if (user.id === actorId && !authorized) viaDelegation = true;
         eligible.add(user.person);
         if (generic && user.id === actorId) canDecide = true;
       }
     }
+    const noAccess = !!access && eligible.size === 0 && withoutCaseAccess
+      && !(req.actionCode === ActionCode.CLIENT_PAYOUT_POST && await canDecideOwnPayout(db, req, access));
     const blockedReason = uncountable
+      ?? (noAccess ? 'NO_APPROVER_WITH_CASE_ACCESS' as const : undefined)
       ?? (eligible.size === 0 && req.actionCode !== ActionCode.CLIENT_PAYOUT_POST ? 'NO_INDEPENDENT_APPROVER' as const : undefined);
     output.set(req.id, {
-      independentApproverCount: uncountable ? null : eligible.size,
+      independentApproverCount: uncountable || (scoped && !access) ? null : eligible.size,
       canDecide,
       ...(viaDelegation ? { viaDelegation: true as const } : {}),
       canCancel: generic && actorId === req.requesterUserId,
-      ...(generic && blockedReason ? { blockedReason } : {}),
+      ...(blockedReason && (generic || noAccess) && (access || !scoped) ? { blockedReason } : {}),
     });
   }
   return output;
+}
+
+/** Ödeme talebinde kanıtlı üst seviye talep eden, dosyayı da görüyorsa kendi talebine karar verebilir (DBIND §5): talep kapalı değildir. */
+async function canDecideOwnPayout(db: Prisma.TransactionClient, req: Pending, access: ApprovalCaseAccess): Promise<boolean> {
+  if (!(await access.isCaseVisible(req.requesterUserId, req.id))) return false;
+  const requester = await db.user.findUnique({
+    where: { id: req.requesterUserId },
+    select: {
+      role: true, isActive: true, tenantId: true, staffMember: { select: { id: true } },
+      lawyer: { select: { tenantId: true, isActive: true, lawyerRank: true, canApproveOfficeActions: true } },
+    },
+  });
+  return !isOfficeWriteDeniedForRole(requester?.role) && isPayoutApprover(requester, req.tenantId);
 }
