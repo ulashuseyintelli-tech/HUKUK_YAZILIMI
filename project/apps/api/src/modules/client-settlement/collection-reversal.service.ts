@@ -10,6 +10,8 @@ import {
 } from '../accounting-journal';
 import type { ActionHandlerContext } from '../icrabot/v28-engine/action-handler.service';
 import { clientOffsetLockKey } from './expense-remaining-lock';
+import { ClientSettlementReadService } from './client-settlement-read.service';
+import { syncExpenseTasksWithRemaining } from '../expense-request/expense-task-link';
 
 interface ExpenseApplicationJournalRow {
   id: string;
@@ -660,6 +662,8 @@ export class CollectionReversalService {
       select: { reversesApplicationId: true },
     });
     const reversed = new Set(existing.map((r) => r.reversesApplicationId));
+    // FINAL R03 K-EK-05: bu çağrının talep başına yeniden açtığı iade tutarı.
+    const reopened = new Map<string, Prisma.Decimal>();
     let count = 0;
     for (const a of applies) {
       if (reversed.has(a.id)) continue; // idempotent: bu APPLY zaten reverse edilmiÅŸ
@@ -710,7 +714,22 @@ export class CollectionReversalService {
         clientId: expenseRequest.clientId,
         application: reversalApplication,
       });
+      reopened.set(a.expenseRequestId, new Prisma.Decimal(a.amount).plus(reopened.get(a.expenseRequestId) ?? 0));
       count++;
+    }
+    // FINAL R03 K-EK-05: ters kayıt bitmiş kalanı yeniden açtıysa sistemin kapattığı görevler yeniden açılır (ortak kilit altında,
+    // talep kimliği sırasıyla).
+    const read = new ClientSettlementReadService(this.prisma);
+    for (const [expenseRequestId, amount] of [...reopened].sort(([x], [y]) => (x < y ? -1 : 1))) {
+      const request = await tx.expenseRequest.findFirst({
+        where: { id: expenseRequestId, tenantId: disp.tenantId, caseId: disp.caseId },
+        select: { totalAmount: true, paidTotal: true },
+      });
+      if (!request) throw new ConflictException(`Expense application reversal target request missing: ${expenseRequestId}`);
+      const remainingAfter = await read.computeExpenseRemaining(tx, disp.tenantId, expenseRequestId, request.totalAmount, request.paidTotal);
+      await syncExpenseTasksWithRemaining(tx, disp.tenantId, {
+        expenseRequestId, remainingBefore: remainingAfter.minus(amount), remainingAfter, producer: 'EXPENSE_REIMBURSEMENT_REVERSAL',
+      });
     }
     return count;
   }

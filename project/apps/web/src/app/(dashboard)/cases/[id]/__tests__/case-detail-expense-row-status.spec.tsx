@@ -129,6 +129,22 @@ describe('Finans satırı — sunucunun verdiği vade / kalan / son gönderim / 
     expect(r.getByTestId('expense-row-last-send').getAttribute('data-send-result')).toBe('NOT_SENT');
   });
 
+  it('FINAL R03 B02-EK-1: dağıtıma ayrılan tutar kalanın yanında yazılır; kalan ayrılanın altına inince takılan dağıtım uyarısı çıkar', async () => {
+    mocked.getExpenseThreeViewForCase.mockResolvedValue([
+      item('exp-ayrilan', 'SENT', { reservedForDistribution: '300.00', distributionBlocked: false }),
+      item('exp-takilan', 'PARTIAL', { paidAmount: 800, remaining: '200.00', remainingAmount: 200, reservedForDistribution: '300.00', distributionBlocked: true }),
+      item('exp-yok', 'SENT', { reservedForDistribution: '0.00', distributionBlocked: false }),
+    ]);
+    renderPage(); await openFinanceTab();
+    const [held, stuck, none] = [await row('exp-ayrilan'), await row('exp-takilan'), await row('exp-yok')];
+    expect(norm(held.getByTestId('expense-row-reserved').textContent)).toBe('Dağıtıma ayrılan: 300 ₺');
+    expect(held.queryByTestId('expense-row-distribution-blocked')).toBeNull();
+    expect(norm(stuck.getByTestId('expense-row-remaining').textContent)).toBe('Kalan: 200 ₺');
+    expect(norm(stuck.getByTestId('expense-row-reserved').textContent)).toBe('Dağıtıma ayrılan: 300 ₺');
+    expect(stuck.getByTestId('expense-row-distribution-blocked').textContent).toMatch(/^Ayrılan tutar kalandan fazla: kalanı aşan dağıtım kesinleştirilemez\./);
+    expect(none.queryByTestId('expense-row-reserved')).toBeNull();
+  });
+
   it('USD talep: satır ve kart toplamı USD ile yazılır', async () => {
     mocked.getExpenseThreeViewForCase.mockResolvedValue([item('exp-usd', 'PARTIAL', { currency: 'USD', totalAmount: 250, paidAmount: 100, remaining: '150.00', remainingAmount: 150 })]);
     renderPage(); await openFinanceTab();

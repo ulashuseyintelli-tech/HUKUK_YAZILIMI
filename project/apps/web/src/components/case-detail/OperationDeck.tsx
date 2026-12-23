@@ -183,6 +183,8 @@ interface FinanceItem {
   // F07 R03 PR-5 (yalnız MASRAF_TALEP; sunucunun okuma anında verdiği alanlar — bkz. components/expense/ExpenseRequestRow.tsx)
   remaining?: string;
   remainingNeedsReview?: boolean;
+  reservedForDistribution?: string;
+  distributionBlocked?: boolean;
   dueDate?: string | null;
   pastDue?: boolean;
   hasSendEvidence?: boolean;

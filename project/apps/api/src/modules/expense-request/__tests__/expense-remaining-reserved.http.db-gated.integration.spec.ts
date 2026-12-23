@@ -174,8 +174,7 @@ dbDescribe('FINAL R03 B02-EK-1 — kalan ile dağıtıma ayrılan her yerde ayn�
       expect(await remainingFootprint(db, w)).toEqual(before);
     });
 
-    // Mahsup uygunluğu client-settlement modülünün yanıtıdır; alan oraya eklenince olağan teste çevrilir.
-    it.failing('mahsup uygunluğu ayrılan tutarı da verir', async () => {
+    it('mahsup uygunluğu ayrılan tutarı da verir', async () => {
       await seedApprovedReimbursement(db, w, 300);
       expect(await offsetRow()).toMatchObject({ unpaidAmount: '1000', reservedForDistribution: '300.00' });
     });

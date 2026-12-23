@@ -9,6 +9,7 @@ import { formatMoneyString } from '@/lib/api/client-accounting';
 import {
   clientOffsetApi,
   friendlyOffsetError,
+  type EligibleExpenseRequest,
   type OffsetPreview,
   type CreateOffsetInput,
   type ClientOffsetRecord,
@@ -30,6 +31,11 @@ interface OffsetDrawerProps {
    * preview null'lanır → D4 zorunlu önizleme korunur. amount = backend decimal-string'inin birebir kopyası.
    */
   initialSelection?: { payableCaseClientId?: string; expenseRequestId?: string; amount?: string };
+}
+
+/** FINAL R03 B02-EK-1: kalanın yanındaki ikinci sayı; ayrılan yoksa (ya da alan yoksa) boştur. */
+function reservedText(expense: EligibleExpenseRequest): string {
+  return Number(expense.reservedForDistribution) > 0 ? `, dağıtıma ayrılan ${formatMoneyString(expense.reservedForDistribution!, expense.currency)}` : '';
 }
 
 function genIdempotencyKey(): string {
@@ -277,11 +283,16 @@ export function OffsetDrawer({ clientId, currency, isOpen, onClose, onApplied, i
                     <option value="">— Seçin —</option>
                     {expenses.map((x) => (
                       <option key={x.expenseRequestId} value={x.expenseRequestId}>
-                        {x.caseNumber || x.expenseCaseId} · {formatMoneyString(x.unpaidAmount, x.currency)} ({x.requestStatus})
+                        {x.caseNumber || x.expenseCaseId} · {formatMoneyString(x.unpaidAmount, x.currency)}{reservedText(x)} ({x.requestStatus})
                       </option>
                     ))}
                   </select>
                   {expenses.length === 0 && <p className="mt-1 text-[11px] text-gray-400">Mahsup edilebilecek ödenmemiş masraf yok.</p>}
+                  {selectedExpense && reservedText(selectedExpense) && (
+                    <p data-testid="offset-expense-reserved" className="mt-1 text-[11px] text-amber-700">
+                      Dağıtıma ayrılan: {formatMoneyString(selectedExpense.reservedForDistribution!, selectedExpense.currency)}. Mahsup engellenmez; kalanı bu tutarın altına düşüren mahsuptan sonra dağıtım kesinleştirilemez.
+                    </p>
+                  )}
                   {blockedExpenses.length > 0 && <BlockedExpensesNote rows={blockedExpenses} />}
                 </div>
 

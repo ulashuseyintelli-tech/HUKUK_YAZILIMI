@@ -22,6 +22,8 @@ export interface EligibleExpenseRequest {
   clientId: string;
   currency: string;
   unpaidAmount: string; // Decimal-string
+  /** Kesinleşmemiş dağıtımlara ayrılan tutar (Decimal-string; eski yanıtta yok). Mahsubu sınırlamaz (FINAL R03 B02-EK-1). */
+  reservedForDistribution?: string;
   caseNumber: string;
   requestStatus: string;
 }

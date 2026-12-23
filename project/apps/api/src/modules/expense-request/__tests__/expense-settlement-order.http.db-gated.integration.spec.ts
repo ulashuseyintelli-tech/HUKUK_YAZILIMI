@@ -9,6 +9,7 @@ import { AuditService } from '../../audit/audit.service';
 import { CaseBalanceService } from '../../case-balance/case-balance.service';
 import { ClientOffsetService } from '../../client-settlement/client-offset.service';
 import { ClientSettlementReadService } from '../../client-settlement/client-settlement-read.service';
+import { CollectionReversalService } from '../../client-settlement/collection-reversal.service';
 import { DispositionPostingService } from '../../client-settlement/disposition-posting.service';
 import { seedDefaultMessageTemplates } from '../../message-template/message-template-defaults';
 import { MessageTemplateService } from '../../message-template/message-template.service';
@@ -42,9 +43,8 @@ const dbDescribe = url ? describe : describe.skip;
  * Kimlik doğrulama test kimliğiyle, CPE kararı "izinli" ikamesiyle değiştirilir; ödeme bildirimi dağıtıcısı ikamedir (e-posta
  * çıkmaz), e-posta metni gerçek varsayılan şablon + gerçek şablon doldurucuyla kurulur. Bütün kayıtlar sentetiktir.
  *
- * Son işlemi mahsup ya da iade olan örneklerde görevi kapatan / açan çağrı client-settlement modülünün kendi işlemindedir. O
- * çağrı (`syncExpenseTasksWithRemaining`) bağlanana kadar bu örnekler `it.failing` ile kayıtlıdır: bağlanınca kırılır ve olağan
- * teste çevrilir. Çağrının kendisi aşağıda, gerçek mahsubun hemen ardından ayrı bir işlemde ölçülür.
+ * Son işlemi mahsup, iade ya da onların ters kaydı olan örneklerde görevi kapatan / açan çağrı client-settlement modülünün kendi
+ * işlemindedir (`syncExpenseTasksWithRemaining`); iadenin ters kaydı gerçek `CollectionReversalService` (tahsilat iptali) ile yazılır.
  */
 dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı bilgiyi verir ve görevi kapatır (HTTP + PostgreSQL)', () => {
   jest.setTimeout(180_000);
@@ -246,9 +246,8 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
       }
     };
     it.each(endingWith('ödeme'))('%s → %s → %s: talebe bağlı üç görev de sistemce kapanır', async (...order) => closes(order, 'EXPENSE_PAYMENT'));
-    // Kanca client-settlement işlemine bağlanınca olağan teste çevrilir (bkz. dosya başı).
-    it.failing.each(endingWith('mahsup'))('%s → %s → %s: talebe bağlı üç görev de sistemce kapanır', async (...order) => closes(order, 'EXPENSE_OFFSET'));
-    it.failing.each(endingWith('iade'))('%s → %s → %s: talebe bağlı üç görev de sistemce kapanır', async (...order) => closes(order, 'EXPENSE_REIMBURSEMENT'));
+    it.each(endingWith('mahsup'))('%s → %s → %s: talebe bağlı üç görev de sistemce kapanır', async (...order) => closes(order, 'EXPENSE_OFFSET'));
+    it.each(endingWith('iade'))('%s → %s → %s: talebe bağlı üç görev de sistemce kapanır', async (...order) => closes(order, 'EXPENSE_REIMBURSEMENT'));
 
     it('kapanış kullanıcının tamamladığı, iptal ettiği ve Kontrolde bekleyen göreve dokunmaz', async () => {
       await run('mahsup');
@@ -409,8 +408,7 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
       expect(await states([bound])).toEqual([OPEN]);
     });
 
-    // Kanca client-settlement işlemine bağlanınca olağan teste çevrilir (bkz. dosya başı).
-    it.failing('ödemeyle kapanan talepte mahsup ters çevrilince görev yeniden açılır', async () => {
+    it('ödemeyle kapanan talepte mahsup ters çevrilince görev yeniden açılır', async () => {
       const ids = await seedBoundTasks();
       const offsetId = await applyOffset(500);
       expect((await pay(500)).status).toBe(201);
@@ -418,6 +416,25 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
       await reverseOffset(offsetId);
       expect((await view()).finance.remaining).toBe('500.00');
       expect(await states(ids)).toEqual([OPEN, OPEN, OPEN]);
+      for (const id of ids) expect(await events(id)).toEqual(REOPENED_EVENTS('EXPENSE_PAYMENT', 'EXPENSE_OFFSET_REVERSAL'));
+    });
+
+    it('iadeyle kapanan talepte tahsilat iptal edilince iade geri alınır ve görev yeniden açılır; iptalin ikinci teslimi yeni olay üretmez', async () => {
+      const ids = await seedBoundTasks();
+      await run('ödeme');
+      await applyOffset(300);
+      const dispositionId = await seedApprovedReimbursement(db, w, 200);
+      await posting.post(w.tenantId, dispositionId, { userId: w.adminId });
+      expect(await states(ids)).toEqual([CLOSED, CLOSED, CLOSED]);
+      const { collectionId } = await db.collectionDisposition.findUniqueOrThrow({ where: { id: dispositionId } });
+      const deliver = (actionId: string) => new CollectionReversalService(db).reverseFromPaymentReversed(
+        { collectionId }, w.caseId, { actionId, tenantId: w.tenantId, actionType: 'EVENT_PUBLISHED:PAYMENT_REVERSED' } as never);
+      await deliver('synthetic-reversal-1');
+      expect((await view()).finance.remaining).toBe('200.00');
+      expect(await states(ids)).toEqual([OPEN, OPEN, OPEN]);
+      await deliver('synthetic-reversal-2');
+      expect((await remainingFootprint(db, w)).applications.sort()).toEqual(['APPLY:200.00', 'REVERSAL:200.00']);
+      for (const id of ids) expect(await events(id)).toEqual(REOPENED_EVENTS('EXPENSE_REIMBURSEMENT', 'EXPENSE_REIMBURSEMENT_REVERSAL'));
     });
   });
 
@@ -429,10 +446,8 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
     it('mahsup kalanı bitirince kapatır, mahsup ters kaydı kalanı açınca yeniden açar', async () => {
       const ids = await seedBoundTasks();
       const offsetId = await applyOffset(1000);
-      await sync(1000, 0, 'EXPENSE_OFFSET');
       expect(await states(ids)).toEqual([CLOSED, CLOSED, CLOSED]);
       await reverseOffset(offsetId);
-      await sync(0, 1000, 'EXPENSE_OFFSET_REVERSAL');
       expect(await states(ids)).toEqual([OPEN, OPEN, OPEN]);
       expect((await events(ids[0])).map((e) => [e.type, e.producer])).toEqual([['STATUS_CHANGED', 'EXPENSE_OFFSET'], ['REOPENED', 'EXPENSE_OFFSET_REVERSAL']]);
     });

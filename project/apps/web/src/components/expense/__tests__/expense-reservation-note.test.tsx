@@ -2,7 +2,6 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api';
 import { apiClient } from '@/lib/api/client';
-import { readExpensePaymentHistory, type ExpensePaymentHistory } from '@/lib/api/expense-payment';
 import { ExpensePaymentAction } from '../ExpensePaymentAction';
 import { ExpenseRequestRow, type ExpenseRequestRowItem } from '../ExpenseRequestRow';
 import { ReimbursableExpenseSelect, type ReimbursableExpenseCandidate } from '../ReimbursableExpenseSelect';
@@ -15,13 +14,13 @@ import { expenseReservationNote } from '../expense-reservation-note';
  * dağıtımın takıldığı hiçbir yerde görünmüyordu.
  * Şimdi: iki sayı yan yana yazılır; ödeme serbest kalır; ayrılan kalanı aşınca neden ve ne yapılacağı söylenir.
  *
- * Katman: bileşen (vitest + jsdom). `api`, `apiClient` ve ödeme geçmişi okuması sentetik ikamedir; gerçek ağ / veritabanı yoktur.
+ * Katman: bileşen (vitest + jsdom). `api` ve `apiClient` sentetik ikamedir; gerçek ağ / veritabanı yoktur.
+ * Ödeme ekranında sunucunun üç görünüm yanıtı gerçek okuyucudan (`readExpensePaymentHistory`) geçer.
  */
 const identity = vi.hoisted(() => ({ user: { id: 'actor', tenantId: 'tenant', role: 'ADMIN' }, tenant: { id: 'tenant' } }));
 vi.mock('@/lib/auth-context', () => ({ useAuth: () => identity }));
 vi.mock('@/lib/api', () => ({ api: { getExpenseRequest: vi.fn(), getExpenseThreeView: vi.fn(), recordExpensePayment: vi.fn() } }));
 vi.mock('@/lib/api/client', () => ({ apiClient: { get: vi.fn() } }));
-vi.mock('@/lib/api/expense-payment', async (original) => ({ ...(await original<typeof import('@/lib/api/expense-payment')>()), readExpensePaymentHistory: vi.fn() }));
 vi.mock('@/lib/idempotency-key', () => ({ createIdempotencyKey: vi.fn(() => 'synthetic-key-new') }));
 
 const norm = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
@@ -90,9 +89,10 @@ describe('dosya ekranı satırı', () => {
 describe('ödeme ekranı', () => {
   const serve = (extra: Record<string, unknown>) => {
     vi.mocked(api.getExpenseRequest).mockResolvedValue({ id: 'expense', caseId: 'case-a', currency: 'TRY' } as never);
-    vi.mocked(readExpensePaymentHistory).mockResolvedValue({
-      totalAmount: 1000, paidAmount: 0, remainingAmount: 1000, commonRemaining: 1000, remainingNeedsReview: false, payments: [], listExceedsPaid: false, ...extra,
-    } as ExpensePaymentHistory);
+    vi.mocked(api.getExpenseThreeView).mockResolvedValue({
+      task: {}, clientRequest: {},
+      finance: { id: 'expense', currency: 'TRY', totalAmount: 1000, paidAmount: 0, remainingAmount: 1000, remaining: '1000.00', remainingNeedsReview: false, payments: [], ...extra },
+    } as never);
   };
   const open = async () => { fireEvent.click(screen.getByRole('button', { name: 'Ödeme kaydet' })); await screen.findByLabelText('Masraf ödeme tutarı'); };
   const text = (id: string) => { const node = screen.queryByTestId(id); return node && norm(node.textContent); };
@@ -116,7 +116,7 @@ describe('ödeme ekranı', () => {
   });
 
   it('dağıtım takılmışsa neden ve ne yapılacağı yazılır', async () => {
-    serve({ paidAmount: 800, remainingAmount: 200, commonRemaining: 200, reservedForDistribution: '300.00', distributionBlocked: true });
+    serve({ paidAmount: 800, remainingAmount: 200, remaining: '200.00', reservedForDistribution: '300.00', distributionBlocked: true });
     render(<ExpensePaymentAction expenseId="expense" caseId="case-a" status="PARTIAL" />);
     await open();
     expect([text('expense-payment-reserved'), text('expense-payment-distribution-blocked')]).toEqual(['Dağıtıma ayrılan: 300,00 TRY.', EXCEEDS]);

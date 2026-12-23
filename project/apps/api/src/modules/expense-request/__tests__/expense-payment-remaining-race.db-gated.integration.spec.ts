@@ -363,6 +363,20 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
       expect([(await footprint()).applications, (await footprint()).paidTotal, await remaining()]).toEqual([['APPLY:400.00'], '0.00', '600.00']);
     });
 
+    it('mahsup kalanı bitirip görevi kapatırken ters kayıt bekler; sonra kalan yeniden açıldığı için görevi açar', async () => {
+      const paymentId = await paidWorld(600);
+      const task = await observer.task.create({ data: {
+        tenantId: w.tenantId, caseId: w.caseId, title: 'Sentetik görev', status: 'PENDING', createdById: w.adminId, dedupeKey: `EXPENSE_SENT_FOLLOWUP:${w.expenseRequestId}`,
+      } as never });
+      const state = holdAfter(offsets, 'computeAvailability');
+      const [applied, reversed] = await race(state, offset(400, 'kek05-task'), () => settle(ENTRIES[0][1](expenseService(a), paymentId)));
+      expect([status(applied), status(reversed), await remaining()]).toEqual(['OK', 'OK', '600.00']);
+      expect((await footprint()).tasks).toEqual(['PENDING:']);
+      const history = await observer.taskHistoryEvent.findMany({ where: { tenantId: w.tenantId, taskId: task.id }, orderBy: { createdAt: 'asc' } });
+      expect(history.map((row) => [row.eventType, (row.details as { producer?: string }).producer]))
+        .toEqual([['STATUS_CHANGED', 'EXPENSE_OFFSET'], ['REOPENED', 'EXPENSE_PAYMENT_REVERSAL']]);
+    });
+
     it('önce ters kayıt (kilit altında), sonra mahsup: mahsup bekler ve ters kayıtla açılan kalana göre kabul edilir', async () => {
       const paymentId = await paidWorld(600);
       const reversing = expenseService(a);

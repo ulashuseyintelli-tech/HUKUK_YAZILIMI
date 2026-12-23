@@ -40,7 +40,10 @@ dbDescribe('M3b/Y3 scoped reads and stage-independent payment (real HTTP/disposa
     db = new PrismaService({ datasources: { db: { url } } }); await db.$connect();
     const writer = new AccountingJournalWriterService(db);
     balances = new CaseBalanceService(db, writer);
-    payments = new ExpenseRequestService(db, balances, {} as any, {} as any, { dispatch } as any, {} as any, writer);
+    // K-EK-01: yazma kapısı dosya kapsamını da arar → servis dosya kapsamı servisini alır (son parametre).
+    const caseViewScope = new CaseViewScopeService(db, resolver as any);
+    payments = new ExpenseRequestService(db, balances, {} as any, {} as any, { dispatch } as any, {} as any, writer,
+      undefined, undefined, undefined, undefined, undefined, caseViewScope);
     const facts: any = { getFacts: async (id: string) => {
       const row = await db.case.findUniqueOrThrow({ where: { id } });
       return new Map([['case.is_closed', row.caseStatus === 'HITAM'], ['case.is_archived', row.isArchived]]);
@@ -57,7 +60,7 @@ dbDescribe('M3b/Y3 scoped reads and stage-independent payment (real HTTP/disposa
     const module = await Test.createTestingModule({ controllers: [CaseBalanceController, ExpenseRequestController], providers: [
       CpeRequiredGuard, CaseViewScopeGuard, { provide: PrismaService, useValue: db }, { provide: CaseBalanceService, useValue: balances },
       { provide: CasePolicyEngine, useValue: engine }, { provide: ExpenseRequestService, useValue: payments },
-      { provide: CaseViewScopeService, useValue: new CaseViewScopeService(db, resolver as any) },
+      { provide: CaseViewScopeService, useValue: caseViewScope },
       ...[ExpenseGateService, ExpenseViewService, ExpenseCalculatorService, ExpenseNotificationService].map(provide => ({ provide, useValue: {} })),
     ] }).overrideGuard(AuthGuard('jwt')).useValue(new Identity()).compile();
     app = module.createNestApplication(); await app.listen(0, '127.0.0.1');
@@ -144,7 +147,8 @@ dbDescribe('M3b/Y3 scoped reads and stage-independent payment (real HTTP/disposa
       await db.expenseRequest.update({ where: { id: requestId }, data: { status: mode === 'CANCELLED' ? 'CANCELLED' : 'PENDING' } });
       await db.case.update({ where: { id: caseId }, data: { caseStatus: mode === 'CLOSED' ? 'HITAM' : 'DERDEST', isArchived: mode === 'ARCHIVED' } });
       await db.caseBalance.upsert({ where: { caseId }, create: { tenantId, caseId, balance: 0, currency: mode === 'CURRENCY' ? 'USD' : 'TRY' }, update: { currency: mode === 'CURRENCY' ? 'USD' : 'TRY' } });
-      if (mode === 'NO_ACCOUNT') await db.caseBalance.delete({ where: { caseId } });
+      // FINAL R03 K-EK-02: tek alacaklılı dosyada ilk ödeme avans hesabını açar; hesapsız ret yalnız alacaklı bağı yokken sürer.
+      if (mode === 'NO_ACCOUNT') { await db.caseBalance.delete({ where: { caseId } }); await db.caseClient.deleteMany({ where: { caseId } }); }
       const before = await snapshot(); expect((await post(route)).status).toBe(['VIEWER','CLOSED','ARCHIVED'].includes(mode) ? 403 : 409);
       expect(await snapshot()).toEqual(before);
     }
