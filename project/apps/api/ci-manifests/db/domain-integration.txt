@@ -289,6 +289,7 @@ src/modules/client-settlement/__tests__/client-offset-expense-view-scope.http.db
 #     denetimi, devir, includeRequests, alacakli / buro kapsami, mahsup araligi, aylik atlama, kapsam siniflari, avans / masraf suzgeci,
 #     web hucre / serit / rozet). Fikstur: apps/api/test/client-currency-fixture.ts (dogrudan Prisma; yalniz kendi buro kayitlarini siler).
 src/modules/client-statement/__tests__/client-statement-currency.http.db-gated.integration.spec.ts
+src/modules/client-statement/__tests__/client-statement-case-write-scope.http.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/client-accounting-currency-scope.http.db-gated.integration.spec.ts
 #
 #   F07 R03 PR-8 — IPTAL TALEP DOSYA EKSTRESINDE + E-POSTASIZ AYLIK EKSTRE IZI (gercek HTTP + disposable PostgreSQL; sentetik veri):
