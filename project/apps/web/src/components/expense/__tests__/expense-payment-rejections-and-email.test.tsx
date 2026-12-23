@@ -73,6 +73,19 @@ describe('Ödeme ekranı — 409 nedenleri', () => {
   });
 });
 
+describe('Ödeme ekranı — avans hesabı (FINAL R03 K-EK-02)', () => {
+  it.each(['TRY', 'USD'])('%s: hesabın ilk ödemeyle bu para biriminde açılacağını ve şartını söyler; var olan hesabı ön koşul göstermez', async (currency) => {
+    source(currency);
+    render(<ExpensePaymentAction expenseId="expense" caseId="case-a" status="SENT" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Ödeme kaydet' }));
+    const note = (await screen.findByText(new RegExp(`Talep para birimi: ${currency}`))).textContent;
+    expect(note).toMatch(/avans hesabı yoksa ilk ödemeyle bu para biriminde açılır/);
+    expect(note).toMatch(/tek alacaklı/);
+    expect(note).toMatch(/para birimi farklıysa ödeme kaydedilmez/);
+    expect(note).not.toMatch(/hesabı gerekir/);
+  });
+});
+
 describe('Ödeme ekranı — e-posta sonucu ödeme kaydından ayrıdır', () => {
   it('TRY dışı ödemede e-postanın atlandığı görünür; ödeme kaydı yine tamamlanmıştır', async () => {
     source('USD');

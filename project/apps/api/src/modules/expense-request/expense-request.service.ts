@@ -1775,6 +1775,40 @@ export class ExpenseRequestService {
     return validated.draft;
   }
   /**
+   * FINAL R03 K-EK-02 (= F07 K9) — dosyanın avans hesabı yoksa ilk masraf ödemesi hesabı AYNI işlemde açar; ödeme geri alınırsa
+   * hesap da geri alınır. Hesap talebin para biriminde ve sıfır bakiyeyle açılır; bakiyeyi yalnız ardından gelen kredi yazar.
+   *
+   * Hesap DOSYAYA aittir (`CaseBalance.caseId` tekil). Bu yüzden yalnız dosyanın tek uygun alacaklısı varsa ve talebin müvekkili
+   * o alacaklıysa açılır. Alacaklı bağı yoksa ya da birden çok alacaklı varsa avansın kime ait olduğu belirsizdir: hesap açılmaz,
+   * kredi adımı bugünkü 409'u (EXPENSE_PAYMENT_ADVANCE_MISSING) verir ve hiçbir satır yazılmaz.
+   *
+   * Kilit: anahtar metni, avans hesabını açan diğer yazıcılarınkiyle (CaseBalanceService.resolveCurrencyBalance) BİREBİR aynı
+   * olmalıdır; aksi halde eşzamanlı ilk kayıtlar birbirini beklemez. Dosya satırı bu kilitten ÖNCE tutulur (KEY SHARE): masraf
+   * oluşturma da önce dosyayı, sonra bu kilidi alır (resolveExpenseTarget → kredi); ters sıra karşılıklı kilitlenme üretirdi.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseRequestService.recordPayment() → POST /expense-requests/:id/payment ve :id/receive
+   * </remarks>
+   */
+  private async openAdvanceAccountForFirstPayment(
+    tx: Prisma.TransactionClient, tenantId: string, request: { caseId: string; clientId: string; currency: string },
+  ): Promise<boolean> {
+    const { caseId, clientId, currency } = request;
+    if (await tx.caseBalance.findUnique({ where: { caseId }, select: { id: true } })) return false;
+    const { candidates } = await loadExpenseTargetStatus(tx, caseId, tenantId);
+    if (candidates.length !== 1 || candidates[0].clientId !== clientId) return false;
+    await tx.$queryRaw`SELECT id FROM "Case" WHERE id = ${caseId} AND "tenantId" = ${tenantId} FOR KEY SHARE`;
+    const lock = `advance-currency|${tenantId}|${caseId}`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lock}, 0))`;
+    // Kilit beklenirken hesap başka bir işlemde açılmış olabilir → ikinci hesap yazılmaz, var olan hesap kullanılır.
+    const opened = await tx.caseBalance.createMany({
+      data: [{ tenantId, caseId, currency, balance: 0, lowThreshold: 500 }], skipDuplicates: true,
+    });
+    return opened.count === 1;
+  }
+
+  /**
    * Ödeme kaydet ve durum güncelle
    */
   async recordPayment(tenantId: string, requestId: string, payment: PaymentInput, userId: string) {
@@ -1871,6 +1905,7 @@ export class ExpenseRequestService {
         reference: createdPayment.reference ?? command.reference,
         createdAt: createdPayment.createdAt ?? command.paymentDate,
       });
+      const advanceAccountOpened = await this.openAdvanceAccountForFirstPayment(tx, tenantId, request);
       await this.caseBalanceService.credit(tenantId, request.caseId, {
         amount: command.amount.toNumber(), currency: request.currency, source: `expense_payment:${createdPayment.id}`,
         sourceId: createdPayment.id, description: `Masraf ödemesi - ${command.reference || 'Manuel'}`,
@@ -1893,6 +1928,7 @@ export class ExpenseRequestService {
             amount: command.amount.toNumber(), method: command.method, reference: command.reference,
             newPaidTotal: newPaid.toNumber(), newStatus, paymentId: createdPayment.id,
             idempotencyKey: command.idempotencyKey, commandFingerprint: command.fingerprint,
+            ...(advanceAccountOpened ? { advanceAccountOpened } : {}),
           },
         },
       });

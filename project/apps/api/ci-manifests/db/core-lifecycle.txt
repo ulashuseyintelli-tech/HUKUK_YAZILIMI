@@ -371,6 +371,8 @@ src/modules/expense-request/expense-payment-atomic.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-unpaid-cancellation.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-payment-remaining.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-payment-remaining-race.db-gated.integration.spec.ts
+# FINAL R03 K-EK-02 (F07 K9): avans hesabi olmayan dosyada ilk masraf odemesi hesabi ayni islemde acar (tek hesap, dogru bakiye, yarislar); alacakli bagi yoksa / birden cok alacakli varsa 409 surer - gercek HTTP + disposable PostgreSQL.
+src/modules/expense-request/__tests__/expense-first-payment-advance-account.http.db-gated.integration.spec.ts
 # F07 R03 PR-2: OVERDUE masraf kapisi / dosya ozeti / vade kuyrugu; gecikme gorevi on kosullari, tek acik gorev (yaris), okuma kapsami.
 src/modules/expense-request/__tests__/expense-overdue-gate.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-overdue-task.http.db-gated.integration.spec.ts

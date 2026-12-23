@@ -25,7 +25,8 @@ const displayDate = (iso: string) => { const [y, m, d] = iso.slice(0, 10).split(
 const attemptStorage = (): Storage | null => { try { return typeof window === 'undefined' ? null : window.sessionStorage; } catch { return null; } };
 
 /**
- * Records an existing receipt; does not execute a bank transfer or create an advance account.
+ * Records an existing receipt; does not execute a bank transfer. Avans hesabını ekran açmaz: hesap yoksa sunucu ilk ödemeyle aynı
+ * işlemde açar (FINAL R03 K-EK-02; yalnız dosyada tek alacaklı varsa).
  *
  * F07 R03 PR-6: kalan ve önceki ödemeler gösterilir; başarılı kısmi kayıttan sonra yeniden okunur ve yeni ödeme başlatılabilir.
  * İşlem anahtarı POST'tan önce sekme kaydına yazılır (ham içerik yazılmaz); yanıt kaybında ya da yenilemede AYNI içerik aynı
@@ -181,7 +182,7 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
         : ' Bu deneme tarayıcı kaydına yazılamadı; işlem anahtarı yalnız bu sayfada duruyor. Sonuç doğrulanana kadar sayfayı yenilemeyin ve sekmeyi kapatmayın; önceki ödemeleri kontrol edin.'}
     </p>}
     {opened && currency && !closed && <div>
-      <p>Talep para birimi: {currency}. Mevcut ve aynı para biriminde avans hesabı gerekir.</p>
+      <p>Talep para birimi: {currency}. Dosyanın avans hesabı yoksa ilk ödemeyle bu para biriminde açılır (dosyada tek alacaklı varsa). Var olan hesabın para birimi farklıysa ödeme kaydedilmez.</p>
       {shownHistory?.value ? <>
         {shownHistory.value.commonRemaining !== undefined ? <p data-testid="expense-payment-remaining">
           Kalan: {money(shownHistory.value.commonRemaining)} · Toplam: {money(shownHistory.value.totalAmount)} · Ödenen: {money(shownHistory.value.paidAmount)}.
