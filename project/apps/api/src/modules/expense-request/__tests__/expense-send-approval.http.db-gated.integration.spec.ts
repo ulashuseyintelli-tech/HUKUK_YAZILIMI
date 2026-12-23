@@ -317,6 +317,29 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
     for (const legacy of ['send', 'finalize', 'remind']) expect([legacy, (await post('REQUESTER', `/expense-requests/${id}/${legacy}`, { channel: 'EMAIL' })).status]).toEqual([legacy, 404]);
     expect(attempts).toBe(before); expect((await db.expenseRequest.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING');
   });
+  it('FINAL-R01 B18: çağıransız eski koruma yöntemi (`assertRecordedSend`) kaldırıldı; canlı onay yöntemleri yerinde', () => {
+    // Yöntem yalnız kaldırılan eski "durum yazan" uçların korumasıydı; uçlar yok (yukarıdaki 404'ler), üretim çağıranı yok.
+    expect('assertRecordedSend' in ExpenseSendApprovalService.prototype).toBe(false);
+    expect((gate as unknown as Record<string, unknown>).assertRecordedSend).toBeUndefined();
+    // Karşı örnek: gönderim onayının canlı yöntemleri duruyor.
+    for (const live of ['prepare', 'begin', 'reconcile']) expect([live, typeof (gate as unknown as Record<string, unknown>)[live]]).toEqual([live, 'function']);
+  });
+  it('FINAL-R01 B18: genel güncelleme (PUT) ile durum SENT / REMINDED yazılamaz (409); reddedilen yazım iz bırakmaz', async () => {
+    // Durum sahteciliğine karşı kalan tek genel yazım yolu (PUT) reddetmeyi sürdürür; bu koruma kaldırılan yönteme bağlı değildir.
+    const put = (id: string, body: object) => request(app.getHttpServer()).put(`/expense-requests/${id}`).set('x-test-user-id', ids.REQUESTER).send(body);
+    const id = await makeExpense(), before = await state(id);
+    for (const status of ['SENT', 'REMINDED']) {
+      const res = await put(id, { status });
+      expect([status, res.status, res.body.code]).toEqual([status, 409, 'EXPENSE_REQUEST_LIFECYCLE_COMMAND_REQUIRED']);
+    }
+    // Reddedilen yazım hiçbir iz bırakmaz: talep, denetim, bildirim, onay ve gönderim sayacı aynı.
+    expect(await state(id)).toEqual(before);
+    expect(before.expense).toMatchObject({ status: 'PENDING', notificationId: null });
+    // Karşı örnek: durumu DEĞİŞTİRMEYEN (aynı değeri yineleyen) güncelleme reddedilmez.
+    const same = await put(id, { status: 'PENDING', notes: 'B18 sentetik not' });
+    expect(same.status).toBe(200);
+    expect((await db.expenseRequest.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING');
+  });
   it('opening automation threads its real initiating actor and returns approval-pending rather than sent', async () => {
     const id = await makeExpense(), before = attempts;
     jest.spyOn(expenses, 'createOpeningExpenseSet').mockResolvedValue({ id } as never);

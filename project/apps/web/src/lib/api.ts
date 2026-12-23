@@ -30,11 +30,6 @@ export interface ActualExpenseSummary {
   totals: Array<{ currency: string; amount: string; count: number }>;
 }
 
-export type ExpenseReceiptPaymentCommand = Omit<ExpensePaymentCommand, 'amount'> & {
-  paidAmount: number;
-  receiptDocId?: string;
-};
-
 function generateClientWorkspaceIdempotencyKey() {
   // WSMR-A4c: Math.random fallback KALDIRILDI — bu anahtar backend dedupe
   // sozlesmesine (`Idempotency-Key`) gider; guvenli entropy yoksa ATAR.
@@ -2593,14 +2588,6 @@ class ApiClient {
   // Expense Request API
   // ============================================
 
-  async getExpenseRequests(params?: { caseId?: string; clientId?: string; status?: string }) {
-    const query = new URLSearchParams();
-    if (params?.caseId) query.set('caseId', params.caseId);
-    if (params?.clientId) query.set('clientId', params.clientId);
-    if (params?.status) query.set('status', params.status);
-    return this.request<any[]>(`/expense-requests?${query}`);
-  }
-
   async getExpenseRequest(id: string) {
     return this.request<any>(`/expense-requests/${id}`);
   }
@@ -2641,21 +2628,6 @@ class ApiClient {
     });
   }
 
-  async updateExpenseRequest(id: string, data: any) {
-    return this.request<any>(`/expense-requests/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
-  }
-
-  // The caller keeps the same key/date/payload for a retry; this helper never generates them.
-  async receiveExpenseRequest(id: string, payment: ExpenseReceiptPaymentCommand) {
-    return this.request<any>(`/expense-requests/${id}/receive`, {
-      method: 'POST',
-      body: JSON.stringify(payment),
-    });
-  }
-
   async cancelExpenseRequest(id: string, reason: string) {
     return this.request<any>(`/expense-requests/${id}/cancel`, {
       method: 'POST',
@@ -2691,31 +2663,9 @@ class ApiClient {
     return value;
   }
 
-  async getExpenseRequestStats(caseId?: string) {
-    const query = caseId ? `?caseId=${caseId}` : '';
-    return this.request<{ pending: number; sent: number; received: number; totalReceived: number }>(`/expense-requests/stats${query}`);
-  }
-
-  async markExpenseRequestAsReceived(id: string, payment: ExpenseReceiptPaymentCommand) {
-    return this.request<any>(`/expense-requests/${id}/receive`, {
-      method: 'POST',
-      body: JSON.stringify(payment),
-    });
-  }
-
   // ============================================
   // NEW Expense Request API Methods
   // ============================================
-
-  /**
-   * Otomatik açılış masraf seti oluştur
-   */
-  async createOpeningExpenses(caseId: string, clientId?: string) {
-    return this.request<any>(`/expense-requests/case/${caseId}/opening`, {
-      method: 'POST',
-      body: JSON.stringify({ clientId }),
-    });
-  }
 
   /**
    * Aşama bazlı masraf seti oluştur
@@ -2747,28 +2697,6 @@ class ApiClient {
   }
 
   /**
-   * Dosya masraf özeti
-   */
-  async getExpenseSummary(caseId: string) {
-    return this.request<{
-      totalRequested: number;
-      totalPaid: number;
-      totalPending: number;
-      requestCount: number;
-      paidCount: number;
-      pendingCount: number;
-      blockingUnpaid: number;
-    }>(`/expense-requests/case/${caseId}/summary`);
-  }
-
-  /**
-   * Dosya masrafları detaylı
-   */
-  async getExpenseDetails(caseId: string) {
-    return this.request<any[]>(`/expense-requests/case/${caseId}/details`);
-  }
-
-  /**
    * Gate durumu kontrol et
    */
   async checkExpenseGate(caseId: string) {
@@ -2788,13 +2716,6 @@ class ApiClient {
   }
 
   /**
-   * Gate özeti
-   */
-  async getGateSummary(caseId: string) {
-    return this.request<any>(`/expense-requests/case/${caseId}/gate-summary`);
-  }
-
-  /**
    * E-posta gönder
    */
   async sendExpenseEmail(id: string) {
@@ -2810,13 +2731,6 @@ class ApiClient {
     return this.request<any>(`/expense-requests/${id}/send-reminder`, {
       method: 'POST',
     });
-  }
-
-  /**
-   * Vadesi yaklaşan masraf taleplerini getir
-   */
-  async getDueExpenseReminders(days: number = 2) {
-    return this.request<any[]>(`/expense-requests/due-reminders?days=${days}`);
   }
 
   /**
@@ -2848,41 +2762,6 @@ class ApiClient {
       finance: any;
       clientRequest: any;
     }>>(`/expense-requests/case/${caseId}/three-view`);
-  }
-
-  /**
-   * Yapılacaklar paneli için bekleyen masraf task'ları
-   */
-  async getPendingExpenseTasks() {
-    return this.request<any[]>(`/expense-requests/pending-tasks`);
-  }
-
-  /**
-   * Finans paneli için dosya masrafları
-   */
-  async getExpenseFinanceItems(caseId: string) {
-    return this.request<any[]>(`/expense-requests/case/${caseId}/finance-items`);
-  }
-
-  /**
-   * Müvekkil Talepleri paneli için masraf talepleri
-   */
-  async getClientExpenseRequests(clientId: string) {
-    return this.request<any[]>(`/expense-requests/client/${clientId}/requests`);
-  }
-
-  /**
-   * Masraf hesaplama önizleme
-   */
-  async calculateExpensePreview(data: { principalAmount: number; caseType?: string; stageCode?: string }) {
-    return this.request<{
-      stageCode: string;
-      items: Array<{ itemCode: string; label: string; suggestedAmount: number }>;
-      total: number;
-    }>(`/expense-requests/calculate-preview`, {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
   }
 
   // ============================================
@@ -5845,14 +5724,10 @@ declare module './api' {
     sendBankTransfer(data: BankTransferRequest): Promise<BankTransferResponse>;
     getBankStats(): Promise<BankStats>;
     // Expense Request methods
-    getExpenseRequests(params?: { caseId?: string; clientId?: string; status?: ExpenseRequestStatus }): Promise<ExpenseRequest[]>;
     getExpenseRequest(id: string): Promise<ExpenseRequest>;
     getExpenseRequestsByCase(caseId: string): Promise<ExpenseRequest[]>;
     createExpenseRequest(data: { caseId: string; clientId?: string; items: ExpenseItem[]; dueDate?: string; notes?: string; paidByLawyer?: boolean; idempotencyKey: string }): Promise<ExpenseRequest>;
-    updateExpenseRequest(id: string, data: Partial<ExpenseRequest>): Promise<ExpenseRequest>;
-    receiveExpenseRequest(id: string, payment: ExpenseReceiptPaymentCommand): Promise<ExpenseRequest>;
     cancelExpenseRequest(id: string, reason: string): Promise<ExpenseRequest>;
-    getExpenseRequestStats(caseId?: string): Promise<{ pending: number; sent: number; received: number; totalReceived: number }>;
     
     // Message Template methods
     getMessageTemplates(params?: { category?: MessageTemplateCategory; channel?: MessageTemplateChannel; isActive?: boolean }): Promise<MessageTemplate[]>;

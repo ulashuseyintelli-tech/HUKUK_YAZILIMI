@@ -24,6 +24,7 @@ import { FeeEngineService } from '../../fee-engine/fee-engine.service';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { PdfModule } from '../../pdf/pdf.module';
 import { TemplateEngineModule } from '../template-engine.module';
+import { extractPdfText } from './pdf-text-extract';
 
 /**
  * Belge şablonu toplamı — para birimi bağlamı ve RESMÎ ÇIKTI RET KAPISI. GERÇEK HTTP + disposable PostgreSQL.
@@ -660,5 +661,115 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       expect({ name, status: foreign.status }).toEqual({ name, status: 404 });
       expect(JSON.stringify(jsonBody(foreign))).not.toMatch(/paraBirimi|EUR|USD|BELGE_TOPLAMI/);
     }
+  });
+
+  /**
+   * FINAL-R01 B15-6a — kayıtlı vergi dairesi (Client.taxOffice / Debtor.taxOffice) resmî çıktıya taşınır; PDF ile Word
+   * AYNI kaynağı okur. Kusur (main 3df1448fe): dosya kaydı eşlemesi vergi dairesini hiç taşımıyor, PDF doğrudan ilçeyi,
+   * Word "vergi dairesi, boşsa ilçe" basıyordu → kayıt dolu olsa bile iki çıktı da ilçeyi yazıyordu.
+   * Vergi dairesi BOŞKEN bugünkü yedek (ilçe) AYNEN kalır: `TAX_OFFICE_EMPTY_GOLDEN` bu değişiklikten ÖNCEKİ kodla
+   * üretildi (yedeğin kaldırılması B15-6b owner kararıdır; bu test onu bugünkü hâliyle sabitler). Veri sentetiktir.
+   */
+  describe('FINAL-R01 B15-6a — kayıtlı vergi dairesi resmî çıktıda (takip talebi PDF = Word)', () => {
+    const CLIENT_DISTRICT = 'Alacaklıilçe';
+    const DEBTOR_DISTRICT = 'Borçluilçe';
+    const TAX_OFFICE_EMPTY_GOLDEN = {
+      word: '098a24375015eb53bada5b7090276584af365313a9fce8570a9f92c2ed6997f1',
+      pdf: '329667e6c5a4790f5edcd641249899e4a2aa26b38313ffb58bf8767533a2a9fc',
+    };
+    const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
+    const compact = (text: string) => text.replace(/\s+/gu, '');
+    /** DOCX gövdesindeki görünür metin: yalnız `w:t` metin düğümleri. */
+    const docxText = (docx: Buffer): string => {
+      const entry = new AdmZip(docx).getEntry('word/document.xml');
+      if (!entry) throw new Error('DOCX gövdesi bulunamadı');
+      return Array.from(entry.getData().toString('utf8').matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g), (match) => match[1]).join('');
+    };
+
+    /**
+     * Tüzel kişi alacaklı + borçlu (vergi numaralı); vergi dairesi kayıtta dolu ya da boş.
+     * Vergi numarası büro içinde tekildir (veritabanı kısıtı) ve belgeye girer: her dosya kendi SABİT sentetik numarasını alır.
+     */
+    const openCompanyCase = async (fileNumber: string, VKN: string, taxOffice: { client: string | null; debtor: string | null }) => {
+      const client = await prisma.client.create({
+        data: {
+          tenantId, type: 'COMPANY', displayName: 'Sentetik Ticaret A.Ş.', companyName: 'Sentetik Ticaret A.Ş.', vkn: VKN,
+          taxOffice: taxOffice.client, address: 'Deneme Sok. No:1', district: CLIENT_DISTRICT, city: 'Alacaklıil',
+        } as never,
+      });
+      const debtor = await prisma.debtor.create({
+        data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu Ltd.', companyName: 'Sentetik Borçlu Ltd.', vkn: VKN, taxOffice: taxOffice.debtor } as never,
+      });
+      await prisma.debtorAddress.create({
+        data: { debtorId: debtor.id, street: 'Borçlu Sok. No:3', district: DEBTOR_DISTRICT, city: 'Borçluil', isPrimary: true } as never,
+      });
+      return openCase(fileNumber, {
+        creditors: [{ id: client.id, type: 'COMPANY', name: 'Sentetik Ticaret A.Ş.' }],
+        caseDebtors: [{ debtorId: debtor.id, role: 'ASIL_BORCLU' }],
+        dues: [principal(10_000)],
+      });
+    };
+
+    const takipTalebi = async (caseId: string) => {
+      const word = await getBinary(`/template-engine/case/${caseId}/word?type=takip-talebi`);
+      const pdf = await getBinary(`/template-engine/case/${caseId}/pdf?type=takip-talebi`);
+      expect([word.status, pdf.status]).toEqual([200, 200]);
+      return {
+        wordText: docxText(word.body as Buffer),
+        pdfText: extractPdfText(pdf.body as Buffer).text, // boşluksuz
+        fingerprints: { word: sha256(docxEntries(word.body as Buffer)), pdf: sha256(pdfContentStreams(pdf.body as Buffer)) },
+      };
+    };
+
+    it('vergi dairesi DOLU tüzel alacaklı ve borçlu: PDF ve Word kayıtlı adı basar (aynı satır); ilçe yalnız adres satırında', async () => {
+      const VKN = '1234567890';
+      const caseId = await openCompanyCase('2026/VD-DOLU', VKN, { client: 'Sentetikvergi', debtor: 'Borçluvergi' });
+      // Kurulum kanıtı: kayıt gerçekten dolu.
+      expect(await prisma.client.count({ where: { tenantId, taxOffice: 'Sentetikvergi' } })).toBe(1);
+      expect(await prisma.debtor.count({ where: { tenantId, vkn: VKN, taxOffice: 'Borçluvergi' } })).toBe(1);
+
+      const { wordText, pdfText } = await takipTalebi(caseId);
+      const creditorLine = `(Vergi Dairesi: Sentetikvergi Vergi Numarası: ${VKN})`;
+      const debtorLine = `(Vergi Dairesi: Borçluvergi Vergi No: ${VKN})`;
+
+      expect(wordText).toContain(creditorLine);
+      expect(wordText).toContain(debtorLine);
+      expect(pdfText).toContain(compact(creditorLine));
+      expect(pdfText).toContain(compact(debtorLine));
+      for (const text of [wordText, pdfText]) {
+        expect(count(text, CLIENT_DISTRICT)).toBe(1);
+        expect(count(text, DEBTOR_DISTRICT)).toBe(1);
+      }
+    });
+
+    it('karşı örnek — vergi dairesi BOŞ tüzel kişi: çıktı bu değişiklikten önceki ile BİREBİR aynı (ilçe yedeği sürer)', async () => {
+      const VKN = '1234567891';
+      const caseId = await openCompanyCase('2026/VD-BOS', VKN, { client: null, debtor: null });
+
+      const { wordText, pdfText, fingerprints } = await takipTalebi(caseId);
+
+      expect(fingerprints).toEqual(TAX_OFFICE_EMPTY_GOLDEN);
+      // Okunur karşılık: yedek değer ilçedir (PDF ve Word aynı).
+      const creditorLine = `(Vergi Dairesi: ${CLIENT_DISTRICT} Vergi Numarası: ${VKN})`;
+      const debtorLine = `(Vergi Dairesi: ${DEBTOR_DISTRICT} Vergi No: ${VKN})`;
+      expect(wordText).toContain(creditorLine);
+      expect(wordText).toContain(debtorLine);
+      expect(pdfText).toContain(compact(creditorLine));
+      expect(pdfText).toContain(compact(debtorLine));
+    });
+
+    it('yalnız BORÇLUDA dolu: alacaklı satırı ilçe yedeğinde kalır, borçlu satırı kayıtlı adı basar (taraflar birbirine sızmaz)', async () => {
+      const VKN = '1234567892';
+      const caseId = await openCompanyCase('2026/VD-KARMA', VKN, { client: '   ', debtor: 'Borçluvergi' });
+
+      const { wordText, pdfText } = await takipTalebi(caseId);
+      const creditorLine = `(Vergi Dairesi: ${CLIENT_DISTRICT} Vergi Numarası: ${VKN})`;
+      const debtorLine = `(Vergi Dairesi: Borçluvergi Vergi No: ${VKN})`;
+
+      expect(wordText).toContain(creditorLine);
+      expect(wordText).toContain(debtorLine);
+      expect(pdfText).toContain(compact(creditorLine));
+      expect(pdfText).toContain(compact(debtorLine));
+    });
   });
 });
