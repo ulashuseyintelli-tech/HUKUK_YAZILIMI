@@ -102,6 +102,16 @@ describeDb("K-EK-09 — ihtiyati haciz kararı ve masrafı yazım uçları dosya
     expectHiddenResponse(await run(w.u.nobody, COST_OPS[0], w.missing), COST_NOT_FOUND, []);
   });
 
+  it("Y-47 — bayrak KAPALI: dosya kimliği olmayan / geçersiz gövde rastgele bir dosya bulmaz; 400 ve açık ileti, hiçbir satır değişmez", async () => {
+    flag.off();
+    const before = await footprint();
+    for (const caseId of [undefined, null, "", "  ", { not: "" }, [w.c.c4]]) {
+      const res = await create(w.u.link, caseId as never);
+      expect([caseId, res.status, res.body.message]).toEqual([caseId, 400, "İhtiyati haciz kararı için dosya seçilmelidir."]);
+    }
+    expect(await footprint()).toEqual(before);
+  });
+
   describe("bayrak AÇIK — yazım dosya kapsamı ister", () => {
     beforeAll(() => flag.on());
 
