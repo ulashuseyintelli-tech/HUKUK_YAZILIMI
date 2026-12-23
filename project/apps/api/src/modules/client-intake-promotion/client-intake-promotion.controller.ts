@@ -47,6 +47,7 @@ export class ClientIntakePromotionController {
    * ADDRESS alanını DebtorAddress'e promote et (Faz 4.6b — HYBRID, personel structured girer)
    * POST /client-intake-fields/:fieldId/promote-address { debtorId, street, city, ... }
    * Yanıt: { result: PROMOTED|DUPLICATE_ADDRESS, debtorAddressId, submissionStatus }.
+   * DUPLICATE_ADDRESS (F08 K7): yeni adres açılmadı; alan `debtorAddressId` ile dönen mevcut adrese bağlanıp kapandı.
    */
   @Post('client-intake-fields/:fieldId/promote-address')
   @UseGuards(ClientIntakeFieldCaseViewScopeGuard)

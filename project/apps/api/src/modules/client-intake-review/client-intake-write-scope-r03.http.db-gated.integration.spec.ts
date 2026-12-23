@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import * as request from "supertest";
 import { CaseKey, ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp } from "../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../test/test-db-env";
+import { findOrCreateDebtorAddress } from "../../common/address-hash.util";
 import { AuditModule } from "../audit/audit.module";
 import { ClientIntakePromotionModule } from "../client-intake-promotion/client-intake-promotion.module";
 import { CLIENT_INTAKE_REVIEW_PERMISSION_KEY } from "./client-intake-review-authorization.service";
@@ -196,6 +197,31 @@ describeDb("FINAL-R03 F08 K5 / K-EK-18 / K-EK-28 — beyan kararı ve aktarımı
     flag.off();
     const open = await http.get(w.u.nobody, path(outside.id));
     expect([open.status, open.body]).toEqual([200, { canPromote: true }]);
+  });
+
+  it("F08 K7: borçluda kayıtlı adres aktarılınca yanıt mevcut adresi ve tamamlanan gönderimi bildirir; yetkisiz ve kapsam dışı istek hiçbir şey yazmaz", async () => {
+    const address = { street: `Kayıtlı Sokak ${w.suffix}`, city: "Ankara" };
+    const { address: existing } = await findOrCreateDebtorAddress(db, { debtorId: debtor[w.tA], ...address, country: "Türkiye" });
+    const promote = (actor: string, s: Submission) => http.post(actor, `/client-intake-fields/${s.address}/promote-address`, { debtorId: s.debtorId, ...address });
+    const inside = await newSubmission("c4", "IN_REVIEW");
+    const outside = await newSubmission("c6", "IN_REVIEW");
+    await db.clientIntakeField.updateMany({ where: { id: { in: [inside.pending, inside.soft] } }, data: { reviewStatus: "REJECTED" } });
+    const before = await snapshot();
+    flag.on();
+
+    expectHiddenResponse(await promote(w.u.nobody, outside), hidden("Alan bulunamadı"), [existing.id]);
+    const denied = await promote(w.u.viewer, inside);
+    expect([denied.status, JSON.stringify(denied.body).includes(existing.id)]).toEqual([403, false]);
+    expect(await snapshot()).toEqual(before);
+
+    const res = await promote(w.u.link, inside);
+    expect([res.status, res.body]).toEqual([201, { result: "DUPLICATE_ADDRESS", debtorAddressId: existing.id, submissionStatus: "COMPLETED" }]);
+    const after = await snapshot();
+    expect(after.addresses).toEqual(before.addresses);
+    expect(after.audits).toHaveLength(before.audits.length + 1);
+    const read = await http.get(w.u.link, `/client-intake-submissions/${inside.id}`);
+    expect(read.body.status).toBe("COMPLETED");
+    expect(read.body.fields.find((f: { id: string }) => f.id === inside.address)).toMatchObject({ promotedRefType: "DebtorAddress", promotedRefId: existing.id });
   });
 
   describe("K-EK-28 — inceleme izni olmayan dosya üyesi", () => {
