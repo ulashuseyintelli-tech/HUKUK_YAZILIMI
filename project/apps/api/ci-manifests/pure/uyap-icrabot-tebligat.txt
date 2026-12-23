@@ -177,6 +177,8 @@ src/modules/icrabot/v28-engine/__tests__/tenant-boundary-hardening.spec.ts
 src/modules/icrabot/v28-engine/__tests__/timeline-aggregate-version.spec.ts
 src/modules/icrabot/v28-engine/__tests__/timeline-enginerun-tenant-isolation.spec.ts
 src/modules/icrabot/v28-engine/__tests__/v28-surface-containment.spec.ts
+# K-EK-09 (owner 23.12.2026): v28 kapsam nesnesinin gorunur dosya boyutu (bos kume fail-closed, platform etkilenmez, bayrak kapaliyken ek sorgu yok) - saf birim.
+src/modules/icrabot/v28-engine/__tests__/visible-case-scope.spec.ts
 # DEBTOR-LIFECYCLE-ADJACENT-CI-COVERAGE-RECONCILIATION-P1-I11 (R02-E, MAP_NOW):
 # both files reference CaseDebtorLifecycleGuardService only incidentally (a mocked
 # dependency of TebligatService, not their test subject); primary domain is
