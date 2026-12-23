@@ -95,10 +95,10 @@ export async function startExpenseEmailWorld(db: PrismaClient) {
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
   await app.listen(0, '127.0.0.1');
 
-  const post = (actorId: string, path: string) => request(app.getHttpServer()).post(path).set('x-test-user-id', actorId).send({});
+  const post = (actorId: string, path: string, body: object = {}) => request(app.getHttpServer()).post(path).set('x-test-user-id', actorId).send(body);
 
   const world = {
-    db, smtp, config, route, expenses, transport, dispatcher,
+    db, smtp, config, route, expenses, transport, dispatcher, gate,
 
     async createOffice(options: { bankAccounts?: BankAccountSeed[]; templateBody?: string } = {}): Promise<ExpenseEmailOffice> {
       const sfx = randomUUID().slice(0, 8);
@@ -147,6 +147,9 @@ export async function startExpenseEmailWorld(db: PrismaClient) {
     async approve(office: ExpenseEmailOffice, approvalRequestId: string): Promise<void> {
       expect((await post(office.approverId, `/office-approvals/${approvalRequestId}/approve`)).status).toBe(201);
     },
+    /** Onay Kutusu'ndaki karar uçları; `cancel` talep sahibinin geri çekmesidir, ötekiler onaycınındır. */
+    decide: (office: ExpenseEmailOffice, approvalRequestId: string, action: 'approve' | 'reject' | 'request-revision' | 'cancel', body: object = {}) =>
+      post(action === 'cancel' ? office.requesterId : office.approverId, `/office-approvals/${approvalRequestId}/${action}`, body),
 
     /** İç onayı ister ve bağımsız onaycıya onaylatır; henüz e-posta çıkmaz. */
     async requestAndApprove(office: ExpenseEmailOffice, id: string): Promise<string> {
@@ -165,6 +168,11 @@ export async function startExpenseEmailWorld(db: PrismaClient) {
     }),
     approvals: (id: string) => db.officeApprovalRequest.findMany({
       where: { targetType: 'ExpenseRequest', targetRef: id }, orderBy: { createdAt: 'asc' }, select: { id: true, status: true, executionStatus: true },
+    }),
+    /** Talebin bütün onay kayıtlarının denetim izi (oluş sırasıyla). */
+    approvalAudits: async (id: string) => db.auditLog.findMany({
+      where: { entityType: 'OFFICE_APPROVAL', entityId: { in: (await world.approvals(id)).map(row => row.id) } },
+      orderBy: { createdAt: 'asc' }, select: { action: true, entityId: true, userId: true, metadata: true },
     }),
 
     async close(): Promise<void> {

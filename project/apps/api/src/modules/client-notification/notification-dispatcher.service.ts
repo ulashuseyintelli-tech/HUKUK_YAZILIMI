@@ -122,7 +122,8 @@ export class NotificationDispatcherService {
         if (!this.expenseApproval || input.refType !== 'ExpenseRequest' || !input.refId || input.attachments?.length) {
           throw new ForbiddenException({ code: 'EXPENSE_SEND_DOMAIN_REQUIRED' });
         }
-        const decision = await this.expenseApproval.prepare(tenantId, userId, input.refId, sendDto).catch(error => {
+        const purpose = input.templateCode === 'EXPENSE_REMINDER' ? 'REMINDER' : 'REQUEST';
+        const decision = await this.expenseApproval.prepare(tenantId, userId, input.refId, sendDto, purpose).catch(error => {
           approvalPhaseFailed = true;
           throw error;
         });

@@ -1,5 +1,5 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, type OfficeApprovalRequest } from '@prisma/client';
+import { Prisma, type OfficeApprovalRequest, type OfficeApprovalStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { applicableDelegations, currentDelegations, decisionTime, lockApprovalPeople, lockDelegationTarget } from '../office-approval/approval-delegation-policy';
@@ -15,6 +15,8 @@ import { clientEmailRecipient } from './client-email-recipient';
 export const EXPENSE_SEND_ACTION = 'EXPENSE_REQUEST_SEND';
 export const EXPENSE_SEND_VERSION = 'EXPENSE_SEND_V1';
 export interface ExpenseSendContent { clientId: string; caseId?: string; subject: string; body: string }
+/** İlk gönderim ile hatırlatma ayrı onay türleridir: biri ötekinin açık onayını kapatmaz (F07 K11). */
+export type ExpenseSendPurpose = 'REQUEST' | 'REMINDER';
 /** Server-only call context, never accepted from the public send DTO. */
 export interface ExpenseSendContext { expenseRequestId: string; approvalRequestId: string }
 export interface ExpenseSendApprovalOutcome {
@@ -35,6 +37,21 @@ export function expenseSendApprovalOutcome(id: string, status: string): ExpenseS
       ? 'Masraf kaydedildi; e-posta gönderilmedi. Gönderim için bağımsız iç onay bekleniyor.'
       : 'Masraf e-postası gönderilmedi. Gönderim onayı geçerli değil; onay kararını inceleyin.',
   };
+}
+
+/** F07 K11: karara bağlanmış ama gönderime izin vermeyen onaylar; aynı içerik yeniden onaya sunulur. */
+const RESUBMITTABLE_DECISIONS: Partial<Record<OfficeApprovalStatus, string>> = {
+  REJECTED: 'Önceki gönderim onayı reddedilmişti',
+  REVISION_REQUESTED: 'Önceki onayda düzeltme istenmişti',
+  CANCELLED: 'Önceki onay talebi kapatılmıştı',
+  EXPIRED: 'Önceki onayın süresi dolmuştu',
+  APPROVED_WITH_CHANGES: 'Önceki onay içerik değiştirilerek verilmişti',
+};
+
+/** Türü yazılmadan önce açılmış hatırlatma onayı, o günkü sabit konusundan tanınır. */
+function purposeOf(savedIntent: unknown): ExpenseSendPurpose {
+  const intent = savedIntent as { purpose?: unknown; preview?: unknown } | null;
+  return intent?.purpose === 'REMINDER' || String(intent?.preview ?? '').startsWith('⏰ Hatırlatma:') ? 'REMINDER' : 'REQUEST';
 }
 
 /** 3a/T-3 adapter: one action on the existing OfficeApproval substrate, not a second engine.
@@ -192,20 +209,54 @@ export class ExpenseSendApprovalService {
     }
   }
 
-  async prepare(tenantId: string, userId: string, id: string, content: ExpenseSendContent) {
+  /** Kapanan onayın izi: kayıt silinmez, verilmiş karar değişmez; ham niyet ve karar notu denetime yazılmaz. */
+  private auditClosed(tx: Prisma.TransactionClient, row: OfficeApprovalRequest, userId: string, status: OfficeApprovalStatus, reason: 'RESUBMITTED' | 'CONTENT_CHANGED' | 'EXPENSE_CLOSED', successorId?: string) {
+    return this.audit.logInTransaction(tx, {
+      tenantId: row.tenantId, userId, action: successorId ? 'OFFICE_APPROVAL_SUPERSEDED' : 'OFFICE_APPROVAL_CANCELLED', entityType: 'OFFICE_APPROVAL', entityId: row.id,
+      metadata: {
+        reason, ...(successorId ? { supersededByApprovalRequestId: successorId } : {}), statusBefore: row.status, status,
+        actionCode: row.actionCode, targetType: row.targetType, targetRef: row.targetRef, payloadHash: row.payloadHash,
+      },
+    });
+  }
+
+  /**
+   * F07 K11: talebin geçersizleşen açık onaylarını kapatır; Onay Kutusu'nda kalmazlar. Talep satırının kilidi çağırandadır.
+   * `keep` verilirse yalnız aynı türdekiler (içeriği değişmiş olanlar) kapanır; verilmezse talep kapanmıştır, hepsi kapanır.
+   * Callers: prepare; ExpenseRequestService.cancel ve recordPayment (talep iptal edildi / tamamen ödendi).
+   */
+  async closeOpenApprovals(tx: Prisma.TransactionClient, tenantId: string, userId: string, id: string, keep?: { approvalRequestId: string; purpose: ExpenseSendPurpose }) {
+    const open = await tx.officeApprovalRequest.findMany({ where: {
+      tenantId, actionCode: EXPENSE_SEND_ACTION, targetType: 'ExpenseRequest', targetRef: id, status: 'PENDING_APPROVAL',
+    } });
+    for (const row of open) {
+      if (keep && (row.id === keep.approvalRequestId || purposeOf(row.savedIntent) !== keep.purpose)) continue;
+      const closed = await tx.officeApprovalRequest.updateMany({
+        where: { id: row.id, status: 'PENDING_APPROVAL' }, data: { status: 'CANCELLED', decidedAt: new Date() },
+      });
+      if (closed.count) await this.auditClosed(tx, row, userId, 'CANCELLED', keep ? 'CONTENT_CHANGED' : 'EXPENSE_CLOSED', keep?.approvalRequestId);
+    }
+  }
+
+  async prepare(tenantId: string, userId: string, id: string, content: ExpenseSendContent, purpose: ExpenseSendPurpose = 'REQUEST') {
     return this.prisma.$transaction(async tx => {
-      const { request, intent, locked } = await this.snapshot(tx, tenantId, userId, id, content);
+      const { request, intent: snapshotIntent, locked } = await this.snapshot(tx, tenantId, userId, id, content);
+      const intent = purpose === 'REMINDER' ? { ...snapshotIntent, purpose } : snapshotIntent;
       const contentKey = `expense-send:${id}:${intent.contentHash}`;
       const key = `${contentKey}:${intent.paymentAccountHash}`;
       const byKey = (idempotencyKey: string) => tx.officeApprovalRequest.findUnique({ where: { tenantId_idempotencyKey: { tenantId, idempotencyKey } } });
       // Yalnız içerik anahtarı taşıyan eski kayıt geçerliliğini korur: gönderilmiş talep yeniden onaya düşmez.
-      let row = await byKey(key) ?? await byKey(contentKey);
-      if (!row) {
+      const previous = await byKey(key) ?? await byKey(contentKey);
+      const resubmitted = previous ? RESUBMITTABLE_DECISIONS[previous.status] : undefined;
+      let row = previous;
+      if (!row || resubmitted) {
         row = await this.approval.createPendingRequestInTransaction({
           tenantId, actionCode: EXPENSE_SEND_ACTION, targetType: 'ExpenseRequest', targetRef: id,
           requesterUserId: userId, savedIntent: intent, idempotencyKey: key,
         }, tx);
+        if (previous) await this.auditClosed(tx, previous, userId, previous.status, 'RESUBMITTED', row.id);
       }
+      await this.closeOpenApprovals(tx, tenantId, userId, id, { approvalRequestId: row.id, purpose });
       if (row.actionCode !== EXPENSE_SEND_ACTION || row.targetType !== 'ExpenseRequest' || row.targetRef !== id
         || stableJsonHash(row.savedIntent) !== row.payloadHash || (row.savedIntent as Record<string, unknown>)?.contentHash !== intent.contentHash) {
         throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_STALE' });
@@ -217,6 +268,7 @@ export class ExpenseSendApprovalService {
             ? row.independentApproverCount
             : (await this.approval.approvalAvailability([row], userId, tx)).get(row.id)!.independentApproverCount;
           outcome.independentApproverCount = count;
+          if (resubmitted) outcome.message = `Masraf e-postası gönderilmedi. ${resubmitted}; aynı içerik yeniden onaya sunuldu. Bağımsız iç onay bekleniyor.`;
           if (count === 0) outcome.message = 'Masraf kaydedildi. E-posta gönderilmedi. Uygun bağımsız onaycı yok.';
         }
         return { allowed: false as const, outcome };
