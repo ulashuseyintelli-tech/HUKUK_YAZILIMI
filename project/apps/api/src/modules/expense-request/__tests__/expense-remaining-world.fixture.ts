@@ -46,7 +46,8 @@ export async function createRemainingWorld(
     (await db.user.create({ data: { tenantId: tenant, email: `${key}-${suffix}@example.test`, name: 'Synthetic', surname: key, role } })).id;
   const adminId = await mkUser(tenantId, 'admin');
   const foreignAdminId = await mkUser(foreignTenantId, 'foreign');
-  await db.lawyer.create({ data: { tenantId, name: 'Synthetic', surname: 'Partner', lawyerRank: 'PARTNER', userId: adminId } });
+  // Onay kararı iki tarafın da kimliği kanıtlı kişi olmasını ister (B03-b); numaralar üretilmiştir.
+  await db.lawyer.create({ data: { tenantId, name: 'Synthetic', surname: 'Partner', lawyerRank: 'PARTNER', userId: adminId, tckn: '10000000146' } });
   const clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Client' } })).id;
   const caseId = (await db.case.create({ data: { tenantId, type: 'GENERAL_EXECUTION', fileNumber: `F07P1-${suffix}`, clientId, currency } })).id;
   const caseClientId = (await db.caseClient.create({ data: { caseId, clientId, role: 'ALACAKLI' } })).id;
@@ -122,7 +123,7 @@ export async function seedPostedReimbursement(db: PrismaClient, w: RemainingWorl
 /** Ortak (PARTNER) kartı olan ikinci hesap: dağıtım onayında talep edenden FARKLI karar veren kişi. */
 export async function createWorldPartner(db: PrismaClient, w: RemainingWorld, key: string): Promise<string> {
   const userId = await createWorldUser(db, w, key);
-  await db.lawyer.create({ data: { tenantId: w.tenantId, name: 'Synthetic', surname: key, lawyerRank: 'PARTNER', userId } });
+  await db.lawyer.create({ data: { tenantId: w.tenantId, name: 'Synthetic', surname: key, lawyerRank: 'PARTNER', userId, tckn: '20000000046' } });
   return userId;
 }
 
