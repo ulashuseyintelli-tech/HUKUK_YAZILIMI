@@ -82,7 +82,7 @@ describe('Phase 2 PR1 — tenant boundary hardening', () => {
       const timeline = { addEntry: jest.fn() };
       const factStore = { write: jest.fn() };
       const svc = new ActionFeedbackService(factStore as any, timeline as any, prisma as any);
-      await expect(svc.processCallback({ case_id: 'bad', kind: 'x' })).rejects.toBeInstanceOf(TenantResolutionError);
+      await expect(svc.processCallback({ case_id: 'bad', kind: 'x' }, { kind: 'platform' })).rejects.toBeInstanceOf(TenantResolutionError);
       expect(timeline.addEntry).not.toHaveBeenCalled();
     });
   });
@@ -107,7 +107,7 @@ describe('Phase 2 PR1 — tenant boundary hardening', () => {
       const engineRunner = { runRulesForEvent: jest.fn() };
       const ruleLoader = { getActiveRules: jest.fn().mockResolvedValue([]) };
       const svc = new UyapEventIngestService(prisma as any, factStore as any, timeline as any, engineRunner as any, ruleLoader as any);
-      await expect(svc.ingestEvent({ event_id: 'e', case_id: 'bad', type: 'X' } as any)).rejects.toBeInstanceOf(TenantResolutionError);
+      await expect(svc.ingestEvent({ event_id: 'e', case_id: 'bad', type: 'X' } as any, { kind: 'platform' })).rejects.toBeInstanceOf(TenantResolutionError);
       expect(timeline.addEntry).not.toHaveBeenCalled();
     });
   });

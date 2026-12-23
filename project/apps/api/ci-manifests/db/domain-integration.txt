@@ -227,6 +227,8 @@ src/modules/collection/__tests__/receipt-object-scope-authorization.db-gated.int
 #     manifestine girer (ci.yml bu adimda TEST_DATABASE_URL saglar). Bu ise ait disposable DB'de
 #     migrate deploy (130/130) + kosum: 1/1 spec, 4 test PASS, atlama 0.
 src/modules/client-notification/__tests__/g4-claim-concurrency.db-gated.integration.spec.ts
+#   FINAL-R03 Y-21: kaydi ilk okumada acan iki uc, bos buroda eszamanli isteklerde 500 vermez; tek satir kalir.
+src/modules/client-notification/__tests__/first-read-race.http.db-gated.integration.spec.ts
 #   F07 R03 PR-7: sablonun ikinci yazim yolu (PUT /client-notifications/templates/:id) sistem sablonunu
 #     pasiflestiremez / yeniden adlandiramaz (MessageTemplateService.update ile ayni politika; buro kapsami
 #     korunur) + POST /client-notifications/resend ekstre sablonunu (kod / tur / basvuru turu / kategori)
@@ -481,6 +483,8 @@ src/modules/uyap/operation-writer/uyap-cpe-decision-link-writer.db-gated.integra
 src/modules/uyap/operation-writer/uyap-operation-evidence.orchestrator.db-gated.integration.spec.ts
 src/modules/policy-engine/decision-logger/__tests__/cpe-decision-composite-key.db-gated.integration.spec.ts
 src/modules/policy-engine/decision-logger/__tests__/uyap-attempt-cpe-decision-link.db-gated.integration.spec.ts
+#   FINAL-R03 M: PolicyEngineController dosya uclari gercek HTTP + PostgreSQL (atlanan yer tutucunun yerine).
+src/modules/policy-engine/__tests__/policy-engine-controller.http.db-gated.integration.spec.ts
 #   K4-2..4-GRANT-AUTHORITY-REVOCATION-RACE-R01 (owner GO 2026-09-28): yetki verme / erisim acma yazilari
 #     (K2 dosya yetkisi, avukat delegasyonu/rutbe, portal hesabi, ucret sozlesmesi) tx icinde Lawyer->User FOR SHARE
 #     + guncel satirdan ayni kural; tx ici yetki kapatilinca 6 test kirilir.

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createdTask } from '@/__tests__/manual-task-browser';
 import TasksPage from '../page';
 import { api } from '@/lib/api';
 import { buildApiHttpError } from '@/lib/api-error';
@@ -52,7 +53,7 @@ beforeEach(() => {
   rows = [row('a')];
   for (const mock of Object.values(mocked)) mock.mockReset();
   mocked.get.mockImplementation(defaultGet);
-  mocked.post.mockResolvedValue({ data: {} });
+  mocked.post.mockImplementation(async (_path, data) => ({ data: createdTask(data, 'tenant', 'creator') }));
   mocked.put.mockResolvedValue({ data: {} });
   mocked.reviewTask.mockResolvedValue({});
   mocked.setTaskReviewRequirement.mockResolvedValue({});
@@ -70,6 +71,49 @@ describe('F03-C — oluşturma: "Kontrol gerekli" işareti (K4-b, K5-b)', () => 
     fireEvent.click(screen.getByRole('button', { name: /Yeni Görev/ }));
     fireEvent.change(screen.getByPlaceholderText('Görev başlığı'), { target: { value: 'Sentetik görev' } });
   };
+
+  it.each(['TASK_REVIEW_NOT_APPLICABLE', 'TASK_REVIEW_NO_ELIGIBLE_REVIEWER'])('kesin ret %s formu kilitlemez', async code => {
+    await openCreate();
+    mocked.post.mockRejectedValueOnce({ status: 409, body: { code, message: 'Kontrol reddedildi' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: /Kontrol gerekli/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Kaydet' }));
+    await screen.findByTestId('task-save-error');
+    expect(screen.queryByText(/Sonucu kontrol et/)).toBeNull();
+    expect((screen.getByRole('button', { name: 'Kaydet' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(mocked.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('sonuç belirsizse yeni görev penceresi yeniden açılınca da uyarır; düzenleme etkilenmez, görev bulununca kapanır', async () => {
+    await openCreate();
+    mocked.post.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    fireEvent.click(screen.getByRole('button', { name: 'Kaydet' }));
+    await screen.findByText(/Sonuç henüz doğrulanamadı/);
+    fireEvent.click(screen.getByRole('button', { name: 'İptal' }));
+
+    fireEvent.click(screen.getByRole('button', { name: /görevini düzenle/i }));
+    expect(screen.queryByText(/Sonuç henüz doğrulanamadı/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Güncelle' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'İptal' }));
+
+    fireEvent.click(screen.getByRole('button', { name: /Yeni Görev/ }));
+    fireEvent.change(screen.getByPlaceholderText('Görev başlığı'), { target: { value: 'İkinci görev' } });
+    expect(screen.getByRole('button', { name: 'Kaydet' })).toBeDisabled();
+    const { expectedTaskId } = mocked.post.mock.calls[0][1];
+    mocked.get.mockImplementation(async (url: string) => url === '/tasks/' + expectedTaskId ? { data: {
+      id: expectedTaskId, tenantId: 'tenant', createdById: 'creator', title: 'Sentetik görev', status: 'PENDING', reviewRequired: false, caseId: null,
+    } } : defaultGet(url));
+    mocked.getTaskHistory.mockResolvedValue({
+      data: [{ id: 'event', eventType: 'CREATED', correlationId: 'corr', fromValue: null, toValue: 'PENDING', kind: 'HISTORY',
+        actorType: 'USER', actorUserId: 'creator', authoritySource: 'CREATOR' }],
+      meta: { page: 1, limit: 20, total: 1, totalPages: 1, coverage: { creationRecorded: true } },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Sonucu kontrol et' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Tamam' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Kaydet' })).toBeEnabled());
+    // Bulunan görev önceki taslağındır; yeni yazılan taslak silinmez.
+    expect(screen.getByPlaceholderText('Görev başlığı')).toHaveValue('İkinci görev');
+    expect(mocked.post).toHaveBeenCalledTimes(1);
+  });
 
   it('varsayılan kapalıdır: işaretlenmeden kaydedilen görevde alan gönderilmez', async () => {
     await openCreate();
@@ -127,7 +171,8 @@ describe('Manuel atamada izin teyidi', () => {
     fireEvent.click(screen.getByRole('button', { name: update ? 'Güncelle' : 'Kaydet' }));
     await act(async () => { refuse({ status: 403 }); });
     await act(async () => { reject({ status: 500 }); });
-    expect(await screen.findByTestId('task-save-error')).toBeTruthy();
+    // Düzenleme hatası yazılır; görev açmada 500 sonucu belirsizdir (M-2).
+    expect(await (update ? screen.findByTestId('task-save-error') : screen.findByText(/Sonuç henüz doğrulanamadı/))).toBeTruthy();
     expect(screen.getByPlaceholderText('Görev başlığı')).toHaveValue('Taslak');
     expect(write).toHaveBeenCalledOnce();
   });
@@ -145,7 +190,7 @@ describe('Manuel atamada izin teyidi', () => {
     expect(screen.getByRole('button', { name: 'İptal' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Görev formunu kapat' })).toBeDisabled();
     await act(async () => { reject({ status: 500 }); });
-    expect(await screen.findByTestId('task-save-error')).toBeTruthy();
+    expect(await screen.findByText(/Sonuç henüz doğrulanamadı/)).toBeTruthy();
     expect(title).toBeEnabled();
     expect(title).toHaveValue('Görev taslağı');
     expect(mocked.post).toHaveBeenCalledOnce();
@@ -250,7 +295,27 @@ describe('Manuel atamada izin teyidi', () => {
     const first = mocked.post.mock.calls[0][1];
     expect(first).toMatchObject({ title: 'Yeni iş', assigneeId: 'doer', reviewRequired: true });
     expect(first).not.toHaveProperty('leaveConfirmation');
-    expect(mocked.post.mock.calls).toEqual([['/tasks', first], ['/tasks', { ...first, leaveConfirmation: 'ilk-teyit' }]]);
+    const options = { signal: expect.any(AbortSignal) };
+    expect(mocked.post.mock.calls).toEqual([['/tasks', first, options], ['/tasks', { ...first, leaveConfirmation: 'ilk-teyit' }, options]]);
+  });
+
+  it('POST teyidinden vazgeçilince makbuz kalmaz ve form yeniden kaydedilebilir', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    mocked.post.mockRejectedValueOnce(conflict);
+    await renderTasks();
+    fireEvent.click(screen.getByRole('button', { name: /Yeni Görev/ }));
+    fireEvent.change(screen.getByPlaceholderText('Görev başlığı'), { target: { value: 'Yeni iş' } });
+    selectAssignee();
+    const save = screen.getByRole('button', { name: 'Kaydet' });
+    fireEvent.click(save);
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(localStorage.length).toBe(0);
+    expect(screen.queryByTestId('task-save-error')).toBeNull();
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByPlaceholderText('Görev başlığı')).toBeNull());
+    expect(mocked.post).toHaveBeenCalledTimes(2);
+    expect(mocked.post.mock.calls[1][1].manualAttempt).not.toBe(mocked.post.mock.calls[0][1].manualAttempt);
   });
 
   it('PUT teyidinden vazgeçilince formu korur, sonraki değişiklikte yalnız yeni teyidi kullanır', async () => {

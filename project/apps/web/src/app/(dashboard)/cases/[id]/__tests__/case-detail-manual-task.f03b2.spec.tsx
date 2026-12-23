@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, waitFor, fireEvent, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createdTask } from '@/__tests__/manual-task-browser';
 import CaseDetailPage from '../page';
 import { api } from '@/lib/api';
 import { buildApiHttpError } from '@/lib/api-error';
@@ -270,7 +271,7 @@ describe('Yapılacaklar — "Manuel Görev Ekle" gerçek görev oluşturur', () 
     primeTasks(rows);
     mocked.createTask.mockImplementation(async (body: Rec) => {
       rows.current = [taskRow('task-new', String(body.title))];
-      return { id: 'task-new' };
+      return createdTask(body);
     });
     mountCase();
     await openTasksTab();

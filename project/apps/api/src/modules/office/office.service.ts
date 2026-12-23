@@ -190,7 +190,7 @@ export class OfficeService {
 
   // Büro bilgilerini getir (yoksa oluştur)
   async getOrCreate(tenantId: string) {
-    let office = await this.prisma.office.findUnique({
+    const read = () => this.prisma.office.findUnique({
       where: { tenantId },
       include: {
         bankAccounts: {
@@ -202,6 +202,7 @@ export class OfficeService {
         },
       },
     });
+    let office = await read();
 
     if (!office) {
       // Tenant bilgisini al
@@ -260,6 +261,11 @@ export class OfficeService {
         });
 
         return created;
+      }).catch(async (error: unknown) => {
+        // Y-21: aynı anda gelen ilk okuma satırı önce açtı → onun satırı okunur; başka hata olduğu gibi yayılır.
+        const opened = (error as { code?: string } | null)?.code === "P2002" ? await read() : null;
+        if (!opened) throw error;
+        return opened;
       });
     }
 

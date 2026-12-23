@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as bcrypt from 'bcrypt';
@@ -310,6 +310,53 @@ describeDb('UserInvite atomic consumption — independent pools and disposable P
     expect(await db.userInvite.count({ where: { tenantId, userId, revokedAt: null } })).toBe(1);
     expect(await db.auditLog.count({ where: { tenantId, action: 'USER_INVITE_ISSUED' } })).toBe(1);
     expect(email.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('Y-24: iptal edilmiş davet yeniden gönderilmez; aynı kartla açılan yeni davet hesabı ve kart bağını yeniden kurar', async () => {
+    const lawyer = await db.lawyer.create({ data: { tenantId, userId, name: 'Pending', surname: 'Lawyer' } });
+    await service().revoke(actor, inviteId);
+    expect((await db.lawyer.findUniqueOrThrow({ where: { id: lawyer.id } })).userId).toBeNull();
+    const before = await snapshot();
+    await expect(service().resend(actor, inviteId)).rejects.toMatchObject({ status: 409 });
+    expect(await snapshot()).toEqual(before);
+    expect(email.send).not.toHaveBeenCalled();
+    await expect(service().issue(actor, { email: 'pending@example.test', lawyerId: lawyer.id })).resolves.toMatchObject({ userId, delivery: 'ACCEPTED' });
+    expect((await db.lawyer.findUniqueOrThrow({ where: { id: lawyer.id } })).userId).toBe(userId);
+    expect(await db.userInvite.count({ where: { tenantId, userId, revokedAt: null } })).toBe(1);
+    expect((await db.userInvite.findUniqueOrThrow({ where: { id: inviteId } })).revokedAt).not.toBeNull();
+    expect(email.send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['ACCEPTED', () => Promise.resolve({ success: true })],
+    ['REJECTED', () => Promise.resolve({ success: false, errorCode: 'EAUTH', deliveryOutcome: 'REJECTED' })],
+    ['INDETERMINATE', () => Promise.resolve({ success: false, errorCode: 'ETIMEDOUT', deliveryOutcome: 'INDETERMINATE' })],
+    ['INDETERMINATE', () => Promise.resolve({ success: false, errorCode: 'UNKNOWN' })],
+    ['INDETERMINATE', () => Promise.reject(new Error('gonderim koptu: new@example.test'))],
+  ] as const)('Y-31: issue ve resend yanıtı teslim sonucunu (%s) taşır; davet ve denetim satırı yazılır, gönderim yinelenmez %#', async (delivery, send) => {
+    const written: string[] = [];
+    const spies = (['log', 'warn', 'error'] as const).map(level => jest.spyOn(Logger.prototype, level).mockImplementation((...args: unknown[]) => { written.push(JSON.stringify(args)); }));
+    try {
+      email.send.mockImplementation(send);
+      const card = await db.lawyer.create({ data: { tenantId, name: 'New', surname: 'Lawyer' } });
+      const issued = await service().issue(actor, { email: 'new@example.test', lawyerId: card.id });
+      expect(issued).toEqual({ inviteId: expect.any(String), userId: expect.any(String), email: 'ne***@example.test', expiresAt: expect.any(String), delivery });
+      expect(await db.userInvite.findUniqueOrThrow({ where: { id: issued.inviteId } })).toMatchObject({ consumedAt: null, revokedAt: null });
+      expect(await db.auditLog.count({ where: { tenantId, action: 'USER_INVITE_ISSUED' } })).toBe(1);
+      expect(email.send).toHaveBeenCalledTimes(1);
+
+      const resent = await service().resend(actor, issued.inviteId);
+      expect(resent).toEqual({ inviteId: issued.inviteId, expiresAt: expect.any(String), delivery });
+      expect(await db.auditLog.count({ where: { tenantId, action: 'USER_INVITE_RESENT' } })).toBe(1);
+      expect(await db.userInvite.count({ where: { tenantId, userId: issued.userId } })).toBe(1);
+      expect(email.send).toHaveBeenCalledTimes(2);
+
+      for (const [{ text }] of email.send.mock.calls) {
+        const token = decodeURIComponent(/#token=(\S+)/.exec(text)![1]);
+        expect(JSON.stringify([issued, resent, written])).not.toContain(token);
+      }
+      for (const secret of ['new@example.test', 'accept-invite']) expect(JSON.stringify([issued, resent, written])).not.toContain(secret);
+    } finally { for (const spy of spies) spy.mockRestore(); }
   });
 
   it('new unlinked pending invite remains accepted without a profile requirement', async () => {

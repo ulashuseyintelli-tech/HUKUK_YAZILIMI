@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsEnum, IsDateString, IsInt, Min, Max, IsNotEmpty, MaxLength, IsBoolean, Matches, ValidateIf } from "class-validator";
+import { IsUUID, IsString, IsOptional, IsEnum, IsDateString, IsInt, Min, Max, IsNotEmpty, MaxLength, IsBoolean, Matches, ValidateIf } from "class-validator";
 import { Transform, Type } from "class-transformer";
 
 export enum TaskStatus {
@@ -127,6 +127,17 @@ class ManualAssignmentDto {
 }
 
 export class CreateTaskDto extends ManualAssignmentDto {
+  /** El ile görev penceresinin deneme kimliği. `expectedTaskId` ile birlikte gönderilir; ikisi de yoksa bugünkü açılış sürer. */
+  @IsOptional()
+  @IsUUID("4")
+  manualAttempt?: string;
+
+  /** Tarayıcının beklediği görev kimliği. Yalnız ön koşuldur; yazılan kimliği sunucu oturumdan türetir. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(65)
+  expectedTaskId?: string;
+
   @IsString()
   title: string;
 

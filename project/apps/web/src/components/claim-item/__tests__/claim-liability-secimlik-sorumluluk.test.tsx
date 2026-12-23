@@ -145,13 +145,30 @@ describe("AT-26 kalem paneli ve seçim çekmecesi", () => {
     expect(screen.queryByTestId("claim-liability-bulk-actions")).toBeNull();
   });
 
-  it("sorumluluk durumu okunamazsa panel aynen çalışır (etiket gösterilmez)", async () => {
+  it.each([
+    ["yetki reddi", { status: 403, body: { message: "Bu dosyanın sorumluluk kaydını görme yetkiniz yok." } }, "Bu dosyanın sorumluluk kaydını görme yetkiniz yok."],
+    ["sunucu hatası", { status: 500, body: { message: "Internal server error" } }, "Sayfayı yenileyip yeniden deneyin."],
+    ["bağlantı hatası", new Error("Failed to fetch"), "Sayfayı yenileyip yeniden deneyin."],
+  ])("sorumluluk durumu okunamazsa (%s) panel çalışır, etiketin neden görünmediği yazar, yazma girişi açılmaz (Y-22)", async (_, error, reason) => {
     panelYanitlari(true);
-    apiMock.getCaseClaimLiability.mockRejectedValue(new Error("404"));
+    apiMock.getCaseClaimLiability.mockRejectedValue(error);
     render(<ClaimItemPanel caseId="case-1" />);
     await screen.findByText("Alacak Kalemleri (2)");
+    const notice = await screen.findByTestId("claim-liability-unreadable");
+    expect(notice.textContent).toContain("Borçlu sorumluluğu okunamadı; kalemlerde sorumluluk etiketi gösterilmiyor.");
+    expect(notice.textContent).toContain(reason);
+    expect(notice.textContent).not.toMatch(/Internal|fetch|YAPILMADI/);
     expect(screen.queryByTestId("claim-item-liability-k1")).toBeNull();
+    expect(screen.queryByTestId("claim-item-liability-select-k1")).toBeNull();
+    expect(screen.queryByTestId("claim-liability-bulk-actions")).toBeNull();
     expect(screen.getByText("Sentetik anapara")).toBeTruthy();
+  });
+
+  it("sorumluluk durumu okununca uyarı görünmez", async () => {
+    panelYanitlari(true);
+    render(<ClaimItemPanel caseId="case-1" />);
+    expect(await screen.findByTestId("claim-item-liability-k1")).toBeTruthy();
+    expect(screen.queryByTestId("claim-liability-unreadable")).toBeNull();
   });
 
   it("dört seçenek ön seçimsizdir; önizleme olmadan onaya gönderilemez; önce / sonra sunucudan gösterilir; geçmiş görünür", async () => {

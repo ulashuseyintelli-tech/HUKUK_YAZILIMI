@@ -143,7 +143,7 @@ function primeServer() {
   });
 
   mocked.listInvites.mockImplementation(async () => copy(server.invites));
-  mocked.createInvite.mockImplementation(async (data: CardRef) => issueInvite(data));
+  mocked.createInvite.mockImplementation(async (data: CardRef) => ({ ...issueInvite(data), delivery: 'ACCEPTED' }));
   mocked.revokeInvite.mockImplementation(async (inviteId: string) => {
     const invite = server.invites.find((item) => item.inviteId === inviteId);
     if (!invite) throw new Error('davet yok');

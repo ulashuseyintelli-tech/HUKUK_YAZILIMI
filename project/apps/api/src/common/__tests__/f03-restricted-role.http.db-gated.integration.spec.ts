@@ -407,6 +407,19 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       expect(refused.join()).toContain('permission denied for table UyapRequestLog');
     });
 
+    it.each([
+      '/reports/pre-haciz-risk-distribution',
+      '/policy-engine/cases/:caseId/next-actions',
+      '/icrabot/v28/rules/packs',
+    ])('%s rol reddini boş sonuç gibi göstermez: 403', async (path) => {
+      // Yeni dosya: önizleme testi okuma haklarını genişletirken önbelleğe alınan dosya olguları reddi örtmesin.
+      const own = await db.case.create({ data: { tenantId, fileNumber: `F03-RET-${randomUUID()}`, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST' } });
+      await sent();
+      const response = await call('GET', path.replace(':caseId', own.id));
+      expect({ status: response.status, body: response.body }).toEqual({ status: 403, body: ROLE_REFUSED });
+      expect((await sent()).refusals.join()).toContain('permission denied for table');
+    });
+
     it('profil kapalıyken aynı ret gizlenmez: 500 kalır ve hata kaydına düşer', async () => {
       const before = await errorLogs();
       boundary.limited = false;
