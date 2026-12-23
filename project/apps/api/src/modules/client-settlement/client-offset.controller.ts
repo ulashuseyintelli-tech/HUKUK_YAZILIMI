@@ -76,11 +76,18 @@ export class ClientOffsetController {
   @Post()
   @CpeRequired(ActionCode.CLIENT_OFFSET_APPLY)
   async create(@Request() req: AuthRequest, @Body() dto: CreateClientOffsetDto) {
+    // K-EK-09: mahsup iki dosyaya yazar (ödenecek + masraf); önizlemedeki gibi ikisi de aktöre görünür olmalı (yoksa 404).
+    const viewScope = requireCaseViewScope(this.caseViewScope);
+    if (viewScope) {
+      await viewScope.assertCaseVisible(req.user.tenantId, req.user.id, dto?.payableCaseId);
+      await viewScope.assertCaseVisible(req.user.tenantId, req.user.id, dto?.expenseCaseId);
+    }
     return this.service.createOffset(req.user.tenantId, req.user.id, dto);
   }
 
   /** Mahsup iptali (kind=REVERSAL). Service-level PARTNER/MANAGER enforce (CLIENT_OFFSET_REVERSE) + reason≥10. */
   @Post(':offsetId/reverse')
+  @CaseViewScopedByObject('clientOffset', 'offsetId') // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı = yok, aynı 404)
   @CpeRequired(ActionCode.CLIENT_OFFSET_REVERSE)
   async reverse(@Request() req: AuthRequest, @Param('offsetId') offsetId: string, @Body() dto: ReverseClientOffsetDto) {
     return this.service.reverseOffset(req.user.tenantId, req.user.id, offsetId, dto);

@@ -687,6 +687,25 @@ describe('PAYOUT-APPROVAL-2 (Tasarım B) ClientPayoutService.finalize', () => {
     expect(tx.clientPayout.create).not.toHaveBeenCalled();
   });
 
+  it('K-EK-09: bayrak açık + kapsam servisi bağlanmamış → 403 CASE_VIEW_SCOPE_UNRESOLVED; ödeme yazılmaz', async () => {
+    const flag = 'OFFICE_CASE_VIEW_SCOPE_ENABLED';
+    const previous = process.env[flag];
+    process.env[flag] = 'true';
+    try {
+      const { prisma, tx } = buildPrisma(OUT_1000);
+      const officeApproval = buildOfficeApprovalStub({ getByIdForTenant: jest.fn().mockResolvedValue(approvedRequest()) });
+      await expect(svc(prisma, officeApproval).finalize('t1', 'oar-1', DTO({ amount: '400' }), ACTOR)).rejects.toMatchObject({
+        status: 403,
+        response: { code: 'CASE_VIEW_SCOPE_UNRESOLVED' },
+      });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(tx.clientPayout.create).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env[flag];
+      else process.env[flag] = previous;
+    }
+  });
+
   it('payload drift: onaylanan tutar ≠ finalize tutarı → PAYOUT_FINALIZE_PAYLOAD_DRIFT ile reddedilir', async () => {
     const { prisma, tx } = buildPrisma(OUT_1000);
     // payloadHash amount=400 için hesaplı (approvedRequest default), finalize amount=999 ile çağrılıyor.

@@ -1,4 +1,4 @@
-import { Injectable, Logger, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, ConflictException, ForbiddenException, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
@@ -16,6 +16,7 @@ import { OfficeApprovalService } from '../office-approval/office-approval.servic
 import { PayoutApprovalPolicy, payoutApprovalWindow } from '../office-approval/client-payout-approval.policy';
 import { lockAndAssertExecutionRole } from '../office-approval/office-approval-execution-authority';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
+import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { CreateClientPayoutDto } from './dto/create-client-payout.dto';
 import { ClientSettlementReadService } from './client-settlement-read.service';
 import { payoutLockKey } from './payout-lock';
@@ -152,6 +153,7 @@ export class ClientPayoutService {
     private readonly officeApproval: OfficeApprovalService,
     private readonly payoutApprovalPolicy: PayoutApprovalPolicy,
     private readonly journalWriter: AccountingJournalWriterService = new AccountingJournalWriterService(prisma),
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   /**
@@ -302,6 +304,13 @@ export class ClientPayoutService {
     if (!dto?.idempotencyKey) throw new BadRequestException('idempotencyKey zorunlu');
 
     const approval = await this.officeApproval.getByIdForTenant(approvalRequestId, tenantId);
+    // K-EK-09: gövdedeki dosyayı rota kapısı doğrular; talep BAŞKA bir dosyanın olabilir ve aşağıdaki 400 / 409 yanıtları
+    // talebin varlığını ve durumunu söyler. Talebin kendi dosyası aktöre görünmüyorsa var olmayan taleple aynı yanıt verilir.
+    const viewScope = requireCaseViewScope(this.caseViewScope);
+    const approvalCaseId = (approval.savedIntent as Partial<PayoutSavedIntent> | null)?.caseId;
+    if (viewScope && !(await viewScope.isCaseVisible(tenantId, userId, approvalCaseId))) {
+      throw new NotFoundException('Onay talebi bulunamadı.');
+    }
     if (approval.actionCode !== ActionCode.CLIENT_PAYOUT_POST || approval.targetType !== PAYOUT_REQUEST_TARGET_TYPE) {
       throw new ConflictException('Onay talebi bu payout finalize akışına ait değil');
     }
