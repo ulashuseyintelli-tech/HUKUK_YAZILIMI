@@ -15,6 +15,10 @@ import { PasswordResetController } from "./password-reset/password-reset.control
 // F02 K-A1 B-1 (owner kararı 31.10.2026): kartsız hesabı kişi kartına bağlama (ADMIN; dar ürün ucu; yeni kimlik mimarisi yok).
 import { AccountCardLinkService } from "./account-card-link/account-card-link.service";
 import { AccountCardLinkController } from "./account-card-link/account-card-link.controller";
+// K-EK-10: geri dönen avukatın parolası olan kapalı hesabını yeniden açma (ADMIN + F01).
+import { OfficeApprovalModule } from "../office-approval/office-approval.module";
+import { LawyerAccountReopenController } from "./account-reopen/lawyer-account-reopen.controller";
+import { LawyerAccountReopenService } from "./account-reopen/lawyer-account-reopen.service";
 
 @Module({
   imports: [
@@ -34,9 +38,10 @@ import { AccountCardLinkController } from "./account-card-link/account-card-link
     // OFFICE-AUTH-P02: credential-recovery e-postası için de aynı servis kullanılır.
     // AuditService global (AuditModule @Global), ConfigService global → ek import gerekmez.
     NotificationModule,
+    OfficeApprovalModule,
   ],
-  controllers: [AuthController, UserInviteController, PasswordResetController, AccountCardLinkController],
-  providers: [AuthService, JwtStrategy, UserInviteService, PasswordResetService, AccountCardLinkService],
+  controllers: [AuthController, UserInviteController, PasswordResetController, AccountCardLinkController, LawyerAccountReopenController],
+  providers: [AuthService, JwtStrategy, UserInviteService, PasswordResetService, AccountCardLinkService, LawyerAccountReopenService],
   exports: [AuthService],
 })
 export class AuthModule {}

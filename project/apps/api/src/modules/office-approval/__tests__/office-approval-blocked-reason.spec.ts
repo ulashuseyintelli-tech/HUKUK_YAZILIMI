@@ -1,0 +1,47 @@
+import {
+  APPROVAL_BLOCKED_REASONS,
+  APPROVAL_BLOCKED_TEXT,
+  approvalBlockedMessage,
+  approvalBlockedReasonOf,
+  approvalRequestedMessage,
+} from '../office-approval-blocked-reason';
+
+/** FINAL R03 / B03-b, K-EK-03 — karara kapalı talebin nedeni ve çözümü tek tablodan gelir; talebi açan yüzey aynı metni gösterir. */
+describe('onay talebi neden karara bağlanamıyor — ortak kod ve metin', () => {
+  it('her kodun durumu, nedeni ve ne yapılacağı yazılıdır', () => {
+    expect(Object.keys(APPROVAL_BLOCKED_TEXT)).toEqual([...APPROVAL_BLOCKED_REASONS]);
+    for (const code of APPROVAL_BLOCKED_REASONS) {
+      const { title, reason, solution } = APPROVAL_BLOCKED_TEXT[code];
+      for (const text of [title, reason, solution]) expect(text.trim().length).toBeGreaterThan(0);
+      expect(reason).toMatch(/\.$/);
+      expect(solution).toMatch(/\.$/);
+      expect(approvalBlockedMessage({ blockedReason: code })).toBe(`${title}. ${reason} ${solution}`);
+      expect(approvalRequestedMessage({ blockedReason: code })).toBe(`Onay talebi oluşturuldu. ${title}. ${reason} ${solution}`);
+    }
+  });
+
+  it('kimlik nedenleri nerede ne yapılacağını söyler ve talebin kaybolmadığını belirtir', () => {
+    for (const code of ['REQUESTER_IDENTITY_UNPROVEN', 'EXPENSE_CREATOR_IDENTITY_UNPROVEN'] as const) {
+      const { solution } = APPROVAL_BLOCKED_TEXT[code];
+      for (const part of ['Büro Ayarları', 'Avukatlar ya da Personel', 'giriş hesabını', 'TCKN', 'Talep bekler']) expect(solution).toContain(part);
+    }
+  });
+
+  it('K-EK-03: tek kişilik büroda neden öz-onay yasağıdır, çözüm ikinci onaycı eklemektir ve nerede yapılacağı yazar', () => {
+    const { title, reason, solution } = APPROVAL_BLOCKED_TEXT.NO_INDEPENDENT_APPROVER;
+    expect(title).toBe('Uygun bağımsız onaycı yok');
+    expect(reason).toMatch(/kendi talebini.*kendi masrafını onaylayamaz.*başka bir onaycı gerekir/);
+    expect(solution).toMatch(/^İkinci onaycı ekleyin: /);
+    for (const part of ['Büro Ayarları', 'Avukatlar', 'Ortak Avukat', 'onay yetkisi (delege)', 'TCKN', 'giriş hesabını', 'Talep bekler']) {
+      expect(solution).toContain(part);
+    }
+  });
+
+  it('neden yoksa ya da kod tanınmıyorsa talep yalnız "onay bekliyor" der; neden uydurulmaz', () => {
+    for (const source of [{}, { independentApproverCount: 2 }, { blockedReason: undefined }, { blockedReason: 'BASKA_BIR_KOD' }]) {
+      expect(approvalBlockedReasonOf(source)).toBeUndefined();
+      expect(approvalBlockedMessage(source)).toBeUndefined();
+      expect(approvalRequestedMessage(source)).toBe('Onay talebi oluşturuldu, yetkili onayı bekleniyor.');
+    }
+  });
+});

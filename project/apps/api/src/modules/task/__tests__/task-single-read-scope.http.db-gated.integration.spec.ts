@@ -25,7 +25,7 @@ import { TASK_VIEW_ALL_KEY, TASK_VIEW_SCOPE_FLAG } from "../task-view-scope";
  *  - görev atanmış ama dosyada ilişkisi yok → görev görünür, dosya gömülmez;
  *  - dosyada büro geneli izin (`office.cases.view_all`) var ama görevle ilişkisi yok → görev görünmez;
  *  - görevde büro geneli izin (`office.tasks.view_all`) var ama dosyada ilişkisi yok → görev görünür, dosya gömülmez.
- * Gerçek HTTP (TaskModule + ValidationPipe) + tek kullanımlık PostgreSQL; JWT yerine DB kimliği. Yazım uçları değişmez.
+ * Gerçek HTTP (TaskModule + ValidationPipe) + tek kullanımlık PostgreSQL; JWT yerine DB kimliği. Yazım uçları aynı kapsama bağlıdır (K-EK-09).
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("Task single read scope requires TEST_DATABASE_URL in CI.");
@@ -251,14 +251,18 @@ describeDb("F02 P3 tarama S10 — tek görev okuması görev kapsamı + gömül�
       await expect(service.findOneForActor(w.tA, t.c4Assigned, undefined as never)).rejects.toMatchObject({ response: { code: "CASE_VIEW_SCOPE_UNRESOLVED" } });
     });
 
-    it("yazım değişmez: görev kapsamı dışındaki kullanıcının güncellemesi bayrak açıkken de bugünkü sonucu verir; VIEWER 403", async () => {
+    it("K-EK-09: görev kapsamı dışındaki kullanıcının güncellemesi bayrak kapalıyken bugünkü sonucu verir, açıkken var olmayan görevle aynı 404'ü alır; VIEWER 403", async () => {
       const put = (actor: string, id: string) => request(app.getHttpServer()).put(`/tasks/${id}`).set("x-test-user-id", actor).send({ description: "karakterizasyon" });
       flags(false, false);
       const before = await put(w.u.nobody, t.writeOff);
       flags(true, true);
+      expect(before.status).toBe(200);
+      const row = await db.task.findUniqueOrThrow({ where: { id: t.writeOn } });
+      const read = await http.get(w.u.nobody, `/tasks/${t.writeOn}`);
       const after = await put(w.u.nobody, t.writeOn);
-      expect(after.status).toBe(before.status);
-      expect(after.status).not.toBe(404);
+      expect([read.status, after.status]).toEqual([404, 404]);
+      expect(after.body).toEqual((await put(w.u.nobody, w.missing)).body);
+      expect(await db.task.findUniqueOrThrow({ where: { id: t.writeOn } })).toEqual(row);
       const viewer = await put(w.u.viewer, t.writeOn);
       expect(viewer.status).toBe(403);
       expect(JSON.stringify(viewer.body)).not.toContain("VIEW_SCOPE");

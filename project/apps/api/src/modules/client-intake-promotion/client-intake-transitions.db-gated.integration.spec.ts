@@ -1,6 +1,7 @@
 /** Real PostgreSQL source-command serialization. No HTTP/role-policy or live acceptance claim. */
 import { randomUUID } from 'node:crypto';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
+import { findOrCreateDebtorAddress } from '../../common/address-hash.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
@@ -119,6 +120,15 @@ dbDescribe('Client intake source transitions — independent PostgreSQL pools', 
     };
   }
 
+  /** Beyandan ÖNCE borçluda kayıtlı (başka kaynaktan gelmiş, doğrulanmış) adres. */
+  const ADDRESS = { street: 'Synthetic 1', city: 'Test' };
+  async function registeredAddress(): Promise<{ id: string }> {
+    const { address } = await findOrCreateDebtorAddress(a, {
+      debtorId, ...ADDRESS, country: 'Türkiye', source: 'MERNIS', type: 'MERNIS', verified: true, rawAddress: 'kayitli adres metni',
+    });
+    return address;
+  }
+
   it('claim/claim: later claimant cannot overwrite the accepted owner', async () => {
     await a.clientIntakeSubmission.update({ where: { id: submissionId }, data: { status: 'CLIENT_SUBMITTED' } });
     const results = await ordered(db => services(db).review.claim(tenantId, submissionId, userId), db => services(db).review.claim(tenantId, submissionId, 'other-actor'));
@@ -188,8 +198,9 @@ dbDescribe('Client intake source transitions — independent PostgreSQL pools', 
     const s = await state(); expect(s.intel).toHaveLength(2); expect(s.audits).toHaveLength(2); expect(s.submission.status).toBe('COMPLETED');
   });
 
-  it.each(['single', 'bulk', 'address'] as const)('%s audit failure rolls back target, field and parent status', async kind => {
-    if (kind === 'address') await a.clientIntakeField.update({ where: { id: fields[0] }, data: { category: 'ADDRESS' } });
+  it.each(['single', 'bulk', 'address', 'duplicate address'] as const)('%s audit failure rolls back target, field and parent status', async kind => {
+    if (kind.includes('address')) await a.clientIntakeField.update({ where: { id: fields[0] }, data: { category: 'ADDRESS' } });
+    if (kind === 'duplicate address') await registeredAddress();
     const before = await state();
     const audit = new AuditService(a);
     jest.spyOn(audit, 'logInTransaction').mockRejectedValue(new Error('synthetic audit failure'));
@@ -228,14 +239,117 @@ dbDescribe('Client intake source transitions — independent PostgreSQL pools', 
     }
   });
 
-  it('address replay stays DUPLICATE_ADDRESS without falsely marking the other source field', async () => {
+  it('F08 K7: address replay links the second field to the same address and finishes the submission', async () => {
     await a.clientIntakeField.updateMany({ where: { submissionId }, data: { category: 'ADDRESS' } });
     const dto = { debtorId, street: 'Synthetic 1', city: 'Test' };
     const results = await ordered(db => services(db).promote.promoteAddress(tenantId, fields[0], userId, dto), db => services(db).promote.promoteAddress(tenantId, fields[1], userId, dto));
     expect(results.map(r => r.status)).toEqual(['fulfilled', 'fulfilled']);
     expect((results[0] as any).value.result).toBe('PROMOTED'); expect((results[1] as any).value.result).toBe('DUPLICATE_ADDRESS');
-    const s = await state(); expect(s.addresses).toHaveLength(1); expect(s.audits).toHaveLength(1);
-    expect(s.fields.find(f => f.id === fields[1])?.promotedRefId).toBeNull(); expect(s.submission.status).toBe('PARTIALLY_PROMOTED');
+    const s = await state(); expect(s.addresses).toHaveLength(1); expect(s.audits).toHaveLength(2);
+    expect(s.fields.map(f => f.promotedRefId)).toEqual([s.addresses[0].id, s.addresses[0].id]); expect(s.submission.status).toBe('COMPLETED');
+  });
+
+  it('F08 K7: borçluda zaten kayıtlı adres beyanı — yeni adres 0, alan mevcut adrese bağlı, gönderim tamamlandı, denetim 1', async () => {
+    const existing = await registeredAddress();
+    await a.clientIntakeField.update({ where: { id: fields[0] }, data: { category: 'ADDRESS' } });
+    await a.clientIntakeField.update({ where: { id: fields[1] }, data: { reviewStatus: 'REJECTED' } });
+    const before = await state();
+    expect(before.addresses).toHaveLength(1);
+
+    const { promote, review } = services(a);
+    const again = { debtorId, street: ' SYNTHETIC   1 ', city: 'test' }; // yazım farkı aynı adrestir
+    expect(await promote.promoteAddress(tenantId, fields[0], userId, again)).toEqual({
+      result: 'DUPLICATE_ADDRESS', debtorAddressId: existing.id, submissionStatus: 'COMPLETED',
+    });
+
+    const s = await state();
+    expect(s.addresses).toEqual(before.addresses); // yeni adres 0; mevcut kaydın kaynağı, doğrulaması ve metni değişmedi
+    const linked = s.fields.find(f => f.id === fields[0])!;
+    expect(linked).toMatchObject({
+      value: before.fields.find(f => f.id === fields[0])!.value, reviewStatus: 'APPROVED',
+      promotedRefType: 'DebtorAddress', promotedRefId: existing.id, promotedById: userId, promotedAt: expect.any(Date),
+    });
+    expect(s.submission).toMatchObject({ status: 'COMPLETED', reviewedById: userId });
+    expect(s.audits).toHaveLength(1);
+    expect(s.audits[0]).toMatchObject({ action: 'CLIENT_INTAKE_PROMOTE_ADDRESS', entityType: 'CLIENT_INTAKE_FIELD', entityId: fields[0], userId });
+    expect(JSON.stringify(s.audits[0])).toContain(existing.id);
+    expect(JSON.stringify(s.audits[0])).toContain('DUPLICATE_ADDRESS');
+
+    // Kapanan alan yeniden aktarılamaz, kararı değiştirilemez.
+    await expect(promote.promoteAddress(tenantId, fields[0], userId, again)).rejects.toMatchObject({ status: 400 });
+    await expect(review.reviewField(tenantId, fields[0], userId, 'REJECT')).rejects.toMatchObject({ status: 400 });
+    expect(await state()).toEqual(s);
+  });
+
+  it.each([['onaylı ama aktarılmamış', 'APPROVED'], ['inceleme bekleyen', 'PENDING']] as const)(
+    'F08 K7: %s alan kaldıysa mükerrer adres gönderimi tamamlamaz (alan yine kapanır)',
+    async (_label, reviewStatus) => {
+      const existing = await registeredAddress();
+      await a.clientIntakeField.update({ where: { id: fields[0] }, data: { category: 'ADDRESS' } });
+      await a.clientIntakeField.update({ where: { id: fields[1] }, data: { reviewStatus } });
+      const result = await services(a).promote.promoteAddress(tenantId, fields[0], userId, { debtorId, ...ADDRESS });
+      expect(result).toEqual({ result: 'DUPLICATE_ADDRESS', debtorAddressId: existing.id, submissionStatus: 'PARTIALLY_PROMOTED' });
+      const s = await state();
+      expect(s.submission.status).toBe('PARTIALLY_PROMOTED');
+      expect(s.fields.map(f => f.promotedRefId).filter(Boolean)).toEqual([existing.id]);
+    },
+  );
+
+  it('F08 K7: başka borçluda kayıtlı aynı adres mükerrer değildir; alan o kayda bağlanmaz', async () => {
+    const other = await a.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Synthetic Other', firstName: 'Synthetic', lastName: 'Other' } });
+    const { address: foreign } = await findOrCreateDebtorAddress(a, { debtorId: other.id, ...ADDRESS, country: 'Türkiye' });
+    await a.clientIntakeField.update({ where: { id: fields[0] }, data: { category: 'ADDRESS' } });
+    const result = await services(a).promote.promoteAddress(tenantId, fields[0], userId, { debtorId, ...ADDRESS });
+    expect(result.result).toBe('PROMOTED');
+    const s = await state();
+    expect(s.addresses).toHaveLength(1);
+    expect(s.addresses[0].id).not.toBe(foreign.id);
+    expect(s.fields.find(f => f.id === fields[0])?.promotedRefId).toBe(s.addresses[0].id);
+  });
+
+  it('F08 K7: iki ayrı gönderim aynı adresi aynı anda aktarırsa tek adres oluşur ve ikisi de ona bağlanır', async () => {
+    await a.clientIntakeField.update({ where: { id: fields[0] }, data: { category: 'ADDRESS' } });
+    const link = await a.clientIntakeLink.create({ data: { tenantId, clientId, caseId, tokenHash: randomUUID(), scope: ['ADDRESS'], createdById: userId } });
+    const other = await a.clientIntakeSubmission.create({
+      data: { tenantId, clientId, caseId, intakeLinkId: link.id, status: 'IN_REVIEW', fields: { create: [{ category: 'ADDRESS', value: 'synthetic address', reviewStatus: 'APPROVED' }] } },
+      include: { fields: true },
+    });
+    const written = deferred();
+    const release = deferred();
+    // Birinci aktarım bütün yazımlarını yapar, commit'ten hemen önce bekletilir.
+    const slow = new Proxy(a, { get(target, key) {
+      if (key === '$transaction') return (fn: any, options: any) => target.$transaction(async tx => {
+        const out = await fn(tx);
+        written.resolve();
+        await release.promise;
+        return out;
+      }, options);
+      const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    const first = services(slow).promote.promoteAddress(tenantId, fields[0], userId, { debtorId, ...ADDRESS });
+    await written.promise;
+    const second = services(b).promote.promoteAddress(tenantId, other.fields[0].id, userId, { debtorId, ...ADDRESS })
+      .then(value => ({ value }), reason => ({ reason }));
+    try {
+      const deadline = Date.now() + 3_000;
+      let waiting = 0;
+      while (!waiting && Date.now() < deadline) {
+        const rows = await a.$queryRaw<Array<{ n: number }>>`
+          SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock' AND (query LIKE '%"DebtorAddress"%' OR query LIKE '%"Debtor"%')`;
+        waiting = rows[0].n;
+        if (!waiting) await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      expect(waiting).toBe(1);
+    } finally {
+      release.resolve();
+    }
+    const winner = await first;
+    expect(await second).toEqual({ value: { result: 'DUPLICATE_ADDRESS', debtorAddressId: winner.debtorAddressId, submissionStatus: 'COMPLETED' } });
+    const s = await state();
+    expect(s.addresses.map(row => row.id)).toEqual([winner.debtorAddressId]);
+    expect((await a.clientIntakeField.findUniqueOrThrow({ where: { id: other.fields[0].id } })).promotedRefId).toBe(winner.debtorAddressId);
+    expect(s.audits).toHaveLength(2);
   });
 
   it('distinct address fields can each create a target under one submission', async () => {

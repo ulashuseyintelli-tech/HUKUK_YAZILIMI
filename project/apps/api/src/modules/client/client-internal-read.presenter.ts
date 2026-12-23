@@ -1,11 +1,14 @@
 import { maskEmail, maskIban, maskIdentity, maskPhone } from '../../common/pii-mask.util';
 import { presentPoaRead } from '../poa/poa.service';
+import { effectiveClientIdentityNo } from './client-effective-identity';
 
 /** Only internal HTTP read projections; never use for persistence or document generation. */
 export function presentInternalClient<T extends Record<string, any>>(client: T, purpose: 'LIST' | 'CONTACT_DETAIL'): T {
   const result: Record<string, any> = { ...client };
   const mask = (value: unknown, fn: (value: string) => string) =>
     typeof value === 'string' && value.length > 0 ? fn(value) : value;
+  // K-EK-20: birleşik kimlik kaydın etkin türüne göre okunur; şirket kaydında kalmış eski TCKN gösterilmez.
+  if ('identityNo' in result) result.identityNo = effectiveClientIdentityNo(client);
   for (const key of ['tckn', 'vkn', 'identityNo']) {
     if (key in result) result[key] = mask(result[key], maskIdentity);
   }

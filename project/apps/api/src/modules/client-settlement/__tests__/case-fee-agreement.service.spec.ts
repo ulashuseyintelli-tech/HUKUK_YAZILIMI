@@ -294,3 +294,36 @@ describe('CaseFeeAgreementService — terminate / read', () => {
     );
   });
 });
+
+describe('K-EK-09 — sözleşme yazımı dosya kapsamı ister', () => {
+  const FLAG = 'OFFICE_CASE_VIEW_SCOPE_ENABLED';
+  const previous = process.env[FLAG];
+  afterEach(() => {
+    if (previous === undefined) delete process.env[FLAG];
+    else process.env[FLAG] = previous;
+  });
+
+  const WRITES: Array<[string, (service: CaseFeeAgreementService) => Promise<unknown>]> = [
+    ['create', (service) => service.create(TENANT, FLAT, ACTOR)],
+    ['update', (service) => service.update(TENANT, 'x', { feeType: 'FLAT_AMOUNT', flatAmount: '10.00' } as any, ACTOR)],
+    ['terminate', (service) => service.terminate(TENANT, 'x', ACTOR)],
+  ];
+
+  it.each(WRITES)('%s: bayrak açık + kapsam servisi bağlanmamış → 403 CASE_VIEW_SCOPE_UNRESOLVED; yetki sorulmaz, transaction açılmaz', async (_name, write) => {
+    process.env[FLAG] = 'true';
+    const { prisma } = buildPrisma();
+    const approval = buildApproval();
+    await expect(write(svc(prisma, approval))).rejects.toMatchObject({ status: 403, response: { code: 'CASE_VIEW_SCOPE_UNRESOLVED' } });
+    expect(approval.isApproverEligible).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it.each(WRITES)('%s: bayrak kapalı → kapsam servisi çağrılmaz', async (_name, write) => {
+    delete process.env[FLAG];
+    const scope = { isCaseObjectVisible: jest.fn() } as any;
+    const { prisma } = buildPrisma({ current: { id: 'x', caseClientId: 'cc-1', status: 'ACTIVE', feeType: 'FLAT_AMOUNT', flatAmount: '5' }, byId: { id: 'x' } });
+    await write(new CaseFeeAgreementService(prisma as any, buildApproval(), buildAudit(), scope)).catch(() => undefined);
+    expect(scope.isCaseObjectVisible).not.toHaveBeenCalled();
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+});

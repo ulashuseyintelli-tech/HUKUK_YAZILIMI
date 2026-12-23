@@ -2,12 +2,15 @@ import { BadRequestException, Inject, Injectable, NotFoundException, Optional } 
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
+import { sumOpenReimbursementReservations } from '@/modules/client-settlement/reimbursement-reservation';
 import { hasRecordedExpenseSend } from './expense-send-evidence';
 import { EXPENSE_EMAIL_ATTEMPT_ACTIONS } from './opening-expense-email-outcome';
 import {
   expenseCurrencyCode,
   expensePastDueMark,
+  expenseReservationView,
   formatExpenseAmountText,
+  isExpenseClosedByOffsetOrReimbursement,
   lastEmailAttemptView,
   paymentKeyDigest,
   type ExpenseLastEmailAttemptView,
@@ -65,6 +68,10 @@ export interface ExpenseFinanceView {
   remaining?: string;
   /** Ham ortak kalan negatif (fazla uygulama): kayıt incelenmelidir. */
   remainingNeedsReview?: boolean;
+  /** Kesinleşmemiş dağıtımlara ayrılan tutar (iki ondalıklı metin); `remaining` içinden DÜŞÜLMEZ (B02-EK-1). */
+  reservedForDistribution?: string;
+  /** Ayrılan tutar kalanı aşıyor ya da talep iptal: bekleyen dağıtım bu hâliyle kesinleştirilemez. */
+  distributionBlocked?: boolean;
   dueDate?: string | null;
   /** Okuma anındaki vade göstergesi (kayıtlı durumdan ayrı; vadesiz talepte her zaman false). */
   pastDue?: boolean;
@@ -80,6 +87,8 @@ export interface ExpenseFinanceView {
 export interface ExpenseViewExtras {
   /** Ortak kalan (ham; negatif olabilir). */
   remaining: Prisma.Decimal;
+  /** Kesinleşmemiş dağıtımlara ayrılan tutar (`sumOpenReimbursementReservations`). */
+  reserved: Prisma.Decimal;
   pastDue: boolean;
   hasSendEvidence: boolean;
   lastEmailAttempt: ExpenseLastEmailAttemptView | null;
@@ -146,6 +155,13 @@ export class ExpenseViewService {
     return Prisma.Decimal.max(extras.remaining, ZERO).toDecimalPlaces(2).toNumber();
   }
 
+  /** Kalanı mahsup / iade ile bitmiş açık talep (B02-EK-3 / K-EK-05); ortak kalan bilinmiyorsa (ek bilgi yok) söylenmez. */
+  private closedByOffsetOrReimbursement(expense: any, extras?: ExpenseRemainingExtras): boolean {
+    return !!extras && isExpenseClosedByOffsetOrReimbursement({
+      status: expense.status, totalAmount: new Prisma.Decimal(expense.totalAmount), paidTotal: new Prisma.Decimal(expense.paidTotal || 0), remaining: extras.remaining,
+    });
+  }
+
   expenseToTask(expense: any, extras?: ExpenseRemainingExtras): ExpenseTaskView {
     const totalAmount = Number(expense.totalAmount);
     const paidAmount = Number(expense.paidTotal || 0);
@@ -153,12 +169,12 @@ export class ExpenseViewService {
     const money = (amount: number) => formatExpenseAmountText(amount, expense.currency);
 
     let status: ExpenseTaskView['status'] = 'BEKLIYOR';
-    if (expense.status === 'PAID') status = 'YAPILDI';
+    if (expense.status === 'PAID' || this.closedByOffsetOrReimbursement(expense, extras)) status = 'YAPILDI';
     else if (expense.status === 'CANCELLED') status = 'IPTAL';
 
     let priority: ExpenseTaskView['priority'] = 'MEDIUM';
     if (expense.gateType === 'BLOCKING' && status === 'BEKLIYOR') priority = 'HIGH';
-    if (expense.status === 'OVERDUE') priority = 'URGENT';
+    if (expense.status === 'OVERDUE' && status === 'BEKLIYOR') priority = 'URGENT';
 
     const stageLabels: Record<string, string> = {
       OPENING: 'Takip açılış masrafları',
@@ -231,6 +247,7 @@ export class ExpenseViewService {
         currency: expenseCurrencyCode(expense.currency),
         remaining: Prisma.Decimal.max(extras.remaining, ZERO).toFixed(2),
         remainingNeedsReview: extras.remaining.lt(0),
+        ...expenseReservationView({ status: expense.status, remaining: extras.remaining, reserved: extras.reserved }),
         dueDate: isoOrNull(expense.dueDate),
         pastDue: extras.pastDue,
         hasSendEvidence: extras.hasSendEvidence,
@@ -252,8 +269,10 @@ export class ExpenseViewService {
     const paidAmount = Number(expense.paidTotal || 0);
     const money = (amount: number) => formatExpenseAmountText(amount, expense.currency);
 
+    // Kalanı mahsup / iade ile biten talep müvekkil için de tamamlanmıştır; "ödendi" denmez, metin nasıl kapandığını yazar.
+    const closedWithoutPayment = this.closedByOffsetOrReimbursement(expense, extras);
     let status: ExpenseClientRequestView['status'] = 'BEKLIYOR';
-    if (expense.status === 'PAID') status = 'TAMAMLANDI';
+    if (expense.status === 'PAID' || closedWithoutPayment) status = 'TAMAMLANDI';
     else if (expense.status === 'PARTIAL') status = 'KISMI';
     else if (expense.status === 'CANCELLED') status = 'IPTAL';
 
@@ -267,11 +286,11 @@ export class ExpenseViewService {
     let content = `${title} - ${money(totalAmount)}`;
     const remainingAmount = this.shownRemaining(totalAmount, paidAmount, extras);
     // Ek bilgi yokken eski kural (kısmi ödeme); ortak kalan biliniyorsa mahsup / iade ile azalmış kalan da yazılır.
-    // Kalan 0 iken de yazılır (inceleme F-2): tam mahsupla / fazla uygulamayla kapanmış talep, hiç ödenmemiş taleple aynı
-    // metni vermez. Tam ödenmiş talep (TAMAMLANDI) zaten durumuyla ayrışır; metni değişmez. Durum alanı burada DEĞİŞMEZ.
-    const showKnownRemaining = remainingAmount < totalAmount && (remainingAmount > 0 || status !== 'TAMAMLANDI');
+    // Kalan 0 iken de yazılır (inceleme F-2): mahsup / iade ile kapanmış talep, hiç ödenmemiş taleple aynı metni vermez.
+    // Tamamı nakit ödenmiş talebin metni değişmez.
+    const showKnownRemaining = remainingAmount < totalAmount && (remainingAmount > 0 || expense.status !== 'PAID');
     if (extras ? showKnownRemaining : paidAmount > 0 && paidAmount < totalAmount) {
-      content += ` (Kalan: ${money(remainingAmount)})`;
+      content += ` (Kalan: ${money(remainingAmount)}${closedWithoutPayment ? '; mahsup / iade ile kapandı' : ''})`;
     }
 
     return {
@@ -333,7 +352,8 @@ export class ExpenseViewService {
     const remaining = await settlement.computeExpenseRemaining(
       db, tenantId, expense.id, new Prisma.Decimal(expense.totalAmount), new Prisma.Decimal(expense.paidTotal ?? 0),
     );
-    const [hasSendEvidence, lastAttempt, reversals, paymentAudits] = await Promise.all([
+    const [reserved, hasSendEvidence, lastAttempt, reversals, paymentAudits] = await Promise.all([
+      sumOpenReimbursementReservations(db, tenantId, [expense.id]),
       hasRecordedExpenseSend(db, tenantId, expense),
       db.expenseAuditLog.findFirst({
         where: { expenseRequestId: expense.id, action: { in: [...EXPENSE_EMAIL_ATTEMPT_ACTIONS] } },
@@ -361,6 +381,7 @@ export class ExpenseViewService {
     }
     return {
       remaining,
+      reserved: reserved.get(expense.id) ?? ZERO,
       pastDue: expensePastDueMark({ status: expense.status, dueDate: expense.dueDate, now, remaining }),
       hasSendEvidence,
       lastEmailAttempt: lastEmailAttemptView(lastAttempt),
@@ -451,6 +472,7 @@ export class ExpenseViewService {
 
   async getPendingExpenseTasks(tenantId: string, scope?: Prisma.ExpenseRequestWhereInput | null): Promise<ExpenseTaskView[]> {
     // scope (F02 P3 tarama S2): verilirse kuyruk yalnız aktörün masraf kapsamındaki talepleri taşır.
+    // Kalanı mahsup / iade ile bitmiş talep açık durumda kalsa da bekleyen iş değildir; kuyruğa girmez (K-EK-05).
     const expenses = await this.prisma.expenseRequest.findMany({
       where: { tenantId, status: { in: ['PENDING', 'SENT', 'REMINDED', 'PARTIAL', 'OVERDUE'] as any }, ...(scope ? { AND: [scope] } : {}) },
       include: {
@@ -463,11 +485,13 @@ export class ExpenseViewService {
 
     const results: ExpenseTaskView[] = [];
     for (const expense of expenses) {
+      const extras = await this.loadRemainingOnly(tenantId, expense);
+      if (this.closedByOffsetOrReimbursement(expense, extras)) continue;
       const payments = await (this.prisma as any).expensePayment.findMany({
         where: { expenseRequestId: expense.id },
         orderBy: { paymentDate: 'desc' },
       });
-      results.push(this.expenseToTask({ ...expense, payments }, await this.loadRemainingOnly(tenantId, expense)));
+      results.push(this.expenseToTask({ ...expense, payments }, extras));
     }
     return results.sort((a, b) => {
       if (a.metadata.gateType === 'BLOCKING' && b.metadata.gateType !== 'BLOCKING') return -1;

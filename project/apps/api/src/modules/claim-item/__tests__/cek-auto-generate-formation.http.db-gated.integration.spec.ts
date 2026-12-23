@@ -7,6 +7,7 @@ import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseService } from '../../case/case.service';
+import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { ClaimItemModule } from '../claim-item.module';
 import { CEK_AUTO_GENERATE_FORMATION_OPTIONS } from '../formation-cek/cek-auto-generate-formation.service';
@@ -83,6 +84,8 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
     const legalCase = await prisma.case.create({
       data: { tenantId, fileNumber: `CI-K3-CEK-${label}-${suffix}`, type: 'GENERAL_EXECUTION' },
     });
+    // B03-b: onaya giden taraflar kimliği kanıtlı kişi olmalı (kartta geçerli TCKN); numaralar üretilmiştir.
+    let kisi = 0;
     async function actor(
       key: string,
       role: 'USER' | 'VIEWER',
@@ -93,7 +96,7 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
         data: { tenantId, email: `${key}-${suffix}@example.test`, name: key, surname: 'K3', role },
       });
       const lawyer = await prisma.lawyer.create({
-        data: { tenantId, officeId: office.id, userId: user.id, name: key, surname: 'K3', lawyerRank: rank },
+        data: { tenantId, officeId: office.id, userId: user.id, name: key, surname: 'K3', lawyerRank: rank, tckn: syntheticTckn(++kisi) },
       });
       if (casePermissions) {
         await prisma.caseLawyer.create({ data: { caseId: legalCase.id, lawyerId: lawyer.id, casePermissions } });
@@ -258,18 +261,18 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
     it('tekrarlanan istek aynı talebi döner; onay sonrası tekrar istek ve tekrar onay mükerrer kalem üretmez', async () => {
       const f = await fixture('replay');
       const payload = body(f);
+      await prisma.lawyer.update({ where: { id: f.requester.lawyerId }, data: { tckn: null } });
       const first = await post('/claim-items/auto-generate', f.requester.userId, payload);
       await prisma.lawyer.update({ where: { id: f.requester.lawyerId }, data: { tckn: '10000000146' } });
-      await prisma.lawyer.update({ where: { id: f.approver.lawyerId }, data: { tckn: '20000000046' } });
       const again = await post('/claim-items/auto-generate', f.requester.userId, payload);
       expect(first.status).toBe(201);
       expect(again.status).toBe(201);
       expect(again.body.data.approvalRequestId).toBe(first.body.data.approvalRequestId);
       expect(again.body.data.data.replayed).toBe(true);
       // FINAL-R01 B03-a: ilk istekte talep edenin kartında kimlik numarası yok → sayı 0 değil null (sayılamadı);
-      // kimlik eklendikten sonraki tekrar gerçek sayıyı (1) verir.
+      // kimlik eklendikten sonraki tekrar gerçek sayıyı (iki ortak: 2) verir.
       expect(first.body.data).toHaveProperty('independentApproverCount', null);
-      expect(again.body.data).toHaveProperty('independentApproverCount', 1);
+      expect(again.body.data).toHaveProperty('independentApproverCount', 2);
       expect(await prisma.claimItemFormationIntent.count({ where: { tenantId: f.tenantId } })).toBe(2);
 
       const id = first.body.data.approvalRequestId;
@@ -295,8 +298,8 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
       ]);
       expect([a.status, b.status]).toEqual([201, 201]);
       expect(a.body.data.approvalRequestId).toBe(b.body.data.approvalRequestId);
-      expect(a.body.data).toHaveProperty('independentApproverCount', null);
-      expect(b.body.data).toHaveProperty('independentApproverCount', null);
+      expect(a.body.data).toHaveProperty('independentApproverCount', 2);
+      expect(b.body.data).toHaveProperty('independentApproverCount', 2);
       expect(await prisma.claimItemFormationIntent.count({ where: { tenantId: f.tenantId } })).toBe(2);
 
       const id = a.body.data.approvalRequestId;

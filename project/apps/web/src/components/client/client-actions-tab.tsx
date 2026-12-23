@@ -153,7 +153,13 @@ function retryAsNewSignalDetail(signal: ClientOperatingSnapshot['signals'][numbe
 
 function retryAsNewFormNotice(signal: ClientOperatingSnapshot['signals'][number]) {
   const prefix = signal.key === 'intake.delivery_stuck' ? 'Önceki gönderim tamamlanmadan kaldı.' : 'Önceki gönderim başarısız oldu.';
-  return `${prefix} Yeni bir intake bağlantısı oluşturulacak ve yeni e-posta gönderimi denenecek. Eski link otomatik iptal edilmez.`;
+  return `${prefix} Yeni bir intake bağlantısı oluşturulacak ve yeni e-posta gönderimi denenecek. ${oldLinkNotice(signal)}`;
+}
+
+/** K-EK-16: kesin gönderilemeyen e-postanın linki sunucuda iptal edilmiştir; belirsiz sonuçta link etkin kalır. */
+function oldLinkNotice(signal: ClientOperatingSnapshot['signals'][number]) {
+  if (signal.key === 'intake.delivery_stuck') return 'Eski link otomatik iptal edilmez.';
+  return 'E-posta kesin gönderilemediyse eski link iptal edilmiştir; sonuç belirsizse eski link etkin kalır.';
 }
 function disabledText(item: ClientActionCatalogItem) {
   return item.disabledReason || item.requiredState || 'Bu işlem sonraki fazda açılacak.';
@@ -281,7 +287,7 @@ export function ClientActionsTab({ clientId, onNavigateActivity }: ClientActions
                   <p className="text-xs opacity-80">{signal.description}</p>
                   {retrySignal && (
                     <div className="mt-2 space-y-2">
-                      <p className="text-xs opacity-90">{retryAsNewSignalDetail(signal)} Eski link otomatik iptal edilmez.</p>
+                      <p className="text-xs opacity-90">{retryAsNewSignalDetail(signal)} {oldLinkNotice(signal)}</p>
                       <button
                         type="button"
                         disabled={!retryActionAvailable}
@@ -339,7 +345,12 @@ function endOfDayIso(dateStr: string): string {
 
 function deliveryStatusText(result: ClientWorkspaceCreateAndDeliverResult) {
   if (result.delivery.status === 'sent') return 'Link oluşturuldu ve e-posta gönderildi.';
-  if (result.delivery.status === 'failed') return 'Link oluşturuldu ancak e-posta gönderilemedi.';
+  if (result.delivery.status === 'failed') {
+    // K-EK-16: e-posta kesin gönderilemediyse sunucu linki iptal eder; belirsiz sonuçta (F08 K8) link etkin kalır.
+    return result.link.status === 'REVOKED'
+      ? 'E-posta gönderilemedi; oluşturulan link iptal edildi. Müvekkilin e-posta adresini ve büronun e-posta ayarlarını kontrol edip yeni link oluşturun.'
+      : 'Link oluşturuldu; e-posta gönderimi doğrulanamadı. Yeniden göndermeden önce müvekkille teyit edin.';
+  }
   if (result.delivery.status === 'sending') return 'Link oluşturuldu; e-posta gönderimi işleniyor.';
   return 'Link oluşturuldu; e-posta gönderimi bekliyor.';
 }

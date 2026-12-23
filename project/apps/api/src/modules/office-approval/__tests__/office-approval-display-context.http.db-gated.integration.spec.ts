@@ -10,6 +10,7 @@ import { CASE_VIEW_SCOPE_FLAG } from '../../case/case-view-scope';
 import { ClaimItemModule } from '../../claim-item/claim-item.module';
 import { ClaimLiabilityModule } from '../../claim-liability/claim-liability.module';
 import { OfficeApprovalService } from '../office-approval.service';
+import { syntheticTckn } from './synthetic-tckn.fixture';
 
 /**
  * Onay Kutusu görünüm bağlamı — kişi adları + GÜNCEL dosya (GERÇEK HTTP + disposable PostgreSQL). Tutarlar ve adlar SENTETİKTİR.
@@ -91,13 +92,13 @@ describeWithDisposableDb('Onay Kutusu görünüm bağlamı — adlar ve güncel 
       data: { tenantId, email: `ctx-req-${suffix}@example.test`, name: 'Sentetik', surname: 'Talepçi', role: 'USER' },
     });
     const requesterLawyer = await prisma.lawyer.create({
-      data: { tenantId, officeId: office.id, userId: requesterUser.id, name: 'Sentetik', surname: 'Talepçi', lawyerRank: 'LAWYER' },
+      data: { tenantId, officeId: office.id, userId: requesterUser.id, name: 'Sentetik', surname: 'Talepçi', lawyerRank: 'LAWYER', tckn: syntheticTckn(1) },
     });
     const approverUser = await prisma.user.create({
       data: { tenantId, email: `ctx-appr-${suffix}@example.test`, name: 'Sentetik', surname: 'Onaycı', role: 'ADMIN' },
     });
     const approverLawyer = await prisma.lawyer.create({
-      data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Sentetik', surname: 'Onaycı', lawyerRank: 'PARTNER' },
+      data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Sentetik', surname: 'Onaycı', lawyerRank: 'PARTNER', tckn: syntheticTckn(2) },
     });
     const fileNumber = `CTX-${label}-${suffix}`;
     const legalCase = await prisma.case.create({

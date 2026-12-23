@@ -213,6 +213,16 @@ export class PortalController {
     return this.portalService.changePassword(req.portalUser.sub, body.oldPassword, body.newPassword);
   }
 
+  /**
+   * Çıkış — oturumu sunucuda da kapatır (F09 K19). Hesap yalnız doğrulanmış oturumdan gelir; gövde okunmaz.
+   * POST /api/portal/logout
+   */
+  @Post("logout")
+  @UseGuards(PortalAuthGuard)
+  async logout(@Request() req: any) {
+    return this.portalService.logout(req.portalUser);
+  }
+
   // ==================== ADMIN ENDPOINTS (Büro Kullanıcısı) ====================
 
   /**
@@ -409,11 +419,14 @@ export class PortalController {
   /**
    * Bekleyen belgeleri getir (büro için)
    * GET /api/portal/admin/documents/pending
+   *
+   * F09 R03 K11: dört büro işlemi (mesaj okuma, yazma, okundu, belge kararı) ve listeleri tek müvekkil / dosya erişim
+   * kuralına bağlıdır; kural `portal-office-scope.ts` içinde yazılıdır, denetim serviste yapılır.
    */
   @Get("admin/documents/pending")
   @UseGuards(JwtAuthGuard)
   async getPendingDocuments(@Request() req: any) {
-    return this.portalService.getPendingDocuments(req.user.tenantId);
+    return this.portalService.getPendingDocuments(req.user.tenantId, req.user.id);
   }
 
   /**
@@ -548,7 +561,7 @@ export class PortalController {
   @Get("admin/messages/clients")
   @UseGuards(JwtAuthGuard)
   async getClientsWithMessages(@Request() req: any) {
-    return this.portalService.getClientsWithMessages(req.user.tenantId);
+    return this.portalService.getClientsWithMessages(req.user.tenantId, req.user.id);
   }
 
   /**
@@ -558,7 +571,7 @@ export class PortalController {
   @Get("admin/messages/:clientId")
   @UseGuards(JwtAuthGuard)
   async getClientMessages(@Param("clientId") clientId: string, @Request() req: any, @Query("before") before?: unknown) {
-    return this.portalService.getClientMessages(clientId, req.user.tenantId, undefined, before);
+    return this.portalService.getClientMessages(clientId, req.user.tenantId, req.user.id, undefined, before);
   }
 
   /** Explicit recipient open; listing the conversation does not acknowledge it. */

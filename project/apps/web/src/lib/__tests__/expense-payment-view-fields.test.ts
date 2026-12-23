@@ -32,6 +32,16 @@ describe('readExpensePaymentHistory — yeni alanlar', () => {
     for (const remaining of ['abc', '', -5, 500, null, '12.345']) expect((await read({ remaining })).commonRemaining).toBeUndefined();
   });
 
+  it('FINAL R03 B02-EK-1: dağıtıma ayrılan tutar ve takılan dağıtım işareti okunur; alan yoksa ya da bozuksa ikisi de yoktur', async () => {
+    expect(await read({ reservedForDistribution: '300.00', distributionBlocked: true })).toMatchObject({ reservedForDistribution: '300.00', distributionBlocked: true });
+    expect(await read({ reservedForDistribution: '0.00', distributionBlocked: false })).toMatchObject({ reservedForDistribution: '0.00', distributionBlocked: false });
+    for (const reservedForDistribution of [undefined, null, 300, '300', '-1.00', 'abc']) {
+      const history = await read({ reservedForDistribution, distributionBlocked: true });
+      expect(history).not.toHaveProperty('reservedForDistribution');
+      expect(history).not.toHaveProperty('distributionBlocked');
+    }
+  });
+
   it('ödeme satırı ters kayıt anını ve anahtar özetini taşır; bozuk özet yok sayılır', async () => {
     const digest = 'a'.repeat(64);
     const history = await read({ payments: [

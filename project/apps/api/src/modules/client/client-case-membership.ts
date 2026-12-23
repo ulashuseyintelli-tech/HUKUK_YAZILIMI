@@ -19,7 +19,7 @@ import { Prisma } from '@prisma/client';
  * SQL `IS DISTINCT FROM` ile ayıklanır: boş (NULL) `Case.clientId` "eşit değil" karşılaştırmasındaki gibi DÜŞMEZ.
  *
  * @remarks Çağrıldığı yerler:
- *  - ClientService.findAll / search → GET /clients (`_count.cases`) — countClientCases
+ *  - ClientService.findAll / search → GET /clients (`_count.cases`) — withClientCaseCounts
  *  - ClientCasesReadService.listClientCases → GET /clients/:clientId/cases — clientCaseMembershipWhere, resolveClientCaseRole
  *  - CaseService.findAll → GET /cases?clientId= (dosya listesi müvekkil süzgeci; FINAL-R01 B13-a1) — clientCaseMembershipWhere
  */
@@ -69,8 +69,8 @@ export function mergeClientCaseCounts(clientIds: readonly string[], rows: readon
   return counts;
 }
 
-/** Yalnız `$queryRaw` taşıyan istemci (PrismaService ya da transaction istemcisi). */
-export type ClientCaseCountDb = Pick<Prisma.TransactionClient, '$queryRaw'>;
+/** Sayımın kullandığı istemci yüzeyi (PrismaService ya da transaction istemcisi). */
+export type ClientCaseCountDb = Pick<Prisma.TransactionClient, '$queryRaw' | 'case'>;
 
 /**
  * Sayım sorgusu (saf kurucu; testler metni ve parametreleri ölçer). Tablo / kolon adları şemadaki model adlarıdır
@@ -79,15 +79,19 @@ export type ClientCaseCountDb = Pick<Prisma.TransactionClient, '$queryRaw'>;
  *  - 2. dal: alacaklı rollü `CaseClient` dosyaları, `Case.clientId` BU müvekkil OLMAYANLAR. `IS DISTINCT FROM` boş (NULL)
  *    `Case.clientId`'yi "farklı" sayar → boş birincil müvekkilli dosya DÜŞMEZ; müvekkilin kendi birincil dosyası ikinci kez sayılmaz.
  * Büro sınırı iki dalda da dosya satırından (`CaseClient`'ta tenantId yok).
+ * D05-5: iki dal da arşivli dosyayı saymaz; `visibleCaseIds` verilirse yalnız o dosyalar sayılır (`null` → süzme yok,
+ * boş dizi → hiçbir dosya). Kimlikler tek dizi parametresidir.
  */
-export function clientCaseCountSql(tenantId: string, clientIds: readonly string[]): Prisma.Sql {
+export function clientCaseCountSql(tenantId: string, clientIds: readonly string[], visibleCaseIds: readonly string[] | null): Prisma.Sql {
   const roles = Prisma.join([...CLIENT_CASE_MEMBERSHIP_ROLES]);
+  const visible = visibleCaseIds === null ? Prisma.empty : Prisma.sql`AND c."id" = ANY(${[...visibleCaseIds]}::text[])`;
   return Prisma.sql`
     SELECT m."clientId" AS "clientId", COUNT(DISTINCT m."caseId")::int AS "count"
     FROM (
       SELECT c."clientId" AS "clientId", c."id" AS "caseId"
       FROM "Case" c
       WHERE c."tenantId" = ${tenantId} AND c."clientId" = ANY(${[...clientIds]}::text[])
+        AND c."isArchived" = false ${visible}
       UNION ALL
       SELECT cc."clientId" AS "clientId", cc."caseId" AS "caseId"
       FROM "CaseClient" cc
@@ -96,6 +100,7 @@ export function clientCaseCountSql(tenantId: string, clientIds: readonly string[
         AND cc."clientId" = ANY(${[...clientIds]}::text[])
         AND cc."role" IN (${roles})
         AND c."clientId" IS DISTINCT FROM cc."clientId"
+        AND c."isArchived" = false ${visible}
     ) m
     GROUP BY m."clientId"`;
 }
@@ -103,17 +108,26 @@ export function clientCaseCountSql(tenantId: string, clientIds: readonly string[
 /**
  * Bir müvekkil kümesi için kurala göre AYRIK dosya sayısı — küme büyüklüğünden bağımsız TEK sorgu; sayım veritabanında
  * yapılır (belleğe `CaseClient` satırı çekilmez; müvekkil listesi sayfalamasız olduğundan bu önemlidir).
- * Değişmeyen mevcut davranış (`_count.cases` ile aynı): arşivli dosyalar SAYILIR, dosya görünüm kapsamı UYGULANMAZ.
+ *
+ * D05-5 (seçenek B) — sayı, müvekkil ekranı (GET /clients/:clientId/cases) ve dosya listesiyle (GET /cases?clientId=)
+ * AYNI tanımdır: arşivli dosya hariç + aktörün görebildiği dosyalar. `viewScope` o iki okumanın kullandığı süzgeçtir
+ * (CaseViewScopeService.scopeWhere; `null` → bayrak kapalı ya da büro geneli izin, süzme yok). Zorunlu parametredir:
+ * kapsamı çözmeyen çağrı derlenmez, kapsam dışı dosyanın varlığı sayıyla sızmaz. Kapsam SQL'de yeniden YAZILMAZ:
+ * görünür dosya kimlikleri tek kaynaktan bir kez okunur.
  */
 export async function countClientCases(
   db: ClientCaseCountDb,
   tenantId: string,
   clientIds: readonly string[],
+  viewScope: Prisma.CaseWhereInput | null,
 ): Promise<Map<string, number>> {
   if (typeof tenantId !== 'string' || !tenantId) throw new Error('countClientCases: tenantId zorunlu');
   const ids = [...new Set(clientIds.filter((id): id is string => typeof id === 'string' && id.length > 0))];
   if (ids.length === 0) return new Map();
-  const rows = await db.$queryRaw<ClientCaseCountRow[]>(clientCaseCountSql(tenantId, ids));
+  const visibleCaseIds = viewScope === null
+    ? null
+    : (await db.case.findMany({ where: { tenantId, isArchived: false, AND: [viewScope] }, select: { id: true } })).map((row) => row.id);
+  const rows = await db.$queryRaw<ClientCaseCountRow[]>(clientCaseCountSql(tenantId, ids, visibleCaseIds));
   return mergeClientCaseCounts(ids, rows);
 }
 
@@ -122,7 +136,8 @@ export async function withClientCaseCounts<T extends { id: string }>(
   db: ClientCaseCountDb,
   tenantId: string,
   clients: T[],
+  viewScope: Prisma.CaseWhereInput | null,
 ): Promise<Array<T & { _count: { cases: number } }>> {
-  const counts = await countClientCases(db, tenantId, clients.map((client) => client.id));
+  const counts = await countClientCases(db, tenantId, clients.map((client) => client.id), viewScope);
   return clients.map((client) => ({ ...client, _count: { cases: counts.get(client.id) ?? 0 } }));
 }

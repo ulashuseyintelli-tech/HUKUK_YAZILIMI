@@ -179,12 +179,19 @@ describe('3c cancellation in the existing case Finance surface', () => {
     expect(mocked.cancelExpenseRequest).toHaveBeenCalledExactlyOnceWith(EXPENSE_ITEM.finance.id, 'Gerekçeli iptal denemesi');
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Talebi Gerekçeyle İptal Et' })).toBeNull());
   });
-  it.each(['history', 'unknown', 'viewer'])('does not offer cancellation for %s in the real case surface', async mode => {
+  it.each(['unknown', 'viewer', 'paid'])('does not offer cancellation for %s in the real case surface', async mode => {
     if (mode === 'viewer') cancellationSession.role = 'VIEWER';
     mocked.getExpenseThreeViewForCase.mockResolvedValue([{ ...EXPENSE_ITEM, finance: { ...EXPENSE_ITEM.finance,
-      hasPaymentHistory: mode === 'history' ? true : mode === 'unknown' ? undefined : false } }]);
+      ...(mode === 'paid' ? { paidAmount: 100, remainingAmount: 650 } : {}), hasPaymentHistory: mode === 'unknown' ? undefined : mode === 'paid' } }]);
     renderPage(); await openFinanceTab(); await screen.findByText(EXPENSE_ITEM.finance.description);
     expect(screen.queryByRole('button', { name: 'Talebi Gerekçeyle İptal Et' })).toBeNull();
+  });
+  // FINAL R03 F07 K3: ödemeleri tümüyle ters çevrilmiş talep iptal edilebilir; ekran koşulu yazar, kararı sunucu verir.
+  it('offers cancellation with its condition when the payment history is fully reversed', async () => {
+    mocked.getExpenseThreeViewForCase.mockResolvedValue([{ ...EXPENSE_ITEM, finance: { ...EXPENSE_ITEM.finance, hasPaymentHistory: true } }]);
+    renderPage(); await openFinanceTab();
+    expect(await screen.findByRole('button', { name: 'Talebi Gerekçeyle İptal Et' })).toBeTruthy();
+    expect(screen.getByText('Talebin ödeme geçmişi var; iptal ancak ödemelerin tamamı ters çevrilmişse yapılır.')).toBeTruthy();
   });
 });
 

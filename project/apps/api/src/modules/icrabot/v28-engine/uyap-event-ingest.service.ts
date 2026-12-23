@@ -16,6 +16,8 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { FactStoreService } from './factstore.service';
 import { TimelineService } from './timeline.service';
 import { resolveTenantIdOrThrow } from './tenant-resolver';
+import { assertCaseInScope } from './case-scope';
+import { OutboxScope } from './outbox-scope';
 import { EngineRunnerService, RuleDefinition, RunResult } from './engine-runner.service';
 import { RuleLoaderService } from './rule-loader.service';
 
@@ -260,13 +262,15 @@ export class UyapEventIngestService {
   }
 
   /**
-   * Batch event işleme
+   * Batch event işleme. `scope` verilirse (K-EK-09: dosya görünüm kapsamı bayrağı açıkken) kapsam dışı dosyanın olayı,
+   * var olmayan dosyanın olayı gibi sonuçlanır ve hiçbir satır yazmaz.
    */
-  async ingestBatch(events: UyapEvent[]): Promise<IngestResult[]> {
+  async ingestBatch(events: UyapEvent[], scope?: OutboxScope): Promise<IngestResult[]> {
     const results: IngestResult[] = [];
 
     for (const event of events) {
       try {
+        if (scope) await assertCaseInScope(this.prisma as any, event.case_id, scope);
         const result = await this.ingestEvent(event);
         results.push(result);
       } catch (error: any) {

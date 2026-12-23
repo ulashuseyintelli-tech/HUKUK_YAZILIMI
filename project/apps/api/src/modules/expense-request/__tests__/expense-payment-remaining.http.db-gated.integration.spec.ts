@@ -9,6 +9,9 @@ import { AuditService } from '../../audit/audit.service';
 import { CaseBalanceService } from '../../case-balance/case-balance.service';
 import { ClientOffsetService } from '../../client-settlement/client-offset.service';
 import { ClientSettlementReadService } from '../../client-settlement/client-settlement-read.service';
+import { DispositionPostingService } from '../../client-settlement/disposition-posting.service';
+import { OfficeApprovalDomainSyncService } from '../../office-approval/office-approval-domain-sync.service';
+import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 import { CpeRequiredGuard } from '../../policy-engine';
 import { WorkScopePermissionService } from '../../work-scope-permission/work-scope-permission.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
@@ -18,7 +21,8 @@ import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
 import {
-  cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, offsetDto, RemainingWorld, remainingFootprint, seedPostedReimbursement,
+  cleanupRemainingWorld, createRemainingWorld, createWorldPartner, createWorldUser, D, offsetDto, RemainingWorld, remainingFootprint,
+  seedApprovedReimbursement, seedHeldReimbursement, seedPostedReimbursement,
 } from './expense-remaining-world.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
@@ -94,6 +98,7 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
       }
     }
     const commands = {
+      assertRequestInWriteScope: (...args: Parameters<ExpenseRequestService['assertRequestInWriteScope']>) => active.assertRequestInWriteScope(...args),
       recordPayment: (...args: Parameters<ExpenseRequestService['recordPayment']>) => active.recordPayment(...args),
       markAsReceived: (...args: Parameters<ExpenseRequestService['markAsReceived']>) => active.markAsReceived(...args),
       cancel: (...args: Parameters<ExpenseRequestService['cancel']>) => active.cancel(...args),
@@ -154,17 +159,18 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
       expect(dispatch).toHaveBeenCalledTimes(1);
     });
 
-    it('karma kapanış (kalan 0, doğrudan ödenen < toplam): mevcut statü kuralı korunur — PARTIAL kalır, görev kapanmaz, kısmi ödeme e-postası kalan 0,00 gösterir', async () => {
-      // Statü kuralı bu teslimde DEĞİŞMEDİ (PAID yalnız doğrudan ödenen = toplam). Karma kapanışın statüsü ayrı owner kararıdır.
+    it('karma kapanış (kalan 0, doğrudan ödenen < toplam): kayıtlı durum PARTIAL kalır, görev kapanır, kısmi ödeme e-postası kalan 0,00 ı ve mahsup / iade ile kapanan tutarı taşır', async () => {
+      // FINAL R03 B02-EK-3 / K-EK-05: kayıtlı durum değişmez (PAID yalnız doğrudan ödenen = toplam); iş bittiği için görev kapanır.
       const task = await db.task.create({ data: { tenantId: w.tenantId, caseId: w.caseId, title: 'Sentetik masraf görevi', status: 'PENDING' } as never });
       await db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { taskId: task.id } });
       await netOffset300AndReimbursement200();
       expect((await pay(500)).status).toBe(201);
       const after = await footprint();
-      expect([after.status, after.paidTotal, await remaining(), after.tasks]).toEqual(['PARTIAL', '500.00', '0.00', ['PENDING:']]);
+      expect([after.status, after.paidTotal, await remaining(), after.tasks]).toEqual(['PARTIAL', '500.00', '0.00', ['COMPLETED:AUTO_SYSTEM']]);
       expect(dispatch).toHaveBeenCalledTimes(1);
       expect(dispatch.mock.calls[0][2]).toMatchObject({
-        templateCode: 'PARTIAL_PAYMENT_BALANCE', tokens: { paidAmount: '500.00', remainingAmount: '0.00', totalAmount: '1000.00' },
+        templateCode: 'PARTIAL_PAYMENT_BALANCE',
+        tokens: { paidAmount: '500.00', remainingAmount: '0.00', totalAmount: '1000.00', settlementClause: ' (500.00 TL mahsup / iade ile kapandı)' },
       });
     });
 
@@ -175,7 +181,7 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
       expect(dispatch).toHaveBeenCalledTimes(1);
       expect(dispatch.mock.calls[0][2]).toMatchObject({
         templateCode: 'PARTIAL_PAYMENT_BALANCE', refType: 'ExpensePayment',
-        tokens: { paidAmount: '200.00', remainingAmount: '300.00', totalAmount: '1000.00', currency: 'TRY' },
+        tokens: { paidAmount: '200.00', remainingAmount: '300.00', totalAmount: '1000.00', currency: 'TRY', settlementClause: '' },
       });
     });
 
@@ -282,17 +288,100 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
       expect((await cancel()).status).toBe(201);
     });
 
-    it('mahsup ve iade ters çevrilse de ödeme geçmişi engeli aynen kalır (mevcut 400)', async () => {
+    it('F07 K3: ödemesi tümüyle ters çevrilmiş talepte etkin mahsup / iade yine engeldir; onlar da ters çevrilince iptal geçer, avans ve yevmiye değişmez', async () => {
       const offsetId = await applyOffset(300, 'off-hist');
+      const reimbursement = await seedPostedReimbursement(db, w, 200);
       expect((await pay(100, 'synthetic-hist')).status).toBe(201);
+      expect((await cancel()).status).toBe(400); // tek etkin ödeme
       const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: w.expenseRequestId } });
       await active.reversePayment(w.tenantId, payment.id, { reason: 'Sentetik ödeme düzeltmesi' }, w.adminId);
+      expect((await cancel()).body.code).toBe('EXPENSE_CANCEL_ACTIVE_OFFSET');
       await reverseOffset(offsetId, 'off-hist-rev');
+      expect((await cancel()).body.code).toBe('EXPENSE_CANCEL_ACTIVE_REIMBURSEMENT');
+      await reimbursement.reverse();
       const before = await footprint();
-      expect([before.paidTotal, await remaining()]).toEqual(['0.00', '1000.00']);
-      const refused = await cancel();
-      expect([refused.status, refused.body.message]).toEqual([400, 'Ödeme geçmişi bulunan talep bu işlemle iptal edilemez']);
-      expect(await footprint()).toEqual(before);
+      // Kurulumda gönderim anı yok → ters kayıt sonrası durum mevcut kuralla PENDING.
+      expect([before.status, before.paidTotal, before.balance, await remaining()]).toEqual(['PENDING', '0.00', '0.00', '1000.00']);
+      const done = await cancel();
+      expect([done.status, done.body.status]).toEqual([201, 'CANCELLED']);
+      const after = await footprint();
+      expect(after).toEqual({ ...before, status: 'CANCELLED', responseNotes: 'Sentetik iptal gerekçesi', audits: after.audits });
+      expect(after.audits.filter((action) => action === 'CANCELLED')).toHaveLength(1);
+      expect(after.audits).toHaveLength(before.audits.length + 1);
+    });
+
+    describe('B02-EK-2 — açık (kesinleşmemiş) dağıtım satırı varken iptal reddedilir', () => {
+      const distributions = async () => ({
+        dispositions: await db.collectionDisposition.findMany({ where: { tenantId: w.tenantId }, include: { lines: { orderBy: { id: 'asc' } } }, orderBy: { id: 'asc' } }),
+        approvals: await db.officeApprovalRequest.findMany({ where: { tenantId: w.tenantId }, orderBy: { id: 'asc' } }),
+        history: await db.taskHistoryEvent.count({ where: { tenantId: w.tenantId } }),
+      });
+      /** Gerçek öneri + gerçek onay motoru (karar, dağıtım durumunu aynı işlemde eşitler). */
+      function distribution() {
+        const audit = new AuditService(db);
+        const approvals = new OfficeApprovalService(db, audit, new OfficeApprovalDomainSyncService(undefined, undefined, audit));
+        const posting = new DispositionPostingService(db, approvals, new ClientSettlementReadService(db));
+        return {
+          approvals, posting,
+          recommend: async (amount: number) => {
+            const { dispositionId, lines } = await seedHeldReimbursement(db, w, amount);
+            const { approvalRequestId } = await posting.recommend(w.tenantId, dispositionId, { lines } as never, { userId: w.adminId });
+            return { dispositionId, lines, approvalRequestId };
+          },
+        };
+      }
+      const statusOf = async (dispositionId: string) => (await db.collectionDisposition.findUniqueOrThrow({ where: { id: dispositionId } })).status;
+
+      it.each([
+        ['reddedilince', async (d: ReturnType<typeof distribution>, approvalId: string) => d.approvals.reject(approvalId, await createWorldPartner(db, w, 'approver'), 'Sentetik ret')],
+        ['geri çekilince', (d: ReturnType<typeof distribution>, approvalId: string) => d.approvals.cancel(approvalId, w.adminId)],
+      ] as const)('önerilmiş dağıtım → 409 EXPENSE_CANCEL_OPEN_DISTRIBUTION ve iz kalmaz; dağıtım %s aynı iptal geçer', async (_label, resolve) => {
+        const task = await db.task.create({ data: { tenantId: w.tenantId, caseId: w.caseId, title: 'Sentetik masraf görevi', status: 'PENDING' } as never });
+        await db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { taskId: task.id } });
+        const d = distribution();
+        const { dispositionId, lines, approvalRequestId } = await d.recommend(400);
+        expect(await statusOf(dispositionId)).toBe('DISTRIBUTION_RECOMMENDED');
+        const before = [await footprint(), await distributions()];
+
+        const refused = await cancel();
+        expect([refused.status, refused.body.code, refused.body.message]).toEqual([409, 'EXPENSE_CANCEL_OPEN_DISTRIBUTION', expect.stringContaining('400.00 TRY')]);
+        expect([await footprint(), await distributions()]).toEqual(before);
+
+        await resolve(d, approvalRequestId);
+        expect(await statusOf(dispositionId)).toBe('HELD_PENDING_DISTRIBUTION'); // satırlar durur, artık tutar ayırmaz
+        const done = await cancel();
+        expect([done.status, done.body.status]).toEqual([201, 'CANCELLED']);
+        expect((await footprint()).tasks).toEqual(['COMPLETED:AUTO_SYSTEM']);
+        // Çözülen dağıtım, iptal edilmiş talebe yeniden önerilemez (mevcut hedef doğrulaması).
+        await expect(d.posting.recommend(w.tenantId, dispositionId, { lines } as never, { userId: w.adminId }))
+          .rejects.toMatchObject({ response: { code: 'EXPENSE_REIMBURSEMENT_CANCELLED' } });
+      });
+
+      it('onaylanmış, kesinleşmemiş dağıtım da engeldir (409, iz yok)', async () => {
+        await seedApprovedReimbursement(db, w, 250);
+        const before = [await footprint(), await distributions()];
+        const refused = await cancel();
+        expect([refused.status, refused.body.code]).toEqual([409, 'EXPENSE_CANCEL_OPEN_DISTRIBUTION']);
+        expect([await footprint(), await distributions()]).toEqual(before);
+      });
+
+      it('başka talebin ya da başka büronun açık dağıtımı engel değildir', async () => {
+        const other = await db.expenseRequest.create({ data: {
+          tenantId: w.tenantId, caseId: w.caseId, clientId: w.clientId, createdById: w.adminId, totalAmount: D(500), currency: 'TRY', status: 'SENT', expenseApprovalStatus: 'APPROVED',
+        } });
+        const dispositionId = await seedApprovedReimbursement(db, w, 250);
+        await db.collectionDispositionLine.updateMany({ where: { dispositionId }, data: { expenseRequestId: other.id } });
+        // Satırın talep alanı yabancı anahtar taşımaz: başka büronun satırı aynı kimliği gösterse de bu büronun iptalini etkilemez.
+        const foreign = await createRemainingWorld(db);
+        try {
+          const foreignDisposition = await seedApprovedReimbursement(db, foreign, 100);
+          await db.collectionDispositionLine.updateMany({ where: { dispositionId: foreignDisposition }, data: { expenseRequestId: w.expenseRequestId } });
+          const done = await cancel();
+          expect([done.status, done.body.status]).toEqual([201, 'CANCELLED']);
+        } finally {
+          await cleanupRemainingWorld(db, foreign);
+        }
+      });
     });
 
     it('iptal edilmiş talebin aynı gerekçeli tekrarı yine mevcut kaydı döndürür (ikinci denetim satırı yok)', async () => {
@@ -306,10 +395,20 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
   describe('§3.12 — ödeme, eski alındı yolu ve iptalde okuma kapsamı (mevcut bayrak; roller değişmez)', () => {
     let linkedId: string;
     let outsiderId: string;
-    const ROUTES: Array<[string, (actor: string) => http.Test, number]> = [
+    /** F07 K12: iptal ortak / yönetici yetkisi ister; burada ölçülen KAPSAM olduğu için aktöre yönetici kartı verilir (kart kapsam açmaz). */
+    const cancelAsManager = async (userId: string) => {
+      if (userId !== w.foreignAdminId) {
+        await db.lawyer.upsert({
+          where: { userId }, update: { lawyerRank: 'MANAGER' },
+          create: { tenantId: w.tenantId, userId, name: 'Synthetic', surname: 'Manager', lawyerRank: 'MANAGER' },
+        });
+      }
+      return cancel(userId);
+    };
+    const ROUTES: Array<[string, (actor: string) => PromiseLike<http.Response>, number]> = [
       ['POST :id/payment', (actor) => pay(100, undefined, actor), 201],
       ['POST :id/receive', (actor) => receive(100, undefined, actor), 201],
-      ['POST :id/cancel', (actor) => cancel(actor), 201],
+      ['POST :id/cancel', cancelAsManager, 201],
     ];
     beforeEach(async () => {
       // Dosya bağı olan hesap (CaseLawyer) ve aynı büroda ilişkisiz hesap; talebi yönetici oluşturdu.

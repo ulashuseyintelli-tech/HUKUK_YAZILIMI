@@ -11,10 +11,13 @@
  *  - missing tenantId / tenant mismatch / wrong caseId â†’ fail-closed (throw, mutasyon YOK)
  *  - ClientStatement / BalanceLedger / payout YAZILMAZ; clientId VARSAYILMAZ.
  */
+import { Prisma } from '@prisma/client';
 import { CollectionReversalService } from '../collection-reversal.service';
 
 const CTX = { actionId: 'evt-rev-1', tenantId: 't1', actionType: 'EVENT_PUBLISHED:PAYMENT_REVERSED' };
 const AMOUNT = { toString: () => '125.50', toFixed: () => '125.50' };
+/** İade uygulaması tutarı: K-EK-05 görev adımı kalanla toplar, bu yüzden gerçek ondalık değerdir. */
+const APPLIED = new Prisma.Decimal('125.50');
 
 function disposition(overrides: Record<string, any> = {}) {
   return {
@@ -146,6 +149,7 @@ function buildPrisma(
     clientPayout: { create: jest.fn() },
     // FAZ-1b: reimbursement application REVERSAL â€” POSTED branch findMany(Ã—2)/create Ã§aÄŸÄ±rÄ±r (default: APPLY yok â†’ no-op).
     collectionDispositionExpenseApplication: {
+      aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }), // K-EK-05: ortak kalan
       findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn().mockImplementation(({ data }: any) => Promise.resolve({
         id: 'rev-app-1',
@@ -162,7 +166,9 @@ function buildPrisma(
         createdById: data.createdById ?? null,
       })),
     },
-    expenseRequest: { findFirst: jest.fn().mockResolvedValue({ clientId: 'client-1' }) },
+    // K-EK-05: ters kayıttan sonra kalan yeniden hesaplanır; 1.000,00 kalan sıfır sınırını geçmez → görev adımı satır okumaz.
+    expenseRequest: { findFirst: jest.fn().mockResolvedValue({ clientId: 'client-1', totalAmount: new Prisma.Decimal(1000), paidTotal: new Prisma.Decimal(0) }) },
+    clientOffset: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }) },
     accountingJournalEntry: {
       findMany: jest.fn().mockImplementation((args: any) => {
         if (args?.where?.sourceType === 'COLLECTION_DISPOSITION_LINE') return Promise.resolve(postedJournals);
@@ -575,7 +581,7 @@ describe('CollectionReversalService.reverseFromPaymentReversed', () => {
     const prisma = buildPrisma(disposition()); // POSTED
     prisma.collectionDispositionExpenseApplication.findMany = jest
       .fn()
-      .mockResolvedValueOnce([{ id: 'app1', expenseRequestId: 'er1', collectionDispositionLineId: 'line1', amount: AMOUNT, currency: 'TRY', reimbursementScope: 'CLIENT_FRONTED' }]) // APPLY
+      .mockResolvedValueOnce([{ id: 'app1', expenseRequestId: 'er1', collectionDispositionLineId: 'line1', amount: APPLIED, currency: 'TRY', reimbursementScope: 'CLIENT_FRONTED' }]) // APPLY
       .mockResolvedValueOnce([]); // mevcut REVERSAL yok
     await svc(prisma).reverseFromPaymentReversed({ collectionId: 'col1' }, 'case1', CTX);
     expect(prisma.collectionDispositionExpenseApplication.create).toHaveBeenCalledWith(
@@ -602,7 +608,7 @@ describe('CollectionReversalService.reverseFromPaymentReversed', () => {
     const prisma = buildPrisma(disposition());
     prisma.collectionDispositionExpenseApplication.findMany = jest
       .fn()
-      .mockResolvedValueOnce([{ id: 'app1', expenseRequestId: 'er1', collectionDispositionLineId: 'line1', amount: AMOUNT, currency: 'TRY', reimbursementScope: 'CLIENT_FRONTED' }])
+      .mockResolvedValueOnce([{ id: 'app1', expenseRequestId: 'er1', collectionDispositionLineId: 'line1', amount: APPLIED, currency: 'TRY', reimbursementScope: 'CLIENT_FRONTED' }])
       .mockResolvedValueOnce([]);
     await svc(prisma).reverseFromPaymentReversed({ collectionId: 'col1' }, 'case1', CTX);
     expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
@@ -616,7 +622,7 @@ describe('CollectionReversalService.reverseFromPaymentReversed', () => {
     const prisma = buildPrisma(disposition());
     prisma.collectionDispositionExpenseApplication.findMany = jest
       .fn()
-      .mockResolvedValueOnce([{ id: 'app1', expenseRequestId: 'er1', collectionDispositionLineId: 'line1', amount: AMOUNT, currency: 'TRY', reimbursementScope: 'CLIENT_FRONTED' }])
+      .mockResolvedValueOnce([{ id: 'app1', expenseRequestId: 'er1', collectionDispositionLineId: 'line1', amount: APPLIED, currency: 'TRY', reimbursementScope: 'CLIENT_FRONTED' }])
       .mockResolvedValueOnce([]);
     await svc(prisma).reverseFromPaymentReversed({ collectionId: 'col1' }, 'case1', CTX);
     const lockOrder = (prisma.$executeRaw as jest.Mock).mock.invocationCallOrder[0];
@@ -629,14 +635,15 @@ describe('CollectionReversalService.reverseFromPaymentReversed', () => {
     prisma.collectionDispositionExpenseApplication.findMany = jest
       .fn()
       .mockResolvedValueOnce([
-        { id: 'app1', expenseRequestId: 'er1', collectionDispositionLineId: 'line1', amount: AMOUNT, currency: 'TRY', reimbursementScope: 'CLIENT_FRONTED' },
-        { id: 'app2', expenseRequestId: 'er2', collectionDispositionLineId: 'line2', amount: AMOUNT, currency: 'TRY', reimbursementScope: 'FIRM_FRONTED' },
+        { id: 'app1', expenseRequestId: 'er1', collectionDispositionLineId: 'line1', amount: APPLIED, currency: 'TRY', reimbursementScope: 'CLIENT_FRONTED' },
+        { id: 'app2', expenseRequestId: 'er2', collectionDispositionLineId: 'line2', amount: APPLIED, currency: 'TRY', reimbursementScope: 'FIRM_FRONTED' },
       ])
       .mockResolvedValueOnce([]);
     prisma.expenseRequest.findFirst = jest
       .fn()
       .mockResolvedValueOnce({ clientId: 'client-1' })
-      .mockResolvedValueOnce({ clientId: 'client-2' });
+      .mockResolvedValueOnce({ clientId: 'client-2' })
+      .mockResolvedValue({ totalAmount: new Prisma.Decimal(1000), paidTotal: new Prisma.Decimal(0) }); // K-EK-05 kalan okuması
     await svc(prisma).reverseFromPaymentReversed({ collectionId: 'col1' }, 'case1', CTX);
     expect(prisma.$executeRaw).toHaveBeenCalledTimes(2);
     const keys = (prisma.$executeRaw as jest.Mock).mock.calls.map((c: any[]) => c[1]);
@@ -647,7 +654,7 @@ describe('CollectionReversalService.reverseFromPaymentReversed', () => {
     const prisma = buildPrisma(disposition());
     prisma.collectionDispositionExpenseApplication.findMany = jest
       .fn()
-      .mockResolvedValueOnce([{ id: 'app1', expenseRequestId: 'er1', collectionDispositionLineId: 'line1', amount: AMOUNT, currency: 'TRY', reimbursementScope: 'CLIENT_FRONTED' }])
+      .mockResolvedValueOnce([{ id: 'app1', expenseRequestId: 'er1', collectionDispositionLineId: 'line1', amount: APPLIED, currency: 'TRY', reimbursementScope: 'CLIENT_FRONTED' }])
       .mockResolvedValueOnce([]);
     const writer = { write: jest.fn()
       .mockResolvedValueOnce({ ok: true, output: { status: 'CREATED', journalEntryId: 'journal-line1-reversal', idempotencyKey: 'k1', sourceVersion: 'sv1', lineCount: 2 } })
@@ -659,7 +666,7 @@ describe('CollectionReversalService.reverseFromPaymentReversed', () => {
     const prisma = buildPrisma(disposition());
     prisma.collectionDispositionExpenseApplication.findMany = jest
       .fn()
-      .mockResolvedValueOnce([{ id: 'app1', expenseRequestId: 'er1', collectionDispositionLineId: 'line1', amount: AMOUNT, currency: 'TRY', reimbursementScope: 'CLIENT_FRONTED' }]) // APPLY
+      .mockResolvedValueOnce([{ id: 'app1', expenseRequestId: 'er1', collectionDispositionLineId: 'line1', amount: APPLIED, currency: 'TRY', reimbursementScope: 'CLIENT_FRONTED' }]) // APPLY
       .mockResolvedValueOnce([{ reversesApplicationId: 'app1' }]); // zaten reverse edilmiÅŸ â†’ skip
     await svc(prisma).reverseFromPaymentReversed({ collectionId: 'col1' }, 'case1', CTX);
     expect(prisma.collectionDispositionExpenseApplication.create).not.toHaveBeenCalled();

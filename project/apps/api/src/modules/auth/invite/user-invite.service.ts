@@ -12,9 +12,9 @@ import { Prisma, UserRole } from "@prisma/client";
 import * as bcrypt from "bcrypt";
 import { PrismaService } from "@/prisma/prisma.service";
 import { AuditService } from "../../audit/audit.service";
-import { EmailProviderService } from "../../notification/email-provider.service";
+import { EmailProviderService, type EmailDeliveryOutcome } from "../../notification/email-provider.service";
 import { CreateInviteDto } from "./dto/user-invite.dto";
-import { generateRawInviteToken, hashInviteToken, redactEmail } from "./user-invite-token.util";
+import { generateRawInviteToken, generateReopenToken, hashInviteToken, isReopenToken, redactEmail } from "./user-invite-token.util";
 import { ACTIVE_TENANT_LIFECYCLE } from "../../tenant/tenant-lifecycle";
 
 interface InviteActor {
@@ -34,8 +34,8 @@ export class UserInviteService {
     private readonly config: ConfigService,
   ) {}
 
-  /** Admin write akışı feature flag arkasında (default kapalı → canlı risk yok). */
-  private enabled(): boolean {
+  /** Admin write akışı feature flag arkasında (default kapalı → canlı risk yok). Dış çağıran: LawyerAccountReopenService. */
+  enabled(): boolean {
     return String(this.config.get("LOGIN_INVITE_PROVISIONING_ENABLED") ?? "").toLowerCase() === "true";
   }
 
@@ -236,6 +236,10 @@ export class UserInviteService {
     if (!invite) throw new NotFoundException("Davet bulunamadı");
     if (invite.consumedAt) throw new ConflictException("Davet zaten kabul edilmiş");
     if (invite.user?.isActive) throw new ConflictException("Kullanıcı zaten aktif");
+    // K-EK-10: kullanılmış hesaba bağlantı yalnız gerekçeli yeniden açmayla gider.
+    if (invite.user?.passwordHash) {
+      throw new ConflictException("Bu hesap daha önce kullanılmış. Yeni bağlantı için kişi kartındaki “Giriş hesabını yeniden aç” işlemini kullanın.");
+    }
     // W5-INVITE-LIFECYCLE-I01: revoke() OWN-01 gereği hedef User'a bağlı Lawyer/StaffMember
     // profilini AYNI transaction'da çözer. resend() ise yalnız token/expiry yeniler — profil
     // bağını GERİ KURAMAZ (davet kaydı hangi profile bağlıydı bilgisini taşımaz). Bu yüzden
@@ -282,6 +286,7 @@ export class UserInviteService {
    * OWN-01: bu invite'ın hedef User'ına issue() sırasında bağlanmış bir Lawyer/StaffMember varsa
    * (userId eşleşmesiyle, deterministik), bağlantı da AYNI transaction'da çözülür — aksi halde
    * profil kalıcı biçimde ölü bir pending kullanıcıya kilitli kalır ve yeni davet açılamaz.
+   * K-EK-10: parolası olan (daha önce kullanılmış) hesabın kart bağı KORUNUR; hesap yeniden açılabilir kalır.
    * Cagrildigi yerler:
    * - UserInviteController.revoke() -> POST /auth/invites/:id/revoke
    */
@@ -299,7 +304,7 @@ export class UserInviteService {
     try {
       await this.prisma.$transaction(async (tx) => {
         const cards = await this.lockPendingInviteInTx(tx, invite, { action: "revoke", actor });
-        const { lawyer, staff } = cards;
+        const { lawyer, staff } = invite.user?.passwordHash ? { lawyer: undefined, staff: undefined } : cards;
         await tx.user.update({ where: this.pendingUserWhere(invite, cards), data: { isActive: false } });
         await tx.userInvite.update({
           where: { id: invite.id, tenantId: actor.tenantId, tokenHash: invite.tokenHash, consumedAt: null, revokedAt: null },
@@ -333,12 +338,16 @@ export class UserInviteService {
     }
     const invites = await this.prisma.userInvite.findMany({
       where, orderBy: { createdAt: "desc" }, take: 200,
-      select: { id: true, userId: true, email: true, expiresAt: true, createdAt: true, consumedAt: true, revokedAt: true },
+      select: {
+        id: true, userId: true, email: true, expiresAt: true, createdAt: true, consumedAt: true, revokedAt: true,
+        user: { select: { passwordHash: true } },
+      },
     });
     return invites.map((i) => ({
       inviteId: i.id, userId: i.userId, email: redactEmail(i.email),
       expiresAt: i.expiresAt, createdAt: i.createdAt,
       consumed: !!i.consumedAt, revoked: !!i.revokedAt,
+      accountHasPassword: !!i.user?.passwordHash, // K-EK-10: böyle hesabın tüketilmemiş bağlantısı davet değil, yeniden açma bağlantısıdır
     }));
   }
 
@@ -367,21 +376,31 @@ export class UserInviteService {
     if (invite.expiresAt.getTime() < Date.now()) return fail("EXPIRED");
     if (!invite.user) return fail("USER_MISSING");
     if (invite.user.isActive) return fail("ALREADY_ACTIVE");
-    if (invite.user.passwordHash !== null) return fail("NOT_PENDING");
+    // K-EK-10: parolası olan kapalı hesabı yalnız "yeniden aç" bağlantısı açar; sıradan davet açamaz.
+    const oldPasswordHash = invite.user.passwordHash;
+    const reopening = isReopenToken(rawToken);
+    if ((oldPasswordHash !== null) !== reopening) return fail("NOT_PENDING");
     if (invite.email !== invite.user.email) return fail("EMAIL_MISMATCH");
     if (invite.tenantId !== invite.user.tenantId) return fail("TENANT_MISMATCH");
+
+    if (oldPasswordHash !== null && await bcrypt.compare(password, oldPasswordHash)) {
+      throw new BadRequestException("Yeni parola eski parolanızdan farklı olmalıdır.");
+    }
 
     const passwordHash = await bcrypt.hash(password, 10);
     try {
       await this.prisma.$transaction(async (tx) => {
         const cards = await this.lockPendingInviteInTx(tx, invite, { action: "accept" });
-        await tx.user.update({ where: this.pendingUserWhere(invite, cards, true), data: { passwordHash, isActive: true } });
+        await tx.user.update({
+          where: this.pendingUserWhere(invite, cards, true),
+          data: { passwordHash, isActive: true, ...(reopening ? { passwordChangedAt: new Date() } : {}) },
+        });
         await tx.userInvite.update({
           where: { id: invite.id, tenantId: invite.tenantId, userId: invite.userId, tokenHash, consumedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
           data: { consumedAt: new Date() },
         });
         await this.writeAudit("USER_INVITE_ACCEPTED", invite.tenantId, invite.userId, {
-          inviteId: invite.id, userId: invite.userId, result: "ACCEPTED",
+          inviteId: invite.id, userId: invite.userId, result: "ACCEPTED", ...(reopening ? { accountReopened: true } : {}),
         }, tx);
       });
     } catch (error) {
@@ -393,18 +412,51 @@ export class UserInviteService {
     return { ok: true, userId: invite.userId };
   }
 
-  private async sendInviteEmail(email: string, rawToken: string) {
+  /**
+   * Çağrıldığı yerler: LawyerAccountReopenService.reopen. Yetki, kilit ve önceki bağlantıların kapanışı çağırana aittir.
+   * Hesap kapalı kalır; onu yalnız bu bağlantıyla belirlenen yeni parola açar.
+   */
+  async issueReopenLinkInTx(tx: Prisma.TransactionClient, target: { tenantId: string; userId: string; email: string; actorUserId: string }) {
+    const raw = generateReopenToken();
+    const expiresAt = new Date(Date.now() + this.ttlHours() * 3600_000);
+    const { id: inviteId } = await tx.userInvite.create({ data: {
+      tenantId: target.tenantId, userId: target.userId, email: target.email, invitedById: target.actorUserId,
+      tokenHash: hashInviteToken(raw), expiresAt,
+    } });
+    return { raw, inviteId, expiresAt };
+  }
+
+  /** Çağrıldığı yerler: LawyerAccountReopenService.reopen, işlem kaydedildikten sonra. Sonucu döner; kendiliğinden yeniden göndermez. */
+  async sendReopenLink(link: { raw: string; inviteId: string; tenantId: string; userId: string; email: string; actorUserId: string }) {
+    const { inviteId, tenantId, userId } = link;
+    const delivery = await this.sendInviteEmail(link.email, link.raw, true).catch((): EmailDeliveryOutcome => "INDETERMINATE");
+    // Kimseye gitmediği kesin olan bağlantı "gönderildi" gibi görünmesin.
+    if (delivery === "REJECTED") {
+      await this.prisma.userInvite.updateMany({ where: { id: inviteId, tenantId, consumedAt: null, revokedAt: null }, data: { revokedAt: new Date() } });
+    }
+    await this.audit.log({
+      tenantId, action: "LAWYER_ACCOUNT_REOPEN_EMAIL", entityType: "USER", entityId: userId, userId: link.actorUserId, metadata: { inviteId, delivery },
+    });
+    return delivery;
+  }
+
+  private async sendInviteEmail(email: string, rawToken: string, reopening = false): Promise<EmailDeliveryOutcome> {
     const url = this.acceptUrl(rawToken);
+    const [subject, lead] = reopening
+      ? ["Giriş hesabınız yeniden açılıyor — yeni parolanızı belirleyin",
+        "Büro yöneticiniz giriş hesabınızın yeniden açılmasını başlattı. Eski parolanız geçerli değildir; hesabınız yeni parolanızla açılır."]
+      : ["Hesap davetiniz — parolanızı belirleyin", "Hesabınız oluşturuldu."];
     const r = await this.email.send({
       to: email,
-      subject: "Hesap davetiniz — parolanızı belirleyin",
-      text: `Hesabınız oluşturuldu. Parolanızı belirlemek için: ${url}\nBu bağlantı tek kullanımlıktır ve kısa süre sonra geçersiz olur.`,
-      html: `<p>Hesabınız oluşturuldu. Parolanızı belirlemek için aşağıdaki bağlantıya tıklayın:</p>` +
+      subject,
+      text: `${lead} Parolanızı belirlemek için: ${url}\nBu bağlantı tek kullanımlıktır ve kısa süre sonra geçersiz olur.`,
+      html: `<p>${lead} Parolanızı belirlemek için aşağıdaki bağlantıya tıklayın:</p>` +
         `<p><a href="${url}">Parola belirle</a></p>` +
         `<p>Bu bağlantı tek kullanımlıktır ve kısa süre sonra geçersiz olur.</p>`,
     });
     // Log'a e-posta (maskeli bile olsa) yazma → CI-2 PII log gate. errorCode teşhis için yeterli.
     if (!r.success) this.logger.warn(`Invite e-postası gönderilemedi: ${r.errorCode}`);
+    return r.success ? "ACCEPTED" : r.deliveryOutcome ?? "INDETERMINATE";
   }
 
   /** Çağıranlar: accept, resend, revoke. Pasifleştirmeyle aynı sırada önce kartları, sonra hesapları kilitle. */
@@ -453,7 +505,7 @@ export class UserInviteService {
 
   /** Çağıranlar: accept, resend, revoke. Boş kart kilidi sırasında eklenmiş bir bağı da reddet. */
   private pendingUserWhere(
-    invite: { userId: string; tenantId: string; email: string; user?: { updatedAt?: Date } | null },
+    invite: { userId: string; tenantId: string; email: string; user?: { updatedAt?: Date; passwordHash?: string | null } | null },
     cards: { lawyer?: { id: string }; staff?: { id: string } },
     activation = false,
   ): Prisma.UserWhereUniqueInput {
@@ -461,7 +513,7 @@ export class UserInviteService {
     const scope = { tenantId: invite.tenantId, ...(activation ? { isActive: true } : {}) };
     return {
       id: invite.userId, tenantId: invite.tenantId, email: invite.email,
-      isActive: false, passwordHash: null, updatedAt: invite.user?.updatedAt,
+      isActive: false, passwordHash: invite.user?.passwordHash ?? null, updatedAt: invite.user?.updatedAt,
       ...(activation ? { tenant: { lifecycle: ACTIVE_TENANT_LIFECYCLE } } : {}),
       lawyer: cards.lawyer ? { ...scope, id: cards.lawyer.id } : null,
       staffMember: cards.staff ? { ...scope, id: cards.staff.id } : null,

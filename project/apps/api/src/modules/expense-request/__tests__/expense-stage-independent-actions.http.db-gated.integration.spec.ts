@@ -274,7 +274,7 @@ describeWithDisposableDb('Masraf approve / reject aşamadan bağımsız — koru
       expect(await snapshot(id)).toEqual(before);
     });
 
-    it('büro sınırı: başka büronun kullanıcısı bu bürodaki talebe dokunamaz (403 RESOLVER_ERROR_BLOCKED); talep DEĞİŞMEZ; karar motoru çağrılmaz', async () => {
+    it('büro sınırı: başka büronun kullanıcısı bu bürodaki talebe dokunamaz (404, var olmayan taleple aynı yanıt); talep DEĞİŞMEZ; karar motoru çağrılmaz', async () => {
       const caseId = await openCase('buro');
       await prisma.case.update({ where: { id: caseId }, data: { workflowStage: 'SEIZURE' } });
       const ids = [await makeRequestRow(caseId), await makeRequestRow(caseId)];
@@ -285,8 +285,8 @@ describeWithDisposableDb('Masraf approve / reject aşamadan bağımsız — koru
         await postAs(otherAdminId, `/expense-requests/${ids[1]}/reject`, {}),
       ];
       for (const res of results) {
-        expect(res.status).toBe(403);
-        expect(res.body).toMatchObject({ code: 'RESOLVER_ERROR_BLOCKED' });
+        expect(res.status).toBe(404);
+        expect(res.body).toEqual({ statusCode: 404, message: 'Masraf talebi bulunamadı', error: 'Not Found' });
       }
       expect(await Promise.all(ids.map(snapshot))).toEqual(before);
       expect(await cpeRows(caseId, since)).toHaveLength(0);

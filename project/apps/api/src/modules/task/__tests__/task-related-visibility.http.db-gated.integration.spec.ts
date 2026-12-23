@@ -261,20 +261,38 @@ describeDb('F05 PR-8 — görev ve bağlı nesne görünürlüğü (JWT + Postgr
     }
   });
 
+  const putPriority = (sub: string, path: string) => request(app.getHttpServer()).put(path)
+    .set('Authorization', 'Bearer ' + jwt.sign({ sub, tokenVersion: 0 }, { expiresIn: '10m' }))
+    .send({ priority: 'HIGH' });
+
   it('yazım yanıtında ve geçmişte de gizli bağ ve açıklama açılmaz', async () => {
+    // Dosyayı gören avukat yazar; metindeki diğer müvekkil ona yine açılmaz.
+    const path = '/tasks/' + taskId('expense');
+    const hidden = [clientId(3), displayName(3)];
+    const res = await putPriority(w.u.link, path);
+    expect(res.status).toBe(200);
+    expect(exposed(res.body, hidden)).toEqual([]);
+    expect(res.body).toMatchObject({ priority: 'HIGH', scopeRestricted: true, description: null });
+    const saved = await db.task.findUniqueOrThrow({ where: { id: taskId('expense') } });
+    expect([saved.priority, saved.description]).toEqual(['HIGH', 'Ödeme ' + displayName(3)]);
+    const history = await get(w.u.link, path + '/history');
+    expect(history.status).toBe(200);
+    expect(history.body.data).toHaveLength(1);
+    expect(exposed(history.body, hidden)).toEqual([]);
+  });
+
+  it('K-EK-09: atanan, görmediği dosyanın görevini yazamaz; ret ve geçmiş gizli bağı açmaz', async () => {
     const actor = w.u.nobody;
     const path = '/tasks/' + taskId('hidden');
-    const res = await request(app.getHttpServer()).put(path)
-      .set('Authorization', 'Bearer ' + jwt.sign({ sub: actor, tokenVersion: 0 }, { expiresIn: '10m' }))
-      .send({ priority: 'HIGH' });
-    expect(res.status).toBe(200);
-    expect(exposed(res.body, [w.c.c6, w.fileNo('c6'), clientId(3), displayName(3)])).toEqual([]);
-    expect(res.body.priority).toBe('HIGH');
+    const hidden = [w.c.c6, w.fileNo('c6'), clientId(3), displayName(3)];
     const saved = await db.task.findUniqueOrThrow({ where: { id: taskId('hidden') } });
-    expect(saved.description).toBe('Dosya ' + w.fileNo('c6'));
+    const res = await putPriority(actor, path);
+    expect([res.status, res.body]).toEqual([404, (await putPriority(actor, '/tasks/' + w.missing)).body]);
+    expect(exposed(res.body, hidden)).toEqual([]);
+    expect(await db.task.findUniqueOrThrow({ where: { id: taskId('hidden') } })).toEqual(saved);
     const history = await get(actor, path + '/history');
     expect(history.status).toBe(200);
-    expect(exposed(history.body, [w.c.c6, w.fileNo('c6'), clientId(3), displayName(3)])).toEqual([]);
+    expect(exposed(history.body, hidden)).toEqual([]);
   });
 
   it('JWT yoksa 401, görev görünmüyorsa yabancı, hatalı ve olmayan nesne aynı 404', async () => {

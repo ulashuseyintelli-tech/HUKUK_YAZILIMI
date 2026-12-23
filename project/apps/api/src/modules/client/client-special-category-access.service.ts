@@ -125,6 +125,7 @@ export class ClientSpecialCategoryAccessService {
     if (!Number.isFinite(validFrom.getTime()) || !Number.isFinite(validUntil.getTime()) ||
         validUntil <= validFrom) throw new BadRequestException('Başlangıç, sonlu bitiş ve gerekçe zorunludur.');
     return this.transaction(async tx => {
+      await assertK73Manager(tx, tenantId, actorUserId); // yetkisiz kişi hesabın / yetkinin varlığını öğrenemez (K-EK-09)
       await lockK73Subject(tx, tenantId, input.subjectUserId);
       await assertK73Manager(tx, tenantId, actorUserId);
       if (input.subjectUserId === actorUserId) throw new ForbiddenException({ code: 'K73_SELF_GRANT_DENIED' });
@@ -151,6 +152,7 @@ export class ClientSpecialCategoryAccessService {
     if (typeof scopeId !== 'string' || !scopeId) throw new NotFoundException('Yetki bulunamadı.');
     reason = this.requireReason(reason);
     return this.transaction(async tx => {
+      await assertK73Manager(tx, tenantId, actorUserId); // yetkisiz kişi hesabın / yetkinin varlığını öğrenemez (K-EK-09)
       const row = await k73Scopes(tx).findFirst({ where: { id: scopeId, tenantId,
         permissionGrant: { permissionKey: { in: Object.values(K73_KEYS) } } }, include: { permissionGrant: true } });
       if (!row) throw new NotFoundException('Yetki bulunamadı.');
@@ -170,6 +172,7 @@ export class ClientSpecialCategoryAccessService {
   async dutyChange(tenantId: string, actorUserId: string, subjectUserId: string, reason: string) {
     reason = this.requireReason(reason);
     return this.transaction(async tx => {
+      await assertK73Manager(tx, tenantId, actorUserId); // yetkisiz kişi hesabın / yetkinin varlığını öğrenemez (K-EK-09)
       await lockK73Subject(tx, tenantId, subjectUserId);
       await assertK73Manager(tx, tenantId, actorUserId);
       const count = await revokeK73ForSubjectInTx(tx, tenantId, subjectUserId, actorUserId, reason.trim(), this.audit);

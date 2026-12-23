@@ -2606,7 +2606,7 @@ class ApiClient {
     return this.request<any[]>(`/expense-requests/by-case/${caseId}`);
   }
 
-  async createExpenseRequest(data: { caseId: string; clientId?: string; items: any[]; dueDate?: string; notes?: string; paidByLawyer?: boolean; idempotencyKey: string }) {
+  async createExpenseRequest(data: { caseId: string; clientId?: string; items: any[]; dueDate?: string; notes?: string; paidByLawyer?: boolean; closedCaseReason?: string; idempotencyKey: string }) {
     return this.request<any>('/expense-requests', {
       method: 'POST',
       body: JSON.stringify(data),
@@ -2630,6 +2630,7 @@ class ApiClient {
     sendSms?: boolean;
     sendWhatsapp?: boolean;
     paidByLawyer?: boolean;
+    closedCaseReason?: string;
     idempotencyKey: string;
   }) {
     return this.request<any>('/expense-requests/from-package', {
@@ -4913,7 +4914,7 @@ export interface ClientInfoRequestDTO {
   debtorId?: string;
   emailTo: string;
   emailSubject: string;
-  emailBody: string;
+  emailBody: string | null; // F08 EK-1: dosyada görevli olmayana null döner
   status: ClientInfoRequestStatus;
   sentAt: string;
   respondedAt?: string;
@@ -5752,7 +5753,7 @@ declare module './api' {
     // Expense Request methods
     getExpenseRequest(id: string): Promise<ExpenseRequest>;
     getExpenseRequestsByCase(caseId: string): Promise<ExpenseRequest[]>;
-    createExpenseRequest(data: { caseId: string; clientId?: string; items: ExpenseItem[]; dueDate?: string; notes?: string; paidByLawyer?: boolean; idempotencyKey: string }): Promise<ExpenseRequest>;
+    createExpenseRequest(data: { caseId: string; clientId?: string; items: ExpenseItem[]; dueDate?: string; notes?: string; paidByLawyer?: boolean; closedCaseReason?: string; idempotencyKey: string }): Promise<ExpenseRequest>;
     cancelExpenseRequest(id: string, reason: string): Promise<ExpenseRequest>;
     
     // Message Template methods

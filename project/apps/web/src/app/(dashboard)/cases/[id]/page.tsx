@@ -3560,6 +3560,9 @@ export default function CaseDetailPage() {
                     currency: item.finance.currency,
                     remaining: item.finance.remaining,
                     remainingNeedsReview: item.finance.remainingNeedsReview,
+                    // FINAL R03 B02-EK-1: kesinleşmemiş dağıtıma ayrılan tutar ve takılan dağıtım uyarısı
+                    reservedForDistribution: item.finance.reservedForDistribution,
+                    distributionBlocked: item.finance.distributionBlocked,
                     dueDate: item.finance.dueDate,
                     pastDue: item.finance.pastDue,
                     hasSendEvidence: item.finance.hasSendEvidence,

@@ -39,6 +39,15 @@ describe('source-bound full expense payment correction', () => {
     expect(screen.queryByRole('status')).toBeNull(); expect(screen.queryByText('Bu talepte kayıtlı ödeme yok.')).toBeNull();
     expect(refresh).not.toHaveBeenCalled(); expect(api.reverseExpensePayment).toHaveBeenCalledOnce(); expect(screen.queryByRole('combobox')).toBeNull();
   });
+  it('F07 K12: yetki koşulu işlemden önce yazılıdır; yetkisiz rolün reddinde sunucunun nedeni ve ne yapılacağı görünür', async () => {
+    const message = 'Masraf talebini yalnız büro ortağı ya da yöneticisi iptal edebilir ve ödemesini ters kaydedebilir; kayıt değiştirilmedi. İşlemi bir ortaktan ya da yöneticiden isteyin.';
+    vi.mocked(api.getExpensePaymentReversalOptions).mockRejectedValue(Object.assign(new Error('403'), { status: 403, body: { code: 'EXPENSE_CORRECTION_FORBIDDEN', message } }));
+    render(<ExpensePaymentReversalAction {...props} />);
+    expect(screen.getByText('Ödemeyi yalnız büro ortağı ya da yöneticisi ters kaydedebilir.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button'));
+    expect((await screen.findByRole('alert')).textContent).toBe(message);
+    expect(screen.queryByText('Bu talepte kayıtlı ödeme yok.')).toBeNull(); expect(api.reverseExpensePayment).not.toHaveBeenCalled();
+  });
   it('read refusal is an error, never an empty history', async () => {
     vi.mocked(api.getExpensePaymentReversalOptions).mockRejectedValue(new Error('Erişim reddedildi'));
     render(<ExpensePaymentReversalAction {...props} />); fireEvent.click(screen.getByRole('button')); await screen.findByRole('alert');

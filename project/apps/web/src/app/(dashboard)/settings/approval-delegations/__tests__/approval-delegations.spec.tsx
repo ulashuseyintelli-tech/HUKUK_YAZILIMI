@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { resolve as resolvePath } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import ApprovalDelegationsPage from '../page';
+import { DELEGATION_REFUSAL_TEXT } from '../delegation-refusal';
 
 const { api, session } = vi.hoisted(() => ({
   api: { get: vi.fn(), post: vi.fn() },
@@ -244,6 +247,63 @@ describe('Süreli onay devri', () => {
     expect(screen.getByLabelText('Devralan avukat')).toHaveValue('target');
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(document.body.textContent).not.toContain('private');
+  });
+
+  // FINAL R03 / K-EK-11 (S04-B1): neden sunucunun `code` alanından okunur; sunucu iletisi ekrana yazılmaz.
+  it.each([
+    [403, 'APPROVAL_DELEGATION_ACTOR_NOT_ELIGIBLE', /etkin avukat kartı.*TCKN.*onay yetkisi/],
+    [403, 'APPROVAL_DELEGATION_DELEGATE_NOT_ELIGIBLE', /Seçilen avukata onay yetkisi devredilemez/],
+    [403, 'APPROVAL_DELEGATION_TO_SELF', /Kendinize devir yapamazsınız/],
+    [404, 'APPROVAL_DELEGATION_DELEGATE_NOT_FOUND', /Seçilen avukat bulunamadı/],
+    [400, 'APPROVAL_DELEGATION_PERIOD_PAST', /Bitiş gelecekte olmalıdır/],
+    [409, 'APPROVAL_DELEGATION_OVERLAP', /çakışan bir devir var.*geri alın/],
+    [403, 'YENI_KOD', /^Bu işlem için yetkiniz yok\.$/],
+  ])('devir oluşturma reddi %s %s: nedeni ayırt eder, formu korur, yeniden göndermez', async (status, code, expected) => {
+    api.post.mockRejectedValue({ status, message: 'private', body: { statusCode: status, code, message: 'private' } });
+    render(<ApprovalDelegationsPage />);
+    await fillForm();
+    click('Devir oluştur');
+    expect((await screen.findByRole('alert')).textContent).toMatch(expected);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Yenile' })).toBeEnabled());
+    expect(screen.getByLabelText('Devralan avukat')).toHaveValue('target');
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain('private');
+  });
+
+  it('geri alma reddi: başkasının devri ile bulunamayan kayıt ayrı metin alır', async () => {
+    readList.mockResolvedValue(envelope([outgoing]));
+    for (const [status, code, expected] of [
+      [403, 'APPROVAL_DELEGATION_NOT_OWNER', /yalnız devreden avukat geri alabilir/],
+      [404, 'APPROVAL_DELEGATION_NOT_FOUND', /Devir kaydı bulunamadı/],
+    ] as const) {
+      api.post.mockRejectedValueOnce({ status, body: { code, message: 'private' } });
+      const view = render(<ApprovalDelegationsPage />);
+      await screen.findByText('Etkin');
+      click('Geri al');
+      click('Evet, geri al');
+      expect((await screen.findByRole('alert')).textContent).toMatch(expected);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Yenile' })).toBeEnabled());
+      expect(document.body.textContent).not.toContain('private');
+      view.unmount();
+    }
+  });
+
+  it('sunucu hatası kod taşısa bile kesin ret sayılmaz: sonuç doğrulanamadı der', async () => {
+    api.post.mockRejectedValue({ status: 500, body: { code: 'APPROVAL_DELEGATION_OVERLAP' } });
+    render(<ApprovalDelegationsPage />);
+    await fillForm();
+    click('Devir oluştur');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/sonuç doğrulanamadı/i);
+    await waitFor(() => expect(readList).toHaveBeenCalledTimes(2));
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('ekranın tanıdığı her devir kodu sunucuda tanımlıdır', () => {
+    const apiModule = resolvePath(__dirname, '../../../../../../../api/src/modules/office-approval');
+    const source = ['office-approval-refusal.ts', 'approval-delegation-policy.ts']
+      .map(file => readFileSync(resolvePath(apiModule, file), 'utf8')).join('');
+    expect(DELEGATION_REFUSAL_TEXT.size).toBeGreaterThan(0);
+    for (const code of DELEGATION_REFUSAL_TEXT.keys()) expect([code, source.includes("'" + code + "'")]).toEqual([code, true]);
   });
 
   it('önceki veya farklı kapsamlı devir belirsiz isteği doğrulamaz, yalnız GET ile uzlaştırır', async () => {

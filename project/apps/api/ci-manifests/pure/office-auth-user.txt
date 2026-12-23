@@ -192,6 +192,9 @@ src/modules/office-approval/__tests__/office-approval-executor.service.spec.ts
 src/modules/office-approval/__tests__/office-approval-read.service.spec.ts
 src/modules/office-approval/__tests__/office-approval.controller.spec.ts
 src/modules/office-approval/__tests__/office-approval.service.spec.ts
+src/modules/office-approval/__tests__/approver-card-eligibility.spec.ts
+src/modules/office-approval/__tests__/office-approval-blocked-reason.spec.ts
+src/modules/office-approval/__tests__/office-approval-refusal.spec.ts
 src/modules/office-approval/__tests__/office-work-routing.spec.ts
 src/modules/office/__tests__/office-credential-encryption.characterization.spec.ts
 src/modules/office/__tests__/office-credential-encryption.util.spec.ts
@@ -204,6 +207,8 @@ src/modules/staff/__tests__/staff-deactivate-lifecycle.spec.ts
 src/modules/staff/__tests__/staff-update-active-boundary.spec.ts
 src/modules/staff/__tests__/staff-duplicate-guard.spec.ts
 src/modules/staff/__tests__/staff-list-masking.spec.ts
+# FINAL-R01 D03-e: pasif personel listesi yalniz F01 yetkilisine doner; varsayilan liste ve TCKN maskesi degismez.
+src/modules/staff/__tests__/staff-passive-list-d03e.spec.ts
 src/modules/staff/__tests__/staff-update-duplicate-guard.spec.ts
 # O-5 (owner 05.11.2026, C politikasi): pasif personel create ile sessizce acilmaz; ayri F01
 #   yeniden etkinlestirme (izinler yalniz govdeden, kosullu yazim + STAFF_REACTIVATE ayni tx).
@@ -523,5 +528,7 @@ src/modules/debtor/__tests__/debtor-case-view-scope-routes.static.spec.ts
 src/modules/case/__tests__/case-view-scope-artifact-tenant.static.spec.ts
 # F02 P3 tarama (owner 09.11.2026): butun-controller dosya gorunum kapsami rota envanteri (fail-closed kaynak taramasi; siniflanmamis yeni rota / controller kirmizi).
 src/modules/case/__tests__/case-view-scope-global-route-inventory.static.spec.ts
+# FINAL R03 K-EK-09: cekirdek modullerin butun yazma rotalari (POST/PUT/PATCH/DELETE) dosya kapsami envanteri (kapali-hata; kapisiz yeni yazma rotasi kirmizi).
+src/modules/case/__tests__/case-write-scope-route-inventory.static.spec.ts
 # Due degisikligi onayinin onay altyapisindaki dali (owner karari 19.11.2026): niyet surumuyle ayrim, isleyici kaydi, kapali-hata, eski derleme reddi.
 src/modules/office-approval/__tests__/office-approval-domain-sync.case-due-change.spec.ts

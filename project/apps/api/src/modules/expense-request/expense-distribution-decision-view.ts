@@ -4,7 +4,7 @@
  * içinde, transaction ve kilit altında verilir. Buradaki sayım bilgi amaçlıdır.
  *
  * SAYIM KURALI — gerçek kararın kabul edeceği kişileri sayar, kabul etmeyeceğini saymaz
- * (`POST /expense-requests/:id/{approve,reject}` zinciri: ViewerWriteDenyGuard → decideDistribution):
+ * (`POST /expense-requests/:id/{approve,reject}` zinciri: ViewerWriteDenyGuard → ExpenseWriteScopeGuard → decideDistribution):
  *  1. Yetki: `isDirectOfficeApprover` (aktif hesap + aynı büro + personel kartı yok + bağlı avukat PARTNER ya da
  *     `canApproveOfficeActions`). Bu, `OfficeApprovalService.isApproverEligible`'ın kullandığı yüklemin KENDİSİDİR.
  *     Süreli onay devri (ApprovalDelegation) dağıtım kararını AÇMAZ → devirle yetkilenen kişi SAYILMAZ.
@@ -14,6 +14,8 @@
  *     talepte (talep eden kişi yok → `requesterId = null`) kimse dışlanmaz: bütün doğrudan büro onaycıları sayılır.
  *  4. Aynı kişinin iki onaycı hesabı (aynı geçerli TCKN) TEK kişi sayılır. Geçerli TCKN'si olmayan onaycı hesabı gerçek
  *     kararda kabul edilir (yalnız hesap kimliğiyle karşılaştırılır) → kendi başına bir kişi olarak sayılır.
+ *  5. Masraf ya da dosya görünüm kapsamı açıkken talebe yazamayan onaycı karar ucunda 404 alır (FINAL R03 K-EK-01) → o talepte SAYILMAZ.
+ *     Kapsam kuralı burada tanımlanmaz; çağıran, yazma kapısının kullandığı süzgeci `visibleTo` ile verir.
  *
  * F05 TOPLU OKUMASIYLA FARK (bilinçli; `common/approval-identity.readApprovalPeople().independent()` KULLANILMAZ):
  * o sözleşme yalnız TEK geçerli TCKN'li ve avukat kartı etkin hesapları aday sayar, talep edenin kimliği çözülemezse boş
@@ -49,7 +51,7 @@ export interface DistributionApproverAccount {
   tenantId: string | null;
   role: string;
   isActive: boolean;
-  lawyer: { tenantId: string; tckn: string | null; lawyerRank: string; canApproveOfficeActions: boolean } | null;
+  lawyer: { tenantId: string; isActive: boolean; tckn: string | null; lawyerRank: string; canApproveOfficeActions: boolean } | null;
   staffMember: { tenantId: string; tckn: string | null } | null;
 }
 
@@ -58,15 +60,20 @@ export const DISTRIBUTION_APPROVER_ACCOUNT_SELECT = {
   tenantId: true,
   role: true,
   isActive: true,
-  lawyer: { select: { tenantId: true, tckn: true, lawyerRank: true, canApproveOfficeActions: true } },
+  lawyer: { select: { tenantId: true, isActive: true, tckn: true, lawyerRank: true, canApproveOfficeActions: true } },
   staffMember: { select: { tenantId: true, tckn: true } },
 } satisfies Prisma.UserSelect;
+
+/** Kural 1 + 2: dağıtım kararını verebilen (yazma yasağı olmayan) doğrudan büro onaycısı hesaplar. */
+const distributionApprovers = (accounts: readonly DistributionApproverAccount[], tenantId: string) =>
+  accounts.filter((account) => !isOfficeWriteDeniedForRole(account.role) && isDirectOfficeApprover(account, tenantId));
 
 /**
  * Saf sayaç. `accounts`: büronun onaycı adayı hesapları + sayılacak taleplerin talep eden hesapları (tek okuma; talepler
  * arasında paylaşılır). Dönen işlev talep başına çağrılır ve sorgu ÇALIŞTIRMAZ.
  *
  * `requesterId = null` → talep eden kişi yok (sunucunun ürettiği talep): kimse dışlanmaz.
+ * `canSee` (kural 5): talep bu onaycının yazma kapsamında mı. Verilmezse kapsam uygulanmıyordur (bayraklar kapalı).
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -76,18 +83,18 @@ export const DISTRIBUTION_APPROVER_ACCOUNT_SELECT = {
 export function independentDistributionApproverCounter(
   accounts: readonly DistributionApproverAccount[],
   tenantId: string,
-): (requesterId: string | null) => number {
+): (requesterId: string | null, canSee?: (approverId: string) => boolean) => number {
   const byId = new Map(accounts.map((account) => [account.id, account]));
   // Onaycı hesabı personel kartı taşıyamaz (yetki yüklemi eler) → kimlik adayı en çok BİR tanedir (avukat kartının TCKN'si).
-  const approvers = accounts
-    .filter((account) => !isOfficeWriteDeniedForRole(account.role) && isDirectOfficeApprover(account, tenantId))
+  const approvers = distributionApprovers(accounts, tenantId)
     .map((account) => ({ id: account.id, identity: [...approvalIdentityCandidates(account, tenantId)][0] as string | undefined }));
 
-  return (requesterId) => {
+  return (requesterId, canSee = () => true) => {
     const requesterIdentities =
       requesterId === null ? new Set<string>() : approvalIdentityCandidates(byId.get(requesterId) ?? null, tenantId);
     const persons = new Set<string>();
     for (const approver of approvers) {
+      if (!canSee(approver.id)) continue; // talep kapsamı dışında
       if (approver.id === requesterId) continue; // aynı hesap
       if (approver.identity !== undefined && requesterIdentities.has(approver.identity)) continue; // aynı kişinin başka hesabı
       persons.add(approver.identity !== undefined ? `kisi:${approver.identity}` : `hesap:${approver.id}`);
@@ -125,11 +132,13 @@ type DecisionViewDb = Pick<Prisma.TransactionClient, 'user' | 'expenseAuditLog'>
 /**
  * Satırlara `distributionDecision` alanını ekler. SALT OKUMA; büro (tenant) sınırı her sorguda ayrıca verilir. Satırlar
  * çağıranın masraf görünüm kapsamıyla ZATEN süzülmüş olmalıdır: bu işlev kapsam genişletmez, yalnız verilen satırları
- * zenginleştirir. Sorgu sayısı talep sayısından BAĞIMSIZDIR (en çok üç: onaycı havuzu, karar veren adları, ret gerekçeleri).
+ * zenginleştirir. Sorgu sayısı talep sayısından BAĞIMSIZDIR (en çok üç: onaycı havuzu, karar veren adları, ret gerekçeleri;
+ * masraf ya da dosya görünüm kapsamı açıkken bunlara onaycı başına bir kapsam okuması eklenir).
  *
  * `systemRequesterId`: sunucunun ürettiği talebin `createdById` değeri (tam eşitlik; başka aktöre yayılmaz).
  * `approverCountAvailable = false` → onaycı yeterliliği bu kurulumda doğrulanamıyor (gerçek karar da reddeder): sayım
  * `null` kalır, "onaycı yok" DENMEZ.
+ * `visibleTo` (kural 5): verilen taleplerden onaycının yazma kapsamında olanların kimlikleri. Yalnız kapsam uygulanıyorsa verilir.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -140,19 +149,30 @@ export async function attachDistributionDecisionView<T extends DecisionRow>(
   db: DecisionViewDb,
   tenantId: string,
   rows: readonly T[],
-  options: { systemRequesterId: string; approverCountAvailable: boolean },
+  options: {
+    systemRequesterId: string;
+    approverCountAvailable: boolean;
+    visibleTo?: (approverId: string, requestIds: readonly string[]) => Promise<ReadonlySet<string>>;
+  },
 ): Promise<Array<T & { distributionDecision: ExpenseDistributionDecisionView }>> {
   const awaiting = rows.filter((row) => row.expenseApprovalStatus === 'PENDING_APPROVAL' && row.status !== 'CANCELLED');
   const decided = rows.filter((row) => row.expenseApprovalStatus !== 'PENDING_APPROVAL');
 
-  let countFor: ((requesterId: string | null) => number) | null = null;
+  let countFor: ((row: T) => number) | null = null;
   if (awaiting.length && options.approverCountAvailable) {
     const requesterIds = [...new Set(awaiting.map((row) => row.createdById).filter((id) => id !== options.systemRequesterId))];
     const accounts = await db.user.findMany({
       where: { tenantId, OR: [{ id: { in: requesterIds } }, { isActive: true, lawyer: { isNot: null } }] },
       select: DISTRIBUTION_APPROVER_ACCOUNT_SELECT,
     });
-    countFor = independentDistributionApproverCounter(accounts, tenantId);
+    const count = independentDistributionApproverCounter(accounts, tenantId);
+    const { visibleTo } = options;
+    const awaitingIds = awaiting.map((row) => row.id);
+    const visible = visibleTo && new Map(
+      await Promise.all(distributionApprovers(accounts, tenantId).map(async ({ id }) => [id, await visibleTo(id, awaitingIds)] as const)),
+    );
+    countFor = (row) =>
+      count(row.createdById === options.systemRequesterId ? null : row.createdById, visible && ((id) => visible.get(id)?.has(row.id) === true));
   }
 
   const deciderIds = [...new Set(decided.map((row) => row.approvedById).filter((id): id is string => !!id))];
@@ -182,8 +202,7 @@ export async function attachDistributionDecisionView<T extends DecisionRow>(
     return {
       ...row,
       distributionDecision: {
-        independentApproverCount:
-          isAwaiting && countFor ? countFor(row.createdById === options.systemRequesterId ? null : row.createdById) : null,
+        independentApproverCount: isAwaiting && countFor ? countFor(row) : null,
         decidedByName: isDecided && row.approvedById ? deciderNames.get(row.approvedById) ?? null : null,
         decidedAt: isDecided && row.approvedAt ? row.approvedAt.toISOString() : null,
         rejectionNote: row.expenseApprovalStatus === 'REJECTED' ? notes.get(row.id) ?? null : null,

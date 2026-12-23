@@ -1,28 +1,36 @@
 import type { OfficeApprovalRequest, Prisma } from '@prisma/client';
 import type { CaseViewScopeService } from '../case/case-view-scope.service';
 import { applicableDelegations, currentDelegations, isDelegable } from './approval-delegation-policy';
-import { readApprovalPeople } from '../../common/approval-identity';
+import { isUsableApproverCard, readApprovalPeople } from '../../common/approval-identity';
 import { isDisclosureApproverEligible } from '../client-financial-disclosure/client-financial-disclosure-approval-eligibility';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { isPayoutApprover } from './client-payout-approval.policy';
+import type { ApprovalBlockedReason } from './office-approval-blocked-reason';
 import { isDomainOwnedApprovalActionCode } from './office-approval-domain-ownership';
 import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
 
 /**
  * `independentApproverCount: null` = sayılamadı (talep edenin / dışlananın kişi anahtarı yok, ya da masraf gönderim
  * talebinde hedef masraf kaydı okunamadığı için dışlanacak üretici bilinmiyor); 0 = gerçekten yok.
+ * `blockedReason` (B03-b, K-EK-03) = talebi şu an HİÇ KİMSENİN karara bağlayamamasının nedeni; karar yolu aynı durumda
+ * 400 / 403 / 404 verir. Kendi karar yolu olan türlerde (FD) yazılmaz: o akışın kuralı ayrıdır. Müvekkile ödemede "onaycı yok"
+ * nedeni de yazılmaz: DBIND §5 dar istisnasıyla kanıtlı üst seviye talep eden kendi ödeme talebine karar verebilir.
  */
-export type Availability = { independentApproverCount: number | null; canDecide: boolean; canCancel: boolean; viaDelegation?: true };
+export type Availability = {
+  independentApproverCount: number | null; canDecide: boolean; canCancel: boolean; viaDelegation?: true;
+  blockedReason?: ApprovalBlockedReason;
+};
 type Pending = { savedIntent: unknown; payloadHash: string; expiresAt?: Date | null } & Pick<OfficeApprovalRequest, 'id' | 'tenantId' | 'requesterUserId' | 'actionCode' | 'targetRef' | 'targetType'>;
 type Candidate = {
   tenantId: string | null; isActive: boolean; staffMember: unknown;
-  lawyer: { lawyerRank: string; canApproveOfficeActions: boolean } | null;
+  lawyer: { lawyerRank: string; canApproveOfficeActions: boolean; tenantId?: string; isActive: boolean } | null;
 };
 
-/** OfficeApprovalService.isApproverEligible ve sayımın ortak doğrudan yetki kuralı. */
+/** OfficeApprovalService.isApproverEligible ve sayımın ortak doğrudan yetki kuralı. Kartı pasif hesap onaycı değildir (B03-c). */
 export function isDirectOfficeApprover(user: Candidate | null, tenantId: string) {
   if (!user || !user.isActive || user.tenantId !== tenantId || user.staffMember) return false;
-  return !!user.lawyer && (user.lawyer.lawyerRank === 'PARTNER' || user.lawyer.canApproveOfficeActions === true);
+  if (!isUsableApproverCard(user.lawyer, tenantId)) return false;
+  return user.lawyer.lawyerRank === 'PARTNER' || user.lawyer.canApproveOfficeActions === true;
 }
 
 /**
@@ -54,11 +62,15 @@ export async function readApprovalAvailability(
     const eligible = new Set<number>();
     let canDecide = false;
     let viaDelegation = false;
-    let countable = true;
     const delegates = new Set(byRequest.get(req.id)?.map(row => row.delegateUserId));
-    if (!expense || (req.targetType === 'ExpenseRequest' && creatorId)) {
-      const excluded = expense && creatorId !== 'system' ? creatorId : undefined;
-      countable = people.resolvable(req.requesterUserId, excluded);
+    // Masraf gönderimi ama hedef masraf kaydı okunamadı (kayıt yok / silinmiş / başka büronun / hedef türü masraf
+    // değil): dışlanacak üretici bilinmez, kişiler hiç sayılmadı → 0 değil "sayılamadı". Yetki üretmez (canDecide false).
+    const targetReadable = !expense || (req.targetType === 'ExpenseRequest' && !!creatorId);
+    const excluded = expense && creatorId !== 'system' ? creatorId : undefined;
+    const uncountable: ApprovalBlockedReason | undefined = !people.proven(req.requesterUserId) ? 'REQUESTER_IDENTITY_UNPROVEN'
+      : !targetReadable ? 'EXPENSE_NOT_FOUND'
+      : excluded && !people.proven(excluded) ? 'EXPENSE_CREATOR_IDENTITY_UNPROVEN' : undefined;
+    if (targetReadable) {
       for (const user of people.independent(req.requesterUserId, excluded)) {
         if (isOfficeWriteDeniedForRole(user.role)) continue;
         const authorized = req.actionCode === ActionCode.CLIENT_PAYOUT_POST ? isPayoutApprover(user, tenantId)
@@ -69,16 +81,15 @@ export async function readApprovalAvailability(
         eligible.add(user.person);
         if (generic && user.id === actorId) canDecide = true;
       }
-    } else {
-      // Masraf gönderimi ama hedef masraf kaydı okunamadı (kayıt yok / silinmiş / başka büronun / hedef türü masraf
-      // değil): dışlanacak üretici bilinmez, kişiler hiç sayılmadı → 0 değil "sayılamadı". Yetki üretmez (canDecide false).
-      countable = false;
     }
+    const blockedReason = uncountable
+      ?? (eligible.size === 0 && req.actionCode !== ActionCode.CLIENT_PAYOUT_POST ? 'NO_INDEPENDENT_APPROVER' as const : undefined);
     output.set(req.id, {
-      independentApproverCount: countable ? eligible.size : null,
+      independentApproverCount: uncountable ? null : eligible.size,
       canDecide,
       ...(viaDelegation ? { viaDelegation: true as const } : {}),
       canCancel: generic && actorId === req.requesterUserId,
+      ...(generic && blockedReason ? { blockedReason } : {}),
     });
   }
   return output;

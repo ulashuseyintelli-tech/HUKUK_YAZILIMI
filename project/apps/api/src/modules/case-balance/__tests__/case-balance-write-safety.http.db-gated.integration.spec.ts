@@ -31,8 +31,8 @@ import { createClient, linkClient, addPostedPayable } from '../../../../test/cli
  *   (2) Okuma isteği bakiye satırı oluşturmaz (`GET /balance`, `GET /balance/ledger`). Satır yokluğu AÇIKÇA ifade edilir
  *       (`exists:false`, değer alanları null); sahte sıfır bakiye ve varsayılan / dosya para birimi ÜRETİLMEZ.
  *
- * DEĞİŞMEYENLER (owner): kayıtlı bakiye ↔ defter mutabakatı, mahsubun harcanabilir avansa etkisi, dosya üyesi OLMAYAN personelin
- * yazma yetkisi. Bu dosya o davranışlara iddia KOYMAZ.
+ * DEĞİŞMEYENLER (owner): kayıtlı bakiye ↔ defter mutabakatı, mahsubun harcanabilir avansa etkisi. Bu dosya o davranışlara iddia
+ * KOYMAZ. Dosya üyesi olmayan personelin yazma yetkisi: K-EK-09 → case-balance-case-write-scope.http.db-gated.integration.spec.ts.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) {

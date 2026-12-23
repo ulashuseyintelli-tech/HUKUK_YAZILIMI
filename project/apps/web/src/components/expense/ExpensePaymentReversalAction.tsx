@@ -64,6 +64,7 @@ export function ExpensePaymentReversalAction({ expenseId, caseId, onReversed }: 
   };
   return <div className="mt-2 border-t pt-2 text-xs">
     <button type="button" onClick={load} disabled={busy} className="rounded border px-2 py-1 disabled:opacity-50">Ödeme düzeltme kaydını aç</button>
+    <p className="mt-1 text-gray-500">Ödemeyi yalnız büro ortağı ya da yöneticisi ters kaydedebilir.</p>
     {source && <div>
       {source.payments.length === 0 && <p>Bu talepte kayıtlı ödeme yok.</p>}
       {source.payments.map(row => <p key={row.expensePaymentId}>

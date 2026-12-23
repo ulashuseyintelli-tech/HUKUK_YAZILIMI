@@ -23,6 +23,12 @@ export class OfficeLifecycleController {
     return this.lifecycle.openWork(context(actor, path, query));
   }
 
+  /** Çağrıldığı yerler: GET /office-lifecycle/people/:type/:id/transfer-history. */
+  @Get("transfer-history")
+  transferHistory(@CurrentUser() actor: Actor, @Param() path: Path, @Query() query: unknown) {
+    return this.lifecycle.transferHistory(context(actor, path, query));
+  }
+
   /** Çağrıldığı yerler: POST /office-lifecycle/people/:type/:id/freeze-access. */
   @Post("freeze-access")
   @HttpCode(200)

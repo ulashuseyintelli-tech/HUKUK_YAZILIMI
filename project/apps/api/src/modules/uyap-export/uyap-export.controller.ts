@@ -12,6 +12,7 @@ import {
 import { Response } from 'express';
 import { JwtAuthGuard } from '@/modules/auth/guards/jwt-auth.guard';
 import { CurrentUser } from '@/modules/auth/decorators/current-user.decorator';
+import { CaseViewScoped, CaseViewScopedBy } from '../case/case-view-scope.guard';
 import { UyapExportService } from './uyap-export.service';
 import { ExportSingleCaseDto, ExportBatchCasesDto } from './dto/uyap-export.dto';
 
@@ -21,6 +22,10 @@ interface AuthUser {
   email: string;
 }
 
+/**
+ * K-EK-09 (owner 23.12.2026): dışa aktarım kimliği belirlenebilir dosya verisi (müvekkil / borçlu kimliği, alacak) üretir; her uç
+ * dosya görünüm kapsamına bağlıdır. Kapsam dışı dosya var olmayanla aynı 404'ü alır; bayrak kapalıyken davranış değişmez.
+ */
 @Controller('uyap-export')
 @UseGuards(JwtAuthGuard)
 export class UyapExportController {
@@ -31,6 +36,7 @@ export class UyapExportController {
    * POST /uyap-export/single
    */
   @Post('single')
+  @CaseViewScopedBy('body')
   async exportSingle(
     @Body() dto: ExportSingleCaseDto,
     @CurrentUser() user: AuthUser,
@@ -47,6 +53,7 @@ export class UyapExportController {
    * GET /uyap-export/download/:caseId
    */
   @Get('download/:caseId')
+  @CaseViewScoped()
   async downloadSingle(
     @Param('caseId') caseId: string,
     @CurrentUser() user: AuthUser,
@@ -86,6 +93,7 @@ export class UyapExportController {
       user.tenantId,
       dto.batchName,
       dto.includeDocuments,
+      user.id,
     );
   }
 
@@ -104,6 +112,7 @@ export class UyapExportController {
       user.tenantId,
       dto.batchName,
       dto.includeDocuments,
+      user.id,
     );
 
     // K-3 (owner 22.11.2026): indirme yolunda seçilen dosyalardan biri bile doğrulamadan geçmezse HİÇBİR dosya
@@ -130,6 +139,7 @@ export class UyapExportController {
   /// - UyapExportController.validateCase() → GET /uyap-export/validate/:caseId (UYAP export ön doğrulama)
   /// </remarks>
   @Get('validate/:caseId')
+  @CaseViewScoped()
   async validateCase(
     @Param('caseId') caseId: string,
     @CurrentUser() user: AuthUser,
@@ -149,6 +159,7 @@ export class UyapExportController {
     return this.uyapExportService.getExportableCases(
       user.tenantId,
       limit ? parseInt(limit, 10) : 100,
+      user.id,
     );
   }
 }

@@ -1,4 +1,4 @@
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
 import { ExpenseRequestController } from '../expense-request.controller';
@@ -32,6 +32,7 @@ jest.mock('@nestjs/passport', () => ({
 describe('ExpenseRequestController CPE runtime enforcement (MVR-006)', () => {
   let app: INestApplication;
   let service: {
+    assertRequestInWriteScope: jest.Mock;
     approveForDistribution: jest.Mock;
     rejectForDistribution: jest.Mock;
     recordPayment: jest.Mock;
@@ -42,6 +43,7 @@ describe('ExpenseRequestController CPE runtime enforcement (MVR-006)', () => {
 
   beforeEach(async () => {
     service = {
+      assertRequestInWriteScope: jest.fn().mockResolvedValue(undefined),
       approveForDistribution: jest.fn().mockResolvedValue({ id: 'exp-1', status: 'APPROVED' }),
       rejectForDistribution: jest.fn().mockResolvedValue({ id: 'exp-1', status: 'REJECTED' }),
       recordPayment: jest.fn().mockResolvedValue({ id: 'payment-1' }),
@@ -72,7 +74,26 @@ describe('ExpenseRequestController CPE runtime enforcement (MVR-006)', () => {
     await app.close();
   });
 
-  it('cross-tenant expense id -> 403 and service is not called', async () => {
+  // K-EK-08: görünmeyen talep (var olmayan / başka büro / kapsam dışı) politika kapısına ulaşmadan 404 alır.
+  it.each([
+    ['approve', 'approveForDistribution'], ['reject', 'rejectForDistribution'], ['payment', 'recordPayment'], ['receive', 'markAsReceived'],
+  ] as const)('%s: görünmeyen talep -> 404; politika kapısı ve komut çalışmaz', async (endpoint, command) => {
+    service.assertRequestInWriteScope.mockRejectedValueOnce(new NotFoundException('Masraf talebi bulunamadı'));
+
+    const response = await request(app.getHttpServer())
+      .post(`/expense-requests/exp-cross/${endpoint}`)
+      .set('x-tenant-id', 'tenant-2')
+      .send({})
+      .expect(404);
+
+    expect(response.body).toEqual({ statusCode: 404, message: 'Masraf talebi bulunamadı', error: 'Not Found' });
+    expect(service.assertRequestInWriteScope).toHaveBeenCalledWith('tenant-2', 'exp-cross', 'user-1');
+    expect(prisma.expenseRequest.findFirst).not.toHaveBeenCalled();
+    expect(cpe.canPerformAction).not.toHaveBeenCalled();
+    expect(service[command]).not.toHaveBeenCalled();
+  });
+
+  it('politika kapısının kendi hedef çözümü korunur: hedef kapısından sonra kaybolan talep -> 403, komut çalışmaz', async () => {
     prisma.expenseRequest.findFirst.mockResolvedValueOnce(null);
 
     await request(app.getHttpServer())

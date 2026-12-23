@@ -20,7 +20,7 @@ const P1 = '10000000146';
 const P2 = '20000000046';
 const P3 = '30000000014';
 
-type Card = { rank?: string; tckn?: string | null; delegate?: boolean; tenantId?: string };
+type Card = { rank?: string; tckn?: string | null; delegate?: boolean; tenantId?: string; isActive?: boolean };
 const account = (
   id: string,
   opts: { lawyer?: Card; staff?: { tckn?: string | null } | true; role?: string; isActive?: boolean; tenantId?: string } = {},
@@ -32,6 +32,7 @@ const account = (
   lawyer: opts.lawyer
     ? {
         tenantId: opts.lawyer.tenantId ?? opts.tenantId ?? T,
+        isActive: opts.lawyer.isActive ?? true,
         tckn: opts.lawyer.tckn ?? null,
         lawyerRank: opts.lawyer.rank ?? 'PARTNER',
         canApproveOfficeActions: opts.lawyer.delegate === true,
@@ -47,6 +48,12 @@ describe('independentDistributionApproverCounter', () => {
   it('sunucunun ürettiği talep (talep eden kişi yok): kimse dışlanmaz, bütün doğrudan büro onaycıları sayılır', () => {
     expect(count([partner('a', P1), partner('b', P2), account('c', { lawyer: { rank: 'LAWYER', delegate: true } })], null)).toBe(3);
     expect(count([], null)).toBe(0);
+  });
+
+  it('kartı pasif onaycı sayılmaz; karar da 403 verir (B03-c)', () => {
+    const passive = account('pasif', { lawyer: { rank: 'PARTNER', tckn: P2, isActive: false } });
+    expect(count([passive], null)).toBe(0);
+    expect(count([partner('a', P1), passive], null)).toBe(1);
   });
 
   it('talep eden dışlanır: tek onaycı talep edenin kendisiyse 0', () => {
@@ -172,6 +179,17 @@ describe('attachDistributionDecisionView', () => {
     expect(args.where.tenantId).toBe(T);
     expect(args.where.OR[0]).toEqual({ id: { in: ['talep', 'b'] } });
     expect(Object.keys(args.select).sort()).toEqual(['id', 'isActive', 'lawyer', 'role', 'staffMember', 'tenantId']);
+  });
+
+  it('görünüm kapsamı verilirse talebi göremeyen onaycı YALNIZ o talepte sayılmaz; kapsam onaycı başına bir kez sorulur (K-EK-01)', async () => {
+    const { db } = makeDb({ accounts: [partner('talep', P1), partner('b', P2), partner('c', P3), account('avukat', { lawyer: { rank: 'LAWYER' } })] });
+    const visibleTo = jest.fn(async (approverId: string, _requestIds: readonly string[]) => new Set(approverId === 'b' ? ['r1', 'r2'] : ['r2']));
+
+    const out = await attachDistributionDecisionView(db, T, [row('r1'), row('r2'), row('iptal', { status: 'CANCELLED' })], { ...OPTIONS, visibleTo });
+
+    expect(out.map((r) => r.distributionDecision.independentApproverCount)).toEqual([1, 2, null]);
+    // Sıradan avukat için kapsam sorulmaz; iptal edilmiş talep sorguya girmez.
+    expect(visibleTo.mock.calls).toEqual([['talep', ['r1', 'r2']], ['b', ['r1', 'r2']], ['c', ['r1', 'r2']]]);
   });
 
   it("'system' sınıflandırması tam eşitliktir: benzer değerler talep eden hesap sayılır", async () => {

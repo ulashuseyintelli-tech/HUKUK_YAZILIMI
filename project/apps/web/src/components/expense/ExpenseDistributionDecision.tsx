@@ -311,7 +311,8 @@ export function ExpenseDistributionDecisionRow({
       )}
       {noApprover && (
         <p role="note" className="mt-1 text-amber-700" data-testid={`expense-distribution-no-approver-${expenseId}`}>
-          <span className="font-medium">{DISTRIBUTION_NO_APPROVER_TITLE}.</span> {DISTRIBUTION_NO_APPROVER_EXPLANATION}
+          <span className="font-medium">{DISTRIBUTION_NO_APPROVER_TITLE}.</span> {DISTRIBUTION_NO_APPROVER_EXPLANATION}{" "}
+          Bu masrafı göremeyen ortak ya da avukat karar veremez ve uygun onaycı sayılmaz.
         </p>
       )}
 

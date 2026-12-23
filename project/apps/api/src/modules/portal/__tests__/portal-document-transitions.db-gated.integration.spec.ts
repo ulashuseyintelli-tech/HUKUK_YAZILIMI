@@ -1,3 +1,6 @@
+// F09 R03 K11 — bilinçli düzenek güncellemesi: belge kararı artık müvekkil / dosya kapsamı ister. Karar verenler bu yüzden
+// uydurma kimlik ('reviewer', 'synthetic-reviewer') değil, dosyada görevli gerçek avukatlardır; başka büro kullanıcısı da
+// gerçek kayıttır. Ölçülen davranış (tek kazanan, telafi, bildirim, geri alma) ve ret kodları DEĞİŞMEDİ.
 // Existing identity fixtures replace these guards below; avoid their unrelated process-global timers.
 jest.mock('../../auth/guards/login-rate-limit.guard', () => ({ PortalLoginRateLimitGuard: class { canActivate() { return true; } } }));
 jest.mock('../../auth/guards/credential-recovery-rate-limit.guard', () => ({ CredentialRecoveryRateLimitGuard: class { canActivate() { return true; } } }));
@@ -19,6 +22,7 @@ import { CredentialRecoveryRateLimitGuard } from '../../auth/guards/credential-r
 import { ClientFinancialDisclosurePortalService } from '../client-financial-disclosure-portal.service';
 import { ClientLegalHoldService } from '../../client/client-legal-hold.service';
 import { AuditService } from '../../audit/audit.service';
+import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Portal document acceptance requires disposable TEST_DATABASE_URL');
@@ -35,11 +39,15 @@ dbDescribe('Portal document review/delete — single winner and normal-error com
   let target: string;
   let caseId: string;
   let holdActorId: string;
+  let secondActorId: string;
+  let foreignTenantId: string;
+  let foreignActorId: string;
   let portalAccountId: string | undefined;
   let app: INestApplication;
   const originalRoot = process.env.HUKUK_DATA_ROOT;
   const bytes = Buffer.from('synthetic portal document, no production data');
-  const service = (db = a) => new PortalService(db, {} as any, new AuditService(db), {} as any, {} as any, {} as any);
+  // F09 R03 K11: dosyasız müvekkilde "kim okur" sorusu gerçek portal yetkilisi yüklemine sorulur.
+  const service = (db = a) => new PortalService(db, {} as any, new AuditService(db), new OfficeApprovalService(db, new AuditService(db)), {} as any, {} as any);
   const holdService = (db = a) => new ClientLegalHoldService(db, new AuditService(db), {} as any);
   const placeHold = (db = a) => holdService(db).placeHold({ tenantId, clientId, scopeType: 'CLIENT', reason: 'Synthetic preservation', actor: { userId: holdActorId, role: 'ADMIN', tenantId } as any });
   const rawHold = (data: any = {}) => a.clientLegalHold.create({ data: { tenantId, clientId, scopeType: 'CLIENT', status: 'ACTIVE', reason: 'Synthetic preservation', placedByUserId: holdActorId, placedAt: new Date(), ...data } });
@@ -55,8 +63,8 @@ dbDescribe('Portal document review/delete — single winner and normal-error com
         tenantId, id: req.headers['x-test-reader-id'] ?? holdActorId, role: principal === 'viewer-read' ? 'VIEWER' : 'ADMIN',
       };
       else if (principal === 'staff' || principal === 'viewer' || principal === 'foreign-staff') req.user = {
-        tenantId: principal === 'foreign-staff' ? 'foreign-tenant' : tenantId,
-        id: 'synthetic-reviewer', role: principal === 'viewer' ? 'VIEWER' : 'ADMIN',
+        tenantId: principal === 'foreign-staff' ? foreignTenantId : tenantId,
+        id: principal === 'foreign-staff' ? foreignActorId : holdActorId, role: principal === 'viewer' ? 'VIEWER' : 'ADMIN',
       };
       else throw new UnauthorizedException(); return true;
     } };
@@ -89,6 +97,12 @@ dbDescribe('Portal document review/delete — single winner and normal-error com
     holdActorId = (await a.user.create({ data: { tenantId, role: 'ADMIN', email: `${randomUUID()}@example.test`, name: 'Synthetic', surname: 'Hold actor' } })).id;
     const lawyer = await a.lawyer.create({ data: { tenantId, userId: holdActorId, name: 'Synthetic', surname: 'Hold lawyer' } });
     await a.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
+    secondActorId = (await a.user.create({ data: { tenantId, role: 'USER', email: `${randomUUID()}@example.test`, name: 'Synthetic', surname: 'Second reviewer' } })).id;
+    const second = await a.lawyer.create({ data: { tenantId, userId: secondActorId, name: 'Synthetic', surname: 'Second lawyer' } });
+    await a.caseLawyer.create({ data: { caseId, lawyerId: second.id } });
+    foreignTenantId = `portal-doc-foreign-test-${randomUUID()}`;
+    await a.tenant.create({ data: { id: foreignTenantId, slug: foreignTenantId, name: 'Synthetic foreign office' } });
+    foreignActorId = (await a.user.create({ data: { tenantId: foreignTenantId, role: 'ADMIN', email: `${randomUUID()}@example.test`, name: 'Synthetic', surname: 'Foreign' } })).id;
     root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'codex-portal-doc-')));
     process.env.HUKUK_DATA_ROOT = root;
     bucket = join(root, 'portal-documents', tenantId); fs.mkdirSync(bucket, { recursive: true });
@@ -103,6 +117,7 @@ dbDescribe('Portal document review/delete — single winner and normal-error com
     await a.caseLawyer.deleteMany({ where: { caseId } }); await a.caseClient.deleteMany({ where: { caseId } });
     await a.case.deleteMany({ where: { tenantId } }); await a.lawyer.deleteMany({ where: { tenantId } }); await a.user.deleteMany({ where: { tenantId } });
     await a.client.deleteMany({ where: { tenantId } }); await a.tenant.delete({ where: { id: tenantId } });
+    await a.user.deleteMany({ where: { tenantId: foreignTenantId } }); await a.tenant.delete({ where: { id: foreignTenantId } });
     // Exact own files and now-empty directories only; no recursive physical deletion.
     for (const name of fs.readdirSync(bucket)) { const p = join(bucket, name); if (fs.lstatSync(p).isFile()) fs.unlinkSync(p); else if (fs.lstatSync(p).isDirectory()) fs.rmdirSync(p); }
     fs.rmdirSync(bucket); fs.rmdirSync(join(root, 'portal-documents')); fs.rmdirSync(root);
@@ -162,7 +177,7 @@ dbDescribe('Portal document review/delete — single winner and normal-error com
   });
 
   it('4b hold keeps independent review available without deleting the file', async () => {
-    await rawHold(); await service().reviewDocument(documentId, tenantId, 'reviewer', true);
+    await rawHold(); await service().reviewDocument(documentId, tenantId, holdActorId, true);
     expect((await a.portalDocument.findUniqueOrThrow({ where: { id: documentId } })).status).toBe('APPROVED'); expect(fs.readFileSync(target)).toEqual(bytes);
   });
 
@@ -262,7 +277,7 @@ dbDescribe('Portal document review/delete — single winner and normal-error com
   });
 
   it('review/review has exactly one winner and one matching notification', async () => {
-    const r = await Promise.allSettled([service(a).reviewDocument(documentId, tenantId, 'reviewer-a', true), service(b).reviewDocument(documentId, tenantId, 'reviewer-b', false)]);
+    const r = await Promise.allSettled([service(a).reviewDocument(documentId, tenantId, holdActorId, true), service(b).reviewDocument(documentId, tenantId, secondActorId, false)]);
     expect(r.filter(x => x.status === 'fulfilled')).toHaveLength(1);
     expect((r.find(x => x.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ status: 409 });
     const s = await snapshot(); expect(s.documents).toHaveLength(1); expect(s.notifications).toHaveLength(1);
@@ -276,9 +291,9 @@ dbDescribe('Portal document review/delete — single winner and normal-error com
     const locked = new Promise<void>(r => { held = r; }); const proceed = new Promise<void>(r => { release = r; });
     const lock = (winning as any).lockDocument.bind(winning);
     jest.spyOn(winning as any, 'lockDocument').mockImplementation(async (...args) => { await lock(...args); held(); await proceed; });
-    const one = first === 'review' ? winning.reviewDocument(documentId, tenantId, 'reviewer', true) : winning.deleteDocument(documentId, clientId, tenantId);
+    const one = first === 'review' ? winning.reviewDocument(documentId, tenantId, holdActorId, true) : winning.deleteDocument(documentId, clientId, tenantId);
     await locked;
-    const two = first === 'review' ? waiting.deleteDocument(documentId, clientId, tenantId) : waiting.reviewDocument(documentId, tenantId, 'reviewer', true);
+    const two = first === 'review' ? waiting.deleteDocument(documentId, clientId, tenantId) : waiting.reviewDocument(documentId, tenantId, holdActorId, true);
     const denied = expect(two).rejects.toMatchObject({ status: first === 'review' ? 409 : 404 }); release(); await one; await denied;
     const s = await snapshot(); expect(s.documents).toHaveLength(first === 'review' ? 1 : 0); expect(s.notifications).toHaveLength(first === 'review' ? 1 : 0);
     expect(fs.existsSync(target)).toBe(first === 'review');
@@ -288,7 +303,7 @@ dbDescribe('Portal document review/delete — single winner and normal-error com
     const before = await snapshot();
     const s = service(); const create = s.createNotification.bind(s);
     jest.spyOn(s, 'createNotification').mockImplementation(async (...args) => { await create(...args); throw new Error('injected-db-failure'); });
-    await expect(s.reviewDocument(documentId, tenantId, 'reviewer', true)).rejects.toThrow('injected-db-failure');
+    await expect(s.reviewDocument(documentId, tenantId, holdActorId, true)).rejects.toThrow('injected-db-failure');
     expect(await snapshot()).toEqual(before);
   });
 
@@ -324,16 +339,16 @@ dbDescribe('Portal document review/delete — single winner and normal-error com
   });
 
   it('already reviewed document remains undeletable and cannot receive a second review/notification', async () => {
-    await service().reviewDocument(documentId, tenantId, 'reviewer', false); const before = await snapshot();
+    await service().reviewDocument(documentId, tenantId, holdActorId, false); const before = await snapshot();
     await expect(service().deleteDocument(documentId, clientId, tenantId)).rejects.toMatchObject({ status: 409 });
-    await expect(service().reviewDocument(documentId, tenantId, 'other', true)).rejects.toMatchObject({ status: 409 });
+    await expect(service().reviewDocument(documentId, tenantId, secondActorId, true)).rejects.toMatchObject({ status: 409 });
     expect(await snapshot()).toEqual(before);
   });
 
   it('a corrupted document recipient cannot create a notification outside the authenticated tenant', async () => {
     await a.portalDocument.update({ where: { id: documentId }, data: { clientId: 'not-a-client-in-this-tenant' } });
     const before = await snapshot();
-    await expect(service().reviewDocument(documentId, tenantId, 'reviewer', true)).rejects.toMatchObject({ status: 404 });
+    await expect(service().reviewDocument(documentId, tenantId, holdActorId, true)).rejects.toMatchObject({ status: 404 });
     expect(await snapshot()).toEqual(before);
     expect(await a.portalNotification.count({ where: { clientId: 'not-a-client-in-this-tenant' } })).toBe(0);
   });
@@ -367,7 +382,7 @@ dbDescribe('Portal document review/delete — single winner and normal-error com
       .send({ note: 'INTERNAL-CASE-STRATEGY-ONLY', clientRejectionReason: '  İmza sayfası eksik.  ' }).expect(201);
     expect(response.body).toEqual({ success: true });
     const state = await snapshot();
-    expect(state.documents[0]).toMatchObject({ status: 'REJECTED', reviewedBy: 'synthetic-reviewer', reviewNote: 'INTERNAL-CASE-STRATEGY-ONLY' });
+    expect(state.documents[0]).toMatchObject({ status: 'REJECTED', reviewedBy: holdActorId, reviewNote: 'INTERNAL-CASE-STRATEGY-ONLY' });
     expect(state.documents[0].reviewedAt).toBeInstanceOf(Date);
     expect(state.notifications).toHaveLength(1);
     expect(state.notifications[0]).toMatchObject({ clientId, clientRejectionReason: 'İmza sayfası eksik.' });
@@ -427,21 +442,22 @@ dbDescribe('Portal document review/delete — single winner and normal-error com
 
   it('4c failure after notification insert rolls back the public reason, internal review and notification together', async () => {
     const before = await snapshot();
-    await expect(service(failAfterWrite('portalNotification', 'create')).reviewDocument(documentId, tenantId, 'reviewer', false, 'PRIVATE', 'İmza sayfası eksik.')).rejects.toThrow('injected-db-failure');
+    await expect(service(failAfterWrite('portalNotification', 'create')).reviewDocument(documentId, tenantId, holdActorId, false, 'PRIVATE', 'İmza sayfası eksik.')).rejects.toThrow('injected-db-failure');
     expect(await snapshot()).toEqual(before);
   });
 
   it('4c competing rejection reasons have one winner whose public and internal records stay paired', async () => {
     const result = await Promise.allSettled([
-      service(a).reviewDocument(documentId, tenantId, 'a', false, 'PRIVATE-A', 'Eksik sayfa.'),
-      service(b).reviewDocument(documentId, tenantId, 'b', false, 'PRIVATE-B', 'Okunamayan belge.'),
+      service(a).reviewDocument(documentId, tenantId, holdActorId, false, 'PRIVATE-A', 'Eksik sayfa.'),
+      service(b).reviewDocument(documentId, tenantId, secondActorId, false, 'PRIVATE-B', 'Okunamayan belge.'),
     ]);
     expect(result.filter(x => x.status === 'fulfilled')).toHaveLength(1);
     expect(result.filter(x => x.status === 'rejected')).toHaveLength(1);
     const state = await snapshot(); expect(state.notifications).toHaveLength(1);
     const winner = state.documents[0].reviewedBy;
-    expect(state.documents[0].reviewNote).toBe(winner === 'a' ? 'PRIVATE-A' : 'PRIVATE-B');
-    expect(state.notifications[0].clientRejectionReason).toBe(winner === 'a' ? 'Eksik sayfa.' : 'Okunamayan belge.');
+    expect([holdActorId, secondActorId]).toContain(winner);
+    expect(state.documents[0].reviewNote).toBe(winner === holdActorId ? 'PRIVATE-A' : 'PRIVATE-B');
+    expect(state.notifications[0].clientRejectionReason).toBe(winner === holdActorId ? 'Eksik sayfa.' : 'Okunamayan belge.');
     expect(state.notifications[0].message).not.toContain('PRIVATE');
   });
 

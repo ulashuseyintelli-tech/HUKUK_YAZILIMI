@@ -217,6 +217,24 @@ export class CaseViewScopeService {
         return (await this.prisma.collectionDisposition.findFirst({ where, select }))?.caseId ?? null;
       case "clientPayoutManualReversal": // P3 tarama S3: satır aktör kiracısında; dosya FK'li
         return (await this.prisma.clientPayoutManualReversal.findFirst({ where, select }))?.caseId ?? null;
+      case "expenseBlockReason": // K-EK-09: satır aktör kiracısında; dosya FK'li
+        return (await this.prisma.expenseBlockReason.findFirst({ where, select }))?.caseId ?? null;
+      case "precautionaryCost": { // K-EK-09: masraf kalemi → ihtiyati haciz kararı → dosya (satırlar aktör kiracısında)
+        const row = await this.prisma.precautionaryCost.findFirst({ where, select: { precautionaryOrderId: true } });
+        return row ? this.caseIdOf(tenantId, "precautionaryOrder", row.precautionaryOrderId) : null;
+      }
+      case "addressTask": // K-EK-09: satır aktör kiracısında; dosya FK'li
+        return (await this.prisma.addressTask.findFirst({ where, select }))?.caseId ?? null;
+      case "thirdParty": { // K-EK-09: üçüncü şahıs → dosya borçlusu → dosya (satır aktör kiracısında)
+        const row = await this.prisma.thirdParty.findFirst({ where, select: { caseDebtorId: true } });
+        return row ? this.caseIdOf(tenantId, "caseDebtor", row.caseDebtorId) : null;
+      }
+      case "externalCase": { // K-EK-09: dış dosya (alacak haczi) → dosya borçlusu → dosya
+        const row = await this.prisma.externalCase.findFirst({ where, select: { caseDebtorId: true } });
+        return row ? this.caseIdOf(tenantId, "caseDebtor", row.caseDebtorId) : null;
+      }
+      case "debtorCrossCaseNotification": // K-EK-09: bildirimin etkilediği dosya (satır aktör kiracısında; dosya FK'li)
+        return (await this.prisma.debtorCrossCaseNotification.findFirst({ where, select: { affectedCaseId: true } }))?.affectedCaseId ?? null;
       default:
         return null;
     }
@@ -258,7 +276,13 @@ export type CaseScopedObjectKind =
   | "clientPayoutManualReversal" // P3 tarama S3: GET /client-payout-manual-reversals/:id
   | "clientOffset" // P3 tarama S3: GET /client-offsets/:offsetId/detail (iki dosya: ödenecek + masraf)
   | "clientIntelStatement" // P3 tarama S5 (10.11.2026): GET /client-intel-statements/:id
-  | "clientIntakeSubmission"; // P3 tarama S5: GET /client-intake-submissions/:id
+  | "clientIntakeSubmission" // P3 tarama S5: GET /client-intake-submissions/:id
+  | "expenseBlockReason" // K-EK-09 (23.12.2026): POST /expense-block-reasons/:id/{resolve,cancel}
+  | "precautionaryCost" // K-EK-09: PUT / DELETE /precautionary-orders/costs/:costId
+  | "addressTask" // K-EK-09: POST /address-tasks/:taskId/{status,complete,cancel,fail,confirm-received}
+  | "thirdParty" // K-EK-09: PUT / DELETE /third-parties/:id, POST /third-parties/:id/{ihbarname,response,send-next}
+  | "externalCase" // K-EK-09: PUT / DELETE /external-cases/:id, POST /external-cases/:id/{transition-status,close,collection}
+  | "debtorCrossCaseNotification"; // K-EK-09: POST /debtors/cross-case-notifications/:id/{acknowledge,create-task}
 
 /**
  * Handler / servis içi kapı yardımcısı: bayrak kapalı → undefined (bugünkü davranış, sorgu yok); bayrak açık + kapsam servisi

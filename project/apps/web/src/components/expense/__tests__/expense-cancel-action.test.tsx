@@ -28,9 +28,25 @@ describe('unpaid expense cancellation action', () => {
     expect(api.cancelExpenseRequest).toHaveBeenCalledExactlyOnceWith('expense-1', 'Talep artık gerekli değil');
     expect(refresh).toHaveBeenCalledOnce(); expect((screen.getByRole('button') as HTMLButtonElement).disabled).toBe(true);
   });
-  it.each([{ hasPaymentHistory: true }, { hasPaymentHistory: undefined }, { paidAmount: 10 }, { paidAmount: undefined }, { status: 'PAID' }, { status: 'PARTIAL' }, { status: 'CANCELLED' }])('does not offer cancellation for unsafe or unknown eligibility %j', override => {
+  it.each([{ hasPaymentHistory: undefined }, { paidAmount: 10 }, { paidAmount: 10, hasPaymentHistory: true }, { paidAmount: undefined }, { status: 'PAID' }, { status: 'PARTIAL' }, { status: 'CANCELLED' }])('does not offer cancellation for unsafe or unknown eligibility %j', override => {
     render(<ExpenseCancelAction {...props} {...override} />);
     expect(screen.queryByRole('button')).toBeNull(); expect(api.cancelExpenseRequest).not.toHaveBeenCalled();
+  });
+  it('F07 K3: ödemeleri ters çevrilmiş talepte (ödenen 0, geçmiş var) iptal koşuluyla birlikte sunulur; ters çevrilmemiş ödeme varsa sunucunun reddi görünür', async () => {
+    const message = 'Talebin ters çevrilmemiş ödemesi var; önce ödemenin tamamı ters çevrilmelidir';
+    vi.mocked(api.cancelExpenseRequest)
+      .mockRejectedValueOnce(Object.assign(new Error('400'), { status: 400, body: { statusCode: 400, message, error: 'Bad Request' } }))
+      .mockResolvedValueOnce({ id: props.expenseId, status: 'CANCELLED' });
+    const refresh = vi.fn(); render(<ExpenseCancelAction {...props} hasPaymentHistory onCancelled={refresh} />);
+    expect(screen.getByText('Talebin ödeme geçmişi var; iptal ancak ödemelerin tamamı ters çevrilmişse yapılır.')).toBeTruthy();
+    fill(); fireEvent.click(screen.getByRole('button'));
+    expect((await screen.findByRole('alert')).textContent).toBe(message); expect(refresh).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button'));
+    expect((await screen.findByRole('status')).textContent).toContain('ödeme kayıtları geri alınmadı'); expect(refresh).toHaveBeenCalledOnce();
+  });
+  it('ödeme geçmişi olmayan talepte ters kayıt koşulu yazılmaz', () => {
+    render(<ExpenseCancelAction {...props} />);
+    expect(screen.queryByText(/ödemelerin tamamı ters çevrilmişse/)).toBeNull();
   });
   it('does not duplicate an in-flight command', async () => {
     let complete!: (value: any) => void;
@@ -48,6 +64,15 @@ describe('unpaid expense cancellation action', () => {
     render(<ExpenseCancelAction {...props} onCancelled={refresh} />); fill(); fireEvent.click(screen.getByRole('button'));
     expect((await screen.findByRole('alert')).textContent).toContain('Ödeme geçmişi');
     expect(screen.queryByRole('status')).toBeNull(); expect(refresh).not.toHaveBeenCalled();
+  });
+  it('F07 K12: yetki koşulu işlemden önce yazılıdır; yetkisiz rolün reddinde sunucunun nedeni ve ne yapılacağı görünür', async () => {
+    const message = 'Masraf talebini yalnız büro ortağı ya da yöneticisi iptal edebilir ve ödemesini ters kaydedebilir; kayıt değiştirilmedi. İşlemi bir ortaktan ya da yöneticiden isteyin.';
+    vi.mocked(api.cancelExpenseRequest).mockRejectedValue(Object.assign(new Error('403'), { status: 403, body: { code: 'EXPENSE_CORRECTION_FORBIDDEN', message } }));
+    const refresh = vi.fn(); render(<ExpenseCancelAction {...props} onCancelled={refresh} />);
+    expect(screen.getByText('Talebi yalnız büro ortağı ya da yöneticisi iptal edebilir.')).toBeTruthy();
+    fill(); fireEvent.click(screen.getByRole('button'));
+    expect((await screen.findByRole('alert')).textContent).toBe(message);
+    expect(screen.queryByRole('status')).toBeNull(); expect(refresh).not.toHaveBeenCalled(); expect(api.cancelExpenseRequest).toHaveBeenCalledOnce();
   });
   it.each([{ id: 'another', status: 'CANCELLED' }, { id: props.expenseId, status: 'PENDING' }, null])('does not accept an unrelated or unconfirmed response %j', async response => {
     const refresh = vi.fn(); vi.mocked(api.cancelExpenseRequest).mockResolvedValue(response);

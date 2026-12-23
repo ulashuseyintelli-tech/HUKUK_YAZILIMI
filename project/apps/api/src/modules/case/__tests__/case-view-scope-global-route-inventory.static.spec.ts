@@ -237,7 +237,7 @@ describe("F02 P3 — bütün-controller dosya görünüm kapsamı rota envanteri
     expect(GATE_DECORATOR.test(find("case/case.controller.ts", "GET /cases/:id/notes").decorators)).toBe(true);
     expect(GATE_DECORATOR.test(find("precautionary-order/precautionary-order.controller.ts", "GET /precautionary-orders/:id").decorators)).toBe(true);
     expect(GATE_DECORATOR.test(find("related-lawsuits/related-lawsuits.controller.ts", "GET /related-lawsuits/generate/karsiliksiz-cek/:caseId/word").decorators)).toBe(true);
-    expect(GATE_DECORATOR.test(find("precautionary-order/precautionary-order.controller.ts", "POST /precautionary-orders").decorators)).toBe(false);
+    expect(GATE_DECORATOR.test(find("related-lawsuits/related-lawsuits.controller.ts", "POST /related-lawsuits/check-available").decorators)).toBe(false);
     expect(GATE_DECORATOR.test(find("case/case.controller.ts", "GET /cases/stats").decorators)).toBe(false);
     expect(find("task/task.controller.ts", "GET /tasks/:id").segment).toContain("findOneForActor");
     // Servis içi kapı okuyucusu: kapsam çağrısı olan yöntem bulunur; olmayan yöntemde bulunmaz.

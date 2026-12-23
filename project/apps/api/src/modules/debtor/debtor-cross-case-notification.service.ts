@@ -191,7 +191,8 @@ export class DebtorCrossCaseNotificationService {
   async listForRecipient(
     tenantId: string,
     recipientUserId: string,
-    status: "PENDING" | "ACKNOWLEDGED" | "EXPIRED" = "PENDING"
+    status: "PENDING" | "ACKNOWLEDGED" | "EXPIRED" = "PENDING",
+    caseFilter?: Prisma.CaseWhereInput, // K-EK-09: yalnız aktöre görünen dosyaların bildirimleri (bayrak kapalı → verilmez)
   ): Promise<
     Array<{
       id: string;
@@ -208,7 +209,7 @@ export class DebtorCrossCaseNotificationService {
     }>
   > {
     const rows = await this.prisma.debtorCrossCaseNotification.findMany({
-      where: { tenantId, recipientUserId, status },
+      where: { tenantId, recipientUserId, status, ...(caseFilter ? { affectedCase: caseFilter } : {}) },
       orderBy: { createdAt: "desc" },
       select: {
         id: true,

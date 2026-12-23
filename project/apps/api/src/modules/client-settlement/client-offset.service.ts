@@ -1,5 +1,5 @@
 import * as f03 from '../../common/f03-read-fields';
-import { Injectable, BadRequestException, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
+import { Injectable, Optional, BadRequestException, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
@@ -16,10 +16,16 @@ import { ClientSettlementReadService } from './client-settlement-read.service';
 import { CreateClientOffsetDto, ReverseClientOffsetDto, PreviewClientOffsetDto } from './dto/client-offset.dto';
 import { clientOffsetLockKey } from './expense-remaining-lock';
 import { payoutLockKey } from './payout-lock';
+import { syncExpenseTasksWithRemaining } from '../expense-request/expense-task-link';
 import { lockAndAssertExecutionRole } from '../office-approval/office-approval-execution-authority';
+import { actorExpenseScopeWhere } from './expense-visibility';
+import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
+import { sumOpenReimbursementReservations } from './reimbursement-reservation';
 
 const ZERO = new Prisma.Decimal(0);
 const ELIGIBLE_ROLES = ['ALACAKLI', 'ORTAK_ALACAKLI'];
+/** Olmayan, yabancı, iptal edilmiş ve aktörün masraf kapsamı dışındaki talep AYNI yanıtı alır (varlığı / durumu sızmaz). */
+const EXPENSE_LEG_INVALID = 'expense leg geçersiz/yabancı veya CANCELLED (expenseRequestId/case/client/tenant uyuşmuyor)';
 
 /** createOffset + previewOffset ORTAK leg seçimi (idempotencyKey/amount hariç). Cross-* doğrulaması bu alanlardan. */
 interface OffsetLegSelection {
@@ -46,8 +52,15 @@ export interface EligibleExpenseRequest {
   clientId: string;
   currency: string;
   unpaidAmount: string;
+  /** Kesinleşmemiş dağıtımlara ayrılan tutar (iki ondalık). Kalandan düşülmez, mahsubu sınırlamaz; bilgidir (FINAL R03 B02-EK-1). */
+  reservedForDistribution: string;
   caseNumber: string;
   requestStatus: string;
+}
+/** Kalanı olduğu hâlde yeni mahsuba kapalı talep ve nedeni (`blockedReason` = önizleme / uygulamadaki 409 iletisi). */
+export interface OffsetBlockedExpenseRequest extends EligibleExpenseRequest {
+  blockedCode: OffsetExpenseBlockCode;
+  blockedReason: string;
 }
 export interface OffsetEligibility {
   clientId: string;
@@ -55,7 +68,49 @@ export interface OffsetEligibility {
   /** C-2a: actor mahsup uygulayabilir mi (isOfficeAdminCapacity). YALNIZ UX (drawer read-only); GÜVENLİK DEĞİL. */
   canApply: boolean;
   eligiblePayableBuckets: EligiblePayableBucket[];
+  /** Mahsup seçicisi: yalnız mahsuba açık talepler (`offsetExpenseBlock` → null). */
   eligibleExpenseRequests: EligibleExpenseRequest[];
+  /** Ödenmemiş ama mahsuba kapalı talepler; SEÇİLEMEZ, yalnız nedenini göstermek ve dağıtım bilgi listesi için. */
+  offsetBlockedExpenseRequests: OffsetBlockedExpenseRequest[];
+}
+
+export type OffsetExpenseBlockCode =
+  | 'OFFSET_EXPENSE_LAWYER_PAID_BLOCKED'
+  | 'OFFSET_EXPENSE_LEGACY_RECEIPT_BLOCKED'
+  | 'OFFSET_EXPENSE_NOT_APPROVED';
+
+/**
+ * Masraf talebi YENİ mahsuba kapalıysa nedeni, açıksa null.
+ *  - K-EK-22: ödemenin reddettiği iki durum (ExpenseRequestService.recordPayment: LAWYER_PAID, RECEIVED) mahsupta da
+ *    reddedilir; avukatın alacağı müvekkilin mahsubuyla karışmaz. Kalıcı engel olduğundan onay kuralından ÖNCE bildirilir.
+ *  - F07 R03 K8: mahsup yalnız dağıtım onayı verilmiş masrafa uygulanır (masraf iadesindeki ölçüt: DispositionPostingService).
+ * TEK kural: seçici (getEligibility), önizleme ve uygulama (validateLegs) bu işlevi kullanır; bu yüzden seçicide görünen
+ * talep uygulamada başka ölçütle reddedilmez. Kayıtlı mahsuba, kalan hesabına, tekrar yanıtına ve mahsup iptaline
+ * uygulanmaz. İptal edilmiş talep buraya gelmez (sorgu dışlar; bugünkü 400).
+ */
+export function offsetExpenseBlock(er: { status: string; expenseApprovalStatus: string }): { code: OffsetExpenseBlockCode; message: string } | null {
+  if (er.status === 'LAWYER_PAID') {
+    return {
+      code: 'OFFSET_EXPENSE_LAWYER_PAID_BLOCKED',
+      message: 'Avukatın karşıladığı masraf talebine mahsup uygulanamaz. Mahsup için başka bir masraf seçin.',
+    };
+  }
+  if (er.status === 'RECEIVED') {
+    return {
+      code: 'OFFSET_EXPENSE_LEGACY_RECEIPT_BLOCKED',
+      message: 'Bu masraf talebinde eski "alındı" kaydı var; mahsup uygulanamaz. Mahsup için başka bir masraf seçin.',
+    };
+  }
+  if (er.expenseApprovalStatus !== 'APPROVED') {
+    return {
+      code: 'OFFSET_EXPENSE_NOT_APPROVED',
+      message:
+        er.expenseApprovalStatus === 'REJECTED'
+          ? 'Bu masraf için dağıtım onayı reddedildi; mahsup yalnız dağıtım onayı verilmiş masrafa uygulanır. Dağıtım onayı verilmiş başka bir masraf seçin.'
+          : 'Bu masrafın dağıtım kararı henüz verilmedi; mahsup yalnız dağıtım onayı verilmiş masrafa uygulanır. Önce masraf talebinin dağıtım kararını onaylatın.',
+    };
+  }
+  return null;
 }
 
 /** C-2a non-persistent önizleme sonucu. Hesap BACKEND'de yapılır; FE yalnız render eder. */
@@ -139,6 +194,8 @@ export class ClientOffsetService {
     private readonly audit: AuditService,
     private readonly readService: ClientSettlementReadService,
     private readonly journalWriter: AccountingJournalWriterService = new AccountingJournalWriterService(prisma),
+    // K-EK-22: masraf görünüm kapsamının çözücüsü (ödeme ile aynı). Bayrak açıkken yoksa istek 403 ile kapanır.
+    @Optional() private readonly workScope?: WorkScopePermissionService,
   ) {}
 
   // ==================== authorization (explicit; dormant decorator'a güvenilmez) ====================
@@ -187,11 +244,26 @@ export class ClientOffsetService {
     }
   }
 
+  // ==================== masraf görünüm kapsamı (K-EK-22: ödemeyle aynı kural) ====================
+
+  private expenseScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.ExpenseRequestWhereInput | null> {
+    return actorExpenseScopeWhere(this.prisma, this.workScope, tenantId, actorUserId);
+  }
+
+  /** Bayrak açıkken yalnız aktörün masraf kapsamındaki talep için true (olmayan talep de false). */
+  private async isExpenseVisible(tenantId: string, actorUserId: string | undefined, expenseRequestId: string): Promise<boolean> {
+    const scope = await this.expenseScopeWhere(tenantId, actorUserId);
+    if (!scope) return true;
+    return !!(await this.prisma.expenseRequest.findFirst({ where: { id: expenseRequestId, tenantId, AND: [scope] }, select: { id: true } }));
+  }
+
   // ==================== eligibility ====================
 
   /**
    * Mahsup için uygun payable bucket'lar + ödenmemiş ExpenseRequest'ler. OTOMATİK EŞLEME YOK — yalnız
    * iki liste + max bilgisi (kullanıcı manuel seçer). Same tenant/client/currency; availableOutstanding>0 / unpaid>0.
+   * Masraf listesi uygulamayla AYNI süzgeçten geçer (`offsetExpenseBlock`); kapalı talepler nedenleriyle ayrı alandadır.
+   * İki liste de yalnız aktörün masraf kapsamındaki talepleri taşır.
    * <remarks>ClientOffsetController.eligibility() → GET /client-offsets/client/:clientId/eligibility</remarks>
    */
   async getEligibility(tenantId: string, actorUserId: string, clientId: string, currency = 'TRY'): Promise<OffsetEligibility> {
@@ -218,33 +290,42 @@ export class ClientOffsetService {
       }
     }
 
+    const scope = await this.expenseScopeWhere(tenantId, actorUserId);
     const ers = await this.prisma.expenseRequest.findMany({
-      where: { tenantId, clientId, status: { not: 'CANCELLED' } },
-      select: { id: true, caseId: true, totalAmount: true, paidTotal: true, currency: true, status: true, case: { select: { fileNumber: true } } },
+      where: { tenantId, clientId, status: { not: 'CANCELLED' }, ...(scope ? { AND: [scope] } : {}) },
+      select: { id: true, caseId: true, totalAmount: true, paidTotal: true, currency: true, status: true, expenseApprovalStatus: true, case: { select: { fileNumber: true } } },
     });
+    const reserved = await sumOpenReimbursementReservations(this.prisma, tenantId, ers.map((e) => e.id));
     const eligibleExpenseRequests: EligibleExpenseRequest[] = [];
+    const offsetBlockedExpenseRequests: OffsetBlockedExpenseRequest[] = [];
     for (const e of ers) {
       if ((e.currency ?? 'TRY') !== currency) continue;
       const unpaid = await this.readService.computeExpenseRemaining(this.prisma, tenantId, e.id, e.totalAmount, e.paidTotal);
       if (unpaid.gt(ZERO)) {
-        eligibleExpenseRequests.push({
+        const row: EligibleExpenseRequest = {
           expenseCaseId: e.caseId,
           expenseRequestId: e.id,
           clientId,
           currency,
           unpaidAmount: unpaid.toString(),
+          reservedForDistribution: (reserved.get(e.id) ?? ZERO).toFixed(2),
           caseNumber: e.case?.fileNumber ?? '',
           requestStatus: e.status,
-        });
+        };
+        const block = offsetExpenseBlock(e);
+        if (block) offsetBlockedExpenseRequests.push({ ...row, blockedCode: block.code, blockedReason: block.message });
+        else eligibleExpenseRequests.push(row);
       }
     }
 
-    return { clientId, currency, canApply, eligiblePayableBuckets, eligibleExpenseRequests };
+    return { clientId, currency, canApply, eligiblePayableBuckets, eligibleExpenseRequests, offsetBlockedExpenseRequests };
   }
 
   /**
    * Leg sahipliği + same tenant/client/currency doğrula (createOffset + previewOffset ORTAK; duplicate logic yok).
    * Cross-tenant/client/currency YASAK. expense leg total/paid döner (availability için).
+   * Masraf ayağı mahsuba kapalıysa (`offsetExpenseBlock`) ayrı kodla 409: önizlemede, kilit öncesi erken rette ve kilit
+   * altındaki karar okumasında AYNI kural; sahiplik / para birimi retleri (400) önce gelir (talep durumu sızmaz).
    */
   private async validateLegs(
     db: Prisma.TransactionClient,
@@ -258,10 +339,12 @@ export class ClientOffsetService {
     if (!cc) throw new BadRequestException('payable leg geçersiz/yabancı (caseClientId/case/client/tenant/rol uyuşmuyor)');
     const er = await db.expenseRequest.findFirst({
       where: { id: dto.expenseRequestId, caseId: dto.expenseCaseId, clientId: dto.clientId, tenantId, status: { not: 'CANCELLED' } },
-      select: { totalAmount: true, paidTotal: true, currency: true },
+      select: { totalAmount: true, paidTotal: true, currency: true, status: true, expenseApprovalStatus: true },
     });
-    if (!er) throw new BadRequestException('expense leg geçersiz/yabancı veya CANCELLED (expenseRequestId/case/client/tenant uyuşmuyor)');
+    if (!er) throw new BadRequestException(EXPENSE_LEG_INVALID);
     if ((er.currency ?? 'TRY') !== dto.currency) throw new BadRequestException('Cross-currency mahsup yasak (expense leg currency uyuşmuyor)');
+    const block = offsetExpenseBlock(er);
+    if (block) throw new ConflictException(block);
     return { totalAmount: er.totalAmount, paidTotal: er.paidTotal };
   }
 
@@ -290,8 +373,9 @@ export class ClientOffsetService {
    * HESAP BACKEND'de: after=before−amount · net=payable−expense · netUnchanged. FE yalnız RENDER eder (D3).
    * <remarks>ClientOffsetController.preview() → POST /client-offsets/preview</remarks>
    */
-  async previewOffset(tenantId: string, _actorUserId: string, dto: PreviewClientOffsetDto): Promise<OffsetPreview> {
+  async previewOffset(tenantId: string, actorUserId: string, dto: PreviewClientOffsetDto): Promise<OffsetPreview> {
     const amount = this.parsePositiveAmount(dto.amount);
+    if (!(await this.isExpenseVisible(tenantId, actorUserId, dto.expenseRequestId))) throw new BadRequestException(EXPENSE_LEG_INVALID);
     const er = await this.validateLegs(this.prisma, tenantId, dto);
     const { payableAvailable, expenseUnpaid, max } = await this.computeAvailability(this.prisma, tenantId, dto, er);
     if (amount.gt(max)) {
@@ -329,6 +413,8 @@ export class ClientOffsetService {
   async createOffset(tenantId: string, actorUserId: string, dto: CreateClientOffsetDto) {
     await this.assertOfficeAdmin(actorUserId, 'CLIENT_OFFSET_APPLY');
     const amount = this.parsePositiveAmount(dto.amount);
+    // Ödemedeki sıra: masraf kapsamı tekrar yanıtından da ÖNCE aranır.
+    if (!(await this.isExpenseVisible(tenantId, actorUserId, dto.expenseRequestId))) throw new BadRequestException(EXPENSE_LEG_INVALID);
 
     // Idempotency fast-path (lock öncesi). Gerçek replay → dünya değişse bile validasyondan ÖNCE aynı yanıt.
     const pre = await this.prisma.clientOffset.findUnique({
@@ -366,8 +452,8 @@ export class ClientOffsetService {
       // Masraf ayağı (durum + toplam + ödenen) ortak kilit ALTINDA yeniden okunur: ödeme ve iptal aynı kilidi tutarak
       // yazar (ExpenseRequestService.findRemainingLockedRequest), bu yüzden kilit öncesi okunan satır bayat olabilir.
       // Bayat satırla hesap, ödenmiş talebe ikinci kez mahsup (kalan < 0) ya da iptal edilmiş talebe mahsup yazardı.
-      // Talep satırı burada KİLİTLENMEZ (yalnız okunur): ortak kilit → satır sırası ödeme/iptal tarafındadır; burada
-      // satır kilidi almak ters sırayı kurar.
+      // Talep satırı burada KİLİTLENMEZ (yalnız okunur). Kalan bittiyse satırı ve görevleri en sondaki görev adımı kilitler;
+      // sıra ödeme ve iptalle aynıdır: ortak kilit → talep satırı → görevler.
       const er = await this.validateLegs(tx, tenantId, dto);
       const { payableAvailable, expenseUnpaid, max } = await this.computeAvailability(tx, tenantId, dto, er);
       if (amount.gt(max)) {
@@ -433,6 +519,14 @@ export class ClientOffsetService {
         },
       });
 
+      // FINAL R03 K-EK-05: mahsup kalanı bitirdiyse talebin açık görevleri kapanır (talep "ödendi" yazılmaz).
+      await syncExpenseTasksWithRemaining(tx, tenantId, {
+        expenseRequestId: dto.expenseRequestId,
+        remainingBefore: expenseUnpaid,
+        remainingAfter: expenseUnpaid.minus(amount),
+        producer: 'EXPENSE_OFFSET',
+      });
+
       return { created: true as const, offsetId: offset.id };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
@@ -456,7 +550,8 @@ export class ClientOffsetService {
       where: { id: offsetId, tenantId },
       select: { id: true, kind: true, clientId: true, amount: true, currency: true, payableCaseId: true, payableCaseClientId: true, expenseCaseId: true, expenseRequestId: true },
     });
-    if (!original) throw new NotFoundException('Mahsup kaydı bulunamadı');
+    // Masraf kapsamı dışındaki mahsup, olmayan mahsupla aynı yanıtı alır (tekrar yanıtından önce).
+    if (!original || !(await this.isExpenseVisible(tenantId, actorUserId, original.expenseRequestId))) throw new NotFoundException('Mahsup kaydı bulunamadı');
     if (original.kind !== 'APPLY') throw new BadRequestException('Yalnız APPLY mahsubu reverse edilebilir (REVERSAL reverse edilemez)');
 
     // Idempotency fast-path.
@@ -564,6 +659,19 @@ export class ClientOffsetService {
         },
       });
 
+      // FINAL R03 K-EK-05: ters kayıt bitmiş kalanı yeniden açtıysa sistemin kapattığı görevler yeniden açılır.
+      const expense = await tx.expenseRequest.findFirst({
+        where: { id: original.expenseRequestId, tenantId }, select: { totalAmount: true, paidTotal: true },
+      });
+      if (!expense) throw new NotFoundException('Mahsup kaydı bulunamadı');
+      const remainingAfter = await this.readService.computeExpenseRemaining(tx, tenantId, original.expenseRequestId, expense.totalAmount, expense.paidTotal);
+      await syncExpenseTasksWithRemaining(tx, tenantId, {
+        expenseRequestId: original.expenseRequestId,
+        remainingBefore: remainingAfter.minus(original.amount),
+        remainingAfter,
+        producer: 'EXPENSE_OFFSET_REVERSAL',
+      });
+
       return { created: true as const, offsetId: reversal.id, reversesOffsetId: original.id };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
@@ -572,13 +680,24 @@ export class ClientOffsetService {
 
   // ==================== list ====================
 
-  /** Müvekkilin mahsupları (APPLY+REVERSAL). tenant+client scope. <remarks>GET /client-offsets/client/:clientId</remarks> */
-  async listOffsets(tenantId: string, clientId: string, filters: { currency?: string; kind?: 'APPLY' | 'REVERSAL' } = {}) {
-    return this.prisma.clientOffset.findMany({
+  /**
+   * Müvekkilin mahsupları (APPLY+REVERSAL). tenant+client scope; yalnız aktörün masraf kapsamındaki taleplerin satırları
+   * (ayrıntı ve iptal ile aynı süzgeç; ilişki tanımlı olmadığından ayrı sorgu). <remarks>GET /client-offsets/client/:clientId</remarks>
+   */
+  async listOffsets(tenantId: string, clientId: string, filters: { currency?: string; kind?: 'APPLY' | 'REVERSAL' } = {}, actorUserId?: string) {
+    const scope = await this.expenseScopeWhere(tenantId, actorUserId);
+    const rows = await this.prisma.clientOffset.findMany({
       ...(f03.limited ? { select: f03.clientOffset } : {}),
       where: { tenantId, clientId, ...(filters.currency ? { currency: filters.currency } : {}), ...(filters.kind ? { kind: filters.kind } : {}) },
       orderBy: { createdAt: 'desc' },
     });
+    if (!scope) return rows;
+    const visible = await this.prisma.expenseRequest.findMany({
+      where: { tenantId, id: { in: rows.map((r) => r.expenseRequestId) }, AND: [scope] },
+      select: { id: true },
+    });
+    const visibleIds = new Set(visible.map((e) => e.id));
+    return rows.filter((r) => visibleIds.has(r.expenseRequestId));
   }
 
 
@@ -586,7 +705,7 @@ export class ClientOffsetService {
   /// Çağrıldığı yerler:
   /// - ClientOffsetController.detail() → GET /client-offsets/:offsetId/detail (read-only offset source/audit projection)
   /// </remarks>
-  async getOffsetDetail(tenantId: string, offsetId: string): Promise<ClientOffsetDetailProjection> {
+  async getOffsetDetail(tenantId: string, offsetId: string, actorUserId?: string): Promise<ClientOffsetDetailProjection> {
     const offset = await this.prisma.clientOffset.findFirst({
       where: { id: offsetId, tenantId },
       select: {
@@ -605,7 +724,7 @@ export class ClientOffsetService {
         createdAt: true,
       },
     });
-    if (!offset) throw new NotFoundException('Mahsup kaydı bulunamadı');
+    if (!offset || !(await this.isExpenseVisible(tenantId, actorUserId, offset.expenseRequestId))) throw new NotFoundException('Mahsup kaydı bulunamadı');
 
     const [
       createdBy,

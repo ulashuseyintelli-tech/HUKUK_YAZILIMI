@@ -31,6 +31,7 @@ export class AutomationController {
   /// - Nest Router -> POST /automation/cases/:id/toggle-auto (JWT kullanıcısının tenantId'si zorunlu geçer)
   /// </remarks>
   @Post("cases/:id/toggle-auto")
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok 404)
   async toggleAutoMode(
     @CurrentUser("tenantId") tenantId: string,
     @Param("id") caseId: string,
@@ -42,6 +43,7 @@ export class AutomationController {
 
   // Dosyayı manuel olarak işle
   @Post("cases/:id/process")
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok 404)
   async processCase(@CurrentUser() user: any, @Param("id") caseId: string) {
     await this.automationService.processCaseManually(caseId, user.tenantId);
     return { success: true, message: "Case processed" };

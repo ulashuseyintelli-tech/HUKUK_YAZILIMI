@@ -62,7 +62,7 @@ function buildHarness(opts: { eligible?: boolean; poaFound?: boolean } = {}) {
     lawyers: [],
   };
   const prisma: AnyRecord = {
-    client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, displayName: 'Muvekkil' }) },
+    client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, displayName: 'Muvekkil', isActive: true }) },
     clientPowerOfAttorney: {
       // findOne(id) tenant-scoped okuma: istenen id ile doner (create sonrasi yeni kayit da okunur).
       findFirst: jest.fn().mockImplementation(async ({ where }: any) => (poaFound ? { ...poaRow, id: where?.id ?? POA_ID } : null)),

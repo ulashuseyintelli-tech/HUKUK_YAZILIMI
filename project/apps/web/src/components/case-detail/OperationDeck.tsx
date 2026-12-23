@@ -183,6 +183,8 @@ interface FinanceItem {
   // F07 R03 PR-5 (yalnız MASRAF_TALEP; sunucunun okuma anında verdiği alanlar — bkz. components/expense/ExpenseRequestRow.tsx)
   remaining?: string;
   remainingNeedsReview?: boolean;
+  reservedForDistribution?: string;
+  distributionBlocked?: boolean;
   dueDate?: string | null;
   pastDue?: boolean;
   hasSendEvidence?: boolean;
@@ -724,12 +726,30 @@ export function OperationDeck({
     resetRecommendationState();
   };
 
+  /** Dağıtımın kendi alacaklısı (tek alacaklı kapsamı); çoklu alacaklıda boş. Sunucudaki kuralla aynı. */
+  const getSingleCreditorId = () => {
+    const disposition = distributionModalRecord?.disposition;
+    return String(disposition?.beneficiaryScope || "").toUpperCase() === "SINGLE_CASE_CLIENT" ? disposition?.caseClientId || "" : "";
+  };
+
+  const hasMultipleCreditors = () =>
+    eligibleClientsForDisposition.length > 1 ||
+    String(distributionModalRecord?.disposition?.beneficiaryScope || "").toUpperCase().includes("CLUSTER");
+
+  /**
+   * Satır alacaklı taşır mı? Müvekkile atfedilen satırlar her zaman; büro (firma) masraf mahsubu yalnız çoklu alacaklıda
+   * (FINAL R01 D05-1: sunucu alacaklısız büro satırını EXPENSE_REIMBURSEMENT_CREDITOR_REQUIRED ile reddeder).
+   */
+  const lineCarriesCreditor = (type: DispositionPostingLineType) =>
+    isClientAttributedDistributionType(type) ||
+    (isExpenseReimbursementDistributionType(type) && hasMultipleCreditors() && !getSingleCreditorId());
+
   const updateDistributionLine = (lineId: string, updates: Partial<DistributionDecisionLineState>) => {
     setDistributionLines((lines) =>
       lines.map((line) => {
         if (line.id !== lineId) return line;
         const nextLine = { ...line, ...updates };
-        if (updates.type && !isClientAttributedDistributionType(updates.type)) {
+        if (updates.type && !lineCarriesCreditor(updates.type)) {
           nextLine.caseClientId = "";
         }
         // F06 R03 PR-4: tür ya da alacaklı değişince masraf talebi seçimi temizlenir (aday listesi değişir).
@@ -767,14 +787,9 @@ export function OperationDeck({
   };
 
   // F06 R03 PR-4 — iade satırının ETKİN alacaklısı (sunucudaki kuralla aynı): tek alacaklı kapsamında dağıtımın alacaklısı;
-  // değilse müvekkile atfedilen satırda satırın alacaklısı; çoklu alacaklıda firma satırında alacaklı yoktur.
-  const getReimbursementCreditorId = (line: DistributionDecisionLineState) => {
-    const disposition = distributionModalRecord?.disposition;
-    const singleCreditorId =
-      String(disposition?.beneficiaryScope || "").toUpperCase() === "SINGLE_CASE_CLIENT" ? disposition?.caseClientId || "" : "";
-    if (singleCreditorId) return singleCreditorId;
-    return isClientAttributedDistributionType(line.type) ? line.caseClientId : "";
-  };
+  // değilse satırın alacaklısı (büro satırı dahil; FINAL R01 D05-1).
+  const getReimbursementCreditorId = (line: DistributionDecisionLineState) =>
+    getSingleCreditorId() || (lineCarriesCreditor(line.type) ? line.caseClientId : "");
 
   const getDistributionValidationMessage = () => {
     const disposition = distributionModalRecord?.disposition;
@@ -788,9 +803,7 @@ export function OperationDeck({
     if (!Number.isFinite(targetCents) || targetCents <= 0) return "Dağıtım tutarı geçerli değil.";
     if (distributionLines.length === 0) return "En az bir dağıtım satırı gerekir.";
 
-    const requiresClientSelection =
-      eligibleClientsForDisposition.length > 1 ||
-      String(disposition.beneficiaryScope || "").toUpperCase().includes("CLUSTER");
+    const requiresClientSelection = hasMultipleCreditors();
 
     for (const line of distributionLines) {
       const lineAmountCents = parseAmountCents(line.amount);
@@ -799,6 +812,9 @@ export function OperationDeck({
       }
       if (requiresClientSelection && isClientAttributedDistributionType(line.type) && !line.caseClientId) {
         return "Müvekkil payı ve müvekkil masraf iadesi için alacaklı seçimi zorunlu.";
+      }
+      if (line.type === "FIRM_EXPENSE_REIMBURSEMENT" && lineCarriesCreditor(line.type) && !line.caseClientId) {
+        return "Çok alacaklı dosyada firma masraf mahsubu satırı için alacaklı seçimi zorunlu.";
       }
       if (isExpenseReimbursementDistributionType(line.type) && !line.expenseRequestId) {
         return "Masraf iadesi ve masraf mahsubu satırında masraf talebi seçimi zorunlu.";
@@ -838,7 +854,7 @@ export function OperationDeck({
         type: line.type,
         amount: formatAmountInput(parseAmountCents(line.amount)),
       };
-      if (isClientAttributedDistributionType(line.type) && line.caseClientId) {
+      if (lineCarriesCreditor(line.type) && line.caseClientId) {
         payloadLine.caseClientId = line.caseClientId;
       }
       if (line.note.trim()) {
@@ -2138,7 +2154,7 @@ export function OperationDeck({
 
               <div className="space-y-3">
                 {distributionLines.map((line, index) => {
-                  const requiresClientField = isClientAttributedDistributionType(line.type);
+                  const requiresClientField = lineCarriesCreditor(line.type);
 
                   return (
                     <div key={line.id} className="rounded-lg border border-slate-200 bg-slate-50 p-3">

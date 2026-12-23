@@ -70,6 +70,7 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     const module = await Test.createTestingModule({ controllers: [ExpenseRequestController, CaseBalanceController], providers: [
       CpeRequiredGuard, { provide: CaseBalanceService, useValue: directBalance }, { provide: PrismaService, useValue: db }, { provide: CasePolicyEngine, useValue: policy },
       { provide: ExpenseRequestService, useValue: {
+        assertRequestInWriteScope: (...args: Parameters<ExpenseRequestService['assertRequestInWriteScope']>) => active.assertRequestInWriteScope(...args),
         getPaymentReversalOptions: (...args: Parameters<ExpenseRequestService['getPaymentReversalOptions']>) => active.getPaymentReversalOptions(...args),
         reversePaymentForActor: (...args: Parameters<ExpenseRequestService['reversePaymentForActor']>) => active.reversePaymentForActor(...args),
       } }, ...[ExpenseGateService, ExpenseViewService, ExpenseCalculatorService, ExpenseNotificationService].map(provide => ({ provide, useValue: {} })),
@@ -167,7 +168,8 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     expect(after.audits.filter(row => row.action === 'PAYMENT_REVERSED')).toHaveLength(1);
     for (const key of ['expenseApplications', 'legalLedger', 'tasks'] as const) expect(after[key]).toEqual(before[key]);
     expect(dispatch).not.toHaveBeenCalled();
-    await expect(active.cancel(tenantId, requestId, reason, actorId)).rejects.toMatchObject({ status: 400 });
+    // FINAL R03 F07 K3: ödemelerinin tamamı ters çevrilmiş talep iptal edilebilir; ödeme ve ters kayıt geçmişi durur.
+    expect(await active.cancel(tenantId, requestId, reason, actorId)).toMatchObject({ id: requestId, status: 'CANCELLED' });
     // F06 R03 PR-3: silme ucu ve servis yöntemi kaldırıldı — rota yok (404), ters kayıtlı talep ve geçmişi durur.
     expect((await http(app.getHttpServer()).delete(`/expense-requests/${requestId}`).set('x-test-user-id', actorId)).status).toBe(404);
     expect(await db.expenseRequest.count({ where: { id: requestId } })).toBe(1); expect((await snapshot()).reversals).toEqual(after.reversals);
@@ -187,7 +189,8 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     if (kind === 'inactive-account') await db.user.update({ where: { id: actorId }, data: { isActive: false } });
     if (kind === 'staff') { await db.lawyer.delete({ where: { id: lawyerId } }); await db.staffMember.create({ data: { tenantId, userId: actorId, firstName: 'Synthetic', lastName: 'Staff', staffType: 'OFIS_KATIBI' } }); }
     const actor = kind === 'foreign' ? (await db.user.create({ data: { tenantId: foreignTenant, email: `${foreignTenant}@example.test`, name: 'Foreign', surname: 'Actor' } })).id : kind === 'missing' ? '' : actorId;
-    await unchangedReject(['missing', 'inactive-account'].includes(kind) ? 401 : 403, { reason }, actor);
+    // K-EK-08: başka büronun kullanıcısı için talep var olmayan kayıttır → rol denetiminden önce 404.
+    await unchangedReject(['missing', 'inactive-account'].includes(kind) ? 401 : kind === 'foreign' ? 404 : 403, { reason }, actor);
   });
   it('admits the existing MANAGER subject capability with the canonical case relationship', async () => {
     await db.lawyer.update({ where: { id: lawyerId }, data: { lawyerRank: 'MANAGER' } }); expect((await post()).status).toBe(201);

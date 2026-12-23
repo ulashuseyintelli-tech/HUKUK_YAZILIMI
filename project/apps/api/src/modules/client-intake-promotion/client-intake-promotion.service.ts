@@ -215,7 +215,8 @@ export class ClientIntakePromotionService {
   /**
    * ADDRESS alanını DebtorAddress(source=CLIENT)'e promote et (Faz 4.6b — HYBRID).
    * Ham müvekkil beyanı rawAddress'te korunur; YAPISAL street/city personelden (dto).
-   * Duplicate (aynı hash) → promotedRef DOLDURULMAZ, DUPLICATE_ADDRESS döner (audit doğru).
+   * Duplicate (aynı hash) → F08 K7: yeni adres YOK, mevcut kayıt DEĞİŞMEZ; alan mevcut adrese bağlanıp kapanır,
+   * gönderim hesabına girer, denetim satırı sonucu mükerrer olarak yazar; yanıt DUPLICATE_ADDRESS.
    * Soft-intel promote (promote()) davranışına DOKUNMAZ.
    *
    * <remarks>
@@ -275,35 +276,29 @@ export class ClientIntakePromotionService {
         rawAddress: field.value, // ham müvekkil beyanı korunur
       };
 
-      // Atomik: bul-veya-oluştur (RFA-006 ortak helper) + (created ise) promotedRef damgası tek transaction.
-      const r = await findOrCreateDebtorAddress(tx, data);
-      if (r.created) {
-        await tx.clientIntakeField.update({
-          where: { id: fieldId },
-          data: { promotedRefType: 'DebtorAddress', promotedRefId: r.address.id, promotedAt: new Date(), promotedById: userId },
-        });
-        // I1A: yalnız GERÇEK promote'ta audit — DUPLICATE dalında (r.created=false) kanonik
-        // yazma yok, audit de yok (aşağıdaki !created kontrolü).
-        await this.audit.logInTransaction(tx, {
-          tenantId,
-          action: 'CLIENT_INTAKE_PROMOTE_ADDRESS',
-          entityType: 'CLIENT_INTAKE_FIELD',
-          entityId: fieldId,
-          userId,
-          oldValues: { reviewStatus: field.reviewStatus, promotedRefId: field.promotedRefId },
-          newValues: { promotedRefType: 'DebtorAddress', promotedRefId: r.address.id },
-        });
-      }
-      const { address, created } = r;
+      // F08 K7: aynı borçluya eşzamanlı iki adres aktarımı (ayrı gönderimlerden) sıraya girer; ikinci, birincinin yazdığı
+      // adresi görür ve mükerrer sonuç alır. Kilitsiz hâlde benzersizlik kuralına çarpar ve işlem 500 ile geri alınırdı.
+      await tx.$queryRaw`SELECT "id" FROM "Debtor" WHERE "id" = ${dto.debtorId} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
 
-      if (!created) {
-        // DUPLICATE: yeni kanonik kayıt YOK → promotedRef DOLDURULMADI (D3). Audit doğru kalır.
-        this.logger.log(`Promote-address DUPLICATE: field ${fieldId} → mevcut DebtorAddress ${address.id} (promotedRef set edilmedi)`);
-        return { result: 'DUPLICATE_ADDRESS', debtorAddressId: address.id, submissionStatus: subStatus };
-      }
+      // Atomik: bul-veya-oluştur (RFA-006 ortak helper) + promotedRef damgası + audit tek transaction.
+      const { address, created } = await findOrCreateDebtorAddress(tx, data);
+      const result: PromoteAddressResult['result'] = created ? 'PROMOTED' : 'DUPLICATE_ADDRESS';
+      await tx.clientIntakeField.update({
+        where: { id: fieldId },
+        data: { promotedRefType: 'DebtorAddress', promotedRefId: address.id, promotedAt: new Date(), promotedById: userId },
+      });
+      await this.audit.logInTransaction(tx, {
+        tenantId,
+        action: 'CLIENT_INTAKE_PROMOTE_ADDRESS',
+        entityType: 'CLIENT_INTAKE_FIELD',
+        entityId: fieldId,
+        userId,
+        oldValues: { reviewStatus: field.reviewStatus, promotedRefId: field.promotedRefId },
+        newValues: { promotedRefType: 'DebtorAddress', promotedRefId: address.id, ...(created ? {} : { result }) },
+      });
 
       const submissionStatus = await this.recomputeSubmissionStatus(field.submission.id, subStatus, userId, tx);
-      return { result: 'PROMOTED', debtorAddressId: address.id, submissionStatus };
+      return { result, debtorAddressId: address.id, submissionStatus };
 
     }, CLIENT_INTAKE_WRITE_TX);
   }

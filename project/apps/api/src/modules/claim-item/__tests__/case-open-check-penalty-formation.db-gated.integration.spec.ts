@@ -9,6 +9,7 @@ import { AuditService } from '../../audit/audit.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseService } from '../../case/case.service';
 import { buildCaseInstrumentData } from '../../case/ocr-instrument-to-case-instrument.mapper';
+import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { ClaimItemModule } from '../claim-item.module';
 import {
   CEK_AUTO_GENERATE_FORMATION_OPTIONS,
@@ -119,12 +120,14 @@ describeWithDisposableDb('K3-L dosya açılışında çek tazminatı K3 bağlant
     const legalCase = await prisma.case.create({
       data: { tenantId, fileNumber: `CI-K3L-2B-${label}-${suffix}`, type: 'CHECK' },
     });
+    // B03-b: onaya giden taraflar kimliği kanıtlı kişi olmalı (kartta geçerli TCKN); numaralar üretilmiştir.
+    let kisi = 0;
     async function actor(key: string, rank: 'LAWYER' | 'PARTNER', casePermissions: Record<string, boolean> | null | undefined) {
       const user = await prisma.user.create({
         data: { tenantId, email: `${key}-${suffix}@example.test`, name: key, surname: 'K3L', role: 'USER' },
       });
       const lawyer = await prisma.lawyer.create({
-        data: { tenantId, officeId: office.id, userId: user.id, name: key, surname: 'K3L', lawyerRank: rank },
+        data: { tenantId, officeId: office.id, userId: user.id, name: key, surname: 'K3L', lawyerRank: rank, tckn: syntheticTckn(++kisi) },
       });
       if (casePermissions !== undefined) {
         // null: POST /cases'in ürettiği varsayılan atama (casePermissions YOK, permissionSource DEFAULT)

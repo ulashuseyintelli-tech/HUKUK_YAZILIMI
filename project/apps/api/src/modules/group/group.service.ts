@@ -42,13 +42,14 @@ export class GroupService {
   }
 
   // Çağıranlar: GroupController.findOne → GET /groups/:id; GroupService.delete.
-  async findOne(tenantId: string, id: string) {
+  // `caseFilter` (K-EK-09): gömülü dosya satırları yalnız aktöre görünen dosyalardan; bayrak kapalıyken undefined (bugünkü sorgu).
+  async findOne(tenantId: string, id: string, caseFilter?: Prisma.CaseWhereInput) {
     const group = await this.prisma.groupDefinition.findFirst({
       where: { id, tenantId },
       include: {
         _count: { select: { caseGroups: { where: { case: { tenantId } } } } },
         caseGroups: {
-          where: { case: { tenantId } },
+          where: { case: caseFilter ?? { tenantId } },
           include: {
             case: {
               select: { id: true, fileNumber: true, executionFileNumber: true },

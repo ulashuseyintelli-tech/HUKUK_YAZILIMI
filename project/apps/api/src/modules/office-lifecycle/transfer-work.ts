@@ -29,6 +29,30 @@ export async function replayTransfer(tx: Tx, input: LifecycleRequest, command: T
   return { result: data.result as Result, work: data.work as unknown as OpenWorkItem[] };
 }
 
+/**
+ * Çağrıldığı yerler: OfficeLifecycleService.transferHistory. Kartın ayrılış devirleri, en yeni önce. Kapsam denetimi çağırana aittir.
+ * Doğrudan pasifleştirme de hukuki sorumlulukları devreder ve devredilen dosyaları kendi LAWYER_DEACTIVATE kaydında tutar.
+ */
+export async function readTransferRecords(tx: Tx, input: LifecycleRequest) {
+  const records = await tx.auditLog.findMany({
+    where: {
+      tenantId: input.tenantId, entityType: input.cardType, entityId: input.cardId,
+      OR: [{ action: "OFFICE_WORK_TRANSFER", decisionResult: "SUCCESS" }, { action: "LAWYER_DEACTIVATE" }],
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { action: true, createdAt: true, metadata: true },
+  });
+  return records.flatMap(({ action, createdAt: at, metadata }) => {
+    const data = metadata as Prisma.JsonObject | null;
+    if (action === "LAWYER_DEACTIVATE") {
+      const caseIds = (data?.responsibilityTransfer as { caseIds?: string[] } | undefined)?.caseIds ?? [];
+      const work = caseIds.map((caseId): OpenWorkItem => ({ kind: "LEGAL", id: caseId, caseId, resolution: "TRANSFER" }));
+      return work.length ? [{ at, work, result: { transferred: work.length, unassigned: 0, addedToCase: 0 } }] : [];
+    }
+    if (!data?.result || !Array.isArray(data.work) || !data.work.length) return [];
+    return [{ at, work: data.work as unknown as OpenWorkItem[], result: data.result as Result }];
+  });
+}
+
 // AuditLog.id is the existing unique database key. A concurrent collision rolls back
 // every business write. A retry uses the stored receipt only after current authorization.
 export async function recordTransfer(

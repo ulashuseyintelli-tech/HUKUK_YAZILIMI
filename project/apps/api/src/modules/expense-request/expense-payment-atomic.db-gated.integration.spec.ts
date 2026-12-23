@@ -54,7 +54,8 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
       }
     }
     const commands = {
-      assertRequestVisible: (...args: Parameters<ExpenseRequestService['assertRequestVisible']>) => service().assertRequestVisible(...args),
+      assertRequestInWriteScope: (...args: Parameters<ExpenseRequestService['assertRequestInWriteScope']>) => service().assertRequestInWriteScope(...args),
+      assertRequestWritable: (...args: Parameters<ExpenseRequestService['assertRequestWritable']>) => service().assertRequestWritable(...args),
       recordPayment: (...args: Parameters<ExpenseRequestService['recordPayment']>) => service().recordPayment(...args),
       markAsReceived: (...args: Parameters<ExpenseRequestService['markAsReceived']>) => service().markAsReceived(...args),
     };
@@ -70,6 +71,8 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     tenantId = `payment-test-${randomUUID()}`;
     await a.tenant.create({ data: { id: tenantId, slug: tenantId, name: 'Synthetic payment' } });
     userId = (await a.user.create({ data: { tenantId, email: `${tenantId}@example.test`, name: 'Synthetic', surname: 'Actor', role: 'ADMIN' } })).id;
+    // F07 K12 / K5: iptal ve avukatın karşıladığı talep ortak / yönetici yetkisi ister.
+    await a.lawyer.create({ data: { tenantId, userId, name: 'Synthetic', surname: 'Partner', lawyerRank: 'PARTNER' } });
     clientId = (await a.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Client' } })).id;
     caseId = (await a.case.create({ data: { tenantId, type: 'GENERAL_EXECUTION', fileNumber: tenantId, clientId, currency: 'TRY' } })).id;
     await a.caseBalance.create({ data: { tenantId, caseId, balance: 0, currency: 'TRY' } });
@@ -90,6 +93,7 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     await a.task.deleteMany({ where: { tenantId } });
     await a.case.deleteMany({ where: { tenantId } });
     await a.client.deleteMany({ where: { tenantId } });
+    await a.lawyer.deleteMany({ where: { tenantId } });
     await a.user.deleteMany({ where: { tenantId } });
     await a.tenant.delete({ where: { id: tenantId } });
   });
@@ -320,11 +324,17 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
   it('metadata update accepts unchanged financial echoes; status/items changes cannot bypass payment', async () => {
     const s = service(); const items = [{ type: 'TEST', description: 'Synthetic', amount: 100 }];
     await a.expenseRequest.update({ where: { id: requestId }, data: { items } });
-    await s.update(tenantId, requestId, { notes: 'metadata', status: 'PENDING', items });
+    await s.update(tenantId, requestId, { notes: 'metadata', status: 'PENDING', items }, userId);
     expect((await a.expenseRequest.findUniqueOrThrow({ where: { id: requestId } })).notes).toBe('metadata');
     const before = await snapshot();
-    await expect(s.update(tenantId, requestId, { status: 'PAID' })).rejects.toMatchObject({ status: 409 });
-    await expect(s.update(tenantId, requestId, { items: [{ ...items[0], amount: 1 }] })).rejects.toMatchObject({ status: 409 });
+    await expect(s.update(tenantId, requestId, { status: 'PAID' }, userId)).rejects.toMatchObject({ status: 409 });
+    await expect(s.update(tenantId, requestId, { items: [{ ...items[0], amount: 1 }] }, userId)).rejects.toMatchObject({ status: 409 });
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it('K-EK-01: denetim yazımı düşerse vade / not değişikliği de geri alınır', async () => {
+    const before = await snapshot();
+    await expect(service(a, 'audit').update(tenantId, requestId, { notes: 'Sentetik not', dueDate: '2026-11-01' }, userId)).rejects.toThrow('injected-audit');
     expect(await snapshot()).toEqual(before);
   });
 
@@ -419,10 +429,11 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     }
   });
 
-  it('tenant mismatch is denied by the real HTTP expense resolver with no financial writes or CPE call', async () => {
+  it('tenant mismatch is hidden by the real HTTP target gate (404) with no financial writes or CPE call', async () => {
     const before = await snapshot();
     await http(app.getHttpServer()).post('/expense-requests/not-in-this-tenant/payment').set('x-test-user-id', userId)
-      .send({ ...input(), paymentDate: input().paymentDate.toISOString() }).expect(403);
+      .send({ ...input(), paymentDate: input().paymentDate.toISOString() })
+      .expect(404, { statusCode: 404, message: 'Masraf talebi bulunamadı', error: 'Not Found' });
     expect(cpe.canPerformAction).not.toHaveBeenCalled(); expect(await snapshot()).toEqual(before);
   });
 });

@@ -8,6 +8,7 @@ import { ExpenseCalculatorService } from './expense-calculator.service';
 import { AuthGuard } from '@nestjs/passport';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { F03ReadGuard } from '../../common/f03-read.guard';
+import { ExpenseWriteScopeGuard } from './expense-write-scope.guard';
 import { ExpenseRequestStatus } from '@prisma/client';
 import { Request } from 'express';
 // CPE Integration - Phase 3
@@ -22,7 +23,9 @@ interface AuthRequest extends Request {
 }
 
 @Controller('expense-requests')
-@UseGuards(AuthGuard('jwt'), F03ReadGuard, ViewerWriteDenyGuard, CpeRequiredGuard)
+// Sıra bağlayıcıdır: ExpenseWriteScopeGuard bütün yazma uçlarının hedefini (talep ya da dosya; görünmüyorsa 404) dosya politikası
+// kapısından (403 + karar kaydı) ÖNCE denetler (K-EK-01, K-EK-08).
+@UseGuards(AuthGuard('jwt'), F03ReadGuard, ViewerWriteDenyGuard, ExpenseWriteScopeGuard, CpeRequiredGuard)
 export class ExpenseRequestController {
   constructor(
     private readonly service: ExpenseRequestService,
@@ -159,6 +162,7 @@ export class ExpenseRequestController {
       sendSms?: boolean;
       sendWhatsapp?: boolean;
       paidByLawyer?: boolean;
+      closedCaseReason?: string;
       idempotencyKey?: unknown;
     },
   ) {
@@ -167,7 +171,7 @@ export class ExpenseRequestController {
 
   @Put(':id')
   async update(@Req() req: AuthRequest, @Param('id') id: string, @Body() dto: UpdateExpenseRequestDto) {
-    return this.service.update(req.user.tenantId, id, dto);
+    return this.service.update(req.user.tenantId, id, dto, req.user.id);
   }
 
   // F06 R03 PR-3: `POST :id/send`, `POST :id/remind` ve `POST :id/finalize` KALDIRILDI. Üçünün de ürün çağıranı yoktu ve
@@ -196,12 +200,12 @@ export class ExpenseRequestController {
   // ==================== YENİ ENDPOINT'LER ====================
 
   /**
-   * Otomatik açılış masraf seti oluştur
+   * Otomatik açılış masraf seti oluştur (kapalı / arşivdeki dosyada gövde `closedCaseReason` zorunlu — FINAL R03 K-EK-07)
    * POST /expense-requests/case/:caseId/opening
    */
   @Post('case/:caseId/opening')
-  async createOpeningExpenses(@Req() req: AuthRequest, @Param('caseId') caseId: string, @Body() body?: { clientId?: unknown }) {
-    return this.service.createOpeningExpenseSet(caseId, req.user.tenantId, req.user.id, body?.clientId);
+  async createOpeningExpenses(@Req() req: AuthRequest, @Param('caseId') caseId: string, @Body() body?: { clientId?: unknown; closedCaseReason?: unknown }) {
+    return this.service.createOpeningExpenseSet(caseId, req.user.tenantId, req.user.id, body?.clientId, body?.closedCaseReason);
   }
 
   /**
@@ -251,23 +255,26 @@ export class ExpenseRequestController {
    *
    * Gövde `automationTransitionId` (isteğe bağlı): oluşmamış otomatik seti tamamlar. Anahtar kullanıcıdan alınmaz, aşama
    * geçişinden türetilir (aynı geçiş için tek set); `idempotencyKey` ile birlikte gönderilemez (400).
+   *
+   * Gövde `closedCaseReason`: kapalı / arşivdeki dosyada zorunlu gerekçe (FINAL R03 K-EK-07); yoksa 409.
    */
   @Post('case/:caseId/stage/:stageCode')
   async createStageExpenses(
     @Req() req: AuthRequest,
     @Param('caseId') caseId: string,
     @Param('stageCode') stageCode: string,
-    @Body() body?: { idempotencyKey?: unknown; clientId?: unknown; automationTransitionId?: unknown },
+    @Body() body?: { idempotencyKey?: unknown; clientId?: unknown; automationTransitionId?: unknown; closedCaseReason?: unknown },
   ) {
     if (body?.automationTransitionId !== undefined && body.automationTransitionId !== null) {
       if (body.idempotencyKey !== undefined && body.idempotencyKey !== null) {
         throw new BadRequestException({ code: AUTOMATION_TRANSITION_KEY_EXCLUSIVE, message: 'automationTransitionId ile idempotencyKey birlikte gönderilemez' });
       }
-      return this.service.createStageExpenseSetForTransition(caseId, stageCode, req.user.tenantId, req.user.id, body.automationTransitionId, body.clientId);
+      return this.service.createStageExpenseSetForTransition(caseId, stageCode, req.user.tenantId, req.user.id, body.automationTransitionId, body.clientId, body.closedCaseReason);
     }
     return this.service.createStageExpenseSet(caseId, stageCode, req.user.tenantId, req.user.id, {
       idempotencyKey: this.userIdempotencyKey(body?.idempotencyKey, false),
       clientId: body?.clientId,
+      closedCaseReason: body?.closedCaseReason,
     });
   }
 
@@ -421,9 +428,9 @@ export class ExpenseRequestController {
    */
   @Post(':id/create-overdue-task')
   async createOverdueTask(@Req() req: AuthRequest, @Param('id') id: string) {
-    // F07 R03 PR-2 (§3.12): mevcut masraf görünüm bayrağı açıkken gecikme işaretleme de okuma kapsamına bağlıdır; kapsam
-    // dışı talep var olmayan taleple aynı 404'ü alır (yazım yok). Bayrak kapalıyken ek sorgu yoktur; roller değişmez.
-    await this.service.assertRequestVisible(req.user.tenantId, id, req.user.id);
+    // F07 R03 PR-2 (§3.12), K-EK-01: gecikme işaretleme yazma kapsamına bağlıdır; kapsam dışı talep var olmayan taleple aynı
+    // 404'ü alır (yazım yok). Bayraklar kapalıyken ek sorgu yoktur; roller değişmez.
+    await this.service.assertRequestWritable(req.user.tenantId, id, req.user.id);
     return this.notificationService.createOverdueTask(req.user.tenantId, id, req.user.id);
   }
 

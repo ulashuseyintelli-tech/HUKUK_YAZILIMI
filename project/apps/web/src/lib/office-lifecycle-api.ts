@@ -114,7 +114,8 @@ export async function completeDeparture(card: CardRef) {
 
 const day = z.string().refine(value => isCalendarDay(value) && !value.startsWith("0000"));
 const card = z.object({ cardType: z.enum(["LAWYER", "STAFF"]), cardId: id });
-const onLeave = z.object({ asOf: day, people: z.array(card) });
+// `departureHistory`: ayrılış ve devir kaydını okuyabildiği kart türleri. Sunucu bildirmezse giriş açılmaz.
+const onLeave = z.object({ asOf: day, people: z.array(card), departureHistory: z.array(card.shape.cardType).default([]) });
 const period = z.object({
   id, startsAt: day, endsAt: day.nullable(), version: z.string().datetime(),
   historyRestricted: z.boolean(), cancelled: z.boolean(), active: z.boolean(), substituteUserId: id.nullable(), substituteLabel: id.nullable(),

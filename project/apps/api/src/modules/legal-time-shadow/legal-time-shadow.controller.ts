@@ -4,6 +4,7 @@ import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
 import { LegalTimeShadowService } from "./legal-time-shadow.service";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
+import { CaseViewScopedByObject } from "../case/case-view-scope.guard";
 
 /**
  * MPB-028(a) PR-3 Evidence Activation.
@@ -24,6 +25,7 @@ export class LegalTimeShadowController {
   ) {}
   // Tek bir tebligat için shadow-diff hesapla (flag kapalıysa no-op).
   @Post("tebligat/:tebligatId/compute")
+  @CaseViewScopedByObject("tebligat", "tebligatId") // K-EK-09: yazım, tebligatın dosyasının kapsamını ister (kapsam dışı / yok aynı 404)
   async compute(
     @CurrentUser("tenantId") tenantId: string,
     @Param("tebligatId") tebligatId: string,

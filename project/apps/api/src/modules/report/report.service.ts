@@ -15,6 +15,16 @@ import {
   CollectionHistoryReportResult,
 } from "./dto/report.dto";
 
+/**
+ * K-EK-09 (FINAL R03): görünüm süzgeci AND katmanında durur → kullanıcı süzgeçleriyle (arama dahil) yalnız KESİŞİR, hiçbirini
+ * ezmez. Süzgeç verilmezse (bayrak kapalı / iç çağrı) koşul bugünkü hâliyle kalır. Çağıran: ReportController.caseFilter.
+ */
+const caseWhere = (tenantId: string, caseFilter?: Prisma.CaseWhereInput): Prisma.CaseWhereInput =>
+  caseFilter ? { tenantId, AND: [caseFilter] } : { tenantId };
+/** Aynı süzgecin tahsilat satırlarındaki karşılığı: yalnız görünen dosyaların tahsilatı. */
+const collectionWhere = (tenantId: string, caseFilter?: Prisma.CaseWhereInput): Prisma.CollectionWhereInput =>
+  caseFilter ? { tenantId, case: caseFilter } : { tenantId };
+
 @Injectable()
 export class ReportService {
   constructor(
@@ -25,8 +35,8 @@ export class ReportService {
   ) {}
 
   // 1. Müvekkil Bazlı Durum Raporu
-  async getClientReport(tenantId: string, clientId?: string) {
-    const where: any = { tenantId };
+  async getClientReport(tenantId: string, clientId?: string, caseFilter?: Prisma.CaseWhereInput) {
+    const where: any = caseWhere(tenantId, caseFilter);
     if (clientId) where.clientId = clientId;
 
     const [total, byAsama, byDurumEtiketi, byRisk] = await Promise.all([
@@ -210,8 +220,8 @@ export class ReportService {
   }
 
   // 3. Risk Yönetimi Raporu
-  async getRiskReport(tenantId: string, riskId?: string) {
-    const where: any = { tenantId };
+  async getRiskReport(tenantId: string, riskId?: string, caseFilter?: Prisma.CaseWhereInput) {
+    const where: any = caseWhere(tenantId, caseFilter);
     if (riskId) where.riskId = riskId;
 
     const cases = await this.prisma.case.findMany({
@@ -232,7 +242,7 @@ export class ReportService {
 
     const summary = await this.prisma.case.groupBy({
       by: ['riskId'],
-      where: { tenantId },
+      where: caseWhere(tenantId, caseFilter),
       _count: { id: true },
       _sum: { principalAmount: true },
     });
@@ -261,14 +271,14 @@ export class ReportService {
   }
 
   // 4. Grup/Portföy Raporu
-  async getGroupReport(tenantId: string, groupId: string) {
+  async getGroupReport(tenantId: string, groupId: string, caseFilter?: Prisma.CaseWhereInput) {
     const group = await this.prisma.groupDefinition.findFirst({
       where: { id: groupId, tenantId },
     });
     if (!group) return null;
 
     const caseGroups = await this.prisma.caseGroup.findMany({
-      where: { groupId },
+      where: { groupId, ...(caseFilter ? { case: caseFilter } : {}) },
       include: {
         case: {
           select: {
@@ -306,8 +316,8 @@ export class ReportService {
   }
 
   // 5. Durum Etiketi Raporu
-  async getDurumEtiketiReport(tenantId: string, durumEtiketiId?: string) {
-    const where: any = { tenantId };
+  async getDurumEtiketiReport(tenantId: string, durumEtiketiId?: string, caseFilter?: Prisma.CaseWhereInput) {
+    const where: any = caseWhere(tenantId, caseFilter);
     if (durumEtiketiId) where.durumEtiketiId = durumEtiketiId;
 
     const cases = await this.prisma.case.findMany({
@@ -362,9 +372,11 @@ export class ReportService {
       caseStatus?: string;
       search?: string;
     },
+    caseFilter?: Prisma.CaseWhereInput,
     exportScope?: Prisma.CaseWhereInput,
   ) {
-    const where: any = { tenantId, ...(exportScope ? { AND: [exportScope] } : {}) };
+    const scopes = [caseFilter, exportScope].filter(Boolean);
+    const where: any = { tenantId, ...(scopes.length ? { AND: scopes } : {}) };
 
     // Filtreleri uygula
     if (filters?.takipTuruId) where.takipTuruId = filters.takipTuruId;
@@ -435,7 +447,7 @@ export class ReportService {
   }
 
   // 7. Risk Özeti (Dashboard için)
-  async getRiskSummary(tenantId: string) {
+  async getRiskSummary(tenantId: string, caseFilter?: Prisma.CaseWhereInput) {
     // Risk sınıflarını al
     const riskler = await this.prisma.lookupRisk.findMany({
       where: { tenantId, isActive: true },
@@ -445,7 +457,7 @@ export class ReportService {
     // Risk dağılımını hesapla
     const riskCounts = await this.prisma.case.groupBy({
       by: ['riskId'],
-      where: { tenantId, caseStatus: { in: ['DERDEST', 'ISLEMDE', 'DERKENAR'] } },
+      where: { ...caseWhere(tenantId, caseFilter), caseStatus: { in: ['DERDEST', 'ISLEMDE', 'DERKENAR'] } },
       _count: { id: true },
       _sum: { principalAmount: true },
     });
@@ -497,15 +509,16 @@ export class ReportService {
   /// Çağrıldığı yerler:
   /// - ReportController.getDashboard() → GET /reports/dashboard (dashboard özet sayımları)
   /// </remarks>
-  async getDashboardStats(tenantId: string) {
+  async getDashboardStats(tenantId: string, caseFilter?: Prisma.CaseWhereInput) {
+    const where = caseWhere(tenantId, caseFilter);
     const [totalCases, activeCases, closedCases, totalCollection, byTakipTuru] = await Promise.all([
-      this.prisma.case.count({ where: { tenantId } }),
-      this.prisma.case.count({ where: { tenantId, caseStatus: { in: ['DERDEST', 'ISLEMDE', 'DERKENAR'] } } }),
-      this.prisma.case.count({ where: { tenantId, caseStatus: { in: ['HITAM', 'INFAZ'] } } }),
-      this.prisma.collection.aggregate({ where: { tenantId }, _sum: { amount: true } }),
+      this.prisma.case.count({ where }),
+      this.prisma.case.count({ where: { ...where, caseStatus: { in: ['DERDEST', 'ISLEMDE', 'DERKENAR'] } } }),
+      this.prisma.case.count({ where: { ...where, caseStatus: { in: ['HITAM', 'INFAZ'] } } }),
+      this.prisma.collection.aggregate({ where: collectionWhere(tenantId, caseFilter), _sum: { amount: true } }),
       this.prisma.case.groupBy({
         by: ['takipTuruId'],
-        where: { tenantId },
+        where,
         _count: { id: true },
       }),
     ]);
@@ -514,6 +527,7 @@ export class ReportService {
 
     return {
       semantics: {
+        ...(caseFilter ? { viewScope: 'VISIBLE_CASES' } : {}), // toplam yalnız aktörün görebildiği dosyalardan
         caseScope: 'ALL_CASES_BY_STATUS',
         collectionScope: 'ALL_COLLECTIONS',
         debtorLifecycleScope: 'NO_DEBTOR_LIFECYCLE_COUNT',
@@ -544,9 +558,10 @@ export class ReportService {
       caseStatus?: string;
     },
     actorUserId?: string,
+    caseFilter?: Prisma.CaseWhereInput,
   ): Promise<string> {
     const scope = await genericExportCaseScope(this.prisma, tenantId, actorUserId);
-    const cases = await this.getCasesWithSummary(tenantId, filters, scope);
+    const cases = await this.getCasesWithSummary(tenantId, filters, caseFilter, scope);
 
     // CSV başlık satırı
     const headers = [
@@ -806,8 +821,9 @@ export class ReportService {
       statuses?: string[];
       currency?: string;
     },
+    caseFilter?: Prisma.CaseWhereInput,
   ): Promise<CollectionHistoryReportResult> {
-    const where: any = { tenantId };
+    const where: any = collectionWhere(tenantId, caseFilter);
 
     collectionReportCurrency([], filters?.currency);
     if (filters?.currency) where.currency = filters.currency;
@@ -955,7 +971,7 @@ export class ReportService {
   /// Çağrıldığı yerler:
   /// - ReportController.getCollectionSummary() → GET /reports/collection-summary (tahsilat özet raporu)
   /// </remarks>
-  async getCollectionSummary(tenantId: string, period?: 'week' | 'month' | 'year', currency?: string) {
+  async getCollectionSummary(tenantId: string, period?: 'week' | 'month' | 'year', currency?: string, caseFilter?: Prisma.CaseWhereInput) {
     const now = new Date();
     let startDate: Date;
 
@@ -971,7 +987,7 @@ export class ReportService {
         startDate = new Date(now.getFullYear(), now.getMonth(), 1);
     }
 
-    const scope = await resolveCollectionReportScope(this.prisma, { tenantId, status: { in: ['CONFIRMED', 'PENDING'] } }, currency);
+    const scope = await resolveCollectionReportScope(this.prisma, { ...collectionWhere(tenantId, caseFilter), status: { in: ['CONFIRMED', 'PENDING'] } }, currency);
     const [periodCollections, totalCollections, pendingCollections] = await Promise.all([
       (this.prisma.collection as any).aggregate({
         where: {
@@ -995,6 +1011,7 @@ export class ReportService {
 
     return {
       semantics: {
+        ...(caseFilter ? { viewScope: 'VISIBLE_CASES' } : {}), // toplam yalnız aktörün görebildiği dosyalardan
         collectionScope: 'ALL_COLLECTIONS_BY_STATUS',
         debtorLifecycleScope: 'HISTORICAL_COLLECTIONS_INCLUDE_PASSIVE_WHEN_LINKED',
       },
@@ -1022,6 +1039,7 @@ export class ReportService {
   async getPreHacizRiskDistribution(
     tenantId: string,
     opts?: { limit?: number; status?: string },
+    caseFilter?: Prisma.CaseWhereInput,
   ) {
     // Cap: kör tarama yok. Default 100, üst sınır 500.
     const limit = Math.min(Math.max(1, opts?.limit ?? 100), 500);
@@ -1029,7 +1047,7 @@ export class ReportService {
     const statuses = opts?.status ? [opts.status] : ["DERDEST", "ISLEMDE"];
 
     const cases = await this.prisma.case.findMany({
-      where: { tenantId, caseStatus: { in: statuses as any } },
+      where: { ...caseWhere(tenantId, caseFilter), caseStatus: { in: statuses as any } },
       select: { id: true },
       orderBy: { createdAt: "desc" },
       take: limit,
