@@ -10,6 +10,7 @@ const fakeResult: BalanceShadowCompareResult = {
   asOfDate: '2025-06-01',
   summaryCurrency: 'TRY',
   summaryError: null,
+  summaryErrorCode: null,
   engineSource: 'NONE',
   comparisons: [],
   engineDiagnostics: { fatal: [], assembler: [], payments: [], currency: [], perCurrency: [] },
