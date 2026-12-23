@@ -8,11 +8,12 @@ import {
   type DepartureCard, type TransferPlan,
 } from "@/lib/office-lifecycle-api";
 import { createIdempotencyKey, InsecureEntropyError } from "@/lib/idempotency-key";
-import { isCalendarDay, turkeyToday, TURKEY_CALENDAR_TIME_ZONE } from "@/lib/turkey-calendar";
+import { isCalendarDay, turkeyToday } from "@/lib/turkey-calendar";
 import { useSubmitLock } from "@/lib/use-submit-lock";
-import { DepartureTransfer } from "./departure-work";
+import { DepartureTransfer, TransferReceipt } from "./departure-work";
 
-type Props = { person: DepartureCard | null; onClose: () => void; onChanged: () => void | Promise<void> };
+/** `readOnly`: pasif kartın geçmişi (FINAL-R01 D03-e). Sunucu yönetim izni bildirse bile pencere hiçbir yazma sunmaz. */
+type Props = { person: DepartureCard | null; readOnly?: boolean; onClose: () => void; onChanged: () => void | Promise<void> };
 type Candidate = AbsenceDetails["candidates"][number];
 type Action =
   | { kind: "edit"; period: AbsencePeriod | null }
@@ -22,9 +23,6 @@ type Action =
 const primary = "inline-flex items-center justify-center gap-2 rounded-lg bg-stone-900 px-4 py-2.5 font-medium text-white hover:bg-stone-800 disabled:opacity-50";
 const secondary = "inline-flex items-center justify-center gap-2 rounded-lg border border-stone-300 bg-white px-3 py-2 font-medium hover:bg-stone-50 disabled:opacity-50";
 const field = "mt-1 block w-full min-w-0 rounded-lg border border-stone-300 bg-white px-2 py-2.5 text-sm focus:border-indigo-600 focus:ring-indigo-600";
-const trTimestamp = new Intl.DateTimeFormat("tr-TR", {
-  timeZone: TURKEY_CALENDAR_TIME_ZONE, day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
-});
 const formatDay = (day: string) => day.split("-").reverse().join(".");
 const dates = (p: AbsencePeriod) => formatDay(p.startsAt) + (p.endsAt ? " → İşe dönüş " + formatDay(p.endsAt) : " · Açık uçlu");
 
@@ -89,7 +87,7 @@ export function AbsenceDialog(props: Props) {
   return <AbsenceSession key={person ? person.cardType + ":" + person.cardId : "self"} {...props} />;
 }
 
-function AbsenceSession({ person, onClose, onChanged }: Props) {
+function AbsenceSession({ person, readOnly, onClose, onChanged }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const sequence = useRef(0);
@@ -106,7 +104,7 @@ function AbsenceSession({ person, onClose, onChanged }: Props) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const busy = reading || pending;
-  const managing = !!person && data?.canManage;
+  const managing = !readOnly && !!person && data?.canManage;
   const showHistory = !!person && (data?.canReadHistory ?? managing);
   const candidates = managing ? recipients(data.candidates, person) : [];
   const close = () => { if (!isLocked()) onClose(); };
@@ -240,7 +238,7 @@ function AbsenceSession({ person, onClose, onChanged }: Props) {
       <div className="flex max-h-[90dvh] min-h-0 flex-col">
         <header className="flex items-start justify-between gap-2 border-b border-stone-200 p-4 sm:p-5">
           <div className="min-w-0">
-            <h2 id="absence-title" className="text-lg font-semibold tracking-tight text-stone-950">{person ? "İzin yönetimi" : "İzinlerim"}</h2>
+            <h2 id="absence-title" className="text-lg font-semibold tracking-tight text-stone-950">{!person ? "İzinlerim" : readOnly ? "İzin geçmişi" : "İzin yönetimi"}</h2>
             {person && <p className="mt-1 break-words text-stone-600">{person.label} · {person.cardType === "LAWYER" ? "Avukat" : "Personel"}</p>}
           </div>
           <button type="button" disabled={pending} className="rounded-lg p-2 hover:bg-stone-100" aria-label="Kapat" onClick={close}>
@@ -248,7 +246,10 @@ function AbsenceSession({ person, onClose, onChanged }: Props) {
           </button>
         </header>
         <div ref={panel} tabIndex={-1} className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-4 outline-none [overflow-wrap:anywhere] sm:p-5">
-          <p className="text-sm text-stone-600">İzin hesabı kapatmaz. İşler kendiliğinden devredilmez ve izin bitiminde geri dönmez.</p>
+          <p className="text-sm text-stone-600">{readOnly
+            ? "Pasif kartın kayıtları yalnız görüntülenir. Bu pencerede değişiklik yapılamaz."
+            : "İzin hesabı kapatmaz. İşler kendiliğinden devredilmez ve izin bitiminde geri dönmez."}</p>
+          {readOnly && data?.canManage && <p role="status" className="rounded-lg bg-amber-50 p-3 text-amber-950">Bu kart artık pasif değil. Pasif listeyi kapatıp yeniden açın.</p>}
           {notice && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-emerald-900">{notice}</p>}
           {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-red-900">{error}</p>}
           {reading && <p role="status">Bilgiler yükleniyor…</p>}
@@ -285,10 +286,7 @@ function AbsenceSession({ person, onClose, onChanged }: Props) {
                     {showHistory && p.historyRestricted && <p className="text-sm text-amber-900">Devir geçmişi kısıtlı. Yalnızca erişebildiğiniz kayıtlar gösterilir.</p>}
                     {showHistory && p.transfers.length > 0 && <div className="space-y-1 rounded-lg bg-stone-50 p-3 text-xs">
                       <h4 className="font-semibold">Önceki devirler</h4>
-                      {p.transfers.map((row, index) => <p key={index}>
-                        {trTimestamp.format(new Date(row.at))} · {row.transferred - row.unassigned} iş devredildi, {row.unassigned} görev atamasız bırakıldı
-                        {row.addedToCase > 0 && " · Avukat " + row.addedToCase + " dosyaya eklendi"}
-                      </p>)}
+                      {p.transfers.map((row, index) => <TransferReceipt key={index} row={row} />)}
                     </div>}
                     {managing && !p.cancelled && (
                       <div className="flex flex-wrap items-center gap-2">

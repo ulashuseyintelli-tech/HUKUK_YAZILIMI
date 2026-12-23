@@ -4,11 +4,14 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
+import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { isOfficeAdminCapacity, capacityFromUser } from '../policy-engine/effective-permission-mapping';
 import { PrismaService } from '../../prisma/prisma.service';
+import { hiddenJournalReferences, isHiddenJournalReference } from './accounting-journal-case-scope';
 import { buildAccountingJournal } from './accounting-journal.builder';
 import { createCanonicalSourceHash } from './accounting-journal-source-hash';
 import type {
@@ -89,6 +92,7 @@ export class AccountingJournalReversalService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly journalWriter: AccountingJournalWriterService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   async reverseEntry(
@@ -99,6 +103,8 @@ export class AccountingJournalReversalService {
   ): Promise<AccountingJournalReversalResult> {
     const normalized = normalizeInput(tenantId, actorUserId, originalJournalEntryId, input);
     await this.assertOfficeAdmin(normalized.tenantId, normalized.actorUserId);
+    const scope = requireCaseViewScope(this.caseViewScope);
+    if (scope) await this.assertOriginalVisible(scope, normalized.tenantId, normalized.actorUserId, normalized.originalJournalEntryId);
 
     return this.prisma.$transaction(async (tx) => {
       const txResult = await reverseAccountingJournalEntryInTransaction(
@@ -134,6 +140,26 @@ export class AccountingJournalReversalService {
 
       return toPublicReversalResult(txResult);
     });
+  }
+
+  /**
+   * K-EK-09: kaydın dayandığı dosyalardan biri bile aktöre görünmüyorsa kayıt YOK sayılır; ters çevrilmiş olduğu ya da
+   * çevrilemeyeceği (409) de söylenmez. Var olmayan kaydın yanıtını aşağıdaki transaction okuması verir.
+   */
+  private async assertOriginalVisible(
+    scope: CaseViewScopeService,
+    tenantId: string,
+    actorUserId: string,
+    originalJournalEntryId: string,
+  ): Promise<void> {
+    const original = await this.prisma.accountingJournalEntry.findFirst({
+      where: { id: originalJournalEntryId, tenantId },
+      select: { caseId: true, lines: { select: { caseId: true, clientId: true, caseClientId: true } } },
+    });
+    if (!original) return;
+    const references = [{ caseId: original.caseId, clientId: null, caseClientId: null }, ...original.lines];
+    const hidden = await hiddenJournalReferences(this.prisma, scope, tenantId, actorUserId, references);
+    if (hidden && references.some((reference) => isHiddenJournalReference(hidden, reference))) throw originalNotFound();
   }
 
   private async assertOfficeAdmin(tenantId: string, actorUserId: string): Promise<void> {
@@ -174,12 +200,7 @@ export async function reverseAccountingJournalEntryInTransaction(
     select: ORIGINAL_JOURNAL_ENTRY_SELECT,
   });
 
-  if (!original) {
-    throw new NotFoundException({
-      code: 'ACCOUNTING_JOURNAL_REVERSAL_ORIGINAL_NOT_FOUND',
-      message: 'Accounting journal entry not found.',
-    });
-  }
+  if (!original) throw originalNotFound();
 
   assertReversibleSnapshot(original);
 
@@ -200,6 +221,13 @@ export async function reverseAccountingJournalEntryInTransaction(
     lineCount: writeResult.output.lineCount,
     originalCurrency: original.currency,
   };
+}
+
+function originalNotFound(): NotFoundException {
+  return new NotFoundException({
+    code: 'ACCOUNTING_JOURNAL_REVERSAL_ORIGINAL_NOT_FOUND',
+    message: 'Accounting journal entry not found.',
+  });
 }
 
 function toPublicReversalResult(result: AccountingJournalReversalInTransactionResult): AccountingJournalReversalResult {

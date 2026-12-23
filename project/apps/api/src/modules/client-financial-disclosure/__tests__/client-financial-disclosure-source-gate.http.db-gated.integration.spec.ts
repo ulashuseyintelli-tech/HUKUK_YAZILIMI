@@ -458,9 +458,9 @@ describeDb('F09 R03 PR-1 — güncel kaynak kapısı (HTTP + gerçek PG)', () =>
       const key = 'n8';
       const { id, approvalRequestId } = await advance(ctx, key, 'OFFICE_APPROVAL_PENDING');
       const before = await persisted(id);
-      await post(ctx.http, id, 'complete-office-approval', uForeign, { approvalRequestId }).expect(409)
+      await post(ctx.http, id, 'complete-office-approval', uForeign, { approvalRequestId }).expect(404) // F09 K10
         .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_VERSION_NOT_FOUND'));
-      await post(ctx.http, id, 'publish', uForeign).expect(409)
+      await post(ctx.http, id, 'publish', uForeign).expect(404) // F09 K10
         .expect((r) => expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_VERSION_NOT_FOUND'));
       await detail(ctx.http, id, uForeign).expect(404);
       // Kimliksiz istek kapıdan önce reddedilir.

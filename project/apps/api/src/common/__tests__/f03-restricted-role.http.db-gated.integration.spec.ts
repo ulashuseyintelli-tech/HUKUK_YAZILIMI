@@ -1,0 +1,419 @@
+/**
+ * K-EK-12, K-EK-13, Y-10 ve Y-39 — kısıtlı profil uçtan uca: gerçek AppModule, gerçek HTTP ve yalnız BELGELİ okuma ve
+ * yazma haklarını taşıyan gerçek bir PostgreSQL rolü.
+ *
+ *  0. `f03_guard` kurulu değilken uygulama açılmaz ve nedenini yazar; kurulumdan sonra açılır ve iletişim güncellemesi çalışır.
+ *  1. İzin matrisindeki HER satır çalıştırılır: beklenen yanıtı verir, yalnız bildirdiği tablolara yazar, rol reddi almaz.
+ *  2. Uygulamaya kayıtlı öteki BÜTÜN yazma uçları yönetici belirteciyle çağrılır: hiçbiri işleyiciye ulaşmaz, hiçbiri yazmaz.
+ *  3. Kişiye atama ve kontrol kararı ek hak olmadan çalışır: izin kaydı okunmaz, izinli kişi teyidi istenmez.
+ *  4. Belgeli HER önizleme çağrılır ve hiçbir yazma göndermez; iz yazan işaretli uç işleyiciye ulaşmaz.
+ *  5. Rolün kendi reddi (42501) 500 değil açık 403'tür ve satır bırakmaz; profil kapalıyken 500 kalır.
+ *
+ * Rol burada kurulur, testin sonunda silinir. Bütün veri sentetiktir.
+ */
+// CaseController grafiği `pdf-poppler`'ı yükler; paket Linux'ta yükleme anında process.exit(1) verir.
+jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu testin kapsamı dışında'); } }));
+
+import { randomUUID } from 'node:crypto';
+import { INestApplication, Logger, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { Prisma, PrismaClient } from '@prisma/client';
+import * as bcrypt from 'bcrypt';
+import * as request from 'supertest';
+import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
+import { F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from '../f03-write-matrix';
+import { f03PreviewCalls } from './f03-preview-calls';
+import { f03TestRole } from './f03-test-role';
+import { moduleGraph, WriteRoute, writeRoutesOf } from './f03-write-routes';
+
+const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !TEST_DB_URL) throw new Error('F03 kısıtlı rol testi CI ortamında onaylı bir TEST_DATABASE_URL ister.');
+const describeDb = TEST_DB_URL ? describe : describe.skip;
+
+type Call = { path: string; body?: object; token?: string | null; status: number; after?: () => Promise<unknown> };
+const ROLE_REFUSED = {
+  code: 'F03_ROLE_DENIED',
+  message: 'Bu profilde bu işlem kapalı: sınırlı kurulumun veritabanı yetkisi bu kayıtları kapsamıyor. Gerekiyorsa sistem yöneticinize başvurun.',
+};
+describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', () => {
+  jest.setTimeout(120_000);
+  const db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+  const f03 = f03TestRole(db, TEST_DB_URL);
+  const { suffix, role } = f03;
+  const statements: string[] = [];
+  const refusals: string[] = [];
+  let app: INestApplication;
+  let startedWithoutGuard: unknown;
+  let restricted: PrismaClient<Prisma.PrismaClientOptions, 'query' | 'error'>;
+  let boundary: { limited: boolean };
+  let writeRoutes: WriteRoute[];
+  let tenantId: string;
+  let caseId: string;
+  let clientId: string;
+  let staffId: string;
+  let password: string;
+  let admin: Awaited<ReturnType<typeof person>>;
+  let lawyer: Awaited<ReturnType<typeof person>>;
+
+  async function person(officeId: string, name: string, userRole: 'ADMIN' | 'USER', lawyerRank: 'PARTNER' | 'LAWYER') {
+    const email = `${name}-${suffix}@example.test`;
+    const user = await db.user.create({ data: { tenantId, email, name: 'Sentetik', surname: name, role: userRole, passwordHash: await bcrypt.hash(password, 4) } });
+    const card = await db.lawyer.create({ data: { tenantId, officeId, userId: user.id, name: 'Sentetik', surname: name, lawyerRank, email } });
+    await db.caseLawyer.create({ data: { caseId, lawyerId: card.id } });
+    const login = await request(app.getHttpServer()).post('/api/auth/login').send({ email, password, tenantSlug: `f03-${suffix}` }).expect(201);
+    return { userId: user.id, lawyerId: card.id, email, token: login.body.token as string };
+  }
+
+  beforeAll(async () => {
+    // Tek kullanımlık test veritabanı: yarıda kalmış bir koşunun şeması varsa temizlenir.
+    await db.$executeRawUnsafe('DROP SCHEMA IF EXISTS f03_guard CASCADE');
+    await f03.create();
+    Object.assign(process.env, { DATABASE_URL: f03.url, HUKUK_F03_LIMITED_WRITES: '1', HUKUK_INTERACTIVE_ONLY: '1', JWT_SECRET: randomUUID() + randomUUID() });
+    restricted = new PrismaClient({ datasources: { db: { url: f03.url } }, log: [{ emit: 'event', level: 'query' }, { emit: 'event', level: 'error' }] });
+    restricted.$on('query', (event) => { statements.push(event.query); });
+    restricted.$on('error', (event) => { if (event.message.includes('42501')) refusals.push(event.message); });
+
+    // Profil içe aktarma anında okunur; uygulama bu yüzden ortam kurulduktan SONRA yüklenir.
+    const { AppModule } = await import('../../app.module');
+    const { PrismaService } = await import('../../prisma/prisma.service');
+    boundary = await import('../f03-boundary') as { limited: boolean };
+    writeRoutes = writeRoutesOf(moduleGraph(AppModule).controllers);
+    Logger.overrideLogger(false);
+    const start = async () => {
+      const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(PrismaService).useValue(restricted).compile();
+      app = moduleRef.createNestApplication({ logger: false });
+      app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+      app.setGlobalPrefix('api');
+      await app.init();
+    };
+    startedWithoutGuard = await start().then(() => null, (error: unknown) => error);
+    await app.close().catch(() => undefined);
+    app.get('PROM_REGISTRY', { strict: false }).clear();
+    await f03.install();
+    await start();
+
+    password = randomUUID();
+    tenantId = (await db.tenant.create({ data: { name: 'Sentetik büro', slug: `f03-${suffix}` } })).id;
+    const officeId = (await db.office.create({ data: { tenantId, name: 'Sentetik ofis' } })).id;
+    caseId = (await db.case.create({ data: { tenantId, fileNumber: `F03-${suffix}`, type: 'GENERAL_EXECUTION' } })).id;
+    clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Müvekkil', displayName: 'Sentetik Müvekkil', firstName: 'Sentetik', lastName: 'Müvekkil' } })).id;
+    const debtorId = (await db.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu', firstName: 'Sentetik', lastName: 'Borçlu' } })).id;
+    await db.caseClient.create({ data: { caseId, clientId } });
+    await db.caseDebtor.create({ data: { caseId, debtorId } });
+    staffId = (await db.staffMember.create({ data: { tenantId, officeId, firstName: 'Sentetik', lastName: 'Personel', staffType: 'SEKRETER' } })).id;
+    admin = await person(officeId, 'yonetici', 'ADMIN', 'PARTNER');
+    lawyer = await person(officeId, 'avukat', 'USER', 'LAWYER');
+  });
+
+  afterAll(async () => {
+    try {
+      await app?.close();
+      await restricted?.$disconnect();
+      const own = { where: { tenantId } };
+      await db.taskCancellationEvent.deleteMany(own);
+      await db.taskHistoryEvent.deleteMany(own);
+      await db.auditLog.deleteMany(own);
+      await db.task.deleteMany(own);
+      await db.calendarEvent.deleteMany(own);
+      await db.reportingLine.deleteMany(own);
+      await db.errorLog.deleteMany(own);
+      await db.case.deleteMany(own);
+      await db.client.deleteMany(own);
+      await db.debtor.deleteMany(own);
+      await db.staffMember.deleteMany(own);
+      await db.lawyer.deleteMany(own);
+      await db.user.deleteMany(own);
+      await db.office.deleteMany(own);
+      await db.tenant.deleteMany({ where: { id: tenantId } });
+    } finally {
+      await f03.drop();
+      await db.$disconnect();
+    }
+  });
+
+  /**
+   * Prisma sorgu olayları yanıtla yarışır. İşaret sorgusunun olayı gelene kadar beklenir; böylece isteğin bütün sorguları
+   * sayılmış olur. Rolün veritabanına GÖNDERDİĞİ yazmaları (`Tablo:İŞLEM`) ve aldığı retleri döndürür, sayacı sıfırlar.
+   */
+  async function sent() {
+    const marker = `SELECT '${randomUUID()}'`;
+    await restricted.$queryRawUnsafe(marker);
+    while (!statements.includes(marker)) await new Promise((done) => setTimeout(done, 5));
+    const writes = statements.flatMap((statement) =>
+      [...statement.matchAll(/\b(INSERT|UPDATE|DELETE)\b(?: INTO| FROM)?\s+(?:"public"\.)?"(\w+)"/gi)].map((match) => `${match[2]}:${match[1].toUpperCase()}`));
+    const result = { writes: [...new Set(writes)].sort(), refusals: [...refusals] };
+    statements.length = 0;
+    refusals.length = 0;
+    return result;
+  }
+
+  function call(method: string, path: string, body: object = {}, token: string | null = admin.token) {
+    const pending = request(app.getHttpServer())[method.toLowerCase() as 'post'](`/api${path}`);
+    return (token ? pending.set('Authorization', `Bearer ${token}`) : pending).send(body);
+  }
+
+  const newTask = (data: Partial<Prisma.TaskUncheckedCreateInput> = {}) =>
+    db.task.create({ data: { tenantId, title: 'Sentetik görev', createdById: admin.userId, ...data } });
+
+  /** Matristeki her satır için bir geçerli çağrı. Satır eklenip burada senaryosu yazılmazsa test kırılır. */
+  const scenarios: Record<string, () => Call | Promise<Call>> = {
+    'POST /auth/login': () => ({ path: '/auth/login', token: null, body: { email: admin.email, password, tenantSlug: `f03-${suffix}` }, status: 201 }),
+    'POST /auth/account-recovery/find-tenants': () => ({ path: '/auth/account-recovery/find-tenants', token: null, body: { email: admin.email }, status: 201 }),
+
+    'POST /calendar/events': () => ({ path: '/calendar/events', body: { title: 'Sentetik olay', date: '2026-01-06', type: 'OTHER' }, status: 201 }),
+    'PUT /calendar/events/:id': async () => {
+      const event = await db.calendarEvent.create({ data: { tenantId, title: 'Sentetik', date: new Date('2026-01-05T09:00:00Z'), type: 'OTHER', createdById: admin.userId } });
+      return { path: `/calendar/events/${event.id}`, body: { title: 'Sentetik olay 2' }, status: 200 };
+    },
+
+    'POST /clients': () => ({
+      path: '/clients',
+      body: { type: 'INDIVIDUAL', firstName: 'Sentetik', lastName: 'Yeni', phones: [{ type: 'MOBILE', value: '5550000001' }], addresses: [{ city: 'Ankara', street: 'Sentetik Sokak' }] },
+      status: 201,
+    }),
+    'PUT /clients/:id': async () => ({
+      path: `/clients/${clientId}`,
+      body: { expectedVersion: (await db.client.findUniqueOrThrow({ where: { id: clientId } })).version, notes: 'Sentetik not' },
+      status: 200,
+    }),
+    'POST /clients/:clientId/addresses': () => ({ path: `/clients/${clientId}/addresses`, body: { type: 'BEYAN', city: 'Ankara', street: 'Sentetik Sokak', isPrimary: true }, status: 201 }),
+    'PUT /clients/:clientId/addresses/:addressId': async () => {
+      const address = await db.clientAddress.create({ data: { clientId, type: 'BEYAN', city: 'Ankara', street: 'Sentetik Sokak' } });
+      return { path: `/clients/${clientId}/addresses/${address.id}`, body: { city: 'İzmir' }, status: 200 };
+    },
+    'POST /clients/:id/special-category-records': () => ({ path: `/clients/${clientId}/special-category-records`, body: { category: 'HEALTH', content: 'Sentetik' }, status: 403 }),
+
+    'PUT /lawyers/:id': () => ({ path: `/lawyers/${lawyer.lawyerId}`, body: { phone: '5550000003' }, status: 200 }),
+    'POST /lawyers/:id/account-reopen': () => ({ path: `/lawyers/${lawyer.lawyerId}/account-reopen`, body: { reason: 'Sentetik gerekçe', reviewFingerprint: 'a'.repeat(64) }, status: 403 }),
+
+    'PUT /office': () => ({ path: '/office', body: { city: 'Ankara' }, status: 200 }),
+    'PUT /office/escalation-settings': () => ({ path: '/office/escalation-settings', body: { opReminderDays: 3 }, status: 200 }),
+    'PUT /office/greeting-settings': () => ({ path: '/office/greeting-settings', body: { autoGreetingEnabled: true }, status: 200 }),
+    'PUT /office/iik78-settings': () => ({ path: '/office/iik78-settings', body: { inactivityThresholdDays: 300 }, status: 200 }),
+    'PUT /office/poa-expiry-settings': () => ({ path: '/office/poa-expiry-settings', body: { poaExpiryThresholdDays: 20 }, status: 200 }),
+    'PATCH /office-contact/office': () => ({ path: '/office-contact/office', body: { phone: '3120000000' }, status: 200 }),
+    'PATCH /office-contact/staff/:id': () => ({ path: `/office-contact/staff/${staffId}`, body: { phone: '3120000001' }, status: 200 }),
+
+    'POST /reporting-lines/assign': () => ({ path: '/reporting-lines/assign', body: { actorUserId: lawyer.userId, managerUserId: admin.userId }, status: 201 }),
+    'POST /reporting-lines/end': async () => {
+      await db.reportingLine.updateMany({ where: { tenantId, actorUserId: lawyer.userId, validUntil: null }, data: { validUntil: new Date() } });
+      await db.reportingLine.create({ data: { tenantId, actorUserId: lawyer.userId, managerUserId: admin.userId } });
+      return { path: '/reporting-lines/end', body: { actorUserId: lawyer.userId }, status: 201 };
+    },
+    'POST /reporting-lines/top-level': () => ({ path: '/reporting-lines/top-level', body: { actorUserId: lawyer.userId }, status: 201 }),
+
+    // Üç mali sütunu INSERT'e koymayan F03 istemcisinin yerine: standart istemci için o sütunların hakkı bu çağrı boyunca verilir.
+    'POST /staff': async () => {
+      const finance = 'INSERT ("canSeeFinance", "canApproveFinance", "canPrepareCollectionDisposition") ON public."StaffMember"';
+      await db.$executeRawUnsafe(`GRANT ${finance} TO "${role}"`);
+      return {
+        path: '/staff', body: { firstName: 'Sentetik', lastName: 'Yeni Personel', staffType: 'SEKRETER' }, status: 201,
+        after: () => db.$executeRawUnsafe(`REVOKE ${finance} FROM "${role}"`),
+      };
+    },
+    'PUT /staff/:id': () => ({ path: `/staff/${staffId}`, body: { phone: '3120000002' }, status: 200 }),
+    'PUT /staff/order/update': () => ({ path: '/staff/order/update', body: { staffIds: [staffId] }, status: 200 }),
+    'POST /staff/:id/reactivate': () => ({
+      path: `/staff/${staffId}/reactivate`,
+      body: {
+        staffType: 'SEKRETER', canCreateCase: false, canEditCase: false, canGenerateDocuments: false, canApproveDocuments: false, canSeeFinance: false,
+        canApproveFinance: false, canPrepareCollectionDisposition: false, canSendNotifications: false, isDefaultForNewCases: false,
+      },
+      status: 403,
+    }),
+
+    'POST /tasks': () => ({ path: '/tasks', body: { title: 'Sentetik görev', assigneeId: lawyer.userId }, status: 201 }),
+    'PUT /tasks/:id': async () => ({ path: `/tasks/${(await newTask()).id}`, body: { status: 'IN_PROGRESS', assigneeId: lawyer.userId }, status: 200 }),
+    'POST /tasks/:id/cancel': async () => ({ path: `/tasks/${(await newTask()).id}/cancel`, body: { reason: 'Sentetik gerekçe' }, status: 201 }),
+    'POST /tasks/:id/review': async () => {
+      const task = await newTask({
+        status: 'IN_PROGRESS', assigneeId: lawyer.userId, reviewRequired: true, reviewStatus: 'AWAITING', reviewSubmittedAt: new Date(), reviewSubmittedByUserId: lawyer.userId,
+      });
+      return { path: `/tasks/${task.id}/review`, body: { decision: 'APPROVE' }, status: 201 };
+    },
+    'POST /tasks/:id/review-requirement': async () => ({ path: `/tasks/${(await newTask({ assigneeId: lawyer.userId })).id}/review-requirement`, body: { required: true }, status: 201 }),
+
+    'POST /error-logs/log': () => ({ path: '/error-logs/log', body: { message: 'Sentetik istemci hatası', level: 'ERROR' }, status: 201 }),
+    'POST /uyap-export/batch/download': () => ({ path: '/uyap-export/batch/download', body: { caseIds: [caseId] }, status: 201 }),
+  };
+
+  it('f03_guard kurulu değilken uygulama açılmaz; nedenini ve yapılacağı yazar, sır yazmaz', () => {
+    expect(startedWithoutGuard).toBeInstanceOf(Error);
+    const { message } = startedWithoutGuard as Error;
+    expect(message).toMatch(/^F03_GUARD_MISSING: Kısıtlı profil açılamaz\. Veritabanında f03_guard\.clear_channels işlevi kurulu değil\./);
+    expect(message).toContain('scripts/f03-guard-v1.sql');
+    for (const secret of [f03.password, role, new URL(TEST_DB_URL).host, 'postgresql://']) expect(message).not.toContain(secret);
+  });
+
+  it('kurulumdan sonra müvekkilin telefonu değişir; dokunulmayan e-postası kalır', async () => {
+    await db.clientContact.createMany({ data: [{ clientId, type: 'MOBILE', value: '5550000010' }, { clientId, type: 'EMAIL', value: 'sentetik@example.test' }] });
+    const { version } = await db.client.findUniqueOrThrow({ where: { id: clientId } });
+    const response = await call('PUT', `/clients/${clientId}`, { expectedVersion: version, phones: [{ type: 'MOBILE', value: '5550000011' }] });
+    expect({ status: response.status, refusals: (await sent()).refusals }).toEqual({ status: 200, refusals: [] });
+    const contacts = await db.clientContact.findMany({ where: { clientId }, orderBy: { type: 'asc' }, select: { type: true, value: true } });
+    expect(contacts).toEqual([{ type: 'EMAIL', value: 'sentetik@example.test' }, { type: 'MOBILE', value: expect.stringMatching(/5550000011$/) }]);
+  });
+
+  it('matristeki her satırın bir senaryosu var', () => {
+    expect(Object.keys(scenarios).sort()).toEqual(Object.keys(F03_WRITE_ROUTES).sort());
+  });
+
+  it.each(Object.keys(F03_WRITE_ROUTES))('%s: beklenen yanıt, yalnız bildirilen yazmalar, rol reddi yok', async (key) => {
+    const scenario = await scenarios[key]();
+    await sent();
+    try {
+      const response = await call(key.split(' ')[0], scenario.path, scenario.body, scenario.token);
+      const { writes, refusals: refused } = await sent();
+      expect({ status: response.status, body: response.status === scenario.status ? undefined : response.body }).toEqual({ status: scenario.status, body: undefined });
+      expect(refused).toEqual([]);
+      expect(writes.filter((write) => !F03_WRITE_ROUTES[key].writes.includes(write))).toEqual([]);
+      // Ret veren ya da yalnız okuyan satır hiç yazmaz; öteki satırlar bildirdiği işin en az birini gerçekten yapar.
+      expect(writes.length > 0).toBe(F03_WRITE_ROUTES[key].writes.length > 0);
+    } finally {
+      await scenario.after?.();
+    }
+  });
+
+  it('karşılaştırılan rota listesi, çalışan uygulamanın yönlendiricisindeki yazma uçlarıyla aynıdır', () => {
+    type Layer = { route?: { path: string; methods: Record<string, boolean> } };
+    const stack: Layer[] = app.getHttpAdapter().getInstance()._router.stack;
+    const registered = stack.flatMap(({ route }) => (route ? Object.keys(route.methods).map((verb) => `${verb.toUpperCase()} ${route.path.replace(/^\/api/, '')}`) : []))
+      .filter((key) => !/^(GET|HEAD|OPTIONS) /.test(key));
+    expect([...new Set(registered)].sort()).toEqual([...new Set(writeRoutes.map((route) => route.key))].sort());
+  });
+
+  it('matriste olmayan her yazma ucu kapalıdır: yönetici de 403 alır (ya da ucun kendi girişinde 401) ve hiçbir yazma gitmez', async () => {
+    const closed = [...new Set(writeRoutes.filter((route) => !F03_PREVIEW_ROUTES.has(route.key) && !(route.key in F03_WRITE_ROUTES)).map((route) => route.key))];
+    expect(closed.length).toBeGreaterThan(450);
+    await sent();
+    const open: string[] = [];
+    for (let index = 0; index < closed.length; index += 10) {
+      await Promise.all(closed.slice(index, index + 10).map(async (key) => {
+        const [method, path] = key.split(' ');
+        const response = await call(method, path.replace(/:\w+/g, 'f03-sentetik'));
+        if (response.status !== 403 && response.status !== 401) open.push(`${response.status} ${key}`);
+      }));
+    }
+    expect(open).toEqual([]);
+    expect((await sent()).writes).toEqual([]);
+  });
+
+  it('işaretli olduğu hâlde iz yazan önizleme kapalıdır: UYAP mal varlığı sorgusu işleyiciye ulaşmaz', async () => {
+    await sent();
+    const response = await call('POST', '/uyap/debtor/assets', { debtorIdentityNo: '10000000146', caseId });
+    const { writes, refusals: refused } = await sent();
+    expect({ status: response.status, code: response.body.code, writes, refused }).toEqual({ status: 403, code: 'F03_READ_ONLY', writes: [], refused: [] });
+  });
+
+  it('belgeli önizlemelerin hiçbiri veritabanına yazma göndermez', async () => {
+    const code = `F03-${suffix}`;
+    const caseClient = await db.caseClient.findFirstOrThrow({ where: { caseId, clientId } });
+    const expense = await db.expenseRequest.create({ data: { tenantId, caseId, clientId, totalAmount: 100, createdById: admin.userId } });
+    const costPackage = await db.costPackage.create({ data: { tenantId, code, name: 'Sentetik paket' } });
+    const template = await db.documentTemplate.create({ data: { code, name: 'Sentetik', title: 'Sentetik', category: 'TAKIP_TALEBI', templateContent: 'Sayın {{ad}}' } });
+    // İşleyici okuma reddiyle yarıda kalırsa yazmadığı ölçülmüş olmaz: rol bu test boyunca her tabloyu OKUYABİLİR.
+    await db.$executeRawUnsafe(`GRANT pg_read_all_data TO "${role}" WITH INHERIT TRUE`);
+    try {
+      const calls = f03PreviewCalls({ caseId, clientId, lawyerId: lawyer.lawyerId, caseClientId: caseClient.id, expenseRequestId: expense.id, code });
+      expect(Object.keys(calls).sort()).toEqual([...F03_PREVIEW_ROUTES].sort());
+      const measured: unknown[] = [];
+      await sent();
+      for (const [key, { path, body, status = 201 }] of Object.entries(calls)) {
+        const response = await call('POST', path ?? key.split(' ')[1], body);
+        const result = { key, status: response.status, ...await sent() };
+        if (result.status !== status || result.writes.length || result.refusals.length) measured.push({ ...result, body: response.body });
+      }
+      expect(measured).toEqual([]);
+    } finally {
+      await db.$executeRawUnsafe(`REVOKE pg_read_all_data FROM "${role}"`);
+      await db.documentTemplate.delete({ where: { id: template.id } });
+      await db.costPackage.delete({ where: { id: costPackage.id } });
+      await db.expenseRequest.delete({ where: { id: expense.id } });
+    }
+  });
+
+  it('izinli kişiye atama ve kontrol kararı teyit istemeden çalışır; satır ve geçmiş kaydı oluşur (Y-39)', async () => {
+    const absence = await db.personAbsence.create({ data: { tenantId, lawyerId: lawyer.lawyerId, startsAt: new Date('2026-01-01'), createdById: admin.userId } });
+    const saved = async (id: string) => ({
+      ...await db.task.findUniqueOrThrow({ where: { id }, select: { assigneeId: true, status: true, reviewStatus: true } }),
+      history: (await db.taskHistoryEvent.findMany({ where: { taskId: id }, orderBy: { createdAt: 'asc' }, select: { eventType: true } })).map((row) => row.eventType),
+    });
+    try {
+      await sent();
+      const created = await call('POST', '/tasks', { title: 'Sentetik atamalı görev', assigneeId: lawyer.userId });
+      expect({ status: created.status, body: created.status === 201 ? undefined : created.body }).toEqual({ status: 201, body: undefined });
+      expect(await saved(created.body.id)).toEqual({ assigneeId: lawyer.userId, status: 'PENDING', reviewStatus: null, history: ['CREATED'] });
+
+      const unassigned = await newTask();
+      expect((await call('PUT', `/tasks/${unassigned.id}`, { assigneeId: lawyer.userId })).status).toBe(200);
+      expect(await saved(unassigned.id)).toEqual({ assigneeId: lawyer.userId, status: 'PENDING', reviewStatus: null, history: ['ASSIGNEE_CHANGED'] });
+
+      const awaiting = await newTask({
+        status: 'IN_PROGRESS', assigneeId: lawyer.userId, reviewRequired: true, reviewStatus: 'AWAITING', reviewSubmittedAt: new Date(), reviewSubmittedByUserId: lawyer.userId,
+      });
+      expect((await call('POST', `/tasks/${awaiting.id}/review`, { decision: 'REQUEST_REVISION', note: 'Sentetik düzeltme notu' })).status).toBe(201);
+      expect(await saved(awaiting.id)).toEqual({ assigneeId: lawyer.userId, status: 'IN_PROGRESS', reviewStatus: 'REVISION_REQUESTED', history: ['REVIEW_REVISION_REQUESTED'] });
+      expect((await sent()).refusals).toEqual([]);
+    } finally {
+      await db.personAbsence.delete({ where: { id: absence.id } });
+    }
+  });
+
+  it('avukat hesabı incelemesi rol reddi almaz: açık hesapta durumu, kapalı hesapta neden açılamadığını söyler (K-EK-10)', async () => {
+    const review = async () => {
+      const response = await call('GET', `/lawyers/${lawyer.lawyerId}/account-reopen-review`);
+      return { status: response.status, reopenable: response.body.data?.reopenable ?? response.body.reopenable, reason: response.body.data?.reason ?? response.body.reason };
+    };
+    await sent();
+    expect(await review()).toEqual({ status: 200, reopenable: false, reason: 'ACCOUNT_ALREADY_ACTIVE' });
+    await db.user.update({ where: { id: lawyer.userId }, data: { isActive: false } });
+    try {
+      expect(await review()).toEqual({ status: 200, reopenable: false, reason: 'LINK_SENDING_DISABLED' });
+    } finally {
+      await db.user.update({ where: { id: lawyer.userId }, data: { isActive: true } });
+    }
+    expect(await sent()).toEqual({ writes: [], refusals: [] });
+  });
+
+  describe('rolün kendi reddi (42501)', () => {
+    const rows = (title: string) => db.task.count({ where: { tenantId, title } });
+    const errorLogs = () => db.errorLog.count({ where: { tenantId, source: 'API' } });
+
+    it('dosyaya bağlı görev açılamaz: açık 403, satır yok, hata kaydı yok', async () => {
+      const before = await errorLogs();
+      const response = await call('POST', '/tasks', { title: 'Sentetik dosyalı görev', caseId });
+      expect({ status: response.status, body: response.body }).toEqual({ status: 403, body: ROLE_REFUSED });
+      expect((await sent()).refusals.join()).toContain('permission denied for table Case');
+      expect(await rows('Sentetik dosyalı görev')).toBe(0);
+      expect(await errorLogs()).toBe(before);
+    });
+
+    it('belgeli listede olmayan tabloyu okuyan uç da 403 verir: izin kayıtları bu profilde kapalıdır', async () => {
+      const response = await call('GET', '/office-lifecycle/people/me/absences');
+      expect({ status: response.status, body: response.body }).toEqual({ status: 403, body: ROLE_REFUSED });
+      expect((await sent()).refusals.join()).toContain('permission denied for table PersonAbsence');
+    });
+
+    it('okuma fiiliyle yazan uç matriste görünmez; onu rol durdurur ve yanıt yine 403 olur (UYAP sorgu izi)', async () => {
+      const response = await call('GET', `/uyap/case/${caseId}/status`);
+      expect({ status: response.status, body: response.body }).toEqual({ status: 403, body: ROLE_REFUSED });
+      const { writes, refusals: refused } = await sent();
+      expect(writes).toEqual(['UyapRequestLog:INSERT']);
+      expect(refused.join()).toContain('permission denied for table UyapRequestLog');
+    });
+
+    it('profil kapalıyken aynı ret gizlenmez: 500 kalır ve hata kaydına düşer', async () => {
+      const before = await errorLogs();
+      boundary.limited = false;
+      try {
+        const response = await call('POST', '/tasks', { title: 'Sentetik dosyalı görev', caseId });
+        expect({ status: response.status, body: response.body }).toEqual({ status: 500, body: { statusCode: 500, message: 'Internal server error' } });
+      } finally {
+        boundary.limited = true;
+      }
+      for (let i = 0; i < 100 && (await errorLogs()) === before; i += 1) await new Promise((done) => setTimeout(done, 20));
+      expect(await errorLogs()).toBe(before + 1);
+      expect(await rows('Sentetik dosyalı görev')).toBe(0);
+    });
+  });
+});

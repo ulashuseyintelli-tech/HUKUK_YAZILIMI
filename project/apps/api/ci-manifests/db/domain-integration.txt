@@ -238,6 +238,9 @@ src/modules/greeting/__tests__/greeting-delivery-outcome.db-gated.integration.sp
 #   F04 (posting / cancellation / reversal race): gercek PostgreSQL uzerinde iki commit
 #   sirasini bariyerlerle dogrular; kilitli Collection okumasi ve pre-post CAS regresyonu.
 src/modules/client-settlement/__tests__/f04-posting-reversal-race.db-gated.integration.spec.ts
+#   FINAL R01 D05-1 (FINAL R03 paket G): cok alacakli dosyada buro masraf iadesi satirinda alacakli zorunlu (gercek HTTP + PostgreSQL;
+#     sentetik): oneride ve kesinlestirmede kodlu 400, iz yok; alacakli secilince eslesme aranir; tek alacakli dosyada davranis ayni.
+src/modules/client-settlement/__tests__/disposition-firm-reimbursement-creditor.http.db-gated.integration.spec.ts
 #   B10-EXECUTION-AUTHORITY-REVOCATION-RACE-R01: yurutme yetkisi (Lawyer->User FOR SHARE) ile gercek
 #     LawyerService.update/delete iptallerinin gercek PostgreSQL'de serilesmesi; kilitsiz mutasyon 3 testi kirar.
 src/modules/office-approval/__tests__/execution-authority-revocation-race.db-gated.integration.spec.ts
@@ -260,6 +263,13 @@ src/modules/office-approval/__tests__/k30-unlinked-second-account.http.db-gated.
 #     NET 400 previewOffset'te korunur). Disposable DB'de 2/2 spec PASS; urun kodu/fixture DEGISMEDI.
 src/modules/client-settlement/__tests__/client-payout-replay.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/tm47d-happy-path-financial-qa.integration.spec.ts
+#   FINAL R03 paket G — F07 R03 K8: mahsup yalniz dagitim onayi verilmis masrafa (gercek HTTP + PostgreSQL; sentetik): onaysiz /
+#     reddedilmis talepte onizleme + uygulama kodlu 409 ve iz yok; secici ayni suzgec; mevcut etkin mahsup, tekrari ve iptali korunur.
+#     K-EK-22: LAWYER_PAID / RECEIVED talepte mahsup 409; butun durumlarda gercek odeme komutuyla ayni kabul / ret sonucu.
+src/modules/client-settlement/__tests__/client-offset-expense-rules.http.db-gated.integration.spec.ts
+#   K-EK-22 inceleme sonrasi: masraf gorunum kapsami bayragi acikken odemede 404 alinan masraf mahsupta da yoktur (onizleme, uygulama,
+#     ayrinti, iptal = olmayan kayit; uygunluk, liste ve dagitim onerisi adaylari suzulur); bayrak kapali / kapsam ici davranis ayni.
+src/modules/client-settlement/__tests__/client-offset-expense-view-scope.http.db-gated.integration.spec.ts
 #
 #   G1 + E1 — MUVEKKIL MUHASEBESI PARA BIRIMI SINIRI, GERCEK HTTP + disposable PostgreSQL (owner GO 2026-10-02):
 #     E1 (ekstre): TL kaynaklarla gecerli dosya / genel ekstre uretilir; TL disi / bos para birimi kaynakta (acilis devri dahil, dosya para
@@ -335,6 +345,9 @@ src/modules/uyap/__tests__/uyap-stats-tenant-scope.db-gated.integration.spec.ts
 src/modules/uyap/authority/__tests__/trigger-haciz-authorization.db-gated.integration.spec.ts
 src/modules/uyap/authority/uyap-authority-freshness.db-gated.integration.spec.ts
 src/scripts/__tests__/enforcement-action-backfill-profiler.db-gated.integration.spec.ts
+#   K-EK-25: bozuk yedekten donus; gercek pg_dump / pg_restore ile hedef ad yalniz dogrulanmis yukleme sonrasi degisir.
+#   Araclar test sunucusunun kapsayicisindan alinir (surum ayni); sunucu kapsayicida degilse PATH'tekiler.
+src/scripts/__tests__/verified-restore.db-gated.integration.spec.ts
 #
 #   W3-F03-SCHEDULER-TIMEZONE-DECLARATION-R01: GERCEK AppModule bootstrap + GERCEK
 #   SchedulerRegistry ile, iki ayri host process.env.TZ altinda (UTC, Europe/Istanbul)
@@ -344,6 +357,11 @@ src/scripts/__tests__/enforcement-action-backfill-profiler.db-gated.integration.
 #   Bu manifest'te common/-rooted veya scheduler-related baska bir girdi yoktu → yeni
 #   bloktur (bkz pure/uyap-icrabot-tebligat.txt icin DB-free unit eslesi).
 src/common/__tests__/w3-f03-scheduler-timezone-runtime.db-gated.integration.spec.ts
+#   K-EK-12 / Y-10: kisitli profil GERCEK AppModule + HTTP + belgeli haklarla kurulmus gercek PostgreSQL rolu ile;
+#   izin matrisinin her satiri calisir, oteki butun yazma uclari 403, rolun reddi (42501) 403 F03_ROLE_DENIED.
+src/common/__tests__/f03-restricted-role.http.db-gated.integration.spec.ts
+#   K-EK-13: scripts/f03-guard-v1.sql gercek PostgreSQL'de; kurulan islev F03 paketindekiyle ayni, eksikse acilis reddi.
+src/common/__tests__/f03-guard-install.db-gated.integration.spec.ts
 #
 #   F02 (manuel scheduler yetki/tenant siniri): GERCEK HTTP + JWT + OfficeApproval.isApproverEligible
 #   + PostgreSQL ile yetkisiz cagrinin sifir yan etkiyle reddi, A->B tenant izolasyonu ve cron
@@ -500,6 +518,8 @@ src/modules/stage-trigger/__tests__/uyap-prepare-context.http.db-gated.integrati
 #   ardisik donemlerde kapanis = sonraki acilis, bugune kadarki kapanis = computeOutstanding; ms siniri, TSI gun siniri,
 #   kiraci / para birimi / muvekkil ayrimi, hareketsiz donem, gecersiz aralik. Duzeltmesiz okuyucuyla 9 testin 7si duser.
 src/modules/accounting-journal/__tests__/accounting-journal-financial-statement.opening-carry.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): yevmiye uclari dosya gorunum kapsami (manuel duzeltme, ters kayit, mizan / gecis hazirligi suzgecleri ve kimlikli satirlari; 17 test) - gercek HTTP + disposable PostgreSQL.
+src/modules/accounting-journal/__tests__/accounting-journal-case-scope.http.db-gated.integration.spec.ts
 # Masraf/avans bakiyesi (owner GO 2026-10-05, karar 5): VIEWER avans yazamaz + okuma isteği bakiye satırı oluşturmaz (açık yokluk `exists:false`).
 #   GERÇEK HTTP + disposable PostgreSQL; düzeltmesiz main'de 13 testin 8'i düşer (VIEWER 201 yazar; GET /balance ve /ledger satır oluşturur).
 src/modules/case-balance/__tests__/case-balance-write-safety.http.db-gated.integration.spec.ts
@@ -513,6 +533,8 @@ src/modules/report/__tests__/collection-report-currency.db-gated.integration.spe
 #   avukat / muvekkilsiz / vekaletsiz / kapali / arsiv / masraf engeli / UYAP kapali RED; VIEWER 403; HACIZ_TALEBI 400; xml/submit
 #   TEK UYAP_SEND karari (asama kisiti korundu); can-perform-action context 400. Mutantlar: servis kapisi kaldirilinca 26, stageIndependent kaldirilinca 14, VIEWER korumasi kaldirilinca 1 test duser.
 src/modules/uyap/__tests__/uyap-submit-runtime-authz.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): dosya kimligi tasiyan UYAP uclari (okuma + gonderim) dosya kapsami ister; sayaclar ve muvekkil duzeyi vekalet sorusu gorunen dosyalarla sinirli - gercek HTTP + disposable PostgreSQL.
+src/modules/uyap/__tests__/uyap-case-scope.http.db-gated.integration.spec.ts
 src/modules/portal/__tests__/portal-document-transitions.db-gated.integration.spec.ts
 src/modules/client-notification/__tests__/notification-history-permission.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/work-scope-permission.http.db-gated.integration.spec.ts
@@ -523,8 +545,14 @@ src/modules/export-import/__tests__/generic-export-privacy.http.db-gated.integra
 src/modules/client-intake-review/client-intake-review-permission.http.db-gated.integration.spec.ts
 # F08 R03 PR-4: inceleme karari + denetim tek islem, izin yeniden okuma, zit karar 409, ret gerekcesi, kismi aktarim
 src/modules/client-intake-review/client-intake-review-integrity-f08.db-gated.integration.spec.ts
+# FINAL-R03 F08 K5 = K-EK-18, K-EK-28: beyan karari ve aktarimi dosya gorunum kapsaminda; kapsam disi 404 ve yazim 0; izinsiz dosya uyesi okur (200), yazamaz (403)
+src/modules/client-intake-review/client-intake-write-scope-r03.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-object-scope-1b.http.db-gated.integration.spec.ts
+# FINAL-R03 K-EK-09: kendi kimligiyle degistirilen muvekkil nesneleri (vekalet, onay, form baglantisi, basvuru, saklama, bilgi talebi, ozel veri yetkisi); kapsam disi = var olmayan (404), yazim 0
+src/modules/client/__tests__/client-owned-object-write-scope-r03.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-co-creditor-cases.http.db-gated.integration.spec.ts
+# FINAL-R03 D05-5: muvekkilin dosya sayisi uc yuzeyde tek tanim (liste, muvekkil ekrani, dosya listesi); arsivli haric + gorunum kapsami
+src/modules/client/__tests__/client-case-count-one-definition-r03.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-deactivation-portal.http.db-gated.integration.spec.ts
 src/modules/client-approval/__tests__/client-approval-ledger-read.http.db-gated.integration.spec.ts
 # F08 R03 PR-3: onay kaydi + form baglantisi — pasif muvekkil, kopmus iliski, konu bagi (gercek PostgreSQL)
@@ -533,25 +561,36 @@ src/modules/client-settlement/__tests__/client-payout-approval-window.http.db-ga
 # F02 P3 taramasi (09.11.2026) — kiraci siniri: GET /address-discovery/uyap-query/debtor/:caseDebtorId/suggestions
 #   UyapQueryService.getSuggestedQueries tenantId'yi kullanmiyordu; gercek HTTP + tek kullanimlik PostgreSQL.
 src/modules/address-discovery/__tests__/uyap-query-suggestions-tenant-boundary.http.db-gated.integration.spec.ts
+# FINAL-R03 K-EK-09: adres arastirmasinin 13 yazmasi dosya gorunum kapsaminda (arastirma, UYAP sorgusu, kurum yazisi, adres kopyalama, guven skoru); kapsam disi = var olmayan (404), yazim 0; kapali ayar davranisi ayni
+src/modules/address-discovery/__tests__/address-discovery-write-scope-r03.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-special-category-k73.http.db-gated.integration.spec.ts
 # F08 R03 PR-9: maskeli muvekkil yazimi reddi (gercek HTTP + PostgreSQL)
 src/modules/client/__tests__/client-masked-write-reject-f08.http.db-gated.integration.spec.ts
 # FINAL-R01 B06-b: birlesik kimlik (identityNo) yazilacak son degerlerden hesaplanir; iki kimlikli kayitta bayat deger kalmaz (gercek HTTP + PostgreSQL)
 src/modules/client/__tests__/client-update-effective-identity-no-final-r01.http.db-gated.integration.spec.ts
+# FINAL-R03 K-EK-20: tur degismis muvekkilde belge, disa aktarma ve birlesik kimlik etkin turun numarasini gosterir (gercek HTTP + PostgreSQL)
+src/modules/client/__tests__/client-type-change-identity-r03.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-bank-account-h13a.http.db-gated.integration.spec.ts
 src/modules/portal/__tests__/portal-email-uniqueness-a.http.db-gated.integration.spec.ts
 src/modules/client-statement/__tests__/client-statement-retry-clr07.http.db-gated.integration.spec.ts
 src/modules/address-discovery/__tests__/client-info-request-actions-clz03.http.db-gated.integration.spec.ts
 src/modules/address-discovery/__tests__/client-info-request-relation-scope-f08.db-gated.integration.spec.ts
 src/modules/address-discovery/__tests__/client-info-request-email-outcome-f08.db-gated.integration.spec.ts
+# FINAL-R03 F08 K4 + EK-1 (23.12.2026): bilgi talebi icerigi okuyucuya gore — gonderim yetkisi olmayana adres maskeli + yanit notu gizli, dosyada gorevli olmayana metin de gizli; yetkili gorevlinin yaniti birebir ayni; erisim (kimin okudugu) degismez (gercek HTTP + PostgreSQL).
+src/modules/address-discovery/__tests__/client-info-request-reader-content-r03.http.db-gated.integration.spec.ts
 # Secimlik kalem bazli borclu sorumlulugu (karar gunlugu 2026-11-15): tahsilat / mahsup / asan odeme / iptal / eszamanlilik / kiraci yalitimi + secim, onay yurutmesi, bayat onizleme, toplu uygulama, bayrak (gercek PostgreSQL).
 src/modules/claim-liability/__tests__/claim-liability-collection.db-gated.integration.spec.ts
 src/modules/claim-liability/__tests__/claim-liability-selection.http.db-gated.integration.spec.ts
 src/modules/claim-liability/__tests__/claim-liability-rollback-compat.db-gated.integration.spec.ts
 src/modules/client-intel-statement/__tests__/client-intel-terminal-race.http.db-gated.integration.spec.ts
+# FINAL-R03 K-EK-09: istihbarat beyani ekleme / geri alma / yanlis cikti / duzeltme dosya gorunum kapsaminda; kapsam disi = var olmayan (404), yazim 0; yetki (403) ve kapali ayar davranisi ayni
+src/modules/client-intel-statement/__tests__/client-intel-statement-write-scope-r03.http.db-gated.integration.spec.ts
 src/modules/poa/__tests__/poa-case-links.http.db-gated.integration.spec.ts
 # F08 R03 PR-7: vekalet atomik yazim + okuma yanitinda ic dosya yolu yok (gercek PostgreSQL)
 src/modules/poa/__tests__/poa-atomic-write-f08.db-gated.integration.spec.ts
+# FINAL-R03 K-EK-17: pasif muvekkile vekalet eklenmez (409, once etkinlestirin); yetki 403 ve kapsam 404 once gelir, eszamanli pasiflestirme satir kilidinde siralanir
+# FINAL-R03 K-28: suresi dolmus vekalet iptal edilebilir; kayit, avukat ve dosya baglari kalir, gecersiz okunur, yetkisiz reddedilir (ayni spec)
+src/modules/poa/__tests__/poa-lifecycle-r03.http.db-gated.integration.spec.ts
 src/modules/client-statement/__tests__/client-statement-native-e2.http.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/client-accounting-native-summary.http.db-gated.integration.spec.ts
 # Onay Kutusu okunur baglam (U-1...U-4, 17.11.2026): kisi adlari + guncel dosya; dosya gorme kapsami, kiraci siniri, liste adlari (gercek HTTP + PostgreSQL).
@@ -582,13 +621,23 @@ src/modules/portal/__tests__/portal-inactive-client-identity.http.db-gated.integ
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-email-send-honesty.http.db-gated.integration.spec.ts
 # F09 R03 PR-9 (tercih 13): buro belge goruntuleme ucu — kiraci + muvekkil nesne kapsami (baska kiraci / kapsam disi / VIEWER reddi), sabit icerik turu + nosniff + attachment, kova disi yol reddi; belge karari ayni islemde denetim kaydi (tek kazanan = tek kayit, geri alma); 4b saklama gerilemesi (HTTP + gercek PostgreSQL).
 src/modules/portal/__tests__/portal-office-document-view.http.db-gated.integration.spec.ts
+# F09 R03 K11 (= K-EK-19): portal buro islemleri tek muvekkil / dosya erisim kurali — kapsam ici okur, yazar, okundu yapar, belge karari verir; kapsam disi dordunde de bulunmayan kayitla ayni 404 ve kayit degismez; dosyasiz muvekkili portal yetkilisi okur, yazma dosya acilana kadar kapali (HTTP + gercek PostgreSQL).
+src/modules/portal/__tests__/portal-office-object-scope-k11.http.db-gated.integration.spec.ts
+# F09 R03 K19: portal cikisi oturumu sunucuda da kapatir (eski belirtec her uc noktada 401, es zamanli cikista tek artis + tek denetim izi, geciken cikis yeni oturumu dusurmez); parola degistirmede hesap basina deneme siniri (10 yanlis > 5 dakika 429; tek hatali deneme kilitlemez, giris acik kalir) — gercek HTTP + JWT + PostgreSQL.
+src/modules/portal/__tests__/portal-session-security-k19.http.db-gated.integration.spec.ts
 # F09 R03 PR-3 (tercih 1 / 2 / 3): cikis yollari — gerekceli iptal, iptal / geri alma sonrasi yeni bildirim, sahiplenilmis gonderimde iptal yok (HTTP + gercek PostgreSQL).
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-exit-paths.http.db-gated.integration.spec.ts
+# F09 R03 K1 / K2: gonderimi gerekceyle kapatma — sonucu belirsiz, kalici reddedilen ya da yarim kalan gonderim kapanir; saglayici cagrilmaz, gonderim izleri ve eski denetim kayitlari degismez, tek yeni denetim kaydi yazilir; yeni bildirim iki yeni onay ve bastan secilen alici ister; saglayicinin kabul ettigi surum kapatilamaz; yetki, eszamanlilik, gec gelen saglayici yaniti ve geri sarma (HTTP + gercek PostgreSQL).
+src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-send-closure-k1.http.db-gated.integration.spec.ts
 # F09 R03 PR-4 (tercih 7 / 8): onay zinciri gorunurlugu — MANAGER onayci talep kimligi tasimadan ofis onayini tamamlar, zincir adimlari denetim kaydi yazar, eski gerekce korunur, 500 karakter siniri, zaman cizelgesi kisi sinifi, icerik talebinde onayci sayimi (HTTP + gercek PostgreSQL).
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-approval-chain-visibility.http.db-gated.integration.spec.ts
+# F09 R03 K10: mali bildirim yazimlari (hazirlama, onay, yayin, yeniden gonderim, iptal, geri alma, supersede) dosya gorunum kapsaminda — kapsam ici onayci islem yapar; kapsam disi kisi var olmayan bildirimle ayni 404 alir, kayit / denetim / gonderim degismez; bagimsiz onayci sayimi kapsami hesaba katar ve esik altinda nedeni doner; bayrak kapaliyken davranis ayni (HTTP + gercek PostgreSQL).
+src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-case-scope-k10.http.db-gated.integration.spec.ts
 # F09 R03 PR-10 (22.12.2026): kapanis kabul senaryosu (paket §8) — tek dosyada hazirla > ofis onayi (MANAGER) > icerik onayi > yayin + e-posta metni > portal karti > kaynak degisimi uyarisi > geri al > yeni bildirim > duzeltme; iptal kolu; pasif muvekkil; belge goruntuleme + karar denetimi; en yeni 50 mesaj + imlec (gercek HTTP + portal JWT + gercek PG16)
 src/modules/portal/__tests__/f09-r03-closure-acceptance.http.db-gated.integration.spec.ts
 # F08 R03 PR-11 (22.12.2026): muvekkil okumalarinda (GET /clients, ?search=, /clients/:id) ic ice vekalet satiri ic dosya yolu (filePath) tasimaz, hasFile doner (gercek HTTP + gercek PG16).
 src/modules/client/__tests__/client-read-poa-no-file-path-f08.http.db-gated.integration.spec.ts
 # F08 R03 PR-11 (22.12.2026): bilgi talebi penceresi varsayilan alici okumasi — okunan adres acik alicisiz gonderimin kullandigi adresle ayni (birincil satir / en eski satir / duz e-posta); gonderemeyen aktor (yetkisiz USER, VIEWER, dosya disi ADMIN, baska buro), pasif muvekkil ve dosyaya bagli olmayan muvekkil icin adres donmez; okuma yan kayit uretmez (HTTP + gercek PostgreSQL).
 src/modules/address-discovery/__tests__/client-info-request-default-recipient-f08.http.db-gated.integration.spec.ts
+# FINAL-R03 F08 K3 (23.12.2026): bilgi talebi yalniz muvekkil kartinda KAYITLI adrese gider — kayitli olmayan adres 400 + neden kodu, talep / e-posta / baglanti / bildirim / not / denetim 0; hatirlatmada saklanan adres artik kayitli degilse 409, sayac degismez (gercek HTTP + PostgreSQL).
+src/modules/address-discovery/__tests__/client-info-request-registered-recipient-r03.http.db-gated.integration.spec.ts

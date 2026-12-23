@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { assertClientObjectScope, clientCaseObjectScope, clientObjectScope } from '../client/client-object-scope';
+import { assertOwnedObjectClientScope } from '../client/client-owned-object-scope';
 import { decideClientWorkspaceCommand, CLIENT_MUTATION_REASON } from '../client/client-mutation-policy';
 import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException, ConflictException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
@@ -149,6 +150,9 @@ export function presentPoaValidation<T extends { poa?: any }>(result: T): T {
   return result?.poa ? { ...result, poa: presentPoaRead(result.poa) } : result;
 }
 
+/** Var olmayan ve kapsam dışındaki vekâletin ortak 404 metni (K-EK-09). */
+const POA_NOT_FOUND = "Vekalet bulunamadı";
+
 export interface PoaValidationResult extends PoaScopeAssessment {
   isValid: boolean;
   poa?: any;
@@ -240,8 +244,8 @@ export class PoaService {
     const poa = await db.clientPowerOfAttorney.findFirst({
       where: { id, tenantId, client: { tenantId } }, select: { id: true, clientId: true, updatedAt: true },
     });
-    if (!poa) throw new NotFoundException('Vekalet bulunamadı');
-    await assertClientObjectScope(db, tenantId, actor.userId, poa.clientId);
+    if (!poa) throw new NotFoundException(POA_NOT_FOUND);
+    await assertOwnedObjectClientScope(POA_NOT_FOUND, db, tenantId, actor.userId, poa.clientId);
     return poa;
   }
 
@@ -358,7 +362,7 @@ export class PoaService {
    */
   private async findOneRowForActor(id: string, tenantId: string, actorUserId: string | undefined) {
     const poa = await this.findOne(id, tenantId);
-    await assertClientObjectScope(this.prisma, tenantId, actorUserId, poa.clientId);
+    await assertOwnedObjectClientScope(POA_NOT_FOUND, this.prisma, tenantId, actorUserId, poa.clientId);
     return poa;
   }
 
@@ -421,7 +425,7 @@ export class PoaService {
     });
 
     if (!poa) {
-      throw new NotFoundException("Vekalet bulunamadı");
+      throw new NotFoundException(POA_NOT_FOUND);
     }
 
     return poa;
@@ -482,13 +486,22 @@ export class PoaService {
 
   /** @remarks Çağrıldığı yerler: PoaService.createUnchecked() (tek işlem gövdesi). */
   private async createInTransaction(tx: Prisma.TransactionClient, dto: CreatePoaDto, tenantId: string) {
-    // Müvekkil kontrolü
+    // Müvekkil kontrolü. K-EK-17: pasif müvekkile vekâlet eklenmez (mükerrer tarama dahil). Satır `FOR SHARE` ile
+    // tutulur (emsal: client-approval.service assertActiveClient): eşzamanlı pasifleştirme ya bu işlemin bitmesini
+    // bekler ya da burada güncel (pasif) değer okunur. Yetki ve nesne kapsamı çağıranda ÖNCE denetlenmiştir.
+    await tx.$queryRaw`SELECT "id" FROM "Client" WHERE "id" = ${dto.clientId} AND "tenantId" = ${tenantId} FOR SHARE`;
     const client = await tx.client.findFirst({
       where: { id: dto.clientId, tenantId },
     });
 
     if (!client) {
       throw new NotFoundException("Müvekkil bulunamadı");
+    }
+    if (!client.isActive) {
+      throw new ConflictException({
+        message: "Pasif müvekkile vekalet eklenemez; önce müvekkili etkinleştirin.",
+        reasonCode: "POA_CLIENT_INACTIVE",
+      });
     }
 
     // Süreli vekalet kontrolü
@@ -580,14 +593,13 @@ export class PoaService {
     const input = projectPoaWritableInput(dto as unknown as Record<string, unknown>, 'UPDATE') as UpdatePoaDto;
     // Tenant-scoped okuma (yan etki YOK): audit entityId icin clientId; yok/cross-tenant → NotFound.
     const existing = await this.findOne(id, tenantId);
+    // K-EK-09: kapsam yetkiden ÖNCE; yetkisiz kişi kapsam dışı vekâletin varlığını 403'ten öğrenemez.
+    await assertOwnedObjectClientScope(POA_NOT_FOUND, this.prisma, tenantId, actor?.userId, existing.clientId);
     const updated = await runAuthorizedClientWorkspaceCommand(
       this.workspaceCommandDeps(),
       actor,
       { tenantId, clientId: existing.clientId, commandType: CLIENT_WORKSPACE_COMMAND.POA_UPDATE },
-      async () => {
-        await assertClientObjectScope(this.prisma, tenantId, actor?.userId, existing.clientId);
-        return this.updateUnchecked(id, input, tenantId, existing, actor?.userId);
-      },
+      () => this.updateUnchecked(id, input, tenantId, existing, actor?.userId),
       () => ({
         poaId: id,
         status: 'updated',
@@ -619,7 +631,7 @@ export class PoaService {
       // "listeyi değiştir" isteği birleşik liste ya da iki ana vekil bırakamaz. Dosya bağı komutları
       // da aynı satır kilidini kullanır.
       await tx.$queryRaw`SELECT "id" FROM "ClientPowerOfAttorney" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
-      await assertClientObjectScope(tx, tenantId, actorUserId, existing.clientId);
+      await assertOwnedObjectClientScope(POA_NOT_FOUND, tx, tenantId, actorUserId, existing.clientId);
       await tx.clientPowerOfAttorney.update({
         where: { id },
         data: poaData,
@@ -668,19 +680,20 @@ export class PoaService {
   /// </remarks>
   async delete(id: string, tenantId: string, actor?: AuditActor) {
     const existing = await this.findOne(id, tenantId); // Yetki kontrolü + old snapshot
+    // K-EK-09: kapsam yetkiden ÖNCE; yetkisiz kişi kapsam dışı vekâletin varlığını 403'ten öğrenemez.
+    await assertOwnedObjectClientScope(POA_NOT_FOUND, this.prisma, tenantId, actor?.userId, existing.clientId);
 
     // P1A: iptal yetkisi — transaction'dan ÖNCE (yetkisiz aktör hiçbir yazma yapmaz).
     await this.assertCanManagePoaLifecycle(actor?.userId, tenantId);
-    await assertClientObjectScope(this.prisma, tenantId, actor?.userId, existing.clientId);
 
     // P1A: revoke + audit AYNI transaction (old snapshot revoke ÖNCESİ alındı).
     return this.prisma.$transaction(async (tx) => {
-      await assertClientObjectScope(tx, tenantId, actor?.userId, existing.clientId);
+      await assertOwnedObjectClientScope(POA_NOT_FOUND, tx, tenantId, actor?.userId, existing.clientId);
       const { count } = await tx.clientPowerOfAttorney.updateMany({
         where: { id, client: { tenantId } },
         data: { status: PoaStatus.REVOKED, isActive: false },
       });
-      if (count === 0) throw new NotFoundException("Vekalet bulunamadı");
+      if (count === 0) throw new NotFoundException(POA_NOT_FOUND);
 
       await this.audit.logInTransaction(tx, {
         tenantId,
@@ -706,7 +719,7 @@ export class PoaService {
    */
   async addLawyers(poaId: string, lawyerIds: string[], tenantId: string, actor: ClientWorkspaceCommandActor) {
     const poa = await this.findOne(poaId, tenantId); // tenant-scoped okuma; audit icin clientId
-    await assertClientObjectScope(this.prisma, tenantId, actor?.userId, poa.clientId);
+    await assertOwnedObjectClientScope(POA_NOT_FOUND, this.prisma, tenantId, actor?.userId, poa.clientId);
     return runAuthorizedClientWorkspaceCommand(
       this.workspaceCommandDeps(),
       actor,
@@ -819,7 +832,7 @@ export class PoaService {
    */
   async removeLawyer(poaId: string, lawyerId: string, tenantId: string, actor: ClientWorkspaceCommandActor) {
     const poa = await this.findOne(poaId, tenantId); // Yetki kontrolü (tenant) + audit icin clientId
-    await assertClientObjectScope(this.prisma, tenantId, actor?.userId, poa.clientId);
+    await assertOwnedObjectClientScope(POA_NOT_FOUND, this.prisma, tenantId, actor?.userId, poa.clientId);
     return runAuthorizedClientWorkspaceCommand(
       this.workspaceCommandDeps(),
       actor,
@@ -1049,7 +1062,7 @@ export class PoaService {
     // veya yok → NotFound (mevcut davranış). Yetki kararı hemen ardından, yazımdan ÖNCE gelir.
     const poa = await this.findOne(poaId, tenantId);
 
-    await assertClientObjectScope(this.prisma, tenantId, actor?.userId, poa.clientId);
+    await assertOwnedObjectClientScope(POA_NOT_FOUND, this.prisma, tenantId, actor?.userId, poa.clientId);
     return runAuthorizedClientWorkspaceCommand(
       {
         isApproverEligible: (userId, actorTenantId) =>
@@ -1207,7 +1220,7 @@ export class PoaService {
    */
   async deleteFile(poaId: string, tenantId: string, actor: ClientWorkspaceCommandActor) {
     const poa = await this.findOne(poaId, tenantId);
-    await assertClientObjectScope(this.prisma, tenantId, actor?.userId, poa.clientId);
+    await assertOwnedObjectClientScope(POA_NOT_FOUND, this.prisma, tenantId, actor?.userId, poa.clientId);
     return runAuthorizedClientWorkspaceCommand(
       this.workspaceCommandDeps(),
       actor,

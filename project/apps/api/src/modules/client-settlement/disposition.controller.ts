@@ -57,6 +57,7 @@ export class DispositionController {
    * Aktivasyon kapısı (varsayılan KAPALI) ve yetki kontrolü servis içindedir.
    */
   @Post(':id/financial-disclosure')
+  @CaseViewScopedByObject('collectionDisposition', 'id') // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı = yok, aynı 404)
   async createFinancialDisclosure(@Request() req: AuthRequest, @Param('id') id: string) {
     const data = await this.disclosureCommand.createFromDisposition(req.user.tenantId, id, {
       userId: req.user.id,
@@ -96,6 +97,7 @@ export class DispositionController {
 
   /** S8-B FAZ-0 — Dağıtım önerisi: line'lar yazılır (finansal etki YOK) + P4 onay talebi açılır. actor = requester. */
   @Post(':id/recommend')
+  @CaseViewScopedByObject('collectionDisposition', 'id') // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı = yok, aynı 404)
   async recommend(@Request() req: AuthRequest, @Param('id') id: string, @Body() body: PostDispositionDto) {
     const data = await this.posting.recommend(req.user.tenantId, id, body, { userId: req.user.id });
     return { data };
@@ -103,6 +105,7 @@ export class DispositionController {
 
   /** S8-B FAZ-0 — Dağıtım onayı: yalnız PARTNER/yetkilendirilmiş avukat + P4 4-göz (requester onaylayamaz). actor = approver. */
   @Post(':id/approve')
+  @CaseViewScopedByObject('collectionDisposition', 'id') // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı = yok, aynı 404)
   async approve(@Request() req: AuthRequest, @Param('id') id: string, @Body() body: ApproveDispositionDto) {
     const data = await this.posting.approve(req.user.tenantId, id, { userId: req.user.id }, body?.note);
     return { data };
@@ -114,6 +117,7 @@ export class DispositionController {
    * güvenlik buna bağlı DEĞİL. Asıl gate servis içindeki capability + statü + P4 approval-record kontrolleridir.
    */
   @Post(':id/post')
+  @CaseViewScopedByObject('collectionDisposition', 'id') // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı = yok, aynı 404)
   @CpeRequired(ActionCode.POST_COLLECTION_DISPOSITION)
   async post(@Request() req: AuthRequest, @Param('id') id: string) {
     const data = await this.posting.post(req.user.tenantId, id, { userId: req.user.id });

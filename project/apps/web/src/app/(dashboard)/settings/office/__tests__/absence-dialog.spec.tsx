@@ -25,9 +25,9 @@ beforeEach(() => vi.resetAllMocks());
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("İzin verisinin kapsamı", () => {
-  it("genel listeye yalnız gün, kart türü ve kart kimliği verir", async () => {
+  it("genel listeye kişi başına yalnız kart türü ve kart kimliği verir", async () => {
     get.mockResolvedValue({ data: { asOf: "2026-12-20", people: [{ ...person, ...period }] } });
-    expect(await readOnLeave()).toEqual({ asOf: "2026-12-20", people: [{ cardType: "STAFF", cardId: "s1" }] });
+    expect(await readOnLeave()).toEqual({ asOf: "2026-12-20", departureHistory: [], people: [{ cardType: "STAFF", cardId: "s1" }] });
     expect(get).toHaveBeenCalledExactlyOnceWith("/office-lifecycle/people/on-leave");
   });
 

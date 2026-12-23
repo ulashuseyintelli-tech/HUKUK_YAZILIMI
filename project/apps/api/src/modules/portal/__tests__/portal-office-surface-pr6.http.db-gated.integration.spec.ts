@@ -44,7 +44,8 @@ const SECRET = {
   filePath: 'SENTETIK-DEPO-YOLU-PR6', reviewNote: 'SENTETIK-INCELEME-NOTU-PR6',
 };
 const MESSAGE_KEYS = ['content', 'createdAt', 'id', 'isRead', 'senderName', 'senderType'];
-const DOCUMENT_KEYS = ['case', 'client', 'createdAt', 'description', 'fileName', 'fileSize', 'id', 'mimeType', 'status', 'title', 'type'];
+// F09 R03 K11: `clientHasCase` eklendi (dosyasız müvekkilin belgesi karara bağlanamaz; ekran nedeni söyler).
+const DOCUMENT_KEYS = ['case', 'client', 'clientHasCase', 'createdAt', 'description', 'fileName', 'fileSize', 'id', 'mimeType', 'status', 'title', 'type'];
 const INVALID_CONTENT: Array<[string, Record<string, unknown>]> = [
   ['alan yok', {}],
   ['null', { content: null }],
@@ -70,6 +71,7 @@ dbDescribe('F09 R03 PR-6 — portal büro yüzeyi (HTTP + PostgreSQL)', () => {
   let otherCaseId: string;
   let foreignCaseId: string;
   let staffId: string;
+  let foreignStaffId: string;
   let portalAccountId: string;
   let fileNumber: string;
   const service = (db: PrismaService = a) => new PortalService(db, {} as any, new AuditService(db), {} as any, {} as any, {} as any);
@@ -82,7 +84,7 @@ dbDescribe('F09 R03 PR-6 — portal büro yüzeyi (HTTP + PostgreSQL)', () => {
       if (principal === 'portal') req.portalUser = { id: portalAccountId, clientId, tenantId };
       else if (principal === 'staff' || principal === 'viewer' || principal === 'foreign-staff') req.user = {
         tenantId: principal === 'foreign-staff' ? foreignTenantId : tenantId,
-        id: staffId, role: principal === 'viewer' ? 'VIEWER' : 'ADMIN', name: 'Sentetik Personel',
+        id: principal === 'foreign-staff' ? foreignStaffId : staffId, role: principal === 'viewer' ? 'VIEWER' : 'ADMIN', name: 'Sentetik Personel',
       };
       else throw new UnauthorizedException(); return true;
     } };
@@ -118,6 +120,10 @@ dbDescribe('F09 R03 PR-6 — portal büro yüzeyi (HTTP + PostgreSQL)', () => {
     otherCaseId = (await a.case.create({ data: { tenantId, clientId: otherClientId, type: 'GENERAL_EXECUTION', fileNumber: `PR6-BASKA-${randomUUID()}` } })).id;
     foreignCaseId = (await a.case.create({ data: { tenantId: foreignTenantId, clientId: foreignClientId, type: 'GENERAL_EXECUTION', fileNumber: `PR6-YABANCI-${randomUUID()}` } })).id;
     staffId = (await a.user.create({ data: { tenantId, role: 'ADMIN', email: `${randomUUID()}@example.test`, name: 'Sentetik', surname: 'Personel' } })).id;
+    // F09 R03 K11: büro işlemleri müvekkilin dosyasında görev ister; personel dosyanın avukatıdır, başka büro kullanıcısı gerçektir.
+    const lawyer = await a.lawyer.create({ data: { tenantId, userId: staffId, name: 'Sentetik', surname: 'Avukat' } });
+    await a.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
+    foreignStaffId = (await a.user.create({ data: { tenantId: foreignTenantId, role: 'ADMIN', email: `${randomUUID()}@example.test`, name: 'Yabancı', surname: 'Personel' } })).id;
   });
 
   afterEach(async () => {
@@ -128,8 +134,10 @@ dbDescribe('F09 R03 PR-6 — portal büro yüzeyi (HTTP + PostgreSQL)', () => {
     await a.portalDocument.deleteMany({ where: { tenantId: { in: tenants } } });
     await a.auditLog.deleteMany({ where: { tenantId: { in: tenants } } });
     await a.clientPortalUser.deleteMany({ where: { clientId: { in: clients } } });
+    await a.caseLawyer.deleteMany({ where: { caseId: { in: [caseId, otherCaseId, foreignCaseId] } } });
     await a.caseClient.deleteMany({ where: { caseId: { in: [caseId, otherCaseId, foreignCaseId] } } });
     await a.case.deleteMany({ where: { tenantId: { in: tenants } } });
+    await a.lawyer.deleteMany({ where: { tenantId: { in: tenants } } });
     await a.user.deleteMany({ where: { tenantId: { in: tenants } } });
     await a.client.deleteMany({ where: { tenantId: { in: tenants } } });
     await a.tenant.deleteMany({ where: { id: { in: tenants } } });
@@ -179,25 +187,23 @@ dbDescribe('F09 R03 PR-6 — portal büro yüzeyi (HTTP + PostgreSQL)', () => {
       } as any });
       const withCase = await row({ caseId, title: 'Dosyalı' });
       const withoutCase = await row({ title: 'Dosyasız' });
-      const unrelatedCase = await row({ caseId: otherCaseId, title: 'İlişkisiz dosya' });
-      const foreignCase = await row({ caseId: foreignCaseId, title: 'Yabancı dosya' });
-      const brokenClient = await row({ clientId: foreignClientId, title: 'Yabancı müvekkil' });
+      await row({ caseId: otherCaseId, title: 'İlişkisiz dosya' });
+      await row({ caseId: foreignCaseId, title: 'Yabancı dosya' });
+      await row({ clientId: foreignClientId, title: 'Yabancı müvekkil' });
       await row({ status: 'APPROVED', title: 'İncelenmiş' });
       await a.portalDocument.create({ data: { tenantId: foreignTenantId, clientId: foreignClientId, type: 'DIGER', title: 'Başka büro', fileName: 'x.pdf', filePath: SECRET.filePath, fileSize: 1, mimeType: 'application/pdf' } });
 
       const response = await staffGet('/portal/admin/documents/pending').expect(200);
       const byId = new Map<string, any>(response.body.map((doc: any) => [doc.id, doc]));
-      expect([...byId.keys()].sort()).toEqual([withCase.id, withoutCase.id, unrelatedCase.id, foreignCase.id, brokenClient.id].sort());
+      // F09 R03 K11: müvekkile bağlı olmayan dosyanın ve başka büronun müvekkiline işaretli satırlar kapsam dışıdır; önceki
+      // sürümde numarasız / adsız listeleniyorlardı, artık hiç listelenmezler.
+      expect([...byId.keys()].sort()).toEqual([withCase.id, withoutCase.id].sort());
       for (const doc of response.body) expect(Object.keys(doc).sort()).toEqual(DOCUMENT_KEYS);
       expect(byId.get(withCase.id)).toMatchObject({
         title: 'Dosyalı', fileName: 'sentetik.pdf', fileSize: 12, mimeType: 'application/pdf', status: 'PENDING', type: 'DIGER',
-        client: { id: clientId, displayName: 'Sentetik Müvekkil' }, case: { id: caseId, fileNumber },
+        client: { id: clientId, displayName: 'Sentetik Müvekkil' }, case: { id: caseId, fileNumber }, clientHasCase: true,
       });
       expect(byId.get(withoutCase.id).case).toBeNull();
-      // Belgenin müvekkiline bağlı olmayan / başka kiracıya ait dosyanın numarası gösterilmez; ad uydurulmaz.
-      expect(byId.get(unrelatedCase.id).case).toBeNull();
-      expect(byId.get(foreignCase.id).case).toBeNull();
-      expect(byId.get(brokenClient.id).client).toBeNull();
       const text = JSON.stringify(response.body);
       for (const value of [SECRET.filePath, SECRET.reviewNote, SECRET.tckn, SECRET.address, SECRET.notes, tenantId, 'Yabancı Sentetik', 'PR6-BASKA-', 'PR6-YABANCI-']) expect(text).not.toContain(value);
       for (const key of ['filePath', 'reviewNote', 'reviewedBy', 'reviewedAt', 'tenantId', 'updatedAt']) expect(text).not.toContain(`"${key}"`);

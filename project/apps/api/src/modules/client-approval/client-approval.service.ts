@@ -1,4 +1,5 @@
 import { assertClientObjectScope, clientObjectScope } from '../client/client-object-scope';
+import { assertOwnedObjectClientScope } from '../client/client-owned-object-scope';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import {
@@ -22,6 +23,9 @@ const TERMINAL: ClientApprovalStatus[] = [
   ClientApprovalStatus.CANCELLED,
 ];
 
+/** Var olmayan ve kapsam dışındaki onay talebinin ortak 404 metni (K-EK-09). */
+const APPROVAL_NOT_FOUND = 'Onay talebi bulunamadı';
+
 /**
  * Müvekkil Onay Defteri servisi (PR-2).
  *
@@ -29,7 +33,7 @@ const TERMINAL: ClientApprovalStatus[] = [
  * Bu servis CPE'yi çağırmaz, CPE kararını veya ExpenseRequest state'ini DEĞİŞTİRMEZ.
  *
  * İLKELER:
- * - subjectId POLİMORFİK (FK yok). EXPENSE_REQUEST tipinde SOFT-validate edilir.
+ * - subjectId POLİMORFİK (FK yok). EXPENSE_REQUEST tipinde talep aynı dosya + müvekkilde aranır; etiket daima talepten üretilir.
  * - Terminal kararlar (APPROVED/REJECTED/EXPIRED/CANCELLED) değişmez; düzeltme = yeni request.
  * - Her geçiş tek transaction'da: request update + ClientApprovalEvent (append-only) create.
  * - Multitenant: tüm okuma/yazma tenantId ile filtrelenir; FK hedefleri aynı tenant doğrulanır.
@@ -70,16 +74,16 @@ export class ClientApprovalService {
       // (eski "gevşek bağ" kalktı); etiketteki para birimi talebin kendi para birimidir.
       // Boş / yalnız boşluk konu kimliği "konu yok" sayılır ve NULL saklanır (boş dize ile doğrulama atlanamaz).
       const subjectId = typeof dto.subjectId === 'string' && dto.subjectId.trim() ? dto.subjectId.trim() : null;
-      let subjectLabel = dto.subjectLabel ?? null;
-      if (dto.subjectType === ClientApprovalSubjectType.EXPENSE_REQUEST && subjectId) {
+      // F08 EK-3: konu masraf talebiyse çağıranın etiketi YOK SAYILIR (talep kimliği verilmediyse etiket boş kalır).
+      const isExpense = dto.subjectType === ClientApprovalSubjectType.EXPENSE_REQUEST;
+      let subjectLabel = isExpense ? null : (dto.subjectLabel ?? null);
+      if (isExpense && subjectId) {
         const er = await tx.expenseRequest.findFirst({
           where: { id: subjectId, tenantId, caseId, clientId: dto.clientId },
           select: { id: true, totalAmount: true, currency: true },
         });
         if (!er) throw new NotFoundException('Masraf talebi bulunamadı');
-        if (!subjectLabel) {
-          subjectLabel = `Masraf talebi #${er.id.slice(0, 8)} (${er.totalAmount} ${er.currency})`;
-        }
+        subjectLabel = `Masraf talebi #${er.id.slice(0, 8)} (${er.totalAmount} ${er.currency})`;
       }
 
       const request = await tx.clientApprovalRequest.create({
@@ -218,8 +222,8 @@ export class ClientApprovalService {
       where: { id, tenantId },
       include: { events: { orderBy: { createdAt: 'asc' } } },
     });
-    if (!record) throw new NotFoundException('Onay talebi bulunamadı');
-    await assertClientObjectScope(this.prisma, tenantId, actorUserId, record.clientId, record.caseId);
+    if (!record) throw new NotFoundException(APPROVAL_NOT_FOUND);
+    await assertOwnedObjectClientScope(APPROVAL_NOT_FOUND, this.prisma, tenantId, actorUserId, record.clientId, record.caseId);
     return record;
   }
 
@@ -297,8 +301,8 @@ export class ClientApprovalService {
       where: { id, tenantId },
       select: { id: true, status: true, clientId: true, caseId: true },
     });
-    if (!existing) throw new NotFoundException('Onay talebi bulunamadı');
-    await assertClientObjectScope(this.prisma, tenantId, userId, existing.clientId, existing.caseId);
+    if (!existing) throw new NotFoundException(APPROVAL_NOT_FOUND);
+    await assertOwnedObjectClientScope(APPROVAL_NOT_FOUND, this.prisma, tenantId, userId, existing.clientId, existing.caseId);
 
     if (TERMINAL.includes(existing.status)) {
       throw new BadRequestException(
@@ -313,8 +317,8 @@ export class ClientApprovalService {
 
     return this.prisma.$transaction(async (tx) => {
       const current = await tx.clientApprovalRequest.findFirst({ where: { id, tenantId }, select: { clientId: true, caseId: true } });
-      if (!current) throw new NotFoundException('Onay talebi bulunamadı');
-      await assertClientObjectScope(tx, tenantId, userId, current.clientId, current.caseId);
+      if (!current) throw new NotFoundException(APPROVAL_NOT_FOUND);
+      await assertOwnedObjectClientScope(APPROVAL_NOT_FOUND, tx, tenantId, userId, current.clientId, current.caseId);
       // Durum yazımından ve olaydan ÖNCE, aynı işlemde: ret halinde olay 0, e-posta 0.
       if (opts.requireActiveClient) await this.assertActiveClient(tx, tenantId, current.clientId);
       const updated = await tx.clientApprovalRequest.update({

@@ -164,8 +164,8 @@ describe("F08 R03 PR-5 — aktarım ekranı yeteneği ve gönderim durumunu okur
     expect(await screen.findAllByRole("button", { name: /^Aktar$/ })).toHaveLength(1);
   });
 
-  async function promoteAddress(result: Record<string, unknown>) {
-    getIntakeSubmission.mockResolvedValue(sub([approvedAddress()]));
+  async function promoteAddress(result: Record<string, unknown>, after = sub([approvedAddress()])) {
+    getIntakeSubmission.mockResolvedValue(after).mockResolvedValueOnce(sub([approvedAddress()]));
     promoteAddressField.mockResolvedValue(result);
     render(<IntakePromotePage params={{ id: "s1" }} />);
     fireEvent.click(await screen.findByRole("button", { name: /Adres olarak aktar/ }));
@@ -176,17 +176,20 @@ describe("F08 R03 PR-5 — aktarım ekranı yeteneği ve gönderim durumunu okur
     await waitFor(() => expect(promoteAddressField).toHaveBeenCalledTimes(1));
   }
 
-  it("mükerrer adres: sonuç açık metinle gösterilir; alan 'aktarıldı' sayılmaz", async () => {
-    await promoteAddress({ result: "DUPLICATE_ADDRESS", debtorAddressId: "da-1", submissionStatus: "IN_REVIEW" });
+  it("F08 K7 mükerrer adres: sonuç açık metinle gösterilir; alan mevcut adrese bağlanıp kapanır", async () => {
+    await promoteAddress(
+      { result: "DUPLICATE_ADDRESS", debtorAddressId: "da-1", submissionStatus: "COMPLETED" },
+      { ...sub([field({ id: "fa", category: "ADDRESS", value: "Sentetik Sokak 1", promotedRefType: "DebtorAddress", promotedRefId: "da-1" })]), status: "COMPLETED" },
+    );
     const notice = await screen.findByTestId("duplicate-address-notice");
     expect(notice.textContent).toContain("zaten kayıtlı");
     // Bildirim hangi borçlu ve hangi beyan için verildiğini SABİT olarak söyler.
     expect(notice.textContent).toContain('"Borçlu A" borçlusunda');
     expect(notice.textContent).toContain('Beyan: "Sentetik Sokak 1"');
-    expect(notice.textContent).toContain("Yeni adres kaydı oluşturulmadı");
-    expect(notice.textContent).toContain("aktarılmış sayılmadı");
-    expect(screen.queryByText(/Aktarıldı/)).toBeNull();
-    expect(screen.getByRole("button", { name: /Adres olarak aktar/ })).toBeTruthy();
+    expect(notice.textContent).toContain("Yeni adres kaydı oluşturulmadı; alan mevcut adrese bağlandı ve aktarımı tamamlandı.");
+    expect(screen.getByText(/^Aktarıldı/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Adres olarak aktar/ })).toBeNull();
+    expect(screen.getByTestId("promotion-lock-notice").textContent).toMatch(/tamamlanmıştır/);
   });
 
   it("OLUMLU: gerçek aktarımda mükerrer adres bildirimi çıkmaz", async () => {

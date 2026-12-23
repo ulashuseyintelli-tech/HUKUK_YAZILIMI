@@ -1,4 +1,5 @@
 import { assertClientObjectScope, clientObjectScope } from './client-object-scope';
+import { assertOwnedObjectClientScope } from './client-owned-object-scope';
 import {
   ConflictException,
   ForbiddenException,
@@ -278,8 +279,9 @@ export class ClientDataSubjectRequestService {
 
   private async requireRequest(tenantId: string, requestId: string, actorUserId: string | null | undefined, db: any = this.prisma) {
     const existing = await this.delegate(db).findFirst({ where: { id: requestId, tenantId } });
-    if (!existing) throw new NotFoundException('Başvuru bulunamadı');
-    await assertClientObjectScope(db, tenantId, actorUserId, existing.clientId);
+    const notFound = 'Başvuru bulunamadı';
+    if (!existing) throw new NotFoundException(notFound);
+    await assertOwnedObjectClientScope(notFound, db, tenantId, actorUserId, existing.clientId);
     return existing;
   }
 

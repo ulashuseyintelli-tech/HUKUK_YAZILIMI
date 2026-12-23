@@ -64,7 +64,10 @@ export interface ClientCaseBreakdownItem {
   allocationHeld: string;
   /** K3-L — pendingDistribution − allocationHeld: mahsubu tamamlanmış, dağıtım bekleyen tutar. */
   pendingDistributionExcludingHeld: string;
+  /** Hesap yoksa '0' kalır (geriye uyumluluk); bu değer yalnız `advanceAccountExists` true iken bir bakiyedir. */
   advanceBalance: string;
+  /** B02-EK-4 — dosyanın bu para biriminde avans hesabı (CaseBalance) var mı. false → "hesap yok"; bakiye sıfır DEĞİL. */
+  advanceAccountExists: boolean;
   /** pendingDistribution < 0 → veri tutarsızlığı (sessiz sıfırlama YOK; kontrol gerekli). */
   needsReview: boolean;
   /**
@@ -101,6 +104,7 @@ export interface ClientAccountingSummary {
     allocationHeld: string; // Σ mahsubu BEKLETİLEN tahsilat (dağıtıma kapalı; pendingDistribution içinde)
     pendingDistributionExcludingHeld: string; // pendingDistribution − allocationHeld
     advanceBalance: string; // Σ CaseBalance.balance
+    advanceAccountExists: boolean; // B02-EK-4 — en az bir dosyada bu para biriminde avans hesabı var mı
   };
   /** Herhangi bir dosyada pendingDistribution negatif → kontrol gerekli. */
   needsReview: boolean;
@@ -449,11 +453,12 @@ export class ClientSettlementReadService {
     }
 
     // B grubu — DISTINCT caseId scope (dosya geneli; müvekkile atfedilmez)
-    const bByCase = new Map<string, { debtorCollection: Prisma.Decimal; pendingDist: Prisma.Decimal; allocationHeld: Prisma.Decimal; advance: Prisma.Decimal; needsReview: boolean }>();
+    const bByCase = new Map<string, { debtorCollection: Prisma.Decimal; pendingDist: Prisma.Decimal; allocationHeld: Prisma.Decimal; advance: Prisma.Decimal; advanceAccountExists: boolean; needsReview: boolean }>();
     let totalDebtorCollection = ZERO;
     let totalPendingDist = ZERO;
     let totalAllocationHeld = ZERO;
     let totalAdvance = ZERO;
+    let anyAdvanceAccount = false;
     let anyNeedsReview = false;
     for (const caseId of distinctCaseIds) {
       const collAgg = await db.collection.aggregate({
@@ -480,8 +485,11 @@ export class ClientSettlementReadService {
       if (needsReview) anyNeedsReview = true;
       // G1: avans bakiyesi yalnız istenen para biriminin bakiyesidir (başka para birimi bu toplama eklenmez; kapsam dışı olarak bildirilir).
       const bal = await db.caseBalance.findFirst({ where: { tenantId, caseId, currency }, select: { balance: true } });
+      // B02-EK-4: hesap yokluğu sıfır bakiye değildir; toplama katkısı yoktur ve ayrı alanda bildirilir.
+      const advanceAccountExists = bal != null;
+      if (advanceAccountExists) anyAdvanceAccount = true;
       const advance = bal?.balance ?? ZERO;
-      bByCase.set(caseId, { debtorCollection, pendingDist, allocationHeld, advance, needsReview });
+      bByCase.set(caseId, { debtorCollection, pendingDist, allocationHeld, advance, advanceAccountExists, needsReview });
       totalDebtorCollection = totalDebtorCollection.plus(debtorCollection);
       totalPendingDist = totalPendingDist.plus(pendingDist);
       totalAllocationHeld = totalAllocationHeld.plus(allocationHeld);
@@ -557,7 +565,7 @@ export class ClientSettlementReadService {
     }
     const caseBreakdown: ClientCaseBreakdownItem[] = distinctCaseIds.map((caseId) => {
       const a = aByCase.get(caseId) ?? { payableNet: ZERO, paid: ZERO };
-      const b = bByCase.get(caseId) ?? { debtorCollection: ZERO, pendingDist: ZERO, allocationHeld: ZERO, advance: ZERO, needsReview: false };
+      const b = bByCase.get(caseId) ?? { debtorCollection: ZERO, pendingDist: ZERO, allocationHeld: ZERO, advance: ZERO, advanceAccountExists: false, needsReview: false };
       const e = expByCase.get(caseId) ?? { requested: ZERO, paid: ZERO, unpaid: ZERO };
       const m = caseMeta.get(caseId) ?? { caseNumber: '', executionFileNumber: null, role: '' };
       return {
@@ -577,6 +585,7 @@ export class ClientSettlementReadService {
         allocationHeld: b.allocationHeld.toString(),
         pendingDistributionExcludingHeld: b.pendingDist.minus(b.allocationHeld).toString(),
         advanceBalance: b.advance.toString(),
+        advanceAccountExists: b.advanceAccountExists,
         needsReview: b.needsReview,
         paraBirimiKapsami: currencyScope.dosyalar.get(caseId) as ClientAccountingCaseCurrencyScopeInfo,
       };
@@ -600,6 +609,7 @@ export class ClientSettlementReadService {
         allocationHeld: totalAllocationHeld.toString(),
         pendingDistributionExcludingHeld: totalPendingDist.minus(totalAllocationHeld).toString(),
         advanceBalance: totalAdvance.toString(),
+        advanceAccountExists: anyAdvanceAccount,
       },
       needsReview: anyNeedsReview,
       caseBreakdown,

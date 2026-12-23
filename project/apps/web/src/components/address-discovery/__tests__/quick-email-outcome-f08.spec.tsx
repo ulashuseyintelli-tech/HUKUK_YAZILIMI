@@ -103,10 +103,14 @@ describe('Hızlı e-posta — gönderim sonucu', () => {
     await waitFor(() => expect(screen.queryByTestId('quick-email-message')).toBeNull());
   });
 
-  it('kayıtlı alıcı yok: hiçbir şey gönderilmediği söylenir ve alıcının yazılacağı pencere açılır', async () => {
+  // F08 K3: yalnız kayıtlı adrese gönderilir. Kayıtlı adres yokken pencereye adres yazmak sonuç vermez; pencere açılmaz.
+  it('kayıtlı alıcı yok: hiçbir şey gönderilmediği ve önce karta adres ekleneceği söylenir; pencere AÇILMAZ', async () => {
     const message = await quickSend({ reasonCode: 'CLIENT_INFO_REQUEST_NO_RECIPIENT' });
-    expect(message.textContent).toContain('kayıtlı e-posta adresi bulunamadı; hiçbir e-posta gönderilmedi');
-    expect(screen.getByTestId('resend-form')).toBeTruthy();
+    expect(message.textContent).toBe(
+      'Müvekkil kartında kayıtlı e-posta adresi yok; hiçbir e-posta gönderilmedi. Önce müvekkil kartına e-posta adresi ekleyin.',
+    );
+    expect(screen.queryByTestId('resend-form')).toBeNull();
+    expect((screen.getByTestId('quick-email-button') as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('sağlayıcı yapılandırılmamış: "adresi düzeltin" denmez ve pencere açılmaz', async () => {

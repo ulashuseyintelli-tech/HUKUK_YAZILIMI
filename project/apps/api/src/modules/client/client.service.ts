@@ -1,7 +1,7 @@
 import { lockProducerTask, reopenOperationalTask } from '../task/operational-task-reopen';
 import * as f03 from '../../common/f03-boundary';
 import { assertClientObjectScope, clientObjectScope, isClientObjectInScope } from './client-object-scope';
-import { Injectable, Inject, BadRequestException, ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException, Logger } from '@nestjs/common';
+import { Injectable, Inject, BadRequestException, ConflictException, ForbiddenException, NotFoundException, Optional, ServiceUnavailableException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
@@ -31,7 +31,9 @@ import {
 // C3-B01 (§13/5 K5.5): rıza-kapılı tercih bayrakları için fail-closed kapı (DI'sız tüketim).
 import { assertClientConsentGateForWrite } from './client-consent.service';
 import { presentInternalClient } from './client-internal-read.presenter';
+import { effectiveClientIdentityNo } from './client-effective-identity';
 import { withClientCaseCounts } from './client-case-membership';
+import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { clientUpdateBusinessPayload, requireClientUpdateVersion, clientVersionConflict } from './client-update-version';
 import { assertNoMaskedClientWrite } from './client-masked-write-guard';
 import { disableClientPortalAccessInTx } from './client-portal-access-state';
@@ -345,6 +347,8 @@ export class ClientService {
     private poaExpiryDelivery?: PoaExpiryDeliveryService,
     private notificationDispatcher?: NotificationDispatcherService,
     @Inject(ClientNotificationHistoryAccessService) private readonly notificationHistory?: ClientNotificationHistoryAccessService,
+    // Test modül bağlamları sağlamayabilir; bayrak açıkken eksikse requireCaseViewScope 403 verir (fail-closed).
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   private async getPoaReminderDeliveryState(
@@ -566,7 +570,7 @@ export class ClientService {
   }
 
   // Tüm müvekkilleri listele
-  async findAll(tenantId: string, type?: string, readScope?: Prisma.ClientWhereInput) {
+  async findAll(tenantId: string, type?: string, readScope?: Prisma.ClientWhereInput, actorUserId?: string) {
     const clients = await this.prisma.client.findMany({
       where: { 
         tenantId, 
@@ -585,7 +589,17 @@ export class ClientService {
     this.logger.debug(`CLIENT_LIST count=${clients.length} tenantId=${tenantId}`);
     // F06 R03 PR-6 (CL-R06): `_count.cases` artık üyelik kuralıyla (Case.clientId YA DA alacaklı / ortak alacaklı
     // CaseClient; ayrık dosya) hesaplanır — eski ilişki sayımı yalnız Case.clientId'yi sayıyordu. Yanıt biçimi aynı.
-    return withClientCaseCounts(this.prisma, tenantId, clients);
+    return withClientCaseCounts(this.prisma, tenantId, clients, await this.caseCountScope(tenantId, actorUserId));
+  }
+
+  /**
+   * D05-5 — müvekkil listesindeki dosya sayısının görünüm kapsamı: müvekkil ekranı (ClientCasesReadService) ve dosya listesi
+   * (CaseService.findAll) ile AYNI kaynak. Yeni kapsam kuralı tanımlamaz; `null` → bayrak kapalı ya da büro geneli izin.
+   *
+   * @remarks Çağrıldığı yerler: findAll() ve search() → readInternalClients() → GET /clients
+   */
+  private async caseCountScope(tenantId: string, actorUserId: string | undefined): Promise<Prisma.CaseWhereInput | null> {
+    return (await requireCaseViewScope(this.caseViewScope)?.scopeWhere(tenantId, actorUserId)) ?? null;
   }
 
   // Tek müvekkil getir
@@ -640,8 +654,8 @@ export class ClientService {
   async readInternalClients(tenantId: string, actorUserId: string, type?: string, search?: string) {
     const scope = await this.internalClientReadScope(tenantId, actorUserId);
     const clients = search
-      ? await this.search(tenantId, search, scope)
-      : await this.findAll(tenantId, type, scope);
+      ? await this.search(tenantId, search, scope, actorUserId)
+      : await this.findAll(tenantId, type, scope, actorUserId);
     return clients.map(client => presentInternalClient(client, 'LIST'));
   }
 
@@ -1635,7 +1649,8 @@ export class ClientService {
         tckn: data.tckn,
         companyName: data.companyName,
         vkn: data.vkn,
-        identityNo: data.tckn || data.vkn || data.identityNo,
+        // K-EK-20: birleşik kimlik kaydın türüne göre kurulur (şirket / kamu → VKN, şahıs → TCKN).
+        identityNo: effectiveClientIdentityNo({ ...data, type: data.type || 'PERSON' }) ?? undefined,
         taxOffice: data.taxOffice,
         email: primaryEmail,
         phone: primaryPhone,
@@ -1827,25 +1842,24 @@ export class ClientService {
     }
 
     // FINAL-R01 B06-b: birleşik kimlik (`identityNo`) GELEN değil YAZILACAK SON değerlerden hesaplanır.
-    // Şahıs kaydında kural AYNI kalır (tckn → vkn → serbest değer); istek tckn ya da vkn taşımıyorsa davranış aynen
-    // korunur. İki kimlikli kayıtta yalnız biri boşaltılınca / değişince eski ifade (`data.tckn ||
+    // Şahıs kaydında kural AYNI kalır (tckn → vkn → serbest değer); istek tckn, vkn ya da tür değişimi taşımıyorsa
+    // davranış aynen korunur. İki kimlikli kayıtta yalnız biri boşaltılınca / değişince eski ifade (`data.tckn ||
     // data.vkn || data.identityNo`) mevcut öteki kimliği görmüyor ve alan bayat kalıyordu.
     // Son iki kimlik de boşsa: gönderilen serbest değer yazılır; gönderilmemişse mevcut değer yalnız
     // eski tckn / vkn'den türemişse boşaltılır, serbest (pasaport benzeri) değer DOKUNULMADAN kalır.
-    // İnceleme sonrası (P-01): kimlik alanı gönderildiğinde öncelik ETKİN TÜRE göre kurulur (etkin tür =
-    // istekteki tür, yoksa kayıttaki tür). Şirket / kamu: son VKN → son TCKN → kuyruk; şahıs: son TCKN →
-    // son VKN → kuyruk. Türden bağımsız TCKN önceliği şahıs → şirket tür değişiminde (ekran yalnız VKN
-    // gönderir, eski TCKN kolonu yerinde kalır) birleşik kimliği eski TCKN'de bırakıyordu; taban ifadesi
-    // bu istekte VKN yazıyordu. Kimlik alanı gönderilmeyen istek bu daldan geçmez.
+    // İnceleme sonrası (P-01): numara ETKİN TÜRE göre seçilir (etkin tür = istekteki tür, yoksa kayıttaki tür).
+    // K-EK-20 (owner kararı, seçenek 2): şirket / kamu kaydında eski TCKN kolonda kalır ama birleşik kimliğe
+    // YAZILMAZ (VKN boşsa alan boş kalır). Yalnız tür değişen istek de türemiş birleşik kimliği yeniden kurar;
+    // serbest (pasaport benzeri) değere dokunmaz.
     const identityFieldSent = data.tckn !== undefined || data.vkn !== undefined;
     const identityNoDerivedFromExisting =
       !!existing.identityNo && (existing.identityNo === existing.tckn || existing.identityNo === existing.vkn);
     const identityEffectiveType = data.type ?? existing.type;
-    const identityVknFirst = identityEffectiveType === 'COMPANY' || identityEffectiveType === 'PUBLIC';
-    const effectiveTypedIdentity = identityVknFirst
-      ? (effectiveIdentity.vkn || effectiveIdentity.tckn)
-      : (effectiveIdentity.tckn || effectiveIdentity.vkn);
-    const nextIdentityNo: string | undefined = !identityFieldSent
+    const identityTypeChanged = identityEffectiveType !== existing.type;
+    const rederiveIdentityNo =
+      identityFieldSent || (identityTypeChanged && (identityNoDerivedFromExisting || !existing.identityNo));
+    const effectiveTypedIdentity = effectiveClientIdentityNo({ type: identityEffectiveType, ...effectiveIdentity });
+    const nextIdentityNo: string | undefined = !rederiveIdentityNo
       ? (data.tckn || data.vkn || data.identityNo)
       : (effectiveTypedIdentity
         || (data.identityNo !== undefined ? data.identityNo : identityNoDerivedFromExisting ? '' : undefined));
@@ -2399,7 +2413,7 @@ export class ClientService {
   }
 
   // Arama
-  async search(tenantId: string, query: string, readScope?: Prisma.ClientWhereInput) {
+  async search(tenantId: string, query: string, readScope?: Prisma.ClientWhereInput, actorUserId?: string) {
     const clients = await this.prisma.client.findMany({
       where: {
         tenantId,
@@ -2422,7 +2436,7 @@ export class ClientService {
       take: 20,
     });
     // F06 R03 PR-6 (CL-R06): findAll ile aynı kural ve aynı yanıt biçimi (`_count.cases`).
-    return withClientCaseCounts(this.prisma, tenantId, clients);
+    return withClientCaseCounts(this.prisma, tenantId, clients, await this.caseCountScope(tenantId, actorUserId));
   }
 }
 

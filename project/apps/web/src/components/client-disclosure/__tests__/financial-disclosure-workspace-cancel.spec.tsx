@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { DisclosureCancelPanel } from '../DisclosureCancelPanel';
+import { buildApiHttpError } from '@/lib/api-error';
 import { FinancialDisclosureWorkspace } from '../FinancialDisclosureWorkspace';
 import type {
   OfficeDisclosureActionCapabilities,
@@ -95,7 +96,7 @@ describe('F09 PR-3 — iptal / yeni bildirim paneli', () => {
   });
 
   it('durum değişmişse (409) başarı göstermez, yenilemeyi söyler ve yüzeyleri yeniler; sunucu ayrıntısını sızdırmaz', async () => {
-    cancel.mockRejectedValue(Object.assign(new Error('PRIVATE-SERVER-DETAIL'), { response: { status: 409 } }));
+    cancel.mockRejectedValue(buildApiHttpError({ message: 'PRIVATE-SERVER-DETAIL' }, 409));
     const view = setup(), invalidate = vi.spyOn(view.qc, 'invalidateQueries');
     fireEvent.click(screen.getByRole('button', { name: 'Vazgeç / iptal et' })); fill();
     fireEvent.click(screen.getByRole('button', { name: 'Bildirimi iptal et' }));
@@ -106,7 +107,7 @@ describe('F09 PR-3 — iptal / yeni bildirim paneli', () => {
   });
 
   it('başka hatada (yetki / ağ) genel hata gösterir; doğrulanmamış yanıtı başarı saymaz', async () => {
-    cancel.mockRejectedValue(Object.assign(new Error('PRIVATE-SERVER-DETAIL'), { response: { status: 403 } }));
+    cancel.mockRejectedValue(buildApiHttpError({ message: 'PRIVATE-SERVER-DETAIL' }, 403));
     setup(); fireEvent.click(screen.getByRole('button', { name: 'Vazgeç / iptal et' })); fill();
     fireEvent.click(screen.getByRole('button', { name: 'Bildirimi iptal et' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('tamamlanamadı');
@@ -153,7 +154,7 @@ describe('F09 PR-3 — iptal / yeni bildirim paneli', () => {
   });
 
   it('yeni bildirim reddedilirse (409) başarı göstermez ve sürüm seçmez', async () => {
-    reissue.mockRejectedValue(Object.assign(new Error('PRIVATE-SERVER-DETAIL'), { response: { status: 409 } }));
+    reissue.mockRejectedValue(buildApiHttpError({ message: 'PRIVATE-SERVER-DETAIL' }, 409));
     const view = setup({ canPrepareNew: true }, 'REVERSED');
     fireEvent.click(screen.getByRole('button', { name: 'Yeni bildirim hazırla' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Bildirimin durumu değişti');
@@ -165,8 +166,7 @@ describe('F09 PR-3 — iptal / yeni bildirim paneli', () => {
 
   it.each(['DISCLOSURE_SOURCE_STATE_INVALID', 'DISCLOSURE_SOURCE_NOT_FOUND'])(
     'yeni bildirim kaynak kapısında reddedilirse (409 %s) asıl nedeni söyler; "durum değişti" demez', async code => {
-      reissue.mockRejectedValue(Object.assign(new Error('PRIVATE-SERVER-DETAIL'),
-        { response: { status: 409, data: { code, message: 'PRIVATE-SERVER-MESSAGE' } } }));
+      reissue.mockRejectedValue(buildApiHttpError({ code, message: 'PRIVATE-SERVER-MESSAGE' }, 409));
       const view = setup({ canPrepareNew: true }, 'REVERSED'), invalidate = vi.spyOn(view.qc, 'invalidateQueries');
       fireEvent.click(screen.getByRole('button', { name: 'Yeni bildirim hazırla' }));
       const alert = await screen.findByRole('alert');
@@ -181,7 +181,7 @@ describe('F09 PR-3 — iptal / yeni bildirim paneli', () => {
     });
 
   it('iptalin 409 metni kaynak kodundan etkilenmez (kaynak kolu yalnız yeni bildirim içindir)', async () => {
-    cancel.mockRejectedValue(Object.assign(new Error('x'), { response: { status: 409, data: { code: 'DISCLOSURE_SOURCE_STATE_INVALID' } } }));
+    cancel.mockRejectedValue(buildApiHttpError({ code: 'DISCLOSURE_SOURCE_STATE_INVALID' }, 409));
     setup(); fireEvent.click(screen.getByRole('button', { name: 'Vazgeç / iptal et' })); fill();
     fireEvent.click(screen.getByRole('button', { name: 'Bildirimi iptal et' }));
     const alert = await screen.findByRole('alert');

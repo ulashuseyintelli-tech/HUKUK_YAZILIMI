@@ -72,6 +72,7 @@ describeDb("CLIENT-P2-U02 — portal tokenVersion revocation (integration)", () 
       await prisma.auditLog.deleteMany({ where: { tenantId: tid } });
       await prisma.clientPortalUser.deleteMany({ where: { client: { tenantId: tid } } });
       await prisma.client.deleteMany({ where: { tenantId: tid } });
+      await prisma.user.deleteMany({ where: { tenantId: tid } });
       await prisma.tenant.deleteMany({ where: { id: tid } });
     }
     await module.close();
@@ -86,6 +87,8 @@ describeDb("CLIENT-P2-U02 — portal tokenVersion revocation (integration)", () 
     const client = await prisma.client.create({
       data: { tenantId: tenant.id, type: "PERSON", displayName: `${label} Müvekkil` },
     });
+    // Y-18: dosya kapsamı aktörü veritabanından okur; müvekkil dosyasızdır.
+    const actor = { userId: (await prisma.user.create({ data: { tenantId: tenant.id, email: `aktor-${ts}@example.test`, role: "ADMIN", name: "Sentetik", surname: "Aktör" } })).id };
     const passwordHash = await bcrypt.hash(INITIAL_PASSWORD, 10);
     const portalUser = await prisma.clientPortalUser.create({
       data: {
@@ -95,7 +98,7 @@ describeDb("CLIENT-P2-U02 — portal tokenVersion revocation (integration)", () 
         isActive: true,
       },
     });
-    return { tenant, client, portalUser };
+    return { tenant, client, portalUser, actor };
   }
 
   function captureResetToken(): { get: () => string } {
@@ -161,28 +164,28 @@ describeDb("CLIENT-P2-U02 — portal tokenVersion revocation (integration)", () 
   });
 
   it("[6] account disable → mevcut token ANINDA reddedilir (şifre değişmese bile)", async () => {
-    const { portalUser, client } = await createTenantWithPortalUser("Disable6");
+    const { portalUser, client, actor } = await createTenantWithPortalUser("Disable6");
     const tokenRes = await portal.login(portalUser.email, INITIAL_PASSWORD);
 
-    await portal.disablePortalUser(client.id, client.tenantId, { userId: "u-admin" });
+    await portal.disablePortalUser(client.id, client.tenantId, actor);
 
     await expect(guard.canActivate(buildContext(tokenRes.token).ctx)).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it("[7] reactivation: disable-ÖNCESİ alınmış token, reaktivasyon SONRASINDA da dirilmez", async () => {
-    const { portalUser, client } = await createTenantWithPortalUser("Reactivate7");
+    const { portalUser, client, actor } = await createTenantWithPortalUser("Reactivate7");
     const preDisableToken = await portal.login(portalUser.email, INITIAL_PASSWORD);
 
-    await portal.disablePortalUser(client.id, client.tenantId, { userId: "u-admin" });
-    await portal.createPortalUser(client.id, portalUser.email, "ReaktifSifre123", client.tenantId, { userId: "u-admin" });
+    await portal.disablePortalUser(client.id, client.tenantId, actor);
+    await portal.createPortalUser(client.id, portalUser.email, "ReaktifSifre123", client.tenantId, actor);
 
     await expect(guard.canActivate(buildContext(preDisableToken.token).ctx)).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it("[8] reaktivasyon SONRASI yeni şifreyle giriş → yeni token guard tarafından KABUL edilir", async () => {
-    const { portalUser, client } = await createTenantWithPortalUser("Reactivate8");
-    await portal.disablePortalUser(client.id, client.tenantId, { userId: "u-admin" });
-    await portal.createPortalUser(client.id, portalUser.email, "ReaktifSifre456", client.tenantId, { userId: "u-admin" });
+    const { portalUser, client, actor } = await createTenantWithPortalUser("Reactivate8");
+    await portal.disablePortalUser(client.id, client.tenantId, actor);
+    await portal.createPortalUser(client.id, portalUser.email, "ReaktifSifre456", client.tenantId, actor);
 
     const newLoginRes = await portal.login(portalUser.email, "ReaktifSifre456");
     await expect(guard.canActivate(buildContext(newLoginRes.token).ctx)).resolves.toBe(true);

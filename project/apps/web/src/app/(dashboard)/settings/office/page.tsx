@@ -13,6 +13,7 @@ import { ActionError } from "@/components/ui/action-error";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { runMutation, runRefreshOnly } from "@/lib/mutation-outcome";
 import { LawyerReactivation } from "./lawyer-reactivation";
+import { PassiveStaff, type HistoryView, type OpenHistory } from "./passive-history";
 import { lawyerCreationReviewMessage, readOnLeave, type DepartureCard } from "@/lib/office-lifecycle-api";
 import { classifyLawyerDeactivationFailure } from "@/lib/lawyer-deactivation";
 import {
@@ -27,6 +28,7 @@ import { StaffReactivationDialog, type StaffReactivationOutcome } from "@/compon
 // O-5b: yeniden etkinleştirilmiş personelin KAPALI giriş hesabını yönetici gözden geçirmesiyle açma (F01 + güncel ADMIN).
 import { StaffAccountReopenDialog } from "@/components/settings/staff-account-reopen-dialog";
 import { StaffAccountReopenCard } from "@/components/settings/staff-account-reopen-card";
+import { LawyerAccountReopenCard } from "@/components/settings/lawyer-account-reopen-card"; // K-EK-10
 import { useKeyedSubmitLock } from "@/lib/use-submit-lock";
 import { SettingsSection, WorkbenchHeader, SettingsDrawer, CollectionHeader } from "@/components/settings/settings-shell";
 import { PersonAccessInviteCard } from "@/components/settings/person-access-invite-card";
@@ -248,22 +250,28 @@ function useLeaveBadges() {
   const [state, setState] = useState<ReadState>("loading");
   const [asOf, setAsOf] = useState("");
   const [expired, setExpired] = useState(false);
+  // Son kesin yanıt yetki reddi miydi? `state` yeniden okuma sürerken "loading" olur; bu değer yeni bir başarıya kadar korunur.
+  const [refused, setRefused] = useState(false);
   const [cards, setCards] = useState<Set<string>>(new Set());
+  // Ayrılış ve devir kaydını okuyabildiği kart türleri: geçici hatada son bilinen değer korunur, ilk okuma bitmeden boştur.
+  const [departureHistory, setDepartureHistory] = useState<DepartureCard["cardType"][]>([]);
   const refresh = useCallback(async () => {
     const request = ++revision.current;
     setState("loading");
     try {
-      const { people, asOf } = await readOnLeave();
+      const { people, asOf, departureHistory } = await readOnLeave();
       if (revision.current !== request) return;
       setAsOf(asOf);
       setExpired(false);
+      setRefused(false);
+      setDepartureHistory(departureHistory);
       setCards(new Set(people.map(p => p.cardType + ":" + p.cardId)));
       setState("ready");
     } catch (error) {
       if (revision.current !== request) return;
       setCards(new Set());
       const status = (error as { status?: number })?.status;
-      if (status === 401 || status === 403) setExpired(status === 401);
+      if (status === 401 || status === 403) { setExpired(status === 401); setRefused(true); }
       setState(status === 401 || status === 403 ? "denied" : "error");
     }
   }, []);
@@ -278,7 +286,7 @@ function useLeaveBadges() {
   const badge = (type: DepartureCard["cardType"], id: string) => state === "ready" && cards.has(type + ":" + id)
     ? <span className="inline-flex shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-950">İzinli</span>
     : null;
-  return { badge, state, refresh, asOf, expired };
+  return { badge, state, refresh, asOf, expired, refused, departureHistory };
 }
 
 function OfficeSettingsInner() {
@@ -363,6 +371,14 @@ function OfficeSettingsInner() {
     if (leave.expired || (leave.state === "denied" && absence && absence !== "mine")) setAbsence(null);
   }, [leave.expired, leave.state, absence]);
   const [departure, setDeparture] = useState<DepartureCard | null>(null);
+  // FINAL-R01 D03-e: pasif kartın geçmişi. Personel çekmecesi herkese açık olduğundan giriş OLUMLU büro yetkisi ister:
+  // `GET /office` F01 kapılıdır; yetki sonradan düşerse izin durumu okuması reddedilir ve açık pencere kapanır.
+  const [history, setHistory] = useState<{ view: HistoryView; card: DepartureCard } | null>(null);
+  const historyAllowed = readState.office === "ready" && !leave.refused;
+  // Ayrılış ve devir kaydı daha dar yetki ister (avukat kartında doğrudan onay yetkisi); kararı sunucu bildirir.
+  const historyClosed = !historyAllowed || (history?.view === "departure" && !leave.departureHistory.includes(history.card.cardType));
+  useEffect(() => { if (historyClosed) setHistory(null); }, [historyClosed]);
+  const openHistory: OpenHistory = (view, card) => setHistory({ view, card });
   // PR-S: kimliksiz benzer-isim review (personel) — { candidates, data(yeniden POST için form) }
   const [staffSimilar, setStaffSimilar] = useState<{ candidates: { id: string; name: string }[]; data: any } | null>(null);
   // PR-U3: personel UPDATE-path benzer-isim review — 2 buton (güncelle/vazgeç). Create'ten ayrı.
@@ -1625,7 +1641,7 @@ function OfficeSettingsInner() {
         {drawerSection === "lawyers" && (
         <div className="h-full flex flex-col bg-white">
           <CollectionHeader title="Avukatlar" description="Büro avukatları — sıra ve yeni-takip varsayılanı" actionLabel="Ekle" onAction={() => { setEditingLawyer(null); setShowLawyerModal(true); }} />
-          {!lawyerStale && <LawyerReactivation refresh={async () => { await loadOffice({ propagateError: true }); }} onStale={setLawyerStale} />}
+          {!lawyerStale && <LawyerReactivation refresh={async () => { await loadOffice({ propagateError: true }); }} onStale={setLawyerStale} onHistory={historyAllowed ? openHistory : undefined} departure={leave.departureHistory.includes("LAWYER")} />}
           <ActionError message={lawyerActionError} />
           {lawyerStale ? (
             <div role="status" className="mb-2 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
@@ -1809,6 +1825,8 @@ function OfficeSettingsInner() {
         {drawerSection === "staff" && (
         <div className="h-full flex flex-col bg-white">
           <CollectionHeader title="Personel" description="Büro personeli — sıra ve yeni-takip varsayılanı" actionLabel="Ekle" onAction={() => { setEditingStaff(null); setShowStaffModal(true); }} />
+          {/* Aktif kart kümesi değişince (ayrılış, yeniden etkinleştirme) pasif liste kapanır; eski liste ekranda kalmaz. */}
+          {historyAllowed && <PassiveStaff key={staffList.map((s) => s.id).sort().join()} typeLabel={getStaffTypeLabel} departure={leave.departureHistory.includes("STAFF")} onHistory={openHistory} />}
           <ActionError message={staffActionError} />
           {staffStale ? (
             <div role="status" className="mb-2 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
@@ -2231,6 +2249,12 @@ function OfficeSettingsInner() {
           onChanged={leave.refresh}
         />
       )}
+      {!historyClosed && history?.view === "absence" && (
+        <AbsenceDialog readOnly person={history.card} onClose={() => setHistory(null)} onChanged={leave.refresh} />
+      )}
+      {!historyClosed && history?.view === "departure" && (
+        <DepartureDialog readOnly person={history.card} candidates={[]} onClose={() => setHistory(null)} onCompleted={() => undefined} />
+      )}
       {departure && (
         <DepartureDialog
           key={departure.cardType + ":" + departure.cardId}
@@ -2632,11 +2656,13 @@ function LawyerModal({ lawyer, permissionStatus = null, onSave, onClose, saving,
               firstName={lawyer.name}
               lastName={lawyer.surname}
               email={lawyer.email}
+              linked={!!lawyer.userId}
               formDirty={isLawyerDirty}
               onCardChanged={cardWritten}
             />
           )}
           {lawyer?.id && <AccountCardLinkCard personType="lawyer" personId={lawyer.id} personUserId={lawyer.userId ?? null} formDirty={isLawyerDirty} onLinked={cardWritten} />}
+          {lawyer?.id && <LawyerAccountReopenCard lawyerId={lawyer.id} lawyerName={`${lawyer.name} ${lawyer.surname}`} personUserId={lawyer.userId ?? null} />}
           {lawyer?.id && <WorkScopePermissionCard personType="lawyer" personId={lawyer.id} formDirty={isLawyerDirty} />}
     </PersonModalFrame>
   );

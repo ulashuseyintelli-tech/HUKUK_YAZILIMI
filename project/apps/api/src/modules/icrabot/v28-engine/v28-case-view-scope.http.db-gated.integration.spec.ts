@@ -12,7 +12,8 @@ import { V28EngineModule } from "./v28-engine.module";
  *
  * Sözleşme D1 ile aynıdır (yeni kural / anahtar / bayrak YOK; CaseViewScopeService). Bayrak kapalı: davranış bugünküyle aynı.
  * Bayrak açık: kapsam dışı, var olmayan ve başka büronun dosyası AYNI 404 gövdesini alır; içerik üretilmez.
- * T1 sınırı: dosya kimliği taşımayan entegrasyon okumaları ve yazım uçları bu teslimin DIŞINDADIR ve değişmez (aşağıda ölçülür).
+ * T1 sınırı K-EK-09 (owner 23.12.2026) ile kalktı: dosya kimliği taşımayan okumalar ve yazım uçları da kapsama bağlıdır; ayrıntılı
+ * ölçüm `__tests__/v28-case-write-scope.http.db-gated.integration.spec.ts` dosyasındadır, burada yalnız eski sınırın yeni sonucu durur.
  * Motorun kendi kiracı denetimi (`assertCaseInScope`) değişmedi; kapı controller dekoratöründedir.
  * Kod okuması gerçek erişim kanıtı değildir; bu spec yalnız yalıtılmış DB'deki davranışı ölçer.
  */
@@ -190,38 +191,40 @@ describeDb("F02 P3 tarama S11 — v28 dosya kimlikli okuma uçları (gerçek HTT
     });
   });
 
-  describe("T1 sınırı — bu teslimin dışında kalan yollar değişmez", () => {
+  describe("K-EK-09 — eski T1 sınırının dışında bırakılan yollar da kapsama bağlı", () => {
     afterAll(() => flag.off());
-    // Beklenen durumlar bugünkü davranışın karakterizasyonudur (bu PR'dan önce de böyle): `timeline/run/:runId` 500 verir,
-    // `runs/stats` ise `runs/:runId` rotasının gölgesinde 404 alır. İkisi de bu teslimin konusu değildir; yalnız DEĞİŞMEDİĞİ ölçülür.
-    const OUTSIDE: Array<[() => string, number]> = [
-      [() => `/icrabot/v28/facts/by-flag/IZLI`, 200],
-      [() => `/icrabot/v28/timeline/run/${run.c6}`, 500],
-      [() => `/icrabot/v28/runs/${run.c6}`, 200],
-      [() => `/icrabot/v28/runs/stats`, 404],
-      [() => `/icrabot/v28/outbox/stats`, 200],
+    // Bayrak kapalı sütunu bugünkü davranışın karakterizasyonudur ve DEĞİŞMEDİ (`timeline/run/:runId` 500 verir, `runs/stats`
+    // `runs/:runId` rotasının gölgesindedir). Bayrak açık sütunu: ilişkisiz kullanıcı, kayıt hiç yokmuş gibi yanıt alır.
+    const OUTSIDE: Array<[() => string, number, number, unknown]> = [
+      [() => `/icrabot/v28/facts/by-flag/IZLI`, 200, 200, { key: "IZLI", value: true, caseIds: [], count: 0 }],
+      [() => `/icrabot/v28/timeline/run/${run.c6}`, 500, 200, []],
+      [() => `/icrabot/v28/runs/${run.c6}`, 200, 404, null],
+      [() => `/icrabot/v28/runs/stats`, 404, 404, null],
+      [() => `/icrabot/v28/outbox/stats`, 200, 200, { pending: 0, sent: 0, done: 0, failed: 0, dead: 0 }],
     ];
 
-    it("dosya kimliği taşımayan v28 okumaları bayrak açıkken de aynı yanıtı verir (ilişkisiz kullanıcı)", async () => {
-      for (const [path, expected] of OUTSIDE) {
+    it("dosya kimliği taşımayan v28 okumaları bayrak açıkken ilişkisiz kullanıcıya dosya bilgisi vermez; bayrak kapalıyken değişmez", async () => {
+      for (const [path, open, scoped, body] of OUTSIDE) {
         flag.off();
-        const before = await http.get(w.u.nobody, path());
+        expect([path(), (await http.get(w.u.nobody, path())).status]).toEqual([path(), open]);
         flag.on();
-        const after = await http.get(w.u.nobody, path());
-        expect([path(), after.status, after.body]).toEqual([path(), before.status, before.body]);
-        expect([path(), before.status]).toEqual([path(), expected]);
+        const res = await http.get(w.u.nobody, path());
+        expect([path(), res.status]).toEqual([path(), scoped]);
+        if (body !== null) expect([path(), res.body]).toEqual([path(), body]);
+        for (const k of ALL) expect(text(res)).not.toContain(mark(k));
       }
     });
 
-    it("yazım ucu kapsama bağlanmadı: ilişkisiz kullanıcı bayrak açıkken de olgu yazar (mevcut işlem yetkisi)", async () => {
+    it("yazım ucu kapsama bağlı: ilişkisiz kullanıcı bayrak açıkken 404 alır ve olgu yazılmaz; bayrak kapalıyken bugünkü gibi yazar", async () => {
       flag.off();
       const before = await http.post(w.u.nobody, `/icrabot/v28/facts/${w.c.c6}/fact/yazim.kapali`, { value: 1 });
       flag.on();
       const after = await http.post(w.u.nobody, `/icrabot/v28/facts/${w.c.c6}/fact/yazim.acik`, { value: 1 });
       flag.off();
       expect([before.status, before.body.ok]).toEqual([200, true]);
-      expect([after.status, after.body.ok]).toEqual([200, true]);
-      expect(await db.icrabotCaseFact.count({ where: { caseId: w.c.c6, key: { in: ["yazim.kapali", "yazim.acik"] } } })).toBe(2);
+      expectHiddenResponse(after, CASE_NOT_FOUND, leaks("c6"));
+      const written = await db.icrabotCaseFact.findMany({ where: { caseId: w.c.c6, key: { in: ["yazim.kapali", "yazim.acik"] } }, select: { key: true } });
+      expect(written).toEqual([{ key: "yazim.kapali" }]);
     });
   });
 });

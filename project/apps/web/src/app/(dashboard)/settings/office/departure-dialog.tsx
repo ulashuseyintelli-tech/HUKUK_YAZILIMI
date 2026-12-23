@@ -9,12 +9,15 @@ import {
 import { createIdempotencyKey, InsecureEntropyError } from "@/lib/idempotency-key";
 import { useSubmitLock } from "@/lib/use-submit-lock";
 import { DepartureNotes, DepartureTransfer } from "./departure-work";
+import { TransferHistory } from "./passive-history";
 
 type Props = {
   person: DepartureCard;
   candidates: readonly DepartureCard[];
   candidateWarning?: string;
   activeAtOpen?: boolean;
+  /** Pasif kartın ayrılış ve devir kaydı (FINAL-R01 D03-e): pencere hiçbir yazma sunmaz. */
+  readOnly?: boolean;
   onClose: () => void;
   onCompleted: () => void | Promise<void>;
 };
@@ -34,7 +37,7 @@ export function DepartureDialog(props: Props) {
   return <DepartureSession key={props.person.cardType + ":" + props.person.cardId} {...props} />;
 }
 
-function DepartureSession({ person, candidates, candidateWarning, activeAtOpen, onClose, onCompleted }: Props) {
+function DepartureSession({ person, candidates, candidateWarning, activeAtOpen, readOnly, onClose, onCompleted }: Props) {
   const { cardId, cardType } = person;
   const dialog = useRef<HTMLDialogElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -66,6 +69,10 @@ function DepartureSession({ person, candidates, candidateWarning, activeAtOpen, 
     try {
       const result = await readDeparture({ cardType, cardId });
       if (sequence.current !== request || !isMounted()) return;
+      if (readOnly && result.state !== "COMPLETED" && result.state !== "INACTIVE") {
+        setError("Bu kart artık pasif değil. Pasif listeyi kapatıp yeniden açın.");
+        return;
+      }
       if (freezeId && (!result.frozen || result.receiptId !== freezeId)) {
         setError("Erişim durumu doğrulanamadı. Listeyi yenileyin.");
         return;
@@ -77,12 +84,13 @@ function DepartureSession({ person, candidates, candidateWarning, activeAtOpen, 
     } catch (cause) {
       if (sequence.current !== request || !isMounted()) return;
       const status = (cause as { status?: number })?.status;
+      if (readOnly) return setError(status === 401 || status === 403 ? "Ayrılış kaydını görüntüleme yetkiniz yok." : "Ayrılış kaydı yüklenemedi. Yeniden deneyin.");
       setError((rejection ? rejection + " " : "") + (status === 403 ? "Açık işleri görüntüleme yetkiniz yok." :
         "Açık işler yüklenemedi. Devam etmek için listeyi yenileyin."));
     } finally {
       if (sequence.current === request && isMounted()) setReading(false);
     }
-  }, [cardId, cardType, isMounted, resetChoices]);
+  }, [cardId, cardType, isMounted, readOnly, resetChoices]);
 
   useEffect(() => {
     const modal = dialog.current!;
@@ -98,6 +106,7 @@ function DepartureSession({ person, candidates, candidateWarning, activeAtOpen, 
   }, [busy, confirm, data]);
 
   const submit = (step: Step, mutate: () => Promise<void>) => run(async () => {
+    if (readOnly) return;
     setConfirm(null);
     setPending(step);
     setError("");
@@ -191,14 +200,14 @@ function DepartureSession({ person, candidates, candidateWarning, activeAtOpen, 
       <div className="flex max-h-[90dvh] min-h-0 flex-col">
         <header className="flex items-start justify-between gap-2 border-b border-stone-200 p-4 sm:p-5">
           <div className="min-w-0">
-            <h2 id="departure-title" className="text-lg font-semibold tracking-tight text-stone-950">Bürodan ayrılış</h2>
+            <h2 id="departure-title" className="text-lg font-semibold tracking-tight text-stone-950">{readOnly ? "Ayrılış ve devir kaydı" : "Bürodan ayrılış"}</h2>
             <p className="mt-1 break-words text-stone-600">{person.label} · {cardType === "LAWYER" ? "Avukat" : "Personel"}</p>
           </div>
           <button type="button" disabled={!!pending} className="rounded-lg p-2 hover:bg-stone-100" aria-label="Kapat" onClick={close}>
             <X aria-hidden size={19} />
           </button>
         </header>
-        {data && !passive && (
+        {data && !passive && !readOnly && (
           <ol aria-label="Ayrılış adımları" className="grid grid-cols-3 border-b border-stone-200 px-2 sm:px-5">
             {["Erişim", "İş devri", "Tamamlama"].map((title, index) => (
               <li key={title} aria-current={step === index ? "step" : undefined}
@@ -212,7 +221,8 @@ function DepartureSession({ person, candidates, candidateWarning, activeAtOpen, 
             ))}
           </ol>
         )}
-        <div ref={panel} tabIndex={-1} role="region" aria-label="Ayrılış işlemleri" className="min-h-0 space-y-4 overflow-y-auto overscroll-contain bg-stone-50 p-4 sm:p-5" aria-busy={busy}>
+        <div ref={panel} tabIndex={-1} role="region" aria-label={readOnly ? "Ayrılış ve devir kaydı" : "Ayrılış işlemleri"} className="min-h-0 space-y-4 overflow-y-auto overscroll-contain bg-stone-50 p-4 sm:p-5" aria-busy={busy}>
+          {readOnly && <p className="text-stone-600">Pasif kartın kayıtları yalnız görüntülenir. Bu pencerede değişiklik yapılamaz.</p>}
           {busy && <p role="status">{pending ? "İşlem doğrulanıyor…" : "Ayrılış durumu yükleniyor…"}</p>}
           {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-900">{error}</p>}
           {notice && <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950">{notice}</p>}
@@ -228,7 +238,8 @@ function DepartureSession({ person, candidates, candidateWarning, activeAtOpen, 
           {/* Erişimi kapatma bu üyelikleri kaldırabilir. İş ve davet ayrıntıları kapalı kalır. */}
           {data && !passive && !completed && !frozen && <DepartureNotes person={person}
             items={data.items.filter(row => row.kind === "OFFICE_RECIPIENT" && (row.lastRecipient || row.scheduled))} />}
-          {!busy && !passive && !completed && !frozen && !confirm && !checkStatus && (
+          {readOnly && data && <TransferHistory key={revision} cardType={cardType} cardId={cardId} />}
+          {!busy && !readOnly && !passive && !completed && !frozen && !confirm && !checkStatus && (
             <section className="space-y-3 rounded-xl border border-stone-200 bg-white p-4">
               <h3 className="font-semibold">{startOnly ? "Ayrılış kaydı" : "Giriş erişimi"}</h3>
               <p>{startOnly ? "Kart, açık işlerin aktarımı için etkin kalır."
@@ -266,10 +277,10 @@ function DepartureSession({ person, candidates, candidateWarning, activeAtOpen, 
           )}
         </div>
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 px-4 py-3 sm:px-5">
-          {!completed && <button type="button" disabled={busy} className="inline-flex items-center gap-2 rounded-lg py-2 text-indigo-800 disabled:opacity-50"
-            onClick={() => void refresh()}><RefreshCw size={15} aria-hidden />Listeyi yenile</button>}
+          {(readOnly || !completed) && <button type="button" disabled={busy} className="inline-flex items-center gap-2 rounded-lg py-2 text-indigo-800 disabled:opacity-50"
+            onClick={() => void refresh()}><RefreshCw size={15} aria-hidden />{readOnly ? "Yenile" : "Listeyi yenile"}</button>}
           <button type="button" className="ml-auto rounded-lg border border-stone-300 px-3 py-2 hover:bg-stone-50" disabled={!!pending}
-            onClick={close}>{completed || passive ? "Bitti" : frozen ? "Daha sonra devam et" : "Pencereyi kapat"}</button>
+            onClick={close}>{readOnly ? "Pencereyi kapat" : completed || passive ? "Bitti" : frozen ? "Daha sonra devam et" : "Pencereyi kapat"}</button>
         </footer>
       </div>
     </dialog>

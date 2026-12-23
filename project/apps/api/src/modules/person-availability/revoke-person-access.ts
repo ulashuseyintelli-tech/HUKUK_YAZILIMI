@@ -12,12 +12,12 @@ type RevocationInput = {
   requestId: string;
   actorRole: string;
   authoritySource: string;
-  source: 'LAWYER_REACTIVATE' | 'STAFF_REACTIVATE' | 'OFFBOARDING';
+  source: 'LAWYER_REACTIVATE' | 'LAWYER_ACCOUNT_REOPEN' | 'STAFF_REACTIVATE' | 'OFFBOARDING';
 };
 
 /**
  * Çağrıldığı yerler: OfficeLifecycleService.freezeAccess, LawyerService.delete, StaffService.remove.
- * Çağrıldığı yerler: reactivateLawyerInTx, StaffService.reactivate (bekleyen davet).
+ * Çağrıldığı yerler: reactivateLawyerInTx, StaffService.reactivate (bekleyen davet), LawyerAccountReopenService.reopen.
  * Çağıran kartı ve hesabı sırayla kilitler, aktörü ve güncel bağı doğrular, hesabı kapalı tutar.
  * Bekleyen davet hesabının kart bağını yalnız çağıran aynı işlemde çözebilir.
  */
