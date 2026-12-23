@@ -55,6 +55,11 @@ export class ClientStatementNativeService {
     }, { isolationLevel: 'RepeatableRead', timeout: 60_000 });
   }
 
+  /** Y-73 — Caller: ClientStatementNativeController.create; masraf kapsamı sorulmadan önce müvekkil kapsamı kendi yanıtını verir. */
+  async assertClientVisible(tenantId: string, clientId: string, actor: NativeStatementActor) {
+    await this.prisma.$transaction(tx => this.assertActorScope(tx, tenantId, clientId, actor));
+  }
+
   /** Callers: native HTTP list, never a clipped subset of a total-client document. */
   async list(tenantId: string, clientId: string, actor: NativeStatementActor) {
     return this.prisma.$transaction(async tx => {

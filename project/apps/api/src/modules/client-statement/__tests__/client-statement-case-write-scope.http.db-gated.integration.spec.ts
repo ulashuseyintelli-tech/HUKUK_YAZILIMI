@@ -10,6 +10,8 @@ import { PrismaClient } from "@prisma/client";
 import { ACaseKey, buildScopeApp, CASE_NOT_FOUND, CaseKey, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { CLIENT_TOTAL_SCOPE_DENIED } from "../../case/case-view-scope.service";
+import { CLIENT_STATEMENT_EXPENSE_SCOPE_DENIED } from "../../client-settlement/expense-visibility";
+import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from "../../expense-request/expense-view-scope";
 import { ClientStatementModule } from "../client-statement.module";
 
 /**
@@ -28,6 +30,7 @@ describeDb("K-EK-09 — ekstre yazım uçları dosya görünüm kapsamı (gerçe
   let app: INestApplication;
   let w: ScopeWorld;
   const flag = scopeFlag();
+  const expenseFlag = scopeFlag(EXPENSE_VIEW_SCOPE_FLAG);
   const http = scopeHttp(() => app);
   const client = {} as Record<"own" | "mixed" | "b", string>;
   const STATEMENT_NOT_FOUND = { statusCode: 404, message: "Ekstre bulunamadı", error: "Not Found" };
@@ -61,14 +64,20 @@ describeDb("K-EK-09 — ekstre yazım uçları dosya görünüm kapsamı (gerçe
 
   afterAll(async () => {
     flag.restore();
+    expenseFlag.restore();
     await app?.close();
     await w?.cleanup(async (tenants) => {
       const where = { tenantId: { in: tenants } };
       await db.clientStatementLine.deleteMany({ where: { statement: where } });
       await db.clientStatement.deleteMany({ where });
+      await db.expenseRequest.deleteMany({ where });
+      await db.permissionGrant.deleteMany({ where });
       await db.caseClient.deleteMany({ where: { case: where } });
       await db.auditLog.deleteMany({ where });
-      await db.client.deleteMany({ where });
+      // Dövizli set değişmez kayıttır (silinemez): sahibi pasife alınır, tek kullanımlık veritabanıyla gider (native-e2 testiyle aynı).
+      const kept = (await db.clientStatementNativeSet.findMany({ where, select: { clientId: true } })).map((set) => set.clientId);
+      await db.client.updateMany({ where: { id: { in: kept } }, data: { isActive: false } });
+      await db.client.deleteMany({ where: { ...where, id: { notIn: kept } } });
     });
     await db?.$disconnect();
   });
@@ -137,6 +146,71 @@ describeDb("K-EK-09 — ekstre yazım uçları dosya görünüm kapsamı (gerçe
       const own = (await statement("c4")).id;
       for (const caseId of [w.c.c4, w.c.c6, w.missing]) expect((await createCase(w.u.viewer, caseId, client.own)).body.code).toBe("VIEWER_WRITE_DENIED");
       for (const id of [own, w.missing]) for (const call of [supersede, voidIt]) expect((await call(w.u.viewer, id)).body.code).toBe("VIEWER_WRITE_DENIED");
+    });
+
+    /** Y-73 — ekstre masraf tutarı taşır: dosyayı gören ama masrafını görmeyen kişi ekstreden de öğrenemez, değiştiremez. */
+    describe("masraf görünüm bayrağı da AÇIK", () => {
+      const DENIED = { ...CLIENT_STATEMENT_EXPENSE_SCOPE_DENIED };
+      const expense = (caseId: string, clientId: string, at = new Date()) =>
+        db.expenseRequest.create({ data: { tenantId: w.tA, caseId, clientId, totalAmount: "987.65", paidTotal: 0, currency: "TRY", status: "SENT", gateType: "BLOCKING", createdById: w.u.admin, createdAt: at } as never });
+      const month = { periodStart: "2025-02-28T21:00:00.000Z", periodEnd: "2025-03-31T20:59:59.999Z" };
+      const sets = (actor: string) => http.get(actor, `/client-statement-sets/client/${client.own}`);
+      beforeAll(async () => { expenseFlag.on(); await expense(w.c.c6, client.mixed); await expense(w.c.c4, client.own, new Date("2025-03-10T09:00:00.000Z")); });
+      afterAll(() => expenseFlag.off());
+
+      it("dosya görünür, masrafı görünmez: okuma ve yazma aynı nedenli 403; satır yazılmaz, tutar dönmez; masraf izniyle açılır", async () => {
+        const own = (await statement("c6")).id;
+        const general = (await statement(null, client.mixed)).id;
+        const calls = () => [
+          () => http.get(w.u.allow, `/client-statements/${own}`), () => http.get(w.u.allow, `/client-statements/${general}`),
+          () => http.get(w.u.allow, `/client-statements/case/${w.c.c6}`), () => http.get(w.u.allow, `/client-statements/client/${client.mixed}`),
+          () => createCase(w.u.allow, w.c.c6, client.mixed), () => http.post(w.u.allow, `/client-statements/client/${client.mixed}`, period()),
+          () => supersede(w.u.allow, own), () => voidIt(w.u.allow, general),
+        ];
+        const before = await footprint();
+        for (const call of calls()) {
+          const res = await call();
+          expect([res.status, res.body]).toEqual([403, DENIED]);
+        }
+        expect(await footprint()).toEqual(before);
+
+        await db.permissionGrant.create({ data: { tenantId: w.tA, subjectUserId: w.u.allow, permissionKey: EXPENSE_VIEW_ALL_KEY, effect: "ALLOW", scope: "GLOBAL" } as never });
+        for (const call of calls()) expect((await call()).status).toBeLessThan(300);
+      });
+
+      it("dosya kapsamı önce konuşur: görünmeyen dosya ve olmayan ekstre bugünkü 404'ü alır; dosyaya bağlı kişi çalışmayı sürdürür", async () => {
+        expectHiddenResponse(await http.get(w.u.nobody, `/client-statements/${(await statement("c6")).id}`), STATEMENT_NOT_FOUND, ["123.45"]);
+        expectHiddenResponse(await http.get(w.u.link, `/client-statements/${w.missing}`), STATEMENT_NOT_FOUND, [w.suffix]);
+        expect((await createCase(w.u.link, w.c.c4, client.own)).status).toBe(201);
+      });
+
+      it("para birimi başına set: gizli masraf doğunca liste, ayrıntı, PDF ve yazma 403 alır; set değişmez", async () => {
+        const made = await http.post(w.u.link, `/client-statement-sets/client/${client.own}`, month);
+        expect(made.status).toBe(201);
+        const id = made.body.id;
+        expect((await sets(w.u.link)).body).toHaveLength(1);
+        const hidden = await expense(w.c.c6, client.own); // bağlı kişinin görmediği dosyada aynı müvekkilin masrafı
+        const before = await db.clientStatementNativeSet.findMany({ where: { tenantId: w.tA } });
+        const at = `/client-statement-sets/${id}`;
+        for (const call of [
+          () => sets(w.u.link), () => http.get(w.u.link, at), () => http.get(w.u.link, `${at}/pdf/TRY`), () => http.post(w.u.link, `/client-statement-sets/client/${client.own}`, month),
+          () => http.post(w.u.link, `${at}/supersede`), () => http.post(w.u.link, `${at}/void`, { note: "sentetik" }),
+          () => http.post(w.u.link, `${at}/monthly-delivery/retry`), () => http.post(w.u.link, `${at}/monthly-delivery/reopen`),
+        ]) {
+          const res = await call();
+          expect([res.status, res.body]).toEqual([403, DENIED]);
+        }
+        expect(await db.clientStatementNativeSet.findMany({ where: { tenantId: w.tA } })).toEqual(before);
+        // Müvekkil kapsamı önce konuşur: ilgisiz kişi masraf nedenini görmez.
+        expect((await sets(w.u.nobody)).body.code).not.toBe(DENIED.code);
+        expect((await http.get(w.u.nobody, at)).body.code).not.toBe(DENIED.code);
+
+        expenseFlag.off();
+        expect((await sets(w.u.link)).status).toBe(200); // bayrak kapalı: bugünkü davranış
+        expenseFlag.on();
+        await db.expenseRequest.delete({ where: { id: hidden.id } });
+        expect((await http.post(w.u.link, `${at}/void`, { note: "sentetik" })).status).toBe(201);
+      });
     });
   });
 });

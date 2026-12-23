@@ -30,11 +30,17 @@ export const CLIENT_EXPENSE_TOTAL_SCOPE_DENIED = {
   message: 'Bu müvekkilin tüm masraflarını görme yetkiniz olmadığı için müvekkil carisi gösterilemiyor',
 } as const;
 
+/** Y-73: aynı kural, ekstre metniyle (ekstre satırları ve bakiyesi masraf tutarı taşır). */
+export const CLIENT_STATEMENT_EXPENSE_SCOPE_DENIED = {
+  code: CLIENT_EXPENSE_TOTAL_SCOPE_DENIED.code,
+  message: 'Bu müvekkilin tüm masraflarını görme yetkiniz olmadığı için ekstre gösterilemiyor ve değiştirilemiyor',
+} as const;
+
 /**
  * Y-40 — müvekkil carisi (toplam ve hareket) masraf tutarı taşır: aktör müvekkilin BÜTÜN masraf taleplerini (tek dosya istenmişse
  * o dosyadakileri) göremiyorsa 403; eksik toplam üretilmez. İptal edilmiş talep de sayılır (ödemesi hareketlerde görünür).
  * Bayrak kapalı → sorgu yok. "Gizli var mı" sorusu iki sayımın farkıdır: `NOT` süzgeci onaylayanı boş satırı düşürürdü.
- * Callers: ClientAccountingController.{movements,summary,summaryByCurrency}.
+ * Callers: ClientAccountingController.{movements,summary,summaryByCurrency}; Y-73: ClientStatementController, ClientStatementNativeController.
  */
 export async function assertClientExpensesVisible(
   prisma: PrismaService | undefined,
@@ -43,13 +49,14 @@ export async function assertClientExpensesVisible(
   actorUserId: string | undefined,
   clientId: string,
   caseId?: string,
+  denied: { code: string; message: string } = CLIENT_EXPENSE_TOTAL_SCOPE_DENIED,
 ): Promise<void> {
   const scope = await embeddedExpenseScope(viewScope, tenantId, actorUserId);
   if (!scope) return;
-  if (!prisma) throw new ForbiddenException(CLIENT_EXPENSE_TOTAL_SCOPE_DENIED);
+  if (!prisma) throw new ForbiddenException(denied);
   const where: Prisma.ExpenseRequestWhereInput = { tenantId, clientId, ...(caseId ? { caseId } : {}) };
   const total = await prisma.expenseRequest.count({ where });
   if (total && (await prisma.expenseRequest.count({ where: { AND: [where, scope] } })) !== total) {
-    throw new ForbiddenException(CLIENT_EXPENSE_TOTAL_SCOPE_DENIED);
+    throw new ForbiddenException(denied);
   }
 }
