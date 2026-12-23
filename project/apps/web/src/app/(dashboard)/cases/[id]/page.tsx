@@ -1906,16 +1906,25 @@ export default function CaseDetailPage() {
         return primaryClientId === undefined || primaryClientId === clientId;
       };
 
+      const statsOf = (currency: string) =>
+        (byCurrency[currency] ??= { totalClaim: 0, totalCollected: 0, totalExpense: 0, expenseCollected: 0 });
+
       cases.forEach((c: any) => {
         if (!isPrimaryClientCase(c)) return;
         const currency = c.currency || 'TRY';
-        if (!byCurrency[currency]) {
-          byCurrency[currency] = { totalClaim: 0, totalCollected: 0, totalExpense: 0, expenseCollected: 0 };
-        }
-        byCurrency[currency].totalClaim += Number(c.totalClaim) || Number(c.principalAmount) || 0;
-        byCurrency[currency].totalCollected += Number(c.totalCollected) || 0;
-        byCurrency[currency].totalExpense += Number(c.totalExpense) || 0;
-        byCurrency[currency].expenseCollected += Number(c.expenseCollected) || 0;
+        const caseStats = statsOf(currency);
+        caseStats.totalClaim += Number(c.totalClaim) || Number(c.principalAmount) || 0;
+        caseStats.totalCollected += Number(c.totalCollected) || 0;
+        // B02-EK-5: masraf, talebin kendi para biriminde toplanır (dosyanın para birimine katılmaz). `expenseTotals`
+        // taşımayan eski yanıt biçiminde tek toplam dosyanın para biriminde okunur.
+        const expenseLines: Array<{ currency: string; total: unknown; collected: unknown }> = Array.isArray(c.expenseTotals)
+          ? c.expenseTotals
+          : [{ currency, total: c.totalExpense, collected: c.expenseCollected }];
+        expenseLines.forEach((line) => {
+          const expenseStats = statsOf(line.currency);
+          expenseStats.totalExpense += Number(line.total) || 0;
+          expenseStats.expenseCollected += Number(line.collected) || 0;
+        });
       });
       
       const stats = {
@@ -4518,11 +4527,10 @@ export default function CaseDetailPage() {
               ) : clientStats ? (
                 <div className="space-y-3">
                   {Object.entries(clientStats.byCurrency).map(([currency, data]) => {
-                    const formatCurrency = (val: number) => new Intl.NumberFormat('tr-TR', { 
-                      style: 'currency', 
-                      currency: currency, 
-                      maximumFractionDigits: 0 
-                    }).format(val);
+                    // Masraf talebinin para birimi serbest metindir: ISO biçiminde olmayan kod Intl'e verilmez (hata bütün ekranı düşürürdü).
+                    const formatCurrency = (val: number) => /^[A-Z]{3}$/.test(currency)
+                      ? new Intl.NumberFormat('tr-TR', { style: 'currency', currency, maximumFractionDigits: 0 }).format(val)
+                      : `${val.toLocaleString('tr-TR', { maximumFractionDigits: 0 })}${recordCurrencySuffix(currency)}`;
                     const ratio = data.totalClaim > 0 ? data.totalCollected / data.totalClaim : 0;
                     
                     return (
@@ -4554,6 +4562,9 @@ export default function CaseDetailPage() {
                               data.expenseCollected >= data.totalExpense ? 'text-emerald-600' : 'text-amber-600'
                             }`}>{formatCurrency(data.totalExpense)}</p>
                             <p className="text-[8px] text-gray-500">Masraf</p>
+                            {data.totalExpense > 0 && (
+                              <p className="text-[8px] text-gray-500">Ödenen: {formatCurrency(data.expenseCollected)}</p>
+                            )}
                           </div>
                         </div>
                       </div>

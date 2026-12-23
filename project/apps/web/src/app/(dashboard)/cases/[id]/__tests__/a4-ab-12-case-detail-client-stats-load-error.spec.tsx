@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import CaseDetailPage from '../page';
 import { api } from '@/lib/api';
@@ -392,5 +392,65 @@ describe('Müvekkil iş kartı drawer — ortak alacaklı dosyalar (FINAL-R01 B1
 
     await waitFor(() => expect(panelValue('Dosya Yoğunluğu', 'Toplam')).toBe('2'));
     expect(digits(panelValue('Finansal Durum', 'Alacak'))).toBe('6000');
+  });
+});
+
+/**
+ * B02-EK-5 (owner kararı: b) — kartın "Masraf" değeri sunucunun para birimi başına verdiği ölçüyü okur
+ * (`expenseTotals`: iptal hariç; ödenen = kayıtlı ödemeler): kısmi ödeme yazıyla görünür, farklı para birimi dosyanın
+ * para birimine katılmaz.
+ */
+describe('Müvekkil iş kartı drawer — masraf ölçüsü (B02-EK-5)', () => {
+  const row = (id: string, extra: Record<string, unknown>) => ({
+    id, status: 'ACTIVE', currency: 'TRY', lastActionDate: new Date().toISOString(),
+    clientId: TEST_CLIENT.id, client: { id: TEST_CLIENT.id, name: TEST_CLIENT.name }, totalClaim: 1000, ...extra,
+  });
+  /** "Finansal Durum" panelinde verilen para biriminin kutusu. */
+  const currencyBox = (currency: string) => {
+    const heading = screen.getByText((_content, el) => el?.tagName === 'H4' && (el.textContent || '').includes('Finansal Durum'));
+    const box = within(heading.closest('div')!).getByText(currency).parentElement?.parentElement;
+    if (!box) throw new Error(`${currency} kutusu yok`);
+    return within(box);
+  };
+  const digits = (text: string | null | undefined) => (text ?? '').replace(/[^0-9]/g, '');
+  const expenseOf = (currency: string) => currencyBox(currency).getByText('Masraf').previousElementSibling;
+  const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  const openWith = async (rows: unknown[]) => {
+    mocked.getCases.mockResolvedValue({ data: rows });
+    renderPage();
+    await settle();
+    fireEvent.click(screen.getByText(TEST_CLIENT.displayName));
+    await settle();
+  };
+
+  it('kısmi ödeme yazıyla görünür: toplam ve ödenen aynı kutuda', async () => {
+    await openWith([
+      row('m-1', { totalExpense: 1920, expenseCollected: 1200, expenseTotals: [{ currency: 'TRY', total: 1920, collected: 1200 }] }),
+      row('m-2', { totalExpense: 80, expenseCollected: 0, expenseTotals: [{ currency: 'TRY', total: 80, collected: 0 }] }),
+    ]);
+    expect(digits(expenseOf('TRY')?.textContent)).toBe('2000');
+    expect(digits(currencyBox('TRY').getByText(/^Ödenen:/).textContent)).toBe('1200');
+    expect(expenseOf('TRY')?.className).toContain('text-amber-600'); // kısmen ödendi
+  });
+
+  it('farklı para birimleri tek toplamda birleşmez: dövizli dosyanın TL masrafı TRY kutusunda yazılır', async () => {
+    await openWith([
+      row('m-tl', { totalExpense: 100, expenseCollected: 0, expenseTotals: [{ currency: 'TRY', total: 100, collected: 0 }] }),
+      row('m-usd', { currency: 'USD', totalClaim: 700, totalExpense: null, expenseCollected: null, expenseTotals: [{ currency: 'TRY', total: 90, collected: 90 }, { currency: 'USD', total: 5, collected: 0 }] }),
+    ]);
+    expect(digits(expenseOf('TRY')?.textContent)).toBe('190');
+    expect(digits(currencyBox('TRY').getByText(/^Ödenen:/).textContent)).toBe('90');
+    expect(digits(expenseOf('USD')?.textContent)).toBe('5');
+    expect(digits(currencyBox('USD').getByText('Alacak').previousElementSibling?.textContent)).toBe('700');
+  });
+
+  it('masrafı olmayan dosyada ödenen satırı yazılmaz; para birimi kodu bozuk talep ekranı düşürmez', async () => {
+    await openWith([
+      row('m-yok', { totalExpense: 0, expenseCollected: 0, expenseTotals: [] }),
+      row('m-bozuk', { totalExpense: null, expenseCollected: null, expenseTotals: [{ currency: 'TL', total: 40, collected: 0 }] }),
+    ]);
+    expect(digits(expenseOf('TRY')?.textContent)).toBe('0');
+    expect(currencyBox('TRY').queryByText(/^Ödenen:/)).toBeNull();
+    expect(digits(expenseOf('TL')?.textContent)).toBe('40');
   });
 });

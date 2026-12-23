@@ -208,7 +208,7 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
     await collection(50, 'CONFIRMED', 'HELD'); // mahsubu bekliyor → sayılmaz
     await collection(20, 'CONFIRMED', 'REVERSED'); // bekletme satırı var ama HELD değil → sayılır
     await collection(7, 'CANCELLED'); // iptal → sayılmaz
-    await db.expenseRequest.create({ data: { tenantId: T, caseId: k.k3, clientId: client.A, createdById: u.full, totalAmount: 30, paidAmount: 10, currency: 'TRY' } as never });
+    await db.expenseRequest.create({ data: { tenantId: T, caseId: k.k3, clientId: client.A, createdById: u.full, totalAmount: 30, paidTotal: 10, currency: 'TRY' } as never });
     await db.caseLifecycle.create({ data: { caseId: k.k3, stage: 'INITIAL', action: 'TEBLIGAT', createdAt: new Date(base - 10 * DAY) } });
     await db.caseLifecycle.create({ data: { caseId: k.k3, stage: 'INITIAL', action: 'NOT_EKLENDI', createdAt: new Date(base) } }); // "son işlem" kümesinde değil
   });
@@ -263,7 +263,7 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
       const res = await get(u.full, `/clients/${client.A}/cases?limit=100`).expect(200);
       const row = (key: string) => res.body.cases.find((item: { id: string }) => item.id === k[key]);
       expect(Object.keys(row('k3')).sort()).toEqual(
-        ['caseDate', 'caseStatus', 'clientRole', 'currency', 'daysUntilPassive', 'expenseCollected', 'fileNumber', 'id', 'lastActionDate',
+        ['caseDate', 'caseStatus', 'clientRole', 'currency', 'daysUntilPassive', 'expenseCollected', 'expenseTotals', 'fileNumber', 'id', 'lastActionDate',
           'lastAutoActionAt', 'principalAmount', 'status', 'totalClaim', 'totalCollected', 'totalExpense', 'updatedAt'],
       );
       expect(row('k3')).toMatchObject({

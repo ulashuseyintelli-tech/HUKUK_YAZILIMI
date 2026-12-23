@@ -155,8 +155,11 @@ export interface ClientCaseListRow {
   daysUntilPassive: number | null;
   totalClaim: number;
   totalCollected: number;
-  totalExpense: number;
-  expenseCollected: number;
+  /** Dosyanın para biriminde tek toplam; taleplerden biri başka para birimindeyse null (bkz. expenseTotals). */
+  totalExpense: number | null;
+  expenseCollected: number | null;
+  /** Para birimi başına masraf (iptal hariç; collected = kayıtlı ödemeler). */
+  expenseTotals: Array<{ currency: string; total: number; collected: number }>;
   clientRole: "ALACAKLI" | "ORTAK_ALACAKLI";
 }
 export interface ClientCasesResponse {

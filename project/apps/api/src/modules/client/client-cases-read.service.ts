@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { loadCaseExpenseSummaries, type CaseExpenseSummary } from '../case/case-expense-summary';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from '../case/iik78-inactivity';
 import { EXCLUDE_ALLOCATION_HELD_COLLECTIONS } from '../collection/collection-allocation-hold';
@@ -17,7 +18,8 @@ export const CLIENT_CASES_MAX_PAGE = 100_000;
 const LAST_ACTION_LIFECYCLE_ACTIONS = ['ICRA_ISLEMI', 'TEBLIGAT', 'HACIZ', 'TAHSILAT', 'STATUS_CHANGE'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export interface ClientCaseRow {
+/** Masraf alanları (`totalExpense`, `expenseCollected`, `expenseTotals`) dosya listesiyle ortaktır: case-expense-summary.ts. */
+export interface ClientCaseRow extends CaseExpenseSummary {
   id: string;
   fileNumber: string;
   status: string;
@@ -31,8 +33,6 @@ export interface ClientCaseRow {
   daysUntilPassive: number | null;
   totalClaim: number;
   totalCollected: number;
-  totalExpense: number;
-  expenseCollected: number;
   /** Bu müvekkilin dosyadaki rolü (yalnız `Case.clientId` ile bağlıysa ALACAKLI). */
   clientRole: ClientCaseMembershipRole;
 }
@@ -123,17 +123,13 @@ export class ClientCasesReadService {
 
     // Finansal özet ve son işlem: `CaseService.findAll` ile aynı tanımlar, sayfa için toplu (groupBy) okunur.
     const caseIds = rows.map((row) => row.id);
-    const [collections, expenses, claims, lastActions] = await Promise.all([
+    const [collections, expenseSummaryOf, claims, lastActions] = await Promise.all([
       this.prisma.collection.groupBy({
         by: ['caseId'],
         where: { tenantId, caseId: { in: caseIds }, status: 'CONFIRMED', ...EXCLUDE_ALLOCATION_HELD_COLLECTIONS },
         _sum: { amount: true },
       }),
-      this.prisma.expenseRequest.groupBy({
-        by: ['caseId'],
-        where: { tenantId, caseId: { in: caseIds } },
-        _sum: { totalAmount: true, paidAmount: true },
-      }),
+      loadCaseExpenseSummaries(this.prisma, tenantId, rows),
       this.prisma.claimItem.groupBy({
         by: ['caseId'],
         where: { tenantId, caseId: { in: caseIds } },
@@ -147,7 +143,6 @@ export class ClientCasesReadService {
       }),
     ]);
     const collectedBy = new Map(collections.map((row) => [row.caseId, Number(row._sum.amount ?? 0)]));
-    const expenseBy = new Map(expenses.map((row) => [row.caseId, row._sum]));
     const claimBy = new Map(claims.map((row) => [row.caseId, row]));
     const lastActionBy = new Map(lastActions.map((row) => [row.caseId, row._max.createdAt]));
 
@@ -174,8 +169,7 @@ export class ClientCasesReadService {
         // Toplam alacak: alacak kalemi varsa talep tutarları toplamı, yoksa asıl alacak (dosya listesiyle aynı).
         totalClaim: claim && claim._count._all > 0 ? Number(claim._sum.demandedAmount ?? 0) : Number(principalAmount ?? 0),
         totalCollected: collectedBy.get(row.id) ?? 0,
-        totalExpense: Number(expenseBy.get(row.id)?.totalAmount ?? 0),
-        expenseCollected: Number(expenseBy.get(row.id)?.paidAmount ?? 0),
+        ...expenseSummaryOf(row),
         clientRole: resolveClientCaseRole(row.caseClients.map((link) => link.role)),
       };
     });
