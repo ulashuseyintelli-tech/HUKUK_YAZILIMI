@@ -138,7 +138,9 @@ export const F03_WRITE_ROUTES: Readonly<Record<string, F03WriteRoute>> = {
 /**
  * Hiçbir satır yazmadığı gerçek rolle ölçülen POST önizlemeleri (`f03-restricted-role` HTTP testi her satırı çalıştırır).
  * `@AllowViewerReadOnlyPost()` işareti tek başına yetmez: o işaret VIEWER için "iş verisi yazmaz" demektir, teknik iz yazan
- * ucu da kapsar. `POST /uyap/debtor/assets` bu yüzden işaretli olduğu hâlde burada yoktur: `UyapRequestLog`a yazar. Kaldırılmış
+ * ucu da kapsar. `POST /uyap/debtor/assets` bu yüzden işaretli olduğu hâlde burada yoktur: `UyapRequestLog`a yazar.
+ * `POST /policy-engine/cases/:caseId/can-perform-action` da yoktur: işlem koduyla çağrılınca `CpeDecisionLog`a karar kaydı yazar
+ * (Y-46'ya kadar yalnız boş gövdeyle ölçülebiliyordu ve yazmıyor görünüyordu). Kaldırılmış
  * `POST /claim-items/calculate-interest` de yoktur: her çağrıda hata verir ve tek etkisi hata kaydı satırıdır.
  */
 export const F03_PREVIEW_ROUTES: ReadonlySet<string> = new Set([
@@ -165,7 +167,6 @@ export const F03_PREVIEW_ROUTES: ReadonlySet<string> = new Set([
   'POST /ocr/classify-text',
   'POST /ocr/supported-formats',
   'POST /poa/check/valid-for-lawyers',
-  'POST /policy-engine/cases/:caseId/can-perform-action',
   'POST /template-engine/haciz-tutanagi',
   'POST /template-engine/icra-emri',
   'POST /template-engine/odeme-emri',
