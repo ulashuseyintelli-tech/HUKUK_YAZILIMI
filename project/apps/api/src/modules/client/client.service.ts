@@ -1,7 +1,7 @@
 import { lockProducerTask, reopenOperationalTask } from '../task/operational-task-reopen';
 import * as f03 from '../../common/f03-boundary';
 import { assertClientObjectScope, clientObjectScope, isClientObjectInScope } from './client-object-scope';
-import { Injectable, Inject, BadRequestException, ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException, Logger } from '@nestjs/common';
+import { Injectable, Inject, BadRequestException, ConflictException, ForbiddenException, NotFoundException, Optional, ServiceUnavailableException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
@@ -33,6 +33,7 @@ import { assertClientConsentGateForWrite } from './client-consent.service';
 import { presentInternalClient } from './client-internal-read.presenter';
 import { effectiveClientIdentityNo } from './client-effective-identity';
 import { withClientCaseCounts } from './client-case-membership';
+import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { clientUpdateBusinessPayload, requireClientUpdateVersion, clientVersionConflict } from './client-update-version';
 import { assertNoMaskedClientWrite } from './client-masked-write-guard';
 import { disableClientPortalAccessInTx } from './client-portal-access-state';
@@ -346,6 +347,8 @@ export class ClientService {
     private poaExpiryDelivery?: PoaExpiryDeliveryService,
     private notificationDispatcher?: NotificationDispatcherService,
     @Inject(ClientNotificationHistoryAccessService) private readonly notificationHistory?: ClientNotificationHistoryAccessService,
+    // Test modül bağlamları sağlamayabilir; bayrak açıkken eksikse requireCaseViewScope 403 verir (fail-closed).
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   private async getPoaReminderDeliveryState(
@@ -567,7 +570,7 @@ export class ClientService {
   }
 
   // Tüm müvekkilleri listele
-  async findAll(tenantId: string, type?: string, readScope?: Prisma.ClientWhereInput) {
+  async findAll(tenantId: string, type?: string, readScope?: Prisma.ClientWhereInput, actorUserId?: string) {
     const clients = await this.prisma.client.findMany({
       where: { 
         tenantId, 
@@ -586,7 +589,17 @@ export class ClientService {
     this.logger.debug(`CLIENT_LIST count=${clients.length} tenantId=${tenantId}`);
     // F06 R03 PR-6 (CL-R06): `_count.cases` artık üyelik kuralıyla (Case.clientId YA DA alacaklı / ortak alacaklı
     // CaseClient; ayrık dosya) hesaplanır — eski ilişki sayımı yalnız Case.clientId'yi sayıyordu. Yanıt biçimi aynı.
-    return withClientCaseCounts(this.prisma, tenantId, clients);
+    return withClientCaseCounts(this.prisma, tenantId, clients, await this.caseCountScope(tenantId, actorUserId));
+  }
+
+  /**
+   * D05-5 — müvekkil listesindeki dosya sayısının görünüm kapsamı: müvekkil ekranı (ClientCasesReadService) ve dosya listesi
+   * (CaseService.findAll) ile AYNI kaynak. Yeni kapsam kuralı tanımlamaz; `null` → bayrak kapalı ya da büro geneli izin.
+   *
+   * @remarks Çağrıldığı yerler: findAll() ve search() → readInternalClients() → GET /clients
+   */
+  private async caseCountScope(tenantId: string, actorUserId: string | undefined): Promise<Prisma.CaseWhereInput | null> {
+    return (await requireCaseViewScope(this.caseViewScope)?.scopeWhere(tenantId, actorUserId)) ?? null;
   }
 
   // Tek müvekkil getir
@@ -641,8 +654,8 @@ export class ClientService {
   async readInternalClients(tenantId: string, actorUserId: string, type?: string, search?: string) {
     const scope = await this.internalClientReadScope(tenantId, actorUserId);
     const clients = search
-      ? await this.search(tenantId, search, scope)
-      : await this.findAll(tenantId, type, scope);
+      ? await this.search(tenantId, search, scope, actorUserId)
+      : await this.findAll(tenantId, type, scope, actorUserId);
     return clients.map(client => presentInternalClient(client, 'LIST'));
   }
 
@@ -2400,7 +2413,7 @@ export class ClientService {
   }
 
   // Arama
-  async search(tenantId: string, query: string, readScope?: Prisma.ClientWhereInput) {
+  async search(tenantId: string, query: string, readScope?: Prisma.ClientWhereInput, actorUserId?: string) {
     const clients = await this.prisma.client.findMany({
       where: {
         tenantId,
@@ -2423,7 +2436,7 @@ export class ClientService {
       take: 20,
     });
     // F06 R03 PR-6 (CL-R06): findAll ile aynı kural ve aynı yanıt biçimi (`_count.cases`).
-    return withClientCaseCounts(this.prisma, tenantId, clients);
+    return withClientCaseCounts(this.prisma, tenantId, clients, await this.caseCountScope(tenantId, actorUserId));
   }
 }
 

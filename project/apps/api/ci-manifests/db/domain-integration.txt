@@ -527,6 +527,8 @@ src/modules/client/__tests__/client-object-scope-1b.http.db-gated.integration.sp
 # FINAL-R03 K-EK-09: kendi kimligiyle degistirilen muvekkil nesneleri (vekalet, onay, form baglantisi, basvuru, saklama, bilgi talebi, ozel veri yetkisi); kapsam disi = var olmayan (404), yazim 0
 src/modules/client/__tests__/client-owned-object-write-scope-r03.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-co-creditor-cases.http.db-gated.integration.spec.ts
+# FINAL-R03 D05-5: muvekkilin dosya sayisi uc yuzeyde tek tanim (liste, muvekkil ekrani, dosya listesi); arsivli haric + gorunum kapsami
+src/modules/client/__tests__/client-case-count-one-definition-r03.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-deactivation-portal.http.db-gated.integration.spec.ts
 src/modules/client-approval/__tests__/client-approval-ledger-read.http.db-gated.integration.spec.ts
 # F08 R03 PR-3: onay kaydi + form baglantisi — pasif muvekkil, kopmus iliski, konu bagi (gercek PostgreSQL)

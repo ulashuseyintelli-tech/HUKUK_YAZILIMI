@@ -431,7 +431,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /clients/special-category-records/:recordId", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
   ],
   "client/client.controller.ts": [
-    ["GET /clients", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
+    ["GET /clients", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık); satırdaki dosya sayısı ayrıca dosya görünüm kapsamıyla (D05-5)"],
     ["GET /clients/:clientId/timeline", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
     ["GET /clients/:clientId/action-catalog", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
     ["GET /clients/:clientId/operating-snapshot", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],
