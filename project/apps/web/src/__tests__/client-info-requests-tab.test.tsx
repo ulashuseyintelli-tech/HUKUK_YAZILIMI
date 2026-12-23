@@ -189,6 +189,7 @@ describe('ClientInfoRequestsTab', () => {
 
   it.each([
     ['CLIENT_INFO_REQUEST_EMAIL_FAILED', 'Hatırlatma gönderilemedi; hatırlatma kaydedilmedi.'],
+    ['CLIENT_INFO_REQUEST_RECIPIENT_NOT_REGISTERED', 'Hatırlatma gönderilmedi: talebin alıcı adresi müvekkil kartında kayıtlı değil. Adresi müvekkil kartına ekleyin ya da kayıtlı adrese yeni talep gönderin.'],
     ['CLIENT_INFO_REQUEST_EMAIL_OUTCOME_UNKNOWN', 'Gönderim sonucu doğrulanamadı. Yeniden göndermeden önce mevcut sonucu kontrol edin.'],
   ])('handles provider %s without leaking provider text or resending', async (reasonCode, message) => {
     await openScoped();

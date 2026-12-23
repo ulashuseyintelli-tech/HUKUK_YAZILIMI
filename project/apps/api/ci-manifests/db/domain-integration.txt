@@ -595,3 +595,5 @@ src/modules/portal/__tests__/f09-r03-closure-acceptance.http.db-gated.integratio
 src/modules/client/__tests__/client-read-poa-no-file-path-f08.http.db-gated.integration.spec.ts
 # F08 R03 PR-11 (22.12.2026): bilgi talebi penceresi varsayilan alici okumasi — okunan adres acik alicisiz gonderimin kullandigi adresle ayni (birincil satir / en eski satir / duz e-posta); gonderemeyen aktor (yetkisiz USER, VIEWER, dosya disi ADMIN, baska buro), pasif muvekkil ve dosyaya bagli olmayan muvekkil icin adres donmez; okuma yan kayit uretmez (HTTP + gercek PostgreSQL).
 src/modules/address-discovery/__tests__/client-info-request-default-recipient-f08.http.db-gated.integration.spec.ts
+# FINAL-R03 F08 K3 (23.12.2026): bilgi talebi yalniz muvekkil kartinda KAYITLI adrese gider — kayitli olmayan adres 400 + neden kodu, talep / e-posta / baglanti / bildirim / not / denetim 0; hatirlatmada saklanan adres artik kayitli degilse 409, sayac degismez (gercek HTTP + PostgreSQL).
+src/modules/address-discovery/__tests__/client-info-request-registered-recipient-r03.http.db-gated.integration.spec.ts

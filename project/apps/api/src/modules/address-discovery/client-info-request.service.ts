@@ -19,6 +19,7 @@ import {
   redactInfoRequestRecord,
   redactInfoRequestRecords,
 } from './client-info-request-redaction';
+import { RECIPIENT_NOT_REGISTERED, registeredInfoRequestRecipient } from './client-info-request-recipient';
 import { maskEmail } from '../../common/pii-mask.util';
 import { CreateClientInfoRequestDto } from './dto/client-info-request.dto';
 import {
@@ -521,9 +522,17 @@ export class ClientInfoRequestService {
     }
 
     // F08 R03 PR-2 (§3.5): varsayılan alıcı kanonik çözümleyiciden gelir (birincil e-posta satırı →
-    // uygun e-posta satırı → müvekkil e-postası); açıkça verilen alıcı değiştirilmez. Alıcı ve
-    // sağlayıcı denetimi bağlantı üretiminden ÖNCE yapılır: reddedilen işlem yetim bağlantı bırakmaz.
-    const emailTo = dto.emailTo || clientEmailRecipient(client);
+    // uygun e-posta satırı → müvekkil e-postası). F08 K3: açıkça verilen alıcı yalnız müvekkil kartında
+    // KAYITLI bir adresse kabul edilir. Alıcı ve sağlayıcı denetimi bağlantı üretiminden ÖNCE yapılır:
+    // reddedilen işlem yetim bağlantı bırakmaz.
+    const emailTo = dto.emailTo ? registeredInfoRequestRecipient(client, dto.emailTo) : clientEmailRecipient(client);
+    if (dto.emailTo && !emailTo) {
+      throw new BadRequestException({
+        message:
+          'Bu e-posta adresi müvekkil kartında kayıtlı değil; bilgi talebi gönderilmedi. Önce adresi müvekkil kartına ekleyin ya da kayıtlı bir adres yazın.',
+        reasonCode: RECIPIENT_NOT_REGISTERED,
+      });
+    }
     if (!emailTo) {
       throw new BadRequestException({
         message: 'Müvekkilin e-posta adresi bulunamadı',
@@ -880,13 +889,26 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     // denetim oluşmaz (başarısız komut denetim üretmez).
     const liveClient = await tx.client.findFirst({
       where: { id: owner.clientId, tenantId, caseClients: { some: { caseId: owner.caseId } } },
-      select: { id: true, isActive: true },
+      select: {
+        id: true, isActive: true, email: true,
+        contacts: { where: { type: 'EMAIL' }, select: { type: true, isPrimary: true, value: true } },
+      },
     });
     if (!liveClient) throw new NotFoundException('Bilgi talebi bulunamadı');
     if (!liveClient.isActive) {
       throw new ConflictException({
         message: 'Pasif müvekkile hatırlatma gönderilemez.',
         reasonCode: 'CLIENT_INFO_REQUEST_CLIENT_INACTIVE',
+      });
+    }
+    // F08 K3: hatırlatma da yalnız kayıtlı adrese gider. Talebin saklı alıcısı (kuraldan önce serbest yazılmış ya da
+    // sonradan karttan silinmiş adres) artık kayıtlı değilse gönderim başlamaz.
+    const recipient = registeredInfoRequestRecipient(liveClient, request.emailTo);
+    if (!recipient) {
+      throw new ConflictException({
+        message:
+          'Bu talebin alıcı adresi müvekkil kartında kayıtlı değil; hatırlatma gönderilmedi. Adresi müvekkil kartına ekleyin ya da kayıtlı adrese yeni talep gönderin.',
+        reasonCode: RECIPIENT_NOT_REGISTERED,
       });
     }
 
@@ -915,7 +937,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
 
     // E-postayı gönder
     const emailResult = await this.emailProvider.send({
-      to: request.emailTo,
+      to: recipient,
       subject: generateReminderEmailSubject(emailData, newReminderCount),
       text: generateReminderEmailText(emailData),
     });
