@@ -12,7 +12,8 @@ import {
   type OfficeDisclosureTimelineEventType,
 } from '@/lib/api/client-financial-disclosure';
 
-const eventLabel: Record<OfficeDisclosureTimelineEventType, string> = {
+// F09 K1: `SEND_CLOSED` ortak istemci tipinde henüz yok; sunucu, gönderimi kapatılan sürümde `CANCELLED` yerine onu yollar.
+const eventLabel: Record<OfficeDisclosureTimelineEventType | 'SEND_CLOSED', string> = {
   VERSION_CREATED: 'Bildirim sürümü oluşturuldu',
   CORRECTION_DRAFT_CREATED: 'Düzeltme taslağı açıldı',
   OFFICE_APPROVAL_REQUESTED: 'Ofis onayı istendi',
@@ -26,6 +27,7 @@ const eventLabel: Record<OfficeDisclosureTimelineEventType, string> = {
   REVERSED: 'Bildirim ters kayıtla kapatıldı',
   SUPERSEDED: 'Bildirim yeni sürümle değiştirildi',
   CANCELLED: 'Bildirim iptal edildi',
+  SEND_CLOSED: 'Gönderim gerekçeyle kapatıldı',
 };
 
 const actorLabel = (event: OfficeDisclosureTimelineEvent) => {
@@ -115,7 +117,7 @@ export function DisclosureAuditPanel({
       {deliveryFailed ? (
         <div role="alert" className="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
           E-posta sağlayıcısının bildirimi kabul etmediği doğrulandı. İçerik ve
-          alıcı mühürü korunarak yalnız kontrollü retry başlatılabilir.
+          alıcı mühürü korunarak kontrollü retry başlatılabilir.
         </div>
       ) : null}
 

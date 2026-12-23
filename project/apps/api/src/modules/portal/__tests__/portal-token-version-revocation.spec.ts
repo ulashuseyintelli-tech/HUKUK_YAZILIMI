@@ -12,7 +12,7 @@ import { NotFoundException, UnauthorizedException, BadRequestException } from "@
 import * as bcrypt from "bcrypt";
 import { PortalService } from "../portal.service";
 
-function buildTx(over: any = {}) {
+function buildTx(over: any = {}): any {
   return {
     // D5-DIAG-R01: yazımdan önce transaction içinde adres kilidi + çakışma ölçümü (bu dosyada çakışma yok).
     $executeRaw: jest.fn().mockResolvedValue(0),
@@ -31,7 +31,14 @@ function buildTx(over: any = {}) {
 }
 
 function buildService(over: any = {}) {
+  // Y-18: müvekkilin dosyası yok; etkin büro kullanıcısında dosya kapsamı geçer (kapsam K11 spec'inin [8] kolunda ölçülür).
+  const scope = {
+    user: { findFirst: jest.fn().mockResolvedValue({ id: 'aktor' }) },
+    findMany: jest.fn().mockResolvedValue([{ id: "c1", _count: { caseClients: 0 }, caseClients: [] }]),
+  };
   const tx = over.tx ?? buildTx(over);
+  tx.user = scope.user;
+  tx.client.findMany = scope.findMany;
   const prisma: any = {
     clientPortalUser: {
       findFirst: jest.fn().mockResolvedValue(over.findFirstResult ?? null),
@@ -41,7 +48,8 @@ function buildService(over: any = {}) {
       update: jest.fn().mockImplementation((a: any) => Promise.resolve({ id: a.where.id, ...a.data })),
       updateMany: jest.fn().mockResolvedValue(over.updateManyResult ?? { count: 0 }),
     },
-    client: { findFirst: jest.fn().mockResolvedValue(over.clientFindFirstResult ? { isActive: true, ...over.clientFindFirstResult } : null) },
+    user: scope.user,
+    client: { findMany: scope.findMany, findFirst: jest.fn().mockResolvedValue(over.clientFindFirstResult ? { isActive: true, ...over.clientFindFirstResult } : null) },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
     // D5-DIAG-R01: hesap açma çakışma kapısının biçim farkı sorgusu; bu dosyada başka müvekkilde aynı adres yok.
     $queryRaw: jest.fn().mockResolvedValue(over.findFirstResult ? [over.findFirstResult] : []),

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button, Card } from '@hukuk/ui';
 import { useAuth } from '@/lib/auth-context';
+import type { ApiHttpError } from '@/lib/api-error';
 import {
   clientFinancialDisclosureApi,
   type OfficeDisclosureActionCapabilities,
@@ -70,13 +71,13 @@ export function DisclosureCancelPanel({ clientId, versionId, status, actions, on
         : 'Yeni bildirim taslağı açıldı. Onaylar ve alıcı seçimi baştan alınır.' });
       if (result.kind === 'REISSUE') onSelectVersion(result.id);
     },
-    onError: async (error, command) => {
+    onError: async (error: ApiHttpError, command) => {
       // Sunucu "durum değişti / artık yapılamaz" dediyse ekran bayattır: yüzeyler yenilenir, ayrıntı gösterilmez.
-      const response = (error as { response?: { status?: number; data?: { code?: unknown } } } | null)?.response;
-      const conflict = response?.status === 409;
+      const conflict = error.status === 409;
       // Yeni bildirimde kaynak kapısı: sürümün durumu değişmemiştir, dayanak kayıt geçersizdir. Yalnız sunucunun
       // kapalı küme kodu okunur; sunucu iletisi ekrana taşınmaz. "Gönderimi başladı" yalnız iptal için söylenir.
-      const sourceGone = conflict && command.kind === 'REISSUE' && SOURCE_GATE_CODES.includes(response?.data?.code as string);
+      const sourceGone = conflict && command.kind === 'REISSUE' &&
+        SOURCE_GATE_CODES.includes((error.body as { code?: unknown } | null | undefined)?.code as string);
       if (conflict) await refresh(command.clientId);
       if (active(command.context)) setMessage({ context: command.context, error: true, text: !conflict
         ? 'İşlem tamamlanamadı. Güncel yetki ve bildirim durumunu kontrol edin.'

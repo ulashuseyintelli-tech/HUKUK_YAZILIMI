@@ -80,7 +80,11 @@ describeDb("D5-DIAG-R01 — portal e-posta biçim farkı eşleşmesi (integratio
   }
   const reasonNames = (rejected: PromiseRejectedResult[]) =>
     rejected.map((r) => `${r.reason?.name ?? typeof r.reason}:${r.reason?.message ?? ""}`.slice(0, 120));
-  const actor = { userId: "d5-diag-r01-actor" } as any;
+  /** Y-18: dosya kapsamı aktörü veritabanından okur; her büronun kendi aktörü vardır, müvekkiller dosyasızdır. */
+  const actorOf = (tenantId: string) => ({ userId: `aktor-${tenantId}` });
+  const createActor = (tenantId: string) => prisma.user.create({ data: {
+    id: actorOf(tenantId).userId, tenantId, email: `${tenantId}@example.test`, role: "ADMIN", name: "Sentetik", surname: "Aktör",
+  } });
 
   beforeAll(async () => {
     module = await Test.createTestingModule({
@@ -108,6 +112,7 @@ describeDb("D5-DIAG-R01 — portal e-posta biçim farkı eşleşmesi (integratio
       await prisma.auditLog.deleteMany({ where: { tenantId: tid } });
       await prisma.clientPortalUser.deleteMany({ where: { client: { tenantId: tid } } });
       await prisma.client.deleteMany({ where: { tenantId: tid } });
+      await prisma.user.deleteMany({ where: { tenantId: tid } });
       await prisma.tenant.deleteMany({ where: { id: tid } });
     }
     await module.close();
@@ -120,6 +125,7 @@ describeDb("D5-DIAG-R01 — portal e-posta biçim farkı eşleşmesi (integratio
       data: { name: `D5-DIAG-R01 ${label} ${ts}`, slug: `d5-diag-r01-${label}-${ts}`.toLowerCase() },
     });
     createdTenantIds.push(tenant.id);
+    await createActor(tenant.id);
     const client = await prisma.client.create({ data: { tenantId: tenant.id, type: "PERSON", displayName: `${label} Müvekkil` } });
     return { tenant, client };
   }
@@ -245,7 +251,7 @@ describeDb("D5-DIAG-R01 — portal e-posta biçim farkı eşleşmesi (integratio
     const first = await seedPortalUser("ilk", stored);
     const other = await createClient("diger");
     for (const variant of [stored.toLowerCase(), stored.toUpperCase(), ` ${stored.toLowerCase()} `, `\t${stored}${NBSP}`, stored]) {
-      await expect(portal.createPortalUser(other.client.id, variant, "BaskaSifre123", other.tenant.id, actor)).rejects.toBeInstanceOf(
+      await expect(portal.createPortalUser(other.client.id, variant, "BaskaSifre123", other.tenant.id, actorOf(other.tenant.id))).rejects.toBeInstanceOf(
         ConflictException,
       );
     }
@@ -254,7 +260,7 @@ describeDb("D5-DIAG-R01 — portal e-posta biçim farkı eşleşmesi (integratio
     // kayıtlı adres boşluklu olsa da temiz / harf farklı yazım 409 alır
     const spaced = await seedPortalUser("bosluklu", ` Bosluklu.${tag}@D5-Diag-R01.Test `);
     for (const variant of [spaced.email.trim(), spaced.email.trim().toLowerCase(), spaced.email]) {
-      await expect(portal.createPortalUser(other.client.id, variant, "BaskaSifre123", other.tenant.id, actor)).rejects.toBeInstanceOf(
+      await expect(portal.createPortalUser(other.client.id, variant, "BaskaSifre123", other.tenant.id, actorOf(other.tenant.id))).rejects.toBeInstanceOf(
         ConflictException,
       );
     }
@@ -278,7 +284,7 @@ describeDb("D5-DIAG-R01 — portal e-posta biçim farkı eşleşmesi (integratio
       `${DOTTED_CAPITAL_I}lker.kapi.${tag}@d5-diag-r01.test`,
     ]) {
       const fresh = await createClient("yeni");
-      const created: any = await portal.createPortalUser(fresh.client.id, email, "BaskaSifre123", fresh.tenant.id, actor);
+      const created: any = await portal.createPortalUser(fresh.client.id, email, "BaskaSifre123", fresh.tenant.id, actorOf(fresh.tenant.id));
       expect(created.success).toBe(true);
       expect((await rowOf(created.portalUserId)).email).toBe(email); // adres girildiği biçimde saklanır
     }
@@ -286,7 +292,7 @@ describeDb("D5-DIAG-R01 — portal e-posta biçim farkı eşleşmesi (integratio
     // metin olmayan / boş alan → 400, hesap açılmaz
     const fourth = await createClient("alan");
     for (const bad of [...NON_TEXT, "   "]) {
-      await expect(portal.createPortalUser(fourth.client.id, bad as any, "BaskaSifre123", fourth.tenant.id, actor)).rejects.toBeInstanceOf(
+      await expect(portal.createPortalUser(fourth.client.id, bad as any, "BaskaSifre123", fourth.tenant.id, actorOf(fourth.tenant.id))).rejects.toBeInstanceOf(
         BadRequestException,
       );
     }
@@ -302,7 +308,7 @@ describeDb("D5-DIAG-R01 — portal e-posta biçim farkı eşleşmesi (integratio
     for (let i = 0; i < variants.length; i++) targets.push(await createClient(`yaris-${i}`));
     txGate = barrier(variants.length);
     const results = await Promise.allSettled(
-      variants.map((email, i) => portal.createPortalUser(targets[i].client.id, email, "BaskaSifre123", targets[i].tenant.id, actor)),
+      variants.map((email, i) => portal.createPortalUser(targets[i].client.id, email, "BaskaSifre123", targets[i].tenant.id, actorOf(targets[i].tenant.id))),
     ).finally(() => (txGate = null));
     const fulfilled = results.filter((r) => r.status === "fulfilled");
     const rejected = results.filter((r) => r.status === "rejected") as PromiseRejectedResult[];
@@ -330,8 +336,8 @@ describeDb("D5-DIAG-R01 — portal e-posta biçim farkı eşleşmesi (integratio
     const tenantB = await tenantOf(b.clientId);
     txGate = barrier(2);
     const results = await Promise.allSettled([
-      portal.createPortalUser(a.clientId, base, "BaskaSifre123", tenantA, actor),
-      portal.createPortalUser(b.clientId, base.toLowerCase(), "BaskaSifre123", tenantB, actor),
+      portal.createPortalUser(a.clientId, base, "BaskaSifre123", tenantA, actorOf(tenantA)),
+      portal.createPortalUser(b.clientId, base.toLowerCase(), "BaskaSifre123", tenantB, actorOf(tenantB)),
     ]).finally(() => (txGate = null));
     const rejected = results.filter((r) => r.status === "rejected") as PromiseRejectedResult[];
     expect(reasonNames(rejected)).toEqual(rejected.map(() => expect.stringMatching(/^ConflictException:/)));

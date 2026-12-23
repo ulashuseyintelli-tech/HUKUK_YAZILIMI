@@ -627,7 +627,9 @@ dbDescribe('F09 R03 PR-8 — pasif müvekkil okuma anı kapısı + ilk şifre as
       const before = await snapshot(freshClientId);
       const denied = await create(MASKED_LIST, ordinary).expect(403);
       expect(denied.body.reasonCode).toBeUndefined();
-      await expect(portal.createPortalUser(freshClientId, MASKED_LIST, MINIMAL, foreign, { userId: partner })).rejects.toMatchObject({ status: 404 });
+      const other = await db.user.create({ data: { tenantId: foreign, role: 'ADMIN', email: `${randomUUID()}@example.test`, name: 'Sentetik', surname: 'PR8 yabanci' } });
+      await db.lawyer.create({ data: { tenantId: foreign, userId: other.id, name: 'Sentetik', surname: 'PR8 Yabanci', lawyerRank: 'PARTNER' } });
+      await expect(portal.createPortalUser(freshClientId, MASKED_LIST, MINIMAL, foreign, { userId: other.id })).rejects.toMatchObject({ status: 404 });
       expect(await snapshot(freshClientId)).toEqual(before);
     });
 

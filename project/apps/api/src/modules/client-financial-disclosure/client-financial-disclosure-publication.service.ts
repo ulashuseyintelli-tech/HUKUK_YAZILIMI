@@ -1,5 +1,6 @@
 import { assertDisclosureRecipient } from './client-financial-disclosure-recipient';
 import { loadDisclosureDeliveryEvidence } from './client-financial-disclosure-delivery-evidence';
+import { loadDisclosureSendClosure } from './client-financial-disclosure-send-closure';
 import {
   ClientFinancialDisclosureStatus,
   OfficeApprovalStatus,
@@ -28,10 +29,13 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES,
   CLIENT_FINANCIAL_DISCLOSURE_CANCELLED_AUDIT_ACTION,
   CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_RELEASED_AUDIT_ACTION,
+  CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED_AUDIT_ACTION,
   ClientFinancialDisclosurePublicationAuthorizationError,
   ClientFinancialDisclosurePublicationError,
+  type CloseDisclosureSendInput,
   type DisclosureNotificationDispatcher,
   type DisclosurePublicationTransitionResult,
+  type DisclosureSendClosureResult,
   type DispatchDisclosureInput,
   type ReverseDisclosureInput,
   type RetryDisclosureSendInput,
@@ -146,7 +150,7 @@ export class ClientFinancialDisclosurePublicationService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
-        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
         this.assertNotTerminal(version);
 
         if (version.status === ClientFinancialDisclosureStatus.SEND_PENDING) {
@@ -195,7 +199,9 @@ export class ClientFinancialDisclosurePublicationService {
     try {
       claimed = await this.prisma.$transaction(async (tx) => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
-        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
+        // F09 K10: işlemi yapanın dosya kapsamı YALNIZ burada, sağlayıcı çağrısından önce aranır. Aşağıdaki kanıt / hata /
+        // yayın yazımları süzgeç ALMAZ: kabul edilmiş gönderimin sonucu, kişi bu arada dosyadan çıkarılsa da yazılır.
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
         this.assertNotTerminal(version);
         if (version.publishedAt !== null) {
           throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_ALREADY_PUBLISHED');
@@ -244,34 +250,40 @@ export class ClientFinancialDisclosurePublicationService {
         dispatch.errorCode ?? (messageId.length === 0 ? 'PROVIDER_MESSAGE_ID_MISSING' : 'PROVIDER_OUTCOME_INDETERMINATE');
       const deliveryOutcome = providerReceiptApproved && !dispatch.success &&
         dispatch.deliveryOutcome === 'REJECTED' ? 'REJECTED' : 'INDETERMINATE';
+      let closedMeanwhile: boolean;
       try {
-        await this.prisma.$transaction(async (tx) => {
+        closedMeanwhile = await this.prisma.$transaction(async (tx) => {
           await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
           const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
-          this.assertExactStatus(version, ClientFinancialDisclosureStatus.SEND_PENDING);
-          this.assertSameSend(claimed, version);
-          if (version.providerMessageId !== null || version.providerAcceptedAt !== null) {
-            throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION');
+          const closed = this.isSendClosedMeanwhile(claimed, version);
+          if (!closed) {
+            this.assertExactStatus(version, ClientFinancialDisclosureStatus.SEND_PENDING);
+            this.assertSameSend(claimed, version);
+            if (version.providerMessageId !== null || version.providerAcceptedAt !== null) {
+              throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION');
+            }
+            const moved = await tx.clientFinancialDisclosureVersion.updateMany({
+              where: {
+                id: version.id, tenantId: version.tenantId, status: ClientFinancialDisclosureStatus.SEND_PENDING,
+                sendRequestedAt: claimed.sendRequestedAt, publishedAt: null, providerMessageId: null, providerAcceptedAt: null,
+              },
+              data: {
+                status: ClientFinancialDisclosureStatus.SEND_FAILED,
+                sendFailureCode: failureCode, sendFailureDetail: dispatch.errorMessage ?? null,
+              },
+            });
+            this.assertSingleTransition(moved.count);
           }
-          const moved = await tx.clientFinancialDisclosureVersion.updateMany({
-            where: {
-              id: version.id, tenantId: version.tenantId, status: ClientFinancialDisclosureStatus.SEND_PENDING,
-              sendRequestedAt: claimed.sendRequestedAt, publishedAt: null, providerMessageId: null, providerAcceptedAt: null,
-            },
-            data: {
-              status: ClientFinancialDisclosureStatus.SEND_FAILED,
-              sendFailureCode: failureCode, sendFailureDetail: dispatch.errorMessage ?? null,
-            },
-          });
-          this.assertSingleTransition(moved.count);
           await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SEND_FAILED, {
             provider: this.dispatcher.providerName, failureCode, deliveryOutcome,
             sendRequestedAt: claimed.sendRequestedAt!.toISOString(),
           }, { actorType: 'SYSTEM' });
+          return closed;
         });
       } catch (error) {
         throw this.mapError(error);
       }
+      if (closedMeanwhile) throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_VERSION_TERMINAL');
       return {
         disclosureVersionId: claimed.id, previousStatus: ClientFinancialDisclosureStatus.SEND_PENDING,
         status: ClientFinancialDisclosureStatus.SEND_FAILED, replayed: false, sendFailureCode: failureCode,
@@ -292,15 +304,23 @@ export class ClientFinancialDisclosurePublicationService {
     // yayın ve yeniden gönderim sonraki BÜTÜN denemelerde bloklu kalır (uzlaştırma gerekir). Bu işaret olmasaydı
     // yinelenen komut değişmiş satırı kendisiyle karşılaştırıp yayımlayabilirdi.
     const sent = claimed;
-    let sealChange: ClientFinancialDisclosurePublicationError | null;
+    let blocked: ClientFinancialDisclosurePublicationError | null;
     try {
-      [claimed, sealChange] = await this.prisma.$transaction(async (tx): Promise<[LoadedVersion, ClientFinancialDisclosurePublicationError | null]> => {
+      [claimed, blocked] = await this.prisma.$transaction(async (tx): Promise<[LoadedVersion, ClientFinancialDisclosurePublicationError | null]> => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
         const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
+        const providerAcceptedAt = new Date();
+        const receipt = {
+          provider: dispatch.provider, providerMessageId: messageId,
+          providerAcceptedAt: providerAcceptedAt.toISOString(), sendRequestedAt: sent.sendRequestedAt!.toISOString(),
+        };
+        if (this.isSendClosedMeanwhile(sent, version)) {
+          await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SENT, receipt, { actorType: 'SYSTEM' });
+          return [sent, new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_VERSION_TERMINAL')];
+        }
         this.assertExactStatus(version, ClientFinancialDisclosureStatus.SEND_PENDING);
         const changed = this.sealChangeSince(sent, version);
         const sendFailureCode = changed ? SEND_SEAL_CHANGED_FAILURE_CODE : null;
-        const providerAcceptedAt = new Date();
         const moved = await tx.clientFinancialDisclosureVersion.updateMany({
           where: {
             id: version.id, tenantId: version.tenantId, status: ClientFinancialDisclosureStatus.SEND_PENDING,
@@ -309,17 +329,14 @@ export class ClientFinancialDisclosurePublicationService {
           data: { providerMessageId: messageId, providerAcceptedAt, sendFailureCode, sendFailureDetail: null },
         });
         this.assertSingleTransition(moved.count);
-        await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SENT, {
-          provider: dispatch.provider, providerMessageId: messageId,
-          providerAcceptedAt: providerAcceptedAt.toISOString(), sendRequestedAt: sent.sendRequestedAt!.toISOString(),
-        }, { actorType: 'SYSTEM' });
+        await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SENT, receipt, { actorType: 'SYSTEM' });
         // GÖNDERİLEN anlık görüntü (mühürlenen alıcı + metin + snapshot) + kanıt: yayın kapısı bununla karşılaştırır.
         return [{ ...sent, providerMessageId: messageId, providerAcceptedAt, sendFailureCode }, changed];
       });
     } catch (error) {
       throw this.mapError(error);
     }
-    if (sealChange) throw sealChange;
+    if (blocked) throw blocked;
     try {
       return await this.publishAccepted(input, claimed);
     } catch (error) {
@@ -337,7 +354,7 @@ export class ClientFinancialDisclosurePublicationService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
-        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
         this.assertNotTerminal(version);
         if (version.publishedAt !== null) {
           throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_ALREADY_PUBLISHED');
@@ -384,9 +401,9 @@ export class ClientFinancialDisclosurePublicationService {
    * İptal edilebilen durumlar: DRAFT, OFFICE_APPROVAL_PENDING, OFFICE_APPROVED, CONTENT_APPROVAL_PENDING,
    * CONTENT_APPROVED ve gönderimi hiç sahiplenilmemiş SEND_PENDING (`sendRequestedAt` boş, sağlayıcı kanıtı yok,
    * bu sürüm için hiç gönderim denetim kaydı yok). Gönderimi bir kez sahiplenilmiş, sağlayıcı kanıtı taşıyan,
-   * `SEND_FAILED` ya da yayımlanmış sürüm İPTAL EDİLEMEZ (tercih 3; K1 / K2 owner kararı): e-posta gitmiş
-   * olabilir. Kesin retten sonra yeniden deneme için serbest bırakılan `SEND_PENDING` de bu yüzden iptal
-   * edilemez (sağlayıcı bir kez çağrılmıştır); onun çıkışı yeniden gönderimdir.
+   * `SEND_FAILED` ya da yayımlanmış sürüm İPTAL EDİLEMEZ (tercih 3): e-posta gitmiş olabilir. Kesin retten sonra
+   * yeniden deneme için serbest bırakılan `SEND_PENDING` de bu yüzden iptal edilemez (sağlayıcı bir kez
+   * çağrılmıştır). Bunların çıkışı yeniden gönderim ya da gerekçeli kapatmadır (`closeClaimedSend`, F09 K1).
    *
    * Tek işlem, sıra: kök danışma kilidi (yayın / geri alma / yeni sürüm yazarlarıyla serileşir) → sürüm onay
    * kilidi (onay geçişleriyle serileşir; onay servisi yalnız bu kilidi alır, kök kilidini almaz → döngü yok) →
@@ -410,7 +427,7 @@ export class ClientFinancialDisclosurePublicationService {
       return await this.prisma.$transaction(async (tx) => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-financial-disclosure-approval:${input.tenantId}:${input.disclosureVersionId}`}, 0))`;
-        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
 
         await this.assertEligibleActor(tx, input.actorUserId, version.tenantId);
         this.assertNotTerminal(version);
@@ -501,6 +518,67 @@ export class ClientFinancialDisclosurePublicationService {
   }
 
   /**
+   * F09 K1 (B) — GÖNDERİMİ GEREKÇEYLE KAPATMA. Gönderimi sahiplenilmiş ama yayımlanamayan sürümü (sonucu belirsiz,
+   * kalıcı reddedilmiş ya da yanıt vermeden kesilmiş) `CANCELLED` yapar; büro yeni bildirimi iki yeni onayla ve
+   * alıcıyı baştan seçerek hazırlar (`createReissueVersion` / `createCorrectionVersion`, kuralları aynen).
+   *
+   * Cagrildigi yerler:
+   * - ClientFinancialDisclosureController.closeSend() -> POST /client-financial-disclosures/:disclosureVersionId/close-send
+   *
+   * Sağlayıcı ÇAĞRILMAZ. Gönderim izleri (`sendRequestedAt`, hata kodu / ayrıntısı), mühürlü alıcı ve metin, onaylar ve
+   * eski denetim kayıtları DEĞİŞMEZ; tek yeni denetim kaydı kanıt sınıfını ve "müvekkile ulaşmış olabilir" işaretini
+   * taşır. "Gönderilmedi" beyanı üretilmez. Neyin kapatılabileceğine `loadDisclosureSendClosure` karar verir: sağlayıcının
+   * kabul ettiği sürüm (K2) ve çağrısı hâlâ sürüyor olabilecek sürüm kapatılamaz.
+   *
+   * Kök danışma kilidi altında çalışır; yayın, yeniden gönderim, geri alma ve yeni sürüm yazarlarıyla serileşir. Onay
+   * servisi `SEND_*` durumunda hiçbir şey yazmadığından onay kilidi alınmaz. Düzeltmenin `supersedesVersionId` bağı
+   * iptaldeki gibi kaldırılır (iz denetim kaydında); önceki yayımlanmış sürüm ve kök işaretçisi değişmez.
+   */
+  async closeClaimedSend(input: CloseDisclosureSendInput): Promise<DisclosureSendClosureResult> {
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
+        await this.assertEligibleActor(tx, input.actorUserId, version.tenantId);
+        this.assertNotTerminal(version);
+        if (reason.length === 0 || reason.length > CLIENT_FINANCIAL_DISCLOSURE_CANCEL_REASON_MAX_LENGTH) {
+          throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_SEND_CLOSE_NOT_ALLOWED');
+        }
+        const closure = await loadDisclosureSendClosure(tx, version, Date.now());
+        if (closure.state === 'SEND_IN_PROGRESS') {
+          throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_SEND_IN_PROGRESS');
+        }
+        if (closure.state !== 'AVAILABLE') {
+          throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_SEND_CLOSE_NOT_ALLOWED');
+        }
+        if (input.expectedStatus !== version.status) {
+          throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION');
+        }
+        const moved = await tx.clientFinancialDisclosureVersion.updateMany({
+          where: {
+            id: version.id, tenantId: version.tenantId, status: version.status, sendRequestedAt: version.sendRequestedAt,
+            cancelledAt: null, publishedAt: null, providerMessageId: null, providerAcceptedAt: null,
+          },
+          data: { status: ClientFinancialDisclosureStatus.CANCELLED, cancelledAt: new Date(), supersedesVersionId: null },
+        });
+        this.assertSingleTransition(moved.count);
+        const mayHaveReachedClient = closure.deliveryEvidence !== 'REJECTED';
+        await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED_AUDIT_ACTION, {
+          previousStatus: version.status,
+          reason,
+          deliveryEvidence: closure.deliveryEvidence,
+          mayHaveReachedClient,
+          ...(version.supersedesVersionId ? { releasedSupersedesVersionId: version.supersedesVersionId } : {}),
+        }, { actorType: 'USER', userId: input.actorUserId });
+        return { ...this.result(version, version.status, ClientFinancialDisclosureStatus.CANCELLED, false), mayHaveReachedClient };
+      });
+    } catch (error) {
+      throw this.mapError(error);
+    }
+  }
+
+  /**
    * §35.13 — `PUBLISHED → REVERSED`. Geçmiş ASLA silinmez: satır korunur, yalnız
    * `reversedAt` + client-safe `correctionReason` damgalanır.
    */
@@ -511,7 +589,7 @@ export class ClientFinancialDisclosurePublicationService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
-        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
 
         await this.assertEligibleActor(tx, input.actorUserId, version.tenantId);
         if (version.status === ClientFinancialDisclosureStatus.REVERSED) {
@@ -615,8 +693,8 @@ export class ClientFinancialDisclosurePublicationService {
         for (const id of [input.supersededVersionId, input.supersedingVersionId].sort()) {
           await this.lockVersion(tx, input.tenantId, id);
         }
-        const old = await this.loadVersion(tx, input.tenantId, input.supersededVersionId);
-        const fresh = await this.loadVersion(tx, input.tenantId, input.supersedingVersionId);
+        const old = await this.loadVersion(tx, input.tenantId, input.supersededVersionId, input.caseFilter);
+        const fresh = await this.loadVersion(tx, input.tenantId, input.supersedingVersionId, input.caseFilter);
 
         await this.assertEligibleActor(tx, input.actorUserId, old.tenantId);
         if (old.status === ClientFinancialDisclosureStatus.SUPERSEDED) {
@@ -737,13 +815,18 @@ export class ClientFinancialDisclosurePublicationService {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
   }
 
+  /**
+   * F09 K10 — `caseFilter`: işlemi yapanın dosya görünüm süzgeci (yalnız aktör komutlarının ilk okumasında verilir).
+   * Yeterlilik ve durum kapılarından ÖNCE çalışır: dosyayı göremeyen kişi, sürüm hiç yokmuş gibi AYNI 404'ü alır.
+   */
   private async loadVersion(
     tx: Prisma.TransactionClient,
     tenantId: string,
     versionId: string,
+    caseFilter?: Prisma.CaseWhereInput,
   ): Promise<LoadedVersion> {
     const version = await tx.clientFinancialDisclosureVersion.findFirst({
-      where: { id: versionId, tenantId },
+      where: { id: versionId, tenantId, ...(caseFilter ? { disclosure: { case: caseFilter } } : {}) },
       select: VERSION_SELECT,
     });
     if (!version) {
@@ -861,7 +944,7 @@ export class ClientFinancialDisclosurePublicationService {
    * (çıkış yolları db-gated testi R5). Sağlayıcının kabul ettiği düzeltmede kilit KALIR (R6; K1 / K2).
    * F09 R03 PR-3: SEND_FAILED düzeltme geri almayı KİLİTLEMEZ; geri alma onu bağdan çözer (R10a). Bu kapı bağsız kalan
    * düzeltmenin yeniden gönderimini düşürürse ya da kanıtı belirsizse sürüm SEND_FAILED kalır ve kök için yeni bildirim
-   * açılamaz (R10b / R10c; kapatma yolu owner kararıdır — K1).
+   * açılamaz (R10b / R10c); çıkışı gerekçeli kapatmadır (`closeClaimedSend`, F09 K1).
    */
   private async assertSourceCurrent(tx: Prisma.TransactionClient, version: LoadedVersion): Promise<void> {
     const state = await evaluateDisclosureSourceState(tx, {
@@ -1011,6 +1094,16 @@ export class ClientFinancialDisclosurePublicationService {
       data: { currentVersionId: version.id },
     });
     this.assertSingleTransition(moved.count);
+  }
+
+  /**
+   * F09 K1 — sağlayıcı yanıtı, sürüm KAPATILDIKTAN sonra mı geldi? Gönderim sahiplenmesi duran `CANCELLED` sürümü yalnız
+   * kapatma üretir (iptal sahiplenilmiş sürümü reddeder). O zaman yanıt denetim kaydına yazılır, kapatılmış satıra
+   * dokunulmaz ve sürüm yayımlanmaz: sağlayıcının ne dediği kaybolmaz, kapatma da geri açılmaz.
+   */
+  private isSendClosedMeanwhile(attempt: LoadedVersion, version: LoadedVersion): boolean {
+    return version.status === ClientFinancialDisclosureStatus.CANCELLED &&
+      version.sendRequestedAt !== null && version.sendRequestedAt.getTime() === attempt.sendRequestedAt?.getTime();
   }
 
   private assertSameSend(before: LoadedVersion, after: LoadedVersion): void {

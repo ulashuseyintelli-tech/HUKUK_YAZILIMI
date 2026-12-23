@@ -1,4 +1,5 @@
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, HttpException, HttpStatus } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 
 /**
  * CLIENT-P2-U03-TRACK-B-I04 — SEND, PUBLICATION AND REVERSAL RUNTIME
@@ -66,6 +67,13 @@ export const CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS = {
 export const CLIENT_FINANCIAL_DISCLOSURE_CANCELLED_AUDIT_ACTION = 'CLIENT_FINANCIAL_DISCLOSURE_CANCELLED';
 
 /**
+ * F09 K1 — gönderimin gerekçeyle kapatılmasının denetim eylemi. Sürümün son durumu iptal ile aynıdır (`CANCELLED`);
+ * "hiç gönderilmedi" (iptal) ile "gönderim denendi, sonucu kapatıldı" ayrımını BU eylem taşır. Yukarıdaki nesnenin
+ * dışındadır: gönderim kanıtı okuyan süzgeçler onu sağlayıcı sonucu saymamalıdır; ofis çizelgesi ayrıca okur.
+ */
+export const CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED_AUDIT_ACTION = 'CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED';
+
+/**
  * F09 R03 PR-3 — bu düzeltmeden önce geri alınmış sürüme hâlâ bağlı kalmış SEND_FAILED düzeltmenin, geri alma
  * isteğinin tekrarında bağdan çözülmesinin denetim eylemi (geri alınan sürüme yazılır; `releasedCorrectionVersionId`).
  * Aynı nedenle yukarıdaki nesnenin dışındadır: ikinci bir `REVERSED` olayı zaman çizelgesinde görünmemelidir.
@@ -74,7 +82,8 @@ export const CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_RELEASED_AUDIT_ACTION = 'CLI
 
 /**
  * F09 R03 PR-3 (tercih 1) — iptal edilebilen durumlar. `SEND_PENDING` yalnız gönderimi HİÇ sahiplenilmemişse
- * iptal edilir (servis ayrıca denetler); `SEND_FAILED` ve sonrası hiçbir zaman iptal edilmez (tercih 3, K1 / K2).
+ * iptal edilir (servis ayrıca denetler); `SEND_FAILED` ve sonrası hiçbir zaman iptal edilmez (tercih 3). Gönderimi bir
+ * kez sahiplenilmiş sürümün yolu kapatmadır (F09 K1, aşağıda).
  */
 export const CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES = [
   'DRAFT',
@@ -88,7 +97,13 @@ export const CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES = [
 export type ClientFinancialDisclosureCancellableStatus =
   (typeof CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES)[number];
 
-/** İptal gerekçesi büro içidir (yalnız denetim kaydına yazılır); üst sınır. */
+/**
+ * F09 K1 — gönderimi kapatılabilen durumlar. Son kararı `loadDisclosureSendClosure` verir: sağlayıcının kabul ettiği
+ * (K2), hiç gönderilmemiş ya da çağrısı hâlâ sürüyor olabilecek sürüm bu durumlarda da kapatılamaz.
+ */
+export const CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSABLE_STATUSES = ['SEND_PENDING', 'SEND_FAILED'] as const;
+
+/** İptal ve gönderim kapatma gerekçesi büro içidir (yalnız denetim kaydına yazılır); üst sınır. */
 export const CLIENT_FINANCIAL_DISCLOSURE_CANCEL_REASON_MAX_LENGTH = 500;
 
 /**
@@ -130,7 +145,10 @@ export const CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_AUTHORIZATION_ERROR_CODES =
   'DISCLOSURE_PUBLICATION_PROVIDER_NOT_PRODUCTION',
 ] as const;
 
-/** 409 — yaşam döngüsü / bütünlük / gönderim kanıtı ihlali. */
+/**
+ * 409 — yaşam döngüsü / bütünlük / gönderim kanıtı ihlali. Tek istisna `DISCLOSURE_PUBLICATION_VERSION_NOT_FOUND`: 404
+ * (F09 K10 — sürüm yok, başka büroda ya da işlemi yapanın göremediği dosyada; üçü ayırt edilemez).
+ */
 export const CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_INVARIANT_ERROR_CODES = [
   'DISCLOSURE_PUBLICATION_VERSION_NOT_FOUND',
   'DISCLOSURE_PUBLICATION_STATUS_INVALID',
@@ -151,6 +169,10 @@ export const CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_INVARIANT_ERROR_CODES = [
   // F09 R03 PR-3 (tercih 1 / 3): sürüm iptal edilebilir durumda değil — gönderimi sahiplenilmiş, sağlayıcı
   // kanıtı taşıyor, yayımlanmış ya da gerekçe geçersiz.
   'DISCLOSURE_PUBLICATION_CANCEL_NOT_ALLOWED',
+  // F09 K1 / K2: gönderim kapatılamaz — hiç gönderilmemiş, sağlayıcı kabul etmiş, yayımlanmış ya da gerekçe geçersiz.
+  'DISCLOSURE_PUBLICATION_SEND_CLOSE_NOT_ALLOWED',
+  // F09 K1: sağlayıcı çağrısı hâlâ sürüyor olabilir; güvenlik süresi dolmadan kapatılmaz.
+  'DISCLOSURE_PUBLICATION_SEND_IN_PROGRESS',
 ] as const;
 
 export type ClientFinancialDisclosurePublicationAuthorizationErrorCode =
@@ -179,15 +201,16 @@ export class ClientFinancialDisclosurePublicationAuthorizationError extends Forb
   }
 }
 
-/** 409. Sızıntı sınırı yukarıdakiyle aynıdır. */
-export class ClientFinancialDisclosurePublicationError extends ConflictException {
+/** 409; bulunamayan sürüm 404. Sızıntı sınırı yukarıdakiyle aynıdır. */
+export class ClientFinancialDisclosurePublicationError extends HttpException {
   constructor(readonly code: ClientFinancialDisclosurePublicationInvariantErrorCode) {
+    const statusCode = code === 'DISCLOSURE_PUBLICATION_VERSION_NOT_FOUND' ? HttpStatus.NOT_FOUND : HttpStatus.CONFLICT;
     super({
-      statusCode: 409,
+      statusCode,
       error: 'Client Financial Disclosure Publication Invariant Violation',
       code,
       message: publicationMessage(code),
-    });
+    }, statusCode);
     this.name = 'ClientFinancialDisclosurePublicationError';
   }
 }
@@ -225,25 +248,31 @@ export interface DisclosureNotificationDispatcher {
   }): Promise<DisclosureDispatchResult>;
 }
 
-export interface BeginDisclosureSendInput {
+/** F09 K10 — yayın servisinin aktör komutlarının ortak kapsam alanı. */
+export interface DisclosureActorScope {
+  /** F09 K10: işlemi yapanın dosya görünüm süzgeci (bayrak kapalı → yok); sürüm bu süzgeçle okunur. */
+  readonly caseFilter?: Prisma.CaseWhereInput;
+}
+
+export interface BeginDisclosureSendInput extends DisclosureActorScope {
   readonly tenantId: string;
   readonly disclosureVersionId: string;
   readonly actorUserId: string;
 }
 
-export interface DispatchDisclosureInput {
+export interface DispatchDisclosureInput extends DisclosureActorScope {
   readonly tenantId: string;
   readonly disclosureVersionId: string;
   readonly actorUserId: string;
 }
 
-export interface RetryDisclosureSendInput {
+export interface RetryDisclosureSendInput extends DisclosureActorScope {
   readonly tenantId: string;
   readonly disclosureVersionId: string;
   readonly actorUserId: string;
 }
 
-export interface ReverseDisclosureInput {
+export interface ReverseDisclosureInput extends DisclosureActorScope {
   readonly tenantId: string;
   readonly disclosureVersionId: string;
   readonly actorUserId: string;
@@ -252,7 +281,7 @@ export interface ReverseDisclosureInput {
 }
 
 /** F09 R03 PR-3 (tercih 1) — gönderimi hiç sahiplenilmemiş sürümün gerekçeli iptali. */
-export interface CancelDisclosureInput {
+export interface CancelDisclosureInput extends DisclosureActorScope {
   readonly tenantId: string;
   readonly disclosureVersionId: string;
   readonly actorUserId: string;
@@ -262,7 +291,10 @@ export interface CancelDisclosureInput {
   readonly expectedStatus: string;
 }
 
-export interface SupersedeDisclosureInput {
+/** F09 K1 — gönderimin gerekçeyle kapatılması. Alanların anlamı iptal girdisiyle aynıdır. */
+export type CloseDisclosureSendInput = CancelDisclosureInput;
+
+export interface SupersedeDisclosureInput extends DisclosureActorScope {
   readonly tenantId: string;
   /** Yayınlanmış, yerine geçilecek versiyon. */
   readonly supersededVersionId: string;
@@ -281,6 +313,11 @@ export interface DisclosurePublicationTransitionResult {
   readonly providerMessageId?: string;
   /** Gönderim başarısızsa provider'ın KOD'u (detay client'a ASLA gitmez). */
   readonly sendFailureCode?: string;
+}
+
+/** F09 K1 — kapatma sonucu; denetim kaydındaki "müvekkile ulaşmış olabilir" işaretini de taşır. */
+export interface DisclosureSendClosureResult extends DisclosurePublicationTransitionResult {
+  readonly mayHaveReachedClient: boolean;
 }
 
 function publicationMessage(code: ClientFinancialDisclosurePublicationErrorCode): string {
@@ -321,6 +358,10 @@ function publicationMessage(code: ClientFinancialDisclosurePublicationErrorCode)
       'A concurrent lifecycle transition already advanced this disclosure version.',
     DISCLOSURE_PUBLICATION_CANCEL_NOT_ALLOWED:
       'Disclosure version may not be cancelled: its send was already claimed, it carries provider evidence, it is published, or the reason is invalid.',
+    DISCLOSURE_PUBLICATION_SEND_CLOSE_NOT_ALLOWED:
+      'Disclosure send may not be closed: it was never attempted, the provider accepted it, the version is published, or the reason is invalid.',
+    DISCLOSURE_PUBLICATION_SEND_IN_PROGRESS:
+      'The provider call for this send may still be in progress; it may not be closed before the safety period ends.',
   };
   return messages[code];
 }

@@ -15,11 +15,18 @@ import { PortalService } from '../portal.service';
 import { PORTAL_PASSWORD_MIN_LENGTH } from '../dto/portal-password.dto';
 
 function build(over: any = {}) {
+  // Y-18: müvekkilin dosyası yok; etkin büro kullanıcısında dosya kapsamı geçer (kapsam K11 spec'inin [8] kolunda ölçülür).
+  const scope = {
+    user: { findFirst: jest.fn().mockResolvedValue({ id: 'aktor' }) },
+    findMany: jest.fn().mockResolvedValue([{ id: 'c1', _count: { caseClients: 0 }, caseClients: [] }]),
+  };
   const tx = {
+    user: scope.user,
     // D5-DIAG-R01: yazımdan önce transaction içinde adres kilidi + çakışma ölçümü (bu dosyada çakışma yok).
     $executeRaw: jest.fn().mockResolvedValue(0),
     $queryRaw: jest.fn(async (sql: any) => Array.isArray(sql) ? [{ id: 'c1', isActive: true, hasPortalAccess: false, portalUserId: null }] : []),
     client: {
+      findMany: scope.findMany,
       findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 'c1', hasPortalAccess: false, portalUserId: null }),
       update: jest.fn().mockImplementation((a: any) => Promise.resolve({ id: a.where.id, ...a.data })),
     },
@@ -30,7 +37,8 @@ function build(over: any = {}) {
     },
   };
   const prisma = {
-    client: { findFirst: jest.fn().mockResolvedValue({ id: 'c1', tenantId: 't1', isActive: true, hasPortalAccess: false, portalUserId: null }) },
+    user: scope.user,
+    client: { findMany: scope.findMany, findFirst: jest.fn().mockResolvedValue({ id: 'c1', tenantId: 't1', isActive: true, hasPortalAccess: false, portalUserId: null }) },
     clientPortalUser: {
       findFirst: jest.fn().mockResolvedValue(null), // email collision check
       findUnique: jest.fn().mockResolvedValue(null), // by clientId

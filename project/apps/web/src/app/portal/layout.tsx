@@ -43,6 +43,8 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
   const [sessionRejected, setSessionRejected] = useState(false);
   // Aynı oturum kapanışı için yönlendirme TEK kez yapılır (ör. öteki sekmeden art arda gelen depolama olayları).
   const redirectIssuedRef = useRef(false);
+  // F09 K19: son çıkışta sunucudaki oturum kapatılamadı; giriş sayfasının üstünde yazılır.
+  const [logoutIncomplete, setLogoutIncomplete] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -219,15 +221,42 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
     }
   };
 
-  const handleLogout = () => {
+  /**
+   * F09 K19 — çıkış. Tarayıcıdaki oturum HEMEN kapanır (ortak bilgisayarda sunucu beklenmez); ardından sunucudaki oturum
+   * kapatılır. Kapatılamazsa başarı gibi gösterilmez; belirteç yeniden denemek için saklanmaz.
+   */
+  const handleLogout = async () => {
+    const token = localStorage.getItem("portal_token");
     localStorage.removeItem("portal_token");
     localStorage.removeItem("portal_user");
+    setLogoutIncomplete(false);
     router.push("/portal/login");
+    if (!token) return;
+    try {
+      const res = await fetch(portalApiUrl("/api/portal/logout"), {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        keepalive: true, // sekme hemen kapatılsa da istek tamamlanır
+      });
+      // 401: oturum sunucuda zaten kapalı.
+      if (!res.ok && res.status !== 401) throw new Error(`LOGOUT_HTTP_${res.status}`);
+    } catch {
+      setLogoutIncomplete(true);
+    }
   };
 
   // Login, forgot-password ve reset-password sayfaları için layout gösterme
   if (pathname === "/portal/login" || pathname === "/portal/forgot-password" || pathname === "/portal/reset-password") {
-    return <>{children}</>;
+    return (
+      <>
+        {logoutIncomplete && (
+          <div role="alert" className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-center text-sm text-amber-900">
+            Bu cihazdaki oturumunuz kapandı, ancak sunucudaki oturum kapatılamadı. Bağlantınızı denetleyin, yeniden giriş yapıp tekrar çıkın.
+          </div>
+        )}
+        {children}
+      </>
+    );
   }
 
   if (loading || sessionRejected) {
