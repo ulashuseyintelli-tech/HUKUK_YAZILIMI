@@ -1,7 +1,7 @@
 import type { OfficeApprovalRequest, Prisma } from '@prisma/client';
 import type { CaseViewScopeService } from '../case/case-view-scope.service';
 import { applicableDelegations, currentDelegations, isDelegable } from './approval-delegation-policy';
-import { readApprovalPeople } from '../../common/approval-identity';
+import { isUsableApproverCard, readApprovalPeople } from '../../common/approval-identity';
 import { isDisclosureApproverEligible } from '../client-financial-disclosure/client-financial-disclosure-approval-eligibility';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { isPayoutApprover } from './client-payout-approval.policy';
@@ -16,13 +16,14 @@ export type Availability = { independentApproverCount: number | null; canDecide:
 type Pending = { savedIntent: unknown; payloadHash: string; expiresAt?: Date | null } & Pick<OfficeApprovalRequest, 'id' | 'tenantId' | 'requesterUserId' | 'actionCode' | 'targetRef' | 'targetType'>;
 type Candidate = {
   tenantId: string | null; isActive: boolean; staffMember: unknown;
-  lawyer: { lawyerRank: string; canApproveOfficeActions: boolean } | null;
+  lawyer: { lawyerRank: string; canApproveOfficeActions: boolean; tenantId?: string; isActive?: boolean } | null;
 };
 
-/** OfficeApprovalService.isApproverEligible ve sayımın ortak doğrudan yetki kuralı. */
+/** OfficeApprovalService.isApproverEligible ve sayımın ortak doğrudan yetki kuralı. Kartı pasif hesap onaycı değildir (B03-c). */
 export function isDirectOfficeApprover(user: Candidate | null, tenantId: string) {
   if (!user || !user.isActive || user.tenantId !== tenantId || user.staffMember) return false;
-  return !!user.lawyer && (user.lawyer.lawyerRank === 'PARTNER' || user.lawyer.canApproveOfficeActions === true);
+  if (!isUsableApproverCard(user.lawyer, tenantId)) return false;
+  return user.lawyer.lawyerRank === 'PARTNER' || user.lawyer.canApproveOfficeActions === true;
 }
 
 /**

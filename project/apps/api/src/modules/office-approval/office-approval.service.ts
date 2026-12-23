@@ -52,6 +52,7 @@ import {
   approvalIdentityUnprovenMessage,
   findUnprovenApprovalIdentities,
   isSameApprovalIdentity,
+  isUsableApproverCard,
   resolveApprovalIdentityCandidates,
 } from '../../common/approval-identity';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
@@ -564,8 +565,10 @@ export class OfficeApprovalService {
 
   /**
    * Approver yeterliliği PREDİKATI (paylaşılan; P4-4 inbox filtresi + assertApproverEligible + shadow service aynı
-   * lawyerRank/canApproveOfficeActions kuralını kullansın → drift YOK). aktif + aynı tenant + linkli Lawyer +
-   * (PARTNER veya canApproveOfficeActions). Staff DEĞİL (Lawyer linki yok). THROW ETMEZ → bool döner.
+   * lawyerRank/canApproveOfficeActions kuralını kullansın → drift YOK). aktif + aynı tenant + linkli ve ETKİN Lawyer
+   * kartı (B03-c: kartı pasif hesap onaycı sayılmaz) + (PARTNER veya canApproveOfficeActions). Staff DEĞİL (Lawyer
+   * linki yok). THROW ETMEZ → bool döner. Mali karar ve kesinleştirme (`isApproverEligibleInTx`,
+   * `assertApproverExecutionAuthorityInTx`) aynı yüklemi kullandığından kart şartı orada da geçerlidir.
    *
    * /// <remarks>
    * /// Çağrıldığı yerler:
@@ -581,7 +584,7 @@ export class OfficeApprovalService {
     const user = await db.user.findUnique({
       where: { id: userId },
       include: {
-        lawyer: { select: { lawyerRank: true, canApproveOfficeActions: true } },
+        lawyer: { select: { tenantId: true, isActive: true, lawyerRank: true, canApproveOfficeActions: true } },
         staffMember: { select: { id: true } },
       },
     });
@@ -821,14 +824,14 @@ export class OfficeApprovalService {
     // K-A1 SINIR: kişi kimliği kanıtı (bayrak açıkken) — öz-onay ve uygunluk kurallarından ÖNCE, ilk yazmadan ÖNCE.
     await this.assertApprovalIdentityProven(req, approverUserId, tx);
     // F05: kanıtlı talep eden karşısında belirsiz veya pasif bir karar vereni kabul etme.
-    // K-A1'in kartsız talep eden için koruduğu doğrudan hesap kuralı ve mali kararlar ayrıdır.
+    // K-A1'in kartsız talep eden için koruduğu doğrudan hesap kuralı ayrıdır. Kart şartı artık yalnız bu iki koda ait
+    // değildir (B03-c): mali kararlar dahil bütün türlerde uygunluk yüklemi aynı `isUsableApproverCard` kuralını kullanır.
     if (req.actionCode === ActionCode.CHANGE_STATUS || req.actionCode === 'EXPENSE_REQUEST_SEND') {
       const actor = await tx.user.findUnique({
         where: { id: approverUserId },
         select: { lawyer: { select: { tenantId: true, isActive: true } } },
       });
-      if (!actor?.lawyer || actor.lawyer.isActive === false ||
-        (actor.lawyer.tenantId && actor.lawyer.tenantId !== req.tenantId)) {
+      if (!isUsableApproverCard(actor?.lawyer, req.tenantId)) {
         throw new ForbiddenException('Geçerli avukat kartı gerekiyor.');
       }
       if (req.actionCode === ActionCode.CHANGE_STATUS &&

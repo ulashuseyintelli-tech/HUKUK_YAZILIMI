@@ -14,7 +14,7 @@
 //   typed response + fail-closed = 'enforce' (P4-6); 'enforce' adı/değeri BU FAZDA KULLANILMAZ (reserved). Approve/inbox/
 //   executor/deferred-execution P4-4/P4-5. ClientApprovalRequest'e DOKUNMAZ; RBAC/PermissionCatalog'a DOKUNMAZ; migration YOK.
 //
-// Karar matrisi (computeDecision): PARTNER → ALLOW; diğer herkes → WOULD_REQUIRE_APPROVAL. Delege onaycı
+// Karar matrisi (computeDecision): kartı ETKİN PARTNER → ALLOW; diğer herkes → WOULD_REQUIRE_APPROVAL. Delege onaycı
 // (canApproveOfficeActions) BAŞKASININ talebini onaylayabilir ama KENDİ talebini değil → o da WOULD_REQUIRE_APPROVAL.
 //
 // Multitenant: tüm okuma/yazma input.tenantId (truthful @CurrentUser) ile sınırlı; computeDecision actor'ı tenant-doğrular,
@@ -22,6 +22,7 @@
 
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { isUsableApproverCard } from '../../common/approval-identity';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
@@ -222,7 +223,7 @@ export class OfficeApprovalShadowService {
     const user = await this.prisma.user.findUnique({
       where: { id: actorUserId },
       include: {
-        lawyer: { select: { lawyerRank: true, canApproveOfficeActions: true } },
+        lawyer: { select: { tenantId: true, isActive: true, lawyerRank: true, canApproveOfficeActions: true } },
         staffMember: { select: { staffType: true } },
       },
     });
@@ -230,6 +231,10 @@ export class OfficeApprovalShadowService {
       return { decision: 'WOULD_REQUIRE_APPROVAL', reasonCode: 'ACTOR_NOT_RESOLVABLE', capacity: 'UNKNOWN' };
     }
     const lw = user.lawyer;
+    // B03-c: kartı pasif (ya da başka büronun) avukat onaycı sayılmaz → kendi işlemi için de onay gerekir.
+    if (lw && !isUsableApproverCard(lw, tenantId)) {
+      return { decision: 'WOULD_REQUIRE_APPROVAL', reasonCode: 'INACTIVE_LAWYER_CARD', capacity: lw.lawyerRank };
+    }
     if (lw && lw.lawyerRank === 'PARTNER') {
       return { decision: 'ALLOW', reasonCode: 'PARTNER_SELF_AUTHORITY', capacity: 'PARTNER' };
     }

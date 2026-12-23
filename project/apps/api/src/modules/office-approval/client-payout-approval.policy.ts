@@ -1,16 +1,21 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { isUsableApproverCard } from '../../common/approval-identity';
 import { PrismaService } from '../../prisma/prisma.service';
 import { lockAndAssertExecutionRole } from './office-approval-execution-authority';
 import { Capacity } from '../policy-engine/types/effective-permission.types';
 
-/** PayoutApprovalPolicy.assertEligible ve onay kutusundaki bağımsız kişi sayımı. */
+/** PayoutApprovalPolicy.assertEligible ve onay kutusundaki bağımsız kişi sayımı. Kartı pasif hesap onaycı değildir (B03-c). */
 export function isPayoutApprover(
-  user: { isActive: boolean; tenantId: string | null; lawyer: { lawyerRank: string; canApproveOfficeActions: boolean } | null } | null,
+  user: {
+    isActive: boolean; tenantId: string | null;
+    lawyer: { lawyerRank: string; canApproveOfficeActions: boolean; tenantId?: string; isActive?: boolean } | null;
+  } | null,
   tenantId: string,
 ): boolean {
-  const lw = user && user.isActive && user.tenantId === tenantId ? user.lawyer : null;
-  return !!lw && (lw.lawyerRank === 'PARTNER' || lw.lawyerRank === 'MANAGER' || lw.canApproveOfficeActions === true);
+  if (!user || !user.isActive || user.tenantId !== tenantId || !isUsableApproverCard(user.lawyer, tenantId)) return false;
+  const lw = user.lawyer;
+  return lw.lawyerRank === 'PARTNER' || lw.lawyerRank === 'MANAGER' || lw.canApproveOfficeActions === true;
 }
 
 const PAYOUT_APPROVAL_VALIDITY_MS = 168 * 60 * 60 * 1000;
@@ -31,7 +36,7 @@ export function payoutApprovalWindow(decidedAt: Date | null, now = new Date()): 
  * disposition ve gelecekteki her başka actionCode o metodu aynen kullanmaya devam eder — MANAGER'ı
  * yalnız money-out (payout) için yetkili sayan bu karar, OfficeApproval'daki HER onaya sızmaz.
  *
- * Kural: aktif + aynı tenant + linkli Lawyer + (lawyerRank IN (PARTNER, MANAGER) VEYA
+ * Kural: aktif + aynı tenant + linkli ve ETKİN Lawyer kartı (B03-c) + (lawyerRank IN (PARTNER, MANAGER) VEYA
  * canApproveOfficeActions=true). Staff DEĞİL (Lawyer linki yok — isApproverEligible ile aynı dışlama).
  */
 @Injectable()
@@ -60,7 +65,7 @@ export class PayoutApprovalPolicy {
   ): Promise<Capacity> {
     const user = await db.user.findUnique({
       where: { id: userId },
-      include: { lawyer: { select: { lawyerRank: true, canApproveOfficeActions: true } } },
+      include: { lawyer: { select: { tenantId: true, isActive: true, lawyerRank: true, canApproveOfficeActions: true } } },
     });
     if (!isPayoutApprover(user, tenantId)) {
       throw new ForbiddenException(

@@ -48,6 +48,19 @@ export function approvalIdentityCandidates(
   return candidates;
 }
 
+/**
+ * FINAL R03 / B03-c (owner kararı: "Sayılmasın") — onay yetkisi veren avukat kartı aynı büronun ETKİN kartıdır.
+ * Hesabı etkin olsa bile kartı pasif ya da başka büronun kartı olan kişi onaycı SAYILMAZ: onay kutusu, sayım, karar,
+ * mali karar ve kesinleştirme bu TEK yüklemi kullanır. Karar yolları iki alanı da okur; alanı okumamış salt okuma
+ * çağıranında (`undefined`) yalnız o alanın denetimi atlanır, yeni yetki doğmaz.
+ */
+export function isUsableApproverCard<T extends { tenantId?: string | null; isActive?: boolean }>(
+  card: T | null | undefined,
+  tenantId: string,
+): card is T {
+  return !!card && card.isActive !== false && (!card.tenantId || card.tenantId === tenantId);
+}
+
 /** Aynı hesap ya da aynı tenant'ta geçerli TCKN kesişimi → aynı kişi. */
 export async function isSameApprovalIdentity(
   db: ApprovalIdentityDb,
