@@ -396,6 +396,7 @@ src/modules/expense-request/__tests__/expense-send-reminder-f07.http.db-gated.in
 src/modules/expense-request/__tests__/expense-reversal-past-due.http.db-gated.integration.spec.ts
 # F07 R03 PR-4: takip gorevi anahtari + tekillik; tam odeme / iptalde yalniz talebe bagli acik gorevlerin kapanisi (tamamlanmis / iptal / Kontrolde korunur), kapsam 409, kullanici kapanisi yarisi; gonderim hatasi gorevi gercek gonderim kanitiyla kapanir.
 src/modules/expense-request/__tests__/expense-task-closure.http.db-gated.integration.spec.ts
+src/modules/expense-request/__tests__/expense-task-assignee.http.db-gated.integration.spec.ts
 # F07 R03 PR-5: dosya ekrani masraf satiri okumalari (ortak kalan + para birimi, okuma anindaki vade gostergesi, son EMAIL_* sonucu, gonderim kaniti, ters cevrilmis odeme + islem anahtari ozeti, iptal satiri, buro siniri 404, gorunum kapsami) ve dosya listesi masraf kovalari ucu (rota golgesi, 100 kimlik siniri, kapsam).
 src/modules/expense-request/__tests__/expense-view-status.http.db-gated.integration.spec.ts
 # F07 R03 PR-9: cozulemeyen sablon alani GERCEK dagitici + gercek sablon satiriyla (gonderim engeli, ayri neden kodu, yalniz alan adlari; yerel SMTP ikamesi); istatistik ucunda RECEIVED sayiminin olcumu (karakterizasyon; olculdu, degistirilmedi; sayac tanimi ayri owner karari bekler; gorunum kapsami bayraginin iki degeri).
