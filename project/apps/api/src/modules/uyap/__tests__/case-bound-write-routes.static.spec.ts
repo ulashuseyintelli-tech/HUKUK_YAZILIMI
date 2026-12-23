@@ -5,8 +5,8 @@ import * as ts from "typescript";
 /**
  * K-EK-09 (owner 23.12.2026, seçenek 3): "yazma daima dosya kapsamı + işlem yetkisi ile sınırlı" — YAZMA rotalarının kapalı envanteri.
  *
- * Bütün-controller rota envanteri (`case/__tests__/case-view-scope-global-route-inventory.static.spec.ts`) yalnız GET ve POST'u izler;
- * PUT / PATCH / DELETE orada görünmez. Bu spec aşağıdaki modüllerde BÜTÜN yazma fiillerini kaynaktan (TypeScript AST) okur:
+ * Bütün-controller rota envanteri (`case/__tests__/case-view-scope-global-route-inventory.static.spec.ts`) bütün uygulamada
+ * her rotayı tek sınıfla izler. Bu spec aşağıdaki modüllerde yazma tarafını daha derin okur; BÜTÜN yazma fiillerini kaynaktan (TypeScript AST) okur:
  *  1. Her yazma rotası burada tam bir kez sınıflıdır; yeni rota ya da yeni controller sınıflanmadan geçemez.
  *  2. KAPILI rotanın dekoratöründe kapı vardır. KAPILI_ICERDE rotanın handler'ında ya da andığı servis yönteminde kapsam çağrısı vardır.
  *  3. DOSYA_DISI denen rota dosya kimliği okumaz (yolunda ve handler metninde dosya kimliği geçmez) ve nedeni yazılıdır.

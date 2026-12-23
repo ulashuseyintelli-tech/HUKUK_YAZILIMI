@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { CASE_RELATED_CONTROLLERS, RouteClass, UNREGISTERED_ICRABOT_CONTROLLERS, UNRELATED_CONTROLLERS } from "./case-view-scope-route-inventory.data";
+import { CASE_RELATED_CONTROLLERS, RouteClass, RouteEntry, UNREGISTERED_ICRABOT_CONTROLLERS, UNRELATED_CONTROLLERS } from "./case-view-scope-route-inventory.data";
 
 /**
  * F02 P3 (owner kararları 09.11.2026) — dosya görünüm kapsamı BÜTÜN-CONTROLLER rota envanteri (fail-closed, kaynak taraması).
@@ -9,14 +9,15 @@ import { CASE_RELATED_CONTROLLERS, RouteClass, UNREGISTERED_ICRABOT_CONTROLLERS,
  * çoğunun hiçbir envanterde olmadığını gösterdi. Bu spec bütün `@Controller` dosyalarını kaynaktan okur ve şunları korur:
  *  1. Controller dosya kümesi kapalıdır: her dosya ya "dosyaya bağlı" (rotaları tek tek sınıflı) ya "dosyaya bağlı değil"
  *     (gerekçeli) ya da "çalışan uygulamada kayıtlı değil" listesindedir. Yeni controller dosyası sınıflanmadan geçemez.
- *  2. Dosyaya bağlı controller'larda her GET ve POST rotası veri dosyasında tek bir sınıfla yer alır. Yeni rota → kırmızı.
+ *  2. Dosyaya bağlı controller'larda her rota (GET / POST / PUT / PATCH / DELETE) veri dosyasında tek bir sınıfla yer alır. Yeni rota → kırmızı.
  *  3. KAPILI denen rotanın dekoratöründe kapı gerçekten vardır; KAPILI_ICERDE denen rotanın handler gövdesinde belirtilen
  *     kapsam çağrısı gerçekten geçer. Kapı taşıdığı hâlde başka sınıfta yazılmış rota da kırmızıdır (veri dürüst kalır).
  *  4. Kapısı henüz olmayan (ACIK) okumaların sayısı karar satırı başına burada sabitlenir; yalnız azalabilir.
  *  5. Dosyaya bağlı değil denen controller'da yolunda dosya kimliği taşıyan rota belirirse kırmızı.
  *
  * Bu spec davranışı ölçmez (onu HTTP + PostgreSQL spec'leri ölçer); yalnız sınıflamanın eksiksiz ve kaynakla uyumlu olduğunu ölçer.
- * PUT / PATCH / DELETE rotaları yazımdır ve owner kararıyla P3 okuma kapsamının dışındadır; tek tek listelenmez.
+ *  6. Yazım uçları (K-EK-09, owner 23.12.2026: yazma her zaman dosya kapsamı + işlem yetkisi ister) aynı sınıfları alır; ayrı "yazım" sınıfı
+ *     yoktur. DOSYA_DISI denen yazım ucu dosya kimliği okumaz; yolunda dosya kimliği taşıyan yazım ucu ya kapılıdır ya da başka kapısını adıyla yazar.
  */
 const MODULES_DIR = resolve(__dirname, "../..");
 const SRC_DIR = resolve(MODULES_DIR, "..");
@@ -44,9 +45,9 @@ function serviceMethodBody(file: string, method: string): string {
   }
   return lines.slice(start, end).join("\n");
 }
-const GATE_DECORATOR = /CaseViewScoped\(|ClientTotalViewScoped\(|CaseViewScopedBy\(|CaseViewScopedByObject\(|CaseViewScopeGuard|CaseObjectViewScopeGuard/;
+const GATE_DECORATOR = /CaseViewScoped\(|ClientTotalViewScoped\(|CaseViewScopedBy\(|CaseViewScopedByObject\(|CaseViewScopeGuard|CaseObjectViewScopeGuard|DebtorCaseViewScoped\(/;
 const CASE_KEYED_PATH = /:caseId\b|:caseDebtorId\b|\/cases?(\/|$)/;
-const CLASSES: RouteClass[] = ["KAPILI", "KAPILI_ICERDE", "BASKA_KAPI", "ISTISNA", "DOSYA_DISI", "YAZIM", "ACIK"];
+const CLASSES: RouteClass[] = ["KAPILI", "KAPILI_ICERDE", "BASKA_KAPI", "ISTISNA", "DOSYA_DISI", "ACIK"];
 
 type ParsedRoute = { key: string; verb: string; path: string; decorators: string; segment: string };
 
@@ -99,7 +100,9 @@ function parseController(source: string): ParsedRoute[] {
   };
   return marks.map((mark, idx) => {
     const start = blockStart(mark.line);
-    const end = idx + 1 < marks.length ? blockStart(marks[idx + 1].line) : lines.length;
+    // Aynı dosyadaki sonraki controller sınıfı, önceki sınıfın son rotasının gövdesi sayılmaz.
+    const nextClass = controllers.find((c) => c.line > mark.line);
+    const end = Math.min(idx + 1 < marks.length ? blockStart(marks[idx + 1].line) : lines.length, nextClass ? nextClass.line : lines.length);
     let signatureEnd = mark.line + 1;
     for (let q = mark.line + 1; q < Math.min(mark.line + 40, lines.length); q++) {
       signatureEnd = q;
@@ -120,7 +123,39 @@ function parseController(source: string): ParsedRoute[] {
 const toKey = (file: string) => relative(MODULES_DIR, file).replace(/\\/g, "/");
 const controllerFiles = walk(SRC_DIR).filter((file) => /^\s*@Controller\(/m.test(readFileSync(file, "utf8")));
 const parsed: Record<string, ParsedRoute[]> = Object.fromEntries(controllerFiles.map((file) => [toKey(file), parseController(readFileSync(file, "utf8"))]));
-const readRoutes = (file: string) => (parsed[file] ?? []).filter((r) => r.verb === "GET" || r.verb === "POST");
+const routesOf = (file: string) => parsed[file] ?? [];
+/** Dosya kimliği: yol değişkeni ya da handler metnindeki alan (açıklama satırları sayılmaz). */
+const CASE_ID_PARAM = /:(caseId|caseDebtorId)\b/;
+const readsCaseId = (r: ParsedRoute) => /\b(caseId|caseDebtorId)\b/.test(`${r.path}\n${r.segment.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1")}`);
+
+type Entries = Readonly<Record<string, readonly RouteEntry[]>>;
+/** Kaynaktaki rota kümesi ile veri dosyasının farkı (2. kural). Ayrı işlevdir: yeni kapısız yazım ucunu yakaladığı aşağıda sınanır. */
+function classificationProblems(source: Record<string, ParsedRoute[]>, inventory: Entries): string[] {
+  const problems: string[] = [];
+  for (const [file, entries] of Object.entries(inventory)) {
+    const keys = (source[file] ?? []).map((r) => r.key);
+    const listed = entries.map((e) => e[0]);
+    if (new Set(keys).size !== keys.length) problems.push(`${file}: kaynakta yinelenen rota`);
+    if (new Set(listed).size !== listed.length) problems.push(`${file}: veri dosyasında yinelenen rota`);
+    for (const key of keys) if (!listed.includes(key)) problems.push(`${file}: SINIFLANMAMIŞ ROTA ${key}`);
+    for (const key of listed) if (!keys.includes(key)) problems.push(`${file}: kaynakta olmayan rota ${key}`);
+  }
+  return problems;
+}
+
+/** Yazım uçlarının ek kuralı (6. kural). */
+function writeProblems(source: Record<string, ParsedRoute[]>, inventory: Entries): string[] {
+  const problems: string[] = [];
+  for (const [file, entries] of Object.entries(inventory)) {
+    for (const [key, cls, note] of entries) {
+      const route = (source[file] ?? []).find((r) => r.key === key);
+      if (!route || route.verb === "GET" || route.verb === "SSE") continue;
+      if (cls === "DOSYA_DISI" && readsCaseId(route)) problems.push(`${file} ${key}: DOSYA_DISI denen yazım ucu dosya kimliği okuyor`);
+      if (CASE_ID_PARAM.test(route.path) && !cls.startsWith("KAPILI") && !(cls === "BASKA_KAPI" && /kapsam/i.test(note))) problems.push(`${file} ${key}: yolunda dosya kimliği var, kapsamı yazılı değil (${cls})`);
+    }
+  }
+  return problems;
+}
 
 describe("F02 P3 — bütün-controller dosya görünüm kapsamı rota envanteri (fail-closed)", () => {
   it("envanter dolu: controller dosyaları ve rotaları kaynaktan okundu", () => {
@@ -165,17 +200,8 @@ describe("F02 P3 — bütün-controller dosya görünüm kapsamı rota envanteri
     expect(icrabotModule).toMatch(/imports: \[[^\]]*\bCaseViewScopeModule\b/);
   });
 
-  it("dosyaya bağlı controller'larda her GET ve POST rotası veri dosyasında tam bir kez sınıflı; fazla / eksik rota yok", () => {
-    const problems: string[] = [];
-    for (const [file, entries] of Object.entries(CASE_RELATED_CONTROLLERS)) {
-      const source = readRoutes(file).map((r) => r.key);
-      const listed = entries.map((e) => e[0]);
-      if (new Set(source).size !== source.length) problems.push(`${file}: kaynakta yinelenen rota`);
-      if (new Set(listed).size !== listed.length) problems.push(`${file}: veri dosyasında yinelenen rota`);
-      for (const key of source) if (!listed.includes(key)) problems.push(`${file}: SINIFLANMAMIŞ ROTA ${key}`);
-      for (const key of listed) if (!source.includes(key)) problems.push(`${file}: kaynakta olmayan rota ${key}`);
-    }
-    expect(problems).toEqual([]);
+  it("dosyaya bağlı controller'larda her rota (PUT / PATCH / DELETE dâhil) veri dosyasında tam bir kez sınıflı; fazla / eksik rota yok", () => {
+    expect(classificationProblems(parsed, CASE_RELATED_CONTROLLERS)).toEqual([]);
   });
 
   it("sınıf ve not geçerli: bilinen sınıf; kapı dışı her sınıf gerekçe taşır; ACIK notu karar satırıdır", () => {
@@ -186,7 +212,6 @@ describe("F02 P3 — bütün-controller dosya görünüm kapsamı rota envanteri
         if ((cls === "BASKA_KAPI" || cls === "ISTISNA" || cls === "DOSYA_DISI") && note.trim().length < 5) problems.push(`${file} ${key}: ${cls} gerekçesiz`);
         if (cls === "ACIK" && !/^S(1|2|3|4|5|6|7|8|9|10|11)$/.test(note)) problems.push(`${file} ${key}: ACIK notu karar satırı değil`);
         if (cls === "KAPILI_ICERDE" && !INNER_MARKERS.includes(note) && !SERVICE_NOTE.test(note)) problems.push(`${file} ${key}: tanınmayan iç kapı işareti "${note}"`);
-        if (cls === "YAZIM" && !key.startsWith("POST ")) problems.push(`${file} ${key}: YAZIM yalnız POST için (GET okuma sınıfı almalı)`);
       }
     }
     for (const [file, reason] of Object.entries(UNRELATED_CONTROLLERS)) if (reason.trim().length < 5) problems.push(`${file}: gerekçesiz`);
@@ -197,7 +222,7 @@ describe("F02 P3 — bütün-controller dosya görünüm kapsamı rota envanteri
     const problems: string[] = [];
     let gated = 0;
     for (const [file, entries] of Object.entries(CASE_RELATED_CONTROLLERS)) {
-      const byKey = new Map(readRoutes(file).map((r) => [r.key, r]));
+      const byKey = new Map(routesOf(file).map((r) => [r.key, r]));
       for (const [key, cls, note] of entries) {
         const route = byKey.get(key);
         if (!route) continue;
@@ -217,7 +242,27 @@ describe("F02 P3 — bütün-controller dosya görünüm kapsamı rota envanteri
       }
     }
     expect(problems).toEqual([]);
-    expect(gated).toBeGreaterThanOrEqual(209); // P3 D1–D3b-2 + #3170 + #3172 (81) + S8 3 + S9 3 + S10 1 + S4 31 + S11 15 + S1 23 + S3 23 + S2 0 (15 uç masraf kapsamına bağlandı: BASKA_KAPI) + S5 6 + S6 15 + S7 8
+    expect(gated).toBeGreaterThanOrEqual(513); // K-EK-09 kapanışı: yazım uçları (POST / PUT / PATCH / DELETE) dâhil. Önceki taban 209: P3 D1–D3b-2 + #3170 + #3172 (81) + S8 3 + S9 3 + S10 1 + S4 31 + S11 15 + S1 23 + S3 23 + S2 0 (15 uç masraf kapsamına bağlandı: BASKA_KAPI) + S5 6 + S6 15 + S7 8
+  });
+
+  it("yazım uçları: DOSYA_DISI olan dosya kimliği okumaz; yolunda dosya kimliği taşıyan kapılıdır ya da kapsamını adıyla yazar", () => {
+    expect(writeProblems(parsed, CASE_RELATED_CONTROLLERS)).toEqual([]);
+    const verbs: Record<string, number> = {};
+    for (const [key] of Object.values(CASE_RELATED_CONTROLLERS).flat()) verbs[key.split(" ")[0]] = (verbs[key.split(" ")[0]] ?? 0) + 1;
+    for (const verb of ["POST", "PUT", "PATCH", "DELETE"]) expect([verb, verbs[verb] > 0]).toEqual([verb, true]);
+  });
+
+  it("yeni kapısız yazım ucu yakalanır: sınıfsız bırakılsa da, dosya dışı / istisna / kapsamsız gerekçeyle yazılsa da kırmızı", () => {
+    const file = "case/case.controller.ts";
+    for (const verb of ["Post", "Put", "Patch", "Delete"]) {
+      const source = { [file]: parseController(`@Controller("cases")\nexport class X {\n  @${verb}(":caseId/sentetik")\n  yaz(@Param("caseId") caseId: string) {\n    return this.service.yaz(caseId);\n  }\n}\n`) };
+      const key = `${verb.toUpperCase()} /cases/:caseId/sentetik`;
+      expect(source[file].map((r) => [r.key, GATE_DECORATOR.test(r.decorators)])).toEqual([[key, false]]);
+      expect(classificationProblems(source, { [file]: [] })).toEqual([`${file}: SINIFLANMAMIŞ ROTA ${key}`]);
+      expect(writeProblems(source, { [file]: [[key, "DOSYA_DISI", "dosyaya bağlı değil"]] })).toHaveLength(2);
+      expect(writeProblems(source, { [file]: [[key, "ISTISNA", "sentetik gerekçe"]] })).toHaveLength(1);
+      expect(writeProblems(source, { [file]: [[key, "BASKA_KAPI", "işlem yetkisi"]] })).toHaveLength(1);
+    }
   });
 
   it("kapısı henüz olmayan okumalar karar satırı başına sabit (yalnız azalabilir); kapanışta boş olur", () => {
@@ -226,9 +271,9 @@ describe("F02 P3 — bütün-controller dosya görünüm kapsamı rota envanteri
     expect(open).toEqual(EXPECTED_OPEN);
   });
 
-  it("dosyaya bağlı değil denen controller'larda yolunda dosya kimliği taşıyan GET / POST rota yok", () => {
+  it("dosyaya bağlı değil denen controller'larda yolunda dosya kimliği taşıyan rota yok", () => {
     const offenders: string[] = [];
-    for (const file of Object.keys(UNRELATED_CONTROLLERS)) for (const r of readRoutes(file)) if (CASE_KEYED_PATH.test(r.path)) offenders.push(`${file}: ${r.key}`);
+    for (const file of Object.keys(UNRELATED_CONTROLLERS)) for (const r of routesOf(file)) if (CASE_KEYED_PATH.test(r.path)) offenders.push(`${file}: ${r.key}`);
     expect(offenders).toEqual([]);
   });
 
