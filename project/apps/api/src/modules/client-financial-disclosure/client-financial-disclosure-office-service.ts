@@ -136,6 +136,24 @@ type ApprovalRequestProjection = {
   readonly approverUserId: string | null;
 };
 
+/** Bildirim metninde yer alan tutarların tamamı. */
+const VISIBLE_AMOUNTS_SELECT = {
+  currency: true,
+  totalCollected: true,
+  clientNetAmount: true,
+  lines: { select: { type: true, amount: true } },
+} as const;
+
+type VisibleAmounts = Prisma.ClientFinancialDisclosureVersionGetPayload<{ select: typeof VISIBLE_AMOUNTS_SELECT }>;
+
+/** İki sürümün görünen tutarlarını karşılaştırma anahtarı; kalem sırası fark sayılmaz. */
+const visibleAmountsKey = (version: VisibleAmounts): string => JSON.stringify([
+  version.currency,
+  canonicalMoney(version.totalCollected),
+  canonicalMoney(version.clientNetAmount),
+  version.lines.map((line) => `${line.type}:${canonicalMoney(line.amount)}`).sort(),
+]);
+
 type ResolvedOfficeScope = {
   readonly approverEligible: boolean;
   /** PR-1.2 — X1 create aksiyonunun GÖRÜNÜRLÜK bayrağı (nihai yetki komut yolunda). */
@@ -320,8 +338,30 @@ export class ClientFinancialDisclosureOfficeService {
       cancelledAt: this.iso(version.cancelledAt),
       sourceStatus: await this.sourceStatus(scope.tenantId, version),
       sendClosure,
+      correctionAmountsUnchanged: await this.correctionAmountsUnchanged(scope.tenantId, version),
     };
     return this.safe(detail);
+  }
+
+  /**
+   * F09 K5 — "tutarlar değişmedi" uyarısının tek kaynağı. Kaynak parmak izi değil, müvekkile görünen tutarlar
+   * karşılaştırılır: tahsilat tarihi değişip tutarlar aynı kaldıysa da uyarılır. Önceki sürüm okunamazsa
+   * "değişmedi" denmez.
+   */
+  private async correctionAmountsUnchanged(
+    tenantId: string,
+    version: VisibleAmounts & {
+      readonly disclosureId: string;
+      readonly supersedesVersionId: string | null;
+      readonly publishedAt: Date | null;
+    },
+  ): Promise<boolean | null> {
+    if (version.supersedesVersionId === null || version.publishedAt !== null) return null;
+    const previous = await this.prisma.clientFinancialDisclosureVersion.findFirst({
+      where: { id: version.supersedesVersionId, tenantId, disclosureId: version.disclosureId },
+      select: VISIBLE_AMOUNTS_SELECT,
+    });
+    return previous && visibleAmountsKey(previous) === visibleAmountsKey(version);
   }
 
   /**

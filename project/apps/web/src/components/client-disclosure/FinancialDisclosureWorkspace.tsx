@@ -65,6 +65,24 @@ function SourceChangedWarning({ detail }: { detail: OfficeDisclosureDetail }) {
   );
 }
 
+/**
+ * F09 K5 — tutarı değişmeyen düzeltmede engellemeyen uyarı: karar düğmelerinin üstünde durur, hiçbirini kapatmaz.
+ * Karşılaştırma sunucudadır; alan ortak okuma tipinde henüz olmadığı için savunmalı okunur.
+ */
+function AmountsUnchangedNotice({ detail }: { detail: OfficeDisclosureDetail }) {
+  if ((detail as { correctionAmountsUnchanged?: unknown }).correctionAmountsUnchanged !== true) return null;
+  return (
+    <p
+      role="note"
+      data-testid="financial-disclosure-amounts-unchanged"
+      className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900"
+    >
+      Tutarlar değişmedi. Bu düzeltmedeki tutarlar, yerine geçeceği bildirimle aynı; müvekkil aynı tutarlı iki bildirim
+      alabilir. Düzeltme gerekliyse onaya ve yayına devam edebilirsiniz.
+    </p>
+  );
+}
+
 function DisclosureList({
   items,
   selectedVersionId,
@@ -217,6 +235,8 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
         <DisclosureSendClosurePanel key={`send-closure-${clientId}-${detail.data.versionId}`} clientId={clientId}
           versionId={detail.data.versionId} status={detail.data.status} closure={readDisclosureSendClosure(detail.data)} />
       ) : null}
+
+      {detail.isSuccess ? <AmountsUnchangedNotice detail={detail.data} /> : null}
 
       {detail.isSuccess ? (
         <DisclosureApprovalPanel

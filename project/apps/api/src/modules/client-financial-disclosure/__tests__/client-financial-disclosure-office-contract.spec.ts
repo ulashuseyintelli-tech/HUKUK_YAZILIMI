@@ -538,6 +538,37 @@ describe('CODEX-X1 PRE01 — office financial disclosure contract', () => {
     expect(draft.prisma.auditLog.findMany).not.toHaveBeenCalled();
   });
 
+  it('F09 K5 tutar karşılaştırması: önceki sürüm aynı kiracı ve kökte okunur; görünen herhangi bir tutar farkı uyarıyı kapatır; önceki sürüm okunamazsa "değişmedi" denmez', async () => {
+    const correction = { ...version('CONTENT_APPROVAL_PENDING'), supersedesVersionId: 'version-previous' };
+    const base = { currency: 'TRY', totalCollected: '2500.75', clientNetAmount: '1750.50', lines: correction.lines };
+    const read = async (row: object, previous: object | null) => {
+      const prisma = buildPrisma({ versions: [row as ReturnType<typeof version>] });
+      prisma.clientFinancialDisclosureVersion.findFirst.mockResolvedValueOnce(row as any).mockResolvedValueOnce(previous as any);
+      const detail = await new ClientFinancialDisclosureOfficeService(prisma as any).getDetail({ tenantId: T, actorUserId: U, clientId: C }, V);
+      return { unchanged: detail.correctionAmountsUnchanged, calls: prisma.clientFinancialDisclosureVersion.findFirst.mock.calls };
+    };
+    const [payable, fee] = [{ type: 'CLIENT_PAYABLE', amount: '1750.5' }, { type: 'CONTRACTUAL_FEE_WITHHELD', amount: '750.25' }];
+    const same = await read(correction, { ...base, lines: [payable, fee] });
+    expect(same.unchanged).toBe(true); // Kalem sırası ve sayı yazımı ("1750.5") fark sayılmaz.
+    expect(same.calls[1][0].where).toEqual({ id: 'version-previous', tenantId: T, disclosureId: D });
+    for (const difference of [
+      { currency: 'USD' },
+      { totalCollected: '2500.76' },
+      { clientNetAmount: '1750.51' },
+      { lines: [payable, { ...fee, amount: '750.26' }] },
+      { lines: [payable, { ...fee, type: 'FIRM_EXPENSE_REIMBURSEMENT' }] },
+      { lines: [payable] },
+    ]) {
+      expect([difference, (await read(correction, { ...base, ...difference })).unchanged]).toEqual([difference, false]);
+    }
+    expect((await read(correction, null)).unchanged).toBeNull();
+    // Düzeltme olmayan ya da yayımlanmış sürümde önceki sürüm hiç okunmaz.
+    for (const row of [version('DRAFT'), { ...version('PUBLISHED'), supersedesVersionId: 'version-previous' }]) {
+      const { unchanged, calls } = await read(row, base);
+      expect([unchanged, calls.length]).toEqual([null, 1]);
+    }
+  });
+
   it('CL-R10 preserves historical accepted dates for already published superseded versions', async () => {
     const row = { ...version(ClientFinancialDisclosureStatus.PUBLISHED), status: ClientFinancialDisclosureStatus.SUPERSEDED };
     const prisma = buildPrisma({ versions: [row] });

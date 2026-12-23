@@ -143,6 +143,12 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly sourceStatus: OfficeDisclosureSourceStatus | null;
   /** F09 K1 — kapatılacak bir gönderim yoksa (hiç gönderilmemiş, yayımlanmış, iptal edilmiş) `null`. */
   readonly sendClosure: OfficeDisclosureSendClosure | null;
+  /**
+   * F09 K5 — yayımlanmamış düzeltmenin görünen bütün tutarları, yerine geçeceği sürümle aynı mı? Engellemeyen büro
+   * uyarısıdır: hiçbir komut okumaz; önizlemeye, mühre, e-postaya ve portala girmez. Düzeltme olmayan ya da
+   * yayımlanmış sürümde `null`.
+   */
+  readonly correctionAmountsUnchanged: boolean | null;
 }
 
 export interface OfficeDisclosureHistorySurface {

@@ -6,13 +6,14 @@ import request = require('supertest');
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { PrismaClient } from '@prisma/client';
 import { describeDb } from '../../../../test/describe-db';
-import { EmailProviderService } from '../../notification/email-provider.service';
+import { EmailProviderService, type EmailOptions } from '../../notification/email-provider.service';
 import { ClientFinancialDisclosureCommandService } from '../../client-settlement/client-financial-disclosure-command.service';
 import type { DispositionPostingService } from '../../client-settlement/disposition-posting.service';
 import { ClientFinancialDisclosurePublicationService } from '../client-financial-disclosure-publication.service';
 import { ClientFinancialDisclosureWriterService } from '../client-financial-disclosure-writer.service';
 import { ClientFinancialDisclosureModule } from '../client-financial-disclosure.module';
 import { assertOfficeDisclosureProjectionSafe } from '../client-financial-disclosure-office-contract';
+import { parseClientFinancialDisclosureRenderOutput } from '../client-financial-disclosure-renderer.contract';
 import {
   CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG,
   CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG,
@@ -31,6 +32,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
  * - Müvekkile gösterilen gerekçe en çok 500 karakterdir (düzeltme + geri alma).
  * - Zaman çizelgesi sürümü / düzeltme taslağını açanı yalnız "büro kullanıcısı" sınıfıyla gösterir (KI-230: ad / kimlik yok).
  * - Bağımsız onaycı sayımı ofis onayı ve içerik onayı talebinde döner; sayım yalnız bilgidir, kural gevşemez.
+ * - F09 K5: tutarı değişmeyen düzeltmede büro detayı bunu yayına kadar söyler; onay, yayın, e-posta ve mühür değişmez.
  *
  * Sahte olan TEK şey sağlayıcının ağ çağrısı ile kimlik bağdaştırıcısıdır; gerçek e-posta gönderilmez. Bütün veriler sentetiktir.
  */
@@ -82,7 +84,7 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
     return [...set];
   };
 
-  const providerCalls: Array<{ to: string }> = [];
+  const providerCalls: Array<Pick<EmailOptions, 'to' | 'subject' | 'text'>> = [];
 
   type Ctx = { module: TestingModule; http: INestApplication; command: ClientFinancialDisclosureCommandService };
   type Options = { wrap?: (client: PrismaClient) => PrismaClient };
@@ -96,7 +98,7 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
       get: (k: string) => (k === 'EMAIL_PROVIDER' ? 'smtp' : undefined),
     } as unknown as ConfigService);
     jest.spyOn(email, 'send').mockImplementation(async (o) => {
-      providerCalls.push({ to: o.to });
+      providerCalls.push({ to: o.to, subject: o.subject, text: o.text });
       return { success: true, messageId: `smtp-ac-${providerCalls.length}-${S}`, provider: 'smtp', deliveryOutcome: 'ACCEPTED' } as never;
     });
     const module = await Test.createTestingModule({ imports: [ClientFinancialDisclosureModule, PrismaModule] })
@@ -715,6 +717,108 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
         await prisma.lawyer.update({ where: { id: lawyerId }, data: { tckn: original } });
         for (const approver of [uM, uP1, uP2]) await setLawyerActive(approver, true);
       }
+    });
+  });
+
+  // ── F09 K5 — tutarı değişmeyen düzeltme: engellemeyen büro uyarısı ─────────────────────────────────────────
+  const amountsUnchanged = async (http: INestApplication, id: string) =>
+    (await read(http, id, uP1).expect(200)).body.correctionAmountsUnchanged as unknown;
+
+  it('K5-1 tutar aynı, gerekçe ya da yalnız alıcı farklı düzeltmede uyarı yayına kadar her aşamada görünür; onay ve yayın akışı engellenmez', async () => {
+    const otherRecipient = `baska-alici-${S}@example.test`;
+    await prisma.clientContact.create({ data: { clientId: clA, type: 'EMAIL', value: otherRecipient } });
+    await withHttp(async (ctx) => {
+      const v1 = await advance(ctx, 'k5a', 'PUBLISHED');
+      expect(await amountsUnchanged(ctx.http, v1)).toBeNull(); // İlk bildirim düzeltme değildir.
+
+      // İkinci sürümün yalnız gerekçesi, üçüncü sürümün yalnız alıcısı bir öncekinden farklıdır.
+      let previous = v1;
+      for (const [difference, to] of [['gerekçe', recipient('k5a')], ['alıcı', otherRecipient]] as const) {
+        const id = (await correction(ctx.http, previous, uPrep, 'Sentetik gerekçe').expect(201)).body.disclosureVersionId as string;
+        const seen: unknown[] = [['DRAFT', await amountsUnchanged(ctx.http, id)]];
+        const steps: ReadonlyArray<() => request.Test> = [
+          () => post(ctx.http, id, 'request-office-approval', uReq),
+          () => post(ctx.http, id, 'complete-office-approval', uM, {}),
+          () => post(ctx.http, id, 'request-content-approval', uSel, { approvedRecipientEmail: to }),
+          () => post(ctx.http, id, 'complete-content-approval', uP2),
+          () => post(ctx.http, id, 'publish', uP1),
+        ];
+        for (const step of steps) seen.push([(await step().expect(201)).body.status, await amountsUnchanged(ctx.http, id)]);
+        expect([difference, ...seen]).toEqual([difference,
+          ['DRAFT', true], ['OFFICE_APPROVAL_PENDING', true], ['OFFICE_APPROVED', true], ['CONTENT_APPROVAL_PENDING', true], ['CONTENT_APPROVED', true],
+          ['PUBLISHED', null], // Yayımlanan sürümde verilecek karar kalmamıştır.
+        ]);
+        expect(await versionRow(id)).toMatchObject({ supersedesVersionId: previous, correctionReason: 'Sentetik gerekçe', approvedRecipientEmail: to });
+        previous = id;
+      }
+      expect(providerCalls.map((c) => c.to)).toEqual([recipient('k5a'), recipient('k5a'), otherRecipient]);
+    });
+  });
+
+  it.each([
+    ['toplam ve müvekkil neti farklı', 'k5t', 1300, 1000, 300, 0, false],
+    ['toplam aynı, müvekkil neti farklı', 'k5n', 1200, 850, 350, 0, false],
+    ['toplam ve müvekkil neti aynı, kesinti kalemleri farklı', 'k5l', 1200, 900, 200, 100, false],
+    ['tutarlar aynı, yalnız tahsilat tarihi farklı', 'k5d', 1200, 900, 300, 0, true],
+  ] as const)('K5-2 %s: uyarı bilgisi doğru', async (_label, key, total, payable, fee, expense, expected) => {
+    await withHttp(async (ctx) => {
+      const v1 = await advance(ctx, key, 'PUBLISHED');
+      await sql(`UPDATE "Collection" SET "amount"=${total}, "date"='2026-03-05T09:30:00Z' WHERE "id"='${colId(key)}'`);
+      await sql(`UPDATE "CollectionDisposition" SET "totalAmount"=${total} WHERE "id"='${dispId(key)}'`);
+      await sql(`UPDATE "CollectionDispositionLine" SET "amount"=${payable} WHERE "id"='ac-dl-${key}-${S}-a'`);
+      await sql(`UPDATE "CollectionDispositionLine" SET "amount"=${fee} WHERE "id"='ac-dl-${key}-${S}-b'`);
+      if (expense) {
+        await sql(`INSERT INTO "CollectionDispositionLine"("id","dispositionId","type","amount","createdAt") VALUES
+          ('ac-dl-${key}-${S}-c','${dispId(key)}','FIRM_EXPENSE_REIMBURSEMENT'::"CollectionDispositionLineType",${expense},now())`);
+      }
+      const v2 = (await correction(ctx.http, v1, uPrep, 'Sentetik gerekçe').expect(201)).body.disclosureVersionId as string;
+      expect(await amountsUnchanged(ctx.http, v2)).toBe(expected);
+    });
+  });
+
+  it('K5-3 uyarı önizlemeye, mühürlü metne ve e-postaya girmez: düzeltme e-postası, ilk e-postanın düzeltme ibaresi eklenmiş hâlidir', async () => {
+    await withHttp(async (ctx) => {
+      const v1 = await advance(ctx, 'k5m', 'PUBLISHED');
+      const v2 = (await correction(ctx.http, v1, uPrep, 'Sentetik gerekçe').expect(201)).body.disclosureVersionId as string;
+      await advanceExisting(ctx, v2, 'k5m', 'CONTENT_APPROVED');
+      expect(await amountsUnchanged(ctx.http, v2)).toBe(true);
+      const { rendered } = (await read(ctx.http, v2, uP1, '/preview').expect(200)).body;
+      const sealed = (await versionRow(v2)).notificationContent as string;
+      await post(ctx.http, v2, 'publish', uP1).expect(201);
+
+      const [first, second] = providerCalls;
+      expect(second).toEqual({
+        to: first.to,
+        subject: first.subject.replace(' — ', ' (önceki bildirimin düzeltilmiş hâlidir) — '),
+        text: first.text!.replace('\n', '\nBu bildirim, önceki bildirimin düzeltilmiş hâlidir.\n'),
+      });
+      expect(parseClientFinancialDisclosureRenderOutput(sealed)).toEqual(rendered);
+      expect(rendered).toMatchObject({ subject: second.subject, text: second.text });
+      expect((await versionRow(v2)).notificationContent).toBe(sealed);
+    });
+  });
+
+  it('K5-4 düzeltme olmayan yeni bildirimde uyarı yoktur; bilgi yalnız büro detayındadır', async () => {
+    await withHttp(async (ctx) => {
+      const v1 = await advance(ctx, 'k5r', 'PUBLISHED');
+      const v2 = (await correction(ctx.http, v1, uPrep, 'Sentetik gerekçe').expect(201)).body.disclosureVersionId as string;
+      const { disclosureId } = await versionRow(v2);
+      const surfaces = [
+        await read(ctx.http, v2, uP1, '/timeline').expect(200),
+        await read(ctx.http, v2, uP1, '/preview').expect(200),
+        await request(ctx.http.getHttpServer()).get(`/client-financial-disclosures/office/clients/${clA}`).set('x-test-user', uP1).expect(200),
+        await request(ctx.http.getHttpServer()).get(`/client-financial-disclosures/office/clients/${clA}/disclosures/${disclosureId}/history`).set('x-test-user', uP1).expect(200),
+      ];
+      for (const surface of surfaces) expect(JSON.stringify(surface.body)).not.toContain('correctionAmountsUnchanged');
+
+      // Taslak iptal edilir, yayımlanmış bildirim geri alınır; aynı tutarla hazırlanan yeni bildirim hiçbir sürümün yerine geçmez.
+      await post(ctx.http, v2, 'cancel', uP1, { reason: 'Sentetik iptal', expectedStatus: 'DRAFT' }).expect(201);
+      expect(await amountsUnchanged(ctx.http, v2)).toBeNull();
+      await post(ctx.http, v1, 'reverse', uP1, { correctionReason: 'Sentetik geri alma' }).expect(201);
+      const reissued = await request(ctx.http.getHttpServer())
+        .post(`/client-financial-disclosures/office/clients/${clA}/versions/${v2}/reissue`).set('x-test-user', uPrep).expect(201);
+      expect(await versionRow(reissued.body.disclosureVersionId)).toMatchObject({ version: 3, supersedesVersionId: null, clientNetAmount: (await versionRow(v1)).clientNetAmount });
+      expect(await amountsUnchanged(ctx.http, reissued.body.disclosureVersionId)).toBeNull();
     });
   });
 });
