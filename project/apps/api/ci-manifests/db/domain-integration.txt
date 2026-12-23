@@ -553,6 +553,7 @@ src/modules/poa/__tests__/poa-case-links.http.db-gated.integration.spec.ts
 # F08 R03 PR-7: vekalet atomik yazim + okuma yanitinda ic dosya yolu yok (gercek PostgreSQL)
 src/modules/poa/__tests__/poa-atomic-write-f08.db-gated.integration.spec.ts
 # FINAL-R03 K-EK-17: pasif muvekkile vekalet eklenmez (409, once etkinlestirin); yetki 403 ve kapsam 404 once gelir, eszamanli pasiflestirme satir kilidinde siralanir
+# FINAL-R03 K-28: suresi dolmus vekalet iptal edilebilir; kayit, avukat ve dosya baglari kalir, gecersiz okunur, yetkisiz reddedilir (ayni spec)
 src/modules/poa/__tests__/poa-lifecycle-r03.http.db-gated.integration.spec.ts
 src/modules/client-statement/__tests__/client-statement-native-e2.http.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/client-accounting-native-summary.http.db-gated.integration.spec.ts

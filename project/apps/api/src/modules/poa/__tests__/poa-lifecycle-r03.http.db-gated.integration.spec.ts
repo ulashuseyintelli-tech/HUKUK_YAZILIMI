@@ -19,6 +19,9 @@ import { PoaModule } from "../poa.module";
  *
  * K-EK-17 (1), vekâlet kolu: "Pasif müvekkilde 409 ve 'önce etkinleştirin' iletisi." Yetki (403) ve nesne kapsamı (404)
  * aktiflikten ÖNCE gelir: kapsam dışı kullanıcı müvekkilin pasif olduğunu öğrenemez.
+ *
+ * K-28 (A): "İptal sonrası vekâlet geçersiz okunur, bağlı dosya listesi tarihçede kalır, yetkisiz kullanıcı reddedilir."
+ * Süresi dolmuş vekâlet de açıkça iptal edilebilir; iptal kaydı, avukat ve dosya bağlarını, yüklenen belge bilgisini silmez.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("POA lifecycle (FINAL-R03) requires TEST_DATABASE_URL in CI.");
@@ -141,6 +144,83 @@ describeDb("FINAL-R03 — vekâlet yaşam döngüsü (gerçek HTTP + PostgreSQL)
       }, { timeout: 20_000 });
       const res = await pending;
       expect([res.status, res.body.reasonCode]).toEqual([409, "POA_CLIENT_INACTIVE"]);
+      expect(await state()).toEqual(before);
+    });
+  });
+
+  describe("K-28 — süresi dolmuş vekâletin iptali", () => {
+    const get = (path: string, actor = w.u.link) => agent().get(path).set("x-test-user-id", actor);
+    const cancel = (id: string, actor = w.u.link) => agent().delete(`/poa/${id}`).set("x-test-user-id", actor);
+
+    /** Gece işinin bıraktığı hâl: süreli, bitiş tarihi geçmiş, durumu EXPIRED; c4'e bağlı ve belgesi yüklü. */
+    async function expiredPoa() {
+      const res = await create(w.u.link, { isLimited: true, validUntil: "2026-04-01T00:00:00.000Z" });
+      expect(res.status).toBe(201);
+      const row = await db.clientPowerOfAttorney.update({
+        where: { id: res.body.id },
+        data: { status: "EXPIRED", filePath: "sentetik/ic-yol.pdf", fileSize: 2048, mimeType: "application/pdf" },
+      });
+      await db.poaCaseLink.create({ data: { tenantId: w.tA, poaId: row.id, clientId, caseId: w.c.c4, sourcePoaUpdatedAt: row.updatedAt } });
+      return row;
+    }
+
+    it.each([
+      ["süresi dolmuş", {}],
+      ["süresi geçmiş ama henüz işaretlenmemiş", { status: "ACTIVE" as const }],
+    ])("%s vekâlet iptal edilir; kayıt, avukat bağı, dosya bağı ve belge bilgisi silinmez", async (_label, patch) => {
+      const { id } = await expiredPoa();
+      await db.clientPowerOfAttorney.update({ where: { id }, data: patch });
+      const before = await state();
+
+      const res = await cancel(id);
+      expect([res.status, res.body]).toEqual([200, { success: true }]);
+
+      const after = await state();
+      expect(after.poas).toHaveLength(1);
+      const { status, isActive, updatedAt: _updatedAt, ...kept } = after.poas[0];
+      const { status: _status, isActive: _isActive, updatedAt: _before, ...original } = before.poas[0];
+      expect([status, isActive]).toEqual(["REVOKED", false]);
+      expect(kept).toEqual(original);
+      expect(after.lawyers).toEqual(before.lawyers);
+      expect(after.caseLinks).toEqual(before.caseLinks);
+    });
+
+    it("iptal sonrası vekâlet geçersiz okunur; kayıt ve bağlı dosya listesi tarihçede görünür kalır", async () => {
+      const { id } = await expiredPoa();
+      const linked = (await get(`/poa/${id}/cases`)).body.data.map((row: { caseId: string; fileNumber: string }) => [row.caseId, row.fileNumber]);
+      expect(linked).toEqual([[w.c.c4, w.fileNo("c4")]]);
+      expect((await cancel(id)).status).toBe(200);
+
+      const single = await get(`/poa/check/valid?clientId=${clientId}&lawyerId=${w.lawyer.link}`);
+      expect([single.status, single.body.isValid]).toEqual([200, false]);
+      const many = await agent().post("/poa/check/valid-for-lawyers").set("x-test-user-id", w.u.link).send({ clientId, lawyerIds: [w.lawyer.link] });
+      expect([many.status, many.body.isValid]).toEqual([201, false]);
+
+      const history = await get(`/poa/client/${clientId}`);
+      expect(history.body.map((row: { id: string; status: string; hasFile: boolean }) => [row.id, row.status, row.hasFile])).toEqual([[id, "REVOKED", true]]);
+      const links = await get(`/poa/${id}/cases`);
+      expect(links.body.data.map((row: { caseId: string; fileNumber: string }) => [row.caseId, row.fileNumber])).toEqual(linked);
+    });
+
+    it("bitiş tarihi ileri olan vekâlette de iptal geçerliliği kapatır ve tek denetim kaydı önceki durumu taşır", async () => {
+      const { id } = await expiredPoa();
+      await db.clientPowerOfAttorney.update({ where: { id }, data: { status: "ACTIVE", validUntil: new Date(Date.now() + 86_400_000) } });
+      const valid = () => get(`/poa/check/valid?clientId=${clientId}&lawyerId=${w.lawyer.link}`).then((res) => res.body.isValid);
+      expect(await valid()).toBe(true);
+      expect((await cancel(id)).status).toBe(200);
+      expect(await valid()).toBe(false);
+      const audits = await db.auditLog.findMany({ where: { tenantId: w.tA, action: "POA_REVOKE" } });
+      expect(audits.map((row) => [row.entityId, row.userId, (row.oldValues as { status: string }).status, row.newValues])).toEqual([
+        [id, w.u.link, "ACTIVE", { status: "REVOKED", isActive: false }],
+      ]);
+    });
+
+    it("yetkisiz dosya üyesi ve salt okuma rolü reddedilir; hiçbir satır değişmez", async () => {
+      const { id } = await expiredPoa();
+      const before = await state();
+      expect((await cancel(id, w.u.deny)).status).toBe(403);
+      expect((await cancel(id, w.u.viewer)).status).toBe(403);
+      expect((await cancel(id, w.v.allow)).status).toBe(404); // başka büro
       expect(await state()).toEqual(before);
     });
   });

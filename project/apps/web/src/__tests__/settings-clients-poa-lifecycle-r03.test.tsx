@@ -7,10 +7,12 @@ import { buildApiHttpError } from "@/lib/api-error";
  *
  * K-EK-17: pasif müvekkile vekâlet eklenmesi 409 ile reddedilir; kullanıcı nedeni ve ne yapacağını (önce müvekkili
  * etkinleştirme) okur, form kapanmaz ve başarı izlenimi verilmez.
+ *
+ * K-28: süresi dolmuş vekâlet bu pencereden iptal edilebilir; iptalden sonra kayıt ve bağlı dosyalar bölümü listede kalır.
  */
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
 vi.mock("@/components/client/PoaScannerWizard", () => ({ PoaScannerWizard: () => null }));
-vi.mock("@/components/client/PoaCaseLinks", () => ({ PoaCaseLinks: () => null, default: () => null }));
+vi.mock("@/components/client/PoaCaseLinks", () => ({ PoaCaseLinks: ({ poaId }: { poaId: string }) => <p>{`bağlı dosyalar: ${poaId}`}</p> }));
 vi.mock("@/components/bulk-email-modal", () => ({ BulkEmailModal: () => null }));
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }));
 
@@ -62,5 +64,42 @@ describe("FINAL-R03 — Vekaletler penceresi", () => {
     expect(screen.getByRole("heading", { name: "Yeni Vekalet Ekle" })).toBeTruthy();
     expect((heading.parentElement!.querySelector("input") as HTMLInputElement).value).toBe("100");
     expect(poaReads()).toBe(1);
+  });
+
+  const EXPIRED = {
+    id: "poa-1", status: "EXPIRED", isActive: true, isLimited: true, validUntil: "2026-04-01T00:00:00.000Z",
+    journalNo: "100", scopeType: "GENEL", lawyers: [], hasFile: false,
+  };
+
+  it("K-28: süresi dolmuş vekâlet iptal edilir; kayıt 'İptal Edilmiş' olarak ve bağlı dosyalarıyla listede kalır", async () => {
+    poas = [EXPIRED];
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    apiMock.delete.mockImplementation((url: string) => {
+      poas = [{ ...EXPIRED, status: "REVOKED", isActive: false }];
+      return Promise.resolve({ data: { success: true }, url });
+    });
+    await openPoaWindow();
+    expect(await screen.findByText("Süresi Dolmuş")).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByTitle("Vekaleti iptal et")); });
+
+    expect(confirmSpy.mock.calls).toEqual([["Bu vekalet silinmez; hukuki geçmiş korunarak iptal edilir. Devam edilsin mi?"]]);
+    expect(apiMock.delete.mock.calls.map(([url]) => url)).toEqual(["/poa/poa-1"]);
+    expect(await screen.findByText("İptal Edilmiş")).toBeTruthy();
+    expect(screen.queryByText("Süresi Dolmuş")).toBeNull();
+    expect(screen.getByText("bağlı dosyalar: poa-1")).toBeTruthy();
+    expect(alertSpy).not.toHaveBeenCalled();
+  });
+
+  it("K-28: yetki reddinde neden gösterilir ve vekâlet iptal edilmiş görünmez", async () => {
+    poas = [EXPIRED];
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const message = "Vekaleti iptal etme yetkiniz yok (PARTNER veya yetkilendirilmiş avukat gerekir)";
+    apiMock.delete.mockRejectedValue(buildApiHttpError({ message }, 403));
+    await openPoaWindow();
+    await act(async () => { fireEvent.click(screen.getByTitle("Vekaleti iptal et")); });
+
+    expect(alertSpy.mock.calls).toEqual([[message]]);
+    expect(screen.getByText("Süresi Dolmuş")).toBeTruthy();
+    expect(screen.queryByText("İptal Edilmiş")).toBeNull();
   });
 });
