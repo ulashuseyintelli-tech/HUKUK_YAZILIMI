@@ -402,7 +402,7 @@ describeDb("F02 P3 tarama S5 / S6 / S7 — kalan dosyaya bağlı okumalar (gerç
           const row = rows(res).find((x) => x.id === tx[k])!;
           const sees = (visible as ACaseKey[]).includes(k);
           expect([label, k, row.matchedCaseId, row.matchedCollectionId]).toEqual([label, k, sees ? w.c[k] : null, sees ? mark("TAHSILAT", k) : null]);
-          expect([label, k, row.counterpartyName]).toEqual([label, k, mark("KARSI", k)]); // muhasebe alanı: karşı taraf adı korunur
+          expect([label, k, row.counterpartyName]).toEqual([label, k, sees ? mark("KARSI", k) : null]); // K-EK-09 / R03 §3: görünmeyen dosyada kişi adı da kapalı
           if (!sees) expect([label, k, text(res).includes(w.c[k])]).toEqual([label, k, false]);
         }
         expect(rows(res).find((x) => x.id === tx.unmatched)?.matchedCaseId ?? null).toBeNull();

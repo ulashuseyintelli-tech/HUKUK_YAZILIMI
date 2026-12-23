@@ -215,6 +215,7 @@ export class PolicyEngineController {
    * Aksiyon tamamlandıktan sonra state günceller.
    */
   @Post('cases/:caseId/action-executed')
+  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @HttpCode(HttpStatus.OK)
   async onActionExecuted(
     @CurrentUser('tenantId') tenantId: string,

@@ -407,14 +407,32 @@ src/modules/case/__tests__/case-view-scope-documents.http.db-gated.integration.s
 src/modules/case/__tests__/case-view-scope-subresources.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-payment-reversal.http.db-gated.integration.spec.ts
 src/modules/case-balance/__tests__/finance-cards-payment.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): masraf avansi yazim uclari (kredi / dusum / gerceklesen masraf) dosya gorunum kapsami ister; kapsam disi 404 + avans / defter / yevmiye satiri degismez - gercek HTTP + disposable PostgreSQL.
+src/modules/case-balance/__tests__/case-balance-case-write-scope.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): masraf blok gerekcesi olusturma / cozme / iptal dosya kapsami ister; dosyaya grup atama / kaldirma dosya kapsami ister ve grup detayina gomulen dosya satirlari yalniz gorunen dosyalardan gelir - gercek HTTP + disposable PostgreSQL.
+src/modules/expense-block-reason/expense-block-reason-case-write-scope.http.db-gated.integration.spec.ts
+src/modules/group/__tests__/group-case-scope.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): ihtiyati haciz karari ve masraf kalemi yazim uclari (8) dosya kapsami ister; dosya karardan / kalemden cozulur, kapsam disi 404 + satir degismez - gercek HTTP + disposable PostgreSQL.
+src/modules/precautionary-order/__tests__/precautionary-order-case-write-scope.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): dogrulama kapisi, asama tetigi, politika, sure golgesi, faiz ve zamanasimi kayit uclari dosya kapsami
+src/modules/validation-gate/__tests__/case-decision-write-scope.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): adres gorevi ve mal varligi sorgusu yazim uclari dosya kapsami ister
+src/modules/address-task/address-task-case-write-scope.http.db-gated.integration.spec.ts
+src/modules/asset-query/__tests__/asset-query-case-write-scope.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): borclu, adres, dosya borclusu, ucuncu sahis, dis dosya ve borclu iletisimi yazim uclari dosya kapsami ister
+src/modules/debtor/__tests__/debtor-case-write-scope.http.db-gated.integration.spec.ts
 # F02 P3-D3b-1 (owner 08.11.2026): dosya kayitlarinin dosya kimlikli okuma yollari (teminat/cek-senet/ilam/kira, 8 GET) - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-view-scope-records.http.db-gated.integration.spec.ts
 # F02 P3-D3b-2 (owner 08.11.2026): kendi kimlikli dosya nesneleri (kayit :id, ucret sozlesmesi, dosya-muvekkil bagi; 7 GET) - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-view-scope-own-records.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): dosya kayitlarinin yazim uclari (teminat / cek-senet / ilam / kira; olusturma, degistirme, silme) dosya kapsami ister; kapsam disi 404 + satir degismez - gercek HTTP + disposable PostgreSQL.
+src/modules/case-instrument/__tests__/case-record-write-scope.http.db-gated.integration.spec.ts
 # F02 P3 (owner 08.11.2026): D2b belge uretim ucu kapsami + artefakt/dosya/aktor kiraci eslesmesi (bayraktan bagimsiz) - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-view-scope-d2b-artifacts.http.db-gated.integration.spec.ts
 # F02 P3 Tebligat (R12 Kabul A sonrasi, 09.11.2026): dosyaya bagli tebligat okumalari (liste/ozet/detay/borclu/oncelik, 5 GET) - gercek HTTP + disposable PostgreSQL.
 src/modules/tebligat/__tests__/tebligat-case-view-scope.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): tebligat yazim uclari dosya kapsami ister (olusturma + 7 nesne ucu); kapsam disi 404 + satir yazilmaz - gercek HTTP + disposable PostgreSQL.
+src/modules/tebligat/__tests__/tebligat-case-write-scope.http.db-gated.integration.spec.ts
 # F02 P3 Bulgu 3 (09.11.2026): web'in kullandigi dosyaya bagli borclu okumalari (liste / detay / tebligat gecmisi / aktif surec ozeti, 4 GET) - gercek HTTP + disposable PostgreSQL.
 src/modules/debtor/__tests__/debtor-case-view-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S8 / S9 (owner 09.11.2026): alternatif belge yolu (related-lawsuits karsiliksiz cek, 3 GET) + ihtiyati haciz okumalari (3 GET) - gercek HTTP + disposable PostgreSQL.
@@ -427,6 +445,8 @@ src/modules/task/__tests__/task-write-view-scope.http.db-gated.integration.spec.
 src/modules/debtor/__tests__/debtor-side-case-view-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S11 (owner T1, 09.11.2026): v28 dosya kimlikli okumalar (olgu / zaman cizelgesi / kosu / eylem kuyrugu / geri bildirim, 15 GET) - gercek HTTP + disposable PostgreSQL.
 src/modules/icrabot/v28-engine/v28-case-view-scope.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): v28 yazma uclari (13 uc) + dosya kimliksiz okumalar ve kuyruk isleme (stats / pending / dead-letter / locks / by-flag / run / entry / action) dosya kapsaminda - gercek HTTP + disposable PostgreSQL.
+src/modules/icrabot/v28-engine/__tests__/v28-case-write-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S1 (owner 09.11.2026): dosya duzeyi mali okumalar (alacak kalemi / tahsilat / faiz motoru / hesap ozeti / yevmiye ekstresi / odeme talimati, 23 uc) - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-financial-reads-view-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S3 (owner 09.11.2026): muvekkil mali okumalari (muvekkil toplami 403 / dosya duzeyi 404 / liste suzgecleri / mali bildirimler, 23 uc) - gercek HTTP + disposable PostgreSQL.
@@ -437,12 +457,16 @@ src/modules/client-settlement/__tests__/client-settlement-writes-view-scope.http
 src/modules/expense-request/__tests__/expense-read-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S5 / S6 / S7 (owner 09.11.2026): muvekkil beyani / form, otomasyon / risk / AI, bildirim / takvim / banka okumalari (29 uc) - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-view-scope-misc-reads.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): UYAP disa aktarim uclari dosya gorunum kapsami (tek / toplu XML, on dogrulama, aktarilabilir dosyalar; 6 uc) - gercek HTTP + disposable PostgreSQL.
+src/modules/uyap-export/__tests__/uyap-export-case-view-scope.http.db-gated.integration.spec.ts
 # FINAL R03 K-EK-09: cekirdek modul yazma uclari dosya kapsaminda - kapsam disi istek var olmayanla ayni yaniti alir, hicbir satir yazmaz.
 src/modules/case/__tests__/case-write-view-scope.http.db-gated.integration.spec.ts
 # FINAL R03 K-EK-04: mali kapanis onayi beklerken statu degisikligi 409; onay sonuclaninca yeniden mumkun; yarislar
 src/modules/case-status/__tests__/financial-close-pending-status-lock.http.db-gated.integration.spec.ts
 # F02 P3 K1 (owner 11.11.2026): banka hareket okumalari (hesap hareketleri / eslesmemis / istatistik) yalniz ADMIN; kiraci siniri + P3 maskelemesi - gercek HTTP + disposable PostgreSQL.
 src/modules/bank/__tests__/bank-movement-reads-admin.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): banka yazma uclari dosya gorunum kapsami (hareket-dosya eslestirme, onay jetonu, kesinlesme; 13 test) - gercek HTTP + disposable PostgreSQL.
+src/modules/bank/__tests__/bank-case-write-scope.http.db-gated.integration.spec.ts
 # MESE pilot (owner GO-COMPLETE 12.11.2026): tarihsel dosya aktarimi POST /cases/historical-import (bayrak + ADMIN) - normal POST /cases degismedi, varsayilan kisi / bilgi talebi / acilis masraf talebi yok, tekrar 409 - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-historical-import.http.db-gated.integration.spec.ts
 # Yargilama Gideri turu (owner 12.11.2026 GO-COMPLETE P02): tarihsel aktarimda Due / ClaimItem YARGILAMA_GIDERI, masraf kaydi yok, faiz karari turden cikmaz, tekrar 409, eski EXPENSE AYNEN - gercek HTTP + disposable PostgreSQL.
@@ -466,6 +490,8 @@ src/modules/case/__tests__/due-change-approval.http.db-gated.integration.spec.ts
 src/modules/case/__tests__/due-derived-outputs-canonical.http.db-gated.integration.spec.ts
 # Kalem degisikligi onayinda dosya-kalem para birimi uyumu (owner E4 karari 19.11.2026): talep aninda 400, yurutmede atomik 409 (neden + kurtarma yolu), eszamanli onay ve kilit altindaki yazar.
 src/modules/claim-item/__tests__/claim-item-approval-currency-admission.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): alacak kalemi + borclu sorumlulugu yazim uclari (12 uc) dosya gorunum kapsami ister; gorunumu kapali personel yazamaz, varlik 403 / 404 farkindan okunmaz - gercek HTTP + disposable PostgreSQL.
+src/modules/claim-item/__tests__/claim-item-case-write-scope.http.db-gated.integration.spec.ts
 # F03-B2 (OFP-02): dosyadan gorev — dosyaya bagli gorev olusturma kapsami (dosya gorunum kapsami; kapsam disi = var olmayanla ayni 400) + GET /tasks?caseId= dosya suzgeci.
 src/modules/task/__tests__/task-case-bound.http.db-gated.integration.spec.ts
 # F03-A1 (K-7): tamamlama atfi yalniz gercek geciste yazilir; COMPLETED -> COMPLETED gidis-donusu ve sistem kapanisi atfi ezmez; yeniden acma sonrasi yeni kisi.

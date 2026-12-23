@@ -13,7 +13,7 @@ import { AddDebtorToCaseDto, UpdateCaseDebtorDto } from "./dto/case-debtor.dto";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
-import { CaseViewScoped } from "../case/case-view-scope.guard";
+import { CaseViewScoped, CaseViewScopedByObject } from "../case/case-view-scope.guard";
 import { GuidedOpenObserveService } from "../permission-diagnostics/guided-open-observe.service";
 import { ActionCode } from "../policy-engine/types/action-code.enum";
 
@@ -46,6 +46,7 @@ export class CaseDebtorController {
     return this.caseDebtorService.getCaseDebtorStatistics(tenantId, caseId);
   }
 
+  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("cases/:caseId/debtors")
   async addDebtorToCase(
     @CurrentUser("id") userId: string,
@@ -64,6 +65,7 @@ export class CaseDebtorController {
     return this.caseDebtorService.addDebtorToCase(tenantId, caseId, dto);
   }
 
+  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("cases/:caseId/debtors/bulk")
   async addMultipleDebtorsToCase(
     @CurrentUser("id") userId: string,
@@ -81,6 +83,7 @@ export class CaseDebtorController {
     return this.caseDebtorService.addMultipleDebtorsToCase(tenantId, caseId, debtors);
   }
 
+  @CaseViewScopedByObject("caseDebtor", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Put("case-debtors/:id")
   async updateCaseDebtor(
     @CurrentUser("id") userId: string,
@@ -102,6 +105,7 @@ export class CaseDebtorController {
   /// - CaseDebtorController.removeCaseDebtor() → DELETE /case-debtors/:id (dosya borçlusunu aktif işlem öznesi olmaktan çıkarır)
   /// P2b-2b-1: PRE-action EDIT_PARTIES observe eklendi (diagnostic only; mutation davranışı/response değişmedi).
   /// </remarks>
+  @CaseViewScopedByObject("caseDebtor", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Delete("case-debtors/:id")
   async removeCaseDebtor(
     @CurrentUser("tenantId") tenantId: string,

@@ -30,7 +30,8 @@ import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from "../case-view-scope";
  *  - Kayıt–dosya uyuşmazlığı: teminat / ilam / kira tablolarında `caseId` için dosyaya yabancı anahtar YOK. Kayıt satırının kiracısı
  *    dosyanınkinden farklı olabilir ya da satır var olmayan dosyayı gösterebilir → dosya kiracısı ve varlığı belirleyicidir (404).
  *  - Bayrak kapalı: davranış bugünküyle aynı (ilişkisiz kişi = ALLOW'lu kişi).
- *  - Mevcut işlem yetkisi ayrıca korunur: VIEWER yazma reddi (ViewerWriteDenyGuard) değişmez; yazım uçları kapsam kapısı taşımaz.
+ *  - Mevcut işlem yetkisi ayrıca korunur: VIEWER yazma reddi (ViewerWriteDenyGuard) değişmez ve kapsamdan önce gelir. K-EK-09 (owner 23.12.2026):
+ *    yazım uçları da dosya kapsamı ister (case-record-write-scope spec'i).
  * Kod okuması gerçek erişim kanıtı değildir; bu spec yalnız yalıtılmış DB'deki davranışı ölçer.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);

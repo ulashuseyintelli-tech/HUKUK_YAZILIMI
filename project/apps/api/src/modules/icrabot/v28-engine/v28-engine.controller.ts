@@ -15,12 +15,15 @@ import {
   HttpCode,
   HttpStatus,
   NotFoundException,
+  Optional,
   Req,
   UseGuards,
 } from '@nestjs/common';
 import { tenantScopeFromRequestUser } from './outbox-scope';
+import { caseVisibility } from './case-visibility';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
-import { CaseViewScoped } from '../../case/case-view-scope.guard';
+import { CaseViewScoped, CaseViewScopedBy } from '../../case/case-view-scope.guard';
+import { CaseViewScopeService, requireCaseViewScope } from '../../case/case-view-scope.service';
 import { AdminGuard } from '../../auth/guards/admin.guard';
 // F02-C B-4 (owner kararı 31.10.2026): VIEWER yazma reddi — sınıf düzeyi, JwtAuthGuard'dan SONRA, containment guard'larından ÖNCE.
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../../auth/guards/viewer-write-deny.guard';
@@ -44,9 +47,13 @@ import {
 @Controller('icrabot/v28/events')
 @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard, IcrabotV28ExternalIngestGuard) // F02-C B-4: VIEWER yazamaz; dış ingest bayrağı (KAPALI) değişmez
 export class UyapEventController {
-  constructor(private readonly ingestService: UyapEventIngestService) {}
+  constructor(
+    private readonly ingestService: UyapEventIngestService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
+  ) {}
 
   @Post()
+  @CaseViewScopedBy('body', 'case_id') // K-EK-09: dosya kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @HttpCode(HttpStatus.OK)
   async ingestEvent(@Body() event: UyapEvent) {
     return this.ingestService.ingestEvent(event);
@@ -54,8 +61,11 @@ export class UyapEventController {
 
   @Post('batch')
   @HttpCode(HttpStatus.OK)
-  async ingestBatch(@Body() events: UyapEvent[]) {
-    return this.ingestService.ingestBatch(events);
+  async ingestBatch(@Body() events: UyapEvent[], @Req() req?: any) {
+    // K-EK-09: olay başına dosya kapsamı; görünmeyen dosyanın olayı var olmayan dosyanınki gibi sonuçlanır (bayrak kapalı → bugünkü davranış).
+    if (!requireCaseViewScope(this.caseViewScope)) return this.ingestService.ingestBatch(events);
+    const scope = await caseVisibility(this.caseViewScope, req.user, async () => events.map((event) => event.case_id));
+    return this.ingestService.ingestBatch(events, scope);
   }
 }
 
@@ -63,7 +73,10 @@ export class UyapEventController {
 @Controller('icrabot/v28/facts')
 @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard) // F02-C B-4 (owner kararı 31.10.2026): VIEWER yazamaz (GET'ler açık; containment bayrakları değişmez)
 export class FactStoreController {
-  constructor(private readonly factStore: FactStoreService) {}
+  constructor(
+    private readonly factStore: FactStoreService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
+  ) {}
 
   // V28-TENANT-ISOLATION-CLOSEOUT-R01: FactStore'un TUM yuzeyleri tenant-scoped.
   // Kapsam authority'si YALNIZ dogrulanmis `req.user.tenantId`.
@@ -112,6 +125,7 @@ export class FactStoreController {
   // ==================== v28_factstore_actions EXTENSIONS ====================
 
   @Post(':caseId/batch')
+  @CaseViewScoped() // K-EK-09: dosya kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @HttpCode(HttpStatus.OK)
   async batchWrite(
     @Req() req: any,
@@ -128,6 +142,7 @@ export class FactStoreController {
   }
 
   @Post(':caseId/fact/:key')
+  @CaseViewScoped() // K-EK-09: dosya kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @HttpCode(HttpStatus.OK)
   async setFact(
     @Req() req: any,
@@ -145,6 +160,7 @@ export class FactStoreController {
   }
 
   @Post(':caseId/flag/:key')
+  @CaseViewScoped() // K-EK-09: dosya kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @HttpCode(HttpStatus.OK)
   async setFlag(
     @Req() req: any,
@@ -192,6 +208,7 @@ export class FactStoreController {
   }
 
   @Post(':caseId/increment/:key')
+  @CaseViewScoped() // K-EK-09: dosya kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @HttpCode(HttpStatus.OK)
   async incrementFact(
     @Req() req: any,
@@ -210,6 +227,7 @@ export class FactStoreController {
   }
 
   @Post(':caseId/append/:key')
+  @CaseViewScoped() // K-EK-09: dosya kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @HttpCode(HttpStatus.OK)
   async appendToFact(
     @Req() req: any,
@@ -231,6 +249,7 @@ export class FactStoreController {
   // kapali ve tenant-scoped'dir. Kapsam authority'si YALNIZ dogrulanmis
   // `req.user.tenantId`; body/query/param'daki tenant iddiasi yok sayilir.
   @Delete(':caseId')
+  @CaseViewScoped() // K-EK-09: dosya kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @HttpCode(HttpStatus.OK)
   @UseGuards(IcrabotV28UnsafeMutationGuard)
   async clearCase(
@@ -247,6 +266,7 @@ export class FactStoreController {
   }
 
   @Post(':caseId/clear')
+  @CaseViewScoped() // K-EK-09: dosya kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @HttpCode(HttpStatus.OK)
   @UseGuards(IcrabotV28UnsafeMutationGuard)
   async clearCasePost(
@@ -262,7 +282,7 @@ export class FactStoreController {
     return { ok: true, caseId };
   }
 
-  // GLOBAL ENUMERATION KAPATILDI: sonuc kumesi cagiranin tenant'ina indirgenir.
+  // GLOBAL ENUMERATION KAPATILDI: sonuc kumesi cagiranin tenant'ina indirgenir; K-EK-09: bayrak açıkken yalnız gördüğü dosyalara.
   @Get('by-flag/:key')
   async getCasesWithFlag(
     @Req() req: any,
@@ -273,7 +293,7 @@ export class FactStoreController {
     const caseIds = await this.factStore.getCasesWithFlag(
       key,
       boolValue,
-      tenantScopeFromRequestUser(req.user),
+      await caseVisibility(this.caseViewScope, req.user, (tenant) => this.factStore.getCasesWithFlag(key, boolValue, tenant)),
     );
     return { key, value: boolValue, caseIds, count: caseIds.length };
   }
@@ -283,7 +303,7 @@ export class FactStoreController {
   async getBulkSnapshots(@Req() req: any, @Body() body: { caseIds: string[] }) {
     const snapshots = await this.factStore.getBulkSnapshots(
       body.caseIds ?? [],
-      tenantScopeFromRequestUser(req.user),
+      await caseVisibility(this.caseViewScope, req.user, async () => body.caseIds ?? []),
     );
     return Object.fromEntries(snapshots);
   }
@@ -293,7 +313,10 @@ export class FactStoreController {
 @Controller('icrabot/v28/timeline')
 @UseGuards(JwtAuthGuard)
 export class TimelineController {
-  constructor(private readonly timeline: TimelineService) {}
+  constructor(
+    private readonly timeline: TimelineService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
+  ) {}
 
   /**
    * OpenAPI spec: GET /cases/{case_id}/timeline (cursor-based pagination)
@@ -341,12 +364,15 @@ export class TimelineController {
 
   @Get('run/:runId')
   async getTimelineByRun(@Req() req: any, @Param('runId') runId: string) {
-    return this.timeline.getTimelineByRun(runId, tenantScopeFromRequestUser(req.user));
+    // K-EK-09: görünmeyen dosyanın koşusu, var olmayan koşu gibi boş liste verir.
+    const scope = await caseVisibility(this.caseViewScope, req.user, async (tenant) => (await this.timeline.getTimelineByRun(runId, tenant)).map((e) => e.caseId));
+    return this.timeline.getTimelineByRun(runId, scope);
   }
 
   @Get('entry/:entryId')
   async getEntry(@Req() req: any, @Param('entryId') entryId: string) {
-    const entry = await this.timeline.getEntry(entryId, tenantScopeFromRequestUser(req.user));
+    const scope = await caseVisibility(this.caseViewScope, req.user, async (tenant) => [(await this.timeline.getEntry(entryId, tenant))?.case_id]); // K-EK-09
+    const entry = await this.timeline.getEntry(entryId, scope);
     if (!entry) throw new NotFoundException(`Timeline entry not found: ${entryId}`);
     return entry;
   }
@@ -356,7 +382,10 @@ export class TimelineController {
 @Controller('icrabot/v28/runs')
 @UseGuards(JwtAuthGuard)
 export class EngineRunController {
-  constructor(private readonly engineRun: EngineRunService) {}
+  constructor(
+    private readonly engineRun: EngineRunService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
+  ) {}
 
   /**
    * OpenAPI spec: GET /engine/runs/{run_id}
@@ -364,7 +393,9 @@ export class EngineRunController {
   // V28-XTEN-I02: run okuma yuzeyleri ve global stats tenant-scoped.
   @Get(':runId')
   async getRun(@Req() req: any, @Param('runId') runId: string) {
-    return this.engineRun.getRun(runId, tenantScopeFromRequestUser(req.user));
+    // K-EK-09: görünmeyen dosyanın koşusu, var olmayan koşuyla aynı 404'ü verir.
+    const scope = await caseVisibility(this.caseViewScope, req.user, async (tenant) => [(await this.engineRun.getRun(runId, tenant)).case_id]);
+    return this.engineRun.getRun(runId, scope);
   }
 
   @Get('case/:caseId')
@@ -386,7 +417,7 @@ export class EngineRunController {
   @Get('stats')
   async getStats(@Req() req: any, @Query('days') days?: string) {
     return this.engineRun.getStats(
-      tenantScopeFromRequestUser(req.user),
+      await caseVisibility(this.caseViewScope, req.user, (tenant) => this.engineRun.getCaseIds(tenant)), // K-EK-09
       days ? parseInt(days) : 7,
     );
   }
@@ -399,17 +430,26 @@ export class OutboxController {
   constructor(
     private readonly outbox: OutboxService,
     private readonly actionHandler: ActionHandlerService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
+
+  /**
+   * K-EK-09: dosya kimliği taşımayan kuyruk uçlarının kapsamı — bayrak açıkken yalnız kullanıcının gördüğü dosyaların
+   * eylemleri listelenir, sayılır ve işlenir (görünmeyen dosyaların eylemlerini platform zamanlayıcısı işlemeye devam eder).
+   */
+  private caseVisibility(user: unknown) {
+    return caseVisibility(this.caseViewScope, user, (tenant) => this.outbox.getCaseIds(tenant));
+  }
 
   @Get('stats')
   async getStats(@Req() req: any) {
-    return this.outbox.getStats(tenantScopeFromRequestUser(req.user));
+    return this.outbox.getStats(await this.caseVisibility(req.user));
   }
 
   @Get('pending')
   async getPending(@Req() req: any, @Query('limit') limit?: string) {
     return this.outbox.getPendingActions(
-      tenantScopeFromRequestUser(req.user),
+      await this.caseVisibility(req.user),
       limit ? parseInt(limit) : 100,
     );
   }
@@ -417,7 +457,7 @@ export class OutboxController {
   @Get('dead-letter')
   async getDeadLetter(@Req() req: any, @Query('limit') limit?: string) {
     return this.outbox.getDeadLetterQueue(
-      tenantScopeFromRequestUser(req.user),
+      await this.caseVisibility(req.user),
       limit ? parseInt(limit) : 100,
     );
   }
@@ -443,7 +483,7 @@ export class OutboxController {
   @UseGuards(AdminGuard)
   async processPending(@Req() req: any, @Query('limit') limit?: string) {
     const processed = await this.actionHandler.processPendingActions(
-      tenantScopeFromRequestUser(req.user),
+      await this.caseVisibility(req.user),
       limit ? parseInt(limit) : 10,
     );
     return { processed };
@@ -453,7 +493,7 @@ export class OutboxController {
   @HttpCode(HttpStatus.OK)
   @UseGuards(IcrabotV28UnsafeMutationGuard)
   async retryAction(@Req() req: any, @Param('actionId') actionId: string) {
-    await this.outbox.retryDeadAction(tenantScopeFromRequestUser(req.user), actionId);
+    await this.outbox.retryDeadAction(await this.caseVisibility(req.user), actionId);
     return { success: true };
   }
 
@@ -464,7 +504,7 @@ export class OutboxController {
   @UseGuards(AdminGuard)
   async processRetryable(@Req() req: any, @Query('limit') limit?: string) {
     const results = await this.actionHandler.processRetryableActions(
-      tenantScopeFromRequestUser(req.user),
+      await this.caseVisibility(req.user),
       limit ? parseInt(limit) : 10,
     );
     return {
@@ -483,15 +523,16 @@ export class OutboxController {
   // V28-XTEN-I03: aggregate ve lock listesi tenant-scoped (caseId sizintisi yok).
   @Get('handler-stats')
   async getHandlerStats(@Req() req: any) {
-    return this.actionHandler.getHandlerStats(tenantScopeFromRequestUser(req.user));
+    return this.actionHandler.getHandlerStats(await this.caseVisibility(req.user));
   }
 
   @Get('locks')
   async getActiveLocks(@Req() req: any) {
-    return { locks: this.actionHandler.getActiveLocks(tenantScopeFromRequestUser(req.user)) };
+    return { locks: this.actionHandler.getActiveLocks(await this.caseVisibility(req.user)) };
   }
 
   @Post('execute-direct')
+  @CaseViewScopedBy('body') // K-EK-09: dosya kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @HttpCode(HttpStatus.OK)
   @UseGuards(IcrabotV28UnsafeMutationGuard)
   async executeDirect(
@@ -513,7 +554,7 @@ export class OutboxController {
   async dispatchBatch(@Req() req: any, @Body() body: { actionIds: string[] }) {
     const results = await this.actionHandler.dispatchBatch(
       body.actionIds,
-      tenantScopeFromRequestUser(req.user),
+      await this.caseVisibility(req.user),
     );
     return {
       processed: results.length,
@@ -528,14 +569,18 @@ export class OutboxController {
 @Controller('icrabot/v28/actions')
 @UseGuards(JwtAuthGuard)
 export class ActionsController {
-  constructor(private readonly outbox: OutboxService) {}
+  constructor(
+    private readonly outbox: OutboxService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
+  ) {}
 
   /**
    * OpenAPI spec: GET /actions/{action_id}
    */
   @Get(':actionId')
   async getAction(@Req() req: any, @Param('actionId') actionId: string) {
-    const action = await this.outbox.getAction(tenantScopeFromRequestUser(req.user), actionId);
+    const scope = await caseVisibility(this.caseViewScope, req.user, async (tenant) => [(await this.outbox.getAction(tenant, actionId))?.case_id]); // K-EK-09
+    const action = await this.outbox.getAction(scope, actionId);
     if (!action) throw new NotFoundException(`Action not found: ${actionId}`);
     return action;
   }
@@ -719,6 +764,7 @@ export class SeedController {
    * Dosya için örnek timeline verisi oluşturur (dev/test)
    */
   @Post(':caseId')
+  @CaseViewScoped() // K-EK-09: dosya kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @HttpCode(HttpStatus.CREATED)
   async seedCase(@Param('caseId') caseId: string) {
     return this.seed.seedCase(caseId);
@@ -728,6 +774,7 @@ export class SeedController {
    * Dosya için örnek UYAP event'leri oluşturur
    */
   @Post(':caseId/uyap-events')
+  @CaseViewScoped() // K-EK-09: dosya kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @HttpCode(HttpStatus.CREATED)
   async seedUyapEvents(
     @Param('caseId') caseId: string,
@@ -773,6 +820,7 @@ export class ScenarioHarnessController {
   // V28-FACTSTORE-SECURITY-P0-I01: `caseId` cagiran-kontrollu oldugu icin senaryo
   // temizligi de tenant-scoped'dir; kapsam disi gercek bir dosya temizlenemez.
   @Post('run-custom')
+  @CaseViewScopedBy('body', 'caseId', { optional: true }) // K-EK-09: dosya verilmişse kapsam; verilmemişse yalnız üretilen test kimliği kullanılır
   @HttpCode(HttpStatus.OK)
   @UseGuards(IcrabotV28DevSurfaceGuard)
   async runCustomScenario(
@@ -809,6 +857,7 @@ export class ActionFeedbackController {
    * Body: { case_id: string, kind: string, data?: object }
    */
   @Post('callback')
+  @CaseViewScopedBy('body', 'case_id') // K-EK-09: dosya kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @HttpCode(HttpStatus.OK)
   @UseGuards(IcrabotV28ExternalIngestGuard)
   async processCallback(

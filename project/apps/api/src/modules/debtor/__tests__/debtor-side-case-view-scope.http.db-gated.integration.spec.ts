@@ -379,6 +379,44 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
       }
     });
 
+    it("adres listesi, sıralı liste, sayım, zincir ve sıradaki adres — son tebligat tarihi / sonucu ve deneme sayısı yalnız görünen dosyalardan (K-EK-09)", async () => {
+      // Aynı adrese üç dosyadan sırayla deneme: en yenisi c6'nın. Süzgeç yoksa gizli dosyanın tarihi ve sonucu "son tebligat" olarak görünür.
+      const debtorId = (await db.debtor.create({ data: { tenantId: w.tA, type: "COMPANY", name: mark("SONUC", "borclu") } as never })).id;
+      const address = async (label: string, isPrimary: boolean) =>
+        (await db.debtorAddress.create({ data: { debtorId, street: mark("SONUC-SOKAK", label), city: "Ankara", isPrimary } as never })).id;
+      const main = await address("ana", true);
+      const spare = await address("yedek", false); // yalnız c6'dan deneme görmüş adres
+      const attempt = { c1: { status: "SENT", date: "2026-02-01T00:00:00.000Z" }, c4: { status: "RETURNED", date: "2026-03-01T00:00:00.000Z" }, c6: { status: "DELIVERED", date: "2026-04-01T00:00:00.000Z" } };
+      for (const k of SHARED_CASES) {
+        const caseDebtorId = (await db.caseDebtor.create({ data: { caseId: w.c[k], debtorId } as never })).id;
+        for (const addressId of k === "c6" ? [main, spare] : [main])
+          await db.serviceHistory.create({ data: { caseDebtorId, addressId, toStatus: attempt[k].status as never, actionDate: new Date(attempt[k].date) } });
+      }
+      const row = (rows: Array<{ id: string }>, id: string) => rows.find((r) => r.id === id) as never as { lastNotificationResult?: object; stats?: object };
+      for (const actor of actorsUnderTest()) {
+        const visible = seen(actor) as Array<keyof typeof attempt>;
+        const last = visible.length ? attempt[visible[visible.length - 1]] : undefined;
+        const spareLast = visible.includes("c6") ? attempt.c6 : undefined;
+        const count = (status: string) => visible.filter((k) => attempt[k].status === status).length;
+        const successRate = visible.length ? Math.round((count("DELIVERED") / visible.length) * 100) : 0;
+
+        const list = await http.get(actor, `/debtors/${debtorId}/addresses`);
+        expect([actor, list.status, row(list.body, main).lastNotificationResult, row(list.body, spare).lastNotificationResult]).toEqual([actor, 200, last, spareLast]);
+        const sorted = await http.get(actor, `/debtors/${debtorId}/addresses/sorted`);
+        expect([actor, sorted.status, row(sorted.body, main).lastNotificationResult, row(sorted.body, main).stats]).toEqual([actor, 200, last, { totalAttempts: visible.length, successRate, lastResult: last?.status }]);
+        const stats = await http.get(actor, `/addresses/${main}/stats`);
+        expect([actor, stats.status, stats.body]).toEqual([actor, 200, { totalAttempts: visible.length, successCount: count("DELIVERED"), failureCount: count("RETURNED"), successRate, lastAttemptDate: last?.date, lastResult: last?.status }]);
+        const chain = await http.get(actor, `/debtors/${debtorId}/notification-chain`);
+        const inChain = (chain.body.addresses as Array<{ address: { id: string; lastNotificationResult?: object }; attemptCount: number }>).find((a) => a.address.id === main);
+        expect([actor, chain.status, inChain?.attemptCount, inChain?.address.lastNotificationResult]).toEqual([actor, 200, visible.length, last]);
+      }
+      // Yazma yanıtı da aynı kuralda: öneri, borçlunun görünen dosyası olana açıktır; önerilen adresin gizli denemesi dönmez.
+      for (const [actor, expected] of [[w.u.link, undefined], [w.u.allow, attempt.c6]] as const) {
+        const next = await http.post(actor, `/addresses/${main}/suggest-next`, { debtorId, returnReason: "MOVED" });
+        expect([actor, next.status, next.body.nextAddress.id, next.body.nextAddress.lastNotificationResult]).toEqual([actor, 201, spare, expected]);
+      }
+    });
+
     it("GET debtors/:debtorId/communications — dosyalı kayıtlar süzülür, dosyasız kayıt kalır; sayım aynı süzgeçle; caseId süzgeci doğrulanır", async () => {
       for (const actor of actorsUnderTest()) {
         const res = await http.get(actor, `/debtors/${shared.debtor}/communications`);
@@ -427,10 +465,13 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
       "/address-tasks/overdue",
       `/addresses/${shared.addr}/history`,
       `/debtors/${shared.debtor}/notification-chain`,
+      `/debtors/${shared.debtor}/addresses`,
+      `/debtors/${shared.debtor}/addresses/sorted`,
+      `/addresses/${shared.addr}/stats`,
       `/debtors/${shared.debtor}/communications`,
       "/third-parties/overdue",
     ];
-    it("on bir uç: aynı durum ve aynı gövde", async () => {
+    it("on dört uç: aynı durum ve aynı gövde", async () => {
       for (const path of PATHS()) {
         flag.off();
         const before = await http.get(w.u.nobody, path);
