@@ -366,11 +366,15 @@ describe('ExpenseRequestService - Property Tests', () => {
         { itemCode: 'TEBLIGAT_GIDERI', label: 'Tebligat Gideri', suggestedAmount: 15, finalAmount: 12, wasOverridden: true },
       ];
 
-      it('paket talebi kalem SATIRI yazmaz (kalem yazım sözleşmesi owner kararı bekliyor; bugünkü davranış korunur)', async () => {
+      it('FINAL R03 F06R03-S9-169: paket talebi paket kodunu, önerilen toplamı ve kalem satırlarını yazar; toplam kalemlerinkidir', async () => {
         await service.createFromPackage('tenant-1', 'user-1', { caseId: 'case-1', clientId: 'client-1', packageCode: 'UYAP_PRE', items: packageItems } as never);
 
-        expect(mockPrismaService.expenseRequestItem.create).not.toHaveBeenCalled();
-        expect(mockPrismaService.expenseRequest.create.mock.calls[0][0].data.totalAmount).toBeCloseTo(627.4, 2);
+        const { data } = mockPrismaService.expenseRequest.create.mock.calls[0][0];
+        expect({ code: data.packageCode, total: String(data.totalAmount), suggested: String(data.totalSuggested) }).toEqual({ code: 'UYAP_PRE', total: '627.4', suggested: '630.4' });
+        expect(mockPrismaService.expenseRequestItem.create.mock.calls.slice(-2).map(([{ data: i }]: any) => [i.expenseRequestId, i.itemCode, String(i.suggestedAmount), String(i.finalAmount), i.wasOverridden])).toEqual([
+          ['package-exp-2', 'BASVURMA_HARCI', '615.4', '615.4', false],
+          ['package-exp-2', 'TEBLIGAT_GIDERI', '15', '12', true],
+        ]);
       });
 
       it('sendEmail:true talebi "gönderildi" YAPMAZ ve e-posta göndermez (eski sahte işaretleme kaldırıldı)', async () => {
@@ -409,7 +413,7 @@ describe('ExpenseRequestService - Property Tests', () => {
       it.each([
         ['kapalı kapı: varsayılan hesap yok', { via: 'dispatcher', outcome: 'default-account-missing' }, 'PAYMENT_ACCOUNT_MISSING', true],
         ['kapalı kapı: IBAN yok', { via: 'dispatcher', outcome: 'iban-missing-fail-closed' }, 'PAYMENT_IBAN_MISSING', true],
-        ['kalem satırı yok (paket talebi)', { via: 'dispatcher', outcome: 'items-missing' }, 'REQUEST_ITEMS_INVALID', false],
+        ['kalem satırı yok (eski paket talebi)', { via: 'dispatcher', outcome: 'items-missing' }, 'REQUEST_ITEMS_INVALID', false],
         ['kalem tutarı <= 0', { via: 'dispatcher', outcome: 'non-positive-amount' }, 'REQUEST_ITEMS_INVALID', false],
         ['müvekkil e-postası yok', { via: 'dispatcher', outcome: 'delivery-not-confirmed', reason: 'RECIPIENT_MISSING' }, 'RECIPIENT_MISSING', true],
         ['büro SMTP ayarı yok', { via: 'dispatcher', outcome: 'delivery-not-confirmed', reason: 'SMTP_NOT_CONFIGURED' }, 'SMTP_NOT_CONFIGURED', true],

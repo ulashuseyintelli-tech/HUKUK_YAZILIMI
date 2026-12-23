@@ -419,6 +419,7 @@ src/modules/expense-request/__tests__/slow-email-provider.db-gated.integration.s
 src/modules/expense-request/__tests__/outbound-messaging-disabled.db-gated.integration.spec.ts
 # FINAL R03 F09 K20: pasif muvekkile masraf e-postasi ve hatirlatma gitmez; ic onay tuketilmez
 src/modules/expense-request/__tests__/inactive-client-expense-email.db-gated.integration.spec.ts
+src/modules/expense-request/__tests__/package-expense-items.http.db-gated.integration.spec.ts
 # FINAL R03 F07 K1: masraf e-postasinda yalniz buronun varsayilan hesabi; hesabi degisen onay eski icerikle gonderilmez
 src/modules/expense-request/__tests__/office-payment-account.db-gated.integration.spec.ts
 # FINAL R03 F07 EK-8: gonderim kaniti olmayan talepte hatirlatma reddi; ic onay acilmaz, gonderim denenmez

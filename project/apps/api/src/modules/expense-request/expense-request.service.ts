@@ -564,8 +564,9 @@ export class ExpenseRequestService {
    * - ExpenseRequestController.createFromPackage() → POST /expense-requests/from-package (istek anahtarı HTTP katmanında ZORUNLU)
    * </remarks>
    *
-   * İSTEK ANAHTARI (F06 R03 PR-1): `create` ile aynı sözleşme; parmak izi ayrıca paket kodunu taşır. Kalem satırı / paket kodu
-   * yazım davranışı DEĞİŞMEZ (bekleyen sahip kararı).
+   * İSTEK ANAHTARI (F06 R03 PR-1): `create` ile aynı sözleşme; parmak izi ayrıca paket kodunu taşır.
+   * KALEMLER (FINAL R03 F06R03-S9-169): paket kodu, önerilen toplam ve kalem satırları talep yazımıyla aynı işlemde yazılır. Kalem
+   * tutarı kuruşa yuvarlanır, toplam yuvarlanmış kalemlerin toplamıdır. Önceden açılmış paket talepleri doldurulmaz.
    */
   async createFromPackage(tenantId: string, userId: string, dto: {
     caseId: string;
@@ -607,6 +608,15 @@ export class ExpenseRequestService {
       }
     }
 
+    for (const item of dto.items) {
+      if (typeof item.suggestedAmount !== 'number' || !Number.isFinite(item.suggestedAmount)) {
+        throw new BadRequestException(`Önerilen tutar belirtilmemiş (${String(item.itemCode ?? 'bilinmeyen kalem')}): eksik tutar 0 sayılmaz`);
+      }
+      if (typeof item.itemCode !== 'string' || !item.itemCode.trim() || typeof item.label !== 'string' || !item.label.trim()) {
+        throw new BadRequestException('Masraf kaleminin kodu ve adı zorunludur');
+      }
+    }
+
     // Eksik paketten kayıt reddi: pakette matraha bağlı (oranlı) kalem varsa ve bu dosyada TL olarak hesaplanamıyorsa
     // (dövizli / karma dosya) paket modu talebi oluşturulmaz; kalemler elle girilerek (POST /expense-requests) kaydedilir.
     // Hesap yapılmaz, kur ya da harç kuralı seçilmez. Paket kodu tanınmıyorsa bugünkü davranış (kayıt) değişmez; pasif
@@ -622,9 +632,25 @@ export class ExpenseRequestService {
       }
     }
 
-    // Calculate totals
-    const totalSuggested = dto.items.reduce((sum, item) => sum + item.suggestedAmount, 0);
-    const totalAmount = dto.items.reduce((sum, item) => sum + item.finalAmount, 0);
+    // Kalem satırları (S9-169). Katalogdaki kalem kanonik kodla ve katalog açıklamasıyla yazılır. "Diğer" gibi açıklaması serbest
+    // kalemde paketteki ad, elle talepteki gibi açıklama olur (e-postada görünür); katalog dışı kalemin adı aynen kalır.
+    const rowItems = dto.items.map((item, sortOrder) => {
+      const entry = findExpenseCatalogEntry(item.itemCode);
+      const suggestedAmount = new Prisma.Decimal(item.suggestedAmount).toDecimalPlaces(2);
+      const finalAmount = new Prisma.Decimal(item.finalAmount).toDecimalPlaces(2);
+      return {
+        itemCode: entry?.code ?? item.itemCode,
+        label: entry?.manualDescriptionRequired ? entry.officeLabel : item.label,
+        description: entry ? (entry.manualDescriptionRequired ? item.label : entry.defaultClientDescription) : null,
+        suggestedAmount,
+        finalAmount,
+        wasOverridden: !finalAmount.equals(suggestedAmount),
+        sortOrder,
+      };
+    });
+    const sumOf = (field: 'suggestedAmount' | 'finalAmount') => rowItems.reduce((sum, item) => sum.plus(item[field]), new Prisma.Decimal(0)).toNumber();
+    const totalSuggested = sumOf('suggestedAmount');
+    const totalAmount = sumOf('finalAmount');
 
     // Convert items to old format for backward compatibility
     const legacyItems = dto.items.map(item => ({
@@ -643,12 +669,8 @@ export class ExpenseRequestService {
           caseId: dto.caseId,
           clientId,
           ...idempotency,
-          // Yeni alanlar (migration sonrası aktif olacak)
-          // packageCode: dto.packageCode,
-          // totalSuggested,
-          // sendEmail: dto.sendEmail || false,
-          // sendSms: dto.sendSms || false,
-          // sendWhatsapp: dto.sendWhatsapp || false,
+          packageCode: dto.packageCode,
+          totalSuggested,
           items: legacyItems as any,
           totalAmount,
           dueDate: dto.dueDate ? new Date(dto.dueDate) : undefined,
@@ -661,6 +683,10 @@ export class ExpenseRequestService {
           client: { select: { id: true, name: true, displayName: true } },
         },
       });
+
+      for (const item of rowItems) {
+        await tx.expenseRequestItem.create({ data: { expenseRequestId: created.id, ...item } });
+      }
 
       // FINAL-R01 A-05: açılış / aşama setleriyle aynı denetim satırı; tekrar (idempotent replay) bu gövdeye girmez.
       await tx.expenseAuditLog.create({
@@ -682,10 +708,8 @@ export class ExpenseRequestService {
       }
       return created;
     });
-    // `dto.sendEmail` bu uçta E-POSTA GÖNDERMEZ ve talebi "gönderildi" YAPMAZ: önceden burada (F06 R03 PR-3 ile kaldırılan) `markAsSent` çağrılıyordu
-    // (e-posta gönderilmeden SENT / sentVia EMAIL yazılıyor, hata yutuluyordu). Paket talebi kalem SATIRI yazmaz (yalnız JSON +
-    // toplam; kalem yazım sözleşmesi owner kararı bekliyor), bu yüzden e-posta kapısı ITEMS_MISSING ile reddeder: paket kipinde
-    // gönderim bu yoldan yapılamaz ve pencere bunu sunmaz.
+    // `dto.sendEmail` bu uçta E-POSTA GÖNDERMEZ ve talebi "gönderildi" YAPMAZ (F06 R03 PR-3): gönderim, kapıları ve iç onayıyla
+    // yalnız `POST /expense-requests/:id/send-email` yolundadır.
 
     return expenseRequest;
   }
