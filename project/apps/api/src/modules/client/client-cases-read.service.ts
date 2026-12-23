@@ -1,12 +1,18 @@
 import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { caseCreditorClientIds } from '../case/case-creditor-clients';
 import { loadCaseExpenseSummaries, type CaseExpenseSummary } from '../case/case-expense-summary';
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from '../case/case-view-scope.service';
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from '../case/iik78-inactivity';
 import { EXCLUDE_ALLOCATION_HELD_COLLECTIONS } from '../collection/collection-allocation-hold';
 import { assertClientObjectScope } from './client-object-scope';
-import { clientCaseMembershipWhere, resolveClientCaseRole, type ClientCaseMembershipRole } from './client-case-membership';
+import {
+  CLIENT_CASE_MEMBERSHIP_ROLES,
+  clientCaseMembershipWhere,
+  resolveClientCaseRole,
+  type ClientCaseMembershipRole,
+} from './client-case-membership';
 
 export const CLIENT_CASES_DEFAULT_LIMIT = 20;
 /** Sayfa başına üst sınır (tek tüketici, müvekkil çalışma alanı, 100 ister). */
@@ -35,6 +41,12 @@ export interface ClientCaseRow extends CaseExpenseSummary {
   totalCollected: number;
   /** Bu müvekkilin dosyadaki rolü (yalnız `Case.clientId` ile bağlıysa ALACAKLI). */
   clientRole: ClientCaseMembershipRole;
+  /**
+   * FINAL R01 D05-3 (owner kararı: B) — dosyanın birden çok alacaklısı var: birden çok alacaklı müvekkil kayıtlı ya da bu
+   * müvekkil "ortak alacaklı" rolünde. `totalClaim` / `totalCollected` her durumda DOSYANIN bütünüdür; ekran bu satırlarda
+   * tutarı "Dosya toplamı" diye etiketler. Pay hesaplanmaz; öteki alacaklının kimliği dönmez.
+   */
+  hasMultipleCreditors: boolean;
 }
 
 export interface ClientCasesResponse {
@@ -105,6 +117,7 @@ export class ClientCasesReadService {
         where,
         select: {
           id: true,
+          clientId: true,
           fileNumber: true,
           status: true,
           caseStatus: true,
@@ -113,7 +126,7 @@ export class ClientCasesReadService {
           caseDate: true,
           updatedAt: true,
           lastAutoActionAt: true,
-          caseClients: { where: { clientId }, select: { role: true } },
+          caseClients: { where: { role: { in: [...CLIENT_CASE_MEMBERSHIP_ROLES] } }, select: { clientId: true, role: true } },
         },
         orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
         skip: (page - 1) * limit,
@@ -153,6 +166,7 @@ export class ClientCasesReadService {
       const lastAction = lastActionBy.get(row.id) ?? null;
       const claim = claimBy.get(row.id);
       const principalAmount = row.principalAmount === null ? null : Number(row.principalAmount);
+      const clientRole = resolveClientCaseRole(row.caseClients.filter((link) => link.clientId === clientId).map((link) => link.role));
       return {
         id: row.id,
         fileNumber: row.fileNumber,
@@ -172,7 +186,8 @@ export class ClientCasesReadService {
         totalClaim: claim && claim._count._all > 0 ? Number(claim._sum.demandedAmount ?? 0) : Number(principalAmount ?? 0),
         totalCollected: collectedBy.get(row.id) ?? 0,
         ...expenseSummaryOf(row),
-        clientRole: resolveClientCaseRole(row.caseClients.map((link) => link.role)),
+        clientRole,
+        hasMultipleCreditors: clientRole === 'ORTAK_ALACAKLI' || caseCreditorClientIds(row).length > 1,
       };
     });
     return { cases, total, page, limit };

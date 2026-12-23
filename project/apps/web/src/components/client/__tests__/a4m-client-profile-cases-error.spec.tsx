@@ -314,3 +314,38 @@ describe('ClientProfile — dosya satırı tutarı dosyanın para birimiyle (FIN
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });
+
+/**
+ * FINAL R01 D05-3 (owner kararı: B) — çok alacaklı dosyanın satırındaki tutar dosyanın bütünüdür: tutarın yanında
+ * "Dosya toplamı" yazar, kişiye pay atfedilmez. Tek alacaklı dosyada görünüm değişmez.
+ * Kusur (ölçüldü): ortak alacaklının satırında dosyanın bütün tutarı etiketsiz yazılıyordu.
+ */
+describe('ClientProfile — çok alacaklı dosya satırında "Dosya toplamı" (FINAL R01 D05-3)', () => {
+  const AMOUNTS = { caseStatus: 'DERDEST', currency: 'TRY', totalClaim: 9000, totalCollected: 1500 };
+  const card = (fileNumber: string) => screen.getByText(fileNumber).closest('.border') as HTMLElement;
+  const openCases = async (rows: Array<Record<string, unknown>>) => {
+    mocked.getClient.mockResolvedValue(CLIENT);
+    mocked.getClientCases.mockResolvedValue({ cases: rows, total: rows.length });
+    render(<ClientProfile clientId="c1" />);
+    await clickCasesTab();
+    await screen.findByText(String(rows[0].fileNumber));
+  };
+
+  it('ortak alacaklının da birincil alacaklının da satırında iki tutarın yanında etiket; tutar bölünmez', async () => {
+    await openCases([
+      { id: 'case-ortak', fileNumber: '2026/40', clientRole: 'ORTAK_ALACAKLI', hasMultipleCreditors: true, ...AMOUNTS },
+      { id: 'case-birincil', fileNumber: '2026/41', clientRole: 'ALACAKLI', hasMultipleCreditors: true, ...AMOUNTS },
+    ]);
+    const amounts = 'Toplam Alacak₺9.000,00 Dosya toplamıTahsil Edilen₺1.500,00 Dosya toplamı';
+    expect(card('2026/40').textContent).toBe(`2026/40Ortak alacaklıDERDEST${amounts}`);
+    expect(card('2026/41').textContent).toBe(`2026/41DERDEST${amounts}`);
+  });
+
+  it('tek alacaklı dosyada etiket yok; satır bugünküyle aynı', async () => {
+    await openCases([{ id: 'case-tek', fileNumber: '2026/42', clientRole: 'ALACAKLI', hasMultipleCreditors: false, ...AMOUNTS }]);
+    expect(card('2026/42').textContent).toBe('2026/42DERDESTToplam Alacak₺9.000,00Tahsil Edilen₺1.500,00');
+    expect(screen.getByText('₺9.000,00').outerHTML).toBe('<p class="font-medium">₺9.000,00</p>');
+    expect(screen.getByText('₺1.500,00').outerHTML).toBe('<p class="font-medium text-green-600">₺1.500,00</p>');
+    expect(screen.queryByText('Dosya toplamı')).toBeNull();
+  });
+});

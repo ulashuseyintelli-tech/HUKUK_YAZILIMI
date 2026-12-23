@@ -74,6 +74,8 @@ interface ClientCaseRow {
   totalCollected?: number | null;
   /** CL-R06: müvekkilin bu dosyadaki rolü (ortak alacaklı etiketi için). */
   clientRole?: 'ALACAKLI' | 'ORTAK_ALACAKLI' | null;
+  /** D05-3: dosyanın birden çok alacaklısı var; tutarlar "Dosya toplamı" diye etiketlenir (pay hesaplanmaz). */
+  hasMultipleCreditors?: boolean | null;
 }
 
 /** Dosyalar sekmesinin tek istekte okuduğu satır sayısı; sayaçlar bu sınırla KESİLMEZ (sunucu `total`). */
@@ -147,6 +149,9 @@ const fmtCaseAmount = (n?: number | null, currency?: string | null) => {
     return `${new Intl.NumberFormat('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount)} ${code}`;
   }
 };
+
+/** FINAL R01 D05-3 (owner kararı: B): çok alacaklı dosyada tutar müvekkilin payı değil, dosyanın bütünüdür. */
+const caseTotalLabel = <span className="text-xs font-normal text-gray-500"> Dosya toplamı</span>;
 
 const fmtDate = (d?: string | null) => {
   if (!d) return '—';
@@ -572,11 +577,17 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
                     <div className="mt-3 grid grid-cols-2 gap-4 text-sm">
                       <div>
                         <p className="text-gray-500">Toplam Alacak</p>
-                        <p className="font-medium">{fmtCaseAmount(c.totalClaim, c.currency)}</p>
+                        <p className="font-medium">
+                          {fmtCaseAmount(c.totalClaim, c.currency)}
+                          {c.hasMultipleCreditors && caseTotalLabel}
+                        </p>
                       </div>
                       <div>
                         <p className="text-gray-500">Tahsil Edilen</p>
-                        <p className="font-medium text-green-600">{fmtCaseAmount(c.totalCollected, c.currency)}</p>
+                        <p className="font-medium text-green-600">
+                          {fmtCaseAmount(c.totalCollected, c.currency)}
+                          {c.hasMultipleCreditors && caseTotalLabel}
+                        </p>
                       </div>
                     </div>
                   </div>

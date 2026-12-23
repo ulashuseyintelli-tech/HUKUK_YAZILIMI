@@ -161,6 +161,8 @@ export interface ClientCaseListRow {
   /** Para birimi başına masraf (iptal hariç; collected = kayıtlı ödemeler). null → masraf talepleri kullanıcının kapsamı dışında (Y-4). */
   expenseTotals: Array<{ currency: string; total: number; collected: number }> | null;
   clientRole: "ALACAKLI" | "ORTAK_ALACAKLI";
+  /** Dosyanın birden çok alacaklısı var; totalClaim / totalCollected dosyanın bütünüdür, müvekkilin payı değil (D05-3). */
+  hasMultipleCreditors: boolean;
 }
 export interface ClientCasesResponse {
   cases: ClientCaseListRow[];

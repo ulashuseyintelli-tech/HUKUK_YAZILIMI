@@ -353,8 +353,8 @@ describe('Müvekkil iş kartı drawer — hata sırasında önceki veri', () => 
 /**
  * FINAL-R01 B13-a1 — müvekkil kartı sunucudaki üyelik kuralını okur: `GET /cases?clientId=` artık müvekkilin ortak
  * alacaklı olduğu dosyaları da döner; kartın DOSYA SAYILARI bu kümeden hesaplanır.
- * TUTAR toplamı DEĞİŞMEZ: ortak alacaklı satırının tutarının kişiye atfı owner kararıdır (FINAL R01 D05-3 / K-03);
- * karar verilene kadar tutarlar bugünkü gibi yalnız birincil müvekkili bu müvekkil olan dosyalardan toplanır.
+ * TUTARLAR yalnız birincil müvekkili bu müvekkil olan dosyalardan toplanır: ortak alacaklı olunan dosyanın tutarı
+ * dosyanın bütünüdür, kişiye atfedilmez (FINAL R01 D05-3, owner kararı: B).
  */
 describe('Müvekkil iş kartı drawer — ortak alacaklı dosyalar (FINAL-R01 B13-a1)', () => {
   const row = (id: string, extra: Record<string, unknown>) => ({
@@ -381,7 +381,7 @@ describe('Müvekkil iş kartı drawer — ortak alacaklı dosyalar (FINAL-R01 B1
     await waitFor(() => expect(panelValue('Dosya Yoğunluğu', 'Toplam')).toBe('2'));
     expect(panelValue('Dosya Yoğunluğu', 'Aktif')).toBe('2');
     expect(mocked.getCases).toHaveBeenCalledWith(expect.objectContaining({ clientId: TEST_CLIENT.id }));
-    // Tutar: ortak alacaklı dosyanın 5000'i müvekkile ATFEDİLMEZ (karar bekliyor)
+    // Tutar: ortak alacaklı dosyanın 5000'i müvekkile ATFEDİLMEZ (D05-3)
     expect(digits(panelValue('Finansal Durum', 'Alacak'))).toBe('1000');
   });
 

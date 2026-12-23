@@ -1899,10 +1899,9 @@ export default function CaseDetailPage() {
       const byCurrency: Record<string, { totalClaim: number; totalCollected: number; totalExpense: number; expenseCollected: number }> = {};
       
       // FINAL-R01 B13-a1: `GET /cases?clientId=` üyelik kuralını okur (birincil müvekkil YA DA alacaklı rollü CaseClient);
-      // aşağıdaki DOSYA SAYILARI bu kümeden hesaplanır. TUTAR toplamı DEĞİŞMEZ: ortak alacaklı olunan dosyanın bütün
-      // tutarını kişiye atfetmek owner kararıdır (FINAL R01 D05-3 / K-03) — karar verilene kadar tutarlar bugünkü gibi
-      // yalnız birincil müvekkili bu müvekkil olan dosyalardan toplanır. Birincil müvekkil alanı hiç gelmeyen satır
-      // (eski yanıt biçimi) bugünkü gibi sayılır.
+      // aşağıdaki DOSYA SAYILARI bu kümeden hesaplanır. TUTARLAR yalnız birincil müvekkili bu müvekkil olan dosyalardan
+      // toplanır: ortak alacaklı olunan dosyanın tutarı dosyanın bütünüdür, kişiye atfedilmez (FINAL R01 D05-3, owner
+      // kararı: B). Birincil müvekkil alanı hiç gelmeyen satır (eski yanıt biçimi) sayılır.
       const isPrimaryClientCase = (c: any) => {
         const primaryClientId = c.clientId !== undefined ? c.clientId : c.client?.id;
         return primaryClientId === undefined || primaryClientId === clientId;

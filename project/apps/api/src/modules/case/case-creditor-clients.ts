@@ -13,6 +13,7 @@ export interface CaseCreditorRow {
  *
  * @remarks Çağrıldığı yerler:
  *  - loadCasePoaCoverage() → CaseService.findAll → GET /cases (`hasValidPoa`)
+ *  - ClientCasesReadService.listClientCases → GET /clients/:clientId/cases (`hasMultipleCreditors`)
  */
 export function caseCreditorClientIds(row: CaseCreditorRow): string[] {
   const linked = (row.caseClients ?? []).filter((link) => isClientCaseMembershipRole(link.role)).map((link) => link.clientId);
