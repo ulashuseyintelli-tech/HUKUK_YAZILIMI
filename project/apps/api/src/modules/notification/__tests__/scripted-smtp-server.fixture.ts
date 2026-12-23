@@ -8,8 +8,8 @@ import type { AddressInfo } from 'node:net';
 export type SmtpStage = 'greeting' | 'ehlo' | 'auth' | 'mail' | 'rcpt' | 'data' | 'message';
 
 export interface SmtpScript {
-  /** Aşama yanıtından önceki gecikme (ms). `silent`: o aşamada hiç yanıt verilmez. */
-  delays?: Partial<Record<SmtpStage, number | 'silent'>>;
+  /** Aşama yanıtından önceki gecikme (ms). `silent`: o aşamada hiç yanıt verilmez. `drop`: yanıt vermeden bağlantı koparılır. */
+  delays?: Partial<Record<SmtpStage, number | 'silent' | 'drop'>>;
   /** Aşamanın olağan yanıtı yerine dönen satır (ör. `451 4.3.0 gecici`). */
   replies?: Partial<Record<SmtpStage, string>>;
 }
@@ -64,6 +64,7 @@ export async function startScriptedSmtpServer(initial: SmtpScript = {}): Promise
     const reply = (stage: SmtpStage, line = script.replies?.[stage] ?? DEFAULT_REPLIES[stage], after?: () => void) => {
       const delay = script.delays?.[stage] ?? 0;
       if (delay === 'silent') return;
+      if (delay === 'drop') return void socket.destroy();
       const write = () => {
         if (!socket.destroyed) socket.write(`${line}\r\n`);
         after?.();
