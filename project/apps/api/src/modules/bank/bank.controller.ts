@@ -16,6 +16,21 @@ import {
 import { CaseViewScopedBy } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 
+/**
+ * K-EK-09 + S7 ("gereksiz dosya / kişi alanları döndürülmez"): aktörün göremediği dosyayla eşleşmiş hareketin dosyayı ya da kişiyi
+ * ele verebilen alanları (açıklama ve referans dosya numarası taşıyabilir). Satır, tarih, tutar, yön, karşı taraf adı ve bankanın
+ * kendi referansı büro muhasebesinde kalır.
+ */
+const HIDDEN_CASE_MOVEMENT_FIELDS: ReadonlySet<string> = new Set([
+  'matchedCaseId',
+  'matchedCollectionId',
+  'matchedById',
+  'description',
+  'referenceNo',
+  'counterpartyIban',
+  'counterpartyBank',
+]);
+
 // F02-D-2 dilim 1 (owner devam talimatı 30.10.2026): VIEWER banka hesabı ekleyemez, senkron tetikleyemez, hareket eşleştiremez,
 // EFT/havale GÖNDEREMEZ (para hareketi). Ölçülen boşluk: yalnız JWT; BankService rol sormuyor; eşleştirmedeki nesne-kapsam
 // yetkisi (receiptAuthorization) rol kapısı DEĞİL. Kapalı kural OWN-13 §51 / AK-1a / B4-B6 `ViewerWriteDenyGuard`
@@ -131,12 +146,15 @@ export class BankController {
     // F02 P3 tarama S7 (owner kararı 09.11.2026): banka hareketleri büro muhasebesi kapsamında kalır (hareket satırları
     // süzülmez). Bayrak açıkken gereksiz dosya / kişi alanları dönmez: ham banka yükü (`rawData`) hiç dönmez; eşleşen dosya
     // ve tahsilat kimliği yalnız dosya aktöre görünüyorsa döner. Ayrı muhasebe izni YOK; okuma K1 ile ADMIN rolüne sınırlı (yukarıdaki AdminGuard).
+    // K-EK-09: görünmeyen dosyayla eşleşmiş satırda dosyayı / kişiyi ele veren öteki serbest alanlar da boş döner (HIDDEN_CASE_MOVEMENT_FIELDS).
     const viewScope = requireCaseViewScope(this.caseViewScope);
     if (!viewScope) return rows;
     const list = rows as Array<Record<string, unknown> & { matchedCaseId?: string | null }>;
     const visible = await viewScope.visibleCaseIds(tenantId, actorUserId, list.map((row) => row.matchedCaseId));
     return list.map(({ rawData: _rawData, ...row }) =>
-      visible && row.matchedCaseId && !visible.has(row.matchedCaseId) ? { ...row, matchedCaseId: null, matchedCollectionId: null } : row,
+      visible && row.matchedCaseId && !visible.has(row.matchedCaseId)
+        ? Object.fromEntries(Object.entries(row).map(([field, value]) => [field, HIDDEN_CASE_MOVEMENT_FIELDS.has(field) ? null : value]))
+        : row,
     );
   }
 
