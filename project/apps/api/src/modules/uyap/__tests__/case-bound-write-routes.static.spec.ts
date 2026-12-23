@@ -21,6 +21,8 @@ const MODULES = [
   "uyap", "uyap-export", "icrabot", "document", "ocr", "payment-instruction", "tebligat", "bank", "accounting-journal",
   "case-collateral", "case-instrument", "case-judgment", "case-lease", "claim-item", "claim-liability",
   "case-balance", "cost-package", "expense-block-reason", "group", "precautionary-order", "related-lawsuits",
+  "balance-display-shadow-diff", "balance-shadow-compare", "interest-engine", "legal-time-shadow", "limitation-engine",
+  "policy-engine", "stage-trigger", "validation-gate",
 ];
 
 type WriteClass = "KAPILI" | "KAPILI_ICERDE" | "DOSYA_DISI" | "KARANTINA";
@@ -267,6 +269,34 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /related-lawsuits/check-available", "DOSYA_DISI", "gövdedeki takip türü / tarihlerden saf kural hesabı; DB okumaz / yazmaz"],
     ["POST /related-lawsuits/recommendations", "DOSYA_DISI", "gövdedeki takip türü / tarihlerden saf kural hesabı; DB okumaz / yazmaz"],
     ["POST /related-lawsuits/prepare/karsiliksiz-cek", "DOSYA_DISI", "gövdedeki taraf ve çek bilgisinden saf metin; DB okumaz / yazmaz"],
+  ],
+  "interest-engine/interest-engine.controller.ts": [
+    ["POST /interest-engine/calculate", "KAPILI_ICERDE", "interest-engine/interest-engine.controller.ts::recordCaseVisible"],
+    ["POST /interest-engine/preview", "DOSYA_DISI", "gövdedeki tutar / tarih / türden saf önizleme; hesap kaydı yazmaz"],
+  ],
+  "legal-time-shadow/legal-time-shadow.controller.ts": [["POST /legal-time-shadow/tebligat/:tebligatId/compute", "KAPILI", ""]],
+  "limitation-engine/limitation-engine.controller.ts": [
+    ["POST /limitation-engine/check", "DOSYA_DISI", "gövdedeki tür / tarihlerden saf zamanaşımı hesabı; kayıt yazmaz"],
+    ["POST /limitation-engine/recommend", "DOSYA_DISI", "gövdedeki tür / tarihlerden saf takip yolu önerisi; kayıt yazmaz"],
+    ["POST /limitation-engine/log-risk", "KAPILI", ""],
+  ],
+  "policy-engine/policy-engine.controller.ts": [
+    ["POST /policy-engine/cases/:caseId/can-perform-action", "KAPILI", ""],
+    ["POST /policy-engine/cases/:caseId/action-executed", "KAPILI", ""],
+  ],
+  "stage-trigger/stage-trigger.controller.ts": [
+    ["POST /cases/:caseId/stage-trigger", "KAPILI", ""],
+    ["POST /cases/:caseId/uyap/prepare", "KAPILI", ""],
+    ["POST /cases/:caseId/operations", "KAPILI", ""],
+  ],
+  "validation-gate/validation-gate.controller.ts": [
+    ["POST /validation-gate/:caseId/validate/:gateId", "KAPILI", ""],
+    ["POST /validation-gate/:caseId/validate-all", "KAPILI", ""],
+    ["POST /validation-gate/:caseId/case-creation", "KAPILI", ""],
+    ["POST /validation-gate/:caseId/ornek1-generation", "KAPILI", ""],
+    ["POST /validation-gate/:caseId/service-of-process", "KAPILI", ""],
+    ["POST /validation-gate/:caseId/uyap-integration", "KAPILI", ""],
+    ["POST /validation-gate/bank-claim-validation", "DOSYA_DISI", "gövdeden saf banka alacağı doğrulaması; DB okumaz / yazmaz"],
   ],
 };
 
