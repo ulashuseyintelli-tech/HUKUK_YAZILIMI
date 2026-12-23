@@ -157,6 +157,8 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
 
   const post = (http: INestApplication, id: string, command: string, actor: string, body: object = {}) =>
     request(http.getHttpServer()).post(`/client-financial-disclosures/${id}/${command}`).set('x-test-user', actor).send(body);
+  const closeSend = (http: INestApplication, id: string, actor: string, expectedStatus: string) =>
+    post(http, id, 'close-send', actor, { reason: 'Sentetik kapatma gerekçesi', expectedStatus });
   const cancel = (http: INestApplication, id: string, actor: string, expectedStatus: string, reason: unknown = CANCEL_REASON) =>
     post(http, id, 'cancel', actor, { reason, expectedStatus });
   const officePost = (http: INestApplication, id: string, command: 'corrections' | 'reissue', actor: string, body: object = {}, clientId = clA) =>
@@ -367,7 +369,7 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
         .expect((r) => expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_NOT_ELIGIBLE'));
       await cancel(ctx.http, id, uViewer, 'OFFICE_APPROVAL_PENDING').expect(403)
         .expect((r) => expect(r.body.code).toBe('VIEWER_WRITE_DENIED'));
-      await cancel(ctx.http, id, uForeign, 'OFFICE_APPROVAL_PENDING').expect(409)
+      await cancel(ctx.http, id, uForeign, 'OFFICE_APPROVAL_PENDING').expect(404) // F09 K10: varlık sızdırmayan ret
         .expect((r) => expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_VERSION_NOT_FOUND'));
       await request(ctx.http.getHttpServer()).post(`/client-financial-disclosures/${id}/cancel`)
         .send({ reason: CANCEL_REASON, expectedStatus: 'OFFICE_APPROVAL_PENDING' }).expect(403);
@@ -442,7 +444,7 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
     });
   });
 
-  it('C8 tercih 3: kesin retle SEND_FAILED olan ve sahiplenmesi yeniden deneme için serbest bırakılan sürüm iptal edilemez (bir kez sahiplenildi); çıkışı yeniden gönderimdir', async () => {
+  it('C8 tercih 3: kesin retle SEND_FAILED olan ve sahiplenmesi yeniden deneme için serbest bırakılan sürüm iptal edilemez (bir kez sahiplenildi); çıkışı yeniden gönderim ya da gerekçeli kapatmadır (F09 K1)', async () => {
     await withHttp((n) => (n === 1 ? REJECTED() : OK(n)), async (ctx) => {
       const { id } = await advance(ctx, 'c8', 'CONTENT_APPROVED');
       await post(ctx.http, id, 'publish', uP1).expect(201).expect((r) => expect(r.body.status).toBe('SEND_FAILED'));
@@ -456,6 +458,10 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
       await ctx.module.get(ClientFinancialDisclosurePublicationService).retrySend({ tenantId: tA, disclosureVersionId: id, actorUserId: uP1 });
       const released = await persisted(id);
       expect(released.version).toMatchObject({ status: 'SEND_PENDING', sendRequestedAt: null });
+      await detail(ctx.http, id).expect(200).expect((r) => {
+        expect(r.body.actions).toMatchObject({ canCancel: false, canPublish: true });
+        expect(r.body.sendClosure).toMatchObject({ state: 'AVAILABLE', canClose: true, mayHaveReachedClient: false });
+      });
       await cancel(ctx.http, id, uP1, 'SEND_PENDING').expect(409).expect((r) => expect(r.body.code).toBe(CANCEL_NOT_ALLOWED));
       expect(await persisted(id)).toEqual(released);
       expect(providerCalls).toHaveLength(1);
@@ -943,7 +949,7 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
     });
   });
 
-  it('R10b belirsiz sonuç (zaman aşımı) + geri al: geri alma KABUL edilir; düzeltme için yeniden gönderim uzlaştırma ister, iptal ve yeni bildirim reddedilir (KARAKTERİZASYON — mevcut sınır, owner kararı)', async () => {
+  it('R10b belirsiz sonuç (zaman aşımı) + geri al: geri alma KABUL edilir; düzeltme için yeniden gönderim uzlaştırma ister, iptal ve yeni bildirim reddedilir; çıkışı gerekçeli kapatmadır, ardından yeni bildirim hazırlanır (F09 K1)', async () => {
     const key = 'r10b';
     await withHttp((n) => (n === 2 ? INDETERMINATE() : OK(n)), async (ctx) => {
       const { v1, v2, failed } = await publishedWithFailedCorrection(ctx, key);
@@ -967,10 +973,17 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
       expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(after);
       expect((await rootOf(v1)).versions.map((v) => [v.version, v.status])).toEqual([[1, 'REVERSED'], [2, 'SEND_FAILED']]);
       expect(providerCalls).toHaveLength(2);
+
+      // F09 K1: gerekçeli kapatma kilidi açar; e-posta yeniden gitmez, geri alınan sürüm değişmez.
+      await closeSend(ctx.http, v2, uP2, 'SEND_FAILED').expect(201).expect((r) => expect(r.body).toMatchObject({ status: 'CANCELLED', mayHaveReachedClient: true }));
+      expect(await persisted(v1)).toEqual(after.v1);
+      const v3 = await officePost(ctx.http, v2, 'reissue', uP1).expect(201);
+      expect(v3.body).toMatchObject({ version: 3, status: 'DRAFT' });
+      expect(providerCalls).toHaveLength(2);
     });
   });
 
-  it('R10c kesin ret + kaynak değişimi + geri al: geri alma KABUL edilir (kaynağı tutmayan bildirim müvekkilden çekilir); düzeltme için yeniden gönderim kaynak kapısında düşer (KARAKTERİZASYON — mevcut sınır, owner kararı)', async () => {
+  it('R10c kesin ret + kaynak değişimi + geri al: geri alma KABUL edilir (kaynağı tutmayan bildirim müvekkilden çekilir); düzeltme için yeniden gönderim kaynak kapısında düşer; çıkışı gerekçeli kapatmadır, yeni bildirim için kaynak yine aranır (F09 K1)', async () => {
     const key = 'r10c';
     await withHttp((n) => (n === 2 ? REJECTED() : OK(n)), async (ctx) => {
       const { v1, v2, failed } = await publishedWithFailedCorrection(ctx, key);
@@ -986,6 +999,13 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
       await officePost(ctx.http, v2, 'reissue', uP1).expect(409).expect((r) => expect(r.body.code).toBe(REISSUE_NOT_ALLOWED));
       expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(after);
       expect((await rootOf(v1)).versions.map((v) => [v.version, v.status])).toEqual([[1, 'REVERSED'], [2, 'SEND_FAILED']]);
+      expect(providerCalls).toHaveLength(2);
+
+      // F09 K1: kapatma kaynağa bakmaz (gönderim yapmaz); yeni bildirimin kaynak kapısı gevşemez.
+      await closeSend(ctx.http, v2, uP2, 'SEND_FAILED').expect(201).expect((r) => expect(r.body).toMatchObject({ status: 'CANCELLED', mayHaveReachedClient: false }));
+      expect(await persisted(v1)).toEqual(after.v1);
+      await officePost(ctx.http, v2, 'reissue', uP1).expect(409).expect((r) => expect(r.body.code).toBe('DISCLOSURE_SOURCE_STATE_INVALID'));
+      expect((await rootOf(v1)).versions.map((v) => [v.version, v.status])).toEqual([[1, 'REVERSED'], [2, 'CANCELLED']]);
       expect(providerCalls).toHaveLength(2);
     });
   });
@@ -1024,7 +1044,7 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
       await post(ctx.http, v1, 'reverse', uL, { correctionReason: REVERSE_REASON }).expect(403);
       await post(ctx.http, v1, 'reverse', uReq, { correctionReason: REVERSE_REASON }).expect(403);
       await post(ctx.http, v1, 'reverse', uViewer, { correctionReason: REVERSE_REASON }).expect(403);
-      await post(ctx.http, v1, 'reverse', uForeign, { correctionReason: REVERSE_REASON }).expect(409)
+      await post(ctx.http, v1, 'reverse', uForeign, { correctionReason: REVERSE_REASON }).expect(404) // F09 K10
         .expect((r) => expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_VERSION_NOT_FOUND'));
       expect((await post(ctx.http, v1, 'reverse', uP2, { correctionReason: '   ' })).status).toBeGreaterThanOrEqual(400);
       // Düzeltme sürümünün kendisi geri alınamaz (yayımlanmadı).
@@ -1115,7 +1135,7 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
 
       // Yetkisiz kişi / başka kiracı onarımı tetikleyemez; kayıt değişmez.
       await post(ctx.http, v1, 'reverse', uL, { correctionReason: REVERSE_REASON }).expect(403);
-      await post(ctx.http, v1, 'reverse', uForeign, { correctionReason: REVERSE_REASON }).expect(409);
+      await post(ctx.http, v1, 'reverse', uForeign, { correctionReason: REVERSE_REASON }).expect(404); // F09 K10
       expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(legacy);
 
       await post(ctx.http, v1, 'reverse', uP2, { correctionReason: REVERSE_REASON }).expect(201)

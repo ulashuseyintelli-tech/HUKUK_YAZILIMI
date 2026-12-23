@@ -14,10 +14,11 @@
  *
  * Bu dosya DOĞRULAMA kanıtıdır: her vaka KURALIN beklediğini ister. İlk koşum (değişmemiş kod, main 48cd614f):
  * A1/A2/F1/F2 KIRMIZI → bulgu DOĞRULANDI. Dar düzeltme (common/approval-identity; FD üç kontrolü kişi düzeyine
- * çıkarıldı) F2/F5/F6'yı kapatır. `it.failing` ile işaretli A1/A2/F1 BİLİNEN AÇIKTIR: GEÇİŞ ÖNCESİ kartsız hesabın kimlik
- * kanıtı yoktur; owner kararı K-A1 a′+sınır (29–30.10): yeni hesaplar için kayıt yolu kapandı (#3046, R1–R4); mevcut kartsız
- * hesaplar için sınır dilimi (APPROVAL_IDENTITY_UNPROVEN) ayrı PR. Düzeltme gelince bu testler
- * "beklenmedik geçti" ile KIRMIZI olur ve güncellenmeleri zorunlu olur. Gerçek olanlar: AuthService.register, JwtStrategy/JwtAuthGuard, OfficeApprovalController/Service
+ * çıkarıldı) F2/F5/F6'yı kapatır. GEÇİŞ ÖNCESİ kartsız hesabın kimlik kanıtı yoktur; owner kararı K-A1 a′+sınır (29–30.10):
+ * yeni hesaplar için kayıt yolu kapandı (#3046, R1–R4). Genel motorda A1/A2 FINAL R03 / B03-b (owner kararı B: "karar
+ * okumaya hizalanır") ile KAPANDI: kimliği kanıtsız talep edenin talebi bayraktan ve türden bağımsız karara kapalıdır.
+ * `it.failing` ile işaretli F1 BİLİNEN AÇIKTIR: FD onayının kendi karar yolu vardır, bayrak kapalıyken sınır sürer. Düzeltme
+ * gelince "beklenmedik geçti" ile KIRMIZI olur ve güncellenmesi zorunlu olur. Gerçek olanlar: AuthService.register, JwtStrategy/JwtAuthGuard, OfficeApprovalController/Service
  * (genel motor), ClientFinancialDisclosureApprovalService + Writer, PostgreSQL. Stub: OfficeApprovalDomainSync
  * (verilmedi → karar sonrası domain senkronu YOK; kimlik kapısı karardan ÖNCE çalışır). Dış sisteme çağrı yok;
  * e-posta/SMS/para hareketi yok.
@@ -238,6 +239,22 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
     expect(await approvedAuditCount(tenantId, requestId)).toBe(0);
   }
 
+  /** Kimlik sınırının beklediği RET: 403 APPROVAL_IDENTITY_UNPROVEN + kanıtsız taraf(lar); durum PENDING, onay audit'i 0. */
+  async function expectIdentityUnproven(res: request.Response, tenantId: string, requestId: string, unproven: string[]) {
+    expect(res.status).toBe(403);
+    expect(res.body).toMatchObject({ code: 'APPROVAL_IDENTITY_UNPROVEN', unproven });
+    expect(String(res.body?.message ?? '')).toContain('kart bağlayın');
+    const row = await requestRow(requestId);
+    expect(row.status).toBe('PENDING_APPROVAL');
+    expect(row.approverUserId).toBeNull();
+    expect(await approvedAuditCount(tenantId, requestId)).toBe(0);
+  }
+
+  /** Kartsız hesaba personel kartı + geçerli TCKN bağlar (Büro Ayarları "Giriş Hesabı Bağlama" sonrasının karşılığı). */
+  const linkStaffCard = (tenantId: string, userId: string, tckn: string) => prisma.staffMember.create({
+    data: { tenantId, userId, firstName: 'Ayse', lastName: 'Kaya', staffType: 'SEKRETER', tckn },
+  });
+
   // ── R: Kayıt yolu (K-A1 a′, #3046) ─────────────────────────────────────────────────────────────
   it('R1 (K-A1): kayıt yolu (AuthService.register, personType=LAWYER) ilk ADMIN hesabını AVUKAT KARTLI yaratır — Lawyer.userId = hesap, TCKN kayıtlı, StaffMember YOK', async () => {
     const f = await seed();
@@ -301,23 +318,25 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
   });
 
   // ── A: Genel motor (COLLECTION_VOID / FINANCIAL_CASE_CLOSE) ─────────────────────────────────────
-  it.failing('A1 — BİLİNEN AÇIK (K-A1 geçiş öncesi KARTSIZ hesap; sınır dilimi ayrı PR): COLLECTION_VOID — kartsız ADMIN (P1) talep eder, aynı kişinin avukat kartlı PARTNER hesabı (P1) onaylar → KURAL: 400 SELF_APPROVAL_FORBIDDEN (bugün: 201)', async () => {
+  it('A1 (B03-b ile kapandı): COLLECTION_VOID — kartsız ADMIN (P1) talep eder, aynı kişinin avukat kartlı PARTNER hesabı (P1) onaylar → 403 APPROVAL_IDENTITY_UNPROVEN [REQUESTER] (bayrak kapalı); kart bağlanınca 400 SELF_APPROVAL_FORBIDDEN', async () => {
     const f = await seed();
     const req = await pendingRequest(f.tenantId, COLLECTION_VOID, COLLECTION_TARGET, f.X.id);
-    const res = await approveHttp(req.id, f.Y, f.tenantId);
-    await expectSelfApprovalDenied(res, f.tenantId, req.id);
+    await expectIdentityUnproven(await approveHttp(req.id, f.Y, f.tenantId), f.tenantId, req.id, ['REQUESTER']);
+    await linkStaffCard(f.tenantId, f.X.id, TCKN_P1);
+    await expectSelfApprovalDenied(await approveHttp(req.id, f.Y, f.tenantId), f.tenantId, req.id);
   });
 
-  it.failing('A2 — BİLİNEN AÇIK (K-A1 geçiş öncesi KARTSIZ hesap; sınır dilimi ayrı PR): FINANCIAL_CASE_CLOSE — kartsız ADMIN (P1) talep eder, aynı kişinin PARTNER hesabı (P1) onaylar → KURAL: 400 SELF_APPROVAL_FORBIDDEN (bugün: 201)', async () => {
+  it('A2 (B03-b ile kapandı): FINANCIAL_CASE_CLOSE — kartsız ADMIN (P1) talep eder, aynı kişinin PARTNER hesabı (P1) onaylar → 403 APPROVAL_IDENTITY_UNPROVEN [REQUESTER] (bayrak kapalı)', async () => {
     const f = await seed();
     const req = await pendingRequest(f.tenantId, ActionCode.FINANCIAL_CASE_CLOSE, FINANCIAL_CASE_CLOSE_TARGET_TYPE, f.X.id);
-    const res = await approveHttp(req.id, f.Y, f.tenantId);
-    await expectSelfApprovalDenied(res, f.tenantId, req.id);
+    await expectIdentityUnproven(await approveHttp(req.id, f.Y, f.tenantId), f.tenantId, req.id, ['REQUESTER']);
   });
 
-  it('A3 (kontrol, farklı kişi): kartsız ADMIN (P1) talep eder, farklı kişinin PARTNER hesabı (P2) onaylar → 201 APPROVED', async () => {
+  it('A3 (kontrol, farklı kişi): kartsız ADMIN (P1) talep eder, farklı kişinin PARTNER hesabı (P2) onaylar → 403 (B03-b); talep edenin kartı bağlanınca aynı talep 201 APPROVED', async () => {
     const f = await seed();
     const req = await pendingRequest(f.tenantId, COLLECTION_VOID, COLLECTION_TARGET, f.X.id);
+    await expectIdentityUnproven(await approveHttp(req.id, f.Z, f.tenantId), f.tenantId, req.id, ['REQUESTER']);
+    await linkStaffCard(f.tenantId, f.X.id, TCKN_P1);
     const res = await approveHttp(req.id, f.Z, f.tenantId);
     expect(res.status).toBe(201);
     const row = await requestRow(req.id);
@@ -333,9 +352,11 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
     await expectSelfApprovalDenied(res, f.tenantId, req.id);
   });
 
-  it('A5 (kontrol, tek hesaplı mevcut akış): kartsız USER talep eder, farklı kişinin PARTNER hesabı onaylar → 201 APPROVED (değişmez)', async () => {
+  it('A5 (kontrol, tek hesaplı akış): kartsız USER talep eder, farklı kişinin PARTNER hesabı onaylar → 403 (B03-b); USER\'a personel kartı bağlanınca aynı talep 201 APPROVED', async () => {
     const f = await seed();
     const req = await pendingRequest(f.tenantId, ActionCode.FINANCIAL_CASE_CLOSE, FINANCIAL_CASE_CLOSE_TARGET_TYPE, f.W.id);
+    await expectIdentityUnproven(await approveHttp(req.id, f.Z, f.tenantId), f.tenantId, req.id, ['REQUESTER']);
+    await linkStaffCard(f.tenantId, f.W.id, TCKN_P1);
     const res = await approveHttp(req.id, f.Z, f.tenantId);
     expect(res.status).toBe(201);
     expect((await requestRow(req.id)).status).toBe('APPROVED');
@@ -476,7 +497,8 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
   });
   // ── G: K-A1 SINIR DİLİMİ — kimlik kanıtı zorunlu (bayrak OFFICE_APPROVAL_IDENTITY_PROOF_REQUIRED=true; yalıtılmış) ──
   // Owner (29–30.10.2026): "Sınır kodunu şimdi geliştirip yalıtılmış ortamda doğrulayın … canlı etkinleştirme, sayım ve
-  // eşleme sonrasında ayrı yayın onayıyla." Bayrak KAPALI iken (yukarıdaki A/F blokları) davranış DEĞİŞMEZ.
+  // eşleme sonrasında ayrı yayın onayıyla." FINAL R03 / B03-b'den sonra genel onay motoru kanıtı bayraktan ve türden
+  // BAĞIMSIZ ister (A, G4, G7); bayrak yalnız FD onayının sonucunu değiştirir (F1 ↔ G5).
   describe('G: K-A1 sınır — kişi kimliği kanıtı zorunlu (bayrak AÇIK)', () => {
     const original = process.env[APPROVAL_IDENTITY_PROOF_FLAG];
     beforeAll(() => { process.env[APPROVAL_IDENTITY_PROOF_FLAG] = 'true'; });
@@ -484,17 +506,6 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
       if (original === undefined) delete process.env[APPROVAL_IDENTITY_PROOF_FLAG];
       else process.env[APPROVAL_IDENTITY_PROOF_FLAG] = original;
     });
-
-    /** Sınırın beklediği RET: 403 APPROVAL_IDENTITY_UNPROVEN + kanıtsız taraf(lar); durum PENDING, onay audit'i 0. */
-    async function expectIdentityUnproven(res: request.Response, tenantId: string, requestId: string, unproven: string[]) {
-      expect(res.status).toBe(403);
-      expect(res.body).toMatchObject({ code: 'APPROVAL_IDENTITY_UNPROVEN', unproven });
-      expect(String(res.body?.message ?? '')).toContain('kart bağlayın');
-      const row = await requestRow(requestId);
-      expect(row.status).toBe('PENDING_APPROVAL');
-      expect(row.approverUserId).toBeNull();
-      expect(await approvedAuditCount(tenantId, requestId)).toBe(0);
-    }
 
     it('G1 (A1 senaryosu): COLLECTION_VOID — kartsız ADMIN (P1) talep eder, aynı kişinin PARTNER hesabı (P1) onaylar → 403 APPROVAL_IDENTITY_UNPROVEN [REQUESTER]; PENDING, audit 0', async () => {
       const f = await seed();
@@ -521,12 +532,10 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
       await expectSelfApprovalDenied(await approveHttp(own.id, f.Y, f.tenantId), f.tenantId, own.id);
     });
 
-    it('G4 (kapsam): duyarlı OLMAYAN tür (CHANGE_STATUS) — kartsız talep eden + kartlı farklı kişi → 201 (sınır yalnız duyarlı türlerde)', async () => {
+    it('G4 (kapsam): bayrağın duyarlı listesinde OLMAYAN tür (CHANGE_STATUS) — kartsız talep eden + kartlı farklı kişi → 403 [REQUESTER] (B03-b: genel motorda kural türden bağımsız)', async () => {
       const f = await seed();
       const req = await pendingRequest(f.tenantId, ActionCode.CHANGE_STATUS, 'CASE', f.X.id);
-      const res = await approveHttp(req.id, f.Z, f.tenantId);
-      expect(res.status).toBe(201);
-      expect((await requestRow(req.id)).status).toBe('APPROVED');
+      await expectIdentityUnproven(await approveHttp(req.id, f.Z, f.tenantId), f.tenantId, req.id, ['REQUESTER']);
     });
 
     it('G5 (F1 senaryosu): FD ofis onayı — kartsız ADMIN (P1) talep eder, PARTNER (P1) onaylar → DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN; sürüm OFFICE_APPROVAL_PENDING; talep PENDING', async () => {
@@ -555,12 +564,12 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
       expect(await fdCode(fdSvc.completeContentApproval({ tenantId: f.tenantId, disclosureVersionId: v2, contentApproverUserId: f.Y2.id }))).toBe('DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN');
     });
 
-    it('G7 (bayrak KAPALI → sınır devre dışı): kartsız talep eden + farklı kişi onay → 201 (A3 davranışı korunur; etkinleştirme ayrı yayın kararı)', async () => {
+    it('G7 (bayrak KAPALI): kartsız talep eden + farklı kişi onay → yine 403 [REQUESTER] (B03-b: genel motorda kural bayraktan bağımsız)', async () => {
       delete process.env[APPROVAL_IDENTITY_PROOF_FLAG];
       try {
         const f = await seed();
         const req = await pendingRequest(f.tenantId, COLLECTION_VOID, COLLECTION_TARGET, f.X.id);
-        expect((await approveHttp(req.id, f.Z, f.tenantId)).status).toBe(201);
+        await expectIdentityUnproven(await approveHttp(req.id, f.Z, f.tenantId), f.tenantId, req.id, ['REQUESTER']);
       } finally {
         process.env[APPROVAL_IDENTITY_PROOF_FLAG] = 'true';
       }

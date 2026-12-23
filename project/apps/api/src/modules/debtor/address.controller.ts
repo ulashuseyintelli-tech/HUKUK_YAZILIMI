@@ -11,9 +11,11 @@ import {
   Optional,
 } from "@nestjs/common";
 import { JwtAuthGuard } from "@/modules/auth/guards/jwt-auth.guard";
+import { CaseViewScopedBy, CaseViewScopedByObject } from "@/modules/case/case-view-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
 import { ViewerWriteDenyGuard } from "@/modules/auth/guards/viewer-write-deny.guard";
 import { AddressService, CreateAddressDto, UpdateAddressDto, TK21_2RecordDto, AddressRiskFlagType } from "./address.service";
+import { DebtorCaseViewScoped } from "./debtor-case-view-scope.guard";
 
 // F02-D-2 dilim 5 (owner ek talimatı 30.10.2026): VIEWER borçlu adresi / risk bayrağı / doğrulama (MERNİS-MERSİS) / aktif adres YAZAMAZ (11 yazma). Kapalı kural OWN-13 §51 / AK-1a / B4-B6 `ViewerWriteDenyGuard`; okuma uçları DEĞİŞMEZ.
 @Controller()
@@ -32,12 +34,15 @@ export class AddressController {
    */
   @Get("debtors/:debtorId/addresses")
   async getAddresses(@Request() req: any, @Param("debtorId") debtorId: string) {
-    return this.addressService.getAddressesForDebtor(req.user.tenantId, debtorId);
+    // K-EK-09: adres büro ana kaydıdır; son tebligat sonucu yalnız aktöre görünen dosyalardan (bayrak kapalı → süzgeç yok).
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
+    return this.addressService.getAddressesForDebtor(req.user.tenantId, debtorId, caseFilter);
   }
 
   /**
    * Create a new address for a debtor
    */
+  @DebtorCaseViewScoped("debtorId") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post("debtors/:debtorId/addresses")
   async createAddress(
     @Request() req: any,
@@ -52,6 +57,8 @@ export class AddressController {
   /**
    * Update an address
    */
+  @CaseViewScopedBy("body", "sourceCaseId", { optional: true }) // K-EK-09: gövdedeki dosya verilmişse o da görünmeli
+  @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Put("addresses/:addressId")
   async updateAddress(
     @Request() req: any,
@@ -64,6 +71,7 @@ export class AddressController {
   /**
    * Delete an address
    */
+  @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Delete("addresses/:addressId")
   async deleteAddress(@Request() req: any, @Param("addressId") addressId: string) {
     await this.addressService.delete(req.user.tenantId, addressId);
@@ -85,6 +93,7 @@ export class AddressController {
   /**
    * Add risk flag to an address
    */
+  @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post("addresses/:addressId/risk-flags")
   async addRiskFlag(
     @Request() req: any,
@@ -102,6 +111,7 @@ export class AddressController {
   /**
    * Remove risk flag from an address
    */
+  @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Delete("addresses/:addressId/risk-flags/:flag")
   async removeRiskFlag(
     @Request() req: any,
@@ -114,6 +124,7 @@ export class AddressController {
   /**
    * Record TK 21/2 application
    */
+  @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post("addresses/:addressId/tk21-2")
   async recordTK21_2(
     @Request() req: any,
@@ -128,6 +139,7 @@ export class AddressController {
   /**
    * Verify address via MERNİS (for INDIVIDUAL debtors)
    */
+  @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post("addresses/:addressId/verify/mernis")
   async verifyViaMernis(
     @Request() req: any,
@@ -144,6 +156,7 @@ export class AddressController {
   /**
    * Verify address via MERSİS (for COMPANY debtors)
    */
+  @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post("addresses/:addressId/verify/mersis")
   async verifyViaMersis(
     @Request() req: any,
@@ -160,6 +173,7 @@ export class AddressController {
   /**
    * Verify all addresses for a debtor
    */
+  @DebtorCaseViewScoped("debtorId") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post("debtors/:debtorId/addresses/verify-all")
   async verifyAllAddresses(
     @Request() req: any,
@@ -173,17 +187,20 @@ export class AddressController {
   /**
    * Get next suggested address when notification fails
    */
+  @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post("addresses/:addressId/suggest-next")
   async suggestNextAddress(
     @Request() req: any,
     @Param("addressId") addressId: string,
     @Body() body: { debtorId: string; returnReason: string }
   ) {
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
     return this.addressService.suggestNextAddress(
       req.user.tenantId,
       body.debtorId,
       addressId,
-      body.returnReason as any
+      body.returnReason as any,
+      caseFilter // K-EK-09: önerilen adresin son tebligat sonucu yalnız görünen dosyalardan
     );
   }
 
@@ -197,7 +214,9 @@ export class AddressController {
     @Request() req: any,
     @Param("addressId") addressId: string
   ) {
-    return this.addressService.getAddressSuccessStats(req.user.tenantId, addressId);
+    // K-EK-09: denemeler yalnız aktöre görünen dosyalardan sayılır (bayrak kapalı → süzgeç yok).
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
+    return this.addressService.getAddressSuccessStats(req.user.tenantId, addressId, caseFilter);
   }
 
   /**
@@ -208,7 +227,9 @@ export class AddressController {
     @Request() req: any,
     @Param("debtorId") debtorId: string
   ) {
-    return this.addressService.getAddressesSortedBySuccessRate(req.user.tenantId, debtorId);
+    // K-EK-09: sayım ve son tebligat sonucu yalnız aktöre görünen dosyalardan (bayrak kapalı → süzgeç yok).
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
+    return this.addressService.getAddressesSortedBySuccessRate(req.user.tenantId, debtorId, caseFilter);
   }
 
   // ==================== PHASE 4: NOTIFICATION CHAIN ====================
@@ -232,6 +253,7 @@ export class AddressController {
   /**
    * Set active address for a case debtor
    */
+  @CaseViewScopedByObject("caseDebtor", "caseDebtorId") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("case-debtors/:caseDebtorId/active-address")
   async setActiveAddress(
     @Request() req: any,

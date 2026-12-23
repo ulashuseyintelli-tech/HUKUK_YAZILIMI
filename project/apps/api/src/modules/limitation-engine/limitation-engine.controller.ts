@@ -3,6 +3,7 @@ import { IsString, IsOptional, IsIn } from 'class-validator';
 import { LimitationEngineService, LimitationCheckResult, EnforcementRecommendation } from './limitation-engine.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
+import { CaseViewScopedBy } from '../case/case-view-scope.guard';
 
 // ============================================
 // DTO'LAR
@@ -162,6 +163,7 @@ export class LimitationEngineController {
    * POST /limitation-engine/log-risk
    */
   @Post('log-risk')
+  @CaseViewScopedBy('body', 'caseId', { optional: true }) // K-EK-09: dosya verildiyse kapsam ister (kapsam dışı / yok aynı 404); dosya açılmadan da kaydedilir
   async logRisk(@Request() req: any, @Body() dto: LogLimitationRiskDto) {
     const { tenantId, userId } = req.user;
 

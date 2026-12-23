@@ -55,10 +55,11 @@ function parsePositiveInt(raw: string | undefined, name: string, fallback: numbe
 /**
  * F06 R03 PR-6 (owner kararı CL-R06) — müvekkilin dosyaları okuması (ortak alacaklı dahil).
  *
- * `GET /cases?clientId=` yalnız `Case.clientId`'ye bakar (dosya modülü; bu PR'da değişmez). Müvekkil çalışma alanı
- * bu yüzden ortak alacaklı olunan dosyaları görmüyordu. Bu servis aynı okumayı üyelik kuralıyla
- * (client-case-membership.ts) verir; yeni yetki / kapsam kuralı TANIMLAMAZ. Tek tüketici müvekkil çalışma alanıdır
- * (web `client-profile.tsx`); dosya detayındaki müvekkil istatistiği bu ucu ÇAĞIRMAZ (eski `GET /cases` kaynağında).
+ * Üyelik kuralı client-case-membership.ts'tedir; yeni yetki / kapsam kuralı TANIMLAMAZ. Tek tüketici müvekkil çalışma
+ * alanıdır (web `client-profile.tsx`); dosya detayındaki müvekkil istatistiği bu ucu ÇAĞIRMAZ (`GET /cases` kaynağında).
+ *
+ * D05-5 (seçenek B): `total`, müvekkil listesindeki `_count.cases` ve `GET /cases?clientId=` `meta.total` ile TEK tanımdır
+ * (üyelik + arşivli hariç + görünüm kapsamı). Buradaki süzgeç değişirse sayım (countClientCases) da birlikte değişmelidir.
  *
  * @remarks Çağrıldığı yerler:
  *  - ClientController.clientCases() → GET /clients/:clientId/cases

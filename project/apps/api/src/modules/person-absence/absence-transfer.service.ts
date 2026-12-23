@@ -32,6 +32,23 @@ export class AbsenceTransferService {
     private readonly view: CaseViewScopeService,
   ) {}
 
+  /**
+   * Çağrıldığı yerler: PersonAbsenceService.onLeave. Ayrılış ve devir kaydını okuyabildiği kart türleri: ekran girişi yalnız
+   * bunlarda çizer. Kural ayrıca yazılmaz, kaydı açan denetimin kendisi sorulur (avukat kartı doğrudan onay yetkisi ister).
+   */
+  async departureHistory(tx: Tx, input: Omit<LifecycleRequest, "cardId" | "cardType">) {
+    const readable: LifecycleRequest["cardType"][] = [];
+    for (const cardType of ["LAWYER", "STAFF"] as const) {
+      try {
+        await this.lifecycle.authorize(tx, { ...input, cardType });
+        readable.push(cardType);
+      } catch (error) {
+        if (!(error instanceof ForbiddenException)) throw error;
+      }
+    }
+    return readable;
+  }
+
   /** Çağrıldığı yerler: PersonAbsenceController.openWork. */
   async openWork(input: LifecycleRequest, id: string) {
     return this.db.$transaction(async tx => {

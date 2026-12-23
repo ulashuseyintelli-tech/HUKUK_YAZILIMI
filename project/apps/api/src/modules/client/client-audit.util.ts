@@ -16,6 +16,7 @@
  *      (ClientService DIŞI client.update bypass'ı; portal erişim-bayrağı diff'i PORTAL_ACCESS_FIELDS ile)
  */
 import { createHash } from 'crypto';
+import { effectiveClientIdentityNo } from './client-effective-identity';
 
 /** Serbest-metin PII için geri-döndürülemez özet (ham değer ASLA loglanmaz). */
 function digest(value: unknown): { digest: string; length: number } | null {
@@ -158,7 +159,7 @@ export function buildClientRemoveSnapshot(oldRow: Record<string, any>): Record<s
   return {
     type: oldRow.type ?? null,
     displayNameDigest: digest(oldRow.displayName ?? oldRow.name),
-    identityMasked: maskTail(oldRow.tckn ?? oldRow.vkn ?? oldRow.identityNo, 4),
+    identityMasked: maskTail(effectiveClientIdentityNo(oldRow), 4),
     wasActive: oldRow.isActive ?? null,
   };
 }

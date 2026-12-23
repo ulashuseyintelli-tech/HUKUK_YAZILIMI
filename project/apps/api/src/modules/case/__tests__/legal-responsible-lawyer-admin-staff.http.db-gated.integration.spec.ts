@@ -40,8 +40,8 @@ dbDescribe('AK-1c legal responsible change — real HTTP and disposable PostgreS
   beforeAll(async () => {
     db = new PrismaService({ datasources: { db: { url } } }); await db.$connect();
     hardGuard = new PermissionHardGuardService(new AuditService(db));
-    service = new LegalResponsibleLawyerService(db, hardGuard,
-      new CaseViewScopeService(db, new WorkScopePermissionService(db, new AuditService(db))));
+    const caseScope = new CaseViewScopeService(db, new WorkScopePermissionService(db, new AuditService(db)));
+    service = new LegalResponsibleLawyerService(db, hardGuard, caseScope);
     const identity = { async canActivate(ctx: any) {
       const req = ctx.switchToHttp().getRequest();
       const actor = await db.user.findUnique({ where: { id: String(req.headers['x-test-user-id']) } });
@@ -50,6 +50,7 @@ dbDescribe('AK-1c legal responsible change — real HTTP and disposable PostgreS
     } };
     const module = await Test.createTestingModule({ controllers: [CaseController], providers: [
       { provide: LegalResponsibleLawyerService, useValue: service },
+      { provide: CaseViewScopeService, useValue: caseScope }, // K-EK-09: rota kapısı da CaseModule'deki servisi kullanır
       { provide: PermissionHardGuardService, useValue: hardGuard },
       { provide: GuidedOpenObserveService, useValue: { observe: async () => undefined } },
       ...[CaseService, OcrService, ResponsibleCandidatesService, TemporalResponsibilityService,

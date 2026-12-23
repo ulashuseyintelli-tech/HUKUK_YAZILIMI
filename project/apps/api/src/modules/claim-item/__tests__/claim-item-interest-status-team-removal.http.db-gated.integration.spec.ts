@@ -13,6 +13,7 @@ import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { CaseModule } from '../../case/case.module';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
+import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { ClaimItemModule } from '../claim-item.module';
 
 /**
@@ -97,12 +98,14 @@ describeWithDisposableDb('Kalem faiz durumu / dayanağı ve dosya ekibinden çı
     tenantIds.add(tenantId);
     await prisma.tenant.create({ data: { id: tenantId, name: `CI ISD ${label}`, slug: tenantId } });
     const office = await prisma.office.create({ data: { tenantId, name: `CI ISD office ${label}` } });
+    // B03-b: onaya giden taraflar kimliği kanıtlı kişi olmalı (kartta geçerli TCKN); numaralar üretilmiştir.
+    let kisi = 0;
     const mkLawyer = async (key: string, role: 'USER' | 'ADMIN' | 'VIEWER', rank: 'LAWYER' | 'AUTHORIZED' | 'PARTNER') => {
       const user = await prisma.user.create({
         data: { tenantId, email: `isd-${key}-${suffix}@example.test`, name: 'Sentetik', surname: key, role },
       });
       const lawyer = await prisma.lawyer.create({
-        data: { tenantId, officeId: office.id, userId: user.id, name: 'Sentetik', surname: key, lawyerRank: rank },
+        data: { tenantId, officeId: office.id, userId: user.id, name: 'Sentetik', surname: key, lawyerRank: rank, tckn: syntheticTckn(++kisi) },
       });
       return { userId: user.id, lawyerId: lawyer.id };
     };

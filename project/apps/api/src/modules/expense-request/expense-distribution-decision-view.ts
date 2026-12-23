@@ -51,7 +51,7 @@ export interface DistributionApproverAccount {
   tenantId: string | null;
   role: string;
   isActive: boolean;
-  lawyer: { tenantId: string; tckn: string | null; lawyerRank: string; canApproveOfficeActions: boolean } | null;
+  lawyer: { tenantId: string; isActive: boolean; tckn: string | null; lawyerRank: string; canApproveOfficeActions: boolean } | null;
   staffMember: { tenantId: string; tckn: string | null } | null;
 }
 
@@ -60,7 +60,7 @@ export const DISTRIBUTION_APPROVER_ACCOUNT_SELECT = {
   tenantId: true,
   role: true,
   isActive: true,
-  lawyer: { select: { tenantId: true, tckn: true, lawyerRank: true, canApproveOfficeActions: true } },
+  lawyer: { select: { tenantId: true, isActive: true, tckn: true, lawyerRank: true, canApproveOfficeActions: true } },
   staffMember: { select: { tenantId: true, tckn: true } },
 } satisfies Prisma.UserSelect;
 

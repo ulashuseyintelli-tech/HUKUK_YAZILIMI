@@ -9,18 +9,22 @@ import { RequestMethod } from "@nestjs/common";
 import { GUARDS_METADATA, METHOD_METADATA, PATH_METADATA } from "@nestjs/common/constants";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { CASE_OBJECT_NOT_FOUND, CASE_VIEW_SCOPE_OBJECT, CASE_VIEW_SCOPE_PARAM, CaseObjectViewScopeGuard, CaseViewScopeGuard } from "../../case/case-view-scope.guard";
+import { CASE_VIEW_SCOPE_FLAG } from "../../case/case-view-scope";
+import { CASE_OBJECT_NOT_FOUND, CASE_VIEW_SCOPE_OBJECT, CASE_VIEW_SCOPE_PARAM, CASE_VIEW_SCOPE_SOURCE, CaseObjectViewScopeGuard, CaseViewScopeGuard } from "../../case/case-view-scope.guard";
+import { DEBTOR_CASE_VIEW_SCOPE, DebtorCaseViewScopeGuard } from "../debtor-case-view-scope.guard";
 import { DebtorController } from "../debtor.controller";
 
 /**
  * F02 P3 Bulgu 3 (09.11.2026) — FAIL-CLOSED rota envanteri. DebtorController'daki her GET tam olarak bir sınıfa düşer:
  *  - dosya kimliği yolda → CaseViewScopeGuard (`caseId`);
  *  - kendi kimliğiyle okunan dosya borçlusu → CaseObjectViewScopeGuard (`caseDebtor`, parametre yolda);
- *  - genel borçlu platformu (borçlu kişi / liste / istatistik / aktörün kendi bildirimleri) → bilinçli olarak kapısız (kapsam dışı).
- * Yeni bir GET eklenirse envanter kırılır. Yazım uçları kapsam kapısı TAŞIMAZ (mevcut işlem yetkileri değişmez).
+ *  - genel borçlu platformu (borçlu kişi / liste / istatistik) → dekoratörsüz, bilinçli kapsam dışı; aktörün kendi bildirim listesi ve borçlu kartı
+ *    dekoratörsüzdür, satırları handler / servis içinde görünür dosyalarla süzülür (`cross-case-notifications` K-EK-09 ile).
+ * Yeni bir uç eklenirse envanter kırılır. K-EK-09 (owner 23.12.2026): YAZIM uçları da dosya kapsamı ister; kapısız iki uç büro ana kaydıdır
+ * (`POST /debtors`, `check-duplicate`). İşlem yetkileri ayrıca sürer.
  * Web bağı: web istemcisinin GERÇEKTEN çağırdığı dosyaya bağlı borçlu okuma yolları kaynaktan okunur ve kapılı uçlara eşlenir.
  */
-type Route = { key: string; method: string; scopeParam?: string; object?: { kind: string; param: string } };
+type Route = { key: string; method: string; scopeParam?: string; object?: { kind: string; param: string }; debtor?: { record: string; param: string }; body?: string; guards: unknown[] };
 
 function routes(): Route[] {
   const proto = DebtorController.prototype as unknown as Record<string, object>;
@@ -33,8 +37,12 @@ function routes(): Route[] {
       const method = RequestMethod[Reflect.getMetadata(METHOD_METADATA, h) as number];
       const guards: unknown[] = Reflect.getMetadata(GUARDS_METADATA, h) ?? [];
       const p = String(path).replace(/^\/|\/$/g, "");
-      const r: Route = { key: `${method} debtors${p ? "/" + p : ""}`, method };
-      if (guards.includes(CaseViewScopeGuard)) r.scopeParam = Reflect.getMetadata(CASE_VIEW_SCOPE_PARAM, h) ?? "caseId";
+      const r: Route = { key: `${method} debtors${p ? "/" + p : ""}`, method, guards };
+      const source = Reflect.getMetadata(CASE_VIEW_SCOPE_SOURCE, h) as { from: string; optional: boolean } | undefined;
+      const param = Reflect.getMetadata(CASE_VIEW_SCOPE_PARAM, h) ?? "caseId";
+      if (guards.includes(CaseViewScopeGuard) && source) r.body = `${source.from}.${param}${source.optional ? "?" : ""}`;
+      else if (guards.includes(CaseViewScopeGuard)) r.scopeParam = param;
+      if (guards.includes(DebtorCaseViewScopeGuard)) r.debtor = Reflect.getMetadata(DEBTOR_CASE_VIEW_SCOPE, h);
       if (guards.includes(CaseObjectViewScopeGuard)) r.object = Reflect.getMetadata(CASE_VIEW_SCOPE_OBJECT, h);
       return r;
     })
@@ -81,8 +89,52 @@ describe("F02 P3 Bulgu 3 — dosyaya bağlı borçlu okuma rota envanteri (fail-
     for (const k of OUT_OF_SCOPE) expect([k, byKey[k]?.scopeParam, byKey[k]?.object]).toEqual([k, undefined, undefined]);
   });
 
-  it("yazım uçları kapsam kapısı taşımaz (mevcut işlem yetkileri değişmez)", () => {
-    for (const r of ALL.filter((x) => x.method !== "GET")) expect([r.key, r.scopeParam, r.object]).toEqual([r.key, undefined, undefined]);
+  it("K-EK-09: her yazım ucu dosya kapsamı ister (yoldaki dosya / bildirimin dosyası / borçlunun görünen bir dosyası + verilmişse gövdedeki dosya); kapısız iki uç büro ana kaydı", () => {
+    const notice = { kind: "debtorCrossCaseNotification", param: "id" };
+    const debtor = { record: "debtor", param: "id" };
+    const writes = ALL.filter((r) => r.method !== "GET").map(({ key, scopeParam, object, debtor: record, body }) => [key, scopeParam ?? object ?? record ?? null, body ?? null]);
+    expect(Object.fromEntries(writes.map(([key, ...gate]) => [key, gate]))).toEqual({
+      "PUT debtors/case/:caseId/:caseDebtorId/note": ["caseId", null],
+      "PUT debtors/case/:caseId/:caseDebtorId/service": ["caseId", null],
+      "POST debtors/case/:caseId/:caseDebtorId/service/retry": ["caseId", null],
+      "POST debtors/cross-case-notifications/:id/acknowledge": [notice, null],
+      "POST debtors/cross-case-notifications/:id/create-task": [notice, null],
+      "POST debtors": [null, null],
+      "POST debtors/check-duplicate": [null, null],
+      "PUT debtors/:id": [debtor, "body.sourceCaseId?"],
+      "DELETE debtors/:id": [debtor, null],
+      "POST debtors/:id/intelligence": [debtor, "body.caseId?"],
+      "POST debtors/:id/addresses": [debtor, "body.sourceCaseId?"],
+      "PUT debtors/:id/addresses/:addressId": [debtor, "body.sourceCaseId?"],
+      "DELETE debtors/:id/addresses/:addressId": [debtor, null],
+      "POST debtors/:id/addresses/:addressId/set-primary": [debtor, null],
+    });
+    expect(CASE_OBJECT_NOT_FOUND.debtorCrossCaseNotification).toBe("Bildirim bulunamadı");
+    // Önce borçlu, sonra gövdedeki dosya: görünmeyen borçluda yanıt gövdeye göre değişmez.
+    for (const r of ALL.filter((x) => x.debtor && x.body)) expect([r.key, r.guards]).toEqual([r.key, [DebtorCaseViewScopeGuard, CaseViewScopeGuard]]);
+  });
+
+  it("K-EK-09 borçlu kapısı: bayrak kapalıyken sorgu yapmadan geçer; bayrak açıkken servis, veritabanı ya da kayıt türü eksikse 403 (fail-closed)", async () => {
+    const saved = process.env[CASE_VIEW_SCOPE_FLAG];
+    const never = jest.fn(async () => { throw new Error("çağrılmamalı"); });
+    const parts = { scope: { caseRowFilter: never }, prisma: { debtor: { count: never }, debtorAddress: { count: never } }, reflector: { get: () => ({ record: "debtor", param: "id" }) } };
+    const guard = (over: Partial<Record<keyof typeof parts, unknown>> = {}) => {
+      const all = { ...parts, ...over } as Record<keyof typeof parts, never>;
+      return new DebtorCaseViewScopeGuard(all.scope, all.prisma, all.reflector);
+    };
+    const context = { getHandler: () => routes, switchToHttp: () => ({ getRequest: () => ({ user: { tenantId: "t", id: "u" }, params: { id: "d" } }) }) } as never;
+    try {
+      delete process.env[CASE_VIEW_SCOPE_FLAG];
+      expect(await guard().canActivate(context)).toBe(true);
+      process.env[CASE_VIEW_SCOPE_FLAG] = "true";
+      for (const over of [{ scope: undefined }, { prisma: undefined }, { reflector: undefined }, { reflector: { get: () => undefined } }, { reflector: { get: () => ({ record: "yok", param: "id" }) } }]) {
+        await expect(guard(over).canActivate(context)).rejects.toMatchObject({ status: 403, response: { code: "CASE_VIEW_SCOPE_UNRESOLVED" } });
+      }
+      expect(never).not.toHaveBeenCalled();
+    } finally {
+      if (saved === undefined) delete process.env[CASE_VIEW_SCOPE_FLAG];
+      else process.env[CASE_VIEW_SCOPE_FLAG] = saved;
+    }
   });
 
   it("sınıf kapıları değişmedi: JwtAuthGuard + ViewerWriteDenyGuard", () => {

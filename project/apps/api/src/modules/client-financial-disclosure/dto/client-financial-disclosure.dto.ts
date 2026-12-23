@@ -3,6 +3,7 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_CANCEL_REASON_MAX_LENGTH,
   CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH,
   CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES,
+  CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSABLE_STATUSES,
 } from '../client-financial-disclosure-publication.contract';
 
 /**
@@ -49,6 +50,17 @@ export class CancelClientFinancialDisclosureDto {
   reason: string;
 
   @IsIn([...CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES])
+  expectedStatus: string;
+}
+
+/** F09 K1 — gönderimin gerekçeyle kapatılması. Gerekçe ve `expectedStatus` kuralları iptaldekiyle aynıdır. */
+export class CloseClientFinancialDisclosureSendDto {
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(CLIENT_FINANCIAL_DISCLOSURE_CANCEL_REASON_MAX_LENGTH)
+  reason: string;
+
+  @IsIn([...CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSABLE_STATUSES])
   expectedStatus: string;
 }
 

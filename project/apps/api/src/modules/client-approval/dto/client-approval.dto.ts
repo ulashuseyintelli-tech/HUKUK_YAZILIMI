@@ -7,8 +7,8 @@ import {
 
 /**
  * Müvekkil onay talebi oluşturma DTO'su (status=DRAFT).
- * subjectId POLİMORFİK: FK yok. subjectType=EXPENSE_REQUEST ise servis SOFT-validate eder
- * (bulunursa subjectLabel zenginleşir; bulunamazsa kayıt yine kabul edilir).
+ * subjectId POLİMORFİK: FK yok. subjectType=EXPENSE_REQUEST ise talep aynı dosya + müvekkilde bulunmalıdır (yoksa 404)
+ * ve subjectLabel YOK SAYILIR: etiketi sunucu talepten üretir (F08 EK-3). Öteki konularda çağıranın etiketi saklanır.
  */
 export class CreateClientApprovalRequestDto {
   @IsString()

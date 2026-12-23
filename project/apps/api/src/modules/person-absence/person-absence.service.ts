@@ -48,7 +48,7 @@ export class PersonAbsenceService {
         where: { tenantId, ...activeAbsenceAt(now), AND: [{ OR: [{ lawyer: card }, { staffMember: card }] }] },
         select: { lawyerId: true, staffMemberId: true }, orderBy: { id: "asc" },
       });
-      return { asOf: turkeyToday(now), people: rows.map(row => row.lawyerId
+      return { asOf: turkeyToday(now), departureHistory: await this.transfers.departureHistory(tx, input), people: rows.map(row => row.lawyerId
         ? { cardType: "LAWYER", cardId: row.lawyerId } : { cardType: "STAFF", cardId: row.staffMemberId }) };
     }, snapshot);
   }

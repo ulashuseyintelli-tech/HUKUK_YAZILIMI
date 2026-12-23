@@ -192,7 +192,8 @@ describeWithDatabase('F08 PR-1 bilgi talebi: iliski + aktiflik + nesne kapsami (
   }
 
   const dto = (clientId: string) =>
-    ({ caseId, clientId, debtorId, emailTo: 'alici@test.invalid', attachIntakeLink: true }) as any;
+    // F08 K3: acik alici muvekkil kartinda kayitli olmalidir (`makeClient('Aktif')` e-postasi).
+    ({ caseId, clientId, debtorId, emailTo: 'aktif@test.invalid', attachIntakeLink: true }) as any;
 
   describe('elle talep (createRequest)', () => {
     it('OLUMLU: kapsamdaki aktor + dosyada aktif muvekkil -> talep, e-posta ve denetim olusur', async () => {

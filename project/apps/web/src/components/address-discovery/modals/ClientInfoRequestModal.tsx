@@ -236,14 +236,15 @@ Saygılarımızla`
               >
                 {recipientDefault === 'loading' && 'Varsayılan alıcı okunuyor…'}
                 {recipientDefault === 'loaded' &&
-                  'Varsayılan alıcı müvekkilin kayıtlı iletişim e-postasıdır (otomatik gönderimle aynı adres). Göndermeden önce değiştirebilirsiniz.'}
-                {recipientDefault === 'none' && 'Müvekkilin kayıtlı e-posta adresi yok; alıcı adresini yazın.'}
+                  'Varsayılan alıcı müvekkilin kayıtlı iletişim e-postasıdır (otomatik gönderimle aynı adres).'}
+                {recipientDefault === 'none' &&
+                  'Müvekkil kartında kayıtlı e-posta adresi yok; adres eklenmeden bilgi talebi gönderilemez.'}
                 {recipientDefault === 'denied' &&
                   'Bu müvekkile bu dosyadan bilgi talebi gönderilemiyor (gönderim yetkisi, dosya ilişkisi ya da müvekkilin durumu). Varsayılan alıcı okunmadı.'}
                 {recipientDefault === 'error' && (
                   <>
-                    Varsayılan alıcı okunamadı; alan kendiliğinden doldurulmadı. Alıcı adresini yazarak
-                    gönderebilirsiniz.
+                    Varsayılan alıcı okunamadı; alan kendiliğinden doldurulmadı. Müvekkil kartında kayıtlı
+                    adresi yazarak gönderebilirsiniz.
                     {storedEmail && (
                       <>
                         {' '}
@@ -262,6 +263,14 @@ Saygılarımızla`
                 )}
               </p>
             )}
+            {/* F08 K3: kural ve çözümü her durumda görünür; adresin kayıtlı olup olmadığına sunucu karar verir. */}
+            <p data-testid="client-info-request-recipient-rule" className="mt-1 text-xs text-gray-500">
+              Yalnız müvekkil kartında kayıtlı e-posta adresine gönderilir. Başka bir adres için önce adresi{' '}
+              <a href={`/settings/clients?edit=${encodeURIComponent(clientId)}`} target="_blank" rel="noopener noreferrer" className="underline">
+                müvekkil kartına ekleyin
+              </a>
+              .
+            </p>
           </div>
 
           {/* Subject */}

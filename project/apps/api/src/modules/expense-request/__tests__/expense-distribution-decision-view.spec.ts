@@ -20,7 +20,7 @@ const P1 = '10000000146';
 const P2 = '20000000046';
 const P3 = '30000000014';
 
-type Card = { rank?: string; tckn?: string | null; delegate?: boolean; tenantId?: string };
+type Card = { rank?: string; tckn?: string | null; delegate?: boolean; tenantId?: string; isActive?: boolean };
 const account = (
   id: string,
   opts: { lawyer?: Card; staff?: { tckn?: string | null } | true; role?: string; isActive?: boolean; tenantId?: string } = {},
@@ -32,6 +32,7 @@ const account = (
   lawyer: opts.lawyer
     ? {
         tenantId: opts.lawyer.tenantId ?? opts.tenantId ?? T,
+        isActive: opts.lawyer.isActive ?? true,
         tckn: opts.lawyer.tckn ?? null,
         lawyerRank: opts.lawyer.rank ?? 'PARTNER',
         canApproveOfficeActions: opts.lawyer.delegate === true,
@@ -47,6 +48,12 @@ describe('independentDistributionApproverCounter', () => {
   it('sunucunun ürettiği talep (talep eden kişi yok): kimse dışlanmaz, bütün doğrudan büro onaycıları sayılır', () => {
     expect(count([partner('a', P1), partner('b', P2), account('c', { lawyer: { rank: 'LAWYER', delegate: true } })], null)).toBe(3);
     expect(count([], null)).toBe(0);
+  });
+
+  it('kartı pasif onaycı sayılmaz; karar da 403 verir (B03-c)', () => {
+    const passive = account('pasif', { lawyer: { rank: 'PARTNER', tckn: P2, isActive: false } });
+    expect(count([passive], null)).toBe(0);
+    expect(count([partner('a', P1), passive], null)).toBe(1);
   });
 
   it('talep eden dışlanır: tek onaycı talep edenin kendisiyse 0', () => {

@@ -260,6 +260,8 @@ describeDb('RC-COL / W1.3 ClientPayout replay characterization', () => {
   beforeEach(async () => {
     seedKey = `w13-payout-${randomUUID()}`;
     fixture = await seedTm47dHappyPathFixture(prisma, { seedKey });
+    // B03-b: onay kararı kimliği kanıtlı kişi ister; ortak tohum kartı TCKN'siz açar.
+    await prisma.lawyer.update({ where: { userId: fixture.actorUserId }, data: { tckn: '10000000146' } });
   });
 
   afterEach(async () => {

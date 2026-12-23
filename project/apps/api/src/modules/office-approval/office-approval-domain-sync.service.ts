@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, Optional } from '@nestjs/common';
+import { ConflictException, Injectable, Optional } from '@nestjs/common';
 import {
   CollectionDispositionStatus,
   OfficeApprovalExecutionStatus,
@@ -55,6 +55,7 @@ import {
 } from '../claim-item/claim-item-approval-staleness';
 
 import { AuditService } from '../audit/audit.service';
+import { approvalRefusal } from './office-approval-refusal';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { createCollectionMutationTrace } from '../collection/collection-audit';
 import {
@@ -231,8 +232,8 @@ export class OfficeApprovalDomainSyncService {
       case OfficeApprovalStatus.APPROVED:
         return this.approveCaseDueChange(tx, req);
       case OfficeApprovalStatus.APPROVED_WITH_CHANGES:
-        throw new BadRequestException(
-          'Dosya kalemi talebi değiştirilerek onaylanamaz; revizyon isteyin veya normal onaylayın.',
+        throw approvalRefusal(
+          400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'Dosya kalemi talebi değiştirilerek onaylanamaz; revizyon isteyin veya normal onaylayın.',
         );
       default:
         return;
@@ -301,8 +302,8 @@ export class OfficeApprovalDomainSyncService {
       case OfficeApprovalStatus.CANCELLED:
         return;
       case OfficeApprovalStatus.APPROVED_WITH_CHANGES:
-        throw new BadRequestException(
-          'Borçlu sorumluluğu seçimi değiştirilerek onaylanamaz; revizyon isteyin veya normal onaylayın.',
+        throw approvalRefusal(
+          400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'Borçlu sorumluluğu seçimi değiştirilerek onaylanamaz; revizyon isteyin veya normal onaylayın.',
         );
       default:
         return;
@@ -408,8 +409,8 @@ export class OfficeApprovalDomainSyncService {
       case OfficeApprovalStatus.CANCELLED:
         return;
       case OfficeApprovalStatus.APPROVED_WITH_CHANGES:
-        throw new BadRequestException(
-          'Alacak kalemi oluşum talebi değiştirilerek onaylanamaz; revizyon isteyin veya normal onaylayın.',
+        throw approvalRefusal(
+          400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'Alacak kalemi oluşum talebi değiştirilerek onaylanamaz; revizyon isteyin veya normal onaylayın.',
         );
       default:
         return;
@@ -425,8 +426,8 @@ export class OfficeApprovalDomainSyncService {
       case OfficeApprovalStatus.CANCELLED:
         return this.releaseCollectionDispositionForRevision(tx, req);
       case OfficeApprovalStatus.APPROVED_WITH_CHANGES:
-        throw new BadRequestException(
-          'CollectionDisposition onayi degistirerek onaylanamaz; revizyon isteyin veya normal onaylayin.',
+        throw approvalRefusal(
+          400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'CollectionDisposition onayi degistirerek onaylanamaz; revizyon isteyin veya normal onaylayin.',
         );
       default:
         return;
@@ -442,8 +443,8 @@ export class OfficeApprovalDomainSyncService {
       case OfficeApprovalStatus.CANCELLED:
         return;
       case OfficeApprovalStatus.APPROVED_WITH_CHANGES:
-        throw new BadRequestException(
-          'Tahsilat iptal onayi degistirerek onaylanamaz; revizyon isteyin veya normal onaylayin.',
+        throw approvalRefusal(
+          400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'Tahsilat iptal onayi degistirerek onaylanamaz; revizyon isteyin veya normal onaylayin.',
         );
       default:
         return;
@@ -484,8 +485,8 @@ export class OfficeApprovalDomainSyncService {
    */
   private syncClientPayoutPost(req: OfficeApprovalRequest): void {
     if (req.status === OfficeApprovalStatus.APPROVED_WITH_CHANGES) {
-      throw new BadRequestException(
-        'Müvekkile ödeme talebi değiştirilerek onaylanamaz; revizyon isteyin veya normal onaylayın.',
+      throw approvalRefusal(
+        400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'Müvekkile ödeme talebi değiştirilerek onaylanamaz; revizyon isteyin veya normal onaylayın.',
       );
     }
   }
@@ -499,8 +500,8 @@ export class OfficeApprovalDomainSyncService {
       case OfficeApprovalStatus.CANCELLED:
         return;
       case OfficeApprovalStatus.APPROVED_WITH_CHANGES:
-        throw new BadRequestException(
-          'Finansal dosya kapanisi degistirerek onaylanamaz; revizyon isteyin veya normal onaylayin.',
+        throw approvalRefusal(
+          400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'Finansal dosya kapanisi degistirerek onaylanamaz; revizyon isteyin veya normal onaylayin.',
         );
       default:
         return;
@@ -570,8 +571,8 @@ export class OfficeApprovalDomainSyncService {
       case OfficeApprovalStatus.CANCELLED:
         return;
       case OfficeApprovalStatus.APPROVED_WITH_CHANGES:
-        throw new BadRequestException(
-          'ClaimItem high-impact degisikligi degistirerek onaylanamaz; revizyon isteyin veya normal onaylayin.',
+        throw approvalRefusal(
+          400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'ClaimItem high-impact degisikligi degistirerek onaylanamaz; revizyon isteyin veya normal onaylayin.',
         );
       default:
         return;

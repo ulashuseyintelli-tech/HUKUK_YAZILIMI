@@ -4891,7 +4891,7 @@ export interface ClientInfoRequestDTO {
   debtorId?: string;
   emailTo: string;
   emailSubject: string;
-  emailBody: string;
+  emailBody: string | null; // F08 EK-1: dosyada görevli olmayana null döner
   status: ClientInfoRequestStatus;
   sentAt: string;
   respondedAt?: string;

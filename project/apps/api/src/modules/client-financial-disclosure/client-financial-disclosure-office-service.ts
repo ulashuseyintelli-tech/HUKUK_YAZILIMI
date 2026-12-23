@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { loadDisclosureDeliveryEvidence, type DisclosureDeliveryEvidence } from './client-financial-disclosure-delivery-evidence';
+import { loadDisclosureSendClosure } from './client-financial-disclosure-send-closure';
 import { disclosureRecipientSelection } from './client-financial-disclosure-recipient';
 import type { OfficeDisclosureRecipientSelection } from './client-financial-disclosure-office-contract';
 import {
@@ -31,6 +32,7 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES,
   CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS,
   CLIENT_FINANCIAL_DISCLOSURE_CHAIN_TIMELINE_AUDIT_ACTIONS,
+  CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED_AUDIT_ACTION,
 } from './client-financial-disclosure-publication.contract';
 import {
   createClientFinancialDisclosureRenderInput,
@@ -51,6 +53,7 @@ import {
   type OfficeDisclosurePreparationSurface,
   type OfficeDisclosurePreviewSurface,
   type OfficeDisclosureReadScope,
+  type OfficeDisclosureSendClosure,
   type OfficeDisclosureSourceStatus,
   type OfficeDisclosureStatus,
   type OfficeDisclosureSummary,
@@ -133,6 +136,24 @@ type ApprovalRequestProjection = {
   readonly approverUserId: string | null;
 };
 
+/** Bildirim metninde yer alan tutarların tamamı. */
+const VISIBLE_AMOUNTS_SELECT = {
+  currency: true,
+  totalCollected: true,
+  clientNetAmount: true,
+  lines: { select: { type: true, amount: true } },
+} as const;
+
+type VisibleAmounts = Prisma.ClientFinancialDisclosureVersionGetPayload<{ select: typeof VISIBLE_AMOUNTS_SELECT }>;
+
+/** İki sürümün görünen tutarlarını karşılaştırma anahtarı; kalem sırası fark sayılmaz. */
+const visibleAmountsKey = (version: VisibleAmounts): string => JSON.stringify([
+  version.currency,
+  canonicalMoney(version.totalCollected),
+  canonicalMoney(version.clientNetAmount),
+  version.lines.map((line) => `${line.type}:${canonicalMoney(line.amount)}`).sort(),
+]);
+
 type ResolvedOfficeScope = {
   readonly approverEligible: boolean;
   /** PR-1.2 — X1 create aksiyonunun GÖRÜNÜRLÜK bayrağı (nihai yetki komut yolunda). */
@@ -157,6 +178,7 @@ export class ClientFinancialDisclosureOfficeService {
     const requests = await this.loadApprovalRequests(scope.tenantId, versions);
     const evidence = await loadDisclosureDeliveryEvidence(this.prisma, versions);
     const reissuable = await this.loadReissuableVersionIds(scope.tenantId, versions);
+    const closedSends = await this.loadClosedSends(scope.tenantId, versions);
     const seenRoots = new Set<string>();
     const items: OfficeDisclosureSummary[] = [];
 
@@ -171,6 +193,7 @@ export class ClientFinancialDisclosureOfficeService {
           scope.actorUserId,
           evidence.get(version.id),
           reissuable.has(version.id),
+          closedSends.has(version.id),
         ),
       );
     }
@@ -292,8 +315,13 @@ export class ClientFinancialDisclosureOfficeService {
     );
     const evidence = (await loadDisclosureDeliveryEvidence(this.prisma, [version])).get(version.id);
     const reissuable = await this.loadReissuableVersionIds(scope.tenantId, [version]);
+    const closedSends = await this.loadClosedSends(scope.tenantId, [version]);
+    const sendClosure = await this.sendClosure(version, resolved, closedSends.get(version.id));
+    const summary = this.summary(version, request, resolved, scope.actorUserId, evidence, reissuable.has(version.id), closedSends.has(version.id));
     const detail: OfficeDisclosureDetail = {
-      ...this.summary(version, request, resolved, scope.actorUserId, evidence, reissuable.has(version.id)),
+      ...summary,
+      // Gönderimi bir kez denenmiş sürüm iptal edilmez, kapatılır; ekranda ikisi birlikte sunulmaz.
+      actions: sendClosure ? { ...summary.actions, canCancel: false } : summary.actions,
       lines: [...version.lines]
         .sort((left, right) => left.sortOrder - right.sortOrder)
         .map((line) => ({ type: line.type, amount: canonicalMoney(line.amount) })),
@@ -302,15 +330,82 @@ export class ClientFinancialDisclosureOfficeService {
         officeApprovedAt: this.iso(version.officeApprovedAt),
         contentApprovedAt: this.iso(version.contentApprovedAt),
       },
-      delivery: this.delivery(version, evidence),
+      delivery: this.delivery(version, evidence, closedSends.has(version.id)),
       supersedesVersionId: version.supersedesVersionId,
       supersededByVersionId: version.supersededByVersion?.id ?? null,
       correctionReason: version.correctionReason,
       reversedAt: this.iso(version.reversedAt),
       cancelledAt: this.iso(version.cancelledAt),
       sourceStatus: await this.sourceStatus(scope.tenantId, version),
+      sendClosure,
+      correctionAmountsUnchanged: await this.correctionAmountsUnchanged(scope.tenantId, version),
     };
     return this.safe(detail);
+  }
+
+  /**
+   * F09 K5 — "tutarlar değişmedi" uyarısının tek kaynağı. Kaynak parmak izi değil, müvekkile görünen tutarlar
+   * karşılaştırılır: tahsilat tarihi değişip tutarlar aynı kaldıysa da uyarılır. Önceki sürüm okunamazsa
+   * "değişmedi" denmez.
+   */
+  private async correctionAmountsUnchanged(
+    tenantId: string,
+    version: VisibleAmounts & {
+      readonly disclosureId: string;
+      readonly supersedesVersionId: string | null;
+      readonly publishedAt: Date | null;
+    },
+  ): Promise<boolean | null> {
+    if (version.supersedesVersionId === null || version.publishedAt !== null) return null;
+    const previous = await this.prisma.clientFinancialDisclosureVersion.findFirst({
+      where: { id: version.supersedesVersionId, tenantId, disclosureId: version.disclosureId },
+      select: VISIBLE_AMOUNTS_SELECT,
+    });
+    return previous && visibleAmountsKey(previous) === visibleAmountsKey(version);
+  }
+
+  /**
+   * F09 K1 / K2 — ekranın kapatma bilgisi. Karar komutla AYNI kuraldan gelir (`loadDisclosureSendClosure`); burada yalnız
+   * görünürlük eklenir. Kapsam `loadVersion` ile önceden doğrulanmıştır.
+   */
+  private async sendClosure(
+    version: Parameters<typeof loadDisclosureSendClosure>[1],
+    resolved: ResolvedOfficeScope,
+    closed: { readonly mayHaveReachedClient: boolean } | undefined,
+  ): Promise<OfficeDisclosureSendClosure | null> {
+    if (closed) return { state: 'CLOSED', canClose: false, availableAt: null, mayHaveReachedClient: closed.mayHaveReachedClient };
+    const verdict = await loadDisclosureSendClosure(this.prisma, version, Date.now());
+    if (verdict.state === 'NOT_APPLICABLE') return null;
+    return {
+      state: verdict.state,
+      canClose: verdict.state === 'AVAILABLE' && isDisclosureWriteEnabled() && resolved.approverEligible,
+      availableAt: verdict.state === 'SEND_IN_PROGRESS' ? this.isoRequired(verdict.availableAt) : null,
+      mayHaveReachedClient: verdict.state !== 'AVAILABLE' || verdict.deliveryEvidence !== 'REJECTED',
+    };
+  }
+
+  /**
+   * F09 K1 — `CANCELLED` sürümlerden hangisinin iptal değil gönderim kapatma olduğu; ayrımın tek kaynağı denetim
+   * kaydıdır. Yalnız iptal / kapatma görmüş sürüm varsa sorgu atılır; sürümlerin kapsamı önceden doğrulanmıştır.
+   */
+  private async loadClosedSends(
+    tenantId: string,
+    versions: readonly { id: string; status: ClientFinancialDisclosureStatus }[],
+  ): Promise<Map<string, { readonly mayHaveReachedClient: boolean }>> {
+    const cancelled = versions.filter((version) => version.status === ClientFinancialDisclosureStatus.CANCELLED).map((version) => version.id);
+    if (cancelled.length === 0) return new Map();
+    const audits = await this.prisma.auditLog.findMany({
+      where: {
+        tenantId,
+        entityType: CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
+        entityId: { in: cancelled },
+        action: CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED_AUDIT_ACTION,
+      },
+      select: { entityId: true, metadata: true },
+    });
+    return new Map(audits.map((audit) => [audit.entityId!, {
+      mayHaveReachedClient: (audit.metadata as Prisma.JsonObject | null)?.mayHaveReachedClient !== false,
+    }]));
   }
 
   /**
@@ -407,6 +502,7 @@ export class ClientFinancialDisclosureOfficeService {
     const current = versions.find((version) => this.isCurrentEffective(version));
     const evidence = await loadDisclosureDeliveryEvidence(this.prisma, versions);
     const reissuable = await this.loadReissuableVersionIds(scope.tenantId, versions);
+    const closedSends = await this.loadClosedSends(scope.tenantId, versions);
     return this.safe({
       surface: 'OFFICE_HISTORY',
       disclosureId,
@@ -419,6 +515,7 @@ export class ClientFinancialDisclosureOfficeService {
           scope.actorUserId,
           evidence.get(version.id),
           reissuable.has(version.id),
+          closedSends.has(version.id),
         ),
       ),
     });
@@ -447,7 +544,11 @@ export class ClientFinancialDisclosureOfficeService {
         // F09 R03 PR-4: sürümü / taslağı açan ve içerik onayını isteyen kişi SINIFI için zincir eylemlerinin dar alt
         // kümesi de okunur. Ofis onayı talebi, ofis onayı ve içerik onayı sürümün / talebin kendi damgalarından
         // üretilmeye devam eder (çift olay olmasın diye o eylemler süzgece girmez).
-        action: { in: [...Object.values(CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS), ...CLIENT_FINANCIAL_DISCLOSURE_CHAIN_TIMELINE_AUDIT_ACTIONS] },
+        action: { in: [
+          ...Object.values(CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS),
+          ...CLIENT_FINANCIAL_DISCLOSURE_CHAIN_TIMELINE_AUDIT_ACTIONS,
+          CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED_AUDIT_ACTION,
+        ] },
       },
       select: { action: true, createdAt: true, actorType: true, userId: true },
       orderBy: { createdAt: 'asc' },
@@ -482,7 +583,10 @@ export class ClientFinancialDisclosureOfficeService {
     this.pushTimestamp(events, 'OFFICE_APPROVED', version.officeApprovedAt, 'OFFICE_USER');
     this.pushTimestamp(events, 'CONTENT_APPROVED', version.contentApprovedAt, 'OFFICE_USER');
     this.pushTimestamp(events, 'SEND_REQUESTED', version.sendRequestedAt, 'SYSTEM');
-    this.pushTimestamp(events, 'CANCELLED', version.cancelledAt, 'OFFICE_USER');
+    // F09 K1: kapatılan gönderim iptal gibi gösterilmez; olayı kendi denetim kaydından gelir.
+    if (!audits.some((audit) => audit.action === CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED_AUDIT_ACTION)) {
+      this.pushTimestamp(events, 'CANCELLED', version.cancelledAt, 'OFFICE_USER');
+    }
 
     for (const audit of audits) {
       const type = this.auditEventType(audit.action);
@@ -644,6 +748,7 @@ export class ClientFinancialDisclosureOfficeService {
     actorUserId: string,
     evidence: DisclosureDeliveryEvidence = 'UNKNOWN',
     reissuable = false,
+    sendClosed = false,
   ): OfficeDisclosureSummary {
     const status = this.status(version.status);
     return {
@@ -660,6 +765,7 @@ export class ClientFinancialDisclosureOfficeService {
       publishedAt: this.iso(version.publishedAt),
       isCurrentEffective: this.isCurrentEffective(version),
       actions: this.actions(status, request, version, resolved, actorUserId, evidence, reissuable),
+      ...(sendClosed ? { sendClosed: true as const } : {}),
     };
   }
 
@@ -767,7 +873,7 @@ export class ClientFinancialDisclosureOfficeService {
     providerMessageId: string | null;
     providerAcceptedAt: Date | null;
     publishedAt: Date | null;
-  }, evidence: DisclosureDeliveryEvidence = 'UNKNOWN'): OfficeDisclosureDeliveryEvidence {
+  }, evidence: DisclosureDeliveryEvidence = 'UNKNOWN', sendClosed = false): OfficeDisclosureDeliveryEvidence {
     const accepted = version.providerMessageId !== null && version.providerAcceptedAt !== null &&
       (evidence === 'ACCEPTED' || version.publishedAt !== null);
     const state =
@@ -783,7 +889,7 @@ export class ClientFinancialDisclosureOfficeService {
               ? 'PENDING'
               : 'NOT_REQUESTED';
     return {
-      state,
+      state: sendClosed ? 'SEND_CLOSED' : state,
       sendRequestedAt: this.iso(version.sendRequestedAt),
       providerAcceptedAt: accepted ? this.iso(version.providerAcceptedAt) : null,
       publishedAt: this.iso(version.publishedAt),
@@ -882,6 +988,7 @@ export class ClientFinancialDisclosureOfficeService {
       [CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.REVERSED]: 'REVERSED',
       [CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS.SUPERSEDED]: 'SUPERSEDED',
       [CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.CONTENT_APPROVAL_REQUESTED]: 'CONTENT_APPROVAL_REQUESTED',
+      [CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED_AUDIT_ACTION]: 'SEND_CLOSED',
     };
     return map[action] ?? null;
   }

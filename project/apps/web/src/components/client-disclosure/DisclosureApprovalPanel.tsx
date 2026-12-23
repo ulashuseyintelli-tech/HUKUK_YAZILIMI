@@ -48,6 +48,20 @@ const errorMessage: Record<ApprovalAction['kind'], string> = {
   publish: 'Yayın tamamlanamadı; gönderim durumu denetim panelinden kontrol edilmelidir.',
 };
 
+/** F09 K10: sunucu, görülemeyen dosyanın bildirimiyle var olmayan bildirimi ayırt etmez (404); ileti ikisini birlikte söyler. */
+const NOT_FOUND_MESSAGE = 'Bildirim bulunamadı ya da bu dosyayı görme yetkiniz yok. Sayfayı yenileyin.';
+
+/**
+ * F09 K10 (tercih 8): eşik altındaki onaycı sayısının nedeni. Sunucu, onay yetkisi olduğu hâlde dosyayı göremediği için
+ * saymadığı kişilerin yalnız SAYISINI döner; alan yoksa ya da geçersizse neden uydurulmaz.
+ */
+const hiddenApproverReason = (result: unknown): string | null => {
+  const count = (result as { approversWithoutCaseAccess?: unknown } | null | undefined)?.approversWithoutCaseAccess;
+  return typeof count === 'number' && Number.isInteger(count) && count > 0
+    ? `Onay yetkisi olan ${count} kişi bu dosyayı göremiyor; onay verebilmesi için dosyada görevlendirilmesi gerekir.`
+    : null;
+};
+
 /**
  * X1-B04: Görünürlük yalnız PRE01 `actions` projeksiyonundan gelir. Bu bileşen rol
  * veya eligibility türetmez; her komutun canonical yetki ve lifecycle kontrolü backend'dedir.
@@ -120,12 +134,13 @@ export function DisclosureApprovalPanel({
             'independentApproverCount' in _result && typeof _result.independentApproverCount === 'number'
             ? _result.independentApproverCount : null;
           const belowThreshold = count !== null && count < INDEPENDENT_APPROVER_THRESHOLD;
+          const hiddenReason = hiddenApproverReason(_result);
           setNotice({
             contextKey: action.contextKey,
             text: !belowThreshold ? successMessage[action.kind] : count === 0 ? (
               <>
                 {successMessage[action.kind]}{' '}
-                <span className="font-medium text-amber-800">Uygun bağımsız onaycı yok</span>
+                <span className="font-medium text-amber-800">Uygun bağımsız onaycı yok{hiddenReason ? `. ${hiddenReason}` : null}</span>
                 {action.kind === 'request-office' ? <>{' '}<a className="underline" href="/office-approvals?view=mine">Taleplerim</a></> : null}
               </>
             ) : (
@@ -133,6 +148,7 @@ export function DisclosureApprovalPanel({
                 {successMessage[action.kind]}{' '}
                 <span className="font-medium text-amber-800">
                   Yalnız bir bağımsız onaycı var; ofis onayı ve içerik onayı için iki ayrı onaycı gerekir.
+                  {hiddenReason ? ` ${hiddenReason}` : null}
                 </span>
               </>
             ),
@@ -158,8 +174,12 @@ export function DisclosureApprovalPanel({
     onError: (cause, action) => {
       // Provider/backend ayrıntısı ve teknik hata kimlikleri office UI'a taşınmaz.
       if (currentContext.current === action.contextKey) {
-        const denied = action.kind === 'complete-office' && (cause as { status?: number } | null)?.status === 403;
-        setError({ contextKey: action.contextKey, text: denied ? 'Yetkiniz yok' : errorMessage[action.kind] });
+        const status = (cause as { status?: number } | null)?.status;
+        const denied = action.kind === 'complete-office' && status === 403;
+        setError({
+          contextKey: action.contextKey,
+          text: status === 404 ? NOT_FOUND_MESSAGE : denied ? 'Yetkiniz yok' : errorMessage[action.kind],
+        });
       }
       // Yayın komutu hata dönse de sunucuda sağlayıcı kabul kanıtı yazılmış olabilir; denetim paneli eski
       // hâlde kalmasın diye detay / liste / geçmiş yenilenir. Diğer komutlarda durum değişmediği için yenilenmez.

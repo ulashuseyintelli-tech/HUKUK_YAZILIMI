@@ -15,6 +15,9 @@ import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonic
 const REQUESTER = 'user-requester';
 const APPROVER = 'user-approver';
 const TENANT = 't1';
+// Sentetik, geçerli sağlama toplamlı iki ayrı kişi (gerçek kişi değildir).
+const REQUESTER_TCKN = '98765432150';
+const APPROVER_TCKN = '10000000146';
 
 const mkReq = (over: Record<string, unknown> = {}) => ({
   id: 'oar-1',
@@ -41,7 +44,7 @@ const mkReq = (over: Record<string, unknown> = {}) => ({
 const make = (opts: {
   reqSeq?: any[]; // officeApprovalRequest.findUnique sıralı dönüşleri
   updateCount?: number;
-  approverUser?: any; // user.findUnique (approver eligibility) — usersById YOKSA tek sabit dönüş
+  approverUser?: any; // user.findUnique (approver eligibility) — usersById YOKSA; REQUESTER ayrıca kanıtlı ikinci kişidir (B03-b)
   usersById?: Record<string, any>; // OFFICE SLICE-02: userId → {lawyer,staffMember,...} — kimlik-özel dönüş
   createReturn?: any;
   idempotentExisting?: any; // createPendingRequest idempotency findUnique
@@ -49,9 +52,13 @@ const make = (opts: {
 }) => {
   const findUnique = jest.fn();
   (opts.reqSeq || []).forEach((r) => findUnique.mockResolvedValueOnce(r));
+  // B03-b: karar iki tarafın da TEK kanıtlı kişi olmasını ister (hesap + kart aynı büro, geçerli TCKN).
+  const provenRequester = { id: REQUESTER, isActive: true, tenantId: TENANT, lawyer: null, staffMember: { tenantId: TENANT, tckn: REQUESTER_TCKN } };
   const userFindUnique = opts.usersById
-    ? jest.fn(({ where }: any) => Promise.resolve(opts.usersById![where.id] ?? null))
-    : jest.fn().mockResolvedValue(opts.approverUser ?? null);
+    ? jest.fn(({ where }: any) => Promise.resolve(opts.usersById![where.id] ? { tenantId: TENANT, ...opts.usersById![where.id] } : null))
+    : jest.fn(({ where }: any) => Promise.resolve(
+      where.id === REQUESTER && opts.approverUser && opts.approverUser.id !== REQUESTER ? provenRequester : opts.approverUser ?? null,
+    ));
   const prisma: any = {
     officeApprovalRequest: {
       findUnique: findUnique,
@@ -69,9 +76,10 @@ const make = (opts: {
   return { svc, prisma, audit };
 };
 
-const partner = (over = {}) => ({ id: APPROVER, isActive: true, tenantId: TENANT, lawyer: { lawyerRank: 'PARTNER', canApproveOfficeActions: false }, ...over });
-const delegated = () => ({ id: APPROVER, isActive: true, tenantId: TENANT, lawyer: { lawyerRank: 'LAWYER', canApproveOfficeActions: true } });
-const manager = (over = {}) => ({ id: APPROVER, isActive: true, tenantId: TENANT, lawyer: { lawyerRank: 'MANAGER', canApproveOfficeActions: false }, ...over });
+const card = (lawyerRank: string, canApproveOfficeActions = false) => ({ lawyerRank, canApproveOfficeActions, tenantId: TENANT, tckn: APPROVER_TCKN });
+const partner = (over = {}) => ({ id: APPROVER, isActive: true, tenantId: TENANT, lawyer: card('PARTNER'), ...over });
+const delegated = () => ({ id: APPROVER, isActive: true, tenantId: TENANT, lawyer: card('LAWYER', true) });
+const manager = (over = {}) => ({ id: APPROVER, isActive: true, tenantId: TENANT, lawyer: card('MANAGER'), ...over });
 
 describe('P4-1 OfficeApprovalService — createPendingRequest', () => {
   it('PENDING_APPROVAL + NOT_RUN oluşturur, payloadHash hesaplar, REQUESTED audit yazar', async () => {
@@ -376,12 +384,7 @@ describe('PAYOUT-APPROVAL-2 OfficeApprovalService — actionCode dispatcher (CLI
   });
 
   it('DBIND §5: eligible PARTNER kendi CLIENT_PAYOUT_POST talebini approve() ile onaylayabilir', async () => {
-    const selfPartner = {
-      id: REQUESTER,
-      isActive: true,
-      tenantId: TENANT,
-      lawyer: { lawyerRank: 'PARTNER', canApproveOfficeActions: false },
-    };
+    const selfPartner = partner({ id: REQUESTER });
     const { svc, prisma } = make({
       reqSeq: [payoutReq(), payoutReq({ status: 'APPROVED', approverUserId: REQUESTER })],
       approverUser: selfPartner,
@@ -679,6 +682,16 @@ describe('OFFICE SLICE-02 — Self-Approval Person-Identity Enforcement (OFF/OD-
   // isApproverEligible() (partner-check) İLE resolveSelfApprovalIdentityCandidates() (bu slice) AYNI
   // prisma.user.findUnique mock'unu paylaşır — bu yüzden approver fixture'ı HER İKİ sorgunun okuduğu
   // alanları birlikte taşır (lawyer.lawyerRank/canApproveOfficeActions + lawyer.tenantId/tckn).
+  // FINAL R03 / B03-b (owner kararı B): 5, 6 ve 7 eskiden "kimlik karşılaştırılamıyor → onaylanır" derdi. Karar artık
+  // okumaya hizalıdır: kişisi kanıtsız tarafın talebi karara kapalıdır (403) ve hiçbir satır yazılmaz.
+  const expectClosed = async (usersById: Record<string, any>, unproven: string[]) => {
+    const { svc, prisma, audit } = make({ reqSeq: [mkReq()], usersById });
+    const error = await svc.approve('oar-1', APPROVER, 'ok').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ForbiddenException);
+    expect((error as ForbiddenException).getResponse()).toMatchObject({ code: 'APPROVAL_IDENTITY_UNPROVEN', unproven });
+    expect(prisma.officeApprovalRequest.updateMany).not.toHaveBeenCalled();
+    expect(audit.log).not.toHaveBeenCalled();
+  };
   const eligiblePartnerWithIdentity = (lawyerOver: Record<string, unknown> = {}) => ({
     isActive: true,
     tenantId: TENANT,
@@ -723,41 +736,26 @@ describe('OFFICE SLICE-02 — Self-Approval Person-Identity Enforcement (OFF/OD-
     expect(prisma.officeApprovalRequest.updateMany).toHaveBeenCalledTimes(1);
   });
 
-  it('5. Cross-tenant AYNI tckn → allow (requester profili req.tenantId dışında, candidate DIŞLANIR)', async () => {
-    const { svc, prisma } = make({
-      reqSeq: [mkReq(), mkReq({ status: 'APPROVED', approverUserId: APPROVER })],
-      usersById: {
-        // Requester'ın Lawyer kaydı BAŞKA bir tenant'a ait — TCKN aynı olsa bile candidate'a GİRMEZ.
-        [REQUESTER]: { lawyer: { tenantId: 't-OTHER', tckn: SYNTHETIC_TCKN }, staffMember: null },
-        [APPROVER]: eligiblePartnerWithIdentity({ tckn: SYNTHETIC_TCKN }),
-      },
-    });
-    const res = await svc.approve('oar-1', APPROVER, 'ok');
-    expect(res.status).toBe('APPROVED');
+  it('5. Talep edenin kartı başka büroda → kart kişi kanıtı DEĞİL → Forbidden [REQUESTER]', async () => {
+    await expectClosed({
+      // Requester'ın Lawyer kaydı BAŞKA bir tenant'a ait — TCKN aynı olsa bile candidate'a GİRMEZ.
+      [REQUESTER]: { lawyer: { tenantId: 't-OTHER', tckn: SYNTHETIC_TCKN }, staffMember: null },
+      [APPROVER]: eligiblePartnerWithIdentity({ tckn: SYNTHETIC_TCKN }),
+    }, ['REQUESTER']);
   });
 
-  it('6. Null tckn (her iki tarafta) → UserAccount fallback → allow', async () => {
-    const { svc, prisma } = make({
-      reqSeq: [mkReq(), mkReq({ status: 'APPROVED', approverUserId: APPROVER })],
-      usersById: {
-        [REQUESTER]: { lawyer: { tenantId: TENANT, tckn: null }, staffMember: null },
-        [APPROVER]: eligiblePartnerWithIdentity({ tckn: null }),
-      },
-    });
-    const res = await svc.approve('oar-1', APPROVER, 'ok');
-    expect(res.status).toBe('APPROVED');
+  it('6. Null tckn (her iki tarafta) → Forbidden [REQUESTER, APPROVER]', async () => {
+    await expectClosed({
+      [REQUESTER]: { lawyer: { tenantId: TENANT, tckn: null }, staffMember: null },
+      [APPROVER]: eligiblePartnerWithIdentity({ tckn: null }),
+    }, ['REQUESTER', 'APPROVER']);
   });
 
-  it('7. Invalid checksum tckn → UserAccount fallback → allow', async () => {
-    const { svc } = make({
-      reqSeq: [mkReq(), mkReq({ status: 'APPROVED', approverUserId: APPROVER })],
-      usersById: {
-        [REQUESTER]: { lawyer: { tenantId: TENANT, tckn: INVALID_TCKN }, staffMember: null },
-        [APPROVER]: eligiblePartnerWithIdentity({ tckn: INVALID_TCKN }),
-      },
-    });
-    const res = await svc.approve('oar-1', APPROVER, 'ok');
-    expect(res.status).toBe('APPROVED'); // checksum bozuk → hiçbir candidate üretilmedi → eşleşme yok
+  it('7. Invalid checksum tckn → hiçbir candidate üretilmez → Forbidden [REQUESTER, APPROVER]', async () => {
+    await expectClosed({
+      [REQUESTER]: { lawyer: { tenantId: TENANT, tckn: INVALID_TCKN }, staffMember: null },
+      [APPROVER]: eligiblePartnerWithIdentity({ tckn: INVALID_TCKN }),
+    }, ['REQUESTER', 'APPROVER']);
   });
 
   it('8. Formatlı tckn normalize edilir — requester "100-000-00146" ile approver "10000000146" EŞLEŞİR → reject', async () => {

@@ -42,7 +42,9 @@ export class AiController {
   // AI istatistikleri
   @Get('stats')
   async getStats(@Request() req: any) {
-    const stats = await this.aiService.getAiStats(req.user.tenantId);
+    // K-EK-09: sayaç da yalnız aktörün görebildiği dosyaların kararlarından.
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
+    const stats = await this.aiService.getAiStats(req.user.tenantId, caseFilter);
     return {
       success: true,
       data: stats,

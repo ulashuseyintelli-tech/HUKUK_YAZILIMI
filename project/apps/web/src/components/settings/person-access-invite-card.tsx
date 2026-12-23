@@ -24,6 +24,7 @@ interface InviteRow {
   createdAt: string;
   consumed: boolean;
   revoked: boolean;
+  accountHasPassword?: boolean;
 }
 
 // Backend user-invite-token.util.ts redactEmail ile AYNI mantık olmalı (eşleştirme buna dayanır).
@@ -80,6 +81,7 @@ export function PersonAccessInviteCard({
   firstName,
   lastName,
   email,
+  linked = false,
   formDirty,
   onCardChanged,
 }: {
@@ -88,6 +90,8 @@ export function PersonAccessInviteCard({
   firstName?: string;
   lastName?: string;
   email?: string;
+  /** Kartın giriş hesabı var: sunucu böyle karta yeni davet açmaz, kart da önermez. */
+  linked?: boolean;
   formDirty: boolean;
   /** Davet açma ve davet iptali kişi kartının hesap bağını (dolayısıyla kart satırını) yazar; başarıdan sonra çağrılır. */
   onCardChanged?: () => void;
@@ -123,12 +127,13 @@ export function PersonAccessInviteCard({
       }
       const rows = (await api.listInvites("all")) as InviteRow[];
       const want = redactEmail(savedEmail);
+      // K-EK-10: parolası olan hesabın tüketilmemiş bağlantısı davet değildir; onu LawyerAccountReopenCard gösterir.
       const matches = rows
-        .filter((r) => r.email === want)
+        .filter((r) => r.email === want && (r.consumed || !r.accountHasPassword))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       setInvite(matches[0] ?? null);
-      // Maskeli e-posta lossy → aynı maskeye birden fazla davet düşerse hangi kişi olduğu KESİN değil.
-      setAmbiguous(matches.length > 1);
+      // Maskeli e-posta lossy → aynı maskeye birden fazla hesap düşerse hangi kişi olduğu KESİN değil.
+      setAmbiguous(new Set(matches.map((r) => r.userId)).size > 1);
     } catch (err: any) {
       setError(err?.body?.message || err?.message || "Davet durumu okunamadı.");
     } finally {
@@ -144,6 +149,7 @@ export function PersonAccessInviteCard({
   if (!isAdmin || !personId) return null;
 
   const status = deriveStatus(invite);
+  const canInvite = status === "none" && !linked;
 
   // Davet GÖNDEREN aksiyonlar için ortak engel: e-posta yok veya kaydedilmemiş değişiklik var.
   const sendBlockedReason = !hasEmail
@@ -230,7 +236,7 @@ export function PersonAccessInviteCard({
         <>
           {/* Durum + tarih satırları */}
           {status === "none" && (
-            <p className="text-stone-600">Bu kişiye henüz giriş daveti gönderilmedi.</p>
+            <p className="text-stone-600">{linked ? "Bu kartın giriş hesabı var; davet gerekmez." : "Bu kişiye henüz giriş daveti gönderilmedi."}</p>
           )}
           {status === "pending" && invite && (
             <div className="space-y-0.5 text-stone-600">
@@ -250,7 +256,7 @@ export function PersonAccessInviteCard({
 
           {/* Aksiyon butonları */}
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {status === "none" && (
+            {canInvite && (
               <button
                 type="button"
                 onClick={doCreate}
@@ -300,7 +306,7 @@ export function PersonAccessInviteCard({
           )}
 
           {/* Engel açıklaması (yalnız gönderen aksiyon varken) */}
-          {sendBlockedReason && status !== "accepted" && (
+          {sendBlockedReason && status !== "accepted" && (status !== "none" || canInvite) && (
             <p className="mt-1.5 text-[11px] text-amber-600">{sendBlockedReason}</p>
           )}
 

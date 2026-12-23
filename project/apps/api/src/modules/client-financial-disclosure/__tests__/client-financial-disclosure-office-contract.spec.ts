@@ -457,8 +457,116 @@ describe('CODEX-X1 PRE01 — office financial disclosure contract', () => {
     const detail = await new ClientFinancialDisclosureOfficeService(prisma as any).getDetail({ tenantId: T, actorUserId: U, clientId: C }, V);
     expect(detail.delivery.state).toBe('PENDING');
     expect(detail.actions.canPublish).toBe(true);
+    expect(detail.actions.canCancel).toBe(true);
     expect(detail.actions.canRetryPublication).toBe(false);
-    expect(prisma.auditLog.findMany).not.toHaveBeenCalled();
+    // F09 K1: "hiç gönderilmedi" ile "bir kez denendi, sahiplenme serbest bırakıldı" ayrımı gönderim izlerinden okunur.
+    expect(detail.sendClosure).toBeNull();
+    expect(prisma.auditLog.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.auditLog.findMany.mock.calls[0][0].where).toEqual({
+      tenantId: T, entityType: 'ClientFinancialDisclosureVersion', entityId: V,
+      action: { in: ['CLIENT_FINANCIAL_DISCLOSURE_SENT', 'CLIENT_FINANCIAL_DISCLOSURE_SEND_FAILED'] },
+    });
+  });
+
+  it('F09 K1 kapatma bilgisi: onaycı yeterliliği + yazım bayrağı; yayın bayrağına bağlı değil; `actions` içinde yer almaz; kabul edilmiş gönderimde kapatma yok (K2)', async () => {
+    const old = new Date('2026-08-08T10:00:00.000Z');
+    const read = async (row: ReturnType<typeof version>, actor: typeof partner | typeof staff = partner) => {
+      const prisma = buildPrisma({ actor, versions: [row] });
+      return new ClientFinancialDisclosureOfficeService(prisma as any).getDetail({ tenantId: T, actorUserId: U, clientId: C }, V);
+    };
+    for (const status of ['SEND_PENDING', 'SEND_FAILED'] as const) {
+      const row = { ...version(status), sendRequestedAt: old };
+      const open = await read(row);
+      expect(open.sendClosure).toEqual({ state: 'AVAILABLE', canClose: true, availableAt: null, mayHaveReachedClient: true });
+      expect(Object.keys(open.actions).some((name) => /close/i.test(name))).toBe(false);
+      expect((await read(row, staff)).sendClosure).toMatchObject({ state: 'AVAILABLE', canClose: false });
+      process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'false';
+      expect((await read(row)).sendClosure?.canClose).toBe(true);
+      process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG] = 'false';
+      expect((await read(row)).sendClosure?.canClose).toBe(false);
+      process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'true';
+      process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG] = 'true';
+    }
+    const inFlight = await read({ ...version('SEND_PENDING'), sendRequestedAt: new Date() });
+    expect(inFlight.sendClosure).toMatchObject({ state: 'SEND_IN_PROGRESS', canClose: false, availableAt: expect.any(String) });
+    const accepted = await read({ ...version('SEND_PENDING'), sendRequestedAt: old, providerMessageId: 'PROVIDER-SECRET-ID', providerAcceptedAt: old });
+    expect(accepted.sendClosure).toEqual({ state: 'PROVIDER_ACCEPTED', canClose: false, availableAt: null, mayHaveReachedClient: true });
+    for (const status of ['DRAFT', 'CONTENT_APPROVED', 'PUBLISHED', 'SUPERSEDED', 'REVERSED', 'CANCELLED'] as const) {
+      expect((await read(version(status))).sendClosure).toBeNull();
+    }
+  });
+
+  it('F09 K1 kapatılan gönderim iptalden ayrı görünür: liste, geçmiş, detay ve çizelge; gerekçe yüzeye çıkmaz; kapatma kaydı yalnız kapanmış sürüm için ve kiracı süzgeciyle okunur', async () => {
+    const closure = { entityId: V, action: 'CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED', actorType: 'USER', userId: 'closing-user',
+      createdAt: new Date('2026-08-09T10:00:00.000Z'), metadata: { reason: 'GİZLİ GEREKÇE', mayHaveReachedClient: false } };
+    const scope = { tenantId: T, actorUserId: U, clientId: C };
+    const build = (row: ReturnType<typeof version>, audits: unknown[]) => {
+      const prisma = buildPrisma({ versions: [row] });
+      prisma.auditLog.findMany.mockResolvedValue(audits as any);
+      return { prisma, service: new ClientFinancialDisclosureOfficeService(prisma as any) };
+    };
+
+    const closed = build(version('CANCELLED'), [closure]);
+    const list = await closed.service.getList(scope);
+    expect(closed.prisma.auditLog.findMany).toHaveBeenCalledWith({
+      where: { tenantId: T, entityType: 'ClientFinancialDisclosureVersion', entityId: { in: [V] }, action: 'CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED' },
+      select: { entityId: true, metadata: true },
+    });
+    const history = await closed.service.getHistory(scope, D);
+    const detail = await closed.service.getDetail(scope, V);
+    const timeline = await closed.service.getTimeline(scope, V);
+    expect(list.items[0].sendClosed).toBe(true);
+    expect(history.items[0].sendClosed).toBe(true);
+    expect(detail).toMatchObject({
+      sendClosed: true, delivery: { state: 'SEND_CLOSED' },
+      sendClosure: { state: 'CLOSED', canClose: false, availableAt: null, mayHaveReachedClient: false },
+    });
+    expect(timeline.events.filter((event) => event.type === 'SEND_CLOSED').map((event) => event.actor)).toEqual(['OFFICE_USER']);
+    expect(timeline.events.some((event) => event.type === 'CANCELLED')).toBe(false);
+    for (const surface of [list, history, detail, timeline]) {
+      expect(JSON.stringify(surface)).not.toContain('GİZLİ');
+      expect(JSON.stringify(surface)).not.toContain('closing-user');
+    }
+
+    // Kapatma kaydı olmayan iptal bugünkü gibi görünür; açık sürümde kapatma kaydı hiç aranmaz.
+    const cancelled = build(version('CANCELLED'), []);
+    expect((await cancelled.service.getList(scope)).items[0]).not.toHaveProperty('sendClosed');
+    expect(await cancelled.service.getDetail(scope, V)).toMatchObject({ delivery: { state: 'NOT_REQUESTED' }, sendClosure: null });
+    expect((await cancelled.service.getTimeline(scope, V)).events.some((event) => event.type === 'CANCELLED')).toBe(true);
+    const draft = build(version('DRAFT'), []);
+    await draft.service.getList(scope);
+    expect(draft.prisma.auditLog.findMany).not.toHaveBeenCalled();
+  });
+
+  it('F09 K5 tutar karşılaştırması: önceki sürüm aynı kiracı ve kökte okunur; görünen herhangi bir tutar farkı uyarıyı kapatır; önceki sürüm okunamazsa "değişmedi" denmez', async () => {
+    const correction = { ...version('CONTENT_APPROVAL_PENDING'), supersedesVersionId: 'version-previous' };
+    const base = { currency: 'TRY', totalCollected: '2500.75', clientNetAmount: '1750.50', lines: correction.lines };
+    const read = async (row: object, previous: object | null) => {
+      const prisma = buildPrisma({ versions: [row as ReturnType<typeof version>] });
+      prisma.clientFinancialDisclosureVersion.findFirst.mockResolvedValueOnce(row as any).mockResolvedValueOnce(previous as any);
+      const detail = await new ClientFinancialDisclosureOfficeService(prisma as any).getDetail({ tenantId: T, actorUserId: U, clientId: C }, V);
+      return { unchanged: detail.correctionAmountsUnchanged, calls: prisma.clientFinancialDisclosureVersion.findFirst.mock.calls };
+    };
+    const [payable, fee] = [{ type: 'CLIENT_PAYABLE', amount: '1750.5' }, { type: 'CONTRACTUAL_FEE_WITHHELD', amount: '750.25' }];
+    const same = await read(correction, { ...base, lines: [payable, fee] });
+    expect(same.unchanged).toBe(true); // Kalem sırası ve sayı yazımı ("1750.5") fark sayılmaz.
+    expect(same.calls[1][0].where).toEqual({ id: 'version-previous', tenantId: T, disclosureId: D });
+    for (const difference of [
+      { currency: 'USD' },
+      { totalCollected: '2500.76' },
+      { clientNetAmount: '1750.51' },
+      { lines: [payable, { ...fee, amount: '750.26' }] },
+      { lines: [payable, { ...fee, type: 'FIRM_EXPENSE_REIMBURSEMENT' }] },
+      { lines: [payable] },
+    ]) {
+      expect([difference, (await read(correction, { ...base, ...difference })).unchanged]).toEqual([difference, false]);
+    }
+    expect((await read(correction, null)).unchanged).toBeNull();
+    // Düzeltme olmayan ya da yayımlanmış sürümde önceki sürüm hiç okunmaz.
+    for (const row of [version('DRAFT'), { ...version('PUBLISHED'), supersedesVersionId: 'version-previous' }]) {
+      const { unchanged, calls } = await read(row, base);
+      expect([unchanged, calls.length]).toEqual([null, 1]);
+    }
   });
 
   it('CL-R10 preserves historical accepted dates for already published superseded versions', async () => {
