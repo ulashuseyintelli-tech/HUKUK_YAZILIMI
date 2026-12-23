@@ -6,14 +6,15 @@ import { buildApiHttpError } from '@/lib/api-error';
 
 /**
  * FINAL-R03 Z — borçluyu görmek ile yazmak ayrı kapsamdadır: açık kartta yazma 404 alırsa "Borçlu bulunamadı" kullanıcıyı
- * yanıltır (kart ekranda durur). Metin nedeni nötr söyler; dosyanın varlığını ya da sahibini açıklamaz.
+ * yanıltır (kart ekranda durur). Metin iki olası nedeni nötr söyler; dosyanın varlığını ya da sahibini açıklamaz.
+ * Adresin kendisi yoksa ("Adres bulunamadı") neden kapsam değildir; sunucunun iletisi olduğu gibi kalır.
  */
 vi.mock('@/lib/api', () => ({ api: { get: vi.fn(), delete: vi.fn(), post: vi.fn(), put: vi.fn() } }));
 vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams(''), useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock('@/components/debtor/NewDebtorModal', () => ({ NewDebtorModal: () => null }));
 
 const mocked = vi.mocked(api);
-const TEXT = 'Bu borçluyu düzenlemek için görebildiğiniz bir dosyaya bağlı olması gerekir.';
+const TEXT = 'Bu borçlu değiştirilemedi: kayıt silinmiş olabilir ya da görebildiğiniz bir dosyaya bağlı değil. Listeyi yenileyip yeniden deneyin.';
 const DEBTOR = {
   id: 'dbt-1', type: 'INDIVIDUAL', name: 'Sentetik Borçlu', firstName: 'Sentetik', lastName: 'Borçlu', activeCasesCount: 0, createdAt: '2026-01-01T00:00:00.000Z',
   debtorAddresses: [{ id: 'adr-1', type: 'DECLARED', street: 'Örnek Sokak 1', city: 'Ankara', isPrimary: false }],
@@ -57,6 +58,14 @@ describe('Borçlu kartı — görünmeyen dosyanın borçlusuna yazma', () => {
     expect(screen.queryByText(/bulunamadı/)).toBeNull();
     expect(mocked[method]).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('heading', { name: 'Sentetik Borçlu' })).toBeTruthy();
+  });
+
+  it.each(WRITES.slice(2))('%s 404 "Adres bulunamadı": sunucunun iletisi kalır, kapsam nedeni yazılmaz', async (_ad, method, act) => {
+    mocked[method].mockRejectedValue(notFound('Adres bulunamadı'));
+    await openCard();
+    act();
+    expect(await screen.findByText('Adres bulunamadı')).toBeTruthy();
+    expect(screen.queryByText(/görebildiğiniz bir dosyaya/)).toBeNull();
   });
 
   it('listeden silme 404: aynı metin', async () => {

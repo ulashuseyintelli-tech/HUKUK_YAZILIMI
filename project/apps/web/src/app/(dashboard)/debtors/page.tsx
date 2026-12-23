@@ -51,15 +51,17 @@ const debtorMissingTooltip = (codes?: string[]) =>
   (codes || []).map((c) => DEBTOR_MISSING_LABELS[c] || c).join(", ");
 
 /**
- * Borçluyu görmek ile değiştirmek ayrı kapsamdadır; değiştirmek, görülebilen bir dosyaya bağlı olmayı ister. Ekranda açık
- * borçluya yazma 404 alırsa sunucunun "bulunamadı" iletisi yerine bu neden gösterilir. Diğer hatalar olduğu gibi geçer.
+ * Borçluyu görmek ile değiştirmek ayrı kapsamdadır. Sunucu kapsam dışı borçlu ile silinmiş borçluya aynı 404'ü
+ * ("Borçlu bulunamadı") verir; ekranda açık borçluda bu ileti yerine iki olası neden yazılır. Diğer hatalar
+ * ("Adres bulunamadı" 404'ü dahil) olduğu gibi geçer.
  */
 async function debtorWrite<T>(request: Promise<T>): Promise<T> {
   try {
     return await request;
   } catch (error) {
-    if ((error as { status?: number } | null)?.status !== 404) throw error;
-    throw new Error("Bu borçluyu düzenlemek için görebildiğiniz bir dosyaya bağlı olması gerekir.");
+    const { status, message } = (error ?? {}) as { status?: number; message?: string };
+    if (status !== 404 || message !== "Borçlu bulunamadı") throw error;
+    throw new Error("Bu borçlu değiştirilemedi: kayıt silinmiş olabilir ya da görebildiğiniz bir dosyaya bağlı değil. Listeyi yenileyip yeniden deneyin.");
   }
 }
 
