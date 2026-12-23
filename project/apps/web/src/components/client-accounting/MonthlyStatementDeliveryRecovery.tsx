@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { clientStatementApi } from '@/lib/api/client-statement';
 import { toActionErrorMessage } from '@/lib/action-error';
 import { useKeyedSubmitLock } from '@/lib/use-submit-lock';
-import { MonthlyDeliveryReopenConfirm, reopenOutcomeText } from './monthly-delivery-reopen';
+import { MonthlyDeliveryReopenConfirm, outboundDisabledText, reopenOutcomeText } from './monthly-delivery-reopen';
 
 export interface MonthlyDeliveryRow {
   statementId: string;
@@ -58,7 +58,7 @@ export function MonthlyStatementDeliveryRecovery({ rows, outboundDisabled, onRef
       try {
         const result = await (reopen ? clientStatementApi.reopenMonthlyDelivery(row.statementId) : clientStatementApi.recoverMonthlyDelivery(row.statementId));
         const outcome = !result.enabled ? 'DISABLED' : result.target?.outcome;
-        const text = outcome === 'SKIPPED_OUTBOUND_DISABLED' ? `Gönderim kapalı; e-posta gönderilmedi, deneme hakkı düşmedi ve ${isHeld(row) ? 'teslim bekliyor' : 'teslim durumu değişmedi'}. Sistem yöneticisi gönderimi açtıktan sonra yeniden deneyin.`
+        const text = outcome === 'SKIPPED_OUTBOUND_DISABLED' ? outboundDisabledText(isHeld(row))
           : reopen ? reopenOutcomeText(result)
           : outcome === 'RECONCILED' ? 'Gönderim kanıtı uzlaştırıldı; yeni e-posta gönderilmedi.'
           : outcome === 'DELIVERED' ? 'Sağlayıcı kabulü kaydedildi.'

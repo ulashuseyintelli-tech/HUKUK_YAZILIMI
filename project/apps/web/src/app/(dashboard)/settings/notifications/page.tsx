@@ -522,7 +522,7 @@ export default function NotificationControlCenterPage() {
         </div>
       </div>
 
-      <MonthlyStatementDeliveryRecovery rows={data.monthlyDeliveries} onRefresh={() => load({ silent: true, propagateError: true })} />
+      <MonthlyStatementDeliveryRecovery rows={data.monthlyDeliveries} outboundDisabled={data.outbound?.disabled} onRefresh={() => load({ silent: true, propagateError: true })} />
       {/* === DİKKAT GEREKİYOR === */}
       {engines.poa.status === 'ATTENTION' && (
         <div>

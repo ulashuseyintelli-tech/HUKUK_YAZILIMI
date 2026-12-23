@@ -82,6 +82,14 @@ describe('E2 set UI and canonical client context', () => {
     expect(screen.queryByText('Aylık teslimin kayıtlı sonucu doğrulandı.')).not.toBeInTheDocument();
   });
 
+  it('gönderim anahtarı kapalıyken olağan tekrar nedeni yazar, başarı ya da genel hata göstermez (Y-72)', async () => {
+    api.list.mockResolvedValue([{ ...fixture, artifactOutcome: 'COMPLETE', deliveries: [{ status: 'FAILED', attempts: 0, nextRetryAt: null, sentAt: null }] }]);
+    api.retry.mockResolvedValue({ enabled: true, target: { outcome: 'SKIPPED_OUTBOUND_DISABLED' } });
+    mount(); await screen.findByText(/Aylık teslim: Başarısız/);
+    fireEvent.click(screen.getByRole('button', { name: 'Kayıtlı aylık teslimi uzlaştır / tekrar dene' }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Gönderim kapalı; e-posta gönderilmedi, deneme hakkı düşmedi'));
+  });
+
   describe('F07 K14 — kapanan dövizli aylık teslimi yetkili yeniden açar', () => {
     const delivery = (status: 'PENDING' | 'SENT' | 'FAILED') => ({ ...fixture, deliveries: [{ status, attempts: 3, nextRetryAt: null, sentAt: null }] });
     const open = async () => {
@@ -103,6 +111,7 @@ describe('E2 set UI and canonical client context', () => {
       [{ enabled: true, target: { outcome: 'FAILED' } }, 'Gönderilemedi; teslim yine kapalı.'],
       [{ enabled: true, target: { outcome: 'RECONCILIATION_REQUIRED' } }, 'Sistem yeniden göndermez'],
       [{ enabled: false, target: null }, 'Aylık teslim kapalı; işlem yapılmadı.'],
+      [{ enabled: true, target: { outcome: 'SKIPPED_OUTBOUND_DISABLED' } }, 'Gönderim kapalı; e-posta gönderilmedi, deneme hakkı düşmedi'],
     ])('gönderilmeyen sonuç başarı gibi gösterilmez (%o)', async (result, text) => {
       api.reopen.mockResolvedValue(result); const confirm = await open();
       fireEvent.click(within(confirm).getByRole('button', { name: 'Göndermeyi onayla' }));
