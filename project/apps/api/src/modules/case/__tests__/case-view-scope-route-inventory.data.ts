@@ -258,6 +258,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /client-financial-disclosures/:supersededVersionId/supersede", "KAPILI_ICERDE", "this.caseFilter("],
     ["POST /client-financial-disclosures/office/clients/:clientId/versions/:disclosureVersionId/corrections", "KAPILI_ICERDE", "this.caseFilter("],
     ["POST /client-financial-disclosures/:disclosureVersionId/cancel", "KAPILI_ICERDE", "this.caseFilter("],
+    ["POST /client-financial-disclosures/:disclosureVersionId/close-send", "KAPILI_ICERDE", "this.caseFilter("],
     ["POST /client-financial-disclosures/office/clients/:clientId/versions/:disclosureVersionId/reissue", "KAPILI_ICERDE", "this.caseFilter("],
   ],
   "client-intake-link/client-intake-link.controller.ts": [

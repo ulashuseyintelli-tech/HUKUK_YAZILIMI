@@ -32,7 +32,9 @@ export type OfficeDisclosureDeliveryState =
   | 'FAILED_RETRY_AVAILABLE'
   | 'RECONCILIATION_REQUIRED'
   | 'PROVIDER_ACCEPTED'
-  | 'PUBLISHED';
+  | 'PUBLISHED'
+  // F09 K1: gönderim denendi ve gerekçeyle kapatıldı. `NOT_REQUESTED` (hiç gönderilmedi) ile karışmaz.
+  | 'SEND_CLOSED';
 
 export interface OfficeDisclosureActionCapabilities {
   readonly canRequestOfficeApproval: boolean;
@@ -49,7 +51,7 @@ export interface OfficeDisclosureActionCapabilities {
   /**
    * F09 R03 PR-3 (tercih 1) — "Vazgeç / iptal et" GÖRÜNÜRLÜK bayrağı: onaycı yeterliliği + iptal edilebilir durum
    * + gönderimi sahiplenilmemiş. Nihai kapı komut yolundadır (kesin retten sonra yeniden deneme için serbest
-   * bırakılmış gönderim burada ayırt edilmez; komut onu 409 ile reddeder).
+   * bırakılmış gönderim liste ve geçmişte ayırt edilmez; komut onu 409 ile reddeder. Detayda ayırt edilir: `false`).
    */
   readonly canCancel?: boolean;
   /**
@@ -74,6 +76,8 @@ export interface OfficeDisclosureSummary {
   readonly publishedAt: string | null;
   readonly isCurrentEffective: boolean;
   readonly actions: OfficeDisclosureActionCapabilities;
+  /** F09 K1 — `CANCELLED` sürüm iptal edilmedi, gönderimi kapatıldı. Yalnız doğruyken bulunur. */
+  readonly sendClosed?: true;
 }
 
 export interface OfficeDisclosureListSurface {
@@ -106,6 +110,23 @@ export interface OfficeDisclosureDeliveryEvidence {
  */
 export type OfficeDisclosureSourceStatus = 'CURRENT' | 'CHANGED';
 
+/**
+ * F09 K1 / K2 — gönderimin kapatılma durumu (yalnız ofis detayında). Kapatma yayın işlemlerinden ayrı bir karar olduğu
+ * için `actions` içinde DEĞİLDİR. Hata kodu, sağlayıcı kimliği ve kapatma gerekçesi yüzeye çıkmaz.
+ */
+export interface OfficeDisclosureSendClosure {
+  /**
+   * `AVAILABLE`: gerekçeyle kapatılabilir. `SEND_IN_PROGRESS`: sağlayıcı çağrısı sürüyor olabilir; `availableAt` anından
+   * sonra kapatılabilir. `PROVIDER_ACCEPTED`: sağlayıcı kabul etti, kapatılamaz (K2). `CLOSED`: kapatıldı.
+   */
+  readonly state: 'AVAILABLE' | 'SEND_IN_PROGRESS' | 'PROVIDER_ACCEPTED' | 'CLOSED';
+  /** GÖRÜNÜRLÜK bayrağı (onaycı yeterliliği + yazım kapısı); nihai kapı komut yolundadır. */
+  readonly canClose: boolean;
+  readonly availableAt: string | null;
+  /** E-posta müvekkile ulaşmış olabilir mi? Yalnız kesin reddi kanıtlı gönderimde `false`. */
+  readonly mayHaveReachedClient: boolean;
+}
+
 export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly lines: readonly OfficeDisclosureLine[];
   readonly approval: OfficeDisclosureApprovalState;
@@ -120,6 +141,8 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
    * iptal edilmiş sürümde hesaplanmaz (`null`).
    */
   readonly sourceStatus: OfficeDisclosureSourceStatus | null;
+  /** F09 K1 — kapatılacak bir gönderim yoksa (hiç gönderilmemiş, yayımlanmış, iptal edilmiş) `null`. */
+  readonly sendClosure: OfficeDisclosureSendClosure | null;
 }
 
 export interface OfficeDisclosureHistorySurface {
@@ -144,7 +167,9 @@ export type OfficeDisclosureTimelineEventType =
   | 'PUBLISHED'
   | 'REVERSED'
   | 'SUPERSEDED'
-  | 'CANCELLED';
+  | 'CANCELLED'
+  // F09 K1: `CANCELLED` yerine görünür (gönderim denenmişti; iptal değil, gerekçeli kapatma).
+  | 'SEND_CLOSED';
 
 export interface OfficeDisclosureTimelineEvent {
   readonly type: OfficeDisclosureTimelineEventType;

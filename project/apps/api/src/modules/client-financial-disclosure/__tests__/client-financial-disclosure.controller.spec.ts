@@ -13,6 +13,7 @@ import { ClientFinancialDisclosureController } from '../client-financial-disclos
 import { ClientFinancialDisclosureWriterService } from '../client-financial-disclosure-writer.service';
 import {
   CancelClientFinancialDisclosureDto,
+  CloseClientFinancialDisclosureSendDto,
   RequestDisclosureContentApprovalDto,
 } from '../dto/client-financial-disclosure.dto';
 
@@ -41,6 +42,7 @@ function buildController(caseViewScope?: { caseRowFilter: jest.Mock }) {
     reversePublishedVersion: jest.fn().mockResolvedValue({ status: 'REVERSED' }),
     supersedePublishedVersion: jest.fn().mockResolvedValue({ status: 'SUPERSEDED' }),
     cancelUnsentVersion: jest.fn().mockResolvedValue({ status: 'CANCELLED' }),
+    closeClaimedSend: jest.fn().mockResolvedValue({ status: 'CANCELLED', mayHaveReachedClient: true }),
   };
   const office = {
     getRecipientSelection: jest.fn().mockResolvedValue({ surface: 'OFFICE_RECIPIENT_SELECTION', options: [], selectedRecipient: null }),
@@ -356,6 +358,35 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
     }
   });
 
+  it('F09 K1 gönderimi kapatma: girdi yayın servisine aynen taşınır, hiçbir gönderim komutu çağrılmaz; yayın bayrağından bağımsız, yazım bayrağına bağlı', async () => {
+    const { controller, publication } = buildController();
+    process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'false';
+    const result = await controller.closeSend(TENANT_ID, ACTOR_ID, VERSION_ID, { reason: 'Yanıt alınamadı', expectedStatus: 'SEND_FAILED' });
+    expect(publication.closeClaimedSend).toHaveBeenCalledWith({
+      tenantId: TENANT_ID, disclosureVersionId: VERSION_ID, actorUserId: ACTOR_ID, reason: 'Yanıt alınamadı', expectedStatus: 'SEND_FAILED',
+    });
+    expect(result).toEqual({ status: 'CANCELLED', mayHaveReachedClient: true });
+    for (const send of [publication.beginSend, publication.retrySend, publication.dispatchAndPublish]) expect(send).not.toHaveBeenCalled();
+
+    delete process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG];
+    expect(() => controller.closeSend('secret-tenant', ACTOR_ID, 'secret-version', { reason: 'Yanıt alınamadı', expectedStatus: 'SEND_FAILED' }))
+      .toThrow(ForbiddenException);
+    expect(publication.closeClaimedSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('F09 K1 gönderimi kapatma DTO: gerekçe kuralları iptal ile aynı; beklenen durum yalnız gönderim durumlarından biri', async () => {
+    const invalid = async (reason: unknown, expectedStatus: unknown) => {
+      const dto = new CloseClientFinancialDisclosureSendDto();
+      Object.assign(dto, { reason, expectedStatus });
+      return (await validate(dto)).map((error) => error.property);
+    };
+    for (const status of ['SEND_PENDING', 'SEND_FAILED']) expect(await invalid('g'.repeat(500), status)).toEqual([]);
+    for (const reason of ['', '   ', '\n\t', 'g'.repeat(501), undefined, 7]) expect(await invalid(reason, 'SEND_FAILED')).toEqual(['reason']);
+    for (const status of ['DRAFT', 'CONTENT_APPROVED', 'PUBLISHED', 'SUPERSEDED', 'REVERSED', 'CANCELLED', '', undefined]) {
+      expect(await invalid('Yanıt alınamadı', status)).toEqual(['expectedStatus']);
+    }
+  });
+
   it('F09 PR-3 yeni bildirim: JWT kiracı / kişi, müvekkil, sürüm ve dosya süzgeci yazara taşınır; yanıt iç alan taşımaz', async () => {
     const { controller, writer } = buildController();
     const result = await controller.createReissue(TENANT_ID, ACTOR_ID, 'client-1', VERSION_ID);
@@ -382,6 +413,7 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
       ['publish', (c) => c.publish(TENANT_ID, ACTOR_ID, VERSION_ID), (b) => [b.publication.beginSend, b.publication.dispatchAndPublish]],
       ['retry-publication', (c) => c.retryPublication(TENANT_ID, ACTOR_ID, VERSION_ID), (b) => [b.publication.retrySend, b.publication.dispatchAndPublish]],
       ['cancel', (c) => c.cancel(TENANT_ID, ACTOR_ID, VERSION_ID, { reason: 'Vazgeçildi', expectedStatus: 'DRAFT' }), (b) => [b.publication.cancelUnsentVersion]],
+      ['close-send', (c) => c.closeSend(TENANT_ID, ACTOR_ID, VERSION_ID, { reason: 'Yanıt alınamadı', expectedStatus: 'SEND_FAILED' }), (b) => [b.publication.closeClaimedSend]],
       ['reverse', (c) => c.reverse(TENANT_ID, ACTOR_ID, VERSION_ID, { correctionReason: 'Gerekçe' }), (b) => [b.publication.reversePublishedVersion]],
       ['supersede', (c) => c.supersede(TENANT_ID, ACTOR_ID, VERSION_ID, { supersedingVersionId: 'version-2', correctionReason: 'Gerekçe' }),
         (b) => [b.publication.supersedePublishedVersion]],

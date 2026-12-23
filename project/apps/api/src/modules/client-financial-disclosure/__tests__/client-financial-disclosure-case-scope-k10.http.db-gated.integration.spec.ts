@@ -254,6 +254,13 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
     readonly allowed: string;
     readonly result: string;
   };
+  /** İçerik onaylı sürümün ilk gönderimi kesin reddedilir (SEND_FAILED); aşama zaten ilerlemişse dokunmaz. */
+  const rejectFirstSend: Command['prepare'] = async (id, key) => {
+    if ((await versionRow(id)).status !== 'CONTENT_APPROVED') return;
+    rejected.add(recipient(key));
+    await post(id, 'publish', p2).expect(201).expect((r) => expect(r.body.status).toBe('SEND_FAILED'));
+    rejected.delete(recipient(key));
+  };
   const COMMANDS: readonly Command[] = [
     { name: 'request-office-approval', stage: 'DRAFT', allowed: hz, result: 'OFFICE_APPROVAL_PENDING' },
     { name: 'complete-office-approval', stage: 'OFFICE_APPROVAL_PENDING', allowed: mn, result: 'OFFICE_APPROVED' },
@@ -272,18 +279,14 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
     },
     { name: 'complete-content-approval', stage: 'CONTENT_APPROVAL_PENDING', allowed: p1, result: 'CONTENT_APPROVED' },
     { name: 'publish', stage: 'CONTENT_APPROVED', allowed: p2, result: 'PUBLISHED' },
-    {
-      name: 'retry-publication', stage: 'CONTENT_APPROVED', allowed: p2, result: 'PUBLISHED',
-      prepare: async (id, key) => {
-        if ((await versionRow(id)).status !== 'CONTENT_APPROVED') return;
-        rejected.add(recipient(key));
-        await post(id, 'publish', p2).expect(201).expect((r) => expect(r.body.status).toBe('SEND_FAILED'));
-        rejected.delete(recipient(key));
-      },
-    },
+    { name: 'retry-publication', stage: 'CONTENT_APPROVED', allowed: p2, result: 'PUBLISHED', prepare: rejectFirstSend },
     {
       name: 'cancel', stage: 'CONTENT_APPROVED', allowed: p2, result: 'CANCELLED',
       body: () => ({ reason: 'Sentetik iptal gerekçesi', expectedStatus: 'CONTENT_APPROVED' }),
+    },
+    {
+      name: 'close-send', stage: 'CONTENT_APPROVED', allowed: p2, result: 'CANCELLED', prepare: rejectFirstSend,
+      body: () => ({ reason: 'Sentetik kapatma gerekçesi', expectedStatus: 'SEND_FAILED' }),
     },
     {
       name: 'reverse', stage: 'PUBLISHED', allowed: p2, result: 'REVERSED',

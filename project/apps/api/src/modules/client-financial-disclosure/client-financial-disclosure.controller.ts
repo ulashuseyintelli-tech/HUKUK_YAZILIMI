@@ -27,6 +27,7 @@ import { ClientFinancialDisclosureWriterService } from './client-financial-discl
 import { ClientFinancialDisclosureOfficeQueryDto } from './dto/client-financial-disclosure-office.dto';
 import {
   CancelClientFinancialDisclosureDto,
+  CloseClientFinancialDisclosureSendDto,
   CompleteDisclosureOfficeApprovalDto,
   RequestDisclosureContentApprovalDto,
   ReverseClientFinancialDisclosureDto,
@@ -50,8 +51,8 @@ class FinancialDisclosureAccessGuard implements CanActivate {
  * mevcut domain servislerine taşır. Yeterlilik, four-eyes, stale snapshot, tenant/object scope,
  * provider allowlist ve conditional-update kuralları servislerin canonical uygulamasında kalır.
  *
- * F09 K10 — DOSYA KAPSAMI: okuma uçları gibi BÜTÜN yazım uçları (onay, yayın, yeniden gönderim, iptal, geri alma,
- * supersede, düzeltme, yeni bildirim) aktörün dosya görünüm süzgecini servise taşır. Dosyayı göremeyen kişi, onay
+ * F09 K10 — DOSYA KAPSAMI: okuma uçları gibi BÜTÜN yazım uçları (onay, yayın, yeniden gönderim, iptal, gönderimi kapatma,
+ * geri alma, supersede, düzeltme, yeni bildirim) aktörün dosya görünüm süzgecini servise taşır. Dosyayı göremeyen kişi, onay
  * yetkisi olsa bile, var olmayan sürümle AYNI 404'ü alır; süzgeç var olan hiçbir denetimin yerine geçmez.
  */
 @Controller('client-financial-disclosures')
@@ -349,6 +350,33 @@ export class ClientFinancialDisclosureController {
   ) {
     this.assertWriteEnabled();
     return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.publication.cancelUnsentVersion({
+      tenantId,
+      disclosureVersionId,
+      actorUserId,
+      reason: body.reason,
+      expectedStatus: body.expectedStatus,
+      caseFilter,
+    }));
+  }
+
+  /**
+   * F09 K1 — yayımlanamayan gönderimin (sonucu belirsiz, kalıcı reddedilmiş ya da yarım kalmış) gerekçeyle kapatılması.
+   *
+   * Cagrildigi yerler:
+   * - closeDisclosureSend() -> Office DisclosureSendClosurePanel ("Gönderimi kapat").
+   *
+   * İptal gibi yalnız yazım kapısına bağlıdır: sağlayıcı çağrılmaz, yayın kapalıyken de kapatılabilir. Sağlayıcının kabul
+   * ettiği (K2) ve hiç gönderilmemiş sürüm reddedilir; bütün kapılar yayın servisindedir, kapsam iptal ile aynıdır.
+   */
+  @Post(':disclosureVersionId/close-send')
+  closeSend(
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') actorUserId: string,
+    @Param('disclosureVersionId') disclosureVersionId: string,
+    @Body() body: CloseClientFinancialDisclosureSendDto,
+  ) {
+    this.assertWriteEnabled();
+    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.publication.closeClaimedSend({
       tenantId,
       disclosureVersionId,
       actorUserId,
