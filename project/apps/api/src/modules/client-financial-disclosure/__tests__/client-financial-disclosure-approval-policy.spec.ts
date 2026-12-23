@@ -29,6 +29,8 @@ const candidate = (over: Partial<{
   lawyerRank: string | null;
   canApproveOfficeActions: boolean | null;
   lawyer: null;
+  cardActive: boolean;
+  cardTenantId: string;
 }>) => ({
   id: 'u1',
   isActive: over.isActive ?? true,
@@ -37,6 +39,8 @@ const candidate = (over: Partial<{
     over.lawyer === null
       ? null
       : {
+          tenantId: over.cardTenantId ?? T,
+          isActive: over.cardActive ?? true,
           lawyerRank: over.lawyerRank === undefined ? 'LAWYER' : over.lawyerRank,
           canApproveOfficeActions: over.canApproveOfficeActions ?? false,
         },
@@ -87,6 +91,14 @@ describe('CLIENT-P2-U03-TRACK-B-I03 — approver eligibility (§41.3 canonical p
     expect(isDisclosureApproverEligible(candidate({ lawyer: null }), T)).toBe(false);
     expect(isDisclosureApproverEligible(null, T)).toBe(false);
     expect(isDisclosureApproverEligible(undefined, T)).toBe(false);
+  });
+
+  it('[P7b] Y-14: kartı pasif ya da başka büronun kartı olan hesap reddedilir (ortak, yönetici ve yetki verilmiş avukat)', () => {
+    for (const rank of [{ lawyerRank: 'PARTNER' }, { lawyerRank: 'MANAGER' }, { canApproveOfficeActions: true }]) {
+      expect(isDisclosureApproverEligible(candidate(rank), T)).toBe(true);
+      expect(isDisclosureApproverEligible(candidate({ ...rank, cardActive: false }), T)).toBe(false);
+      expect(isDisclosureApproverEligible(candidate({ ...rank, cardTenantId: 'tenant-2' }), T)).toBe(false);
+    }
   });
 
   it('[P8] §41.3 SUPER_ADMIN bulgusu: UserRole HİÇ okunmaz — predikat yalnız Lawyer üzerinden çözer', () => {

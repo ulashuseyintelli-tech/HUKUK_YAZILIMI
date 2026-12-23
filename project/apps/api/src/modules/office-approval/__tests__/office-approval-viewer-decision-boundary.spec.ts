@@ -309,7 +309,7 @@ describe('3) bağlam ayrımı — okuma DEĞİŞMEDİ; yürütme B4 (2026-09-27)
   });
 
   it('OKUMA: FD çalışma alanı / yayın uygunluk yüklemi (isDisclosureApproverEligible) rol OKUMAZ — DEĞİŞMEDİ', () => {
-    expect(isDisclosureApproverEligible({ id: 'u-vm', isActive: true, tenantId: TENANT, lawyer: MANAGER }, TENANT)).toBe(true);
+    expect(isDisclosureApproverEligible({ id: 'u-vm', isActive: true, tenantId: TENANT, lawyer: { ...MANAGER, isActive: true } }, TENANT)).toBe(true);
   });
 
   it('GEÇMİŞ KARAR: VIEWER\'ın ÖNCEDEN kaydedilmiş FD ofis onayı için idempotent tekrar yine replayed döner; yazma YOK', async () => {
