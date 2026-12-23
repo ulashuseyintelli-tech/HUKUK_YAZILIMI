@@ -14,6 +14,8 @@ import {
   cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, RemainingWorld, remainingFootprint,
 } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ClientSettlementModule } from '../client-settlement.module';
+import { CollectionDispositionService } from '../collection-disposition.service';
+import { CollectionReversalService } from '../collection-reversal.service';
 
 /**
  * FINAL R01 D05-1 — çok alacaklı dosyada büro masraf iadesi (FIRM_EXPENSE_REIMBURSEMENT) satırında alacaklı zorunlu.
@@ -21,7 +23,8 @@ import { ClientSettlementModule } from '../client-settlement.module';
  * Gerçek HTTP (ClientSettlementModule) + tek kullanımlık PostgreSQL. Önceki davranış: alacaklısız firma satırı dosyadaki
  * herhangi bir müvekkilin onaylı masrafına bağlanabiliyor, müvekkil eşleşmesi atlanıyordu.
  *  - öneri: onay isteği ve satır oluşmadan kodlu 400,
- *  - kesinleştirme: karardan önce onaylanmış alacaklısız satır da kodlu 400 alır; hiçbir mali satır yazılmaz,
+ *  - kesinleştirme: karardan önce onaylanmış alacaklısız satır da kodlu 400 alır; hiçbir mali satır yazılmaz; ileti
+ *    yapılabilen işi söyler (onaylanmış dağıtım değiştirilemez → tahsilat iptali + yeniden kayıt),
  *  - alacaklı verilince müvekkil eşleşmesi her satırda aranır,
  *  - tek alacaklı dosyada davranış değişmez.
  * Bütün kayıtlar sentetiktir.
@@ -73,8 +76,8 @@ describeDb('FINAL R01 D05-1 — çok alacaklı dosyada büro masraf iadesi satı
     await cleanupRemainingWorld(db, w);
   });
 
-  const mkDisposition = async (scope: Scope, data: Record<string, unknown> = {}) => {
-    const collectionId = (
+  const mkCollection = async () =>
+    (
       await db.collection.create({
         data: {
           tenantId: w.tenantId, caseId: w.caseId, idempotencyKey: `d051-${randomUUID()}`, amount: D(500), currency: 'TRY', type: 'TAHSILAT',
@@ -82,6 +85,8 @@ describeDb('FINAL R01 D05-1 — çok alacaklı dosyada büro masraf iadesi satı
         } as never,
       })
     ).id;
+  const mkDisposition = async (scope: Scope, data: Record<string, unknown> = {}) => {
+    const collectionId = await mkCollection();
     return (
       await db.collectionDisposition.create({
         data: {
@@ -96,6 +101,26 @@ describeDb('FINAL R01 D05-1 — çok alacaklı dosyada büro masraf iadesi satı
   const recommend = (id: string, lines: object[]) => http.post(w.adminId, `/collection-dispositions/${id}/recommend`, { lines });
   const approve = (id: string) => http.post(approverId, `/collection-dispositions/${id}/approve`, {});
   const post = (id: string) => http.post(approverId, `/collection-dispositions/${id}/post`, {});
+  /** Karardan önce onaylanmış, alacaklısız firma satırı taşıyan çok alacaklı dağıtım. */
+  const mkLegacyApproved = async () => {
+    const approval = await db.officeApprovalRequest.create({
+      data: {
+        tenantId: w.tenantId, actionCode: 'COLLECTION_DISPOSITION_POST', targetType: 'COLLECTION_DISPOSITION', targetRef: 'eski',
+        requesterUserId: w.adminId, approverUserId: approverId, status: 'APPROVED', decidedAt: new Date(), savedIntent: {}, payloadHash: `d051-${randomUUID()}`,
+      } as never,
+    });
+    const id = await mkDisposition('CASE_CREDITOR_CLUSTER', {
+      status: 'DISTRIBUTION_APPROVED', approvalRequestId: approval.id, approvedById: approverId,
+      lines: {
+        create: [
+          // Alacaklı ödemesi satırı önce işlenir: ret, aynı işlemdeki önceki yazımları da geri alır.
+          { type: 'CLIENT_PAYABLE', amount: D(200), caseClientId: w.caseClientId },
+          { type: 'FIRM_EXPENSE_REIMBURSEMENT', amount: D(300), caseClientId: null, expenseRequestId: second.expenseRequestId },
+        ],
+      },
+    });
+    return { id, approvalId: approval.id };
+  };
   /** Dağıtımın durumu + büronun bütün mali izleri + onay isteği ve denetim kaydı sayısı. */
   const state = async (id: string) => ({
     status: (await db.collectionDisposition.findUniqueOrThrow({ where: { id } })).status,
@@ -147,22 +172,7 @@ describeDb('FINAL R01 D05-1 — çok alacaklı dosyada büro masraf iadesi satı
   });
 
   it('kesinleştirme (post): karardan önce onaylanmış alacaklısız firma satırı kodlu 400 alır; hiçbir satır yazılmaz, dağıtım onaylı kalır', async () => {
-    const approval = await db.officeApprovalRequest.create({
-      data: {
-        tenantId: w.tenantId, actionCode: 'COLLECTION_DISPOSITION_POST', targetType: 'COLLECTION_DISPOSITION', targetRef: 'eski',
-        requesterUserId: w.adminId, approverUserId: approverId, status: 'APPROVED', decidedAt: new Date(), savedIntent: {}, payloadHash: `d051-${randomUUID()}`,
-      } as never,
-    });
-    const id = await mkDisposition('CASE_CREDITOR_CLUSTER', {
-      status: 'DISTRIBUTION_APPROVED', approvalRequestId: approval.id, approvedById: approverId,
-      lines: {
-        create: [
-          // Alacaklı ödemesi satırı önce işlenir: ret, aynı işlemdeki önceki yazımları da geri alır.
-          { type: 'CLIENT_PAYABLE', amount: D(200), caseClientId: w.caseClientId },
-          { type: 'FIRM_EXPENSE_REIMBURSEMENT', amount: D(300), caseClientId: null, expenseRequestId: second.expenseRequestId },
-        ],
-      },
-    });
+    const { id, approvalId } = await mkLegacyApproved();
     const before = await state(id);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const res = await post(id);
@@ -171,7 +181,34 @@ describeDb('FINAL R01 D05-1 — çok alacaklı dosyada büro masraf iadesi satı
     }
     expect(await state(id)).toEqual(before);
     expect(before).toMatchObject({ status: 'DISTRIBUTION_APPROVED', lines: 2, mali: { applications: [] } });
-    expect((await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: approval.id } })).executionStatus).toBe('NOT_RUN');
+    expect((await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: approvalId } })).executionStatus).toBe('NOT_RUN');
+  });
+
+  it('onaylanmış alacaklısız dağıtımın iletisi yapılabilen işi söyler: yeniden önerilemez; tahsilat iptali kaydı kapatır, yeniden kaydedilen tahsilat alacaklı seçilerek kesinleşir', async () => {
+    const { id } = await mkLegacyApproved();
+    const { message } = (await post(id)).body;
+    expect(message).toMatch(/alacaklısı seçilmemiş/);
+    expect(message).toMatch(/Onaylanmış dağıtım değiştirilemez/);
+    expect(message).toMatch(/tahsilatın iptal edilip yeniden kaydedilmesi/);
+    for (const line of await db.collectionDispositionLine.findMany({ where: { dispositionId: id } })) expect(message).not.toContain(line.id);
+
+    // Onaylanmış kayıtta yeniden öneri yolu kapalıdır (önceki ileti bunu istiyordu).
+    const lines = [firm(second.expenseRequestId, { caseClientId: second.caseClientId }), payable()];
+    expect((await recommend(id, lines)).status).toBe(400);
+    expect((await state(id)).status).toBe('DISTRIBUTION_APPROVED');
+
+    // İletideki yol: iptal olayı onaylanmış dağıtımı kapatır; yeni tahsilat yeni bir bekleyen dağıtım açar.
+    const context = (actionType: string) => ({ tenantId: w.tenantId, actionId: `d051-${randomUUID()}`, actionType });
+    const { collectionId } = await db.collectionDisposition.findUniqueOrThrow({ where: { id } });
+    await db.collection.update({ where: { id: collectionId }, data: { status: 'CANCELLED', cancelledAt: new Date() } });
+    await app.get(CollectionReversalService, { strict: false }).reverseFromPaymentReversed({ collectionId }, w.caseId, context('EVENT_PUBLISHED:PAYMENT_REVERSED'));
+    expect((await state(id)).status).toBe('REVERSED');
+    const draft = await app
+      .get(CollectionDispositionService, { strict: false })
+      .createDraftFromPaymentReceived({ collectionId: await mkCollection() }, w.caseId, context('EVENT_PUBLISHED:PAYMENT_RECEIVED'));
+    const renewed = draft.dispositionId as string;
+    expect([(await recommend(renewed, lines)).status, (await approve(renewed)).status, (await post(renewed)).status]).toEqual([201, 201, 201]);
+    expect(await state(renewed)).toMatchObject({ status: 'POSTED', mali: { applications: ['APPLY:300.00'] } });
   });
 
   it('tek alacaklı dosyada davranış değişmez: alacaklısız firma satırı önerilir, onaylanır, kesinleşir ve alacaklısız saklanır', async () => {

@@ -344,10 +344,11 @@ export class DispositionPostingService {
           // F06 R03 PR-4 + FINAL R01 D05-1: alacaklı–müvekkil eşleşmesi HER iade satırında aranır (yetkili karar; kilit altında).
           // Etkin alacaklısı olmayan satır kesinleşmez: çok alacaklı dosyada karardan önce onaylanmış alacaklısız firma satırı
           // da burada kodlu 400 alır (satırlar onaydan sonra donuk olduğundan alacaklı burada tamamlanamaz / tahmin edilmez).
+          // Onaylanmış kayıttan yeniden öneri yolu yoktur; ileti tek açık yolu söyler (iptal → REVERSED, yeni tahsilat → yeni taslak).
           const creditorCaseClientId = this.effectiveReimbursementCreditor(disp, l);
           if (!creditorCaseClientId) {
             throw l.type === CollectionDispositionLineType.FIRM_EXPENSE_REIMBURSEMENT
-              ? reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CREDITOR_REQUIRED, `Çok alacaklı dosyada büro masraf iadesi satırının alacaklısı seçilmemiş; dağıtım kesinleştirilemez. Dağıtım alacaklı seçilerek yeniden hazırlanmalıdır (line ${l.id})`)
+              ? reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CREDITOR_REQUIRED, `Çok alacaklı dosyada büro masraf iadesi satırının alacaklısı seçilmemiş; dağıtım kesinleştirilemez. Onaylanmış dağıtım değiştirilemez: tahsilatın iptal edilip yeniden kaydedilmesi ve dağıtımın alacaklı seçilerek önerilmesi gerekir.`)
               : reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CLIENT_MISMATCH, `Müvekkil masraf iadesi satırının alacaklısı yok (line ${l.id})`);
           }
           const creditor = await tx.caseClient.findFirst({
