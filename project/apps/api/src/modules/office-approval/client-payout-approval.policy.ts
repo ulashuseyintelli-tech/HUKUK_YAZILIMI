@@ -10,7 +10,7 @@ import { Capacity } from '../policy-engine/types/effective-permission.types';
 export function isPayoutApprover(
   user: {
     isActive: boolean; tenantId: string | null; staffMember?: unknown;
-    lawyer: { lawyerRank: string; canApproveOfficeActions: boolean; tenantId?: string; isActive?: boolean } | null;
+    lawyer: { lawyerRank: string; canApproveOfficeActions: boolean; tenantId?: string; isActive: boolean } | null;
   } | null,
   tenantId: string,
 ): boolean {

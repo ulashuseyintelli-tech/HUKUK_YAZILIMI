@@ -419,7 +419,8 @@ if (limited) {
       actorId = (await db.user.create({ data: { tenantId: t.tenantId, role: 'ADMIN', email: `actor-${suffix}-${++seq}@example.test`, name: 'CI', surname: 'Actor' } })).id;
       if (kind !== 'admin-only') await db.lawyer.create({ data: { tenantId: t.tenantId, userId: actorId, name: 'CI', surname: 'Other', lawyerRank: 'PARTNER' } }); else expected = 403;
     }
-    if (kind === 'inactive-profile') await db.lawyer.update({ where: { id: lawyerId }, data: { isActive: false } });
+    // B03-c: kartı pasif avukat onaycı sayılmaz; yetki reddi (403) kayda bakılmadan önce verilir.
+    if (kind === 'inactive-profile') { await db.lawyer.update({ where: { id: lawyerId }, data: { isActive: false } }); expected = 403; }
     if (kind === 'wrong-period') await db.clientStatementDeliveryLedger.update({ where: { id: f.ledger.id }, data: { periodKey: '2000-01' } });
     if (kind === 'void') await db.clientStatement.update({ where: { id: f.statement.id }, data: { status: 'VOID' } });
     if (kind === 'missing-ledger') await db.clientStatementDeliveryLedger.delete({ where: { id: f.ledger.id } });

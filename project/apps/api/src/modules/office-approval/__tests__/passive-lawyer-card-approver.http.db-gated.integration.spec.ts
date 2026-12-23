@@ -139,6 +139,25 @@ describeDb('B03-c — avukat kartı pasif hesap onaycı sayılmaz (gerçek HTTP 
       expect((await http.post(id.etkinOrtak, `/expense-requests/${expenseId}/approve`)).status).toBe(201);
       expect(await state(expenseId)).toMatchObject({ approval: 'APPROVED', approvedById: id.etkinOrtak, audits: 1 });
     });
+
+    it('dosya ekranındaki onaycı sayısı kararla aynı kişileri sayar: kartı pasif olan sayılmaz, tek onaycının kartı pasifse 0', async () => {
+      const expenseId = await expense();
+      const shown = async () => {
+        const res = await http.get(id.etkinYonetici, `/expense-requests/by-case/${caseId}`);
+        expect(res.status).toBe(200);
+        const rows = (res.body.data ?? res.body) as Array<{ id: string; distributionDecision: { independentApproverCount: number | null } }>;
+        return rows.find((row) => row.id === expenseId)?.distributionDecision.independentApproverCount;
+      };
+      expect(await shown()).toBe(1);
+      await setCard('etkinOrtak', false);
+      try {
+        expect(await shown()).toBe(0);
+        expect((await http.post(id.etkinOrtak, `/expense-requests/${expenseId}/approve`)).status).toBe(403);
+        expect(await state(expenseId)).toEqual(UNTOUCHED);
+      } finally {
+        await setCard('etkinOrtak', true);
+      }
+    });
   });
 
   // ───────────────────────── Yüzey 2 ve 3: dağıtım onayı ve kesinleştirme ─────────────────────────

@@ -12,7 +12,7 @@ import { OfficeApprovalService } from '../office-approval.service';
  * alan okunmazsa yüklem o denetimi atlar, bu yüzden okuma sessizce düşürülemez.
  */
 const T = 't1';
-type Card = { lawyerRank: string; canApproveOfficeActions: boolean; tenantId?: string; isActive?: boolean };
+type Card = { lawyerRank: string; canApproveOfficeActions: boolean; tenantId?: string; isActive: boolean };
 const card = (over: Partial<Card> = {}): Card => ({ lawyerRank: 'PARTNER', canApproveOfficeActions: false, tenantId: T, isActive: true, ...over });
 const account = (lawyer: Card | null) => ({ id: 'u1', tenantId: T, isActive: true, role: 'USER', staffMember: null, lawyer });
 

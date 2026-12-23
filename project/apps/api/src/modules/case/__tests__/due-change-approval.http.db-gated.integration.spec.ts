@@ -14,6 +14,7 @@ import { ClaimItemModule } from '../../claim-item/claim-item.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
+import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { UyapCaseMapperService } from '../../uyap-export/uyap-case-mapper.service';
 import { CaseModule } from '../case.module';
 
@@ -127,9 +128,11 @@ describeWithDisposableDb('Due ekleme iki kişi onayına tabidir — HTTP + gerç
         versionHash: `due-create-${suffix}`,
       },
     });
+    // B03-b: onaya giden taraflar kimliği kanıtlı kişi olmalı (kartta geçerli TCKN); numaralar üretilmiştir.
+    let kisi = 0;
     const mkLawyer = async (key: string, role: 'USER' | 'ADMIN' | 'VIEWER', rank: 'LAWYER' | 'AUTHORIZED' | 'PARTNER') => {
       const user = await prisma.user.create({ data: { tenantId, email: `dc-${key}-${suffix}@example.test`, name: 'Sentetik', surname: key, role } });
-      const lawyer = await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: user.id, name: 'Sentetik', surname: key, lawyerRank: rank } });
+      const lawyer = await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: user.id, name: 'Sentetik', surname: key, lawyerRank: rank, tckn: syntheticTckn(++kisi) } });
       return { userId: user.id, lawyerId: lawyer.id };
     };
     const yetkili = await mkLawyer('Yetkili', 'USER', 'AUTHORIZED');

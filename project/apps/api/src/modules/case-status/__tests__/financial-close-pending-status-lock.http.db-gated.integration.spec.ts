@@ -92,7 +92,10 @@ describeDb("K-EK-04 — bekleyen mali kapanış onayı statüyü kilitler (gerç
     app = await buildScopeApp(() => db, [CaseModule, CaseStatusModule, OfficeApprovalExecutorModule]);
     w = await createScopeWorld(db, "ek04");
     partner = (await db.user.create({ data: { tenantId: w.tA, email: `ek04-partner-${w.suffix}@example.test`, name: "partner", surname: "P3", role: "USER" } })).id;
-    await db.lawyer.create({ data: { tenantId: w.tA, userId: partner, name: "Av", surname: "Ortak", isActive: true, lawyerRank: "PARTNER" } });
+    await db.lawyer.create({ data: { tenantId: w.tA, userId: partner, name: "Av", surname: "Ortak", isActive: true, lawyerRank: "PARTNER", tckn: "10000000146" } });
+    // Onay kararı iki tarafın da kimliği kanıtlı kişi olmasını ister (B03-b): talep açanların kartı da TCKN taşır; numaralar üretilmiştir.
+    await db.lawyer.update({ where: { id: w.lawyer.resp }, data: { tckn: "20000000046" } });
+    await db.lawyer.update({ where: { id: w.lawyer.link }, data: { tckn: "30000000014" } });
   });
 
   beforeEach(() => {

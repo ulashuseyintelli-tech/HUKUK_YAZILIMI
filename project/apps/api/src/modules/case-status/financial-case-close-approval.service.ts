@@ -1,8 +1,9 @@
 import { Injectable, NotFoundException, Optional } from '@nestjs/common';
-import type { LegalCaseStatus } from '@prisma/client';
+import type { LegalCaseStatus, OfficeApprovalRequest } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
+import { approvalBlockedMessage, approvalBlockedReasonOf } from '../office-approval/office-approval-blocked-reason';
 import { buildGuardedEdgeOutcome } from '../permission-diagnostics/guided-edge/guarded-edge-outcome.envelope';
 import { GuidedOpenDecision } from '../policy-engine/types/effective-permission.types';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
@@ -86,20 +87,22 @@ export class FinancialCaseCloseApprovalService {
         { tenantId: input.tenantId, caseId: input.caseId, actorUserId: input.actorUserId, refusedStatus: input.status },
         { code: CASE_STATUS_LOCKED_BY_PENDING_FINANCIAL_CLOSE, approvalRequestId: request.id, refusal: PENDING_FINANCIAL_CLOSE_REFUSAL },
       );
-      return this.buildEnvelope(request.id, input.caseId, 'FINANCIAL_CASE_CLOSE_PENDING_EXISTS');
+      return this.buildEnvelope(request, input.caseId, 'FINANCIAL_CASE_CLOSE_PENDING_EXISTS');
     }
 
-    return this.buildEnvelope(request.id, input.caseId, 'FINANCIAL_CASE_CLOSE_REQUIRES_APPROVAL');
+    return this.buildEnvelope(request, input.caseId, 'FINANCIAL_CASE_CLOSE_REQUIRES_APPROVAL');
   }
 
-  private buildEnvelope(requestId: string, caseId: string, reasonCode: string) {
+  /** K-EK-03: talep şu an karara kapalıysa (ör. tek kişilik büro) ileti nedeni ve çözümü yazar; ekran bunu `blockedReason` ile ayırır. */
+  private buildEnvelope(request: OfficeApprovalRequest, caseId: string, reasonCode: string) {
+    const blockedReason = approvalBlockedReasonOf(request);
     return buildGuardedEdgeOutcome({
       outcome: GuidedOpenDecision.APPROVAL_REQUIRED,
       actionCode: ActionCode.FINANCIAL_CASE_CLOSE,
       target: { resourceType: FINANCIAL_CASE_CLOSE_TARGET_TYPE, caseId },
       reasonCode,
-      message: 'Finansal dosya kapanışı için yetkili onayı gerekiyor.',
-      approval: { requestId, status: 'PENDING_APPROVAL' },
+      message: approvalBlockedMessage(request) ?? 'Finansal dosya kapanışı için yetkili onayı gerekiyor.',
+      approval: { requestId: request.id, status: 'PENDING_APPROVAL', ...(blockedReason ? { blockedReason } : {}) },
     });
   }
 }
