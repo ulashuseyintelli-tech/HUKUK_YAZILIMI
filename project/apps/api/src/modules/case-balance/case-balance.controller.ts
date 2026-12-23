@@ -1,10 +1,13 @@
-import { Controller, Get, Post, Body, Param, UseGuards, Req, Headers } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, UseGuards, Req, Headers, Optional } from '@nestjs/common';
 import { F03ReadGuard } from '../../common/f03-read.guard';
 import { CaseBalanceService, CreditBalanceDto, DebitBalanceDto, PostExpenseActualDto } from './case-balance.service';
 import { AuthGuard } from '@nestjs/passport';
 import { AdminGuard } from '@/modules/auth/guards/admin.guard';
 import { ViewerWriteDenyGuard } from '@/modules/auth/guards/viewer-write-deny.guard';
 import { CaseViewScoped } from '@/modules/case/case-view-scope.guard';
+import { CaseViewScopeService } from '@/modules/case/case-view-scope.service';
+import { assertCaseBalanceExpensesVisible } from '@/modules/client-settlement/expense-visibility';
+import { PrismaService } from '@/prisma/prisma.service';
 import { Request } from 'express';
 
 interface AuthRequest extends Request {
@@ -18,7 +21,11 @@ interface AuthRequest extends Request {
 @Controller('cases/:caseId/balance')
 @UseGuards(AuthGuard('jwt'), ViewerWriteDenyGuard, F03ReadGuard)
 export class CaseBalanceController {
-  constructor(private readonly caseBalanceService: CaseBalanceService) {}
+  constructor(
+    private readonly caseBalanceService: CaseBalanceService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    @Optional() private readonly prisma?: PrismaService,
+  ) {}
 
   /**
    * Dosya bakiyesini getir
@@ -29,6 +36,7 @@ export class CaseBalanceController {
     @Param('caseId') caseId: string,
     @Req() req: AuthRequest,
   ) {
+    await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
     return this.caseBalanceService.getBalance(req.user.tenantId, caseId);
   }
 
@@ -41,9 +49,11 @@ export class CaseBalanceController {
     @Param('caseId') caseId: string,
     @Req() req: AuthRequest,
   ) {
+    await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
     return this.caseBalanceService.getLedger(req.user.tenantId, caseId);
   }
 
+  /** Yalnız yöneticinin yazdığı EXPENSE_ACTUAL satırlarını toplar; masraf talebi ve ödemesi taşımaz → masraf kapsamı aranmaz (Y-76). */
   @CaseViewScoped()
   @Get('expense-actual-summary')
   async getActualExpenseSummary(@Param('caseId') caseId: string, @Req() req: AuthRequest) {

@@ -79,6 +79,29 @@ export async function assertStatementExpensesVisible(
   await assertExpensesVisible(prisma, viewScope, tenantId, actorUserId, CLIENT_STATEMENT_EXPENSE_SCOPE_DENIED, { tenantId, ...source });
 }
 
+/** Y-76: dosyanın avans bakiyesi ve hareketleri. */
+export const CASE_BALANCE_EXPENSE_SCOPE_DENIED = {
+  code: 'EXPENSE_VIEW_SCOPE_CASE_BALANCE',
+  message:
+    'Bu dosyadaki tüm masrafları görme yetkiniz olmadığı için masraf avansı bakiyesi ve hareketleri gösterilemiyor. Gerekiyorsa büro yöneticinizden masraf görüntüleme izni isteyin.',
+} as const;
+
+/**
+ * Y-76 — dosyanın avans bakiyesi ve defter satırları, dosyadaki bütün müvekkillerin masraf ödemelerini taşır (cari ve ekstredeki aynı
+ * satırlar): dosyanın taleplerinden biri bile gizliyse 403; satır gizlenip eksik bakiye verilmez. Var olmayan ya da başka büronun
+ * dosyasında talep sayısı 0'dır → bulunamadı yanıtını servis verir.
+ * Callers: CaseBalanceController.{getBalance,getLedger}.
+ */
+export async function assertCaseBalanceExpensesVisible(
+  prisma: PrismaService | undefined,
+  viewScope: CaseViewScopeService | undefined,
+  tenantId: string,
+  actorUserId: string | undefined,
+  caseId: string,
+): Promise<void> {
+  await assertExpensesVisible(prisma, viewScope, tenantId, actorUserId, CASE_BALANCE_EXPENSE_SCOPE_DENIED, { tenantId, caseId });
+}
+
 /** Ortak gövde: bayrak kapalı → sorgu yok; `where` içindeki taleplerden biri bile gizliyse 403. */
 async function assertExpensesVisible(
   prisma: PrismaService | undefined,

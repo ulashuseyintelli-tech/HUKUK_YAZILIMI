@@ -35,6 +35,7 @@ import { StatementSection } from '@/components/client-accounting/StatementSectio
 import { ClientCariView } from '@/components/client-accounting/ClientCariView';
 import { AccountingTable } from '@/components/client-accounting/AccountingTable';
 import { FinancialStatementPanel } from '@/components/client-accounting/FinancialStatementPanel';
+import { readRefusalText } from '@/components/client-accounting/read-refusal';
 
 const PAGE_SIZE = 20;
 /**
@@ -265,6 +266,7 @@ export default function ClientAccountingPage() {
           title="Masraf/Avans Bakiyesi"
           loading={balanceQ.isLoading}
           error={balanceQ.isError}
+          errorText={readRefusalText(balanceQ.error, 'Yüklenemedi.')}
           fetching={balanceQ.isFetching}
           value={
             balanceQ.data
@@ -427,6 +429,7 @@ function SummaryCard({
   note,
   loading,
   error,
+  errorText = 'Yüklenemedi.',
   fetching,
   action,
 }: {
@@ -439,6 +442,8 @@ function SummaryCard({
   note: ReactNode;
   loading?: boolean;
   error?: boolean;
+  /** Hata metni; sunucunun yazdığı neden varsa o. */
+  errorText?: string;
   fetching?: boolean;
   action?: ReactNode;
 }) {
@@ -460,7 +465,7 @@ function SummaryCard({
         {error ? (
           <div className="flex items-center gap-2 text-red-600 text-sm">
             <AlertCircle className="w-4 h-4" />
-            <span>Yüklenemedi.</span>
+            <span>{errorText}</span>
           </div>
         ) : loading || value === null ? (
           <Spinner className="w-5 h-5" />
