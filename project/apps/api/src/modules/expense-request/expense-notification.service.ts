@@ -96,6 +96,9 @@ const REMINDER_TEMPLATE = { code: 'EXPENSE_REMINDER', missingReason: 'REMINDER_T
 
 const formatMoney = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+/** Müvekkil metnindeki para birimi etiketi; ilk gönderim ve hatırlatmanın ORTAK biçimi (TRY → TL, ötekiler ISO kodu). */
+const currencyLabelOf = (currency: string) => currency === 'TRY' ? 'TL' : currency;
+
 const formatDueDate = (dueDate?: Date | null) => dueDate
   ? new Date(dueDate).toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' })
   : 'Belirtilmedi';
@@ -426,12 +429,14 @@ export class ExpenseNotificationService {
     if (failedGate) return failClosed(failedGate.outcome, failedGate.reason);
 
     // POL-4: yalnız insan-okur alanlar; raw iç-ID YOK. Fail-closed: template'in TÜM token'ları sağlanır.
+    const currency = currencyLabelOf(request.currency);
     const tokens: Record<string, string> = {
       caseFileNumber: emailData.caseFileNumber ?? '',
       clientName: emailData.clientName,
       executionFileNumber: emailData.executionFileNumber ?? '',
-      items: clientItemLines(request.requestItems, 'TL'),
+      items: clientItemLines(request.requestItems, currency),
       totalAmount: formatMoney(emailData.totalAmount),
+      currency,
       dueDate: formatDueDate(emailData.dueDate),
       officeIban: account!.iban,
       accountHolder,
@@ -450,6 +455,8 @@ export class ExpenseNotificationService {
       templateCode: 'EXPENSE_REQUEST',
       type: 'MASRAF_ISTEK',
       tokens,
+      // Y-57: kurulu şablondaki sabit "TL" etiketi yerine talebin para birimi (hatırlatmayla aynı yol).
+      amountCurrency: request.currency,
       dedupeKey,
       refType: 'ExpenseRequest',
       refId: requestId,
@@ -558,7 +565,7 @@ export class ExpenseNotificationService {
             tenantId,
             caseId: request.caseId,
             title: `Masraf Takibi - ${request.case.fileNumber}`,
-            description: `${formattedTotal} TL masraf talebi müvekkile gönderildi. Ödeme takibi yapılmalı.\n\nGönderim: ${formattedDate}`,
+            description: `${formattedTotal} ${currency} masraf talebi müvekkile gönderildi. Ödeme takibi yapılmalı.\n\nGönderim: ${formattedDate}`,
             dedupeKey: followupTaskKey,
             status: 'PENDING',
             priority: 'MEDIUM',
@@ -854,7 +861,7 @@ export class ExpenseNotificationService {
     if (failedGate) return failed({ outcome: failedGate.outcome }, failedGate.reason);
 
     const { fileNumber, executionFileNumber, executionOffice, responsibleLawyer } = request.case;
-    const currency = request.currency === 'TRY' ? 'TL' : request.currency;
+    const currency = currencyLabelOf(request.currency);
     const remainingAmount = formatMoney(remaining.toNumber());
     const input = {
       clientId: request.clientId, caseId: request.caseId, templateCode: REMINDER_TEMPLATE.code, type: 'HATIRLATMA',
