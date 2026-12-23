@@ -247,6 +247,51 @@ describeDb("K-EK-09 — v28 yazma uçları ve dosya kimliksiz okumalar (gerçek 
     });
   });
 
+  describe.each([["KAPALI", false], ["AÇIK", true]] as const)("Y-25 — dosya kapsamı bayrağı %s: dış olay, geri çağrı ve örnek veri uçları dosyanın bürosunu oturumla karşılaştırır", (_label, scoped) => {
+    beforeEach(() => (scoped ? flag.on() : flag.off()));
+    const EXTERNAL = WRITES.filter((x) => /^POST (events|feedback|seed)/.test(x.name)).map((x) => [x.name, x] as const);
+    const event = (id: string, caseId: string) => ({ event_id: id, case_id: caseId, type: "CASE_STATUS", status: "islemde" });
+
+    it("dört uç kapsanır", () => expect(EXTERNAL).toHaveLength(4));
+
+    it.each(EXTERNAL)("%s: başka büronun dosyası var olmayan dosyayla aynı 404'ü alır; iki yönde de hiçbir satır yazılmaz", async (_name, write) => {
+      const before = { c4: await footprint(w.c.c4), b1: await footprint(w.c.b1), missing: await footprint(w.missing) };
+      const masked = (res: { status: number; body: unknown }, id: string) => [res.status, JSON.stringify(res.body).split(id).join("<dosya>")];
+      const missing = masked(await write.run(w.u.allow, w.missing), w.missing);
+      expect(missing[0]).toBe(404);
+      for (const [actor, k] of [[w.u.allow, "b1"], [w.u.admin, "b1"], [w.u.link, "b1"], [w.v.allow, "c4"]] as const) {
+        const res = await write.run(actor, w.c[k]);
+        expect(masked(res, w.c[k])).toEqual(missing);
+        for (const leak of [mark(k), w.fileNo(k), row[k].run, row[k].entry]) expect(text(res)).not.toContain(leak);
+      }
+      expect({ c4: await footprint(w.c.c4), b1: await footprint(w.c.b1), missing: await footprint(w.missing) }).toEqual(before);
+    });
+
+    it.each(EXTERNAL)("%s: kendi bürosunun görünen dosyasında bugünkü gibi yazar", async (_name, write) => {
+      const before = await footprint(w.c.c4);
+      const res = await write.run(w.u.allow, w.c.c4);
+      expect([write.name, res.status < 300]).toEqual([write.name, true]);
+      expect(await footprint(w.c.c4)).not.toEqual(before);
+    });
+
+    it("POST events/batch: başka büronun olayı var olmayanınkiyle aynı sonucu verir ve yazmaz; aynı istekteki kendi olayı işlenir", async () => {
+      const before = await footprint(w.c.b1);
+      const res = await http.post(w.u.allow, "/icrabot/v28/events/batch", [event("e1", w.c.b1), event("e2", w.missing), event("e3", w.c.c4)]);
+      const empty = (eventId: string, caseId: string) => ({ caseId, eventId, factsWritten: 0, flagsWritten: 0, rulesMatched: [] });
+      expect([res.status, res.body.slice(0, 2)]).toEqual([200, [empty("e1", w.c.b1), empty("e2", w.missing)]]);
+      expect(res.body[2].factsWritten).toBeGreaterThan(0);
+      expect(await footprint(w.c.b1)).toEqual(before);
+    });
+
+    it("POST scenarios/run-custom: başka büronun dosyası verilirse o dosyada hiçbir satır yazılmaz ve silinmez", async () => {
+      const before = await footprint(w.c.b1);
+      const res = await http.post(w.u.allow, "/icrabot/v28/scenarios/run-custom", { name: "ozel", events: [{ event_id: "e1", type: "CASE_STATUS", status: "islemde" }], caseId: w.c.b1 });
+      if (scoped) expect(res.status).toBe(404);
+      else expect(res.body.passed).toBe(false);
+      expect(await footprint(w.c.b1)).toEqual(before);
+    });
+  });
+
   describe("bayrak AÇIK — dosya kimliği taşımayan okumalar", () => {
     beforeEach(() => flag.on());
 
@@ -313,15 +358,17 @@ describeDb("K-EK-09 — v28 yazma uçları ve dosya kimliksiz okumalar (gerçek 
       }
     });
 
-    it("timeline/run/:runId: gizli koşu var olmayan koşuyla aynı boş listeyi verir", async () => {
-      // Görünen koşuda yanıt bugün 500'dür (BigInt aggregateVersion serileştirilemiyor); bu kararın konusu değildir, değişmedi.
+    it("timeline/run/:runId: gizli koşu var olmayan koşuyla aynı boş listeyi verir; görünen koşu kayıtlarını döner (Y-26)", async () => {
       const missing = await http.get(w.u.allow, `/icrabot/v28/timeline/run/${w.missing}`);
       expect([missing.status, missing.body]).toEqual([200, []]);
       for (const [actor, k] of [[w.u.nobody, "c6"], [w.u.link, "c6"], [w.u.admin, "c4"], [w.u.allow, "b1"], [w.u.link, "b1"], [w.v.allow, "c4"]] as const) {
         const res = await http.get(actor, `/icrabot/v28/timeline/run/${row[k].run}`);
         expect([k, res.status, res.body]).toEqual([k, 200, []]);
       }
-      expect((await http.get(w.u.link, `/icrabot/v28/timeline/run/${row.c4.run}`)).status).toBe(500);
+      const seen = await http.get(w.u.link, `/icrabot/v28/timeline/run/${row.c4.run}`);
+      const entry = await http.get(w.u.link, `/icrabot/v28/timeline/entry/${row.c4.entry}`);
+      expect([seen.status, seen.body]).toEqual([200, [entry.body]]); // tek kayıt ucuyla aynı biçim
+      expect(entry.body).toEqual(expect.objectContaining({ entry_id: row.c4.entry, case_id: w.c.c4, run_id: row.c4.run, title: mark("c4") }));
     });
 
     it("runs/stats bugün runs/:runId gölgesindedir (404); servis görünen dosya kümesi verildiğinde yalnız onları sayar", async () => {

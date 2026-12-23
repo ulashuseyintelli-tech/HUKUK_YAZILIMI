@@ -193,11 +193,11 @@ describeDb("F02 P3 tarama S11 — v28 dosya kimlikli okuma uçları (gerçek HTT
 
   describe("K-EK-09 — eski T1 sınırının dışında bırakılan yollar da kapsama bağlı", () => {
     afterAll(() => flag.off());
-    // Bayrak kapalı sütunu bugünkü davranışın karakterizasyonudur ve DEĞİŞMEDİ (`timeline/run/:runId` 500 verir, `runs/stats`
+    // Bayrak kapalı sütunu bugünkü davranışın karakterizasyonudur ve DEĞİŞMEDİ (`timeline/run/:runId` Y-26 ile 200 oldu; `runs/stats`
     // `runs/:runId` rotasının gölgesindedir). Bayrak açık sütunu: ilişkisiz kullanıcı, kayıt hiç yokmuş gibi yanıt alır.
     const OUTSIDE: Array<[() => string, number, number, unknown]> = [
       [() => `/icrabot/v28/facts/by-flag/IZLI`, 200, 200, { key: "IZLI", value: true, caseIds: [], count: 0 }],
-      [() => `/icrabot/v28/timeline/run/${run.c6}`, 500, 200, []],
+      [() => `/icrabot/v28/timeline/run/${run.c6}`, 200, 200, []],
       [() => `/icrabot/v28/runs/${run.c6}`, 200, 404, null],
       [() => `/icrabot/v28/runs/stats`, 404, 404, null],
       [() => `/icrabot/v28/outbox/stats`, 200, 200, { pending: 0, sent: 0, done: 0, failed: 0, dead: 0 }],

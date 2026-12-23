@@ -13,6 +13,8 @@ import { TimelineService } from './timeline.service';
 import { OutboxService } from './outbox.service';
 import { EngineRunService } from './engine-run.service';
 import { resolveTenantIdOrThrow } from './tenant-resolver';
+import { assertCaseInScope } from './case-scope';
+import { OutboxScope } from './outbox-scope';
 import * as crypto from 'crypto';
 
 @Injectable()
@@ -29,11 +31,12 @@ export class SeedService {
   /**
    * Dosya için örnek timeline verisi oluşturur
    */
-  async seedCase(caseId: string): Promise<{
+  async seedCase(caseId: string, scope: OutboxScope): Promise<{
     runId: string;
     timelineEntries: number;
     outboxActions: number;
   }> {
+    await assertCaseInScope(this.prisma as any, caseId, scope); // Y-25
     // outbox-tenancy: seedCase yalnız caseId alır (demo); tenantId boundary'de TEK SEFER çözülür,
     // sonra timeline + outbox yazımlarına explicit thread'lenir (per-insert lookup değil).
     const tenantId = await resolveTenantIdOrThrow(this.prisma, caseId);
@@ -145,7 +148,8 @@ export class SeedService {
   /**
    * Dosya için örnek UYAP event'leri oluşturur
    */
-  async seedUyapEvents(caseId: string, count = 5): Promise<number> {
+  async seedUyapEvents(caseId: string, scope: OutboxScope, count = 5): Promise<number> {
+    await assertCaseInScope(this.prisma as any, caseId, scope); // Y-25
     // outbox-tenancy: tenantId boundary'de tek sefer çözülür, sonra her timeline yazımına thread.
     const tenantId = await resolveTenantIdOrThrow(this.prisma, caseId);
 
