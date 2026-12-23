@@ -12,6 +12,7 @@ import {
   describeExpensePaymentEmail, describeExpensePaymentFailure, formatExpensePaymentAmount, postExpensePayment,
   readExpensePaymentHistory, readExpensePaymentSource, verifyExpensePaymentResult, type ExpensePaymentHistory,
 } from '@/lib/api/expense-payment';
+import { expenseSettlementNote } from './expense-settlement-note';
 
 const METHOD_LABELS: Record<string, string> = { BANK_TRANSFER: 'Banka kaydı', CASH: 'Nakit', OTHER: 'Diğer' };
 const RECONCILIATION_TEXT: Record<ExpensePaymentReconciliation | 'UNREAD', string> = {
@@ -169,6 +170,8 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
     } finally { if (current.current === key) { pending.current = false; setBusy(false); } }
   };
   const money = (value: number) => formatExpensePaymentAmount(value, currency ?? '');
+  const settlement = shownHistory?.value
+    ? expenseSettlementNote({ status, ...shownHistory.value, remaining: shownHistory.value.commonRemaining ?? null }, money) : null;
   return <div className="mt-2 border-t pt-2 text-xs">
     <button type="button" onClick={open} disabled={busy || closed} className="rounded border px-2 py-1">Ödeme kaydet</button>
     {openAttempt && <p role="status" data-testid="expense-payment-unresolved">
@@ -191,6 +194,7 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
           Kayıtlı ödemelere göre kalan: {money(shownHistory.value.remainingAmount)} · Toplam: {money(shownHistory.value.totalAmount)} · Ödenen: {money(shownHistory.value.paidAmount)}.
           {' '}Mahsup ve iade bu tutara dahil değildir; kesin tavanı sunucu ödeme anında uygular.
         </p>}
+        {settlement && <p data-testid="expense-payment-settlement">{settlement}. Yeni ödeme kaydedilemez.</p>}
         {shownHistory.value.remainingNeedsReview && <p data-testid="expense-payment-remaining-review">Uygulanan tutarlar talebi aşıyor; kayıt için inceleme gerekir.</p>}
         {shownHistory.value.payments.length === 0 ? <p>Kayıtlı ödeme yok.</p> : <ul aria-label="Önceki ödemeler">
           {shownHistory.value.payments.map(row => <li key={row.id} data-reversed={row.reversedAt ? 'true' : undefined}>

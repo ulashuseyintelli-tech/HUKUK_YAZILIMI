@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import {
   closableExpenseEmailNotSentTaskWhere,
   closableExpenseFollowupTasksWhere,
@@ -7,6 +8,8 @@ import {
   expenseOverdueTaskKeyPrefix,
   expenseSentFollowupTaskKey,
   expenseTaskAutoCloseData,
+  expenseTaskReopenData,
+  syncExpenseTasksWithRemaining,
 } from '../expense-task-link';
 
 /**
@@ -85,5 +88,21 @@ describe('F07 R03 PR-4 — masraf görev anahtarları ve otomatik kapanış süz
   it('sistem kapanışı yalnız dört alanı yazar; inceleme (review) ve atama alanlarına dokunmaz', () => {
     const now = new Date('2026-01-05T10:00:00.000Z');
     expect(expenseTaskAutoCloseData(now)).toEqual({ status: 'COMPLETED', completedAt: now, resolutionType: 'AUTO_SYSTEM', completedByUserId: null });
+  });
+
+  it('sistemin yeniden açması atanmamış, bekleyen görev bırakır; inceleme (review) ve eskalasyon alanlarına dokunmaz (K-EK-05)', () => {
+    expect(expenseTaskReopenData()).toEqual({ status: 'PENDING', assigneeId: null, completedAt: null, completedByUserId: null, resolutionType: null });
+  });
+
+  it.each([
+    ['kalan vardı, hâlâ var (kısmi mahsup)', '1000', '700'],
+    ['kalan vardı, arttı (kısmi ödemenin ters kaydı)', '300', '700'],
+    ['kalan yoktu, hâlâ yok (fazla uygulama azaldı)', '-200', '0'],
+    ['kalan yoktu, hâlâ yok (değişmedi)', '0', '0'],
+  ])('sıfır sınırı geçilmediyse görevlere bakılmaz: %s (K-EK-05)', async (_label, before, after) => {
+    const untouched = new Proxy({}, { get: (_target, key) => { throw new Error(`Beklenmeyen veritabanı erişimi: ${String(key)}`); } });
+    await expect(syncExpenseTasksWithRemaining(untouched as never, tenantId, {
+      expenseRequestId: 'req-1', remainingBefore: new Prisma.Decimal(before), remainingAfter: new Prisma.Decimal(after), producer: 'EXPENSE_OFFSET',
+    })).resolves.toBeUndefined();
   });
 });

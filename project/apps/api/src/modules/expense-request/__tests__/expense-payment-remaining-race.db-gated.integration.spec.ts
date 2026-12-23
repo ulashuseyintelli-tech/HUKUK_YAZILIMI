@@ -296,6 +296,52 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
     });
   });
 
+  // FINAL R03 K-EK-05: ters kayıt kalanı büyütür ve (kalan yeniden açıldıysa) görevi açar; kararı mahsup / iade ile aynı kilit
+  // altında verir. Kilitsiz sırada mahsup "kalan bitti", ters kayıt "kalan zaten vardı" görür ve görev kalan varken kapalı kalırdı.
+  describe('FINAL R03 K-EK-05 — ödeme ters kaydı da ortak kilidi alır', () => {
+    const ENTRIES: Array<[string, (service: ExpenseRequestService, paymentId: string) => Promise<unknown>]> = [
+      ['HTTP girişi', (service, paymentId) => service.reversePaymentForActor(w.tenantId, w.expenseRequestId, paymentId, 'Sentetik düzeltme gerekçesi', w.adminId)],
+      ['iç giriş', (service, paymentId) => service.reversePayment(w.tenantId, paymentId, { reason: 'Sentetik düzeltme gerekçesi' }, w.adminId)],
+    ];
+    const paidWorld = async (amount: number) => {
+      // Ters kayıt yetkisi dosyaya bağlı avukat ister (K16 nesne kapsamı).
+      const lawyer = await observer.lawyer.findFirstOrThrow({ where: { tenantId: w.tenantId, userId: w.adminId } });
+      await observer.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } });
+      expect(status(await pay(expenseService(a), amount))).toBe('OK');
+      return (await observer.expensePayment.findFirstOrThrow({ where: { expenseRequestId: w.expenseRequestId } })).id;
+    };
+    afterEach(async () => { await observer.caseLawyer.deleteMany({ where: { caseId: w.caseId } }); });
+
+    it.each(ENTRIES)('%s — önce mahsup (kilit altında, yazmak üzere), sonra ters kayıt: ters kayıt bekler; kalan ikisini de yansıtır', async (_label, reverse) => {
+      const paymentId = await paidWorld(600);
+      const state = holdAfter(offsets, 'computeAvailability');
+      const [applied, reversed] = await race(state, offset(400, 'kek05-off-first'), () => settle(reverse(expenseService(a), paymentId)));
+      expect([status(applied), status(reversed)]).toEqual(['OK', 'OK']);
+      const after = await footprint();
+      expect([after.offsets, after.paidTotal, after.status, await remaining()]).toEqual([['APPLY:400.00'], '0.00', 'PENDING', '600.00']);
+    });
+
+    it.each(ENTRIES)('%s — önce iade (kilit altında, kayda geçmek üzere), sonra ters kayıt: ters kayıt bekler; kalan ikisini de yansıtır', async (_label, reverse) => {
+      const paymentId = await paidWorld(600);
+      const dispositionId = await seedApprovedReimbursement(observer, w, 400);
+      const state = holdAfter(postingRead, 'computeExpenseRemaining');
+      const [posted, reversed] = await race(state, post(dispositionId), () => settle(reverse(expenseService(a), paymentId)));
+      expect([status(posted), status(reversed)]).toEqual(['OK', 'OK']);
+      expect([(await footprint()).applications, (await footprint()).paidTotal, await remaining()]).toEqual([['APPLY:400.00'], '0.00', '600.00']);
+    });
+
+    it('önce ters kayıt (kilit altında), sonra mahsup: mahsup bekler ve ters kayıtla açılan kalana göre kabul edilir', async () => {
+      const paymentId = await paidWorld(600);
+      const reversing = expenseService(a);
+      const state = holdAfter(reversing, 'reversalParentForActor');
+      const [reversed, applied] = await race(state,
+        settle(reversing.reversePaymentForActor(w.tenantId, w.expenseRequestId, paymentId, 'Sentetik düzeltme gerekçesi', w.adminId)),
+        () => offset(1000, 'kek05-reversal-first'));
+      expect([status(reversed), status(applied)]).toEqual(['OK', 'OK']);
+      expect([(await footprint()).paidTotal, await remaining()]).toEqual(['0.00', '0.00']);
+    });
+  });
+
   describe('nihai kapanış B01 — mahsup, masraf ayağını ortak kilit altında yeniden okur', () => {
     const reverse = (offsetId: string, key: string) => settle(offsets.reverseOffset(
       w.tenantId, w.adminId, offsetId, { reason: 'Sentetik mahsup ters kaydı', idempotencyKey: `${key}-${w.suffix}` } as never,

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import { isExpensePastDue } from './expense-overdue-eligibility';
 import {
   EXPENSE_EMAIL_UNCERTAIN_REASON_CODES,
@@ -28,7 +29,7 @@ import {
  * </remarks>
  */
 
-/** Ödeme beklenen (açık) durumlar: yalnız bunlar "vadesi geçti" işareti alabilir. */
+/** Ödeme beklenen (açık) durumlar: yalnız bunlar "vadesi geçti" işareti alabilir ve mahsup / iade ile kapanmış sayılabilir. */
 export const EXPENSE_PAST_DUE_MARK_STATUSES: readonly string[] = ['PENDING', 'SENT', 'REMINDED', 'PARTIAL', 'OVERDUE'];
 
 export interface ExpensePastDueMarkInput {
@@ -43,6 +44,25 @@ export function expensePastDueMark(input: ExpensePastDueMarkInput): boolean {
   if (!EXPENSE_PAST_DUE_MARK_STATUSES.includes(input.status)) return false;
   if (!input.remaining.gt(0)) return false;
   return isExpensePastDue(input.dueDate, input.now);
+}
+
+/**
+ * FINAL R03 B02-EK-3 (= K-EK-05) — "kalan yok, mahsup / iade ile kapandı": açık durumdaki talebin ortak kalanı bitmiş (fazla
+ * uygulamada sıfırın altı) ve DOĞRUDAN ödenen toplamdan küçük. Kayıtlı durum DEĞİŞMEZ; "ödendi" yalnız nakit ödemeyi anlatır.
+ * Görünümler ve kısmi ödeme e-postası bu kuralı okur; görev kapanışı aynı kalanı ölçer (`syncExpenseTasksWithRemaining`,
+ * `recordPayment`). Ekrandaki karşılığı: web `components/expense/expense-settlement-note.ts`.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ExpenseViewService.expenseToTask() / expenseToClientRequest() / getPendingExpenseTasks() → üç görünüm, GET /expense-requests/pending-tasks,
+ *   GET /expense-requests/client/:clientId/requests
+ * - ExpenseRequestService.notifyPayment() → kısmi ödeme e-postasının kapanış alanı
+ * </remarks>
+ */
+export function isExpenseClosedByOffsetOrReimbursement(input: {
+  status: string; totalAmount: Prisma.Decimal; paidTotal: Prisma.Decimal; remaining: Prisma.Decimal;
+}): boolean {
+  return EXPENSE_PAST_DUE_MARK_STATUSES.includes(input.status) && input.remaining.lte(0) && input.paidTotal.lt(input.totalAmount);
 }
 
 export interface ExpenseLastEmailAttemptView {

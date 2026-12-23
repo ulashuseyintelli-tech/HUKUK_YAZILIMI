@@ -5,6 +5,7 @@ import {
   expenseCurrencyCode,
   expensePastDueMark,
   formatExpenseAmountText,
+  isExpenseClosedByOffsetOrReimbursement,
   lastEmailAttemptView,
   paymentKeyDigest,
 } from '../expense-status-view';
@@ -45,6 +46,30 @@ describe('F07 R03 PR-5 — expense-status-view (saf)', () => {
       expect([...EXPENSE_PAST_DUE_MARK_STATUSES].sort()).toEqual(['OVERDUE', 'PARTIAL', 'PENDING', 'REMINDED', 'SENT']);
       for (const status of EXPENSE_PAST_DUE_MARK_STATUSES) {
         expect(expensePastDueMark({ status, dueDate: due, now: dayAfter, remaining: D(100) })).toBe(true);
+      }
+    });
+  });
+
+  describe('isExpenseClosedByOffsetOrReimbursement — kalan yok ama talebin tamamı nakit ödenmedi (FINAL R03 B02-EK-3 / K-EK-05)', () => {
+    const closed = { status: 'PARTIAL', totalAmount: D(1000), paidTotal: D(600), remaining: D(0) };
+
+    it('ortak kalan sıfır ve doğrudan ödenen toplamdan küçükse doğrudur; hiç ödenmemiş ve fazla uygulanmış talep de kapanmıştır', () => {
+      expect(isExpenseClosedByOffsetOrReimbursement(closed)).toBe(true);
+      expect(isExpenseClosedByOffsetOrReimbursement({ ...closed, status: 'SENT', paidTotal: D(0) })).toBe(true);
+      expect(isExpenseClosedByOffsetOrReimbursement({ ...closed, remaining: D('-0.01') })).toBe(true);
+      expect(isExpenseClosedByOffsetOrReimbursement({ ...closed, paidTotal: D('999.99') })).toBe(true);
+    });
+
+    it('bir kuruş bile kaldıysa ya da talebin tamamı nakit ödendiyse yanlıştır', () => {
+      expect(isExpenseClosedByOffsetOrReimbursement({ ...closed, remaining: D('0.01') })).toBe(false);
+      expect(isExpenseClosedByOffsetOrReimbursement({ ...closed, paidTotal: D(1000) })).toBe(false);
+      expect(isExpenseClosedByOffsetOrReimbursement({ ...closed, totalAmount: D(0), paidTotal: D(0) })).toBe(false);
+    });
+
+    it('yalnız ödeme beklenen (açık) durumlarda doğrudur: ödenmiş, iptal, avukatın karşıladığı ve eski alındı kaydı girmez', () => {
+      for (const status of EXPENSE_PAST_DUE_MARK_STATUSES) expect(isExpenseClosedByOffsetOrReimbursement({ ...closed, status })).toBe(true);
+      for (const status of ['PAID', 'CANCELLED', 'LAWYER_PAID', 'RECEIVED', 'SOMETHING_ELSE', '']) {
+        expect(isExpenseClosedByOffsetOrReimbursement({ ...closed, status })).toBe(false);
       }
     });
   });

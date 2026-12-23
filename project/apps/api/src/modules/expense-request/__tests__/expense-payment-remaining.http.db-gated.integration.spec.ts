@@ -159,17 +159,18 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
       expect(dispatch).toHaveBeenCalledTimes(1);
     });
 
-    it('karma kapanış (kalan 0, doğrudan ödenen < toplam): mevcut statü kuralı korunur — PARTIAL kalır, görev kapanmaz, kısmi ödeme e-postası kalan 0,00 gösterir', async () => {
-      // Statü kuralı bu teslimde DEĞİŞMEDİ (PAID yalnız doğrudan ödenen = toplam). Karma kapanışın statüsü ayrı owner kararıdır.
+    it('karma kapanış (kalan 0, doğrudan ödenen < toplam): kayıtlı durum PARTIAL kalır, görev kapanır, kısmi ödeme e-postası kalan 0,00 ı ve mahsup / iade ile kapanan tutarı taşır', async () => {
+      // FINAL R03 B02-EK-3 / K-EK-05: kayıtlı durum değişmez (PAID yalnız doğrudan ödenen = toplam); iş bittiği için görev kapanır.
       const task = await db.task.create({ data: { tenantId: w.tenantId, caseId: w.caseId, title: 'Sentetik masraf görevi', status: 'PENDING' } as never });
       await db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { taskId: task.id } });
       await netOffset300AndReimbursement200();
       expect((await pay(500)).status).toBe(201);
       const after = await footprint();
-      expect([after.status, after.paidTotal, await remaining(), after.tasks]).toEqual(['PARTIAL', '500.00', '0.00', ['PENDING:']]);
+      expect([after.status, after.paidTotal, await remaining(), after.tasks]).toEqual(['PARTIAL', '500.00', '0.00', ['COMPLETED:AUTO_SYSTEM']]);
       expect(dispatch).toHaveBeenCalledTimes(1);
       expect(dispatch.mock.calls[0][2]).toMatchObject({
-        templateCode: 'PARTIAL_PAYMENT_BALANCE', tokens: { paidAmount: '500.00', remainingAmount: '0.00', totalAmount: '1000.00' },
+        templateCode: 'PARTIAL_PAYMENT_BALANCE',
+        tokens: { paidAmount: '500.00', remainingAmount: '0.00', totalAmount: '1000.00', settlementClause: ' (500.00 TL mahsup / iade ile kapandı)' },
       });
     });
 
@@ -180,7 +181,7 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
       expect(dispatch).toHaveBeenCalledTimes(1);
       expect(dispatch.mock.calls[0][2]).toMatchObject({
         templateCode: 'PARTIAL_PAYMENT_BALANCE', refType: 'ExpensePayment',
-        tokens: { paidAmount: '200.00', remainingAmount: '300.00', totalAmount: '1000.00', currency: 'TRY' },
+        tokens: { paidAmount: '200.00', remainingAmount: '300.00', totalAmount: '1000.00', currency: 'TRY', settlementClause: '' },
       });
     });
 

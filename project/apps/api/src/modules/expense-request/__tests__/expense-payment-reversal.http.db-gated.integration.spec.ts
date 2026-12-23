@@ -168,7 +168,8 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     expect(after.audits.filter(row => row.action === 'PAYMENT_REVERSED')).toHaveLength(1);
     for (const key of ['expenseApplications', 'legalLedger', 'tasks'] as const) expect(after[key]).toEqual(before[key]);
     expect(dispatch).not.toHaveBeenCalled();
-    await expect(active.cancel(tenantId, requestId, reason, actorId)).rejects.toMatchObject({ status: 400 });
+    // FINAL R03 F07 K3: ödemelerinin tamamı ters çevrilmiş talep iptal edilebilir; ödeme ve ters kayıt geçmişi durur.
+    expect(await active.cancel(tenantId, requestId, reason, actorId)).toMatchObject({ id: requestId, status: 'CANCELLED' });
     // F06 R03 PR-3: silme ucu ve servis yöntemi kaldırıldı — rota yok (404), ters kayıtlı talep ve geçmişi durur.
     expect((await http(app.getHttpServer()).delete(`/expense-requests/${requestId}`).set('x-test-user-id', actorId)).status).toBe(404);
     expect(await db.expenseRequest.count({ where: { id: requestId } })).toBe(1); expect((await snapshot()).reversals).toEqual(after.reversals);

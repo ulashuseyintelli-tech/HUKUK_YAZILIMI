@@ -1980,31 +1980,33 @@ describe('ExpenseViewService - Property Tests', () => {
 
     // İnceleme F-2 (nihai kapanış B02): ortak kalan BİLİNİYOR ve toplamdan küçükse (0 dahil) müvekkil talebi metni bunu
     // yazar; tam mahsupla kapanmış talep, hiç ödenmemiş taleple aynı metni vermez. Durum alanı DEĞİŞMEZ.
-    describe('müvekkil talebi metni — ortak kalan 0 iken de ayırt edilir (inceleme F-2)', () => {
+    describe('müvekkil talebi metni — ortak kalan 0 iken de ayırt edilir (inceleme F-2; FINAL R03 B02-EK-3 / K-EK-05)', () => {
       const unpaid = { ...mockExpenseData, status: 'SENT', paidTotal: new Decimal(0), payments: [] };
       const withRemaining = (expense: any, remaining: number) => viewService.expenseToClientRequest(expense, { remaining: new Decimal(remaining) });
 
-      it('tam mahsup (ödeme yok, ortak kalan 0): "(Kalan: 0,00 TL)" yazılır; dokunulmamış talepten farklıdır; durum BEKLIYOR kalır', () => {
+      it('tam mahsup (ödeme yok, ortak kalan 0): kalan 0,00 ve kapanış yazılır; talep tamamlanmış görünür, dokunulmamış talepten farklıdır', () => {
         const untouched = withRemaining(unpaid, 1500);
         const offsetClosed = withRemaining(unpaid, 0);
         expect(untouched.content).toBe('Takip Açılış Masrafları - 1.500,00 TL');
-        expect(offsetClosed.content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL)');
-        expect([untouched.status, offsetClosed.status]).toEqual(['BEKLIYOR', 'BEKLIYOR']);
+        expect(offsetClosed.content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL; mahsup / iade ile kapandı)');
+        expect([untouched.status, offsetClosed.status]).toEqual(['BEKLIYOR', 'TAMAMLANDI']);
         expect(offsetClosed.amount).toBe(1500);
       });
 
       it('fazla uygulama (ortak kalan eksi): kırpılmış 0,00 yazılır, eksi tutar yazılmaz', () => {
-        expect(withRemaining(unpaid, -200).content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL)');
+        expect(withRemaining(unpaid, -200).content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL; mahsup / iade ile kapandı)');
       });
 
-      it('karma kapanış (kısmi ödeme + mahsup, ortak kalan 0): kalan 0,00 yazılır; durum KISMI kalır', () => {
+      it('karma kapanış (kısmi ödeme + mahsup, ortak kalan 0): kalan 0,00 ve kapanış yazılır; talep tamamlanmış görünür; kalan varken KISMI kalır', () => {
         const mixed = withRemaining({ ...mockExpenseData, status: 'PARTIAL' }, 0);
-        expect(mixed.content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL)');
-        expect(mixed.status).toBe('KISMI');
+        expect(mixed.content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL; mahsup / iade ile kapandı)');
+        expect(mixed.status).toBe('TAMAMLANDI');
+        const open = withRemaining({ ...mockExpenseData, status: 'PARTIAL' }, 300);
+        expect([open.content, open.status]).toEqual(['Takip Açılış Masrafları - 1.500,00 TL (Kalan: 300,00 TL)', 'KISMI']);
       });
 
       it('dövizli talepte kalan talebin para birimiyle yazılır', () => {
-        expect(withRemaining({ ...unpaid, currency: 'USD' }, 0).content).toBe('Takip Açılış Masrafları - 1.500,00 USD (Kalan: 0,00 USD)');
+        expect(withRemaining({ ...unpaid, currency: 'USD' }, 0).content).toBe('Takip Açılış Masrafları - 1.500,00 USD (Kalan: 0,00 USD; mahsup / iade ile kapandı)');
       });
 
       it('karşı örnekler: tam ÖDENMİŞ talep (TAMAMLANDI) ve ek bilgi verilmeyen çağrı eskisiyle aynıdır', () => {

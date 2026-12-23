@@ -375,6 +375,8 @@ src/modules/expense-request/__tests__/expense-unpaid-cancellation.http.db-gated.
 src/modules/expense-request/__tests__/expense-correction-authority.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-payment-remaining.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-payment-remaining-race.db-gated.integration.spec.ts
+# FINAL R03 B02-EK-3 / K-EK-05: odeme, mahsup ve iadenin alti siralamasi ayni ekran bilgisini verir (kayitli durum degismez); kalan bitince gorevler kapanir, ters kayit sistemin kapattigi gorevi yeniden acar; kismi odeme e-postasinin kapanis alani - gercek HTTP + disposable PostgreSQL.
+src/modules/expense-request/__tests__/expense-settlement-order.http.db-gated.integration.spec.ts
 # FINAL R03 K-EK-02 (F07 K9): avans hesabi olmayan dosyada ilk masraf odemesi hesabi ayni islemde acar (tek hesap, dogru bakiye, yarislar); alacakli bagi yoksa / birden cok alacakli varsa 409 surer - gercek HTTP + disposable PostgreSQL.
 src/modules/expense-request/__tests__/expense-first-payment-advance-account.http.db-gated.integration.spec.ts
 # F07 R03 PR-2: OVERDUE masraf kapisi / dosya ozeti / vade kuyrugu; gecikme gorevi on kosullari, tek acik gorev (yaris), okuma kapsami.
