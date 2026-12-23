@@ -191,7 +191,7 @@ export default function IntakePromotePage({ params }: { params: { id: string } }
         const debtorLabel = debtors.find((d) => d.id === debtorId)?.label;
         const declared = confirmTarget.field.value;
         setDuplicateNotice(
-          `Bu adres ${debtorLabel ? `"${debtorLabel}" borçlusunda` : "seçilen borçluda"} zaten kayıtlı. Yeni adres kaydı oluşturulmadı ve alan aktarılmış sayılmadı.${declared ? ` Beyan: "${declared}"` : ""}`,
+          `Bu adres ${debtorLabel ? `"${debtorLabel}" borçlusunda` : "seçilen borçluda"} zaten kayıtlı. Yeni adres kaydı oluşturulmadı; alan mevcut adrese bağlandı ve aktarımı tamamlandı.${declared ? ` Beyan: "${declared}"` : ""}`,
         );
       }
     } catch (e) {
