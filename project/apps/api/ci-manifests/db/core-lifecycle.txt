@@ -552,6 +552,7 @@ src/modules/task/__tests__/assignment-pool-lifecycle.db-gated.integration.spec.t
 src/modules/task/__tests__/assignment-pool.http.db-gated.integration.spec.ts
 # F05 R03 PR-8 — gorev karti kapsami, sistem uretimi ve yeniden acilis.
 src/modules/task/__tests__/task-related-visibility.http.db-gated.integration.spec.ts
+src/modules/task/__tests__/task-closure-reason.http.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-debtor-reopen.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-scheduled-producers.db-gated.integration.spec.ts
 # FINAL-R01 B11: masraf talebine bagli gorevin dosya bagi PUT /tasks/:id ile degismez / kaldirilmaz (409, yazim yok); bagsiz gorev ve ayni dosya serbest; tasima-odeme yarisi.

@@ -1,5 +1,7 @@
 import { ConflictException } from '@nestjs/common';
-import { diffTaskHistory, newTaskHistoryCorrelationId, systemCompletion, systemTaskHistoryRow } from '../task/task-history';
+import {
+  diffTaskHistory, newTaskHistoryCorrelationId, systemCompletion, systemTaskHistoryRow, TASK_HISTORY_ACTOR, TASK_HISTORY_EVENT,
+} from '../task/task-history';
 import type { Prisma } from '@prisma/client';
 import { TASK_REVIEW_STATUS } from '../task/task-review';
 import { lockExpenseRequest } from './expense-request-lock';
@@ -140,6 +142,62 @@ type ExpenseRemainingChange = 'EXPENSE_OFFSET' | 'EXPENSE_REIMBURSEMENT'
   | 'EXPENSE_PAYMENT_REVERSAL' | 'EXPENSE_OFFSET_REVERSAL' | 'EXPENSE_REIMBURSEMENT_REVERSAL';
 
 type ExpenseClosure = 'EXPENSE_PAYMENT' | 'EXPENSE_CANCEL' | 'EXPENSE_EMAIL_SENT' | ExpenseRemainingChange;
+
+/** Görev yanıtında kapanış nedeni olarak tanınan üreticiler (FINAL R03 F07 EK-10). Kayıt tipi yeni üreticiyi derlemede zorunlu kılar. */
+const EXPENSE_CLOSURES: Record<ExpenseClosure, true> = {
+  EXPENSE_PAYMENT: true, EXPENSE_CANCEL: true, EXPENSE_EMAIL_SENT: true, EXPENSE_OFFSET: true, EXPENSE_REIMBURSEMENT: true,
+  EXPENSE_PAYMENT_REVERSAL: true, EXPENSE_OFFSET_REVERSAL: true, EXPENSE_REIMBURSEMENT_REVERSAL: true,
+};
+
+const EXPENSE_TASK_KEY = new RegExp(`^(?:${EXPENSE_EMAIL_NOT_SENT_TASK_KEY}|${EXPENSE_OVERDUE_TASK_KEY}|${EXPENSE_SENT_FOLLOWUP_TASK_KEY}):([^:]+)`);
+
+/**
+ * FINAL R03 F07 EK-10 — sistemin kapattığı masraf görevlerinin kapanış nedeni: görev geçmişindeki SON sistem kapanışının
+ * üreticisi. Kullanıcının kapattığı / iptal ettiği, açık, masraf dışı ya da geçmişi yazılmamış eski görev sonuçta yer almaz.
+ * Neden talebin sonucunu (ödendi, iptal edildi) açıklar: yalnız masraf talebini görebilen aktöre döner; `requestScope` masraf
+ * listesinin süzgecidir (null → büro geneli). Satır başına sorgu yapılmaz; kapanmış sistem görevi yoksa hiç sorgu yapılmaz.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - task-card projectTaskCards() → GET /tasks, GET /tasks/:id ve görev yazım yanıtları
+ * </remarks>
+ */
+export async function expenseTaskClosureReasons(
+  db: Prisma.TransactionClient, tenantId: string,
+  rows: { id: string; dedupeKey: string | null; status: string; resolutionType: string | null }[],
+  requestScope: () => Promise<Prisma.ExpenseRequestWhereInput | null>,
+): Promise<Map<string, ExpenseClosure>> {
+  const reasons = new Map<string, ExpenseClosure>();
+  const closed = rows.filter(row => row.status === 'COMPLETED' && row.resolutionType === 'AUTO_SYSTEM');
+  if (!closed.length) return reasons;
+  const events = await db.taskHistoryEvent.findMany({
+    where: { tenantId, taskId: { in: closed.map(row => row.id) }, eventType: TASK_HISTORY_EVENT.STATUS_CHANGED, toValue: 'COMPLETED' },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], distinct: ['taskId'], select: { taskId: true, actorType: true, details: true },
+  });
+  for (const event of events) {
+    const producer = (event.details as { producer?: unknown } | null)?.producer;
+    if (event.actorType === TASK_HISTORY_ACTOR.SYSTEM && typeof producer === 'string' && Object.prototype.hasOwnProperty.call(EXPENSE_CLOSURES, producer)) {
+      reasons.set(event.taskId, producer as ExpenseClosure);
+    }
+  }
+  if (!reasons.size) return reasons;
+  const requestIds = new Map(closed.map(row => [row.id, EXPENSE_TASK_KEY.exec(row.dedupeKey ?? '')?.[1]]));
+  const scope = await requestScope();
+  const visible = await db.expenseRequest.findMany({
+    where: {
+      tenantId, OR: [{ id: { in: [...requestIds.values()].filter((id): id is string => !!id) } }, { taskId: { in: [...reasons.keys()] } }],
+      ...(scope ? { AND: [scope] } : {}),
+    },
+    select: { id: true, taskId: true },
+  });
+  const ids = new Set(visible.map(request => request.id));
+  const linked = new Set(visible.map(request => request.taskId));
+  for (const taskId of reasons.keys()) {
+    const requestId = requestIds.get(taskId);
+    if (requestId ? !ids.has(requestId) : !linked.has(taskId)) reasons.delete(taskId);
+  }
+  return reasons;
+}
 
 /**
  * Çağıranlar: ExpenseRequestService.recordPayment, cancel ve ExpenseNotificationService.sendExpenseRequest.

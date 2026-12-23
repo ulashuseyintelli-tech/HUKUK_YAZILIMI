@@ -12,6 +12,7 @@ import { useAuth } from "@/lib/auth-context";
 import { AssignFromPool } from "@/components/tasks/AssignFromPool";
 import { ActionError } from "@/components/ui/action-error";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { expenseTaskClosureText } from "@/lib/expense-task-closure";
 import { runMutation, runRefreshOnly } from "@/lib/mutation-outcome";
 import { useKeyedSubmitLock, useSubmitLock } from "@/lib/use-submit-lock";
 import { staleLeaveConfirmation, TASK_LEAVE_QUESTION, taskLeaveConfirmation, taskSaveErrorMessage, taskStatusErrorMessage } from "@/lib/task-leave-confirmation";
@@ -44,6 +45,8 @@ interface Task {
   title: string;
   description?: string | null;
   scopeRestricted?: boolean;
+  /** EK-10: sistem kapanışının nedeni (sunucu kodu); kullanıcının kapattığı görevde null. */
+  closureReason?: string | null;
   reviewApplicable?: boolean;
   status: string;
   priority: string;
@@ -994,6 +997,9 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
                   <span className={`text-xs px-2 py-0.5 rounded ${awaiting ? REVIEW_BADGE_TONE.info : "bg-gray-100"}`} data-testid="task-status-label">
                     {awaiting ? "Kontrolde" : statusLabels[task.status] ?? task.status}
                   </span>
+                  {expenseTaskClosureText(task) && (
+                    <span data-testid="task-closure-reason" className="text-xs text-muted-foreground">{expenseTaskClosureText(task)}</span>
+                  )}
                   {reviewBadge && !awaiting && (
                     <span data-testid="task-review-badge" className={`text-xs px-2 py-0.5 rounded ${REVIEW_BADGE_TONE[reviewBadge.tone]}`}>
                       {reviewBadge.label}
