@@ -2877,7 +2877,8 @@ class ApiClient {
     sourceId?: string;
     description?: string;
   }, idempotencyKey: string) {
-    return this.request<{ success: boolean; newBalance: number; ledgerId: string }>(`/cases/${caseId}/balance/credit`, {
+    // Dosyanın bütün masraflarını göremeyen kişiye bakiye null döner, nedeni balanceNotice taşır (Y-78).
+    return this.request<{ success: boolean; newBalance: number | null; ledgerId: string; balanceNotice?: string }>(`/cases/${caseId}/balance/credit`, {
       method: 'POST',
       headers: { 'Idempotency-Key': idempotencyKey },
       body: JSON.stringify(data),
@@ -2891,7 +2892,7 @@ class ApiClient {
     sourceId?: string;
     description?: string;
   }) {
-    return this.request<{ success: boolean; newBalance: number; ledgerId: string; isLow: boolean }>(`/cases/${caseId}/balance/debit`, {
+    return this.request<{ success: boolean; newBalance: number | null; ledgerId: string; isLow: boolean | null; balanceNotice?: string }>(`/cases/${caseId}/balance/debit`, {
       method: 'POST',
       body: JSON.stringify(data),
     });

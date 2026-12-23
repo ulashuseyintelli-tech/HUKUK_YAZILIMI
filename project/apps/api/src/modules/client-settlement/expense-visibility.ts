@@ -102,6 +102,31 @@ export async function assertCaseBalanceExpensesVisible(
   await assertExpensesVisible(prisma, viewScope, tenantId, actorUserId, CASE_BALANCE_EXPENSE_SCOPE_DENIED, { tenantId, caseId });
 }
 
+/** Y-78: bakiye, talep adedi ve toplamın yerine yazılan neden (tutar ve adet içermez). */
+export const CASE_EXPENSE_TOTALS_HIDDEN_NOTICE =
+  'Bu dosyadaki tüm masrafları görme yetkiniz olmadığı için masraf avansı bakiyesi, talep adedi ve toplamı gösterilmiyor. Gerekiyorsa büro yöneticinizden masraf görüntüleme izni isteyin.';
+
+/**
+ * Y-78 — yazım yanıtı, hazırlık kararı ve ret iletisi için `assertCaseBalanceExpensesVisible` ile AYNI kural; fırlatmaz: iş kararı ve
+ * yazım değişmez, yalnız tutar gizlenir. Bayrak kapalı → false, sorgu yok. Kapsam çözülemezse true (kısıtlayıcı yön).
+ * Yazım / okumadan SONRA sorulur: arada açılan gizli talebin tutarı yanıta girmez.
+ * Callers: CaseBalanceController (credit, debit, expense-actual), StageTriggerService.handleUyapPrepare, CaseService.delete.
+ */
+export async function caseExpenseTotalsHidden(
+  prisma: PrismaService | undefined,
+  viewScope: CaseViewScopeService | undefined,
+  tenantId: string,
+  actorUserId: string | undefined,
+  caseId: string,
+): Promise<boolean> {
+  try {
+    await assertCaseBalanceExpensesVisible(prisma, viewScope, tenantId, actorUserId, caseId);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /** Ortak gövde: bayrak kapalı → sorgu yok; `where` içindeki taleplerden biri bile gizliyse 403. */
 async function assertExpensesVisible(
   prisma: PrismaService | undefined,

@@ -451,6 +451,8 @@ src/modules/case-balance/__tests__/finance-cards-payment.http.db-gated.integrati
 src/modules/case-balance/__tests__/case-balance-case-write-scope.http.db-gated.integration.spec.ts
 # Y-76: dosyanin avans bakiyesi ve hareketleri, dosyanin butun masraflarini goremeyene nedenli 403 verir; bayrak kapaliyken ek sorgu yok; dosya kapsaminin 404'u once - gercek HTTP + disposable PostgreSQL.
 src/modules/case-balance/__tests__/case-balance-expense-view-scope.http.db-gated.integration.spec.ts
+# Y-78: avans yazim yanitlari, yetersiz bakiye iletisi, UYAP hazirligi (3 uc) ve dosya silme reddi bakiye / talep adedi / toplam sizdirmaz; karar ve kayit ayni; bayrak kapaliyken ek sorgu yok - gercek HTTP + disposable PostgreSQL.
+src/modules/stage-trigger/__tests__/advance-disclosure-expense-view-scope.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): masraf blok gerekcesi olusturma / cozme / iptal dosya kapsami ister; dosyaya grup atama / kaldirma dosya kapsami ister ve grup detayina gomulen dosya satirlari yalniz gorunen dosyalardan gelir - gercek HTTP + disposable PostgreSQL.
 src/modules/expense-block-reason/expense-block-reason-case-write-scope.http.db-gated.integration.spec.ts
 src/modules/group/__tests__/group-case-scope.http.db-gated.integration.spec.ts
