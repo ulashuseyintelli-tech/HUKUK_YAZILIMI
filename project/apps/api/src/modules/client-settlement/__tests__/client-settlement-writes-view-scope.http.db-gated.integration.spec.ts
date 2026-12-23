@@ -350,6 +350,37 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
       expect(missing.status).toBe(400);
       expect(await rows()).toEqual(before);
     });
+
+    it('ödeme talebi: gizli dosyanın talebinin anahtarı görünen dosyayla kullanılırsa 409 döner; gizli talebin kimliği ve durumu (bekliyor / onaylı) öğrenilemez, satır değişmez', async () => {
+      const intent = { caseId: hidden.caseId, caseClientId: hidden.caseClientId, idempotencyKey: `gizli-talep-${w.suffix}` };
+      const id = (await prepare(w.adminId, '/client-payouts/request', payoutDto(intent))).data.approvalRequestId as string;
+      const reuse = async () => {
+        const before = await rows();
+        flag.on();
+        const res = await http.post(w.adminId, '/client-payouts/request', payoutDto({ idempotencyKey: intent.idempotencyKey }));
+        flag.off();
+        expect([res.status, res.body.code]).toEqual([409, 'PAYOUT_APPROVAL_RENEWAL_CONFLICT']);
+        for (const secret of [id, hidden.caseId, hidden.caseClientId]) expect(JSON.stringify(res.body)).not.toContain(secret);
+        expect(await rows()).toEqual(before);
+        return res.body;
+      };
+      const pending = await reuse();
+      await prepare(approverId, `/office-approvals/${id}/approve`);
+      expect(await reuse()).toEqual(pending);
+    });
+  });
+
+  it('ödeme talebi: bekleyen talep aynı anahtar ve aynı içerikle yeniden gönderilince aynı talep döner; içerik değişmişse 409 alır, eski talep yeni istekmiş gibi dönmez', async () => {
+    const first = (await prepare(w.adminId, '/client-payouts/request', payoutDto())).data;
+    const before = await rows();
+    const retry = await http.post(w.adminId, '/client-payouts/request', payoutDto());
+    expect([retry.status, retry.body.data]).toEqual([201, first]);
+    for (const changed of [{ amount: '300' }, { note: 'Değişen not' }]) {
+      const res = await http.post(w.adminId, '/client-payouts/request', payoutDto(changed));
+      expect([res.status, res.body.code]).toEqual([409, 'PAYOUT_APPROVAL_RENEWAL_CONFLICT']);
+      expect(res.body.message).toMatch(/kontrol edin/);
+    }
+    expect(await rows()).toEqual(before);
   });
 
   it.each(WRITES)('bayrak kapalı — %s: kapsam aranmaz; dosyayla ilişkisi olmayan yetkili kullanıcının işlemi bugünkü gibi tamamlanır', async (_route, write) => {

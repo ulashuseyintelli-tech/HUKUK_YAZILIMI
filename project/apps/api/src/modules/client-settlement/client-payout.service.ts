@@ -245,13 +245,16 @@ export class ClientPayoutService {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
       if (dto.renewApprovalRequestId === undefined) {
         const existing = await tx.officeApprovalRequest.findUnique({ where: { tenantId_idempotencyKey: { tenantId, idempotencyKey: input.idempotencyKey } } });
-        // A transport retry must not renew an already approved intent, even after its deadline.
-        if (existing?.status === 'APPROVED') {
-          if (existing.payloadHash !== stableJsonHash(savedIntent)) {
-            throw new ConflictException({ code: 'PAYOUT_APPROVAL_RENEWAL_CONFLICT', message: 'Aynı anahtar farklı payout niyetiyle kullanılamaz.' });
-          }
-          return existing;
+        // Bekleyen ya da onaylı talep yalnız aynı içerikle yeniden döner. Farklı içerikte dönseydi eski talep yeni istek sanılır,
+        // gizli dosyanın talep kimliği görünen dosyanın yanıtında çıkardı. İki durumda yanıt aynıdır (talebin durumu öğrenilemez).
+        if ((existing?.status === 'PENDING_APPROVAL' || existing?.status === 'APPROVED') && existing.payloadHash !== stableJsonHash(savedIntent)) {
+          throw new ConflictException({
+            code: 'PAYOUT_APPROVAL_RENEWAL_CONFLICT',
+            message: 'Bu ödeme talebi daha önce farklı bilgilerle gönderilmiş. Ödeme taleplerini kontrol edin; yeni talep için sayfayı yenileyin.',
+          });
         }
+        // A transport retry must not renew an already approved intent, even after its deadline.
+        if (existing?.status === 'APPROVED') return existing;
         return this.officeApproval.createPendingRequestInTransaction(input, tx);
       }
       if (typeof dto.renewApprovalRequestId !== 'string' || !dto.renewApprovalRequestId.trim()) {
