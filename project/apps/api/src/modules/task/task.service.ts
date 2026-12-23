@@ -334,7 +334,30 @@ export class TaskService {
   }
 
   // Çağıran: TaskController.create → POST /tasks.
+  // The expected ID is a precondition only. Always derive the persisted ID from authenticated scope.
   async create(tenantId: string, userId: string, dto: CreateTaskDto) {
+    const { manualAttempt, expectedTaskId, ...fields } = dto;
+    const manualId = manualAttempt
+      ? "m" + createHash("sha256").update(JSON.stringify(["manual-task-v1", tenantId, userId, dto.caseId ?? null, manualAttempt])).digest("hex")
+      : undefined;
+    if (manualId !== expectedTaskId) {
+      throw new ForbiddenException("Görev için oturum eşleşmedi. Sayfayı yenileyin.");
+    }
+    try {
+      return await this.insertTask(tenantId, userId, fields, manualId);
+    } catch (error) {
+      // Aynı deneme daha önce yazıldıysa ret nedeni ne olursa olsun (kimlik çakışması, tüketilmiş izin teyidi…) sonuç "yazılmadı" değildir.
+      if (manualId && await this.prisma.task.findFirst({ where: { id: manualId, tenantId, createdById: userId }, select: { id: true } })) {
+        throw new ConflictException({ code: "TASK_MANUAL_ATTEMPT_RECORDED", message: "Bu gönderim daha önce kaydedildi. Görevi listeden kontrol edin." });
+      }
+      throw error;
+    }
+  }
+
+  /** Yalnız create() çağırır. */
+  private async insertTask(
+    tenantId: string, userId: string, dto: Omit<CreateTaskDto, "manualAttempt" | "expectedTaskId">, manualId: string | undefined,
+  ) {
     if (dto.status === "CANCELLED") {
       throw new BadRequestException("İptal için mevcut görevde gerekçeli iptal işlemini kullanın.");
     }
@@ -362,6 +385,7 @@ export class TaskService {
           tenantId,
           createdById: userId,
           ...dto,
+          ...(manualId ? { id: manualId } : {}),
           dueDate,
         },
       });

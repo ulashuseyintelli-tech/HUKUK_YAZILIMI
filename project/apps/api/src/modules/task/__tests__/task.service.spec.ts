@@ -9,6 +9,7 @@
  * yalnız ileriye-dönük write-time enforcement (create + update).
  */
 
+import { createHash } from "node:crypto";
 import { BadRequestException } from "@nestjs/common";
 import { TaskService } from "../task.service";
 
@@ -56,6 +57,34 @@ const buildPrisma = (existing: any = { id: "tk", status: "PENDING" }) =>
       update: jest.fn().mockResolvedValue({}),
     },
   });
+
+describe("TaskService.create — elle gönderim kapsamı", () => {
+  const manualAttempt = "dd48045a-b9f0-413e-8111-c080e69c05ea";
+  const expectedTaskId = "m" + createHash("sha256")
+    .update(JSON.stringify(["manual-task-v1", "t1", "u1", null, manualAttempt])).digest("hex");
+  const input = { title: "Test", manualAttempt, expectedTaskId };
+
+  it.each([
+    ["t1", "u2", input],
+    ["t2", "u1", input],
+    ["t1", "u1", { ...input, caseId: "case-1" }],
+    ["t1", "u1", { ...input, expectedTaskId: undefined }],
+    ["t1", "u1", { ...input, manualAttempt: undefined }],
+  ] as const)("kapsam veya bağ eksikse işlem açılmaz (%s, %s)", async (tenant, user, dto) => {
+    const db = withTx({ task: { create: jest.fn() } });
+    await expect(serviceOf(db).create(tenant, user, dto)).rejects.toMatchObject({ status: 403 });
+    expect((db as any).$transaction).not.toHaveBeenCalled();
+    expect(db.task.create).not.toHaveBeenCalled();
+  });
+
+  it("eşleşmede yalnız sunucunun hesapladığı kimliği yazar", async () => {
+    const db = withTx({ task: { create: jest.fn().mockResolvedValue({ id: expectedTaskId }) } });
+    await serviceOf(db).create("t1", "u1", input);
+    expect(db.task.create.mock.calls[0][0].data).toEqual({
+      tenantId: "t1", createdById: "u1", id: expectedTaskId, title: "Test", dueDate: undefined,
+    });
+  });
+});
 
 describe("TaskService.update — kapanış atfı", () => {
   it("status=COMPLETED → completedByUserId=userId + resolutionType=MANUAL + completedAt set", async () => {
