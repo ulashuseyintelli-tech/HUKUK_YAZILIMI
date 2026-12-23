@@ -538,6 +538,38 @@ describe('CODEX-X1 PRE01 — office financial disclosure contract', () => {
     expect(draft.prisma.auditLog.findMany).not.toHaveBeenCalled();
   });
 
+  it('F09 Y-37 teslimi doğrulanamayan başarısız gönderim liste, geçmiş, detay ve hazırlama kaynağında ayrılır; kanıtlı ret ayrılmaz; yeniden gönderme koruması değişmez', async () => {
+    process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG] = 'true';
+    process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'true';
+    const scope = { tenantId: T, actorUserId: U, clientId: C };
+    const read = async (row: ReturnType<typeof version>, outcome: string | null) => {
+      const prisma = buildPrisma({ versions: [row] });
+      prisma.auditLog.findMany.mockResolvedValue((outcome === null ? [] : [{ tenantId: T, entityId: V, action: 'CLIENT_FINANCIAL_DISCLOSURE_SEND_FAILED',
+        metadata: { disclosureId: D, version: 1, sendRequestedAt: row.sendRequestedAt!.toISOString(), provider: 'smtp', deliveryOutcome: outcome, failureCode: row.sendFailureCode } }]) as any);
+      prisma.collectionDisposition.findMany.mockResolvedValue([{ id: 'disposition-a', postedAt: new Date('2026-08-08T08:00:00.000Z'), currency: 'TRY',
+        totalAmount: '2500.75', caseId: K, clientFinancialDisclosures: [{ id: D, currentVersionId: V, currentVersion: row }] }] as any);
+      prisma.case.findMany.mockResolvedValue([{ id: K, fileNumber: 'OFFICE-42' }] as any);
+      const service = new ClientFinancialDisclosureOfficeService(prisma as any);
+      const detail = await service.getDetail(scope, V);
+      const sources = await service.getPreparationSources(scope);
+      expect(JSON.stringify(sources)).not.toContain('raw provider stack secret');
+      return { detail, marks: [(await service.getList(scope)).items[0], (await service.getHistory(scope, D)).items[0], detail, sources.items[0].existingDisclosure!]
+        .map((item) => (item as { deliveryUnverified?: true }).deliveryUnverified) };
+    };
+    for (const outcome of [null, 'INDETERMINATE']) {
+      const { detail, marks } = await read(version('SEND_FAILED'), outcome);
+      expect(marks).toEqual([true, true, true, true]);
+      expect(detail).toMatchObject({ status: 'SEND_FAILED', delivery: { state: 'RECONCILIATION_REQUIRED' }, actions: { canRetryPublication: false, canPublish: false } });
+    }
+    const rejected = await read(version('SEND_FAILED'), 'REJECTED');
+    expect(rejected.marks).toEqual([undefined, undefined, undefined, undefined]);
+    expect(rejected.detail).not.toHaveProperty('deliveryUnverified');
+    expect(rejected.detail).toMatchObject({ delivery: { state: 'FAILED_RETRY_AVAILABLE' }, actions: { canRetryPublication: true } });
+    for (const status of ['DRAFT', 'SEND_PENDING', 'PUBLISHED', 'CANCELLED'] as const) {
+      expect([status, (await read(version(status), null)).marks]).toEqual([status, [undefined, undefined, undefined, undefined]]);
+    }
+  });
+
   it('F09 K5 tutar karşılaştırması: önceki sürüm aynı kiracı ve kökte okunur; görünen herhangi bir tutar farkı uyarıyı kapatır; önceki sürüm okunamazsa "değişmedi" denmez', async () => {
     const correction = { ...version('CONTENT_APPROVAL_PENDING'), supersedesVersionId: 'version-previous' };
     const base = { currency: 'TRY', totalCollected: '2500.75', clientNetAmount: '1750.50', lines: correction.lines };

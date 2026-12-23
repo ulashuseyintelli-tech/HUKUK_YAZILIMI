@@ -50,10 +50,6 @@ interface AddressStats {
   };
 }
 
-/** F08 K3: kayıtlı adresi olmayan müvekkilde hızlı gönderimin sonucu (bilgi talebi yalnız kayıtlı adrese gider). */
-const NO_REGISTERED_RECIPIENT =
-  'Müvekkil kartında kayıtlı e-posta adresi yok; hiçbir e-posta gönderilmedi. Önce müvekkil kartına e-posta adresi ekleyin.';
-
 interface AddressResearchWidgetProps {
   caseId: string;
   caseDebtorId: string;
@@ -234,11 +230,7 @@ export function AddressResearchWidget({
       // F08 R03 PR-2: yeniden gönderim formu YALNIZ kesin başarısızlıkta açılır. Belirsiz sonuçta
       // ya da "gönderildi ama kaydedilemedi" durumunda e-posta alıcıya ulaşmış olabilir; form
       // kendiliğinden açılmaz, kullanıcıya ne olduğu söylenir.
-      // F08 K3: kayıtlı adres yokken pencereye adres yazmak sonuç vermez (yalnız kayıtlı adrese gönderilir);
-      // pencere açılmaz, adresin nereye ekleneceği söylenir.
-      const failure = error?.body?.reasonCode === 'CLIENT_INFO_REQUEST_NO_RECIPIENT'
-        ? { kind: 'other', allowRetry: false, text: NO_REGISTERED_RECIPIENT }
-        : describeClientInfoRequestSendFailure(error);
+      const failure = describeClientInfoRequestSendFailure(error);
       setQuickEmailMessage(failure.text);
       // E-posta gitmiş olabilecekse hızlı düğme de kilitlenir (tek tıkla mükerrer gönderim olmasın).
       if (failure.kind === 'indeterminate' || failure.kind === 'sent_not_recorded') setQuickEmailLocked(true);

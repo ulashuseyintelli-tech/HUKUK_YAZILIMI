@@ -43,8 +43,8 @@ const PAGE_SIZE = 20;
  */
 const EXPENSE_CURRENCY = 'TRY';
 
-/** Dosya için avans kaydı yok: sıfır bakiye ya da bir para birimiyle yazılmaz (sunucu `exists:false` döner). */
-const NO_ADVANCE_RECORD = 'Avans kaydı yok';
+/** Dosyada avans hesabı yok (B02-EK-4 ile aynı ifade): sıfır bakiye ya da bir para birimiyle yazılmaz (sunucu `exists:false` döner). */
+const NO_ADVANCE_RECORD = 'Avans hesabı yok';
 
 export default function ClientAccountingPage() {
   const params = useParams();

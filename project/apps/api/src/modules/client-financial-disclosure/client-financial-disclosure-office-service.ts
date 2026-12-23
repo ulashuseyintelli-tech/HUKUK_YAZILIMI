@@ -231,7 +231,10 @@ export class ClientFinancialDisclosureOfficeService {
           select: {
             id: true,
             currentVersionId: true,
-            currentVersion: { select: { status: true } },
+            currentVersion: { select: {
+              id: true, tenantId: true, disclosureId: true, version: true, status: true, sendRequestedAt: true,
+              providerMessageId: true, providerAcceptedAt: true, sendFailureCode: true, publishedAt: true,
+            } },
           },
           take: 1,
         },
@@ -249,6 +252,11 @@ export class ClientFinancialDisclosureOfficeService {
     // `createFromDisposition` içindedir (defense-in-depth).
     // Aktör ZATEN resolveScope() içinde okundu; İKİNCİ sorgu açılmaz.
     const canCreateFinancialDisclosure = resolved.prepareEligible;
+
+    const evidence = await loadDisclosureDeliveryEvidence(this.prisma, sources.flatMap((source) => {
+      const current = source.clientFinancialDisclosures[0]?.currentVersion;
+      return current ? [current] : [];
+    }));
 
     const items = sources.map((source) => {
       if (source.postedAt === null) throw new OfficeDisclosureProjectionForbiddenError();
@@ -269,6 +277,8 @@ export class ClientFinancialDisclosureOfficeService {
               status: existing.currentVersion
                 ? this.status(existing.currentVersion.status)
                 : null,
+              ...(existing.currentVersion
+                ? this.deliveryUnverified(existing.currentVersion.status, evidence.get(existing.currentVersion.id)) : {}),
             }
           : null,
       };
@@ -766,7 +776,13 @@ export class ClientFinancialDisclosureOfficeService {
       isCurrentEffective: this.isCurrentEffective(version),
       actions: this.actions(status, request, version, resolved, actorUserId, evidence, reissuable),
       ...(sendClosed ? { sendClosed: true as const } : {}),
+      ...this.deliveryUnverified(version.status, evidence),
     };
+  }
+
+  /** F09 Y-37: detaydaki `RECONCILIATION_REQUIRED` ayrımının `SEND_FAILED` karşılığı; yetenek üretmez, yalnız rozet içindir. */
+  private deliveryUnverified(status: ClientFinancialDisclosureStatus, evidence: DisclosureDeliveryEvidence | undefined) {
+    return status === ClientFinancialDisclosureStatus.SEND_FAILED && evidence === 'UNKNOWN' ? { deliveryUnverified: true as const } : {};
   }
 
   /**

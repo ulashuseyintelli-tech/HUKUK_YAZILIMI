@@ -12,7 +12,7 @@ export function ApprovalBlockedNotice({ text }: { text: ApprovalBlockedText }) {
   );
 }
 
-export function ApproverAvailability({ request }: { request: OfficeApprovalSummary & { blockedReason?: string | null } }) {
+export function ApproverAvailability({ request }: { request: OfficeApprovalSummary }) {
   if (request.status !== "PENDING_APPROVAL") return null;
   const blocked = approvalBlockedText(request.blockedReason);
   if (blocked) return <ApprovalBlockedNotice text={blocked} />;

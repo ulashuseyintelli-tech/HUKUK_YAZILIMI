@@ -249,8 +249,11 @@ export class AddressDiscoveryController {
     @Param('addressId') addressId: string,
   ) {
     // Tenant boundary: ham addressId başka tenant'ın adresine erişemesin (cross-tenant okuma+yazma engeli).
-    await this.confidenceScoreService.assertAddressBelongsToTenant(req.user.tenantId, addressId);
-    const score = await this.confidenceScoreService.computeAddressScore(req.user.tenantId, addressId);
+    // F09 Y-19: bayrak açıkken adresin borçlusu aktöre görünen bir dosyada olmalı; değilse var olmayanla aynı 404.
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
+    const scope = caseFilter ? ([caseFilter] as const) : ([] as const);
+    await this.confidenceScoreService.assertAddressBelongsToTenant(req.user.tenantId, addressId, ...scope);
+    const score = await this.confidenceScoreService.computeAddressScore(req.user.tenantId, addressId, ...scope);
     return { score };
   }
 
@@ -263,12 +266,14 @@ export class AddressDiscoveryController {
     @Param('addressId') addressId: string,
   ) {
     // Tenant boundary: ham addressId başka tenant'ın adresine erişemesin.
-    await this.confidenceScoreService.assertAddressBelongsToTenant(req.user.tenantId, addressId);
+    // F09 Y-19 / Y-48: dosya kapsamı; tebligat oranı da yalnız görünen dosyalardan.
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
+    await this.confidenceScoreService.assertAddressBelongsToTenant(req.user.tenantId, addressId, ...(caseFilter ? ([caseFilter] as const) : ([] as const)));
     // Önce adresi al
     const address = await this.confidenceScoreService['prisma'].debtorAddress.findUnique({
       where: { id: addressId },
       include: {
-        serviceHistory: { select: { toStatus: true } },
+        serviceHistory: { ...(caseFilter ? { where: { caseDebtor: { case: caseFilter } } } : {}), select: { toStatus: true } },
       },
     });
 
@@ -320,9 +325,12 @@ export class AddressDiscoveryController {
     @Request() req: any,
     @Param('caseDebtorId') caseDebtorId: string,
   ) {
+    // F09 Y-48: çapraz dosya sayacı yalnız görünen dosyaları sayar.
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
     return this.addressDiscoveryService.getResearchStatus(
       req.user.tenantId,
       caseDebtorId,
+      ...(caseFilter ? ([caseFilter] as const) : ([] as const)),
     );
   }
 
@@ -350,9 +358,12 @@ export class AddressDiscoveryController {
     @Request() req: any,
     @Param('caseDebtorId') caseDebtorId: string,
   ) {
+    // F09 Y-48: "başka dosyalarda adres var" önerisi yalnız görünen dosyalardan üretilir.
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
     return this.addressDiscoveryService.suggestNextAction(
       req.user.tenantId,
       caseDebtorId,
+      ...(caseFilter ? ([caseFilter] as const) : ([] as const)),
     );
   }
 

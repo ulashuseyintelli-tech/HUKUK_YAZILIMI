@@ -8,7 +8,8 @@ import {
   clientFinancialDisclosureApi,
   type OfficeDisclosurePreparationSource,
 } from '@/lib/api/client-financial-disclosure';
-import { DisclosureStatusBadge } from './DisclosureStatusBadge';
+import { DisclosureSectionClosed, SECTION_CLOSED, readUnlessSectionClosed } from './DisclosureSectionClosed';
+import { DisclosureStatusBadge, isDisclosureDeliveryUnverified } from './DisclosureStatusBadge';
 
 const displayDate = (value: string) => new Date(value).toLocaleString('tr-TR');
 const displayAmount = (value: string, currency: string) => `${value} ${currency}`;
@@ -21,7 +22,8 @@ function ExistingDisclosureState({ source }: { source: OfficeDisclosurePreparati
     <div className="flex flex-wrap items-center gap-2">
       <span className="text-sm font-medium">Mevcut bildirim kökü</span>
       {source.existingDisclosure.status ? (
-        <DisclosureStatusBadge status={source.existingDisclosure.status} />
+        <DisclosureStatusBadge status={source.existingDisclosure.status}
+          deliveryUnverified={isDisclosureDeliveryUnverified(source.existingDisclosure)} />
       ) : (
         <span className="text-xs text-gray-500">Güncel sürüm yok</span>
       )}
@@ -79,11 +81,12 @@ export function DisclosurePreparationPanel({ clientId }: { clientId: string }) {
   // Ham API hata gövdesi kullanıcıya GÖSTERİLMEZ — generic mesaj kullanılır.
   const sources = useQuery({
     queryKey: ['client-financial-disclosures', 'office-preparation-sources', clientId],
-    queryFn: () => clientFinancialDisclosureApi.listPreparationSources(clientId),
+    queryFn: () => readUnlessSectionClosed(clientFinancialDisclosureApi.listPreparationSources(clientId)),
     retry: false,
   });
 
   if (sources.isLoading) return <Spinner data-testid="disclosure-preparation-loading" />;
+  if (sources.data === SECTION_CLOSED) return <DisclosureSectionClosed />;
   if (sources.isError || !sources.isSuccess || !sources.data) {
     return (
       <div

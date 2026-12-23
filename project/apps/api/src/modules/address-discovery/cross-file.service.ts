@@ -193,7 +193,9 @@ export class CrossFileService {
             },
           },
         },
+        // F09 Y-48: son kullanım / tebliğ bilgisi de yalnız görünen dosyalardan gelir.
         serviceHistory: {
+          ...(caseFilter ? { where: { caseDebtor: { case: caseFilter } } } : {}),
           orderBy: { actionDate: 'desc' },
           take: 1,
         },

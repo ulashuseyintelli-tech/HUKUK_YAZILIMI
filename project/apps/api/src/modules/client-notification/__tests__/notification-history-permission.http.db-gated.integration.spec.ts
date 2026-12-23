@@ -12,6 +12,7 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { NotificationHistoryPermissionController } from '../notification-history-permission.controller';
 import { NotificationHistoryPermissionService, NOTIFICATION_HISTORY_AUDIT_PERMISSION as KEY } from '../notification-history-permission.service';
 import { ClientNotificationModule } from '../client-notification.module';
+import { ClientNotificationHistoryAccessService } from '../client-notification-history-access.service';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Notification history permission acceptance requires disposable TEST_DATABASE_URL');
@@ -32,6 +33,7 @@ dbDescribe('Notification history permission management — ADMIN-only, exact key
       { provide: NotificationHistoryPermissionService, useValue: {
         grant: (...args: Parameters<NotificationHistoryPermissionService['grant']>) => service().grant(...args),
         revoke: (...args: Parameters<NotificationHistoryPermissionService['revoke']>) => service().revoke(...args),
+        list: (...args: Parameters<NotificationHistoryPermissionService['list']>) => service().list(...args),
       } },
     ] }).overrideGuard(JwtAuthGuard).useValue({ async canActivate(context: any) {
       const req = context.switchToHttp().getRequest(); const user = await a.user.findUnique({ where: { id: String(req.headers['x-test-user-id']) } });
@@ -165,5 +167,64 @@ dbDescribe('Notification history permission management — ADMIN-only, exact key
     expect(accepted.body).toMatchObject({ permissionKey: KEY, scope: 'GLOBAL', subjectUserId: subject });
     const revoked = await http(app.getHttpServer()).post(`${path}/revoke`).set('x-test-user-id', admin).send({}).expect(201);
     expect(revoked.body.revoked).toBe(1); expect((await snapshot()).audits).toHaveLength(2);
+  });
+
+  // ── F09 K18: izin ekranının listesi ────────────────────────────────────────────────────────────────────────
+  const LIST = '/client-notifications/history-audit-permissions';
+  const list = (actor: string) => http(app.getHttpServer()).get(LIST).set('x-test-user-id', actor);
+  const rowOf = async (userId: string) => (await list(admin).expect(200)).body.data.find((row: any) => row.userId === userId);
+
+  it('F09 K18: listeyi yalnız güncel yönetici okur; başka büronun kullanıcısı, e-posta ve gerekçe dönmez, iz yazılmaz', async () => {
+    await grant(service(), { reason: 'gizli-gerekce' });
+    const before = await snapshot();
+    await http(app.getHttpServer()).get(LIST).expect(401);
+    for (const actor of [member, viewer]) await list(actor).expect(403);
+    const { body } = await list(admin).expect(200);
+    expect(body.data.map((row: any) => row.userId).sort()).toEqual([admin, member, subject].sort());
+    for (const row of body.data) expect(Object.keys(row).sort()).toEqual(['access', 'effective', 'isActive', 'name', 'userId', 'validFrom', 'validUntil']);
+    expect(JSON.stringify(body)).not.toMatch(/@example|gizli-gerekce/);
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it('F09 K18: liste yönetici / izinli / planlı / süresi dolmuş / ret durumunu ve bitişi olduğu gibi gösterir', async () => {
+    expect(await rowOf(admin)).toMatchObject({ access: 'ADMIN', effective: true });
+    expect(await rowOf(subject)).toMatchObject({ access: 'NONE', effective: false, validFrom: null, validUntil: null });
+    await grant(service(), { validFrom: '2090-01-01T00:00:00Z', validUntil: '2091-01-01T00:00:00Z' });
+    expect(await rowOf(subject)).toMatchObject({ access: 'SCHEDULED', effective: false, validFrom: '2090-01-01T00:00:00.000Z', validUntil: '2091-01-01T00:00:00.000Z' });
+    const until = new Date(Date.now() + 86_400_000).toISOString();
+    await grant(service(), { validUntil: until });
+    expect(await rowOf(subject)).toMatchObject({ access: 'ALLOWED', effective: false, validUntil: until }); // büro profili yok: izin işlemez
+    await a.permissionGrant.create({ data: { tenantId, subjectUserId: subject, permissionKey: KEY, effect: 'DENY', scope: 'GLOBAL' } });
+    expect(await rowOf(subject)).toMatchObject({ access: 'DENIED', effective: false });
+    await a.permissionGrant.create({ data: { tenantId, subjectUserId: member, permissionKey: KEY, scope: 'GLOBAL', validFrom: new Date('2020-01-01'), validUntil: new Date('2020-02-01') } });
+    expect(await rowOf(member)).toMatchObject({ access: 'NONE' });
+  });
+
+  it('F09 K18: pasif hesabın süren izni listede kalır ki geri alınabilsin; geri alınınca listeden düşer', async () => {
+    await grant(); await a.user.update({ where: { id: subject }, data: { isActive: false } });
+    expect(await rowOf(subject)).toMatchObject({ access: 'ALLOWED', effective: false, isActive: false });
+    await revoke(); expect(await rowOf(subject)).toBeUndefined();
+  });
+
+  it('F09 K18: izinsiz kullanıcı bildirim geçmişini göremez; izin verilince görür, geri alınınca yine göremez; iki değişiklik de iz yazar', async () => {
+    const staff = await a.staffMember.create({ data: { tenantId, userId: subject, firstName: 'Per', lastName: 'K18', staffType: 'DIGER' } });
+    const client = await a.client.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Synthetic', displayName: 'Synthetic' } });
+    const file = await a.case.create({ data: { tenantId, fileNumber: randomUUID(), type: 'GENERAL_EXECUTION', clientId: client.id } });
+    await a.clientNotification.create({ data: { tenantId, clientId: client.id, caseId: file.id, type: 'GENEL_BILGILENDIRME', channel: 'EMAIL', subject: 'Synthetic', body: 'Synthetic', status: 'SENT', sentById: admin } });
+    const seen = async () => (await new ClientNotificationHistoryAccessService(a).read(tenantId, subject, { kind: 'client', id: client.id })).items.length;
+    const post = (path: string) => http(app.getHttpServer()).post(LIST + '/' + path).set('x-test-user-id', admin).send({}).expect(201);
+    try {
+      expect(await seen()).toBe(0);
+      await post(subject);
+      expect([await seen(), (await rowOf(subject)).effective]).toEqual([1, true]);
+      await post(subject + '/revoke');
+      expect([await seen(), (await rowOf(subject)).access]).toEqual([0, 'NONE']);
+      expect((await snapshot()).audits.map(row => [row.entityType, row.action, row.userId]).sort()).toEqual([
+        ['PERMISSION_GRANT', 'CREATE', admin], ['PERMISSION_GRANT', 'UPDATE', admin],
+      ]);
+    } finally {
+      await a.clientNotification.deleteMany({ where: { tenantId } }); await a.case.delete({ where: { id: file.id } });
+      await a.client.delete({ where: { id: client.id } }); await a.staffMember.delete({ where: { id: staff.id } });
+    }
   });
 });
