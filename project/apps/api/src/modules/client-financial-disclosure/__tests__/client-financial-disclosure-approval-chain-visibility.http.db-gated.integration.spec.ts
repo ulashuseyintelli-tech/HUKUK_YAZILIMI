@@ -675,4 +675,46 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
       }
     });
   });
+
+  // FINAL-R01 B03-a: ofis onayı TALEBİ de içerik onayı talebiyle (E2) aynı koşulu kullanır.
+  it('E3 ofis onayını isteyenin kişi kimliği kanıtsızsa ofis onayı talebi sayım VERMEZ (yinelemede de); kanıtlıyken onaycı gerçekten yoksa 0 döner; kural aynen uygulanır', async () => {
+    const lawyerId = `lw-${uReq}`;
+    const original = (await prisma.lawyer.findUniqueOrThrow({ where: { id: lawyerId }, select: { tckn: true } })).tckn;
+    expect(original).toBeTruthy();
+    const setLawyerActive = (userId: string, active: boolean) =>
+      sql(`UPDATE "Lawyer" SET "isActive" = ${active ? 'true' : 'false'} WHERE "userId" = '${userId}'`);
+    await withHttp(async (ctx) => {
+      try {
+        // Kiracıda üç yeterli onaycı var; talep edenin kişi anahtarı yokken "ondan bağımsız" sayılamaz → alan hiç dönmez.
+        await prisma.lawyer.update({ where: { id: lawyerId }, data: { tckn: null } });
+        const unknown = await advance(ctx, 'e3a', 'DRAFT');
+        const first = await post(ctx.http, unknown, 'request-office-approval', uReq).expect(201);
+        expect(first.body).toMatchObject({ status: 'OFFICE_APPROVAL_PENDING', replayed: false });
+        expect(first.body).not.toHaveProperty('independentApproverCount');
+        const replay = await post(ctx.http, unknown, 'request-office-approval', uReq).expect(201);
+        expect(replay.body).toMatchObject({ replayed: true, approvalRequestId: first.body.approvalRequestId });
+        expect(replay.body).not.toHaveProperty('independentApproverCount');
+
+        // Olumsuz: sayımın verilmemesi hiçbir kapıyı açmaz — talep eden ve yetkisiz avukat ofis onayını veremez.
+        const before = await persisted(unknown);
+        await post(ctx.http, unknown, 'complete-office-approval', uReq, {}).expect(403)
+          .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN'));
+        await post(ctx.http, unknown, 'complete-office-approval', uL, {}).expect(403)
+          .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_NOT_ELIGIBLE'));
+        expect(await persisted(unknown)).toEqual(before);
+
+        // Karşı örnek: talep eden kanıtlı ve yeterli onaycıların hiçbiri etkin değil → gerçek 0 (alan döner).
+        await prisma.lawyer.update({ where: { id: lawyerId }, data: { tckn: original } });
+        for (const approver of [uM, uP1, uP2]) await setLawyerActive(approver, false);
+        const none = await advance(ctx, 'e3b', 'DRAFT');
+        await post(ctx.http, none, 'request-office-approval', uReq).expect(201)
+          .expect((r) => expect(r.body).toMatchObject({ replayed: false, independentApproverCount: 0 }));
+        await post(ctx.http, none, 'request-office-approval', uReq).expect(201)
+          .expect((r) => expect(r.body).toMatchObject({ replayed: true, independentApproverCount: 0 }));
+      } finally {
+        await prisma.lawyer.update({ where: { id: lawyerId }, data: { tckn: original } });
+        for (const approver of [uM, uP1, uP2]) await setLawyerActive(approver, true);
+      }
+    });
+  });
 });

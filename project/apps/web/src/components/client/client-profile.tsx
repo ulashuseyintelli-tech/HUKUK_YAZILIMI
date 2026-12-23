@@ -68,6 +68,8 @@ interface ClientCaseRow {
   id: string;
   fileNumber?: string | null;
   caseStatus?: string | null;
+  /** FINAL-R01 B13-b-fx: dosyanın para birimi kodu (sunucu satırda döner); tutarlar bu kodla biçimlenir, çevrilmez. */
+  currency?: string | null;
   totalClaim?: number | null;
   totalCollected?: number | null;
   /** CL-R06: müvekkilin bu dosyadaki rolü (ortak alacaklı etiketi için). */
@@ -132,8 +134,19 @@ interface ClientProfileProps {
   clientId: string;
 }
 
-const fmtTRY = (n?: number | null) =>
-  new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(Number(n || 0));
+/**
+ * FINAL-R01 B13-b-fx — dosya satırı tutarı dosyanın KENDİ para birimi koduyla biçimlenir (çeviri / toplama yok).
+ * Kod gelmeyen satır bugünkü gibi TL biçimindedir. Tanınmayan kod TL simgesine DÜŞMEZ: tutar koduyla birlikte yazılır.
+ */
+const fmtCaseAmount = (n?: number | null, currency?: string | null) => {
+  const amount = Number(n || 0);
+  const code = currency || 'TRY';
+  try {
+    return new Intl.NumberFormat('tr-TR', { style: 'currency', currency: code }).format(amount);
+  } catch {
+    return `${new Intl.NumberFormat('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount)} ${code}`;
+  }
+};
 
 const fmtDate = (d?: string | null) => {
   if (!d) return '—';
@@ -559,11 +572,11 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
                     <div className="mt-3 grid grid-cols-2 gap-4 text-sm">
                       <div>
                         <p className="text-gray-500">Toplam Alacak</p>
-                        <p className="font-medium">{fmtTRY(c.totalClaim)}</p>
+                        <p className="font-medium">{fmtCaseAmount(c.totalClaim, c.currency)}</p>
                       </div>
                       <div>
                         <p className="text-gray-500">Tahsil Edilen</p>
-                        <p className="font-medium text-green-600">{fmtTRY(c.totalCollected)}</p>
+                        <p className="font-medium text-green-600">{fmtCaseAmount(c.totalCollected, c.currency)}</p>
                       </div>
                     </div>
                   </div>

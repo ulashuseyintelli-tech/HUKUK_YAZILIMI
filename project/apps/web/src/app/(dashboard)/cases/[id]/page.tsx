@@ -1892,7 +1892,18 @@ export default function CaseDetailPage() {
       // Group by currency
       const byCurrency: Record<string, { totalClaim: number; totalCollected: number; totalExpense: number; expenseCollected: number }> = {};
       
+      // FINAL-R01 B13-a1: `GET /cases?clientId=` üyelik kuralını okur (birincil müvekkil YA DA alacaklı rollü CaseClient);
+      // aşağıdaki DOSYA SAYILARI bu kümeden hesaplanır. TUTAR toplamı DEĞİŞMEZ: ortak alacaklı olunan dosyanın bütün
+      // tutarını kişiye atfetmek owner kararıdır (FINAL R01 D05-3 / K-03) — karar verilene kadar tutarlar bugünkü gibi
+      // yalnız birincil müvekkili bu müvekkil olan dosyalardan toplanır. Birincil müvekkil alanı hiç gelmeyen satır
+      // (eski yanıt biçimi) bugünkü gibi sayılır.
+      const isPrimaryClientCase = (c: any) => {
+        const primaryClientId = c.clientId !== undefined ? c.clientId : c.client?.id;
+        return primaryClientId === undefined || primaryClientId === clientId;
+      };
+
       cases.forEach((c: any) => {
+        if (!isPrimaryClientCase(c)) return;
         const currency = c.currency || 'TRY';
         if (!byCurrency[currency]) {
           byCurrency[currency] = { totalClaim: 0, totalCollected: 0, totalExpense: 0, expenseCollected: 0 };

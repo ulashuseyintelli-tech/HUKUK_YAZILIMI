@@ -21,6 +21,7 @@ import { ResponsibleCandidateSelect, type ResponsibleSelection } from "@/compone
 import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
 import { MultiSelectDropdown, QuickFilterChip, ActiveFilterPill, QuickFilterHelpBanner, MissingBadge } from "@/components/ui";
 import { caseMatchesExpenseFilter, countCaseExpenseBuckets, readCaseExpenseBuckets } from "@/lib/case-expense-buckets";
+import { caseListIncompleteCounts, loadAllCasePages, type CaseListIncompleteNotice } from "@/lib/case-list-pages";
 
 interface CaseItem {
   id: string;
@@ -30,6 +31,8 @@ interface CaseItem {
   status: string;
   caseStatus?: string;
   client?: { id: string; name: string; displayName?: string };
+  // FINAL-R01 B13-a1: satırın alacaklı üyelikleri (sunucu yalnız ALACAKLI / ORTAK_ALACAKLI satırlarını döner).
+  caseClients?: { clientId: string; role?: string }[];
   debtors: { debtor: { id: string; name: string; address?: string; identityNo?: string; phone?: string; email?: string } }[];
   lawyers?: { lawyer: { id: string; name: string; surname: string } }[];
   principalAmount?: number;
@@ -61,6 +64,19 @@ interface CaseItem {
     dueDate?: string;
     sentAt?: string;
   };
+}
+
+/**
+ * FINAL-R01 B13-a1 — müvekkil süzgeci sunucudaki üyelik kuralını okur (api: modules/client/client-case-membership.ts):
+ * dosya müvekkile aittir ⇔ birincil müvekkili odur YA DA `caseClients`'ta ALACAKLI / ORTAK_ALACAKLI rolüyle kayıtlıdır.
+ * Yalnız birincil müvekkile bakmak, sunucunun döndüğü ortak alacaklı satırını istemcide yeniden eliyordu.
+ */
+const CLIENT_CASE_MEMBERSHIP_ROLES: readonly string[] = ["ALACAKLI", "ORTAK_ALACAKLI"];
+function caseBelongsToAnyClient(c: Pick<CaseItem, "client" | "caseClients">, clientIds: readonly string[]): boolean {
+  if (c.client?.id && clientIds.includes(c.client.id)) return true;
+  return (c.caseClients ?? []).some(
+    (cc) => typeof cc.role === "string" && CLIENT_CASE_MEMBERSHIP_ROLES.includes(cc.role) && clientIds.includes(cc.clientId),
+  );
 }
 
 interface FilterState {
@@ -722,6 +738,11 @@ export default function CasesPage() {
   // WSMR-A4o: okuma HATASI "Takip bulunamadı" ile AYNI gorunemez — ana takip
   // listesi sayfasi bu bulgu icin en yuksek trafikli yuzey.
   const [casesLoadError, setCasesLoadError] = useState<string | null>(null);
+  // FINAL-R01 B09-A: yüklenen dosya sayısı sunucunun toplamından azsa (güvenlik üst sınırı / yükleme sırasında değişen
+  // liste) ekranda açıkça yazılır; liste sessizce kesilmez.
+  const [casesIncomplete, setCasesIncomplete] = useState<CaseListIncompleteNotice | null>(null);
+  // Bayat (yerini yeni yüklemeye bırakmış) çok sayfalı okumanın sonucu uygulanmaz.
+  const casesFetchTokenRef = useRef(0);
   const [selectedCases, setSelectedCases] = useState<string[]>([]);
   const [showBulkDocModal, setShowBulkDocModal] = useState(false);
   const [processingIds, setProcessingIds] = useState<string[]>([]);
@@ -1188,6 +1209,7 @@ export default function CasesPage() {
   };
 
   const fetchCases = async () => {
+    const token = ++casesFetchTokenRef.current;
     try {
       setLoading(true);
       setCasesLoadError(null);
@@ -1203,18 +1225,19 @@ export default function CasesPage() {
       // URL'den gelen clientId varsa API'ye gönder
       if (urlClientId) params.clientId = urlClientId;
 
-      const response = await api.getCases(params);
-      // Govde SOZLESMEYE karsi dogrulanir: HTTP 200 ile donen malformed/bos bir
-      // govde BASARI SAYILMAZ. Aksi halde `response.data` erisimi dogal bir
+      // FINAL-R01 B09-A: sunucu sayfalıdır (varsayılan 20 dosya); `meta` okunur ve BÜTÜN sayfalar sırayla çekilir.
+      // Önceden tek istek atılıyor, `meta` okunmuyordu → 20'den fazla dosyada liste ve sayaçlar sessizce eksikti.
+      // Govde SOZLESMEYE karsi dogrulanir (lib/case-list-pages): HTTP 200 ile donen malformed/bos ya da `meta`'siz
+      // bir govde BASARI SAYILMAZ. Aksi halde `response.data` erisimi dogal bir
       // `TypeError` firlatir — bu da asagidaki `toActionErrorMessage`'in AG
       // HATASI sezgisiyle (`.name === "TypeError"`) yanlislikla "sunucuya
       // ulasilamadi" olarak siniflandirilir (bkz. lib/action-error.ts
       // `isNetworkError`). Sunucu aslinda YANIT VERDI, yalniz govde bozuk —
-      // kullaniciya dogru mesaj gitmesi icin acikca `Error` firlatilir.
-      if (!response || typeof response !== "object" || !Array.isArray(response.data)) {
-        throw new Error("MALFORMED_CASES_RESPONSE");
-      }
-      setCases(response.data);
+      // kullaniciya dogru mesaj gitmesi icin acikca `Error` firlatilir (MALFORMED_CASES_RESPONSE).
+      const loaded = await loadAllCasePages<CaseItem>((page, limit) => api.getCases({ ...params, page, limit }));
+      if (token !== casesFetchTokenRef.current) return;
+      setCases(loaded.cases);
+      setCasesIncomplete(loaded.incomplete ? { loaded: loaded.cases.length, total: loaded.total, changed: loaded.changedDuringLoad === true } : null);
       // SAHIPSIZ-DOSYALAR-G1b: doğru sahipsiz toplamı (server-side; chip rozeti).
       // WSMR-A4-AB-11: artık fire-and-forget silent-swallow DEĞİL — bkz. fetchStats().
       fetchStats();
@@ -1224,9 +1247,10 @@ export default function CasesPage() {
       // bulunamadı" (gercekten bos) render'i ile AYNI ekrana dusuyordu — okuma
       // hatasi yokluk gibi gorunuyordu. Artik gorunur olur; mevcut `cases`
       // (bir onceki basarili yuklemeden kalan) SILINMEZ.
+      if (token !== casesFetchTokenRef.current) return;
       setCasesLoadError(toActionErrorMessage(error, "Takipler yüklenemedi."));
     } finally {
-      setLoading(false);
+      if (token === casesFetchTokenRef.current) setLoading(false);
     }
   };
 
@@ -1270,7 +1294,7 @@ export default function CasesPage() {
     }
     if (filters.city.length > 0 && !filters.city.includes(c.executionOffice?.city || '')) return false;
     if (filters.executionOfficeId.length > 0 && !filters.executionOfficeId.includes(c.executionOffice?.id || '')) return false;
-    if (filters.clientId.length > 0 && !filters.clientId.includes(c.client?.id || '')) return false;
+    if (filters.clientId.length > 0 && !caseBelongsToAnyClient(c, filters.clientId)) return false;
     if (filters.lawyerId.length > 0 && !c.lawyers?.some(l => filters.lawyerId.includes(l.lawyer.id))) return false;
     // M2-G5d-1b: "Dosya Sorumlusu" filtresi server-side'a taşındı (responsibleLawyerId/StaffId); client-side staffId filtresi kaldırıldı.
     
@@ -1766,6 +1790,29 @@ export default function CasesPage() {
           </button>
         </div>
       )}
+      {casesIncomplete && (() => {
+        /* FINAL-R01 B09-A: liste sessizce kesilmez — eksikse sayilariyla yazilir.
+           O-5: sayilar ekrandaki listenin SU ANKI uzunlugundan turetilir (kalici silme listeyi yerelde daraltir).
+           O-1: liste iki denemede de yukleme sirasinda degistiyse sayilar tutsa bile bir dosya atlanmis olabilir;
+           "N dosyadan N tanesi" yazilmaz, durum ayri metinle bildirilir. */
+        const shown = caseListIncompleteCounts(casesIncomplete, cases.length);
+        return (
+          <div role="alert" data-testid="cases-list-incomplete-notice" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            {casesIncomplete.changed ? (
+              <>
+                Liste eksik olabilir: yükleme sırasında dosya listesi değişti (yeniden denendi, yine değişti). {shown.loaded} dosya
+                yüklendi; sunucunun bildirdiği son toplam {shown.total}. Sayaçlar ve süzgeçler yalnız yüklenen dosyalar üzerinden
+                hesaplanır. Güncel liste için yenileyin.
+              </>
+            ) : (
+              <>
+                Liste eksik: toplam {shown.total} dosyadan {shown.loaded} tanesi yüklendi. Sayaçlar ve süzgeçler yalnız
+                yüklenen dosyalar üzerinden hesaplanır.
+              </>
+            )}
+          </div>
+        );
+      })()}
       {lookupFailures.length > 0 && (
         /* WSMR-A4k: filtre menusu BOS acildiysa bunun nedeni gorunur olmali. */
         <div role="alert" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">

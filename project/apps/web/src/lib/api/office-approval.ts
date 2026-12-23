@@ -35,8 +35,13 @@ export interface OfficeApprovalSummary {
   expiresAt: string | null;
   /** Talep edenin görünen adı (sunucu, talebin kiracısından çözer); bulunamazsa / eski sunucuda yok. */
   requesterName?: string | null;
-  /** Bekleyen taleplerde sunucunun güncel eylem ve kullanıcı değerlendirmesi. */
-  independentApproverCount?: number;
+  /**
+   * Bekleyen taleplerde sunucunun güncel eylem ve kullanıcı değerlendirmesi.
+   * `independentApproverCount`: 0 = uygun bağımsız onaycı gerçekten yok; null = sayılamadı (talep edenin kişi kimliği
+   * çözülemedi ya da masraf gönderim talebinin hedef masraf kaydı okunamadı). null hiçbir yerde 0 gibi ele alınmaz ve
+   * karar yetkisi üretmez (`canDecide` sunucudan gelir).
+   */
+  independentApproverCount?: number | null;
   canDecide?: boolean;
   viaDelegation?: true;
   canCancel?: boolean;

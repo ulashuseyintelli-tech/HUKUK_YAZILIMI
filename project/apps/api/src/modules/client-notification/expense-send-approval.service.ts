@@ -22,7 +22,7 @@ export interface ExpenseSendApprovalOutcome {
   approvalRequired: true;
   approvalRequestId: string;
   approvalStatus: string;
-  independentApproverCount?: number;
+  independentApproverCount?: number | null;
   reasonCode: 'OFFICE_APPROVAL_REQUIRED';
   retryable: false;
   message: string;

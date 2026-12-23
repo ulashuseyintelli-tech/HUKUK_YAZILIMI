@@ -90,7 +90,7 @@ export interface CekAutoGenerateFormationResult {
   readonly applied: false;
   readonly approvalRequired: true;
   readonly approvalRequestId: string;
-  readonly independentApproverCount?: number;
+  readonly independentApproverCount?: number | null;
   readonly data: {
     readonly replayed: boolean;
     readonly approvalStatus: string;

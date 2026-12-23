@@ -433,4 +433,191 @@ describeDb("F02 P3-D1 — GET /cases + GET /cases/:id görünüm kapsamı (gerç
       }
     });
   });
+
+  /**
+   * FINAL-R01 B13-a1 — dosya listesindeki müvekkil süzgeci (`GET /cases?clientId=`) CL-R06 üyelik kuralını okur:
+   * dosya müvekkile aittir ⇔ `Case.clientId` o müvekkil YA DA `CaseClient`'ta ALACAKLI / ORTAK_ALACAKLI.
+   * Kusur (ölçüldü): süzgeç yalnız `Case.clientId`'ye bakıyordu; ortak alacaklının dosyası listede ve dosya detayı
+   * müvekkil kartında görünmüyordu. Süzgeç YETKİ ÜRETMEZ: görünüm kapsamı ve büro sınırı aynen kesişir.
+   * Kendi bürosu (t3) kullanılır; üstteki blokların dosya kümeleri değişmez. Veri sentetiktir.
+   */
+  describe("FINAL-R01 B13-a1 — müvekkil süzgeci ortak alacaklıyı kapsar (üyelik kuralı)", () => {
+    const t3 = `test-casescope-c-${suffix}`;
+    const m = { viewer: "", linked: "", nobody: "" };
+    const cl: Record<string, string> = {};
+    const k: Record<string, string> = {};
+    const kIds = (...keys: string[]) => keys.map((key) => k[key]).sort();
+    type MembershipRow = { id: string; caseClients?: Array<{ clientId: string; role: string }> };
+
+    beforeAll(async () => {
+      delete process.env[CASE_VIEW_SCOPE_FLAG];
+      delete process.env[TASK_VIEW_SCOPE_FLAG];
+      await db.tenant.create({ data: { id: t3, name: t3, slug: t3 } });
+      const mkUser = async (label: string) =>
+        (await db.user.create({ data: { tenantId: t3, email: `b13-${label}-${suffix}@example.test`, name: label, surname: "B13", role: "USER" } })).id;
+      m.viewer = await mkUser("viewer");
+      m.linked = await mkUser("linked");
+      m.nobody = await mkUser("nobody");
+      const linkedLawyer = (await db.lawyer.create({ data: { tenantId: t3, userId: m.linked, name: "Av", surname: "B13" } })).id;
+      for (const key of ["A", "B"]) {
+        cl[key] = (await db.client.create({ data: { tenantId: t3, type: "INDIVIDUAL", name: `B13 ${key} ${suffix}` } })).id;
+      }
+      const mkCase = async (key: string, tenantId: string, data: Record<string, unknown> = {}) => {
+        k[key] = (await db.case.create({ data: { tenantId, fileNumber: `B13-${key}-${suffix}`, type: "GENERAL_EXECUTION", ...data } as never })).id;
+      };
+      const link = (caseKey: string, clientKey: string, role: string) =>
+        db.caseClient.create({ data: { caseId: k[caseKey], clientId: cl[clientKey], role } });
+
+      await mkCase("primary", t3, { clientId: cl.A }); // yalnız Case.clientId (CaseClient satırı yok)
+      await mkCase("coCreditor", t3, { clientId: cl.B }); // B birincil; A yalnız ORTAK_ALACAKLI
+      await link("coCreditor", "B", "ALACAKLI");
+      await link("coCreditor", "A", "ORTAK_ALACAKLI");
+      await mkCase("nullPrimary", t3); // Case.clientId BOŞ; A ortak alacaklı
+      await link("nullPrimary", "A", "ORTAK_ALACAKLI");
+      await mkCase("debtorRole", t3, { clientId: cl.B }); // A alacaklı rolü DIŞINDA bağlı
+      await link("debtorRole", "A", "BORCLU");
+      await mkCase("otherClient", t3, { clientId: cl.B }); // A ile ilgisiz
+      await mkCase("noClient", t3); // müvekkilsiz, bağsız
+      await mkCase("archived", t3, { clientId: cl.B, isArchived: true }); // arşivli; A ortak alacaklı
+      await link("archived", "A", "ORTAK_ALACAKLI");
+      await mkCase("foreign", t2); // BAŞKA büronun dosyası; A'ya çapraz ortak alacaklı satırı
+      await link("foreign", "A", "ORTAK_ALACAKLI");
+      await db.caseLawyer.create({ data: { caseId: k.coCreditor, lawyerId: linkedLawyer } });
+    });
+
+    beforeEach(() => {
+      delete process.env[CASE_VIEW_SCOPE_FLAG];
+      delete process.env[TASK_VIEW_SCOPE_FLAG];
+    });
+
+    afterAll(async () => {
+      await db.case.deleteMany({ where: { id: k.foreign } }).catch(() => undefined);
+      await db.case.deleteMany({ where: { tenantId: t3 } }).catch(() => undefined);
+      await db.lawyer.deleteMany({ where: { tenantId: t3 } }).catch(() => undefined);
+      await db.client.deleteMany({ where: { tenantId: t3 } }).catch(() => undefined);
+      await db.tenant.deleteMany({ where: { id: t3 } }).catch(() => undefined);
+    });
+
+    it("olumlu: yalnız ortak alacaklı olduğu dosya ve birincil müvekkili boş dosya `?clientId=` sonucunda; toplam aynı küme", async () => {
+      const r = await list(m.viewer, `?clientId=${cl.A}&limit=100`);
+      expect(r.ids).toEqual(kIds("primary", "coCreditor", "nullPrimary"));
+      expect(r.total).toBe(3);
+    });
+
+    it("olumsuz: alacaklı rolü dışındaki bağ, ilgisiz dosya, müvekkilsiz dosya ve başka büronun dosyası görünmez", async () => {
+      const r = await list(m.viewer, `?clientId=${cl.A}&limit=100`);
+      for (const key of ["debtorRole", "otherClient", "noClient", "archived", "foreign"]) expect(r.ids).not.toContain(k[key]);
+      // B: kendi birincil dosyaları; A'nın birincil dosyası ve B'nin bağlı olmadığı boş birincilli dosya YOK
+      expect(await list(m.viewer, `?clientId=${cl.B}&limit=100`)).toMatchObject({ ids: kIds("coCreditor", "debtorRole", "otherClient"), total: 3 });
+    });
+
+    it("karşı örnek: süzgeçsiz liste değişmez (boş birincilli dosyalar düşmez); arşiv ve sayfalama aynı kümeyi kullanır", async () => {
+      const all = await list(m.viewer, "?limit=100");
+      expect(all.ids).toEqual(kIds("primary", "coCreditor", "nullPrimary", "debtorRole", "otherClient", "noClient"));
+      expect(all.total).toBe(6);
+      expect(await list(m.viewer, `?clientId=${cl.A}&includeArchived=true&limit=100`)).toMatchObject({
+        ids: kIds("primary", "coCreditor", "nullPrimary", "archived"),
+        total: 4,
+      });
+      const p1 = await list(m.viewer, `?clientId=${cl.A}&limit=2&page=1`);
+      const p2 = await list(m.viewer, `?clientId=${cl.A}&limit=2&page=2`);
+      expect(p1.meta).toEqual({ total: 3, page: 1, limit: 2, totalPages: 2 });
+      expect(p2.meta).toEqual({ total: 3, page: 2, limit: 2, totalPages: 2 });
+      expect([...p1.ids, ...p2.ids].sort()).toEqual(kIds("primary", "coCreditor", "nullPrimary"));
+    });
+
+    it("yetki değişmez: bayrak AÇIKKEN süzgeç görünüm kapsamıyla kesişir, kapsamı genişletmez", async () => {
+      process.env[CASE_VIEW_SCOPE_FLAG] = "true";
+      expect(await list(m.linked, `?clientId=${cl.A}&limit=100`)).toMatchObject({ ids: kIds("coCreditor"), total: 1 });
+      expect(await list(m.nobody, `?clientId=${cl.A}&limit=100`)).toMatchObject({ ids: [], total: 0 });
+      expect((await detail(m.nobody, "c1")).status).toBe(404);
+    });
+
+    it("satır üyelik bilgisini taşır: yalnız alacaklı rollü CaseClient satırları (istemci süzgeci aynı kuralı okur)", async () => {
+      const res = await http().get("/cases?limit=100").set("x-test-user-id", m.viewer).expect(200);
+      const rows = res.body.data as MembershipRow[];
+      const membership = (key: string) =>
+        (rows.find((row) => row.id === k[key])?.caseClients ?? []).map((cc) => `${cc.clientId}:${cc.role}`).sort();
+      expect(membership("coCreditor")).toEqual([`${cl.A}:ORTAK_ALACAKLI`, `${cl.B}:ALACAKLI`].sort());
+      expect(membership("nullPrimary")).toEqual([`${cl.A}:ORTAK_ALACAKLI`]);
+      expect(membership("debtorRole")).toEqual([]);
+      expect(membership("primary")).toEqual([]);
+      for (const row of rows) for (const cc of row.caseClients ?? []) expect(Object.keys(cc).sort()).toEqual(["clientId", "role"]);
+    });
+  });
+
+  /**
+   * FINAL-R01 B09-A — dosya listesi sunucu sayfalaması (web ekranı bütün sayfaları bu sözleşmeyle çeker).
+   * Sunucu davranışı DEĞİŞMEDİ; bu blok web'in dayandığı sözleşmeyi gerçek PostgreSQL'de sabitler: varsayılan sayfa 20,
+   * `meta` her yanıtta, sayfalar kesişmez ve birleşimi bütün kümedir. Kendi bürosu (t4) kullanılır. Veri sentetiktir.
+   */
+  describe("FINAL-R01 B09-A — 25 dosyalı büroda sayfalama sözleşmesi", () => {
+    const t4 = `test-casescope-d-${suffix}`;
+    let viewer = "";
+    const all: string[] = [];
+    const page = async (query: string) => {
+      const res = await http().get(`/cases${query}`).set("x-test-user-id", viewer).expect(200);
+      const body = res.body as ListBody;
+      return { ids: body.data.map((row) => row.id), meta: body.meta };
+    };
+
+    beforeAll(async () => {
+      delete process.env[CASE_VIEW_SCOPE_FLAG];
+      delete process.env[TASK_VIEW_SCOPE_FLAG];
+      await db.tenant.create({ data: { id: t4, name: t4, slug: t4 } });
+      viewer = (await db.user.create({ data: { tenantId: t4, email: `b09-viewer-${suffix}@example.test`, name: "viewer", surname: "B09", role: "USER" } })).id;
+      const base = Date.now();
+      // updatedAt açıkça verilir → sıralama (updatedAt desc) kararlı; sayfa sınırı tekrarlanabilir ölçülür.
+      for (let index = 0; index < 25; index += 1) {
+        const row = await db.case.create({
+          data: { tenantId: t4, fileNumber: `B09-${index}-${suffix}`, type: "GENERAL_EXECUTION", updatedAt: new Date(base - index * 60_000) } as never,
+        });
+        all.push(row.id);
+      }
+      await db.case.create({ data: { tenantId: t4, fileNumber: `B09-arsiv-${suffix}`, type: "GENERAL_EXECUTION", isArchived: true } as never });
+    });
+
+    beforeEach(() => {
+      delete process.env[CASE_VIEW_SCOPE_FLAG];
+      delete process.env[TASK_VIEW_SCOPE_FLAG];
+    });
+
+    afterAll(async () => {
+      await db.case.deleteMany({ where: { tenantId: t4 } }).catch(() => undefined);
+      await db.tenant.deleteMany({ where: { id: t4 } }).catch(() => undefined);
+    });
+
+    it("olumlu: sayfa / sınır verilmezse ilk 20 dosya döner; meta toplam 25 ve 2 sayfa (web'in okuduğu kusurun kaynağı)", async () => {
+      const first = await page("");
+      expect(first.ids).toEqual(all.slice(0, 20));
+      expect(first.meta).toEqual({ total: 25, page: 1, limit: 20, totalPages: 2 });
+    });
+
+    it("olumlu: sayfa 1 = 20, sayfa 2 = 5; kesişim yok, birleşim 25 dosyanın tamamı; meta iki sayfada da toplam 25", async () => {
+      const p1 = await page("?page=1&limit=20");
+      const p2 = await page("?page=2&limit=20");
+      expect(p1.ids).toHaveLength(20);
+      expect(p2.ids).toHaveLength(5);
+      expect(p1.meta).toEqual({ total: 25, page: 1, limit: 20, totalPages: 2 });
+      expect(p2.meta).toEqual({ total: 25, page: 2, limit: 20, totalPages: 2 });
+      expect(p1.ids.filter((id) => p2.ids.includes(id))).toEqual([]);
+      expect([...p1.ids, ...p2.ids]).toEqual(all);
+    });
+
+    it("karşı örnek: web'in kullandığı sayfa boyutu (100) tek sayfada 25 dosyanın tamamını verir; son sayfadan sonrası boş ama toplam korunur", async () => {
+      const whole = await page("?page=1&limit=100");
+      expect(whole.ids).toEqual(all);
+      expect(whole.meta).toEqual({ total: 25, page: 1, limit: 100, totalPages: 1 });
+      const beyond = await page("?page=3&limit=20");
+      expect(beyond.ids).toEqual([]);
+      expect(beyond.meta).toEqual({ total: 25, page: 3, limit: 20, totalPages: 2 });
+    });
+
+    it("olumsuz: arşivli dosya ve başka büronun dosyaları toplamı ve sayfaları şişirmez", async () => {
+      const whole = await page("?page=1&limit=100");
+      expect(whole.ids).not.toContain(c.c1);
+      expect(whole.meta.total).toBe(25);
+      expect((await page("?page=1&limit=100&includeArchived=true")).meta.total).toBe(26);
+    });
+  });
 });

@@ -8,7 +8,11 @@ import { isPayoutApprover } from './client-payout-approval.policy';
 import { isDomainOwnedApprovalActionCode } from './office-approval-domain-ownership';
 import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
 
-export type Availability = { independentApproverCount: number; canDecide: boolean; canCancel: boolean; viaDelegation?: true };
+/**
+ * `independentApproverCount: null` = sayılamadı (talep edenin / dışlananın kişi anahtarı yok, ya da masraf gönderim
+ * talebinde hedef masraf kaydı okunamadığı için dışlanacak üretici bilinmiyor); 0 = gerçekten yok.
+ */
+export type Availability = { independentApproverCount: number | null; canDecide: boolean; canCancel: boolean; viaDelegation?: true };
 type Pending = { savedIntent: unknown; payloadHash: string; expiresAt?: Date | null } & Pick<OfficeApprovalRequest, 'id' | 'tenantId' | 'requesterUserId' | 'actionCode' | 'targetRef' | 'targetType'>;
 type Candidate = {
   tenantId: string | null; isActive: boolean; staffMember: unknown;
@@ -50,9 +54,11 @@ export async function readApprovalAvailability(
     const eligible = new Set<number>();
     let canDecide = false;
     let viaDelegation = false;
+    let countable = true;
     const delegates = new Set(byRequest.get(req.id)?.map(row => row.delegateUserId));
     if (!expense || (req.targetType === 'ExpenseRequest' && creatorId)) {
       const excluded = expense && creatorId !== 'system' ? creatorId : undefined;
+      countable = people.resolvable(req.requesterUserId, excluded);
       for (const user of people.independent(req.requesterUserId, excluded)) {
         if (isOfficeWriteDeniedForRole(user.role)) continue;
         const authorized = req.actionCode === ActionCode.CLIENT_PAYOUT_POST ? isPayoutApprover(user, tenantId)
@@ -63,9 +69,13 @@ export async function readApprovalAvailability(
         eligible.add(user.person);
         if (generic && user.id === actorId) canDecide = true;
       }
+    } else {
+      // Masraf gönderimi ama hedef masraf kaydı okunamadı (kayıt yok / silinmiş / başka büronun / hedef türü masraf
+      // değil): dışlanacak üretici bilinmez, kişiler hiç sayılmadı → 0 değil "sayılamadı". Yetki üretmez (canDecide false).
+      countable = false;
     }
     output.set(req.id, {
-      independentApproverCount: eligible.size,
+      independentApproverCount: countable ? eligible.size : null,
       canDecide,
       ...(viaDelegation ? { viaDelegation: true as const } : {}),
       canCancel: generic && actorId === req.requesterUserId,

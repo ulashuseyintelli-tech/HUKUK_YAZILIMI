@@ -248,3 +248,69 @@ describe('ClientProfile — CL-R06 ortak alacaklı gösterimi', () => {
     expect(screen.queryByText('Bağlı dosya bulunamadı')).toBeNull();
   });
 });
+
+/**
+ * FINAL-R01 B13-b-fx — dosya satırındaki tutar dosyanın KENDİ para birimiyle biçimlenir.
+ * Kusur (ölçüldü): tutarlar para birimine bakılmadan TL biçimiyle basılıyordu; dövizli dosyanın tutarı "₺" ile görünüyordu.
+ * Çeviri YOK, toplam mantığı değişmez; yalnız biçim. Veriler sentetiktir.
+ */
+describe('ClientProfile — dosya satırı tutarı dosyanın para birimiyle (FINAL-R01 B13-b-fx)', () => {
+  const norm = (text: string | null | undefined) => (text ?? '').replace(/\u00a0/g, ' ');
+  const card = (fileNumber: string) => norm((screen.getByText(fileNumber).closest('.border') as HTMLElement).textContent);
+  const fmt = (currency: string, amount: number) => norm(new Intl.NumberFormat('tr-TR', { style: 'currency', currency }).format(amount));
+
+  it('olumlu: dövizli dosya satırı kendi para birimiyle; TL simgesi basılmaz', async () => {
+    mocked.getClient.mockResolvedValue(CLIENT);
+    mocked.getClientCases.mockResolvedValue({
+      cases: [
+        { id: 'case-usd', fileNumber: '2026/10', caseStatus: 'DERDEST', currency: 'USD', totalClaim: 1234.5, totalCollected: 200 },
+        { id: 'case-eur', fileNumber: '2026/11', caseStatus: 'DERDEST', currency: 'EUR', totalClaim: 800, totalCollected: 0 },
+      ],
+      total: 2,
+    });
+    render(<ClientProfile clientId="c1" />);
+    await clickCasesTab();
+    await screen.findByText('2026/10');
+
+    expect(card('2026/10')).toContain(`Toplam Alacak${fmt('USD', 1234.5)}`);
+    expect(card('2026/10')).toContain(`Tahsil Edilen${fmt('USD', 200)}`);
+    expect(card('2026/10')).not.toContain('₺');
+    expect(card('2026/11')).toContain(`Toplam Alacak${fmt('EUR', 800)}`);
+    expect(card('2026/11')).not.toContain('₺');
+    // Biçim gerçekten ayrışıyor (ikame aynı metni üretmiyor)
+    expect(fmt('USD', 1234.5)).not.toBe(fmt('TRY', 1234.5));
+  });
+
+  it('karşı örnek: TL dosya ve para birimi alanı gelmeyen satır bugünkü gibi TL biçimiyle', async () => {
+    mocked.getClient.mockResolvedValue(CLIENT);
+    mocked.getClientCases.mockResolvedValue({
+      cases: [
+        { id: 'case-try', fileNumber: '2026/20', caseStatus: 'DERDEST', currency: 'TRY', totalClaim: 1234.5, totalCollected: 200 },
+        { id: 'case-eski', fileNumber: '2026/21', caseStatus: 'DERDEST', totalClaim: 50, totalCollected: 0 },
+      ],
+      total: 2,
+    });
+    render(<ClientProfile clientId="c1" />);
+    await clickCasesTab();
+    await screen.findByText('2026/20');
+
+    expect(card('2026/20')).toContain('Toplam Alacak₺1.234,50');
+    expect(card('2026/20')).toContain('Tahsil Edilen₺200,00');
+    expect(card('2026/21')).toContain('Toplam Alacak₺50,00');
+  });
+
+  it('olumsuz: tanınmayan para birimi kodu TL simgesiyle BASILMAZ; tutar koduyla birlikte yazılır', async () => {
+    mocked.getClient.mockResolvedValue(CLIENT);
+    mocked.getClientCases.mockResolvedValue({
+      cases: [{ id: 'case-bozuk', fileNumber: '2026/30', caseStatus: 'DERDEST', currency: 'bilinmeyen-kod', totalClaim: 75, totalCollected: 0 }],
+      total: 1,
+    });
+    render(<ClientProfile clientId="c1" />);
+    await clickCasesTab();
+    await screen.findByText('2026/30');
+
+    expect(card('2026/30')).not.toContain('₺');
+    expect(card('2026/30')).toContain('75,00 bilinmeyen-kod');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});

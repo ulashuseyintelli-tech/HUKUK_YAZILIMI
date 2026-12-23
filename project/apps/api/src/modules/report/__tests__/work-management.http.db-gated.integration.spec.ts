@@ -340,8 +340,17 @@ describeDb('F05 yönetim özeti — gerçek JWT, Nest ve PostgreSQL', () => {
         tenantId, requesterUserId, actionCode, targetType: 'LegalCase', targetRef: w.c.c1,
         savedIntent: { status: 'ISLEMDE' }, payloadHash: 'synthetic',
       } });
+    // FINAL-R01 B03-a: "onaycı yok" yalnız TAM 0'dır. Bu testin talep edenleri önceden kişi anahtarı olmayan hesaplardı
+    // (kartsız / kartında kimlik numarası yok) ve sayılamayan talep 0 sayılarak listeye giriyordu. Gerçek sıfırı ölçmek
+    // için talep edenlere sentetik kişi kanıtı verilir; kimliksiz talep eden (admin) aşağıda AYRI doğrulanır.
+    const creatorCard = await db.lawyer.create({
+      data: { tenantId, userId: w.u.creator, name: 'Av', surname: 'P3', isActive: true, tckn: '10000000146' },
+    });
+    await db.lawyer.update({ where: { id: w.lawyer.link }, data: { tckn: '20000000046' } });
     const mine = await create(w.u.creator);
     const hidden = await create(w.u.link);
+    // Kartsız hesabın talebi: bağımsız onaycı SAYILAMAZ; "onaycısı olmayan" listesine girmez (kendi görünümünde de, kutuda da).
+    const uncounted = await create(w.u.admin);
     const payout = await create(w.u.link, 'CLIENT_PAYOUT_POST');
     const closed = await create(w.u.creator);
     await db.officeApprovalRequest.update({ where: { id: closed.id }, data: { status: 'REJECTED' } });
@@ -363,12 +372,43 @@ describeDb('F05 yönetim özeti — gerçek JWT, Nest ve PostgreSQL', () => {
         expect(requests.count).toBe(3);
         expect(requests.scope).toBe('OWN_AND_INBOX');
         expect(requests.requests.map((r: { id: string }) => r.id).sort()).toEqual([mine.id, hidden.id, payout.id].sort());
+        expect(JSON.stringify(requests)).not.toContain(uncounted.id);
       } finally {
         await db.permissionGrant.delete({ where: { id: grant.id } });
       }
     } finally {
       await db.lawyer.update({ where: { id: w.lawyer.resp }, data: { lawyerRank: 'LAWYER' } });
       await db.officeApprovalRequest.deleteMany({ where: { tenantId } });
+      await db.lawyer.update({ where: { id: w.lawyer.link }, data: { tckn: null } });
+      await db.lawyer.delete({ where: { id: creatorCard.id } });
+    }
+  });
+
+  // FINAL-R01 inceleme bulgusu O-8: hedef masraf kaydı okunamayan gönderim talebi SAYILAMAZ (null); "onaycısı olmayan"
+  // listesi yalnız TAM 0'ı gösterir. Karşı örnek: aynı talep edenin gerçek sıfır onaycılı talebi listede kalır.
+  it('masraf hedefi bulunamayan talep "onaycısı olmayan" listesine girmez; gerçek sıfır girer', async () => {
+    const tenantId = w.tA;
+    const creatorCard = await db.lawyer.create({
+      data: { tenantId, userId: w.u.creator, name: 'Av', surname: 'P3', isActive: true, tckn: '10000000146' },
+    });
+    try {
+      const zero = await db.officeApprovalRequest.create({ data: {
+        tenantId, requesterUserId: w.u.creator, actionCode: 'CHANGE_STATUS', targetType: 'LegalCase', targetRef: w.c.c1,
+        savedIntent: { status: 'ISLEMDE' }, payloadHash: 'synthetic',
+      } });
+      const targetless = await db.officeApprovalRequest.create({ data: {
+        tenantId, requesterUserId: w.u.creator, actionCode: 'EXPENSE_REQUEST_SEND', targetType: 'ExpenseRequest',
+        targetRef: 'yok-o8-sentetik', savedIntent: { version: 1 }, payloadHash: 'synthetic',
+      } });
+      const result = await get(w.u.creator);
+      expect(result.status).toBe(200);
+      expect(result.body.data.withoutApprover).toEqual({
+        count: 1, scope: 'OWN', requests: [{ id: zero.id, actionCode: zero.actionCode, createdAt: zero.createdAt.toISOString() }],
+      });
+      expect(JSON.stringify(result.body.data.withoutApprover)).not.toContain(targetless.id);
+    } finally {
+      await db.officeApprovalRequest.deleteMany({ where: { tenantId } });
+      await db.lawyer.delete({ where: { id: creatorCard.id } });
     }
   });
 

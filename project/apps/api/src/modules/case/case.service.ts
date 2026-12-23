@@ -22,6 +22,7 @@ import {
 import { OfficeApprovalService } from "../office-approval/office-approval.service";
 import { maskIban } from "@/common/pii-mask.util";
 import { resolveClientAddress } from "../client/client-address-resolver";
+import { CLIENT_CASE_MEMBERSHIP_ROLES, clientCaseMembershipWhere } from "../client/client-case-membership";
 import { CreateCaseDto, CreateDueDto, UpdateCaseDto, UpdateDueDto, CaseSubCategory, Currency, DueDto, DueType, InterestType, CaseInstrumentInputDto, CaseInstrumentSource, CaseStaffInputDto } from "./dto/case.dto";
 import { Prisma, LegalCaseStatus, InterestType as PrismaInterestType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode, type OfficeApprovalRequest } from "@prisma/client";
 import { mapDueTypeToClaimItemType, buildClaimItemData } from "./due-to-claim-item.mapper";
@@ -1605,7 +1606,10 @@ export class CaseService {
     // Varsayılan davranış: arşivli dosyalar gizlenir; includeArchived=true iken hepsi gösterilir.
     if (!includeArchived) where.isArchived = false;
     if (status) where.status = status;
-    if (clientId) where.clientId = clientId;
+    // FINAL-R01 B13-a1: müvekkil süzgeci CL-R06 üyelik kuralını okur (Case.clientId YA DA alacaklı rollü CaseClient);
+    // yalnız Case.clientId'ye bakmak ortak alacaklının dosyasını listeden düşürüyordu. AND katmanında durur
+    // (Prisma NOT yok; boş birincil müvekkilli dosya düşmez). Süzgeç yetki üretmez: görünüm kapsamı aşağıda aynen kesişir.
+    if (clientId) where.AND = [clientCaseMembershipWhere(clientId)];
     // M2-G5c: Sahipsiz/noOwner = gerçek-kişi owner YOKLUĞU (responsibleLawyer/Staff İKİSİ de null).
     // Legacy sorumluPersonelId dolu olsa BİLE real-person owner yoksa SAHİPSİZ (eski sorumluPersonelId=null tanımı kaldırıldı).
     if (noOwner) {
@@ -1633,13 +1637,16 @@ export class CaseService {
     }
     // F02 P3-D1: kapsam AND katmanında → bütün süzgeçlerle KESİŞİR; data, total ve sayfalama aynı `where`'i kullanır.
     // (`where.lawyers` gibi süzgeç anahtarları ezilmez.)
-    if (viewScope) where.AND = [viewScope];
+    if (viewScope) where.AND = [...(where.AND ?? []), viewScope];
 
     const [cases, total] = await Promise.all([
       this.prisma.case.findMany({
         where,
         include: {
           client: { select: { id: true, name: true } },
+          // FINAL-R01 B13-a1: satırın üyelik bilgisi (yalnız alacaklı rolleri, yalnız kimlik + rol) — web istemci süzgeci
+          // sunucu süzgeciyle AYNI kuralı okur ve ortak alacaklı satırını yeniden elemez.
+          caseClients: { where: { role: { in: [...CLIENT_CASE_MEMBERSHIP_ROLES] } }, select: { clientId: true, role: true } },
           debtors: {
             include: { 
               debtor: { 

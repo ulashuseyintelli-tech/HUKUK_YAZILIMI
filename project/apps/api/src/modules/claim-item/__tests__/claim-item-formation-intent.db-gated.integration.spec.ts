@@ -218,7 +218,8 @@ describeWithDisposableDb(
 
       expect(first.replayed).toBe(false);
       expect(first.approval).toMatchObject({
-        independentApproverCount: 0,
+        // FINAL-R01 B03-a: talep edenin kişi anahtarı (kartta tek ve geçerli kimlik numarası) yok → sayı 0 değil null (sayılamadı).
+        independentApproverCount: null,
         actionCode: 'CLAIM_ITEM_HIGH_IMPACT_CHANGE',
         targetType: 'CLAIM_ITEM_FORMATION_INTENT',
         targetRef: first.intent.id,
@@ -246,7 +247,7 @@ describeWithDisposableDb(
       expect(replay.replayed).toBe(true);
       expect(replay.intent.id).toBe(first.intent.id);
       expect(replay.approval.id).toBe(first.approval.id);
-      expect(replay.approval).toHaveProperty('independentApproverCount', 0);
+      expect(replay.approval).toHaveProperty('independentApproverCount', null);
       expect(afterReplay).toEqual(beforeReplay);
 
       await expect(
@@ -266,7 +267,7 @@ describeWithDisposableDb(
       try {
         const replay = await admission.admit(context(), command(key));
         expect(replay.replayed).toBe(true);
-        expect(replay.approval).toMatchObject({ id: first.approval.id, independentApproverCount: 0 });
+        expect(replay.approval).toMatchObject({ id: first.approval.id, independentApproverCount: null });
       } finally {
         race.mockRestore();
       }

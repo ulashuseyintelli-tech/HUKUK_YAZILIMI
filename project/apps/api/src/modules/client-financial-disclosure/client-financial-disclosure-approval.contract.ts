@@ -181,7 +181,7 @@ export interface DisclosureApprovalTransitionResult {
   readonly approvalRequestId?: string;
   /**
    * Ofis onayı talebi ve içerik onayı talebi sonucunda dolu (talep edenden bağımsız onaycı sayısı; yalnız bilgi).
-   * İçerik onayı talebinde, ofis onayını isteyenin kişi anahtarı yoksa sayım yapılamaz ve alan DÖNMEZ.
+   * İki talepte de ofis onayını isteyenin kişi anahtarı yoksa sayım yapılamaz ve alan DÖNMEZ (0 uydurulmaz).
    */
   readonly independentApproverCount?: number;
 }

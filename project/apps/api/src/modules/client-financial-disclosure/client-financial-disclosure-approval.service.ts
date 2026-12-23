@@ -168,7 +168,13 @@ export class ClientFinancialDisclosureApprovalService {
         this.assertNotTerminal(version);
         await this.assertActorInTenant(tx, input.requesterUserId, input.tenantId);
 
-        const countIndependent = () => this.countIndependentApprovers(tx, input.tenantId, input.requesterUserId);
+        // FINAL-R01 B03-a: içerik onayı talebindeki (requestContentApproval) koşulla AYNI. Talep edenin kişi anahtarı
+        // yoksa "ondan bağımsız" kişi sayılamaz; 0 dönmek yanlış "uygun bağımsız onaycı yok" sonucu üretirdi →
+        // sayım VERİLMEZ (alan yanıtta yer almaz). Yalnız bilgidir; hiçbir kapıyı açmaz ya da kapatmaz.
+        const countIndependent = async () =>
+          (await resolveApprovalIdentityCandidates(tx, input.requesterUserId, input.tenantId)).size === 1
+            ? { independentApproverCount: await this.countIndependentApprovers(tx, input.tenantId, input.requesterUserId) }
+            : {};
 
         // Idempotent replay: aynı requester + aynı hash için zaten aktif bir talep varsa
         // ikinci talep AÇILMAZ, canonical mevcut sonuç döner.
@@ -200,7 +206,7 @@ export class ClientFinancialDisclosureApprovalService {
               status: version.status,
               replayed: true,
               approvalRequestId: existing.id,
-              independentApproverCount: await countIndependent(),
+              ...(await countIndependent()),
             };
           }
           throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_STATUS_INVALID');
@@ -256,7 +262,7 @@ export class ClientFinancialDisclosureApprovalService {
           status: ClientFinancialDisclosureStatus.OFFICE_APPROVAL_PENDING,
           replayed: false,
           approvalRequestId: request.id,
-          independentApproverCount: await countIndependent(),
+          ...(await countIndependent()),
         };
       });
     } catch (error) {

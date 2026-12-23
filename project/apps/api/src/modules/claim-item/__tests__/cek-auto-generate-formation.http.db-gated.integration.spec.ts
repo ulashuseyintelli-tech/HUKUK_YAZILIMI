@@ -266,7 +266,9 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
       expect(again.status).toBe(201);
       expect(again.body.data.approvalRequestId).toBe(first.body.data.approvalRequestId);
       expect(again.body.data.data.replayed).toBe(true);
-      expect(first.body.data).toHaveProperty('independentApproverCount', 0);
+      // FINAL-R01 B03-a: ilk istekte talep edenin kartında kimlik numarası yok → sayı 0 değil null (sayılamadı);
+      // kimlik eklendikten sonraki tekrar gerçek sayıyı (1) verir.
+      expect(first.body.data).toHaveProperty('independentApproverCount', null);
       expect(again.body.data).toHaveProperty('independentApproverCount', 1);
       expect(await prisma.claimItemFormationIntent.count({ where: { tenantId: f.tenantId } })).toBe(2);
 
@@ -293,8 +295,8 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
       ]);
       expect([a.status, b.status]).toEqual([201, 201]);
       expect(a.body.data.approvalRequestId).toBe(b.body.data.approvalRequestId);
-      expect(a.body.data).toHaveProperty('independentApproverCount', 0);
-      expect(b.body.data).toHaveProperty('independentApproverCount', 0);
+      expect(a.body.data).toHaveProperty('independentApproverCount', null);
+      expect(b.body.data).toHaveProperty('independentApproverCount', null);
       expect(await prisma.claimItemFormationIntent.count({ where: { tenantId: f.tenantId } })).toBe(2);
 
       const id = a.body.data.approvalRequestId;
