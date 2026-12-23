@@ -50,6 +50,19 @@ const DEBTOR_MISSING_LABELS: Record<string, string> = {
 const debtorMissingTooltip = (codes?: string[]) =>
   (codes || []).map((c) => DEBTOR_MISSING_LABELS[c] || c).join(", ");
 
+/**
+ * Borçluyu görmek ile değiştirmek ayrı kapsamdadır; değiştirmek, görülebilen bir dosyaya bağlı olmayı ister. Ekranda açık
+ * borçluya yazma 404 alırsa sunucunun "bulunamadı" iletisi yerine bu neden gösterilir. Diğer hatalar olduğu gibi geçer.
+ */
+async function debtorWrite<T>(request: Promise<T>): Promise<T> {
+  try {
+    return await request;
+  } catch (error) {
+    if ((error as { status?: number } | null)?.status !== 404) throw error;
+    throw new Error("Bu borçluyu düzenlemek için görebildiğiniz bir dosyaya bağlı olması gerekir.");
+  }
+}
+
 export default function DebtorsPage() {
   const searchParams = useSearchParams();
   const editDebtorId = searchParams.get("edit");
@@ -204,7 +217,7 @@ export default function DebtorsPage() {
 
     setDeleting(debtor.id);
     try {
-      await api.delete(`/debtors/${debtor.id}`);
+      await debtorWrite(api.delete(`/debtors/${debtor.id}`));
       refetchDebtors(); // server-side: mevcut sayfayı yeniden çek (toplam/sayfa doğru kalsın)
     } catch (e: any) {
       alert(e.message || "Borçlu silinemedi");
@@ -853,9 +866,9 @@ function AddressManager({
         isMernis: form.isMernis,
       };
       if (editingId) {
-        await api.put(`/debtors/${debtorId}/addresses/${editingId}`, payload);
+        await debtorWrite(api.put(`/debtors/${debtorId}/addresses/${editingId}`, payload));
       } else {
-        await api.post(`/debtors/${debtorId}/addresses`, payload);
+        await debtorWrite(api.post(`/debtors/${debtorId}/addresses`, payload));
       }
       await refetch();
       cancelForm();
@@ -872,7 +885,7 @@ function AddressManager({
     setBusy(true);
     setErr("");
     try {
-      await api.delete(`/debtors/${debtorId}/addresses/${addr.id}`);
+      await debtorWrite(api.delete(`/debtors/${debtorId}/addresses/${addr.id}`));
       await refetch();
     } catch (e: any) {
       setErr(e.response?.data?.message || e.message || "Adres silinemedi");
@@ -886,7 +899,7 @@ function AddressManager({
     setBusy(true);
     setErr("");
     try {
-      await api.post(`/debtors/${debtorId}/addresses/${addr.id}/set-primary`);
+      await debtorWrite(api.post(`/debtors/${debtorId}/addresses/${addr.id}/set-primary`));
       await refetch();
     } catch (e: any) {
       setErr(e.response?.data?.message || e.message || "Birincil adres ayarlanamadı");
@@ -1126,7 +1139,7 @@ function DebtorDetailModal({ debtor, onClose, onUpdate, onDelete }: DebtorDetail
       }
 
       // PR-U5: confirmSimilarNameUpdate transient → backend "Benzerliğe rağmen güncelle" review'ını geçer.
-      const res = await api.put<Debtor>(`/debtors/${debtor.id}`, { ...payload, confirmSimilarNameUpdate: opts.confirmSimilarNameUpdate });
+      const res = await debtorWrite(api.put<Debtor>(`/debtors/${debtor.id}`, { ...payload, confirmSimilarNameUpdate: opts.confirmSimilarNameUpdate }));
       onUpdate(res.data);
       setIsEditing(false);
     } catch (e: any) {
@@ -1142,7 +1155,7 @@ function DebtorDetailModal({ debtor, onClose, onUpdate, onDelete }: DebtorDetail
     if (!confirm("Bu borçluyu silmek istediğinize emin misiniz?")) return;
     setDeleting(true);
     try {
-      await api.delete(`/debtors/${debtor.id}`);
+      await debtorWrite(api.delete(`/debtors/${debtor.id}`));
       onDelete();
     } catch (e: any) {
       setError(e.message || "Silme başarısız");
