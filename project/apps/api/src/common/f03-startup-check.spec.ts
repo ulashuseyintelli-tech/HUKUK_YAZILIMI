@@ -40,9 +40,14 @@ describe('F03 kısıtlı profil — açılış denetimi (K-EK-13)', () => {
     );
   });
 
-  it('işlev var ama API\'nin rolü çalıştıramıyorsa da açılmaz', async () => {
+  it('işlev var ama API\'nin rolü çalıştıramıyorsa da açılmaz; kurulu işlev için hak verilmesini söyler, yeniden kurulumu değil', async () => {
     catalog.mockResolvedValue([{ callable: false }]);
-    await expect(start()).rejects.toThrow(/^F03_GUARD_DENIED: Kısıtlı profil açılamaz\. API'nin veritabanı rolü .* çalıştıramıyor\. .*f03-guard-v1\.sql/);
+    const refusal = await start().then(() => null, (error: Error) => error.message);
+    expect(refusal).toBe(
+      'F03_GUARD_DENIED: Kısıtlı profil açılamaz. API\'nin veritabanı rolü f03_guard.clear_channels işlevini çalıştıramıyor. '
+      + 'İşlev yalnız kurulumda yazılan rol içindir: önce API\'nin o rolle bağlandığını denetleyin. Rol doğruysa veritabanı yöneticisi '
+      + 'ona f03_guard şemasında USAGE, işlevde EXECUTE hakkı vermeli, ardından API yeniden başlatılmalıdır.',
+    );
   });
 
   it('işlev kurulu ve çalıştırılabilirse açılır', async () => {

@@ -141,7 +141,7 @@ describeDb('f03_guard kurulum dosyası, sürüm 1 (K-EK-13)', () => {
     const caseRow = await db.case.create({ data: { tenantId, fileNumber: `F03K-${f03.suffix}`, type: 'GENERAL_EXECUTION', caseClients: { create: { clientId: client.id } } } });
     const contacts = async () => (await db.clientContact.findMany({ where: { clientId: client.id }, orderBy: { type: 'asc' }, select: { type: true } })).map((row) => row.type);
     /** Uygulamanın yaptığı gibi: önce müvekkil sürümü artırılır, aynı işlemde işlev çağrılır. */
-    const clear = (actor: string, tenant = tenantId, touch = true) => app.$transaction(async (tx) => {
+    const clear = (actor: string, tenant = tenantId, touch = true, connection = app) => connection.$transaction(async (tx) => {
       const { version } = touch
         ? await tx.client.update({ where: { id: client.id }, data: { version: { increment: 1 } }, select: { version: true } })
         : await tx.client.findUniqueOrThrow({ where: { id: client.id }, select: { version: true } });
@@ -154,6 +154,8 @@ describeDb('f03_guard kurulum dosyası, sürüm 1 (K-EK-13)', () => {
     await expect(clear(user.id, 'baska-buro')).rejects.toThrow('F03_CONTACT_SCOPE');
     await expect(clear(user.id, tenantId, false)).rejects.toThrow('F03_CONTACT_SCOPE');
     await expect(app.clientContact.deleteMany({ where: { clientId: client.id } })).rejects.toThrow('permission denied');
+    // Çalıştırma hakkı olan başka rol de (burada yönetici) reddedilir: işlev yalnız kurulumda yazılan rol içindir.
+    await expect(clear(user.id, tenantId, true, db)).rejects.toThrow('F03_CONTACT_SCOPE');
     expect(await contacts()).toEqual(['EMAIL', 'MOBILE']);
 
     expect(await clear(user.id)).toEqual([{ n: 1 }]);

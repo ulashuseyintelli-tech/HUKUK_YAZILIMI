@@ -3,6 +3,9 @@ import { PrismaService } from '../prisma/prisma.service';
 import { limited } from './f03-boundary';
 
 const INSTALL = 'Veritabanı yöneticisi scripts/f03-guard-v1.sql dosyasını API\'nin veritabanı rolü için çalıştırmalı, ardından API yeniden başlatılmalıdır.';
+// Kurulum dosyası var olan şemada bilerek durur ve işlev, içinde yazan rolden başkasını reddeder; bu yüzden önce rol denetlenir.
+const GRANT = 'İşlev yalnız kurulumda yazılan rol içindir: önce API\'nin o rolle bağlandığını denetleyin. Rol doğruysa veritabanı yöneticisi '
+  + 'ona f03_guard şemasında USAGE, işlevde EXECUTE hakkı vermeli, ardından API yeniden başlatılmalıdır.';
 
 /**
  * K-EK-13 — kısıtlı profilin veritabanı bağımlılığı. Müvekkilin telefon / e-posta satırlarını yalnız `f03_guard.clear_channels`
@@ -30,7 +33,7 @@ export class F03StartupCheck implements OnModuleInit {
       throw new Error(`F03_GUARD_MISSING: Kısıtlı profil açılamaz. Veritabanında f03_guard.clear_channels işlevi kurulu değil. ${INSTALL}`);
     }
     if (!guard.callable) {
-      throw new Error(`F03_GUARD_DENIED: Kısıtlı profil açılamaz. API'nin veritabanı rolü f03_guard.clear_channels işlevini çalıştıramıyor. ${INSTALL}`);
+      throw new Error(`F03_GUARD_DENIED: Kısıtlı profil açılamaz. API'nin veritabanı rolü f03_guard.clear_channels işlevini çalıştıramıyor. ${GRANT}`);
     }
   }
 }
