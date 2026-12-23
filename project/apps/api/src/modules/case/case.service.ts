@@ -3624,6 +3624,16 @@ export class CaseService {
   async update(tenantId: string, id: string, dto: UpdateCaseDto, userId: string) {
     const existing = await this.findOne(tenantId, id);
 
+    // Y-67: düzenleme formu (PUT) kayıtlı icra dairesini boş değerle ne sessizce korur ne siler (ödeme talimatı ve UYAP
+    // birim kodu ona dayanır). Bilinçli kaldırma yalnız dosya ayrıntısındaki "Seçimi Kaldır"dadır (patchFlags, null).
+    // Dairesi baştan boş dosyada boş değer değişiklik değildir; öteki alanlar kaydedilir.
+    if ((dto.executionOfficeId === "" || dto.executionOfficeId === null) && existing.executionOfficeId) {
+      throw new BadRequestException({
+        code: "CASE_EXECUTION_OFFICE_REQUIRED",
+        message: "İcra dairesi boş bırakılamaz. İl değiştiyse yeni ile ait icra dairesini seçin.",
+      });
+    }
+
     // Boş string'leri undefined'a çevir
     const data: any = { ...dto };
     if (data.startDate === "" || data.startDate === null) {
@@ -3683,14 +3693,7 @@ export class CaseService {
     await this.validateCaseFkOwnership(tenantId, { courtId: data.courtId, executionOfficeId: data.executionOfficeId });
 
     // İcra dairesi değiştiyse UYAP birim kodu da yeni daireninkidir; dairenin kodu yoksa eskisi kalmaz, uyarı açılır (create() ile aynı).
-    if (data.executionOfficeId) {
-      const executionOffice = await this.prisma.executionOffice.findFirst({
-        where: { id: data.executionOfficeId, tenantId },
-        select: { uyapCode: true },
-      });
-      data.uyapBirimKodu = executionOffice?.uyapCode || null;
-      data.hasUyapWarning = !data.uyapBirimKodu;
-    }
+    if (data.executionOfficeId) Object.assign(data, await this.executionOfficeUyapFields(tenantId, data.executionOfficeId));
 
     // K3-L (owner GO 2026-09-30 madde 3): oluşturmadaki belge türü sözleşmesi güncellemede de geçerli. Yalnız alt form
     // bir KAMBİYO formuna DEĞİŞİYORSA sonuç durum denetlenir — takip türü bu uçta gönderilemez, mevcut kayıttan alınır.
@@ -3925,6 +3928,15 @@ export class CaseService {
     return `${currentYear}/${maxNumber + 1}`;
   }
 
+  /** Dosyanın UYAP alanları icra dairesini izler: dairenin kodu; daire ya da kodu yoksa boş kod + uyarı. */
+  private async executionOfficeUyapFields(tenantId: string, executionOfficeId: string | null) {
+    const office = executionOfficeId
+      ? await this.prisma.executionOffice.findFirst({ where: { id: executionOfficeId, tenantId }, select: { uyapCode: true } })
+      : null;
+    const uyapBirimKodu = office?.uyapCode || null;
+    return { uyapBirimKodu, hasUyapWarning: !uyapBirimKodu };
+  }
+
   // Dosya flag'lerini güncelle (K.47-50)
   // CS2: actor + audit eklendi — isArchived dahil flag değişimleri artık İZLİ (önceden ne userId
   // alıyordu ne audit yazıyordu; arşivleme anonim/izsizdi). Semantik DEĞİŞMEDİ (allowedFlags aynı).
@@ -3962,6 +3974,14 @@ export class CaseService {
       }
     }
 
+    // Y-71: bu gövde doğrulama borusundan geçmez; boş ya da metin olmayan daire veritabanı hatasına (500) düşmesin.
+    const officeId = data.executionOfficeId;
+    if (officeId !== undefined && officeId !== null && (typeof officeId !== "string" || !officeId.trim())) {
+      throw new BadRequestException("İcra dairesi geçersiz. Listeden bir icra dairesi seçin.");
+    }
+    // Değişmeyen daire yazılmaz (dosyanın UYAP kodu korunur; update() ile aynı).
+    if (officeId === (existing as any).executionOfficeId) delete data.executionOfficeId;
+
     this.logger.log(`patchFlags called with dto: ${JSON.stringify(dto)}, filtered data: ${JSON.stringify(data)}`);
 
     if (Object.keys(data).length === 0) {
@@ -3978,6 +3998,11 @@ export class CaseService {
     // patchFlags body'si Partial<UpdateCaseDto> → metatype Object → ValidationPipe ATLAR; dolayısıyla
     // tenant koruması yalnız bu service-level guard'dan gelir (allowedFlags'teki tek tenant-scoped FK).
     await this.validateCaseFkOwnership(tenantId, { executionOfficeId: data.executionOfficeId });
+
+    // Y-71: daire değişince ya da kaldırılınca eski dairenin UYAP kodu dosyada kalmaz (update() ile aynı kural).
+    if (data.executionOfficeId !== undefined) {
+      Object.assign(data, await this.executionOfficeUyapFields(tenantId, data.executionOfficeId));
+    }
 
     if (data.showToClient !== undefined) return this.patchClientVisibility(tenantId, id, data, actor?.userId);
 

@@ -6,6 +6,10 @@ export interface MonthlyDeliveryActionResult {
   target: { outcome: string; reason?: string } | null;
 }
 
+/** K-EK-23 — gönderim anahtarı kapalıyken: hiçbir şey gitmedi. `held`: satır hiç denenmemiş, sırasını bekliyor. */
+export const outboundDisabledText = (held = false): string =>
+  `Gönderim kapalı; e-posta gönderilmedi, deneme hakkı düşmedi ve ${held ? 'teslim bekliyor' : 'teslim durumu değişmedi'}. Sistem yöneticisi gönderimi açtıktan sonra yeniden deneyin.`;
+
 /** F07 K14 — yeniden açmanın sonucu: ne oldu ve ne yapılmalı. TL ve dövizli ekstre ekranları ortak kullanır. */
 export function reopenOutcomeText(result: MonthlyDeliveryActionResult): string {
   if (!result.enabled) return 'Aylık teslim kapalı; işlem yapılmadı.';
@@ -14,6 +18,7 @@ export function reopenOutcomeText(result: MonthlyDeliveryActionResult): string {
     case 'RECONCILED': return 'Gönderim kanıtı uzlaştırıldı; yeni e-posta gönderilmedi.';
     case 'RECONCILIATION_REQUIRED': return 'Sonuç belirsiz: e-posta müvekkile ulaşmış olabilir. Sistem yeniden göndermez; önce müvekkille teyit edin.';
     case 'FAILED': return 'Gönderilemedi; teslim yine kapalı. E-posta ayarlarını, ekstre şablonunu ve müvekkilin adresini kontrol edip yeniden açın.';
+    case 'SKIPPED_OUTBOUND_DISABLED': return outboundDisabledText();
     case 'SKIPPED_NO_RECIPIENT': return 'Müvekkilin e-posta adresi yok; gönderim yapılmadı. Önce müvekkil kartına adres ekleyin.';
     case 'SKIPPED_ALREADY_DELIVERED': return 'Bu dönem için başka bir ekstrenin gönderim kaydı var; ikinci gönderim yapılmadı.';
     default: return result.target?.reason === 'delivery-not-closed'
