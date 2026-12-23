@@ -308,7 +308,8 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
   it('belgeli önizlemelerin hiçbiri veritabanına yazma göndermez', async () => {
     const code = `F03-${suffix}`;
     const caseClient = await db.caseClient.findFirstOrThrow({ where: { caseId, clientId } });
-    const expense = await db.expenseRequest.create({ data: { tenantId, caseId, clientId, totalAmount: 100, createdById: admin.userId } });
+    // Mahsup önizlemesi yalnız dağıtım kararı onaylı masrafta sonuna kadar çalışır (F07 K8).
+    const expense = await db.expenseRequest.create({ data: { tenantId, caseId, clientId, totalAmount: 100, createdById: admin.userId, expenseApprovalStatus: 'APPROVED' } });
     const costPackage = await db.costPackage.create({ data: { tenantId, code, name: 'Sentetik paket' } });
     const template = await db.documentTemplate.create({ data: { code, name: 'Sentetik', title: 'Sentetik', category: 'TAKIP_TALEBI', templateContent: 'Sayın {{ad}}' } });
     // İşleyici okuma reddiyle yarıda kalırsa yazmadığı ölçülmüş olmaz: rol bu test boyunca her tabloyu OKUYABİLİR.
