@@ -33,7 +33,7 @@ const APPROVAL_NOT_FOUND = 'Onay talebi bulunamadı';
  * Bu servis CPE'yi çağırmaz, CPE kararını veya ExpenseRequest state'ini DEĞİŞTİRMEZ.
  *
  * İLKELER:
- * - subjectId POLİMORFİK (FK yok). EXPENSE_REQUEST tipinde SOFT-validate edilir.
+ * - subjectId POLİMORFİK (FK yok). EXPENSE_REQUEST tipinde talep aynı dosya + müvekkilde aranır; etiket daima talepten üretilir.
  * - Terminal kararlar (APPROVED/REJECTED/EXPIRED/CANCELLED) değişmez; düzeltme = yeni request.
  * - Her geçiş tek transaction'da: request update + ClientApprovalEvent (append-only) create.
  * - Multitenant: tüm okuma/yazma tenantId ile filtrelenir; FK hedefleri aynı tenant doğrulanır.
@@ -74,16 +74,16 @@ export class ClientApprovalService {
       // (eski "gevşek bağ" kalktı); etiketteki para birimi talebin kendi para birimidir.
       // Boş / yalnız boşluk konu kimliği "konu yok" sayılır ve NULL saklanır (boş dize ile doğrulama atlanamaz).
       const subjectId = typeof dto.subjectId === 'string' && dto.subjectId.trim() ? dto.subjectId.trim() : null;
-      let subjectLabel = dto.subjectLabel ?? null;
-      if (dto.subjectType === ClientApprovalSubjectType.EXPENSE_REQUEST && subjectId) {
+      // F08 EK-3: konu masraf talebiyse çağıranın etiketi YOK SAYILIR (talep kimliği verilmediyse etiket boş kalır).
+      const isExpense = dto.subjectType === ClientApprovalSubjectType.EXPENSE_REQUEST;
+      let subjectLabel = isExpense ? null : (dto.subjectLabel ?? null);
+      if (isExpense && subjectId) {
         const er = await tx.expenseRequest.findFirst({
           where: { id: subjectId, tenantId, caseId, clientId: dto.clientId },
           select: { id: true, totalAmount: true, currency: true },
         });
         if (!er) throw new NotFoundException('Masraf talebi bulunamadı');
-        if (!subjectLabel) {
-          subjectLabel = `Masraf talebi #${er.id.slice(0, 8)} (${er.totalAmount} ${er.currency})`;
-        }
+        subjectLabel = `Masraf talebi #${er.id.slice(0, 8)} (${er.totalAmount} ${er.currency})`;
       }
 
       const request = await tx.clientApprovalRequest.create({
