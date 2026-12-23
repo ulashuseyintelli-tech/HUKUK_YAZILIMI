@@ -112,7 +112,7 @@ import { MetricsAggregatorModule } from "./modules/metrics-aggregator/metrics-ag
 import { MetricsRegistryModule } from "./modules/metrics-registry/metrics-registry.module";
 import { HttpMetricsMiddleware } from "./modules/metrics-registry/http-metrics.middleware";
 import { RequestIdMiddleware } from "./common/request-id.middleware";
-import { F03ProfileModule } from "./common/f03-write-matrix.interceptor";
+import { F03ProfileModule } from "./common/f03-profile.module";
 // TODO: IcrabotModule geçici olarak devre dışı - Prisma client regenerate gerekli
 // import { IcrabotModule } from "./modules/icrabot/icrabot.module";
 
@@ -177,7 +177,7 @@ function getConditionalImports(): Type<unknown>[] {
     SmokeModule,
     UserModule,
     TenantModule,
-    F03ProfileModule, // K-EK-12: kısıtlı profilde matriste olmayan her yazma ucu 403
+    F03ProfileModule, // K-EK-12 / K-EK-13: kısıtlı profilde varsayılan ret ve açılış denetimi
     CaseModule,
     DebtorModule,
     TaskModule,

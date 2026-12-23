@@ -1,6 +1,5 @@
-import { CallHandler, ExecutionContext, Injectable, Module, NestInterceptor } from '@nestjs/common';
+import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
 import { PATH_METADATA } from '@nestjs/common/constants';
-import { APP_INTERCEPTOR } from '@nestjs/core';
 import type { Observable } from 'rxjs';
 import { limited } from './f03-boundary';
 import { isReadOnlyRequest, readOnlyRefusal } from './f03-read.guard';
@@ -38,6 +37,3 @@ export class F03WriteMatrixInterceptor implements NestInterceptor {
     return next.handle();
   }
 }
-
-@Module({ providers: [{ provide: APP_INTERCEPTOR, useClass: F03WriteMatrixInterceptor }] })
-export class F03ProfileModule {}

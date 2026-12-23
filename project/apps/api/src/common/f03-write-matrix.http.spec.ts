@@ -7,18 +7,24 @@
 jest.mock('./f03-boundary', () => ({ ...jest.requireActual('./f03-boundary'), limited: true }));
 
 import {
-  Body, CanActivate, Controller, Delete, ExecutionContext, Get, INestApplication, Injectable, Options, Param, Patch, Post,
-  Put, SetMetadata, UnauthorizedException, UseGuards, UseInterceptors, ValidationPipe,
+  Body, CanActivate, Controller, Delete, ExecutionContext, Get, Global, INestApplication, Injectable, Module, Options, Param,
+  Patch, Post, Put, SetMetadata, UnauthorizedException, UseGuards, UseInterceptors, ValidationPipe,
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { IsString } from 'class-validator';
 import * as request from 'supertest';
 import * as policy from './f03-boundary';
-import { F03ProfileModule } from './f03-write-matrix.interceptor';
+import { PrismaService } from '../prisma/prisma.service';
+import { F03ProfileModule } from './f03-profile.module';
 
 const REFUSED = { code: 'F03_READ_ONLY', message: 'Bu profilde bu bölüm yalnızca okunabilir.' };
 const reached = jest.fn();
 const uploadStarted = jest.fn();
+
+/** Açılış denetimi (K-EK-13) burada ölçülmez: işlev kurulu sayılır. */
+@Global()
+@Module({ providers: [{ provide: PrismaService, useValue: { $queryRaw: async () => [{ callable: true }] } }], exports: [PrismaService] })
+class SyntheticPrismaModule {}
 
 @Injectable()
 class SyntheticLogin implements CanActivate {
@@ -61,7 +67,7 @@ describe('F03 kısıtlı profil — varsayılan ret, gerçek HTTP (K-EK-12)', ()
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
-      imports: [F03ProfileModule],
+      imports: [SyntheticPrismaModule, F03ProfileModule],
       controllers: [ListedController, UnlistedController],
     }).compile();
     app = moduleRef.createNestApplication();

@@ -1,13 +1,14 @@
 /**
- * K-EK-12 ve Y-10 — kısıtlı profil uçtan uca: gerçek AppModule, gerçek HTTP ve yalnız BELGELİ yazma haklarını taşıyan
- * gerçek bir PostgreSQL rolü.
+ * K-EK-12, K-EK-13 ve Y-10 — kısıtlı profil uçtan uca: gerçek AppModule, gerçek HTTP ve yalnız BELGELİ yazma haklarını
+ * taşıyan gerçek bir PostgreSQL rolü.
  *
+ *  0. `f03_guard` kurulu değilken uygulama açılmaz ve nedenini yazar; kurulumdan sonra açılır ve iletişim güncellemesi çalışır.
  *  1. İzin matrisindeki HER satır çalıştırılır: beklenen yanıtı verir, yalnız bildirdiği tablolara yazar, rol reddi almaz.
  *  2. Uygulamaya kayıtlı öteki BÜTÜN yazma uçları yönetici belirteciyle çağrılır: hiçbiri işleyiciye ulaşmaz, hiçbiri yazmaz.
  *  3. Rolün kendi reddi (42501) 500 değil açık 403'tür ve satır bırakmaz; profil kapalıyken 500 kalır.
  *
  * Ölçülen YAZMA haklarıdır; rol 1. ve 2. bölümde bütün tabloları okur. Belgeli listenin okutmadığı tablo 3. bölümdedir.
- * Rol burada kurulur (parolasız, oturum açamaz) ve testin sonunda silinir. Bütün veri sentetiktir.
+ * Rol burada kurulur, testin sonunda silinir. Bütün veri sentetiktir.
  */
 // CaseController grafiği `pdf-poppler`'ı yükler; paket Linux'ta yükleme anında process.exit(1) verir.
 jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu testin kapsamı dışında'); } }));
@@ -19,7 +20,8 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
-import { F03_DB_WRITE_RIGHTS, F03_WRITE_ROUTES } from '../f03-write-matrix';
+import { F03_WRITE_ROUTES } from '../f03-write-matrix';
+import { f03TestRole } from './f03-test-role';
 import { moduleGraph, WriteRoute, writeRoutesOf } from './f03-write-routes';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
@@ -33,12 +35,13 @@ const ROLE_REFUSED = {
 };
 describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', () => {
   jest.setTimeout(120_000);
-  const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
-  const role = `f03_test_${suffix}`;
   const db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+  const f03 = f03TestRole(db, TEST_DB_URL);
+  const { suffix, role } = f03;
   const statements: string[] = [];
   const refusals: string[] = [];
   let app: INestApplication;
+  let startedWithoutGuard: unknown;
   let restricted: PrismaClient<Prisma.PrismaClientOptions, 'query' | 'error'>;
   let boundary: { limited: boolean };
   let writeRoutes: WriteRoute[];
@@ -60,19 +63,11 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
   }
 
   beforeAll(async () => {
-    await db.$executeRawUnsafe(`CREATE ROLE "${role}" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`);
-    await db.$executeRawUnsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
-    await db.$executeRawUnsafe(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO "${role}"`);
-    for (const [table, rights] of Object.entries(F03_DB_WRITE_RIGHTS)) {
-      const list = Object.entries(rights).map(([operation, columns]) =>
-        operation + (columns === true ? '' : ` (${(columns as readonly string[]).map((column) => `"${column}"`).join(', ')})`));
-      await db.$executeRawUnsafe(`GRANT ${list.join(', ')} ON public."${table}" TO "${role}"`);
-    }
-
-    const url = new URL(TEST_DB_URL);
-    url.searchParams.set('options', `-c role=${role}`);
-    Object.assign(process.env, { DATABASE_URL: url.toString(), HUKUK_F03_LIMITED_WRITES: '1', HUKUK_INTERACTIVE_ONLY: '1', JWT_SECRET: randomUUID() + randomUUID() });
-    restricted = new PrismaClient({ datasources: { db: { url: url.toString() } }, log: [{ emit: 'event', level: 'query' }, { emit: 'event', level: 'error' }] });
+    // Tek kullanımlık test veritabanı: yarıda kalmış bir koşunun şeması varsa temizlenir.
+    await db.$executeRawUnsafe('DROP SCHEMA IF EXISTS f03_guard CASCADE');
+    await f03.create();
+    Object.assign(process.env, { DATABASE_URL: f03.url, HUKUK_F03_LIMITED_WRITES: '1', HUKUK_INTERACTIVE_ONLY: '1', JWT_SECRET: randomUUID() + randomUUID() });
+    restricted = new PrismaClient({ datasources: { db: { url: f03.url } }, log: [{ emit: 'event', level: 'query' }, { emit: 'event', level: 'error' }] });
     restricted.$on('query', (event) => { statements.push(event.query); });
     restricted.$on('error', (event) => { if (event.message.includes('42501')) refusals.push(event.message); });
 
@@ -82,11 +77,18 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     boundary = await import('../f03-boundary') as { limited: boolean };
     writeRoutes = writeRoutesOf(moduleGraph(AppModule).controllers);
     Logger.overrideLogger(false);
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(PrismaService).useValue(restricted).compile();
-    app = moduleRef.createNestApplication({ logger: false });
-    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
-    app.setGlobalPrefix('api');
-    await app.init();
+    const start = async () => {
+      const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(PrismaService).useValue(restricted).compile();
+      app = moduleRef.createNestApplication({ logger: false });
+      app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+      app.setGlobalPrefix('api');
+      await app.init();
+    };
+    startedWithoutGuard = await start().then(() => null, (error: unknown) => error);
+    await app.close().catch(() => undefined);
+    app.get('PROM_REGISTRY', { strict: false }).clear();
+    await f03.install();
+    await start();
 
     password = randomUUID();
     tenantId = (await db.tenant.create({ data: { name: 'Sentetik büro', slug: `f03-${suffix}` } })).id;
@@ -122,8 +124,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       await db.office.deleteMany(own);
       await db.tenant.deleteMany({ where: { id: tenantId } });
     } finally {
-      await db.$executeRawUnsafe(`DROP OWNED BY "${role}"`);
-      await db.$executeRawUnsafe(`DROP ROLE "${role}"`);
+      await f03.drop();
       await db.$disconnect();
     }
   });
@@ -233,6 +234,23 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     'POST /error-logs/log': () => ({ path: '/error-logs/log', body: { message: 'Sentetik istemci hatası', level: 'ERROR' }, status: 201 }),
     'POST /uyap-export/batch/download': () => ({ path: '/uyap-export/batch/download', body: { caseIds: [caseId] }, status: 201 }),
   };
+
+  it('f03_guard kurulu değilken uygulama açılmaz; nedenini ve yapılacağı yazar, sır yazmaz', () => {
+    expect(startedWithoutGuard).toBeInstanceOf(Error);
+    const { message } = startedWithoutGuard as Error;
+    expect(message).toMatch(/^F03_GUARD_MISSING: Kısıtlı profil açılamaz\. Veritabanında f03_guard\.clear_channels işlevi kurulu değil\./);
+    expect(message).toContain('scripts/f03-guard-v1.sql');
+    for (const secret of [f03.password, role, new URL(TEST_DB_URL).host, 'postgresql://']) expect(message).not.toContain(secret);
+  });
+
+  it('kurulumdan sonra müvekkilin telefonu değişir; dokunulmayan e-postası kalır', async () => {
+    await db.clientContact.createMany({ data: [{ clientId, type: 'MOBILE', value: '5550000010' }, { clientId, type: 'EMAIL', value: 'sentetik@example.test' }] });
+    const { version } = await db.client.findUniqueOrThrow({ where: { id: clientId } });
+    const response = await call('PUT', `/clients/${clientId}`, { expectedVersion: version, phones: [{ type: 'MOBILE', value: '5550000011' }] });
+    expect({ status: response.status, refusals: (await sent()).refusals }).toEqual({ status: 200, refusals: [] });
+    const contacts = await db.clientContact.findMany({ where: { clientId }, orderBy: { type: 'asc' }, select: { type: true, value: true } });
+    expect(contacts).toEqual([{ type: 'EMAIL', value: 'sentetik@example.test' }, { type: 'MOBILE', value: expect.stringMatching(/5550000011$/) }]);
+  });
 
   it('matristeki her satırın bir senaryosu var', () => {
     expect(Object.keys(scenarios).sort()).toEqual(Object.keys(F03_WRITE_ROUTES).sort());
