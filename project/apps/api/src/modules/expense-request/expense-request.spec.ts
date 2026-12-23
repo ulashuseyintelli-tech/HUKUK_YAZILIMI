@@ -94,6 +94,8 @@ const mockPrismaService: any = {
     findFirst: jest.fn(),
   },
   balanceLedger: { findUnique: jest.fn().mockResolvedValue(null) },
+  // B02-EK-1: dağıtıma ayrılan tutar okuması; burada açık dağıtım yok (gerçek değerler: expense-remaining-reserved, PostgreSQL).
+  collectionDispositionLine: { groupBy: jest.fn().mockResolvedValue([]) },
   // Dosyanın avans hesabı VAR. Hesapsız dosyada ilk ödeme: expense-first-payment-advance-account (gerçek PostgreSQL, K-EK-02).
   caseBalance: { findUnique: jest.fn().mockResolvedValue({ id: 'case-balance-1' }) },
   // F07 K5: avukatın karşıladığı talep ortak / yönetici yetkisi ister. Yetkisiz aktörler: expense-lawyer-paid-authority (gerçek PostgreSQL).

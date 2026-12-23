@@ -10,6 +10,7 @@
 
 import { useEffect, useState } from "react";
 import { apiClient } from "@/lib/api/client";
+import { formatExpenseAmount } from "@/lib/expense-status-badge";
 
 export interface ReimbursableExpenseCandidate {
   expenseRequestId: string;
@@ -19,9 +20,19 @@ export interface ReimbursableExpenseCandidate {
   clientName: string;
   currency: string;
   totalAmount: string;
-  /** Ondalık dizge; sunucunun hesabı. */
+  /** Bu satıra bağlanabilecek en çok tutar (ondalık dizge; sunucunun hesabı: kalan − dağıtıma ayrılan). */
   remaining: string;
+  /** Kalan ve kesinleşmemiş dağıtımlara ayrılan tutar; dosya satırı ve ödeme ekranındaki iki sayının aynısı. Eski yanıtta yoktur. */
+  commonRemaining?: string;
+  reservedForDistribution?: string;
   createdAt: string;
+}
+
+/** Ayrılan tutar varsa üç sayı ayrı yazılır (FINAL R03 B02-EK-1); yoksa bağlanabilir tutar kalanın kendisidir. */
+function amountText({ remaining, commonRemaining, reservedForDistribution, currency }: ReimbursableExpenseCandidate): string {
+  if (!commonRemaining || !(Number(reservedForDistribution) > 0)) return `kalan ${remaining} ${currency}`;
+  const money = (value?: string) => formatExpenseAmount(Number(value), currency);
+  return `kalan ${money(commonRemaining)}, dağıtıma ayrılan ${money(reservedForDistribution)}, bağlanabilir ${money(remaining)}`;
 }
 
 type LoadState =
@@ -116,7 +127,7 @@ export function ReimbursableExpenseSelect({ caseId, currency, caseClientId, cred
           <option value="">Masraf talebi seçin</option>
           {candidates.map((candidate) => (
             <option key={candidate.expenseRequestId} value={candidate.expenseRequestId}>
-              {candidate.description}{candidate.clientName ? ` · ${candidate.clientName}` : ""} — kalan {candidate.remaining} {candidate.currency}
+              {candidate.description}{candidate.clientName ? ` · ${candidate.clientName}` : ""} — {amountText(candidate)}
             </option>
           ))}
         </select>

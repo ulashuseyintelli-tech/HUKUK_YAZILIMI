@@ -186,7 +186,11 @@ export interface ReimbursableExpenseCandidate {
   clientName: string;
   currency: string;
   totalAmount: string;
+  /** Yeni iade satırına bağlanabilecek en çok tutar: ortak kalan − dağıtıma ayrılan. */
   remaining: string;
+  /** Ortak kalan ve kesinleşmemiş dağıtımlara ayrılan tutar; dosya satırı ve ödeme ekranındaki iki sayının aynısı (B02-EK-1). */
+  commonRemaining: string;
+  reservedForDistribution: string;
   createdAt: string;
 }
 
@@ -1969,7 +1973,10 @@ export class ExpenseRequestService {
       const newPaid = paid.plus(command.amount);
       if (command.amount.gt(remaining) || newPaid.gt(total)) {
         const shown = remaining.isNegative() ? new Prisma.Decimal(0) : remaining;
-        throw new BadRequestException(`Ödeme tutarı kalan tutarı aşıyor. Kalan: ${shown.toFixed(2)} ${request.currency}`);
+        // B02-EK-1: dağıtıma ayrılan tutar tavanı değiştirmez; kullanıcı ekranda gördüğü iki sayıyı ret metninde de görür.
+        const reserved = (await sumOpenReimbursementReservations(tx, tenantId, [request.id])).get(request.id);
+        const reservedText = reserved?.gt(0) ? ` (kesinleşmemiş dağıtıma ayrılan: ${reserved.toFixed(2)} ${request.currency})` : '';
+        throw new BadRequestException(`Ödeme tutarı kalan tutarı aşıyor. Kalan: ${shown.toFixed(2)} ${request.currency}${reservedText}`);
       }
       remainingAfterPayment = remaining.minus(command.amount);
       // Statü kuralı değişmedi: PAID yalnız DOĞRUDAN ödenen toplam = talep toplamı iken (mahsup / iade nakit ödemeye eklenmez).
@@ -2647,7 +2654,8 @@ export class ExpenseRequestService {
     const candidates: ReimbursableExpenseCandidate[] = [];
     for (const request of requests) {
       const actualRemaining = await this.settlementRead.computeExpenseRemaining(this.prisma, tenantId, request.id, request.totalAmount, request.paidTotal);
-      const remaining = actualRemaining.minus(reservedByExpense.get(request.id) ?? 0);
+      const reserved = reservedByExpense.get(request.id) ?? new Prisma.Decimal(0);
+      const remaining = actualRemaining.minus(reserved);
       if (!remaining.gt(0)) continue;
       const stageName = request.stageCode
         ? (EXPENSE_SET_TEMPLATES as Record<string, { name: string } | undefined>)[request.stageCode]?.name ?? request.stageCode
@@ -2661,6 +2669,8 @@ export class ExpenseRequestService {
         currency: request.currency,
         totalAmount: request.totalAmount.toString(),
         remaining: remaining.toString(),
+        commonRemaining: actualRemaining.toFixed(2),
+        reservedForDistribution: reserved.toFixed(2),
         createdAt: request.createdAt.toISOString(),
       });
     }

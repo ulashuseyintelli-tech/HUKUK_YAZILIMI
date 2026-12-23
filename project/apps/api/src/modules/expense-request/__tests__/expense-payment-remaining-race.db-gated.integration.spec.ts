@@ -10,6 +10,7 @@ import { DispositionPostingService } from '../../client-settlement/disposition-p
 import { clientOffsetLockKey } from '../../client-settlement/expense-remaining-lock';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 import { ExpenseRequestService } from '../expense-request.service';
+import { ExpenseViewService } from '../expense-view.service';
 import {
   cleanupRemainingWorld, createRemainingWorld, offsetDto, RemainingWorld, remainingFootprint, seedApprovedReimbursement,
 } from './expense-remaining-world.fixture';
@@ -212,6 +213,38 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
         .toEqual([[], ['1000.00'], ['CREDIT:1000.00'], 1, 'PAID']);
       expect((await observer.collectionDisposition.findUniqueOrThrow({ where: { id: dispositionId } })).status).toBe('DISTRIBUTION_APPROVED');
       expect(await remaining()).toBe('0.00');
+    });
+  });
+
+  // FINAL R03 B02-EK-1: dağıtımın ayırdığı tutar ödemeyi engellemez. İkisi birlikte kalanı aşıyorsa kilidi önce alan yazar, öteki
+  // reddedilir; ekrandaki iki sayı (kalan, ayrılan) ve takılma bilgisi hangi komutun kazandığını gösterir.
+  describe('FINAL R03 B02-EK-1 — ödeme (500) ↔ tutarı ayrılmış dağıtım (600), toplam 1.000: iki sırada da fazla kapatma oluşmaz', () => {
+    const shown = async () => {
+      const { finance } = await new ExpenseViewService(observer as never).getThreeViewData(w.tenantId, w.expenseRequestId);
+      return [finance.remaining, finance.reservedForDistribution, finance.distributionBlocked, finance.remainingNeedsReview];
+    };
+
+    it('önce dağıtım (kilit altında, kayda geçmek üzere): ödeme bekler ve yeni kalanla reddedilir; ayrılan tutar biter', async () => {
+      const dispositionId = await seedApprovedReimbursement(observer, w, 600);
+      expect(await shown()).toEqual(['1000.00', '600.00', false, false]);
+      const state = holdAfter(postingRead, 'computeExpenseRemaining');
+      const [posted, paid] = await race(state, post(dispositionId), () => pay(expenseService(a), 500));
+      expect([status(posted), status(paid)]).toEqual(['OK', 400]);
+      expect(!paid.ok && (paid.error as Error).message).toBe('Ödeme tutarı kalan tutarı aşıyor. Kalan: 400.00 TRY');
+      const after = await footprint();
+      expect([after.applications, after.payments, after.ledger, after.paymentJournals]).toEqual([['APPLY:600.00'], [], [], 0]);
+      expect(await shown()).toEqual(['400.00', '0.00', false, false]);
+    });
+
+    it('önce ödeme (kilit altında): dağıtım bekler ve reddedilir; takılan dağıtım ekranda görünür', async () => {
+      const dispositionId = await seedApprovedReimbursement(observer, w, 600);
+      const paying = expenseService(a);
+      const state = holdAfter(paying, 'findLockedRequest');
+      const [paid, posted] = await race(state, pay(paying, 500), () => post(dispositionId));
+      expect([status(paid), status(posted), code(posted)]).toEqual(['OK', 400, 'EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING']);
+      const after = await footprint();
+      expect([after.applications, after.payments, after.ledger, after.paymentJournals]).toEqual([[], ['500.00'], ['CREDIT:500.00'], 1]);
+      expect(await shown()).toEqual(['500.00', '600.00', true, false]);
     });
   });
 

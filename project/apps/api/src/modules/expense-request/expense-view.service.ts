@@ -2,11 +2,13 @@ import { BadRequestException, Inject, Injectable, NotFoundException, Optional } 
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
+import { sumOpenReimbursementReservations } from '@/modules/client-settlement/reimbursement-reservation';
 import { hasRecordedExpenseSend } from './expense-send-evidence';
 import { EXPENSE_EMAIL_ATTEMPT_ACTIONS } from './opening-expense-email-outcome';
 import {
   expenseCurrencyCode,
   expensePastDueMark,
+  expenseReservationView,
   formatExpenseAmountText,
   isExpenseClosedByOffsetOrReimbursement,
   lastEmailAttemptView,
@@ -66,6 +68,10 @@ export interface ExpenseFinanceView {
   remaining?: string;
   /** Ham ortak kalan negatif (fazla uygulama): kayıt incelenmelidir. */
   remainingNeedsReview?: boolean;
+  /** Kesinleşmemiş dağıtımlara ayrılan tutar (iki ondalıklı metin); `remaining` içinden DÜŞÜLMEZ (B02-EK-1). */
+  reservedForDistribution?: string;
+  /** Ayrılan tutar kalanı aşıyor ya da talep iptal: bekleyen dağıtım bu hâliyle kesinleştirilemez. */
+  distributionBlocked?: boolean;
   dueDate?: string | null;
   /** Okuma anındaki vade göstergesi (kayıtlı durumdan ayrı; vadesiz talepte her zaman false). */
   pastDue?: boolean;
@@ -81,6 +87,8 @@ export interface ExpenseFinanceView {
 export interface ExpenseViewExtras {
   /** Ortak kalan (ham; negatif olabilir). */
   remaining: Prisma.Decimal;
+  /** Kesinleşmemiş dağıtımlara ayrılan tutar (`sumOpenReimbursementReservations`). */
+  reserved: Prisma.Decimal;
   pastDue: boolean;
   hasSendEvidence: boolean;
   lastEmailAttempt: ExpenseLastEmailAttemptView | null;
@@ -239,6 +247,7 @@ export class ExpenseViewService {
         currency: expenseCurrencyCode(expense.currency),
         remaining: Prisma.Decimal.max(extras.remaining, ZERO).toFixed(2),
         remainingNeedsReview: extras.remaining.lt(0),
+        ...expenseReservationView({ status: expense.status, remaining: extras.remaining, reserved: extras.reserved }),
         dueDate: isoOrNull(expense.dueDate),
         pastDue: extras.pastDue,
         hasSendEvidence: extras.hasSendEvidence,
@@ -343,7 +352,8 @@ export class ExpenseViewService {
     const remaining = await settlement.computeExpenseRemaining(
       db, tenantId, expense.id, new Prisma.Decimal(expense.totalAmount), new Prisma.Decimal(expense.paidTotal ?? 0),
     );
-    const [hasSendEvidence, lastAttempt, reversals, paymentAudits] = await Promise.all([
+    const [reserved, hasSendEvidence, lastAttempt, reversals, paymentAudits] = await Promise.all([
+      sumOpenReimbursementReservations(db, tenantId, [expense.id]),
       hasRecordedExpenseSend(db, tenantId, expense),
       db.expenseAuditLog.findFirst({
         where: { expenseRequestId: expense.id, action: { in: [...EXPENSE_EMAIL_ATTEMPT_ACTIONS] } },
@@ -371,6 +381,7 @@ export class ExpenseViewService {
     }
     return {
       remaining,
+      reserved: reserved.get(expense.id) ?? ZERO,
       pastDue: expensePastDueMark({ status: expense.status, dueDate: expense.dueDate, now, remaining }),
       hasSendEvidence,
       lastEmailAttempt: lastEmailAttemptView(lastAttempt),

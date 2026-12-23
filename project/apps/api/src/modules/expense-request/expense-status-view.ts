@@ -65,6 +65,27 @@ export function isExpenseClosedByOffsetOrReimbursement(input: {
   return EXPENSE_PAST_DUE_MARK_STATUSES.includes(input.status) && input.remaining.lte(0) && input.paidTotal.lt(input.totalAmount);
 }
 
+/**
+ * FINAL R03 B02-EK-1 — kalanın yanında gösterilen ikinci sayı: dağıtıma ayrılan tutar, yani bu talebe iade satırı yazmış ama henüz
+ * kesinleşmemiş (önerilmiş / onaylanmış) dağıtımların toplamı (`sumOpenReimbursementReservations`). Kalandan DÜŞÜLMEZ ve ödemeyi
+ * sınırlamaz. Dağıtım ise kesinleşirken kalanla sınırlıdır ve iptal edilmiş talebe yazılamaz; bu yüzden ayrılan kalanı aşınca ya da
+ * talep iptal edilmişse dağıtım o hâliyle kesinleştirilemez (`distributionBlocked`).
+ * Ekrandaki karşılığı: web `components/expense/expense-reservation-note.ts`.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ExpenseViewService.expenseToFinanceItem() → üç görünüm ve finans kalemleri (dosya satırı, ödeme ekranı)
+ * </remarks>
+ */
+export function expenseReservationView(input: {
+  status: string; remaining: Prisma.Decimal; reserved: Prisma.Decimal;
+}): { reservedForDistribution: string; distributionBlocked: boolean } {
+  return {
+    reservedForDistribution: input.reserved.toFixed(2),
+    distributionBlocked: input.reserved.gt(0) && (input.status === 'CANCELLED' || input.reserved.gt(input.remaining)),
+  };
+}
+
 export interface ExpenseLastEmailAttemptView {
   /** SENT: sağlayıcı kabul etti (alıcıya teslim doğrulanmaz). NOT_SENT: kesin gönderilmedi. UNCERTAIN: sonuç doğrulanamadı. */
   result: 'SENT' | 'NOT_SENT' | 'UNCERTAIN';

@@ -4,6 +4,7 @@ import {
   EXPENSE_PAST_DUE_MARK_STATUSES,
   expenseCurrencyCode,
   expensePastDueMark,
+  expenseReservationView,
   formatExpenseAmountText,
   isExpenseClosedByOffsetOrReimbursement,
   lastEmailAttemptView,
@@ -71,6 +72,34 @@ describe('F07 R03 PR-5 — expense-status-view (saf)', () => {
       for (const status of ['PAID', 'CANCELLED', 'LAWYER_PAID', 'RECEIVED', 'SOMETHING_ELSE', '']) {
         expect(isExpenseClosedByOffsetOrReimbursement({ ...closed, status })).toBe(false);
       }
+    });
+  });
+
+  describe('expenseReservationView — kalanın yanında dağıtıma ayrılan tutar (FINAL R03 B02-EK-1)', () => {
+    const view = (remaining: string, reserved: string, status = 'SENT') => {
+      const { reservedForDistribution, distributionBlocked } = expenseReservationView({ status, remaining: D(remaining), reserved: D(reserved) });
+      return [reservedForDistribution, distributionBlocked];
+    };
+
+    it('ayrılan kalanı aşmıyorsa dağıtım kesinleştirilebilir; eşitlik takılma değildir', () => {
+      expect(view('1000', '300')).toEqual(['300.00', false]);
+      expect(view('300', '300')).toEqual(['300.00', false]);
+    });
+
+    it('ayrılan kalanı bir kuruş bile aşarsa, kalan bitmişse ya da sıfırın altındaysa dağıtım takılır', () => {
+      expect(view('299.99', '300')).toEqual(['300.00', true]);
+      expect(view('0', '0.01')).toEqual(['0.01', true]);
+      expect(view('-50', '10')).toEqual(['10.00', true]);
+    });
+
+    it('ayrılan yoksa kalan ne olursa olsun takılma yoktur', () => {
+      for (const remaining of ['1000', '0', '-50']) expect(view(remaining, '0')).toEqual(['0.00', false]);
+      expect(view('1000', '0', 'CANCELLED')).toEqual(['0.00', false]);
+    });
+
+    it('iptal edilmiş talebe dağıtım yazılamaz: ayrılan kalandan küçük olsa da takılmıştır', () => {
+      expect(view('1000', '300', 'CANCELLED')).toEqual(['300.00', true]);
+      expect(view('1000', '300', 'PAID')).toEqual(['300.00', false]);
     });
   });
 
