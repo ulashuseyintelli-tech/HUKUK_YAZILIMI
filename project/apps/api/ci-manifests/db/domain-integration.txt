@@ -238,6 +238,9 @@ src/modules/greeting/__tests__/greeting-delivery-outcome.db-gated.integration.sp
 #   F04 (posting / cancellation / reversal race): gercek PostgreSQL uzerinde iki commit
 #   sirasini bariyerlerle dogrular; kilitli Collection okumasi ve pre-post CAS regresyonu.
 src/modules/client-settlement/__tests__/f04-posting-reversal-race.db-gated.integration.spec.ts
+#   FINAL R01 D05-1 (FINAL R03 paket G): cok alacakli dosyada buro masraf iadesi satirinda alacakli zorunlu (gercek HTTP + PostgreSQL;
+#     sentetik): oneride ve kesinlestirmede kodlu 400, iz yok; alacakli secilince eslesme aranir; tek alacakli dosyada davranis ayni.
+src/modules/client-settlement/__tests__/disposition-firm-reimbursement-creditor.http.db-gated.integration.spec.ts
 #   B10-EXECUTION-AUTHORITY-REVOCATION-RACE-R01: yurutme yetkisi (Lawyer->User FOR SHARE) ile gercek
 #     LawyerService.update/delete iptallerinin gercek PostgreSQL'de serilesmesi; kilitsiz mutasyon 3 testi kirar.
 src/modules/office-approval/__tests__/execution-authority-revocation-race.db-gated.integration.spec.ts
@@ -258,6 +261,13 @@ src/modules/office-approval/__tests__/f02a-self-approval-identity-two-accounts.d
 #     NET 400 previewOffset'te korunur). Disposable DB'de 2/2 spec PASS; urun kodu/fixture DEGISMEDI.
 src/modules/client-settlement/__tests__/client-payout-replay.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/tm47d-happy-path-financial-qa.integration.spec.ts
+#   FINAL R03 paket G — F07 R03 K8: mahsup yalniz dagitim onayi verilmis masrafa (gercek HTTP + PostgreSQL; sentetik): onaysiz /
+#     reddedilmis talepte onizleme + uygulama kodlu 409 ve iz yok; secici ayni suzgec; mevcut etkin mahsup, tekrari ve iptali korunur.
+#     K-EK-22: LAWYER_PAID / RECEIVED talepte mahsup 409; butun durumlarda gercek odeme komutuyla ayni kabul / ret sonucu.
+src/modules/client-settlement/__tests__/client-offset-expense-rules.http.db-gated.integration.spec.ts
+#   K-EK-22 inceleme sonrasi: masraf gorunum kapsami bayragi acikken odemede 404 alinan masraf mahsupta da yoktur (onizleme, uygulama,
+#     ayrinti, iptal = olmayan kayit; uygunluk, liste ve dagitim onerisi adaylari suzulur); bayrak kapali / kapsam ici davranis ayni.
+src/modules/client-settlement/__tests__/client-offset-expense-view-scope.http.db-gated.integration.spec.ts
 #
 #   G1 + E1 — MUVEKKIL MUHASEBESI PARA BIRIMI SINIRI, GERCEK HTTP + disposable PostgreSQL (owner GO 2026-10-02):
 #     E1 (ekstre): TL kaynaklarla gecerli dosya / genel ekstre uretilir; TL disi / bos para birimi kaynakta (acilis devri dahil, dosya para
