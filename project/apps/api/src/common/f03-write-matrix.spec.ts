@@ -9,6 +9,9 @@
 jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu testin kapsamı dışında'); } }));
 jest.mock('./f03-boundary', () => ({ ...jest.requireActual('./f03-boundary'), limited: true }));
 
+// CI liste koşucusu NODE_ENV atamaz; tohum veri uçları yalnız test ortamında kayıtlıdır ve onlar da ölçülmelidir. AppModule'den önce kurulur.
+process.env.NODE_ENV = 'test';
+
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CallHandler, ExecutionContext, ForbiddenException } from '@nestjs/common';
