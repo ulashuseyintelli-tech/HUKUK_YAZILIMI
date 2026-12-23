@@ -189,6 +189,8 @@ describeDb("F06 R03 PR-4 — iade satırına bağlanabilir masraf talepleri (ger
         currency: "TRY",
         totalAmount: "1000",
         remaining: "1000",
+        commonRemaining: "1000.00",
+        reservedForDistribution: "0.00",
         createdAt: expect.stringMatching(/^2026-01-\d\dT00:00:00\.000Z$/),
       });
       // notu olmayan talepte açıklama aşama adıdır; aşamasız talepte sabit etiket

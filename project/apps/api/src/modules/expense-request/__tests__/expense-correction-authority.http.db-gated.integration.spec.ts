@@ -1,0 +1,140 @@
+// Belge modülleri grafiği pdf-poppler'a uzanabilir; paket Linux'ta yükleme anında process.exit(1) verir (CI emsali).
+jest.mock("pdf-poppler", () => ({
+  convert: async () => {
+    throw new Error("pdf-poppler is stubbed in unit tests");
+  },
+}));
+
+import { INestApplication } from "@nestjs/common";
+import { PrismaClient } from "@prisma/client";
+import { randomUUID } from "node:crypto";
+import * as request from "supertest";
+import { buildScopeApp, scopeFlag } from "../../../../test/p3-scope-world";
+import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
+import { ExpenseRequestModule } from "../expense-request.module";
+import {
+  cleanupOffices, createActor, createCase, createClient, createOffice, ELIGIBLE_ACTORS, INELIGIBLE_ACTORS, OfficeActor, officeFootprint,
+} from "./expense-office-world.fixture";
+
+/**
+ * FINAL R03 — F07 K12 (b): masraf talebinin iptali ile ödemesinin ters kaydı yalnız büro ortağına / yöneticisine açıktır.
+ *  - yetkisiz aktör iki işlemde de AYNI kod ve metinle reddedilir; mali kayıt, denetim ve görev değişmez;
+ *  - ortak ve yönetici iki işlemi de bugünkü gibi yapar;
+ *  - görünmeyen talep yetkiden önce 404'tür: yetkisiz aktör 403 / 404 farkından talebin varlığını öğrenemez.
+ * Gerçek modül grafiği + gerçek HTTP + tek kullanımlık PostgreSQL. Bütün kayıtlar sentetiktir.
+ */
+const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !TEST_DB_URL) throw new Error("Expense correction authority requires TEST_DATABASE_URL in CI.");
+const describeDb = TEST_DB_URL ? describe : describe.skip;
+
+const CANCEL_REASON = "Sentetik iptal gerekçesi";
+const REVERSAL_REASON = "Sentetik ters kayıt gerekçesi";
+
+describeDb("FINAL R03 F07 K12 — iptal ve ters kayıt ortak / yönetici yetkisi (gerçek HTTP + tek kullanımlık PostgreSQL)", () => {
+  jest.setTimeout(600_000);
+  const flag = scopeFlag("OFFICE_EXPENSE_VIEW_SCOPE_ENABLED");
+  let db: PrismaClient;
+  let app: INestApplication;
+  let tenantId = "";
+  let caseId = "";
+  /** Ödenmemiş, açık görevi olan talep (iptal hedefi). */
+  let unpaidId = "";
+  /** 600,00 TRY ödemesi kayıtlı talep (ters kayıt hedefi). */
+  let paidId = "";
+  let paymentId = "";
+
+  const post = (actorId: string, path: string, body: object) => request(app.getHttpServer()).post(path).set("x-test-user-id", actorId).send(body);
+  const cancel = (actorId: string, reason = CANCEL_REASON) => post(actorId, `/expense-requests/${unpaidId}/cancel`, { reason });
+  const reverse = (actorId: string) => post(actorId, `/expense-requests/${paidId}/payments/${paymentId}/reverse`, { reason: REVERSAL_REASON });
+  const reversalOptions = (actorId: string) =>
+    request(app.getHttpServer()).get(`/expense-requests/${paidId}/payments/reversal-options`).set("x-test-user-id", actorId);
+  const footprint = () => officeFootprint(db, tenantId);
+  /** Kartı dosyaya bağlı aktör: ret yalnız yetkiden doğar, dosya ilişkisinin yokluğundan değil. */
+  const linkedActor = (actor: OfficeActor) => createActor(db, tenantId, actor, caseId);
+
+  beforeAll(async () => {
+    db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+    await db.$connect();
+    app = await buildScopeApp(() => db, [ExpenseRequestModule]);
+  });
+  beforeEach(async () => {
+    flag.off();
+    tenantId = await createOffice(db, "f07k12");
+    const { userId: partnerId } = await createActor(db, tenantId, { rank: "PARTNER" });
+    const clientId = await createClient(db, tenantId);
+    caseId = await createCase(db, tenantId, [[clientId, "ALACAKLI"]]);
+    const taskId = (await db.task.create({ data: { tenantId, caseId, title: "Sentetik masraf takibi", createdById: partnerId } })).id;
+    const base = { tenantId, caseId, clientId, createdById: partnerId, totalAmount: 1000, currency: "TRY", status: "SENT" } as const;
+    unpaidId = (await db.expenseRequest.create({ data: { ...base, taskId } })).id;
+    paidId = (await db.expenseRequest.create({ data: base })).id;
+    const paid = await post(partnerId, `/expense-requests/${paidId}/payment`, {
+      amount: 600, paymentDate: "2026-02-01T10:00:00.000Z", method: "CASH", idempotencyKey: randomUUID(),
+    });
+    expect(paid.status).toBe(201);
+    paymentId = paid.body.payments[0].id;
+  });
+  afterEach(() => cleanupOffices(db, [tenantId]));
+  afterAll(async () => {
+    flag.restore();
+    await app?.close();
+    await db?.$disconnect();
+  });
+
+  const expectSameRefusal = (responses: request.Response[]) => {
+    const [{ body }] = responses;
+    expect(body).toMatchObject({ code: "EXPENSE_CORRECTION_FORBIDDEN", message: expect.stringMatching(/yalnız büro ortağı ya da yöneticisi.*isteyin/) });
+    expect(responses.map((res) => [res.status, res.body])).toEqual(responses.map(() => [403, body]));
+  };
+
+  it.each(Object.entries(INELIGIBLE_ACTORS))("%s: iptal ve ters kayıt aynı kod ve metinle reddedilir; mali kayıt, denetim ve görev değişmez", async (_label, actor) => {
+    const { userId } = await linkedActor(actor);
+    const before = await footprint();
+    expectSameRefusal([await cancel(userId), await reverse(userId), await reversalOptions(userId)]);
+    expect(await footprint()).toEqual(before);
+  });
+
+  it.each(Object.entries(ELIGIBLE_ACTORS))("%s: iptal bağlı açık görevi kapatır, ters kayıt avansı geri alır; ikisi de aktörüyle denetime yazılır", async (_label, actor) => {
+    const { userId } = await linkedActor(actor);
+    const cancelled = await cancel(userId);
+    expect([cancelled.status, cancelled.body.status]).toEqual([201, "CANCELLED"]);
+    const reversed = await reverse(userId);
+    expect([reversed.status, reversed.body.status, reversed.body.originalAmount]).toEqual([201, "CREATED", "600.00"]);
+
+    const after = await footprint();
+    expect(after.tasks.map((task) => [task.status, task.resolutionType])).toEqual([["COMPLETED", "AUTO_SYSTEM"]]);
+    expect(after.balances.map((row) => Number(row.balance))).toEqual([0]);
+    expect(after.reversals).toHaveLength(1);
+    expect(after.audits.filter((row) => row.expenseRequestId === unpaidId).map((row) => [row.action, row.userId])).toEqual([["CANCELLED", userId]]);
+    expect(after.audits.filter((row) => row.action !== "PAYMENT_RECORDED").every((row) => row.userId === userId)).toBe(true);
+  });
+
+  it("tamamlanmış işlemin tekrarı da yetki ister: yetkisiz aktör iptal ya da ters kayıt sonucunu alamaz", async () => {
+    const { userId: managerId } = await linkedActor(ELIGIBLE_ACTORS["yönetici avukat"]);
+    expect([(await cancel(managerId)).status, (await reverse(managerId)).status]).toEqual([201, 201]);
+    const { userId } = await linkedActor(INELIGIBLE_ACTORS.avukat);
+    const before = await footprint();
+    expectSameRefusal([await cancel(userId), await reverse(userId)]);
+    expect(await footprint()).toEqual(before);
+  });
+
+  it("yetki işlem anında okunur: unvanı düşürülen yönetici sonraki istekte reddedilir", async () => {
+    const { userId, lawyerId } = await linkedActor(ELIGIBLE_ACTORS["yönetici avukat"]);
+    expect((await reversalOptions(userId)).status).toBe(200);
+    await db.lawyer.update({ where: { id: lawyerId }, data: { lawyerRank: "AUTHORIZED" } });
+    const before = await footprint();
+    expectSameRefusal([await cancel(userId), await reverse(userId)]);
+    expect(await footprint()).toEqual(before);
+  });
+
+  it("masraf kapsamı açıkken görünmeyen talep yetkiden önce 404'tür; dosyaya bağlı yetkisiz avukat 403 alır; hiçbir satır yazılmaz", async () => {
+    flag.on();
+    const { userId: linkedId } = await linkedActor(INELIGIBLE_ACTORS.avukat);
+    const { userId: outsiderId } = await createActor(db, tenantId, INELIGIBLE_ACTORS.avukat);
+    const before = await footprint();
+    expectSameRefusal([await cancel(linkedId), await reverse(linkedId)]);
+    for (const res of [await cancel(outsiderId), await reverse(outsiderId)]) {
+      expect([res.status, res.body.code]).toEqual([404, undefined]);
+    }
+    expect(await footprint()).toEqual(before);
+  });
+});

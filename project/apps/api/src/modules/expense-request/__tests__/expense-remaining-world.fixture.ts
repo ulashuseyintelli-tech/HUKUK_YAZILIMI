@@ -46,7 +46,8 @@ export async function createRemainingWorld(
     (await db.user.create({ data: { tenantId: tenant, email: `${key}-${suffix}@example.test`, name: 'Synthetic', surname: key, role } })).id;
   const adminId = await mkUser(tenantId, 'admin');
   const foreignAdminId = await mkUser(foreignTenantId, 'foreign');
-  await db.lawyer.create({ data: { tenantId, name: 'Synthetic', surname: 'Partner', lawyerRank: 'PARTNER', userId: adminId } });
+  // Onay kararı iki tarafın da kimliği kanıtlı kişi olmasını ister (B03-b); numaralar üretilmiştir.
+  await db.lawyer.create({ data: { tenantId, name: 'Synthetic', surname: 'Partner', lawyerRank: 'PARTNER', userId: adminId, tckn: '10000000146' } });
   const clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Client' } })).id;
   const caseId = (await db.case.create({ data: { tenantId, type: 'GENERAL_EXECUTION', fileNumber: `F07P1-${suffix}`, clientId, currency } })).id;
   const caseClientId = (await db.caseClient.create({ data: { caseId, clientId, role: 'ALACAKLI' } })).id;
@@ -119,9 +120,33 @@ export async function seedPostedReimbursement(db: PrismaClient, w: RemainingWorl
   };
 }
 
-/** Onaylanmış, henüz kayda geçmemiş (DISTRIBUTION_APPROVED) masraf iadesi dağıtımı — gerçek `post` çağrısının girdisi. */
-export async function seedApprovedReimbursement(db: PrismaClient, w: RemainingWorld, amount: string | number): Promise<string> {
+/** Ortak (PARTNER) kartı olan ikinci hesap: dağıtım onayında talep edenden FARKLI karar veren kişi. */
+export async function createWorldPartner(db: PrismaClient, w: RemainingWorld, key: string): Promise<string> {
+  const userId = await createWorldUser(db, w, key);
+  await db.lawyer.create({ data: { tenantId: w.tenantId, name: 'Synthetic', surname: key, lawyerRank: 'PARTNER', userId, tckn: '20000000046' } });
+  return userId;
+}
+
+/** Bekletilen (HELD_PENDING_DISTRIBUTION) dağıtım + gerçek `DispositionPostingService.recommend` çağrısının satırları. */
+export async function seedHeldReimbursement(db: PrismaClient, w: RemainingWorld, amount: string | number) {
   const collectionId = await seedCollection(db, w, D(amount));
+  const dispositionId = (await db.collectionDisposition.create({
+    data: {
+      tenantId: w.tenantId, caseId: w.caseId, collectionId, beneficiaryScope: 'SINGLE_CASE_CLIENT', caseClientId: w.caseClientId,
+      status: 'HELD_PENDING_DISTRIBUTION', totalAmount: D(amount), currency: currencyOf(w), createdById: w.adminId,
+    } as never,
+  })).id;
+  const lines = [{ type: 'CLIENT_EXPENSE_REIMBURSEMENT', amount: String(amount), expenseRequestId: w.expenseRequestId, caseClientId: w.caseClientId }];
+  return { dispositionId, lines };
+}
+
+/**
+ * Onaylanmış, henüz kayda geçmemiş (DISTRIBUTION_APPROVED) masraf iadesi dağıtımı — gerçek `post` çağrısının girdisi.
+ * `advance` verilirse iadeden ÖNCE yazılan ikinci bir satır taşır: dosyanın avansına giden pay (OFFSET_CLIENT_ADVANCE).
+ */
+export async function seedApprovedReimbursement(db: PrismaClient, w: RemainingWorld, amount: string | number, advance: string | number = 0): Promise<string> {
+  const total = D(amount).plus(advance);
+  const collectionId = await seedCollection(db, w, total);
   const approval = await db.officeApprovalRequest.create({
     data: {
       tenantId: w.tenantId, actionCode: 'COLLECTION_DISPOSITION_POST', targetType: 'COLLECTION_DISPOSITION', targetRef: 'pending',
@@ -132,8 +157,11 @@ export async function seedApprovedReimbursement(db: PrismaClient, w: RemainingWo
   return (await db.collectionDisposition.create({
     data: {
       tenantId: w.tenantId, caseId: w.caseId, collectionId, beneficiaryScope: 'SINGLE_CASE_CLIENT', caseClientId: w.caseClientId,
-      status: 'DISTRIBUTION_APPROVED', totalAmount: D(amount), currency: currencyOf(w), approvalRequestId: approval.id, approvedById: w.adminId,
-      lines: { create: [{ type: 'CLIENT_EXPENSE_REIMBURSEMENT', amount: D(amount), expenseRequestId: w.expenseRequestId, caseClientId: w.caseClientId }] },
+      status: 'DISTRIBUTION_APPROVED', totalAmount: total, currency: currencyOf(w), approvalRequestId: approval.id, approvedById: w.adminId,
+      lines: { create: [
+        ...(D(advance).gt(0) ? [{ type: 'OFFSET_CLIENT_ADVANCE', amount: D(advance) }] : []),
+        { type: 'CLIENT_EXPENSE_REIMBURSEMENT', amount: D(amount), expenseRequestId: w.expenseRequestId, caseClientId: w.caseClientId },
+      ] },
     } as never,
   })).id;
 }

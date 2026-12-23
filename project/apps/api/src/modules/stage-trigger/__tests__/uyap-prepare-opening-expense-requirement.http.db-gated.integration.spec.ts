@@ -565,7 +565,8 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
       const requestId = await createManualRequest(caseId, withAdvanceFee);
       expect(await gateStatus(caseId)).not.toHaveProperty('openingExpense');
 
-      const cancelled = await post(`/expense-requests/${requestId}/cancel`, { reason: 'yanlış girildi' });
+      // FINAL R03 F07 K12: talebi yalnız büro ortağı / yöneticisi iptal eder.
+      const cancelled = await post(`/expense-requests/${requestId}/cancel`, { reason: 'yanlış girildi' }, advanceUserId);
       expect(cancelled.status).toBe(201);
 
       expect(await gateStatus(caseId)).toMatchObject({ isBlocked: true, blockingExpenses: [], openingExpense: { reasonCode: NOT_DETERMINED } });

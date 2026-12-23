@@ -38,6 +38,9 @@ export interface ExpensePaymentHistory {
   readonly commonRemaining?: number;
   /** Uygulanan tutarlar talebi aşıyor (ham ortak kalan negatif): kayıt incelenmelidir. Yalnız `commonRemaining` varken bulunur. */
   readonly remainingNeedsReview?: boolean;
+  /** Kesinleşmemiş dağıtımlara ayrılan tutar ve dağıtımın bu hâliyle kesinleştirilememesi (FINAL R03 B02-EK-1). Eski yanıtta yoktur. */
+  readonly reservedForDistribution?: string;
+  readonly distributionBlocked?: boolean;
   readonly payments: readonly ExpensePaymentRow[];
   /** Ödeme satırları ters kayıt bilgisini taşıyor (`reversedAt` alanı var): ters çevrilmiş satır ayrı gösterilir. */
   readonly reversalsMarked?: true;
@@ -97,10 +100,12 @@ export async function readExpensePaymentHistory(expenseId: string): Promise<Expe
   const reversalsMarked = payments.length > 0 && payments.every((row) => row.reversedAt !== undefined);
   const listed = payments.reduce((sum, row) => sum + (row.reversedAt ? 0 : Math.round(row.amount * 100)), 0);
   const commonRemaining = typeof finance.remaining === 'string' && /^\d+\.\d{2}$/.test(finance.remaining) ? Number(finance.remaining) : null;
+  const reserved = typeof finance.reservedForDistribution === 'string' && /^\d+\.\d{2}$/.test(finance.reservedForDistribution) ? finance.reservedForDistribution : null;
   // Yeni alanlar yalnız sunucu verdiğinde eklenir: eski yanıtın çıktısı eskisiyle birebir aynıdır.
   return {
     totalAmount, paidAmount, remainingAmount, payments, listExceedsPaid: listed > Math.round(paidAmount * 100),
     ...(commonRemaining !== null ? { commonRemaining, remainingNeedsReview: finance.remainingNeedsReview === true } : {}),
+    ...(reserved !== null ? { reservedForDistribution: reserved, distributionBlocked: finance.distributionBlocked === true } : {}),
     ...(reversalsMarked ? { reversalsMarked: true as const } : {}),
   };
 }
@@ -124,7 +129,7 @@ export function verifyExpensePaymentResult(value: unknown, source: ExpensePaymen
  * kendi metni gösterilir. Hepsi "ödeme YAZILMADI" anlamına gelir (ret işlem içinde, yazımdan önce ya da geri alınarak verilir).
  */
 export const EXPENSE_PAYMENT_REJECTION_TEXT: Readonly<Record<string, string>> = {
-  EXPENSE_PAYMENT_ADVANCE_MISSING: 'Bu dosyada masraf avansı hesabı yok. Ödeme kaydedilmedi; önce dosyanın avans hesabı açılmalıdır.',
+  EXPENSE_PAYMENT_ADVANCE_MISSING: 'Bu dosyada masraf avansı hesabı yok ve talebin müvekkili dosyanın tek alacaklısı olmadığı için hesap ödemeyle kendiliğinden açılamadı. Ödeme kaydedilmedi; önce dosyanın avans hesabı açılmalıdır.',
   EXPENSE_PAYMENT_CURRENCY_MISMATCH: 'Dosyanın masraf avansı hesabı ile talebin para birimi farklı. Ödeme kaydedilmedi; iki para birimi aynı olmalıdır.',
   EXPENSE_PAYMENT_CURRENCY_MISSING: 'Talebin para birimi belirtilmemiş. Ödeme kaydedilmedi.',
   EXPENSE_PAYMENT_LAWYER_PAID_BLOCKED: 'Bu masrafı avukat karşılamış; talebe ödeme kaydedilemez. Ödeme kaydedilmedi.',

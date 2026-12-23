@@ -19,12 +19,13 @@ import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { AutomationModule } from '../../automation/automation.module';
 import { CaseModule } from '../../case/case.module';
+import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from '../../case/case-view-scope';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { OfficeApprovalModule } from '../../office-approval/office-approval.module';
 import { StageTriggerModule } from '../../stage-trigger/stage-trigger.module';
 import { SYSTEM_EXPENSE_REQUESTER } from '../expense-request.service';
-import { EXPENSE_VIEW_SCOPE_FLAG } from '../expense-view-scope';
+import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../expense-view-scope';
 import { OPENING_EXPENSE_TARGET_MISSING_STEP } from '../opening-expense-requirement';
 
 /**
@@ -217,9 +218,9 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
    * ÖLÇÜM: bürodaki HER hesap, aynı talep edenle açılmış kendi taze talebine gerçek `approve` çağrısı yapar. Kabul edilen
    * hesapların KİŞİ kümesi ile okuma alanındaki sayı karşılaştırılır. Reddedilen her çağrıda yazım olmadığı doğrulanır.
    */
-  async function measure(fx: OfficeFixture, createdById: string) {
+  async function measure(fx: OfficeFixture, createdById: string, readAs = fx.ids.ADMIN) {
     const probe = await makeRow(fx, createdById);
-    const count = (await viewOf(fx, probe)).independentApproverCount;
+    const count = (await viewOf(fx, probe, readAs)).independentApproverCount;
     const accepted: string[] = [];
     const refused: Record<string, string> = {};
     for (const key of Object.keys(fx.ids)) {
@@ -303,6 +304,66 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
 
       const delegate = await measure(cok, cok.ids.DELEGE);
       expect(delegate).toMatchObject({ count: 3, accepted: ['ORTAK_A', 'ORTAK_A_IKINCI', 'ORTAK_B', 'TALEP'], acceptedPersons: 3 });
+    });
+
+    it('masraf görünüm kapsamı açıkken (K-EK-01): talebi göremeyen onaycı 404 alır ve SAYILMAZ; dosyaya bağlı ya da büro geneli izinli onaycı sayılır', async () => {
+      const kapsam = await office('kapsam', [
+        { key: 'TALEP', lawyer: { rank: 'PARTNER', tckn: tc(1) } },
+        { key: 'BAGLI', lawyer: { rank: 'PARTNER', tckn: tc(2) } },
+        { key: 'IZINLI', lawyer: { rank: 'PARTNER', tckn: tc(3) }, unlinked: true },
+        { key: 'KAPSAM_DISI', lawyer: { rank: 'PARTNER', tckn: tc(4) }, unlinked: true },
+      ]);
+      const { tenantId, ids } = kapsam;
+      await prisma.permissionGrant.create({ data: { tenantId, subjectUserId: ids.IZINLI, permissionKey: EXPENSE_VIEW_ALL_KEY, effect: 'ALLOW', scope: 'GLOBAL' } as never });
+      const run = () => measure(kapsam, ids.TALEP, ids.TALEP);
+      const previous = process.env[EXPENSE_VIEW_SCOPE_FLAG];
+      try {
+        delete process.env[EXPENSE_VIEW_SCOPE_FLAG];
+        expect(await run()).toMatchObject({ count: 3, accepted: ['BAGLI', 'IZINLI', 'KAPSAM_DISI'], acceptedPersons: 3 });
+
+        process.env[EXPENSE_VIEW_SCOPE_FLAG] = 'true';
+        const scoped = await run();
+        expect(scoped).toMatchObject({ count: 2, accepted: ['BAGLI', 'IZINLI'], acceptedPersons: 2 });
+        expect(scoped.refused.KAPSAM_DISI).toBe('404:');
+
+        // Talebi gören bağımsız onaycı kalmazsa sayı 0'dır (ekrandaki "uygun bağımsız onaycı yok" uyarısının kaynağı).
+        await prisma.permissionGrant.deleteMany({ where: { tenantId } });
+        await prisma.caseLawyer.deleteMany({ where: { caseId: kapsam.caseId, lawyer: { userId: ids.BAGLI } } });
+        expect(await run()).toMatchObject({ count: 0, accepted: [], acceptedPersons: 0 });
+      } finally {
+        if (previous === undefined) delete process.env[EXPENSE_VIEW_SCOPE_FLAG];
+        else process.env[EXPENSE_VIEW_SCOPE_FLAG] = previous;
+      }
+    });
+
+    it('sayım, yazma kapısının birleşik kapsamını kullanır: masraf ve dosya bayrağının dört durumunda da gerçek kararla aynıdır', async () => {
+      const ortak = (key: string, n: number, unlinked = true): AccountSpec => ({ key, lawyer: { rank: 'PARTNER', tckn: tc(n) }, unlinked });
+      const fx = await office('birlesik', [
+        ortak('TALEP', 1, false), ortak('BAGLI', 2, false), ortak('ACAN', 3), ortak('MASRAF_IZINLI', 4), ortak('IKI_IZINLI', 5), ortak('ILISKISIZ', 6),
+      ]);
+      const { tenantId, ids } = fx;
+      await prisma.case.update({ where: { id: fx.caseId }, data: { createdById: ids.ACAN } });
+      for (const [subjectUserId, permissionKey] of [[ids.MASRAF_IZINLI, EXPENSE_VIEW_ALL_KEY], [ids.IKI_IZINLI, EXPENSE_VIEW_ALL_KEY], [ids.IKI_IZINLI, CASE_VIEW_ALL_KEY]]) {
+        await prisma.permissionGrant.create({ data: { tenantId, subjectUserId, permissionKey, effect: 'ALLOW', scope: 'GLOBAL' } as never });
+      }
+      const flags = [EXPENSE_VIEW_SCOPE_FLAG, CASE_VIEW_SCOPE_FLAG];
+      const previous = flags.map((name) => process.env[name]);
+      const set = (name: string, value: string | undefined) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; };
+      try {
+        for (const [expense, caseView, accepted] of [
+          ['true', 'true', ['BAGLI', 'IKI_IZINLI']],
+          ['true', undefined, ['BAGLI', 'IKI_IZINLI', 'MASRAF_IZINLI']],
+          [undefined, 'true', ['ACAN', 'BAGLI', 'IKI_IZINLI']],
+          [undefined, undefined, ['ACAN', 'BAGLI', 'IKI_IZINLI', 'ILISKISIZ', 'MASRAF_IZINLI']],
+        ] as Array<[string | undefined, string | undefined, string[]]>) {
+          set(flags[0], expense);
+          set(flags[1], caseView);
+          const m = await measure(fx, ids.TALEP, ids.TALEP);
+          expect({ expense, caseView, count: m.count, accepted: m.accepted }).toEqual({ expense, caseView, count: accepted.length, accepted });
+        }
+      } finally {
+        flags.forEach((name, i) => set(name, previous[i]));
+      }
     });
 
     it('sayım yalnız kararı bekleyen ve iptal edilmemiş talepte üretilir; yanıt aday kimliği / adı taşımaz; mevcut alanlar aynen kalır', async () => {

@@ -59,6 +59,7 @@ function makeDb(opts: any = {}) {
     },
     collectionDispositionLine: {
       findMany: jest.fn().mockResolvedValue(opts.payableLines ?? [{ amount: D(1000), disposition: { collectionId: 'col1' } }]),
+      groupBy: jest.fn().mockResolvedValue(opts.reservedLines ?? []), // FINAL R03 B02-EK-1: dağıtıma ayrılan tutar
     },
     collection: { findMany: jest.fn().mockResolvedValue(opts.confirmed ?? [{ id: 'col1' }]) },
     clientPayout: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: opts.paid ?? null } }) },
@@ -85,6 +86,8 @@ function makeDb(opts: any = {}) {
     auditLog: {
       findMany: jest.fn().mockResolvedValue(opts.auditRows ?? []),
     },
+    // FINAL R03 K-EK-05: kalan bitince / yeniden açılınca görev adımı bakar (bu birim testlerinde bağlı görev yok).
+    task: { findMany: jest.fn().mockResolvedValue([]) },
     $executeRaw: jest.fn().mockResolvedValue(1),
     $queryRaw: jest.fn().mockResolvedValue([]), // B10: aktör satırı FOR SHARE kilidi
   };
@@ -644,6 +647,17 @@ describe('ClientOffsetService.getEligibility', () => {
     expect(res.eligibleExpenseRequests).toHaveLength(0);
   });
 
+  it('FINAL R03 B02-EK-1: dağıtıma ayrılan tutar ayrı alandır; kalan düşmez ve uygunluğu değiştirmez (açık ve kapalı satırda)', async () => {
+    const row = (id: string, expenseApprovalStatus: string) => ({ id, caseId: 'case-E', totalAmount: D(300), paidTotal: D(0), currency: 'TRY', status: 'PENDING', expenseApprovalStatus, case: { fileNumber: '2026/2' } });
+    const db = makeDb({
+      erList: [row('er-1', 'APPROVED'), row('er-2', 'APPROVED'), row('er-3', 'PENDING_APPROVAL')],
+      reservedLines: [{ expenseRequestId: 'er-1', _sum: { amount: D(300) } }, { expenseRequestId: 'er-3', _sum: { amount: D(120.5) } }],
+    });
+    const res = await svc(db).service.getEligibility('t1', 'u1', 'cl-1', 'TRY');
+    expect([...res.eligibleExpenseRequests, ...res.offsetBlockedExpenseRequests].map((e) => [e.expenseRequestId, e.unpaidAmount, e.reservedForDistribution]))
+      .toEqual([['er-1', '300', '300.00'], ['er-2', '300', '0.00'], ['er-3', '300', '120.50']]);
+  });
+
   // C-2a — canApply UX flag (güvenlik DEĞİL)
   it('canApply true (PARTNER)', async () => {
     const db = makeDb({ user: PARTNER });
@@ -827,7 +841,8 @@ describe('F07 R03 K8 — mahsup yalnız dağıtım onayı verilmiş masrafa', ()
     reverseDb.clientOffset.findFirst.mockResolvedValueOnce(APPLY_ROW()).mockResolvedValueOnce(null);
     reverseDb.clientOffset.create.mockResolvedValue({ id: 'rev-new', createdAt: REVERSAL_CREATED_AT });
     await expect(svc(reverseDb).service.reverseOffset('t1', 'u1', 'off-1', REVERSE())).resolves.toMatchObject({ created: true });
-    expect(reverseDb.expenseRequest.findFirst).not.toHaveBeenCalled();
+    // FINAL R03 K-EK-05: iptal, görev adımı için yalnız tutarları okur; onay durumu okunmaz.
+    expect(reverseDb.expenseRequest.findFirst.mock.calls.map(([query]: any[]) => Object.keys(query.select).sort())).toEqual([['paidTotal', 'totalAmount']]);
   });
 
   it('getEligibility: onaysız talep seçicide yok; nedeniyle ayrı alanda ve kalan tutarı doğru', async () => {

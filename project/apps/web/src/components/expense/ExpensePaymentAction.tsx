@@ -12,6 +12,8 @@ import {
   describeExpensePaymentEmail, describeExpensePaymentFailure, formatExpensePaymentAmount, postExpensePayment,
   readExpensePaymentHistory, readExpensePaymentSource, verifyExpensePaymentResult, type ExpensePaymentHistory,
 } from '@/lib/api/expense-payment';
+import { expenseReservationNote } from './expense-reservation-note';
+import { expenseSettlementNote } from './expense-settlement-note';
 
 const METHOD_LABELS: Record<string, string> = { BANK_TRANSFER: 'Banka kaydı', CASH: 'Nakit', OTHER: 'Diğer' };
 const RECONCILIATION_TEXT: Record<ExpensePaymentReconciliation | 'UNREAD', string> = {
@@ -25,7 +27,8 @@ const displayDate = (iso: string) => { const [y, m, d] = iso.slice(0, 10).split(
 const attemptStorage = (): Storage | null => { try { return typeof window === 'undefined' ? null : window.sessionStorage; } catch { return null; } };
 
 /**
- * Records an existing receipt; does not execute a bank transfer or create an advance account.
+ * Records an existing receipt; does not execute a bank transfer. Avans hesabını ekran açmaz: hesap yoksa sunucu ilk ödemeyle aynı
+ * işlemde açar (FINAL R03 K-EK-02; yalnız dosyada tek alacaklı varsa).
  *
  * F07 R03 PR-6: kalan ve önceki ödemeler gösterilir; başarılı kısmi kayıttan sonra yeniden okunur ve yeni ödeme başlatılabilir.
  * İşlem anahtarı POST'tan önce sekme kaydına yazılır (ham içerik yazılmaz); yanıt kaybında ya da yenilemede AYNI içerik aynı
@@ -168,6 +171,10 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
     } finally { if (current.current === key) { pending.current = false; setBusy(false); } }
   };
   const money = (value: number) => formatExpensePaymentAmount(value, currency ?? '');
+  const settlement = shownHistory?.value
+    ? expenseSettlementNote({ status, ...shownHistory.value, remaining: shownHistory.value.commonRemaining ?? null }, money) : null;
+  // B02-EK-1: dağıtıma ayrılan tutar ödemeyi sınırlamaz; ödemenin dağıtıma etkisi yalnız söylenir.
+  const reservation = shownHistory?.value ? expenseReservationNote({ status, ...shownHistory.value }, money) : null;
   return <div className="mt-2 border-t pt-2 text-xs">
     <button type="button" onClick={open} disabled={busy || closed} className="rounded border px-2 py-1">Ödeme kaydet</button>
     {openAttempt && <p role="status" data-testid="expense-payment-unresolved">
@@ -181,7 +188,7 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
         : ' Bu deneme tarayıcı kaydına yazılamadı; işlem anahtarı yalnız bu sayfada duruyor. Sonuç doğrulanana kadar sayfayı yenilemeyin ve sekmeyi kapatmayın; önceki ödemeleri kontrol edin.'}
     </p>}
     {opened && currency && !closed && <div>
-      <p>Talep para birimi: {currency}. Mevcut ve aynı para biriminde avans hesabı gerekir.</p>
+      <p>Talep para birimi: {currency}. Dosyanın avans hesabı yoksa ilk ödemeyle bu para biriminde açılır (dosyada tek alacaklı varsa). Var olan hesabın para birimi farklıysa ödeme kaydedilmez.</p>
       {shownHistory?.value ? <>
         {shownHistory.value.commonRemaining !== undefined ? <p data-testid="expense-payment-remaining">
           Kalan: {money(shownHistory.value.commonRemaining)} · Toplam: {money(shownHistory.value.totalAmount)} · Ödenen: {money(shownHistory.value.paidAmount)}.
@@ -190,6 +197,11 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
           Kayıtlı ödemelere göre kalan: {money(shownHistory.value.remainingAmount)} · Toplam: {money(shownHistory.value.totalAmount)} · Ödenen: {money(shownHistory.value.paidAmount)}.
           {' '}Mahsup ve iade bu tutara dahil değildir; kesin tavanı sunucu ödeme anında uygular.
         </p>}
+        {reservation && <p data-testid="expense-payment-reserved">
+          {reservation.reserved}.{!reservation.warning && ' Ödeme engellenmez; kalanı bu tutarın altına düşüren ödemeden sonra dağıtım kesinleştirilemez.'}
+        </p>}
+        {settlement && <p data-testid="expense-payment-settlement">{settlement}. Yeni ödeme kaydedilemez.</p>}
+        {reservation?.warning && <p data-testid="expense-payment-distribution-blocked" className="text-amber-700">{reservation.warning}</p>}
         {shownHistory.value.remainingNeedsReview && <p data-testid="expense-payment-remaining-review">Uygulanan tutarlar talebi aşıyor; kayıt için inceleme gerekir.</p>}
         {shownHistory.value.payments.length === 0 ? <p>Kayıtlı ödeme yok.</p> : <ul aria-label="Önceki ödemeler">
           {shownHistory.value.payments.map(row => <li key={row.id} data-reversed={row.reversedAt ? 'true' : undefined}>

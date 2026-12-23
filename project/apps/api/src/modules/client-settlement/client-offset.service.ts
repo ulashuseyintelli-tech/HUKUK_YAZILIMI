@@ -16,9 +16,11 @@ import { ClientSettlementReadService } from './client-settlement-read.service';
 import { CreateClientOffsetDto, ReverseClientOffsetDto, PreviewClientOffsetDto } from './dto/client-offset.dto';
 import { clientOffsetLockKey } from './expense-remaining-lock';
 import { payoutLockKey } from './payout-lock';
+import { syncExpenseTasksWithRemaining } from '../expense-request/expense-task-link';
 import { lockAndAssertExecutionRole } from '../office-approval/office-approval-execution-authority';
 import { actorExpenseScopeWhere } from './expense-visibility';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
+import { sumOpenReimbursementReservations } from './reimbursement-reservation';
 
 const ZERO = new Prisma.Decimal(0);
 const ELIGIBLE_ROLES = ['ALACAKLI', 'ORTAK_ALACAKLI'];
@@ -50,6 +52,8 @@ export interface EligibleExpenseRequest {
   clientId: string;
   currency: string;
   unpaidAmount: string;
+  /** Kesinleşmemiş dağıtımlara ayrılan tutar (iki ondalık). Kalandan düşülmez, mahsubu sınırlamaz; bilgidir (FINAL R03 B02-EK-1). */
+  reservedForDistribution: string;
   caseNumber: string;
   requestStatus: string;
 }
@@ -291,6 +295,7 @@ export class ClientOffsetService {
       where: { tenantId, clientId, status: { not: 'CANCELLED' }, ...(scope ? { AND: [scope] } : {}) },
       select: { id: true, caseId: true, totalAmount: true, paidTotal: true, currency: true, status: true, expenseApprovalStatus: true, case: { select: { fileNumber: true } } },
     });
+    const reserved = await sumOpenReimbursementReservations(this.prisma, tenantId, ers.map((e) => e.id));
     const eligibleExpenseRequests: EligibleExpenseRequest[] = [];
     const offsetBlockedExpenseRequests: OffsetBlockedExpenseRequest[] = [];
     for (const e of ers) {
@@ -303,6 +308,7 @@ export class ClientOffsetService {
           clientId,
           currency,
           unpaidAmount: unpaid.toString(),
+          reservedForDistribution: (reserved.get(e.id) ?? ZERO).toFixed(2),
           caseNumber: e.case?.fileNumber ?? '',
           requestStatus: e.status,
         };
@@ -446,8 +452,8 @@ export class ClientOffsetService {
       // Masraf ayağı (durum + toplam + ödenen) ortak kilit ALTINDA yeniden okunur: ödeme ve iptal aynı kilidi tutarak
       // yazar (ExpenseRequestService.findRemainingLockedRequest), bu yüzden kilit öncesi okunan satır bayat olabilir.
       // Bayat satırla hesap, ödenmiş talebe ikinci kez mahsup (kalan < 0) ya da iptal edilmiş talebe mahsup yazardı.
-      // Talep satırı burada KİLİTLENMEZ (yalnız okunur): ortak kilit → satır sırası ödeme/iptal tarafındadır; burada
-      // satır kilidi almak ters sırayı kurar.
+      // Talep satırı burada KİLİTLENMEZ (yalnız okunur). Kalan bittiyse satırı ve görevleri en sondaki görev adımı kilitler;
+      // sıra ödeme ve iptalle aynıdır: ortak kilit → talep satırı → görevler.
       const er = await this.validateLegs(tx, tenantId, dto);
       const { payableAvailable, expenseUnpaid, max } = await this.computeAvailability(tx, tenantId, dto, er);
       if (amount.gt(max)) {
@@ -511,6 +517,14 @@ export class ClientOffsetService {
           expenseCaseId: dto.expenseCaseId,
           expenseRequestId: dto.expenseRequestId,
         },
+      });
+
+      // FINAL R03 K-EK-05: mahsup kalanı bitirdiyse talebin açık görevleri kapanır (talep "ödendi" yazılmaz).
+      await syncExpenseTasksWithRemaining(tx, tenantId, {
+        expenseRequestId: dto.expenseRequestId,
+        remainingBefore: expenseUnpaid,
+        remainingAfter: expenseUnpaid.minus(amount),
+        producer: 'EXPENSE_OFFSET',
       });
 
       return { created: true as const, offsetId: offset.id };
@@ -643,6 +657,19 @@ export class ClientOffsetService {
           expenseRequestId: original.expenseRequestId,
           reason,
         },
+      });
+
+      // FINAL R03 K-EK-05: ters kayıt bitmiş kalanı yeniden açtıysa sistemin kapattığı görevler yeniden açılır.
+      const expense = await tx.expenseRequest.findFirst({
+        where: { id: original.expenseRequestId, tenantId }, select: { totalAmount: true, paidTotal: true },
+      });
+      if (!expense) throw new NotFoundException('Mahsup kaydı bulunamadı');
+      const remainingAfter = await this.readService.computeExpenseRemaining(tx, tenantId, original.expenseRequestId, expense.totalAmount, expense.paidTotal);
+      await syncExpenseTasksWithRemaining(tx, tenantId, {
+        expenseRequestId: original.expenseRequestId,
+        remainingBefore: remainingAfter.minus(original.amount),
+        remainingAfter,
+        producer: 'EXPENSE_OFFSET_REVERSAL',
       });
 
       return { created: true as const, offsetId: reversal.id, reversesOffsetId: original.id };

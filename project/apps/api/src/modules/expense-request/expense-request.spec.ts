@@ -94,6 +94,17 @@ const mockPrismaService: any = {
     findFirst: jest.fn(),
   },
   balanceLedger: { findUnique: jest.fn().mockResolvedValue(null) },
+  // B02-EK-1: dağıtıma ayrılan tutar okuması; burada açık dağıtım yok (gerçek değerler: expense-remaining-reserved, PostgreSQL).
+  collectionDispositionLine: { groupBy: jest.fn().mockResolvedValue([]) },
+  // Dosyanın avans hesabı VAR. Hesapsız dosyada ilk ödeme: expense-first-payment-advance-account (gerçek PostgreSQL, K-EK-02).
+  caseBalance: { findUnique: jest.fn().mockResolvedValue({ id: 'case-balance-1' }) },
+  // F07 K5: avukatın karşıladığı talep ortak / yönetici yetkisi ister. Yetkisiz aktörler: expense-lawyer-paid-authority (gerçek PostgreSQL).
+  user: {
+    findFirst: jest.fn().mockResolvedValue({
+      id: 'user-1', tenantId: 'tenant-1', role: 'USER', isActive: true, staffMember: null,
+      lawyer: { tenantId: 'tenant-1', isActive: true, lawyerRank: 'PARTNER' },
+    }),
+  },
   case: {
     findFirst: jest.fn(),
   },
@@ -750,7 +761,10 @@ describe('ExpenseRequestService - Property Tests', () => {
 
       expect(result).toEqual({ id: 'opening-via-stage' });
       expect(opening).toHaveBeenCalledTimes(1);
-      expect(opening).toHaveBeenCalledWith('case-1', 'tenant-1', 'user-1', undefined);
+      expect(opening).toHaveBeenCalledWith('case-1', 'tenant-1', 'user-1', undefined, undefined);
+      // FINAL R03 K-EK-07: hedef ve kapalı dosya gerekçesi açılış işlevine aynen geçer
+      await service.createStageExpenseSet('case-1', 'OPENING', 'tenant-1', 'user-1', { clientId: 'client-1', closedCaseReason: 'Kapanış sonrası masraf' });
+      expect(opening).toHaveBeenLastCalledWith('case-1', 'tenant-1', 'user-1', 'client-1', 'Kapanış sonrası masraf');
       // Aşama yolunun kendi okuma / yazma adımları hiç çalışmaz
       expect(mockPrismaService.case.findFirst).not.toHaveBeenCalled();
       expectNothingWritten();
@@ -1971,31 +1985,33 @@ describe('ExpenseViewService - Property Tests', () => {
 
     // İnceleme F-2 (nihai kapanış B02): ortak kalan BİLİNİYOR ve toplamdan küçükse (0 dahil) müvekkil talebi metni bunu
     // yazar; tam mahsupla kapanmış talep, hiç ödenmemiş taleple aynı metni vermez. Durum alanı DEĞİŞMEZ.
-    describe('müvekkil talebi metni — ortak kalan 0 iken de ayırt edilir (inceleme F-2)', () => {
+    describe('müvekkil talebi metni — ortak kalan 0 iken de ayırt edilir (inceleme F-2; FINAL R03 B02-EK-3 / K-EK-05)', () => {
       const unpaid = { ...mockExpenseData, status: 'SENT', paidTotal: new Decimal(0), payments: [] };
       const withRemaining = (expense: any, remaining: number) => viewService.expenseToClientRequest(expense, { remaining: new Decimal(remaining) });
 
-      it('tam mahsup (ödeme yok, ortak kalan 0): "(Kalan: 0,00 TL)" yazılır; dokunulmamış talepten farklıdır; durum BEKLIYOR kalır', () => {
+      it('tam mahsup (ödeme yok, ortak kalan 0): kalan 0,00 ve kapanış yazılır; talep tamamlanmış görünür, dokunulmamış talepten farklıdır', () => {
         const untouched = withRemaining(unpaid, 1500);
         const offsetClosed = withRemaining(unpaid, 0);
         expect(untouched.content).toBe('Takip Açılış Masrafları - 1.500,00 TL');
-        expect(offsetClosed.content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL)');
-        expect([untouched.status, offsetClosed.status]).toEqual(['BEKLIYOR', 'BEKLIYOR']);
+        expect(offsetClosed.content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL; mahsup / iade ile kapandı)');
+        expect([untouched.status, offsetClosed.status]).toEqual(['BEKLIYOR', 'TAMAMLANDI']);
         expect(offsetClosed.amount).toBe(1500);
       });
 
       it('fazla uygulama (ortak kalan eksi): kırpılmış 0,00 yazılır, eksi tutar yazılmaz', () => {
-        expect(withRemaining(unpaid, -200).content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL)');
+        expect(withRemaining(unpaid, -200).content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL; mahsup / iade ile kapandı)');
       });
 
-      it('karma kapanış (kısmi ödeme + mahsup, ortak kalan 0): kalan 0,00 yazılır; durum KISMI kalır', () => {
+      it('karma kapanış (kısmi ödeme + mahsup, ortak kalan 0): kalan 0,00 ve kapanış yazılır; talep tamamlanmış görünür; kalan varken KISMI kalır', () => {
         const mixed = withRemaining({ ...mockExpenseData, status: 'PARTIAL' }, 0);
-        expect(mixed.content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL)');
-        expect(mixed.status).toBe('KISMI');
+        expect(mixed.content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL; mahsup / iade ile kapandı)');
+        expect(mixed.status).toBe('TAMAMLANDI');
+        const open = withRemaining({ ...mockExpenseData, status: 'PARTIAL' }, 300);
+        expect([open.content, open.status]).toEqual(['Takip Açılış Masrafları - 1.500,00 TL (Kalan: 300,00 TL)', 'KISMI']);
       });
 
       it('dövizli talepte kalan talebin para birimiyle yazılır', () => {
-        expect(withRemaining({ ...unpaid, currency: 'USD' }, 0).content).toBe('Takip Açılış Masrafları - 1.500,00 USD (Kalan: 0,00 USD)');
+        expect(withRemaining({ ...unpaid, currency: 'USD' }, 0).content).toBe('Takip Açılış Masrafları - 1.500,00 USD (Kalan: 0,00 USD; mahsup / iade ile kapandı)');
       });
 
       it('karşı örnekler: tam ÖDENMİŞ talep (TAMAMLANDI) ve ek bilgi verilmeyen çağrı eskisiyle aynıdır', () => {
@@ -2259,14 +2275,16 @@ describe('getExpenseSummaryForCase - clientId filtresi (TM3 Faz7-V)', () => {
     expect(where.clientId).toBeUndefined();
   });
 
-  it('CL-R12: legacy response remains exact and never calls the remaining reader', async () => {
+  // K-EK-06: alan listesi aynı kalır; bekleyen iki toplam artık ortak kalandandır (önceden toplam − ödenen: 800).
+  it('CL-R12 / K-EK-06: legacy field list remains exact; pending totals come from the canonical remaining', async () => {
     mockPrismaService.expenseRequest.findMany.mockResolvedValue([
       { id: 'er', currency: 'TRY', totalAmount: new Decimal(1000), paidTotal: new Decimal(200), status: 'PARTIAL', gateType: 'BLOCKING' },
     ]);
+    mockClientSettlementReadService.computeExpenseRemaining.mockResolvedValueOnce(new Decimal(470));
     expect(await service.getExpenseSummaryForCase('t1', 'case-1', 'client-1')).toEqual({
-      totalRequested: 1000, totalPaid: 200, totalPending: 800, requestCount: 1, paidCount: 0, pendingCount: 1, blockingUnpaid: 800,
+      totalRequested: 1000, totalPaid: 200, totalPending: 470, requestCount: 1, paidCount: 0, pendingCount: 1, blockingUnpaid: 470,
     });
-    expect(mockClientSettlementReadService.computeExpenseRemaining).not.toHaveBeenCalled();
+    expect(mockClientSettlementReadService.computeExpenseRemaining).toHaveBeenCalledTimes(1);
   });
 
   it('CL-R12: real Nest DI resolves the canonical reader; opt-in adds only the explicit-currency remaining', async () => {
@@ -2276,8 +2294,8 @@ describe('getExpenseSummaryForCase - clientId filtresi (TM3 Faz7-V)', () => {
     ]);
     mockClientSettlementReadService.computeExpenseRemaining.mockResolvedValueOnce(new Decimal(470));
     const res = await service.getExpenseSummaryForCase('t1', 'case-1', 'client-1', 'TRY');
-    expect(res).toEqual({ totalRequested: 1500, totalPaid: 200, totalPending: 1300, requestCount: 2, paidCount: 0, pendingCount: 2, blockingUnpaid: 1300, expenseUnpaid: '470', expenseUnpaidCurrency: 'TRY' });
-    expect(mockClientSettlementReadService.computeExpenseRemaining).toHaveBeenCalledTimes(1);
+    expect(res).toEqual({ totalRequested: 1500, totalPaid: 200, totalPending: 970, requestCount: 2, paidCount: 0, pendingCount: 2, blockingUnpaid: 970, expenseUnpaid: '470', expenseUnpaidCurrency: 'TRY' });
+    expect(mockClientSettlementReadService.computeExpenseRemaining).toHaveBeenCalledTimes(2); // her talep bir kez okunur
     expect(mockClientSettlementReadService.computeExpenseRemaining).toHaveBeenCalledWith(mockPrismaService, 't1', 'er-a', a.totalAmount, a.paidTotal);
     expect(Reflect.getMetadata('self:paramtypes', ExpenseRequestService)).toContainEqual(expect.objectContaining({ param: ClientSettlementReadService }));
   });

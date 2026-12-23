@@ -592,6 +592,30 @@ describe("ExpenseRequestModal — Oluştur ve Gönder", () => {
     expect(mocked.sendExpenseEmail).not.toHaveBeenCalled();
   });
 
+  it("F07 K5: 'Kendim karşıladım' yetki koşulu işaretin yanında yazılıdır; yetkisiz rolün reddinde sunucunun nedeni gösterilir, pencere açık ve form dolu kalır", async () => {
+    const message = "Avukatın karşıladığı masrafı yalnız büro ortağı ya da yöneticisi kaydedebilir; talep oluşturulmadı. Kaydı bir ortaktan ya da yöneticiden isteyin.";
+    mocked.createExpenseRequest.mockRejectedValue(new Error(message));
+    const onClose = vi.fn();
+    const onSuccess = vi.fn();
+    renderModal({ onClose, onSuccess });
+    await waitFor(() => {
+      expect(mocked.getExpenseCatalog).toHaveBeenCalled();
+    });
+    expect(screen.getByText("Bu kaydı yalnız büro ortağı ya da yöneticisi yapabilir.")).toBeInTheDocument();
+    const amount = screen.getAllByRole("spinbutton")[0] as HTMLInputElement;
+    const paidByLawyer = screen.getByLabelText(/Kendim karşıladım/) as HTMLInputElement;
+    fireEvent.change(amount, { target: { value: "252" } });
+    fireEvent.click(paidByLawyer);
+
+    fireEvent.click(screen.getByRole("button", { name: "Karşıladım & Kaydet" }));
+    await waitFor(() => {
+      expect(window.alert).toHaveBeenCalledWith(message);
+    });
+    expect(mocked.createExpenseRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ paidByLawyer: true }));
+    expect([onClose.mock.calls.length, onSuccess.mock.calls.length]).toEqual([0, 0]);
+    expect([amount.value, paidByLawyer.checked]).toEqual(["252", true]);
+  });
+
   it("talep oluşturma başarısızsa uyarı verilir ve gönderim denenmez", async () => {
     mocked.createExpenseRequest.mockRejectedValue(new Error("Takip bulunamadı"));
     renderModal();

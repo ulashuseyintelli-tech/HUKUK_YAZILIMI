@@ -23,6 +23,7 @@ import { FinanceApprovalIntentBuilder } from './finance-approval-intent.builder'
 import { FinanceRiskEngine } from './finance-risk.engine';
 import { FinanceRiskCollectionDispositionInput, FinanceRiskDecision, FinanceRiskEvaluation } from './finance-risk.types';
 import { clientOffsetLockKey } from './expense-remaining-lock';
+import { syncExpenseTasksWithRemaining } from '../expense-request/expense-task-link';
 import { actorExpenseScopeWhere } from './expense-visibility';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 
@@ -298,6 +299,8 @@ export class DispositionPostingService {
       await this.assertCollectionConfirmedForUpdate(tx, disp, tenantId);
 
       let caseBalanceId: string | null = null;
+      // FINAL R03 K-EK-05: iade alan talebin bu işlemden önceki ve sonraki ortak kalanı (aynı talebe birden çok satır olabilir).
+      const reimbursed = new Map<string, { before: Prisma.Decimal; after: Prisma.Decimal }>();
       for (const l of lines) {
         // OFFSET_CLIENT_ADVANCE → bakiye etkisi YALNIZ BalanceLedger'dan (avans defteri; çift-sayım yok).
         // Yön CREDIT(+): borçlu tahsilatı müvekkilin avansladığı masrafı geri ödüyor → avans havuzuna para döner.
@@ -400,6 +403,10 @@ export class DispositionPostingService {
             clientId: er.clientId,
             application,
           });
+          reimbursed.set(l.expenseRequestId, {
+            before: reimbursed.get(l.expenseRequestId)?.before ?? remaining,
+            after: remaining.minus(reimbAmount),
+          });
         }
       }
       const upd = await tx.collectionDisposition.updateMany({
@@ -413,6 +420,14 @@ export class DispositionPostingService {
         if (!write.ok) {
           throw new ConflictException('Accounting journal write failed: ' + write.errors.map((error) => error.code).join(', '));
         }
+      }
+
+      // FINAL R03 K-EK-05: iade kalanı bitirdiyse talebin açık görevleri kapanır (talep "ödendi" yazılmaz). Talep ve görev
+      // satırları EN SON ve talep kimliği sırasıyla kilitlenir.
+      for (const [expenseRequestId, { before, after }] of [...reimbursed].sort(([a], [b]) => (a < b ? -1 : 1))) {
+        await syncExpenseTasksWithRemaining(tx, tenantId, {
+          expenseRequestId, remainingBefore: before, remainingAfter: after, producer: 'EXPENSE_REIMBURSEMENT',
+        });
       }
     });
 
@@ -736,11 +751,19 @@ export class DispositionPostingService {
    * KILIT SIRASI (dongusel bekleme analizi — yalniz asagida SAYILAN yollar icin):
    *   post()                    : Collection(row) -> clientOffset(advisory, reimb. satiri varsa)
    *                               -> CollectionDisposition(row, CAS) -> journal
+   *                               -> ExpenseRequest(row) -> Task(row)  [yalniz iade kalani bitirdiyse]
    *   CollectionCancelExecutor  : Collection(row) -> ledger/journal        [clientOffset/disposition ALMAZ]
    *   Reversal PRE-POST (CAS)   : CollectionDisposition(row, tek-ifade)    [Collection/clientOffset ALMAZ]
    *   Reversal POSTED yolu      : journal storno -> CollectionDisposition(row, marker)
    *                               -> clientOffset(advisory, createReimbursementReversals)
+   *                               -> ExpenseRequest(row) -> Task(row)  [yalniz kalan yeniden acildiysa]
    *   ClientOffsetService       : clientOffset -> payout                   [Collection ALMAZ]
+   *                               -> ExpenseRequest(row) -> Task(row)  [yalniz kalan bittiyse / yeniden acildiysa]
+   *   ExpenseRequestService     : clientOffset -> ExpenseRequest(row) -> CaseBalance(row) / Task(row)
+   *                               (odeme, iptal, odeme ters kaydi)       [Collection/disposition ALMAZ]
+   *
+   * ExpenseRequest ve Task satirlari her yolda clientOffset'ten SONRA ve en son alinir (gorev adimi:
+   * expense-task-link.ts, syncExpenseTasksWithRemaining); bu iki satiri tutan hicbir yol clientOffset istemez.
    *
    * DIKKAT: post() ile Reversal POSTED yolu, clientOffset ve CollectionDisposition ciftini
    * TERS sirada alir (post: clientOffset->disposition; POSTED yolu: disposition->clientOffset).

@@ -2,15 +2,15 @@ import { clientOffsetLockKey } from '../../client-settlement/expense-remaining-l
 import { ExpenseRequestService } from '../expense-request.service';
 
 /**
- * F07 R03 PR-1 — ödeme ve iptalin kilit sırası (saf; veritabanı yok).
+ * F07 R03 PR-1 — ödeme, iptal ve (FINAL R03 K-EK-05) ödeme ters kaydının kilit sırası (saf; veritabanı yok).
  *
  * Mahsup (ClientOffsetService), masraf iadesi (DispositionPostingService) ve iade ters kaydı (CollectionReversalService)
  * aynı masraf talebinin "kalan" değerini `pg_advisory_xact_lock(hashtext(clientOffsetLockKey(büro, müvekkil, para birimi)))`
- * altında okuyup yazar. Ödeme ve iptal aynı kilidi BİREBİR tüketmelidir: aynı yardımcı, aynı `hashtext` çağrısı
+ * altında okuyup yazar. Ödeme, iptal ve ödeme ters kaydı aynı kilidi BİREBİR tüketmelidir: aynı yardımcı, aynı `hashtext` çağrısı
  * (`hashtextextended` başka bir kilit üretir). Sıra: ödeme anahtarı → ortak kilit → talep satırı.
  * Gerçek PostgreSQL'deki bekleme / yarış kanıtı: expense-payment-remaining-race.db-gated.integration.spec.ts.
  */
-describe('F07 R03 PR-1 — ödeme ve iptal ortak kalan kilidini talep satırından önce alır (saf)', () => {
+describe('F07 R03 PR-1 — ödeme, iptal ve ödeme ters kaydı ortak kalan kilidini talep satırından önce alır (saf)', () => {
   const TENANT = 'tenant-synthetic';
   const REQUEST = 'expense-synthetic';
   const SHARED_LOCK_SQL = 'SELECT pg_advisory_xact_lock(hashtext(?))';
@@ -36,6 +36,8 @@ describe('F07 R03 PR-1 — ödeme ve iptal ortak kalan kilidini talep satırınd
       },
       user: { findFirst: jest.fn(async () => null) },
       balanceLedger: { findUnique: jest.fn(async () => null) },
+      expensePayment: { findFirst: jest.fn(async () => ({ id: 'payment-synthetic', expenseRequestId: REQUEST, expenseRequest: rows.probe })) },
+      expensePaymentReversal: { findFirst: jest.fn(async () => null) },
     };
     const prisma = { $transaction: jest.fn(async (fn: (inner: typeof tx) => unknown) => fn(tx)) };
     const service = new ExpenseRequestService(prisma as never, {} as never, {} as never, {} as never, {} as never, {} as never,
@@ -72,6 +74,21 @@ describe('F07 R03 PR-1 — ödeme ve iptal ortak kalan kilidini talep satırınd
     expect(calls[1]).toMatchObject({ sql: SHARED_LOCK_SQL, values: [sharedKey] });
   });
 
+  it('ödeme ters kaydı (iki giriş): ortak kilit (hashtext + clientOffsetLockKey) → talep satırı kilidi → kilit altında okuma (K-EK-05)', async () => {
+    // HTTP girişi: aktör bulunamaz, komut kilitlerden hemen sonra mevcut 403 ile durur (yalnız sıra ölçülür).
+    const http = build({ probe: row({ status: 'PARTIAL' }), locked: row({ status: 'PARTIAL' }) });
+    await expect(http.service.reversePaymentForActor(TENANT, REQUEST, 'payment-synthetic', 'Sentetik düzeltme gerekçesi', 'actor-synthetic'))
+      .rejects.toMatchObject({ status: 403 });
+    expect(http.calls.map((c) => c.kind)).toEqual(['probe-read', 'advisory', 'row-lock']);
+    expect(http.calls[1]).toMatchObject({ sql: SHARED_LOCK_SQL, values: [sharedKey] });
+    // İç giriş: kilitli satır CANCELLED, komut kilitlerden hemen sonra mevcut 409 ile durur.
+    const inner = build({ probe: row({ status: 'PARTIAL' }), locked: row() });
+    await expect(inner.service.reversePayment(TENANT, 'payment-synthetic', { reason: 'Sentetik düzeltme gerekçesi' }, 'actor-synthetic'))
+      .rejects.toMatchObject({ response: { code: 'EXPENSE_PAYMENT_PARENT_CANCELLED_BLOCKED' } });
+    expect(inner.calls.map((c) => c.kind)).toEqual(['probe-read', 'advisory', 'row-lock', 'locked-read']);
+    expect(inner.calls[1]).toMatchObject({ sql: SHARED_LOCK_SQL, values: [sharedKey] });
+  });
+
   it.each([
     ['müvekkil', { clientId: 'client-other' }],
     ['para birimi', { currency: 'USD' }],
@@ -85,6 +102,15 @@ describe('F07 R03 PR-1 — ödeme ve iptal ortak kalan kilidini talep satırınd
       expect(tx.user.findFirst).not.toHaveBeenCalled();
       expect(tx.balanceLedger.findUnique).not.toHaveBeenCalled();
     }
+  });
+
+  it.each([
+    ['müvekkil', { clientId: 'client-other' }],
+    ['para birimi', { currency: 'USD' }],
+  ])('kilit öncesi okunan %s kilitli satırla uyuşmuyorsa ödeme ters kaydı da 409 ile durur (K-EK-05)', async (_label, change) => {
+    const { service } = build({ probe: row({ status: 'PARTIAL' }), locked: row({ status: 'PARTIAL', ...change }) });
+    await expect(service.reversePayment(TENANT, 'payment-synthetic', { reason: 'Sentetik düzeltme gerekçesi' }, 'actor-synthetic'))
+      .rejects.toMatchObject({ status: 409, response: { code: 'EXPENSE_REMAINING_LOCK_TARGET_CHANGED' } });
   });
 
   it('talep yoksa ortak kilit alınmadan mevcut 404 döner', async () => {

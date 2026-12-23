@@ -28,15 +28,17 @@ const dbDescribe = url ? describe : describe.skip;
  *
  * Ters kayıt talep durumunu ödeme öncesine göre yeniden hesaplar ve OVERDUE durumunu geri YAZMAZ (zamanlayıcı ve yeni
  * durum yok; K6). Gecikme, okuma anında hesaplanabilen vade göstergesiyle korunur: talebin vadesi, gönderim kanıtı ve
- * ortak kalanı ters kayıttan sonra yerindedir; `isExpensePastDue` (PR-2'nin tek vade yüklemi) aynı sonucu verir. Ödemeyle
- * kapanmış görev yeniden AÇILMAZ; uygun talep yeniden işaretlenebilir (yeni görev, yeni sıra numarası).
+ * ortak kalanı ters kayıttan sonra yerindedir; `isExpensePastDue` (PR-2'nin tek vade yüklemi) aynı sonucu verir.
+ *
+ * FINAL R03 K-EK-05: ödemeyle sistemin kapattığı gecikme görevi, ters kayıt kalanı yeniden açınca YENİDEN AÇILIR (atanmamış).
+ * Yeniden işaretleme bu görevi döner, ikinci görev açmaz.
  *
  * Ölçülen katman: gerçek HTTP + controller + gerçek ödeme, ters kayıt ve gecikme işaretleme komutları + tek kullanımlık
  * PostgreSQL. Kimlik doğrulama test kimliğiyle, CPE kararı "izinli" ikamesiyle değiştirilir; ödeme bildirimi dağıtıcısı
  * ikamedir (e-posta çıkmaz). "Gönderilmiş" kanıtı, gönderim yolunun bıraktığı SENT bildirim satırıyla kurulur. Bütün
- * kayıtlar sentetiktir. Bu dosya davranışı SABİTLER (ters kayıt kodu bu birimde değişmedi).
+ * kayıtlar sentetiktir.
  */
-dbDescribe('F07 R03 PR-3 — ters kayıt sonrası vade göstergesi, kapanmış görev ve yeniden işaretleme (HTTP + PostgreSQL)', () => {
+dbDescribe('F07 R03 PR-3 — ters kayıt sonrası vade göstergesi, yeniden açılan görev ve yeniden işaretleme (HTTP + PostgreSQL)', () => {
   jest.setTimeout(120_000);
   const FLAG = 'OFFICE_EXPENSE_VIEW_SCOPE_ENABLED';
   const originalFlag = process.env[FLAG];
@@ -108,7 +110,7 @@ dbDescribe('F07 R03 PR-3 — ters kayıt sonrası vade göstergesi, kapanmış g
     await db?.$disconnect();
   });
 
-  it('tam ödeme + ters kayıt: durum OVERDUE yazılmaz, vade göstergesi korunur; kapanmış görev açılmaz; talep yeniden işaretlenir', async () => {
+  it('tam ödeme + ters kayıt: durum OVERDUE yazılmaz, vade göstergesi korunur; sistemin kapattığı görev yeniden açılır; yeniden işaretleme ikinci görev açmaz', async () => {
     const marked = await mark();
     expect(marked.status).toBe(201);
     expect((await request()).status).toBe('OVERDUE');
@@ -132,21 +134,16 @@ dbDescribe('F07 R03 PR-3 — ters kayıt sonrası vade göstergesi, kapanmış g
     const read = await call('get', '');
     expect(read.status).toBe(200);
     expect(isExpensePastDue(new Date(read.body.dueDate), new Date())).toBe(true);
-    // Ödemeyle kapanmış görev ters kayıtla yeniden AÇILMAZ (satır bayt bayt aynı).
-    expect(await overdueTasks()).toEqual(closed);
+    // Ödemeyle kapanmış görev ters kayıtla yeniden AÇILIR (K-EK-05): aynı satır, atanmamış, kapanış alanları boş.
+    const reopened = await overdueTasks();
+    expect(reopened.map((t) => [t.id, t.status, t.key, t.completedAt])).toEqual([[marked.body.id, 'PENDING', `EXPENSE_OVERDUE:${w.expenseRequestId}:1`, null]]);
 
-    // Uygun talep yeniden işaretlenir: yeni görev açılır, eski görev olduğu gibi kalır.
+    // Uygun talep yeniden işaretlenir: açık görev aynısıdır, ikinci görev açılmaz.
     const remarked = await mark();
-    expect(remarked.status).toBe(201);
-    expect(remarked.body.id).not.toBe(marked.body.id);
-    const tasks = await overdueTasks();
-    expect(tasks.map((t) => [t.status, t.key])).toEqual([
-      ['COMPLETED', `EXPENSE_OVERDUE:${w.expenseRequestId}:1`],
-      ['PENDING', `EXPENSE_OVERDUE:${w.expenseRequestId}:2`],
-    ]);
-    expect(tasks[0]).toEqual(closed[0]);
+    expect([remarked.status, remarked.body.id]).toEqual([201, marked.body.id]);
+    expect(await overdueTasks()).toEqual(reopened);
     const final = await request();
-    expect([final.status, final.taskId]).toEqual(['OVERDUE', remarked.body.id]);
+    expect([final.status, final.taskId]).toEqual(['OVERDUE', marked.body.id]);
   });
 
   it('kısmi ödeme + ters kayıt: açık gecikme görevi açık kalır; yeniden işaretleme ikinci görev açmaz', async () => {

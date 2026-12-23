@@ -36,7 +36,7 @@ describe('ret kodu → metin tablosu', () => {
       .toEqual({ kind: 'REJECTED', code, message: EXPENSE_PAYMENT_REJECTION_TEXT[code] });
   });
   it('hesap bulunamaması ile para birimi uyumsuzluğu ayrı metinlerdir', () => {
-    expect(EXPENSE_PAYMENT_REJECTION_TEXT.EXPENSE_PAYMENT_ADVANCE_MISSING).toMatch(/hesabı yok/);
+    expect(EXPENSE_PAYMENT_REJECTION_TEXT.EXPENSE_PAYMENT_ADVANCE_MISSING).toMatch(/hesabı yok.*tek alacaklısı olmadığı için.*kendiliğinden açılamadı/);
     expect(EXPENSE_PAYMENT_REJECTION_TEXT.EXPENSE_PAYMENT_CURRENCY_MISMATCH).toMatch(/para birimi farklı/);
   });
   it('tanınmayan kodda ve kodsuz rette sunucunun metni korunur; iç ayrıntı sızdıran metin gösterilmez', () => {

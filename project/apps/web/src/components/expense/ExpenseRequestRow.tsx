@@ -10,12 +10,16 @@ import {
   formatExpenseAmount,
   type ExpenseLastEmailAttempt,
 } from "@/lib/expense-status-badge";
+import { expenseReservationNote, type ExpenseReservationFields } from "./expense-reservation-note";
+import { expenseSettlementNote } from "./expense-settlement-note";
 
 /**
  * F07 R03 PR-5 — dosya ekranı "Finans" sekmesindeki masraf talebi satırı (yalnız gösterim; istek atmaz).
  *
  * Satır dört ayrı bilgiyi ayrı yazar: (1) talebin kayıtlı durumu (rozet), (2) sunucunun okuma anında verdiği vade
  * göstergesi, (3) son gönderim sonucu, (4) tutarlar (talebin kendi para birimiyle; kalan sunucunun ortak kalanıdır).
+ * Kalan mahsup / iade ile bittiyse nasıl kapandığı ayrıca yazılır (FINAL R03 B02-EK-3); rozet değişmez. Kesinleşmemiş dağıtıma
+ * ayrılan tutar kalanın yanında ayrı sayıdır; dağıtım takıldıysa uyarı her durumda görünür (FINAL R03 B02-EK-1).
  * Satırın eylemleri (gönderim, ödeme, ters kayıt, iptal, dağıtım kararı) `children` olarak çağırandan gelir.
  *
  * Yeni alanları taşımayan satır (eski yanıt) eskisi gibi çizilir: para birimi TRY sayılır, kalan / son gönderim satırı
@@ -23,7 +27,7 @@ import {
  *
  * Kullanıldığı yer: `components/case-detail/OperationDeck.tsx` ("Masraf Talepleri" bölümü).
  */
-export interface ExpenseRequestRowItem {
+export interface ExpenseRequestRowItem extends ExpenseReservationFields {
   id: string;
   amount: number;
   date: string;
@@ -56,6 +60,8 @@ export function ExpenseRequestRow({ item, status, children }: {
   const remaining = typeof item.remaining === "string" && item.remaining !== "" && Number.isFinite(Number(item.remaining)) ? Number(item.remaining) : null;
   const pastDue = expenseRowPastDue(item, status);
   const reminder = expenseReminderText(item.reminderCount, item.lastReminderAt);
+  const settlement = expenseSettlementNote({ status, totalAmount: item.amount, paidAmount: item.paidAmount ?? 0, remaining }, amount);
+  const reservation = expenseReservationNote({ ...item, status }, amount);
 
   return (
     <div
@@ -99,6 +105,9 @@ export function ExpenseRequestRow({ item, status, children }: {
           )}
         </p>
       )}
+      {reservation && <p data-testid="expense-row-reserved" className="mt-0.5 text-right text-[11px] text-slate-600">{reservation.reserved}</p>}
+      {settlement && <p data-testid="expense-row-settlement" className="mt-0.5 text-right text-[11px] text-slate-600">{settlement}</p>}
+      {reservation?.warning && <p data-testid="expense-row-distribution-blocked" className="mt-1 text-[11px] text-amber-700">{reservation.warning}</p>}
       {(item.dueDate || reminder) && (
         <p className="mt-1 text-[11px] text-slate-500">
           {item.dueDate && <span data-testid="expense-row-due-date">Vade: {formatDate(item.dueDate)}</span>}

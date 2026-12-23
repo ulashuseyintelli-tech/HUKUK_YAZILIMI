@@ -372,9 +372,20 @@ src/modules/expense-request/__tests__/automatic-stage-expense-set.http.db-gated.
 src/modules/group/__tests__/group-task-tenant-boundary.http.db-gated.integration.spec.ts
 src/modules/greeting/__tests__/configuration-write-boundary.http.db-gated.integration.spec.ts
 src/modules/expense-request/expense-payment-atomic.db-gated.integration.spec.ts
+# FINAL R03 F07 K5 (ilk adim): 'avukat karsiladi' masraf talebinin muvekkil avansina yazdigi ilk krediyi yalniz buro ortagi / yoneticisi yazar (elle + paket ucu ayni 403; satir olusmaz); odeme / iptal reddi ve degismeyen avans korunur - gercek HTTP + disposable PostgreSQL.
+src/modules/expense-request/__tests__/expense-lawyer-paid-authority.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-unpaid-cancellation.http.db-gated.integration.spec.ts
+# FINAL R03 F07 K12: masraf talebi iptali ile odeme ters kaydi yalniz buro ortagi / yoneticisi (aktif avukat karti PARTNER / MANAGER); yetkisiz rol iki islemde ayni kod ve metinle 403 alir, mali kayit / denetim / gorev degismez; gorunmeyen talep once 404 - gercek HTTP + disposable PostgreSQL.
+src/modules/expense-request/__tests__/expense-correction-authority.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-payment-remaining.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-payment-remaining-race.db-gated.integration.spec.ts
+# FINAL R03 B02-EK-3 / K-EK-05: odeme, mahsup ve iadenin alti siralamasi ayni ekran bilgisini verir (kayitli durum degismez); kalan bitince gorevler kapanir, ters kayit sistemin kapattigi gorevi yeniden acar; kismi odeme e-postasinin kapanis alani - gercek HTTP + disposable PostgreSQL.
+src/modules/expense-request/__tests__/expense-settlement-order.http.db-gated.integration.spec.ts
+src/modules/expense-request/__tests__/expense-remaining-reserved.http.db-gated.integration.spec.ts
+# FINAL R03 K-EK-07: kapali / arsivdeki dosyada yeni masraf talebi (elle, paket, acilis, asama) gerekce ister; gerekcesiz istek hicbir satir yazmaz, gerekce CREATED denetim satirindadir; istek anahtari ve kapanis yarisi - gercek HTTP + disposable PostgreSQL.
+src/modules/expense-request/__tests__/expense-closed-case-reason.http.db-gated.integration.spec.ts
+# FINAL R03 K-EK-02 (F07 K9): avans hesabi olmayan dosyada ilk masraf odemesi hesabi ayni islemde acar (tek hesap, dogru bakiye, yarislar); alacakli bagi yoksa / birden cok alacakli varsa 409 surer - gercek HTTP + disposable PostgreSQL.
+src/modules/expense-request/__tests__/expense-first-payment-advance-account.http.db-gated.integration.spec.ts
 # F07 R03 PR-2: OVERDUE masraf kapisi / dosya ozeti / vade kuyrugu; gecikme gorevi on kosullari, tek acik gorev (yaris), okuma kapsami.
 src/modules/expense-request/__tests__/expense-overdue-gate.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-overdue-task.http.db-gated.integration.spec.ts
@@ -458,6 +469,8 @@ src/modules/client-settlement/__tests__/client-financial-reads-view-scope.http.d
 src/modules/client-settlement/__tests__/client-settlement-writes-view-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S2 (owner 09.11.2026): masraf gorunum kapsami tek kayit / dosya listesi / dosya ozetleri / kuyruklar (15 uc) + masraf kapsami ile P3 dosya kapsami farklari - gercek HTTP + disposable PostgreSQL.
 src/modules/expense-request/__tests__/expense-read-scope.http.db-gated.integration.spec.ts
+# FINAL R03 K-EK-01 / K-EK-08: masrafin butun yazma uclari masraf gorunum kapsami ister (kapsam disi = baska buro = var olmayan -> ayni 404; satir ve politika karar kaydi yazilmaz); vade / not degisikligi eski-yeni degerle denetimde - gercek HTTP + disposable PostgreSQL.
+src/modules/expense-request/__tests__/expense-write-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S5 / S6 / S7 (owner 09.11.2026): muvekkil beyani / form, otomasyon / risk / AI, bildirim / takvim / banka okumalari (29 uc) - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-view-scope-misc-reads.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): UYAP disa aktarim uclari dosya gorunum kapsami (tek / toplu XML, on dogrulama, aktarilabilir dosyalar; 6 uc) - gercek HTTP + disposable PostgreSQL.
