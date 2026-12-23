@@ -9,6 +9,8 @@ import { AuditService } from '../../audit/audit.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { ClientNotificationService } from '../../client-notification/client-notification.service';
 import { ExpenseSendApprovalService } from '../../client-notification/expense-send-approval.service';
+import { ExpenseSendClosureController } from '../../client-notification/expense-send-closure.controller';
+import { ExpenseSendClosureService } from '../../client-notification/expense-send-closure.service';
 import { NotificationDispatcherService } from '../../client-notification/notification-dispatcher.service';
 import { MessageTemplateService } from '../../message-template/message-template.service';
 import { startScriptedSmtpServer } from '../../notification/__tests__/scripted-smtp-server.fixture';
@@ -86,11 +88,12 @@ export async function startExpenseEmailWorld(db: PrismaClient) {
     },
   };
   const moduleRef = await Test.createTestingModule({
-    controllers: [ExpenseRequestController, OfficeApprovalController],
+    controllers: [ExpenseRequestController, OfficeApprovalController, ExpenseSendClosureController],
     providers: [
       { provide: ExpenseRequestService, useValue: expenses }, { provide: ExpenseNotificationService, useValue: notification },
       { provide: ExpenseGateService, useValue: {} }, { provide: ExpenseViewService, useValue: {} }, { provide: ExpenseCalculatorService, useValue: {} },
       { provide: AuditService, useValue: audit }, { provide: OfficeApprovalService, useValue: approval },
+      { provide: ExpenseSendClosureService, useValue: new ExpenseSendClosureService(prisma) },
     ],
   }).overrideGuard(JwtAuthGuard).useValue(identity).overrideGuard(AuthGuard('jwt')).useValue(identity)
     .overrideGuard(CpeRequiredGuard).useValue({ canActivate: () => true }).compile();
@@ -99,6 +102,7 @@ export async function startExpenseEmailWorld(db: PrismaClient) {
   await app.listen(0, '127.0.0.1');
 
   const post = (actorId: string, path: string, body: object = {}) => request(app.getHttpServer()).post(path).set('x-test-user-id', actorId).send(body);
+  const get = (actorId: string, path: string) => request(app.getHttpServer()).get(path).set('x-test-user-id', actorId);
 
   const world = {
     db, smtp, config, route, expenses, transport, dispatcher, gate,
@@ -155,6 +159,9 @@ export async function startExpenseEmailWorld(db: PrismaClient) {
 
     send: (office: ExpenseEmailOffice, id: string, actorId = office.requesterId) => post(actorId, `/expense-requests/${id}/send-email`),
     remind: (office: ExpenseEmailOffice, id: string, actorId = office.requesterId) => post(actorId, `/expense-requests/${id}/send-reminder`),
+    /** Sonucu belirsiz gönderimlerin kapatma durumu ve kapatma (F07 K2). */
+    sendClosure: (id: string, actorId: string) => get(actorId, `/expense-requests/${id}/send-closure`),
+    closeSend: (id: string, body: object, actorId: string) => post(actorId, `/expense-requests/${id}/close-send`, body),
 
     async approve(office: ExpenseEmailOffice, approvalRequestId: string): Promise<void> {
       expect((await post(office.approverId, `/office-approvals/${approvalRequestId}/approve`)).status).toBe(201);

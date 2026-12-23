@@ -3,11 +3,11 @@ export const EXPENSE_REMINDER_MIN_INTERVAL_HOURS = 24;
 export const EXPENSE_REMINDER_MAX_COUNT = 3;
 
 export interface ExpenseReminderHistory {
-  /** Müvekkile gitmiş ya da gitmiş olabilecek hatırlatmalar; kesin başarısız olan sayılmaz. */
+  /** Müvekkile gitmiş ya da gitmiş olabilecek (kapatılan belirsizler dahil) hatırlatmalar; kesin başarısız olan sayılmaz. */
   readonly count: number;
   /** Bunların sonuncusunun anı. */
   readonly lastAt: Date | null;
-  /** Sonucu kesinleşmemiş (süren ya da belirsiz) hatırlatma var. */
+  /** Sonucu kesinleşmemiş ve kapatılmamış (süren ya da belirsiz) hatırlatma var. */
   readonly unresolved: boolean;
 }
 
@@ -29,7 +29,7 @@ function refusalOf({ count, unresolved }: ExpenseReminderHistory, waitUntil: Dat
   if (unresolved) {
     return {
       code: 'EXPENSE_REMINDER_PREVIOUS_UNCERTAIN',
-      message: 'Hatırlatma gönderilmedi. Önceki hatırlatmanın sonucu belli değil; müvekkile ulaşmış olabilir. Sonuç kesinleşmeden yeni hatırlatma gönderilemez.',
+      message: 'Hatırlatma gönderilmedi. Önceki hatırlatmanın sonucu belli değil; müvekkile ulaşmış olabilir. Yeni hatırlatma için önce büro ortağı ya da yöneticisi bu gönderimi gerekçe yazarak kapatmalıdır.',
     };
   }
   if (count >= EXPENSE_REMINDER_MAX_COUNT) {

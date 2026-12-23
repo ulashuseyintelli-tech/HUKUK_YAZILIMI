@@ -308,6 +308,10 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /client-notifications/test-send", "YAZIM", ""],
     ["POST /client-notifications/bulk-email", "YAZIM", ""],
   ],
+  "client-notification/expense-send-closure.controller.ts": [
+    ["GET /expense-requests/:id/send-closure", "BASKA_KAPI", "müvekkil / dosya nesne kapsamı (assertClientObjectScope; bayraksız, her zaman açık): dosyaya bağlı olmayan kullanıcı var olmayan taleple aynı 404'ü alır"],
+    ["POST /expense-requests/:id/close-send", "YAZIM", ""],
+  ],
   "client-notification/notification-dispatch.controller.ts": [
     ["POST /client-notifications/process-queued", "YAZIM", ""],
     ["POST /client-notifications/resend", "YAZIM", ""],

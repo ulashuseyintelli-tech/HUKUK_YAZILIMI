@@ -22,6 +22,16 @@ export interface ExpensePaymentCommand {
   notes?: string;
 }
 
+/** Sonucu belirsiz kalmış masraf gönderimleri; gönderildiği ya da gönderilmediği kesin olanlar gelmez (F07 K2). */
+export interface ExpenseSendClosureView {
+  canClose: boolean;
+  sends: Array<{ notificationId: string; purpose: 'REQUEST' | 'REMINDER'; attemptedAt: string } & (
+    | { state: 'AVAILABLE' }
+    | { state: 'SEND_IN_PROGRESS'; availableAt: string }
+    | { state: 'CLOSED'; closedAt: string; reason: string }
+  )>;
+}
+
 export interface ActualExpenseSummary {
   caseId: string;
   basis: 'TYPED_EXPENSE_ACTUAL';
@@ -2733,6 +2743,19 @@ class ApiClient {
   async sendExpenseReminder(id: string) {
     return this.request<any>(`/expense-requests/${id}/send-reminder`, {
       method: 'POST',
+    });
+  }
+
+  /** Talebin sonucu belirsiz kalmış gönderimleri ve kullanıcının bunları kapatıp kapatamayacağı (F07 K2). */
+  async getExpenseSendClosure(id: string) {
+    return this.request<ExpenseSendClosureView>(`/expense-requests/${id}/send-closure`);
+  }
+
+  /** Sonucu belirsiz gönderimi gerekçeyle kapatır; hiçbir şey göndermez, güncel durumu döner. */
+  async closeExpenseSend(id: string, command: { notificationId: string; reason: string }) {
+    return this.request<ExpenseSendClosureView>(`/expense-requests/${id}/close-send`, {
+      method: 'POST',
+      body: JSON.stringify(command),
     });
   }
 
