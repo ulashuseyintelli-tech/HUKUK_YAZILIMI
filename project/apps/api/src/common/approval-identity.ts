@@ -70,6 +70,7 @@ export function provenApprovalPersonKey(
  * Hesabı etkin olsa bile kartı pasif ya da başka büronun kartı olan kişi onaycı SAYILMAZ: onay kutusu, sayım, karar,
  * mali karar ve kesinleştirme bu TEK yüklemi kullanır. Karar yolları iki alanı da okur; alanı okumamış salt okuma
  * çağıranında (`undefined`) yalnız o alanın denetimi atlanır, yeni yetki doğmaz.
+ * İSTİSNA: mali bildirimin kendi karar ve yayın yolu (`isDisclosureApproverEligible`) kart etkinliğine henüz BAKMAZ (O2 paketi).
  */
 export function isUsableApproverCard<T extends { tenantId?: string | null; isActive?: boolean }>(
   card: T | null | undefined,
