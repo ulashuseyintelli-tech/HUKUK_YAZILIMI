@@ -3,8 +3,8 @@
 import type { ReactNode } from "react";
 import {
   EXPENSE_NO_DUE_DATE_TEXT,
-  EXPENSE_PAST_DUE_TEXT,
   expenseLastSendText,
+  expensePastDueText,
   expenseOverdueWithoutDueDate,
   expenseReminderText,
   expenseRowPastDue,
@@ -42,6 +42,8 @@ export interface ExpenseRequestRowItem extends ExpenseReservationFields {
   remainingNeedsReview?: boolean;
   dueDate?: string | null;
   pastDue?: boolean;
+  /** Sunucunun gönderim kanıtı (EK-4); `undefined`: sunucu alanı göndermedi. */
+  hasSendEvidence?: boolean;
   /** `undefined`: sunucu alanı göndermedi (satır yazılmaz); `null`: gönderim denemesi yok. */
   lastEmailAttempt?: ExpenseLastEmailAttempt | null;
   reminderCount?: number;
@@ -80,7 +82,7 @@ export function ExpenseRequestRow({ item, status, children }: {
         <div className="flex items-center gap-1">
           {pastDue && (
             <span data-testid="expense-row-past-due" className="px-2 py-0.5 rounded text-[10px] font-medium bg-red-50 text-red-700 border border-red-200">
-              {EXPENSE_PAST_DUE_TEXT}
+              {expensePastDueText(item)}
             </span>
           )}
           <span data-testid="expense-row-status-badge" data-status={status ?? ""} className={`px-2 py-0.5 rounded text-[10px] font-medium ${badge.className}`}>

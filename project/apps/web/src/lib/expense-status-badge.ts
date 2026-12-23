@@ -73,6 +73,20 @@ export function expenseRowPastDue(row: { pastDue?: boolean | null; dueDate?: str
   return row.pastDue === true && shownStatus !== "CANCELLED";
 }
 
+/** FINAL R03 F07 EK-4 — müvekkile gönderildiğinin kanıtı olmayan talepte vade geçmesi "müvekkil gecikti" diye okunmaz. */
+export const EXPENSE_PAST_DUE_NOT_SENT_TEXT = "Gönderilmedi; vadesi geçti";
+export const EXPENSE_PAST_DUE_UNCONFIRMED_TEXT = "Gönderim doğrulanmadı; vadesi geçti";
+
+/**
+ * Vade işaretinin metni. Ayrı metin yalnız sunucu `hasSendEvidence === false` dediğinde yazılır (alanı taşımayan eski yanıtta
+ * bugünkü metin). Son denemenin sonucu belirsizse "gönderilmedi" diye kesinleştirilmez; son deneme gönderilmişse
+ * (bildirim izi bırakmayan eski gönderim) bugünkü metin kalır.
+ */
+export function expensePastDueText(row: { hasSendEvidence?: boolean; lastEmailAttempt?: ExpenseLastEmailAttempt | null }): string {
+  if (row.hasSendEvidence !== false || row.lastEmailAttempt?.result === "SENT") return EXPENSE_PAST_DUE_TEXT;
+  return row.lastEmailAttempt?.result === "UNCERTAIN" ? EXPENSE_PAST_DUE_UNCONFIRMED_TEXT : EXPENSE_PAST_DUE_NOT_SENT_TEXT;
+}
+
 export interface ExpenseLastEmailAttempt {
   result: "SENT" | "NOT_SENT" | "UNCERTAIN";
   at: string;

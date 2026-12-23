@@ -106,6 +106,24 @@ describe("masraf satırı — vade, hatırlatma, son gönderim sonucu durumdan a
     for (const id of ["old-response", "dated", "open"]) expect(row(id).queryByTestId("expense-row-no-due-date")).toBeNull();
   });
 
+  it("EK-4: gönderim kanıtı olmayan vadesi geçmiş talepte ayrı metin; gönderilmiş talepte mevcut metin", () => {
+    const due = { dueDate: "2026-01-10T00:00:00.000Z", pastDue: true };
+    const at = "2026-03-04T09:00:00.000Z";
+    openFinance([
+      request("never", "PENDING", due),
+      request("failed", "PENDING", { ...due, lastEmailAttempt: { result: "NOT_SENT", at } }),
+      request("uncertain", "PENDING", { ...due, lastEmailAttempt: { result: "UNCERTAIN", at } }),
+      request("sent", "SENT", { ...due, hasSendEvidence: true }),
+      request("old-response", "SENT", { ...due, hasSendEvidence: undefined }),
+    ]);
+    const mark = (id: string) => norm(row(id).getByTestId("expense-row-past-due").textContent);
+    expect([mark("never"), mark("failed")]).toEqual(["Gönderilmedi; vadesi geçti", "Gönderilmedi; vadesi geçti"]);
+    // Sonucu bilinmeyen gönderim "gönderilmedi" diye kesinleştirilmez.
+    expect(mark("uncertain")).toBe("Gönderim doğrulanmadı; vadesi geçti");
+    expect([mark("sent"), mark("old-response")]).toEqual(["Vadesi geçti", "Vadesi geçti"]);
+    expect(badge("never")).toBe("Bekliyor");
+  });
+
   it("son gönderim sonucu ayrı satırdır: gönderilemeyen deneme rozeti değiştirmez; deneme yoksa 'Gönderim kaydı yok'", () => {
     openFinance([
       request("failed", "PARTIAL", { paidAmount: 400, remaining: "600.00", remainingAmount: 600,
