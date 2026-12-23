@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import * as ts from "typescript";
 import { CASE_RELATED_CONTROLLERS, RouteClass, RouteEntry, UNREGISTERED_ICRABOT_CONTROLLERS, UNRELATED_CONTROLLERS } from "./case-view-scope-route-inventory.data";
 
 /**
@@ -13,7 +14,8 @@ import { CASE_RELATED_CONTROLLERS, RouteClass, RouteEntry, UNREGISTERED_ICRABOT_
  *  3. KAPILI denen rotanın dekoratöründe kapı gerçekten vardır; KAPILI_ICERDE denen rotanın handler gövdesinde belirtilen
  *     kapsam çağrısı gerçekten geçer. Kapı taşıdığı hâlde başka sınıfta yazılmış rota da kırmızıdır (veri dürüst kalır).
  *  4. Kapısı henüz olmayan (ACIK) okumaların sayısı karar satırı başına burada sabitlenir; yalnız azalabilir.
- *  5. Dosyaya bağlı değil denen controller'da yolunda dosya kimliği taşıyan rota belirirse kırmızı.
+ *  5. Dosyaya bağlı değil denen controller'da dosya kimliği taşıyan rota belirirse kırmızı: yolda, handler metninde ya da gövde tipinde
+ *     (iç içe tipler dâhil). Gövdesinin alanları tipten okunamayan yazım uçları (`any` / `unknown` …) burada tek tek sabittir.
  *
  * Bu spec davranışı ölçmez (onu HTTP + PostgreSQL spec'leri ölçer); yalnız sınıflamanın eksiksiz ve kaynakla uyumlu olduğunu ölçer.
  *  6. Yazım uçları (K-EK-09, owner 23.12.2026: yazma her zaman dosya kapsamı + işlem yetkisi ister) aynı sınıfları alır; ayrı "yazım" sınıfı
@@ -124,9 +126,54 @@ const toKey = (file: string) => relative(MODULES_DIR, file).replace(/\\/g, "/");
 const controllerFiles = walk(SRC_DIR).filter((file) => /^\s*@Controller\(/m.test(readFileSync(file, "utf8")));
 const parsed: Record<string, ParsedRoute[]> = Object.fromEntries(controllerFiles.map((file) => [toKey(file), parseController(readFileSync(file, "utf8"))]));
 const routesOf = (file: string) => parsed[file] ?? [];
-/** Dosya kimliği: yol değişkeni ya da handler metnindeki alan (açıklama satırları sayılmaz). */
+/** Dosya kimliği: yol değişkeni, handler metnindeki alan ya da gövde tipinin (iç içe tipler dâhil) alanı. Açıklama satırları sayılmaz. */
 const CASE_ID_PARAM = /:(caseId|caseDebtorId)\b/;
-const readsCaseId = (r: ParsedRoute) => /\b(caseId|caseDebtorId)\b/.test(`${r.path}\n${r.segment.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1")}`);
+const CASE_ID_FIELD = /\b(caseIds?|caseDebtorIds?)\b/;
+const stripComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+
+/** Tip adı → o adı taşıyan üst düzey class / interface / type bildirimlerinin metni. Aynı adlıların hepsi sayılır (hangisinin bağlandığı aranmaz). */
+type TypeLookup = (name: string) => string[];
+const declaresType = /^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(?:class|interface|type)\s+(\w+)/gm;
+function typeLookup(sources: readonly string[]): TypeLookup {
+  const files = new Map<string, string[]>();
+  for (const source of sources) for (const [, name] of source.matchAll(declaresType)) files.set(name, [...(files.get(name) ?? []), source]);
+  return (name) => (files.get(name) ?? []).flatMap((source) =>
+    ts.createSourceFile("tip.ts", source, ts.ScriptTarget.Latest, true).statements
+      .filter((n) => (ts.isClassDeclaration(n) || ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n)) && n.name?.text === name)
+      .map((n) => stripComments(n.getText())));
+}
+const sourceTypes = typeLookup(walk(SRC_DIR).map((file) => readFileSync(file, "utf8")));
+
+/** Handler'ın gövde parametresi: `@Body(` işaretinden parametre listesinin sonuna kadar; gövde almıyorsa boş dize. */
+function bodyParameter(r: ParsedRoute): string {
+  const text = stripComments(r.segment);
+  const start = text.indexOf("@Body(");
+  if (start < 0) return "";
+  let depth = 0;
+  for (let i = start; i < text.length; i++) {
+    if (text[i] === "(") depth++;
+    else if (text[i] === ")" && --depth < 0) return text.slice(start, i);
+  }
+  return text.slice(start);
+}
+function readsCaseId(r: ParsedRoute, types: TypeLookup = sourceTypes): boolean {
+  const queue = [bodyParameter(r)];
+  if (CASE_ID_FIELD.test(`${r.path}\n${stripComments(r.segment)}`)) return true;
+  const seen = new Set<string>();
+  for (let text = queue.pop(); text !== undefined; text = queue.pop()) {
+    if (CASE_ID_FIELD.test(text)) return true;
+    for (const name of text.match(/\b[A-Z]\w*/g) ?? []) if (!seen.has(name)) queue.push(...(seen.add(name), types(name)));
+  }
+  return false;
+}
+/** Alanları tipten okunamayan gövde: `any`, `unknown`, `Record`, `object`, tipsiz parametre, kaynakta bildirimi bulunmayan tip ya da doğrudan `req.body`. */
+function hasOpaqueBody(r: ParsedRoute, types: TypeLookup = sourceTypes): boolean {
+  if (/\breq(?:uest)?\.body\b/.test(stripComments(r.segment))) return true;
+  const body = bodyParameter(r);
+  if (/^@Body\([^)]*\)\s*\w+\??\s*(?::\s*(?:any|unknown|object)\b|,|=|$)/.test(body)) return true;
+  const named = /^@Body\([^)]*\)\s*\w+\??\s*:\s*([A-Z]\w*)/.exec(body);
+  return named !== null && types(named[1]).length === 0;
+}
 
 type Entries = Readonly<Record<string, readonly RouteEntry[]>>;
 /** Kaynaktaki rota kümesi ile veri dosyasının farkı (2. kural). Ayrı işlevdir: yeni kapısız yazım ucunu yakaladığı aşağıda sınanır. */
@@ -156,6 +203,36 @@ function writeProblems(source: Record<string, ParsedRoute[]>, inventory: Entries
   }
   return problems;
 }
+
+/** Dosyaya bağlı değil denen controller'ların kuralı (5. kural). `opaque`: gövdesi okunup dosya kimliği taşımadığı elle doğrulanmış uçlar. */
+function unrelatedProblems(source: Record<string, ParsedRoute[]>, files: readonly string[], opaque: readonly string[], types: TypeLookup = sourceTypes): string[] {
+  const problems: string[] = [];
+  const seen: string[] = [];
+  for (const file of files) {
+    for (const r of source[file] ?? []) {
+      if (CASE_KEYED_PATH.test(r.path) || readsCaseId(r, types)) problems.push(`${file}: ${r.key} dosya kimliği taşıyor; dosyaya bağlı controller'lara alınıp sınıflanmalı`);
+      if (hasOpaqueBody(r, types)) seen.push(`${file}: ${r.key}`);
+    }
+  }
+  for (const key of seen) if (!opaque.includes(key)) problems.push(`${key} gövdesinin alanları okunamıyor; tip yazılmalı`);
+  for (const key of opaque) if (!seen.includes(key)) problems.push(`${key} artık tipsiz gövde almıyor; listeden çıkarılmalı`);
+  return problems;
+}
+/** Servis kodu okunarak dosya kimliği taşımadığı doğrulanan tipsiz gövdeli uçlar (Z1 inceleme, 23.12.2026). Yalnız azalabilir. */
+const OPAQUE_BODY_ROUTES: readonly string[] = [
+  "client-intake-review/client-intake-review-permission.controller.ts: POST /client-intake-review-permissions/:subjectUserId",
+  "client-intake-review/client-intake-review-permission.controller.ts: POST /client-intake-review-permissions/:subjectUserId/revoke",
+  "error-log/error-log.controller.ts: POST /error-logs/log",
+  "execution-office/execution-office.controller.ts: POST /execution-offices",
+  "execution-office/execution-office.controller.ts: PUT /execution-offices/:id",
+  "lawyer/lawyer.controller.ts: PUT /lawyers/:id",
+  "lawyer/lawyer.controller.ts: PATCH /lawyers/:id",
+  "lookup/lookup.controller.ts: POST /lookups/:type",
+  "lookup/lookup.controller.ts: PUT /lookups/:type/:id",
+  "tariff/tariff.controller.ts: POST /tariffs/:year/import",
+  "work-scope-permission/work-scope-permission.controller.ts: POST /office/view-all-permissions",
+  "work-scope-permission/work-scope-permission.controller.ts: POST /office/view-all-permissions/revoke",
+];
 
 describe("F02 P3 — bütün-controller dosya görünüm kapsamı rota envanteri (fail-closed)", () => {
   it("envanter dolu: controller dosyaları ve rotaları kaynaktan okundu", () => {
@@ -271,10 +348,28 @@ describe("F02 P3 — bütün-controller dosya görünüm kapsamı rota envanteri
     expect(open).toEqual(EXPECTED_OPEN);
   });
 
-  it("dosyaya bağlı değil denen controller'larda yolunda dosya kimliği taşıyan rota yok", () => {
-    const offenders: string[] = [];
-    for (const file of Object.keys(UNRELATED_CONTROLLERS)) for (const r of routesOf(file)) if (CASE_KEYED_PATH.test(r.path)) offenders.push(`${file}: ${r.key}`);
-    expect(offenders).toEqual([]);
+  it("dosyaya bağlı değil denen controller'larda yolunda, handler'ında ya da gövde tipinde dosya kimliği taşıyan rota yok", () => {
+    expect(unrelatedProblems(parsed, Object.keys(UNRELATED_CONTROLLERS), OPAQUE_BODY_ROUTES)).toEqual([]);
+  });
+
+  it("dosyaya bağlı değil denen controller'a eklenen, dosya kimliğini gövdeden alan kapısız yazım ucu yakalanır", () => {
+    const file = "greeting/greeting.controller.ts";
+    const problems = (body: string, declarations = "") => {
+      const source = { [file]: parseController(`@Controller("greetings")\nexport class X {\n  @Post("sentetik")\n  yaz(${body}) {\n    return this.service.yaz(body);\n  }\n}\n`) };
+      expect(source[file].map((r) => r.key)).toEqual(["POST /greetings/sentetik"]);
+      return unrelatedProblems(source, [file], [], typeLookup([declarations]));
+    };
+    const carriesCase = [expect.stringContaining("POST /greetings/sentetik dosya kimliği taşıyor")];
+    expect(problems("@Body() body: { caseId: string }")).toEqual(carriesCase);
+    expect(problems('@Body("caseId") body: string')).toEqual(carriesCase);
+    expect(problems("@Body() body: YazDto", "export class YazDto {\n  @IsString()\n  caseId: string;\n}\n")).toEqual(carriesCase);
+    expect(problems("@Body() body: YazDto", "class Kalem {\n  caseIds: string[];\n}\nexport class YazDto {\n  kalemler: Kalem[];\n}\n")).toEqual(carriesCase);
+    expect(problems("@Body() body: YazDto", "class Taban { caseDebtorId: string }\nexport class YazDto extends Taban {}\n")).toEqual(carriesCase);
+    expect(problems("@Body() body: any")).toEqual([expect.stringContaining("alanları okunamıyor")]);
+    expect(problems("@Req() req: any, @Body() body: unknown")).toEqual([expect.stringContaining("alanları okunamıyor")]);
+    expect(problems("@Body() body: KaynaktaYok")).toEqual([expect.stringContaining("alanları okunamıyor")]);
+    // Olumsuz kontrol: dosya kimliği taşımayan gövde ve açıklama satırındaki ad kırmızı vermez.
+    expect(problems("@Body() body: YazDto", "export class YazDto {\n  // caseId burada yok\n  metin: string;\n}\n")).toEqual([]);
   });
 
   it("ayrıştırıcı pozitif kontrol: bilinen kapılı rotalar kapılı, bilinen kapısız rota kapısız okunuyor", () => {
