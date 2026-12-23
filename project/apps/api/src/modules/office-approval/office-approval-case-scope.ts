@@ -16,7 +16,7 @@ import type { CaseViewScopeService } from '../case/case-view-scope.service';
 export type ApprovalTarget = Pick<OfficeApprovalRequest, 'id' | 'targetType' | 'targetRef'> & { savedIntent: unknown };
 type Db = Prisma.TransactionClient;
 type Row = { id: string; caseId: string };
-/** `TARGET`: hedef dosyanın kendisi. `INTENT`: hedefin satırı yok, dosya sunucunun kaydettiği niyettedir. İşlev: hedef satırından. */
+/** `TARGET`: hedef dosyanın kendisi. `INTENT`: dosya sunucunun kaydettiği niyettedir (`savedIntent.caseId`). İşlev: hedef satırından. */
 type CaseSource = 'TARGET' | 'INTENT' | ((db: Db, tenantId: string, ids: string[]) => Promise<Row[]>);
 
 const select = { id: true, caseId: true } as const;
@@ -24,14 +24,14 @@ export const APPROVAL_CASE_SOURCES: Readonly<Record<string, CaseSource>> = {
   LegalCase: 'TARGET',
   CLAIM_ITEM_CASE: 'TARGET',
   CLAIM_ITEM: (db, tenantId, ids) => db.claimItem.findMany({ where: { tenantId, id: { in: ids } }, select }),
-  // Kısıtlı profilin rolü oluşum niyetini ve mali bildirim sürümünü okuyamaz: talep kapalı kalır, kutunun geri kalanı açılır.
-  CLAIM_ITEM_FORMATION_INTENT: async (db, tenantId, ids) =>
-    limited ? [] : db.claimItemFormationIntent.findMany({ where: { tenantId, id: { in: ids } }, select }),
+  // Oluşum onayında dosya, sunucunun yazıp özetini sakladığı niyettedir; oluşum tabloları yalnız kendi akışınca okunur.
+  CLAIM_ITEM_FORMATION_INTENT: 'INTENT',
   CLAIM_ITEM_FORMATION_BATCH: 'INTENT',
   COLLECTION_DISPOSITION: (db, tenantId, ids) => db.collectionDisposition.findMany({ where: { tenantId, id: { in: ids } }, select }),
   COLLECTION: (db, tenantId, ids) => db.collection.findMany({ where: { tenantId, id: { in: ids } }, select }),
   CLIENT_PAYOUT_REQUEST: 'INTENT',
   ExpenseRequest: (db, tenantId, ids) => db.expenseRequest.findMany({ where: { tenantId, id: { in: ids } }, select }),
+  // Kısıtlı profilin rolü mali bildirim sürümünü okuyamaz: talep kapalı kalır, kutunun geri kalanı açılır.
   ClientFinancialDisclosureVersion: async (db, tenantId, ids) => limited ? [] : (await db.clientFinancialDisclosureVersion.findMany({
     where: { tenantId, id: { in: ids } }, select: { id: true, disclosure: { select: { caseId: true } } },
   })).map((row) => ({ id: row.id, caseId: row.disclosure.caseId })),

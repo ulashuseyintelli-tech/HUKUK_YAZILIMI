@@ -3,7 +3,7 @@ jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('pdf-po
 
 import { INestApplication } from '@nestjs/common';
 import { LawyerRank, Prisma, PrismaClient } from '@prisma/client';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { linkClient } from '../../../../test/client-currency-fixture';
 import { buildScopeApp, scopeFlag, scopeHttp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
@@ -28,7 +28,6 @@ const describeDb = TEST_DB_URL ? describe : describe.skip;
 
 type Person = 'talep' | 'bagli' | 'ilgisiz' | 'tumu' | 'adminOrtak' | 'adminBagli' | 'baskaBuro';
 type Seeded = { targetType: string; targetRef: string; savedIntent: Prisma.InputJsonObject };
-const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 
 describeDb('Y-8 — onay kutusu, karar ve yürütme talebin dosyasını görmeyi ister', () => {
   jest.setTimeout(240_000);
@@ -91,7 +90,7 @@ describeDb('Y-8 — onay kutusu, karar ve yürütme talebin dosyasını görmeyi
       const where = { tenantId: t };
       for (const wipe of [
         () => db.clientFinancialDisclosureVersion.deleteMany({ where }), () => db.clientFinancialDisclosure.deleteMany({ where }),
-        () => db.claimItemFormationIntent.deleteMany({ where }), () => db.collectionDisposition.deleteMany({ where }),
+        () => db.collectionDisposition.deleteMany({ where }),
         () => db.collection.deleteMany({ where }), () => db.claimItem.deleteMany({ where }), () => db.expenseRequest.deleteMany({ where }),
         () => db.officeApprovalRequest.deleteMany({ where }), () => db.permissionGrant.deleteMany({ where }),
         () => db.caseStatusHistory.deleteMany({ where: { case: where } } as never), () => db.caseLawyer.deleteMany({ where: { case: where } }),
@@ -118,24 +117,6 @@ describeDb('Y-8 — onay kutusu, karar ve yürütme talebin dosyasını görmeyi
     });
     return { collectionId, dispositionId: row.id };
   };
-  const formationIntent = async (approvalRequestId: string) => {
-    const h = sha(approvalRequestId);
-    const createdAt = new Date();
-    return (await db.claimItemFormationIntent.create({
-      data: {
-        tenantId, caseId, contractVersion: 'V1', createdAt, expiresAt: new Date(createdAt.getTime() + 24 * 3600_000), idempotencyKey: approvalRequestId,
-        normalizedInputChecksum: h, normalizedInputContractVersion: 'V1', intentChecksum: h, checksumAlgorithm: 'SHA-256', canonicalSerializationVersion: 'V1',
-        approvalRequestId, approvalReferenceVersion: 'V1', approvalReferenceHash: h, requesterUserId: id.talep, correlationId: approvalRequestId,
-        sourceIdentityVersion: 'V1', sourceType: 'CASE_DOCUMENT', sourceId: 'belge', sourceSlot: 'ANA', sourceIdentityHash: h, sourceVersionId: 'surum', sourceVersion: '1',
-        canonicalSourceFingerprint: h, fingerprintAlgorithm: 'SHA-256', fingerprintVersion: 'V1', sourceResolutionContractVersion: 'V1', sourceResolutionHash: h,
-        componentCategory: 'PRINCIPAL', componentSubtypeCode: 'SENTETIK', componentSubtypeVersion: '1', componentSubtypeChecksum: h,
-        legalBasisCode: 'SENTETIK', legalBasisVersion: '1', legalBasisChecksum: h, legalBasisRegistryReleaseId: 'R1', legalBasisRegistryReleaseChecksum: h,
-        legalBasisResolutionContractVersion: 'V1', legalBasisResolutionHash: h, originalAmountMinor: 100n, demandedAmountMinor: 100n, currency: 'TRY', minorUnit: 2,
-        effectiveAt: createdAt, liabilityContextVersion: 'V1', liabilityContextCanonicalPayload: '{}', liabilityContextHash: h, interestEligibility: 'NO_INTEREST',
-        evidenceRefsContractVersion: 'V1', evidenceRefsCanonicalPayload: '[]', evidenceRefsHash: h, provenanceContractVersion: 'V1', provenanceCanonicalPayload: '{}', provenanceHash: h,
-      },
-    })).id;
-  };
   const version = async () => {
     const { collectionId, dispositionId } = await disposition('POSTED');
     const disclosure = await db.clientFinancialDisclosure.create({ data: { tenantId, caseId, caseClientId, collectionDispositionId: dispositionId } });
@@ -160,7 +141,7 @@ describeDb('Y-8 — onay kutusu, karar ve yürütme talebin dosyasını görmeyi
         targetRef: (await db.claimItem.create({ data: { tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 100, demandedAmount: 80, amount: 80, currency: 'TRY', liableDebtorIds: [] } })).id,
       }),
     },
-    { name: 'alacak oluşumu (tekli)', actionCode: 'CLAIM_ITEM_HIGH_IMPACT_CHANGE', seed: async (key) => ({ targetType: 'CLAIM_ITEM_FORMATION_INTENT', targetRef: await formationIntent(key), savedIntent: { caseId } }) },
+    { name: 'alacak oluşumu (tekli)', actionCode: 'CLAIM_ITEM_HIGH_IMPACT_CHANGE', seed: async (key) => ({ targetType: 'CLAIM_ITEM_FORMATION_INTENT', targetRef: `tekli-${key}`, savedIntent: { caseId } }) },
     { name: 'alacak oluşumu (toplu)', actionCode: 'CLAIM_ITEM_HIGH_IMPACT_CHANGE', seed: async (key) => ({ targetType: 'CLAIM_ITEM_FORMATION_BATCH', targetRef: `toplu-${key}`, savedIntent: { caseId } }) },
     { name: 'tahsilat dağıtımı', actionCode: 'COLLECTION_DISPOSITION_POST', seed: async (key) => ({ targetType: 'COLLECTION_DISPOSITION', targetRef: (await disposition('DISTRIBUTION_RECOMMENDED', key)).dispositionId, savedIntent: { y8: 'dağıtım' } }) },
     { name: 'tahsilat iptali', actionCode: 'COLLECTION_VOID', seed: async () => ({ targetType: 'COLLECTION', targetRef: await collection(), savedIntent: { y8: 'iptal' } }) },

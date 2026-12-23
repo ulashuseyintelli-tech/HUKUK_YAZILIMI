@@ -110,20 +110,23 @@ describeDb('O2 — kısıtlı profilde GET /office-approvals/inbox, /mine, /:id'
     expect(statements.filter((q) => q.includes('"ApprovalDelegation"'))).toEqual([]);
   });
 
-  it('Y-8 dosya kapsamı açıkken: kutu yine açılır; dosyası bu rolle okunamayan türler gizli kalır, veritabanı rolü reddi oluşmaz', async () => {
+  it('Y-8 dosya kapsamı açıkken: kutu yine açılır; dosyası bu rolle okunamayan mali bildirim gizli kalır, veritabanı rolü reddi oluşmaz', async () => {
     process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED = 'true';
     try {
       const { targetRef } = await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: requestId } });
       const card = await db.lawyer.findUniqueOrThrow({ where: { userId: ortak } });
       expect((await http.get(ortak, '/office-approvals/inbox')).body.data).toEqual([]);
       await db.caseLawyer.create({ data: { caseId: targetRef, lawyerId: card.id } });
-      for (const [actionCode, targetType] of [['CLAIM_ITEM_HIGH_IMPACT_CHANGE', 'CLAIM_ITEM_FORMATION_INTENT'], ['CLIENT_FINANCIAL_DISCLOSURE_APPROVE', 'ClientFinancialDisclosureVersion']]) {
-        await db.officeApprovalRequest.create({ data: { tenantId, actionCode, targetType, targetRef: randomUUID(), requesterUserId: talep, savedIntent: { caseId: targetRef }, payloadHash: 'x' } });
-      }
+      await db.officeApprovalRequest.create({
+        data: {
+          tenantId, actionCode: 'CLIENT_FINANCIAL_DISCLOSURE_APPROVE', targetType: 'ClientFinancialDisclosureVersion', targetRef: randomUUID(),
+          requesterUserId: talep, savedIntent: { caseId: targetRef }, payloadHash: 'x',
+        },
+      });
       const res = await http.get(ortak, '/office-approvals/inbox');
       expect([res.status, res.body.data.map((row: { id: string }) => row.id)]).toEqual([200, [requestId]]);
       expect(res.body.data[0].independentApproverCount).toBe(1);
-      expect((await http.get(talep, '/office-approvals/mine')).body.data).toHaveLength(3);
+      expect((await http.get(talep, '/office-approvals/mine')).body.data).toHaveLength(2);
     } finally {
       delete process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
     }
