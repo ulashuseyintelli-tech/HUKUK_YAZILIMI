@@ -289,6 +289,25 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
       expect(fresh.body.code).toBe('CHECK_PENALTY_ALREADY_EXISTS');
     });
 
+    // FINAL-R03 Y-64: sayı, onay kutusundaki sayıyla aynı kuraldan gelir; dosyayı göremeyen onaycı sayılmaz.
+    it('dosya görünüm kapsamı açıkken ilk ve tekrar yanıtı yalnız dosyayı görebilen onaycıyı sayar', async () => {
+      const f = await fixture('scope-count');
+      await prisma.caseLawyer.create({ data: { caseId: f.caseId, lawyerId: f.approver.lawyerId } });
+      const before = process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
+      process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED = 'true';
+      try {
+        const payload = body(f);
+        const first = await post('/claim-items/auto-generate', f.requester.userId, payload);
+        const again = await post('/claim-items/auto-generate', f.requester.userId, payload);
+        expect([first.status, again.status]).toEqual([201, 201]);
+        expect(first.body.data).toHaveProperty('independentApproverCount', 1);
+        expect(again.body.data).toHaveProperty('independentApproverCount', 1);
+      } finally {
+        if (before === undefined) delete process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
+        else process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED = before;
+      }
+    });
+
     it('eşzamanlı aynı istek tek talep; eşzamanlı iki onaydan yalnız biri uygular', async () => {
       const f = await fixture('concurrent');
       const payload = body(f);

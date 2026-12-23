@@ -5,10 +5,12 @@ import {
   Injectable,
   NotFoundException,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { ClaimItemType, OfficeApprovalRequest, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
+import { CaseViewScopeService } from '../../case/case-view-scope.service';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { OfficeApprovalDomainSyncService } from '../../office-approval/office-approval-domain-sync.service';
 import { throwClaimItemFormationContextRequired } from '../claim-item-formation-containment';
@@ -128,12 +130,13 @@ export class CekAutoGenerateFormationService implements OnModuleInit {
     private readonly domainSync: OfficeApprovalDomainSyncService,
     router: ClaimItemWriterRouterService,
     @Inject(CEK_AUTO_GENERATE_FORMATION_OPTIONS) private readonly options: CekAutoGenerateFormationOptions,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {
     this.clock = options.clock ?? (() => new Date());
     this.authorization = new ClaimItemFormationAuthorizationAdapter(router);
     this.instruments = new CaseInstrumentExactRecordResolverService(prisma);
     this.legalBasis = new CekLegalBasisReleaseResolverService({ allowDraftContent: options.allowDraftLegalContent });
-    this.adapter = new ClaimItemFormationOfficeApprovalAdapter(prisma, audit);
+    this.adapter = new ClaimItemFormationOfficeApprovalAdapter(prisma, audit, caseViewScope);
   }
 
   onModuleInit(): void {
@@ -428,7 +431,7 @@ export class CekAutoGenerateFormationService implements OnModuleInit {
         message: 'Bu idempotencyKey farklı bir oluşum talebi için kullanıldı.',
       });
     }
-    const current = await withPendingFormationApprovalCount(this.prisma, approval);
+    const current = await withPendingFormationApprovalCount(this.prisma, approval, this.caseViewScope);
     return this.toResult({ approval: current, intents, replayed: true }, command.instrumentId);
   }
 
