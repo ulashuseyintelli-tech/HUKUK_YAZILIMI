@@ -169,10 +169,10 @@ export function QuickActions() {
 
   return (
     <>
-      {/* Floating Action Button - Draggable */}
+      {/* Floating Action Button - Draggable. z-30: sayfa içeriğinin üstünde, pencere ve çekmecelerin (z-40 ve üstü) altında. */}
       <div
         ref={buttonRef as any}
-        className="fixed z-[9999] flex items-center gap-1"
+        className="fixed z-30 flex items-center gap-1"
         style={{ 
           right: `${position.x}px`, 
           bottom: `${position.y}px`,

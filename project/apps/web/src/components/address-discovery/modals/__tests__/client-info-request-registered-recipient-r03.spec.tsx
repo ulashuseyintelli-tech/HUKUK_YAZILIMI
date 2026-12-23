@@ -99,4 +99,15 @@ describe('F08 K3 — bilgi talebi penceresi yalnız kayıtlı adrese gönderildi
     await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
     expect(send.mock.calls.map(([body]) => body.emailTo)).toEqual(['elle@example.test', REGISTERED]);
   });
+
+  // Z-23: okuma sırasında var olan adres gönderimden önce karttan silinirse sunucu "alıcı yok" der.
+  it('gönderim anında kayıtlı adres kalmamışsa adres yazması değil, karta adres eklemesi istenir', async () => {
+    readDefault.mockResolvedValue({ emailTo: REGISTERED });
+    send.mockRejectedValueOnce(Object.assign(new Error('taşıma ham metni'), { status: 400, body: { reasonCode: 'CLIENT_INFO_REQUEST_NO_RECIPIENT' } }));
+    mount();
+    await waitFor(() => expect(recipient().value).toBe(REGISTERED));
+    fireEvent.click(sendButton());
+    expect((await screen.findByRole('alert')).textContent)
+      .toBe('Müvekkil kartında kayıtlı e-posta adresi yok; hiçbir e-posta gönderilmedi. Önce müvekkil kartına e-posta adresi ekleyin.');
+  });
 });

@@ -27,6 +27,11 @@ export interface EligibleExpenseRequest {
   caseNumber: string;
   requestStatus: string;
 }
+/** Ödenmemiş ama yeni mahsuba kapalı masraf ve sunucunun bildirdiği neden (arayüz kural ya da neden üretmez). */
+export interface OffsetBlockedExpenseRequest extends EligibleExpenseRequest {
+  blockedCode: string;
+  blockedReason: string;
+}
 export interface OffsetEligibility {
   clientId: string;
   currency: string;
@@ -34,6 +39,8 @@ export interface OffsetEligibility {
   canApply: boolean;
   eligiblePayableBuckets: EligiblePayableBucket[];
   eligibleExpenseRequests: EligibleExpenseRequest[];
+  /** F07 R03 K8 / K-EK-22 — eski sunucuda yoktur; yokluğu "kapalı masraf yok" anlamına GELMEZ. */
+  offsetBlockedExpenseRequests?: OffsetBlockedExpenseRequest[];
 }
 
 // ===== S8-A — Mahsup Önerisi (Client Offset Recommendation) =====

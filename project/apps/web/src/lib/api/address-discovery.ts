@@ -44,11 +44,11 @@ export function describeClientInfoRequestSendFailure(error: unknown): ClientInfo
       : '';
   switch (body?.reasonCode) {
     case 'CLIENT_INFO_REQUEST_NO_RECIPIENT':
-      // Hiçbir şey gönderilmedi: alıcıyı yazarak göndermek güvenlidir.
+      // F08 K3: yalnız müvekkil kartında kayıtlı adrese gönderilir; pencereye adres yazmak sonuç vermez.
       return {
         kind: 'other',
-        allowRetry: true,
-        text: 'Müvekkilin kayıtlı e-posta adresi bulunamadı; hiçbir e-posta gönderilmedi. Alıcı adresini yazarak gönderebilirsiniz.',
+        allowRetry: false,
+        text: 'Müvekkil kartında kayıtlı e-posta adresi yok; hiçbir e-posta gönderilmedi. Önce müvekkil kartına e-posta adresi ekleyin.',
       };
     case 'CLIENT_INFO_REQUEST_EMAIL_FAILED':
       if (body?.emailProviderUnavailable === true) {
