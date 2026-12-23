@@ -6,6 +6,7 @@ import { nativeStatementApi, type NativeStatementSet } from '@/lib/api/client-st
 import { formatMoneyString } from '@/lib/api/client-accounting';
 import { turkeyDayStartIso, turkeyDayEndIso } from '@/lib/financial-statement-period';
 import { turkeyCalendarDate } from '@/lib/turkey-calendar';
+import { readRefusalText } from './read-refusal';
 import { MonthlyDeliveryReopenConfirm, outboundDisabledText, reopenOutcomeText, type MonthlyDeliveryActionResult } from './monthly-delivery-reopen';
 
 /** Separate E2 set surface. Legacy TRY statements, Generic Cari and H6 activation stay unchanged. */
@@ -32,7 +33,8 @@ export function NativeClientStatementSection({ clientId }: { clientId: string })
       await cache.invalidateQueries({ queryKey: ['native-client-statements', clientId] });
     } catch (error: any) {
       if (!active.current) return;
-      setMessage(error?.status === 403 || error?.status === 404 ? 'Bu işlem veya belge kapsamına erişilemiyor.'
+      const outOfScope = 'Bu işlem veya belge kapsamına erişilemiyor.';
+      setMessage(error?.status === 403 ? readRefusalText(error, outOfScope) : error?.status === 404 ? outOfScope
         : error?.status === 409 ? 'İşlem tamamlanamadı: belge, kaynak veya teslim durumu uygun değil.' : 'İşlem tamamlanamadı.');
     } finally { if (active.current) setBusy(false); }
   }
@@ -61,7 +63,7 @@ export function NativeClientStatementSection({ clientId }: { clientId: string })
     <label>Ekstre ayı <input aria-label="Ekstre ayı" type="month" value={month} onChange={e => setMonth(e.target.value)} disabled={busy} /></label>
     <button type="button" className="ml-2 rounded border px-2 py-1" disabled={busy || !clientId} onClick={() => void create()}>Belge seti oluştur</button>
     {message && <p role="status" className="my-2">{message}</p>}
-    {query.isError ? <p role="alert">Belge setleri yüklenemedi. Erişim ve bağlantı durumunu kontrol edin.</p>
+    {query.isError ? <p role="alert">{readRefusalText(query.error, 'Belge setleri yüklenemedi. Erişim ve bağlantı durumunu kontrol edin.')}</p>
       : query.isLoading ? <p>Belge setleri yükleniyor…</p> : !sets.length ? <p>Henüz belge seti yok.</p>
         : sets.map(set => <article key={set.id} className="mt-3 border-t pt-2">
           <p>{new Date(set.periodStart).toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' })} – {new Date(set.periodEnd).toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' })} · {set.status === 'ACTIVE' ? 'Geçerli' : set.status === 'VOID' ? 'Geçersiz' : 'Yenilenmiş'} · {set.memberCount} belge</p>
