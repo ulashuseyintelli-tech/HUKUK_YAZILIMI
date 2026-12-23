@@ -2,6 +2,8 @@ import { NotFoundException } from "@nestjs/common";
 import { DebtorController } from "../debtor.controller";
 import { DebtorService } from "../debtor.service";
 
+const unused = new Proxy({}, { get() { throw new Error('Unexpected dependency access'); } });
+
 describe("PR-L7a DebtorService.getDebtorsForCase active-only readers", () => {
   const tenantId = "tenant-1";
   const caseId = "case-1";
@@ -163,7 +165,7 @@ describe("PR-L7a DebtorController.getDebtorsForCase query contract", () => {
     const debtorService = {
       getDebtorsForCase: jest.fn(),
     } as unknown as DebtorService;
-    const controller = new DebtorController(debtorService);
+    const controller = new DebtorController(debtorService, unused as ConstructorParameters<typeof DebtorController>[1], unused as ConstructorParameters<typeof DebtorController>[2], unused as ConstructorParameters<typeof DebtorController>[3]);
 
     controller.getDebtorsForCase("tenant-1", "case-1", "true");
 
@@ -178,7 +180,7 @@ describe("PR-L7a DebtorController.getDebtorsForCase query contract", () => {
     const debtorService = {
       getDebtorsForCase: jest.fn(),
     } as unknown as DebtorService;
-    const controller = new DebtorController(debtorService);
+    const controller = new DebtorController(debtorService, unused as ConstructorParameters<typeof DebtorController>[1], unused as ConstructorParameters<typeof DebtorController>[2], unused as ConstructorParameters<typeof DebtorController>[3]);
 
     controller.getDebtorsForCase("tenant-1", "case-1");
 

@@ -11,7 +11,6 @@ import { AddressService } from "./address.service";
 import { AddressController } from "./address.controller";
 import { DebtorCrossCaseNotificationService } from "./debtor-cross-case-notification.service";
 import { DebtorCrossCaseNotificationTaskLinkService } from "./debtor-cross-case-notification-task-link.service";
-import { TaskModule } from "../task/task.module";
 import { CollectionModule } from "../collection/collection.module";
 import { CaseDebtorLifecycleGuardModule } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.module";
 import { PermissionDiagnosticsModule } from "../permission-diagnostics/permission-diagnostics.module";
@@ -42,7 +41,6 @@ import { ExternalCaseStatusTransitionService } from "./external-case-status-tran
     LegalDeadlineModule,
     LawyerModule,
     CaseViewScopeModule,
-    TaskModule,
   ],
   controllers: [
     DebtorController,

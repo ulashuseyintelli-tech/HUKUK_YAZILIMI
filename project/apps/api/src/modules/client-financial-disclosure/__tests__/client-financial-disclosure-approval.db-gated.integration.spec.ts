@@ -75,9 +75,6 @@ describeDb('CLIENT-P2-U03-TRACK-B-I03 — disclosure approval (gerçek PostgreSQ
       disclosureVersionId: versionId,
       requesterUserId: uRequester,
     });
-    // FINAL-R01 B03-a: talep edenin avukat / personel kartı yok (kişi anahtarı yok) → "ondan bağımsız" onaycı
-    // sayılamaz. Kiracıda yeterli onaycılar varken 0 dönmek yanlış "onaycı yok" sonucuydu; alan artık DÖNMEZ.
-    expect(r).not.toHaveProperty("independentApproverCount");
     return { versionId, approvalRequestId: r.approvalRequestId as string };
   };
 

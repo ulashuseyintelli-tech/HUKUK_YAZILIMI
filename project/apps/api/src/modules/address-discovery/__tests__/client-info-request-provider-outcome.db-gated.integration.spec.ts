@@ -126,12 +126,6 @@ describeWithDatabase('Saglayici sonucu → talep servisi (gercek EmailProviderSe
     });
     caseId = kase.id;
     await prisma.caseClient.create({ data: { caseId, clientId } });
-    // F08 R03 PR-1: elle yol 1b nesne kapsamini arar (aktor -> dosya -> CaseClient); aktor dosyanin avukatidir.
-    const scopeLawyer = await prisma.lawyer.create({
-      data: { tenantId, userId, name: 'Kapsam', surname: 'Avukat', lawyerRank: 'LAWYER', isActive: true },
-      select: { id: true },
-    });
-    await prisma.caseLawyer.create({ data: { caseId, lawyerId: scopeLawyer.id } });
 
     const debtor = await prisma.debtor.create({
       data: { tenantId, name: 'Borclu Probe', type: 'INDIVIDUAL' },
@@ -174,8 +168,6 @@ describeWithDatabase('Saglayici sonucu → talep servisi (gercek EmailProviderSe
     await prisma.clientNotification.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await prisma.caseDebtor.deleteMany({ where: { case: { tenantId } } }).catch(() => undefined);
     await prisma.debtor.deleteMany({ where: { tenantId } }).catch(() => undefined);
-    await prisma.caseLawyer.deleteMany({ where: { case: { tenantId } } }).catch(() => undefined);
-    await prisma.lawyer.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await prisma.caseClient.deleteMany({ where: { case: { tenantId } } }).catch(() => undefined);
     await prisma.case.deleteMany({ where: { tenantId } }).catch(() => undefined);
     await prisma.client.deleteMany({ where: { tenantId } }).catch(() => undefined);

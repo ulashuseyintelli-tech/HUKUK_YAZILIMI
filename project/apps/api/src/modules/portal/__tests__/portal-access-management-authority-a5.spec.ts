@@ -48,7 +48,7 @@ function build(over: { eligible?: boolean; existingPortalUser?: any } = {}) {
     },
   };
   const prisma = {
-    client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, tenantId: TENANT, ...currentClient }) },
+    client: { findFirst: jest.fn().mockResolvedValue({ tenantId: TENANT, ...currentClient }) },
     clientPortalUser: {
       findFirst: jest.fn().mockResolvedValue(null), // e-posta çakışma probu
       findUnique: jest.fn().mockResolvedValue(over.existingPortalUser ?? null),

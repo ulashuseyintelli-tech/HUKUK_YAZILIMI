@@ -51,16 +51,11 @@ export async function clearChannels(
   tx: Pick<Prisma.TransactionClient, '$queryRaw' | 'clientContact'>,
   tenant: string, id: string, user: string | null | undefined, version: number, data: Input,
 ) {
+  if (!limited) return tx.clientContact.deleteMany({ where: { clientId: id } });
+  if (!tenant || !id || !user || !Number.isSafeInteger(version)) throw new ForbiddenException('İşlem kapsamı eksik.');
   const phones = Array.isArray(data.phones);
   const emails = Array.isArray(data.emails);
   if (!phones && !emails) throw new BadRequestException('İletişim alanı eksik.');
-  if (!limited) {
-    // Omitted groups keep their original rows, including identity and labels.
-    const types = phones ? ['MOBILE', 'HOME_PHONE', 'WORK_PHONE', 'FAX'] : [];
-    if (emails) types.push('EMAIL');
-    return tx.clientContact.deleteMany({ where: { clientId: id, type: { in: types } } });
-  }
-  if (!tenant || !id || !user || !Number.isSafeInteger(version)) throw new ForbiddenException('İşlem kapsamı eksik.');
   await tx.$queryRaw`SELECT f03_guard.clear_channels(${tenant}::text, ${id}::text, ${user}::text,
     ${version}::integer, ${phones}::boolean, ${emails}::boolean)`;
 }

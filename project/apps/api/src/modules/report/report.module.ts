@@ -1,10 +1,5 @@
-import { TaskModule } from '../task/task.module';
-import { CaseViewScopeModule } from '../case/case-view-scope.module';
-import { WorkScopePermissionModule } from '../work-scope-permission/work-scope-permission.module';
 import { Module } from '@nestjs/common';
 import { ReportService } from './report.service';
-import { WorkManagementController } from './work-management.controller';
-import { WorkManagementService } from './work-management.service';
 import { ReportController } from './report.controller';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { CollectionModule } from '../collection/collection.module';
@@ -16,9 +11,9 @@ import { PermissionDiagnosticsModule } from '../permission-diagnostics/permissio
   // G3b: CollectionModule → ReportService, kanonik mahsup kırılımı için
   // CollectionService.getCollectedBreakdown'ı kullanır.
   // D4e-8: ValidationGateModule → checkPreHacizIntelligence yeniden çalıştırma (cycle yok: yalnız Prisma).
-  imports: [PrismaModule, TaskModule, CaseViewScopeModule, WorkScopePermissionModule, CollectionModule, ValidationGateModule, PermissionDiagnosticsModule],
-  controllers: [ReportController, WorkManagementController],
-  providers: [ReportService, WorkManagementService],
+  imports: [PrismaModule, CollectionModule, ValidationGateModule, PermissionDiagnosticsModule],
+  controllers: [ReportController],
+  providers: [ReportService],
   exports: [ReportService],
 })
 export class ReportModule {}

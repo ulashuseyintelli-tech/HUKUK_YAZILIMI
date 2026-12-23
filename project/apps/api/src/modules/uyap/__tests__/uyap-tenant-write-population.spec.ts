@@ -147,10 +147,10 @@ describe('CLIENT-SEC-H2C-P02 — UyapRequestLog tenant write population', () => 
       const { service, prisma } = buildService();
       await service.pushHacizRequest({
         caseId: 'case-1',
+        caseDebtorId: 'case-debtor-1',
         targetType: 'BANK',
         targetDetails: {},
         amount: 1000,
-        skipPoaCheck: true,
       }, 'tenant-A');
       expect(prisma.uyapRequestLog.create).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ tenantId: 'tenant-A' }) }),
@@ -246,7 +246,6 @@ describe('CLIENT-SEC-H2C-P02 — UyapRequestLog tenant write population', () => 
         debtor: { name: 'Borçlu' },
         amount: 1000,
         currency: 'TRY',
-        skipPoaCheck: true,
       }, 'tenant-A');
       expect(prisma.uyapRequestLog.create).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ tenantId: 'tenant-A' }) }),
@@ -262,7 +261,6 @@ describe('CLIENT-SEC-H2C-P02 — UyapRequestLog tenant write population', () => 
         documentType: 'DILEKCE',
         documentContent: 'YmFzZTY0',
         documentName: 'dilekce.pdf',
-        skipPoaCheck: true,
       }, 'tenant-A');
       expect(prisma.uyapRequestLog.create).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ tenantId: 'tenant-A' }) }),
@@ -280,7 +278,6 @@ describe('CLIENT-SEC-H2C-P02 — UyapRequestLog tenant write population', () => 
         documentName: 'sikayet.pdf',
         complainant: { name: 'A' },
         suspect: { name: 'B' },
-        skipPoaCheck: true,
       }, 'tenant-A');
       expect(prisma.uyapRequestLog.create).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ tenantId: 'tenant-A' }) }),
@@ -298,7 +295,6 @@ describe('CLIENT-SEC-H2C-P02 — UyapRequestLog tenant write population', () => 
         documentName: 'dava.pdf',
         plaintiff: { name: 'A' },
         defendant: { name: 'B' },
-        skipPoaCheck: true,
       }, 'tenant-A');
       expect(prisma.uyapRequestLog.create).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ tenantId: 'tenant-A' }) }),

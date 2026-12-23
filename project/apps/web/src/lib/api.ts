@@ -30,6 +30,11 @@ export interface ActualExpenseSummary {
   totals: Array<{ currency: string; amount: string; count: number }>;
 }
 
+export type ExpenseReceiptPaymentCommand = Omit<ExpensePaymentCommand, 'amount'> & {
+  paidAmount: number;
+  receiptDocId?: string;
+};
+
 function generateClientWorkspaceIdempotencyKey() {
   // WSMR-A4c: Math.random fallback KALDIRILDI — bu anahtar backend dedupe
   // sozlesmesine (`Idempotency-Key`) gider; guvenli entropy yoksa ATAR.
@@ -129,31 +134,6 @@ export interface AccountCardLinkResult { userId: string; cardType: "LAWYER" | "S
 
 export interface ClientOperatingSnapshotResponse {
   data: ClientOperatingSnapshot;
-}
-/** F06 R03 PR-6 (CL-R06): GET /clients/:clientId/cases satırı — müvekkilin dosyası (ortak alacaklı dahil). */
-export interface ClientCaseListRow {
-  id: string;
-  fileNumber: string;
-  status: string;
-  caseStatus: string;
-  currency: string;
-  principalAmount: number | null;
-  caseDate: string;
-  updatedAt: string;
-  lastAutoActionAt: string | null;
-  lastActionDate: string | null;
-  daysUntilPassive: number | null;
-  totalClaim: number;
-  totalCollected: number;
-  totalExpense: number;
-  expenseCollected: number;
-  clientRole: "ALACAKLI" | "ORTAK_ALACAKLI";
-}
-export interface ClientCasesResponse {
-  cases: ClientCaseListRow[];
-  total: number;
-  page: number;
-  limit: number;
 }
 export interface ErrorLogRecord {
   id: string;
@@ -929,8 +909,8 @@ class ApiClient {
     return this.request<any>(`/tasks?${query}`);
   }
 
-  async createTask(data: any) {
-    return this.request<any>("/tasks", {
+  async createTask(data: any, signal?: AbortSignal) {
+    return this.request<any>("/tasks", { signal,
       method: "POST",
       body: JSON.stringify(data),
     });
@@ -979,8 +959,8 @@ class ApiClient {
    * F03-A2: görevin genel geçmişi + gerekçeli iptalleri tek sıralı listede. Gövde olduğu gibi döner:
    * `{ data: TaskHistoryItem[], meta: { page, limit, total, totalPages, coverage } }` (ek zarf YOK).
    */
-  async getTaskHistory(id: string, page = 1) {
-    return this.request<any>(`/tasks/${id}/history?page=${page}&limit=20`);
+  async getTaskHistory(id: string, page = 1, signal?: AbortSignal) {
+    return this.request<any>(`/tasks/${id}/history?page=${page}&limit=20`, { signal });
   }
 
   // Clients
@@ -1003,19 +983,6 @@ class ApiClient {
 
   async getClientOperatingSnapshot(id: string) {
     return this.request<ClientOperatingSnapshotResponse>(`/clients/${id}/operating-snapshot`);
-  }
-
-  /**
-   * F06 R03 PR-6 (CL-R06): müvekkilin dosyaları — Case.clientId YA DA alacaklı / ortak alacaklı CaseClient.
-   * Cagrildigi yerler:
-   * - ClientProfile.loadCases -> GET /clients/:clientId/cases (Dosyalar sekmesi, "Dosya" kartı) — tek tüketici
-   */
-  async getClientCases(clientId: string, params?: { page?: number; limit?: number }) {
-    const query = new URLSearchParams();
-    if (params?.page) query.set("page", params.page.toString());
-    if (params?.limit) query.set("limit", params.limit.toString());
-    const suffix = query.toString();
-    return this.request<ClientCasesResponse>(`/clients/${encodeURIComponent(clientId)}/cases${suffix ? `?${suffix}` : ""}`);
   }
 
   async createClientWorkspaceIntakeLink(clientId: string, caseId: string, input: CreateClientWorkspaceIntakeLinkInput) {
@@ -1050,28 +1017,6 @@ class ApiClient {
       method: "POST",
     });
     return response.data;
-  }
-
-  async getPoaCaseLinks(poaId: string): Promise<PoaCaseLinksResult> {
-    return this.request<PoaCaseLinksResult>(`/poa/${encodeURIComponent(poaId)}/cases`);
-  }
-
-  async getPoaCaseCandidates(poaId: string, input: { page?: number; limit?: number; q?: string } = {}): Promise<PoaCaseCandidatesResult> {
-    const query = new URLSearchParams({ page: String(input.page ?? 1), limit: String(input.limit ?? 20) });
-    if (input.q?.trim()) query.set('q', input.q.trim());
-    return this.request<PoaCaseCandidatesResult>(`/poa/${encodeURIComponent(poaId)}/case-candidates?${query}`);
-  }
-
-  async linkPoaCase(poaId: string, caseId: string, input: { expectedPoaUpdatedAt: string }): Promise<PoaCaseLinkMutationResult> {
-    return this.request<PoaCaseLinkMutationResult>(`/poa/${encodeURIComponent(poaId)}/cases/${encodeURIComponent(caseId)}`, {
-      method: 'PUT', body: JSON.stringify({ expectedPoaUpdatedAt: input.expectedPoaUpdatedAt }),
-    });
-  }
-
-  async unlinkPoaCase(poaId: string, caseId: string, input: { expectedPoaUpdatedAt: string }): Promise<PoaCaseLinkMutationResult> {
-    return this.request<PoaCaseLinkMutationResult>(`/poa/${encodeURIComponent(poaId)}/cases/${encodeURIComponent(caseId)}`, {
-      method: 'DELETE', body: JSON.stringify({ expectedPoaUpdatedAt: input.expectedPoaUpdatedAt }),
-    });
   }
 
 
@@ -1246,7 +1191,7 @@ class ApiClient {
   }
 
   // Generic HTTP methods
-  async get<T = any>(endpoint: string, options?: { responseType?: "json" | "blob" }): Promise<{ data: T }> {
+  async get<T = any>(endpoint: string, options?: { signal?: AbortSignal; responseType?: "json" | "blob" }): Promise<{ data: T }> {
     if (options?.responseType === "blob") {
       const token = this.getToken();
       const headers: HeadersInit = {
@@ -1261,11 +1206,11 @@ class ApiClient {
       const blob = await response.blob();
       return { data: blob as unknown as T };
     }
-    const data = await this.request<T>(endpoint);
+    const data = await this.request<T>(endpoint, { signal: options?.signal });
     return { data };
   }
 
-  async post<T = any>(endpoint: string, body?: any, options?: { headers?: Record<string, string> }): Promise<{ data: T }> {
+  async post<T = any>(endpoint: string, body?: any, options?: { signal?: AbortSignal; headers?: Record<string, string> }): Promise<{ data: T }> {
     // FormData için özel işlem
     if (body instanceof FormData) {
       const token = this.getToken();
@@ -1292,7 +1237,7 @@ class ApiClient {
       return { data };
     }
     
-    const data = await this.request<T>(endpoint, {
+    const data = await this.request<T>(endpoint, { signal: options?.signal,
       method: "POST",
       body: body ? JSON.stringify(body) : undefined,
     });
@@ -2280,7 +2225,7 @@ class ApiClient {
     if (filters?.startDate) params.set('startDate', filters.startDate);
     if (filters?.endDate) params.set('endDate', filters.endDate);
     const query = params.toString() ? `?${params}` : '';
-    return this.request<import("./work-distribution-api").PersonelReportResponse>(`/reports/personel${query}`);
+    return this.request<PersonelReport[]>(`/reports/personel${query}`);
   }
 
   async getRiskReport(riskId?: string) {
@@ -2588,6 +2533,14 @@ class ApiClient {
   // Expense Request API
   // ============================================
 
+  async getExpenseRequests(params?: { caseId?: string; clientId?: string; status?: string }) {
+    const query = new URLSearchParams();
+    if (params?.caseId) query.set('caseId', params.caseId);
+    if (params?.clientId) query.set('clientId', params.clientId);
+    if (params?.status) query.set('status', params.status);
+    return this.request<any[]>(`/expense-requests?${query}`);
+  }
+
   async getExpenseRequest(id: string) {
     return this.request<any>(`/expense-requests/${id}`);
   }
@@ -2596,7 +2549,7 @@ class ApiClient {
     return this.request<any[]>(`/expense-requests/by-case/${caseId}`);
   }
 
-  async createExpenseRequest(data: { caseId: string; clientId?: string; items: any[]; dueDate?: string; notes?: string; paidByLawyer?: boolean; idempotencyKey: string }) {
+  async createExpenseRequest(data: { caseId: string; clientId?: string; items: any[]; dueDate?: string; notes?: string; paidByLawyer?: boolean }) {
     return this.request<any>('/expense-requests', {
       method: 'POST',
       body: JSON.stringify(data),
@@ -2620,11 +2573,38 @@ class ApiClient {
     sendSms?: boolean;
     sendWhatsapp?: boolean;
     paidByLawyer?: boolean;
-    idempotencyKey: string;
   }) {
     return this.request<any>('/expense-requests/from-package', {
       method: 'POST',
       body: JSON.stringify(data),
+    });
+  }
+
+  async updateExpenseRequest(id: string, data: any) {
+    return this.request<any>(`/expense-requests/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async sendExpenseRequest(id: string, channel: string, notificationId?: string) {
+    return this.request<any>(`/expense-requests/${id}/send`, {
+      method: 'POST',
+      body: JSON.stringify({ channel, notificationId }),
+    });
+  }
+
+  async remindExpenseRequest(id: string) {
+    return this.request<any>(`/expense-requests/${id}/remind`, {
+      method: 'POST',
+    });
+  }
+
+  // The caller keeps the same key/date/payload for a retry; this helper never generates them.
+  async receiveExpenseRequest(id: string, payment: ExpenseReceiptPaymentCommand) {
+    return this.request<any>(`/expense-requests/${id}/receive`, {
+      method: 'POST',
+      body: JSON.stringify(payment),
     });
   }
 
@@ -2663,9 +2643,37 @@ class ApiClient {
     return value;
   }
 
+  async deleteExpenseRequest(id: string) {
+    return this.request<{ success: boolean }>(`/expense-requests/${id}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async getExpenseRequestStats(caseId?: string) {
+    const query = caseId ? `?caseId=${caseId}` : '';
+    return this.request<{ pending: number; sent: number; received: number; totalReceived: number }>(`/expense-requests/stats${query}`);
+  }
+
+  async markExpenseRequestAsReceived(id: string, payment: ExpenseReceiptPaymentCommand) {
+    return this.request<any>(`/expense-requests/${id}/receive`, {
+      method: 'POST',
+      body: JSON.stringify(payment),
+    });
+  }
+
   // ============================================
   // NEW Expense Request API Methods
   // ============================================
+
+  /**
+   * Otomatik açılış masraf seti oluştur
+   */
+  async createOpeningExpenses(caseId: string, clientId?: string) {
+    return this.request<any>(`/expense-requests/case/${caseId}/opening`, {
+      method: 'POST',
+      body: JSON.stringify({ clientId }),
+    });
+  }
 
   /**
    * Aşama bazlı masraf seti oluştur
@@ -2679,6 +2687,16 @@ class ApiClient {
     return this.request<any>(`/expense-requests/case/${caseId}/stage/${stageCode}`, {
       method: 'POST',
       body: JSON.stringify({ idempotencyKey, clientId }),
+    });
+  }
+
+  /**
+   * Masraf talebi kesinleştir ve gönder
+   */
+  async finalizeExpenseRequest(id: string, channel: string = 'EMAIL') {
+    return this.request<any>(`/expense-requests/${id}/finalize`, {
+      method: 'POST',
+      body: JSON.stringify({ channel }),
     });
   }
 
@@ -2697,16 +2715,35 @@ class ApiClient {
   }
 
   /**
+   * Dosya masraf özeti
+   */
+  async getExpenseSummary(caseId: string) {
+    return this.request<{
+      totalRequested: number;
+      totalPaid: number;
+      totalPending: number;
+      requestCount: number;
+      paidCount: number;
+      pendingCount: number;
+      blockingUnpaid: number;
+    }>(`/expense-requests/case/${caseId}/summary`);
+  }
+
+  /**
+   * Dosya masrafları detaylı
+   */
+  async getExpenseDetails(caseId: string) {
+    return this.request<any[]>(`/expense-requests/case/${caseId}/details`);
+  }
+
+  /**
    * Gate durumu kontrol et
    */
   async checkExpenseGate(caseId: string) {
     return this.request<{
       isBlocked: boolean;
       blockingExpenses: any[];
-      // Sunucu sözleşmesi (GateCheckResult): bloklayan talepler birden çok para birimindeyse tek sayı YOKTUR (null);
-      // ayrım `totalPendingByCurrency` alanındadır. Yalnız TRY talepte alan gelmez ve `totalPending` TL toplamıdır.
-      totalPending: number | null;
-      totalPendingByCurrency?: Array<{ currency: string; amount: number }>;
+      totalPending: number;
       message?: string;
     }>(`/expense-requests/case/${caseId}/gate-status`);
   }
@@ -2716,6 +2753,13 @@ class ApiClient {
    */
   async canPerformUyapAction(caseId: string, actionType: string) {
     return this.request<{ canPerform: boolean; actionType: string }>(`/expense-requests/case/${caseId}/can-perform/${actionType}`);
+  }
+
+  /**
+   * Gate özeti
+   */
+  async getGateSummary(caseId: string) {
+    return this.request<any>(`/expense-requests/case/${caseId}/gate-summary`);
   }
 
   /**
@@ -2734,6 +2778,13 @@ class ApiClient {
     return this.request<any>(`/expense-requests/${id}/send-reminder`, {
       method: 'POST',
     });
+  }
+
+  /**
+   * Vadesi yaklaşan masraf taleplerini getir
+   */
+  async getDueExpenseReminders(days: number = 2) {
+    return this.request<any[]>(`/expense-requests/due-reminders?days=${days}`);
   }
 
   /**
@@ -2765,6 +2816,41 @@ class ApiClient {
       finance: any;
       clientRequest: any;
     }>>(`/expense-requests/case/${caseId}/three-view`);
+  }
+
+  /**
+   * Yapılacaklar paneli için bekleyen masraf task'ları
+   */
+  async getPendingExpenseTasks() {
+    return this.request<any[]>(`/expense-requests/pending-tasks`);
+  }
+
+  /**
+   * Finans paneli için dosya masrafları
+   */
+  async getExpenseFinanceItems(caseId: string) {
+    return this.request<any[]>(`/expense-requests/case/${caseId}/finance-items`);
+  }
+
+  /**
+   * Müvekkil Talepleri paneli için masraf talepleri
+   */
+  async getClientExpenseRequests(clientId: string) {
+    return this.request<any[]>(`/expense-requests/client/${clientId}/requests`);
+  }
+
+  /**
+   * Masraf hesaplama önizleme
+   */
+  async calculateExpensePreview(data: { principalAmount: number; caseType?: string; stageCode?: string }) {
+    return this.request<{
+      stageCode: string;
+      items: Array<{ itemCode: string; label: string; suggestedAmount: number }>;
+      total: number;
+    }>(`/expense-requests/calculate-preview`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
   }
 
   // ============================================
@@ -3859,35 +3945,6 @@ export interface ClientWorkspacePoaUploadResult {
   fileSize: number | null;
   mimeType: string | null;
 }
-
-export interface PoaCaseCandidate {
-  caseId: string;
-  fileNumber: string | null;
-}
-
-export interface PoaCaseLink extends PoaCaseCandidate {
-  sourcePoaUpdatedAt: string;
-  sourceChanged: boolean;
-}
-
-export interface PoaCaseLinksResult {
-  data: PoaCaseLink[];
-  poaUpdatedAt: string;
-  visibility: 'AUTHORIZED_CASES_ONLY';
-  canManageLinks: boolean;
-}
-
-export interface PoaCaseCandidatesResult {
-  data: PoaCaseCandidate[];
-  pagination: { page: number; limit: number; total: number; totalPages: number };
-}
-
-export interface PoaCaseLinkMutationResult {
-  caseId: string;
-  linked: boolean;
-  changed: boolean;
-  sourcePoaUpdatedAt: string;
-}
 export type ClientWorkspaceTemplateNotificationCode = 'GENEL_BILGILENDIRME' | 'DOSYA_DURUMU';
 export type ClientWorkspaceTemplateNotificationStatus = 'sent' | 'skipped' | 'failed';
 
@@ -4373,7 +4430,17 @@ export interface ClientReport {
   byRisk: Array<{ risk: string; color?: string; count: number; totalAmount: number }>;
 }
 
-export type PersonelReport = import("./work-distribution-api").PersonelReportResponse["data"][number];
+export interface PersonelReport {
+  personel: string;
+  personelId: string;
+  totalCases: number;
+  closedCases: number;
+  totalCollection: number;
+  closureRate: number;
+  // M2-G5b: gerçek kişi (LAWYER/STAFF) vs legacy (LEGACY_USER) ayrımı. Eski response'larda yok → opsiyonel.
+  ownerType?: "LAWYER" | "STAFF" | "LEGACY_USER";
+  ownerId?: string;
+}
 
 export interface RiskReport {
   summary: Array<{ risk: string; color?: string; count: number; totalAmount: number }>;
@@ -4890,7 +4957,7 @@ export interface ClientInfoRequestDTO {
   debtorId?: string;
   emailTo: string;
   emailSubject: string;
-  emailBody: string | null; // F08 EK-1: dosyada görevli olmayana null döner
+  emailBody: string;
   status: ClientInfoRequestStatus;
   sentAt: string;
   respondedAt?: string;
@@ -5727,10 +5794,17 @@ declare module './api' {
     sendBankTransfer(data: BankTransferRequest): Promise<BankTransferResponse>;
     getBankStats(): Promise<BankStats>;
     // Expense Request methods
+    getExpenseRequests(params?: { caseId?: string; clientId?: string; status?: ExpenseRequestStatus }): Promise<ExpenseRequest[]>;
     getExpenseRequest(id: string): Promise<ExpenseRequest>;
     getExpenseRequestsByCase(caseId: string): Promise<ExpenseRequest[]>;
-    createExpenseRequest(data: { caseId: string; clientId?: string; items: ExpenseItem[]; dueDate?: string; notes?: string; paidByLawyer?: boolean; idempotencyKey: string }): Promise<ExpenseRequest>;
+    createExpenseRequest(data: { caseId: string; clientId?: string; items: ExpenseItem[]; dueDate?: string; notes?: string }): Promise<ExpenseRequest>;
+    updateExpenseRequest(id: string, data: Partial<ExpenseRequest>): Promise<ExpenseRequest>;
+    sendExpenseRequest(id: string, channel: string): Promise<ExpenseRequest>;
+    remindExpenseRequest(id: string): Promise<ExpenseRequest>;
+    receiveExpenseRequest(id: string, payment: ExpenseReceiptPaymentCommand): Promise<ExpenseRequest>;
     cancelExpenseRequest(id: string, reason: string): Promise<ExpenseRequest>;
+    deleteExpenseRequest(id: string): Promise<{ success: boolean }>;
+    getExpenseRequestStats(caseId?: string): Promise<{ pending: number; sent: number; received: number; totalReceived: number }>;
     
     // Message Template methods
     getMessageTemplates(params?: { category?: MessageTemplateCategory; channel?: MessageTemplateChannel; isActive?: boolean }): Promise<MessageTemplate[]>;
@@ -5963,7 +6037,6 @@ export interface PostCollectionDispositionLineDTO {
   amount: string | number;
   caseClientId?: string | null;
   note?: string;
-  expenseRequestId?: string;
 }
 
 export interface PostCollectionDispositionDTO {

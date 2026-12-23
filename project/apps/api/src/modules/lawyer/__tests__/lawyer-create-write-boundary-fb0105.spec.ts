@@ -167,9 +167,9 @@ describe('F-B01-05 — meşru create sözleşmesi KORUNUR (regresyon)', () => {
   it('duplicate guard dalı bozulmaz: mevcut avukat varsa create ÇAĞRILMAZ', async () => {
     const { svc, prisma } = build();
     prisma.lawyer.findMany.mockResolvedValueOnce([
-      { id: 'L-old', barNumber: 'B-100', name: 'Ada', surname: 'Lovelace', isActive: true, tenantId: TENANT },
+      { id: 'L-old', name: 'Ada', surname: 'Lovelace', isActive: true, tenantId: TENANT },
     ]);
-    const res: any = await svc.create(TENANT, { ...MINIMAL, barNumber: 'B-100' } as never);
+    const res: any = await svc.create(TENANT, MINIMAL as never);
     expect(prisma.lawyer.create).not.toHaveBeenCalled();
     expect(res._existingReturned).toBe(true);
   });

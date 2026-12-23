@@ -1,8 +1,6 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AddressResearchStatus, DebtorType } from '@prisma/client';
-import type { ClientWorkspaceCommandActor } from '../client/client-workspace-command-authority';
-import { presentInfoRequest } from './client-info-request-redaction';
 import { ClientInfoRequestService } from './client-info-request.service';
 import { CrossFileService } from './cross-file.service';
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
@@ -138,9 +136,8 @@ export class AddressDiscoveryService {
     );
 
     // Müvekkil bilgi talepleri
-    // FINAL-R01 B04-2 (kiracı sınırı): satırın bürosu da süzülür; bürosu dosyanın bürosuyla uyuşmayan satır sayılmaz.
     const clientInfoRequests = await this.prisma.clientInfoRequest.findMany({
-      where: { tenantId, caseId: caseDebtor.case.id },
+      where: { caseId: caseDebtor.case.id },
       select: { status: true },
     });
 
@@ -288,13 +285,13 @@ export class AddressDiscoveryService {
   }
 
   /**
-   * Araştırma timeline'ını getir (F08 K4 + EK-1: bilgi talebi satırlarında adres ve yanıt notu okuyucuya göre daralır)
+   * Araştırma timeline'ını getir
    */
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - AddressDiscoveryController.getResearchTimeline() → GET /address-discovery/research/:caseDebtorId/timeline (adres araştırma geçmişi)
   /// </remarks>
-  async getResearchTimeline(tenantId: string, caseDebtorId: string, actor?: ClientWorkspaceCommandActor): Promise<ResearchTimelineItem[]> {
+  async getResearchTimeline(tenantId: string, caseDebtorId: string): Promise<ResearchTimelineItem[]> {
     const caseDebtor = await this.prisma.caseDebtor.findFirst({
       where: { id: caseDebtorId },
       include: { case: { select: { tenantId: true, id: true } } },
@@ -311,14 +308,12 @@ export class AddressDiscoveryService {
     };
 
     // Müvekkil bilgi talepleri
-    // FINAL-R01 B04-2 (kiracı sınırı): satırın bürosu da süzülür; bürosu dosyanın bürosuyla uyuşmayan satır dönmez.
     const clientRequests = await this.prisma.clientInfoRequest.findMany({
-      where: { tenantId, caseId: caseDebtor.case.id },
+      where: { caseId: caseDebtor.case.id },
       orderBy: { sentAt: 'desc' },
     });
 
-    const reader = await this.clientInfoRequestService.infoRequestReader(tenantId, caseDebtor.case.id, actor);
-    for (const req of clientRequests.map(row => presentInfoRequest(row, reader))) {
+    for (const req of clientRequests) {
       timeline.push({
         date: req.sentAt,
         type: 'CLIENT_INFO',

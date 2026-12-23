@@ -1,4 +1,3 @@
-import { AuditService } from "../../audit/audit.service";
 // Existing action/lifecycle/response unit fixture explicitly has object access.
 // The real intersection and transaction checks are exercised without this mock in client-object-scope-1b.http.db-gated.integration.spec.ts.
 jest.mock('../client-object-scope', () => ({
@@ -44,16 +43,11 @@ describe('KI-168 ClientService safe logging', () => {
     expect(log).not.toHaveBeenCalled();
   });
 
-  it('logs only the list count and tenant identifier; row fields are returned unchanged with the rule-based _count.cases', async () => {
+  it('logs only the list count and tenant identifier, returning the original rows unchanged', async () => {
     const log = jest.spyOn(Logger.prototype, 'debug').mockImplementation(() => undefined);
     const rows = [{ id: 'client-id', displayName: 'Private Person', email: 'private@example.test', phone: '05559998877' }];
-    // F06 R03 PR-6 (CL-R06): `_count.cases` artık üyelik kuralıyla tek sayım sorgusundan gelir; satır alanları DEĞİŞMEZ.
-    const queryRaw = jest.fn().mockResolvedValue([{ clientId: 'client-id', count: 2 }]);
-    const svc = new ClientService({ client: { findMany: jest.fn().mockResolvedValue(rows) }, $queryRaw: queryRaw } as any, {} as any, {} as any);
-    await expect(svc.findAll('tenant-id')).resolves.toEqual([{ ...rows[0], _count: { cases: 2 } }]);
-    expect(queryRaw).toHaveBeenCalledTimes(1);
-    expect(queryRaw.mock.calls[0][0].values).toEqual(['tenant-id', ['client-id'], 'tenant-id', ['client-id'], 'ALACAKLI', 'ORTAK_ALACAKLI']);
-    expect(rows).toEqual([{ id: 'client-id', displayName: 'Private Person', email: 'private@example.test', phone: '05559998877' }]);
+    const svc = new ClientService({ client: { findMany: jest.fn().mockResolvedValue(rows) } } as any, {} as any, {} as any);
+    await expect(svc.findAll('tenant-id')).resolves.toBe(rows);
     expect(log).toHaveBeenCalledWith('CLIENT_LIST count=1 tenantId=tenant-id');
     expect(JSON.stringify(log.mock.calls)).not.toContain('Private Person');
     expect(JSON.stringify(log.mock.calls)).not.toContain('private@example.test');
@@ -95,23 +89,19 @@ describe('ClientService.syncContactFollowUpTask', () => {
         update: jest.fn().mockResolvedValue({}),
       },
       client: { update: jest.fn().mockResolvedValue({}) },
-      // F03-A2: yeniden doğuşta görev güncellemesi + geçmiş satırları aynı kilitli işlemde yazılır.
-      auditLog: { create: jest.fn().mockResolvedValue({}) },
+      // F03-A2: yeniden doğuşta görev güncellemesi + geçmiş satırları tek (toplu) işlemde yazılır.
       taskHistoryEvent: { createMany: jest.fn().mockResolvedValue({ count: 0 }) },
-      $queryRaw: jest.fn().mockResolvedValue([{ id: "locked" }]),
-      $transaction: jest.fn(function (this: any, run: any) { return run(this); }),
+      $transaction: jest.fn(async (operations: unknown[]) => Promise.all(operations)),
     }) as any;
 
-  const sync = (prisma: any, client: any) => {
-    prisma.client.findFirstOrThrow = jest.fn().mockResolvedValue(client);
-    return (new ClientService(prisma, new AuditService(prisma), {} as any) as any).syncContactFollowUpTask('t1', client);
-  };
+  const sync = (prisma: any, client: any) =>
+    (new ClientService(prisma, { logInTransaction: jest.fn() } as any, {} as any) as any).syncContactFollowUpTask('t1', client);
 
   it('eksik var + görev yok → OPERATIONAL_COMPLETENESS görevi oluşturur + client ACTIVE', async () => {
     const prisma = buildPrisma(null);
     await sync(prisma, { id: 'c1', phone: null, email: null, contactFollowUpStatus: null });
 
-    expect(prisma.task.findUnique).toHaveBeenCalledWith({ where: { dedupeKey: 'OPCOMP:CONTACT:c1', tenantId: 't1', clientId: 'c1' } });
+    expect(prisma.task.findUnique).toHaveBeenCalledWith({ where: { dedupeKey: 'OPCOMP:CONTACT:c1' } });
     expect(prisma.task.create).toHaveBeenCalledTimes(1);
     const data = prisma.task.create.mock.calls[0][0].data;
     expect(data.tenantId).toBe('t1');
@@ -132,8 +122,7 @@ describe('ClientService.syncContactFollowUpTask', () => {
     const prisma = buildPrisma({ id: 'tk', status: 'PENDING' });
     await sync(prisma, { id: 'c1', phone: null, email: null, contactFollowUpStatus: 'WAIVED' });
 
-    expect(prisma.task.update).toHaveBeenCalledWith({ where: { id: 'tk', tenantId: 't1', clientId: 'c1', dedupeKey: 'OPCOMP:CONTACT:c1', status: 'PENDING' },
-      data: { status: 'CANCELLED', historyEvents: { create: [expect.objectContaining({ toValue: 'CANCELLED' })] } } });
+    expect(prisma.task.update).toHaveBeenCalledWith({ where: { id: 'tk' }, data: { status: 'CANCELLED' } });
     expect(prisma.task.create).not.toHaveBeenCalled();
   });
 
@@ -149,9 +138,9 @@ describe('ClientService.syncContactFollowUpTask', () => {
     await sync(prisma, { id: 'c1', phone: '05321234567', email: 'a@b.com', contactFollowUpStatus: 'ACTIVE' });
 
     expect(prisma.task.update).toHaveBeenCalledWith({
-      where: { id: 'tk', tenantId: 't1', clientId: 'c1', dedupeKey: 'OPCOMP:CONTACT:c1', status: 'PENDING' },
+      where: { id: 'tk' },
       // PR-PERF-1: sistem kapanışı AUTO_SYSTEM + completedByUserId null damgalanır.
-      data: { status: 'COMPLETED', completedAt: expect.any(Date), resolutionType: 'AUTO_SYSTEM', completedByUserId: null, historyEvents: { create: [expect.objectContaining({ toValue: 'COMPLETED' })] } },
+      data: { status: 'COMPLETED', completedAt: expect.any(Date), resolutionType: 'AUTO_SYSTEM', completedByUserId: null },
     });
     expect(prisma.client.update).toHaveBeenCalledWith({
       where: { id: 'c1' },
@@ -165,10 +154,9 @@ describe('ClientService.syncContactFollowUpTask', () => {
 
     expect(prisma.task.create).not.toHaveBeenCalled();
     const upd = prisma.task.update.mock.calls[0][0];
-    expect(upd.where).toEqual({ id: 'tk', tenantId: 't1', clientId: 'c1', dedupeKey: 'OPCOMP:CONTACT:c1', status: 'PENDING' });
+    expect(upd.where).toEqual({ id: 'tk' });
     expect(upd.data.missingFields).toEqual(['email']);
     expect(upd.data.status).toBeUndefined(); // re-arm yok
-    expect(upd.data).not.toHaveProperty('assigneeId');
     expect(prisma.client.update).not.toHaveBeenCalled(); // zaten ACTIVE
   });
 
@@ -185,29 +173,6 @@ describe('ClientService.syncContactFollowUpTask', () => {
     expect(upd.data.resolutionType).toBeNull();
   });
 
-  it('sistem yeniden açarken atama taşınmaz, kapanış atfı ve atama değişimi aynı işlemde izlenir', async () => {
-    const updatedAt = new Date();
-    const prisma = buildPrisma({
-      id: 'tk', tenantId: 't1', clientId: 'c1', status: 'COMPLETED', priority: 'MEDIUM', assigneeId: 'old',
-      dedupeKey: 'OPCOMP:CONTACT:c1', dueDate: null, caseId: null, completedByUserId: null, resolutionType: 'AUTO_SYSTEM', updatedAt,
-    });
-    await sync(prisma, { id: 'c1', phone: null, email: null, contactFollowUpStatus: 'ACTIVE' });
-    expect(prisma.task.update.mock.calls[0][0]).toMatchObject({
-      where: { tenantId: 't1', clientId: 'c1', status: 'COMPLETED', assigneeId: 'old', updatedAt },
-      data: { status: 'PENDING', assigneeId: null },
-    });
-    const rows = prisma.taskHistoryEvent.createMany.mock.calls[0][0].data;
-    expect(rows.map((r: any) => r.eventType)).toEqual(['REOPENED', 'ASSIGNEE_CHANGED', 'DUE_DATE_CHANGED']);
-    expect(rows[0].details).toMatchObject({ previousResolutionType: 'AUTO_SYSTEM' });
-    expect(rows[1]).toMatchObject({ actorType: 'SYSTEM', fromValue: 'old', toValue: null });
-    expect(prisma.auditLog.create.mock.calls[0][0].data).toMatchObject({
-      tenantId: 't1', entityId: 'tk', actorType: 'SYSTEM', correlationId: rows[0].correlationId,
-      oldValues: { ASSIGNEE_CHANGED: 'old' }, newValues: { ASSIGNEE_CHANGED: null },
-    });
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function));
-  });
-
   // ── F03-A2 (OFP-03a): yeniden doğuş görev geçmişine yazılır; yeniden açma davranışı değişmez ────────────────
   it.each(['COMPLETED', 'CANCELLED'])('F03-A2: kapalı (%s) görevin yeniden doğuşu aynı işlemde geçmişe yazılır (sistem üreticisi, önceki atıf saklı)', async (closed) => {
     const completedAt = new Date('2026-11-20T08:30:00.000Z');
@@ -217,9 +182,9 @@ describe('ClientService.syncContactFollowUpTask', () => {
     });
     await sync(prisma, { id: 'c1', phone: null, email: null, contactFollowUpStatus: 'ACTIVE' });
 
-    // güncelleme ve geçmiş TEK işlemde: kilitten sonra yazılır
+    // güncelleme ve geçmiş TEK işlemde: iki işlem birlikte verilir
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(prisma.$transaction.mock.calls[0][0]).toHaveLength(2);
     expect(prisma.task.update).toHaveBeenCalledTimes(1);
     expect(prisma.task.update.mock.calls[0][0].data).toMatchObject({ status: 'PENDING', completedAt: null, completedByUserId: null, resolutionType: null, escalationLevel: 'STAFF' });
 
@@ -234,11 +199,11 @@ describe('ClientService.syncContactFollowUpTask', () => {
     expect(rows[0].details).toMatchObject({ previousCompletedAt: completedAt.toISOString(), previousCompletedByUserId: 'u-closer', previousResolutionType: 'MANUAL' });
   });
 
-  it('F03-A2: açık görevde eksik listesi güncellemesi geçmiş satırı ÜRETMEZ (yeniden doğuş değil)', async () => {
+  it('F03-A2: açık görevde eksik listesi güncellemesi geçmiş satırı ÜRETMEZ ve işlem açmaz (yeniden doğuş değil)', async () => {
     const prisma = buildPrisma({ id: 'tk', tenantId: 't1', status: 'PENDING' });
     await sync(prisma, { id: 'c1', phone: '05321234567', email: null, contactFollowUpStatus: 'ACTIVE' });
     expect(prisma.task.update).toHaveBeenCalledTimes(1);
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(prisma.taskHistoryEvent.createMany).not.toHaveBeenCalled();
   });
 });

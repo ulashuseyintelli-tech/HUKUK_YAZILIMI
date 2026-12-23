@@ -61,7 +61,7 @@ function buildService(users: FakeUser[], over: any = {}) {
     passwordHash: u.passwordHash ?? 'x',
     tokenVersion: u.tokenVersion ?? 0,
     clientId: clientIdOf(u),
-    client: { id: clientIdOf(u), displayName: 'Sentetik', tenantId: 'T1', type: 'PERSON', isActive: true, tenant: { lifecycle: u.lifecycle ?? 'ACTIVE' } },
+    client: { id: clientIdOf(u), displayName: 'Sentetik', tenantId: 'T1', type: 'PERSON', tenant: { lifecycle: u.lifecycle ?? 'ACTIVE' } },
   });
   const match = (where: any): FakeUser[] =>
     users.filter((u) => {
@@ -152,7 +152,7 @@ describe('D5-DIAG-R01 createResetToken — e-posta biçim farkı', () => {
     const { svc, prisma, emailProvider } = buildService([{ id: 'PU1', email: STORED, isActive: true }]);
     await expect(svc.createResetToken('ali.veli@example.com')).resolves.toEqual({ success: true });
     expect(prisma.clientPortalUser.updateMany).toHaveBeenCalledTimes(1);
-    expect(prisma.clientPortalUser.updateMany.mock.calls[0][0].where).toEqual({ id: 'PU1', isActive: true, client: { isActive: true } });
+    expect(prisma.clientPortalUser.updateMany.mock.calls[0][0].where).toEqual({ id: 'PU1', isActive: true });
     expect(emailProvider.send).toHaveBeenCalledTimes(1);
     expect(emailProvider.send.mock.calls[0][0].to).toBe(STORED); // yazılan metne değil
   });
@@ -195,7 +195,7 @@ describe('D5-DIAG-R01 createResetToken — e-posta biçim farkı', () => {
       { id: 'PU2', email: 'ali.veli@EXAMPLE.com', isActive: true },
     ]);
     await svc.createResetToken('ALI.VELI@example.com');
-    expect(prisma.clientPortalUser.updateMany.mock.calls[0][0].where).toEqual({ id: 'PU2', isActive: true, client: { isActive: true } });
+    expect(prisma.clientPortalUser.updateMany.mock.calls[0][0].where).toEqual({ id: 'PU2', isActive: true });
   });
 
   it('[4c] birebir yazılan hesap PASİF, harf farkıyla tek AKTİF hesap var → aktif hesaba çözülür (bilinçli davranış)', async () => {
@@ -205,7 +205,7 @@ describe('D5-DIAG-R01 createResetToken — e-posta biçim farkı', () => {
     ]);
     await svc.createResetToken('ali.veli@example.com');
     expect(prisma.clientPortalUser.findFirst.mock.calls[0][0].where).toEqual({ id: 'PU2', isActive: true });
-    expect(prisma.clientPortalUser.updateMany.mock.calls[0][0].where).toEqual({ id: 'PU2', isActive: true, client: { isActive: true } });
+    expect(prisma.clientPortalUser.updateMany.mock.calls[0][0].where).toEqual({ id: 'PU2', isActive: true });
     expect(emailProvider.send.mock.calls[0][0].to).toBe(STORED);
   });
 
@@ -317,7 +317,7 @@ describe('D5-DIAG-R01 createResetToken — e-posta biçim farkı', () => {
     const stored = ' Ali.Veli@Example.com\t';
     const { svc, prisma, emailProvider } = buildService([{ id: 'PU1', email: stored, isActive: true }]);
     await svc.createResetToken('ali.veli@example.com');
-    expect(prisma.clientPortalUser.updateMany.mock.calls[0][0].where).toEqual({ id: 'PU1', isActive: true, client: { isActive: true } });
+    expect(prisma.clientPortalUser.updateMany.mock.calls[0][0].where).toEqual({ id: 'PU1', isActive: true });
     expect(emailProvider.send.mock.calls[0][0].to).toBe(stored);
   });
 
@@ -773,10 +773,10 @@ describe('KR-4 birebir aynı adresli birden çok AKTİF hesap — eşleşme yok 
       expect(args.where).toEqual({ id: 'PU1', isActive: true });
     }
     expect(l.prisma.clientPortalUser.findFirst.mock.calls[0][0].include).toEqual({
-      client: { select: { id: true, displayName: true, tenantId: true, type: true, isActive: true, tenant: { select: { lifecycle: true } } } },
+      client: { select: { id: true, displayName: true, tenantId: true, type: true, tenant: { select: { lifecycle: true } } } },
     });
     expect(r.prisma.clientPortalUser.findFirst.mock.calls[0][0].include).toEqual({
-      client: { select: { isActive: true, tenant: { select: { lifecycle: true } } } },
+      client: { select: { tenant: { select: { lifecycle: true } } } },
     });
   });
 
@@ -795,7 +795,7 @@ describe('KR-4 birebir aynı adresli birden çok AKTİF hesap — eşleşme yok 
     await expect(buildService(users).svc.login(SAME, pwB)).rejects.toThrow(LOGIN_REJECT); // pasif hesabın parolası
     const r = buildService(users);
     await r.svc.createResetToken(SAME);
-    expect(r.prisma.clientPortalUser.updateMany.mock.calls[0][0].where).toEqual({ id: 'PU-A', isActive: true, client: { isActive: true } });
+    expect(r.prisma.clientPortalUser.updateMany.mock.calls[0][0].where).toEqual({ id: 'PU-A', isActive: true });
     expect(r.emailProvider.send).toHaveBeenCalledTimes(1);
     expect(logged().some((l) => l.includes(AMBIGUOUS))).toBe(false);
   });

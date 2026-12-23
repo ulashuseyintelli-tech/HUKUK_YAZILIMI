@@ -39,30 +39,11 @@ describe('describeTaskHistoryEvent', () => {
     );
   });
 
-  it('kısıtlı atananı boş değerle karıştırmaz, varsa eski etiketi de açmaz', () => {
-    const event = { eventType: 'ASSIGNEE_CHANGED', fromValue: null, toValue: null };
-    expect(describeTaskHistoryEvent(item({ ...event, fromRestricted: true, fromLabel: 'Gizli kullanıcı' })))
-      .toBe('Atanan: adı görüntülenemeyen kullanıcı → atanmamış');
-    expect(describeTaskHistoryEvent(item({ ...event, toRestricted: true, toLabel: 'Gizli kullanıcı' })))
-      .toBe('Atanan: atanmamış → adı görüntülenemeyen kullanıcı');
-    expect(describeTaskHistoryEvent(item({ ...event, fromRestricted: true, fromValue: 'u1', fromLabel: 'Gizli kullanıcı',
-      toRestricted: true, toValue: 'u2', toLabel: 'Özel kullanıcı' })))
-      .toBe('Atanan: adı görüntülenemeyen kullanıcı → adı görüntülenemeyen kullanıcı');
-  });
-
   it('dosya bağı: numarası verilen dosya numarasıyla; numarası verilmeyen (aktöre görünmeyen) dosya için numara UYDURULMAZ', () => {
     expect(describeTaskHistoryEvent(item({ eventType: 'CASE_LINK_CHANGED', fromValue: null, toValue: 'c1', toLabel: '2026/7' }))).toBe('Dosya: dosyasız → 2026/7');
     expect(describeTaskHistoryEvent(item({ eventType: 'CASE_LINK_CHANGED', fromValue: 'c1', fromLabel: null, toValue: null }))).toBe(
       'Dosya: görüntüleme yetkiniz olmayan dosya → dosyasız',
     );
-  });
-
-  it('kimliği saklanan dosya bağı dosyasız olarak gösterilmez, maskeli ad veya kimlik açılmaz', () => {
-    const event = { eventType: 'CASE_LINK_CHANGED', fromValue: null, toValue: null };
-    expect(describeTaskHistoryEvent(item({ ...event, fromRestricted: true, fromLabel: 'Gizli dosya' })))
-      .toBe('Dosya: görüntüleme yetkiniz olmayan dosya → dosyasız');
-    expect(describeTaskHistoryEvent(item({ ...event, toRestricted: true, toLabel: 'Gizli dosya' })))
-      .toBe('Dosya: dosyasız → görüntüleme yetkiniz olmayan dosya');
   });
 
   it('bitiş tarihi yerel biçimde; kaldırılan tarih tire', () => {
@@ -79,22 +60,15 @@ describe('describeTaskHistoryEvent', () => {
 });
 
 describe('describeTaskHistoryActor', () => {
-  it('kullanıcı adı + hangi sıfatla; adı yoksa nötr metin; sistem üreticisi "Sistem"', () => {
+  it('kullanıcı adı + hangi sıfatla; adı yoksa kimliği; sistem üreticisi "Sistem"', () => {
     expect(describeTaskHistoryActor(item({}))).toBe('Sentetik Kullanıcı (görevi oluşturan)');
-    expect(describeTaskHistoryActor(item({ actorName: null, authoritySource: 'ADMIN' }))).toBe('bilinmeyen kullanıcı (yönetici)');
-    expect(describeTaskHistoryActor(item({ actorName: ' ', actorUserId: 'hidden-id' }))).not.toContain('hidden-id');
+    expect(describeTaskHistoryActor(item({ actorName: null, authoritySource: 'ADMIN' }))).toBe('u1 (yönetici)');
     expect(describeTaskHistoryActor(item({ authoritySource: 'BILINMEYEN' }))).toBe('Sentetik Kullanıcı');
     expect(describeTaskHistoryActor(item({ actorType: 'SYSTEM', actorUserId: null, actorName: null, authoritySource: 'SYSTEM_PRODUCER' }))).toBe('Sistem');
   });
 });
 
 describe('taskHistoryCoverageNotes', () => {
-  it('kayıtlı sistem olayı ile geçmişin bütünü için verilen güvenceyi ayırır', () => {
-    const coverage = { creationRecorded: true, systemWritersRecorded: false };
-    expect(taskHistoryCoverageNotes({ ...coverage, systemEventsRecorded: true }).join(' ')).toContain('Bu görevde sistem olayları kayıtlıdır.');
-    expect(taskHistoryCoverageNotes({ ...coverage, systemEventsRecorded: false }).join(' ')).toContain('Bu görevde kayıtlı sistem olayı yok.');
-    expect(taskHistoryCoverageNotes({ ...coverage, systemEventsRecorded: true }).join(' ')).toContain('önceki');
-  });
   it('kapsam bilgisi yoksa not yok; oluşturma kayıtlı değilse ve sistem yazımları kapsam dışıysa ayrı ayrı söylenir', () => {
     expect(taskHistoryCoverageNotes(null)).toEqual([]);
     expect(taskHistoryCoverageNotes({ creationRecorded: true, systemWritersRecorded: true })).toEqual([]);

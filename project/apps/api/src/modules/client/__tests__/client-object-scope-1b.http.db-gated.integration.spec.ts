@@ -41,7 +41,6 @@ import { NotificationDispatcherService } from '../../client-notification/notific
 import { PoaExpiryDeliveryService } from '../../automation/poa-expiry-delivery.service';
 import { ClientNotificationModule } from '../../client-notification/client-notification.module';
 import { assertClientObjectScope } from '../client-object-scope';
-import { ClientCasesReadService } from '../client-cases-read.service';
 import { disableClientPortalAccessInTx } from '../client-portal-access-state';
 
 const url = resolveTestDatabaseUrl(process.env);
@@ -70,7 +69,7 @@ dbDescribe('1b canonical Client object boundary — real Nest HTTP and PostgreSQ
     poa = new PoaService(db, audit, approval, storage as any);
     const providers = [
       { provide: AuditService, useValue: audit }, { provide: OfficeApprovalService, useValue: approval },
-      ClientService, ClientCasesReadService, { provide: PrismaService, useValue: db }, { provide: PoaExpiryDeliveryService, useValue: {} }, { provide: PoaService, useValue: poa },
+      ClientService, { provide: PrismaService, useValue: db }, { provide: PoaExpiryDeliveryService, useValue: {} }, { provide: PoaService, useValue: poa },
       { provide: ClientNotificationService, useValue: notifications }, { provide: NotificationDispatcherService, useValue: dispatcher },
       factory(ClientAddressService, () => new ClientAddressService(db, audit, approval)),
       factory(ClientConsentService, () => new ClientConsentService(db, audit)),
@@ -137,7 +136,6 @@ dbDescribe('1b canonical Client object boundary — real Nest HTTP and PostgreSQ
   afterEach(async () => {
     jest.restoreAllMocks();
     // Only this test's synthetic tenants; the surrounding PostgreSQL itself is disposable.
-    await db.taskHistoryEvent.deleteMany({ where: { tenantId: { in: [tenant, foreignTenant] } } });
     await db.clientApprovalRequest.deleteMany({ where: { tenantId: tenant } });
     await db.clientIntakeLinkDelivery.deleteMany({ where: { tenantId: tenant } });
     await db.clientIntakeLink.deleteMany({ where: { tenantId: tenant } });
@@ -276,7 +274,7 @@ dbDescribe('1b canonical Client object boundary — real Nest HTTP and PostgreSQ
     await update(kind === 'NO_OP' ? { isActive: true } : { phones: [{ type: 'MOBILE', value: '5558887799' }] }).expect(404);
     expect(reached).toBe(true); expect(await snapshot()).toEqual(before);
   });
-  it.each(['timeline', 'action-catalog', 'operating-snapshot', 'cases', 'addresses', 'consents', 'disclosure-deliveries', 'effective-capabilities'] as const)('%s cannot bypass root Client scope', async sub => {
+  it.each(['timeline', 'action-catalog', 'operating-snapshot', 'addresses', 'consents', 'disclosure-deliveries', 'effective-capabilities'] as const)('%s cannot bypass root Client scope', async sub => {
     const before = await snapshot(); await req('get', `/clients/${otherId}/${sub}`).expect(404); expect(await snapshot()).toEqual(before);
   });
   it('validates nested address parent and preserves address standard/elevated boundaries', async () => {

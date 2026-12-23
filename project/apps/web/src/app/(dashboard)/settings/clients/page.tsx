@@ -10,14 +10,6 @@ import { readClientCreateResult, CLIENT_EXISTING_RETURNED_MESSAGE } from "@/lib/
 import { isPoaDuplicateSuppressed, POA_DUPLICATE_MESSAGE, stripPoaFields, isPoaAuthorizationDenied, poaCreateFailureMessage } from "@/lib/poa-ux";
 import { hasStructuredAddresses } from "@/lib/client-write";
 import { isUnchangedClientIdentityMask, preserveMaskedClientFields } from "@/lib/client-masked-edit";
-import {
-  isMaskedPortalEmail,
-  PORTAL_ACCESS_PASSWORD_MIN_LENGTH,
-  PORTAL_ACCESS_PASSWORD_MIN_LENGTH_MESSAGE,
-  PORTAL_ACCESS_PASSWORD_PLACEHOLDER,
-  PORTAL_MASKED_EMAIL_MESSAGE,
-  portalAccessEmailSeed,
-} from "@/lib/portal-access-form";
 // OWN-12 ADIM C: uc muvekkil formunun ORTAK cekirdek alan modeli.
 import { buildClientCoreFields } from "@/lib/client-form-fields";
 import {
@@ -29,7 +21,6 @@ import {
   type ClientMutationCapabilities,
 } from "@/lib/client-mutation-capabilities";
 import { PoaScannerWizard } from "@/components/client/PoaScannerWizard";
-import { PoaCaseLinks } from "@/components/client/PoaCaseLinks";
 import { BulkEmailModal } from "@/components/bulk-email-modal";
 
 const CLIENT_TYPES = [
@@ -700,7 +691,6 @@ export default function ClientsSettingsPage() {
       {/* Vekaletler Modal */}
       {showPoaModal && poaClient && (
         <ClientPoaModal
-          key={poaClient.id}
           client={poaClient}
           onClose={() => { setShowPoaModal(false); setPoaClient(null); }}
         />
@@ -1210,7 +1200,7 @@ function ClientModal({ client, scannedData, capabilities, onSave, onClose, savin
           </div>
 
           {/* Vekaletname Bilgileri — YALNIZ yeni müvekkilde gösterilir.
-              Düzenlemede vekalet, ayrı "Vekaletler" bölümünden (ekle / iptal / dosya) yönetilir;
+              Düzenlemede vekalet, ayrı "Vekaletler" bölümünden (POST/PUT /poa) yönetilir;
               bu modalda düzenlenebilir POA alanı göstermek "giriliyor ama kaydedilmiyor"
               tuzağı yaratırdı (PUT /clients bu alanları düşürür). */}
           {!client ? (
@@ -1252,7 +1242,7 @@ function ClientModal({ client, scannedData, capabilities, onSave, onClose, savin
             <p className="text-xs font-medium text-blue-800 mb-1">Vekaletname Bilgileri</p>
             <p className="text-xs text-blue-700">
               Bu müvekkilin vekaletnameleri ayrı <span className="font-medium">&quot;Vekaletler&quot;</span> bölümünden yönetilir
-              (ekle / iptal et / dosya yükle). Kayıtlı vekaletin bilgileri bu ekrandan değiştirilemez.
+              (ekle / güncelle / dosya yükle). Vekalet bilgisi müvekkil düzenleme formundan değiştirilmez.
             </p>
           </div>
           )}
@@ -1839,8 +1829,6 @@ function ClientPoaModal({ client, onClose }: { client: any; onClose: () => void 
   const [showAddForm, setShowAddForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState<string | null>(null);
-  const poaReadSequence = useRef(0);
-  const lawyerReadSequence = useRef(0);
   const [form, setForm] = useState({
     notaryName: "",
     notaryCity: "",
@@ -1861,35 +1849,28 @@ function ClientPoaModal({ client, onClose }: { client: any; onClose: () => void 
   useEffect(() => {
     loadPoas();
     loadLawyers();
-    return () => { poaReadSequence.current++; lawyerReadSequence.current++; };
   }, [client.id]);
 
   const loadPoas = async () => {
-    const sequence = ++poaReadSequence.current;
     try {
       setPoasLoadError(null);
       const res = await api.get(`/poa/client/${client.id}`);
-      if (sequence !== poaReadSequence.current) return;
       setPoas(res.data || []);
     } catch (e) {
-      if (sequence !== poaReadSequence.current) return;
       // WSMR-A4p: eskiden yalniz console.error ile YUTULUYORDU — "Henüz
       // vekalet kaydı yok" render'i okuma hatasiyla AYNI ekrana dusuyordu.
       setPoasLoadError(toActionErrorMessage(e, "Vekaletler yüklenemedi."));
     } finally {
-      if (sequence === poaReadSequence.current) setLoading(false);
+      setLoading(false);
     }
   };
 
   const loadLawyers = async () => {
-    const sequence = ++lawyerReadSequence.current;
     try {
       setLawyersLoadError(null);
       const res = await api.get("/lawyers");
-      if (sequence !== lawyerReadSequence.current) return;
       setLawyers(res.data?.data || res.data || []);
     } catch (e) {
-      if (sequence !== lawyerReadSequence.current) return;
       // WSMR-A4p: bos donen avukat listesi "atanacak avukat yok" gibi
       // gorunuyordu; artik okuma hatasi GORUNUR (formun altinda).
       setLawyersLoadError(toActionErrorMessage(e, "Avukatlar yüklenemedi."));
@@ -2102,10 +2083,9 @@ function ClientPoaModal({ client, onClose }: { client: any; onClose: () => void 
                         {poa.canSettle && <span className="px-1.5 py-0.5 bg-green-100 text-green-700 rounded text-xs">Sulh</span>}
                         {poa.canRelease && <span className="px-1.5 py-0.5 bg-green-100 text-green-700 rounded text-xs">İbra</span>}
                       </div>
-                      <PoaCaseLinks clientId={client.id} poaId={poa.id} poaUpdatedAt={poa.updatedAt} />
                       {/* Dosya Yükleme/İndirme */}
                       <div className="flex items-center gap-2 mt-2 pt-2 border-t">
-                        {(poa.hasFile ?? !!poa.filePath) ? (
+                        {poa.filePath ? (
                           <>
                             <button onClick={() => handleFileDownload(poa.id, `vekalet_${poa.journalNo || poa.poaNumber}.pdf`)} className="flex items-center gap-1 px-2 py-1 text-xs bg-blue-100 text-blue-700 rounded hover:bg-blue-200">
                               <Download className="h-3 w-3" /> Dosyayı İndir
@@ -2239,8 +2219,7 @@ function ClientPoaModal({ client, onClose }: { client: any; onClose: () => void 
 
 // Portal Erişimi Modal
 function PortalAccessModal({ client, onClose, onSuccess }: { client: any; onClose: () => void; onSuccess: () => void }) {
-  // FINAL-R01 B06-a2: liste satırındaki e-posta MASKELİ gelir; alan o değerle önden dolmaz.
-  const [email, setEmail] = useState(portalAccessEmailSeed(client.email));
+  const [email, setEmail] = useState(client.email || "");
   const [password, setPassword] = useState("");
   const [saving, setSaving] = useState(false);
   const [disabling, setDisabling] = useState(false);
@@ -2250,14 +2229,8 @@ function PortalAccessModal({ client, onClose, onSuccess }: { client: any; onClos
       alert("E-posta ve şifre zorunludur");
       return;
     }
-    // FINAL-R01 B06-a2: maskeli gösterim değeri portal hesabına gönderilmez (sunucu ayrıca reddeder).
-    if (isMaskedPortalEmail(email)) {
-      alert(PORTAL_MASKED_EMAIL_MESSAGE);
-      return;
-    }
-    // FINAL-R01 B06-c (KI-101): sunucudaki portal şifre kuralıyla aynı asgari uzunluk (personel kuralı değil).
-    if (password.length < PORTAL_ACCESS_PASSWORD_MIN_LENGTH) {
-      alert(PORTAL_ACCESS_PASSWORD_MIN_LENGTH_MESSAGE);
+    if (password.length < 6) {
+      alert("Şifre en az 6 karakter olmalıdır");
       return;
     }
 
@@ -2349,7 +2322,7 @@ function PortalAccessModal({ client, onClose, onSuccess }: { client: any; onClos
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={PORTAL_ACCESS_PASSWORD_PLACEHOLDER}
+                  placeholder="En az 6 karakter"
                   className="w-full border rounded px-3 py-2 text-sm"
                 />
               </div>

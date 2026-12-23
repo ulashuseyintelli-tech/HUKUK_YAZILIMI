@@ -61,8 +61,7 @@ describeDb('CL-Z03 existing info-request actions (HTTP + disposable DB)', () => 
   beforeAll(async () => {
     await prisma.$connect();
     await prisma.tenant.createMany({ data: [tenant, foreignTenant].map(id => ({ id, name: id, slug: id })) });
-    // F08 K3: hatirlatma yalniz muvekkil kartinda kayitli adrese gider; `seed` alicisi kartta kayitlidir.
-    for (const id of [client, otherClient]) await prisma.client.create({ data: { id, tenantId: tenant, type: 'PERSON', displayName: id, email: 'synthetic@example.test' } });
+    for (const id of [client, otherClient]) await prisma.client.create({ data: { id, tenantId: tenant, type: 'PERSON', displayName: id } });
     for (const id of [caseId, otherCase]) await prisma.case.create({ data: { id, tenantId: tenant, fileNumber: id, type: 'GENERAL_EXECUTION' } });
     await prisma.caseClient.createMany({ data: [
       { caseId, clientId: client }, { caseId, clientId: otherClient }, { caseId: otherCase, clientId: client },

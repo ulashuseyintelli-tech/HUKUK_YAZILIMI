@@ -74,7 +74,6 @@ export function ClientInfoRequestActions({ request, onUpdate }: ClientInfoReques
       const body = typeof error === 'object' && error !== null && 'body' in error ? (error as { body?: { reasonCode?: string } }).body : undefined;
       setMessage({ context: key, text: action !== 'REMIND' ? 'Durum güncellenemedi. Güncel yetki ve talep durumunu kontrol edin.'
         : body?.reasonCode === 'CLIENT_INFO_REQUEST_EMAIL_FAILED' ? 'Hatırlatma gönderilemedi; hatırlatma kaydedilmedi.'
-        : body?.reasonCode === 'CLIENT_INFO_REQUEST_RECIPIENT_NOT_REGISTERED' ? 'Hatırlatma gönderilmedi: talebin alıcı adresi müvekkil kartında kayıtlı değil. Adresi müvekkil kartına ekleyin ya da kayıtlı adrese yeni talep gönderin.'
           : 'Gönderim sonucu doğrulanamadı. Yeniden göndermeden önce mevcut sonucu kontrol edin.' });
     } finally { inFlight.current = false; if (active(key)) setBusy(null); }
   };

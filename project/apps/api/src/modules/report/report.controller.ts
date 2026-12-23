@@ -1,11 +1,8 @@
-import { Controller, Get, Query, Param, UseGuards, ForbiddenException, Optional } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import { Controller, Get, Query, Param, UseGuards, ForbiddenException } from '@nestjs/common';
 import { ReportService } from './report.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { WarnOnlyAuditService } from '../permission-diagnostics/warn-only-audit.service';
-import { CaseViewScoped } from '../case/case-view-scope.guard';
-import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 
 @Controller('reports')
 @UseGuards(JwtAuthGuard)
@@ -13,17 +10,7 @@ export class ReportController {
   constructor(
     private readonly service: ReportService,
     private readonly warnOnlyAudit: WarnOnlyAuditService,
-    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
-
-  /**
-   * K-EK-09 (FINAL R03): rapor yalnız aktörün görebildiği dosyalardan üretilir; büro geneli yalnız `office.cases.view_all`
-   * ALLOW ile. Bayrak kapalı → boş liste (servis bugünkü imzasıyla çağrılır); bayrak açık + kapsam servisi yok → 403.
-   */
-  private async caseFilter(tenantId: string, actorUserId: string): Promise<[] | [Prisma.CaseWhereInput]> {
-    const filter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
-    return filter ? [filter] : [];
-  }
 
   // Dashboard istatistikleri
   @Get('dashboard')
@@ -31,7 +18,7 @@ export class ReportController {
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
   ) {
-    const data = await this.service.getDashboardStats(tenantId, ...(await this.caseFilter(tenantId, userId)));
+    const data = await this.service.getDashboardStats(tenantId);
     // WP-4d-2: Phase 2 warn-only — response AYNEN döner; ek olarak diagnostic audit (best-effort, block YOK).
     await this.warnOnlyAudit.recordWouldDeny('reports.dashboard', {
       tenantId,
@@ -45,31 +32,22 @@ export class ReportController {
   @Get('client')
   async getClientReport(
     @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') actorId: string,
     @Query('clientId') clientId?: string,
   ) {
-    const data = await this.service.getClientReport(tenantId, clientId, ...(await this.caseFilter(tenantId, actorId)));
+    const data = await this.service.getClientReport(tenantId, clientId);
     return { success: true, data };
   }
 
-  // Kişi bazlı iş dağılımı (yalnız planlama)
+  // Personel performans raporu (DOSYA bazlı — eski rapor, değişmedi)
   @Get('personel')
   async getPersonelReport(
     @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') actorId: string,
     @Query('personelId') personelId?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
   ) {
-    return { success: true, ...await this.service.getPersonelReport(tenantId, actorId, personelId, startDate, endDate) };
-  }
-
-  @Get('lawyer-workload')
-  async getLawyerWorkload(
-    @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') actorId: string,
-  ) {
-    return { success: true, ...await this.service.getLawyerWorkload(tenantId, actorId) };
+    const data = await this.service.getPersonelReport(tenantId, personelId, startDate, endDate);
+    return { success: true, data };
   }
 
   /**
@@ -99,7 +77,6 @@ export class ReportController {
   @Get('pre-haciz-risk-distribution')
   async getPreHacizRiskDistribution(
     @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') actorId: string,
     @CurrentUser('role') role: string,
     @Query('limit') limit?: string,
     @Query('status') status?: string,
@@ -110,7 +87,7 @@ export class ReportController {
     const data = await this.service.getPreHacizRiskDistribution(tenantId, {
       limit: limit ? parseInt(limit, 10) : undefined,
       status,
-    }, ...(await this.caseFilter(tenantId, actorId)));
+    });
     return { success: true, data };
   }
 
@@ -118,10 +95,9 @@ export class ReportController {
   @Get('risk')
   async getRiskReport(
     @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') actorId: string,
     @Query('riskId') riskId?: string,
   ) {
-    const data = await this.service.getRiskReport(tenantId, riskId, ...(await this.caseFilter(tenantId, actorId)));
+    const data = await this.service.getRiskReport(tenantId, riskId);
     return { success: true, data };
   }
 
@@ -129,10 +105,9 @@ export class ReportController {
   @Get('group/:groupId')
   async getGroupReport(
     @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') actorId: string,
     @Param('groupId') groupId: string,
   ) {
-    const data = await this.service.getGroupReport(tenantId, groupId, ...(await this.caseFilter(tenantId, actorId)));
+    const data = await this.service.getGroupReport(tenantId, groupId);
     return { success: true, data };
   }
 
@@ -140,10 +115,9 @@ export class ReportController {
   @Get('durum-etiketi')
   async getDurumEtiketiReport(
     @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') actorId: string,
     @Query('durumEtiketiId') durumEtiketiId?: string,
   ) {
-    const data = await this.service.getDurumEtiketiReport(tenantId, durumEtiketiId, ...(await this.caseFilter(tenantId, actorId)));
+    const data = await this.service.getDurumEtiketiReport(tenantId, durumEtiketiId);
     return { success: true, data };
   }
 
@@ -151,7 +125,6 @@ export class ReportController {
   @Get('cases-with-summary')
   async getCasesWithSummary(
     @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') actorId: string,
     @Query('takipTuruId') takipTuruId?: string,
     @Query('mahiyetTipiId') mahiyetTipiId?: string,
     @Query('riskId') riskId?: string,
@@ -172,14 +145,14 @@ export class ReportController {
       responsibleStaffId,
       caseStatus,
       search,
-    }, ...(await this.caseFilter(tenantId, actorId)));
+    });
     return { success: true, data };
   }
 
   // Risk özeti (Dashboard için)
   @Get('risk-summary')
-  async getRiskSummary(@CurrentUser('tenantId') tenantId: string, @CurrentUser('id') actorId: string) {
-    const data = await this.service.getRiskSummary(tenantId, ...(await this.caseFilter(tenantId, actorId)));
+  async getRiskSummary(@CurrentUser('tenantId') tenantId: string) {
+    const data = await this.service.getRiskSummary(tenantId);
     return { success: true, data };
   }
 
@@ -206,7 +179,7 @@ export class ReportController {
       responsibleLawyerId,
       responsibleStaffId,
       caseStatus,
-    }, userId, ...(await this.caseFilter(tenantId, userId)));
+    }, userId);
     // WP-4d-2: Phase 2 warn-only — response AYNEN döner; ek olarak diagnostic audit (best-effort, block YOK).
     await this.warnOnlyAudit.recordWouldDeny('reports.exportCases', {
       tenantId,
@@ -220,7 +193,6 @@ export class ReportController {
 
   // Dosya Borç Raporu (Kapak Hesabı)
   @Get('case-debt/:caseId')
-  @CaseViewScoped() // K-EK-09: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   async getCaseDebtReport(
     @CurrentUser('tenantId') tenantId: string,
     @Param('caseId') caseId: string,
@@ -232,7 +204,6 @@ export class ReportController {
 
   // Faiz Raporu
   @Get('interest/:caseId')
-  @CaseViewScoped() // K-EK-09: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   async getInterestReport(
     @CurrentUser('tenantId') tenantId: string,
     @Param('caseId') caseId: string,
@@ -247,7 +218,6 @@ export class ReportController {
   @Get('collection-history')
   async getCollectionHistoryReport(
     @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') actorId: string,
     @Query('caseId') caseId?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
@@ -262,7 +232,7 @@ export class ReportController {
       channels: channels ? channels.split(',') : undefined,
       statuses: statuses ? statuses.split(',') : undefined,
       ...(currency !== undefined ? { currency } : {}),
-    }, ...(await this.caseFilter(tenantId, actorId)));
+    });
     return { success: true, data };
   }
 
@@ -270,11 +240,10 @@ export class ReportController {
   @Get('collection-summary')
   async getCollectionSummary(
     @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') actorId: string,
     @Query('period') period?: 'week' | 'month' | 'year',
     @Query('currency') currency?: string,
   ) {
-    const data = await this.service.getCollectionSummary(tenantId, period, currency, ...(await this.caseFilter(tenantId, actorId)));
+    const data = await this.service.getCollectionSummary(tenantId, period, currency);
     return { success: true, data };
   }
 }

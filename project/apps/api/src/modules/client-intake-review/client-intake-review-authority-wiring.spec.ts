@@ -146,13 +146,9 @@ describe('ClientIntakeReviewController — X3-B04 frozen primitive wiring', () =
     rejectSubmission: jest.Mock;
     bulkReviewFields: jest.Mock;
     reviewField: jest.Mock;
-    runInReviewTransaction: jest.Mock;
-    snapshotFieldReviewStatuses: jest.Mock;
   };
-  let reviewAuthorization: { isAuthorized: jest.Mock; isAuthorizedForWrite: jest.Mock };
-  let audit: { log: jest.Mock; logInTransaction: jest.Mock };
-  // F08 R03 PR-4 (§3.7, §3.8): yetki okuması, karar ve denetim AYNI işlem nesnesiyle koşar.
-  const TX = { __tx: 'review-tx' } as any;
+  let reviewAuthorization: { isAuthorized: jest.Mock };
+  let audit: { log: jest.Mock };
   let controller: ClientIntakeReviewController;
 
   beforeEach(() => {
@@ -165,26 +161,13 @@ describe('ClientIntakeReviewController — X3-B04 frozen primitive wiring', () =
       getCommandTargetByField: jest
         .fn()
         .mockResolvedValue({ submissionId: SUBMISSION, clientId: CLIENT }),
-      snapshotFieldReviewStatuses: jest.fn().mockResolvedValue(new Map()),
       claim: jest.fn().mockResolvedValue({ id: SUBMISSION, status: 'IN_REVIEW' }),
-      rejectSubmission: jest.fn().mockResolvedValue({
-        id: SUBMISSION,
-        status: 'REJECTED',
-        rejection: { rejectedFieldCount: 2, noteStoredOn: 'FIELDS' },
-      }),
-      bulkReviewFields: jest.fn().mockResolvedValue({
-        id: SUBMISSION,
-        status: 'IN_REVIEW',
-        bulkResult: { requested: 2, applied: 2, rejected: 0, rejectedFields: [] },
-      }),
+      rejectSubmission: jest.fn().mockResolvedValue({ id: SUBMISSION, status: 'REJECTED' }),
+      bulkReviewFields: jest.fn().mockResolvedValue({ id: SUBMISSION, status: 'IN_REVIEW' }),
       reviewField: jest.fn().mockResolvedValue({ id: SUBMISSION, status: 'IN_REVIEW' }),
-      runInReviewTransaction: jest.fn((fn: (tx: unknown) => Promise<unknown>) => fn(TX)),
     };
-    reviewAuthorization = {
-      isAuthorized: jest.fn().mockResolvedValue(true),
-      isAuthorizedForWrite: jest.fn().mockResolvedValue(true),
-    };
-    audit = { log: jest.fn().mockResolvedValue(undefined), logInTransaction: jest.fn().mockResolvedValue(undefined) };
+    reviewAuthorization = { isAuthorized: jest.fn().mockResolvedValue(true) };
+    audit = { log: jest.fn().mockResolvedValue(undefined) };
     controller = new ClientIntakeReviewController(
       service as any,
       reviewAuthorization as any,
@@ -193,7 +176,7 @@ describe('ClientIntakeReviewController — X3-B04 frozen primitive wiring', () =
   });
 
   it('ADMIN dahil review grant taşımayan tenant user claim mutation üretemez', async () => {
-    reviewAuthorization.isAuthorizedForWrite.mockResolvedValue(false);
+    reviewAuthorization.isAuthorized.mockResolvedValue(false);
 
     await expect(controller.claim(requestOf('ADMIN'), SUBMISSION)).rejects.toMatchObject({
       response: { reasonCode: CLIENT_MUTATION_REASON.INTAKE_REVIEW_DENIED },
@@ -201,18 +184,14 @@ describe('ClientIntakeReviewController — X3-B04 frozen primitive wiring', () =
     expect(service.getCommandTargetBySubmission).toHaveBeenCalledWith(TENANT, SUBMISSION);
     expect(service.claim).not.toHaveBeenCalled();
     expect(audit.log).not.toHaveBeenCalled();
-    expect(audit.logInTransaction).not.toHaveBeenCalled();
   });
 
   it('authorized reviewer claim çalıştırır ve ayrı review audit üretir', async () => {
     await controller.claim(requestOf(), SUBMISSION);
 
-    // İzin, kararla AYNI işlemde yeniden okunur; işlem dışı okuma ve yutulan denetim yazımı kullanılmaz.
-    expect(reviewAuthorization.isAuthorizedForWrite).toHaveBeenCalledWith(TX, USER, TENANT);
-    expect(reviewAuthorization.isAuthorized).not.toHaveBeenCalled();
-    expect(service.claim).toHaveBeenCalledWith(TENANT, SUBMISSION, USER, { tx: TX });
-    expect(audit.log).not.toHaveBeenCalled();
-    expect(audit.logInTransaction).toHaveBeenCalledWith(TX, {
+    expect(reviewAuthorization.isAuthorized).toHaveBeenCalledWith(USER, TENANT);
+    expect(service.claim).toHaveBeenCalledWith(TENANT, SUBMISSION, USER);
+    expect(audit.log).toHaveBeenCalledWith({
       tenantId: TENANT,
       userId: USER,
       action: 'CLIENT_INTAKE_REVIEW_COMMAND',
@@ -222,14 +201,8 @@ describe('ClientIntakeReviewController — X3-B04 frozen primitive wiring', () =
         commandType: 'INTAKE_REVIEW_CLAIM',
         actorRole: 'USER',
         status: 'IN_REVIEW',
-        submissionId: SUBMISSION,
       },
     });
-  });
-
-  it('F08 §3.7: denetim yazımı hata verirse hata çağırana taşınır (yutulmaz; işlem geri alınır)', async () => {
-    audit.logInTransaction.mockRejectedValue(new Error('audit down'));
-    await expect(controller.claim(requestOf(), SUBMISSION)).rejects.toThrow('audit down');
   });
 
   it('reject mutation frozen SUBMISSION_REJECT komutuna bağlanır', async () => {
@@ -240,32 +213,15 @@ describe('ClientIntakeReviewController — X3-B04 frozen primitive wiring', () =
       SUBMISSION,
       USER,
       'eksik',
-      { tx: TX },
     );
-    expect(audit.logInTransaction).toHaveBeenCalledWith(
-      TX,
+    expect(audit.log).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'CLIENT_INTAKE_REVIEW_COMMAND',
         metadata: expect.objectContaining({
           commandType: 'INTAKE_REVIEW_SUBMISSION_REJECT',
-          submissionId: SUBMISSION,
-          rejectedFieldCount: 2,
-          rejectionNoteStoredOn: 'FIELDS',
         }),
       }),
     );
-    // Gerekçe alanlara yazıldıysa denetim kaydında yinelenmez.
-    expect(audit.logInTransaction.mock.calls[0][1].metadata).not.toHaveProperty('rejectionNote');
-  });
-
-  it('F08 §3.10: gerekçeyi taşıyacak alan yoksa gerekçe denetim kaydına yazılır', async () => {
-    service.rejectSubmission.mockResolvedValue({
-      id: SUBMISSION,
-      status: 'REJECTED',
-      rejection: { rejectedFieldCount: 0, noteStoredOn: 'AUDIT' },
-    });
-    await controller.reject(requestOf(), SUBMISSION, { note: '  eksik  ' });
-    expect(audit.logInTransaction.mock.calls[0][1].metadata).toMatchObject({ rejectionNote: 'eksik', rejectionNoteStoredOn: 'AUDIT' });
   });
 
   it('bulk review mutation frozen FIELD_DECIDE komutuna bağlanır', async () => {
@@ -279,20 +235,10 @@ describe('ClientIntakeReviewController — X3-B04 frozen primitive wiring', () =
       dto.fieldIds,
       dto.decision,
       dto.note,
-      { tx: TX, expectedReviewStatus: undefined, seenBeforeTransaction: expect.any(Map) },
     );
-    expect(audit.logInTransaction).toHaveBeenCalledWith(
-      TX,
+    expect(audit.log).toHaveBeenCalledWith(
       expect.objectContaining({
-        metadata: expect.objectContaining({
-          commandType: 'INTAKE_REVIEW_FIELD_DECIDE',
-          submissionId: SUBMISSION,
-          decision: 'APPROVE',
-          fieldIds: ['field-1', 'field-2'],
-          requested: 2,
-          applied: 2,
-          rejected: 0,
-        }),
+        metadata: expect.objectContaining({ commandType: 'INTAKE_REVIEW_FIELD_DECIDE' }),
       }),
     );
   });
@@ -302,28 +248,16 @@ describe('ClientIntakeReviewController — X3-B04 frozen primitive wiring', () =
     await controller.reviewField(requestOf(), FIELD, dto);
 
     expect(service.getCommandTargetByField).toHaveBeenCalledWith(TENANT, FIELD);
-    // F08 R03 PR-4 (§3.9): anlık görüntü işlem açılmadan ÖNCE alınır.
-    expect(service.snapshotFieldReviewStatuses).toHaveBeenCalledWith(TENANT, [FIELD]);
-    expect(service.snapshotFieldReviewStatuses.mock.invocationCallOrder[0]).toBeLessThan(
-      service.runInReviewTransaction.mock.invocationCallOrder[0],
-    );
     expect(service.reviewField).toHaveBeenCalledWith(
       TENANT,
       FIELD,
       USER,
       dto.decision,
       dto.note,
-      { tx: TX, expectedReviewStatus: undefined, seenBeforeTransaction: expect.any(Map) },
     );
-    expect(audit.logInTransaction).toHaveBeenCalledWith(
-      TX,
+    expect(audit.log).toHaveBeenCalledWith(
       expect.objectContaining({
-        metadata: expect.objectContaining({
-          commandType: 'INTAKE_REVIEW_FIELD_DECIDE',
-          submissionId: SUBMISSION,
-          fieldId: FIELD,
-          decision: 'REJECT',
-        }),
+        metadata: expect.objectContaining({ commandType: 'INTAKE_REVIEW_FIELD_DECIDE' }),
       }),
     );
   });
@@ -341,10 +275,8 @@ describe('ClientIntakeReviewController — X3-B04 frozen primitive wiring', () =
       SUBMISSION,
     );
     expect(reviewAuthorization.isAuthorized).not.toHaveBeenCalled();
-    expect(reviewAuthorization.isAuthorizedForWrite).not.toHaveBeenCalled();
     expect(service.claim).not.toHaveBeenCalled();
     expect(audit.log).not.toHaveBeenCalled();
-    expect(audit.logInTransaction).not.toHaveBeenCalled();
   });
 });
 

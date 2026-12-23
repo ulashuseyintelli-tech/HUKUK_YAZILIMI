@@ -20,7 +20,7 @@ import * as request from 'supertest';
 // ============================================================================
 
 describe('Phase 5.7 - Integration Sweep', () => {
-  let app: INestApplication;
+  let app: INestApplication | undefined;
 
   // Mock providers for controlled testing
   const mockRateProvider = {
@@ -41,7 +41,7 @@ describe('Phase 5.7 - Integration Sweep', () => {
   };
 
   const mockBreaker = {
-    state: 'CLOSED' as const,
+    state: 'CLOSED' as 'CLOSED' | 'OPEN',
     execute: jest.fn(),
   };
 

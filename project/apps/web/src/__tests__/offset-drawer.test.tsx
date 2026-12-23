@@ -57,29 +57,6 @@ describe('OffsetDrawer — D5 read-only capability', () => {
   });
 });
 
-describe('OffsetDrawer — fareyle kullanılabilir', () => {
-  beforeEach(() => vi.clearAllMocks());
-
-  // Katman `fixed`, yani konumlandırılmıştır: konumlandırılmamış panelin ÜSTÜNE çizilir, panele yapılan her tıklamayı alır ve
-  // pencereyi kapatır. jsdom yerleşim hesaplamadığı için kural burada sınıftan okunur; gerçek fareyle tarayıcıda ölçüldü.
-  it('panel katmandan sonra gelir ve konumlandırılmıştır (tıklama panele gider, pencere kapanmaz)', async () => {
-    renderDrawer({ clientId: 'cl-1', currency: 'TRY', canApply: true, eligiblePayableBuckets: [BUCKET], eligibleExpenseRequests: [EXPENSE] });
-    const heading = await screen.findByRole('heading', { name: 'Müvekkil Mahsubu' });
-    const backdrop = document.querySelector('[aria-hidden].fixed.inset-0');
-    const panel = backdrop?.nextElementSibling;
-    expect(panel?.contains(heading)).toBe(true);
-    expect(panel?.className).toMatch(/(^|\s)(relative|absolute|fixed|sticky)(\s|$)/);
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Önizle$/ })).toBeTruthy());
-  });
-
-  // Genel "Hızlı İşlemler" düğmesi sağ altta bütün pencerelerin üstünde durur (24 px boşluk + 56 px yükseklik).
-  it('gövdenin alt boşluğu "Uygula" satırını genel düğmenin üstüne kaydırmaya yeter', async () => {
-    renderDrawer({ clientId: 'cl-1', currency: 'TRY', canApply: true, eligiblePayableBuckets: [BUCKET], eligibleExpenseRequests: [EXPENSE] });
-    const body = (await screen.findByRole('button', { name: /^Uygula$/ })).closest('.overflow-y-auto');
-    expect(body?.className.split(' ')).toContain('pb-24'); // 96 px
-  });
-});
-
 describe('OffsetDrawer — D3/D4 preview-driven (FE hesaplamaz)', () => {
   beforeEach(() => vi.clearAllMocks());
 

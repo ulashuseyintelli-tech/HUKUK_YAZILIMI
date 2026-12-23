@@ -400,19 +400,16 @@ describeWithDisposableDb('UYAP hazırlığı — büro / kullanıcı bağlamı v
       expect(await lastEngineDecision(caseId)).toEqual({ allowed: true, gate: null, reason: 'OK' });
     });
 
-    it('F07 R03 PR-2 (§3.4; eski "BİLİNEN AÇIK" kapandı): OVERDUE (vadesi geçmiş) ödenmemiş engelleyici talep masraf kapısınca SAYILIR — hazırlık avansa rağmen BLOCKED', async () => {
+    it('BİLİNEN AÇIK: OVERDUE (vadesi geçmiş) ödenmemiş engelleyici talep masraf kapısınca SAYILMAZ — taban da durum uçları da aynı; hazırlık engellemez', async () => {
       const caseId = await openCase('overdue');
-      await settleOpening(caseId, { status: 'OVERDUE' }); // yalnız create-overdue-task ucu yazar
+      await settleOpening(caseId, { status: 'OVERDUE' }); // yalnız create-overdue-task ucu yazar (web'de çağıranı yok)
       await credit(caseId, 1_000);
 
-      // Kapı servisi (üç durum ucunun ortak kaynağı) PENDING / SENT / REMINDED / PARTIAL ile birlikte OVERDUE'yu da sayar
-      expect(await gateStatus(caseId)).toMatchObject({ isBlocked: true, message: REASON.unpaidTotal });
+      // Kapı servisi (üç durum ucunun ortak kaynağı) yalnız PENDING / SENT / REMINDED / PARTIAL sayar: OVERDUE "engel yok"
+      expect(await gateStatus(caseId)).toMatchObject({ isBlocked: false });
       const prepared = await prepare(caseId);
-      expect(prepared.body).toEqual({
-        action: 'BLOCKED',
-        blockReason: REASON.unpaidTotal,
-        suggestion: { title: 'Masraf karşılanmadı', description: REASON.unpaidTotal },
-      });
+      expect(prepared.body.action).toBe('READY'); // avans ≥ paket toplamı
+      expect(JSON.stringify(prepared.body)).not.toContain('Masraf karşılanmadı');
     });
 
     it('M3b/Y3 K07: aşamadan bağımsız legacy receive anahtarsız ödeme yazamaz; ödenmemiş açılış masrafı engeli kalır', async () => {

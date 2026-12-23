@@ -1,6 +1,6 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { AddressSource, Prisma } from '@prisma/client';
+import { AddressSource } from '@prisma/client';
 
 /**
  * Güven Skoru Hesaplama Servisi
@@ -79,15 +79,14 @@ export class ConfidenceScoreService {
 
   /**
    * Tenant sınırı: debtorId bu tenant'a ait mi? Bulunamazsa 404.
-   * K-EK-09: `caseFilter` verilirse (bayrak açıkken) borçlu aktöre görünen en az bir dosyada da olmalı; değilse aynı 404.
    * <remarks>
    * Çağrıldığı yerler:
    * - AddressDiscoveryController.updateAllScoresForDebtor() → POST /address-discovery/confidence/debtor/:debtorId/update-all
    * </remarks>
    */
-  async assertDebtorBelongsToTenant(tenantId: string, debtorId: string, caseFilter?: Prisma.CaseWhereInput): Promise<void> {
+  async assertDebtorBelongsToTenant(tenantId: string, debtorId: string): Promise<void> {
     const owned = await this.prisma.debtor.findFirst({
-      where: { id: debtorId, tenantId, ...(caseFilter ? { caseDebtors: { some: { case: caseFilter } } } : {}) },
+      where: { id: debtorId, tenantId },
       select: { id: true },
     });
     if (!owned) {

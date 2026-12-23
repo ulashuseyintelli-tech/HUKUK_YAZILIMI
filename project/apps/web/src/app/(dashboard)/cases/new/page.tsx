@@ -5,8 +5,6 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, Loader2, Check, Plus, X, AlertTriangle, Calculator, TrendingUp, Receipt, Banknote, FileCheck, Calendar, XCircle, Info, Search, Users, Building2, Landmark, Edit2, Trash2, Phone, Mail, AlertCircle, Settings } from "lucide-react";
 import { ProfessionalClaimItemForm } from "@/components/claim-item";
-import { assertCaseClaimDraftCurrencies, CASE_CLAIM_CURRENCY_MESSAGE } from "@/lib/case-claim-currency";
-import { lawyerCreationReviewMessage } from "@/lib/office-lifecycle-api";
 import { api } from "@/lib/api";
 import { OpeningClaimPreviewCard } from "@/components/claim-item/opening/OpeningClaimPreviewCard";
 import {
@@ -29,8 +27,6 @@ import { aggregateListedClaimItems } from "@/lib/case-claim-live-aggregate";
 import { isPoaDuplicateSuppressed, hasPoaInput, buildPoaCreatePayload, stripPoaFields, poaCreateFailureMessage } from "@/lib/poa-ux";
 // OWN-12 ADIM C: uc muvekkil formunun ORTAK alan modeli.
 import { applyScannedClientFields, emptyClientSharedFormFields } from "@/lib/client-form-fields";
-import { buildWizardClientEditPayload, readWizardClientEditDetail, seedWizardClientEditForm, wizardClientEditErrorMessage, wizardClientMaskedFieldsMessage, type WizardClientEditForm } from "@/lib/client-wizard-edit";
-import { clientResolvedAddress } from "@/lib/client-display";
 import { resolveLawyerIdsFromScan } from "@/lib/lawyer-match";
 import { buildStaffPayload } from "@/lib/case-staff-payload";
 import { CASE_STAFF_ROLE_OPTIONS, CASE_STAFF_ROLE_GROUP_LABEL, CASE_STAFF_ROLE_HELP_TEXT, normalizeCaseStaffRole } from "@/lib/case-staff-role";
@@ -1525,28 +1521,6 @@ export default function NewCasePage() {
   const removeLawyer = (index: number) => setLawyers(lawyers.filter((_, i) => i !== index));
 
   const addExistingCreditor = (client: any) => { if (!creditors.find(c => c.id === client.id)) setCreditors([...creditors, { ...client, isNew: false }]); };
-  // FINAL-R01 B15-7: müvekkil penceresinde kayıt başarılı olunca rehber listesi yeniden okunur (mevcut GET /clients).
-  // Okuma başarısızsa ya da gövde liste değilse eldeki liste korunur; kayıt sonucu kesindir, geri alınmaz.
-  const refreshExistingClientsAfterSave = async () => {
-    try {
-      const clientsRes = await api.get("/clients");
-      const refreshed = clientsRes.data?.data;
-      if (!Array.isArray(refreshed)) throw new Error("Müvekkil listesi okunamadı");
-      setExistingClients(refreshed);
-      // İnceleme sonrası (T-01): kayıt SEÇİLİ karttan yapıldıysa karttaki kopya da aynı kimlikli taze liste satırıyla
-      // eşitlenir (rehberden çıkarıp yeniden eklemenin vereceği değerler). Mevcut müvekkilde dosya açılışı yalnız
-      // kimliği (id) kullanır; diğer alanlar gösterim / önizleme içindir. Kopyaya özgü alan (liste satırında olmayan,
-      // ör. adres) korunur. "Yeni" işaretli kopyanın alanları sunucuya gönderildiği için o kopya EZİLMEZ; kayıt taze
-      // listede yoksa kopya olduğu gibi kalır.
-      setCreditors(prev => prev.map(c => {
-        if (!c.id || c.isNew) return c;
-        const fresh = refreshed.find((row: any) => row?.id === c.id);
-        return fresh ? { ...c, ...fresh, isNew: false } : c;
-      }));
-    } catch (refreshErr: any) {
-      alert(`Müvekkil bilgileri güncellendi, ancak liste yenilenemedi: ${refreshErr?.message || "Bilinmeyen hata"}`);
-    }
-  };
   const addNewCreditor = () => setCreditors([...creditors, { type: "INDIVIDUAL", name: "", isNew: true }]);
   const updateCreditor = (index: number, field: keyof Party, value: any) => { const updated = [...creditors]; updated[index] = { ...updated[index], [field]: value }; setCreditors(updated); };
   const removeCreditor = (index: number) => setCreditors(creditors.filter((_, i) => i !== index));
@@ -1855,21 +1829,17 @@ export default function NewCasePage() {
       }
     }
     try {
-      assertCaseClaimDraftCurrencies(caseData.currency, instruments);
       if (editingItemIndex === null && claimFormBuffer && Number(claimFormBuffer.bakiyeTutar) > 0) {
-        assertCaseClaimDraftCurrencies(caseData.currency, [...claimDraftItems.map(item => item.raw), claimFormBuffer]);
         effClaimItems = [...claimDraftItems, { id: genClaimDraftItemId(), raw: claimFormBuffer }];
         applyClaimDraftItems(effClaimItems);
         resetClaimEditor();
       }
-      assertCaseClaimDraftCurrencies(caseData.currency, effClaimItems.map(item => item.raw));
       effDues = claimItemsToDues(effClaimItems, caseData.startDate, FEATURE_FLAGS.MANUAL_CASE_INSTRUMENTS, openingDebtorIds);
       // PR-2b-2: manuel kambiyo (CEK/SENET) → instruments[] (source:MANUAL). Flag ON'da dues'tan ÇIKARILDI (K1);
       // OFF'ta boş (kambiyo dues'a gitti = PR-2a). createCase'e effDues ile birlikte taşınır.
       manualInstruments = claimItemsToManualInstruments(effClaimItems, FEATURE_FLAGS.MANUAL_CASE_INSTRUMENTS);
     } catch (classificationError) {
-      if (classificationError instanceof ClaimKalemTuruValidationError
-        || (classificationError instanceof Error && classificationError.message === CASE_CLAIM_CURRENCY_MESSAGE)) {
+      if (classificationError instanceof ClaimKalemTuruValidationError) {
         setError(classificationError.message);
         return;
       }
@@ -1965,8 +1935,6 @@ export default function NewCasePage() {
         shownPreview: shownCekPreview && shownCekPreview.previewHash === checkedCekPreviewHash ? shownCekPreview : null,
         currentRequestKey: previewRequestKey(buildCaseOpenCekPreviewRequest(instrumentsToSubmit, sanitizedCaseDebtors)),
       });
-      assertCaseClaimDraftCurrencies(caseData.currency, claimDraftItems.map(item => item.raw));
-      assertCaseClaimDraftCurrencies(caseData.currency, instrumentsToSubmit);
       // Açılış kalem beyanları: gönderilen kalemlerle AYNI listeden kurulur; önizleme özeti gösterilen önizlemeden gelir.
       const duesForSubmit = duesToSubmit ?? dues;
       const openingDeclarations = buildOpeningClaimRequests(duesForSubmit);
@@ -2068,11 +2036,6 @@ export default function NewCasePage() {
     } catch (err: any) {
       // Evrak kabul reddi (MANUAL/OCR kaynağı kapalı, işlenemeyen evrak) koda göre kaynağa uygun mesaja çevrilir.
       // Taslak (localStorage) ve tarama sonucu (instruments) TEMİZLENMEZ; kaynak değiştirilmez → yeniden giriş yok.
-      const lawyerReview = lawyerCreationReviewMessage(err);
-      if (lawyerReview) {
-        setError(lawyerReview);
-        return;
-      }
       const openingClaimError = formatOpeningClaimCreateError(err);
       if (openingClaimError) {
         // Dosya oluşmadı: taslak korunur, önizleme yenilenir ve kullanıcı kalemler adımına döner.
@@ -2694,7 +2657,6 @@ export default function NewCasePage() {
                     onEditClient={(client) => {
                       setShowNewClientModal(true);
                     }}
-                    onSaved={refreshExistingClientsAfterSave}
                   />
                 </div>
               </div>
@@ -2727,7 +2689,6 @@ export default function NewCasePage() {
                         key={creditor.id || index}
                         creditor={creditor}
                         onRemove={() => removeCreditor(index)}
-                        onSaved={refreshExistingClientsAfterSave}
                       />
                     ))}
                   </div>
@@ -4554,59 +4515,31 @@ function CompactClientSelection({
 }
 
 // Müvekkil Detay Modal
-function ClientDetailModal({ client, onClose, onSaved }: { client: any; onClose: () => void; onSaved?: () => void | Promise<void> }) {
-  // F08 R03 PR-9 (§3.17): `client` propu çoğu yerde MASKELİ liste satırıdır; kaynak değer değildir.
-  // Düzenleme yalnız yetkili tekil okumadan (GET /clients/:id) kurulur; okuma başarısızsa kip açılmaz.
+function ClientDetailModal({ client, onClose }: { client: any; onClose: () => void }) {
   const [editing, setEditing] = useState(false);
-  const [editDetail, setEditDetail] = useState<Record<string, any> | null>(null);
-  const [editSeed, setEditSeed] = useState<WizardClientEditForm | null>(null);
-  const [form, setForm] = useState<WizardClientEditForm>(() => seedWizardClientEditForm({ type: client.type }));
-  const [editLoading, setEditLoading] = useState(false);
-  const [editError, setEditError] = useState<string | null>(null);
+  const [form, setForm] = useState({ 
+    ...client,
+    poaNumber: client.poaNumber || "",
+    poaDate: client.poaDate || "",
+    notaryName: client.notaryName || "",
+    notaryCity: client.notaryCity || "",
+    isLimitedPoa: client.isLimitedPoa || false,
+    poaValidUntil: client.poaValidUntil || "",
+    poaScopeType: client.poaScopeType || "GENEL",
+  });
   const [saving, setSaving] = useState(false);
 
-  const startEditing = async () => {
-    setEditError(null);
-    setEditLoading(true);
-    try {
-      const detail = readWizardClientEditDetail(await api.get(`/clients/${client.id}`), client.id);
-      const seed = seedWizardClientEditForm(detail);
-      setEditDetail(detail);
-      setEditSeed(seed);
-      setForm(seed);
-      setEditing(true);
-    } catch (err) {
-      setEditing(false);
-      setEditError(toActionErrorMessage(err, "Müvekkil kaydı okunamadı; düzenleme açılamadı."));
-    }
-    setEditLoading(false);
-  };
-
   const handleSave = async () => {
-    if (!editDetail || !editSeed) return;
-    // Yalnız değişen ve sunucunun yazdığı alanlar gider; maske kalıbı taşıyan değer gönderilmez.
-    const { changes, maskedFields } = buildWizardClientEditPayload(form, editSeed);
-    if (maskedFields.length > 0) {
-      alert(wizardClientMaskedFieldsMessage(maskedFields));
-      return;
-    }
-    if (Object.keys(changes).length === 0) {
-      alert("Değişiklik yapılmadı; kaydedilecek bir şey yok.");
-      return;
-    }
     setSaving(true);
     try {
-      await api.put(`/clients/${client.id}`, { ...changes, expectedVersion: editDetail.version });
+      await api.put(`/clients/${client.id}`, { ...form, expectedVersion: client.version });
       alert("Müvekkil bilgileri güncellendi");
-      // FINAL-R01 B15-7: yalnız BAŞARILI kayıtta üst bileşene haber verilir (liste yeniden okunur).
-      void onSaved?.();
       onClose();
     } catch (err: any) {
-      alert(wizardClientEditErrorMessage(err));
+      alert(err.message || "Güncelleme başarısız");
     }
     setSaving(false);
   };
-  const editAddress = editDetail ? clientResolvedAddress(editDetail as any).text : null;
 
   const isPerson = client.type === "PERSON" || client.type === "INDIVIDUAL";
   const typeLabels: Record<string, string> = { INDIVIDUAL: "Şahıs", PERSON: "Şahıs", COMPANY: "Kurum", PUBLIC: "Kamu" };
@@ -4630,7 +4563,7 @@ function ClientDetailModal({ client, onClose, onSaved }: { client: any; onClose:
                 {editing 
                   ? (isPerson 
                       ? `${form.firstName || ''} ${form.lastName || ''}`.trim() || client.name 
-                      : form.companyName || client.name)
+                      : form.companyName || form.name || client.name)
                   : (isPerson 
                       ? `${client.firstName || ''} ${client.lastName || ''}`.trim() || client.name || client.displayName
                       : client.companyName || client.name || client.displayName)}
@@ -4640,7 +4573,7 @@ function ClientDetailModal({ client, onClose, onSaved }: { client: any; onClose:
           </div>
           <div className="flex items-center gap-2">
             {!editing && (
-              <button onClick={() => void startEditing()} disabled={editLoading} className="px-3 py-1.5 text-xs font-medium bg-gradient-to-r from-amber-500 to-orange-500 text-white rounded-lg hover:from-amber-600 hover:to-orange-600 shadow-sm hover:shadow-md transition-all flex items-center gap-1.5 disabled:opacity-50">
+              <button onClick={() => setEditing(true)} className="px-3 py-1.5 text-xs font-medium bg-gradient-to-r from-amber-500 to-orange-500 text-white rounded-lg hover:from-amber-600 hover:to-orange-600 shadow-sm hover:shadow-md transition-all flex items-center gap-1.5">
                 <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
                 Düzenle
               </button>
@@ -4650,22 +4583,19 @@ function ClientDetailModal({ client, onClose, onSaved }: { client: any; onClose:
         </div>
         
         <div className="p-4 space-y-4">
-          {editError && !editing && (
-            <div role="alert" className="p-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">{editError}</div>
-          )}
           {editing ? (
             <div className="space-y-3">
               {isPerson ? (
                 <div className="grid grid-cols-2 gap-3">
                   <div><label className="block text-xs font-medium mb-1">Ad</label><input value={form.firstName || ""} onChange={e => setForm({...form, firstName: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
                   <div><label className="block text-xs font-medium mb-1">Soyad</label><input value={form.lastName || ""} onChange={e => setForm({...form, lastName: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
-                  <div className="col-span-2"><label className="block text-xs font-medium mb-1">TC Kimlik No</label><input value={form.tckn || ""} onChange={e => setForm({...form, tckn: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm font-mono" /></div>
+                  <div className="col-span-2"><label className="block text-xs font-medium mb-1">TC Kimlik No</label><input value={form.tckn || form.identityNo || ""} onChange={e => setForm({...form, tckn: e.target.value, identityNo: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm font-mono" /></div>
                 </div>
               ) : (
                 <div className="space-y-3">
-                  <div><label className="block text-xs font-medium mb-1">Kurum Adı</label><input value={form.companyName || ""} onChange={e => setForm({...form, companyName: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
+                  <div><label className="block text-xs font-medium mb-1">Kurum Adı</label><input value={form.companyName || form.name || ""} onChange={e => setForm({...form, companyName: e.target.value, name: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
                   <div className="grid grid-cols-2 gap-3">
-                    <div><label className="block text-xs font-medium mb-1">VKN</label><input value={form.vkn || ""} onChange={e => setForm({...form, vkn: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm font-mono" /></div>
+                    <div><label className="block text-xs font-medium mb-1">VKN</label><input value={form.vkn || form.identityNo || ""} onChange={e => setForm({...form, vkn: e.target.value, identityNo: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm font-mono" /></div>
                     <div><label className="block text-xs font-medium mb-1">Vergi Dairesi</label><input value={form.taxOffice || ""} onChange={e => setForm({...form, taxOffice: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
                   </div>
                 </div>
@@ -4674,11 +4604,10 @@ function ClientDetailModal({ client, onClose, onSaved }: { client: any; onClose:
                 <div><label className="block text-xs font-medium mb-1">Telefon</label><input value={form.phone || ""} onChange={e => setForm({...form, phone: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
                 <div><label className="block text-xs font-medium mb-1">E-posta</label><input value={form.email || ""} onChange={e => setForm({...form, email: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
               </div>
-              {/* F08 R03 PR-9: PUT /clients/:id düz adres alanlarını yazmaz → burada salt okunur. */}
-              <div className="text-sm">
-                <span className="text-xs font-medium">Adres</span>
-                <p className="mt-1">{editAddress || "Kayıtlı adres yok"}</p>
-                <p className="mt-1 text-xs text-muted-foreground">Adres bu pencereden değiştirilemez; müvekkil kartındaki Adres bölümünü kullanın.</p>
+              <div><label className="block text-xs font-medium mb-1">Adres</label><textarea value={form.address || ""} onChange={e => setForm({...form, address: e.target.value})} rows={2} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
+              <div className="grid grid-cols-2 gap-3">
+                <div><label className="block text-xs font-medium mb-1">İl</label><input value={form.city || ""} onChange={e => setForm({...form, city: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
+                <div><label className="block text-xs font-medium mb-1">İlçe</label><input value={form.district || ""} onChange={e => setForm({...form, district: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
               </div>
               
               {/* Vekalet Bilgileri - Düzenleme */}
@@ -4687,8 +4616,37 @@ function ClientDetailModal({ client, onClose, onSaved }: { client: any; onClose:
                   <span className="w-1.5 h-1.5 bg-indigo-500 rounded-full"></span>
                   Vekalet Bilgileri
                 </p>
-                {/* F08 R03 PR-9: vekâletname kaydı müvekkil güncellemesiyle yazılmaz → girdi sunulmaz. */}
-                <p className="text-xs text-muted-foreground">Yevmiye no, tarih, noter ve süre bilgileri bu pencereden değiştirilemez; müvekkil kartındaki vekâletname kaydını kullanın.</p>
+                <div className="grid grid-cols-2 gap-3">
+                  <div><label className="block text-xs font-medium mb-1">Yevmiye No</label><input value={form.poaNumber || ""} onChange={e => setForm({...form, poaNumber: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" placeholder="12345" /></div>
+                  <div><label className="block text-xs font-medium mb-1">Vekalet Tarihi</label><input type="date" value={form.poaDate || ""} onChange={e => setForm({...form, poaDate: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" /></div>
+                  <div><label className="block text-xs font-medium mb-1">Noter Adı</label><input value={form.notaryName || ""} onChange={e => setForm({...form, notaryName: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" placeholder="1. Noter" /></div>
+                  <div><label className="block text-xs font-medium mb-1">Noter İli</label><input value={form.notaryCity || ""} onChange={e => setForm({...form, notaryCity: e.target.value})} className="w-full border rounded px-2 py-1.5 text-sm" placeholder="İstanbul" /></div>
+                </div>
+                
+                {/* Süreli Vekalet */}
+                <div className="mt-3 p-3 bg-amber-50 border border-amber-200 rounded-lg">
+                  <div className="flex items-center gap-2 mb-2">
+                    <input type="checkbox" id="isLimitedPoa" checked={form.isLimitedPoa || false} onChange={e => setForm({...form, isLimitedPoa: e.target.checked})} className="rounded border-amber-400 text-amber-600 focus:ring-amber-500" />
+                    <label htmlFor="isLimitedPoa" className="text-xs font-medium text-amber-800">⏰ Süreli Vekalet</label>
+                  </div>
+                  {form.isLimitedPoa && (
+                    <div className="grid grid-cols-2 gap-3 mt-2">
+                      <div>
+                        <label className="block text-xs font-medium mb-1 text-amber-700">Vekalet Bitiş Tarihi</label>
+                        <input type="date" value={form.poaValidUntil || ""} onChange={e => setForm({...form, poaValidUntil: e.target.value})} className="w-full border border-amber-300 rounded px-2 py-1.5 text-sm bg-white focus:ring-amber-500 focus:border-amber-500" />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium mb-1 text-amber-700">Kapsam</label>
+                        <select value={form.poaScopeType || "GENEL"} onChange={e => setForm({...form, poaScopeType: e.target.value})} className="w-full border border-amber-300 rounded px-2 py-1.5 text-sm bg-white focus:ring-amber-500 focus:border-amber-500">
+                          <option value="GENEL">Genel Vekalet</option>
+                          <option value="ICRA_TAKIP">İcra Takipleri</option>
+                          <option value="BU_DOSYA">Bu Dosya İçin</option>
+                          <option value="OZEL">Özel Kapsam</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
+                </div>
                 
                 {/* Vekalet Yetkileri - Düzenleme */}
                 <div className="mt-3">
@@ -5062,11 +5020,10 @@ function NewClientModal({ onSave, onClose, saving }: {
 
 // Müvekkil Rehberi Paneli - DebtorStep gibi sol panel
 function CreditorDirectoryPanel({
-  existingClients, selectedClients, onAddClient, onEditClient, onSaved
+  existingClients, selectedClients, onAddClient, onEditClient
 }: {
   existingClients: any[]; selectedClients: any[];
   onAddClient: (client: any) => void; onEditClient?: (client: any) => void;
-  onSaved?: () => void | Promise<void>;
 }) {
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<string>("ALL");
@@ -5205,14 +5162,14 @@ function CreditorDirectoryPanel({
 
       {/* Müvekkil Detay Modal */}
       {viewingClient && (
-        <ClientDetailModal client={viewingClient} onClose={() => setViewingClient(null)} onSaved={onSaved} />
+        <ClientDetailModal client={viewingClient} onClose={() => setViewingClient(null)} />
       )}
     </div>
   );
 }
 
 // Seçili Müvekkil Kartı - DebtorStep'teki SelectedDebtorCard gibi
-function SelectedCreditorCard({ creditor, onRemove, onSaved }: { creditor: any; onRemove: () => void; onSaved?: () => void | Promise<void> }) {
+function SelectedCreditorCard({ creditor, onRemove }: { creditor: any; onRemove: () => void }) {
   const [viewingClient, setViewingClient] = useState(false);
   const isCompany = creditor.type === 'COMPANY';
   const isPublic = creditor.type === 'PUBLIC';
@@ -5273,7 +5230,7 @@ function SelectedCreditorCard({ creditor, onRemove, onSaved }: { creditor: any; 
 
       {/* Müvekkil Detay Modal */}
       {viewingClient && (
-        <ClientDetailModal client={creditor} onClose={() => setViewingClient(false)} onSaved={onSaved} />
+        <ClientDetailModal client={creditor} onClose={() => setViewingClient(false)} />
       )}
     </>
   );

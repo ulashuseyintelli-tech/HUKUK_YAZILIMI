@@ -5,12 +5,6 @@ import { OfficeApprovalService } from '../../office-approval/office-approval.ser
 import { StaffController } from '../staff.controller';
 import { StaffService } from '../staff.service';
 
-// Dağıtım iptalinin kendisi PG16 yaşam döngüsü testindedir. Yerel fixture'da kiracı kilidini koru.
-jest.mock('../../task/assignment-pool-lifecycle', () => ({
-  revokeDistributionAccessInTx: (tx: unknown, input: { tenantId: string }) =>
-    jest.requireActual('../../person-availability/manager-continuity').lockManagerScopeInTx(tx, input.tenantId),
-}));
-
 const TENANT = 'tenant-office-cap09a';
 const OTHER_TENANT = 'tenant-other';
 const STAFF_ID = 'staff-cap09a';
@@ -20,7 +14,7 @@ const REQUEST_ID = 'req-office-cap09a-01';
 
 type HarnessState = {
   staff: { id: string; tenantId: string; userId: string; staffType: string; isActive: boolean };
-  user: { id: string; tenantId: string; isActive: boolean; tokenVersion: number };
+  user: { id: string; tenantId: string; isActive: boolean };
   auditLogs: Array<Record<string, unknown>>;
 };
 
@@ -39,7 +33,7 @@ const buildTransactionalHarness = (options: { failAudit?: boolean } = {}) => {
       staffType: 'PARALEGAL',
       isActive: true,
     },
-    user: { id: LINKED_USER_ID, tenantId: TENANT, isActive: true, tokenVersion: 0 },
+    user: { id: LINKED_USER_ID, tenantId: TENANT, isActive: true },
     auditLogs: [],
   };
   let lastTransaction: Record<string, unknown> | undefined;
@@ -55,33 +49,16 @@ const buildTransactionalHarness = (options: { failAudit?: boolean } = {}) => {
     $transaction: jest.fn().mockImplementation(async (callback: (tx: any) => Promise<unknown>) => {
       const draft = cloneState(committed);
       const tx = {
-        $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
-          sql.join('?').includes('"StaffMember"') ? [{ ...draft.staff }] : [{ id: LINKED_USER_ID }]),
-        case: { findFirst: jest.fn().mockResolvedValue(null) },
-        task: { findFirst: jest.fn().mockResolvedValue(null) },
-        userInvite: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-        passwordResetToken: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-        permissionGrant: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-        clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
         user: {
-          findUnique: jest.fn(async ({ select }) => select.tokenVersion
-            ? { isActive: draft.user.isActive, tokenVersion: draft.user.tokenVersion, email: 'staff@example.test' }
-            : { isActive: true, role: 'ADMIN' }),
-          findFirst: jest.fn().mockResolvedValue(null),
           updateMany: jest.fn().mockImplementation(({ where, data }: any) => {
             if (where.id !== draft.user.id || where.tenantId !== draft.user.tenantId) {
               return Promise.resolve({ count: 0 });
             }
-            if (data.tokenVersion) draft.user.tokenVersion += data.tokenVersion.increment;
-            else draft.user = { ...draft.user, ...data };
+            draft.user = { ...draft.user, ...data };
             return Promise.resolve({ count: 1 });
           }),
         },
         staffMember: {
-          findFirst: jest.fn(async ({ where }) =>
-            where.id === draft.staff.id && where.tenantId === draft.staff.tenantId && where.userId === draft.staff.userId
-              ? { id: draft.staff.id }
-              : null),
           update: jest.fn().mockImplementation(({ where, data }: any) => {
             if (where.id !== draft.staff.id) throw new Error('STAFF_NOT_FOUND');
             draft.staff = { ...draft.staff, ...data };
@@ -89,9 +66,8 @@ const buildTransactionalHarness = (options: { failAudit?: boolean } = {}) => {
           }),
         },
         auditLog: {
-          findFirst: jest.fn().mockResolvedValue(null),
           create: jest.fn().mockImplementation(({ data }: any) => {
-            if (options.failAudit && data.action === 'STAFF_DEACTIVATE') throw new Error('AUDIT_WRITE_FAILED');
+            if (options.failAudit) throw new Error('AUDIT_WRITE_FAILED');
             draft.auditLogs.push({ ...data });
             return Promise.resolve({ id: `audit-${draft.auditLogs.length}`, ...data });
           }),
@@ -106,7 +82,7 @@ const buildTransactionalHarness = (options: { failAudit?: boolean } = {}) => {
 
   const audit = new AuditService(prisma);
   const auditSpy = jest.spyOn(audit, 'logInTransaction');
-  const service = new StaffService(prisma, audit, undefined, { isF01ActorAuthorized: async () => true } as any);
+  const service = new StaffService(prisma, audit);
   const actor = {
     userId: ACTOR_USER_ID,
     role: 'ADMIN',
@@ -137,19 +113,14 @@ describe('OFFICE-CAP-09A-CONSUMER-01-R01 — Staff lifecycle audit consumer', ()
       isActive: false,
     });
 
-    expect(harness.auditSpy).toHaveBeenCalledTimes(2);
+    expect(harness.auditSpy).toHaveBeenCalledTimes(1);
     expect(harness.auditSpy.mock.calls[0][0]).toBe(harness.transaction());
-    expect(harness.auditSpy.mock.calls[1][0]).toBe(harness.transaction());
 
     const readBack = harness.readBack();
     expect(readBack.staff.isActive).toBe(false);
     expect(readBack.user.isActive).toBe(false);
-    expect(readBack.user.tokenVersion).toBe(1);
-    expect(readBack.auditLogs).toHaveLength(2);
+    expect(readBack.auditLogs).toHaveLength(1);
     expect(readBack.auditLogs[0]).toMatchObject({
-      action: 'PERSON_ACCESS_REVOKED', entityId: LINKED_USER_ID, requestId: REQUEST_ID,
-    });
-    expect(readBack.auditLogs[1]).toMatchObject({
       tenantId: TENANT,
       action: 'STAFF_DEACTIVATE',
       entityType: 'STAFF',
@@ -171,24 +142,20 @@ describe('OFFICE-CAP-09A-CONSUMER-01-R01 — Staff lifecycle audit consumer', ()
         softDelete: true,
       },
     });
-    expect(JSON.stringify(readBack.auditLogs)).not.toMatch(/firstName|lastName|tckn|email|phone/i);
+    expect(JSON.stringify(readBack.auditLogs[0])).not.toMatch(/firstName|lastName|tckn|email|phone/i);
   });
 
   it('doğrudan HTTP fixture kurulumunda da mevcut AuditService consumer API ile audit-siz mutation bırakmaz', async () => {
     const harness = buildTransactionalHarness();
-    const directlyConstructedService = new StaffService(harness.prisma, undefined, undefined, { isF01ActorAuthorized: async () => true } as any);
+    const directlyConstructedService = new StaffService(harness.prisma);
 
     await directlyConstructedService.remove(STAFF_ID, TENANT, harness.actor);
 
     const readBack = harness.readBack();
     expect(readBack.staff.isActive).toBe(false);
     expect(readBack.user.isActive).toBe(false);
-    expect(readBack.user.tokenVersion).toBe(1);
-    expect(readBack.auditLogs).toHaveLength(2);
+    expect(readBack.auditLogs).toHaveLength(1);
     expect(readBack.auditLogs[0]).toMatchObject({
-      action: 'PERSON_ACCESS_REVOKED', entityId: LINKED_USER_ID, requestId: REQUEST_ID,
-    });
-    expect(readBack.auditLogs[1]).toMatchObject({
       action: 'STAFF_DEACTIVATE',
       entityId: STAFF_ID,
       requestId: REQUEST_ID,
@@ -203,11 +170,9 @@ describe('OFFICE-CAP-09A-CONSUMER-01-R01 — Staff lifecycle audit consumer', ()
     const readBack = harness.readBack();
     expect(readBack.staff.isActive).toBe(true);
     expect(readBack.user.isActive).toBe(true);
-    expect(readBack.user.tokenVersion).toBe(0);
     expect(readBack.auditLogs).toEqual([]);
-    expect(harness.auditSpy).toHaveBeenCalledTimes(2);
+    expect(harness.auditSpy).toHaveBeenCalledTimes(1);
     expect(harness.auditSpy.mock.calls[0][0]).toBe(harness.transaction());
-    expect(harness.auditSpy.mock.calls[1][0]).toBe(harness.transaction());
   });
 
   it('cross-tenant hedef görünmez kalır; transaction ve audit başlamaz', async () => {

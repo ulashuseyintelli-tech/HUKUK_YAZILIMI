@@ -141,7 +141,8 @@ function buildConfigPair(
   flipType: string,
   thresholds: GuardThresholds,
 ): { base: GuardConfig; flipped: GuardConfig } {
-  const base: GuardConfig = {
+  type Fixture = Omit<GuardConfig, 'tenantOverrides'> & { tenantOverrides: GuardConfig['tenantOverrides'] };
+  const base: Fixture = {
     ...DEFAULT_GUARD_CONFIG,
     version: '1.0.0-base',
     globalGuardMode: 'enforce',
@@ -156,7 +157,7 @@ function buildConfigPair(
     },
   };
 
-  const flipped: GuardConfig = { ...base, version: '2.0.0-flipped' };
+  const flipped: Fixture = { ...base, version: '2.0.0-flipped' };
 
   switch (flipType) {
     case 'killSwitchOn':

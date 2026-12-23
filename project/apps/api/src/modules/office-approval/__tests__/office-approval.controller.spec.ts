@@ -1,12 +1,12 @@
 /** @jest-environment node */
 import 'reflect-metadata';
-import { NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { NotFoundException, BadRequestException } from '@nestjs/common';
 import { OfficeApprovalController } from '../office-approval.controller';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 
 /**
  * P4-4 — OfficeApprovalController testleri (servis mock'lu; controller mantığı).
- * KESİN: inbox yetkisiz→403 · detail tenant+visibility→404 · action'lar thin pass-through · raw Prisma entity SIZMAZ ·
+ * KESİN: inbox yetkisiz→[] · detail tenant+visibility→404 · action'lar thin pass-through · raw Prisma entity SIZMAZ ·
  *   DETAIL ham savedIntent/replacementSavedIntent EXPOSE (Ulaş kilidi) · decision-only (controller execution çağırmaz).
  */
 
@@ -20,12 +20,8 @@ const mkReq = (over: Record<string, unknown> = {}) => ({
 
 const mk = (over: Record<string, unknown> = {}) => {
   const service: any = {
-    approvalAvailability: jest.fn().mockResolvedValue(new Map([
-      ['r1', { independentApproverCount: 1, canDecide: true, canCancel: false }],
-    ])),
     isApproverEligible: jest.fn().mockResolvedValue(false),
     isPayoutApproverEligible: jest.fn().mockResolvedValue(false),
-    hasDelegatedInbox: jest.fn().mockResolvedValue(false),
     payoutExecutionState: jest.fn().mockResolvedValue({ validUntil: null, approvalExpired: true, canFinalize: false, canRequestRenewal: false, recordedPayoutId: null }),
     listForTenant: jest.fn().mockResolvedValue([mkReq()]),
     getByIdForTenant: jest.fn().mockResolvedValue(mkReq()),
@@ -40,19 +36,10 @@ const mk = (over: Record<string, unknown> = {}) => {
 };
 
 describe('P4-4 OfficeApprovalController — inbox / mine', () => {
-  it('süreli karar detayında erişim ile düğme aynı uygunluk okumasından gelir', async () => {
-    const { ctrl, service } = mk();
-    service.approvalAvailability.mockResolvedValueOnce(new Map([['r1', {
-      independentApproverCount: 2, canDecide: true, canCancel: false, viaDelegation: true,
-    }]])).mockResolvedValue(new Map());
-    const res = await ctrl.detail('delegate', 't1', 'r1');
-    expect(service.approvalAvailability).toHaveBeenCalledTimes(1);
-    expect(res.data).toMatchObject({ viaDelegation: true, canDecide: true });
-  });
-
-  it('inbox: yetkisiz → 403; listForTenant ÇAĞRILMAZ', async () => {
+  it('inbox: yetkisiz → boş liste (403 DEĞİL); listForTenant ÇAĞRILMAZ', async () => {
     const { ctrl, service } = mk({ isApproverEligible: jest.fn().mockResolvedValue(false) });
-    await expect(ctrl.inbox('u1', 't1', undefined)).rejects.toThrow(ForbiddenException);
+    const res = await ctrl.inbox('u1', 't1', undefined);
+    expect(res).toEqual({ success: true, data: [] });
     expect(service.listForTenant).not.toHaveBeenCalled();
   });
 
@@ -60,10 +47,7 @@ describe('P4-4 OfficeApprovalController — inbox / mine', () => {
     const { ctrl, service } = mk({ isApproverEligible: jest.fn().mockResolvedValue(true) });
     const res: any = await ctrl.inbox('u1', 't1', undefined);
     expect(service.listForTenant).toHaveBeenCalledWith('t1', { view: 'inbox', callerUserId: 'u1', status: undefined });
-    expect(res.data[0]).toMatchObject({
-      id: 'r1', status: 'PENDING_APPROVAL', hasReplacement: false,
-      independentApproverCount: 1, canDecide: true, canCancel: false,
-    });
+    expect(res.data[0]).toMatchObject({ id: 'r1', status: 'PENDING_APPROVAL', hasReplacement: false });
     expect(res.data[0]).not.toHaveProperty('savedIntent'); // summary: raw payload YOK
     expect(res.data[0]).not.toHaveProperty('tenantId');     // raw entity sızmaz
     expect(res.data[0]).not.toHaveProperty('idempotencyKey');
@@ -101,7 +85,7 @@ describe('P4-4 OfficeApprovalController — detail (tenant + visibility)', () =>
   it('M4: an advisory read failure does not misreport a committed approval as failed', async () => {
     const row = mkReq({ actionCode: 'CLIENT_PAYOUT_POST', status: 'APPROVED', approverUserId: 'appr' });
     const { ctrl, service } = mk({ approve: jest.fn().mockResolvedValue(row), payoutExecutionState: jest.fn().mockRejectedValue(new Error('read unavailable')) });
-    const response = await ctrl.approve('appr', 't1', 'r1', {});
+    const response = await ctrl.approve('appr', 'r1', {});
     expect(service.approve).toHaveBeenCalledWith('r1', 'appr', undefined);
     expect(response.data.status).toBe('APPROVED');
     expect(response.data).not.toHaveProperty('payoutExecution');
@@ -145,7 +129,7 @@ describe('P4-4 OfficeApprovalController — detail (tenant + visibility)', () =>
 describe('P4-4 OfficeApprovalController — actions (thin pass-through, decision-only)', () => {
   it('approve → service.approve(id, actor, note); detail DTO (APPROVED)', async () => {
     const { ctrl, service } = mk();
-    const res: any = await ctrl.approve('appr', 't1', 'r1', { note: 'ok' });
+    const res: any = await ctrl.approve('appr', 'r1', { note: 'ok' });
     expect(service.approve).toHaveBeenCalledWith('r1', 'appr', 'ok');
     expect(res.data.status).toBe('APPROVED');
     expect(res.data.executionStatus).toBe('NOT_RUN'); // decision-only: execution tetiklenmez
@@ -153,19 +137,19 @@ describe('P4-4 OfficeApprovalController — actions (thin pass-through, decision
 
   it('reject → service.reject(id, actor, note)', async () => {
     const { ctrl, service } = mk();
-    await ctrl.reject('appr', 't1', 'r1', { note: 'gerekçe' });
+    await ctrl.reject('appr', 'r1', { note: 'gerekçe' });
     expect(service.reject).toHaveBeenCalledWith('r1', 'appr', 'gerekçe');
   });
 
   it('request-revision → service.requestRevision(id, actor, note)', async () => {
     const { ctrl, service } = mk();
-    await ctrl.requestRevision('appr', 't1', 'r1', { note: 'revize et' });
+    await ctrl.requestRevision('appr', 'r1', { note: 'revize et' });
     expect(service.requestRevision).toHaveBeenCalledWith('r1', 'appr', 'revize et');
   });
 
   it('approve-with-changes → service.approveWithChanges(id, actor, replacement, note); detail replacement gösterir', async () => {
     const { ctrl, service } = mk();
-    const res: any = await ctrl.approveWithChanges('appr', 't1', 'r1', { replacementSavedIntent: { status: 'BATAK' } as Record<string, unknown>, note: 'değiştir' });
+    const res: any = await ctrl.approveWithChanges('appr', 'r1', { replacementSavedIntent: { status: 'BATAK' } as Record<string, unknown>, note: 'değiştir' });
     expect(service.approveWithChanges).toHaveBeenCalledWith('r1', 'appr', { status: 'BATAK' }, 'değiştir');
     expect(res.data.status).toBe('APPROVED_WITH_CHANGES');
     expect(res.data.replacementSavedIntent).toEqual({ status: 'BATAK' });
@@ -173,7 +157,7 @@ describe('P4-4 OfficeApprovalController — actions (thin pass-through, decision
 
   it('cancel → service.cancel(id, actor)', async () => {
     const { ctrl, service } = mk();
-    const res: any = await ctrl.cancel('req-user', 't1', 'r1');
+    const res: any = await ctrl.cancel('req-user', 'r1');
     expect(service.cancel).toHaveBeenCalledWith('r1', 'req-user');
     expect(res.data.status).toBe('CANCELLED');
   });
@@ -284,11 +268,11 @@ describe('S9H-MASK OfficeApprovalController - finance detail projection', () => 
     });
 
     const responses: any[] = [
-      await ctrl.approve('appr', 't1', 'r1', { note: 'ok' }),
-      await ctrl.reject('appr', 't1', 'r1', { note: 'gerekce' }),
-      await ctrl.requestRevision('appr', 't1', 'r1', { note: 'revize et' }),
-      await ctrl.approveWithChanges('appr', 't1', 'r1', { replacementSavedIntent: s9hFinanceIntent(), note: 'degistir' }),
-      await ctrl.cancel('req-user', 't1', 'r1'),
+      await ctrl.approve('appr', 'r1', { note: 'ok' }),
+      await ctrl.reject('appr', 'r1', { note: 'gerekce' }),
+      await ctrl.requestRevision('appr', 'r1', { note: 'revize et' }),
+      await ctrl.approveWithChanges('appr', 'r1', { replacementSavedIntent: s9hFinanceIntent(), note: 'degistir' }),
+      await ctrl.cancel('req-user', 'r1'),
     ];
 
     for (const response of responses) {

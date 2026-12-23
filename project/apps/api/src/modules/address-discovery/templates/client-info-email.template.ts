@@ -25,20 +25,6 @@ export interface ClientInfoEmailData {
   intakeExpiresAt?: Date | string | null;
 }
 
-/**
- * F08 R03 PR-2: HTML gövdeye giren her değer kaçışlanır (müvekkil / borçlu adı, dosya no, büro
- * bilgisi, kullanıcının düzenlediği metin). Saf işlevdir.
- */
-export function escapeClientInfoEmailHtml(value: unknown): string {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-const esc = escapeClientInfoEmailHtml;
-
 /** Baglanti bloğu icin tarih metni (yoksa bos). */
 function formatIntakeDeadline(value?: Date | string | null): string {
   if (!value) return '';
@@ -116,71 +102,31 @@ export function generateClientInfoEmailHtml(data: ClientInfoEmailData): string {
       <h2 style="margin: 0; color: #1e40af;">Borçlu Bilgi Talebi</h2>
     </div>
     
-    <p>Sayın <strong>${esc(data.clientName)}</strong>,</p>
+    <p>Sayın <strong>${data.clientName}</strong>,</p>
     
     <p>Tarafınız adına başlatılan icra dosyasında yer alan borçluya ilişkin <strong>elinizde bulunan adres, telefon, e-posta ve diğer iletişim bilgilerini</strong> tarafımıza iletmenizi rica ederiz.</p>
     
     <div class="info-box">
-      <p style="margin: 0;"><strong>Borçlu:</strong> ${esc(data.debtorName)}${data.debtorIdentityNo ? ` (${esc(data.debtorIdentityNo)})` : ''}</p>
-      <p style="margin: 5px 0 0 0;"><strong>Dosya No:</strong> ${esc(data.caseNumber)}</p>
+      <p style="margin: 0;"><strong>Borçlu:</strong> ${data.debtorName}${data.debtorIdentityNo ? ` (${data.debtorIdentityNo})` : ''}</p>
+      <p style="margin: 5px 0 0 0;"><strong>Dosya No:</strong> ${data.caseNumber}</p>
     </div>
     
     <p>Bu bilgiler, tebligat işlemlerinin sağlıklı yürütülmesi için gereklidir.</p>
     
     <p><em>${data.intakeUrl
       ? `Bilgileri güvenli formumuz üzerinden iletebilirsiniz:</p>
-    <p style="margin:16px 0"><a href="${esc(data.intakeUrl)}" style="background:#2563eb;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;display:inline-block">Bilgi Formunu Aç</a></p>
+    <p style="margin:16px 0"><a href="${data.intakeUrl}" style="background:#2563eb;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;display:inline-block">Bilgi Formunu Aç</a></p>
     ${formatIntakeDeadline(data.intakeExpiresAt) ? `<p style="font-size:13px;color:#64748b">Bağlantı ${formatIntakeDeadline(data.intakeExpiresAt)} tarihine kadar geçerlidir.</p>` : ''}
     <p>Dilerseniz bu e-postaya yanıt olarak da iletebilirsiniz.`
       : `Bilgilerinizi bu e-postaya yanıt olarak iletebilirsiniz.`}</em></p>
     
     <div class="footer">
       <p style="margin: 0;">Saygılarımızla,</p>
-      <p style="margin: 5px 0;"><strong>${esc(data.lawyerName)}</strong></p>
-      <p style="margin: 0;">${esc(data.firmName)}</p>
-      ${data.firmPhone ? `<p style="margin: 0;">Tel: ${esc(data.firmPhone)}</p>` : ''}
-      ${data.firmEmail ? `<p style="margin: 0;">E-posta: ${esc(data.firmEmail)}</p>` : ''}
+      <p style="margin: 5px 0;"><strong>${data.lawyerName}</strong></p>
+      <p style="margin: 0;">${data.firmName}</p>
+      ${data.firmPhone ? `<p style="margin: 0;">Tel: ${data.firmPhone}</p>` : ''}
+      ${data.firmEmail ? `<p style="margin: 0;">E-posta: ${data.firmEmail}</p>` : ''}
     </div>
-  </div>
-</body>
-</html>`;
-}
-
-/**
- * F08 R03 PR-2 (§3.3) — kullanıcının DÜZENLEDİĞİ metinden HTML gövde.
- *
- * Kullanıcı gövdeyi düzenlediyse HTML de aynı metinden üretilir: önizlenen, kayda yazılan ve
- * gönderilen içerik tek metindir; varsayılan şablon ayrıca gönderilmez. Metin kaçışlanır, satır
- * sonları korunur. Form bağlantısı (varsa) düz metin gövdedeki bloğun karşılığı olarak SONA eklenir;
- * `text` bağlantı bloğunu TAŞIMAYAN kullanıcı metnidir.
- *
- * @remarks Çağrıldığı yer: ClientInfoRequestService.createRequestUnchecked().
- */
-export function generateClientInfoEmailHtmlFromText(
-  text: string,
-  intakeUrl?: string,
-  intakeExpiresAt?: Date | string | null,
-): string {
-  const body = esc(text).replace(/\r\n|\r|\n/g, '<br>\n');
-  const deadline = formatIntakeDeadline(intakeExpiresAt ?? null);
-  const linkBlock = intakeUrl
-    ? `
-    <p>Bilgileri güvenli formumuz üzerinden iletebilirsiniz:</p>
-    <p style="margin:16px 0"><a href="${esc(intakeUrl)}" style="background:#2563eb;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;display:inline-block">Bilgi Formunu Aç</a></p>${deadline ? `
-    <p style="font-size:13px;color:#64748b">Bağlantı ${deadline} tarihine kadar geçerlidir.</p>` : ''}`
-    : '';
-  return `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <style>
-    body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
-    .container { max-width: 600px; margin: 0 auto; padding: 20px; }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <p>${body}</p>${linkBlock}
   </div>
 </body>
 </html>`;

@@ -11,7 +11,6 @@ import {
   UseGuards,
   Request,
   Optional,
-  NotFoundException,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CaseViewScoped, CaseViewScopedByObject } from '../case/case-view-scope.guard';
@@ -39,26 +38,13 @@ export class AddressDiscoveryController {
     private crossFileService: CrossFileService,
     private uyapQueryService: UyapQueryService,
     private institutionLetterService: InstitutionLetterService,
-    // F02 P3 tarama S4 / K-EK-09: çapraz dosya okuma ve yazmada dosya süzgeci (bayrak açıkken zorunlu; yoksa 403)
+    // F02 P3 tarama S4: çapraz dosya okumalarında satır süzgeci (bayrak açıkken zorunlu; yoksa 403)
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   /** D-3a: aktör ve tenant YALNIZ sunucu tarafı JWT'den; gövdeden aktör/tenant alınmaz. */
   private actorOf(req: any): ClientWorkspaceCommandActor {
     return { userId: req?.user?.id, tenantId: req?.user?.tenantId, role: req?.user?.role };
-  }
-
-  /**
-   * K-EK-09: dosya borçlusu GÖVDEDEN gelir (yol kapısı uygulanamaz). Dosyası aktöre görünmüyorsa ya da kayıt yoksa aynı 404;
-   * bayrak kapalı → denetim yok.
-   *
-   * @remarks Çağrıldığı yerler: createUyapQuery() → POST uyap-query; createInstitutionLetter() → POST institution-letter
-   */
-  private async assertCaseDebtorVisible(req: any, caseDebtorId: string): Promise<void> {
-    const scope = requireCaseViewScope(this.caseViewScope);
-    if (scope && !(await scope.isCaseObjectVisible(req.user.tenantId, req.user.id, 'caseDebtor', caseDebtorId))) {
-      throw new NotFoundException('Dosya bulunamadı');
-    }
   }
 
   // ==================== CLIENT INFO REQUEST ====================
@@ -89,20 +75,6 @@ export class AddressDiscoveryController {
   }
 
   /**
-   * F08 R03 (§3.5): talep penceresinin varsayılan alıcısı (sunucunun kanonik çözümleyicisinin
-   * seçeceği adres). Yetki gönderimle aynıdır; servis kapısı uygular.
-   */
-  @CaseViewScoped()
-  @Get('client-info-request/case/:caseId/default-recipient')
-  async getClientInfoRequestDefaultRecipient(
-    @Request() req: any,
-    @Param('caseId') caseId: string,
-    @Query('clientId') clientId?: string,
-  ) {
-    return this.clientInfoRequestService.getDefaultRecipient(req.user.tenantId, caseId, clientId, this.actorOf(req));
-  }
-
-  /**
    * Tek bir talebi getir
    */
   @CaseViewScopedByObject('clientInfoRequest', 'id') // F02 P3 tarama S4: dosya talep satırından çözülür
@@ -111,7 +83,7 @@ export class AddressDiscoveryController {
     @Request() req: any,
     @Param('id') id: string,
   ) {
-    return this.clientInfoRequestService.getRequest(req.user.tenantId, id, this.actorOf(req));
+    return this.clientInfoRequestService.getRequest(req.user.tenantId, id);
   }
 
   /**
@@ -205,13 +177,10 @@ export class AddressDiscoveryController {
     @Request() req: any,
     @Body() body: { sourceAddressId: string; targetDebtorId: string },
   ) {
-    // K-EK-09: kaynak ve hedef borçlu aktöre görünen en az bir dosyada olmalı (bayrak kapalı → süzgeç yok).
-    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
     return this.crossFileService.copyAddressToCase(
       req.user.tenantId,
       body.sourceAddressId,
       body.targetDebtorId,
-      caseFilter,
     );
   }
 
@@ -300,11 +269,7 @@ export class AddressDiscoveryController {
     @Param('debtorId') debtorId: string,
   ) {
     // Tenant boundary: ham debtorId başka tenant'ın borçlusuna erişemesin (cross-tenant yazma engeli).
-    // K-EK-09: bayrak açıkken borçlu aktöre görünen en az bir dosyada olmalı; değilse var olmayanla aynı 404.
-    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
-    await (caseFilter
-      ? this.confidenceScoreService.assertDebtorBelongsToTenant(req.user.tenantId, debtorId, caseFilter)
-      : this.confidenceScoreService.assertDebtorBelongsToTenant(req.user.tenantId, debtorId));
+    await this.confidenceScoreService.assertDebtorBelongsToTenant(req.user.tenantId, debtorId);
     await this.confidenceScoreService.updateAllScoresForDebtor(req.user.tenantId, debtorId);
     return { success: true };
   }
@@ -329,7 +294,6 @@ export class AddressDiscoveryController {
   /**
    * Araştırmayı başlat
    */
-  @CaseViewScopedByObject('caseDebtor', 'caseDebtorId') // K-EK-09: yazma da dosya kapsamında (kapsam dışı / yok 404)
   @Post('research/:caseDebtorId/start')
   async startResearch(
     @Request() req: any,
@@ -368,14 +332,12 @@ export class AddressDiscoveryController {
     return this.addressDiscoveryService.getResearchTimeline(
       req.user.tenantId,
       caseDebtorId,
-      this.actorOf(req),
     );
   }
 
   /**
    * Araştırmayı tamamla
    */
-  @CaseViewScopedByObject('caseDebtor', 'caseDebtorId') // K-EK-09: yazma da dosya kapsamında (kapsam dışı / yok 404)
   @Put('research/:caseDebtorId/complete')
   async completeResearch(
     @Request() req: any,
@@ -390,7 +352,6 @@ export class AddressDiscoveryController {
   /**
    * Araştırmayı tükendi olarak işaretle
    */
-  @CaseViewScopedByObject('caseDebtor', 'caseDebtorId') // K-EK-09: yazma da dosya kapsamında (kapsam dışı / yok 404)
   @Put('research/:caseDebtorId/exhausted')
   async markAsExhausted(
     @Request() req: any,
@@ -412,7 +373,6 @@ export class AddressDiscoveryController {
     @Request() req: any,
     @Body() dto: CreateUyapQueryDto,
   ) {
-    await this.assertCaseDebtorVisible(req, dto.caseDebtorId);
     return this.uyapQueryService.createQuery(
       req.user.tenantId,
       req.user.id,
@@ -450,7 +410,6 @@ export class AddressDiscoveryController {
   /**
    * Sorgu sonucunu kaydet (manuel giriş)
    */
-  @CaseViewScopedByObject('uyapQuery', 'id') // K-EK-09: yazma da dosya kapsamında (kapsam dışı / yok 404)
   @Put('uyap-query/:id/response')
   async recordUyapQueryResponse(
     @Request() req: any,
@@ -467,7 +426,6 @@ export class AddressDiscoveryController {
   /**
    * Sorgudan gelen adresleri işle
    */
-  @CaseViewScopedByObject('uyapQuery', 'id') // K-EK-09: yazma da dosya kapsamında (kapsam dışı / yok 404)
   @Post('uyap-query/:id/process-addresses')
   async processUyapQueryAddresses(
     @Request() req: any,
@@ -514,7 +472,6 @@ export class AddressDiscoveryController {
     @Request() req: any,
     @Body() dto: CreateInstitutionLetterDto,
   ) {
-    await this.assertCaseDebtorVisible(req, dto.caseDebtorId);
     return this.institutionLetterService.createLetter(req.user.tenantId, dto);
   }
 
@@ -548,7 +505,6 @@ export class AddressDiscoveryController {
   /**
    * Yazıyı gönderildi olarak işaretle
    */
-  @CaseViewScopedByObject('institutionLetter', 'id') // K-EK-09: yazma da dosya kapsamında (kapsam dışı / yok 404)
   @Put('institution-letter/:id/sent')
   async markInstitutionLetterAsSent(
     @Request() req: any,
@@ -565,7 +521,6 @@ export class AddressDiscoveryController {
   /**
    * Yanıt alındı olarak işaretle
    */
-  @CaseViewScopedByObject('institutionLetter', 'id') // K-EK-09: yazma da dosya kapsamında (kapsam dışı / yok 404)
   @Put('institution-letter/:id/responded')
   async markInstitutionLetterAsResponded(
     @Request() req: any,
@@ -582,7 +537,6 @@ export class AddressDiscoveryController {
   /**
    * Yanıt yok olarak işaretle
    */
-  @CaseViewScopedByObject('institutionLetter', 'id') // K-EK-09: yazma da dosya kapsamında (kapsam dışı / yok 404)
   @Put('institution-letter/:id/no-response')
   async markInstitutionLetterAsNoResponse(
     @Request() req: any,
@@ -594,7 +548,6 @@ export class AddressDiscoveryController {
   /**
    * Yazıyı sil (sadece taslak)
    */
-  @CaseViewScopedByObject('institutionLetter', 'id') // K-EK-09: yazma da dosya kapsamında (kapsam dışı / yok 404)
   @Delete('institution-letter/:id')
   async deleteInstitutionLetter(
     @Request() req: any,

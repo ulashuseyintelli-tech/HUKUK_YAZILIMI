@@ -259,24 +259,17 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
       const f = await fixture('replay');
       const payload = body(f);
       const first = await post('/claim-items/auto-generate', f.requester.userId, payload);
-      await prisma.lawyer.update({ where: { id: f.requester.lawyerId }, data: { tckn: '10000000146' } });
-      await prisma.lawyer.update({ where: { id: f.approver.lawyerId }, data: { tckn: '20000000046' } });
       const again = await post('/claim-items/auto-generate', f.requester.userId, payload);
       expect(first.status).toBe(201);
       expect(again.status).toBe(201);
       expect(again.body.data.approvalRequestId).toBe(first.body.data.approvalRequestId);
       expect(again.body.data.data.replayed).toBe(true);
-      // FINAL-R01 B03-a: ilk istekte talep edenin kartında kimlik numarası yok → sayı 0 değil null (sayılamadı);
-      // kimlik eklendikten sonraki tekrar gerçek sayıyı (1) verir.
-      expect(first.body.data).toHaveProperty('independentApproverCount', null);
-      expect(again.body.data).toHaveProperty('independentApproverCount', 1);
       expect(await prisma.claimItemFormationIntent.count({ where: { tenantId: f.tenantId } })).toBe(2);
 
       const id = first.body.data.approvalRequestId;
       expect((await post(`/office-approvals/${id}/approve`, f.approver.userId, {})).status).toBe(201);
       const afterApproval = await post('/claim-items/auto-generate', f.requester.userId, payload);
       expect(afterApproval.status).toBe(201);
-      expect(afterApproval.body.data).not.toHaveProperty('independentApproverCount');
       expect(afterApproval.body.data).toMatchObject({ approvalRequestId: id, data: { replayed: true, approvalStatus: 'APPROVED' } });
       expect((await post(`/office-approvals/${id}/approve`, f.approver2.userId, {})).status).toBe(409);
       expect(await itemsOf(f)).toHaveLength(2);
@@ -295,8 +288,6 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
       ]);
       expect([a.status, b.status]).toEqual([201, 201]);
       expect(a.body.data.approvalRequestId).toBe(b.body.data.approvalRequestId);
-      expect(a.body.data).toHaveProperty('independentApproverCount', null);
-      expect(b.body.data).toHaveProperty('independentApproverCount', null);
       expect(await prisma.claimItemFormationIntent.count({ where: { tenantId: f.tenantId } })).toBe(2);
 
       const id = a.body.data.approvalRequestId;
@@ -474,9 +465,10 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
       const self = await post(`/office-approvals/${requested.approvalRequestId}/approve`, f.requester.userId, {});
       expect(self.status).toBe(400);
       expect(JSON.stringify(self.body)).toContain('SELF_APPROVAL_FORBIDDEN');
-      const url = `/office-approvals/${requested.approvalRequestId}/approve`;
-      expect((await post(url, f.viewerPartner.userId, {})).status).toBe(403);
-      expect((await post(url, other.approver.userId, {})).status).toBe(404);
+      for (const userId of [f.viewerPartner.userId, other.approver.userId]) {
+        const res = await post(`/office-approvals/${requested.approvalRequestId}/approve`, userId, {});
+        expect(res.status).toBe(403);
+      }
       await expectNothingFormed(f, requested.approvalRequestId);
     });
 

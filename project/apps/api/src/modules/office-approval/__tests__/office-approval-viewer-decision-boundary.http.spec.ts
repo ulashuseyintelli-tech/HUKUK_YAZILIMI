@@ -230,7 +230,6 @@ const DISPOSITION = {
 /** Sahte prisma — yalnız bu yolların okuduğu/yazdığı şekiller; yazmalar bellek içi kayda uygulanır. */
 const fakePrisma: any = {
   user: {
-    findMany: jest.fn().mockResolvedValue([]),
     findUnique: jest.fn(async ({ where }: { where: { id: string } }) => {
       const actor = Object.values(ACTORS).find((a) => a.id === where.id);
       if (!actor) return null;
@@ -246,7 +245,6 @@ const fakePrisma: any = {
   },
   // B1: F01 hedef ofisi verilmezse tenant'ın tek ofisi (Office.tenantId @unique) okunur.
   office: { findUnique: jest.fn(async () => ({ id: 'office-A' })) },
-  approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
   officeApprovalRequest: {
     findUnique: jest.fn(async ({ where }: { where: { id: string } }) =>
       db.requests.has(where.id) ? { ...db.requests.get(where.id) } : null,
@@ -282,7 +280,7 @@ const fakePrisma: any = {
     }),
   },
   $executeRaw: jest.fn(async () => 1), // pg_advisory_xact_lock
-  $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('clock_timestamp()') ? [{ at: new Date() }] : []), // B10: aktör satırı FOR SHARE kilidi
+  $queryRaw: jest.fn(async () => []), // B10: aktör satırı FOR SHARE kilidi
 };
 fakePrisma.$transaction = jest.fn(async (fn: (tx: unknown) => unknown) => fn(fakePrisma));
 
@@ -654,7 +652,7 @@ describe('VIEWER ONAY KARARI SINIRI — gerçek HTTP giriş yolları', () => {
     });
   });
 
-  describe('Bağlı VIEWER yetkili okumayı korur, karar veremez', () => {
+  describe('OKUMA DEĞİŞMEDİ — bağlı VIEWER inbox ve detayı bugünkü gibi görür', () => {
     it.each(['viewer-partner', 'viewer-delegate'])('GET /office-approvals/inbox (%s) → 200, bekleyen talepler listelenir', async (actor) => {
       const res = await get('/office-approvals/inbox', actor);
       expect(res.status).toBe(200);
@@ -664,13 +662,13 @@ describe('VIEWER ONAY KARARI SINIRI — gerçek HTTP giriş yolları', () => {
     it.each(['viewer-partner', 'viewer-delegate'])('GET /office-approvals/oar-generic (%s) → 200 detay', async (actor) => {
       const res = await get('/office-approvals/oar-generic', actor);
       expect(res.status).toBe(200);
-      expect(res.body.data).toMatchObject({ id: 'oar-generic', status: 'PENDING_APPROVAL', canDecide: false });
+      expect(res.body.data).toMatchObject({ id: 'oar-generic', status: 'PENDING_APPROVAL' });
     });
 
-    it('bağsız VIEWER inbox → 403', async () => {
+    it('bağsız VIEWER inbox → boş liste (değişmedi)', async () => {
       const res = await get('/office-approvals/inbox', 'viewer');
-      expect(res.status).toBe(403);
-      expect(res.body).not.toHaveProperty('data');
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual([]);
     });
   });
 

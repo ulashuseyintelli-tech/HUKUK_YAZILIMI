@@ -1,5 +1,4 @@
 import { assertClientObjectScope, clientObjectScope } from '../client/client-object-scope';
-import { assertOwnedObjectClientScope } from '../client/client-owned-object-scope';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import {
@@ -23,9 +22,6 @@ const TERMINAL: ClientApprovalStatus[] = [
   ClientApprovalStatus.CANCELLED,
 ];
 
-/** Var olmayan ve kapsam dışındaki onay talebinin ortak 404 metni (K-EK-09). */
-const APPROVAL_NOT_FOUND = 'Onay talebi bulunamadı';
-
 /**
  * Müvekkil Onay Defteri servisi (PR-2).
  *
@@ -33,7 +29,7 @@ const APPROVAL_NOT_FOUND = 'Onay talebi bulunamadı';
  * Bu servis CPE'yi çağırmaz, CPE kararını veya ExpenseRequest state'ini DEĞİŞTİRMEZ.
  *
  * İLKELER:
- * - subjectId POLİMORFİK (FK yok). EXPENSE_REQUEST tipinde talep aynı dosya + müvekkilde aranır; etiket daima talepten üretilir.
+ * - subjectId POLİMORFİK (FK yok). EXPENSE_REQUEST tipinde SOFT-validate edilir.
  * - Terminal kararlar (APPROVED/REJECTED/EXPIRED/CANCELLED) değişmez; düzeltme = yeni request.
  * - Her geçiş tek transaction'da: request update + ClientApprovalEvent (append-only) create.
  * - Multitenant: tüm okuma/yazma tenantId ile filtrelenir; FK hedefleri aynı tenant doğrulanır.
@@ -65,34 +61,33 @@ export class ClientApprovalService {
     });
     if (!caseItem) throw new NotFoundException('Takip bulunamadı');
 
+    const client = await this.prisma.client.findFirst({
+      where: { id: dto.clientId, tenantId },
+      select: { id: true },
+    });
+    if (!client) throw new NotFoundException('Müvekkil bulunamadı');
+
+    // SOFT-validate (M2-1): yalnız EXPENSE_REQUEST tipinde; bulunamazsa REDDETMEZ (gevşek bağ).
+    let subjectLabel = dto.subjectLabel ?? null;
+    if (dto.subjectType === ClientApprovalSubjectType.EXPENSE_REQUEST && dto.subjectId) {
+      const er = await this.prisma.expenseRequest.findFirst({
+        where: { id: dto.subjectId, tenantId },
+        select: { id: true, totalAmount: true },
+      });
+      if (er && !subjectLabel) {
+        subjectLabel = `Masraf talebi #${er.id.slice(0, 8)} (${er.totalAmount} TRY)`;
+      }
+    }
+
     return this.prisma.$transaction(async (tx) => {
       await assertClientObjectScope(tx, tenantId, userId, dto.clientId, caseId);
-      // F08 R03 PR-3 (§3.1): pasif müvekkile onay kaydı açılmaz. Kayıtla AYNI işlemde okunur.
-      await this.assertActiveClient(tx, tenantId, dto.clientId);
-
-      // F08 R03 PR-3 (§3.15): konu masraf talebi ise AYNI dosyaya ve müvekkile ait olmalıdır
-      // (eski "gevşek bağ" kalktı); etiketteki para birimi talebin kendi para birimidir.
-      // Boş / yalnız boşluk konu kimliği "konu yok" sayılır ve NULL saklanır (boş dize ile doğrulama atlanamaz).
-      const subjectId = typeof dto.subjectId === 'string' && dto.subjectId.trim() ? dto.subjectId.trim() : null;
-      // F08 EK-3: konu masraf talebiyse çağıranın etiketi YOK SAYILIR (talep kimliği verilmediyse etiket boş kalır).
-      const isExpense = dto.subjectType === ClientApprovalSubjectType.EXPENSE_REQUEST;
-      let subjectLabel = isExpense ? null : (dto.subjectLabel ?? null);
-      if (isExpense && subjectId) {
-        const er = await tx.expenseRequest.findFirst({
-          where: { id: subjectId, tenantId, caseId, clientId: dto.clientId },
-          select: { id: true, totalAmount: true, currency: true },
-        });
-        if (!er) throw new NotFoundException('Masraf talebi bulunamadı');
-        subjectLabel = `Masraf talebi #${er.id.slice(0, 8)} (${er.totalAmount} ${er.currency})`;
-      }
-
       const request = await tx.clientApprovalRequest.create({
         data: {
           tenantId,
           caseId,
           clientId: dto.clientId,
           subjectType: dto.subjectType,
-          subjectId,
+          subjectId: dto.subjectId ?? null,
           subjectLabel,
           title: dto.title ?? null,
           description: dto.description ?? null,
@@ -127,7 +122,6 @@ export class ClientApprovalService {
       eventType: ClientApprovalEventType.SENT,
       extra: { sentAt: new Date() },
       note,
-      requireActiveClient: true,
     });
     // State commit edildi → mail BEST-EFFORT (başarısızlık state'i değiştirmez)
     await this.notify(tenantId, userId, updated, 'APPROVAL_REQUEST');
@@ -150,7 +144,6 @@ export class ClientApprovalService {
       eventType: approve ? ClientApprovalEventType.APPROVED : ClientApprovalEventType.REJECTED,
       extra: { decidedAt: new Date(), decision: dto.decision, decisionNote: dto.note ?? null },
       note: dto.note,
-      requireActiveClient: true,
     });
     // State commit edildi → onay sonucu maili BEST-EFFORT
     await this.notify(tenantId, userId, updated, 'APPROVAL_RESULT');
@@ -222,8 +215,8 @@ export class ClientApprovalService {
       where: { id, tenantId },
       include: { events: { orderBy: { createdAt: 'asc' } } },
     });
-    if (!record) throw new NotFoundException(APPROVAL_NOT_FOUND);
-    await assertOwnedObjectClientScope(APPROVAL_NOT_FOUND, this.prisma, tenantId, actorUserId, record.clientId, record.caseId);
+    if (!record) throw new NotFoundException('Onay talebi bulunamadı');
+    await assertClientObjectScope(this.prisma, tenantId, actorUserId, record.clientId, record.caseId);
     return record;
   }
 
@@ -293,16 +286,14 @@ export class ClientApprovalService {
       eventType: ClientApprovalEventType;
       extra?: Prisma.ClientApprovalRequestUpdateInput;
       note?: string;
-      /** F08 R03 PR-3 (§3.1): yalnız gönder ve karar; iptal / süre dolumu pasif müvekkilde de açık kalır. */
-      requireActiveClient?: true;
     },
   ) {
     const existing = await this.prisma.clientApprovalRequest.findFirst({
       where: { id, tenantId },
       select: { id: true, status: true, clientId: true, caseId: true },
     });
-    if (!existing) throw new NotFoundException(APPROVAL_NOT_FOUND);
-    await assertOwnedObjectClientScope(APPROVAL_NOT_FOUND, this.prisma, tenantId, userId, existing.clientId, existing.caseId);
+    if (!existing) throw new NotFoundException('Onay talebi bulunamadı');
+    await assertClientObjectScope(this.prisma, tenantId, userId, existing.clientId, existing.caseId);
 
     if (TERMINAL.includes(existing.status)) {
       throw new BadRequestException(
@@ -317,10 +308,8 @@ export class ClientApprovalService {
 
     return this.prisma.$transaction(async (tx) => {
       const current = await tx.clientApprovalRequest.findFirst({ where: { id, tenantId }, select: { clientId: true, caseId: true } });
-      if (!current) throw new NotFoundException(APPROVAL_NOT_FOUND);
-      await assertOwnedObjectClientScope(APPROVAL_NOT_FOUND, tx, tenantId, userId, current.clientId, current.caseId);
-      // Durum yazımından ve olaydan ÖNCE, aynı işlemde: ret halinde olay 0, e-posta 0.
-      if (opts.requireActiveClient) await this.assertActiveClient(tx, tenantId, current.clientId);
+      if (!current) throw new NotFoundException('Onay talebi bulunamadı');
+      await assertClientObjectScope(tx, tenantId, userId, current.clientId, current.caseId);
       const updated = await tx.clientApprovalRequest.update({
         where: { id, tenantId, status: existing.status },
         data: { status: opts.to, ...(opts.extra ?? {}) },
@@ -339,24 +328,6 @@ export class ClientApprovalService {
       });
       return updated;
     });
-  }
-
-  /**
-   * F08 R03 PR-3 (§3.1): pasif müvekkilde onay kaydı oluşturma / gönderme / karar reddedilir.
-   * Çağıran nesne kapsamını aynı işlemde zaten doğrulamıştır; burada yalnız aktiflik ayrılır.
-   */
-  private async assertActiveClient(tx: Prisma.TransactionClient, tenantId: string, clientId: string): Promise<void> {
-    // Satır `FOR SHARE` ile tutulur (emsal: client-bank-account.service): eşzamanlı pasifleştirme ya bu
-    // işlemin bitmesini bekler ya da burada güncel (pasif) değer okunur; okuma ile yazım arasında pencere kalmaz.
-    await tx.$queryRaw`SELECT "id" FROM "Client" WHERE "id" = ${clientId} AND "tenantId" = ${tenantId} FOR SHARE`;
-    const client = await tx.client.findFirst({ where: { id: clientId, tenantId }, select: { isActive: true } });
-    if (!client) throw new NotFoundException('Müvekkil bulunamadı');
-    if (!client.isActive) {
-      throw new ConflictException({
-        message: 'Pasif müvekkil için onay kaydı işlemi yapılamaz.',
-        reasonCode: 'CLIENT_APPROVAL_CLIENT_INACTIVE',
-      });
-    }
   }
 
   private async writeEvent(

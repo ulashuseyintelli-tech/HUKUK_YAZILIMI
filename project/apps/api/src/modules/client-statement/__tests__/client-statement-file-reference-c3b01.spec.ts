@@ -118,6 +118,7 @@ describe('CAD C3-B01 — client-safe dosya referansı tüketimi (XL-B)', () => {
           credit: '20.00',
           runningBalance: '120.00',
           isInformational: false,
+          informationalAmount: null,
           fileReference: ref,
         },
       ],
@@ -148,7 +149,7 @@ describe('CAD C3-B01 — client-safe dosya referansı tüketimi (XL-B)', () => {
       closingBalance: '0.00',
       fileReference: null, // client-level: başlıkta dosya YOK (çok dosyalı)
       lines: [
-        { lineDate: new Date('2026-06-05'), label: 'Masraf talebi', note: null, debit: '0.00', credit: '0.00', runningBalance: '0.00', isInformational: true, fileReference: ref },
+        { lineDate: new Date('2026-06-05'), label: 'Masraf talebi', note: null, debit: '0.00', credit: '0.00', runningBalance: '0.00', isInformational: true, informationalAmount: null, fileReference: ref },
       ],
     });
     expect(render.fileReference).toBeNull();

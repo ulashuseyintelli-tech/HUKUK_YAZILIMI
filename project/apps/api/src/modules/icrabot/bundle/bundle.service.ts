@@ -7,11 +7,41 @@
 
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { IcrabotBundle, IcrabotBundleStatus, IcrabotBundleType, Prisma } from '@prisma/client';
 import * as yaml from 'js-yaml';
 import * as crypto from 'crypto';
 
 export type BundleType = 'recipe' | 'params' | 'uimap';
 export type BundleStatus = 'draft' | 'approved' | 'active' | 'archived';
+
+const bundleTypes = {
+  recipe: 'RECIPE',
+  params: 'PARAMS',
+  uimap: 'UIMAP',
+} satisfies Record<BundleType, IcrabotBundleType>;
+
+const bundleStatuses = {
+  draft: 'DRAFT',
+  approved: 'APPROVED',
+  active: 'ACTIVE',
+  archived: 'ARCHIVED',
+} satisfies Record<BundleStatus, IcrabotBundleStatus>;
+
+function storedBundleType(type: BundleType): IcrabotBundleType {
+  if (!Object.prototype.hasOwnProperty.call(bundleTypes, type)) {
+    throw new BadRequestException('Unsupported bundle type');
+  }
+  return bundleTypes[type];
+}
+
+function publicBundleType(type: IcrabotBundleType): BundleType {
+  switch (type) {
+    case 'RECIPE': return 'recipe';
+    case 'PARAMS': return 'params';
+    case 'UIMAP': return 'uimap';
+    default: throw new BadRequestException('Unsupported bundle type');
+  }
+}
 
 export interface BundleContent {
   recipes?: any[];
@@ -22,13 +52,13 @@ export interface BundleContent {
 
 export interface Bundle {
   id: string;
-  type: BundleType;
+  type: IcrabotBundleType;
   name: string;
   version: number;
-  status: BundleStatus;
+  status: IcrabotBundleStatus;
   content: BundleContent;
   contentHash: string;
-  notes?: string;
+  notes: string | null;
   createdAt: Date;
   updatedAt: Date;
   createdBy: string;
@@ -54,10 +84,10 @@ export class BundleService {
 
     const bundle = await this.prisma.icrabotBundle.create({
       data: {
-        type,
+        type: storedBundleType(type),
         name,
         version: 1,
-        status: 'draft',
+        status: 'DRAFT',
         content: parsed,
         contentHash,
         notes,
@@ -84,7 +114,7 @@ export class BundleService {
       throw new NotFoundException('Bundle bulunamadı');
     }
 
-    if (existing.status === 'active') {
+    if (existing.status === 'ACTIVE') {
       throw new BadRequestException('Aktif bundle güncellenemez. Yeni versiyon oluşturun.');
     }
 
@@ -97,7 +127,7 @@ export class BundleService {
         content: parsed,
         contentHash,
         notes,
-        status: 'draft', // Reset to draft on update
+        status: 'DRAFT', // Reset to draft on update
       },
     });
 
@@ -109,11 +139,14 @@ export class BundleService {
     type?: BundleType,
     status?: BundleStatus,
   ): Promise<Bundle[]> {
+    if (status && !Object.prototype.hasOwnProperty.call(bundleStatuses, status)) {
+      throw new BadRequestException('Unsupported bundle status');
+    }
     const bundles = await this.prisma.icrabotBundle.findMany({
       where: {
         tenantId,
-        ...(type && { type }),
-        ...(status && { status }),
+        type: type ? storedBundleType(type) : undefined,
+        status: status ? bundleStatuses[status] : undefined,
       },
       orderBy: [{ type: 'asc' }, { name: 'asc' }, { version: 'desc' }],
     });
@@ -135,7 +168,7 @@ export class BundleService {
 
   async getActiveBundle(type: BundleType, tenantId: string): Promise<Bundle | null> {
     const bundle = await this.prisma.icrabotBundle.findFirst({
-      where: { type, status: 'active', tenantId },
+      where: { type: storedBundleType(type), status: 'ACTIVE', tenantId },
       orderBy: { version: 'desc' },
     });
 
@@ -153,17 +186,17 @@ export class BundleService {
       throw new NotFoundException('Bundle bulunamadı');
     }
 
-    if (bundle.status !== 'draft') {
+    if (bundle.status !== 'DRAFT') {
       throw new BadRequestException('Sadece draft bundle onaylanabilir');
     }
 
     // Validate bundle content
-    await this.validateBundle(bundle.type as BundleType, bundle.content as BundleContent);
+    await this.validateBundle(publicBundleType(bundle.type), bundle.content as BundleContent);
 
     const updated = await this.prisma.icrabotBundle.update({
       where: { id },
       data: {
-        status: 'approved',
+        status: 'APPROVED',
         approvedAt: new Date(),
         approvedBy: userId,
       },
@@ -181,7 +214,7 @@ export class BundleService {
       throw new NotFoundException('Bundle bulunamadı');
     }
 
-    if (bundle.status !== 'approved') {
+    if (bundle.status !== 'APPROVED') {
       throw new BadRequestException('Sadece onaylanmış bundle aktif edilebilir');
     }
 
@@ -189,17 +222,17 @@ export class BundleService {
     await this.prisma.icrabotBundle.updateMany({
       where: {
         type: bundle.type,
-        status: 'active',
+        status: 'ACTIVE',
         tenantId,
         id: { not: id },
       },
-      data: { status: 'archived' },
+      data: { status: 'ARCHIVED' },
     });
 
     const updated = await this.prisma.icrabotBundle.update({
       where: { id },
       data: {
-        status: 'active',
+        status: 'ACTIVE',
         activatedAt: new Date(),
         activatedBy: userId,
       },
@@ -217,13 +250,13 @@ export class BundleService {
       throw new NotFoundException('Bundle bulunamadı');
     }
 
-    if (bundle.status === 'active') {
+    if (bundle.status === 'ACTIVE') {
       throw new BadRequestException('Aktif bundle arşivlenemez. Önce başka bir bundle aktif edin.');
     }
 
     const updated = await this.prisma.icrabotBundle.update({
       where: { id },
-      data: { status: 'archived' },
+      data: { status: 'ARCHIVED' },
     });
 
     return this.mapBundle(updated);
@@ -251,8 +284,8 @@ export class BundleService {
         type: source.type,
         name: newName || source.name,
         version: newVersion,
-        status: 'draft',
-        content: source.content,
+        status: 'DRAFT',
+        content: source.content ?? Prisma.JsonNull,
         contentHash: source.contentHash,
         notes: `Cloned from ${source.name} v${source.version}`,
         createdBy: userId,
@@ -265,10 +298,11 @@ export class BundleService {
 
   // ==================== VALIDATION ====================
 
-  async validateBundle(type: BundleType, content: BundleContent): Promise<{ valid: boolean; errors: string[] }> {
+  async validateBundle(type: BundleType | IcrabotBundleType, content: BundleContent): Promise<{ valid: boolean; errors: string[] }> {
     const errors: string[] = [];
 
     switch (type) {
+      case 'RECIPE':
       case 'recipe':
         if (!content.recipes || !Array.isArray(content.recipes)) {
           errors.push('Recipe bundle must contain "recipes" array');
@@ -281,10 +315,12 @@ export class BundleService {
         }
         break;
 
+      case 'PARAMS':
       case 'params':
         // Params can have any structure
         break;
 
+      case 'UIMAP':
       case 'uimap':
         if (!content.screens || !Array.isArray(content.screens)) {
           errors.push('UI Map bundle must contain "screens" array');
@@ -343,13 +379,13 @@ export class BundleService {
     return crypto.createHash('sha256').update(content).digest('hex');
   }
 
-  private mapBundle(bundle: any): Bundle {
+  private mapBundle(bundle: IcrabotBundle): Bundle {
     return {
       id: bundle.id,
-      type: bundle.type as BundleType,
+      type: bundle.type,
       name: bundle.name,
       version: bundle.version,
-      status: bundle.status as BundleStatus,
+      status: bundle.status,
       content: bundle.content as BundleContent,
       contentHash: bundle.contentHash,
       notes: bundle.notes,

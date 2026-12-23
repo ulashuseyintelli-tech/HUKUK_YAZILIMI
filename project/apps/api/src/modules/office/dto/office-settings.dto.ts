@@ -126,15 +126,12 @@ export class UpdateIik78SettingsDto {
 }
 
 export class UpdatePoaExpirySettingsDto {
-  @IsOptional() @IsString() reselectionFingerprint?: string;
   @IsOptional() @IsBoolean() poaExpiryNotificationEnabled?: boolean;
   @IsOptional() @IsInt() poaExpiryThresholdDays?: number;
   @IsOptional() @IsArray() @IsString({ each: true }) poaExpiryRecipientLawyerIds?: string[];
 }
 
 export class UpdateEscalationSettingsDto {
-  // Ayrılış sonrası açık yeniden seçim içindir, Office sütunu değildir.
-  @IsOptional() @IsString() reselectionFingerprint?: string;
   @IsOptional() @IsArray() @IsString({ each: true }) escalationManagerLawyerIds?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) escalationFounderLawyerIds?: string[];
   @IsOptional() @IsInt() opReminderDays?: number;

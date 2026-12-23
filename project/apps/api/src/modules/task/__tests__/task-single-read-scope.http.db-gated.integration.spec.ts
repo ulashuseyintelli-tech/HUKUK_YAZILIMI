@@ -25,7 +25,7 @@ import { TASK_VIEW_ALL_KEY, TASK_VIEW_SCOPE_FLAG } from "../task-view-scope";
  *  - görev atanmış ama dosyada ilişkisi yok → görev görünür, dosya gömülmez;
  *  - dosyada büro geneli izin (`office.cases.view_all`) var ama görevle ilişkisi yok → görev görünmez;
  *  - görevde büro geneli izin (`office.tasks.view_all`) var ama dosyada ilişkisi yok → görev görünür, dosya gömülmez.
- * Gerçek HTTP (TaskModule + ValidationPipe) + tek kullanımlık PostgreSQL; JWT yerine DB kimliği. Yazım uçları aynı kapsama bağlıdır (K-EK-09).
+ * Gerçek HTTP (TaskModule + ValidationPipe) + tek kullanımlık PostgreSQL; JWT yerine DB kimliği. Yazım uçları değişmez.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("Task single read scope requires TEST_DATABASE_URL in CI.");
@@ -95,25 +95,12 @@ describeDb("F02 P3 tarama S10 — tek görev okuması görev kapsamı + gömül�
   describe("iki bayrak KAPALI — bugünkü davranış (karakterizasyon)", () => {
     beforeAll(() => flags(false, false));
 
-    it.each(["EXPENSE_OVERDUE", "EXPENSE_SENT_FOLLOWUP"])("%s — başlığı değişen, ters bağı ve geçmişi kalmayan masraf görevini maskeler", async key => {
-      const task = await db.task.create({ data: {
-        tenantId: w.tA, caseId: w.c.c4, title: title("edited"),
-        description: "kalan masraf talebinin (talep toplamı TEST) vadesi geçti",
-        dedupeKey: key + ":" + w.suffix + (key === "EXPENSE_OVERDUE" ? ":1" : ""), status: "COMPLETED",
-      } });
-      const res = await one(w.u.link, task.id);
-      await db.task.delete({ where: { tenantId: w.tA, id: task.id } });
-      expect(res.status).toBe(200);
-      expect(res.body).toMatchObject({ title: "Masraf takibi", caseId: w.c.c4, description: null, scopeRestricted: true });
-      expect(res.body).not.toHaveProperty("dedupeKey");
-    });
-
-    it("ilişkisiz kullanıcı kiracının her görevini okur; dosya kartı kimlik ve numarayla sınırlıdır", async () => {
+    it("ilişkisiz kullanıcı kiracının her görevini okur; yanıt dosya kaydını bütün alanlarıyla gömer", async () => {
       for (const key of A_TASKS) {
         const res = await one(w.u.nobody, t[key]);
         expect([key, res.status, res.body.title]).toEqual([key, 200, title(key)]);
         const k = caseOf[key];
-        if (k) expect(res.body.case).toEqual({ id: w.c[k], fileNumber: w.fileNo(k) });
+        if (k) expect([res.body.case.id, res.body.case.fileNumber, res.body.case.tenantId]).toEqual([w.c[k], w.fileNo(k), w.tA]);
         else expect(res.body.case).toBeNull();
       }
     });
@@ -169,23 +156,21 @@ describeDb("F02 P3 tarama S10 — tek görev okuması görev kapsamı + gömül�
   describe("dosya bayrağı AÇIK — görev erişimi dosya erişimi üretmez", () => {
     afterAll(() => flags(false, false));
 
-    it("görev bayrağı kapalı: görev okunur; gömülü dosya yalnız dosya aktöre görünürse döner, görünmeyen bağ ve metinler saklanır", async () => {
+    it("görev bayrağı kapalı: görev okunur; gömülü dosya yalnız dosya aktöre görünürse döner, görevin kendi alanları değişmez", async () => {
       flags(false, true);
       const scope = app.get(CaseViewScopeService);
       for (const [label, actor] of Object.entries(actors())) {
         for (const key of A_TASKS) {
           const res = await one(actor, t[key]);
-          expect([label, key, res.status]).toEqual([label, key, 200]);
+          expect([label, key, res.status, res.body.title]).toEqual([label, key, 200, title(key)]);
           const k = caseOf[key];
           if (!k) {
             expect(res.body.case).toBeNull();
             continue;
           }
-          if (await scope.isCaseVisible(w.tA, actor, w.c[k])) {
-            expect([res.body.caseId, res.body.case?.fileNumber, res.body.title]).toEqual([w.c[k], w.fileNo(k), title(key)]);
-          }
+          expect(res.body.caseId).toBe(w.c[k]); // görevin kendi sütunu
+          if (await scope.isCaseVisible(w.tA, actor, w.c[k])) expect([label, key, res.body.case?.fileNumber]).toEqual([label, key, w.fileNo(k)]);
           else {
-            expect(res.body).toMatchObject({ caseId: null, scopeRestricted: true, title: "Kapsamı sınırlı görev" });
             expect([label, key, res.body.case]).toEqual([label, key, null]);
             expect(JSON.stringify(res.body)).not.toContain(w.fileNo(k));
           }
@@ -196,7 +181,7 @@ describeDb("F02 P3 tarama S10 — tek görev okuması görev kapsamı + gömül�
     it("iki bayrak açık: atanan görevi okur ama dosyayı göremez (dosya gömülmez); dosya bağı olan görevi dosyasıyla okur", async () => {
       flags(true, true);
       const assigned = await one(w.u.nobody, t.c4Assigned);
-      expect([assigned.status, assigned.body.case, assigned.body.caseId]).toEqual([200, null, null]);
+      expect([assigned.status, assigned.body.case, assigned.body.caseId]).toEqual([200, null, w.c.c4]);
       expect(JSON.stringify(assigned.body)).not.toContain(w.fileNo("c4"));
       await expect(app.get(CaseViewScopeService).isCaseVisible(w.tA, w.u.nobody, w.c.c4)).resolves.toBe(false);
 
@@ -223,7 +208,7 @@ describeDb("F02 P3 tarama S10 — tek görev okuması görev kapsamı + gömül�
       expect(res.body.meta.total).toBe(3);
       const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
       expect(byId[t.c4Other].case?.fileNumber).toBe(w.fileNo("c4"));
-      expect([byId[t.c6Created].case, byId[t.c6Created].caseId]).toEqual([null, null]);
+      expect([byId[t.c6Created].case, byId[t.c6Created].caseId]).toEqual([null, w.c.c6]);
       expect(JSON.stringify(res.body)).not.toContain(w.fileNo("c6"));
     });
 
@@ -251,18 +236,14 @@ describeDb("F02 P3 tarama S10 — tek görev okuması görev kapsamı + gömül�
       await expect(service.findOneForActor(w.tA, t.c4Assigned, undefined as never)).rejects.toMatchObject({ response: { code: "CASE_VIEW_SCOPE_UNRESOLVED" } });
     });
 
-    it("K-EK-09: görev kapsamı dışındaki kullanıcının güncellemesi bayrak kapalıyken bugünkü sonucu verir, açıkken var olmayan görevle aynı 404'ü alır; VIEWER 403", async () => {
+    it("yazım değişmez: görev kapsamı dışındaki kullanıcının güncellemesi bayrak açıkken de bugünkü sonucu verir; VIEWER 403", async () => {
       const put = (actor: string, id: string) => request(app.getHttpServer()).put(`/tasks/${id}`).set("x-test-user-id", actor).send({ description: "karakterizasyon" });
       flags(false, false);
       const before = await put(w.u.nobody, t.writeOff);
       flags(true, true);
-      expect(before.status).toBe(200);
-      const row = await db.task.findUniqueOrThrow({ where: { id: t.writeOn } });
-      const read = await http.get(w.u.nobody, `/tasks/${t.writeOn}`);
       const after = await put(w.u.nobody, t.writeOn);
-      expect([read.status, after.status]).toEqual([404, 404]);
-      expect(after.body).toEqual((await put(w.u.nobody, w.missing)).body);
-      expect(await db.task.findUniqueOrThrow({ where: { id: t.writeOn } })).toEqual(row);
+      expect(after.status).toBe(before.status);
+      expect(after.status).not.toBe(404);
       const viewer = await put(w.u.viewer, t.writeOn);
       expect(viewer.status).toBe(403);
       expect(JSON.stringify(viewer.body)).not.toContain("VIEW_SCOPE");

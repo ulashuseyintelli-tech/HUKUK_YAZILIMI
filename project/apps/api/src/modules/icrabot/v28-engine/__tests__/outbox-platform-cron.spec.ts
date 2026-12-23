@@ -4,6 +4,7 @@ import {
   DEFAULT_ICRABOT_OUTBOX_STALE_CLAIM_MS,
   getIcrabotOutboxMaxAttempts,
 } from '../outbox.constants';
+import type { IntegrationErrorReporter } from '../../../error-log/integration-error-reporter';
 import { OutboxCronService } from '../outbox-cron.service';
 import { OutboxService } from '../outbox.service';
 
@@ -124,6 +125,7 @@ describe('Icrabot v28 platform outbox cron + retry contract', () => {
         attemptCount: 2,
         tenantId: 'tenant-original',
         nextRetryAt: null,
+        lastError: null,
       };
       const { service } = buildRecoveryService([row]);
 
@@ -388,6 +390,7 @@ describe('Icrabot v28 platform outbox cron + retry contract', () => {
   });
 
   describe('OutboxCronService', () => {
+    const reporter: Pick<IntegrationErrorReporter, 'report'> = { report: jest.fn() };
     const buildCronOutbox = (overrides: Record<string, any> = {}) => ({
       recoverStaleProcessingActions: jest.fn().mockResolvedValue({
         recoveredCount: 0,
@@ -405,7 +408,7 @@ describe('Icrabot v28 platform outbox cron + retry contract', () => {
         processRetryableActions: jest.fn(),
       };
       const outbox = buildCronOutbox();
-      const service = new OutboxCronService(actionHandler as any, outbox as any);
+      const service = new OutboxCronService(actionHandler as any, outbox as any, reporter as IntegrationErrorReporter);
 
       await service.processOutboxActions();
 
@@ -439,7 +442,7 @@ describe('Icrabot v28 platform outbox cron + retry contract', () => {
           return [{ actionId: 'r1' }];
         }),
       };
-      const service = new OutboxCronService(actionHandler as any, outbox as any);
+      const service = new OutboxCronService(actionHandler as any, outbox as any, reporter as IntegrationErrorReporter);
 
       await service.processOutboxActions();
 
@@ -459,7 +462,7 @@ describe('Icrabot v28 platform outbox cron + retry contract', () => {
         processRetryableActions: jest.fn().mockResolvedValue([]),
       };
       const outbox = buildCronOutbox();
-      const service = new OutboxCronService(actionHandler as any, outbox as any);
+      const service = new OutboxCronService(actionHandler as any, outbox as any, reporter as IntegrationErrorReporter);
 
       const firstRun = service.processOutboxActions();
       await Promise.resolve();

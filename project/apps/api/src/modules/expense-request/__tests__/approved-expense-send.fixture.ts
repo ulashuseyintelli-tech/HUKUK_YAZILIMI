@@ -9,5 +9,6 @@ export function approvedExpenseSendFixture(): ExpenseSendApprovalService {
     prepare: async (_tenant: string, _user: string, expenseRequestId: string) => ({ allowed: true, context: { expenseRequestId, approvalRequestId: '1' } }),
     begin: async () => undefined,
     reconcile: async () => undefined,
+    assertRecordedSend: async () => undefined,
   } as unknown as ExpenseSendApprovalService;
 }

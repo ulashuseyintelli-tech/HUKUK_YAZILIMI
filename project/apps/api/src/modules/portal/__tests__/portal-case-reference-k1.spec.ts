@@ -19,7 +19,7 @@ import { PortalController } from "../portal.controller";
 
 const T = "tenant-A"; const T2 = "tenant-B";
 const C = "client-1"; const C_OTHER = "client-2"; const C_FRN = "client-frn";
-const CASES = [
+const CASES: { id: string; tenantId: string; showToClient: boolean; clientId: string | null; links: string[] }[] = [
   { id: "case-own-visible", tenantId: T, showToClient: true, clientId: null, links: [C] },
   { id: "case-own-direct", tenantId: T, showToClient: true, clientId: C, links: [] },
   { id: "case-own-hidden", tenantId: T, showToClient: false, clientId: null, links: [C] },
@@ -42,11 +42,7 @@ function build() {
     portalMessage: { create: jest.fn(async ({ data }: any) => ({ id: "msg-1", ...data })) },
     portalNotification: { create: jest.fn(async ({ data }: any) => ({ id: "n-1", ...data })) },
     client: { findFirst: jest.fn(async ({ where }: any) => (where.id === C && where.tenantId === T ? { id: C, tenantId: T } : null)) },
-    // F09 R03 PR-6: büro mesajı tek işlemde, müvekkil satırı kilidi altında yazılır (portalı açık, aktif müvekkil).
-    $queryRaw: jest.fn(async () => [{ id: C, isActive: true, hasPortalAccess: true, portalUserId: "portal-user-1" }]),
-    clientPortalUser: { findFirst: jest.fn(async () => ({ id: "portal-user-1" })) },
   };
-  prisma.$transaction = jest.fn(async (fn: any) => fn(prisma));
   const service = new PortalService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
   return { service, prisma };
 }

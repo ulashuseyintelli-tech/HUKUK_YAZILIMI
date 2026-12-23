@@ -55,13 +55,14 @@ export class OfficeContactService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
-  /** Çağrıldığı yerler: OfficeContactController.updateOffice (PATCH /office-contact/office). */
   async updateOffice(actor: Actor, body: unknown) {
     const data = this.contactInput(body, OFFICE_CONTACT_FIELDS);
     return this.write(actor, undefined, async tx => {
-      // Recheck permission and validity after both the office and person locks.
       await this.authorize(tx, actor, 'office.contact.manage', true);
       const { office } = await this.context(tx, actor);
+      await tx.$queryRaw`SELECT "id" FROM "Office" WHERE "id" = ${office.id} AND "tenantId" = ${actor.tenantId} FOR UPDATE`;
+      // Re-evaluate validity after the target-row lock, not before a potentially long wait.
+      await this.authorize(tx, actor, 'office.contact.manage', true);
       const before = await tx.office.findUniqueOrThrow({ where: { id: office.id }, select: OFFICE_CONTACT_SELECT });
       const after = await tx.office.update({ where: { id: office.id }, data, select: OFFICE_CONTACT_SELECT });
       await this.contactAudit(tx, actor, 'OFFICE', office.id, before, after);
@@ -170,25 +171,17 @@ export class OfficeContactService {
     return person;
   }
 
-  /** Çağrıldığı yerler: updateOffice, updateStaff, grant, revoke. */
   private async write<T>(actor: Actor, targetId: string | undefined, work: (tx: Tx) => Promise<T>): Promise<T> {
     return this.prisma.$transaction(async tx => {
       const pre = await this.context(tx, actor);
-      if (targetId === undefined) {
-        // Only updateOffice writes the office. Match departure's Office → card → account order.
-        await this.authorize(tx, actor, 'office.contact.manage', true);
-        const [locked] = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT "id" FROM "Office" WHERE "id" = ${pre.office.id} AND "tenantId" = ${actor.tenantId} FOR UPDATE`;
-        if (!locked) throw new NotFoundException('Büro bulunamadı.');
-      }
       const ids = [...new Set([...(pre.user.staffMember ? [pre.user.staffMember.id] : []), ...(targetId ? [targetId] : [])])].sort();
       for (const id of ids) await this.workScope.lockPersonInTx(tx, actor.tenantId, { personType: 'staff', personId: id });
       const target = targetId ? await this.subject(tx, actor, targetId, false) : null;
       const users = [...new Set([actor.userId, ...(target?.userId ? [target.userId] : [])])].sort();
-      // Match task assignment and staff account reopening: Lawyer → StaffMember → User.
+      // Match the existing F01 withdrawal order: Lawyer before User (LawyerService.delete).
       await tx.$queryRaw`SELECT "id" FROM "Lawyer" WHERE "userId" = ${actor.userId} FOR SHARE`;
-      if (ids.length) await tx.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "tenantId" = ${actor.tenantId} AND "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${actor.tenantId} AND "id" IN (${Prisma.join(users)}) ORDER BY "id" FOR UPDATE`;
+      if (ids.length) await tx.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "tenantId" = ${actor.tenantId} AND "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR UPDATE`;
       await this.officeApproval.isF01WriteActorAuthorizedInTx(tx, actor.userId, actor.tenantId);
       const fresh = await this.context(tx, actor);
       if (fresh.user.staffMember?.id !== pre.user.staffMember?.id) throw new ConflictException('Aktör bağlantısı değişti; işlem uygulanmadı.');

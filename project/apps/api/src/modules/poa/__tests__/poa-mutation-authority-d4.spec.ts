@@ -62,7 +62,7 @@ function buildHarness(opts: { eligible?: boolean; poaFound?: boolean } = {}) {
     lawyers: [],
   };
   const prisma: AnyRecord = {
-    client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, displayName: 'Muvekkil', isActive: true }) },
+    client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, displayName: 'Muvekkil' }) },
     clientPowerOfAttorney: {
       // findOne(id) tenant-scoped okuma: istenen id ile doner (create sonrasi yeni kayit da okunur).
       findFirst: jest.fn().mockImplementation(async ({ where }: any) => (poaFound ? { ...poaRow, id: where?.id ?? POA_ID } : null)),
@@ -78,8 +78,6 @@ function buildHarness(opts: { eligible?: boolean; poaFound?: boolean } = {}) {
     },
     lawyer: { findMany: jest.fn().mockImplementation(async ({ where }: any) => (where.id.in as string[]).map((id) => ({ id }))) },
     $transaction: jest.fn().mockImplementation(async (fn: any) => fn(prisma)),
-    // F08 R03 PR-7: guncelleme isleminin basindaki satir kilidi (FOR UPDATE).
-    $queryRaw: jest.fn().mockResolvedValue([{ id: POA_ID }]),
   };
   const audit: AnyRecord = { log: jest.fn().mockResolvedValue(undefined), logInTransaction: jest.fn().mockResolvedValue(undefined) };
   const officeApproval: AnyRecord = { isApproverEligible: jest.fn().mockResolvedValue(eligible) };

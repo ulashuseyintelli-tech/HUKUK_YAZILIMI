@@ -13,7 +13,6 @@ import { TariffService } from '@/modules/tariff/tariff.service';
 import { Decimal } from '@prisma/client/runtime/library';
 import { Prisma } from '@prisma/client';
 import { stageExpenseRequestFingerprint } from './stage-expense-idempotency';
-import { closableExpenseFollowupTasksWhere } from './expense-task-link';
 
 const CREATED_AT = new Date('2026-07-01T10:00:00.000Z');
 const PAYMENT_CREATED_AT = new Date('2026-07-01T11:00:00.000Z');
@@ -101,9 +100,6 @@ const mockPrismaService: any = {
     findFirst: jest.fn(),
   },
   caseClient: { findMany: jest.fn() },
-  // F07 R03 PR-4: tam ödeme, talebe anahtarla bağlı açık takip görevlerini koşullu kapatır (bağlı görev yoksa 0 satır).
-  taskHistoryEvent: { create: jest.fn() },
-  task: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
   // Paket modu talebi: paket tanımı okunur (bulunamazsa eksik-öneri denetimi atlanır — bugünkü davranış)
   costPackage: {
     findFirst: jest.fn(),
@@ -363,7 +359,7 @@ describe('ExpenseRequestService - Property Tests', () => {
       });
 
       it('sendEmail:true talebi "gönderildi" YAPMAZ ve e-posta göndermez (eski sahte işaretleme kaldırıldı)', async () => {
-        // Eski kod (F06 R03 PR-3 ile kaldırılan) markAsSent → findOne ile talebi okuyup update çağırırdı: okunabilir PENDING talep hazırlanır ki geri dönüş testi DÜŞÜRSÜN
+        // Eski kod markAsSent → findOne ile talebi okuyup update çağırırdı: okunabilir PENDING talep hazırlanır ki geri dönüş testi DÜŞÜRSÜN
         mockPrismaService.expenseRequest.findFirst.mockResolvedValue({ ...mockExpenseRequest, id: 'package-exp-2', status: 'PENDING' });
         mockPrismaService.expenseRequest.update.mockResolvedValue({ ...mockExpenseRequest, id: 'package-exp-2', status: 'SENT', sentVia: 'EMAIL' });
         const result = await service.createFromPackage('tenant-1', 'user-1', {
@@ -1161,28 +1157,6 @@ describe('ExpenseRequestService - Property Tests', () => {
       );
     });
 
-    // Nihai kapanış B02: kısmi ödeme e-postasının "kalan" tutarı yalnız kilit altında hesaplanan ortak kalandır. Verilmezse
-    // eski `toplam − ödenen` hesabına düşülmez (mahsup / iadeyi görmeyen tutar müvekkile yazılmaz): e-posta gönderilmez.
-    it('kısmi ödeme e-postası: ortak kalan verilmezse eski hesapla tutar YAZILMAZ, e-posta gönderilmez; verilirse o tutar yazılır', async () => {
-      mockPrismaService.client.findFirst.mockResolvedValue({ name: 'Test Müvekkil' });
-      mockPrismaService.case.findFirst.mockResolvedValue({ fileNumber: '2024/1', executionFileNumber: '2024/99' });
-      const notify = (remaining?: Decimal | null) => (service as any).notifyPayment(
-        'tenant-1', 'user-1', 'client-1', 'case-1', 'PARTIAL', 400, 400, 1000, 'pay-x', 'TRY', remaining,
-      );
-
-      await notify(undefined);
-      await notify(null);
-      expect(mockDispatcher.dispatch).not.toHaveBeenCalled();
-
-      // Mahsup / iade düşülmüş ortak kalan (250,00), eski hesabın vereceği 600,00 DEĞİL.
-      await notify(new Decimal(250));
-      expect(mockDispatcher.dispatch).toHaveBeenCalledTimes(1);
-      expect(mockDispatcher.dispatch).toHaveBeenCalledWith('tenant-1', 'user-1', expect.objectContaining({
-        templateCode: 'PARTIAL_PAYMENT_BALANCE', refId: 'pay-x',
-        tokens: expect.objectContaining({ paidAmount: '400.00', remainingAmount: '250.00' }),
-      }));
-    });
-
     it('PAID → dispatcher PAYMENT_RECEIVED', async () => {
       const req = { ...mockExpenseRequest, totalAmount: new Decimal(1000), paidTotal: new Decimal(500), clientId: 'client-1', caseId: 'case-1' };
       mockPrismaService.expenseRequest.findFirst.mockResolvedValue(req);
@@ -1918,18 +1892,11 @@ describe('ExpenseViewService - Property Tests', () => {
         officeFindFirst = jest.fn().mockResolvedValue({ bankAccounts: [{ iban: OFFICE_IBAN }] });
         mockPrismaService.office = { findFirst: officeFindFirst };
         mockPrismaService.expensePayment.findMany = jest.fn().mockResolvedValue(mockExpenseData.payments);
-        // F07 R03 PR-5: üç görünüm okuması talebin gönderim kanıtını, ters kayıtlarını ve ödeme denetim kayıtlarını da okur (burada iz yok).
-        mockPrismaService.clientNotification = { findFirst: jest.fn().mockResolvedValue(null) };
-        mockPrismaService.expensePaymentReversal = { findMany: jest.fn().mockResolvedValue([]) };
-        mockPrismaService.expenseAuditLog.findMany = jest.fn().mockResolvedValue([]);
       });
 
       afterEach(() => {
         delete mockPrismaService.office;
         delete mockPrismaService.expensePayment.findMany;
-        delete mockPrismaService.clientNotification;
-        delete mockPrismaService.expensePaymentReversal;
-        delete mockPrismaService.expenseAuditLog.findMany;
       });
 
       const expectNoOfficeIban = (clientRequests: ExpenseClientRequestView[]) => {
@@ -1967,48 +1934,6 @@ describe('ExpenseViewService - Property Tests', () => {
     it('should show remaining amount in content when partially paid', () => {
       const clientRequest = viewService.expenseToClientRequest(mockExpenseData);
       expect(clientRequest.content).toContain('Kalan');
-    });
-
-    // İnceleme F-2 (nihai kapanış B02): ortak kalan BİLİNİYOR ve toplamdan küçükse (0 dahil) müvekkil talebi metni bunu
-    // yazar; tam mahsupla kapanmış talep, hiç ödenmemiş taleple aynı metni vermez. Durum alanı DEĞİŞMEZ.
-    describe('müvekkil talebi metni — ortak kalan 0 iken de ayırt edilir (inceleme F-2)', () => {
-      const unpaid = { ...mockExpenseData, status: 'SENT', paidTotal: new Decimal(0), payments: [] };
-      const withRemaining = (expense: any, remaining: number) => viewService.expenseToClientRequest(expense, { remaining: new Decimal(remaining) });
-
-      it('tam mahsup (ödeme yok, ortak kalan 0): "(Kalan: 0,00 TL)" yazılır; dokunulmamış talepten farklıdır; durum BEKLIYOR kalır', () => {
-        const untouched = withRemaining(unpaid, 1500);
-        const offsetClosed = withRemaining(unpaid, 0);
-        expect(untouched.content).toBe('Takip Açılış Masrafları - 1.500,00 TL');
-        expect(offsetClosed.content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL)');
-        expect([untouched.status, offsetClosed.status]).toEqual(['BEKLIYOR', 'BEKLIYOR']);
-        expect(offsetClosed.amount).toBe(1500);
-      });
-
-      it('fazla uygulama (ortak kalan eksi): kırpılmış 0,00 yazılır, eksi tutar yazılmaz', () => {
-        expect(withRemaining(unpaid, -200).content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL)');
-      });
-
-      it('karma kapanış (kısmi ödeme + mahsup, ortak kalan 0): kalan 0,00 yazılır; durum KISMI kalır', () => {
-        const mixed = withRemaining({ ...mockExpenseData, status: 'PARTIAL' }, 0);
-        expect(mixed.content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL)');
-        expect(mixed.status).toBe('KISMI');
-      });
-
-      it('dövizli talepte kalan talebin para birimiyle yazılır', () => {
-        expect(withRemaining({ ...unpaid, currency: 'USD' }, 0).content).toBe('Takip Açılış Masrafları - 1.500,00 USD (Kalan: 0,00 USD)');
-      });
-
-      it('karşı örnekler: tam ÖDENMİŞ talep (TAMAMLANDI) ve ek bilgi verilmeyen çağrı eskisiyle aynıdır', () => {
-        const paid = { ...mockExpenseData, status: 'PAID', paidTotal: new Decimal(1500) };
-        const paidView = withRemaining(paid, 0);
-        expect([paidView.content, paidView.status]).toEqual(['Takip Açılış Masrafları - 1.500,00 TL', 'TAMAMLANDI']);
-        // Ek bilgi yok: eski kural (yalnız kısmi ödemede kalan yazılır).
-        expect(viewService.expenseToClientRequest(unpaid).content).toBe('Takip Açılış Masrafları - 1.500,00 TL');
-        expect(viewService.expenseToClientRequest(paid).content).toBe('Takip Açılış Masrafları - 1.500,00 TL');
-        expect(viewService.expenseToClientRequest(mockExpenseData).content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 1.000,00 TL)');
-        // Ortak kalan pozitif ve toplamdan küçük: eskisi gibi yazılır.
-        expect(withRemaining(unpaid, 500).content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 500,00 TL)');
-      });
     });
   });
 
@@ -2058,11 +1983,6 @@ describe('Property 6: Task Completion on Payment', () => {
     jest.clearAllMocks();
     mockJournalWriter.write.mockReset();
     mockJournalWriter.write.mockResolvedValue(defaultJournalWriteResult);
-    // F07 R03 PR-1: ödeme tavanı artık ortak kalan hesabını çağırır. Önceki describe'ların bu ortak taklitte bıraktığı sabit
-    // dönüş (0) burada temizlenir; varsayılan davranış dosya başındakiyle aynıdır (toplam − ödenen).
-    mockClientSettlementReadService.computeExpenseRemaining.mockReset();
-    mockClientSettlementReadService.computeExpenseRemaining.mockImplementation((_prisma, _tenantId, _expenseRequestId, totalAmount, paidTotal) =>
-      Promise.resolve(totalAmount.minus(paidTotal)));
     mockPrismaService.expensePayment.create.mockResolvedValue({ id: 'pay-default', createdAt: PAYMENT_CREATED_AT });
 
     const module: TestingModule = await Test.createTestingModule({
@@ -2102,12 +2022,7 @@ describe('Property 6: Task Completion on Payment', () => {
       paidTotal: new Decimal(1000),
       status: 'PAID',
     });
-    mockPrismaService.$queryRaw.mockImplementation((strings: TemplateStringsArray) => Promise.resolve(
-      strings.join('?').includes('FROM "Task"') ? [{ id: 'task-123', status: 'IN_PROGRESS' }] : [{ id: 'exp-1' }],
-    ));
     mockPrismaService.task = {
-      findFirst: jest.fn().mockResolvedValue(null),
-      findMany: jest.fn().mockResolvedValue([{ id: 'task-123' }]),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     };
 
@@ -2120,16 +2035,10 @@ describe('Property 6: Task Completion on Payment', () => {
 
     await service.recordPayment('tenant-1', 'exp-1', payment, 'user-1');
 
-    expect(mockPrismaService.taskHistoryEvent.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ taskId: 'task-123', tenantId: 'tenant-1', eventType: 'STATUS_CHANGED',
-        actorType: 'SYSTEM', actorUserId: null, authoritySource: 'SYSTEM_PRODUCER',
-        fromValue: 'IN_PROGRESS', toValue: 'COMPLETED', details: { producer: 'EXPENSE_PAYMENT' } }),
-    });
     // Task should be updated to COMPLETED
     expect(mockPrismaService.task.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        // F07 R03 PR-4: kapanış koşulludur — yalnız bu talebe bağlı, açık (tamamlanmamış / iptal edilmemiş / Kontrolde olmayan) görev.
-        where: { ...closableExpenseFollowupTasksWhere('tenant-1', { id: 'exp-1', caseId: 'case-1', taskId: 'task-123' }), id: 'task-123' },
+        where: { id: 'task-123', tenantId: 'tenant-1', caseId: 'case-1' },
         data: expect.objectContaining({
           status: 'COMPLETED',
         }),
@@ -2183,7 +2092,6 @@ describe('Property 6: Task Completion on Payment', () => {
       status: 'PAID',
     });
     mockPrismaService.task = {
-      findMany: jest.fn().mockResolvedValue([]),
       updateMany: jest.fn(),
     };
 
@@ -2199,12 +2107,8 @@ describe('Property 6: Task Completion on Payment', () => {
       service.recordPayment('tenant-1', 'exp-1', payment, 'user-1')
     ).resolves.toBeDefined();
 
-    // F07 R03 PR-4 (§3.8): `taskId` bağı olmasa da tam ödeme, talebe ANAHTARLA bağlı açık takip / gecikme görevlerini
-    // koşullu kapatır; kimlik dalı yoktur (bağlı görev yoksa 0 satır etkilenir, hata değildir).
+    // Task update should not be called
     expect(mockPrismaService.task.updateMany).not.toHaveBeenCalled();
-    expect(mockPrismaService.task.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: closableExpenseFollowupTasksWhere('tenant-1', { id: 'exp-1', caseId: 'case-1', taskId: null }) }),
-    );
   });
 });
 

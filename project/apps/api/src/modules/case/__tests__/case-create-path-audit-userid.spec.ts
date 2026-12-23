@@ -11,13 +11,14 @@
  * selectionProvided=true + responsibleKeptId/demotedIds → staff + demote audit'leri de ateşlenir.
  */
 
+import type { AuditLogInput } from '../../audit/audit.service';
 import { CaseService } from '../case.service';
 
 function setup() {
   const stub = {} as any;
   const service = new CaseService(stub, stub, stub, stub, stub, stub, stub, stub, stub, stub);
 
-  const auditLog = jest.fn(async () => undefined);
+  const auditLog = jest.fn(async (_input: AuditLogInput) => undefined);
   // create post-tx: staff (selectionProvided) + demote (responsibleKeptId+demotedIds) audit'leri ateşlensin.
   const txResult = {
     case: { id: 'case-1', fileNumber: 'F1', type: 'GENEL', clientId: null },

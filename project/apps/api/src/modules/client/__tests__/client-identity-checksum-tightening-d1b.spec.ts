@@ -122,11 +122,6 @@ function buildService(existing: any, opts: { updateCount?: number } = {}) {
     },
     clientContact: { deleteMany: jest.fn(), createMany: jest.fn() },
     clientAddress: { count: jest.fn().mockResolvedValue(0), createMany: jest.fn() },
-    // FINAL-R01 B06-d1: gercek pasif -> aktif gecisi portal durumunu AYNI islemde okur ve acik kalmis hesabi
-    // kapatir. Bu birim duzeneginde portal hesabi YOK ve erisim bayragi kapali: kapatma yardimcisi hicbir sey
-    // yazmaz (asagidaki `updateMany` cagri sayisi beklentileri DEGISMEZ). Gercek davranis DB-kapili testte olculur.
-    $queryRaw: jest.fn().mockResolvedValue([{ id: ID, isActive: true, hasPortalAccess: false, portalUserId: null }]),
-    clientPortalUser: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
   };
   const prisma: any = {
     client: {

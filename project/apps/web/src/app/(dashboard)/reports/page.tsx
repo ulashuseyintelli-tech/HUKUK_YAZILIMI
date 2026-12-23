@@ -1,11 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import Link from "next/link";
-import { api, type PersonelReport } from "@/lib/api";
-import { getPersonelWorkload } from "@/lib/work-distribution-api";
-import { WorkloadReport } from "@/components/reports/workload-report";
-import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
+import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { ResponsibleCandidateSelect, type ResponsibleSelection } from "@/components/case/responsible-candidate-select";
 import { splitPersonelByOwnership } from "@/lib/personel-report-grouping";
@@ -33,6 +29,18 @@ interface DashboardStats {
   closedCases: number;
   totalCollection: number;
   byTakipTuru: { takipTuru: string; count: number }[];
+}
+
+interface PersonelReport {
+  personel: string;
+  personelId: string;
+  totalCases: number;
+  closedCases: number;
+  totalCollection: number;
+  closureRate: number;
+  // M2-G5b: gerçek kişi (LAWYER/STAFF) vs legacy (LEGACY_USER). Eski response'larda yok → opsiyonel.
+  ownerType?: "LAWYER" | "STAFF" | "LEGACY_USER";
+  ownerId?: string;
 }
 
 interface RiskSummary {
@@ -80,6 +88,7 @@ export default function ReportsPage() {
   const [activeTab, setActiveTab] = useState("dashboard");
   const [loading, setLoading] = useState(true);
   const [dashboardStats, setDashboardStats] = useState<DashboardStats | null>(null);
+  const [personelReport, setPersonelReport] = useState<PersonelReport[]>([]);
   const [riskReport, setRiskReport] = useState<{ summary: RiskSummary[]; cases: any[] } | null>(null);
   const [durumReport, setDurumReport] = useState<any[]>([]);
   const [caseList, setCaseList] = useState<CaseListItem[]>([]);
@@ -169,6 +178,9 @@ export default function ReportsPage() {
       if (activeTab === "dashboard") {
         const res = await api.get("/reports/dashboard");
         setDashboardStats(res.data?.data);
+      } else if (activeTab === "personel") {
+        const res = await api.get("/reports/personel");
+        setPersonelReport(res.data?.data || []);
       } else if (activeTab === "risk") {
         const res = await api.get("/reports/risk");
         setRiskReport(res.data?.data);
@@ -180,7 +192,7 @@ export default function ReportsPage() {
       }
     } catch (error) {
       // WSMR-A4q: eskiden yalniz console.error ile YUTULUYORDU — dashboard
-      // sekmesi tamamen BOS render ediliyor, durum sekmesi ise
+      // sekmesi tamamen BOS render ediliyor, personel/durum sekmeleri ise
       // "Henüz veri yok" ile AYNI ekrana dusuyordu (asagidaki render
       // kontrastina bakiniz).
       setReportsLoadError(toActionErrorMessage(error, "Rapor yüklenemedi."));
@@ -303,7 +315,7 @@ export default function ReportsPage() {
     { id: "ozel", label: "Özel Rapor", icon: Sliders },
     { id: "zamanlama", label: "Zamanlanmış", icon: Clock },
     { id: "dosyalar", label: "Dosya Listesi", icon: FileText },
-    { id: "personel", label: "Kişi Bazlı İş Dağılımı", icon: Users },
+    { id: "personel", label: "Personel Performans", icon: Users },
     { id: "risk", label: "Risk Analizi", icon: AlertTriangle },
     { id: "durum", label: "Durum Etiketleri", icon: Tag },
   ];
@@ -313,9 +325,7 @@ export default function ReportsPage() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold">Raporlar</h1>
-          <p className="text-muted-foreground">Dosya ve iş dağılımı raporları</p>
-          {/* K-EK-09: rapor toplamları dosya görünüm kapsamındadır; uygulanan kapsamı sunucu yazar */}
-          <ViewScopeBadge area="cases" className="mt-1" />
+          <p className="text-muted-foreground">Dosya ve performans analizleri</p>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -338,11 +348,6 @@ export default function ReportsPage() {
       {/* Tabs */}
       <div className="border-b">
         <div className="flex gap-1 overflow-x-auto">
-          <Link href="/reports/work-management" prefetch={false}
-            className="flex items-center gap-2 whitespace-nowrap border-b-2 border-transparent px-4 py-2 font-medium text-muted-foreground hover:text-foreground">
-            <BarChart3 aria-hidden="true" className="h-4 w-4" />
-            İş yönetimi
-          </Link>
           {tabs.map((tab) => (
             <button
               key={tab.id}
@@ -806,31 +811,47 @@ export default function ReportsPage() {
             </div>
           )}
 
-          {activeTab === "personel" && (
-            <WorkloadReport load={getPersonelWorkload}>
-              {(rows) => {
-                const { realPersons, legacy } = splitPersonelByOwnership(rows);
-                return (
-                  <>
-                    {realPersons.length > 0 && (
-                      <PersonelReportSection
-                        title="Avukat ve personel"
-                        subtitle="Görevler atanan kişiye, dosyalar operasyon sorumlusuna göre gösterilir."
-                        rows={realPersons}
-                      />
-                    )}
-                    {legacy.length > 0 && (
-                      <PersonelReportSection
-                        title="Legacy / Geçiş"
-                        subtitle="Eski kullanıcı hesapları. Yalnızca gerçek kişi sorumlusu atanmamış dosyalar gösterilir."
-                        rows={legacy}
-                      />
-                    )}
-                  </>
-                );
-              }}
-            </WorkloadReport>
-          )}
+          {/* Personel Performans — M2-G5b-2: Gerçek Kişi / Legacy iki bölüm (ownerType yok → legacy) */}
+          {activeTab === "personel" && (() => {
+            const { realPersons, legacy } = splitPersonelByOwnership(personelReport);
+            if (reportsLoadError && personelReport.length === 0) {
+              // WSMR-A4q: okuma HATASI "Henüz veri yok" ile AYNI UI DEGILDIR.
+              return (
+                <div className="bg-white rounded-xl border p-8 text-center" role="alert">
+                  <p className="text-red-600 font-medium">{reportsLoadError}</p>
+                  <button type="button" onClick={loadReports} className="mt-2 text-sm text-primary underline hover:no-underline">
+                    Tekrar dene
+                  </button>
+                </div>
+              );
+            }
+            if (personelReport.length === 0) {
+              return (
+                <div className="bg-white rounded-xl border p-8 text-center text-muted-foreground">
+                  Henüz veri yok
+                </div>
+              );
+            }
+            return (
+              <div className="space-y-6">
+                {realPersons.length > 0 && (
+                  <PersonelReportSection
+                    title="Dosya Operasyon Sorumluluğu"
+                    subtitle="Avukat ve personel (Dosya Operasyon Sorumlusu)"
+                    titleTooltip="Dosyanın günlük operasyonel takibini üstlenen gerçek kişi. Avukat veya personel olabilir."
+                    rows={realPersons}
+                  />
+                )}
+                {legacy.length > 0 && (
+                  <PersonelReportSection
+                    title="Legacy / Geçiş"
+                    subtitle="Eski kullanıcı-hesabı sahipliği (gerçek kişi atanmamış dosyalar)"
+                    rows={legacy}
+                  />
+                )}
+              </div>
+            );
+          })()}
 
           {/* Risk Analizi */}
           {activeTab === "risk" && riskReport && (
@@ -1033,44 +1054,56 @@ export default function ReportsPage() {
   );
 }
 
-// M2-G5b-2: Gerçek kişi ve geçiş kayıtları ayrı bölümlerde gösterilir.
+// M2-G5b-2: Personel performans tablosu (tek bölüm). Gerçek Kişi / Legacy bölümlerinde tekrar kullanılır.
 function PersonelReportSection({
   title,
   subtitle,
+  titleTooltip,
   rows,
 }: {
   title: string;
   subtitle: string;
+  titleTooltip?: string;
   rows: PersonelReport[];
 }) {
   return (
-    <div className="bg-white rounded-xl border overflow-x-auto">
-      <div className="px-4 py-3 border-b bg-gray-50">
+    <div className="bg-white rounded-xl border overflow-hidden">
+      <div className="px-4 py-3 border-b bg-gray-50" title={titleTooltip}>
         <h3 className="font-semibold text-sm">{title}</h3>
         <p className="text-xs text-muted-foreground">{subtitle}</p>
       </div>
       <table className="w-full">
         <thead className="bg-gray-50 border-b">
           <tr>
-            <th scope="col" className="text-left px-4 py-3 text-sm font-medium">Kişi</th>
-            <th scope="col" className="text-right px-4 py-3 text-sm font-medium">Açık görev</th>
-            <th scope="col" className="text-right px-4 py-3 text-sm font-medium">Geciken</th>
-            <th scope="col" className="text-right px-4 py-3 text-sm font-medium">Kontrolde bekleyen</th>
-            <th scope="col" className="text-right px-4 py-3 text-sm font-medium">Açık dosya</th>
-            <th scope="col" className="text-right px-4 py-3 text-sm font-medium">Toplam dosya</th>
-            <th scope="col" className="text-right px-4 py-3 text-sm font-medium">Kapalı dosya</th>
+            <th className="text-left px-4 py-3 text-sm font-medium">Personel</th>
+            <th className="text-right px-4 py-3 text-sm font-medium">Toplam Dosya</th>
+            <th className="text-right px-4 py-3 text-sm font-medium">Kapatılan</th>
+            <th className="text-right px-4 py-3 text-sm font-medium">Kapama Oranı</th>
+            <th className="text-right px-4 py-3 text-sm font-medium">Tahsilat</th>
           </tr>
         </thead>
         <tbody className="divide-y">
-          {rows.map(item => (
-            <tr key={`${item.ownerType ?? "LEGACY_USER"}:${item.ownerId ?? item.personelId}`} className="hover:bg-gray-50">
-              <th scope="row" className="px-4 py-3 text-left font-medium">{item.personel}</th>
-              <td className="px-4 py-3 text-right">{item.openTasks ?? "Kapsam dışı"}</td>
-              <td className="px-4 py-3 text-right">{item.overdueTasks ?? "Kapsam dışı"}</td>
-              <td className="px-4 py-3 text-right">{item.awaitingReview ?? "Kapsam dışı"}</td>
-              <td className="px-4 py-3 text-right">{item.activeCases ?? "Kapsam dışı"}</td>
-              <td className="px-4 py-3 text-right">{item.totalCases ?? "Kapsam dışı"}</td>
-              <td className="px-4 py-3 text-right">{item.closedCases ?? "Kapsam dışı"}</td>
+          {rows.map((item, i) => (
+            <tr key={item.ownerId ?? item.personelId ?? i} className="hover:bg-gray-50">
+              <td className="px-4 py-3 font-medium">{item.personel}</td>
+              <td className="px-4 py-3 text-right">{item.totalCases}</td>
+              <td className="px-4 py-3 text-right">{item.closedCases}</td>
+              <td className="px-4 py-3 text-right">
+                <span
+                  className={`px-2 py-1 rounded text-xs font-medium ${
+                    item.closureRate >= 50
+                      ? "bg-green-100 text-green-700"
+                      : item.closureRate >= 25
+                        ? "bg-yellow-100 text-yellow-700"
+                        : "bg-red-100 text-red-700"
+                  }`}
+                >
+                  %{item.closureRate}
+                </span>
+              </td>
+              <td className="px-4 py-3 text-right font-medium">
+                {Number(item.totalCollection).toLocaleString("tr-TR")} ₺
+              </td>
             </tr>
           ))}
         </tbody>

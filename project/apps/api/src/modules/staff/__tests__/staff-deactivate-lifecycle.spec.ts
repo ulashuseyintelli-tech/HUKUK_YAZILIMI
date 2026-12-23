@@ -13,12 +13,6 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { StaffService } from '../staff.service';
 
-// Dağıtım iptalinin kendisi PG16 yaşam döngüsü testindedir. Yerel fixture'da kiracı kilidini koru.
-jest.mock('../../task/assignment-pool-lifecycle', () => ({
-  revokeDistributionAccessInTx: (tx: unknown, input: { tenantId: string }) =>
-    jest.requireActual('../../person-availability/manager-continuity').lockManagerScopeInTx(tx, input.tenantId),
-}));
-
 const TENANT = 't1';
 const STAFF_ID = 'S1';
 
@@ -40,48 +34,28 @@ const build = (
   const existing = opts.existing === undefined ? EXISTING : opts.existing;
 
   const prisma: any = {
-    $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
-      sql.join('?').includes('"StaffMember"') ? [existing] : [{ id: 'u-linked' }]),
-    case: { findFirst: jest.fn().mockResolvedValue(null) },
-    task: { findFirst: jest.fn().mockResolvedValue(null) },
-    userInvite: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-    passwordResetToken: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-    permissionGrant: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-    clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
-    auditLog: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({ id: 'audit-test' }) },
     staffMember: {
       findFirst: jest.fn().mockResolvedValue(existing),
       update: jest.fn().mockImplementation(({ where, data }: any) => Promise.resolve({ id: where.id, ...data })),
     },
     user: {
-      findUnique: jest.fn(async ({ select }) => select.tokenVersion
-        ? { isActive: false, tokenVersion: 0, email: 'staff@example.test' }
-        : { isActive: true, role: 'ADMIN' }),
-      findFirst: jest.fn().mockResolvedValue(null),
       updateMany: jest.fn().mockResolvedValue({ count: opts.userUpdateCount ?? 1 }),
     },
     $transaction: jest.fn().mockImplementation((fn: any) => fn(prisma)),
   };
-  const approval = { isF01ActorAuthorized: jest.fn().mockResolvedValue(true) };
-  return { svc: new StaffService(prisma, undefined, undefined, approval as any), prisma };
+  return { svc: new StaffService(prisma), prisma };
 };
 
 describe('CANDIDATE-A — StaffService.remove() deactivate lifecycle', () => {
   it('kayıt bulunamaz (yok/başka tenant) → NotFoundException, transaction hiç açılmaz', async () => {
     const { svc, prisma } = build({ existing: null });
-    await expect(svc.remove(STAFF_ID, TENANT, { userId: 'admin-test', role: 'ADMIN', requestId: 'test-profile' })).rejects.toThrow(NotFoundException);
-    expect(prisma.$transaction).not.toHaveBeenCalled();
-  });
-
-  it('aktör eksikse dağıtım iptalini ve kart yazımını başlatmaz', async () => {
-    const { svc, prisma } = build();
-    await expect(svc.remove(STAFF_ID, TENANT)).rejects.toMatchObject({ status: 409 });
+    await expect(svc.remove(STAFF_ID, TENANT)).rejects.toThrow(NotFoundException);
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
   it('userId NULL ise user.updateMany HİÇ ÇAĞRILMAZ (mevcut profile-only davranış korunur)', async () => {
     const { svc, prisma } = build(); // EXISTING'de userId yok
-    const result = await svc.remove(STAFF_ID, TENANT, { userId: 'admin-test', role: 'ADMIN', requestId: 'test-profile' });
+    const result = await svc.remove(STAFF_ID, TENANT);
     expect(prisma.user.updateMany).not.toHaveBeenCalled();
     expect(prisma.staffMember.update).toHaveBeenCalledWith({
       where: { id: STAFF_ID },
@@ -92,12 +66,7 @@ describe('CANDIDATE-A — StaffService.remove() deactivate lifecycle', () => {
 
   it('bağlı userId VARSA → user.updateMany({id,tenantId}, isActive:false) doğru where ile çağrılır, AYNI transaction içinde', async () => {
     const { svc, prisma } = build({ existing: { ...EXISTING, userId: 'u-linked' } });
-    const result = await svc.remove(STAFF_ID, TENANT, { userId: 'admin-test', role: 'ADMIN', requestId: 'test-linked' });
-    const locks = prisma.$queryRaw.mock.calls.map(([sql]: [TemplateStringsArray]) => sql.join('?'));
-    const staffLock = locks.findIndex((sql: string) => /FROM "StaffMember".*FOR UPDATE/s.test(sql));
-    expect(locks[0]).toMatch(/FROM "Tenant".*FOR NO KEY UPDATE/s);
-    expect(staffLock).toBeGreaterThan(0);
-    expect(prisma.$queryRaw.mock.invocationCallOrder[staffLock]).toBeLessThan(prisma.user.updateMany.mock.invocationCallOrder[0]);
+    const result = await svc.remove(STAFF_ID, TENANT);
     expect(prisma.user.updateMany).toHaveBeenCalledWith({
       where: { id: 'u-linked', tenantId: TENANT },
       data: { isActive: false },
@@ -110,23 +79,9 @@ describe('CANDIDATE-A — StaffService.remove() deactivate lifecycle', () => {
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
   });
 
-  it.each([['u-linked', null], [null, 'u-new'], ['u-linked', 'u-new']])(
-    'kilit beklenirken hesap bağı %s → %s değiştiyse hiçbir karta veya hesaba yazılmaz',
-    async (before, after) => {
-      const { svc, prisma } = build({ existing: { ...EXISTING, userId: before } });
-      prisma.$queryRaw.mockImplementation(async (sql: TemplateStringsArray) =>
-        sql.join('?').includes('FROM "StaffMember"') ? [{ userId: after, isActive: true }] : []);
-      await expect(svc.remove(STAFF_ID, TENANT, { userId: 'admin-test', role: 'ADMIN', requestId: 'test-stale' }))
-        .rejects.toThrow(ConflictException);
-      expect(prisma.user.updateMany).not.toHaveBeenCalled();
-      expect(prisma.staffMember.update).not.toHaveBeenCalled();
-      expect(prisma.auditLog.create).not.toHaveBeenCalled();
-    },
-  );
-
   it('bağlı User ZATEN inactive olsa bile updateMany count=1 döner → idempotent, hata FIRLATILMAZ', async () => {
     const { svc } = build({ existing: { ...EXISTING, userId: 'u-linked' }, userUpdateCount: 1 });
-    await expect(svc.remove(STAFF_ID, TENANT, { userId: 'admin-test', role: 'ADMIN', requestId: 'test-linked' })).resolves.toMatchObject({ isActive: false });
+    await expect(svc.remove(STAFF_ID, TENANT)).resolves.toMatchObject({ isActive: false });
   });
 
   it(
@@ -136,7 +91,7 @@ describe('CANDIDATE-A — StaffService.remove() deactivate lifecycle', () => {
       'throw\'u doğrular)',
     async () => {
       const { svc, prisma } = build({ existing: { ...EXISTING, userId: 'u-linked' }, userUpdateCount: 0 });
-      await expect(svc.remove(STAFF_ID, TENANT, { userId: 'admin-test', role: 'ADMIN', requestId: 'test-linked' })).rejects.toThrow('Bağlı kullanıcı hesabı deaktive edilemedi');
+      await expect(svc.remove(STAFF_ID, TENANT)).rejects.toThrow(ConflictException);
       // StaffMember write hiç YAPILMADI (User check, StaffMember write'tan ÖNCE çalışır) —
       // fail-closed tasarımın erken-çıkış özelliği.
       expect(prisma.staffMember.update).not.toHaveBeenCalled();
@@ -145,7 +100,7 @@ describe('CANDIDATE-A — StaffService.remove() deactivate lifecycle', () => {
 
   it('REGRESYON: zaten pasif bir StaffMember tekrar deactivate edilirse idempotent no-op görünümlü davranır', async () => {
     const { svc, prisma } = build({ existing: { ...EXISTING, isActive: false } });
-    const result = await svc.remove(STAFF_ID, TENANT, { userId: 'admin-test', role: 'ADMIN', requestId: 'test-profile' });
+    const result = await svc.remove(STAFF_ID, TENANT);
     expect(prisma.staffMember.update).toHaveBeenCalledTimes(1);
     expect(result.isActive).toBe(false);
   });

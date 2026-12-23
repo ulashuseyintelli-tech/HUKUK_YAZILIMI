@@ -1,3 +1,4 @@
+import { createdTask } from '@/__tests__/manual-task-browser';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, within, cleanup, act, fireEvent, waitFor } from '@testing-library/react';
 import TasksPage from '../page';
@@ -248,7 +249,7 @@ describe('WSMR-A4-AC-05 — tasks#loadLookups okuma hatası', () => {
   });
 
   it('12) hata varken form YALNIZ title ile GÜVENLE kaydedilebilir (eksik lookup formu bloklamaz)', async () => {
-    mocked.post.mockResolvedValueOnce({ data: {} });
+    mocked.post.mockImplementationOnce(async (_path, data) => ({ data: createdTask(data) }));
     renderPage();
     await waitFor(() => expect(callsFor('/cases').length).toBe(1));
     await waitFor(() => expect(callsFor('/users').length).toBe(1));
@@ -269,7 +270,7 @@ describe('WSMR-A4-AC-05 — tasks#loadLookups okuma hatası', () => {
     await waitFor(() =>
       expect(mocked.post).toHaveBeenCalledWith(
         '/tasks',
-        expect.objectContaining({ title: 'Yeni görev', caseId: undefined, assigneeId: undefined }),
+        expect.objectContaining({ title: 'Yeni görev', caseId: undefined, assigneeId: undefined, manualAttempt: expect.any(String) }), { signal: expect.any(AbortSignal) },
       ),
     );
   });

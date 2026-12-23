@@ -134,7 +134,7 @@ export class ExportImportService {
       sheet.addRow({
         type: typeLabels[client.type] || client.type,
         name: client.displayName || client.name || "",
-        identityNo: client.effectiveIdentityNo || "",
+        identityNo: client.tckn || client.vkn || "",
         phone: client.phone || "",
         email: client.email || "",
       });
@@ -177,7 +177,7 @@ export class ExportImportService {
       clients.forEach((client: any, idx: number) => {
         const name = clientDisplayName(client);
         const typeLabel = formatClientTypeLabel(client.type);
-        const identityNo = client.effectiveIdentityNo || "-";
+        const identityNo = client.tckn || client.vkn || "-";
         const phone = client.phone || "-";
         const email = client.email || "-";
         const address = buildShortAddress(client);

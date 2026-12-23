@@ -28,9 +28,7 @@ export function nativeSummaryCurrency(value: unknown): string {
 }
 
 export function assertNativeSummaryMoney(group: ClientAccountingNativeGroup): void {
-  // B02-EK-4: hesap varlığı tutar değildir; para denetimine girmez.
-  const { advanceAccountExists: _advanceAccountExists, ...caseAmounts } = group.caseScopedContext;
-  const amounts: unknown[] = [...Object.values(group.clientScoped), ...Object.values(caseAmounts)];
+  const amounts: unknown[] = [...Object.values(group.clientScoped), ...Object.values(group.caseScopedContext)];
   for (const row of group.caseBreakdown) {
     for (const key of ['payableNet', 'paidToClient', 'expenseRequested', 'expensePaid', 'expenseUnpaid',
       'offsetPayableApplied', 'offsetExpenseApplied', 'debtorCollection', 'pendingDistribution',

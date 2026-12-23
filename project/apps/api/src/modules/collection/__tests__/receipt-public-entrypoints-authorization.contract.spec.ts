@@ -32,6 +32,8 @@ function request() {
   return { headers: { 'x-request-id': 'request-1' } } as any;
 }
 
+const unused = new Proxy({}, { get() { throw new Error('Unexpected dependency access'); } });
+
 describe('RCV-P2-WS03-P03 four public receipt entrypoints', () => {
   it('POST /collections authorizes before canonical create and strips confirmationToken', async () => {
     const calls: string[] = [];
@@ -161,7 +163,7 @@ describe('RCV-P2-WS03-P03 four public receipt entrypoints', () => {
       resolveExternalCaseId: jest.fn(async () => { calls.push('resolver'); return 'case-1'; }),
       authorize: jest.fn(async () => { calls.push('authorization'); return { kind: 'ALLOW' }; }),
     };
-    const controller = new ThirdPartyController(thirdPartyService as any, authorization as any);
+    const controller = new ThirdPartyController(thirdPartyService as any, authorization as any, unused as ConstructorParameters<typeof ThirdPartyController>[2]);
 
     await controller.addExternalCaseCollection(
       'tenant-1', 'user-1', 'external-1',
@@ -178,7 +180,7 @@ describe('RCV-P2-WS03-P03 four public receipt entrypoints', () => {
       resolveExternalCaseId: jest.fn().mockResolvedValue('case-1'),
       authorize: jest.fn().mockResolvedValue({ kind: 'ENVELOPE', envelope }),
     };
-    const controller = new ThirdPartyController(thirdPartyService as any, authorization as any);
+    const controller = new ThirdPartyController(thirdPartyService as any, authorization as any, unused as ConstructorParameters<typeof ThirdPartyController>[2]);
 
     await expect(controller.addExternalCaseCollection(
       'tenant-1', 'user-1', 'external-1', { amount: 100 }, request(),

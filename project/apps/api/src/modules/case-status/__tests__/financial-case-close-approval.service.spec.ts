@@ -13,16 +13,14 @@ import {
 } from '../financial-case-close.constants';
 
 const mk = (caseRow: unknown = { id: 'case-1' }, request: any = { id: 'req-1', status: 'PENDING_APPROVAL', payloadHash: 'x' }) => {
-  const tx: any = { $queryRaw: jest.fn().mockResolvedValue([{ caseStatus: 'DERDEST', isAutomationEnabled: true }]) };
   const prisma: any = {
     case: { findFirst: jest.fn().mockResolvedValue(caseRow) },
-    $transaction: jest.fn(async (cb: (t: unknown) => unknown) => cb(tx)),
   };
   const officeApproval: any = {
-    createPendingRequestInTransaction: jest.fn().mockResolvedValue(request),
+    createPendingRequest: jest.fn().mockResolvedValue(request),
   };
   const svc = new FinancialCaseCloseApprovalService(prisma, officeApproval);
-  return { svc, prisma, tx, officeApproval };
+  return { svc, prisma, officeApproval };
 };
 
 describe('OWN-29-C FinancialCaseCloseApprovalService', () => {
@@ -48,7 +46,7 @@ describe('OWN-29-C FinancialCaseCloseApprovalService', () => {
   );
 
   it('requestApproval yalnız OfficeApprovalRequest oluşturur; Case status mutation yapmaz', async () => {
-    const { svc, prisma, tx, officeApproval } = mk();
+    const { svc, prisma, officeApproval } = mk();
     const res = await svc.requestApproval({
       actorUserId: 'requester',
       tenantId: 't1',
@@ -61,7 +59,7 @@ describe('OWN-29-C FinancialCaseCloseApprovalService', () => {
       where: { id: 'case-1', tenantId: 't1' },
       select: { id: true },
     });
-    expect(officeApproval.createPendingRequestInTransaction).toHaveBeenCalledWith({
+    expect(officeApproval.createPendingRequest).toHaveBeenCalledWith({
       tenantId: 't1',
       actionCode: FINANCIAL_CASE_CLOSE_ACTION_CODE,
       targetType: FINANCIAL_CASE_CLOSE_TARGET_TYPE,
@@ -75,9 +73,7 @@ describe('OWN-29-C FinancialCaseCloseApprovalService', () => {
       },
       reason: 'Finansal dosya kapanışı yetkili onayı gerektirir.',
       idempotencyKey: 'financial-case-close:case-1',
-    }, tx);
-    // K-EK-04: talep, dosya satırı aynı işlemde kilitlendikten SONRA açılır.
-    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(officeApproval.createPendingRequestInTransaction.mock.invocationCallOrder[0]);
+    });
     expect(prisma.case.update).toBeUndefined();
     expect(res.outcome).toBe('APPROVAL_REQUIRED');
     expect(res.actionCode).toBe(FINANCIAL_CASE_CLOSE_ACTION_CODE);
@@ -85,7 +81,7 @@ describe('OWN-29-C FinancialCaseCloseApprovalService', () => {
   });
 
   it('case yoksa request açmaz', async () => {
-    const { svc, prisma, officeApproval } = mk(null);
+    const { svc, officeApproval } = mk(null);
     await expect(
       svc.requestApproval({
         actorUserId: 'requester',
@@ -94,7 +90,6 @@ describe('OWN-29-C FinancialCaseCloseApprovalService', () => {
         status: 'HITAM' as never,
       }),
     ).rejects.toBeInstanceOf(NotFoundException);
-    expect(prisma.$transaction).not.toHaveBeenCalled();
-    expect(officeApproval.createPendingRequestInTransaction).not.toHaveBeenCalled();
+    expect(officeApproval.createPendingRequest).not.toHaveBeenCalled();
   });
 });

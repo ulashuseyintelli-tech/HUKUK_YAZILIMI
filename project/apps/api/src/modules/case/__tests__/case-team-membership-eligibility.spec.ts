@@ -40,9 +40,6 @@ const buildPrisma = () => {
   const staffCreate = jest.fn(async () => ({ id: "cs-new" }));
   const result = {
     prisma: {
-      $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
-        (sql.join('?').includes('FROM "Lawyer"') ? LAWYERS : STAFF).filter(row => row.tenantId === "t1")),
-      auditLog: { findFirst: jest.fn().mockResolvedValue(null) },
       case: { findFirst: jest.fn(async () => ({ id: "case-1", tenantId: "t1" })) },
       lawyer: {
         findFirst: jest.fn(({ where }: any) =>
@@ -78,23 +75,6 @@ describe("CANDIDATE-K1 addCaseLawyer — ekip-üyesi aktiflik kapısı", () => {
     await (svc as any).addCaseLawyer("t1", "case-1", { lawyerId: "law-active", role: "ASSIGNED" }, "actor");
 
     expect(m.lawyerCreate).toHaveBeenCalledTimes(1);
-  });
-
-  it("kilit altında farklı rütbe okunduğunda varsayılan rol, imza ve iz yazılmaz", async () => {
-    const svc = makeService();
-    const m = buildPrisma();
-    const logInTransaction = jest.fn();
-    (svc as any).prisma = m.prisma;
-    (svc as any).auditService = { logInTransaction };
-    const target = LAWYERS[0];
-    m.prisma.lawyer.findFirst
-      .mockResolvedValueOnce({ ...target, lawyerRank: "MANAGER" })
-      .mockResolvedValueOnce({ ...target, lawyerRank: "INTERN" });
-
-    await expect(svc.addCaseLawyer("t1", "case-1", { lawyerId: target.id }, "actor"))
-      .rejects.toMatchObject({ status: 409 });
-    expect(m.lawyerCreate).not.toHaveBeenCalled();
-    expect(logInTransaction).not.toHaveBeenCalled();
   });
 
   it("pasif avukat → ret (BadRequest, caseLawyer.create çağrılmaz)", async () => {

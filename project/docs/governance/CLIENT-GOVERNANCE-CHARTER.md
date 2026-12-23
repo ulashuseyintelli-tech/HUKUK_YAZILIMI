@@ -1189,8 +1189,6 @@ Tarayıcı tarafında hesaplanan count/sum/total/dashboard-card canonical aggreg
 
 `ClientStatement` CLIENT-owned immutable artifact, belirli zamanda oluşturulmuş snapshot, live ledger DEĞİL, canonical current balance DEĞİL, çoklu finansal kayıttan üretilen client-level financial rollup taşır. POL-F Option B nedeniyle: **CLIENT STATEMENT PORTAL/CLIENT-FACING VISIBILITY: NOT AUTHORIZED** — gerekçe: client-facing financial aggregate visibility PROHIBITED. Statement'ın "client-facing artifact" olarak modellenmiş olması görünürlük yetkisi OLUŞTURMAZ. Gelecekte açılması ayrı owner policy kararı + POL-F expansion + source/reconciliation review GEREKTİRİR. Supersession veya void, underlying financial reversal DEĞİLDİR.
 
-**CL-R08 kapsam referansı (owner kararı, 2026-11-11):** Dosya ekstresi oluşturma ile kabul edilmiş müvekkil düzeyindeki aylık PDF/H6 e-posta tesliminin ayrımı, `decision-log.md` içindeki `CLIENT-STATEMENT-READY-CLR08-SA01` kararından izlenir. Aylık teslimin tarihsel kabul kanıtı aynı dosyanın 2026-08-12 tarihli `CLIENT-ACCOUNTING-DELIVERY-AND-OFFICE-UX-PROGRAM-R01 — TERMINAL_CLOSED (OWNER RATIFICATION)` kaydıdır. Bu referans genel portal/aggregate görünürlüğü açmaz; dosya oluşturma tetiğinin kaldırılması aylık kabulü yeniden açmaz. Runtime/yayın durumu ayrı teslim kanıtından doğrulanır.
-
 ### 23.11 Financial Confidence Map
 
 Claimed amount: PARTIAL/source confidence non-uniform. Collection context: PARTIAL/status-filter policy open. Outstanding: source-dependent/not portal-authorized. Advance/cari: unavailable as authoritative. Payable: not payment. Payout recorded: not bank execution. Accounting: outside client authority. BP-06 bu source/reconciliation boşluklarını ÇÖZMEZ.
@@ -2898,11 +2896,6 @@ DIFF   : 4 dosya, +1463 / -0
 (5) PUBLISHED'e TEK idempotent guarded gecis       -> publishedAt + providerMessageId NULL guard'li
 (6) provider-kabul (SENT) ve yayinlama olaylari AYRI AYRI AuditLog'a yazilir
 ```
-
-**CL-R10 A — owner-approved bounded successor (2026-11-13):** The NULL message-ID guard above records the original I04 implementation, not a prohibition on persisting provider acceptance before final publication. For the successor bound to `CLIENT-FD-RECOVERY-CLR10-SA01` in `decision-log.md`, approved-provider acceptance, message ID and its attempt-bound SENT audit are committed together before the publication transaction. The existing sealed version/recipient/content/snapshot checks are repeated; the single guarded SEND_PENDING -> PUBLISHED transition matches that exact durable acceptance rather than requiring a NULL message ID. A recovery of this acceptance does not call transport or require another human approval.
-
-Only trustworthy definite-rejection evidence may release a claim for explicit resend. Unknown, missing-ID and unclassified legacy evidence remains blocked and visible; absence of durable evidence does not prove non-delivery. A crash before the first durable acceptance write has no automatic recovery or exactly-once SMTP guarantee. For this successor only, the supplied decision narrowly supersedes the placement of SENT audit in §35.11(6)/§43.2(6); PUBLISHED audit remains atomic with publication. This clarification preserves the success threshold in §35.10, the invariants in §35.11 and historical acceptances; it imports no CL-R07 timer/attempt policy and creates no new persistent lifecycle, schema, cron, provider-proof entry or forced publication.
-
 
 ### 43.3 §35.10 Mock Provider Yasağı
 

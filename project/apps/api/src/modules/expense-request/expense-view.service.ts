@@ -1,17 +1,6 @@
-import { BadRequestException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
-import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
-import { hasRecordedExpenseSend } from './expense-send-evidence';
-import { EXPENSE_EMAIL_ATTEMPT_ACTIONS } from './opening-expense-email-outcome';
-import {
-  expenseCurrencyCode,
-  expensePastDueMark,
-  formatExpenseAmountText,
-  lastEmailAttemptView,
-  paymentKeyDigest,
-  type ExpenseLastEmailAttemptView,
-} from './expense-status-view';
 
 // ==================== VIEW INTERFACES ====================
 
@@ -45,66 +34,10 @@ export interface ExpenseFinanceView {
   paidAmount: number;
   /** UI eligibility hint only; cancellation rechecks real history under the parent lock. */
   hasPaymentHistory?: boolean;
-  /**
-   * Kalan. Okuma uçlarında (üç görünüm, finans kalemleri) ORTAK kalan hesabıdır (`computeExpenseRemaining`: toplam − ödenen −
-   * net mahsup − net iade), sıfırın altı 0'a kırpılır; `remaining` ile aynı değerdir (F07 R03 PR-5).
-   */
   remainingAmount: number;
   items: Array<{ code: string; label: string; suggestedAmount: number; finalAmount: number; wasOverridden: boolean }>;
-  payments: Array<{
-    id: string; amount: number; date: string; method: string; reference?: string;
-    /** Ödemenin tamamlanmış ters kaydının anı (ISO 8601); ters çevrilmemişse `null`. */
-    reversedAt?: string | null;
-    /** Ödeme işlem anahtarının SHA-256 özeti; ham anahtar DÖNMEZ. Günlük kaydı olmayan eski ödemede `null`. */
-    idempotencyKeyDigest?: string | null;
-  }>;
-  // ---- F07 R03 PR-5: dosya ekranı alanları (yalnız okuma uçlarında; hepsi eklemeli) ----
-  /** Talebin KENDİ para birimi (ISO). */
-  currency?: string;
-  /** Ortak kalan, iki ondalıklı metin; sıfırın altı "0.00". */
-  remaining?: string;
-  /** Ham ortak kalan negatif (fazla uygulama): kayıt incelenmelidir. */
-  remainingNeedsReview?: boolean;
-  dueDate?: string | null;
-  /** Okuma anındaki vade göstergesi (kayıtlı durumdan ayrı; vadesiz talepte her zaman false). */
-  pastDue?: boolean;
-  /** Kalıcı gönderim kanıtı (aynı büronun SENT bildirim satırı) var mı. Durum alanı tek başına kanıt değildir. */
-  hasSendEvidence?: boolean;
-  /** Talebin son e-posta denemesi (EMAIL_SENT / EMAIL_FAILED); deneme yoksa `null`. Ödeme durumundan AYRI bilgidir. */
-  lastEmailAttempt?: ExpenseLastEmailAttemptView | null;
-  reminderCount?: number;
-  lastReminderAt?: string | null;
+  payments: Array<{ id: string; amount: number; date: string; method: string; reference?: string }>;
 }
-
-/** Okuma anında toplanan ek bilgiler (bkz. ExpenseViewService.loadStatusExtras). Verilmezse dönüştürücüler eski çıktıyı üretir. */
-export interface ExpenseViewExtras {
-  /** Ortak kalan (ham; negatif olabilir). */
-  remaining: Prisma.Decimal;
-  pastDue: boolean;
-  hasSendEvidence: boolean;
-  lastEmailAttempt: ExpenseLastEmailAttemptView | null;
-  reversedAtByPaymentId: ReadonlyMap<string, string>;
-  keyDigestByPaymentId: ReadonlyMap<string, string>;
-}
-
-/**
- * Görev ve müvekkil talebi dönüştürücülerinin okuduğu tek ek bilgi: ortak kalan. Durum ayrıntısı taşımayan listeler
- * (görev kuyruğu, müvekkil talepleri) yalnız bunu yükler (bkz. ExpenseViewService.loadRemainingOnly).
- */
-export type ExpenseRemainingExtras = Pick<ExpenseViewExtras, 'remaining'>;
-
-/** GET /expense-requests/case-buckets yanıt satırı: dosyanın (aktörün kapsamındaki) BÜTÜN taleplerinin tekil durum kümesi. */
-export interface ExpenseCaseBucketRow {
-  caseId: string;
-  statuses: string[];
-}
-
-/** Dosya kovaları okumasında tek istekte kabul edilen en çok dosya kimliği. */
-export const EXPENSE_CASE_BUCKETS_MAX_CASE_IDS = 100;
-
-const ZERO = new Prisma.Decimal(0);
-const isoOrNull = (value: unknown): string | null =>
-  value instanceof Date && !Number.isNaN(value.getTime()) ? value.toISOString() : typeof value === 'string' && value ? value : null;
 
 export interface ExpenseClientRequestView {
   id: string;
@@ -135,22 +68,16 @@ export interface ExpenseThreeViewData {
 
 @Injectable()
 export class ExpenseViewService {
-  constructor(
-    private prisma: PrismaService,
-    @Optional() @Inject(ClientSettlementReadService) private readonly settlementRead?: ClientSettlementReadService,
-  ) {}
+  constructor(private prisma: PrismaService) {}
 
-  /** Kırpılmış ortak kalan (sayı); ek bilgi verilmediyse eski `toplam − ödenen`. */
-  private shownRemaining(totalAmount: number, paidAmount: number, extras?: ExpenseRemainingExtras): number {
-    if (!extras) return totalAmount - paidAmount;
-    return Prisma.Decimal.max(extras.remaining, ZERO).toDecimalPlaces(2).toNumber();
+  private formatTL(amount: number): string {
+    return amount.toLocaleString('tr-TR', { minimumFractionDigits: 2 }) + ' TL';
   }
 
-  expenseToTask(expense: any, extras?: ExpenseRemainingExtras): ExpenseTaskView {
+  expenseToTask(expense: any): ExpenseTaskView {
     const totalAmount = Number(expense.totalAmount);
     const paidAmount = Number(expense.paidTotal || 0);
-    const remainingAmount = this.shownRemaining(totalAmount, paidAmount, extras);
-    const money = (amount: number) => formatExpenseAmountText(amount, expense.currency);
+    const remainingAmount = totalAmount - paidAmount;
 
     let status: ExpenseTaskView['status'] = 'BEKLIYOR';
     if (expense.status === 'PAID') status = 'YAPILDI';
@@ -171,7 +98,7 @@ export class ExpenseViewService {
     return {
       id: expense.id,
       title: `Müvekkilden ${stageLabel} talep edildi`,
-      description: `Toplam: ${money(totalAmount)} - Kalan: ${money(remainingAmount)}`,
+      description: `Toplam: ${this.formatTL(totalAmount)} - Kalan: ${this.formatTL(remainingAmount)}`,
       status,
       priority,
       dueDate: expense.dueDate?.toISOString?.() || expense.dueDate,
@@ -189,7 +116,7 @@ export class ExpenseViewService {
     };
   }
 
-  expenseToFinanceItem(expense: any, extras?: ExpenseViewExtras): ExpenseFinanceView {
+  expenseToFinanceItem(expense: any): ExpenseFinanceView {
     const totalAmount = Number(expense.totalAmount);
     const paidAmount = Number(expense.paidTotal || 0);
     const stageLabels: Record<string, string> = {
@@ -208,7 +135,7 @@ export class ExpenseViewService {
       totalAmount,
       paidAmount,
       hasPaymentHistory: Array.isArray(expense.payments) ? expense.payments.length > 0 : undefined,
-      remainingAmount: this.shownRemaining(totalAmount, paidAmount, extras),
+      remainingAmount: totalAmount - paidAmount,
       items: (expense.requestItems || []).map((item: any) => ({
         code: item.itemCode,
         label: item.label,
@@ -222,22 +149,7 @@ export class ExpenseViewService {
         date: p.paymentDate?.toISOString?.() || p.paymentDate,
         method: p.method,
         reference: p.reference || undefined,
-        ...(extras ? {
-          reversedAt: extras.reversedAtByPaymentId.get(p.id) ?? null,
-          idempotencyKeyDigest: extras.keyDigestByPaymentId.get(p.id) ?? null,
-        } : {}),
       })),
-      ...(extras ? {
-        currency: expenseCurrencyCode(expense.currency),
-        remaining: Prisma.Decimal.max(extras.remaining, ZERO).toFixed(2),
-        remainingNeedsReview: extras.remaining.lt(0),
-        dueDate: isoOrNull(expense.dueDate),
-        pastDue: extras.pastDue,
-        hasSendEvidence: extras.hasSendEvidence,
-        lastEmailAttempt: extras.lastEmailAttempt,
-        reminderCount: Number(expense.reminderCount ?? 0),
-        lastReminderAt: isoOrNull(expense.lastReminderAt),
-      } : {}),
     };
   }
 
@@ -247,10 +159,9 @@ export class ExpenseViewService {
    * - ExpenseViewService.getThreeViewDataForCase() -> GET /expense-requests/case/:caseId/three-view (clientRequest)
    * - ExpenseViewService.getExpenseClientRequests() -> GET /expense-requests/client/:clientId/requests
    */
-  expenseToClientRequest(expense: any, extras?: ExpenseRemainingExtras): ExpenseClientRequestView {
+  expenseToClientRequest(expense: any): ExpenseClientRequestView {
     const totalAmount = Number(expense.totalAmount);
     const paidAmount = Number(expense.paidTotal || 0);
-    const money = (amount: number) => formatExpenseAmountText(amount, expense.currency);
 
     let status: ExpenseClientRequestView['status'] = 'BEKLIYOR';
     if (expense.status === 'PAID') status = 'TAMAMLANDI';
@@ -264,15 +175,8 @@ export class ExpenseViewService {
       SALE: 'Satış Masrafları',
     };
     const title = expense.stageCode ? stageLabels[expense.stageCode] || expense.stageCode : 'Masraf Talebi';
-    let content = `${title} - ${money(totalAmount)}`;
-    const remainingAmount = this.shownRemaining(totalAmount, paidAmount, extras);
-    // Ek bilgi yokken eski kural (kısmi ödeme); ortak kalan biliniyorsa mahsup / iade ile azalmış kalan da yazılır.
-    // Kalan 0 iken de yazılır (inceleme F-2): tam mahsupla / fazla uygulamayla kapanmış talep, hiç ödenmemiş taleple aynı
-    // metni vermez. Tam ödenmiş talep (TAMAMLANDI) zaten durumuyla ayrışır; metni değişmez. Durum alanı burada DEĞİŞMEZ.
-    const showKnownRemaining = remainingAmount < totalAmount && (remainingAmount > 0 || status !== 'TAMAMLANDI');
-    if (extras ? showKnownRemaining : paidAmount > 0 && paidAmount < totalAmount) {
-      content += ` (Kalan: ${money(remainingAmount)})`;
-    }
+    let content = `${title} - ${this.formatTL(totalAmount)}`;
+    if (paidAmount > 0 && paidAmount < totalAmount) content += ` (Kalan: ${this.formatTL(totalAmount - paidAmount)})`;
 
     return {
       id: expense.id,
@@ -298,8 +202,7 @@ export class ExpenseViewService {
         client: { select: { displayName: true, name: true } },
       },
     });
-    // Başka büronun ya da var olmayan talebin kimliği: genel hata (500) değil, kapsam dışı taleple AYNI 404.
-    if (!expense) throw new NotFoundException('Masraf talebi bulunamadı');
+    if (!expense) throw new Error('Masraf talebi bulunamadı');
 
     const payments = await (this.prisma as any).expensePayment.findMany({
       where: { expenseRequestId: requestId },
@@ -307,95 +210,17 @@ export class ExpenseViewService {
     });
 
     const expenseData = { ...expense, payments };
-    const extras = await this.loadStatusExtras(tenantId, expense, new Date());
 
     return {
-      task: this.expenseToTask(expenseData, extras),
-      finance: this.expenseToFinanceItem(expenseData, extras),
-      clientRequest: this.expenseToClientRequest(expenseData, extras),
+      task: this.expenseToTask(expenseData),
+      finance: this.expenseToFinanceItem(expenseData),
+      clientRequest: this.expenseToClientRequest(expenseData),
     };
-  }
-
-  /**
-   * F07 R03 PR-5 — dosya ekranı satırının okuma anında toplanan bilgileri. SALT OKUMA; durum alanı yazılmaz.
-   * Büro sınırı: `tenantId` taşıyan modellerde (mahsup, iade uygulaması, bildirim, ters kayıt) doğrudan; taşımayanlarda
-   * (ödeme, masraf denetim kaydı) çağıranın büroya göre doğruladığı talep kimliğiyle.
-   *
-   * Çağrıldığı yerler: getThreeViewData(), getThreeViewDataForCase(), getExpenseFinanceItems().
-   */
-  private async loadStatusExtras(
-    tenantId: string,
-    expense: { id: string; status: string; totalAmount: Prisma.Decimal; paidTotal: Prisma.Decimal | null; dueDate: Date | null },
-    now: Date,
-  ): Promise<ExpenseViewExtras> {
-    const db = this.prisma;
-    const settlement = this.settlementRead ?? new ClientSettlementReadService(db);
-    const remaining = await settlement.computeExpenseRemaining(
-      db, tenantId, expense.id, new Prisma.Decimal(expense.totalAmount), new Prisma.Decimal(expense.paidTotal ?? 0),
-    );
-    const [hasSendEvidence, lastAttempt, reversals, paymentAudits] = await Promise.all([
-      hasRecordedExpenseSend(db, tenantId, expense),
-      db.expenseAuditLog.findFirst({
-        where: { expenseRequestId: expense.id, action: { in: [...EXPENSE_EMAIL_ATTEMPT_ACTIONS] } },
-        orderBy: { createdAt: 'desc' },
-        select: { action: true, details: true, createdAt: true },
-      }),
-      db.expensePaymentReversal.findMany({
-        where: { tenantId, expenseRequestId: expense.id, status: 'COMPLETED' },
-        select: { expensePaymentId: true, completedAt: true },
-      }),
-      db.expenseAuditLog.findMany({
-        where: { expenseRequestId: expense.id, action: 'PAYMENT_RECORDED' },
-        select: { details: true },
-      }),
-    ]);
-    const reversedAtByPaymentId = new Map<string, string>();
-    for (const row of reversals) {
-      if (row.completedAt) reversedAtByPaymentId.set(row.expensePaymentId, row.completedAt.toISOString());
-    }
-    const keyDigestByPaymentId = new Map<string, string>();
-    for (const row of paymentAudits) {
-      const details = row.details && typeof row.details === 'object' && !Array.isArray(row.details) ? (row.details as Record<string, unknown>) : null;
-      const digest = paymentKeyDigest(details?.idempotencyKey);
-      if (digest && typeof details?.paymentId === 'string') keyDigestByPaymentId.set(details.paymentId, digest);
-    }
-    return {
-      remaining,
-      pastDue: expensePastDueMark({ status: expense.status, dueDate: expense.dueDate, now, remaining }),
-      hasSendEvidence,
-      lastEmailAttempt: lastEmailAttemptView(lastAttempt),
-      reversedAtByPaymentId,
-      keyDigestByPaymentId,
-    };
-  }
-
-  /**
-   * Nihai kapanış B02 — görev kuyruğu ve müvekkil talepleri listesinin kalanı: üç görünüm ve finans kalemleriyle AYNI ortak
-   * hesap (`computeExpenseRemaining`: toplam − ödenen − net mahsup − net iade). Önceden bu iki liste `toplam − ödenen`
-   * yazıyor, mahsup ya da iadeyle azalmış / kapanmış talebi tam borçlu gösteriyordu. Bu listeler durum ayrıntısı (vade
-   * işareti, gönderim kanıtı, ödeme izi) taşımadığı için `loadStatusExtras`'ın diğer okumaları YAPILMAZ. SALT OKUMA; büro
-   * sınırı `tenantId` ile.
-   *
-   * Çağrıldığı yerler: getPendingExpenseTasks(), getExpenseClientRequests().
-   */
-  private async loadRemainingOnly(
-    tenantId: string,
-    expense: { id: string; totalAmount: Prisma.Decimal; paidTotal: Prisma.Decimal | null },
-  ): Promise<ExpenseRemainingExtras> {
-    const db = this.prisma;
-    const settlement = this.settlementRead ?? new ClientSettlementReadService(db);
-    const remaining = await settlement.computeExpenseRemaining(
-      db, tenantId, expense.id, new Prisma.Decimal(expense.totalAmount), new Prisma.Decimal(expense.paidTotal ?? 0),
-    );
-    return { remaining };
   }
 
   async getThreeViewDataForCase(tenantId: string, caseId: string): Promise<ExpenseThreeViewData[]> {
-    // F07 R03 PR-5: iptal edilmiş talep de döner (dosya ekranında "İptal" rozeti sayfa yenilendikten sonra da görünür).
-    // İptal satırı görev görünümünde IPTAL, müvekkil talebi görünümünde IPTAL durumuyla gelir; tüketen ekran bunları
-    // bekleyen iş / bekleyen talep saymaz ve kart toplamına katmaz.
     const expenses = await this.prisma.expenseRequest.findMany({
-      where: { tenantId, caseId },
+      where: { tenantId, caseId, status: { not: 'CANCELLED' } },
       include: {
         requestItems: { orderBy: { sortOrder: 'asc' } },
         case: { select: { fileNumber: true, executionFileNumber: true } },
@@ -404,7 +229,6 @@ export class ExpenseViewService {
       orderBy: { createdAt: 'desc' },
     });
 
-    const now = new Date();
     const results: ExpenseThreeViewData[] = [];
     for (const expense of expenses) {
       const payments = await (this.prisma as any).expensePayment.findMany({
@@ -412,41 +236,13 @@ export class ExpenseViewService {
         orderBy: { paymentDate: 'desc' },
       });
       const expenseData = { ...expense, payments };
-      const extras = await this.loadStatusExtras(tenantId, expense, now);
       results.push({
-        task: this.expenseToTask(expenseData, extras),
-        finance: this.expenseToFinanceItem(expenseData, extras),
-        clientRequest: this.expenseToClientRequest(expenseData, extras),
+        task: this.expenseToTask(expenseData),
+        finance: this.expenseToFinanceItem(expenseData),
+        clientRequest: this.expenseToClientRequest(expenseData),
       });
     }
     return results;
-  }
-
-  /**
-   * F07 R03 PR-5 — dosya listesinin masraf kovaları için dosya başına durum kümesi (SALT OKUMA).
-   * Dosyanın yalnız en son talebi değil BÜTÜN talepleri hesaba girer (son kayıt önceki gecikmeyi gizlemez); bir dosya bir
-   * durumu en çok bir kez taşır (çift sayım yok). Büro sınırı `tenantId` ile, aktör kapsamı `scope` ile uygulanır; başka
-   * büronun, kapsam dışı ya da var olmayan dosyanın kimliği yanıtta HİÇ yer almaz.
-   *
-   * Çağrıldığı yerler: ExpenseRequestController.getCaseBuckets() → GET /expense-requests/case-buckets
-   */
-  async getCaseExpenseBuckets(tenantId: string, caseIds: readonly string[], scope?: Prisma.ExpenseRequestWhereInput | null): Promise<ExpenseCaseBucketRow[]> {
-    const ids = [...new Set(caseIds.filter((id) => typeof id === 'string' && id.length > 0))];
-    if (ids.length === 0) throw new BadRequestException('caseIds zorunludur');
-    if (ids.length > EXPENSE_CASE_BUCKETS_MAX_CASE_IDS) {
-      throw new BadRequestException(`caseIds en çok ${EXPENSE_CASE_BUCKETS_MAX_CASE_IDS} dosya kimliği taşıyabilir`);
-    }
-    const groups = await this.prisma.expenseRequest.groupBy({
-      by: ['caseId', 'status'],
-      where: { tenantId, caseId: { in: ids }, ...(scope ? { AND: [scope] } : {}) },
-    });
-    const byCase = new Map<string, string[]>();
-    for (const group of groups) {
-      const statuses = byCase.get(group.caseId) ?? [];
-      statuses.push(String(group.status));
-      byCase.set(group.caseId, statuses);
-    }
-    return ids.filter((id) => byCase.has(id)).map((caseId) => ({ caseId, statuses: byCase.get(caseId)!.sort() }));
   }
 
   async getPendingExpenseTasks(tenantId: string, scope?: Prisma.ExpenseRequestWhereInput | null): Promise<ExpenseTaskView[]> {
@@ -467,7 +263,7 @@ export class ExpenseViewService {
         where: { expenseRequestId: expense.id },
         orderBy: { paymentDate: 'desc' },
       });
-      results.push(this.expenseToTask({ ...expense, payments }, await this.loadRemainingOnly(tenantId, expense)));
+      results.push(this.expenseToTask({ ...expense, payments }));
     }
     return results.sort((a, b) => {
       if (a.metadata.gateType === 'BLOCKING' && b.metadata.gateType !== 'BLOCKING') return -1;
@@ -487,14 +283,13 @@ export class ExpenseViewService {
       orderBy: { createdAt: 'desc' },
     });
 
-    const now = new Date();
     const results: ExpenseFinanceView[] = [];
     for (const expense of expenses) {
       const payments = await (this.prisma as any).expensePayment.findMany({
         where: { expenseRequestId: expense.id },
         orderBy: { paymentDate: 'desc' },
       });
-      results.push(this.expenseToFinanceItem({ ...expense, payments }, await this.loadStatusExtras(tenantId, expense, now)));
+      results.push(this.expenseToFinanceItem({ ...expense, payments }));
     }
     return results;
   }
@@ -517,7 +312,7 @@ export class ExpenseViewService {
         where: { expenseRequestId: expense.id },
         orderBy: { paymentDate: 'desc' },
       });
-      results.push(this.expenseToClientRequest({ ...expense, payments }, await this.loadRemainingOnly(tenantId, expense)));
+      results.push(this.expenseToClientRequest({ ...expense, payments }));
     }
     return results;
   }

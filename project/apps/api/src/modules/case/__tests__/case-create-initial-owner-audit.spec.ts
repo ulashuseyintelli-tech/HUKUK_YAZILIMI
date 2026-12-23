@@ -1,7 +1,18 @@
 /**
- * WP-1d-pre / F04 — Dosya açılışında ilk operasyon sorumlusunun izi.
- * Gerçek create callback'i çalışır. Sahiplik izi aynı transaction'a,
- * genel CREATE izi ise başarılı commit sonrasına aittir.
+ * WP-1d-pre — CaseService.create() creation-anı canonical operasyon owner audit.
+ *
+ * WP-1a (owner DEĞİŞİM audit) + WP-1b (createdById) tamamdı; bu PR sorumluluk yaşam-döngüsünün
+ * BAŞLANGIÇ event'ini ekler: create payload'ında gerçek-kişi Dosya Operasyon Sorumlusu
+ * (responsibleLawyerId XOR responsibleStaffId) SET edildiyse, tx commit SONRASI initial-owner
+ * audit yazılır (action:CREATE + metadata.changeType:OPERATION_OWNER_INITIALIZED).
+ *
+ * Test harness = TX-COMPLETE (STOP-sentinel DEĞİL): $transaction fake bir `result` döndürür
+ * (clientId null + boş diziler → POA/masraf/staff/demote dalları atlanır) → create() POST-TX
+ * bloğuna kadar TAM koşar → initial-owner audit gözlemlenebilir. Create başarısızsa (tx throw)
+ * post-tx hiç çalışmaz → audit yazılmaz.
+ *
+ * Kapsam: YALNIZ creation-time canonical owner audit. Temporal query / userId sweep / terminoloji /
+ * staff-owner guard / devir / OwnerChangeHistory / migration YOK.
  */
 
 import { CaseService } from '../case.service';
@@ -19,61 +30,45 @@ function setup() {
   const lawyerFindFirst = jest.fn(async () => null as any);
   const staffFindFirst = jest.fn(async () => null as any);
 
-  const ownerAudit = jest.fn(async () => undefined);
-  const createdCase = { id: 'case-1', fileNumber: 'F1', type: 'GENERAL_EXECUTION', clientId: null };
-  const tx = {
-    auditLog: { findFirst: jest.fn().mockResolvedValue(null) },
-    $queryRaw: jest.fn(async (sql: TemplateStringsArray) => {
-      const query = sql.join('?');
-      if (query.includes('FROM "User"')) return [{ role: 'USER' }];
-      if (query.includes('FROM "Lawyer"')) return [{ id: 'law-X' }];
-      if (query.includes('FROM "StaffMember"')) return [{ id: 'stf-Y' }];
-      return [];
-    }),
-    user: { findFirst: jest.fn(async () => ({ id: 'creator-1', role: 'LAWYER' })) },
-    lawyer: { findFirst: lawyerFindFirst, findMany: jest.fn(async () => []) },
-    staffMember: { findFirst: staffFindFirst, findMany: jest.fn(async () => []) },
-    case: {
-      create: jest.fn(async () => createdCase),
-      findUnique: jest.fn(async () => createdCase),
-    },
+  // $transaction fake result: create() post-tx'in audit'e ulaşması için minimum alanlar.
+  // clientId=null → masraf seti dalı atlanır; boş diziler → POA döngüsü atlanır;
+  // selectionProvided=false → auditStaffAssignment atlanır; responsibleKeptId=null → ASSIGN-4b atlanır.
+  const txResult = {
+    case: { id: 'case-1', fileNumber: 'F1', type: 'GENEL', clientId: null },
+    clientIds: [] as string[],
+    lawyerIds: [] as string[],
+    staffResult: { selectionProvided: false, assigned: [] as any[] },
+    responsibleKeptId: null as string | null,
+    responsibleDemotedIds: [] as string[],
   };
-  const committed = jest.fn();
-  const transaction = jest.fn(async (cb: any) => {
-    const result = await cb(tx);
-    committed();
-    return result;
-  });
+  const transaction = jest.fn(async (_cb: any) => txResult);
 
   // pre-tx adımları (bu testin kapsamı dışı) no-op → create() audit'e ulaşır
   (service as any).validateSubCategoryRules = () => {};
   (service as any).validateCaseFkOwnership = jest.fn(async () => {});
   (service as any).resolveInlinePartiesInTx = jest.fn(async () => {});
   (service as any).validateDebtorOwnershipBeforeCreate = jest.fn(async () => {});
-  (service as any).domainEventIngestService = { appendInTransaction: jest.fn(async () => undefined) };
-  (service as any).auditService = { log: auditLog, logInTransaction: ownerAudit };
+  // post-tx bağımlılıklar
+  (service as any).auditService = { log: auditLog };
   (service as any).clientInfoRequestService = { sendAutoRequestOnCaseCreate: jest.fn(() => Promise.resolve()) };
+  // prisma: validateResponsibleSelection lawyer/staffMember.findFirst kullanır; $transaction fake result.
   (service as any).prisma = {
     lawyer: { findFirst: lawyerFindFirst },
     staffMember: { findFirst: staffFindFirst },
     $transaction: transaction,
   };
 
-  return { service, auditLog, ownerAudit, lawyerFindFirst, staffFindFirst, tx, committed };
+  return { service, auditLog, lawyerFindFirst, staffFindFirst, transaction };
 }
 
 describe('WP-1d-pre CaseService.create() — creation-anı operasyon owner audit', () => {
   it('LAWYER owner set → initial-owner audit (old null/null → new lawyer; actor+tenant+changeType)', async () => {
-    const { service, auditLog, ownerAudit, lawyerFindFirst, tx, committed } = setup();
+    const { service, auditLog, lawyerFindFirst } = setup();
     lawyerFindFirst.mockResolvedValue({ id: 'law-X' });
 
-    await service.create('tenant-1', { type: 'GENERAL_EXECUTION', responsibleLawyerId: 'law-X', creditors: [] } as any, 'creator-1');
+    await service.create('tenant-1', { responsibleLawyerId: 'law-X', creditors: [] } as any, 'creator-1');
 
-    expect(auditLog).not.toHaveBeenCalledWith(OWNER_INIT_AUDIT);
-    expect(ownerAudit).toHaveBeenCalledTimes(1);
-    expect(ownerAudit.mock.invocationCallOrder[0]).toBeLessThan(committed.mock.invocationCallOrder[0]);
-    expect(ownerAudit).toHaveBeenCalledWith(
-      tx,
+    expect(auditLog).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId: 'tenant-1',
         action: 'CREATE',
@@ -93,16 +88,12 @@ describe('WP-1d-pre CaseService.create() — creation-anı operasyon owner audit
   });
 
   it('STAFF owner set → initial-owner audit (old null/null → new staff)', async () => {
-    const { service, auditLog, ownerAudit, staffFindFirst, tx, committed } = setup();
+    const { service, auditLog, staffFindFirst } = setup();
     staffFindFirst.mockResolvedValue({ id: 'stf-Y' });
 
-    await service.create('tenant-1', { type: 'GENERAL_EXECUTION', responsibleStaffId: 'stf-Y', creditors: [] } as any, 'creator-1');
+    await service.create('tenant-1', { responsibleStaffId: 'stf-Y', creditors: [] } as any, 'creator-1');
 
-    expect(auditLog).not.toHaveBeenCalledWith(OWNER_INIT_AUDIT);
-    expect(ownerAudit).toHaveBeenCalledTimes(1);
-    expect(ownerAudit.mock.invocationCallOrder[0]).toBeLessThan(committed.mock.invocationCallOrder[0]);
-    expect(ownerAudit).toHaveBeenCalledWith(
-      tx,
+    expect(auditLog).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId: 'tenant-1',
         action: 'CREATE',
@@ -117,12 +108,11 @@ describe('WP-1d-pre CaseService.create() — creation-anı operasyon owner audit
   });
 
   it('canonical owner YOK → initial-owner audit YAZILMAZ (legacy sorumluPersonelId ile karıştırma yok)', async () => {
-    const { service, auditLog, ownerAudit } = setup();
+    const { service, auditLog } = setup();
 
-    await service.create('tenant-1', { type: 'GENERAL_EXECUTION', creditors: [] } as any, 'creator-1');
+    await service.create('tenant-1', { creditors: [] } as any, 'creator-1');
 
     expect(auditLog).not.toHaveBeenCalledWith(OWNER_INIT_AUDIT);
-    expect(ownerAudit).not.toHaveBeenCalled();
     // ...ama genel CREATE CASE audit'i yine yazılır (regresyon yok)
     expect(auditLog).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -133,31 +123,15 @@ describe('WP-1d-pre CaseService.create() — creation-anı operasyon owner audit
     );
   });
 
-  it('create başarısız olursa ilk sorumlu izi yazılmaz', async () => {
-    const { service, auditLog, ownerAudit, lawyerFindFirst, tx } = setup();
+  it('create BAŞARISIZ (tx throw) → initial-owner audit YAZILMAZ (commit-sonrası yazım)', async () => {
+    const { service, auditLog, lawyerFindFirst, transaction } = setup();
     lawyerFindFirst.mockResolvedValue({ id: 'law-X' });
-    tx.case.create.mockRejectedValueOnce(new Error('tx failed'));
+    transaction.mockRejectedValue(new Error('tx failed'));
 
     await expect(
-      service.create('tenant-1', { type: 'GENERAL_EXECUTION', responsibleLawyerId: 'law-X' } as any, 'creator-1'),
-    ).rejects.toThrow('tx failed');
+      service.create('tenant-1', { responsibleLawyerId: 'law-X', creditors: [] } as any, 'creator-1'),
+    ).rejects.toThrow();
 
-    expect(ownerAudit).not.toHaveBeenCalled();
     expect(auditLog).not.toHaveBeenCalledWith(OWNER_INIT_AUDIT);
-  });
-
-  it('zorunlu iz yazılamazsa dosya yazılan callback reddedilir, commit ve sonrasındaki izler çalışmaz', async () => {
-    const { service, auditLog, ownerAudit, staffFindFirst, tx, committed } = setup();
-    staffFindFirst.mockResolvedValue({ id: 'stf-Y' });
-    ownerAudit.mockRejectedValueOnce(new Error('owner audit failed'));
-
-    await expect(
-      service.create('tenant-1', { type: 'GENERAL_EXECUTION', responsibleStaffId: 'stf-Y' } as any, 'creator-1'),
-    ).rejects.toThrow('owner audit failed');
-
-    expect(tx.case.create).toHaveBeenCalledTimes(1);
-    expect(ownerAudit).toHaveBeenCalledWith(tx, OWNER_INIT_AUDIT);
-    expect(committed).not.toHaveBeenCalled();
-    expect(auditLog).not.toHaveBeenCalled();
   });
 });

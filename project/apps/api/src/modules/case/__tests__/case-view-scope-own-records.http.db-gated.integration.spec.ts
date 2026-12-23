@@ -352,11 +352,10 @@ describeDb("F02 P3-D3b-2 — kendi kimliğiyle okunan dosya nesneleri dosya gör
       expect(await db.caseFeeAgreement.count({ where: { tenantId: tA } })).toBe(before);
     });
 
-    it("yazım da kapsam ister (K-EK-09): kapsam dışı sözleşmeyi sonlandırma, var olmayan sözleşmeyle aynı 404'ü alır; satır değişmez", async () => {
-      const terminate = (id: string) => request(app.getHttpServer()).post(`/case-fee-agreements/${id}/terminate`).set("x-test-user-id", u.nobody).send({});
-      const res = await terminate(ids.fa.c6);
-      expectDenied(res, "Ücret sözleşmesi bulunamadı", "c6", ["c6"]);
-      expect((await terminate(MISSING)).body).toEqual(res.body);
+    it("yazım uçları kapsam kapısı taşımaz: sözleşme sonlandırma servisin kendi yetki kuralına gider (kapının 404'ü değil), satır değişmez", async () => {
+      const res = await request(app.getHttpServer()).post(`/case-fee-agreements/${ids.fa.c6}/terminate`).set("x-test-user-id", u.nobody).send({});
+      expect(res.status).not.toBe(200);
+      expect(res.body?.message).not.toBe("Ücret sözleşmesi bulunamadı");
       expect((await db.caseFeeAgreement.findUnique({ where: { id: ids.fa.c6 } }))?.status).toBe("ACTIVE");
     });
   });

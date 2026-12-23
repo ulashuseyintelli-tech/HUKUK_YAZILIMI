@@ -1052,16 +1052,6 @@ export class UpdateCaseDto {
   @IsOptional()
   courtId?: string;
 
-  // Dosya düzenleme formu bu ikisini her kayıtta gönderir. İcra dairesinin bu büroya ait olduğunu
-  // CaseService.update() denetler (validateCaseFkOwnership → 400).
-  @IsEnum(ExecutionPath)
-  @IsOptional()
-  executionPath?: ExecutionPath;
-
-  @IsString()
-  @IsOptional()
-  executionOfficeId?: string;
-
   @IsNumber()
   @IsOptional()
   principalAmount?: number;

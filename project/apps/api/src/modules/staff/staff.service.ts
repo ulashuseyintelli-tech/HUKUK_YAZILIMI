@@ -1,10 +1,5 @@
-import { assertCardOfficeInTx, assertManagerContinuityInTx } from '../person-availability/manager-continuity';
 import * as f03 from '../../common/f03-boundary';
-import { runDeparture } from '../office-lifecycle/departure-transaction';
-import { assertLegacyWorkClearedInTx } from '../office-lifecycle/legacy-deactivation';
-import { assertNotOffboardingInTx } from '../office-lifecycle/access-state';
 import { Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException, Optional } from '@nestjs/common';
-import { revokeK73ForSubjectInTx } from '../client/client-special-category-access';
 import { PermissionGrantEffect, PermissionGrantScope, Prisma, StaffMember } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -15,7 +10,6 @@ import { WorkScopePermissionService } from '../work-scope-permission/work-scope-
 import { WORK_SCOPE_VIEW_ALL_KEYS } from '../work-scope-permission/work-scope-permission.constants';
 import { ReactivateStaffDto, ReopenStaffAccountDto } from './dto/staff.dto';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
-import { expireUnreviewedStaffAllowsInTx, revokePersonAccessInTx } from '../person-availability/revoke-person-access';
 import { expireContactGrantsInTx, readContactReopenGrants } from '../office/office-contact-account-reopen';
 
 export interface StaffDeactivateAuditActor {
@@ -26,7 +20,6 @@ export interface StaffDeactivateAuditActor {
 
 /** O-5: yeniden etkinleştirme de pasifleştirme ile aynı denetim bağlamını ister (aktör + rol + istek kimliği). */
 export type StaffReactivateAuditActor = StaffDeactivateAuditActor;
-type StaffWriteActor = StaffDeactivateAuditActor & { source: 'OFFICE' | 'SEED' };
 
 /**
  * O-5: yeniden etkinleştirmede yöneticinin AÇIKÇA belirlediği alanlar (ReactivateStaffDto ile birebir).
@@ -93,6 +86,8 @@ type AccountReopenState = {
   contactOfficeId: string | null;
 };
 
+type AccountReopenReader = Pick<Prisma.TransactionClient, 'staffMember' | 'user' | 'permissionGrant'>;
+
 @Injectable()
 export class StaffService {
   constructor(
@@ -103,7 +98,7 @@ export class StaffService {
     // O-5b: StaffModule WorkScopePermissionModule'ü içe aktarır. @Optional yalnız doğrudan kurulan
     // test fixture'ları içindir; yoksa hesap açma aynı servisi yerel olarak kurar (aynı kilit + denetim).
     @Optional() private readonly workScope?: WorkScopePermissionService,
-    // Doğrudan kurulan testlerde sağlayıcı opsiyoneldir. Hesap açma için F01 her durumda zorunludur.
+    // Existing direct-construction fixtures without contact grants keep their constructor contract.
     @Optional() private readonly officeApproval?: OfficeApprovalService,
   ) {}
 
@@ -132,52 +127,6 @@ export class StaffService {
   // (önceden raw dönüyordu — herhangi bir authenticated tenant kullanıcısı ham TCKN
   // okuyabiliyordu). CANDIDATE-F1 kaydındaki "findOne DEĞİŞMEZ" cümlesi o task'in kapsam
   // sınırıydı, kalıcı sözleşme değil; S3 bunu açıkça genişletir. Ölçülen hiçbir tüketici
-  // Çağrıldığı yerler: create, update, remove. Aynı kullanıcı bağını iki kart türünde birden kabul etme.
-  private async lockStaffWriter(
-    tx: Prisma.TransactionClient, tenantId: string, actor: StaffWriteActor, targetId?: string, targetUserId?: string | null,
-  ) {
-    if (!actor?.userId || !actor.requestId) throw new ForbiddenException('İşlem aktörü doğrulanamadı.');
-    await tx.$queryRaw`SELECT "id" FROM "Lawyer"
-      WHERE "tenantId" = ${tenantId} AND "userId" = ${actor.userId} ORDER BY "id" FOR UPDATE`;
-    await tx.$queryRaw`SELECT "id" FROM "StaffMember"
-      WHERE "tenantId" = ${tenantId} AND ("userId" = ${actor.userId} OR "id" = ${targetId ?? null})
-      ORDER BY "id" FOR UPDATE`;
-    await tx.$queryRaw`SELECT "id" FROM "User"
-      WHERE "tenantId" = ${tenantId} AND ("id" = ${actor.userId} OR "id" = ${targetUserId ?? null})
-      ORDER BY "id" FOR UPDATE`;
-    const user = await tx.user.findUnique({
-      where: { tenantId, id: actor.userId },
-      select: { role: true, isActive: true, lawyer: { select: { isActive: true, tenantId: true } } },
-    });
-    if (!user?.isActive || user.role === 'VIEWER') throw new ForbiddenException('Personel yazım yetkiniz yok.');
-    // Seed yalnız doğrulanmış API girişinden gelir. F01 kararı olarak kaydedilmez.
-    if (targetId || actor.source !== 'SEED') {
-      if ((user.lawyer && (!user.lawyer.isActive || user.lawyer.tenantId !== tenantId))
-        || !await this.officeApproval?.isF01ActorAuthorized(actor.userId, tenantId, undefined, { write: true, db: tx })) {
-        throw new ForbiddenException('Personel yazım yetkiniz yok.');
-      }
-    }
-    return { ...actor, role: user.role };
-  }
-
-  // Çağrıldığı yerler: createInTx, updateInTx. Kişisel alanların yalnız adını kaydet.
-  private async logStaffWrite(
-    tx: Prisma.TransactionClient, tenantId: string, actor: StaffWriteActor, before: StaffMember | null, after: StaffMember,
-    fields: string[],
-  ) {
-    const changed = fields.filter(key => !before || before[key as keyof StaffMember] !== after[key as keyof StaffMember]);
-    if (before && !changed.length) return;
-    await (this.audit ?? new AuditService(this.prisma)).logInTransaction(tx, {
-      tenantId, userId: actor.userId, actorType: 'USER', action: before ? 'STAFF_UPDATE' : 'STAFF_CREATE',
-      entityType: 'STAFF', entityId: after.id, decisionResult: 'SUCCESS',
-      requestId: actor.requestId, correlationId: actor.requestId,
-      oldValues: before ? pickReactivationValues(before) : undefined,
-      newValues: pickReactivationValues(after),
-      reasonCode: actor.source === 'SEED' ? 'STAFF_SEED' : 'STAFF_PROFILE_WRITE',
-      metadata: { actorRole: actor.role, authoritySource: actor.source === 'SEED' ? 'SEED' : 'F01', changedFields: changed.sort() },
-    });
-  }
-
   // findOne'dan ham TCKN okumuyor (P5-B03 §5 — endpoint'in web/API tüketicisi yok).
   async findOne(id: string, tenantId: string) {
     const row = await this.prisma.staffMember.findFirst({
@@ -211,18 +160,10 @@ export class StaffService {
    * - StaffController.create() → POST /staff (ayarlar > ofis > personel ekle)
    * </remarks>
    */
-  async create(tenantId: string, data: any, actor: StaffWriteActor) {
-    return this.prisma.$transaction(async tx => {
-      const writer = await this.lockStaffWriter(tx, tenantId, actor);
-      return this.createInTx(tx, tenantId, data, writer);
-    });
-  }
-
-  /** Çağrıldığı yer: create (StaffController, SeedService). */
-  private async createInTx(tx: Prisma.TransactionClient, tenantId: string, data: any, actor: StaffWriteActor) {
+  async create(tenantId: string, data: any) {
     f03.checkFinance(data);
     const wantName = normalizePersonName(data.firstName, data.lastName);
-    const all = await tx.staffMember.findMany({ where: { tenantId } });
+    const all = await this.prisma.staffMember.findMany({ where: { tenantId } });
 
     // 1) KESİN kimlik (TCKN/e-posta) → aktif kartı kullan + bildir; pasif kart YAZIMSIZ incelemeye
     //    gider (O-5). forceCreate bunu GEÇMEZ.
@@ -237,7 +178,7 @@ export class StaffService {
     }
     if (identityMatches.length > 0) {
       const inactive = identityMatches[0];
-      const context = await this.readReactivationContext(tx, tenantId, inactive);
+      const context = await this.readReactivationContext(this.prisma, tenantId, inactive);
       throw new ConflictException({
         code: 'STAFF_REACTIVATION_REVIEW',
         message:
@@ -270,38 +211,36 @@ export class StaffService {
     }
 
     // 3) Yeni kayıt (forceCreate veya hiç eşleşme yok). forceCreate prisma'ya YAZILMAZ (alanlar açıkça map'lenir).
-    const office = await tx.office.findUnique({ where: { tenantId } });
+    const office = await this.prisma.office.findUnique({ where: { tenantId } });
 
-    const values = {
-      tenantId,
-      officeId: office?.id,
-      firstName: data.firstName,
-      lastName: data.lastName,
-      tckn: data.tckn === '' ? undefined : data.tckn,
-      email: data.email,
-      phone: data.phone,
-      mobilePhone: data.mobilePhone,
-      whatsappPhone: data.whatsappPhone === '' ? undefined : data.whatsappPhone,
-      staffType: data.staffType || 'DIGER',
-      canCreateCase: data.canCreateCase || false,
-      canEditCase: data.canEditCase || false,
-      canGenerateDocuments: data.canGenerateDocuments || false,
-      canApproveDocuments: data.canApproveDocuments || false,
-      canSeeFinance: f03.limited ? undefined : (data.canSeeFinance || false),
-      canApproveFinance: f03.limited ? undefined : (data.canApproveFinance || false),
-      canPrepareCollectionDisposition: f03.limited ? undefined : (data.canPrepareCollectionDisposition || false),
-      canSendNotifications: data.canSendNotifications || false,
-      isDefaultForNewCases: data.isDefaultForNewCases || false,
-      sortOrder: data.sortOrder || 0,
-    };
-    const created = await tx.staffMember.create({ data: values });
-    await this.logStaffWrite(tx, tenantId, actor, null, created,
-      Object.keys(values).filter(key => values[key as keyof typeof values] !== undefined && !['tenantId', 'officeId'].includes(key)));
-    return created;
+    return this.prisma.staffMember.create({
+      data: {
+        tenantId,
+        officeId: office?.id,
+        firstName: data.firstName,
+        lastName: data.lastName,
+        tckn: data.tckn === '' ? undefined : data.tckn,
+        email: data.email,
+        phone: data.phone,
+        mobilePhone: data.mobilePhone,
+        whatsappPhone: data.whatsappPhone === '' ? undefined : data.whatsappPhone,
+        staffType: data.staffType || 'DIGER',
+        canCreateCase: data.canCreateCase || false,
+        canEditCase: data.canEditCase || false,
+        canGenerateDocuments: data.canGenerateDocuments || false,
+        canApproveDocuments: data.canApproveDocuments || false,
+        canSeeFinance: f03.limited ? undefined : (data.canSeeFinance || false),
+        canApproveFinance: f03.limited ? undefined : (data.canApproveFinance || false),
+        canPrepareCollectionDisposition: f03.limited ? undefined : (data.canPrepareCollectionDisposition || false),
+        canSendNotifications: data.canSendNotifications || false,
+        isDefaultForNewCases: data.isDefaultForNewCases || false,
+        sortOrder: data.sortOrder || 0,
+      },
+    });
   }
 
   /** Personel güncelle. Çağıran: StaffController.update (PUT). */
-  async update(id: string, tenantId: string, data: any, actor: StaffWriteActor) {
+  async update(id: string, tenantId: string, data: any) {
     // Önce bu personelin bu tenant'a ait olduğunu kontrol et
     const existing = await this.prisma.staffMember.findFirst({
       where: { id, tenantId },
@@ -319,29 +258,6 @@ export class StaffService {
       }
     }
 
-    return this.prisma.$transaction(async tx => {
-      const writer = await this.lockStaffWriter(tx, tenantId, actor, id);
-      const current = await tx.staffMember.findFirst({ where: { id, tenantId } });
-      if (!current) throw new NotFoundException('Personel bulunamadı');
-      if (STAFF_REACTIVATION_FIELDS.some(key => data[key] !== undefined)
-        && (current.isActive !== existing.isActive || current.updatedAt?.getTime() !== existing.updatedAt?.getTime())) {
-        throw new ConflictException({ code: 'STAFF_REVIEW_STALE', message: 'Personel kartı değişti. Listeyi yenileyin.' });
-      }
-      // FINAL-R01 B14: form, açıldığı andaki kart sürümünü gönderdiyse kilitli kart hâlâ o sürümde olmalıdır. Değilse
-      // bayat form başka yöneticinin değişikliğini sessizce geri alırdı. Okunamayan değer de reddedilir (fail-closed).
-      if (data.expectedUpdatedAt !== undefined
-        && new Date(data.expectedUpdatedAt).getTime() !== current.updatedAt.getTime()) {
-        throw new ConflictException({ code: 'STAFF_REVIEW_STALE', message: 'Personel kartı değişti. Listeyi yenileyin.' });
-      }
-      f03.checkFinance(data, current);
-      return this.updateInTx(tx, id, tenantId, data, writer, current);
-    });
-  }
-
-  /** Çağrıldığı yer: update. Eski alanlar, izinler ve iz kilitli karttan gelir. */
-  private async updateInTx(
-    tx: Prisma.TransactionClient, id: string, tenantId: string, data: any, actor: StaffWriteActor, existing: StaffMember,
-  ) {
     // P5-B04: liste/detay yanıtları maskeli TCKN taşır (örn. 123****01) ve ölçülen tüketici
     // (cases/new StaffDetailModal — P5-B03 §5 site #8) satırın TAMAMINI geri PUT eder.
     // Maskeli değer "değişiklik" sayılıp (a) DUPLICATE_IDENTITY'yi yanlış tetiklemesin,
@@ -357,7 +273,7 @@ export class StaffService {
     const mergedTckn = data.tckn ?? existing.tckn;
     const tcknChanged = data.tckn !== undefined && data.tckn !== existing.tckn;
     if (tcknChanged && mergedTckn) {
-      const others = await tx.staffMember.findMany({
+      const others = await this.prisma.staffMember.findMany({
         where: { tenantId, isActive: true, id: { not: id } },
       });
       const idDup = others.find((s) => s.tckn === mergedTckn);
@@ -373,7 +289,7 @@ export class StaffService {
     const wantName = normalizePersonName(data.firstName ?? existing.firstName, data.lastName ?? existing.lastName);
     const nameChanged = wantName !== normalizePersonName(existing.firstName, existing.lastName);
     if (nameChanged && !data.confirmSimilarNameUpdate && wantName) {
-      const others = await tx.staffMember.findMany({
+      const others = await this.prisma.staffMember.findMany({
         where: { tenantId, isActive: true, id: { not: id } },
       });
       const candidates = others
@@ -410,9 +326,10 @@ export class StaffService {
     if (data.isDefaultForNewCases !== undefined && data.isDefaultForNewCases !== existing.isDefaultForNewCases) updateData.isDefaultForNewCases = data.isDefaultForNewCases;
     if (data.sortOrder !== undefined) updateData.sortOrder = data.sortOrder;
 
-    const updated = await tx.staffMember.update({ where: { id, tenantId }, data: updateData });
-    await this.logStaffWrite(tx, tenantId, actor, existing, updated, Object.keys(updateData));
-    return updated;
+    return this.prisma.staffMember.update({
+      where: { id },
+      data: updateData,
+    });
   }
 
   // Personel sil (soft delete)
@@ -426,40 +343,24 @@ export class StaffService {
    * - StaffController.remove() → DELETE /staff/:id
    */
   async remove(id: string, tenantId: string, actor?: StaffDeactivateAuditActor) {
-    if (!actor) {
+    // Nest runtime global AuditService'i enjekte eder. Doğrudan kurulan HTTP fixture'ı
+    // actor taşıyorsa aynı mevcut consumer API'sini Prisma adapter üzerinde kur; audit'siz
+    // mutationa izin verme. Actor ve AuditService'in ikisinin de olmaması yalnız legacy
+    // doğrudan unit-test fixture'larının mevcut sözleşmesini korur.
+    if (!actor && this.audit) {
       throw new ConflictException('Personel pasifleştirme denetim bağlamı eksik; işlem iptal edildi.');
     }
-    if (!actor.userId || !actor.role || !actor.requestId) {
+    if (actor && (!actor.userId || !actor.role || !actor.requestId)) {
       throw new ConflictException('Personel pasifleştirme aktör, rol veya istek kimliği eksik; işlem iptal edildi.');
     }
-    const auditConsumer = this.audit ?? new AuditService(this.prisma);
+    const auditConsumer = actor ? (this.audit ?? new AuditService(this.prisma)) : undefined;
 
     const existing = await this.prisma.staffMember.findFirst({
       where: { id, tenantId },
-      select: { userId: true },
     });
     if (!existing) throw new NotFoundException('Personel bulunamadı');
 
-    return runDeparture<StaffMember>(this.prisma, {
-      tenantId, actorUserId: actor.userId, cardType: 'STAFF', cardId: id, userId: existing.userId, reason: 'OFFBOARDING',
-    }, async (tx, unchanged) => {
-      const writer = await this.lockStaffWriter(tx, tenantId, { ...actor, source: 'OFFICE' }, id, existing.userId);
-      // Atama ve hesap açmayla aynı sıra: kart → hesap. Beklerken değişen bağ eski hesabı kapatmamalı.
-      const [card] = await tx.$queryRaw<Pick<StaffMember, 'userId' | 'isActive' | 'officeId'>[]>`
-        SELECT "userId", "isActive", "officeId" FROM "StaffMember" WHERE "tenantId" = ${tenantId} AND "id" = ${id} FOR UPDATE
-      `;
-      if (!card) throw new NotFoundException('Personel bulunamadı');
-      await assertCardOfficeInTx(tx, tenantId, card.officeId);
-      if (card.userId !== existing.userId) throw new ConflictException('Personel hesap bağlantısı değişti; pasifleştirme iptal edildi.');
-      if (card.userId) await assertManagerContinuityInTx(tx, tenantId, card.userId, 'CLOSE_ACCOUNT');
-      await assertLegacyWorkClearedInTx(tx, { tenantId, cardType: 'STAFF', cardId: id, userId: card.userId });
-      if (!card.isActive && card.userId) {
-        const account = await tx.user.findUnique({
-          where: { tenantId, id: card.userId }, select: { isActive: true },
-        });
-        if (!account || account.isActive) throw new ConflictException('Pasif kart ve bağlı hesap uyuşmuyor.');
-        return unchanged(await tx.staffMember.findFirstOrThrow({ where: { tenantId, id, isActive: false } }));
-      }
+    return this.prisma.$transaction(async (tx) => {
       if (existing.userId) {
         const userResult = await tx.user.updateMany({
           where: { id: existing.userId, tenantId },
@@ -470,10 +371,6 @@ export class StaffService {
             'Bağlı kullanıcı hesabı deaktive edilemedi (tenant uyuşmazlığı veya veri bütünlüğü sorunu); pasifleştirme iptal edildi.'
           );
         }
-        await revokePersonAccessInTx(tx, {
-          tenantId, userId: existing.userId, actorUserId: writer.userId, actorRole: writer.role,
-          requestId: writer.requestId, authoritySource: 'OFFICE_F01_AUTHORIZATION_GUARD', source: 'OFFBOARDING',
-        }, auditConsumer);
       }
 
       const deactivated = await tx.staffMember.update({
@@ -481,28 +378,30 @@ export class StaffService {
         data: { isActive: false },
       });
 
-      await auditConsumer.logInTransaction(tx, {
-        tenantId,
-        action: 'STAFF_DEACTIVATE',
-        entityType: 'STAFF',
-        entityId: id,
-        userId: actor.userId,
-        actorType: 'USER',
-        decisionResult: 'SUCCESS',
-        reasonCode: 'OFFICE_F01_AUTHORIZED',
-        correlationId: actor.requestId,
-        requestId: actor.requestId,
-        policyRef: 'OFFICE-GOVERNANCE:OFF-INV-08',
-        policyVersion: '2026-08-13',
-        oldValues: { isActive: card.isActive },
-        newValues: { isActive: false },
-        metadata: {
-          actorRole: actor.role,
-          authoritySource: 'OFFICE_F01_AUTHORIZATION_GUARD',
-          linkedUserAccountDeactivated: Boolean(existing.userId),
-          softDelete: true,
-        },
-      });
+      if (actor && auditConsumer) {
+        await auditConsumer.logInTransaction(tx, {
+          tenantId,
+          action: 'STAFF_DEACTIVATE',
+          entityType: 'STAFF',
+          entityId: id,
+          userId: actor.userId,
+          actorType: 'USER',
+          decisionResult: 'SUCCESS',
+          reasonCode: 'OFFICE_F01_AUTHORIZED',
+          correlationId: actor.requestId,
+          requestId: actor.requestId,
+          policyRef: 'OFFICE-GOVERNANCE:OFF-INV-08',
+          policyVersion: '2026-08-13',
+          oldValues: { isActive: existing.isActive },
+          newValues: { isActive: false },
+          metadata: {
+            actorRole: actor.role,
+            authoritySource: 'OFFICE_F01_AUTHORIZATION_GUARD',
+            linkedUserAccountDeactivated: Boolean(existing.userId),
+            softDelete: true,
+          },
+        });
+      }
 
       return deactivated;
     });
@@ -565,36 +464,9 @@ export class StaffService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      // O-5: doğrulanmış giriş hesabı kapalı kalır. Eski bir davetle yeniden açılamaz.
-      const users = Prisma.join([...new Set([actor.userId, ...(existing.userId ? [existing.userId] : [])])]);
-      await tx.$queryRaw`SELECT "id" FROM "Lawyer" WHERE "tenantId" = ${tenantId}
-        AND "userId" IN (${users}) ORDER BY "id" FOR UPDATE`;
-      await tx.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "tenantId" = ${tenantId}
-        AND ("id" = ${id} OR "userId" IN (${users})) ORDER BY "id" FOR UPDATE`;
-      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId}
-        AND "id" IN (${users}) ORDER BY "id" FOR UPDATE`;
-      if (!this.officeApproval || !await this.officeApproval.isF01ActorAuthorized(actor.userId, tenantId, undefined, { write: true, db: tx })) {
-        throw new ForbiddenException('Personeli etkinleştirme yetkiniz yok.');
-      }
-      let detach = false;
-      if (existing.userId) {
-        const account = await tx.user.findFirst({
-          where: { id: existing.userId, tenantId, isActive: false, lawyer: null, staffMember: { id, tenantId } },
-          select: { id: true, passwordHash: true },
-        });
-        if (!account) throw new ConflictException('Kapalı hesap bağı doğrulanamadı.');
-        if (account.passwordHash === null) {
-          const retired = await revokePersonAccessInTx(tx, {
-            tenantId, actorUserId: actor.userId, userId: existing.userId, source: 'STAFF_REACTIVATE',
-            requestId: actor.requestId, actorRole: actor.role, authoritySource: 'F01',
-          }, auditConsumer);
-          if (!retired.pendingInviteAccount) throw new ConflictException('Davet hesabının bağı doğrulanamadı.');
-          detach = true;
-        }
-      }
       const { count } = await tx.staffMember.updateMany({
         where: { id, tenantId, isActive: false, updatedAt: existing.updatedAt },
-        data: { ...next, isActive: true, ...(detach ? { userId: null } : {}) },
+        data: { ...next, isActive: true },
       });
       if (count !== 1) {
         throw new ConflictException({
@@ -603,7 +475,7 @@ export class StaffService {
         });
       }
 
-      const context = await this.readReactivationContext(tx, tenantId, detach ? { id, userId: null } : existing);
+      const context = await this.readReactivationContext(tx, tenantId, existing);
 
       await auditConsumer.logInTransaction(tx, {
         tenantId,
@@ -627,8 +499,7 @@ export class StaffService {
           reviewedReactivation: true,
           linkedUserAccountExists: context.linkedAccount.exists,
           linkedUserAccountActive: context.linkedAccount.isActive,
-          linkedUserAccountChanged: detach,
-          pendingInviteDetached: detach,
+          linkedUserAccountChanged: false,
           caseAssignmentCount: context.caseAssignmentCount,
           responsibleCaseCount: context.responsibleCaseCount,
         },
@@ -677,8 +548,8 @@ export class StaffService {
    * gözden geçirdiği haliyle açar. Hepsi TEK transaction'da (biri başarısızsa hiçbiri yazılmaz):
    *  1. grant / revoke ile AYNI danışma kilidi (WorkScopePermissionService.lockPersonInTx);
    *  2. güncel DB rolü ADMIN (aynı tx; ön kontrol);
-   *  3. kilit sırası pasifleştirmeyle aynı: avukat → personel kartları → User satırları (sıralı). ADMIN ve F01 yazma yetkisi User
-   *     kilitleri ALINDIKTAN SONRA yeniden okunur: beklerken rol, kart bağı veya hesap durumu nedeniyle yetki kaybolursa
+   *  3. kilit sırası pasifleştirmeyle aynı: User satırları (sıralı) → personel kartı. Yazıma esas yetki kararı User
+   *     kilitleri ALINDIKTAN SONRA yeniden okunur: istek kilitte beklerken aktörün rolü kaldırılır ya da hesabı kapatılırsa
    *     kilit açıldığında 403 olur ve hiçbir şey yazılmaz;
    *  4. inceleme yeniden okunur; uygulanamıyorsa 409 STAFF_ACCOUNT_REOPEN_NOT_APPLICABLE, parmak izi tutmuyorsa
    *     409 STAFF_ACCOUNT_REVIEW_STALE (yalnız kimlik listesi değil: içerik, süre ve updatedAt parmak izine girer);
@@ -708,23 +579,18 @@ export class StaffService {
         const pre = await tx.staffMember.findFirst({ where: { id, tenantId }, select: { userId: true } });
         if (!pre) throw new NotFoundException('Personel bulunamadı');
         const users = [...new Set([actor.userId, ...(pre.userId ? [pre.userId] : [])])].sort();
-        // F01 için aktörün kartlarını da kilitle. Beklerken ilk kez bağlanan kartı User kilidinden sonra tekrar denetle.
-        await tx.$queryRaw`SELECT "id" FROM "Lawyer" WHERE "tenantId" = ${tenantId}
-          AND "userId" IN (${Prisma.join(users)}) ORDER BY "id" FOR UPDATE`;
-        await tx.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "tenantId" = ${tenantId}
-          AND ("id" = ${id} OR "userId" = ${actor.userId}) ORDER BY "id" FOR UPDATE`;
+        // Only the added contact path needs F01's Lawyer -> User locking; retain the original F02-only path.
+        const hasContactGrants = (await readContactReopenGrants(tx, tenantId, pre.userId, new Date())).length > 0;
+        if (hasContactGrants) await tx.$queryRaw`SELECT "id" FROM "Lawyer" WHERE "userId" = ${actor.userId} FOR SHARE`;
         await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId} AND "id" IN (${Prisma.join(users)}) ORDER BY "id" FOR UPDATE`;
         // Yazıma esas yetki kararı: aktörün User satırı artık bu transaction'ın kilidinde; kilit beklenirken commit olan rol
         // kaldırma / pasifleştirme burada görülür (READ COMMITTED yeni anlık görüntü) ve commit'e kadar değişemez.
         await this.assertCurrentAdmin(tx, tenantId, actor.userId);
-        if (!this.officeApproval || !await this.officeApproval.isF01ActorAuthorized(actor.userId, tenantId, undefined, { write: true, db: tx })) {
-          throw new ForbiddenException('Hesabı açmak için güncel F01 yazma yetkisi gerekir.');
-        }
+        await tx.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "tenantId" = ${tenantId} AND "id" = ${id} FOR UPDATE`;
 
         const now = new Date();
         const state = await this.readAccountReopenState(tx, tenantId, id, now);
         if (state.userId !== pre.userId) throw this.reopenConflict();
-        await assertNotOffboardingInTx(tx, tenantId, 'STAFF', id);
         if (!state.review.reopenable || !state.userId || !state.userUpdatedAt || state.tokenVersion === null || !state.review.account) {
           throw new ConflictException({
             code: 'STAFF_ACCOUNT_REOPEN_NOT_APPLICABLE',
@@ -754,21 +620,23 @@ export class StaffService {
         if (!Array.isArray(contactKeep) || contactKeep.some(g => typeof g !== 'string' || !contactIds.includes(g)) || new Set(contactKeep).size !== contactKeep.length) {
           throw new BadRequestException('Korunacak iletişim izni bu inceleme grubunda yok; hiçbir şey yazılmadı.');
         }
-        if (contactKeep.length) {
-          const office = await tx.office.findUnique({ where: { tenantId }, select: { id: true } });
-          if (!office || state.contactOfficeId !== office.id || state.review.account.role === 'VIEWER'
-            || state.review.contactAllowGrants.some(g => contactKeep.includes(g.id) && g.validUntil === null)) {
-            throw new ConflictException('İletişim izni için büro, rol veya sonlu bitiş doğrulanamadı; hiçbir şey yazılmadı.');
+        if (contactIds.length) {
+          if (!this.officeApproval || !await this.officeApproval.isF01ActorAuthorized(actor.userId, tenantId, undefined, { write: true, db: tx })) {
+            throw new ForbiddenException('İletişim izinleri için güncel F01 yazma yetkisi gerekir.');
+          }
+          if (contactKeep.length) {
+            const office = await tx.office.findUnique({ where: { tenantId }, select: { id: true } });
+            if (!office || state.contactOfficeId !== office.id || state.review.account.role === 'VIEWER'
+              || state.review.contactAllowGrants.some(g => contactKeep.includes(g.id) && g.validUntil === null)) {
+              throw new ConflictException('İletişim izni için büro, rol veya sonlu bitiş doğrulanamadı; hiçbir şey yazılmadı.');
+            }
           }
         }
         const contactExpire = contactIds.filter(g => !contactKeep.includes(g));
         const userId = state.userId;
 
         const opened = await tx.user.updateMany({
-          where: {
-            id: userId, tenantId, isActive: false, passwordHash: { not: null }, updatedAt: state.userUpdatedAt,
-            lawyer: null, staffMember: { id, tenantId },
-          },
+          where: { id: userId, tenantId, isActive: false, passwordHash: { not: null }, updatedAt: state.userUpdatedAt },
           data: { isActive: true, tokenVersion: { increment: 1 } },
         });
         if (opened.count !== 1) throw this.reopenConflict();
@@ -779,9 +647,6 @@ export class StaffService {
         const expiredContactGrantCount = await expireContactGrantsInTx(tx, auditConsumer, {
           tenantId, actorUserId: actor.userId, staffId: id, subjectUserId: userId, ids: contactExpire, now, requestId: actor.requestId,
         });
-        // Önceden kapatılmış hesaplarda ve inceleme kapsamı dışında kalan eski izinler.
-        await revokeK73ForSubjectInTx(tx, tenantId, userId, actor.userId, 'STAFF_ACCOUNT_REOPEN', auditConsumer);
-        await expireUnreviewedStaffAllowsInTx(tx, tenantId, userId, actor, 'STAFF_ACCOUNT_REOPEN', auditConsumer);
         const revoked = await tx.passwordResetToken.updateMany({
           where: { tenantId, userId, consumedAt: null, revokedAt: null, expiresAt: { gt: now } },
           data: { revokedAt: now },
@@ -857,7 +722,7 @@ export class StaffService {
 
   /** O-5b: inceleme ve yazımın ORTAK okuması; parmak izi kart + hesap + ALLOW satırlarının tam içeriğinden üretilir. */
   private async readAccountReopenState(
-    db: Prisma.TransactionClient,
+    db: AccountReopenReader,
     tenantId: string,
     staffId: string,
     now: Date,
@@ -868,17 +733,12 @@ export class StaffService {
       select: { id: true, isActive: true, updatedAt: true, userId: true, officeId: true },
     });
     if (!card) throw new NotFoundException('Personel bulunamadı');
-    await assertCardOfficeInTx(db, tenantId, card.officeId);
     const user = card.userId
       ? await db.user.findFirst({
-          where: { id: card.userId, tenantId, staffMember: { id: staffId, tenantId } },
-          select: {
-            id: true, role: true, isActive: true, tokenVersion: true, updatedAt: true, passwordHash: true,
-            lawyer: { select: { id: true } },
-          },
+          where: { id: card.userId, tenantId },
+          select: { id: true, role: true, isActive: true, tokenVersion: true, updatedAt: true, passwordHash: true },
         })
       : null;
-    if (user?.lawyer) throw new ConflictException('Kapalı hesap bağı doğrulanamadı.');
     const hasPassword = !!user && user.passwordHash !== null;
     const reason: StaffAccountReopenBlockReason | null = !card.isActive
       ? 'STAFF_INACTIVE'

@@ -11,12 +11,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { CaseService } from '../case.service';
 
-// Bu testin çıkarılan avukatı hesapsızdır. Gerçek kilit sırası K7.3 PG16 testindedir.
-jest.mock('../../office-lifecycle/lifecycle-locks', () => ({
-  ...jest.requireActual('../../office-lifecycle/lifecycle-locks'),
-  lockPeople: jest.fn(async () => ({ userId: null })),
-}));
-
 const makeService = () => {
   const stub = {} as any;
   const service = new CaseService(stub, stub, stub, stub, stub, stub, stub, stub, stub, stub);
@@ -51,9 +45,6 @@ describe('ASSIGN-4c CaseService.addCaseLawyer — CASE_LAWYER CREATE audit', () 
     }));
     (service as any).prisma = {
       case: { findFirst: jest.fn(async () => ({ id: 'case-1', tenantId: 'tenant-1' })) },
-      $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
-        sql.join('?').includes('FROM "Lawyer"') ? [{ id: 'law-1', isActive: true }] : []),
-      auditLog: { findFirst: jest.fn().mockResolvedValue(null) },
       lawyer: { findFirst: jest.fn(async () => ({ id: 'law-1', tenantId: 'tenant-1', lawyerRank: 'LAWYER', isActive: true })) },
       // WP-1d-5-9: addCaseLawyer count + doğrudan create (eski $transaction yok).
       caseLawyer: { findFirst: jest.fn(async () => null), count: jest.fn(async () => 0), create: txCreate },
@@ -90,7 +81,7 @@ describe('ASSIGN-4c CaseService.removeCaseLawyer — CASE_LAWYER DELETE audit', 
           lawyer: { userId: null },
         })),
         // WP-1d-5-9: non-responsible silme doğrudan delete (eski $transaction/auto-promote yok).
-        deleteMany: jest.fn(async () => ({ count: 1 })),
+        delete: jest.fn(async () => ({})),
       },
     };
     (service as any).prisma.$transaction = async (cb: any) => cb((service as any).prisma);
@@ -113,7 +104,7 @@ describe('ASSIGN-4c CaseService.removeCaseLawyer — CASE_LAWYER DELETE audit', 
 describe('ASSIGN-4c CaseService.batchUpdate — tenant guard + özet audit', () => {
   function setup(opts: { userFound?: any }) {
     const service = makeService();
-    const auditLog = jest.fn(async () => undefined);
+    const auditLog = jest.fn(async (_input?: unknown) => undefined);
     const updateMany = jest.fn(async () => ({ count: 2 }));
     const userFindFirst = jest.fn(async () => ('userFound' in opts ? opts.userFound : { id: 'u1', tenantId: 'tenant-1' }));
     (service as any).prisma = {

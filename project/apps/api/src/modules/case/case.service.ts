@@ -1,8 +1,5 @@
 import { Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException, Logger, Inject, forwardRef, Optional } from "@nestjs/common";
-import { lockPeople } from "../office-lifecycle/lifecycle-locks";
-import { lockK73CaseSubjectsInTx, revokeLostK73ScopesInTx } from '../client/client-special-category-access';
 import { PrismaService } from "@/prisma/prisma.service";
-import { assertNotOffboardingInTx, lastLifecycleAction } from "../office-lifecycle/access-state";
 import { buildCheckPenaltySummary, type CheckInstrumentRow, type CheckPenaltyItemRow } from "./check-penalty-summary";
 import { hasPendingCheckPenaltyFormation } from "../claim-item/formation-cek/check-penalty-formation-status";
 import { CekAutoGenerateFormationService } from "../claim-item/formation-cek/cek-auto-generate-formation.service";
@@ -22,7 +19,6 @@ import {
 import { OfficeApprovalService } from "../office-approval/office-approval.service";
 import { maskIban } from "@/common/pii-mask.util";
 import { resolveClientAddress } from "../client/client-address-resolver";
-import { CLIENT_CASE_MEMBERSHIP_ROLES, clientCaseMembershipWhere } from "../client/client-case-membership";
 import { CreateCaseDto, CreateDueDto, UpdateCaseDto, UpdateDueDto, CaseSubCategory, Currency, DueDto, DueType, InterestType, CaseInstrumentInputDto, CaseInstrumentSource, CaseStaffInputDto } from "./dto/case.dto";
 import { Prisma, LegalCaseStatus, InterestType as PrismaInterestType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode, type OfficeApprovalRequest } from "@prisma/client";
 import { mapDueTypeToClaimItemType, buildClaimItemData } from "./due-to-claim-item.mapper";
@@ -43,6 +39,7 @@ import {
   planDueOnlyEffectiveChange,
 } from "./due-canonical-item-guard";
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from "./due-canonical-overlay";
+import { lockExecutionActorRows } from "../office-approval/office-approval-execution-authority";
 import { assertClaimItemLifecycleMutation } from "../claim-item/claim-item-lifecycle-contract";
 import { CLAIM_ITEM_CASE_TARGET_TYPE, CLAIM_ITEM_HIGH_IMPACT_ACTION_CODE, CLAIM_ITEM_TARGET_TYPE } from "../claim-item/claim-item-approval.constants";
 import {
@@ -106,13 +103,10 @@ import { buildCalculationSummaryCurrencyStatus } from "./case-calculation-summar
 import { assertCaseClaimCurrency } from "../claim-item/case-claim-currency-policy";
 import { resolveInitialPolicy } from "../interest-engine/interest-strategy.config";
 import { mapDtoCaseTypeToInterestCaseType } from "./case-type-mapping";
-import { lockOperationOwnerInTx, validateResponsibleSelection } from "./responsible-candidates.service"; // M2-A3a: create'te ortak Dosya Sorumlusu validator
+import { validateResponsibleSelection } from "./responsible-candidates.service"; // M2-A3a: create'te ortak Dosya Sorumlusu validator
 // F02 P3-D1: dosya liste + detay görünüm kapsamı (saf sözleşme) ve büro geneli izin çözümü (DENY > ALLOW > NONE).
-import { isTaskViewScopeEnabled, TASK_VIEW_ALL_KEY, taskViewWhereFor } from "../task/task-view-scope";
-import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
 import { isCaseViewScopeEnabled } from "./case-view-scope";
-import { CaseViewScopeService, requireCaseViewScope } from "./case-view-scope.service";
-import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
+import { CaseViewScopeService } from "./case-view-scope.service";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
 import type { ExpenseSendApprovalOutcome } from '../client-notification/expense-send-approval.service';
@@ -167,6 +161,7 @@ import { DebtorType } from "@prisma/client";
 import { ClaimItemWriterRouterService } from "../claim-item/claim-item-writer-router.service";
 import { ClaimItemSourceIntegrityException } from "../claim-item/claim-item-source-integrity.guard";
 import { turkeyToday } from "../../common/turkey-calendar";
+import { explainDeniedLedgerRead } from "../../common/f03-denied-ledger-read";
 import { caseInterestTypeSourceForCreate, isUnconfirmedDefaultLegalInterest, readCaseInterestTypeSource } from "../../common/case-interest-type-source";
 import {
   CASE_OPEN_LAWYER_PERMISSIONS_AUDIT_ACTION,
@@ -703,20 +698,7 @@ export class CaseService {
     // sonrası. Yoksa beyan içeren açılış FAIL-CLOSED reddedilir (dosya oluşmaz); beyansız açılış etkilenmez.
     @Optional()
     private openingClaimRequests?: CaseOpeningClaimRequestsService,
-    @Optional()
-    private workScope?: WorkScopePermissionService,
   ) {}
-
-  /** Çağıranlar: findAll ve findOneVisible. Dosya erişimi bağlı görevleri görme izni vermez. */
-  private async embeddedTaskWhere(tenantId: string, actorUserId?: string): Promise<Prisma.TaskWhereInput> {
-    if (!isTaskViewScopeEnabled()) return { tenantId };
-    if (!actorUserId || !this.workScope) {
-      throw new ForbiddenException({ code: "TASK_VIEW_SCOPE_UNRESOLVED", message: "Görev görünüm kapsamı çözümlenemedi" });
-    }
-    const resolution = await this.workScope.resolve(this.prisma, tenantId, actorUserId, TASK_VIEW_ALL_KEY);
-    const scope = taskViewWhereFor(resolution, tenantId, actorUserId);
-    return scope ? { tenantId, AND: [scope] } : { tenantId };
-  }
 
   /**
    * F02 P3-D1 (owner kararı 07.11.2026; OFP-09 ikinci dilimi / E-2) — dosya LİSTE + DETAY görünüm kapsamı.
@@ -745,8 +727,8 @@ export class CaseService {
   /**
    * Due (dosya kalemi) yazımının YETKİLİ kararı — owner kararı 18.11.2026 (K3): yalnız aynı büroda bulunmak yetmez.
    * Yazma transaction'ı İÇİNDE, ilk yazımdan ÖNCE çalışır:
-   *  1. Aktörün yetkiyi taşıyan satırları `FOR SHARE` kilitlenir: `Lawyer` → `StaffMember` → `User`
-   *     (hesap kapatma ve kart bağlama ile aynı sıra) ve bu dosyadaki `CaseLawyer` / `CaseStaff` ataması. İptal (pasifleştirme,
+   *  1. Aktörün yetkiyi taşıyan satırları `FOR SHARE` kilitlenir: `Lawyer` → `User` (mevcut yürütme kilidi, iptal
+   *     yollarıyla aynı sıra), `StaffMember`, ve bu dosyadaki `CaseLawyer` / `CaseStaff` ataması. İptal (pasifleştirme,
    *     izin kaldırma, ekipten çıkarma) bu satırları UPDATE / DELETE eder: iptal önce commit ettiyse kilitli okuma
    *     yeni durumu görür → ret, yazım yok; bu kilit önce alındıysa iptal yazım commit / rollback olana dek bekler.
    *  2. Dosya kapsamı: dosya aynı büroda VE (bayrak açıksa) aktörün dosya görünüm kapsamında olmalı; değilse 404
@@ -772,9 +754,8 @@ export class CaseService {
     if (typeof actorUserId !== "string" || !actorUserId) {
       throw new DueWriteForbiddenException("HUMAN_ACTOR_NOT_ACTIVE_IN_TENANT");
     }
-    await tx.$queryRaw`SELECT "id" FROM "Lawyer" WHERE "tenantId" = ${tenantId} AND "userId" = ${actorUserId} FOR SHARE`;
-    await tx.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "tenantId" = ${tenantId} AND "userId" = ${actorUserId} FOR SHARE`;
-    await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId} AND "id" = ${actorUserId} FOR SHARE`;
+    await lockExecutionActorRows(tx, actorUserId);
+    await tx.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "userId" = ${actorUserId} FOR SHARE`;
     await tx.$queryRaw`
       SELECT cl."id" FROM "CaseLawyer" cl
       JOIN "Lawyer" l ON l."id" = cl."lawyerId"
@@ -853,97 +834,19 @@ export class CaseService {
   ): Promise<T> {
     if (!grantsPermission) return write(this.prisma);
     return this.prisma.$transaction(async (tx) => {
-      await this.assertCasePermissionGrantAuthorityInTx(tx, tenantId, actorUserId);
+      const allowed =
+        !!actorUserId &&
+        !!this.officeApproval &&
+        (await this.officeApproval.isF01WriteActorAuthorizedInTx(tx, actorUserId, tenantId));
+      if (!allowed) {
+        throw new ForbiddenException({
+          code: "CASE_PERMISSION_GRANT_FORBIDDEN",
+          message:
+            "Dosya yetkilerini verme/değiştirme yalnız ofis yönetim yetkisi (ADMIN veya PARTNER/MANAGER/yetkilendirilmiş avukat) ile yapılabilir.",
+        });
+      }
       return write(tx);
     });
-  }
-
-  /**
-   * F01 yönetim yetkisinin KİLİTLİ yeniden değerlendirmesi, çağıranın açtığı transaction içinde. Yazıdan ÖNCE
-   * çağrılır; yetki bu arada geri alındıysa yazı yapılmadan 403. `withCasePermissionGrantAuthority` ve kendi
-   * transaction'ını açan yollar (ekipten avukat çıkarma: K7.3 kapsam geri alımıyla aynı işlem) bunu kullanır.
-   */
-  private async assertCasePermissionGrantAuthorityInTx(
-    tx: Prisma.TransactionClient,
-    tenantId: string,
-    actorUserId: string | undefined,
-  ): Promise<void> {
-    const allowed =
-      !!actorUserId &&
-      !!this.officeApproval &&
-      (await this.officeApproval.isF01WriteActorAuthorizedInTx(tx, actorUserId, tenantId));
-    if (!allowed) {
-      throw new ForbiddenException({
-        code: "CASE_PERMISSION_GRANT_FORBIDDEN",
-        message:
-          "Dosya yetkilerini verme/değiştirme yalnız ofis yönetim yetkisi (ADMIN veya PARTNER/MANAGER/yetkilendirilmiş avukat) ile yapılabilir.",
-      });
-    }
-  }
-
-  /**
-   * Çağrıldığı yerler: removeCaseLawyer, removeCaseStaff, updateCaseStaff (canView kaybı).
-   * K7.3 öznesi ve aktör F01 denetiminden önce ayrılışla aynı sırada kilitlenir.
-   * Boş hesap bağı da kart kilidi altında tekrar doğrulanır.
-   */
-  private async lockMembershipRevocationInTx(
-    tx: Prisma.TransactionClient, tenantId: string, actorUserId: string,
-    cardType: "LAWYER" | "STAFF", cardId: string, expectedUserId: string | null,
-  ) {
-    const card = await lockPeople(tx, { tenantId, actorUserId, cardType, cardId }, []);
-    if (card.userId !== expectedUserId) throw new ConflictException("Üyenin hesap bağlantısı değişti. Listeyi yenileyin.");
-    await this.assertCasePermissionGrantAuthorityInTx(tx, tenantId, actorUserId);
-  }
-
-  /**
-   * Çağrıldığı yerler: create, addCaseLawyer, addCaseStaff.
-   * Aktör, operasyon sorumlusu ve yeni ekip aynı sırada kilitlenir. F01 ve operasyon
-   * kontrolleri User'a geçmeden önce iki kart türü de kilit altında olmalıdır.
-   * Hesap bağı veya canBeResponsible, ekip üyeliğine yeni koşul değildir.
-   */
-  private async lockTeamEntriesInTx(
-    tx: Prisma.TransactionClient, tenantId: string, actorId: string,
-    input: {
-      lawyerIds?: string[]; staffIds?: string[]; opening?: boolean;
-      defaultLawyers?: boolean; defaultStaff?: boolean;
-      responsibleLawyerId?: string | null; responsibleStaffId?: string | null;
-    },
-  ) {
-    type Row = { id: string; isActive: boolean; isDefaultForNewCases: boolean };
-    const lawyerIds = new Set(input.lawyerIds);
-    const staffIds = new Set(input.staffIds);
-    const lawyers = await tx.$queryRaw<Row[]>`
-      SELECT "id", "isActive", "isDefaultForNewCases" FROM "Lawyer" WHERE "tenantId" = ${tenantId}
-        AND ("userId" = ${actorId} OR "id" = ${input.responsibleLawyerId ?? null}
-          OR "id" = ANY(${[...lawyerIds]}::text[]) OR (${!!input.defaultLawyers} AND "isDefaultForNewCases" AND "isActive"))
-        ORDER BY "id" FOR SHARE`;
-    const staff = await tx.$queryRaw<Row[]>`
-      SELECT "id", "isActive", "isDefaultForNewCases" FROM "StaffMember" WHERE "tenantId" = ${tenantId}
-        AND ("userId" = ${actorId} OR "id" = ${input.responsibleStaffId ?? null}
-          OR "id" = ANY(${[...staffIds]}::text[]) OR (${!!input.defaultStaff} AND "isDefaultForNewCases" AND "isActive"))
-        ORDER BY "id" FOR SHARE`;
-    const check = async (kind: 'LAWYER' | 'STAFF', rows: Row[], ids: Set<string>, defaults?: boolean) => {
-      const cards = new Map(rows.map(row => [row.id, row]));
-      if (input.opening && kind === 'STAFF') {
-        const missing = [...ids].filter(id => !cards.has(id));
-        if (missing.length) throw new BadRequestException(`Geçersiz veya başka tenant'a ait personel: ${missing.join(', ')}`);
-      }
-      for (const id of ids) {
-        const card = cards.get(id);
-        if (!card) throw new NotFoundException(kind === 'LAWYER' ? 'Avukat bulunamadı' : 'Personel bulunamadı');
-        if (!card.isActive) throw new BadRequestException(kind === 'LAWYER'
-          ? 'Pasif avukat dosya ekibine eklenemez.' : 'Pasif personel dosya ekibine eklenemez.');
-        await assertNotOffboardingInTx(tx, tenantId, kind, id);
-      }
-      // Açık seçim reddedilebilir. Otomatik eklemede dondurulmuş kart atlanır,
-      // fakat sonradan eklenen bir varsayılanı ayırmak için kilitli kümede kalır.
-      if (defaults) {
-        for (const row of rows) if (row.isDefaultForNewCases && row.isActive) ids.add(row.id);
-      }
-    };
-    await check('LAWYER', lawyers, lawyerIds, input.defaultLawyers);
-    await check('STAFF', staff, staffIds, input.defaultStaff);
-    return { lawyerIds, staffIds };
   }
 
   private requireClaimItemWriterRouter(): ClaimItemWriterRouterService {
@@ -1112,15 +1015,18 @@ export class CaseService {
       for (const l of inlineLawyers) {
         // AK-2 — ortak transaction'da ön kontrol de AYNI client'tan okur: yetki kararı ile create
         // aynı snapshot üzerinde konuşur (yarış penceresi daralır, ikinci bağlantı istenmez).
-        // Yetkili kullanıcıya inceleme yanıtı verilebilir. Ön kontrol hiçbir kartı etkinleştirmez.
-        const reviewer = clientMutationActor?.userId
-          ? { userId: clientMutationActor.userId, role: clientMutationActor.role }
-          : undefined;
-        await this.lawyerService.assertCreateAuthorized(tenantId, this.toInlineLawyerCreateData(l), reviewer, txCtx);
+        await this.lawyerService.assertCreateAuthorized(tenantId, this.toInlineLawyerCreateData(l), undefined, txCtx); // AK-2
       }
     }
 
-    // 1) Avukat: doğrulanmış aktif kayıt bağlanır. İnceleme gerekiyorsa aynı işlem geri alınır.
+    // 1) Avukat — LawyerService.create: bar/tckn VEYA isim eşleşmesi → mevcut döndür (reactivate). Throw etmez.
+    //    AK-1a ARDIL (`/cases` ön kontrol yarışı): avukat OLUŞTURMA adım 0'dan SONRA, müvekkil yazmasından ÖNCE
+    //    gelir. Gerekçe: adım 0 ile bu create arasında eşleşen kayıt ayrıcalıklı hale gelirse create yine 403
+    //    verir (fail-closed) — eski sırada o ana dek inline müvekkil YAZILMIŞ oluyordu ve istek yarıda kalıyordu.
+    //    Bu sıra, avukat yetki kararı KESİNLEŞMEDEN hiçbir müvekkil satırının yazılmamasını sağlar. Genel
+    //    transaction refactor'ı hâlâ YAPILMADI: adım 1 ile adım 2 arası hata kalıcı avukat satırı bırakabilir
+    //    (avukat kaydı kimlik/isim eşleşmesiyle tekilleştirilen dizin kaydıdır; müvekkil yazması D01 yetkisine
+    //    tabi CLIENT mutasyonudur — öncelik müvekkil tarafındadır).
     if (dto.lawyers?.length) {
       for (const l of dto.lawyers) {
         if (l.id || !l.name || !l.surname) continue;
@@ -1454,8 +1360,8 @@ export class CaseService {
 
   /**
    * K3-A — istemcinin POST /cases gövdesinde verdiği MEVCUT avukat id'lerinin bu büroya ait olduğunu doğrular (tx öncesi,
-   * salt okuma). Başka büroya ait ya da var olmayan id → 400; hiçbir satır yazılmaz. Yeni üyeliğin aktiflik ve
-   * ayrılış denetimi kilit altında lockTeamEntriesInTx ile yapılır. Mevcut bağlar taranmaz.
+   * salt okuma). Başka büroya ait ya da var olmayan id → 400; hiçbir satır yazılmaz. Aktiflik burada REDDEDİLMEZ (mevcut
+   * davranış); pasif avukata varsayılan yetki uygulanmaz (applyManagementDefaultPermissionsInTx).
    *
    * @remarks Çağrıldığı yerler:
    * - CaseService.create() → POST /cases (tx öncesi)
@@ -1607,10 +1513,7 @@ export class CaseService {
     // Varsayılan davranış: arşivli dosyalar gizlenir; includeArchived=true iken hepsi gösterilir.
     if (!includeArchived) where.isArchived = false;
     if (status) where.status = status;
-    // FINAL-R01 B13-a1: müvekkil süzgeci CL-R06 üyelik kuralını okur (Case.clientId YA DA alacaklı rollü CaseClient);
-    // yalnız Case.clientId'ye bakmak ortak alacaklının dosyasını listeden düşürüyordu. AND katmanında durur
-    // (Prisma NOT yok; boş birincil müvekkilli dosya düşmez). Süzgeç yetki üretmez: görünüm kapsamı aşağıda aynen kesişir.
-    if (clientId) where.AND = [clientCaseMembershipWhere(clientId)];
+    if (clientId) where.clientId = clientId;
     // M2-G5c: Sahipsiz/noOwner = gerçek-kişi owner YOKLUĞU (responsibleLawyer/Staff İKİSİ de null).
     // Legacy sorumluPersonelId dolu olsa BİLE real-person owner yoksa SAHİPSİZ (eski sorumluPersonelId=null tanımı kaldırıldı).
     if (noOwner) {
@@ -1638,16 +1541,13 @@ export class CaseService {
     }
     // F02 P3-D1: kapsam AND katmanında → bütün süzgeçlerle KESİŞİR; data, total ve sayfalama aynı `where`'i kullanır.
     // (`where.lawyers` gibi süzgeç anahtarları ezilmez.)
-    if (viewScope) where.AND = [...(where.AND ?? []), viewScope];
+    if (viewScope) where.AND = [viewScope];
 
     const [cases, total] = await Promise.all([
       this.prisma.case.findMany({
         where,
         include: {
           client: { select: { id: true, name: true } },
-          // FINAL-R01 B13-a1: satırın üyelik bilgisi (yalnız alacaklı rolleri, yalnız kimlik + rol) — web istemci süzgeci
-          // sunucu süzgeciyle AYNI kuralı okur ve ortak alacaklı satırını yeniden elemez.
-          caseClients: { where: { role: { in: [...CLIENT_CASE_MEMBERSHIP_ROLES] } }, select: { clientId: true, role: true } },
           debtors: {
             include: { 
               debtor: { 
@@ -1689,7 +1589,7 @@ export class CaseService {
             take: 1,
             select: { id: true, status: true, totalAmount: true, dueDate: true, sentAt: true },
           },
-          _count: { select: { tasks: { where: await this.embeddedTaskWhere(tenantId, actorUserId) } } },
+          _count: { select: { tasks: true } },
         },
         orderBy: { updatedAt: "desc" },
         skip: (page - 1) * limit,
@@ -1821,7 +1721,7 @@ export class CaseService {
    */
   async findOneVisible(tenantId: string, id: string, actorUserId?: string) {
     const viewScope = await this.caseViewScope(tenantId, actorUserId);
-    const caseItem = await this.findOne(tenantId, id, viewScope, await this.embeddedTaskWhere(tenantId, actorUserId));
+    const caseItem = await this.findOne(tenantId, id, viewScope);
     const clientIds = [...new Set([
       ...(caseItem.client ? [caseItem.client.id] : []),
       ...caseItem.caseClients.map(row => row.client.id),
@@ -1856,8 +1756,8 @@ export class CaseService {
     };
   }
 
-  /** findOneVisible iki kapsamı ayrı çözer. İç güncelleme ve sayaç çağrıları görev taşımaz. */
-  async findOne(tenantId: string, id: string, viewScope: Prisma.CaseWhereInput | null = null, taskWhere?: Prisma.TaskWhereInput) {
+  /** `viewScope` yalnız findOneVisible'dan gelir; iç çağıranlar (güncelleme / sayaç yolları) kapsamsız okur. */
+  async findOne(tenantId: string, id: string, viewScope: Prisma.CaseWhereInput | null = null) {
     const caseItem = await this.prisma.case.findFirst({
       where: { id, tenantId, ...(viewScope ? { AND: [viewScope] } : {}) },
       include: {
@@ -1936,10 +1836,7 @@ export class CaseService {
             } 
           } 
         },
-        tasks: taskWhere ? {
-          where: taskWhere, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 10,
-          select: { id: true, status: true },
-        } : false,
+        tasks: { orderBy: { createdAt: "desc" }, take: 10 },
         collections: { orderBy: { date: "desc" } },
         dues: true,
         claimItems: { orderBy: { sortOrder: "asc" } },
@@ -2488,7 +2385,7 @@ export class CaseService {
    *   liste yazılır; isDefaultForNewCases ile MERGE YOK (kullanıcı default'u çıkardıysa eklenmez).
    *   Boş dizi → hiç personel (deselection'a saygı). staffMemberId dedupe edilir; tenant ownership
    *   doğrulanır (cross-tenant/nonexistent → BadRequestException, hiç create yapılmaz).
-   * - dtoStaff DİZİ DEĞİLse (undefined VEYA null) devirde olmayan etkin isDefaultForNewCases
+   * - dtoStaff DİZİ DEĞİLse (undefined VEYA null) mevcut davranış AYNEN korunur: isDefaultForNewCases
    *   personelleri eklenir. (ASSIGN-2a-FU: `Array.isArray` guard → `staff: null` payload'ı crash
    *   etmez, undefined gibi güvenli default'a düşer; @IsOptional null'a izin verdiği için gerekli.)
    * Saf: yalnız verilen tx üzerinde çalışır → izole test edilebilir (case-create-instruments deseni).
@@ -2498,8 +2395,7 @@ export class CaseService {
     tx: Prisma.TransactionClient,
     tenantId: string,
     caseId: string,
-    dtoStaff: CaseStaffInputDto[] | null | undefined,
-    lockedStaffIds: ReadonlySet<string>,
+    dtoStaff?: CaseStaffInputDto[],
   ): Promise<{ selectionProvided: boolean; assigned: { staffMemberId: string; roleOnCase: string }[] }> {
     const assigned: { staffMemberId: string; roleOnCase: string }[] = [];
 
@@ -2530,17 +2426,12 @@ export class CaseService {
       return { selectionProvided: true, assigned };
     }
 
-    // Seçim verilmediyse devirde olmayan varsayılan personeli ekle.
+    // dtoStaff undefined → eski davranış AYNEN: isDefaultForNewCases personelleri ekle.
     const defaultStaffMembers = await tx.staffMember.findMany({
       where: { tenantId, isDefaultForNewCases: true, isActive: true },
       select: { id: true, staffType: true },
     });
-    if (defaultStaffMembers.some(s => !lockedStaffIds.has(s.id))) {
-      throw new ConflictException("Varsayılan personel değişti. Listeyi yenileyin.");
-    }
     for (const staff of defaultStaffMembers) {
-      const last = await lastLifecycleAction(tx, { tenantId, cardType: 'STAFF', cardId: staff.id });
-      if (last?.action === 'OFFICE_ACCESS_FROZEN') continue;
       await tx.caseStaff.create({
         data: { caseId, staffMemberId: staff.id, roleOnCase: staff.staffType || 'PERSONEL' },
       });
@@ -2732,9 +2623,6 @@ export class CaseService {
     // transaction başlamadan önce doğrula. Legacy DueType.OTHER kayıtlarının read/update/
     // lifecycle yüzeyleri korunur; yalnız yeni formation admission fail-closed'dur.
     this.assertDueCreationAdmission(dto.dues ?? []);
-    for (const instrument of dto.instruments ?? []) {
-      assertCaseClaimCurrency(dto.currency ?? "TRY", instrument.currency);
-    }
     // Evrak kabulü (MANUAL + OCR): kaynağı kapalı ya da işlenemeyen TEK kayıt bile varsa → 400; dosya,
     // taraf, evrak, alacak kalemi ve (commit-sonrası) K3 talebi hiç oluşmaz. Evraksız açılış etkilenmez.
     this.assertCaseInstrumentAdmission(dto.instruments ?? [], {
@@ -2894,28 +2782,6 @@ export class CaseService {
         // transaction'ın en başında olduğu için hiçbir satır yazılmaz (403 → boş rollback).
         await this.resolveInlinePartiesInTx(tenantId, dto, clientMutationActor, partyTxCtx);
 
-        // Satır içinde eşleşen avukat da artık kimliğiyle biliniyor. Case yazılmadan önce
-        // seçili ve varsayılan adayları birlikte sabitle. Sonradan eklenen varsayılan kilitli değildir.
-        const team = await this.lockTeamEntriesInTx(tx, tenantId, userId, {
-          opening: true, lawyerIds: (dto.lawyers ?? []).flatMap(l => l.id ? [l.id] : []),
-          staffIds: (dto.staff ?? []).map(s => s.staffMemberId).filter(Boolean),
-          defaultLawyers: !historicalImport, defaultStaff: !historicalImport && !Array.isArray(dto.staff),
-          ...resolvedResponsible,
-        });
-        // Ön kontrolden sonra pasifleşen veya uygunluğunu kaybeden adayı yazma.
-        if (resolvedResponsible.responsibleLawyerId || resolvedResponsible.responsibleStaffId) {
-          await lockOperationOwnerInTx(tx, tenantId, userId, {
-            responsibleLawyerId: resolvedResponsible.responsibleLawyerId ?? undefined,
-            responsibleStaffId: resolvedResponsible.responsibleStaffId ?? undefined,
-          });
-        } else {
-          // Sorumlu seçilmezse de kartları beklerken aktörün hesabı kapanmış olabilir.
-          const [actor] = await tx.$queryRaw<{ role: string }[]>`
-            SELECT "role" FROM "User"
-            WHERE "tenantId" = ${tenantId} AND "id" = ${userId} AND "isActive" FOR SHARE`;
-          if (!actor || actor.role === "VIEWER") throw new ForbiddenException("Dosya işlemi için yetkiniz yok.");
-        }
-
         // 1. Alacaklıları (Clients) hazırla - tüm creditors'ları kaydet
         const clientIds: string[] = [];
         let primaryClientId: string | undefined;
@@ -3013,7 +2879,7 @@ export class CaseService {
             // A2: sorumlu boşsa oluşturan kullanıcıya (userId; yukarıda zorunlu) düşer — yeni dosya
             // sahipsiz kalamaz. Eski null kayıtlar için backfill YOK (ayrı PR).
             sorumluPersonelId: dto.sorumluPersonelId || userId,
-            // M2-A3a: gerçek kişi Dosya Sorumlusu — tx içinde kilit altında yeniden doğrulandı.
+            // M2-A3a: gerçek kişi Dosya Sorumlusu — tx-öncesi validate edildi (resolvedResponsible).
             // none → ikisi de null (sahipsiz, meşru); DB CHECK both-set'i ayrıca engeller.
             responsibleLawyerId: resolvedResponsible.responsibleLawyerId,
             responsibleStaffId: resolvedResponsible.responsibleStaffId,
@@ -3253,12 +3119,7 @@ export class CaseService {
           select: { id: true, lawyerRank: true },
         });
 
-        if (defaultInternLawyers.some(l => !team.lawyerIds.has(l.id))) {
-          throw new ConflictException("Varsayılan avukatlar değişti. Listeyi yenileyin.");
-        }
         for (const lawyer of defaultInternLawyers) {
-          const last = await lastLifecycleAction(tx, { tenantId, cardType: 'LAWYER', cardId: lawyer.id });
-          if (last?.action === 'OFFICE_ACCESS_FROZEN') continue;
           const createdIntern = await tx.caseLawyer.create({
             data: {
               caseId: newCase.id,
@@ -3300,14 +3161,13 @@ export class CaseService {
         }
 
         // 8. Personel ata (ASSIGN-2a). dto.staff verilmişse SEÇİM kanonik otorite (default ile
-        //    MERGE YOK); verilmemişse devirde olmayan varsayılanlar eklenir. Detay: assignCaseStaff.
+        //    MERGE YOK); verilmemişse mevcut isDefaultForNewCases davranışı AYNEN. Detay: assignCaseStaff.
         //    Tarihsel aktarım: `staff` verilmediyse BOŞ seçim sayılır → varsayılan personel eklenmez.
         const staffResult = await this.assignCaseStaff(
           tx,
           tenantId,
           newCase.id,
           historicalImport ? (dto.staff ?? []) : dto.staff,
-          team.staffIds,
         );
 
         // 8.5. CASE_OPENED domain event (HR-39: same-tx append)
@@ -3391,28 +3251,6 @@ export class CaseService {
                 claimItemIdByDueIndex: openingClaimItemIds,
               })
             : undefined;
-
-        // WP-1d-pre: ilk operasyon sorumlusu izi, dosya ile birlikte kalıcılaşır.
-        if (resolvedResponsible.responsibleLawyerId || resolvedResponsible.responsibleStaffId) {
-          await this.auditService.logInTransaction(tx, {
-            tenantId,
-            action: 'CREATE',
-            entityType: 'CASE',
-            entityId: newCase.id,
-            userId,
-            oldValues: { responsibleLawyerId: null, responsibleStaffId: null },
-            newValues: {
-              responsibleLawyerId: resolvedResponsible.responsibleLawyerId,
-              responsibleStaffId: resolvedResponsible.responsibleStaffId,
-            },
-            metadata: {
-              changeType: 'OPERATION_OWNER_INITIALIZED',
-              source: 'CaseService.create',
-              createdById: userId,
-              temporalOrigin: true,
-            },
-          });
-        }
 
         return { case: createdCase, clientIds, lawyerIds: dto.lawyers?.map(l => l.id).filter(Boolean) || [], staffResult, responsibleKeptId, responsibleDemotedIds, openingClaimRequests };
       }, CASE_CREATE_TRANSACTION_OPTIONS);
@@ -3507,6 +3345,32 @@ export class CaseService {
           newValues: { fileNumber: result.case.fileNumber, type: result.case.type },
           description: `Yeni takip oluşturuldu: ${result.case.fileNumber}`,
         });
+
+        // WP-1d-pre: creation-anı canonical operasyon owner audit (sorumluluk yaşam-döngüsünün
+        // BAŞLANGIÇ event'i; WP-1a değişim + WP-1b createdById ile temporal sorgunun ön-koşulu).
+        // YALNIZ create payload'ında gerçek-kişi owner (responsibleLawyer/Staff) SET edildiyse yazılır;
+        // legacy sorumluPersonelId BAŞKA kavram, buraya GİRMEZ (karıştırma yasağı). tx commit SONRASI →
+        // create başarısızsa yazılmaz. AuditLog tek otorite (yeni tablo/migration YOK).
+        if (resolvedResponsible.responsibleLawyerId || resolvedResponsible.responsibleStaffId) {
+          await this.auditService.log({
+            tenantId,
+            action: 'CREATE',
+            entityType: 'CASE',
+            entityId: result.case.id,
+            userId,
+            oldValues: { responsibleLawyerId: null, responsibleStaffId: null },
+            newValues: {
+              responsibleLawyerId: resolvedResponsible.responsibleLawyerId,
+              responsibleStaffId: resolvedResponsible.responsibleStaffId,
+            },
+            metadata: {
+              changeType: 'OPERATION_OWNER_INITIALIZED',
+              source: 'CaseService.create',
+              createdById: userId,
+              temporalOrigin: true,
+            },
+          });
+        }
 
         // ASSIGN-4b: create dedupe fazla sorumlu düşürdüyse CASE_LAWYER UPDATE olarak audit'le
         // (avukat CREATE/DELETE audit'i 4c kapsamında; burada YALNIZ otomatik demote loglanır).
@@ -3649,24 +3513,23 @@ export class CaseService {
     }
     delete data.clientId;
 
-    // Takip yolu zorunlu kolondur: boş gönderilirse yazılmaz. Değişmeyen icra dairesi de yazılmaz (dosyanın UYAP kodu korunur).
-    if (data.executionPath === null) delete data.executionPath;
-    if (data.executionOfficeId === (existing as any)?.executionOfficeId) delete data.executionOfficeId;
-
-    // CASE-UPDATE-FK-TENANT: courtId + executionOfficeId tenant ownership guard (cross-tenant/geçersiz → 400;
-    // null/undefined → atla — "" yukarıda undefined'a çevrildi). clientId CBND-1 ile yukarıda ele alındı (asla
-    // write edilmediği için FK doğrulaması gereksiz).
-    await this.validateCaseFkOwnership(tenantId, { courtId: data.courtId, executionOfficeId: data.executionOfficeId });
-
-    // İcra dairesi değiştiyse UYAP birim kodu da yeni daireninkidir; dairenin kodu yoksa eskisi kalmaz, uyarı açılır (create() ile aynı).
-    if (data.executionOfficeId) {
-      const executionOffice = await this.prisma.executionOffice.findFirst({
-        where: { id: data.executionOfficeId, tenantId },
+    // İcra dairesi değiştiyse ve UYAP kodu yoksa, icra dairesinden al
+    if (data.executionOfficeId && !data.uyapBirimKodu) {
+      const executionOffice = await this.prisma.executionOffice.findUnique({
+        where: { id: data.executionOfficeId },
         select: { uyapCode: true },
       });
-      data.uyapBirimKodu = executionOffice?.uyapCode || null;
-      data.hasUyapWarning = !data.uyapBirimKodu;
+      if (executionOffice?.uyapCode) {
+        data.uyapBirimKodu = executionOffice.uyapCode;
+        data.hasUyapWarning = false;
+      }
     }
+
+    // CASE-UPDATE-FK-TENANT: courtId tenant ownership guard (cross-tenant/geçersiz → 400; null/undefined
+    // → atla — "" yukarıda undefined'a çevrildi). clientId CBND-1 ile yukarıda ele alındı (asla write
+    // edilmediği için FK doğrulaması gereksiz). executionOfficeId UpdateCaseDto'da YOK (forbidNonWhitelisted
+    // PUT'ta bloklar) → burada doğrulanmaz; o yol patchFlags()'te ele alınır.
+    await this.validateCaseFkOwnership(tenantId, { courtId: data.courtId });
 
     // K3-L (owner GO 2026-09-30 madde 3): oluşturmadaki belge türü sözleşmesi güncellemede de geçerli. Yalnız alt form
     // bir KAMBİYO formuna DEĞİŞİYORSA sonuç durum denetlenir — takip türü bu uçta gönderilemez, mevcut kayıttan alınır.
@@ -3684,10 +3547,10 @@ export class CaseService {
       if (conflict) throw new BadRequestException(conflict);
     }
 
-    const write = async (db: Prisma.TransactionClient) => {
-      if (!guardClassification) return db.case.update({ where: { id }, data });
+    let updated;
+    if (guardClassification) {
       // Denetimden sonra takip türü (eşzamanlı toplu güncelleme) değiştiyse çelişki sızmasın: koşullu yazma
-      const written = await db.case.updateMany({
+      const written = await this.prisma.case.updateMany({
         where: { id, tenantId, takipTuruId: currentTakipTuruId },
         data,
       });
@@ -3697,28 +3560,13 @@ export class CaseService {
           message: 'Dosyanın takip türü bu sırada değişti; sayfayı yenileyip yeniden deneyin. Güncelleme yapılmadı.',
         });
       }
-      return db.case.findFirst({ where: { id, tenantId } });
-    };
-    // K-EK-04: eski `status` alanı da dosyayı kapatır; değişiyorsa bekleyen mali kapanış onayı dosya kilidi altında denetlenir.
-    // Değişmeyen değer yazılmaz: bayat okumayla eşzamanlı bir durum değişikliğini geri almasın.
-    const statusChanges = data.status !== undefined && data.status !== (existing as any)?.status;
-    if (!statusChanges) delete data.status;
-    const updated = await (statusChanges
-      ? auditPendingFinancialCloseRefusal(this.auditService, { tenantId, caseId: id, actorUserId: userId, refusedStatus: data.status }, () =>
-          this.prisma.$transaction(async (tx) => {
-            await lockCaseStatus(tx, tenantId, id);
-            await assertNoPendingFinancialClose(tx, tenantId, id);
-            return write(tx);
-          }),
-        )
-      : write(this.prisma)
-    ).catch((error) => {
-      // Bu gövdenin yazabildiği tek tekil alan dosya numarasıdır (büro içinde tekil) → create() ile aynı 409.
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-        throw new ConflictException(`Bu dosya numarası (${data.fileNumber}) zaten kullanılıyor`);
-      }
-      throw error;
-    });
+      updated = await this.prisma.case.findFirst({ where: { id, tenantId } });
+    } else {
+      updated = await this.prisma.case.update({
+        where: { id },
+        data,
+      });
+    }
 
     // Audit log
     await this.auditService.log({
@@ -3797,11 +3645,9 @@ export class CaseService {
     // Transaction içinde silme ve audit log (veri bütünlüğü için)
     try {
       await this.prisma.$transaction(async (tx) => {
-        const k73Subjects = await lockK73CaseSubjectsInTx(tx, tenantId, id);
         await tx.case.delete({
           where: { id },
         });
-        for (const subject of k73Subjects) await revokeLostK73ScopesInTx(tx, tenantId, subject, userId, this.auditService);
 
         // CS2: audit artık GERÇEKTEN aynı transaction'da (logInTransaction; eski log() tx-bağsızdı
         // — audit yazılamazsa silme de rollback olur, audit'siz silme kalmaz).
@@ -3832,34 +3678,27 @@ export class CaseService {
     return { success: true };
   }
 
-  /**
-   * K-EK-09 (FINAL R03): sayaçlar dosya listesiyle (`findAll`) AYNI görünüm kapsamındadır; büro geneli yalnız
-   * `office.cases.view_all` ALLOW ile. Bayrak kapalıyken koşul bugünkü hâliyle kalır.
-   * Çağıran: CaseController.getStats → GET /cases/stats.
-   */
-  async getStats(tenantId: string, actorUserId?: string) {
-    const caseFilter = await requireCaseViewScope(this.caseViewScopeService)?.caseRowFilter(tenantId, actorUserId);
-    const visible: Prisma.CaseWhereInput = caseFilter ? { tenantId, AND: [caseFilter] } : { tenantId };
+  async getStats(tenantId: string) {
     const [total, active, closed, thisMonth, ownerless, legalResponsibleMissing] = await Promise.all([
-      this.prisma.case.count({ where: visible }),
-      this.prisma.case.count({ where: { ...visible, status: "ACTIVE" } }),
-      this.prisma.case.count({ where: { ...visible, status: "CLOSED" } }),
+      this.prisma.case.count({ where: { tenantId } }),
+      this.prisma.case.count({ where: { tenantId, status: "ACTIVE" } }),
+      this.prisma.case.count({ where: { tenantId, status: "CLOSED" } }),
       this.prisma.case.count({
         where: {
-          ...visible,
+          tenantId,
           createdAt: {
             gte: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
           },
         },
       }),
       // M2-G5c: Sahipsiz = gerçek-kişi owner yok (responsibleLawyer/Staff ikisi de null); legacy sorumluPersonelId sayılmaz.
-      this.prisma.case.count({ where: { ...visible, responsibleLawyerId: null, responsibleStaffId: null } }),
+      this.prisma.case.count({ where: { tenantId, responsibleLawyerId: null, responsibleStaffId: null } }),
       // WP-3a: LEGAL_RESPONSIBLE_MISSING — aktif (status=ACTIVE) hukuki dosyada operasyon owner PERSONEL
       // (responsibleStaffId dolu) AMA hukuki sorumlu avukat YOK (CaseLawyer.isResponsible=true hiç yok).
       // Warn/report sinyali (kırmızı bayrak); BLOCK YOK. Legacy sorumluPersonelId bu sayıma girmez.
       this.prisma.case.count({
         where: {
-          ...visible,
+          tenantId,
           status: "ACTIVE",
           responsibleStaffId: { not: null },
           lawyers: { none: { isResponsible: true } },
@@ -3904,7 +3743,7 @@ export class CaseService {
   // Dosya flag'lerini güncelle (K.47-50)
   // CS2: actor + audit eklendi — isArchived dahil flag değişimleri artık İZLİ (önceden ne userId
   // alıyordu ne audit yazıyordu; arşivleme anonim/izsizdi). Semantik DEĞİŞMEDİ (allowedFlags aynı).
-  async patchFlags(tenantId: string, id: string, dto: Partial<UpdateCaseDto>, actor?: { userId?: string }) {
+  async patchFlags(tenantId: string, id: string, dto: Partial<UpdateCaseDto> & { isAutomationEnabled?: boolean }, actor?: { userId?: string }) {
     const existing = await this.findOne(tenantId, id);
 
     // P3-2B-3: caseStatus yan-kapısı KAPALI. Statü değişimi YALNIZCA POST /case-status/:caseId/change'ten
@@ -3979,8 +3818,6 @@ export class CaseService {
    *
    * ASSIGN-4c: `sorumluPersonelId` (User) tenant'a ait mi doğrulanır (yoksa BadRequest);
    * updateMany sonrası tek özet `CASE` UPDATE audit'i üretilir (dosya-başına audit YOK).
-   * K-EK-09: yazma dosya kapsamı ister — bayrak açıkken listede aktörün göremediği (ya da var olmayan) TEK dosya varsa
-   * hiçbir dosya güncellenmez (404); büro geneli izin / bayrak kapalı → bugünkü davranış.
    *
    * @remarks Çağrıldığı yerler:
    * - CaseController.batchUpdate() → POST /cases/batch-update
@@ -3998,13 +3835,6 @@ export class CaseService {
     },
     userId: string, // WP-1c-2: user-driven toplu güncelleme → actor zorunlu
   ) {
-    // Prisma `in: undefined` süzgecini DÜŞÜRÜR: liste gönderilmezse büronun bütün dosyaları güncellenirdi → ilk okumadan önce ret.
-    if (!Array.isArray(caseIds) || caseIds.some((id) => typeof id !== "string" || !id)) {
-      throw new BadRequestException("Güncellenecek dosyalar geçerli bir liste olarak gönderilmelidir. Dosyaları yeniden seçip tekrar deneyin.");
-    }
-    const visible = await requireCaseViewScope(this.caseViewScopeService)?.visibleCaseIds(tenantId, userId, caseIds);
-    if (visible && caseIds.some((id) => !visible.has(id))) throw new NotFoundException("Dosya bulunamadı");
-
     // Lookup ID'lerinin bu tenant'a ait olduğunu kontrol et
     await this.validateLookupIds(tenantId, {
       riskId: updates.riskId,
@@ -4102,9 +3932,8 @@ export class CaseService {
     return { updatedCount: result.count };
   }
 
-  // Eksik UYAP kodlarını düzelt (K-EK-09: bayrak açıkken yalnız aktörün görebildiği dosyalar)
-  async fixMissingUyapCodes(tenantId: string, actorUserId?: string) {
-    const caseFilter = await requireCaseViewScope(this.caseViewScopeService)?.caseRowFilter(tenantId, actorUserId);
+  // Eksik UYAP kodlarını düzelt
+  async fixMissingUyapCodes(tenantId: string) {
     // UYAP kodu olmayan ama icra dairesi olan takipleri bul
     const casesWithoutUyap = await this.prisma.case.findMany({
       where: {
@@ -4114,7 +3943,6 @@ export class CaseService {
           { uyapBirimKodu: null },
           { uyapBirimKodu: '' },
         ],
-        ...(caseFilter ? { AND: [caseFilter] } : {}),
       },
       include: {
         executionOffice: {
@@ -4525,7 +4353,7 @@ export class CaseService {
     const updated = await this.withCasePermissionGrantAuthority(tenantId, userId, grantsLawyerPermission, (db) =>
       db.caseLawyer
       .update({
-        where: { id: caseLawyerId, ...(data.role !== undefined ? { caseId, isResponsible: false } : {}) },
+        where: { id: caseLawyerId },
         data: updateData,
         include: {
           lawyer: {
@@ -4540,9 +4368,6 @@ export class CaseService {
         },
       })
       .catch((e) => {
-        if (data.role !== undefined && e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2025') {
-          throw new ConflictException("Avukatın dosya sorumluluğu değişti. Listeyi yenileyin.");
-        }
         throw this.toCaseLawyerConflict(e);
       }),
     );
@@ -4706,16 +4531,7 @@ export class CaseService {
     // hasResponsible=false iken → demote edilecek kimse yok). P2002 → 409 dönüşümü defansif korunur.
     // K4-2 + ekip üyeliği: yazı kilitli F01 değerlendirmesiyle aynı tx'te; ASSIGN-4c CREATE denetimi de aynı tx'te
     // (DV207 G2 deseni: üyelik ile denetim kaydı birlikte commit edilir ya da birlikte geri alınır).
-    return this.prisma.$transaction(async db => {
-      await this.lockTeamEntriesInTx(db, tenantId, userId, { lawyerIds: [data.lawyerId] });
-      await this.assertCasePermissionGrantAuthorityInTx(db, tenantId, userId);
-      // Varsayılan rol ve imza ön okumadaki rütbeden türetildi. Kart kilidi beklerken değişmiş olabilir.
-      const current = await db.lawyer.findFirst({
-        where: { id: data.lawyerId, tenantId }, select: { lawyerRank: true },
-      });
-      if (!current || current.lawyerRank !== lawyer.lawyerRank) {
-        throw new ConflictException("Avukat rütbesi değişti. Listeyi yenileyin.");
-      }
+    return this.withCasePermissionGrantAuthority(tenantId, userId, true, async (db) => {
       const caseLawyer = await db.caseLawyer
         .create({
           data: {
@@ -4781,7 +4597,6 @@ export class CaseService {
     // CaseLawyer'ın bu dosyaya ait olduğunu kontrol et
     const caseLawyer = await this.prisma.caseLawyer.findFirst({
       where: { id: caseLawyerId, caseId },
-      include: { lawyer: { select: { userId: true } } },
     });
     if (!caseLawyer) throw new NotFoundException("Avukat ataması bulunamadı");
 
@@ -4794,20 +4609,16 @@ export class CaseService {
       );
     }
 
-    // L6: non-responsible removal still never promotes another lawyer.
-    // K7.3 adds atomic scoped revocation and audit to the existing removal.
-    return this.prisma.$transaction(async tx => {
-      // Ekip ÜYELİĞİ: F01 yetkisinin kilitli yeniden değerlendirmesi silmeyle AYNI işlemde (ekleme yoluyla aynı
-      // kural). Erken kontrolden sonra geri alınan yetkiyle son bir çıkarma kalıcı olamaz.
-      await this.lockMembershipRevocationInTx(tx, tenantId, userId, "LAWYER", caseLawyer.lawyerId, caseLawyer.lawyer.userId);
-      const removed = await tx.caseLawyer.deleteMany({
-        where: { id: caseLawyerId, caseId, isResponsible: false, case: { tenantId } },
-      });
-      if (removed.count !== 1) throw new ConflictException("Avukatın dosya sorumluluğu değişti. Listeyi yenileyin.");
-      await revokeLostK73ScopesInTx(tx, tenantId, caseLawyer.lawyer.userId, userId, this.auditService);
+    // L6: sorumlu-OLMAYAN avukat silme. WP-1d-5-9: otomatik promote YOK (responsible silinmiyor).
+    // R6 (main #3307'nin yayın hattı karşılığı, 19.11.2026): silme ve CASE_LAWYER DELETE denetim kaydı, F01 yetkisinin
+    // kilitli yeniden değerlendirmesiyle AYNI işlemde (ekleme yoluyla aynı kural: withCasePermissionGrantAuthority).
+    // Denetim yazımı düşerse çıkarma da geri alınır; erken kontrolden sonra geri alınan yetkiyle son bir çıkarma kalıcı
+    // olamaz. main'deki K7.3 kapsam geri alımı (revokeLostK73ScopesInTx) yayın hattında yoktur; bu hatta uygulanmaz.
+    return this.withCasePermissionGrantAuthority(tenantId, userId, true, async (db) => {
+      await db.caseLawyer.delete({ where: { id: caseLawyerId } });
 
-      // Relation removal, K7.3 revocation and audit commit together.
-      await this.auditService.logInTransaction(tx, {
+      // ASSIGN-4c: avukat çıkarması CASE_LAWYER DELETE olarak audit'lenir (oldValues silinen kayıttan).
+      await this.auditService.logInTransaction(db as Prisma.TransactionClient, {
         tenantId,
         action: 'DELETE',
         entityType: 'CASE_LAWYER',
@@ -4861,9 +4672,7 @@ export class CaseService {
     roleOnCase?: string;
   }, userId: string) {
     await this.assertCanGrantCasePermissions(tenantId, userId);
-    return this.prisma.$transaction(async db => {
-      await this.lockTeamEntriesInTx(db, tenantId, userId, { staffIds: [data.staffMemberId] });
-      await this.assertCasePermissionGrantAuthorityInTx(db, tenantId, userId);
+    return this.withCasePermissionGrantAuthority(tenantId, userId, true, async (db) => {
       const caseExists = await db.case.findFirst({ where: { id: caseId, tenantId } });
       if (!caseExists) throw new NotFoundException("Dosya bulunamadı");
       const staffMember = await db.staffMember.findFirst({ where: { id: data.staffMemberId, tenantId } });
@@ -4887,15 +4696,13 @@ export class CaseService {
   /// <remarks>Called by CaseController.removeCaseStaff → DELETE /cases/:id/staff/:caseStaffId.</remarks>
   async removeCaseStaff(tenantId: string, caseId: string, caseStaffId: string, userId: string) {
     await this.assertCanGrantCasePermissions(tenantId, userId);
-    return this.prisma.$transaction(async db => {
+    return this.withCasePermissionGrantAuthority(tenantId, userId, true, async (db) => {
       const caseExists = await db.case.findFirst({ where: { id: caseId, tenantId } });
       if (!caseExists) throw new NotFoundException("Dosya bulunamadı");
-      const caseStaff = await db.caseStaff.findFirst({ where: { id: caseStaffId, caseId }, include: { staffMember: { select: { userId: true } } } });
+      const caseStaff = await db.caseStaff.findFirst({ where: { id: caseStaffId, caseId } });
       if (!caseStaff) throw new NotFoundException("Personel ataması bulunamadı");
-      await this.lockMembershipRevocationInTx(db, tenantId, userId, "STAFF", caseStaff.staffMemberId, caseStaff.staffMember.userId);
       const removed = await db.caseStaff.delete({ where: { id: caseStaffId } });
-      await revokeLostK73ScopesInTx(db, tenantId, caseStaff.staffMember.userId, userId, this.auditService);
-      await this.auditService.logInTransaction(db, {
+      await this.auditService.logInTransaction(db as Prisma.TransactionClient, {
         tenantId, action: "DELETE", entityType: "CASE_STAFF", entityId: caseStaffId, userId,
         oldValues: { caseId, staffMemberId: removed.staffMemberId, roleOnCase: removed.roleOnCase },
         description: "Dosya personeli çıkarıldı",
@@ -4931,28 +4738,26 @@ export class CaseService {
     if (data.receiveNotifications !== undefined) updateData.receiveNotifications = data.receiveNotifications;
     if (data.notes !== undefined) updateData.notes = data.notes;
 
-    return this.prisma.$transaction(async db => {
+    const write = async (db: Prisma.TransactionClient | PrismaService) => {
       const caseExists = await db.case.findFirst({ where: { id: caseId, tenantId } });
       if (!caseExists) throw new NotFoundException("Dosya bulunamadı");
-      const caseStaff = await db.caseStaff.findFirst({ where: { id: caseStaffId, caseId }, include: { staffMember: { select: { userId: true } } } });
+      const caseStaff = await db.caseStaff.findFirst({ where: { id: caseStaffId, caseId } });
       if (!caseStaff) throw new NotFoundException("Personel ataması bulunamadı");
-      if (data.canView === false) {
-        await this.lockMembershipRevocationInTx(db, tenantId, userId, "STAFF", caseStaff.staffMemberId, caseStaff.staffMember.userId);
-      } else if (grantsStaffPermission) {
-        await this.assertCasePermissionGrantAuthorityInTx(db, tenantId, userId);
-      }
       const updated = await db.caseStaff.update({
         where: { id: caseStaffId }, data: updateData,
         include: { staffMember: { select: { id: true, firstName: true, lastName: true, staffType: true } } },
       });
-      if (data.canView === false) await revokeLostK73ScopesInTx(db, tenantId, caseStaff.staffMember.userId, userId, this.auditService);
-      await this.auditService.logInTransaction(db, {
+      await this.auditService.logInTransaction(db as Prisma.TransactionClient, {
         tenantId, action: "UPDATE", entityType: "CASE_STAFF", entityId: caseStaffId, userId,
         newValues: updateData,
         description: `Dosya personeli güncellendi: ${updated.staffMember.firstName} ${updated.staffMember.lastName}`,
       });
       return updated;
-    });
+    };
+    // Notes/notification updates retain their existing authority, with atomic audit too.
+    return grantsStaffPermission
+      ? this.withCasePermissionGrantAuthority(tenantId, userId, true, write)
+      : this.prisma.$transaction(write);
   }
 
   // ==================== ALACAK KALEMLERİ (DUES) ====================
@@ -5293,7 +5098,6 @@ export class CaseService {
 
       this.assertDuePatchAdmission(due.type as DueType, data.type);
       assertGenericDueTypeTransition(due.type as DueType, data.type);
-      assertCaseClaimCurrency(caseExists.currency, data.currency === undefined ? due.currency : data.currency);
       const normalizedInterest = this.normalizeDueInterestForWrite(data, actorUserId, due);
 
       const claimItem = await this.findLockedDueSyncClaimItem(tx, tenantId, caseId, dueId);
@@ -6368,12 +6172,12 @@ export class CaseService {
     }));
     // Seçimlik sorumluluk (karar günlüğü 2026-11-15): kalem başına tür, pay / tavan, borçlu hesabına sayılan mahsup ve
     // kalan sorumluluk — her okumada kalem sayacı + defterden türetilir (saklanmaz). Mevcut alanlar aynı değerlerle kalır.
-    const liability = await loadCaseLiabilityContext(this.prisma, {
+    const liability = await explainDeniedLedgerRead(loadCaseLiabilityContext(this.prisma, {
       tenantId,
       caseId,
       items: caseData.claimItems as unknown as DebtorLedgerItemRow[],
       always: true,
-    });
+    }));
     // Borçlu ADINA emanette tutulan fazla ödemeler (sorumluluğu aşan, mahsup edilemeyen tutar). Yalnız gösterim:
     // kalan / toplam hesabına girmez. Borçlu atfı olmayan (dosya düzeyi) fazla ödeme bu görünümün kapsamı değildir.
     const debtorOverpayments = (
@@ -6415,12 +6219,12 @@ export class CaseService {
       },
     });
     if (!caseData) throw new NotFoundException("Dosya bulunamadı");
-    const liability = await loadCaseLiabilityContext(this.prisma, {
+    const liability = await explainDeniedLedgerRead(loadCaseLiabilityContext(this.prisma, {
       tenantId,
       caseId,
       items: caseData.claimItems as unknown as DebtorLedgerItemRow[],
       always: true,
-    });
+    }));
     return buildClaimLiabilityState({
       items: caseData.claimItems.map((item: any) => ({
         id: item.id,

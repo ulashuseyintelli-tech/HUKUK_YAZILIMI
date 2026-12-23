@@ -416,10 +416,10 @@ describe('ACCT-5B Financial Statement projection service', () => {
         ],
       },
     });
-    expect((report as Record<string, unknown>).rows).toBeUndefined();
-    expect((report as Record<string, unknown>).totals).toBeUndefined();
-    expect((report as Record<string, unknown>).diagnostics).toBeUndefined();
-    expect((report as Record<string, unknown>).sourceBreakdown).toBeUndefined();
+    expect(Reflect.get(report, 'rows')).toBeUndefined();
+    expect(Reflect.get(report, 'totals')).toBeUndefined();
+    expect(Reflect.get(report, 'diagnostics')).toBeUndefined();
+    expect(Reflect.get(report, 'sourceBreakdown')).toBeUndefined();
   });
 
   it('keeps currency explicit and does not perform silent FX conversion', async () => {
@@ -438,8 +438,8 @@ describe('ACCT-5B Financial Statement projection service', () => {
       expect.objectContaining({ code: 'NO_FX_CONVERSION' }),
       expect.objectContaining({ code: 'LEGAL_LEDGER_COMPARISON_NOT_AUTHORITATIVE' }),
     ]);
-    expect((report as Record<string, unknown>).reportingCurrency).toBeUndefined();
-    expect((report as Record<string, unknown>).fxRate).toBeUndefined();
+    expect(Reflect.get(report, 'reportingCurrency')).toBeUndefined();
+    expect(Reflect.get(report, 'fxRate')).toBeUndefined();
   });
 
   it('does not call posting, writer, legal ledger, or TBK100 paths', async () => {

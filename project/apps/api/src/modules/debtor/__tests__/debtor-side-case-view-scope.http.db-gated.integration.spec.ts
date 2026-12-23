@@ -6,7 +6,6 @@ jest.mock("pdf-poppler", () => ({
 }));
 
 import { INestApplication } from "@nestjs/common";
-import { SchedulerRegistry } from "@nestjs/schedule";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { A_CASE_KEYS, ACaseKey, CASE_NOT_FOUND, CaseKey, ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp } from "../../../../test/p3-scope-world";
@@ -29,7 +28,7 @@ import { DebtorService } from "../debtor.service";
  *     kalır; gömülü dosya ayrıntıları yalnız görünen dosyalardan gelir. Çapraz dosya uyarısında görünmeyen dosyalar için yalnız
  *     kiracı içi sayı döner — dosya kimliği, numarası ve sorumlusu verilmez.
  * Gerçek HTTP (AddressDiscovery + AddressTask + AssetQuery + Debtor modülleri, ValidationPipe) + tek kullanımlık PostgreSQL.
- * Sözleşme D1 ile aynıdır (yeni kural / anahtar / bayrak YOK). Bayrak kapalı: davranış bugünküyle aynı. Yazım uçları da bayrak açıkken dosya kapsamındadır (K-EK-09).
+ * Sözleşme D1 ile aynıdır (yeni kural / anahtar / bayrak YOK). Bayrak kapalı: davranış bugünküyle aynı. Yazım uçları değişmez.
  */
 /** Sıra duyarsız karşılaştırma: sıralama ölçütü olmayan (ya da eşit değerli) listelerde satır sırası sorgudan sorguya değişebilir. */
 const canon = (value: unknown): unknown =>
@@ -348,16 +347,6 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
       expect((staff.body as Array<{ fromCaseId: string; fromCaseFileNumber: string }>).map((x) => [x.fromCaseId, x.fromCaseFileNumber])).toEqual([[w.c.c5, w.fileNo("c5")]]);
     });
 
-    it("zamanlanmış işler bu test uygulamasında durdurulmuştur — süresi geçmiş adres görevlerine zamanlayıcı karışamaz", () => {
-      const jobs = [...app.get(SchedulerRegistry, { strict: false }).getCronJobs()];
-      // Boş kanıt olmasın: bu takımın kurduğu veriye yazan iki iş kayıtlıdır (durdurulacak bir şey VAR) …
-      expect(jobs.map(([name]) => name)).toEqual(
-        expect.arrayContaining(["AddressTaskSchedulerService.checkOverdueTasks", "AddressTaskSchedulerService.publishOutboxEvents"]),
-      );
-      // … ve ortak kurucu (buildScopeApp) hepsini durdurmuştur.
-      expect(jobs.filter(([, job]) => job.isActive).map(([name]) => name)).toEqual([]);
-    });
-
     it("GET address-tasks/debtor/:debtorId ve address-tasks/overdue — yalnız görünen dosyaların adres görevleri", async () => {
       for (const actor of actorsUnderTest()) {
         const byDebtor = await http.get(actor, `/address-tasks/debtor/${shared.debtor}`);
@@ -443,10 +432,10 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
     });
   });
 
-  describe("yazım uçları: mevcut işlem yetkisi + dosya kapsamı (K-EK-09)", () => {
+  describe("yazım uçları ve mevcut işlem yetkileri değişmez", () => {
     afterAll(() => flag.off());
 
-    it("VIEWER yazma reddi kapsam kapısından bağımsız 403; ilişkisiz kullanıcının yazımı bayrak açıkken 404 alır", async () => {
+    it("VIEWER yazma reddi kapsam kapısından bağımsız 403; ilişkisiz kullanıcının yazımı bayrak açıkken de kapsam kapısına takılmaz", async () => {
       for (const set of [flag.off, flag.on]) {
         set();
         const viewer = await http.post(w.u.viewer, `/address-discovery/research/${cd.c4}/start`);
@@ -457,7 +446,8 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
       const before = await http.post(w.u.nobody, `/address-discovery/research/${cd.c5}/start`);
       flag.on();
       const after = await http.post(w.u.nobody, `/address-discovery/research/${cd.c6}/start`);
-      expect([before.status, after.status]).toEqual([201, 404]);
+      expect(after.status).toBe(before.status);
+      expect(after.status).not.toBe(404);
     });
   });
 });

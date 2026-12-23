@@ -25,14 +25,14 @@ import { InMemoryAdaptiveShadowMetrics } from '../adaptive-shadow-metrics';
 import { InMemoryAdaptiveShadowLogger } from '../adaptive-shadow-logger';
 import { DEFAULT_ADAPTIVE_CONFIG } from '../adaptive-controller.types';
 import type { AdaptiveTenantGate } from '../adaptive-tenant-gate';
-import type { GuardOperation } from '../guard-policy-resolver.types';
+import { GuardOperation } from '../guard-policy-resolver.types';
 import fc from 'fast-check';
 
 // ============================================================================
 // Helpers
 // ============================================================================
 
-const TEST_OPERATION: GuardOperation = 'SIMULATION_PREVIEW';
+const TEST_OPERATION: GuardOperation = GuardOperation.EVALUATE;
 
 /** Signals that produce NORMAL/true/OK — same as stub output */
 const NORMAL_SIGNALS: AdaptiveSignalSource = Object.freeze({

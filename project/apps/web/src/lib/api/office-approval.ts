@@ -2,7 +2,7 @@
  * Office Approval API Client — inbox/detail okuma + karar aksiyonları (P4 Decision UI).
  *
  * Backend: office-approval.controller.ts
- *  - GET  /office-approvals/inbox · GET /office-approvals/mine · GET /office-approvals/:id
+ *  - GET  /office-approvals/inbox · GET /office-approvals/:id
  *  - POST /office-approvals/:id/{approve,reject,request-revision,approve-with-changes,cancel}
  * Karar uçları DECISION-ONLY: yalnız status geçişi yapar, execution TETİKLEMEZ (deferred, P4-5).
  * Yetki backend'de (self-approval yasağı, approver-eligibility, requester-only cancel) — FE taklit etmez.
@@ -35,16 +35,6 @@ export interface OfficeApprovalSummary {
   expiresAt: string | null;
   /** Talep edenin görünen adı (sunucu, talebin kiracısından çözer); bulunamazsa / eski sunucuda yok. */
   requesterName?: string | null;
-  /**
-   * Bekleyen taleplerde sunucunun güncel eylem ve kullanıcı değerlendirmesi.
-   * `independentApproverCount`: 0 = uygun bağımsız onaycı gerçekten yok; null = sayılamadı (talep edenin kişi kimliği
-   * çözülemedi ya da masraf gönderim talebinin hedef masraf kaydı okunamadı). null hiçbir yerde 0 gibi ele alınmaz ve
-   * karar yetkisi üretmez (`canDecide` sunucudan gelir).
-   */
-  independentApproverCount?: number | null;
-  canDecide?: boolean;
-  viaDelegation?: true;
-  canCancel?: boolean;
 }
 
 /**
@@ -100,7 +90,7 @@ interface OfficeApprovalDetailResponse {
 export const officeApprovalApi = {
   /**
    * GET /office-approvals/inbox — approver'ın eyleme geçebileceği bekleyenler (kendi talepleri hariç).
-   * Kutu izni yoksa 403 iletilir. Boş liste, yetkili kullanıcıya ait sonuç bulunmadığını belirtir.
+   * Yetkisiz kullanıcı için backend boş liste döner (403 değil) — bu istemci de aynen geçirir.
    */
   getInbox: async (status?: OfficeApprovalStatusValue | ""): Promise<OfficeApprovalSummary[]> => {
     const qs = status ? `?status=${encodeURIComponent(status)}` : "";

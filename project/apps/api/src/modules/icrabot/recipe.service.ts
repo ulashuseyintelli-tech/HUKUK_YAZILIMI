@@ -3,9 +3,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { 
   Recipe, 
   Precondition, 
-  DecisionRule, 
-  NextBestAction,
-  CaseDigitalTwin,
+  RecipeNextAction,
+  RecipeCaseSnapshot,
   StageTag,
 } from './types/recipe.types';
 import { RECIPES, RECIPE_MAP, getRecipesByStage, getActiveRecipes } from './recipes';
@@ -46,7 +45,7 @@ export class RecipeService {
   /**
    * Dosya için dijital ikiz oluştur
    */
-  async buildDigitalTwin(caseId: string, tenantId: string): Promise<CaseDigitalTwin> {
+  async buildDigitalTwin(caseId: string, tenantId: string): Promise<RecipeCaseSnapshot> {
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       include: {
@@ -88,6 +87,8 @@ export class RecipeService {
     };
 
     const lastTebligat = caseData.tebligatlar[0];
+    // Only the legacy DTO carries E_TEBLIGAT and mazbataNo. Do not infer either from other fields.
+    const channel: string | undefined = lastTebligat?.channel;
     const hasAssets = caseData.debtors.some(cd => cd.debtor.assets.length > 0);
 
     return {
@@ -102,10 +103,10 @@ export class RecipeService {
         tebligTarihi: lastTebligat?.deliveredAt || undefined,
       },
       tebligatStatus: lastTebligat ? {
-        type: lastTebligat.channel === 'E_TEBLIGAT' ? 'E_TEBLIGAT' : 'PTT',
+        type: channel === 'E_TEBLIGAT' ? 'E_TEBLIGAT' : 'PTT',
         sentAt: lastTebligat.sentAt || undefined,
         deliveredAt: lastTebligat.deliveredAt || undefined,
-        mazbataExists: !!lastTebligat.mazbataNo,
+        mazbataExists: 'mazbataNo' in lastTebligat && !!lastTebligat.mazbataNo,
       } : undefined,
       finalization: {
         isCandidate: caseData.workflowStage === 'WAITING_RESPONSE',
@@ -123,9 +124,9 @@ export class RecipeService {
   /**
    * Dosya için Next Best Actions hesapla
    */
-  async calculateNextBestActions(caseId: string, tenantId: string): Promise<NextBestAction[]> {
+  async calculateNextBestActions(caseId: string, tenantId: string): Promise<RecipeNextAction[]> {
     const twin = await this.buildDigitalTwin(caseId, tenantId);
-    const actions: NextBestAction[] = [];
+    const actions: RecipeNextAction[] = [];
 
     // Aktif recipe'leri değerlendir
     const activeRecipes = getActiveRecipes();
@@ -150,14 +151,16 @@ export class RecipeService {
           recipeName: recipe.name,
           priority: recipe.priority || 'MEDIUM',
           reason: this.generateReason(recipe, twin),
-          requiresApproval: recipe.requiresApproval || false,
-          canAutoExecute: !recipe.requiresApproval && twin.stage !== 'KAPANIS',
+          requiresApproval: recipe.requiresApproval !== false,
+          canAutoExecute: recipe.requiresApproval === false && twin.stage !== 'KAPANIS',
         });
       }
     }
 
     // Önceliğe göre sırala
     return actions.sort((a, b) => {
+      // NORMAL has no legacy rank. Preserve stable order for unranked comparisons.
+      if (a.priority === 'NORMAL' || b.priority === 'NORMAL') return 0;
       const priorityOrder = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
       return priorityOrder[a.priority] - priorityOrder[b.priority];
     });
@@ -167,11 +170,14 @@ export class RecipeService {
    * Ön koşulları değerlendir
    */
   private async evaluatePreconditions(
-    preconditions: Precondition[],
-    twin: CaseDigitalTwin,
+    preconditions: Recipe['preconditions'],
+    twin: RecipeCaseSnapshot,
     caseId: string
   ): Promise<boolean> {
     for (const condition of preconditions) {
+      if (typeof condition === 'string') {
+        throw new TypeError('RecipeService requires a structured precondition');
+      }
       const value = this.getFieldValue(condition.field, twin);
       
       if (!this.evaluateCondition(value, condition.operator, condition.value)) {
@@ -222,7 +228,7 @@ export class RecipeService {
   /**
    * Aksiyon nedeni oluştur
    */
-  private generateReason(recipe: Recipe, twin: CaseDigitalTwin): string {
+  private generateReason(recipe: Recipe, twin: RecipeCaseSnapshot): string {
     const reasons: Record<string, string> = {
       'FetchEtebligatStatuses': 'E-tebligat durumu kontrol edilmeli',
       'ComputeLegalServiceDate': 'Tebliğ tarihi hesaplanmalı',
@@ -252,6 +258,7 @@ export class RecipeService {
       actions: [] as string[],
     };
 
+    if (!recipe.decisions) throw new TypeError('Missing recipe decisions');
     for (const decision of recipe.decisions) {
       // Basit koşul değerlendirme (gerçek implementasyonda expression parser kullanılmalı)
       const conditionMet = this.evaluateSimpleCondition(decision.if, context);

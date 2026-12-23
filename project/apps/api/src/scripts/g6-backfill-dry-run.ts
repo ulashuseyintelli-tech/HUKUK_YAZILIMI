@@ -26,7 +26,6 @@ import { NestFactory } from "@nestjs/core";
 import * as fs from "fs";
 import * as path from "path";
 import { PrismaModule } from "../prisma/prisma.module";
-import { activeRecipientWhere, filterFrozenRecipients, OfficeWorkPoolReader } from "../modules/office/work-pool/office-work-pool-reader.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { classifyG6, G6Bucket, G6Action } from "./g6-backfill-classifier";
 
@@ -52,7 +51,7 @@ function parseArgs(argv: string[]) {
 }
 
 /** founder zinciri: escalationFounder → manager → teamLead; ilk AKTİF lawyer (tenant-scoped). */
-export async function resolveFounder(prisma: PrismaService, tenantId: string, pools: OfficeWorkPoolReader): Promise<string | null> {
+async function resolveFounder(prisma: PrismaService, tenantId: string): Promise<string | null> {
   const office = await prisma.office.findFirst({
     where: { tenantId },
     select: {
@@ -62,18 +61,17 @@ export async function resolveFounder(prisma: PrismaService, tenantId: string, po
     },
   });
   if (!office) return null;
-  const at = new Date();
   const chain = [
-    ...await pools.lawyers(tenantId, "ESCALATION_FOUNDER", office.escalationFounderLawyerIds, at),
-    ...await pools.lawyers(tenantId, "ESCALATION_MANAGER", office.escalationManagerLawyerIds, at),
+    ...office.escalationFounderLawyerIds,
+    ...office.escalationManagerLawyerIds,
     ...office.escalationTeamLeadLawyerIds,
   ];
   if (chain.length === 0) return null;
   const active = await prisma.lawyer.findMany({
-    where: { ...activeRecipientWhere(tenantId), id: { in: chain } },
+    where: { id: { in: chain }, tenantId, isActive: true },
     select: { id: true },
   });
-  const activeSet = new Set((await filterFrozenRecipients(prisma, tenantId, "LAWYER", active)).map(l => l.id));
+  const activeSet = new Set(active.map((l) => l.id));
   return chain.find((id) => activeSet.has(id)) ?? null;
 }
 
@@ -102,7 +100,6 @@ async function main() {
 
   const app = await NestFactory.createApplicationContext(PrismaModule, { logger: ["error", "warn"] });
   const prisma = app.get(PrismaService);
-  const pools = OfficeWorkPoolReader.fromPrisma(prisma);
   try {
     // Hedef tenant'lar (legacy = both real-FK null)
     const tenantIds = args.tenant
@@ -117,7 +114,7 @@ async function main() {
 
     const rows: ReportRow[] = [];
     for (const tenantId of tenantIds) {
-      const founderLawyerId = await resolveFounder(prisma, tenantId, pools);
+      const founderLawyerId = await resolveFounder(prisma, tenantId);
       const legacy = await prisma.case.findMany({
         where: { tenantId, responsibleLawyerId: null, responsibleStaffId: null },
         select: {
@@ -180,7 +177,7 @@ async function main() {
   }
 }
 
-if (require.main === module) main().catch((e) => {
+main().catch((e) => {
   console.error("G6 dry-run HATA:", e);
   process.exit(1);
 });

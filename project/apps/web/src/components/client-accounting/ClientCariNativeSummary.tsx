@@ -3,7 +3,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { clientAccountingApi, formatMoneyString } from '@/lib/api/client-accounting';
-import { AdvanceAmount } from './AdvanceAmount';
 
 /** G2 is a read-only selection. It supplies no currency or amount to existing operations/documents. */
 export function ClientCariNativeSummary({ clientId }: { clientId: string }) {
@@ -24,7 +23,7 @@ export function ClientCariNativeSummary({ clientId }: { clientId: string }) {
     ['Ödenmemiş Masraf', group.clientScoped.expenseUnpaid], ['Bilgi Amaçlı Net Pozisyon', group.clientScoped.offsettableNetPosition],
   ];
   const caseMetrics: Array<[string, string]> = [['Borçlu Tahsilatı', group.caseScopedContext.debtorCollection],
-    ['Dağıtım Bekleyen', group.caseScopedContext.pendingDistribution]];
+    ['Dağıtım Bekleyen', group.caseScopedContext.pendingDistribution], ['Masraf/Avans Bakiyesi', group.caseScopedContext.advanceBalance]];
   return <section aria-label="Para birimine göre genel cari" className="min-h-0 space-y-3 overflow-auto rounded-lg border bg-white p-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="font-bold">Para Birimine Göre Genel Cari</h2>
@@ -41,9 +40,7 @@ export function ClientCariNativeSummary({ clientId }: { clientId: string }) {
     <h3 className="font-semibold">Dosya Geneli / Paylaşılan Bağlam · {group.currency}</h3>
     <p className="text-xs">Bu tutarlar dosya genelidir; çoklu alacaklı dosyada seçili müvekkile ait kabul edilmez.</p>
     <dl className="grid grid-cols-3 gap-2">{caseMetrics.map(([label, amount]) =>
-      <div key={label} className="rounded border p-2"><dt className="text-xs text-gray-600">{label}</dt><dd>{money(amount)}</dd></div>)}
-      <div className="rounded border p-2"><dt className="text-xs text-gray-600">Masraf/Avans Bakiyesi</dt>
-        <dd><AdvanceAmount scope={group.caseScopedContext} currency={group.currency} /></dd></div></dl>
+      <div key={label} className="rounded border p-2"><dt className="text-xs text-gray-600">{label}</dt><dd>{money(amount)}</dd></div>)}</dl>
     <p className="text-xs">Mahsubu bekleyen: {money(group.caseScopedContext.allocationHeld)} · Dağıtıma kapalıdır.
       {' '}Dağıtılabilir bekleyen: {money(group.caseScopedContext.pendingDistributionExcludingHeld)}.</p>
     {group.needsReview && <p role="status" className="text-red-700">Kontrol gerekli: negatif dağıtım bekleyen tutar var.</p>}
@@ -53,8 +50,7 @@ export function ClientCariNativeSummary({ clientId }: { clientId: string }) {
       <tbody>{group.caseBreakdown.map(row => <tr key={row.caseId + ':' + row.currency}>
         <td>{row.caseNumber}</td><td>{row.role}</td><td>{row.currency}</td>
         {[row.payableNet, row.paidToClient, row.expenseRequested, row.expensePaid, row.expenseUnpaid,
-          row.debtorCollection, row.pendingDistribution].map((value, index) => <td key={index}>{money(value)}</td>)}
-        <td><AdvanceAmount scope={row} currency={group.currency} /></td>
+          row.debtorCollection, row.pendingDistribution, row.advanceBalance].map((value, index) => <td key={index}>{money(value)}</td>)}
         <td>{row.needsReview ? 'Kontrol gerekli' : '—'}</td>
       </tr>)}</tbody>
     </table></div>

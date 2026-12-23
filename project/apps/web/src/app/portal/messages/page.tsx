@@ -18,21 +18,6 @@ interface Message {
   createdAt: string;
 }
 
-// F09 R03 PR-7 (tercih 12): sunucu EN YENİ sayfayı (artan sırada) döndürür; eski mesajlar `before` ile okunur.
-// Sayfa boyu sunucuda sabittir; tam sayfa geldiyse daha eski mesaj olabilir.
-const MESSAGE_PAGE_SIZE = 50;
-
-/**
- * En yeni sayfayı, daha önce yüklenmiş ESKİ sayfaları silmeden listeye işler. Önceki listeyle hiç kesişmeyen sayfa
- * (ilk okuma ya da arada bir sayfadan fazla yeni mesaj) listeyi tümüyle yeniler: arada görünmeyen boşluk kalmaz.
- */
-function mergeLatestPage<T extends { id: string }>(previous: T[], page: T[]): { rows: T[]; replaced: boolean } {
-  const pageIds = new Set(page.map(row => row.id));
-  const overlap = previous.findIndex(row => pageIds.has(row.id));
-  if (overlap < 0) return { rows: page, replaced: true };
-  return { rows: [...previous.slice(0, overlap), ...page], replaced: false };
-}
-
 export default function PortalMessagesPage() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(true);
@@ -50,21 +35,6 @@ export default function PortalMessagesPage() {
   const messagesTokenRef = useRef<string | null>(null);
   const readInFlightRef = useRef(new Set<string>());
   const [readErrors, setReadErrors] = useState<Record<string, string>>({});
-  // F09 R03 PR-7: eski sayfalar. Liste aynasından en eski yüklü mesaj okunur.
-  const [hasOlder, setHasOlder] = useState(false);
-  const [loadingOlder, setLoadingOlder] = useState(false);
-  const [olderError, setOlderError] = useState<string | null>(null);
-  const messagesRef = useRef<Message[]>([]);
-  const olderInFlightRef = useRef(false);
-  const lastShownMessageIdRef = useRef<string | null>(null);
-  /**
-   * Listeye TEK yazım yolu: ayna, durumla aynı anda güncellenir. Aynı render aralığında çözülen ikinci yanıt
-   * (yoklama + eski sayfa) hesabını bayat listeden yapıp öncekinin yazdığını ezemez.
-   */
-  const writeMessages = (next: Message[]) => {
-    messagesRef.current = next;
-    setMessages(next);
-  };
 
   /** Oturum reddini işler; "REJECTED" ise yoklama durur ve sayfa içeriği gizlenir. */
   const checkSessionRejection = (res: Response, sentToken: string) => {
@@ -93,11 +63,7 @@ export default function PortalMessagesPage() {
   }, []);
 
   useEffect(() => {
-    // Yalnız EN YENİ mesaj değişince (ilk okuma / yeni mesaj / gönderim) liste sonuna inilir. Eski sayfanın başa
-    // eklenmesi, yeni mesaj getirmeyen yoklama ve okundu güncellemesi kullanıcıyı okuduğu yerden en alta atmaz.
-    const last = messages.length ? messages[messages.length - 1].id : null;
-    if (last && last !== lastShownMessageIdRef.current) scrollToBottom();
-    lastShownMessageIdRef.current = last;
+    scrollToBottom();
   }, [messages]);
 
   const scrollToBottom = () => {
@@ -133,66 +99,15 @@ export default function PortalMessagesPage() {
       // Govde SOZLESMEYE karsi dogrulanir: dizi degilse basari sayilmaz.
       if (!Array.isArray(data)) throw new Error("MALFORMED_MESSAGE_LIST");
       if (!mountedRef.current || localStorage.getItem("portal_token") !== token) return;
-      // F09 R03 PR-7: yoklama, yüklenmiş eski sayfaları silmez. Oturum değiştiyse birikmiş liste KULLANILMAZ
-      // (başka oturumun mesajı ekranda kalamaz).
-      const merged = mergeLatestPage(messagesTokenRef.current === token ? messagesRef.current : [], data as Message[]);
       messagesTokenRef.current = token;
-      writeMessages(merged.rows);
-      if (merged.replaced) {
-        setHasOlder(data.length >= MESSAGE_PAGE_SIZE);
-        setOlderError(null);
-      }
+      setMessages(data);
     } catch (e) {
       // WSMR-A4g: okuma hatasi "Henuz mesaj yok" ile AYNI gorunemez. Muvekkil,
       // burodan gelmis bir mesaji goremedigi halde yazisma bos saniyordu.
-      writeMessages([]);
-      setHasOlder(false);
-      setOlderError(null);
+      setMessages([]);
       setLoadError(toActionErrorMessage(e, "Mesajlar yüklenemedi."));
     } finally {
       setLoading(false);
-    }
-  };
-
-  /**
-   * F09 R03 PR-7: en eski yüklü mesajdan ESKİ sayfayı okur ve listenin başına ekler. Salt okumadır; okundu yalnız
-   * mesajın açılmasıyla kaydedilir (4d). Hata görünür olur, yüklü liste korunur.
-   */
-  const loadOlder = async () => {
-    const token = localStorage.getItem("portal_token");
-    const oldest = messagesRef.current[0];
-    if (!token || !oldest || !mountedRef.current || olderInFlightRef.current) return;
-    if (messagesTokenRef.current !== token) {
-      writeMessages([]);
-      setHasOlder(false);
-      void fetchMessages();
-      return;
-    }
-    olderInFlightRef.current = true;
-    setLoadingOlder(true);
-    setOlderError(null);
-    try {
-      const res = await fetch(portalApiUrl(`/api/portal/messages?before=${encodeURIComponent(oldest.id)}`), {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (checkSessionRejection(res, token) !== "NOT_REJECTED") return;
-      if (!res.ok) throw new Error(`OLDER_MESSAGES_HTTP_${res.status}`);
-      const data = await res.json();
-      if (!Array.isArray(data)) throw new Error("MALFORMED_MESSAGE_LIST");
-      // Yanıt beklerken oturum ya da liste değiştiyse (yenileme / hata) bayat sayfa listeye yazılmaz.
-      if (!mountedRef.current || localStorage.getItem("portal_token") !== token) return;
-      if (messagesTokenRef.current !== token || messagesRef.current[0]?.id !== oldest.id) return;
-      const known = new Set(messagesRef.current.map(row => row.id));
-      const older = (data as Message[]).filter(row => !known.has(row.id));
-      writeMessages([...older, ...messagesRef.current]);
-      setHasOlder(data.length >= MESSAGE_PAGE_SIZE);
-    } catch (e) {
-      if (mountedRef.current && localStorage.getItem("portal_token") === token) {
-        setOlderError(toActionErrorMessage(e, "Daha eski mesajlar yüklenemedi."));
-      }
-    } finally {
-      olderInFlightRef.current = false;
-      if (mountedRef.current) setLoadingOlder(false);
     }
   };
 
@@ -200,7 +115,7 @@ export default function PortalMessagesPage() {
     const token = localStorage.getItem("portal_token");
     if (!token || !mountedRef.current || readInFlightRef.current.has(message.id)) return;
     if (messagesTokenRef.current !== token) {
-      writeMessages([]);
+      setMessages([]);
       void fetchMessages();
       return;
     }
@@ -217,7 +132,7 @@ export default function PortalMessagesPage() {
       const result = await res.json();
       if (result?.success !== true) throw new Error("MALFORMED_READ_RESULT");
       if (!mountedRef.current || localStorage.getItem("portal_token") !== token) return;
-      writeMessages(messagesRef.current.map(row => row.id === message.id ? { ...row, isRead: true } : row));
+      setMessages(prev => prev.map(row => row.id === message.id ? { ...row, isRead: true } : row));
       setReadErrors(prev => { const next = { ...prev }; delete next[message.id]; return next; });
     } catch {
       if (mountedRef.current && localStorage.getItem("portal_token") === token) {
@@ -303,22 +218,7 @@ export default function PortalMessagesPage() {
               <p className="text-sm">Büronuza mesaj göndermek için aşağıdaki alanı kullanın</p>
             </div>
           ) : (
-            <>
-            {(hasOlder || olderError) && (
-              /* F09 R03 PR-7: ilk sayfa en yeni mesajlardır; eskiler istenince okunur. */
-              <div className="text-center">
-                {olderError && <p role="alert" className="mb-1 text-xs text-red-700">{olderError}</p>}
-                <button
-                  type="button"
-                  onClick={() => void loadOlder()}
-                  disabled={loadingOlder}
-                  className="text-xs text-blue-600 underline hover:text-blue-800 disabled:opacity-50"
-                >
-                  {loadingOlder ? "Yükleniyor..." : "Daha eski mesajları göster"}
-                </button>
-              </div>
-            )}
-            {messages.map((msg) => (
+            messages.map((msg) => (
               <div key={msg.id} className={`flex ${msg.senderType === "CLIENT" ? "justify-end" : "justify-start"}`}>
                 <div className={`max-w-[70%] rounded-lg p-3 ${msg.senderType === "CLIENT" ? "bg-blue-600 text-white" : "bg-gray-100 text-gray-900"}`}>
                   <div className="flex items-center gap-2 mb-1">
@@ -343,8 +243,7 @@ export default function PortalMessagesPage() {
                   </p>
                 </div>
               </div>
-            ))}
-            </>
+            ))
           )}
           <div ref={messagesEndRef} />
         </div>
@@ -362,7 +261,6 @@ export default function PortalMessagesPage() {
               onChange={(e) => setNewMessage(e.target.value)}
               onKeyPress={handleKeyPress}
               placeholder="Mesajınızı yazın..."
-              maxLength={5000} /* F09 R03 PR-6: sunucudaki üst sınırla aynı (API: PORTAL_MESSAGE_MAX_LENGTH) */
               className="flex-1 border rounded-lg px-3 py-2 resize-none"
               rows={2}
             />

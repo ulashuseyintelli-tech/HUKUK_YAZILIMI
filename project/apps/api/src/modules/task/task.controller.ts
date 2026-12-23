@@ -8,13 +8,10 @@ import {
   Param,
   Query,
   UseGuards,
-  Optional,
 } from "@nestjs/common";
-import { ConfirmationTokenService } from "../permission-diagnostics/guided-edge/confirmation-token.service";
-import { manualTaskWrite } from "./manual-leave-confirmation";
 import { TaskService } from "./task.service";
 import { CancelTaskDto, CreateTaskDto, ListTaskCancellationsQueryDto, ListTaskHistoryQueryDto, ListTasksQueryDto, ReviewTaskDto, SetTaskReviewRequirementDto, UpdateTaskDto } from "./dto/task.dto";
-import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
+import { JwtAuthGuard, RetryJwtReadOnDisconnect } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
 
@@ -22,10 +19,7 @@ import { CurrentUser } from "../auth/decorators/current-user.decorator";
 // F02-D / J-27: VIEWER görev oluşturamaz/düzenleyemez/silemez (kapalı kural; B4/B6 yüklemi). Liste/kanban okuması değişmez.
 @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
 export class TaskController {
-  constructor(
-    private taskService: TaskService,
-    @Optional() private readonly confirmations?: ConfirmationTokenService,
-  ) {}
+  constructor(private taskService: TaskService) {}
 
   /**
    * GET /tasks — sorgu sözleşmesi `ListTasksQueryDto` (F01-A). Geçersiz `status`/`page`/`limit` ve
@@ -39,6 +33,7 @@ export class TaskController {
 
   /** F02 P3 tarama S10: tek görev okuması listeyle aynı görev kapsamına bağlıdır; gömülü dosya yalnız dosya görünürse döner. */
   @Get(":id")
+  @RetryJwtReadOnDisconnect()
   findOne(@CurrentUser("tenantId") tenantId: string, @CurrentUser("id") userId: string, @Param("id") id: string) {
     return this.taskService.findOneForActor(tenantId, id, userId);
   }
@@ -49,8 +44,7 @@ export class TaskController {
     @CurrentUser("id") userId: string,
     @Body() dto: CreateTaskDto
   ) {
-    return manualTaskWrite(this.confirmations, tenantId, userId, null, dto,
-      body => this.taskService.create(tenantId, userId, body));
+    return this.taskService.create(tenantId, userId, dto);
   }
 
   @Get(":id/cancellations")
@@ -68,6 +62,7 @@ export class TaskController {
    * (görev görünüm kapsamı); dosya numarası yalnız dosya aktöre görünüyorsa döner. Ham denetim ucu değildir.
    */
   @Get(":id/history")
+  @RetryJwtReadOnDisconnect()
   findHistory(
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,
@@ -122,8 +117,7 @@ export class TaskController {
     @Param("id") id: string,
     @Body() dto: UpdateTaskDto
   ) {
-    return manualTaskWrite(this.confirmations, tenantId, userId, id, dto,
-      body => this.taskService.update(tenantId, id, userId, body));
+    return this.taskService.update(tenantId, id, userId, dto);
   }
 
   @Delete(":id")

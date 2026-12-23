@@ -327,10 +327,9 @@ export class RiskService {
   }
 
   // Risk istatistikleri
-  async getRiskStats(tenantId: string, caseFilter?: Prisma.CaseWhereInput) {
-    // caseFilter (K-EK-09): verilirse sayaç yalnız bu dosya süzgecine uyan dosyalardan üretilir.
+  async getRiskStats(tenantId: string) {
     const cases = await this.prisma.case.findMany({
-      where: { tenantId, status: "ACTIVE", ...(caseFilter ? { AND: [caseFilter] } : {}) },
+      where: { tenantId, status: "ACTIVE" },
       select: { riskScore: true },
     });
     

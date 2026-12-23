@@ -35,12 +35,10 @@ import {
 } from '@/lib/api/client-accounting';
 import { clientOffsetApi, buildOffsetRecommendation, type OffsetEligibility, type OffsetRecommendation } from '@/lib/api/client-offset';
 import { AccountingPanel } from './AccountingPanel';
-import { AdvanceAmount, hasNoAdvanceAccount, noAdvanceAccountText } from './AdvanceAmount';
 import { AccountingTable } from './AccountingTable';
 import { ClientMovementsTable } from './ClientMovementsTable';
 import { ClientLevelStatementSection } from './ClientLevelStatementSection';
 import { OffsetDrawer } from './OffsetDrawer';
-import { offsetBlockedExpenses } from './offset-blocked-expenses';
 import { ClientCariNativeSummary } from './ClientCariNativeSummary';
 
 interface ClientCariViewProps {
@@ -188,14 +186,7 @@ export function ClientCariView({ clientId, currency = 'TRY', nativeSummary = fal
                   : undefined
               }
             />
-            {/* B02-EK-4: hiçbir dosyada avans hesabı yoksa tutar yazılmaz; "hesap yok" sıfır bakiye değildir. */}
-            <Metric
-              icon={Landmark}
-              accent="text-slate-800"
-              label="Masraf/Avans Bakiyesi"
-              value={hasNoAdvanceAccount(s.caseScopedContext) ? '—' : M(s.caseScopedContext.advanceBalance)}
-              note={hasNoAdvanceAccount(s.caseScopedContext) ? noAdvanceAccountText(cur) : undefined}
-            />
+            <Metric icon={Landmark} accent="text-slate-800" label="Masraf/Avans Bakiyesi" value={M(s.caseScopedContext.advanceBalance)} />
           </div>
           {s.needsReview && (
             <div className="mt-2.5 flex items-start gap-2 rounded-md border border-red-100 bg-red-50 p-2 text-xs text-red-700">
@@ -280,7 +271,7 @@ export function ClientCariView({ clientId, currency = 'TRY', nativeSummary = fal
                       </div>
                     )}
                   </td>
-                  <td className="text-right text-gray-500"><AdvanceAmount scope={r} currency={cur} /></td>
+                  <td className="text-right text-gray-500">{M(r.advanceBalance)}</td>
                   <td>
                     {r.needsReview ? (
                       <span
@@ -509,8 +500,6 @@ export function OffsetStatusBadge({ elig, loading }: { elig?: OffsetEligibility;
   } else {
     const hasPayable = (elig.eligiblePayableBuckets?.length ?? 0) > 0;
     const hasExpense = (elig.eligibleExpenseRequests?.length ?? 0) > 0;
-    // F07 R03 K8 — ödenmemiş masraf var ama mahsuba kapalı: "masraf borcu yok" denmez (yanındaki tutarla çelişirdi).
-    const hasBlockedExpense = !hasExpense && offsetBlockedExpenses(elig).length > 0;
     if (hasPayable && hasExpense) {
       label = 'Mahsup Yapılabilir';
       dot = 'bg-emerald-500';
@@ -520,19 +509,12 @@ export function OffsetStatusBadge({ elig, loading }: { elig?: OffsetEligibility;
       label = 'Uygun Kalem Yok';
       dot = 'bg-amber-500';
       cls = 'text-amber-700 border-amber-200 bg-amber-50';
-      tip = hasBlockedExpense
-        ? 'Mahsup için kesinleşmiş alacak bulunmuyor; ödenmemiş masraf da mahsuba kapalı. Nedeni Mahsup panelinde yazar.'
-        : 'Mahsup için ne kesinleşmiş alacak ne de ödenmemiş masraf borcu bulunuyor.';
+      tip = 'Mahsup için ne kesinleşmiş alacak ne de ödenmemiş masraf borcu bulunuyor.';
     } else if (!hasPayable) {
       label = 'Alacak Kaynağı Yok';
       dot = 'bg-amber-500';
       cls = 'text-amber-700 border-amber-200 bg-amber-50';
       tip = 'Mahsup yapılabilmesi için müvekkile ödenecek kesinleşmiş bir alacak (proceeds) bulunmalıdır.';
-    } else if (hasBlockedExpense) {
-      label = 'Masraf Mahsuba Kapalı';
-      dot = 'bg-amber-500';
-      cls = 'text-amber-700 border-amber-200 bg-amber-50';
-      tip = 'Ödenmemiş masraf var ama mahsuba kapalı. Nedeni ve yapılacak işlem Mahsup panelinde yazar.';
     } else {
       label = 'Masraf Borcu Yok';
       dot = 'bg-amber-500';

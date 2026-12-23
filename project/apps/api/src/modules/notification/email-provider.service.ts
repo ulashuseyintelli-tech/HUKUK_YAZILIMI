@@ -101,18 +101,6 @@ function classifyTransportError(
   return 'INDETERMINATE';
 }
 
-/**
- * F09 R03 PR-2 — GUNLUK MAHREMIYETI: tasima hatasi gunluge HAM NESNE olarak YAZILMAZ. Hata iletisi, sunucu
- * yaniti, komut ve yigin alici adresini tasiyabilir; gunluge yalniz hata sinifinin adi ve kapali bicimli kod
- * girer. Cagirana donen `errorCode` / `errorMessage` DEGISMEZ.
- */
-function describeTransportErrorForLog(error: unknown): string {
-  const safe = (value: unknown, fallback: string): string =>
-    typeof value === 'string' && /^[A-Za-z0-9_]{1,60}$/.test(value) ? value : fallback;
-  const candidate = (error ?? {}) as { name?: unknown; code?: unknown };
-  return `${safe(candidate.name, 'Error')} (${safe(candidate.code, 'UNKNOWN')})`;
-}
-
 export interface EmailOptions {
   to: string;
   subject: string;
@@ -168,8 +156,7 @@ export class EmailProviderService {
       };
     }
 
-    // Alici adresi gunluge yazilmaz (F09 R03 PR-2).
-    this.logger.log(`E-posta gönderiliyor (${this.provider})`);
+    this.logger.log(`E-posta gönderiliyor: ${options.to} (${this.provider})`);
 
     switch (this.provider) {
       case 'smtp':
@@ -243,7 +230,7 @@ export class EmailProviderService {
         deliveryOutcome: 'ACCEPTED',
       };
     } catch (error: any) {
-      this.logger.error(`SMTP hatası: ${describeTransportErrorForLog(error)}`);
+      this.logger.error('SMTP hatası:', error);
       return {
         success: false,
         errorCode: error.code || 'SMTP_ERROR',
@@ -310,7 +297,7 @@ export class EmailProviderService {
         deliveryOutcome: 'REJECTED',
       };
     } catch (error: any) {
-      this.logger.error(`SendGrid hatası: ${describeTransportErrorForLog(error)}`);
+      this.logger.error('SendGrid hatası:', error);
       // Yanit ALINAMADI (timeout/abort/soket kopmasi) → istek sunucuya ULASMIS OLABILIR.
       // Yalniz baglantinin hic kurulmadigi kodlar kesin ret sayilir.
       return {
@@ -388,7 +375,7 @@ export class EmailProviderService {
         deliveryOutcome: 'ACCEPTED',
       };
     } catch (error: any) {
-      this.logger.error(`AWS SES hatası: ${describeTransportErrorForLog(error)}`);
+      this.logger.error('AWS SES hatası:', error);
       return {
         success: false,
         errorCode: error.code || 'SES_ERROR',
@@ -403,15 +390,10 @@ export class EmailProviderService {
    * Mock e-posta gönder (test için)
    */
   private async sendViaMock(options: EmailOptions): Promise<EmailResult> {
-    this.logger.log('[MOCK EMAIL] To: (gizlendi)');
-    // FINAL-R01 B07 — GUNLUK MAHREMIYETI: konu ve govde gunluge YAZILMAZ. Davet / parola sifirlama govdesi tek
-    // kullanimlik baglantiyla baslar; govdenin on eki belirtecin bir bolumunu tasir. Yalniz uzunluk ve bicim
-    // ozeti yazilir (icerik geri uretilemez). Donus degeri ve gercek tasiyici yollari DEGISMEZ.
-    const mockBody = options.text || options.html || '';
-    this.logger.log(
-      `[MOCK EMAIL] subjectLength=${String(options.subject ?? '').length} bodyLength=${mockBody.length} hasText=${!!options.text} hasHtml=${!!options.html}`,
-    );
-
+    this.logger.log(`[MOCK EMAIL] To: ${options.to}`);
+    this.logger.log(`[MOCK EMAIL] Subject: ${options.subject}`);
+    this.logger.log(`[MOCK EMAIL] Body: ${(options.text || options.html || '').substring(0, 100)}...`);
+    
     // Simüle edilmiş gecikme
     await new Promise(resolve => setTimeout(resolve, 100));
     

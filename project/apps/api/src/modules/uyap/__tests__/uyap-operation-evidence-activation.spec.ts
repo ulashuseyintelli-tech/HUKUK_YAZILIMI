@@ -1,3 +1,4 @@
+import type { RecordEvidenceCommand } from '../operation-writer/uyap-operation-evidence.orchestrator';
 import { BadRequestException } from '@nestjs/common';
 import { UyapService } from '../uyap.service';
 // DEBTOR-UYAP-HACIZ-TENANT-GUARD-P1-I02 FIXTURE YUKSELTMESI (assertion ZAYIFLATILMADI):
@@ -124,7 +125,7 @@ describe('P05C-P04 — flag ON: fail-closed + evidence', () => {
   });
 
   it('enabled + header VAR → recordEvidence çağrılır, SONRA logRequest', async () => {
-    const orchestrator = { isEnabled: jest.fn(() => true), recordEvidence: jest.fn(async () => ({})) };
+    const orchestrator = { isEnabled: jest.fn(() => true), recordEvidence: jest.fn(async (_command: RecordEvidenceCommand) => ({})) };
     const { svc, logRequestSpy } = makeService({ orchestrator });
     await svc.sendPaymentOrder(PAYMENT, 't1', 'user-1', 'stable-token-123');
     expect(orchestrator.recordEvidence).toHaveBeenCalledTimes(1);
@@ -153,7 +154,7 @@ describe('P05C-P04 — flag ON: fail-closed + evidence', () => {
   });
 
   it('pushHacizRequest: enabled + header → TRIGGER_HACIZ evidence, actorUserId server-authoritative', async () => {
-    const orchestrator = { isEnabled: jest.fn(() => true), recordEvidence: jest.fn(async () => ({})) };
+    const orchestrator = { isEnabled: jest.fn(() => true), recordEvidence: jest.fn(async (_command: RecordEvidenceCommand) => ({})) };
     const { svc } = makeService({ orchestrator });
     // body.lawyerId client-controlled; actorUserId AYRI (server) geçirilir
     await svc.pushHacizRequest({ ...HACIZ, lawyerId: 'client-lawyer-X' }, 't1', 'authenticated-user-1', 'token-abc-123');

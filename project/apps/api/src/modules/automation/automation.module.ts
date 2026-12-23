@@ -1,5 +1,4 @@
-﻿import { OfficeWorkPoolModule } from '../office/work-pool/office-work-pool.module';
-import { Module, forwardRef } from "@nestjs/common";
+﻿import { Module, forwardRef } from "@nestjs/common";
 import { ScheduleModule } from "@nestjs/schedule";
 import { SCHEDULE_OPTIONS } from "../../common/interactive-only";
 import { PrismaModule } from "../../prisma/prisma.module";
@@ -29,7 +28,6 @@ import { CaseViewScopeModule } from "../case/case-view-scope.module";
  */
 @Module({
   imports: [
-    OfficeWorkPoolModule,
     CaseViewScopeModule, // F02 P3 tarama: dosya kapısı
     ScheduleModule.forRoot(SCHEDULE_OPTIONS),
     PrismaModule,

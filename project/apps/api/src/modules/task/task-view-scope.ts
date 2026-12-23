@@ -48,33 +48,6 @@ export function taskViewCaseLinkWhere(tenantId: string, actorUserId: string): Pr
   };
 }
 
-/**
- * K-EK-09 (owner kararı FINAL R03 §3, 23.12.2026) — görev YAZMA kapsamı (AND katmanına eklenen koşullar; boş dizi → sınır yok).
- *  - `view`: görev görünüm kapsamı — okunamayan görev yazılamaz.
- *  - `cases`: dosya görünüm kapsamı — dosyaya bağlı görev yalnız dosyayı görebilen aktörce yazılır. `office.tasks.view_all`, ADMIN
- *    rolü, görevin aktöre ATANMIŞ ya da aktörce OLUŞTURULMUŞ olması gizli dosyanın görevine yazma VERMEZ ("yazma daima dosya
- *    kapsamı"): bu kişiler sınırlı kartı okur, değiştiremez. Dosyasız görevde koşul yoktur.
- * Kapsamı çözen servisler bayrak kapalıyken null verir → bugünkü davranış.
- *
- * @remarks Çağrıldığı yerler: TaskService.update / cancel / setReviewRequirement / review; AssignmentPoolService.assign.
- * Kontrol edebilecek kişi sayımı ve havuz üyesi seçimi (TaskAssignmentService.candidateCanWrite) aynı kuralı henüz yazılmamış
- * satırın değerleriyle uygular.
- */
-export function taskWriteWhere(
-  tenantId: string, view: Prisma.TaskWhereInput | null | undefined, cases: Prisma.CaseWhereInput | null | undefined,
-): Prisma.TaskWhereInput[] {
-  const scopes: Prisma.TaskWhereInput[] = view ? [view] : [];
-  if (cases) scopes.push({ OR: [{ caseId: null }, { case: { tenantId, AND: [cases] } }] });
-  return scopes;
-}
-
-/**
- * K-EK-09: kapsamı daralmış aktörün yazma 404'ü. Var olmayan, başka büronun ve kapsam dışı görev AYNI metni alır (varlık sızmaz);
- * sınırlı kartı gören atanan ya da oluşturan da nedeni ve ne yapacağını buradan öğrenir.
- */
-export const TASK_WRITE_HIDDEN_MESSAGE =
-  "Görev bulunamadı ya da bağlı olduğu dosya görüntüleme kapsamınızda değil. Bu görevi yalnız dosyayı görebilen bir kullanıcı değiştirebilir; dosyaya erişmeniz gerekiyorsa dosya ekibine eklenmenizi isteyin.";
-
 /** ALLOW (DENY yoksa) → büro geneli (kapsam YOK → null). DENY ya da NONE → varsayılan kapsam. */
 export function taskViewWhereFor(resolution: TaskViewResolution, tenantId: string, actorUserId: string): Prisma.TaskWhereInput | null {
   return resolution === "ALLOW" ? null : taskViewScopeWhere(tenantId, actorUserId);

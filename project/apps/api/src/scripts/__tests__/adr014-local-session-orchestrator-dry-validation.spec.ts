@@ -105,7 +105,7 @@ describe('ADR014 PE-06D local session orchestrator dry-validation', () => {
     );
     expect(terminalPhase?.event.status === 'MAPPED' && terminalPhase.event.event.event_type)
       .toBe(eventType);
-    expect(terminalPhase?.metric.status === 'MAPPED' && terminalPhase.metric.labels.result)
+    expect(terminalPhase?.metric.status === 'MAPPED' && 'result' in terminalPhase.metric.labels && terminalPhase.metric.labels.result)
       .toBe(metricResult);
     expect(result.projections.at(-1)?.fact).toMatchObject({ kind: 'SESSION', state: 'ABORTED' });
   });

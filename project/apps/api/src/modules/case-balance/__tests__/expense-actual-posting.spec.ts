@@ -187,30 +187,6 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
     await expect(service.postExpenseActual('tenant-1', 'case-1', dto, 'u')).rejects.toThrow('Yetersiz bakiye');
   });
 
-  // F07 R03 PR-8 (8.2): okuma ile yazım arasında bakiye değişirse (ör. satır kilidiyle çalışan ödeme ters kaydı)
-  // düşüm koşullu yazımda reddedilir; bakiye eksiye inmez. Koşul, debit() ile birebir aynıdır.
-  it('F07 PR-8: düşüm KOŞULLU yazılır (balance gte tutar); koşulsuz update çağrılmaz', async () => {
-    const { tx, service } = buildHarness();
-    await expect(service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1')).resolves.toMatchObject({ success: true, alreadyPosted: false, newBalance: 960 });
-    expect(tx.caseBalance.updateMany).toHaveBeenCalledTimes(1);
-    expect(tx.caseBalance.updateMany).toHaveBeenCalledWith({
-      where: { id: 'case-balance-1', tenantId: 'tenant-1', currency: 'TRY', balance: { gte: 250 } },
-      data: { balance: { decrement: 250 } },
-    });
-    expect(tx.caseBalance.update).not.toHaveBeenCalled();
-  });
-
-  it('F07 PR-8: okuma sonrası bakiye düştüyse (koşullu yazım 0 satır) → 400; yevmiye, niyet ve dağıtım YOK', async () => {
-    const { tx, service, journalWriter, clientNotification, dispatcher } = buildHarness();
-    (tx.caseBalance as any).updateMany.mockResolvedValue({ count: 0 });
-    await expect(service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1')).rejects.toMatchObject({ status: 400, message: expect.stringContaining('Yetersiz bakiye') });
-    expect(tx.caseBalance.update).not.toHaveBeenCalled();
-    expect((tx.caseBalance as any).findUniqueOrThrow).not.toHaveBeenCalled();
-    expect(journalWriter.write).not.toHaveBeenCalled();
-    expect(clientNotification.enqueueEmailIntentInTransaction).not.toHaveBeenCalled();
-    expect(dispatcher.dispatchQueuedIntent).not.toHaveBeenCalled();
-  });
-
   it('notification bağımlılıkları yoksa açık red (fail-closed) — sessiz intent kaybı YOK', async () => {
     const prisma: any = { case: { findFirst: jest.fn() } };
     const svc = new CaseBalanceService(prisma, { write: jest.fn() } as never);

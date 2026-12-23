@@ -12,15 +12,12 @@ import {
   UploadedFile,
   Res,
   BadRequestException,
-  NotFoundException,
-  StreamableFile,
 } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
 import { Response } from "express";
 import { diskStorage } from "multer";
 import { extname, resolve, sep } from "path";
-import { existsSync, lstatSync, unlinkSync } from "fs";
-import { readFile } from "fs/promises";
+import { existsSync, unlinkSync } from "fs";
 import {
   assertSafeSegment,
   runtimeStoragePaths,
@@ -33,8 +30,7 @@ import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { PortalLoginRateLimitGuard } from "../auth/guards/login-rate-limit.guard";
 import { CredentialRecoveryRateLimitGuard } from "../auth/guards/credential-recovery-rate-limit.guard";
-import { PortalChangePasswordDto, PortalCreateUserDto, PortalResetPasswordDto } from "./dto/portal-password.dto";
-import { PortalSendMessageDto } from "./dto/portal-message.dto";
+import { PortalChangePasswordDto, PortalResetPasswordDto } from "./dto/portal-password.dto";
 
 // Dosya yükleme ayarları
 //
@@ -65,18 +61,6 @@ const portalDocStorage = diskStorage({
     }
   },
 });
-
-// F09 R03 PR-9: büro görüntüleme ucunun içerik türü YALNIZ saklanan dosyanın sunucu denetimli uzantısından, bu sabit
-// eşlemeyle gelir. Veritabanındaki `mimeType` istemci beyanıdır ve yükleme içeriği doğrulamaz; yanıt türü olarak
-// KULLANILMAZ. Tarayıcıda betik çalıştırabilecek hiçbir tür (text/html, image/svg+xml …) burada yoktur.
-const OFFICE_DOCUMENT_CONTENT_TYPES: ReadonlyMap<string, string> = new Map([
-  [".pdf", "application/pdf"],
-  [".jpg", "image/jpeg"],
-  [".jpeg", "image/jpeg"],
-  [".png", "image/png"],
-  [".doc", "application/octet-stream"],
-  [".docx", "application/octet-stream"],
-]);
 
 // ==================== PUBLIC ENDPOINTS (Giriş) ====================
 
@@ -223,7 +207,7 @@ export class PortalController {
   @UseGuards(JwtAuthGuard)
   async createPortalUser(
     @Request() req: any,
-    @Body() body: PortalCreateUserDto
+    @Body() body: { clientId: string; email: string; password: string }
   ) {
     return this.portalService.createPortalUser(
       body.clientId,
@@ -417,50 +401,6 @@ export class PortalController {
   }
 
   /**
-   * Belge içeriğini getir (büro incelemesi için) — F09 R03 PR-9, tercih 13.
-   * GET /api/portal/admin/documents/:id/content
-   *
-   * Kiracı + müvekkil nesne kapsamı serviste (`assertClientObjectScope`); salt okuma, karar ya da kayıt değiştirmez.
-   * İçerik güvenliği: tür sabit eşlemeden, her zaman `attachment` + `nosniff`; satır içi sunum yapılmaz (ekran güvenli
-   * türleri kendi sabit türlü blob'uyla açar). Yanıtta depolama yolu, saklanan ad ve müvekkilin verdiği dosya adı yoktur.
-   */
-  @Get("admin/documents/:id/content")
-  @UseGuards(JwtAuthGuard)
-  async viewDocumentForOffice(
-    @Param("id") id: string,
-    @Request() req: any,
-    @Res({ passthrough: true }) res: Response,
-  ): Promise<StreamableFile> {
-    const doc = await this.portalService.getDocumentForOfficeReview(id, req.user.tenantId, req.user.id);
-
-    // Veritabanındaki yol GÜVENİLMEZDİR: kiracı kovası içinde olduğu okuma anında doğrulanır (kiracılar arası okuma ve
-    // reparse fail-closed). Her hata aynı yanıtı verir; iç yol yanıta ve günlüğe yazılmaz.
-    let content: Buffer;
-    let extension: string;
-    try {
-      const target = runtimeStoragePaths().assertContained(
-        "PORTAL_DOCUMENTS",
-        doc.filePath,
-        req.user.tenantId,
-      );
-      if (!lstatSync(target).isFile()) throw new Error("not a regular file");
-      content = await readFile(target);
-      extension = extname(target).toLowerCase();
-    } catch {
-      throw new NotFoundException("Dosya bulunamadı");
-    }
-
-    const contentType = OFFICE_DOCUMENT_CONTENT_TYPES.get(extension);
-    res.set({ "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store" });
-    return new StreamableFile(content, {
-      type: contentType ?? "application/octet-stream",
-      // Dosya adı sabittir; yalnız izinli listedeki uzantı yansıtılır (istemci kaynaklı ad başlığa girmez).
-      disposition: `attachment; filename="belge${contentType ? extension : ""}"`,
-      length: content.length,
-    });
-  }
-
-  /**
    * Belgeyi onayla
    * POST /api/portal/admin/documents/:id/approve
    */
@@ -491,14 +431,13 @@ export class PortalController {
   // ==================== MESAJLAŞMA ENDPOINTS ====================
 
   /**
-   * Mesajlarımı getir (müvekkil) — en yeni sayfa; `?before=<mesajId>` o mesajdan eski sayfayı okur (F09 R03 PR-7).
-   * Sayfa boyu sunucuda sabittir; istemciden limit kabul edilmez.
+   * Mesajlarımı getir (müvekkil)
    * GET /api/portal/messages
    */
   @Get("messages")
   @UseGuards(PortalAuthGuard)
-  async getMessages(@Request() req: any, @Query("before") before?: unknown) {
-    return this.portalService.getMessages(req.portalUser.clientId, req.portalUser.tenantId, undefined, before);
+  async getMessages(@Request() req: any) {
+    return this.portalService.getMessages(req.portalUser.clientId, req.portalUser.tenantId);
   }
 
   /**
@@ -507,7 +446,7 @@ export class PortalController {
    */
   @Post("messages")
   @UseGuards(PortalAuthGuard)
-  async sendMessage(@Request() req: any, @Body() body: PortalSendMessageDto) {
+  async sendMessage(@Request() req: any, @Body() body: { content: string; caseId?: string }) {
     const userData = await this.portalService.getClientPoas(req.portalUser.clientId);
     const senderName = "Müvekkil"; // Basit tutuyoruz
     return this.portalService.sendMessageFromClient(
@@ -515,7 +454,7 @@ export class PortalController {
       req.portalUser.tenantId,
       body.content,
       senderName,
-      body.caseId as string | undefined
+      body.caseId
     );
   }
 
@@ -552,13 +491,13 @@ export class PortalController {
   }
 
   /**
-   * Müvekkil mesajlarını getir (büro) — en yeni sayfa; `?before=<mesajId>` eski sayfayı okur (F09 R03 PR-7).
+   * Müvekkil mesajlarını getir (büro)
    * GET /api/portal/admin/messages/:clientId
    */
   @Get("admin/messages/:clientId")
   @UseGuards(JwtAuthGuard)
-  async getClientMessages(@Param("clientId") clientId: string, @Request() req: any, @Query("before") before?: unknown) {
-    return this.portalService.getClientMessages(clientId, req.user.tenantId, undefined, before);
+  async getClientMessages(@Param("clientId") clientId: string, @Request() req: any) {
+    return this.portalService.getClientMessages(clientId, req.user.tenantId);
   }
 
   /** Explicit recipient open; listing the conversation does not acknowledge it. */
@@ -573,11 +512,11 @@ export class PortalController {
    * POST /api/portal/admin/messages/:clientId
    */
   @Post("admin/messages/:clientId")
-  @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard) // F09 R03 PR-6: salt okuyucu büro mesajı yazamaz (belge kararı / okundu ile aynı kapı)
+  @UseGuards(JwtAuthGuard)
   async sendMessageToClient(
     @Param("clientId") clientId: string,
     @Request() req: any,
-    @Body() body: PortalSendMessageDto
+    @Body() body: { content: string; caseId?: string }
   ) {
     return this.portalService.sendMessageFromOffice(
       clientId,
@@ -585,7 +524,7 @@ export class PortalController {
       body.content,
       req.user.id,
       req.user.name || "Büro",
-      body.caseId as string | undefined
+      body.caseId
     );
   }
 }

@@ -1,4 +1,3 @@
-import { currentRecipientOffice, activeRecipientWhere, filterFrozenRecipients, OfficeWorkPoolReader, WorkPoolReadError } from '../office/work-pool/office-work-pool-reader.service';
 import { Injectable, Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
@@ -15,10 +14,10 @@ type DeliveryStatus = "PENDING" | "SENT" | "FAILED";
 interface OfficePoaExpirySettings {
   enabled: boolean;
   thresholdDays: number;
+  recipientLawyerIds: string[];
 }
 
 interface PoaRecipient {
-  lawyerId?: string;
   userId: string | null;
   dedupeIdentity: string;
   email: string;
@@ -80,7 +79,6 @@ export class PoaExpiryDeliveryService {
   constructor(
     private prisma: PrismaService,
     private tenantNotifier: TenantNotifier,
-    private readonly pools: OfficeWorkPoolReader = OfficeWorkPoolReader.fromPrisma(prisma),
   ) {}
 
   /// <remarks>
@@ -116,14 +114,7 @@ export class PoaExpiryDeliveryService {
     const until = new Date(now);
     until.setDate(until.getDate() + maxThresholdDays);
 
-    const recipientsInclude = {
-      client: { select: { id: true, displayName: true, tenantId: true } },
-      lawyers: {
-        select: { id: true, isPrimary: true, createdAt: true, lawyer: { select: { id: true } } },
-        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }, { id: "asc" }],
-      },
-    } satisfies Prisma.ClientPowerOfAttorneyInclude;
-    const poas = await this.prisma.clientPowerOfAttorney.findMany({
+    const poas = await (this.prisma as any).clientPowerOfAttorney.findMany({
       where: {
         ...(scope.clientId ? { clientId: scope.clientId } : {}),
         isLimited: true,
@@ -132,7 +123,26 @@ export class PoaExpiryDeliveryService {
         validUntil: { gte: now, lte: until },
         ...(scope.tenantId ? { client: { tenantId: scope.tenantId } } : { tenant: ACTIVE_TENANT_WHERE }),
       },
-      include: recipientsInclude,
+      include: {
+        client: { select: { id: true, displayName: true, tenantId: true } },
+        lawyers: {
+          include: {
+            lawyer: {
+              select: {
+                id: true,
+                tenantId: true,
+                name: true,
+                surname: true,
+                email: true,
+                isActive: true,
+                userId: true,
+                user: { select: { id: true, tenantId: true, isActive: true, email: true } },
+              },
+            },
+          },
+          orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }, { id: "asc" }],
+        },
+      },
       orderBy: [{ validUntil: "asc" }, { id: "asc" }],
     });
 
@@ -165,14 +175,7 @@ export class PoaExpiryDeliveryService {
       }
 
       const windowKey = this.buildWindowKey(settings.thresholdDays);
-      let recipients: PoaRecipient[];
-      try {
-        recipients = await this.resolveRecipientsForPoa(poa, tenantId);
-      } catch (error) {
-        if (!(error instanceof WorkPoolReadError)) throw error;
-        result.failed += 1;
-        continue;
-      }
+      const recipients = await this.resolveRecipientsForPoa(poa, tenantId, settings.recipientLawyerIds);
       result.recipients += recipients.length;
 
       for (const recipient of recipients) {
@@ -182,31 +185,7 @@ export class PoaExpiryDeliveryService {
           continue;
         }
 
-        // Alıcı önceki teslim veya rezervasyon sırasında ayrılmış olabilir. Rezervasyonu
-        // askıda bırakma ve geçersiz hedefi taşıyıcıya iletme.
-        let current: PoaRecipient | undefined;
-        let document;
-        try {
-          document = await this.prisma.clientPowerOfAttorney.findFirst({
-            where: {
-              tenantId, id: poa.id, clientId: poa.client.id, validUntil: poa.validUntil,
-              isLimited: true, isActive: true, status: "ACTIVE",
-              ...(!scope.tenantId && { tenant: ACTIVE_TENANT_WHERE }),
-            },
-            include: recipientsInclude,
-          });
-          const fresh = document ? await this.resolveRecipientsForPoa(document, tenantId) : [];
-          current = fresh.find(row => row.lawyerId === recipient.lawyerId && row.userId === recipient.userId
-            && row.source === recipient.source && row.email === recipient.email);
-        } catch {
-          // Doğrulanamayan teslim mevcut başarısız deneme kuralına tabidir.
-        }
-        if (!document || !current) {
-          await this.markFailed(claim.row.id, claim.row.attempts, "UNCONFIRMED", now);
-          result.failed += 1;
-          continue;
-        }
-        const dispatch = await this.dispatchEmail(document, current, now);
+        const dispatch = await this.dispatchEmail(poa, recipient, now);
         if (dispatch === "SENT") {
           await this.markSent(claim.row.id, now);
           result.sent += 1;
@@ -232,6 +211,7 @@ export class PoaExpiryDeliveryService {
         tenantId: true,
         poaExpiryNotificationEnabled: true,
         poaExpiryThresholdDays: true,
+        poaExpiryRecipientLawyerIds: true,
       },
     });
 
@@ -240,6 +220,7 @@ export class PoaExpiryDeliveryService {
       map.set(office.tenantId, {
         enabled: office.poaExpiryNotificationEnabled ?? true,
         thresholdDays: office.poaExpiryThresholdDays ?? DEFAULT_POA_EXPIRY_THRESHOLD_DAYS,
+        recipientLawyerIds: office.poaExpiryRecipientLawyerIds || [],
       });
     }
     return map;
@@ -251,6 +232,7 @@ export class PoaExpiryDeliveryService {
     return map.get(tenantId) ?? {
       enabled: true,
       thresholdDays: DEFAULT_POA_EXPIRY_THRESHOLD_DAYS,
+      recipientLawyerIds: [],
     };
   }
 
@@ -269,10 +251,8 @@ export class PoaExpiryDeliveryService {
   private async resolveRecipientsForPoa(
     poa: any,
     tenantId: string,
+    recipientOverrideLawyerIds: string[] = [],
   ): Promise<PoaRecipient[]> {
-    const office = await currentRecipientOffice(this.prisma, tenantId);
-    if (office?.poaExpiryNotificationEnabled === false) return [];
-    const recipientOverrideLawyerIds = office?.poaExpiryRecipientLawyerIds ?? [];
     if (recipientOverrideLawyerIds.length > 0) {
       const override = await this.resolveOfficeOverrideRecipients(tenantId, recipientOverrideLawyerIds);
       if (override.length > 0) return this.uniqueRecipients(override);
@@ -280,45 +260,39 @@ export class PoaExpiryDeliveryService {
       // waterfall'a düşülür — alıcısız kalmak yerine mevcut davranış (primary→...→admin) korunur.
     }
 
-    const links: { lawyer: { id: string } | null }[] = poa?.lawyers ?? [];
-    const ids = links.flatMap(link => link.lawyer ? [link.lawyer.id] : []);
-    const current = await this.activeLawyers(tenantId, ids);
-    const eligible = { lawyers: links.map(link => ({ ...link, lawyer: link.lawyer && current.get(link.lawyer.id) })) };
-    const primary = this.validPoaLawyerRecipients(eligible, tenantId, "PRIMARY_ATTORNEY", true);
+    const primary = this.validPoaLawyerRecipients(poa, tenantId, "PRIMARY_ATTORNEY", true);
     if (primary.length > 0) return this.uniqueRecipients([primary[0]]);
 
-    const poaLawyers = this.validPoaLawyerRecipients(eligible, tenantId, "POA_ATTORNEY", false);
+    const poaLawyers = this.validPoaLawyerRecipients(poa, tenantId, "POA_ATTORNEY", false);
     if (poaLawyers.length > 0) return this.uniqueRecipients(poaLawyers);
 
-    const managers = await this.resolveEscalationManagers(tenantId, office?.escalationManagerLawyerIds);
+    const managers = await this.resolveEscalationManagers(tenantId);
     if (managers.length > 0) return this.uniqueRecipients(managers);
 
     return this.uniqueRecipients(await this.resolveAdminFallback(tenantId));
   }
 
-  /** Çağıranlar: resolveRecipientsForPoa, resolveOfficeOverrideRecipients, resolveEscalationManagers. */
-  private async activeLawyers(tenantId: string, ids: string[]): Promise<Map<string, LawyerRecipientRow>> {
-    if (!ids.length) return new Map();
-    const lawyers = await this.prisma.lawyer.findMany({
-      where: { ...activeRecipientWhere(tenantId), id: { in: ids } },
+  /** ACT-07: Office.poaExpiryRecipientLawyerIds override — escalation-manager deseninin AYNISI. */
+  private async resolveOfficeOverrideRecipients(tenantId: string, lawyerIds: string[]): Promise<PoaRecipient[]> {
+    const lawyers: LawyerRecipientRow[] = await (this.prisma as any).lawyer.findMany({
+      where: { tenantId, id: { in: lawyerIds }, isActive: true },
       select: {
-        id: true, tenantId: true, name: true, surname: true, email: true, isActive: true, userId: true,
+        id: true,
+        tenantId: true,
+        name: true,
+        surname: true,
+        email: true,
+        isActive: true,
+        userId: true,
         user: { select: { id: true, tenantId: true, isActive: true, email: true } },
       },
     });
-    const available = await filterFrozenRecipients(this.prisma, tenantId, "LAWYER", lawyers);
-    return new Map(available.map(lawyer => [lawyer.id, lawyer]));
-  }
-
-  /** ACT-07: Office.poaExpiryRecipientLawyerIds override — escalation-manager deseninin AYNISI. */
-  private async resolveOfficeOverrideRecipients(tenantId: string, lawyerIds: string[]): Promise<PoaRecipient[]> {
-    const byId = await this.activeLawyers(tenantId, lawyerIds);
+    const byId = new Map<string, LawyerRecipientRow>(lawyers.map((l): [string, LawyerRecipientRow] => [l.id, l]));
 
     return lawyerIds
       .map((id) => byId.get(id))
       .filter((lawyer) => this.isValidLawyerRecipient(lawyer, tenantId))
       .map((lawyer) => this.toRecipient({
-        lawyerId: lawyer.id,
         id: lawyer.userId || null,
         email: lawyer.email,
         source: "OFFICE_OVERRIDE",
@@ -346,7 +320,6 @@ export class PoaExpiryDeliveryService {
       .map((link) => link.lawyer)
       .filter((lawyer) => this.isValidLawyerRecipient(lawyer, tenantId))
       .map((lawyer) => this.toRecipient({
-        lawyerId: lawyer.id,
         id: lawyer.userId || null,
         email: lawyer.email,
         source,
@@ -355,17 +328,33 @@ export class PoaExpiryDeliveryService {
       .filter((r): r is PoaRecipient => !!r);
   }
 
-  private async resolveEscalationManagers(tenantId: string, legacy: string[] = []): Promise<PoaRecipient[]> {
-    const ids = await this.pools.lawyers(tenantId, "ESCALATION_MANAGER", legacy);
+  private async resolveEscalationManagers(tenantId: string): Promise<PoaRecipient[]> {
+    const office = await (this.prisma as any).office.findUnique({
+      where: { tenantId },
+      select: { escalationManagerLawyerIds: true },
+    });
+    const ids: string[] = office?.escalationManagerLawyerIds || [];
     if (ids.length === 0) return [];
 
-    const byId = await this.activeLawyers(tenantId, ids);
+    const lawyers: LawyerRecipientRow[] = await (this.prisma as any).lawyer.findMany({
+      where: { tenantId, id: { in: ids }, isActive: true },
+      select: {
+        id: true,
+        tenantId: true,
+        name: true,
+        surname: true,
+        email: true,
+        isActive: true,
+        userId: true,
+        user: { select: { id: true, tenantId: true, isActive: true, email: true } },
+      },
+    });
+    const byId = new Map<string, LawyerRecipientRow>(lawyers.map((l): [string, LawyerRecipientRow] => [l.id, l]));
 
     return ids
       .map((id) => byId.get(id))
       .filter((lawyer) => this.isValidLawyerRecipient(lawyer, tenantId))
       .map((lawyer) => this.toRecipient({
-        lawyerId: lawyer.id,
         id: lawyer.userId || null,
         email: lawyer.email,
         source: "ESCALATION_MANAGER",
@@ -398,11 +387,10 @@ export class PoaExpiryDeliveryService {
     return !!this.normalizeEmail(lawyer.email);
   }
 
-  private toRecipient(input: { lawyerId?: string; id: string | null; email: string | null | undefined; source: RecipientSource; displayName: string }): PoaRecipient | null {
+  private toRecipient(input: { id: string | null; email: string | null | undefined; source: RecipientSource; displayName: string }): PoaRecipient | null {
     const email = this.normalizeEmail(input.email);
     if (!email) return null;
     return {
-      lawyerId: input.lawyerId,
       userId: input.id,
       email,
       source: input.source,
@@ -536,7 +524,7 @@ export class PoaExpiryDeliveryService {
     });
   }
 
-  private async markFailed(id: string, attempts: number, result: DispatchResult | "UNCONFIRMED", now: Date): Promise<void> {
+  private async markFailed(id: string, attempts: number, result: DispatchResult, now: Date): Promise<void> {
     const terminal = attempts >= POA_DELIVERY_MAX_ATTEMPTS;
     const nextRetryAt = terminal ? null : new Date(now.getTime() + POA_DELIVERY_RETRY_MINUTES * 60 * 1000);
     await (this.prisma as any).poaExpiryNotificationDelivery.update({
@@ -544,7 +532,7 @@ export class PoaExpiryDeliveryService {
       data: {
         status: "FAILED",
         nextRetryAt,
-        lastError: this.truncateError(result === "UNCONFIRMED" ? "Recipient not confirmed" : result === "SKIPPED" ? "Delivery skipped by TenantNotifier" : "Delivery failed by TenantNotifier"),
+        lastError: this.truncateError(result === "SKIPPED" ? "Delivery skipped by TenantNotifier" : "Delivery failed by TenantNotifier"),
       },
     });
   }

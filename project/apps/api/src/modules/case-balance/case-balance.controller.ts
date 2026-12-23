@@ -66,17 +66,14 @@ export class CaseBalanceController {
   /**
    * Bakiyeden düş (masraf yapıldı)
    * POST /cases/:caseId/balance/debit
-   * Idempotency-Key başlığı İSTEĞE BAĞLIDIR: yoksa eski anahtarsız düşüm aynen sürer; varsa aynı anahtar + aynı içerik
-   * tek kayıt üretir, farklı içerik 409 ADVANCE_DEBIT_KEY_CONFLICT, geçersiz biçim 400 ADVANCE_DEBIT_KEY_INVALID döner.
    */
   @Post('debit')
   async debit(
     @Param('caseId') caseId: string,
     @Body() dto: DebitBalanceDto,
     @Req() req: AuthRequest,
-    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.caseBalanceService.debit(req.user.tenantId, caseId, dto, req.user.id, idempotencyKey);
+    return this.caseBalanceService.debit(req.user.tenantId, caseId, dto, req.user.id);
   }
 
   /**

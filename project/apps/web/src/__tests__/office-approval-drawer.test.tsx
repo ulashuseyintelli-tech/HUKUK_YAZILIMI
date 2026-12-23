@@ -135,8 +135,6 @@ describe("OfficeApprovalDetailDrawer (P4-4 read-only)", () => {
 });
 
 const PENDING_DETAIL = {
-  canDecide: true,
-  canCancel: false,
   id: "req1",
   actionCode: "CHANGE_STATUS",
   targetType: "LegalCase",
@@ -178,7 +176,7 @@ describe("OfficeApprovalDetailDrawer (Decision UI entegrasyonu)", () => {
 
   it("requester kendisi → yalnız 'Talebi Geri Çek' görünür", async () => {
     authState.user = { id: "user-1" };
-    (officeApprovalApi.getDetail as any).mockResolvedValue({ ...PENDING_DETAIL, canDecide: false, canCancel: true });
+    (officeApprovalApi.getDetail as any).mockResolvedValue(PENDING_DETAIL);
     render(<OfficeApprovalDetailDrawer requestId="req1" onClose={vi.fn()} />);
     await waitFor(() => expect(screen.getByText("Talebi Geri Çek")).toBeInTheDocument());
     expect(screen.queryByText("Onayla")).toBeNull();

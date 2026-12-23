@@ -15,7 +15,6 @@ import {
   type ClientOffsetDetail,
 } from '@/lib/api/client-offset';
 import { AccountingTable } from './AccountingTable';
-import { groupByReason, offsetBlockedExpenses, type OffsetBlockedExpense } from './offset-blocked-expenses';
 
 interface OffsetDrawerProps {
   clientId: string;
@@ -92,7 +91,6 @@ export function OffsetDrawer({ clientId, currency, isOpen, onClose, onApplied, i
   const canApply = eligQ.data?.canApply === true;
   const buckets = eligQ.data?.eligiblePayableBuckets ?? [];
   const expenses = eligQ.data?.eligibleExpenseRequests ?? [];
-  const blockedExpenses = offsetBlockedExpenses(eligQ.data);
   const selectedBucket = buckets.find((b) => b.payableCaseClientId === payableCcId) ?? null;
   const selectedExpense = expenses.find((e) => e.expenseRequestId === expenseReqId) ?? null;
 
@@ -205,7 +203,7 @@ export function OffsetDrawer({ clientId, currency, isOpen, onClose, onApplied, i
   return (
     <div className="fixed inset-0 z-50 flex">
       <div className="fixed inset-0 bg-black/30" onClick={onClose} aria-hidden />
-      <div className="relative z-10 ml-auto flex h-full w-full max-w-md flex-col bg-white shadow-xl">
+      <div className="ml-auto flex h-full w-full max-w-md flex-col bg-white shadow-xl">
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b bg-gray-50 px-4 py-3">
           <div className="flex items-center gap-2">
@@ -226,7 +224,7 @@ export function OffsetDrawer({ clientId, currency, isOpen, onClose, onApplied, i
         </div>
 
         {/* Body */}
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-24">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
           {tab === 'new' ? (
             eligQ.isLoading ? (
               <div className="flex justify-center py-10"><Spinner /></div>
@@ -281,8 +279,7 @@ export function OffsetDrawer({ clientId, currency, isOpen, onClose, onApplied, i
                       </option>
                     ))}
                   </select>
-                  {expenses.length === 0 && <p className="mt-1 text-[11px] text-gray-400">Mahsup edilebilecek ödenmemiş masraf yok.</p>}
-                  {blockedExpenses.length > 0 && <BlockedExpensesNote rows={blockedExpenses} />}
+                  {expenses.length === 0 && <p className="mt-1 text-[11px] text-gray-400">Ödenmemiş masraf yok.</p>}
                 </div>
 
                 {/* Amount */}
@@ -548,25 +545,6 @@ function HistorySummary({ stats }: {
         <div className="text-gray-500">Geri alma</div>
         <div className="font-semibold text-slate-700">{stats.reversalCount}</div>
       </div>
-    </div>
-  );
-}
-
-/** F07 R03 K8 — seçicide yer almayan ödenmemiş masraflar: sayı, dosya + tutar ve sunucunun nedeni (aynı neden bir kez). */
-function BlockedExpensesNote({ rows }: { rows: OffsetBlockedExpense[] }) {
-  return (
-    <div role="note" aria-label="Listelenmeyen masraflar" className="mt-1 text-[11px] text-amber-700">
-      <p>{rows.length} ödenmemiş masraf mahsuba kapalı olduğu için listelenmedi:</p>
-      <ul className="list-disc space-y-0.5 pl-4">
-        {groupByReason(rows).map(([reason, items]) => (
-          <li key={reason}>
-            <span className="font-medium">
-              {items.map((x) => `${x.caseNumber || x.expenseCaseId} · ${formatMoneyString(x.unpaidAmount, x.currency)}`).join(', ')}:
-            </span>{' '}
-            {reason}
-          </li>
-        ))}
-      </ul>
     </div>
   );
 }

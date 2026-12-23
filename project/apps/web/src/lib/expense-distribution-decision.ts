@@ -11,50 +11,14 @@ import type { ActionErrorContract } from './action-error';
 
 export type DistributionApprovalStatus = 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
 
-/**
- * F06 R03 PR-5 — sunucunun `distributionDecision` alanından okunan salt okunur karar bilgisi. Her alan AYRI AYRI
- * doğrulanır; alan yoksa / tanınmazsa `null` = BİLİNMİYOR (eski yanıt). `null` hiçbir yerde sıfır ya da "yok" sayılmaz.
- */
-export interface DistributionDecisionInfo {
-  /** Kararı verebilecek bağımsız kişi sayısı; sunucu yalnız kararı bekleyen ve iptal edilmemiş talepte üretir. */
-  independentApproverCount: number | null;
-  decidedByName: string | null;
-  /** Karar zamanı (ISO 8601; ayrıştırılabilir olduğu doğrulanmıştır). */
-  decidedAt: string | null;
-  rejectionNote: string | null;
-}
-
-export const UNKNOWN_DISTRIBUTION_DECISION_INFO: DistributionDecisionInfo = {
-  independentApproverCount: null,
-  decidedByName: null,
-  decidedAt: null,
-  rejectionNote: null,
-};
-
 export type ExpenseDistributionState =
-  | { kind: 'KNOWN'; approvalStatus: DistributionApprovalStatus; cancelled: boolean; decision: DistributionDecisionInfo }
+  | { kind: 'KNOWN'; approvalStatus: DistributionApprovalStatus; cancelled: boolean }
   | { kind: 'UNKNOWN' };
 
 const APPROVAL_STATUSES: ReadonlySet<string> = new Set(['PENDING_APPROVAL', 'APPROVED', 'REJECTED']);
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : undefined;
-}
-
-const text = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '' ? value.trim() : null);
-
-/** Satırdaki `distributionDecision` alanı. Alan yoksa (eski yanıt) ya da biçimi tanınmıyorsa bütün değerler bilinmiyor. */
-export function readDistributionDecisionInfo(row: unknown): DistributionDecisionInfo {
-  const d = record(record(row)?.distributionDecision);
-  if (!d) return UNKNOWN_DISTRIBUTION_DECISION_INFO;
-  const count = d.independentApproverCount;
-  const decidedAt = text(d.decidedAt);
-  return {
-    independentApproverCount: typeof count === 'number' && Number.isInteger(count) && count >= 0 ? count : null,
-    decidedByName: text(d.decidedByName),
-    decidedAt: decidedAt !== null && Number.isFinite(Date.parse(decidedAt)) ? decidedAt : null,
-    rejectionNote: text(d.rejectionNote),
-  };
 }
 
 /**
@@ -67,31 +31,13 @@ export function readDistributionState(row: unknown): ExpenseDistributionState {
   const status = r?.status;
   if (typeof approval !== 'string' || !APPROVAL_STATUSES.has(approval)) return { kind: 'UNKNOWN' };
   if (typeof status !== 'string' || status.trim() === '') return { kind: 'UNKNOWN' };
-  return {
-    kind: 'KNOWN',
-    approvalStatus: approval as DistributionApprovalStatus,
-    cancelled: status === 'CANCELLED',
-    decision: readDistributionDecisionInfo(r),
-  };
+  return { kind: 'KNOWN', approvalStatus: approval as DistributionApprovalStatus, cancelled: status === 'CANCELLED' };
 }
 
 /** Karar düğmeleri yalnız bekleyen ve iptal edilmemiş talepte sunulur. */
 export function canOfferDistributionDecision(state: ExpenseDistributionState | undefined): boolean {
   return state?.kind === 'KNOWN' && state.approvalStatus === 'PENDING_APPROVAL' && !state.cancelled;
 }
-
-/**
- * Kararı bekleyen talepte sunucu bağımsız onaycı sayısını SIFIR bildirdi. Sayı bilinmiyorsa (`null`: eski yanıt, alan
- * okunamadı) ya da durum bilinmiyorsa false: bilinmeyen, "onaycı yok" olarak gösterilmez.
- */
-export function hasNoIndependentDistributionApprover(state: ExpenseDistributionState | undefined): boolean {
-  return canOfferDistributionDecision(state) && state?.kind === 'KNOWN' && state.decision.independentApproverCount === 0;
-}
-
-export const DISTRIBUTION_NO_APPROVER_TITLE = 'Uygun bağımsız onaycı yok';
-
-export const DISTRIBUTION_NO_APPROVER_EXPLANATION =
-  'Büroda bu talep için dağıtım kararı verebilecek, talebi oluşturan kişiden bağımsız bir büro ortağı (PARTNER) ya da onay yetkisi verilmiş avukat bulunmuyor. Karar verilemediği sürece bu talebe bağlı masraf iadesi satırı dağıtımda kesinleşemez: iade satırı yalnız dağıtım onayı verilmiş talebe bağlanabilir.';
 
 export const DISTRIBUTION_STATUS_LABEL: Record<DistributionApprovalStatus, string> = {
   PENDING_APPROVAL: 'Onay bekliyor',

@@ -48,7 +48,7 @@ function renderPanel({
   delivery?: OfficeDisclosureDetail['delivery'];
 } = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
+  return render(
     <QueryClientProvider client={queryClient}>
       <DisclosureAuditPanel
         clientId="client-scope"
@@ -58,7 +58,6 @@ function renderPanel({
       />
     </QueryClientProvider>,
   );
-  return { ...view, queryClient };
 }
 
 beforeEach(() => {
@@ -104,7 +103,7 @@ describe('DisclosureAuditPanel X1-B05', () => {
 
   it('CL-R10 uncertain evidence never presents a resend button, even with stale capability', async () => {
     renderPanel({ delivery: { ...pendingDelivery, state: 'RECONCILIATION_REQUIRED' }, actions: { ...noActions, canRetryPublication: true } });
-    expect(await screen.findByText(/Gönderim sonucu belirsiz/)).toBeInTheDocument();
+    expect(await screen.findByText(/Teslim sonucu belirsiz/)).toBeInTheDocument();
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
     expect(retryPublication).not.toHaveBeenCalled();
   });
@@ -114,13 +113,13 @@ describe('DisclosureAuditPanel X1-B05', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Yeniden göndermeden yayınlamayı tamamla' }));
     await waitFor(() => expect(retryPublication).toHaveBeenCalledWith('version-secret-id'));
     expect(await screen.findByRole('status')).toHaveTextContent('Bildirim yayımlandı');
-    expect(screen.queryByRole('button', { name: 'Kontrollü gönderim retry’ını başlat' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Kontrollü teslim retry’ını başlat' })).not.toBeInTheDocument();
   });
 
   it('CL-R10 retry result SEND_FAILED does not produce a success notice', async () => {
     retryPublication.mockResolvedValue({ status: 'SEND_FAILED' });
     renderPanel({ delivery: { ...pendingDelivery, state: 'FAILED_RETRY_AVAILABLE' }, actions: { ...noActions, canRetryPublication: true } });
-    fireEvent.click(await screen.findByRole('button', { name: 'Kontrollü gönderim retry’ını başlat' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Kontrollü teslim retry’ını başlat' }));
     await waitFor(() => expect(screen.getAllByRole('alert').some(n => n.textContent?.includes('Bildirim yayımlanmadı'))).toBe(true));
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
@@ -129,7 +128,7 @@ describe('DisclosureAuditPanel X1-B05', () => {
     const view = renderPanel();
 
     expect(await screen.findByText('Bildirim sürümü oluşturuldu')).toBeInTheDocument();
-    expect(screen.getByText('Gönderim işlemi başlatıldı')).toBeInTheDocument();
+    expect(screen.getByText('Teslim işlemi başlatıldı')).toBeInTheDocument();
     expect(screen.getByText(/Büro kullanıcısı/)).toBeInTheDocument();
     expect(screen.getByText(/Sistem/)).toBeInTheDocument();
     expect(view.container.textContent).not.toContain('version-secret-id');
@@ -152,9 +151,9 @@ describe('DisclosureAuditPanel X1-B05', () => {
     });
 
     expect(await screen.findByText('Bildirim sürümü oluşturuldu')).toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('E-posta sağlayıcısının bildirimi kabul etmediği doğrulandı');
+    expect(screen.getByRole('alert')).toHaveTextContent('Teslim sağlayıcısının bildirimi kabul etmediği doğrulandı');
     expect(
-      screen.queryByRole('button', { name: 'Kontrollü gönderim retry’ını başlat' }),
+      screen.queryByRole('button', { name: 'Kontrollü teslim retry’ını başlat' }),
     ).not.toBeInTheDocument();
     expect(screen.queryByText(/tekrar gönder/i)).not.toBeInTheDocument();
     expect(retryPublication).not.toHaveBeenCalled();
@@ -166,7 +165,7 @@ describe('DisclosureAuditPanel X1-B05', () => {
       delivery: { ...pendingDelivery, state: 'FAILED_RETRY_AVAILABLE' },
     });
     const button = await screen.findByRole('button', {
-      name: 'Kontrollü gönderim retry’ını başlat',
+      name: 'Kontrollü teslim retry’ını başlat',
     });
     fireEvent.click(button);
 
@@ -184,42 +183,15 @@ describe('DisclosureAuditPanel X1-B05', () => {
       delivery: { ...pendingDelivery, state: 'FAILED_RETRY_AVAILABLE' },
     });
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Kontrollü gönderim retry’ını başlat' }),
+      await screen.findByRole('button', { name: 'Kontrollü teslim retry’ını başlat' }),
     );
 
     await waitFor(() =>
       expect(screen.getAllByRole('alert').some((node) =>
-        node.textContent?.includes('İşlem tamamlanamadı; güncel gönderim durumu kontrol edilmelidir.'),
+        node.textContent?.includes('Kontrollü teslim işlemi tamamlanamadı.'),
       )).toBe(true),
     );
     expect(view.container.textContent).not.toContain('SMTP');
     expect(view.container.textContent).not.toContain('providerMessageId');
-  });
-
-  it('F09 R03 PR-2: retry hatası gönderim hakkında hüküm vermez ve denetim sorgularını yeniler', async () => {
-    // Retry sırasında sağlayıcı kabul edip yayın kapısı düşebilir (409) ya da kabul kanıtlı sürümde hiç gönderim
-    // denenmez; iki hâlde de "gönderim tamamlanamadı" yanlış olgu bildirir.
-    retryPublication.mockRejectedValue({ status: 409, message: 'private' });
-    const view = renderPanel({
-      actions: { ...noActions, canRetryPublication: true },
-      delivery: { ...pendingDelivery, state: 'FAILED_RETRY_AVAILABLE' },
-    });
-    const invalidate = vi.spyOn(view.queryClient, 'invalidateQueries');
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Kontrollü gönderim retry’ını başlat' }),
-    );
-
-    await waitFor(() =>
-      expect(screen.getAllByRole('alert').some((node) =>
-        node.textContent?.includes('İşlem tamamlanamadı; güncel gönderim durumu kontrol edilmelidir.'),
-      )).toBe(true),
-    );
-    expect(view.container.textContent).not.toContain('gönderim işlemi tamamlanamadı');
-    await waitFor(() => {
-      for (const surface of ['office-list', 'office-detail', 'office-history', 'office-timeline']) {
-        expect(invalidate.mock.calls.some(([filter]) =>
-          Array.isArray(filter?.queryKey) && filter.queryKey[1] === surface)).toBe(true);
-      }
-    });
   });
 });

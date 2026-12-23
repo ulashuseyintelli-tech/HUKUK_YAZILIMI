@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsEnum, IsDateString, IsInt, Min, Max, IsNotEmpty, MaxLength, IsBoolean, Matches, ValidateIf } from "class-validator";
+import { IsUUID, IsString, IsOptional, IsEnum, IsDateString, IsInt, Min, Max, IsNotEmpty, MaxLength, IsBoolean } from "class-validator";
 import { Transform, Type } from "class-transformer";
 
 export enum TaskStatus {
@@ -117,16 +117,16 @@ export class ListTasksQueryDto {
   limit?: number;
 }
 
-class ManualAssignmentDto {
-  /** POST /tasks ve PUT /tasks/:id için tek kullanımlık, sunucunun verdiği teyit. */
-  @ValidateIf((_object, value) => value !== undefined)
-  @IsString()
-  @MaxLength(4096)
-  @Matches(/^go\.confirm\.v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/)
-  leaveConfirmation?: string;
-}
+export class CreateTaskDto {
+  @IsOptional()
+  @IsUUID("4")
+  manualAttempt?: string;
 
-export class CreateTaskDto extends ManualAssignmentDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(65)
+  expectedTaskId?: string;
+
   @IsString()
   title: string;
 
@@ -195,7 +195,7 @@ export class ReviewTaskDto {
   note?: string;
 }
 
-export class UpdateTaskDto extends ManualAssignmentDto {
+export class UpdateTaskDto {
   @IsString()
   @IsOptional()
   title?: string;

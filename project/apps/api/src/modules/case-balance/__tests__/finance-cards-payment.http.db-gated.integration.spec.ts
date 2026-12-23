@@ -27,7 +27,7 @@ import { classifyAction } from '../../policy-engine/effective-permission-mapping
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Finance card/payment HTTP acceptance requires disposable TEST_DATABASE_URL');
 const dbDescribe = url ? describe : describe.skip;
-const stages = ['INITIAL','PAYMENT_ORDER','WAITING_RESPONSE','OBJECTION','ENFORCEMENT','SEIZURE','SALE_REQUEST','AUCTION','COLLECTION','PARTIAL_PAYMENT','FULL_PAYMENT','CLOSED','SUSPENDED'];
+const stages = ['INITIAL','PAYMENT_ORDER','WAITING_RESPONSE','OBJECTION','ENFORCEMENT','SEIZURE','SALE_REQUEST','AUCTION','COLLECTION','PARTIAL_PAYMENT','FULL_PAYMENT','CLOSED','SUSPENDED'] as const;
 
 dbDescribe('M3b/Y3 scoped reads and stage-independent payment (real HTTP/disposable PostgreSQL)', () => {
   let db: PrismaService, app: INestApplication, balances: CaseBalanceService, payments: ExpenseRequestService;
@@ -35,7 +35,7 @@ dbDescribe('M3b/Y3 scoped reads and stage-independent payment (real HTTP/disposa
   const dispatch = jest.fn();
   const previousFlag = process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
   const resolver = { resolve: jest.fn(async () => 'NONE') };
-  const decisionLog = jest.fn(async () => 'synthetic-decision');
+  const decisionLog = jest.fn(async (_caseId: string, _action: ActionCode) => 'synthetic-decision');
   beforeAll(async () => {
     db = new PrismaService({ datasources: { db: { url } } }); await db.$connect();
     const writer = new AccountingJournalWriterService(db);
@@ -130,7 +130,7 @@ dbDescribe('M3b/Y3 scoped reads and stage-independent payment (real HTTP/disposa
     const before = await snapshot(); expect((await get(foreign.id)).status).toBe(404); expect(await snapshot()).toEqual(before);
   });
   it('inactive identity is rejected before read', async () => { await db.user.update({ where: { id: actorId }, data: { isActive: false } }); expect((await get()).status).toBe(401); });
-  it.each(stages.flatMap(stage => ['payment','receive'].map(route => [stage, route])))('%s /%s uses the real stage-independent engine and atomic command', async (stage, route) => {
+  it.each(stages.flatMap(stage => ['payment','receive'].map(route => [stage, route] as const)))('%s /%s uses the real stage-independent engine and atomic command', async (stage, route) => {
     await db.case.update({ where: { id: caseId }, data: { workflowStage: stage } });
     const response = await post(route); expect(response.status).toBe(201); expect(response.body.paidTotal).toBe('600');
     expect(await db.expensePayment.count({ where: { expenseRequestId: requestId } })).toBe(1);

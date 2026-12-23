@@ -564,43 +564,6 @@ describe('ClientSettlementReadService.getClientAccountingSummary (Faz A)', () =>
   });
 });
 
-// B02-EK-4 — "avans hesabı yok" ile "bakiyesi sıfır" aynı '0' olarak okunuyordu; hesap varlığı ayrı alanda bildirilir.
-describe('ClientSettlementReadService.getClientAccountingSummary — avans hesabı var / yok (B02-EK-4)', () => {
-  const cc = (caseId: string) => ({ id: `cc-${caseId}`, caseId, role: 'ALACAKLI', case: { fileNumber: caseId, executionFileNumber: null } });
-
-  async function summaryOf(balanceByCase: Record<string, Prisma.Decimal>, caseIds: string[]) {
-    const prisma = buildSummaryPrisma({ ccRows: caseIds.map(cc), balanceByCase });
-    const svc = read(prisma);
-    jest.spyOn(svc, 'computeOutstanding').mockResolvedValue(D(0));
-    return svc.getClientAccountingSummary('t1', 'client-1');
-  }
-
-  it('dosya satırı: hesap yok → advanceAccountExists false; bakiyesi 0 olan ve dolu hesap → true; tutar alanları değişmez', async () => {
-    const res = await summaryOf({ sifir: D(0), dolu: D(50) }, ['yok', 'sifir', 'dolu']);
-    expect(res.caseBreakdown.map((r) => [r.caseId, r.advanceAccountExists, r.advanceBalance])).toEqual([
-      ['yok', false, '0'],
-      ['sifir', true, '0'],
-      ['dolu', true, '50'],
-    ]);
-  });
-
-  it('dosya geneli: en az bir dosyada hesap varsa true ve toplam yalnız hesapların toplamı; hiçbirinde yoksa false', async () => {
-    const karisik = await summaryOf({ sifir: D(0), dolu: D(50) }, ['yok', 'sifir', 'dolu']);
-    expect([karisik.caseScopedContext.advanceAccountExists, karisik.caseScopedContext.advanceBalance]).toEqual([true, '50']);
-    const sifir = await summaryOf({ sifir: D(0) }, ['yok', 'sifir']);
-    expect([sifir.caseScopedContext.advanceAccountExists, sifir.caseScopedContext.advanceBalance]).toEqual([true, '0']);
-    const yok = await summaryOf({}, ['yok', 'yok-2']);
-    expect(yok.caseScopedContext.advanceAccountExists).toBe(false);
-    expect(yok.caseBreakdown.map((r) => r.advanceAccountExists)).toEqual([false, false]);
-  });
-
-  it('dosyası olmayan müvekkil: hesap yok', async () => {
-    const res = await summaryOf({}, []);
-    expect(res.caseScopedContext.advanceAccountExists).toBe(false);
-    expect(res.caseBreakdown).toEqual([]);
-  });
-});
-
 // G1 — Genel Cari para birimi kapsamı: sunucu, istenen para biriminin DIŞINDAKİ kayıt / dosyaları bildirir (tutar çevirmez / toplamaz).
 describe('ClientSettlementReadService.getClientAccountingSummary — G1 para birimi kapsamı', () => {
   const trCase = { id: 'cc-try', caseId: 'case-try', role: 'ALACAKLI', case: { fileNumber: '2026/1', executionFileNumber: null, currency: 'TRY' } };

@@ -10,7 +10,7 @@ describe('existing expense row send action', () => {
     vi.mocked(api.sendExpenseEmail).mockResolvedValue({ success: false, approvalRequired: true, approvalRequestId: 'a', approvalStatus: 'PENDING_APPROVAL', message: 'E-posta gönderilmedi; iç onay bekleniyor.' });
     render(<ExpenseSendAction expenseId="existing" status="PENDING" />);
     fireEvent.click(screen.getByRole('button'));
-    expect(await screen.findByRole('link', { name: /Onay Kutusu/ })).toHaveAttribute('href', '/office-approvals?view=mine');
+    await screen.findByRole('link', { name: /Onay Kutusu/ });
     expect(api.sendExpenseEmail).toHaveBeenCalledExactlyOnceWith('existing'); expect(screen.getByRole('alert').textContent).toContain('gönderilmedi');
   });
   it('does not retain the previous expense response after the row identity changes', async () => {

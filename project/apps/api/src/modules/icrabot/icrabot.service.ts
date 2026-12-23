@@ -5,7 +5,7 @@ import { TaskOrchestratorService } from './task-orchestrator.service';
 import { EvidenceService } from './evidence.service';
 // CAN-P0-002-A1: isAutomationEnabled artik CaseService.patchFlags() (canonical owner) uzerinden yaziliyor.
 import { CaseService } from '../case/case.service';
-import { NextBestAction, CaseDigitalTwin, StageTag, IcraType } from './types/recipe.types';
+import { RecipeNextAction, RecipeCaseSnapshot, StageTag, IcraType } from './types/recipe.types';
 import { StateMachine, CaseEvent, STAGE_METADATA } from './state-machine';
 import { getStageFlow, requiresFinalizationStage } from './config/stage-flows.config';
 import { DEFAULT_PARAMS, getObjectionDeadlineDays } from './config/params.config';
@@ -79,7 +79,7 @@ export class IcrabotService {
   /**
    * Dosya için dijital ikiz getir
    */
-  async getDigitalTwin(caseId: string, tenantId: string): Promise<CaseDigitalTwin> {
+  async getDigitalTwin(caseId: string, tenantId: string): Promise<RecipeCaseSnapshot> {
     await this.assertCaseTenant(caseId, tenantId);
 
     const twin = await this.recipeService.buildDigitalTwin(caseId, tenantId);
@@ -93,7 +93,7 @@ export class IcrabotService {
   /**
    * Dosya için Next Best Actions getir
    */
-  async getNextBestActions(caseId: string, tenantId: string): Promise<NextBestAction[]> {
+  async getNextBestActions(caseId: string, tenantId: string): Promise<RecipeNextAction[]> {
     await this.assertCaseTenant(caseId, tenantId);
     return this.recipeService.calculateNextBestActions(caseId, tenantId);
   }
@@ -443,7 +443,7 @@ export class IcrabotService {
    */
   async getAvailableTransitions(caseId: string, tenantId: string): Promise<{
     currentStage: StageTag;
-    icraType: IcraType;
+    icraType?: IcraType;
     transitions: Array<{
       event: CaseEvent;
       targetStage: StageTag;

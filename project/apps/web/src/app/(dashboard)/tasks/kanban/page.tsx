@@ -1,12 +1,10 @@
 'use client';
 
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { ViewScopeBadge } from '@/components/scope/ViewScopeBadge';
 import { useAuth } from '@/lib/auth-context';
-import { toActionError, toActionErrorMessage } from '@/lib/action-error';
-import { taskStatusErrorMessage } from '@/lib/task-leave-confirmation';
-import { useKeyedSubmitLock } from '@/lib/use-submit-lock';
+import { toActionErrorMessage } from '@/lib/action-error';
 import { REVIEW_SUBMITTED_NOTICE, isAwaitingReview, taskReviewBadge } from '@/lib/task-review';
 import { Plus, MoreVertical, Clock, User, ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
@@ -14,16 +12,12 @@ import Link from 'next/link';
 interface Task {
   id: string;
   title: string;
-  description?: string | null;
+  description?: string;
   status: string;
   priority: string;
   dueDate?: string;
-  scopeRestricted?: boolean;
-  assigneeId?: string | null;
-  assigneeRestricted?: boolean;
-  assignee?: { id?: string; name: string; surname: string } | null;
-  caseId?: string | null;
-  case?: { id?: string; fileNumber: string } | null;
+  assignee?: { id?: string; name: string; surname: string };
+  case?: { fileNumber: string };
   // F03-C: kontrol alanları ("kontrolde" = IN_PROGRESS + reviewStatus AWAITING; ayrı bir durum değeri değildir).
   reviewRequired?: boolean | null;
   reviewStatus?: string | null;
@@ -85,34 +79,9 @@ function parseMeta(raw: unknown): TaskListMeta | null {
   return { total: m.total, page: m.page, limit: m.limit, totalPages: m.totalPages };
 }
 
-function visibleCard(task: Task): Task {
-  if (!task.scopeRestricted) return task;
-  return { ...task, title: task.title === 'Masraf takibi' ? 'Masraf takibi' : 'Görev ayrıntıları kapsam dışı', description: null };
-}
-
-function assigneeLabel(task: Task) {
-  if (task.assigneeRestricted) return 'Atanan bilgisi görüntülenemiyor';
-  const person = task.assignee;
-  if (!person && (task.assigneeId === null || (task.assigneeId === undefined && person === null))) return 'Atanmamış';
-  const name = person && (task.assigneeId === undefined || (task.assigneeId && person.id === task.assigneeId))
-    ? [person.name, person.surname].join(' ').trim() : '';
-  return name || 'Atanan bilgisi görüntülenemiyor';
-}
-
-const accessDenied = (error: unknown) => [401, 403].includes((error as { status?: number })?.status ?? 0);
-const deniedMessage = 'Görevleri görme yetkiniz yok.';
-
 export default function KanbanPage() {
-  const { user, loading } = useAuth();
-  if (loading || !user) return null;
-  return <KanbanBoard key={JSON.stringify([user.tenantId, user.id, user.role])} currentUserId={user.id} />;
-}
-
-function KanbanBoard({ currentUserId }: { currentUserId: string }) {
-  const request = useRef(0);
-  const extraPage = useRef(0);
-  const moves = useKeyedSubmitLock();
-  const [scopeChanged, setScopeChanged] = useState(false);
+  const { user: currentUser } = useAuth();
+  const currentUserId = currentUser?.id ?? null;
   const [tasks, setTasks] = useState<Task[]>([]);
   const [meta, setMeta] = useState<TaskListMeta | null>(null);
   const [loadedPages, setLoadedPages] = useState(0);
@@ -137,7 +106,7 @@ function KanbanBoard({ currentUserId }: { currentUserId: string }) {
       const raw = (res as { data?: unknown })?.data;
       const rows = Array.isArray(raw) ? raw : (raw as { data?: unknown } | undefined)?.data;
       if (!Array.isArray(rows)) throw new Error('MALFORMED_LIST_RESPONSE');
-      return { rows: (rows as Task[]).map(visibleCard), meta: Array.isArray(raw) ? null : parseMeta((raw as { meta?: unknown }).meta) };
+      return { rows: rows as Task[], meta: Array.isArray(raw) ? null : parseMeta((raw as { meta?: unknown }).meta) };
     },
     [assigneeFilter, currentUserId]
   );
@@ -154,28 +123,19 @@ function KanbanBoard({ currentUserId }: { currentUserId: string }) {
    * başlıkta "x / N görev yüklendi" olarak görünür; pano hiçbir zaman "tamamı bu" diye yalan söylemez.
    */
   const loadTasks = useCallback(async () => {
-    const token = ++request.current;
-    setLoading(true);
-    setLoadingMore(false);
-    setTasks([]);
-    setMeta(null);
-    setLoadedPages(0);
-    setScopeChanged(false);
-    setDraggedTask(null);
-    setMoveNotice(null);
-    setMoveError(null);
     setLoadError(null);
     try {
       const { rows, meta: m } = await fetchPage(1);
-      if (token !== request.current) return;
       setTasks(rows);
       setMeta(m);
       setLoadedPages(1);
     } catch (e) {
-      if (token !== request.current) return;
-      setLoadError(accessDenied(e) ? deniedMessage : toActionErrorMessage(e, 'Görevler yüklenemedi.'));
+      setTasks([]);
+      setMeta(null);
+      setLoadedPages(0);
+      setLoadError(toActionErrorMessage(e, 'Görevler yüklenemedi.'));
     } finally {
-      if (token === request.current) setLoading(false);
+      setLoading(false);
     }
   }, [fetchPage]);
 
@@ -195,7 +155,6 @@ function KanbanBoard({ currentUserId }: { currentUserId: string }) {
       if (!Array.isArray(data)) throw new Error('MALFORMED_USERS_RESPONSE');
       setUsers(data as UserOption[]);
     } catch (e) {
-      setUsers([]);
       setUsersLoadError(toActionErrorMessage(e, 'Kullanıcılar yüklenemedi.'));
     }
   }, []);
@@ -208,40 +167,25 @@ function KanbanBoard({ currentUserId }: { currentUserId: string }) {
     if (!meta || loadedPages >= meta.totalPages || loadingMore) return;
     setLoadingMore(true);
     setLoadError(null);
-    const token = request.current;
-    const pageToken = ++extraPage.current;
     const next = loadedPages + 1;
     try {
       const { rows, meta: m } = await fetchPage(next);
-      if (!moves.isMounted() || token !== request.current || pageToken !== extraPage.current) return;
-      if (m && m.total < meta.total) {
-        // Kapsam daralmış olabilir. Eski kartları yeni sayfayla birleştirme.
-        void loadTasks();
-        return;
-      }
-      setTasks(prev => Array.from(new Map([...prev, ...rows].map(row => [row.id, row])).values()));
+      setTasks((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        return [...prev, ...rows.filter((t) => !seen.has(t.id))];
+      });
       if (m) setMeta(m);
       setLoadedPages(next);
     } catch (e) {
-      if (!moves.isMounted() || token !== request.current || pageToken !== extraPage.current) return;
-      if (accessDenied(e)) {
-        request.current++;
-        setLoadingMore(false);
-        setDraggedTask(null);
-        setTasks([]);
-        setMeta(null);
-        setLoadedPages(0);
-        setLoadError(deniedMessage);
-        return;
-      }
+      // Yüklenmiş kartlar korunur; eksik kalan sayfa görünür hata olur.
       setLoadError(toActionErrorMessage(e, 'Sonraki görevler yüklenemedi.'));
     } finally {
-      if (token === request.current && pageToken === extraPage.current) setLoadingMore(false);
+      setLoadingMore(false);
     }
   };
 
   const handleDragStart = (task: Task) => {
-    setDraggedTask(moves.isLocked(task.id) ? null : task);
+    setDraggedTask(task);
   };
 
   const handleDragOver = (e: React.DragEvent) => {
@@ -249,10 +193,11 @@ function KanbanBoard({ currentUserId }: { currentUserId: string }) {
   };
 
   const handleDrop = async (columnId: string) => {
-    setDraggedTask(null);
-    if (!draggedTask || draggedTask.status === columnId || moves.isLocked(draggedTask.id)) return;
+    if (!draggedTask || draggedTask.status === columnId) {
+      setDraggedTask(null);
+      return;
+    }
 
-    const token = request.current;
     const movedId = draggedTask.id;
     const previousStatus = draggedTask.status;
 
@@ -264,58 +209,29 @@ function KanbanBoard({ currentUserId }: { currentUserId: string }) {
     ));
 
     try {
-      const res = await moves.run(movedId, () => api.put(`/tasks/${movedId}`, { status: columnId }));
+      const res = await api.put(`/tasks/${movedId}`, { status: columnId });
       // F03-C: kartın yeri SUNUCUNUN döndürdüğü durumdan gelir. "Kontrol gerekli" görev Tamamlandı'ya bırakılınca tamamlanmış
       // sayılmaz (IN_PROGRESS + kontrol bekliyor) → kart Kontrolde sütununa geçer ve nedeni yazılır.
-      if (!moves.isMounted() || token !== request.current) return;
-      const saved = (res as { data?: Partial<Task> } | undefined)?.data;
-      // Durum alanı olmadan yalnız kimlik ve kısıt dönerse görevin kendisi artık görünmüyor.
-      // Önceki sayfa yanıtı kartı geri getiremez. Kalan sayılar ancak yeni okumayla doğrulanır.
-      if (saved && (!saved.id || saved.id === movedId)) {
-        // Sıralama kayınca aynı kart ek sayfada da gelebilir. Eski okuma yeni maskeyi açmamalı.
-        extraPage.current++;
-        setLoadingMore(false);
-      }
-      if (saved?.id === movedId && saved.scopeRestricted === true && typeof saved.status !== 'string') {
-        setTasks(prev => prev.filter(t => t.id !== movedId));
-        setMeta(null);
-        setLoadError(null);
-        setScopeChanged(true);
-        return;
-      }
-      if (saved && typeof saved.status === 'string' && (!saved.id || saved.id === movedId)) {
+      const saved = (res as { data?: { status?: unknown; reviewStatus?: unknown; reviewRequired?: unknown } } | undefined)?.data;
+      if (saved && typeof saved.status === 'string') {
         const savedStatus = saved.status;
         const reviewStatus = typeof saved.reviewStatus === 'string' ? saved.reviewStatus : null;
-        setTasks(prev => prev.map(t => {
-          if (t.id !== movedId) return t;
-          const projected = saved.scopeRestricted !== undefined || saved.case !== undefined || saved.caseId !== undefined;
-          return visibleCard({
-            ...t, status: savedStatus, reviewStatus, reviewRequired: saved.reviewRequired === true,
-            ...(projected ? {
-              scopeRestricted: saved.scopeRestricted,
-              title: saved.title ?? t.title, description: saved.description,
-              case: saved.case ?? null, caseId: saved.caseId ?? null,
-              assignee: saved.assignee, assigneeId: saved.assigneeId, assigneeRestricted: saved.assigneeRestricted,
-            } : {}),
-          });
-        }));
+        setTasks(prev => prev.map(t =>
+          t.id === movedId ? { ...t, status: savedStatus, reviewStatus, reviewRequired: saved.reviewRequired === true } : t
+        ));
         if (columnId === 'COMPLETED' && isAwaitingReview({ status: savedStatus, reviewStatus })) setMoveNotice(REVIEW_SUBMITTED_NOTICE);
       }
     } catch (e) {
-      if (!moves.isMounted() || token !== request.current) return;
-      if (accessDenied(e) || (e as { status?: number })?.status === 404) {
-        void loadTasks();
-        setMoveError('Görev güncellenemedi. Erişiminiz değişmiş olabilir.');
-        return;
-      }
       // WSMR-A4f: basarisiz tasima ONCEKI duruma geri alinir. Eskiden burada
       // loadTasks() cagriliyordu; o da hata verirse pano sahte demo gorevlere
       // dusuyordu — yani basarisiz bir mutasyon uydurma veriyle sonuclaniyordu.
       setTasks(prev => prev.map(t =>
         t.id === movedId ? { ...t, status: previousStatus } : t
       ));
-      setMoveError(taskStatusErrorMessage(toActionError(e, 'Görev durumu güncellenemedi.')));
+      setMoveError(toActionErrorMessage(e, 'Görev durumu güncellenemedi.'));
     }
+
+    setDraggedTask(null);
   };
 
   // Kontrolde bekleyen görev "Devam Ediyor" sütununda SAYILMAZ; kendi sütunundadır.
@@ -338,7 +254,6 @@ function KanbanBoard({ currentUserId }: { currentUserId: string }) {
   };
 
   const renderCard = (task: Task, draggable: boolean, fixedLabel: string | null = draggable ? null : 'İptal edildi') => {
-    const linkedCase = task.case?.id && (task.caseId === undefined || task.case.id === task.caseId) ? task.case : null;
     const cancelled = !draggable && fixedLabel === 'İptal edildi';
     const reviewBadge = draggable ? taskReviewBadge(task) : null;
     return (
@@ -346,7 +261,6 @@ function KanbanBoard({ currentUserId }: { currentUserId: string }) {
       key={task.id}
       draggable={draggable}
       onDragStart={draggable ? () => handleDragStart(task) : undefined}
-      onDragEnd={() => setDraggedTask(null)}
       className={`bg-white rounded-lg p-3 shadow-sm transition-shadow ${
         draggable ? 'cursor-move hover:shadow-md' : cancelled ? 'opacity-75' : ''
       } ${draggedTask?.id === task.id ? 'opacity-50' : ''}`}
@@ -383,19 +297,19 @@ function KanbanBoard({ currentUserId }: { currentUserId: string }) {
         )}
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center gap-2 border-t pt-2 text-xs text-gray-500">
-        <span className="flex items-center gap-1">
-          <User aria-hidden="true" className="h-3 w-3" />
-          {assigneeLabel(task)}
-        </span>
-        {linkedCase?.id ? (
-          <Link href={`/cases/${encodeURIComponent(linkedCase.id)}`} prefetch={false} className="truncate text-primary hover:underline">
-            Dosya {linkedCase.fileNumber}
-          </Link>
-        ) : task.case?.fileNumber && !task.case.id && task.caseId === undefined && !task.scopeRestricted ? (
-          <span className="truncate">{task.case.fileNumber}</span>
-        ) : null}
-      </div>
+      {(task.assignee || task.case) && (
+        <div className="flex items-center gap-2 mt-2 pt-2 border-t text-xs text-gray-500">
+          {task.assignee && (
+            <span className="flex items-center gap-1">
+              <User className="h-3 w-3" />
+              {task.assignee.name}
+            </span>
+          )}
+          {task.case && (
+            <span className="truncate">{task.case.fileNumber}</span>
+          )}
+        </div>
+      )}
     </div>
     );
   };
@@ -498,17 +412,6 @@ function KanbanBoard({ currentUserId }: { currentUserId: string }) {
             <div role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
               {loadError}
             </div>
-          )}
-          {scopeChanged && (
-            <div role="status" className="mb-3 flex items-center gap-3 rounded-lg border bg-white px-3 py-2 text-sm">
-              Güncellenen görev artık görünmüyor. Kalan görevleri ve toplamı doğrulamak için panoyu yenileyin.
-              <button type="button" onClick={loadTasks} className="shrink-0 text-primary underline">Panoyu yenile</button>
-            </div>
-          )}
-          {!scopeChanged && !loadError && tasks.length === 0 && (
-            <p role="status" className="mb-3 rounded-lg border bg-white px-3 py-2 text-sm text-muted-foreground">
-              Bu kapsamda görev yok.
-            </p>
           )}
           {meta && loadedPages < meta.totalPages && (
             <div className="mb-3 flex items-center gap-3 text-sm text-muted-foreground">

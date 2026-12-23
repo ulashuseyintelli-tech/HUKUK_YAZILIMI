@@ -33,22 +33,11 @@ const LINE_LABEL: Readonly<Record<CollectionDispositionLineType, string>> = Obje
   OTHER: 'Diğer dağıtım kalemi',
 });
 
-/** F09 R03 PR-2 (tercih 6) — düzeltme sürümünün e-postası KONUDA ve METİNDE bu ibareyi taşır. */
-const CORRECTION_PHRASE = 'önceki bildirimin düzeltilmiş hâlidir';
-
 /**
  * CLIENT-ACCOUNTING-DELIVERY R01 / X2-B02 — pure deterministic Turkish renderer.
  *
  * No clock, randomness, environment locale or mutable module state is read. All presentation
  * decisions are explicit and the versioned input is already restricted by the B01 allowlist.
- *
- * F09 R03 PR-2 (tercih 6):
- * - "Yayın tarihi" satırı YOKTUR. Metin içerik onayı talebinde, sürüm henüz yayımlanmadan mühürlenir; satır bu
- *   yüzden giden her e-postada "Henüz yayımlanmadı" diyordu. Yayın anı metne girmez.
- * - Düzeltme sürümü (`supersedesDisclosureId` dolu) konuda ve metinde düzeltme olduğunu söyler. Gerekçe metni
- *   (`correctionReason`) e-postaya GİRMEZ.
- * - Çıktı sözleşmesi (V1, üç anahtar) ve mühür sözleşmesi DEĞİŞMEZ. Bu işlev yalnız henüz mühürlenmemiş sürüm
- *   için çağrılır; kalıcı metni olan sürüm yeniden üretilmez (kapılar, gönderim, önizleme kalıcı metni kullanır).
  */
 export function renderClientFinancialDisclosure(
   input: ClientFinancialDisclosureRenderInputV1,
@@ -64,13 +53,11 @@ export function renderClientFinancialDisclosure(
     return left < right ? -1 : left > right ? 1 : 0;
   });
 
-  const isCorrection = input.supersedesDisclosureId !== null;
-
   const text = [
     'Müvekkil finansal bilgilendirmesi',
-    ...(isCorrection ? [`Bu bildirim, ${CORRECTION_PHRASE}.`] : []),
     '',
     `${fileReference.label}: ${fileReference.value}`,
+    `Yayın tarihi: ${formatPublishedAt(input.publishedAt)}`,
     `Para birimi: ${input.currency}`,
     `Tahsil edilen toplam: ${formatMoney(input.totalCollected, input.currency)}`,
     `Müvekkil net payı: ${formatMoney(input.clientNetAmount, input.currency)}`,
@@ -82,7 +69,7 @@ export function renderClientFinancialDisclosure(
   ].join('\n');
 
   return freezeClientFinancialDisclosureRenderOutput({
-    subject: `Müvekkil finansal bilgilendirmesi${isCorrection ? ` (${CORRECTION_PHRASE})` : ''} — ${fileReference.label}: ${fileReference.value}`,
+    subject: `Müvekkil finansal bilgilendirmesi — ${fileReference.label}: ${fileReference.value}`,
     text,
   });
 }
@@ -94,6 +81,25 @@ function formatMoney(value: string, currency: string): string {
   const digits = negative ? integer.slice(1) : integer;
   const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
   return `${negative ? '-' : ''}${grouped},${fraction} ${currency}`;
+}
+
+function formatPublishedAt(value: string | null): string {
+  if (value === null) return 'Henüz yayımlanmadı';
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime()) || instant.toISOString() !== value) {
+    throw new TypeError('publishedAt must be a canonical UTC ISO-8601 instant');
+  }
+  const date = [
+    twoDigits(instant.getUTCDate()),
+    twoDigits(instant.getUTCMonth() + 1),
+    instant.getUTCFullYear(),
+  ].join('.');
+  const time = `${twoDigits(instant.getUTCHours())}:${twoDigits(instant.getUTCMinutes())}`;
+  return `${date} ${time} UTC`;
+}
+
+function twoDigits(value: number): string {
+  return value.toString().padStart(2, '0');
 }
 
 function assertSafeText(value: string): void {
