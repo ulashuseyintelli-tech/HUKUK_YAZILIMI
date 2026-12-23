@@ -34,7 +34,9 @@ export class AddressController {
    */
   @Get("debtors/:debtorId/addresses")
   async getAddresses(@Request() req: any, @Param("debtorId") debtorId: string) {
-    return this.addressService.getAddressesForDebtor(req.user.tenantId, debtorId);
+    // K-EK-09: adres büro ana kaydıdır; son tebligat sonucu yalnız aktöre görünen dosyalardan (bayrak kapalı → süzgeç yok).
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
+    return this.addressService.getAddressesForDebtor(req.user.tenantId, debtorId, caseFilter);
   }
 
   /**
@@ -192,11 +194,13 @@ export class AddressController {
     @Param("addressId") addressId: string,
     @Body() body: { debtorId: string; returnReason: string }
   ) {
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
     return this.addressService.suggestNextAddress(
       req.user.tenantId,
       body.debtorId,
       addressId,
-      body.returnReason as any
+      body.returnReason as any,
+      caseFilter // K-EK-09: önerilen adresin son tebligat sonucu yalnız görünen dosyalardan
     );
   }
 
@@ -210,7 +214,9 @@ export class AddressController {
     @Request() req: any,
     @Param("addressId") addressId: string
   ) {
-    return this.addressService.getAddressSuccessStats(req.user.tenantId, addressId);
+    // K-EK-09: denemeler yalnız aktöre görünen dosyalardan sayılır (bayrak kapalı → süzgeç yok).
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
+    return this.addressService.getAddressSuccessStats(req.user.tenantId, addressId, caseFilter);
   }
 
   /**
@@ -221,7 +227,9 @@ export class AddressController {
     @Request() req: any,
     @Param("debtorId") debtorId: string
   ) {
-    return this.addressService.getAddressesSortedBySuccessRate(req.user.tenantId, debtorId);
+    // K-EK-09: sayım ve son tebligat sonucu yalnız aktöre görünen dosyalardan (bayrak kapalı → süzgeç yok).
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
+    return this.addressService.getAddressesSortedBySuccessRate(req.user.tenantId, debtorId, caseFilter);
   }
 
   // ==================== PHASE 4: NOTIFICATION CHAIN ====================
