@@ -174,11 +174,37 @@ dbDescribe('3c unpaid cancellation and payment-history preservation (HTTP + disp
     await db.expensePayment.create({ data: { expenseRequestId: id, amount: 40, paymentDate: new Date(), method: 'CASH' } });
     const before = await snapshot(); expect((await post()).status).toBe(400); expect((await remove()).status).toBe(404); expect(await snapshot()).toEqual(before);
   });
-  it('a fully reversed historical payment remains protected even after paidTotal becomes zero', async () => {
+  // FINAL R03 F07 K3: ödemelerinin TAMAMI ters çevrilmiş talep iptal edilir; ters çevrilmemiş tek ödeme bile iptali engeller.
+  it('F07 K3: every payment fully reversed → cancellation succeeds with one audit; payments, reversals, advance balance, ledger and journals stay untouched', async () => {
+    for (const key of ['first', 'second']) {
+      await active.recordPayment(tenantId, id, { idempotencyKey: `synthetic-k3-${key}`, amount: 40, method: 'CASH', paymentDate: new Date('2026-10-01T10:00:00Z') }, actorId);
+    }
+    const [first, second] = await db.expensePayment.findMany({ where: { expenseRequestId: id }, orderBy: { id: 'asc' } });
+    await active.reversePayment(tenantId, first.id, { reason: 'Synthetic first correction' }, actorId);
+    // Tek etkin ödeme varken ret; hiçbir kayıt değişmez.
+    const oneActive = await snapshot(); expect(oneActive.requests[0].paidTotal.toString()).toBe('40');
+    expect((await post()).status).toBe(400); expect(await snapshot()).toEqual(oneActive);
+
+    await active.reversePayment(tenantId, second.id, { reason: 'Synthetic second correction' }, actorId);
+    const before = await snapshot(); expect(before.requests[0].paidTotal.toString()).toBe('0'); expect(before.reversals).toHaveLength(2);
+    const cancelled = await post(); expect(cancelled.status).toBe(201); expect(cancelled.body).toMatchObject({ id, status: 'CANCELLED', responseNotes: reason });
+    const after = await snapshot();
+    for (const key of ['payments', 'reversals', 'balances', 'ledger', 'journals', 'tasks'] as const) expect(after[key]).toEqual(before[key]);
+    expect(after.audits.slice(before.audits.length).map(x => [x.action, x.userId, x.details])).toEqual([
+      ['CANCELLED', actorId, { statusBefore: 'PENDING', statusAfter: 'CANCELLED', reason }],
+    ]);
+    // Aynı gerekçeli tekrar ikinci iz üretmez; iptalden sonra ödeme yazılamaz.
+    expect((await post()).status).toBe(201); await expect(pay()).rejects.toMatchObject({ status: 409 }); expect(await snapshot()).toEqual(after);
+  });
+  it.each([
+    ['is not completed', { status: 'FAILED' }], ['covers only part of the payment', { amount: 39.99 }],
+  ] as const)('F07 K3: a reversal row that %s does not free the request: cancel refuses, nothing is written', async (_label, broken) => {
     await pay(); const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: id } });
-    await active.reversePayment(tenantId, payment.id, { reason: 'Synthetic historical payment correction' }, actorId);
-    const before = await snapshot(); expect(before.requests[0].paidTotal.toString()).toBe('0'); expect(before.reversals).toHaveLength(1);
-    expect((await post()).status).toBe(400); expect((await remove()).status).toBe(404); expect(await snapshot()).toEqual(before);
+    await active.reversePayment(tenantId, payment.id, { reason: 'Synthetic correction' }, actorId);
+    await db.expensePaymentReversal.updateMany({ where: { tenantId, expensePaymentId: payment.id }, data: broken as any });
+    const before = await snapshot(); const refused = await post();
+    expect([refused.status, refused.body.message]).toEqual([400, expect.stringContaining('ters çevrilmemiş ödeme')]);
+    expect(await snapshot()).toEqual(before);
   });
   // F06 R03 PR-3: `DELETE :id` kaldırıldı (silme, talebin denetim izini de siliyordu). Geri çekme yolu gerekçeli iptaldir.
   it('no longer deletes any request (DELETE route removed → 404; row and audit trail remain); an unpaid PENDING request is withdrawn by reasoned cancellation', async () => {

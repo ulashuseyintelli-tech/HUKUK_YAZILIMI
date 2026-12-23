@@ -778,8 +778,15 @@ export class ExpenseRequestService {
       if (['RECEIVED', 'PAID', 'PARTIAL'].includes(existing.status) || new Prisma.Decimal(existing.paidTotal).gt(0)) {
         throw new BadRequestException('Ödeme alınmış talepler iptal edilemez');
       }
-      const payment = await tx.expensePayment.findFirst({ where: { expenseRequestId: existing.id }, select: { id: true } });
-      if (payment) throw new BadRequestException('Ödeme geçmişi bulunan talep bu işlemle iptal edilemez');
+      // FINAL R03 F07 K3: ödemelerinin TAMAMI ters çevrilmiş talep iptal edilebilir. Ters çevrilmiş sayılan ödeme: aynı büroda
+      // tamamlanmış ve tutarı ödemeye eşit ters kaydı olan ödeme. İptal ödeme, avans ve yevmiye satırlarına dokunmaz.
+      const payments = await tx.expensePayment.findMany({
+        where: { expenseRequestId: existing.id },
+        select: { amount: true, reversals: { where: { tenantId, kind: 'REVERSAL', status: 'COMPLETED' }, select: { amount: true } } },
+      });
+      if (payments.some((payment) => !payment.reversals.some((reversal) => reversal.amount.eq(payment.amount)))) {
+        throw new BadRequestException('Talebin ters çevrilmemiş ödemesi var; önce ödemenin tamamı ters çevrilmelidir');
+      }
       if (existing.status === 'CANCELLED') {
         if (existing.responseNotes !== cancellationReason) throw new ConflictException('İlk iptal gerekçesi değiştirilemez');
         return existing;

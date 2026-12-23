@@ -283,17 +283,26 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
       expect((await cancel()).status).toBe(201);
     });
 
-    it('mahsup ve iade ters çevrilse de ödeme geçmişi engeli aynen kalır (mevcut 400)', async () => {
+    it('F07 K3: ödemesi tümüyle ters çevrilmiş talepte etkin mahsup / iade yine engeldir; onlar da ters çevrilince iptal geçer, avans ve yevmiye değişmez', async () => {
       const offsetId = await applyOffset(300, 'off-hist');
+      const reimbursement = await seedPostedReimbursement(db, w, 200);
       expect((await pay(100, 'synthetic-hist')).status).toBe(201);
+      expect((await cancel()).status).toBe(400); // tek etkin ödeme
       const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: w.expenseRequestId } });
       await active.reversePayment(w.tenantId, payment.id, { reason: 'Sentetik ödeme düzeltmesi' }, w.adminId);
+      expect((await cancel()).body.code).toBe('EXPENSE_CANCEL_ACTIVE_OFFSET');
       await reverseOffset(offsetId, 'off-hist-rev');
+      expect((await cancel()).body.code).toBe('EXPENSE_CANCEL_ACTIVE_REIMBURSEMENT');
+      await reimbursement.reverse();
       const before = await footprint();
-      expect([before.paidTotal, await remaining()]).toEqual(['0.00', '1000.00']);
-      const refused = await cancel();
-      expect([refused.status, refused.body.message]).toEqual([400, 'Ödeme geçmişi bulunan talep bu işlemle iptal edilemez']);
-      expect(await footprint()).toEqual(before);
+      // Kurulumda gönderim anı yok → ters kayıt sonrası durum mevcut kuralla PENDING.
+      expect([before.status, before.paidTotal, before.balance, await remaining()]).toEqual(['PENDING', '0.00', '0.00', '1000.00']);
+      const done = await cancel();
+      expect([done.status, done.body.status]).toEqual([201, 'CANCELLED']);
+      const after = await footprint();
+      expect(after).toEqual({ ...before, status: 'CANCELLED', responseNotes: 'Sentetik iptal gerekçesi', audits: after.audits });
+      expect(after.audits.filter((action) => action === 'CANCELLED')).toHaveLength(1);
+      expect(after.audits).toHaveLength(before.audits.length + 1);
     });
 
     it('iptal edilmiş talebin aynı gerekçeli tekrarı yine mevcut kaydı döndürür (ikinci denetim satırı yok)', async () => {
