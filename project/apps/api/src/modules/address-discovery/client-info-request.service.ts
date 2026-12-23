@@ -1,7 +1,8 @@
 import { limited } from '../../common/f03-boundary';
 import { ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException, BadRequestException, ConflictException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { EmailProviderService } from '../notification/email-provider.service';
+import { EmailProviderService, type EmailResult } from '../notification/email-provider.service';
+import { EMAIL_PROVIDER_NOT_CONFIGURED, OUTBOUND_MESSAGING_DISABLED } from '../notification/outbound-messaging-switch';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import {
@@ -47,6 +48,16 @@ function safeErrorCodeForLog(value: unknown): string {
  */
 class AutoInfoRequestAlreadyExists extends Error {}
 
+/**
+ * Kesin gönderilmeyen e-postada kullanıcıya söylenecek ek cümle ve alan (çağıranlar: talep ve hatırlatma). Ayar eksiği ya
+ * da kapalı gönderim (K-EK-23) adres düzeltilerek ya da beklenerek çözülmez; geçici arıza (K-EK-21) beklenerek çözülür.
+ */
+function definiteRejectAdvice(result: Pick<EmailResult, 'errorCode' | 'retryable'>): { text: string; fields: { emailProviderUnavailable?: true } } {
+  const refusal = [EMAIL_PROVIDER_NOT_CONFIGURED, OUTBOUND_MESSAGING_DISABLED].find(({ code }) => code === result.errorCode);
+  if (refusal) return { text: ` ${refusal.message}`, fields: { emailProviderUnavailable: true } };
+  return { text: result.retryable ? ' Lütfen birkaç dakika sonra tekrar deneyin.' : '', fields: {} };
+}
+
 type AttemptIntakeLink = Awaited<ReturnType<ClientIntakeLinkService['createForClientWorkspace']>>;
 
 /**
@@ -58,6 +69,8 @@ interface InfoRequestAttempt {
   accepted: boolean;
   /** Sağlayıcı kabul ETMEDİ: kesin ret ya da belirsiz sonuç. */
   sendFailure?: 'failed' | 'indeterminate';
+  /** Kesin rette kullanıcıya söylenecek ek cümle / alan. */
+  rejectAdvice?: ReturnType<typeof definiteRejectAdvice>;
   intakeLink?: AttemptIntakeLink;
 }
 
@@ -339,7 +352,7 @@ export class ClientInfoRequestService {
     if (!committed) {
       // F08 R03 PR-2 (§3.4): talep kaydı yok → bu girişimin form bağlantısı da yaşamaz.
       const linkOutcome = await this.revokeAttemptIntakeLink(tenantId, attempt.intakeLink, actorUserId);
-      if (attempt.sendFailure) throw ClientInfoRequestService.sendFailureException(attempt.sendFailure, linkOutcome);
+      if (attempt.sendFailure) throw ClientInfoRequestService.sendFailureException(attempt.sendFailure, linkOutcome, attempt.rejectAdvice);
       // E-POSTA GITTI ama kayit yazilamadi — UCUNCU ve AYRI durum. Kullaniciya "gonderilmedi"
       // DENMEZ (yanlis olurdu ve mukerrer gonderime yol acardi); tekrar gondermemesi soylenir.
       throw new ServiceUnavailableException({
@@ -421,14 +434,16 @@ export class ClientInfoRequestService {
   private static sendFailureException(
     sendOutcome: 'failed' | 'indeterminate',
     linkOutcome: 'none' | 'revoked' | 'revoke_failed',
+    advice?: InfoRequestAttempt['rejectAdvice'],
   ): ServiceUnavailableException {
     const linkText = ClientInfoRequestService.intakeLinkOutcomeText(linkOutcome);
     const linkFields = linkOutcome === 'none' ? {} : { intakeLinkRevoked: linkOutcome === 'revoked' };
     return new ServiceUnavailableException(
       sendOutcome === 'failed'
         ? {
-            message: `Bilgi talebi e-postası gönderilemedi; talep kaydı oluşturulmadı.${linkText}`,
+            message: `Bilgi talebi e-postası gönderilemedi; talep kaydı oluşturulmadı.${advice?.text ?? ''}${linkText}`,
             reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED',
+            ...advice?.fields,
             ...linkFields,
           }
         : {
@@ -651,6 +666,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       }
       emailError = emailResult.errorMessage;
       emailErrorCode = emailResult.errorCode;
+      attempt.rejectAdvice = definiteRejectAdvice(emailResult);
     } catch (e: any) {
       // Saglayici katmani disina kacan istisna: sonuc DOGRULANAMADI.
       sendOutcome = 'indeterminate';
@@ -952,11 +968,13 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
         // FINAL-R01 B07: ham saglayici iletisi gunluge yazilmaz; yalniz hata kodu.
         `Hatırlatma e-postası gönderilemedi (${definiteReject ? 'kesin ret' : 'belirsiz'}): ${safeErrorCodeForLog(emailResult.errorCode)}`,
       );
+      const advice = definiteRejectAdvice(emailResult);
       throw new ServiceUnavailableException(
         definiteReject
           ? {
-              message: 'Hatırlatma e-postası gönderilemedi; hatırlatma kaydedilmedi',
+              message: `Hatırlatma e-postası gönderilemedi; hatırlatma kaydedilmedi.${advice.text}`,
               reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED',
+              ...advice.fields,
             }
           : {
               message:
