@@ -322,6 +322,14 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       }
     });
 
+    it('okuma fiiliyle yazan uç matriste görünmez; onu rol durdurur ve yanıt yine 403 olur (UYAP sorgu izi)', async () => {
+      const response = await call('GET', `/uyap/case/${caseId}/status`);
+      expect({ status: response.status, body: response.body }).toEqual({ status: 403, body: ROLE_REFUSED });
+      const { writes, refusals: refused } = await sent();
+      expect(writes).toEqual(['UyapRequestLog:INSERT']);
+      expect(refused.join()).toContain('permission denied for table UyapRequestLog');
+    });
+
     it('profil kapalıyken aynı ret gizlenmez: 500 kalır ve hata kaydına düşer', async () => {
       const before = await errorLogs();
       boundary.limited = false;
