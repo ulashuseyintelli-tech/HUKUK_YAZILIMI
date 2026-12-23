@@ -9,7 +9,9 @@ import { OfficeService } from '@/modules/office/office.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
 import { sumOpenReimbursementReservations } from '../client-settlement/reimbursement-reservation';
 import { WorkScopePermissionService } from '@/modules/work-scope-permission/work-scope-permission.service';
-import { EXPENSE_VIEW_ALL_KEY, assertCaseExpensesVisible, expenseViewWhereFor, isExpenseViewScopeEnabled } from './expense-view-scope';
+import { EXPENSE_VIEW_ALL_KEY, assertCaseExpensesVisible, expenseCaseLinkWhere, expenseViewWhereFor, isExpenseViewScopeEnabled } from './expense-view-scope';
+import { isCaseViewScopeEnabled } from '../case/case-view-scope';
+import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { ExpenseCalculatorService, CaseData, EXPENSE_SET_TEMPLATES } from './expense-calculator.service';
 import { ExpenseNotificationService } from './expense-notification.service';
 import { ExpensePaymentReversalContractService, ExpensePaymentReversalRequestKind } from './expense-payment-reversal-contract.service';
@@ -223,6 +225,8 @@ export class ExpenseRequestService {
     private readonly officeApproval?: OfficeApprovalService,
     @Optional() private readonly sendApproval?: ExpenseSendApprovalService,
     @Optional() @Inject(ClientSettlementReadService) private readonly settlementRead?: ClientSettlementReadService,
+    // K-EK-01: yazma kapısının dosya kapsamı kuralı (dosya bayrağı açıkken zorunlu; bkz. caseWriteScopeWhere)
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   async findAll(tenantId: string, params?: { caseId?: string; clientId?: string; status?: ExpenseRequestStatus }, actorUserId?: string) {
@@ -271,11 +275,7 @@ export class ExpenseRequestService {
 
   /**
    * S2 — tek masraf talebi OKUMASI: kapsam dışı talep var olmayan taleple AYNI 404'ü alır (içerik üretilmeden önce).
-   * F07 R03 PR-1 (§3.12): ödeme kaydı (alındı işaretleme dahil) ve iptal de bu kapıyı YAZIM kapısı olarak kullanır;
-   * kapsam dışı aktör bu işlemlerde de aynı 404'ü alır, hiçbir kayıt yazılmaz. Buradaki kural değişirse o üç işlem de
-   * etkilenir. F07 R03 PR-2: gecikme işaretleme (POST :id/create-overdue-task; controller) de aynı kapıyı kullanır.
-   * FINAL R03 K-EK-01: HTTP'den gelen her yazma isteği ayrıca, aynı süzgeçle, `assertRequestInWriteScope` / dosya hedefliyse
-   * `assertCaseExpensesVisible` kapısından geçer (ExpenseWriteScopeGuard).
+   * Yazma işlemleri bu kapıyı KULLANMAZ: `assertRequestWritable` (FINAL R03 K-EK-01).
    */
   async assertRequestVisible(tenantId: string, id: string, actorUserId?: string): Promise<void> {
     const scope = await this.viewScopeWhere(tenantId, actorUserId);
@@ -285,14 +285,60 @@ export class ExpenseRequestService {
   }
 
   /**
-   * FINAL R03 K-EK-08 — `:id` taşıyan bütün YAZMA rotalarının talep kapısı: talep bu büroda ve (masraf görünüm bayrağı açıksa)
-   * aktörün okuma kapsamında olmalıdır. Var olmayan, başka büroya ait ve kapsam dışı talep AYNI 404'ü alır.
-   * `assertRequestVisible`'dan farkı: varlık, bayrak kapalıyken de denetlenir (politika kapısının var olmayan talebe verdiği
-   * 403'e hiç ulaşılmaz).
+   * FINAL R03 K-EK-01 (R03 §3 K-EK-09: "yazma daima dosya kapsamı + işlem yetkisi") — masrafa YAZMANIN dosya süzgeci. `null` →
+   * dosya görünüm bayrağı kapalı ya da büro geneli dosya izni. Kural `CaseViewScopeService`'indir; servis yoksa kapalı-hata.
+   */
+  private async caseWriteScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.CaseWhereInput | null> {
+    if (!isCaseViewScopeEnabled()) return null;
+    if (!this.caseViewScope) {
+      throw new ForbiddenException({ code: 'CASE_VIEW_SCOPE_UNRESOLVED', message: 'Dosya görünüm kapsamı çözümlenemedi' });
+    }
+    return this.caseViewScope.scopeWhere(tenantId, actorUserId);
+  }
+
+  /**
+   * Dosya görünüm bayrağı açıkken yazmada masraf kapsamına eklenen dal: dosyayı AÇAN kişi ekipte olmasa da yazar (dosya
+   * kapsamının var olan "oluşturan" dalı). Bayrak kapalıyken boştur; okuma süzgeçleri bu dalı KULLANMAZ.
+   */
+  private openedCaseWhere(tenantId: string, actorUserId: string): Prisma.CaseWhereInput[] {
+    return isCaseViewScopeEnabled() ? [{ tenantId, createdBy: { id: actorUserId, tenantId, isActive: true } }] : [];
+  }
+
+  /**
+   * FINAL R03 K-EK-01 — masraf talebine YAZMANIN satır süzgeci: masraf görünüm kapsamı VE dosya görünüm kapsamı, her biri kendi
+   * bayrağıyla. Dosyadan çıkarılmış talep sahibi ve dosyayı göremeyen `office.expenses.view_all` izinlisi yazamaz.
+   * `null` → süzme yok (iki bayrak da kapalı ya da büro geneli izinler). Bayraklar kapalıyken sorgu yapılmaz.
+   */
+  private async requestWriteScopeWhere(tenantId: string, actorUserId: string): Promise<Prisma.ExpenseRequestWhereInput | null> {
+    const filters: Prisma.ExpenseRequestWhereInput[] = [];
+    const expense = await this.viewScopeWhere(tenantId, actorUserId);
+    if (expense) filters.push({ OR: [expense, ...this.openedCaseWhere(tenantId, actorUserId).map((opened) => ({ case: opened }))] });
+    const caseScope = await this.caseWriteScopeWhere(tenantId, actorUserId);
+    if (caseScope) filters.push({ case: { tenantId, AND: [caseScope] } });
+    return filters.length ? { AND: filters } : null;
+  }
+
+  /**
+   * Yazma işlemlerinin servis içi kapısı: kapsam dışı talep var olmayan taleple AYNI 404'ü alır, hiçbir kayıt yazılmaz.
+   * Bayraklar kapalıyken ek sorgu yoktur.
+   * Çağıranlar: cancel, recordPayment, assertSendActorScope; ExpenseRequestController.createOverdueTask.
+   */
+  async assertRequestWritable(tenantId: string, id: string, actorUserId: string): Promise<void> {
+    const scope = await this.requestWriteScopeWhere(tenantId, actorUserId);
+    if (!scope) return;
+    const writable = await this.prisma.expenseRequest.findFirst({ where: { id, tenantId, AND: [scope] }, select: { id: true } });
+    if (!writable) throw new NotFoundException('Masraf talebi bulunamadı');
+  }
+
+  /**
+   * FINAL R03 K-EK-08 — `:id` taşıyan bütün YAZMA rotalarının talep kapısı: talep bu büroda ve aktörün yazma kapsamında
+   * (`requestWriteScopeWhere`) olmalıdır. Var olmayan, başka büroya ait ve kapsam dışı talep AYNI 404'ü alır.
+   * `assertRequestWritable`'dan farkı: varlık, bayraklar kapalıyken de denetlenir (politika kapısının var olmayan talebe
+   * verdiği 403'e hiç ulaşılmaz).
    * Çağıran: ExpenseWriteScopeGuard.
    */
   async assertRequestInWriteScope(tenantId: string, id: string, actorUserId: string): Promise<void> {
-    const scope = await this.viewScopeWhere(tenantId, actorUserId);
+    const scope = await this.requestWriteScopeWhere(tenantId, actorUserId);
     const target = await this.prisma.expenseRequest.findFirst({ where: { id, tenantId, ...(scope ? { AND: [scope] } : {}) }, select: { id: true } });
     if (!target) throw new NotFoundException('Masraf talebi bulunamadı');
   }
@@ -302,10 +348,29 @@ export class ExpenseRequestService {
    * masraf kapısı, engel nedenleri): aktör büro geneli izinli ya da dosyaya bağlı (kapsamın dosya bağı dalı) olmalı.
    * Yalnız kendi oluşturduğu / onayladığı talepleri gören aktör dosyanın bütününü görmez → var olmayan dosyayla aynı 404
    * (eksik taleplerle özet üretilmez). Bayrak kapalı → geçer (ek sorgu yok).
-   * FINAL R03 K-EK-01: dosyaya yeni masraf talebi açan uçların YAZIM kapısı da budur (ExpenseWriteScopeGuard).
    */
   async assertCaseExpensesVisible(tenantId: string, caseId: unknown, actorUserId?: string): Promise<void> {
     return assertCaseExpensesVisible(this.prisma, this.workScope as never, tenantId, caseId, actorUserId);
+  }
+
+  /**
+   * FINAL R03 K-EK-01 — dosyaya yeni masraf talebi açan uçların YAZMA kapısı: dosya, masraf kapsamının dosya bağı dalında
+   * (`assertCaseExpensesVisible` ile aynı) VE dosya görünüm kapsamında olmalıdır; her biri kendi bayrağıyla. Kapsam dışı dosya
+   * var olmayan dosyayla AYNI 404'ü alır. Bayraklar kapalıyken ek sorgu yoktur.
+   * Çağıran: ExpenseWriteScopeGuard.
+   */
+  async assertCaseInWriteScope(tenantId: string, caseId: unknown, actorUserId: string): Promise<void> {
+    const filters: Prisma.CaseWhereInput[] = [];
+    if (await this.viewScopeWhere(tenantId, actorUserId)) {
+      filters.push({ OR: [expenseCaseLinkWhere(tenantId, actorUserId), ...this.openedCaseWhere(tenantId, actorUserId)] });
+    }
+    const caseScope = await this.caseWriteScopeWhere(tenantId, actorUserId);
+    if (caseScope) filters.push(caseScope);
+    if (!filters.length) return;
+    const target = typeof caseId === 'string' && caseId
+      ? await this.prisma.case.findFirst({ where: { id: caseId, tenantId, AND: filters }, select: { id: true } })
+      : null;
+    if (!target) throw new NotFoundException('Takip bulunamadı');
   }
 
   async findOne(tenantId: string, id: string) {
@@ -364,13 +429,13 @@ export class ExpenseRequestService {
       systemRequesterId: SYSTEM_EXPENSE_REQUESTER,
       approverCountAvailable: !!this.officeApproval,
       // K-EK-01: karar ucu kapsam dışı onaycıya 404 verir → sayım da aynı süzgeci uygular (kapsam kapalıyken ek sorgu yok).
-      visibleTo: isExpenseViewScopeEnabled() ? (approverId, ids) => this.requestIdsVisibleTo(tenantId, approverId, ids) : undefined,
+      visibleTo: isExpenseViewScopeEnabled() || isCaseViewScopeEnabled() ? (approverId, ids) => this.requestIdsVisibleTo(tenantId, approverId, ids) : undefined,
     });
   }
 
-  /** Verilen taleplerden `userId` kapsamında olanlar (`assertRequestInWriteScope` ile aynı süzgeç, toplu). */
+  /** Verilen taleplerden `userId` yazma kapsamında olanlar (`assertRequestInWriteScope` ile aynı süzgeç, toplu). */
   private async requestIdsVisibleTo(tenantId: string, userId: string, ids: readonly string[]): Promise<ReadonlySet<string>> {
-    const scope = await this.viewScopeWhere(tenantId, userId);
+    const scope = await this.requestWriteScopeWhere(tenantId, userId);
     if (!scope) return new Set(ids);
     const rows = await this.prisma.expenseRequest.findMany({ where: { id: { in: [...ids] }, tenantId, AND: [scope] }, select: { id: true } });
     return new Set(rows.map((row) => row.id));
@@ -793,9 +858,9 @@ export class ExpenseRequestService {
     if (typeof reason !== 'string' || !reason.trim()) throw new BadRequestException('İptal gerekçesi zorunludur');
     if (typeof actorUserId !== 'string' || !actorUserId.trim()) throw new ForbiddenException('İptal işlemi için doğrulanmış aktör gereklidir');
     const cancellationReason = reason.trim();
-    // F07 R03 PR-1 (§3.12): mevcut masraf görünüm bayrağı açıkken iptal de okuma kapsamına bağlıdır; kapsam dışı talep var
-    // olmayan taleple aynı 404'ü alır (yazım yok). Bayrak kapalıyken ek sorgu yoktur; roller değişmez.
-    await this.assertRequestVisible(tenantId, id, actorUserId);
+    // F07 R03 PR-1 (§3.12), K-EK-01: iptal yazma kapsamına bağlıdır; kapsam dışı talep var olmayan taleple aynı 404'ü alır
+    // (yazım yok). Bayraklar kapalıyken ek sorgu yoktur; roller değişmez.
+    await this.assertRequestWritable(tenantId, id, actorUserId);
     return this.prisma.$transaction(async tx => {
       const existing = await this.findRemainingLockedRequest(tx, tenantId, id);
       const actor = await this.requireOfficeAdminActor(tx, tenantId, actorUserId, EXPENSE_CORRECTION_FORBIDDEN);
@@ -1927,9 +1992,9 @@ export class ExpenseRequestService {
   async recordPayment(tenantId: string, requestId: string, payment: PaymentInput, userId: string) {
     // Callers: ExpenseRequestController.recordPayment; markAsReceived legacy alias (same CPE command).
     const command = normalizeExpensePayment(tenantId, requestId, userId, payment);
-    // F07 R03 PR-1 (§3.12): mevcut masraf görünüm bayrağı açıkken ödeme / alındı da okuma kapsamına bağlıdır; kapsam dışı
-    // talep var olmayan taleple aynı 404'ü alır (yazım yok). Bayrak kapalıyken ek sorgu yoktur; roller değişmez.
-    await this.assertRequestVisible(tenantId, requestId, userId);
+    // F07 R03 PR-1 (§3.12), K-EK-01: ödeme / alındı yazma kapsamına bağlıdır; kapsam dışı talep var olmayan taleple aynı
+    // 404'ü alır (yazım yok). Bayraklar kapalıyken ek sorgu yoktur; roller değişmez.
+    await this.assertRequestWritable(tenantId, requestId, userId);
     // Bu ödemeden SONRAKİ ortak kalan (işlem içinde, kilit altında hesaplanır); kısmi ödeme e-postası bunu kullanır.
     let remainingAfterPayment: Prisma.Decimal | null = null;
     const responseInclude = {
@@ -2509,7 +2574,7 @@ export class ExpenseRequestService {
    * F07 R03 PR-3 — gönderim ve hatırlatma komutlarının ÖN kapısı: aktör ve görünüm kapsamı, diğer bütün kapılardan
    * (ödeme hesabı, kalem, şablon, alıcı, iç onay) ÖNCE doğrulanır. Kapsam dışı kullanıcı var olmayan taleple AYNI 404'ü
    * alır; hiçbir denetim kaydı (`EMAIL_FAILED` dahil), onay satırı ya da neden üretilmez.
-   * - Görünüm kapsamı: mevcut bayrak açıkken `assertRequestVisible` (kapalıyken ek sorgu yok).
+   * - Görünüm kapsamı: `assertRequestWritable` (bayraklar kapalıyken ek sorgu yok).
    * - Aktör kapsamı: 3a iç onay kapısının kullandığı müvekkil / dosya nesne kapsamı (`assertClientObjectScope`; dosyaya
    *   bağlı avukat ya da görüntüleme yetkili personel). Kural burada YENİDEN tanımlanmaz, aynı yüklem öne alınır; roller
    *   değişmez. Etkin USER / ADMIN olmayan hesap mevcut 403'ü alır.
@@ -2522,7 +2587,7 @@ export class ExpenseRequestService {
    * </remarks>
    */
   async assertSendActorScope(tenantId: string, requestId: string, actorUserId: string): Promise<void> {
-    await this.assertRequestVisible(tenantId, requestId, actorUserId);
+    await this.assertRequestWritable(tenantId, requestId, actorUserId);
     const request = await this.prisma.expenseRequest.findFirst({ where: { id: requestId, tenantId }, select: { clientId: true, caseId: true } });
     if (!request) throw new NotFoundException('Masraf talebi bulunamadı');
     try {

@@ -14,7 +14,7 @@
  *     talepte (talep eden kişi yok → `requesterId = null`) kimse dışlanmaz: bütün doğrudan büro onaycıları sayılır.
  *  4. Aynı kişinin iki onaycı hesabı (aynı geçerli TCKN) TEK kişi sayılır. Geçerli TCKN'si olmayan onaycı hesabı gerçek
  *     kararda kabul edilir (yalnız hesap kimliğiyle karşılaştırılır) → kendi başına bir kişi olarak sayılır.
- *  5. Masraf görünüm kapsamı açıkken talebi göremeyen onaycı karar ucunda 404 alır (FINAL R03 K-EK-01) → o talepte SAYILMAZ.
+ *  5. Masraf ya da dosya görünüm kapsamı açıkken talebe yazamayan onaycı karar ucunda 404 alır (FINAL R03 K-EK-01) → o talepte SAYILMAZ.
  *     Kapsam kuralı burada tanımlanmaz; çağıran, yazma kapısının kullandığı süzgeci `visibleTo` ile verir.
  *
  * F05 TOPLU OKUMASIYLA FARK (bilinçli; `common/approval-identity.readApprovalPeople().independent()` KULLANILMAZ):
@@ -73,7 +73,7 @@ const distributionApprovers = (accounts: readonly DistributionApproverAccount[],
  * arasında paylaşılır). Dönen işlev talep başına çağrılır ve sorgu ÇALIŞTIRMAZ.
  *
  * `requesterId = null` → talep eden kişi yok (sunucunun ürettiği talep): kimse dışlanmaz.
- * `canSee` (kural 5): talep bu onaycının masraf kapsamında mı. Verilmezse kapsam uygulanmıyordur (bayrak kapalı).
+ * `canSee` (kural 5): talep bu onaycının yazma kapsamında mı. Verilmezse kapsam uygulanmıyordur (bayraklar kapalı).
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -133,12 +133,12 @@ type DecisionViewDb = Pick<Prisma.TransactionClient, 'user' | 'expenseAuditLog'>
  * Satırlara `distributionDecision` alanını ekler. SALT OKUMA; büro (tenant) sınırı her sorguda ayrıca verilir. Satırlar
  * çağıranın masraf görünüm kapsamıyla ZATEN süzülmüş olmalıdır: bu işlev kapsam genişletmez, yalnız verilen satırları
  * zenginleştirir. Sorgu sayısı talep sayısından BAĞIMSIZDIR (en çok üç: onaycı havuzu, karar veren adları, ret gerekçeleri;
- * masraf görünüm kapsamı açıkken bunlara onaycı başına bir kapsam okuması eklenir).
+ * masraf ya da dosya görünüm kapsamı açıkken bunlara onaycı başına bir kapsam okuması eklenir).
  *
  * `systemRequesterId`: sunucunun ürettiği talebin `createdById` değeri (tam eşitlik; başka aktöre yayılmaz).
  * `approverCountAvailable = false` → onaycı yeterliliği bu kurulumda doğrulanamıyor (gerçek karar da reddeder): sayım
  * `null` kalır, "onaycı yok" DENMEZ.
- * `visibleTo` (kural 5): verilen taleplerden onaycının masraf kapsamında olanların kimlikleri. Yalnız kapsam uygulanıyorsa verilir.
+ * `visibleTo` (kural 5): verilen taleplerden onaycının yazma kapsamında olanların kimlikleri. Yalnız kapsam uygulanıyorsa verilir.
  *
  * <remarks>
  * Çağrıldığı yerler:

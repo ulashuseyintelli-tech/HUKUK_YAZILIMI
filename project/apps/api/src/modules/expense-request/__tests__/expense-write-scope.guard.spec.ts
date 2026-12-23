@@ -4,6 +4,9 @@ import { GUARDS_METADATA, METHOD_METADATA, PATH_METADATA } from '@nestjs/common/
 import { CpeRequiredGuard } from '../../policy-engine/decorators/cpe-required.guard';
 import { ViewerWriteDenyGuard } from '../../auth/guards/viewer-write-deny.guard';
 import { ExpenseRequestController } from '../expense-request.controller';
+import { CASE_VIEW_SCOPE_FLAG } from '../../case/case-view-scope';
+import { ExpenseRequestService } from '../expense-request.service';
+import { EXPENSE_VIEW_SCOPE_FLAG } from '../expense-view-scope';
 import { ExpenseWriteScopeGuard } from '../expense-write-scope.guard';
 
 /**
@@ -49,7 +52,7 @@ describe('ExpenseWriteScopeGuard — bağ', () => {
 });
 
 describe('ExpenseWriteScopeGuard — davranış', () => {
-  const service = { assertRequestInWriteScope: jest.fn(), assertCaseExpensesVisible: jest.fn() };
+  const service = { assertRequestInWriteScope: jest.fn(), assertCaseInWriteScope: jest.fn() };
   const guard = new ExpenseWriteScopeGuard(service as never);
   const user = { id: 'user-1', tenantId: 'tenant-1' };
   const plainHandler = () => undefined;
@@ -70,13 +73,13 @@ describe('ExpenseWriteScopeGuard — davranış', () => {
     await expect(run({ method: 'POST', user, params: {}, body: { claimAmount: 1 } }, preview)).resolves.toBe(true);
     expectNoQuery();
     await run({ method: 'POST', user, params: {}, body: { claimAmount: 1 } });
-    expect(service.assertCaseExpensesVisible.mock.calls).toEqual([['tenant-1', undefined, 'user-1']]);
+    expect(service.assertCaseInWriteScope.mock.calls).toEqual([['tenant-1', undefined, 'user-1']]);
   });
 
   it.each(['POST', 'PUT', 'PATCH', 'DELETE', undefined])('%s: talep, aktörün kendi bürosu ve kimliğiyle denetlenir', async (method) => {
     await expect(run({ method, user, params: { id: 'exp-1' } })).resolves.toBe(true);
     expect(service.assertRequestInWriteScope.mock.calls).toEqual([['tenant-1', 'exp-1', 'user-1']]);
-    expect(service.assertCaseExpensesVisible).not.toHaveBeenCalled();
+    expect(service.assertCaseInWriteScope).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -84,7 +87,7 @@ describe('ExpenseWriteScopeGuard — davranış', () => {
     ['gövdedeki dosya', { params: {}, body: { caseId: 'case-1' } }],
   ])('%s denetlenir (gövde rotadaki dosyanın yerine geçemez)', async (_label, target) => {
     await expect(run({ method: 'POST', user, ...target })).resolves.toBe(true);
-    expect(service.assertCaseExpensesVisible.mock.calls).toEqual([['tenant-1', 'case-1', 'user-1']]);
+    expect(service.assertCaseInWriteScope.mock.calls).toEqual([['tenant-1', 'case-1', 'user-1']]);
     expect(service.assertRequestInWriteScope).not.toHaveBeenCalled();
   });
 
@@ -92,7 +95,7 @@ describe('ExpenseWriteScopeGuard — davranış', () => {
     const request = new NotFoundException('Masraf talebi bulunamadı');
     const caseFile = new NotFoundException('Takip bulunamadı');
     service.assertRequestInWriteScope.mockRejectedValueOnce(request);
-    service.assertCaseExpensesVisible.mockRejectedValueOnce(caseFile);
+    service.assertCaseInWriteScope.mockRejectedValueOnce(caseFile);
     await expect(run({ method: 'POST', user, params: { id: 'exp-1' } })).rejects.toBe(request);
     await expect(run({ method: 'POST', user, params: { caseId: 'case-1' } })).rejects.toBe(caseFile);
   });
@@ -107,5 +110,40 @@ describe('ExpenseWriteScopeGuard — davranış', () => {
       expect((error as ForbiddenException).getResponse()).toMatchObject({ code: 'EXPENSE_VIEW_SCOPE_UNRESOLVED' });
     }
     expectNoQuery();
+  });
+});
+
+describe('yazma kapsamı — bayrak kapalıyken ek sorgu yok, servis eksikken kapalı-hata', () => {
+  const findRequest = jest.fn();
+  const findCase = jest.fn();
+  const service = new ExpenseRequestService(
+    { expenseRequest: { findFirst: findRequest }, case: { findFirst: findCase } } as never,
+    {} as never, {} as never, {} as never, {} as never, {} as never,
+  );
+  const saved = [EXPENSE_VIEW_SCOPE_FLAG, CASE_VIEW_SCOPE_FLAG].map((name) => [name, process.env[name]] as const);
+  beforeEach(() => {
+    [findRequest, findCase].forEach((mock) => mock.mockReset().mockResolvedValue({ id: 'hedef' }));
+    saved.forEach(([name]) => delete process.env[name]);
+  });
+  afterAll(() => saved.forEach(([name, value]) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; }));
+
+  it('iki bayrak kapalı: servis içi kapı ve dosya kapısı sorgu yapmaz; talep kapısı yalnız varlığı (kapsam süzgeci olmadan) arar', async () => {
+    await service.assertRequestWritable('tenant-1', 'exp-1', 'user-1');
+    await service.assertCaseInWriteScope('tenant-1', 'case-1', 'user-1');
+    expect([findRequest, findCase].map((mock) => mock.mock.calls.length)).toEqual([0, 0]);
+    await service.assertRequestInWriteScope('tenant-1', 'exp-1', 'user-1');
+    expect(findRequest.mock.calls).toEqual([[{ where: { id: 'exp-1', tenantId: 'tenant-1' }, select: { id: true } }]]);
+  });
+
+  it('dosya bayrağı açık, dosya kapsamı servisi yok: bütün yazma kapıları 403; süzgeçsiz sorgu yapılmaz', async () => {
+    process.env[CASE_VIEW_SCOPE_FLAG] = 'true';
+    for (const run of [
+      () => service.assertRequestInWriteScope('tenant-1', 'exp-1', 'user-1'),
+      () => service.assertRequestWritable('tenant-1', 'exp-1', 'user-1'),
+      () => service.assertCaseInWriteScope('tenant-1', 'case-1', 'user-1'),
+    ]) {
+      await expect(run()).rejects.toMatchObject({ status: 403, response: { code: 'CASE_VIEW_SCOPE_UNRESOLVED' } });
+    }
+    expect([findRequest, findCase].map((mock) => mock.mock.calls.length)).toEqual([0, 0]);
   });
 });

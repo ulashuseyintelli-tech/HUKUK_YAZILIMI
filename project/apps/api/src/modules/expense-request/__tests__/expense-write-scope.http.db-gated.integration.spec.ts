@@ -283,6 +283,101 @@ describeDb("FINAL R03 K-EK-01 / K-EK-08 — masraf yazma uçlarında görünüm 
     });
   });
 
+  /**
+   * R03 §3 K-EK-09: yazma, masraf görünüm kapsamı ile dosya görünüm kapsamını BİRLİKTE arar; her biri kendi bayrağıyla.
+   * c6 = ekipsiz dosya (talebin sahibi önce ekipteydi, sonra çıkarıldı); c3 = `creator`ın açtığı, ekibinde olmadığı dosya.
+   */
+  describe("masraf kapsamı × dosya kapsamı — yazma kapısı ikisini birlikte uygular", () => {
+    let former = "";
+    let bothAll = "";
+    beforeAll(async () => {
+      const mkUser = async (name: string) =>
+        (await db.user.create({ data: { tenantId: w.tA, email: `expw-${name}-${w.suffix}@example.test`, name, surname: "P3", role: "USER" } })).id;
+      former = await mkUser("former");
+      bothAll = await mkUser("bothall");
+      const lawyerId = (await db.lawyer.create({ data: { tenantId: w.tA, userId: former, name: "Av", surname: "Ayrilan", isActive: true } })).id;
+      const link = await db.caseLawyer.create({ data: { caseId: w.c.c6, lawyerId } });
+      await db.caseLawyer.delete({ where: { id: link.id } });
+      for (const permissionKey of ["office.expenses.view_all", "office.cases.view_all"]) {
+        await db.permissionGrant.create({ data: { tenantId: w.tA, subjectUserId: bothAll, permissionKey, effect: "ALLOW", scope: "GLOBAL" } as never });
+      }
+      await db.caseClient.create({ data: { caseId: w.c.c3, clientId: client[w.tA], role: "ALACAKLI" } as never });
+      await db.caseBalance.create({ data: { tenantId: w.tA, caseId: w.c.c3, balance: 0, currency: "TRY" } });
+    });
+    afterEach(() => {
+      flag.off();
+      p3.off();
+    });
+
+    type Expected = Record<"former" | "opener" | "expAll" | "bothAll" | "team" | "nobody", [update: boolean, payment: boolean, create: boolean]>;
+    const ALL: [boolean, boolean, boolean] = [true, true, true];
+    const NONE: [boolean, boolean, boolean] = [false, false, false];
+    const MATRIX: Array<[string, boolean, boolean, Expected]> = [
+      ["iki bayrak açık", true, true, { former: NONE, opener: ALL, expAll: NONE, bothAll: ALL, team: ALL, nobody: NONE }],
+      // Yalnız masraf bayrağı: bugünkü masraf kuralı (talep sahibi kendi talebine yazar, yeni talep açamaz; dosyayı açmak bağ sayılmaz).
+      ["yalnız masraf bayrağı", true, false, { former: [true, true, false], opener: NONE, expAll: ALL, bothAll: ALL, team: ALL, nobody: NONE }],
+      ["yalnız dosya bayrağı", false, true, { former: NONE, opener: ALL, expAll: NONE, bothAll: ALL, team: ALL, nobody: NONE }],
+      ["ikisi kapalı", false, false, { former: ALL, opener: ALL, expAll: ALL, bothAll: ALL, team: ALL, nobody: ALL }],
+    ];
+    it.each(MATRIX)("%s: güncelleme, ödeme ve yeni talep; ret aynı 404 ve hiçbir satır değişmez", async (_name, expenseOn, caseOn, expected) => {
+      const actors: Record<keyof Expected, [actor: string, caseId: string, requesterId: string]> = {
+        former: [former, w.c.c6, former],
+        opener: [w.u.creator, w.c.c3, w.u.resp],
+        expAll: [expAll, w.c.c6, w.u.resp],
+        bothAll: [bothAll, w.c.c6, w.u.resp],
+        team: [w.u.link, w.c.c4, w.u.resp],
+        nobody: [w.u.nobody, w.c.c6, w.u.resp],
+      };
+      const actual = {} as Expected;
+      for (const [label, [actor, caseId, requesterId]] of Object.entries(actors) as Array<[keyof Expected, [string, string, string]]>) {
+        const target = await createRequest(w.tA, caseId, requesterId);
+        if (expenseOn) flag.on(); else flag.off();
+        if (caseOn) p3.on(); else p3.off();
+        const calls: Array<[() => request.Test, number, object]> = [
+          [() => put(actor, `/expense-requests/${target.id}`, { notes: "Matris değişikliği" }), 200, REQ_NOT_FOUND],
+          [() => http.post(actor, `/expense-requests/${target.id}/payment`, { amount: 10, paymentDate: "2026-01-05T10:00:00.000Z", method: "BANK_TRANSFER", idempotencyKey: key("mx") }), 201, REQ_NOT_FOUND],
+          [() => http.post(actor, "/expense-requests", { caseId, items, idempotencyKey: key("mx") }), 201, CASE_NOT_FOUND],
+        ];
+        const outcome: boolean[] = [];
+        for (const [call, success, hidden] of calls) {
+          const before = await footprint();
+          const res = await call();
+          if (res.status !== success) {
+            expect([label, res.status, res.body]).toEqual([label, 404, hidden]);
+            expect(await footprint()).toEqual(before);
+          }
+          outcome.push(res.status === success);
+        }
+        actual[label] = outcome as [boolean, boolean, boolean];
+      }
+      expect(actual).toEqual(expected);
+    });
+
+    it("yalnız dosya bayrağı açıkken dosyayı göremeyen aktör hiçbir masraf yazma ucunda satır yazamaz", async () => {
+      p3.on();
+      const before = await footprint();
+      for (const [name, call] of REQUEST_WRITES) {
+        const hidden = await call(expAll, outside);
+        expect([name, hidden.status, hidden.body]).toEqual([name, 404, REQ_NOT_FOUND]);
+      }
+      for (const [name, call] of CASE_WRITES) {
+        const hidden = await call(expAll, w.c.c6);
+        expect([name, hidden.status, hidden.body]).toEqual([name, 404, CASE_NOT_FOUND]);
+      }
+      expect(await footprint()).toEqual(before);
+    });
+
+    it("okuma uçları değişmez: yalnız dosya bayrağı masraf okumasını daraltmaz; iki bayrak açıkken dosyayı açmak okuma vermez", async () => {
+      const own = await createRequest(w.tA, w.c.c6, former);
+      const opened = await createRequest(w.tA, w.c.c3, w.u.resp);
+      p3.on();
+      expect((await http.get(expAll, `/expense-requests/${outside.id}`)).status).toBe(200);
+      flag.on();
+      expect((await http.get(former, `/expense-requests/${own.id}`)).status).toBe(200);
+      expect((await http.get(w.u.creator, `/expense-requests/${opened.id}`)).body).toEqual(REQ_NOT_FOUND);
+    });
+  });
+
   describe("K-EK-08 — ödeme ve dağıtım kararı uçları: kapsam dışı ile var olmayan talep ayırt edilemez", () => {
     afterAll(() => flag.off());
 

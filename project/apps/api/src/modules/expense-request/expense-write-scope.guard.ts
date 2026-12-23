@@ -13,16 +13,18 @@ const text = (value: unknown): value is string => typeof value === 'string' && v
 
 /**
  * FINAL R03 K-EK-01 / K-EK-08 — masrafa yazan BÜTÜN uçların HEDEF kapısı: dosya politikası (CpeRequiredGuard) ve işlem
- * kurallarından ÖNCE hedefin bu büroda ve aktörün masraf görünüm kapsamında bulunduğunu doğrular.
+ * kurallarından ÖNCE hedefin bu büroda ve aktörün yazma kapsamında bulunduğunu doğrular. Yazma kapsamı iki mevcut kuralın BİRLİKTE
+ * uygulanmasıdır, her biri kendi bayrağıyla: masraf görünüm kapsamı ve dosya görünüm kapsamı (R03 §3 K-EK-09).
  *
  *  - `:id` taşıyan rota → talep. Var olmayan, başka büroya ait ve kapsam dışı talep AYNI 404'ü alır; hiçbir satır (politika karar
  *    kaydı dahil) yazılmaz. Önceden politika kapısı var olmayan talebe 403, ödeme komutu kapsam dışı talebe 404 dönüyordu.
  *  - Talep oluşturan rota → dosya (`:caseId` ya da gövdede `caseId`). Aktör dosyanın masraflarının bütününü görmelidir (okuma
  *    uçlarındaki dosya kuralı); yalnız kendi oluşturduğu talebi gören aktör o talebe yazabilir, dosyaya yeni talep açamaz.
+ *    İki bayrak da açıkken dosyayı AÇAN kişi ekipte olmasa da yazar (dosya kapsamının "oluşturan" dalı).
  *  - Yazmadığı işaretlenmiş hesap önizlemesi (`@AllowViewerReadOnlyPost()`) hedef taşımaz ve muaftır.
  *
- * Kapsam kuralı burada TANIMLANMAZ: `ExpenseRequestService` okuma uçlarıyla aynı süzgeci uygular (masraf görünüm bayrağı kapalıyken
- * büro geneli). Kapı yalnız "hedef görünüyor mu" sorusunu yanıtlar; işlem yetkisi (rol, onaycı, ortak / yönetici) ayrıca aranır.
+ * Kapsam kuralı burada TANIMLANMAZ (`ExpenseRequestService.requestWriteScopeWhere` / `assertCaseInWriteScope`; iki bayrak da
+ * kapalıyken büro geneli). Kapı yalnız "hedef kapsamda mı" sorusunu yanıtlar; işlem yetkisi (rol, onaycı, ortak / yönetici) ayrıca aranır.
  *
  * <remarks>
  * Kullanıldığı yer: ExpenseRequestController (sınıf düzeyi; ViewerWriteDenyGuard'dan sonra, CpeRequiredGuard'dan önce).
@@ -46,7 +48,7 @@ export class ExpenseWriteScopeGuard implements CanActivate {
     if (requestId !== undefined) {
       await this.expenses.assertRequestInWriteScope(tenantId, requestId, actorUserId);
     } else {
-      await this.expenses.assertCaseExpensesVisible(tenantId, request.params?.caseId ?? request.body?.caseId, actorUserId);
+      await this.expenses.assertCaseInWriteScope(tenantId, request.params?.caseId ?? request.body?.caseId, actorUserId);
     }
     return true;
   }

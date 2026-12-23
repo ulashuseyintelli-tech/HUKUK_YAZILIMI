@@ -19,6 +19,7 @@ import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { AutomationModule } from '../../automation/automation.module';
 import { CaseModule } from '../../case/case.module';
+import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from '../../case/case-view-scope';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { OfficeApprovalModule } from '../../office-approval/office-approval.module';
@@ -332,6 +333,36 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
       } finally {
         if (previous === undefined) delete process.env[EXPENSE_VIEW_SCOPE_FLAG];
         else process.env[EXPENSE_VIEW_SCOPE_FLAG] = previous;
+      }
+    });
+
+    it('sayım, yazma kapısının birleşik kapsamını kullanır: masraf ve dosya bayrağının dört durumunda da gerçek kararla aynıdır', async () => {
+      const ortak = (key: string, n: number, unlinked = true): AccountSpec => ({ key, lawyer: { rank: 'PARTNER', tckn: tc(n) }, unlinked });
+      const fx = await office('birlesik', [
+        ortak('TALEP', 1, false), ortak('BAGLI', 2, false), ortak('ACAN', 3), ortak('MASRAF_IZINLI', 4), ortak('IKI_IZINLI', 5), ortak('ILISKISIZ', 6),
+      ]);
+      const { tenantId, ids } = fx;
+      await prisma.case.update({ where: { id: fx.caseId }, data: { createdById: ids.ACAN } });
+      for (const [subjectUserId, permissionKey] of [[ids.MASRAF_IZINLI, EXPENSE_VIEW_ALL_KEY], [ids.IKI_IZINLI, EXPENSE_VIEW_ALL_KEY], [ids.IKI_IZINLI, CASE_VIEW_ALL_KEY]]) {
+        await prisma.permissionGrant.create({ data: { tenantId, subjectUserId, permissionKey, effect: 'ALLOW', scope: 'GLOBAL' } as never });
+      }
+      const flags = [EXPENSE_VIEW_SCOPE_FLAG, CASE_VIEW_SCOPE_FLAG];
+      const previous = flags.map((name) => process.env[name]);
+      const set = (name: string, value: string | undefined) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; };
+      try {
+        for (const [expense, caseView, accepted] of [
+          ['true', 'true', ['ACAN', 'BAGLI', 'IKI_IZINLI']],
+          ['true', undefined, ['BAGLI', 'IKI_IZINLI', 'MASRAF_IZINLI']],
+          [undefined, 'true', ['ACAN', 'BAGLI', 'IKI_IZINLI']],
+          [undefined, undefined, ['ACAN', 'BAGLI', 'IKI_IZINLI', 'ILISKISIZ', 'MASRAF_IZINLI']],
+        ] as Array<[string | undefined, string | undefined, string[]]>) {
+          set(flags[0], expense);
+          set(flags[1], caseView);
+          const m = await measure(fx, ids.TALEP, ids.TALEP);
+          expect({ expense, caseView, count: m.count, accepted: m.accepted }).toEqual({ expense, caseView, count: accepted.length, accepted });
+        }
+      } finally {
+        flags.forEach((name, i) => set(name, previous[i]));
       }
     });
 
