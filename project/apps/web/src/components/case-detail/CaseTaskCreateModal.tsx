@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api } from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
+import { MANUAL_TASK_TIMEOUT_MS, useManualTaskReceipt } from "@/lib/manual-task-receipt";
 import { useSubmitLock } from "@/lib/use-submit-lock";
 import { staleLeaveConfirmation, TASK_LEAVE_QUESTION, taskLeaveConfirmation, taskSaveErrorMessage } from "@/lib/task-leave-confirmation";
 import { toActionErrorMessage } from "@/lib/action-error";
@@ -14,6 +16,7 @@ import { toActionErrorMessage } from "@/lib/action-error";
  * - Mevcut `POST /tasks` ucu kullanılır (yetki / kapsam kuralları sunucudadır); yeni uç YOK.
  * - Dosya bu pencerede SEÇİLMEZ: açık dosyanın kimliği gönderilir.
  * - Yetkili /users okuması seçim içindir. Atamanın uygunluğu kayıtta sunucuda doğrulanır.
+ * - Her gönderim bir makbuz taşır (`useManualTaskReceipt`): sonucu bilinmeyen gönderim kendiliğinden yinelenmez.
  * - Başarısız kayıtta pencere açık kalır, girilen değerler korunur ve hata GÖRÜNÜR olur; başarı yan etkisi çalışmaz.
  */
 export interface CaseTaskCreateModalProps {
@@ -35,6 +38,7 @@ const PRIORITIES: { value: string; label: string }[] = [
 type AssigneeOptions = "loading" | "forbidden" | "failed" | { id: string; label: string }[];
 
 export function CaseTaskCreateModal({ caseId, caseLabel, onClose, onCreated }: CaseTaskCreateModalProps) {
+  const { user } = useAuth();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState("MEDIUM");
@@ -75,6 +79,8 @@ export function CaseTaskCreateModal({ caseId, caseLabel, onClose, onCreated }: C
     return () => { active = false; };
   }, [reload]);
 
+  const draft = useMemo(() => ({ title, description, priority, dueDate, assigneeId }), [title, description, priority, dueDate, assigneeId]);
+  const receipt = useManualTaskReceipt(user, "case:" + caseId, () => { onCreated(); onClose(); }, draft);
   const trimmedTitle = title.trim();
   const saveVersion = useRef(0);
   useLayoutEffect(() => () => { ++saveVersion.current; }, [caseId, title, description, priority, dueDate, assigneeId]);
@@ -83,6 +89,7 @@ export function CaseTaskCreateModal({ caseId, caseLabel, onClose, onCreated }: C
     if (!trimmedTitle || saving) return;
     const version = saveVersion.current;
     const current = () => version === saveVersion.current;
+    let declined = false;
     setSaving(true);
     setError(null);
     try {
@@ -94,16 +101,22 @@ export function CaseTaskCreateModal({ caseId, caseLabel, onClose, onCreated }: C
         caseId,
         ...(assigneeId ? { assigneeId } : {}),
       };
-      try {
-        await api.createTask(payload);
-      } catch (error) {
-        const confirmation = taskLeaveConfirmation(error, payload.assigneeId);
-        if (!confirmation) throw error;
-        if (!current() || !window.confirm(TASK_LEAVE_QUESTION) || !current()) return;
-        await api.createTask({ ...payload, leaveConfirmation: confirmation });
-      }
+      const recorded = await receipt.submit(caseId, false, async (manualAttempt, expectedTaskId, renew) => {
+        const input = { ...payload, manualAttempt, expectedTaskId };
+        try {
+          return await api.createTask(input, AbortSignal.timeout(MANUAL_TASK_TIMEOUT_MS));
+        } catch (error) {
+          const confirmation = taskLeaveConfirmation(error, payload.assigneeId);
+          if (!confirmation) throw error;
+          declined = !current() || !window.confirm(TASK_LEAVE_QUESTION) || !current();
+          if (declined) throw error;
+          renew();
+          return await api.createTask({ ...input, leaveConfirmation: confirmation }, AbortSignal.timeout(MANUAL_TASK_TIMEOUT_MS));
+        }
+      });
+      if (!recorded) return;
     } catch (e) {
-      if (current()) {
+      if (current() && !declined) {
         setError(taskSaveErrorMessage(e, "Görev oluşturulamadı."));
         if (staleLeaveConfirmation(e)) reloadAssignees();
       }
@@ -211,6 +224,7 @@ export function CaseTaskCreateModal({ caseId, caseLabel, onClose, onCreated }: C
               </div>
             )}
           </div>
+          {receipt.notice}
           {error && (
             <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
               {error} Görev oluşturulmadı.
@@ -225,7 +239,7 @@ export function CaseTaskCreateModal({ caseId, caseLabel, onClose, onCreated }: C
           <button
             type="button"
             onClick={handleSave}
-            disabled={!trimmedTitle || saving}
+            disabled={!trimmedTitle || saving || receipt.blocked}
             className="rounded-lg bg-primary px-4 py-2 text-sm text-white hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {saving ? "Kaydediliyor…" : "Görevi Oluştur"}

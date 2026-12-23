@@ -8,6 +8,7 @@ import { Badge } from "@hukuk/ui";
 import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { MANUAL_TASK_TIMEOUT_MS, useManualTaskReceipt } from "@/lib/manual-task-receipt";
 import { useAuth } from "@/lib/auth-context";
 import { AssignFromPool } from "@/components/tasks/AssignFromPool";
 import { ActionError } from "@/components/ui/action-error";
@@ -279,7 +280,7 @@ export default function TasksPage() {
   );
 }
 
-function TaskList({ currentUser }: { currentUser: { id: string; role: string } }) {
+function TaskList({ currentUser }: { currentUser: { id: string; role: string; tenantId: string } }) {
   const currentUserId = currentUser.id;
   // TaskRoute anahtarı büro, aktör veya rol değiştiğinde bu belleği de sıfırlar.
   const [pendingAssignments, setPendingAssignments] = useState(() =>
@@ -360,6 +361,12 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
     assigneeId: "",
     reviewRequired: false,
   });
+  // Görev açma makbuzu: sonucu bilinmeyen gönderim kendiliğinden yinelenmez (düzenleme bu yolu kullanmaz).
+  const receipt = useManualTaskReceipt(currentUser, "list", () => {
+    setShowModal(false);
+    resetForm();
+    void loadTasks();
+  }, showModal && !editingTask ? form : null);
 
   const handleStaleRefresh = async () => {
     setRefreshingStale(true);
@@ -561,6 +568,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
     const sameModal = () => modal === modalVersion.current && saveLock.isMounted();
     const version = saveVersion.current;
     const current = () => version === saveVersion.current;
+    let declined = false;
     setSaving(true);
     setSaveError(null);
     try {
@@ -578,15 +586,24 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
         ...(!editingTask && reviewRequired ? { reviewRequired: true } : {}),
       };
 
-      const send = (body: typeof payload & { leaveConfirmation?: string }) =>
-        editingTask ? api.put(`/tasks/${editingTask.id}`, body) : api.post("/tasks", body);
-      try {
-        await send(payload);
-      } catch (error) {
-        const confirmation = taskLeaveConfirmation(error, payload.assigneeId);
-        if (!confirmation) throw error;
-        if (!current() || !window.confirm(TASK_LEAVE_QUESTION) || !current()) return;
-        await send({ ...payload, leaveConfirmation: confirmation });
+      const write = async <T,>(send: (confirmed: { leaveConfirmation?: string }) => Promise<T>, renew?: () => void) => {
+        try {
+          return await send({});
+        } catch (error) {
+          const confirmation = taskLeaveConfirmation(error, payload.assigneeId);
+          if (!confirmation) throw error;
+          declined = !current() || !window.confirm(TASK_LEAVE_QUESTION) || !current();
+          if (declined) throw error;
+          renew?.();
+          return await send({ leaveConfirmation: confirmation });
+        }
+      };
+      if (editingTask) {
+        await write(confirmed => api.put(`/tasks/${editingTask.id}`, { ...payload, ...confirmed }));
+      } else if (!await receipt.submit(payload.caseId, reviewRequired, (manualAttempt, expectedTaskId, renew) =>
+        write(async confirmed => (await api.post<{ id: string }>("/tasks", { ...payload, manualAttempt, expectedTaskId, ...confirmed },
+          { signal: AbortSignal.timeout(MANUAL_TASK_TIMEOUT_MS) })).data, renew))) {
+        return;
       }
 
       if (!sameModal()) return;
@@ -596,7 +613,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
       loadTasks();
     } catch (e: unknown) {
       // Sunucunun nedeni (ör. kontrol edebilecek kişi yok) pencerede görünür; pencere açık kalır.
-      if (!sameModal()) return;
+      if (declined || !sameModal()) return;
       const stale = staleLeaveConfirmation(e);
       if (stale) {
         // Önceki sürüme yazma. Yenilenen seçeneklerde bulunmayan gizli kimlik gönderme.
@@ -1428,6 +1445,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
             {/* Alt şerit yapışkandır: pencere kaydırılsa da kayıt hatası ve düğmeler görünür kalır (1366×768'de gerçek sayfada
                 "Kaydet" ve hata iletisi kaydırma alanının altında kalıyordu). */}
             <div className="sticky bottom-0 -mx-6 -mb-6 mt-6 border-t bg-white px-6 py-3">
+              {!editingTask && receipt.notice}
               {saveError && <div role="alert" data-testid="task-save-error" className="mb-3 rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{saveError}</div>}
               <div className="flex justify-end gap-2">
               <button
@@ -1439,7 +1457,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
               </button>
               <button
                 onClick={handleSave}
-                disabled={saving || staleEdit || !form.title}
+                disabled={saving || staleEdit || !form.title || (!editingTask && receipt.blocked)}
                 className="px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 disabled:opacity-50"
               >
                 {saving ? "Kaydediliyor..." : editingTask ? "Güncelle" : "Kaydet"}
