@@ -162,7 +162,7 @@ describeDb("F02 P3 K1 — banka hareket okumaları yalnız ADMIN (gerçek HTTP +
         expect([label, k, row.counterpartyName]).toEqual([label, k, mark("KARSI", k)]); // muhasebe alanı korunur
         if (!sees) expect([label, k, text(res).includes(w.c[k])]).toEqual([label, k, false]);
       }
-      // eşleşmemiş hareketler ve istatistik bugünkü gibi (P3 süzgeci bu uçlarda yok; yalnız ADMIN kapısı eklendi)
+      // istatistik bugünkü gibi; eşleşmemiş listenin kapsamı (gizli müvekkil hesabı, ham yük) K-EK-09 bloğunda sınanır
       expect([label, (await http.get(actor, `/bank/transactions/unmatched`)).status]).toEqual([label, 200]);
       expect([label, (await http.get(actor, `/bank/stats`)).status]).toEqual([label, 200]);
     }
