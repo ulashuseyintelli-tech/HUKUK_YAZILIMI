@@ -15,8 +15,8 @@ import { isValidTckn } from './identity-validation.util';
  * kişinin kartlı hesabı ayrı kişi gibi görünür. Bu yüklem kimlik kanıtı ÜRETMEZ; mevcut kanıtı tüketir.
  * FINAL R03 / B03-b: genel onay motoru bu boşluğu artık KULLANMAZ — tek kanıtlı kişi anahtarı olmayan tarafın talebi
  * karara kapalıdır (`findUnresolvedApprovalParties`; ekranın kullandığı kuralla aynı). Sınır yalnız kendi karar yolu
- * olan akışlarda sürer: mali bildirim onayı (bayrak `OFFICE_APPROVAL_IDENTITY_PROOF_REQUIRED` kapalıyken) ve masraf
- * dağıtım kararı (K-30).
+ * olan akışlarda sürer (K-30; k30-unlinked-second-account spec'i ölçer): mali bildirim onayı (bayrak
+ * `OFFICE_APPROVAL_IDENTITY_PROOF_REQUIRED` kapalıyken), masraf dağıtım kararı ve görev kontrolü (bayraktan bağımsız).
  *
  * Sorgular SIRALIDIR: interaktif transaction istemcisi eşzamanlı sorgu çalıştırmaz.
  */

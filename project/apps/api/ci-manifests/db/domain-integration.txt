@@ -249,6 +249,8 @@ src/modules/office-approval/__tests__/approval-decision-revocation-race.db-gated
 #     Gercek kayit yolu + HTTP/JWT + PostgreSQL: COLLECTION_VOID / FINANCIAL_CASE_CLOSE genel motor + FD uc ayrilik
 #     kontrolu (common/approval-identity). it.failing = kartsiz hesap BILINEN ACIK (F02 karar K-A1); duzeltme gelince kirilir.
 src/modules/office-approval/__tests__/f02a-self-approval-identity-two-accounts.db-gated.integration.spec.ts
+# FINAL R03 K-30: ayni kisinin kartsiz ikinci hesabi - sinirin surdugu / kapandigi karar yollari (olcum; urun degisikligi yok).
+src/modules/office-approval/__tests__/k30-unlinked-second-account.http.db-gated.integration.spec.ts
 #
 #   CLIENT-SETTLEMENT kalan 2 DB-gated spec (owner GO 2026-09-17 "KALAN 2 DB-GATED SPEC / TM47D onarimi + 32/32"):
 #     describeDb + gercek PrismaClient + tm47d-happy-path-seed. tm47d test-kurulum onarimi:
