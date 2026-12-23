@@ -18,17 +18,23 @@ export type DistributionApprovalStatus = 'PENDING_APPROVAL' | 'APPROVED' | 'REJE
 export interface DistributionDecisionInfo {
   /** Kararı verebilecek bağımsız kişi sayısı; sunucu yalnız kararı bekleyen ve iptal edilmemiş talepte üretir. */
   independentApproverCount: number | null;
+  /** Sunucu "bu kullanıcı bu kararı verebilir" dedi. Alan yoksa / tanınmazsa `false`: düğme çizilmez (FINAL R03 D06-3). */
+  canDecide: boolean;
   decidedByName: string | null;
   /** Karar zamanı (ISO 8601; ayrıştırılabilir olduğu doğrulanmıştır). */
   decidedAt: string | null;
   rejectionNote: string | null;
+  /** Gerekçe kayıtlı; metin bu kullanıcıya gönderilmemiş olabilir (FINAL R03 D06-2). */
+  rejectionNoteRecorded: boolean;
 }
 
 export const UNKNOWN_DISTRIBUTION_DECISION_INFO: DistributionDecisionInfo = {
   independentApproverCount: null,
+  canDecide: false,
   decidedByName: null,
   decidedAt: null,
   rejectionNote: null,
+  rejectionNoteRecorded: false,
 };
 
 export type ExpenseDistributionState =
@@ -51,9 +57,11 @@ export function readDistributionDecisionInfo(row: unknown): DistributionDecision
   const decidedAt = text(d.decidedAt);
   return {
     independentApproverCount: typeof count === 'number' && Number.isInteger(count) && count >= 0 ? count : null,
+    canDecide: d.canDecide === true,
     decidedByName: text(d.decidedByName),
     decidedAt: decidedAt !== null && Number.isFinite(Date.parse(decidedAt)) ? decidedAt : null,
     rejectionNote: text(d.rejectionNote),
+    rejectionNoteRecorded: d.rejectionNoteRecorded === true,
   };
 }
 
@@ -75,9 +83,19 @@ export function readDistributionState(row: unknown): ExpenseDistributionState {
   };
 }
 
-/** Karar düğmeleri yalnız bekleyen ve iptal edilmemiş talepte sunulur. */
-export function canOfferDistributionDecision(state: ExpenseDistributionState | undefined): boolean {
+type KnownDistributionState = Extract<ExpenseDistributionState, { kind: 'KNOWN' }>;
+
+/** Karar bekleyen ve iptal edilmemiş talep. */
+function isAwaitingDecision(state: ExpenseDistributionState | undefined): state is KnownDistributionState {
   return state?.kind === 'KNOWN' && state.approvalStatus === 'PENDING_APPROVAL' && !state.cancelled;
+}
+
+/**
+ * Karar düğmeleri yalnız bekleyen, iptal edilmemiş ve SUNUCUNUN "bu kullanıcı karar verebilir" dediği talepte sunulur
+ * (FINAL R03 D06-3). Karar isteğini sunucu yine doğrular.
+ */
+export function canOfferDistributionDecision(state: ExpenseDistributionState | undefined): boolean {
+  return isAwaitingDecision(state) && state.decision.canDecide;
 }
 
 /**
@@ -85,13 +103,16 @@ export function canOfferDistributionDecision(state: ExpenseDistributionState | u
  * okunamadı) ya da durum bilinmiyorsa false: bilinmeyen, "onaycı yok" olarak gösterilmez.
  */
 export function hasNoIndependentDistributionApprover(state: ExpenseDistributionState | undefined): boolean {
-  return canOfferDistributionDecision(state) && state?.kind === 'KNOWN' && state.decision.independentApproverCount === 0;
+  return isAwaitingDecision(state) && state.decision.independentApproverCount === 0;
 }
 
 export const DISTRIBUTION_NO_APPROVER_TITLE = 'Uygun bağımsız onaycı yok';
 
 export const DISTRIBUTION_NO_APPROVER_EXPLANATION =
   'Büroda bu talep için dağıtım kararı verebilecek, talebi oluşturan kişiden bağımsız bir büro ortağı (PARTNER) ya da onay yetkisi verilmiş avukat bulunmuyor. Karar verilemediği sürece bu talebe bağlı masraf iadesi satırı dağıtımda kesinleşemez: iade satırı yalnız dağıtım onayı verilmiş talebe bağlanabilir.';
+
+/** Ret gerekçesi kayıtlı ama metni bu kullanıcıya gönderilmedi (FINAL R03 D06-2). */
+export const DISTRIBUTION_NOTE_RESTRICTED = 'kayıtlı; metni yalnız talebi oluşturan ve dağıtım kararı yetkisi olanlar görür.';
 
 export const DISTRIBUTION_STATUS_LABEL: Record<DistributionApprovalStatus, string> = {
   PENDING_APPROVAL: 'Onay bekliyor',

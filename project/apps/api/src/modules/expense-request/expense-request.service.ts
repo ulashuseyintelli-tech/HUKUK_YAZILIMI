@@ -401,7 +401,7 @@ export class ExpenseRequestService {
 
   /**
    * Dosyanın masraf talepleri + her satırda SALT OKUNUR `distributionDecision` (F06 R03 PR-5): kararı verebilecek bağımsız
-   * kişi sayısı, kararı veren, karar zamanı, ret gerekçesi. Mevcut alanlar aynen kalır. Ek alan yalnız `scope` ile zaten
+   * kişi sayısı, okuyanın karar verip veremeyeceği (`actorUserId`), kararı veren, karar zamanı, ret gerekçesi. Mevcut alanlar aynen kalır. Ek alan yalnız `scope` ile zaten
    * süzülmüş satırlara eklenir (kapsam genişlemez); kurallar: bkz. expense-distribution-decision-view.ts.
    *
    * <remarks>
@@ -409,7 +409,7 @@ export class ExpenseRequestService {
    * - ExpenseRequestController.findByCaseId() → GET /expense-requests/by-case/:caseId
    * </remarks>
    */
-  async findByCaseId(tenantId: string, caseId: string, scope?: Prisma.ExpenseRequestWhereInput | null) {
+  async findByCaseId(tenantId: string, caseId: string, scope?: Prisma.ExpenseRequestWhereInput | null, actorUserId?: string) {
     // scope (F02 P3 tarama S2): verilirse liste yalnız aktörün masraf kapsamındaki talepleri taşır (GET /expense-requests ile aynı).
     const rows = await this.prisma.expenseRequest.findMany({
       where: { tenantId, caseId, ...(scope ? { AND: [scope] } : {}) },
@@ -419,12 +419,20 @@ export class ExpenseRequestService {
       orderBy: { createdAt: 'desc' },
     });
     // Onaycı yeterliliği doğrulanamıyorsa (officeApproval yok) gerçek karar da reddeder: sayım üretilmez (null), 0 yazılmaz.
-    return attachDistributionDecisionView(this.prisma, tenantId, rows, {
+    return attachDistributionDecisionView(this.prisma, tenantId, rows, this.distributionViewOptions(tenantId, actorUserId));
+  }
+
+  /** `distributionDecision` alanının ortak seçenekleri. Çağıran: findByCaseId. */
+  private distributionViewOptions(tenantId: string, actorUserId?: string) {
+    return {
       systemRequesterId: SYSTEM_EXPENSE_REQUESTER,
       approverCountAvailable: !!this.officeApproval,
+      actorUserId,
       // K-EK-01: karar ucu kapsam dışı onaycıya 404 verir → sayım da aynı süzgeci uygular (kapsam kapalıyken ek sorgu yok).
-      visibleTo: isExpenseViewScopeEnabled() || isCaseViewScopeEnabled() ? (approverId, ids) => this.requestIdsVisibleTo(tenantId, approverId, ids) : undefined,
-    });
+      visibleTo: isExpenseViewScopeEnabled() || isCaseViewScopeEnabled()
+        ? (approverId: string, ids: readonly string[]) => this.requestIdsVisibleTo(tenantId, approverId, ids)
+        : undefined,
+    };
   }
 
   /** Verilen taleplerden `userId` yazma kapsamında olanlar (`assertRequestInWriteScope` ile aynı süzgeç, toplu). */

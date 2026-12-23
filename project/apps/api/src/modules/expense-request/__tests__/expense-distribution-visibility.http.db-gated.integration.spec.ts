@@ -33,7 +33,8 @@ import { OPENING_EXPENSE_TARGET_MISSING_STEP } from '../opening-expense-requirem
  *
  *  A. `GET /expense-requests/by-case/:caseId` satırındaki `distributionDecision.independentApproverCount`, gerçek kararın
  *     (`POST /expense-requests/:id/approve`) kabul ettiği KİŞİ sayısıyla AYNIDIR: her hesap gerçekten karar vermeyi dener,
- *     kabul edilen kişiler sayılır ve okuma alanıyla karşılaştırılır (sayım ≠ karar olursa test düşer).
+ *     kabul edilen kişiler sayılır ve okuma alanıyla karşılaştırılır (sayım ≠ karar olursa test düşer). Aynı ölçüm her
+ *     hesabın kendi okumasındaki `canDecide` değerini de karşılaştırır (FINAL R03 D06-3).
  *  B. Karardan sonra: karar veren adı, karar zamanı, ret gerekçesi; başka büroya sızıntı yok; kapsam dışı aktör satırı görmez.
  *  D. F05 süreli onay devri (ApprovalDelegation) yalnız masraf GÖNDERİM onayını ve durum değişikliğini açar: devirle
  *     yetkilenen kişi gönderim onayını VEREBİLİR (pozitif kontrol), dağıtım kararını VEREMEZ ve sayıma GİRMEZ.
@@ -85,7 +86,7 @@ type AccountSpec = {
 };
 type OfficeFixture = { tenantId: string; ids: Record<string, string>; person: Record<string, string>; clientId: string; caseId: string };
 
-type DecisionView = { independentApproverCount: number | null; decidedByName: string | null; decidedAt: string | null; rejectionNote: string | null };
+type DecisionView = { independentApproverCount: number | null; canDecide: boolean; decidedByName: string | null; decidedAt: string | null; rejectionNote: string | null; rejectionNoteRecorded: boolean };
 
 describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü ve masraf hedefi (HTTP + disposable PostgreSQL)', () => {
   jest.setTimeout(300_000);
@@ -225,7 +226,11 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
     const refused: Record<string, string> = {};
     for (const key of Object.keys(fx.ids)) {
       const id = await makeRow(fx, createdById);
+      // FINAL R03 D06-3: okuyanın gördüğü `canDecide`, aynı hesabın gerçek karar denemesinin sonucuyla AYNIDIR.
+      const read = await get(fx.ids[key], `/expense-requests/by-case/${fx.caseId}`);
+      const seen = read.status === 200 ? (read.body as Array<{ id: string; distributionDecision: DecisionView }>).find((r) => r.id === id) : undefined;
       const res = await approve(fx.ids[key], id);
+      expect({ key, canDecide: seen?.distributionDecision.canDecide ?? false }).toEqual({ key, canDecide: res.status === 201 });
       if (res.status === 201) {
         accepted.push(key);
         expect(await snapshot(id)).toMatchObject({ approval: 'APPROVED', approvedById: fx.ids[key], audits: 1 });
@@ -373,8 +378,8 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
       const pending = rows.find((r) => r.id === pendingId)!;
       const cancelled = rows.find((r) => r.id === cancelledId)!;
 
-      expect(pending.distributionDecision).toEqual({ independentApproverCount: 3, decidedByName: null, decidedAt: null, rejectionNote: null });
-      expect(cancelled.distributionDecision).toEqual({ independentApproverCount: null, decidedByName: null, decidedAt: null, rejectionNote: null });
+      expect(pending.distributionDecision).toEqual({ independentApproverCount: 3, canDecide: false, decidedByName: null, decidedAt: null, rejectionNote: null, rejectionNoteRecorded: false });
+      expect(cancelled.distributionDecision).toEqual({ independentApproverCount: null, canDecide: false, decidedByName: null, decidedAt: null, rejectionNote: null, rejectionNoteRecorded: false });
       expect(pending).toMatchObject({ expenseApprovalStatus: 'PENDING_APPROVAL', status: 'PENDING', createdById: cok.ids.TALEP, approvedById: null, client: { id: cok.clientId } });
       // Kişisel veri: yalnız SAYI. Onaycı adaylarının hesap kimliği, adı ya da kimlik numarası yanıtta yok.
       const body = JSON.stringify(pending.distributionDecision);
@@ -395,6 +400,9 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
         { key: 'ORTAK_A', lawyer: { rank: 'PARTNER', tckn: tc(2) } },
         { key: 'ORTAK_B', lawyer: { rank: 'PARTNER', tckn: tc(3) } },
         { key: 'DIS_AVUKAT', lawyer: { rank: 'LAWYER', tckn: tc(4) }, unlinked: true },
+        { key: 'EKIP_AVUKATI', lawyer: { rank: 'LAWYER', tckn: tc(5) } },
+        { key: 'PERSONEL', staff: { tckn: tc(6) } },
+        { key: 'IZLEYICI', role: 'VIEWER', lawyer: { rank: 'PARTNER', tckn: tc(7) } },
       ]);
       other = await office('diger', [{ key: 'ORTAK_A', lawyer: { rank: 'PARTNER', tckn: tc(2) } }]);
     });
@@ -406,9 +414,11 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
 
       expect(await viewOf(fx, id)).toEqual({
         independentApproverCount: null,
+        canDecide: false,
         decidedByName: 'ORTAK_A PR5',
         decidedAt: stored.approvedAt!.toISOString(),
         rejectionNote: null,
+        rejectionNoteRecorded: false,
       });
     });
 
@@ -417,12 +427,10 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
       expect((await reject(fx.ids.ORTAK_B, id, '  Belge eksik: dekont yok  ')).status).toBe(201);
       const stored = await prisma.expenseRequest.findUniqueOrThrow({ where: { id } });
 
-      expect(await viewOf(fx, id)).toEqual({
-        independentApproverCount: null,
-        decidedByName: 'ORTAK_B PR5',
-        decidedAt: stored.approvedAt!.toISOString(),
-        rejectionNote: 'Belge eksik: dekont yok',
-      });
+      const expected = { independentApproverCount: null, canDecide: false, decidedByName: 'ORTAK_B PR5', decidedAt: stored.approvedAt!.toISOString(), rejectionNoteRecorded: true };
+      expect(await viewOf(fx, id, fx.ids.ORTAK_A)).toEqual({ ...expected, rejectionNote: 'Belge eksik: dekont yok' });
+      // FINAL R03 D06-2: talebin sahibi olmayan ve karar yetkisi bulunmayan kullanıcı yalnız sonucu ve "kayıtlı" bilgisini görür.
+      expect(await viewOf(fx, id)).toEqual({ ...expected, rejectionNote: null });
     });
 
     it('gerekçe EN SON dağıtım reddinden okunur; başka kapsamdaki ret kaydı gerekçe sayılmaz', async () => {
@@ -432,17 +440,49 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
       await prisma.expenseAuditLog.create({
         data: { expenseRequestId: id, action: 'APPROVAL_REJECTED', details: { scope: 'BASKA', note: 'başka eksen' }, userId: fx.ids.ORTAK_A, createdAt: new Date(Date.now() + 60_000) },
       });
-      expect((await viewOf(fx, id)).rejectionNote).toBe('Gerçek gerekçe');
+      expect((await viewOf(fx, id, fx.ids.TALEP)).rejectionNote).toBe('Gerçek gerekçe');
     });
 
     it('karar veren hesap bulunamazsa ad null; zaman ve durum yine okunur', async () => {
       const id = await makeRow(fx, fx.ids.TALEP, { expenseApprovalStatus: 'APPROVED', approvedAt: new Date('2026-05-06T07:08:09.000Z'), approvedById: 'pr5-olmayan-hesap' });
-      expect(await viewOf(fx, id)).toEqual({ independentApproverCount: null, decidedByName: null, decidedAt: '2026-05-06T07:08:09.000Z', rejectionNote: null });
+      expect(await viewOf(fx, id)).toEqual({ independentApproverCount: null, canDecide: false, decidedByName: null, decidedAt: '2026-05-06T07:08:09.000Z', rejectionNote: null, rejectionNoteRecorded: false });
     });
 
     it('başka büronun hesabı karar veren olarak yazılmışsa adı SIZMAZ (ad yalnız aynı bürodan çözülür)', async () => {
       const id = await makeRow(fx, fx.ids.TALEP, { expenseApprovalStatus: 'APPROVED', approvedAt: new Date('2026-05-06T07:08:09.000Z'), approvedById: other.ids.ORTAK_A });
       expect((await viewOf(fx, id)).decidedByName).toBeNull();
+    });
+
+    it('FINAL R03 D06-2: gerekçe metni yalnız talebi oluşturana ve dağıtım kararı yetkisi olana gider; öteki kullanıcının hiçbir okumasında yer almaz; denetim kaydı değişmez', async () => {
+      const SECRET = 'Yalnız ilgilisine gerekçe';
+      const id = await makeRow(fx, fx.ids.TALEP);
+      const refused = await reject(fx.ids.ORTAK_A, id, SECRET);
+      expect(refused.status).toBe(201);
+      const audits = () => prisma.expenseAuditLog.findMany({ where: { expenseRequestId: id }, orderBy: { id: 'asc' } });
+      const before = await audits();
+      expect(before.map((a) => a.details)).toEqual([{ scope: 'DISTRIBUTION', note: SECRET }]);
+
+      for (const key of ['TALEP', 'ORTAK_A', 'ORTAK_B']) {
+        expect(await viewOf(fx, id, fx.ids[key])).toMatchObject({ rejectionNote: SECRET, rejectionNoteRecorded: true });
+      }
+      for (const key of ['EKIP_AVUKATI', 'PERSONEL', 'IZLEYICI', 'ADMIN']) {
+        const as = fx.ids[key];
+        const view = await viewOf(fx, id, as);
+        // Sonuç açık kalır: karar, kararı veren, zamanı.
+        expect({ key, ...view }).toEqual({ key, independentApproverCount: null, canDecide: false, decidedByName: 'ORTAK_A PR5', decidedAt: expect.any(String), rejectionNote: null, rejectionNoteRecorded: true });
+        for (const path of [
+          `/by-case/${fx.caseId}`, '', `?caseId=${fx.caseId}`, `/${id}`, `/${id}/three-view`, `/case/${fx.caseId}/three-view`, `/case/${fx.caseId}/details`,
+          `/case/${fx.caseId}/summary`, `/case/${fx.caseId}/finance-items`, `/client/${fx.clientId}/requests`, '/pending-tasks', '/due-reminders?days=365',
+        ]) {
+          const res = await get(as, `/expense-requests${path}`);
+          expect({ key, path, leaked: JSON.stringify(res.body).includes(SECRET) || (res.text ?? '').includes(SECRET) }).toEqual({ key, path, leaked: false });
+        }
+      }
+      // Yetkisi olmayan kullanıcının ret denemesi de var olan gerekçeyi geri vermez.
+      expect(JSON.stringify((await reject(fx.ids.EKIP_AVUKATI, id, 'deneme')).body)).not.toContain(SECRET);
+      // Gerekçe genel büro denetim kaydına kopyalanmaz.
+      expect(JSON.stringify(await prisma.auditLog.findMany({ where: { tenantId: fx.tenantId } }))).not.toContain(SECRET);
+      expect(await audits()).toEqual(before);
     });
 
     it('büro sınırı: başka büronun kullanıcısı bu dosyanın satırlarını ve karar alanlarını okuyamaz', async () => {
