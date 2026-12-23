@@ -13,13 +13,16 @@ import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AuditModule } from "../../audit/audit.module";
 import { EmailProviderService } from "../../notification/email-provider.service";
 import { AddressDiscoveryModule } from "../address-discovery.module";
+import { ClientInfoRequestService } from "../client-info-request.service";
 
 /**
- * FINAL-R03 F08 K4 (B) — bilgi talebi içeriği okuyucuya göre daralır; KİMİN okuyabildiği değişmez.
+ * FINAL-R03 F08 K4 (B) + EK-1 (C) — bilgi talebi içeriği okuyucuya göre daralır; KİMİN okuyabildiği değişmez.
  *
  *                                    alıcı adresi | e-posta metni | yanıt notu
  *   görevli + gönderim yetkili       açık           açık            açık     (bugünküyle birebir aynı yanıt)
- *   gönderim yetkisi yok (K4)        maskeli        açık            gizli
+ *   görevli, gönderim yetkisi yok    maskeli        açık            gizli    (K4)
+ *   dosyada görevli değil            maskeli        gizli           gizli    (EK-1; ADMIN unvanı, dosyayı oluşturma, büro
+ *                                                                             geneli görme izni ve salt okuyucu görevli saymaz)
  *
  * Yüzeyler: dosya listesi, tek kayıt, araştırma zaman çizelgesi ve durum yazma yanıtları. Saklanan kayıt değişmez.
  * Gerçek HTTP + gerçek modül grafiği + tek kullanımlık PostgreSQL; e-posta sağlayıcısının `send` ucu taklittir (gönderim yok).
@@ -196,6 +199,61 @@ describeDb("FINAL-R03 F08 K4 + EK-1 — bilgi talebi içeriği okuyucuya göre (
       expect(note.noteText).toContain(`Alıcı: ${masked}`);
       expect(note.details).toMatchObject({ requestId: created.body.id, emailTo: masked });
       expect((await db.clientInfoRequest.findUniqueOrThrow({ where: { id: created.body.id } })).emailTo).toBe(address);
+    });
+  });
+
+  describe("EK-1 — dosyada görevli olmayan okuyucu", () => {
+    const expectNarrowed = async (actor: string, key: ACaseKey) => {
+      const seen = await readAll(actor, key);
+      const before = await today(key);
+      expect(seen.list).toEqual(before.list.map((row) => narrow(row, { emailBody: null })));
+      expect(seen.one).toEqual(narrow(before.one, { emailBody: null }));
+      expect(seen.descriptions).toEqual(["Yanıt alındı", `E-posta gönderildi: ${masked}`]);
+      expect(seen.all.toLowerCase()).not.toContain(address);
+      for (const hidden of ["METIN", "NOT"]) expect(seen.all).not.toContain(mark(hidden));
+    };
+
+    it.each<[string, () => string, ACaseKey]>([
+      ["ADMIN unvanı (gönderim eşiğini aşsa da dosyada görevli değil)", () => w.u.admin, "c4"],
+      ["ilişkisiz kullanıcı", () => w.u.nobody, "c4"],
+      ["yalnız dosyayı oluşturan", () => w.u.creator, "c3"],
+      ["yalnız büro geneli görme izinli", () => w.u.allow, "c4"],
+      ["salt okuyucu (VIEWER; dosyada avukat satırı olsa da)", () => w.u.viewer, "c4"],
+      ["görme izni kapalı dosya personeli", () => w.u.noView, "c6"],
+    ])("görünüm kapsamı ayarı kapalı — %s: satırı görür; adres maskeli, metin ve yanıt notu gizli", async (_label, actor, key) => {
+      await expectNarrowed(actor(), key);
+    });
+
+    it("görünüm kapsamı ayarı açık: dosyayı görebilen ama görevli olmayan aynı dar içeriği alır; göremeyen 404 (erişim değişmedi)", async () => {
+      flag.on();
+      await expectNarrowed(w.u.allow, "c4");
+      await expectNarrowed(w.u.creator, "c3");
+      await expectNarrowed(w.u.viewer, "c4");
+      for (const actor of [w.u.nobody, w.u.admin]) {
+        const statuses = [
+          (await http.get(actor, `${BASE}/case/${w.c.c4}`)).status,
+          (await http.get(actor, `${BASE}/${responded.c4}`)).status,
+          (await http.get(actor, `/address-discovery/research/${debtorOf.c4}/timeline`)).status,
+        ];
+        expect(statuses).toEqual([404, 404, 404]);
+      }
+    });
+
+    it("görev ilişkisi kalkınca aynı kullanıcının yanıtı daralır, kurulunca açılır (anlık ilişki okunur)", async () => {
+      const card = await db.lawyer.findFirstOrThrow({ where: { userId: boss } });
+      const link = await db.caseLawyer.findFirstOrThrow({ where: { caseId: w.c.c4, lawyerId: card.id } });
+      await db.caseLawyer.delete({ where: { id: link.id } });
+      await expectNarrowed(boss, "c4");
+      await db.caseLawyer.create({ data: { caseId: w.c.c4, lawyerId: card.id } });
+      expect((await readAll(boss, "c4")).one).toEqual((await today("c4")).one);
+    });
+
+    it("aktörsüz ya da başka büronun aktörüyle iç çağrı kapalı davranır", async () => {
+      const service = app.get(ClientInfoRequestService, { strict: false });
+      for (const actor of [undefined, { userId: boss, tenantId: w.tB, role: "ADMIN" }]) {
+        const [row] = await service.getRequestsForCase(w.tA, w.c.c4, actor);
+        expect([row.emailTo, row.emailBody, row.responseNotes]).toEqual([masked, null, null]);
+      }
     });
   });
 });

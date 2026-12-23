@@ -55,6 +55,8 @@ export function redactInfoRequestRecord<T extends { emailBody?: unknown; emailSu
 
 /** Okuyucunun talep içeriğine yetkisi; üretici: ClientInfoRequestService.infoRequestReader(). */
 export interface InfoRequestReader {
+  /** Dosyada görevli (K16; yazma uçlarıyla aynı ilişki). ADMIN unvanı, dosyayı oluşturma, büro geneli görme izni saymaz. */
+  assigned: boolean;
   /** Bilgi talebi gönderebilir (INFO_REQUEST_SEND eşiği: ADMIN ya da yükseltilmiş USER). */
   canSend: boolean;
 }
@@ -62,18 +64,32 @@ export interface InfoRequestReader {
 type InfoRequestContent = { emailTo: string; emailSubject: string; emailBody: string; responseNotes: string | null };
 
 /**
- * F08 K4: talep satırının okuyucuya açık hâli. KİMİN okuyabildiğini değiştirmez, yalnız içeriği daraltır.
- * Gönderim yetkili okuyucu satırı olduğu gibi alır (yalnız form bağlantısı maskelidir). Yetkisi olmayana alıcı adresi
- * maskeli gelir (konu ve metinde geçtiği yerde de) ve yanıt notu gizlenir (`null`; notun var olup olmadığı da belli olmaz).
+ * F08 K4 + EK-1: talep satırının okuyucuya açık hâli. KİMİN okuyabildiğini değiştirmez, yalnız içeriği daraltır.
+ *
+ *                                 alıcı adresi | e-posta metni | yanıt notu
+ *  görevli + gönderim yetkili     açık           açık            açık     (satır olduğu gibi; yalnız form bağlantısı maskeli)
+ *  görevli, gönderim yetkisi yok  maskeli        açık            gizli    (K4)
+ *  dosyada görevli değil          maskeli        gizli           gizli    (EK-1; gönderim eşiği tek başına yetmez)
+ *
+ * Maske, adresin konu ve metinde geçtiği yerleri de kapsar. Gizli alan `null` döner; notun var olup olmadığı belli olmaz.
  *
  * @remarks Çağrıldığı yerler: ClientInfoRequestService.getRequestsForCase(), getRequest(), markAsResponded(),
  * markAsNoResponse(), sendReminderUnchecked(); AddressDiscoveryService.getResearchTimeline().
  */
-export function presentInfoRequest<T extends InfoRequestContent>(record: T, reader: InfoRequestReader): T {
+export function presentInfoRequest<T extends InfoRequestContent>(
+  record: T,
+  reader: InfoRequestReader,
+): Omit<T, 'emailBody'> & { emailBody: string | null } {
   const row = redactInfoRequestRecord(record);
-  if (reader.canSend) return row;
+  if (reader.assigned && reader.canSend) return row;
   const masked = maskEmail(row.emailTo);
   const address = row.emailTo && new RegExp(row.emailTo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
   const hide = (text: string) => (address && text ? text.replace(address, () => masked) : text);
-  return { ...row, emailTo: masked, emailSubject: hide(row.emailSubject), emailBody: hide(row.emailBody), responseNotes: null };
+  return {
+    ...row,
+    emailTo: masked,
+    emailSubject: hide(row.emailSubject),
+    emailBody: reader.assigned ? hide(row.emailBody) : null,
+    responseNotes: null,
+  };
 }

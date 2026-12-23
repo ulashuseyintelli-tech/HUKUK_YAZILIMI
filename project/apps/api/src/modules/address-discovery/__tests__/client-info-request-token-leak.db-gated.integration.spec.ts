@@ -167,6 +167,8 @@ describeWithDatabase('D-3b guvenlik: intake token DB/yanit/audit sizintisi (gerc
   });
 
   const actor = { userId: '', tenantId: '', role: 'ADMIN' };
+  /** Metni açık gören okuyucu (dosyada görevli + gönderim yetkili): F08 EK-1 metni ötekilerden gizler, redaksiyon burada ölçülür. */
+  const reader = () => ({ ...actor, userId, tenantId });
 
   async function createWithLink() {
     return service.createRequest(
@@ -210,8 +212,9 @@ describeWithDatabase('D-3b guvenlik: intake token DB/yanit/audit sizintisi (gerc
 
   it('LISTE YOLU: ham token/URL DONMEZ', async () => {
     await createWithLink();
-    const rows: any[] = await service.getRequestsForCase(tenantId, caseId);
+    const rows: any[] = await service.getRequestsForCase(tenantId, caseId, reader());
     expect(rows).toHaveLength(1);
+    expect(rows[0].emailBody).toContain('Borçlu'); // metin okuyucuya açık: denetim boş metin üzerinde geçmiyor
     const serialized = JSON.stringify(rows);
     expect(serialized).not.toContain(RAW_TOKEN);
     expect(serialized).not.toContain(INTAKE_URL);
@@ -219,7 +222,7 @@ describeWithDatabase('D-3b guvenlik: intake token DB/yanit/audit sizintisi (gerc
 
   it('DETAY YOLU: ham token/URL DONMEZ', async () => {
     const created: any = await createWithLink();
-    const detail: any = await service.getRequest(tenantId, created.id);
+    const detail: any = await service.getRequest(tenantId, created.id, reader());
     const serialized = JSON.stringify(detail);
     expect(serialized).not.toContain(RAW_TOKEN);
     expect(serialized).not.toContain(INTAKE_URL);
@@ -233,11 +236,11 @@ describeWithDatabase('D-3b guvenlik: intake token DB/yanit/audit sizintisi (gerc
       data: { emailBody: `Eski kayit\n\nBaglanti: ${INTAKE_URL}\n\nSaygilarimizla` },
     });
 
-    const detail: any = await service.getRequest(tenantId, created.id);
+    const detail: any = await service.getRequest(tenantId, created.id, reader());
     expect(JSON.stringify(detail)).not.toContain(RAW_TOKEN);
     expect(detail.emailBody).toContain(INTAKE_URL_REDACTED);
 
-    const rows: any[] = await service.getRequestsForCase(tenantId, caseId);
+    const rows: any[] = await service.getRequestsForCase(tenantId, caseId, reader());
     expect(JSON.stringify(rows)).not.toContain(RAW_TOKEN);
   });
 

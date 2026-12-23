@@ -10,7 +10,7 @@ import {
   type ClientWorkspaceCommandActor,
 } from '../client/client-workspace-command-authority';
 import { CLIENT_MUTATION_REASON, decideClientOperationalCommand, decideClientWorkspaceCommand } from '../client/client-mutation-policy';
-import { assertClientObjectScope } from '../client/client-object-scope';
+import { assertClientObjectScope, clientCaseObjectScope } from '../client/client-object-scope';
 import { assertOwnedObjectClientScope } from '../client/client-owned-object-scope';
 import { ClientIntakeLinkService } from '../client-intake-link/client-intake-link.service';
 import { clientEmailRecipient } from '../client-notification/client-email-recipient';
@@ -976,7 +976,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     });
 
     return {
-      ...presentInfoRequest(updated, { canSend: true }), // bu noktaya yalnız gönderim yetkili aktör gelir
+      ...presentInfoRequest(updated, { assigned: true, canSend: true }), // bu noktaya yalnız gönderim yetkili görevli gelir
       emailSent: emailResult.success,
       emailError: emailResult.errorMessage,
     };
@@ -1056,28 +1056,43 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
   }
 
   /**
-   * F08 K4: okuyucunun talep içeriğine yetkisi. Erişimi DEĞİŞTİRMEZ (kimin okuyabildiği dosya görünüm kapsamındadır).
-   * Gönderim eşiği `INFO_REQUEST_SEND` ile aynıdır; aktör yoksa ya da başka bürodansa kapalı davranır.
+   * F08 K4 + EK-1: okuyucunun talep içeriğine yetkisi. Erişimi DEĞİŞTİRMEZ (kimin okuyabildiği dosya görünüm kapsamındadır).
+   * Gönderim eşiği `INFO_REQUEST_SEND`, görev ilişkisi yazma uçlarının K16 kuralıyla aynıdır; aktör yoksa ya da başka
+   * bürodansa kapalı davranır.
    *
    * @remarks Çağrıldığı yerler: getRequestsForCase(), getRequest(), AddressDiscoveryService.getResearchTimeline().
    */
-  async infoRequestReader(tenantId: string, actor?: ClientWorkspaceCommandActor): Promise<InfoRequestReader> {
-    if (!actor?.userId || actor.tenantId !== tenantId) return { canSend: false };
+  async infoRequestReader(tenantId: string, caseId: string, actor?: ClientWorkspaceCommandActor): Promise<InfoRequestReader> {
+    if (!actor?.userId || actor.tenantId !== tenantId) return { assigned: false, canSend: false };
     const base = { userId: actor.userId, role: actor.role };
-    const coarse = decideClientWorkspaceCommand({ ...base, elevatedAuthority: false });
-    if (coarse.allowed || coarse.reasonCode !== CLIENT_MUTATION_REASON.WORKSPACE_COMMAND_DENIED) return { canSend: coarse.allowed };
-    const elevatedAuthority = await this.officeApproval.isApproverEligible(actor.userId, tenantId);
-    return { canSend: decideClientWorkspaceCommand({ ...base, elevatedAuthority }).allowed };
+    let decision = decideClientWorkspaceCommand({ ...base, elevatedAuthority: false });
+    if (decision.reasonCode === CLIENT_MUTATION_REASON.WORKSPACE_COMMAND_DENIED) {
+      const elevatedAuthority = await this.officeApproval.isApproverEligible(actor.userId, tenantId);
+      decision = decideClientWorkspaceCommand({ ...base, elevatedAuthority });
+    }
+    return { assigned: await this.isAssignedToCase(tenantId, caseId, actor.userId), canSend: decision.allowed };
+  }
+
+  /** K16: dosyanın etkin avukatı ya da görme izinli personeli. Salt okuyucu ve etkin olmayan aktör görevli değildir. Çağıran: infoRequestReader(). */
+  private async isAssignedToCase(tenantId: string, caseId: string, userId: string): Promise<boolean> {
+    try {
+      const where = await clientCaseObjectScope(this.prisma, tenantId, userId, caseId);
+      return (await this.prisma.case.findFirst({ where, select: { id: true } })) !== null;
+    } catch (error) {
+      if (error instanceof ForbiddenException) return false;
+      throw error;
+    }
   }
 
   /**
-   * F08 K4: durum yazma yanıtının içeriği. Durum işareti gönderim eşiğine bağlı değildir (D-3a); yükseltilmiş yetki burada
-   * sorgulanmaz, ADMIN dışındaki aktör dar içeriği alır. Tam içerik okuma uçlarındadır.
+   * F08 K4: durum yazma yanıtının içeriği (aktörün görevli olduğu `assertActionScope` ile kesindir). Durum işareti gönderim
+   * eşiğine bağlı değildir (D-3a); yükseltilmiş yetki burada sorgulanmaz, ADMIN dışındaki aktör dar içeriği alır. Tam içerik
+   * okuma uçlarındadır.
    *
    * @remarks Çağrıldığı yerler: markAsResponded(), markAsNoResponse().
    */
   private statusResultReader(actor: ClientWorkspaceCommandActor): InfoRequestReader {
-    return { canSend: decideClientWorkspaceCommand({ userId: actor.userId, role: actor.role, elevatedAuthority: false }).allowed };
+    return { assigned: true, canSend: decideClientWorkspaceCommand({ userId: actor.userId, role: actor.role, elevatedAuthority: false }).allowed };
   }
 
   /**
@@ -1099,7 +1114,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       orderBy: { sentAt: 'desc' },
     });
     if (rows.length === 0) return [];
-    const reader = await this.infoRequestReader(tenantId, actor);
+    const reader = await this.infoRequestReader(tenantId, caseId, actor);
     // Kısıtlı profilde işlem uçları kapalıdır; okuma içeriği profile değil yetkiye bağlıdır.
     const operational = !limited && actor?.tenantId === tenantId && decideClientOperationalCommand({ userId: actor?.userId, role: actor?.role }).allowed;
     // GUVENLIK: okuma yolu da redakte edilir (duzeltme oncesi kayitlar baglanti tasiyabilir).
@@ -1145,6 +1160,6 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     }
 
     // GUVENLIK: detay yolu da redakte edilir.
-    return presentInfoRequest(request, await this.infoRequestReader(tenantId, actor));
+    return presentInfoRequest(request, await this.infoRequestReader(tenantId, request.caseId, actor));
   }
 }

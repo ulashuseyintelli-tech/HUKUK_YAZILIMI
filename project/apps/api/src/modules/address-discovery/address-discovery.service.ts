@@ -288,7 +288,7 @@ export class AddressDiscoveryService {
   }
 
   /**
-   * Araştırma timeline'ını getir (F08 K4: bilgi talebi satırlarında adres ve yanıt notu okuyucuya göre daralır)
+   * Araştırma timeline'ını getir (F08 K4 + EK-1: bilgi talebi satırlarında adres ve yanıt notu okuyucuya göre daralır)
    */
   /// <remarks>
   /// Çağrıldığı yerler:
@@ -317,7 +317,7 @@ export class AddressDiscoveryService {
       orderBy: { sentAt: 'desc' },
     });
 
-    const reader = await this.clientInfoRequestService.infoRequestReader(tenantId, actor);
+    const reader = await this.clientInfoRequestService.infoRequestReader(tenantId, caseDebtor.case.id, actor);
     for (const req of clientRequests.map(row => presentInfoRequest(row, reader))) {
       timeline.push({
         date: req.sentAt,
