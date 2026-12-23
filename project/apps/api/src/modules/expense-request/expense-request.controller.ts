@@ -23,7 +23,8 @@ interface AuthRequest extends Request {
 }
 
 @Controller('expense-requests')
-// Sıra bağlayıcıdır: ExpenseWriteScopeGuard hedefi (404) dosya politikası kapısından (403 + karar kaydı) ÖNCE denetler (K-EK-08).
+// Sıra bağlayıcıdır: ExpenseWriteScopeGuard bütün yazma uçlarının hedefini (talep ya da dosya; görünmüyorsa 404) dosya politikası
+// kapısından (403 + karar kaydı) ÖNCE denetler (K-EK-01, K-EK-08).
 @UseGuards(AuthGuard('jwt'), F03ReadGuard, ViewerWriteDenyGuard, ExpenseWriteScopeGuard, CpeRequiredGuard)
 export class ExpenseRequestController {
   constructor(
@@ -169,7 +170,7 @@ export class ExpenseRequestController {
 
   @Put(':id')
   async update(@Req() req: AuthRequest, @Param('id') id: string, @Body() dto: UpdateExpenseRequestDto) {
-    return this.service.update(req.user.tenantId, id, dto);
+    return this.service.update(req.user.tenantId, id, dto, req.user.id);
   }
 
   // F06 R03 PR-3: `POST :id/send`, `POST :id/remind` ve `POST :id/finalize` KALDIRILDI. Üçünün de ürün çağıranı yoktu ve

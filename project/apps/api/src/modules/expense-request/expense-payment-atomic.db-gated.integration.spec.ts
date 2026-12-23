@@ -321,11 +321,17 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
   it('metadata update accepts unchanged financial echoes; status/items changes cannot bypass payment', async () => {
     const s = service(); const items = [{ type: 'TEST', description: 'Synthetic', amount: 100 }];
     await a.expenseRequest.update({ where: { id: requestId }, data: { items } });
-    await s.update(tenantId, requestId, { notes: 'metadata', status: 'PENDING', items });
+    await s.update(tenantId, requestId, { notes: 'metadata', status: 'PENDING', items }, userId);
     expect((await a.expenseRequest.findUniqueOrThrow({ where: { id: requestId } })).notes).toBe('metadata');
     const before = await snapshot();
-    await expect(s.update(tenantId, requestId, { status: 'PAID' })).rejects.toMatchObject({ status: 409 });
-    await expect(s.update(tenantId, requestId, { items: [{ ...items[0], amount: 1 }] })).rejects.toMatchObject({ status: 409 });
+    await expect(s.update(tenantId, requestId, { status: 'PAID' }, userId)).rejects.toMatchObject({ status: 409 });
+    await expect(s.update(tenantId, requestId, { items: [{ ...items[0], amount: 1 }] }, userId)).rejects.toMatchObject({ status: 409 });
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it('K-EK-01: denetim yazımı düşerse vade / not değişikliği de geri alınır', async () => {
+    const before = await snapshot();
+    await expect(service(a, 'audit').update(tenantId, requestId, { notes: 'Sentetik not', dueDate: '2026-11-01' }, userId)).rejects.toThrow('injected-audit');
     expect(await snapshot()).toEqual(before);
   });
 

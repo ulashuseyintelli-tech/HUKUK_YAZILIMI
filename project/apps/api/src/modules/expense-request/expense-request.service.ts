@@ -254,7 +254,8 @@ export class ExpenseRequestService {
    * F07 R03 PR-1 (§3.12): ödeme kaydı (alındı işaretleme dahil) ve iptal de bu kapıyı YAZIM kapısı olarak kullanır;
    * kapsam dışı aktör bu işlemlerde de aynı 404'ü alır, hiçbir kayıt yazılmaz. Buradaki kural değişirse o üç işlem de
    * etkilenir. F07 R03 PR-2: gecikme işaretleme (POST :id/create-overdue-task; controller) de aynı kapıyı kullanır.
-   * Diğer yazım / işlem yolları `findOne` kullanmayı sürdürür.
+   * FINAL R03 K-EK-01: HTTP'den gelen her yazma isteği ayrıca, aynı süzgeçle, `assertRequestInWriteScope` / dosya hedefliyse
+   * `assertCaseExpensesVisible` kapısından geçer (ExpenseWriteScopeGuard).
    */
   async assertRequestVisible(tenantId: string, id: string, actorUserId?: string): Promise<void> {
     const scope = await this.viewScopeWhere(tenantId, actorUserId);
@@ -281,8 +282,9 @@ export class ExpenseRequestService {
    * masraf kapısı, engel nedenleri): aktör büro geneli izinli ya da dosyaya bağlı (kapsamın dosya bağı dalı) olmalı.
    * Yalnız kendi oluşturduğu / onayladığı talepleri gören aktör dosyanın bütününü görmez → var olmayan dosyayla aynı 404
    * (eksik taleplerle özet üretilmez). Bayrak kapalı → geçer (ek sorgu yok).
+   * FINAL R03 K-EK-01: dosyaya yeni masraf talebi açan uçların YAZIM kapısı da budur (ExpenseWriteScopeGuard).
    */
-  async assertCaseExpensesVisible(tenantId: string, caseId: string, actorUserId?: string): Promise<void> {
+  async assertCaseExpensesVisible(tenantId: string, caseId: unknown, actorUserId?: string): Promise<void> {
     return assertCaseExpensesVisible(this.prisma, this.workScope as never, tenantId, caseId, actorUserId);
   }
 
@@ -673,8 +675,16 @@ export class ExpenseRequestService {
     return request;
   }
 
-  async update(tenantId: string, id: string, dto: UpdateExpenseRequestDto) {
-    // Caller: ExpenseRequestController.update (PUT); metadata only, financial echoes may be unchanged.
+  /**
+   * Vade / not güncellemesi (mali alan ve durum değiştirilemez). FINAL R03 K-EK-01: değişen her alan eski ve yeni değeriyle,
+   * güncellemeyle AYNI işlemde tek denetim satırına (`UPDATED`) yazılır; değer değişmediyse denetim satırı oluşmaz.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseRequestController.update() → PUT /expense-requests/:id (kapsam: ExpenseWriteScopeGuard)
+   * </remarks>
+   */
+  async update(tenantId: string, id: string, dto: UpdateExpenseRequestDto, actorUserId: string) {
     if (!dto || typeof dto !== 'object' || Array.isArray(dto)) throw new BadRequestException('Güncelleme girdisi geçersiz');
     return this.prisma.$transaction(async tx => {
       const existing = await this.findLockedRequest(tx, tenantId, id);
@@ -689,23 +699,31 @@ export class ExpenseRequestService {
         }
       }
       const data: Prisma.ExpenseRequestUpdateInput = {};
+      const changes: Record<string, string | null> = {};
       if (dto.dueDate !== undefined) {
         if (dto.dueDate !== null && typeof dto.dueDate !== 'string') throw new BadRequestException('Vade tarihi geçersiz');
         const dueDate = dto.dueDate ? new Date(dto.dueDate) : null;
         if (dueDate && !Number.isFinite(dueDate.getTime())) throw new BadRequestException('Vade tarihi geçersiz');
         data.dueDate = dueDate;
+        const [dueDateBefore, dueDateAfter] = [existing.dueDate, dueDate].map((value) => value?.toISOString() ?? null);
+        if (dueDateBefore !== dueDateAfter) Object.assign(changes, { dueDateBefore, dueDateAfter });
       }
       if (dto.notes !== undefined) {
         if (dto.notes !== null && typeof dto.notes !== 'string') throw new BadRequestException('Not metin olmalıdır');
         data.notes = dto.notes;
+        if (existing.notes !== dto.notes) Object.assign(changes, { notesBefore: existing.notes, notesAfter: dto.notes });
       }
-      return tx.expenseRequest.update({
+      const updated = await tx.expenseRequest.update({
         where: { id }, data,
         include: {
           case: { select: { id: true, fileNumber: true, executionFileNumber: true } },
           client: { select: { id: true, name: true, displayName: true } },
         },
       });
+      if (Object.keys(changes).length > 0) {
+        await tx.expenseAuditLog.create({ data: { expenseRequestId: id, action: 'UPDATED', userId: actorUserId, details: changes } });
+      }
+      return updated;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 

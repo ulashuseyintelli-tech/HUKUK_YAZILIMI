@@ -271,7 +271,7 @@ src/modules/expense-request/__tests__/expense-task-link.spec.ts
 src/modules/expense-request/__tests__/expense-status-view.spec.ts
 src/modules/expense-request/__tests__/expense-notification-dispatcher-migration.spec.ts
 src/modules/expense-request/__tests__/expense-request-controller-cpe.spec.ts
-#   FINAL R03 K-EK-08: masraf yazma uclarinin hedef kapisi (politika kapisindan once; kapali-hata) (saf).
+#   FINAL R03 K-EK-01 / K-EK-08: masraf yazma uclarinin tamaminda hedef kapisi (talep / dosya; politika kapisindan once; kapali-hata) (saf).
 src/modules/expense-request/__tests__/expense-write-scope.guard.spec.ts
 src/modules/expense-request/expense-calculator.spec.ts
 src/modules/expense-request/expense-payment-reversal-contract.service.spec.ts

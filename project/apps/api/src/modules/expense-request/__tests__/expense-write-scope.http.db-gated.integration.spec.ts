@@ -14,17 +14,21 @@ import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { ExpenseRequestModule } from "../expense-request.module";
 
 /**
- * FINAL R03 — K-EK-08: ödeme (ve politika kapısı taşıyan diğer uçlar) var olmayan, başka büroya ait ve masraf kapsamı dışındaki
- * talepte AYNI 404'ü döner; politika karar kaydı da yazılmaz.
+ * FINAL R03 — K-EK-01 (= F06R03-S9-168) ve K-EK-08: masrafın BÜTÜN yazma uçları, okuma uçlarıyla aynı masraf görünüm kapsamını
+ * (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED; `office.expenses.view_all`) ister.
+ *  - K-EK-01: kapsam dışı aktör 404 alır ve hiçbir satır yazılmaz; kapsam içi vade / not değişikliği eski ve yeni değerle
+ *    denetime yazılır.
+ *  - K-EK-08: ödeme (ve politika kapısı taşıyan diğer uçlar) var olmayan, başka büroya ait ve kapsam dışı talepte AYNI 404'ü döner;
+ *    politika karar kaydı da yazılmaz.
  * Gerçek modül grafiği (gerçek politika kapısı dahil) + gerçek HTTP + tek kullanımlık PostgreSQL. Bütün kayıtlar sentetiktir.
  *
- * Dünya: c6 = aktörlerin ilişkisiz olduğu dosya; b1 = başka büro.
+ * Dünya: c4 = `link` (CaseLawyer) ve `partnerIn` (CaseLawyer, PARTNER); c5 = `staff`; c6 = ilişkisiz; b1 = başka büro.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("Expense write scope requires TEST_DATABASE_URL in CI.");
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 
-describeDb("FINAL R03 K-EK-08 — masraf yazma uçlarında görünmeyen talep (gerçek HTTP + tek kullanımlık PostgreSQL)", () => {
+describeDb("FINAL R03 K-EK-01 / K-EK-08 — masraf yazma uçlarında görünüm kapsamı (gerçek HTTP + tek kullanımlık PostgreSQL)", () => {
   jest.setTimeout(600_000);
   const flag = scopeFlag("OFFICE_EXPENSE_VIEW_SCOPE_ENABLED");
   const p3 = scopeFlag();
@@ -35,15 +39,20 @@ describeDb("FINAL R03 K-EK-08 — masraf yazma uçlarında görünmeyen talep (g
   const put = (actor: string, path: string, body: object) => request(app.getHttpServer()).put(path).set("x-test-user-id", actor).send(body);
 
   const REQ_NOT_FOUND = { statusCode: 404, message: "Masraf talebi bulunamadı", error: "Not Found" } as const;
+  const CASE_NOT_FOUND = { statusCode: 404, message: "Takip bulunamadı", error: "Not Found" } as const;
   const DUE = "2026-02-01T00:00:00.000Z";
   const NOTE = "Sentetik ilk not";
 
   const client = {} as Record<string, string>;
+  let expAll = ""; // büro geneli masraf izni (ALLOW)
+  let partnerIn = ""; // PARTNER + c4 dosya bağı
   let partnerOut = ""; // PARTNER, dosya bağı / izin yok
   let outside: { id: string; paymentId: string }; // c6 (kapsam dışı)
   let foreign: { id: string; paymentId: string }; // b1 (başka büro)
 
   const key = (label: string) => `kek01-${label}-${randomUUID().slice(0, 12)}`;
+  const items = [{ type: "TEBLIGAT", description: "Sentetik tebligat gideri", amount: 120 }];
+  const packageItems = [{ itemCode: "TEBLIGAT", label: "Sentetik tebligat", suggestedAmount: 120, finalAmount: 120 }];
 
   type RequestTarget = { id: string; paymentId: string };
   /** Tek talebe yazan bütün uçlar (kontrolörün POST / PUT rotaları). */
@@ -59,6 +68,15 @@ describeDb("FINAL R03 K-EK-08 — masraf yazma uçlarında görünmeyen talep (g
     ["POST :id/send-reminder", (a, t) => http.post(a, `/expense-requests/${t.id}/send-reminder`)],
     ["POST :id/create-overdue-task", (a, t) => http.post(a, `/expense-requests/${t.id}/create-overdue-task`)],
   ];
+  /** Dosya hedefli bütün yazma uçları. */
+  const CASE_WRITES: Array<[string, (actor: string, caseId: string) => request.Test]> = [
+    ["POST expense-requests", (a, c) => http.post(a, "/expense-requests", { caseId: c, items, idempotencyKey: key("manual") })],
+    ["POST from-package", (a, c) => http.post(a, "/expense-requests/from-package", { caseId: c, packageCode: "KEK01-SENTETIK", items: packageItems, idempotencyKey: key("package") })],
+    ["POST case/:caseId/opening", (a, c) => http.post(a, `/expense-requests/case/${c}/opening`)],
+    ["POST case/:caseId/stage/:stageCode", (a, c) => http.post(a, `/expense-requests/case/${c}/stage/RE_NOTIFICATION`, { idempotencyKey: key("stage") })],
+    ["POST case/:caseId/stage/:stageCode (automationTransitionId)", (a, c) => http.post(a, `/expense-requests/case/${c}/stage/RE_NOTIFICATION`, { automationTransitionId: "sentetik-gecis" })],
+  ];
+
   async function createRequest(tenantId: string, caseId: string, createdById: string, options: { paid?: boolean; data?: Record<string, unknown> } = {}): Promise<RequestTarget> {
     const id = (await db.expenseRequest.create({
       data: {
@@ -93,6 +111,16 @@ describeDb("FINAL R03 K-EK-08 — masraf yazma uçlarında görünmeyen talep (g
     return JSON.parse(JSON.stringify(rows)) as typeof rows;
   }
 
+  /** Kapsam dışı aktörler (bayrak açıkken c6 talebini / dosyasının masraflarını göremeyenler). */
+  const OUTSIDERS: Array<[string, () => string]> = [
+    ["ilişkisiz kullanıcı", () => w.u.nobody],
+    ["başka dosyanın avukatı (CaseLawyer c4)", () => w.u.link],
+    ["CaseStaff canView=false (c6)", () => w.u.noView],
+    ["büro geneli DOSYA izni (masraf izni değil)", () => w.u.allow],
+    ["ADMIN rolü (izin / ilişki yok)", () => w.u.admin],
+    ["kapsam dışı büro ortağı (PARTNER)", () => partnerOut],
+  ];
+
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await db.$connect();
@@ -102,8 +130,12 @@ describeDb("FINAL R03 K-EK-08 — masraf yazma uçlarında görünmeyen talep (g
       (await db.user.create({ data: { tenantId: w.tA, email: `expw-${name}-${w.suffix}@example.test`, name, surname: "P3", role: "USER" } })).id;
     const mkPartner = async (userId: string) =>
       (await db.lawyer.create({ data: { tenantId: w.tA, userId, name: "Av", surname: "Ortak", isActive: true, lawyerRank: "PARTNER" } })).id;
+    expAll = await mkUser("expall");
+    partnerIn = await mkUser("partner-in");
     partnerOut = await mkUser("partner-out");
     await mkPartner(partnerOut);
+    await db.caseLawyer.create({ data: { caseId: w.c.c4, lawyerId: await mkPartner(partnerIn) } });
+    await db.permissionGrant.create({ data: { tenantId: w.tA, subjectUserId: expAll, permissionKey: "office.expenses.view_all", effect: "ALLOW", scope: "GLOBAL" } as never });
     for (const [tenantId, caseIds] of [[w.tA, [w.c.c4, w.c.c5, w.c.c6]], [w.tB, [w.c.b1]]] as Array<[string, string[]]>) {
       client[tenantId] = (await db.client.create({ data: { tenantId, type: "COMPANY", name: `MUVEKKIL-${w.suffix}` } as never })).id;
       for (const caseId of caseIds) {
@@ -138,6 +170,86 @@ describeDb("FINAL R03 K-EK-08 — masraf yazma uçlarında görünmeyen talep (g
     await db?.$disconnect();
   });
 
+  describe("masraf kapsamı AÇIK — kapsam dışı aktör hiçbir yazma ucunda satır yazamaz", () => {
+    beforeAll(() => {
+      flag.on();
+      p3.off(); // P3 dosya bayrağından bağımsız: masraf uçları masraf bayrağına bağlıdır (owner S2 09.11.2026)
+    });
+    afterAll(() => flag.off());
+
+    it.each(REQUEST_WRITES)("%s: kapsam dışı talep = başka büronun talebi = var olmayan talep (aynı 404); hiçbir satır değişmez", async (_name, call) => {
+      const before = await footprint();
+      for (const [label, actor] of OUTSIDERS) {
+        const hidden = await call(actor(), outside);
+        expect([label, hidden.status]).toEqual([label, 404]);
+        expectHiddenResponse(hidden, REQ_NOT_FOUND, [outside.id, w.fileNo("c6"), "500"]);
+        expect([label, (await call(actor(), { id: w.missing, paymentId: w.missing })).body]).toEqual([label, hidden.body]);
+        expect([label, (await call(actor(), foreign)).body]).toEqual([label, hidden.body]);
+      }
+      // büro geneli masraf izni başka büroya uzanmaz
+      expect((await call(expAll, foreign)).body).toEqual(REQ_NOT_FOUND);
+      expect((await call(expAll, { id: w.missing, paymentId: w.missing })).body).toEqual(REQ_NOT_FOUND);
+      expect(await footprint()).toEqual(before);
+    });
+
+    it.each(CASE_WRITES)("%s: kapsam dışı dosya = başka büronun dosyası = var olmayan dosya (aynı 404); talep oluşmaz", async (_name, call) => {
+      const before = await footprint();
+      for (const [label, actor] of OUTSIDERS) {
+        const hidden = await call(actor(), w.c.c6);
+        expect([label, hidden.status]).toEqual([label, 404]);
+        expectHiddenResponse(hidden, CASE_NOT_FOUND, [w.fileNo("c6"), w.c.c6]);
+        expect([label, (await call(actor(), w.missing)).body]).toEqual([label, hidden.body]);
+        expect([label, (await call(actor(), w.c.b1)).body]).toEqual([label, hidden.body]);
+      }
+      // büro geneli masraf izni başka büroya uzanmaz: başka büronun dosyası var olmayan dosyayla aynı yanıtı alır
+      const foreignCase = await call(expAll, w.c.b1);
+      expect(foreignCase.status).toBe(404);
+      expect((await call(expAll, w.missing)).body).toEqual(foreignCase.body);
+      expect(await footprint()).toEqual(before);
+    });
+
+    it("yalnız kendi oluşturduğu talebi gören aktör: talebini günceller, dosyaya yeni talep açamaz (dosyanın bütününü görmez)", async () => {
+      const own = await createRequest(w.tA, w.c.c6, w.u.creator);
+      expect((await put(w.u.creator, `/expense-requests/${own.id}`, { notes: "Kendi talebim" })).status).toBe(200);
+      const before = await footprint();
+      expect((await http.post(w.u.creator, "/expense-requests", { caseId: w.c.c6, items, idempotencyKey: key("own") })).body).toEqual(CASE_NOT_FOUND);
+      expect(await footprint()).toEqual(before);
+    });
+
+    it("kapsam içi erişim korunur: dosyanın avukatı, dosya personeli ve büro geneli izinli kullanıcı oluşturur, günceller ve ödeme kaydeder", async () => {
+      for (const [label, actor, caseId] of [["CaseLawyer", w.u.link, w.c.c4], ["CaseStaff canView", w.u.staff, w.c.c5], ["büro geneli masraf izni", expAll, w.c.c6]] as const) {
+        for (const [name, call] of CASE_WRITES.slice(0, 2)) {
+          const created = await call(actor, caseId);
+          expect([label, name, created.status, created.body.status]).toEqual([label, name, 201, "PENDING"]);
+        }
+        const target = await createRequest(w.tA, caseId, w.u.resp);
+        const updated = await put(actor, `/expense-requests/${target.id}`, { notes: "Kapsam içi değişiklik" });
+        expect([label, updated.status, updated.body.notes]).toEqual([label, 200, "Kapsam içi değişiklik"]);
+        const paid = await http.post(actor, `/expense-requests/${target.id}/payment`, { amount: 10, paymentDate: "2026-01-05T10:00:00.000Z", method: "BANK_TRANSFER", idempotencyKey: key("in") });
+        expect([label, paid.status, paid.body.status]).toEqual([label, 201, "PARTIAL"]);
+      }
+    });
+
+    it("kapsam içi büro ortağı: dağıtım kararı, gecikme işareti, iptal ve ödeme ters kaydı çalışır", async () => {
+      const approve = await createRequest(w.tA, w.c.c4, w.u.resp);
+      expect((await http.post(partnerIn, `/expense-requests/${approve.id}/approve`)).body.expenseApprovalStatus).toBe("APPROVED");
+      const reject = await createRequest(w.tA, w.c.c4, w.u.resp);
+      expect((await http.post(partnerIn, `/expense-requests/${reject.id}/reject`, { note: "Sentetik ret" })).body.expenseApprovalStatus).toBe("REJECTED");
+      const overdue = await createRequest(w.tA, w.c.c4, w.u.resp, { data: { dueDate: new Date("2026-01-02T00:00:00.000Z") } });
+      await db.clientNotification.create({
+        data: { tenantId: w.tA, clientId: client[w.tA], caseId: w.c.c4, channel: "EMAIL", type: "MASRAF_ISTEK", body: "Sentetik", status: "SENT", sentById: w.u.resp, dedupeKey: `EXPENSE_REQUEST:ExpenseRequest:${overdue.id}:1` },
+      });
+      expect((await http.post(partnerIn, `/expense-requests/${overdue.id}/create-overdue-task`)).status).toBe(201);
+      const cancelled = await createRequest(w.tA, w.c.c4, w.u.resp);
+      expect((await http.post(partnerIn, `/expense-requests/${cancelled.id}/cancel`, { reason: "Sentetik iptal" })).body.status).toBe("CANCELLED");
+      const reversed = await createRequest(w.tA, w.c.c4, w.u.resp);
+      const paid = await http.post(partnerIn, `/expense-requests/${reversed.id}/payment`, { amount: 10, paymentDate: "2026-01-05T10:00:00.000Z", method: "BANK_TRANSFER", idempotencyKey: key("rev") });
+      expect(paid.status).toBe(201);
+      const reversal = await http.post(partnerIn, `/expense-requests/${reversed.id}/payments/${paid.body.payments[0].id}/reverse`, { reason: "Sentetik ters kayıt" });
+      expect([reversal.status, reversal.body.status]).toEqual([201, "CREATED"]);
+    });
+  });
+
   describe("masraf kapsamı KAPALI — büro geneli davranış sürer; büro sınırı ve K-EK-08 bayraktan bağımsızdır", () => {
     beforeAll(() => {
       flag.off();
@@ -154,6 +266,21 @@ describeDb("FINAL R03 K-EK-08 — masraf yazma uçlarında görünmeyen talep (g
       expect(await footprint()).toEqual(before);
     });
 
+    it.each(CASE_WRITES)("%s: başka büronun dosyası ile var olmayan dosya aynı 404'ü alır; talep oluşmaz", async (_name, call) => {
+      const before = await footprint();
+      const missing = await call(w.u.nobody, w.missing);
+      const foreignCase = await call(w.u.nobody, w.c.b1);
+      expect([missing.status, foreignCase.status]).toEqual([404, 404]);
+      expect(foreignCase.body).toEqual(missing.body);
+      expect(JSON.stringify(foreignCase.body)).not.toContain(w.fileNo("b1"));
+      expect(await footprint()).toEqual(before);
+    });
+
+    it("kapsam uygulanmaz: ilişkisiz büro kullanıcısı bugünkü gibi talep açar ve günceller", async () => {
+      const created = await http.post(w.u.nobody, "/expense-requests", { caseId: w.c.c6, items, idempotencyKey: key("off") });
+      expect(created.status).toBe(201);
+      expect((await put(w.u.nobody, `/expense-requests/${created.body.id}`, { notes: "Büro geneli değişiklik" })).status).toBe(200);
+    });
   });
 
   describe("K-EK-08 — ödeme ve dağıtım kararı uçları: kapsam dışı ile var olmayan talep ayırt edilemez", () => {
@@ -174,6 +301,59 @@ describeDb("FINAL R03 K-EK-08 — masraf yazma uçlarında görünmeyen talep (g
         expect([name, missing.status, missing.body]).toEqual([name, 404, REQ_NOT_FOUND]);
       }
       expect(await decisions()).toBe(before);
+    });
+  });
+
+  describe("K-EK-01 — kapsam içi vade / not değişikliği eski ve yeni değerle denetime yazılır", () => {
+    beforeAll(() => flag.on());
+    afterAll(() => flag.off());
+    const audits = (id: string) => db.expenseAuditLog.findMany({ where: { expenseRequestId: id }, orderBy: { createdAt: "asc" }, select: { action: true, userId: true, details: true } });
+
+    it("iki alan birden değişince tek denetim satırı eski / yeni değerleri ve işlemi yapanı taşır", async () => {
+      const target = await createRequest(w.tA, w.c.c4, w.u.resp);
+      const res = await put(w.u.link, `/expense-requests/${target.id}`, { dueDate: "2026-03-15T00:00:00.000Z", notes: "Sentetik yeni not" });
+      expect([res.status, res.body.dueDate, res.body.notes]).toEqual([200, "2026-03-15T00:00:00.000Z", "Sentetik yeni not"]);
+      expect(await audits(target.id)).toEqual([{
+        action: "UPDATED", userId: w.u.link,
+        details: { dueDateBefore: DUE, dueDateAfter: "2026-03-15T00:00:00.000Z", notesBefore: NOTE, notesAfter: "Sentetik yeni not" },
+      }]);
+    });
+
+    it("yalnız değişen alan yazılır; boşaltma eski değerle iz bırakır; değişmeyen değer iz üretmez", async () => {
+      const target = await createRequest(w.tA, w.c.c4, w.u.resp);
+      expect((await put(w.u.link, `/expense-requests/${target.id}`, { dueDate: null, notes: NOTE })).status).toBe(200);
+      expect(await audits(target.id)).toEqual([{ action: "UPDATED", userId: w.u.link, details: { dueDateBefore: DUE, dueDateAfter: null } }]);
+      for (const unchanged of [{}, { notes: NOTE }, { dueDate: null }, { dueDate: "" }]) {
+        expect((await put(w.u.link, `/expense-requests/${target.id}`, unchanged)).status).toBe(200);
+      }
+      expect(await audits(target.id)).toHaveLength(1);
+      expect((await put(w.u.link, `/expense-requests/${target.id}`, { notes: null })).status).toBe(200);
+      expect((await audits(target.id))[1]).toEqual({ action: "UPDATED", userId: w.u.link, details: { notesBefore: NOTE, notesAfter: null } });
+    });
+
+    it("eşzamanlı iki değişiklik: denetim zinciri kopmaz (ikincinin eski değeri birincinin yeni değeridir)", async () => {
+      const target = await createRequest(w.tA, w.c.c4, w.u.resp);
+      const results = await Promise.all(["Birinci not", "İkinci not"].map((notes) => put(w.u.link, `/expense-requests/${target.id}`, { notes })));
+      expect(results.map((res) => res.status)).toEqual([200, 200]);
+      const rows = (await audits(target.id)).map((row) => row.details as { notesBefore: string; notesAfter: string });
+      const first = rows.find((row) => row.notesBefore === NOTE);
+      const second = rows.find((row) => row !== first);
+      expect(rows).toHaveLength(2);
+      expect(second?.notesBefore).toBe(first?.notesAfter);
+      expect((await db.expenseRequest.findUniqueOrThrow({ where: { id: target.id } })).notes).toBe(second?.notesAfter);
+    });
+
+    it("reddedilen güncelleme (durum / tutar) ne kaydı değiştirir ne iz bırakır", async () => {
+      const target = await createRequest(w.tA, w.c.c4, w.u.resp, { data: { items } });
+      const before = await footprint();
+      for (const [body, code] of [
+        [{ notes: "Birlikte gönderilen not", status: "PAID" }, "EXPENSE_REQUEST_LIFECYCLE_COMMAND_REQUIRED"],
+        [{ notes: "Birlikte gönderilen not", items: [{ ...items[0], amount: 1 }] }, "EXPENSE_REQUEST_FINANCIAL_EDIT_FORBIDDEN"],
+      ] as const) {
+        const res = await put(w.u.link, `/expense-requests/${target.id}`, body);
+        expect([res.status, res.body.code]).toEqual([409, code]);
+      }
+      expect(await footprint()).toEqual(before);
     });
   });
 });
