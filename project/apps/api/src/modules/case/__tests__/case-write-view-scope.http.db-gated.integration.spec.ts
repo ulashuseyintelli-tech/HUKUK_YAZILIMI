@@ -341,6 +341,50 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     await db.case.update({ where: { id: withOffice.caseId }, data: { executionOfficeId: null } }); // UYAP kodu taraması bu dosyayı saymasın
   });
 
+  it("Y-71: PATCH /cases/:id daireyi değiştirince ya da kaldırınca eski dairenin UYAP kodu dosyada kalmaz; boş metin 400 alır", async () => {
+    const own = await target();
+    const office = async (tenantId: string, uyapCode: string | null) =>
+      (await db.executionOffice.create({ data: { tenantId, name: "Sentetik İcra Dairesi", city: "Ankara", uyapCode } as never })).id;
+    const [a, b, uncoded, foreign] = [await office(w.tA, `A-${own.caseId}`), await office(w.tA, `B-${own.caseId}`), await office(w.tA, null), await office(w.tB, "Y-B")];
+    const row = () =>
+      db.case.findUniqueOrThrow({
+        where: { id: own.caseId },
+        select: { executionOfficeId: true, uyapBirimKodu: true, hasUyapWarning: true, notes: true, showToClient: true },
+      });
+    const patch = (body: object) => send("patch", w.u.link, `/cases/${own.caseId}`, body);
+    await db.case.update({ where: { id: own.caseId }, data: { executionOfficeId: a, uyapBirimKodu: "ELLE", hasUyapWarning: false, showToClient: false } });
+    flag.on();
+
+    // Aynı daire ya da daire taşımayan istek dosyanın elle girilmiş kodunu ezmez.
+    expect((await patch({ executionOfficeId: a, notes: "aynı daire" })).status).toBe(200);
+    expect((await patch({ notes: "yalnız not" })).status).toBe(200);
+    expect(await row()).toMatchObject({ executionOfficeId: a, uyapBirimKodu: "ELLE", hasUyapWarning: false, notes: "yalnız not" });
+
+    expect((await patch({ executionOfficeId: b })).status).toBe(200);
+    expect(await row()).toMatchObject({ executionOfficeId: b, uyapBirimKodu: `B-${own.caseId}`, hasUyapWarning: false });
+    const audit = await db.auditLog.findFirstOrThrow({ where: { entityId: own.caseId, action: "CASE_FLAGS_UPDATE" }, orderBy: { createdAt: "desc" } });
+    expect([audit.oldValues, audit.newValues]).toEqual([
+      { executionOfficeId: a, uyapBirimKodu: "ELLE", hasUyapWarning: false },
+      { executionOfficeId: b, uyapBirimKodu: `B-${own.caseId}`, hasUyapWarning: false },
+    ]);
+
+    expect((await patch({ executionOfficeId: uncoded })).status).toBe(200);
+    expect(await row()).toMatchObject({ executionOfficeId: uncoded, uyapBirimKodu: null, hasUyapWarning: true });
+
+    // Müvekkile gösterimi de taşıyan istek ayrı yazma yolundan geçer; kural aynıdır.
+    expect((await patch({ executionOfficeId: a, showToClient: true })).status).toBe(200);
+    expect(await row()).toMatchObject({ executionOfficeId: a, uyapBirimKodu: `A-${own.caseId}`, hasUyapWarning: false, showToClient: true });
+
+    const before = [await row(), await fingerprint()];
+    for (const executionOfficeId of ["", "  ", 5, foreign, w.missing]) {
+      expect([executionOfficeId, (await patch({ executionOfficeId, notes: "yazılmamalı" })).status]).toEqual([executionOfficeId, 400]);
+    }
+    expect([await row(), await fingerprint()]).toEqual(before);
+
+    expect((await patch({ executionOfficeId: null })).status).toBe(200);
+    expect(await row()).toMatchObject({ executionOfficeId: null, uyapBirimKodu: null, hasUyapWarning: true });
+  });
+
   it("onay jetonu dosya kapsamının yerine geçmez: kapsam dışına düşen avukatın teyitli tahsilatı 404 alır, satır yazılmaz", async () => {
     const t = await target();
     const body = { caseId: t.caseId, ...receipt() };
