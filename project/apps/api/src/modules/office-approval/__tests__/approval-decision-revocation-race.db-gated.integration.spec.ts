@@ -33,6 +33,7 @@ import { ClaimItemService } from '../../claim-item/claim-item.service';
 import { LawyerService } from '../../lawyer/lawyer.service';
 import { OfficeApprovalDomainSyncService } from '../office-approval-domain-sync.service';
 import { OfficeApprovalService } from '../office-approval.service';
+import { syntheticTckn } from './synthetic-tckn.fixture';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) {
@@ -114,6 +115,7 @@ describeWithDisposableDb('K4-1 — genel onay kararı ile yetki iptali gerçek P
     await prisma.tenant.create({ data: { id: tenantId, name: `CI K41 ${label}`, slug: tenantId } });
     const office = await prisma.office.create({ data: { tenantId, name: `CI K41 ofis ${label}` } });
 
+    let person = 0; // her aktör ayrı ve kanıtlı kişi (B03-b)
     async function actor(key: string, role: 'USER' | 'ADMIN', lawyer?: { lawyerRank: 'LAWYER' | 'MANAGER' | 'PARTNER'; canApprove?: boolean }) {
       const user = await prisma.user.create({
         data: { tenantId, email: `${key}-${suffix}@example.test`, name: key, surname: 'K41', role },
@@ -128,6 +130,7 @@ describeWithDisposableDb('K4-1 — genel onay kararı ile yetki iptali gerçek P
               surname: 'K41',
               lawyerRank: lawyer.lawyerRank,
               canApproveOfficeActions: lawyer.canApprove ?? false,
+              tckn: syntheticTckn(++person),
             },
           })
         : null;

@@ -29,6 +29,7 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_APPROVE_ACTION_CODE,
 } from '../../client-financial-disclosure/client-financial-disclosure-approval.contract';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
+import { syntheticTckn } from './synthetic-tckn.fixture';
 
 const TENANT = 't1';
 const REQUESTER = 'u-req';
@@ -56,6 +57,8 @@ const USERS: Record<string, UserRow> = {
   'u-vd': { id: 'u-vd', role: 'VIEWER', lawyer: DELEGATE },
   [REQUESTER]: { id: REQUESTER, role: 'USER', lawyer: PARTNER },
 };
+/** Her aktör AYRI ve kanıtlı bir kişidir (B03-b: kişisi kanıtsız tarafın talebi karara kapalıdır). */
+const tcknOf = (userId: string) => syntheticTckn(Object.keys(USERS).indexOf(userId));
 
 const pending = (id: string, actionCode: string, over: Row = {}): Row => {
   const savedIntent = { kind: actionCode, ref: id };
@@ -101,7 +104,7 @@ function harness(requests: Row[]) {
           isActive: true,
           tenantId: TENANT,
           staffMember: null,
-          lawyer: u.lawyer ? { ...u.lawyer, tenantId: TENANT, tckn: null } : null,
+          lawyer: u.lawyer ? { ...u.lawyer, tenantId: TENANT, tckn: tcknOf(u.id) } : null,
         };
       }),
     },

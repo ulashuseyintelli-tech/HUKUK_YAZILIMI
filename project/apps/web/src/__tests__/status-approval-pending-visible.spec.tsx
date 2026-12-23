@@ -5,6 +5,7 @@ import CaseDetailPage from '@/app/(dashboard)/cases/[id]/page';
 import EditCasePage from '@/app/(dashboard)/cases/[id]/edit/page';
 import CasesPage from '@/app/(dashboard)/cases/page';
 import { BulkOperationsPanel } from '@/components/case/BulkOperationsPanel';
+import { approvalBlockedText } from '@/components/office-approval/approval-blocked-reason';
 import { api } from '@/lib/api';
 
 /**
@@ -122,6 +123,17 @@ describe('Dosya ekranı', () => {
     await changeStatus();
     expect(await screen.findByText(ALREADY, { exact: false }, WAIT)).toBeTruthy();
   });
+
+  it.each([['yeni talep', PENDING, SENT], ['zaten bekleyen talep', EXISTS, ALREADY]])(
+    'K-EK-03: tek kişilik büroda (%s) kapanışın neden beklediğini ve ikinci onaycı çözümünü yazar', async (_label, sent, text) => {
+      const { title, reason, solution } = approvalBlockedText('NO_INDEPENDENT_APPROVER')!;
+      const message = `${title}. ${reason} ${solution}`;
+      mocked.changeCaseStatus.mockResolvedValue({ ...sent, message, approval: { ...sent.approval, blockedReason: 'NO_INDEPENDENT_APPROVER' } });
+      await changeStatus();
+      const notice = (await screen.findByText(text, { exact: false }, WAIT)).closest('[role=status]') as HTMLElement;
+      expect(notice).toHaveTextContent(`${text} ${message}`);
+      expect(notice).toHaveTextContent(/İkinci onaycı ekleyin: .*Büro Ayarları/);
+    });
 
   it('büro onayı kapısında sunucunun "uygun onaycı yok" bilgisi kaybolmaz', async () => {
     mocked.changeCaseStatus.mockResolvedValue({

@@ -58,7 +58,9 @@ describeDb('FINAL R01 D05-1 — çok alacaklı dosyada büro masraf iadesi satı
   beforeEach(async () => {
     w = await createRemainingWorld(db);
     approverId = await createWorldUser(db, w, 'approver', 'ADMIN');
-    await db.lawyer.create({ data: { tenantId: w.tenantId, name: 'Synthetic', surname: 'Approver', lawyerRank: 'PARTNER', userId: approverId } });
+    // Onay kararı iki tarafın da kimliği kanıtlı kişi olmasını ister (B03-b); numaralar üretilmiştir.
+    await db.lawyer.update({ where: { userId: w.adminId }, data: { tckn: '10000000146' } });
+    await db.lawyer.create({ data: { tenantId: w.tenantId, name: 'Synthetic', surname: 'Approver', lawyerRank: 'PARTNER', userId: approverId, tckn: '20000000046' } });
     const clientId = (await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Second' } })).id;
     second = {
       caseClientId: (await db.caseClient.create({ data: { caseId: w.caseId, clientId, role: 'ORTAK_ALACAKLI' } })).id,

@@ -187,7 +187,8 @@ dbDescribe('K7.3 — real JWT/HTTP, bounded grants and atomic lifecycle on dispo
     await db.caseStaff.create({ data: { caseId, staffMemberId: s.id, roleOnCase: 'SEKRETER', canView: true } });
     await deniedUnchanged(() => grant('READ', { subjectUserId: ordinary.id }));
     await db.lawyer.update({ where: { id: readerLawyer }, data: { isActive: false } });
-    await deniedUnchanged(() => grant(), [404]);
+    // B03-c: kartı pasif avukat onaycı sayılmaz; yetki reddi (403) dosya kapsamından önce verilir.
+    await deniedUnchanged(() => grant());
     const foreign = await user('ADMIN', foreignTenant);
     await deniedUnchanged(() => grant('READ', {}, foreign.id), [404]);
   });

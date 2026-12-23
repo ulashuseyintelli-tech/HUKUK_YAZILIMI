@@ -1,0 +1,62 @@
+/**
+ * FINAL R03 / B03-b, K-EK-03 — bekleyen talebi ŞU AN neden hiç kimsenin karara bağlayamadığı: makine okunur kod + ortak metin.
+ *
+ * Kod, onay okumalarında (`GET /office-approvals/inbox | mine | :id`) `blockedReason` alanıyla döner; talebi açan yüzeye
+ * `createPendingRequest` sonucunda da verilir. Yetki ÜRETMEZ ve kapı DEĞİLDİR: karar kuralı
+ * `OfficeApprovalService.authorizeDecisionInTx` içindedir; bu dosya yalnız aynı durumun nedenini ve çözümünü yazar.
+ * `NO_INDEPENDENT_APPROVER` (K-EK-03) tek avukatlı büronun durumudur: kilit sürer, öz-onay istisnası yoktur.
+ *
+ * Ekran karşılığı `apps/web/src/components/office-approval/approval-blocked-reason.ts`: kodlar ve metinler BİREBİR aynıdır
+ * (web testi bu dosyayı okuyup eşitliği kilitler). Metinler kişisel veri (ad, TCKN, e-posta) içermez.
+ */
+export const APPROVAL_BLOCKED_REASONS = [
+  'REQUESTER_IDENTITY_UNPROVEN',
+  'EXPENSE_CREATOR_IDENTITY_UNPROVEN',
+  'EXPENSE_NOT_FOUND',
+  'NO_INDEPENDENT_APPROVER',
+] as const;
+export type ApprovalBlockedReason = (typeof APPROVAL_BLOCKED_REASONS)[number];
+
+/** title = durumun adı, reason = neden, solution = ne yapılacağı ve nerede. */
+export const APPROVAL_BLOCKED_TEXT: Record<ApprovalBlockedReason, { title: string; reason: string; solution: string }> = {
+  REQUESTER_IDENTITY_UNPROVEN: {
+    title: 'Talep karara kapalı',
+    reason: 'Talep edenin kimliği doğrulanamıyor: kişi kartı ya da kartında tek ve geçerli TCKN yok.',
+    solution: 'ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar ya da Personel) talep edenin giriş hesabını kendi kartına bağlayın ve TCKN alanını doldurun. Talep bekler; bilgi tamamlanınca karara açılır.',
+  },
+  EXPENSE_CREATOR_IDENTITY_UNPROVEN: {
+    title: 'Talep karara kapalı',
+    reason: 'Masrafı oluşturanın kimliği doğrulanamıyor: kişi kartı ya da kartında tek ve geçerli TCKN yok.',
+    solution: 'ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar ya da Personel) masrafı oluşturanın giriş hesabını kendi kartına bağlayın ve TCKN alanını doldurun. Talep bekler; bilgi tamamlanınca karara açılır.',
+  },
+  EXPENSE_NOT_FOUND: {
+    title: 'Talep karara kapalı',
+    reason: 'Talebin bağlı olduğu masraf bulunamıyor.',
+    solution: 'Talep eden bu talebi geri çekmeli; masraf hâlâ gerekiyorsa yeniden oluşturup onaya göndermeli.',
+  },
+  NO_INDEPENDENT_APPROVER: {
+    title: 'Uygun bağımsız onaycı yok',
+    reason: 'Talep eden kendi talebini, masrafı oluşturan kendi masrafını onaylayamaz; karar için başka bir onaycı gerekir.',
+    solution: 'İkinci onaycı ekleyin: ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar) başka bir avukatın kartında "Ortak Avukat" tipini ya da "Büro yönetim ve onay yetkisi (delege)" ayarını seçin, TCKN alanını doldurun ve giriş hesabını karta bağlayın. Talep bekler; onaycı eklenince karara açılır.',
+  },
+};
+
+/** `createPendingRequest` sonucundaki neden kodu; alan yoksa ya da kod tanınmıyorsa undefined. */
+export function approvalBlockedReasonOf(source: object): ApprovalBlockedReason | undefined {
+  const code = (source as { blockedReason?: unknown }).blockedReason;
+  return APPROVAL_BLOCKED_REASONS.find((reason) => reason === code);
+}
+
+/** Karara kapalı talebin tek satırlık metni (durum + neden + ne yapılacağı); karara açık talepte undefined. */
+export function approvalBlockedMessage(source: object): string | undefined {
+  const code = approvalBlockedReasonOf(source);
+  if (!code) return undefined;
+  const { title, reason, solution } = APPROVAL_BLOCKED_TEXT[code];
+  return `${title}. ${reason} ${solution}`;
+}
+
+/** Talebi açan yüzeyin göstereceği ileti: talep açıldı; karara kapalıysa neden ve ne yapılacağı. */
+export function approvalRequestedMessage(source: object): string {
+  const blocked = approvalBlockedMessage(source);
+  return blocked ? `Onay talebi oluşturuldu. ${blocked}` : 'Onay talebi oluşturuldu, yetkili onayı bekleniyor.';
+}

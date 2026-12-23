@@ -5,6 +5,7 @@ jest.mock('../../office-approval/office-approval.service', () => ({
   OfficeApprovalService: class OfficeApprovalService {},
 }));
 
+import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
 import { FinancialCaseCloseApprovalService } from '../financial-case-close-approval.service';
 import {
   FINANCIAL_CASE_CLOSE_ACTION_CODE,
@@ -82,6 +83,22 @@ describe('OWN-29-C FinancialCaseCloseApprovalService', () => {
     expect(res.outcome).toBe('APPROVAL_REQUIRED');
     expect(res.actionCode).toBe(FINANCIAL_CASE_CLOSE_ACTION_CODE);
     expect(res.approval).toEqual({ requestId: 'req-1', status: 'PENDING_APPROVAL' });
+  });
+
+  it.each([
+    ['yeni talep', 'HITAM', 'FINANCIAL_CASE_CLOSE_REQUIRES_APPROVAL'],
+    ['zaten bekleyen talep', 'INFAZ', 'FINANCIAL_CASE_CLOSE_PENDING_EXISTS'],
+  ])('K-EK-03: tek kişilik büroda (%s) ileti nedeni ve ikinci onaycı çözümünü yazar; iki kişilik büroda bugünkü ileti kalır', async (_label, status, reasonCode) => {
+    const pending = { id: 'req-1', status: 'PENDING_APPROVAL', payloadHash: stableJsonHash({ version: FINANCIAL_CASE_CLOSE_INTENT_VERSION, caseId: 'case-1', status: 'HITAM', reason: null }) };
+    const close = (row: object) => mk(undefined, row).svc.requestApproval({ actorUserId: 'requester', tenantId: 't1', caseId: 'case-1', status: status as never });
+
+    const alone = await close({ ...pending, independentApproverCount: 0, blockedReason: 'NO_INDEPENDENT_APPROVER' });
+    expect([alone.reasonCode, alone.approval]).toEqual([reasonCode, { requestId: 'req-1', status: 'PENDING_APPROVAL', blockedReason: 'NO_INDEPENDENT_APPROVER' }]);
+    expect(alone.message).toMatch(/^Uygun bağımsız onaycı yok\. .*İkinci onaycı ekleyin: .*Büro Ayarları/);
+
+    const two = await close({ ...pending, independentApproverCount: 1 });
+    expect([two.reasonCode, two.approval]).toEqual([reasonCode, { requestId: 'req-1', status: 'PENDING_APPROVAL' }]);
+    expect(two.message).toBe('Finansal dosya kapanışı için yetkili onayı gerekiyor.');
   });
 
   it('case yoksa request açmaz', async () => {

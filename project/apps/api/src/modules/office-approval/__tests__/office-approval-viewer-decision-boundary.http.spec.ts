@@ -65,6 +65,7 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_APPROVE_ACTION_CODE,
 } from '../../client-financial-disclosure/client-financial-disclosure-approval.contract';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
+import { syntheticTckn } from './synthetic-tckn.fixture';
 
 const TENANT = 'tenant-A';
 const REQUESTER = 'u-req';
@@ -99,6 +100,8 @@ const ACTORS: Record<string, ActorRow> = {
   'admin-partner': { id: 'u-ap', role: 'ADMIN', lawyer: PARTNER },
   requester: { id: REQUESTER, role: 'USER', lawyer: null },
 };
+/** Her aktör AYRI ve kanıtlı bir kişidir (B03-b: kişisi kanıtsız tarafın talebi karara kapalıdır). */
+const tcknOf = (actor: ActorRow) => syntheticTckn(Object.values(ACTORS).indexOf(actor));
 
 /** TEST-ONLY JWT yerine geçen guard: `x-test-actor` başlığı → `request.user`. */
 @Injectable()
@@ -239,8 +242,9 @@ const fakePrisma: any = {
         role: actor.role,
         isActive: true,
         tenantId: TENANT,
-        staffMember: null,
-        lawyer: actor.lawyer ? { ...actor.lawyer, tenantId: TENANT, tckn: null, officeId: 'office-A' } : null,
+        // Talep eden kartsız değildir: avukat değil, personel kartlı kişidir.
+        staffMember: actor.id === REQUESTER ? { id: 'staff-requester', tenantId: TENANT, tckn: tcknOf(actor) } : null,
+        lawyer: actor.lawyer ? { ...actor.lawyer, tenantId: TENANT, tckn: tcknOf(actor), officeId: 'office-A' } : null,
       };
     }),
   },

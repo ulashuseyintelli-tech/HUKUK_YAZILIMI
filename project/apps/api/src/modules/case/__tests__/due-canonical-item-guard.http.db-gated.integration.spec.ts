@@ -14,6 +14,7 @@ import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { ClaimItemModule } from '../../claim-item/claim-item.module';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
+import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { resolveDormantNumericInterestProjection } from '../../uyap/numeric-interest-projection.adapter';
 import { CaseModule } from '../case.module';
 import { CASE_VIEW_SCOPE_FLAG } from '../case-view-scope';
@@ -132,15 +133,17 @@ describeWithDisposableDb('Due yazım yolu bağlı kanonik kalemi korur — HTTP 
         versionHash: `due-guard-${suffix}`,
       },
     });
+    // B03-b: onaya giden taraflar kimliği kanıtlı kişi olmalı (kartta geçerli TCKN); numaralar üretilmiştir.
+    let kisi = 0;
     const mkLawyer = async (key: string, role: 'USER' | 'ADMIN' | 'VIEWER', rank: 'LAWYER' | 'AUTHORIZED' | 'PARTNER') => {
       const user = await prisma.user.create({ data: { tenantId, email: `dg-${key}-${suffix}@example.test`, name: 'Sentetik', surname: key, role } });
-      const lawyer = await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: user.id, name: 'Sentetik', surname: key, lawyerRank: rank } });
+      const lawyer = await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: user.id, name: 'Sentetik', surname: key, lawyerRank: rank, tckn: syntheticTckn(++kisi) } });
       return { userId: user.id, lawyerId: lawyer.id };
     };
     const mkStaff = async (key: string, canSeeFinance: boolean) => {
       const user = await prisma.user.create({ data: { tenantId, email: `dg-${key}-${suffix}@example.test`, name: 'Sentetik', surname: key, role: 'USER' } });
       const staff = await prisma.staffMember.create({
-        data: { tenantId, officeId: office.id, userId: user.id, firstName: 'Sentetik', lastName: key, staffType: 'SEKRETER', canSeeFinance },
+        data: { tenantId, officeId: office.id, userId: user.id, firstName: 'Sentetik', lastName: key, staffType: 'SEKRETER', canSeeFinance, tckn: syntheticTckn(++kisi) },
       });
       return { userId: user.id, staffMemberId: staff.id };
     };

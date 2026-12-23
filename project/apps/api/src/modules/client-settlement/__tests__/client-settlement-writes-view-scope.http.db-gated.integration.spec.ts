@@ -61,8 +61,9 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
   const nf = (message: string) => ({ statusCode: 404, message, error: 'Not Found' });
   const MISSING = 'var-olmayan-kayit';
 
-  const mkPartner = async (tenantId: string, userId: string, key: string) =>
-    (await db.lawyer.create({ data: { tenantId, userId, name: 'Synthetic', surname: key, lawyerRank: 'PARTNER' } })).id;
+  /** `tckn`: onay kararı iki tarafın da kimliği kanıtlı kişi olmasını ister (B03-b); numaralar üretilmiştir. */
+  const mkPartner = async (tenantId: string, userId: string, key: string, tckn?: string) =>
+    (await db.lawyer.create({ data: { tenantId, userId, name: 'Synthetic', surname: key, lawyerRank: 'PARTNER', tckn } })).id;
   /** Müvekkil + kayda geçmiş 5.000 TL ödenecek + onaylı 1.000 TL masraf taşıyan ek dosya. */
   const mkHiddenCase = async () => {
     const caseId = (await db.case.create({ data: { tenantId: w.tenantId, type: 'GENERAL_EXECUTION', fileNumber: `GIZLI-${w.suffix}`, clientId: w.clientId, currency: 'TRY' } })).id;
@@ -116,10 +117,10 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
     outsiderId = await createWorldUser(db, w, 'outsider');
     staffId = await createWorldUser(db, w, 'staff');
     viewerId = await createWorldUser(db, w, 'viewer', 'VIEWER');
-    const preparer = await db.lawyer.findFirstOrThrow({ where: { userId: w.adminId }, select: { id: true } });
-    const approver = await mkPartner(w.tenantId, approverId, 'Approver');
+    const preparer = await db.lawyer.update({ where: { userId: w.adminId }, data: { tckn: '10000000146' }, select: { id: true } });
+    const approver = await mkPartner(w.tenantId, approverId, 'Approver', '20000000046');
     const viewer = await mkPartner(w.tenantId, viewerId, 'Viewer');
-    await mkPartner(w.tenantId, outsiderId, 'Outsider');
+    await mkPartner(w.tenantId, outsiderId, 'Outsider', '30000000014');
     for (const lawyerId of [preparer.id, approver, viewer]) await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId } });
     const staff = await db.staffMember.create({ data: { tenantId: w.tenantId, userId: staffId, firstName: 'Synthetic', lastName: 'Staff', staffType: 'DIGER' } });
     await db.caseStaff.create({ data: { caseId: w.caseId, staffMemberId: staff.id, roleOnCase: 'KONTROL', canView: true } });
