@@ -147,10 +147,15 @@ export class ExpenseSendApprovalService {
       items: request.requestItems.map(i => ({ code: i.itemCode, label: i.label, description: i.description, amount: i.finalAmount.toFixed(2) })),
     };
     const contentHash = stableJsonHash({ business, recipient, subject: content.subject, body: content.body });
+    // F07 K1: onay, büronun o andaki varsayılan ödeme hesabına da bağlıdır; hesap değişince yeni onay gerekir.
+    const paymentAccounts = await tx.officeBankAccount.findMany({
+      where: { isDefault: true, office: { tenantId } }, orderBy: { id: 'asc' }, select: { iban: true, accountName: true },
+    });
     // No raw email, bank details, provider credentials or rendered body in approval/audit projections.
     const intent = {
       version: EXPENSE_SEND_VERSION, expenseRequestId: id, caseId: request.caseId, clientId: request.clientId,
-      contentHash, totalAmount: business.amount, currency: business.currency, dueDate: business.dueDate,
+      contentHash, paymentAccountHash: stableJsonHash({ contentHash, paymentAccounts }),
+      totalAmount: business.amount, currency: business.currency, dueDate: business.dueDate,
       itemCount: business.items.length, recipientLabel: maskEmail(recipient),
       // Plain-text projection, rendered as text by the inbox; unmasked content remains hash-bound only.
       preview: `${content.subject}\n${content.body.replace(/<[^>]*>/g, ' ')}`
@@ -161,13 +166,20 @@ export class ExpenseSendApprovalService {
     return { request, intent, recipient, locked };
   }
 
-  private async assertDecision(tx: Prisma.TransactionClient, tenantId: string, row: OfficeApprovalRequest, contentHash: string, createdById: string, locked: Set<string>) {
+  private async assertDecision(tx: Prisma.TransactionClient, tenantId: string, row: OfficeApprovalRequest, current: { contentHash: string; paymentAccountHash: string }, createdById: string, locked: Set<string>) {
     const intent = row.savedIntent as Record<string, unknown>;
     if (row.actionCode !== EXPENSE_SEND_ACTION || row.targetType !== 'ExpenseRequest'
-      || row.tenantId !== tenantId || intent?.version !== EXPENSE_SEND_VERSION || intent.contentHash !== contentHash
+      || row.tenantId !== tenantId || intent?.version !== EXPENSE_SEND_VERSION || intent.contentHash !== current.contentHash
       || stableJsonHash(row.savedIntent) !== row.payloadHash || row.status !== 'APPROVED'
       || !row.approverUserId || (row.expiresAt && row.expiresAt <= new Date())) {
       throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_STALE' });
+    }
+    // Hesap özeti taşımayan kayıt bu kuraldan öncedir: içerik özeti (şablondaki IBAN dahil) yukarıda eşleşmiştir.
+    if (intent.paymentAccountHash !== undefined && intent.paymentAccountHash !== current.paymentAccountHash) {
+      throw new ConflictException({
+        code: 'EXPENSE_SEND_APPROVAL_STALE',
+        message: 'Masraf e-postası gönderilmedi. Büronun varsayılan banka hesabı onaydan sonra değişti; güncel hesapla yeniden onay gerekir.',
+      });
     }
     await this.assertRecordedAuthority(tx, row, locked);
     if (!(await resolveApprovalIdentityCandidates(tx, row.approverUserId, tenantId)).size
@@ -183,8 +195,11 @@ export class ExpenseSendApprovalService {
   async prepare(tenantId: string, userId: string, id: string, content: ExpenseSendContent) {
     return this.prisma.$transaction(async tx => {
       const { request, intent, locked } = await this.snapshot(tx, tenantId, userId, id, content);
-      const key = `expense-send:${id}:${intent.contentHash}`;
-      let row = await tx.officeApprovalRequest.findUnique({ where: { tenantId_idempotencyKey: { tenantId, idempotencyKey: key } } });
+      const contentKey = `expense-send:${id}:${intent.contentHash}`;
+      const key = `${contentKey}:${intent.paymentAccountHash}`;
+      const byKey = (idempotencyKey: string) => tx.officeApprovalRequest.findUnique({ where: { tenantId_idempotencyKey: { tenantId, idempotencyKey } } });
+      // Yalnız içerik anahtarı taşıyan eski kayıt geçerliliğini korur: gönderilmiş talep yeniden onaya düşmez.
+      let row = await byKey(key) ?? await byKey(contentKey);
       if (!row) {
         row = await this.approval.createPendingRequestInTransaction({
           tenantId, actionCode: EXPENSE_SEND_ACTION, targetType: 'ExpenseRequest', targetRef: id,
@@ -206,7 +221,7 @@ export class ExpenseSendApprovalService {
         }
         return { allowed: false as const, outcome };
       }
-      await this.assertDecision(tx, tenantId, row, intent.contentHash, request.createdById, locked);
+      await this.assertDecision(tx, tenantId, row, intent, request.createdById, locked);
       return { allowed: true as const, context: { expenseRequestId: id, approvalRequestId: row.id } };
     });
   }
@@ -217,7 +232,7 @@ export class ExpenseSendApprovalService {
       const snap = await this.snapshot(tx, tenantId, userId, context.expenseRequestId, content);
       const row = await tx.officeApprovalRequest.findFirst({ where: { id: context.approvalRequestId, tenantId, targetRef: context.expenseRequestId } });
       if (!row || recipient !== snap.recipient) throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_STALE' });
-      await this.assertDecision(tx, tenantId, row, snap.intent.contentHash, snap.request.createdById, snap.locked);
+      await this.assertDecision(tx, tenantId, row, snap.intent, snap.request.createdById, snap.locked);
       const moved = await tx.officeApprovalRequest.updateMany({
         where: { id: row.id, status: 'APPROVED', executionStatus: { in: ['NOT_RUN', 'FAILED'] } },
         data: { executionStatus: 'RUNNING', runningStartedAt: new Date() },

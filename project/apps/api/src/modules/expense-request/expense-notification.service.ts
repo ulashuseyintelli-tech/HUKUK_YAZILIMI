@@ -339,11 +339,9 @@ export class ExpenseNotificationService {
     // çözer (primary EMAIL → any EMAIL → client.email → fail-closed). Aşağıdaki yalnız veri alanı.
     const clientEmail = request.client.email || request.client.contacts?.[0]?.value || '';
 
-    // Office bilgileri + ödeme hesabı (.env öncelikli, yoksa büronun varsayılan hesabı): hatırlatmayla ORTAK okuma.
+    // Büro bilgileri + büronun varsayılan ödeme hesabı: hatırlatmayla ORTAK okuma.
     const paymentAccount = await this.readPaymentAccount(tenantId);
-    const { office, accountHolder, finalIban, paymentAccountHolder } = paymentAccount;
-    const bankName = this.configService.get('BANK_NAME');
-    const branchName = this.configService.get('BANK_BRANCH');
+    const { office, account, accountHolder } = paymentAccount;
 
     // Borçlu isimlerini hazırla
     const debtorNames = request.case.debtors?.map((cd: any) => {
@@ -370,9 +368,9 @@ export class ExpenseNotificationService {
       totalAmount: request.totalAmount.toNumber(),
       dueDate: request.dueDate || undefined,
       accountHolder: accountHolder || undefined,
-      bankName: bankName || undefined,
-      branchName: branchName || undefined,
-      iban: finalIban || undefined,
+      bankName: account?.bankName || undefined,
+      branchName: account?.branchName || undefined,
+      iban: account?.iban || undefined,
       paymentDescription: `${request.case.fileNumber} - Masraf`,
       lawyerName: office?.name,
       officePhone: office?.phone || undefined,
@@ -421,8 +419,8 @@ export class ExpenseNotificationService {
       items: itemsText,
       totalAmount: formatMoney(emailData.totalAmount),
       dueDate: dueDateText,
-      officeIban: finalIban as string,
-      accountHolder: paymentAccountHolder,
+      officeIban: account!.iban,
+      accountHolder,
       // R02: client-safe ödeme açıklaması "…- Masraf avansı" (owner kabul metni).
       paymentReference: `${emailData.caseFileNumber ?? ''} - Masraf avansı`,
       officeName: emailData.lawyerName ?? '',
@@ -696,9 +694,9 @@ export class ExpenseNotificationService {
   }
 
   /**
-   * Büronun ödeme hesabı okuması — ilk gönderim ve hatırlatmanın ORTAK kaynağı. `.env` değerleri önceliklidir (mevcut
-   * desen; kaynak önceliği K1 kararına kadar DEĞİŞMEZ), yoksa büronun varsayılan banka hesabı kullanılır. Karar vermez:
-   * uygunluğu `firstFailedSendGate` denetler.
+   * Büronun ödeme hesabı okuması — ilk gönderim ve hatırlatmanın ORTAK kaynağı. Yalnız büronun varsayılan banka hesabı
+   * kullanılır (F07 K1): uygulama genelindeki `BANK_*` ayarları okunmaz, hesabı olmayan büroda yerine geçmez. Karar
+   * vermez: uygunluğu `firstFailedSendGate` denetler.
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -716,21 +714,18 @@ export class ExpenseNotificationService {
         bankAccounts: {
           where: { isDefault: true },
           take: 2, // W4 D3: 0 veya >1 default fail-closed tespiti için ikinciyi de getir
-          select: { iban: true, accountName: true },
+          select: { iban: true, accountName: true, bankName: true, branchName: true },
         },
       },
     });
-    const accountHolder: string | undefined = this.configService.get('BANK_ACCOUNT_HOLDER');
-    const envIban: string | undefined = this.configService.get('BANK_IBAN');
     const defaultAccounts = office?.bankAccounts ?? [];
+    const account = defaultAccounts.at(0);
     return {
       office,
-      accountHolder,
-      hasEnvIban: !!envIban,
+      account,
       defaultAccountCount: defaultAccounts.length,
-      finalIban: envIban || defaultAccounts[0]?.iban,
-      // Hesap sahibi/unvan: Office'in DOĞRULANMIŞ default ödeme hesabından (env override mevcut desen).
-      paymentAccountHolder: accountHolder || defaultAccounts[0]?.accountName || office?.name || '',
+      // Hesap sahibi/unvan: varsayılan hesabın sahibi; yazılmamışsa büronun adı.
+      accountHolder: account?.accountName || office?.name || '',
     };
   }
 
@@ -749,18 +744,18 @@ export class ExpenseNotificationService {
    */
   private firstFailedSendGate(
     client: { isActive?: boolean },
-    account: { hasEnvIban: boolean; defaultAccountCount: number; finalIban?: string | null; paymentAccountHolder: string },
+    payment: { account?: { iban: string }; defaultAccountCount: number; accountHolder: string },
     items: ReadonlyArray<{ finalAmount: { toNumber(): number } }> | null | undefined,
     totalAmount: number,
   ): { outcome: string; reason: string } | null {
     if (client.isActive === false) return { outcome: CLIENT_INACTIVE_REASON, reason: 'CLIENT_INACTIVE' };
-    if (!account.hasEnvIban && account.defaultAccountCount !== 1) {
-      return { outcome: account.defaultAccountCount === 0 ? 'default-account-missing' : 'default-account-ambiguous', reason: 'PAYMENT_ACCOUNT_INVALID' };
+    if (payment.defaultAccountCount !== 1) {
+      return { outcome: payment.defaultAccountCount === 0 ? 'default-account-missing' : 'default-account-ambiguous', reason: 'PAYMENT_ACCOUNT_INVALID' };
     }
-    if (!account.finalIban) return { outcome: 'iban-missing-fail-closed', reason: 'IBAN_MISSING' };
+    if (!payment.account?.iban) return { outcome: 'iban-missing-fail-closed', reason: 'IBAN_MISSING' };
     if (!items || items.length === 0) return { outcome: 'items-missing', reason: 'ITEMS_MISSING' };
     if (items.some((it) => it.finalAmount.toNumber() <= 0) || totalAmount <= 0) return { outcome: 'non-positive-amount', reason: 'AMOUNT_INVALID' };
-    if (!account.paymentAccountHolder.trim()) return { outcome: 'account-holder-missing', reason: 'ACCOUNT_HOLDER_MISSING' };
+    if (!payment.accountHolder.trim()) return { outcome: 'account-holder-missing', reason: 'ACCOUNT_HOLDER_MISSING' };
     return null;
   }
 
