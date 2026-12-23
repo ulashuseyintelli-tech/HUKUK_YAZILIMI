@@ -70,7 +70,7 @@ export function NativeClientStatementSection({ clientId }: { clientId: string })
           <p className="text-xs text-gray-500">Kaynak kesimi: {new Date(set.sourceCutAt).toLocaleString('tr-TR', { timeZone: 'Europe/Istanbul' })}</p>
           {Date.parse(set.sourceCutAt) < Date.parse(set.periodEnd) && <p>Bu set dönem kapanmadan oluşturuldu. Aylık teslim için dönem kapandıktan sonra seti yenileyin; otomatik yenileme veya gönderim yapılmaz.</p>}
           {set.artifactOutcome === 'FAILED' && <p>PDF seti henüz tamamlanmadı; gönderim kanıtı değildir.</p>}
-          {set.deliveries?.[0] && <p>Aylık teslim: {set.deliveries[0].status === 'SENT' ? 'Gönderildi' : set.deliveries[0].status === 'FAILED' ? 'Başarısız' : 'Bekliyor / sonuç uzlaştırılmalı'} · Deneme: {set.deliveries[0].attempts}</p>}
+          {set.deliveries?.[0] && <p>Aylık teslim: {set.deliveries[0].status === 'SENT' ? 'Gönderildi' : set.deliveries[0].status === 'FAILED' ? (set.deliveries[0].attempts === 0 ? 'Gönderim kapalıyken bekletildi, hiç denenmedi' : 'Başarısız') : 'Bekliyor / sonuç uzlaştırılmalı'} · Deneme: {set.deliveries[0].attempts}</p>}
           {set.documents.map(doc => <div key={doc.currency} className="my-1">
             <strong>{doc.currency}</strong> · Açılış: {formatMoneyString(doc.render.openingBalance, doc.currency)} · Ekstre net bakiyesi: {formatMoneyString(doc.render.closingBalance, doc.currency)}
             <button type="button" className="ml-2 underline" disabled={busy || set.status !== 'ACTIVE'} onClick={() => void download(set, doc.currency)}>{doc.currency} PDF</button>
@@ -92,7 +92,7 @@ export function NativeClientStatementSection({ clientId }: { clientId: string })
               return result;
             }, result => (result as MonthlyDeliveryActionResult).target?.outcome === 'SKIPPED_OUTBOUND_DISABLED'
               ? outboundDisabledText() : 'Aylık teslimin kayıtlı sonucu doğrulandı.')}>Kayıtlı aylık teslimi uzlaştır / tekrar dene</button>
-            {/* F07 K14: kapalı olup olmadığına sunucu karar verir; liste alıcı değişikliğini bilmez. */}
+            {/* F07 K14: kapalı olup olmadığına sunucu karar verir; liste alıcı değişikliğini bilmez (hiç denenmemiş teslimde de tek yol budur). */}
             {set.deliveries?.[0]?.status === 'FAILED' && (confirming === set.id
               ? <MonthlyDeliveryReopenConfirm subject="Bu dönemin belge seti" busy={busy} onCancel={() => setConfirming(null)} onConfirm={() => {
                 setConfirming(null);
