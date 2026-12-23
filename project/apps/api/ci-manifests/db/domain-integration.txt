@@ -483,6 +483,8 @@ src/modules/uyap/operation-writer/uyap-cpe-decision-link-writer.db-gated.integra
 src/modules/uyap/operation-writer/uyap-operation-evidence.orchestrator.db-gated.integration.spec.ts
 src/modules/policy-engine/decision-logger/__tests__/cpe-decision-composite-key.db-gated.integration.spec.ts
 src/modules/policy-engine/decision-logger/__tests__/uyap-attempt-cpe-decision-link.db-gated.integration.spec.ts
+#   FINAL-R03 M: PolicyEngineController dosya uclari gercek HTTP + PostgreSQL (atlanan yer tutucunun yerine).
+src/modules/policy-engine/__tests__/policy-engine-controller.http.db-gated.integration.spec.ts
 #   K4-2..4-GRANT-AUTHORITY-REVOCATION-RACE-R01 (owner GO 2026-09-28): yetki verme / erisim acma yazilari
 #     (K2 dosya yetkisi, avukat delegasyonu/rutbe, portal hesabi, ucret sozlesmesi) tx icinde Lawyer->User FOR SHARE
 #     + guncel satirdan ayni kural; tx ici yetki kapatilinca 6 test kirilir.
