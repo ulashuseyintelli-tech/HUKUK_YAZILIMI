@@ -354,7 +354,17 @@ export class ExpenseRequestService {
     return attachDistributionDecisionView(this.prisma, tenantId, rows, {
       systemRequesterId: SYSTEM_EXPENSE_REQUESTER,
       approverCountAvailable: !!this.officeApproval,
+      // K-EK-01: karar ucu kapsam dışı onaycıya 404 verir → sayım da aynı süzgeci uygular (kapsam kapalıyken ek sorgu yok).
+      visibleTo: isExpenseViewScopeEnabled() ? (approverId, ids) => this.requestIdsVisibleTo(tenantId, approverId, ids) : undefined,
     });
+  }
+
+  /** Verilen taleplerden `userId` kapsamında olanlar (`assertRequestInWriteScope` ile aynı süzgeç, toplu). */
+  private async requestIdsVisibleTo(tenantId: string, userId: string, ids: readonly string[]): Promise<ReadonlySet<string>> {
+    const scope = await this.viewScopeWhere(tenantId, userId);
+    if (!scope) return new Set(ids);
+    const rows = await this.prisma.expenseRequest.findMany({ where: { id: { in: [...ids] }, tenantId, AND: [scope] }, select: { id: true } });
+    return new Set(rows.map((row) => row.id));
   }
 
   /**

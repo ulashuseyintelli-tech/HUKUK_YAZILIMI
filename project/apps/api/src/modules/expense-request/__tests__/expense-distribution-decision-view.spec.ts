@@ -174,6 +174,17 @@ describe('attachDistributionDecisionView', () => {
     expect(Object.keys(args.select).sort()).toEqual(['id', 'isActive', 'lawyer', 'role', 'staffMember', 'tenantId']);
   });
 
+  it('görünüm kapsamı verilirse talebi göremeyen onaycı YALNIZ o talepte sayılmaz; kapsam onaycı başına bir kez sorulur (K-EK-01)', async () => {
+    const { db } = makeDb({ accounts: [partner('talep', P1), partner('b', P2), partner('c', P3), account('avukat', { lawyer: { rank: 'LAWYER' } })] });
+    const visibleTo = jest.fn(async (approverId: string, _requestIds: readonly string[]) => new Set(approverId === 'b' ? ['r1', 'r2'] : ['r2']));
+
+    const out = await attachDistributionDecisionView(db, T, [row('r1'), row('r2'), row('iptal', { status: 'CANCELLED' })], { ...OPTIONS, visibleTo });
+
+    expect(out.map((r) => r.distributionDecision.independentApproverCount)).toEqual([1, 2, null]);
+    // Sıradan avukat için kapsam sorulmaz; iptal edilmiş talep sorguya girmez.
+    expect(visibleTo.mock.calls).toEqual([['talep', ['r1', 'r2']], ['b', ['r1', 'r2']], ['c', ['r1', 'r2']]]);
+  });
+
   it("'system' sınıflandırması tam eşitliktir: benzer değerler talep eden hesap sayılır", async () => {
     const { db, userFindMany } = makeDb({ accounts: [partner('System', P1), partner('b', P2)] });
 
