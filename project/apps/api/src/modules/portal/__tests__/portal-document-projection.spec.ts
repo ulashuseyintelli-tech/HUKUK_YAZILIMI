@@ -313,10 +313,10 @@ describe("PortalService.getDocuments/uploadDocument — CLIENT-P2-U03-I02 explic
     });
 
     it("dosya doğrudan müvekkile bağlıysa (Case.clientId) numara gösterilir", async () => {
-      // Yalnız eski Case.clientId bağı K16'da dosya bağı sayılmaz: satırı portal yetkilisi görür.
+      // Yalnız numara etiketi: erişim kanonik CaseClient bağından gelir (eski bağ tek başına erişim vermez, K11 [4b]).
       const { svc } = buildStaff([staffRow({ caseId: "case-1" })], [{ id: CLIENT_ID, displayName: "Sentetik Müvekkil" }],
-        [{ id: "case-1", fileNumber: "SENTETIK-1", clientId: CLIENT_ID, caseClients: [] }], { noCase: [CLIENT_ID], authority: true });
-      expect((await svc.getPendingDocuments(TENANT_ID, ACTOR_ID) as any)[0]).toMatchObject({ case: { id: "case-1", fileNumber: "SENTETIK-1" }, clientHasCase: false });
+        [{ id: "case-1", fileNumber: "SENTETIK-1", clientId: CLIENT_ID, caseClients: [] }]);
+      expect((await svc.getPendingDocuments(TENANT_ID, ACTOR_ID) as any)[0]).toMatchObject({ case: { id: "case-1", fileNumber: "SENTETIK-1" }, clientHasCase: true });
     });
 
     it("eşleşmeyen müvekkil / belgenin müvekkiline bağlı olmayan dosya → null (ad ya da numara uydurulmaz)", async () => {

@@ -386,6 +386,33 @@ dbDescribe('F09 R03 K11 — portal büro işlemlerinde tek müvekkil / dosya eri
     });
   });
 
+  describe('[4b] yalnız eski Case.clientId alanıyla bağlı müvekkil dosyasız SAYILMAZ', () => {
+    it('yetkilinin dosyasız istisnası uygulanmaz; eski bağ görevliye de erişim vermez: herkese bulunmayanla aynı 404', async () => {
+      const legacyClientId = await portalClient('Eski Bağlı Müvekkil');
+      const legacyCaseId = (await a.case.create({ data: { tenantId, clientId: legacyClientId, type: 'GENERAL_EXECUTION', fileNumber: `K11-ESKI-${randomUUID()}` } })).id;
+      const legacyLawyerId = await user(tenantId, 'USER'); await lawyerOn(legacyLawyerId, legacyCaseId);
+      const legacy: Target = {
+        clientId: legacyClientId, messageId: await message(legacyClientId, 'Dosyaya işaretli mesaj', legacyCaseId),
+        documentId: await document(legacyClientId, 'Dosyaya işaretli belge', legacyCaseId),
+      };
+      const before = await records();
+      for (const actor of [partnerId, delegateId, legacyLawyerId]) {
+        expect((await read(actor, legacy).expect(404)).body).toEqual(CLIENT_404);
+        expect((await write(actor, legacy).expect(404)).body).toEqual(CLIENT_404);
+        expect((await markRead(actor, legacy).expect(404)).body).toEqual(CLIENT_404);
+        expect((await decide('approve', actor, legacy).expect(404)).body).toEqual(DOCUMENT_404);
+        expect((await clientRows(actor)).map(row => row.id)).not.toContain(legacyClientId);
+        expect(await pendingIds(actor)).not.toContain(legacy.documentId);
+      }
+      expect(await records()).toEqual(before);
+
+      // Kanonik bağ kurulunca olağan kural işler.
+      await a.caseClient.create({ data: { caseId: legacyCaseId, clientId: legacyClientId } });
+      expect(await contents(legacyLawyerId, legacy)).toEqual(['Dosyaya işaretli mesaj']);
+      expect((await read(partnerId, legacy).expect(404)).body).toEqual(CLIENT_404);
+    });
+  });
+
   describe('[5] salt okuyucu, pasif ve kiracısı uyuşmayan kullanıcı', () => {
     it('hiçbir kayda bakılmadan 403: kayıt var / yok ayrımı yapılamaz, kayıt değişmez', async () => {
       const viewer = await user(tenantId, 'VIEWER'); await lawyerOn(viewer, caseId); // dosyaya bağlı olsa da salt okuyucu

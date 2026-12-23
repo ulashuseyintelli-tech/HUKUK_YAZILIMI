@@ -16,6 +16,8 @@ import { clientCaseObjectScope } from "../client/client-object-scope";
  *     PARTNER ya da büro işlemi onay yetkili avukat). Böylece mesaj sahipsiz kalmaz. Yazma bu istisnaya girmez: büro
  *     mesajı ve belge kararı her zaman dosya kapsamı ister; dosya açılana kadar kimseye açık değildir ve yetkili açık
  *     neden (409 `PORTAL_CLIENT_CASE_REQUIRED`) görür. Dosya açılınca istisna kendiliğinden biter, 1. madde uygulanır.
+ *     Yalnız eski `Case.clientId` alanıyla bağlı müvekkil dosyasız SAYILMAZ, istisna uygulanmaz. Eski bağ kimseye erişim de
+ *     vermez (CLIENT-OBJECT-SCOPE-1B-SA01): o dosyanın görevlisi dahil herkes 404 alır; CaseClient satırı oluşunca 1. madde işler.
  *
  *  3. Kapsam dışı istek, bulunmayan kayıtla aynı yanıtı alır (404) ve hiçbir satır yazmaz. Salt okuyucu, pasif ya da
  *     başka büronun kullanıcısı hiçbir kayda bakılmadan reddedilir (403 `CLIENT_READ_DENIED`).
@@ -46,7 +48,7 @@ export async function readPortalOfficeAccess(
 ): Promise<Map<string, PortalOfficeAccess>> {
   const caseScope = await clientCaseObjectScope(db, tenantId, actorUserId);
   const rows = await db.client.findMany({
-    where: { AND: [clients], tenantId, OR: [{ caseClients: { some: { case: caseScope } } }, { caseClients: { none: {} } }] },
+    where: { AND: [clients], tenantId, OR: [{ caseClients: { some: { case: caseScope } } }, { caseClients: { none: {} }, cases: { none: {} } }] },
     select: {
       id: true,
       _count: { select: { caseClients: true } },
