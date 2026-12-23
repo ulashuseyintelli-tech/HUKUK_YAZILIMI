@@ -838,7 +838,8 @@ export default function CaseDetailPage() {
     activeCases: number;
     totalCases: number;
     last30dActions: number;
-    byCurrency: Record<string, { totalClaim: number; totalCollected: number; totalExpense: number; expenseCollected: number }>;
+    /** `includesSharedCase`: toplam, birden çok alacaklısı olan dosya içeriyor → tutar müvekkilin payı değildir (D05-3). */
+    byCurrency: Record<string, { totalClaim: number; totalCollected: number; totalExpense: number; expenseCollected: number; includesSharedCase: boolean }>;
     /** Y-4: en az bir dosyanın masrafı kullanıcının masraf kapsamı dışında → masraf toplamı yazılmaz. */
     expenseHidden: boolean;
     totalReceivable: number;
@@ -1913,7 +1914,7 @@ export default function CaseDetailPage() {
       const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
       
       // Group by currency
-      const byCurrency: Record<string, { totalClaim: number; totalCollected: number; totalExpense: number; expenseCollected: number }> = {};
+      const byCurrency: Record<string, { totalClaim: number; totalCollected: number; totalExpense: number; expenseCollected: number; includesSharedCase: boolean }> = {};
       
       // FINAL-R01 B13-a1: `GET /cases?clientId=` üyelik kuralını okur (birincil müvekkil YA DA alacaklı rollü CaseClient);
       // aşağıdaki DOSYA SAYILARI bu kümeden hesaplanır. TUTARLAR yalnız birincil müvekkili bu müvekkil olan dosyalardan
@@ -1924,8 +1925,12 @@ export default function CaseDetailPage() {
         return primaryClientId === undefined || primaryClientId === clientId;
       };
 
+      // Çok alacaklılık sunucudaki kuralla aynı okunur: birincil müvekkil ∪ alacaklı rollü taraflar. Alan gelmezse etiket yazılmaz.
+      const hasMultipleCreditors = (c: any) => (Array.isArray(c.caseClients) ? c.caseClients : []).some((link: any) =>
+        link?.clientId !== clientId && ['ALACAKLI', 'ORTAK_ALACAKLI'].includes(link?.role));
+
       const statsOf = (currency: string) =>
-        (byCurrency[currency] ??= { totalClaim: 0, totalCollected: 0, totalExpense: 0, expenseCollected: 0 });
+        (byCurrency[currency] ??= { totalClaim: 0, totalCollected: 0, totalExpense: 0, expenseCollected: 0, includesSharedCase: false });
       // Y-4: bir dosyanın masrafı kullanıcının masraf kapsamı dışındaysa (`expenseTotals: null`) kartın toplamı eksik kalırdı;
       // hiçbir para biriminde sayı yazılmaz, yerine "—" ve neden gösterilir.
       const expenseHidden = cases.some((c: any) => isPrimaryClientCase(c) && c.expenseTotals === null);
@@ -1936,6 +1941,7 @@ export default function CaseDetailPage() {
         const caseStats = statsOf(currency);
         caseStats.totalClaim += Number(c.totalClaim) || Number(c.principalAmount) || 0;
         caseStats.totalCollected += Number(c.totalCollected) || 0;
+        caseStats.includesSharedCase ||= hasMultipleCreditors(c);
         // B02-EK-5: masraf, talebin kendi para biriminde toplanır (dosyanın para birimine katılmaz). `expenseTotals`
         // taşımayan eski yanıt biçiminde tek toplam dosyanın para biriminde okunur.
         const expenseLines: Array<{ currency: string; total: unknown; collected: unknown }> = expenseHidden
@@ -4565,6 +4571,7 @@ export default function CaseDetailPage() {
                       ? new Intl.NumberFormat('tr-TR', { style: 'currency', currency, maximumFractionDigits: 0 }).format(val)
                       : `${val.toLocaleString('tr-TR', { maximumFractionDigits: 0 })}${recordCurrencySuffix(currency)}`;
                     const ratio = data.totalClaim > 0 ? data.totalCollected / data.totalClaim : 0;
+                    const caseTotalLabel = data.includesSharedCase && <p className="text-[8px] text-gray-500">Dosya toplamı</p>;
                     
                     return (
                       <div key={currency} className="bg-white rounded-lg p-2 border border-emerald-100">
@@ -4583,10 +4590,12 @@ export default function CaseDetailPage() {
                           <div>
                             <p className="text-xs font-bold text-gray-900">{formatCurrency(data.totalClaim)}</p>
                             <p className="text-[8px] text-gray-500">Alacak</p>
+                            {caseTotalLabel}
                           </div>
                           <div>
                             <p className="text-xs font-bold text-emerald-600">{formatCurrency(data.totalCollected)}</p>
                             <p className="text-[8px] text-gray-500">Tahsil</p>
+                            {caseTotalLabel}
                           </div>
                           <div>
                             <p className={`text-xs font-bold ${
@@ -4603,6 +4612,9 @@ export default function CaseDetailPage() {
                       </div>
                     );
                   })}
+                  {Object.values(clientStats.byCurrency).some((data) => data.includesSharedCase) && (
+                    <p className="text-[10px] text-gray-600">Dosya toplamı: birden çok alacaklısı olan dosyanın tutarı dosyanın bütünüdür; müvekkilin payı değildir.</p>
+                  )}
                   {clientStats.expenseHidden && (
                     <p className="text-[10px] text-gray-600">Masraf toplamı gösterilmiyor: bazı masraf talepleri görüntüleme kapsamınız dışında.</p>
                   )}
