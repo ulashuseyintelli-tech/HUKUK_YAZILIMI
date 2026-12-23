@@ -23,7 +23,8 @@ import { CaseStatusModule } from "../case-status.module";
  * Önceki davranış: `HITAM` talebi onay beklerken aynı dosya `SULH` ile onaysız kapatılabiliyor (201), bekleyen talep boşa
  * düşüyordu. Kural:
  *  1. bekleyen `FINANCIAL_CASE_CLOSE` talebi varken statü değişikliği 409 alır: kod + hangi onayın beklediği + ne yapılacağı.
- *     Dosya, statü geçmişi ve karar kaydı değişmez; ret denetime yazılır;
+ *     Dosya, statü geçmişi ve karar kaydı değişmez; ret denetime yazılır. İstenen BAŞKA bir mali kapanış statüsüyse yanıt "bekleyen
+ *     kapanış onayı var" zarfıdır (201; ekran bunu kendi metniyle gösterir): ikinci talep açılmaz, ret yine denetime yazılır;
  *  2. kural, onaylanmış statü talebinin yürütücüsü ve eski `Case.status` alanı (`PUT /cases/:id`) için de geçerlidir;
  *  3. talep sonuçlanınca (onay, ret, revizyon, geri çekme) statü yeniden değişir; onaylanan kapanış kendi yolundan uygulanır;
  *  4. talebi açan ile statüyü değiştiren aynı dosya satırında sıralanır: yarışta da bekleyen onay aşılmaz;
@@ -138,13 +139,21 @@ describeDb("K-EK-04 — bekleyen mali kapanış onayı statüyü kilitler (gerç
     },
   );
 
-  it("aynı kapanış yeniden istenince tek talep kalır; başka kapanış statüsü ikinci talep açmaz, statü değişmez", async () => {
+  it("aynı kapanış yeniden istenince tek talep kalır; başka kapanış statüsü ikinci talep açmaz, statü değişmez, ret denetime yazılır", async () => {
     const caseId = await mkCase();
     const requestId = await requestClose(caseId);
     const again = await change(w.u.link, caseId, "HITAM", "tam ödeme");
     expect([again.status, again.body.reasonCode, again.body.approval.requestId]).toEqual([201, "FINANCIAL_CASE_CLOSE_REQUIRES_APPROVAL", requestId]);
-    const other = await change(w.u.link, caseId, "BATAK", "tahsil edilemiyor");
+    expect(await refusals(caseId)).toEqual([]); // aynı isteğin yinelenmesi ret değildir
+    const other = await change(w.u.link, caseId, "BATAK", REASON);
     expect([other.status, other.body.reasonCode, other.body.approval.requestId]).toEqual([201, "FINANCIAL_CASE_CLOSE_PENDING_EXISTS", requestId]);
+    const refused = await refusals(caseId);
+    expect(refused).toEqual([
+      expect.objectContaining({
+        action: "CASE_STATUS_CHANGE_REFUSED", userId: w.u.link, decisionResult: "DENY", metadata: { approvalRequestId: requestId, refusedStatus: "BATAK" },
+      }),
+    ]);
+    expect(JSON.stringify(refused)).not.toContain(REASON);
     expect(await requests(caseId)).toEqual([{ id: requestId, actionCode: "FINANCIAL_CASE_CLOSE", status: "PENDING_APPROVAL" }]);
     expect(await state(caseId)).toMatchObject({ caseStatus: "DERDEST", isAutomationEnabled: true, history: [], decisions: 0 });
   });
@@ -369,13 +378,14 @@ describeDb("K-EK-04 — bekleyen mali kapanış onayı statüyü kilitler (gerç
     });
 
     it.each([
-      ["aynı", "HITAM", "FINANCIAL_CASE_CLOSE_REQUIRES_APPROVAL"],
-      ["farklı", "INFAZ", "FINANCIAL_CASE_CLOSE_PENDING_EXISTS"],
-    ])("eşzamanlı iki kapanış talebinden (%s statü) tek kayıt kalır", async (_label, second, reasonCode) => {
+      ["aynı", "HITAM", "FINANCIAL_CASE_CLOSE_REQUIRES_APPROVAL", []],
+      ["farklı", "INFAZ", "FINANCIAL_CASE_CLOSE_PENDING_EXISTS", ["INFAZ"]],
+    ])("eşzamanlı iki kapanış talebinden (%s statü) tek talep kalır", async (_label, second, reasonCode, refusedStatuses) => {
       const caseId = await mkCase();
       const [a, b] = await inOrder(caseId, () => change(w.u.resp, caseId, "HITAM"), () => change(w.u.link, caseId, second));
       expect([a.status, b.status, b.body.reasonCode, b.body.approval.requestId]).toEqual([201, 201, reasonCode, a.body.approval.requestId]);
       expect(await requests(caseId)).toHaveLength(1);
+      expect((await refusals(caseId)).map((row) => (row.metadata as { refusedStatus: string }).refusedStatus)).toEqual(refusedStatuses);
     });
 
     it("onay uygulanırken gelen statü değişikliği 409 alır, onayı bozmaz; onay bitince yeniden mümkündür", async () => {

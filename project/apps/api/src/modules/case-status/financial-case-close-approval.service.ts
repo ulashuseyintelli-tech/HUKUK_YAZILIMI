@@ -1,12 +1,18 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import type { LegalCaseStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { buildGuardedEdgeOutcome } from '../permission-diagnostics/guided-edge/guarded-edge-outcome.envelope';
 import { GuidedOpenDecision } from '../policy-engine/types/effective-permission.types';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
-import { lockCaseStatus } from './pending-financial-close';
+import {
+  CASE_STATUS_LOCKED_BY_PENDING_FINANCIAL_CLOSE,
+  PENDING_FINANCIAL_CLOSE_REFUSAL,
+  lockCaseStatus,
+  recordFinancialCloseRefusal,
+} from './pending-financial-close';
 import {
   FINANCIAL_CASE_CLOSE_ACTION_CODE,
   FINANCIAL_CASE_CLOSE_INTENT_VERSION,
@@ -28,6 +34,8 @@ export class FinancialCaseCloseApprovalService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly officeApproval: OfficeApprovalService,
+    // K-EK-04 ret kaydı (AuditModule küreseldir; uygulamada her zaman vardır).
+    @Optional() private readonly audit?: AuditService,
   ) {}
 
   isFinancialCloseStatus(status: LegalCaseStatus): boolean {
@@ -72,6 +80,12 @@ export class FinancialCaseCloseApprovalService {
       request.status === 'PENDING_APPROVAL' &&
       request.payloadHash !== stableJsonHash(savedIntent)
     ) {
+      // K-EK-04: bekleyen kapanış başka bir kapanış isteğiyle değişmez; öteki statü redleri gibi denetime yazılır.
+      await recordFinancialCloseRefusal(
+        this.audit,
+        { tenantId: input.tenantId, caseId: input.caseId, actorUserId: input.actorUserId, refusedStatus: input.status },
+        { code: CASE_STATUS_LOCKED_BY_PENDING_FINANCIAL_CLOSE, approvalRequestId: request.id, refusal: PENDING_FINANCIAL_CLOSE_REFUSAL },
+      );
       return this.buildEnvelope(request.id, input.caseId, 'FINANCIAL_CASE_CLOSE_PENDING_EXISTS');
     }
 

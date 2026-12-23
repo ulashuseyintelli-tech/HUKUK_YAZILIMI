@@ -25,11 +25,12 @@ import {
  * - CaseStatusService.changeStatus() / assertNoPendingFinancialClose() → POST /case-status/:caseId/change ve onaylı statü
  *   talebinin yürütücüsü (OfficeApprovalExecutorService)
  * - CaseService.update() → PUT /cases/:id (eski `Case.status` alanı)
- * - FinancialCaseCloseApprovalService.requestApproval() → yalnız kilit
+ * - FinancialCaseCloseApprovalService.requestApproval() → kilit; kapanış beklerken gelen başka kapanış isteğinin ret kaydı
  * </remarks>
  */
 export const CASE_STATUS_LOCKED_BY_PENDING_FINANCIAL_CLOSE = 'CASE_STATUS_LOCKED_BY_PENDING_FINANCIAL_CLOSE';
 export const CASE_STATUS_APPROVAL_OLDER_THAN_FINANCIAL_CLOSE = 'CASE_STATUS_APPROVAL_OLDER_THAN_FINANCIAL_CLOSE';
+export const PENDING_FINANCIAL_CLOSE_REFUSAL = 'Statü değişikliği reddedildi: dosya mali kapanış onayı bekliyor';
 
 const CLOSE_STATUS_LABELS: Readonly<Record<string, string>> = {
   HITAM: 'Hitam',
@@ -70,7 +71,7 @@ export async function assertNoPendingFinancialClose(db: Prisma.TransactionClient
       'Onay sonuçlanana kadar dosyanın statüsü değiştirilemez. ' +
       "Onay yetkilisi talebi Onay Kutusu'nda onaylayabilir ya da reddedebilir; talebi açan kişi Onay Kutusu'nun Taleplerim sekmesinden geri çekebilir. " +
       'Talep sonuçlandıktan sonra değişikliği yeniden yapın.',
-    'Statü değişikliği reddedildi: dosya mali kapanış onayı bekliyor',
+    PENDING_FINANCIAL_CLOSE_REFUSAL,
   );
 }
 
@@ -119,28 +120,37 @@ export async function lockCaseStatus(
   return row;
 }
 
-/** Mali kapanış reddini denetime yazar (geri alınan işlemin DIŞINDA) ve hatayı olduğu gibi iletir. Gerekçe metni yazılmaz. */
+type StatusAttempt = { tenantId: string; caseId: string; actorUserId: string; refusedStatus: string };
+
+/** Mali kapanışa takılan statü isteğinin denetim kaydı. Gerekçe metni yazılmaz. */
+export async function recordFinancialCloseRefusal(
+  audit: AuditService | undefined,
+  attempt: StatusAttempt,
+  { code, approvalRequestId, refusal }: Pick<FinancialCloseStatusRefusal, 'code' | 'approvalRequestId' | 'refusal'>,
+): Promise<void> {
+  await audit?.log({
+    tenantId: attempt.tenantId,
+    action: 'CASE_STATUS_CHANGE_REFUSED',
+    entityType: 'CASE',
+    entityId: attempt.caseId,
+    userId: attempt.actorUserId,
+    description: refusal,
+    decisionResult: 'DENY',
+    reasonCode: code,
+    metadata: { approvalRequestId, refusedStatus: attempt.refusedStatus },
+  });
+}
+
+/** Mali kapanış reddini denetime yazar (geri alınan işlemin DIŞINDA) ve hatayı olduğu gibi iletir. */
 export async function auditPendingFinancialCloseRefusal<T>(
   audit: AuditService | undefined,
-  attempt: { tenantId: string; caseId: string; actorUserId: string; refusedStatus: string },
+  attempt: StatusAttempt,
   run: () => Promise<T>,
 ): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    if (error instanceof FinancialCloseStatusRefusal) {
-      await audit?.log({
-        tenantId: attempt.tenantId,
-        action: 'CASE_STATUS_CHANGE_REFUSED',
-        entityType: 'CASE',
-        entityId: attempt.caseId,
-        userId: attempt.actorUserId,
-        description: error.refusal,
-        decisionResult: 'DENY',
-        reasonCode: error.code,
-        metadata: { approvalRequestId: error.approvalRequestId, refusedStatus: attempt.refusedStatus },
-      });
-    }
+    if (error instanceof FinancialCloseStatusRefusal) await recordFinancialCloseRefusal(audit, attempt, error);
     throw error;
   }
 }
