@@ -142,3 +142,37 @@ describe('F07 K14 — kapanan aylık teslimi yetkili yeniden açar', () => {
     expect(screen.queryByText('Sağlayıcı kabulü kaydedildi.')).toBeNull();
   });
 });
+
+describe('Y-61 — gönderim kapalıyken bekleyen aylık teslim (K-EK-23)', () => {
+  beforeEach(() => { mocks.recover.mockReset(); mocks.reopen.mockReset(); });
+  afterEach(cleanup);
+  const result = { enabled: true, target: { outcome: 'SKIPPED_OUTBOUND_DISABLED', reason: 'outbound-disabled' } };
+  const text = 'Gönderim kapalı; e-posta gönderilmedi, deneme hakkı düşmedi ve teslim bekliyor. Sistem yöneticisi gönderimi açtıktan sonra yeniden deneyin.';
+  /** Z1 sunucusu: hiç denenmemiş (0 deneme) ve bildirim satırı olmayan teslim. */
+  const held: MonthlyDeliveryRow = { ...row, attempts: 0, state: 'NOT_STARTED', canRecover: false, canReopen: true, clientName: 'Deneme Müvekkil' };
+
+  it.each([
+    ['olağan tekrar', row, false], ['yeniden açma', { ...held, attempts: 3, state: 'EXHAUSTED' }, true], ['bekleyen satırı açma', held, true],
+  ])('%s: gönderimin kapalı olduğu ve teslimin beklediği söylenir; istek yinelenmez', async (_label, target, reopen) => {
+    (reopen ? mocks.reopen : mocks.recover).mockResolvedValue(result);
+    render(<MonthlyStatementDeliveryRecovery rows={[target]} onRefresh={async () => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: reopen ? 'Yeniden aç ve gönder' : 'Güvenli tekrar' }));
+    if (reopen) fireEvent.click(screen.getByRole('button', { name: 'Göndermeyi onayla' }));
+    expect((await screen.findByRole('status')).textContent).toBe(text);
+    expect(screen.queryByText(/İşlem yapılmadı|Sağlayıcı kabulü kaydedildi/)).toBeNull();
+    expect(mocks.recover.mock.calls.length + mocks.reopen.mock.calls.length).toBe(1);
+  });
+
+  it('hiç denenmemiş satır "Gönderim kapalı, bekliyor" der; durmuş (kapalı) teslim gibi yazılmaz', () => {
+    render(<MonthlyStatementDeliveryRecovery rows={[held]} onRefresh={async () => {}} />);
+    expect(document.body.contains(screen.getByText(/Gönderim kapalı, bekliyor — hiç denenmedi; gönderim açılınca bir kez denenir/))).toBe(true);
+    expect(screen.queryByText(/teslim kapalı/)).toBeNull();
+  });
+
+  it('eski sunucu: denenmiş ama başlamadan durmuş teslimin metni değişmez; alıcı sorunu bekleme metniyle örtülmez', () => {
+    render(<MonthlyStatementDeliveryRecovery rows={[{ ...held, attempts: 1 }, { ...held, statementId: 'b', state: 'RECIPIENT_MISSING', canReopen: false }]} onRefresh={async () => {}} />);
+    expect(document.body.contains(screen.getByText(/Gönderim başlamadan durdu — teslim kapalı/))).toBe(true);
+    expect(document.body.contains(screen.getByText(/e-posta adresi yok — teslim kapalı/))).toBe(true);
+    expect(screen.queryByText(/bekliyor/)).toBeNull();
+  });
+});
