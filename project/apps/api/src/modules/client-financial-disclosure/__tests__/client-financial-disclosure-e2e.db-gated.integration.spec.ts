@@ -619,6 +619,7 @@ describeDb('CLIENT-FD-ACT-R01-I06 — uçtan uca kabul (gerçek Nest composition
       const detail = await request(http.getHttpServer()).get(`/client-financial-disclosures/office/clients/${clA}/versions/${id}`).set('x-test-user', uP1).expect(200);
       expect(detail.body.delivery.state).toBe('FAILED_RETRY_AVAILABLE');
       expect(detail.body.actions.canRetryPublication).toBe(true);
+      expect(detail.body).not.toHaveProperty('deliveryUnverified');
       await postRecovery(http, id).expect(201).expect(r => expect(r.body.status).toBe('PUBLISHED'));
       const before = await persisted(id);
       await postRecovery(http, id).expect(409);

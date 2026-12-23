@@ -11,7 +11,7 @@ import { api } from '@/lib/api';
 vi.mock('@/lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() },
 }));
-vi.mock('next/link', () => ({ default: (p: { children: unknown }) => p.children }));
+vi.mock('next/link', () => ({ default: (p: { href: string; children: string }) => <a href={p.href}>{p.children}</a> }));
 
 const mocked = api as unknown as Record<string, ReturnType<typeof vi.fn>>;
 
@@ -54,6 +54,11 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Bildirim Kontrol Merkezi — gönderim durumu', () => {
+  it('F09 K18: bildirim geçmişi izni ekranına buradan gidilir', async () => {
+    await open();
+    expect(screen.getByRole('link', { name: 'Bildirim Geçmişi İzni' })).toHaveAttribute('href', '/settings/notifications/history-permissions');
+  });
+
   it('gönderim kapalı: açık uyarı; hiçbir kanal "hazır" görünmez ve test gönderimi yapılamaz', async () => {
     await open({ outbound: { disabled: true, systemEmailConfigured: true } });
 

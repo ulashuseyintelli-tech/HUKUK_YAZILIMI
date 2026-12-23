@@ -356,6 +356,7 @@ export default function NotificationControlCenterPage() {
       <div className="rounded-lg border border-blue-200 bg-blue-50/60 px-4 py-3 text-[12.5px] leading-relaxed text-blue-900">
         Bu sayfa bir <span className="font-semibold">kontrol merkezidir</span> — ayar değil. Bildirimler aşağıdaki gerçek çalışan
         motorlar üzerinden gönderilir; <span className="font-medium">ayarları</span> ilgili kartın bağlantısından <span className="font-medium">Büro Ayarları</span>'nda yönetirsiniz.
+        {' '}Kimin bütün bildirim geçmişini görebileceğini <Link href="/settings/notifications/history-permissions" className="font-medium underline">Bildirim Geçmişi İzni</Link> ekranından yönetirsiniz.
       </div>
 
       {outboundDisabled ? (

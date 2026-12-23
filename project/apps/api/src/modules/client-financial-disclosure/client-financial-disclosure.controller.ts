@@ -39,7 +39,11 @@ import {
 @Injectable()
 class FinancialDisclosureAccessGuard implements CanActivate {
   canActivate(): boolean {
-    if (limited) throw new ForbiddenException({ code: 'F03_READ_ONLY' });
+    if (limited) {
+      throw new ForbiddenException({
+        code: 'F03_READ_ONLY', message: 'Bu bölüm bu kurulumda kapalı. Gerekiyorsa sistem yöneticinize başvurun.',
+      });
+    }
     return true;
   }
 }

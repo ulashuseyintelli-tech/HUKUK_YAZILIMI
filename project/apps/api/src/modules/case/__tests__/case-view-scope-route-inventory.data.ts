@@ -42,8 +42,8 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /address-discovery/cross-file/:debtorId/addresses", "KAPILI_ICERDE", "caseRowFilter"],
     ["POST /address-discovery/cross-file/copy-address", "KAPILI_ICERDE", "caseRowFilter"],
     ["GET /address-discovery/cross-file/:debtorId/count", "KAPILI_ICERDE", "caseRowFilter"],
-    ["GET /address-discovery/confidence/:addressId", "DOSYA_DISI", "borçlu ana kaydı"],
-    ["GET /address-discovery/confidence/:addressId/breakdown", "DOSYA_DISI", "borçlu ana kaydı"],
+    ["GET /address-discovery/confidence/:addressId", "KAPILI_ICERDE", "caseRowFilter"],
+    ["GET /address-discovery/confidence/:addressId/breakdown", "KAPILI_ICERDE", "caseRowFilter"],
     ["POST /address-discovery/confidence/debtor/:debtorId/update-all", "KAPILI_ICERDE", "caseRowFilter"],
     ["GET /address-discovery/research/:caseDebtorId", "KAPILI", ""],
     ["POST /address-discovery/research/:caseDebtorId/start", "KAPILI", ""],
@@ -318,6 +318,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /client-notifications/resend", "YAZIM", ""],
   ],
   "client-notification/notification-history-permission.controller.ts": [
+    ["GET /client-notifications/history-audit-permissions", "DOSYA_DISI", "kullanıcı izin listesi; yalnız yönetici (servis güncel DB rolünü arar), dosyaya bağlı veri yok"],
     ["POST /client-notifications/history-audit-permissions/:subjectUserId", "YAZIM", ""],
     ["POST /client-notifications/history-audit-permissions/:subjectUserId/revoke", "YAZIM", ""],
   ],

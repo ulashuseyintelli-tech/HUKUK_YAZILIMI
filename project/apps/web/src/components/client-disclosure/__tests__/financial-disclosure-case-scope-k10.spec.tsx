@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { DisclosureApprovalPanel } from '@/components/client-disclosure/DisclosureApprovalPanel';
+import { APPROVAL_BLOCKED_TEXT } from '@/components/office-approval/approval-blocked-reason';
 import type { DisclosureApprovalTransitionResult, OfficeDisclosureActionCapabilities } from '@/lib/api/client-financial-disclosure';
 
 /**
@@ -103,6 +104,25 @@ describe('F09 K10 — eşik altındaki onaycı sayısının nedeni', () => {
     api.requestOfficeApproval.mockResolvedValueOnce(response);
     await requestOffice();
     expect(await screen.findByRole('status')).toHaveTextContent(reason(2));
+  });
+
+  // FINAL R03 / paket-o madde 7: hiç onaycı yoksa neden tek başına kalmaz; onay ekranındaki çözüm aynen yazılır.
+  it.each(REQUESTS)('%s talebi: hiç onaycı yoksa ve dosyayı göremeyen de yoksa onaycının nasıl ekleneceği yazılır', async (_name, run, command, status, done) => {
+    command.mockResolvedValueOnce({ status, independentApproverCount: 0 });
+    await run();
+    const result = await screen.findByRole('status');
+    expect(result).toHaveTextContent(done);
+    expect(result).toHaveTextContent(`Uygun bağımsız onaycı yok. ${APPROVAL_BLOCKED_TEXT.NO_INDEPENDENT_APPROVER.solution}`);
+  });
+
+  it.each([
+    ['dosyayı göremeyen onaycı varsa çözüm onu görevlendirmektir; ikinci bir çözüm yazılmaz', { independentApproverCount: 0, approversWithoutCaseAccess: 1 }],
+    ['onaycı sayısı yeterliyse çözüm yazılmaz', { independentApproverCount: 2 }],
+    ['sunucu sayı vermediyse çözüm uydurulmaz', {}],
+  ])('%s', async (_name, result) => {
+    api.requestOfficeApproval.mockResolvedValueOnce({ status: 'OFFICE_APPROVAL_PENDING', ...result });
+    await requestOffice();
+    expect(await screen.findByRole('status')).not.toHaveTextContent('Büro Ayarları');
   });
 
   it('ofis onayı talebinde onaycı yokken Taleplerim bağlantısı nedenle birlikte durur', async () => {

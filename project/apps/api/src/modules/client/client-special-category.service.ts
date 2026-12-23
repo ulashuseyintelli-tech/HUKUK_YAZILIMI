@@ -1,5 +1,6 @@
 import * as f03 from '../../common/f03-boundary';
-import { assertK73AccessInTx } from './client-special-category-access';
+import { assertOwnedObjectClientScope } from './client-owned-object-scope';
+import { assertK73AccessInTx, currentK73Actor } from './client-special-category-access';
 import {
   ForbiddenException,
   Injectable,
@@ -171,8 +172,12 @@ export class ClientSpecialCategoryService {
     const { tenantId, recordId, actor } = params;
     if (typeof recordId !== 'string' || !recordId) throw new NotFoundException('Kayıt bulunamadı');
     return this.prisma.$transaction(async (tx: any) => {
+      // F09 Y-19: kapsam dışındaki kimlik var olmayanla AYNI yanıtı alır. Aktör reddi satırdan, kapsam denetimi yetki
+      // reddinden önce gelir; yetki eksikliği (403) yalnız kaydı kapsamında olan kişiye gösterilir.
+      await currentK73Actor(tx, tenantId, actor?.userId);
       const row = await this.delegate(tx).findFirst({ where: { id: recordId, tenantId } });
       if (!row) throw new NotFoundException('Kayıt bulunamadı');
+      await assertOwnedObjectClientScope('Kayıt bulunamadı', tx, tenantId, actor?.userId, row.clientId, params.caseId);
       const access = await assertK73AccessInTx(tx, this.officeApproval, tenantId, actor?.userId, 'READ', row.clientId, params.caseId);
       const key = this.requireKey();
       const content = decryptSpecialContent(key, row.contentEncrypted);

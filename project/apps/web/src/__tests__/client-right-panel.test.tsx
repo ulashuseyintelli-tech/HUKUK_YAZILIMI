@@ -135,7 +135,7 @@ describe('ClientRightPanel', () => {
       />,
     );
 
-    await waitFor(() => expect(screen.getByText('POA expires soon')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Vekâletin süresi dolmak üzere')).toBeTruthy());
 
     expect(apiMock.getClientOperatingSnapshot).toHaveBeenCalledWith('client-1');
     expect(apiMock.getClientActionCatalog).toHaveBeenCalledWith('client-1');
@@ -164,7 +164,7 @@ describe('ClientRightPanel', () => {
     expect(apiMock.getClientCases).toHaveBeenCalledWith('client-1', { limit: 100 });
     expect(apiMock.getClientOperatingSnapshot).toHaveBeenCalledWith('client-1');
     expect(apiMock.getClientActionCatalog).toHaveBeenCalledWith('client-1');
-    expect(screen.getByText('Read-only durum ve aksiyon özeti')).toBeTruthy();
+    expect(screen.getByText('Salt okunur durum ve işlem özeti')).toBeTruthy();
     expect(screen.getByRole('tablist', { name: /Client workspace sections/i })).toBeTruthy();
     expect(screen.getByRole('tab', { name: /Genel/i }).getAttribute('aria-selected')).toBe('true');
     fireEvent.click(screen.getByRole('tab', { name: /lemler/i }));

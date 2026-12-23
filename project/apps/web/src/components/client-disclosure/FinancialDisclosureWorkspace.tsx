@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Card, Spinner } from '@hukuk/ui';
 import { FileClock, FileText } from 'lucide-react';
@@ -9,11 +9,13 @@ import {
   type OfficeDisclosureDetail,
   type OfficeDisclosureSummary,
 } from '@/lib/api/client-financial-disclosure';
+import type { DisclosureCommandOutcome } from './disclosure-command-outcome';
 import { DisclosureCorrectionPanel } from './DisclosureCorrectionPanel';
 import { DisclosureCancelPanel } from './DisclosureCancelPanel';
 import { DisclosureSendClosurePanel } from './DisclosureSendClosurePanel';
 import { readDisclosureSendClosure } from './disclosure-send-closure';
-import { DisclosureStatusBadge } from './DisclosureStatusBadge';
+import { DisclosureSectionClosed, SECTION_CLOSED, readUnlessSectionClosed } from './DisclosureSectionClosed';
+import { DisclosureStatusBadge, isDisclosureDeliveryUnverified } from './DisclosureStatusBadge';
 import { DisclosurePreparationPanel } from './DisclosurePreparationPanel';
 import { DisclosurePreviewPanel } from './DisclosurePreviewPanel';
 import { DisclosureApprovalPanel } from './DisclosureApprovalPanel';
@@ -127,7 +129,8 @@ function DisclosureList({
                 <td className="py-2 pr-3">v{item.version}</td>
                 <td className="py-2 pr-3">
                   <div className="flex flex-wrap gap-1">
-                    <DisclosureStatusBadge status={item.status} sendClosed={item.sendClosed === true} />
+                    <DisclosureStatusBadge status={item.status} sendClosed={item.sendClosed === true}
+                      deliveryUnverified={isDisclosureDeliveryUnverified(item)} />
                     <CurrentEffectiveMark active={item.isCurrentEffective} />
                   </div>
                 </td>
@@ -146,8 +149,11 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
   const list = useQuery({
     queryKey: ['client-financial-disclosures', 'office-list', clientId],
-    queryFn: () => clientFinancialDisclosureApi.list(clientId),
+    queryFn: () => readUnlessSectionClosed(clientFinancialDisclosureApi.list(clientId)),
   });
+
+  const sectionClosed = list.data === SECTION_CLOSED;
+  const listed = list.data === SECTION_CLOSED ? undefined : list.data?.items;
 
   // F09 R03 PR-3: liste her bildirimin yalnız SON sürümünü taşır. İptal edilen bir düzeltme taslağından sonra
   // güncel kalan önceki sürüm ancak sürüm geçmişinden açılabilir; geçmişten seçilen sürüm, kökü bu müvekkilin
@@ -156,12 +162,12 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
 
   // Route parametresi değişirse eski müvekkilin seçimi yeni scope'a taşınmaz.
   const selection: { versionId: string; disclosureId: string } | null =
-    list.data?.items.find((item) => item.versionId === selectedVersionId) ??
+    listed?.find((item) => item.versionId === selectedVersionId) ??
     (historySelection && historySelection.versionId === selectedVersionId &&
-      list.data?.items.some((item) => item.disclosureId === historySelection.disclosureId)
+      listed?.some((item) => item.disclosureId === historySelection.disclosureId)
       ? historySelection
       : null) ??
-    list.data?.items[0] ??
+    listed?.[0] ??
     null;
 
   const detail = useQuery({
@@ -176,6 +182,22 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
     enabled: Boolean(selection),
   });
 
+  // F09 Y-32: komutun sonucu burada tutulur; yüzeyler yenilenince panel kalksa da ileti yenilemeye ya da sonraki sonuca
+  // kadar kalır. Sonuç hangi bildirime aitse onun adıyla yazılır, başka müvekkilin ekranına taşınmaz.
+  const [outcome, setOutcome] = useState<(DisclosureCommandOutcome & { label: string }) | null>(null);
+  const scope = useRef({ clientId, items: listed });
+  scope.current = { clientId, items: listed };
+  const reportOutcome = (label: string) => (result: DisclosureCommandOutcome) => {
+    if (scope.current.clientId !== result.clientId) return;
+    setOutcome({ ...result, label });
+    const opened = result.openVersionId;
+    // Kullanıcı bu arada başka bir bildirimi açtıysa seçimi değiştirilmez.
+    if (opened) setSelectedVersionId((selected) =>
+      selected !== null && selected !== result.versionId && scope.current.items?.some((item) => item.versionId === selected)
+        ? selected : opened);
+  };
+  const shownOutcome = outcome?.clientId === clientId ? outcome : null;
+
   // PR-1.1 — HAZIRLAMA PANELİ HER DURUMDA RENDER EDİLİR.
   //
   // ÖNCEKİ KUSUR: liste boş/yükleniyor/hatalı iken fonksiyon ERKEN DÖNÜYOR ve
@@ -188,28 +210,41 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
   // hazırlama kullanılabilir kalır. Yetki sınırları backend'de; burada değişmez.
   const listSurface = list.isLoading ? (
     <Spinner data-testid="financial-disclosures-loading" />
-  ) : list.isError || !list.isSuccess ? (
+  ) : sectionClosed ? (
+    <DisclosureSectionClosed />
+  ) : list.isError || !listed ? (
     <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
       Finansal bildirimler yüklenemedi. Yetki ve müvekkil kapsamını kontrol edin.
     </div>
-  ) : list.data.items.length === 0 ? (
+  ) : listed.length === 0 ? (
     <Card className="p-4">
       <h2 className="font-semibold">Finansal bildirimler</h2>
       <p className="mt-2 text-sm text-gray-500">Bu müvekkil için finansal bildirim bulunmuyor.</p>
     </Card>
   ) : null;
 
-  const hasItems = list.isSuccess && list.data.items.length > 0;
+  const items = list.isSuccess && listed ? listed : [];
 
   return (
     <div className="space-y-4">
-      <DisclosurePreparationPanel clientId={clientId} />
+      <div aria-live="polite" data-testid="financial-disclosure-outcome">
+        {shownOutcome ? (
+          <p
+            role={shownOutcome.error ? 'alert' : undefined}
+            className={`rounded border p-3 text-sm ${shownOutcome.error ? 'border-red-200 bg-red-50 text-red-800' : 'border-emerald-200 bg-emerald-50 text-emerald-900'}`}
+          >
+            <span className="font-medium">{shownOutcome.label}:</span> {shownOutcome.text}
+          </p>
+        ) : null}
+      </div>
+
+      {sectionClosed ? null : <DisclosurePreparationPanel clientId={clientId} />}
 
       {listSurface}
 
-      {hasItems ? (
+      {items.length > 0 ? (
         <DisclosureList
-          items={list.data.items}
+          items={items}
           selectedVersionId={selection?.versionId ?? null}
           onSelect={(item) => setSelectedVersionId(item.versionId)}
         />
@@ -222,13 +257,15 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
       {detail.isSuccess && (detail.data.actions.canReverse || detail.data.actions.canCreateCorrection || detail.data.supersededByVersionId) ? (
         <DisclosureCorrectionPanel key={`correction-${clientId}-${detail.data.versionId}`} clientId={clientId}
           versionId={detail.data.versionId} actions={detail.data.actions} successorVersionId={detail.data.supersededByVersionId}
-          onSelectVersion={setSelectedVersionId} />
+          onSelectVersion={setSelectedVersionId}
+          onResult={reportOutcome(`${detail.data.officeFileNumber} · v${detail.data.version}`)} />
       ) : null}
 
       {detail.isSuccess ? (
         <DisclosureCancelPanel key={`cancel-${clientId}-${detail.data.versionId}`} clientId={clientId}
           versionId={detail.data.versionId} status={detail.data.status} actions={detail.data.actions}
-          onSelectVersion={setSelectedVersionId} />
+          onSelectVersion={setSelectedVersionId}
+          onResult={reportOutcome(`${detail.data.officeFileNumber} · v${detail.data.version}`)} />
       ) : null}
 
       {detail.isSuccess ? (
@@ -268,7 +305,8 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
           {detail.isSuccess ? (
             <div className="mt-3 space-y-3 text-sm">
               <div className="flex flex-wrap items-center gap-2">
-                <DisclosureStatusBadge status={detail.data.status} sendClosed={detail.data.sendClosed === true} />
+                <DisclosureStatusBadge status={detail.data.status} sendClosed={detail.data.sendClosed === true}
+                  deliveryUnverified={isDisclosureDeliveryUnverified(detail.data)} />
                 <CurrentEffectiveMark active={detail.data.isCurrentEffective} />
               </div>
               <SourceChangedWarning detail={detail.data} />
@@ -321,7 +359,8 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
                           setSelectedVersionId(item.versionId);
                         }}>Sürüm {item.version}</button>
                         <div className="flex flex-wrap gap-1">
-                          <DisclosureStatusBadge status={item.status} sendClosed={item.sendClosed === true} />
+                          <DisclosureStatusBadge status={item.status} sendClosed={item.sendClosed === true}
+                      deliveryUnverified={isDisclosureDeliveryUnverified(item)} />
                           <CurrentEffectiveMark active={isCurrentEffective} />
                         </div>
                       </div>
