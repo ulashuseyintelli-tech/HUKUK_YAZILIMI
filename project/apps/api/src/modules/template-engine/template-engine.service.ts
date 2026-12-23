@@ -2090,7 +2090,7 @@ Borclu: ............................    Yediemin: ..............................
 
     for (const c of data.creditors) {
       xml += `
-    <Creditor type="${c.type}">
+    <Creditor type="${escapeXml(String(c.type))}">
       <Name>${escapeXml(c.name)}</Name>
       <IdentityNo>${escapeXml(c.identityNo)}</IdentityNo>
       <TaxNo>${escapeXml(c.taxNo)}</TaxNo>
@@ -2124,7 +2124,7 @@ Borclu: ............................    Yediemin: ..............................
 
     for (const d of data.debtors) {
       xml += `
-    <Debtor type="${d.type}" role="${escapeXml(d.role)}">
+    <Debtor type="${escapeXml(String(d.type))}" role="${escapeXml(d.role)}">
       <Name>${escapeXml(d.name)}</Name>
       <IdentityNo>${escapeXml(d.identityNo)}</IdentityNo>
       <TaxNo>${escapeXml(d.taxNo)}</TaxNo>
@@ -2144,7 +2144,7 @@ Borclu: ............................    Yediemin: ..............................
     <ClaimItem>
       <Type>${escapeXml(item.type)}</Type>
       <Description>${escapeXml(item.description)}</Description>
-      <Amount>${item.amount}</Amount>
+      <Amount>${escapeXml(String(item.amount))}</Amount>
       <Currency>${escapeXml(item.currency)}</Currency>
       <DueDate>${escapeXml(item.dueDate)}</DueDate>
       <InterestType>${escapeXml(item.interestType)}</InterestType>
@@ -2155,18 +2155,18 @@ Borclu: ............................    Yediemin: ..............................
   </ClaimItems>
   
   <Totals>
-    <Principal>${data.totals.principal}</Principal>
-    <Interest>${data.totals.interest}</Interest>
-    <Fees>${data.totals.fees}</Fees>
-    <Total>${data.totals.total}</Total>
+    <Principal>${escapeXml(String(data.totals.principal))}</Principal>
+    <Interest>${escapeXml(String(data.totals.interest))}</Interest>
+    <Fees>${escapeXml(String(data.totals.fees))}</Fees>
+    <Total>${escapeXml(String(data.totals.total))}</Total>
     <Currency>${escapeXml(data.totals.currency)}</Currency>
   </Totals>
   
   <InterestInfo>
     <Type>${escapeXml(data.interestInfo.type)}</Type>
-    <Rate>${data.interestInfo.rate || 0}</Rate>
+    <Rate>${escapeXml(String(data.interestInfo.rate || 0))}</Rate>
     <Description>${escapeXml(data.interestInfo.description)}</Description>
-    <VariableRate>${data.interestInfo.variableRate}</VariableRate>
+    <VariableRate>${escapeXml(String(data.interestInfo.variableRate))}</VariableRate>
   </InterestInfo>`;
 
     // Çek/Senet bilgisi varsa ekle

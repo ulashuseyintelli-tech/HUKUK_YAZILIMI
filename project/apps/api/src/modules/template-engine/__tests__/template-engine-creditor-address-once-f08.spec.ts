@@ -250,3 +250,28 @@ describe('F08 EK-4 / B15-6a — takip talebi: vergi dairesi satırı (PDF = Word
     }
   });
 });
+
+/** FINAL R03: istekten gelen her değer XML'e kaçışlanarak yazılır (alacaklı / borçlu türü öznitelikte ham yazılıyordu). */
+describe('takip talebi XML — istek değerleri belgeye etiket ekleyemez', () => {
+  const INJECT = '"><script xmlns="http://www.w3.org/1999/xhtml">1</script><x y="';
+  const ESCAPED = '&quot;&gt;&lt;script xmlns=&quot;http://www.w3.org/1999/xhtml&quot;&gt;1&lt;/script&gt;&lt;x y=&quot;';
+
+  it.each(['creditors', 'debtors'] as const)('%s türü kaçışlanır', (field) => {
+    const base = data({ address: STREET_ONLY });
+    const xml = buildService(base).generateTakipTalebiXml({ ...base, [field]: [{ ...(base[field][0] as object), type: INJECT }] } as unknown as TemplateData);
+
+    expect(xml).not.toContain('<script');
+    expect(xml).toContain(`type="${ESCAPED}"`);
+  });
+
+  it('olağan değerlerde çıktı değişmez: tür, sıfır tutar ve verilmeyen değişken faiz alanı', () => {
+    const base = data({ address: STREET_ONLY });
+    const xml = buildService(base).generateTakipTalebiXml(base);
+
+    expect(xml).toContain('<Creditor type="INDIVIDUAL">');
+    expect(xml).toContain('<Debtor type="INDIVIDUAL" role="ASIL_BORCLU">');
+    expect(xml).toContain('<Interest>0</Interest>');
+    expect(xml).toContain('<Rate>24</Rate>');
+    expect(xml).toContain('<VariableRate>undefined</VariableRate>');
+  });
+});
