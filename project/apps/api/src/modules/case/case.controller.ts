@@ -99,8 +99,8 @@ export class CaseController {
   }
 
   @Get("stats")
-  getStats(@CurrentUser("tenantId") tenantId: string) {
-    return this.caseService.getStats(tenantId);
+  getStats(@CurrentUser("tenantId") tenantId: string, @CurrentUser("id") actorUserId: string) {
+    return this.caseService.getStats(tenantId, actorUserId); // K-EK-09: dosya listesiyle aynı görünüm kapsamı
   }
 
   // M2-G2: Dosya Sorumlusu picker kaynağı (aktif gerçek kişiler). İzole servise delege; { data } zarfı.
@@ -197,6 +197,7 @@ export class CaseController {
 
   // M2-G3a: Dosya Sorumlusu (gerçek kişi) atama. İzole servise delege; case.service.ts'e dokunmadan.
   // WP-1a: userId (actor) servise geçer → owner-change audit "kim değiştirdi" alanını doldurur.
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Patch(":id/responsible-person")
   assignResponsiblePerson(
     @CurrentUser("tenantId") tenantId: string,
@@ -216,6 +217,7 @@ export class CaseController {
   // ADMIN-only hard guard servis İÇİNDE; izole servise delege. CaseLawyer.isResponsible⇔role coupling +
   // tek CASE_LAWYER audit (changeType=LEGAL_RESPONSIBLE_LAWYER_CHANGED) → history EVENT_CONFIRMED. Sözleşme #473.
   // Operation owner / sorumluPersonelId / CaseStaff.roleOnCase / Task alanlarına DOKUNMAZ.
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Patch(":id/legal-responsible-lawyer")
   async changeLegalResponsibleLawyer(
     @CurrentUser("tenantId") tenantId: string,
@@ -305,6 +307,7 @@ export class CaseController {
     return this.caseService.createHistoricalImport(tenantId, dto, userId, userRole);
   }
 
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Put(":id")
   update(
     @CurrentUser("tenantId") tenantId: string,
@@ -315,6 +318,7 @@ export class CaseController {
     return this.caseService.update(tenantId, id, dto, userId);
   }
 
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Delete(":id")
   async delete(
     @CurrentUser("tenantId") tenantId: string,
@@ -341,6 +345,7 @@ export class CaseController {
     return this.caseService.delete(tenantId, id, userId);
   }
 
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Patch(":id")
   patchFlags(
     @CurrentUser("tenantId") tenantId: string,
@@ -407,8 +412,8 @@ export class CaseController {
    * POST /cases/fix-uyap-codes
    */
   @Post("fix-uyap-codes")
-  async fixUyapCodes(@CurrentUser("tenantId") tenantId: string) {
-    const result = await this.caseService.fixMissingUyapCodes(tenantId);
+  async fixUyapCodes(@CurrentUser("tenantId") tenantId: string, @CurrentUser("id") actorUserId?: string) {
+    const result = await this.caseService.fixMissingUyapCodes(tenantId, actorUserId); // K-EK-09: yalnız görünen dosyalar
     return { success: true, data: result };
   }
 
@@ -427,6 +432,7 @@ export class CaseController {
   /**
    * Not ekle - POST /cases/:id/notes
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Post(":id/notes")
   async addNote(
     @CurrentUser("tenantId") tenantId: string,
@@ -440,6 +446,7 @@ export class CaseController {
   /**
    * Not sil - DELETE /cases/:id/notes/:noteId
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Delete(":id/notes/:noteId")
   async deleteNote(
     @CurrentUser("tenantId") tenantId: string,
@@ -480,6 +487,7 @@ export class CaseController {
    * Borçlu tebligat bilgisini güncelle
    * PATCH /cases/:id/debtors/:caseDebtorId/notification
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Patch(":id/debtors/:caseDebtorId/notification")
   async updateCaseDebtorNotification(
     @CurrentUser("tenantId") tenantId: string,
@@ -515,6 +523,7 @@ export class CaseController {
    * Dosyaya avukat ekle
    * POST /cases/:id/lawyers
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Post(":id/lawyers")
   async addCaseLawyer(
     @CurrentUser("tenantId") tenantId: string,
@@ -533,6 +542,7 @@ export class CaseController {
    * Dosyadan avukat çıkar
    * DELETE /cases/:id/lawyers/:caseLawyerId
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Delete(":id/lawyers/:caseLawyerId")
   async removeCaseLawyer(
     @CurrentUser("tenantId") tenantId: string,
@@ -547,6 +557,7 @@ export class CaseController {
    * Dosyadaki avukatın rol ve yetkilerini güncelle
    * PATCH /cases/:id/lawyers/:caseLawyerId
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Patch(":id/lawyers/:caseLawyerId")
   async updateCaseLawyer(
     @CurrentUser("tenantId") tenantId: string,
@@ -590,6 +601,7 @@ export class CaseController {
    * Dosyaya personel ekle
    * POST /cases/:id/staff
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Post(":id/staff")
   async addCaseStaff(
     @CurrentUser("tenantId") tenantId: string,
@@ -607,6 +619,7 @@ export class CaseController {
    * Dosyadan personel çıkar
    * DELETE /cases/:id/staff/:caseStaffId
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Delete(":id/staff/:caseStaffId")
   async removeCaseStaff(
     @CurrentUser("tenantId") tenantId: string,
@@ -626,6 +639,7 @@ export class CaseController {
    *   yalnız CaseStaff alanları güncellenir; canSign/permissions (lawyer-kopyası, PR-ASSIGN-3b'de
    *   kaldırılacak) SESSİZCE yok sayılır → 3a tek başına 404'ü çözer, geçişte kırmaz.
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Patch(":id/staff/:caseStaffId")
   async updateCaseStaff(
     @CurrentUser("tenantId") tenantId: string,
@@ -663,6 +677,7 @@ export class CaseController {
    * Alacak kalemi ekleme TALEBİ (iki kişi onayı; owner kararı 19.11.2026)
    * POST /cases/:id/dues → 202: Due / kalem OLUŞMAZ, onay talebi açılır (`approvalRequired: true`).
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Post(":id/dues")
   @HttpCode(HttpStatus.ACCEPTED)
   async createDue(
@@ -678,6 +693,7 @@ export class CaseController {
    * Alacak kalemi güncelle
    * PATCH /cases/:id/dues/:dueId
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Patch(":id/dues/:dueId")
   async updateDue(
     @CurrentUser("tenantId") tenantId: string,
@@ -697,6 +713,7 @@ export class CaseController {
    * Alacak kalemi sil
    * DELETE /cases/:id/dues/:dueId
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Delete(":id/dues/:dueId")
   async deleteDue(
     @CurrentUser("tenantId") tenantId: string,
@@ -730,6 +747,7 @@ export class CaseController {
    * Tahsilat ekle
    * POST /cases/:id/collections
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Post(":id/collections")
   async createCollection(
     @CurrentUser("tenantId") tenantId: string,
@@ -788,6 +806,7 @@ export class CaseController {
    * Tahsilat güncelle
    * PATCH /cases/:id/collections/:collectionId
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Patch(":id/collections/:collectionId")
   async updateCollection(
     @CurrentUser("tenantId") tenantId: string,
@@ -822,6 +841,7 @@ export class CaseController {
    * Tahsilat iptal et
    * POST /cases/:id/collections/:collectionId/cancel
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Post(":id/collections/:collectionId/cancel")
   async cancelCollection(
     @CurrentUser("tenantId") tenantId: string,
@@ -847,6 +867,7 @@ export class CaseController {
    * Tahsilat kaydıyla AYNI RECORD_COLLECTION L2 kapısı (üye → ALLOW; üye değil → onay zarfı). Yetki, transaction
    * içinde yeniden doğrulanır (ReceiptObjectScopeAuthorizationService.assertStillAuthorizedInTx).
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Post(":id/collections/:collectionId/allocation/complete")
   async completeCollectionAllocation(
     @CurrentUser("tenantId") tenantId: string,
@@ -882,6 +903,7 @@ export class CaseController {
    * Tahsilat sil
    * DELETE /cases/:id/collections/:collectionId
    */
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Delete(":id/collections/:collectionId")
   async deleteCollection(
     @CurrentUser("tenantId") tenantId: string,

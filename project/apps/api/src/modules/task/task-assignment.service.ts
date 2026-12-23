@@ -7,6 +7,7 @@ import { PersonAvailabilityService } from "@/modules/person-availability/person-
 import { WorkScopePermissionService } from "@/modules/work-scope-permission/work-scope-permission.service";
 import { TASK_HISTORY_EVENT, TaskHistoryChange, diffTaskHistory, newTaskHistoryCorrelationId, taskHistoryUserAuthority, userTaskHistoryRows } from "./task-history";
 import { TASK_REVIEW_ERROR, TASK_REVIEW_EVENT, isAwaitingReview } from "./task-review";
+import { CASE_VIEW_ALL_KEY, caseViewWhereFor, isCaseViewScopeEnabled } from "../case/case-view-scope";
 import { TASK_VIEW_ALL_KEY, isTaskViewScopeEnabled, taskViewCaseLinkWhere } from "./task-view-scope";
 
 export interface TaskAssignment {
@@ -20,14 +21,14 @@ export interface TaskAssignment {
 }
 
 /** F03-C (K5-b / K8): ekran bu iletiyi aynen gösterir — neden ve O ANDAKİ çıkış yolu birlikte. */
-const REVIEWERS_HINT = "(kontrol edebilenler: görevi görebilen büro yöneticileri ve görevi oluşturan)";
+const REVIEWERS_HINT = "(kontrol edebilenler: görevi ve bağlı dosyayı görebilen büro yöneticileri ve görevi oluşturan)";
 const NO_ELIGIBLE_REVIEWER_MESSAGE = {
   /** İşaret konurken (oluşturma / sonradan işaretleme). */
   PLAN: `Bu görevi, işi yapacak kişiden başka kontrol edebilecek kişi yok ${REVIEWERS_HINT}. Görevi başka birine atayın ya da görevi kontrol işareti olmadan kaydedin.`,
   /** İşaretli görev atanırken. */
   ASSIGN: `Bu görevi, işi yapacak kişiden başka kontrol edebilecek kişi yok ${REVIEWERS_HINT}. Görevi başka birine atayın ya da önce kontrol işaretini gerekçeyle kaldırın.`,
   /** Tamamlanırken (K8). */
-  COMPLETE: `Bu görevi, işi yapan kişiden başka kontrol edebilecek kişi yok ${REVIEWERS_HINT}. Görevi görebilen bir yönetici bulunmalı ya da kontrol işareti gerekçeyle kaldırılmalıdır.`,
+  COMPLETE: `Bu görevi, işi yapan kişiden başka kontrol edebilecek kişi yok ${REVIEWERS_HINT}. Görevi ve bağlı dosyayı görebilen bir yönetici bulunmalı ya da kontrol işareti gerekçeyle kaldırılmalıdır.`,
 } as const;
 type NoReviewerMoment = keyof typeof NO_ELIGIBLE_REVIEWER_MESSAGE;
 
@@ -171,7 +172,7 @@ export class TaskAssignmentService {
     if (!audit) throw new ServiceUnavailableException("Görev geçmişi denetim kaydı kullanılamıyor.");
     const manual = pendingLeaveUpdate(tx, existing, actor.id, data);
     if (manual) {
-      if (reason !== "MANUAL" || !(await this.reviewerSeesTask(tx, tenantId, actor.id, existing))) {
+      if (reason !== "MANUAL" || !(await this.candidateCanWrite(tx, tenantId, actor.id, existing))) {
         throw new NotFoundException("Görev bulunamadı");
       }
       await confirmManualLeaveInTx(tx, manual, existing);
@@ -211,9 +212,9 @@ export class TaskAssignmentService {
   /**
    * F03-C (K5b-a) — kontrol edebilenler: aynı büronun aktif ADMIN'leri + görevi oluşturan (aktif, VIEWER değil). `doerUserId`
    * verilirse onunla AYNI KİŞİ olanlar (aynı hesap ya da aynı kişinin başka hesabı; `common/approval-identity`) çıkarılır.
-   * Karar ucu görev görünüm kapsamına bağlıdır (review() → cancellationContext); sayım da AYNI kapsamı uygular: görevi göremeyen
-   * yönetici "kontrol edebilecek kişi" SAYILMAZ (rol tek başına kapsam üretmez). Sorgular sıralıdır (işlem istemcisi eşzamanlı
-   * sorgu çalıştırmaz).
+   * Karar ucu görev yazma kapsamına bağlıdır (review() → cancellationContext; K-EK-09); sayım da AYNI kapsamı uygular: görevi ya
+   * da bağlı dosyayı göremeyen yönetici "kontrol edebilecek kişi" SAYILMAZ (rol tek başına kapsam üretmez). Sorgular sıralıdır
+   * (işlem istemcisi eşzamanlı sorgu çalıştırmaz).
    *
    * @remarks Çağrıldığı yer: assertReviewerExists() → create / update / setReviewRequirement.
    */
@@ -227,26 +228,39 @@ export class TaskAssignmentService {
     const eligible: string[] = [];
     for (const candidate of candidates) {
       if (doerUserId && (await isSameApprovalIdentity(db, candidate, doerUserId, tenantId))) continue;
-      if (!(await this.reviewerSeesTask(db, tenantId, candidate, shape))) continue;
+      if (!(await this.candidateCanWrite(db, tenantId, candidate, shape))) continue;
       eligible.push(candidate);
     }
     return eligible;
   }
 
   /**
-   * F03-C: adayın görevi görüp göremeyeceği — liste kapsamıyla AYNI kural (`taskViewWhereFor`): bayrak kapalı → büro geneli;
-   * açık → `office.tasks.view_all` ALLOW (DENY yoksa) ya da atanan ∪ oluşturan ∪ dosya bağı. Bayrak açık + izin servisi yok →
-   * fail-closed. Görev henüz yazılmamış olabilir (oluşturma / atama değişikliği) → satır yerine yazılacak değerlerle sınanır.
+   * F03-C / K-EK-09: adayın görevde yazıp yazamayacağı — görev yazma kapsamıyla AYNI kural (`taskWriteWhere`): görev görünümü
+   * (oluşturan, atanan, `office.tasks.view_all` ALLOW ya da dosya bağı) VE bağlı dosyanın görünümü (`office.cases.view_all` ALLOW
+   * ya da dosya kapsamı). Kapalı bayrağın koşulu aranmaz. Bayrak açık + izin servisi yok → fail-closed. Görev henüz yazılmamış
+   * olabilir (oluşturma / atama değişikliği) → satır yerine yazılacak değerlerle sınanır.
+   *
+   * @remarks Çağrıldığı yerler: eligibleReviewerIds() (kontrol edebilecek kişi), updateLockedInTx() (izinli kişiye elle atayan),
+   * AssignmentPoolService.assign() (atanacak havuz üyesi).
    */
-  private async reviewerSeesTask(db: Prisma.TransactionClient, tenantId: string, candidateId: string, shape: ReviewTaskShape): Promise<boolean> {
-    if (!isTaskViewScopeEnabled()) return true;
+  async candidateCanWrite(db: Prisma.TransactionClient, tenantId: string, candidateId: string, shape: ReviewTaskShape): Promise<boolean> {
+    const taskScoped = isTaskViewScopeEnabled();
+    const caseScoped = isCaseViewScopeEnabled();
+    if (!taskScoped && !caseScoped) return true;
     if (!this.workScope) {
-      throw new ForbiddenException({ code: "TASK_VIEW_SCOPE_UNRESOLVED", message: "Görev görünüm kapsamı çözümlenemedi" });
+      throw new ForbiddenException(taskScoped
+        ? { code: "TASK_VIEW_SCOPE_UNRESOLVED", message: "Görev görünüm kapsamı çözümlenemedi" }
+        : { code: "CASE_VIEW_SCOPE_UNRESOLVED", message: "Dosya görünüm kapsamı çözümlenemedi" });
     }
-    if (shape.createdById === candidateId || shape.assigneeId === candidateId) return true;
-    if ((await this.workScope.resolve(db, tenantId, candidateId, TASK_VIEW_ALL_KEY)) === "ALLOW") return true;
-    if (!shape.caseId) return false;
-    return (await db.case.count({ where: { id: shape.caseId, ...taskViewCaseLinkWhere(tenantId, candidateId) } })) > 0;
+    const { caseId } = shape;
+    const own = shape.createdById === candidateId || shape.assigneeId === candidateId;
+    const linked = async (scope: Prisma.CaseWhereInput) =>
+      !!caseId && (await db.case.count({ where: { id: caseId, tenantId, AND: [scope] } })) > 0;
+    if (taskScoped && !own && (await this.workScope.resolve(db, tenantId, candidateId, TASK_VIEW_ALL_KEY)) !== "ALLOW"
+      && !(await linked(taskViewCaseLinkWhere(tenantId, candidateId)))) return false;
+    if (!caseScoped || !caseId) return true;
+    const cases = caseViewWhereFor(await this.workScope.resolve(db, tenantId, candidateId, CASE_VIEW_ALL_KEY), tenantId, candidateId);
+    return !cases || linked(cases);
   }
 
   /** Cagrildigi yerler: TaskService.create/update/setReviewRequirement(), assignInTx(). F03-C: işi yapandan (yapacak olandan) başka kontrol edebilecek kişi yoksa 409; ekran nedeni yazar. */

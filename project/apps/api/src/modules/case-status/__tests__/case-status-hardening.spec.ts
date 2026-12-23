@@ -16,6 +16,11 @@ import { FinancialCaseCloseApprovalService } from "../financial-case-close-appro
 const mkGateProceed = () => ({ evaluate: jest.fn().mockResolvedValue({ kind: "PROCEED" }) });
 // P4-2: shadow mock — VARSAYILAN OFF (no-op → davranış/akış değişmez; mevcut testler AYNEN geçer).
 const mkShadowOff = () => ({ evaluate: jest.fn().mockResolvedValue({ flagMode: "off", evaluated: false }) });
+// K-EK-04: ön denetim varsayılan olarak engel bulmaz.
+const mkStatusService = () => ({
+  changeStatus: jest.fn().mockResolvedValue({ id: "c1", caseStatus: "ISLEMDE" }),
+  assertNoPendingFinancialClose: jest.fn().mockResolvedValue(undefined),
+});
 const mkFinancialBypass = () => ({
   isFinancialCloseStatus: jest.fn().mockReturnValue(false),
   requestApproval: jest.fn(),
@@ -28,13 +33,17 @@ const mkFinancialBypass = () => ({
  */
 
 // ---- Service (mock PrismaService) ----
-const mkTx = () => ({
+// K-EK-04: statü değişikliği dosya satırını kilitler ve bekleyen mali kapanış arar; bu testlerde bekleyen talep yoktur
+// (bekleyen talep davranışı: financial-close-pending-status-lock.http.db-gated.integration.spec.ts).
+const mkTx = (caseRow: unknown) => ({
+  $queryRaw: jest.fn().mockResolvedValue([caseRow]),
+  officeApprovalRequest: { findFirst: jest.fn().mockResolvedValue(null) },
   case: { update: jest.fn().mockResolvedValue({ id: "c1", caseStatus: "ISLEMDE" }) },
   caseStatusHistory: { create: jest.fn().mockResolvedValue({}) },
   decisionLog: { create: jest.fn().mockResolvedValue({}) },
 });
 const mkPrisma = (caseRow: unknown, historyRows: unknown[] = []) => {
-  const tx = mkTx();
+  const tx = mkTx(caseRow);
   const prisma = {
     case: { findFirst: jest.fn().mockResolvedValue(caseRow) },
     caseStatusHistory: { findMany: jest.fn().mockResolvedValue(historyRows) },
@@ -149,10 +158,7 @@ describe("H5 — CaseStatusService.getStatusHistory tenant hardening", () => {
 // ---- Controller (mock service) ----
 describe("P2b-2c-1 — CaseStatusController.changeStatus hardening", () => {
   const mk = () => {
-    const service = {
-      changeStatus: jest.fn().mockResolvedValue({ id: "c1", caseStatus: "ISLEMDE" }),
-      getStatusHistory: jest.fn().mockResolvedValue([{ id: "h1" }]),
-    };
+    const service = { ...mkStatusService(), getStatusHistory: jest.fn().mockResolvedValue([{ id: "h1" }]) };
     const observe = { observe: jest.fn().mockResolvedValue(undefined) };
     const gate = mkGateProceed();
     const shadow = mkShadowOff();
@@ -226,7 +232,7 @@ describe("P2b-2c-1 — CaseStatusController.changeStatus hardening", () => {
 
   it("P2b-2c-2 (observe 8): observe FAILURE status mutation'ı ENGELLEMEZ (gerçek observe servisi best-effort)", async () => {
     process.env.GUIDED_OPEN_AUTHZ_MODE = "observe"; // afterEach geri yükler
-    const service = { changeStatus: jest.fn().mockResolvedValue({ id: "c1", caseStatus: "ISLEMDE" }) };
+    const service = mkStatusService();
     const realObserve = new GuidedOpenObserveService(
       { resolve: jest.fn().mockRejectedValue(new Error("resolver boom")) } as never,
       { log: jest.fn().mockRejectedValue(new Error("audit boom")) } as never,
@@ -247,7 +253,7 @@ describe("P2b-2c-1 — CaseStatusController.changeStatus hardening", () => {
 // ---- P3-2C: controller↔gate entegrasyonu (gate'in İÇİ guided-edge-gate.service.spec.ts'te; burada SADECE kontrolcü davranışı) ----
 describe("P3-2C — CaseStatusController ↔ guarded-edge gate entegrasyonu", () => {
   const mkG = (gate: { evaluate: jest.Mock }) => {
-    const service = { changeStatus: jest.fn().mockResolvedValue({ id: "c1", caseStatus: "ISLEMDE" }) };
+    const service = mkStatusService();
     const observe = { observe: jest.fn().mockResolvedValue(undefined) };
     const controller = new CaseStatusController(
       service as unknown as CaseStatusService,
@@ -312,7 +318,7 @@ describe("P3-2C — CaseStatusController ↔ guarded-edge gate entegrasyonu", ()
 
 describe("OWN-29-C — financial case close approval routing", () => {
   const mk = (financial: { isFinancialCloseStatus: jest.Mock; requestApproval: jest.Mock }) => {
-    const service = { changeStatus: jest.fn().mockResolvedValue({ id: "c1", caseStatus: "ISLEMDE" }) };
+    const service = mkStatusService();
     const observe = { observe: jest.fn().mockResolvedValue(undefined) };
     const gate = mkGateProceed();
     const shadow = mkShadowOff();
@@ -374,7 +380,7 @@ describe("OWN-29-C — financial case close approval routing", () => {
 // ---- P4-2: controller↔OfficeApproval shadow (observe-only; effectiveDecision DEĞİŞMEZ) ----
 describe("P4-2 — CaseStatusController ↔ OfficeApproval shadow", () => {
   const mkP4 = () => {
-    const service = { changeStatus: jest.fn().mockResolvedValue({ id: "c1", caseStatus: "ISLEMDE" }) };
+    const service = mkStatusService();
     const observe = { observe: jest.fn().mockResolvedValue(undefined) };
     const gate = { evaluate: jest.fn().mockResolvedValue({ kind: "PROCEED" }) };
     // shadow WOULD_REQUIRE_APPROVAL döner (en sert gölge karar) — yine de akış DEĞİŞMEMELİ
@@ -415,7 +421,7 @@ describe("P4-2 — CaseStatusController ↔ OfficeApproval shadow", () => {
 // ---- P4-3A: controller↔OfficeApproval CREATE (persist-only; controller dönüşü DISCARD eder → response/statü DEĞİŞMEZ) ----
 describe("P4-3A — CaseStatusController ↔ OfficeApproval create (persist-only)", () => {
   const mkP43 = (shadowResult: unknown) => {
-    const service = { changeStatus: jest.fn().mockResolvedValue({ id: "c1", caseStatus: "ISLEMDE" }) };
+    const service = mkStatusService();
     const observe = { observe: jest.fn().mockResolvedValue(undefined) };
     const gate = { evaluate: jest.fn().mockResolvedValue({ kind: "PROCEED" }) };
     const shadow = { evaluate: jest.fn().mockResolvedValue(shadowResult) };
@@ -465,7 +471,7 @@ describe("P4-3A — CaseStatusController ↔ OfficeApproval create (persist-only
 describe("P2b-2c-1 — CHANGE_STATUS HTTP binding (decorator/guard runtime)", () => {
   let app: INestApplication | undefined;
   const service = {
-    changeStatus: jest.fn().mockResolvedValue({ id: "c1", caseStatus: "ISLEMDE" }),
+    ...mkStatusService(),
     getStatusList: jest.fn(),
     getStatusHistory: jest.fn(),
   };

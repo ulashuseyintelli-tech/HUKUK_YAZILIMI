@@ -421,6 +421,8 @@ src/modules/debtor/__tests__/debtor-case-view-scope.http.db-gated.integration.sp
 src/modules/case/__tests__/case-view-scope-alt-routes.http.db-gated.integration.spec.ts
 # F02 P3 tarama S10 (owner 09.11.2026): tek gorev okumasi gorev kapsami + gomulu dosya gorunurlugu (gorev / dosya kapsam farklari acikca olculur) - gercek HTTP + disposable PostgreSQL.
 src/modules/task/__tests__/task-single-read-scope.http.db-gated.integration.spec.ts
+# FINAL R03 K-EK-09: gorev yazma uclari gorev gorunumu + bagli dosya kapsaminda (atama, kontrol, iptal, havuz; yaris dahil).
+src/modules/task/__tests__/task-write-view-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S4 (owner 09.11.2026): borclu tarafi dosyaya bagli okumalar (31 GET: dosya / dosya borclusu / kendi kimlikli + borclu kimlikli yanitlarin suzulmesi) - gercek HTTP + disposable PostgreSQL.
 src/modules/debtor/__tests__/debtor-side-case-view-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S11 (owner T1, 09.11.2026): v28 dosya kimlikli okumalar (olgu / zaman cizelgesi / kosu / eylem kuyrugu / geri bildirim, 15 GET) - gercek HTTP + disposable PostgreSQL.
@@ -435,6 +437,10 @@ src/modules/client-settlement/__tests__/client-settlement-writes-view-scope.http
 src/modules/expense-request/__tests__/expense-read-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S5 / S6 / S7 (owner 09.11.2026): muvekkil beyani / form, otomasyon / risk / AI, bildirim / takvim / banka okumalari (29 uc) - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-view-scope-misc-reads.http.db-gated.integration.spec.ts
+# FINAL R03 K-EK-09: cekirdek modul yazma uclari dosya kapsaminda - kapsam disi istek var olmayanla ayni yaniti alir, hicbir satir yazmaz.
+src/modules/case/__tests__/case-write-view-scope.http.db-gated.integration.spec.ts
+# FINAL R03 K-EK-04: mali kapanis onayi beklerken statu degisikligi 409; onay sonuclaninca yeniden mumkun; yarislar
+src/modules/case-status/__tests__/financial-close-pending-status-lock.http.db-gated.integration.spec.ts
 # F02 P3 K1 (owner 11.11.2026): banka hareket okumalari (hesap hareketleri / eslesmemis / istatistik) yalniz ADMIN; kiraci siniri + P3 maskelemesi - gercek HTTP + disposable PostgreSQL.
 src/modules/bank/__tests__/bank-movement-reads-admin.http.db-gated.integration.spec.ts
 # MESE pilot (owner GO-COMPLETE 12.11.2026): tarihsel dosya aktarimi POST /cases/historical-import (bayrak + ADMIN) - normal POST /cases degismedi, varsayilan kisi / bilgi talebi / acilis masraf talebi yok, tekrar 409 - gercek HTTP + disposable PostgreSQL.
@@ -485,5 +491,7 @@ src/modules/task/__tests__/task-expense-case-link.http.db-gated.integration.spec
 src/modules/client/__tests__/contact-followup-task-history.db-gated.integration.spec.ts
 # F05 R03 PR-1 — gorev ve dosya izinleri, is dagilimi sayaclari ve yoneticiye ozel gorev raporu.
 src/modules/report/__tests__/workload.http.db-gated.integration.spec.ts
+# FINAL R03 K-EK-09: raporlar ve sayaclar aktorun gorebildigi dosyalardan uretilir; buro geneli yalniz office.cases.view_all ile.
+src/modules/report/__tests__/report-view-scope.http.db-gated.integration.spec.ts
 # F05 R03 PR-7 — yetkili yonetim ozeti ve gorev baglantisi.
 src/modules/report/__tests__/work-management.http.db-gated.integration.spec.ts
