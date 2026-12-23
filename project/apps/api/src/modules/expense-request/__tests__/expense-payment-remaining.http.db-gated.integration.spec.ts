@@ -9,6 +9,9 @@ import { AuditService } from '../../audit/audit.service';
 import { CaseBalanceService } from '../../case-balance/case-balance.service';
 import { ClientOffsetService } from '../../client-settlement/client-offset.service';
 import { ClientSettlementReadService } from '../../client-settlement/client-settlement-read.service';
+import { DispositionPostingService } from '../../client-settlement/disposition-posting.service';
+import { OfficeApprovalDomainSyncService } from '../../office-approval/office-approval-domain-sync.service';
+import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 import { CpeRequiredGuard } from '../../policy-engine';
 import { WorkScopePermissionService } from '../../work-scope-permission/work-scope-permission.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
@@ -18,7 +21,8 @@ import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
 import {
-  cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, offsetDto, RemainingWorld, remainingFootprint, seedPostedReimbursement,
+  cleanupRemainingWorld, createRemainingWorld, createWorldPartner, createWorldUser, D, offsetDto, RemainingWorld, remainingFootprint,
+  seedApprovedReimbursement, seedHeldReimbursement, seedPostedReimbursement,
 } from './expense-remaining-world.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
@@ -303,6 +307,80 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
       expect(after).toEqual({ ...before, status: 'CANCELLED', responseNotes: 'Sentetik iptal gerekçesi', audits: after.audits });
       expect(after.audits.filter((action) => action === 'CANCELLED')).toHaveLength(1);
       expect(after.audits).toHaveLength(before.audits.length + 1);
+    });
+
+    describe('B02-EK-2 — açık (kesinleşmemiş) dağıtım satırı varken iptal reddedilir', () => {
+      const distributions = async () => ({
+        dispositions: await db.collectionDisposition.findMany({ where: { tenantId: w.tenantId }, include: { lines: { orderBy: { id: 'asc' } } }, orderBy: { id: 'asc' } }),
+        approvals: await db.officeApprovalRequest.findMany({ where: { tenantId: w.tenantId }, orderBy: { id: 'asc' } }),
+        history: await db.taskHistoryEvent.count({ where: { tenantId: w.tenantId } }),
+      });
+      /** Gerçek öneri + gerçek onay motoru (karar, dağıtım durumunu aynı işlemde eşitler). */
+      function distribution() {
+        const audit = new AuditService(db);
+        const approvals = new OfficeApprovalService(db, audit, new OfficeApprovalDomainSyncService(undefined, undefined, audit));
+        const posting = new DispositionPostingService(db, approvals, new ClientSettlementReadService(db));
+        return {
+          approvals, posting,
+          recommend: async (amount: number) => {
+            const { dispositionId, lines } = await seedHeldReimbursement(db, w, amount);
+            const { approvalRequestId } = await posting.recommend(w.tenantId, dispositionId, { lines } as never, { userId: w.adminId });
+            return { dispositionId, lines, approvalRequestId };
+          },
+        };
+      }
+      const statusOf = async (dispositionId: string) => (await db.collectionDisposition.findUniqueOrThrow({ where: { id: dispositionId } })).status;
+
+      it.each([
+        ['reddedilince', async (d: ReturnType<typeof distribution>, approvalId: string) => d.approvals.reject(approvalId, await createWorldPartner(db, w, 'approver'), 'Sentetik ret')],
+        ['geri çekilince', (d: ReturnType<typeof distribution>, approvalId: string) => d.approvals.cancel(approvalId, w.adminId)],
+      ] as const)('önerilmiş dağıtım → 409 EXPENSE_CANCEL_OPEN_DISTRIBUTION ve iz kalmaz; dağıtım %s aynı iptal geçer', async (_label, resolve) => {
+        const task = await db.task.create({ data: { tenantId: w.tenantId, caseId: w.caseId, title: 'Sentetik masraf görevi', status: 'PENDING' } as never });
+        await db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { taskId: task.id } });
+        const d = distribution();
+        const { dispositionId, lines, approvalRequestId } = await d.recommend(400);
+        expect(await statusOf(dispositionId)).toBe('DISTRIBUTION_RECOMMENDED');
+        const before = [await footprint(), await distributions()];
+
+        const refused = await cancel();
+        expect([refused.status, refused.body.code, refused.body.message]).toEqual([409, 'EXPENSE_CANCEL_OPEN_DISTRIBUTION', expect.stringContaining('400.00 TRY')]);
+        expect([await footprint(), await distributions()]).toEqual(before);
+
+        await resolve(d, approvalRequestId);
+        expect(await statusOf(dispositionId)).toBe('HELD_PENDING_DISTRIBUTION'); // satırlar durur, artık tutar ayırmaz
+        const done = await cancel();
+        expect([done.status, done.body.status]).toEqual([201, 'CANCELLED']);
+        expect((await footprint()).tasks).toEqual(['COMPLETED:AUTO_SYSTEM']);
+        // Çözülen dağıtım, iptal edilmiş talebe yeniden önerilemez (mevcut hedef doğrulaması).
+        await expect(d.posting.recommend(w.tenantId, dispositionId, { lines } as never, { userId: w.adminId }))
+          .rejects.toMatchObject({ response: { code: 'EXPENSE_REIMBURSEMENT_CANCELLED' } });
+      });
+
+      it('onaylanmış, kesinleşmemiş dağıtım da engeldir (409, iz yok)', async () => {
+        await seedApprovedReimbursement(db, w, 250);
+        const before = [await footprint(), await distributions()];
+        const refused = await cancel();
+        expect([refused.status, refused.body.code]).toEqual([409, 'EXPENSE_CANCEL_OPEN_DISTRIBUTION']);
+        expect([await footprint(), await distributions()]).toEqual(before);
+      });
+
+      it('başka talebin ya da başka büronun açık dağıtımı engel değildir', async () => {
+        const other = await db.expenseRequest.create({ data: {
+          tenantId: w.tenantId, caseId: w.caseId, clientId: w.clientId, createdById: w.adminId, totalAmount: D(500), currency: 'TRY', status: 'SENT', expenseApprovalStatus: 'APPROVED',
+        } });
+        const dispositionId = await seedApprovedReimbursement(db, w, 250);
+        await db.collectionDispositionLine.updateMany({ where: { dispositionId }, data: { expenseRequestId: other.id } });
+        // Satırın talep alanı yabancı anahtar taşımaz: başka büronun satırı aynı kimliği gösterse de bu büronun iptalini etkilemez.
+        const foreign = await createRemainingWorld(db);
+        try {
+          const foreignDisposition = await seedApprovedReimbursement(db, foreign, 100);
+          await db.collectionDispositionLine.updateMany({ where: { dispositionId: foreignDisposition }, data: { expenseRequestId: w.expenseRequestId } });
+          const done = await cancel();
+          expect([done.status, done.body.status]).toEqual([201, 'CANCELLED']);
+        } finally {
+          await cleanupRemainingWorld(db, foreign);
+        }
+      });
     });
 
     it('iptal edilmiş talebin aynı gerekçeli tekrarı yine mevcut kaydı döndürür (ikinci denetim satırı yok)', async () => {

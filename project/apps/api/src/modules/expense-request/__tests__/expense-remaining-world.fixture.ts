@@ -119,6 +119,26 @@ export async function seedPostedReimbursement(db: PrismaClient, w: RemainingWorl
   };
 }
 
+/** Ortak (PARTNER) kartı olan ikinci hesap: dağıtım onayında talep edenden FARKLI karar veren kişi. */
+export async function createWorldPartner(db: PrismaClient, w: RemainingWorld, key: string): Promise<string> {
+  const userId = await createWorldUser(db, w, key);
+  await db.lawyer.create({ data: { tenantId: w.tenantId, name: 'Synthetic', surname: key, lawyerRank: 'PARTNER', userId } });
+  return userId;
+}
+
+/** Bekletilen (HELD_PENDING_DISTRIBUTION) dağıtım + gerçek `DispositionPostingService.recommend` çağrısının satırları. */
+export async function seedHeldReimbursement(db: PrismaClient, w: RemainingWorld, amount: string | number) {
+  const collectionId = await seedCollection(db, w, D(amount));
+  const dispositionId = (await db.collectionDisposition.create({
+    data: {
+      tenantId: w.tenantId, caseId: w.caseId, collectionId, beneficiaryScope: 'SINGLE_CASE_CLIENT', caseClientId: w.caseClientId,
+      status: 'HELD_PENDING_DISTRIBUTION', totalAmount: D(amount), currency: currencyOf(w), createdById: w.adminId,
+    } as never,
+  })).id;
+  const lines = [{ type: 'CLIENT_EXPENSE_REIMBURSEMENT', amount: String(amount), expenseRequestId: w.expenseRequestId, caseClientId: w.caseClientId }];
+  return { dispositionId, lines };
+}
+
 /** Onaylanmış, henüz kayda geçmemiş (DISTRIBUTION_APPROVED) masraf iadesi dağıtımı — gerçek `post` çağrısının girdisi. */
 export async function seedApprovedReimbursement(db: PrismaClient, w: RemainingWorld, amount: string | number): Promise<string> {
   const collectionId = await seedCollection(db, w, D(amount));

@@ -801,6 +801,15 @@ export class ExpenseRequestService {
       if (activeReimbursement.gt(0)) {
         throw new ConflictException({ code: 'EXPENSE_CANCEL_ACTIVE_REIMBURSEMENT', message: 'Talebe uygulanmış, ters çevrilmemiş masraf iadesi var; önce iade ters çevrilmelidir' });
       }
+      // FINAL R03 B02-EK-2: kesinleşmemiş (önerilmiş / onaylanmış) dağıtım bu talebe tutar ayırmışsa önce dağıtım çözülür; aksi
+      // halde onaylı dağıtım iptal edilmiş talebe kesinleştirilemez ve takılı kalırdı. Kesinleştirme aynı ortak kilidi kullanır.
+      const reserved = (await sumOpenReimbursementReservations(tx, tenantId, [existing.id])).get(existing.id);
+      if (reserved) {
+        throw new ConflictException({
+          code: 'EXPENSE_CANCEL_OPEN_DISTRIBUTION',
+          message: `Kesinleşmemiş bir tahsilat dağıtımı bu talebe ${reserved.toFixed(2)} ${existing.currency} ayırmış; önce dağıtım sonuçlandırılmalıdır (onay bekliyorsa reddedilmeli ya da geri çekilmelidir)`,
+        });
+      }
       const cancelled = await tx.expenseRequest.update({ where: { id }, data: { status: 'CANCELLED', responseNotes: cancellationReason } });
       await tx.expenseAuditLog.create({ data: {
         expenseRequestId: existing.id, action: 'CANCELLED', userId: actor.id,

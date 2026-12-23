@@ -266,14 +266,16 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
       expect([after.status, after.audits, after.applications]).toEqual(['SENT', [], ['APPLY:400.00']]);
     });
 
-    it('önce iptal (kilit altında), sonra iade: iade bekler ve iptal edilmiş talebe uygulanmaz', async () => {
+    // FINAL R03 B02-EK-2: açık dağıtım satırı varken iptal reddedilir → kilidi önce alan iptal de iadeyi engellemez.
+    it('önce iptal (kilit altında), sonra iade: iptal açık dağıtım nedeniyle 409 alır ve iz bırakmaz; bekleyen iade kayda geçer', async () => {
       const dispositionId = await seedApprovedReimbursement(observer, w, 400);
       const cancelling = expenseService(a);
       const state = holdAfter(cancelling, 'findLockedRequest');
       const [cancelled, posted] = await race(state, cancel(cancelling), () => post(dispositionId));
-      expect([status(cancelled), status(posted)]).toEqual(['OK', 400]);
+      expect([status(cancelled), code(cancelled), status(posted)]).toEqual([409, 'EXPENSE_CANCEL_OPEN_DISTRIBUTION', 'OK']);
       const after = await footprint();
-      expect([after.status, after.applications]).toEqual(['CANCELLED', []]);
+      expect([after.status, after.responseNotes, after.audits, after.applications]).toEqual(['SENT', null, [], ['APPLY:400.00']]);
+      expect(await remaining()).toBe('600.00');
     });
 
     it('önce iptal (kilit altında), sonra mahsup: mahsup komutu iptalin tuttuğu ortak kilitte bekler (F07 tarafı)', async () => {
