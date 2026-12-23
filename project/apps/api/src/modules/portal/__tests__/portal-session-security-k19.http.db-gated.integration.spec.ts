@@ -168,6 +168,13 @@ dbDescribe('F09 K19 — portal oturum ve parola güvenliği (gerçek HTTP, JWT, 
       expect(statuses.filter(status => status !== 201 && status !== 401)).toEqual([]);
       expect((await row(own)).tokenVersion).toBe(1);
       expect(await audits(own)).toHaveLength(1);
+
+      // HTTP istekleri kapıda sıraya girebilir; altısı da kapıyı aynı sürümle geçmişse sonuç yine tektir.
+      const next = await login(foreign);
+      await Promise.all(Array.from({ length: 6 }, () => portal.logout({ id: foreign.portalId, tenantId: foreign.tenantId, tokenVersion: 0 })));
+      expect((await row(foreign)).tokenVersion).toBe(1);
+      expect(await audits(foreign)).toHaveLength(1);
+      expect(await alive(next)).toBe(false);
     });
 
     it('geciken çıkış isteği, parola değişikliğinden sonra açılmış oturumu düşürmez', async () => {
@@ -216,16 +223,17 @@ dbDescribe('F09 K19 — portal oturum ve parola güvenliği (gerçek HTTP, JWT, 
 
     it('sınır aşılınca 429: neden ve bekleme süresi yazar, doğru parola da denenmez; parola, oturum ve giriş etkilenmez', async () => {
       const token = await login(own);
-      await wrong(token, LIMIT);
-      const before = await row(own);
       const compare = jest.spyOn(bcrypt, 'compare');
+      await wrong(token, LIMIT);
+      expect(compare).toHaveBeenCalledTimes(LIMIT); // olumlu kontrol: sayım servisin gerçek karşılaştırmasını görüyor
+      const before = await row(own);
       for (const password of [WRONG, PASSWORD]) {
         const denied = await change(token, password).expect(429);
         expect(denied.body).toEqual({ statusCode: 429, message: 'Mevcut şifre çok fazla kez yanlış girildi. 5 dakika sonra tekrar deneyin.', retryAfter: expect.any(Number) });
         expect(denied.body.retryAfter).toBeGreaterThan(BLOCK_SECONDS - 60);
         expect(denied.body.retryAfter).toBeLessThanOrEqual(BLOCK_SECONDS);
       }
-      expect(compare).not.toHaveBeenCalled();
+      expect(compare).toHaveBeenCalledTimes(LIMIT); // reddedilen iki istek parolayı denemedi
       expect(await row(own)).toEqual(before);
       expect(await audits(own)).toEqual([]);
       expect(await alive(token)).toBe(true);
@@ -256,9 +264,11 @@ dbDescribe('F09 K19 — portal oturum ve parola güvenliği (gerçek HTTP, JWT, 
 
     it('eşzamanlı istekler sınırı aşamaz: karşılaştırmaya en çok on deneme ulaşır', async () => {
       const token = await login(own);
+      const compare = jest.spyOn(bcrypt, 'compare');
       const statuses = (await Promise.all(Array.from({ length: 30 }, () => change(token, WRONG)))).map(res => res.status);
       expect(statuses.filter(status => status === 401)).toHaveLength(LIMIT);
       expect(statuses.filter(status => status === 429)).toHaveLength(30 - LIMIT);
+      expect(compare).toHaveBeenCalledTimes(LIMIT);
     });
 
     it('sınır hesap başınadır: aynı hesabın öteki oturumu da sayılır, komşu müvekkil etkilenmez', async () => {
