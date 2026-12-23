@@ -5,7 +5,7 @@ import type { Response } from 'express';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
-import { assertClientExpensesVisible, CLIENT_STATEMENT_EXPENSE_SCOPE_DENIED } from '../client-settlement/expense-visibility';
+import { assertStatementExpensesVisible } from '../client-settlement/expense-visibility';
 import { isExpenseViewScopeEnabled } from '../expense-request/expense-view-scope';
 import { ClientStatementNativeService } from './client-statement-native.service';
 import { ClientStatementNativeMonthlyService } from './client-statement-native-monthly.service';
@@ -32,7 +32,7 @@ export class ClientStatementNativeController {
 
   /** Y-73: set masraf tutarı taşır. Bayrak kapalıyken ek sorgu yok; müvekkil / set kapsamından SONRA sorulur. */
   private assertExpensesVisible(req: NativeRequest, clientId: string): Promise<void> {
-    return assertClientExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, clientId, undefined, CLIENT_STATEMENT_EXPENSE_SCOPE_DENIED);
+    return assertStatementExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, { clientId });
   }
 
   /** Kimliğiyle yazılan set. Bulunamayan / kapsam dışı set burada karara bağlanmaz: servis kendi 404'ünü verir ve hiçbir şey yazmaz. */

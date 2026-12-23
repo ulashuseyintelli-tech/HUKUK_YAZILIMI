@@ -92,7 +92,8 @@ export class ClientAccountingController {
       if (!(scope === 'case' && caseId)) await viewScope.assertAllClientCasesVisible(req.user.tenantId, req.user.id, clientId);
     }
     // Y-40: masraf kapsamı da aynı ayrımla sorulur (tek dosya → o dosyanın masrafları; müvekkil geneli → hepsi).
-    await assertClientExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, clientId, scope === 'case' && caseId ? caseId : undefined);
+    // Dosya geneli avans satırı dönecekse dosyadaki öteki alacaklıların masrafları da sayılır.
+    await assertClientExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, clientId, scope === 'case' && caseId ? caseId : undefined, group === 'CLIENT_SPECIFIC');
     const data = await this.movementsReadService.getClientAccountingMovements(req.user.tenantId, clientId, {
       scope,
       caseId,

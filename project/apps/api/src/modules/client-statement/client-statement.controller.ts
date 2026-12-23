@@ -16,7 +16,7 @@ import {
 } from './dto/client-statement.dto';
 import { CaseViewScoped, ClientTotalViewScoped } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
-import { assertClientExpensesVisible, CLIENT_STATEMENT_EXPENSE_SCOPE_DENIED } from '../client-settlement/expense-visibility';
+import { assertStatementExpensesVisible } from '../client-settlement/expense-visibility';
 import { isExpenseViewScopeEnabled } from '../expense-request/expense-view-scope';
 import { PrismaService } from '../../prisma/prisma.service';
 
@@ -49,8 +49,8 @@ export class ClientStatementController {
   ) {}
 
   /** Y-73: ekstre masraf tutarı taşır; dosya kapsamından SONRA sorulur (görünmeyen dosya / müvekkil önce kendi yanıtını alır). */
-  private assertExpensesVisible(req: AuthRequest, clientId: string, caseId?: string | null): Promise<void> {
-    return assertClientExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, clientId, caseId ?? undefined, CLIENT_STATEMENT_EXPENSE_SCOPE_DENIED);
+  private assertExpensesVisible(req: AuthRequest, source: { clientId: string } | { caseId: string }): Promise<void> {
+    return assertStatementExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, source);
   }
 
   /**
@@ -64,7 +64,7 @@ export class ClientStatementController {
     } else if (viewScope) {
       await viewScope.assertAllClientCasesVisible(req.user.tenantId, req.user.id, record.clientId);
     }
-    await this.assertExpensesVisible(req, record.clientId, record.caseId);
+    await this.assertExpensesVisible(req, record.caseId ? { caseId: record.caseId } : { clientId: record.clientId });
   }
 
   /** Kendi kimliğiyle yazılan ekstre: iki bayrak da kapalıyken ek sorgu yok; var olmayan ekstreyi servis aynı 404 ile karşılar. */
@@ -132,7 +132,7 @@ export class ClientStatementController {
     @Param('caseId') caseId: string,
     @Body() dto: CreateClientStatementDto,
   ) {
-    await this.assertExpensesVisible(req, dto.clientId, caseId);
+    await this.assertExpensesVisible(req, { caseId });
     return this.service.create(req.user.tenantId, caseId, req.user.id, dto);
   }
 
@@ -147,7 +147,7 @@ export class ClientStatementController {
     @Param('clientId') clientId: string,
     @Body() dto: CreateClientLevelStatementDto,
   ) {
-    await this.assertExpensesVisible(req, clientId);
+    await this.assertExpensesVisible(req, { clientId });
     return this.service.createClientLevel(req.user.tenantId, clientId, req.user.id, dto);
   }
 
@@ -182,8 +182,7 @@ export class ClientStatementController {
     @Query('status') status?: ClientStatementStatus,
   ) {
     const rows = await this.service.listByCase(req.user.tenantId, caseId, status);
-    // Dosyada birden çok müvekkilin ekstresi olabilir; eksik liste değil, neden döner.
-    for (const clientId of new Set(rows.map(row => row.clientId))) await this.assertExpensesVisible(req, clientId, caseId);
+    if (rows.length) await this.assertExpensesVisible(req, { caseId });
     return rows;
   }
 
@@ -198,7 +197,7 @@ export class ClientStatementController {
     @Param('clientId') clientId: string,
     @Query('status') status?: ClientStatementStatus,
   ) {
-    await this.assertExpensesVisible(req, clientId);
+    await this.assertExpensesVisible(req, { clientId });
     return this.service.listByClient(req.user.tenantId, clientId, status);
   }
 

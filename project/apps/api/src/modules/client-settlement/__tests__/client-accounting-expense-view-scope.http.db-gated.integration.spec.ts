@@ -27,7 +27,7 @@ const describeDb = url ? describe : describe.skip;
 
 const DENIED = {
   code: 'EXPENSE_VIEW_SCOPE_CLIENT_TOTAL',
-  message: 'Bu müvekkilin tüm masraflarını görme yetkiniz olmadığı için müvekkil carisi gösterilemiyor',
+  message: 'Bu müvekkilin ve dosyalarının tüm masraflarını görme yetkiniz olmadığı için müvekkil carisi gösterilemiyor',
 };
 
 describeDb('Y-40 — müvekkil carisinde masraf görünüm kapsamı (gerçek HTTP + tek kullanımlık PostgreSQL)', () => {
@@ -120,6 +120,48 @@ describeDb('Y-40 — müvekkil carisinde masraf görünüm kapsamı (gerçek HTT
     // Onaylayanı boş olan ve başkasının oluşturduğu talep de gizli sayılır; kullanıcının kendi talebi sayılmaz.
     await db.expenseRequest.update({ where: { id: hidden.id }, data: { createdById: actors.linked } });
     for (const path of PATHS) expect((await get(actors.linked, path)).status).toBe(200);
+  });
+
+  it('aynı dosyadaki öteki alacaklının gizli masrafı dosya geneli avans satırından ve toplamından okunamaz', async () => {
+    const other = (await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Other' } })).id;
+    const link = await db.caseClient.create({ data: { caseId: w.caseId, clientId: other, role: 'ORTAK_ALACAKLI' } });
+    // Aktör sorulan müvekkilin bütün masraflarını görür (kendi oluşturdu); gizli olan yalnız öteki alacaklınınkidir.
+    await db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { createdById: actors.none } });
+    const hidden = await request(w.caseId, w.adminId, { clientId: other, totalAmount: D(777) });
+    // Defter satırını gerçek ödeme komutu yazar.
+    const paid = await http.post(w.adminId, `/expense-requests/${hidden.id}/payment`, {
+      amount: 777, paymentDate: '2026-02-01T10:00:00.000Z', method: 'BANK_TRANSFER', idempotencyKey: `y40-${w.suffix}`,
+    });
+    expect(paid.status).toBe(201);
+    const caseWide = [...PATHS, caseMovements(w.caseId), 'movements?group=CASE_CONTEXT', 'movements?group=bilinmeyen'];
+    const before = await get(actors.none, 'movements'); // bayrak kapalı: bugünkü davranış, satır görünür
+    expect(before.body.data.items.filter((i: { sourceType: string }) => i.sourceType === 'CASE_BALANCE').map((i: { amount: string }) => i.amount)).toEqual(['777']);
+
+    expenseFlag.on();
+    expect((await http.get(actors.none, `/expense-requests/${hidden.id}`)).status).toBe(404);
+    for (const path of caseWide) {
+      const res = await get(actors.none, path);
+      deniedBody(res);
+      expect(JSON.stringify(res.body)).not.toContain('777');
+    }
+    // Yalnız müvekkile özgü satırlar dosya geneli tutar taşımaz: okunur ve öteki alacaklının tutarı yoktur.
+    const own = await get(actors.none, 'movements?group=CLIENT_SPECIFIC');
+    expect(own.status).toBe(200);
+    expect(own.body.data.items.length).toBeGreaterThan(0);
+    expect(JSON.stringify(own.body)).not.toContain('777');
+    // Öteki dosyanın hareketinde bu dosyanın gizli masrafı aranmaz.
+    expect((await get(actors.none, caseMovements(secondCaseId))).status).toBe(200);
+    // Bütün masrafları gören ve bu dosyada masrafı kendisi oluşturan kullanıcı okur.
+    for (const path of caseWide) expect((await get(actors.granted, path)).status).toBe(200);
+    await db.expenseRequest.update({ where: { id: hidden.id }, data: { createdById: actors.none } });
+    for (const path of caseWide) expect((await get(actors.none, path)).status).toBe(200);
+    // Sorulan müvekkil dosyada alacaklı değilse dosya geneli satır dönmez; yalnız kendi masrafı aranır.
+    await db.expenseRequest.update({ where: { id: hidden.id }, data: { createdById: w.adminId } });
+    await db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { clientId: other } });
+    await db.caseClient.update({ where: { id: link.id }, data: { role: 'VEKIL' } });
+    await db.expenseRequest.update({ where: { id: hidden.id }, data: { clientId: w.clientId } });
+    const outsider = await http.get(actors.none, `/clients/${other}/accounting/movements`);
+    expect([outsider.status, JSON.stringify(outsider.body).includes('777')]).toEqual([200, false]);
   });
 
   it('bütün masrafları gören kullanıcı ve masrafı olmayan müvekkil bugünkü yanıtı aynen alır', async () => {

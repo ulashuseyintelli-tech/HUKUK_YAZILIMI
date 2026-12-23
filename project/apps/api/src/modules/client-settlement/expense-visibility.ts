@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service';
 import { embeddedExpenseScope, type CaseViewScopeService } from '../case/case-view-scope.service';
 import { EXPENSE_VIEW_ALL_KEY, expenseViewWhereFor, isExpenseViewScopeEnabled } from '../expense-request/expense-view-scope';
+import { ELIGIBLE_ROLES } from './client-settlement-read.service';
 import type { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 
 /**
@@ -27,20 +28,17 @@ export async function actorExpenseScopeWhere(
 /** Y-40: tek gövde (hangi masrafın gizli olduğu, sayısı ve tutarı verilmez); dosya kapsamındaki reddin masraf karşılığı. */
 export const CLIENT_EXPENSE_TOTAL_SCOPE_DENIED = {
   code: 'EXPENSE_VIEW_SCOPE_CLIENT_TOTAL',
-  message: 'Bu müvekkilin tüm masraflarını görme yetkiniz olmadığı için müvekkil carisi gösterilemiyor',
-} as const;
-
-/** Y-73: aynı kural, ekstre metniyle (ekstre satırları ve bakiyesi masraf tutarı taşır). */
-export const CLIENT_STATEMENT_EXPENSE_SCOPE_DENIED = {
-  code: CLIENT_EXPENSE_TOTAL_SCOPE_DENIED.code,
-  message: 'Bu müvekkilin tüm masraflarını görme yetkiniz olmadığı için ekstre gösterilemiyor ve değiştirilemiyor',
+  message: 'Bu müvekkilin ve dosyalarının tüm masraflarını görme yetkiniz olmadığı için müvekkil carisi gösterilemiyor',
 } as const;
 
 /**
  * Y-40 — müvekkil carisi (toplam ve hareket) masraf tutarı taşır: aktör müvekkilin BÜTÜN masraf taleplerini (tek dosya istenmişse
  * o dosyadakileri) göremiyorsa 403; eksik toplam üretilmez. İptal edilmiş talep de sayılır (ödemesi hareketlerde görünür).
+ * Cari, müvekkilin alacaklı olduğu dosyaların DOSYA GENELİ avans bakiyesini ve hareketlerini de taşır; bunlara öteki alacaklıların masraf
+ * ödemeleri de yazılır. Bu yüzden o dosyaların bütün talepleri sayılır. `clientOnly`: yanıt dosya geneli satır taşımıyorsa
+ * (movements?group=CLIENT_SPECIFIC) yalnız müvekkilin kendi talepleri.
  * Bayrak kapalı → sorgu yok. "Gizli var mı" sorusu iki sayımın farkıdır: `NOT` süzgeci onaylayanı boş satırı düşürürdü.
- * Callers: ClientAccountingController.{movements,summary,summaryByCurrency}; Y-73: ClientStatementController, ClientStatementNativeController.
+ * Callers: ClientAccountingController.{movements,summary,summaryByCurrency}.
  */
 export async function assertClientExpensesVisible(
   prisma: PrismaService | undefined,
@@ -49,12 +47,50 @@ export async function assertClientExpensesVisible(
   actorUserId: string | undefined,
   clientId: string,
   caseId?: string,
-  denied: { code: string; message: string } = CLIENT_EXPENSE_TOTAL_SCOPE_DENIED,
+  clientOnly = false,
+): Promise<void> {
+  await assertExpensesVisible(prisma, viewScope, tenantId, actorUserId, CLIENT_EXPENSE_TOTAL_SCOPE_DENIED, {
+    tenantId,
+    ...(caseId ? { caseId } : {}),
+    ...(clientOnly
+      ? { clientId }
+      : { OR: [{ clientId }, { case: { caseClients: { some: { clientId, role: { in: ELIGIBLE_ROLES } } } } }] }),
+  });
+}
+
+/** Y-73: ekstre metni; kod cari kapısıyla aynıdır. */
+export const CLIENT_STATEMENT_EXPENSE_SCOPE_DENIED = {
+  code: CLIENT_EXPENSE_TOTAL_SCOPE_DENIED.code,
+  message: 'Bu ekstredeki tüm masrafları görme yetkiniz olmadığı için ekstre gösterilemiyor ve değiştirilemiyor',
+} as const;
+
+/**
+ * Y-73 — ekstre satırları ve bakiyesi masraf tutarı taşır. Süzgeç ekstrenin KENDİ kaynağıdır (`ClientStatementService`): dosya ekstresi
+ * dosyanın bütün taleplerini, müvekkil düzeyi (ve para birimi başına) ekstre yalnız müvekkilin taleplerini okur.
+ * Callers: ClientStatementController, ClientStatementNativeController.
+ */
+export async function assertStatementExpensesVisible(
+  prisma: PrismaService | undefined,
+  viewScope: CaseViewScopeService | undefined,
+  tenantId: string,
+  actorUserId: string | undefined,
+  source: { clientId: string } | { caseId: string },
+): Promise<void> {
+  await assertExpensesVisible(prisma, viewScope, tenantId, actorUserId, CLIENT_STATEMENT_EXPENSE_SCOPE_DENIED, { tenantId, ...source });
+}
+
+/** Ortak gövde: bayrak kapalı → sorgu yok; `where` içindeki taleplerden biri bile gizliyse 403. */
+async function assertExpensesVisible(
+  prisma: PrismaService | undefined,
+  viewScope: CaseViewScopeService | undefined,
+  tenantId: string,
+  actorUserId: string | undefined,
+  denied: { code: string; message: string },
+  where: Prisma.ExpenseRequestWhereInput,
 ): Promise<void> {
   const scope = await embeddedExpenseScope(viewScope, tenantId, actorUserId);
   if (!scope) return;
   if (!prisma) throw new ForbiddenException(denied);
-  const where: Prisma.ExpenseRequestWhereInput = { tenantId, clientId, ...(caseId ? { caseId } : {}) };
   const total = await prisma.expenseRequest.count({ where });
   if (total && (await prisma.expenseRequest.count({ where: { AND: [where, scope] } })) !== total) {
     throw new ForbiddenException(denied);

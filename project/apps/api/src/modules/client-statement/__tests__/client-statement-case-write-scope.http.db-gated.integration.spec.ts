@@ -178,6 +178,16 @@ describeDb("K-EK-09 — ekstre yazım uçları dosya görünüm kapsamı (gerçe
         for (const call of calls()) expect((await call()).status).toBeLessThan(300);
       });
 
+      it("dosya ekstresi dosyanın bütün masraflarını taşır: öteki müvekkilin gizli masrafı da kapatır; müvekkil düzeyi ekstreyi kapatmaz", async () => {
+        const grants = { tenantId: w.tA, subjectUserId: w.u.allow, permissionKey: EXPENSE_VIEW_ALL_KEY };
+        await db.permissionGrant.deleteMany({ where: grants });
+        const clean = (await db.client.create({ data: { tenantId: w.tA, type: "COMPANY", displayName: `TEMIZ-${w.suffix}` } as never })).id;
+        await db.caseClient.create({ data: { caseId: w.c.c6, clientId: clean, role: "ALACAKLI" } as never }); // c6'da masraf yalnız öteki müvekkilin
+        const res = await createCase(w.u.allow, w.c.c6, clean);
+        expect([res.status, res.body]).toEqual([403, DENIED]);
+        expect((await http.post(w.u.allow, `/client-statements/client/${clean}`, period())).status).toBe(201);
+      });
+
       it("dosya kapsamı önce konuşur: görünmeyen dosya ve olmayan ekstre bugünkü 404'ü alır; dosyaya bağlı kişi çalışmayı sürdürür", async () => {
         expectHiddenResponse(await http.get(w.u.nobody, `/client-statements/${(await statement("c6")).id}`), STATEMENT_NOT_FOUND, ["123.45"]);
         expectHiddenResponse(await http.get(w.u.link, `/client-statements/${w.missing}`), STATEMENT_NOT_FOUND, [w.suffix]);
