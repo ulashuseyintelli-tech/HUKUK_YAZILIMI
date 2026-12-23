@@ -61,8 +61,7 @@ describeDb("FINAL R03 K-EK-02 — ilk ödemede avans hesabı aynı işlemde aç�
     flag.off();
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await db.$connect();
-    app = await buildScopeApp(() => db, [ExpenseRequestModule]);
-    await app.listen(0, "127.0.0.1"); // eşzamanlı istekler aynı dinleyiciyi paylaşır
+    app = await buildScopeApp(() => db, [ExpenseRequestModule]); // kalıcı dinler: eşzamanlı istekler aynı dinleyiciyi paylaşır
   });
   beforeEach(async () => {
     tenantId = await createOffice(db, "kek02");
