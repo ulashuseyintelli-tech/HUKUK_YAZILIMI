@@ -202,7 +202,7 @@ describe('F08 EK-4 / B15-6a — takip talebi: vergi dairesi satırı (PDF = Word
   it.each([
     ['ilçe kayıtlı', undefined, { creditor: DISTRICT, debtor: DEBTOR_DISTRICT }],
     ['vergi dairesi yalnız boşluk', '   ', { creditor: DISTRICT, debtor: DEBTOR_DISTRICT }],
-    ['ilçe de boş', undefined, {}],
+    ['ilçe de boş', undefined, { creditor: undefined, debtor: undefined }],
   ])('vergi dairesi BOŞ tüzel kişi (%s): satırda yalnız vergi numarası yazılır; ilçe ve yer tutucu basılmaz', async (_label, blank, districts) => {
     const { pdf, word } = await outputs(companyData({ creditor: blank, debtor: blank }, districts));
     const creditorLine = `Sentetik Ticaret A.Ş. (Vergi Numarası: ${VKN})`;
