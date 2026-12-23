@@ -28,6 +28,7 @@ import { previewCekFormation, type CekFormationPreviewInput } from '../claim-ite
 import { PrismaService } from '../../prisma/prisma.service';
 import { FeeEngineService } from '../fee-engine/fee-engine.service';
 import { resolveClientAddress } from '../client/client-address-resolver';
+import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import type { TDocumentDefinitions } from 'pdfmake/interfaces';
 import { getTemplatePdfFonts, TEMPLATE_PDF_FONT } from './template-pdf-fonts';
 import { buildGridLine } from './template-pdf-text-grid';
@@ -648,11 +649,13 @@ export class TemplateEngineService {
           postalCode: c.client?.postalCode,
           addresses: c.client?.addresses,
         });
+        // K-EK-20: tür değişmiş kayıtta öteki türün numarası belgeye taşınmaz.
+        const identity = effectiveClientIdentityColumns<any>(c.client ?? {});
         return {
           type: c.client?.type || 'INDIVIDUAL',
           name: c.client?.displayName || c.client?.name || '',
-          identityNo: c.client?.tckn,
-          taxNo: c.client?.vkn,
+          identityNo: identity.tckn,
+          taxNo: identity.vkn,
           // FINAL-R01 B15-6a: kayıtlı vergi dairesi resmî çıktıya taşınır (boşsa alan taşınmaz; F08 EK-4: ilçe yedeği yok).
           taxOffice: registeredTaxOffice(c.client?.taxOffice),
           address: resolved.line || undefined,
@@ -966,17 +969,6 @@ export class TemplateEngineService {
       content = content.replace(/\{\{lawyerNames\}\}/g, lawyerNames);
     } else {
       content = content.replace(/\{\{lawyerNames\}\}/g, '');
-    }
-    
-    // isCompany kontrolü (alacaklı şirket mi?)
-    if (data.creditors.length > 0) {
-      const creditorType = data.creditors[0].type as string;
-      const isCompany = creditorType === 'COMPANY' || creditorType === 'TUZEL';
-      if (isCompany) {
-        content = content.replace(/\{\{#if creditor\.isCompany\}\}([\s\S]*?)\{\{else\}\}[\s\S]*?\{\{\/if\}\}/g, '$1');
-      } else {
-        content = content.replace(/\{\{#if creditor\.isCompany\}\}[\s\S]*?\{\{else\}\}([\s\S]*?)\{\{\/if\}\}/g, '$1');
-      }
     }
     
     return content;
@@ -1494,7 +1486,7 @@ Yukarıda yazdığım hakkımın alınmasını talep ederim.
 
 1-Alacaklının ve varsa kanuni temsilcisinin vekilinin adı, soyadı, vergi kimlik numarası, T.C. kimlik numarası, alacaklı veya vekili adına ödemenin yapılacağı banka adıyla hesap bilgileri ve yerleşim yerindeki adresi, alacaklı yabancı ülkede oturuyorsa Türkiye'de göstereceği yerleşim yerindeki adresi:
 
-{{creditor.name}}{{#if creditor.identityNo}} (T.C.Kimlik No:{{creditor.identityNo}}){{/if}}
+{{creditor.name}}{{#if creditor.identityNo}} (T.C.Kimlik No:{{creditor.identityNo}}){{/if}}{{#if creditor.taxNo}} (Vergi No:{{creditor.taxNo}}){{/if}}
 {{creditor.address}}
 
 {{#if lawyer.name}}Av.{{lawyer.name}}
@@ -1561,7 +1553,7 @@ Yukarıda yazdığım hakkımın alınmasını talep ederim.
 
 1-Alacaklının ve varsa kanuni temsilcisinin vekilinin adı, soyadı, vergi kimlik numarası, T.C. kimlik numarası, alacaklı veya vekili adına ödemenin yapılacağı banka adıyla hesap bilgileri ve yerleşim yerindeki adresi, alacaklı yabancı ülkede oturuyorsa Türkiye'de göstereceği yerleşim yerindeki adresi:
 
-{{creditor.name}}{{#if creditor.identityNo}} (T.C.Kimlik No:{{creditor.identityNo}}){{/if}}
+{{creditor.name}}{{#if creditor.identityNo}} (T.C.Kimlik No:{{creditor.identityNo}}){{/if}}{{#if creditor.taxNo}} (Vergi No:{{creditor.taxNo}}){{/if}}
 {{creditor.address}}
 
 {{#if lawyer.name}}Av.{{lawyer.name}}
@@ -2985,7 +2977,7 @@ Borclu: ............................    Yediemin: ..............................
       content: `
                               {{executionOffice.city}} İCRA CEZA MAHKEMESİNE
 
-MÜŞTEKİ        : {{creditor.name}} {{#if creditor.identityNo}}({{#if creditor.isCompany}}VKN{{else}}TCKN{{/if}}: {{creditor.identityNo}}){{/if}}
+MÜŞTEKİ        : {{creditor.name}} {{#if creditor.identityNo}}(TCKN: {{creditor.identityNo}}){{/if}}{{#if creditor.taxNo}}(VKN: {{creditor.taxNo}}){{/if}}
                  {{creditor.address}}
 
 VEKİLLERİ      : {{#each lawyers}}{{name}}

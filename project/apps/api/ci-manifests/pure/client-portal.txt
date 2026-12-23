@@ -241,6 +241,8 @@ src/modules/poa/__tests__/poa-mutation-authority-d4.spec.ts
 #     gecersiz kilamaz). Bos kimlik ve identityNo sozlesmesi DEGISMEDI; mevcut veri DUZELTILMEZ.
 src/modules/client/__tests__/client-identity-checksum-tightening-d1b.spec.ts
 src/modules/client/__tests__/client-identity-reasoncode-consistency.spec.ts
+# FINAL-R03 K-EK-20: etkin ture gore kimlik kural tablosu (saf)
+src/modules/client/__tests__/client-effective-identity-r03.spec.ts
 #
 #   D-3a (owner GO 2026-09-06) muvekkil bilgi talebi gonderim yetkisi + durum kapisi (SAF, DB-siz)
 #     create/reminder GERCEK e-posta gonderiyordu ve yalniz JwtAuthGuard tasiyordu (VIEWER dahil

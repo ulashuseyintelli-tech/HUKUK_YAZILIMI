@@ -31,6 +31,7 @@ import {
 // C3-B01 (§13/5 K5.5): rıza-kapılı tercih bayrakları için fail-closed kapı (DI'sız tüketim).
 import { assertClientConsentGateForWrite } from './client-consent.service';
 import { presentInternalClient } from './client-internal-read.presenter';
+import { effectiveClientIdentityNo } from './client-effective-identity';
 import { withClientCaseCounts } from './client-case-membership';
 import { clientUpdateBusinessPayload, requireClientUpdateVersion, clientVersionConflict } from './client-update-version';
 import { assertNoMaskedClientWrite } from './client-masked-write-guard';
@@ -1635,7 +1636,8 @@ export class ClientService {
         tckn: data.tckn,
         companyName: data.companyName,
         vkn: data.vkn,
-        identityNo: data.tckn || data.vkn || data.identityNo,
+        // K-EK-20: birleşik kimlik kaydın türüne göre kurulur (şirket / kamu → VKN, şahıs → TCKN).
+        identityNo: effectiveClientIdentityNo({ ...data, type: data.type || 'PERSON' }) ?? undefined,
         taxOffice: data.taxOffice,
         email: primaryEmail,
         phone: primaryPhone,
@@ -1827,25 +1829,24 @@ export class ClientService {
     }
 
     // FINAL-R01 B06-b: birleşik kimlik (`identityNo`) GELEN değil YAZILACAK SON değerlerden hesaplanır.
-    // Şahıs kaydında kural AYNI kalır (tckn → vkn → serbest değer); istek tckn ya da vkn taşımıyorsa davranış aynen
-    // korunur. İki kimlikli kayıtta yalnız biri boşaltılınca / değişince eski ifade (`data.tckn ||
+    // Şahıs kaydında kural AYNI kalır (tckn → vkn → serbest değer); istek tckn, vkn ya da tür değişimi taşımıyorsa
+    // davranış aynen korunur. İki kimlikli kayıtta yalnız biri boşaltılınca / değişince eski ifade (`data.tckn ||
     // data.vkn || data.identityNo`) mevcut öteki kimliği görmüyor ve alan bayat kalıyordu.
     // Son iki kimlik de boşsa: gönderilen serbest değer yazılır; gönderilmemişse mevcut değer yalnız
     // eski tckn / vkn'den türemişse boşaltılır, serbest (pasaport benzeri) değer DOKUNULMADAN kalır.
-    // İnceleme sonrası (P-01): kimlik alanı gönderildiğinde öncelik ETKİN TÜRE göre kurulur (etkin tür =
-    // istekteki tür, yoksa kayıttaki tür). Şirket / kamu: son VKN → son TCKN → kuyruk; şahıs: son TCKN →
-    // son VKN → kuyruk. Türden bağımsız TCKN önceliği şahıs → şirket tür değişiminde (ekran yalnız VKN
-    // gönderir, eski TCKN kolonu yerinde kalır) birleşik kimliği eski TCKN'de bırakıyordu; taban ifadesi
-    // bu istekte VKN yazıyordu. Kimlik alanı gönderilmeyen istek bu daldan geçmez.
+    // İnceleme sonrası (P-01): numara ETKİN TÜRE göre seçilir (etkin tür = istekteki tür, yoksa kayıttaki tür).
+    // K-EK-20 (owner kararı, seçenek 2): şirket / kamu kaydında eski TCKN kolonda kalır ama birleşik kimliğe
+    // YAZILMAZ (VKN boşsa alan boş kalır). Yalnız tür değişen istek de türemiş birleşik kimliği yeniden kurar;
+    // serbest (pasaport benzeri) değere dokunmaz.
     const identityFieldSent = data.tckn !== undefined || data.vkn !== undefined;
     const identityNoDerivedFromExisting =
       !!existing.identityNo && (existing.identityNo === existing.tckn || existing.identityNo === existing.vkn);
     const identityEffectiveType = data.type ?? existing.type;
-    const identityVknFirst = identityEffectiveType === 'COMPANY' || identityEffectiveType === 'PUBLIC';
-    const effectiveTypedIdentity = identityVknFirst
-      ? (effectiveIdentity.vkn || effectiveIdentity.tckn)
-      : (effectiveIdentity.tckn || effectiveIdentity.vkn);
-    const nextIdentityNo: string | undefined = !identityFieldSent
+    const identityTypeChanged = identityEffectiveType !== existing.type;
+    const rederiveIdentityNo =
+      identityFieldSent || (identityTypeChanged && (identityNoDerivedFromExisting || !existing.identityNo));
+    const effectiveTypedIdentity = effectiveClientIdentityNo({ type: identityEffectiveType, ...effectiveIdentity });
+    const nextIdentityNo: string | undefined = !rederiveIdentityNo
       ? (data.tckn || data.vkn || data.identityNo)
       : (effectiveTypedIdentity
         || (data.identityNo !== undefined ? data.identityNo : identityNoDerivedFromExisting ? '' : undefined));
