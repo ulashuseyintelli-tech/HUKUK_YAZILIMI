@@ -427,6 +427,8 @@ src/modules/icrabot/v28-engine/v28-case-view-scope.http.db-gated.integration.spe
 src/modules/case/__tests__/case-financial-reads-view-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S3 (owner 09.11.2026): muvekkil mali okumalari (muvekkil toplami 403 / dosya duzeyi 404 / liste suzgecleri / mali bildirimler, 23 uc) - gercek HTTP + disposable PostgreSQL.
 src/modules/client-settlement/__tests__/client-financial-reads-view-scope.http.db-gated.integration.spec.ts
+# FINAL R03 K-EK-09: muvekkil hesabi yazma uclari (dagitim, mahsup, odeme, manuel ters kayit, ucret sozlesmesi; 13 uc) dosya kapsami + islem yetkisi ister - gercek HTTP + disposable PostgreSQL.
+src/modules/client-settlement/__tests__/client-settlement-writes-view-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S2 (owner 09.11.2026): masraf gorunum kapsami tek kayit / dosya listesi / dosya ozetleri / kuyruklar (15 uc) + masraf kapsami ile P3 dosya kapsami farklari - gercek HTTP + disposable PostgreSQL.
 src/modules/expense-request/__tests__/expense-read-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S5 / S6 / S7 (owner 09.11.2026): muvekkil beyani / form, otomasyon / risk / AI, bildirim / takvim / banka okumalari (29 uc) - gercek HTTP + disposable PostgreSQL.

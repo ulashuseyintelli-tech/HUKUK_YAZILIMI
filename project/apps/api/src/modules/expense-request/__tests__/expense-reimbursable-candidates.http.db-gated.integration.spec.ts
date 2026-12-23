@@ -357,7 +357,7 @@ describeDb("F06 R03 PR-4 — iade satırına bağlanabilir masraf talepleri (ger
       expect([ok.status, ok.body.data?.recommended]).toEqual([201, true]);
     });
 
-    it("çoklu alacaklı (CLUSTER) kapsamı: alacaklısı verilen satırda eşleşme aranır; alacaklısız firma satırında aranmaz (mevcut davranış)", async () => {
+    it("çoklu alacaklı (CLUSTER) kapsamı: alacaklısı verilen satırda eşleşme aranır; alacaklısız firma satırı kaydedilmez (D05-1)", async () => {
       const cluster = await mkDisposition({ scope: "CASE_CREDITOR_CLUSTER", caseClientId: null, total: 500 });
       const before = await state(cluster);
       const mismatch = await recommend([{ type: "CLIENT_EXPENSE_REIMBURSEMENT", amount: "400", caseClientId: cc.a, expenseRequestId: req.otherClient }, { type: "CLIENT_PAYABLE", amount: "100", caseClientId: cc.a }], cluster);
@@ -365,7 +365,11 @@ describeDb("F06 R03 PR-4 — iade satırına bağlanabilir masraf talepleri (ger
       const firmMismatch = await recommend([{ type: "FIRM_EXPENSE_REIMBURSEMENT", amount: "400", caseClientId: cc.a, expenseRequestId: req.otherClient }, { type: "CLIENT_PAYABLE", amount: "100", caseClientId: cc.a }], cluster);
       expect([firmMismatch.status, firmMismatch.body.code]).toEqual([400, "EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH"]);
       expect(await state(cluster)).toEqual(before);
-      const res = await recommend([{ type: "FIRM_EXPENSE_REIMBURSEMENT", amount: "400", expenseRequestId: req.otherClient }, { type: "CLIENT_PAYABLE", amount: "100", caseClientId: cc.a }], cluster);
+      const unselected = await recommend([{ type: "FIRM_EXPENSE_REIMBURSEMENT", amount: "400", expenseRequestId: req.otherClient }, { type: "CLIENT_PAYABLE", amount: "100", caseClientId: cc.a }], cluster);
+      expect([unselected.status, unselected.body.code]).toEqual([400, "EXPENSE_REIMBURSEMENT_CREDITOR_REQUIRED"]);
+      expect(await state(cluster)).toEqual(before);
+      // Aynı satır, talebin kendi alacaklısı seçilince kaydedilir.
+      const res = await recommend([{ type: "FIRM_EXPENSE_REIMBURSEMENT", amount: "400", caseClientId: cc.b, expenseRequestId: req.otherClient }, { type: "CLIENT_PAYABLE", amount: "100", caseClientId: cc.a }], cluster);
       expect([res.status, res.body.data?.recommended]).toEqual([201, true]);
       expect(await state(cluster)).toEqual({ status: "DISTRIBUTION_RECOMMENDED", lines: 2, approvals: before.approvals + 1 });
     });
