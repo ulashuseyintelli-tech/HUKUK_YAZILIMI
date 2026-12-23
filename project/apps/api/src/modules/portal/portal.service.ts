@@ -1662,10 +1662,14 @@ export class PortalService {
    *
    * F09 R03 K11: yalnız kullanıcının erişebildiği müvekkiller; okunmamış sayısı ve son mesaj da konuşmayla aynı satır
    * süzgecinden geçer (`portal-office-scope.ts`). `clientHasCase` yalnız dosyasız müvekkilde `false`tur: okunur, yazılmaz.
+   *
+   * F09 K15: portalı kapanan müvekkil, kullanıcının görebildiği bir yazışması varsa listede kalır ve `portalClosed` ile
+   * işaretlenir; geçmişi okunur, yeni mesajı `sendMessageFromOffice` reddeder. Hesap satırı kapatmada silinmez.
    */
   async getClientsWithMessages(tenantId: string, actorUserId: string) {
     const access = await readPortalOfficeAccess(
-      this.prisma, tenantId, actorUserId, { hasPortalAccess: true }, this.portalAuthority(actorUserId, tenantId),
+      this.prisma, tenantId, actorUserId, { OR: [{ hasPortalAccess: true }, { portalUser: { isNot: null } }] },
+      this.portalAuthority(actorUserId, tenantId),
     );
     const clients = await this.prisma.client.findMany({
       where: { tenantId, id: { in: [...access.keys()] } },
@@ -1673,13 +1677,16 @@ export class PortalService {
         id: true,
         displayName: true,
         type: true,
+        isActive: true,
+        hasPortalAccess: true,
+        portalUser: { select: { isActive: true } },
       },
       orderBy: { displayName: "asc" },
     });
 
     // Her müvekkil için okunmamış mesaj sayısını hesapla
     const result = await Promise.all(
-      clients.map(async (client) => {
+      clients.map(async ({ isActive, hasPortalAccess, portalUser, ...client }) => {
         const scope = access.get(client.id)!; // liste erişim anahtarlarıyla süzüldü
         const rows = portalRowScope(scope);
         const unreadCount = await this.prisma.portalMessage.count({
@@ -1690,11 +1697,15 @@ export class PortalService {
           orderBy: { createdAt: "desc" },
           select: { content: true, createdAt: true, senderType: true },
         });
-        return { ...client, clientHasCase: scope.hasCase, unreadCount, lastMessage };
+        // Okunacak yazışması olmayan kapalı müvekkil listeye girmez (yalnız öteki dosyada yazışma olduğu da sızmaz).
+        if (!hasPortalAccess && !lastMessage) return null;
+        // `sendMessageFromOffice` içindeki alıcı koşulunun aynısı: işaretli satıra yazma 409 alır.
+        const portalClosed = !(isActive && hasPortalAccess && portalUser?.isActive);
+        return { ...client, clientHasCase: scope.hasCase, portalClosed, unreadCount, lastMessage };
       })
     );
 
-    return result;
+    return result.filter(row => row !== null);
   }
 
   /**

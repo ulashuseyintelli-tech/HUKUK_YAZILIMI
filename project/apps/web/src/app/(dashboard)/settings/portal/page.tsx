@@ -27,6 +27,8 @@ interface ClientWithMessages {
   type: string;
   /** F09 R03 K11: `false` = müvekkilin hiç dosyası yok; mesaj yalnız okunur. */
   clientHasCase?: boolean;
+  /** F09 K15: `true` = portal erişimi kapalı; geçmiş okunur, yeni mesajı sunucu reddeder. */
+  portalClosed?: boolean;
   unreadCount: number;
   lastMessage?: { content: string; createdAt: string; senderType: string };
 }
@@ -97,6 +99,8 @@ function documentOpenErrorMessage(error: unknown): string {
   if (status === 404) return "Belge bulunamadı ya da bu belgeyi görme yetkiniz yok.";
   return toActionErrorMessage(error, "Belge açılamadı.");
 }
+
+const PORTAL_CLOSED_MARK = <span className="shrink-0 rounded bg-gray-200 px-1.5 py-0.5 text-xs font-normal text-gray-700">Portal kapalı</span>;
 
 const DOC_TYPES: Record<string, string> = {
   VEKALET: "Vekaletname",
@@ -401,9 +405,11 @@ export default function PortalManagementPage() {
   };
 
   // Yazma kapalıysa giriş alanı yerine nedeni ve ne yapılacağı görünür (sunucu da aynı isteği reddeder).
-  const writeClosedReason = selectedClient?.clientHasCase === false
-    ? "Bu müvekkilin dosyası yok; mesajları yalnız okuyabilirsiniz. Yanıt yazmak için önce bu müvekkille dosya açın."
-    : null;
+  const writeClosedReason = selectedClient?.portalClosed
+    ? "Bu müvekkilin portal erişimi kapalı; yazışmayı yalnız okuyabilirsiniz. Yeni mesaj için önce müvekkil kartından portal erişimi açılmalıdır."
+    : selectedClient?.clientHasCase === false
+      ? "Bu müvekkilin dosyası yok; mesajları yalnız okuyabilirsiniz. Yanıt yazmak için önce bu müvekkille dosya açın."
+      : null;
 
   const formatFileSize = (bytes: number) => {
     if (bytes < 1024) return bytes + " B";
@@ -547,9 +553,12 @@ export default function PortalManagementPage() {
               ) : (
                 clients.map(client => (
                   <div key={client.id} onClick={() => selectClient(client)} className={`p-3 border-b cursor-pointer hover:bg-gray-50 ${selectedClient?.id === client.id ? "bg-blue-50" : ""}`}>
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="font-medium text-sm">{client.displayName}</span>
-                      {client.unreadCount > 0 && <span className="bg-red-500 text-white text-xs px-1.5 py-0.5 rounded-full">{client.unreadCount}</span>}
+                      <span className="flex shrink-0 items-center gap-1">
+                        {client.portalClosed && PORTAL_CLOSED_MARK}
+                        {client.unreadCount > 0 && <span className="bg-red-500 text-white text-xs px-1.5 py-0.5 rounded-full">{client.unreadCount}</span>}
+                      </span>
                     </div>
                     {client.lastMessage && (
                       <p className="text-xs text-gray-500 truncate mt-1">{client.lastMessage.content}</p>
@@ -573,6 +582,7 @@ export default function PortalManagementPage() {
               <>
                 <div className="p-3 border-b font-medium text-sm flex items-center gap-2">
                   <User className="h-4 w-4" /> {selectedClient.displayName}
+                  {selectedClient.portalClosed && PORTAL_CLOSED_MARK}
                 </div>
                 {messagesError && (
                   /* WSMR-A4m: mesaj okuma hatasi GORUNUR olur. */

@@ -10,6 +10,9 @@
  *    dosyaya bağlanana kadar kimseye açık değildir (yazma her zaman dosya kapsamı ister);
  *  - salt okuyucu, pasif ve başka büro kullanıcısı → [5]; görev, gönderim / karar sırasında geri alınırsa yazılmaz → [6].
  *
+ * F09 K15 aynı kuralın üstüne kurulur → [7]: "Erişimi kapalı müvekkil listede "kapalı" işaretiyle görünür, geçmiş
+ * sayfalanarak okunur, yazma reddedilir, kapsam dışı kullanıcı göremez."
+ *
  * Bütün veri sentetiktir. Kimlik taşıyıcıları sahte kimlikle değiştirilir; `ViewerWriteDenyGuard`, nesne kapsamı ve portal
  * yetkilisi yüklemi (`OfficeApprovalService.isApproverEligible`) GERÇEK çalışır.
  */
@@ -161,7 +164,8 @@ dbDescribe('F09 R03 K11 — portal büro işlemlerinde tek müvekkil / dosya eri
 
   afterEach(async () => {
     jest.restoreAllMocks();
-    const tenants = [tenantId, foreignTenantId]; const clients = [linked.clientId, noCase.clientId];
+    const tenants = [tenantId, foreignTenantId];
+    const clients = (await a.client.findMany({ where: { tenantId: { in: tenants } }, select: { id: true } })).map(row => row.id);
     const cases = (await a.case.findMany({ where: { tenantId: { in: tenants } }, select: { id: true } })).map(row => row.id);
     await a.portalMessage.deleteMany({ where: { tenantId: { in: tenants } } });
     await a.portalNotification.deleteMany({ where: { clientId: { in: clients } } });
@@ -422,6 +426,120 @@ dbDescribe('F09 R03 K11 — portal büro işlemlerinde tek müvekkil / dosya eri
       const before = await records();
       await expect(run(service(revokedAtStart()))).rejects.toMatchObject({ status: 404 });
       expect(await records()).toEqual(before);
+    });
+  });
+
+  describe('[7] F09 K15 — portalı kapalı müvekkilin yazışması salt okunur kalır', () => {
+    const CLOSED_409 = { code: 'PORTAL_MESSAGE_RECIPIENT_CLOSED', message: 'Portal erişimi kapalı ya da pasif müvekkile mesaj gönderilemez' };
+    const setClient = (data: Record<string, unknown>) => a.client.update({ where: { id: linked.clientId }, data });
+    const setAccount = (isActive: boolean) => a.clientPortalUser.updateMany({ where: { clientId: linked.clientId }, data: { isActive } });
+    /** Büro ekranındaki gerçek kapatma yolu (portal yetkilisi). */
+    const closePortal = () => service().disablePortalUser(linked.clientId, tenantId, { userId: partnerId });
+    /** Aynı dosyada görevli avukatın görebileceği ek müvekkil. */
+    const onCase = async (clientId: string, ...cases: string[]) => {
+      for (const id of cases) await a.caseClient.create({ data: { caseId: id, clientId } });
+      return clientId;
+    };
+
+    it.each([
+      ['erişimi büro ekranından kapatılan', () => closePortal()],
+      ['pasifleştirilen', async () => { await setClient({ isActive: false, hasPortalAccess: false }); await setAccount(false); }],
+      ['kuraldan önce pasifleşmiş, erişim işareti açık kalmış', () => setClient({ isActive: false })],
+      ['yalnız portal hesabı kapalı olan', () => setAccount(false)],
+    ] as Array<[string, () => Promise<unknown>]>)('%s müvekkil listede "kapalı" işaretiyle kalır, geçmişi okunur, yazma 409 alır', async (_label, close) => {
+      expect(await clientRows(lawyerId)).toEqual([expect.objectContaining({ id: linked.clientId, portalClosed: false })]);
+      await close();
+      const before = await records();
+      for (const actor of [lawyerId, staffId]) {
+        expect(await clientRows(actor)).toEqual([expect.objectContaining({
+          id: linked.clientId, displayName: 'Dosyalı Müvekkil', portalClosed: true, clientHasCase: true, unreadCount: 1,
+          lastMessage: expect.objectContaining({ content: 'Genel mesaj', senderType: 'CLIENT' }),
+        })]);
+        expect(await contents(actor, linked)).toEqual(['Genel mesaj']);
+        expect((await write(actor, linked).expect(409)).body).toEqual(CLOSED_409);
+        expect((await write(actor, linked, { content: 'Sentetik', caseId }).expect(409)).body).toEqual(CLOSED_409);
+      }
+      expect(await records()).toEqual(before);
+    });
+
+    it('liste satırı portal hesabına ait hiçbir alan taşımaz', async () => {
+      await closePortal();
+      expect(Object.keys((await clientRows(lawyerId))[0]).sort())
+        .toEqual(['clientHasCase', 'displayName', 'id', 'lastMessage', 'portalClosed', 'type', 'unreadCount']);
+    });
+
+    it('geçmiş sayfalanarak okunur: ilk sayfa en yeni 50, gerisi before ile; okuma kayıt değiştirmez', async () => {
+      const base = Date.now() - 3_600_000;
+      await a.portalMessage.deleteMany({ where: { tenantId } });
+      await a.portalMessage.createMany({ data: Array.from({ length: 60 }, (_, i) => ({
+        clientId: linked.clientId, tenantId, senderType: i % 2 ? 'OFFICE' : 'CLIENT', senderId: linked.clientId, senderName: 'Sentetik',
+        content: `Yazışma ${i}`, createdAt: new Date(base + i * 1000),
+      })) });
+      await closePortal();
+      const before = await records();
+      const first = (await read(lawyerId, linked).expect(200)).body.messages as any[];
+      expect(first.map(row => row.content)).toEqual(Array.from({ length: 50 }, (_, i) => `Yazışma ${i + 10}`));
+      const older = (await read(lawyerId, linked, `?before=${first[0].id}`).expect(200)).body.messages as any[];
+      expect(older.map(row => row.content)).toEqual(Array.from({ length: 10 }, (_, i) => `Yazışma ${i}`));
+      expect((await clientRows(lawyerId))[0].lastMessage.content).toBe('Yazışma 59');
+      expect(await records()).toEqual(before);
+    });
+
+    it('kapanmadan önce gelmiş okunmamış mesaj okundu yapılabilir; sayaç açık kalmaz', async () => {
+      await closePortal();
+      await markRead(lawyerId, linked).expect(201);
+      expect((await clientRows(lawyerId))[0]).toMatchObject({ portalClosed: true, unreadCount: 0 });
+    });
+
+    it.each([
+      ['dosyaya bağlı olmayan ADMIN', () => unrelatedAdminId, 'staff'],
+      ['portalı kapatan yetkili (dosyada görevli değil)', () => partnerId, 'staff'],
+      ['görme yetkisi olmayan dosya personeli', () => blindStaffId, 'staff'],
+      ['başka büronun ortağı', () => foreignPartnerId, 'foreign-staff'],
+    ] as Array<[string, () => string, Principal]>)('%s kapalı müvekkili listede göremez; geçmiş ve yazma, bulunmayan müvekkille aynı 404', async (_label, actor, principal) => {
+      await closePortal();
+      const before = await records();
+      expect((await clientRows(actor(), principal)).map(row => row.id)).not.toContain(linked.clientId);
+      for (const target of [linked, MISSING]) {
+        expect((await read(actor(), target, '', principal).expect(404)).body).toEqual(CLIENT_404);
+        expect((await read(actor(), target, `?before=${linked.messageId}`, principal).expect(404)).body).toEqual(CLIENT_404);
+        expect((await write(actor(), target, undefined, principal).expect(404)).body).toEqual(CLIENT_404);
+      }
+      expect(await records()).toEqual(before);
+    });
+
+    it('dosyası olmayan kapalı müvekkilin geçmişini yalnız portal yetkilisi görür', async () => {
+      await service().disablePortalUser(noCase.clientId, tenantId, { userId: partnerId });
+      for (const actor of [partnerId, delegateId]) {
+        expect(await clientRows(actor)).toEqual([expect.objectContaining({ id: noCase.clientId, clientHasCase: false, portalClosed: true, unreadCount: 1 })]);
+        expect(await contents(actor, noCase)).toEqual(['Dosyasız müvekkilin mesajı']);
+      }
+      expect((await clientRows(lawyerId)).map(row => row.id)).toEqual([linked.clientId]);
+    });
+
+    it('okunacak yazışması olmayan kapalı müvekkil ve portalı hiç açılmamış müvekkil listeye eklenmez', async () => {
+      const silent = await onCase(await portalClient('Yazışmasız Müvekkil'), caseId);
+      const never = await onCase((await a.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Portalsız Müvekkil' } })).id, caseId);
+      const ids = async () => (await clientRows(lawyerId)).map(row => row.id);
+      expect((await ids()).sort()).toEqual([linked.clientId, silent].sort()); // portalı açıkken yazışmasız da listelenir (bugünkü davranış)
+      await service().disablePortalUser(silent, tenantId, { userId: partnerId });
+      expect(await ids()).toEqual([linked.clientId]);
+      expect(await ids()).not.toContain(never);
+    });
+
+    it('kapalı müvekkilin yalnız öteki dosyaya bağlı yazışması varsa, o dosyayı görmeyene varlığı da söylenmez', async () => {
+      const split = await onCase(await portalClient('İki Dosyalı Müvekkil'), caseId, otherCaseId);
+      await message(split, 'Yalnız öteki dosyada', otherCaseId);
+      await service().disablePortalUser(split, tenantId, { userId: partnerId });
+      expect((await clientRows(lawyerId)).map(row => row.id)).not.toContain(split);
+      expect((await clientRows(otherLawyerId)).find(row => row.id === split)).toMatchObject({ portalClosed: true, lastMessage: { content: 'Yalnız öteki dosyada' } });
+    });
+
+    it('erişim yeniden açılınca işaret kalkar ve yazma çalışır', async () => {
+      await closePortal();
+      await setClient({ hasPortalAccess: true }); await setAccount(true);
+      expect((await clientRows(lawyerId))[0]).toMatchObject({ id: linked.clientId, portalClosed: false });
+      await write(lawyerId, linked).expect(201);
     });
   });
 });
