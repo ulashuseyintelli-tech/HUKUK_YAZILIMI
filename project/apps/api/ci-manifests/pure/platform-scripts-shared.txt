@@ -225,9 +225,6 @@ src/modules/automation/__tests__/workflow-engine-legal-time-cutover.spec.ts
 src/modules/automation/__tests__/workflow-engine-remaining-tenant-boundaries.spec.ts
 src/modules/automation/__tests__/workflow-engine-remaining-tenant-boundaries.static-guard.spec.ts
 src/modules/case-balance/__tests__/case-balance-tenant-isolation.spec.ts
-src/modules/case-balance/__tests__/f03-balance-read.spec.ts
-# FINAL-R01 K-1/K-2/K-3: kisitli profilde salt okunur iliskilere yazan uclarin koruma bagi (metadata + gercek koruma).
-src/common/f03-read-guard-wiring.spec.ts
 src/modules/case-debtor-lifecycle-guard/case-debtor-lifecycle-guard-required-ci-coverage.static.spec.ts
 src/modules/case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service.spec.ts
 src/modules/case-debtor-lifecycle-guard/manual-case-debtor-mutation-lifecycle-guard.spec.ts
@@ -279,8 +276,6 @@ src/modules/document/__tests__/document-creditor-address.spec.ts
 src/modules/document/__tests__/document-template-creditor-resolver-e2.spec.ts
 src/modules/document/__tests__/document-fail-closed-tenant.spec.ts
 src/modules/template-engine/__tests__/template-engine-creditor-address.spec.ts
-# F08 R03 PR-8: alacakli adres satirinda il / ilce bir kez (PDF + Word; saf, DB yok)
-src/modules/template-engine/__tests__/template-engine-creditor-address-once-f08.spec.ts
 src/modules/error-log/__tests__/all-exceptions.filter.spec.ts
 src/modules/error-log/__tests__/error-dedupe-key.spec.ts
 src/modules/error-log/__tests__/error-fingerprint.spec.ts
@@ -384,8 +379,6 @@ src/modules/escalation/__tests__/escalation-logic.spec.ts
 src/modules/escalation/__tests__/operational-escalation.service.spec.ts
 # KI-019 / F02-D: processEscalations kiraci kapsami (cron GLOBAL, manuel tek kiraci) + controller guard/403.
 src/modules/escalation/__tests__/operational-escalation-tenant-scope.spec.ts
-# F05 B02 G8: iki eskalasyon, POA, bildirim, ayarlar ve G6 dry-run okuyucusu.
-src/modules/office/work-pool/__tests__/office-work-pool-g8.spec.ts
 src/modules/escalation/__tests__/tenant-notifier.service.spec.ts
 src/modules/interest-engine/__tests__/payment-boundary.characterization.spec.ts
 src/modules/interest-engine/legal-application-plan/__tests__/i05-unit-property-security.spec.ts
@@ -422,7 +415,6 @@ src/scripts/__tests__/adr014-session-observation-facts.security.spec.ts
 # DB env TANIMSIZ kosum: 6/6 spec, 29 test PASS; skip/todo 0.
 # Urun/fixture/mock/beklenti DEGISMEDI; yeni job/Jest cagrisi YOK (CI-8 butcesi korunur).
 src/modules/report/__tests__/pre-haciz-risk-distribution.spec.ts
-src/modules/report/__tests__/dashboard-risk-summary.spec.ts
 src/modules/report/__tests__/report-passive-policy.spec.ts
 src/modules/report/__tests__/report-person-filter-g5a.spec.ts
 src/modules/report/__tests__/report-personel-real-person-g5b.spec.ts
@@ -821,8 +813,8 @@ src/modules/task/__tests__/task-include.spec.ts
 src/modules/task/__tests__/task.service.spec.ts
 src/modules/task/__tests__/task-view-scope.spec.ts
 src/modules/task/__tests__/task-history.spec.ts
-src/modules/task/__tests__/manual-leave-confirmation.spec.ts
 src/modules/task/__tests__/task-review.spec.ts
+src/modules/task/__tests__/task-jwt-disconnect.spec.ts
 src/modules/validation-gate/__tests__/pre-haciz-intelligence.spec.ts
 src/modules/validation-gate/__tests__/pre-haciz-risk.spec.ts
 src/modules/validation-gate/__tests__/pre-haciz-scenarios.spec.ts

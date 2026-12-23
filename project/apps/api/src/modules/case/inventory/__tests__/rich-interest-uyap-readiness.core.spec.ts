@@ -197,20 +197,17 @@ describe('PR-A4-0 CLI boundary', () => {
     ])).toThrow(/1 ile 1000/);
   });
 
-  it('detailed ve summary satırlarını deterministic JSON envelope ile üretir', () => {
+  it('detailed ve summary satırlarını deterministic JSON envelope ile üretir', async () => {
     const finding = classifyRichInterestUyapReadiness(row());
     const findingEnvelope = JSON.parse(formatDetailedFinding(finding));
     expect(findingEnvelope).toEqual({ type: 'finding', data: finding });
 
-    const summary = {
-      inventoryVersion: 'PR-A4-0-v1', mode: 'READ_ONLY', tenantId: 'tenant-1', pageSize: 250,
-      processedRecordCount: 0, richCodeCoverage: {}, integrityDistribution: {},
-      uyapReadinessDistribution: {}, exporterComparisonDistribution: {}, exporterConflictCount: 0,
-      ambiguousDepositCount: 0, contractualBlockerCount: 0, commercialFixedBlockerCount: 0,
-      exporterModels: ACTIVE_UYAP_EXPORTER_MODELS,
-      realTenantExecution: 'CALLER_CONTROLLED_SEPARATE_AUTHORIZATION_REQUIRED',
-      exactUyapMapping: 'NOT_FROZEN',
-    } as const;
+    const summary = await runReadOnlyRichInterestUyapInventory({
+      $transaction: (callback) => callback({
+        $executeRawUnsafe: jest.fn().mockResolvedValue(undefined),
+        $queryRawUnsafe: jest.fn().mockResolvedValue([]),
+      }),
+    }, { tenantId: 'tenant-1', pageSize: 250 });
     expect(JSON.parse(formatInventorySummary(summary))).toEqual({ type: 'summary', data: summary });
   });
 });
@@ -239,7 +236,7 @@ describe('PR-A4-0 read-only paginated adapter', () => {
     const prisma = { $transaction: jest.fn(async (callback: any) => callback(tx)) };
     const streamed: string[] = [];
     const summary = await runReadOnlyRichInterestUyapInventory(prisma, {
-      tenantId: 'tenant-1', pageSize: 2, onFinding: (finding) => streamed.push(finding.claimItemId),
+      tenantId: 'tenant-1', pageSize: 2, onFinding: (finding) => { streamed.push(finding.claimItemId); },
     });
 
     expect(streamed).toEqual(['ci-1', 'ci-2', 'ci-3']);

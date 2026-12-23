@@ -150,38 +150,27 @@ export class MessageTemplateService {
   }
 
   // Token'ları değiştirerek mesaj oluştur
-  //
-  // Çağrıldığı yerler:
-  // - NotificationDispatcherService.dispatch() (gönderim + persistedTokens ile saklanacak metin)
-  // - NotificationDispatcherService.dispatchQueuedIntent()
-  // - MessageTemplateController.renderTemplate() → POST /message-templates/:id/render (önizleme)
   renderTemplate(template: { subject?: string | null; body: string }, tokens: TemplateTokens): { subject?: string; body: string } {
-    // F07 R03 PR-7 — TEK GEÇİŞ + DÜZ METİN: alanlar yalnız ÖZGÜN şablon üzerinde, tek taramada
-    // çözülür. Yerleştirilen değer yeniden taranmaz (değer içindeki {{…}} aynen kalır) ve işlevli
-    // değiştirici kullanıldığından `$&`, `$'`, `$$` gibi String.replace desenleri yorumlanmaz.
-    // `{{ ad }}` (boşluklu) biçimi `{{ad}}` ile aynı alandır.
-    //
-    // FAIL-CLOSED (owner kritik düzeltmesi): özgün şablonda karşılığı olmayan {{token}} varsa
-    // malformed içerik ÜRETİLMEZ — sessiz strip YOK. Yalnız token ADLARI toplanır (değer/PII/secret
+    let subject = template.subject || undefined;
+    let body = template.body;
+
+    // Replace all provided tokens
+    for (const [key, value] of Object.entries(tokens)) {
+      const regex = new RegExp(`{{${key}}}`, 'g');
+      if (subject) subject = subject.replace(regex, value || '');
+      body = body.replace(regex, value || '');
+    }
+
+    // FAIL-CLOSED (owner kritik düzeltmesi): çözülmemiş {{token}} kalırsa malformed
+    // içerik ÜRETİLMEZ — sessiz strip YOK. Yalnız token ADLARI toplanır (değer/PII/secret
     // sızmaz); çağıran dispatch bunu kontrollü FAILED'a çevirir, provider'a gönderilmez.
     const unresolved = new Set<string>();
-    const hasToken = (name: string): boolean => Object.prototype.hasOwnProperty.call(tokens, name);
-    // DOĞRUSAL TARAMA: ifadede TEK niceleyici vardır; boşluk kırpma ifadenin dışında (trim) yapılır.
-    // Boşluğu birden çok niceleyicinin paylaştığı bir ifade, kapanmayan `{{` + uzun boşluk dizisinde
-    // kübik geri izleme yapar ve eşzamanlı çalıştığı için olay döngüsünü kilitler.
-    const render = (source: string): string =>
-      source.replace(/{{([^{}]*)}}/g, (placeholder: string, raw: string) => {
-        const name = raw.trim();
-        // Boş ya da yalnız boşluk içeren `{{}}` alan değildir: aynen kalır.
-        if (!name) return placeholder;
-        if (hasToken(name)) return tokens[name] || '';
-        // Alan adı biçiminde olmayan `{{…}}` (ör. tireli) eskiden de alan sayılmıyordu: aynen kalır.
-        if (/^[\w.]+$/.test(name)) unresolved.add(name);
-        return placeholder;
-      });
-
-    const subject = template.subject ? render(template.subject) : undefined;
-    const body = render(template.body);
+    const collect = (s: string | undefined): void => {
+      if (!s) return;
+      for (const m of s.matchAll(/{{\s*([\w.]+)\s*}}/g)) unresolved.add(m[1]);
+    };
+    collect(subject);
+    collect(body);
     if (unresolved.size > 0) {
       throw new UnresolvedTemplateTokenError([...unresolved].sort());
     }

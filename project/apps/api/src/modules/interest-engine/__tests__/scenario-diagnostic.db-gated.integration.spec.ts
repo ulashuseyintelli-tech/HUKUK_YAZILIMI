@@ -424,7 +424,9 @@ describeIf('W0.3 Diagnostic Dual Mode — DB-gated', () => {
     expect(valid.currencyResults.map((row) => row.currency)).toEqual(['TRY', 'USD']);
     for (const row of valid.currencyResults) {
       expect(row.result).not.toBeNull();
-      expect(new Set(row.result!.finalDebtStates.map((state) => state.currency))).toEqual(new Set([row.currency]));
+      const states = row.result?.finalDebtStates;
+      if (!states) throw new Error('Missing final debt states for ' + row.currency);
+      expect(new Set(states.map((state) => state.currency))).toEqual(new Set([row.currency]));
       expect(
         toCents(row.result!.preEnforcementInterest ?? 0)
         + toCents(row.result!.postEnforcementInterest ?? 0),

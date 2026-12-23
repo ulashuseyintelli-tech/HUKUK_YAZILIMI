@@ -102,7 +102,11 @@ function makeAddressService(guard = activeGuard()) {
     },
   };
 
-  return { service: new AddressService(prisma as any, guard as any), prisma, guard };
+  type Dependencies = ConstructorParameters<typeof AddressService>;
+  const audit: Pick<Dependencies[2], "log"> = { log: jest.fn() };
+  const notification: Pick<Dependencies[3], "notifyFieldGroupChanges"> = { notifyFieldGroupChanges: jest.fn() };
+  const service = new AddressService(prisma as any, guard as any, audit as Dependencies[2], notification as Dependencies[3]);
+  return { service, prisma, guard };
 }
 
 describe("PR-L6e manual CaseDebtor mutation passive guards", () => {

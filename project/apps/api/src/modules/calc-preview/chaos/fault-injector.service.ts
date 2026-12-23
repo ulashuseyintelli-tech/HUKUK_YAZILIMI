@@ -133,7 +133,7 @@ export class FaultInjectorService {
   async applyFault<T>(
     dependency: DependencyName,
     originalFn: () => Promise<T>,
-  ): Promise<{ result: T | null; faultApplied: boolean; faultMode?: FaultMode }> {
+  ): Promise<{ result: T | Partial<T> | null; faultApplied: boolean; faultMode?: FaultMode }> {
     if (!this.enabled) {
       const result = await originalFn();
       return { result, faultApplied: false };

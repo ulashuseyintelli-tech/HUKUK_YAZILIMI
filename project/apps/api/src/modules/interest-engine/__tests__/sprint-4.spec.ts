@@ -37,6 +37,7 @@ import {
   createPreviewRecord,
 } from '../audit/preview-record.entity';
 import { InterestTypeCode, Segment, AllocationStep } from '../types/domain.types';
+import { DEFAULT_INTERPRETATION_PROFILE_ID } from '../types/calculation.types';
 import { CalculationMode, RoundingMode, RoundingScope, SameDayPaymentRule } from '../types/common.types';
 import { ClaimPriorityRule } from '../allocation/claim-priority.service';
 
@@ -460,6 +461,7 @@ describe('Sprint-4: Reporter + Audit', () => {
         segmentCount: 2,
         warningCount: 0,
         rateTableVersion: 'v1',
+        interpretationProfileId: DEFAULT_INTERPRETATION_PROFILE_ID,
         engineVersion: '1.0.0',
         mode: CalculationMode.PRODUCTION,
         calculatedAt: new Date().toISOString(),
@@ -483,6 +485,7 @@ describe('Sprint-4: Reporter + Audit', () => {
         segmentCount: 1,
         warningCount: 0,
         rateTableVersion: 'v1',
+        interpretationProfileId: DEFAULT_INTERPRETATION_PROFILE_ID,
         engineVersion: '1.0.0',
         mode: CalculationMode.PRODUCTION,
         calculatedAt: new Date().toISOString(),
@@ -525,6 +528,7 @@ describe('Sprint-4: Reporter + Audit', () => {
         segmentCount: 1,
         warningCount: 0,
         rateTableVersion: 'v1',
+        interpretationProfileId: DEFAULT_INTERPRETATION_PROFILE_ID,
         engineVersion: '1.0.0',
         mode: CalculationMode.PRODUCTION,
         calculatedAt: new Date().toISOString(),
@@ -539,6 +543,7 @@ describe('Sprint-4: Reporter + Audit', () => {
         segmentCount: 2,
         warningCount: 0,
         rateTableVersion: 'v2',
+        interpretationProfileId: DEFAULT_INTERPRETATION_PROFILE_ID,
         engineVersion: '1.0.0',
         mode: CalculationMode.PRODUCTION,
         calculatedAt: new Date().toISOString(),
@@ -561,6 +566,7 @@ describe('Sprint-4: Reporter + Audit', () => {
         segmentCount: 1,
         warningCount: 0,
         rateTableVersion: 'v1',
+        interpretationProfileId: DEFAULT_INTERPRETATION_PROFILE_ID,
         engineVersion: '1.0.0',
         mode: CalculationMode.PRODUCTION,
         calculatedAt: new Date().toISOString(),
@@ -582,6 +588,7 @@ describe('Sprint-4: Reporter + Audit', () => {
         segmentCount: 1,
         warningCount: 0,
         rateTableVersion: 'v1',
+        interpretationProfileId: DEFAULT_INTERPRETATION_PROFILE_ID,
         engineVersion: '1.0.0',
         mode: CalculationMode.PRODUCTION,
         calculatedAt: new Date().toISOString(),

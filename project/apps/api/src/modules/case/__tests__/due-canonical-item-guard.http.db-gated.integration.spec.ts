@@ -343,12 +343,14 @@ describeWithDisposableDb('Due yazım yolu bağlı kanonik kalemi korur — HTTP 
       },
     );
 
-    it('mevcut giriş kuralları aynen: uyumsuz para birimi ve Due ucundan "faiz işler" 400; hiçbir kayıt değişmez', async () => {
+    it('mevcut giriş kuralları aynen: para birimi değişikliği (yayın hattı: FR-7 yok → yüksek etkili 409) ve Due ucundan "faiz işler" 400; hiçbir kayıt değişmez', async () => {
       const f = await fixture('parabirimi');
       await approveAccrues(f);
+      // R5D yayin hatti uyarlamasi: #3290 (FR-7 dosya para birimi kabulu) bu hatta yok; para birimi degisikligi bagli kalemin
+      // yuksek etkili alani olarak yazimdan ONCE 409 ile reddedilir (main'de ayni istek 400 CASE_CLAIM_CURRENCY_MISMATCH).
       await expectRejectedWithoutWrite(f, () => patch(f.duePath, f.yetkili.userId, { currency: 'USD' }), {
-        status: 400,
-        code: 'CASE_CLAIM_CURRENCY_MISMATCH',
+        status: 409,
+        code: 'DUE_CHANGE_REQUIRES_CLAIM_ITEM_APPROVAL',
       });
       // Due ucu "faiz işler" durumunu ve başlangıç dayanağını hiçbir zaman yazamaz (PR-A2 sınırı).
       await expectRejectedWithoutWrite(f, () => patch(f.duePath, f.yetkili.userId, { interestAccrualStatus: 'ACCRUES' }), { status: 400 });

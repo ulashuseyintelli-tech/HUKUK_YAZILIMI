@@ -25,15 +25,7 @@ vi.mock('@/lib/api', () => ({
     claimIntakeSubmission: vi.fn(),
     rejectIntakeSubmission: vi.fn(),
     promoteSoftField: vi.fn(),
-    // F08 R03 PR-5: iki sayfa da aktarım yeteneğini okur; taklitsiz kalırsa test tesadüfen yeşil kalırdı.
-    getIntakePromotionCapability: vi.fn(async () => ({ canPromote: true })),
   },
-}));
-
-// F08 R03 PR-5: ayrıntı sayfası kullanıcının kendi inceleme yetkisini okur (gerçek istemci yüklenmez).
-vi.mock('@/lib/intake-api', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/intake-api')>()),
-  getIntakeReviewCapability: vi.fn(async () => ({ canReview: true })),
 }));
 
 vi.mock('next/link', () => ({

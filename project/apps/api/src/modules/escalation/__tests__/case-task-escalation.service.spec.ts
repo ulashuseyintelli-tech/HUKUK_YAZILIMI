@@ -25,7 +25,6 @@ const office = (over: any = {}) => ({
 
 // G4b: case'in owner alanları RESPONSIBLE alıcısını belirler (lawyer→staff→legacy).
 const caseWith = (over: any = {}) => ({
-  tenantId: "t1",
   id: "c1",
   fileNumber: "2026/1",
   responsibleLawyer: null,
@@ -39,7 +38,7 @@ const task = (over: any = {}) => ({
   title: "Tebligat İade - Ali",
   caseId: "c1",
   // Varsayılan: gerçek kişi owner = responsibleLawyer (lawyer@buro.com).
-  case: caseWith({ responsibleLawyer: { id: "responsibleLawyer", tenantId: "t1", isActive: true, name: "Av. Ulaş", surname: "Telli", email: "lawyer@buro.com" } }),
+  case: caseWith({ responsibleLawyer: { name: "Av. Ulaş", surname: "Telli", email: "lawyer@buro.com" } }),
   // assignee = DOER (işi yapan); eskalasyon alıcısı DEĞİL.
   assigneeId: "u1",
   assignee: { id: "u1", name: "Ayşe", surname: "Kaya", email: "ayse@buro.com" },
@@ -53,15 +52,12 @@ const task = (over: any = {}) => ({
 });
 
 const buildPrisma = (officeOver: any = {}, taskOver: any = {}) => ({
-  case: { findFirst: jest.fn().mockResolvedValue(task(taskOver).case) },
-  auditLog: { findMany: jest.fn().mockResolvedValue([]) },
-  office: { findUnique: jest.fn().mockResolvedValue(office(officeOver)) },
   tenant: { findMany: jest.fn().mockResolvedValue([{ id: "t1", office: office(officeOver) }]) },
   task: {
     findMany: jest.fn().mockResolvedValue([task(taskOver)]),
     update: jest.fn().mockResolvedValue({}),
   },
-  lawyer: { findMany: jest.fn().mockResolvedValue([{ id: "mgr", name: "Av", surname: "Yönetici", email: "mgr@buro.com" }]) },
+  lawyer: { findMany: jest.fn().mockResolvedValue([{ name: "Av", surname: "Yönetici", email: "mgr@buro.com" }]) },
   caseTaskEscalationEvent: { create: jest.fn().mockResolvedValue({}) },
 });
 
@@ -96,7 +92,7 @@ describe("CaseTaskEscalationService — RESPONSIBLE owner-rebind (G4b)", () => {
   });
 
   it("(2) real staff owner (lawyer yok) → RESPONSIBLE maili staff.email'e", async () => {
-    const prisma = buildPrisma({}, { case: caseWith({ responsibleStaff: { id: "responsibleStaff", tenantId: "t1", isActive: true, firstName: "Büşra", lastName: "Atmaca", email: "staff@buro.com" } }) }) as any;
+    const prisma = buildPrisma({}, { case: caseWith({ responsibleStaff: { firstName: "Büşra", lastName: "Atmaca", email: "staff@buro.com" } }) }) as any;
     const notifier = buildNotifier("SENT") as any;
     const svc = new CaseTaskEscalationService(prisma, notifier, { report: jest.fn().mockResolvedValue(undefined) } as any);
 
@@ -106,7 +102,7 @@ describe("CaseTaskEscalationService — RESPONSIBLE owner-rebind (G4b)", () => {
   });
 
   it("(3) gerçek owner yok ama legacy sorumluPersonel VAR → mail legacy User.email'e (fallback)", async () => {
-    const prisma = buildPrisma({}, { case: caseWith({ sorumluPersonel: { id: "sorumluPersonel", tenantId: "t1", isActive: true, name: "Admin", surname: "Kullanıcı", email: "legacy@buro.com" } }) }) as any;
+    const prisma = buildPrisma({}, { case: caseWith({ sorumluPersonel: { name: "Admin", surname: "Kullanıcı", email: "legacy@buro.com" } }) }) as any;
     const notifier = buildNotifier("SENT") as any;
     const svc = new CaseTaskEscalationService(prisma, notifier, { report: jest.fn().mockResolvedValue(undefined) } as any);
 
@@ -118,9 +114,9 @@ describe("CaseTaskEscalationService — RESPONSIBLE owner-rebind (G4b)", () => {
   it("öncelik: lawyer hem staff hem legacy varken lawyer.email kazanır", async () => {
     const prisma = buildPrisma({}, {
       case: caseWith({
-        responsibleLawyer: { id: "responsibleLawyer", tenantId: "t1", isActive: true, name: "A", surname: "B", email: "lawyer@buro.com" },
-        responsibleStaff: { id: "responsibleStaff", tenantId: "t1", isActive: true, firstName: "C", lastName: "D", email: "staff@buro.com" },
-        sorumluPersonel: { id: "sorumluPersonel", tenantId: "t1", isActive: true, name: "E", surname: "F", email: "legacy@buro.com" },
+        responsibleLawyer: { name: "A", surname: "B", email: "lawyer@buro.com" },
+        responsibleStaff: { firstName: "C", lastName: "D", email: "staff@buro.com" },
+        sorumluPersonel: { name: "E", surname: "F", email: "legacy@buro.com" },
       }),
     }) as any;
     const notifier = buildNotifier("SENT") as any;
@@ -198,8 +194,6 @@ describe("CaseTaskEscalationService — RESPONSIBLE owner-rebind (G4b)", () => {
     const where = prisma.task.findMany.mock.calls[0][0].where;
     expect(where.taskCategory).toBe("LEGAL_WORKFLOW");
     expect(where.caseId).toEqual({ not: null });
-    expect(where.case).toEqual({ tenantId: "t1" });
-    expect(prisma.task.findMany.mock.calls[0][0].include).toEqual({ case: { select: { fileNumber: true } } });
     expect(where.assigneeId).toBeUndefined(); // G4b: assigneeId artık filtrelenmez
     expect(where.status).toEqual({ in: ["PENDING", "IN_PROGRESS"] });
   });

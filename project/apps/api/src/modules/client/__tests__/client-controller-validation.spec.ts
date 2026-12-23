@@ -33,7 +33,7 @@ function build() {
   const req = { user: { id: "u1", tenantId: "t1" } } as any;
   // Workspace komutlari (intake-link) icin R4 kapisini gecen yetkili aktor.
   const reqCmd = { user: { id: "u1", tenantId: "t1", role: "ADMIN" } } as any;
-  return { ctrl, service, intakeLinkService, req, reqCmd, audit };
+  return { ctrl, service, intakeLinkService, req, reqCmd };
 }
 
 describe("ClientController - Task 2 lenient validation", () => {
@@ -127,18 +127,6 @@ describe("ClientController - Task 2 lenient validation", () => {
       expect.objectContaining({ scope: ["ADDRESS"] }),
     );
     expect(res).toEqual({ data: { link: { id: "lnk-deliver" }, delivery: { id: "delivery-1", status: "sent" } } });
-  });
-
-  // F08 R03 PR-6: denetim metası teslim durumunu GERÇEK yanıt biçiminden (delivery.status) okur.
-  it.each(["sent", "failed"])("createAndDeliverIntakeLink: denetim metası teslim durumunu taşır (%s)", async (status) => {
-    const { ctrl, intakeLinkService, reqCmd, audit } = build();
-    intakeLinkService.createAndDeliverForClientWorkspace.mockResolvedValueOnce({ link: { id: "lnk-deliver" }, delivery: { id: "delivery-1", status } });
-
-    await ctrl.createAndDeliverIntakeLink(reqCmd, "client-1", "case-1", "idem-1", { scope: ["ADDRESS"] } as any);
-
-    expect(audit.log).toHaveBeenCalledWith(
-      expect.objectContaining({ metadata: expect.objectContaining({ commandType: "INTAKE_LINK_CREATE_AND_DELIVER", status }) }),
-    );
   });
 
   it("createAndDeliverIntakeLink: body clientId gelirse reddeder", async () => {

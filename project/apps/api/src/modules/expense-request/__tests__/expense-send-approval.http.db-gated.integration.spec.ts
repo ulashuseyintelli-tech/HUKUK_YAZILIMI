@@ -15,8 +15,6 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CpeRequiredGuard } from '../../policy-engine';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 import { OfficeApprovalController } from '../../office-approval/office-approval.controller';
-import { ApprovalDelegationController } from '../../office-approval/approval-delegation.controller';
-import { ApprovalDelegationManagementService } from '../../office-approval/approval-delegation-management.service';
 import { ExpenseSendApprovalService } from '../../client-notification/expense-send-approval.service';
 import { ClientNotificationService } from '../../client-notification/client-notification.service';
 import { ClientNotificationModule } from '../../client-notification/client-notification.module';
@@ -48,7 +46,6 @@ const dbDescribe = url ? describe : describe.skip;
 dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SMTP)', () => {
   jest.setTimeout(120_000);
   let db: PrismaClient, app: INestApplication, audit: AuditService, expenses: ExpenseRequestService;
-  let gate: ExpenseSendApprovalService;
   let tenantId: string, otherTenantId: string, caseId: string, clientId: string, port: number;
   const ids: Record<string, string> = {};
   const suffix = randomUUID().slice(0, 8);
@@ -87,7 +84,6 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
   const send = (id: string, actor = 'REQUESTER') => post(actor, `/expense-requests/${id}/send-email`);
   const requestApproval = async (id: string) => {
     const response = await send(id); expect(response.status).toBe(201); expect(response.body.approvalRequired).toBe(true);
-    expect(response.body.independentApproverCount).toEqual(expect.any(Number));
     return response.body.approvalRequestId as string;
   };
   const approve = (id: string, actor = 'APPROVER') => post(actor, `/office-approvals/${id}/approve`);
@@ -113,7 +109,6 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
     await account('REQUESTER', 'USER', '10000000146');
     await account('SAME_PERSON', 'USER', '10000000146', 'PARTNER');
     await account('APPROVER', 'USER', '20000000046', 'PARTNER');
-    await account('DELEGATE', 'USER', '40000000082');
     await account('VIEWER', 'VIEWER', '30000000014', 'PARTNER');
     await account('ADMIN', 'ADMIN');
     await account('UNRELATED', 'USER', '30000000014');
@@ -123,19 +118,18 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
     clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', displayName: '3a client', email: 'recipient@example.test' } })).id;
     caseId = (await db.case.create({ data: { tenantId, fileNumber: `3a-${suffix}`, type: 'GENERAL_EXECUTION', clientId } })).id;
     await db.caseClient.create({ data: { caseId, clientId } });
-    for (const key of ['REQUESTER', 'SAME_PERSON', 'APPROVER', 'DELEGATE', 'VIEWER', 'MANAGER']) {
+    for (const key of ['REQUESTER', 'SAME_PERSON', 'APPROVER', 'VIEWER', 'MANAGER']) {
       const lawyer = await db.lawyer.findUniqueOrThrow({ where: { userId: ids[key] } });
       await db.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
     }
     const staff = await db.staffMember.findUniqueOrThrow({ where: { userId: ids.STAFF } });
     await db.caseStaff.create({ data: { caseId, staffMemberId: staff.id, roleOnCase: 'OPERATION', canView: true } });
-    const { id: officeId } = await db.office.create({ data: { tenantId, name: '3a Office', bankAccounts: { create: { bankName: 'Test', accountName: '3a Office', iban: 'TR000000000000000000000001', isDefault: true } } } });
+    await db.office.create({ data: { tenantId, name: '3a Office', bankAccounts: { create: { bankName: 'Test', accountName: '3a Office', iban: 'TR000000000000000000000001', isDefault: true } } } });
     await db.messageTemplate.create({ data: { tenantId, code: 'EXPENSE_REQUEST', name: '3a', category: 'EXPENSE_REQUEST', subject: '{{caseFileNumber}} - Masraf', body: '{{items}}\n{{totalAmount}}\n{{dueDate}}\n{{officeIban}}' } });
-    await db.lawyer.updateMany({ where: { tenantId }, data: { officeId } });
     const prisma = db as unknown as PrismaService;
     audit = new AuditService(prisma);
     const approval = new OfficeApprovalService(prisma, audit);
-    gate = new ExpenseSendApprovalService(prisma, approval, audit);
+    const gate = new ExpenseSendApprovalService(prisma, approval, audit);
     const office = { getFullSmtpSettings: async () => ({ smtpHost: '127.0.0.1', smtpPort: port, smtpUser: 'fixture@example.test', smtpPass: 'disposable-only', smtpSecure: false }) };
     const transport = new ClientNotificationService(prisma, office as never, gate);
     const dispatcher = new NotificationDispatcherService(prisma, transport, new MessageTemplateService(prisma), gate);
@@ -148,11 +142,10 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
       if (!user?.isActive) throw new UnauthorizedException(); req.user = user; return true;
     } };
     const module = await Test.createTestingModule({
-      controllers: [ExpenseRequestController, OfficeApprovalController, ApprovalDelegationController, ClientNotificationController, NotificationDispatchController],
+      controllers: [ExpenseRequestController, OfficeApprovalController, ClientNotificationController, NotificationDispatchController],
       providers: [
         { provide: ExpenseRequestService, useValue: expenses }, { provide: ExpenseNotificationService, useValue: notification },
         { provide: ExpenseGateService, useValue: {} }, { provide: ExpenseViewService, useValue: {} }, { provide: ExpenseCalculatorService, useValue: {} },
-        ApprovalDelegationManagementService, { provide: AuditService, useValue: audit },
         { provide: OfficeApprovalService, useValue: approval }, { provide: ClientNotificationService, useValue: transport },
         { provide: NotificationDispatcherService, useValue: dispatcher }, { provide: PrismaService, useValue: prisma },
         { provide: ClientNotificationHistoryAccessService, useValue: {} },
@@ -165,9 +158,7 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
   });
   afterAll(async () => {
     await app?.close(); sockets.forEach(socket => socket.destroy()); await new Promise<void>(resolve => smtp.close(() => resolve()));
-    await db?.approvalDelegation.deleteMany({ where: { tenantId, delegateUserId: ids.DELEGATE } });
     await db?.auditLog.deleteMany({ where: { tenantId: { in: [tenantId, otherTenantId].filter(Boolean) } } });
-    await db?.taskHistoryEvent.deleteMany({ where: { tenantId: { in: [tenantId, otherTenantId].filter(Boolean) } } });
     await db?.tenant.deleteMany({ where: { id: { in: [tenantId, otherTenantId].filter(Boolean) } } }); await db?.$disconnect();
   });
   afterEach(() => { smtpMode = 'accept'; jest.restoreAllMocks(); });
@@ -191,96 +182,6 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
   it.each(['UNRELATED', 'VIEWER', 'ADMIN', 'FOREIGN'])('send requester %s is rejected without data or transport side effects', async actor => {
     const id = await makeExpense(), before = await state(id); expect((await send(id, actor)).status).toBeGreaterThanOrEqual(400); expect(await state(id)).toEqual(before);
   });
-  describe('F05 — delegated expense approval bound to the exact decision', () => {
-    const delegate = async () => {
-      const response = await post('APPROVER', '/approval-delegations', {
-        delegateUserId: ids.DELEGATE, actionCodes: ['EXPENSE_REQUEST_SEND'],
-        startsAt: new Date(Date.now() - 60_000).toISOString(), endsAt: new Date(Date.now() + 3_600_000).toISOString(),
-      });
-      expect(response.status).toBe(201);
-      return response.body.data.id as string;
-    };
-    const revoke = async (id: string) => {
-      expect((await post('APPROVER', `/approval-delegations/${id}/revoke`)).status).toBe(201);
-    };
-    const delegated = async () => {
-      const expenseId = await makeExpense();
-      const delegationId = await delegate();
-      const approvalId = await requestApproval(expenseId);
-      expect((await approve(approvalId, 'DELEGATE')).status).toBe(201);
-      const evidence = await db.auditLog.findFirstOrThrow({
-        where: { tenantId, entityType: 'OFFICE_APPROVAL', entityId: approvalId, action: 'OFFICE_APPROVAL_APPROVED' },
-      });
-      expect(evidence).toMatchObject({
-        userId: ids.DELEGATE,
-        metadata: { authority: 'DELEGATED', delegationId, delegatorUserId: ids.APPROVER },
-      });
-      return { expenseId, delegationId, approvalId, evidence };
-    };
-    const expectNotSent = async (expenseId: string, before: number) => {
-      expect(attempts).toBe(before);
-      expect((await db.expenseRequest.findUniqueOrThrow({ where: { id: expenseId } })).sentAt).toBeNull();
-      expect(await db.expenseAuditLog.count({ where: { expenseRequestId: expenseId, action: 'EMAIL_SENT' } })).toBe(0);
-    };
-
-    afterEach(async () => {
-      const active = await db.approvalDelegation.findMany({ where: { tenantId, delegateUserId: ids.DELEGATE, revokedAt: null } });
-      for (const row of active) await revoke(row.id);
-    });
-
-    it('only the requester sends the unchanged content once through loopback SMTP', async () => {
-      const { expenseId, approvalId } = await delegated();
-      const before = attempts;
-      expect((await send(expenseId)).body.success).toBe(true);
-      expect((await send(expenseId)).body.success).toBe(true);
-      expect(attempts - before).toBe(1);
-      expect(await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: approvalId } })).toMatchObject({
-        executionStatus: 'SUCCEEDED', approverUserId: ids.DELEGATE,
-      });
-      expect(await db.expenseAuditLog.count({ where: { expenseRequestId: expenseId, action: 'EMAIL_SENT' } })).toBe(1);
-    });
-
-    it('a later grant cannot replace a revoked decision basis at prepare time', async () => {
-      const { expenseId, delegationId } = await delegated();
-      const before = attempts;
-      await revoke(delegationId);
-      expect(await delegate()).not.toBe(delegationId);
-      expect((await send(expenseId)).status).toBe(403);
-      await expectNotSent(expenseId, before);
-    });
-
-    it('the second check immediately before transport rejects a grant replaced after prepare', async () => {
-      const { expenseId, delegationId } = await delegated();
-      const before = attempts;
-      const begin = gate.begin.bind(gate);
-      const recheck = jest.spyOn(gate, 'begin').mockImplementationOnce(async (...args) => {
-        await revoke(delegationId);
-        expect(await delegate()).not.toBe(delegationId);
-        return begin(...args);
-      });
-      const response = await send(expenseId);
-      expect(recheck).toHaveBeenCalledTimes(1);
-      expect(response.status === 403 || response.body.success === false).toBe(true);
-      await expectNotSent(expenseId, before);
-    });
-
-    it('absence of the decision audit cannot be repaired with the currently active grant', async () => {
-      const { expenseId, evidence } = await delegated();
-      const before = attempts;
-      await db.auditLog.delete({ where: { id: evidence.id } });
-      expect((await send(expenseId)).status).toBe(403);
-      await expectNotSent(expenseId, before);
-    });
-
-    it('a changed amount requires another approval even if the grant is still valid', async () => {
-      const { expenseId, approvalId } = await delegated();
-      const before = attempts;
-      await db.expenseRequest.update({ where: { id: expenseId }, data: { totalAmount: 101 } });
-      expect(await requestApproval(expenseId)).not.toBe(approvalId);
-      await expectNotSent(expenseId, before);
-    });
-  });
-
   it('independent approval sends once; duplicate and concurrent transport calls have one SMTP delivery, audit and task', async () => {
     const id = await makeExpense(), approvalId = await approved(id), before = attempts;
     const responses = await Promise.all([send(id), send(id)]); expect(responses.every(r => r.status === 201)).toBe(true);
@@ -313,32 +214,9 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
     const reminder = await post('REQUESTER', `/expense-requests/${id}/send-reminder`); expect(reminder.body.approvalRequired).toBe(true);
     const raw = await post('APPROVER', '/client-notifications/send-email', { clientId, caseId, type: 'MASRAF_ISTEK', subject: 'Expense', body: 'Pay' }); expect(raw.status).toBe(403);
     const sms = await post('APPROVER', '/client-notifications/send-sms', { clientId, caseId, type: 'MASRAF_ISTEK', body: 'Pay' }); expect(sms.status).toBe(403);
-    // F06 R03 PR-3: yalnız durum yazan eski uçlar (`send`, `finalize`, `remind`) KALDIRILDI — rota yok (404), onay atlanamaz.
-    for (const legacy of ['send', 'finalize', 'remind']) expect([legacy, (await post('REQUESTER', `/expense-requests/${id}/${legacy}`, { channel: 'EMAIL' })).status]).toEqual([legacy, 404]);
+    expect((await post('REQUESTER', `/expense-requests/${id}/send`, { channel: 'EMAIL' })).status).toBe(409);
+    expect((await post('REQUESTER', `/expense-requests/${id}/finalize`, { channel: 'EMAIL' })).status).toBe(409);
     expect(attempts).toBe(before); expect((await db.expenseRequest.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING');
-  });
-  it('FINAL-R01 B18: çağıransız eski koruma yöntemi (`assertRecordedSend`) kaldırıldı; canlı onay yöntemleri yerinde', () => {
-    // Yöntem yalnız kaldırılan eski "durum yazan" uçların korumasıydı; uçlar yok (yukarıdaki 404'ler), üretim çağıranı yok.
-    expect('assertRecordedSend' in ExpenseSendApprovalService.prototype).toBe(false);
-    expect((gate as unknown as Record<string, unknown>).assertRecordedSend).toBeUndefined();
-    // Karşı örnek: gönderim onayının canlı yöntemleri duruyor.
-    for (const live of ['prepare', 'begin', 'reconcile']) expect([live, typeof (gate as unknown as Record<string, unknown>)[live]]).toEqual([live, 'function']);
-  });
-  it('FINAL-R01 B18: genel güncelleme (PUT) ile durum SENT / REMINDED yazılamaz (409); reddedilen yazım iz bırakmaz', async () => {
-    // Durum sahteciliğine karşı kalan tek genel yazım yolu (PUT) reddetmeyi sürdürür; bu koruma kaldırılan yönteme bağlı değildir.
-    const put = (id: string, body: object) => request(app.getHttpServer()).put(`/expense-requests/${id}`).set('x-test-user-id', ids.REQUESTER).send(body);
-    const id = await makeExpense(), before = await state(id);
-    for (const status of ['SENT', 'REMINDED']) {
-      const res = await put(id, { status });
-      expect([status, res.status, res.body.code]).toEqual([status, 409, 'EXPENSE_REQUEST_LIFECYCLE_COMMAND_REQUIRED']);
-    }
-    // Reddedilen yazım hiçbir iz bırakmaz: talep, denetim, bildirim, onay ve gönderim sayacı aynı.
-    expect(await state(id)).toEqual(before);
-    expect(before.expense).toMatchObject({ status: 'PENDING', notificationId: null });
-    // Karşı örnek: durumu DEĞİŞTİRMEYEN (aynı değeri yineleyen) güncelleme reddedilmez.
-    const same = await put(id, { status: 'PENDING', notes: 'B18 sentetik not' });
-    expect(same.status).toBe(200);
-    expect((await db.expenseRequest.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING');
   });
   it('opening automation threads its real initiating actor and returns approval-pending rather than sent', async () => {
     const id = await makeExpense(), before = attempts;
@@ -427,7 +305,7 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
       await db.$executeRawUnsafe(`DROP FUNCTION IF EXISTS "${name}"()`);
     }
     const responses = await Promise.all([send(id), send(id)]);
-    expect(responses.map(r => [r.status, r.body.success, r.body.code])).toEqual([[201, true, undefined], [201, true, undefined]]);
+    expect(responses.every(r => r.status === 201 && r.body.success === true)).toBe(true);
     expect(attempts - before).toBe(1);
     expect(await db.expenseAuditLog.count({ where: { expenseRequestId: id, action: 'EMAIL_SENT' } })).toBe(1);
     expect(await db.task.count({ where: { tenantId, caseId } })).toBe(tasksBefore + 1);
@@ -438,8 +316,7 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
     // Simulate an unfinished business-state reconciliation, retaining the real approved receipt.
     await db.expenseRequest.update({ where: { id }, data: { status: 'PENDING' } });
     const before = await state(id);
-    // F06 R03 PR-3: eski durum uzlaştırma ucu (`POST :id/send`) kaldırıldı — rota yok (404); çağıranın verdiği bildirim kimliği hiçbir yere yazılamaz.
-    expect((await post('REQUESTER', `/expense-requests/${id}/send`, { channel: 'EMAIL', notificationId: 'unrelated-notification' })).status).toBe(404);
+    expect((await post('REQUESTER', `/expense-requests/${id}/send`, { channel: 'EMAIL', notificationId: 'unrelated-notification' })).status).toBe(400);
     expect(await state(id)).toEqual(before);
   });
   it('the real ClientNotificationModule wires the approval gate into both dispatcher and transport', async () => {

@@ -74,11 +74,11 @@ describe('Playbook Golden Scenarios', () => {
         id: 'extend-cache',
         type: 'auto_action',
         action: 'extend_cache_ttl',
-        params: { namespace: 'rate-provider', multiplier: 2 },
+        params: { namespace: 'rate_provider', multiplier: 2 },
         safetyPolicy: {
           maxTtlMs: 3600000,
           maxMultiplier: 5,
-          allowedNamespaces: ['rate-provider', 'tariff-provider'],
+          allowedNamespaces: ['rate_provider', 'tariff_provider'],
           allowedRoles: ['system', 'admin'],
           cooldownMs: 60000,
         },
@@ -401,7 +401,7 @@ describe('Playbook Golden Scenarios', () => {
 
       // Kritik alan: TTL çarpanı GERÇEKTEN uygulandı (yalnız "tanımlı" değil,
       // fixture'daki multiplier=2 değeriyle birebir).
-      expect(g3Executor.getTTLMultiplier('rate-provider')).toBe(2);
+      expect(g3Executor.getTTLMultiplier('rate_provider')).toBe(2);
 
       const leaseBefore = g3LeaseManager.getLease(leaseId!);
       expect(leaseBefore).toBeDefined();
@@ -420,7 +420,7 @@ describe('Playbook Golden Scenarios', () => {
       expect(revokeResult.auditId).toBeDefined();
 
       // TTL çarpanı varsayılana (1.0) GERİ ALINDI — rollback'in gerçek etkisi.
-      expect(g3Executor.getTTLMultiplier('rate-provider')).toBe(1.0);
+      expect(g3Executor.getTTLMultiplier('rate_provider')).toBe(1.0);
 
       const leaseAfter = g3LeaseManager.getLease(leaseId!);
       expect(leaseAfter).toBeDefined();

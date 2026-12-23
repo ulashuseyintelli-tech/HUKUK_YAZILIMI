@@ -6,12 +6,9 @@
  * olmayanı hiç döndürmez). Testler: (a) select'in tam olarak onaylı şekilde olduğunu,
  * (b) service'in Prisma'dan gelen bounded satırı OLDUĞU GİBİ döndürdüğünü doğrular.
  *
- * getDocument()/deleteDocument() — internal download/delete helper — bu sabiti KULLANMAZ; bu
- * spec onların select'siz/raw davranışının DEĞİŞMEDİĞİNİ de ayrıca kanıtlar (regresyon).
- *
- * F09 R03 PR-6 (paket §4 PR-6) — BİLİNÇLİ SÖZLEŞME DEĞİŞİKLİĞİ: getPendingDocuments() (büro
- * inceleme listesi) artık raw DEĞİLDİR; kendi açık alan seçimini kullanır ve müvekkil adı +
- * dosya numarası ekler. [17] eski "raw DEĞİŞMEDİ" beklentisinden yeni sözleşmeye çevrildi.
+ * getDocument()/deleteDocument()/getPendingDocuments() — internal download/delete helper ve
+ * staff/admin yüzeyi — bu sabiti KULLANMAZ; bu spec onların select'siz/raw davranışının
+ * DEĞİŞMEDİĞİNİ de ayrıca kanıtlar (regresyon).
  */
 import { NotFoundException } from "@nestjs/common";
 import { PortalService } from "../portal.service";
@@ -249,74 +246,16 @@ describe("PortalService.getDocuments/uploadDocument — CLIENT-P2-U03-I02 explic
     }
   });
 
-  describe("[17] PR-6: getPendingDocuments() (büro inceleme listesi) açık alan seçimi + müvekkil adı + dosya numarası", () => {
-    const STAFF_SELECT_SHAPE = { ...PORTAL_DOCUMENT_CLIENT_SELECT_SHAPE, clientId: true, caseId: true };
-    const staffRow = (over: any = {}) => ({ ...BOUNDED_DOCUMENT_ROW, clientId: CLIENT_ID, caseId: null, ...over });
-    function buildStaff(rows: any[], clients: any[] = [], cases: any[] = []) {
-      const { svc, prisma } = buildService();
-      prisma.portalDocument.findMany.mockResolvedValue(rows);
-      (prisma as any).client = { findMany: jest.fn().mockResolvedValue(clients) };
-      (prisma as any).case = { findMany: jest.fn().mockResolvedValue(cases) };
-      return { svc, prisma: prisma as any };
-    }
-
-    it("belge sorgusu: where/orderBy DEĞİŞMEDİ, select tam olarak onaylı şekilde (filePath / inceleme alanı YOK)", async () => {
-      const { svc, prisma } = buildStaff([]);
-      expect(await svc.getPendingDocuments(TENANT_ID)).toEqual([]);
-      expect(prisma.portalDocument.findMany.mock.calls[0][0]).toEqual({
-        where: { tenantId: TENANT_ID, status: "PENDING" },
-        orderBy: { createdAt: "asc" },
-        select: STAFF_SELECT_SHAPE,
-      });
-      for (const key of ["filePath", "reviewedBy", "reviewedAt", "reviewNote", "tenantId", "updatedAt"]) expect(STAFF_SELECT_SHAPE).not.toHaveProperty(key);
-      // Boş listede müvekkil / dosya sorgusu atılmaz.
-      expect(prisma.client.findMany).not.toHaveBeenCalled();
-      expect(prisma.case.findMany).not.toHaveBeenCalled();
+  it("[17] getPendingDocuments() (staff/admin) select'siz/raw davranışı DEĞİŞMEDİ", async () => {
+    const { svc, prisma } = buildService();
+    const result = await svc.getPendingDocuments(TENANT_ID);
+    const call = prisma.portalDocument.findMany.mock.calls[0][0];
+    expect(call).toEqual({
+      where: { tenantId: TENANT_ID, status: "PENDING" },
+      orderBy: { createdAt: "asc" },
     });
-
-    it("müvekkil ve dosya okumaları kiracı süzgeçlidir ve yalnız gereken alanı seçer", async () => {
-      const { svc, prisma } = buildStaff(
-        [staffRow({ id: "doc-1", caseId: "case-1" }), staffRow({ id: "doc-2", caseId: "case-1" }), staffRow({ id: "doc-3" })],
-        [{ id: CLIENT_ID, displayName: "Sentetik Müvekkil" }],
-        [{ id: "case-1", fileNumber: "SENTETIK-1", clientId: null, caseClients: [{ clientId: CLIENT_ID }] }],
-      );
-      const result: any = await svc.getPendingDocuments(TENANT_ID);
-      expect(prisma.client.findMany).toHaveBeenCalledWith({
-        where: { tenantId: TENANT_ID, id: { in: [CLIENT_ID] } }, select: { id: true, displayName: true },
-      });
-      expect(prisma.case.findMany).toHaveBeenCalledWith({
-        where: { tenantId: TENANT_ID, id: { in: ["case-1"] } },
-        select: { id: true, fileNumber: true, clientId: true, caseClients: { where: { clientId: { in: [CLIENT_ID] } }, select: { clientId: true } } },
-      });
-      expect(result[0]).toEqual({
-        ...BOUNDED_DOCUMENT_ROW, id: "doc-1",
-        client: { id: CLIENT_ID, displayName: "Sentetik Müvekkil" }, case: { id: "case-1", fileNumber: "SENTETIK-1" },
-      });
-      expect(result[2].case).toBeNull();
-      for (const row of result) {
-        expect(row).not.toHaveProperty("clientId");
-        expect(row).not.toHaveProperty("caseId");
-        expect(Object.keys(row).sort()).toEqual([...Object.keys(BOUNDED_DOCUMENT_ROW), "client", "case"].sort());
-      }
-    });
-
-    it("dosya doğrudan müvekkile bağlıysa (Case.clientId) numara gösterilir", async () => {
-      const { svc } = buildStaff([staffRow({ caseId: "case-1" })], [{ id: CLIENT_ID, displayName: "Sentetik Müvekkil" }],
-        [{ id: "case-1", fileNumber: "SENTETIK-1", clientId: CLIENT_ID, caseClients: [] }]);
-      expect((await svc.getPendingDocuments(TENANT_ID) as any)[0].case).toEqual({ id: "case-1", fileNumber: "SENTETIK-1" });
-    });
-
-    it("eşleşmeyen müvekkil / belgenin müvekkiline bağlı olmayan dosya → null (ad ya da numara uydurulmaz)", async () => {
-      const { svc } = buildStaff(
-        [staffRow({ id: "doc-1", caseId: "case-other" }), staffRow({ id: "doc-2", clientId: "missing-client", caseId: "case-other" }), staffRow({ id: "doc-3", caseId: "case-missing" })],
-        [{ id: CLIENT_ID, displayName: "Sentetik Müvekkil" }],
-        [{ id: "case-other", fileNumber: "BASKA-1", clientId: "client-2", caseClients: [] }],
-      );
-      const result: any = await svc.getPendingDocuments(TENANT_ID);
-      expect(result.map((row: any) => row.case)).toEqual([null, null, null]);
-      expect(result[1].client).toBeNull();
-      expect(JSON.stringify(result)).not.toContain("BASKA-1");
-    });
+    expect(call.select).toBeUndefined();
+    expect(result).toEqual([BOUNDED_DOCUMENT_ROW]);
   });
 
   it("getDocument() belge bulunamazsa NotFoundException fırlatır (regresyon)", async () => {

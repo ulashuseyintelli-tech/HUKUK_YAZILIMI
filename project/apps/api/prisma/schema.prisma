@@ -335,14 +335,6 @@ model WorkflowTemplate {
 }
 
 model User {
-  substituteAbsences PersonAbsence[] @relation("AbsenceSubstitute")
-  createdAbsences    PersonAbsence[] @relation("AbsenceCreator")
-  cancelledAbsences  PersonAbsence[] @relation("AbsenceCancellation")
-  assignmentMemberships AssignmentPoolMember[]
-  delegatedApprovals ApprovalDelegation[] @relation("ApprovalDelegator")
-  receivedApprovals  ApprovalDelegation[] @relation("ApprovalDelegate")
-  revokedDelegations ApprovalDelegation[] @relation("ApprovalRevoker")
-
   id           String   @id @default(cuid())
   tenantId     String
   tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -549,7 +541,6 @@ model ExecutionOffice {
 // ==================== CORE MODELS ====================
 
 model Client {
-  nativeStatementSets ClientStatementNativeSet[]
   id       String     @id @default(cuid())
   tenantId String
   tenant   Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -844,12 +835,10 @@ model ClientPowerOfAttorney {
   // İlişkiler
   lawyers          PoaLawyer[]
   expiryDeliveries PoaExpiryNotificationDelivery[]
-  caseLinks        PoaCaseLink[]
 
   /// UYAP-POA-TENANT-SAFETY-I01: `PoaLawyer` composite tenant-safe FK hedefi.
   /// `id` PK olduğundan superset key — ihlal edilemez, veri riski yok.
   @@unique([id, tenantId])
-  @@unique([id, clientId, tenantId])
   @@index([tenantId])
   @@index([tenantId, clientId])
   @@index([clientId])
@@ -1186,25 +1175,6 @@ model PoaLawyer {
   @@index([lawyerId])
 }
 
-// Explicit document-to-Case declaration; it does not evaluate operation authority.
-model PoaCaseLink {
-  id                 String   @id @default(cuid())
-  tenantId           String
-  poaId              String
-  clientId           String
-  caseId             String
-  createdAt          DateTime @default(now())
-  sourcePoaUpdatedAt DateTime
-
-  poa        ClientPowerOfAttorney @relation(fields: [poaId, clientId, tenantId], references: [id, clientId, tenantId], onDelete: Restrict)
-  case       Case                  @relation(fields: [caseId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  caseClient CaseClient            @relation(fields: [caseId, clientId], references: [caseId, clientId], onDelete: Restrict)
-
-  @@unique([poaId, caseId])
-  @@index([tenantId, poaId])
-  @@index([caseId, clientId])
-}
-
 // Dosya-Müvekkil İlişkisi (Takipte yer alan müvekkiller)
 model CaseClient {
   id       String @id @default(cuid())
@@ -1230,7 +1200,6 @@ model CaseClient {
 
   // CLIENT-P2-U03-TRACK-B-I01 (§35.3) — V1 yalnız SINGLE_CASE_CLIENT (additive).
   clientFinancialDisclosures ClientFinancialDisclosure[]
-  poaCaseLinks               PoaCaseLink[]
 
   @@unique([caseId, clientId])
   @@index([caseId])
@@ -1668,7 +1637,6 @@ model Case {
   groups                        CaseGroup[]
   stageHistory                  CaseStageHistory[]            @relation("CaseStageHistory")
   caseClients                   CaseClient[]
-  poaCaseLinks                  PoaCaseLink[]
   tebligatlar                   Tebligat[]
   legalDeadlineSnapshots        LegalDeadlineSnapshot[]
   legalTimeShadowDiffs          LegalTimeShadowDiff[]
@@ -2557,10 +2525,6 @@ model Court {
 // ==================== BÜRO BİLGİLERİ ====================
 
 model Office {
-  personAbsences PersonAbsence[]
-  assignmentPools AssignmentPool[]
-  approvalDelegations ApprovalDelegation[]
-
   id       String @id @default(cuid())
   tenantId String @unique // Her tenant'ın tek bir ofisi var
   tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -2683,7 +2647,6 @@ model OfficeBankAccount {
 // ==================== AVUKAT ====================
 
 model Lawyer {
-  personAbsences PersonAbsence[]
   id       String  @id @default(cuid())
   tenantId String
   tenant   Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -4693,7 +4656,6 @@ enum StaffType {
 
 // Ofis Personeli (Avukat hariç tüm çalışanlar)
 model StaffMember {
-  personAbsences PersonAbsence[]
   id       String  @id @default(cuid())
   tenantId String
   officeId String?
@@ -11117,170 +11079,4 @@ model OfficeWorkPoolEpoch {
   /// Havuz başına TAM OLARAK bir anchor.
   @@unique([tenantId, poolKind])
   @@index([tenantId])
-}
-
-// E2 documents are immutable native-currency projections, never an accounting source of truth.
-// Kept separate from ClientStatement so legacy E1/H6 queries cannot select one member of a set.
-model ClientStatementNativeSet {
-  id String @id @default(cuid())
-  tenantId String
-  clientId String
-  client Client @relation(fields: [clientId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  periodStart DateTime
-  periodEnd DateTime
-  sourceCutAt DateTime
-  sourceCaseIds String[]
-  memberCount Int
-  memberHash String
-  status ClientStatementStatus @default(ACTIVE)
-  supersededById String?
-  closedAt DateTime?
-  closeNote String?
-  generatedById String
-  createdAt DateTime @default(now())
-  documents ClientStatementNativeDocument[]
-  deliveries ClientStatementNativeDelivery[]
-  @@unique([id, tenantId, clientId])
-  @@unique([id, tenantId])
-  @@index([tenantId, clientId, periodStart, periodEnd])
-}
-
-model ClientStatementNativeDocument {
-  id String @id @default(cuid())
-  tenantId String
-  setId String
-  statementSet ClientStatementNativeSet @relation(fields: [setId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  currency String
-  render Json
-  renderHash String
-  createdAt DateTime @default(now())
-  artifact ClientStatementNativeArtifact?
-  @@unique([setId, currency])
-  @@unique([id, tenantId])
-}
-
-model ClientStatementNativeArtifact {
-  documentId String @id
-  tenantId String
-  document ClientStatementNativeDocument @relation(fields: [documentId, tenantId], references: [id, tenantId], onDelete: Restrict)
-  pdf Bytes
-  sha256 String
-  createdAt DateTime @default(now())
-  @@unique([documentId, tenantId])
-}
-
-// One logical delivery per tenant/client/month, regardless of currencies, set revision or recipient changes.
-model ClientStatementNativeDelivery {
-  id String @id @default(cuid())
-  tenantId String
-  clientId String
-  setId String
-  statementSet ClientStatementNativeSet @relation(fields: [setId, tenantId, clientId], references: [id, tenantId, clientId], onDelete: Restrict)
-  periodKey String
-  memberHash String
-  recipientEmail String
-  dedupeKey String @unique
-  status ClientStatementDeliveryStatus @default(PENDING)
-  attempts Int @default(0)
-  reservedAt DateTime?
-  lastAttemptAt DateTime?
-  nextRetryAt DateTime?
-  sentAt DateTime?
-  lastError String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  @@unique([tenantId, clientId, periodKey])
-}
-
-/// F05. Yalnız karar yetkisi. Büro ve taraflar aynı tenant ile bağlanır.
-/// Oluşturan her zaman devredendir. Proof alanları kalıcı yetki kaybı olaylarına bağlanır.
-model ApprovalDelegation {
-  id              String    @id @default(cuid())
-  tenantId        String
-  delegatorUserId String
-  delegateUserId  String
-  createdById     String
-  actionCodes     String[]
-  startsAt        DateTime
-  endsAt          DateTime
-  revokedAt       DateTime?
-  revokedById     String?
-  createdAt       DateTime  @default(now())
-  delegatorProof  String
-  delegateProof   String
-
-  office    Office @relation(fields: [tenantId], references: [tenantId], onDelete: Restrict, onUpdate: Restrict)
-  delegator User   @relation("ApprovalDelegator", fields: [tenantId, delegatorUserId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
-  delegate  User   @relation("ApprovalDelegate", fields: [tenantId, delegateUserId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
-  revoker   User?  @relation("ApprovalRevoker", fields: [tenantId, revokedById], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
-
-  @@index([tenantId, delegateUserId, endsAt])
-  @@index([tenantId, delegatorUserId, endsAt])
-}
-
-/// Manuel dağıtım ayrı bir havuzdur. Bildirim listelerinden üye aktarılmaz.
-model AssignmentPool {
-  id           String   @id @default(cuid())
-  tenantId     String
-  name         String
-  nameKey      String
-  isActive     Boolean  @default(true)
-  version      Int      @default(1)
-  lastMemberId String?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-
-  office     Office                 @relation(fields: [tenantId], references: [tenantId], onDelete: Restrict, onUpdate: Restrict)
-  members    AssignmentPoolMember[] @relation("PoolMemberships")
-  lastMember AssignmentPoolMember?  @relation("PoolCursor", fields: [tenantId, id, lastMemberId], references: [tenantId, poolId, id], onDelete: Restrict, onUpdate: Restrict)
-
-  @@unique([tenantId, id])
-  @@unique([tenantId, nameKey])
-}
-
-/// Ayrılan sıradan çıkarılır. Son atama bağını korumak için fiziksel silme yapılmaz.
-model AssignmentPoolMember {
-  id         String   @id @default(cuid())
-  tenantId   String
-  poolId     String
-  userId     String
-  position   Int
-  isActive   Boolean  @default(true)
-  proof      String
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-
-  pool      AssignmentPool   @relation("PoolMemberships", fields: [tenantId, poolId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
-  user      User             @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
-  cursorFor AssignmentPool[] @relation("PoolCursor")
-
-  @@unique([tenantId, poolId, id])
-  @@unique([tenantId, poolId, userId])
-  @@index([tenantId, userId, isActive])
-}
-
-/// İstanbul takviminde başlangıç dahil, işe dönüş günü hariç. Öneri yetki devretmez.
-model PersonAbsence {
-  id               String    @id @default(cuid())
-  tenantId         String
-  lawyerId         String?
-  staffMemberId    String?
-  startsAt         DateTime  @db.Date
-  endsAt           DateTime? @db.Date
-  substituteUserId String?
-  createdById      String
-  cancelledAt      DateTime?
-  cancelledById    String?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
-
-  office      Office       @relation(fields: [tenantId], references: [tenantId], onDelete: Restrict, onUpdate: Restrict)
-  lawyer      Lawyer?      @relation(fields: [lawyerId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict)
-  staffMember StaffMember? @relation(fields: [staffMemberId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  substitute  User?        @relation("AbsenceSubstitute", fields: [substituteUserId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict)
-  createdBy   User         @relation("AbsenceCreator", fields: [createdById, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict)
-  cancelledBy User?        @relation("AbsenceCancellation", fields: [cancelledById, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict)
-
-  @@index([tenantId, lawyerId, startsAt])
-  @@index([tenantId, staffMemberId, startsAt])
 }

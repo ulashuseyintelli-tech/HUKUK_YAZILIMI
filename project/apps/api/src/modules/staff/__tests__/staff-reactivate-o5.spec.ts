@@ -49,7 +49,6 @@ const build = (opts: { existing?: any; duplicate?: any; updateCount?: number; au
     create: jest.fn(),
   };
   const tx: any = {
-    $queryRaw: jest.fn(async () => []),
     staffMember,
     caseStaff: { count: jest.fn().mockResolvedValue(3), deleteMany: jest.fn(), updateMany: jest.fn() },
     case: { count: jest.fn().mockResolvedValue(1), updateMany: jest.fn() },
@@ -65,7 +64,7 @@ const build = (opts: { existing?: any; duplicate?: any; updateCount?: number; au
       opts.auditThrows ? Promise.reject(new Error('denetim yazılamadı')) : Promise.resolve(),
     ),
   };
-  return { svc: new StaffService(prisma, audit, undefined, { isF01ActorAuthorized: async () => true } as any), prisma, tx, audit };
+  return { svc: new StaffService(prisma, audit), prisma, tx, audit };
 };
 
 const hesapGrantAtamaYazilmadi = (tx: any) => {

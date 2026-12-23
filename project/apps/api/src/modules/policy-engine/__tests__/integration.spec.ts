@@ -8,7 +8,9 @@
  */
 
 import { Test, TestingModule } from '@nestjs/testing';
-import { INestApplication } from '@nestjs/common';
+import { ExecutionContext, INestApplication } from '@nestjs/common';
+import * as request from 'supertest';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CasePolicyEngine } from '../case-policy-engine.service';
 import { FactStoreService } from '../fact-store/fact-store.service';
 import { ComputedFactRegistry } from '../fact-store/computed-fact-registry';
@@ -499,10 +501,77 @@ describe('CasePolicyEngine - Integration Tests', () => {
 });
 
 // ============================================
-// API Integration Tests (Skipped - requires supertest)
+// HTTP boundary with a synthetic authenticated viewer, Prisma and CPE.
 // ============================================
-describe.skip('PolicyEngineController - API Integration', () => {
-  it('should be tested with supertest when available', () => {
-    expect(true).toBe(true);
+describe('PolicyEngineController - API Integration', () => {
+  let app: INestApplication;
+  const findFirst = jest.fn(async ({ where }: { where: { id: string; tenantId: string } }) =>
+    where.id === 'own' && where.tenantId === TEST_TENANT_ID ? { id: 'own' } : null,
+  );
+  const canPerformAction = jest.fn().mockResolvedValue({ allowed: false });
+  const post = (id: string, action = 'can-perform-action') =>
+    request(app.getHttpServer()).post(`/policy-engine/cases/${id}/${action}`);
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      controllers: [PolicyEngineController],
+      providers: [
+        { provide: CasePolicyEngine, useValue: { canPerformAction } },
+        { provide: DecisionLoggerService, useValue: {} },
+        { provide: PrismaService, useValue: { case: { findFirst } } },
+      ],
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue({
+        canActivate(context: ExecutionContext) {
+          context.switchToHttp().getRequest().user = { tenantId: TEST_TENANT_ID, id: 'viewer', role: 'VIEWER' };
+          return true;
+        },
+      })
+      .compile();
+    app = moduleRef.createNestApplication({ logger: false });
+    await app.listen(0, '127.0.0.1');
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  beforeEach(() => {
+    findFirst.mockClear();
+    canPerformAction.mockClear();
+  });
+
+  it('rejects client-supplied context before the tenant lookup', async () => {
+    const response = await post('own')
+      .send({ actionCode: ActionCode.UYAP_SEND, context: { tenantId: 'foreign' } })
+      .expect(400);
+    expect(response.body.code).toBe('CPE_CLIENT_CONTEXT_REJECTED');
+    expect(findFirst).not.toHaveBeenCalled();
+    expect(canPerformAction).not.toHaveBeenCalled();
+  });
+
+  it('requires the case to belong to the authenticated tenant', async () => {
+    await post('foreign').send({ actionCode: ActionCode.UYAP_SEND }).expect(404);
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { id: 'foreign', tenantId: TEST_TENANT_ID },
+      select: { id: true },
+    });
+    expect(canPerformAction).not.toHaveBeenCalled();
+  });
+
+  it('builds the evaluation context from the authenticated viewer', async () => {
+    await post('own').send({ actionCode: ActionCode.UYAP_SEND }).expect(200, { success: true, data: { allowed: false } });
+    expect(canPerformAction).toHaveBeenCalledWith(TEST_TENANT_ID, 'own', ActionCode.UYAP_SEND, {
+      tenantId: TEST_TENANT_ID,
+      authenticatedUserId: 'viewer',
+      evaluatedAt: expect.any(Date),
+    });
+  });
+
+  it('denies action execution for a viewer', async () => {
+    const response = await post('own', 'action-executed').send({}).expect(403);
+    expect(response.body.code).toBe('VIEWER_WRITE_DENIED');
+    expect(findFirst).not.toHaveBeenCalled();
   });
 });

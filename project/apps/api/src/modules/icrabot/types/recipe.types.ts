@@ -67,9 +67,24 @@ export interface RecipeTrigger {
   when: string[];
 }
 
+export interface Precondition {
+  field: string;
+  operator: 'eq' | 'neq' | 'gt' | 'lt' | 'gte' | 'lte' | 'in' | 'notIn' | 'isNull' | 'isNotNull';
+  value?: string | number | boolean | string[];
+}
+
+export interface RecipeReadField {
+  name: string;
+  type: 'text' | 'number' | 'boolean' | 'date' | 'enum';
+  enumValues?: string[];
+}
+
 export interface RecipeAction {
   type: 'query' | 'click' | 'select_row' | 'compute' | 'set_flag' | 'notify' | 
-        'open_asset' | 'open_case_by_reference' | 'fill_form' | 'create_task';
+        'open_asset' | 'open_case_by_reference' | 'fill_form' | 'create_task' | 'input' | 'wait';
+  target?: string;
+  value?: string;
+  timeout?: number;
   button?: string;
   table?: string;
   where?: Record<string, string>;
@@ -84,7 +99,10 @@ export interface RecipeAction {
 
 export interface RecipeDecision {
   if: string;
-  then: {
+  thenEnqueue?: string[];
+  thenUpdate?: Record<string, string | boolean | number | null>;
+  thenAction?: string;
+  then?: {
     enqueue?: string[];
     set?: string;
     set_flag?: string;
@@ -95,18 +113,18 @@ export interface RecipeDecision {
 
 export interface RecipeProof {
   store: string[];
+  screenshot?: boolean;
 }
 
 export interface RecipeAudit {
-  level: RiskLevel;
+  level: RiskLevel | 'high' | 'medium' | 'critical';
   retainDays?: number;
   includeScreenshotOnError?: boolean;
 }
 
-export interface RecipeRetry {
-  maxAttempts: number;
-  backoffSeconds: number[];
-}
+export type RecipeRetry =
+  | { maxAttempts: number; backoffSeconds: number[]; backoffMs?: never }
+  | { maxAttempts: number; backoffMs: number; backoffSeconds?: never };
 
 /**
  * Recipe tanımı
@@ -123,12 +141,13 @@ export interface Recipe {
   stageTags: StageTag[];
   trigger: RecipeTrigger;
   
-  preconditions: string[];
-  uyapNavPath: string[];
+  preconditions: string[] | Precondition[];
+  uyapNavPath?: string[] | { menu: string[]; screenId: string };
   
   read?: {
     table?: string;
-    fields: string[];
+    source?: 'database' | 'uyap';
+    fields: string[] | RecipeReadField[];
     filters?: Record<string, string>;
   };
   
@@ -142,7 +161,7 @@ export interface Recipe {
   
   // Metadata
   priority: TaskPriority;
-  requiresApproval: boolean;
+  requiresApproval?: boolean;
   isActive: boolean;
   
   // v3: DAG bağımlılıkları
@@ -156,6 +175,30 @@ export interface Recipe {
 /**
  * Dosya dijital ikizi
  */
+export interface RecipeCaseSnapshot {
+  icraType?: IcraType;
+  tenantId: string;
+  caseId: string;
+  uyapDosyaNo?: string;
+  uyapBirimKodu?: string;
+  stage: StageTag;
+  lastSyncAt: Date;
+  nextActions: RecipeNextAction[];
+  evidence: { tebligTarihi?: Date };
+  tebligatStatus?: {
+    type: 'E_TEBLIGAT' | 'PTT';
+    sentAt?: Date;
+    deliveredAt?: Date;
+    mazbataExists: boolean;
+  };
+  finalization: { isCandidate: boolean; isFinalized: boolean };
+  assetProfile: { hasAssets: boolean; assetTypes: string[] };
+}
+
+export type RecipeNextAction = Pick<NextBestAction,
+  'recipeId' | 'recipeName' | 'priority' | 'reason' | 'requiresApproval' | 'canAutoExecute'
+> & { caseId: string };
+
 export interface CaseDigitalTwin {
   caseId: string;
   uyapDosyaNo: string | null;

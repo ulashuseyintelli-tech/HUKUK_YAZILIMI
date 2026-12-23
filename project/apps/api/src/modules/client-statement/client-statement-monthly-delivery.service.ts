@@ -1,6 +1,5 @@
-import { withSystemCreation } from '../task/task-history';
-import { INTERACTIVE_ONLY } from '../../common/interactive-only';
 import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional, type OnModuleInit } from '@nestjs/common';
+import { INTERACTIVE_ONLY } from '../../common/interactive-only';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { ClientStatementStatus } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -9,8 +8,6 @@ import { OfficeApprovalService } from '../office-approval/office-approval.servic
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { ACTIVE_TENANT_WHERE } from '@/modules/tenant/tenant-lifecycle';
 import { resolveSchedulerTimezone } from '../../common/scheduler-timezone';
-import { ClientStatementNativeMonthlyService, resolveStatementRecipient } from './client-statement-native-monthly.service';
-import { buildMonthlyStatementNoRecipientTask } from './client-statement-monthly-no-recipient-trace';
 import { ClientStatementService } from './client-statement.service';
 import {
   CLIENT_STATEMENT_UNSUPPORTED_CURRENCY_CODE,
@@ -107,7 +104,7 @@ export interface MonthlyDeliveryTargetResult {
   /** Üretim kararı: yeni ekstre mi, aynı dönemde zaten ACTIVE olan mı, hiç üretilmedi mi. */
   statementSource: 'GENERATED' | 'REUSED' | 'NONE';
   reason?: string;
-  /** SKIPPED_UNSUPPORTED_CURRENCY ve SKIPPED_NO_RECIPIENT: atlamanın kalıcı izi (görev) yazıldı mı? Atlama hiçbir koşulda "gönderildi" sayılmaz. */
+  /** Yalnız SKIPPED_UNSUPPORTED_CURRENCY: atlamanın kalıcı izi (görev) yazıldı mı? Atlama hiçbir koşulda "gönderildi" sayılmaz. */
   skipTrace?: MonthlyStatementSkipTraceResult;
   skipResolution?: import('./client-statement-monthly-skip-trace').MonthlyStatementSkipResolution;
 }
@@ -163,7 +160,6 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
     private readonly ledger?: ClientStatementDeliveryLedgerPort,
     @Optional() private readonly errorReporter?: IntegrationErrorReporter,
     @Optional() private readonly approval?: OfficeApprovalService,
-    @Optional() private readonly nativeMonthly?: ClientStatementNativeMonthlyService,
   ) {}
 
   /** Env bayrağı — açık teyit olmadan KAPALI. */
@@ -276,17 +272,8 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
 
     const recipientEmail = this.resolveRecipientEmail(client);
     if (!recipientEmail) {
-      // Kalıcı iz: e-postasız atlama yalnız koşu sayacında kalmaz; müvekkil + dönem başına TEK görev yazılır.
-      return {
-        ...base,
-        outcome: 'SKIPPED_NO_RECIPIENT',
-        statementSource: 'NONE',
-        skipTrace: await this.recordNoRecipientSkipTrace(client, period.periodKey),
-      };
+      return { ...base, outcome: 'SKIPPED_NO_RECIPIENT', statementSource: 'NONE' };
     }
-
-    const nativeTarget = await this.nativeMonthly?.existingTarget(client.tenantId, client.id, period, now);
-    if (nativeTarget) return nativeTarget;
 
     let statementId: string | null = null;
     let statementSource: 'GENERATED' | 'REUSED' = 'REUSED';
@@ -313,7 +300,6 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
       }
       // E1: para birimi sınırı ihlali — ekstre üretilmedi ve hiçbir kayıt yazılmadı; "başarısız" değil, nedeniyle atlandı.
       if (error?.response?.code === CLIENT_STATEMENT_UNSUPPORTED_CURRENCY_CODE) {
-        if (this.nativeMonthly?.isEnabled()) return this.nativeMonthly.process(client.tenantId, client.id, period, now);
         const reason = String(error.response.reasonCode ?? CLIENT_STATEMENT_UNSUPPORTED_CURRENCY_CODE);
         return {
           ...base,
@@ -559,7 +545,7 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
       sources: Array.isArray(response?.sources) ? (response.sources as ClientStatementCurrencySource[]) : [],
     });
     try {
-      await this.prisma.task.create({ data: withSystemCreation(data, 'MONTHLY_STATEMENT_SKIP') });
+      await this.prisma.task.create({ data });
       return 'CREATED';
     } catch (error: any) {
       if (error?.code === 'P2002') return 'ALREADY_RECORDED';
@@ -648,7 +634,12 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
 
   /** Kanonik alıcı çözümü (ClientNotificationService.sendEmail deseni — yeni yetki modeli KURULMAZ). */
   private resolveRecipientEmail(client: ClientRow): string | null {
-    return resolveStatementRecipient(client);
+    const contacts = client.contacts || [];
+    const primary = contacts.find((c) => c.type === 'EMAIL' && c.isPrimary === true);
+    const anyEmail = contacts.find((c) => c.type === 'EMAIL');
+    const raw = primary?.value || anyEmail?.value || client.email || '';
+    const normalized = raw.trim().toLowerCase();
+    return normalized.includes('@') ? normalized : null;
   }
 
   private resolveClientName(client: ClientRow): string {
@@ -681,42 +672,5 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
       reconciliationRequired: 0,
       targets: [],
     };
-  }
-
-  /**
-   * E-postasız atlamanın KALICI izi: (büro, müvekkil, dönem) başına tek görev. `Task.dedupeKey` UNIQUE olduğundan ikinci yazım
-   * P2002 alır → `ALREADY_RECORDED` (yeniden koşu ve eşzamanlı koşu tek kayıt bırakır; tamamlanmış görev diriltilmez). Yazım
-   * hatası GİZLENMEZ: `WRITE_FAILED` döner, günlüğe yazılır ve cron arıza raporuna düşer. Ekstre üretilmez, teslim defterine
-   * kayıt yazılmaz, gönderim denenmez. Yeniden gönderim, alıcı değiştirme ve otomatik kapanış YOKTUR: müvekkile sonradan
-   * e-posta eklenmesi bu görevi kapatmaz.
-   *
-   * <remarks>
-   * Çağrıldığı yerler:
-   * - processClient() → kanonik alıcı çözümü e-posta bulamadığında (SKIPPED_NO_RECIPIENT)
-   * </remarks>
-   */
-  private async recordNoRecipientSkipTrace(client: ClientRow, periodKey: string): Promise<MonthlyStatementSkipTraceResult> {
-    const data = buildMonthlyStatementNoRecipientTask({
-      tenantId: client.tenantId,
-      clientId: client.id,
-      clientName: this.resolveClientName(client),
-      periodKey,
-    });
-    try {
-      await this.prisma.task.create({ data: withSystemCreation(data, 'MONTHLY_STATEMENT_NO_RECIPIENT') });
-      return 'CREATED';
-    } catch (error: any) {
-      if (error?.code === 'P2002') return 'ALREADY_RECORDED';
-      const detail = truncateLedgerError(error?.message);
-      this.logger.error(`E-postasız aylık ekstre atlamasının izi yazılamadı (${client.tenantId}/${client.id}/${periodKey}): ${detail}`);
-      if (this.errorReporter) {
-        reportCronJobFailure(this.errorReporter, CLIENT_STATEMENT_MONTHLY_JOB_ID, new Error(detail), {
-          tenantId: client.tenantId,
-          reasonCode: 'STATEMENT_SKIP_TRACE_WRITE_FAILED',
-          metadata: { periodKey },
-        });
-      }
-      return 'WRITE_FAILED';
-    }
   }
 }

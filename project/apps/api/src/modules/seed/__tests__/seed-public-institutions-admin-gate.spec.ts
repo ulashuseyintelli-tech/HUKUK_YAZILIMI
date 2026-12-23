@@ -134,7 +134,7 @@ describe('P5-B02R1 — POST /seed/public-institutions gerçek guard zinciri', ()
       .post('/seed/staff')
       .set('Authorization', `Bearer ${tokenFor(PLAIN_USER)}`)
       .expect(201);
-    expect(seedService.seedStaff).toHaveBeenCalledWith('t1', { userId: 'u-user', tenantId: 't1', role: 'USER' }, undefined);
+    expect(seedService.seedStaff).toHaveBeenCalledWith('t1');
   });
 });
 

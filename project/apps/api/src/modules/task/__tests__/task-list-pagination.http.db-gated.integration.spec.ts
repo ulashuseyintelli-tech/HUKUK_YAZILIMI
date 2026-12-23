@@ -69,7 +69,7 @@ describeDb('GET /tasks — F01-A sayfalama, sunucu toplamları, süzgeçler (ger
   const http = (url: string, actor?: string) =>
     request(app.getHttpServer()).get(url).set('x-test-user-id', actor ?? userA1);
 
-  const ids = (rows: Row[]) => rows.map((r) => r.id);
+  const ids = (rows: Pick<Row, 'id'>[]) => rows.map((r) => r.id);
 
   /** Servisin kapsam tanımıyla aynı sayım: tenant + (caseId null ∨ case.tenantId) (+ assigneeId). */
   const dbSummary = async (tenantId: string, assigneeId?: string) => {

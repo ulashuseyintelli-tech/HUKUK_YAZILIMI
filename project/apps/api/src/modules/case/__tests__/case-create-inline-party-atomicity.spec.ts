@@ -43,15 +43,8 @@ function build(prisma: any, parties: { clientService?: any; lawyerService?: any;
 }
 
 /** Dosya transaction'ı içinde ilk yazmada patlayan sahte tx client'ı. */
-function buildTxClient(failOnCaseCreate: Error | null, actorRole: string | null = 'USER') {
+function buildTxClient(failOnCaseCreate: Error | null) {
   return {
-    $queryRaw: jest.fn(async (sql: TemplateStringsArray) => {
-      const query = sql.join('?');
-      if (query.includes('FROM "Lawyer"')) return [{ id: 'lawyer-new', isActive: true }];
-      if (query.includes('FROM "User"') && actorRole) return [{ role: actorRole }];
-      return [];
-    }),
-    auditLog: { findFirst: jest.fn().mockResolvedValue(null) },
     case: {
       create: jest.fn(async () => {
         if (failOnCaseCreate) throw failOnCaseCreate;
@@ -65,24 +58,6 @@ const INLINE_LAWYER = { name: 'Ada', surname: 'Lovelace' };
 const INLINE_CREDITOR = { type: 'INDIVIDUAL', name: 'Ahmet Yılmaz', identityNo: '11111111111' };
 
 describe('DAR ATOMİKLİK — satır içi taraflar dosya transaction\'ına katılır', () => {
-  it.each([null, 'VIEWER'])('F04: sorumlu seçilmese de aktörün yazma yetkisi kartlar kilitlendikten sonra doğrulanır (rol %s)', async actorRole => {
-    const txClient = buildTxClient(new Error('DUR'), actorRole);
-    const svc = build({
-      case: { findFirst: jest.fn(async () => null) },
-      $transaction: jest.fn(async (cb: any) => cb(txClient)),
-    });
-    await expect(svc.create('tenant-1', { fileNumber: '2024/6' } as any, 'user-1'))
-      .rejects.toMatchObject({ status: 403 });
-    const calls = txClient.$queryRaw.mock.calls;
-    expect(calls[0][0].join('?')).toContain('FROM "Lawyer"');
-    expect(calls[1][0].join('?')).toContain('FROM "StaffMember"');
-    const actorQuery = calls[2][0].join('?');
-    expect(actorQuery).toContain('FROM "User"');
-    expect(actorQuery).toContain('"tenantId" = ? AND "id" = ? AND "isActive" FOR SHARE');
-    expect(calls[2].slice(1)).toEqual(['tenant-1', 'user-1']);
-    expect(txClient.case.create).not.toHaveBeenCalled();
-  });
-
   it('taraf servisleri DOSYA transaction client\'ı ile çağrılır (ortak transaction)', async () => {
     const txClient = buildTxClient(new Error('CASE_CREATE_PATLADI'));
     const prisma = {
@@ -175,7 +150,6 @@ describe('DAR ATOMİKLİK — satır içi taraflar dosya transaction\'ına katı
   it('BAŞARI YOLU: commit-sonrası işler transaction DÖNDÜKTEN SONRA, bildirim/e-posta ise tx DIŞINDA çalışır', async () => {
     const order: string[] = [];
     const txClient = {
-      $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql.join('?').includes('FROM "User"') ? [{ role: 'USER' }] : []),
       case: {
         create: jest.fn(async () => {
           order.push('tx:case.create');

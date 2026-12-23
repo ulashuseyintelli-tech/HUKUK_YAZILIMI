@@ -19,19 +19,17 @@ const validCaseRow = {
   notifications: [],
 };
 
-function buildEngine(caseFindFirstResult: any, movedCount = 1) {
+function buildEngine(caseFindFirstResult: any) {
   const prisma: any = {
     case: {
       findFirst: jest.fn().mockResolvedValue(caseFindFirstResult),
       update: jest.fn(),
-      updateMany: jest.fn().mockResolvedValue({ count: movedCount }),
     },
     caseLifecycle: {
-      create: jest.fn().mockResolvedValue({ id: 'gecis-1' }),
+      create: jest.fn(),
     },
+    $transaction: jest.fn().mockResolvedValue([{}, {}]),
   };
-  // Aşama değişikliği tek etkileşimli transaction'dır: geri çağrı aynı istemciyle koşar (koşullu güncelleme + geçiş satırı)
-  prisma.$transaction = jest.fn(async (fn: (tx: any) => Promise<unknown>) => fn(prisma));
   const expenseRequestService: any = {
     createStageExpenseSet: jest.fn().mockResolvedValue(undefined),
   };
@@ -98,33 +96,10 @@ describe('WorkflowEngine.updateCaseStage tenant guard', () => {
     expect(prisma.case.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'case1', tenantId: 'tenant1' } }),
     );
-    // Koşullu Case güncellemesi + CaseLifecycle.create tek transaction içinde — atomik davranış korunur
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(prisma.case.updateMany).toHaveBeenCalledWith({
-      where: { id: 'case1', tenantId: 'tenant1', workflowStage: { not: 'ENFORCEMENT' } },
-      data: { workflowStage: 'ENFORCEMENT' },
-    });
-    expect(prisma.caseLifecycle.create).toHaveBeenCalledTimes(1);
-  });
-
-  it('F06 R03 PR-2: set bekleyen geçiş işaret taşır ve masraf seti geçiş satırının kimliğinden türeyen anahtarla istenir', async () => {
-    const { svc, prisma, expenseRequestService } = buildEngine({ tenantId: 'tenant1', clientId: null });
-
-    await svc.updateCaseStage('case1', 'tenant1', 'ENFORCEMENT' as any, 'test reason');
-
-    expect(prisma.caseLifecycle.create.mock.calls[0][0].data.metadata).toEqual({ automationExpenseSet: { stageCode: 'RE_NOTIFICATION' } });
-    expect(expenseRequestService.createStageExpenseSet).toHaveBeenCalledWith('case1', 'RE_NOTIFICATION', 'tenant1', 'system', {
-      idempotencyKey: 'automation:STAGE_TRANSITION:gecis-1',
-    });
-  });
-
-  it('F06 R03 PR-2: dosya zaten o aşamadaysa (koşullu güncelleme 0 satır) geçiş satırı ve masraf seti YOK', async () => {
-    const { svc, prisma, expenseRequestService } = buildEngine({ tenantId: 'tenant1', clientId: null }, 0);
-
-    await svc.updateCaseStage('case1', 'tenant1', 'ENFORCEMENT' as any, 'test reason');
-
-    expect(prisma.caseLifecycle.create).not.toHaveBeenCalled();
-    expect(expenseRequestService.createStageExpenseSet).not.toHaveBeenCalled();
+    const txArg = prisma.$transaction.mock.calls[0][0];
+    expect(Array.isArray(txArg)).toBe(true);
+    expect(txArg).toHaveLength(2); // Case.update + CaseLifecycle.create — atomik davranış korunur
   });
 
   it('cross-tenant: generic NotFoundException fırlatılır ve mutation GERÇEKLEŞMEZ ($transaction hiç çağrılmaz)', async () => {

@@ -61,6 +61,10 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
     model: 'Lawyer' | 'StaffMember'; id: string; arrived: () => void; release: Promise<void>;
   } | undefined;
   let heldReplacementRead: { lawyerId: string; arrived: () => void; release: Promise<void> } | undefined;
+  let transferTrace: {
+    oldAssignmentId: string; replacementAssignmentId: string;
+    demotionCompletedInTransaction: boolean; failureInTransaction: boolean; failureCode?: string;
+  } | undefined;
 
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DATABASE_URL } } });
@@ -75,16 +79,31 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
       const interceptReplacement = replacementBarrier && params.model === 'CaseLawyer'
         && params.action === 'findMany' && params.args?.where?.lawyerId === replacementBarrier.lawyerId;
       if (interceptReplacement) heldReplacementRead = undefined;
-      const result = await next(params);
-      if (intercept) {
-        barrier.arrived();
-        await barrier.release;
+      const trace = transferTrace;
+      try {
+        const result = await next(params);
+        if (trace && params.model === 'CaseLawyer' && params.action === 'update'
+          && params.args?.where?.id === trace.oldAssignmentId && result.isResponsible === false) {
+          trace.demotionCompletedInTransaction = params.runInTransaction;
+        }
+        if (intercept) {
+          barrier.arrived();
+          await barrier.release;
+        }
+        if (interceptReplacement) {
+          replacementBarrier.arrived();
+          await replacementBarrier.release;
+        }
+        return result;
+      } catch (error) {
+        if (trace && params.model === 'CaseLawyer' && params.action === 'update'
+          && params.args?.where?.id === trace.replacementAssignmentId
+          && error instanceof Prisma.PrismaClientKnownRequestError) {
+          trace.failureCode = error.code;
+          trace.failureInTransaction = params.runInTransaction;
+        }
+        throw error;
       }
-      if (interceptReplacement) {
-        replacementBarrier.arrived();
-        await replacementBarrier.release;
-      }
-      return result;
     });
     await prisma.$connect();
     passwordHash = await bcrypt.hash(PASSWORD, 4);
@@ -102,7 +121,7 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
         { provide: AuditService, useValue: audit },
         { provide: OfficeApprovalService, useValue: approval },
         { provide: LawyerService, useValue: new LawyerService(prisma as unknown as PrismaService, audit, approval) },
-        { provide: StaffService, useValue: new StaffService(prisma as unknown as PrismaService, audit, undefined, approval) },
+        { provide: StaffService, useValue: new StaffService(prisma as unknown as PrismaService, audit) },
         { provide: ConfigService, useValue: { get: (key: string, fallback?: unknown) => key === 'JWT_SECRET' ? SECRET : fallback } },
       ],
     }).compile();
@@ -164,15 +183,12 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
   afterEach(async () => {
     heldRead = undefined;
     heldReplacementRead = undefined;
+    transferTrace = undefined;
     if (!prisma || tenantIds.length === 0) return;
     const where = { tenantId: { in: tenantIds } };
     // Only this test's generated fixture tenants are removed, including red-baseline
     // rows whose tenant/office link was changed by an otherwise valid ORM write.
     await prisma.auditLog.deleteMany({ where });
-    await prisma.task.deleteMany({ where });
-    await prisma.permissionGrant.deleteMany({ where });
-    await prisma.passwordResetToken.deleteMany({ where });
-    await prisma.userInvite.deleteMany({ where });
     await prisma.caseLawyer.deleteMany({ where: { case: where } });
     await prisma.case.deleteMany({ where });
     await prisma.lawyer.deleteMany({ where });
@@ -224,277 +240,6 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
     expect({ status: response.status, business: after, mutationAudits: auditAfter })
       .toEqual({ status, business: before, mutationAudits: auditBefore });
   }
-
-  function postLawyer(actor: ActorName, path: string, body: object) {
-    return request(app.getHttpServer()).post('/api/lawyers' + path)
-      .set('Authorization', 'Bearer ' + token(actors[actor])).send(body);
-  }
-
-  async function inactiveLawyer(rank: LawyerRank = 'PARTNER') {
-    await prisma.user.update({ where: { id: targetUser.id }, data: { isActive: false } });
-    await prisma.lawyer.update({ where: { id: lawyerId }, data: {
-      isActive: false, lawyerRank: rank, permissionsLocked: true, canModifyOtherPermissions: true,
-      canSign: true, isDefaultForNewCases: true, role: rank === 'INTERN' ? 'INTERN' : 'PARTNER',
-    } });
-  }
-
-  it('F04: create never reactivates a passive duplicate or returns its identity', async () => {
-    await inactiveLawyer();
-    const before = await businessSnapshot();
-    const input = { name: 'Other', surname: 'Applicant', tckn: '12345678901' };
-    const admin = await postLawyer('admin', '', input);
-    expect(admin.status).toBe(409);
-    expect(admin.body.code).toBe('LAWYER_REACTIVATION_REVIEW');
-    const denied = await postLawyer('manager', '', input);
-    expect(denied.status).toBe(403);
-    for (const response of [admin, denied]) {
-      expect(JSON.stringify(response.body)).not.toContain(lawyerId);
-      expect(JSON.stringify(response.body)).not.toContain(input.tckn);
-    }
-    expect(denied.body.message).not.toMatch(/pasif|etkinleştir|eşleşen/i);
-    expect(await businessSnapshot()).toEqual(before);
-  });
-
-  it('F04: name alone never chooses a person, while a verified active duplicate retains its contract', async () => {
-    const name = { name: 'Target', surname: 'Lawyer' };
-    const similar = await postLawyer('partner', '', name);
-    expect(similar.status).toBe(409);
-    expect(similar.body.code).toBe('LAWYER_IDENTITY_REVIEW');
-    expect(JSON.stringify(similar.body)).not.toContain(lawyerId);
-    const duplicate = await postLawyer('partner', '', { ...name, tckn: '12345678901' });
-    expect(duplicate.status).toBe(201);
-    // F01 allowlist keeps transient service flags out of the HTTP body.
-    expect(duplicate.body).toMatchObject({ id: lawyerId, isActive: true });
-    expect(duplicate.body).not.toHaveProperty('_reactivated');
-    expect(duplicate.body).not.toHaveProperty('_existingReturned');
-  });
-
-  it('F04: two inactive cards with the same strong identity can never both be active', async () => {
-    await inactiveLawyer();
-    const second = await prisma.lawyer.create({ data: {
-      tenantId: tenantIds[0], officeId: officeIds[0], name: 'Second', surname: 'Fixture',
-      tckn: '12345678901', isActive: false, lawyerRank: 'MANAGER',
-    } });
-    const responses = await Promise.all([
-      postLawyer('admin', '/' + lawyerId + '/reactivate', {}),
-      postLawyer('partner', '/' + second.id + '/reactivate', {}),
-    ]);
-    expect(responses.map(r => r.status).sort()).toEqual([201, 409]);
-    expect(responses.find(r => r.status === 409)?.body.code).toBe('LAWYER_IDENTITY_REVIEW');
-    expect(await prisma.lawyer.count({ where: { tenantId: tenantIds[0], isActive: true, tckn: '12345678901' } })).toBe(1);
-    expect(await prisma.auditLog.count({ where: { tenantId: tenantIds[0], action: 'LAWYER_REACTIVATE' } })).toBe(1);
-  });
-
-  it('F04: a bar number already on an active lawyer blocks return before any write', async () => {
-    await inactiveLawyer();
-    await prisma.lawyer.updateMany({ where: { tenantId: tenantIds[0], id: lawyerId }, data: { barNumber: 'B-1' } });
-    await prisma.lawyer.create({ data: {
-      tenantId: tenantIds[0], officeId: officeIds[0], name: 'Another', surname: 'Fixture', barNumber: 'B-1',
-    } });
-    await expectWholeRequestRejected(postLawyer('partner', '/' + lawyerId + '/reactivate', {}), 409);
-    expect(await prisma.auditLog.count({ where: { tenantId: tenantIds[0], entityId: lawyerId, action: 'LAWYER_REACTIVATE' } })).toBe(0);
-  });
-
-  it.each(['lawyers', 'staff'] as const)('F04: %s stale privilege echo cannot undo a reviewed return', async kind => {
-    const lawyer = kind === 'lawyers';
-    const id = lawyer ? lawyerId : staffId;
-    if (lawyer) await inactiveLawyer();
-    else {
-      await prisma.staffMember.update({ where: { id }, data: { isActive: false, canEditCase: true } });
-      await prisma.user.update({ where: { id: staffUser.id }, data: { isActive: false } });
-    }
-    let arrived!: () => void;
-    let release!: () => void;
-    const prior = new Promise<void>(done => { arrived = done; });
-    heldRead = { model: lawyer ? 'Lawyer' : 'StaffMember', id, arrived, release: new Promise<void>(done => { release = done; }) };
-    const stale = update('put', kind, 'admin', lawyer ? { lawyerRank: 'PARTNER' } : { canEditCase: true }).then(r => r);
-    try {
-      await prior;
-      const review = await request(app.getHttpServer()).post('/api/' + kind + '/' + id + '/reactivate')
-        .set('Authorization', 'Bearer ' + token(actors.admin)).send(lawyer ? {} : {
-          staffType: 'SEKRETER', canCreateCase: false, canEditCase: false, canGenerateDocuments: false,
-          canApproveDocuments: false, canSeeFinance: false, canApproveFinance: false,
-          canPrepareCollectionDisposition: false, canSendNotifications: false, isDefaultForNewCases: false,
-        });
-      expect(review.status).toBe(201);
-    } finally {
-      release();
-      await stale;
-    }
-    expect((await stale).status).toBe(409);
-    if (lawyer) expect((await prisma.lawyer.findUniqueOrThrow({ where: { id } })).lawyerRank).toBe('LAWYER');
-    else expect((await prisma.staffMember.findUniqueOrThrow({ where: { id } })).canEditCase).toBe(false);
-  });
-
-  // FINAL-R01 B14: düzenleme formu, açıldığı andaki kart sürümünü (`expectedUpdatedAt`) gönderir. Kart o andan sonra
-  // değiştiyse kayıt 409 ile reddedilir ve HİÇBİR alan yazılmaz; böylece bayat form başka yöneticinin değişikliğini
-  // sessizce geri alamaz. Alanı göndermeyen eski gövde birebir eskisi gibi çalışır.
-  describe('FINAL-R01 B14: bayat form başka yöneticinin değişikliğini ezemez (expectedUpdatedAt)', () => {
-    const kinds = ['lawyers', 'staff'] as const;
-    const staleCode = (kind: ProfileKind) => kind === 'lawyers' ? 'LAWYER_REVIEW_STALE' : 'STAFF_REVIEW_STALE';
-    const cardId = (kind: ProfileKind) => kind === 'lawyers' ? lawyerId : staffId;
-    const card = (kind: ProfileKind): Promise<{ updatedAt: Date; phone: string | null; email: string | null }> => kind === 'lawyers'
-      ? prisma.lawyer.findUniqueOrThrow({ where: { id: lawyerId } })
-      : prisma.staffMember.findUniqueOrThrow({ where: { id: staffId } });
-    const cardAudits = (kind: ProfileKind) => prisma.auditLog.count({ where: { tenantId: { in: tenantIds }, entityId: cardId(kind) } });
-
-    /** Formun açıldığı anda ekranın okuduğu kart sürümü: HTTP yanıtındaki `updatedAt` metni. */
-    async function openForm(kind: ProfileKind, actor: ActorName): Promise<string> {
-      const http = request(app.getHttpServer());
-      const response = await (kind === 'lawyers' ? http.get(`/api/lawyers/${lawyerId}`) : http.get('/api/staff'))
-        .set('Authorization', `Bearer ${token(actors[actor])}`).expect(200);
-      const row = kind === 'lawyers'
-        ? response.body
-        : (response.body.data as Array<{ id: string; updatedAt: string }>).find(item => item.id === staffId);
-      expect(row.updatedAt).toBe((await card(kind)).updatedAt.toISOString());
-      return row.updatedAt;
-    }
-
-    it.each(kinds)('%s: iki oturum — bayat form 409 alır ve hiçbir alan yazılmaz; güncel sürümle gönderim yazılır', async kind => {
-      const staleVersion = await openForm(kind, 'manager');
-      // İkinci yönetici aynı kartı açar, değiştirir ve kaydeder.
-      await update('put', kind, 'partner', { phone: 'second-session-phone', expectedUpdatedAt: await openForm(kind, 'partner') }).expect(200);
-      expect((await card(kind)).updatedAt.toISOString()).not.toBe(staleVersion);
-
-      // İlk yöneticinin formu hâlâ eski değerleri taşır. Yalnız iletişim alanı gönderse de reddedilir.
-      const before = await businessSnapshot();
-      const auditsBefore = await cardAudits(kind);
-      const refused = await update('put', kind, 'manager', {
-        phone: 'original-phone', email: 'stale-form@example.test', expectedUpdatedAt: staleVersion,
-      });
-      expect([refused.status, refused.body.code]).toEqual([409, staleCode(kind)]);
-      expect(await businessSnapshot()).toEqual(before);
-      expect(await cardAudits(kind)).toBe(auditsBefore);
-      expect(await card(kind)).toMatchObject({ phone: 'second-session-phone' });
-
-      // Liste yenilenip form güncel kartla yeniden açılınca kayıt yazılır; diğer yöneticinin değişikliği yerinde kalır.
-      await update('put', kind, 'manager', { email: 'fresh-form@example.test', expectedUpdatedAt: await openForm(kind, 'manager') }).expect(200);
-      expect(await card(kind)).toMatchObject({ phone: 'second-session-phone', email: 'fresh-form@example.test' });
-    });
-
-    it.each(kinds)('%s: eşzamanlı iki kayıt — kart okunduktan sonra araya giren yazım, bekleyen formu 409 yapar', async kind => {
-      const version = await openForm(kind, 'manager');
-      let arrived!: () => void;
-      let release!: () => void;
-      const read = new Promise<void>(done => { arrived = done; });
-      heldRead = { model: kind === 'lawyers' ? 'Lawyer' : 'StaffMember', id: cardId(kind), arrived, release: new Promise<void>(done => { release = done; }) };
-      // Bekletilen istek kartı GÜNCEL sürümle okumuştur; yazımından önce ikinci oturum aynı sürümle kaydeder.
-      const held = update('put', kind, 'manager', { phone: 'held-form-phone', expectedUpdatedAt: version }).then(response => response);
-      try {
-        await read;
-        await update('put', kind, 'partner', { phone: 'winner-phone', expectedUpdatedAt: version }).expect(200);
-      } finally {
-        heldRead = undefined;
-        release();
-        await held;
-      }
-      const response = await held;
-      expect([response.status, response.body.code]).toEqual([409, staleCode(kind)]);
-      expect(await card(kind)).toMatchObject({ phone: 'winner-phone' });
-    });
-
-    it.each(kinds)('%s: aynı sürümle aynı anda gönderilen iki formdan yalnız biri yazılır', async kind => {
-      const version = await openForm(kind, 'manager');
-      const responses = await Promise.all([
-        update('put', kind, 'manager', { phone: 'first-form-phone', expectedUpdatedAt: version }),
-        update('put', kind, 'partner', { phone: 'second-form-phone', expectedUpdatedAt: version }),
-      ]);
-      expect(responses.map(response => response.status).sort()).toEqual([200, 409]);
-      expect(responses.find(response => response.status === 409)?.body.code).toBe(staleCode(kind));
-      const winner = responses[0].status === 200 ? 'first-form-phone' : 'second-form-phone';
-      expect(await card(kind)).toMatchObject({ phone: winner });
-    });
-
-    it.each(kinds)('%s: alanı göndermeyen eski gövde birebir eskisi gibi yazılır (sürüm denetimi yok)', async kind => {
-      const staleVersion = await openForm(kind, 'manager');
-      await update('put', kind, 'partner', { phone: 'second-session-phone' }).expect(200);
-      expect((await card(kind)).updatedAt.toISOString()).not.toBe(staleVersion);
-      // Personel kartında satırın tamamını geri gönderen tüketicinin `updatedAt` yankısı sürüm SAYILMAZ (yok sayılır).
-      await update('put', kind, 'manager', kind === 'staff'
-        ? { phone: 'legacy-form-phone', updatedAt: staleVersion }
-        : { phone: 'legacy-form-phone' }).expect(200);
-      expect(await card(kind)).toMatchObject({ phone: 'legacy-form-phone' });
-    });
-
-    it.each(kinds)('%s: biçimi bozuk ya da boş sürüm değeri yazmadan reddedilir (400)', async kind => {
-      for (const value of ['not-a-date', '', 1_700_000_000_000, null, {}]) {
-        await expectWholeRequestRejected(update('put', kind, 'manager', { phone: 'must-not-write', expectedUpdatedAt: value }));
-      }
-    });
-
-    it('avukat dar PATCH gövdesi sürüm alanını tanımaz (PATCH, PUT\'tan dar kalır)', async () => {
-      const version = (await card('lawyers')).updatedAt.toISOString();
-      await expectWholeRequestRejected(update('patch', 'lawyers', 'manager', { phone: 'must-not-write', expectedUpdatedAt: version }));
-    });
-  });
-
-  it('F04: only one concurrent reactivation wins, with minimal privileges, closed account and a single audit', async () => {
-    await inactiveLawyer();
-    const restore = () => postLawyer('partner', '/' + lawyerId + '/reactivate', {});
-    const responses = await Promise.all([restore(), restore()]);
-    expect(responses.map(r => r.status).sort()).toEqual([201, 409]);
-    expect(await prisma.lawyer.findUniqueOrThrow({ where: { id: lawyerId } })).toMatchObject({
-      isActive: true, lawyerRank: 'LAWYER', role: 'EMPLOYEE', canApproveOfficeActions: false,
-      canSign: false, canBeResponsible: false, isDefaultForNewCases: false, permissionsLocked: false,
-      canModifyOtherPermissions: false, defaultPermissions: null, userId: targetUser.id,
-    });
-    expect(await prisma.user.findUniqueOrThrow({ where: { id: targetUser.id } })).toMatchObject({
-      isActive: false, tokenVersion: targetUser.tokenVersion + 1,
-    });
-    const audits = await prisma.auditLog.findMany({ where: {
-      tenantId: tenantIds[0], action: 'LAWYER_REACTIVATE', entityId: lawyerId,
-    } });
-    expect(audits).toHaveLength(1);
-    expect(audits[0].userId).toBe(actors.partner.id);
-    expect(audits[0]).toMatchObject({
-      decisionResult: 'SUCCESS', reasonCode: 'LAWYER_REACTIVATION_REVIEWED', requestId: expect.any(String),
-      metadata: expect.objectContaining({ actorRole: 'USER', authoritySource: 'F01_H2' }),
-    });
-    expect(audits[0].correlationId).toBe(audits[0].requestId);
-    expect(JSON.stringify(audits)).not.toMatch(/12345678901|original-phone|target-lawyer@/);
-  });
-
-  it('F04: reactivation checks both previous and requested privilege, actor scope and input', async () => {
-    await inactiveLawyer();
-    const path = '/' + lawyerId + '/reactivate';
-    await expectWholeRequestRejected(postLawyer('delegate', path, {}), 403);
-    await expectWholeRequestRejected(postLawyer('partner', path, { isActive: true, userId: freeUser.id }));
-    const foreign = await prisma.lawyer.create({ data: {
-      tenantId: tenantIds[1], officeId: officeIds[1], name: 'Foreign', surname: 'Fixture', isActive: false,
-    } });
-    await expectWholeRequestRejected(postLawyer('admin', '/' + foreign.id + '/reactivate', {}), 404);
-    const plain = await prisma.lawyer.create({ data: {
-      tenantId: tenantIds[0], officeId: officeIds[0], name: 'Plain', surname: 'Fixture', isActive: false, defaultPermissions: { canEditCase: true },
-    } });
-    const plainPath = '/' + plain.id + '/reactivate';
-    await expectWholeRequestRejected(postLawyer('delegate', plainPath, { lawyerRank: 'PARTNER' }), 403);
-    await expectWholeRequestRejected(postLawyer('admin', plainPath, {}), 403);
-    await expectWholeRequestRejected(postLawyer('admin', plainPath, { lawyerRank: 'MANAGER' }), 403);
-    expect((await postLawyer('delegate', plainPath, {})).status).toBe(201);
-    expect((await postLawyer('admin', path, { lawyerRank: 'MANAGER' })).status).toBe(201);
-    expect((await prisma.lawyer.findUniqueOrThrow({ where: { id: lawyerId } })).lawyerRank).toBe('MANAGER');
-  });
-
-  it('F04: audit failure rolls back the entire reactivation including token invalidation', async () => {
-    await inactiveLawyer('INTERN');
-    const before = await businessSnapshot();
-    const audit = app.get(AuditService);
-    const original = audit.logInTransaction.bind(audit);
-    const fail = jest.spyOn(audit, 'logInTransaction').mockImplementation((tx, input) => {
-      if (input.action === 'LAWYER_REACTIVATE') throw new Error('synthetic write failure');
-      return original(tx, input);
-    });
-    try {
-      const result = await postLawyer('partner', '/' + lawyerId + '/reactivate', {});
-      expect(result.status).toBe(500);
-      expect(await businessSnapshot()).toEqual(before);
-    } finally {
-      fail.mockRestore();
-    }
-    const retry = await postLawyer('partner', '/' + lawyerId + '/reactivate', {});
-    expect(retry.status).toBe(201);
-    expect((await prisma.lawyer.findUniqueOrThrow({ where: { id: lawyerId } })).lawyerRank).toBe('INTERN');
-  });
 
   const limitedActors = ['manager', 'delegate'] as const;
   const methods = ['put', 'patch'] as const;
@@ -717,7 +462,7 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
       ? await prisma.lawyer.findUniqueOrThrow({ where: { id: lawyerId } })
       : await prisma.staffMember.findUniqueOrThrow({ where: { id: staffId } });
     expect(profile).toMatchObject({ phone: 'concurrent-profile-edit', isActive: false });
-    expect(await prisma.user.findUniqueOrThrow({ where: { id: user.id } })).toMatchObject({ isActive: false, tokenVersion: user.tokenVersion + 1 });
+    expect(await prisma.user.findUniqueOrThrow({ where: { id: user.id } })).toMatchObject({ isActive: false, tokenVersion: user.tokenVersion });
     await request(app.getHttpServer()).get('/api/staff').set('Authorization', `Bearer ${loginBefore.token}`).expect(401);
     await expect(auth.login({ tenantSlug, email: user.email, password: PASSWORD })).rejects.toMatchObject({ status: 401 });
     expect(await approval.isApproverEligible(user.id, tenantIds[0])).toBe(false);
@@ -745,83 +490,6 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
       .send(replacementLawyerId ? { replacementLawyerId } : {});
   }
 
-  describe.each(['lawyers', 'staff'] as const)('F04 legacy DELETE /%s', kind => {
-    const close = (replacement?: string) => kind === 'lawyers'
-      ? deactivateLawyer('partner', replacement)
-      : request(app.getHttpServer()).delete(`/api/staff/${staffId}`).set('Authorization', `Bearer ${token(actors.admin)}`);
-    const subject = () => kind === 'lawyers' ? targetUser : staffUser;
-
-    it.each(['PENDING', 'IN_PROGRESS'] as const)('rejects assigned %s without a partial transfer or account closure', async status => {
-      const legal = kind === 'lawyers' ? await createResponsibilityFixture() : null;
-      const task = await prisma.task.create({ data: {
-        tenantId: tenantIds[0], assigneeId: subject().id, title: 'F04', status,
-        reviewStatus: status === 'IN_PROGRESS' ? 'AWAITING' : null,
-      } });
-      const before = await businessSnapshot();
-      const res = await close(legal?.replacement.id);
-      expect(res.status).toBe(409);
-      expect(res.body).toMatchObject({ code: 'OPEN_WORK_REMAINS' });
-      expect(await businessSnapshot()).toEqual(before);
-      expect(await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).toEqual(task);
-      expect(await prisma.auditLog.count({ where: { tenantId: tenantIds[0] } })).toBe(0);
-    });
-
-    it('preserves the operation owner even when a legal replacement is supplied', async () => {
-      const legal = kind === 'lawyers' ? await createResponsibilityFixture() : null;
-      await prisma.case.create({ data: {
-        tenantId: tenantIds[0], fileNumber: randomUUID(), type: 'GENERAL_EXECUTION',
-        ...(kind === 'lawyers' ? { responsibleLawyerId: lawyerId } : { responsibleStaffId: staffId }),
-      } });
-      const before = await businessSnapshot();
-      const res = await close(legal?.replacement.id);
-      expect(res.status).toBe(409);
-      expect(res.body.code).toBe('OPEN_WORK_REMAINS');
-      expect(await businessSnapshot()).toEqual(before);
-    });
-
-    it('ignores closed and unassigned tasks, invalidates sessions, grants, reset links and pending invites', async () => {
-      const tenantId = tenantIds[0], userId = subject().id;
-      const future = new Date(Date.now() + 86_400_000);
-      await prisma.task.createMany({ data: [
-        { tenantId, assigneeId: userId, title: 'done', status: 'COMPLETED' },
-        { tenantId, createdById: userId, title: 'pool', status: 'PENDING', reviewStatus: 'REJECTED' },
-      ] });
-      const grant = await prisma.permissionGrant.create({ data: {
-        tenantId, subjectUserId: userId, permissionKey: 'office.tasks.view_all', scope: 'GLOBAL', effect: 'ALLOW', validFrom: future,
-      } });
-      const invite = await prisma.userInvite.create({ data: {
-        tenantId, userId, email: subject().email, expiresAt: future, tokenHash: randomUUID(),
-      } });
-      const reset = await prisma.passwordResetToken.create({ data: { tenantId, userId, expiresAt: future, tokenHash: randomUUID() } });
-      await close().expect(200);
-      expect(await prisma.user.findUniqueOrThrow({ where: { id: userId } })).toMatchObject({
-        isActive: false, tokenVersion: subject().tokenVersion + 1,
-      });
-      expect((await prisma.permissionGrant.findUniqueOrThrow({ where: { id: grant.id } })).validUntil?.getTime()).toBeLessThanOrEqual(Date.now());
-      expect((await prisma.userInvite.findUniqueOrThrow({ where: { id: invite.id } })).revokedAt).toBeInstanceOf(Date);
-      expect((await prisma.passwordResetToken.findUniqueOrThrow({ where: { id: reset.id } })).revokedAt).toBeInstanceOf(Date);
-      expect(await prisma.auditLog.count({ where: { tenantId, entityId: userId, action: 'PERSON_ACCESS_REVOKED' } })).toBe(1);
-    });
-  });
-
-  it('F04 legacy DELETE rejects a replacement whose linked account is closed', async () => {
-    const fixture = await createResponsibilityFixture();
-    await prisma.user.update({ where: { id: actors.delegate.id }, data: { isActive: false } });
-    await expectWholeRequestRejected(deactivateLawyer('partner', fixture.replacement.id), 409);
-  });
-
-  it('F04 legacy DELETE rejects a frozen replacement even without a linked account', async () => {
-    const { replacement } = await createResponsibilityFixture();
-    const tenantId = tenantIds[0];
-    await prisma.lawyer.update({ where: { id: replacement.id }, data: { userId: null } });
-    await prisma.auditLog.create({ data: {
-      tenantId, action: 'OFFICE_ACCESS_FROZEN', entityType: 'LAWYER', entityId: replacement.id,
-      actorType: 'USER', userId: actors.admin.id, decisionResult: 'SUCCESS',
-      metadata: { subjectId: null, tokenVersion: null },
-    } });
-    await expectWholeRequestRejected(deactivateLawyer('partner', replacement.id), 409);
-  });
-
   it('preserves real DELETE authority and the required responsibility replacement', async () => {
     const fixture = await createResponsibilityFixture();
     await expectWholeRequestRejected(deactivateLawyer('admin', fixture.replacement.id), 403);
@@ -829,7 +497,7 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
     await expectWholeRequestRejected(deactivateLawyer('partner'), 400);
   });
 
-  it('commits an authorized responsibility transfer with linked-account deactivation and all audits', async () => {
+  it('commits an authorized responsibility transfer with linked-account deactivation and both audits', async () => {
     const fixture = await createResponsibilityFixture();
     await deactivateLawyer('partner', fixture.replacement.id).expect(200);
     expect(await prisma.lawyer.findUniqueOrThrow({ where: { id: lawyerId } })).toMatchObject({ isActive: false });
@@ -842,96 +510,52 @@ describeWithDatabase('Office update boundary: real HTTP, JWT, policy and Postgre
     expect(await prisma.caseLawyer.count({ where: { caseId: fixture.legalCase.id, isResponsible: true } })).toBe(1);
     expect(await prisma.case.findUniqueOrThrow({ where: { id: fixture.legalCase.id } })).toEqual(fixture.legalCase);
     const audits = await prisma.auditLog.findMany({ where: { tenantId: tenantIds[0] } });
-    expect(audits).toHaveLength(4);
+    expect(audits).toHaveLength(2);
     expect(audits).toEqual(expect.arrayContaining([
-      expect.objectContaining({ action: 'DISTRIBUTION_ACCESS_REVOKED', entityType: 'LAWYER', entityId: lawyerId,
-        userId: actors.partner.id, metadata: expect.objectContaining({ reason: 'OFFBOARDING' }) }),
-      expect.objectContaining({ action: 'PERSON_ACCESS_REVOKED', entityType: 'USER', entityId: targetUser.id }),
       expect.objectContaining({ action: 'UPDATE', entityType: 'CASE_LAWYER', entityId: fixture.replacementAssignment.id,
         metadata: expect.objectContaining({ source: 'LAWYER_DEACTIVATE_TRANSFER', previousLawyerId: lawyerId, newLawyerId: fixture.replacement.id }) }),
       expect.objectContaining({ action: 'LAWYER_DEACTIVATE', entityType: 'LAWYER', entityId: lawyerId }),
     ]));
   });
 
-  it('rolls back both real assignment changes and access when the final deactivation audit fails', async () => {
+  it('rolls back real transaction writes when a validated replacement assignment disappears before transfer', async () => {
     const fixture = await createResponsibilityFixture();
-    const before = await businessSnapshot();
-    const audit = app.get(AuditService);
-    const original = audit.logInTransaction.bind(audit);
-    let observed = false;
-    const fail = jest.spyOn(audit, 'logInTransaction').mockImplementation(async (tx, input) => {
-      if (input.action === 'LAWYER_DEACTIVATE') {
-        const rows = await tx.caseLawyer.findMany({
-          where: { caseId: fixture.legalCase.id, isResponsible: true }, select: { id: true },
-        });
-        observed = rows.length === 1 && rows[0].id === fixture.replacementAssignment.id;
-        throw new Error('synthetic final audit failure');
-      }
-      return original(tx, input);
-    });
-    try {
-      const response = await deactivateLawyer('partner', fixture.replacement.id);
-      expect(response.status).toBe(500);
-      expect(observed).toBe(true);
-      expect(await businessSnapshot()).toEqual(before);
-      expect(await prisma.auditLog.count({ where: { tenantId: tenantIds[0] } })).toBe(0);
-    } finally {
-      fail.mockRestore();
-    }
-  });
-
-  it('rejects an assignment removed before the locked validation without changing access or responsibility', async () => {
-    const fixture = await createResponsibilityFixture();
-    await prisma.caseLawyer.delete({ where: { id: fixture.replacementAssignment.id } });
-    const before = await businessSnapshot();
-    const response = await deactivateLawyer('partner', fixture.replacement.id);
-    expect(response.status).toBe(400);
-    expect(response.body.code).toBe('REPLACEMENT_NOT_ASSIGNED_TO_CASES');
-    expect(await businessSnapshot()).toEqual(before);
-    expect(await prisma.auditLog.count({ where: { tenantId: tenantIds[0] } })).toBe(0);
-  });
-
-  it('serializes conditional removal behind the validated replacement and preserves one responsible lawyer', async () => {
-    const fixture = await createResponsibilityFixture();
-    const url = new URL(TEST_DATABASE_URL!);
-    url.searchParams.set('connection_limit', '1');
-    const other = new PrismaClient({ datasources: { db: { url: url.toString() } } });
-    const [{ pid }] = await other.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
     let announceRead!: () => void;
     let releaseRead!: () => void;
     const readArrived = new Promise<void>((resolve) => { announceRead = resolve; });
     const release = new Promise<void>((resolve) => { releaseRead = resolve; });
     heldReplacementRead = { lawyerId: fixture.replacement.id, arrived: announceRead, release };
+    transferTrace = {
+      oldAssignmentId: fixture.oldAssignment.id, replacementAssignmentId: fixture.replacementAssignment.id,
+      demotionCompletedInTransaction: false, failureInTransaction: false,
+    };
     const pendingDelete = deactivateLawyer('partner', fixture.replacement.id).then((response) => response);
+    let before: Awaited<ReturnType<typeof businessSnapshot>> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let removal: Promise<Prisma.BatchPayload> | undefined;
     try {
       await Promise.race([readArrived, new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Replacement read barrier was not reached')), 4000);
+        timer = setTimeout(() => reject(new Error('Real replacement-assignment read barrier was not reached')), 10_000);
       })]);
-      // The old test expected P2025 here. lockWork now holds this row throughout the transfer.
-      removal = other.caseLawyer.deleteMany({
-        where: { id: fixture.replacementAssignment.id, isResponsible: false },
-      }).then(result => result);
-      const until = Date.now() + 2500;
-      for (;;) {
-        const [lock] = await prisma.$queryRaw<{ waiting: boolean }[]>`
-          SELECT cardinality(pg_blocking_pids(${pid}::int)) > 0 AS waiting`;
-        if (lock.waiting) break;
-        if (Date.now() > until) throw new Error('Removal did not wait for the transfer');
-        await new Promise(resolve => setTimeout(resolve, 10));
-      }
+      if (timer) clearTimeout(timer);
+      // A separate, committed DB operation removes the assignment AFTER its
+      // existence was actually read. No query/transaction outcome is mocked.
+      // The subsequent real tx demotes the old assignment, then PostgreSQL-backed
+      // Prisma update raises P2025 for the disappeared replacement assignment.
+      await prisma.caseLawyer.delete({ where: { id: fixture.replacementAssignment.id } });
+      before = await businessSnapshot();
     } finally {
       if (timer) clearTimeout(timer);
       heldReplacementRead = undefined;
       releaseRead();
-      await Promise.allSettled([pendingDelete, removal]);
-      await other.$disconnect();
+      await pendingDelete;
     }
-    expect((await pendingDelete).status).toBe(200);
-    expect(await removal).toEqual({ count: 0 });
-    expect(await prisma.caseLawyer.findMany({
-      where: { caseId: fixture.legalCase.id, isResponsible: true }, select: { id: true },
-    })).toEqual([{ id: fixture.replacementAssignment.id }]);
+    expect((await pendingDelete).status).toBe(500);
+    expect(transferTrace).toMatchObject({ demotionCompletedInTransaction: true, failureInTransaction: true, failureCode: 'P2025' });
+    // Baseline is AFTER the deliberate competing write. Everything attempted by
+    // DELETE (profile, account, old responsibility and audit) must be rolled back.
+    expect(await businessSnapshot()).toEqual(before);
+    expect(await prisma.auditLog.findMany({ where: { tenantId: tenantIds[0] } })).toEqual([]);
+    expect(await prisma.caseLawyer.findUniqueOrThrow({ where: { id: fixture.oldAssignment.id } }))
+      .toEqual(fixture.oldAssignment);
   });
 });

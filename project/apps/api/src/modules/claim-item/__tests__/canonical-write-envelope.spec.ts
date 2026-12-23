@@ -44,8 +44,7 @@ function envelopeInput(
 function claimCommandInput(
   overrides: Partial<BuildClaimItemWriteCommandInput<Record<string, unknown>>> = {},
 ): BuildClaimItemWriteCommandInput<Record<string, unknown>> {
-  const envelope = { ...envelopeInput() } as Partial<BuildCanonicalWriteEnvelopeV1Input<'ClaimItem'>>;
-  delete envelope.target;
+  const { target: _target, ...envelope } = envelopeInput();
   return {
     operation: 'UPDATE',
     claimItemId: 'claim-1',

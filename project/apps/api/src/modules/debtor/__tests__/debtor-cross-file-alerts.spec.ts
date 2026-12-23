@@ -5,7 +5,6 @@
  */
 
 import { DebtorService } from "../debtor.service";
-import { debtorTaskSyncTransaction } from "./debtor-task-sync.fixture";
 
 const buildPrisma = (opts: {
   caseDebtors?: any[];
@@ -23,7 +22,6 @@ const buildPrisma = (opts: {
   };
 
   return {
-    $transaction: debtorTaskSyncTransaction(),
     debtor: {
       findFirst: jest.fn().mockResolvedValue(existing),
       findMany: jest.fn().mockResolvedValue([]),

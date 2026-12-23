@@ -57,17 +57,14 @@ dbDescribe('F02 K-A1 B-1 — /auth/account-card-links (gerçek HTTP + PostgreSQL
     usedLawyer = (await db.lawyer.create({ data: { tenantId: tenant, userId: linkedUser, name: 'Bağlı', surname: 'Avukat', lawyerRank: 'LAWYER' } })).id;
     foreignLawyer = (await db.lawyer.create({ data: { tenantId: foreign, name: 'Yabancı', surname: 'Avukat', tckn: VALID_TCKN, lawyerRank: 'LAWYER' } })).id;
   });
-  afterEach(async () => {
-    await db.staffMember.deleteMany({ where: { tenantId: { in: [tenant, foreign] } } });
-    for (const id of [tenant, foreign]) await db.tenant.delete({ where: { id } });
-  });
+  afterEach(async () => { for (const id of [tenant, foreign]) await db.tenant.delete({ where: { id } }); });
   afterAll(async () => { await app?.close(); await db?.$disconnect(); });
 
   const post = (uid: string, body: unknown) => http(app.getHttpServer()).post('/auth/account-card-links').set('x-test-user-id', uid).send(body as object);
   const get = (uid: string) => http(app.getHttpServer()).get('/auth/account-card-links/unlinked-users').set('x-test-user-id', uid);
   const snapshot = async () => JSON.parse(JSON.stringify({
     lawyers: await db.lawyer.findMany({ where: { tenantId: { in: [tenant, foreign] } }, orderBy: { id: 'asc' }, select: { id: true, userId: true } }),
-    staff: await db.staffMember.findMany({ where: { tenantId: { in: [tenant, foreign] } }, orderBy: { id: 'asc' }, select: { id: true, userId: true } }),
+    staff: await db.staffMember.findMany({ where: { tenantId: tenant }, orderBy: { id: 'asc' }, select: { id: true, userId: true } }),
     users: await db.user.findMany({ where: { tenantId: tenant }, orderBy: { id: 'asc' }, select: { id: true, name: true, surname: true, role: true, isActive: true, passwordHash: true } }),
     audit: await db.auditLog.count({ where: { tenantId: tenant, action: ACCOUNT_CARD_LINK_AUDIT_ACTION } }),
   }));
@@ -112,92 +109,6 @@ dbDescribe('F02 K-A1 B-1 — /auth/account-card-links (gerçek HTTP + PostgreSQL
     expect(await snapshot()).toEqual(before);
     // yabancı kart DOKUNULMADI
     expect((await db.lawyer.findUniqueOrThrow({ where: { id: foreignLawyer } })).userId).toBeNull();
-  });
-
-  it('F04: personel bağı son büro yöneticisini düşüremez, yabancı ve kapalı ADMIN sayılmaz', async () => {
-    await db.user.updateMany({ where: { id: inactive, tenantId: tenant }, data: { role: 'ADMIN' } });
-    await db.user.create({ data: {
-      tenantId: foreign, role: 'ADMIN', email: `${randomUUID()}@example.test`, name: 'Yabancı', surname: 'Yönetici', passwordHash: 'x',
-    } });
-    const before = await snapshot();
-    const result = await post(admin, { userId: admin, staffMemberId: freeStaff });
-    expect(result.status).toBe(409);
-    expect(result.body.code).toBe('LAST_ACTIVE_ADMIN');
-    expect(await snapshot()).toEqual(before);
-    // Aktif avukat kartı aynı ADMIN'in yönetim yetkisini elinden almaz.
-    expect((await post(admin, { userId: admin, lawyerId: freeLawyer })).status).toBe(201);
-  });
-
-  it('F04: iki ADMIN aynı anda personele bağlandığında bir büro yöneticisi kalır', async () => {
-    await db.user.update({ where: { id: target }, data: { role: 'ADMIN' } });
-    const other = await db.staffMember.create({
-      data: { tenantId: tenant, firstName: 'İkinci', lastName: 'Personel', staffType: 'DIGER' },
-    });
-    const responses = await Promise.all([
-      post(admin, { userId: admin, staffMemberId: freeStaff }),
-      post(target, { userId: target, staffMemberId: other.id }),
-    ]);
-    expect(responses.map(r => r.status).sort()).toEqual([201, 409]);
-    expect(responses.find(r => r.status === 409)?.body.code).toBe('LAST_ACTIVE_ADMIN');
-    expect(await db.user.count({ where: {
-      tenantId: tenant, role: 'ADMIN', isActive: true, staffMember: null,
-    } })).toBe(1);
-    expect((await snapshot()).audit).toBe(1);
-  });
-
-  it.each(['LAWYER', 'STAFF'])('F04: başka kiracıdaki %s kartına bağlı yönetici işlem yapamaz', async kind => {
-    if (kind === 'LAWYER') {
-      await db.lawyer.update({ where: { id: foreignLawyer }, data: { userId: admin } });
-    } else {
-      await db.staffMember.create({
-        data: { tenantId: foreign, userId: admin, firstName: 'Yabancı', lastName: 'Personel', staffType: 'DIGER' },
-      });
-    }
-    const before = await snapshot();
-    expect((await post(admin, { userId: target, lawyerId: freeLawyer })).status).toBe(403);
-    expect(await snapshot()).toEqual(before);
-  });
-
-  it('F04: başka kiracıdaki karta bağlı hedef hesap bu büroda yeniden bağlanamaz', async () => {
-    await db.lawyer.update({ where: { id: foreignLawyer }, data: { userId: target } });
-    const before = await snapshot();
-    const result = await post(admin, { userId: target, staffMemberId: freeStaff });
-    expect(result.status).toBe(404);
-    expect(result.text).not.toContain(foreignLawyer);
-    expect(await snapshot()).toEqual(before);
-  });
-
-  it('F04: aynı kiracıdaki kart, başka bir büronun officeId değerini taşıyorsa hesap bağlanamaz', async () => {
-    const office = await db.office.create({ data: { tenantId: foreign, name: 'Yabancı büro' } });
-    await db.staffMember.update({ where: { id: freeStaff }, data: { officeId: office.id } });
-    await db.lawyer.update({ where: { id: freeLawyer }, data: { officeId: office.id } });
-    const before = await snapshot();
-    expect((await post(admin, { userId: target, staffMemberId: freeStaff })).status).toBe(404);
-    expect((await post(admin, { userId: target, lawyerId: freeLawyer })).status).toBe(404);
-    expect(await snapshot()).toEqual(before);
-  });
-
-  it('F04: hesap kartı bağlanırken ADMIN rolü kaldırılırsa kilit sonrasında istek reddedilir', async () => {
-    let waiting = false;
-    let finished = false;
-    let response!: Promise<http.Response>;
-    await db.$transaction(async tx => {
-      await tx.user.update({ where: { id: admin }, data: { role: 'USER' } });
-      response = Promise.resolve(post(admin, { userId: target, lawyerId: freeLawyer }))
-        .finally(() => { finished = true; });
-      response.catch(() => undefined);
-      const until = Date.now() + 3000;
-      while (!finished && Date.now() < until) {
-        const [row] = await tx.$queryRaw<{ waiting: boolean }[]>`
-          SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting`;
-        if (row.waiting) { waiting = true; break; }
-        await new Promise(resolve => setTimeout(resolve, 10));
-      }
-    }, { timeout: 10_000 });
-    expect((await response).status).toBe(403);
-    expect(waiting).toBe(true);
-    expect((await db.lawyer.findUniqueOrThrow({ where: { id: freeLawyer } })).userId).toBeNull();
-    expect((await snapshot()).audit).toBe(0);
   });
 
   it('KABUL-5: EŞZAMANLI iki bağlama (aynı hesap → avukat + personel) → TAM BİRİ 201, öteki 409; hesabın kart sayısı 1; audit 1', async () => {

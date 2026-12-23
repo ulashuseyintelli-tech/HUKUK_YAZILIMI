@@ -1,3 +1,4 @@
+import { createdTask } from '@/__tests__/manual-task-browser';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, waitFor, fireEvent, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -60,12 +61,10 @@ const taskRow = (id: string, title: string, status = 'PENDING'): Rec => ({
   status,
   priority: 'MEDIUM',
   dueDate: '2026-12-01T00:00:00.000Z',
-  tenantId: 't1',
   caseId: 'case-1',
-  case: { id: 'case-1', fileNumber: '2026/1' },
   createdById: 'u1',
 });
-const envelope = (rows: Rec[]) => ({ data: rows, meta: { total: rows.length, page: 1, limit: 100, totalPages: Math.ceil(rows.length / 100) } });
+const envelope = (rows: Rec[]) => ({ data: rows, meta: { total: rows.length, page: 1, limit: 100, totalPages: 1 } });
 
 /** GET /tasks sahte uygulaması: durum süzgecine göre satır döner; `rows` test içinde değiştirilebilir. */
 function primeTasks(rows: { current: Rec[] }) {
@@ -165,37 +164,6 @@ describe('Yapılacaklar — dosyaya bağlı Task satırları', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it.each(['bozuk', 'başka dosya', 'başka büro', 'durum uyuşmazlığı'])('%s yanıtı boş görev veya eylem olarak sunmaz', async reason => {
-    const wrong = { ...taskRow('task-2', 'Kapsam dışı görev'),
-      ...(reason === 'başka dosya' ? { caseId: 'case-2', case: { id: 'case-2' } } : {}),
-      ...(reason === 'başka büro' ? { tenantId: 't2' } : {}),
-      ...(reason === 'durum uyuşmazlığı' ? { status: 'IN_PROGRESS' } : {}),
-    };
-    mocked.getTasks.mockResolvedValue(reason === 'bozuk' ? { data: null } : envelope([taskRow('task-1', TASK_TITLE), wrong]));
-    mountCase();
-    await openTasksTab();
-    expect(screen.queryByText(TASK_TITLE)).toBeNull();
-    expect(screen.queryByText('Kapsam dışı görev')).toBeNull();
-    expect(screen.queryByText('Bekleyen iş yok')).toBeNull();
-    const retry = await screen.findByRole('button', { name: 'Dosya görevlerini yeniden yükle' });
-    expect(screen.getByText(/Dosya görevleri doğrulanamadı/)).toBeTruthy();
-    primeTasks({ current: [taskRow('task-1', TASK_TITLE)] });
-    fireEvent.click(retry);
-    await waitFor(() => rowOf(TASK_TITLE), WAIT);
-    expect(screen.queryByText(/Dosya görevleri doğrulanamadı/)).toBeNull();
-    expect(mocked.updateTask).not.toHaveBeenCalled();
-  });
-
-  it('ilk durum okunmuş olsa da ikinci durumun bozuk yanıtı kısmi satırları açmaz', async () => {
-    mocked.getTasks.mockImplementation(async ({ status }: { status: string }) =>
-      status === 'PENDING' ? envelope([taskRow('task-1', TASK_TITLE)]) : { data: [] });
-    mountCase();
-    await openTasksTab();
-    expect(screen.queryByText(TASK_TITLE)).toBeNull();
-    expect(screen.queryByText('Bekleyen iş yok')).toBeNull();
-    expect(screen.getByText(/Dosya görevleri doğrulanamadı/)).toBeTruthy();
-  });
-
   it('görevin kendi öncelik adı yazılır: "Yüksek" görev listede "Acil" diye görünmez', async () => {
     primeTasks({ current: [{ ...taskRow('task-1', TASK_TITLE), priority: 'HIGH' }, { ...taskRow('task-2', 'Acil sentetik görev'), priority: 'URGENT' }] });
     mountCase();
@@ -270,7 +238,7 @@ describe('Yapılacaklar — "Manuel Görev Ekle" gerçek görev oluşturur', () 
     primeTasks(rows);
     mocked.createTask.mockImplementation(async (body: Rec) => {
       rows.current = [taskRow('task-new', String(body.title))];
-      return { id: 'task-new' };
+      return createdTask(body);
     });
     mountCase();
     await openTasksTab();
@@ -320,7 +288,7 @@ describe('Yapılacaklar — "Manuel Görev Ekle" gerçek görev oluşturur', () 
 });
 
 // F03-C (OFP-04): "kontrolde" ayrı bir sunucu durumu değildir (IN_PROGRESS + reviewStatus AWAITING). Dosya listesi onu açık iş
-// olarak gösterir ama buradan tamamlanamaz; "kontrol gerekli" görev tamamlanınca "tamamlandı" denmez.
+// olarak gösterir ama buradan kapatılamaz; "kontrol gerekli" görev tamamlanınca "tamamlandı" denmez.
 describe('Yapılacaklar — F03-C kontrol gerekli görev', () => {
   it('kontrolde bekleyen görev listede durur; tamamlama düğmesi sunulmaz, nedeni yazılır', async () => {
     primeTasks({ current: [{ ...taskRow('task-1', TASK_TITLE, 'IN_PROGRESS'), reviewRequired: true, reviewStatus: 'AWAITING' }] });
@@ -330,7 +298,6 @@ describe('Yapılacaklar — F03-C kontrol gerekli görev', () => {
     const row = await waitFor(() => rowOf(TASK_TITLE), WAIT);
     expect(within(row).queryByRole('button', { name: `Görevi tamamla: ${TASK_TITLE}` })).toBeNull();
     expect(norm(within(row).getByTestId('task-passive-action').textContent)).toBe('Kontrolde; karar Görevler ekranından verilir');
-    expect(within(row).getByRole('button', { name: `Görevi iptal et: ${TASK_TITLE}` })).toBeTruthy();
     expect(mocked.updateTask).not.toHaveBeenCalled();
   });
 
@@ -367,103 +334,5 @@ describe('Yapılacaklar — F03-C kontrol gerekli görev', () => {
     fireEvent.click(within(await waitFor(() => rowOf(TASK_TITLE), WAIT)).getByRole('button', { name: `Görevi tamamla: ${TASK_TITLE}` }));
     await waitFor(() => expect(screen.queryByText(TASK_TITLE)).toBeNull(), WAIT);
     expect(screen.queryByTestId('case-task-review-notice')).toBeNull();
-  });
-});
-
-describe('Dosya görevi — gerekçeli iptal', () => {
-  const cancelName = 'Görevi iptal et: ' + TASK_TITLE;
-  it.each([
-    ['ADMIN', 'u2', true],
-    ['USER', 'u1', true],
-    ['USER', 'u2', false],
-    ['VIEWER', 'u1', false],
-  ] as const)('%s, oluşturan %s için iptal görünürlüğü %s', async (role, createdById, canCancel) => {
-    auth.user.role = role;
-    primeTasks({ current: [
-      { ...taskRow('task-1', TASK_TITLE), createdById, assigneeId: 'u1', assignee: { id: 'u1', name: 'Duru', surname: 'Deneme' } },
-    ] });
-    mountCase();
-    await openTasksTab();
-    const row = await waitFor(() => rowOf(TASK_TITLE), WAIT);
-    expect(within(row).getByText('Duru Deneme')).toBeTruthy();
-    expect(!!within(row).queryByRole('button', { name: cancelName })).toBe(canCancel);
-  });
-
-  it('gerekçeyi kırpar, doğrular ve yalnız görev iptalini gönderir, başarıdan sonra listeyi okur', async () => {
-    auth.user.role = 'USER';
-    const rows: { current: Rec[] } = { current: [{ ...taskRow('task-1', TASK_TITLE), assigneeId: null }] };
-    primeTasks(rows);
-    mocked.cancelTask.mockImplementation(async () => {
-      rows.current = [];
-      return { task: { id: 'task-1', status: 'CANCELLED' }, cancellationId: 'ev1' };
-    });
-    mountCase();
-    await openTasksTab();
-    const row = await waitFor(() => rowOf(TASK_TITLE), WAIT);
-    expect(within(row).getByText('Atanmamış')).toBeTruthy();
-    fireEvent.click(within(row).getByRole('button', { name: cancelName }));
-    const dialog = within(screen.getByRole('dialog', { name: 'Görevi iptal et' }));
-    const reason = dialog.getByLabelText('İptal gerekçesi');
-    const submit = dialog.getByRole('button', { name: 'Görevi iptal et' }) as HTMLButtonElement;
-    for (const value of ['  ', 'a'.repeat(2001), 'a\0b']) {
-      fireEvent.change(reason, { target: { value } });
-      expect(submit.disabled).toBe(true);
-      fireEvent.click(submit);
-    }
-    expect(mocked.cancelTask).not.toHaveBeenCalled();
-    const reads = mocked.getTasks.mock.calls.length;
-    fireEvent.change(reason, { target: { value: ' ' + 'a'.repeat(2000) + ' ' } });
-    fireEvent.click(submit);
-    fireEvent.click(submit);
-    await screen.findByText('Görev iptal edildi.', {}, WAIT);
-    expect(mocked.cancelTask).toHaveBeenCalledOnce();
-    expect(mocked.cancelTask).toHaveBeenCalledWith('task-1', 'a'.repeat(2000));
-    expect(mocked.updateTask).not.toHaveBeenCalled();
-    expect(mocked.cancelAddressTask).not.toHaveBeenCalled();
-    expect(mocked.getTasks.mock.calls.length).toBeGreaterThan(reads);
-    expect(screen.queryByText(TASK_TITLE)).toBeNull();
-  });
-
-  it('sunucu iptali reddederse görev ve gerekçe korunur, başarı görünmez', async () => {
-    primeTasks({ current: [taskRow('task-1', TASK_TITLE)] });
-    mocked.cancelTask.mockRejectedValue(buildApiHttpError({ statusCode: 403, message: 'İptal yetkiniz yok.' }, 403));
-    mountCase();
-    await openTasksTab();
-    const row = await waitFor(() => rowOf(TASK_TITLE), WAIT);
-    fireEvent.click(within(row).getByRole('button', { name: cancelName }));
-    const dialog = within(screen.getByRole('dialog', { name: 'Görevi iptal et' }));
-    const reason = dialog.getByLabelText('İptal gerekçesi') as HTMLTextAreaElement;
-    fireEvent.change(reason, { target: { value: 'Kayıt yinelenmiş' } });
-    fireEvent.click(dialog.getByRole('button', { name: 'Görevi iptal et' }));
-    expect((await dialog.findByRole('alert')).textContent).toContain('İptal yetkiniz yok.');
-    expect(reason.value).toBe('Kayıt yinelenmiş');
-    expect(screen.queryByText('Görev iptal edildi.')).toBeNull();
-    fireEvent.click(dialog.getByRole('button', { name: 'Vazgeç' }));
-    expect(rowOf(TASK_TITLE)).toBeTruthy();
-    expect(mocked.cancelTask).toHaveBeenCalledOnce();
-  });
-
-  it('aktör değişirse eski iptal formunu ve eski kapsamdaki satırları kaldırır', async () => {
-    primeTasks({ current: [taskRow('task-1', TASK_TITLE)] });
-    const { rerender } = mountCase();
-    await openTasksTab();
-    const row = await waitFor(() => rowOf(TASK_TITLE), WAIT);
-    fireEvent.click(within(row).getByRole('button', { name: cancelName }));
-    expect(screen.getByRole('dialog', { name: 'Görevi iptal et' })).toBeTruthy();
-    auth.user = { id: 'u3', tenantId: 't2', role: 'VIEWER' };
-    mocked.getTasks.mockRejectedValue(buildApiHttpError({ statusCode: 403 }, 403));
-    rerender(<QueryClientProvider client={new QueryClient()}><CaseDetailPage /></QueryClientProvider>);
-    expect(screen.queryByRole('dialog', { name: 'Görevi iptal et' })).toBeNull();
-    expect(screen.queryByText(TASK_TITLE)).toBeNull();
-    expect((await screen.findByRole('alert', {}, WAIT)).textContent).toContain('Dosya görevlerini görme yetkiniz yok.');
-    expect(mocked.cancelTask).not.toHaveBeenCalled();
-  });
-
-  it('403 yanıtını boş görev listesi olarak göstermez', async () => {
-    mocked.getTasks.mockRejectedValue(buildApiHttpError({ statusCode: 403 }, 403));
-    mountCase();
-    await openTasksTab();
-    expect((await screen.findByRole('alert', {}, WAIT)).textContent).toContain('Dosya görevlerini görme yetkiniz yok.');
-    expect(screen.queryByText('Bekleyen iş yok')).toBeNull();
   });
 });

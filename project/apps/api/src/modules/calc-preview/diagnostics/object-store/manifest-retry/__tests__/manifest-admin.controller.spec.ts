@@ -24,6 +24,7 @@ import { DlqEntry } from '../manifest-retry.types';
 
 function createMockRetryQueue(): jest.Mocked<IManifestRetryQueueRepository> {
   return {
+    queryWithCursor: jest.fn(),
     enqueue: jest.fn(),
     claimNext: jest.fn(),
     scheduleRetry: jest.fn(),
@@ -37,6 +38,10 @@ function createMockRetryQueue(): jest.Mocked<IManifestRetryQueueRepository> {
 
 function createMockDlqRepo(): jest.Mocked<IManifestDlqRepository> {
   return {
+    queryWithCursor: jest.fn(),
+    atomicRedrive: jest.fn(),
+    markAsPoison: jest.fn(),
+    findByCorrelationId: jest.fn(),
     upsert: jest.fn(),
     getById: jest.fn(),
     getByBundleId: jest.fn(),

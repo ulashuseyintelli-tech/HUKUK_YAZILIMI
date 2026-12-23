@@ -70,7 +70,11 @@ function makeFakePrisma(seedUsers: FakeUser[], tenantSlugs: Record<string, strin
       });
       return { count };
     },
-    findUnique: async ({ where }: any) => tokens.find(t => t.tokenHash === where.tokenHash) ?? null,
+    findUniqueOrThrow: async ({ where }: any) => {
+      const row = tokens.find((t) => t.tokenHash === where.tokenHash);
+      if (!row) throw new Error("NotFound");
+      return { ...row };
+    },
     findMany: async ({ where }: any) =>
       tokens.filter((t) => (where.userId === undefined || t.userId === where.userId)).map((t) => ({ ...t })),
   };
@@ -104,7 +108,6 @@ function makeFakePrisma(seedUsers: FakeUser[], tenantSlugs: Record<string, strin
   const prisma: any = {
     user,
     passwordResetToken,
-    $queryRaw: async () => [{ id: 'locked' }],
     $transaction: async (cb: any) => {
       const snap = cloneState();
       try {
@@ -487,7 +490,7 @@ describe("PasswordResetService — OFFICE-AUTH-P02", () => {
         logInTransaction: jest.fn(async (_tx: any, input: any) => { auditLogs.push(input); }),
       } as any;
       const email = { send: jest.fn() } as any;
-      const prisma: any = { user, passwordResetToken, $queryRaw: async () => [{ id: userRow.id }] };
+      const prisma: any = { user, passwordResetToken };
       return { prisma, audit, email, config, auditLogs, createdHashes, passwordResetToken };
     }
 

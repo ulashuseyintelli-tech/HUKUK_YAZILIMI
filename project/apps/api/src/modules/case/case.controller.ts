@@ -23,9 +23,8 @@ import { CreateCaseDto, CreateDueDto, OpeningClaimPreviewRequestDto, UpdateCaseD
 import { CaseOpeningClaimRequestsService } from "./case-opening-claim-requests.service";
 import { HistoricalCaseImportDto } from "./dto/historical-case-import.dto";
 import { isCaseHistoricalImportEnabled } from "./historical-import/case-historical-import";
-import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
+import { JwtAuthGuard, RetryJwtReadOnDisconnect } from "../auth/guards/jwt-auth.guard";
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
-import { F03ReadGuard } from "../../common/f03-read.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
 import { CaseViewScoped } from "./case-view-scope.guard";
 import { OcrService } from "../ocr/ocr.service";
@@ -47,7 +46,7 @@ import {
 } from "../collection/receipt-object-scope-authorization.service";
 
 @Controller("cases")
-@UseGuards(JwtAuthGuard, F03ReadGuard, ViewerWriteDenyGuard)
+@UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
 export class CaseController {
   constructor(
     private caseService: CaseService,
@@ -248,6 +247,7 @@ export class CaseController {
   }
 
   @Get(":id")
+  @RetryJwtReadOnDisconnect()
   findOne(@CurrentUser("tenantId") tenantId: string, @CurrentUser("id") userId: string, @Param("id") id: string) {
     // F02 P3-D1: bayrak açıkken kapsam dışı dosya 404 (varlık sızmaz); kapalıyken bugünkü davranış.
     return this.caseService.findOneVisible(tenantId, id, userId);

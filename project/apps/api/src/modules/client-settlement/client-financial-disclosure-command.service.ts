@@ -149,8 +149,6 @@ export class ClientFinancialDisclosureCommandService {
       // Tenant-scoped ve DETERMİNİSTİK: caller idempotency anahtarı VEREMEZ, dolayısıyla
       // çift gönderim anahtarı uydurulamaz ve tekrar çağrı doğal olarak replay olur.
       sendIdempotencyKey: `client-financial-disclosure:${disposition.id}`,
-      // F09 R03 PR-4: hazırlayan kişi ilk sürümün denetim kaydına yazılır (yetki yukarıda doğrulandı).
-      actorUserId: actor.userId,
     });
 
     // §7.4 gözlemlenebilirlik: yasak alanlar telemetri yardımcısı tarafından fail-closed

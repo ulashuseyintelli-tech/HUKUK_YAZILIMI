@@ -11,8 +11,6 @@ const GENERIC_INVALID = 'Bağlantı geçersiz veya süresi dolmuş.';
 
 const mockPrisma: any = {
   clientIntakeLink: { findFirst: jest.fn(), updateMany: jest.fn() },
-  client: { findFirst: jest.fn() },
-  $queryRaw: jest.fn(async () => []),
   clientIntakeSubmission: { create: jest.fn() },
   clientIntakeField: { createMany: jest.fn() },
   $transaction: jest.fn((fn: any) => fn(mockPrisma)),
@@ -33,9 +31,6 @@ describe('ClientIntakePublicService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     mockPrisma.clientIntakeLink.updateMany.mockResolvedValue({ count: 1 });
-    // F08 R03 PR-3: varsayılan kurulumda müvekkil aktif ve dosyada CaseClient'tır.
-    mockPrisma.client.findFirst.mockReset();
-    mockPrisma.client.findFirst.mockResolvedValue({ id: 'client-1' });
     mockPrisma.clientIntakeSubmission.create.mockResolvedValue({ id: 'sub-1' });
     mockPrisma.clientIntakeField.createMany.mockResolvedValue({ count: 1 });
     const module: TestingModule = await Test.createTestingModule({
@@ -155,27 +150,6 @@ describe('ClientIntakePublicService', () => {
       mockPrisma.clientIntakeLink.findFirst.mockResolvedValue(activeLink);
       mockPrisma.clientIntakeLink.updateMany.mockResolvedValueOnce({ count: 0 });
       await expect(service.submit(TOKEN, dto, '1.1.1.1')).rejects.toThrow(GoneException);
-      expect(mockPrisma.clientIntakeSubmission.create).not.toHaveBeenCalled();
-    });
-
-    // F08 R03 PR-3 (§3.2): kullanım anında müvekkil aktifliği + dosya ilişkisi.
-    it('müvekkil pasif ya da dosya ilişkisi kalkmış → form ve gönderim AYNI generic 404; sayaç ve kayıt yok', async () => {
-      mockPrisma.clientIntakeLink.findFirst.mockResolvedValue(activeLink);
-      mockPrisma.client.findFirst.mockResolvedValue(null);
-      await expect(service.getForm(TOKEN)).rejects.toMatchObject({ response: { statusCode: 404, message: GENERIC_INVALID } });
-      await expect(service.submit(TOKEN, dto, '1.1.1.1')).rejects.toMatchObject({ response: { statusCode: 404, message: GENERIC_INVALID } });
-      expect(mockPrisma.client.findFirst).toHaveBeenCalledWith(expect.objectContaining({
-        where: { id: 'client-1', tenantId: 'tenant-1', isActive: true, caseClients: { some: { caseId: 'case-1' } } },
-      }));
-      expect(mockPrisma.clientIntakeLink.updateMany).not.toHaveBeenCalled();
-      expect(mockPrisma.clientIntakeSubmission.create).not.toHaveBeenCalled();
-    });
-
-    it('yarış: ön okumada geçerli, işlem içinde pasif → generic 404; sayaç ARTMAZ, kayıt yok', async () => {
-      mockPrisma.clientIntakeLink.findFirst.mockResolvedValue(activeLink);
-      mockPrisma.client.findFirst.mockResolvedValueOnce({ id: 'client-1' }).mockResolvedValueOnce(null);
-      await expect(service.submit(TOKEN, dto, '1.1.1.1')).rejects.toMatchObject({ response: { statusCode: 404, message: GENERIC_INVALID } });
-      expect(mockPrisma.clientIntakeLink.updateMany).not.toHaveBeenCalled();
       expect(mockPrisma.clientIntakeSubmission.create).not.toHaveBeenCalled();
     });
 

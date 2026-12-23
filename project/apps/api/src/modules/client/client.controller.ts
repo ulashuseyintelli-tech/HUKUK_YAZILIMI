@@ -2,7 +2,6 @@ import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards, Request, Qu
 import { ArrayNotEmpty, IsArray, IsIn, IsOptional, IsString } from 'class-validator';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { F03ReadGuard } from '../../common/f03-read.guard';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { ClientIntakeLinkService } from '../client-intake-link/client-intake-link.service';
@@ -15,7 +14,6 @@ import {
 import { CreateClientWorkspaceIntakeLinkDto } from '../client-intake-link/dto/client-intake-link.dto';
 import { buildClientMutationActor, CLIENT_DOCUMENT_REQUEST_CODES, CLIENT_TEMPLATE_NOTIFICATION_CODES, ClientService, type ClientDocumentRequestCode, type ClientTemplateNotificationCode } from './client.service';
 import { CreateClientDto, UpdateClientDto } from './dto/create-client.dto';
-import { ClientCasesReadService } from './client-cases-read.service';
 
 /** C0-a: actor compile-time shape â€” req.user JWT validate'ten gelen User; id+tenantId auth context. */
 interface AuthRequest {
@@ -55,9 +53,6 @@ export class ClientController {
     // bağımlılık runWorkspaceCommand'daki fail-closed guard'a takılır (sessiz izin YOK).
     @Optional() private officeApproval?: OfficeApprovalService,
     @Optional() private audit?: AuditService,
-    // F06 R03 PR-6: müvekkilin dosyaları okuması. `@Optional()` yalnız bu servisi sağlamayan test bağlamları
-    // içindir; eksikse uç fail-closed hata verir (aşağıda), sessizce boş liste dönmez.
-    @Optional() private clientCasesRead?: ClientCasesReadService,
   ) {}
 
   /**
@@ -160,27 +155,7 @@ export class ClientController {
     return this.clientService.getOperatingSnapshot(clientId, req.user.tenantId, req.user.id);
   }
 
-  /**
-   * F06 R03 PR-6 (owner kararı CL-R06) — müvekkilin dosyaları: `Case.clientId` YA DA alacaklı / ortak alacaklı
-   * `CaseClient`. Yetki diğer müvekkil okuma uçlarıyla aynıdır (müvekkil nesne kapsamı); dönen dosyalar ayrıca
-   * dosya görünüm kapsamıyla daraltılır. `:id` rotasından ÖNCE tanımlı kalmalıdır.
-   *
-   * @remarks Çağrıldığı yerler:
-   * - Müvekkil çalışma alanı (client-profile.tsx: Dosyalar sekmesi, "Dosya" kartı) → api.getClientCases (tek tüketici)
-   */
-  @Get(':clientId/cases')
-  async clientCases(
-    @Request() req: any,
-    @Param('clientId') clientId: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-  ) {
-    if (!this.clientCasesRead) throw new Error('Client cases read service is not configured');
-    return this.clientCasesRead.listClientCases(clientId, req.user.tenantId, req.user.id, { page, limit });
-  }
-
   // Client Workspace POA reminder manual typed command
-  @UseGuards(F03ReadGuard) // kısıtlı profilde bu ilişkiler salt okunur (müvekkil kartı yazımı etkilenmez)
   @Post(':clientId/poa-reminders/send')
   async sendPoaReminder(
     @Request() req: AuthRequest,
@@ -197,7 +172,6 @@ export class ClientController {
   }
 
   // Client Workspace template notification manual typed command
-  @UseGuards(F03ReadGuard) // kısıtlı profilde bu ilişkiler salt okunur (müvekkil kartı yazımı etkilenmez)
   @Post(':clientId/template-notifications/send')
   async sendTemplateNotification(
     @Request() req: AuthRequest,
@@ -224,7 +198,6 @@ export class ClientController {
   }
 
   // Client Workspace document request manual typed command
-  @UseGuards(F03ReadGuard) // kısıtlı profilde bu ilişkiler salt okunur (müvekkil kartı yazımı etkilenmez)
   @Post(':clientId/document-requests/send')
   async sendDocumentRequest(
     @Request() req: AuthRequest,
@@ -250,7 +223,6 @@ export class ClientController {
     return { data: result };
   }
   // Client Workspace intake link create command (create-only; dispatch yok)
-  @UseGuards(F03ReadGuard) // kısıtlı profilde bu ilişkiler salt okunur (müvekkil kartı yazımı etkilenmez)
   @Post(':clientId/cases/:caseId/intake-links')
   async createIntakeLink(
     @Request() req: AuthRequest,
@@ -277,7 +249,6 @@ export class ClientController {
   }
 
   // Client Workspace intake link create-and-deliver typed command (raw URL response yok)
-  @UseGuards(F03ReadGuard) // kısıtlı profilde bu ilişkiler salt okunur (müvekkil kartı yazımı etkilenmez)
   @Post(':clientId/cases/:caseId/intake-links/create-and-deliver')
   async createAndDeliverIntakeLink(
     @Request() req: AuthRequest,
@@ -300,15 +271,13 @@ export class ClientController {
           idempotencyKey,
           dto as CreateClientWorkspaceIntakeLinkDto,
         ),
-      // F08 R03 PR-6: teslim durumu yanıtın `delivery.status` alanındadır (düz `status` yoktur).
-      (r) => ({ status: (r as { delivery?: { status?: string } })?.delivery?.status ?? null }),
+      (r) => ({ status: (r as { status?: string })?.status ?? null }),
     );
     return { data: result };
   }
 
 
   // Client Workspace POA file upload safe endpoint (client-scoped response; raw filePath yok)
-  @UseGuards(F03ReadGuard) // kısıtlı profilde bu ilişkiler salt okunur (müvekkil kartı yazımı etkilenmez)
   @Post(':clientId/poas/:poaId/file')
   @UseInterceptors(FileInterceptor('file'))
   async uploadPoaFile(
@@ -413,7 +382,6 @@ export class ClientController {
   }
 
   // Müvekkil sil
-  @UseGuards(F03ReadGuard) // kısıtlı profilde müvekkilin etkinlik alanı güncellenemez
   @Delete(':id')
   async remove(@Request() req: AuthRequest, @Param('id') id: string) {
     const tenantId = req.user.tenantId;

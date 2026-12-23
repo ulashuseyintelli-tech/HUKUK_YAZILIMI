@@ -79,8 +79,8 @@ function writerInput(
   }
   const command = typedCommand(scenario);
   const rawEnvelope = {
-    snapshotRef: scenario.input.snapshotRef,
-    snapshotHash: scenario.input.snapshotHash,
+    snapshotRef: command.expectedSnapshotRef,
+    snapshotHash: command.expectedSnapshotHash,
     canonicalPayload: scenario.input.snapshotCanonicalPayload,
   };
   const validation = validateCanonicalSnapshot({

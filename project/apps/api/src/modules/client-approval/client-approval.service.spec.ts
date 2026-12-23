@@ -31,7 +31,6 @@ const mockPrisma: any = {
     findMany: jest.fn(),
   },
   clientApprovalEvent: { create: jest.fn() },
-  $queryRaw: jest.fn(async () => []),
   $transaction: jest.fn((fn: any) => fn(mockPrisma)),
 };
 const mockDispatcher: any = { dispatch: jest.fn().mockResolvedValue({ status: 'sent' }) };
@@ -44,9 +43,6 @@ describe('ClientApprovalService', () => {
     jest.clearAllMocks();
     mockDispatcher.dispatch.mockResolvedValue({ status: 'sent' });
     mockOffice.getOfficeIdentity.mockResolvedValue({ name: 'Test Büro' });
-    // F08 R03 PR-3: aktiflik artık işlem içinde okunur; varsayılan kurulum AKTİF müvekkildir.
-    mockPrisma.client.findFirst.mockResolvedValue({ id: CLIENT, isActive: true });
-    mockPrisma.expenseRequest.findFirst.mockResolvedValue({ id: 'er-1', totalAmount: 1500, currency: 'TRY' });
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ClientApprovalService,
@@ -67,6 +63,8 @@ describe('ClientApprovalService', () => {
   describe('create', () => {
     it('DRAFT oluşturur + CREATED event yazar + ER soft-validate', async () => {
       mockPrisma.case.findFirst.mockResolvedValue({ id: CASE });
+      mockPrisma.client.findFirst.mockResolvedValue({ id: CLIENT });
+      mockPrisma.expenseRequest.findFirst.mockResolvedValue({ id: 'er-1', totalAmount: 1500 });
       mockPrisma.clientApprovalRequest.create.mockResolvedValue({ id: 'car-1', status: 'DRAFT' });
 
       const res = await service.create(TENANT, CASE, USER, dto);
@@ -91,50 +89,14 @@ describe('ClientApprovalService', () => {
       expect(res.status).toBe('DRAFT');
     });
 
-    // F08 R03 PR-3 (§3.15): eski "gevşek bağ" kalktı. Konu masraf talebi AYNI dosya + müvekkilde
-    // aranır; bulunamazsa kayıt OLUŞMAZ.
-    it('ER aynı dosya + müvekkilde bulunamazsa REDDEDER — kayıt ve olay oluşmaz', async () => {
+    it('ER bulunamazsa REDDETMEZ (gevşek bağ) — kayıt yine oluşur', async () => {
       mockPrisma.case.findFirst.mockResolvedValue({ id: CASE });
-      mockPrisma.expenseRequest.findFirst.mockResolvedValue(null);
-
-      await expect(service.create(TENANT, CASE, USER, dto)).rejects.toThrow(NotFoundException);
-      expect(mockPrisma.expenseRequest.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { id: 'er-1', tenantId: TENANT, caseId: CASE, clientId: CLIENT } }),
-      );
-      expect(mockPrisma.clientApprovalRequest.create).not.toHaveBeenCalled();
-      expect(mockPrisma.clientApprovalEvent.create).not.toHaveBeenCalled();
-    });
-
-    it('etiketteki para birimi masraf talebinden gelir (sabit TRY değil)', async () => {
-      mockPrisma.case.findFirst.mockResolvedValue({ id: CASE });
-      mockPrisma.expenseRequest.findFirst.mockResolvedValue({ id: 'er-1', totalAmount: 250, currency: 'EUR' });
+      mockPrisma.client.findFirst.mockResolvedValue({ id: CLIENT });
+      mockPrisma.expenseRequest.findFirst.mockResolvedValue(null); // bulunamadı
       mockPrisma.clientApprovalRequest.create.mockResolvedValue({ id: 'car-1', status: 'DRAFT' });
 
-      await service.create(TENANT, CASE, USER, dto);
-      const label = mockPrisma.clientApprovalRequest.create.mock.calls[0][0].data.subjectLabel as string;
-      expect(label).toContain('250 EUR');
-      expect(label).not.toContain('TRY');
-    });
-
-    it('pasif müvekkil → 409; kayıt, olay ve masraf talebi okuması yok', async () => {
-      mockPrisma.case.findFirst.mockResolvedValue({ id: CASE });
-      mockPrisma.client.findFirst.mockResolvedValue({ id: CLIENT, isActive: false });
-
-      await expect(service.create(TENANT, CASE, USER, dto)).rejects.toMatchObject({
-        status: 409,
-        response: { reasonCode: 'CLIENT_APPROVAL_CLIENT_INACTIVE' },
-      });
-      expect(mockPrisma.expenseRequest.findFirst).not.toHaveBeenCalled();
-      expect(mockPrisma.clientApprovalRequest.create).not.toHaveBeenCalled();
-      expect(mockPrisma.clientApprovalEvent.create).not.toHaveBeenCalled();
-    });
-
-    it('boş / yalnız boşluk konu kimliği NULL saklanır (boş dize ile doğrulama atlanıp "" yazılmaz)', async () => {
-      mockPrisma.case.findFirst.mockResolvedValue({ id: CASE });
-      mockPrisma.clientApprovalRequest.create.mockResolvedValue({ id: 'car-1', status: 'DRAFT' });
-      await service.create(TENANT, CASE, USER, { ...dto, subjectId: '   ' });
-      expect(mockPrisma.clientApprovalRequest.create.mock.calls[0][0].data.subjectId).toBeNull();
-      expect(mockPrisma.expenseRequest.findFirst).not.toHaveBeenCalled();
+      await expect(service.create(TENANT, CASE, USER, dto)).resolves.toBeDefined();
+      expect(mockPrisma.clientApprovalRequest.create).toHaveBeenCalled();
     });
 
     it('bulunamayan case reddedilir', async () => {
@@ -146,39 +108,6 @@ describe('ClientApprovalService', () => {
       mockPrisma.case.findFirst.mockResolvedValue({ id: CASE });
       mockPrisma.client.findFirst.mockResolvedValue(null);
       await expect(service.create(TENANT, CASE, USER, dto)).rejects.toThrow(NotFoundException);
-    });
-  });
-
-  describe('F08 R03 PR-3 — pasif müvekkilde gönder / karar reddi', () => {
-    const armRow = (status: string) =>
-      mockPrisma.clientApprovalRequest.findFirst.mockResolvedValue({ id: 'car-1', status, clientId: CLIENT, caseId: CASE });
-
-    it('send: pasif müvekkil → 409; durum yazımı, olay ve e-posta yok', async () => {
-      armRow('DRAFT');
-      mockPrisma.client.findFirst.mockResolvedValue({ id: CLIENT, isActive: false });
-      await expect(service.send(TENANT, 'car-1', USER)).rejects.toMatchObject({
-        status: 409,
-        response: { reasonCode: 'CLIENT_APPROVAL_CLIENT_INACTIVE' },
-      });
-      expect(mockPrisma.clientApprovalRequest.update).not.toHaveBeenCalled();
-      expect(mockPrisma.clientApprovalEvent.create).not.toHaveBeenCalled();
-      expect(mockDispatcher.dispatch).not.toHaveBeenCalled();
-    });
-
-    it('decision: pasif müvekkil → 409; durum yazımı, olay ve e-posta yok', async () => {
-      armRow('SENT');
-      mockPrisma.client.findFirst.mockResolvedValue({ id: CLIENT, isActive: false });
-      await expect(service.decision(TENANT, 'car-1', USER, { decision: 'APPROVE' as any })).rejects.toMatchObject({ status: 409 });
-      expect(mockPrisma.clientApprovalRequest.update).not.toHaveBeenCalled();
-      expect(mockPrisma.clientApprovalEvent.create).not.toHaveBeenCalled();
-      expect(mockDispatcher.dispatch).not.toHaveBeenCalled();
-    });
-
-    it('cancel: pasif müvekkilde de AÇIK kalır (aktiflik yalnız gönder ve kararda aranır)', async () => {
-      armRow('SENT');
-      mockPrisma.client.findFirst.mockResolvedValue({ id: CLIENT, isActive: false });
-      mockPrisma.clientApprovalRequest.update.mockResolvedValue({ id: 'car-1', status: 'CANCELLED' });
-      await expect(service.cancel(TENANT, 'car-1', USER)).resolves.toMatchObject({ status: 'CANCELLED' });
     });
   });
 

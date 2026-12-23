@@ -21,7 +21,6 @@ import {
 } from '../formation-intent/claim-item-formation-intent.contract';
 import {
   ClaimItemFormationOfficeApprovalAdapter,
-  withPendingFormationApprovalCount,
   type ClaimItemFormationBatchAdmissionResult,
 } from '../formation-intent/claim-item-formation-office-approval.adapter';
 import { HumanClaimItemFormationAdmissionService } from '../formation-intent/human-claim-item-formation-admission.service';
@@ -90,7 +89,6 @@ export interface CekAutoGenerateFormationResult {
   readonly applied: false;
   readonly approvalRequired: true;
   readonly approvalRequestId: string;
-  readonly independentApproverCount?: number | null;
   readonly data: {
     readonly replayed: boolean;
     readonly approvalStatus: string;
@@ -410,11 +408,11 @@ export class CekAutoGenerateFormationService implements OnModuleInit {
     return components;
   }
 
-  private async replayResult(
+  private replayResult(
     existing: NonNullable<Awaited<ReturnType<ClaimItemFormationOfficeApprovalAdapter['findBatch']>>>,
     actorUserId: string,
     command: CekAutoGenerateCommand,
-  ): Promise<CekAutoGenerateFormationResult> {
+  ): CekAutoGenerateFormationResult {
     const { approval, intents } = existing;
     const reference = approval.savedIntent as unknown as ClaimItemFormationBatchApprovalRefV1 | null;
     if (
@@ -428,8 +426,7 @@ export class CekAutoGenerateFormationService implements OnModuleInit {
         message: 'Bu idempotencyKey farklı bir oluşum talebi için kullanıldı.',
       });
     }
-    const current = await withPendingFormationApprovalCount(this.prisma, approval);
-    return this.toResult({ approval: current, intents, replayed: true }, command.instrumentId);
+    return this.toResult({ approval, intents, replayed: true }, command.instrumentId);
   }
 
   private toResult(result: ClaimItemFormationBatchAdmissionResult, instrumentId: string): CekAutoGenerateFormationResult {
@@ -437,9 +434,6 @@ export class CekAutoGenerateFormationService implements OnModuleInit {
       applied: false,
       approvalRequired: true,
       approvalRequestId: result.approval.id,
-      ...(result.approval.independentApproverCount !== undefined
-        ? { independentApproverCount: result.approval.independentApproverCount }
-        : {}),
       data: {
         replayed: result.replayed,
         approvalStatus: result.approval.status,

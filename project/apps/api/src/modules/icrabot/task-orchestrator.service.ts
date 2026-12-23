@@ -1,8 +1,7 @@
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { 
-  BotTask, 
-  BotTaskStatus, 
+import type { BotTask } from '@prisma/client';
+import {
   TaskPriority,
   Recipe,
 } from './types/recipe.types';
@@ -46,6 +45,10 @@ export class TaskOrchestratorService {
       throw new Error(`Recipe not found: ${params.recipeId}`);
     }
 
+    if (typeof recipe.requiresApproval !== 'boolean') {
+      throw new Error('Recipe approval policy is missing');
+    }
+
     // Aynı görev zaten kuyrukta mı kontrol et
     const existingTask = await this.prisma.botTask.findFirst({
       where: {
@@ -57,26 +60,30 @@ export class TaskOrchestratorService {
 
     if (existingTask) {
       this.logger.log(`Task already queued: ${params.recipeId} for case ${params.caseId}`);
-      return existingTask as unknown as BotTask;
+      return existingTask;
     }
 
+    const priority = params.priority || recipe.priority || 'MEDIUM';
+    if (priority === 'NORMAL') {
+      throw new TypeError('NORMAL is not a supported BotTaskPriority');
+    }
     const task = await this.prisma.botTask.create({
       data: {
         recipeId: params.recipeId,
         caseId: params.caseId,
         tenantId: params.tenantId,
         status: 'PENDING',
-        priority: params.priority || recipe.priority || 'MEDIUM',
+        priority,
         scheduledAt: params.scheduledAt || new Date(),
         attemptCount: 0,
         maxAttempts: recipe.retry?.maxAttempts || 3,
         inputData: params.inputData || {},
-        requiresApproval: recipe.requiresApproval || false,
+        requiresApproval: recipe.requiresApproval,
       },
     });
 
     this.logger.log(`Task enqueued: ${params.recipeId} for case ${params.caseId}`);
-    return task as unknown as BotTask;
+    return task;
   }
 
   /**
@@ -117,7 +124,7 @@ export class TaskOrchestratorService {
       ],
     });
 
-    return tasks as unknown as BotTask[];
+    return tasks;
   }
 
   /**
@@ -134,7 +141,7 @@ export class TaskOrchestratorService {
     });
 
     this.logger.log(`Task approved: ${taskId} by ${approvedBy}`);
-    return task as unknown as BotTask;
+    return task;
   }
 
   /**
@@ -150,7 +157,7 @@ export class TaskOrchestratorService {
     });
 
     this.logger.log(`Task cancelled: ${taskId}`);
-    return task as unknown as BotTask;
+    return task;
   }
 
   /**
@@ -231,7 +238,7 @@ export class TaskOrchestratorService {
       }
 
       this.logger.log(`Task completed: ${task.recipeId}`);
-      return task as unknown as BotTask;
+      return task;
 
     } catch (error: any) {
       return this.handleTaskError(taskId, task, recipe, error);
@@ -352,7 +359,7 @@ export class TaskOrchestratorService {
       });
 
       this.logger.log(`Task scheduled for retry: ${task.recipeId} at ${nextAttempt}`);
-      return updatedTask as unknown as BotTask;
+      return updatedTask;
     }
 
     return this.failTask(taskId, error.message);
@@ -380,7 +387,7 @@ export class TaskOrchestratorService {
       data: { error },
     });
 
-    return task as unknown as BotTask;
+    return task;
   }
 
   /**

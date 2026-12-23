@@ -18,6 +18,7 @@ const REPORT_TEMPLATES = [
   { id: 'collection', name: 'Tahsilat Raporu', description: 'Tahsilat detayları ve özeti' },
   { id: 'client', name: 'Müvekkil Raporu', description: 'Müvekkil bazlı dosya durumu' },
   { id: 'risk', name: 'Risk Analiz Raporu', description: 'Risk dağılımı ve detayları' },
+  { id: 'performance', name: 'Performans Raporu', description: 'Personel ve avukat performansı' },
 ];
 
 export function PdfExportModal({ isOpen, onClose, caseIds, reportType }: PdfExportProps) {

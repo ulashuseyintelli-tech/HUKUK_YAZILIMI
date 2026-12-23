@@ -1,4 +1,3 @@
-import { confirmedLeaveEvent } from "./manual-leave-confirmation";
 import { randomUUID } from "node:crypto";
 import type { Prisma, UserRole } from "@prisma/client";
 import type { TaskReviewEventType } from "./task-review";
@@ -10,8 +9,9 @@ import type { TaskReviewEventType } from "./task-review";
  * değişikliği de geri alınır. İptal olguları bu tabloya YAZILMAZ; `TaskCancellationEvent`'te kalır (#3090) ve okuma ucunda
  * birlikte sıralanır.
  *
- * F05: sistem üreticisinin yeni görevleri ve kapanışları da işlemle birlikte izlenir.
- * Eski kayıtlar için geriye dönük satır üretilmez. Kullanıcının gerekçeli iptal kaydı ayrıdır.
+ * KAPSAM SINIRI (K10): geçmişi yalnız görev uçları (TaskService: oluşturma / güncelleme) ve müvekkil eksik-bilgi görevinin
+ * yeniden doğuşu (ClientService) yazar. Diğer sistem üreticileri (borçlu, masraf, müvekkil ekstresi, zamanlayıcı, eskalasyon)
+ * kendi yazımlarında geçmiş YAZMAZ; okuma ucu bu sınırı yanıtta bildirir. Eski kayıtlar için geriye dönük satır ÜRETİLMEZ.
  *
  * Olay türü / aktör türü / yetki kaynağı METİN kolonlarıdır (enum değil): yeni tür eklemek şema değişikliği ve eski derlemenin
  * okuma kırılmasını doğurmaz.
@@ -108,15 +108,12 @@ export function diffTaskHistory(before: TaskHistorySnapshot, after: TaskHistoryS
 }
 
 /** Oluşturma olayı: başlangıç değerleri `details` içinde (önceki değer yoktur). */
-export function createdTaskHistory(after: TaskHistorySnapshot, producer?: string): TaskHistoryChange {
+export function createdTaskHistory(after: TaskHistorySnapshot): TaskHistoryChange {
   return {
     eventType: TASK_HISTORY_EVENT.CREATED,
     fromValue: null,
     toValue: after.status,
-    details: {
-      status: after.status, priority: after.priority, assigneeId: after.assigneeId ?? null,
-      dueDate: iso(after.dueDate), caseId: after.caseId ?? null, ...(producer ? { producer } : {}),
-    },
+    details: { status: after.status, priority: after.priority, assigneeId: after.assigneeId ?? null, dueDate: iso(after.dueDate), caseId: after.caseId ?? null },
   };
 }
 
@@ -139,10 +136,6 @@ export function userTaskHistoryRows(input: {
   correlationId: string;
   changes: TaskHistoryChange[];
 }): Prisma.TaskHistoryEventCreateManyInput[] {
-  const confirmed = confirmedLeaveEvent(input.tenantId, input.actor.id, input.taskId);
-  if (confirmed && !input.changes.some(change => change.eventType === confirmed)) {
-    throw new Error("İzinli atama için beklenen geçmiş olayı bulunamadı.");
-  }
   return input.changes.map((change) => ({
     tenantId: input.tenantId,
     taskId: input.taskId,
@@ -153,9 +146,7 @@ export function userTaskHistoryRows(input: {
     authoritySource: input.authoritySource,
     fromValue: change.fromValue,
     toValue: change.toValue,
-    ...(change.eventType === confirmed
-      ? { details: { ...(change.details as Prisma.InputJsonObject | undefined), leaveConfirmed: true } }
-      : change.details !== undefined ? { details: change.details } : {}),
+    ...(change.details !== undefined ? { details: change.details } : {}),
     ...(change.reason !== undefined ? { reason: change.reason } : {}),
     correlationId: input.correlationId,
   }));
@@ -169,12 +160,10 @@ export function systemTaskHistoryRow(input: {
   change: TaskHistoryChange;
   correlationId?: string;
 }): Prisma.TaskHistoryEventCreateManyInput {
-  return { tenantId: input.tenantId, taskId: input.taskId, ...systemEvent(input) };
-}
-
-function systemEvent(input: { change: TaskHistoryChange; producer: string; correlationId?: string }) {
   const details = { ...((input.change.details as Record<string, unknown> | undefined) ?? {}), producer: input.producer };
   return {
+    tenantId: input.tenantId,
+    taskId: input.taskId,
     eventType: input.change.eventType,
     actorType: TASK_HISTORY_ACTOR.SYSTEM,
     actorUserId: null,
@@ -185,28 +174,4 @@ function systemEvent(input: { change: TaskHistoryChange; producer: string; corre
     details: details as Prisma.InputJsonValue,
     correlationId: input.correlationId ?? newTaskHistoryCorrelationId(),
   };
-}
-
-/** Prisma iç içe yazımda hem taskId hem tenantId'yi yeni görevden alır. */
-export function withSystemCreation(data: Prisma.TaskUncheckedCreateInput, producer: string): Prisma.TaskUncheckedCreateInput {
-  const change = createdTaskHistory({
-    status: data.status ?? "PENDING", priority: data.priority ?? "MEDIUM", caseId: data.caseId ?? null,
-    assigneeId: data.assigneeId ?? null, dueDate: data.dueDate ? new Date(data.dueDate) : null,
-  });
-  return { ...data, historyEvents: { create: systemEvent({ producer, change }) } };
-}
-
-/** Tek değişiklikteki otomatik durum ve vade olayları aynı işlem anahtarını paylaşır. */
-export function systemTransition(before: TaskHistorySnapshot, producer: string, status: string, dueDate = before.dueDate) {
-  const correlationId = newTaskHistoryCorrelationId();
-  return { create: diffTaskHistory(before, { ...before, status, dueDate })
-    .map(change => systemEvent({ producer, change, correlationId })) };
-}
-
-/** updateMany kullanan üreticilerde kilitli önceki durumdan yalnız gerçek kapanışı kaydet. */
-export function systemCompletion(tenantId: string, taskId: string, producer: string, fromValue: string) {
-  return systemTaskHistoryRow({
-    tenantId, taskId, producer,
-    change: { eventType: TASK_HISTORY_EVENT.STATUS_CHANGED, fromValue, toValue: "COMPLETED" },
-  });
 }

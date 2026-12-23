@@ -30,6 +30,7 @@ export interface JobWithBoost {
 @Injectable()
 export class SlaBoostService {
   private readonly logger = new Logger(SlaBoostService.name);
+  private policyTenant: string | null = null;
   private policyCache: SlaPolicy | null = null;
   private policyCacheLoadedAt: Date | null = null;
   private readonly CACHE_TTL_MS = 60000; // 1 minute
@@ -40,7 +41,7 @@ export class SlaBoostService {
    * Load SLA policy from DB bundle
    */
   async loadPolicy(tenantId: string): Promise<SlaPolicy> {
-    if (this.policyCache && this.policyCacheLoadedAt && 
+    if (this.policyTenant === tenantId && this.policyCache && this.policyCacheLoadedAt &&
         Date.now() - this.policyCacheLoadedAt.getTime() < this.CACHE_TTL_MS) {
       return this.policyCache;
     }
@@ -70,6 +71,7 @@ export class SlaBoostService {
       this.policyCache = content.policy || { stages: {} };
     }
 
+    this.policyTenant = tenantId;
     this.policyCacheLoadedAt = new Date();
     return this.policyCache;
   }
@@ -120,13 +122,13 @@ export class SlaBoostService {
       },
       include: {
         case: {
-          select: { stage: true },
+          select: { workflowStage: true },
         },
       },
     });
 
     for (const job of queuedJobs) {
-      const stage = job.case?.stage || 'UNKNOWN';
+      const stage = job.case?.workflowStage || 'UNKNOWN';
       const stagePolicy = policy.stages[stage];
 
       if (!stagePolicy) continue;
@@ -161,6 +163,7 @@ export class SlaBoostService {
    * Clear policy cache
    */
   clearCache(): void {
+    this.policyTenant = null;
     this.policyCache = null;
     this.policyCacheLoadedAt = null;
   }

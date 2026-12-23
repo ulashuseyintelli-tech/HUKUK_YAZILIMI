@@ -1,14 +1,13 @@
 import { Prisma } from '@prisma/client';
 import { genericExportCaseScope, genericExportClientNames } from '../export-import/generic-export-access';
-import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { Injectable, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { CollectionService } from "../collection/collection.service";
 import { readActiveAllocationHoldSummary } from "../collection/collection-allocation-hold";
 import { collectionReportCurrency, resolveCollectionReportScope } from '../collection/collection-report-currency';
 import { turkeyTodayAsUtcMidnight } from '../../common/turkey-calendar';
 import { ValidationGateService } from "../validation-gate/validation-gate.service"; // D4e-8: pre-haciz risk teşhisi
-import { readWorkDistribution } from './work-distribution';
-import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
+import { formatLawyer, formatStaff } from "../case/responsible-candidates.service"; // M2-G5b: tek-kaynak kişi display
 import {
   CaseDebtReportResult,
   InterestReportResult,
@@ -21,7 +20,6 @@ export class ReportService {
     private prisma: PrismaService,
     private collectionService: CollectionService,
     private validationGate: ValidationGateService,
-    private readonly workScope?: WorkScopePermissionService,
   ) {}
 
   // 1. Müvekkil Bazlı Durum Raporu
@@ -78,26 +76,87 @@ export class ReportService {
     };
   }
 
-  /** Çağıranlar: getPersonelReport, getLawyerWorkload. İzin ve sayaçlar tek snapshot'ta. */
-  private distribution(tenantId: string, actorId: string, filters?: { personelId?: string; startDate?: string; endDate?: string }) {
-    const permissions = this.workScope;
-    if (!permissions) throw new ForbiddenException('Yetkiniz yok');
-    return this.prisma.$transaction(
-      tx => readWorkDistribution(tx, permissions, tenantId, actorId, filters),
-      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
-    );
-  }
+  // 2. Personel Performans Raporu — M2-G5b: gerçek kişi (Lawyer/Staff) + legacy User.
+  // Gerçek satırlar:  Lawyer → responsibleLawyerId · Staff → responsibleStaffId (kendi kolonu).
+  // Legacy satırlar:  User → sorumluPersonelId VE responsibleLawyerId IS NULL VE responsibleStaffId IS NULL
+  //   → yalnız "gerçek sahibi olmayan" dosyalar; ÇİFT SAYIM YOK, User→Lawyer/Staff OTOMATİK MAP YOK (K1 bridge yok).
+  // Shape KORUNUR: array + 6 eski alan (personel/personelId/totalCases/closedCases/totalCollection/closureRate);
+  //   ownerType ('LAWYER'|'STAFF'|'LEGACY_USER') ve ownerId ADDITIVE — eski tüketiciler bozulmaz.
+  async getPersonelReport(tenantId: string, personelId?: string, startDate?: string, endDate?: string) {
+    // Tarih filtresi (case.createdAt) — üç kaynakta da ortak uygulanır.
+    const dateWhere: any = {};
+    if (startDate || endDate) {
+      dateWhere.createdAt = {};
+      if (startDate) dateWhere.createdAt.gte = new Date(startDate);
+      if (endDate) dateWhere.createdAt.lte = new Date(endDate);
+    }
 
-  /** ReportController.getPersonelReport → GET /reports/personel */
-  async getPersonelReport(tenantId: string, actorId: string, personelId?: string, startDate?: string, endDate?: string) {
-    const { people, meta } = await this.distribution(tenantId, actorId, { personelId, startDate, endDate });
-    return { data: people, meta };
-  }
+    const [lawyers, staff, users] = await Promise.all([
+      this.prisma.lawyer.findMany({
+        where: { tenantId, isActive: true },
+        select: { id: true, name: true, surname: true, title: true, lawyerRank: true },
+      }),
+      this.prisma.staffMember.findMany({
+        where: { tenantId, isActive: true },
+        select: { id: true, firstName: true, lastName: true, staffType: true },
+      }),
+      this.prisma.user.findMany({
+        where: { tenantId, isActive: true },
+        select: { id: true, name: true, surname: true },
+      }),
+    ]);
 
-  /** ReportController.getLawyerWorkload → GET /reports/lawyer-workload */
-  async getLawyerWorkload(tenantId: string, actorId: string) {
-    const { workload, meta } = await this.distribution(tenantId, actorId);
-    return { data: workload, meta };
+    // Tek sahip satırı: verilen case-where ile total/closed/collection metrikleri.
+    const buildRow = async (
+      ownerType: 'LAWYER' | 'STAFF' | 'LEGACY_USER',
+      ownerId: string,
+      personel: string,
+      caseWhere: any,
+    ) => {
+      const [totalCases, closedCases, totalCollection] = await Promise.all([
+        this.prisma.case.count({ where: caseWhere }),
+        this.prisma.case.count({ where: { ...caseWhere, caseStatus: { in: ['HITAM', 'INFAZ'] } } }),
+        this.prisma.collection.aggregate({ where: { case: caseWhere }, _sum: { amount: true } }),
+      ]);
+      return {
+        personel,
+        personelId: ownerId, // back-compat: eski alan adı = ownerId
+        ownerType, // ADDITIVE
+        ownerId, // ADDITIVE
+        totalCases,
+        closedCases,
+        totalCollection: totalCollection._sum.amount || 0,
+        closureRate: totalCases > 0 ? Math.round((closedCases / totalCases) * 100) : 0,
+      };
+    };
+
+    const rows = await Promise.all([
+      ...lawyers.map((l) =>
+        buildRow('LAWYER', l.id, formatLawyer(l).displayName, {
+          ...dateWhere,
+          tenantId,
+          responsibleLawyerId: l.id,
+        })),
+      ...staff.map((s) =>
+        buildRow('STAFF', s.id, formatStaff(s).displayName, {
+          ...dateWhere,
+          tenantId,
+          responsibleStaffId: s.id,
+        })),
+      ...users.map((u) =>
+        buildRow('LEGACY_USER', u.id, `${u.name} ${u.surname}`.trim(), {
+          ...dateWhere,
+          tenantId,
+          sorumluPersonelId: u.id,
+          responsibleLawyerId: null, // legacy yalnız gerçek-sahibi-OLMAYAN dosyaları sayar
+          responsibleStaffId: null,
+        })),
+    ]);
+
+    // personelId verilirse ownerId ile filtrele (tip bilinmeden lawyer/staff/user arasında eşleşir;
+    // UI bu paramı kullanmıyor → low-risk). Sonra boş satırları at + dosya sayısına göre sırala.
+    const filtered = personelId ? rows.filter((r) => r.ownerId === personelId) : rows;
+    return filtered.filter((r) => r.totalCases > 0).sort((a, b) => b.totalCases - a.totalCases);
   }
 
   /**
@@ -112,7 +171,7 @@ export class ReportService {
    *   Legacy/eksik (resolutionType=null) sessizce düşürülmez → `unattributed`.
    * - from/to → completedAt'e uygulanır (bu dönemde KAPANANLAR).
    * - User → StaffMember/Lawyer K1 köprüsüyle resolve (Lawyer önceliklidir); eşleşmezse USER_ONLY.
-   * - Tüm sorgular tenant-scoped.
+   * - Tüm sorgular tenant-scoped. avgCompletionHours = avg(completedAt-createdAt), JS'te (kolon yok).
    */
   async getTaskPerformanceReport(
     tenantId: string,
@@ -120,13 +179,7 @@ export class ReportService {
   ) {
     const { from, to, taskCategory, resolutionType } = params || {};
 
-    const where: any = {
-      tenantId, status: 'COMPLETED',
-      AND: [
-        { OR: [{ caseId: null }, { case: { tenantId } }] },
-        { OR: [{ completedByUserId: null }, { completedBy: { tenantId } }] },
-      ],
-    };
+    const where: any = { tenantId, status: 'COMPLETED' };
     if (from || to) {
       where.completedAt = {};
       if (from) where.completedAt.gte = new Date(from);
@@ -137,7 +190,7 @@ export class ReportService {
 
     const tasks = await this.prisma.task.findMany({
       where,
-      select: { completedByUserId: true, resolutionType: true, taskCategory: true },
+      select: { completedByUserId: true, resolutionType: true, taskCategory: true, createdAt: true, completedAt: true },
     });
 
     const emptyCat = () => ({ LEGAL_WORKFLOW: 0, OPERATIONAL_COMPLETENESS: 0 });
@@ -145,15 +198,16 @@ export class ReportService {
 
     const system = { autoSystemCount: 0, byCategory: emptyCat() as Record<string, number> };
     const unattributed = { count: 0 };
-    const perPerson = new Map<string, { count: number; byCategory: Record<string, number> }>();
+    const perPerson = new Map<string, { count: number; totalHours: number; byCategory: Record<string, number> }>();
 
     for (const t of tasks) {
       const cat = catKey(t.taskCategory);
       if (t.resolutionType === 'MANUAL' && t.completedByUserId) {
         let p = perPerson.get(t.completedByUserId);
-        if (!p) { p = { count: 0, byCategory: emptyCat() }; perPerson.set(t.completedByUserId, p); }
+        if (!p) { p = { count: 0, totalHours: 0, byCategory: emptyCat() }; perPerson.set(t.completedByUserId, p); }
         p.count++;
         p.byCategory[cat]++;
+        if (t.completedAt && t.createdAt) p.totalHours += (t.completedAt.getTime() - t.createdAt.getTime()) / 3_600_000;
       } else if (t.resolutionType === 'AUTO_SYSTEM') {
         system.autoSystemCount++;
         system.byCategory[cat]++;
@@ -195,10 +249,11 @@ export class ReportService {
           personType,
           displayName,
           completedManualCount: p.count,
+          avgCompletionHours: p.count > 0 ? Math.round((p.totalHours / p.count) * 10) / 10 : 0,
           byCategory: p.byCategory,
         };
       })
-      .sort((a, b) => a.displayName.localeCompare(b.displayName, 'tr') || a.personId.localeCompare(b.personId));
+      .sort((a, b) => b.completedManualCount - a.completedManualCount);
 
     return {
       range: { from: from || null, to: to || null },

@@ -1,4 +1,3 @@
-import { assertNotOffboardingInTx } from "../../office-lifecycle/access-state";
 // F02 K-A1 — hesabı kişi kartına bağlama (owner kararı 31.10.2026; karar listesi R04 §B B-1 seçenek (b): dar ürün ucu).
 // Paket A E-2 önkoşulu: geçiş öncesi KARTSIZ AKTİF hesaplar kimlik bayrağı açılınca duyarlı onaylarda 403 alır; bu uç
 // mevcut OWN-01 bağ modelini (Lawyer.userId / StaffMember.userId @unique) kullanır — yeni kimlik mimarisi AÇILMAZ.
@@ -6,15 +5,12 @@ import { assertNotOffboardingInTx } from "../../office-lifecycle/access-state";
 // BAĞSIZ; TAM BİR kart. Yarış: hesap satırı FOR UPDATE ile kilitlenir (aynı hesaba eşzamanlı iki bağlama serileşir), kart bağlama
 // WHERE userId IS NULL koşullu updateMany (count 0 → 409, transaction geri alınır). Audit AYNI transaction'da; kişisel veri yazılmaz.
 // Hesabın ad / soyad / rol / parola / isActive alanları DEĞİŞMEZ; e-posta GÖNDERİLMEZ; env bayrağına bağlı DEĞİL.
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "@/prisma/prisma.service";
-import { assertManagerContinuityInTx, lockManagerScopeInTx } from "../../person-availability/manager-continuity";
 import { AuditService } from "../../audit/audit.service";
 import { isValidTckn } from "../../../common/identity-validation.util";
 import { LinkAccountToCardDto } from "./dto/account-card-link.dto";
-
-type LinkCard = { id: string; officeId: string | null; userId: string | null };
 
 export type AccountCardType = "LAWYER" | "STAFF";
 
@@ -55,53 +51,21 @@ export class AccountCardLinkService {
     return rows.map((r) => ({ id: r.id, email: r.email, name: r.name, surname: r.surname, role: String(r.role), pendingInvite: r.passwordHash === null }));
   }
 
-  /** Çağrıldığı yerler: AccountCardLinkController.link → POST /auth/account-card-links. */
   async link(actor: { id: string; tenantId: string }, dto: LinkAccountToCardDto): Promise<AccountCardLinkResult> {
-    if (!actor.id || !actor.tenantId) throw new ForbiddenException("Yönetici doğrulanamadı");
     if (dto.lawyerId && dto.staffMemberId) throw new BadRequestException("lawyerId ve staffMemberId aynı anda verilemez");
     if (!dto.lawyerId && !dto.staffMemberId) throw new BadRequestException("Bağlanacak kişi kartı zorunludur: lawyerId ya da staffMemberId");
     if (!dto.userId) throw new BadRequestException("userId zorunludur");
 
     return this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      await lockManagerScopeInTx(tx, actor.tenantId);
-      // Hesapla birlikte bağlanacak kartı ve mevcut kart bağlarını aynı sırada kilitle.
-      const ids = Prisma.join([...new Set([actor.id, dto.userId])]);
-      const lawyers = await tx.$queryRaw<LinkCard[]>`
-        SELECT "id", "officeId", "userId" FROM "Lawyer" WHERE "tenantId" = ${actor.tenantId}
-          AND ("id" = ${dto.lawyerId || null} OR "userId" IN (${ids})) ORDER BY "id" FOR UPDATE`;
-      const staff = await tx.$queryRaw<LinkCard[]>`
-        SELECT "id", "officeId", "userId" FROM "StaffMember" WHERE "tenantId" = ${actor.tenantId}
-          AND ("id" = ${dto.staffMemberId || null} OR "userId" IN (${ids})) ORDER BY "id" FOR UPDATE`;
-      const accounts = await tx.$queryRaw<{ id: string; role: string; isActive: boolean }[]>`
-        SELECT "id", "role", "isActive" FROM "User" WHERE "tenantId" = ${actor.tenantId}
-          AND "id" IN (${ids}) ORDER BY "id" FOR UPDATE`;
-      // Kart → hesap FK'sı tenant içermiyor. User kilidini beklerken tamamlanmış veya
-      // başka kiracıdaki bağları "kartsız" saymadan yalnız bağ varlığını yeniden ölç.
-      const links = await tx.$queryRaw<{ id: string; hasLawyer: boolean; hasStaff: boolean }[]>`
-        SELECT u."id",
-          EXISTS (SELECT 1 FROM "Lawyer" WHERE "userId" = u."id") AS "hasLawyer",
-          EXISTS (SELECT 1 FROM "StaffMember" WHERE "userId" = u."id") AS "hasStaff"
-        FROM "User" u WHERE u."tenantId" = ${actor.tenantId} AND u."id" IN (${ids})`;
-      const matchesLockedCards = (id: string) => links.some(link =>
-        link.id === id && link.hasLawyer === lawyers.some(c => c.userId === id) &&
-        link.hasStaff === staff.some(c => c.userId === id));
-      const cards = [...lawyers, ...staff];
-      const office = cards.some(c => c.officeId !== null)
-        ? await tx.office.findUnique({ where: { tenantId: actor.tenantId }, select: { id: true } })
-        : null;
-      const inOffice = (card: LinkCard) => card.officeId === null || card.officeId === office?.id;
-      if (!accounts.some(u => u.id === actor.id && u.isActive && u.role === "ADMIN") ||
-          !matchesLockedCards(actor.id) || cards.some(c => c.userId === actor.id && !inOffice(c))) {
-        throw new ForbiddenException("Bu işlem için aktif ADMIN yetkisi gerekir");
-      }
-      const user = accounts.find(u => u.id === dto.userId);
-      if (!user || !matchesLockedCards(user.id)) throw new NotFoundException("Hesap bulunamadı ya da kiracı dışı");
+      // Hesap satırı kilidi: aynı hesaba eşzamanlı iki bağlama denemesi serileşir; ikincisi güncel bağı görür → 409.
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${dto.userId} AND "tenantId" = ${actor.tenantId} FOR UPDATE`;
+      const user = await tx.user.findFirst({
+        where: { id: dto.userId, tenantId: actor.tenantId },
+        select: { id: true, isActive: true, lawyer: { select: { id: true } }, staffMember: { select: { id: true } } },
+      });
+      if (!user) throw new NotFoundException("Hesap bulunamadı ya da kiracı dışı");
       if (!user.isActive) throw new ConflictException("Pasif hesap kişi kartına bağlanmaz");
-      if (cards.some(c => c.userId === user.id)) throw new ConflictException("Hesap zaten bir kişi kartına bağlı");
-
-      const candidate = dto.lawyerId
-        ? lawyers.find(c => c.id === dto.lawyerId)
-        : staff.find(c => c.id === dto.staffMemberId);
+      if (user.lawyer || user.staffMember) throw new ConflictException("Hesap zaten bir kişi kartına bağlı");
 
       let cardType: AccountCardType;
       let cardId: string;
@@ -111,11 +75,10 @@ export class AccountCardLinkService {
           where: { id: dto.lawyerId, tenantId: actor.tenantId, isActive: true },
           select: { id: true, userId: true, tckn: true },
         });
-        if (!card || !candidate || !inOffice(candidate)) throw new NotFoundException("Avukat kartı bulunamadı, kiracı dışı ya da pasif");
+        if (!card) throw new NotFoundException("Avukat kartı bulunamadı, kiracı dışı ya da pasif");
         if (card.userId) throw new ConflictException("Bu avukat kartı zaten bir hesaba bağlı");
         // Yarış güvenliği: WHERE userId IS NULL — eşzamanlı iki bağlama denemesinden yalnız biri satırı günceller.
-        await assertNotOffboardingInTx(tx, actor.tenantId, "LAWYER", card.id);
-        const linked = await tx.lawyer.updateMany({ where: { id: card.id, tenantId: actor.tenantId, isActive: true, userId: null }, data: { userId: user.id } });
+        const linked = await tx.lawyer.updateMany({ where: { id: card.id, tenantId: actor.tenantId, userId: null }, data: { userId: user.id } });
         if (linked.count !== 1) throw new ConflictException("Avukat kartı eşzamanlı olarak başka bir hesaba bağlandı");
         cardType = "LAWYER"; cardId = card.id; tckn = card.tckn;
       } else {
@@ -123,11 +86,9 @@ export class AccountCardLinkService {
           where: { id: dto.staffMemberId, tenantId: actor.tenantId, isActive: true },
           select: { id: true, userId: true, tckn: true },
         });
-        if (!card || !candidate || !inOffice(candidate)) throw new NotFoundException("Personel kartı bulunamadı, kiracı dışı ya da pasif");
+        if (!card) throw new NotFoundException("Personel kartı bulunamadı, kiracı dışı ya da pasif");
         if (card.userId) throw new ConflictException("Bu personel kartı zaten bir hesaba bağlı");
-        await assertManagerContinuityInTx(tx, actor.tenantId, user.id, "STAFF_LINK");
-        await assertNotOffboardingInTx(tx, actor.tenantId, "STAFF", card.id);
-        const linked = await tx.staffMember.updateMany({ where: { id: card.id, tenantId: actor.tenantId, isActive: true, userId: null }, data: { userId: user.id } });
+        const linked = await tx.staffMember.updateMany({ where: { id: card.id, tenantId: actor.tenantId, userId: null }, data: { userId: user.id } });
         if (linked.count !== 1) throw new ConflictException("Personel kartı eşzamanlı olarak başka bir hesaba bağlandı");
         cardType = "STAFF"; cardId = card.id; tckn = card.tckn;
       }
@@ -142,6 +103,6 @@ export class AccountCardLinkService {
         metadata: { targetUserId: user.id, cardType, cardId, identityProofReady, source: "ACCOUNT_CARD_LINK" },
       });
       return { userId: user.id, cardType, cardId, identityProofReady };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+    });
   }
 }

@@ -224,8 +224,7 @@ export const ACTION_MATRIX: ActionMatrixEntry[] = [
     cpeRequiredMandatory: true,
     scope: Scope.EXPENSE,
     // Owner kararı 8 (2026-10-05): masraf kesinleştirme / onaylama / reddetme dosya aşamasından bağımsızdır
-    // (POST /expense-requests/:id/{approve,reject}; karardaki `finalize` ucu F06 R03 PR-3 ile KALDIRILDI, rota yok).
-    // Masraf ÖDEME KAYDI bu karara girer ama o uç ayrı karar
+    // (POST /expense-requests/:id/{finalize,approve,reject}). Masraf ÖDEME KAYDI bu karara girer ama o uç ayrı karar
     // maddesiydi; owner M3b/Y3 tesliminde RECORD_EXPENSE_PAYMENT altında ayrıca açıldı.
     stageIndependent: true,
     notes: 'Masraf onaylama, müvekkile maliyet oluşturur',

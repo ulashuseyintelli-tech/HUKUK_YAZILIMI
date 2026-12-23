@@ -114,7 +114,11 @@ function checkAssertions(
   const failures: AssertionFailure[] = [];
   
   // Status check
-  const actualStatus = actual.result?.status || (actual.success ? 'OK' : 'UNAVAILABLE');
+  const legacyResult = 'result' in actual ? actual.result : undefined;
+  const legacyStatus = legacyResult && typeof legacyResult === 'object' && 'status' in legacyResult
+    ? legacyResult.status
+    : undefined;
+  const actualStatus = legacyStatus || (actual.success ? 'OK' : 'UNAVAILABLE');
   if (scenario.expect.status !== actualStatus) {
     // Map CalcPreviewResponse status to trace status
     const mappedStatus = actual.status === 'FULL' ? 'OK' : 

@@ -1,4 +1,3 @@
-import { OfficeApprovalService } from "../../office-approval/office-approval.service";
 /**
  * PR-AUDIT: Staff + Lawyer duplicate guard (kimlik VEYA ad-soyad) + name normalize.
  * Eskiden guard yoktu → "Fatih engin"/"Ulaş Hüseyin Telli" mükerrer açılıyordu.
@@ -6,8 +5,10 @@ import { OfficeApprovalService } from "../../office-approval/office-approval.ser
 
 import { ConflictException } from "@nestjs/common";
 import { normalizePersonName } from "../../../common/name-match.util";
-import { staffWriteFixture } from './staff-write.fixture';
+import { StaffService } from "../staff.service";
 import { LawyerService } from "../../lawyer/lawyer.service";
+
+const officeApproval: Pick<ConstructorParameters<typeof LawyerService>[2], 'isF01ActorAuthorized'> = { isF01ActorAuthorized: async () => false };
 
 describe("normalizePersonName", () => {
   it("diakritik + case + boşluk foldlar", () => {
@@ -35,7 +36,7 @@ describe("StaffService.create — duplicate handling (PR-S)", () => {
       case: { count: jest.fn().mockResolvedValue(1) },
       user: { findFirst: jest.fn().mockResolvedValue({ isActive: false }) },
     };
-    return { svc: staffWriteFixture(prisma), prisma };
+    return { svc: new StaffService(prisma), prisma };
   };
 
   it("aynı TCKN → kesin duplicate: yeni AÇMAZ, mevcut döner", async () => {
@@ -162,14 +163,14 @@ describe("LawyerService.create — duplicate guard", () => {
       log: jest.fn().mockResolvedValue(undefined),
       logInTransaction: jest.fn().mockResolvedValue(undefined),
     };
-    return { svc: new LawyerService(prisma, audit, new OfficeApprovalService(prisma, audit)), prisma };
+    return { svc: new LawyerService(prisma, audit, officeApproval as ConstructorParameters<typeof LawyerService>[2]), prisma };
   };
 
-  it("yalnız benzer ad → inceleme, otomatik eşleştirme veya yeni kayıt yok", async () => {
-    const { svc, prisma } = build([{ id: "l1", name: "Ada", surname: "Test", isActive: true }]);
-    await expect(svc.create("t1", { name: "ada", surname: "test" }))
-      .rejects.toMatchObject({ status: 409, response: { code: "LAWYER_IDENTITY_REVIEW" } });
+  it("aynı ad-soyad → yeni AÇMAZ, mevcut + bayrak", async () => {
+    const { svc, prisma } = build([{ id: "l1", name: "Ulaş Hüseyin", surname: "Telli", isActive: true }]);
+    const res = await svc.create("t1", { name: "ulaş hüseyin", surname: "telli" });
     expect(prisma.lawyer.create).not.toHaveBeenCalled();
+    expect((res as any)._existingReturned).toBe(true);
   });
 
   it("aynı baro no → yeni AÇMAZ", async () => {

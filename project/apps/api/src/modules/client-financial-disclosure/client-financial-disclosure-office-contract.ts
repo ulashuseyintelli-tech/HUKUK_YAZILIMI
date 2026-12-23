@@ -46,17 +46,6 @@ export interface OfficeDisclosureActionCapabilities {
   readonly canReverse: boolean;
   readonly canSupersede: boolean;
   readonly canCreateCorrection?: boolean;
-  /**
-   * F09 R03 PR-3 (tercih 1) — "Vazgeç / iptal et" GÖRÜNÜRLÜK bayrağı: onaycı yeterliliği + iptal edilebilir durum
-   * + gönderimi sahiplenilmemiş. Nihai kapı komut yolundadır (kesin retten sonra yeniden deneme için serbest
-   * bırakılmış gönderim burada ayırt edilmez; komut onu 409 ile reddeder).
-   */
-  readonly canCancel?: boolean;
-  /**
-   * F09 R03 PR-3 (tercih 2) — "Yeni bildirim hazırla" GÖRÜNÜRLÜK bayrağı: hazırlama yeterliliği + sürüm kökün
-   * kapanmış (iptal / geri alınmış) SON sürümü + kökte açık ya da yayımlanmış sürüm yok.
-   */
-  readonly canPrepareNew?: boolean;
 }
 
 export interface OfficeDisclosureSummary {
@@ -99,13 +88,6 @@ export interface OfficeDisclosureDeliveryEvidence {
   readonly publishedAt: string | null;
 }
 
-/**
- * F09 R03 PR-1 (tercih 5) — sürümün dayandığı kaynağın OKUMA ANINDAKİ hâli. Kalıcı bir alan DEĞİLDİR; her
- * okumada yeniden türetilir. `CHANGED`: dağıtım artık POSTED değil, tahsilat artık CONFIRMED değil ya da kaynak
- * parmak izi sürümde kayıtlı değerden farklı. Kaynak kimliği, durumu ve parmak izi yüzeye ÇIKMAZ.
- */
-export type OfficeDisclosureSourceStatus = 'CURRENT' | 'CHANGED';
-
 export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly lines: readonly OfficeDisclosureLine[];
   readonly approval: OfficeDisclosureApprovalState;
@@ -115,11 +97,6 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly correctionReason: string | null;
   readonly reversedAt: string | null;
   readonly cancelledAt: string | null;
-  /**
-   * Yalnız ofis detayında; liste, geçmiş ve portal yüzeylerinde YOKTUR. Yerine geçilmiş, geri alınmış ya da
-   * iptal edilmiş sürümde hesaplanmaz (`null`).
-   */
-  readonly sourceStatus: OfficeDisclosureSourceStatus | null;
 }
 
 export interface OfficeDisclosureHistorySurface {
@@ -131,12 +108,8 @@ export interface OfficeDisclosureHistorySurface {
 
 export type OfficeDisclosureTimelineEventType =
   | 'VERSION_CREATED'
-  // F09 R03 PR-4: sürüm bir düzeltme taslağı olarak açıldıysa `VERSION_CREATED` yerine bu olay görünür.
-  | 'CORRECTION_DRAFT_CREATED'
   | 'OFFICE_APPROVAL_REQUESTED'
   | 'OFFICE_APPROVED'
-  // F09 R03 PR-4: içerik ve alıcı onayının istendiği an (alıcının seçildiği adım).
-  | 'CONTENT_APPROVAL_REQUESTED'
   | 'CONTENT_APPROVED'
   | 'SEND_REQUESTED'
   | 'PROVIDER_ACCEPTED'

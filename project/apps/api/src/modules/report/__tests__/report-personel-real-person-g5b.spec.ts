@@ -2,7 +2,9 @@
  * M2-G5b-1 — getPersonelReport gerçek kişi (Lawyer/Staff) + legacy User (orphan-only).
  * KRİTİK KURAL: legacy satırı yalnız responsibleLawyerId IS NULL & responsibleStaffId IS NULL olan
  * dosyaları sayar → gerçek sahibi olan dosya legacy'de SAYILMAZ (çift sayım yok); User→Lawyer/Staff map yok.
- * F05: aynı sahiplik ve tekillik, yalnız planlama alanları.
+ * Shape: array + 6 eski alan KORUNUR; ownerType/ownerId ADDITIVE.
+ *
+ * Mock yaklaşımı: bellek-içi case kümesi; case.count where-semantiğini gerçekten filtreleyerek doğrular.
  */
 
 import { ReportService } from "../report.service";
@@ -16,10 +18,18 @@ const CASES = [
   { id: "c5", responsibleLawyerId: null, responsibleStaffId: null, sorumluPersonelId: "u9", caseStatus: "INFAZ", amount: 100 },
 ];
 
+// Prisma where → bellek-içi filtre. Kolon undefined ise o kolon koşulu uygulanmaz; null ise eşitlik (IS NULL).
+const matchCase = (where: any) =>
+  CASES.filter((c) => {
+    if (where.responsibleLawyerId !== undefined && c.responsibleLawyerId !== where.responsibleLawyerId) return false;
+    if (where.responsibleStaffId !== undefined && c.responsibleStaffId !== where.responsibleStaffId) return false;
+    if (where.sorumluPersonelId !== undefined && c.sorumluPersonelId !== where.sorumluPersonelId) return false;
+    if (where.caseStatus?.in && !where.caseStatus.in.includes(c.caseStatus)) return false;
+    return true;
+  });
+
 const build = () => {
   const prisma: any = {
-    $transaction: (work: any) => work(prisma),
-    task: { groupBy: jest.fn().mockResolvedValue([]) },
     lawyer: {
       findMany: jest.fn(() =>
         Promise.resolve([{ id: "L1", name: "Ulaş", surname: "Telli", title: null, lawyerRank: "LAWYER" }])
@@ -31,15 +41,17 @@ const build = () => {
       ),
     },
     user: {
-      findFirst: jest.fn().mockResolvedValue({ role: "ADMIN" }),
       findMany: jest.fn(() => Promise.resolve([{ id: "u9", name: "Admin", surname: "Kullanıcı" }])),
     },
-    case: { groupBy: jest.fn().mockResolvedValue(CASES.map(c => ({ ...c, _count: { _all: 1 } }))) },
-    collection: { aggregate: jest.fn() },
+    case: { count: jest.fn((args: any) => Promise.resolve(matchCase(args.where).length)) },
+    collection: {
+      aggregate: jest.fn((args: any) =>
+        Promise.resolve({ _sum: { amount: matchCase(args.where.case).reduce((n, c) => n + c.amount, 0) } })
+      ),
+    },
   };
-  const permissions = { resolve: jest.fn().mockResolvedValue("ALLOW") };
-  const svc = new ReportService(prisma, {} as any, {} as any, permissions as any);
-  return { svc, prisma, permissions };
+  const svc = new ReportService(prisma, {} as any, {} as any);
+  return { svc };
 };
 
 const byOwner = (rows: any[], id: string) => rows.find((r) => r.ownerId === id);
@@ -47,7 +59,7 @@ const byOwner = (rows: any[], id: string) => rows.find((r) => r.ownerId === id);
 describe("ReportService.getPersonelReport — G5b real-person + legacy", () => {
   it("(1) lawyer count → responsibleLawyerId kolonundan sayar (c1+c2=2, kapanan c2=1)", async () => {
     const { svc } = build();
-    const { data: rows } = await svc.getPersonelReport("t1", "admin");
+    const rows = await svc.getPersonelReport("t1");
     const L1 = byOwner(rows, "L1");
     expect(L1).toMatchObject({ ownerType: "LAWYER", ownerId: "L1", totalCases: 2, closedCases: 1 });
     expect(L1.personel).toBe("Av. Ulaş Telli");
@@ -55,7 +67,7 @@ describe("ReportService.getPersonelReport — G5b real-person + legacy", () => {
 
   it("(2) staff count → responsibleStaffId kolonundan sayar (c3=1)", async () => {
     const { svc } = build();
-    const { data: rows } = await svc.getPersonelReport("t1", "admin");
+    const rows = await svc.getPersonelReport("t1");
     const S1 = byOwner(rows, "S1");
     expect(S1).toMatchObject({ ownerType: "STAFF", ownerId: "S1", totalCases: 1, closedCases: 0 });
     expect(S1.personel).toBe("Büşra Atmaca");
@@ -63,7 +75,7 @@ describe("ReportService.getPersonelReport — G5b real-person + legacy", () => {
 
   it("(3) legacy orphan count → yalnız iki-FK-null dosyalar (c4+c5=2, kapanan c5=1)", async () => {
     const { svc } = build();
-    const { data: rows } = await svc.getPersonelReport("t1", "admin");
+    const rows = await svc.getPersonelReport("t1");
     const u9 = byOwner(rows, "u9");
     expect(u9).toMatchObject({ ownerType: "LEGACY_USER", ownerId: "u9", totalCases: 2, closedCases: 1 });
     expect(u9.personel).toBe("Admin Kullanıcı");
@@ -71,48 +83,42 @@ describe("ReportService.getPersonelReport — G5b real-person + legacy", () => {
 
   it("(4) real-owner case legacy'de SAYILMAZ — c2 (L1 atanmış + u9 eski) legacy'ye düşmez → u9=2 (3 değil)", async () => {
     const { svc } = build();
-    const { data: rows } = await svc.getPersonelReport("t1", "admin");
+    const rows = await svc.getPersonelReport("t1");
     // c2 hem L1 (lawyer) hem u9 (eski legacy). L1'de sayılır, u9'da SAYILMAZ → çift sayım yok.
     expect(byOwner(rows, "u9").totalCases).toBe(2);
     expect(byOwner(rows, "L1").totalCases).toBe(2);
   });
 
-  it("(5) planlama alanları, kararlı ad sırası ve eski sahip anahtarları", async () => {
-    const { svc, prisma } = build();
-    const { data } = await svc.getPersonelReport("t1", "admin");
-    expect(data.map(r => r.ownerId)).toEqual(["u9", "S1", "L1"]);
-    for (const r of data) {
+  it("(5) shape eski alanları bozmaz — 6 eski alan mevcut + array + sıralı (totalCases desc)", async () => {
+    const { svc } = build();
+    const rows = await svc.getPersonelReport("t1");
+    expect(Array.isArray(rows)).toBe(true);
+    for (const r of rows) {
+      expect(r).toHaveProperty("personel");
+      expect(r).toHaveProperty("personelId"); // = ownerId (back-compat)
+      expect(r).toHaveProperty("totalCases");
+      expect(r).toHaveProperty("closedCases");
+      expect(r).toHaveProperty("totalCollection");
+      expect(r).toHaveProperty("closureRate");
       expect(r.personelId).toBe(r.ownerId);
-      expect(r).not.toHaveProperty("totalCollection");
-      expect(r).not.toHaveProperty("closureRate");
     }
-    expect(prisma.collection.aggregate).not.toHaveBeenCalled();
+    // totalCases desc sıralı
+    for (let i = 1; i < rows.length; i++) expect(rows[i - 1].totalCases >= rows[i].totalCases).toBe(true);
   });
 
   it("(6) personelId paramı → ownerId ile filtreler, tip bilinmeden legacy'de de çalışır", async () => {
     const { svc } = build();
-    const { data: onlyLegacy } = await svc.getPersonelReport("t1", "admin", "u9");
+    const onlyLegacy = await svc.getPersonelReport("t1", "u9");
     expect(onlyLegacy.map((r) => r.ownerId)).toEqual(["u9"]);
-    const { data: onlyLawyer } = await svc.getPersonelReport("t1", "admin", "L1");
+    const onlyLawyer = await svc.getPersonelReport("t1", "L1");
     expect(onlyLawyer.map((r) => r.ownerId)).toEqual(["L1"]);
   });
 
-  it("iki kartta aynı hesap varsa görev doğrudan User satırında bir kez kalır", async () => {
-    const { svc, prisma } = build();
-    prisma.lawyer.findMany.mockResolvedValue([{ id: "L1", name: "Ali", surname: "Test", userId: "u9" }]);
-    prisma.staffMember.findMany.mockResolvedValue([{ id: "S1", firstName: "Ali", lastName: "Test", userId: "u9" }]);
-    prisma.task.groupBy.mockResolvedValueOnce([{ assigneeId: "u9", _count: { _all: 2 } }]);
-    const { data } = await svc.getPersonelReport("t1", "admin");
-    expect(data.filter(r => r.openTasks !== null)).toEqual([expect.objectContaining({ ownerId: "u9", openTasks: 2 })]);
-  });
-
-  it("(7) rapor izni yoksa hiçbir sayaç veya para sorgusu çalışmaz", async () => {
-    const { svc, prisma, permissions } = build();
-    prisma.user.findFirst.mockResolvedValue({ role: "USER" });
-    permissions.resolve.mockResolvedValue("DENY");
-    await expect(svc.getPersonelReport("t1", "staff")).rejects.toMatchObject({ status: 403 });
-    expect(prisma.collection.aggregate).not.toHaveBeenCalled();
-    expect(prisma.case.groupBy).not.toHaveBeenCalled();
-    expect(prisma.task.groupBy).not.toHaveBeenCalled();
+  it("(7) closureRate + totalCollection korunur (L1: 1/2=50%, tahsilat 200)", async () => {
+    const { svc } = build();
+    const rows = await svc.getPersonelReport("t1");
+    const L1 = byOwner(rows, "L1");
+    expect(L1.closureRate).toBe(50);
+    expect(Number(L1.totalCollection)).toBe(200);
   });
 });

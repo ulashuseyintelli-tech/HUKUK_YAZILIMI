@@ -36,22 +36,6 @@ export const CLIENT_DISCLOSURE_ALLOWED_FIELDS = [
   'remittanceStatus',
 ] as const;
 
-/**
- * F09 R03 PR-5 — YALNIZ portal LİSTE yüzeylerine (Güncel / Bildirim Geçmişi) özgü ek alanlar.
- *
- * Bu alanlar BİLEREK `CLIENT_DISCLOSURE_ALLOWED_FIELDS` içinde DEĞİLDİR: o liste e-posta
- * işleyicisinin girdi tipini ve mühür sınırını türetir; değişmez. Portal kartı geri alma
- * tarihini ve "kökün güncel sürümü hâlâ bu sürüm mü" bilgisini buradan okur. Mali değer,
- * kimlik ya da iç iş akışı durumu TAŞIMAZ.
- */
-export const CLIENT_DISCLOSURE_PORTAL_ONLY_FIELDS = ['reversedAt', 'isCurrentVersion'] as const;
-
-/** Portal liste öğesinin TAM anahtar kümesi: izinli 16 alan + iki portal alanı. */
-export const CLIENT_DISCLOSURE_PORTAL_LIST_FIELDS = [
-  ...CLIENT_DISCLOSURE_ALLOWED_FIELDS,
-  ...CLIENT_DISCLOSURE_PORTAL_ONLY_FIELDS,
-] as const;
-
 /** §35.14 İZİNLİ satır alanları — kaynak satır kimliği ve sıralama anahtarı DIŞARIDA. */
 export const CLIENT_DISCLOSURE_ALLOWED_LINE_FIELDS = ['type', 'amount'] as const;
 
@@ -160,33 +144,18 @@ export interface ClientDisclosureProjection {
 }
 
 /**
- * F09 R03 PR-5 — portal liste öğesi: izinli projeksiyon + iki portal alanı. Tekil okuma ve
- * e-posta işleyicisi `ClientDisclosureProjection` ile kalır.
- */
-export interface ClientDisclosurePortalListItem extends ClientDisclosureProjection {
-  /** Geri alma anı; geri alınmamış sürümde null. */
-  readonly reversedAt: string | null;
-  /**
-   * Kökün güncel sürüm işaretçisi bu sürümü gösteriyor mu (durumdan BAĞIMSIZ). Geri alınmış
-   * bir sürümde true ise yerine henüz yenisi yayımlanmamıştır. `isCurrentEffective` ile aynı
-   * şey DEĞİLDİR: o yalnız yürürlükteki (`PUBLISHED`) güncel sürümde true olur.
-   */
-  readonly isCurrentVersion: boolean;
-}
-
-/**
  * §35.14 OWNER KARARI: varsayılan yüzey current-effective disclosure'ı gösterir; düzeltme /
  * reversal geçmişi AYRI bir "Bildirim Geçmişi" yüzeyinde sunulur — tek, birleşik bir liste
  * DEĞİL. Bu ayrım tip düzeyinde zorlanır.
  */
 export interface ClientDisclosureCurrentSurface {
   readonly surface: 'CURRENT';
-  readonly items: readonly ClientDisclosurePortalListItem[];
+  readonly items: readonly ClientDisclosureProjection[];
 }
 
 export interface ClientDisclosureHistorySurface {
   readonly surface: 'HISTORY';
-  readonly items: readonly ClientDisclosurePortalListItem[];
+  readonly items: readonly ClientDisclosureProjection[];
 }
 
 export interface ClientDisclosureReadScope {

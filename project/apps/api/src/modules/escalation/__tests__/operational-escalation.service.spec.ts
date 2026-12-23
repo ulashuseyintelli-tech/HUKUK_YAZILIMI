@@ -33,8 +33,6 @@ import { TenantNotifier } from "../tenant-notifier.service";
 const D0 = new Date(2026, 5, 1, 9, 0, 0);
 
 const buildPrisma = () => ({
-  office: { findUnique: jest.fn().mockResolvedValue({ opStaffTypes: ["MUHASEBE"] }) },
-  auditLog: { findMany: jest.fn().mockResolvedValue([]) },
   tenant: {
     findMany: jest.fn().mockResolvedValue([
       {
@@ -71,7 +69,7 @@ const buildPrisma = () => ({
     ]),
     update: jest.fn().mockResolvedValue({}),
   },
-  staffMember: { findMany: jest.fn().mockResolvedValue([{ id: "staff", firstName: "Muhasebe", lastName: "Personeli", email: "muhasebe@buro.com" }]) },
+  staffMember: { findMany: jest.fn().mockResolvedValue([{ firstName: "Muhasebe", lastName: "Personeli", email: "muhasebe@buro.com" }]) },
   lawyer: { findMany: jest.fn().mockResolvedValue([]) },
   escalationEvent: { create: jest.fn().mockResolvedValue({}) }, // K2 append-only iz
 });

@@ -20,7 +20,7 @@
  * @see docs/single-source-of-truth-architecture.md - Phase 4.4
  */
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { createHash } from 'crypto';
 
 // ============================================================================
@@ -152,7 +152,8 @@ export const CACHE_CONFIGS: Record<CacheNamespace, CacheConfig> = {
 // ============================================================================
 
 @Injectable()
-export class VersionedCacheService {
+export class VersionedCacheService implements OnModuleDestroy {
+  private readonly cleanupInterval: ReturnType<typeof setInterval>;
   private readonly logger = new Logger(VersionedCacheService.name);
   
   // Namespace-based caches
@@ -193,7 +194,11 @@ export class VersionedCacheService {
     }
     
     // Cleanup interval
-    setInterval(() => this.cleanup(), 60 * 1000);
+    this.cleanupInterval = setInterval(() => this.cleanup(), 60 * 1000);
+  }
+
+  onModuleDestroy(): void {
+    clearInterval(this.cleanupInterval);
   }
 
   // ============================================================================

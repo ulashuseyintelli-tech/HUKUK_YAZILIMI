@@ -13,12 +13,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import { LawyerService } from "../lawyer.service";
 
-// Dağıtım iptalinin kendisi PG16 yaşam döngüsü testindedir. Yerel fixture'da kiracı kilidini koru.
-jest.mock('../../task/assignment-pool-lifecycle', () => ({
-  revokeDistributionAccessInTx: (tx: unknown, input: { tenantId: string }) =>
-    jest.requireActual('../../person-availability/manager-continuity').lockManagerScopeInTx(tx, input.tenantId),
-}));
-
 const TENANT = "t1";
 const LAWYER_ID = "L1";
 const REPLACEMENT_ID = "L2";
@@ -49,15 +43,6 @@ const build = (
   const replacementCaseLawyers = opts.replacementCaseLawyers ?? [];
 
   const prisma: any = {
-    $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
-      sql.join('?').includes('FROM "Lawyer"') ? [{ id: REPLACEMENT_ID }] : [{ id: 'u-linked' }]),
-    case: { findFirst: jest.fn().mockResolvedValue(null) },
-    task: { findFirst: jest.fn().mockResolvedValue(null) },
-    auditLog: { findFirst: jest.fn().mockResolvedValue(null) },
-    userInvite: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-    passwordResetToken: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-    permissionGrant: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-    clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
     lawyer: {
       findFirst: jest.fn().mockImplementation(({ where }: any) => {
         if (where.id === LAWYER_ID) return Promise.resolve(existing);
@@ -68,15 +53,13 @@ const build = (
       delete: jest.fn(), // hard-delete ÇAĞRILMAMALI
     },
     user: {
-      findFirst: jest.fn(async ({ select }) => select.role ? { role: "USER" } : null),
-      findUnique: jest.fn().mockResolvedValue({ isActive: false, tokenVersion: 0, email: 'lawyer@example.test' }),
       // CANDIDATE-A (OFF/OD-14, RATIFIED Contract): bağlı UserAccount fail-closed deaktivasyonu
       updateMany: jest.fn().mockResolvedValue({ count: opts.userUpdateCount ?? 1 }),
     },
     caseLawyer: {
       deleteMany: jest.fn(), // ÇAĞRILMAMALI (L1A: ilişkiler korunur)
       findMany: jest.fn().mockImplementation(({ where }: any) => {
-        if (where.lawyerId === LAWYER_ID) return Promise.resolve(responsibleCaseLawyers.map(link => ({ ...link, case: { tenantId: TENANT } })));
+        if (where.lawyerId === LAWYER_ID) return Promise.resolve(responsibleCaseLawyers);
         if (where.lawyerId === REPLACEMENT_ID) return Promise.resolve(replacementCaseLawyers);
         return Promise.resolve([]);
       }),
@@ -85,7 +68,7 @@ const build = (
     $transaction: jest.fn().mockImplementation((fn: any) => fn(prisma)),
   };
   const audit: any = { log: jest.fn(), logInTransaction: jest.fn().mockResolvedValue(undefined) };
-  const officeApproval: any = { isF01ActorAuthorized: jest.fn().mockResolvedValue(true), isApproverEligible: jest.fn().mockResolvedValue(opts.isEligible ?? true) };
+  const officeApproval: any = { isApproverEligible: jest.fn().mockResolvedValue(opts.isEligible ?? true) };
   return { svc: new LawyerService(prisma, audit, officeApproval), prisma, audit, officeApproval };
 };
 
@@ -108,13 +91,11 @@ describe("L1A LawyerService.delete() — deactivate lifecycle", () => {
     expect(prisma.caseLawyer.deleteMany).not.toHaveBeenCalled();
   });
 
-  it("POA/Case FK-çökme yolu ortadan kalkar: yalnız isActive update edilir, powerOfAttorney/case tablolarına YAZILMAZ", async () => {
+  it("POA/Case FK-çökme yolu ortadan kalkar: yalnız isActive update edilir, powerOfAttorney/case tablolarına DOKUNULMAZ", async () => {
     const { svc, prisma } = build();
     await svc.delete(TENANT, LAWYER_ID, { userId: "u1" });
     expect(prisma.powerOfAttorney).toBeUndefined(); // servis hiç erişmiyor
-    expect(prisma.case.findFirst).toHaveBeenCalledWith({
-      where: { tenantId: TENANT, responsibleLawyerId: LAWYER_ID }, select: { id: true },
-    });
+    expect(prisma.case).toBeUndefined();
   });
 
   it("yetkisiz kullanıcı (isApproverEligible=false) → 403, updateMany ÇAĞRILMAZ, audit YOK", async () => {
@@ -174,7 +155,7 @@ describe("H1 — LawyerService.delete() sorumlu avukat devri", () => {
     const result = await svc.delete(TENANT, LAWYER_ID, { userId: "u1" });
     expect(prisma.caseLawyer.findMany).toHaveBeenCalledWith({
       where: { lawyerId: LAWYER_ID, isResponsible: true },
-      select: { id: true, caseId: true, case: { select: { tenantId: true } } },
+      select: { id: true, caseId: true },
     });
     expect(prisma.caseLawyer.update).not.toHaveBeenCalled();
     expect(result.isActive).toBe(false);
@@ -235,11 +216,11 @@ describe("H1 — LawyerService.delete() sorumlu avukat devri", () => {
     const result = await svc.delete(TENANT, LAWYER_ID, { userId: "u1" }, REPLACEMENT_ID);
 
     expect(prisma.caseLawyer.update).toHaveBeenCalledWith({
-      where: { id: "cl-old-1", caseId: "c1", lawyerId: LAWYER_ID, isResponsible: true },
+      where: { id: "cl-old-1" },
       data: { isResponsible: false, role: "ASSIGNED" },
     });
     expect(prisma.caseLawyer.update).toHaveBeenCalledWith({
-      where: { id: "cl-new-1", caseId: "c1", lawyerId: REPLACEMENT_ID, isResponsible: false },
+      where: { id: "cl-new-1" },
       data: { isResponsible: true, role: "RESPONSIBLE" },
     });
     expect(prisma.lawyer.updateMany).toHaveBeenCalledWith({
@@ -359,7 +340,7 @@ describe("CANDIDATE-A — LawyerService.delete() bağlı User deaktivasyonu", ()
       data: { isActive: false },
     });
     expect(prisma.caseLawyer.update).toHaveBeenCalledWith({
-      where: { id: "cl-new-1", caseId: "c1", lawyerId: REPLACEMENT_ID, isResponsible: false },
+      where: { id: "cl-new-1" },
       data: { isResponsible: true, role: "RESPONSIBLE" },
     });
     expect(result.isActive).toBe(false);

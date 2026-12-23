@@ -32,6 +32,7 @@ import {
   CalculationRequest,
   GapPolicy,
   ClaimPriorityRule,
+  DEFAULT_INTERPRETATION_PROFILE_ID,
   generateInputHash,
   validateCalculationRequest,
 } from '../types/calculation.types';
@@ -229,8 +230,8 @@ describe('Hello Calculation - Sprint-0 Smoke Test', () => {
       const request1 = createRequest(CalculationMode.PREVIEW);
       const request2 = createRequest(CalculationMode.PREVIEW);
       
-      const hash1 = generateInputHash(request1);
-      const hash2 = generateInputHash(request2);
+      const hash1 = generateInputHash(request1, DEFAULT_INTERPRETATION_PROFILE_ID);
+      const hash2 = generateInputHash(request2, DEFAULT_INTERPRETATION_PROFILE_ID);
       
       expect(hash1).toBe(hash2);
       expect(hash1).toHaveLength(64); // SHA-256 hex
@@ -240,8 +241,8 @@ describe('Hello Calculation - Sprint-0 Smoke Test', () => {
       const request1 = createRequest(CalculationMode.PREVIEW);
       const request2 = createRequest(CalculationMode.PRODUCTION);
       
-      const hash1 = generateInputHash(request1);
-      const hash2 = generateInputHash(request2);
+      const hash1 = generateInputHash(request1, DEFAULT_INTERPRETATION_PROFILE_ID);
+      const hash2 = generateInputHash(request2, DEFAULT_INTERPRETATION_PROFILE_ID);
       
       expect(hash1).not.toBe(hash2);
     });
@@ -390,12 +391,12 @@ describe('Hello Calculation - Sprint-0 Smoke Test', () => {
       const productionRequest = createRequest(CalculationMode.PRODUCTION);
       
       // Aynı mode ile aynı hash
-      const hash1 = generateInputHash(previewRequest);
-      const hash2 = generateInputHash(createRequest(CalculationMode.PREVIEW));
+      const hash1 = generateInputHash(previewRequest, DEFAULT_INTERPRETATION_PROFILE_ID);
+      const hash2 = generateInputHash(createRequest(CalculationMode.PREVIEW), DEFAULT_INTERPRETATION_PROFILE_ID);
       expect(hash1).toBe(hash2);
       
       // Farklı mode ile farklı hash
-      const hash3 = generateInputHash(productionRequest);
+      const hash3 = generateInputHash(productionRequest, DEFAULT_INTERPRETATION_PROFILE_ID);
       expect(hash1).not.toBe(hash3);
     });
   });

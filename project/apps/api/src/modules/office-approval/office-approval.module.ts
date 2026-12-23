@@ -6,8 +6,6 @@ import { ConfigModule } from '@nestjs/config';
 import { OfficeApprovalService } from './office-approval.service';
 import { OfficeApprovalDomainSyncService } from './office-approval-domain-sync.service';
 import { OfficeApprovalShadowService } from './office-approval-shadow.service';
-import { ApprovalDelegationController } from './approval-delegation.controller';
-import { ApprovalDelegationManagementService } from './approval-delegation-management.service';
 import { OfficeApprovalController } from './office-approval.controller';
 import { PayoutApprovalPolicy } from './client-payout-approval.policy';
 import { ClientFinancialDisclosureApprovalPolicy } from './client-financial-disclosure-approval.policy';
@@ -23,9 +21,8 @@ import { CaseViewScopeModule } from '../case/case-view-scope.module';
   // P4-2: OfficeApprovalShadowService (CHANGE_STATUS shadow; ConfigService global, PrismaModule import, AuditService @Global).
   // Onay Kutusu görünüm bağlamı: dosya görme kapsamı (F02 P3) yalnız okuma için içe aktarılır (CaseModule DEĞİL; döngü yok).
   imports: [PrismaModule, DomainEventIngestModule, AuditModule, ConfigModule, CaseViewScopeModule],
-  controllers: [OfficeApprovalController, ApprovalDelegationController],
+  controllers: [OfficeApprovalController],
   providers: [
-    ApprovalDelegationManagementService,
     OfficeApprovalService,
     OfficeApprovalShadowService,
     OfficeApprovalDomainSyncService,

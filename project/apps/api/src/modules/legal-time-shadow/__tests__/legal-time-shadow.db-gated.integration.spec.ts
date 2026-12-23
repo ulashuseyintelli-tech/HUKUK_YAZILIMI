@@ -279,7 +279,7 @@ describeWithDisposableDb("LegalTimeShadowController — disposable DB (Evidence 
 
     expect(result.triggered).toBe(true);
     expect(result.diff).not.toBeNull();
-    expect(result.diff.deltaDays).toBe(2);
+    expect(result.diff?.deltaDays).toBe(2);
 
     const rows = await prisma.legalTimeShadowDiff.findMany({ where: { tenantId, sourceTebligatId: tebligatId } });
     expect(rows).toHaveLength(1);

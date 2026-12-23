@@ -997,7 +997,6 @@ describeWithDisposableDb('R01 W2 core user journeys - controlled Nest runtime an
     await prisma.ledgerEntry.deleteMany({ where: { tenantId } });
     await prisma.collection.deleteMany({ where: { tenantId } });
     await prisma.claimItem.deleteMany({ where: { tenantId } });
-    await prisma.taskHistoryEvent.deleteMany({ where: { tenantId } });
     await prisma.task.deleteMany({ where: { tenantId } });
     await prisma.caseLawyer.deleteMany({ where: { case: { tenantId } } });
     await prisma.caseDebtor.deleteMany({ where: { case: { tenantId } } });

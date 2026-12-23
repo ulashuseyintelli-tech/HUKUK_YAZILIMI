@@ -136,9 +136,8 @@ export class AddressDiscoveryService {
     );
 
     // Müvekkil bilgi talepleri
-    // FINAL-R01 B04-2 (kiracı sınırı): satırın bürosu da süzülür; bürosu dosyanın bürosuyla uyuşmayan satır sayılmaz.
     const clientInfoRequests = await this.prisma.clientInfoRequest.findMany({
-      where: { tenantId, caseId: caseDebtor.case.id },
+      where: { caseId: caseDebtor.case.id },
       select: { status: true },
     });
 
@@ -309,9 +308,8 @@ export class AddressDiscoveryService {
     };
 
     // Müvekkil bilgi talepleri
-    // FINAL-R01 B04-2 (kiracı sınırı): satırın bürosu da süzülür; bürosu dosyanın bürosuyla uyuşmayan satır dönmez.
     const clientRequests = await this.prisma.clientInfoRequest.findMany({
-      where: { tenantId, caseId: caseDebtor.case.id },
+      where: { caseId: caseDebtor.case.id },
       orderBy: { sentAt: 'desc' },
     });
 

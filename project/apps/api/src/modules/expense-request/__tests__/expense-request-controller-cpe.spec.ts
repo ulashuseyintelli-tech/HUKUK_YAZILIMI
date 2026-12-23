@@ -32,6 +32,7 @@ jest.mock('@nestjs/passport', () => ({
 describe('ExpenseRequestController CPE runtime enforcement (MVR-006)', () => {
   let app: INestApplication;
   let service: {
+    finalizeAndSend: jest.Mock;
     approveForDistribution: jest.Mock;
     rejectForDistribution: jest.Mock;
     recordPayment: jest.Mock;
@@ -42,6 +43,7 @@ describe('ExpenseRequestController CPE runtime enforcement (MVR-006)', () => {
 
   beforeEach(async () => {
     service = {
+      finalizeAndSend: jest.fn().mockResolvedValue({ id: 'exp-1', status: 'SENT' }),
       approveForDistribution: jest.fn().mockResolvedValue({ id: 'exp-1', status: 'APPROVED' }),
       rejectForDistribution: jest.fn().mockResolvedValue({ id: 'exp-1', status: 'REJECTED' }),
       recordPayment: jest.fn().mockResolvedValue({ id: 'payment-1' }),
@@ -76,9 +78,9 @@ describe('ExpenseRequestController CPE runtime enforcement (MVR-006)', () => {
     prisma.expenseRequest.findFirst.mockResolvedValueOnce(null);
 
     await request(app.getHttpServer())
-      .post('/expense-requests/exp-cross/approve')
+      .post('/expense-requests/exp-cross/finalize')
       .set('x-tenant-id', 'tenant-2')
-      .send({})
+      .send({ channel: 'EMAIL' })
       .expect(403);
 
     expect(prisma.expenseRequest.findFirst).toHaveBeenCalledWith({
@@ -86,7 +88,7 @@ describe('ExpenseRequestController CPE runtime enforcement (MVR-006)', () => {
       select: { caseId: true },
     });
     expect(cpe.canPerformAction).not.toHaveBeenCalled();
-    expect(service.approveForDistribution).not.toHaveBeenCalled();
+    expect(service.finalizeAndSend).not.toHaveBeenCalled();
   });
 
   it('CPE denied -> 403 and service is not called', async () => {
@@ -100,8 +102,8 @@ describe('ExpenseRequestController CPE runtime enforcement (MVR-006)', () => {
     });
 
     await request(app.getHttpServer())
-      .post('/expense-requests/exp-1/approve')
-      .send({})
+      .post('/expense-requests/exp-1/finalize')
+      .send({ channel: 'EMAIL' })
       .expect(403);
 
     // I04: CpeRequiredGuard context'e SERVER-AUTHORITATIVE aktör bağlamı ekler
@@ -112,10 +114,11 @@ describe('ExpenseRequestController CPE runtime enforcement (MVR-006)', () => {
       ActionCode.APPROVE_EXPENSE,
       expect.objectContaining({ expenseId: 'exp-1' }),
     );
-    expect(service.approveForDistribution).not.toHaveBeenCalled();
+    expect(service.finalizeAndSend).not.toHaveBeenCalled();
   });
 
   it.each([
+    ['finalize', '/expense-requests/exp-1/finalize', { channel: 'EMAIL' }, ActionCode.APPROVE_EXPENSE, 'finalizeAndSend'],
     ['approve', '/expense-requests/exp-1/approve', {}, ActionCode.APPROVE_EXPENSE, 'approveForDistribution'],
     ['reject', '/expense-requests/exp-1/reject', { note: 'no' }, ActionCode.APPROVE_EXPENSE, 'rejectForDistribution'],
     ['payment', '/expense-requests/exp-1/payment', { amount: 100, paymentDate: '2026-07-05', method: 'BANKA' }, ActionCode.RECORD_EXPENSE_PAYMENT, 'recordPayment'],

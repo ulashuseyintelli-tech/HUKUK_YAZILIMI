@@ -123,7 +123,6 @@ const WRITE_ROUTES: Route[] = [
   { method: 'delete', path: '/office/bank-accounts/BA1' },
   // SMTP/SMS güncellemesi handler içinde ayrıca ADMIN ister (WP-4c-hotfix-1) — yazan rol listesi ADMIN.
   { method: 'put', path: '/office/smtp-settings', body: { smtpHost: 'mail.ornek.test' }, adminOnly: true },
-  { method: 'post', path: '/lawyers/L1/reactivate', body: {} },
   { method: 'post', path: '/lawyers', body: { name: 'Ada', surname: 'Lovelace' } },
   { method: 'put', path: '/lawyers/L1', body: { phone: '05320000000' } },
   { method: 'patch', path: '/lawyers/L1', body: { phone: '05320000000' } },
@@ -203,8 +202,8 @@ describe('AK-1a — VIEWER OFFICE yazma rotalarında reddedilir, okuma değişme
         });
       }
     }
-    // Bakıldığının kanıtı: office 10 · lawyers 7 · staff 6 (O-5 reactivate + O-5b account-reopen dahil) · kontrollü yürütme 2.
-    expect(seen).toHaveLength(25);
+    // Bakıldığının kanıtı: office 10 · lawyers 6 · staff 6 (O-5 reactivate + O-5b account-reopen dahil) · kontrollü yürütme 2.
+    expect(seen).toHaveLength(24);
   });
 
   describe.each(WRITE_ROUTES)('$method $path', (route) => {

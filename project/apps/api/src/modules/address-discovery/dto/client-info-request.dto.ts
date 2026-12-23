@@ -12,13 +12,8 @@ export class CreateClientInfoRequestDto {
   @IsString()
   debtorId?: string;
 
-  /**
-   * F08 R03 PR-2 (§3.5): verilmezse alıcı kanonik çözümleyiciyle belirlenir (birincil e-posta
-   * satırı → uygun e-posta satırı → müvekkil e-postası). Verilen alıcı değiştirilmez.
-   */
-  @IsOptional()
   @IsEmail()
-  emailTo?: string;
+  emailTo: string;
 
   @IsOptional()
   @IsString()

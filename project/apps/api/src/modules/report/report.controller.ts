@@ -38,24 +38,16 @@ export class ReportController {
     return { success: true, data };
   }
 
-  // Kişi bazlı iş dağılımı (yalnız planlama)
+  // Personel performans raporu (DOSYA bazlı — eski rapor, değişmedi)
   @Get('personel')
   async getPersonelReport(
     @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') actorId: string,
     @Query('personelId') personelId?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
   ) {
-    return { success: true, ...await this.service.getPersonelReport(tenantId, actorId, personelId, startDate, endDate) };
-  }
-
-  @Get('lawyer-workload')
-  async getLawyerWorkload(
-    @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') actorId: string,
-  ) {
-    return { success: true, ...await this.service.getLawyerWorkload(tenantId, actorId) };
+    const data = await this.service.getPersonelReport(tenantId, personelId, startDate, endDate);
+    return { success: true, data };
   }
 
   /**

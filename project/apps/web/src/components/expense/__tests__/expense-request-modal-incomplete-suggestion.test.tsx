@@ -22,11 +22,12 @@ vi.mock("@/lib/api", () => ({
     computeExpenseRequest: vi.fn(),
     createExpenseRequestFromPackage: vi.fn(),
     createExpenseRequest: vi.fn(),
+    sendExpenseRequest: vi.fn(),
   },
 }));
 
 const mocked = api as unknown as Record<
-  "getCostPackages" | "getExpenseCatalog" | "computeExpenseRequest" | "createExpenseRequestFromPackage" | "createExpenseRequest",
+  "getCostPackages" | "getExpenseCatalog" | "computeExpenseRequest" | "createExpenseRequestFromPackage" | "createExpenseRequest" | "sendExpenseRequest",
   ReturnType<typeof vi.fn>
 >;
 

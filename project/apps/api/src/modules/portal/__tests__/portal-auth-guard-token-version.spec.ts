@@ -51,7 +51,7 @@ const dbRow = (over: any = {}) => ({
   clientId: "C1",
   isActive: true,
   tokenVersion: 0,
-  client: { isActive: true, tenantId: "T1", tenant: { lifecycle: "ACTIVE" } },
+  client: { tenantId: "T1", tenant: { lifecycle: "ACTIVE" } },
   ...over,
 });
 
@@ -75,7 +75,7 @@ describe("PortalAuthGuard — CLIENT-P2-U02 DB-backed fail-closed doğrulama", (
     expect(request.portalUser).toEqual({ id: "PU1", sub: "PU1", clientId: "C1", tenantId: "T1", tokenVersion: 0 });
     expect(prisma.clientPortalUser.findUnique).toHaveBeenCalledWith({
       where: { id: "PU1" },
-      select: { id: true, clientId: true, isActive: true, tokenVersion: true, client: { select: { isActive: true, tenantId: true, tenant: { select: { lifecycle: true } } } } },
+      select: { id: true, clientId: true, isActive: true, tokenVersion: true, client: { select: { tenantId: true, tenant: { select: { lifecycle: true } } } } },
     });
   });
 
@@ -142,7 +142,7 @@ describe("PortalAuthGuard — CLIENT-P2-U02 DB-backed fail-closed doğrulama", (
   it("[9] payload.tenantId ≠ DB (client.tenantId) → DENY", async () => {
     const { guard } = buildGuard({
       verify: jest.fn().mockResolvedValue(payload({ tenantId: "OTHER-TENANT" })),
-      findUnique: jest.fn().mockResolvedValue(dbRow({ client: { isActive: true, tenantId: "T1", tenant: { lifecycle: "ACTIVE" } } })),
+      findUnique: jest.fn().mockResolvedValue(dbRow({ client: { tenantId: "T1", tenant: { lifecycle: "ACTIVE" } } })),
     });
     await expect(guard.canActivate(buildContext("tok").ctx)).rejects.toBeInstanceOf(UnauthorizedException);
   });
@@ -279,7 +279,7 @@ describe("PortalAuthGuard — veritabanı erişim hatası 503'tür, oturum reddi
     ["kapatılmış hesap", dbRow({ isActive: false })],
     ["sürümü uyuşmayan oturum", dbRow({ tokenVersion: 7 })],
     ["bulunamayan kullanıcı", null],
-    ["askıya alınmış büro", dbRow({ client: { isActive: true, tenantId: "T1", tenant: { lifecycle: "SUSPENDED" } } })],
+    ["askıya alınmış büro", dbRow({ client: { tenantId: "T1", tenant: { lifecycle: "SUSPENDED" } } })],
   ])("[17] %s → 401 KALIR (503 DEĞİL)", async (_ad, row) => {
     const { guard } = buildGuard({ verify: jest.fn().mockResolvedValue(payload()), findUnique: jest.fn().mockResolvedValue(row) });
     const err = await guard.canActivate(buildContext("tok").ctx).catch((e) => e);
@@ -474,46 +474,5 @@ describe("PortalAuthGuard — gerçek HTTP: 503'te korunan okuma ve yazma ÇALI�
     expect(write.status).toBe(201);
     expect(probeRead).toHaveBeenCalledTimes(1);
     expect(probeWrite).toHaveBeenCalledTimes(1);
-  });
-});
-
-// F09 R03 PR-8 (tercih 9): müvekkil pasifse AÇIK OTURUM bir sonraki istekte reddedilir — hesap satırı açık kalmış olsa da.
-describe("PortalAuthGuard — F09 R03 tercih 9: pasif müvekkil okuma anı kapısı", () => {
-  const clientRow = (isActive: unknown) =>
-    dbRow({ client: { ...(isActive === undefined ? {} : { isActive }), tenantId: "T1", tenant: { lifecycle: "ACTIVE" } } });
-
-  it.each([
-    ["pasif müvekkil", false],
-    ["alan okunamadı (undefined) — kapalı yön", undefined],
-    ["alan boş (null) — kapalı yön", null],
-    ["mantıksal olmayan değer — kapalı yön", "true"],
-  ])("%s → 401 'Geçersiz token'; request.portalUser YAZILMAZ", async (_d, isActive) => {
-    const { guard } = buildGuard({ verify: jest.fn().mockResolvedValue(payload()), findUnique: jest.fn().mockResolvedValue(clientRow(isActive)) });
-    const { ctx, request } = buildContext("tok");
-    const err = await guard.canActivate(ctx).catch((e) => e);
-    expect(err).toBeInstanceOf(UnauthorizedException);
-    expect(err.message).toBe("Geçersiz token");
-    expect(request.portalUser).toBeUndefined();
-  });
-
-  it("pasif müvekkil reddi kapatılmış hesap reddinden AYIRT EDİLEMEZ ve 'beklenmeyen hata' günlüğü üretmez", async () => {
-    const errorSpy = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
-    const warnSpy = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
-    try {
-      const deny = async (row: any) =>
-        buildGuard({ verify: jest.fn().mockResolvedValue(payload()), findUnique: jest.fn().mockResolvedValue(row) })
-          .guard.canActivate(buildContext("tok").ctx).catch((e) => ({ status: e.getStatus(), message: e.message }));
-      expect(await deny(clientRow(false))).toEqual(await deny(dbRow({ isActive: false })));
-      expect(errorSpy).not.toHaveBeenCalled();
-      expect(warnSpy).not.toHaveBeenCalled();
-    } finally {
-      errorSpy.mockRestore();
-      warnSpy.mockRestore();
-    }
-  });
-
-  it("aktif müvekkil + aktif hesap → izin (pozitif kontrol)", async () => {
-    const { guard } = buildGuard({ verify: jest.fn().mockResolvedValue(payload()), findUnique: jest.fn().mockResolvedValue(clientRow(true)) });
-    await expect(guard.canActivate(buildContext("tok").ctx)).resolves.toBe(true);
   });
 });

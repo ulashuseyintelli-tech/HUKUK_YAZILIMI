@@ -23,7 +23,7 @@ const mockPrisma: any = {
   debtor: { findFirst: jest.fn() },
   caseDebtor: { findFirst: jest.fn() },
   $transaction: jest.fn(async (fn: any) => fn(mockPrisma)),
-  $queryRaw: jest.fn().mockResolvedValue([{ id: SUB, isActive: true }]), // gönderim kilidi + müvekkil etkinlik okuması
+  $queryRaw: jest.fn().mockResolvedValue([{ id: SUB }]),
 };
 
 // I1A: promote/promoteAddress/promoteSoft capability-gate — mevcut testler eligible aktör varsayar.
@@ -42,8 +42,6 @@ describe('ClientIntakePromotionService', () => {
     mockPrisma.caseDebtor.findFirst.mockResolvedValue({ id: 'cd-1' });
     mockPrisma.clientIntelStatement.create.mockResolvedValue({ id: 'cis-1' });
     mockPrisma.clientIntakeSubmission.update.mockResolvedValue({});
-    // F08 R03 PR-4 (§3.11): durum hesabı bekleyen alanı da sayar (üçüncü sayım); varsayılan: bekleyen yok.
-    mockPrisma.clientIntakeField.count.mockResolvedValue(0);
     mockOfficeApproval.isApproverEligible.mockResolvedValue(true);
     mockCaseDebtorLifecycleGuard.assertActiveByCaseDebtorId.mockResolvedValue({ id: 'cd-1', lifecycleStatus: 'ACTIVE' });
     const module: TestingModule = await Test.createTestingModule({
@@ -71,25 +69,6 @@ describe('ClientIntakePromotionService', () => {
     expect(res.promoted).toEqual([{ fieldId: 'f-1', clientIntelStatementId: 'cis-1' }]);
     expect(res.skipped).toEqual([]);
     expect(res.submissionStatus).toBe('COMPLETED');
-  });
-
-  it('F08 PR-4 §3.11: bekleyen alan varken toplu promote() COMPLETED yazmaz (onaylı=aktarılmış olsa da)', async () => {
-    mockPrisma.clientIntakeField.findMany.mockResolvedValue([{ id: 'f-1', category: 'INCOME_SOURCE', label: 'L', value: 'Müteahhit' }]);
-    mockPrisma.clientIntakeField.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1).mockResolvedValueOnce(2); // onaylı=1, aktarılmış=1, bekleyen=2
-
-    const res = await service.promote(TENANT, SUB, USER, DEBTOR);
-
-    expect(res.submissionStatus).toBe('PARTIALLY_PROMOTED');
-  });
-
-  it('F08 PR-4: yalnız atlanan ADDRESS alanı varken (aktarılmış=0) eski sözleşme korunur → PARTIALLY_PROMOTED', async () => {
-    mockPrisma.clientIntakeField.findMany.mockResolvedValue([{ id: 'f-a', category: 'ADDRESS', label: 'Adres', value: 'x' }]);
-    mockPrisma.clientIntakeField.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0).mockResolvedValueOnce(0); // onaylı=1, aktarılmış=0, bekleyen=0
-
-    const res = await service.promote(TENANT, SUB, USER, DEBTOR);
-
-    expect(res.submissionStatus).toBe('PARTIALLY_PROMOTED');
-    expect(mockPrisma.clientIntelStatement.create).not.toHaveBeenCalled();
   });
 
   it('ADDRESS SKIP (yalnız ADDRESS artık atlanır — CLIENT-INTEL-4.6C ile ASSET/CONTACT da promote olur) → PARTIALLY_PROMOTED', async () => {

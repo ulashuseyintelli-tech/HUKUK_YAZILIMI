@@ -7,7 +7,14 @@
 
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { IcrabotRiskLevel } from '@prisma/client';
 import * as yaml from 'js-yaml';
+
+function storedRiskLevel(level: string): IcrabotRiskLevel {
+  const stored = Object.values(IcrabotRiskLevel).find(value => value === level);
+  if (!stored) throw new TypeError('Unsupported IcrabotRiskLevel: ' + level);
+  return stored;
+}
 
 export interface RiskQueueConfig {
   max_running: number;
@@ -36,7 +43,7 @@ const DEFAULT_POLICY: QueuePolicy = {
 @Injectable()
 export class QueuePolicyLoaderService {
   private readonly logger = new Logger(QueuePolicyLoaderService.name);
-  private cache: { data: QueuePolicy; loadedAt: Date } | null = null;
+  private cache: { tenantId: string; data: QueuePolicy; loadedAt: Date } | null = null;
   private readonly CACHE_TTL_MS = 60000; // 1 minute
 
   constructor(private prisma: PrismaService) {}
@@ -45,7 +52,7 @@ export class QueuePolicyLoaderService {
    * Load active queue policy
    */
   async loadActivePolicy(tenantId: string): Promise<QueuePolicy> {
-    if (this.cache && Date.now() - this.cache.loadedAt.getTime() < this.CACHE_TTL_MS) {
+    if (this.cache && this.cache.tenantId === tenantId && Date.now() - this.cache.loadedAt.getTime() < this.CACHE_TTL_MS) {
       return this.cache.data;
     }
 
@@ -63,7 +70,8 @@ export class QueuePolicyLoaderService {
       return DEFAULT_POLICY;
     }
 
-    const data = this.parseContent(bundle.content);
+    // Preserve js-yaml's existing input coercion for non-string Prisma JSON values.
+    const data = this.parseContent(String(bundle.content));
     const policy = data.policy || data;
 
     const result: QueuePolicy = {
@@ -73,7 +81,7 @@ export class QueuePolicyLoaderService {
       risk_queues: this.parseRiskQueues(policy.risk_queues),
     };
 
-    this.cache = { data: result, loadedAt: new Date() };
+    this.cache = { tenantId, data: result, loadedAt: new Date() };
     return result;
   }
 
@@ -151,7 +159,7 @@ export class QueuePolicyLoaderService {
         tenantId,
         caseId,
         status: { in: ['QUEUED', 'RUNNING'] },
-        riskLevel: { in: ['CONTROLLED_WRITE', 'HIGH_IMPACT_WRITE'] },
+        riskLevel: { in: ['CONTROLLED_WRITE', 'HIGH_IMPACT_WRITE'].map(storedRiskLevel) },
       },
     });
 
@@ -174,7 +182,7 @@ export class QueuePolicyLoaderService {
       where: {
         tenantId,
         status: { in: ['QUEUED', 'RUNNING'] },
-        riskLevel: normalizedRisk as any,
+        riskLevel: storedRiskLevel(normalizedRisk),
       },
     });
 

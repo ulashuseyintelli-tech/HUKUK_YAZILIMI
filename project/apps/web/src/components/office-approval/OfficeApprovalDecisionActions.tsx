@@ -3,7 +3,8 @@
 // P4 Decision UI — PENDING talep için karar aksiyonları (drawer altı bölümü).
 // İlke: "approver gördüğünü onaylar" → aksiyonlar detail'de, savedIntent'in ALTINDA; liste satırından tek-tık onay YOK.
 // Yetki backend'de otoriter (self-approval yasağı, approver-eligibility, requester-only cancel); burada yalnız
-// detay yanıtındaki açık izni gösteririz. Görüntüleme yetkisi ve onaycı sayısı karar izni vermez.
+// backend davranışının görünürlük yansıması var: requester → geri çek, requester-olmayan görüntüleyici → karar
+// (detail görünürlük kuralı gereği requester-olmayan görüntüleyici zaten eligible-approver'dır).
 import { useState } from "react";
 import { officeApprovalApi, type OfficeApprovalDetail } from "@/lib/api/office-approval";
 import {
@@ -50,7 +51,7 @@ function parseReplacementIntent(raw: string): Record<string, unknown> | null {
 }
 
 export function OfficeApprovalDecisionActions({ detail, currentUserId, onDecided }: Props) {
-  const [selectedAction, setActiveAction] = useState<DecisionKind | null>(null);
+  const [activeAction, setActiveAction] = useState<DecisionKind | null>(null);
   const [note, setNote] = useState("");
   const [replacementJson, setReplacementJson] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -61,11 +62,7 @@ export function OfficeApprovalDecisionActions({ detail, currentUserId, onDecided
   const isRequester = currentUserId !== null && currentUserId === detail.requesterUserId;
   // Müvekkile ödeme talebi "değiştirerek onaylanamaz": kesinleştirme yalnız ORİJİNAL niyetle çalışır, değiştirilmiş onay
   // talebi çıkışsız bırakırdı. Bu YALNIZ görünürlüktür — kapı sunucudadır (400); doğrudan istek de reddedilir.
-  const viaDelegation = !isRequester && detail.viaDelegation === true;
-  const supportsApproveWithChanges =
-    !viaDelegation && detail.actionCode !== PAYOUT_ACTION_CODE && detail.actionCode !== "EXPENSE_REQUEST_SEND";
-  // Yetki panel açıkken değişirse eski düzenleyici ve gönderme yolu da kapanır.
-  const activeAction = !supportsApproveWithChanges && selectedAction === "approve-with-changes" ? null : selectedAction;
+  const supportsApproveWithChanges = detail.actionCode !== PAYOUT_ACTION_CODE && detail.actionCode !== 'EXPENSE_REQUEST_SEND';
 
   const openAction = (kind: DecisionKind) => {
     setActiveAction(kind);
@@ -83,7 +80,7 @@ export function OfficeApprovalDecisionActions({ detail, currentUserId, onDecided
   };
 
   const submit = async () => {
-    if (!activeAction || submitting || isRequester !== (activeAction === "cancel")) return; // double-submit koruması
+    if (!activeAction || submitting) return; // double-submit koruması
     setError(null);
 
     let replacement: Record<string, unknown> = {};
@@ -145,15 +142,10 @@ export function OfficeApprovalDecisionActions({ detail, currentUserId, onDecided
     );
   }
 
-  if (!currentUserId || (isRequester ? detail.canCancel !== true : detail.canDecide !== true)) return null;
-
   return (
     <div className="border-t pt-4 mt-4" data-testid="decision-actions">
       <div className="text-xs text-gray-500 mb-2">Karar</div>
 
-      {viaDelegation && (
-        <p role="note" className="mb-2 text-sm text-gray-600">Süreli onay devriyle karar veriyorsunuz.</p>
-      )}
       {activeAction === null ? (
         <div className="flex flex-wrap gap-2">
           {!isRequester && (

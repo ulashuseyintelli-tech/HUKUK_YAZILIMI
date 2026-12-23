@@ -58,71 +58,6 @@ export const CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS = {
   SUPERSEDED: 'CLIENT_FINANCIAL_DISCLOSURE_SUPERSEDED',
 } as const;
 
-/**
- * F09 R03 PR-3 (tercih 1) — gerekçeli iptalin denetim eylemi. BİLEREK yukarıdaki nesnenin dışında tutulur:
- * ofis zaman çizelgesi o nesnenin değerlerini denetim süzgeci olarak kullanır ve `CANCELLED` olayını zaten
- * sürümün `cancelledAt` damgasından üretir; eylem oraya eklenseydi aynı olay iki kez görünürdü.
- */
-export const CLIENT_FINANCIAL_DISCLOSURE_CANCELLED_AUDIT_ACTION = 'CLIENT_FINANCIAL_DISCLOSURE_CANCELLED';
-
-/**
- * F09 R03 PR-3 — bu düzeltmeden önce geri alınmış sürüme hâlâ bağlı kalmış SEND_FAILED düzeltmenin, geri alma
- * isteğinin tekrarında bağdan çözülmesinin denetim eylemi (geri alınan sürüme yazılır; `releasedCorrectionVersionId`).
- * Aynı nedenle yukarıdaki nesnenin dışındadır: ikinci bir `REVERSED` olayı zaman çizelgesinde görünmemelidir.
- */
-export const CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_RELEASED_AUDIT_ACTION = 'CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_RELEASED';
-
-/**
- * F09 R03 PR-3 (tercih 1) — iptal edilebilen durumlar. `SEND_PENDING` yalnız gönderimi HİÇ sahiplenilmemişse
- * iptal edilir (servis ayrıca denetler); `SEND_FAILED` ve sonrası hiçbir zaman iptal edilmez (tercih 3, K1 / K2).
- */
-export const CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES = [
-  'DRAFT',
-  'OFFICE_APPROVAL_PENDING',
-  'OFFICE_APPROVED',
-  'CONTENT_APPROVAL_PENDING',
-  'CONTENT_APPROVED',
-  'SEND_PENDING',
-] as const;
-
-export type ClientFinancialDisclosureCancellableStatus =
-  (typeof CLIENT_FINANCIAL_DISCLOSURE_CANCELLABLE_STATUSES)[number];
-
-/** İptal gerekçesi büro içidir (yalnız denetim kaydına yazılır); üst sınır. */
-export const CLIENT_FINANCIAL_DISCLOSURE_CANCEL_REASON_MAX_LENGTH = 500;
-
-/**
- * F09 R03 PR-4 (tercih 7) — MÜVEKKİLE GÖSTERİLEN gerekçenin (düzeltme gerekçesi ve geri alma gerekçesi; ikisi de
- * `correctionReason` alanına yazılır ve portalda görünür) üst sınırı. TEK tanım: HTTP doğrulaması ve servis savunması
- * bu sabiti kullanır; ofis ekranındaki sınır aynı değerdir. İptal gerekçesinden (büro içi) ayrı tutulur.
- */
-export const CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH = 500;
-
-/**
- * F09 R03 PR-4 — ONAY ZİNCİRİ denetim eylemleri (kim hazırladı / kim onaya gönderdi / kim onayladı / alıcıyı kim seçti).
- * BİLEREK `CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ACTIONS` nesnesinin dışındadır: ofis zaman çizelgesi ofis onayı talebi,
- * ofis onayı ve içerik onayı olaylarını sürümün / talebin kendi damgalarından üretir; bu eylemler o süzgece girseydi
- * aynı olay iki kez görünürdü. Çizelge bu nesneden yalnız aşağıdaki `..._TIMELINE_AUDIT_ACTIONS` alt kümesini okur.
- * `CORRECTION_CREATED` ve `REISSUE_CREATED` değerleri yazar servisinin öteden beri yazdığı dizelerle AYNIDIR.
- */
-export const CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS = {
-  VERSION_CREATED: 'CLIENT_FINANCIAL_DISCLOSURE_VERSION_CREATED',
-  CORRECTION_CREATED: 'CLIENT_FINANCIAL_DISCLOSURE_CORRECTION_CREATED',
-  REISSUE_CREATED: 'CLIENT_FINANCIAL_DISCLOSURE_REISSUE_CREATED',
-  OFFICE_APPROVAL_REQUESTED: 'CLIENT_FINANCIAL_DISCLOSURE_OFFICE_APPROVAL_REQUESTED',
-  OFFICE_APPROVED: 'CLIENT_FINANCIAL_DISCLOSURE_OFFICE_APPROVED',
-  CONTENT_APPROVAL_REQUESTED: 'CLIENT_FINANCIAL_DISCLOSURE_CONTENT_APPROVAL_REQUESTED',
-  CONTENT_APPROVED: 'CLIENT_FINANCIAL_DISCLOSURE_CONTENT_APPROVED',
-} as const;
-
-/** Zaman çizelgesinin okuduğu zincir eylemleri: sürümü / taslağı açan kişi sınıfı ve içerik onayı talebi. */
-export const CLIENT_FINANCIAL_DISCLOSURE_CHAIN_TIMELINE_AUDIT_ACTIONS = [
-  CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.VERSION_CREATED,
-  CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.CORRECTION_CREATED,
-  CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.REISSUE_CREATED,
-  CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.CONTENT_APPROVAL_REQUESTED,
-] as const;
-
 /** 403 — yetkilendirme / production-hazırlık reddi. */
 export const CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_AUTHORIZATION_ERROR_CODES = [
   'DISCLOSURE_PUBLICATION_NOT_ELIGIBLE',
@@ -145,12 +80,6 @@ export const CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_INVARIANT_ERROR_CODES = [
   'DISCLOSURE_PUBLICATION_ALREADY_PUBLISHED',
   'DISCLOSURE_PUBLICATION_SUPERSESSION_INVALID',
   'DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION',
-  // F09 R03 PR-1 (tercih 4): gönderim / yayın kapısında kaynak (POSTED dağıtım + CONFIRMED tahsilat + parmak izi)
-  // işlem anında yeniden okundu ve sürümün kayıtlı kaynağıyla tutmadı.
-  'DISCLOSURE_PUBLICATION_SOURCE_CHANGED',
-  // F09 R03 PR-3 (tercih 1 / 3): sürüm iptal edilebilir durumda değil — gönderimi sahiplenilmiş, sağlayıcı
-  // kanıtı taşıyor, yayımlanmış ya da gerekçe geçersiz.
-  'DISCLOSURE_PUBLICATION_CANCEL_NOT_ALLOWED',
 ] as const;
 
 export type ClientFinancialDisclosurePublicationAuthorizationErrorCode =
@@ -251,17 +180,6 @@ export interface ReverseDisclosureInput {
   readonly correctionReason: string;
 }
 
-/** F09 R03 PR-3 (tercih 1) — gönderimi hiç sahiplenilmemiş sürümün gerekçeli iptali. */
-export interface CancelDisclosureInput {
-  readonly tenantId: string;
-  readonly disclosureVersionId: string;
-  readonly actorUserId: string;
-  /** Büro içi gerekçe; zorunlu. Müvekkile gösterilmez, yalnız denetim kaydına yazılır. */
-  readonly reason: string;
-  /** Ekranın gördüğü durum; kayıttaki durumla tutmazsa işlem yapılmaz (409). */
-  readonly expectedStatus: string;
-}
-
 export interface SupersedeDisclosureInput {
   readonly tenantId: string;
   /** Yayınlanmış, yerine geçilecek versiyon. */
@@ -315,12 +233,8 @@ function publicationMessage(code: ClientFinancialDisclosurePublicationErrorCode)
       'Disclosure version is already published; a second publication is refused.',
     DISCLOSURE_PUBLICATION_SUPERSESSION_INVALID:
       'Supersession pair is not a valid published-to-approved succession within one disclosure.',
-    DISCLOSURE_PUBLICATION_SOURCE_CHANGED:
-      'The collection or distribution record this disclosure is based on has changed; this version may not be sent or published.',
     DISCLOSURE_PUBLICATION_CONCURRENT_TRANSITION:
       'A concurrent lifecycle transition already advanced this disclosure version.',
-    DISCLOSURE_PUBLICATION_CANCEL_NOT_ALLOWED:
-      'Disclosure version may not be cancelled: its send was already claimed, it carries provider evidence, it is published, or the reason is invalid.',
   };
   return messages[code];
 }

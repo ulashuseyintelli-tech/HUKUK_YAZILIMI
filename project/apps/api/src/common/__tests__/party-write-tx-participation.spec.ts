@@ -91,26 +91,24 @@ describe('AVUKAT — LawyerService.create transaction sözleşmesi', () => {
     expect(prisma.lawyer.findMany).toHaveBeenCalled(); // okumalar servisin kendi client'ından
   });
 
-  it('(A) pasif avukat ortak tx içinde doğrulanır, yazmadan 409 ile reddedilir', async () => {
-    const outerTx = Object.assign(buildOuterTx(), {
-      user: { findFirst: jest.fn(async () => ({ role: 'USER', isActive: true })) },
-    });
+  it('(A) REAKTİVASYON dalı da ortak tx\'e yazılır (dosya düşerse geri alınabilsin)', async () => {
+    const outerTx = buildOuterTx();
     outerTx.lawyer.findMany = jest.fn(async () => [
-      { id: 'lawyer-pasif', name: 'Ada', surname: 'Lovelace', barNumber: 'B-1', isActive: false, lawyerRank: 'LAWYER' },
+      { id: 'lawyer-pasif', name: 'Ada', surname: 'Lovelace', isActive: false, lawyerRank: null, canModifyOtherPermissions: false, permissionsLocked: false, canApproveOfficeActions: false },
     ]);
     const prisma = { $transaction: jest.fn(), lawyer: { findMany: jest.fn() } } as any;
     const auditSvc = audit();
     const approval = officeApproval();
-    approval.isF01ActorAuthorized.mockResolvedValue(true);
     const svc = new LawyerService(prisma, auditSvc as any, approval as any);
     const { ctx } = createPartyWriteTxContext(outerTx);
-    await expect(svc.create(TENANT, { name: 'Ada', surname: 'Lovelace', barNumber: 'B-1' },
-      { userId: 'u-yetkili', role: 'USER' }, undefined, ctx))
-      .rejects.toMatchObject({ status: 409, response: { code: 'LAWYER_REACTIVATION_REVIEW' } });
-    expect(approval.isApproverEligible).toHaveBeenCalledWith('u-yetkili', TENANT, outerTx);
+
+    // B3: ayrıcalıksız pasif kaydın yeniden etkinleşmesi yaşam döngüsü yetkisi ister → yetkili aktör.
+    await svc.create(TENANT, { name: 'Ada', surname: 'Lovelace' }, { userId: 'u-yetkili', role: 'USER' } as any, undefined, ctx);
+
+    expect(approval.isApproverEligible).toHaveBeenCalledWith('u-yetkili', TENANT);
     expect(prisma.$transaction).not.toHaveBeenCalled();
-    expect(outerTx.lawyer.updateMany).not.toHaveBeenCalled();
-    expect(auditSvc.logInTransaction).not.toHaveBeenCalled();
+    expect(outerTx.lawyer.updateMany).toHaveBeenCalled();
+    expect(auditSvc.logInTransaction).toHaveBeenCalledWith(outerTx, expect.objectContaining({ action: 'LAWYER_REACTIVATE' }));
   });
 });
 
@@ -139,7 +137,6 @@ describe('MÜVEKKİL — ClientService.create transaction sözleşmesi', () => {
   it('(A) commit-sonrası görev senkronizasyonu ERTELENİR (tx içinde çalışmaz)', async () => {
     const outerTx = buildOuterTx();
     const prisma = { $transaction: jest.fn(), client: { findFirst: jest.fn(), update: jest.fn() }, task: { findUnique: jest.fn(async () => null), create: jest.fn() } } as any;
-    prisma.$transaction.mockImplementation(async (work: any) => work({ ...prisma, $queryRaw: jest.fn().mockResolvedValue([{ id: 'client' }]) }));
     const svc = new ClientService(prisma, audit() as any, officeApproval() as any);
     const { ctx, deferred } = createPartyWriteTxContext(outerTx);
 
@@ -147,20 +144,16 @@ describe('MÜVEKKİL — ClientService.create transaction sözleşmesi', () => {
 
     // Görev senkronu HENÜZ çalışmadı — kuyruğa alındı.
     expect(prisma.task.findUnique).not.toHaveBeenCalled();
-    expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(deferred).toHaveLength(1);
 
     await deferred[0]!(); // commit sonrası
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(prisma.task.findUnique).toHaveBeenCalled();
   });
 
   it('(B) txCtx YOKKEN geriye uyumlu: kendi $transaction\'ı + görev senkronu ANINDA', async () => {
     const ownTx = buildOuterTx();
     const prisma = {
-      $transaction: jest.fn()
-        .mockImplementationOnce(async (cb: any) => cb(ownTx))
-        .mockImplementationOnce(async (cb: any) => cb({ ...prisma, $queryRaw: jest.fn().mockResolvedValue([{ id: 'client' }]) })),
+      $transaction: jest.fn(async (cb: any) => cb(ownTx)),
       client: { findFirst: jest.fn(async () => null), update: jest.fn() },
       task: { findUnique: jest.fn(async () => null), create: jest.fn(async () => ({ id: 't1' })) },
     } as any;
@@ -168,7 +161,7 @@ describe('MÜVEKKİL — ClientService.create transaction sözleşmesi', () => {
 
     await svc.create(TENANT, { type: 'PERSON', firstName: 'Ahmet', lastName: 'Yılmaz' }, actor);
 
-    expect(prisma.$transaction).toHaveBeenCalledTimes(2); // Ana kayıt ve commit sonrası görev işlemi.
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(prisma.task.findUnique).toHaveBeenCalled(); // ertelenmedi
   });
 });

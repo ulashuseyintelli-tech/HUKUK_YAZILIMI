@@ -18,7 +18,6 @@ import { officeApprovalApi } from "@/lib/api/office-approval";
 import { OfficeApprovalDetailDrawer } from "@/components/office-approval/OfficeApprovalDetailDrawer";
 
 const DETAIL = {
-  canDecide: true, canCancel: false,
   id: "req1", actionCode: "CHANGE_STATUS", targetType: "LegalCase", targetRef: "case-123", status: "PENDING_APPROVAL",
   executionStatus: "NOT_RUN", requesterUserId: "user-1", approverUserId: null, hasReplacement: false, reason: "Dosya kapanışı",
   createdAt: "2026-07-01T00:00:00Z", decidedAt: null, expiresAt: null, savedIntent: { status: "HITAM" }, payloadHash: "h1",

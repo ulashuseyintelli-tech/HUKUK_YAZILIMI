@@ -81,7 +81,6 @@ export function PersonAccessInviteCard({
   lastName,
   email,
   formDirty,
-  onCardChanged,
 }: {
   personType: "lawyer" | "staff";
   personId?: string;
@@ -89,8 +88,6 @@ export function PersonAccessInviteCard({
   lastName?: string;
   email?: string;
   formDirty: boolean;
-  /** Davet açma ve davet iptali kişi kartının hesap bağını (dolayısıyla kart satırını) yazar; başarıdan sonra çağrılır. */
-  onCardChanged?: () => void;
 }) {
   const { user } = useAuth();
   const isAdmin = user?.role === "ADMIN";
@@ -165,7 +162,6 @@ export function PersonAccessInviteCard({
         ...(personType === "lawyer" ? { lawyerId: personId } : { staffMemberId: personId }),
       });
       flash("Giriş daveti gönderildi — parola belirleme e-postası yollandı.");
-      onCardChanged?.();
       await load();
     } catch (err: any) {
       setError(err?.body?.message || err?.message || "Davet gönderilemedi.");
@@ -197,7 +193,6 @@ export function PersonAccessInviteCard({
     try {
       await api.revokeInvite(invite.inviteId);
       flash("Giriş daveti iptal edildi.");
-      onCardChanged?.();
       await load();
     } catch (err: any) {
       setError(err?.body?.message || err?.message || "İptal edilemedi.");

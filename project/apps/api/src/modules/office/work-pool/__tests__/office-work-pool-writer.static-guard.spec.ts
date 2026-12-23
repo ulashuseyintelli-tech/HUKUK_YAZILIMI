@@ -148,10 +148,6 @@ const NON_RUNTIME_ALLOWLIST: readonly string[] = [
   // C14-R2-R01 CLI env-loading harness'ı: yalnız kendi `owp-cli-env-*` fixture'ını kurar ve
   // siler; membership/anchor yazımı CLI'ın KENDİ primitive yolundan olur, testten DEĞİL.
   'modules/office/work-pool/__tests__/office-work-pool-anchor-catchup-cli.db-gated.integration.spec.ts',
-  // F05: yalnız sentetik ayrılış, gelecekte başlayacak üyelik ve geçmiş dönem fixture'ları.
-  'modules/task/__tests__/assignment-pool-lifecycle.db-gated.integration.spec.ts',
-  // F04: yalnız sentetik alıcı dönemi, geçerlilik ve iptal fixture'ları.
-  'modules/office-lifecycle/__tests__/open-work.db-gated.integration.spec.ts',
   // Bu guard'ın kendisi: kalıp literalleri kaynakta geçtiği için kendini eşler.
   'modules/office/work-pool/__tests__/office-work-pool-writer.static-guard.spec.ts',
 ];
@@ -202,7 +198,7 @@ describe('OFFICE-WR01-B02 A4 — tek writer ve yapisal kilitler', () => {
     expect(clockCalls).toHaveLength(1);
     // Tek çağrı `readEffectiveAt` içindedir ve dönüşü tüm yazmalara BİR değişkenden dağıtılır.
     expect(MUTATION_SERVICE_SOURCE).toMatch(
-      /private static async readEffectiveAt[\s\S]*?clock_timestamp\s*\(\s*\)/,
+      /private async readEffectiveAt[\s\S]*?clock_timestamp\s*\(\s*\)/,
     );
   });
 
@@ -217,9 +213,6 @@ describe('OFFICE-WR01-B02 A4 — tek writer ve yapisal kilitler', () => {
     const firstLock = body.indexOf('FOR UPDATE');
     expect(firstTxCall).toBeGreaterThan(-1);
     expect(body.slice(firstTxCall, firstLock)).toContain('$queryRaw');
-    const departure = MUTATION_SERVICE_SOURCE.slice(MUTATION_SERVICE_SOURCE.indexOf('static async beginDepartureInTx('));
-    expect(departure).toMatch(/^[^{}]*\{\s*const \[office\] = await tx\.\$queryRaw[\s\S]*?FOR UPDATE[\s\S]*?readEffectiveAt\(tx\)/);
-    expect(departure.match(/readEffectiveAt\(tx\)/g)).toHaveLength(1);
   });
 
   it('(6) retry bounded; sonsuz dongu ve recursive yeniden deneme YOKTUR', () => {
@@ -240,16 +233,20 @@ describe('OFFICE-WR01-B02 A4 — tek writer ve yapisal kilitler', () => {
     expect(MUTATION_SERVICE_SOURCE).toContain('isOfficeWorkPoolMembershipActiveAt');
   });
 
-  it('(8) admin GET üç havuzu ortak okuyucudan alır', () => {
+  it('(8) admin GET hala legacy duz dizileri okur (read-path DEGISMEDI)', () => {
     const getter = OFFICE_SERVICE_SOURCE.slice(
       OFFICE_SERVICE_SOURCE.indexOf('async getEscalationSettings'),
       OFFICE_SERVICE_SOURCE.indexOf('async updateEscalationSettings'),
     );
-    expect(getter).toContain('this.pools.lawyers');
-    expect(getter).toContain('this.pools.staffTypes');
+    expect(getter).toContain('office.escalationManagerLawyerIds');
+    expect(getter).toContain('office.escalationFounderLawyerIds');
+    expect(getter).toContain('office.opStaffTypes');
+    expect(getter).not.toContain('WorkPool');
+    expect(getter).not.toContain('resolve');
   });
 
-  it('(9) altı tüketici doğrudan veya büro okuyucusuyla aynı seçimi kullanır', () => {
+  it('(9) alti tuketicinin HICBIRI resolveri cagirmaz — CONSUMER WIRING 0/6', () => {
+    // AŞAMA 3'ün kaydettiği ALTI okuma yüzeyi — exact yollar (§2.3 envanteri).
     const consumers = [
       'modules/escalation/operational-escalation.service.ts',
       'modules/escalation/case-task-escalation.service.ts',
@@ -263,7 +260,6 @@ describe('OFFICE-WR01-B02 A4 — tek writer ve yapisal kilitler', () => {
       // Yol yanlışsa test SESSİZCE geçmez: dosyanın varlığı ayrıca doğrulanır.
       expect(allKeys).toContain(key);
       const source = readFileSync(join(API_SRC, key), 'utf8');
-      expect(source).toContain(key.includes('client-notification') ? 'this.officeService.getEscalationSettings(tenantId)' : 'pools.lawyers');
       expect(source).not.toContain('OfficeWorkPoolResolverService');
       expect(source).not.toContain('office-work-pool-resolver.service');
     }

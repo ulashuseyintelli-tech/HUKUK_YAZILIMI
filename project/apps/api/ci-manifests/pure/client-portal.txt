@@ -64,7 +64,6 @@
 #     response shape kanıtlanır. poa.service.ts (staff/admin) DEĞİŞMEDİ, dokunulmadı.
 #
 src/modules/client/__tests__/client-action-catalog.spec.ts
-src/modules/client/__tests__/client-case-membership.spec.ts
 src/modules/client/__tests__/client-address-archive-restore-audit-i02.spec.ts
 src/modules/client/__tests__/client-address-create-update-audit-i04a.spec.ts
 src/modules/client/__tests__/client-address-lifecycle-invariant.spec.ts
@@ -77,7 +76,6 @@ src/modules/client/__tests__/client-audit.spec.ts
 src/modules/client/__tests__/client-controller-validation.spec.ts
 src/modules/client/__tests__/client-core-p0.spec.ts
 src/modules/client/__tests__/client-create-checksum.spec.ts
-src/modules/client/__tests__/client-mutation-readback.spec.ts
 src/modules/client/__tests__/client-document-request-command.spec.ts
 src/modules/client/__tests__/client-operating-snapshot.spec.ts
 #
@@ -258,7 +256,6 @@ src/modules/address-discovery/__tests__/client-info-request-authority-d3a.spec.t
 #     link kimligi doner. Otomatik SISTEM yolu aktor tasimadigi icin link URETMEZ.
 #     review != promotion ayrimi DEGISMEZ.
 src/modules/address-discovery/__tests__/client-info-request-intake-link-d3b.spec.ts
-src/modules/address-discovery/__tests__/client-info-email-template-escape-f08.spec.ts
 # CLIENT-P5-PROVIDER-OUTCOME-R01: SMTP ve SES yollarinin kesinlik siniflandirmasi (gercek servis,
 # dis cagri kontrollu). Timeout/soket kopmasi BELIRSIZ; kimlik hatasi, zarf reddi, 5xx ve
 # baglantinin hic kurulmamasi KESIN ret.
@@ -278,8 +275,6 @@ src/modules/client/__tests__/client-intake-review-authority-extension.spec.ts
 #     (veri kaybi yok, cift satir yok). Seed/import/OCR/case yollari create
 #     uzerinden ayni kapidan gecer.
 src/modules/client/__tests__/client-flat-writer-closure-e1.spec.ts
-# F08 R03 PR-9: maskeli deger kaynagi ezemez (saf kural)
-src/modules/client/__tests__/client-masked-write-guard-f08.spec.ts
 #
 #   C2-I08 E4 — I08 executor cekirdegi (SAF, DB-siz)
 #     A4-parity siniflandirma · fail-closed plan · uc kapi + DB hedef guard'i ·
@@ -386,7 +381,6 @@ src/modules/client-intake-public/public-intake-rate-limit.guard.spec.ts
 #     Frozen C2 review commands consume exact tenant/actor PermissionGrant authority;
 #     role-only access, cross-tenant targets and promotion-authority collapse fail closed.
 src/modules/client-intake-review/client-intake-review-authority-wiring.spec.ts
-src/modules/client-intake-review/client-intake-review-capability-f08.spec.ts
 #
 #   CODEX-CLIENT-X3-B07 terminal intake review state-machine coverage (SAF, DB-siz)
 #     Claim/field/bulk/reject/queue transitions and the hard module boundary that keeps
@@ -523,9 +517,3 @@ src/modules/portal/__tests__/portal-client-audit.spec.ts
 src/modules/portal/__tests__/portal-jwt-fail-closed.spec.ts
 src/modules/portal/__tests__/rfa013-portaluser-reactivate.spec.ts
 src/modules/client-intake-promotion/client-intake-promotion-capability.spec.ts
-# F08 R03 PR-4: gonderim durumunun tek hesap kurali (saf)
-src/common/client-intake-submission-status-f08.spec.ts
-# F09 R03 PR-1 (tercih 4 ve 5): guncel kaynak okumasinin saf sinirlari (kiraci suzgeci, yalniz kaynaktan dogan ret, altyapi hatasi yutulmaz).
-src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-source.spec.ts
-# F09 R03 PR-2: ortak e-posta saglayicisi alici adresini ve ham hata nesnesini gunluge yazmaz (saf; donus degerleri degismez).
-src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-email-provider-log-privacy.spec.ts

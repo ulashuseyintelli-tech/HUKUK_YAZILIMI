@@ -162,7 +162,7 @@ describe('3c cancellation in the existing case Finance surface', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Talebi Gerekçeyle İptal Et' }));
     await waitFor(() => expect(mocked.getExpenseThreeViewForCase.mock.calls.length).toBeGreaterThan(readsBefore));
     expect(mocked.cancelExpenseRequest).toHaveBeenCalledExactlyOnceWith(EXPENSE_ITEM.finance.id, 'Gerekçeli iptal denemesi');
-    expect(await screen.findByText('İptal')).toBeTruthy();
+    expect(await screen.findByText('İptal Edildi')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Gönderim Onayını Kontrol Et ve Gönder' })).toBeNull();
   });
   it('passes actual history eligibility to the action and refreshes the existing three-view source after cancellation', async () => {

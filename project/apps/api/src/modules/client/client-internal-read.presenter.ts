@@ -1,5 +1,4 @@
 import { maskEmail, maskIban, maskIdentity, maskPhone } from '../../common/pii-mask.util';
-import { presentPoaRead } from '../poa/poa.service';
 
 /** Only internal HTTP read projections; never use for persistence or document generation. */
 export function presentInternalClient<T extends Record<string, any>>(client: T, purpose: 'LIST' | 'CONTACT_DETAIL'): T {
@@ -16,9 +15,7 @@ export function presentInternalClient<T extends Record<string, any>>(client: T, 
     }));
   }
   if (Array.isArray(client.powerOfAttorneys)) {
-    // F08 R03 PR-11 (§3.16): vekâlet servisinin okuma projeksiyonuyla aynı sınır — iç dosya yolu (`filePath`)
-    // dönmez, yerine `hasFile` döner; diğer iş alanları aynen kalır.
-    result.powerOfAttorneys = client.powerOfAttorneys.map(({ notes: _notes, ...poa }: Record<string, any>) => presentPoaRead(poa));
+    result.powerOfAttorneys = client.powerOfAttorneys.map(({ notes: _notes, ...poa }: Record<string, any>) => poa);
   }
   if (purpose === 'LIST') {
     delete result.address;

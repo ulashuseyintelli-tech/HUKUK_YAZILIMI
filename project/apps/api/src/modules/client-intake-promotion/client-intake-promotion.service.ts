@@ -1,8 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException, Logger } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import type { Prisma } from '@prisma/client';
-import { CLIENT_INTAKE_WRITE_TX, assertIntakeClientActive, lockClientIntakeFieldSubmission, lockClientIntakeSubmission } from '../../common/client-intake-submission-lock';
-import { computeClientIntakeSubmissionStatus } from '../../common/client-intake-submission-status';
+import { CLIENT_INTAKE_WRITE_TX, lockClientIntakeFieldSubmission, lockClientIntakeSubmission } from '../../common/client-intake-submission-lock';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isOfficeWriteDeniedForRole } from '../office-approval/office-write-role.policy';
@@ -122,13 +121,12 @@ export class ClientIntakePromotionService {
 
       const sub = await tx.clientIntakeSubmission.findFirst({
         where: { id: submissionId, tenantId },
-        select: { id: true, status: true, caseId: true, clientId: true },
+        select: { id: true, status: true, caseId: true },
       });
       if (!sub) throw new NotFoundException('Gönderim bulunamadı');
 
       // I1A: promote yetkisi — herhangi bir yazmadan/detaydan ÖNCE.
       await this.assertCanManagePromotion(userId, tenantId, tx);
-      await assertIntakeClientActive(tx, tenantId, sub.clientId);
 
       if (
         sub.status !== ClientIntakeSubmissionStatus.IN_REVIEW &&
@@ -231,14 +229,13 @@ export class ClientIntakePromotionService {
         where: { id: fieldId, submission: { tenantId } },
         select: {
           id: true, category: true, value: true, reviewStatus: true, promotedRefId: true,
-          submission: { select: { id: true, status: true, caseId: true, clientId: true } },
+          submission: { select: { id: true, status: true, caseId: true } },
         },
       });
       if (!field) throw new NotFoundException('Alan bulunamadı');
 
       // I1A: promote yetkisi — herhangi bir yazmadan/detaydan ÖNCE.
       await this.assertCanManagePromotion(userId, tenantId, tx);
-      await assertIntakeClientActive(tx, tenantId, field.submission.clientId);
 
       if (field.category !== 'ADDRESS') throw new BadRequestException('Yalnız ADDRESS alanı bu uçtan promote edilir');
       if (field.reviewStatus !== ClientIntakeFieldReviewStatus.APPROVED) throw new BadRequestException('Yalnız onaylı (APPROVED) alan promote edilir');
@@ -330,14 +327,13 @@ export class ClientIntakePromotionService {
         where: { id: fieldId, submission: { tenantId } },
         select: {
           id: true, category: true, label: true, value: true, reviewStatus: true, promotedRefId: true,
-          submission: { select: { id: true, status: true, caseId: true, clientId: true } },
+          submission: { select: { id: true, status: true, caseId: true } },
         },
       });
       if (!field) throw new NotFoundException('Alan bulunamadı');
 
       // I1A: promote yetkisi — herhangi bir yazmadan/detaydan ÖNCE.
       await this.assertCanManagePromotion(userId, tenantId, tx);
-      await assertIntakeClientActive(tx, tenantId, field.submission.clientId);
 
       // SOFT_TO_INTEL kapsamındaki 8 kategori (soft-6 + ASSET/CONTACT). ADDRESS bu uçtan promote EDİLMEZ.
       const intelCategory = SOFT_TO_INTEL[field.category];
@@ -398,7 +394,7 @@ export class ClientIntakePromotionService {
     }, CLIENT_INTAKE_WRITE_TX);
   }
 
-  /** Bekleyen alan yoksa ve APPROVED alanların tamamı promote edildiyse COMPLETED, kalan varsa PARTIALLY_PROMOTED.
+  /** APPROVED alanların tamamı promote edildiyse COMPLETED, kalan varsa PARTIALLY_PROMOTED.
    * Çağrıldığı yerler: promote(), promoteAddress(), promoteSoftField() (kaynak kilidi altında).
    */
   private async recomputeSubmissionStatus(
@@ -413,14 +409,12 @@ export class ClientIntakePromotionService {
     const promotedTotal = await db.clientIntakeField.count({
       where: { submissionId, reviewStatus: ClientIntakeFieldReviewStatus.APPROVED, promotedRefId: { not: null } },
     });
-    // F08 R03 PR-4 (§3.11): bekleyen alanı olan gönderim "tamamlandı" olmaz (yalnız hesap kuralı).
-    const pendingTotal = await db.clientIntakeField.count({
-      where: { submissionId, reviewStatus: ClientIntakeFieldReviewStatus.PENDING },
-    });
-    const newStatus = computeClientIntakeSubmissionStatus(
-      { pending: pendingTotal, approved: approvedTotal, promoted: promotedTotal },
-      fallback,
-    );
+    let newStatus = fallback;
+    if (approvedTotal > 0) {
+      newStatus = promotedTotal >= approvedTotal
+        ? ClientIntakeSubmissionStatus.COMPLETED
+        : ClientIntakeSubmissionStatus.PARTIALLY_PROMOTED;
+    }
     if (newStatus !== fallback) {
       await db.clientIntakeSubmission.update({
         where: { id: submissionId },

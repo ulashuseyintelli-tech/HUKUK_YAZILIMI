@@ -6,13 +6,11 @@ import {
   Param,
   Query,
   UseGuards,
-  ForbiddenException,
   NotFoundException,
   BadRequestException,
   Logger,
   Optional,
 } from '@nestjs/common';
-import type { Availability } from './office-approval-availability';
 import { OfficeApprovalService } from './office-approval.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -60,7 +58,7 @@ export class OfficeApprovalController {
     @Optional() private readonly displayContext?: OfficeApprovalDisplayContextService,
   ) {}
 
-  // Inbox — approver'ın eyleme geçebileceği bekleyenler (KENDİ talepleri hariç). Yetkisiz → 403, yetkili ve kayıtsız → boş liste.
+  // Inbox — approver'ın eyleme geçebileceği bekleyenler (KENDİ talepleri hariç). Yetkisiz → boş liste (403 DEĞİL).
   @Get('inbox')
   async inbox(
     @CurrentUser('id') actorUserId: string,
@@ -68,12 +66,8 @@ export class OfficeApprovalController {
     @Query('status') status?: string,
   ) {
     const genericEligible = await this.service.isApproverEligible(actorUserId, tenantId);
-    const payout = !genericEligible && await this.service.isPayoutApproverEligible(actorUserId, tenantId);
-    const delegated = !genericEligible && await this.service.hasDelegatedInbox(actorUserId, tenantId);
-    if (!genericEligible && !payout && !delegated) throw new ForbiddenException('Yetkiniz yok');
-    if (delegated) {
-      const { rows, availability } = await this.service.delegatedInbox(tenantId, actorUserId, payout, parseStatus(status));
-      return { success: true, data: await this.withRequesterNames(tenantId, rows, actorUserId, availability) };
+    if (!genericEligible && !(await this.service.isPayoutApproverEligible(actorUserId, tenantId))) {
+      return { success: true, data: [] }; // yetki yok → boş liste; sınır = tenant + eligibility (ifşa yok)
     }
     const rows = await this.service.listForTenant(tenantId, {
       view: 'inbox',
@@ -81,7 +75,7 @@ export class OfficeApprovalController {
       status: parseStatus(status),
       ...(!genericEligible ? { actionCode: ActionCode.CLIENT_PAYOUT_POST } : {}),
     });
-    return { success: true, data: await this.withRequesterNames(tenantId, rows, actorUserId) };
+    return { success: true, data: await this.withRequesterNames(tenantId, rows) };
   }
 
   // Mine — caller'ın KENDİ talepleri (tüm statüler; her authenticated kullanıcı, kendi tenant'ı).
@@ -96,7 +90,7 @@ export class OfficeApprovalController {
       callerUserId: actorUserId,
       status: parseStatus(status),
     });
-    return { success: true, data: await this.withRequesterNames(tenantId, rows, actorUserId) };
+    return { success: true, data: await this.withRequesterNames(tenantId, rows) };
   }
 
   // Detail — tenant-scoped (çapraz-tenant→404) + görünürlük: requester ∨ eligible-approver; aksi → 404 (existence-oracle yok).
@@ -108,19 +102,16 @@ export class OfficeApprovalController {
   ) {
     const req = await this.service.getByIdForTenant(id, tenantId); // çapraz-tenant → 404
     const isRequester = req.requesterUserId === actorUserId;
-    const direct = isRequester ? false : req.actionCode === ActionCode.CLIENT_PAYOUT_POST
+    const eligible = isRequester ? false : req.actionCode === ActionCode.CLIENT_PAYOUT_POST
       ? await this.service.isPayoutApproverEligible(actorUserId, tenantId)
       : await this.service.isApproverEligible(actorUserId, tenantId);
-    const projection = !isRequester && !direct && req.status === OfficeApprovalStatus.PENDING_APPROVAL
-      ? await this.service.approvalAvailability([req], actorUserId) : undefined;
-    const eligible = direct || projection?.get(req.id)?.viaDelegation === true;
     if (!isRequester && !eligible) {
       throw new NotFoundException('Onay talebi bulunamadı.'); // ilgisiz aynı-tenant kullanıcı → 404
     }
     // Finance approval detail payloads are masked server-side when the savedIntent contract requires it.
     return {
       success: true,
-      data: await this.presentDetail(req, { actorUserId, tenantId, isRequester, isEligibleApprover: eligible }, projection),
+      data: await this.presentDetail(req, { actorUserId, tenantId, isRequester, isEligibleApprover: eligible }),
     };
   }
 
@@ -128,11 +119,9 @@ export class OfficeApprovalController {
   @Post(':id/approve')
   async approve(
     @CurrentUser('id') actorUserId: string,
-    @CurrentUser('tenantId') tenantId: string,
     @Param('id') id: string,
     @Body() dto: ApproveOfficeApprovalDto,
   ) {
-    await this.service.getByIdForTenant(id, tenantId);
     const r = await this.service.approve(id, actorUserId, dto.note);
     return { success: true, data: await this.presentDetail(r, {
         actorUserId,
@@ -146,11 +135,9 @@ export class OfficeApprovalController {
   @Post(':id/reject')
   async reject(
     @CurrentUser('id') actorUserId: string,
-    @CurrentUser('tenantId') tenantId: string,
     @Param('id') id: string,
     @Body() dto: RejectOfficeApprovalDto,
   ) {
-    await this.service.getByIdForTenant(id, tenantId);
     const r = await this.service.reject(id, actorUserId, dto.note);
     return { success: true, data: await this.presentDetail(r, {
         actorUserId,
@@ -164,11 +151,9 @@ export class OfficeApprovalController {
   @Post(':id/request-revision')
   async requestRevision(
     @CurrentUser('id') actorUserId: string,
-    @CurrentUser('tenantId') tenantId: string,
     @Param('id') id: string,
     @Body() dto: RequestRevisionOfficeApprovalDto,
   ) {
-    await this.service.getByIdForTenant(id, tenantId);
     const r = await this.service.requestRevision(id, actorUserId, dto.note);
     return { success: true, data: await this.presentDetail(r, {
         actorUserId,
@@ -182,11 +167,9 @@ export class OfficeApprovalController {
   @Post(':id/approve-with-changes')
   async approveWithChanges(
     @CurrentUser('id') actorUserId: string,
-    @CurrentUser('tenantId') tenantId: string,
     @Param('id') id: string,
     @Body() dto: ApproveWithChangesOfficeApprovalDto,
   ) {
-    await this.service.getByIdForTenant(id, tenantId);
     const r = await this.service.approveWithChanges(id, actorUserId, dto.replacementSavedIntent, dto.note);
     return { success: true, data: await this.presentDetail(r, {
         actorUserId,
@@ -198,12 +181,7 @@ export class OfficeApprovalController {
 
   // Cancel — YALNIZ requester (servis ForbiddenException ile enforce); PENDING dışında 409. Execution yok.
   @Post(':id/cancel')
-  async cancel(
-    @CurrentUser('id') actorUserId: string,
-    @CurrentUser('tenantId') tenantId: string,
-    @Param('id') id: string,
-  ) {
-    await this.service.getByIdForTenant(id, tenantId);
+  async cancel(@CurrentUser('id') actorUserId: string, @Param('id') id: string) {
     const r = await this.service.cancel(id, actorUserId);
     return {
       success: true,
@@ -217,8 +195,7 @@ export class OfficeApprovalController {
   }
 
   /** Liste satırlarına talep edenin adı (yalnız talebin kiracısından; okunamazsa null — liste bozulmaz). */
-  private async withRequesterNames(tenantId: string, rows: OfficeApprovalRequest[], actorUserId: string, known?: Map<string, Availability>) {
-    const availability = known ?? await this.service.approvalAvailability(rows, actorUserId);
+  private async withRequesterNames(tenantId: string, rows: OfficeApprovalRequest[]) {
     const dtos = rows.map(toSummaryDto);
     let names = new Map<string, string>();
     if (this.displayContext && rows.length > 0) {
@@ -228,10 +205,10 @@ export class OfficeApprovalController {
         this.logger.warn('Approval requester names unavailable; list returned without names.');
       }
     }
-    return dtos.map((dto) => ({ ...dto, ...availability.get(dto.id), requesterName: names.get(dto.requesterUserId) ?? null }));
+    return dtos.map((dto) => ({ ...dto, requesterName: names.get(dto.requesterUserId) ?? null }));
   }
 
-  private async presentDetail(request: OfficeApprovalRequest, context: OfficeApprovalDetailViewerContext, known?: Map<string, Availability>) {
+  private async presentDetail(request: OfficeApprovalRequest, context: OfficeApprovalDetailViewerContext) {
     const detail = toDetailDtoForViewer(request, context);
     if (this.displayContext) {
       try {
@@ -249,8 +226,6 @@ export class OfficeApprovalController {
         this.logger.warn('Payout execution projection unavailable; refresh detail before execution.');
       }
     }
-    if (request.status !== OfficeApprovalStatus.PENDING_APPROVAL) return detail;
-    const availability = known ?? await this.service.approvalAvailability([request], context.actorUserId);
-    return { ...detail, ...availability.get(request.id) };
+    return detail;
   }
 }
