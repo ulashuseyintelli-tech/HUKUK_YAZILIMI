@@ -26,6 +26,7 @@ import { presentInternalClient } from "../client/client-internal-read.presenter"
 import { CLIENT_CASE_MEMBERSHIP_ROLES, clientCaseMembershipWhere } from "../client/client-case-membership";
 import { loadCasePoaCoverage } from "./case-creditor-clients";
 import { loadCaseExpenseSummaries } from "./case-expense-summary";
+import { canChangeCaseClientVisibility, lockCaseClientVisibilityActor } from "./case-client-visibility";
 import { CreateCaseDto, CreateDueDto, UpdateCaseDto, UpdateDueDto, CaseSubCategory, Currency, DueDto, DueType, InterestType, CaseInstrumentInputDto, CaseInstrumentSource, CaseStaffInputDto } from "./dto/case.dto";
 import { Prisma, LegalCaseStatus, InterestType as PrismaInterestType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode, type OfficeApprovalRequest } from "@prisma/client";
 import { mapDueTypeToClaimItemType, buildClaimItemData } from "./due-to-claim-item.mapper";
@@ -1869,6 +1870,8 @@ export class CaseService {
     };
     return {
       ...caseItem,
+      // F09 K16: "Müvekkile göster / gizle" düğmesi yalnız bu değer true iken görünür; yazma ucu yetkiyi yeniden denetler.
+      canChangeClientVisibility: await canChangeCaseClientVisibility(this.prisma, tenantId, id, actorUserId),
       clientId: caseItem.clientId && addressByClient.has(caseItem.clientId) ? caseItem.clientId : null,
       client: caseItem.client ? withAddress(caseItem.client) : caseItem.client,
       caseClients: caseItem.caseClients.map(row => addressByClient.has(row.client.id)
@@ -3976,6 +3979,8 @@ export class CaseService {
     // tenant koruması yalnız bu service-level guard'dan gelir (allowedFlags'teki tek tenant-scoped FK).
     await this.validateCaseFkOwnership(tenantId, { executionOfficeId: data.executionOfficeId });
 
+    if (data.showToClient !== undefined) return this.patchClientVisibility(tenantId, id, data, actor?.userId);
+
     const updated = await this.prisma.case.update({
       where: { id },
       data,
@@ -3998,6 +4003,52 @@ export class CaseService {
     });
 
     return updated;
+  }
+
+  /**
+   * F09 K16: `showToClient` taşıyan PATCH — yetki, yazma ve denetim TEK işlemdedir. Yetkisiz istekte aynı gövdedeki
+   * öteki alanlar da yazılmaz (403); dosya kapsam dışındaysa var olmayan dosyayla aynı 404. Eski değerler dosya kilidi
+   * altında okunur; değişmeyen görünürlük ne yazılır ne denetlenir.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - CaseService.patchFlags() → PATCH /cases/:id
+   * </remarks>
+   */
+  private async patchClientVisibility(tenantId: string, id: string, data: Record<string, unknown>, actorUserId?: string) {
+    if (typeof data.showToClient !== "boolean") {
+      throw new BadRequestException("Müvekkile gösterim değeri true ya da false olmalıdır.");
+    }
+    const forbidden = () => new ForbiddenException({
+      code: "CASE_CLIENT_VISIBILITY_FORBIDDEN",
+      message: "Dosyanın müvekkile gösterimini yalnız dosya ekibindeki avukat ya da büro ortağı / yöneticisi değiştirebilir.",
+    });
+    if (!actorUserId) throw forbidden();
+    return this.prisma.$transaction(async (tx) => {
+      await lockCaseClientVisibilityActor(tx, tenantId, id, actorUserId);
+      const scope = await this.caseViewScope(tenantId, actorUserId, tx);
+      const visible = await tx.case.findFirst({ where: { id, tenantId, ...(scope ? { AND: [scope] } : {}) }, select: { id: true } });
+      if (!visible) throw new NotFoundException("Dosya bulunamadı");
+      if (!(await canChangeCaseClientVisibility(tx, tenantId, id, actorUserId))) throw forbidden();
+
+      await lockCaseStatus(tx, tenantId, id);
+      const current = await tx.case.findUniqueOrThrow({ where: { id } });
+      const { showToClient, ...rest } = data;
+      const changes = current.showToClient === showToClient ? rest : data;
+      if (Object.keys(changes).length === 0) return current;
+
+      const updated = await tx.case.update({ where: { id }, data: changes });
+      await this.auditService.logInTransaction(tx, {
+        tenantId,
+        action: "CASE_FLAGS_UPDATE",
+        entityType: "CASE",
+        entityId: id,
+        userId: actorUserId,
+        oldValues: Object.fromEntries(Object.keys(changes).map((key) => [key, (current as Record<string, unknown>)[key] ?? null])),
+        newValues: changes,
+      });
+      return updated;
+    });
   }
 
   /**

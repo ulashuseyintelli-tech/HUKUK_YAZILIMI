@@ -31,6 +31,7 @@ import {
   Bell,
   FileText,
   Eye,
+  EyeOff,
   Settings,
   Phone,
   Mail,
@@ -125,6 +126,8 @@ interface CaseDetail {
   subType?: string;
   status: string;
   caseStatus: string;
+  showToClient?: boolean; // müvekkil portalı dosya listesinde görünür mü
+  canChangeClientVisibility?: boolean; // F09 K16: sunucu kararı; yazma ucu yetkiyi yeniden denetler
   executionPath: string;
   caseDate: string;
   principalAmount?: number;
@@ -1153,6 +1156,21 @@ export default function CaseDetailPage() {
       setSavingCaseDate(false);
     }
   }, [caseDateValue, params.id, fetchCase]);
+
+  // F09 K16: dosyayı müvekkil portalında göster / gizle
+  const [savingClientVisibility, setSavingClientVisibility] = useState(false);
+  const handleToggleClientVisibility = useCallback(async () => {
+    if (!caseData) return;
+    try {
+      setSavingClientVisibility(true);
+      await api.patch(`/cases/${caseData.id}`, { showToClient: !caseData.showToClient });
+      await fetchCase();
+    } catch (error) {
+      alert(toActionErrorMessage(error, "Müvekkile gösterim değiştirilemedi."));
+    } finally {
+      setSavingClientVisibility(false);
+    }
+  }, [caseData, fetchCase]);
 
   // Takip statüsü (caseStatus) kaydetme
   const handleSaveCaseStatus = useCallback(async () => {
@@ -2438,6 +2456,19 @@ export default function CaseDetailPage() {
                   {downloadingDoc === 'xml' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
                 </button>
                 <UyapExportButton caseId={caseData.id} fileNumber={caseData.fileNumber} variant="icon" />
+                {caseData.canChangeClientVisibility === true && (
+                  <button
+                    onClick={handleToggleClientVisibility}
+                    disabled={savingClientVisibility}
+                    className="px-3 py-1.5 text-sm border rounded hover:bg-gray-50 flex items-center gap-1 disabled:opacity-50"
+                    title={caseData.showToClient
+                      ? "Dosya müvekkil portalında görünüyor. Gizlerseniz yayımlanmış mali bildirimleri görünür kalır."
+                      : "Dosya müvekkil portalında gizli."}
+                  >
+                    {caseData.showToClient ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    {caseData.showToClient ? "Müvekkilden gizle" : "Müvekkile göster"}
+                  </button>
+                )}
                 <button onClick={() => setEditMode(true)} className="p-2 hover:bg-gray-100 rounded" title="Düzenle"><Edit className="h-4 w-4" /></button>
               </>
             )}

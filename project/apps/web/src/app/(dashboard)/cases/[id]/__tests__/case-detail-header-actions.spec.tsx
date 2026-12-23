@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import CaseDetailPage from '../page';
 import { api } from '@/lib/api';
@@ -20,11 +20,13 @@ vi.mock('@/lib/api/client', () => ({ apiClient: { get: vi.fn(async (path: string
 /**
  * FINAL R03 2. bölüm — dosya ekranı başlığı:
  *  F08 K12: işlevsiz "Sil" ve "Paylaş" düğmeleri yok, öteki düğmeler yerinde;
+ *  F09 K16: "Müvekkile göster / Müvekkilden gizle" yalnız sunucu izin bildirirse görünür;
  */
 const mocked = api as unknown as Record<string, ReturnType<typeof vi.fn>>;
 const unexpectedFetch = vi.fn(() => { throw new Error('Bu test gerçek ağ isteği yapmaz'); });
 const alertSpy = vi.fn();
 const caseBase = { id: 'case-r03', fileNumber: '2026/1', caseStatus: 'DERDEST', principalAmount: 0, debtors: [], lawyers: [], claimItems: [], caseClients: [] };
+const refusal = (message: string, status = 409) => Object.assign(new Error('istek reddedildi'), { status, body: { message } });
 function renderPage() {
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={cache}><CaseDetailPage /></QueryClientProvider>);
@@ -59,5 +61,38 @@ describe('F08 K12 — başlıkta işlevsiz düğme yok', () => {
     expect(screen.queryByTitle('Sil')).toBeNull();
     expect(screen.queryByTitle('Paylaş')).toBeNull();
     for (const title of ['Ödeme Talimatı', 'Word İndir', 'PDF İndir', 'XML İndir', 'Düzenle']) expect(screen.getByTitle(title)).toBeTruthy();
+  });
+});
+
+describe('F09 K16 — müvekkile göster / gizle', () => {
+  it.each([undefined, false])('sunucu izin bildirmezse (%s) düğme yoktur', async (canChangeClientVisibility) => {
+    mocked.getCase.mockResolvedValue({ ...caseBase, showToClient: true, canChangeClientVisibility });
+    renderPage();
+    await screen.findByTitle('Yenile');
+    expect(screen.queryByRole('button', { name: /Müvekkile göster|Müvekkilden gizle/ })).toBeNull();
+  });
+
+  it.each([
+    { from: true, label: 'Müvekkilden gizle', next: 'Müvekkile göster' },
+    { from: false, label: 'Müvekkile göster', next: 'Müvekkilden gizle' },
+  ])('$label: yeni değeri yazar, dosyayı yeniler ve düğme öteki duruma geçer', async ({ from, label, next }) => {
+    mocked.getCase
+      .mockResolvedValueOnce({ ...caseBase, showToClient: from, canChangeClientVisibility: true })
+      .mockResolvedValue({ ...caseBase, showToClient: !from, canChangeClientVisibility: true });
+    mocked.patch.mockResolvedValue({ data: {} });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: label }));
+    expect(await screen.findByRole('button', { name: next })).toBeTruthy();
+    expect(mocked.patch.mock.calls).toEqual([['/cases/case-r03', { showToClient: !from }]]);
+    expect(alertSpy).not.toHaveBeenCalled();
+  });
+
+  it('sunucu reddederse gerekçe gösterilir, düğme eski durumda kalır', async () => {
+    mocked.getCase.mockResolvedValue({ ...caseBase, showToClient: true, canChangeClientVisibility: true });
+    mocked.patch.mockRejectedValue(refusal('Bu değişikliği yalnız dosya ekibindeki avukat yapabilir.', 403));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Müvekkilden gizle' }));
+    await waitFor(() => expect(alertSpy).toHaveBeenCalledWith('Bu değişikliği yalnız dosya ekibindeki avukat yapabilir.'));
+    expect(screen.getByRole('button', { name: 'Müvekkilden gizle' })).toBeTruthy();
   });
 });
