@@ -45,10 +45,7 @@ export class ExpenseRequestController {
     return this.service.findAll(req.user.tenantId, { caseId, clientId, status }, req.user.id);
   }
 
-  @Get('stats')
-  async getStats(@Req() req: AuthRequest, @Query('caseId') caseId?: string) {
-    return this.service.getStats(req.user.tenantId, caseId, req.user.id);
-  }
+  // FINAL R03 F07 EK-6: `GET stats` KALDIRILDI (ürün çağıranı yoktu; ödeme komutuyla kaydedilen ödemeleri göstermiyordu).
 
   /**
    * W4 D1 — kanonik masraf kalemi kataloğu (API-authoritative TEK kaynak; web ikinci

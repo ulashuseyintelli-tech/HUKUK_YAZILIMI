@@ -248,12 +248,12 @@ export class ExpenseRequestService {
   }
 
   /**
-   * F02-B dilim 2 (owner 29–30.10.2026, G3) — liste/istatistik görünüm kapsamı.
+   * F02-B dilim 2 (owner 29–30.10.2026, G3) — liste görünüm kapsamı.
    * Bayrak (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED) KAPALI → null = bugünkü davranış (büro geneli).
    * AÇIK → `office.expenses.view_all` çözümü: ALLOW (DENY yoksa) → büro geneli; DENY / NONE → varsayılan kapsam
    * (dosya bağı ∪ oluşturan ∪ onaylayan; expenseViewScopeWhere). Aktör kimliği ya da izin servisi yoksa FAIL-CLOSED.
    *
-   * @remarks Çağrıldığı yerler: findAll() → GET /expense-requests; getStats() → GET /expense-requests/stats.
+   * @remarks Çağrıldığı yerler: findAll() → GET /expense-requests; readScopeWhere().
    */
   private async viewScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.ExpenseRequestWhereInput | null> {
     if (!isExpenseViewScopeEnabled()) return null;
@@ -266,7 +266,7 @@ export class ExpenseRequestService {
 
   /**
    * F02 P3 tarama S2 (owner kararı 09.11.2026) — masraf görünüm kapsamının OKUMA uçlarına tutarlı uygulanması için satır
-   * süzgeci (liste / istatistikle aynı kural; `viewScopeWhere`). `null` → süzme yok (bayrak kapalı ya da büro geneli izin).
+   * süzgeci (listeyle aynı kural; `viewScopeWhere`). `null` → süzme yok (bayrak kapalı ya da büro geneli izin).
    * Çağıranlar: ExpenseRequestController okuma uçları (tek kayıt, dosya listesi, kuyruklar).
    */
   async readScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.ExpenseRequestWhereInput | null> {
@@ -1027,31 +1027,6 @@ export class ExpenseRequestService {
       });
       return { ...existing, expenseApprovalStatus: decision, approvedAt: decidedAt, approvedById: userId };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
-  }
-
-  // İstatistikler
-  async getStats(tenantId: string, caseId?: string, actorUserId?: string) {
-    const where: any = { tenantId };
-    if (caseId) where.caseId = caseId;
-    const scope = await this.viewScopeWhere(tenantId, actorUserId);
-    if (scope) where.AND = [scope];
-
-    const [pending, sent, received, total] = await Promise.all([
-      this.prisma.expenseRequest.count({ where: { ...where, status: 'PENDING' } }),
-      this.prisma.expenseRequest.count({ where: { ...where, status: { in: ['SENT', 'REMINDED'] } } }),
-      this.prisma.expenseRequest.count({ where: { ...where, status: 'RECEIVED' } }),
-      this.prisma.expenseRequest.aggregate({
-        where: { ...where, status: 'RECEIVED' },
-        _sum: { paidAmount: true },
-      }),
-    ]);
-
-    return {
-      pending,
-      sent,
-      received,
-      totalReceived: total._sum.paidAmount || 0,
-    };
   }
 
   // ==================== YENİ METODLAR ====================

@@ -556,7 +556,6 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
   ],
   "expense-request/expense-request.controller.ts": [
     ["GET /expense-requests", "BASKA_KAPI", "masraf görünüm kapsamı (expense-request.service.ts:169)"],
-    ["GET /expense-requests/stats", "BASKA_KAPI", "masraf görünüm kapsamı (expense-request.service.ts:670)"],
     ["GET /expense-requests/catalog", "DOSYA_DISI", "sabit katalog"],
     ["GET /expense-requests/by-case/:caseId", "BASKA_KAPI", "masraf görünüm kapsamı (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED; owner S2 09.11.2026): satır süzgeci / tek kayıt kapısı (expense-request.service readScopeWhere / assertRequestVisible)"],
     ["GET /expense-requests/:id", "BASKA_KAPI", "masraf görünüm kapsamı (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED; owner S2 09.11.2026): satır süzgeci / tek kayıt kapısı (expense-request.service readScopeWhere / assertRequestVisible)"],

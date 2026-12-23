@@ -18,40 +18,24 @@ import { ExpenseViewService } from '../expense-view.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
 
 const url = resolveTestDatabaseUrl(process.env);
-if (process.env.CI && !url) throw new Error('F07 R03 PR-9 expense stats measurement requires disposable TEST_DATABASE_URL');
+if (process.env.CI && !url) throw new Error('F07 EK-6 expense stats removal requires disposable TEST_DATABASE_URL');
 const dbDescribe = url ? describe : describe.skip;
 
 /**
- * F07 R03 PR-9 — `GET /expense-requests/stats` içindeki `RECEIVED` sayımının ÖLÇÜMÜ (karakterizasyon; istenen davranış
- * tanımı DEĞİLDİR).
- *
- * Ölçülen katman: gerçek HTTP + controller + gerçek `ExpenseRequestService.getStats` + tek kullanımlık PostgreSQL.
- * Talep satırları doğrudan yazılır (ölçülen katman sayımdır; ödeme komutu kendi testlerinde ölçülür): ödenmiş satırlar
- * `recordPayment`in yazdığı biçimdedir (PAID: `paidTotal` = `paidAmount` = toplam; PARTIAL: yalnız `paidTotal`), eski
- * "alındı" satırı yalnız `paidAmount` taşır. Bütün kayıtlar sentetiktir.
- *
- * Bugünkü durum: `received` ve `totalReceived` YALNIZ eski `RECEIVED` satırlarını okur; ödeme komutuyla kaydedilen
- * ödemeler (PAID / PARTIAL) bu iki alana hiç girmez. Ucun ürün ekranında çağıranı yoktur. Bu birimde sayım ÖLÇÜLDÜ,
- * DEĞİŞTİRİLMEDİ: sayacın tanımı (yalnız eski alındı mı, kaydedilmiş ödemeler mi) ayrı bir owner kararı bekler; paket §9
- * K18 yalnız eski alındı satırlarının dönüştürülmemesini kapsar, sayacın tanımını kapsamaz. Karar verildiğinde bu testin
- * beklentisi kararla birlikte güncellenir.
- *
- * Görünüm kapsamı bayrağı testte açıkça sabitlenir (kabuktaki değere bağlı değildir): her testten önce KAPALI; bayrağın
- * AÇIK kolu gerçek `WorkScopePermissionService` ile ayrıca ölçülür. Sayım kuralı iki kolda aynıdır; bayrak yalnız
- * hangi taleplerin sayıldığını daraltır.
+ * FINAL R03 F07 EK-6 — `GET /expense-requests/stats` KALDIRILDI (ürün ekranında çağıranı yoktu; sayacı ödeme komutuyla kaydedilen
+ * ödemeleri hiç göstermiyordu). Bu dosya önce o sayımı ölçüyordu (F07 R03 PR-9); karar sonrası şunları ölçer: adres artık
+ * istatistik vermez (`:id` rotasına düşer → 404, kayıt yazmaz) ve eski `RECEIVED` satırları dönüştürülmeden okunmaya devam eder.
+ * Gerçek HTTP + controller + `ExpenseRequestService` + tek kullanımlık PostgreSQL; bütün kayıtlar sentetiktir.
  */
-dbDescribe('F07 R03 PR-9 — masraf istatistiğinde RECEIVED sayımı (ölçüm; HTTP + PostgreSQL)', () => {
+dbDescribe('FINAL R03 F07 EK-6 — masraf istatistik ucu kaldırıldı; eski RECEIVED kayıtları değişmez (HTTP + PostgreSQL)', () => {
   jest.setTimeout(120_000);
   let db: PrismaClient, app: INestApplication;
   let tenantId: string, userId: string, outsiderId: string, caseId: string, otherCaseId: string, clientId: string;
   const suffix = randomUUID().slice(0, 8);
   const FLAG = 'OFFICE_EXPENSE_VIEW_SCOPE_ENABLED';
   const originalFlag = process.env[FLAG];
-  const stats = async (query = '', actor = userId) => {
-    const response = await request(app.getHttpServer()).get(`/expense-requests/stats${query}`).set('x-test-user-id', actor);
-    expect(response.status).toBe(200);
-    return { ...response.body, totalReceived: Number(response.body.totalReceived) };
-  };
+  const get = (path: string, actor = userId) => request(app.getHttpServer()).get(path).set('x-test-user-id', actor);
+  const rows = () => db.expenseRequest.findMany({ where: { tenantId }, orderBy: { id: 'asc' } });
 
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url } } }); await db.$connect();
@@ -97,32 +81,24 @@ dbDescribe('F07 R03 PR-9 — masraf istatistiğinde RECEIVED sayımı (ölçüm;
     await db?.tenant.deleteMany({ where: { id: tenantId } }); await db?.$disconnect();
   });
 
-  it('büro geneli: `received` / `totalReceived` yalnız eski RECEIVED satırını okur; kaydedilmiş tam ve kısmi ödemeler bu alanlara girmez', async () => {
-    // 300 (tam) + 200 (kısmi) kayıtlı ödeme sayıma ve toplama girmiyor; 400 eski alındı satırından geliyor.
-    expect(await stats()).toEqual({ pending: 1, sent: 2, received: 1, totalReceived: 400 });
+  it.each([['KAPALI', undefined], ['AÇIK', 'true']])('kapsam bayrağı %s: istatistik adresi 404 döner, sayaç alanı vermez, hiçbir kaydı değiştirmez', async (_label, flag) => {
+    if (flag) process.env[FLAG] = flag;
+    const before = await rows();
+    for (const query of ['', `?caseId=${caseId}`, `?caseId=${otherCaseId}`]) {
+      const response = await get(`/expense-requests/stats${query}`);
+      expect(response.status).toBe(404);
+      for (const field of ['pending', 'sent', 'received', 'totalReceived']) expect(response.body).not.toHaveProperty(field);
+    }
+    expect((await get('/expense-requests/stats', outsiderId)).status).toBe(404);
+    expect(await rows()).toEqual(before);
+    expect(before).toHaveLength(6);
   });
 
-  it('yalnız ödeme komutuyla ödenmiş talepleri olan dosyada `received` 0 ve `totalReceived` 0 döner', async () => {
-    expect(await stats(`?caseId=${caseId}`)).toEqual({ pending: 1, sent: 2, received: 0, totalReceived: 0 });
-  });
-
-  it('eski RECEIVED satırı sayım sırasında değişmez (otomatik dönüştürme yok)', async () => {
-    const before = await db.expenseRequest.findMany({ where: { tenantId, status: 'RECEIVED' }, select: { id: true, status: true, paidTotal: true, paidAmount: true, updatedAt: true } });
-    expect(await stats(`?caseId=${otherCaseId}`)).toEqual({ pending: 0, sent: 0, received: 1, totalReceived: 400 });
-    expect(await db.expenseRequest.findMany({ where: { tenantId, status: 'RECEIVED' }, select: { id: true, status: true, paidTotal: true, paidAmount: true, updatedAt: true } })).toEqual(before);
-    expect(before).toHaveLength(1);
-  });
-
-  it('görünüm kapsamı bayrağı AÇIK: talepleri oluşturan kullanıcıda sayım kuralı aynıdır (kaydedilmiş ödemeler yine `received` dışında)', async () => {
-    process.env[FLAG] = 'true';
-    expect(await stats()).toEqual({ pending: 1, sent: 2, received: 1, totalReceived: 400 });
-    expect(await stats(`?caseId=${caseId}`)).toEqual({ pending: 1, sent: 2, received: 0, totalReceived: 0 });
-  });
-
-  it('görünüm kapsamı bayrağı AÇIK: dosya bağı olmayan kullanıcı hiçbir talebi saymaz; bayrak KAPALI iken büro geneli sayım döner', async () => {
-    process.env[FLAG] = 'true';
-    expect(await stats('', outsiderId)).toEqual({ pending: 0, sent: 0, received: 0, totalReceived: 0 });
-    delete process.env[FLAG];
-    expect(await stats('', outsiderId)).toEqual({ pending: 1, sent: 2, received: 1, totalReceived: 400 });
+  it('eski RECEIVED kaydı dönüştürülmeden okunur; ödeme komutuyla ödenmiş kayıtlar kendi durumunda kalır', async () => {
+    const legacy = await get(`/expense-requests/by-case/${otherCaseId}`);
+    expect(legacy.status).toBe(200);
+    expect(legacy.body.map((row: { status: string; paidAmount: string; paidTotal: string }) => [row.status, Number(row.paidAmount), Number(row.paidTotal)])).toEqual([['RECEIVED', 400, 0]]);
+    const others = await get(`/expense-requests/by-case/${caseId}`);
+    expect(others.body.map((row: { status: string }) => row.status).sort()).toEqual(['PAID', 'PARTIAL', 'PENDING', 'REMINDED', 'SENT']);
   });
 });
