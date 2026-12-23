@@ -2079,8 +2079,10 @@ export class ExpenseRequestService {
       if (source.reversal) return this.publicReversalResult(source.reversal, 'REPLAYED');
       if (parent.status === 'CANCELLED') throw new ConflictException({ code: 'EXPENSE_PAYMENT_PARENT_CANCELLED_BLOCKED' });
       // All new corrections sharing this account serialize, including different expense parents.
+      // NO KEY UPDATE: dağıtım, hesaba bağlı avans hareketini ortak kilitten ÖNCE yazar (satırda KEY SHARE); FOR UPDATE onunla
+      // çakışır ve iki komut birbirini beklerdi (40P01). Bakiye güncellemesi zaten bu kipte kilitler.
       await tx.$queryRaw`SELECT "id" FROM "CaseBalance" WHERE "id" = ${source.balance.id}
-        AND "tenantId" = ${tenantId} AND "caseId" = ${parent.caseId} FOR UPDATE`;
+        AND "tenantId" = ${tenantId} AND "caseId" = ${parent.caseId} FOR NO KEY UPDATE`;
       const locked = await tx.caseBalance.findFirst({ where: { id: source.balance.id, tenantId, caseId: parent.caseId } });
       if (!locked || locked.currency !== source.credit.currency) throw new ConflictException({ code: 'EXPENSE_PAYMENT_REVERSAL_SOURCE_INCONSISTENT' });
       if (locked.balance.lt(payment.amount)) throw new ConflictException({ code: 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE', message: 'Kaynak dosya avans bakiyesi tam ters kayıt için yetersiz' });

@@ -139,9 +139,13 @@ export async function seedHeldReimbursement(db: PrismaClient, w: RemainingWorld,
   return { dispositionId, lines };
 }
 
-/** Onaylanmış, henüz kayda geçmemiş (DISTRIBUTION_APPROVED) masraf iadesi dağıtımı — gerçek `post` çağrısının girdisi. */
-export async function seedApprovedReimbursement(db: PrismaClient, w: RemainingWorld, amount: string | number): Promise<string> {
-  const collectionId = await seedCollection(db, w, D(amount));
+/**
+ * Onaylanmış, henüz kayda geçmemiş (DISTRIBUTION_APPROVED) masraf iadesi dağıtımı — gerçek `post` çağrısının girdisi.
+ * `advance` verilirse iadeden ÖNCE yazılan ikinci bir satır taşır: dosyanın avansına giden pay (OFFSET_CLIENT_ADVANCE).
+ */
+export async function seedApprovedReimbursement(db: PrismaClient, w: RemainingWorld, amount: string | number, advance: string | number = 0): Promise<string> {
+  const total = D(amount).plus(advance);
+  const collectionId = await seedCollection(db, w, total);
   const approval = await db.officeApprovalRequest.create({
     data: {
       tenantId: w.tenantId, actionCode: 'COLLECTION_DISPOSITION_POST', targetType: 'COLLECTION_DISPOSITION', targetRef: 'pending',
@@ -152,8 +156,11 @@ export async function seedApprovedReimbursement(db: PrismaClient, w: RemainingWo
   return (await db.collectionDisposition.create({
     data: {
       tenantId: w.tenantId, caseId: w.caseId, collectionId, beneficiaryScope: 'SINGLE_CASE_CLIENT', caseClientId: w.caseClientId,
-      status: 'DISTRIBUTION_APPROVED', totalAmount: D(amount), currency: currencyOf(w), approvalRequestId: approval.id, approvedById: w.adminId,
-      lines: { create: [{ type: 'CLIENT_EXPENSE_REIMBURSEMENT', amount: D(amount), expenseRequestId: w.expenseRequestId, caseClientId: w.caseClientId }] },
+      status: 'DISTRIBUTION_APPROVED', totalAmount: total, currency: currencyOf(w), approvalRequestId: approval.id, approvedById: w.adminId,
+      lines: { create: [
+        ...(D(advance).gt(0) ? [{ type: 'OFFSET_CLIENT_ADVANCE', amount: D(advance) }] : []),
+        { type: 'CLIENT_EXPENSE_REIMBURSEMENT', amount: D(amount), expenseRequestId: w.expenseRequestId, caseClientId: w.caseClientId },
+      ] },
     } as never,
   })).id;
 }

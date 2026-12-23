@@ -340,6 +340,41 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
       expect([status(reversed), status(applied)]).toEqual(['OK', 'OK']);
       expect([(await footprint()).paidTotal, await remaining()]).toEqual(['0.00', '0.00']);
     });
+
+    // Dağıtım, avans satırını (dosya avans hesabına bağlı hareket) ortak kilitten ÖNCE yazar; ters kayıt ortak kilitten SONRA
+    // avans hesabını kilitler. Hesap kilidi o bağla çakışırsa iki komut birbirini bekler ve biri 40P01 ile düşer.
+    it.each(ENTRIES)('%s — avans satırı da taşıyan dağıtımla aynı anda: karşılıklı kilitlenme yok, ikisi de tamamlanır', async (_label, reverse) => {
+      const paymentId = await paidWorld(600);
+      const dispositionId = await seedApprovedReimbursement(observer, w, 300, 100);
+      let held!: () => void;
+      let release!: () => void;
+      let holderPid = 0;
+      const reached = new Promise<void>((resolve) => { held = resolve; });
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const holder = observer.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${clientOffsetLockKey(w.tenantId, w.clientId, 'TRY')}))`;
+        holderPid = await pidOf(tx as never);
+        held();
+        await gate;
+      }, { timeout: 30_000 });
+      await reached;
+      // Kuyruk: önce ters kayıt, sonra avans satırını yazmış dağıtım.
+      const reversing = settle(reverse(expenseService(a), paymentId));
+      let posted: ReturnType<typeof post> | undefined;
+      try {
+        await waitBlockedBy(holderPid);
+        posted = post(dispositionId);
+        await waitBlockedBy(holderPid, 2);
+      } finally {
+        release();
+      }
+      await holder;
+      const results = [await reversing, await posted!];
+      expect(results.map((result) => [lockFailure(result), status(result)])).toEqual([[null, 'OK'], [null, 'OK']]);
+      const after = await footprint();
+      expect([after.applications, after.paidTotal, await remaining()]).toEqual([['APPLY:300.00'], '0.00', '700.00']);
+      expect(after.ledger.sort()).toEqual(['CREDIT:100.00', 'CREDIT:600.00', 'DEBIT:-600.00']);
+    });
   });
 
   describe('nihai kapanış B01 — mahsup, masraf ayağını ortak kilit altında yeniden okur', () => {
