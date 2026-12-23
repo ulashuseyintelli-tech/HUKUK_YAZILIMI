@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import {
   UyapETakipDosyasi,
   UyapTakipTalebi,
@@ -218,8 +219,10 @@ export class UyapCaseMapperService {
     // Gerçek kişi müvekkil güncel kayıtta PERSON, eski kayıtta INDIVIDUAL (@deprecated) türündedir; ikisi de gerçek
     // kişidir (F02 kabul UB-8: yalnız INDIVIDUAL'ı tanımak PERSON müvekkili TUZEL_KISI + unvan yapıyordu).
     const gercekKisi = client.type === 'PERSON' || client.type === 'INDIVIDUAL';
+    // K-EK-20: türü şirkete dönmüş kayıtta eski TCKN dışa aktarılmaz; etkin türün numarası yazılır.
+    const identity = effectiveClientIdentityColumns(client);
     const kisi: UyapKisi = {
-      kimlikNo: client.tckn || client.vkn || '',
+      kimlikNo: identity.tckn || identity.vkn || '',
       kisiTipi: gercekKisi ? 'GERCEK_KISI' : 'TUZEL_KISI',
     };
 

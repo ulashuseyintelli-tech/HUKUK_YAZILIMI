@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { PrismaService } from '../../prisma/prisma.service';
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
 import { resolveClientAddress } from '../client/client-address-resolver';
+import { effectiveClientIdentityNo } from '../client/client-effective-identity';
 
 export interface TemplateVariables {
   // Dosya Bilgileri
@@ -248,7 +249,7 @@ export class DocumentTemplateService {
 
       creditor: caseData.client ? {
         name: caseData.client.name || undefined,
-        identityNo: caseData.client.identityNo || undefined,
+        identityNo: effectiveClientIdentityNo(caseData.client) || undefined, // K-EK-20: etkin tür
         // C2-I08 E2: doğrudan flat okuma kaldırıldı — kanonik resolveClientAddress.
         address: resolveClientAddress({
           address: caseData.client.address,

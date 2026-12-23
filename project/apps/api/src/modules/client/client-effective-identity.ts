@@ -28,6 +28,7 @@ export function isCorporateClientType(type?: string | null): boolean {
  *
  * @remarks Çağrıldığı yerler:
  * - TemplateEngineService.getCaseData() (alacaklı eşlemesi)
+ * - UyapCaseMapperService.mapClientToTaraf() / UyapExportService.validateCaseForExport() (UYAP dışa aktarma)
  * - effectiveClientIdentityNo()
  */
 export function effectiveClientIdentityColumns<T extends ClientIdentityColumns>(client: T): Pick<T, "tckn" | "vkn"> {
@@ -47,6 +48,8 @@ export function effectiveClientIdentityColumns<T extends ClientIdentityColumns>(
  * - presentInternalClient() (GET /clients, GET /clients/:id)
  * - presentGeneralClientExport() (müvekkil listesi Excel / PDF)
  * - buildClientRemoveSnapshot() (denetim özeti)
+ * - DocumentService.prepareDocumentData() / DocumentTemplateService.prepareVariablesFromCase() (belge alacaklısı)
+ * - ValidationGateService.getCaseData() (alacaklı kimliği kuralı)
  */
 export function effectiveClientIdentityNo(client: ClientIdentityColumns): string | null {
   const { tckn, vkn } = effectiveClientIdentityColumns(client);

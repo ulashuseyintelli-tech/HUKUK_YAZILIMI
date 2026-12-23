@@ -243,6 +243,7 @@ src/modules/client/__tests__/client-identity-checksum-tightening-d1b.spec.ts
 src/modules/client/__tests__/client-identity-reasoncode-consistency.spec.ts
 # FINAL-R03 K-EK-20: etkin ture gore kimlik kural tablosu (saf)
 src/modules/client/__tests__/client-effective-identity-r03.spec.ts
+src/modules/client/__tests__/client-effective-identity-consumers-r03.spec.ts
 # FINAL-R03 K-EK-09: muvekkil modullerinin yazma rotalari (POST / PUT / PATCH / DELETE) kapali envanteri; yeni rota siniflanmadan gecmez.
 src/modules/client/__tests__/client-write-scope-route-inventory-r03.static.spec.ts
 #

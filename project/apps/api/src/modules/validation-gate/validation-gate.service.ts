@@ -3,6 +3,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
+import { effectiveClientIdentityNo } from '../client/client-effective-identity';
 import { buildPreHacizRisk, DebtorRisk, RiskLevel, PreHacizSignal } from './pre-haciz-risk';
 
 /**
@@ -475,13 +476,15 @@ export class ValidationGateService implements OnModuleInit {
         collateral = await this.prisma.caseCollateral.findFirst({ where: { caseId } });
       } catch { /* Model sorgusu başarısız */ }
 
+      const clients = caseData.caseClients?.map(cc => cc.client) || (caseData.client ? [caseData.client] : []);
       return {
         ...caseData,
         instrument,
         lease,
         judgment,
         collateral,
-        clients: caseData.caseClients?.map(cc => cc.client) || (caseData.client ? [caseData.client] : []),
+        // K-EK-20: `case.clients[0].identity` kuralı etkin türün numarasını okur; eski TCKN şirket kimliği sayılmaz.
+        clients: clients.map(client => ({ ...client, identity: effectiveClientIdentityNo(client) })),
       };
     } catch (error) {
       this.logger.error(`Dosya verisi alinamadi: ${caseId}`, error);
