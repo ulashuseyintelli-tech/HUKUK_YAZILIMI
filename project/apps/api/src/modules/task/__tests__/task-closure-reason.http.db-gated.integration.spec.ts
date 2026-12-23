@@ -100,7 +100,10 @@ dbDescribe('FINAL R03 F07 EK-10 — görev kapanış nedeni (HTTP + PostgreSQL)'
     await db?.$disconnect();
   });
 
-  it.each(['EXPENSE_CANCEL', 'EXPENSE_PAYMENT', 'EXPENSE_OFFSET', 'EXPENSE_REIMBURSEMENT'] as const)('%s ile kapanan görev o nedeni taşır; durum ve kapanış türü değişmez', async (producer) => {
+  it.each([
+    'EXPENSE_CANCEL', 'EXPENSE_PAYMENT', 'EXPENSE_OFFSET', 'EXPENSE_REIMBURSEMENT',
+    'EXPENSE_PAYMENT_REVERSAL', 'EXPENSE_OFFSET_REVERSAL', 'EXPENSE_REIMBURSEMENT_REVERSAL',
+  ] as const)('%s ile kapanan görev o nedeni taşır; durum ve kapanış türü değişmez', async (producer) => {
     const id = await followup();
     expect(await reason(id)).toBeNull();
     await close(producer);
