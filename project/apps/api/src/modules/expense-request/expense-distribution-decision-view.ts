@@ -26,6 +26,7 @@
  * KİŞİSEL VERİ: sayım yalnız SAYI üretir; aday hesapların kimliği, adı ya da TCKN'si bu dosyadan dışarı çıkmaz.
  */
 import type { Prisma } from '@prisma/client';
+import * as f03 from '../../common/f03-read-fields';
 import { approvalIdentityCandidates } from '../../common/approval-identity';
 import { isDirectOfficeApprover } from '../office-approval/office-approval-availability';
 import { isOfficeWriteDeniedForRole } from '../office-approval/office-write-role.policy';
@@ -54,6 +55,8 @@ export interface ExpenseDistributionDecisionView {
   rejectionNote: string | null;
   /** Reddedilmiş talepte gerekçe metni kayıtlı mı (metni göremeyen kullanıcıya da bildirilir). */
   rejectionNoteRecorded: boolean;
+  /** FINAL R03 Y-38 eki — yalnız kısıtlı kurulumda, reddedilmiş talepte `true`: ret gerekçesinin kaydı bu kurulumda okunamıyor ("kayıtsız" değildir). */
+  auditInfoUnavailable?: true;
 }
 
 /** Sayımın okuduğu hesap biçimi. Ad / e-posta TAŞIMAZ. */
@@ -240,7 +243,8 @@ export async function attachDistributionDecisionView<T extends DecisionRow>(
 
   const rejectedIds = rejected.map((row) => row.id);
   const notes = new Map<string, string | null>();
-  if (rejectedIds.length) {
+  // Kısıtlı profilin rolü ExpenseAuditLog okuyamaz (Y-38 eki): tablo sorulmaz, satır bunu açıkça bildirir.
+  if (rejectedIds.length && !f03.limited) {
     const logs = await db.expenseAuditLog.findMany({
       where: { expenseRequestId: { in: rejectedIds }, action: 'APPROVAL_REJECTED', expenseRequest: { tenantId } },
       select: { expenseRequestId: true, details: true },
@@ -266,6 +270,7 @@ export async function attachDistributionDecisionView<T extends DecisionRow>(
         decidedAt: isDecided && row.approvedAt ? row.approvedAt.toISOString() : null,
         rejectionNote: canReadNote(row) ? note : null,
         rejectionNoteRecorded: note !== null,
+        ...(f03.limited && row.expenseApprovalStatus === 'REJECTED' ? { auditInfoUnavailable: true as const } : {}),
       },
     };
   });

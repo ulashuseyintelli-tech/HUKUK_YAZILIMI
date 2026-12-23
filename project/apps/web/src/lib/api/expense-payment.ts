@@ -44,6 +44,8 @@ export interface ExpensePaymentHistory {
   readonly payments: readonly ExpensePaymentRow[];
   /** Ödeme satırları ters kayıt bilgisini taşıyor (`reversedAt` alanı var): ters çevrilmiş satır ayrı gösterilir. */
   readonly reversalsMarked?: true;
+  /** Sunucu ters kayıtları bu kurulumda okuyamıyor (FINAL R03 Y-38): liste ters çevrilmiş ödemeyi ayıramaz. */
+  readonly auditInfoUnavailable?: true;
   /** Ters çevrilmemiş (ya da işaretlenmemiş) satırların toplamı ödenen toplamı aşıyor: liste ters kaydı ayıramıyor. */
   readonly listExceedsPaid: boolean;
 }
@@ -107,6 +109,7 @@ export async function readExpensePaymentHistory(expenseId: string): Promise<Expe
     ...(commonRemaining !== null ? { commonRemaining, remainingNeedsReview: finance.remainingNeedsReview === true } : {}),
     ...(reserved !== null ? { reservedForDistribution: reserved, distributionBlocked: finance.distributionBlocked === true } : {}),
     ...(reversalsMarked ? { reversalsMarked: true as const } : {}),
+    ...(finance.auditInfoUnavailable === true ? { auditInfoUnavailable: true as const } : {}),
   };
 }
 

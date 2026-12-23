@@ -35,6 +35,7 @@ import {
   DISTRIBUTION_NO_APPROVER_EXPLANATION,
   DISTRIBUTION_NO_APPROVER_TITLE,
   DISTRIBUTION_NOTE_RESTRICTED,
+  DISTRIBUTION_NOTE_UNAVAILABLE,
   DISTRIBUTION_REJECT_EXPLANATION,
   DISTRIBUTION_STATUS_LABEL,
   canOfferDistributionDecision,
@@ -289,6 +290,8 @@ export function ExpenseDistributionDecisionRow({
   const rejectionNote = current?.approvalStatus === "REJECTED" ? current.decision.rejectionNote : null;
   const noteRestricted = current?.approvalStatus === "REJECTED" && rejectionNote === null && current.decision.rejectionNoteRecorded;
 
+  const noteUnavailable = current?.approvalStatus === "REJECTED" && rejectionNote === null && current.decision.auditInfoUnavailable === true;
+
   const needsReadRetry = rt.refreshFailed || rt.stale || (state === undefined && decisions.loadStatus === "ERROR");
 
   return (
@@ -308,9 +311,9 @@ export function ExpenseDistributionDecisionRow({
           {decidedLine}
         </p>
       )}
-      {noteRestricted && (
+      {(noteRestricted || noteUnavailable) && (
         <p className="mt-1 text-slate-600" data-testid={`expense-distribution-rejection-note-${expenseId}`}>
-          <span className="font-medium">Ret gerekçesi:</span> {DISTRIBUTION_NOTE_RESTRICTED}
+          <span className="font-medium">Ret gerekçesi:</span> {noteUnavailable ? DISTRIBUTION_NOTE_UNAVAILABLE : DISTRIBUTION_NOTE_RESTRICTED}
         </p>
       )}
       {rejectionNote !== null && (

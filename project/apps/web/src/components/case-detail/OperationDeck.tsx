@@ -190,6 +190,7 @@ interface FinanceItem {
   pastDue?: boolean;
   hasSendEvidence?: boolean;
   lastEmailAttempt?: ExpenseLastEmailAttempt | null;
+  auditInfoUnavailable?: boolean;
   reminderCount?: number;
   lastReminderAt?: string | null;
 }

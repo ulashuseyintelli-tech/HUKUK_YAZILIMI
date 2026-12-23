@@ -82,7 +82,9 @@ export const EXPENSE_PAST_DUE_UNCONFIRMED_TEXT = "Gönderim doğrulanmadı; vade
  * bugünkü metin). Son denemenin sonucu belirsizse "gönderilmedi" diye kesinleştirilmez; son deneme gönderilmişse
  * (bildirim izi bırakmayan eski gönderim) bugünkü metin kalır.
  */
-export function expensePastDueText(row: { hasSendEvidence?: boolean; lastEmailAttempt?: ExpenseLastEmailAttempt | null }): string {
+export function expensePastDueText(row: { hasSendEvidence?: boolean; lastEmailAttempt?: ExpenseLastEmailAttempt | null; auditInfoUnavailable?: boolean }): string {
+  // Deneme bilgisi okunamıyorsa "gönderilmedi" denmez (FINAL R03 Y-38).
+  if (row.auditInfoUnavailable === true) return EXPENSE_PAST_DUE_TEXT;
   if (row.hasSendEvidence !== false || row.lastEmailAttempt?.result === "SENT") return EXPENSE_PAST_DUE_TEXT;
   return row.lastEmailAttempt?.result === "UNCERTAIN" ? EXPENSE_PAST_DUE_UNCONFIRMED_TEXT : EXPENSE_PAST_DUE_NOT_SENT_TEXT;
 }
@@ -99,6 +101,9 @@ const dateText = (value: string | null | undefined): string => {
   const date = value ? new Date(value) : null;
   return date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString("tr-TR") : "tarih okunamadı";
 };
+
+/** FINAL R03 Y-38 — kısıtlı kurulumda sunucu bu iki bilgiyi okuyamaz; ekran "kayıt yok" / "geri alma yok" yerine bunu yazar. */
+export const EXPENSE_AUDIT_INFO_UNAVAILABLE_TEXT = "Gönderim denemesi ve ödeme geri alma bilgisi bu kurulumda okunamıyor.";
 
 export const EXPENSE_NO_SEND_RECORD_TEXT = "Gönderim kaydı yok";
 

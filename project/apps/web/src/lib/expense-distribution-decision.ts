@@ -26,6 +26,8 @@ export interface DistributionDecisionInfo {
   rejectionNote: string | null;
   /** Gerekçe kayıtlı; metin bu kullanıcıya gönderilmemiş olabilir (FINAL R03 D06-2). */
   rejectionNoteRecorded: boolean;
+  /** Sunucu ret gerekçesinin kaydını bu kurulumda okuyamıyor (FINAL R03 Y-38 eki). */
+  auditInfoUnavailable?: true;
 }
 
 /** `GET /expense-requests/pending-distribution-decisions` satırı: kullanıcının görebildiği, dağıtım kararı bekleyen talep (FINAL R03 F06R03-S9-172). */
@@ -83,6 +85,7 @@ export function readDistributionDecisionInfo(row: unknown): DistributionDecision
     decidedAt: decidedAt !== null && Number.isFinite(Date.parse(decidedAt)) ? decidedAt : null,
     rejectionNote: text(d.rejectionNote),
     rejectionNoteRecorded: d.rejectionNoteRecorded === true,
+    ...(d.auditInfoUnavailable === true ? { auditInfoUnavailable: true as const } : {}),
   };
 }
 
@@ -134,6 +137,9 @@ export const DISTRIBUTION_NO_APPROVER_EXPLANATION =
 
 /** Ret gerekçesi kayıtlı ama metni bu kullanıcıya gönderilmedi (FINAL R03 D06-2). */
 export const DISTRIBUTION_NOTE_RESTRICTED = 'kayıtlı; metni yalnız talebi oluşturan ve dağıtım kararı yetkisi olanlar görür.';
+
+/** Kısıtlı kurulum (FINAL R03 Y-38 eki). */
+export const DISTRIBUTION_NOTE_UNAVAILABLE = 'bu kurulumda okunamıyor.';
 
 export const DISTRIBUTION_STATUS_LABEL: Record<DistributionApprovalStatus, string> = {
   PENDING_APPROVAL: 'Onay bekliyor: dağıtımda geri ödenmez, mahsup edilemez',

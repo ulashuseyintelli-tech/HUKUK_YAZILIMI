@@ -659,6 +659,7 @@ describe("PR-5 — karar görünürlüğü (distributionDecision)", () => {
       kapali: satir("kapali", red({ rejectionNoteRecorded: true })),
       acik: satir("acik", red({ rejectionNote: "Belge eksik", rejectionNoteRecorded: true })),
       yok: satir("yok", red({})),
+      okunamadi: satir("okunamadi", red({ auditInfoUnavailable: true })),
     };
     render(<Harness ids={Object.keys(db)} />);
     await waitFor(() => expect(durum("kapali")).toBe(DISTRIBUTION_STATUS_LABEL.REJECTED));
@@ -668,6 +669,8 @@ describe("PR-5 — karar görünürlüğü (distributionDecision)", () => {
     expect(kararSatiri("kapali")).toHaveTextContent(`Kararı veren: Sentetik Ortak · Karar zamanı: ${formatDateTime(at)}`);
     expect(gerekceSatiri("acik")?.textContent).toBe("Ret gerekçesi: Belge eksik");
     expect(gerekceSatiri("yok")).toBeNull();
+    // Y-38 eki: kısıtlı kurulumda kayıt okunamaz; "yok" gibi susulmaz.
+    expect(gerekceSatiri("okunamadi")?.textContent).toBe("Ret gerekçesi: bu kurulumda okunamıyor.");
   });
 
   it("durum bilinmiyorsa, talep iptal edilmişse ya da karar verilmişse sıfır sayısı uyarı üretmez", async () => {

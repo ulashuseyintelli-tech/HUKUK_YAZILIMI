@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import {
+  EXPENSE_AUDIT_INFO_UNAVAILABLE_TEXT,
   EXPENSE_NO_DUE_DATE_TEXT,
   expenseLastSendText,
   expensePastDueText,
@@ -46,6 +47,8 @@ export interface ExpenseRequestRowItem extends ExpenseReservationFields {
   hasSendEvidence?: boolean;
   /** `undefined`: sunucu alanı göndermedi (satır yazılmaz); `null`: gönderim denemesi yok. */
   lastEmailAttempt?: ExpenseLastEmailAttempt | null;
+  /** Sunucu gönderim denemesini ve ödeme geri almayı bu kurulumda okuyamıyor (FINAL R03 Y-38). */
+  auditInfoUnavailable?: boolean;
   reminderCount?: number;
   lastReminderAt?: string | null;
   items?: Array<{ code: string; label: string; suggestedAmount?: number; finalAmount: number; wasOverridden?: boolean }>;
@@ -130,6 +133,9 @@ export function ExpenseRequestRow({ item, status, children }: {
         >
           {expenseLastSendText(item.lastEmailAttempt)}
         </p>
+      )}
+      {item.auditInfoUnavailable === true && (
+        <p data-testid="expense-row-audit-unavailable" role="note" className="mt-1 text-[11px] text-slate-500">{EXPENSE_AUDIT_INFO_UNAVAILABLE_TEXT}</p>
       )}
       {/* Kalem detayları */}
       {item.items && item.items.length > 0 && (

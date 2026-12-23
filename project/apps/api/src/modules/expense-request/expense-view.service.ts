@@ -1,6 +1,7 @@
 import { BadRequestException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma, type ExpenseRequestStatus } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
+import * as f03 from '@/common/f03-read-fields';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
 import { sumOpenReimbursementReservations } from '@/modules/client-settlement/reimbursement-reservation';
 import { hasRecordedExpenseSend } from './expense-send-evidence';
@@ -83,6 +84,11 @@ export interface ExpenseFinanceView {
   lastEmailAttempt?: ExpenseLastEmailAttemptView | null;
   reminderCount?: number;
   lastReminderAt?: string | null;
+  /**
+   * FINAL R03 Y-38 — yalnız kısıtlı kurulumda `true`: gönderim denemesi ve ödeme geri alma bilgisi bu kurulumda okunamıyor. O zaman
+   * `lastEmailAttempt`, ödeme satırındaki `reversedAt` ve `idempotencyKeyDigest` alanları HİÇ bulunmaz ("yok" anlamına gelen `null` yazılmaz).
+   */
+  auditInfoUnavailable?: true;
 }
 
 /** Okuma anında toplanan ek bilgiler (bkz. ExpenseViewService.loadStatusExtras). Verilmezse dönüştürücüler eski çıktıyı üretir. */
@@ -93,9 +99,12 @@ export interface ExpenseViewExtras {
   reserved: Prisma.Decimal;
   pastDue: boolean;
   hasSendEvidence: boolean;
-  lastEmailAttempt: ExpenseLastEmailAttemptView | null;
-  reversedAtByPaymentId: ReadonlyMap<string, string>;
-  keyDigestByPaymentId: ReadonlyMap<string, string>;
+  /** Masraf denetim kaydından ve ödeme ters kaydından okunan bilgiler; `null`: bu kurulumda okunamıyor (kısıtlı profil, Y-38). */
+  audit: {
+    lastEmailAttempt: ExpenseLastEmailAttemptView | null;
+    reversedAtByPaymentId: ReadonlyMap<string, string>;
+    keyDigestByPaymentId: ReadonlyMap<string, string>;
+  } | null;
 }
 
 /**
@@ -246,9 +255,9 @@ export class ExpenseViewService {
         date: p.paymentDate?.toISOString?.() || p.paymentDate,
         method: p.method,
         reference: p.reference || undefined,
-        ...(extras ? {
-          reversedAt: extras.reversedAtByPaymentId.get(p.id) ?? null,
-          idempotencyKeyDigest: extras.keyDigestByPaymentId.get(p.id) ?? null,
+        ...(extras?.audit ? {
+          reversedAt: extras.audit.reversedAtByPaymentId.get(p.id) ?? null,
+          idempotencyKeyDigest: extras.audit.keyDigestByPaymentId.get(p.id) ?? null,
         } : {}),
       })),
       ...(extras ? {
@@ -259,7 +268,7 @@ export class ExpenseViewService {
         dueDate: isoOrNull(expense.dueDate),
         pastDue: extras.pastDue,
         hasSendEvidence: extras.hasSendEvidence,
-        lastEmailAttempt: extras.lastEmailAttempt,
+        ...(extras.audit ? { lastEmailAttempt: extras.audit.lastEmailAttempt } : { auditInfoUnavailable: true as const }),
         reminderCount: Number(expense.reminderCount ?? 0),
         lastReminderAt: isoOrNull(expense.lastReminderAt),
       } : {}),
@@ -347,6 +356,7 @@ export class ExpenseViewService {
    * F07 R03 PR-5 — dosya ekranı satırının okuma anında toplanan bilgileri. SALT OKUMA; durum alanı yazılmaz.
    * Büro sınırı: `tenantId` taşıyan modellerde (mahsup, iade uygulaması, bildirim, ters kayıt) doğrudan; taşımayanlarda
    * (ödeme, masraf denetim kaydı) çağıranın büroya göre doğruladığı talep kimliğiyle.
+   * Kısıtlı profilin rolü `ExpenseAuditLog` ve `ExpensePaymentReversal` okuyamaz (FINAL R03 Y-38): o profilde iki tablo sorulmaz.
    *
    * Çağrıldığı yerler: getThreeViewData(), getThreeViewDataForCase(), getExpenseFinanceItems().
    */
@@ -360,20 +370,35 @@ export class ExpenseViewService {
     const remaining = await settlement.computeExpenseRemaining(
       db, tenantId, expense.id, new Prisma.Decimal(expense.totalAmount), new Prisma.Decimal(expense.paidTotal ?? 0),
     );
-    const [reserved, hasSendEvidence, lastAttempt, reversals, paymentAudits] = await Promise.all([
+    const [reserved, hasSendEvidence, audit] = await Promise.all([
       sumOpenReimbursementReservations(db, tenantId, [expense.id]),
       hasRecordedExpenseSend(db, tenantId, expense),
+      f03.limited ? null : this.loadAuditInfo(tenantId, expense.id),
+    ]);
+    return {
+      remaining,
+      reserved: reserved.get(expense.id) ?? ZERO,
+      pastDue: expensePastDueMark({ status: expense.status, dueDate: expense.dueDate, now, remaining }),
+      hasSendEvidence,
+      audit,
+    };
+  }
+
+  /** Son e-posta denemesi, tamamlanmış ödeme ters kayıtları ve ödeme anahtar özetleri. Çağıran: loadStatusExtras(). */
+  private async loadAuditInfo(tenantId: string, expenseRequestId: string): Promise<NonNullable<ExpenseViewExtras['audit']>> {
+    const db = this.prisma;
+    const [lastAttempt, reversals, paymentAudits] = await Promise.all([
       db.expenseAuditLog.findFirst({
-        where: { expenseRequestId: expense.id, action: { in: [...EXPENSE_EMAIL_ATTEMPT_ACTIONS] } },
+        where: { expenseRequestId, action: { in: [...EXPENSE_EMAIL_ATTEMPT_ACTIONS] } },
         orderBy: { createdAt: 'desc' },
         select: { action: true, details: true, createdAt: true },
       }),
       db.expensePaymentReversal.findMany({
-        where: { ...completedExpensePaymentReversalWhere(tenantId), expenseRequestId: expense.id },
+        where: { ...completedExpensePaymentReversalWhere(tenantId), expenseRequestId },
         select: { expensePaymentId: true, completedAt: true },
       }),
       db.expenseAuditLog.findMany({
-        where: { expenseRequestId: expense.id, action: 'PAYMENT_RECORDED' },
+        where: { expenseRequestId, action: 'PAYMENT_RECORDED' },
         select: { details: true },
       }),
     ]);
@@ -387,15 +412,7 @@ export class ExpenseViewService {
       const digest = paymentKeyDigest(details?.idempotencyKey);
       if (digest && typeof details?.paymentId === 'string') keyDigestByPaymentId.set(details.paymentId, digest);
     }
-    return {
-      remaining,
-      reserved: reserved.get(expense.id) ?? ZERO,
-      pastDue: expensePastDueMark({ status: expense.status, dueDate: expense.dueDate, now, remaining }),
-      hasSendEvidence,
-      lastEmailAttempt: lastEmailAttemptView(lastAttempt),
-      reversedAtByPaymentId,
-      keyDigestByPaymentId,
-    };
+    return { lastEmailAttempt: lastEmailAttemptView(lastAttempt), reversedAtByPaymentId, keyDigestByPaymentId };
   }
 
   /**
