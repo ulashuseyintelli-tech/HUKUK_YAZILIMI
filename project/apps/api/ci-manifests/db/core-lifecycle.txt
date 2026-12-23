@@ -433,7 +433,7 @@ src/modules/expense-request/__tests__/expense-canonical-target.http.db-gated.int
 src/modules/case/__tests__/case-view-scope.http.db-gated.integration.spec.ts
 # FINAL R01 D05-4: GET /cases `hasValidPoa` BUTUN alacakli muvekkilleri okur (liste basina tek sorgu) - gercek HTTP (CaseModule) + disposable PostgreSQL.
 src/modules/case/__tests__/case-list-poa-all-creditors.http.db-gated.integration.spec.ts
-# B02-EK-5: GET /cases ve GET /clients/:id/cases masraf olcusu (iptal haric, kayitli odemeler, para birimi basina) = dosya ekrani satirlari - gercek HTTP + disposable PostgreSQL.
+# B02-EK-5 + Y-4: GET /cases ve GET /clients/:id/cases masraf olcusu (iptal haric, kayitli odemeler, para birimi basina) = dosya ekrani satirlari; masraf gorunum kapsami disindaki talep yanita girmez - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-list-expense-summary.http.db-gated.integration.spec.ts
 # F02 P3-D2 (owner 08.11.2026): dosyaya bagli belge okuma yollari (documents / template-engine / pdf) - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-view-scope-documents.http.db-gated.integration.spec.ts

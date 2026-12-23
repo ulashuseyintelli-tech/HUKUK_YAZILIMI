@@ -16,17 +16,22 @@ import { StorageModule } from "../../../common/storage/storage.module";
 import { PrismaService } from "../../../prisma/prisma.service";
 import { JwtAuthGuard } from "../../auth/guards/jwt-auth.guard";
 import { ErrorLogModule } from "../../error-log/error-log.module";
-import { EXPENSE_VIEW_SCOPE_FLAG } from "../../expense-request/expense-view-scope";
+import { ClientCasesReadService } from "../../client/client-cases-read.service";
+import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from "../../expense-request/expense-view-scope";
 import { MetricsRegistryModule } from "../../metrics-registry/metrics-registry.module";
 import { CpeRequiredGuard } from "../../policy-engine";
 import { CaseModule } from "../case.module";
-import { CASE_VIEW_SCOPE_FLAG } from "../case-view-scope";
+import { CaseService } from "../case.service";
+import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from "../case-view-scope";
 
 /**
  * B02-EK-5 (owner kararı: b) — dosya listesi ve müvekkilin dosyalarındaki masraf ölçüsü: iptal edilmiş talep "toplam
  * masraf" dışında; "tahsil edilen" = kayıtlı ödemeler toplamı (kısmi ödeme görünür, ters kayıt düşülür). Farklı para
  * birimleri tek toplamda birleşmez. Ölçüt: iki listenin değeri, dosya ekranının okuduğu talep satırlarının
  * (`GET /expense-requests/case/:caseId/finance-items`) toplamına eşittir.
+ *
+ * Y-4 — masraf görünüm bayrağı açıkken aynı alanlar yalnız aktörün masraf kapsamındaki taleplerden hesaplanır; kapsamda talep
+ * yok ama dosyada kapsam dışı talep varsa değer `null`'dır (sıfır yazılmaz). Bayrak kapalıyken yanıt değişmez.
  *
  * Ölçülen katman: gerçek HTTP (CaseModule grafiği: dosya listesi, müvekkilin dosyaları, masraf ödeme / ters kayıt / iptal
  * komutları) + tek kullanımlık PostgreSQL. Ödeme politikası (CPE) "izinli" ikamesidir. Bütün veri sentetiktir.
@@ -66,10 +71,10 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
     return row;
   };
   /** Aynı dosyanın iki listedeki masraf alanları. */
-  const listed = async (key: string, actorId = adminId) => {
+  const listed = async (key: string, actorId = adminId, ownerId = clientId) => {
     const cases = await http("get", "/cases?limit=100", actorId);
     expect(cases.status).toBe(200);
-    const ofClient = await http("get", `/clients/${clientId}/cases?limit=100`, actorId);
+    const ofClient = await http("get", `/clients/${ownerId}/cases?limit=100`, actorId);
     expect(ofClient.status).toBe(200);
     return { cases: expenseFields(rowOf(cases.body.data, key)), ofClient: expenseFields(rowOf(ofClient.body.cases, key)) };
   };
@@ -88,9 +93,9 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
     return [...totals.values()].sort((a, b) => (a.currency < b.currency ? -1 : 1));
   };
 
-  const mkCase = async (key: string, currency: "TRY" | "USD" = "TRY") => {
-    const { id } = await db.case.create({ data: { tenantId: T, fileNumber: `${key}-${suffix}`, type: "GENERAL_EXECUTION", clientId, currency, principalAmount: 1000 } });
-    await db.caseClient.create({ data: { caseId: id, clientId, role: "ALACAKLI" } });
+  const mkCase = async (key: string, currency: "TRY" | "USD" = "TRY", ownerId = clientId) => {
+    const { id } = await db.case.create({ data: { tenantId: T, fileNumber: `${key}-${suffix}`, type: "GENERAL_EXECUTION", clientId: ownerId, currency, principalAmount: 1000 } });
+    await db.caseClient.create({ data: { caseId: id, clientId: ownerId, role: "ALACAKLI" } });
     await db.caseLawyer.create({ data: { caseId: id, lawyerId: adminLawyerId } });
     await db.caseBalance.create({ data: { tenantId: T, caseId: id, balance: 0, currency } });
     caseIds[key] = id;
@@ -155,6 +160,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
       await db.balanceLedger.deleteMany({ where }).catch(() => undefined);
       await db.expenseRequest.deleteMany({ where }).catch(() => undefined);
       await db.caseBalance.deleteMany({ where }).catch(() => undefined);
+      await db.permissionGrant.deleteMany({ where }).catch(() => undefined);
       await db.case.deleteMany({ where }).catch(() => undefined);
       await db.client.deleteMany({ where }).catch(() => undefined);
       await db.lawyer.deleteMany({ where }).catch(() => undefined);
@@ -251,6 +257,150 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
         aggregate.mockRestore();
       }
       expect(await footprint()).toEqual(before);
+    });
+  });
+
+  describe("Y-4 — masraf görünüm kapsamı (bayrak açık)", () => {
+    const actors = {} as Record<"scoped" | "denied" | "allowed", string>;
+    const requests: Record<string, string> = {};
+    let ownerId = "";
+    const HIDDEN_AMOUNT = 700.77;
+    const nothing: ExpenseFields = { totalExpense: null, expenseCollected: null, expenseTotals: null };
+    const tryTotals = (total: number, collected = 0): ExpenseFields => ({ totalExpense: total, expenseCollected: collected, expenseTotals: [{ currency: "TRY", total, collected }] });
+    /** Dosya listesi satırının son talep alanları. */
+    const latest = async (key: string, actorId: string, query = "") => {
+      const res = await http("get", `/cases?limit=100${query}`, actorId);
+      expect(res.status).toBe(200);
+      const row = rowOf<{ id: string; latestExpenseRequest: { id: string } | null; expenseRequestStatus: string | null }>(res.body.data, key);
+      return { id: row.latestExpenseRequest?.id ?? null, status: row.expenseRequestStatus };
+    };
+
+    beforeAll(async () => {
+      ownerId = (await db.client.create({ data: { tenantId: T, type: "INDIVIDUAL", name: `Y-4 müvekkil ${suffix}` } })).id;
+      for (const key of ["y4-bagli", "y4-kapsam-disi", "y4-kendi", "y4-onayladigi", "y4-talepsiz", "y4-gorunen-iptal"]) await mkCase(key, "TRY", ownerId);
+
+      // Bütün aktörler dosyaları büro geneli izinle görür; yalnız "y4-bagli" dosyasına avukat olarak bağlıdır.
+      for (const key of ["scoped", "denied", "allowed"] as const) {
+        const { id } = await db.user.create({ data: { tenantId: T, role: "USER", email: `y4-${key}-${suffix}@example.test`, name: "Sentetik", surname: key } });
+        actors[key] = id;
+        const card = await db.lawyer.create({ data: { tenantId: T, name: "Sentetik", surname: `Y4 ${key}`, userId: id } });
+        await db.caseLawyer.create({ data: { caseId: caseIds["y4-bagli"], lawyerId: card.id } });
+        await db.permissionGrant.create({ data: { tenantId: T, subjectUserId: id, permissionKey: CASE_VIEW_ALL_KEY, effect: "ALLOW", scope: "GLOBAL" } });
+      }
+      await db.permissionGrant.create({ data: { tenantId: T, subjectUserId: actors.allowed, permissionKey: EXPENSE_VIEW_ALL_KEY, effect: "ALLOW", scope: "GLOBAL" } });
+      await db.permissionGrant.create({ data: { tenantId: T, subjectUserId: actors.denied, permissionKey: EXPENSE_VIEW_ALL_KEY, effect: "DENY", scope: "GLOBAL" } });
+
+      const at = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+      requests.linked = await addRequest("y4-bagli", 500, { paidTotal: 200, status: "PARTIAL" });
+      requests.hidden = await addRequest("y4-kapsam-disi", HIDDEN_AMOUNT, { paidTotal: 100, status: "PARTIAL" });
+      requests.own = await addRequest("y4-kendi", 120, { createdById: actors.scoped, createdAt: at(-10) });
+      requests.newerHidden = await addRequest("y4-kendi", HIDDEN_AMOUNT, { status: "OVERDUE", createdAt: at(-5) });
+      requests.approved = await addRequest("y4-onayladigi", 60, { approvedById: actors.scoped, createdAt: at(-10) });
+      await addRequest("y4-onayladigi", HIDDEN_AMOUNT, { createdAt: at(-5) });
+      requests.ownCancelled = await addRequest("y4-gorunen-iptal", 15, { createdById: actors.scoped, status: "CANCELLED", createdAt: at(-10) });
+      await addRequest("y4-gorunen-iptal", HIDDEN_AMOUNT, { createdAt: at(-5) });
+    });
+    beforeEach(() => {
+      for (const flag of flags) process.env[flag] = "true";
+    });
+    afterAll(() => {
+      for (const flag of flags) delete process.env[flag];
+    });
+
+    it("kapsam dışı talep: son talep, durum ve toplamlar null — sıfır yazılmaz, gizli tutar ya da kimlik yanıtta geçmez", async () => {
+      for (const actorId of [actors.scoped, actors.denied]) {
+        expect(await listed("y4-kapsam-disi", actorId, ownerId)).toEqual({ cases: nothing, ofClient: nothing });
+        expect(await latest("y4-kapsam-disi", actorId)).toEqual({ id: null, status: null });
+        for (const path of ["/cases?limit=100", `/clients/${ownerId}/cases?limit=100`]) {
+          const text = (await http("get", path, actorId)).text;
+          expect(text).not.toContain(String(HIDDEN_AMOUNT));
+          expect(text).not.toContain(requests.hidden);
+          expect(text).not.toContain(requests.newerHidden);
+        }
+      }
+    });
+
+    it("dosya bağı: dosyaya bağlı aktör dosyanın bütün taleplerini okur", async () => {
+      expect(await listed("y4-bagli", actors.scoped, ownerId)).toEqual({ cases: tryTotals(500, 200), ofClient: tryTotals(500, 200) });
+      expect(await latest("y4-bagli", actors.scoped)).toEqual({ id: requests.linked, status: "PARTIAL" });
+    });
+
+    it("yalnız oluşturduğu ya da onayladığı talebi gören aktör: değerler yalnız o taleplerden; daha yeni gizli talep 'son talep' olmaz", async () => {
+      expect(await listed("y4-kendi", actors.scoped, ownerId)).toEqual({ cases: tryTotals(120), ofClient: tryTotals(120) });
+      expect(await latest("y4-kendi", actors.scoped)).toEqual({ id: requests.own, status: "SENT" });
+      expect(await listed("y4-onayladigi", actors.scoped, ownerId)).toEqual({ cases: tryTotals(60), ofClient: tryTotals(60) });
+      expect(await latest("y4-onayladigi", actors.scoped)).toEqual({ id: requests.approved, status: "SENT" });
+    });
+
+    it("kapsamdaki tek talep iptal edilmişse toplam sıfır yazılmaz: dosyada kapsam dışı talep var → null", async () => {
+      expect(await listed("y4-gorunen-iptal", actors.scoped, ownerId)).toEqual({ cases: nothing, ofClient: nothing });
+      expect(await latest("y4-gorunen-iptal", actors.scoped)).toEqual({ id: requests.ownCancelled, status: "CANCELLED" });
+    });
+
+    it("karşı örnek: hiç talebi olmayan dosyada toplam sıfırdır (null değil)", async () => {
+      const none = { totalExpense: 0, expenseCollected: 0, expenseTotals: [] };
+      expect(await listed("y4-talepsiz", actors.scoped, ownerId)).toEqual({ cases: none, ofClient: none });
+      expect(await latest("y4-talepsiz", actors.scoped)).toEqual({ id: null, status: null });
+    });
+
+    it("masraf durumu süzgeci kapsam dışı talebin durumunu söylemez (satır ve toplam sayı)", async () => {
+      const filtered = async (status: string, actorId: string) => {
+        const res = await http("get", `/cases?limit=100&clientId=${ownerId}&expenseRequestStatus=${status}`, actorId);
+        expect(res.status).toBe(200);
+        const keys = (res.body.data as Array<{ id: string }>).map((row) => Object.keys(caseIds).find((key) => caseIds[key] === row.id));
+        expect(res.body.meta.total).toBe(keys.length);
+        return keys.sort();
+      };
+      expect(await filtered("PARTIAL", actors.scoped)).toEqual(["y4-bagli"]);
+      expect(await filtered("OVERDUE", actors.scoped)).toEqual([]);
+      expect(await filtered("PARTIAL", actors.allowed)).toEqual(["y4-bagli", "y4-kapsam-disi"]);
+      expect(await filtered("OVERDUE", actors.allowed)).toEqual(["y4-kendi"]);
+    });
+
+    it("büro geneli masraf izni: bütün talepler okunur; bayrak kapalıyken kapsam dışı aktörün yanıtı da bununla birebir aynıdır", async () => {
+      const read = async (actorId: string) => ({
+        cases: (await http("get", `/cases?limit=100&clientId=${ownerId}`, actorId)).body,
+        ofClient: (await http("get", `/clients/${ownerId}/cases?limit=100`, actorId)).body,
+      });
+      const full = await read(actors.allowed);
+      expect(expenseFields(rowOf(full.cases.data, "y4-kapsam-disi"))).toEqual(tryTotals(HIDDEN_AMOUNT, 100));
+      expect(await latest("y4-kendi", actors.allowed)).toEqual({ id: requests.newerHidden, status: "OVERDUE" });
+
+      for (const flag of flags) delete process.env[flag];
+      const grants = jest.spyOn(db.permissionGrant, "findMany");
+      const groupBy = jest.spyOn(db.expenseRequest, "groupBy");
+      try {
+        expect(await read(actors.scoped)).toEqual(full);
+        expect(grants).not.toHaveBeenCalled(); // bayrak kapalı → ek sorgu yok
+        expect(groupBy).toHaveBeenCalledTimes(2); // liste başına bir
+      } finally {
+        grants.mockRestore();
+        groupBy.mockRestore();
+      }
+    });
+
+    it("dosya ayrıntısı masraf talebi durumu ya da tutarı taşımaz", async () => {
+      const res = await http("get", `/cases/${caseIds["y4-kapsam-disi"]}`, actors.scoped);
+      expect(res.status).toBe(200);
+      expect(res.body.id).toBe(caseIds["y4-kapsam-disi"]);
+      for (const field of ["latestExpenseRequest", "expenseRequestStatus", "totalExpense", "expenseCollected", "expenseTotals", "expenseRequests"]) {
+        expect(res.body).not.toHaveProperty(field);
+      }
+      expect(res.text).not.toContain(String(HIDDEN_AMOUNT));
+      expect(res.text).not.toContain(requests.hidden);
+    });
+
+    it("aktör ya da kapsam servisi yoksa 403; liste sorgusu kurulmaz", async () => {
+      const unresolved = { response: { code: "EXPENSE_VIEW_SCOPE_UNRESOLVED" }, status: 403 };
+      delete process.env[CASE_VIEW_SCOPE_FLAG];
+      const list = jest.spyOn(db.case, "findMany");
+      try {
+        await expect(app.get(CaseService, { strict: false }).findAll(T, {}, undefined)).rejects.toMatchObject(unresolved);
+        await expect(new ClientCasesReadService(db).listClientCases(ownerId, T, actors.scoped)).rejects.toMatchObject(unresolved);
+        expect(list).not.toHaveBeenCalled();
+      } finally {
+        list.mockRestore();
+      }
     });
   });
 });

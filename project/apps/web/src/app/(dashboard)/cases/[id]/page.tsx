@@ -837,6 +837,8 @@ export default function CaseDetailPage() {
     totalCases: number;
     last30dActions: number;
     byCurrency: Record<string, { totalClaim: number; totalCollected: number; totalExpense: number; expenseCollected: number }>;
+    /** Y-4: en az bir dosyanın masrafı kullanıcının masraf kapsamı dışında → masraf toplamı yazılmaz. */
+    expenseHidden: boolean;
     totalReceivable: number;
     totalCollected: number;
     totalExpense: number;
@@ -1908,6 +1910,9 @@ export default function CaseDetailPage() {
 
       const statsOf = (currency: string) =>
         (byCurrency[currency] ??= { totalClaim: 0, totalCollected: 0, totalExpense: 0, expenseCollected: 0 });
+      // Y-4: bir dosyanın masrafı kullanıcının masraf kapsamı dışındaysa (`expenseTotals: null`) kartın toplamı eksik kalırdı;
+      // hiçbir para biriminde sayı yazılmaz, yerine "—" ve neden gösterilir.
+      const expenseHidden = cases.some((c: any) => isPrimaryClientCase(c) && c.expenseTotals === null);
 
       cases.forEach((c: any) => {
         if (!isPrimaryClientCase(c)) return;
@@ -1917,9 +1922,9 @@ export default function CaseDetailPage() {
         caseStats.totalCollected += Number(c.totalCollected) || 0;
         // B02-EK-5: masraf, talebin kendi para biriminde toplanır (dosyanın para birimine katılmaz). `expenseTotals`
         // taşımayan eski yanıt biçiminde tek toplam dosyanın para biriminde okunur.
-        const expenseLines: Array<{ currency: string; total: unknown; collected: unknown }> = Array.isArray(c.expenseTotals)
-          ? c.expenseTotals
-          : [{ currency, total: c.totalExpense, collected: c.expenseCollected }];
+        const expenseLines: Array<{ currency: string; total: unknown; collected: unknown }> = expenseHidden
+          ? []
+          : c.expenseTotals ?? [{ currency, total: c.totalExpense, collected: c.expenseCollected }];
         expenseLines.forEach((line) => {
           const expenseStats = statsOf(line.currency);
           expenseStats.totalExpense += Number(line.total) || 0;
@@ -1936,6 +1941,7 @@ export default function CaseDetailPage() {
         }).length,
         // Finansal veriler para birimine göre gruplu
         byCurrency,
+        expenseHidden,
         // TRY toplamları (geriye uyumluluk)
         totalReceivable: byCurrency['TRY']?.totalClaim || 0,
         totalCollected: byCurrency['TRY']?.totalCollected || 0,
@@ -4560,7 +4566,7 @@ export default function CaseDetailPage() {
                               data.totalExpense === 0 ? 'text-gray-400' :
                               data.expenseCollected === 0 ? 'text-red-600' :
                               data.expenseCollected >= data.totalExpense ? 'text-emerald-600' : 'text-amber-600'
-                            }`}>{formatCurrency(data.totalExpense)}</p>
+                            }`}>{clientStats.expenseHidden ? '—' : formatCurrency(data.totalExpense)}</p>
                             <p className="text-[8px] text-gray-500">Masraf</p>
                             {data.totalExpense > 0 && (
                               <p className="text-[8px] text-gray-500">Ödenen: {formatCurrency(data.expenseCollected)}</p>
@@ -4570,6 +4576,9 @@ export default function CaseDetailPage() {
                       </div>
                     );
                   })}
+                  {clientStats.expenseHidden && (
+                    <p className="text-[10px] text-gray-600">Masraf toplamı gösterilmiyor: bazı masraf talepleri görüntüleme kapsamınız dışında.</p>
+                  )}
                   {Object.keys(clientStats.byCurrency).length === 0 && (
                     <p className="text-xs text-gray-400 text-center py-2">Finansal veri yok</p>
                   )}

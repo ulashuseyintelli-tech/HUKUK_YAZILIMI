@@ -158,8 +158,8 @@ export interface ClientCaseListRow {
   /** Dosyanın para biriminde tek toplam; taleplerden biri başka para birimindeyse null (bkz. expenseTotals). */
   totalExpense: number | null;
   expenseCollected: number | null;
-  /** Para birimi başına masraf (iptal hariç; collected = kayıtlı ödemeler). */
-  expenseTotals: Array<{ currency: string; total: number; collected: number }>;
+  /** Para birimi başına masraf (iptal hariç; collected = kayıtlı ödemeler). null → masraf talepleri kullanıcının kapsamı dışında (Y-4). */
+  expenseTotals: Array<{ currency: string; total: number; collected: number }> | null;
   clientRole: "ALACAKLI" | "ORTAK_ALACAKLI";
 }
 export interface ClientCasesResponse {

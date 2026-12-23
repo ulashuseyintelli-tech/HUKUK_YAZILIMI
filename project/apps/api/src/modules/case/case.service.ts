@@ -113,7 +113,7 @@ import { lockOperationOwnerInTx, validateResponsibleSelection } from "./responsi
 import { isTaskViewScopeEnabled, TASK_VIEW_ALL_KEY, taskViewWhereFor } from "../task/task-view-scope";
 import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
 import { isCaseViewScopeEnabled } from "./case-view-scope";
-import { CaseViewScopeService, requireCaseViewScope } from "./case-view-scope.service";
+import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from "./case-view-scope.service";
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
@@ -1602,6 +1602,9 @@ export class CaseService {
     const { status, expenseRequestStatus, clientId, noOwner, legalResponsibleMissing, responsibleLawyerId, responsibleStaffId, includeArchived, page = 1, limit = 20 } = params || {};
     // F02 P3-D1: görünüm kapsamı süzgeçlerden ÖNCE çözülür (bayrak açık + aktör yok → 403; sorgu hiç kurulmaz).
     const viewScope = await this.caseViewScope(tenantId, actorUserId);
+    // Y-4: dosyayı görmek masraf taleplerini görmek değildir. Son talep, durum süzgeci ve masraf toplamları masraf listesinin
+    // kapsamıyla okunur (bayrak kapalı ya da büro geneli izin → null = süzme yok).
+    const expenseScope = await embeddedExpenseScope(this.caseViewScopeService, tenantId, actorUserId);
 
     const where: any = { tenantId };
     // CS4: "Arşiv dahil" checkbox'ı önceden uçtan uca no-op'tu (FE api.ts hiç göndermiyordu, controller
@@ -1635,6 +1638,7 @@ export class CaseService {
       where.expenseRequests = {
         some: {
           status: expenseRequestStatus,
+          ...(expenseScope ? { AND: [expenseScope] } : {}),
         },
       };
     }
@@ -1687,6 +1691,7 @@ export class CaseService {
             select: { date: true },
           },
           expenseRequests: {
+            where: expenseScope ?? undefined,
             orderBy: { createdAt: 'desc' },
             take: 1,
             select: { id: true, status: true, totalAmount: true, dueDate: true, sentAt: true },
@@ -1705,7 +1710,7 @@ export class CaseService {
     // FINAL R01 D05-4: vekâlet durumu bütün alacaklı müvekkillerden, liste için tek sorguyla okunur.
     const hasValidPoa = await loadCasePoaCoverage(this.prisma, tenantId, cases, now);
     // B02-EK-5: masraf ölçüsü müvekkilin dosyalarıyla ortaktır (iptal hariç; tahsil edilen = kayıtlı ödemeler).
-    const expenseSummaryOf = await loadCaseExpenseSummaries(this.prisma, tenantId, cases);
+    const expenseSummaryOf = await loadCaseExpenseSummaries(this.prisma, tenantId, cases, expenseScope);
     const casesWithExtras = await Promise.all(
       cases.map(async (c) => {
         // Son işlem tarihi
@@ -1764,9 +1769,9 @@ export class CaseService {
           // Finansal özet
           totalClaim,
           totalCollected,
-          // totalExpense, expenseCollected, expenseTotals
+          // totalExpense, expenseCollected, expenseTotals (null → bkz. CaseExpenseSummary)
           ...expenseSummaryOf(c),
-          // Masraf talebi durumu
+          // Masraf talebi durumu (kapsamdaki son talep)
           latestExpenseRequest: c.expenseRequests?.[0] || null,
           expenseRequestStatus: c.expenseRequests?.[0]?.status || null,
           // lifecycleEvents ve collections'ı response'dan çıkar (gereksiz)

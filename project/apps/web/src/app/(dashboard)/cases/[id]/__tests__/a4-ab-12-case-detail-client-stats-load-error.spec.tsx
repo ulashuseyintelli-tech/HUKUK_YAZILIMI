@@ -398,9 +398,10 @@ describe('Müvekkil iş kartı drawer — ortak alacaklı dosyalar (FINAL-R01 B1
 /**
  * B02-EK-5 (owner kararı: b) — kartın "Masraf" değeri sunucunun para birimi başına verdiği ölçüyü okur
  * (`expenseTotals`: iptal hariç; ödenen = kayıtlı ödemeler): kısmi ödeme yazıyla görünür, farklı para birimi dosyanın
- * para birimine katılmaz.
+ * para birimine katılmaz. Y-4 — bir dosyanın masrafı kullanıcının kapsamı dışındaysa (`expenseTotals: null`) sayı yerine
+ * "—" ve neden yazılır.
  */
-describe('Müvekkil iş kartı drawer — masraf ölçüsü (B02-EK-5)', () => {
+describe('Müvekkil iş kartı drawer — masraf ölçüsü (B02-EK-5, Y-4)', () => {
   const row = (id: string, extra: Record<string, unknown>) => ({
     id, status: 'ACTIVE', currency: 'TRY', lastActionDate: new Date().toISOString(),
     clientId: TEST_CLIENT.id, client: { id: TEST_CLIENT.id, name: TEST_CLIENT.name }, totalClaim: 1000, ...extra,
@@ -412,6 +413,7 @@ describe('Müvekkil iş kartı drawer — masraf ölçüsü (B02-EK-5)', () => {
     if (!box) throw new Error(`${currency} kutusu yok`);
     return within(box);
   };
+  const HIDDEN_REASON = 'Masraf toplamı gösterilmiyor: bazı masraf talepleri görüntüleme kapsamınız dışında.';
   const digits = (text: string | null | undefined) => (text ?? '').replace(/[^0-9]/g, '');
   const expenseOf = (currency: string) => currencyBox(currency).getByText('Masraf').previousElementSibling;
   const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
@@ -431,6 +433,18 @@ describe('Müvekkil iş kartı drawer — masraf ölçüsü (B02-EK-5)', () => {
     expect(digits(expenseOf('TRY')?.textContent)).toBe('2000');
     expect(digits(currencyBox('TRY').getByText(/^Ödenen:/).textContent)).toBe('1200');
     expect(expenseOf('TRY')?.className).toContain('text-amber-600'); // kısmen ödendi
+    expect(screen.queryByText(HIDDEN_REASON)).toBeNull();
+  });
+
+  it('masrafı kapsam dışında kalan dosya varken eksik toplam ve sıfır yazılmaz: "—" ve neden görünür, diğer tutarlar kalır', async () => {
+    await openWith([
+      row('m-gorunen', { totalExpense: 1920, expenseCollected: 1200, expenseTotals: [{ currency: 'TRY', total: 1920, collected: 1200 }] }),
+      row('m-gizli', { totalExpense: null, expenseCollected: null, expenseTotals: null }),
+    ]);
+    expect(expenseOf('TRY')?.textContent).toBe('—');
+    expect(currencyBox('TRY').queryByText(/^Ödenen:/)).toBeNull();
+    expect(screen.getAllByText(HIDDEN_REASON)).toHaveLength(1);
+    expect(digits(currencyBox('TRY').getByText('Alacak').previousElementSibling?.textContent)).toBe('2000');
   });
 
   it('farklı para birimleri tek toplamda birleşmez: dövizli dosyanın TL masrafı TRY kutusunda yazılır', async () => {

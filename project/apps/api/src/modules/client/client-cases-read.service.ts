@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, NotFoundException, Optional } from '@n
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { loadCaseExpenseSummaries, type CaseExpenseSummary } from '../case/case-expense-summary';
-import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from '../case/case-view-scope.service';
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from '../case/iik78-inactivity';
 import { EXCLUDE_ALLOCATION_HELD_COLLECTIONS } from '../collection/collection-allocation-hold';
 import { assertClientObjectScope } from './client-object-scope';
@@ -75,7 +75,8 @@ export class ClientCasesReadService {
   /**
    * Kapılar (sırayla): (1) müvekkil nesne kapsamı — diğer müvekkil okuma uçlarıyla AYNI (`assertClientObjectScope`;
    * başka büro / kapsam dışı / yok → 404, okuma yetkisi olmayan hesap → 403); (2) müvekkil aktif; (3) dosya görünüm
-   * kapsamı — `CaseService.findAll` ile AYNI kaynak (bayrak kapalı → süzme yok; açık + çözülemez → 403).
+   * kapsamı — `CaseService.findAll` ile AYNI kaynak (bayrak kapalı → süzme yok; açık + çözülemez → 403); (4) masraf alanları
+   * için masraf görünüm kapsamı (Y-4; kendi bayrağı, aynı fail-closed) — satırı değil yalnız masraf toplamlarını daraltır.
    * Arşivli dosyalar hariç; sıralama `updatedAt desc` (+ kararlı ikincil anahtar `id`); `total` aynı `where` ile.
    * Sayfa başına sabit sayıda sorgu (dosya başına sorgu yok).
    */
@@ -91,6 +92,7 @@ export class ClientCasesReadService {
     const client = await this.prisma.client.findFirst({ where: { id: clientId, tenantId, isActive: true }, select: { id: true } });
     if (!client) throw new NotFoundException('Client not found');
     const viewScope = (await requireCaseViewScope(this.caseViewScope)?.scopeWhere(tenantId, actorUserId)) ?? null;
+    const expenseScope = await embeddedExpenseScope(this.caseViewScope, tenantId, actorUserId);
 
     // Üyelik ve görünüm kapsamı AND katmanında KESİŞİR; büro sınırı ve arşiv süzgeci üst düzeyde açıktır.
     const where: Prisma.CaseWhereInput = {
@@ -129,7 +131,7 @@ export class ClientCasesReadService {
         where: { tenantId, caseId: { in: caseIds }, status: 'CONFIRMED', ...EXCLUDE_ALLOCATION_HELD_COLLECTIONS },
         _sum: { amount: true },
       }),
-      loadCaseExpenseSummaries(this.prisma, tenantId, rows),
+      loadCaseExpenseSummaries(this.prisma, tenantId, rows, expenseScope),
       this.prisma.claimItem.groupBy({
         by: ['caseId'],
         where: { tenantId, caseId: { in: caseIds } },
