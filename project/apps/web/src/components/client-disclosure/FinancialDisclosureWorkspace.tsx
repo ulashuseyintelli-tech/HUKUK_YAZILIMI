@@ -12,7 +12,7 @@ import {
 import { DisclosureCorrectionPanel } from './DisclosureCorrectionPanel';
 import { DisclosureCancelPanel } from './DisclosureCancelPanel';
 import { DisclosureSendClosurePanel } from './DisclosureSendClosurePanel';
-import { isDisclosureSendClosed, readDisclosureSendClosure } from './disclosure-send-closure';
+import { readDisclosureSendClosure } from './disclosure-send-closure';
 import { DisclosureStatusBadge } from './DisclosureStatusBadge';
 import { DisclosurePreparationPanel } from './DisclosurePreparationPanel';
 import { DisclosurePreviewPanel } from './DisclosurePreviewPanel';
@@ -67,10 +67,10 @@ function SourceChangedWarning({ detail }: { detail: OfficeDisclosureDetail }) {
 
 /**
  * F09 K5 — tutarı değişmeyen düzeltmede engellemeyen uyarı: karar düğmelerinin üstünde durur, hiçbirini kapatmaz.
- * Karşılaştırma sunucudadır; alan ortak okuma tipinde henüz olmadığı için savunmalı okunur.
+ * Karşılaştırma sunucudadır; alanı göndermeyen eski sunucuda uyarı yazılmaz.
  */
 function AmountsUnchangedNotice({ detail }: { detail: OfficeDisclosureDetail }) {
-  if ((detail as { correctionAmountsUnchanged?: unknown }).correctionAmountsUnchanged !== true) return null;
+  if (detail.correctionAmountsUnchanged !== true) return null;
   return (
     <p
       role="note"
@@ -127,7 +127,7 @@ function DisclosureList({
                 <td className="py-2 pr-3">v{item.version}</td>
                 <td className="py-2 pr-3">
                   <div className="flex flex-wrap gap-1">
-                    <DisclosureStatusBadge status={item.status} sendClosed={isDisclosureSendClosed(item)} />
+                    <DisclosureStatusBadge status={item.status} sendClosed={item.sendClosed === true} />
                     <CurrentEffectiveMark active={item.isCurrentEffective} />
                   </div>
                 </td>
@@ -268,7 +268,7 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
           {detail.isSuccess ? (
             <div className="mt-3 space-y-3 text-sm">
               <div className="flex flex-wrap items-center gap-2">
-                <DisclosureStatusBadge status={detail.data.status} sendClosed={isDisclosureSendClosed(detail.data)} />
+                <DisclosureStatusBadge status={detail.data.status} sendClosed={detail.data.sendClosed === true} />
                 <CurrentEffectiveMark active={detail.data.isCurrentEffective} />
               </div>
               <SourceChangedWarning detail={detail.data} />
@@ -321,7 +321,7 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
                           setSelectedVersionId(item.versionId);
                         }}>Sürüm {item.version}</button>
                         <div className="flex flex-wrap gap-1">
-                          <DisclosureStatusBadge status={item.status} sendClosed={isDisclosureSendClosed(item)} />
+                          <DisclosureStatusBadge status={item.status} sendClosed={item.sendClosed === true} />
                           <CurrentEffectiveMark active={isCurrentEffective} />
                         </div>
                       </div>
