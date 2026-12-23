@@ -50,20 +50,27 @@ export function describeClientInfoRequestSendFailure(error: unknown): ClientInfo
         allowRetry: false,
         text: 'Müvekkil kartında kayıtlı e-posta adresi yok; hiçbir e-posta gönderilmedi. Önce müvekkil kartına e-posta adresi ekleyin.',
       };
-    case 'CLIENT_INFO_REQUEST_EMAIL_FAILED':
+    case 'CLIENT_INFO_REQUEST_EMAIL_FAILED': {
+      // Y-62: nedeni (geçici arıza, ayar eksiği, kapalı gönderim) sunucu bilir; iletisi gösterilir, form bağlantısının
+      // akıbetini de taşır. Ne yapılacağını söylemiyorsa bugünkü öneri eklenir.
+      const message = typeof body?.message === 'string' ? body.message.trim() : '';
       if (body?.emailProviderUnavailable === true) {
         // Sorun adreste değil yapılandırmada: düzeltme penceresi açmak kullanıcıyı yanıltır.
         return {
           kind: 'failed',
           allowRetry: false,
-          text: 'E-posta gönderimi bu ortamda yapılandırılmamış; hiçbir e-posta gönderilmedi ve talep kaydı oluşturulmadı. Sistem yöneticisine bildirin.',
+          text: message ? (/sistem yöneticisi/i.test(message) ? message : `${message} Sistem yöneticisine bildirin.`)
+            : 'E-posta gönderimi bu ortamda yapılandırılmamış; hiçbir e-posta gönderilmedi ve talep kaydı oluşturulmadı. Sistem yöneticisine bildirin.',
         };
       }
       return {
         kind: 'failed',
         allowRetry: true,
-        text: `E-posta gönderilemedi; talep kaydı oluşturulmadı. Alıcı adresini kontrol edip yeniden gönderebilirsiniz.${link}`,
+        text: !message ? `E-posta gönderilemedi; talep kaydı oluşturulmadı. Alıcı adresini kontrol edip yeniden gönderebilirsiniz.${link}`
+          : message.includes('tekrar deneyin') ? message
+          : `${message} Alıcı adresini kontrol edip yeniden gönderebilirsiniz.`,
       };
+    }
     case 'CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE':
       return {
         kind: 'indeterminate',

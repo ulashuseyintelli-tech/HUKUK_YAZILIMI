@@ -65,6 +65,13 @@ describe('Hızlı e-posta — gönderim sonucu', () => {
     expect(screen.getByTestId('resend-form')).toBeTruthy();
   });
 
+  it('Y-62: geçici arızada sunucunun "tekrar deneyin" iletisi ekrana çıkar', async () => {
+    const text = 'Bilgi talebi e-postası gönderilemedi; talep kaydı oluşturulmadı. Lütfen birkaç dakika sonra tekrar deneyin.';
+    const message = await quickSend({ reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED', message: text });
+    expect(message.textContent).toBe(text);
+    expect(mocked.createClientInfoRequest).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['CLIENT_INFO_REQUEST_EMAIL_INDETERMINATE', 'Gönderim sonucu doğrulanamadı'],
     ['CLIENT_INFO_REQUEST_SENT_BUT_NOT_RECORDED', 'E-posta gönderildi ancak talep kaydı oluşturulamadı'],
