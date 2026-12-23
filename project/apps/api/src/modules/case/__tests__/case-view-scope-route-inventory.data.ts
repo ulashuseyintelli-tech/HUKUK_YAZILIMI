@@ -134,9 +134,9 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /cases/:caseId/balance", "KAPILI", ""],
     ["GET /cases/:caseId/balance/ledger", "KAPILI", ""],
     ["GET /cases/:caseId/balance/expense-actual-summary", "KAPILI", ""],
-    ["POST /cases/:caseId/balance/credit", "YAZIM", ""],
-    ["POST /cases/:caseId/balance/debit", "YAZIM", ""],
-    ["POST /cases/:caseId/balance/expense-actual", "YAZIM", ""],
+    ["POST /cases/:caseId/balance/credit", "KAPILI", ""],
+    ["POST /cases/:caseId/balance/debit", "KAPILI", ""],
+    ["POST /cases/:caseId/balance/expense-actual", "KAPILI", ""],
   ],
   "case-collateral/case-collateral.controller.ts": [
     ["POST /case-collaterals", "KAPILI", ""],

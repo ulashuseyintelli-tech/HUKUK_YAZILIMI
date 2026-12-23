@@ -20,6 +20,7 @@ const MODULES_DIR = resolve(__dirname, "../..");
 const MODULES = [
   "uyap", "uyap-export", "icrabot", "document", "ocr", "payment-instruction", "tebligat", "bank", "accounting-journal",
   "case-collateral", "case-instrument", "case-judgment", "case-lease", "claim-item", "claim-liability",
+  "case-balance",
 ];
 
 type WriteClass = "KAPILI" | "KAPILI_ICERDE" | "DOSYA_DISI" | "KARANTINA";
@@ -229,6 +230,11 @@ const WRITES: Record<string, readonly Entry[]> = {
   "claim-liability/claim-liability.controller.ts": [
     ["POST /cases/:caseId/claim-liability/preview", "KAPILI", ""],
     ["POST /cases/:caseId/claim-liability/request", "KAPILI", ""],
+  ],
+  "case-balance/case-balance.controller.ts": [
+    ["POST /cases/:caseId/balance/credit", "KAPILI", ""],
+    ["POST /cases/:caseId/balance/debit", "KAPILI", ""],
+    ["POST /cases/:caseId/balance/expense-actual", "KAPILI", ""],
   ],
 };
 
