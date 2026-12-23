@@ -535,6 +535,8 @@ src/modules/client-settlement/__tests__/client-payout-approval-window.http.db-ga
 # F02 P3 taramasi (09.11.2026) — kiraci siniri: GET /address-discovery/uyap-query/debtor/:caseDebtorId/suggestions
 #   UyapQueryService.getSuggestedQueries tenantId'yi kullanmiyordu; gercek HTTP + tek kullanimlik PostgreSQL.
 src/modules/address-discovery/__tests__/uyap-query-suggestions-tenant-boundary.http.db-gated.integration.spec.ts
+# FINAL-R03 K-EK-09: adres arastirmasinin 13 yazmasi dosya gorunum kapsaminda (arastirma, UYAP sorgusu, kurum yazisi, adres kopyalama, guven skoru); kapsam disi = var olmayan (404), yazim 0; kapali ayar davranisi ayni
+src/modules/address-discovery/__tests__/address-discovery-write-scope-r03.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-special-category-k73.http.db-gated.integration.spec.ts
 # F08 R03 PR-9: maskeli muvekkil yazimi reddi (gercek HTTP + PostgreSQL)
 src/modules/client/__tests__/client-masked-write-reject-f08.http.db-gated.integration.spec.ts
