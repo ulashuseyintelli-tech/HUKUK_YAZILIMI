@@ -324,6 +324,20 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
       expect((await gate("service-of-process")).body).toMatchObject({ isValid: true, errors: [] });
     });
 
+    it("Y-45: uyarının başlangıç tarihi geçersizse 400 ve açık ileti döner, satır yazılmaz; geçerli tarih yazılır", async () => {
+      const where = { tenantId: w.tA, userId: w.u.link };
+      const before = await db.limitationRiskLog.count({ where });
+      const post = (startDateInput?: unknown) => http.post(w.u.link, "/limitation-engine/log-risk", { ...risk(), startDateInput });
+      for (const value of ["15.03.2024", "03.04.2024", "abc", "2024-02-30", "2024-W10", "2024-03-15T10", ""]) {
+        const res = await post(value);
+        expect([value, res.status, JSON.stringify(res.body).includes("YYYY-AA-GG")]).toEqual([value, 400, true]);
+      }
+      expect(await db.limitationRiskLog.count({ where })).toBe(before);
+      for (const value of ["2024-03-15", "2024-03-15T00:00:00.000Z"]) expect([value, (await post(value)).body]).toEqual([value, { success: true }]);
+      const rows = await db.limitationRiskLog.findMany({ where, orderBy: { createdAt: "desc" }, take: 2 });
+      expect(rows.map((r) => r.startDateInput?.toISOString().slice(0, 10))).toEqual(["2024-03-15", "2024-03-15"]);
+    });
+
     it("Y-45: zamanaşımı uyarısı kaydı gerçekten yazılır ve işlemi yapanın adını taşır; yazılamazsa başarı dönmez", async () => {
       const where = { tenantId: w.tA, userId: w.u.link };
       const before = await db.limitationRiskLog.count({ where });

@@ -1,5 +1,5 @@
 import { Controller, Get, Post, Body, Query, UseGuards, Request } from '@nestjs/common';
-import { IsString, IsOptional, IsIn } from 'class-validator';
+import { IsDateString, IsString, IsOptional, IsIn, Matches } from 'class-validator';
 import { LimitationEngineService, LimitationCheckResult, EnforcementRecommendation } from './limitation-engine.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
@@ -62,6 +62,8 @@ export class RecommendEnforcementDto {
   role?: string;
 }
 
+const START_DATE_MESSAGE = 'Başlangıç tarihi geçersiz. Tarihi YYYY-AA-GG biçiminde gönderin.';
+
 export class LogLimitationRiskDto {
   @IsOptional()
   @IsString()
@@ -74,8 +76,10 @@ export class LogLimitationRiskDto {
   @IsString()
   role?: string;
 
+  // Yalnız ISO tarih: `new Date('03.04.2024')` hata vermez, 4 Mart okur; hafta / saat kısaltmaları ise Invalid Date üretir.
   @IsOptional()
-  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/, { message: START_DATE_MESSAGE })
+  @IsDateString({ strict: true }, { message: START_DATE_MESSAGE })
   startDateInput?: string;
 
   @IsIn(['GREEN', 'YELLOW', 'RED', 'UNKNOWN'])
