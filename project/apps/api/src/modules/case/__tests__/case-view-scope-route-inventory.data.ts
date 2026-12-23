@@ -711,6 +711,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
   ],
   "office-lifecycle/office-lifecycle.controller.ts": [
     ["GET /office-lifecycle/people/:type/:id/open-work", "KAPILI_ICERDE", "office-lifecycle/office-lifecycle.service.ts::openWork"],
+    ["GET /office-lifecycle/people/:type/:id/transfer-history", "KAPILI_ICERDE", "office-lifecycle/office-lifecycle.service.ts::transferHistory"],
     ["POST /office-lifecycle/people/:type/:id/freeze-access", "YAZIM", ""],
     ["POST /office-lifecycle/people/:type/:id/transfer", "YAZIM", ""],
     ["POST /office-lifecycle/people/:type/:id/complete", "YAZIM", ""],

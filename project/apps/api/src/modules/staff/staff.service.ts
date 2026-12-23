@@ -118,9 +118,9 @@ export class StaffService {
   }
 
   // Tüm personeli listele
-  async findAll(tenantId: string) {
+  async findAll(tenantId: string, includeInactive = false) {
     const rows = await this.prisma.staffMember.findMany({
-      where: { tenantId, isActive: true },
+      where: { tenantId, ...(includeInactive ? {} : { isActive: true }) },
       orderBy: [{ staffType: 'asc' }, { sortOrder: 'asc' }, { firstName: 'asc' }],
     });
     return rows.map((row) => this.maskListRow(row));

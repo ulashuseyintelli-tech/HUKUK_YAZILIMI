@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { AlertTriangle, ExternalLink } from "lucide-react";
 import type { DepartureCard, DepartureItem, TransferItem, TransferPlan } from "@/lib/office-lifecycle-api";
+import { TURKEY_CALENDAR_TIME_ZONE } from "@/lib/turkey-calendar";
 
 const labels = {
   TASK: "Görev", REJECTED_UNASSIGNED: "Reddedilmiş, atanmamış görev", AUTO_SYSTEM: "Sistemin kapattığı görev",
@@ -15,6 +16,9 @@ const channels = {
   ESCALATION_MANAGER: "Yönetici", ESCALATION_FOUNDER: "Kurucu", TEAM_LEAD: "Ekip lideri",
   POA_EXPIRY: "Vekâlet süresi", OP_STAFF_TYPE: "Personel türü",
 };
+const trTimestamp = new Intl.DateTimeFormat("tr-TR", {
+  timeZone: TURKEY_CALENDAR_TIME_ZONE, day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
+});
 const cardKey = (card: DepartureCard) => card.cardType + ":" + card.cardId;
 const itemKey = (item: DepartureItem) => [item.kind, item.id, item.channel].join(":");
 const action = "rounded-lg bg-stone-900 px-4 py-2 font-medium text-white disabled:opacity-45";
@@ -36,6 +40,16 @@ function WorkLabel({ item }: { item: DepartureItem }) {
       {item.lastRecipient && <p className="font-medium text-amber-900">Bu kişi son alıcı. Bildirimler için yeni bir alıcı belirleyin.</p>}
       {item.noEligibleReviewer && <p className="font-medium text-amber-900">Uygun kontrolcü yok. Görevin kontrol yetkilerini gözden geçirin.</p>}
     </div>
+  );
+}
+
+/** Kullanıldığı yerler: izin dönemindeki önceki devirler ve pasif kartın devir geçmişi. */
+export function TransferReceipt({ row }: { row: { at: string; transferred: number; unassigned: number; addedToCase: number } }) {
+  return (
+    <p>
+      {trTimestamp.format(new Date(row.at))} · {row.transferred - row.unassigned} iş devredildi, {row.unassigned} görev atamasız bırakıldı
+      {row.addedToCase > 0 && " · Avukat " + row.addedToCase + " dosyaya eklendi"}
+    </p>
   );
 }
 

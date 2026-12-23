@@ -55,6 +55,8 @@ src/modules/person-availability/__tests__/manager-continuity.db-gated.integratio
 # F04 R03: açık iş envanteri, erişim kapatma ve eşzamanlı devir
 src/modules/office-lifecycle/__tests__/open-work.db-gated.integration.spec.ts
 src/modules/office-lifecycle/__tests__/office-lifecycle.db-gated.integration.spec.ts
+# FINAL-R01 D03-e: pasif kartin izin ve devir gecmisi salt okunur; yetkisiz, baska buro ve kapsam disi okuma kapali.
+src/modules/office-lifecycle/__tests__/passive-card-history-d03e.http.db-gated.integration.spec.ts
 src/modules/office-lifecycle/__tests__/lifecycle-concurrency.db-gated.integration.spec.ts
 src/modules/person-absence/__tests__/person-absence.db-gated.integration.spec.ts
 src/modules/staff/__tests__/staff-account-reopen-o5b.http.db-gated.integration.spec.ts

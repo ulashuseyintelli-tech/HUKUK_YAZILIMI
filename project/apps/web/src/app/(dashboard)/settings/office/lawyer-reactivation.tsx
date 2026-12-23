@@ -4,10 +4,13 @@ import { useState } from "react";
 import { listInactiveLawyers, reactivateLawyer, type InactiveLawyer } from "@/lib/office-lifecycle-api";
 import { useSubmitLock } from "@/lib/use-submit-lock";
 import { runMutation } from "@/lib/mutation-outcome";
+import { HistoryButtons, passiveLabel, type OpenHistory } from "./passive-history";
 
-export function LawyerReactivation({ refresh, onStale }: {
+export function LawyerReactivation({ refresh, onStale, onHistory }: {
   refresh: () => Promise<void>;
   onStale: (message: string) => void;
+  /** Yoksa geçmiş girişleri çizilmez (yetki doğrulanmadı ya da düştü). */
+  onHistory?: OpenHistory;
 }) {
   const lock = useSubmitLock();
   const [busy, setBusy] = useState(false);
@@ -76,6 +79,9 @@ export function LawyerReactivation({ refresh, onStale }: {
               <div>
                 <p className="font-medium">{fullName}</p>
                 <p className="text-xs text-stone-600">{card.barCity || "Baro ili belirtilmemiş"} · {card.barNumber || "Sicil numarası belirtilmemiş"}</p>
+                {onHistory && <HistoryButtons onOpen={onHistory} card={{
+                  cardType: "LAWYER", cardId: card.id, label: passiveLabel(fullName, card.id, cards.map(other => `${other.name} ${other.surname}`)),
+                }} />}
               </div>
               {selected?.id !== card.id && (
                 <button type="button" disabled={busy} aria-label={`${fullName} kartını incele`} className="text-indigo-700" onClick={() => setSelected(card)}>İncele</button>
