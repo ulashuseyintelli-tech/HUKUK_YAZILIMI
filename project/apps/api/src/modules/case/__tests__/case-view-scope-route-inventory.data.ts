@@ -460,7 +460,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /cost-packages", "DOSYA_DISI", "paket tanımı"],
     ["POST /cost-packages/compute", "KAPILI", ""],
     ["GET /cost-packages/:code", "DOSYA_DISI", "paket tanımı"],
-    ["POST /cost-packages", "YAZIM", ""],
+    ["POST /cost-packages", "DOSYA_DISI", "büroya özel masraf paketi tanımı"],
   ],
   "debtor/address.controller.ts": [
     ["GET /debtors/:debtorId/addresses", "DOSYA_DISI", "borçlu ana kaydı (adres / sayım)"],
@@ -542,9 +542,9 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /documents/case/:caseId/alacak-haczi-talebi", "KAPILI", ""],
   ],
   "expense-block-reason/expense-block-reason.controller.ts": [
-    ["POST /expense-block-reasons/case/:caseId", "YAZIM", ""],
-    ["POST /expense-block-reasons/:id/resolve", "YAZIM", ""],
-    ["POST /expense-block-reasons/:id/cancel", "YAZIM", ""],
+    ["POST /expense-block-reasons/case/:caseId", "KAPILI", ""],
+    ["POST /expense-block-reasons/:id/resolve", "KAPILI", ""],
+    ["POST /expense-block-reasons/:id/cancel", "KAPILI", ""],
     ["GET /expense-block-reasons/case/:caseId", "BASKA_KAPI", "masraf görünüm kapsamı (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED; owner S2 09.11.2026): dosyanın bütün taleplerinden üretilen okuma → büro geneli izin ya da dosya bağı (assertCaseExpensesVisible)"],
   ],
   "expense-request/expense-request.controller.ts": [
@@ -596,10 +596,10 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
   ],
   "group/group.controller.ts": [
     ["GET /groups", "ISTISNA", "owner kapsam dışı: groups tanımları"],
-    ["GET /groups/:id", "ISTISNA", "owner kapsam dışı: groups tanımları"],
-    ["POST /groups", "YAZIM", ""],
+    ["GET /groups/:id", "KAPILI_ICERDE", "caseRowFilter"],
+    ["POST /groups", "DOSYA_DISI", "büro grup tanımı (dosyaya atama ayrı uç)"],
     ["GET /cases/:caseId/groups", "KAPILI", ""],
-    ["POST /cases/:caseId/groups/:groupId", "YAZIM", ""],
+    ["POST /cases/:caseId/groups/:groupId", "KAPILI", ""],
   ],
   "icrabot/v28-engine/v28-engine.controller.ts": [
     ["POST /icrabot/v28/events", "KAPILI", ""],

@@ -407,6 +407,9 @@ src/modules/expense-request/__tests__/expense-payment-reversal.http.db-gated.int
 src/modules/case-balance/__tests__/finance-cards-payment.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): masraf avansi yazim uclari (kredi / dusum / gerceklesen masraf) dosya gorunum kapsami ister; kapsam disi 404 + avans / defter / yevmiye satiri degismez - gercek HTTP + disposable PostgreSQL.
 src/modules/case-balance/__tests__/case-balance-case-write-scope.http.db-gated.integration.spec.ts
+# K-EK-09 (owner 23.12.2026): masraf blok gerekcesi olusturma / cozme / iptal dosya kapsami ister; dosyaya grup atama / kaldirma dosya kapsami ister ve grup detayina gomulen dosya satirlari yalniz gorunen dosyalardan gelir - gercek HTTP + disposable PostgreSQL.
+src/modules/expense-block-reason/expense-block-reason-case-write-scope.http.db-gated.integration.spec.ts
+src/modules/group/__tests__/group-case-scope.http.db-gated.integration.spec.ts
 # F02 P3-D3b-1 (owner 08.11.2026): dosya kayitlarinin dosya kimlikli okuma yollari (teminat/cek-senet/ilam/kira, 8 GET) - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-view-scope-records.http.db-gated.integration.spec.ts
 # F02 P3-D3b-2 (owner 08.11.2026): kendi kimlikli dosya nesneleri (kayit :id, ucret sozlesmesi, dosya-muvekkil bagi; 7 GET) - gercek HTTP + disposable PostgreSQL.

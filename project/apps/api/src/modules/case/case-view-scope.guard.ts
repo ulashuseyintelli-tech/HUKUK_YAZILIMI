@@ -87,6 +87,7 @@ export const CASE_OBJECT_NOT_FOUND: Readonly<Record<CaseScopedObjectKind, string
   clientOffset: "Mahsup kaydı bulunamadı", // ClientOffsetService.getOffsetDetail ile aynı gövde
   clientIntelStatement: "İstihbarat beyanı bulunamadı", // ClientIntelStatementService.findOne ile aynı gövde
   clientIntakeSubmission: "Gönderim bulunamadı", // ClientIntakeReviewService.getOne ile aynı gövde
+  expenseBlockReason: "Blok gerekçesi bulunamadı", // ExpenseBlockReasonService.findOwned ile aynı gövde
 };
 
 /**

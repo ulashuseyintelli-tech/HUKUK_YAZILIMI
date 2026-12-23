@@ -20,7 +20,7 @@ const MODULES_DIR = resolve(__dirname, "../..");
 const MODULES = [
   "uyap", "uyap-export", "icrabot", "document", "ocr", "payment-instruction", "tebligat", "bank", "accounting-journal",
   "case-collateral", "case-instrument", "case-judgment", "case-lease", "claim-item", "claim-liability",
-  "case-balance",
+  "case-balance", "cost-package", "expense-block-reason", "group",
 ];
 
 type WriteClass = "KAPILI" | "KAPILI_ICERDE" | "DOSYA_DISI" | "KARANTINA";
@@ -32,6 +32,7 @@ const BUNDLE_NOTE = "büro düzeyi otomasyon paketi / parametre / reçete yönet
 const RECORDER_NOTE = "UI harita kaydı; dosya verisi yok (modül kayıtlı da değil)";
 const QUARANTINE_NOTE = "modül kayıtlı değil; bağlanmadan önce nesnenin dosyası çözülüp kapsam uygulanmalı";
 const QUARANTINE_QUEUE_NOTE = "modül kayıtlı değil; bağlanmadan önce işlenen kuyruk görünen dosyalarla sınırlanmalı";
+const GROUP_NOTE = "büro grup tanımı (ad / renk / müvekkil bağı); dosya bağı kurmaz ve kaldırmaz, dosyaya atama ayrı uçtur";
 const V28_VISIBILITY = "caseVisibility(";
 
 const WRITES: Record<string, readonly Entry[]> = {
@@ -235,6 +236,22 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /cases/:caseId/balance/credit", "KAPILI", ""],
     ["POST /cases/:caseId/balance/debit", "KAPILI", ""],
     ["POST /cases/:caseId/balance/expense-actual", "KAPILI", ""],
+  ],
+  "cost-package/cost-package.controller.ts": [
+    ["POST /cost-packages/compute", "KAPILI", ""],
+    ["POST /cost-packages", "DOSYA_DISI", "büroya özel masraf paketi tanımı; dosya kimliği almaz, dosyaya yazmaz"],
+  ],
+  "expense-block-reason/expense-block-reason.controller.ts": [
+    ["POST /expense-block-reasons/case/:caseId", "KAPILI", ""],
+    ["POST /expense-block-reasons/:id/resolve", "KAPILI", ""],
+    ["POST /expense-block-reasons/:id/cancel", "KAPILI", ""],
+  ],
+  "group/group.controller.ts": [
+    ["POST /groups", "DOSYA_DISI", GROUP_NOTE],
+    ["PUT /groups/:id", "DOSYA_DISI", GROUP_NOTE],
+    ["DELETE /groups/:id", "DOSYA_DISI", GROUP_NOTE],
+    ["POST /cases/:caseId/groups/:groupId", "KAPILI", ""],
+    ["DELETE /cases/:caseId/groups/:groupId", "KAPILI", ""],
   ],
 };
 

@@ -1,15 +1,19 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Optional, Param, Query, UseGuards } from '@nestjs/common';
 import { GroupService } from './group.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { CaseViewScoped } from '../case/case-view-scope.guard';
+import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 
 // F02-D-2 dilim 5 (owner ek talimatı 30.10.2026): VIEWER grup oluşturamaz / güncelleyemez / silemez (3 yazma). Kapalı kural OWN-13 §51 / AK-1a / B4-B6 `ViewerWriteDenyGuard`; okuma uçları DEĞİŞMEZ.
 @Controller('groups')
 @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
 export class GroupController {
-  constructor(private readonly service: GroupService) {}
+  constructor(
+    private readonly service: GroupService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
+  ) {}
 
   // Tüm grupları listele
   @Get()
@@ -21,13 +25,16 @@ export class GroupController {
     return { success: true, data };
   }
 
-  // Grup detayı
+  // Grup detayı. Tanım büro düzeyidir (owner kapsam dışı kararı); içine gömülen DOSYA satırları (büro dosya no + icra dosya no)
+  // kimliği bellidir → bayrak açıkken yalnız aktöre görünen dosyalardan gelir (K-EK-09 / R03 §3). Dosya sayısı değişmez.
   @Get(':id')
   async findOne(
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
     @Param('id') id: string,
   ) {
-    const data = await this.service.findOne(tenantId, id);
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, userId);
+    const data = await this.service.findOne(tenantId, id, caseFilter);
     return { success: true, data };
   }
 
@@ -80,6 +87,7 @@ export class CaseGroupController {
   }
 
   // Dosyaya grup ata
+  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post(':groupId')
   async assignGroup(
     @CurrentUser('tenantId') tenantId: string,
@@ -92,6 +100,7 @@ export class CaseGroupController {
   }
 
   // Dosyadan grup çıkar
+  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Delete(':groupId')
   async removeGroup(
     @CurrentUser('tenantId') tenantId: string,

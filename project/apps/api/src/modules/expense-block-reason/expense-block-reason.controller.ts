@@ -7,6 +7,8 @@ import { ExpenseBlockReasonService } from './expense-block-reason.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { assertCaseExpensesVisible } from '../expense-request/expense-view-scope';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
+import { CaseViewScoped, CaseViewScopedByObject } from '../case/case-view-scope.guard';
+import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import {
   CreateExpenseBlockReasonDto,
   TransitionExpenseBlockReasonDto,
@@ -29,25 +31,30 @@ export class ExpenseBlockReasonController {
     private readonly service: ExpenseBlockReasonService,
     @Optional() private readonly prisma?: PrismaService,
     @Optional() private readonly workScope?: WorkScopePermissionService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   /**
    * Savunma kaydı oluştur (OPEN)
    * POST /expense-block-reasons/case/:caseId
    */
+  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post('case/:caseId')
   async create(
     @Req() req: AuthRequest,
     @Param('caseId') caseId: string,
     @Body() dto: CreateExpenseBlockReasonDto,
   ) {
-    return this.service.create(req.user.tenantId, caseId, req.user.id, dto);
+    // K-EK-09: gövdedeki masraf talebi görünmeyen bir dosyaya aitse olmayan taleple aynı 404'ü alır (varlık sızmaz).
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
+    return this.service.create(req.user.tenantId, caseId, req.user.id, dto, caseFilter);
   }
 
   /**
    * Gerekçeyi çöz (OPEN → RESOLVED)
    * POST /expense-block-reasons/:id/resolve
    */
+  @CaseViewScopedByObject('expenseBlockReason', 'id') // K-EK-09: dosya kayıttan çözülür (kapsam dışı / yok aynı 404)
   @Post(':id/resolve')
   async resolve(
     @Req() req: AuthRequest,
@@ -61,6 +68,7 @@ export class ExpenseBlockReasonController {
    * Gerekçeyi iptal et (OPEN → CANCELLED) — silinmez
    * POST /expense-block-reasons/:id/cancel
    */
+  @CaseViewScopedByObject('expenseBlockReason', 'id') // K-EK-09: dosya kayıttan çözülür (kapsam dışı / yok aynı 404)
   @Post(':id/cancel')
   async cancel(
     @Req() req: AuthRequest,
