@@ -304,6 +304,7 @@ src/modules/client/__tests__/client-legal-hold-b03.spec.ts
 src/modules/client/__tests__/client-special-category-b04.spec.ts
 #     C3-B05 (§13/9): POA gecerlilik matrisi + efektif capability tek kapisi (POA siz dort yetki etkisiz).
 src/modules/client/__tests__/client-poa-capability-binding-b05.spec.ts
+src/modules/client/__tests__/client-poa-validity-y20.spec.ts
 #     C3-B06 (§13/10): UYAP aktarim gate CLIENT tarafi — POA+dayanak, break-glass yok, deny audit.
 src/modules/client/__tests__/client-uyap-transfer-gate-b06.spec.ts
 #     C3-B07: hukuki audit uniform contract — katalog drift-guard + kanal kurali + PII dogrulayici.
@@ -473,6 +474,7 @@ src/modules/client-settlement/__tests__/distribution-recommendation.http-smoke.s
 #     JWT tenant/actor scope, strict WRITE+PUBLICATION fail-closed gates, canonical approval
 #     and publication service sequencing, and no direct dispatch bypass (SAF, DB-siz).
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure.controller.spec.ts
+src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-restricted-profile-y33.spec.ts
 
 #   PR-1.3 (#2339) FD tuketilmis onay karari kurtarma — reconcileConsumedOfficeApproval (SAF, DB-siz)
 #     #2339 spec'i ekledi ama hicbir manifeste eklemedi (dogrulama yalniz yerel modul kosusuydu);

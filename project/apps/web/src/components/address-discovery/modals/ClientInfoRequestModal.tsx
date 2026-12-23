@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Button, Spinner } from '@hukuk/ui';
 import { X, Mail, Send } from 'lucide-react';
 import { api, CreateClientInfoRequestDTO } from '@/lib/api';
@@ -35,6 +35,7 @@ export function ClientInfoRequestModal({
   debtorName,
   onSuccess,
 }: ClientInfoRequestModalProps) {
+  const fieldId = useId();
   const [loading, setLoading] = useState(false);
   // F08 R03 PR-2: gönderim hatası satır içinde gösterilir. E-posta alıcıya ulaşmış olabilecekse
   // (belirsiz sonuç / gönderildi ama kaydedilemedi) aynı pencereden yeniden gönderim KAPANIR.
@@ -215,10 +216,11 @@ Saygılarımızla`
         <form onSubmit={handleSubmit} className="p-4 space-y-4">
           {/* Email To */}
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor={`${fieldId}-recipient`} className="block text-sm font-medium text-gray-700 mb-1">
               Alıcı Email *
             </label>
             <input
+              id={`${fieldId}-recipient`}
               type="email"
               data-testid="client-info-request-recipient"
               value={emailTo}
@@ -275,10 +277,11 @@ Saygılarımızla`
 
           {/* Subject */}
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor={`${fieldId}-subject`} className="block text-sm font-medium text-gray-700 mb-1">
               Konu
             </label>
             <input
+              id={`${fieldId}-subject`}
               type="text"
               value={emailSubject}
               onChange={(e) => setEmailSubject(e.target.value)}
@@ -288,10 +291,11 @@ Saygılarımızla`
 
           {/* Body */}
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor={`${fieldId}-body`} className="block text-sm font-medium text-gray-700 mb-1">
               Mesaj
             </label>
             <textarea
+              id={`${fieldId}-body`}
               data-testid="client-info-request-body"
               value={emailBody}
               onChange={(e) => setEmailBody(e.target.value)}
