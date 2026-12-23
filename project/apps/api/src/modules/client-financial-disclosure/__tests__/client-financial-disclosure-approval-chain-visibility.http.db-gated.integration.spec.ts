@@ -787,10 +787,11 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
       await post(ctx.http, v2, 'publish', uP1).expect(201);
 
       const [first, second] = providerCalls;
+      const [greeting, ...rest] = first.text!.split('\n');
       expect(second).toEqual({
         to: first.to,
         subject: first.subject.replace(' — ', ' (önceki bildirimin düzeltilmiş hâlidir) — '),
-        text: first.text!.replace('\n', '\nBu bildirim, önceki bildirimin düzeltilmiş hâlidir.\n'),
+        text: [greeting, 'Bu bildirim, önceki bildirimin düzeltilmiş hâlidir.', ...rest].join('\n'),
       });
       expect(parseClientFinancialDisclosureRenderOutput(sealed)).toEqual(rendered);
       expect(rendered).toMatchObject({ subject: second.subject, text: second.text });
