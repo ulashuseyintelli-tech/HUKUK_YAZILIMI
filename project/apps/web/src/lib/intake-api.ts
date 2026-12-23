@@ -98,8 +98,8 @@ export function readIntakeBulkResult(
 }
 
 /**
- * Adres aktarımının sonucu mükerrer adres mi? Sunucu bu durumda yeni adres kaydı OLUŞTURMAZ ve
- * alanı aktarılmış saymaz; `lib/api.ts` tipi yalnız 'PROMOTED' bildirdiği için yanıt burada okunur.
+ * Adres aktarımının sonucu mükerrer adres mi? Sunucu bu durumda yeni adres kaydı OLUŞTURMAZ; alanı mevcut
+ * adrese bağlayıp kapatır (F08 K7). `lib/api.ts` tipi yalnız 'PROMOTED' bildirdiği için yanıt burada okunur.
  */
 export function isDuplicateAddressPromotion(response: unknown): boolean {
   return (response as { result?: unknown } | null)?.result === "DUPLICATE_ADDRESS";

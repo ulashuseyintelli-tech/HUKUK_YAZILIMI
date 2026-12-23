@@ -8,7 +8,8 @@
  *     yazılamadıysa bu girişimin form bağlantısı iptal edilir.
  *   - Reddedilen işlemde gönderim ve bağlantı üretimi BAŞLAMAZ (alıcı yok; üretimde test sağlayıcısı).
  *   - Belirsiz sonuçta otomatik tekrar gönderim yoktur.
- *   - Varsayılan alıcı kanonik çözümleyicidir; açıkça verilen alıcı değiştirilmez.
+ *   - Varsayılan alıcı kanonik çözümleyicidir; açıkça verilen KAYITLI alıcı değiştirilmez (kayıtlı olmayan
+ *     adresin reddi, F08 K3: client-info-request-registered-recipient-r03).
  *
  * Form bağlantısı servisi GERÇEKTİR (üretim + iptal veritabanında ölçülür). E-posta sağlayıcısı
  * TAKLİTTİR: gerçek alıcıya e-posta gitmez.
@@ -143,6 +144,10 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
     await prisma.tenant.delete({ where: { id: tenantId } }).catch(() => undefined);
   });
 
+  /** F08 K3: açıkça verilen alıcı müvekkil kartında kayıtlı olmalıdır. */
+  const registerChosenRecipient = () =>
+    prisma.clientContact.create({ data: { clientId, type: 'EMAIL', value: 'secilen@test.invalid', isPrimary: false } });
+
   /**
    * FINAL-R01 B15-1: talep kaydı artık bilgi talebi işleminin İÇİNDE yazılır; yazım hatası kök istemcide değil
    * işlem istemcisinde taklit edilir. Yalnız İLK işlem (bilgi talebi işlemi) etkilenir; beklentiler aynıdır.
@@ -169,6 +174,7 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
     const edited = 'Sayın müvekkilimiz,\n<script>alert(1)</script> & "özel" metin\nİkinci satır';
 
     it('düzenlenen metin: düz metin, HTML ve kayıt aynı metinden gelir; varsayılan şablon gönderilmez; HTML kaçışlıdır', async () => {
+      await registerChosenRecipient();
       const result: any = await service.createRequest(tenantId, { ...base(), emailTo: 'secilen@test.invalid', emailBody: edited }, actor());
       expect(sent).toHaveLength(1);
       expect(sent[0].to).toBe('secilen@test.invalid');
@@ -264,7 +270,8 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       expect((await requests()).map(row => row.emailTo).sort()).toEqual(['birincil@test.invalid', 'duz-alan@test.invalid', 'ikincil@test.invalid']);
     });
 
-    it('açıkça verilen alıcı değiştirilmez (birincil satır olsa da)', async () => {
+    it('açıkça verilen kayıtlı alıcı değiştirilmez (birincil satır olsa da)', async () => {
+      await registerChosenRecipient();
       await prisma.clientContact.create({ data: { clientId, type: 'EMAIL', value: 'birincil@test.invalid', isPrimary: true } });
       await service.createRequest(tenantId, { ...base(), emailTo: 'secilen@test.invalid' }, actor());
       expect(sent[0].to).toBe('secilen@test.invalid');

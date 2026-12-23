@@ -1,5 +1,6 @@
 import { assertClientObjectScope, clientObjectScope } from '../client/client-object-scope';
-import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger } from '@nestjs/common';
+import { assertOwnedObjectClientScope } from '../client/client-owned-object-scope';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { randomBytes, createHash } from 'crypto';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ClientIntakeLinkDeliveryStatus, ClientIntakeLinkStatus, Prisma } from '@prisma/client';
@@ -49,9 +50,19 @@ const DELIVERY_WITH_LINK_SELECT = {
 } as const;
 
 const REDACTED_INTAKE_URL = '[REDACTED_INTAKE_LINK]';
+/** Var olmayan ve kapsam dışındaki bağlantının ortak 404 metni (K-EK-09). */
+const INTAKE_LINK_NOT_FOUND = 'İntake linki bulunamadı';
 /** F08 R03 PR-6: dağıtıcı gönderimi atladığında teslim kaydına yazılan sabit, veri taşımayan açıklama. */
 export const INTAKE_LINK_DELIVERY_NOT_SENT_ERROR =
   'E-posta bu işlemde gönderilmedi: bildirim atlandı. Önceki bildirim kaydını kontrol edin.';
+
+/**
+ * K-EK-16: `ClientNotificationService.sendEmail` taşıyıcıya HİÇ gitmeden kapattığı talebe bu sabit nedenleri yazar.
+ * Böyle bir talep e-posta sunucusunca reddedilmiş DEĞİLDİR (adres ya da büro e-posta ayarı eksiktir).
+ */
+const EMAIL_NOT_ATTEMPTED_REASONS: ReadonlySet<string> = new Set(['client-not-found', 'recipient-missing', 'smtp-not-configured']);
+/** K-EK-16: iptal denetim kaydına yazılan, veri taşımayan neden. */
+type IntakeLinkRevokeReason = 'EMAIL_NOT_DELIVERED';
 
 type IntakeLinkWriteDb = Pick<PrismaService, 'clientIntakeLink'> | Prisma.TransactionClient;
 
@@ -64,7 +75,8 @@ type IntakeLinkWriteDb = Pick<PrismaService, 'clientIntakeLink'> | Prisma.Transa
  * - Ham token = 32 byte random → base64url. DB'ye YALNIZ sha256(token) = tokenHash yazılır.
  *   Ham token ASLA saklanmaz; yalnız create yanıtında + mailde TEK sefer döner.
  * - Liste/detay tokenHash'i DÖNDÜRMEZ (PUBLIC_SELECT).
- * - Mail best-effort: başarısız olsa da link ACTIVE kalır (Faz 3 omurgası).
+ * - Mail best-effort: sonucu BELİRSİZ kalan gönderimde link ACTIVE kalır (Faz 3 omurgası).
+ * - K-EK-16: e-posta KESİN reddedilirse link iptal edilir (bilgi talebindeki davranışla aynı).
  * - Multitenant: case/client aynı tenant doğrulanır.
  */
 @Injectable()
@@ -80,6 +92,10 @@ export class ClientIntakeLinkService {
 
   /**
    * Link üret (ACTIVE) + best-effort INTAKE_LINK maili. rawToken + intakeUrl TEK sefer döner.
+   *
+   * K-EK-16: e-posta sunucusu iletiyi kesin reddederse link iptal edilir ve komut 503 + neden koduyla biter; ölü
+   * adres dönmez (emsal: bilgi talebi). Ret alıcı adresinden de büronun kendi SMTP oturumundan da (535) gelebilir;
+   * ileti bu yüzden iki nedeni de söyler. Sonuç belirsizse ya da e-posta hiç denenmediyse link etkin kalır.
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -99,6 +115,17 @@ export class ClientIntakeLinkService {
 
     // best-effort mail (state'i bozmaz)
     const emailDispatchStatus = await this.notifyLink(tenantId, userId, result.link.id, dto.clientId, caseId, result.intakeUrl, result.link.expiresAt);
+    if (emailDispatchStatus === 'rejected') {
+      const link = await this.revokeUndeliveredLink(tenantId, userId, result.link);
+      const intakeLinkRevoked = link.status !== ClientIntakeLinkStatus.ACTIVE;
+      throw new ServiceUnavailableException({
+        message: intakeLinkRevoked
+          ? 'Form bağlantısının e-postası gönderilemedi: e-posta sunucusu tarafından reddedildi; bağlantı iptal edildi. Müvekkilin e-posta adresini ve büronun e-posta ayarlarını kontrol edip yeni bağlantı oluşturun.'
+          : 'Form bağlantısının e-postası gönderilemedi: e-posta sunucusu tarafından reddedildi, ancak bağlantı iptal edilemedi; bağlantıyı listeden elle iptal edin.',
+        reasonCode: 'CLIENT_INTAKE_LINK_EMAIL_REJECTED',
+        intakeLinkRevoked,
+      });
+    }
 
     // rawToken + intakeUrl YALNIZ burada (tek sefer) döner; sonra erişilemez.
     return { ...result, emailDispatchStatus };
@@ -265,6 +292,10 @@ export class ClientIntakeLinkService {
     // kayıt FAILED + sabit, veri taşımayan açıklama alır.
     const failed = dispatch.status === 'failed';
     const sent = dispatch.status === 'sent';
+    // K-EK-16: e-postanın gitmediği KESİNSE bağlantı da yaşamaz; adres yanıtta dönmediği için kimsede yoktur.
+    // Sonuç belirsizse (e-posta ulaşmış olabilir) bağlantı etkin kalır. İptal, teslim kaydından ÖNCE yazılır.
+    const undelivered = failed && (await this.emailFailureKind(tenantId, clientId, created.delivery.dedupeKey)) !== 'uncertain';
+    const link = undelivered ? await this.revokeUndeliveredLink(tenantId, userId, created.link) : created.link;
     const finalDelivery = await this.prisma.clientIntakeLinkDelivery.update({
       where: { id: created.delivery.id },
       data: {
@@ -275,7 +306,7 @@ export class ClientIntakeLinkService {
       select: DELIVERY_SELECT,
     });
 
-    return { link: created.link, delivery: this.toDeliveryResponse(finalDelivery) };
+    return { link, delivery: this.toDeliveryResponse(finalDelivery) };
   }
 
   /**
@@ -284,20 +315,22 @@ export class ClientIntakeLinkService {
    * <remarks>
    * Çağrıldığı yerler:
    * - ClientIntakeLinkController.revoke() → POST /client-intake-links/:id/revoke
+   * - ClientInfoRequestService.revokeAttemptIntakeLink() → talep kaydı oluşmayan girişim
+   * - ClientIntakeLinkService.revokeUndeliveredLink() → e-postası teslim edilemeyen bağlantı (`reason` ile)
    * </remarks>
    */
-  async revoke(tenantId: string, id: string, userId: string) {
+  async revoke(tenantId: string, id: string, userId: string, reason?: IntakeLinkRevokeReason) {
     const existing = await this.prisma.clientIntakeLink.findFirst({ where: { id, tenantId }, select: { id: true, status: true, clientId: true, caseId: true } });
-    if (!existing) throw new NotFoundException('İntake linki bulunamadı');
-    await assertClientObjectScope(this.prisma, tenantId, userId, existing.clientId, existing.caseId);
+    if (!existing) throw new NotFoundException(INTAKE_LINK_NOT_FOUND);
+    await assertOwnedObjectClientScope(INTAKE_LINK_NOT_FOUND, this.prisma, tenantId, userId, existing.clientId, existing.caseId);
     if (existing.status !== ClientIntakeLinkStatus.ACTIVE) {
       throw new BadRequestException(`Yalnız ACTIVE link iptal edilebilir (durum: ${existing.status})`);
     }
 
     return this.prisma.$transaction(async (tx) => {
       const current = await tx.clientIntakeLink.findFirst({ where: { id, tenantId }, select: { clientId: true, caseId: true } });
-      if (!current) throw new NotFoundException('İntake linki bulunamadı');
-      await assertClientObjectScope(tx, tenantId, userId, current.clientId, current.caseId);
+      if (!current) throw new NotFoundException(INTAKE_LINK_NOT_FOUND);
+      await assertOwnedObjectClientScope(INTAKE_LINK_NOT_FOUND, tx, tenantId, userId, current.clientId, current.caseId);
       const updated = await tx.clientIntakeLink.update({
         where: { id },
         data: { status: ClientIntakeLinkStatus.REVOKED },
@@ -311,7 +344,7 @@ export class ClientIntakeLinkService {
         entityId: id,
         userId,
         oldValues: existing,
-        newValues: { status: ClientIntakeLinkStatus.REVOKED },
+        newValues: { status: ClientIntakeLinkStatus.REVOKED, ...(reason ? { reason } : {}) },
       });
 
       return updated;
@@ -347,8 +380,8 @@ export class ClientIntakeLinkService {
    */
   async findOne(tenantId: string, id: string, actorUserId?: string) {
     const record = await this.prisma.clientIntakeLink.findFirst({ where: { id, tenantId }, select: PUBLIC_SELECT });
-    if (!record) throw new NotFoundException('İntake linki bulunamadı');
-    await assertClientObjectScope(this.prisma, tenantId, actorUserId, record.clientId, record.caseId);
+    if (!record) throw new NotFoundException(INTAKE_LINK_NOT_FOUND);
+    await assertOwnedObjectClientScope(INTAKE_LINK_NOT_FOUND, this.prisma, tenantId, actorUserId, record.clientId, record.caseId);
     return record;
   }
 
@@ -530,13 +563,44 @@ export class ClientIntakeLinkService {
     }
   }
 
+  /**
+   * K-EK-16: dağıtıcının `failed` sonucu kesin reddi belirsizden AYIRMAZ. Kesinlik yalnız kalıcı bildirim satırından
+   * okunur (ClientNotificationService.sendEmail): FAILED = kalıcı SMTP reddi (5xx) ya da gönderimin hiç başlamaması;
+   * PENDING = sonuç belirsiz (zaman aşımı, kopma, geçici 4xx). Satır hiç yoksa hata gönderimden önce oluşmuştur
+   * (şablon). Okuma hatasında kesinlik İDDİA EDİLMEZ.
+   */
+  private async emailFailureKind(tenantId: string, clientId: string, dedupeKey: string): Promise<'rejected' | 'not_attempted' | 'uncertain'> {
+    try {
+      const notification = await this.prisma.clientNotification.findFirst({
+        where: { tenantId, clientId, dedupeKey },
+        orderBy: { createdAt: 'desc' },
+        select: { status: true, errorMessage: true },
+      });
+      if (!notification) return 'not_attempted';
+      if (notification.status !== 'FAILED') return 'uncertain';
+      return EMAIL_NOT_ATTEMPTED_REASONS.has(notification.errorMessage ?? '') ? 'not_attempted' : 'rejected';
+    } catch {
+      return 'uncertain';
+    }
+  }
+
+  /** K-EK-16: iptal hatası asıl sonucu maskelemez; dönen `status` bağlantının gerçekten iptal edilip edilmediğini gösterir. */
+  private async revokeUndeliveredLink<T extends { id: string; status: ClientIntakeLinkStatus }>(tenantId: string, userId: string, link: T) {
+    try {
+      return await this.revoke(tenantId, link.id, userId, 'EMAIL_NOT_DELIVERED');
+    } catch (error: any) {
+      this.logger.error(`Teslim edilemeyen form bağlantısı iptal edilemedi (link=${link.id}): ${error?.name ?? 'Error'}`);
+      return link;
+    }
+  }
+
   private sanitizeDeliveryError(message?: string): string {
     return (message || 'Intake link delivery failed').toString().replace(/https?:\/\/\S+/g, REDACTED_INTAKE_URL).slice(0, 500);
   }
 
   /**
    * INTAKE_LINK maili — BEST-EFFORT. Token/URL app-log'una yazılmaz; tamamen try/catch.
-   * Mail (veya token okuması) başarısız olsa bile link ACTIVE kalır, throw etmez.
+   * Mail (veya token okuması) başarısız olsa bile throw etmez; kesin ret (K-EK-16) `rejected` olarak döner.
    */
   private async notifyLink(
     tenantId: string,
@@ -546,7 +610,7 @@ export class ClientIntakeLinkService {
     caseId: string,
     intakeUrl: string,
     expiresAt: Date | null,
-  ): Promise<IntakeLinkEmailDispatchStatus> {
+  ): Promise<IntakeLinkEmailDispatchStatus | 'rejected'> {
     try {
       const tokens = await this.buildLinkNotificationTokens(tenantId, clientId, caseId, intakeUrl, expiresAt);
 
@@ -560,6 +624,7 @@ export class ClientIntakeLinkService {
         refType: 'ClientIntakeLink',
         refId: linkId,
       });
+      if (result?.status === 'failed' && (await this.emailFailureKind(tenantId, clientId, result.dedupeKey)) === 'rejected') return 'rejected';
       // Dispatch failure can include an uncertain provider outcome. Do not expose its raw error.
       return result?.status === 'sent' || result?.status === 'failed' || result?.status === 'skipped'
         ? result.status : 'unknown';

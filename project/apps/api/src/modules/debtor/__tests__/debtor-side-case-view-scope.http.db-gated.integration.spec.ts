@@ -29,7 +29,7 @@ import { DebtorService } from "../debtor.service";
  *     kalır; gömülü dosya ayrıntıları yalnız görünen dosyalardan gelir. Çapraz dosya uyarısında görünmeyen dosyalar için yalnız
  *     kiracı içi sayı döner — dosya kimliği, numarası ve sorumlusu verilmez.
  * Gerçek HTTP (AddressDiscovery + AddressTask + AssetQuery + Debtor modülleri, ValidationPipe) + tek kullanımlık PostgreSQL.
- * Sözleşme D1 ile aynıdır (yeni kural / anahtar / bayrak YOK). Bayrak kapalı: davranış bugünküyle aynı. Yazım uçları değişmez.
+ * Sözleşme D1 ile aynıdır (yeni kural / anahtar / bayrak YOK). Bayrak kapalı: davranış bugünküyle aynı. Yazım uçları da bayrak açıkken dosya kapsamındadır (K-EK-09).
  */
 /** Sıra duyarsız karşılaştırma: sıralama ölçütü olmayan (ya da eşit değerli) listelerde satır sırası sorgudan sorguya değişebilir. */
 const canon = (value: unknown): unknown =>
@@ -484,10 +484,10 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
     });
   });
 
-  describe("yazım uçları ve mevcut işlem yetkileri değişmez", () => {
+  describe("yazım uçları: mevcut işlem yetkisi + dosya kapsamı (K-EK-09)", () => {
     afterAll(() => flag.off());
 
-    it("VIEWER yazma reddi kapsam kapısından bağımsız 403; ilişkisiz kullanıcının yazımı bayrak açıkken de kapsam kapısına takılmaz", async () => {
+    it("VIEWER yazma reddi kapsam kapısından bağımsız 403; ilişkisiz kullanıcının yazımı bayrak açıkken 404 alır", async () => {
       for (const set of [flag.off, flag.on]) {
         set();
         const viewer = await http.post(w.u.viewer, `/address-discovery/research/${cd.c4}/start`);
@@ -498,8 +498,7 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
       const before = await http.post(w.u.nobody, `/address-discovery/research/${cd.c5}/start`);
       flag.on();
       const after = await http.post(w.u.nobody, `/address-discovery/research/${cd.c6}/start`);
-      expect(after.status).toBe(before.status);
-      expect(after.status).not.toBe(404);
+      expect([before.status, after.status]).toEqual([201, 404]);
     });
   });
 });
