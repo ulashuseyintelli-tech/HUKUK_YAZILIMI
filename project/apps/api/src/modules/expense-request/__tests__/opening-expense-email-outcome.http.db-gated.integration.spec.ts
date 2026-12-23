@@ -73,22 +73,24 @@ interface SinkMessage {
 
 /**
  * Süreç içi sahte SMTP alıcısı. `accept`: iletiyi kabul eder (alıcı adresinde "reddet" geçiyorsa RCPT'de 550 döner).
- * `silent`: bağlantıyı kabul eder, hiç yanıt vermez (karşılama satırı yok).
+ * `slow`: her adımı SLOW_STEP_MS geciktirir. Her adım tek adım sınırının (K-EK-21: 4 sn) altındadır ama denemenin toplamı
+ * dosya açılışının 10 sn'lik bekleme süresini aşar.
  */
-function startSmtpServer(mode: 'accept' | 'silent') {
+const SLOW_STEP_MS = 3_500;
+function startSmtpServer(mode: 'accept' | 'slow') {
   const messages: SinkMessage[] = [];
   const sockets = new Set<net.Socket>();
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
     socket.on('error', () => undefined);
-    if (mode === 'silent') return;
     socket.setEncoding('utf8');
     let buffer = '';
     let inData = false;
     let authStep = 0;
     let rcpt: string[] = [];
-    const send = (line: string) => socket.write(`${line}\r\n`);
+    const write = (line: string) => { if (!socket.destroyed) socket.write(`${line}\r\n`); };
+    const send = (line: string) => { if (mode === 'slow') setTimeout(() => write(line), SLOW_STEP_MS); else write(line); };
     send('220 test-sink ESMTP');
     socket.on('data', (chunk: string) => {
       buffer += chunk;
@@ -117,7 +119,7 @@ function startSmtpServer(mode: 'accept' | 'silent') {
           authStep = 0;
           send('235 2.7.0 ok');
         } else if (upper.startsWith('EHLO')) {
-          socket.write('250-test-sink\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n');
+          send('250-test-sink\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME');
         } else if (upper.startsWith('AUTH PLAIN')) {
           send('235 2.7.0 ok');
         } else if (upper.startsWith('AUTH LOGIN')) {
@@ -169,7 +171,7 @@ const ACCOUNT = { bankName: 'Test Bankası', accountName: 'Test Hukuk Bürosu', 
 const NOT_RESENT = 'Bu e-posta kendiliğinden yeniden gönderilmez.';
 const OPENING_TOTAL = 1431.1;
 
-type SmtpMode = 'sink' | 'none' | 'closed' | 'silent';
+type SmtpMode = 'sink' | 'none' | 'closed' | 'slow';
 
 interface OfficeSetup {
   /** Büronun banka hesapları (varsayılan işaretiyle). */
@@ -191,9 +193,9 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
   let logSpy: jest.SpyInstance;
   let warnSpy: jest.SpyInstance;
   const sink = startSmtpServer('accept');
-  const silent = startSmtpServer('silent');
+  const slow = startSmtpServer('slow');
   let sinkPort: number;
-  let silentPort: number;
+  let slowPort: number;
   let unreachablePort: number;
   const suffix = randomUUID().slice(0, 8);
   const tenantIds: string[] = [];
@@ -208,7 +210,7 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
     }
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await prisma.$connect();
-    [sinkPort, silentPort, unreachablePort] = await Promise.all([sink.listen(), silent.listen(), closedPort()]);
+    [sinkPort, slowPort, unreachablePort] = await Promise.all([sink.listen(), slow.listen(), closedPort()]);
 
     const identity = new DbUserIdentityGuard(() => prisma);
     const moduleRef = await Test.createTestingModule({
@@ -241,13 +243,13 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
       await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     }
     await prisma.$disconnect();
-    await Promise.all([sink.close(), silent.close()]);
+    await Promise.all([sink.close(), slow.close()]);
     for (const key of BANK_ENV) {
       if (savedBankEnv[key] !== undefined) process.env[key] = savedBankEnv[key];
     }
   });
 
-  const smtpPortOf = (mode: SmtpMode) => (mode === 'sink' ? sinkPort : mode === 'silent' ? silentPort : unreachablePort);
+  const smtpPortOf = (mode: SmtpMode) => (mode === 'sink' ? sinkPort : mode === 'slow' ? slowPort : unreachablePort);
 
   /** Her senaryo AYRI büro: banka hesabı, SMTP ve şablon ayarı büro düzeyindedir. */
   const setupOffice = async (label: string, setup: OfficeSetup) => {
@@ -494,14 +496,15 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
     },
     {
       label: 'smtp-kapali',
-      title: 'SMTP sunucusuna bağlanılamadı (sonuç belirsiz)',
+      // K-EK-21: bağlantı kurulamadıysa ileti KESİN gönderilmedi; "belirsiz" değil, yeniden denenebilir.
+      title: 'SMTP sunucusuna bağlanılamadı (gönderilmedi; yeniden denenebilir)',
       setup: { ...READY, smtp: 'closed' as SmtpMode },
-      reasonCode: 'DELIVERY_UNCERTAIN',
-      message: 'E-posta sunucusundan yanıt alınamadı; masraf e-postasının gönderildiği doğrulanamadı',
+      reasonCode: 'DELIVERY_TEMPORARILY_UNAVAILABLE',
+      message: 'E-posta sunucusuna ulaşılamadı ya da sunucu zamanında yanıt vermedi; masraf e-postası gönderilmedi. Lütfen birkaç dakika sonra tekrar deneyin.',
       requiredInfo: ['Büro SMTP ayarlarının ve e-posta sunucusuna erişimin doğruluğu'],
-      audit: { via: 'dispatcher', outcome: 'delivery-not-confirmed', reason: 'DELIVERY_UNCERTAIN' },
-      notifications: [{ status: 'PENDING', errorMessage: null }],
-      taskTitle: 'Masraf e-postası doğrulanamadı',
+      audit: { via: 'dispatcher', outcome: 'delivery-not-confirmed', reason: 'DELIVERY_TEMPORARILY_UNAVAILABLE' },
+      notifications: [{ status: 'FAILED', errorMessage: 'smtp-temporarily-unavailable' }],
+      taskTitle: 'Masraf e-postası gönderilemedi',
     },
   ])('$title', ({ label, setup, reasonCode, message, requiredInfo, audit, notifications, taskTitle }) => {
     let office: Office;
@@ -607,12 +610,12 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
     });
   });
 
-  describe('SMTP sunucusu yanıt vermiyor: yanıt en çok 10 sn bekler, sonuç sonradan görünür', () => {
+  describe('SMTP sunucusu her adımda yavaş: yanıt en çok 10 sn bekler, sonuç sonradan görünür', () => {
     let office: Office;
     let run: Awaited<ReturnType<typeof openCase>>;
 
     beforeAll(async () => {
-      office = await setupOffice('sessiz', { ...READY, smtp: 'silent' });
+      office = await setupOffice('yavas', { ...READY, smtp: 'slow' });
       run = await openCase(office, { sendExpenseEmail: true });
     });
 
@@ -637,17 +640,18 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
     });
 
     it('SONRA: deneme sonuçlanınca (bağlantı koptu) neden dosya sayfası durumunda ve görevde görünür', async () => {
-      silent.dropConnections();
+      slow.dropConnections();
 
       const state = await waitFor(
         () => footprint(office, run.opened.id),
         (value) => value.requests[0]?.audit.some((log) => log.action === 'EMAIL_FAILED') && value.tasks.length > 0,
       );
       expect(state.requests[0]).toMatchObject({ status: 'PENDING', sentAt: null });
-      expect(state.requests[0].audit[1]).toEqual({ action: 'EMAIL_FAILED', details: { via: 'dispatcher', outcome: 'delivery-not-confirmed', reason: 'DELIVERY_UNCERTAIN' } });
-      expect(state.tasks.map((task) => task.title)).toEqual([`Masraf e-postası doğrulanamadı - ${run.fileNumber}`]);
-      expect((await openingStatus(office, run.opened.id)).openingRequestEmail).toMatchObject({ status: 'NOT_SENT', reasonCode: 'DELIVERY_UNCERTAIN' });
-      expect(logLines(warnSpy, run.fileNumber)).toEqual([`Masraf talebi maili GÖNDERİLEMEDİ: ${run.fileNumber} (neden: DELIVERY_UNCERTAIN)`]);
+      // İleti verilmeden kopan bağlantı: kesin gönderilmedi (K-EK-21).
+      expect(state.requests[0].audit[1]).toEqual({ action: 'EMAIL_FAILED', details: { via: 'dispatcher', outcome: 'delivery-not-confirmed', reason: 'DELIVERY_TEMPORARILY_UNAVAILABLE' } });
+      expect(state.tasks.map((task) => task.title)).toEqual([`Masraf e-postası gönderilemedi - ${run.fileNumber}`]);
+      expect((await openingStatus(office, run.opened.id)).openingRequestEmail).toMatchObject({ status: 'NOT_SENT', reasonCode: 'DELIVERY_TEMPORARILY_UNAVAILABLE' });
+      expect(logLines(warnSpy, run.fileNumber)).toEqual([`Masraf talebi maili GÖNDERİLEMEDİ: ${run.fileNumber} (neden: DELIVERY_TEMPORARILY_UNAVAILABLE)`]);
     });
   });
 

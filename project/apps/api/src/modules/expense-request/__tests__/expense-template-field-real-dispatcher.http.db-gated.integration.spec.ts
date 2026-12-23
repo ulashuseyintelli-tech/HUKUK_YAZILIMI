@@ -124,7 +124,9 @@ dbDescribe('F07 R03 PR-9 — çözülemeyen şablon alanı: gerçek dağıtıcı
       const lawyer = await db.lawyer.findUniqueOrThrow({ where: { userId: ids[key] } });
       await db.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
     }
-    const { id: officeId } = await db.office.create({ data: { tenantId, name: 'Synthetic Office' } });
+    // F07 K1: masraf e-postası yalnız büronun kendi varsayılan hesabıyla gider.
+    const { id: officeId } = await db.office.create({ data: { tenantId, name: 'Synthetic Office',
+      bankAccounts: { create: { bankName: 'Synthetic Bank', branchName: 'Test', iban: IBAN, accountName: 'Synthetic Office', isDefault: true } } } });
     await db.lawyer.updateMany({ where: { tenantId }, data: { officeId } });
     templateId = (await db.messageTemplate.create({ data: { tenantId, code: 'EXPENSE_REQUEST', name: 'f07p9', category: 'EXPENSE_REQUEST', ...BROKEN } })).id;
     const prisma = db as unknown as PrismaService;
@@ -135,8 +137,7 @@ dbDescribe('F07 R03 PR-9 — çözülemeyen şablon alanı: gerçek dağıtıcı
     const transport = new ClientNotificationService(prisma, office as never, gate);
     // İkame YOK: dağıtıcı ve şablon servisi üretimdeki sınıflardır; şablon veritabanındaki satırdan okunur.
     const dispatcher = new NotificationDispatcherService(prisma, transport, new MessageTemplateService(prisma), gate);
-    const config: Record<string, string> = { BANK_IBAN: IBAN, BANK_ACCOUNT_HOLDER: 'Synthetic Office', BANK_NAME: 'Synthetic Bank', BANK_BRANCH: 'Test' };
-    const notification = new ExpenseNotificationService(prisma, {} as never, { get: (key: string) => config[key] } as never, dispatcher);
+    const notification = new ExpenseNotificationService(prisma, {} as never, { get: () => undefined } as never, dispatcher);
     const expenses = new ExpenseRequestService(prisma, {} as never, {} as never, notification, dispatcher, office as never, undefined, undefined,
       new WorkScopePermissionService(prisma, audit), approval, gate);
     const identity: CanActivate = { canActivate: async (ctx: ExecutionContext) => {

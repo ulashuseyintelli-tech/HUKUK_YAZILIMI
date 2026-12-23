@@ -212,6 +212,39 @@ dbDescribe('F07 K11 — masraf gönderim onayının yeniden istenmesi (PostgreSQ
     expect((await world.decide(office, reminder, 'approve')).status).toBe(409);
   });
 
+  it.each([
+    ['iptal', (id: string) => world.cancelExpense(office, id), 'CANCELLED'],
+    ['kalanı bitiren ödeme', (id: string) => world.pay(office, id, 1000), 'PAID'],
+  ] as const)('%s bekleyen ilk gönderim ve hatırlatma onaylarını aynı işlemde kapatır; sonradan karar verilemez', async (_label, close, status) => {
+    const id = await world.createExpense(office);
+    const sentWith = await world.requestAndApprove(office, id);
+    expect((await world.send(office, id)).body).toMatchObject({ success: true });
+    const reminder = await ask(id, 'remind');
+    await changeDueDate(id, '2027-06-15');
+    const resend = await ask(id);
+
+    expect((await close(id)).status).toBe(201);
+    expect((await db.expenseRequest.findUniqueOrThrow({ where: { id } })).status).toBe(status);
+    expect(await world.approvals(id)).toEqual([
+      { id: sentWith, status: 'APPROVED', executionStatus: 'SUCCEEDED' },
+      { id: reminder, status: 'CANCELLED', executionStatus: 'NOT_RUN' },
+      { id: resend, status: 'CANCELLED', executionStatus: 'NOT_RUN' },
+    ]);
+    const closures = (await world.approvalAudits(id)).filter(row => row.action === 'OFFICE_APPROVAL_CANCELLED');
+    expect(closures.map(row => [row.entityId, row.userId, (row.metadata as { reason: string }).reason]).sort())
+      .toEqual([reminder, resend].sort().map(entityId => [entityId, office.approverId, 'EXPENSE_CLOSED']));
+    expect((await world.decide(office, reminder, 'approve')).status).toBe(409);
+    expect(world.smtp.accepted).toHaveLength(1);
+  });
+
+  it('kalan bırakan ödeme ve reddedilen iptal bekleyen onayı kapatmaz', async () => {
+    const id = await world.createExpense(office);
+    const waiting = await ask(id);
+    expect((await world.pay(office, id, 400)).status).toBe(201);
+    expect((await world.cancelExpense(office, id)).status).toBe(400);
+    expect(await world.approvals(id)).toEqual([{ id: waiting, status: 'PENDING_APPROVAL', executionStatus: 'NOT_RUN' }]);
+  });
+
   it('denetim kaydı yazılamazsa eski onay kapanmaz ve yenisi açılmaz', async () => {
     const id = await world.createExpense(office);
     const first = await ask(id);

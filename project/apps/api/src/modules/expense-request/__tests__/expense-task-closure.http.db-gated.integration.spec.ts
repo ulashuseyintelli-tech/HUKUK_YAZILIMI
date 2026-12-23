@@ -156,8 +156,7 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
     }
     const writer = new AccountingJournalWriterService(db);
     const settlementRead = new ClientSettlementReadService(db);
-    const config: Record<string, string> = { BANK_IBAN: 'TR000000000000000000000000', BANK_ACCOUNT_HOLDER: 'Synthetic Office' };
-    const notification = new ExpenseNotificationService(db, {} as never, { get: (key: string) => config[key] } as never, sendDispatcher as never);
+    const notification = new ExpenseNotificationService(db, {} as never, { get: () => undefined } as never, sendDispatcher as never);
     requests = new ExpenseRequestService(db, new CaseBalanceService(db, writer), {} as never,
       notification, { dispatch: paymentDispatch } as never,
       { getOfficeIdentity: jest.fn().mockResolvedValue({ name: 'Synthetic Office' }) } as never, writer,
@@ -179,6 +178,9 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
     contentVersion = 1;
     paymentDispatch.mockClear();
     w = await createRemainingWorld(db);
+    // F07 K1: masraf e-postası yalnız büronun kendi varsayılan hesabıyla gider.
+    await db.office.create({ data: { tenantId: w.tenantId, name: 'Synthetic Office',
+      bankAccounts: { create: { bankName: 'Synthetic Bank', iban: 'TR000000000000000000000000', accountName: 'Synthetic Office', isDefault: true } } } });
     // Gönderim ön kapısı (PR-3) dosyaya bağlı avukat ister: yönetici hesabının avukat kartı dosyaya bağlanır; talebe kalem eklenir.
     const lawyer = await db.lawyer.findFirstOrThrow({ where: { tenantId: w.tenantId, userId: w.adminId } });
     await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } });

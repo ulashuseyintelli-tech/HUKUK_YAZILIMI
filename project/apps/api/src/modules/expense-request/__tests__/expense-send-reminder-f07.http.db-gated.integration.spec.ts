@@ -51,8 +51,8 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
   const ids: Record<string, string> = {};
   const suffix = randomUUID().slice(0, 8);
   const sockets = new Set<net.Socket>();
-  const config: Record<string, string | undefined> = {};
-  const baseConfig = { BANK_IBAN: 'TR000000000000000000000001', BANK_ACCOUNT_HOLDER: 'Synthetic Office', BANK_NAME: 'Synthetic Bank', BANK_BRANCH: 'Test' };
+  /** F07 K1: masraf e-postası yalnız büronun kendi varsayılan hesabını okur; `false` büroyu varsayılan hesapsız bırakır. */
+  const setDefaultAccount = (isDefault: boolean) => db.officeBankAccount.updateMany({ where: { office: { tenantId } }, data: { isDefault } });
   let smtpMode: 'accept' | 'reject' | 'uncertain' | 'hold' = 'accept';
   let attempts = 0;
   const held: Array<() => void> = [];
@@ -137,8 +137,11 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       const lawyer = await db.lawyer.findUniqueOrThrow({ where: { userId: ids[key] } });
       await db.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
     }
-    const { id: officeId } = await db.office.create({ data: { tenantId, name: 'Synthetic Office' } });
+    const { id: officeId } = await db.office.create({ data: { tenantId, name: 'Synthetic Office',
+      bankAccounts: { create: { bankName: 'Synthetic Bank', branchName: 'Test', iban: 'TR000000000000000000000001', accountName: 'Synthetic Office', isDefault: true } } } });
     await db.messageTemplate.create({ data: { tenantId, code: 'EXPENSE_REQUEST', name: 'f07p3', category: 'EXPENSE_REQUEST', subject: '{{caseFileNumber}} - Masraf', body: '{{items}}\n{{totalAmount}}\n{{dueDate}}\n{{officeIban}}' } });
+    // F07 K10: hatırlatma metni büronun şablonundan gelir; kurulu bürolardaki varsayılan metin "TL" etiketini sabit yazar.
+    await db.messageTemplate.create({ data: { tenantId, code: 'EXPENSE_REMINDER', name: 'f07p3', category: 'EXPENSE_REMINDER', subject: '{{caseFileNumber}} - Masraf Hatırlatma', body: 'Toplam Tutar: {{totalAmount}} TL\n{{dueDate}}\n{{officeIban}}' } });
     await db.lawyer.updateMany({ where: { tenantId }, data: { officeId } });
     const prisma = db as unknown as PrismaService;
     const audit = new AuditService(prisma);
@@ -147,7 +150,7 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
     const office = { getFullSmtpSettings: async () => ({ smtpHost: '127.0.0.1', smtpPort: port, smtpUser: 'fixture@example.test', smtpPass: 'disposable-only', smtpSecure: false }) };
     const transport = new ClientNotificationService(prisma, office as never, gate);
     const dispatcher = new NotificationDispatcherService(prisma, transport, new MessageTemplateService(prisma), gate);
-    const notification = new ExpenseNotificationService(prisma, {} as never, { get: (key: string) => config[key] } as never, dispatcher);
+    const notification = new ExpenseNotificationService(prisma, {} as never, { get: () => undefined } as never, dispatcher);
     const expenses = new ExpenseRequestService(prisma, {} as never, {} as never, notification, dispatcher, office as never, undefined, undefined,
       new WorkScopePermissionService(prisma, audit), approval, gate);
     const identity: CanActivate = { canActivate: async (ctx: ExecutionContext) => {
@@ -166,11 +169,10 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
     app = module.createNestApplication(); app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     await app.listen(0, '127.0.0.1');
   });
-  beforeEach(() => {
+  beforeEach(async () => {
     delete process.env[FLAG];
     smtpMode = 'accept';
-    for (const key of Object.keys(config)) delete config[key];
-    Object.assign(config, baseConfig);
+    await setDefaultAccount(true);
   });
   afterEach(() => { while (held.length) held.shift()!(); });
   afterAll(async () => {
@@ -196,7 +198,7 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
     });
 
     it('ödeme hesabı geçersiz büroda gönderim: kapsam dışı kullanıcı 404 alır; kapı sonucu ona açıklanmaz', async () => {
-      delete config.BANK_IBAN;
+      await setDefaultAccount(false);
       const id = await makeExpense();
       await untouched(id, () => send(id, 'UNRELATED'));
     });
@@ -266,22 +268,24 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
   });
 
   describe('hatırlatma: gerçek ilk gönderim, kanonik kalan, para birimi ve sayaç (§3.7, kabul 07 ve 08)', () => {
-    it('hiç gönderilmemiş talep: hatırlatma onaylansa da gönderilmez — 409 EXPENSE_REMINDER_FIRST_SEND_REQUIRED', async () => {
+    it('hiç gönderilmemiş talep: hatırlatma iç onay açmadan reddedilir — 409 EXPENSE_REMINDER_FIRST_SEND_REQUIRED (F07 EK-8)', async () => {
       const id = await makeExpense(), before = attempts;
-      // Mevcut 3a sözleşmesi (#3103): onaysız hatırlatma önce iç onay ister; gönderim yoktur.
-      await approveReminder(id);
       const refused = await remind(id);
       expect([refused.status, refused.body.code]).toEqual([409, 'EXPENSE_REMINDER_FIRST_SEND_REQUIRED']);
-      expect(attempts).toBe(before);
+      expect([attempts, await approvals(id)]).toEqual([before, 0]);
       expect(await reminderRows(id)).toHaveLength(0);
       const after = await row(id);
       expect([after.status, after.reminderCount, after.lastReminderAt]).toEqual(['PENDING', 0, null]);
       expect(await audits(id, 'REMINDER_SENT')).toHaveLength(0);
     });
 
-    it('hiç gönderilmemiş talep: bekleyen hatırlatma onayı varken ikinci çağrı 409 alır; onay o çağrı sırasında verilse de e-posta çıkmaz', async () => {
+    it('hiç gönderilmemiş talep: önceden kalmış bekleyen hatırlatma onayı varken çağrı 409 alır; onay o çağrı sırasında verilse de e-posta çıkmaz', async () => {
       const id = await makeExpense(), before = attempts;
+      // F07 EK-8 sonrası kanıtsız talepte hatırlatma onayı açılamaz; karardan önce açılmış kayıt geçici bir gönderim kanıtıyla kurulur.
+      const evidence = await db.clientNotification.create({ data: { tenantId, clientId, caseId, channel: 'EMAIL', type: 'MASRAF_ISTEK', subject: 'Synthetic', body: 'Synthetic',
+        status: 'SENT', sentById: ids.REQUESTER, dedupeKey: `EXPENSE_REQUEST:ExpenseRequest:${id}:synthetic` } });
       const asked = await remind(id); expect([asked.status, asked.body.approvalRequired]).toEqual([201, true]);
+      await db.clientNotification.delete({ where: { id: evidence.id } });
       const approvalsBefore = await approvals(id);
       // Denetlenen sıra: onay, ilk gönderim denetiminden SONRA ve dağıtıcıdan ÖNCE (kalan hesabı sırasında) verilir.
       const original = ClientSettlementReadService.prototype.computeExpenseRemaining;
@@ -380,7 +384,7 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
 
     it('ilk gönderimin kapıları hatırlatmada da işler: ödeme hesabı geçersizse onay açılmaz, e-posta gitmez, neden denetime yazılır', async () => {
       const id = await makeExpense(); await firstSend(id);
-      delete config.BANK_IBAN;
+      await setDefaultAccount(false);
       const before = { attempts, approvals: await approvals(id) };
       const refused = await remind(id);
       expect(refused.status).toBe(201);

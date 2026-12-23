@@ -138,8 +138,7 @@ dbDescribe("FINAL-R01 B11 — masraf talebine bağlı görevin dosya bağı koru
     }
     const writer = new AccountingJournalWriterService(db);
     const settlementRead = new ClientSettlementReadService(db);
-    const config: Record<string, string> = { BANK_IBAN: "TR000000000000000000000000", BANK_ACCOUNT_HOLDER: "Synthetic Office" };
-    const notification = new ExpenseNotificationService(db, {} as never, { get: (key: string) => config[key] } as never, sendDispatcher as never);
+    const notification = new ExpenseNotificationService(db, {} as never, { get: () => undefined } as never, sendDispatcher as never);
     requests = new ExpenseRequestService(db, new CaseBalanceService(db, writer), {} as never,
       notification, { dispatch: jest.fn().mockResolvedValue({ status: "sent" }) } as never,
       { getOfficeIdentity: jest.fn().mockResolvedValue({ name: "Synthetic Office" }) } as never, writer,
@@ -156,6 +155,9 @@ dbDescribe("FINAL-R01 B11 — masraf talebine bağlı görevin dosya bağı koru
   });
   beforeEach(async () => {
     w = await createRemainingWorld(db);
+    // F07 K1: masraf e-postası yalnız büronun kendi varsayılan hesabıyla gider.
+    await db.office.create({ data: { tenantId: w.tenantId, name: "Synthetic Office",
+      bankAccounts: { create: { bankName: "Synthetic Bank", iban: "TR000000000000000000000000", accountName: "Synthetic Office", isDefault: true } } } });
     // Gönderim ön kapısı dosyaya bağlı avukat ve talep kalemi ister.
     const lawyer = await db.lawyer.findFirstOrThrow({ where: { tenantId: w.tenantId, userId: w.adminId } });
     await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } });

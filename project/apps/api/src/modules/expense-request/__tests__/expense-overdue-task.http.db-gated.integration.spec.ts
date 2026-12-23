@@ -79,7 +79,9 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
     await db.expenseRequestItem.create({ data: {
       expenseRequestId: w.expenseRequestId, itemCode: 'SYNTHETIC_ITEM', label: 'Sentetik kalem', suggestedAmount: D(1000), finalAmount: D(1000),
     } });
-    const config: Record<string, string> = { BANK_IBAN: 'TR000000000000000000000000', BANK_ACCOUNT_HOLDER: 'Synthetic Office' };
+    // F07 K1: masraf e-postası yalnız büronun kendi varsayılan hesabıyla gider.
+    await db.office.create({ data: { tenantId: w.tenantId, name: 'Synthetic Office',
+      bankAccounts: { create: { bankName: 'Synthetic Bank', iban: 'TR000000000000000000000000', accountName: 'Synthetic Office', isDefault: true } } } });
     const dispatcher = { dispatch: async (tenantId: string, _userId: string, input: { clientId: string; caseId?: string; dedupeKey: string }) => {
       const row = await db.clientNotification.create({ data: {
         tenantId, clientId: input.clientId, caseId: input.caseId, channel: 'EMAIL', type: 'MASRAF_ISTEK', subject: 'Synthetic', body: 'Synthetic',
@@ -87,7 +89,7 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
       } });
       return { status: 'sent' as const, notificationId: row.id, dedupeKey: input.dedupeKey };
     } };
-    const sender = new ExpenseNotificationService(db, {} as never, { get: (key: string) => config[key] } as never, dispatcher as never);
+    const sender = new ExpenseNotificationService(db, {} as never, { get: () => undefined } as never, dispatcher as never);
     return sender.sendExpenseRequest(w.tenantId, w.expenseRequestId, w.adminId);
   }
   /** Uygun talep: gerçekten gönderilmiş + vadesi dün geçmiş (durum fixture'dan SENT, kalan 1.000,00 TRY). */

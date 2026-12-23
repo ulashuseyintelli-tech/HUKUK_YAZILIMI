@@ -186,10 +186,13 @@ describe('F07 R03 PR-3 — hatırlatma: ilk gönderim kanıtı, kalan, para biri
     expect(w.audits).toHaveLength(0);
   });
 
-  it('gönderim kanıtı yok + onay da yok → mevcut iç onay akışı (dağıtıcının onay sonucu aynen döner)', async () => {
-    const approval = { success: false, approvalRequired: true, approvalRequestId: 'approval-new', approvalStatus: 'PENDING_APPROVAL' };
-    const w = world({ sendEvidence: false, dispatch: { status: 'skipped', approval } });
-    expect(await w.service.sendReminder(TENANT, REQ, USER)).toBe(approval);
+  it('gönderim kanıtı yok + onay da yok → 409; dağıtıcı çağrılmaz, iç onay istenmez (F07 EK-8)', async () => {
+    const w = world({ sendEvidence: false });
+    const error = await w.service.sendReminder(TENANT, REQ, USER).catch(e => e);
+    expect(error).toBeInstanceOf(ConflictException);
+    expect(error.getResponse()).toMatchObject({ code: 'EXPENSE_REMINDER_FIRST_SEND_REQUIRED' });
+    expect(w.dispatcher.dispatch).not.toHaveBeenCalled();
+    expect(w.audits).toHaveLength(0);
     expect(w.request.reminderCount).toBe(0);
   });
 
@@ -205,13 +208,14 @@ describe('F07 R03 PR-3 — hatırlatma: ilk gönderim kanıtı, kalan, para biri
     ['TRY', 1000, 0, '1.000,00 TL'],
     ['TRY', 1000, 400, '600,00 TL'],
     ['USD', 1000, 250, '750,00 USD'],
-  ])('gövde kanonik kalanı ve talebin para birimini taşır (%s, toplam %d, ödenen %d → %s)', async (currency, total, paid, expected) => {
+  ])('şablon alanları kanonik kalanı ve talebin para birimini taşır (%s, toplam %d, ödenen %d → %s)', async (currency, total, paid, expected) => {
     const w = world({ status: 'SENT', currency, total, paid });
     await w.service.sendReminder(TENANT, REQ, USER);
-    const rendered = w.dispatcher.dispatch.mock.calls[0][3];
-    expect(rendered.body).toContain(expected);
-    if (currency !== 'TRY') expect(rendered.body).not.toMatch(/\d TL\b/);
-    if (paid > 0) expect(rendered.body).not.toContain('1.000,00');
+    // F07 K10: metin büronun şablonundan üretilir; servis şablona kalanı ve talebin para birimini verir.
+    const { templateCode, amountCurrency, tokens } = w.dispatcher.dispatch.mock.calls[0][2];
+    expect([templateCode, amountCurrency]).toEqual(['EXPENSE_REMINDER', currency]);
+    expect(`${tokens.remainingAmount} ${tokens.currency}`).toBe(expected);
+    expect(tokens.totalAmount).toBe(tokens.remainingAmount);
   });
 
   it.each([

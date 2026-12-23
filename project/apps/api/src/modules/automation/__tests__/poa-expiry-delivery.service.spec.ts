@@ -266,6 +266,35 @@ describe("PoaExpiryDeliveryService", () => {
   });
 
   // ACT-07: büro-geneli POA expiry ayarları (eşik/enable/alıcı-override)
+  it("K-EK-21: sonucu belirsiz teslim deneme hakkını kapatır; sonraki çalışma ikinci e-postayı göndermez", async () => {
+    const { service, delivery, notifier } = build({ poas: [poa({ lawyers: [link(lawyer())] })], dispatch: "UNCERTAIN" });
+    expect(await service.sendExpiringPoaNotifications(NOW)).toMatchObject({ sent: 0, failed: 1 });
+    const stored = delivery.update.mock.calls[0][0].data as any;
+    expect(stored).toEqual({ status: "FAILED", attempts: 3, nextRetryAt: null, lastError: "Delivery uncertain; automatic resend suppressed" });
+
+    // İki saat sonraki çalışma aynı kaydı bulur (bekleme süresi 60 dakikadır).
+    delivery.create.mockRejectedValueOnce(p2002());
+    delivery.findUnique
+      .mockResolvedValueOnce({ id: "delivery-1", attempts: 1, ...stored })
+      .mockResolvedValueOnce({ id: "delivery-1", attempts: 2, status: "PENDING" });
+    delivery.updateMany.mockResolvedValueOnce({ count: 1 });
+    expect(await service.sendExpiringPoaNotifications(new Date(NOW.getTime() + 2 * 3_600_000))).toMatchObject({ sent: 0, failed: 0, skipped: 1 });
+    expect(notifier.sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("K-EK-23: gönderim anahtarı kapalıyken rezervasyon ve deneme hakkı harcanmaz; açılınca uyarı gider", async () => {
+    const { service, delivery, notifier } = build({ poas: [poa({ lawyers: [link(lawyer())] })] });
+    process.env.OUTBOUND_MESSAGING_DISABLED = "1";
+    try {
+      expect(await service.sendExpiringPoaNotifications(NOW)).toMatchObject({ sent: 0, failed: 0, skipped: 1 });
+    } finally {
+      delete process.env.OUTBOUND_MESSAGING_DISABLED;
+    }
+    expect(delivery.create).not.toHaveBeenCalled();
+    expect(notifier.sendEmail).not.toHaveBeenCalled();
+    expect(await service.sendExpiringPoaNotifications(NOW)).toMatchObject({ sent: 1 });
+  });
+
   it("büro poaExpiryNotificationEnabled=false ise o büronun POA'ları atlanır, mail gitmez", async () => {
     const { service, notifier } = build({
       poas: [poa({ lawyers: [link(lawyer())] })],

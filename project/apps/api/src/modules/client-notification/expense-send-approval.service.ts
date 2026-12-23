@@ -4,10 +4,11 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { applicableDelegations, currentDelegations, decisionTime, lockApprovalPeople, lockDelegationTarget } from '../office-approval/approval-delegation-policy';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
+import { approvalBlockedMessage } from '../office-approval/office-approval-blocked-reason';
 import { lockAndAssertExecutionRole } from '../office-approval/office-approval-execution-authority';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { assertClientObjectScope } from '../client/client-object-scope';
-import { isSameApprovalIdentity, resolveApprovalIdentityCandidates } from '../../common/approval-identity';
+import { approvalIdentityUnprovenMessage, isSameApprovalIdentity, resolveApprovalIdentityCandidates, type ApprovalIdentityParty } from '../../common/approval-identity';
 import { maskEmail, maskIban, maskTckn } from '../../common/pii-mask.util';
 import { lockExpenseRequest } from '../expense-request/expense-request-lock';
 import { expenseReminderTurn } from '../expense-request/expense-reminder-limit';
@@ -174,7 +175,7 @@ export class ExpenseSendApprovalService {
     }
     // No fabricated person and no transfer of distribution's system-requester exception.
     if (!(await resolveApprovalIdentityCandidates(tx, userId, tenantId)).size) {
-      throw new ForbiddenException({ code: 'APPROVAL_IDENTITY_UNPROVEN' });
+      throw new ForbiddenException({ code: 'APPROVAL_IDENTITY_UNPROVEN', message: approvalIdentityUnprovenMessage(['REQUESTER']) });
     }
     const recipient = clientEmailRecipient(request.client);
     if (!recipient) throw new ConflictException({ code: 'EXPENSE_SEND_RECIPIENT_MISSING' });
@@ -220,10 +221,10 @@ export class ExpenseSendApprovalService {
       });
     }
     await this.assertRecordedAuthority(tx, row, locked);
-    if (!(await resolveApprovalIdentityCandidates(tx, row.approverUserId, tenantId)).size
-      || !(await resolveApprovalIdentityCandidates(tx, row.requesterUserId, tenantId)).size) {
-      throw new ForbiddenException({ code: 'APPROVAL_IDENTITY_UNPROVEN' });
-    }
+    const unproven: ApprovalIdentityParty[] = [];
+    if (!(await resolveApprovalIdentityCandidates(tx, row.requesterUserId, tenantId)).size) unproven.push('REQUESTER');
+    if (!(await resolveApprovalIdentityCandidates(tx, row.approverUserId, tenantId)).size) unproven.push('APPROVER');
+    if (unproven.length) throw new ForbiddenException({ code: 'APPROVAL_IDENTITY_UNPROVEN', message: approvalIdentityUnprovenMessage(unproven) });
     if (await isSameApprovalIdentity(tx, row.approverUserId, row.requesterUserId, tenantId)
       || (createdById !== 'system' && await isSameApprovalIdentity(tx, row.approverUserId, createdById, tenantId))) {
       throw new ForbiddenException({ code: 'SELF_APPROVAL_FORBIDDEN' });
@@ -363,13 +364,14 @@ export class ExpenseSendApprovalService {
       if (row.status !== 'APPROVED') {
         const outcome = expenseSendApprovalOutcome(row.id, row.status);
         if (row.status === 'PENDING_APPROVAL') {
-          const count = 'independentApproverCount' in row && typeof row.independentApproverCount === 'number'
-            ? row.independentApproverCount
-            : (await this.approval.approvalAvailability([row], userId, tx)).get(row.id)!.independentApproverCount;
-          outcome.independentApproverCount = count;
+          const state: { independentApproverCount?: unknown } = 'independentApproverCount' in row
+            ? row : (await this.approval.approvalAvailability([row], userId, tx)).get(row.id)!;
+          outcome.independentApproverCount = typeof state.independentApproverCount === 'number' ? state.independentApproverCount : null;
           if (turn) outcome.message = 'Hatırlatma gönderilmedi. Her hatırlatma ayrı iç onay ister; bağımsız iç onay bekleniyor.';
           if (resubmitted) outcome.message = `${closedSend ? 'Yeni e-posta' : turn ? 'Hatırlatma' : 'Masraf e-postası'} gönderilmedi. ${resubmitted}; aynı içerik yeniden onaya sunuldu. Bağımsız iç onay bekleniyor.`;
-          if (count === 0) outcome.message = `${closedSend ? `${CLOSED_SEND_NOTE}. Yeni e-posta gönderilmedi` : turn ? 'Hatırlatma gönderilmedi' : 'Masraf kaydedildi. E-posta gönderilmedi'}. Uygun bağımsız onaycı yok.`;
+          // K-EK-03: talep şu an karara kapalıysa (ör. tek kişilik büro) ekrana neden ve çözüm de gider.
+          const blocked = approvalBlockedMessage(state);
+          if (blocked) outcome.message = `${closedSend ? `${CLOSED_SEND_NOTE}. Yeni e-posta gönderilmedi` : turn ? 'Hatırlatma gönderilmedi' : 'Masraf kaydedildi. E-posta gönderilmedi'}. ${blocked}`;
         }
         return { allowed: false as const, outcome };
       }

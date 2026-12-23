@@ -39,6 +39,11 @@ const EXECUTION_STATUS_LABELS: Record<string, string> = {
   STALE: "Yürütülemedi (kayıt değişmiş)",
 };
 
+/** Yürütme durumunun işleme özgü anlamı. Masraf gönderiminde STALE yalnız yetkilinin gerekçeli kapatmasıyla yazılır (F07 K2). */
+const ACTION_EXECUTION_STATUS_LABELS: Record<string, Record<string, string>> = {
+  EXPENSE_REQUEST_SEND: { STALE: "Kapatıldı (sonuç belirsiz)" },
+};
+
 export function actionLabel(actionCode: string, savedIntent?: unknown): string {
   if (isRecord(savedIntent) && typeof savedIntent.operation === "string") {
     const narrow = OPERATION_LABELS[actionCode]?.[savedIntent.operation];
@@ -51,8 +56,8 @@ export function targetTypeLabel(targetType: string): string {
   return TARGET_TYPE_LABELS[targetType] ?? "Tanımsız hedef türü";
 }
 
-export function executionStatusLabel(executionStatus: string): string {
-  return EXECUTION_STATUS_LABELS[executionStatus] ?? "Tanımsız yürütme durumu";
+export function executionStatusLabel(executionStatus: string, actionCode = ""): string {
+  return ACTION_EXECUTION_STATUS_LABELS[actionCode]?.[executionStatus] ?? EXECUTION_STATUS_LABELS[executionStatus] ?? "Tanımsız yürütme durumu";
 }
 
 /**

@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import type { PrismaService } from '../../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
+import { CaseBalanceService } from '../../case-balance/case-balance.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { ClientNotificationService } from '../../client-notification/client-notification.service';
 import { ExpenseSendApprovalService } from '../../client-notification/expense-send-approval.service';
@@ -75,7 +76,7 @@ export async function startExpenseEmailWorld(db: PrismaClient) {
   const transport = new ClientNotificationService(prisma, officeStub as never, gate);
   const dispatcher = new NotificationDispatcherService(prisma, transport, new MessageTemplateService(prisma), gate);
   const notification = new ExpenseNotificationService(prisma, {} as never, { get: (key: string) => config[key] } as never, dispatcher);
-  const expenses = new ExpenseRequestService(prisma, {} as never, {} as never, notification, dispatcher, officeStub as never,
+  const expenses = new ExpenseRequestService(prisma, new CaseBalanceService(prisma), {} as never, notification, dispatcher, officeStub as never,
     undefined, undefined, new WorkScopePermissionService(prisma, audit), approval, gate);
 
   const identity: CanActivate = {
@@ -159,6 +160,9 @@ export async function startExpenseEmailWorld(db: PrismaClient) {
 
     send: (office: ExpenseEmailOffice, id: string, actorId = office.requesterId) => post(actorId, `/expense-requests/${id}/send-email`),
     remind: (office: ExpenseEmailOffice, id: string, actorId = office.requesterId) => post(actorId, `/expense-requests/${id}/send-reminder`),
+    cancelExpense: (office: ExpenseEmailOffice, id: string) => post(office.approverId, `/expense-requests/${id}/cancel`, { reason: 'Sentetik iptal gerekçesi' }),
+    pay: (office: ExpenseEmailOffice, id: string, amount: number) => post(office.approverId, `/expense-requests/${id}/payment`,
+      { idempotencyKey: randomUUID(), amount, paymentDate: '2026-02-01T10:00:00.000Z', method: 'BANK_TRANSFER' }),
     /** Sonucu belirsiz gönderimlerin kapatma durumu ve kapatma (F07 K2). */
     sendClosure: (id: string, actorId: string) => get(actorId, `/expense-requests/${id}/send-closure`),
     closeSend: (id: string, body: object, actorId: string) => post(actorId, `/expense-requests/${id}/close-send`, body),

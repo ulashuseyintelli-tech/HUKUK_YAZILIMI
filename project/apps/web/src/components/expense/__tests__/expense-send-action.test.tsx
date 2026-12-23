@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ExpenseSendAction } from '../ExpenseSendAction';
 import { api } from '@/lib/api';
-vi.mock('@/lib/api', () => ({ api: { sendExpenseEmail: vi.fn() } }));
+vi.mock('@/lib/api', () => ({ api: { sendExpenseEmail: vi.fn(), getExpenseSendClosure: vi.fn(), closeExpenseSend: vi.fn() } }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
 describe('existing expense row send action', () => {
@@ -26,5 +26,70 @@ describe('existing expense row send action', () => {
     vi.mocked(api.sendExpenseEmail).mockRejectedValue(Object.assign(new Error('403'), { status: 403, body: { code: 'EXPENSE_SEND_DENIED', message: 'Masraf gönderimine izin yok.' } }));
     render(<ExpenseSendAction expenseId="denied" status="PENDING" />); fireEvent.click(screen.getByRole('button'));
     expect((await screen.findByRole('alert')).textContent).toContain('Masraf gönderimine izin yok.'); expect(screen.queryByRole('status')).toBeNull();
+    expect(api.getExpenseSendClosure).not.toHaveBeenCalled();
+  });
+});
+
+describe('F07 K2 — sonucu belirsiz gönderim masraf satırından gerekçeyle kapatılır', () => {
+  const UNCERTAIN = { success: false, reasonCode: 'DELIVERY_UNCERTAIN', retryable: false, message: 'Gönderilip gönderilmediği doğrulanamadı.' };
+  const send = (over: object = {}) => ({ notificationId: 'bildirim-1', purpose: 'REQUEST' as const, state: 'AVAILABLE' as const, attemptedAt: '2026-12-23T08:00:00.000Z', ...over });
+  const closed = send({ state: 'CLOSED', closedAt: '2026-12-23T08:20:00.000Z', reason: 'Müvekkille konuşuldu.' });
+  const sendButton = () => screen.getByRole('button', { name: 'Gönderim Onayını Kontrol Et ve Gönder' }) as HTMLButtonElement;
+  const press = async (element: HTMLElement) => { await act(async () => { fireEvent.click(element); }); };
+  const closeWithReason = async () => {
+    await press(screen.getByRole('button', { name: 'Gönderimi kapat' }));
+    fireEvent.change(screen.getByLabelText('Kapatma gerekçesi (büro içi)'), { target: { value: 'Müvekkille konuşuldu.' } });
+    await press(screen.getByRole('button', { name: 'Kapatmayı onayla' }));
+  };
+
+  it('belirsiz sonuç paneli açar; kapatma e-posta göndermez, düğmeyi yeniden açar ve kapanış satırda kalır', async () => {
+    vi.mocked(api.sendExpenseEmail).mockResolvedValue(UNCERTAIN);
+    vi.mocked(api.getExpenseSendClosure).mockResolvedValue({ canClose: true, sends: [send()] } as never);
+    vi.mocked(api.closeExpenseSend).mockResolvedValue({ canClose: true, sends: [closed] } as never);
+    render(<ExpenseSendAction expenseId="talep-1" status="PENDING" />);
+    expect(api.getExpenseSendClosure).not.toHaveBeenCalled();
+    await press(sendButton());
+    expect(screen.getByRole('alert').textContent).toContain('doğrulanamadı');
+    expect(sendButton().disabled).toBe(true);
+
+    await closeWithReason();
+    expect(api.closeExpenseSend).toHaveBeenCalledExactlyOnceWith('talep-1', { notificationId: 'bildirim-1', reason: 'Müvekkille konuşuldu.' });
+    expect(api.sendExpenseEmail).toHaveBeenCalledTimes(1);
+    expect(sendButton().disabled).toBe(false);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('e-posta yeniden gönderilmedi');
+    expect(screen.getByText(/tarihinde kapatıldı/).textContent).toContain('ulaşmış olabilir');
+  });
+
+  it('sayfa açıldığında sunucudaki son gönderim belirsizse panel gönderim denenmeden görünür', async () => {
+    vi.mocked(api.getExpenseSendClosure).mockResolvedValue({ canClose: false, sends: [send()] } as never);
+    render(<ExpenseSendAction expenseId="talep-1" status="PENDING" lastSendUncertain />);
+    expect(await screen.findByText(/büro ortağı ya da yöneticisi bu gönderimi gerekçeyle kapatmalıdır/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Gönderimi kapat' })).toBeNull();
+    expect(api.sendExpenseEmail).not.toHaveBeenCalled();
+  });
+
+  it('kapatma sonrası yeni gönderim de belirsiz kalırsa yeni kayıt okunur', async () => {
+    vi.mocked(api.sendExpenseEmail).mockResolvedValue(UNCERTAIN);
+    vi.mocked(api.getExpenseSendClosure).mockResolvedValueOnce({ canClose: true, sends: [send()] } as never)
+      .mockResolvedValue({ canClose: true, sends: [closed, send({ notificationId: 'bildirim-2' })] } as never);
+    vi.mocked(api.closeExpenseSend).mockResolvedValue({ canClose: true, sends: [closed] } as never);
+    render(<ExpenseSendAction expenseId="talep-1" status="PENDING" />);
+    await press(sendButton());
+    await closeWithReason();
+    await press(sendButton());
+    expect(api.getExpenseSendClosure).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: 'Gönderimi kapat' })).toBeTruthy();
+  });
+
+  it('satır başka talebe geçince öncekinin paneli kalmaz', async () => {
+    vi.mocked(api.sendExpenseEmail).mockResolvedValue(UNCERTAIN);
+    vi.mocked(api.getExpenseSendClosure).mockResolvedValue({ canClose: true, sends: [send()] } as never);
+    const view = render(<ExpenseSendAction expenseId="talep-1" status="PENDING" />);
+    await press(sendButton());
+    expect(screen.getByRole('button', { name: 'Gönderimi kapat' })).toBeTruthy();
+    view.rerender(<ExpenseSendAction expenseId="talep-2" status="PENDING" />);
+    expect(screen.queryByRole('button', { name: 'Gönderimi kapat' })).toBeNull();
+    expect(api.getExpenseSendClosure).toHaveBeenCalledExactlyOnceWith('talep-1');
   });
 });

@@ -68,6 +68,21 @@ describe('KI-062 bulk-email actual consumer outcomes', () => {
     expect((await screen.findByRole('alert')).textContent).toContain(status === 403 ? 'yetkiniz yok' : 'sonucu alınamadı');
     expect(onClose).not.toHaveBeenCalled(); expectRequest();
   });
+  it('F09 K20: pasif müvekkile gönderilmeyenler sayısı ve nedeniyle görünür; ham hata satırı gösterilmez', async () => {
+    const mixed = reply(1, 1);
+    vi.mocked(api.post).mockResolvedValueOnce({ data: { ...mixed, details: { ...mixed.details, rejectedInactive: 1 } } } as any);
+    open(); fireEvent.click(fill());
+    expect((await screen.findByRole('alert')).textContent)
+      .toMatch(/Sunucu kabulü: 1\. Başarısız\/belirsiz sonuç: 1\. 1 alıcıya, müvekkil pasif olduğu için gönderilmedi; göndermek için önce müvekkili etkinleştirin\./);
+    expectRequest();
+  });
+  it('K-EK-23: gönderim kapalıyken sonuç "alınamadı" denmez; sunucunun açıklaması görünür', async () => {
+    const message = 'Gönderim kapalı: sentetik açıklama';
+    vi.mocked(api.post).mockRejectedValueOnce(buildApiHttpError({ code: 'OUTBOUND_MESSAGING_DISABLED', message }, 503));
+    open(); fireEvent.click(fill());
+    expect((await screen.findByRole('alert')).textContent).toBe(message);
+    expectRequest();
+  });
   it('locks duplicate same-tick submission until the first response completes', async () => {
     let release!: (v: any) => void;
     vi.mocked(api.post).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));

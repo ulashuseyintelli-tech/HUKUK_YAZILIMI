@@ -18,7 +18,8 @@ export function defaultMessageTemplateTokens(category: MessageTemplateCategory):
       case 'DEBTOR_NOTICE':
         return ['debtorName', 'caseFileNumber', 'executionFileNumber', 'totalAmount', 'dueDate'];
       case 'PAYMENT_INFO':
-        return [...commonTokens, 'totalAmount', 'paidAmount', 'remainingAmount'];
+        // settlementClause: kalanı mahsup / masraf iadesi ile biten talepte kapanış cümlesi; kalan varken boş metin (K-EK-05).
+        return [...commonTokens, 'totalAmount', 'paidAmount', 'remainingAmount', 'settlementClause'];
       case 'CLIENT_APPROVAL':
         return [...commonTokens, 'subjectLabel', 'decision'];
       case 'STATEMENT_READY':
@@ -165,7 +166,7 @@ Saygılarımızla,
 {{executionFileNumber}} sayılı dosyada kısmi ödemeniz alınmıştır.
 
 Ödenen Tutar: {{paidAmount}} TL
-Kalan Tutar: {{remainingAmount}} TL
+Kalan Tutar: {{remainingAmount}} TL{{settlementClause}}
 
 Saygılarımızla,
 {{officeName}}`,

@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
 import { maskEmail } from "../../common/pii-mask.util";
 import { DispatchResult, TenantNotifier } from "../escalation/tenant-notifier.service";
+import { isOutboundMessagingDisabled } from "../notification/outbound-messaging-switch";
 // C15 PR-4A: scope'suz (cron / cross-tenant) dal QUERY-LEVEL olarak ACTIVE tenant'a daraltılır;
 // tenant-scoped manuel dal DEĞİŞMEZ.
 import { ACTIVE_TENANT_WHERE } from "../tenant/tenant-lifecycle";
@@ -152,7 +153,8 @@ export class PoaExpiryDeliveryService {
       }
 
       const settings = officeSettingsByTenant.get(tenantId) ?? (await this.loadOfficeSettingsForTenant(tenantId));
-      if (!settings.enabled) {
+      // K-EK-23: gönderim kapalıyken deneme hakkı harcanmaz; anahtar açılınca uyarı kendiliğinden gider.
+      if (!settings.enabled || isOutboundMessagingDisabled()) {
         result.skipped += 1;
         continue;
       }
@@ -537,14 +539,17 @@ export class PoaExpiryDeliveryService {
   }
 
   private async markFailed(id: string, attempts: number, result: DispatchResult | "UNCONFIRMED", now: Date): Promise<void> {
-    const terminal = attempts >= POA_DELIVERY_MAX_ATTEMPTS;
+    // K-EK-21: sonucu belirsiz teslim iletilmiş OLABİLİR; deneme hakkı kapatılır, kendiliğinden yeniden gönderilmez.
+    const uncertain = result === "UNCERTAIN";
+    const terminal = uncertain || attempts >= POA_DELIVERY_MAX_ATTEMPTS;
     const nextRetryAt = terminal ? null : new Date(now.getTime() + POA_DELIVERY_RETRY_MINUTES * 60 * 1000);
     await (this.prisma as any).poaExpiryNotificationDelivery.update({
       where: { id },
       data: {
         status: "FAILED",
+        ...(uncertain ? { attempts: POA_DELIVERY_MAX_ATTEMPTS } : {}),
         nextRetryAt,
-        lastError: this.truncateError(result === "UNCONFIRMED" ? "Recipient not confirmed" : result === "SKIPPED" ? "Delivery skipped by TenantNotifier" : "Delivery failed by TenantNotifier"),
+        lastError: this.truncateError(result === "UNCONFIRMED" ? "Recipient not confirmed" : result === "SKIPPED" ? "Delivery skipped by TenantNotifier" : uncertain ? "Delivery uncertain; automatic resend suppressed" : "Delivery failed by TenantNotifier"),
       },
     });
   }

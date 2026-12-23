@@ -182,6 +182,41 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
     expect(JSON.stringify(intent)).not.toContain('TR000000000000000000000001');
     expect(JSON.stringify(intent)).not.toContain('recipient@example.test');
   });
+  it('K-EK-03: bağımsız onaycı kalmayınca ileti nedeni ve ikinci onaycı çözümünü yazar; onaycı dönünce bekleme iletisi gelir', async () => {
+    const id = await makeExpense(), before = attempts;
+    const card = (isActive: boolean) => db.lawyer.update({ where: { userId: ids.APPROVER }, data: { isActive } });
+    await card(false);
+    try {
+      for (const attempt of ['ilk istek', 'tekrar']) {
+        const { status, body } = await send(id);
+        expect([attempt, status, body.approvalRequired, body.independentApproverCount]).toEqual([attempt, 201, true, 0]);
+        expect(body.message).toMatch(/^Masraf kaydedildi\. E-posta gönderilmedi\. Uygun bağımsız onaycı yok\. .*İkinci onaycı ekleyin: .*Büro Ayarları/);
+      }
+    } finally { await card(true); }
+    const { body } = await send(id);
+    expect([body.independentApproverCount, body.message]).toEqual([1, 'Masraf kaydedildi; e-posta gönderilmedi. Gönderim için bağımsız iç onay bekleniyor.']);
+    expect([attempts, await db.officeApprovalRequest.count({ where: { tenantId, targetRef: id } })]).toEqual([before, 1]);
+  });
+  it('kimliği kanıtsız kişide gönderim 403 alır; ileti kimin kartında ne eksik olduğunu ve çözümü yazar, onay açılmaz, e-posta çıkmaz', async () => {
+    const tckn = (key: string, value: string | null) => db.lawyer.update({ where: { userId: ids[key] }, data: { tckn: value } });
+    const id = await makeExpense(), before = attempts;
+    await tckn('REQUESTER', null);
+    try {
+      const refused = await send(id);
+      expect([refused.status, refused.body.code]).toEqual([403, 'APPROVAL_IDENTITY_UNPROVEN']);
+      expect(refused.body.message).toMatch(/talep edenin .*TCKN yok\. .*Büro Ayarları/);
+    } finally { await tckn('REQUESTER', '10000000146'); }
+    expect(await db.officeApprovalRequest.count({ where: { tenantId, targetRef: id } })).toBe(0);
+    await approved(id);
+    await tckn('APPROVER', null);
+    try {
+      const refused = await send(id);
+      expect([refused.status, refused.body.code]).toEqual([403, 'APPROVAL_IDENTITY_UNPROVEN']);
+      expect(refused.body.message).toMatch(/karar verenin .*TCKN yok\. .*Büro Ayarları/);
+      expect(refused.body.message).not.toMatch(/talep edenin/);
+    } finally { await tckn('APPROVER', '20000000046'); }
+    expect(attempts).toBe(before);
+  });
   it.each(['REQUESTER', 'SAME_PERSON', 'STAFF', 'VIEWER', 'ADMIN', 'MANAGER', 'FOREIGN'])('ineligible/self approver %s cannot consume the request', async actor => {
     const id = await makeExpense(), approvalId = await requestApproval(id), before = await state(id);
     const response = await approve(approvalId, actor); expect(response.status).toBeGreaterThanOrEqual(400);
@@ -310,7 +345,9 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
   });
   it('reminder cannot be a first-send bypass; raw expense email and legacy status-only calls cannot send or fabricate SENT', async () => {
     const id = await makeExpense(), before = attempts;
-    const reminder = await post('REQUESTER', `/expense-requests/${id}/send-reminder`); expect(reminder.body.approvalRequired).toBe(true);
+    // F07 EK-8: gönderim kanıtı yokken hatırlatma iç onay açmadan reddedilir.
+    const reminder = await post('REQUESTER', `/expense-requests/${id}/send-reminder`); expect([reminder.status, reminder.body.code]).toEqual([409, 'EXPENSE_REMINDER_FIRST_SEND_REQUIRED']);
+    expect(await db.officeApprovalRequest.count({ where: { tenantId, targetRef: id } })).toBe(0);
     const raw = await post('APPROVER', '/client-notifications/send-email', { clientId, caseId, type: 'MASRAF_ISTEK', subject: 'Expense', body: 'Pay' }); expect(raw.status).toBe(403);
     const sms = await post('APPROVER', '/client-notifications/send-sms', { clientId, caseId, type: 'MASRAF_ISTEK', body: 'Pay' }); expect(sms.status).toBe(403);
     // F06 R03 PR-3: yalnız durum yazan eski uçlar (`send`, `finalize`, `remind`) KALDIRILDI — rota yok (404), onay atlanamaz.
