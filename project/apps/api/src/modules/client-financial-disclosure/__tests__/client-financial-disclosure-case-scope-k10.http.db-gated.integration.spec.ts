@@ -427,6 +427,12 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
     expect(providerCalls).toHaveLength(sent);
   });
 
+  /** Onay kutusunun aynı bildirim için gösterdiği sayı (talep eden: Taleplerim; onaycı: gelen kutusu). */
+  const approvalBoxCount = async (versionId: string, actor: string) => {
+    const res = await request(app.getHttpServer()).get(`/office-approvals/${actor === hz ? 'mine' : 'inbox'}`).set('x-test-user', actor).expect(200);
+    return (res.body.data as Array<{ targetRef: string; independentApproverCount: number | null }>).find((row) => row.targetRef === versionId)?.independentApproverCount;
+  };
+
   // ── Ölçüt 3: bağımsız onaycı sayımı ───────────────────────────────────────────────────────────────────────
   it('sayım yalnız dosyayı görebilen onaycıları sayar ve göremeyenleri ayrı bildirir (ofis onayı ve içerik onayı talebi)', async () => {
     await seedSource('sayim');
@@ -434,6 +440,9 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
     const counts = { independentApproverCount: 3, approversWithoutCaseAccess: 2 }; // mn, p1, p2 görür; dp, dm göremez
     await post(id, 'request-office-approval', hz).expect(201).expect((r) => expect(r.body).toMatchObject({ replayed: false, ...counts }));
     await post(id, 'request-office-approval', hz).expect(201).expect((r) => expect(r.body).toMatchObject({ replayed: true, ...counts }));
+    expect(await approvalBoxCount(id, hz)).toBe(counts.independentApproverCount); // Y-8: onay kutusu = bildirim ekranı
+    expect(await approvalBoxCount(id, p1)).toBe(counts.independentApproverCount);
+    expect(await approvalBoxCount(id, dp)).toBeUndefined(); // dosyayı görmeyen ortağın kutusunda talep yoktur
     await post(id, 'complete-office-approval', mn).expect(201);
     await post(id, 'request-content-approval', hz, { approvedRecipientEmail: recipient('sayim') }).expect(201)
       .expect((r) => expect(r.body).toMatchObject({ status: 'CONTENT_APPROVAL_PENDING', ...counts }));
@@ -458,6 +467,7 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
     await post(id, 'request-office-approval', hz).expect(201)
       .expect((r) => expect(r.body).toMatchObject({ status: 'OFFICE_APPROVAL_PENDING', ...counts }));
     expect((await versionRow(id)).status).toBe('OFFICE_APPROVAL_PENDING');
+    expect(await approvalBoxCount(id, hz)).toBe(counts.independentApproverCount);
   });
 
   // ── Hazırlama (ilk taslak), düzeltme ve yeni bildirim ─────────────────────────────────────────────────────
@@ -525,5 +535,51 @@ describeDb('F09 K10 — mali bildirim yazımları dosya görünüm kapsamında (
     await post(id, 'publish', dm).expect(201).expect((r) => expect(r.body.status).toBe('PUBLISHED'));
     await post(id, 'reverse', dp, { correctionReason: 'Sentetik geri alma gerekçesi' }).expect(201);
     expect((await versionRow(id)).status).toBe('REVERSED');
+  });
+
+  // ── Y-14 (O2 / 7. kural): avukat kartı pasif hesap onaycı değildir ─────────────────────────────────────────
+  describe('Y-14 — hesabı etkin, avukat kartı pasif kişi mali bildirimde karar veremez ve yayımlayamaz', () => {
+    const setCard = (userId: string, isActive: boolean) => prisma.lawyer.update({ where: { id: `lw-${userId}` }, data: { isActive } });
+    /** Dosya kapsamı bu ölçümü ETKİLEMESİN: kapalı kapsamda ret yalnız kart kuralından gelir. */
+    beforeEach(() => { process.env[CASE_VIEW_SCOPE_FLAG] = 'false'; });
+
+    it.each(COMMANDS.filter((c) => !c.name.startsWith('request-')))('$name: kart pasifken 403 ve hiçbir kayıt / gönderim değişmez; kart etkinleşince aynı hesap işlemi yapar', async (c) => {
+      const key = `y14-${COMMANDS.indexOf(c)}`;
+      const id = await advance(key, c.stage);
+      await c.prepare?.(id, key, c.allowed);
+      const before = await persisted(id);
+      const sent = providerCalls.length;
+      await setCard(c.allowed, false);
+      try {
+        const denied = await post(id, c.name, c.allowed, c.body?.(key));
+        expect([denied.status, denied.body.code]).toEqual([403, expect.stringMatching(/^DISCLOSURE_(APPROVAL|PUBLICATION)_NOT_ELIGIBLE$/)]);
+        expect(await persisted(id)).toEqual(before);
+        expect(providerCalls).toHaveLength(sent);
+      } finally {
+        await setCard(c.allowed, true);
+      }
+      await post(id, c.name, c.allowed, c.body?.(key)).expect(201).expect((r) => expect(r.body.status).toBe(c.result));
+    });
+
+    it('sayım kararla aynı kişileri sayar: bütün onaycı kartları pasifse 0; ekrandaki onay yetkisi de kapanır', async () => {
+      const id = await advance('y14-sayim', 'DRAFT');
+      const canComplete = async () => {
+        const res = await request(app.getHttpServer()).get(`/client-financial-disclosures/office/clients/${clA}/versions/${id}`).set('x-test-user', mn).expect(200);
+        return JSON.stringify(res.body).match(/"canCompleteOfficeApproval":(true|false)/)?.[1];
+      };
+      const approvers = [mn, p1, p2, dp, dm];
+      await post(id, 'request-office-approval', hz).expect(201).expect((r) => expect(r.body.independentApproverCount).toBe(5));
+      expect(await canComplete()).toBe('true');
+      for (const userId of approvers) await setCard(userId, false);
+      try {
+        await post(id, 'request-office-approval', hz).expect(201).expect((r) => expect(r.body).toMatchObject({ replayed: true, independentApproverCount: 0 }));
+        await post(id, 'complete-office-approval', mn).expect(403);
+        expect(await canComplete()).toBe('false');
+      } finally {
+        for (const userId of approvers) await setCard(userId, true);
+      }
+      expect(await canComplete()).toBe('true');
+      await post(id, 'complete-office-approval', mn).expect(201);
+    });
   });
 });

@@ -36,6 +36,9 @@ const mk = (over: Record<string, unknown> = {}) => {
     cancel: jest.fn().mockResolvedValue(mkReq({ status: 'CANCELLED' })),
     ...over,
   };
+  // Y-8: rota talebi kapsam kontrollü iki okumadan alır; ikisi de kiracı kapsamlı aynı satırı döner.
+  service.getForDecision ??= jest.fn((id: string, tenantId: string) => service.getByIdForTenant(id, tenantId));
+  service.getForReader ??= jest.fn((id: string, tenantId: string) => service.getByIdForTenant(id, tenantId));
   return { ctrl: new OfficeApprovalController(service), service };
 };
 

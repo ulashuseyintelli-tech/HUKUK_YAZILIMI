@@ -117,6 +117,9 @@ export interface DisclosureApproverCandidate {
   readonly isActive: boolean;
   readonly tenantId: string | null;
   readonly lawyer: {
+    /** Okunduysa kartın bürosu da denetlenir; `isActive` zorunludur (alanı okumayan çağıran derlenmez). */
+    readonly tenantId?: string | null;
+    readonly isActive: boolean;
     readonly lawyerRank: string | null;
     readonly canApproveOfficeActions: boolean | null;
   } | null;

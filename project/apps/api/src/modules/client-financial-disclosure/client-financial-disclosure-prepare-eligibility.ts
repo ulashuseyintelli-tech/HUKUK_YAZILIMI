@@ -31,7 +31,7 @@ export const PREPARE_ELIGIBILITY_INCLUDE = {
  * mevcut select'e eklenir; ikinci sorgu açılmaz.
  */
 export const PREPARE_ELIGIBILITY_SELECT = {
-  lawyer: { select: { id: true, lawyerRank: true, canApproveOfficeActions: true } },
+  lawyer: { select: { id: true, tenantId: true, isActive: true, lawyerRank: true, canApproveOfficeActions: true } },
   staffMember: { select: { staffType: true, canPrepareCollectionDisposition: true } },
 } as const;
 

@@ -6,9 +6,11 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { OfficeApprovalExecutionStatus, OfficeApprovalStatus } from '@prisma/client';
+import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, type OfficeApprovalRequest } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
-import { OfficeApprovalService } from './office-approval.service';
+import { isCaseViewScopeEnabled } from '../case/case-view-scope';
+import { lockExecutionActorRows } from './office-approval-execution-authority';
+import { OfficeApprovalService, type ExecutionWriteGuard } from './office-approval.service';
 import { OfficeApprovalExecutorService } from './office-approval-executor.service';
 
 /**
@@ -34,7 +36,8 @@ import { OfficeApprovalExecutorService } from './office-approval-executor.servic
  *      degeri guvenilir baglam SAYILMAZ. Ofis yoksa VEYA aktorun iliskilerinde tenant/ofis
  *      uyusmazligi varsa REDDEDILIR.
  *   4. Talep tenant-kapsamli okunur (cross-tenant/yok -> 404; varlik sizdirma yok)
- *   5. Kapsam: yalniz CHANGE_STATUS / LegalCase
+ *   5. Y-8 dosya kapsami: dosyayi gormeyen ADMIN de olsa var olmayan taleple ayni 404; ilk yazmada kilit altinda yinelenir
+ *   6. Kapsam: yalniz CHANGE_STATUS / LegalCase
  */
 @Injectable()
 export class OfficeApprovalControlledExecutionService {
@@ -88,18 +91,31 @@ export class OfficeApprovalControlledExecutionService {
     if (!ok) throw new ForbiddenException('OFFICE_F01_AUTHORIZATION_REQUIRED');
   }
 
-  /** Talebi tenant-kapsamli oku + kapsam kontrolu (CHANGE_STATUS/LegalCase). */
-  private async requireInScopeRequest(requestId: string, tenantId: string) {
+  /** Yürütme yazmasının transaction'ında: aktör satırları kilitlenir, dosya kapsamı yeniden okunur. Bayrak kapalı → koruma yok. */
+  private caseScopeGuard(req: OfficeApprovalRequest, actorUserId: string): ExecutionWriteGuard | undefined {
+    if (!isCaseViewScopeEnabled()) return undefined;
+    return async (tx) => {
+      await lockExecutionActorRows(tx, actorUserId);
+      await this.officeApproval.assertCaseVisible(req, actorUserId, tx);
+    };
+  }
+
+  /** Talebi tenant-kapsamli oku. */
+  private async requireRequest(requestId: string, tenantId: string): Promise<OfficeApprovalRequest> {
     const req = await this.prisma.officeApprovalRequest.findFirst({
       where: { id: requestId, tenantId },
     });
     if (!req) throw new NotFoundException('Onay talebi bulunamadı.');
+    return req;
+  }
+
+  /** Islem kapsami: yalniz CHANGE_STATUS/LegalCase. */
+  private assertSupportedAction(req: OfficeApprovalRequest): void {
     if (req.actionCode !== 'CHANGE_STATUS' || req.targetType !== 'LegalCase') {
       throw new BadRequestException(
         `UNSUPPORTED_ACTION_CODE: kontrollü yürütme kapsamı CHANGE_STATUS/LegalCase; '${req.actionCode}/${req.targetType}' yürütülmez.`,
       );
     }
-    return req;
   }
 
   /**
@@ -111,9 +127,12 @@ export class OfficeApprovalControlledExecutionService {
    */
   async execute(requestId: string, tenantId: string, actorUserId: string, actorRole: string) {
     await this.assertAuthorized(actorUserId, actorRole, tenantId);
-    await this.requireInScopeRequest(requestId, tenantId);
+    const req = await this.requireRequest(requestId, tenantId);
+    if (isCaseViewScopeEnabled()) await this.officeApproval.assertCaseVisible(req, actorUserId); // tür reddinden önce
+    this.assertSupportedAction(req);
     this.logger.log(`controlled execute(${requestId}) — actor=${actorUserId}`);
-    return this.executor.execute(requestId, tenantId, actorUserId);
+    const guard = this.caseScopeGuard(req, actorUserId);
+    return guard ? this.executor.execute(requestId, tenantId, actorUserId, guard) : this.executor.execute(requestId, tenantId, actorUserId);
   }
 
   /**
@@ -132,7 +151,9 @@ export class OfficeApprovalControlledExecutionService {
    */
   async reconcile(requestId: string, tenantId: string, actorUserId: string, actorRole: string) {
     await this.assertAuthorized(actorUserId, actorRole, tenantId);
-    const req = await this.requireInScopeRequest(requestId, tenantId);
+    const req = await this.requireRequest(requestId, tenantId);
+    if (isCaseViewScopeEnabled()) await this.officeApproval.assertCaseVisible(req, actorUserId); // tür reddinden önce
+    this.assertSupportedAction(req);
 
     if (req.executionStatus !== OfficeApprovalExecutionStatus.RUNNING) {
       throw new ConflictException(
@@ -165,7 +186,9 @@ export class OfficeApprovalControlledExecutionService {
     }
 
     // Kanit VAR → terminal isaret. RE-APPLY YAPILMAZ (islem zaten uygulanmis).
-    const updated = await this.officeApproval.markExecutionSucceeded(req.id, req.approverUserId ?? actorUserId);
+    const guard = this.caseScopeGuard(req, actorUserId);
+    const by = req.approverUserId ?? actorUserId;
+    const updated = await (guard ? this.officeApproval.markExecutionSucceeded(req.id, by, guard) : this.officeApproval.markExecutionSucceeded(req.id, by));
     this.logger.log(`controlled reconcile(${requestId}): kesin bag bulundu (history=${evidence.id}) → SUCCEEDED`);
     return {
       reconciled: true,

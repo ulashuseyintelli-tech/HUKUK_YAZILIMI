@@ -24,7 +24,7 @@
 //    (403 OFFICE_APPROVAL_DECISION_DENIED_VIEWER); bağlı avukatın rütbesi/delegasyonu bu yasağı aşmaz. Okuma ve
 //    yürütme bağlamları DEĞİŞMEDİ (bkz. assertApprovalDecisionRoleAllowed).
 
-import { Injectable, Optional, ForbiddenException, ConflictException } from '@nestjs/common';
+import { Injectable, Optional, ForbiddenException, ConflictException, HttpException } from '@nestjs/common';
 import {
   Prisma,
   OfficeApprovalRequest,
@@ -48,13 +48,14 @@ import {
   resolveApprovalIdentityCandidates,
   type ApprovalIdentityParty,
 } from '../../common/approval-identity';
-import { CaseViewScopeService } from '../case/case-view-scope.service';
+import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { lockExpenseRequest } from '../expense-request/expense-request-lock';
 import {
   applicableDelegations, currentDelegations, decisionTime, delegationRefusal, isDelegable, lockApprovalPeople, lockDelegatedDecision,
   type DecisionBasis,
 } from './approval-delegation-policy';
 import { isDirectOfficeApprover, readApprovalAvailability, type Availability } from './office-approval-availability';
+import { readApprovalCaseAccess } from './office-approval-case-scope';
 import { assertGenericDecisionAllowed } from './office-approval-domain-ownership';
 import { approvalRefusal, approvalRequestNotFound, withTargetRefusalCode } from './office-approval-refusal';
 import { assertApprovalDecisionRole, isOfficeWriteDeniedForRole } from './office-write-role.policy';
@@ -77,6 +78,9 @@ function availabilityForProducer(state: Availability): Pick<Availability, 'indep
   const { independentApproverCount, blockedReason } = state;
   return { independentApproverCount, ...(blockedReason ? { blockedReason } : {}) };
 }
+
+/** Yürütme durumunu yazan transaction'ın ilk işi: fırlatırsa hiçbir satır yazılmaz. */
+export type ExecutionWriteGuard = (tx: Prisma.TransactionClient) => Promise<void>;
 
 @Injectable()
 export class OfficeApprovalService {
@@ -283,24 +287,24 @@ export class OfficeApprovalService {
   }
 
   /** Deferred execution sonucu: APPROVED talebi yürütme başarılı işaretler. (Yürütmeyi caller yapar — P4-3.) */
-  markExecutionSucceeded(id: string, byUserId: string): Promise<OfficeApprovalRequest> {
-    return this.markExecution(id, OfficeApprovalExecutionStatus.SUCCEEDED, 'OFFICE_APPROVAL_EXECUTION_SUCCEEDED', byUserId, true);
+  markExecutionSucceeded(id: string, byUserId: string, beforeWrite?: ExecutionWriteGuard): Promise<OfficeApprovalRequest> {
+    return this.markExecution(id, OfficeApprovalExecutionStatus.SUCCEEDED, 'OFFICE_APPROVAL_EXECUTION_SUCCEEDED', byUserId, true, {}, beforeWrite);
   }
 
   /**
    * P4-5C-1: FAILED işaretler + retry metadata yazar (retryCount++ , lastRetryAt=now). Bu metadata 5C-1'de yalnız KAYDEDİLİR
    * (tüketen retry yolu 5C-2'de). reconcile'ın not-applied dalı da buraya gelir → orphan da retryCount'a sayılır (sonsuz-döngü önlenir).
    */
-  markExecutionFailed(id: string, byUserId: string): Promise<OfficeApprovalRequest> {
+  markExecutionFailed(id: string, byUserId: string, beforeWrite?: ExecutionWriteGuard): Promise<OfficeApprovalRequest> {
     return this.markExecution(id, OfficeApprovalExecutionStatus.FAILED, 'OFFICE_APPROVAL_EXECUTION_FAILED', byUserId, false, {
       retryCount: { increment: 1 },
       lastRetryAt: new Date(),
-    });
+    }, beforeWrite);
   }
 
   /** Bayat-onay: APPROVED ama yürütme anında ön-koşul tutmadı → STALE (otomatik replay YOK). */
-  markExecutionStale(id: string, byUserId: string): Promise<OfficeApprovalRequest> {
-    return this.markExecution(id, OfficeApprovalExecutionStatus.STALE, 'OFFICE_APPROVAL_EXECUTION_STALE', byUserId, false);
+  markExecutionStale(id: string, byUserId: string, beforeWrite?: ExecutionWriteGuard): Promise<OfficeApprovalRequest> {
+    return this.markExecution(id, OfficeApprovalExecutionStatus.STALE, 'OFFICE_APPROVAL_EXECUTION_STALE', byUserId, false, {}, beforeWrite);
   }
 
   /**
@@ -314,14 +318,14 @@ export class OfficeApprovalService {
    * ///  - OfficeApprovalExecutorService.execute() → CHANGE_STATUS deferred executor (P4-5A; route/cron YOK).
    * /// </remarks>
    */
-  async markExecutionRunning(id: string, byUserId: string): Promise<OfficeApprovalRequest> {
+  async markExecutionRunning(id: string, byUserId: string, beforeWrite?: ExecutionWriteGuard): Promise<OfficeApprovalRequest> {
     const req = await this.requireRequest(id);
     const executable =
       req.status === OfficeApprovalStatus.APPROVED || req.status === OfficeApprovalStatus.APPROVED_WITH_CHANGES;
     if (!executable) {
       throw new ConflictException('Yalnız APPROVED/APPROVED_WITH_CHANGES talep yürütülebilir/işaretlenebilir.');
     }
-    const res = await this.prisma.officeApprovalRequest.updateMany({
+    const res = await this.guardedUpdate(beforeWrite, {
       where: {
         id,
         status: { in: [OfficeApprovalStatus.APPROVED, OfficeApprovalStatus.APPROVED_WITH_CHANGES] },
@@ -395,7 +399,14 @@ export class OfficeApprovalService {
       where.requesterUserId = opts.callerUserId; // mine: yalnız kendi talepleri
       if (opts.status) where.status = opts.status;
     }
-    return this.prisma.officeApprovalRequest.findMany({ where, orderBy: { createdAt: 'desc' } });
+    const rows = await this.prisma.officeApprovalRequest.findMany({ where, orderBy: { createdAt: 'desc' } });
+    const scope = opts.view === 'inbox' ? requireCaseViewScope(this.caseScope) : undefined;
+    if (!scope || !rows.length) return rows;
+    // Y-8: kutuda yalnız dosyası görülebilen talepler; `mine` talep sahibinin kendi kayıtlarıdır, süzülmez.
+    const access = await readApprovalCaseAccess(this.prisma, tenantId, rows, scope);
+    const visible: OfficeApprovalRequest[] = [];
+    for (const row of rows) if (await access.isCaseVisible(opts.callerUserId, row.id)) visible.push(row);
+    return visible;
   }
 
   /** OfficeApprovalController.inbox. Filtre ve sunum tek uygunluk okumasını paylaşır. */
@@ -412,8 +423,12 @@ export class OfficeApprovalService {
       orderBy: { createdAt: 'desc' },
     });
     const availability = await this.approvalAvailability(requests, actorId);
-    const rows = requests.filter(row => row.actionCode === ActionCode.CLIENT_PAYOUT_POST
-      ? includePayout : availability.get(row.id)?.viaDelegation === true);
+    const scope = requireCaseViewScope(this.caseScope);
+    const access = scope && await readApprovalCaseAccess(this.prisma, tenantId, requests, scope);
+    const inScope = new Set<string>();
+    for (const row of requests) if (!access || await access.isCaseVisible(actorId, row.id)) inScope.add(row.id);
+    const rows = requests.filter(row => inScope.has(row.id) && (row.actionCode === ActionCode.CLIENT_PAYOUT_POST
+      ? includePayout : availability.get(row.id)?.viaDelegation === true));
     return { rows, availability };
   }
 
@@ -479,6 +494,52 @@ export class OfficeApprovalService {
     const req = await this.prisma.officeApprovalRequest.findFirst({ where: { id, tenantId } });
     if (!req) throw approvalRequestNotFound();
     return req;
+  }
+
+  /**
+   * Y-8 — karar uçlarının ön kontrolü: talep aktörün bürosunda VE dosyası aktörün görme kapsamında; değilse var olmayan
+   * taleple AYNI 404. Not / durum / yeterlilik retlerinden önce çalışır, böylece hiçbir ret gizli talebi ele vermez.
+   * Talep sahibi için istisna YOKTUR (karar vermek, kendi talebini görmek değildir). Yetkili denetim karar
+   * transaction'ında yinelenir (`authorizeDecisionInTx`).
+   *
+   * /// <remarks>
+   * /// Çağrıldığı yerler: OfficeApprovalController.approve / reject / requestRevision / approveWithChanges.
+   * /// </remarks>
+   */
+  async getForDecision(id: string, tenantId: string, actorUserId: string): Promise<OfficeApprovalRequest> {
+    const req = await this.getByIdForTenant(id, tenantId);
+    await this.assertCaseVisible(req, actorUserId);
+    return req;
+  }
+
+  /**
+   * Y-8 — okuma ve geri çekme: `getForDecision` ile aynı kural; TEK istisna talep sahibidir. Dosya erişimini sonradan
+   * kaybetse de kendi talebini görür ve geri çeker (talep sahipsiz ve kapanamaz kalmasın diye).
+   *
+   * /// <remarks>
+   * /// Çağrıldığı yerler: OfficeApprovalController.detail / cancel.
+   * /// </remarks>
+   */
+  async getForReader(id: string, tenantId: string, actorUserId: string): Promise<OfficeApprovalRequest> {
+    const req = await this.getByIdForTenant(id, tenantId);
+    if (req.requesterUserId !== actorUserId) await this.assertCaseVisible(req, actorUserId);
+    return req;
+  }
+
+  /**
+   * Y-8 — aktör talebin dosyasını görmüyorsa `approvalRequestNotFound`. Dosya kapsamı bayrağı kapalıyken sorgu yapmaz.
+   * Transaction içinde o transaction'ın istemcisiyle çağrılır.
+   *
+   * /// <remarks>
+   * /// Çağrıldığı yerler: getForDecision, getForReader, authorizeDecisionInTx,
+   * /// OfficeApprovalControlledExecutionService.execute / reconcile.
+   * /// </remarks>
+   */
+  async assertCaseVisible(req: OfficeApprovalRequest, actorUserId: string, db: Prisma.TransactionClient = this.prisma): Promise<void> {
+    const scope = requireCaseViewScope(this.caseScope);
+    if (!scope) return;
+    const access = await readApprovalCaseAccess(db, req.tenantId, [req], scope);
+    if (!(await access.isCaseVisible(actorUserId, req.id))) throw approvalRequestNotFound();
   }
 
   // ───────────────────────── internals ─────────────────────────
@@ -815,19 +876,30 @@ export class OfficeApprovalService {
     if (expense) await lockExpenseRequest(tx, req.tenantId, req.targetRef);
     const direct = !isDelegable(req) || await this.isApproverEligible(approverUserId, req.tenantId, tx);
     const grant = direct ? undefined : await this.delegatedDecision(req, approverUserId, tx);
-    if (!direct && !grant) throw await this.notEligibleRefusal(req, approverUserId, tx);
+    if (!direct && !grant) {
+      await this.assertCaseVisible(req, approverUserId, tx);
+      throw await this.notEligibleRefusal(req, approverUserId, tx);
+    }
     const creator = expense ? (await tx.expenseRequest.findFirst({
       where: { tenantId: req.tenantId, id: req.targetRef }, select: { createdById: true },
     }))?.createdById : undefined;
     let basis: DecisionBasis | undefined;
     if (grant) {
-      basis = await lockDelegatedDecision(tx, req, approverUserId, grant, creator, this.caseScope);
+      try {
+        basis = await lockDelegatedDecision(tx, req, approverUserId, grant, creator, this.caseScope);
+      } catch (error) {
+        // Y-8: devir, kilit beklenirken kaybedilen dosya bağı yüzünden düştüyse yanıt devir reddi değil 404'tür.
+        if (error instanceof HttpException) await this.assertCaseVisible(req, approverUserId, tx);
+        throw error;
+      }
     } else if (expense) {
       await lockApprovalPeople(tx, req.tenantId, [req.requesterUserId, approverUserId, ...(creator && creator !== 'system' ? [creator] : [])]);
       basis = { authority: 'DIRECT', decidedAt: (await decisionTime(tx)).toISOString() };
     } else {
       await lockExecutionActorRows(tx, approverUserId);
     }
+    // Y-8: dosya görme kapsamı aktör satırları kilitliyken, öteki kurallardan ve ilk yazmadan ÖNCE yeniden okunur.
+    await this.assertCaseVisible(req, approverUserId, tx);
     // B03-b: karar okumaya hizalıdır — talep eden ve karar veren TEK kanıtlı kişi olmalıdır (ekrandaki `canDecide` ile aynı
     // kural; işlem türünden ve bayraktan bağımsız). Uygunluk ve öz-onay kurallarından ÖNCE, ilk yazmadan ÖNCE.
     await this.assertPartiesProven(tx, req.tenantId, [
@@ -947,6 +1019,7 @@ export class OfficeApprovalService {
     byUserId: string,
     setExecutedAt: boolean,
     extraData: Prisma.OfficeApprovalRequestUpdateManyMutationInput = {}, // P4-5C-1: FAILED'de retryCount/lastRetryAt için
+    beforeWrite?: ExecutionWriteGuard,
   ): Promise<OfficeApprovalRequest> {
     const req = await this.requireRequest(id);
     // APPROVED ve APPROVED_WITH_CHANGES yürütülebilir onay durumlarıdır (ikisi de "onaylandı").
@@ -955,7 +1028,7 @@ export class OfficeApprovalService {
     if (!executable) {
       throw new ConflictException('Yalnız APPROVED/APPROVED_WITH_CHANGES talep yürütülebilir/işaretlenebilir.');
     }
-    const res = await this.prisma.officeApprovalRequest.updateMany({
+    const res = await this.guardedUpdate(beforeWrite, {
       where: {
         id,
         status: { in: [OfficeApprovalStatus.APPROVED, OfficeApprovalStatus.APPROVED_WITH_CHANGES] },
@@ -967,6 +1040,15 @@ export class OfficeApprovalService {
     const updated = await this.requireRequest(id);
     await this.auditLog(auditAction, updated, byUserId);
     return updated;
+  }
+
+  /** Yürütme CAS'ı: koruma verilmişse onunla AYNI transaction'da (kontrollü yürütme), verilmemişse (cron) eskisi gibi tek yazma. */
+  private guardedUpdate(guard: ExecutionWriteGuard | undefined, args: Prisma.OfficeApprovalRequestUpdateManyArgs): Promise<Prisma.BatchPayload> {
+    if (!guard) return this.prisma.officeApprovalRequest.updateMany(args);
+    return this.prisma.$transaction(async (tx) => {
+      await guard(tx);
+      return tx.officeApprovalRequest.updateMany(args);
+    });
   }
 
   /** Olgusal kayıt AuditLog'a. GİZLİLİK: ham savedIntent YAZILMAZ — yalnız payloadHash + kimlik/durum alanları. */
