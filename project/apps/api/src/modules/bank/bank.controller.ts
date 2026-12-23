@@ -1,5 +1,5 @@
 import { F03ReadGuard } from '../../common/f03-read.guard';
-import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, Req, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, NotFoundException, Param, Query, UseGuards, Req, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { BankService } from './bank.service';
 import { normalizeOptionalCaseDebtorId } from '../collection/collection-source-identity';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -13,6 +13,7 @@ import {
   RECEIPT_AUTHORIZATION_SURFACES,
   ReceiptObjectScopeAuthorizationService,
 } from '../collection/receipt-object-scope-authorization.service';
+import { CaseViewScopedBy } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 
 // F02-D-2 dilim 1 (owner devam talimatı 30.10.2026): VIEWER banka hesabı ekleyemez, senkron tetikleyemez, hareket eşleştiremez,
@@ -148,6 +149,7 @@ export class BankController {
   /// - BankService.matchTransaction() → tenant kontrollü banka hareketi eşleştirme
   /// </remarks>
   @Post('transactions/:id/match')
+  @CaseViewScopedBy('body', 'caseId', { optional: true }) // K-EK-09: onay jetonundan ÖNCE dosya kapsamı; kimlik yoksa ucun kendi 400'ü
   async matchTransaction(
     @CurrentUser('tenantId') tenantId: string,
     @Param('id') id: string,
@@ -162,6 +164,15 @@ export class BankController {
     // Satır içi gövde tipi class-validator'dan geçmez: string olmayan değer 400; AYNI normalize değer hem onay
     // jetonu bağlamasına hem servise verilir.
     const caseDebtorId = normalizeOptionalCaseDebtorId(body?.caseDebtorId);
+    // K-EK-09: hareket aktörün göremediği bir dosyayla zaten eşleşmişse var olmayan hareketle AYNI yanıt (aşağıdaki sınırın
+    // "hareket yok" gövdesi); eşleme çakışması (409) gizli dosyayı ele vermez.
+    const viewScope = requireCaseViewScope(this.caseViewScope);
+    if (viewScope) {
+      const matchedCaseId = await this.bankService.getMatchedCaseId(id, tenantId);
+      if (matchedCaseId && !(await viewScope.isCaseVisible(tenantId, userId, matchedCaseId))) {
+        throw new NotFoundException({ code: 'RECEIPT_BANK_TRANSACTION_NOT_FOUND' });
+      }
+    }
     const caseId = await this.receiptAuthorization.resolveBankCaseId({
       tenantId,
       transactionId: id,

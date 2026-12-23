@@ -518,6 +518,18 @@ export class BankService {
   }
 
   /**
+   * K-EK-09: hareketin eşleştiği dosya (yoksa null) — yazma ucu, gizli dosyayla eşleşmiş hareketi var olmayan gibi yanıtlar.
+   * Çağrıldığı yer: BankController.matchTransaction() (yalnız dosya görünüm kapsamı açıkken).
+   */
+  async getMatchedCaseId(transactionId: string, tenantId: string): Promise<string | null> {
+    const row = await this.db.bankTransaction.findFirst({
+      where: { id: transactionId, tenantId },
+      select: { matchedCaseId: true },
+    });
+    return row?.matchedCaseId ?? null;
+  }
+
+  /**
    * İşlemi dosyayla eşleştir
    *
    * <remarks>

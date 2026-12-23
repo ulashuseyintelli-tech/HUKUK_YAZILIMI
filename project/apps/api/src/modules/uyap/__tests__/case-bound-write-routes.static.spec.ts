@@ -17,7 +17,7 @@ import * as ts from "typescript";
  * Yeni bir modül kapsama alınırken MODULES listesine adı, WRITES tablosuna rotaları eklenir.
  */
 const MODULES_DIR = resolve(__dirname, "../..");
-const MODULES = ["uyap", "uyap-export", "icrabot", "document", "ocr", "payment-instruction", "tebligat"];
+const MODULES = ["uyap", "uyap-export", "icrabot", "document", "ocr", "payment-instruction", "tebligat", "bank"];
 
 type WriteClass = "KAPILI" | "KAPILI_ICERDE" | "DOSYA_DISI" | "KARANTINA";
 type Entry = readonly [route: string, cls: WriteClass, note: string];
@@ -169,6 +169,16 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /tebligat/ptt-track-bulk", "DOSYA_DISI", "dış sistem barkod sorgusu; DB okumaz / yazmaz"],
     ["POST /tebligat/:id/send-uets", "KAPILI", ""],
     ["POST /tebligat/:id/send-kep", "KAPILI", ""],
+  ],
+  "bank/bank.controller.ts": [
+    ["POST /bank/accounts", "DOSYA_DISI", "büro banka hesabı tanımı (müvekkil hesabı bu uçta reddedilir)"],
+    ["POST /bank/accounts/:id/sync", "DOSYA_DISI", "büro banka hesabı eşitlemesi; otomatik eşleme yalnız günlük kaydıdır, dosyaya yazmaz"],
+    ["POST /bank/transactions/:id/match", "KAPILI", ""],
+    ["POST /bank/transfer", "DOSYA_DISI", "büro banka hesabından havale; dosya kimliği almaz"],
+  ],
+  "bank/bank-lifecycle.controller.ts": [
+    ["POST /bank/settlement-evidence", "DOSYA_DISI", "değişmez doğrulama kanıtı; harekete / dosyaya bağ taşımaz, `bank.settlement.verify` yetkisi ister"],
+    ["POST /bank/transactions/:id/finality", "KAPILI_ICERDE", "bank/bank-candidate-settlement-transition.service.ts::transition"],
   ],
 };
 
