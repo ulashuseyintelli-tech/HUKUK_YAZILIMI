@@ -1394,12 +1394,13 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string } }
                 >
                   <option value="">{editingTask?.assigneeRestricted ? "Mevcut atama korunur" : "Seçiniz"}</option>
                   {editingTask?.assignee && form.assigneeId === editingTask.assignee.id &&
-                    !users.some(u => u.id === form.assigneeId) && (
+                    !users.some(u => u.id === form.assigneeId && u.isActive !== false) && (
                       <option disabled value={form.assigneeId}>
-                        {editingTask.assignee.name} {editingTask.assignee.surname}
+                        {editingTask.assignee.name} {editingTask.assignee.surname}{users.some(u => u.id === form.assigneeId) ? " (pasif)" : ""}
                       </option>
                     )}
-                  {users.map((u) => (
+                  {/* FINAL R03 Y-5: pasif kişiye yeni atama sunulmaz (sunucu da reddeder); mevcut pasif atanan üstteki satırda kalır. */}
+                  {users.filter((u) => u.isActive !== false).map((u) => (
                     <option key={u.id} value={u.id}>{u.name} {u.surname}</option>
                   ))}
                 </select>
