@@ -35,6 +35,7 @@ import {
 } from '@/lib/api/client-accounting';
 import { clientOffsetApi, buildOffsetRecommendation, type OffsetEligibility, type OffsetRecommendation } from '@/lib/api/client-offset';
 import { AccountingPanel } from './AccountingPanel';
+import { AdvanceAmount, hasNoAdvanceAccount, noAdvanceAccountText } from './AdvanceAmount';
 import { AccountingTable } from './AccountingTable';
 import { ClientMovementsTable } from './ClientMovementsTable';
 import { ClientLevelStatementSection } from './ClientLevelStatementSection';
@@ -187,7 +188,14 @@ export function ClientCariView({ clientId, currency = 'TRY', nativeSummary = fal
                   : undefined
               }
             />
-            <Metric icon={Landmark} accent="text-slate-800" label="Masraf/Avans Bakiyesi" value={M(s.caseScopedContext.advanceBalance)} />
+            {/* B02-EK-4: hiçbir dosyada avans hesabı yoksa tutar yazılmaz; "hesap yok" sıfır bakiye değildir. */}
+            <Metric
+              icon={Landmark}
+              accent="text-slate-800"
+              label="Masraf/Avans Bakiyesi"
+              value={hasNoAdvanceAccount(s.caseScopedContext) ? '—' : M(s.caseScopedContext.advanceBalance)}
+              note={hasNoAdvanceAccount(s.caseScopedContext) ? noAdvanceAccountText(cur) : undefined}
+            />
           </div>
           {s.needsReview && (
             <div className="mt-2.5 flex items-start gap-2 rounded-md border border-red-100 bg-red-50 p-2 text-xs text-red-700">
@@ -272,7 +280,7 @@ export function ClientCariView({ clientId, currency = 'TRY', nativeSummary = fal
                       </div>
                     )}
                   </td>
-                  <td className="text-right text-gray-500">{M(r.advanceBalance)}</td>
+                  <td className="text-right text-gray-500"><AdvanceAmount scope={r} currency={cur} /></td>
                   <td>
                     {r.needsReview ? (
                       <span

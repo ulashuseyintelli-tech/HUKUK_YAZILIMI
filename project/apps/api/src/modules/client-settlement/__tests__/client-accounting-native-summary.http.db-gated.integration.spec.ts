@@ -173,6 +173,45 @@ describeDb('G2 native General Account (real HTTP and disposable PostgreSQL)', ()
     expect(res.body.data.groups).toHaveLength(1); expect(res.body.data.groups[0].caseScopedContext.advanceBalance).toBe('0');
   });
 
+  // B02-EK-4: "avans hesabı yok" ile "bakiyesi sıfır" ayrı alanda bildirilir; tutar alanları ve hesabı olanlar değişmez.
+  it('B02-EK-4: hesabı olmayan dosya iki uçta da advanceAccountExists=false alır; sıfır bakiyeli ve dolu hesap true kalır', async () => {
+    const yok = await fixture(), sifir = await fixture('TRY', t1, yok.clientId), dolu = await fixture('TRY', t1, yok.clientId);
+    for (const f of [yok, sifir, dolu]) await payable(f, 100);
+    await db.caseBalance.create({ data: { tenantId: t1.tenantId, caseId: sifir.caseId, currency: 'TRY', balance: 0 } });
+    await addLedgerRow(db, { tenantId: t1.tenantId, caseId: dolu.caseId, amount: 5000, currency: 'TRY', balanceCurrency: 'TRY', createdAt: at });
+    const accounts = () => db.caseBalance.count({ where: { tenantId: t1.tenantId, caseId: { in: [yok.caseId, sifir.caseId, dolu.caseId] } } });
+    expect(await accounts()).toBe(2);
+
+    const legacy = await get(yok.clientId, t1.userId, true), native = await get(yok.clientId);
+    expect([legacy.status, native.status]).toEqual([200, 200]);
+    for (const body of [legacy.body.data, native.body.data.groups[0]]) {
+      const byCase = Object.fromEntries(body.caseBreakdown.map((r: any) => [r.caseId, [r.advanceAccountExists, r.advanceBalance]]));
+      expect(byCase).toEqual({ [yok.caseId]: [false, '0'], [sifir.caseId]: [true, '0'], [dolu.caseId]: [true, '5000'] });
+      expect([body.caseScopedContext.advanceAccountExists, body.caseScopedContext.advanceBalance]).toEqual([true, '5000']);
+    }
+    expect(await accounts()).toBe(2); // okuma hesap açmaz
+  });
+
+  it('B02-EK-4: hiçbir dosyasında hesap olmayan müvekkilde üst alan da false; para birimine göre özet 409 vermez', async () => {
+    const f = await fixture(); await payable(f, 100);
+    const legacy = await get(f.clientId, t1.userId, true), native = await get(f.clientId);
+    expect([legacy.status, native.status]).toEqual([200, 200]);
+    expect(native.body.data.groups).toHaveLength(1);
+    for (const body of [legacy.body.data, native.body.data.groups[0]]) {
+      expect(body.caseScopedContext.advanceAccountExists).toBe(false);
+      expect(body.caseBreakdown.map((r: any) => r.advanceAccountExists)).toEqual([false]);
+      expect(body.caseScopedContext.debtorCollection).toBe('100');
+    }
+  });
+
+  it('B02-EK-4: hesap yalnız kendi para biriminde vardır; TL hesabı USD görünümünde "hesap var" sayılmaz', async () => {
+    const f = await fixture('USD'); await payable(f, 100, 'USD');
+    await addLedgerRow(db, { tenantId: t1.tenantId, caseId: f.caseId, amount: 5000, currency: 'TRY', balanceCurrency: 'TRY', createdAt: at });
+    const res = await get(f.clientId); expect(res.status).toBe(200);
+    expect(res.body.data.groups.map((g: any) => [g.currency, g.caseScopedContext.advanceAccountExists, g.caseScopedContext.advanceBalance,
+      g.caseBreakdown.map((r: any) => r.advanceAccountExists)])).toEqual([['TRY', true, '5000', [true]], ['USD', false, '0', [false]]]);
+  });
+
   it('counts a shared case once in B and only the target creditor in A', async () => {
     const f = await fixture(); const otherClient = await createClient(db, t1.tenantId, `other-${key()}`);
     const otherCc = await linkClient(db, f.caseId, otherClient, t1.userId);
