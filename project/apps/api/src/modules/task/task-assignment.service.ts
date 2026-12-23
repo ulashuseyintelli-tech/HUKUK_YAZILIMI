@@ -172,7 +172,7 @@ export class TaskAssignmentService {
     if (!audit) throw new ServiceUnavailableException("Görev geçmişi denetim kaydı kullanılamıyor.");
     const manual = pendingLeaveUpdate(tx, existing, actor.id, data);
     if (manual) {
-      if (reason !== "MANUAL" || !(await this.reviewerSeesTask(tx, tenantId, actor.id, existing))) {
+      if (reason !== "MANUAL" || !(await this.candidateCanWrite(tx, tenantId, actor.id, existing))) {
         throw new NotFoundException("Görev bulunamadı");
       }
       await confirmManualLeaveInTx(tx, manual, existing);
@@ -228,7 +228,7 @@ export class TaskAssignmentService {
     const eligible: string[] = [];
     for (const candidate of candidates) {
       if (doerUserId && (await isSameApprovalIdentity(db, candidate, doerUserId, tenantId))) continue;
-      if (!(await this.reviewerSeesTask(db, tenantId, candidate, shape))) continue;
+      if (!(await this.candidateCanWrite(db, tenantId, candidate, shape))) continue;
       eligible.push(candidate);
     }
     return eligible;
@@ -239,8 +239,11 @@ export class TaskAssignmentService {
    * (oluşturan, atanan, `office.tasks.view_all` ALLOW ya da dosya bağı) VE bağlı dosyanın görünümü (`office.cases.view_all` ALLOW
    * ya da dosya kapsamı). Kapalı bayrağın koşulu aranmaz. Bayrak açık + izin servisi yok → fail-closed. Görev henüz yazılmamış
    * olabilir (oluşturma / atama değişikliği) → satır yerine yazılacak değerlerle sınanır.
+   *
+   * @remarks Çağrıldığı yerler: eligibleReviewerIds() (kontrol edebilecek kişi), updateLockedInTx() (izinli kişiye elle atayan),
+   * AssignmentPoolService.assign() (atanacak havuz üyesi).
    */
-  private async reviewerSeesTask(db: Prisma.TransactionClient, tenantId: string, candidateId: string, shape: ReviewTaskShape): Promise<boolean> {
+  async candidateCanWrite(db: Prisma.TransactionClient, tenantId: string, candidateId: string, shape: ReviewTaskShape): Promise<boolean> {
     const taskScoped = isTaskViewScopeEnabled();
     const caseScoped = isCaseViewScopeEnabled();
     if (!taskScoped && !caseScoped) return true;

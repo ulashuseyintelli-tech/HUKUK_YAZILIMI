@@ -284,6 +284,11 @@ export class AssignmentPoolService {
           skipped.push({ userId, reason: !status?.eligible ? status?.reason ?? 'NOT_FOUND' : 'INACTIVE' });
           continue;
         }
+        // K-EK-09: bağlı dosyayı göremeyen kişi atanırsa görevi tamamlayamaz, iade ya da devir edemez. Kural, atanmış hâliyle sınanır.
+        if (!await this.tasks.candidateCanWrite(tx, tenantId, userId, { ...task, assigneeId: userId })) {
+          skipped.push({ userId, reason: 'CASE_NOT_VISIBLE' });
+          continue;
+        }
         if (task.reviewRequired && (candidate.person == null || ![...independent].some(id => id !== candidate.person))) {
           skipped.push({ userId, reason: 'NO_INDEPENDENT_REVIEWER' });
           continue;

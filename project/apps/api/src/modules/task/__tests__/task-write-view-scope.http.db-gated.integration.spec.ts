@@ -25,7 +25,8 @@ import { TASK_VIEW_ALL_KEY, TASK_VIEW_SCOPE_FLAG, TASK_WRITE_HIDDEN_MESSAGE } fr
  *     ya da ADMIN rolü gizli dosyanın görevine yazma vermez;
  *  3. görevin aktöre ATANMIŞ ya da aktörce OLUŞTURULMUŞ olması da vermez: sınırlı kartı okur, değiştiremez ("yazma daima dosya
  *     kapsamı"). Dosyasız görevde atanan ve oluşturan yazar;
- *  4. bağımsız kontrolde "kontrol edebilecek kişi" sayımı karar ucuyla AYNI kuralı kullanır (görev kontrolde sahipsiz kalmaz).
+ *  4. bağımsız kontrolde "kontrol edebilecek kişi" sayımı karar ucuyla AYNI kuralı kullanır (görev kontrolde sahipsiz kalmaz);
+ *  5. havuzdan atama, bağlı dosyayı göremeyen üyeyi seçmez: seçilseydi görevi tamamlayamaz, iade ya da devir edemezdi.
  * Kapsam dışı görev, aynı aktör için var olmayanla aynı 404'ü alır ve hiçbir satır yazılmaz. İki bayrak kapalıyken bugünkü davranış
  * sürer.
  */
@@ -66,6 +67,15 @@ describeDb("K-EK-09 — görev yazma kapsamı (gerçek HTTP + tek kullanımlık 
     const row = await db.task.create({ data: { tenantId, title: title(++seq), caseId: w.c.c4, status: "PENDING", createdById: w.u.admin, ...data } as never });
     return { id: row.id, title: row.title };
   };
+  const mkPool = async (...memberUserIds: string[]): Promise<string> => {
+    const res = await send("post", w.u.admin, "/assignment-pools", { name: `EK09 ${randomUUID()}`, memberUserIds, idempotencyKey: randomUUID() });
+    expect(res.status).toBe(201);
+    const id = res.body.data?.id ?? res.body.id;
+    expect(typeof id).toBe("string");
+    return id;
+  };
+  const assignFromPool = (actor: string, taskId: string, pool: string) =>
+    send("post", actor, `/tasks/${taskId}/assign-from-pool`, { poolId: pool, idempotencyKey: randomUUID() });
 
   const WRITES: TaskWrite[] = [
     { name: "PUT /tasks/:id", verb: "put", path: (id) => `/tasks/${id}`, body: () => ({ title: "EK09 değişti" }), ok: 200, missing: notFound("Görev bulunamadı") },
@@ -100,7 +110,7 @@ describeDb("K-EK-09 — görev yazma kapsamı (gerçek HTTP + tek kullanımlık 
     app = await buildScopeApp(() => db, [TaskModule]);
     w = await createScopeWorld(db, "ek09t");
     const office = await db.office.create({ data: { tenantId: w.tA, name: `EK09-BURO-${w.suffix}` } as never });
-    await db.lawyer.update({ where: { id: w.lawyer.link }, data: { officeId: office.id } }); // havuz üyesi büro kartı ister
+    await db.lawyer.updateMany({ where: { id: { in: [w.lawyer.link, w.lawyer.resp] } }, data: { officeId: office.id } }); // havuz üyesi büro kartı ister
     const user = async (key: string, role: "ADMIN" | "USER", keys: string[]) => {
       const { id } = await db.user.create({ data: { tenantId: w.tA, email: `ek09t-${key}-${w.suffix}@example.test`, name: key, surname: "P3", role } });
       for (const permissionKey of keys) await db.permissionGrant.create({ data: { tenantId: w.tA, subjectUserId: id, permissionKey, effect: "ALLOW", scope: "GLOBAL" } });
@@ -109,10 +119,7 @@ describeDb("K-EK-09 — görev yazma kapsamı (gerçek HTTP + tek kullanımlık 
     u.tasksAll = await user("tasks-all", "USER", [TASK_VIEW_ALL_KEY]);
     u.adminTasksAll = await user("admin-tasks-all", "ADMIN", [TASK_VIEW_ALL_KEY]);
     u.bothAll = await user("both-all", "ADMIN", [TASK_VIEW_ALL_KEY, "office.cases.view_all"]);
-    const pool = await send("post", w.u.admin, "/assignment-pools", { name: `EK09 ${w.suffix}`, memberUserIds: [w.u.link], idempotencyKey: randomUUID() });
-    expect(pool.status).toBe(201);
-    poolId = pool.body.data?.id ?? pool.body.id;
-    expect(typeof poolId).toBe("string");
+    poolId = await mkPool(w.u.link);
   });
 
   afterEach(() => flags(false, false));
@@ -288,6 +295,56 @@ describeDb("K-EK-09 — görev yazma kapsamı (gerçek HTTP + tek kullanımlık 
     } finally {
       await db.user.update({ where: { id: u.bothAll }, data: { isActive: true } });
     }
+  });
+
+  describe("havuzdan atama: üye görevi yazabilecek kişi olmalıdır (resp yalnız c1'i, link yalnız c4'ü görür)", () => {
+    it.each([["yalnız dosya kapsamı açık", false], ["iki kapsam açık", true]] as const)(
+      "%s: sıradaki göremeyen üye atlanır, gören üye seçilir ve görevi tamamlar; atlanan üye sırasını yitirmez", async (_label, taskScope) => {
+        const pool = await mkPool(w.u.resp, w.u.link);
+        const rows = [[await mk(), w.u.link], [await mk({ caseId: w.c.c1 }), w.u.resp]] as const;
+        flags(taskScope, true);
+        for (const [row, member] of rows) {
+          const res = await assignFromPool(u.bothAll, row.id, pool);
+          expect([res.status, res.body.data?.assigneeId]).toEqual([201, member]);
+          expect((await send("put", member, `/tasks/${row.id}`, { status: "COMPLETED" })).status).toBe(200);
+          expect(await db.task.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ status: "COMPLETED", completedByUserId: member });
+        }
+      });
+
+    it("dosyayı gören üye yoksa 409 döner ve hiçbir satır yazılmaz; nedeni yalnız yönetici okur", async () => {
+      const pool = await mkPool(w.u.resp);
+      const row = await mk();
+      flags(true, true);
+      const before = await fingerprint();
+      for (const [actor, skipped] of [
+        [u.bothAll, [{ userId: w.u.resp, reason: "CASE_NOT_VISIBLE" }]],
+        [w.u.link, [{ reason: "UNAVAILABLE" }]],
+      ] as const) {
+        const res = await assignFromPool(actor, row.id, pool);
+        expect([res.status, res.body.code, res.body.skipped]).toEqual([409, "NO_ELIGIBLE_MEMBER", skipped]);
+      }
+      expect(await fingerprint()).toBe(before);
+    });
+
+    it("dosya kapsamı kapalıyken, dosyasız görevde ve büro geneli dosya izniyle aynı üye uygundur", async () => {
+      const pool = await mkPool(w.u.resp);
+      const chosen = async (task: boolean, kase: boolean, data: Record<string, unknown> = {}) => {
+        const row = await mk(data);
+        flags(task, kase);
+        const res = await assignFromPool(u.bothAll, row.id, pool);
+        return [res.status, res.body.data?.assigneeId];
+      };
+      for (const task of [false, true]) expect(await chosen(task, false)).toEqual([201, w.u.resp]);
+      expect(await chosen(true, true, { caseId: null })).toEqual([201, w.u.resp]);
+      const grant = await db.permissionGrant.create({
+        data: { tenantId: w.tA, subjectUserId: w.u.resp, permissionKey: "office.cases.view_all", effect: "ALLOW", scope: "GLOBAL" },
+      });
+      try {
+        expect(await chosen(true, true)).toEqual([201, w.u.resp]);
+      } finally {
+        await db.permissionGrant.delete({ where: { id: grant.id } });
+      }
+    });
   });
 
   it("VIEWER dosyada avukat olsa da görev yazamaz (403); fiziksel silme herkese kapalı kalır (405)", async () => {

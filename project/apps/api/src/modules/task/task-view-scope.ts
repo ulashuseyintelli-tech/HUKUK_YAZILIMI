@@ -57,7 +57,8 @@ export function taskViewCaseLinkWhere(tenantId: string, actorUserId: string): Pr
  * Kapsamı çözen servisler bayrak kapalıyken null verir → bugünkü davranış.
  *
  * @remarks Çağrıldığı yerler: TaskService.update / cancel / setReviewRequirement / review; AssignmentPoolService.assign.
- * Kontrol edebilecek kişi sayımı (TaskAssignmentService.reviewerSeesTask) aynı kuralı henüz yazılmamış satırın değerleriyle uygular.
+ * Kontrol edebilecek kişi sayımı ve havuz üyesi seçimi (TaskAssignmentService.candidateCanWrite) aynı kuralı henüz yazılmamış
+ * satırın değerleriyle uygular.
  */
 export function taskWriteWhere(
   tenantId: string, view: Prisma.TaskWhereInput | null | undefined, cases: Prisma.CaseWhereInput | null | undefined,
