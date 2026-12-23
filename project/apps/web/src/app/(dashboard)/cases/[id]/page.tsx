@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { isAllocationHeldCollection } from "@/lib/collection-allocation-hold";
 import { deriveFinanceSourceStatus, financeSourceContextKey } from "@/lib/operation-deck-finance-sources";
 import { recordCurrencySuffix, sharedRecordCurrency } from "@/lib/record-currency-display";
+import { statusApprovalPendingMessage } from "@/lib/guarded-edge";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -935,6 +936,7 @@ export default function CaseDetailPage() {
   // Takip Statüsü (caseStatus) Düzenleme State
   const [editingCaseStatus, setEditingCaseStatus] = useState(false);
   const [caseStatusValue, setCaseStatusValue] = useState('');
+  const [caseStatusNotice, setCaseStatusNotice] = useState<string | null>(null);
   const [savingCaseStatus, setSavingCaseStatus] = useState(false);
   // P3-2C-FE: kanonik statü değişimini guarded-edge consumer ile sar (flag OFF → modal hiç açılmaz, davranış değişmez).
   const { run: runGuardedStatus, modal: guardedStatusModal } = useGuardedAction();
@@ -1165,6 +1167,8 @@ export default function CaseDetailPage() {
       if (result.status === "cancelled") {
         return; // kullanıcı vazgeçti: başarı işleme yok, UI eski durumda kalır (finally setSavingCaseStatus(false))
       }
+      // Onaya düşen kapanışta statü değişmez; sessiz kalınmaz.
+      setCaseStatusNotice(result.status === "approval_pending" ? statusApprovalPendingMessage(result.envelope) : null);
       // Veriyi yenile
       await fetchCase();
       setEditingCaseStatus(false);
@@ -2664,7 +2668,7 @@ export default function CaseDetailPage() {
                           {statusOptions.find(s => s.value === caseData.caseStatus)?.label || caseData.caseStatus}
                         </span>
                         <button
-                          onClick={() => { setEditingCaseStatus(true); setCaseStatusValue(caseData.caseStatus || ''); }}
+                          onClick={() => { setEditingCaseStatus(true); setCaseStatusNotice(null); setCaseStatusValue(caseData.caseStatus || ''); }}
                           className="p-1 bg-purple-50 border border-purple-200 rounded hover:bg-purple-100 hover:border-purple-300 transition-colors"
                           title="Statüyü Değiştir"
                         >
@@ -2674,6 +2678,12 @@ export default function CaseDetailPage() {
                     )}
                   </div>
                 </div>
+                {caseStatusNotice && (
+                  <p role="status" className="rounded border border-amber-200 bg-amber-50 px-1.5 py-1 text-[10px] text-amber-800">
+                    {caseStatusNotice}{' '}
+                    <Link href="/office-approvals?view=mine" className="underline">Taleplerim</Link>
+                  </p>
+                )}
               </div>
             </div>
           </div>

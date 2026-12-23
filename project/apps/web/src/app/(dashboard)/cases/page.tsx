@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import { statusApprovalPendingMessage } from "@/lib/guarded-edge";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
@@ -1589,6 +1590,7 @@ export default function CasesPage() {
 
   const handleBulkStatusChange = async () => {
     if (selectedCases.length === 0 || !bulkStatus) return;
+    const pendingMessages: string[] = []; // onaya düşen dosyalar: statü değişmedi, başarı sayılmaz
     try {
       setProcessingIds(selectedCases);
       // P3-2B-2: her case için kanonik route (generic PATCH /cases yerine). Atomik değil: ilk hatada durur (mevcut davranış korundu).
@@ -1601,6 +1603,10 @@ export default function CasesPage() {
         if (result.status === "cancelled") {
           break; // kullanıcı bu case için vazgeçti → kalan case'ler işlenmez (graceful stop)
         }
+        if (result.status === "approval_pending") {
+          const fileNumber = cases.find((c: any) => c.id === caseId)?.fileNumber || caseId;
+          pendingMessages.push(`${fileNumber}: ${statusApprovalPendingMessage(result.envelope)}`);
+        }
       }
       fetchCases();
       setSelectedCases([]);
@@ -1609,6 +1615,7 @@ export default function CasesPage() {
     } catch (error: any) {
       alert(error.message || 'Toplu statü değiştirme başarısız');
     } finally {
+      if (pendingMessages.length > 0) alert(pendingMessages.join('\n'));
       setProcessingIds([]);
     }
   };
