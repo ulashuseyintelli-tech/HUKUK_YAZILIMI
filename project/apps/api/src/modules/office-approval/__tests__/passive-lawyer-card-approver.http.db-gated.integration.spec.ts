@@ -15,6 +15,7 @@ import { CaseViewScopeModule } from '../../case/case-view-scope.module';
 import { ClientSettlementModule } from '../../client-settlement/client-settlement.module';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { OfficeApprovalModule } from '../office-approval.module';
+import { syntheticTckn } from './synthetic-tckn.fixture';
 
 /**
  * FINAL R03 / B03-c (owner kararı: "Sayılmasın") — hesabı etkin, AVUKAT KARTI PASİF kişi onaycı SAYILMAZ.
@@ -28,15 +29,6 @@ import { OfficeApprovalModule } from '../office-approval.module';
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error('B03-c onaycı kartı testi CI ortamında TEST_DATABASE_URL ister.');
 const describeDb = TEST_DB_URL ? describe : describe.skip;
-
-/** Denetim hanesi kuralını sağlayan üretilmiş kimlik numarası. */
-function syntheticTckn(n: number): string {
-  const first9 = String(100000000 + n * 1111111);
-  const d = first9.split('').map(Number);
-  const d10 = ((((d[0] + d[2] + d[4] + d[6] + d[8]) * 7 - (d[1] + d[3] + d[5] + d[7])) % 10) + 10) % 10;
-  const d11 = (d.reduce((a, b) => a + b, 0) + d10) % 10;
-  return first9 + String(d10) + String(d11);
-}
 
 type Account = 'talep' | 'etkinOrtak' | 'pasifOrtak' | 'pasifYetkili' | 'etkinYonetici' | 'pasifYonetici' | 'baskaBuroKarti';
 

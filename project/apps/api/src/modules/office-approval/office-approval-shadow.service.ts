@@ -26,6 +26,7 @@ import { isUsableApproverCard } from '../../common/approval-identity';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
+import { approvalRequestedMessage } from './office-approval-blocked-reason';
 import {
   buildGuardedEdgeOutcome,
   type GuardedEdgeOutcomeEnvelope,
@@ -179,9 +180,10 @@ export class OfficeApprovalShadowService {
         actionCode: ActionCode.CHANGE_STATUS,
         target: { resourceType: input.targetType, caseId: input.targetRef },
         reasonCode,
+        // B03-b: talep şu an kimsenin karara bağlayamayacağı durumdaysa neden ve çözüm aynı iletide yazar.
         message: 'independentApproverCount' in request && request.independentApproverCount === 0
           ? 'Onay talebi oluşturuldu. Uygun bağımsız onaycı yok.'
-          : 'Onay talebi oluşturuldu, yetkili onayı bekleniyor.',
+          : approvalRequestedMessage(request),
         approval: { requestId: request.id, status: 'PENDING_APPROVAL' },
       });
       return { flagMode, evaluated: true, decision, reasonCode, requesterCapacity: capacity, requestId: request.id, block: true, envelope };

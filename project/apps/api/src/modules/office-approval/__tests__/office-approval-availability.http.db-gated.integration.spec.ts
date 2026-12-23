@@ -248,7 +248,13 @@ describeDb('F05 — bağımsız onaycı ve okuma kapsamı (gerçek HTTP + Postgr
     });
     const uncounted = await evaluate(unproven, 'HITAM');
     expect(uncounted).toMatchObject({ block: true, envelope: { outcome: 'APPROVAL_REQUIRED' } });
-    expect(uncounted.envelope?.message).toBe('Onay talebi oluşturuldu, yetkili onayı bekleniyor.');
+    // FINAL R03 / B03-b: kimliği kanıtsız talep edenin talebi karara kapalıdır → "onayı bekleniyor" yerine neden ve çözüm yazar.
+    expect(uncounted.envelope?.message).toBe(
+      'Onay talebi oluşturuldu. Talep karara kapalı. '
+      + 'Talep edenin kimliği doğrulanamıyor: kişi kartı ya da kartında tek ve geçerli TCKN yok. '
+      + 'ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar ya da Personel) talep edenin giriş hesabını kendi kartına bağlayın '
+      + 've TCKN alanını doldurun. Talep bekler; bilgi tamamlanınca karara açılır.',
+    );
     expect(uncounted.envelope?.message).not.toContain('onaycı yok');
     // Karşı örnek: talep eden kanıtlı ve bağımsız onaycı gerçekten yokken ileti aynen kalır.
     await db.user.updateMany({ where: { tenantId, id: { notIn: [requester, unproven] } }, data: { isActive: false } });

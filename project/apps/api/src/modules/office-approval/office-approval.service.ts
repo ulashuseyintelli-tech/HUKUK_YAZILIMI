@@ -47,20 +47,20 @@ import { PayoutApprovalPolicy, payoutApprovalWindow } from './client-payout-appr
 import type { OfficeApprovalDetailDto } from './dto/office-approval.dto';
 import { ClientFinancialDisclosureApprovalPolicy } from './client-financial-disclosure-approval.policy';
 import {
-  APPROVAL_IDENTITY_PROOF_SENSITIVE_ACTION_CODES,
   APPROVAL_IDENTITY_UNPROVEN,
   approvalIdentityUnprovenMessage,
-  findUnprovenApprovalIdentities,
+  findUnresolvedApprovalParties,
   isSameApprovalIdentity,
   isUsableApproverCard,
   resolveApprovalIdentityCandidates,
+  type ApprovalIdentityParty,
 } from '../../common/approval-identity';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { lockExpenseRequest } from '../expense-request/expense-request-lock';
 import {
   applicableDelegations, currentDelegations, decisionTime, isDelegable, lockApprovalPeople, lockDelegatedDecision, type DecisionBasis,
 } from './approval-delegation-policy';
-import { isDirectOfficeApprover, readApprovalAvailability } from './office-approval-availability';
+import { isDirectOfficeApprover, readApprovalAvailability, type Availability } from './office-approval-availability';
 import { assertGenericDecisionAllowed } from './office-approval-domain-ownership';
 import { assertApprovalDecisionRole, isOfficeWriteDeniedForRole } from './office-write-role.policy';
 import { lockAndAssertExecutionRole, lockExecutionActorRows } from './office-approval-execution-authority';
@@ -75,6 +75,12 @@ export interface CreatePendingRequestInput {
   reason?: string;
   expiresAt?: Date;
   idempotencyKey?: string;
+}
+
+/** Talebi açan yüzeye dönen durum: onaycı sayısı + (varsa) talebin neden karara kapalı olduğu. Karar / iptal izni taşımaz. */
+function availabilityForProducer(state: Availability): Pick<Availability, 'independentApproverCount' | 'blockedReason'> {
+  const { independentApproverCount, blockedReason } = state;
+  return { independentApproverCount, ...(blockedReason ? { blockedReason } : {}) };
 }
 
 @Injectable()
@@ -120,7 +126,7 @@ export class OfficeApprovalService {
     const db = tx ?? this.prisma;
     const withAvailability = async (row: OfficeApprovalRequest) => {
       const state = (await this.approvalAvailability([row], input.requesterUserId, db)).get(row.id);
-      return state ? Object.assign(row, { independentApproverCount: state.independentApproverCount }) : row;
+      return state ? Object.assign(row, availabilityForProducer(state)) : row;
     };
     const existing = input.idempotencyKey ? await db.officeApprovalRequest.findUnique({
       where: { tenantId_idempotencyKey: { tenantId: input.tenantId, idempotencyKey: input.idempotencyKey } },
@@ -169,7 +175,7 @@ export class OfficeApprovalService {
       throw e;
     }
     await this.auditLog('OFFICE_APPROVAL_REQUESTED', created, input.requesterUserId, tx);
-    return Object.assign(created, { independentApproverCount: state.independentApproverCount });
+    return Object.assign(created, availabilityForProducer(state));
   }
 
   /** Approver (≠requester, yetkili) PENDING talebi APPROVED yapar. Dış-etki YÜRÜTÜLMEZ (yalnız karar). */
@@ -821,11 +827,14 @@ export class OfficeApprovalService {
     } else {
       await lockExecutionActorRows(tx, approverUserId);
     }
-    // K-A1 SINIR: kişi kimliği kanıtı (bayrak açıkken) — öz-onay ve uygunluk kurallarından ÖNCE, ilk yazmadan ÖNCE.
-    await this.assertApprovalIdentityProven(req, approverUserId, tx);
-    // F05: kanıtlı talep eden karşısında belirsiz veya pasif bir karar vereni kabul etme.
-    // K-A1'in kartsız talep eden için koruduğu doğrudan hesap kuralı ayrıdır. Kart şartı artık yalnız bu iki koda ait
-    // değildir (B03-c): mali kararlar dahil bütün türlerde uygunluk yüklemi aynı `isUsableApproverCard` kuralını kullanır.
+    // B03-b: karar okumaya hizalıdır — talep eden ve karar veren TEK kanıtlı kişi olmalıdır (ekrandaki `canDecide` ile aynı
+    // kural; işlem türünden ve bayraktan bağımsız). Uygunluk ve öz-onay kurallarından ÖNCE, ilk yazmadan ÖNCE.
+    await this.assertPartiesProven(tx, req.tenantId, [
+      { party: 'REQUESTER', userId: req.requesterUserId },
+      ...(approverUserId === req.requesterUserId ? [] : [{ party: 'APPROVER' as const, userId: approverUserId }]),
+    ]);
+    // F05: pasif karar vereni kabul etme. Kart şartı artık yalnız bu iki koda ait değildir (B03-c): mali kararlar dahil
+    // bütün türlerde uygunluk yüklemi aynı `isUsableApproverCard` kuralını kullanır.
     if (req.actionCode === ActionCode.CHANGE_STATUS || req.actionCode === 'EXPENSE_REQUEST_SEND') {
       const actor = await tx.user.findUnique({
         where: { id: approverUserId },
@@ -834,25 +843,16 @@ export class OfficeApprovalService {
       if (!isUsableApproverCard(actor?.lawyer, req.tenantId)) {
         throw new ForbiddenException('Geçerli avukat kartı gerekiyor.');
       }
-      if (req.actionCode === ActionCode.CHANGE_STATUS &&
-        (await resolveApprovalIdentityCandidates(tx, req.requesterUserId, req.tenantId)).size > 0 &&
-        (await resolveApprovalIdentityCandidates(tx, approverUserId, req.tenantId)).size !== 1) {
-        throw new ForbiddenException({ code: APPROVAL_IDENTITY_UNPROVEN });
-      }
     }
-    // 3a/T-3 only: prove both people and preserve the expense creator's independence too.
-    // No activation or expansion of the existing identity-proof feature flag for other actions.
-    if (req.actionCode === 'EXPENSE_REQUEST_SEND') {
-      const parties = [req.requesterUserId, approverUserId];
-      for (const userId of parties) {
-        if (!(await resolveApprovalIdentityCandidates(tx, userId, req.tenantId)).size) {
-          throw new ForbiddenException({ code: 'APPROVAL_IDENTITY_UNPROVEN' });
+    // 3a/T-3: masrafı oluşturan da bağımsız ve kanıtlı kişi olmalıdır (`creator` masraf kilidi altında okundu).
+    // Okunamayan ya da masraf olmayan hedefte dışlanacak kişi bilinmez → ekrandaki gibi karar yok.
+    if (expense) {
+      if (req.targetType !== 'ExpenseRequest' || !creator) throw new NotFoundException('Masraf talebi bulunamadı');
+      if (creator !== 'system') {
+        await this.assertPartiesProven(tx, req.tenantId, [{ party: 'EXPENSE_CREATOR', userId: creator }]);
+        if (await isSameApprovalIdentity(tx, approverUserId, creator, req.tenantId)) {
+          throw new BadRequestException('SELF_APPROVAL_FORBIDDEN: Kendi masraf talebinizi onaylayamazsınız.');
         }
-      }
-      const expense = await tx.expenseRequest.findFirst({ where: { id: req.targetRef, tenantId: req.tenantId }, select: { createdById: true } });
-      if (!expense) throw new NotFoundException('Masraf talebi bulunamadı');
-      if (expense.createdById !== 'system' && await isSameApprovalIdentity(tx, approverUserId, expense.createdById, req.tenantId)) {
-        throw new BadRequestException('SELF_APPROVAL_FORBIDDEN: Kendi masraf talebinizi onaylayamazsınız.');
       }
     }
     if (selfApprovalRule === 'APPROVE') {
@@ -872,22 +872,17 @@ export class OfficeApprovalService {
   }
 
   /**
-   * K-A1 SINIR (owner 29–30.10.2026; bayrak OFFICE_APPROVAL_IDENTITY_PROOF_REQUIRED, varsayılan KAPALI) — öz-onaya DUYARLI
-   * türlerde (COLLECTION_VOID, FINANCIAL_CASE_CLOSE, CLAIM_ITEM_HIGH_IMPACT_CHANGE, FD) talep eden VE karar veren hesabın
-   * kişi kimliği KANITLI olmalı; kanıtsız (kart yok / geçerli TCKN yok) → 403 APPROVAL_IDENTITY_UNPROVEN; karar, domain
-   * senkronu ve denetim kaydı YOK (fail-closed). Aynı hesap öz-onay kuralına (400) bırakılır. Öteki türler DEĞİŞMEZ.
+   * FINAL R03 / B03-b (owner kararı B) — genel onay motorunda kimliği kanıtsız tarafın talebi karara KAPALIDIR: kart yok,
+   * geçerli TCKN yok ya da iki kartta farklı TCKN → 403 APPROVAL_IDENTITY_UNPROVEN; karar, domain senkronu ve denetim kaydı
+   * YOK. K-A1 sınırının bayrağa ve dört duyarlı türe bağlı dar hâli bu motorda bununla DEĞİŞTİ (yalnız sıkılaştı); bayrak
+   * kendi karar yolu olan FD onayında sürer. Talep açma ve geri çekme etkilenmez: talep bekler, kart bağlanınca açılır.
    */
-  private async assertApprovalIdentityProven(
-    req: OfficeApprovalRequest,
-    approverUserId: string,
+  private async assertPartiesProven(
     db: Prisma.TransactionClient,
+    tenantId: string,
+    parties: ReadonlyArray<{ party: ApprovalIdentityParty; userId: string }>,
   ): Promise<void> {
-    if (!APPROVAL_IDENTITY_PROOF_SENSITIVE_ACTION_CODES.has(req.actionCode)) return;
-    if (approverUserId === req.requesterUserId) return;
-    const unproven = await findUnprovenApprovalIdentities(db, req.tenantId, [
-      { party: 'REQUESTER', userId: req.requesterUserId },
-      { party: 'APPROVER', userId: approverUserId },
-    ]);
+    const unproven = await findUnresolvedApprovalParties(db, tenantId, parties);
     if (unproven.length > 0) {
       throw new ForbiddenException({ code: APPROVAL_IDENTITY_UNPROVEN, unproven, message: approvalIdentityUnprovenMessage(unproven) });
     }

@@ -13,6 +13,10 @@ import { isValidTckn } from './identity-validation.util';
  *
  * BİLİNEN SINIR (F02 karar listesi K-A1): kartsız hesabın aday kümesi BOŞTUR → kartsız talep eden ile aynı
  * kişinin kartlı hesabı ayrı kişi gibi görünür. Bu yüklem kimlik kanıtı ÜRETMEZ; mevcut kanıtı tüketir.
+ * FINAL R03 / B03-b: genel onay motoru bu boşluğu artık KULLANMAZ — tek kanıtlı kişi anahtarı olmayan tarafın talebi
+ * karara kapalıdır (`findUnresolvedApprovalParties`; ekranın kullandığı kuralla aynı). Sınır yalnız kendi karar yolu
+ * olan akışlarda sürer: mali bildirim onayı (bayrak `OFFICE_APPROVAL_IDENTITY_PROOF_REQUIRED` kapalıyken) ve masraf
+ * dağıtım kararı (K-30).
  *
  * Sorgular SIRALIDIR: interaktif transaction istemcisi eşzamanlı sorgu çalıştırmaz.
  */
@@ -46,6 +50,19 @@ export function approvalIdentityCandidates(
     candidates.add(String(user.staffMember.tckn).replace(/\D/g, ''));
   }
   return candidates;
+}
+
+/**
+ * Hesabın TEK kanıtlı kişi anahtarı: aynı büro + kartlarında TAM BİR geçerli TCKN. Kart yok, geçerli TCKN yok ya da iki
+ * kartta farklı TCKN → null (kişi kanıtsız). Ekran bilgisi (sayım, `canDecide`) ve karar AYNI kuralı kullanır (B03-b).
+ */
+export function provenApprovalPersonKey(
+  user: (Parameters<typeof approvalIdentityCandidates>[0] & { tenantId: string | null }) | null,
+  tenantId: string,
+): string | null {
+  if (!user || user.tenantId !== tenantId) return null;
+  const keys = approvalIdentityCandidates(user, tenantId);
+  return keys.size === 1 ? [...keys][0] : null;
 }
 
 /**
@@ -94,6 +111,7 @@ export const APPROVAL_IDENTITY_UNPROVEN = 'APPROVAL_IDENTITY_UNPROVEN';
  * Öz-onaya DUYARLI türler (owner karar listesi K-A1-sınır): COLLECTION_VOID, FINANCIAL_CASE_CLOSE,
  * CLAIM_ITEM_HIGH_IMPACT_CHANGE ve FD onayı. Değerler enum/sabitlerle BİREBİR aynıdır (saf spec drift'i yakalar);
  * policy-engine ya da collection modülüne import bağımlılığı bilinçli olarak kurulmaz.
+ * B03-b'den sonra genel onay motoru kanıtı türden ve bayraktan BAĞIMSIZ ister; bayrak yalnız FD onayını etkiler.
  */
 export const APPROVAL_IDENTITY_PROOF_SENSITIVE_ACTION_CODES: ReadonlySet<string> = new Set([
   'COLLECTION_VOID',
@@ -102,7 +120,7 @@ export const APPROVAL_IDENTITY_PROOF_SENSITIVE_ACTION_CODES: ReadonlySet<string>
   'CLIENT_FINANCIAL_DISCLOSURE_APPROVE',
 ]);
 
-export type ApprovalIdentityParty = 'REQUESTER' | 'APPROVER' | 'OFFICE_APPROVER' | 'CONTENT_APPROVER';
+export type ApprovalIdentityParty = 'REQUESTER' | 'APPROVER' | 'OFFICE_APPROVER' | 'CONTENT_APPROVER' | 'EXPENSE_CREATOR';
 
 export function isApprovalIdentityProofRequired(env: NodeJS.ProcessEnv = process.env): boolean {
   return env[APPROVAL_IDENTITY_PROOF_FLAG]?.toLowerCase() === 'true';
@@ -129,17 +147,45 @@ export async function findUnprovenApprovalIdentities(
   return unproven;
 }
 
+/**
+ * FINAL R03 / B03-b (owner kararı B: "karar okumaya hizalanır") — genel onay motorunda TEK kanıtlı kişi anahtarı olmayan
+ * taraflar. Bayraktan ve işlem türünden BAĞIMSIZDIR; kural ekranın kullandığıyla aynıdır (`provenApprovalPersonKey`).
+ * Çağıran boş olmayan sonucu 403'e çevirir: talep açık kalır, kart bağlanınca kendiliğinden karara açılır.
+ * Sorgular SIRALIDIR (interaktif transaction istemcisi).
+ */
+export async function findUnresolvedApprovalParties(
+  db: ApprovalIdentityDb,
+  tenantId: string,
+  parties: ReadonlyArray<{ party: ApprovalIdentityParty; userId: string }>,
+): Promise<ApprovalIdentityParty[]> {
+  const unproven: ApprovalIdentityParty[] = [];
+  for (const { party, userId } of parties) {
+    const user = await db.user.findUnique({
+      where: { id: userId },
+      select: {
+        tenantId: true,
+        lawyer: { select: { tenantId: true, tckn: true } },
+        staffMember: { select: { tenantId: true, tckn: true } },
+      },
+    });
+    if (!provenApprovalPersonKey(user, tenantId)) unproven.push(party);
+  }
+  return unproven;
+}
+
 const PARTY_LABEL: Record<ApprovalIdentityParty, string> = {
   REQUESTER: 'talep edenin',
   APPROVER: 'karar verenin',
   OFFICE_APPROVER: 'ofis onaylayıcısının',
   CONTENT_APPROVER: 'içerik onaylayıcısının',
+  EXPENSE_CREATOR: 'masrafı oluşturanın',
 };
 
-/** Onaylayanın gördüğü uyarı (owner: "talep edenin kişi kartı yok — kart bağlayın"). Kişisel veri içermez. */
+/** Onaylayanın gördüğü uyarı (owner: "talep edenin kişi kartı yok — kart bağlayın"): neden + yapılacak iş. Kişisel veri içermez. */
 export function approvalIdentityUnprovenMessage(unproven: ReadonlyArray<ApprovalIdentityParty>): string {
   const who = unproven.map((p) => PARTY_LABEL[p]).join(' ve ');
-  return `Kişi kimliği kanıtlanamadı: ${who} kişi kartı (geçerli TCKN) yok — kart bağlayın.`;
+  return `Kişi kimliği kanıtlanamadı: ${who} kişi kartı ya da kartında tek ve geçerli TCKN yok. `
+    + 'ADMIN hesabıyla Büro Ayarları ekranında giriş hesabına kart bağlayın ve TCKN alanını doldurun, sonra yeniden deneyin.';
 }
 
 /** Toplu okuma için kişi bağı. Kimlik değerleri bu fonksiyon dışına verilmez. */
@@ -152,22 +198,19 @@ export async function readApprovalPeople(db: Prisma.TransactionClient, tenantId:
       staffMember: { select: { tenantId: true, tckn: true } },
     },
   });
-  const identities = new Map(users.map(user => {
-    const keys = approvalIdentityCandidates(user, tenantId);
-    return [user.id, keys.size === 1 ? [...keys][0] : null];
-  }));
+  const identities = new Map(users.map(user => [user.id, provenApprovalPersonKey(user, tenantId)]));
   const candidates = users.filter(u => u.isActive && u.tenantId === tenantId && !u.staffMember &&
     u.lawyer?.tenantId === tenantId && u.lawyer.isActive && identities.get(u.id));
 
   const persons = new Map([...new Set(identities.values())].map((key, index) => [key, index]));
   return {
     /**
-     * `independent()` boş listesinin iki anlamını ayırır: talep edenin (ya da dışlananın) kişi anahtarı yoksa
-     * "ondan bağımsız" kişi SAYILAMAZ (false); anahtar varsa boş liste gerçekten sıfır kişidir (true).
-     * Yalnız bilgidir; yetki üretmez. Koşul `independent()` içindeki erken dönüşle AYNIDIR.
+     * Hesabın tek kanıtlı kişi anahtarı var mı. `independent()` boş listesinin iki anlamını ayırır: talep edenin (ya da
+     * dışlananın) anahtarı yoksa "ondan bağımsız" kişi SAYILAMAZ; anahtar varsa boş liste gerçekten sıfır kişidir.
+     * Yalnız bilgidir; yetki üretmez.
      */
-    resolvable(requesterId: string, excludedId?: string) {
-      return !!identities.get(requesterId) && (!excludedId || !!identities.get(excludedId));
+    proven(userId: string) {
+      return !!identities.get(userId);
     },
     independent(requesterId: string, excludedId?: string) {
       const requester = identities.get(requesterId);
