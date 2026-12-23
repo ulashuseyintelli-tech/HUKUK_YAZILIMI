@@ -375,6 +375,7 @@ export class ClientIntakeLinkService {
 
   /**
    * Tek link (metadata) — tokenHash DÖNDÜRMEZ.
+   * F09 Y-19: aktör (rol) denetimi satırdan ÖNCE yapılır; salt okuma rolü var olan ve olmayan kimlikte aynı 403ü alır.
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -382,6 +383,7 @@ export class ClientIntakeLinkService {
    * </remarks>
    */
   async findOne(tenantId: string, id: string, actorUserId?: string) {
+    await clientObjectScope(this.prisma, tenantId, actorUserId);
     const record = await this.prisma.clientIntakeLink.findFirst({ where: { id, tenantId }, select: PUBLIC_SELECT });
     if (!record) throw new NotFoundException(INTAKE_LINK_NOT_FOUND);
     await assertOwnedObjectClientScope(INTAKE_LINK_NOT_FOUND, this.prisma, tenantId, actorUserId, record.clientId, record.caseId);

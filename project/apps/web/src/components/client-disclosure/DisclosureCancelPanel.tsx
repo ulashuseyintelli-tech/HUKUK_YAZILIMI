@@ -10,6 +10,7 @@ import {
   type OfficeDisclosureActionCapabilities,
   type OfficeDisclosureStatus,
 } from '@/lib/api/client-financial-disclosure';
+import type { DisclosureCommandOutcome } from './disclosure-command-outcome';
 
 const REASON_MAX_LENGTH = 500;
 const SOURCE_GATE_CODES: readonly string[] = ['DISCLOSURE_SOURCE_STATE_INVALID', 'DISCLOSURE_SOURCE_NOT_FOUND'];
@@ -34,9 +35,11 @@ type Command =
  * Cagrildigi yerler:
  * - FinancialDisclosureWorkspace -> seçili sürümün detayı; yetenek ve gösterilecek sonuç yoksa hiçbir şey çizmez.
  */
-export function DisclosureCancelPanel({ clientId, versionId, status, actions, onSelectVersion }: {
+export function DisclosureCancelPanel({ clientId, versionId, status, actions, onSelectVersion, onResult }: {
   clientId: string; versionId: string; status: OfficeDisclosureStatus;
   actions: OfficeDisclosureActionCapabilities; onSelectVersion: (id: string) => void;
+  /** Y-32: verilirse sonuç, panel kalksa bile buraya bildirilir; verilmezse panelde gösterilir. */
+  onResult?: (outcome: DisclosureCommandOutcome) => void;
 }) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -64,11 +67,20 @@ export function DisclosureCancelPanel({ clientId, versionId, status, actions, on
     },
     onSuccess: async (result, command) => {
       await refresh(command.clientId);
+      const text = result.kind === 'CANCEL'
+        ? 'Bildirim iptal edildi. Müvekkile gönderim yapılmadı; daha önce yayımlanmış bir sürüm varsa güncel kalır.'
+        : 'Yeni bildirim taslağı açıldı. Onaylar ve alıcı seçimi baştan alınır.';
+      if (onResult) {
+        if (current.current !== command.context) return;
+        setState(null);
+        setMessage(null);
+        onResult({ clientId: command.clientId, versionId: command.versionId, error: false, text,
+          ...(result.kind === 'REISSUE' ? { openVersionId: result.id } : {}) });
+        return;
+      }
       if (!active(command.context)) return;
       setState(null);
-      setMessage({ context: command.context, error: false, text: result.kind === 'CANCEL'
-        ? 'Bildirim iptal edildi. Müvekkile gönderim yapılmadı; daha önce yayımlanmış bir sürüm varsa güncel kalır.'
-        : 'Yeni bildirim taslağı açıldı. Onaylar ve alıcı seçimi baştan alınır.' });
+      setMessage({ context: command.context, error: false, text });
       if (result.kind === 'REISSUE') onSelectVersion(result.id);
     },
     onError: async (error: ApiHttpError, command) => {
@@ -79,13 +91,17 @@ export function DisclosureCancelPanel({ clientId, versionId, status, actions, on
       const sourceGone = conflict && command.kind === 'REISSUE' &&
         SOURCE_GATE_CODES.includes((error.body as { code?: unknown } | null | undefined)?.code as string);
       if (conflict) await refresh(command.clientId);
-      if (active(command.context)) setMessage({ context: command.context, error: true, text: !conflict
+      const text = !conflict
         ? 'İşlem tamamlanamadı. Güncel yetki ve bildirim durumunu kontrol edin.'
         : sourceGone
           ? 'Bu bildirimin dayandığı tahsilat veya dağıtım kaydı artık geçerli değil; bu kayıt için yeni bildirim hazırlanamaz.'
           : command.kind === 'REISSUE'
             ? 'Bildirimin durumu değişti; yeni bildirim hazırlanmadı. Güncel durumu kontrol edin.'
-            : 'Bildirimin durumu değişti ya da gönderimi başladı; işlem yapılmadı. Güncel durumu kontrol edin.' });
+            : 'Bildirimin durumu değişti ya da gönderimi başladı; işlem yapılmadı. Güncel durumu kontrol edin.';
+      if (active(command.context)) setMessage({ context: command.context, error: true, text });
+      else if (current.current === command.context) {
+        onResult?.({ clientId: command.clientId, versionId: command.versionId, error: true, text });
+      }
     },
   });
   const authenticated = Boolean(user?.id && user?.tenantId);

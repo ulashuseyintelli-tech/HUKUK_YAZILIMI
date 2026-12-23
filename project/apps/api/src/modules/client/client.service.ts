@@ -1,5 +1,9 @@
 import { lockProducerTask, reopenOperationalTask } from '../task/operational-task-reopen';
 import * as f03 from '../../common/f03-boundary';
+import {
+  CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
+  CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED_AUDIT_ACTION,
+} from '../client-financial-disclosure/client-financial-disclosure-publication.contract';
 import { assertClientObjectScope, clientObjectScope, isClientObjectInScope } from './client-object-scope';
 import { Injectable, Inject, BadRequestException, ConflictException, ForbiddenException, NotFoundException, Optional, ServiceUnavailableException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -31,6 +35,7 @@ import {
 // C3-B01 (§13/5 K5.5): rıza-kapılı tercih bayrakları için fail-closed kapı (DI'sız tüketim).
 import { assertClientConsentGateForWrite } from './client-consent.service';
 import { presentInternalClient } from './client-internal-read.presenter';
+import { activePoaWindow } from './client-poa-validity';
 import { effectiveClientIdentityNo } from './client-effective-identity';
 import { withClientCaseCounts } from './client-case-membership';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
@@ -100,7 +105,8 @@ export type ClientTimelineSource =
   | 'intake_submission'
   | 'client_intake_link_delivery'
   | 'client_document_request'
-  | 'poa_expiry_notification_delivery';
+  | 'poa_expiry_notification_delivery'
+  | 'client_financial_disclosure';
 
 export interface ClientTimelineQuery {
   limit?: string;
@@ -307,7 +313,17 @@ const CLIENT_TIMELINE_V2_SOURCES: ClientTimelineSource[] = [
   'client_intake_link_delivery',
   'client_document_request',
   'poa_expiry_notification_delivery',
+  'client_financial_disclosure',
 ];
+/** F09 K18 — mali bildirim satırının durumu ve özeti: yalnız ne oldu; tutar, alıcı ve gerekçe hiçbir alanda yoktur. */
+const DISCLOSURE_TIMELINE_SUMMARIES = {
+  PREPARED: 'Mali bildirim hazırlandı.',
+  PUBLISHED: 'Mali bildirim yayımlandı.',
+  REVERSED: 'Mali bildirim geri alındı.',
+  CANCELLED: 'Mali bildirim iptal edildi.',
+  SEND_CLOSED: 'Mali bildirimin gönderimi kapatıldı.',
+} as const;
+type DisclosureTimelineEvent = { versionId: string; caseId: string; status: keyof typeof DISCLOSURE_TIMELINE_SUMMARIES; at: Date };
 const CLIENT_TIMELINE_ALLOWED_SOURCES = new Set<ClientTimelineSource>([...CLIENT_TIMELINE_DEFAULT_SOURCES, ...CLIENT_TIMELINE_V2_SOURCES]);
 const CLIENT_INTAKE_DELIVERY_STALE_MS = 15 * 60 * 1000;
 const CLIENT_POA_REMINDER_WINDOW_KEY = 'D30';
@@ -796,6 +812,9 @@ export class ClientService {
             },
           })
         : Promise.resolve([]),
+      sources.includes('client_financial_disclosure')
+        ? this.disclosureTimelineEvents(tenantId, id, actorUserId, scanTake, cursor)
+        : Promise.resolve([]),
     ]);
 
     const items = [
@@ -804,6 +823,7 @@ export class ClientService {
       ...groups[2].map((row: any) => this.intakeLinkDeliveryTimelineItem(row)),
       ...groups[3].map((row: any) => this.documentRequestTimelineItem(row)),
       ...groups[4].map((row: any) => this.poaExpiryDeliveryTimelineItem(id, row)),
+      ...groups[5].map((row) => this.disclosureTimelineItem(row)),
     ]
       .sort(compareTimelineItems)
       .filter((item) => !cursor || isAfterCursor(item, cursor));
@@ -1432,6 +1452,63 @@ export class ClientService {
 
   private encodeTimelineCursor(item: ClientTimelineItem): string {
     return Buffer.from(JSON.stringify({ occurredAt: item.occurredAt, source: item.source, id: item.id })).toString('base64url');
+  }
+
+  /**
+   * F09 K18 (A) — mali bildirimin hazırlandı / yayımlandı / geri alındı / iptal / gönderimi kapatıldı olayları.
+   *
+   * Yalnız kimlik ve zaman damgası SEÇİLİR; tutar, para birimi, alıcı adresi, gerekçe ve içerik okunmaz. Dosya kapsamı
+   * bildirim ekranıyla aynıdır (`caseRowFilter`): görünmeyen dosyanın bildirimi satır üretmez. Kapatılan gönderim sürümde
+   * `CANCELLED` durur; iptalden denetim kaydıyla ayrılır ve iptal gibi gösterilmez (F09 K1). Bir sürüm birden çok olay
+   * ürettiği için her damga kendi sırasıyla ve imleç zamanıyla sınırlanarak okunur. Kısıtlı profilde (F03) tablo okunamaz.
+   *
+   * Çağrıldığı yer: getTimeline().
+   */
+  private async disclosureTimelineEvents(
+    tenantId: string, clientId: string, actorUserId: string | undefined, take: number, cursor: ClientTimelineCursor | null,
+  ): Promise<DisclosureTimelineEvent[]> {
+    if (f03.limited) return [];
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId ?? '');
+    const read = async (field: 'createdAt' | 'publishedAt' | 'reversedAt' | 'cancelledAt', status: DisclosureTimelineEvent['status']) => {
+      const rows = await this.prisma.clientFinancialDisclosureVersion.findMany({
+        where: {
+          tenantId,
+          disclosure: { tenantId, caseClient: { clientId, case: { AND: [{ tenantId }, caseFilter ?? {}] } } },
+          [field]: { ...(field === 'createdAt' ? {} : { not: null }), ...(cursor ? { lte: new Date(cursor.occurredAt) } : {}) },
+        },
+        orderBy: [{ [field]: 'desc' }, { id: 'desc' }],
+        take,
+        select: { id: true, createdAt: true, publishedAt: true, reversedAt: true, cancelledAt: true, disclosure: { select: { caseId: true } } },
+      });
+      return rows.map((row): DisclosureTimelineEvent => ({ versionId: row.id, caseId: row.disclosure.caseId, status, at: row[field]! }));
+    };
+    const [prepared, published, reversed, cancelled] = await Promise.all([
+      read('createdAt', 'PREPARED'), read('publishedAt', 'PUBLISHED'), read('reversedAt', 'REVERSED'), read('cancelledAt', 'CANCELLED'),
+    ]);
+    const closed = new Set(cancelled.length === 0 ? [] : (await this.prisma.auditLog.findMany({
+      where: {
+        tenantId, entityType: CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY, action: CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED_AUDIT_ACTION,
+        entityId: { in: cancelled.map((event) => event.versionId) },
+      },
+      select: { entityId: true },
+    })).map((audit) => audit.entityId));
+    return [
+      ...prepared, ...published, ...reversed,
+      ...cancelled.map((event): DisclosureTimelineEvent => (closed.has(event.versionId) ? { ...event, status: 'SEND_CLOSED' } : event)),
+    ];
+  }
+
+  private disclosureTimelineItem(event: DisclosureTimelineEvent): ClientTimelineItem {
+    return {
+      id: `${event.versionId}:${event.status}`,
+      source: 'client_financial_disclosure',
+      eventType: `FINANCIAL_DISCLOSURE_${event.status}`,
+      occurredAt: toIso(event.at),
+      title: 'Mali bildirim',
+      summary: DISCLOSURE_TIMELINE_SUMMARIES[event.status],
+      status: event.status,
+      caseId: event.caseId,
+    };
   }
 
   private notificationTimelineItem(row: any): ClientTimelineItem {
@@ -3034,9 +3111,7 @@ function buildClientOperatingSnapshot(
     });
   }
 
-  const activePoas = poas.filter((poa) => String(poa.status ?? '').toUpperCase() === 'ACTIVE' && !isPastDate(poa.validUntil, now));
-  const nearestValidUntil = earliestDate(activePoas.map((poa) => poa.validUntil));
-  const poaExpiring = !!nearestValidUntil && new Date(nearestValidUntil).getTime() <= now.getTime() + 30 * 24 * 60 * 60 * 1000;
+  const { active: activePoas, nearestValidUntil, expiring: poaExpiring } = activePoaWindow(poas, now);
   const poaStatus = activePoas.length === 0
     ? poas.length > 0
       ? 'expired_or_inactive'

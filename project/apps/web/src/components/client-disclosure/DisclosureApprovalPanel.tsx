@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/lib/auth-context';
 import { Button, Card, Spinner } from '@hukuk/ui';
 import { CheckCircle2 } from 'lucide-react';
+import { APPROVAL_BLOCKED_TEXT } from '@/components/office-approval/approval-blocked-reason';
 import {
   clientFinancialDisclosureApi,
   type OfficeDisclosureActionCapabilities,
@@ -140,7 +141,7 @@ export function DisclosureApprovalPanel({
             text: !belowThreshold ? successMessage[action.kind] : count === 0 ? (
               <>
                 {successMessage[action.kind]}{' '}
-                <span className="font-medium text-amber-800">Uygun bağımsız onaycı yok{hiddenReason ? `. ${hiddenReason}` : null}</span>
+                <span className="font-medium text-amber-800">Uygun bağımsız onaycı yok. {hiddenReason ?? APPROVAL_BLOCKED_TEXT.NO_INDEPENDENT_APPROVER.solution}</span>
                 {action.kind === 'request-office' ? <>{' '}<a className="underline" href="/office-approvals?view=mine">Taleplerim</a></> : null}
               </>
             ) : (

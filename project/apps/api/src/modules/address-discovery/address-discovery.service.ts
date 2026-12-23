@@ -1,6 +1,6 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { AddressResearchStatus, DebtorType } from '@prisma/client';
+import { AddressResearchStatus, DebtorType, Prisma } from '@prisma/client';
 import type { ClientWorkspaceCommandActor } from '../client/client-workspace-command-authority';
 import { presentInfoRequest } from './client-info-request-redaction';
 import { ClientInfoRequestService } from './client-info-request.service';
@@ -95,7 +95,7 @@ export class AddressDiscoveryService {
   /// - AddressDiscoveryController.getResearchStatus() → GET /address-discovery/research/:caseDebtorId (research status card)
   /// - AddressDiscoveryService.suggestNextAction() → GET /address-discovery/research/:caseDebtorId/suggestions (suggestion calculation)
   /// </remarks>
-  async getResearchStatus(tenantId: string, caseDebtorId: string) {
+  async getResearchStatus(tenantId: string, caseDebtorId: string, caseFilter?: Prisma.CaseWhereInput) {
     const research = await this.getOrCreateResearch(tenantId, caseDebtorId);
 
     // İlgili verileri al
@@ -130,11 +130,12 @@ export class AddressDiscoveryService {
       throw new NotFoundException('Dosya borçlusu bulunamadı');
     }
 
-    // Cross-file adres sayısı
+    // Cross-file adres sayısı (F09 Y-48: süzgeç verilirse okuyana görünmeyen dosyanın adresi sayılmaz)
     const crossFileCount = await this.crossFileService.getCrossFileAddressCount(
       tenantId,
       caseDebtor.debtor.id,
       caseDebtor.case.id,
+      caseFilter,
     );
 
     // Müvekkil bilgi talepleri
@@ -209,9 +210,9 @@ export class AddressDiscoveryService {
   /// Çağrıldığı yerler:
   /// - AddressDiscoveryController.getSuggestions() → GET /address-discovery/research/:caseDebtorId/suggestions (next action suggestions)
   /// </remarks>
-  async suggestNextAction(tenantId: string, caseDebtorId: string): Promise<ResearchSuggestion[]> {
+  async suggestNextAction(tenantId: string, caseDebtorId: string, caseFilter?: Prisma.CaseWhereInput): Promise<ResearchSuggestion[]> {
     await this.caseDebtorLifecycleGuard.assertActiveByCaseDebtorId(tenantId, caseDebtorId);
-    const status = await this.getResearchStatus(tenantId, caseDebtorId);
+    const status = await this.getResearchStatus(tenantId, caseDebtorId, caseFilter);
     const suggestions: ResearchSuggestion[] = [];
 
     const { statistics, debtor } = status;

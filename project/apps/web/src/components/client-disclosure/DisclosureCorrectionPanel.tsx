@@ -9,13 +9,16 @@ import {
   clientFinancialDisclosureApi,
   type OfficeDisclosureActionCapabilities,
 } from '@/lib/api/client-financial-disclosure';
+import type { DisclosureCommandOutcome } from './disclosure-command-outcome';
 
 type Operation = 'CREATE' | 'REVERSE';
 type Form = { context: string; operation: Operation; reason: string; confirmed: boolean };
 
-export function DisclosureCorrectionPanel({ clientId, versionId, actions, successorVersionId, onSelectVersion }: {
+export function DisclosureCorrectionPanel({ clientId, versionId, actions, successorVersionId, onSelectVersion, onResult }: {
   clientId: string; versionId: string; actions: OfficeDisclosureActionCapabilities;
   successorVersionId: string | null; onSelectVersion: (id: string) => void;
+  /** Y-32: verilirse sonuç, panel kalksa bile buraya bildirilir; verilmezse panelde gösterilir. */
+  onResult?: (outcome: DisclosureCommandOutcome) => void;
 }) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -42,16 +45,28 @@ export function DisclosureCorrectionPanel({ clientId, versionId, actions, succes
     onSuccess: async (result, command) => {
       await Promise.all(['office-list', 'office-detail', 'office-history', 'office-timeline', 'office-preview'].map(surface =>
         queryClient.invalidateQueries({ queryKey: ['client-financial-disclosures', surface, command.clientId] })));
+      const text = result.kind === 'CREATE'
+        ? result.replayed ? 'Mevcut düzeltme sürümü açıldı.' : 'Düzeltme sürümü açıldı. Yeni onaylar ve yayın tamamlanana kadar önceki bildirim güncel kalır.'
+        : 'Bildirim geri alındı. Bu işlem para iadesi değildir.';
+      if (onResult) {
+        if (current.current !== command.context) return;
+        setState(null);
+        setMessage(null);
+        onResult({ clientId: command.clientId, versionId: command.versionId, error: false, text,
+          ...(result.kind === 'CREATE' ? { openVersionId: result.id } : {}) });
+        return;
+      }
       if (!active(command.context)) return;
       setState(null);
-      setMessage({ context: command.context, error: false, text: result.kind === 'CREATE'
-        ? result.replayed ? 'Mevcut düzeltme sürümü açıldı.' : 'Düzeltme sürümü açıldı. Yeni onaylar ve yayın tamamlanana kadar önceki bildirim güncel kalır.'
-        : 'Bildirim geri alındı. Bu işlem para iadesi değildir.' });
+      setMessage({ context: command.context, error: false, text });
       if (result.kind === 'CREATE') onSelectVersion(result.id);
     },
     onError: (_error, command) => {
-      if (active(command.context)) setMessage({ context: command.context, error: true,
-        text: 'İşlem tamamlanamadı. Güncel yetki ve bildirim durumunu kontrol edin.' });
+      const text = 'İşlem tamamlanamadı. Güncel yetki ve bildirim durumunu kontrol edin.';
+      if (active(command.context)) setMessage({ context: command.context, error: true, text });
+      else if (current.current === command.context) {
+        onResult?.({ clientId: command.clientId, versionId: command.versionId, error: true, text });
+      }
     },
   });
   const authenticated = Boolean(user?.id && user?.tenantId);

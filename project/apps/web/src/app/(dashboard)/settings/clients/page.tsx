@@ -581,18 +581,22 @@ export default function ClientsSettingsPage() {
                         <button 
                           onClick={() => { setPoaClient(client); setShowPoaModal(true); }}
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs cursor-pointer hover:opacity-80 ${
-                            client.hasExpiredPoa ? 'bg-red-100 text-red-700' : 
-                            client.hasExpiringPoa ? 'bg-amber-100 text-amber-700' : 
-                            'bg-green-100 text-green-700'
+                            client.poaValidity === 'EXPIRED' ? 'bg-red-100 text-red-700' : 
+                            client.poaValidity === 'EXPIRING' ? 'bg-amber-100 text-amber-700' : 
+                            client.poaValidity === 'VALID' ? 'bg-green-100 text-green-700' :
+                            'bg-gray-100 text-gray-700'
                           }`}
                           title="Vekaletleri görüntüle"
                         >
-                          {client.hasExpiredPoa ? (
+                          {/* F09 Y-20: durum sunucudan gelir; süre bilinmiyorsa "Geçerli" yazılmaz. */}
+                          {client.poaValidity === 'EXPIRED' ? (
                             <><X className="h-3 w-3" /> Süresi Dolmuş</>
-                          ) : client.hasExpiringPoa ? (
+                          ) : client.poaValidity === 'EXPIRING' ? (
                             <><Clock className="h-3 w-3" /> Süresi Yakın</>
-                          ) : (
+                          ) : client.poaValidity === 'VALID' ? (
                             <><CheckCircle className="h-3 w-3" /> Geçerli</>
+                          ) : (
+                            <>Vekâlet kaydı var</>
                           )}
                         </button>
                       ) : (
