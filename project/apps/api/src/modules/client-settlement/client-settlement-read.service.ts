@@ -15,7 +15,7 @@ import {
 import { assertNativeSummaryMoney, nativeSummaryCurrency, nativeSummaryUnavailable, type ClientAccountingNativeGroup, type ClientAccountingNativeSummary } from './client-accounting-native-summary';
 
 const ZERO = new Prisma.Decimal(0);
-const ELIGIBLE_ROLES = ['ALACAKLI', 'ORTAK_ALACAKLI'];
+export const ELIGIBLE_ROLES = ['ALACAKLI', 'ORTAK_ALACAKLI'];
 
 export interface ClientAccountingCaseItem {
   caseId: string;
