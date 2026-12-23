@@ -77,6 +77,30 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
     jest.restoreAllMocks();
   });
 
+  describe('Y-57 — ilk masraf e-postası talebin para birimini yazar', () => {
+    it.each([
+      ['TRY', 'TL'],
+      ['USD', 'USD'],
+    ])('%s talep: kalem, sabit "TL" etiketli toplam, konu, {{currency}} alanı ve takip görevi %s yazar', async (currency, label) => {
+      const own = await world.createOffice({ bankAccounts: [ACCOUNT], templateBody: '{{items}}\nGenel Toplam: {{totalAmount}} TL\nBirim: {{currency}}\n{{dueDate}}\nIBAN: {{officeIban}}' });
+      await db.messageTemplate.updateMany({ where: { tenantId: own.tenantId, code: 'EXPENSE_REQUEST' }, data: { subject: 'Masraf ({{totalAmount}} TL)' } });
+      const id = await world.createExpense(own, { currency });
+      await world.requestAndApprove(own, id);
+      expect((await world.send(own, id)).body).toMatchObject({ success: true });
+
+      expect(world.smtp.accepted).toHaveLength(1);
+      const body = mailBody(world.smtp.accepted[0].raw);
+      expect(body).toContain(`Tebligat gideri: 1.000,00 ${label}`);
+      expect(body).toContain(`Genel Toplam: 1.000,00 ${label}`);
+      expect(body).toContain(`Birim: ${label}`);
+      if (currency !== 'TRY') expect(body).not.toMatch(/\d TL\b/);
+      const sent = await db.clientNotification.findFirstOrThrow({ where: { dedupeKey: { startsWith: `EXPENSE_REQUEST:ExpenseRequest:${id}:` } } });
+      expect(sent.subject).toBe(`Masraf (1.000,00 ${label})`);
+      const followup = await db.task.findFirstOrThrow({ where: { tenantId: own.tenantId, dedupeKey: `EXPENSE_SENT_FOLLOWUP:${id}` } });
+      expect(followup.description).toContain(`1.000,00 ${label} masraf talebi müvekkile gönderildi.`);
+    });
+  });
+
   describe('metin büronun şablonundan gelir', () => {
     it('konu ve gövde şablondan üretilir; kalan tutar ve büronun varsayılan hesabı yazar', async () => {
       const own = await world.createOffice({

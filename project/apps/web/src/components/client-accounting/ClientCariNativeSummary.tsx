@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { clientAccountingApi, formatMoneyString } from '@/lib/api/client-accounting';
 import { AdvanceAmount } from './AdvanceAmount';
+import { readRefusalText } from './read-refusal';
 
 /** G2 is a read-only selection. It supplies no currency or amount to existing operations/documents. */
 export function ClientCariNativeSummary({ clientId }: { clientId: string }) {
@@ -12,7 +13,7 @@ export function ClientCariNativeSummary({ clientId }: { clientId: string }) {
   const [choice, setChoice] = useState({ clientId: '', currency: '' });
   if (query.isLoading || !query.data && !query.isError) return <p role="status">Para birimi özetleri yükleniyor.</p>;
   if (query.isError || !query.data || query.data.clientId !== clientId) {
-    return <p role="alert">Genel cari özeti hesaplanamadı veya erişim sağlanamadı.</p>;
+    return <p role="alert">{readRefusalText(query.error, 'Genel cari özeti hesaplanamadı veya erişim sağlanamadı.')}</p>;
   }
   const data = query.data;
   if (!data.groups.length) return <p>Bu müvekkil için doğrulanmış mali kayıt yok.</p>;

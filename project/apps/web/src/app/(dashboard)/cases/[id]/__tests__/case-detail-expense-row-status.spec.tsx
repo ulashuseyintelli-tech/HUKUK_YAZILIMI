@@ -124,7 +124,8 @@ describe('Finans satırı — sunucunun verdiği vade / kalan / son gönderim / 
     renderPage(); await openFinanceTab();
     const r = await row('exp-1');
     expect(norm(r.getByTestId('expense-row-status-badge').textContent)).toBe('Gönderildi');
-    expect(norm(r.getByTestId('expense-row-past-due').textContent)).toBe('Vadesi geçti');
+    // F07 EK-4: gönderim kanıtı olmayan talepte (`hasSendEvidence: false`) vade uyarısı ayrı metinledir.
+    expect(norm(r.getByTestId('expense-row-past-due').textContent)).toBe('Gönderilmedi; vadesi geçti');
     expect(norm(r.getByTestId('expense-row-remaining').textContent)).toBe('Kalan: 500 ₺');
     expect(r.getByTestId('expense-row-last-send').getAttribute('data-send-result')).toBe('NOT_SENT');
   });

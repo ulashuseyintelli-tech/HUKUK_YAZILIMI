@@ -347,13 +347,13 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
   });
 
   describe('Paket talebi (POST /expense-requests/from-package)', () => {
-    it('TEK ÇAĞRI ÖLÇÜMÜ + ARDIŞIK TEKRAR: tekrar, tek çağrının yazdığından fazlasını yazmaz; kalem satırı sayısı sıfır kalır, paket kodu yazılmaz', async () => {
+    it('TEK ÇAĞRI ÖLÇÜMÜ + ARDIŞIK TEKRAR: tekrar, tek çağrının yazdığından fazlasını yazmaz; kalem satırları ve paket kodu bir kez yazılır', async () => {
       const before = await footprint();
       const single = await fromPackage(packageBody({ idempotencyKey: newKey('package-single') }));
       expect(single.status).toBe(201);
       const singleCall = delta(await footprint(), before);
-      // Bugünkü davranış (bekleyen sahip kararı): paket talebi kalem SATIRI ve paket kodu yazmaz.
-      expect(singleCall).toEqual({ count: 1, items: 0, journals: 1, credits: 0 });
+      // FINAL R03 F06R03-S9-169: paket talebi kalem satırlarını ve paket kodunu yazar.
+      expect(singleCall).toEqual({ count: 1, items: 2, journals: 1, credits: 0 });
 
       const key = newKey('package-seq');
       const mid = await footprint();
@@ -364,7 +364,7 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
       expect({ first: first.body.idempotentReplay, second: second.body.idempotentReplay, same: second.body.id === first.body.id }).toEqual({ first: false, second: true, same: true });
       expect(delta(await footprint(), mid)).toEqual(singleCall);
       const row = await prisma.expenseRequest.findUniqueOrThrow({ where: { id: first.body.id }, include: { requestItems: true } });
-      expect({ packageCode: row.packageCode, items: row.requestItems.length, total: row.totalAmount.toString(), key: row.idempotencyKey }).toEqual({ packageCode: null, items: 0, total: '150', key });
+      expect({ packageCode: row.packageCode, items: row.requestItems.length, total: row.totalAmount.toString(), key: row.idempotencyKey }).toEqual({ packageCode: `UEIK-SENTETIK-${suffix}`, items: 2, total: '150', key });
       // FINAL-R01 A-05: paket yolu da oluşturmayı bir kez denetime yazar.
       expect(await prisma.expenseAuditLog.findMany({ where: { expenseRequestId: row.id }, select: { action: true, userId: true, details: true } }))
         .toEqual([{ action: 'CREATED', userId: adminId, details: { source: 'PACKAGE', packageCode: `UEIK-SENTETIK-${suffix}`, itemCount: 2, totalAmount: 150 } }]);
@@ -380,7 +380,7 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
       expect(results.map((res) => res.status)).toEqual([201, 201, 201]);
       expect(new Set(results.map((res) => res.body.id)).size).toBe(1);
       expect(results.filter((res) => res.body.idempotentReplay === false)).toHaveLength(1);
-      expect(delta(await footprint(), before)).toEqual({ count: 1, items: 0, journals: 1, credits: 1 });
+      expect(delta(await footprint(), before)).toEqual({ count: 1, items: 2, journals: 1, credits: 1 });
     });
 
     it('FARKLI İÇERİK / HEDEF: aynı anahtar başka paket kodu, kalem tutarı ya da hedefle gelirse 409; iptal edilmiş anahtar 409 CANCELLED', async () => {

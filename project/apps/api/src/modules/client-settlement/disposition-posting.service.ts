@@ -24,6 +24,8 @@ import { FinanceRiskEngine } from './finance-risk.engine';
 import { FinanceRiskCollectionDispositionInput, FinanceRiskDecision, FinanceRiskEvaluation } from './finance-risk.types';
 import { clientOffsetLockKey } from './expense-remaining-lock';
 import { syncExpenseTasksWithRemaining } from '../expense-request/expense-task-link';
+import { closeSettledExpenseApprovals } from '../expense-request/expense-settled-approvals';
+import { ExpenseSendApprovalService } from '../client-notification/expense-send-approval.service';
 import { actorExpenseScopeWhere } from './expense-visibility';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 
@@ -112,6 +114,8 @@ export class DispositionPostingService {
     private readonly approvalIntentBuilder: FinanceApprovalIntentBuilder = new FinanceApprovalIntentBuilder(),
     private readonly journalWriter: AccountingJournalWriterService = new AccountingJournalWriterService(prisma),
     @Optional() private readonly workScope?: WorkScopePermissionService,
+    // F07 K11: kalanı iadeyle biten talebin bekleyen gönderim onayları aynı işlemde kapanır.
+    @Optional() private readonly sendApproval?: ExpenseSendApprovalService,
   ) {}
 
   /**
@@ -138,8 +142,15 @@ export class DispositionPostingService {
     const resolved = this.resolveLines(disp, dto?.lines ?? []);
     await this.assertCaseClientRoles(tenantId, disp.caseId, resolved);
     // F06 R03 PR-4: iade satırının bağlandığı masraf talebi öneri anında da doğrulanır — onay isteği OLUŞMADAN önce
-    // (reddedilen öneri onay kuyruğuna düşmez). Kilitsiz erken doğrulamadır; yetkili karar post() içindedir.
-    await this.assertReimbursementTargetsBindable(tenantId, disp, resolved, actor.userId);
+    // (reddedilen öneri onay kuyruğuna düşmez). Bu ilk doğrulama kilitsizdir (geçersiz istek kilit almadan düşer); önerinin
+    // kararı aşağıda, ortak kilit altında yinelenen doğrulamadır (Y-56). Kesinleşme kararı post() içindedir.
+    // Önerenin masraf kapsamı dışındaki talep, olmayan taleple aynı yanıtı alır (ödeme ve mahsupla aynı kural). Yalnız önerende
+    // aranır: masrafı satıra o bağlar; onaylayan ve kesinleştiren satırı değiştiremez.
+    const reimbursedIds = this.reimbursedExpenseIds(resolved);
+    const expenseScope = reimbursedIds.length > 0
+      ? await actorExpenseScopeWhere(this.prisma, this.workScope, tenantId, actor.userId)
+      : null;
+    await this.assertReimbursementTargetsBindable(this.prisma, tenantId, disp, resolved, expenseScope);
 
     const riskInput = this.toRiskInput(tenantId, disp, resolved);
     const recommendRisk = this.financeRisk.evaluateCollectionDispositionRecommend(riskInput);
@@ -152,19 +163,28 @@ export class DispositionPostingService {
       riskEvaluation: postRisk,
     });
 
-    // P4 onay talebi: 4-goz (requester onaylayamaz). OfficeApproval risk motoru degil; REQUIRE_APPROVAL tuketicisidir.
-    const approval = await this.officeApproval.createPendingRequest({
-      tenantId,
-      actionCode: APPROVAL_ACTION_CODE,
-      targetType: APPROVAL_TARGET_TYPE,
-      targetRef: dispositionId,
-      requesterUserId: actor.userId,
-      savedIntent,
-      reason: this.approvalIntentBuilder.buildOfficeApprovalReason(postRisk),
-      idempotencyKey: `collection-disposition-recommend:${dispositionId}`,
-    });
+    // FINAL R03 Y-56: ortak kalan kilidi → dağıtım satırı → yeniden doğrulama → onay talebi + satırlar + durum, TEK işlemde.
+    // İptal, ödeme, mahsup ve başka bir öneri aynı kilidi tutarak yazar: kilidi önce alan kazanır, öteki onun sonucunu okur.
+    // Reddedilen öneri onay talebi bırakmaz. Kilit sırası post() ile aynıdır (ortak kilit → dağıtım satırı). READ COMMITTED
+    // açıkça sabitlenir: kilit altındaki okuma, kilidi bırakan işlemin yazdığını görmek zorundadır.
+    const approval = await this.prisma.$transaction(async (tx) => {
+      await this.lockReimbursementTargets(tx, tenantId, disp, reimbursedIds);
+      const held = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "CollectionDisposition"
+        WHERE "id" = ${dispositionId} AND "tenantId" = ${tenantId} AND "status" = 'HELD_PENDING_DISTRIBUTION' FOR NO KEY UPDATE`;
+      if (held.length === 0) throw new ConflictException('Disposition eşzamanlı değişti (HELD değil); öneri uygulanmadı');
+      await this.assertReimbursementTargetsBindable(tx, tenantId, disp, resolved, expenseScope);
 
-    await this.prisma.$transaction(async (tx) => {
+      // P4 onay talebi: 4-goz (requester onaylayamaz). OfficeApproval risk motoru degil; REQUIRE_APPROVAL tuketicisidir.
+      const approval = await this.officeApproval.createPendingRequestInTransaction({
+        tenantId,
+        actionCode: APPROVAL_ACTION_CODE,
+        targetType: APPROVAL_TARGET_TYPE,
+        targetRef: dispositionId,
+        requesterUserId: actor.userId,
+        savedIntent,
+        reason: this.approvalIntentBuilder.buildOfficeApprovalReason(postRisk),
+        idempotencyKey: `collection-disposition-recommend:${dispositionId}`,
+      }, tx);
       await tx.collectionDispositionLine.deleteMany({ where: { dispositionId } });
       for (const r of resolved) {
         await tx.collectionDispositionLine.create({
@@ -182,7 +202,8 @@ export class DispositionPostingService {
         },
       });
       if (upd.count === 0) throw new ConflictException('Disposition eşzamanlı değişti (HELD değil); öneri uygulanmadı');
-    });
+      return approval;
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
     this.logger.log(`CollectionDisposition RECOMMENDED: ${dispositionId} (${resolved.length} satır, approval=${approval.id})`);
     return { recommended: true, dispositionId, lineCount: resolved.length, approvalRequestId: approval.id };
@@ -428,6 +449,7 @@ export class DispositionPostingService {
         await syncExpenseTasksWithRemaining(tx, tenantId, {
           expenseRequestId, remainingBefore: before, remainingAfter: after, producer: 'EXPENSE_REIMBURSEMENT',
         });
+        await closeSettledExpenseApprovals(tx, this.sendApproval, tenantId, actor.userId!, expenseRequestId, after);
       }
     });
 
@@ -753,6 +775,8 @@ export class DispositionPostingService {
    *                               -> CollectionDisposition(row, CAS) -> journal
    *                               -> ExpenseRequest(row) -> Task(row)  [yalniz iade kalani bitirdiyse]
    *   CollectionCancelExecutor  : Collection(row) -> ledger/journal        [clientOffset/disposition ALMAZ]
+   *   recommend()               : clientOffset(advisory, iade satiri varsa) -> CollectionDisposition(row)
+   *                               -> onay talebi + satirlar             [Collection/ExpenseRequest(row) ALMAZ]
    *   Reversal PRE-POST (CAS)   : CollectionDisposition(row, tek-ifade)    [Collection/clientOffset ALMAZ]
    *   Reversal POSTED yolu      : journal storno -> CollectionDisposition(row, marker)
    *                               -> clientOffset(advisory, createReimbursementReversals)
@@ -907,29 +931,52 @@ export class DispositionPostingService {
     return line.caseClientId ?? null;
   }
 
+  /** Öneride iade satırı bağlanan talepler (yinelenmeden). Caller: recommend(). */
+  private reimbursedExpenseIds(resolved: ResolvedLine[]): string[] {
+    return [...new Set(resolved.filter((line) => REIMBURSEMENT_TYPES.has(line.type)).map((line) => line.expenseRequestId as string))];
+  }
+
+  /**
+   * FINAL R03 Y-56 — önerinin hedef masraf taleplerini post(), mahsup, ödeme ve iptal ile BİREBİR aynı ortak kilitle kilitler
+   * (birden çok müvekkil varsa anahtar sırasıyla). Kilit beklenirken talebin müvekkili değiştiyse tutulan kilit yanlıştır → 409.
+   * Caller: recommend().
+   */
+  private async lockReimbursementTargets(
+    tx: Prisma.TransactionClient, tenantId: string, disp: { caseId: string; currency: string }, expenseRequestIds: string[],
+  ): Promise<void> {
+    if (expenseRequestIds.length === 0) return;
+    const keys = async () => [...new Set((await tx.expenseRequest.findMany({
+      where: { id: { in: expenseRequestIds }, tenantId, caseId: disp.caseId }, select: { clientId: true },
+    })).map((request) => clientOffsetLockKey(tenantId, request.clientId, disp.currency)))].sort();
+    const locked = await keys();
+    for (const key of locked) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
+    if ((await keys()).some((key) => !locked.includes(key))) {
+      throw new ConflictException({ code: 'EXPENSE_REMAINING_LOCK_TARGET_CHANGED', message: 'Masraf talebinin müvekkili işlem sırasında değişti; işlemi yeniden deneyin' });
+    }
+  }
+
   /**
    * F06 R03 PR-4 — öneri anı iade doğrulaması (onay isteği oluşmadan ÖNCE). Her iade satırının masraf talebi: bu büroda ve bu
    * dosyada var; iptal değil; APPROVED; para birimi dağıtımınkiyle aynı; müvekkili satırın etkin alacaklısının müvekkili;
    * aynı talebe bağlanan satırların TOPLAMI ≤ kalan (kalan = ClientSettlementReadService.computeExpenseRemaining, post() ile
-   * aynı hesap). Kilit alınmaz: bu erken doğrulamadır, yetkili karar post() içinde advisory kilit altında yeniden verilir.
+   * aynı hesap). recommend() iki kez çağırır: kilit almadan erken ret için ve ortak kilit altında önerinin kararı için (Y-56).
+   * Kesinleşme kararı post() içinde ortak kilit altında yeniden verilir.
    * Callers: recommend().
    */
   private async assertReimbursementTargetsBindable(
+    db: Prisma.TransactionClient,
     tenantId: string,
     disp: { id: string; caseId: string; currency: string; beneficiaryScope: string; caseClientId: string | null },
     resolved: ResolvedLine[],
-    actorUserId: string,
+    scope: Prisma.ExpenseRequestWhereInput | null,
   ): Promise<void> {
     const reimbursements = resolved
       .map((line, index) => ({ line, index }))
       .filter(({ line }) => REIMBURSEMENT_TYPES.has(line.type));
     if (reimbursements.length === 0) return;
 
-    const expenseRequestIds = [...new Set(reimbursements.map(({ line }) => line.expenseRequestId as string))];
-    // Önerenin masraf kapsamı dışındaki talep, olmayan taleple aynı yanıtı alır (ödeme ve mahsupla aynı kural). Yalnız önerende
-    // aranır: masrafı satıra o bağlar; onaylayan ve kesinleştiren satırı değiştiremez.
-    const scope = await actorExpenseScopeWhere(this.prisma, this.workScope, tenantId, actorUserId);
-    const requests = await this.prisma.expenseRequest.findMany({
+    const expenseRequestIds = this.reimbursedExpenseIds(resolved);
+    const requests = await db.expenseRequest.findMany({
       where: { id: { in: expenseRequestIds }, tenantId, caseId: disp.caseId, ...(scope ? { AND: [scope] } : {}) },
       select: { id: true, totalAmount: true, paidTotal: true, currency: true, status: true, expenseApprovalStatus: true, clientId: true },
     });
@@ -940,7 +987,7 @@ export class DispositionPostingService {
     )];
     const creditors = creditorIds.length === 0
       ? []
-      : await this.prisma.caseClient.findMany({
+      : await db.caseClient.findMany({
           where: { id: { in: creditorIds }, caseId: disp.caseId, client: { tenantId } },
           select: { id: true, clientId: true },
         });
@@ -972,10 +1019,10 @@ export class DispositionPostingService {
     }
 
     // Post edilmemiş başka açık dağıtımların aynı talebe ayırdığı tutar kalandan düşülür (aynı kalan iki kez önerilmesin).
-    const reservedByExpense = await sumOpenReimbursementReservations(this.prisma, tenantId, [...requestedByExpense.keys()], disp.id);
+    const reservedByExpense = await sumOpenReimbursementReservations(db, tenantId, [...requestedByExpense.keys()], disp.id);
     for (const [expenseRequestId, requested] of requestedByExpense) {
       const request = requestById.get(expenseRequestId)!;
-      const actualRemaining = await this.readService.computeExpenseRemaining(this.prisma, tenantId, expenseRequestId, request.totalAmount, request.paidTotal);
+      const actualRemaining = await this.readService.computeExpenseRemaining(db, tenantId, expenseRequestId, request.totalAmount, request.paidTotal);
       const remaining = Prisma.Decimal.max(0, actualRemaining.minus(reservedByExpense.get(expenseRequestId) ?? 0));
       if (requested.gt(remaining)) {
         throw reimbursementRejection(

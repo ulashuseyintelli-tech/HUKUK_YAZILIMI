@@ -30,6 +30,34 @@ describe('existing expense row send action', () => {
   });
 });
 
+describe('Y-6 — gönderimden sonra satır sunucudan yeniden okunur', () => {
+  const run = async (response: unknown) => {
+    vi.mocked(api.sendExpenseEmail).mockImplementation(async () => { if (response instanceof Error) throw response; return response as never; });
+    vi.mocked(api.getExpenseSendClosure).mockResolvedValue({ canClose: false, sends: [] } as never);
+    const onSent = vi.fn();
+    const view = render(<ExpenseSendAction expenseId="e1" status="PENDING" onSent={onSent} />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Gönderim Onayını Kontrol Et ve Gönder' })); });
+    return { onSent, view };
+  };
+  it('kabul edilen gönderimde bir kez yeniden okutur; yeni durum gelince sonuç satırda kalır', async () => {
+    const { onSent, view } = await run({ success: true, message: 'E-posta kabul edildi.' });
+    expect(onSent).toHaveBeenCalledOnce();
+    view.rerender(<ExpenseSendAction expenseId="e1" status="SENT" onSent={onSent} />);
+    expect(screen.getByRole('status').textContent).toContain('E-posta kabul edildi.');
+    expect(onSent).toHaveBeenCalledOnce();
+  });
+  it('belirsiz sonuçta da yeniden okutur; başarı yazılmaz', async () => {
+    const { onSent } = await run({ success: false, reasonCode: 'DELIVERY_UNCERTAIN', retryable: false, message: 'Doğrulanamadı.' });
+    expect(onSent).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+  it('onay bekleyen ya da reddedilen istekte satır yeniden okunmaz', async () => {
+    expect((await run({ success: false, approvalRequired: true, approvalRequestId: 'a', approvalStatus: 'PENDING_APPROVAL', message: 'Onay.' })).onSent).not.toHaveBeenCalled();
+    cleanup();
+    expect((await run(Object.assign(new Error('403'), { status: 403, body: { message: 'İzin yok.' } }))).onSent).not.toHaveBeenCalled();
+  });
+});
+
 describe('F07 K2 — sonucu belirsiz gönderim masraf satırından gerekçeyle kapatılır', () => {
   const UNCERTAIN = { success: false, reasonCode: 'DELIVERY_UNCERTAIN', retryable: false, message: 'Gönderilip gönderilmediği doğrulanamadı.' };
   const send = (over: object = {}) => ({ notificationId: 'bildirim-1', purpose: 'REQUEST' as const, state: 'AVAILABLE' as const, attemptedAt: '2026-12-23T08:00:00.000Z', ...over });

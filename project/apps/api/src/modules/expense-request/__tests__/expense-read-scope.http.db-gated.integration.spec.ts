@@ -464,7 +464,12 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
 
     it('global total and case rows reuse the same remaining; single-case reads do not gain a global-client access requirement', async () => {
       const path = `/clients/${selectedClient}/accounting/summary?currency=TRY`;
+      // Y-40: cari toplamı bütün masrafları görmeyi ister; büro geneli DOSYA izni tek başına yetmez.
+      const caseOnly = await http.get(w.u.allow, path);
+      expect([caseOnly.status, caseOnly.body.code]).toEqual([403, 'EXPENSE_VIEW_SCOPE_CLIENT_TOTAL']);
+      const grant = await db.permissionGrant.create({ data: { tenantId: w.tA, subjectUserId: w.u.allow, permissionKey: 'office.expenses.view_all', effect: 'ALLOW', scope: 'GLOBAL' } as never });
       const global = await http.get(w.u.allow, path);
+      await db.permissionGrant.delete({ where: { id: grant.id } });
       expect(global.status).toBe(200);
       expect(global.body.data.clientScoped.expenseUnpaid).toBe('1070');
       expect(global.body.data.caseBreakdown.find((r: any) => r.caseId === w.c.c4).expenseUnpaid).toBe('470');

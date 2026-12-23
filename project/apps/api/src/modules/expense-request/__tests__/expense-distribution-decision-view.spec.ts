@@ -153,7 +153,9 @@ describe('attachDistributionDecisionView', () => {
     const logFindMany = jest.fn(async () => opts.logs ?? []);
     return { db: { user: { findMany: userFindMany }, expenseAuditLog: { findMany: logFindMany } } as never, userFindMany, logFindMany };
   }
-  const OPTIONS = { systemRequesterId: 'system', approverCountAvailable: true };
+  const OPTIONS = { systemRequesterId: 'system', approverCountAvailable: true, actorUserId: 'b' };
+  /** Karar bilgisi bulunmayan satır (yalnız verilen alanlar dolu). */
+  const view = (over: Record<string, unknown> = {}) => ({ independentApproverCount: null, canDecide: false, decidedByName: null, decidedAt: null, rejectionNote: null, rejectionNoteRecorded: false, ...over });
 
   it('boş liste: sorgu yok', async () => {
     const { db, userFindMany, logFindMany } = makeDb();
@@ -168,9 +170,9 @@ describe('attachDistributionDecisionView', () => {
     const out = await attachDistributionDecisionView(db, T, [row('r1'), row('r2', { createdById: 'system' }), row('r3', { createdById: 'b' })], OPTIONS);
 
     expect(out.map((r) => [r.id, r.totalAmount, r.distributionDecision])).toEqual([
-      ['r1', 100, { independentApproverCount: 1, decidedByName: null, decidedAt: null, rejectionNote: null }],
-      ['r2', 100, { independentApproverCount: 2, decidedByName: null, decidedAt: null, rejectionNote: null }],
-      ['r3', 100, { independentApproverCount: 1, decidedByName: null, decidedAt: null, rejectionNote: null }],
+      ['r1', 100, view({ independentApproverCount: 1, canDecide: true })],
+      ['r2', 100, view({ independentApproverCount: 2, canDecide: true })],
+      ['r3', 100, view({ independentApproverCount: 1 })],
     ]);
     expect(userFindMany).toHaveBeenCalledTimes(1);
     expect(logFindMany).not.toHaveBeenCalled();
@@ -211,8 +213,8 @@ describe('attachDistributionDecisionView', () => {
       OPTIONS,
     );
 
-    expect(out[0].distributionDecision).toEqual({ independentApproverCount: null, decidedByName: 'Sentetik Onaycı', decidedAt: at.toISOString(), rejectionNote: null });
-    expect(out[1].distributionDecision).toEqual({ independentApproverCount: null, decidedByName: null, decidedAt: null, rejectionNote: null });
+    expect(out[0].distributionDecision).toEqual(view({ decidedByName: 'Sentetik Onaycı', decidedAt: at.toISOString() }));
+    expect(out[1].distributionDecision).toEqual(view());
     expect(userFindMany).toHaveBeenCalledTimes(1); // yalnız karar veren adı
     expect((userFindMany.mock.calls[0][0] as unknown as { where: unknown }).where).toEqual({ tenantId: T, id: { in: ['b'] } });
   });
@@ -227,9 +229,9 @@ describe('attachDistributionDecisionView', () => {
       ],
     });
 
-    const out = await attachDistributionDecisionView(db, T, [row('red', { expenseApprovalStatus: 'REJECTED', approvedAt: at, approvedById: 'silinmis' })], OPTIONS);
+    const out = await attachDistributionDecisionView(db, T, [row('red', { expenseApprovalStatus: 'REJECTED', approvedAt: at, approvedById: 'silinmis' })], { ...OPTIONS, actorUserId: 'talep' });
 
-    expect(out[0].distributionDecision).toEqual({ independentApproverCount: null, decidedByName: null, decidedAt: at.toISOString(), rejectionNote: 'Son gerekçe' });
+    expect(out[0].distributionDecision).toEqual(view({ decidedAt: at.toISOString(), rejectionNote: 'Son gerekçe', rejectionNoteRecorded: true }));
     expect(logFindMany).toHaveBeenCalledWith({
       where: { expenseRequestId: { in: ['red'] }, action: 'APPROVAL_REJECTED', expenseRequest: { tenantId: T } },
       select: { expenseRequestId: true, details: true },
@@ -240,14 +242,66 @@ describe('attachDistributionDecisionView', () => {
   it('onaylı talepte denetim kaydı okunmaz ve gerekçe null', async () => {
     const { db, logFindMany } = makeDb({ names: [] });
     const out = await attachDistributionDecisionView(db, T, [row('onayli', { expenseApprovalStatus: 'APPROVED', approvedAt: null, approvedById: null })], OPTIONS);
-    expect(out[0].distributionDecision).toEqual({ independentApproverCount: null, decidedByName: null, decidedAt: null, rejectionNote: null });
+    expect(out[0].distributionDecision).toEqual(view());
     expect(logFindMany).not.toHaveBeenCalled();
   });
 
   it('onaycı yeterliliği doğrulanamayan kurulumda sayım üretilmez (null) — "onaycı yok" denmez', async () => {
     const { db, userFindMany } = makeDb({ accounts: [partner('b', P2)] });
-    const out = await attachDistributionDecisionView(db, T, [row('r1')], { systemRequesterId: 'system', approverCountAvailable: false });
-    expect(out[0].distributionDecision.independentApproverCount).toBeNull();
+    const out = await attachDistributionDecisionView(db, T, [row('r1')], { ...OPTIONS, approverCountAvailable: false });
+    expect(out[0].distributionDecision).toEqual(view()); // sayı yok, düğme de yok
     expect(userFindMany).not.toHaveBeenCalled();
+  });
+
+  describe('FINAL R03 D06-3 — canDecide: okuyan kullanıcı bu kararı verebilir mi', () => {
+    const accounts = [partner('talep', P1), partner('talep-ikinci', P1), partner('b', P2), partner('c', P3), account('avukat', { lawyer: { rank: 'LAWYER', tckn: '30000000014' } }), account('izleyici', { role: 'VIEWER', lawyer: { rank: 'PARTNER' } }), account('admin', { role: 'ADMIN' })];
+    const decide = async (actorUserId: string | undefined, data: Parameters<typeof row>[1] = {}, extra: object = {}) =>
+      (await attachDistributionDecisionView(makeDb({ accounts }).db, T, [row('r1', data)], { ...OPTIONS, actorUserId, ...extra }))[0].distributionDecision.canDecide;
+
+    it('yalnız bağımsız, yetkili ve yazabilen hesapta true; talep edenin aynı kişiye ait ikinci hesabında false', async () => {
+      const result: Record<string, boolean> = {};
+      for (const { id } of accounts) result[id] = await decide(id);
+      expect(result).toEqual({ talep: false, 'talep-ikinci': false, b: true, c: true, avukat: false, izleyici: false, admin: false });
+      expect(await decide('talep', { createdById: 'system' })).toBe(true);
+    });
+
+    it('karar verilmiş, iptal edilmiş, kapsam dışı ya da okuyanı bilinmeyen talepte false (bilinmeyen yetki sayılmaz)', async () => {
+      expect(await decide('b', { expenseApprovalStatus: 'APPROVED' })).toBe(false);
+      expect(await decide('b', { status: 'CANCELLED' })).toBe(false);
+      expect(await decide('b', {}, { visibleTo: async (id: string) => new Set(id === 'b' ? [] : ['r1']) })).toBe(false);
+      expect(await decide('b', {}, { visibleTo: async (id: string) => new Set(id === 'b' ? ['r1'] : []) })).toBe(true);
+      expect(await decide(undefined)).toBe(false);
+      expect(await decide('olmayan-hesap')).toBe(false);
+    });
+  });
+
+  describe('FINAL R03 D06-2 — ret gerekçesinin metni', () => {
+    const accounts = [partner('talep-ikinci', P1), partner('b', P2), account('avukat', { lawyer: { rank: 'LAWYER' } }), account('izleyici', { role: 'VIEWER', lawyer: { rank: 'PARTNER' } }), account('admin', { role: 'ADMIN' })];
+    const logs = [{ expenseRequestId: 'red', details: { scope: 'DISTRIBUTION', note: 'Gizli gerekçe' } }];
+    const read = async (actorUserId: string | undefined, extra: object = {}) =>
+      (await attachDistributionDecisionView(makeDb({ accounts, logs }).db, T, [row('red', { expenseApprovalStatus: 'REJECTED', approvedAt: at })], { ...OPTIONS, actorUserId, ...extra }))[0].distributionDecision;
+
+    it('talebi oluşturan ve dağıtım kararı yetkisi olan okur; ötekine yalnız "kayıtlı" bilgisi gider', async () => {
+      for (const actor of ['talep', 'b', 'talep-ikinci']) expect(await read(actor)).toMatchObject({ rejectionNote: 'Gizli gerekçe', rejectionNoteRecorded: true });
+      for (const actor of ['avukat', 'izleyici', 'admin', 'olmayan-hesap', undefined]) {
+        const out = await read(actor);
+        expect({ actor, note: out.rejectionNote, recorded: out.rejectionNoteRecorded }).toEqual({ actor, note: null, recorded: true });
+        expect(JSON.stringify(out)).not.toContain('Gizli');
+      }
+    });
+
+    it('yazma kapsamı dışındaki ya da yeterliliği doğrulanamayan onaycıya metin verilmez; oluşturana verilir', async () => {
+      const outside = { visibleTo: async () => new Set<string>() };
+      expect((await read('b', outside)).rejectionNote).toBeNull();
+      expect((await read('talep', outside)).rejectionNote).toBe('Gizli gerekçe');
+      expect((await read('b', { approverCountAvailable: false })).rejectionNote).toBeNull();
+      expect((await read('talep', { approverCountAvailable: false })).rejectionNote).toBe('Gizli gerekçe');
+    });
+
+    it('gerekçe metni olmayan ret kaydı "kayıtlı" sayılmaz', async () => {
+      const { db } = makeDb({ accounts, logs: [{ expenseRequestId: 'red', details: { scope: 'DISTRIBUTION', note: null } }] });
+      const [out] = await attachDistributionDecisionView(db, T, [row('red', { expenseApprovalStatus: 'REJECTED' })], OPTIONS);
+      expect(out.distributionDecision).toMatchObject({ rejectionNote: null, rejectionNoteRecorded: false });
+    });
   });
 });

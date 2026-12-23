@@ -241,7 +241,8 @@ export class TaskAssignmentService {
    * olabilir (oluşturma / atama değişikliği) → satır yerine yazılacak değerlerle sınanır.
    *
    * @remarks Çağrıldığı yerler: eligibleReviewerIds() (kontrol edebilecek kişi), updateLockedInTx() (izinli kişiye elle atayan),
-   * AssignmentPoolService.assign() (atanacak havuz üyesi).
+   * AssignmentPoolService.assign() (atanacak havuz üyesi), TaskService.assigneeWarning() (elle atamada uyarı, Y-50),
+   * lockExpenseTaskAssignee() (masraf takip görevinin sorumlusu, F07 K7).
    */
   async candidateCanWrite(db: Prisma.TransactionClient, tenantId: string, candidateId: string, shape: ReviewTaskShape): Promise<boolean> {
     const taskScoped = isTaskViewScopeEnabled();

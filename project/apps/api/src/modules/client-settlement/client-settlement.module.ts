@@ -35,6 +35,7 @@ import { CaseFeeAgreementService } from './case-fee-agreement.service';
 import { CaseFeeAgreementController } from './case-fee-agreement.controller';
 import { CaseViewScopeModule } from '../case/case-view-scope.module';
 import { WorkScopePermissionModule } from '../work-scope-permission/work-scope-permission.module';
+import { ClientNotificationModule } from '../client-notification/client-notification.module';
 
 /**
  * TM3 M1/M2/M3/M1R - Muvekkil Settlement Bridge (Claude domaini).
@@ -46,7 +47,7 @@ import { WorkScopePermissionModule } from '../work-scope-permission/work-scope-p
  *      manuel-reversal-required olarak consume eder (ayri exact key; M1 handler'ina dokunmaz).
  */
 @Module({
-  imports: [PrismaModule, V28EngineModule, OfficeApprovalModule, AuditModule, AccountingJournalTrialBalanceModule, ClientFinancialDisclosureModule, CaseViewScopeModule, WorkScopePermissionModule], // F02 P3-D3b-2: CaseObjectViewScopeGuard servisi (yoksa kapı 403 ile kapanır); K-EK-22: mahsupta masraf görünüm kapsamı
+  imports: [PrismaModule, V28EngineModule, OfficeApprovalModule, AuditModule, AccountingJournalTrialBalanceModule, ClientFinancialDisclosureModule, CaseViewScopeModule, WorkScopePermissionModule, ClientNotificationModule], // F02 P3-D3b-2: CaseObjectViewScopeGuard servisi (yoksa kapı 403 ile kapanır); K-EK-22: mahsupta masraf görünüm kapsamı
   controllers: [
     DispositionController,
     ClientPayoutController,

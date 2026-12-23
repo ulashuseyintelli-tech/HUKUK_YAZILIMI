@@ -9,7 +9,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClientLevelStatementSection } from '@/components/client-accounting/ClientLevelStatementSection';
-import { clientStatementApi, type ClientStatement } from '@/lib/api/client-statement';
+import { clientStatementApi, clientStatementLineLabel, type ClientStatement } from '@/lib/api/client-statement';
 
 vi.mock('@/lib/api/client-statement', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api/client-statement')>();
@@ -55,6 +55,14 @@ function renderSection() {
     </QueryClientProvider>,
   );
 }
+
+describe('Y-55 — ekstre satır adı', () => {
+  it('masraf tahsilatının geri alınması kendi adıyla yazılır; diğer düzeltme kaydı teknik kodla görünmez', () => {
+    expect(clientStatementLineLabel({ lineType: 'ADJUST', refType: 'ExpensePaymentReversal' })).toBe('Masraf Tahsilatı Geri Alındı');
+    expect(clientStatementLineLabel({ lineType: 'ADJUST', refType: 'BalanceLedger' })).toBe('Düzeltme Kaydı');
+    expect(clientStatementLineLabel({ lineType: 'CLIENT_PAYMENT', refType: 'ExpensePayment' })).toBe('Masraf Tahsil Edildi');
+  });
+});
 
 describe('ClientLevelStatementSection (Faz B-2)', () => {
   beforeEach(() => {

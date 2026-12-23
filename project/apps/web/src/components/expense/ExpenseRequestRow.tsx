@@ -2,8 +2,11 @@
 
 import type { ReactNode } from "react";
 import {
-  EXPENSE_PAST_DUE_TEXT,
+  EXPENSE_AUDIT_INFO_UNAVAILABLE_TEXT,
+  EXPENSE_NO_DUE_DATE_TEXT,
   expenseLastSendText,
+  expensePastDueText,
+  expenseOverdueWithoutDueDate,
   expenseReminderText,
   expenseRowPastDue,
   expenseStatusBadge,
@@ -40,8 +43,12 @@ export interface ExpenseRequestRowItem extends ExpenseReservationFields {
   remainingNeedsReview?: boolean;
   dueDate?: string | null;
   pastDue?: boolean;
+  /** Sunucunun gönderim kanıtı (EK-4); `undefined`: sunucu alanı göndermedi. */
+  hasSendEvidence?: boolean;
   /** `undefined`: sunucu alanı göndermedi (satır yazılmaz); `null`: gönderim denemesi yok. */
   lastEmailAttempt?: ExpenseLastEmailAttempt | null;
+  /** Sunucu gönderim denemesini ve ödeme geri almayı bu kurulumda okuyamıyor (FINAL R03 Y-38). */
+  auditInfoUnavailable?: boolean;
   reminderCount?: number;
   lastReminderAt?: string | null;
   items?: Array<{ code: string; label: string; suggestedAmount?: number; finalAmount: number; wasOverridden?: boolean }>;
@@ -78,12 +85,15 @@ export function ExpenseRequestRow({ item, status, children }: {
         <div className="flex items-center gap-1">
           {pastDue && (
             <span data-testid="expense-row-past-due" className="px-2 py-0.5 rounded text-[10px] font-medium bg-red-50 text-red-700 border border-red-200">
-              {EXPENSE_PAST_DUE_TEXT}
+              {expensePastDueText(item)}
             </span>
           )}
           <span data-testid="expense-row-status-badge" data-status={status ?? ""} className={`px-2 py-0.5 rounded text-[10px] font-medium ${badge.className}`}>
             {badge.label}
           </span>
+          {expenseOverdueWithoutDueDate(item, status) && (
+            <span data-testid="expense-row-no-due-date" className="text-[10px] text-slate-500">{EXPENSE_NO_DUE_DATE_TEXT}</span>
+          )}
         </div>
       </div>
       <div className="flex items-center justify-between text-xs">
@@ -123,6 +133,9 @@ export function ExpenseRequestRow({ item, status, children }: {
         >
           {expenseLastSendText(item.lastEmailAttempt)}
         </p>
+      )}
+      {item.auditInfoUnavailable === true && (
+        <p data-testid="expense-row-audit-unavailable" role="note" className="mt-1 text-[11px] text-slate-500">{EXPENSE_AUDIT_INFO_UNAVAILABLE_TEXT}</p>
       )}
       {/* Kalem detayları */}
       {item.items && item.items.length > 0 && (

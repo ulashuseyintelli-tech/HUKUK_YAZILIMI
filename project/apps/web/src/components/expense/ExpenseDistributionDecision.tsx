@@ -19,6 +19,8 @@
 //    sayısı SIFIR ise "Uygun bağımsız onaycı yok" ve sonucu (bağlı masraf iadesi satırı kesinleşemez) aynı yerde yazılır;
 //    sayı bilinmiyorsa (alan yok / okunamadı) hiçbir şey yazılmaz. Karar verilmiş talepte kararı veren, karar zamanı ve
 //    ret gerekçesi görünür; ad çözülemezse zaman yine gösterilir. Web bu alanlardan yetki kuralı ÜRETMEZ.
+//  - FINAL R03: karar düğmeleri yalnız sunucu `canDecide = true` dediğinde çizilir (D06-3). Ret gerekçesinin metni gelmediyse
+//    yalnız "kayıtlı" bilgisi yazılır (D06-2).
 //
 // Çağrıldığı yer: components/case-detail/OperationDeck.tsx (Finans sekmesi, "Masraf Talepleri" satırları).
 
@@ -32,6 +34,8 @@ import {
   DISTRIBUTION_DECISION_FALLBACK,
   DISTRIBUTION_NO_APPROVER_EXPLANATION,
   DISTRIBUTION_NO_APPROVER_TITLE,
+  DISTRIBUTION_NOTE_RESTRICTED,
+  DISTRIBUTION_NOTE_UNAVAILABLE,
   DISTRIBUTION_REJECT_EXPLANATION,
   DISTRIBUTION_STATUS_LABEL,
   canOfferDistributionDecision,
@@ -284,6 +288,9 @@ export function ExpenseDistributionDecisionRow({
       ].filter((part): part is string => part !== null).join(" · ")
     : "";
   const rejectionNote = current?.approvalStatus === "REJECTED" ? current.decision.rejectionNote : null;
+  const noteRestricted = current?.approvalStatus === "REJECTED" && rejectionNote === null && current.decision.rejectionNoteRecorded;
+
+  const noteUnavailable = current?.approvalStatus === "REJECTED" && rejectionNote === null && current.decision.auditInfoUnavailable === true;
 
   const needsReadRetry = rt.refreshFailed || rt.stale || (state === undefined && decisions.loadStatus === "ERROR");
 
@@ -302,6 +309,11 @@ export function ExpenseDistributionDecisionRow({
       {decidedLine !== "" && (
         <p className="mt-1 text-slate-600" data-testid={`expense-distribution-decided-${expenseId}`}>
           {decidedLine}
+        </p>
+      )}
+      {(noteRestricted || noteUnavailable) && (
+        <p className="mt-1 text-slate-600" data-testid={`expense-distribution-rejection-note-${expenseId}`}>
+          <span className="font-medium">Ret gerekçesi:</span> {noteUnavailable ? DISTRIBUTION_NOTE_UNAVAILABLE : DISTRIBUTION_NOTE_RESTRICTED}
         </p>
       )}
       {rejectionNote !== null && (

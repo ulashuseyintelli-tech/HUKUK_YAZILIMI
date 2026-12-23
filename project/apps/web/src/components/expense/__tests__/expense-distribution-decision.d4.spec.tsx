@@ -11,6 +11,7 @@ import {
   DISTRIBUTION_MESSAGES,
   DISTRIBUTION_NO_APPROVER_EXPLANATION,
   DISTRIBUTION_NO_APPROVER_TITLE,
+  DISTRIBUTION_NOTE_RESTRICTED,
   DISTRIBUTION_REJECT_EXPLANATION,
   DISTRIBUTION_STATUS_LABEL,
   UNKNOWN_DISTRIBUTION_DECISION_INFO,
@@ -53,6 +54,8 @@ function satir(id: string, over: Record<string, unknown> = {}): Satir {
     currency: "TRY",
     createdAt: "2026-11-01T10:00:00.000Z",
     client: { id: "cl1", name: "Müvekkil A", displayName: "Müvekkil A" },
+    // FINAL R03 D06-3: düğme yalnız sunucu "bu kullanıcı karar verebilir" dediğinde çizilir.
+    distributionDecision: { canDecide: true },
     ...over,
   };
 }
@@ -553,9 +556,11 @@ describe("D4 — durum tahmin edilmez", () => {
 describe("PR-5 — karar görünürlüğü (distributionDecision)", () => {
   const karar = (over: Record<string, unknown> = {}) => ({
     independentApproverCount: null,
+    canDecide: true,
     decidedByName: null,
     decidedAt: null,
     rejectionNote: null,
+    rejectionNoteRecorded: false,
     ...over,
   });
   const onayciYok = (id: string) => screen.queryByTestId(`expense-distribution-no-approver-${id}`);
@@ -575,6 +580,16 @@ describe("PR-5 — karar görünürlüğü (distributionDecision)", () => {
     expect(DISTRIBUTION_NO_APPROVER_TITLE).toBe("Uygun bağımsız onaycı yok");
     expect(DISTRIBUTION_NO_APPROVER_EXPLANATION).toContain("masraf iadesi satırı dağıtımda kesinleşemez");
     expect(DISTRIBUTION_NO_APPROVER_EXPLANATION).toContain("iade satırı yalnız dağıtım onayı verilmiş talebe bağlanabilir");
+    // Neden + ne yapılacağı; karar mahsubu da belirler (F07 K8: onaysız / reddedilmiş masrafa mahsup reddedilir).
+    expect(DISTRIBUTION_NO_APPROVER_EXPLANATION).toContain("masraf mahsup edilemez");
+    expect(DISTRIBUTION_NO_APPROVER_EXPLANATION).toContain("Çözüm: ");
+    expect(DISTRIBUTION_APPROVE_EXPLANATION).toContain("mahsup");
+    expect(DISTRIBUTION_REJECT_EXPLANATION).toContain("mahsup");
+    expect(DISTRIBUTION_STATUS_LABEL).toEqual({
+      PENDING_APPROVAL: "Onay bekliyor: dağıtımda geri ödenmez, mahsup edilemez",
+      APPROVED: "Onaylandı: dağıtımda geri ödemeye ve mahsuba uygun",
+      REJECTED: "Reddedildi: dağıtımda geri ödemeye ve mahsuba alınmaz",
+    });
     // Durum metni ve karar akışı değişmez: yetkiyi sunucu belirler.
     expect(durum("e1")).toBe(DISTRIBUTION_STATUS_LABEL.PENDING_APPROVAL);
     expect(kararSatiri("e1")).toBeNull();
@@ -596,7 +611,7 @@ describe("PR-5 — karar görünürlüğü (distributionDecision)", () => {
 
   it("alan yokken (eski yanıt) ya da sayı okunamadığında 'onaycı yok' DENMEZ: bilinmeyen sıfır sayılmaz", async () => {
     db = {
-      eski: satir("eski"), // alan hiç yok
+      eski: satir("eski", { distributionDecision: undefined }), // alan hiç yok
       bos: satir("bos", { distributionDecision: null }),
       nul: satir("nul", { distributionDecision: karar({ independentApproverCount: null }) }),
       metin: satir("metin", { distributionDecision: karar({ independentApproverCount: "0" }) }),
@@ -610,8 +625,52 @@ describe("PR-5 — karar görünürlüğü (distributionDecision)", () => {
       await bekleyenGorunsun(id);
       expect(onayciYok(id)).toBeNull();
       expect(satirEl(id).queryByRole("note")).toBeNull();
-      expect(satirEl(id).getByRole("button", { name: "Onayla" })).toBeEnabled();
+      // FINAL R03 D06-3: karar yetkisi bilgisi hiç gelmemişse düğme çizilmez; geldiyse sayının okunamaması düğmeyi etkilemez.
+      if (["eski", "bos", "dizi"].includes(id)) kararDugmesiYok(id);
+      else expect(satirEl(id).getByRole("button", { name: "Onayla" })).toBeEnabled();
     }
+  });
+
+  it("FINAL R03 D06-3: sunucu 'karar verebilir' demedikçe Onayla / Reddet çizilmez; 'onaycı yok' uyarısı bundan bağımsızdır", async () => {
+    db = {
+      evet: satir("evet", { distributionDecision: karar({ independentApproverCount: 2, canDecide: true }) }),
+      hayir: satir("hayir", { distributionDecision: karar({ independentApproverCount: 2, canDecide: false }) }),
+      yalniz: satir("yalniz", { distributionDecision: karar({ independentApproverCount: 0, canDecide: false }) }),
+      eksik: satir("eksik", { distributionDecision: karar({ canDecide: undefined }) }),
+      metin: satir("metin", { distributionDecision: karar({ canDecide: "true" }) }),
+      iptal: satir("iptal", { status: "CANCELLED", distributionDecision: karar({ canDecide: true }) }),
+    };
+    render(<Harness ids={Object.keys(db)} />);
+    await bekleyenGorunsun("evet");
+    expect(satirEl("evet").getByRole("button", { name: "Onayla" })).toBeEnabled();
+    expect(satirEl("evet").getByRole("button", { name: "Reddet" })).toBeEnabled();
+    for (const id of ["hayir", "yalniz", "eksik", "metin", "iptal"]) kararDugmesiYok(id);
+    // Talep yine de "Onay bekliyor" olarak görünür; kimse karar veremiyorsa uyarı da görünür.
+    for (const id of ["hayir", "yalniz", "eksik", "metin"]) expect(durum(id)).toBe(DISTRIBUTION_STATUS_LABEL.PENDING_APPROVAL);
+    expect(onayciYok("yalniz")).not.toBeNull();
+    expect(onayciYok("hayir")).toBeNull();
+    expect(kararIstekleri()).toEqual([]);
+  });
+
+  it("FINAL R03 D06-2: metin gönderilmeyen ret gerekçesinde yalnız 'kayıtlı' bilgisi yazılır; kayıt yoksa satır yok", async () => {
+    const at = "2026-11-05T13:40:00.000Z";
+    const red = (over: Record<string, unknown>) => ({ expenseApprovalStatus: "REJECTED", distributionDecision: karar({ canDecide: false, decidedByName: "Sentetik Ortak", decidedAt: at, ...over }) });
+    db = {
+      kapali: satir("kapali", red({ rejectionNoteRecorded: true })),
+      acik: satir("acik", red({ rejectionNote: "Belge eksik", rejectionNoteRecorded: true })),
+      yok: satir("yok", red({})),
+      okunamadi: satir("okunamadi", red({ auditInfoUnavailable: true })),
+    };
+    render(<Harness ids={Object.keys(db)} />);
+    await waitFor(() => expect(durum("kapali")).toBe(DISTRIBUTION_STATUS_LABEL.REJECTED));
+
+    expect(gerekceSatiri("kapali")?.textContent).toBe(`Ret gerekçesi: ${DISTRIBUTION_NOTE_RESTRICTED}`);
+    expect(DISTRIBUTION_NOTE_RESTRICTED).toBe("kayıtlı; metni yalnız talebi oluşturan ve dağıtım kararı yetkisi olanlar görür.");
+    expect(kararSatiri("kapali")).toHaveTextContent(`Kararı veren: Sentetik Ortak · Karar zamanı: ${formatDateTime(at)}`);
+    expect(gerekceSatiri("acik")?.textContent).toBe("Ret gerekçesi: Belge eksik");
+    expect(gerekceSatiri("yok")).toBeNull();
+    // Y-38 eki: kısıtlı kurulumda kayıt okunamaz; "yok" gibi susulmaz.
+    expect(gerekceSatiri("okunamadi")?.textContent).toBe("Ret gerekçesi: bu kurulumda okunamıyor.");
   });
 
   it("durum bilinmiyorsa, talep iptal edilmişse ya da karar verilmişse sıfır sayısı uyarı üretmez", async () => {
@@ -645,7 +704,7 @@ describe("PR-5 — karar görünürlüğü (distributionDecision)", () => {
         expenseApprovalStatus: "REJECTED",
         approvedAt: at,
         approvedById: "u-ortak",
-        distributionDecision: karar({ decidedByName: "Sentetik Ortak", decidedAt: at, rejectionNote: "Belge eksik: dekont yok" }),
+        distributionDecision: karar({ decidedByName: "Sentetik Ortak", decidedAt: at, rejectionNote: "Belge eksik: dekont yok", rejectionNoteRecorded: true }),
       }),
     };
     render(<Harness ids={["e1"]} />);
@@ -709,7 +768,7 @@ describe("PR-5 — karar görünürlüğü (distributionDecision)", () => {
   });
 
   it("saf okuma: readDistributionState mevcut alanları aynen üretir, karar bilgisini ayrı ayrı doğrular", () => {
-    expect(readDistributionState(satir("e1"))).toEqual({ kind: "KNOWN", approvalStatus: "PENDING_APPROVAL", cancelled: false, decision: UNKNOWN_DISTRIBUTION_DECISION_INFO });
+    expect(readDistributionState(satir("e1", { distributionDecision: undefined }))).toEqual({ kind: "KNOWN", approvalStatus: "PENDING_APPROVAL", cancelled: false, decision: UNKNOWN_DISTRIBUTION_DECISION_INFO });
     expect(readDistributionState(satir("e1", { status: "CANCELLED", distributionDecision: karar({ independentApproverCount: 2 }) }))).toEqual({
       kind: "KNOWN",
       approvalStatus: "PENDING_APPROVAL",
