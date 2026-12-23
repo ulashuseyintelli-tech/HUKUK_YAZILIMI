@@ -429,7 +429,7 @@ const allQuickFilters: QuickFilter[] = [
       title: "Vekalet Eksik",
       effect: "Vekaletname olmadan evrak üretimi ve temsil doğrulaması risklidir.",
       solution: "Evraklar > Vekaletname yükleyin ve müvekkil ile eşleyin.",
-      tip: "Vekalet süresi dolmuş olabilir, kontrol edin.",
+      tip: "Birden çok alacaklı varsa hepsinin vekaleti aranır. Vekalet süresi dolmuş olabilir, kontrol edin.",
     },
     fixTarget: { key: "case.documents.powerOfAttorney", section: "documents", field: "poaUpload", expand: "documentsTab" },
     hasFix: true,
@@ -960,7 +960,8 @@ export default function CasesPage() {
       if (c.risk?.name?.toLowerCase().includes('yüksek') || c.risk?.name?.toLowerCase().includes('kritik')) counts.highRisk++;
       
       // === EKSİK VERİ ===
-      if (c.client && c.lawyers && c.lawyers.length > 0 && c.hasValidPoa === false) counts.noPoa++;
+      // FINAL R01 D05-4: sunucu bütün alacaklı müvekkilleri okur; sayaç, süzgeç ve rozet yalnız bu alandan beslenir.
+      if (c.hasValidPoa === false) counts.noPoa++;
       
       // Adres kontrolü: selectedAddress, debtor.addresses (JSON) veya debtor.address alanı
       const hasAddress = c.debtors?.some((d: any) => {

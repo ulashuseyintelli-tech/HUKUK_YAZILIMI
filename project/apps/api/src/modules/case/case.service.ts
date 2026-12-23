@@ -23,6 +23,7 @@ import { OfficeApprovalService } from "../office-approval/office-approval.servic
 import { maskIban } from "@/common/pii-mask.util";
 import { resolveClientAddress } from "../client/client-address-resolver";
 import { CLIENT_CASE_MEMBERSHIP_ROLES, clientCaseMembershipWhere } from "../client/client-case-membership";
+import { loadCasePoaCoverage } from "./case-creditor-clients";
 import { CreateCaseDto, CreateDueDto, UpdateCaseDto, UpdateDueDto, CaseSubCategory, Currency, DueDto, DueType, InterestType, CaseInstrumentInputDto, CaseInstrumentSource, CaseStaffInputDto } from "./dto/case.dto";
 import { Prisma, LegalCaseStatus, InterestType as PrismaInterestType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode, type OfficeApprovalRequest } from "@prisma/client";
 import { mapDueTypeToClaimItemType, buildClaimItemData } from "./due-to-claim-item.mapper";
@@ -1700,27 +1701,10 @@ export class CaseService {
 
     // Her case için ek bilgileri hesapla
     const now = new Date();
+    // FINAL R01 D05-4: vekâlet durumu bütün alacaklı müvekkillerden, liste için tek sorguyla okunur.
+    const hasValidPoa = await loadCasePoaCoverage(this.prisma, tenantId, cases, now);
     const casesWithExtras = await Promise.all(
       cases.map(async (c) => {
-        // Vekalet kontrolü
-        let hasValidPoa = true;
-        if (c.clientId && c.lawyers && c.lawyers.length > 0) {
-          const lawyerIds = c.lawyers.map((l: any) => l.lawyerId);
-          const validPoa = await this.prisma.clientPowerOfAttorney.findFirst({
-            where: {
-              clientId: c.clientId,
-              status: "ACTIVE",
-              isActive: true,
-              lawyers: { some: { lawyerId: { in: lawyerIds } } },
-              OR: [
-                { isLimited: false },
-                { isLimited: true, validUntil: { gte: now } },
-              ],
-            },
-          });
-          hasValidPoa = !!validPoa;
-        }
-        
         // Son işlem tarihi
         const lastActionDate = c.lifecycleEvents?.[0]?.createdAt || null;
         
@@ -1777,7 +1761,7 @@ export class CaseService {
         return {
           ...c,
           debtors: debtorsWithAddress,
-          hasValidPoa,
+          hasValidPoa: hasValidPoa(c),
           lastActionDate: lastActionDate?.toISOString() || null,
           lastCollectionDate: lastCollectionDate?.toISOString() || null,
           daysUntilPassive,
