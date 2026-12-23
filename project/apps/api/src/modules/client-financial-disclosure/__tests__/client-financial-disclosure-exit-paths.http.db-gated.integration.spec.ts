@@ -367,7 +367,7 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
         .expect((r) => expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_NOT_ELIGIBLE'));
       await cancel(ctx.http, id, uViewer, 'OFFICE_APPROVAL_PENDING').expect(403)
         .expect((r) => expect(r.body.code).toBe('VIEWER_WRITE_DENIED'));
-      await cancel(ctx.http, id, uForeign, 'OFFICE_APPROVAL_PENDING').expect(409)
+      await cancel(ctx.http, id, uForeign, 'OFFICE_APPROVAL_PENDING').expect(404) // F09 K10: varlık sızdırmayan ret
         .expect((r) => expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_VERSION_NOT_FOUND'));
       await request(ctx.http.getHttpServer()).post(`/client-financial-disclosures/${id}/cancel`)
         .send({ reason: CANCEL_REASON, expectedStatus: 'OFFICE_APPROVAL_PENDING' }).expect(403);
@@ -1024,7 +1024,7 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
       await post(ctx.http, v1, 'reverse', uL, { correctionReason: REVERSE_REASON }).expect(403);
       await post(ctx.http, v1, 'reverse', uReq, { correctionReason: REVERSE_REASON }).expect(403);
       await post(ctx.http, v1, 'reverse', uViewer, { correctionReason: REVERSE_REASON }).expect(403);
-      await post(ctx.http, v1, 'reverse', uForeign, { correctionReason: REVERSE_REASON }).expect(409)
+      await post(ctx.http, v1, 'reverse', uForeign, { correctionReason: REVERSE_REASON }).expect(404) // F09 K10
         .expect((r) => expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_VERSION_NOT_FOUND'));
       expect((await post(ctx.http, v1, 'reverse', uP2, { correctionReason: '   ' })).status).toBeGreaterThanOrEqual(400);
       // Düzeltme sürümünün kendisi geri alınamaz (yayımlanmadı).
@@ -1115,7 +1115,7 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
 
       // Yetkisiz kişi / başka kiracı onarımı tetikleyemez; kayıt değişmez.
       await post(ctx.http, v1, 'reverse', uL, { correctionReason: REVERSE_REASON }).expect(403);
-      await post(ctx.http, v1, 'reverse', uForeign, { correctionReason: REVERSE_REASON }).expect(409);
+      await post(ctx.http, v1, 'reverse', uForeign, { correctionReason: REVERSE_REASON }).expect(404); // F09 K10
       expect({ v1: await persisted(v1), v2: await persisted(v2) }).toEqual(legacy);
 
       await post(ctx.http, v1, 'reverse', uP2, { correctionReason: REVERSE_REASON }).expect(201)

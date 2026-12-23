@@ -49,6 +49,10 @@ class FinancialDisclosureAccessGuard implements CanActivate {
  * Bu controller yalnız JWT'den gelen tenant/actor bağlamını ve strict activation gate'lerini
  * mevcut domain servislerine taşır. Yeterlilik, four-eyes, stale snapshot, tenant/object scope,
  * provider allowlist ve conditional-update kuralları servislerin canonical uygulamasında kalır.
+ *
+ * F09 K10 — DOSYA KAPSAMI: okuma uçları gibi BÜTÜN yazım uçları (onay, yayın, yeniden gönderim, iptal, geri alma,
+ * supersede, düzeltme, yeni bildirim) aktörün dosya görünüm süzgecini servise taşır. Dosyayı göremeyen kişi, onay
+ * yetkisi olsa bile, var olmayan sürümle AYNI 404'ü alır; süzgeç var olan hiçbir denetimin yerine geçmez.
  */
 @Controller('client-financial-disclosures')
 @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard, FinancialDisclosureAccessGuard)
@@ -61,7 +65,7 @@ export class ClientFinancialDisclosureController {
     @Optional() @Inject(ClientFinancialDisclosureWriterService) private readonly writer?: ClientFinancialDisclosureWriterService,
   ) {}
 
-  /** F02 P3 tarama S3: büro bildirim okumalarının dosya süzgeci (bayrak kapalı → undefined; bayrak açık + servis yok → 403). */
+  /** F02 P3 tarama S3 + F09 K10: bildirim okuma ve yazımlarının dosya süzgeci (bayrak kapalı → undefined; bayrak açık + servis yok → 403). */
   private async caseFilter(tenantId: string, actorUserId: string) {
     return requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
   }
@@ -191,11 +195,12 @@ export class ClientFinancialDisclosureController {
     @Param('disclosureVersionId') disclosureVersionId: string,
   ) {
     this.assertWriteEnabled();
-    return this.approval.requestOfficeApproval({
+    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.approval.requestOfficeApproval({
       tenantId,
       disclosureVersionId,
       requesterUserId: actorUserId,
-    });
+      caseFilter,
+    }));
   }
 
   /**
@@ -210,13 +215,14 @@ export class ClientFinancialDisclosureController {
     @Body() body: CompleteDisclosureOfficeApprovalDto,
   ) {
     this.assertWriteEnabled();
-    return this.approval.completeOfficeApproval({
+    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.approval.completeOfficeApproval({
       tenantId,
       disclosureVersionId,
       // F09 R03 PR-4: istemci talep kimliği göndermek zorunda değildir; servis sürümün kendi bağından çözer.
       approvalRequestId: body?.approvalRequestId,
       approverUserId: actorUserId,
-    });
+      caseFilter,
+    }));
   }
 
   /**
@@ -238,11 +244,12 @@ export class ClientFinancialDisclosureController {
     @Param('disclosureVersionId') disclosureVersionId: string,
   ) {
     this.assertWriteEnabled();
-    return this.approval.reconcileConsumedOfficeApproval({
+    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.approval.reconcileConsumedOfficeApproval({
       tenantId,
       disclosureVersionId,
       actorUserId,
-    });
+      caseFilter,
+    }));
   }
 
   /**
@@ -257,13 +264,14 @@ export class ClientFinancialDisclosureController {
     @Body() body: RequestDisclosureContentApprovalDto,
   ) {
     this.assertWriteEnabled();
-    return this.approval.requestContentApproval({
+    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.approval.requestContentApproval({
       tenantId,
       disclosureVersionId,
       requesterUserId: actorUserId,
       approvedRecipientEmail: body.approvedRecipientEmail,
       approvedRecipientPortalUserId: body.approvedRecipientPortalUserId,
-    });
+      caseFilter,
+    }));
   }
 
   /**
@@ -277,11 +285,12 @@ export class ClientFinancialDisclosureController {
     @Param('disclosureVersionId') disclosureVersionId: string,
   ) {
     this.assertWriteEnabled();
-    return this.approval.completeContentApproval({
+    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.approval.completeContentApproval({
       tenantId,
       disclosureVersionId,
       contentApproverUserId: actorUserId,
-    });
+      caseFilter,
+    }));
   }
 
   /**
@@ -298,7 +307,7 @@ export class ClientFinancialDisclosureController {
     @Param('disclosureVersionId') disclosureVersionId: string,
   ) {
     this.assertPublicationEnabled();
-    const scope = { tenantId, disclosureVersionId, actorUserId };
+    const scope = { tenantId, disclosureVersionId, actorUserId, caseFilter: await this.caseFilter(tenantId, actorUserId) };
     await this.publication.beginSend(scope);
     return this.publication.dispatchAndPublish(scope);
   }
@@ -316,7 +325,7 @@ export class ClientFinancialDisclosureController {
     @Param('disclosureVersionId') disclosureVersionId: string,
   ) {
     this.assertPublicationEnabled();
-    const scope = { tenantId, disclosureVersionId, actorUserId };
+    const scope = { tenantId, disclosureVersionId, actorUserId, caseFilter: await this.caseFilter(tenantId, actorUserId) };
     await this.publication.retrySend(scope);
     return this.publication.dispatchAndPublish(scope);
   }
@@ -329,7 +338,7 @@ export class ClientFinancialDisclosureController {
    *
    * Yalnız yazım kapısına bağlıdır (yayın kapısına DEĞİL): iptal gönderim yapmaz ve yayın kapalıyken de bekleyen
    * bir sürümden vazgeçilebilmelidir. Yetki (onaycı yeterliliği), durum, gönderim sahiplenmesi ve eşzamanlılık
-   * kapıları yayın servisindedir; kapsam `reverse` ile aynıdır (kiracı + sürüm).
+   * kapıları yayın servisindedir; kapsam `reverse` ile aynıdır (kiracı + sürüm + F09 K10 dosya kapsamı).
    */
   @Post(':disclosureVersionId/cancel')
   cancel(
@@ -339,13 +348,14 @@ export class ClientFinancialDisclosureController {
     @Body() body: CancelClientFinancialDisclosureDto,
   ) {
     this.assertWriteEnabled();
-    return this.publication.cancelUnsentVersion({
+    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.publication.cancelUnsentVersion({
       tenantId,
       disclosureVersionId,
       actorUserId,
       reason: body.reason,
       expectedStatus: body.expectedStatus,
-    });
+      caseFilter,
+    }));
   }
 
   /**
@@ -360,12 +370,13 @@ export class ClientFinancialDisclosureController {
     @Body() body: ReverseClientFinancialDisclosureDto,
   ) {
     this.assertPublicationEnabled();
-    return this.publication.reversePublishedVersion({
+    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.publication.reversePublishedVersion({
       tenantId,
       disclosureVersionId,
       actorUserId,
       correctionReason: body.correctionReason,
-    });
+      caseFilter,
+    }));
   }
 
   /**
@@ -380,13 +391,14 @@ export class ClientFinancialDisclosureController {
     @Body() body: SupersedeClientFinancialDisclosureDto,
   ) {
     this.assertPublicationEnabled();
-    return this.publication.supersedePublishedVersion({
+    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.publication.supersedePublishedVersion({
       tenantId,
       supersededVersionId,
       supersedingVersionId: body.supersedingVersionId,
       actorUserId,
       correctionReason: body.correctionReason,
-    });
+      caseFilter,
+    }));
   }
 
   /**

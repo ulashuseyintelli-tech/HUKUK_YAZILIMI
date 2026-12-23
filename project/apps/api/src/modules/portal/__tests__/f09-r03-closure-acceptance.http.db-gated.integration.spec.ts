@@ -507,7 +507,7 @@ dbDescribe('F09 R03 PR-10 — kapanış kabul senaryosu (gerçek HTTP, portal JW
     // İptal aktörü = FD onaycı yeterliliği; gerekçe ve beklenen durum zorunlu.
     await fdPost(v1, 'cancel', uPrep, { reason: CANCEL_REASON, expectedStatus: 'OFFICE_APPROVAL_PENDING' }).expect(403);
     await fdPost(v1, 'cancel', uViewer, { reason: CANCEL_REASON, expectedStatus: 'OFFICE_APPROVAL_PENDING' }).expect(403);
-    await fdPost(v1, 'cancel', uForeign, { reason: CANCEL_REASON, expectedStatus: 'OFFICE_APPROVAL_PENDING' }).expect(409);
+    await fdPost(v1, 'cancel', uForeign, { reason: CANCEL_REASON, expectedStatus: 'OFFICE_APPROVAL_PENDING' }).expect(404); // F09 K10: varlık sızdırmayan ret
     await fdPost(v1, 'cancel', uP1, { reason: '   ', expectedStatus: 'OFFICE_APPROVAL_PENDING' }).expect(400);
     await fdPost(v1, 'cancel', uP1, { reason: CANCEL_REASON, expectedStatus: 'DRAFT' }).expect(409); // ekran eski durumu gösteriyor
     expect((await versionRow(v1)).status).toBe('OFFICE_APPROVAL_PENDING');

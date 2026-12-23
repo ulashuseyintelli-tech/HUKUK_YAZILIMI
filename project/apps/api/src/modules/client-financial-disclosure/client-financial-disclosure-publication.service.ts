@@ -146,7 +146,7 @@ export class ClientFinancialDisclosurePublicationService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
-        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
         this.assertNotTerminal(version);
 
         if (version.status === ClientFinancialDisclosureStatus.SEND_PENDING) {
@@ -195,7 +195,9 @@ export class ClientFinancialDisclosurePublicationService {
     try {
       claimed = await this.prisma.$transaction(async (tx) => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
-        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
+        // F09 K10: işlemi yapanın dosya kapsamı YALNIZ burada, sağlayıcı çağrısından önce aranır. Aşağıdaki kanıt / hata /
+        // yayın yazımları süzgeç ALMAZ: kabul edilmiş gönderimin sonucu, kişi bu arada dosyadan çıkarılsa da yazılır.
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
         this.assertNotTerminal(version);
         if (version.publishedAt !== null) {
           throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_ALREADY_PUBLISHED');
@@ -337,7 +339,7 @@ export class ClientFinancialDisclosurePublicationService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
-        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
         this.assertNotTerminal(version);
         if (version.publishedAt !== null) {
           throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_ALREADY_PUBLISHED');
@@ -410,7 +412,7 @@ export class ClientFinancialDisclosurePublicationService {
       return await this.prisma.$transaction(async (tx) => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-financial-disclosure-approval:${input.tenantId}:${input.disclosureVersionId}`}, 0))`;
-        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
 
         await this.assertEligibleActor(tx, input.actorUserId, version.tenantId);
         this.assertNotTerminal(version);
@@ -511,7 +513,7 @@ export class ClientFinancialDisclosurePublicationService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
-        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
 
         await this.assertEligibleActor(tx, input.actorUserId, version.tenantId);
         if (version.status === ClientFinancialDisclosureStatus.REVERSED) {
@@ -615,8 +617,8 @@ export class ClientFinancialDisclosurePublicationService {
         for (const id of [input.supersededVersionId, input.supersedingVersionId].sort()) {
           await this.lockVersion(tx, input.tenantId, id);
         }
-        const old = await this.loadVersion(tx, input.tenantId, input.supersededVersionId);
-        const fresh = await this.loadVersion(tx, input.tenantId, input.supersedingVersionId);
+        const old = await this.loadVersion(tx, input.tenantId, input.supersededVersionId, input.caseFilter);
+        const fresh = await this.loadVersion(tx, input.tenantId, input.supersedingVersionId, input.caseFilter);
 
         await this.assertEligibleActor(tx, input.actorUserId, old.tenantId);
         if (old.status === ClientFinancialDisclosureStatus.SUPERSEDED) {
@@ -737,13 +739,18 @@ export class ClientFinancialDisclosurePublicationService {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
   }
 
+  /**
+   * F09 K10 — `caseFilter`: işlemi yapanın dosya görünüm süzgeci (yalnız aktör komutlarının ilk okumasında verilir).
+   * Yeterlilik ve durum kapılarından ÖNCE çalışır: dosyayı göremeyen kişi, sürüm hiç yokmuş gibi AYNI 404'ü alır.
+   */
   private async loadVersion(
     tx: Prisma.TransactionClient,
     tenantId: string,
     versionId: string,
+    caseFilter?: Prisma.CaseWhereInput,
   ): Promise<LoadedVersion> {
     const version = await tx.clientFinancialDisclosureVersion.findFirst({
-      where: { id: versionId, tenantId },
+      where: { id: versionId, tenantId, ...(caseFilter ? { disclosure: { case: caseFilter } } : {}) },
       select: VERSION_SELECT,
     });
     if (!version) {

@@ -1,4 +1,5 @@
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, HttpException, HttpStatus } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 
 /**
  * CLIENT-P2-U03-TRACK-B-I04 — SEND, PUBLICATION AND REVERSAL RUNTIME
@@ -130,7 +131,10 @@ export const CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_AUTHORIZATION_ERROR_CODES =
   'DISCLOSURE_PUBLICATION_PROVIDER_NOT_PRODUCTION',
 ] as const;
 
-/** 409 — yaşam döngüsü / bütünlük / gönderim kanıtı ihlali. */
+/**
+ * 409 — yaşam döngüsü / bütünlük / gönderim kanıtı ihlali. Tek istisna `DISCLOSURE_PUBLICATION_VERSION_NOT_FOUND`: 404
+ * (F09 K10 — sürüm yok, başka büroda ya da işlemi yapanın göremediği dosyada; üçü ayırt edilemez).
+ */
 export const CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_INVARIANT_ERROR_CODES = [
   'DISCLOSURE_PUBLICATION_VERSION_NOT_FOUND',
   'DISCLOSURE_PUBLICATION_STATUS_INVALID',
@@ -179,15 +183,16 @@ export class ClientFinancialDisclosurePublicationAuthorizationError extends Forb
   }
 }
 
-/** 409. Sızıntı sınırı yukarıdakiyle aynıdır. */
-export class ClientFinancialDisclosurePublicationError extends ConflictException {
+/** 409; bulunamayan sürüm 404. Sızıntı sınırı yukarıdakiyle aynıdır. */
+export class ClientFinancialDisclosurePublicationError extends HttpException {
   constructor(readonly code: ClientFinancialDisclosurePublicationInvariantErrorCode) {
+    const statusCode = code === 'DISCLOSURE_PUBLICATION_VERSION_NOT_FOUND' ? HttpStatus.NOT_FOUND : HttpStatus.CONFLICT;
     super({
-      statusCode: 409,
+      statusCode,
       error: 'Client Financial Disclosure Publication Invariant Violation',
       code,
       message: publicationMessage(code),
-    });
+    }, statusCode);
     this.name = 'ClientFinancialDisclosurePublicationError';
   }
 }
@@ -225,25 +230,31 @@ export interface DisclosureNotificationDispatcher {
   }): Promise<DisclosureDispatchResult>;
 }
 
-export interface BeginDisclosureSendInput {
+/** F09 K10 — yayın servisinin aktör komutlarının ortak kapsam alanı. */
+export interface DisclosureActorScope {
+  /** F09 K10: işlemi yapanın dosya görünüm süzgeci (bayrak kapalı → yok); sürüm bu süzgeçle okunur. */
+  readonly caseFilter?: Prisma.CaseWhereInput;
+}
+
+export interface BeginDisclosureSendInput extends DisclosureActorScope {
   readonly tenantId: string;
   readonly disclosureVersionId: string;
   readonly actorUserId: string;
 }
 
-export interface DispatchDisclosureInput {
+export interface DispatchDisclosureInput extends DisclosureActorScope {
   readonly tenantId: string;
   readonly disclosureVersionId: string;
   readonly actorUserId: string;
 }
 
-export interface RetryDisclosureSendInput {
+export interface RetryDisclosureSendInput extends DisclosureActorScope {
   readonly tenantId: string;
   readonly disclosureVersionId: string;
   readonly actorUserId: string;
 }
 
-export interface ReverseDisclosureInput {
+export interface ReverseDisclosureInput extends DisclosureActorScope {
   readonly tenantId: string;
   readonly disclosureVersionId: string;
   readonly actorUserId: string;
@@ -252,7 +263,7 @@ export interface ReverseDisclosureInput {
 }
 
 /** F09 R03 PR-3 (tercih 1) — gönderimi hiç sahiplenilmemiş sürümün gerekçeli iptali. */
-export interface CancelDisclosureInput {
+export interface CancelDisclosureInput extends DisclosureActorScope {
   readonly tenantId: string;
   readonly disclosureVersionId: string;
   readonly actorUserId: string;
@@ -262,7 +273,7 @@ export interface CancelDisclosureInput {
   readonly expectedStatus: string;
 }
 
-export interface SupersedeDisclosureInput {
+export interface SupersedeDisclosureInput extends DisclosureActorScope {
   readonly tenantId: string;
   /** Yayınlanmış, yerine geçilecek versiyon. */
   readonly supersededVersionId: string;

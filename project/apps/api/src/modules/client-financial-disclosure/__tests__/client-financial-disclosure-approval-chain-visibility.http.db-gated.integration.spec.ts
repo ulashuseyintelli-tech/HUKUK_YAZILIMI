@@ -300,7 +300,7 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
         .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_NOT_ELIGIBLE'));
       await post(ctx.http, id, 'complete-office-approval', uViewer, {}).expect(403)
         .expect((r) => expect(r.body.code).toBe('VIEWER_WRITE_DENIED'));
-      await post(ctx.http, id, 'complete-office-approval', uForeign, {}).expect(409)
+      await post(ctx.http, id, 'complete-office-approval', uForeign, {}).expect(404) // F09 K10: varlık sızdırmayan ret
         .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_VERSION_NOT_FOUND'));
       await request(ctx.http.getHttpServer()).post(`/client-financial-disclosures/${id}/complete-office-approval`).send({}).expect(403);
       // Başka müvekkil yolundan ayrıntı okunamaz.
