@@ -136,8 +136,8 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
     // (1) A birincil + CaseClient ALACAKLI
     await mkCase('k1', T, { clientId: client.A, principalAmount: 1234.5 });
     await link('k1', 'A', 'ALACAKLI');
-    // (2) B birincil + A ORTAK_ALACAKLI
-    await mkCase('k2', T, { clientId: client.B });
+    // (2) B birincil + A ORTAK_ALACAKLI (tutarlı: D05-3 iki satırda da dosyanın bütünü)
+    await mkCase('k2', T, { clientId: client.B, principalAmount: 900 });
     await link('k2', 'B', 'ALACAKLI');
     await link('k2', 'A', 'ORTAK_ALACAKLI');
     // (3) Case.clientId = NULL + A ORTAK_ALACAKLI (boş değer tuzağı)
@@ -194,13 +194,13 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
     for (const demandedAmount of [700, 50]) {
       await db.claimItem.create({ data: { tenantId: T, caseId: k.k3, itemType: 'PRINCIPAL', originalAmount: demandedAmount, demandedAmount, amount: demandedAmount } as never });
     }
-    const collection = async (amount: number, status: 'CONFIRMED' | 'CANCELLED', hold?: 'HELD' | 'REVERSED') => {
+    const collection = async (amount: number, status: 'CONFIRMED' | 'CANCELLED', hold?: 'HELD' | 'REVERSED', caseKey = 'k3') => {
       const row = await db.collection.create({
-        data: { tenantId: T, caseId: k.k3, amount, type: 'TAHSILAT', date: new Date(base - DAY), idempotencyKey: `clr06-${randomUUID()}`, status } as never,
+        data: { tenantId: T, caseId: k[caseKey], amount, type: 'TAHSILAT', date: new Date(base - DAY), idempotencyKey: `clr06-${randomUUID()}`, status } as never,
       });
       if (hold) {
         await db.collectionAllocationHold.create({
-          data: { tenantId: T, caseId: k.k3, collectionId: row.id, amount, holdReason: 'ON_BEHALF_DEBTOR_REQUIRED', status: hold, ...(hold === 'REVERSED' ? { reversedAt: new Date(base) } : {}) } as never,
+          data: { tenantId: T, caseId: k[caseKey], collectionId: row.id, amount, holdReason: 'ON_BEHALF_DEBTOR_REQUIRED', status: hold, ...(hold === 'REVERSED' ? { reversedAt: new Date(base) } : {}) } as never,
         });
       }
     };
@@ -208,7 +208,8 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
     await collection(50, 'CONFIRMED', 'HELD'); // mahsubu bekliyor → sayılmaz
     await collection(20, 'CONFIRMED', 'REVERSED'); // bekletme satırı var ama HELD değil → sayılır
     await collection(7, 'CANCELLED'); // iptal → sayılmaz
-    await db.expenseRequest.create({ data: { tenantId: T, caseId: k.k3, clientId: client.A, createdById: u.full, totalAmount: 30, paidAmount: 10, currency: 'TRY' } as never });
+    await collection(300, 'CONFIRMED', undefined, 'k2');
+    await db.expenseRequest.create({ data: { tenantId: T, caseId: k.k3, clientId: client.A, createdById: u.full, totalAmount: 30, paidTotal: 10, currency: 'TRY' } as never });
     await db.caseLifecycle.create({ data: { caseId: k.k3, stage: 'INITIAL', action: 'TEBLIGAT', createdAt: new Date(base - 10 * DAY) } });
     await db.caseLifecycle.create({ data: { caseId: k.k3, stage: 'INITIAL', action: 'NOT_EKLENDI', createdAt: new Date(base) } }); // "son işlem" kümesinde değil
   });
@@ -263,7 +264,7 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
       const res = await get(u.full, `/clients/${client.A}/cases?limit=100`).expect(200);
       const row = (key: string) => res.body.cases.find((item: { id: string }) => item.id === k[key]);
       expect(Object.keys(row('k3')).sort()).toEqual(
-        ['caseDate', 'caseStatus', 'clientRole', 'currency', 'daysUntilPassive', 'expenseCollected', 'fileNumber', 'id', 'lastActionDate',
+        ['caseDate', 'caseStatus', 'clientRole', 'currency', 'daysUntilPassive', 'expenseCollected', 'expenseTotals', 'fileNumber', 'hasMultipleCreditors', 'id', 'lastActionDate',
           'lastAutoActionAt', 'principalAmount', 'status', 'totalClaim', 'totalCollected', 'totalExpense', 'updatedAt'],
       );
       expect(row('k3')).toMatchObject({
@@ -275,6 +276,44 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
       });
       expect(typeof row('k3').lastActionDate).toBe('string');
       expect(row('k1')).toMatchObject({ principalAmount: 1234.5, totalClaim: 1234.5, totalCollected: 0, totalExpense: 0, expenseCollected: 0, lastActionDate: null, daysUntilPassive: null });
+    });
+
+    describe('FINAL R01 D05-3 (owner kararı: B) — çok alacaklı dosya satırı', () => {
+      type Row = { id: string; hasMultipleCreditors: boolean; totalClaim: number; totalCollected: number };
+      const rowsOf = async (clientId: string, actor = u.full) => {
+        const res = await get(actor, `/clients/${clientId}/cases?limit=100`).expect(200);
+        return { text: res.text, byKey: Object.fromEntries((res.body.cases as Row[]).map((row) => [keyOf(row.id), row])) };
+      };
+      const flags = (rows: { byKey: Record<string, Row> }) => Object.fromEntries(Object.entries(rows.byKey).map(([key, row]) => [key, row.hasMultipleCreditors]));
+
+      it('satır dosyanın birden çok alacaklısı olduğunu bildirir; tek alacaklıda ve müdahil tarafta bildirmez', async () => {
+        // k2: B birincil + A ortak. k3: A "ortak alacaklı" rolünde; öteki alacaklı müvekkil olarak kayıtlı değil.
+        expect(flags(await rowsOf(client.A))).toEqual({ k1: false, k2: true, k3: true, k4: false, k5: false });
+        expect(flags(await rowsOf(client.B))).toEqual({ k2: true, k6: false }); // birincil alacaklının satırı da; k6: müdahiller alacaklı değil
+        expect(flags(await rowsOf(client.G))).toEqual({ g1: false });
+      });
+
+      it('pay hesaplanmaz: iki alacaklının satırında da dosyanın bütün tutarı; öteki alacaklının kimliği dönmez', async () => {
+        const [forA, forB] = [await rowsOf(client.A), await rowsOf(client.B)];
+        for (const row of [forA.byKey.k2, forB.byKey.k2]) expect(row).toMatchObject({ totalClaim: 900, totalCollected: 300 });
+        expect(forA.text).not.toContain(client.B);
+        expect(forB.text).not.toContain(client.A);
+      });
+
+      it('birincil müvekkil yalnız Case.clientId ile, öteki alacaklı CaseClient ile bağlıysa iki satır da çok alacaklıdır', async () => {
+        const lawyer = await db.lawyer.findFirstOrThrow({ where: { userId: u.dActor } });
+        const { id } = await db.case.create({
+          data: {
+            tenantId: T, fileNumber: `CLR06-iki-${suffix}`, type: 'GENERAL_EXECUTION', clientId: client.D,
+            caseClients: { create: { clientId: client.E, role: 'ALACAKLI' } }, lawyers: { create: { lawyerId: lawyer.id } },
+          } as never,
+        });
+        try {
+          for (const clientId of [client.D, client.E]) expect((await rowsOf(clientId, u.dActor)).byKey[id]).toMatchObject({ hasMultipleCreditors: true });
+        } finally {
+          await db.case.delete({ where: { id } });
+        }
+      });
     });
 
     it('sayfalama: total aynı where ile; sayfalar ayrık ve birleşimi tam küme', async () => {

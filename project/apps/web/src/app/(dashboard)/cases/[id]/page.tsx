@@ -12,7 +12,6 @@ import {
   ArrowLeft,
   Loader2,
   Edit,
-  Share2,
   Trash2,
   RefreshCw,
   Save,
@@ -32,6 +31,7 @@ import {
   Bell,
   FileText,
   Eye,
+  EyeOff,
   Settings,
   Phone,
   Mail,
@@ -126,6 +126,8 @@ interface CaseDetail {
   subType?: string;
   status: string;
   caseStatus: string;
+  showToClient?: boolean; // müvekkil portalı dosya listesinde görünür mü
+  canChangeClientVisibility?: boolean; // F09 K16: sunucu kararı; yazma ucu yetkiyi yeniden denetler
   executionPath: string;
   caseDate: string;
   principalAmount?: number;
@@ -837,6 +839,8 @@ export default function CaseDetailPage() {
     totalCases: number;
     last30dActions: number;
     byCurrency: Record<string, { totalClaim: number; totalCollected: number; totalExpense: number; expenseCollected: number }>;
+    /** Y-4: en az bir dosyanın masrafı kullanıcının masraf kapsamı dışında → masraf toplamı yazılmaz. */
+    expenseHidden: boolean;
     totalReceivable: number;
     totalCollected: number;
     totalExpense: number;
@@ -1153,6 +1157,21 @@ export default function CaseDetailPage() {
     }
   }, [caseDateValue, params.id, fetchCase]);
 
+  // F09 K16: dosyayı müvekkil portalında göster / gizle
+  const [savingClientVisibility, setSavingClientVisibility] = useState(false);
+  const handleToggleClientVisibility = useCallback(async () => {
+    if (!caseData) return;
+    try {
+      setSavingClientVisibility(true);
+      await api.patch(`/cases/${caseData.id}`, { showToClient: !caseData.showToClient });
+      await fetchCase();
+    } catch (error) {
+      alert(toActionErrorMessage(error, "Müvekkile gösterim değiştirilemedi."));
+    } finally {
+      setSavingClientVisibility(false);
+    }
+  }, [caseData, fetchCase]);
+
   // Takip statüsü (caseStatus) kaydetme
   const handleSaveCaseStatus = useCallback(async () => {
     if (!caseStatusValue || !params.id) return;
@@ -1174,7 +1193,7 @@ export default function CaseDetailPage() {
       setEditingCaseStatus(false);
     } catch (error) {
       console.error("Takip statüsü güncellenemedi:", error);
-      alert("Takip statüsü güncellenirken bir hata oluştu");
+      alert(toActionErrorMessage(error, "Takip statüsü güncellenemedi."));
     } finally {
       setSavingCaseStatus(false);
     }
@@ -1897,25 +1916,36 @@ export default function CaseDetailPage() {
       const byCurrency: Record<string, { totalClaim: number; totalCollected: number; totalExpense: number; expenseCollected: number }> = {};
       
       // FINAL-R01 B13-a1: `GET /cases?clientId=` üyelik kuralını okur (birincil müvekkil YA DA alacaklı rollü CaseClient);
-      // aşağıdaki DOSYA SAYILARI bu kümeden hesaplanır. TUTAR toplamı DEĞİŞMEZ: ortak alacaklı olunan dosyanın bütün
-      // tutarını kişiye atfetmek owner kararıdır (FINAL R01 D05-3 / K-03) — karar verilene kadar tutarlar bugünkü gibi
-      // yalnız birincil müvekkili bu müvekkil olan dosyalardan toplanır. Birincil müvekkil alanı hiç gelmeyen satır
-      // (eski yanıt biçimi) bugünkü gibi sayılır.
+      // aşağıdaki DOSYA SAYILARI bu kümeden hesaplanır. TUTARLAR yalnız birincil müvekkili bu müvekkil olan dosyalardan
+      // toplanır: ortak alacaklı olunan dosyanın tutarı dosyanın bütünüdür, kişiye atfedilmez (FINAL R01 D05-3, owner
+      // kararı: B). Birincil müvekkil alanı hiç gelmeyen satır (eski yanıt biçimi) sayılır.
       const isPrimaryClientCase = (c: any) => {
         const primaryClientId = c.clientId !== undefined ? c.clientId : c.client?.id;
         return primaryClientId === undefined || primaryClientId === clientId;
       };
 
+      const statsOf = (currency: string) =>
+        (byCurrency[currency] ??= { totalClaim: 0, totalCollected: 0, totalExpense: 0, expenseCollected: 0 });
+      // Y-4: bir dosyanın masrafı kullanıcının masraf kapsamı dışındaysa (`expenseTotals: null`) kartın toplamı eksik kalırdı;
+      // hiçbir para biriminde sayı yazılmaz, yerine "—" ve neden gösterilir.
+      const expenseHidden = cases.some((c: any) => isPrimaryClientCase(c) && c.expenseTotals === null);
+
       cases.forEach((c: any) => {
         if (!isPrimaryClientCase(c)) return;
         const currency = c.currency || 'TRY';
-        if (!byCurrency[currency]) {
-          byCurrency[currency] = { totalClaim: 0, totalCollected: 0, totalExpense: 0, expenseCollected: 0 };
-        }
-        byCurrency[currency].totalClaim += Number(c.totalClaim) || Number(c.principalAmount) || 0;
-        byCurrency[currency].totalCollected += Number(c.totalCollected) || 0;
-        byCurrency[currency].totalExpense += Number(c.totalExpense) || 0;
-        byCurrency[currency].expenseCollected += Number(c.expenseCollected) || 0;
+        const caseStats = statsOf(currency);
+        caseStats.totalClaim += Number(c.totalClaim) || Number(c.principalAmount) || 0;
+        caseStats.totalCollected += Number(c.totalCollected) || 0;
+        // B02-EK-5: masraf, talebin kendi para biriminde toplanır (dosyanın para birimine katılmaz). `expenseTotals`
+        // taşımayan eski yanıt biçiminde tek toplam dosyanın para biriminde okunur.
+        const expenseLines: Array<{ currency: string; total: unknown; collected: unknown }> = expenseHidden
+          ? []
+          : c.expenseTotals ?? [{ currency, total: c.totalExpense, collected: c.expenseCollected }];
+        expenseLines.forEach((line) => {
+          const expenseStats = statsOf(line.currency);
+          expenseStats.totalExpense += Number(line.total) || 0;
+          expenseStats.expenseCollected += Number(line.collected) || 0;
+        });
       });
       
       const stats = {
@@ -1927,6 +1957,7 @@ export default function CaseDetailPage() {
         }).length,
         // Finansal veriler para birimine göre gruplu
         byCurrency,
+        expenseHidden,
         // TRY toplamları (geriye uyumluluk)
         totalReceivable: byCurrency['TRY']?.totalClaim || 0,
         totalCollected: byCurrency['TRY']?.totalCollected || 0,
@@ -2425,9 +2456,20 @@ export default function CaseDetailPage() {
                   {downloadingDoc === 'xml' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
                 </button>
                 <UyapExportButton caseId={caseData.id} fileNumber={caseData.fileNumber} variant="icon" />
+                {caseData.canChangeClientVisibility === true && (
+                  <button
+                    onClick={handleToggleClientVisibility}
+                    disabled={savingClientVisibility}
+                    className="px-3 py-1.5 text-sm border rounded hover:bg-gray-50 flex items-center gap-1 disabled:opacity-50"
+                    title={caseData.showToClient
+                      ? "Dosya müvekkil portalında görünüyor. Gizlerseniz yayımlanmış mali bildirimleri görünür kalır."
+                      : "Dosya müvekkil portalında gizli."}
+                  >
+                    {caseData.showToClient ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    {caseData.showToClient ? "Müvekkilden gizle" : "Müvekkile göster"}
+                  </button>
+                )}
                 <button onClick={() => setEditMode(true)} className="p-2 hover:bg-gray-100 rounded" title="Düzenle"><Edit className="h-4 w-4" /></button>
-                <button className="p-2 hover:bg-gray-100 rounded" title="Paylaş"><Share2 className="h-4 w-4" /></button>
-                <button className="p-2 hover:bg-red-50 rounded text-red-600" title="Sil"><Trash2 className="h-4 w-4" /></button>
               </>
             )}
           </div>
@@ -4518,11 +4560,10 @@ export default function CaseDetailPage() {
               ) : clientStats ? (
                 <div className="space-y-3">
                   {Object.entries(clientStats.byCurrency).map(([currency, data]) => {
-                    const formatCurrency = (val: number) => new Intl.NumberFormat('tr-TR', { 
-                      style: 'currency', 
-                      currency: currency, 
-                      maximumFractionDigits: 0 
-                    }).format(val);
+                    // Masraf talebinin para birimi serbest metindir: ISO biçiminde olmayan kod Intl'e verilmez (hata bütün ekranı düşürürdü).
+                    const formatCurrency = (val: number) => /^[A-Z]{3}$/.test(currency)
+                      ? new Intl.NumberFormat('tr-TR', { style: 'currency', currency, maximumFractionDigits: 0 }).format(val)
+                      : `${val.toLocaleString('tr-TR', { maximumFractionDigits: 0 })}${recordCurrencySuffix(currency)}`;
                     const ratio = data.totalClaim > 0 ? data.totalCollected / data.totalClaim : 0;
                     
                     return (
@@ -4552,13 +4593,19 @@ export default function CaseDetailPage() {
                               data.totalExpense === 0 ? 'text-gray-400' :
                               data.expenseCollected === 0 ? 'text-red-600' :
                               data.expenseCollected >= data.totalExpense ? 'text-emerald-600' : 'text-amber-600'
-                            }`}>{formatCurrency(data.totalExpense)}</p>
+                            }`}>{clientStats.expenseHidden ? '—' : formatCurrency(data.totalExpense)}</p>
                             <p className="text-[8px] text-gray-500">Masraf</p>
+                            {data.totalExpense > 0 && (
+                              <p className="text-[8px] text-gray-500">Ödenen: {formatCurrency(data.expenseCollected)}</p>
+                            )}
                           </div>
                         </div>
                       </div>
                     );
                   })}
+                  {clientStats.expenseHidden && (
+                    <p className="text-[10px] text-gray-600">Masraf toplamı gösterilmiyor: bazı masraf talepleri görüntüleme kapsamınız dışında.</p>
+                  )}
                   {Object.keys(clientStats.byCurrency).length === 0 && (
                     <p className="text-xs text-gray-400 text-center py-2">Finansal veri yok</p>
                   )}

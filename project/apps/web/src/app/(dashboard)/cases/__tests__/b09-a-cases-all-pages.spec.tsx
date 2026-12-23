@@ -52,7 +52,7 @@ function applyDefaults(overdueIds: string[] = []) {
     if (u.startsWith('/expense-requests/case-buckets')) {
       bucketCalls.push(u);
       const asked = decodeURIComponent(u.split('caseIds=')[1] ?? '').split(',');
-      return Promise.resolve({ data: asked.filter((id) => overdueIds.includes(id)).map((caseId) => ({ caseId, statuses: ['OVERDUE'] })) });
+      return Promise.resolve({ data: asked.filter((id) => overdueIds.includes(id)).map((caseId) => ({ caseId, statuses: ['OVERDUE'], overdue: true })) });
     }
     if (u.startsWith('/lookups')) return Promise.resolve({ data: { data: { risk: [], asama: [] } } });
     if (u.startsWith('/cases/stats')) return Promise.resolve({ data: { ownerless: 0, legalResponsibleMissing: 0 } });

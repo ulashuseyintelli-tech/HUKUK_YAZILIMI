@@ -125,3 +125,13 @@ export function toActionError(error: unknown, fallback: string): ActionErrorCont
 export function toActionErrorMessage(error: unknown, fallback: string): string {
   return toActionError(error, fallback).message;
 }
+
+/**
+ * Sunucu isteği kesin olarak reddetti mi (4xx)? Yanıt hiç gelmediyse ya da aradaki sunucu 5xx döndüyse işlem yazılmış
+ * olabilir; arayüz o durumda "yapılmadı" diyemez.
+ */
+export function isDefiniteRefusal(error: unknown): boolean {
+  const e = record(error);
+  const status = e?.status ?? record(e?.response)?.status;
+  return typeof status === 'number' && status >= 400 && status < 500;
+}

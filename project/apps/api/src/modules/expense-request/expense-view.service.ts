@@ -1,11 +1,12 @@
 import { BadRequestException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, type ExpenseRequestStatus } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
 import { sumOpenReimbursementReservations } from '@/modules/client-settlement/reimbursement-reservation';
 import { hasRecordedExpenseSend } from './expense-send-evidence';
 import { EXPENSE_EMAIL_ATTEMPT_ACTIONS } from './opening-expense-email-outcome';
 import {
+  EXPENSE_PAST_DUE_MARK_STATUSES,
   expenseCurrencyCode,
   expensePastDueMark,
   expenseReservationView,
@@ -105,7 +106,13 @@ export type ExpenseRemainingExtras = Pick<ExpenseViewExtras, 'remaining'>;
 /** GET /expense-requests/case-buckets yanıt satırı: dosyanın (aktörün kapsamındaki) BÜTÜN taleplerinin tekil durum kümesi. */
 export interface ExpenseCaseBucketRow {
   caseId: string;
+  /** Kayıtlı durumlar (vade işareti bu kümeyi değiştirmez). */
   statuses: string[];
+  /**
+   * F07 EK-2 (owner kararı: c) — "Masraf Süresi Geçti": kayıtlı `OVERDUE` ya da okuma anında vadesi geçmiş açık talep var.
+   * Vade işareti dosya ekranı satırındaki `pastDue` ile AYNI hesaptır; istemci vade hesaplamaz.
+   */
+  overdue: boolean;
 }
 
 /** Dosya kovaları okumasında tek istekte kabul edilen en çok dosya kimliği. */
@@ -397,7 +404,7 @@ export class ExpenseViewService {
    * işareti, gönderim kanıtı, ödeme izi) taşımadığı için `loadStatusExtras`'ın diğer okumaları YAPILMAZ. SALT OKUMA; büro
    * sınırı `tenantId` ile.
    *
-   * Çağrıldığı yerler: getPendingExpenseTasks(), getExpenseClientRequests().
+   * Çağrıldığı yerler: getPendingExpenseTasks(), getExpenseClientRequests(), pastDueCaseIds().
    */
   private async loadRemainingOnly(
     tenantId: string,
@@ -447,7 +454,8 @@ export class ExpenseViewService {
    * F07 R03 PR-5 — dosya listesinin masraf kovaları için dosya başına durum kümesi (SALT OKUMA).
    * Dosyanın yalnız en son talebi değil BÜTÜN talepleri hesaba girer (son kayıt önceki gecikmeyi gizlemez); bir dosya bir
    * durumu en çok bir kez taşır (çift sayım yok). Büro sınırı `tenantId` ile, aktör kapsamı `scope` ile uygulanır; başka
-   * büronun, kapsam dışı ya da var olmayan dosyanın kimliği yanıtta HİÇ yer almaz.
+   * büronun, kapsam dışı ya da var olmayan dosyanın kimliği yanıtta HİÇ yer almaz. Gecikme işareti (`overdue`, F07 EK-2) de
+   * yalnız kapsamdaki taleplerden doğar.
    *
    * Çağrıldığı yerler: ExpenseRequestController.getCaseBuckets() → GET /expense-requests/case-buckets
    */
@@ -467,7 +475,41 @@ export class ExpenseViewService {
       statuses.push(String(group.status));
       byCase.set(group.caseId, statuses);
     }
-    return ids.filter((id) => byCase.has(id)).map((caseId) => ({ caseId, statuses: byCase.get(caseId)!.sort() }));
+    const recordedOverdue = (caseId: string) => byCase.get(caseId)!.includes('OVERDUE');
+    const pastDue = await this.pastDueCaseIds(tenantId, [...byCase.keys()].filter((caseId) => !recordedOverdue(caseId)), scope);
+    return ids.filter((id) => byCase.has(id)).map((caseId) => ({
+      caseId, statuses: byCase.get(caseId)!.sort(), overdue: recordedOverdue(caseId) || pastDue.has(caseId),
+    }));
+  }
+
+  /**
+   * F07 EK-2 — verilen dosyalardan, kapsamdaki en az bir açık talebinin vadesi okuma anında geçmiş olanlar. Kararı dosya ekranı
+   * satırının kullandığı `expensePastDueMark` + ortak kalan verir; sorgudaki durum / vade süzgeci yalnız ADAY daraltır (vade
+   * günü adaydır ama gecikmiş sayılmaz). İşaretlenen dosyanın kalan adaylarına bakılmaz. SALT OKUMA.
+   *
+   * Çağrıldığı yerler: getCaseExpenseBuckets().
+   */
+  private async pastDueCaseIds(tenantId: string, caseIds: string[], scope?: Prisma.ExpenseRequestWhereInput | null): Promise<Set<string>> {
+    const now = new Date();
+    const candidates = await this.prisma.expenseRequest.findMany({
+      where: {
+        tenantId,
+        caseId: { in: caseIds },
+        status: { in: [...EXPENSE_PAST_DUE_MARK_STATUSES] as ExpenseRequestStatus[] },
+        dueDate: { lt: now },
+        ...(scope ? { AND: [scope] } : {}),
+      },
+      select: { id: true, caseId: true, status: true, dueDate: true, totalAmount: true, paidTotal: true },
+    });
+    const marks = await Promise.all([...new Set(candidates.map((request) => request.caseId))].map(async (caseId) => {
+      for (const request of candidates) {
+        if (request.caseId !== caseId) continue;
+        const { remaining } = await this.loadRemainingOnly(tenantId, request);
+        if (expensePastDueMark({ status: request.status, dueDate: request.dueDate, now, remaining })) return [caseId];
+      }
+      return [];
+    }));
+    return new Set(marks.flat());
   }
 
   async getPendingExpenseTasks(tenantId: string, scope?: Prisma.ExpenseRequestWhereInput | null): Promise<ExpenseTaskView[]> {

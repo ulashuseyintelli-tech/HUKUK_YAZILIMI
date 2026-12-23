@@ -22,7 +22,11 @@ import {
 import { OfficeApprovalService } from "../office-approval/office-approval.service";
 import { maskIban } from "@/common/pii-mask.util";
 import { resolveClientAddress } from "../client/client-address-resolver";
+import { presentInternalClient } from "../client/client-internal-read.presenter";
 import { CLIENT_CASE_MEMBERSHIP_ROLES, clientCaseMembershipWhere } from "../client/client-case-membership";
+import { loadCasePoaCoverage } from "./case-creditor-clients";
+import { loadCaseExpenseSummaries } from "./case-expense-summary";
+import { canChangeCaseClientVisibility, lockCaseClientVisibilityActor } from "./case-client-visibility";
 import { CreateCaseDto, CreateDueDto, UpdateCaseDto, UpdateDueDto, CaseSubCategory, Currency, DueDto, DueType, InterestType, CaseInstrumentInputDto, CaseInstrumentSource, CaseStaffInputDto } from "./dto/case.dto";
 import { Prisma, LegalCaseStatus, InterestType as PrismaInterestType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode, type OfficeApprovalRequest } from "@prisma/client";
 import { mapDueTypeToClaimItemType, buildClaimItemData } from "./due-to-claim-item.mapper";
@@ -111,7 +115,7 @@ import { lockOperationOwnerInTx, validateResponsibleSelection } from "./responsi
 import { isTaskViewScopeEnabled, TASK_VIEW_ALL_KEY, taskViewWhereFor } from "../task/task-view-scope";
 import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
 import { isCaseViewScopeEnabled } from "./case-view-scope";
-import { CaseViewScopeService, requireCaseViewScope } from "./case-view-scope.service";
+import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from "./case-view-scope.service";
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
@@ -946,6 +950,29 @@ export class CaseService {
     return { lawyerIds, staffIds };
   }
 
+  /**
+   * K-EK-17: pasif müvekkille dosya açılamaz. Müvekkil satırları `FOR SHARE` okunur: eşzamanlı pasifleştirme ya önce
+   * tamamlanır ve görülür ya da dosya açılışını bekler. Alacaklı ve ortak alacaklılar ile tarihsel aktarım aynı kuraldadır.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - CaseService.create() → POST /cases, POST /cases/historical-import (dosya satırı yazılmadan önce, aynı işlemde)
+   * </remarks>
+   */
+  private async assertClientsActiveInTx(tx: Prisma.TransactionClient, tenantId: string, clientIds: string[]): Promise<void> {
+    if (clientIds.length === 0) return;
+    const rows = await tx.$queryRaw<Array<{ id: string; isActive: boolean }>>`
+      SELECT "id", "isActive" FROM "Client"
+      WHERE "tenantId" = ${tenantId} AND "id" IN (${Prisma.join([...new Set(clientIds)])})
+      ORDER BY "id" FOR SHARE`;
+    if (rows.some((row) => row.isActive === false)) {
+      throw new ConflictException({
+        code: "CASE_CLIENT_INACTIVE",
+        message: "Pasif müvekkille dosya açılamaz; önce müvekkili etkinleştirin.",
+      });
+    }
+  }
+
   private requireClaimItemWriterRouter(): ClaimItemWriterRouterService {
     if (!this.claimItemWriterRouter) {
       throw new ConflictException("ClaimItem writer router kullanıma hazır değil");
@@ -1160,7 +1187,17 @@ export class CaseService {
           phone: c.phone,
           email: c.email,
           address: c.address,
-        }, clientMutationActor, txCtx);
+        }, clientMutationActor, txCtx).catch((error: unknown) => {
+          // K-EK-17: kapsam içi pasif kayıtla eşleşme — kod aynı kalır, ileti dosyayı açana ne yapacağını söyler.
+          const body = error instanceof ConflictException ? error.getResponse() : null;
+          if (body && typeof body === "object" && (body as { code?: unknown }).code === "DUPLICATE_IDENTITY_INACTIVE") {
+            throw new ConflictException({
+              ...body,
+              message: "Bu kimlik numarası pasif bir müvekkile ait; dosya açmak için önce müvekkili etkinleştirin.",
+            });
+          }
+          throw error;
+        });
         c.id = resolved.id;
       }
     }
@@ -1600,6 +1637,9 @@ export class CaseService {
     const { status, expenseRequestStatus, clientId, noOwner, legalResponsibleMissing, responsibleLawyerId, responsibleStaffId, includeArchived, page = 1, limit = 20 } = params || {};
     // F02 P3-D1: görünüm kapsamı süzgeçlerden ÖNCE çözülür (bayrak açık + aktör yok → 403; sorgu hiç kurulmaz).
     const viewScope = await this.caseViewScope(tenantId, actorUserId);
+    // Y-4: dosyayı görmek masraf taleplerini görmek değildir. Son talep, durum süzgeci ve masraf toplamları masraf listesinin
+    // kapsamıyla okunur (bayrak kapalı ya da büro geneli izin → null = süzme yok).
+    const expenseScope = await embeddedExpenseScope(this.caseViewScopeService, tenantId, actorUserId);
 
     const where: any = { tenantId };
     // CS4: "Arşiv dahil" checkbox'ı önceden uçtan uca no-op'tu (FE api.ts hiç göndermiyordu, controller
@@ -1633,6 +1673,7 @@ export class CaseService {
       where.expenseRequests = {
         some: {
           status: expenseRequestStatus,
+          ...(expenseScope ? { AND: [expenseScope] } : {}),
         },
       };
     }
@@ -1685,6 +1726,7 @@ export class CaseService {
             select: { date: true },
           },
           expenseRequests: {
+            where: expenseScope ?? undefined,
             orderBy: { createdAt: 'desc' },
             take: 1,
             select: { id: true, status: true, totalAmount: true, dueDate: true, sentAt: true },
@@ -1700,27 +1742,12 @@ export class CaseService {
 
     // Her case için ek bilgileri hesapla
     const now = new Date();
+    // FINAL R01 D05-4: vekâlet durumu bütün alacaklı müvekkillerden, liste için tek sorguyla okunur.
+    const hasValidPoa = await loadCasePoaCoverage(this.prisma, tenantId, cases, now);
+    // B02-EK-5: masraf ölçüsü müvekkilin dosyalarıyla ortaktır (iptal hariç; tahsil edilen = kayıtlı ödemeler).
+    const expenseSummaryOf = await loadCaseExpenseSummaries(this.prisma, tenantId, cases, expenseScope);
     const casesWithExtras = await Promise.all(
       cases.map(async (c) => {
-        // Vekalet kontrolü
-        let hasValidPoa = true;
-        if (c.clientId && c.lawyers && c.lawyers.length > 0) {
-          const lawyerIds = c.lawyers.map((l: any) => l.lawyerId);
-          const validPoa = await this.prisma.clientPowerOfAttorney.findFirst({
-            where: {
-              clientId: c.clientId,
-              status: "ACTIVE",
-              isActive: true,
-              lawyers: { some: { lawyerId: { in: lawyerIds } } },
-              OR: [
-                { isLimited: false },
-                { isLimited: true, validUntil: { gte: now } },
-              ],
-            },
-          });
-          hasValidPoa = !!validPoa;
-        }
-        
         // Son işlem tarihi
         const lastActionDate = c.lifecycleEvents?.[0]?.createdAt || null;
         
@@ -1736,18 +1763,13 @@ export class CaseService {
         }
         
         // Finansal özet hesapla
-        const [collectionAgg, expenseAgg, claimAgg] = await Promise.all([
+        const [collectionAgg, claimAgg] = await Promise.all([
           // Tahsilat toplamı
           // K3-L: yalnız ONAYLI ve mahsubu bekletilmeyen tahsilat "tahsil edilen" sayılır (iptal/iade/taslak ve
           // mahsubu bekleyen tahsilat toplamı ve tahsilat oranını şişirmez).
           this.prisma.collection.aggregate({
             where: { caseId: c.id, status: "CONFIRMED", ...EXCLUDE_ALLOCATION_HELD_COLLECTIONS },
             _sum: { amount: true },
-          }),
-          // Masraf toplamı (tüm masraf talepleri)
-          this.prisma.expenseRequest.aggregate({
-            where: { caseId: c.id },
-            _sum: { totalAmount: true, paidAmount: true },
           }),
           // Toplam alacak (ClaimItem'lardan - demandedAmount toplamı)
           this.prisma.claimItem.aggregate({
@@ -1758,8 +1780,6 @@ export class CaseService {
         ]);
         
         const totalCollected = Number(collectionAgg._sum?.amount || 0);
-        const totalExpense = Number(expenseAgg._sum?.totalAmount || 0);
-        const expenseCollected = Number(expenseAgg._sum?.paidAmount || 0);
         // Toplam alacak: ClaimItem varsa oradan, yoksa principalAmount'tan
         const totalClaim = claimAgg._count > 0
           ? Number(claimAgg._sum?.demandedAmount ?? 0)
@@ -1777,16 +1797,16 @@ export class CaseService {
         return {
           ...c,
           debtors: debtorsWithAddress,
-          hasValidPoa,
+          hasValidPoa: hasValidPoa(c),
           lastActionDate: lastActionDate?.toISOString() || null,
           lastCollectionDate: lastCollectionDate?.toISOString() || null,
           daysUntilPassive,
           // Finansal özet
           totalClaim,
           totalCollected,
-          totalExpense,
-          expenseCollected,
-          // Masraf talebi durumu
+          // totalExpense, expenseCollected, expenseTotals (null → bkz. CaseExpenseSummary)
+          ...expenseSummaryOf(c),
+          // Masraf talebi durumu (kapsamdaki son talep)
           latestExpenseRequest: c.expenseRequests?.[0] || null,
           expenseRequestStatus: c.expenseRequests?.[0]?.status || null,
           // lifecycleEvents ve collections'ı response'dan çıkar (gereksiz)
@@ -1816,6 +1836,7 @@ export class CaseService {
   /**
    * F02 P3-D1 — GET /cases/:id: aktörün görünüm kapsamıyla detay. Kapsam dışı dosya `findOne` ile AYNI 404'ü alır
    * (varlık sızmaz). Bayrak kapalıyken mevcut dosya erişimi korunur; CL-Z05 yalnız adres okuma alanı ekler.
+   * F08 K13: müvekkil kimliği ve IBAN bu HTTP yanıtında müvekkil ekranının kuralıyla maskelenir; `findOne` ham kalır.
    *
    * @remarks Çağrıldığı yer: CaseController.findOne → GET /cases/:id.
    */
@@ -1845,10 +1866,12 @@ export class CaseService {
     // A stale cross-office relation must not project even the legacy address or client identity.
     const withAddress = <T extends { id: string }>(client: T) => {
       const resolvedAddress = addressByClient.get(client.id);
-      return resolvedAddress ? { ...client, resolvedAddress } : { resolvedAddress: { line: null, source: "none" as const } };
+      return resolvedAddress ? { ...presentInternalClient(client, "CONTACT_DETAIL"), resolvedAddress } : { resolvedAddress: { line: null, source: "none" as const } };
     };
     return {
       ...caseItem,
+      // F09 K16: "Müvekkile göster / gizle" düğmesi yalnız bu değer true iken görünür; yazma ucu yetkiyi yeniden denetler.
+      canChangeClientVisibility: await canChangeCaseClientVisibility(this.prisma, tenantId, id, actorUserId),
       clientId: caseItem.clientId && addressByClient.has(caseItem.clientId) ? caseItem.clientId : null,
       client: caseItem.client ? withAddress(caseItem.client) : caseItem.client,
       caseClients: caseItem.caseClients.map(row => addressByClient.has(row.client.id)
@@ -2929,6 +2952,7 @@ export class CaseService {
             if (!primaryClientId) primaryClientId = creditor.id;
           }
         }
+        await this.assertClientsActiveInTx(tx, tenantId, clientIds);
 
         // İcra dairesinin UYAP kodunu al (eğer DTO'da yoksa)
         let uyapBirimKodu = dto.uyapBirimKodu;
@@ -3942,13 +3966,20 @@ export class CaseService {
 
     if (Object.keys(data).length === 0) {
       this.logger.warn(`patchFlags: No allowed fields found in dto`);
-      return this.findOne(tenantId, id);
+      // F08 K13: bu dal da HTTP yanıtıdır; müvekkil kimliği ve IBAN dosya ayrıntısındaki kuralla maskelenir.
+      return {
+        ...existing,
+        client: existing.client ? presentInternalClient(existing.client, "CONTACT_DETAIL") : existing.client,
+        caseClients: existing.caseClients?.map((row) => ({ ...row, client: presentInternalClient(row.client, "CONTACT_DETAIL") })),
+      };
     }
 
     // CASE-UPDATE-FK-TENANT: executionOfficeId tenant ownership guard (cross-tenant/geçersiz → 400).
     // patchFlags body'si Partial<UpdateCaseDto> → metatype Object → ValidationPipe ATLAR; dolayısıyla
     // tenant koruması yalnız bu service-level guard'dan gelir (allowedFlags'teki tek tenant-scoped FK).
     await this.validateCaseFkOwnership(tenantId, { executionOfficeId: data.executionOfficeId });
+
+    if (data.showToClient !== undefined) return this.patchClientVisibility(tenantId, id, data, actor?.userId);
 
     const updated = await this.prisma.case.update({
       where: { id },
@@ -3972,6 +4003,51 @@ export class CaseService {
     });
 
     return updated;
+  }
+
+  /**
+   * F09 K16: `showToClient` taşıyan PATCH — yetki, yazma ve denetim TEK işlemdedir. Yetkisiz istekte aynı gövdedeki
+   * öteki alanlar da yazılmaz (403); dosya kapsam dışındaysa var olmayan dosyayla aynı 404. Eski değerler dosya kilidi
+   * altında okunur; değişmeyen görünürlük ne yazılır ne denetlenir.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - CaseService.patchFlags() → PATCH /cases/:id
+   * </remarks>
+   */
+  private async patchClientVisibility(tenantId: string, id: string, data: Record<string, unknown>, actorUserId?: string) {
+    if (typeof data.showToClient !== "boolean") {
+      throw new BadRequestException("Müvekkile gösterim değeri true ya da false olmalıdır.");
+    }
+    const forbidden = () => new ForbiddenException({
+      code: "CASE_CLIENT_VISIBILITY_FORBIDDEN",
+      message: "Dosyanın müvekkile gösterimini yalnız dosya ekibindeki avukat ya da büro ortağı / yöneticisi değiştirebilir.",
+    });
+    if (!actorUserId) throw forbidden();
+    return this.prisma.$transaction(async (tx) => {
+      await lockCaseClientVisibilityActor(tx, tenantId, id, actorUserId);
+      const scope = await this.caseViewScope(tenantId, actorUserId, tx);
+      const visible = await tx.case.findFirst({ where: { id, tenantId, ...(scope ? { AND: [scope] } : {}) }, select: { id: true } });
+      if (!visible) throw new NotFoundException("Dosya bulunamadı");
+      if (!(await canChangeCaseClientVisibility(tx, tenantId, id, actorUserId))) throw forbidden();
+
+      const current = await tx.case.findUniqueOrThrow({ where: { id } });
+      const { showToClient, ...rest } = data;
+      const changes = current.showToClient === showToClient ? rest : data;
+      if (Object.keys(changes).length === 0) return current;
+
+      const updated = await tx.case.update({ where: { id }, data: changes });
+      await this.auditService.logInTransaction(tx, {
+        tenantId,
+        action: "CASE_FLAGS_UPDATE",
+        entityType: "CASE",
+        entityId: id,
+        userId: actorUserId,
+        oldValues: Object.fromEntries(Object.keys(changes).map((key) => [key, (current as Record<string, unknown>)[key] ?? null])),
+        newValues: changes,
+      });
+      return updated;
+    });
   }
 
   /**

@@ -155,9 +155,14 @@ export interface ClientCaseListRow {
   daysUntilPassive: number | null;
   totalClaim: number;
   totalCollected: number;
-  totalExpense: number;
-  expenseCollected: number;
+  /** Dosyanın para biriminde tek toplam; taleplerden biri başka para birimindeyse null (bkz. expenseTotals). */
+  totalExpense: number | null;
+  expenseCollected: number | null;
+  /** Para birimi başına masraf (iptal hariç; collected = kayıtlı ödemeler). null → masraf talepleri kullanıcının kapsamı dışında (Y-4). */
+  expenseTotals: Array<{ currency: string; total: number; collected: number }> | null;
   clientRole: "ALACAKLI" | "ORTAK_ALACAKLI";
+  /** Dosyanın birden çok alacaklısı var; totalClaim / totalCollected dosyanın bütünüdür, müvekkilin payı değil (D05-3). */
+  hasMultipleCreditors: boolean;
 }
 export interface ClientCasesResponse {
   cases: ClientCaseListRow[];

@@ -183,6 +183,8 @@ src/modules/case/__tests__/case-create-instrument-admission.http.db-gated.integr
 #   audit 0 (ayri olcum); F02-B view_all izinleri kapsam uretmez; kapsam ICI aktif BAGLANIR (mukerrer yok), kapsam ICI pasif 409
 #   INACTIVE; yeni kimlik 201. Gercek HTTP + CaseModule + disposable PostgreSQL.
 src/modules/case/__tests__/cl-r04-kabul9-case-inline-client.http.db-gated.integration.spec.ts
+# K-EK-17 (dosya acma kolu): pasif muvekkille dosya acilamaz (409, once etkinlestirin); ortak alacakli, tarihsel aktarim ve eszamanli pasiflestirme dahil - gercek HTTP + PostgreSQL.
+src/modules/case/__tests__/case-create-inactive-client.http.db-gated.integration.spec.ts
 
 # Dosya acilisinda takip siniflandirmasi (#2847 bulgusu) — GERCEK HTTP + disposable PostgreSQL. POST /cases
 #   takipTuruId/asamaId/riskId/durumEtiketiId/mahiyetTipiId/mahiyetKodu satira yazilir; kayitli takip turu + evrak
@@ -431,6 +433,10 @@ src/modules/expense-request/__tests__/expense-send-closure.http.db-gated.integra
 src/modules/expense-request/__tests__/expense-canonical-target.http.db-gated.integration.spec.ts
 # F02 P3-D1 (owner 07.11.2026): GET /cases + GET /cases/:id gorunum kapsami - gercek HTTP (CaseModule) + disposable PostgreSQL.
 src/modules/case/__tests__/case-view-scope.http.db-gated.integration.spec.ts
+# FINAL R01 D05-4: GET /cases `hasValidPoa` BUTUN alacakli muvekkilleri okur (liste basina tek sorgu) - gercek HTTP (CaseModule) + disposable PostgreSQL.
+src/modules/case/__tests__/case-list-poa-all-creditors.http.db-gated.integration.spec.ts
+# B02-EK-5 + Y-4 + F07 EK-2: GET /cases ve GET /clients/:id/cases masraf olcusu (iptal haric, kayitli odemeler, para birimi basina) = dosya ekrani satirlari; masraf gorunum kapsami disindaki talep yanita girmez; case-buckets gecikme isareti = dosya ekrani isareti - gercek HTTP + disposable PostgreSQL.
+src/modules/case/__tests__/case-list-expense-summary.http.db-gated.integration.spec.ts
 # F02 P3-D2 (owner 08.11.2026): dosyaya bagli belge okuma yollari (documents / template-engine / pdf) - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-view-scope-documents.http.db-gated.integration.spec.ts
 # F02 P3-D3 (owner 08.11.2026): dosya alt kaynagi okuma yollari (18 GET) - gercek HTTP + disposable PostgreSQL.
@@ -512,6 +518,10 @@ src/modules/case/__tests__/case-historical-import-attorney-fee-basis.http.db-gat
 src/modules/case/__tests__/case-principal-free-balance.http.db-gated.integration.spec.ts
 src/modules/interest-engine/__tests__/rate-provider-office-key.http.db-gated.integration.spec.ts
 src/modules/case/__tests__/case-client-address-clz05.http.db-gated.integration.spec.ts
+# F08 K13: dosya ayrintisinda muvekkil kimligi / IBAN muvekkil ekraniyla ayni maske; ic okuma ham; maskeli deger geri yazilamaz - gercek HTTP + PostgreSQL.
+src/modules/case/__tests__/case-detail-client-identity-mask.http.db-gated.integration.spec.ts
+# F09 K16: dosyayi muvekkile goster / gizle yalniz ekip avukati ya da ortak / yonetici; denetim eski ve yeni deger; gizli dosya portal listesinde yok, yayimlanmis bildirimi gorunur - gercek HTTP + PostgreSQL.
+src/modules/case/__tests__/case-client-visibility.http.db-gated.integration.spec.ts
 src/modules/case/__tests__/case-claim-currency-fr7.http.db-gated.integration.spec.ts
 # P02 ekran eksikleri (18.11.2026): kalem faiz durumu / baslangic dayanagi talep + iki kisi onayi; Belirlenmedi korunur; yetkisiz yazamaz; dosya ekibinden cikarma (sorumlu cikarilamaz, goruntuleyici cikaramaz) (gercek HTTP + PostgreSQL).
 src/modules/claim-item/__tests__/claim-item-interest-status-team-removal.http.db-gated.integration.spec.ts
