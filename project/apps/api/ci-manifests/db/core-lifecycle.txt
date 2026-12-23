@@ -55,6 +55,8 @@ src/modules/person-availability/__tests__/manager-continuity.db-gated.integratio
 # F04 R03: açık iş envanteri, erişim kapatma ve eşzamanlı devir
 src/modules/office-lifecycle/__tests__/open-work.db-gated.integration.spec.ts
 src/modules/office-lifecycle/__tests__/office-lifecycle.db-gated.integration.spec.ts
+# FINAL-R01 D03-e: pasif kartin izin ve devir gecmisi salt okunur; yetkisiz, baska buro ve kapsam disi okuma kapali.
+src/modules/office-lifecycle/__tests__/passive-card-history-d03e.http.db-gated.integration.spec.ts
 src/modules/office-lifecycle/__tests__/lifecycle-concurrency.db-gated.integration.spec.ts
 src/modules/person-absence/__tests__/person-absence.db-gated.integration.spec.ts
 src/modules/staff/__tests__/staff-account-reopen-o5b.http.db-gated.integration.spec.ts
@@ -389,6 +391,7 @@ src/modules/expense-request/__tests__/expense-stats-legacy-received.http.db-gate
 src/modules/auth/invite/__tests__/user-invite-atomic.db-gated.integration.spec.ts
 # F02 K-A1 B-1 (31.10.2026): hesabı karta bağlama HTTP+DB kabulü (eşzamanlı bağlama dahil)
 src/modules/auth/account-card-link/__tests__/account-card-link.http.db-gated.integration.spec.ts
+src/modules/auth/account-reopen/__tests__/lawyer-account-reopen-kek10.http.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-list-pagination.http.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-view-scope.http.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-cancellation.http.db-gated.integration.spec.ts

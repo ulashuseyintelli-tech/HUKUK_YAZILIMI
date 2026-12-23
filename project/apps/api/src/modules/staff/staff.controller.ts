@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards, Request, Query, NotFoundException } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards, Request, Query, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { getRequestId } from '../../common/request-id.middleware';
@@ -20,10 +20,17 @@ export class StaffController {
   ) {}
 
   // Tüm personeli listele
+  // FINAL-R01 D03-e: `includeInactive=true` pasif kartları da döndürür (avukat listesindeki emsalin eşi). Pasif liste
+  // yalnız F01 yetkilisinindir: yetkisiz istek sessizce aktif listeye düşürülmez, 403 alır. Parametresiz liste değişmez.
   @Get()
-  async findAll(@Request() req: any, @Query('type') type?: string) {
+  async findAll(@Request() req: any, @Query('type') type?: string, @Query('includeInactive') includeInactive?: string) {
     const tenantId = req.user.tenantId;
     const authorized = await this.officeApproval.isF01ActorAuthorized(req.user.id, tenantId);
+    if (includeInactive === 'true') {
+      if (!authorized) throw new ForbiddenException('Pasif personel kartlarını görme yetkiniz yok.');
+      const all = await this.staffService.findAll(tenantId, true);
+      return { data: projectStaffRowsForActor(type ? all.filter((row) => row.staffType === type) : all, authorized) };
+    }
     const rows = type
       ? await this.staffService.findByType(tenantId, type as StaffType)
       : await this.staffService.findAll(tenantId);

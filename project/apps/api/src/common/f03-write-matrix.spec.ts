@@ -1,0 +1,111 @@
+/**
+ * K-EK-12 — kısıtlı profilde varsayılan ret: her yazma ucu ya belgeli izin matrisindedir ya 403 F03_READ_ONLY döner.
+ *
+ * Rotalar elle yazılmaz: gerçek `AppModule` grafiğindeki bütün denetleyicilerden okunur ve AppModule'e gerçekten kayıtlı
+ * genel ara katmanlar her yazma ucu için çalıştırılır. Yeni bir uç eklendiğinde test onu kendiliğinden ölçer.
+ * Uygulama açılmaz, veritabanı yoktur; kısıtlı rolle gerçek yazma `f03-restricted-role` HTTP testindedir.
+ */
+// CaseController grafiği `pdf-poppler`'ı yükler; paket Linux'ta yükleme anında process.exit(1) verir.
+jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu testin kapsamı dışında'); } }));
+jest.mock('./f03-boundary', () => ({ ...jest.requireActual('./f03-boundary'), limited: true }));
+
+// CI liste koşucusu NODE_ENV atamaz; tohum veri uçları yalnız test ortamında kayıtlıdır ve onlar da ölçülmelidir. AppModule'den önce kurulur.
+process.env.NODE_ENV = 'test';
+
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { CallHandler, ExecutionContext, ForbiddenException } from '@nestjs/common';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { EMPTY } from 'rxjs';
+import { AppModule } from '../app.module';
+import { moduleGraph, WriteRoute, writeRoutesOf } from './__tests__/f03-write-routes';
+import * as policy from './f03-boundary';
+import { F03ReadGuard } from './f03-read.guard';
+import { F03_DB_WRITE_RIGHTS, F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from './f03-write-matrix';
+
+const { controllers, interceptors } = moduleGraph(AppModule);
+const writeRoutes = writeRoutesOf(controllers);
+
+/** Uca takılı F03 koruması ile AppModule'e kayıtlı genel ara katmanların verdiği karar: geçen uç 'GECER', yoksa ret kodu. */
+function verdict(route: WriteRoute): string {
+  const context = {
+    getType: () => 'http',
+    getClass: () => route.controller,
+    getHandler: () => route.handler,
+    switchToHttp: () => ({ getRequest: () => ({ method: route.method }) }),
+  } as unknown as ExecutionContext;
+  const next: CallHandler = { handle: () => EMPTY };
+  try {
+    const guards = [route.controller, route.handler].flatMap((target) => Reflect.getMetadata(GUARDS_METADATA, target) ?? []);
+    if (guards.includes(F03ReadGuard)) new F03ReadGuard().canActivate(context);
+    interceptors.forEach((Interceptor) => new Interceptor().intercept(context, next));
+    return 'GECER';
+  } catch (error) {
+    return error instanceof ForbiddenException ? String((error.getResponse() as { code?: string }).code) : `BEKLENMEYEN ${String(error)}`;
+  }
+}
+
+const listed = (route: WriteRoute) => route.key in F03_WRITE_ROUTES || F03_PREVIEW_ROUTES.has(route.key);
+
+describe('F03 kısıtlı profil — yazma izin matrisi ile rotaların karşılaştırılması (K-EK-12)', () => {
+  it('rotalar gerçek uygulama grafiğinden okundu; her fiil tanınıyor', () => {
+    expect(controllers.length).toBeGreaterThan(110);
+    expect(writeRoutes.length).toBeGreaterThan(550);
+    expect([...new Set(writeRoutes.map((route) => route.method))].sort()).toEqual(['DELETE', 'PATCH', 'POST', 'PUT']);
+    expect(writeRoutes.map((route) => route.key)).toEqual(expect.arrayContaining(['POST /tasks', 'POST /cases', 'DELETE /cases/:id', 'POST /seed/clients']));
+  });
+
+  it('her yazma ucu ya matriste (ya da belgeli önizleme listesinde) ya da 403 F03_READ_ONLY', () => {
+    const open = writeRoutes.filter((route) => !listed(route) && verdict(route) !== 'F03_READ_ONLY');
+    expect(open.map((route) => `${route.key} → ${verdict(route)}`)).toEqual([]);
+  });
+
+  it('matristeki her uç ve belgeli her önizleme açık kalır', () => {
+    const closed = writeRoutes.filter((route) => listed(route) && verdict(route) !== 'GECER');
+    expect(closed.map((route) => `${route.key} → ${verdict(route)}`)).toEqual([]);
+  });
+
+  it('VIEWER işareti tek başına ucu açmaz: işaretli olup iz yazan UYAP mal varlığı sorgusu kapalıdır, öteki işaretli uçlar belgelidir', () => {
+    const marked = writeRoutes.filter((route) => route.readOnlyPost);
+    expect(marked.filter((route) => !F03_PREVIEW_ROUTES.has(route.key)).map((route) => `${route.key} → ${verdict(route)}`).sort())
+      .toEqual(['POST /claim-items/calculate-interest → F03_READ_ONLY', 'POST /uyap/debtor/assets → F03_READ_ONLY']);
+    expect([...F03_PREVIEW_ROUTES].filter((key) => key in F03_WRITE_ROUTES || !marked.some((route) => route.key === key))).toEqual([]);
+  });
+
+  it('matristeki her satır uygulamada tam bir uca karşılık gelir', () => {
+    const count = (key: string) => writeRoutes.filter((route) => route.key === key).length;
+    expect([...Object.keys(F03_WRITE_ROUTES), ...F03_PREVIEW_ROUTES].filter((key) => count(key) !== 1)).toEqual([]);
+  });
+
+  it('matris yalnız belgeli veritabanı haklarını kullanır: başka tablo, silme ya da silme ucu yok', () => {
+    const undocumented = Object.entries(F03_WRITE_ROUTES).flatMap(([key, { writes }]) => writes
+      .filter((write) => {
+        const [table, operation] = write.split(':');
+        return !F03_DB_WRITE_RIGHTS[table]?.[operation as 'INSERT' | 'UPDATE'];
+      })
+      .map((write) => `${key} → ${write}`));
+    expect(undocumented).toEqual([]);
+    expect(Object.keys(F03_WRITE_ROUTES).filter((key) => key.startsWith('DELETE '))).toEqual([]);
+  });
+
+  it('belgeli haklar şemayla uyumlu: her tablo ve sütun şemada var; mali yetki sütunları listede yok', () => {
+    const schema = readFileSync(resolve(__dirname, '../../prisma/schema.prisma'), 'utf8');
+    const model = (table: string) => new RegExp(`^model ${table} \\{([\\s\\S]*?)^\\}`, 'm').exec(schema)?.[1] ?? '';
+    const missing = Object.entries(F03_DB_WRITE_RIGHTS).flatMap(([table, rights]) => [rights.INSERT, rights.UPDATE]
+      .flatMap((columns) => (Array.isArray(columns) ? columns : []))
+      .filter((column) => !new RegExp(`^\\s+${column}\\s`, 'm').test(model(table)))
+      .map((column) => `${table}.${column}`));
+    expect(missing).toEqual([]);
+    expect(Object.keys(F03_DB_WRITE_RIGHTS).filter((table) => model(table) === '')).toEqual([]);
+    expect(JSON.stringify(F03_DB_WRITE_RIGHTS)).not.toMatch(/canSeeFinance|canApproveFinance|canPrepareCollectionDisposition|password/i);
+  });
+
+  it('profil kapalıyken hiçbir yazma ucu etkilenmez', () => {
+    Object.assign(policy, { limited: false });
+    try {
+      expect(writeRoutes.filter((route) => verdict(route) !== 'GECER').map((route) => route.key)).toEqual([]);
+    } finally {
+      Object.assign(policy, { limited: true });
+    }
+  });
+});

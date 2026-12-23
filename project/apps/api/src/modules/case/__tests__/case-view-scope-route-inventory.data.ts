@@ -721,6 +721,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
   ],
   "office-lifecycle/office-lifecycle.controller.ts": [
     ["GET /office-lifecycle/people/:type/:id/open-work", "KAPILI_ICERDE", "office-lifecycle/office-lifecycle.service.ts::openWork"],
+    ["GET /office-lifecycle/people/:type/:id/transfer-history", "KAPILI_ICERDE", "office-lifecycle/office-lifecycle.service.ts::transferHistory"],
     ["POST /office-lifecycle/people/:type/:id/freeze-access", "YAZIM", ""],
     ["POST /office-lifecycle/people/:type/:id/transfer", "YAZIM", ""],
     ["POST /office-lifecycle/people/:type/:id/complete", "YAZIM", ""],
@@ -1009,6 +1010,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
 /** Dosyaya bağlı okuması olmayan controller'lar (neden). Bu dosyalarda yolunda dosya kimliği taşıyan rota belirirse spec düşer. */
 export const UNRELATED_CONTROLLERS: Readonly<Record<string, string>> = {
   "auth/account-card-link/account-card-link.controller.ts": "dosyaya bağlı değil",
+  "auth/account-reopen/lawyer-account-reopen.controller.ts": "dosyaya bağlı değil",
   "auth/auth.controller.ts": "dosyaya bağlı değil",
   "auth/invite/user-invite.controller.ts": "dosyaya bağlı değil",
   "auth/password-reset/password-reset.controller.ts": "yalnız yazım uçları; dosyaya bağlı okuma yok",

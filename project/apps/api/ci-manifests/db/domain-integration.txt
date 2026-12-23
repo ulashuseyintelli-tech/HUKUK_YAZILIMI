@@ -343,6 +343,9 @@ src/modules/uyap/__tests__/uyap-stats-tenant-scope.db-gated.integration.spec.ts
 src/modules/uyap/authority/__tests__/trigger-haciz-authorization.db-gated.integration.spec.ts
 src/modules/uyap/authority/uyap-authority-freshness.db-gated.integration.spec.ts
 src/scripts/__tests__/enforcement-action-backfill-profiler.db-gated.integration.spec.ts
+#   K-EK-25: bozuk yedekten donus; gercek pg_dump / pg_restore ile hedef ad yalniz dogrulanmis yukleme sonrasi degisir.
+#   Araclar test sunucusunun kapsayicisindan alinir (surum ayni); sunucu kapsayicida degilse PATH'tekiler.
+src/scripts/__tests__/verified-restore.db-gated.integration.spec.ts
 #
 #   W3-F03-SCHEDULER-TIMEZONE-DECLARATION-R01: GERCEK AppModule bootstrap + GERCEK
 #   SchedulerRegistry ile, iki ayri host process.env.TZ altinda (UTC, Europe/Istanbul)
@@ -352,6 +355,11 @@ src/scripts/__tests__/enforcement-action-backfill-profiler.db-gated.integration.
 #   Bu manifest'te common/-rooted veya scheduler-related baska bir girdi yoktu → yeni
 #   bloktur (bkz pure/uyap-icrabot-tebligat.txt icin DB-free unit eslesi).
 src/common/__tests__/w3-f03-scheduler-timezone-runtime.db-gated.integration.spec.ts
+#   K-EK-12 / Y-10: kisitli profil GERCEK AppModule + HTTP + belgeli haklarla kurulmus gercek PostgreSQL rolu ile;
+#   izin matrisinin her satiri calisir, oteki butun yazma uclari 403, rolun reddi (42501) 403 F03_ROLE_DENIED.
+src/common/__tests__/f03-restricted-role.http.db-gated.integration.spec.ts
+#   K-EK-13: scripts/f03-guard-v1.sql gercek PostgreSQL'de; kurulan islev F03 paketindekiyle ayni, eksikse acilis reddi.
+src/common/__tests__/f03-guard-install.db-gated.integration.spec.ts
 #
 #   F02 (manuel scheduler yetki/tenant siniri): GERCEK HTTP + JWT + OfficeApproval.isApproverEligible
 #   + PostgreSQL ile yetkisiz cagrinin sifir yan etkiyle reddi, A->B tenant izolasyonu ve cron

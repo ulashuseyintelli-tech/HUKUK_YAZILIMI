@@ -17,7 +17,7 @@ import { lastLifecycleAction, LifecycleRequest, Person } from "./access-state";
 import { readOpenWorkInTx, OpenWorkItem } from "./open-work";
 import { lockPeople, lockWork, readCard, refresh } from "./lifecycle-locks";
 import { parseTransfer } from "./transfer-command";
-import { applyTransfers, replayTransfer, recordTransfer } from "./transfer-work";
+import { applyTransfers, readTransferRecords, replayTransfer, recordTransfer } from "./transfer-work";
 
 type Tx = Prisma.TransactionClient;
 const write = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 30000 };
@@ -36,8 +36,8 @@ export class OfficeLifecycleService {
     private readonly payout: PayoutApprovalPolicy,
   ) {}
 
-  /** Çağrıldığı yerler: openWork, freezeAccess, transfer, complete, AbsenceTransferService.inventory ve transfer. */
-  async authorize(tx: Tx, input: LifecycleRequest) {
+  /** Çağrıldığı yerler: openWork, freezeAccess, transfer, complete, AbsenceTransferService.inventory, transfer ve departureHistory. */
+  async authorize(tx: Tx, input: Omit<LifecycleRequest, "cardId">) {
     const { tenantId, actorUserId, cardType } = input;
     const deny = () => new ForbiddenException("Kişi yönetimi yetkisi doğrulanamadı.");
     if (!tenantId || !actorUserId ||
@@ -53,7 +53,7 @@ export class OfficeLifecycleService {
     return actor.role;
   }
 
-  /** Çağrıldığı yerler: inventory, AbsenceTransferService.transfer ve history. Kısmi liste tamamlamaya veya devre dayanak olamaz. */
+  /** Çağrıldığı yerler: inventory, transferHistory, AbsenceTransferService.transfer ve history. Kısmi liste tamamlamaya veya devre dayanak olamaz. */
   async assertScope(tx: Tx, input: LifecycleRequest, items: OpenWorkItem[], view: CaseViewScopeService | undefined) {
     const { tenantId, actorUserId } = input;
     const cases = [...new Set(items.flatMap(item => item.caseId ? [item.caseId] : []))];
@@ -127,6 +127,32 @@ export class OfficeLifecycleService {
       const work = await this.inventory(tx, input, person, false, requireCaseViewScope(this.view));
       return { ...work, state, frozen, accountActive, receiptId, canAddToCase: role === "ADMIN",
         fingerprint: digest([work.fingerprint, receiptId]) };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30000 });
+  }
+
+  /**
+   * Çağrıldığı yerler: OfficeLifecycleController.transferHistory. Ayrılış devirlerinin salt okunur özeti (FINAL-R01 D03-e).
+   * Güncel dosya ya da görev görünümü dışındaki kaydın sayıları döndürülmez; yalnız gizlenen kayıt olduğu bildirilir.
+   */
+  async transferHistory(input: LifecycleRequest) {
+    return this.prisma.$transaction(async tx => {
+      await this.authorize(tx, input);
+      await readCard(tx, input);
+      const view = requireCaseViewScope(this.view);
+      const transfers: { at: Date; transferred: number; unassigned: number; addedToCase: number }[] = [];
+      let restricted = false;
+      for (const { at, work, result } of await readTransferRecords(tx, input)) {
+        try {
+          await this.assertScope(tx, input, work, view);
+        } catch (error) {
+          if (!(error instanceof ForbiddenException)) throw error;
+          restricted = true;
+          continue;
+        }
+        const { transferred, unassigned, addedToCase } = result;
+        transfers.push({ at, transferred, unassigned, addedToCase });
+      }
+      return { transfers, restricted };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30000 });
   }
 

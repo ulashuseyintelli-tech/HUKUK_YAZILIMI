@@ -36,10 +36,20 @@ describe("F03-D2 — İİK-78 büro ayarı yalnız saklanır", () => {
       .sort();
 
     expect(readers).toEqual([
+      // F03 kısıtlı veritabanı rolünün sütun yazma izni; aşağıdaki test değerin orada okunmadığını sabitler.
+      "common/f03-write-matrix.ts",
       "modules/office/dto/office-settings.dto.ts",
       "modules/office/office-f01-projection.ts",
       "modules/office/office.service.ts",
     ]);
+  });
+
+  it("F03 yazma matrisi alanları yalnız Office güncelleme sütunu olarak, birer kez adlandırır; değerlerini okumaz", async () => {
+    const { F03_DB_WRITE_RIGHTS } = await import("../../../common/f03-write-matrix");
+    expect(F03_DB_WRITE_RIGHTS.Office.UPDATE).toEqual(expect.arrayContaining(["inactivityThresholdDays", "inactivityWarningDays"]));
+    const matrix = code(readFileSync(join(SRC, "common", "f03-write-matrix.ts"), "utf8"));
+    expect(matrix.match(new RegExp(SETTING_FIELD, "g"))).toHaveLength(2);
+    expect(matrix.replace(/'(?:inactivityThresholdDays|inactivityWarningDays)'/g, "")).not.toMatch(SETTING_FIELD);
   });
 
   it("dosya pasiflik hesabı yasal süre sabitini kullanır; sabit 365 gündür ve ayardan okunmaz", () => {
