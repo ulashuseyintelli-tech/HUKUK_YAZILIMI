@@ -1,6 +1,7 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { OfficeService } from "../office/office.service";
 import { fetchWithTimeout } from "../../common/fetch-with-timeout.util";
+import { isOutboundMessagingDisabled } from "../notification/outbound-messaging-switch";
 import { SmtpDelivery } from "../notification/smtp-delivery";
 import { normalizeTrPhone } from "./escalation-logic";
 import * as nodemailer from "nodemailer";
@@ -11,7 +12,7 @@ import * as nodemailer from "nodemailer";
  *  - FAILED: sağlayıcı hatası/exception (geçici) → guard ilerlemez, sonraki tick retry.
  *  - UNCERTAIN (K-EK-21): ileti sağlayıcıya verildi, yanıt gelmedi → iletilmiş OLABİLİR. "Gönderildi" sayılmaz ama
  *    guard ilerler: kendiliğinden yeniden göndermek aynı iletiyi ikinci kez gönderebilir.
- *  - SKIPPED: gönderecek kimse/yapılandırma yok (benign) → guard ilerlemez (self-heal).
+ *  - SKIPPED: gönderecek kimse/yapılandırma yok ya da gönderim anahtarı kapalı (K-EK-23) (benign) → guard ilerlemez (self-heal).
  */
 export type DispatchResult = "SENT" | "FAILED" | "UNCERTAIN" | "SKIPPED";
 
@@ -33,12 +34,18 @@ export class TenantNotifier {
 
   constructor(private officeService: OfficeService) {}
 
+  private skipDisabled(channel: string, tenantId: string): DispatchResult {
+    this.logger.warn(`${channel} skipped (gönderim kapalı: OUTBOUND_MESSAGING_DISABLED): tenant ${tenantId}`);
+    return "SKIPPED";
+  }
+
   /**
    * Tenant SMTP ile ham e-posta gönderir (PR-3b.2).
-   * SKIPPED: SMTP yapılandırılmamış. FAILED: gönderim exception'ı (retry). SENT: başarılı.
+   * SKIPPED: SMTP yapılandırılmamış ya da gönderim kapalı. FAILED: gönderim exception'ı (retry). SENT: başarılı.
    * UNCERTAIN: ileti verildikten sonra yanıt gelmedi (retry YOK).
    */
   async sendEmail(tenantId: string, to: string, subject: string, html: string): Promise<DispatchResult> {
+    if (isOutboundMessagingDisabled()) return this.skipDisabled("E-posta", tenantId);
     const s = await this.officeService.getFullSmtpSettings(tenantId).catch(() => null);
     if (!s || !s.smtpHost || !s.smtpUser) {
       this.logger.warn(`E-posta skipped (SMTP yapılandırılmamış): tenant ${tenantId}`);
@@ -64,11 +71,12 @@ export class TenantNotifier {
 
   /**
    * Tenant SMS sağlayıcısı ile ham SMS gönderir (PR-3b.2).
-   * SKIPPED: sağlayıcı yok / numara geçersiz / desteklenmeyen sağlayıcı.
+   * SKIPPED: sağlayıcı yok / numara geçersiz / desteklenmeyen sağlayıcı / gönderim kapalı.
    * FAILED: sağlayıcı hata yanıtı veya exception (retry). SENT: başarılı.
    * UNCERTAIN: istek gönderildi, süresinde yanıt gelmedi (retry YOK).
    */
   async sendSms(tenantId: string, to: string, message: string): Promise<DispatchResult> {
+    if (isOutboundMessagingDisabled()) return this.skipDisabled("SMS", tenantId);
     const s = await this.officeService.getFullSmsSettings(tenantId).catch(() => null);
     if (!s || !s.smsProvider || !s.smsApiKey) {
       this.logger.warn(`SMS skipped (sağlayıcı yapılandırılmamış): tenant ${tenantId}`);

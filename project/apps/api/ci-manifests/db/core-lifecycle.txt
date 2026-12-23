@@ -397,6 +397,8 @@ src/modules/case/__tests__/operation-owner.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-send-approval.http.db-gated.integration.spec.ts
 # K-EK-21: yavas e-posta saglayicisi ayni dosyadaki masraf islemini dusurmez; gecici hatada 'tekrar deneyin', belirsizde ikinci e-posta yok (gercek PostgreSQL + yerel sahte SMTP).
 src/modules/expense-request/__tests__/slow-email-provider.db-gated.integration.spec.ts
+# K-EK-23: gonderim kapaliyken masraf e-postasi
+src/modules/expense-request/__tests__/outbound-messaging-disabled.db-gated.integration.spec.ts
 # 3b/KI-221–MK-13: canonical expense target, real HTTP and disposable DB with transaction race/rollback acceptance.
 src/modules/expense-request/__tests__/expense-canonical-target.http.db-gated.integration.spec.ts
 # F02 P3-D1 (owner 07.11.2026): GET /cases + GET /cases/:id gorunum kapsami - gercek HTTP (CaseModule) + disposable PostgreSQL.

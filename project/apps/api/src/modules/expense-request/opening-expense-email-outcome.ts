@@ -32,6 +32,8 @@ export const OPENING_EXPENSE_EMAIL_REASON_CODES = [
   'TEMPLATE_FIELD_UNRESOLVED',
   'RECIPIENT_MISSING',
   'SMTP_NOT_CONFIGURED',
+  // K-EK-23: bu kurulumda gönderim tek anahtarla kapalı (kesin gönderilmedi; gönderim açılınca yeniden denenebilir).
+  'OUTBOUND_DISABLED',
   // K-EK-21: sunucuya ulaşılamadı / zamanında yanıt yok, ileti VERİLMEDİ (kesin gönderilmedi; yeniden denenebilir).
   'DELIVERY_TEMPORARILY_UNAVAILABLE',
   'DELIVERY_REJECTED',
@@ -49,6 +51,7 @@ export const EXPENSE_EMAIL_DISPATCH_FAILURE_REASONS = [
   'TEMPLATE_FIELD_UNRESOLVED',
   'RECIPIENT_MISSING',
   'SMTP_NOT_CONFIGURED',
+  'OUTBOUND_DISABLED',
   'DELIVERY_TEMPORARILY_UNAVAILABLE',
   'DELIVERY_REJECTED',
   'DELIVERY_UNCERTAIN',
@@ -144,6 +147,11 @@ const FAILURES: Record<OpeningExpenseEmailReasonCode, Omit<OpeningExpenseEmailFa
   SMTP_NOT_CONFIGURED: {
     message: `Büronun e-posta gönderim (SMTP) ayarları yapılmamış; masraf e-postası gönderilmedi. ${NOT_RESENT}`,
     requiredInfo: ['Büro Ayarları → SMTP ayarları'],
+    taskTitle: TITLE_NOT_SENT,
+  },
+  OUTBOUND_DISABLED: {
+    message: `Gönderim kapalı: bu kurulumda e-posta gönderimi sistem yöneticisi tarafından kapatılmış. Masraf e-postası gönderilmedi. ${NOT_RESENT}`,
+    requiredInfo: ['Sistem yöneticisinin e-posta gönderimini açması'],
     taskTitle: TITLE_NOT_SENT,
   },
   DELIVERY_TEMPORARILY_UNAVAILABLE: {

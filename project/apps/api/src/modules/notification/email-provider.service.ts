@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { fetchWithTimeout } from '../../common/fetch-with-timeout.util';
+import { EMAIL_PROVIDER_NOT_CONFIGURED, isLiveMode, isOutboundMessagingDisabled, missingEmailProviderSettings, refusedBeforeProvider } from './outbound-messaging-switch';
 import { OUTBOUND_DELIVERY_TIMEOUT_MS, SmtpDelivery } from './smtp-delivery';
 
 /**
@@ -29,6 +30,9 @@ import { OUTBOUND_DELIVERY_TIMEOUT_MS, SmtpDelivery } from './smtp-delivery';
  * AWS_REGION=eu-west-1
  * AWS_ACCESS_KEY_ID=xxx
  * AWS_SECRET_ACCESS_KEY=xxx
+ *
+ * K-EK-23: canlı kipte (NODE_ENV=production) bu ayarlar eksikse gönderim REDDEDİLİR; test (mock) taşıyıcısı yalnız geliştirme
+ * ve testte çalışır. OUTBOUND_MESSAGING_DISABLED doluysa hiçbir kipte e-posta çıkmaz.
  */
 
 /**
@@ -113,7 +117,7 @@ export interface EmailOptions {
 }
 
 @Injectable()
-export class EmailProviderService {
+export class EmailProviderService implements OnModuleInit {
   private readonly logger = new Logger(EmailProviderService.name);
   private readonly provider: string;
   private readonly fromEmail: string;
@@ -123,6 +127,18 @@ export class EmailProviderService {
     this.provider = this.configService.get('EMAIL_PROVIDER') || 'mock';
     this.fromEmail = this.configService.get('EMAIL_FROM') || 'noreply@hukuk.local';
     this.fromName = this.configService.get('EMAIL_FROM_NAME') || 'Hukuk Yazılımı';
+  }
+
+  /** K-EK-23: gönderimin yapılamayacağı daha sunucu açılırken bilinir ve günlüğe düşer. */
+  onModuleInit(): void {
+    if (isOutboundMessagingDisabled()) this.logger.warn('Gönderim kapalı (OUTBOUND_MESSAGING_DISABLED): e-posta ve SMS çıkmayacak');
+    else if (isLiveMode() && this.missingSettings().length > 0) {
+      this.logger.error(`Sistem e-postası ayarlı değil; gönderimler reddedilecek. Eksik ayar: ${this.missingSettings().join(', ')}`);
+    }
+  }
+
+  private missingSettings(): string[] {
+    return missingEmailProviderSettings((key) => this.configService.get(key));
   }
 
   /**
@@ -143,6 +159,13 @@ export class EmailProviderService {
    * (bilgi talebi) dosya satırını kilitli tutarken gönderir; daha uzun bekleme aynı dosyadaki masraf işlemini düşürüyordu.
    */
   async send(options: EmailOptions): Promise<EmailResult> {
+    const missing = this.missingSettings();
+    const refusal = refusedBeforeProvider(missing, EMAIL_PROVIDER_NOT_CONFIGURED);
+    if (refusal) {
+      this.logger.error(`E-posta gönderilmedi (${refusal.code})${refusal === EMAIL_PROVIDER_NOT_CONFIGURED ? `; eksik ayar: ${missing.join(', ')}` : ''}`);
+      return { success: false, errorCode: refusal.code, errorMessage: refusal.message, provider: this.provider, deliveryOutcome: 'REJECTED' };
+    }
+
     // E-posta adresini doğrula
     if (!this.isValidEmail(options.to)) {
       return {
@@ -453,30 +476,6 @@ export class EmailProviderService {
    * Provider durumunu kontrol et
    */
   async checkStatus(): Promise<{ provider: string; configured: boolean }> {
-    let configured = false;
-    
-    switch (this.provider) {
-      case 'smtp':
-        configured = !!(
-          this.configService.get('SMTP_HOST') &&
-          this.configService.get('SMTP_USER') &&
-          this.configService.get('SMTP_PASS')
-        );
-        break;
-      case 'sendgrid':
-        configured = !!this.configService.get('SENDGRID_API_KEY');
-        break;
-      case 'ses':
-        configured = !!(
-          this.configService.get('AWS_ACCESS_KEY_ID') &&
-          this.configService.get('AWS_SECRET_ACCESS_KEY')
-        );
-        break;
-    }
-    
-    return {
-      provider: this.provider,
-      configured,
-    };
+    return { provider: this.provider, configured: this.missingSettings().length === 0 };
   }
 }

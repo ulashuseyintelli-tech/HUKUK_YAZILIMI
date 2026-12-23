@@ -9,6 +9,7 @@ import { OfficeService } from "../office/office.service";
 import { fetchWithTimeout } from "../../common/fetch-with-timeout.util";
 import { maskEmail, maskPhone } from "../../common/pii-mask.util";
 import * as nodemailer from "nodemailer";
+import { isOutboundMessagingDisabled, missingEmailProviderSettings, OUTBOUND_DISABLED_REASON, OUTBOUND_MESSAGING_DISABLED } from '../notification/outbound-messaging-switch';
 import { EMAIL_TEMPORARILY_UNAVAILABLE, SMTP_TEMPORARILY_UNAVAILABLE_REASON, SmtpDelivery } from '../notification/smtp-delivery';
 import { clientEmailRecipient } from './client-email-recipient';
 import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-send-approval.service';
@@ -588,6 +589,11 @@ export class ClientNotificationService {
     return {
       generatedAt: now.toISOString(),
       ...(!limited && this.prisma.clientStatementDeliveryLedger ? { monthlyDeliveries } : {}),
+      // K-EK-23: kurulum düzeyi durum (büro ayarından bağımsız). Yalnız iki evet/hayır; ayar adı ya da değeri verilmez.
+      outbound: {
+        disabled: isOutboundMessagingDisabled(),
+        systemEmailConfigured: missingEmailProviderSettings((key) => process.env[key]).length === 0,
+      },
       channels,
       engines,
       stats: {
@@ -784,6 +790,11 @@ export class ClientNotificationService {
           .catch(() => undefined);
       }
     };
+    if (isOutboundMessagingDisabled()) {
+      // Masraf onayı `begin` ile yürütmeye alınmadan önce: gönderim açılınca aynı onay geçerlidir.
+      await markClaimFailed(OUTBOUND_DISABLED_REASON);
+      throw new ServiceUnavailableException(OUTBOUND_MESSAGING_DISABLED);
+    }
 
     // Müvekkil + CANONICAL recipient resolution (TEK source-of-truth): primary EMAIL → any EMAIL → client.email.
     const client = await this.prisma.client.findFirst({
@@ -1166,6 +1177,10 @@ export class ClientNotificationService {
         data: { status: 'FAILED', errorMessage: reason },
       });
     };
+    if (isOutboundMessagingDisabled()) {
+      await markClaimFailed(OUTBOUND_DISABLED_REASON);
+      throw new ServiceUnavailableException(OUTBOUND_MESSAGING_DISABLED);
+    }
     const client = await this.prisma.client.findFirst({
       where: { id: dto.clientId, tenantId },
       include: { contacts: true },
@@ -1649,6 +1664,7 @@ export class ClientNotificationService {
     if (!recipients || recipients.length === 0) {
       throw new BadRequestException("En az bir alıcı seçilmelidir");
     }
+    if (isOutboundMessagingDisabled()) throw new ServiceUnavailableException(OUTBOUND_MESSAGING_DISABLED);
 
     // SMTP ayarlarını al
     const smtpSettings = await this.officeService.getFullSmtpSettings(tenantId);

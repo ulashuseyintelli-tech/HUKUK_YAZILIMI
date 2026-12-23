@@ -42,11 +42,26 @@ const CHANNEL_LABEL: Record<string, string> = {
   WHATSAPP: 'WhatsApp',
 };
 
+// Gönderilemeyen bildirimin satırına yazılan neden kodları. Listede olmayan değer sağlayıcının kendi iletisidir, aynen gösterilir.
+const FAILURE_REASON_LABEL: Record<string, string> = {
+  'outbound-disabled': 'Gönderim kapalı: e-posta ve SMS gönderimi sistem yöneticisi tarafından kapatılmıştı',
+  'smtp-temporarily-unavailable': 'E-posta sunucusuna ulaşılamadı ya da sunucu zamanında yanıt vermedi; ileti gönderilmedi, tekrar deneyin',
+  'smtp-not-configured': 'Büronun SMTP ayarları eksik',
+  'sms-not-configured': 'Büronun SMS sağlayıcısı ayarlı değil',
+  'recipient-missing': 'Müvekkilin bu kanal için iletişim bilgisi (e-posta / telefon) yok',
+  'client-not-found': 'Müvekkil kaydı bulunamadı',
+  'statement-recipient-changed': 'Müvekkilin e-posta adresi ekstre hazırlandıktan sonra değişmiş',
+  'expense-approval-pre-send-denied': 'Masraf gönderim onayı gönderim anında geçerli değildi',
+};
+const failureReasonText = (reason: string): string => FAILURE_REASON_LABEL[reason] ?? reason;
+
 type EngineStatus = string;
 
 interface Overview {
   monthlyDeliveries?: MonthlyDeliveryRow[];
   generatedAt: string;
+  /** K-EK-23: kurulum düzeyi durum (büro ayarından bağımsız); eski sunucu bu alanı göndermez. */
+  outbound?: { disabled: boolean; systemEmailConfigured: boolean };
   channels: {
     email: { configured: boolean; host: string | null; sender: string | null };
     sms: { configured: boolean; provider: string | null; title: string | null };
@@ -262,6 +277,12 @@ export default function NotificationControlCenterPage() {
   const { channels, engines, stats, recentDeliveries, failureGroups } = data;
   const emailReady = channels.email.configured;
   const smsReady = channels.sms.configured;
+  const outboundDisabled = data.outbound?.disabled === true;
+  // Gönderim kapalıyken ayarı tam olan kanal da "hazır" gösterilmez.
+  const channelState = (ready: boolean, readyLabel: string, missingLabel: string) =>
+    outboundDisabled ? { tone: 'red' as const, icon: XCircle, label: 'Gönderim kapalı' }
+      : ready ? { tone: 'green' as const, icon: CheckCircle2, label: readyLabel }
+        : { tone: 'amber' as const, icon: AlertCircle, label: missingLabel };
 
   // PR-N3 yardımcılar — müvekkil iletişim türetme (liste payload yeterli) + UI maskeleme
   const contactEmail = (c: any): string =>
@@ -336,10 +357,22 @@ export default function NotificationControlCenterPage() {
         motorlar üzerinden gönderilir; <span className="font-medium">ayarları</span> ilgili kartın bağlantısından <span className="font-medium">Büro Ayarları</span>'nda yönetirsiniz.
       </div>
 
+      {outboundDisabled ? (
+        <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-[12.5px] leading-relaxed text-red-900">
+          <span className="font-semibold">Gönderim kapalı.</span> Bu kurulumda e-posta ve SMS gönderimi sistem yöneticisi tarafından kapatılmış;
+          motorlar çalışsa da hiçbir ileti gönderilmiyor.
+        </div>
+      ) : data.outbound?.systemEmailConfigured === false && (
+        <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-[12.5px] leading-relaxed text-amber-900">
+          <span className="font-semibold">Sistem e-postası ayarlı değil.</span> Kullanıcı daveti, parola sıfırlama, müvekkilden bilgi talebi ve mali
+          bildirim e-postaları gönderilemez. Bu ayar Büro Ayarları&apos;nda değil sunucu kurulumundadır; sistem yöneticisi tamamlamalıdır.
+        </div>
+      )}
+
       {/* Sağlık şeridi */}
       <div className="flex flex-wrap gap-2">
-        <HealthChip tone={emailReady ? 'green' : 'amber'} icon={emailReady ? CheckCircle2 : AlertCircle} label={emailReady ? 'E-posta hazır' : 'E-posta eksik'} />
-        <HealthChip tone={smsReady ? 'green' : 'amber'} icon={smsReady ? CheckCircle2 : AlertCircle} label={smsReady ? 'SMS hazır' : 'SMS sağlayıcı yok'} />
+        <HealthChip {...channelState(emailReady, 'E-posta hazır', 'E-posta eksik')} />
+        <HealthChip {...channelState(smsReady, 'SMS hazır', 'SMS sağlayıcı yok')} />
         <HealthChip tone="indigo" icon={Activity} label={`${stats.activeEngines} aktif motor`} />
         {stats.attentionEngines > 0 && (
           <HealthChip tone="amber" icon={AlertCircle} label={`${stats.attentionEngines} dikkat gerekiyor`} />
@@ -365,7 +398,7 @@ export default function NotificationControlCenterPage() {
                   <p className="text-[11px] text-gray-500">Tebrik, eskalasyon ve müvekkil e-postaları bu sunucudan gönderilir</p>
                 </div>
               </div>
-              <Pill tone={emailReady ? 'green' : 'amber'} icon={emailReady ? CheckCircle2 : AlertCircle} label={emailReady ? 'Yapılandırıldı' : 'Eksik'} />
+              <Pill {...channelState(emailReady, 'Yapılandırıldı', 'Eksik')} />
             </div>
             <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-[12.5px]">
               <Row label="Sunucu" value={channels.email.host || '—'} />
@@ -386,7 +419,7 @@ export default function NotificationControlCenterPage() {
                   <p className="text-[11px] text-gray-500">Eskalasyon ve müvekkil SMS'leri bu sağlayıcıdan gider</p>
                 </div>
               </div>
-              <Pill tone={smsReady ? 'green' : 'amber'} icon={smsReady ? CheckCircle2 : AlertCircle} label={smsReady ? 'Yapılandırıldı' : 'Seçilmedi'} />
+              <Pill {...channelState(smsReady, 'Yapılandırıldı', 'Seçilmedi')} />
             </div>
             <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-[12.5px]">
               <Row label="Sağlayıcı" value={smsReady ? (PROVIDER_LABEL[channels.sms.provider!] || channels.sms.provider) : 'Seçilmedi'} />
@@ -584,14 +617,14 @@ export default function NotificationControlCenterPage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => doTestSend('EMAIL')}
-              disabled={!testClientId || !testConfirm || !emailReady || !selEmail || testSending !== null}
+              disabled={outboundDisabled || !testClientId || !testConfirm || !emailReady || !selEmail || testSending !== null}
               className="inline-flex items-center gap-1.5 text-[12.5px] font-medium px-3 py-1.5 rounded-lg bg-teal-600 text-white hover:bg-teal-700 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Mail className="h-3.5 w-3.5" />{testSending === 'EMAIL' ? 'Gönderiliyor…' : 'Gerçek test e-postası gönder'}
             </button>
             <button
               onClick={() => doTestSend('SMS')}
-              disabled={!testClientId || !testConfirm || !smsReady || !selPhone || testSending !== null}
+              disabled={outboundDisabled || !testClientId || !testConfirm || !smsReady || !selPhone || testSending !== null}
               className="inline-flex items-center gap-1.5 text-[12.5px] font-medium px-3 py-1.5 rounded-lg bg-teal-600 text-white hover:bg-teal-700 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <MessageSquare className="h-3.5 w-3.5" />{testSending === 'SMS' ? 'Gönderiliyor…' : 'Gerçek test SMS gönder'}
@@ -657,7 +690,7 @@ export default function NotificationControlCenterPage() {
                       <td className="px-3 py-2">
                         <DeliveryStatusPill status={d.status} />
                         {d.status === 'FAILED' && d.errorMessage && (
-                          <div className="mt-1 text-[10.5px] text-red-600 max-w-[220px] truncate" title={d.errorMessage}>{d.errorMessage}</div>
+                          <div className="mt-1 text-[10.5px] text-red-600 max-w-[220px] truncate" title={failureReasonText(d.errorMessage)}>{failureReasonText(d.errorMessage)}</div>
                         )}
                       </td>
                     </tr>
@@ -679,7 +712,7 @@ export default function NotificationControlCenterPage() {
             {failureGroups.map((f, i) => (
               <div key={i} className="flex items-center justify-between gap-3 px-4 py-2.5">
                 <div className="min-w-0">
-                  <p className="text-[12.5px] font-medium text-gray-900 truncate" title={f.reason}>{f.reason}</p>
+                  <p className="text-[12.5px] font-medium text-gray-900 truncate" title={failureReasonText(f.reason)}>{failureReasonText(f.reason)}</p>
                   <p className="text-[11px] text-gray-500">
                     {f.channel ? `${CHANNEL_LABEL[f.channel] || f.channel} · ` : ''}son: {fmtDateTime(f.lastSeenAt)}
                   </p>

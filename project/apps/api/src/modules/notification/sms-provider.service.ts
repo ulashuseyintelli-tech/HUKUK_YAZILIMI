@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { fetchWithTimeout } from '../../common/fetch-with-timeout.util';
 import { maskPhone } from '../../common/pii-mask.util';
+import { missingSmsProviderSettings, refusedBeforeProvider, SMS_PROVIDER_NOT_CONFIGURED } from './outbound-messaging-switch';
 
 /**
  * SMS Provider Servisi
@@ -16,6 +17,9 @@ import { maskPhone } from '../../common/pii-mask.util';
  * SMS_API_KEY=xxx
  * SMS_API_SECRET=xxx
  * SMS_SENDER_ID=xxx
+ *
+ * K-EK-23: canlı kipte bu ayarlar eksikse gönderim REDDEDİLİR (test taşıyıcısı devreye girmez); OUTBOUND_MESSAGING_DISABLED
+ * doluysa hiçbir kipte SMS çıkmaz.
  */
 
 export interface SmsResult {
@@ -41,10 +45,21 @@ export class SmsProviderService {
     this.senderId = this.configService.get('SMS_SENDER_ID') || 'HUKUK';
   }
 
+  private missingSettings(): string[] {
+    return missingSmsProviderSettings((key) => this.configService.get(key));
+  }
+
   /**
    * SMS gönder
    */
   async send(phone: string, message: string): Promise<SmsResult> {
+    const missing = this.missingSettings();
+    const refusal = refusedBeforeProvider(missing, SMS_PROVIDER_NOT_CONFIGURED);
+    if (refusal) {
+      this.logger.error(`SMS gönderilmedi (${refusal.code})${refusal === SMS_PROVIDER_NOT_CONFIGURED ? `; eksik ayar: ${missing.join(', ')}` : ''}`);
+      return { success: false, errorCode: refusal.code, errorMessage: refusal.message, provider: this.provider };
+    }
+
     // Telefon numarasını normalize et
     const normalizedPhone = this.normalizePhone(phone);
     
@@ -297,11 +312,6 @@ export class SmsProviderService {
    * Provider durumunu kontrol et
    */
   async checkStatus(): Promise<{ provider: string; configured: boolean; testResult?: SmsResult }> {
-    const configured = this.provider !== 'mock' && !!this.apiKey && !!this.apiSecret;
-    
-    return {
-      provider: this.provider,
-      configured,
-    };
+    return { provider: this.provider, configured: this.missingSettings().length === 0 };
   }
 }
