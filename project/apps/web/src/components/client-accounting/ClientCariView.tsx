@@ -40,6 +40,7 @@ import { AccountingTable } from './AccountingTable';
 import { ClientMovementsTable } from './ClientMovementsTable';
 import { ClientLevelStatementSection } from './ClientLevelStatementSection';
 import { OffsetDrawer } from './OffsetDrawer';
+import { readRefusalText } from './read-refusal';
 import { offsetBlockedExpenses } from './offset-blocked-expenses';
 import { ClientCariNativeSummary } from './ClientCariNativeSummary';
 
@@ -81,7 +82,7 @@ export function ClientCariView({ clientId, currency = 'TRY', nativeSummary = fal
       <div className="flex min-h-0 items-center justify-center p-8 xl:flex-1">
         <Card className="flex items-center gap-2 p-4 text-red-600">
           <AlertCircle className="w-5 h-5" />
-          <span className="text-sm">Genel cari yüklenemedi.</span>
+          <span className="text-sm">{readRefusalText(summaryQ.error, 'Genel cari yüklenemedi.')}</span>
         </Card>
       </div>
     );

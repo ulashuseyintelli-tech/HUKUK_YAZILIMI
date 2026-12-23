@@ -274,6 +274,9 @@ src/modules/client-settlement/__tests__/client-offset-expense-rules.http.db-gate
 #   K-EK-22 inceleme sonrasi: masraf gorunum kapsami bayragi acikken odemede 404 alinan masraf mahsupta da yoktur (onizleme, uygulama,
 #     ayrinti, iptal = olmayan kayit; uygunluk, liste ve dagitim onerisi adaylari suzulur); bayrak kapali / kapsam ici davranis ayni.
 src/modules/client-settlement/__tests__/client-offset-expense-view-scope.http.db-gated.integration.spec.ts
+#   Y-40: muvekkil carisi (hareket, ozet, para birimli ozet) masraf gorunum bayragi acikken butun masraflari goremeyene 403 + neden;
+#     tek dosya istenmisse o dosyanin masraflari aranir; bayrak kapaliyken ek sorgu yok.
+src/modules/client-settlement/__tests__/client-accounting-expense-view-scope.http.db-gated.integration.spec.ts
 #
 #   G1 + E1 — MUVEKKIL MUHASEBESI PARA BIRIMI SINIRI, GERCEK HTTP + disposable PostgreSQL (owner GO 2026-10-02):
 #     E1 (ekstre): TL kaynaklarla gecerli dosya / genel ekstre uretilir; TL disi / bos para birimi kaynakta (acilis devri dahil, dosya para

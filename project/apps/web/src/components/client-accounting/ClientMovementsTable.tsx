@@ -27,6 +27,7 @@ import {
 } from '@/lib/api/client-accounting';
 import { AccountingPanel } from './AccountingPanel';
 import { AccountingTable } from './AccountingTable';
+import { readRefusalText } from './read-refusal';
 
 const MOV_PAGE_SIZE = 25;
 
@@ -259,7 +260,7 @@ export function ClientMovementsTable({ clientId, currency = 'TRY', cases, classN
       ) : movQ.isError ? (
         <div className="flex items-center gap-2 px-4 py-6 text-sm text-red-600">
           <AlertCircle className="h-4 w-4" />
-          <span>Hareketler yüklenemedi.</span>
+          <span>{readRefusalText(movQ.error, 'Hareketler yüklenemedi.')}</span>
         </div>
       ) : !data || data.items.length === 0 ? (
         <div className="px-4 py-6 text-center text-sm text-gray-500">
