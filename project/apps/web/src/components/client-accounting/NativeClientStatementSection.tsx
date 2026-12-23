@@ -6,6 +6,7 @@ import { nativeStatementApi, type NativeStatementSet } from '@/lib/api/client-st
 import { formatMoneyString } from '@/lib/api/client-accounting';
 import { turkeyDayStartIso, turkeyDayEndIso } from '@/lib/financial-statement-period';
 import { turkeyCalendarDate } from '@/lib/turkey-calendar';
+import { MonthlyDeliveryReopenConfirm, reopenOutcomeText, type MonthlyDeliveryActionResult } from './monthly-delivery-reopen';
 
 /** Separate E2 set surface. Legacy TRY statements, Generic Cari and H6 activation stay unchanged. */
 export function NativeClientStatementSection({ clientId }: { clientId: string }) {
@@ -17,16 +18,17 @@ export function NativeClientStatementSection({ clientId }: { clientId: string })
   const [message, setMessage] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
   const [voidNote, setVoidNote] = useState('');
+  const [confirming, setConfirming] = useState<string | null>(null);
   const query = useQuery({ queryKey: ['native-client-statements', clientId], queryFn: () => nativeStatementApi.list(clientId), enabled: !!clientId, retry: false });
   const sets = query.data?.filter(s => s.clientId === clientId) ?? [];
 
-  async function act(run: () => Promise<unknown>, success: string) {
+  async function act(run: () => Promise<unknown>, success: string | ((result: unknown) => string)) {
     setBusy(true); setMessage('');
     try {
       const result = await run() as Partial<NativeStatementSet> | null;
       if (!active.current) return;
       setMessage(result?.artifactOutcome === 'FAILED'
-        ? 'Belge seti kaydedildi; PDF seti hazır değil. Gönderim yapılmadı.' : success);
+        ? 'Belge seti kaydedildi; PDF seti hazır değil. Gönderim yapılmadı.' : typeof success === 'function' ? success(result) : success);
       await cache.invalidateQueries({ queryKey: ['native-client-statements', clientId] });
     } catch (error: any) {
       if (!active.current) return;
@@ -85,6 +87,13 @@ export function NativeClientStatementSection({ clientId }: { clientId: string })
               const result = await nativeStatementApi.retry(set.id);
               if (!result.enabled || !result.target || !['DELIVERED', 'RECONCILED'].includes(result.target.outcome)) throw new Error('Teslim tamamlanmadı');
             }, 'Aylık teslimin kayıtlı sonucu doğrulandı.')}>Kayıtlı aylık teslimi uzlaştır / tekrar dene</button>
+            {/* F07 K14: kapalı olup olmadığına sunucu karar verir; liste alıcı değişikliğini bilmez. */}
+            {set.deliveries?.[0]?.status === 'FAILED' && (confirming === set.id
+              ? <MonthlyDeliveryReopenConfirm subject="Bu dönemin belge seti" busy={busy} onCancel={() => setConfirming(null)} onConfirm={() => {
+                setConfirming(null);
+                void act(() => nativeStatementApi.reopen(set.id), result => reopenOutcomeText(result as MonthlyDeliveryActionResult));
+              }} />
+              : <button type="button" className="rounded border px-2" disabled={busy} onClick={() => setConfirming(set.id)}>Kapanan teslimi yeniden aç ve gönder</button>)}
           </div>}
         </article>)}
   </section>;

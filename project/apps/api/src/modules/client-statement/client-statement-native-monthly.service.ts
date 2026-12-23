@@ -9,7 +9,8 @@ import { ClientStatementNativeService, type NativeStatementActor } from './clien
 import { nativeMonthlyDedupeKey, nativeMonthlyLockKey } from './client-statement-native.contract';
 import { buildStatementAttachmentFilename, buildStatementDeliveryTokens } from './client-statement-delivery.contract';
 import { formatClosingBalanceLine, formatTrAmount } from './client-statement-pdf.document';
-import { computeNextRetryAt, decideDeliveryClaim } from './client-statement-delivery-ledger.contract';
+import { computeNextRetryAt, decideDeliveryClaim, isDeliveryClosed } from './client-statement-delivery-ledger.contract';
+import { maskEmail } from '../../common/pii-mask.util';
 import { identifyMonthlyStatementPeriod, type MonthlyStatementPeriod } from './client-statement-monthly-period';
 import type { MonthlyDeliveryTargetResult } from './client-statement-monthly-delivery.service';
 
@@ -29,7 +30,7 @@ export class ClientStatementNativeMonthlyService {
     private readonly dispatcher: NotificationDispatcherService, private readonly approval: OfficeApprovalService,
     private readonly audit: AuditService) {}
 
-  /** Callers: existingTarget/process/retry and the existing H6 currency-refusal branch. */
+  /** Callers: existingTarget/process/recover and the existing H6 currency-refusal branch. */
   isEnabled(): boolean {
     return process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY === 'true' && process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY === 'true';
   }
@@ -62,17 +63,29 @@ export class ClientStatementNativeMonthlyService {
 
   /** Caller: native HTTP retry. Existing approver policy plus complete canonical object scope, never title/ADMIN alone. */
   async retry(tenantId: string, setId: string, actor: NativeStatementActor, now = new Date()) {
+    return this.recover(tenantId, setId, actor, now, false);
+  }
+
+  /** F07 K14 — Caller: native HTTP reopen. Kapalı teslimi aynı yetki ve kapsamla açar: bugünkü adrese TEK deneme, otomatik tekrar yok. */
+  async reopen(tenantId: string, setId: string, actor: NativeStatementActor, now = new Date()) {
+    return this.recover(tenantId, setId, actor, now, true);
+  }
+
+  private async recover(tenantId: string, setId: string, actor: NativeStatementActor, now: Date, reopen: boolean) {
     await this.prisma.$transaction(async tx => {
       const set = await this.native.findSet(tx, tenantId, setId);
-      await this.native.assertActorScope(tx, tenantId, set.clientId, actor, true);
+      await this.native.assertActorScope(tx, tenantId, set.clientId, actor, true).catch(error => {
+        // Kapsam dışı set, var olmayan setle aynı yanıtı alır.
+        throw error instanceof NotFoundException ? new NotFoundException('Belge seti bulunamadı') : error;
+      });
       if (!await this.approval.isApproverEligibleInTx(tx, actor.userId, tenantId)) throw new ForbiddenException('MONTHLY_DELIVERY_AUTHORITY_REQUIRED');
       if (!await tx.clientStatementNativeDelivery.findFirst({ where: { tenantId, setId } })) throw new NotFoundException('Aylık teslim bulunamadı');
     });
     if (!this.isEnabled()) return { enabled: false, target: null };
-    return { enabled: true, target: await this.deliver(tenantId, setId, now, actor) };
+    return { enabled: true, target: await this.deliver(tenantId, setId, now, actor, reopen) };
   }
 
-  private async deliver(tenantId: string, setId: string, now: Date, actor?: NativeStatementActor): Promise<Pick<MonthlyDeliveryTargetResult, 'outcome' | 'reason'>> {
+  private async deliver(tenantId: string, setId: string, now: Date, actor?: NativeStatementActor, reopen = false): Promise<Pick<MonthlyDeliveryTargetResult, 'outcome' | 'reason'>> {
     const set = await this.native.findSet(this.prisma, tenantId, setId);
     const period = identifyMonthlyStatementPeriod(set.periodStart, set.periodEnd);
     if (!period) throw new ConflictException('E2_MONTH_REQUIRED');
@@ -102,7 +115,8 @@ export class ClientStatementNativeMonthlyService {
       if (legacy || oldNotification) return { outcome: 'RECONCILIATION_REQUIRED' as const, reason: 'legacy-period-evidence-present' };
       const dedupeKey = nativeMonthlyDedupeKey(tenantId, set.clientId, period.periodKey);
       const row = await tx.clientStatementNativeDelivery.findUnique({ where: { dedupeKey } });
-      if (row && (row.tenantId !== tenantId || row.clientId !== set.clientId || row.setId !== setId || row.memberHash !== set.memberHash || row.recipientEmail !== recipientEmail)) {
+      const recipientChanged = !!row && row.recipientEmail !== recipientEmail;
+      if (row && (row.tenantId !== tenantId || row.clientId !== set.clientId || row.setId !== setId || row.memberHash !== set.memberHash || (recipientChanged && !reopen))) {
         return { outcome: 'RECONCILIATION_REQUIRED' as const, reason: 'native-reservation-scope-changed' };
       }
       const pair = await this.notification(tx, tenantId, set.clientId, dedupeKey);
@@ -116,11 +130,13 @@ export class ClientStatementNativeMonthlyService {
       }
       if (pair.status === 'PENDING' || pair.status === 'CONFLICT' || row?.status === 'SENT') return { outcome: 'RECONCILIATION_REQUIRED' as const, reason: 'native-notification-unresolved' };
       const decision = decideDeliveryClaim(row, now);
-      if (decision.action === 'SKIP') return { outcome: 'SKIPPED_LEDGER_CLAIM_LOST' as const, reason: decision.reason };
-      const data = { status: 'PENDING' as const, attempts: (row?.attempts ?? 0) + 1, reservedAt: now, lastAttemptAt: now, nextRetryAt: null, lastError: null };
+      if (reopen && !isDeliveryClosed(row, recipientChanged)) return { outcome: 'SKIPPED_LEDGER_CLAIM_LOST' as const, reason: 'delivery-not-closed' };
+      if (!reopen && decision.action === 'SKIP') return { outcome: 'SKIPPED_LEDGER_CLAIM_LOST' as const, reason: decision.reason };
+      const data = { status: 'PENDING' as const, attempts: (row?.attempts ?? 0) + 1, reservedAt: now, lastAttemptAt: now, nextRetryAt: null, lastError: null, recipientEmail };
       const claim = row ? await tx.clientStatementNativeDelivery.update({ where: { id: row.id }, data })
-        : await tx.clientStatementNativeDelivery.create({ data: { ...data, tenantId, clientId: set.clientId, setId, periodKey: period.periodKey, recipientEmail, memberHash: set.memberHash, dedupeKey } });
-      await this.auditDelivery(tx, claim, 'CLAIMED', actor?.userId);
+        : await tx.clientStatementNativeDelivery.create({ data: { ...data, tenantId, clientId: set.clientId, setId, periodKey: period.periodKey, memberHash: set.memberHash, dedupeKey } });
+      await this.auditDelivery(tx, claim, reopen ? 'REOPENED' : 'CLAIMED', actor?.userId, reopen && row
+        ? { recipientChanged, recipient: maskEmail(recipientEmail), previousRecipient: maskEmail(row.recipientEmail) } : {});
       return { claim, retryFailed: pair.status === 'FAILED' };
     });
     if (!('claim' in claimed) || !claimed.claim) return claimed as Pick<MonthlyDeliveryTargetResult, 'outcome' | 'reason'>;
@@ -152,7 +168,8 @@ export class ClientStatementNativeMonthlyService {
         const success = pair.status === 'SENT';
         await tx.clientStatementNativeDelivery.update({ where: { id: row.id }, data: success
           ? { status: 'SENT', sentAt: pair.sentAt, reservedAt: null, nextRetryAt: null, lastError: null }
-          : { status: 'FAILED', sentAt: null, reservedAt: null, nextRetryAt: computeNextRetryAt(row.attempts, now), lastError: 'native-delivery-failed' } });
+          // F07 K14: elle açılan deneme başarısızsa teslim yine kapanır; kendiliğinden tekrar planlanmaz.
+          : { status: 'FAILED', sentAt: null, reservedAt: null, nextRetryAt: reopen ? null : computeNextRetryAt(row.attempts, now), lastError: 'native-delivery-failed' } });
         await this.auditDelivery(tx, row, success ? 'SENT' : 'FAILED', actor?.userId);
         return { outcome: success ? 'DELIVERED' as const : 'FAILED' as const, ...(!success ? { reason: 'native-delivery-failed' } : {}) };
       });
@@ -173,8 +190,9 @@ export class ClientStatementNativeMonthlyService {
     return { status: rows.length === 0 ? 'NONE' : valid ? row!.status : 'CONFLICT', sentAt: row?.sentAt ?? null };
   }
 
-  private async auditDelivery(tx: Prisma.TransactionClient, row: ClientStatementNativeDelivery, outcome: string, actorId = 'SYSTEM_MONTHLY_STATEMENT') {
+  private async auditDelivery(tx: Prisma.TransactionClient, row: ClientStatementNativeDelivery, outcome: string, actorId = 'SYSTEM_MONTHLY_STATEMENT',
+    details: Record<string, string | boolean> = {}) {
     await this.audit.logInTransaction(tx, { tenantId: row.tenantId, userId: actorId, action: 'UPDATE', entityType: 'ClientStatementNativeSet', entityId: row.setId,
-      description: 'Native monthly statement delivery state transition', metadata: { outcome, attempts: row.attempts, periodKey: row.periodKey, memberHash: row.memberHash } });
+      description: 'Native monthly statement delivery state transition', metadata: { outcome, attempts: row.attempts, periodKey: row.periodKey, memberHash: row.memberHash, ...details } });
   }
 }

@@ -28,5 +28,7 @@ export const nativeStatementApi = {
   async supersede(id: string): Promise<NativeStatementSet> { return (await apiClient.post<NativeStatementSet>(`${base}/${encode(id)}/supersede`)).data; },
   async void(id: string, note: string): Promise<unknown> { return (await apiClient.post(`${base}/${encode(id)}/void`, { note })).data; },
   async retry(id: string): Promise<{ enabled: boolean; target: { outcome: string; reason?: string } | null }> { return (await apiClient.post<{ enabled: boolean; target: { outcome: string; reason?: string } | null }>(`${base}/${encode(id)}/monthly-delivery/retry`)).data; },
+  /** F07 K14 — kapanan aylık teslimi yetkili yeniden açar: müvekkilin kayıtlı güncel adresine tek deneme. */
+  async reopen(id: string): Promise<{ enabled: boolean; target: { outcome: string; reason?: string } | null }> { return (await apiClient.post<{ enabled: boolean; target: { outcome: string; reason?: string } | null }>(`${base}/${encode(id)}/monthly-delivery/reopen`)).data; },
   async pdf(id: string, currency: string): Promise<Blob> { return (await apiClient.get<Blob>(`${base}/${encode(id)}/pdf/${encode(currency)}`, { responseType: 'blob' })).data; },
 };

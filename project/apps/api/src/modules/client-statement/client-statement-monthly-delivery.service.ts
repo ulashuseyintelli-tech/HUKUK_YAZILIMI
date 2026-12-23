@@ -32,6 +32,7 @@ import {
   truncateLedgerError,
   decideDeliveryClaim,
   canClaimStatementDelivery,
+  canReopenStatementDelivery,
   type ClientStatementDeliveryLedgerReservation,
   type ClientStatementDeliveryLedgerPort,
   type ClientStatementDeliveryLedgerRecord,
@@ -338,8 +339,26 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
     return this.deliverStatement(client, statement, period, statementSource, recipientEmail, deliveredInRun, now, base);
   }
 
-  /** Targeted recovery never regenerates a statement or chooses a period from today's month. */
+  /** Caller: ClientStatementController.retryMonthlyDelivery → POST /client-statements/:id/monthly-delivery/retry. */
   async retryDeliveryForActor(tenantId: string, actorUserId: string, statementId: string, now = new Date()) {
+    return this.recoverDeliveryForActor(tenantId, actorUserId, statementId, now, false);
+  }
+
+  /**
+   * F07 K14 — deneme sınırı dolmuş, alıcısı değişmiş ya da hiç başlayamamış teslimi yetkili elle yeniden açar: müvekkilin
+   * bugünkü adresine TEK deneme. Başarısızsa teslim yine kapalı kalır; otomatik koşu ve "güvenli tekrar" onu göndermez.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ClientStatementController.reopenMonthlyDelivery() → POST /client-statements/:id/monthly-delivery/reopen
+   * </remarks>
+   */
+  async reopenDeliveryForActor(tenantId: string, actorUserId: string, statementId: string, now = new Date()) {
+    return this.recoverDeliveryForActor(tenantId, actorUserId, statementId, now, true);
+  }
+
+  /** Targeted recovery never regenerates a statement or chooses a period from today's month. */
+  private async recoverDeliveryForActor(tenantId: string, actorUserId: string, statementId: string, now: Date, reopen: boolean) {
     const actor = actorUserId ? await this.prisma.user.findFirst({ where: { id: actorUserId, tenantId, isActive: true }, select: { role: true } }) : null;
     if (!actor || actor.role === 'VIEWER' || !this.approval || !await this.approval.isApproverEligible(actorUserId, tenantId)) {
       throw new ForbiddenException('MONTHLY_DELIVERY_AUTHORITY_REQUIRED');
@@ -348,7 +367,10 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
     const rows = await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId, statementId }, take: 2 });
     if (rows.length !== 1) throw new NotFoundException('Tekil aylık teslim bulunamadı');
     const row = rows[0];
-    await assertClientObjectScope(this.prisma, tenantId, actorUserId, row.clientId);
+    await assertClientObjectScope(this.prisma, tenantId, actorUserId, row.clientId).catch(error => {
+      // Kapsam dışı ekstre, var olmayan ekstreyle aynı yanıtı alır.
+      throw error instanceof NotFoundException ? new NotFoundException('Tekil aylık teslim bulunamadı') : error;
+    });
     const statement = await this.statements.findOne(tenantId, statementId);
     const period = identifyMonthlyStatementPeriod(statement.periodStart, statement.periodEnd);
     const client = await this.prisma.client.findFirst({ where: { tenantId, id: row.clientId, isActive: true }, include: { contacts: true } });
@@ -358,19 +380,22 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
     if (row.dedupeKey !== buildMonthlyStatementDedupeKey(statementId, period.periodKey)) {
       throw new NotFoundException('Aylık teslim anahtarı uyuşmuyor');
     }
-    if (!recipientEmail || recipientEmail !== row.recipientEmail) return { enabled: true, target: {
+    if (reopen && !recipientEmail) return { enabled: true, target: {
+      tenantId, clientId: row.clientId, statementSource: 'REUSED', outcome: 'SKIPPED_NO_RECIPIENT', reason: 'recipient-missing',
+    } };
+    if (!recipientEmail || (!reopen && recipientEmail !== row.recipientEmail)) return { enabled: true, target: {
       tenantId, clientId: row.clientId, statementSource: 'REUSED', outcome: 'RECONCILIATION_REQUIRED', reason: 'recipient-scope-changed',
     } };
     if (!this.ledger?.inspectDelivery || !this.ledger.claimDelivery || !this.ledger.finishDelivery || !this.ledger.reconcileSent) {
       throw new ForbiddenException('MONTHLY_DELIVERY_RECOVERY_UNAVAILABLE');
     }
     return { enabled: true, target: await this.deliverStatement(client, statement, period, 'REUSED', recipientEmail,
-      new Set(), now, { tenantId, clientId: row.clientId }, actorUserId) };
+      new Set(), now, { tenantId, clientId: row.clientId }, actorUserId, reopen) };
   }
 
   private async deliverStatement(client: ClientRow, statement: Awaited<ReturnType<ClientStatementService['findOne']>>,
     period: { periodKey: string }, statementSource: 'GENERATED' | 'REUSED', recipientEmail: string,
-    deliveredInRun: Set<string>, now: Date, base: { tenantId: string; clientId: string }, actorUserId?: string): Promise<MonthlyDeliveryTargetResult> {
+    deliveredInRun: Set<string>, now: Date, base: { tenantId: string; clientId: string }, actorUserId?: string, reopen = false): Promise<MonthlyDeliveryTargetResult> {
     const dedupeKey = buildMonthlyStatementDedupeKey(statement.id, period.periodKey);
     if (deliveredInRun.has(dedupeKey)) {
       return { ...base, outcome: 'SKIPPED_ALREADY_DELIVERED', statementSource, reason: 'in-run-ledger' };
@@ -396,6 +421,7 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
     const input: ClientStatementDeliveryLedgerReservation = {
       tenantId: client.tenantId, clientId: client.id, statementId: statement.id, dedupeKey,
       periodKey: period.periodKey, recipientEmail, now, actorUserId, auditActorId: actorUserId ?? CLIENT_STATEMENT_MONTHLY_ACTOR,
+      ...(reopen ? { reopen } : {}),
     };
     const paired = !!this.ledger?.inspectDelivery;
     if (paired) {
@@ -408,10 +434,17 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
         if (['PENDING', 'CONFLICT'].includes(evidence.notificationStatus) || evidence.ledger?.status === 'SENT') {
           return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: 'notification-outcome-unresolved' };
         }
-        const decision = decideDeliveryClaim(evidence.ledger, now);
-        if (decision.action === 'SKIP') return { ...base, statementSource, outcome: 'SKIPPED_LEDGER_CLAIM_LOST', reason: decision.reason };
-        if (!canClaimStatementDelivery(evidence.ledger?.status, evidence.notificationStatus, actorUserId)) {
-          return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: 'failed-pair-required' };
+        if (reopen) {
+          if (evidence.otherPeriodDelivery) return { ...base, statementSource, outcome: 'SKIPPED_ALREADY_DELIVERED', reason: 'period-delivery-exists' };
+          if (!canReopenStatementDelivery(evidence.ledger, evidence.notificationStatus, !!evidence.recipientChanged)) {
+            return { ...base, statementSource, outcome: 'SKIPPED_LEDGER_CLAIM_LOST', reason: 'delivery-not-closed' };
+          }
+        } else {
+          const decision = decideDeliveryClaim(evidence.ledger, now);
+          if (decision.action === 'SKIP') return { ...base, statementSource, outcome: 'SKIPPED_LEDGER_CLAIM_LOST', reason: decision.reason };
+          if (!canClaimStatementDelivery(evidence.ledger?.status, evidence.notificationStatus, actorUserId)) {
+            return { ...base, statementSource, outcome: 'RECONCILIATION_REQUIRED', reason: 'failed-pair-required' };
+          }
         }
       } catch (error) {
         if (error instanceof ForbiddenException || error instanceof NotFoundException) throw error;

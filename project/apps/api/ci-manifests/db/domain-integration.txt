@@ -543,6 +543,8 @@ src/modules/client/__tests__/client-update-effective-identity-no-final-r01.http.
 src/modules/client/__tests__/client-bank-account-h13a.http.db-gated.integration.spec.ts
 src/modules/portal/__tests__/portal-email-uniqueness-a.http.db-gated.integration.spec.ts
 src/modules/client-statement/__tests__/client-statement-retry-clr07.http.db-gated.integration.spec.ts
+# FINAL R03 F07 K14: kapanan aylik ekstre teslimini yetkili elle yeniden acar (gercek HTTP + PostgreSQL).
+src/modules/client-statement/__tests__/client-statement-reopen-k14.http.db-gated.integration.spec.ts
 src/modules/address-discovery/__tests__/client-info-request-actions-clz03.http.db-gated.integration.spec.ts
 src/modules/address-discovery/__tests__/client-info-request-relation-scope-f08.db-gated.integration.spec.ts
 src/modules/address-discovery/__tests__/client-info-request-email-outcome-f08.db-gated.integration.spec.ts

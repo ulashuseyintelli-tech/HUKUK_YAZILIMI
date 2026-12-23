@@ -1,0 +1,41 @@
+'use client';
+
+/** Aylık teslim uçlarının (olağan tekrar + yeniden açma) ortak yanıtı. */
+export interface MonthlyDeliveryActionResult {
+  enabled: boolean;
+  target: { outcome: string; reason?: string } | null;
+}
+
+/** F07 K14 — yeniden açmanın sonucu: ne oldu ve ne yapılmalı. TL ve dövizli ekstre ekranları ortak kullanır. */
+export function reopenOutcomeText(result: MonthlyDeliveryActionResult): string {
+  if (!result.enabled) return 'Aylık teslim kapalı; işlem yapılmadı.';
+  switch (result.target?.outcome) {
+    case 'DELIVERED': return 'Sağlayıcı kabulü kaydedildi.';
+    case 'RECONCILED': return 'Gönderim kanıtı uzlaştırıldı; yeni e-posta gönderilmedi.';
+    case 'RECONCILIATION_REQUIRED': return 'Sonuç belirsiz: e-posta müvekkile ulaşmış olabilir. Sistem yeniden göndermez; önce müvekkille teyit edin.';
+    case 'FAILED': return 'Gönderilemedi; teslim yine kapalı. E-posta ayarlarını, ekstre şablonunu ve müvekkilin adresini kontrol edip yeniden açın.';
+    case 'SKIPPED_NO_RECIPIENT': return 'Müvekkilin e-posta adresi yok; gönderim yapılmadı. Önce müvekkil kartına adres ekleyin.';
+    case 'SKIPPED_ALREADY_DELIVERED': return 'Bu dönem için başka bir ekstrenin gönderim kaydı var; ikinci gönderim yapılmadı.';
+    default: return result.target?.reason === 'delivery-not-closed'
+      ? 'Teslim kapalı değil; gönderim yapılmadı. Olağan tekrarı kullanın.'
+      : 'İşlem yapılmadı; güncel teslim durumunu kontrol edin.';
+  }
+}
+
+/** F07 K14 — gerçek e-posta çıkmadan önceki açık onay. Alıcı seçtirmez: adres daima müvekkilin kayıtlı güncel adresidir. */
+export function MonthlyDeliveryReopenConfirm({ subject, recipientChanged = false, busy, onConfirm, onCancel }: {
+  subject: string;
+  recipientChanged?: boolean;
+  busy: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return <div role="group" aria-label="Yeniden açma onayı" className="mt-2 w-full space-y-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm">
+    <p>{subject}, müvekkil kartında kayıtlı güncel e-posta adresine bir kez gönderilir. Gönderilemezse teslim kapalı kalır; sistem kendiliğinden yeniden denemez.</p>
+    {recipientChanged && <p>Adres son denemeden sonra değişti; önce müvekkil kartından doğrulayın.</p>}
+    <div className="flex gap-2">
+      <button type="button" disabled={busy} onClick={onConfirm} className="rounded border bg-white px-3 py-1 disabled:opacity-50">Göndermeyi onayla</button>
+      <button type="button" disabled={busy} onClick={onCancel} className="rounded px-3 py-1 underline disabled:opacity-50">Vazgeç</button>
+    </div>
+  </div>;
+}

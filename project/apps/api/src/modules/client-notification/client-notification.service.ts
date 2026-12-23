@@ -16,7 +16,7 @@ import { CLIENT_INACTIVE, CLIENT_INACTIVE_REASON } from './inactive-client';
 import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-send-approval.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isClientObjectInScope } from '../client/client-object-scope';
-import { CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS, CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES, type StatementDeliveryGuard } from '../client-statement/client-statement-delivery-ledger.contract';
+import { CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS, CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES, hasOtherPeriodDelivery, type StatementDeliveryGuard } from '../client-statement/client-statement-delivery-ledger.contract';
 
 const BULK_DELIVERY_UNCERTAIN_MESSAGE =
   'E-postanın gönderildiği doğrulanamadı; iletilmiş olabilir. Yeniden göndermeden önce alıcıyla teyit edin.';
@@ -557,9 +557,13 @@ export class ClientNotificationService {
 
     const monthlyDeliveries = [];
     if (!limited && this.prisma.clientStatementDeliveryLedger) {
-      const rows = await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId }, orderBy: { updatedAt: 'desc' }, take: 20,
-        select: { statementId: true, clientId: true, periodKey: true, dedupeKey: true, status: true, attempts: true, nextRetryAt: true, reservedAt: true, updatedAt: true,
-          sentAt: true, recipientEmail: true, statement: { select: { tenantId: true, clientId: true, periodStart: true, periodEnd: true, status: true, caseId: true } }, client: { select: { isActive: true, email: true, contacts: true } } } });
+      const select = { statementId: true, clientId: true, periodKey: true, dedupeKey: true, status: true, attempts: true, nextRetryAt: true, reservedAt: true, updatedAt: true,
+        sentAt: true, recipientEmail: true, statement: { select: { tenantId: true, clientId: true, periodStart: true, periodEnd: true, status: true, caseId: true } },
+        client: { select: { isActive: true, email: true, contacts: true, displayName: true, firstName: true, lastName: true, companyName: true } } } satisfies Prisma.ClientStatementDeliveryLedgerSelect;
+      const recent = await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId }, orderBy: { updatedAt: 'desc' }, take: 20, select });
+      // F07 K14: yeni gönderilenler listeyi doldurunca, elle yeniden açılabilecek başarısız teslim ekrandan düşmez.
+      const rows = [...recent, ...await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId, status: 'FAILED', statement: { status: 'ACTIVE' },
+        statementId: { notIn: recent.map(row => row.statementId) } }, orderBy: { updatedAt: 'desc' }, take: 50, select })];
       const eligible = !!actorUserId && !!this.officeApproval && await this.officeApproval.isApproverEligible(actorUserId, tenantId);
       for (const row of rows) {
         const notifications = await this.prisma.clientNotification.findMany({ where: { tenantId, dedupeKey: row.dedupeKey }, take: 2,
@@ -567,24 +571,39 @@ export class ClientNotificationService {
         const n = notifications.length === 1 ? notifications[0] : null;
         const valid = n && n.caseId === null && (n.status === 'SENT' || n.deliveredAt === null) && n.clientId === row.clientId && n.channel === 'EMAIL' && n.type === 'STATEMENT_READY' &&
           ['SENT', 'FAILED', 'PENDING'].includes(n.status) && ((n.status === 'SENT') === (n.sentAt !== null));
-        const recipient = clientEmailRecipient(row.client)?.trim().toLowerCase();
+        const address = clientEmailRecipient(row.client)?.trim().toLowerCase();
+        const recipient = address?.includes('@') ? address : null, sameRecipient = recipient === row.recipientEmail;
         const period = identifyMonthlyStatementPeriod(row.statement.periodStart, row.statement.periodEnd);
         const matching = period?.periodKey === row.periodKey && row.statement.tenantId === tenantId && row.statement.clientId === row.clientId &&
           row.dedupeKey === buildMonthlyStatementDedupeKey(row.statementId, row.periodKey) &&
           (row.status === 'SENT') === !!row.sentAt &&
           await this.prisma.clientStatementDeliveryLedger.count({ where: { tenantId, statementId: row.statementId } }) === 1;
-        const state = !matching || !row.client.isActive || row.statement.status !== 'ACTIVE' || row.statement.caseId || recipient !== row.recipientEmail ? 'RECONCILIATION_REQUIRED'
+        let state = !matching || !row.client.isActive || row.statement.status !== 'ACTIVE' || row.statement.caseId ? 'RECONCILIATION_REQUIRED'
           : notifications.length > 1 || (n && !valid) ? 'RECONCILIATION_REQUIRED'
           : n?.status === 'PENDING' ? 'RECONCILIATION_REQUIRED'
           : n?.status === 'SENT' ? (row.status === 'SENT' ? 'SENT' : 'RECONCILE_SENT')
           : row.status === 'SENT' ? 'RECONCILIATION_REQUIRED'
+          : row.status === 'PENDING' ? (row.reservedAt && row.reservedAt.getTime() >= now.getTime() - CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES * 60_000 ? 'IN_PROGRESS' : 'RECONCILIATION_REQUIRED')
+          // Buradan sonrası kesin gönderilmemiş (FAILED) teslimdir. F07 K14: RETRY_* dışındakiler kapalıdır.
+          : !recipient ? 'RECIPIENT_MISSING'
+          : !sameRecipient ? 'RECIPIENT_CHANGED'
           : row.attempts >= CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS ? 'EXHAUSTED'
-          : row.status === 'PENDING' && row.reservedAt && row.reservedAt.getTime() >= now.getTime() - CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES * 60_000 ? 'IN_PROGRESS'
-          : row.status !== 'FAILED' || n?.status !== 'FAILED' ? 'RECONCILIATION_REQUIRED'
-          : row.nextRetryAt && row.nextRetryAt > now ? 'RETRY_NOT_DUE' : 'RETRY_ELIGIBLE';
+          : !n ? 'NOT_STARTED'
+          : !row.nextRetryAt ? 'REOPEN_FAILED'
+          : row.nextRetryAt > now ? 'RETRY_NOT_DUE' : 'RETRY_ELIGIBLE';
+        let reopenable = ['RECIPIENT_CHANGED', 'EXHAUSTED', 'NOT_STARTED', 'REOPEN_FAILED'].includes(state);
+        if (reopenable && await hasOtherPeriodDelivery(this.prisma, { tenantId, clientId: row.clientId, periodKey: row.periodKey, dedupeKey: row.dedupeKey })) {
+          state = 'PERIOD_DELIVERY_EXISTS'; reopenable = false;
+        }
         const related = eligible && await isClientObjectInScope(this.prisma, tenantId, actorUserId, row.clientId);
+        const actionable = process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY === 'true' && !!related;
         monthlyDeliveries.push({ statementId: row.statementId, periodKey: row.periodKey, attempts: row.attempts,
-          state, nextRetryAt: row.nextRetryAt?.toISOString() ?? null, canRecover: process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY === 'true' && !!related && ['RETRY_ELIGIBLE', 'RECONCILE_SENT'].includes(state) });
+          // Eylemin kime ait olduğu görünsün; ad yalnız müvekkile bağlı yetkiliye, adres hiç kimseye verilmez.
+          clientName: related ? displayNameOf(row.client) : null,
+          state, nextRetryAt: row.nextRetryAt?.toISOString() ?? null,
+          canRecover: actionable && sameRecipient && ['RETRY_ELIGIBLE', 'RECONCILE_SENT'].includes(state),
+          // Gönderildiği kanıtlı ama alıcısı değişmiş teslim de yalnız bu uçtan (göndermeden) uzlaştırılır.
+          canReopen: actionable && (reopenable || (state === 'RECONCILE_SENT' && !!recipient && !sameRecipient)) });
       }
     }
     return {

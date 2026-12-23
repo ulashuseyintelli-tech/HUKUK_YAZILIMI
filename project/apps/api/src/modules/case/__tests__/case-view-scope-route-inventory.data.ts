@@ -373,10 +373,12 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /client-statement-sets/:id/supersede", "YAZIM", ""],
     ["POST /client-statement-sets/:id/void", "YAZIM", ""],
     ["POST /client-statement-sets/:id/monthly-delivery/retry", "YAZIM", ""],
+    ["POST /client-statement-sets/:id/monthly-delivery/reopen", "YAZIM", ""],
   ],
   "client-statement/client-statement.controller.ts": [
     ["POST /client-statements/monthly-delivery/run-now", "YAZIM", ""],
     ["POST /client-statements/:id/monthly-delivery/retry", "YAZIM", ""],
+    ["POST /client-statements/:id/monthly-delivery/reopen", "YAZIM", ""],
     ["POST /client-statements/case/:caseId", "YAZIM", ""],
     ["POST /client-statements/client/:clientId", "YAZIM", ""],
     ["POST /client-statements/:id/supersede", "YAZIM", ""],

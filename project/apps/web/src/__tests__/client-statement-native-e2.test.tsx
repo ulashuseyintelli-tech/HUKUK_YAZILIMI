@@ -6,7 +6,7 @@ import { ClientLevelStatementSection } from '@/components/client-accounting/Clie
 import { nativeStatementApi, type NativeStatementSet } from '@/lib/api/client-statement-native';
 import { clientStatementApi } from '@/lib/api/client-statement';
 
-vi.mock('@/lib/api/client-statement-native', () => ({ nativeStatementApi: { list: vi.fn(), create: vi.fn(), supersede: vi.fn(), void: vi.fn(), retry: vi.fn(), pdf: vi.fn() } }));
+vi.mock('@/lib/api/client-statement-native', () => ({ nativeStatementApi: { list: vi.fn(), create: vi.fn(), supersede: vi.fn(), void: vi.fn(), retry: vi.fn(), reopen: vi.fn(), pdf: vi.fn() } }));
 vi.mock('@/lib/api/client-statement', async original => ({ ...await original<typeof import('@/lib/api/client-statement')>(),
   clientStatementApi: { listByClient: vi.fn(), get: vi.fn(), createClientLevel: vi.fn() } }));
 const fixture: NativeStatementSet = { id: 'set1', clientId: 'client1', status: 'ACTIVE', memberCount: 2, memberHash: 'test',
@@ -80,5 +80,38 @@ describe('E2 set UI and canonical client context', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Kayıtlı aylık teslimi uzlaştır / tekrar dene' }));
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('İşlem tamamlanamadı.'));
     expect(screen.queryByText('Aylık teslimin kayıtlı sonucu doğrulandı.')).not.toBeInTheDocument();
+  });
+
+  describe('F07 K14 — kapanan dövizli aylık teslimi yetkili yeniden açar', () => {
+    const delivery = (status: 'PENDING' | 'SENT' | 'FAILED') => ({ ...fixture, deliveries: [{ status, attempts: 3, nextRetryAt: null, sentAt: null }] });
+    const open = async () => {
+      api.list.mockResolvedValue([delivery('FAILED')]); mount();
+      fireEvent.click(await screen.findByRole('button', { name: 'Kapanan teslimi yeniden aç ve gönder' }));
+      return screen.getByRole('group', { name: 'Yeniden açma onayı' });
+    };
+    it('onaylanmadan istek çıkmaz; onaylanınca yalnız bu set için tek istek gider', async () => {
+      api.reopen.mockResolvedValue({ enabled: true, target: { outcome: 'DELIVERED' } });
+      let confirm = await open(); expect(confirm).toHaveTextContent('bir kez gönderilir');
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Vazgeç' })); expect(api.reopen).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Kapanan teslimi yeniden aç ve gönder' })); confirm = screen.getByRole('group', { name: 'Yeniden açma onayı' });
+      const button = within(confirm).getByRole('button', { name: 'Göndermeyi onayla' }); fireEvent.click(button); fireEvent.click(button);
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Sağlayıcı kabulü kaydedildi.'));
+      expect(api.reopen).toHaveBeenCalledTimes(1); expect(api.reopen).toHaveBeenCalledWith('set1'); expect(api.retry).not.toHaveBeenCalled();
+    });
+    it.each([
+      [{ enabled: true, target: { outcome: 'SKIPPED_LEDGER_CLAIM_LOST', reason: 'delivery-not-closed' } }, 'Teslim kapalı değil; gönderim yapılmadı.'],
+      [{ enabled: true, target: { outcome: 'FAILED' } }, 'Gönderilemedi; teslim yine kapalı.'],
+      [{ enabled: true, target: { outcome: 'RECONCILIATION_REQUIRED' } }, 'Sistem yeniden göndermez'],
+      [{ enabled: false, target: null }, 'Aylık teslim kapalı; işlem yapılmadı.'],
+    ])('gönderilmeyen sonuç başarı gibi gösterilmez (%o)', async (result, text) => {
+      api.reopen.mockResolvedValue(result); const confirm = await open();
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Göndermeyi onayla' }));
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(text)); expect(screen.queryByText('Sağlayıcı kabulü kaydedildi.')).not.toBeInTheDocument();
+    });
+    it('gönderilmiş, belirsiz ya da yenilenmiş sette yeniden açma sunulmaz', async () => {
+      api.list.mockResolvedValue([{ ...delivery('SENT'), id: 'a' }, { ...delivery('PENDING'), id: 'b' }, { ...delivery('FAILED'), id: 'c', status: 'SUPERSEDED' }, { ...fixture, id: 'd' }]);
+      mount(); expect((await screen.findAllByText(/2 belge/))).toHaveLength(4);
+      expect(screen.queryByRole('button', { name: 'Kapanan teslimi yeniden aç ve gönder' })).not.toBeInTheDocument();
+    });
   });
 });
