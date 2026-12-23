@@ -162,6 +162,7 @@ export class ExpenseRequestController {
       sendSms?: boolean;
       sendWhatsapp?: boolean;
       paidByLawyer?: boolean;
+      closedCaseReason?: string;
       idempotencyKey?: unknown;
     },
   ) {
@@ -199,12 +200,12 @@ export class ExpenseRequestController {
   // ==================== YENİ ENDPOINT'LER ====================
 
   /**
-   * Otomatik açılış masraf seti oluştur
+   * Otomatik açılış masraf seti oluştur (kapalı / arşivdeki dosyada gövde `closedCaseReason` zorunlu — FINAL R03 K-EK-07)
    * POST /expense-requests/case/:caseId/opening
    */
   @Post('case/:caseId/opening')
-  async createOpeningExpenses(@Req() req: AuthRequest, @Param('caseId') caseId: string, @Body() body?: { clientId?: unknown }) {
-    return this.service.createOpeningExpenseSet(caseId, req.user.tenantId, req.user.id, body?.clientId);
+  async createOpeningExpenses(@Req() req: AuthRequest, @Param('caseId') caseId: string, @Body() body?: { clientId?: unknown; closedCaseReason?: unknown }) {
+    return this.service.createOpeningExpenseSet(caseId, req.user.tenantId, req.user.id, body?.clientId, body?.closedCaseReason);
   }
 
   /**
@@ -254,23 +255,26 @@ export class ExpenseRequestController {
    *
    * Gövde `automationTransitionId` (isteğe bağlı): oluşmamış otomatik seti tamamlar. Anahtar kullanıcıdan alınmaz, aşama
    * geçişinden türetilir (aynı geçiş için tek set); `idempotencyKey` ile birlikte gönderilemez (400).
+   *
+   * Gövde `closedCaseReason`: kapalı / arşivdeki dosyada zorunlu gerekçe (FINAL R03 K-EK-07); yoksa 409.
    */
   @Post('case/:caseId/stage/:stageCode')
   async createStageExpenses(
     @Req() req: AuthRequest,
     @Param('caseId') caseId: string,
     @Param('stageCode') stageCode: string,
-    @Body() body?: { idempotencyKey?: unknown; clientId?: unknown; automationTransitionId?: unknown },
+    @Body() body?: { idempotencyKey?: unknown; clientId?: unknown; automationTransitionId?: unknown; closedCaseReason?: unknown },
   ) {
     if (body?.automationTransitionId !== undefined && body.automationTransitionId !== null) {
       if (body.idempotencyKey !== undefined && body.idempotencyKey !== null) {
         throw new BadRequestException({ code: AUTOMATION_TRANSITION_KEY_EXCLUSIVE, message: 'automationTransitionId ile idempotencyKey birlikte gönderilemez' });
       }
-      return this.service.createStageExpenseSetForTransition(caseId, stageCode, req.user.tenantId, req.user.id, body.automationTransitionId, body.clientId);
+      return this.service.createStageExpenseSetForTransition(caseId, stageCode, req.user.tenantId, req.user.id, body.automationTransitionId, body.clientId, body.closedCaseReason);
     }
     return this.service.createStageExpenseSet(caseId, stageCode, req.user.tenantId, req.user.id, {
       idempotencyKey: this.userIdempotencyKey(body?.idempotencyKey, false),
       clientId: body?.clientId,
+      closedCaseReason: body?.closedCaseReason,
     });
   }
 

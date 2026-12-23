@@ -761,7 +761,10 @@ describe('ExpenseRequestService - Property Tests', () => {
 
       expect(result).toEqual({ id: 'opening-via-stage' });
       expect(opening).toHaveBeenCalledTimes(1);
-      expect(opening).toHaveBeenCalledWith('case-1', 'tenant-1', 'user-1', undefined);
+      expect(opening).toHaveBeenCalledWith('case-1', 'tenant-1', 'user-1', undefined, undefined);
+      // FINAL R03 K-EK-07: hedef ve kapalı dosya gerekçesi açılış işlevine aynen geçer
+      await service.createStageExpenseSet('case-1', 'OPENING', 'tenant-1', 'user-1', { clientId: 'client-1', closedCaseReason: 'Kapanış sonrası masraf' });
+      expect(opening).toHaveBeenLastCalledWith('case-1', 'tenant-1', 'user-1', 'client-1', 'Kapanış sonrası masraf');
       // Aşama yolunun kendi okuma / yazma adımları hiç çalışmaz
       expect(mockPrismaService.case.findFirst).not.toHaveBeenCalled();
       expectNothingWritten();

@@ -65,6 +65,7 @@ import {
 } from './stage-expense-idempotency';
 
 import { EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED, loadExpenseTargetStatus, resolveExpenseTarget } from './expense-target';
+import { ClosedCaseAudit, closedCaseExpenseSetNotice, EXPENSE_CLOSED_CASE_REASON_REQUIRED, requireClosedCaseReason } from './expense-closed-case';
 import {
   AUTOMATIC_EXPENSE_SET_UNEXPECTED_FAILURE,
   AUTOMATION_EXPENSE_SET_METADATA_KEY,
@@ -113,6 +114,7 @@ export interface CreateExpenseRequestDto {
   dueDate?: string;
   notes?: string;
   paidByLawyer?: boolean; // Avukat kendisi karşıladı - müvekkilden tahsil edilecek
+  closedCaseReason?: string; // Kapalı / arşivdeki dosyada zorunlu gerekçe (FINAL R03 K-EK-07)
 }
 
 export interface UpdateExpenseRequestDto {
@@ -420,11 +422,11 @@ export class ExpenseRequestService {
     // Calculate total
     const totalAmount = normalizedItems.reduce((sum, item) => sum + item.amount, 0);
 
-    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, dto.paidByLawyer ? { userId } : null, (clientId) => manualExpenseRequestFingerprint({
+    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, dto.paidByLawyer ? { userId } : null, dto.closedCaseReason, (clientId) => manualExpenseRequestFingerprint({
       caseId: dto.caseId, clientId, items: normalizedItems,
       // Yazım `dto.paidByLawyer`'ı doğruluk değeriyle okur; özet de aynı okumayı kullanır (ikisi ayrışmasın).
       dueDate: fingerprintDueDate(dto.dueDate), paidByLawyer: Boolean(dto.paidByLawyer),
-    }), async (tx, clientId, idempotency) => {
+    }), async (tx, clientId, idempotency, closedCase) => {
       const created = await tx.expenseRequest.create({
         data: {
           tenantId,
@@ -466,7 +468,7 @@ export class ExpenseRequestService {
         data: {
           expenseRequestId: created.id,
           action: 'CREATED',
-          details: { source: 'MANUAL', itemCount: normalizedItems.length, totalAmount },
+          details: { source: 'MANUAL', itemCount: normalizedItems.length, totalAmount, ...closedCase },
           userId,
         },
       });
@@ -515,6 +517,7 @@ export class ExpenseRequestService {
     sendSms?: boolean;
     sendWhatsapp?: boolean;
     paidByLawyer?: boolean; // Avukat kendisi karşıladı
+    closedCaseReason?: string; // Kapalı / arşivdeki dosyada zorunlu gerekçe (FINAL R03 K-EK-07)
   }, options?: { idempotencyKey?: unknown }) {
     // Validate case exists
     const caseItem = await this.prisma.case.findFirst({
@@ -563,10 +566,10 @@ export class ExpenseRequestService {
       amount: item.finalAmount,
     }));
 
-    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, dto.paidByLawyer ? { userId } : null, (clientId) => packageExpenseRequestFingerprint({
+    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, dto.paidByLawyer ? { userId } : null, dto.closedCaseReason, (clientId) => packageExpenseRequestFingerprint({
       caseId: dto.caseId, clientId, packageCode: dto.packageCode, items: dto.items,
       dueDate: fingerprintDueDate(dto.dueDate), paidByLawyer: Boolean(dto.paidByLawyer),
-    }), async (tx, clientId, idempotency) => {
+    }), async (tx, clientId, idempotency, closedCase) => {
       const created = await tx.expenseRequest.create({
         data: {
           tenantId,
@@ -597,7 +600,7 @@ export class ExpenseRequestService {
         data: {
           expenseRequestId: created.id,
           action: 'CREATED',
-          details: { source: 'PACKAGE', packageCode: dto.packageCode, itemCount: dto.items.length, totalAmount },
+          details: { source: 'PACKAGE', packageCode: dto.packageCode, itemCount: dto.items.length, totalAmount, ...closedCase },
           userId,
         },
       });
@@ -629,6 +632,8 @@ export class ExpenseRequestService {
    * F07 K5 (ilk adım): `advanceCreditor` verilirse ("avukat karşıladı" → avansa kredi) ortak / yönetici yetkisi hedef çözümünden,
    * anahtar tekrarından ve her yazımdan ÖNCE aranır; yetkisiz aktör anahtarla başkasının talebini de okuyamaz.
    *
+   * FINAL R03 K-EK-07: kapalı / arşivdeki dosyada yeni yazım gerekçe ister (`requireClosedCaseReason`); gerekçe parmak izine girmez.
+   *
    * <remarks>
    * Çağrıldığı yerler:
    * - ExpenseRequestService.create()
@@ -636,9 +641,11 @@ export class ExpenseRequestService {
    * </remarks>
    */
   private async writeUserExpenseRequest<T extends { id: string }>(
-    tenantId: string, caseId: string, rawClientId: unknown, rawKey: unknown, advanceCreditor: { userId: string } | null,
+    tenantId: string, caseId: string, rawClientId: unknown, rawKey: unknown, advanceCreditor: { userId: string } | null, rawClosedCaseReason: unknown,
     fingerprintOf: (clientId: string) => string,
-    write: (tx: Prisma.TransactionClient, clientId: string, idempotency: { idempotencyKey?: string; requestFingerprint?: string }) => Promise<T>,
+    write: (
+      tx: Prisma.TransactionClient, clientId: string, idempotency: { idempotencyKey?: string; requestFingerprint?: string }, closedCase: ClosedCaseAudit,
+    ) => Promise<T>,
   ): Promise<T> {
     const keyCheck = checkStageExpenseIdempotencyKey(rawKey);
     if (!keyCheck.ok) throw new BadRequestException({ code: keyCheck.code, message: keyCheck.message });
@@ -647,8 +654,9 @@ export class ExpenseRequestService {
       if (advanceCreditor) await this.requireOfficeAdminActor(tx, tenantId, advanceCreditor.userId, EXPENSE_LAWYER_PAID_FORBIDDEN);
       return resolveExpenseTarget(tx, caseId, tenantId, rawClientId);
     };
+    const closedCaseAudit = (tx: Prisma.TransactionClient) => requireClosedCaseReason(tx, tenantId, caseId, rawClosedCaseReason);
     if (!idempotencyKey) {
-      return this.prisma.$transaction(async (tx) => write(tx, await resolveTarget(tx), {}));
+      return this.prisma.$transaction(async (tx) => write(tx, await resolveTarget(tx), {}, await closedCaseAudit(tx)));
     }
     const include = {
       case: { select: { id: true, fileNumber: true, executionFileNumber: true } },
@@ -668,7 +676,7 @@ export class ExpenseRequestService {
         const clientId = await resolveTarget(tx);
         const replayed = await replay(tx, clientId);
         if (replayed) return replayed;
-        const created = await write(tx, clientId, { idempotencyKey, requestFingerprint: fingerprintOf(clientId) });
+        const created = await write(tx, clientId, { idempotencyKey, requestFingerprint: fingerprintOf(clientId) }, await closedCaseAudit(tx));
         return { ...created, idempotentReplay: false };
       });
     } catch (error) {
@@ -1086,7 +1094,8 @@ export class ExpenseRequestService {
    * - Aşama seti: aşama geçişi satırı (`CaseLifecycle`, `metadata.automationExpenseSet`) bir set bekliyor ve o setin istek
    *   anahtarıyla kayıtlı talep yoksa eksiktir. İşaretsiz (eski) geçişler sayılmaz; iptal edilmiş talep "eksik" değildir.
    * - Açılış seti: dosyada hiç (iptal edilmemiş) masraf talebi yokken ve neden belirlenebiliyorsa (hedef / matrah) bildirilir.
-   * Neden sırası: alacaklı yok → dövizli matrah (hedef seçilse de oluşturulamaz) → hedef seçimi gerekli → beklenmeyen hata.
+   * Neden sırası: alacaklı yok → dövizli matrah (hedef seçilse de oluşturulamaz) → hedef seçimi gerekli → dosya kapalı → beklenmeyen hata.
+   * Kapalı / arşivdeki dosyada (`closedCase`) set yalnız kullanıcının gerekçesiyle oluşturulur (FINAL R03 K-EK-07).
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -1096,11 +1105,12 @@ export class ExpenseRequestService {
   async getAutomaticExpenseSetStatus(caseId: string, tenantId: string): Promise<AutomaticExpenseSetStatus> {
     const caseItem = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
-      select: { currency: true, claimItems: { where: { itemType: 'PRINCIPAL' }, select: { currency: true } } },
+      select: { currency: true, caseStatus: true, isArchived: true, claimItems: { where: { itemType: 'PRINCIPAL' }, select: { currency: true } } },
     });
     if (!caseItem) {
       throw new NotFoundException('Takip bulunamadı');
     }
+    const closedCaseMessage = closedCaseExpenseSetNotice(caseItem);
 
     const [target, lifecycles, openingRequest, activeExpenseRequestCount, openingBasis] = await Promise.all([
       loadExpenseTargetStatus(this.prisma, caseId, tenantId),
@@ -1126,12 +1136,15 @@ export class ExpenseRequestService {
     });
     const writtenKeys = new Set(written.map((row) => row.idempotencyKey));
 
-    // Neden önceliği: alacaklı yok → matrah hesaplanamıyor (hedef seçilse de oluşturulamaz) → hedef seçimi gerekli → beklenmeyen hata
+    // Neden önceliği: alacaklı yok → matrah hesaplanamıyor (hedef seçilse de oluşturulamaz) → hedef seçimi gerekli → dosya kapalı → beklenmeyen hata
     const missingTarget = target.available
       ? null
       : { reasonCode: EXPENSE_TARGET_MISSING, message: 'Alacaklı ilişkisi eksik: dosyaya bağlı uygun alacaklı müvekkil yok. Önce dosyaya alacaklı müvekkil ekleyin.', creatable: false };
     const selectTarget = target.available && target.selectionRequired
       ? { reasonCode: EXPENSE_TARGET_REQUIRED, message: 'Hedef seçimi gerekli: dosyada birden fazla alacaklı var. Masrafın isteneceği müvekkili seçip seti oluşturun.', creatable: true }
+      : null;
+    const closedCase = closedCaseMessage
+      ? { reasonCode: EXPENSE_CLOSED_CASE_REASON_REQUIRED, message: 'Kapalı ya da arşivdeki dosyada otomatik masraf seti oluşturulmaz. Masraf gerçekse gerekçesini yazıp seti buradan oluşturun.', creatable: true }
       : null;
 
     const gaps: AutomaticExpenseSetGap[] = [];
@@ -1154,6 +1167,7 @@ export class ExpenseRequestService {
       const gap = missingTarget
         ?? (basis.calculable ? null : { reasonCode: basis.reasonCode, message: basis.message, creatable: false })
         ?? selectTarget
+        ?? closedCase
         ?? {
           reasonCode: AUTOMATIC_EXPENSE_SET_UNEXPECTED_FAILURE,
           message: 'Otomatik masraf seti beklenmeyen bir hata nedeniyle oluşturulmadı. Seti buradan oluşturabilirsiniz.',
@@ -1165,6 +1179,7 @@ export class ExpenseRequestService {
     return {
       caseId,
       target: { available: target.available, selectionRequired: target.selectionRequired, candidates: target.candidates },
+      ...(closedCaseMessage ? { closedCase: { message: closedCaseMessage } } : {}),
       gaps,
     };
   }
@@ -1186,6 +1201,7 @@ export class ExpenseRequestService {
     userId: string,
     transitionId: unknown,
     clientId?: unknown,
+    closedCaseReason?: unknown,
   ) {
     const notFound = () => new NotFoundException({ code: AUTOMATION_TRANSITION_NOT_FOUND, message: 'Bu dosyada bu masraf setini bekleyen aşama geçişi bulunamadı.' });
     if (typeof transitionId !== 'string' || !transitionId.trim()) {
@@ -1199,7 +1215,7 @@ export class ExpenseRequestService {
     if (!marker || marker.stageCode !== stageCode || stageCode === 'OPENING') {
       throw notFound();
     }
-    return this.createStageExpenseSet(caseId, stageCode, tenantId, userId, { idempotencyKey: marker.idempotencyKey, clientId });
+    return this.createStageExpenseSet(caseId, stageCode, tenantId, userId, { idempotencyKey: marker.idempotencyKey, clientId, closedCaseReason });
   }
 
   /**
@@ -1278,8 +1294,10 @@ export class ExpenseRequestService {
    * - ExpenseRequestController.createOpeningExpenses() → POST /expense-requests/case/:caseId/opening
    * - ExpenseRequestService.createStageExpenseSet() → POST /expense-requests/case/:caseId/stage/OPENING
    * </remarks>
+   *
+   * Kapalı / arşivdeki dosyada `closedCaseReason` zorunludur (FINAL R03 K-EK-07).
    */
-  async createOpeningExpenseSet(caseId: string, tenantId: string, userId: string, clientId?: unknown) {
+  async createOpeningExpenseSet(caseId: string, tenantId: string, userId: string, clientId?: unknown, closedCaseReason?: unknown) {
     // Case ve client bilgilerini al
     const caseItem = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
@@ -1427,6 +1445,7 @@ export class ExpenseRequestService {
       if (concurrent) {
         throw new BadRequestException(OPENING_EXPENSE_ALREADY_CREATED);
       }
+      const closedCase = await requireClosedCaseReason(tx, tenantId, caseId, closedCaseReason);
 
       // ExpenseRequest oluştur
       const expenseRequest = await tx.expenseRequest.create({
@@ -1468,7 +1487,7 @@ export class ExpenseRequestService {
         data: {
           expenseRequestId: expenseRequest.id,
           action: 'CREATED',
-          details: { stageCode: 'OPENING', itemCount: calculatedItems.length, totalAmount },
+          details: { stageCode: 'OPENING', itemCount: calculatedItems.length, totalAmount, ...closedCase },
           userId,
         },
       });
@@ -1509,13 +1528,16 @@ export class ExpenseRequestService {
    * tekrarı yeni talep YAZMAZ, mevcut talebi `idempotentReplay: true` ile döndürür; aynı anahtar farklı içerikle ya da iptal
    * edilmiş talebin anahtarıyla gelirse 409. Anahtarsız çağrılar bu korumanın DIŞINDADIR; iş akışı yolu anahtarı aşama
    * geçişi satırından türetir (F06 R03 PR-2).
+   *
+   * KAPALI DOSYA (FINAL R03 K-EK-07): kapalı / arşivdeki dosyada `options.closedCaseReason` zorunludur; iş akışı gerekçe
+   * vermediği için bu dosyada set yazmaz (409), neden Finans bölümünde okunur.
    */
   async createStageExpenseSet(
     caseId: string,
     stageCode: string,
     tenantId: string,
     userId: string,
-    options?: { idempotencyKey?: unknown; clientId?: unknown },
+    options?: { idempotencyKey?: unknown; clientId?: unknown; closedCaseReason?: unknown },
   ) {
     const template = EXPENSE_SET_TEMPLATES[stageCode as keyof typeof EXPENSE_SET_TEMPLATES];
     if (!template) {
@@ -1539,7 +1561,7 @@ export class ExpenseRequestService {
           message: 'Açılış masraf seti idempotencyKey kabul etmez; açılış seti dosya başına tek kez oluşturulur',
         });
       }
-      return this.createOpeningExpenseSet(caseId, tenantId, userId, options?.clientId);
+      return this.createOpeningExpenseSet(caseId, tenantId, userId, options?.clientId, options?.closedCaseReason);
     }
 
     const write = async (tx: Prisma.TransactionClient) => {
@@ -1583,6 +1605,7 @@ export class ExpenseRequestService {
           tariffCurrency: basis.tariffCurrency,
         });
       }
+      const closedCase = await requireClosedCaseReason(tx, tenantId, caseId, options?.closedCaseReason);
 
       // Anapara hesapla
       const principalAmount = caseItem.claimItems.reduce(
@@ -1639,7 +1662,7 @@ export class ExpenseRequestService {
         data: {
           expenseRequestId: expenseRequest.id,
           action: 'CREATED',
-          details: { stageCode, itemCount: calculatedItems.length, totalAmount },
+          details: { stageCode, itemCount: calculatedItems.length, totalAmount, ...closedCase },
           userId,
         },
       });

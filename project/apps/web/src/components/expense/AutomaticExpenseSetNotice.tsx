@@ -7,6 +7,7 @@
  * dövizli matrah / beklenmeyen hata). Karar, metin ve aday listesi SUNUCUDANDIR; istemci neden üretmez, tutar hesaplamaz.
  * Oluşturulabilir sette kullanıcı hedefi seçip seti buradan oluşturur: açılış seti açılış ucundan, aşama seti aşama geçişinin
  * kimliğiyle (istek anahtarını sunucu geçişten türetir → aynı geçiş için tek set; çift tıklama ikinci talep yazmaz).
+ * Kapalı / arşivdeki dosyada (`closedCase`) set yalnız gerekçe yazılarak oluşturulur (FINAL R03 K-EK-07); uyarı metni sunucudandır.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -27,6 +28,8 @@ export interface AutomaticExpenseSetGap {
 export interface AutomaticExpenseSetStatus {
   caseId: string;
   target: { available: boolean; selectionRequired: boolean; candidates: Array<{ clientId: string; name: string }> };
+  /** Yalnız kapalı / arşivdeki dosyada: set gerekçesiz oluşturulamaz. */
+  closedCase?: { message: string };
   gaps: AutomaticExpenseSetGap[];
 }
 
@@ -35,6 +38,7 @@ const REASON_LABEL: Record<string, string> = {
   EXPENSE_TARGET_MISSING: "Alacaklı ilişkisi eksik",
   STAGE_EXPENSE_FX_BASIS_POLICY_MISSING: "Dövizli matrah",
   OPENING_EXPENSE_FX_BASIS_POLICY_MISSING: "Dövizli matrah",
+  EXPENSE_CLOSED_CASE_REASON_REQUIRED: "Gerekçe gerekli",
   AUTOMATIC_EXPENSE_SET_UNEXPECTED_FAILURE: "Beklenmeyen hata",
 };
 
@@ -51,6 +55,7 @@ export function AutomaticExpenseSetNotice({ caseId, refreshKey, onCreated }: Pro
   const [status, setStatus] = useState<AutomaticExpenseSetStatus | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [selected, setSelected] = useState<Record<string, string>>({});
+  const [reasons, setReasons] = useState<Record<string, string>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [result, setResult] = useState<{ key: string; ok: boolean; message: string } | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
@@ -60,7 +65,7 @@ export function AutomaticExpenseSetNotice({ caseId, refreshKey, onCreated }: Pro
   useEffect(() => {
     currentCase.current = caseId;
     inFlight.current = false;
-    setStatus(null); setSelected({}); setBusyKey(null); setResult(null); setLoadFailed(false);
+    setStatus(null); setSelected({}); setReasons({}); setBusyKey(null); setResult(null); setLoadFailed(false);
   }, [caseId]);
 
   useEffect(() => {
@@ -83,16 +88,17 @@ export function AutomaticExpenseSetNotice({ caseId, refreshKey, onCreated }: Pro
     };
   }, [caseId, refreshKey, reloadTick]);
 
-  const create = useCallback(async (gap: AutomaticExpenseSetGap, clientId: string | undefined) => {
+  const create = useCallback(async (gap: AutomaticExpenseSetGap, clientId: string | undefined, closedCaseReason: string | undefined) => {
     if (inFlight.current) return; // çift tıklama: ikinci istek başlatılmaz
     const key = gapKey(gap);
     const forCase = caseId;
+    const closedCase = closedCaseReason === undefined ? {} : { closedCaseReason };
     inFlight.current = true; setBusyKey(key); setResult(null);
     try {
       if (gap.kind === "OPENING") {
-        await apiClient.post(`/expense-requests/case/${forCase}/opening`, { clientId });
+        await apiClient.post(`/expense-requests/case/${forCase}/opening`, { clientId, ...closedCase });
       } else {
-        await apiClient.post(`/expense-requests/case/${forCase}/stage/${gap.stageCode}`, { automationTransitionId: gap.transitionId, clientId });
+        await apiClient.post(`/expense-requests/case/${forCase}/stage/${gap.stageCode}`, { automationTransitionId: gap.transitionId, clientId, ...closedCase });
       }
       if (currentCase.current !== forCase) return;
       setResult({ key, ok: true, message: `${gap.stageName} oluşturuldu.` });
@@ -138,6 +144,8 @@ export function AutomaticExpenseSetNotice({ caseId, refreshKey, onCreated }: Pro
   const orphanResult = result && !gaps.some((gap) => gapKey(gap) === result.key) ? result : null;
   const candidates = status?.target.candidates ?? [];
   const selectionRequired = status?.target.selectionRequired === true;
+  // Gerekçe yalnız bu ekrandan oluşturulabilen set için istenir
+  const closedCase = gaps.some((gap) => gap.creatable) ? status?.closedCase : undefined;
 
   return (
     <div data-testid="otomatik-masraf-seti-uyari" className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2">
@@ -147,11 +155,13 @@ export function AutomaticExpenseSetNotice({ caseId, refreshKey, onCreated }: Pro
           {orphanResult.message}
         </p>
       )}
+      {closedCase && <p data-testid="otomatik-masraf-seti-kapali-dosya" className="text-xs font-medium text-amber-900">{closedCase.message}</p>}
       {gaps.map((gap) => {
         const key = gapKey(gap);
         const chosen = selected[key] ?? "";
         const clientId = selectionRequired ? chosen || undefined : undefined;
-        const disabled = busyKey !== null || (selectionRequired && !chosen);
+        const closedCaseReason = closedCase ? (reasons[key] ?? "").trim() : undefined;
+        const disabled = busyKey !== null || (selectionRequired && !chosen) || closedCaseReason === "";
         return (
           <div key={key} data-testid="otomatik-masraf-seti-satir" data-reason={gap.reasonCode} className="rounded border border-amber-200 bg-white p-2 text-xs text-slate-700">
             <div className="flex items-center justify-between gap-2">
@@ -176,7 +186,20 @@ export function AutomaticExpenseSetNotice({ caseId, refreshKey, onCreated }: Pro
                     </select>
                   </label>
                 )}
-                <button type="button" disabled={disabled} onClick={() => create(gap, clientId)} className="rounded border border-amber-300 bg-amber-100 px-2 py-1 font-medium text-amber-900 disabled:opacity-50">
+                {closedCase && (
+                  <label className="block w-full">
+                    Kapalı dosyada masraf gerekçesi (zorunlu)
+                    <textarea
+                      aria-label={`${gap.stageName} kapalı dosya gerekçesi`}
+                      value={reasons[key] ?? ""}
+                      disabled={busyKey !== null}
+                      rows={2}
+                      onChange={(event) => setReasons((previous) => ({ ...previous, [key]: event.target.value }))}
+                      className="mt-1 block w-full rounded border px-2 py-1"
+                    />
+                  </label>
+                )}
+                <button type="button" disabled={disabled} onClick={() => create(gap, clientId, closedCaseReason)} className="rounded border border-amber-300 bg-amber-100 px-2 py-1 font-medium text-amber-900 disabled:opacity-50">
                   {busyKey === key ? "Oluşturuluyor…" : "Masraf setini oluştur"}
                 </button>
               </div>

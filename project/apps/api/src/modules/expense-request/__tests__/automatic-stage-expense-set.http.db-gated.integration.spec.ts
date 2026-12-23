@@ -355,6 +355,89 @@ describeWithDisposableDb('Otomatik aşama masraf seti — geçişe bağlı anaht
     });
   });
 
+  describe('kapalı / arşivdeki dosya (FINAL R03 K-EK-07): otomasyon gerekçe veremediği için set yazmaz; kullanıcı gerekçeyle tamamlar', () => {
+    const REASON = 'Kapanıştan sonra iade gelen tebligat';
+    const REQUIRED = { status: 409, code: 'EXPENSE_CLOSED_CASE_REASON_REQUIRED' };
+    const createdAudits = async (caseId: string) =>
+      (await prisma.expenseAuditLog.findMany({ where: { expenseRequest: { caseId }, action: 'CREATED' } })).map((row) => [row.userId, row.details]);
+
+    it('kapalı dosya: set yazılmaz; neden ve uyarı okunur; gerekçesiz tamamlama reddedilir, gerekçeyle geçişin anahtarıyla TEK set oluşur', async () => {
+      const caseId = await openCase('kapali', [clientA]);
+      await prisma.case.update({ where: { id: caseId }, data: { caseStatus: 'HITAM' } });
+      const { transitionId, key } = await advance(caseId, 'ENFORCEMENT');
+      expect(await setsOf(caseId)).toEqual([]);
+
+      const read = await status(caseId);
+      expect(read.body.closedCase).toEqual({ message: 'Dosya kapalı: masraf seti yalnız gerekçe yazılarak oluşturulur; gerekçe denetim kaydına yazılır.' });
+      expect(read.body.gaps).toEqual([
+        expect.objectContaining({ kind: 'STAGE_TRANSITION', stageCode: 'RE_NOTIFICATION', transitionId, reasonCode: 'EXPENSE_CLOSED_CASE_REASON_REQUIRED', creatable: true }),
+      ]);
+
+      const refused = await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: transitionId });
+      expect({ status: refused.status, code: refused.body.code }).toEqual(REQUIRED);
+      expect(await setsOf(caseId)).toEqual([]);
+
+      const created = await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: transitionId, closedCaseReason: REASON });
+      expect(created.status).toBe(201);
+      expect((await setsOf(caseId)).map((set) => ({ id: set.id, key: set.idempotencyKey, createdById: set.createdById }))).toEqual([{ id: created.body.id, key, createdById: adminId }]);
+      expect(await createdAudits(caseId)).toEqual([[adminId, expect.objectContaining({ stageCode: 'RE_NOTIFICATION', closedCaseReason: REASON, caseStatus: 'HITAM', caseArchived: false })]]);
+      expect((await status(caseId)).body.gaps).toEqual([]);
+    });
+
+    it('arşivdeki iki alacaklı dosya: neden hedef seçimidir, uyarı ayrıca döner; hedef ve gerekçe birlikte aranır (açılış ve aşama seti)', async () => {
+      const caseId = await openCase('arsiv', [clientA, clientB]);
+      const { transitionId } = await advance(caseId, 'ENFORCEMENT');
+      expect((await status(caseId)).body).not.toHaveProperty('closedCase'); // açık dosyada uyarı alanı yoktur
+      await prisma.case.update({ where: { id: caseId }, data: { isArchived: true } });
+
+      const read = await status(caseId);
+      expect(read.body.closedCase.message).toMatch(/^Dosya arşivde: masraf seti yalnız gerekçe yazılarak/);
+      expect(read.body.gaps.map((gap: Record<string, unknown>) => [gap.kind, gap.reasonCode, gap.creatable])).toEqual([
+        ['OPENING', 'EXPENSE_TARGET_REQUIRED', true], ['STAGE_TRANSITION', 'EXPENSE_TARGET_REQUIRED', true],
+      ]);
+
+      const create = {
+        stage: (body: object) => complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: transitionId, ...body }),
+        opening: (body: object) => http().post(`/expense-requests/case/${caseId}/opening`).set('x-test-user-id', adminId).send(body),
+      };
+      for (const run of Object.values(create)) {
+        const noTarget = await run({ closedCaseReason: REASON });
+        const noReason = await run({ clientId: clientB });
+        expect([noTarget.body.code, { status: noReason.status, code: noReason.body.code }]).toEqual(['EXPENSE_TARGET_REQUIRED', REQUIRED]);
+        expect((await run({ clientId: clientB, closedCaseReason: REASON })).status).toBe(201);
+      }
+      expect((await setsOf(caseId)).map((set) => [set.stageCode, set.clientId]).sort()).toEqual([['OPENING', clientB], ['RE_NOTIFICATION', clientB]]);
+      expect((await createdAudits(caseId)).map(([, details]) => details)).toEqual(
+        [1, 2].map(() => expect.objectContaining({ closedCaseReason: REASON, caseStatus: 'DERDEST', caseArchived: true })),
+      );
+      expect((await status(caseId)).body.gaps).toEqual([]);
+    });
+
+    it('olay yolu (tebligat süresi doldu): set kesin reddedilir, aşama değişir, olay tekrar denenmez; set gerekçeyle olayın anahtarıyla tamamlanır', async () => {
+      const caseId = await openCase('kapali-olay', [clientA]);
+      await prisma.case.update({ where: { id: caseId }, data: { isAutoMode: true, workflowStage: 'WAITING_RESPONSE', caseStatus: 'INFAZ' } });
+      const past = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+      const eventId = (await prisma.notificationQueue.create({
+        data: { tenantId, caseId, type: 'PAYMENT_ORDER', channel: 'E_TEBLIGAT', recipient: `borclu-k-${suffix}@example.test`, status: 'DELIVERED', deliveredAt: past, expiresAt: past } as never,
+      })).id;
+      const spy = jest.spyOn(expense, 'createStageExpenseSet');
+
+      await engine.processCase(caseId, tenantId, { propagateErrors: true });
+      await engine.processCase(caseId, tenantId, { propagateErrors: true });
+
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect((await prisma.case.findUniqueOrThrow({ where: { id: caseId } })).workflowStage).toBe('ENFORCEMENT');
+      expect(await setsOf(caseId)).toEqual([]);
+      const [gap, ...rest] = await stageGaps(caseId);
+      expect(rest).toEqual([]);
+      expect(gap).toMatchObject({ stageCode: 'RE_NOTIFICATION', reasonCode: 'EXPENSE_CLOSED_CASE_REASON_REQUIRED', creatable: true });
+
+      expect((await complete(caseId, 'RE_NOTIFICATION', { automationTransitionId: gap.transitionId, closedCaseReason: REASON })).status).toBe(201);
+      expect((await setsOf(caseId)).map((set) => set.idempotencyKey)).toEqual([eventIdempotencyKey('NOTIFICATION_EXPIRED', eventId)]);
+      expect(await stageGaps(caseId)).toEqual([]);
+    });
+  });
+
   describe('sınırlar', () => {
     it('anahtar kullanıcıdan alınmaz: automationTransitionId + idempotencyKey birlikte 400; kullanıcı `automation:` anahtarı 400', async () => {
       const caseId = await openCase('sinir-anahtar', [clientA, clientB]);

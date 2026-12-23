@@ -79,5 +79,7 @@ export interface AutomaticExpenseSetGap {
 export interface AutomaticExpenseSetStatus {
   caseId: string;
   target: { available: boolean; selectionRequired: boolean; candidates: Array<{ clientId: string; name: string }> };
+  /** Yalnız kapalı / arşivdeki dosyada: set gerekçesiz oluşturulamaz (FINAL R03 K-EK-07); metin sunucudandır. */
+  closedCase?: { message: string };
   gaps: AutomaticExpenseSetGap[];
 }

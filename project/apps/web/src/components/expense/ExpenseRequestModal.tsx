@@ -6,6 +6,7 @@ import { api, ExpenseItem } from "@/lib/api";
 import { notCalculableLabels, type CostPackageIncompleteSuggestion } from "@/lib/cost-package-suggestion";
 import { expenseSendRequestFailed, interpretExpenseSendResponse, type ExpenseSendUiState } from "@/lib/expense-send-result";
 import { createIdempotencyKey } from "@/lib/idempotency-key";
+import { toActionError } from "@/lib/action-error";
 
 interface ExpenseRequestModalProps {
   isOpen: boolean;
@@ -47,6 +48,9 @@ interface ComputedItem {
 // web İKİNCİ bağımsız sabit liste TAŞIMAZ. Katalog yüklenemezse manuel ekleme fail-closed kapanır.
 type ExpenseCatalogEntry = { value: string; label: string; manualDescriptionRequired: boolean };
 
+/** Sunucu, kapalı / arşivdeki dosyada gerekçesiz talebi bu kodla reddeder; hiçbir kayıt oluşmaz (FINAL R03 K-EK-07). */
+const CLOSED_CASE_REASON_REQUIRED = "EXPENSE_CLOSED_CASE_REASON_REQUIRED";
+
 export function ExpenseRequestModal({
   isOpen,
   onClose,
@@ -67,6 +71,8 @@ export function ExpenseRequestModal({
     createdRequestRef.current = null;
     setCreatedRequestId(null);
     setSendState(null);
+    setClosedCaseWarning(null);
+    setClosedCaseReason("");
   }, [caseId, clientId, isOpen]);
   // Paket modu vs manuel mod
   const [mode, setMode] = useState<"package" | "manual">(initialPackageCode ? "package" : "manual");
@@ -96,6 +102,10 @@ export function ExpenseRequestModal({
   const submittingRef = useRef(false);
   const [createdRequestId, setCreatedRequestId] = useState<string | null>(null);
   const [sendState, setSendState] = useState<ExpenseSendUiState | null>(null);
+  // Kapalı dosya uyarısı (metin sunucudan) ve zorunlu gerekçe. Reddedilen istek kayıt yazmadığı için gerekçeli istek AYNI istek
+  // anahtarıyla gider; gerekçe bu yüzden form imzasına girmez.
+  const [closedCaseWarning, setClosedCaseWarning] = useState<string | null>(null);
+  const [closedCaseReason, setClosedCaseReason] = useState("");
 
   // Paketleri yükle
   useEffect(() => {
@@ -251,6 +261,8 @@ export function ExpenseRequestModal({
     createKeyRef.current = null; // başarıdan sonra: bir sonraki talep yeni işlem, yeni anahtar
     setCreatedRequestId(null);
     setSendState(null);
+    setClosedCaseWarning(null);
+    setClosedCaseReason("");
   };
 
   // Talep oluşturulduysa pencere kapanırken form sıfırlanır (bir sonraki açılış eski talebin sonucunu göstermesin) ve dosya
@@ -259,6 +271,7 @@ export function ExpenseRequestModal({
   // Gönderim denenirken pencere kapanmaz (sonuç kaybolur / kapalı pencerede dolar). Yeniden denenebilir başarısızlık gösterilirken
   // kapatmak talebin kimliğini atar: o talep başka ekrandan gönderilemediği için kullanıcı onaylar.
   const retryPending = createdRequestId !== null && sendState !== null && sendState.kind !== "accepted" && sendState.retryable;
+  const closedCaseReasonNeeded = createdRequestId === null && closedCaseWarning !== null;
   const handleClose = () => {
     if (submittingRef.current) return;
     if (retryPending && !window.confirm("Bu talep için e-posta gönderilemedi. Pencereyi kapatırsanız aynı talep buradan yeniden gönderilemez. Kapatılsın mı?")) return;
@@ -296,6 +309,7 @@ export function ExpenseRequestModal({
       if (requestId === null) {
         // Aynı form içeriğinin yeniden denemesi aynı anahtarı gönderir (yanıt kaybolduysa sunucu mevcut talebi döndürür).
         const idempotencyKey = createKeyRef.current ?? (createKeyRef.current = createIdempotencyKey("expense-request"));
+        const closedCase = closedCaseReasonNeeded ? { closedCaseReason: closedCaseReason.trim() } : {};
         let request;
         if (mode === "package") {
           // Paket modunda - yeni API kullan
@@ -318,6 +332,7 @@ export function ExpenseRequestModal({
             sendEmail: false,
             paidByLawyer, // Avukat karşıladı flag'i
             idempotencyKey,
+            ...closedCase,
           });
         } else {
           // Manuel mod - eski API
@@ -331,6 +346,7 @@ export function ExpenseRequestModal({
               : notes || undefined,
             paidByLawyer, // Avukat karşıladı flag'i
             idempotencyKey,
+            ...closedCase,
           });
         }
         requestId = request?.id ?? null;
@@ -355,7 +371,9 @@ export function ExpenseRequestModal({
       onSuccess?.();
       onClose();
     } catch (error: any) {
-      alert(error.message || "Masraf talebi oluşturulamadı");
+      const failure = toActionError(error, "Masraf talebi oluşturulamadı");
+      if (failure.code === CLOSED_CASE_REASON_REQUIRED) setClosedCaseWarning(failure.message);
+      else alert(error.message || "Masraf talebi oluşturulamadı");
     } finally {
       submittingRef.current = false;
       setSaving(false);
@@ -689,6 +707,23 @@ export function ExpenseRequestModal({
           </fieldset>
         </div>
 
+        {/* Kapalı dosya uyarısı ve zorunlu gerekçe (sunucu gerekçesiz isteği reddettikten sonra; talep oluşunca kalkar) */}
+        {closedCaseReasonNeeded && (
+          <div data-testid="expense-closed-case" className="mx-5 mb-3 p-3 rounded-lg border bg-amber-50 border-amber-300 text-sm text-amber-900">
+            <p role="alert" className="font-medium">{closedCaseWarning}</p>
+            <label className="block mt-2">
+              Kapalı dosyada masraf gerekçesi (zorunlu)
+              <textarea
+                value={closedCaseReason}
+                onChange={(event) => setClosedCaseReason(event.target.value)}
+                disabled={loading}
+                rows={2}
+                className="mt-1 w-full border rounded-lg px-3 py-2 text-sm text-gray-900 focus:ring-2 focus:ring-amber-200 focus:border-amber-400 resize-none"
+              />
+            </label>
+          </div>
+        )}
+
         {/* Gönderim sonucu (talep oluşturulduktan sonra) */}
         {createdRequestId !== null && sendState !== null && (
           <div
@@ -742,7 +777,7 @@ export function ExpenseRequestModal({
           {(createdRequestId === null || (sendState !== null && sendState.kind !== "accepted" && (sendState.retryable || sendState.kind === 'approval')) || loading) && (
           <button
             onClick={handleSubmit}
-            disabled={loading || totalAmount <= 0 || packageIncomplete || (createdRequestId === null && !target)}
+            disabled={loading || totalAmount <= 0 || packageIncomplete || (createdRequestId === null && !target) || (closedCaseReasonNeeded && !closedCaseReason.trim())}
             className="px-4 py-2 text-sm bg-amber-600 text-white rounded-lg hover:bg-amber-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
           >
             {loading ? (
