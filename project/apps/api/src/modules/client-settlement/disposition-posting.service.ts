@@ -46,6 +46,8 @@ export const EXPENSE_REIMBURSEMENT_ERROR = {
   NOT_APPROVED: 'EXPENSE_REIMBURSEMENT_NOT_APPROVED',
   CURRENCY_MISMATCH: 'EXPENSE_REIMBURSEMENT_CURRENCY_MISMATCH',
   CLIENT_MISMATCH: 'EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH',
+  /** FINAL R01 D05-1 — çok alacaklı dosyada büro masraf iadesi satırının alacaklısı seçilmemiş. */
+  CREDITOR_REQUIRED: 'EXPENSE_REIMBURSEMENT_CREDITOR_REQUIRED',
   EXCEEDS_REMAINING: 'EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING',
 } as const;
 export type ExpenseReimbursementErrorCode = (typeof EXPENSE_REIMBURSEMENT_ERROR)[keyof typeof EXPENSE_REIMBURSEMENT_ERROR];
@@ -339,20 +341,21 @@ export class DispositionPostingService {
           if (er.status === 'CANCELLED') throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CANCELLED, `Reimbursement hedefi masraf CANCELLED (line ${l.id})`);
           if (er.expenseApprovalStatus !== 'APPROVED') throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.NOT_APPROVED, `Reimbursement hedefi masraf onaylı (APPROVED) değil (line ${l.id})`);
           if ((er.currency ?? 'TRY') !== disp.currency) throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CURRENCY_MISMATCH, `Cross-currency reimbursement yasak (line ${l.id})`);
-          // F06 R03 PR-4: alacaklı–müvekkil eşleşmesi (yetkili karar; kilit altında). Etkin alacaklı yoksa (CLUSTER kapsamında
-          // alacaklısı verilmemiş FIRM_EXPENSE_REIMBURSEMENT) eşleşme uygulanamaz → mevcut davranış korunur.
+          // F06 R03 PR-4 + FINAL R01 D05-1: alacaklı–müvekkil eşleşmesi HER iade satırında aranır (yetkili karar; kilit altında).
+          // Etkin alacaklısı olmayan satır kesinleşmez: çok alacaklı dosyada karardan önce onaylanmış alacaklısız firma satırı
+          // da burada kodlu 400 alır (satırlar onaydan sonra donuk olduğundan alacaklı burada tamamlanamaz / tahmin edilmez).
           const creditorCaseClientId = this.effectiveReimbursementCreditor(disp, l);
-          if (!creditorCaseClientId && l.type === 'CLIENT_EXPENSE_REIMBURSEMENT') {
-            throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CLIENT_MISMATCH, `Müvekkil masraf iadesi satırının alacaklısı yok (line ${l.id})`);
+          if (!creditorCaseClientId) {
+            throw l.type === CollectionDispositionLineType.FIRM_EXPENSE_REIMBURSEMENT
+              ? reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CREDITOR_REQUIRED, `Çok alacaklı dosyada büro masraf iadesi satırının alacaklısı seçilmemiş; dağıtım kesinleştirilemez. Dağıtım alacaklı seçilerek yeniden hazırlanmalıdır (line ${l.id})`)
+              : reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CLIENT_MISMATCH, `Müvekkil masraf iadesi satırının alacaklısı yok (line ${l.id})`);
           }
-          if (creditorCaseClientId) {
-            const creditor = await tx.caseClient.findFirst({
-              where: { id: creditorCaseClientId, caseId: disp.caseId, client: { tenantId } },
-              select: { clientId: true },
-            });
-            if (!creditor || creditor.clientId !== er.clientId) {
-              throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CLIENT_MISMATCH, `Masraf talebinin müvekkili iade satırının alacaklısıyla eşleşmiyor (line ${l.id})`);
-            }
+          const creditor = await tx.caseClient.findFirst({
+            where: { id: creditorCaseClientId, caseId: disp.caseId, client: { tenantId } },
+            select: { clientId: true },
+          });
+          if (!creditor || creditor.clientId !== er.clientId) {
+            throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CLIENT_MISMATCH, `Masraf talebinin müvekkili iade satırının alacaklısıyla eşleşmiyor (line ${l.id})`);
           }
           const remaining = await this.readService.computeExpenseRemaining(tx, tenantId, l.expenseRequestId, er.totalAmount, er.paidTotal);
           const reimbAmount = new Prisma.Decimal(l.amount);
@@ -836,6 +839,11 @@ export class DispositionPostingService {
         if (CLIENT_ATTRIBUTED.has(ln.type) && !caseClientId) {
           throw new BadRequestException(`Satır ${i}: çoklu-alacaklı (CLUSTER) ${ln.type} için caseClientId zorunlu`);
         }
+        // FINAL R01 D05-1: alacaklısız büro masraf iadesi satırında müvekkil eşleşmesi sınanamaz (masraf dosyadaki herhangi
+        // bir müvekkilin olabilir) → alacaklı zorunlu. Tek alacaklı kapsamında etkin alacaklı dağıtımınkidir; kural orada yok.
+        if (ln.type === CollectionDispositionLineType.FIRM_EXPENSE_REIMBURSEMENT && !caseClientId) {
+          throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CREDITOR_REQUIRED, `Satır ${i}: çok alacaklı dosyada büro masraf iadesi için alacaklı seçilmelidir`);
+        }
       }
       // FAZ-1b: reimbursement satırı bir ExpenseRequest'i kapatır → expenseRequestId ZORUNLU (1:1 binding;
       // hedef ExpenseRequest tam doğrulaması post()'ta finansal anda yapılır: APPROVED + remaining + currency).
@@ -859,7 +867,7 @@ export class DispositionPostingService {
 
   /**
    * F06 R03 PR-4 — iade satırının ETKİN alacaklısı: SINGLE_CASE_CLIENT kapsamında dağıtımın `caseClientId`'si; CLUSTER
-   * kapsamında satırın `caseClientId`'si (alacaklısı verilmemiş FIRM_EXPENSE_REIMBURSEMENT satırında null).
+   * kapsamında satırın `caseClientId`'si (null yalnız D05-1'den önce yazılmış alacaklısız firma satırında; kesinleşmez).
    * Callers: assertReimbursementTargetsBindable (recommend), post() iade doğrulaması.
    */
   private effectiveReimbursementCreditor(
@@ -923,10 +931,10 @@ export class DispositionPostingService {
       if ((request.currency ?? 'TRY') !== disp.currency) {
         throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CURRENCY_MISMATCH, `Satır ${index}: masraf talebinin para birimi dağıtımın para birimiyle (${disp.currency}) aynı olmalı`);
       }
+      // Eşleşme her iade satırında aranır; alacaklısı olmayan satırda sessizce atlanmaz (CLUSTER'da alacaklı zorunluluğu:
+      // resolveLines, D05-1).
       const creditorId = this.effectiveReimbursementCreditor(disp, line);
-      // Müvekkil iadesi satırı alacaklısız olamaz (eşleşme sessizce atlanmaz); alacaklısız kalabilen tek satır
-      // CLUSTER kapsamındaki firma mahsubudur.
-      if ((!creditorId && line.type === 'CLIENT_EXPENSE_REIMBURSEMENT') || (creditorId && clientIdByCreditor.get(creditorId) !== request.clientId)) {
+      if (!creditorId || clientIdByCreditor.get(creditorId) !== request.clientId) {
         throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CLIENT_MISMATCH, `Satır ${index}: masraf talebinin müvekkili satırın alacaklısıyla eşleşmiyor`);
       }
       requestedByExpense.set(expenseRequestId, (requestedByExpense.get(expenseRequestId) ?? new Prisma.Decimal(0)).plus(line.amount));

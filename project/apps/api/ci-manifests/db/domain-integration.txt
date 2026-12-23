@@ -238,6 +238,9 @@ src/modules/greeting/__tests__/greeting-delivery-outcome.db-gated.integration.sp
 #   F04 (posting / cancellation / reversal race): gercek PostgreSQL uzerinde iki commit
 #   sirasini bariyerlerle dogrular; kilitli Collection okumasi ve pre-post CAS regresyonu.
 src/modules/client-settlement/__tests__/f04-posting-reversal-race.db-gated.integration.spec.ts
+#   FINAL R01 D05-1 (FINAL R03 paket G): cok alacakli dosyada buro masraf iadesi satirinda alacakli zorunlu (gercek HTTP + PostgreSQL;
+#     sentetik): oneride ve kesinlestirmede kodlu 400, iz yok; alacakli secilince eslesme aranir; tek alacakli dosyada davranis ayni.
+src/modules/client-settlement/__tests__/disposition-firm-reimbursement-creditor.http.db-gated.integration.spec.ts
 #   B10-EXECUTION-AUTHORITY-REVOCATION-RACE-R01: yurutme yetkisi (Lawyer->User FOR SHARE) ile gercek
 #     LawyerService.update/delete iptallerinin gercek PostgreSQL'de serilesmesi; kilitsiz mutasyon 3 testi kirar.
 src/modules/office-approval/__tests__/execution-authority-revocation-race.db-gated.integration.spec.ts
