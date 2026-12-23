@@ -553,6 +553,8 @@ src/modules/claim-liability/__tests__/claim-liability-collection.db-gated.integr
 src/modules/claim-liability/__tests__/claim-liability-selection.http.db-gated.integration.spec.ts
 src/modules/claim-liability/__tests__/claim-liability-rollback-compat.db-gated.integration.spec.ts
 src/modules/client-intel-statement/__tests__/client-intel-terminal-race.http.db-gated.integration.spec.ts
+# FINAL-R03 K-EK-09: istihbarat beyani ekleme / geri alma / yanlis cikti / duzeltme dosya gorunum kapsaminda; kapsam disi = var olmayan (404), yazim 0; yetki (403) ve kapali ayar davranisi ayni
+src/modules/client-intel-statement/__tests__/client-intel-statement-write-scope-r03.http.db-gated.integration.spec.ts
 src/modules/poa/__tests__/poa-case-links.http.db-gated.integration.spec.ts
 # F08 R03 PR-7: vekalet atomik yazim + okuma yanitinda ic dosya yolu yok (gercek PostgreSQL)
 src/modules/poa/__tests__/poa-atomic-write-f08.db-gated.integration.spec.ts
