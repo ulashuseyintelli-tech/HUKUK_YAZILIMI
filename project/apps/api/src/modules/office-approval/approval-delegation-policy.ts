@@ -1,9 +1,10 @@
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { ConflictException } from '@nestjs/common';
 import { FINANCIAL_CASE_CLOSE_STATUSES } from "../case-status/financial-case-close.constants";
 import { LegalCaseStatus, Prisma, type ApprovalDelegation, type OfficeApprovalRequest } from '@prisma/client';
 import { approvalIdentityCandidates, readApprovalPeople } from '../../common/approval-identity';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
+import { approvalRefusal } from './office-approval-refusal';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import type { CaseViewScopeService } from '../case/case-view-scope.service';
 import { clientCaseObjectScope } from '../client/client-object-scope';
@@ -20,7 +21,7 @@ export function isDelegable(request: Pick<Request, 'actionCode' | 'targetType'>)
 /** Yönetim, karar ve masraf gönderimi aynı sırayı kullanır. User kilidi yeni kartın FK kontrolünü de bekletir. */
 export async function lockApprovalPeople(tx: Db, tenantId: string, userIds: string[]) {
   const ids = [...new Set(userIds)];
-  if (!ids.length) throw new ForbiddenException();
+  if (!ids.length) throw approvalRefusal(403, 'OFFICE_APPROVAL_NOT_ELIGIBLE', 'Yetkiniz yok');
   // F04 kişi kilitlerini sıralar. Eski sürümlerle birlikte çalışırken olası ters sırada
   // yalnız bu üç kilit için beklemeyi sınırla, daha dar oturum sınırını genişletme.
   const [previous] = await tx.$queryRaw<{ setting: string }[]>`
@@ -123,6 +124,35 @@ export async function currentDelegations(db: Db, tenantId: string, delegateUserI
   }).map(row => ({ ...row, assessedAt: instant }));
 }
 
+/**
+ * S04-B1 — devralanın bu işlem için devri neden karar yetkisi vermiyor: yürürlükte devir varsa bu talebe uymuyordur; yoksa
+ * EN SON verilen devrin durumu. Devir kaydı yoksa undefined. Yalnız ret nedenidir, yetki ÜRETMEZ; kişi yalnız KENDİSİNE
+ * verilmiş devri öğrenir (aynı bilgi GET /approval-delegations yanıtındadır).
+ */
+export async function delegationRefusal(db: Db, tenantId: string, delegateUserId: string, actionCode: string) {
+  const rows = await db.approvalDelegation.findMany({
+    where: { tenantId, delegateUserId, actionCodes: { has: actionCode } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { startsAt: true, endsAt: true, revokedAt: true },
+  });
+  if (!rows.length) return undefined;
+  const now = await decisionTime(db);
+  const [latest] = rows;
+  if (rows.some(row => !row.revokedAt && row.startsAt <= now && row.endsAt > now)) {
+    return approvalRefusal(403, 'APPROVAL_DELEGATION_NOT_APPLICABLE',
+      'Onay yetkisi yok: size verilen onay devri bu talepte kullanılamaz. Devreden ve devralan talepten bağımsız olmalı, ikisi de dosyayı görebilmeli ve devir geçerliliğini korumalıdır.');
+  }
+  if (latest.revokedAt) {
+    return approvalRefusal(403, 'APPROVAL_DELEGATION_REVOKED',
+      'Onay yetkisi yok: size verilen onay devri geri alındı. Gerekiyorsa devreden avukattan yeni devir isteyin.');
+  }
+  return latest.startsAt > now
+    ? approvalRefusal(403, 'APPROVAL_DELEGATION_NOT_STARTED',
+      'Onay yetkisi yok: size verilen onay devri henüz başlamadı. Başlangıç saati "Onay yetkisi devri" ekranında yazar.')
+    : approvalRefusal(403, 'APPROVAL_DELEGATION_EXPIRED',
+      'Onay yetkisi yok: size verilen onay devrinin süresi doldu. Gerekiyorsa devreden avukattan yeni devir isteyin.');
+}
+
 /** Aynı süzgeç liste, detay, gösterge, kilitli karar ve onaylı gönderimde çalışır. */
 export async function applicableDelegations(
   db: Db, requests: Request[], rows: (ApprovalDelegation & { assessedAt: Date })[], scope?: CaseViewScopeService,
@@ -143,7 +173,9 @@ export async function applicableDelegations(
   });
   if (!rows.length || !relevant.length) return matches;
   const tenantId = relevant[0].tenantId;
-  if (relevant.some(r => r.tenantId !== tenantId) || rows.some(r => r.tenantId !== tenantId)) throw new ForbiddenException();
+  if (relevant.some(r => r.tenantId !== tenantId) || rows.some(r => r.tenantId !== tenantId)) {
+    throw approvalRefusal(403, 'OFFICE_APPROVAL_NOT_ELIGIBLE', 'Yetkiniz yok');
+  }
   const expenseIds = relevant.filter(r => r.targetType === 'ExpenseRequest').map(r => r.targetRef);
   const expenses = expenseIds.length ? await db.expenseRequest.findMany({
     where: { tenantId, id: { in: expenseIds } }, select: { id: true, createdById: true, caseId: true, clientId: true },
@@ -221,19 +253,20 @@ export async function lockDelegatedDecision(
       targetType: req.targetType, targetRef, status: 'PENDING_APPROVAL', payloadHash: req.payloadHash },
   });
   if (!current || (current.expiresAt && current.expiresAt <= now) || stableJsonHash(current.savedIntent) !== current.payloadHash) {
-    throw new ForbiddenException('Karar isteği artık geçerli değil.');
+    throw approvalRefusal(403, 'OFFICE_APPROVAL_REQUEST_STALE', 'Karar isteği artık geçerli değil.');
   }
   const rows = await currentDelegations(tx, tenantId, actorId, selected.id, now);
   const matched = (await applicableDelegations(tx, [current], rows, scope)).get(req.id)?.[0];
   if (!matched || matched.delegatorUserId !== selected.delegatorUserId) {
-    throw new ForbiddenException('Onay devri geçersiz.');
+    throw (await delegationRefusal(tx, tenantId, actorId, req.actionCode))
+      ?? approvalRefusal(403, 'APPROVAL_DELEGATION_NOT_APPLICABLE', 'Onay devri geçersiz.');
   }
   return { authority: 'DELEGATED', delegationId: matched.id, delegatorUserId: matched.delegatorUserId, decidedAt: now.toISOString() };
 }
 
 export async function lockDelegationTarget(tx: Db, tenantId: string, caseId: string) {
   const targets = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Case" WHERE "tenantId" = ${tenantId} AND id = ${caseId} FOR SHARE`;
-  if (!targets.length) throw new ForbiddenException();
+  if (!targets.length) throw approvalRefusal(403, 'APPROVAL_DELEGATION_NOT_APPLICABLE', 'Onay devri geçersiz.');
   await tx.$queryRaw`SELECT id FROM "CaseLawyer" WHERE "caseId" = ${caseId} ORDER BY id FOR SHARE`;
   await tx.$queryRaw`SELECT id FROM "CaseClient" WHERE "caseId" = ${caseId} ORDER BY id FOR SHARE`;
 }

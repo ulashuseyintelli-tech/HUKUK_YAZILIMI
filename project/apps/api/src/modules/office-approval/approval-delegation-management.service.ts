@@ -1,12 +1,11 @@
-import {
-  BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { Prisma, type ApprovalDelegation } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import {
   DELEGABLE_ACTIONS, decisionTime, delegationPrincipals, lockApprovalPeople,
 } from './approval-delegation-policy';
+import { approvalRefusal } from './office-approval-refusal';
 
 export interface CreateDelegationInput {
   delegateUserId: string;
@@ -18,8 +17,11 @@ export interface CreateDelegationInput {
 type Principals = Awaited<ReturnType<typeof delegationPrincipals>>;
 type DelegationStatus = 'REVOKED' | 'EXPIRED' | 'INVALID' | 'SCHEDULED' | 'ACTIVE';
 
+const actorNotEligible = () => approvalRefusal(403, 'APPROVAL_DELEGATION_ACTOR_NOT_ELIGIBLE', 'Yetkiniz yok');
+const delegationNotFound = () => approvalRefusal(404, 'APPROVAL_DELEGATION_NOT_FOUND', 'Devir bulunamadı.');
+
 function requireActor(tenantId: string, actorUserId: string) {
-  if (!tenantId || !actorUserId) throw new ForbiddenException('Yetkiniz yok');
+  if (!tenantId || !actorUserId) throw actorNotEligible();
 }
 
 export const WITH_TIME_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})$/;
@@ -27,7 +29,7 @@ export const WITH_TIME_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,
 function timestamp(value: string) {
   // Saat dilimi belirtilmeyen zamanı sunucunun yerel saatine göre yorumlama.
   if (typeof value !== 'string' || !WITH_TIME_ZONE.test(value) || !Number.isFinite(Date.parse(value))) {
-    throw new BadRequestException('Saat dilimi içeren bir tarih ve saat girin.');
+    throw approvalRefusal(400, 'APPROVAL_DELEGATION_TIME_INVALID', 'Saat dilimi içeren bir tarih ve saat girin.');
   }
   return new Date(value);
 }
@@ -71,7 +73,7 @@ export class ApprovalDelegationManagementService {
       });
       const ids = new Set([actorUserId, ...rows.flatMap(row => [row.delegatorUserId, row.delegateUserId])]);
       const people = await delegationPrincipals(tx, tenantId, [...ids]);
-      if (!people.has(actorUserId)) throw new ForbiddenException('Yetkiniz yok');
+      if (!people.has(actorUserId)) throw actorNotEligible();
       const now = await decisionTime(tx);
       return rows.map(row => present(row, people, now));
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
@@ -83,7 +85,7 @@ export class ApprovalDelegationManagementService {
     return this.prisma.$transaction(async tx => {
       const people = await delegationPrincipals(tx, tenantId);
       const actor = people.get(actorUserId);
-      if (!actor?.direct) throw new ForbiddenException('Yetkiniz yok');
+      if (!actor?.direct) throw actorNotEligible();
       return [...people.values()]
         .filter(candidate => candidate.person !== actor.person)
         .map(({ id, name, surname }) => ({ userId: id, name, surname }))
@@ -98,31 +100,31 @@ export class ApprovalDelegationManagementService {
     if (!delegateUserId || !Array.isArray(actionCodes) || !actionCodes.length ||
         new Set(actionCodes).size !== actionCodes.length ||
         !actionCodes.every(code => DELEGABLE_ACTIONS.some(allowed => allowed === code))) {
-      throw new BadRequestException('Geçersiz devir kapsamı.');
+      throw approvalRefusal(400, 'APPROVAL_DELEGATION_SCOPE_INVALID', 'Geçersiz devir kapsamı.');
     }
     const startsAt = timestamp(input.startsAt);
     const endsAt = timestamp(input.endsAt);
-    if (endsAt <= startsAt) throw new BadRequestException('Bitiş başlangıçtan sonra olmalıdır.');
+    if (endsAt <= startsAt) throw approvalRefusal(400, 'APPROVAL_DELEGATION_PERIOD_INVALID', 'Bitiş başlangıçtan sonra olmalıdır.');
 
     return this.prisma.$transaction(async tx => {
       // Office FK kontrolünü kişi kilitlerinden önce al. Ayrılış Office FOR UPDATE ile başlar.
       const office = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Office" WHERE "tenantId" = ${tenantId} FOR KEY SHARE`;
-      if (!office.length) throw new NotFoundException('Büro bulunamadı.');
+      if (!office.length) throw approvalRefusal(404, 'APPROVAL_DELEGATION_OFFICE_NOT_FOUND', 'Büro bulunamadı.');
       const ids = [actorUserId, delegateUserId];
       // İki tarafın kilidi aynı çiftin eşzamanlı isteklerini de sıraya alır.
       await lockApprovalPeople(tx, tenantId, ids);
       const people = await delegationPrincipals(tx, tenantId, ids);
       const owner = people.get(actorUserId);
-      if (!owner?.direct) throw new ForbiddenException('Yetkiniz yok');
+      if (!owner?.direct) throw actorNotEligible();
       const delegate = people.get(delegateUserId);
       if (!delegate) {
         const local = await tx.user.findFirst({ where: { id: delegateUserId, tenantId }, select: { id: true } });
-        if (!local) throw new NotFoundException('Avukat bulunamadı.');
-        throw new ForbiddenException('Bu kişiye onay yetkisi devredilemez.');
+        if (!local) throw approvalRefusal(404, 'APPROVAL_DELEGATION_DELEGATE_NOT_FOUND', 'Avukat bulunamadı.');
+        throw approvalRefusal(403, 'APPROVAL_DELEGATION_DELEGATE_NOT_ELIGIBLE', 'Bu kişiye onay yetkisi devredilemez.');
       }
-      if (owner.person === delegate.person) throw new ForbiddenException('Kendinize devir yapamazsınız.');
+      if (owner.person === delegate.person) throw approvalRefusal(403, 'APPROVAL_DELEGATION_TO_SELF', 'Kendinize devir yapamazsınız.');
       const now = await decisionTime(tx);
-      if (endsAt <= now) throw new BadRequestException('Bitiş gelecekte olmalıdır.');
+      if (endsAt <= now) throw approvalRefusal(400, 'APPROVAL_DELEGATION_PERIOD_PAST', 'Bitiş gelecekte olmalıdır.');
       const parties = {
         tenantId, delegatorUserId: actorUserId, delegateUserId,
         delegatorProof: owner.proof, delegateProof: delegate.proof,
@@ -134,7 +136,7 @@ export class ApprovalDelegationManagementService {
         },
         select: { id: true },
       });
-      if (overlap) throw new ConflictException('Bu kişi ve işlem için çakışan bir devir var.');
+      if (overlap) throw approvalRefusal(409, 'APPROVAL_DELEGATION_OVERLAP', 'Bu kişi ve işlem için çakışan bir devir var.');
       const row = await tx.approvalDelegation.create({
         data: { ...parties, createdById: actorUserId, actionCodes, startsAt, endsAt, createdAt: now },
       });
@@ -146,23 +148,23 @@ export class ApprovalDelegationManagementService {
   /** Çağrıldığı yerler: ApprovalDelegationController.revoke() -> POST /approval-delegations/:id/revoke. */
   async revoke(tenantId: string, actorUserId: string, id: string) {
     requireActor(tenantId, actorUserId);
-    if (!id) throw new NotFoundException('Devir bulunamadı.');
+    if (!id) throw delegationNotFound();
     return this.prisma.$transaction(async tx => {
       const parties = await tx.approvalDelegation.findFirst({
         where: { tenantId, id }, select: { delegatorUserId: true, delegateUserId: true },
       });
-      if (!parties) throw new NotFoundException('Devir bulunamadı.');
-      if (parties.delegatorUserId !== actorUserId) throw new ForbiddenException('Yetkiniz yok');
+      if (!parties) throw delegationNotFound();
+      if (parties.delegatorUserId !== actorUserId) throw approvalRefusal(403, 'APPROVAL_DELEGATION_NOT_OWNER', 'Yetkiniz yok');
 
       const ids = [actorUserId, parties.delegateUserId];
       await lockApprovalPeople(tx, tenantId, ids);
       await tx.$queryRaw`SELECT "id" FROM "ApprovalDelegation"
         WHERE "tenantId" = ${tenantId} AND "id" = ${id} FOR UPDATE`;
       const row = await tx.approvalDelegation.findFirst({ where: { id, tenantId, ...parties } });
-      if (!row) throw new NotFoundException('Devir bulunamadı.');
+      if (!row) throw delegationNotFound();
       const people = await delegationPrincipals(tx, tenantId, ids);
       // Doğrudan yetki kaybolsa da geçerli kimliğiyle devir sahibi, kendi kaydını geri alabilir.
-      if (!people.has(actorUserId)) throw new ForbiddenException('Yetkiniz yok');
+      if (!people.has(actorUserId)) throw actorNotEligible();
       const now = await decisionTime(tx);
       if (row.revokedAt) return present(row, people, now);
       const revoked = await tx.approvalDelegation.update({

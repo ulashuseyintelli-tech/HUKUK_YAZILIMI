@@ -10,6 +10,7 @@ import {
   isDomainOwnedApproval,
   domainOwnedApprovalGuidance,
 } from "./domain-owned-approval";
+import { decisionRefusalText } from "./decision-refusal";
 
 type DecisionKind = "approve" | "reject" | "revision" | "approve-with-changes" | "cancel";
 
@@ -119,7 +120,7 @@ export function OfficeApprovalDecisionActions({ detail, currentUserId, onDecided
       setActiveAction(null);
       onDecided(updated);
     } catch (e: any) {
-      setError(e?.message || "İşlem başarısız oldu");
+      setError(decisionRefusalText(e) ?? (e?.message || "İşlem başarısız oldu"));
     } finally {
       setSubmitting(false);
     }

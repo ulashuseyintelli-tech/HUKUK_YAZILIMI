@@ -1,8 +1,9 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { isUsableApproverCard } from '../../common/approval-identity';
 import { PrismaService } from '../../prisma/prisma.service';
 import { lockAndAssertExecutionRole } from './office-approval-execution-authority';
+import { approvalRefusal } from './office-approval-refusal';
 import { Capacity } from '../policy-engine/types/effective-permission.types';
 
 /** PayoutApprovalPolicy.assertEligible ve onay kutusundaki bağımsız kişi sayımı. Kartı pasif hesap onaycı değildir (B03-c). */
@@ -73,8 +74,8 @@ export class PayoutApprovalPolicy {
       },
     });
     if (!isPayoutApprover(user, tenantId)) {
-      throw new ForbiddenException(
-        'Payout onay yetkisi yok (aktif, aynı tenant, PARTNER/MANAGER veya yetkilendirilmiş avukat gerekir).',
+      throw approvalRefusal(
+        403, 'OFFICE_APPROVAL_NOT_ELIGIBLE', 'Payout onay yetkisi yok (aktif, aynı tenant, PARTNER/MANAGER veya yetkilendirilmiş avukat gerekir).',
       );
     }
     return user!.lawyer!.lawyerRank as Capacity;

@@ -9,6 +9,7 @@ import {
   createApprovalDelegation, getApprovalDelegations, getDelegationCandidates, revokeApprovalDelegation,
   type ApprovalDelegation, type CreateDelegation, type DelegationCandidate,
 } from "@/lib/work-distribution-api";
+import { delegationRejection } from "./delegation-refusal";
 
 type Action = CreateDelegation["actionCodes"][number];
 type Change =
@@ -61,16 +62,6 @@ function matches(row: ApprovalDelegation, change: Change, actorId: string) {
   return !previousIds.has(row.id) && row.delegateUserId === input.delegateUserId &&
     Date.parse(row.startsAt) === Date.parse(input.startsAt) && Date.parse(row.endsAt) === Date.parse(input.endsAt) &&
     row.actionCodes.length === input.actionCodes.length && input.actionCodes.every(code => row.actionCodes.includes(code));
-}
-
-function rejection(status?: number) {
-  switch (status) {
-    case 400: return "Devir bilgilerini ve tarih aralığını kontrol edin.";
-    case 401: return "Oturum doğrulanamadı.";
-    case 403: return "Bu işlem için yetkiniz yok.";
-    case 404: return "Devir veya avukat bulunamadı.";
-    case 409: return "Bu kişi ve işlem için çakışan bir devir var.";
-  }
 }
 
 export default function ApprovalDelegationsPage() {
@@ -156,9 +147,7 @@ function Delegations({ actorId }: { actorId: string }) {
       } catch (error) {
         if (!isMounted()) return;
         const status = statusOf(error);
-        const code = (error as { body?: { code?: string } } | null)?.body?.code;
-        const text = status === 409 && code === "APPROVAL_AUTHORITY_CONFLICT"
-          ? "Yetki güncelleniyor. Devir listesini kontrol edin." : rejection(status);
+        const text = delegationRejection(error);
         if (text) {
           setNotice({ text, error: true });
           if (status === 401 || status === 403 || status === 404 || status === 409) await read(unconfirmed, false);

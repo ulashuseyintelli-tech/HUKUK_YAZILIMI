@@ -24,14 +24,7 @@
 //    (403 OFFICE_APPROVAL_DECISION_DENIED_VIEWER); bağlı avukatın rütbesi/delegasyonu bu yasağı aşmaz. Okuma ve
 //    yürütme bağlamları DEĞİŞMEDİ (bkz. assertApprovalDecisionRoleAllowed).
 
-import {
-  Injectable,
-  NotFoundException,
-  BadRequestException,
-  Optional,
-  ForbiddenException,
-  ConflictException,
-} from '@nestjs/common';
+import { Injectable, Optional, ForbiddenException, ConflictException } from '@nestjs/common';
 import {
   Prisma,
   OfficeApprovalRequest,
@@ -58,10 +51,12 @@ import {
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { lockExpenseRequest } from '../expense-request/expense-request-lock';
 import {
-  applicableDelegations, currentDelegations, decisionTime, isDelegable, lockApprovalPeople, lockDelegatedDecision, type DecisionBasis,
+  applicableDelegations, currentDelegations, decisionTime, delegationRefusal, isDelegable, lockApprovalPeople, lockDelegatedDecision,
+  type DecisionBasis,
 } from './approval-delegation-policy';
 import { isDirectOfficeApprover, readApprovalAvailability, type Availability } from './office-approval-availability';
 import { assertGenericDecisionAllowed } from './office-approval-domain-ownership';
+import { approvalRefusal, approvalRequestNotFound, withTargetRefusalCode } from './office-approval-refusal';
 import { assertApprovalDecisionRole, isOfficeWriteDeniedForRole } from './office-write-role.policy';
 import { lockAndAssertExecutionRole, lockExecutionActorRows } from './office-approval-execution-authority';
 
@@ -191,7 +186,7 @@ export class OfficeApprovalService {
 
   /** Approver PENDING talebi REJECTED yapar. Gerekçe (note) ZORUNLU. İç taslak silinmez; dış-etki oluşmaz. */
   async reject(id: string, approverUserId: string, note: string): Promise<OfficeApprovalRequest> {
-    if (!note || !note.trim()) throw new BadRequestException('Reddetme gerekçesi zorunludur.');
+    if (!note || !note.trim()) throw approvalRefusal(400, 'OFFICE_APPROVAL_NOTE_REQUIRED', 'Reddetme gerekçesi zorunludur.');
     const req = await this.requireRequest(id);
     assertGenericDecisionAllowed(req.actionCode);
     this.assertStatus(req, OfficeApprovalStatus.PENDING_APPROVAL);
@@ -212,7 +207,7 @@ export class OfficeApprovalService {
     note?: string,
   ): Promise<OfficeApprovalRequest> {
     if (replacementSavedIntent === undefined || replacementSavedIntent === null) {
-      throw new BadRequestException('Değiştirilmiş niyet (replacementSavedIntent) zorunludur.');
+      throw approvalRefusal(400, 'OFFICE_APPROVAL_REPLACEMENT_REQUIRED', 'Değiştirilmiş niyet (replacementSavedIntent) zorunludur.');
     }
     const req = await this.requireRequest(id);
     assertGenericDecisionAllowed(req.actionCode);
@@ -242,7 +237,7 @@ export class OfficeApprovalService {
    * /// </remarks>
    */
   async requestRevision(id: string, approverUserId: string, note: string): Promise<OfficeApprovalRequest> {
-    if (!note || !note.trim()) throw new BadRequestException('Revizyon notu zorunludur.');
+    if (!note || !note.trim()) throw approvalRefusal(400, 'OFFICE_APPROVAL_NOTE_REQUIRED', 'Revizyon notu zorunludur.');
     const req = await this.requireRequest(id);
     // CLF-O0-01 (owner GO 2026-09-10): PR-1.3 kapısı burada da — domain-owned talep genel kutudan REVISION_REQUESTED'a
     // çekilemez (FD sürümü tüketilmiş talebi kurtaramaz). Durum / öz-onay / yetki denetiminden ve her yazmadan ÖNCE.
@@ -268,7 +263,7 @@ export class OfficeApprovalService {
     const req = await this.requireRequest(id);
     this.assertStatus(req, OfficeApprovalStatus.PENDING_APPROVAL);
     if (byUserId !== req.requesterUserId) {
-      throw new ForbiddenException('Yalnız talep sahibi iptal edebilir.');
+      throw approvalRefusal(403, 'OFFICE_APPROVAL_NOT_REQUESTER', 'Yalnız talep sahibi iptal edebilir.');
     }
     // FD İPTAL SINIRI: domain-owned talep genel kutudan tüketilemez (FD sürümü CANCELLED talebi kurtaramaz).
     assertGenericDecisionAllowed(req.actionCode);
@@ -278,11 +273,11 @@ export class OfficeApprovalService {
         where: { id, status: OfficeApprovalStatus.PENDING_APPROVAL },
         data: { status: OfficeApprovalStatus.CANCELLED, decidedAt: new Date() },
       });
-      if (res.count === 0) throw new ConflictException('Talep eszamanli degistirildi.');
+      if (res.count === 0) throw approvalRefusal(409, 'OFFICE_APPROVAL_CONCURRENT_CHANGE', 'Talep eszamanli degistirildi.');
       updated = await this.requireRequestInTransaction(tx, id);
-      await this.domainSync?.syncAfterDecision(tx, updated);
+      await this.syncDomainAfterDecision(tx, updated);
     });
-    if (!updated) throw new ConflictException('Talep eszamanli degistirildi.');
+    if (!updated) throw approvalRefusal(409, 'OFFICE_APPROVAL_CONCURRENT_CHANGE', 'Talep eszamanli degistirildi.');
     await this.auditLog('OFFICE_APPROVAL_CANCELLED', updated, byUserId);
     return updated;
   }
@@ -480,9 +475,9 @@ export class OfficeApprovalService {
    * /// </remarks>
    */
   async getByIdForTenant(id: string, tenantId: string): Promise<OfficeApprovalRequest> {
-    if (!tenantId) throw new NotFoundException('Onay talebi bulunamadı.');
+    if (!tenantId) throw approvalRequestNotFound();
     const req = await this.prisma.officeApprovalRequest.findFirst({ where: { id, tenantId } });
-    if (!req) throw new NotFoundException('Onay talebi bulunamadı.');
+    if (!req) throw approvalRequestNotFound();
     return req;
   }
 
@@ -490,19 +485,19 @@ export class OfficeApprovalService {
 
   private async requireRequest(id: string): Promise<OfficeApprovalRequest> {
     const req = await this.prisma.officeApprovalRequest.findUnique({ where: { id } });
-    if (!req) throw new NotFoundException('Onay talebi bulunamadı.');
+    if (!req) throw approvalRequestNotFound();
     return req;
   }
 
   private async requireRequestInTransaction(tx: Prisma.TransactionClient, id: string): Promise<OfficeApprovalRequest> {
     const req = await tx.officeApprovalRequest.findUnique({ where: { id } });
-    if (!req) throw new NotFoundException('Onay talebi bulunamadi.');
+    if (!req) throw approvalRequestNotFound();
     return req;
   }
 
   private assertStatus(req: OfficeApprovalRequest, expected: OfficeApprovalStatus): void {
     if (req.status !== expected) {
-      throw new ConflictException(`Onay talebi '${req.status}' durumunda; '${expected}' bekleniyordu.`);
+      throw approvalRefusal(409, 'OFFICE_APPROVAL_STATUS_CONFLICT', `Onay talebi '${req.status}' durumunda; '${expected}' bekleniyordu.`);
     }
   }
 
@@ -547,7 +542,7 @@ export class OfficeApprovalService {
     db: Prisma.TransactionClient = this.prisma,
   ): Promise<void> {
     if (await this.isSameApprovalIdentity(approverUserId, req.requesterUserId, req.tenantId, db)) {
-      throw new BadRequestException('SELF_APPROVAL_FORBIDDEN: Kendi talebinizi onaylayamaz/reddedemezsiniz.');
+      throw approvalRefusal(400, 'SELF_APPROVAL_FORBIDDEN', 'SELF_APPROVAL_FORBIDDEN: Kendi talebinizi onaylayamaz/reddedemezsiniz.');
     }
   }
 
@@ -611,7 +606,7 @@ export class OfficeApprovalService {
   async assertApproverExecutionAuthorityInTx(tx: Prisma.TransactionClient, userId: string, tenantId: string): Promise<void> {
     await lockAndAssertExecutionRole(tx, userId);
     if (!(await this.isApproverEligible(userId, tenantId, tx))) {
-      throw new ForbiddenException('Onay yetkisi yok (PARTNER veya yetkilendirilmiş avukat gerekir)');
+      throw approvalRefusal(403, 'OFFICE_APPROVAL_NOT_ELIGIBLE', 'Onay yetkisi yok (PARTNER veya yetkilendirilmiş avukat gerekir)');
     }
   }
 
@@ -769,8 +764,14 @@ export class OfficeApprovalService {
   ): Promise<void> {
     await this.assertApprovalDecisionRoleAllowed(approverUserId, db); // VIEWER ONAY KARARI SINIRI — rütbe/delege denetiminden ÖNCE
     if (!(await this.resolveApproverEligible(req, approverUserId, db))) {
-      throw new ForbiddenException('Onay yetkisi yok (aktif, aynı tenant, PARTNER veya yetkilendirilmiş avukat gerekir).');
+      throw await this.notEligibleRefusal(req, approverUserId, db);
     }
+  }
+
+  /** S04-B1: devralana, bu işlem için aldığı devrin durumunu (başlamadı / doldu / geri alındı / bu talebe uymuyor) ayrı kodla söyler. */
+  private async notEligibleRefusal(req: OfficeApprovalRequest, actorId: string, db: Prisma.TransactionClient): Promise<Error> {
+    return (isDelegable(req) ? await delegationRefusal(db, req.tenantId, actorId, req.actionCode) : undefined)
+      ?? approvalRefusal(403, 'OFFICE_APPROVAL_NOT_ELIGIBLE', 'Onay yetkisi yok (aktif, aynı tenant, PARTNER veya yetkilendirilmiş avukat gerekir).');
   }
 
   /**
@@ -814,7 +815,7 @@ export class OfficeApprovalService {
     if (expense) await lockExpenseRequest(tx, req.tenantId, req.targetRef);
     const direct = !isDelegable(req) || await this.isApproverEligible(approverUserId, req.tenantId, tx);
     const grant = direct ? undefined : await this.delegatedDecision(req, approverUserId, tx);
-    if (!direct && !grant) throw new ForbiddenException('Onay yetkisi yok.');
+    if (!direct && !grant) throw await this.notEligibleRefusal(req, approverUserId, tx);
     const creator = expense ? (await tx.expenseRequest.findFirst({
       where: { tenantId: req.tenantId, id: req.targetRef }, select: { createdById: true },
     }))?.createdById : undefined;
@@ -841,17 +842,17 @@ export class OfficeApprovalService {
         select: { lawyer: { select: { tenantId: true, isActive: true } } },
       });
       if (!isUsableApproverCard(actor?.lawyer, req.tenantId)) {
-        throw new ForbiddenException('Geçerli avukat kartı gerekiyor.');
+        throw approvalRefusal(403, 'OFFICE_APPROVAL_LAWYER_CARD_REQUIRED', 'Geçerli avukat kartı gerekiyor.');
       }
     }
     // 3a/T-3: masrafı oluşturan da bağımsız ve kanıtlı kişi olmalıdır (`creator` masraf kilidi altında okundu).
     // Okunamayan ya da masraf olmayan hedefte dışlanacak kişi bilinmez → ekrandaki gibi karar yok.
     if (expense) {
-      if (req.targetType !== 'ExpenseRequest' || !creator) throw new NotFoundException('Masraf talebi bulunamadı');
+      if (req.targetType !== 'ExpenseRequest' || !creator) throw approvalRefusal(404, 'EXPENSE_NOT_FOUND', 'Masraf talebi bulunamadı');
       if (creator !== 'system') {
         await this.assertPartiesProven(tx, req.tenantId, [{ party: 'EXPENSE_CREATOR', userId: creator }]);
         if (await isSameApprovalIdentity(tx, approverUserId, creator, req.tenantId)) {
-          throw new BadRequestException('SELF_APPROVAL_FORBIDDEN: Kendi masraf talebinizi onaylayamazsınız.');
+          throw approvalRefusal(400, 'SELF_APPROVAL_FORBIDDEN', 'SELF_APPROVAL_FORBIDDEN: Kendi masraf talebinizi onaylayamazsınız.');
         }
       }
     }
@@ -863,7 +864,7 @@ export class OfficeApprovalService {
     if (isDelegable(req)) {
       await this.assertApprovalDecisionRoleAllowed(approverUserId, tx);
       if (!grant && !(await this.isApproverEligible(approverUserId, req.tenantId, tx))) {
-        throw new ForbiddenException('Doğrudan onay yetkisi sona erdi.');
+        throw approvalRefusal(403, 'OFFICE_APPROVAL_NOT_ELIGIBLE', 'Doğrudan onay yetkisi sona erdi.');
       }
     } else {
       await this.assertApproverEligibleForRequest(req, approverUserId, tx);
@@ -906,27 +907,36 @@ export class OfficeApprovalService {
       // K4-1: yetki kilit ALTINDA ve ilk yazmadan (durum CAS'ı + domain senkronu) ÖNCE.
       basis = await this.authorizeDecisionInTx(tx, req, approverUserId, selfApprovalRule);
       if (basis?.authority === 'DELEGATED' && next === OfficeApprovalStatus.APPROVED_WITH_CHANGES) {
-        throw new ForbiddenException('Süreli devir işlem içeriğini değiştirme yetkisi vermez.');
+        throw approvalRefusal(403, 'APPROVAL_DELEGATION_CHANGES_NOT_ALLOWED', 'Süreli devir işlem içeriğini değiştirme yetkisi vermez.');
       }
       const res = await tx.officeApprovalRequest.updateMany({
         where: { id, status: OfficeApprovalStatus.PENDING_APPROVAL },
         // NOT: savedIntent (orijinal niyet) burada ASLA guncellenmez; approver degisikligi yalniz extra (replacement*) ile gelir.
         data: { status: next, approverUserId, decidedAt: basis ? new Date(basis.decidedAt) : new Date(), decisionNote: note, ...extra },
       });
-      if (res.count === 0) throw new ConflictException('Talep eszamanli degistirildi; karar uygulanmadi.');
+      if (res.count === 0) throw approvalRefusal(409, 'OFFICE_APPROVAL_CONCURRENT_CHANGE', 'Talep eszamanli degistirildi; karar uygulanmadi.');
       updated = await this.requireRequestInTransaction(tx, id);
       if (basis) await this.auditLog(auditAction, updated, approverUserId, tx, basis);
       if (this.domainSync) {
-        await this.domainSync.syncAfterDecision(tx, updated);
+        await this.syncDomainAfterDecision(tx, updated);
         // Alan eşitlemesi AYNI işlem içinde talebi uygulayıp yürütme durumunu değiştirebilir (ör. NOT_RUN → SUCCEEDED).
         // Yanıt, eşitlemeden ÖNCEKİ okumayı değil eşitleme SONRASI kaydı taşır; aksi hâlde onaylayan, uygulanmış
         // değişikliği "çalışmadı" görür. Denetim kaydı karar anı görüntüsünü yazmaya devam eder (aşağıda `updated`).
         afterSync = await this.requireRequestInTransaction(tx, id);
       }
     });
-    if (!updated) throw new ConflictException('Talep eszamanli degistirildi; karar uygulanmadi.');
+    if (!updated) throw approvalRefusal(409, 'OFFICE_APPROVAL_CONCURRENT_CHANGE', 'Talep eszamanli degistirildi; karar uygulanmadi.');
     if (!basis) await this.auditLog(auditAction, updated, approverUserId);
     return afterSync ?? updated;
+  }
+
+  /** Hedef kaydın kuralı kararı kodsuz reddederse ret karar yüzeyinin koduyla döner (S04-B1); işlem yine bütünüyle geri alınır. */
+  private async syncDomainAfterDecision(tx: Prisma.TransactionClient, decided: OfficeApprovalRequest): Promise<void> {
+    try {
+      await this.domainSync?.syncAfterDecision(tx, decided);
+    } catch (error) {
+      throw withTargetRefusalCode(error);
+    }
   }
 
   /** Yürütme işaretleyicisi: yalnız status=APPROVED + executionStatus NOT_RUN/RUNNING → tek-yön geçiş (idempotent). */

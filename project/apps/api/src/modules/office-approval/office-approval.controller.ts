@@ -6,9 +6,6 @@ import {
   Param,
   Query,
   UseGuards,
-  ForbiddenException,
-  NotFoundException,
-  BadRequestException,
   Logger,
   Optional,
 } from '@nestjs/common';
@@ -26,6 +23,7 @@ import {
   toSummaryDto,
 } from './dto/office-approval.dto';
 import { toDetailDtoForViewer, type OfficeApprovalDetailViewerContext } from './office-approval-detail.presenter';
+import { approvalRefusal, approvalRequestNotFound } from './office-approval-refusal';
 import { OfficeApprovalDisplayContextService } from './office-approval-display-context.service';
 
 // P4-4 — OfficeApprovalController (Inbox / Approve API). KESİN (Ulaş kilidi):
@@ -45,7 +43,7 @@ const VALID_STATUSES = new Set<string>(Object.values(OfficeApprovalStatus));
 function parseStatus(raw?: string): OfficeApprovalStatus | undefined {
   if (raw === undefined || raw === '') return undefined;
   if (!VALID_STATUSES.has(raw)) {
-    throw new BadRequestException(`Geçersiz status değeri: ${raw}`);
+    throw approvalRefusal(400, 'OFFICE_APPROVAL_STATUS_FILTER_INVALID', `Geçersiz status değeri: ${raw}`);
   }
   return raw as OfficeApprovalStatus;
 }
@@ -70,7 +68,7 @@ export class OfficeApprovalController {
     const genericEligible = await this.service.isApproverEligible(actorUserId, tenantId);
     const payout = !genericEligible && await this.service.isPayoutApproverEligible(actorUserId, tenantId);
     const delegated = !genericEligible && await this.service.hasDelegatedInbox(actorUserId, tenantId);
-    if (!genericEligible && !payout && !delegated) throw new ForbiddenException('Yetkiniz yok');
+    if (!genericEligible && !payout && !delegated) throw approvalRefusal(403, 'OFFICE_APPROVAL_NOT_ELIGIBLE', 'Yetkiniz yok');
     if (delegated) {
       const { rows, availability } = await this.service.delegatedInbox(tenantId, actorUserId, payout, parseStatus(status));
       return { success: true, data: await this.withRequesterNames(tenantId, rows, actorUserId, availability) };
@@ -115,7 +113,7 @@ export class OfficeApprovalController {
       ? await this.service.approvalAvailability([req], actorUserId) : undefined;
     const eligible = direct || projection?.get(req.id)?.viaDelegation === true;
     if (!isRequester && !eligible) {
-      throw new NotFoundException('Onay talebi bulunamadı.'); // ilgisiz aynı-tenant kullanıcı → 404
+      throw approvalRequestNotFound(); // ilgisiz aynı-tenant kullanıcı → 404
     }
     // Finance approval detail payloads are masked server-side when the savedIntent contract requires it.
     return {

@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { isUsableApproverCard } from '../../common/approval-identity';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -8,6 +8,7 @@ import {
 } from '../client-financial-disclosure/client-financial-disclosure-approval-eligibility';
 import { CLIENT_FINANCIAL_DISCLOSURE_APPROVE_ACTION_CODE } from '../client-financial-disclosure/client-financial-disclosure-approval.contract';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
+import { approvalRefusal } from './office-approval-refusal';
 
 /**
  * CLIENT-P2-U03-TRACK-B-I03 (charter §41, owner kararı PR #1761) —
@@ -48,7 +49,8 @@ export class ClientFinancialDisclosureApprovalPolicy {
   /** Değilse 403. Finansal payload veya alıcı bilgisi hata gövdesine YAZILMAZ. */
   async assertEligible(userId: string, tenantId: string): Promise<void> {
     if (!(await this.isEligible(userId, tenantId))) {
-      throw new ForbiddenException(
+      throw approvalRefusal(
+        403, 'OFFICE_APPROVAL_NOT_ELIGIBLE',
         'Müvekkil finansal bildirim onay yetkisi yok (aktif, aynı tenant, PARTNER/MANAGER veya yetkilendirilmiş avukat gerekir).',
       );
     }
