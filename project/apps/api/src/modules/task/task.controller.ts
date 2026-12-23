@@ -14,7 +14,7 @@ import { ConfirmationTokenService } from "../permission-diagnostics/guided-edge/
 import { manualTaskWrite } from "./manual-leave-confirmation";
 import { TaskService } from "./task.service";
 import { CancelTaskDto, CreateTaskDto, ListTaskCancellationsQueryDto, ListTaskHistoryQueryDto, ListTasksQueryDto, ReviewTaskDto, SetTaskReviewRequirementDto, UpdateTaskDto } from "./dto/task.dto";
-import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
+import { JwtAuthGuard, RetryJwtReadOnDisconnect } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
 
@@ -39,6 +39,7 @@ export class TaskController {
 
   /** F02 P3 tarama S10: tek görev okuması listeyle aynı görev kapsamına bağlıdır; gömülü dosya yalnız dosya görünürse döner. */
   @Get(":id")
+  @RetryJwtReadOnDisconnect()
   findOne(@CurrentUser("tenantId") tenantId: string, @CurrentUser("id") userId: string, @Param("id") id: string) {
     return this.taskService.findOneForActor(tenantId, id, userId);
   }
@@ -68,6 +69,7 @@ export class TaskController {
    * (görev görünüm kapsamı); dosya numarası yalnız dosya aktöre görünüyorsa döner. Ham denetim ucu değildir.
    */
   @Get(":id/history")
+  @RetryJwtReadOnDisconnect()
   findHistory(
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,
