@@ -575,6 +575,23 @@ describe('F06 R03 PR-4 — iade satırı ↔ onaylı masraf talebi', () => {
       expect(prisma.expenseRequest.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ['er1'] }, tenantId: 't1', caseId: 'case1' } }));
     });
 
+    it('masraf görünüm bayrağı açık ama izin çözücüsü yok → 403 ile kapanır; talep okunmaz, onay talebi açılmaz', async () => {
+      const previous = process.env.OFFICE_EXPENSE_VIEW_SCOPE_ENABLED;
+      process.env.OFFICE_EXPENSE_VIEW_SCOPE_ENABLED = 'true';
+      try {
+        const { prisma } = buildPrisma();
+        const approval = buildApproval();
+        await expect(svc(prisma, approval).recommend('t1', 'd1', { lines: [clientLine()] } as any, { userId: 'u1' })).rejects.toMatchObject({
+          status: 403, response: { code: 'EXPENSE_VIEW_SCOPE_UNRESOLVED' },
+        });
+        expect(prisma.expenseRequest.findMany).not.toHaveBeenCalled();
+        expect(approval.createPendingRequest).not.toHaveBeenCalled();
+      } finally {
+        if (previous === undefined) delete process.env.OFFICE_EXPENSE_VIEW_SCOPE_ENABLED;
+        else process.env.OFFICE_EXPENSE_VIEW_SCOPE_ENABLED = previous;
+      }
+    });
+
     it('iptal edilmiş talep → EXPENSE_REIMBURSEMENT_CANCELLED', async () => {
       await expectRejected('EXPENSE_REIMBURSEMENT_CANCELLED', { expenseRequest: ER({ status: 'CANCELLED' }) }, [clientLine()]);
     });
@@ -659,12 +676,15 @@ describe('F06 R03 PR-4 — iade satırı ↔ onaylı masraf talebi', () => {
       ]);
     });
 
-    it('CLUSTER + alacaklısı verilmemiş firma satırı: etkin alacaklı yok → eşleşme uygulanmaz (mevcut davranış), diğer doğrulamalar koşar', async () => {
+    it.each(['client-A', 'client-Z'])('D05-1 — CLUSTER + alacaklısı verilmemiş firma satırı kodlu 400 alır (masrafın müvekkili %s); onay isteği ve satır oluşmaz', async (clientId) => {
       const lines = [firmLine({ amount: '40' }), { type: 'CLIENT_PAYABLE', amount: '60', caseClientId: 'cc-A' }];
-      const { prisma, tx } = buildPrisma({ disp: CLUSTER, validCaseClients: TWO_CREDITORS, expenseRequest: ER({ clientId: 'client-Z' }) });
-      await expect(svc(prisma).recommend('t1', 'd1', { lines } as any, { userId: 'u1' })).resolves.toMatchObject({ recommended: true });
+      await expectRejected('EXPENSE_REIMBURSEMENT_CREDITOR_REQUIRED', { disp: CLUSTER, validCaseClients: TWO_CREDITORS, expenseRequest: ER({ clientId }) }, lines);
+    });
+
+    it('D05-1 — tek alacaklı kapsamında alacaklısız firma satırı bugünkü gibi önerilir (satır alacaklısız yazılır)', async () => {
+      const { prisma, tx } = buildPrisma({ expenseRequest: ER() });
+      await expect(svc(prisma).recommend('t1', 'd1', { lines: [firmLine()] } as any, { userId: 'u1' })).resolves.toMatchObject({ recommended: true });
       expect(tx.collectionDispositionLine.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ type: 'FIRM_EXPENSE_REIMBURSEMENT', caseClientId: null, expenseRequestId: 'er1' }) }));
-      await expectRejected('EXPENSE_REIMBURSEMENT_NOT_APPROVED', { disp: CLUSTER, validCaseClients: TWO_CREDITORS, expenseRequest: ER({ clientId: 'client-Z', expenseApprovalStatus: 'PENDING_APPROVAL' }) }, lines);
     });
 
     it('iade satırı yoksa masraf okuması yapılmaz', async () => {
@@ -735,14 +755,11 @@ describe('F06 R03 PR-4 — iade satırı ↔ onaylı masraf talebi', () => {
       await expectRejected('EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH', { lines: [FIRM], validCaseClients: [] });
     });
 
-    it('CLUSTER + alacaklısı verilmemiş firma satırı: eşleşme uygulanmaz (mevcut davranış) → APPLY yazılır', async () => {
-      const { prisma, tx } = buildPrisma({
+    it.each(['client-A', 'client-Z'])('D05-1 — CLUSTER + alacaklısı verilmemiş firma satırı (karardan önce onaylanmış) kodlu 400 alır (masrafın müvekkili %s); APPLY / fiş / POSTED yok', async (clientId) => {
+      await expectRejected('EXPENSE_REIMBURSEMENT_CREDITOR_REQUIRED', {
         disp: { ...DISP_APPROVED, beneficiaryScope: 'CASE_CREDITOR_CLUSTER', caseClientId: null },
-        lines: [FIRM], validCaseClients: TWO_CREDITORS, expenseRequest: ER({ clientId: 'client-Z' }),
+        lines: [FIRM], validCaseClients: TWO_CREDITORS, expenseRequest: ER({ clientId }),
       });
-      await expect(svc(prisma).post('t1', 'd1', { userId: 'u3' })).resolves.toMatchObject({ posted: true });
-      expect(tx.caseClient.findFirst).not.toHaveBeenCalled();
-      expect(tx.collectionDispositionExpenseApplication.create).toHaveBeenCalledTimes(1);
     });
 
     it('eşleşen mutlu yol: eşleşme kilitten SONRA, APPLY yazımından ÖNCE doğrulanır', async () => {
