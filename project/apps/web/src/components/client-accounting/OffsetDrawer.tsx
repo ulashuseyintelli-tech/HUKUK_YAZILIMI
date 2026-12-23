@@ -205,7 +205,7 @@ export function OffsetDrawer({ clientId, currency, isOpen, onClose, onApplied, i
   return (
     <div className="fixed inset-0 z-50 flex">
       <div className="fixed inset-0 bg-black/30" onClick={onClose} aria-hidden />
-      <div className="ml-auto flex h-full w-full max-w-md flex-col bg-white shadow-xl">
+      <div className="relative z-10 ml-auto flex h-full w-full max-w-md flex-col bg-white shadow-xl">
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b bg-gray-50 px-4 py-3">
           <div className="flex items-center gap-2">
@@ -226,7 +226,7 @@ export function OffsetDrawer({ clientId, currency, isOpen, onClose, onApplied, i
         </div>
 
         {/* Body */}
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-24">
           {tab === 'new' ? (
             eligQ.isLoading ? (
               <div className="flex justify-center py-10"><Spinner /></div>
