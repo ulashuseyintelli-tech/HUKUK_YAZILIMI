@@ -191,6 +191,9 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
       const row = await prisma.expenseRequest.findUniqueOrThrow({ where: { id: first.body.id } });
       expect(row).toEqual(expect.objectContaining({ idempotencyKey: key, status: 'PENDING', clientId, createdById: adminId }));
       expect(row.requestFingerprint).toMatch(/^[0-9a-f]{64}$/);
+      // FINAL-R01 A-05: oluşturma denetime BİR kez yazılır; tekrar ikinci satır yazmaz.
+      expect(await prisma.expenseAuditLog.findMany({ where: { expenseRequestId: row.id }, select: { action: true, userId: true, details: true } }))
+        .toEqual([{ action: 'CREATED', userId: adminId, details: { source: 'MANUAL', itemCount: 2, totalAmount: 150 } }]);
     });
 
     it('EŞZAMANLI: aynı anahtarla 3 eşzamanlı istek → tek talep; yalnız biri yeni yazımdır', async () => {
@@ -360,6 +363,9 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
       expect(delta(await footprint(), mid)).toEqual(singleCall);
       const row = await prisma.expenseRequest.findUniqueOrThrow({ where: { id: first.body.id }, include: { requestItems: true } });
       expect({ packageCode: row.packageCode, items: row.requestItems.length, total: row.totalAmount.toString(), key: row.idempotencyKey }).toEqual({ packageCode: null, items: 0, total: '150', key });
+      // FINAL-R01 A-05: paket yolu da oluşturmayı bir kez denetime yazar.
+      expect(await prisma.expenseAuditLog.findMany({ where: { expenseRequestId: row.id }, select: { action: true, userId: true, details: true } }))
+        .toEqual([{ action: 'CREATED', userId: adminId, details: { source: 'PACKAGE', packageCode: `UEIK-SENTETIK-${suffix}`, itemCount: 2, totalAmount: 150 } }]);
     });
 
     it('EŞZAMANLI + AVUKAT KARŞILADI: aynı anahtarla 3 eşzamanlı istek tek talep ve tek bakiye kredisi yazar', async () => {

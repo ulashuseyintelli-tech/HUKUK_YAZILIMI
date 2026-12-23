@@ -527,7 +527,10 @@ export class OfficeApprovalDomainSyncService {
       throw new ConflictException('Finansal dosya kapanis onayi zaten yurutulmus veya yurutme icin kilitlenmis.');
     }
 
-    await applyCaseStatusChange(tx, req.tenantId, intent.caseId, intent.status, req.approverUserId, intent.reason ?? undefined);
+    await applyCaseStatusChange(tx, req.tenantId, intent.caseId, intent.status, req.approverUserId, intent.reason ?? undefined, {
+      approvalRequestId: req.id,
+      approvalAttempt: Number(req.retryCount) || 0,
+    });
 
     const done = await tx.officeApprovalRequest.updateMany({
       where: {

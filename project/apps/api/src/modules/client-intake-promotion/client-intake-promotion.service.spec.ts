@@ -23,7 +23,7 @@ const mockPrisma: any = {
   debtor: { findFirst: jest.fn() },
   caseDebtor: { findFirst: jest.fn() },
   $transaction: jest.fn(async (fn: any) => fn(mockPrisma)),
-  $queryRaw: jest.fn().mockResolvedValue([{ id: SUB }]),
+  $queryRaw: jest.fn().mockResolvedValue([{ id: SUB, isActive: true }]), // gönderim kilidi + müvekkil etkinlik okuması
 };
 
 // I1A: promote/promoteAddress/promoteSoft capability-gate — mevcut testler eligible aktör varsayar.
