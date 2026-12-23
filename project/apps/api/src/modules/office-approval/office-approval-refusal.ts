@@ -4,13 +4,12 @@ import { BadRequestException, ConflictException, ForbiddenException, HttpExcepti
  * FINAL R03 / K-EK-11 (S04-B1) — onay kararı ve onay devri retlerinin makine okunur neden kodları.
  *
  * Gövde: `{ statusCode, error, code, message }`. HTTP durumu, `error` ve istisna sınıfı önceki kodsuz retle aynıdır;
- * istemci nedeni iletiden ÇIKARMAZ, `code` okur. Başka büronun kaydı ile var olmayan kayıt AYNI gövdeyi alır.
+ * istemci nedeni iletiden ÇIKARMAZ, `code` okur. Bulunamayan TALEP kod taşımaz (`approvalRequestNotFound`).
  * Zaten kodlu retler (APPROVAL_IDENTITY_UNPROVEN, OFFICE_APPROVAL_DECISION_DENIED_VIEWER, DOMAIN_ACTION_REQUIRED,
  * APPROVAL_AUTHORITY_CONFLICT) kendi tanımlarında kalır.
  */
 export const OFFICE_APPROVAL_REFUSAL_CODES = [
   // Onay talebi: okuma, karar, geri çekme
-  'OFFICE_APPROVAL_NOT_FOUND',
   'OFFICE_APPROVAL_STATUS_FILTER_INVALID',
   'OFFICE_APPROVAL_STATUS_CONFLICT',
   'OFFICE_APPROVAL_CONCURRENT_CHANGE',
@@ -59,8 +58,12 @@ export function approvalRefusal(statusCode: RefusalStatus, code: OfficeApprovalR
   return new Exception({ statusCode, error, code, message });
 }
 
-/** Var olmayan, başka bürodaki ve görme yetkisi olmayan talep AYNI yanıtı alır. */
-export const approvalRequestNotFound = () => approvalRefusal(404, 'OFFICE_APPROVAL_NOT_FOUND', 'Onay talebi bulunamadı.');
+/**
+ * Var olmayan, başka bürodaki ve görme yetkisi olmayan talep AYNI yanıtı alır: gizli kaydın depo genelindeki üç alanlı
+ * 404'ü. Neden kodu bilerek YOKTUR; dosya kapsamı kapıları ve öteki modüller gizli talebi düz 404 ile reddeder, fazladan
+ * bir alan "yok" ile "var ama görünmüyor" durumlarını ayırt ettirirdi.
+ */
+export const approvalRequestNotFound = () => new NotFoundException('Onay talebi bulunamadı.');
 
 /**
  * Karar transaction'ında hedef kaydın kendi kuralından gelen KODSUZ ret (ör. dağıtım artık beklenen durumda değil) karar

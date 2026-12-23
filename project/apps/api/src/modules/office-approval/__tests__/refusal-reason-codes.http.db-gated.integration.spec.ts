@@ -1,7 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import { LawyerRank, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
-import { buildScopeApp, scopeHttp } from '../../../../test/p3-scope-world';
+import { buildScopeApp, expectHiddenResponse, scopeHttp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { OfficeApprovalModule } from '../office-approval.module';
 import { OfficeApprovalService } from '../office-approval.service';
@@ -12,6 +12,7 @@ import { syntheticTckn } from './synthetic-tckn.fixture';
  *
  * Ölçülen eksik: devir yok / süresi dolmuş / geri alınmış üç durum aynı kodsuz 403 ile dönüyordu; durum çakışması (409)
  * kodsuzdu; öz-onay kodu yalnız iletinin önekindeydi. Durum ve ileti öneki DEĞİŞMEZ; yalnız `code` eklenir.
+ * Bulunamayan talep kod TAŞIMAZ: gizli kaydın depo genelindeki üç alanlı 404 yanıtıyla birebir aynıdır.
  * Gerçek HTTP + PostgreSQL. Kimlik numaraları sentetiktir.
  */
 const dbUrl = resolveTestDatabaseUrl(process.env);
@@ -206,27 +207,18 @@ describeDb('S04-B1 — onay ve devir retlerinin neden kodları (gerçek HTTP + P
     expect(await state(tenantId, orphan.id)).toEqual(before);
   });
 
-  it('başka büronun talebi, ilgisiz kişinin açtığı ayrıntı ve var olmayan talep AYNI gövdeyi alır (404, varlık sızmaz)', async () => {
+  it('başka büronun talebi, ilgisiz kişinin açtığı ayrıntı ve var olmayan talep depo genelindeki üç alanlı 404 yanıtını alır (kod yok, varlık sızmaz)', async () => {
     const { delegate, open } = await office();
     const other = await office();
     const request = await open();
     const missing = () => 'yok-' + randomUUID();
-    const bodies: unknown[] = [];
+    const hidden = { statusCode: 404, message: 'Onay talebi bulunamadı.', error: 'Not Found' };
     for (const [path, body] of [...DECISIONS, ['cancel', {}] as [string, Record<string, unknown>]]) {
-      const responses = [await decide(other.owner, request.id, path, body), await decide(other.owner, missing(), path, body)];
-      for (const response of responses) {
-        expect([path, ...refusal(response)]).toEqual([path, 404, 'OFFICE_APPROVAL_NOT_FOUND']);
-        bodies.push(response.body);
-      }
+      for (const id of [request.id, missing()]) expectHiddenResponse(await decide(other.owner, id, path, body), hidden, [request.id]);
     }
-    for (const response of [
-      await http.get(other.owner, `${REQUESTS}/${request.id}`), await http.get(delegate, `${REQUESTS}/${request.id}`),
-      await http.get(delegate, `${REQUESTS}/${missing()}`),
-    ]) {
-      expect(refusal(response)).toEqual([404, 'OFFICE_APPROVAL_NOT_FOUND']);
-      bodies.push(response.body);
+    for (const [actor, id] of [[other.owner, request.id], [delegate, request.id], [delegate, missing()]]) {
+      expectHiddenResponse(await http.get(actor, `${REQUESTS}/${id}`), hidden, [request.id]);
     }
-    for (const body of bodies) expect(body).toEqual(bodies[0]);
   });
 
   it('devir oluşturma, listeleme ve geri alma retleri nedeni ayırt eder; hiçbir devir yazılmaz', async () => {

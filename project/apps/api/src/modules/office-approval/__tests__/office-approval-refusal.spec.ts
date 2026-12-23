@@ -3,7 +3,7 @@ import {
 } from '@nestjs/common';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { OFFICE_APPROVAL_REFUSAL_CODES, approvalRefusal, withTargetRefusalCode } from '../office-approval-refusal';
+import { OFFICE_APPROVAL_REFUSAL_CODES, approvalRefusal, approvalRequestNotFound, withTargetRefusalCode } from '../office-approval-refusal';
 
 /** FINAL R03 / K-EK-11 (S04-B1) — ret gövdesi sözleşmesi ve "kodsuz ret kalmadı" denetimi. */
 describe('onay ve devir retleri — makine okunur neden kodu', () => {
@@ -19,6 +19,13 @@ describe('onay ve devir retleri — makine okunur neden kodu', () => {
     expect([refusal.getStatus(), refusal.message]).toEqual([plain.getStatus(), plain.message]);
     expect(refusal.getResponse()).toEqual({ ...(plain.getResponse() as object), code: 'OFFICE_APPROVAL_STATUS_CONFLICT' });
     expect(refusal.getResponse()).toMatchObject({ statusCode: status, error });
+  });
+
+  it('bulunamayan talep kod taşımaz: başka modülün gizli kayıt için verdiği düz 404 ile birebir aynıdır', () => {
+    const notFound = approvalRequestNotFound();
+    expect(notFound).toBeInstanceOf(NotFoundException);
+    expect(notFound.getResponse()).toEqual(new NotFoundException('Onay talebi bulunamadı.').getResponse());
+    expect(OFFICE_APPROVAL_REFUSAL_CODES).not.toContain('OFFICE_APPROVAL_NOT_FOUND');
   });
 
   it('kodlar benzersizdir', () => {
