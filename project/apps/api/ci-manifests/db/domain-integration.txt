@@ -227,6 +227,8 @@ src/modules/collection/__tests__/receipt-object-scope-authorization.db-gated.int
 #     manifestine girer (ci.yml bu adimda TEST_DATABASE_URL saglar). Bu ise ait disposable DB'de
 #     migrate deploy (130/130) + kosum: 1/1 spec, 4 test PASS, atlama 0.
 src/modules/client-notification/__tests__/g4-claim-concurrency.db-gated.integration.spec.ts
+#   FINAL-R03 Y-21: kaydi ilk okumada acan iki uc, bos buroda eszamanli isteklerde 500 vermez; tek satir kalir.
+src/modules/client-notification/__tests__/first-read-race.http.db-gated.integration.spec.ts
 #   F07 R03 PR-7: sablonun ikinci yazim yolu (PUT /client-notifications/templates/:id) sistem sablonunu
 #     pasiflestiremez / yeniden adlandiramaz (MessageTemplateService.update ile ayni politika; buro kapsami
 #     korunur) + POST /client-notifications/resend ekstre sablonunu (kod / tur / basvuru turu / kategori)
