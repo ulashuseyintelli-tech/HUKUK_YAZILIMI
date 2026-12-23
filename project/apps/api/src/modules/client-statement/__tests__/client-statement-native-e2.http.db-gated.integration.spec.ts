@@ -497,6 +497,25 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       expect(JSON.stringify(after.audits)).not.toContain(f.email); expect(JSON.stringify(after.audits)).not.toContain(`k14-${seq}@example.test`);
     });
 
+    it('gönderim anahtarı kapalıyken hak düşmez; açılınca bekleyen dönem sonraki aylık koşuda bir kez gider (Z1-21)', async () => {
+      const f = await seed(); process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true';
+      const waitingRow = () => db.clientStatementNativeDelivery.findFirstOrThrow({ where: { clientId: f.clientId, periodKey: period.periodKey } });
+      process.env.OUTBOUND_MESSAGING_DISABLED = '1';
+      try {
+        for (let i = 0; i < 4; i++) expect((await run(f.clientId, later(i * 2))).outcome).toBe('SKIPPED_OUTBOUND_DISABLED');
+        expect(await state(f.clientId)).toMatchObject({ deliveries: [{ status: 'FAILED', attempts: 0, lastAttemptAt: null }], notifications: [] });
+        expect((await recover('retry', (await waitingRow()).setId)).body.target.outcome).toBe('SKIPPED_OUTBOUND_DISABLED');
+        expect(await waitingRow()).toMatchObject({ attempts: 0 });
+      } finally { delete process.env.OUTBOUND_MESSAGING_DISABLED; }
+      const nextRun = new Date(period.periodEnd.getTime() + 45 * 86_400_000);
+      for (let i = 0; i < 2; i++) await monthly.runMonthlyDelivery(nextRun, { tenantId: tenant.tenantId, clientId: f.clientId });
+      expect(await waitingRow()).toMatchObject({ status: 'SENT', attempts: 1 });
+      // Aynı koşu kendi döneminin ekstresini de gönderir: iki koşuda dönem başına tam bir ileti.
+      expect((await state(f.clientId)).deliveries.map(d => [d.periodKey, d.status, d.attempts]).sort())
+        .toEqual([[period.periodKey, 'SENT', 1], [resolvePreviousMonthPeriod(nextRun).periodKey, 'SENT', 1]]);
+      expect(mail).toHaveBeenCalledTimes(2); expect(mail.mock.calls.every(([message]) => message.attachments.length === 2)).toBe(true);
+    });
+
     it('yetkisiz, kapsam dışı, belirsiz, süresi bekleyen ve adressiz teslim yeniden açılmaz; satır yazılmaz', async () => {
       const f = await failed(3), viewer = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-viewer-${suffix}@example.test`, name: 'CI', surname: 'Viewer', role: 'VIEWER' } });
       const lawyer = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-lawyer-${suffix}@example.test`, name: 'CI', surname: 'Avukat', role: 'ADMIN' } });

@@ -9,7 +9,8 @@ import { ClientStatementNativeService, type NativeStatementActor } from './clien
 import { nativeMonthlyDedupeKey, nativeMonthlyLockKey } from './client-statement-native.contract';
 import { buildStatementAttachmentFilename, buildStatementDeliveryTokens } from './client-statement-delivery.contract';
 import { formatClosingBalanceLine, formatTrAmount } from './client-statement-pdf.document';
-import { computeNextRetryAt, decideDeliveryClaim, isDeliveryClosed } from './client-statement-delivery-ledger.contract';
+import { isOutboundMessagingDisabled, OUTBOUND_DISABLED_REASON } from '../notification/outbound-messaging-switch';
+import { computeNextRetryAt, decideDeliveryClaim, HELD_DELIVERY, HELD_DELIVERY_BATCH, heldDeliveryData, isDeliveryClosed } from './client-statement-delivery-ledger.contract';
 import { maskEmail } from '../../common/pii-mask.util';
 import { identifyMonthlyStatementPeriod, type MonthlyStatementPeriod } from './client-statement-monthly-period';
 import type { MonthlyDeliveryTargetResult } from './client-statement-monthly-delivery.service';
@@ -59,6 +60,22 @@ export class ClientStatementNativeMonthlyService {
       if (error instanceof ForbiddenException) throw error;
       return { ...base, statementSource: 'NONE', outcome: 'FAILED', reason: 'native-set-not-ready' };
     }
+  }
+
+  /** Caller: runMonthlyDelivery(). Gönderim anahtarı kapalıyken bekletilmiş ÖNCEKİ dönemleri bir kez dener; kapsam ve taraf denetimi `deliver` içindedir. */
+  async deliverHeld(scope: { tenantId?: string; clientId?: string }, exceptPeriodKey: string, now: Date): Promise<MonthlyDeliveryTargetResult[]> {
+    if (!this.isEnabled() || isOutboundMessagingDisabled()) return [];
+    const rows = await this.prisma.clientStatementNativeDelivery.findMany({
+      where: { ...HELD_DELIVERY, ...scope, periodKey: { not: exceptPeriodKey }, statementSet: { status: 'ACTIVE', client: { isActive: true, tenant: ACTIVE_TENANT_WHERE } } },
+      select: { tenantId: true, clientId: true, setId: true }, orderBy: [{ periodKey: 'asc' }, { id: 'asc' }], take: HELD_DELIVERY_BATCH,
+    });
+    const targets: MonthlyDeliveryTargetResult[] = [];
+    for (const { tenantId, clientId, setId } of rows) {
+      const base = { tenantId, clientId, statementSource: 'REUSED' as const };
+      try { targets.push({ ...base, ...await this.deliver(tenantId, setId, now) }); }
+      catch { targets.push({ ...base, outcome: 'FAILED', reason: 'native-set-not-ready' }); }
+    }
+    return targets;
   }
 
   /** Caller: native HTTP retry. Existing approver policy plus complete canonical object scope, never title/ADMIN alone. */
@@ -132,6 +149,12 @@ export class ClientStatementNativeMonthlyService {
       const decision = decideDeliveryClaim(row, now);
       if (reopen && !isDeliveryClosed(row, recipientChanged)) return { outcome: 'SKIPPED_LEDGER_CLAIM_LOST' as const, reason: 'delivery-not-closed' };
       if (!reopen && decision.action === 'SKIP') return { outcome: 'SKIPPED_LEDGER_CLAIM_LOST' as const, reason: decision.reason };
+      if (isOutboundMessagingDisabled()) {
+        // Hiç denenmemiş gönderim hak düşürmez: otomatik ilk teslim bekletilir, var olan kayda dokunulmaz.
+        if (!row && !actor) await this.auditDelivery(tx, await tx.clientStatementNativeDelivery.create({ data: { ...heldDeliveryData(now), tenantId, clientId: set.clientId, setId,
+          periodKey: period.periodKey, memberHash: set.memberHash, recipientEmail, dedupeKey } }), 'HELD_OUTBOUND_DISABLED');
+        return { outcome: 'SKIPPED_OUTBOUND_DISABLED' as const, reason: OUTBOUND_DISABLED_REASON };
+      }
       const data = { status: 'PENDING' as const, attempts: (row?.attempts ?? 0) + 1, reservedAt: now, lastAttemptAt: now, nextRetryAt: null, lastError: null, recipientEmail };
       const claim = row ? await tx.clientStatementNativeDelivery.update({ where: { id: row.id }, data })
         : await tx.clientStatementNativeDelivery.create({ data: { ...data, tenantId, clientId: set.clientId, setId, periodKey: period.periodKey, memberHash: set.memberHash, dedupeKey } });
