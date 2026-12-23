@@ -20,6 +20,8 @@ import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
  * nedeni de yazılmaz: DBIND §5 dar istisnasıyla kanıtlı üst seviye talep eden kendi ödeme talebine karar verebilir.
  * Y-8: dosya kapsamı açıkken yalnız talebin dosyasını GÖREN onaycı sayılır. Yeterli onaycı var ama hiçbiri dosyayı görmüyorsa
  * neden `NO_APPROVER_WITH_CASE_ACCESS`'tir (sayım kuralı ortak olduğundan mali bildirimde de yazılır).
+ * Talebin dosyası bulunamıyorsa sayım null, neden `APPROVAL_CASE_NOT_FOUND`'dur ve öteki nedenlerin önündedir: onların çözümü bu
+ * talebi açmaz. Mali bildirimde bu neden yazılmaz: genel kutudan geri çekilemez, kısıtlı profilde de kayıt yalnız okunamıyordur.
  */
 export type Availability = {
   independentApproverCount: number | null; canDecide: boolean; canCancel: boolean; viaDelegation?: true;
@@ -64,7 +66,8 @@ export async function readApprovalAvailability(
   const scoped = isCaseViewScopeEnabled();
   const access = scoped && scope ? await readApprovalCaseAccess(db, tenantId, requests, scope) : undefined;
   for (const req of requests) {
-    if (access && req.requesterUserId !== actorId && !(await access.isCaseVisible(actorId, req.id))) {
+    const hidden = !!access && !(await access.isCaseVisible(actorId, req.id));
+    if (hidden && req.requesterUserId !== actorId) {
       output.set(req.id, { independentApproverCount: null, canDecide: false, canCancel: false });
       continue;
     }
@@ -80,7 +83,9 @@ export async function readApprovalAvailability(
     // değil): dışlanacak üretici bilinmez, kişiler hiç sayılmadı → 0 değil "sayılamadı". Yetki üretmez (canDecide false).
     const targetReadable = !expense || (req.targetType === 'ExpenseRequest' && !!creatorId);
     const excluded = expense && creatorId !== 'system' ? creatorId : undefined;
-    const uncountable: ApprovalBlockedReason | undefined = !people.proven(req.requesterUserId) ? 'REQUESTER_IDENTITY_UNPROVEN'
+    const caseMissing = hidden && await access!.isCaseMissing(req.id);
+    const uncountable: ApprovalBlockedReason | undefined = caseMissing && targetReadable ? 'APPROVAL_CASE_NOT_FOUND'
+      : !people.proven(req.requesterUserId) ? 'REQUESTER_IDENTITY_UNPROVEN'
       : !targetReadable ? 'EXPENSE_NOT_FOUND'
       : excluded && !people.proven(excluded) ? 'EXPENSE_CREATOR_IDENTITY_UNPROVEN' : undefined;
     if (targetReadable) {
@@ -99,7 +104,7 @@ export async function readApprovalAvailability(
         if (generic && user.id === actorId) canDecide = true;
       }
     }
-    const noAccess = !!access && eligible.size === 0 && withoutCaseAccess
+    const noAccess = !!access && !caseMissing && eligible.size === 0 && withoutCaseAccess
       && !(req.actionCode === ActionCode.CLIENT_PAYOUT_POST && await canDecideOwnPayout(db, req, access));
     const blockedReason = uncountable
       ?? (noAccess ? 'NO_APPROVER_WITH_CASE_ACCESS' as const : undefined)

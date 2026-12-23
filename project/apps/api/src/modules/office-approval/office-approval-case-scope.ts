@@ -64,7 +64,11 @@ export async function resolveApprovalCases(
   return cases;
 }
 
-export type ApprovalCaseAccess = { isCaseVisible(userId: string, requestId: string): Promise<boolean> };
+export type ApprovalCaseAccess = {
+  isCaseVisible(userId: string, requestId: string): Promise<boolean>;
+  /** Dosya çözülemedi ya da büroda böyle bir dosya yok: talep, kapsamı ne olursa olsun HERKESE kapalıdır. */
+  isCaseMissing(requestId: string): Promise<boolean>;
+};
 
 /**
  * Verilen taleplerin dosyalarını KİMİN gördüğü: kutu, ayrıntı, karar, yürütme ve onaycı sayımı bu TEK okumayı kullanır.
@@ -76,6 +80,7 @@ export async function readApprovalCaseAccess(
   const cases = await resolveApprovalCases(db, tenantId, requests);
   const ids = [...new Set([...cases.values()].filter((id): id is string => id !== null))];
   const seen = new Map<string, Set<string>>();
+  let existing: Set<string> | undefined;
   return {
     async isCaseVisible(userId, requestId) {
       const caseId = cases.get(requestId);
@@ -89,6 +94,13 @@ export async function readApprovalCaseAccess(
         seen.set(userId, visible);
       }
       return visible.has(caseId);
+    },
+    async isCaseMissing(requestId) {
+      const caseId = cases.get(requestId);
+      if (caseId === undefined) return true;
+      if (caseId === null) return false;
+      existing ??= new Set((await db.case.findMany({ where: { tenantId, id: { in: ids } }, select: { id: true } })).map((row) => row.id));
+      return !existing.has(caseId);
     },
   };
 }

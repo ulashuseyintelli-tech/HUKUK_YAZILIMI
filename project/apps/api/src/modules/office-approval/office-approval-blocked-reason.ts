@@ -6,6 +6,8 @@
  * `OfficeApprovalService.authorizeDecisionInTx` içindedir; bu dosya yalnız aynı durumun nedenini ve çözümünü yazar.
  * `NO_INDEPENDENT_APPROVER` (K-EK-03) tek avukatlı büronun durumudur: kilit sürer, öz-onay istisnası yoktur.
  * `NO_APPROVER_WITH_CASE_ACCESS` (Y-8) yalnız dosya kapsamı açıkken yazılır: yeterli onaycı var, dosyayı gören yok.
+ * `APPROVAL_CASE_NOT_FOUND` (Y-8) yine yalnız kapsam açıkken yazılır: talebin dosyası bulunamıyor (silinmiş kayıt, tanınmayan tür);
+ * erişim vermek talebi açmaz, tek yol geri çekmektir.
  *
  * Ekran karşılığı `apps/web/src/components/office-approval/approval-blocked-reason.ts`: kodlar ve metinler BİREBİR aynıdır
  * (web testi bu dosyayı okuyup eşitliği kilitler). Metinler kişisel veri (ad, TCKN, e-posta) içermez.
@@ -16,6 +18,7 @@ export const APPROVAL_BLOCKED_REASONS = [
   'EXPENSE_NOT_FOUND',
   'NO_INDEPENDENT_APPROVER',
   'NO_APPROVER_WITH_CASE_ACCESS',
+  'APPROVAL_CASE_NOT_FOUND',
 ] as const;
 export type ApprovalBlockedReason = (typeof APPROVAL_BLOCKED_REASONS)[number];
 
@@ -45,6 +48,11 @@ export const APPROVAL_BLOCKED_TEXT: Record<ApprovalBlockedReason, { title: strin
     title: 'Dosyayı görebilen onaycı yok',
     reason: 'Onay yetkisi olan avukat var, ancak hiçbiri talebin bağlı olduğu dosyayı göremiyor; karar için onaycının dosyayı görmesi gerekir.',
     solution: 'Onaycıyı dosyaya ekleyin (dosya ekranında "Dosya Ekibi") ya da ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar) onaycının kartında "Büro Geneli Görünüm İzinleri" bölümünden "Dosyalar" için büro geneli izni verin. Talep bekler; erişim verilince karara açılır.',
+  },
+  APPROVAL_CASE_NOT_FOUND: {
+    title: 'Talep karara kapalı',
+    reason: 'Talebin bağlı olduğu dosya ya da kayıt bulunamıyor; bu talep hiçbir izinle karara açılmaz.',
+    solution: 'Talep eden bu talebi geri çekmeli; işlem hâlâ gerekiyorsa ilgili dosyada yeniden başlatmalı.',
   },
 };
 

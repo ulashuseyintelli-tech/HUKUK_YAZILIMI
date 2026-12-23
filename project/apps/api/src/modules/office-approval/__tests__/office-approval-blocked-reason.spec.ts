@@ -43,6 +43,13 @@ describe('onay talebi neden karara bağlanamıyor — ortak kod ve metin', () =>
     for (const part of ['Onaycıyı dosyaya ekleyin', 'Dosya Ekibi', 'Büro Ayarları', 'Büro Geneli Görünüm İzinleri', 'Dosyalar', 'Talep bekler']) expect(solution).toContain(part);
   });
 
+  it('Y-8: dosyası bulunamayan talepte çözüm geri çekmektir; izin vermeyi ya da beklemeyi önermez', () => {
+    const { reason, solution } = APPROVAL_BLOCKED_TEXT.APPROVAL_CASE_NOT_FOUND;
+    expect(reason).toContain('bulunamıyor');
+    expect(solution).toMatch(/^Talep eden bu talebi geri çekmeli/);
+    expect(solution).not.toMatch(/Talep bekler|Dosya Ekibi|izni verin/);
+  });
+
   it('neden yoksa ya da kod tanınmıyorsa talep yalnız "onay bekliyor" der; neden uydurulmaz', () => {
     for (const source of [{}, { independentApproverCount: 2 }, { blockedReason: undefined }, { blockedReason: 'BASKA_BIR_KOD' }]) {
       expect(approvalBlockedReasonOf(source)).toBeUndefined();

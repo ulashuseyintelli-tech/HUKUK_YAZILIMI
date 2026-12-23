@@ -377,17 +377,24 @@ describeDb('Y-8 — onay kutusu, karar ve yürütme talebin dosyasını görmeyi
   // ───────────────────────── Dosyası çözülemeyen talep ─────────────────────────
   it.each([
     ['tanınmayan tür', () => ({ targetType: 'BILINMEYEN_TUR', targetRef: caseId })],
+    ['silinmiş dosya', async () => {
+      const targetRef = await newCase();
+      await db.case.delete({ where: { id: targetRef } });
+      return { actionCode: 'CHANGE_STATUS', targetRef };
+    }],
     ['silinmiş hedef', () => ({ actionCode: 'COLLECTION_VOID', targetType: 'COLLECTION', targetRef: missing })],
     ['başka büronun dosyası', () => ({ targetRef: otherCaseId })],
     ['niyetinde dosya olmayan ödeme', () => ({ actionCode: 'CLIENT_PAYOUT_POST', targetType: 'CLIENT_PAYOUT_REQUEST', targetRef: missing, savedIntent: {} })],
-  ])('%s: büro geneli izinli ortak dahil herkese kapalı (404); talep sahibi görür ve geri çeker', async (_label, over) => {
-    const approvalId = await open(TYPE['mali kapanış'], over());
+  ])('%s: büro geneli izinli ortak dahil herkese kapalı (404); talep sahibi doğru nedeni görür ve geri çeker', async (_label, over) => {
+    const approvalId = await open(TYPE['mali kapanış'], await over());
     for (const key of ['bagli', 'tumu'] as const) {
       expect((await inbox(id[key])).map((row) => row.id)).not.toContain(approvalId);
       expect((await detail(id[key], approvalId)).body).toEqual(NOT_FOUND);
       await expectMissing(id[key], approvalId, 'approve');
     }
-    expect((await detail(id.talep, approvalId)).status).toBe(200);
+    // Dosyaya onaycı eklemek ya da izin vermek bu talebi açmaz: "dosyayı gören onaycı yok" değil, "bulunamıyor" yazar.
+    const seen = await detail(id.talep, approvalId);
+    expect([seen.status, seen.body.data]).toEqual([200, expect.objectContaining({ independentApproverCount: null, canDecide: false, canCancel: true, blockedReason: 'APPROVAL_CASE_NOT_FOUND' })]);
     expect((await act(id.talep, approvalId, 'cancel')).status).toBe(201);
   });
 });

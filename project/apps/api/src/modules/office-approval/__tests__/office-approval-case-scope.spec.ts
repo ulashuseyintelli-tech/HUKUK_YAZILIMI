@@ -66,5 +66,9 @@ describe('dosya çözücü', () => {
     expect(scopeWhere).not.toHaveBeenCalled();
     expect([await access.isCaseVisible('u', 'a'), await access.isCaseVisible('u', 'b')]).toEqual([true, false]);
     expect([scopeWhere.mock.calls, findMany.mock.calls.length]).toEqual([[['t', 'u', db]], 1]);
+    // Var olan ama görünmeyen dosya "bulunamadı" sayılmaz; çözülemeyen ve büroda olmayan sayılır (tek ek sorgu).
+    findMany.mockResolvedValue([{ id: 'd4' }]);
+    expect([await access.isCaseMissing('b'), await access.isCaseMissing('a'), await access.isCaseMissing('c')]).toEqual([false, true, true]);
+    expect(findMany).toHaveBeenCalledTimes(2);
   });
 });

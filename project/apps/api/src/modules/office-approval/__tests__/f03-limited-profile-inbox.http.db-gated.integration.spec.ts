@@ -126,7 +126,12 @@ describeDb('O2 — kısıtlı profilde GET /office-approvals/inbox, /mine, /:id'
       const res = await http.get(ortak, '/office-approvals/inbox');
       expect([res.status, res.body.data.map((row: { id: string }) => row.id)]).toEqual([200, [requestId]]);
       expect(res.body.data[0].independentApproverCount).toBe(1);
-      expect((await http.get(talep, '/office-approvals/mine')).body.data).toHaveLength(2);
+      const own = (await http.get(talep, '/office-approvals/mine')).body.data as Array<{ actionCode: string }>;
+      expect(own).toHaveLength(2);
+      // Kayıt silinmiş değildir, yalnız bu rolle okunamaz ve genel kutudan geri çekilemez: neden uydurulmaz, "sayılamadı" döner.
+      const disclosure = own.find((row) => row.actionCode === 'CLIENT_FINANCIAL_DISCLOSURE_APPROVE');
+      expect(disclosure).toMatchObject({ independentApproverCount: null, canDecide: false, canCancel: false });
+      expect(disclosure).not.toHaveProperty('blockedReason');
     } finally {
       delete process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
     }

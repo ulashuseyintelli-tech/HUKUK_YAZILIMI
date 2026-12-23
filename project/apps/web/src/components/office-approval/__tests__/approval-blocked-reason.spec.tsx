@@ -98,6 +98,13 @@ describe('tek ve iki kişilik büro — masraf e-postası ve mali kapanış (K-E
     for (const place of ['"Dosya Ekibi"', '"Büro Geneli Görünüm İzinleri"', '"Dosyalar"']) expect(Y8.solution).toContain(place);
   });
 
+  it('Y-8 — talebin dosyası bulunamıyorsa: talep sahibi geri çekmesi gerektiğini görür; onaycı ekleme ya da izin önerilmez', () => {
+    const { reason, solution } = APPROVAL_BLOCKED_TEXT.APPROVAL_CASE_NOT_FOUND;
+    render(<ApproverAvailability request={blocked('APPROVAL_CASE_NOT_FOUND', { canCancel: true })} />);
+    for (const text of [reason, solution]) expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.queryByText(APPROVAL_BLOCKED_TEXT.NO_APPROVER_WITH_CASE_ACCESS.solution)).toBeNull();
+  });
+
   it('sunucu neden yazmadıysa (ör. müvekkile ödemenin kendi kuralı) yalnız "onaycı yok" görünür; neden uydurulmaz', () => {
     render(<ApproverAvailability request={{ ...ROW, actionCode: 'CLIENT_PAYOUT_POST', independentApproverCount: 0 }} />);
     expect(screen.getByText('Uygun bağımsız onaycı yok')).toBeInTheDocument();
