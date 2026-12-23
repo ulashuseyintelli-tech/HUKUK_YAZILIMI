@@ -10,6 +10,8 @@
  *    double-reversal→409; idempotency replay.
  *  - eligibility: available>0 payable bucket + unpaid>0 expense listelenir; sıfır/currency-mismatch elenir.
  *  - listOffsets: tenant+client scope + filtre.
+ *  - F07 R03 K8: yalnız dağıtım onayı verilmiş masraf (erken ret, kilit altı karar, seçici; HTTP + veritabanı kanıtı:
+ *    client-offset-expense-rules.http.db-gated.integration.spec.ts).
  */
 import 'reflect-metadata';
 import { BadRequestException, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
@@ -49,7 +51,7 @@ function makeDb(opts: any = {}) {
     },
     expenseRequest: {
       findFirst: jest.fn().mockResolvedValue(
-        'er' in opts ? opts.er : { id: 'er-1', totalAmount: D(1000), paidTotal: D(0), currency: 'TRY', status: 'PENDING', packageCode: 'UYAP_PRE', stageCode: 'OPENING', requestItems: [{ label: 'Peşin harç' }] },
+        'er' in opts ? opts.er : { id: 'er-1', totalAmount: D(1000), paidTotal: D(0), currency: 'TRY', status: 'PENDING', expenseApprovalStatus: 'APPROVED', packageCode: 'UYAP_PRE', stageCode: 'OPENING', requestItems: [{ label: 'Peşin harç' }] },
       ),
       findMany: jest.fn().mockResolvedValue(opts.erList ?? []),
     },
@@ -231,13 +233,13 @@ describe('ClientOffsetService.createOffset', () => {
   });
 
   it('amount > min(payable,expense) → BadRequest OFFSET_EXCEEDS_AVAILABLE (expense unpaid sınırlar)', async () => {
-    const db = makeDb({ er: { id: 'er-1', totalAmount: D(300), paidTotal: D(0), currency: 'TRY' } });
+    const db = makeDb({ er: { id: 'er-1', totalAmount: D(300), paidTotal: D(0), currency: 'TRY', expenseApprovalStatus: 'APPROVED' } });
     await expect(svc(db).service.createOffset('t1', 'u1', CREATE({ amount: '500' }))).rejects.toThrow(BadRequestException);
     expect(db.clientOffset.create).not.toHaveBeenCalled();
   });
 
   it('amount == min(payable,expense) → boundary created', async () => {
-    const db = makeDb({ er: { id: 'er-1', totalAmount: D(300), paidTotal: D(0), currency: 'TRY' } });
+    const db = makeDb({ er: { id: 'er-1', totalAmount: D(300), paidTotal: D(0), currency: 'TRY', expenseApprovalStatus: 'APPROVED' } });
     const res = await svc(db).service.createOffset('t1', 'u1', CREATE({ amount: '300' }));
     expect(res.created).toBe(true);
   });
@@ -255,7 +257,7 @@ describe('ClientOffsetService.createOffset', () => {
   });
 
   it('cross-currency (expense leg currency≠dto.currency) → BadRequest', async () => {
-    const db = makeDb({ er: { id: 'er-1', totalAmount: D(1000), paidTotal: D(0), currency: 'USD' } });
+    const db = makeDb({ er: { id: 'er-1', totalAmount: D(1000), paidTotal: D(0), currency: 'USD', expenseApprovalStatus: 'APPROVED' } });
     await expect(svc(db).service.createOffset('t1', 'u1', CREATE({ currency: 'TRY' }))).rejects.toThrow(/[Cc]ross-currency/);
     expect(db.clientOffset.create).not.toHaveBeenCalled();
   });
@@ -493,8 +495,8 @@ describe('CBND-5 (H2) createOffset/reverseOffset — payout lock disiplini', () 
 
   // Nihai kapanış B01: masraf ayağı kilit ÖNCESİ okunur (erken ret) ve iki kilitten SONRA yeniden okunur; karar verisi
   // ikinci okumadır. Ödeme / iptal aynı kilit altında yazdığı için ilk okuma bayat olabilir.
-  const PAID_AFTER_LOCK = { id: 'er-1', totalAmount: D(1000), paidTotal: D(1000), currency: 'TRY', status: 'PAID' };
-  const FRESH_BEFORE_LOCK = { id: 'er-1', totalAmount: D(1000), paidTotal: D(0), currency: 'TRY', status: 'SENT' };
+  const PAID_AFTER_LOCK = { id: 'er-1', totalAmount: D(1000), paidTotal: D(1000), currency: 'TRY', status: 'PAID', expenseApprovalStatus: 'APPROVED' };
+  const FRESH_BEFORE_LOCK = { id: 'er-1', totalAmount: D(1000), paidTotal: D(0), currency: 'TRY', status: 'SENT', expenseApprovalStatus: 'APPROVED' };
 
   it('createOffset: masraf ayağı iki kilitten SONRA yeniden okunur (ikinci okuma kilitlerin ardından)', async () => {
     const db = makeDb();
@@ -616,7 +618,7 @@ describe('ClientOffsetService.getEligibility', () => {
       ccList: [{ id: 'cc-A', caseId: 'case-P', role: 'ALACAKLI', case: { fileNumber: '2026/1' } }],
       payableLines: [{ amount: D(500), disposition: { collectionId: 'col1' } }],
       confirmed: [{ id: 'col1' }],
-      erList: [{ id: 'er-1', caseId: 'case-E', totalAmount: D(300), paidTotal: D(0), currency: 'TRY', status: 'PENDING', case: { fileNumber: '2026/2' } }],
+      erList: [{ id: 'er-1', caseId: 'case-E', totalAmount: D(300), paidTotal: D(0), currency: 'TRY', status: 'PENDING', expenseApprovalStatus: 'APPROVED', case: { fileNumber: '2026/2' } }],
     });
     const res = await svc(db).service.getEligibility('t1', 'u1', 'cl-1', 'TRY');
     expect(res.eligiblePayableBuckets).toHaveLength(1);
@@ -631,8 +633,8 @@ describe('ClientOffsetService.getEligibility', () => {
       payableLines: [],
       confirmed: [],
       erList: [
-        { id: 'er-usd', caseId: 'case-E', totalAmount: D(300), paidTotal: D(0), currency: 'USD', status: 'PENDING', case: { fileNumber: '2026/2' } },
-        { id: 'er-paid', caseId: 'case-E', totalAmount: D(300), paidTotal: D(300), currency: 'TRY', status: 'PENDING', case: { fileNumber: '2026/3' } },
+        { id: 'er-usd', caseId: 'case-E', totalAmount: D(300), paidTotal: D(0), currency: 'USD', status: 'PENDING', expenseApprovalStatus: 'APPROVED', case: { fileNumber: '2026/2' } },
+        { id: 'er-paid', caseId: 'case-E', totalAmount: D(300), paidTotal: D(300), currency: 'TRY', status: 'PENDING', expenseApprovalStatus: 'APPROVED', case: { fileNumber: '2026/3' } },
       ],
     });
     const res = await svc(db).service.getEligibility('t1', 'u1', 'cl-1', 'TRY');
@@ -685,7 +687,7 @@ const PREVIEW = (over: any = {}) => ({
 describe('ClientOffsetService.previewOffset (C-2a, non-persistent)', () => {
   it('before/after/net/max/netUnchanged döner; hesap BACKEND\'de (after=before−amount, net korunur)', async () => {
     // payable 1000, expense unpaid 600 → max 600; amount 400
-    const db = makeDb({ er: { id: 'er-1', totalAmount: D(600), paidTotal: D(0), currency: 'TRY' } });
+    const db = makeDb({ er: { id: 'er-1', totalAmount: D(600), paidTotal: D(0), currency: 'TRY', expenseApprovalStatus: 'APPROVED' } });
     const res = await svc(db).service.previewOffset('t1', 'u1', PREVIEW({ amount: '400' }));
     expect(res).toEqual({
       payableBefore: '1000',
@@ -700,7 +702,7 @@ describe('ClientOffsetService.previewOffset (C-2a, non-persistent)', () => {
   });
 
   it('amount > max → OFFSET_EXCEEDS_AVAILABLE (BadRequest)', async () => {
-    const db = makeDb({ er: { id: 'er-1', totalAmount: D(300), paidTotal: D(0), currency: 'TRY' } });
+    const db = makeDb({ er: { id: 'er-1', totalAmount: D(300), paidTotal: D(0), currency: 'TRY', expenseApprovalStatus: 'APPROVED' } });
     await expect(svc(db).service.previewOffset('t1', 'u1', PREVIEW({ amount: '500' }))).rejects.toThrow(BadRequestException);
   });
 
@@ -719,7 +721,7 @@ describe('ClientOffsetService.previewOffset (C-2a, non-persistent)', () => {
   });
 
   it('cross-currency (expense leg currency≠dto.currency) → BadRequest', async () => {
-    const db = makeDb({ er: { id: 'er-1', totalAmount: D(1000), paidTotal: D(0), currency: 'USD' } });
+    const db = makeDb({ er: { id: 'er-1', totalAmount: D(1000), paidTotal: D(0), currency: 'USD', expenseApprovalStatus: 'APPROVED' } });
     await expect(svc(db).service.previewOffset('t1', 'u1', PREVIEW({ currency: 'TRY' }))).rejects.toThrow(/[Cc]ross-currency/);
   });
 
@@ -737,6 +739,72 @@ describe('ClientOffsetService.previewOffset (C-2a, non-persistent)', () => {
     expect(res.netUnchanged).toBe(true); // preview başarılı (admin değil)
     const applyDb = makeDb({ user: PLAIN_LAWYER });
     await expect(svc(applyDb).service.createOffset('t1', 'u1', CREATE())).rejects.toThrow(ForbiddenException);
+  });
+});
+
+describe('F07 R03 K8 — mahsup yalnız dağıtım onayı verilmiş masrafa', () => {
+  const ER = (over: any = {}) => ({ id: 'er-1', totalAmount: D(1000), paidTotal: D(0), currency: 'TRY', status: 'SENT', expenseApprovalStatus: 'APPROVED', ...over });
+  const NOT_APPROVED = { status: 409, response: { code: 'OFFSET_EXPENSE_NOT_APPROVED' } };
+  const expectNoTrace = (db: any, a: any, j: any) => {
+    expect(db.clientOffset.create).not.toHaveBeenCalled();
+    expect(j.write).not.toHaveBeenCalled();
+    expect(a.logInTransaction).not.toHaveBeenCalled();
+  };
+
+  it.each(['PENDING_APPROVAL', 'REJECTED', undefined])('createOffset (%s): kilit alınmadan 409; mahsup, fiş ve denetim kaydı yazılmaz', async (expenseApprovalStatus) => {
+    const db = makeDb({ er: ER({ expenseApprovalStatus }) });
+    const { service, audit: a, journalWriter: j } = svc(db);
+    await expect(service.createOffset('t1', 'u1', CREATE())).rejects.toMatchObject(NOT_APPROVED);
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(db.$executeRaw).not.toHaveBeenCalled();
+    expectNoTrace(db, a, j);
+  });
+
+  it('createOffset: karar kilit ALTINDAKİ okumadır — ilk okuma onaylı, ikinci okuma onaysız ise 409 ve yazım yok', async () => {
+    const db = makeDb();
+    db.expenseRequest.findFirst.mockResolvedValueOnce(ER()).mockResolvedValueOnce(ER({ expenseApprovalStatus: 'REJECTED' }));
+    const { service, audit: a, journalWriter: j } = svc(db);
+    await expect(service.createOffset('t1', 'u1', CREATE())).rejects.toMatchObject(NOT_APPROVED);
+    expect(db.$executeRaw).toHaveBeenCalledTimes(2); // iki ortak kilit alındı
+    expectNoTrace(db, a, j);
+  });
+
+  it('previewOffset aynı kodu verir; bugünkü 400 retleri (bulunamadı / para birimi) onay kodundan ÖNCE gelir', async () => {
+    const pending = ER({ expenseApprovalStatus: 'PENDING_APPROVAL' });
+    await expect(svc(makeDb({ er: pending })).service.previewOffset('t1', 'u1', PREVIEW())).rejects.toMatchObject(NOT_APPROVED);
+    await expect(svc(makeDb({ er: null })).service.previewOffset('t1', 'u1', PREVIEW())).rejects.toThrow(BadRequestException);
+    await expect(svc(makeDb({ er: { ...pending, currency: 'USD' } })).service.previewOffset('t1', 'u1', PREVIEW())).rejects.toThrow(/[Cc]ross-currency/);
+  });
+
+  it('bekleyen ve reddedilmiş onay aynı kodu, farklı çözümü bildirir (reddedilen karar geri alınamaz)', async () => {
+    const messageOf = async (expenseApprovalStatus: string) =>
+      svc(makeDb({ er: ER({ expenseApprovalStatus }) })).service.previewOffset('t1', 'u1', PREVIEW()).then(() => '', (e) => e.getResponse().message as string);
+    expect(await messageOf('PENDING_APPROVAL')).toMatch(/dağıtım kararını onaylatın/);
+    expect(await messageOf('REJECTED')).toMatch(/başka bir masraf seçin/);
+  });
+
+  it('kayıtlı mahsubun tekrarı ve iptali onay durumunu okumaz', async () => {
+    const replayDb = makeDb({ existing: { ...APPLY_ROW(), id: 'off-existing' }, er: ER({ expenseApprovalStatus: 'PENDING_APPROVAL' }) });
+    await expect(svc(replayDb).service.createOffset('t1', 'u1', CREATE({ amount: '400' }))).resolves.toMatchObject({ created: false, idempotentReplay: true });
+    expect(replayDb.expenseRequest.findFirst).not.toHaveBeenCalled();
+
+    const reverseDb = makeDb({ er: ER({ expenseApprovalStatus: 'REJECTED' }) });
+    reverseDb.clientOffset.findFirst.mockResolvedValueOnce(APPLY_ROW()).mockResolvedValueOnce(null);
+    reverseDb.clientOffset.create.mockResolvedValue({ id: 'rev-new', createdAt: REVERSAL_CREATED_AT });
+    await expect(svc(reverseDb).service.reverseOffset('t1', 'u1', 'off-1', REVERSE())).resolves.toMatchObject({ created: true });
+    expect(reverseDb.expenseRequest.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('getEligibility: onaysız talep seçicide yok; nedeniyle ayrı alanda ve kalan tutarı doğru', async () => {
+    const row = (id: string, expenseApprovalStatus: string) => ({ ...ER({ id, expenseApprovalStatus, totalAmount: D(300) }), caseId: 'case-E', case: { fileNumber: '2026/2' } });
+    const db = makeDb({ erList: [row('er-ok', 'APPROVED'), row('er-bekler', 'PENDING_APPROVAL'), row('er-ret', 'REJECTED')] });
+    const res = await svc(db).service.getEligibility('t1', 'u1', 'cl-1', 'TRY');
+    expect(res.eligibleExpenseRequests.map((e) => e.expenseRequestId)).toEqual(['er-ok']);
+    expect(res.offsetBlockedExpenseRequests.map((e) => [e.expenseRequestId, e.blockedCode, e.unpaidAmount])).toEqual([
+      ['er-bekler', 'OFFSET_EXPENSE_NOT_APPROVED', '300'],
+      ['er-ret', 'OFFSET_EXPENSE_NOT_APPROVED', '300'],
+    ]);
+    expect(res.offsetBlockedExpenseRequests.every((e) => e.blockedReason.length > 0)).toBe(true);
   });
 });
 

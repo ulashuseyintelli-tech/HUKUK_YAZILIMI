@@ -258,6 +258,9 @@ src/modules/office-approval/__tests__/f02a-self-approval-identity-two-accounts.d
 #     NET 400 previewOffset'te korunur). Disposable DB'de 2/2 spec PASS; urun kodu/fixture DEGISMEDI.
 src/modules/client-settlement/__tests__/client-payout-replay.db-gated.integration.spec.ts
 src/modules/client-settlement/__tests__/tm47d-happy-path-financial-qa.integration.spec.ts
+#   FINAL R03 paket G — F07 R03 K8: mahsup yalniz dagitim onayi verilmis masrafa (gercek HTTP + PostgreSQL; sentetik): onaysiz /
+#     reddedilmis talepte onizleme + uygulama kodlu 409 ve iz yok; secici ayni suzgec; mevcut etkin mahsup, tekrari ve iptali korunur.
+src/modules/client-settlement/__tests__/client-offset-expense-rules.http.db-gated.integration.spec.ts
 #
 #   G1 + E1 — MUVEKKIL MUHASEBESI PARA BIRIMI SINIRI, GERCEK HTTP + disposable PostgreSQL (owner GO 2026-10-02):
 #     E1 (ekstre): TL kaynaklarla gecerli dosya / genel ekstre uretilir; TL disi / bos para birimi kaynakta (acilis devri dahil, dosya para

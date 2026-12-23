@@ -39,6 +39,7 @@ import { AccountingTable } from './AccountingTable';
 import { ClientMovementsTable } from './ClientMovementsTable';
 import { ClientLevelStatementSection } from './ClientLevelStatementSection';
 import { OffsetDrawer } from './OffsetDrawer';
+import { offsetBlockedExpenses } from './offset-blocked-expenses';
 import { ClientCariNativeSummary } from './ClientCariNativeSummary';
 
 interface ClientCariViewProps {
@@ -500,6 +501,8 @@ export function OffsetStatusBadge({ elig, loading }: { elig?: OffsetEligibility;
   } else {
     const hasPayable = (elig.eligiblePayableBuckets?.length ?? 0) > 0;
     const hasExpense = (elig.eligibleExpenseRequests?.length ?? 0) > 0;
+    // F07 R03 K8 — ödenmemiş masraf var ama mahsuba kapalı: "masraf borcu yok" denmez (yanındaki tutarla çelişirdi).
+    const hasBlockedExpense = !hasExpense && offsetBlockedExpenses(elig).length > 0;
     if (hasPayable && hasExpense) {
       label = 'Mahsup Yapılabilir';
       dot = 'bg-emerald-500';
@@ -509,12 +512,19 @@ export function OffsetStatusBadge({ elig, loading }: { elig?: OffsetEligibility;
       label = 'Uygun Kalem Yok';
       dot = 'bg-amber-500';
       cls = 'text-amber-700 border-amber-200 bg-amber-50';
-      tip = 'Mahsup için ne kesinleşmiş alacak ne de ödenmemiş masraf borcu bulunuyor.';
+      tip = hasBlockedExpense
+        ? 'Mahsup için kesinleşmiş alacak bulunmuyor; ödenmemiş masraf da mahsuba kapalı. Nedeni Mahsup panelinde yazar.'
+        : 'Mahsup için ne kesinleşmiş alacak ne de ödenmemiş masraf borcu bulunuyor.';
     } else if (!hasPayable) {
       label = 'Alacak Kaynağı Yok';
       dot = 'bg-amber-500';
       cls = 'text-amber-700 border-amber-200 bg-amber-50';
       tip = 'Mahsup yapılabilmesi için müvekkile ödenecek kesinleşmiş bir alacak (proceeds) bulunmalıdır.';
+    } else if (hasBlockedExpense) {
+      label = 'Masraf Mahsuba Kapalı';
+      dot = 'bg-amber-500';
+      cls = 'text-amber-700 border-amber-200 bg-amber-50';
+      tip = 'Ödenmemiş masraf var ama mahsuba kapalı. Nedeni ve yapılacak işlem Mahsup panelinde yazar.';
     } else {
       label = 'Masraf Borcu Yok';
       dot = 'bg-amber-500';

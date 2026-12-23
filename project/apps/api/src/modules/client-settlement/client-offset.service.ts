@@ -49,13 +49,42 @@ export interface EligibleExpenseRequest {
   caseNumber: string;
   requestStatus: string;
 }
+/** Kalanı olduğu hâlde yeni mahsuba kapalı talep ve nedeni (`blockedReason` = önizleme / uygulamadaki 409 iletisi). */
+export interface OffsetBlockedExpenseRequest extends EligibleExpenseRequest {
+  blockedCode: OffsetExpenseBlockCode;
+  blockedReason: string;
+}
 export interface OffsetEligibility {
   clientId: string;
   currency: string;
   /** C-2a: actor mahsup uygulayabilir mi (isOfficeAdminCapacity). YALNIZ UX (drawer read-only); GÜVENLİK DEĞİL. */
   canApply: boolean;
   eligiblePayableBuckets: EligiblePayableBucket[];
+  /** Mahsup seçicisi: yalnız mahsuba açık talepler (`offsetExpenseBlock` → null). */
   eligibleExpenseRequests: EligibleExpenseRequest[];
+  /** Ödenmemiş ama mahsuba kapalı talepler; SEÇİLEMEZ, yalnız nedenini göstermek ve dağıtım bilgi listesi için. */
+  offsetBlockedExpenseRequests: OffsetBlockedExpenseRequest[];
+}
+
+export type OffsetExpenseBlockCode = 'OFFSET_EXPENSE_NOT_APPROVED';
+
+/**
+ * F07 R03 K8 — mahsup yalnız dağıtım onayı verilmiş masrafa uygulanır (masraf iadesindeki ölçüt: DispositionPostingService).
+ * TEK kural: seçici (getEligibility), önizleme ve uygulama (validateLegs) bu işlevi kullanır; bu yüzden seçicide görünen
+ * talep uygulamada başka ölçütle reddedilmez. Yalnız YENİ mahsubu bağlar: kayıtlı mahsuba, kalan hesabına, tekrar yanıtına
+ * ve mahsup iptaline uygulanmaz.
+ */
+export function offsetExpenseBlock(er: { expenseApprovalStatus: string }): { code: OffsetExpenseBlockCode; message: string } | null {
+  if (er.expenseApprovalStatus !== 'APPROVED') {
+    return {
+      code: 'OFFSET_EXPENSE_NOT_APPROVED',
+      message:
+        er.expenseApprovalStatus === 'REJECTED'
+          ? 'Bu masraf için dağıtım onayı reddedildi; mahsup yalnız dağıtım onayı verilmiş masrafa uygulanır. Dağıtım onayı verilmiş başka bir masraf seçin.'
+          : 'Bu masrafın dağıtım kararı henüz verilmedi; mahsup yalnız dağıtım onayı verilmiş masrafa uygulanır. Önce masraf talebinin dağıtım kararını onaylatın.',
+    };
+  }
+  return null;
 }
 
 /** C-2a non-persistent önizleme sonucu. Hesap BACKEND'de yapılır; FE yalnız render eder. */
@@ -192,6 +221,7 @@ export class ClientOffsetService {
   /**
    * Mahsup için uygun payable bucket'lar + ödenmemiş ExpenseRequest'ler. OTOMATİK EŞLEME YOK — yalnız
    * iki liste + max bilgisi (kullanıcı manuel seçer). Same tenant/client/currency; availableOutstanding>0 / unpaid>0.
+   * Masraf listesi uygulamayla AYNI süzgeçten geçer (`offsetExpenseBlock`); kapalı talepler nedenleriyle ayrı alandadır.
    * <remarks>ClientOffsetController.eligibility() → GET /client-offsets/client/:clientId/eligibility</remarks>
    */
   async getEligibility(tenantId: string, actorUserId: string, clientId: string, currency = 'TRY'): Promise<OffsetEligibility> {
@@ -220,14 +250,15 @@ export class ClientOffsetService {
 
     const ers = await this.prisma.expenseRequest.findMany({
       where: { tenantId, clientId, status: { not: 'CANCELLED' } },
-      select: { id: true, caseId: true, totalAmount: true, paidTotal: true, currency: true, status: true, case: { select: { fileNumber: true } } },
+      select: { id: true, caseId: true, totalAmount: true, paidTotal: true, currency: true, status: true, expenseApprovalStatus: true, case: { select: { fileNumber: true } } },
     });
     const eligibleExpenseRequests: EligibleExpenseRequest[] = [];
+    const offsetBlockedExpenseRequests: OffsetBlockedExpenseRequest[] = [];
     for (const e of ers) {
       if ((e.currency ?? 'TRY') !== currency) continue;
       const unpaid = await this.readService.computeExpenseRemaining(this.prisma, tenantId, e.id, e.totalAmount, e.paidTotal);
       if (unpaid.gt(ZERO)) {
-        eligibleExpenseRequests.push({
+        const row: EligibleExpenseRequest = {
           expenseCaseId: e.caseId,
           expenseRequestId: e.id,
           clientId,
@@ -235,16 +266,21 @@ export class ClientOffsetService {
           unpaidAmount: unpaid.toString(),
           caseNumber: e.case?.fileNumber ?? '',
           requestStatus: e.status,
-        });
+        };
+        const block = offsetExpenseBlock(e);
+        if (block) offsetBlockedExpenseRequests.push({ ...row, blockedCode: block.code, blockedReason: block.message });
+        else eligibleExpenseRequests.push(row);
       }
     }
 
-    return { clientId, currency, canApply, eligiblePayableBuckets, eligibleExpenseRequests };
+    return { clientId, currency, canApply, eligiblePayableBuckets, eligibleExpenseRequests, offsetBlockedExpenseRequests };
   }
 
   /**
    * Leg sahipliği + same tenant/client/currency doğrula (createOffset + previewOffset ORTAK; duplicate logic yok).
    * Cross-tenant/client/currency YASAK. expense leg total/paid döner (availability için).
+   * Masraf ayağı mahsuba kapalıysa (`offsetExpenseBlock`) ayrı kodla 409: önizlemede, kilit öncesi erken rette ve kilit
+   * altındaki karar okumasında AYNI kural; sahiplik / para birimi retleri (400) önce gelir (talep durumu sızmaz).
    */
   private async validateLegs(
     db: Prisma.TransactionClient,
@@ -258,10 +294,12 @@ export class ClientOffsetService {
     if (!cc) throw new BadRequestException('payable leg geçersiz/yabancı (caseClientId/case/client/tenant/rol uyuşmuyor)');
     const er = await db.expenseRequest.findFirst({
       where: { id: dto.expenseRequestId, caseId: dto.expenseCaseId, clientId: dto.clientId, tenantId, status: { not: 'CANCELLED' } },
-      select: { totalAmount: true, paidTotal: true, currency: true },
+      select: { totalAmount: true, paidTotal: true, currency: true, expenseApprovalStatus: true },
     });
     if (!er) throw new BadRequestException('expense leg geçersiz/yabancı veya CANCELLED (expenseRequestId/case/client/tenant uyuşmuyor)');
     if ((er.currency ?? 'TRY') !== dto.currency) throw new BadRequestException('Cross-currency mahsup yasak (expense leg currency uyuşmuyor)');
+    const block = offsetExpenseBlock(er);
+    if (block) throw new ConflictException(block);
     return { totalAmount: er.totalAmount, paidTotal: er.paidTotal };
   }
 
