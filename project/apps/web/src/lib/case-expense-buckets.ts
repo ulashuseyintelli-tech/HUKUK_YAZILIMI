@@ -4,23 +4,26 @@
  * Kaynak: `GET /expense-requests/case-buckets?caseIds=…` — dosyanın (kullanıcının kapsamındaki) BÜTÜN masraf
  * taleplerinin tekil durum kümesi. Sayaç ve süzgeç aynı işlevi kullanır; dosya bir kovaya en çok bir kez girer.
  *
- * Kova tanımı:
- *   bekleniyor  = PENDING            gönderildi = SENT ya da REMINDED
- *   süresi geçti = OVERDUE           alındı     = PAID
- * Eski `RECEIVED` kaydı ödeme sayılmaz, hiçbir kovaya girmez. `PARTIAL`, `LAWYER_PAID`, `CANCELLED` için kova yoktur.
+ * Kova tanımı (her durum en çok bir kovaya girer; F07 EK-1, owner kararı: c):
+ *   bekleniyor    = PENDING          gönderildi       = SENT ya da REMINDED
+ *   süresi geçti  = OVERDUE          kısmen ödendi    = PARTIAL
+ *   alındı        = PAID             avukat karşıladı = LAWYER_PAID
+ * "Alındı" yalnız tam ödenmiş taleptir. Eski `RECEIVED` kaydı ödeme sayılmaz, hiçbir kovaya girmez; `CANCELLED` için kova yoktur.
  *
  * Bilinen sınır: sayaç ve süzgeç ekrana yüklenmiş dosyalar üzerinden hesaplanır (büro geneli sunucu sayacı değildir).
  *
  * Kullanıldığı yer: `app/(dashboard)/cases/page.tsx`.
  */
 
-export type CaseExpenseBucket = "pending" | "sent" | "overdue" | "received";
+export type CaseExpenseBucket = "pending" | "sent" | "overdue" | "partial" | "lawyerPaid" | "received";
 
 const BUCKET_BY_STATUS: Record<string, CaseExpenseBucket> = {
   PENDING: "pending",
   SENT: "sent",
   REMINDED: "sent",
   OVERDUE: "overdue",
+  PARTIAL: "partial",
+  LAWYER_PAID: "lawyerPaid",
   PAID: "received",
 };
 
@@ -29,6 +32,8 @@ const BUCKET_BY_FILTER_VALUE: Record<string, CaseExpenseBucket> = {
   PENDING: "pending",
   SENT: "sent",
   OVERDUE: "overdue",
+  PARTIAL: "partial",
+  LAWYER_PAID: "lawyerPaid",
   RECEIVED: "received",
 };
 
@@ -61,7 +66,7 @@ export function countCaseExpenseBuckets(
   cases: readonly ExpenseBucketCase[],
   byCaseId: ReadonlyMap<string, readonly string[]> | null,
 ): Record<CaseExpenseBucket, number> {
-  const counts: Record<CaseExpenseBucket, number> = { pending: 0, sent: 0, overdue: 0, received: 0 };
+  const counts: Record<CaseExpenseBucket, number> = { pending: 0, sent: 0, overdue: 0, partial: 0, lawyerPaid: 0, received: 0 };
   for (const item of cases) {
     for (const bucket of caseExpenseBuckets(caseExpenseStatuses(item, byCaseId))) counts[bucket] += 1;
   }

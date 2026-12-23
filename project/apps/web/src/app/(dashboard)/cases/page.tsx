@@ -145,6 +145,8 @@ interface FilterCounts {
   expensePending: number;
   expenseSent: number;
   expenseOverdue: number;
+  expensePartial: number;
+  expenseLawyerPaid: number;
   expenseReceived: number;
 }
 
@@ -687,6 +689,37 @@ const allQuickFilters: QuickFilter[] = [
     },
     hasFix: true,
   },
+  // F07 EK-1 (owner kararı: c): "Alındı" yalnız tam ödenmiş talep; kısmi ödenen ve avukatın karşıladığı ayrı sayaç.
+  { 
+    id: "expense-partial", 
+    label: "Masraf Kısmen Ödendi", 
+    color: "warning", 
+    category: "expense", 
+    filterKey: "expenseRequestStatus", 
+    filterValue: "PARTIAL", 
+    countKey: "expensePartial",
+    helpText: {
+      title: "Masraf Kısmen Ödendi",
+      effect: "Bu dosyalarda bir kısmı ödenmiş, kalanı beklenen masraf talebi var.",
+      solution: "Kalan ödeme geldiğinde dosyadaki masraf talebine ödeme kaydedin.",
+    },
+    hasFix: false,
+  },
+  { 
+    id: "expense-lawyer-paid", 
+    label: "Masrafı Avukat Karşıladı", 
+    color: "purple", 
+    category: "expense", 
+    filterKey: "expenseRequestStatus", 
+    filterValue: "LAWYER_PAID", 
+    countKey: "expenseLawyerPaid",
+    helpText: {
+      title: "Masrafı Avukat Karşıladı",
+      effect: "Bu dosyalarda avukatın karşıladığı masraf talebi var. Müvekkil ödemesi sayılmaz.",
+      solution: "Talebin ayrıntısını görmek için dosyaya girin.",
+    },
+    hasFix: false,
+  },
   { 
     id: "expense-received", 
     label: "Masraf Alındı", 
@@ -818,6 +851,8 @@ export default function CasesPage() {
     expensePending: 0,
     expenseSent: 0,
     expenseOverdue: 0,
+    expensePartial: 0,
+    expenseLawyerPaid: 0,
     expenseReceived: 0,
   });
   
@@ -932,7 +967,7 @@ export default function CasesPage() {
       collection7d: 0, noCollection90d: 0, amount50k: 0, amount250k: 0,
       typeRental: 0, typeCheck: 0, typeBond: 0, typeGeneral: 0, multiDebtor: 0,
       automationOff: 0, automationError: 0, automationPending: 0,
-      expensePending: 0, expenseSent: 0, expenseOverdue: 0, expenseReceived: 0,
+      expensePending: 0, expenseSent: 0, expenseOverdue: 0, expensePartial: 0, expenseLawyerPaid: 0, expenseReceived: 0,
     };
 
     allCases.forEach((c: any) => {
@@ -1018,6 +1053,8 @@ export default function CasesPage() {
     counts.expensePending = expenseCounts.pending;
     counts.expenseSent = expenseCounts.sent;
     counts.expenseOverdue = expenseCounts.overdue;
+    counts.expensePartial = expenseCounts.partial;
+    counts.expenseLawyerPaid = expenseCounts.lawyerPaid;
     counts.expenseReceived = expenseCounts.received;
 
     setFilterCounts(counts);
