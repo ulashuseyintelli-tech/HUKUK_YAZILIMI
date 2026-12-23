@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { statusApprovalPendingMessage } from "@/lib/guarded-edge";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import { useRouter, useParams } from "next/navigation";
@@ -66,6 +66,9 @@ export default function EditCasePage() {
   const { run: runGuardedStatus, modal: guardedStatusModal } = useGuardedAction();
   const [executionOffices, setExecutionOffices] = useState<ExecutionOffice[]>([]);
   const [selectedCity, setSelectedCity] = useState("");
+  const [savedOffice, setSavedOffice] = useState({ id: "", city: "" }); // Y-67: kayıtlı daire ve ili
+  const [officeError, setOfficeError] = useState<string | null>(null);
+  const officeSelectRef = useRef<HTMLSelectElement>(null);
 
   useEffect(() => {
     loadData();
@@ -85,10 +88,10 @@ export default function EditCasePage() {
       setExecutionOffices(officesRes.data?.data || []);
       
       // İcra dairesinin ilini bul
-      if (data.executionOfficeId) {
-        const office = (officesRes.data?.data || []).find((o: ExecutionOffice) => o.id === data.executionOfficeId);
-        if (office) setSelectedCity(office.city);
-      }
+      const office = (officesRes.data?.data || []).find((o: ExecutionOffice) => o.id === data.executionOfficeId);
+      setSelectedCity(office?.city ?? "");
+      setSavedOffice({ id: data.executionOfficeId ?? "", city: office?.city ?? "" });
+      setOfficeError(null);
     } catch (err: any) {
       setError(err.message || "Veri yüklenemedi");
     } finally {
@@ -99,6 +102,15 @@ export default function EditCasePage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!caseData) return;
+
+    // Y-67: il değişip daire seçilmediyse ya da kayıtlı daire boşaltıldıysa kaydedilmez; formdaki öteki alanlar durur.
+    if (!caseData.executionOfficeId && (savedOffice.id || selectedCity !== savedOffice.city)) {
+      setError(null);
+      setNotice(null);
+      setOfficeError(`Değişiklikler kaydedilmedi. ${selectedCity && selectedCity !== savedOffice.city ? "Yeni ile ait icra dairesini seçin." : "İcra dairesini seçin."}`);
+      officeSelectRef.current?.focus();
+      return;
+    }
 
     let otherFieldsSaved = false; // K-EK-04: hata iletisi neyin kaydedildiğini söyler
     try {
@@ -120,6 +132,7 @@ export default function EditCasePage() {
         ...(statusChanged ? {} : { caseStatus: caseData.caseStatus }),
       });
       otherFieldsSaved = true;
+      setSavedOffice({ id: caseData.executionOfficeId ?? "", city: selectedCity });
 
       if (statusChanged && caseData.caseStatus) {
         // P3-2C-FE: kanonik statü değişimi guarded-edge consumer ile sarıldı. Flag OFF → run normal {ok}, modal açılmaz.
@@ -296,11 +309,13 @@ export default function EditCasePage() {
           <h3 className="font-semibold mb-4">İcra Dairesi</h3>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium mb-1">İl</label>
+              <label htmlFor="execution-office-city" className="block text-sm font-medium mb-1">İl</label>
               <select
+                id="execution-office-city"
                 value={selectedCity}
                 onChange={(e) => {
                   setSelectedCity(e.target.value);
+                  setOfficeError(null);
                   updateField('executionOfficeId', '');
                 }}
                 className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary"
@@ -312,10 +327,17 @@ export default function EditCasePage() {
               </select>
             </div>
             <div>
-              <label className="block text-sm font-medium mb-1">İcra Dairesi</label>
+              <label htmlFor="execution-office" className="block text-sm font-medium mb-1">İcra Dairesi</label>
               <select
+                id="execution-office"
+                ref={officeSelectRef}
+                aria-invalid={!!officeError}
+                aria-describedby={officeError ? 'execution-office-error' : undefined}
                 value={caseData.executionOfficeId || ''}
-                onChange={(e) => updateField('executionOfficeId', e.target.value)}
+                onChange={(e) => {
+                  updateField('executionOfficeId', e.target.value);
+                  setOfficeError(null);
+                }}
                 className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary"
                 disabled={!selectedCity}
               >
@@ -324,6 +346,7 @@ export default function EditCasePage() {
                   <option key={office.id} value={office.id}>{office.name}</option>
                 ))}
               </select>
+              {officeError && <p id="execution-office-error" role="alert" className="mt-1 text-sm text-red-700">{officeError}</p>}
             </div>
           </div>
         </div>

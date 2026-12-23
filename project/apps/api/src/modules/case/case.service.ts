@@ -3624,6 +3624,15 @@ export class CaseService {
   async update(tenantId: string, id: string, dto: UpdateCaseDto, userId: string) {
     const existing = await this.findOne(tenantId, id);
 
+    // Y-67: kayıtlı icra dairesi boş değerle ne sessizce korunur ne silinir (ödeme talimatı ve UYAP birim kodu ona dayanır).
+    // Dairesi baştan boş dosyada boş değer değişiklik değildir; öteki alanlar kaydedilir.
+    if ((dto.executionOfficeId === "" || dto.executionOfficeId === null) && existing.executionOfficeId) {
+      throw new BadRequestException({
+        code: "CASE_EXECUTION_OFFICE_REQUIRED",
+        message: "İcra dairesi boş bırakılamaz. İl değiştiyse yeni ile ait icra dairesini seçin.",
+      });
+    }
+
     // Boş string'leri undefined'a çevir
     const data: any = { ...dto };
     if (data.startDate === "" || data.startDate === null) {

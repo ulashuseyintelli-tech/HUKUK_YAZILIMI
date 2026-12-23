@@ -306,6 +306,41 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     await db.case.update({ where: { id: own.caseId }, data: { executionOfficeId: null } }); // UYAP kodu taraması bu dosyayı saymasın
   });
 
+  it("Y-67: PUT /cases/:id kayıtlı icra dairesini boş değerle sessizce geçmez: 400 + açık ileti, hiçbir alan yazılmaz; dairesi baştan boş dosya kaydedilir", async () => {
+    const [withOffice, withoutOffice] = [await target(), await target()];
+    const office = async (city: string) =>
+      (await db.executionOffice.create({ data: { tenantId: w.tA, name: `${city} İcra Dairesi`, city, uyapCode: `U-${city}-${withOffice.caseId}` } as never })).id;
+    const [ankara, izmir] = [await office("Ankara"), await office("İzmir")];
+    await db.case.update({ where: { id: withOffice.caseId }, data: { executionOfficeId: ankara, uyapBirimKodu: "ESKI-KOD", notes: "eski" } });
+    const row = (id: string) =>
+      db.case.findUniqueOrThrow({ where: { id }, select: { executionOfficeId: true, uyapBirimKodu: true, notes: true, updatedAt: true } });
+    const put = (id: string, body: object) => send("put", w.u.link, `/cases/${id}`, body);
+    flag.on();
+
+    const before = [await row(withOffice.caseId), await fingerprint()];
+    for (const executionOfficeId of ["", null]) {
+      const res = await put(withOffice.caseId, { executionOfficeId, notes: "yazılmamalı" });
+      expect([executionOfficeId, res.status, res.body.code]).toEqual([executionOfficeId, 400, "CASE_EXECUTION_OFFICE_REQUIRED"]);
+      expect(res.body.message).toBe("İcra dairesi boş bırakılamaz. İl değiştiyse yeni ile ait icra dairesini seçin.");
+    }
+    expect([await row(withOffice.caseId), await fingerprint()]).toEqual(before);
+
+    // Daire hiç gönderilmezse öteki alanlar yazılır, daire kalır; yeni daire seçilirse yazılır.
+    expect((await put(withOffice.caseId, { notes: "yalnız not" })).status).toBe(200);
+    expect(await row(withOffice.caseId)).toMatchObject({ executionOfficeId: ankara, uyapBirimKodu: "ESKI-KOD", notes: "yalnız not" });
+    expect((await put(withOffice.caseId, { executionOfficeId: izmir })).status).toBe(200);
+    expect(await row(withOffice.caseId)).toMatchObject({ executionOfficeId: izmir, uyapBirimKodu: `U-İzmir-${withOffice.caseId}` });
+
+    for (const executionOfficeId of ["", null]) {
+      expect((await put(withoutOffice.caseId, { executionOfficeId, notes: `not ${executionOfficeId}` })).status).toBe(200);
+      expect(await row(withoutOffice.caseId)).toMatchObject({ executionOfficeId: null, notes: `not ${executionOfficeId}` });
+    }
+    // Kapsam dışı kullanıcı dairenin dolu olup olmadığını öğrenemez.
+    const hidden = await send("put", w.u.nobody, `/cases/${withOffice.caseId}`, { executionOfficeId: "" });
+    expect([hidden.status, hidden.body.code]).toEqual([404, undefined]);
+    await db.case.update({ where: { id: withOffice.caseId }, data: { executionOfficeId: null } }); // UYAP kodu taraması bu dosyayı saymasın
+  });
+
   it("onay jetonu dosya kapsamının yerine geçmez: kapsam dışına düşen avukatın teyitli tahsilatı 404 alır, satır yazılmaz", async () => {
     const t = await target();
     const body = { caseId: t.caseId, ...receipt() };
