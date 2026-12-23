@@ -524,6 +524,8 @@ src/modules/client-intake-review/client-intake-review-integrity-f08.db-gated.int
 # FINAL-R03 F08 K5 = K-EK-18, K-EK-28: beyan karari ve aktarimi dosya gorunum kapsaminda; kapsam disi 404 ve yazim 0; izinsiz dosya uyesi okur (200), yazamaz (403)
 src/modules/client-intake-review/client-intake-write-scope-r03.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-object-scope-1b.http.db-gated.integration.spec.ts
+# FINAL-R03 K-EK-09: kendi kimligiyle degistirilen muvekkil nesneleri (vekalet, onay, form baglantisi, basvuru, saklama, bilgi talebi, ozel veri yetkisi); kapsam disi = var olmayan (404), yazim 0
+src/modules/client/__tests__/client-owned-object-write-scope-r03.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-co-creditor-cases.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-deactivation-portal.http.db-gated.integration.spec.ts
 src/modules/client-approval/__tests__/client-approval-ledger-read.http.db-gated.integration.spec.ts

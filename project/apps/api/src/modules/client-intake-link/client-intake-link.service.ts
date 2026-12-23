@@ -1,4 +1,5 @@
 import { assertClientObjectScope, clientObjectScope } from '../client/client-object-scope';
+import { assertOwnedObjectClientScope } from '../client/client-owned-object-scope';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { randomBytes, createHash } from 'crypto';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -49,6 +50,8 @@ const DELIVERY_WITH_LINK_SELECT = {
 } as const;
 
 const REDACTED_INTAKE_URL = '[REDACTED_INTAKE_LINK]';
+/** Var olmayan ve kapsam dışındaki bağlantının ortak 404 metni (K-EK-09). */
+const INTAKE_LINK_NOT_FOUND = 'İntake linki bulunamadı';
 /** F08 R03 PR-6: dağıtıcı gönderimi atladığında teslim kaydına yazılan sabit, veri taşımayan açıklama. */
 export const INTAKE_LINK_DELIVERY_NOT_SENT_ERROR =
   'E-posta bu işlemde gönderilmedi: bildirim atlandı. Önceki bildirim kaydını kontrol edin.';
@@ -317,16 +320,16 @@ export class ClientIntakeLinkService {
    */
   async revoke(tenantId: string, id: string, userId: string, reason?: IntakeLinkRevokeReason) {
     const existing = await this.prisma.clientIntakeLink.findFirst({ where: { id, tenantId }, select: { id: true, status: true, clientId: true, caseId: true } });
-    if (!existing) throw new NotFoundException('İntake linki bulunamadı');
-    await assertClientObjectScope(this.prisma, tenantId, userId, existing.clientId, existing.caseId);
+    if (!existing) throw new NotFoundException(INTAKE_LINK_NOT_FOUND);
+    await assertOwnedObjectClientScope(INTAKE_LINK_NOT_FOUND, this.prisma, tenantId, userId, existing.clientId, existing.caseId);
     if (existing.status !== ClientIntakeLinkStatus.ACTIVE) {
       throw new BadRequestException(`Yalnız ACTIVE link iptal edilebilir (durum: ${existing.status})`);
     }
 
     return this.prisma.$transaction(async (tx) => {
       const current = await tx.clientIntakeLink.findFirst({ where: { id, tenantId }, select: { clientId: true, caseId: true } });
-      if (!current) throw new NotFoundException('İntake linki bulunamadı');
-      await assertClientObjectScope(tx, tenantId, userId, current.clientId, current.caseId);
+      if (!current) throw new NotFoundException(INTAKE_LINK_NOT_FOUND);
+      await assertOwnedObjectClientScope(INTAKE_LINK_NOT_FOUND, tx, tenantId, userId, current.clientId, current.caseId);
       const updated = await tx.clientIntakeLink.update({
         where: { id },
         data: { status: ClientIntakeLinkStatus.REVOKED },
@@ -376,8 +379,8 @@ export class ClientIntakeLinkService {
    */
   async findOne(tenantId: string, id: string, actorUserId?: string) {
     const record = await this.prisma.clientIntakeLink.findFirst({ where: { id, tenantId }, select: PUBLIC_SELECT });
-    if (!record) throw new NotFoundException('İntake linki bulunamadı');
-    await assertClientObjectScope(this.prisma, tenantId, actorUserId, record.clientId, record.caseId);
+    if (!record) throw new NotFoundException(INTAKE_LINK_NOT_FOUND);
+    await assertOwnedObjectClientScope(INTAKE_LINK_NOT_FOUND, this.prisma, tenantId, actorUserId, record.clientId, record.caseId);
     return record;
   }
 

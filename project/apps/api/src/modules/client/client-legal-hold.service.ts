@@ -1,4 +1,5 @@
 import { assertClientObjectScope, clientObjectScope } from './client-object-scope';
+import { assertOwnedObjectClientScope } from './client-owned-object-scope';
 import { hasActiveClientLegalHold, lockClientLegalHoldState } from './client-legal-hold-state';
 import {
   BadRequestException,
@@ -269,8 +270,9 @@ export class ClientLegalHoldService {
 
   private async requireHold(tenantId: string, holdId: string, actorUserId: string | null | undefined, db: any = this.prisma) {
     const hold = await this.delegate(db).findFirst({ where: { id: holdId, tenantId } });
-    if (!hold) throw new NotFoundException('Legal hold bulunamadı');
-    await assertClientObjectScope(db, tenantId, actorUserId, hold.clientId, hold.caseId ?? undefined);
+    const notFound = 'Legal hold bulunamadı';
+    if (!hold) throw new NotFoundException(notFound);
+    await assertOwnedObjectClientScope(notFound, db, tenantId, actorUserId, hold.clientId, hold.caseId ?? undefined);
     return hold;
   }
 }

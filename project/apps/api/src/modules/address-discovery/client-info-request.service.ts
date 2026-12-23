@@ -11,6 +11,7 @@ import {
 } from '../client/client-workspace-command-authority';
 import { CLIENT_MUTATION_REASON, decideClientOperationalCommand, decideClientWorkspaceCommand } from '../client/client-mutation-policy';
 import { assertClientObjectScope } from '../client/client-object-scope';
+import { assertOwnedObjectClientScope } from '../client/client-owned-object-scope';
 import { ClientIntakeLinkService } from '../client-intake-link/client-intake-link.service';
 import { clientEmailRecipient } from '../client-notification/client-email-recipient';
 import { ClientIntakeFieldCategory, type Prisma } from '@prisma/client';
@@ -1077,7 +1078,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     }
     if (scope !== undefined && (request.clientId !== scope.clientId || request.caseId !== scope.caseId)) throw new NotFoundException('Bilgi talebi bulunamadı');
     if (actor?.tenantId !== tenantId) throw new ForbiddenException('Aktör bağlamı geçersiz.');
-    await assertClientObjectScope(db, tenantId, actor.userId, request.clientId, request.caseId);
+    await assertOwnedObjectClientScope('Bilgi talebi bulunamadı', db, tenantId, actor.userId, request.clientId, request.caseId);
   }
 
   /**
