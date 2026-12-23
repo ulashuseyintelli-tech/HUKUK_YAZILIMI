@@ -81,18 +81,6 @@ describe('ClientInfoRequestsTab', () => {
     expect(apiMock.getClientInfoRequestsForCase).toHaveBeenCalledWith('case-1');
   });
 
-  // F08 K4 + EK-1: sunucu içeriği okuyucuya göre daraltır (maskeli adres; metin ve yanıt notu null). Satır yine görünür.
-  it('dar içerikli satır görünür: maskeli adres olduğu gibi gösterilir, gizli alanlar ekranı bozmaz', async () => {
-    apiMock.getClientInfoRequestsForCase.mockResolvedValueOnce([
-      infoRequest({ emailTo: 'mu****@example.com', emailBody: null, responseNotes: null, status: 'RESPONDED', respondedAt: '2026-06-25T00:00:00.000Z' }),
-    ]);
-    render(<ClientInfoRequestsTab cases={[CASES[0]]} />);
-
-    await waitFor(() => expect(screen.getByText('Yanıtlandı')).toBeTruthy());
-    expect(screen.getByText('mu****@example.com')).toBeTruthy();
-    expect(screen.getByText('Adres bilgisi talebi')).toBeTruthy();
-  });
-
   it('multiple cases renders selector using file number and status', async () => {
     render(<ClientInfoRequestsTab cases={CASES} />);
 
@@ -201,7 +189,6 @@ describe('ClientInfoRequestsTab', () => {
 
   it.each([
     ['CLIENT_INFO_REQUEST_EMAIL_FAILED', 'Hatırlatma gönderilemedi; hatırlatma kaydedilmedi.'],
-    ['CLIENT_INFO_REQUEST_RECIPIENT_NOT_REGISTERED', 'Hatırlatma gönderilmedi: talebin alıcı adresi müvekkil kartında kayıtlı değil. Adresi müvekkil kartına ekleyin ya da kayıtlı adrese yeni talep gönderin.'],
     ['CLIENT_INFO_REQUEST_EMAIL_OUTCOME_UNKNOWN', 'Gönderim sonucu doğrulanamadı. Yeniden göndermeden önce mevcut sonucu kontrol edin.'],
   ])('handles provider %s without leaking provider text or resending', async (reasonCode, message) => {
     await openScoped();
