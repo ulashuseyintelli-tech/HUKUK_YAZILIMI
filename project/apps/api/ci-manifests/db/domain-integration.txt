@@ -550,6 +550,8 @@ src/modules/client-statement/__tests__/client-statement-retry-clr07.http.db-gate
 src/modules/address-discovery/__tests__/client-info-request-actions-clz03.http.db-gated.integration.spec.ts
 src/modules/address-discovery/__tests__/client-info-request-relation-scope-f08.db-gated.integration.spec.ts
 src/modules/address-discovery/__tests__/client-info-request-email-outcome-f08.db-gated.integration.spec.ts
+# FINAL-R03 F08 K4 + EK-1 (23.12.2026): bilgi talebi icerigi okuyucuya gore — gonderim yetkisi olmayana adres maskeli + yanit notu gizli, dosyada gorevli olmayana metin de gizli; yetkili gorevlinin yaniti birebir ayni; erisim (kimin okudugu) degismez (gercek HTTP + PostgreSQL).
+src/modules/address-discovery/__tests__/client-info-request-reader-content-r03.http.db-gated.integration.spec.ts
 # Secimlik kalem bazli borclu sorumlulugu (karar gunlugu 2026-11-15): tahsilat / mahsup / asan odeme / iptal / eszamanlilik / kiraci yalitimi + secim, onay yurutmesi, bayat onizleme, toplu uygulama, bayrak (gercek PostgreSQL).
 src/modules/claim-liability/__tests__/claim-liability-collection.db-gated.integration.spec.ts
 src/modules/claim-liability/__tests__/claim-liability-selection.http.db-gated.integration.spec.ts

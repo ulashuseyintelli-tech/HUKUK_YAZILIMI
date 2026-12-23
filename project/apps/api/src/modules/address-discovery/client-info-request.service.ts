@@ -15,10 +15,7 @@ import { assertOwnedObjectClientScope } from '../client/client-owned-object-scop
 import { ClientIntakeLinkService } from '../client-intake-link/client-intake-link.service';
 import { clientEmailRecipient } from '../client-notification/client-email-recipient';
 import { ClientIntakeFieldCategory, type Prisma } from '@prisma/client';
-import {
-  redactInfoRequestRecord,
-  redactInfoRequestRecords,
-} from './client-info-request-redaction';
+import { presentInfoRequest, redactInfoRequestRecord, type InfoRequestReader } from './client-info-request-redaction';
 import { RECIPIENT_NOT_REGISTERED, registeredInfoRequestRecipient } from './client-info-request-recipient';
 import { maskEmail } from '../../common/pii-mask.util';
 import { CreateClientInfoRequestDto } from './dto/client-info-request.dto';
@@ -386,13 +383,16 @@ export class ClientInfoRequestService {
             caseId: dto.caseId,
             debtorId: dto.debtorId,
             action: 'CLIENT_NOTIFICATION_SENT',
+            // F08 K4: bu satır dosya notu olarak dosyayı gören HERKESE döner (GET /address-tasks/case/:caseId/notes);
+            // alıcı adresi maskeli yazılır. Tam adres talep kaydındadır (`requestId`).
             details: {
-              emailTo,
+              requestId: request.id,
+              emailTo: maskEmail(emailTo),
               debtorName: debtor?.name,
               clientName: client.displayName,
             },
             showInNotes: true,
-            noteText: `📬 Müvekkile adres bilgisi talebi gönderildi\nBorçlu: ${debtor?.name || 'Belirtilmemiş'}\nAlıcı: ${emailTo}`,
+            noteText: `📬 Müvekkile adres bilgisi talebi gönderildi\nBorçlu: ${debtor?.name || 'Belirtilmemiş'}\nAlıcı: ${maskEmail(emailTo)}`,
             // D-3a: mevcut AddressAuditLog kaydı KORUNUR; yalnız aktör alanı doldurulur.
             userId: actorUserId ?? undefined,
           },
@@ -976,7 +976,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     });
 
     return {
-      ...updated,
+      ...presentInfoRequest(updated, { canSend: true }), // bu noktaya yalnız gönderim yetkili aktör gelir
       emailSent: emailResult.success,
       emailError: emailResult.errorMessage,
     };
@@ -1002,9 +1002,9 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       });
       if (moved.count !== 1) throw new ConflictException('Bilgi talebi değişti; güncel kaydı kontrol edin.');
       await this.logStatusAudit(tx, tenantId, request.clientId, requestId, 'RESPONDED', actor);
-      return tx.clientInfoRequest.findUniqueOrThrow({ where: { id: requestId }, include: {
+      return presentInfoRequest(await tx.clientInfoRequest.findUniqueOrThrow({ where: { id: requestId }, include: {
         client: { select: { id: true, displayName: true } }, debtor: { select: { id: true, name: true } },
-      } });
+      } }), this.statusResultReader(actor));
     });
   }
 
@@ -1026,7 +1026,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       });
       if (moved.count !== 1) throw new ConflictException('Bilgi talebi değişti; güncel kaydı kontrol edin.');
       await this.logStatusAudit(tx, tenantId, request.clientId, requestId, 'NO_RESPONSE', actor);
-      return tx.clientInfoRequest.findUniqueOrThrow({ where: { id: requestId } });
+      return presentInfoRequest(await tx.clientInfoRequest.findUniqueOrThrow({ where: { id: requestId } }), this.statusResultReader(actor));
     });
   }
 
@@ -1056,6 +1056,31 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
   }
 
   /**
+   * F08 K4: okuyucunun talep içeriğine yetkisi. Erişimi DEĞİŞTİRMEZ (kimin okuyabildiği dosya görünüm kapsamındadır).
+   * Gönderim eşiği `INFO_REQUEST_SEND` ile aynıdır; aktör yoksa ya da başka bürodansa kapalı davranır.
+   *
+   * @remarks Çağrıldığı yerler: getRequestsForCase(), getRequest(), AddressDiscoveryService.getResearchTimeline().
+   */
+  async infoRequestReader(tenantId: string, actor?: ClientWorkspaceCommandActor): Promise<InfoRequestReader> {
+    if (!actor?.userId || actor.tenantId !== tenantId) return { canSend: false };
+    const base = { userId: actor.userId, role: actor.role };
+    const coarse = decideClientWorkspaceCommand({ ...base, elevatedAuthority: false });
+    if (coarse.allowed || coarse.reasonCode !== CLIENT_MUTATION_REASON.WORKSPACE_COMMAND_DENIED) return { canSend: coarse.allowed };
+    const elevatedAuthority = await this.officeApproval.isApproverEligible(actor.userId, tenantId);
+    return { canSend: decideClientWorkspaceCommand({ ...base, elevatedAuthority }).allowed };
+  }
+
+  /**
+   * F08 K4: durum yazma yanıtının içeriği. Durum işareti gönderim eşiğine bağlı değildir (D-3a); yükseltilmiş yetki burada
+   * sorgulanmaz, ADMIN dışındaki aktör dar içeriği alır. Tam içerik okuma uçlarındadır.
+   *
+   * @remarks Çağrıldığı yerler: markAsResponded(), markAsNoResponse().
+   */
+  private statusResultReader(actor: ClientWorkspaceCommandActor): InfoRequestReader {
+    return { canSend: decideClientWorkspaceCommand({ userId: actor.userId, role: actor.role, elevatedAuthority: false }).allowed };
+  }
+
+  /**
    * Dosya için talepleri getir
    * @remarks Caller: AddressDiscoveryController.getClientInfoRequestsForCase().
    */
@@ -1065,7 +1090,6 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       if (actor?.tenantId !== tenantId) throw new ForbiddenException('Aktör bağlamı geçersiz.');
       await assertClientObjectScope(this.prisma, tenantId, actor?.userId, clientId, caseId);
     }
-    // GUVENLIK: okuma yolu da redakte edilir (duzeltme oncesi kayitlar baglanti tasiyabilir).
     const rows = await this.prisma.clientInfoRequest.findMany({
       where: { tenantId, caseId, ...(clientId !== undefined ? { clientId } : {}) },
       include: {
@@ -1074,14 +1098,13 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       },
       orderBy: { sentAt: 'desc' },
     });
-    const sameTenant = !limited && actor?.tenantId === tenantId;
-    const operational = sameTenant && decideClientOperationalCommand({ userId: actor?.userId, role: actor?.role }).allowed;
-    const coarseSend = sameTenant && decideClientWorkspaceCommand({ userId: actor?.userId, role: actor?.role, elevatedAuthority: false }).allowed;
-    const elevated = operational && !coarseSend && rows.length > 0
-      ? await this.officeApproval.isApproverEligible(actor!.userId!, tenantId) : false;
-    const send = sameTenant && decideClientWorkspaceCommand({ userId: actor?.userId, role: actor?.role, elevatedAuthority: elevated }).allowed;
-    return redactInfoRequestRecords(rows).map(row => ({ ...row, actions: {
-      canSendReminder: row.status === 'SENT' && send,
+    if (rows.length === 0) return [];
+    const reader = await this.infoRequestReader(tenantId, actor);
+    // Kısıtlı profilde işlem uçları kapalıdır; okuma içeriği profile değil yetkiye bağlıdır.
+    const operational = !limited && actor?.tenantId === tenantId && decideClientOperationalCommand({ userId: actor?.userId, role: actor?.role }).allowed;
+    // GUVENLIK: okuma yolu da redakte edilir (duzeltme oncesi kayitlar baglanti tasiyabilir).
+    return rows.map(row => ({ ...presentInfoRequest(row, reader), actions: {
+      canSendReminder: row.status === 'SENT' && !limited && reader.canSend,
       canMarkResponded: row.status === 'SENT' && operational,
       canMarkNoResponse: row.status === 'SENT' && operational,
     } }));
@@ -1105,8 +1128,9 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
 
   /**
    * Tek bir talebi getir
+   * @remarks Caller: AddressDiscoveryController.getClientInfoRequest().
    */
-  async getRequest(tenantId: string, requestId: string) {
+  async getRequest(tenantId: string, requestId: string, actor?: ClientWorkspaceCommandActor) {
     const request = await this.prisma.clientInfoRequest.findFirst({
       where: { id: requestId, tenantId },
       include: {
@@ -1121,6 +1145,6 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     }
 
     // GUVENLIK: detay yolu da redakte edilir.
-    return redactInfoRequestRecord(request);
+    return presentInfoRequest(request, await this.infoRequestReader(tenantId, actor));
   }
 }

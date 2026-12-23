@@ -111,7 +111,7 @@ export class AddressDiscoveryController {
     @Request() req: any,
     @Param('id') id: string,
   ) {
-    return this.clientInfoRequestService.getRequest(req.user.tenantId, id);
+    return this.clientInfoRequestService.getRequest(req.user.tenantId, id, this.actorOf(req));
   }
 
   /**
@@ -368,6 +368,7 @@ export class AddressDiscoveryController {
     return this.addressDiscoveryService.getResearchTimeline(
       req.user.tenantId,
       caseDebtorId,
+      this.actorOf(req),
     );
   }
 

@@ -1,3 +1,5 @@
+import { maskEmail } from '../../common/pii-mask.util';
+
 /**
  * D-3b GUVENLIK DUZELTMESI (2026-09-06) — INTAKE TOKEN SIZINTISI KAPATMA.
  *
@@ -51,9 +53,27 @@ export function redactInfoRequestRecord<T extends { emailBody?: unknown; emailSu
   return next as T;
 }
 
-/** Liste yollari icin. */
-export function redactInfoRequestRecords<T extends { emailBody?: unknown; emailSubject?: unknown }>(
-  records: readonly T[],
-): T[] {
-  return records.map((r) => redactInfoRequestRecord(r));
+/** Okuyucunun talep içeriğine yetkisi; üretici: ClientInfoRequestService.infoRequestReader(). */
+export interface InfoRequestReader {
+  /** Bilgi talebi gönderebilir (INFO_REQUEST_SEND eşiği: ADMIN ya da yükseltilmiş USER). */
+  canSend: boolean;
+}
+
+type InfoRequestContent = { emailTo: string; emailSubject: string; emailBody: string; responseNotes: string | null };
+
+/**
+ * F08 K4: talep satırının okuyucuya açık hâli. KİMİN okuyabildiğini değiştirmez, yalnız içeriği daraltır.
+ * Gönderim yetkili okuyucu satırı olduğu gibi alır (yalnız form bağlantısı maskelidir). Yetkisi olmayana alıcı adresi
+ * maskeli gelir (konu ve metinde geçtiği yerde de) ve yanıt notu gizlenir (`null`; notun var olup olmadığı da belli olmaz).
+ *
+ * @remarks Çağrıldığı yerler: ClientInfoRequestService.getRequestsForCase(), getRequest(), markAsResponded(),
+ * markAsNoResponse(), sendReminderUnchecked(); AddressDiscoveryService.getResearchTimeline().
+ */
+export function presentInfoRequest<T extends InfoRequestContent>(record: T, reader: InfoRequestReader): T {
+  const row = redactInfoRequestRecord(record);
+  if (reader.canSend) return row;
+  const masked = maskEmail(row.emailTo);
+  const address = row.emailTo && new RegExp(row.emailTo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+  const hide = (text: string) => (address && text ? text.replace(address, () => masked) : text);
+  return { ...row, emailTo: masked, emailSubject: hide(row.emailSubject), emailBody: hide(row.emailBody), responseNotes: null };
 }

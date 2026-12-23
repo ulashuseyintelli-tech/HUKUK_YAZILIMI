@@ -1,6 +1,8 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AddressResearchStatus, DebtorType } from '@prisma/client';
+import type { ClientWorkspaceCommandActor } from '../client/client-workspace-command-authority';
+import { presentInfoRequest } from './client-info-request-redaction';
 import { ClientInfoRequestService } from './client-info-request.service';
 import { CrossFileService } from './cross-file.service';
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
@@ -286,13 +288,13 @@ export class AddressDiscoveryService {
   }
 
   /**
-   * Araştırma timeline'ını getir
+   * Araştırma timeline'ını getir (F08 K4: bilgi talebi satırlarında adres ve yanıt notu okuyucuya göre daralır)
    */
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - AddressDiscoveryController.getResearchTimeline() → GET /address-discovery/research/:caseDebtorId/timeline (adres araştırma geçmişi)
   /// </remarks>
-  async getResearchTimeline(tenantId: string, caseDebtorId: string): Promise<ResearchTimelineItem[]> {
+  async getResearchTimeline(tenantId: string, caseDebtorId: string, actor?: ClientWorkspaceCommandActor): Promise<ResearchTimelineItem[]> {
     const caseDebtor = await this.prisma.caseDebtor.findFirst({
       where: { id: caseDebtorId },
       include: { case: { select: { tenantId: true, id: true } } },
@@ -315,7 +317,8 @@ export class AddressDiscoveryService {
       orderBy: { sentAt: 'desc' },
     });
 
-    for (const req of clientRequests) {
+    const reader = await this.clientInfoRequestService.infoRequestReader(tenantId, actor);
+    for (const req of clientRequests.map(row => presentInfoRequest(row, reader))) {
       timeline.push({
         date: req.sentAt,
         type: 'CLIENT_INFO',
