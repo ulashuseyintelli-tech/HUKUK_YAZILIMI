@@ -12,7 +12,6 @@ import {
   ArrowLeft,
   Loader2,
   Edit,
-  Share2,
   Trash2,
   RefreshCw,
   Save,
@@ -2440,8 +2439,6 @@ export default function CaseDetailPage() {
                 </button>
                 <UyapExportButton caseId={caseData.id} fileNumber={caseData.fileNumber} variant="icon" />
                 <button onClick={() => setEditMode(true)} className="p-2 hover:bg-gray-100 rounded" title="Düzenle"><Edit className="h-4 w-4" /></button>
-                <button className="p-2 hover:bg-gray-100 rounded" title="Paylaş"><Share2 className="h-4 w-4" /></button>
-                <button className="p-2 hover:bg-red-50 rounded text-red-600" title="Sil"><Trash2 className="h-4 w-4" /></button>
               </>
             )}
           </div>
