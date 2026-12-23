@@ -217,7 +217,8 @@ dbDescribe('F09 K20 — pasif müvekkile gönderim reddi (HTTP + PostgreSQL + ye
         message: '1 e-posta gönderildi, 1 başarısız (1 pasif müvekkile gönderilmedi)',
         details: { sent: 1, failed: 1, rejectedInactive: 1 },
       });
-      expect(response.body.details.errors).toEqual([expect.stringMatching(new RegExp(`^${PASSIVE_EMAIL.replace(/\./g, '\\.')}: Müvekkil pasif`))]);
+      expect(response.body.details.errors).toHaveLength(1);
+      expect(response.body.details.errors[0].startsWith(`${PASSIVE_EMAIL}: Müvekkil pasif`)).toBe(true);
       expect(smtp.accepted.map((message) => message.to)).toEqual([[ACTIVE_EMAIL]]);
       expect(outboundCalls().smtp).toBe(1);
       expect(await rows(activeId)).toEqual([{ channel: 'EMAIL', status: 'SENT', errorMessage: null }]);
