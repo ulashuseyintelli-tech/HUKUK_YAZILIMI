@@ -233,6 +233,9 @@ describeDb('K-EK-22 — mahsup yolunda masraf görünüm kapsamı (gerçek HTTP 
     });
 
     it('Y-81: kesinleştirme kalanı aşan iadeyi reddederken masrafı göremeyene kalan tutarı yazmaz; görene yazar, ret ve kayıt aynıdır', async () => {
+      // Onay kararı iki tarafın da kimliği kanıtlı kişi olmasını ister (B03-b); numaralar üretilmiştir.
+      await db.lawyer.update({ where: { userId: w.adminId }, data: { tckn: '10000000146' } });
+      await db.lawyer.update({ where: { userId: actors.approver }, data: { tckn: '20000000046' } });
       const dispositionId = await heldDisposition();
       expect((await recommend(w.adminId, dispositionId, w.expenseRequestId)).status).toBe(201);
       expect((await http.post(actors.approver, `/collection-dispositions/${dispositionId}/approve`, {})).status).toBe(201);
