@@ -377,7 +377,7 @@ describeDb("F04 — izin dönemleri, atamalar ve açık iş devri", () => {
     expect((await get(owner, periods())).body).toEqual(self);
     await get(target, base + "/on-leave").expect(403);
     const response = (await get(actor, base + "/on-leave").expect(200)).body;
-    expect(response).toEqual({ asOf: turkeyToday(), people: [{ cardType: "STAFF", cardId: card }] });
+    expect(response).toEqual({ asOf: turkeyToday(), departureHistory: ["LAWYER", "STAFF"], people: [{ cardType: "STAFF", cardId: card }] });
     await db.lawyer.create({ data: { tenantId, officeId, userId: owner, name: "Two", surname: "Links" } });
     await get(owner, base + "/me/absences").expect(404);
     expect((await status(owner))?.reason).toBe("INACTIVE");

@@ -253,15 +253,18 @@ function useLeaveBadges() {
   // Son kesin yanıt yetki reddi miydi? `state` yeniden okuma sürerken "loading" olur; bu değer yeni bir başarıya kadar korunur.
   const [refused, setRefused] = useState(false);
   const [cards, setCards] = useState<Set<string>>(new Set());
+  // Ayrılış ve devir kaydını okuyabildiği kart türleri: geçici hatada son bilinen değer korunur, ilk okuma bitmeden boştur.
+  const [departureHistory, setDepartureHistory] = useState<DepartureCard["cardType"][]>([]);
   const refresh = useCallback(async () => {
     const request = ++revision.current;
     setState("loading");
     try {
-      const { people, asOf } = await readOnLeave();
+      const { people, asOf, departureHistory } = await readOnLeave();
       if (revision.current !== request) return;
       setAsOf(asOf);
       setExpired(false);
       setRefused(false);
+      setDepartureHistory(departureHistory);
       setCards(new Set(people.map(p => p.cardType + ":" + p.cardId)));
       setState("ready");
     } catch (error) {
@@ -283,7 +286,7 @@ function useLeaveBadges() {
   const badge = (type: DepartureCard["cardType"], id: string) => state === "ready" && cards.has(type + ":" + id)
     ? <span className="inline-flex shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-950">İzinli</span>
     : null;
-  return { badge, state, refresh, asOf, expired, refused };
+  return { badge, state, refresh, asOf, expired, refused, departureHistory };
 }
 
 function OfficeSettingsInner() {
@@ -372,7 +375,9 @@ function OfficeSettingsInner() {
   // `GET /office` F01 kapılıdır; yetki sonradan düşerse izin durumu okuması reddedilir ve açık pencere kapanır.
   const [history, setHistory] = useState<{ view: HistoryView; card: DepartureCard } | null>(null);
   const historyAllowed = readState.office === "ready" && !leave.refused;
-  useEffect(() => { if (!historyAllowed) setHistory(null); }, [historyAllowed]);
+  // Ayrılış ve devir kaydı daha dar yetki ister (avukat kartında doğrudan onay yetkisi); kararı sunucu bildirir.
+  const historyClosed = !historyAllowed || (history?.view === "departure" && !leave.departureHistory.includes(history.card.cardType));
+  useEffect(() => { if (historyClosed) setHistory(null); }, [historyClosed]);
   const openHistory: OpenHistory = (view, card) => setHistory({ view, card });
   // PR-S: kimliksiz benzer-isim review (personel) — { candidates, data(yeniden POST için form) }
   const [staffSimilar, setStaffSimilar] = useState<{ candidates: { id: string; name: string }[]; data: any } | null>(null);
@@ -1636,7 +1641,7 @@ function OfficeSettingsInner() {
         {drawerSection === "lawyers" && (
         <div className="h-full flex flex-col bg-white">
           <CollectionHeader title="Avukatlar" description="Büro avukatları — sıra ve yeni-takip varsayılanı" actionLabel="Ekle" onAction={() => { setEditingLawyer(null); setShowLawyerModal(true); }} />
-          {!lawyerStale && <LawyerReactivation refresh={async () => { await loadOffice({ propagateError: true }); }} onStale={setLawyerStale} onHistory={historyAllowed ? openHistory : undefined} />}
+          {!lawyerStale && <LawyerReactivation refresh={async () => { await loadOffice({ propagateError: true }); }} onStale={setLawyerStale} onHistory={historyAllowed ? openHistory : undefined} departure={leave.departureHistory.includes("LAWYER")} />}
           <ActionError message={lawyerActionError} />
           {lawyerStale ? (
             <div role="status" className="mb-2 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
@@ -1821,7 +1826,7 @@ function OfficeSettingsInner() {
         <div className="h-full flex flex-col bg-white">
           <CollectionHeader title="Personel" description="Büro personeli — sıra ve yeni-takip varsayılanı" actionLabel="Ekle" onAction={() => { setEditingStaff(null); setShowStaffModal(true); }} />
           {/* Aktif kart kümesi değişince (ayrılış, yeniden etkinleştirme) pasif liste kapanır; eski liste ekranda kalmaz. */}
-          {historyAllowed && <PassiveStaff key={staffList.map((s) => s.id).sort().join()} typeLabel={getStaffTypeLabel} onHistory={openHistory} />}
+          {historyAllowed && <PassiveStaff key={staffList.map((s) => s.id).sort().join()} typeLabel={getStaffTypeLabel} departure={leave.departureHistory.includes("STAFF")} onHistory={openHistory} />}
           <ActionError message={staffActionError} />
           {staffStale ? (
             <div role="status" className="mb-2 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
@@ -2244,10 +2249,10 @@ function OfficeSettingsInner() {
           onChanged={leave.refresh}
         />
       )}
-      {historyAllowed && history?.view === "absence" && (
+      {!historyClosed && history?.view === "absence" && (
         <AbsenceDialog readOnly person={history.card} onClose={() => setHistory(null)} onChanged={leave.refresh} />
       )}
-      {historyAllowed && history?.view === "departure" && (
+      {!historyClosed && history?.view === "departure" && (
         <DepartureDialog readOnly person={history.card} candidates={[]} onClose={() => setHistory(null)} onCompleted={() => undefined} />
       )}
       {departure && (

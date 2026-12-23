@@ -33,7 +33,7 @@ describeDb("D03-e — pasif kartın izin ve devir geçmişi", () => {
   const get = (user: string, path: string) => request(app.getHttpServer()).get(path).set("x-test-user-id", user);
   const post = (user: string, path: string, body: object = {}) =>
     request(app.getHttpServer()).post(path).set("x-test-user-id", user).send(body);
-  const account = async (tenant: string, role: "ADMIN" | "USER" = "USER") => (await db.user.create({ data: {
+  const account = async (tenant: string, role: "ADMIN" | "USER" | "VIEWER" = "USER") => (await db.user.create({ data: {
     tenantId: tenant, email: randomUUID() + "@example.test", name: "D03", surname: "Test", role, passwordHash: "test-only",
   } })).id;
   const staff = async (tenant: string, userId: string | null, firstName: string, extra: object = {}) => (await db.staffMember.create({ data: {
@@ -186,5 +186,34 @@ describeDb("D03-e — pasif kartın izin ve devir geçmişi", () => {
     expect((await get(admin, `${people}/LAWYER/${old}/transfer-history`).expect(200)).body).toEqual({ restricted: false, transfers: [] });
     const cardless = await account(tenantId, "ADMIN");
     await get(cardless, `${people}/LAWYER/${old}/transfer-history`).expect(403);
+  });
+
+  it("ekrana bildirilen okuma yetkisi, kart türüne göre gerçek yanıtla aynıdır", async () => {
+    await depart();
+    const old = (await db.lawyer.create({ data: { tenantId, officeId, name: "Ayrılan", surname: "Avukat", isActive: false } })).id;
+    const ranked = async (lawyerRank: "PARTNER" | "MANAGER", role: "USER" | "VIEWER" = "USER", canApproveOfficeActions = false) => {
+      const userId = await account(tenantId, role);
+      await db.lawyer.create({ data: { tenantId, officeId, userId, name: "Aktör", surname: "D03e", lawyerRank, canApproveOfficeActions } });
+      return userId;
+    };
+    const actors: [string, string, string[]][] = [
+      ["ortak yönetici", admin, ["LAWYER", "STAFF"]],
+      ["kartsız yönetici", await account(tenantId, "ADMIN"), ["STAFF"]],
+      ["onay bayraksız MANAGER", await ranked("MANAGER"), ["STAFF"]],
+      ["onay bayraklı MANAGER", await ranked("MANAGER", "USER", true), ["LAWYER", "STAFF"]],
+      ["ortak kartlı VIEWER", await ranked("PARTNER", "VIEWER"), []],
+    ];
+    for (const [who, actor, expected] of actors) {
+      const reported = (await get(actor, `${people}/on-leave`).expect(200)).body.departureHistory;
+      const actual: string[] = [];
+      for (const [type, id] of [["LAWYER", old], ["STAFF", card]]) {
+        const [work, history] = [await get(actor, `${people}/${type}/${id}/open-work`), await get(actor, `${people}/${type}/${id}/transfer-history`)];
+        expect([who, type, work.status]).toEqual([who, type, history.status]);
+        if (history.status === 200) actual.push(type);
+        else expect(history.status).toBe(403);
+      }
+      expect([who, reported, actual]).toEqual([who, expected, expected]);
+    }
+    await get(plain, `${people}/on-leave`).expect(403);
   });
 });

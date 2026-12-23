@@ -9,7 +9,8 @@ import { TransferReceipt } from "./departure-work";
 
 /**
  * FINAL-R01 D03-e: ayrılmış kişinin izin ve devir geçmişi pasif listeden salt okunur açılır. Buradaki istekler yalnız okur.
- * Yetki denetimi sunucudadır; sayfa bu girişleri yalnız büro yetkisi doğrulanmışken çizer.
+ * Yetki denetimi sunucudadır; sayfa bu girişleri yalnız büro yetkisi doğrulanmışken çizer. Ayrılış ve devir kaydı daha dar
+ * yetki ister: girişi yalnız sunucunun o kart türü için okunabilir bildirdiği kullanıcıda çizilir (`departure`).
  */
 export type HistoryView = "absence" | "departure";
 export type OpenHistory = (view: HistoryView, card: DepartureCard) => void;
@@ -30,16 +31,16 @@ export function passiveLabel(name: string, cardId: string, names: string[]) {
   return names.filter(other => key(other) === key(name)).length > 1 ? name + " · Kart " + cardId : name;
 }
 
-export function HistoryButtons({ card, onOpen }: { card: DepartureCard; onOpen: OpenHistory }) {
+export function HistoryButtons({ card, departure, onOpen }: { card: DepartureCard; departure: boolean; onOpen: OpenHistory }) {
   return (
     <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs font-medium text-indigo-700">
       <button type="button" className="hover:underline" aria-label={card.label + " izin geçmişi"} onClick={() => onOpen("absence", card)}>İzin geçmişi</button>
-      <button type="button" className="hover:underline" aria-label={card.label + " ayrılış ve devir kaydı"} onClick={() => onOpen("departure", card)}>Ayrılış ve devir kaydı</button>
+      {departure && <button type="button" className="hover:underline" aria-label={card.label + " ayrılış ve devir kaydı"} onClick={() => onOpen("departure", card)}>Ayrılış ve devir kaydı</button>}
     </div>
   );
 }
 
-export function PassiveStaff({ typeLabel, onHistory }: { typeLabel: (type: string) => string; onHistory: OpenHistory }) {
+export function PassiveStaff({ typeLabel, departure, onHistory }: { typeLabel: (type: string) => string; departure: boolean; onHistory: OpenHistory }) {
   const { run, isMounted } = useSubmitLock();
   const [busy, setBusy] = useState(false);
   const [cards, setCards] = useState<z.infer<typeof staffRows>["data"] | null>(null);
@@ -71,7 +72,7 @@ export function PassiveStaff({ typeLabel, onHistory }: { typeLabel: (type: strin
         <div key={card.id} className="mt-2 border-t border-stone-200 pt-2">
           <p className="font-medium">{names[index]}</p>
           <p className="text-xs text-stone-600">{typeLabel(card.staffType)}</p>
-          <HistoryButtons card={{ cardType: "STAFF", cardId: card.id, label: passiveLabel(names[index], card.id, names) }} onOpen={onHistory} />
+          <HistoryButtons departure={departure} card={{ cardType: "STAFF", cardId: card.id, label: passiveLabel(names[index], card.id, names) }} onOpen={onHistory} />
         </div>
       ))}
     </section>

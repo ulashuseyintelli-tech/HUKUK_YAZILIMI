@@ -36,8 +36,8 @@ export class OfficeLifecycleService {
     private readonly payout: PayoutApprovalPolicy,
   ) {}
 
-  /** Çağrıldığı yerler: openWork, freezeAccess, transfer, complete, AbsenceTransferService.inventory ve transfer. */
-  async authorize(tx: Tx, input: LifecycleRequest) {
+  /** Çağrıldığı yerler: openWork, freezeAccess, transfer, complete, AbsenceTransferService.inventory, transfer ve departureHistory. */
+  async authorize(tx: Tx, input: Omit<LifecycleRequest, "cardId">) {
     const { tenantId, actorUserId, cardType } = input;
     const deny = () => new ForbiddenException("Kişi yönetimi yetkisi doğrulanamadı.");
     if (!tenantId || !actorUserId ||

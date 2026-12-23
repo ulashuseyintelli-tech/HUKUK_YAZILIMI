@@ -53,7 +53,7 @@ beforeEach(() => {
     "/staff": { data: [activeStaff] },
     [passiveStaff]: { data: [activeStaff, oldStaff] },
     [passiveLawyers]: [oldLawyer],
-    [people + "on-leave"]: { asOf: today, people: [] },
+    [people + "on-leave"]: { asOf: today, people: [], departureHistory: ["LAWYER", "STAFF"] },
     [people + "STAFF/s2/absences"]: absences,
     [people + "STAFF/s2/open-work"]: departure,
     [people + "STAFF/s2/transfer-history"]: { restricted: false, transfers: [receipt] },
@@ -178,6 +178,38 @@ describe("D03-e — yetkisiz kullanıcı", () => {
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     await settle();
     expect(screen.getByRole("dialog", { name: "İzin geçmişi" })).toBeTruthy();
+  });
+});
+
+describe("D03-e — ayrılış ve devir kaydı girişi sunucunun kart türüne verdiği yetkiye bağlıdır", () => {
+  const buttons = (drawer: Pick<typeof screen, "queryAllByRole">) =>
+    drawer.queryAllByRole("button", { name: /izin geçmişi|devir kaydı/ }).map(el => el.getAttribute("aria-label"));
+
+  it.each([
+    ["avukat kartı olmayan yönetici", ["STAFF"], true], ["onay bayrağı olmayan MANAGER", ["STAFF"], true],
+    ["büro okuması açık VIEWER", [], false], ["yetkiyi bildirmeyen eski sunucu", undefined, false],
+  ])("%s", async (_who, departureHistory, staffRecord) => {
+    replies[people + "on-leave"] = { asOf: today, people: [], departureHistory };
+    const lawyers = await open("lawyers");
+    await click(lawyers, "Pasif avukatları göster");
+    expect(buttons(lawyers)).toEqual(["Eski Avukat izin geçmişi"]);
+    cleanup();
+    const staff = await open("staff");
+    await click(staff, "Pasif personeli göster");
+    expect(buttons(staff)).toEqual(["Pasif Test izin geçmişi", ...(staffRecord ? ["Pasif Test ayrılış ve devir kaydı"] : [])]);
+    expect(get.mock.calls.map(([url]) => String(url)).filter(url => /open-work|transfer-history/.test(url))).toEqual([]);
+  });
+
+  it("yetki sonradan daralınca açık ayrılış penceresi ve girişi kapanır, izin geçmişi kalır", async () => {
+    const drawer = await open("lawyers");
+    await click(drawer, "Pasif avukatları göster");
+    await click(drawer, "Eski Avukat ayrılış ve devir kaydı");
+    await historyWindow("Ayrılış ve devir kaydı");
+    replies[people + "on-leave"] = { asOf: today, people: [], departureHistory: ["STAFF"] };
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await settle();
+    expect(screen.queryByRole("dialog", { name: "Ayrılış ve devir kaydı" })).toBeNull();
+    expect(buttons(drawer)).toEqual(["Eski Avukat izin geçmişi"]);
   });
 });
 

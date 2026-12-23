@@ -6,11 +6,13 @@ import { useSubmitLock } from "@/lib/use-submit-lock";
 import { runMutation } from "@/lib/mutation-outcome";
 import { HistoryButtons, passiveLabel, type OpenHistory } from "./passive-history";
 
-export function LawyerReactivation({ refresh, onStale, onHistory }: {
+export function LawyerReactivation({ refresh, onStale, onHistory, departure = false }: {
   refresh: () => Promise<void>;
   onStale: (message: string) => void;
   /** Yoksa geçmiş girişleri çizilmez (yetki doğrulanmadı ya da düştü). */
   onHistory?: OpenHistory;
+  /** Sunucu avukat kartının ayrılış ve devir kaydını okuma yetkisini bildirdi mi? */
+  departure?: boolean;
 }) {
   const lock = useSubmitLock();
   const [busy, setBusy] = useState(false);
@@ -79,7 +81,7 @@ export function LawyerReactivation({ refresh, onStale, onHistory }: {
               <div>
                 <p className="font-medium">{fullName}</p>
                 <p className="text-xs text-stone-600">{card.barCity || "Baro ili belirtilmemiş"} · {card.barNumber || "Sicil numarası belirtilmemiş"}</p>
-                {onHistory && <HistoryButtons onOpen={onHistory} card={{
+                {onHistory && <HistoryButtons departure={departure} onOpen={onHistory} card={{
                   cardType: "LAWYER", cardId: card.id, label: passiveLabel(fullName, card.id, cards.map(other => `${other.name} ${other.surname}`)),
                 }} />}
               </div>
