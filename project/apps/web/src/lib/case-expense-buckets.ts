@@ -2,13 +2,17 @@
  * F07 R03 PR-5 — dosya listesinin masraf süzgeçleri / sayaçları için tek kural (saf).
  *
  * Kaynak: `GET /expense-requests/case-buckets?caseIds=…` — dosyanın (kullanıcının kapsamındaki) BÜTÜN masraf
- * taleplerinin tekil durum kümesi. Sayaç ve süzgeç aynı işlevi kullanır; dosya bir kovaya en çok bir kez girer.
+ * taleplerinin tekil durum kümesi + gecikme işareti. Sayaç ve süzgeç aynı işlevi kullanır; dosya bir kovaya en çok bir kez girer.
  *
  * Kova tanımı (her durum en çok bir kovaya girer; F07 EK-1, owner kararı: c):
  *   bekleniyor    = PENDING          gönderildi       = SENT ya da REMINDED
  *   süresi geçti  = OVERDUE          kısmen ödendi    = PARTIAL
  *   alındı        = PAID             avukat karşıladı = LAWYER_PAID
  * "Alındı" yalnız tam ödenmiş taleptir. Eski `RECEIVED` kaydı ödeme sayılmaz, hiçbir kovaya girmez; `CANCELLED` için kova yoktur.
+ *
+ * "Süresi geçti" ayrıca sunucunun `overdue` işaretiyle dolar (F07 EK-2, owner kararı: c): kayıtlı `OVERDUE` ya da vadesi geçmiş
+ * açık talep. Vade burada hesaplanmaz. İşaret, dosya ekranındaki gibi durumdan ayrı bir bilgidir: vadesi geçmiş `SENT` talep
+ * "gönderildi" kovasında da kalır.
  *
  * Bilinen sınır: sayaç ve süzgeç ekrana yüklenmiş dosyalar üzerinden hesaplanır (büro geneli sunucu sayacı değildir).
  *
@@ -91,15 +95,19 @@ export function caseIdChunks(ids: readonly string[]): string[][] {
   return chunks;
 }
 
-/** Yanıt gövdesini sözleşmeye karşı doğrular; bozuk gövde boş liste SAYILMAZ (null). */
+/**
+ * Yanıt gövdesini sözleşmeye karşı doğrular; bozuk gövde boş liste SAYILMAZ (null). Gecikme işareti (`overdue`) taşıyan dosya
+ * `OVERDUE` durumuyla okunur; işaretin eksikliği de bozuk gövdedir (gecikme sessizce düşmesin).
+ */
 export function parseCaseExpenseBuckets(body: unknown): Map<string, string[]> | null {
   if (!Array.isArray(body)) return null;
   const byCaseId = new Map<string, string[]>();
   for (const row of body) {
-    const entry = row && typeof row === "object" ? (row as { caseId?: unknown; statuses?: unknown }) : null;
+    const entry = row && typeof row === "object" ? (row as { caseId?: unknown; statuses?: unknown; overdue?: unknown }) : null;
     if (!entry || typeof entry.caseId !== "string" || !entry.caseId || !Array.isArray(entry.statuses)) return null;
-    if (!entry.statuses.every((status) => typeof status === "string")) return null;
-    byCaseId.set(entry.caseId, entry.statuses as string[]);
+    if (!entry.statuses.every((status) => typeof status === "string") || typeof entry.overdue !== "boolean") return null;
+    const statuses = entry.statuses as string[];
+    byCaseId.set(entry.caseId, entry.overdue && !statuses.includes("OVERDUE") ? [...statuses, "OVERDUE"] : statuses);
   }
   return byCaseId;
 }

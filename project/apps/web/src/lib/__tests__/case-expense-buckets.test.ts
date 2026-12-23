@@ -101,11 +101,26 @@ describe("okuma yardımcıları", () => {
     expect(caseIdChunks([])).toEqual([]);
   });
   it("yanıt gövdesi sözleşmeye karşı doğrulanır; bozuk gövde null döner (boş liste sayılmaz)", () => {
-    expect(parseCaseExpenseBuckets([{ caseId: "A", statuses: ["OVERDUE", "PENDING"] }])).toEqual(new Map([["A", ["OVERDUE", "PENDING"]]]));
+    expect(parseCaseExpenseBuckets([{ caseId: "A", statuses: ["OVERDUE", "PENDING"], overdue: true }])).toEqual(new Map([["A", ["OVERDUE", "PENDING"]]]));
     expect(parseCaseExpenseBuckets([])).toEqual(new Map());
     expect(parseCaseExpenseBuckets(undefined)).toBeNull();
     expect(parseCaseExpenseBuckets({ data: [] })).toBeNull();
-    expect(parseCaseExpenseBuckets([{ caseId: "A" }])).toBeNull();
-    expect(parseCaseExpenseBuckets([{ caseId: "A", statuses: [1] }])).toBeNull();
+    expect(parseCaseExpenseBuckets([{ caseId: "A", overdue: false }])).toBeNull();
+    expect(parseCaseExpenseBuckets([{ caseId: "A", statuses: [1], overdue: false }])).toBeNull();
+  });
+  it("F07 EK-2: sunucunun gecikme işareti dosyayı 'süresi geçti' kovasına koyar; talep kendi durum kovasında kalır", () => {
+    const parsed = parseCaseExpenseBuckets([
+      { caseId: "A", statuses: ["SENT"], overdue: true }, // vadesi geçmiş, işaretlenmemiş
+      { caseId: "B", statuses: ["OVERDUE"], overdue: true },
+      { caseId: "C", statuses: ["SENT"], overdue: false },
+    ]);
+    expect(parsed).toEqual(new Map([["A", ["SENT", "OVERDUE"]], ["B", ["OVERDUE"]], ["C", ["SENT"]]]));
+    const files = ["A", "B", "C"].map((id) => ({ id }));
+    expect(countCaseExpenseBuckets(files, parsed)).toEqual({ pending: 0, sent: 2, overdue: 2, partial: 0, lawyerPaid: 0, received: 0 });
+    expect(files.filter((file) => caseMatchesExpenseFilter(file, "OVERDUE", parsed)).map((file) => file.id)).toEqual(["A", "B"]);
+  });
+  it("F07 EK-2: gecikme işareti eksik ya da bozuksa gövde bozuktur (gecikme sessizce düşmez)", () => {
+    expect(parseCaseExpenseBuckets([{ caseId: "A", statuses: ["SENT"] }])).toBeNull();
+    expect(parseCaseExpenseBuckets([{ caseId: "A", statuses: ["SENT"], overdue: "true" }])).toBeNull();
   });
 });

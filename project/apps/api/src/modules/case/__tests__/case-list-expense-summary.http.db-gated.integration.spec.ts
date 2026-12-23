@@ -33,6 +33,10 @@ import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from "../case-view-scope";
  * Y-4 — masraf görünüm bayrağı açıkken aynı alanlar yalnız aktörün masraf kapsamındaki taleplerden hesaplanır; kapsamda talep
  * yok ama dosyada kapsam dışı talep varsa değer `null`'dır (sıfır yazılmaz). Bayrak kapalıyken yanıt değişmez.
  *
+ * F07 EK-2 (owner kararı: c) — "Masraf Süresi Geçti" tek sunucu kuralıdır: kayıtlı `OVERDUE` ya da okuma anında vadesi geçmiş
+ * açık talep (`GET /expense-requests/case-buckets` → `overdue`). Ölçüt: işaretli dosyalar, dosya ekranının okuduğu üç görünümde
+ * gecikme taşıyan dosyalarla aynıdır.
+ *
  * Ölçülen katman: gerçek HTTP (CaseModule grafiği: dosya listesi, müvekkilin dosyaları, masraf ödeme / ters kayıt / iptal
  * komutları) + tek kullanımlık PostgreSQL. Ödeme politikası (CPE) "izinli" ikamesidir. Bütün veri sentetiktir.
  */
@@ -155,6 +159,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
     if (db) {
       const where = { tenantId: T };
       await db.expensePaymentReversal.deleteMany({ where }).catch(() => undefined);
+      await db.clientOffset.deleteMany({ where }).catch(() => undefined);
       await db.accountingJournalLine.deleteMany({ where }).catch(() => undefined);
       await db.accountingJournalEntry.deleteMany({ where }).catch(() => undefined);
       await db.balanceLedger.deleteMany({ where }).catch(() => undefined);
@@ -400,6 +405,114 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
         expect(list).not.toHaveBeenCalled();
       } finally {
         list.mockRestore();
+      }
+    });
+  });
+
+  describe("F07 EK-2 — 'Masraf Süresi Geçti' tek sunucu kuralı", () => {
+    type BucketRow = { caseId: string; statuses: string[]; overdue: boolean };
+    const DAY = 86_400_000;
+    const due = (days: number) => new Date(Date.now() + days * DAY);
+    const keyOf = (caseId: string) => Object.keys(caseIds).find((key) => caseIds[key] === caseId);
+    const buckets = async (keys: string[], actorId = adminId) => {
+      const res = await http("get", `/expense-requests/case-buckets?caseIds=${keys.map((key) => caseIds[key]).join(",")}`, actorId);
+      expect(res.status).toBe(200);
+      return res.body as BucketRow[];
+    };
+    /** Dosya ekranı bu dosyada gecikme gösteriyor mu: "Gecikmiş" rozeti ya da "Vadesi geçti" işareti taşıyan satır. */
+    const dossierShowsOverdue = async (key: string) => {
+      const res = await http("get", `/expense-requests/case/${caseIds[key]}/three-view`, adminId);
+      expect(res.status).toBe(200);
+      return (res.body as Array<{ finance: { status: string; pastDue: boolean } }>).some((row) => row.finance.status === "OVERDUE" || row.finance.pastDue);
+    };
+
+    it("işaretli dosyalar, dosya ekranında gecikme taşıyan dosyalarla birebir aynıdır; kayıtlı durum değişmez", async () => {
+      // [anahtar, talepler, gecikmiş mi]
+      const files: Array<[string, Array<Record<string, unknown>>, boolean]> = [
+        ["ek2-kayitli", [{ status: "OVERDUE", dueDate: due(-3) }], true],
+        ["ek2-kayitli-vadesiz", [{ status: "OVERDUE" }], true],
+        ["ek2-gonderilmis", [{ status: "SENT", dueDate: due(-3) }], true],
+        ["ek2-hatirlatilmis", [{ status: "REMINDED", dueDate: due(-3) }], true],
+        ["ek2-bekleyen", [{ status: "PENDING", dueDate: due(-3) }], true],
+        ["ek2-kismi", [{ status: "PARTIAL", paidTotal: 40, dueDate: due(-3) }], true],
+        ["ek2-cok-talepli", [{ status: "PAID", paidTotal: 100, dueDate: due(-9) }, { status: "SENT", dueDate: due(-3) }, { status: "SENT", dueDate: due(-2) }, { status: "PENDING", dueDate: due(5) }], true],
+        ["ek2-vade-gunu", [{ status: "SENT", dueDate: new Date() }], false], // vade günü tümüyle ödenebilir
+        ["ek2-vadesi-gelmemis", [{ status: "SENT", dueDate: due(5) }], false],
+        ["ek2-vadesiz", [{ status: "SENT" }], false],
+        ["ek2-odenmis", [{ status: "PAID", paidTotal: 100, dueDate: due(-3) }], false],
+        ["ek2-avukat", [{ status: "LAWYER_PAID", dueDate: due(-3) }], false],
+        ["ek2-iptal", [{ status: "CANCELLED", dueDate: due(-3) }], false],
+        ["ek2-eski-alindi", [{ status: "RECEIVED", dueDate: due(-3) }], false],
+        ["ek2-mahsuplu", [{ status: "SENT", dueDate: due(-3) }], false], // aşağıda tamamı mahsup edilir
+      ];
+      for (const [key, requests] of files) {
+        await mkCase(key);
+        for (const data of requests) await addRequest(key, 100, data);
+      }
+      const offsetRequest = await db.expenseRequest.findFirstOrThrow({ where: { tenantId: T, caseId: caseIds["ek2-mahsuplu"] } });
+      await db.clientOffset.create({
+        data: {
+          tenantId: T, clientId, amount: 100, kind: "APPLY", payableCaseId: offsetRequest.caseId, payableCaseClientId: "sentetik",
+          expenseCaseId: offsetRequest.caseId, expenseRequestId: offsetRequest.id, idempotencyKey: `ek2-${suffix}`, createdById: adminId,
+        },
+      });
+      const keys = files.map(([key]) => key);
+      const stored = () => db.expenseRequest.findMany({ where: { tenantId: T, caseId: { in: keys.map((key) => caseIds[key]) } }, orderBy: { id: "asc" } });
+      const before = await stored();
+
+      const rows = await buckets(keys);
+      const marked = rows.filter((row) => row.overdue).map((row) => keyOf(row.caseId));
+      expect(marked).toEqual(files.filter(([, , overdue]) => overdue).map(([key]) => key));
+
+      const shown: string[] = [];
+      for (const key of keys) if (await dossierShowsOverdue(key)) shown.push(key);
+      expect(marked).toEqual(shown);
+
+      // Durum kümesi kayıtlı durumdur; işaret onu değiştirmez.
+      expect(rows.find((row) => keyOf(row.caseId) === "ek2-gonderilmis")).toEqual({ caseId: caseIds["ek2-gonderilmis"], statuses: ["SENT"], overdue: true });
+      expect(await stored()).toEqual(before);
+    });
+
+    it("mahsubun ters kaydı kalanı açınca işaret yeniden doğar; başka büronun mahsubu işareti kaldırmaz", async () => {
+      await mkCase("ek2-mahsup-donusu");
+      const expenseRequestId = await addRequest("ek2-mahsup-donusu", 100, { dueDate: due(-3) });
+      const offset = (kind: "APPLY" | "REVERSAL", tenantId: string, reversesOffsetId?: string) => db.clientOffset.create({
+        data: {
+          tenantId, clientId, amount: 100, kind, payableCaseId: caseIds["ek2-mahsup-donusu"], payableCaseClientId: "sentetik", reversesOffsetId,
+          expenseCaseId: caseIds["ek2-mahsup-donusu"], expenseRequestId, idempotencyKey: randomUUID(), createdById: adminId,
+        },
+      });
+      const isOverdue = async () => (await buckets(["ek2-mahsup-donusu"]))[0].overdue;
+      const foreign = await offset("APPLY", `${T}-baska`);
+      try {
+        expect(await isOverdue()).toBe(true);
+        const applied = await offset("APPLY", T);
+        expect(await isOverdue()).toBe(false);
+        await offset("REVERSAL", T, applied.id);
+        expect(await isOverdue()).toBe(true);
+      } finally {
+        await db.clientOffset.delete({ where: { id: foreign.id } });
+      }
+    });
+
+    it("kapsam dışı talebin gecikmesi sızmaz: görünmeyen talep ne satır ne işaret üretir", async () => {
+      const { id: outsider } = await db.user.create({ data: { tenantId: T, role: "USER", email: `ek2-${suffix}@example.test`, name: "Sentetik", surname: "Kapsam dışı" } });
+      await mkCase("ek2-gizli");
+      await addRequest("ek2-gizli", 100, { dueDate: due(-3) });
+      await mkCase("ek2-yarisi-gizli");
+      await addRequest("ek2-yarisi-gizli", 100, { dueDate: due(-3) });
+      await addRequest("ek2-yarisi-gizli", 100, { createdById: outsider, dueDate: due(5) });
+      await mkCase("ek2-kendi");
+      await addRequest("ek2-kendi", 100, { createdById: outsider, dueDate: due(-3) });
+      const read = async (actorId: string) => (await buckets(["ek2-gizli", "ek2-yarisi-gizli", "ek2-kendi"], actorId)).map((row) => [keyOf(row.caseId), row.statuses, row.overdue]);
+
+      expect(await read(outsider)).toEqual([["ek2-gizli", ["SENT"], true], ["ek2-yarisi-gizli", ["SENT"], true], ["ek2-kendi", ["SENT"], true]]);
+      process.env[EXPENSE_VIEW_SCOPE_FLAG] = "true";
+      try {
+        expect(await read(outsider)).toEqual([["ek2-yarisi-gizli", ["SENT"], false], ["ek2-kendi", ["SENT"], true]]);
+        expect(await read(adminId)).toEqual([["ek2-gizli", ["SENT"], true], ["ek2-yarisi-gizli", ["SENT"], true], ["ek2-kendi", ["SENT"], true]]);
+      } finally {
+        delete process.env[EXPENSE_VIEW_SCOPE_FLAG];
       }
     });
   });

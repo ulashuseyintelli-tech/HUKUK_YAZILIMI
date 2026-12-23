@@ -34,12 +34,9 @@ const aCase = (key: string, expenseRequestStatus?: string) => ({
 });
 // A: eski gecikmiş + daha yeni bekleyen · B: iki gecikmiş · C: yalnız eski "alındı" kaydı · D: ödenmiş · E: talep yok
 const CASES = [aCase('A', 'PENDING'), aCase('B', 'OVERDUE'), aCase('C', 'RECEIVED'), aCase('D', 'PAID'), aCase('E')];
-const BUCKETS = [
-  { caseId: 'case-A', statuses: ['OVERDUE', 'PENDING'] },
-  { caseId: 'case-B', statuses: ['OVERDUE'] },
-  { caseId: 'case-C', statuses: ['RECEIVED'] },
-  { caseId: 'case-D', statuses: ['PAID'] },
-];
+/** Sunucu satırı: kayıtlı "Gecikmiş" talep `overdue` işaretini kendiliğinden taşır (F07 EK-2). */
+const bucketRow = (key: string, statuses: string[], overdue = statuses.includes('OVERDUE')) => ({ caseId: `case-${key}`, statuses, overdue });
+const BUCKETS = [bucketRow('A', ['OVERDUE', 'PENDING']), bucketRow('B', ['OVERDUE']), bucketRow('C', ['RECEIVED']), bucketRow('D', ['PAID'])];
 
 let bucketCalls: string[] = [];
 function applyDefaults(buckets: () => Promise<unknown>) {
@@ -193,7 +190,7 @@ describe('F07 EK-1 (owner kararı: c) — kısmi ödenen ve avukatın karşılad
   const listed = () => FILES.map((file) => file.fileNumber).filter((number) => screen.queryByText(number));
 
   it('her sayaç çipin listelediği dosya sayısına eşittir; "Masraf Alındı" yalnız tam ödenmişi sayar; çipler tek seçimli kalır', async () => {
-    applyDefaults(() => Promise.resolve({ data: Object.entries(STATUSES).map(([key, statuses]) => ({ caseId: `case-${key}`, statuses })) }));
+    applyDefaults(() => Promise.resolve({ data: Object.entries(STATUSES).map(([key, statuses]) => bucketRow(key, statuses)) }));
     mocked.getCases.mockResolvedValue({ data: FILES, meta: { total: FILES.length, totalPages: 1 } });
     render(<CasesPage />);
     await showExpenseChips(LABELS, 'SENT-H/1');
@@ -224,6 +221,36 @@ describe('F07 EK-1 (owner kararı: c) — kısmi ödenen ve avukatın karşılad
   });
 });
 
+describe('F07 EK-2 (owner kararı: c) — "Masraf Süresi Geçti" sunucunun gecikme işaretini okur', () => {
+  /** Kusur (ölçüldü): vadesi geçmiş ama elle "Gecikmiş" işaretlenmemiş talebi olan dosya sayaçta görünmüyordu. */
+  it('vadesi geçmiş, işaretlenmemiş talep sayılır ve listelenir; talep "gönderildi" çipinde de kalır; yardım metni kuralı söyler', async () => {
+    const files = [aCase('P', 'SENT'), aCase('Q', 'OVERDUE'), aCase('R', 'SENT')];
+    applyDefaults(() => Promise.resolve({ data: [bucketRow('P', ['SENT'], true), bucketRow('Q', ['OVERDUE']), bucketRow('R', ['SENT'])] }));
+    mocked.getCases.mockResolvedValue({ data: files, meta: { total: files.length, totalPages: 1 } });
+    const listed = () => files.map((file) => file.fileNumber).filter((number) => screen.queryByText(number));
+    render(<CasesPage />);
+    await showExpenseChips(EXPENSE_CHIP_LABELS, 'SENT-P/1');
+    await waitFor(() => expect(chipCount('Masraf Süresi Geçti')).toBe('2'));
+    expect(chipCount('Masraf Talebi Gönderildi')).toBe('2');
+
+    fireEvent.click(chip('Masraf Süresi Geçti'));
+    await waitFor(() => expect(listed()).toEqual(['SENT-P/1', 'SENT-Q/1']));
+    expect(screen.getByText("Bu dosyalarda 'Gecikmiş' işaretli ya da vadesi geçmiş, tamamı ödenmemiş masraf talebi var.")).toBeTruthy();
+    fireEvent.click(chip('Masraf Talebi Gönderildi'));
+    await waitFor(() => expect(listed()).toEqual(['SENT-P/1', 'SENT-R/1']));
+  });
+
+  it('gecikme işareti gelmezse sayaç eksik sayıyı doğruymuş gibi göstermez: okuma hatası sayılır ve vadeye bakılmadığı yazılır', async () => {
+    applyDefaults(() => Promise.resolve({ data: BUCKETS.map(({ caseId, statuses }) => ({ caseId, statuses })) }));
+    render(<CasesPage />);
+    await showExpenseChips();
+    const notice = await screen.findByTestId('expense-buckets-fallback-notice');
+    expect(norm(notice.textContent)).toBe(
+      'Masraf talepleri okunamadı; masraf süzgeçleri ve sayaçları dosyanın yalnız son talebine göre hesaplandı, vadeye bakılmadı.',
+    );
+  });
+});
+
 describe('liste yeniden yüklenince önceki listenin kova haritası yeni dosyalara uygulanmaz', () => {
   /**
    * Kusur (ölçüldü): yeni dosyalar geldiğinde, kova yanıtı dönene kadar ÖNCEKİ listenin haritası duruyordu; haritada
@@ -247,7 +274,7 @@ describe('liste yeniden yüklenince önceki listenin kova haritası yeni dosyala
     expect(chipCount('Masraf Bekleniyor')).toBe('0');
     expect(screen.queryByTestId('expense-buckets-fallback-notice')).toBeNull();
 
-    release({ data: [{ caseId: 'case-F', statuses: ['OVERDUE', 'PENDING'] }] });
+    release({ data: [bucketRow('F', ['OVERDUE', 'PENDING'])] });
     await waitFor(() => expect(chipCount('Masraf Bekleniyor')).toBe('1'));
     expect(chipCount('Masraf Süresi Geçti')).toBe('1');
   });

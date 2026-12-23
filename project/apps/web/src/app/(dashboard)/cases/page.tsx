@@ -683,7 +683,7 @@ const allQuickFilters: QuickFilter[] = [
     countKey: "expenseOverdue",
     helpText: {
       title: "Masraf Süresi Geçti",
-      effect: "Bu dosyalarda durumu 'Gecikmiş' olan masraf talebi var.",
+      effect: "Bu dosyalarda 'Gecikmiş' işaretli ya da vadesi geçmiş, tamamı ödenmemiş masraf talebi var.",
       solution: "Müvekkile hatırlatma gönderin veya iletişime geçin.",
       tip: "Hatırlatma mesajı göndermek için dosyaya girin.",
     },
@@ -2125,7 +2125,7 @@ export default function CasesPage() {
 
       {expenseBuckets.failed && (
         <p data-testid="expense-buckets-fallback-notice" className="mb-3 text-xs text-amber-700">
-          Masraf talepleri okunamadı; masraf süzgeçleri ve sayaçları dosyanın yalnız son talebine göre hesaplandı.
+          Masraf talepleri okunamadı; masraf süzgeçleri ve sayaçları dosyanın yalnız son talebine göre hesaplandı, vadeye bakılmadı.
         </p>
       )}
 
