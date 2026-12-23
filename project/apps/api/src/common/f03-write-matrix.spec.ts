@@ -68,7 +68,8 @@ describe('F03 kısıtlı profil — yazma izin matrisi ile rotaların karşıla�
   it('VIEWER işareti tek başına ucu açmaz: işaretli olup iz yazan UYAP mal varlığı sorgusu kapalıdır, öteki işaretli uçlar belgelidir', () => {
     const marked = writeRoutes.filter((route) => route.readOnlyPost);
     expect(marked.filter((route) => !F03_PREVIEW_ROUTES.has(route.key)).map((route) => `${route.key} → ${verdict(route)}`).sort())
-      .toEqual(['POST /claim-items/calculate-interest → F03_READ_ONLY', 'POST /uyap/debtor/assets → F03_READ_ONLY']);
+      .toEqual(['POST /claim-items/calculate-interest → F03_READ_ONLY', 'POST /policy-engine/cases/:caseId/can-perform-action → F03_READ_ONLY',
+        'POST /uyap/debtor/assets → F03_READ_ONLY']);
     expect([...F03_PREVIEW_ROUTES].filter((key) => key in F03_WRITE_ROUTES || !marked.some((route) => route.key === key))).toEqual([]);
   });
 
