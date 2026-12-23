@@ -57,6 +57,7 @@ dbDescribe('3c unpaid cancellation and payment-history preservation (HTTP + disp
       }
     }
     const commands = {
+      assertRequestInWriteScope: (...args: Parameters<ExpenseRequestService['assertRequestInWriteScope']>) => active.assertRequestInWriteScope(...args),
       cancel: (...args: Parameters<ExpenseRequestService['cancel']>) => active.cancel(...args),
       findOne: (...args: Parameters<ExpenseRequestService['findOne']>) => active.findOne(...args),
       // F02 P3 tarama S2: tek kayıt okumaları (GET :id, :id/three-view) masraf kapsamı kapısından geçer (bayrak kapalı → geçer).

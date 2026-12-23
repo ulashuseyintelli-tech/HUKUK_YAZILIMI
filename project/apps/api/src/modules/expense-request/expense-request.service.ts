@@ -264,6 +264,19 @@ export class ExpenseRequestService {
   }
 
   /**
+   * FINAL R03 K-EK-08 — `:id` taşıyan bütün YAZMA rotalarının talep kapısı: talep bu büroda ve (masraf görünüm bayrağı açıksa)
+   * aktörün okuma kapsamında olmalıdır. Var olmayan, başka büroya ait ve kapsam dışı talep AYNI 404'ü alır.
+   * `assertRequestVisible`'dan farkı: varlık, bayrak kapalıyken de denetlenir (politika kapısının var olmayan talebe verdiği
+   * 403'e hiç ulaşılmaz).
+   * Çağıran: ExpenseWriteScopeGuard.
+   */
+  async assertRequestInWriteScope(tenantId: string, id: string, actorUserId: string): Promise<void> {
+    const scope = await this.viewScopeWhere(tenantId, actorUserId);
+    const target = await this.prisma.expenseRequest.findFirst({ where: { id, tenantId, ...(scope ? { AND: [scope] } : {}) }, select: { id: true } });
+    if (!target) throw new NotFoundException('Masraf talebi bulunamadı');
+  }
+
+  /**
    * S2 — dosyanın BÜTÜN masraf taleplerinden üretilen okumalar (özet, ayrıntı, üç görünüm, finans kalemleri, açılış durumu,
    * masraf kapısı, engel nedenleri): aktör büro geneli izinli ya da dosyaya bağlı (kapsamın dosya bağı dalı) olmalı.
    * Yalnız kendi oluşturduğu / onayladığı talepleri gören aktör dosyanın bütününü görmez → var olmayan dosyayla aynı 404

@@ -8,6 +8,7 @@ import { ExpenseCalculatorService } from './expense-calculator.service';
 import { AuthGuard } from '@nestjs/passport';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { F03ReadGuard } from '../../common/f03-read.guard';
+import { ExpenseWriteScopeGuard } from './expense-write-scope.guard';
 import { ExpenseRequestStatus } from '@prisma/client';
 import { Request } from 'express';
 // CPE Integration - Phase 3
@@ -22,7 +23,8 @@ interface AuthRequest extends Request {
 }
 
 @Controller('expense-requests')
-@UseGuards(AuthGuard('jwt'), F03ReadGuard, ViewerWriteDenyGuard, CpeRequiredGuard)
+// Sıra bağlayıcıdır: ExpenseWriteScopeGuard hedefi (404) dosya politikası kapısından (403 + karar kaydı) ÖNCE denetler (K-EK-08).
+@UseGuards(AuthGuard('jwt'), F03ReadGuard, ViewerWriteDenyGuard, ExpenseWriteScopeGuard, CpeRequiredGuard)
 export class ExpenseRequestController {
   constructor(
     private readonly service: ExpenseRequestService,

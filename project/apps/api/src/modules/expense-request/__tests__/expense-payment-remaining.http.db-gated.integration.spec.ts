@@ -94,6 +94,7 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
       }
     }
     const commands = {
+      assertRequestInWriteScope: (...args: Parameters<ExpenseRequestService['assertRequestInWriteScope']>) => active.assertRequestInWriteScope(...args),
       recordPayment: (...args: Parameters<ExpenseRequestService['recordPayment']>) => active.recordPayment(...args),
       markAsReceived: (...args: Parameters<ExpenseRequestService['markAsReceived']>) => active.markAsReceived(...args),
       cancel: (...args: Parameters<ExpenseRequestService['cancel']>) => active.cancel(...args),

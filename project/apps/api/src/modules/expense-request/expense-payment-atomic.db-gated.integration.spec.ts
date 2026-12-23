@@ -54,6 +54,7 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
       }
     }
     const commands = {
+      assertRequestInWriteScope: (...args: Parameters<ExpenseRequestService['assertRequestInWriteScope']>) => service().assertRequestInWriteScope(...args),
       assertRequestVisible: (...args: Parameters<ExpenseRequestService['assertRequestVisible']>) => service().assertRequestVisible(...args),
       recordPayment: (...args: Parameters<ExpenseRequestService['recordPayment']>) => service().recordPayment(...args),
       markAsReceived: (...args: Parameters<ExpenseRequestService['markAsReceived']>) => service().markAsReceived(...args),
@@ -419,10 +420,11 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     }
   });
 
-  it('tenant mismatch is denied by the real HTTP expense resolver with no financial writes or CPE call', async () => {
+  it('tenant mismatch is hidden by the real HTTP target gate (404) with no financial writes or CPE call', async () => {
     const before = await snapshot();
     await http(app.getHttpServer()).post('/expense-requests/not-in-this-tenant/payment').set('x-test-user-id', userId)
-      .send({ ...input(), paymentDate: input().paymentDate.toISOString() }).expect(403);
+      .send({ ...input(), paymentDate: input().paymentDate.toISOString() })
+      .expect(404, { statusCode: 404, message: 'Masraf talebi bulunamadı', error: 'Not Found' });
     expect(cpe.canPerformAction).not.toHaveBeenCalled(); expect(await snapshot()).toEqual(before);
   });
 });

@@ -70,6 +70,7 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     const module = await Test.createTestingModule({ controllers: [ExpenseRequestController, CaseBalanceController], providers: [
       CpeRequiredGuard, { provide: CaseBalanceService, useValue: directBalance }, { provide: PrismaService, useValue: db }, { provide: CasePolicyEngine, useValue: policy },
       { provide: ExpenseRequestService, useValue: {
+        assertRequestInWriteScope: (...args: Parameters<ExpenseRequestService['assertRequestInWriteScope']>) => active.assertRequestInWriteScope(...args),
         getPaymentReversalOptions: (...args: Parameters<ExpenseRequestService['getPaymentReversalOptions']>) => active.getPaymentReversalOptions(...args),
         reversePaymentForActor: (...args: Parameters<ExpenseRequestService['reversePaymentForActor']>) => active.reversePaymentForActor(...args),
       } }, ...[ExpenseGateService, ExpenseViewService, ExpenseCalculatorService, ExpenseNotificationService].map(provide => ({ provide, useValue: {} })),
@@ -187,7 +188,8 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     if (kind === 'inactive-account') await db.user.update({ where: { id: actorId }, data: { isActive: false } });
     if (kind === 'staff') { await db.lawyer.delete({ where: { id: lawyerId } }); await db.staffMember.create({ data: { tenantId, userId: actorId, firstName: 'Synthetic', lastName: 'Staff', staffType: 'OFIS_KATIBI' } }); }
     const actor = kind === 'foreign' ? (await db.user.create({ data: { tenantId: foreignTenant, email: `${foreignTenant}@example.test`, name: 'Foreign', surname: 'Actor' } })).id : kind === 'missing' ? '' : actorId;
-    await unchangedReject(['missing', 'inactive-account'].includes(kind) ? 401 : 403, { reason }, actor);
+    // K-EK-08: başka büronun kullanıcısı için talep var olmayan kayıttır → rol denetiminden önce 404.
+    await unchangedReject(['missing', 'inactive-account'].includes(kind) ? 401 : kind === 'foreign' ? 404 : 403, { reason }, actor);
   });
   it('admits the existing MANAGER subject capability with the canonical case relationship', async () => {
     await db.lawyer.update({ where: { id: lawyerId }, data: { lawyerRank: 'MANAGER' } }); expect((await post()).status).toBe(201);
