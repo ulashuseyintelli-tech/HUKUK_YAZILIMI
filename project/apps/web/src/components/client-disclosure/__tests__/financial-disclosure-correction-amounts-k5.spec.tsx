@@ -65,7 +65,7 @@ describe('F09 K5 — "tutarlar değişmedi" uyarısı', () => {
     expect(notice()).toHaveTextContent('Tutarlar değişmedi');
     expect(notice()).toHaveTextContent('yerine geçeceği bildirimle aynı');
     expect(notice()).toHaveTextContent('müvekkil aynı tutarlı iki bildirim alabilir');
-    expect(notice()).toHaveTextContent('onaya ve yayına devam edebilirsiniz');
+    expect(notice()).toHaveTextContent('Düzeltmenin gerekli olduğunu kontrol edin; bu uyarı onayı ve yayını engellemez');
     const approve = screen.getByRole('button', { name: 'Ofis onayına gönder' });
     expect(notice()!.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });

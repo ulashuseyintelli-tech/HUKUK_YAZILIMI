@@ -78,7 +78,7 @@ function AmountsUnchangedNotice({ detail }: { detail: OfficeDisclosureDetail }) 
       className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900"
     >
       Tutarlar değişmedi. Bu düzeltmedeki tutarlar, yerine geçeceği bildirimle aynı; müvekkil aynı tutarlı iki bildirim
-      alabilir. Düzeltme gerekliyse onaya ve yayına devam edebilirsiniz.
+      alabilir. Düzeltmenin gerekli olduğunu kontrol edin; bu uyarı onayı ve yayını engellemez.
     </p>
   );
 }
