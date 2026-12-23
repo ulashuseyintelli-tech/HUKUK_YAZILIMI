@@ -90,6 +90,23 @@ export class ExpenseRequestController {
   }
 
   /**
+   * FINAL R03 F06R03-S9-172 — kullanıcının görebildiği dosyalarda dağıtım kararı bekleyen masraf talepleri (salt okuma, sayfalı).
+   * GET /expense-requests/pending-distribution-decisions?page=1&limit=20 (limit en çok 100). Karar dosyada verilir.
+   * DİKKAT: ':id' route'undan ÖNCE tanımlı (route-shadow önlemi).
+   */
+  @Get('pending-distribution-decisions')
+  async getPendingDistributionDecisions(@Req() req: AuthRequest, @Query('page') page?: string, @Query('limit') limit?: string) {
+    const read = (raw: unknown, name: string, fallback: number, max: number) => {
+      const value = raw === undefined || raw === '' ? fallback : typeof raw === 'string' ? Number(raw) : Number.NaN;
+      if (!Number.isInteger(value) || value < 1 || value > max) throw new BadRequestException(`${name} 1 ile ${max} arasında tam sayı olmalıdır`);
+      return value;
+    };
+    return this.service.findPendingDistributionDecisions(req.user.tenantId, req.user.id, {
+      page: read(page, 'page', 1, 100_000), limit: read(limit, 'limit', 20, 100),
+    });
+  }
+
+  /**
    * Dosya listesinin masraf kovaları: verilen dosyaların (aktörün kapsamındaki) bütün masraf taleplerinin durum kümesi (salt okuma).
    * GET /expense-requests/case-buckets?caseIds=<kimlik>,<kimlik>… (en çok 100 kimlik)
    * DİKKAT: ':id' route'undan ÖNCE tanımlı (route-shadow önlemi). F07 R03 PR-5.

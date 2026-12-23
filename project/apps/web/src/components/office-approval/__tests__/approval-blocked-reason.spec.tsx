@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // FINAL R03 / B03-b — kimliği kanıtsız talep edenin talebi karara kapalıdır; askıda kaldığı ve ne yapılacağı ekranda yazar.
 // FINAL R03 / K-EK-03 — tek avukatlı büroda kilit sürer; neden ve çözüm (ikinci onaycı ekleyin + nerede) ekranda yazar.
+// Masraf dağıtım kararı bölümünün kendi testi var: components/expense/__tests__/pending-distribution-decisions.spec.tsx
+vi.mock("@/components/expense/PendingDistributionDecisions", () => ({ PendingDistributionDecisions: () => null }));
 vi.mock('@/lib/api/office-approval', () => ({
   officeApprovalApi: {
     getInbox: vi.fn(), getMine: vi.fn(), getDetail: vi.fn(), approve: vi.fn(), reject: vi.fn(),

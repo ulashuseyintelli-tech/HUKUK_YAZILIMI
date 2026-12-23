@@ -2611,6 +2611,10 @@ class ApiClient {
     return this.request<any[]>(`/expense-requests/by-case/${caseId}`);
   }
 
+  async getPendingDistributionDecisions(page = 1) {
+    return this.request<any>(`/expense-requests/pending-distribution-decisions?page=${page}`);
+  }
+
   async createExpenseRequest(data: { caseId: string; clientId?: string; items: any[]; dueDate?: string; notes?: string; paidByLawyer?: boolean; closedCaseReason?: string; idempotencyKey: string }) {
     return this.request<any>('/expense-requests', {
       method: 'POST',
@@ -5758,6 +5762,7 @@ declare module './api' {
     // Expense Request methods
     getExpenseRequest(id: string): Promise<ExpenseRequest>;
     getExpenseRequestsByCase(caseId: string): Promise<ExpenseRequest[]>;
+    getPendingDistributionDecisions(page?: number): Promise<import('./expense-distribution-decision').PendingDistributionPage>;
     createExpenseRequest(data: { caseId: string; clientId?: string; items: ExpenseItem[]; dueDate?: string; notes?: string; paidByLawyer?: boolean; closedCaseReason?: string; idempotencyKey: string }): Promise<ExpenseRequest>;
     cancelExpenseRequest(id: string, reason: string): Promise<ExpenseRequest>;
     

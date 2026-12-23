@@ -422,7 +422,7 @@ export class ExpenseRequestService {
     return attachDistributionDecisionView(this.prisma, tenantId, rows, this.distributionViewOptions(tenantId, actorUserId));
   }
 
-  /** `distributionDecision` alanının ortak seçenekleri. Çağıran: findByCaseId. */
+  /** `distributionDecision` alanının ortak seçenekleri. Çağıranlar: findByCaseId, findPendingDistributionDecisions. */
   private distributionViewOptions(tenantId: string, actorUserId?: string) {
     return {
       systemRequesterId: SYSTEM_EXPENSE_REQUESTER,
@@ -433,6 +433,50 @@ export class ExpenseRequestService {
         ? (approverId: string, ids: readonly string[]) => this.requestIdsVisibleTo(tenantId, approverId, ids)
         : undefined,
     };
+  }
+
+  /**
+   * FINAL R03 F06R03-S9-172 — dağıtım kararı bekleyen talepler, en eski önce. Satırlar ve `total` AYNI süzgeçten, aynı anlık görüntüden
+   * okunur: büro + karar bekliyor + iptal değil + aktörün görebildiği masraf VE dosya (`requestWriteScopeWhere`). Yeni yetki vermez:
+   * `canDecide` dosya ekranındakiyle aynı hesaptır, karar yine dosyada `approve` / `reject` uçlarıyla verilir.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseRequestController.getPendingDistributionDecisions() → GET /expense-requests/pending-distribution-decisions
+   * </remarks>
+   */
+  async findPendingDistributionDecisions(tenantId: string, actorUserId: string, { page, limit }: { page: number; limit: number }) {
+    const scope = await this.requestWriteScopeWhere(tenantId, actorUserId);
+    const where: Prisma.ExpenseRequestWhereInput = {
+      tenantId, expenseApprovalStatus: 'PENDING_APPROVAL', status: { not: 'CANCELLED' }, ...(scope ? { AND: [scope] } : {}),
+    };
+    const [total, rows] = await this.prisma.$transaction([
+      this.prisma.expenseRequest.count({ where }),
+      this.prisma.expenseRequest.findMany({
+        where,
+        include: {
+          case: { select: { fileNumber: true, executionFileNumber: true } },
+          client: { select: { name: true, displayName: true } },
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const decorated = await attachDistributionDecisionView(this.prisma, tenantId, rows, this.distributionViewOptions(tenantId, actorUserId));
+    const items = decorated.map((row) => ({
+      id: row.id,
+      caseId: row.caseId,
+      fileNumber: row.case.fileNumber,
+      executionFileNumber: row.case.executionFileNumber,
+      clientName: row.client.displayName || row.client.name,
+      totalAmount: row.totalAmount,
+      currency: row.currency,
+      createdAt: row.createdAt,
+      canDecide: row.distributionDecision.canDecide,
+      independentApproverCount: row.distributionDecision.independentApproverCount,
+    }));
+    return { items, total, page, limit };
   }
 
   /** Verilen taleplerden `userId` yazma kapsamında olanlar (`assertRequestInWriteScope` ile aynı süzgeç, toplu). */

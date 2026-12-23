@@ -28,6 +28,27 @@ export interface DistributionDecisionInfo {
   rejectionNoteRecorded: boolean;
 }
 
+/** `GET /expense-requests/pending-distribution-decisions` satırı: kullanıcının görebildiği, dağıtım kararı bekleyen talep (FINAL R03 F06R03-S9-172). */
+export interface PendingDistributionItem {
+  id: string;
+  caseId: string;
+  fileNumber: string | null;
+  executionFileNumber: string | null;
+  clientName: string | null;
+  totalAmount: string | number;
+  currency: string;
+  createdAt: string;
+  canDecide?: boolean;
+  independentApproverCount: number | null;
+}
+
+export interface PendingDistributionPage {
+  items: PendingDistributionItem[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
 export const UNKNOWN_DISTRIBUTION_DECISION_INFO: DistributionDecisionInfo = {
   independentApproverCount: null,
   canDecide: false,

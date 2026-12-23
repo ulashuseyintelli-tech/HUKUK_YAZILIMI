@@ -99,7 +99,7 @@ const requesterIdentitiesOf = (byId: ReadonlyMap<string, DistributionApproverAcc
  *
  * <remarks>
  * Çağrıldığı yerler:
- * - ExpenseRequestService.findByCaseId() → GET /expense-requests/by-case/:caseId
+ * - attachDistributionDecisionView() (bu dosya)
  * </remarks>
  */
 export function independentDistributionApproverCounter(
@@ -183,6 +183,7 @@ type DecisionViewDb = Pick<Prisma.TransactionClient, 'user' | 'expenseAuditLog'>
  * <remarks>
  * Çağrıldığı yerler:
  * - ExpenseRequestService.findByCaseId() → GET /expense-requests/by-case/:caseId
+ * - ExpenseRequestService.findPendingDistributionDecisions() → GET /expense-requests/pending-distribution-decisions
  * </remarks>
  */
 export async function attachDistributionDecisionView<T extends DecisionRow>(

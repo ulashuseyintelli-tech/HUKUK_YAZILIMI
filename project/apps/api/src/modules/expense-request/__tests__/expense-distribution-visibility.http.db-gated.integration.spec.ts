@@ -36,6 +36,7 @@ import { OPENING_EXPENSE_TARGET_MISSING_STEP } from '../opening-expense-requirem
  *     kabul edilen kişiler sayılır ve okuma alanıyla karşılaştırılır (sayım ≠ karar olursa test düşer). Aynı ölçüm her
  *     hesabın kendi okumasındaki `canDecide` değerini de karşılaştırır (FINAL R03 D06-3).
  *  B. Karardan sonra: karar veren adı, karar zamanı, ret gerekçesi; başka büroya sızıntı yok; kapsam dışı aktör satırı görmez.
+ *  C. FINAL R03 F06R03-S9-172: `GET /expense-requests/pending-distribution-decisions` kullanıcının görebildiği bekleyen kararlar.
  *  D. F05 süreli onay devri (ApprovalDelegation) yalnız masraf GÖNDERİM onayını ve durum değişikliğini açar: devirle
  *     yetkilenen kişi gönderim onayını VEREBİLİR (pozitif kontrol), dağıtım kararını VEREMEZ ve sayıma GİRMEZ.
  *  E. Masraf kapısı uçlarında "müvekkil atanmış" bilgisi kanonik masraf hedefinden (alacaklı CaseClient) okunur.
@@ -520,6 +521,112 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
         if (previous === undefined) delete process.env[EXPENSE_VIEW_SCOPE_FLAG];
         else process.env[EXPENSE_VIEW_SCOPE_FLAG] = previous;
       }
+    });
+  });
+
+  // ───────────────────────── C. Bekleyen kararların toplu listesi ─────────────────────────
+  describe('C — FINAL R03 F06R03-S9-172: bekleyen dağıtım kararlarının toplu listesi', () => {
+    let fx: OfficeFixture;
+    let other: OfficeFixture;
+    let secondCaseId: string;
+    let previous: Array<string | undefined>;
+    const FLAGS = [EXPENSE_VIEW_SCOPE_FLAG, CASE_VIEW_SCOPE_FLAG];
+    const setFlags = (value: string | undefined) => FLAGS.forEach((name) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+
+    const list = async (as: string, query = '') => {
+      const res = await get(as, `/expense-requests/pending-distribution-decisions${query}`);
+      expect(res.status).toBe(200);
+      return res.body as { items: Array<Record<string, any> & { id: string; caseId: string }>; total: number; page: number; limit: number };
+    };
+    /** Aynı kullanıcının dosya ekranlarında (by-case) gördüğü bekleyen talepler. */
+    const pendingOnCases = async (as: string, caseIds: string[]) => {
+      const rows = (await Promise.all(caseIds.map((id) => rowsOf(fx, as, id)))).flat();
+      return rows.filter((r) => r.expenseApprovalStatus === 'PENDING_APPROVAL' && r.status !== 'CANCELLED');
+    };
+
+    beforeAll(async () => {
+      previous = FLAGS.map((name) => process.env[name]);
+      setFlags(undefined);
+      fx = await office('liste', [
+        { key: 'TALEP', lawyer: { rank: 'PARTNER', tckn: tc(1) } },
+        { key: 'ORTAK', lawyer: { rank: 'PARTNER', tckn: tc(2) } },
+        { key: 'DIS_ORTAK', lawyer: { rank: 'PARTNER', tckn: tc(3) }, unlinked: true },
+        { key: 'IZLEYICI', role: 'VIEWER', lawyer: { rank: 'PARTNER', tckn: tc(4) } },
+      ]);
+      other = await office('liste-diger', [{ key: 'ORTAK', lawyer: { rank: 'PARTNER', tckn: tc(5) } }]);
+      secondCaseId = await openCase(fx, 'liste-2');
+      // Dosya açılışının masraf talebi yanıttan SONRA yazılır; sayımlar yarışmasın diye üç dosyanınki beklenir.
+      const openings = () => prisma.expenseRequest.count({ where: { caseId: { in: [fx.caseId, secondCaseId, other.caseId] }, stageCode: 'OPENING' } });
+      for (let i = 0; i < 100 && (await openings()) < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(await openings()).toBe(3);
+      const at = (minute: number) => new Date(Date.UTC(2026, 0, 5, 10, minute));
+      for (let i = 0; i < 3; i += 1) await makeRow(fx, fx.ids.TALEP, { createdAt: at(i), totalAmount: 100 + i });
+      await makeRow({ ...fx, caseId: secondCaseId }, fx.ids.ADMIN, { createdAt: at(3), currency: 'USD', status: 'SENT' });
+      await makeRow(fx, fx.ids.TALEP, { status: 'CANCELLED' });
+      await makeRow(fx, fx.ids.TALEP, { expenseApprovalStatus: 'APPROVED', approvedAt: at(9), approvedById: fx.ids.ORTAK });
+      await makeRow(fx, fx.ids.TALEP, { expenseApprovalStatus: 'REJECTED', approvedAt: at(9), approvedById: fx.ids.ORTAK });
+      await makeRow(other, other.ids.ADMIN);
+    });
+    beforeEach(() => setFlags(undefined));
+    afterAll(() => FLAGS.forEach((name, i) => { if (previous[i] === undefined) delete process.env[name]; else process.env[name] = previous[i]; }));
+
+    it('listedeki sayı ve satırlar, aynı kullanıcının dosyalarda gördüğü bekleyenlerle aynıdır; iptal, karara bağlanmış ve başka büronun talebi yok', async () => {
+      const seen = await list(fx.ids.ORTAK, '?limit=100');
+      const expected = await pendingOnCases(fx.ids.ORTAK, [fx.caseId, secondCaseId]);
+      expect(seen.total).toBe(expected.length);
+      expect(seen.items.map((i) => i.id).sort()).toEqual(expected.map((r) => r.id).sort());
+      // "Karar verebilir" bilgisi dosya ekranındakiyle aynıdır.
+      expect(Object.fromEntries(seen.items.map((i) => [i.id, i.canDecide]))).toEqual(Object.fromEntries(expected.map((r) => [r.id, r.distributionDecision.canDecide])));
+      expect(await prisma.expenseRequest.count({ where: { id: { in: seen.items.map((i) => i.id) }, tenantId: { not: fx.tenantId } } })).toBe(0);
+      expect((await list(other.ids.ORTAK, '?limit=100')).items.every((i) => i.caseId === other.caseId)).toBe(true);
+    });
+
+    it('satır dosyayı bulmaya yetecek bilgiyi taşır; en eski önce; kişisel veri ve kapalı alan taşımaz', async () => {
+      const { items } = await list(fx.ids.ORTAK, '?limit=100');
+      const mine = items.filter((i) => new Date(i.createdAt).getUTCFullYear() === 2026 && new Date(i.createdAt).getUTCMonth() === 0);
+      expect(mine.map((i) => [Number(i.totalAmount), i.currency])).toEqual([[100, 'TRY'], [101, 'TRY'], [102, 'TRY'], [500, 'USD']]);
+      expect(Object.keys(mine[0]).sort()).toEqual(['canDecide', 'caseId', 'clientName', 'createdAt', 'currency', 'executionFileNumber', 'fileNumber', 'id', 'independentApproverCount', 'totalAmount']);
+      expect(mine[0]).toMatchObject({ caseId: fx.caseId, fileNumber: `CI-PR5-liste-${suffix}`, clientName: 'PR5 müvekkil', independentApproverCount: 2, canDecide: true });
+      // Talebi oluşturan ve görüntüleyici aynı satırı görür ama karar veremez.
+      for (const key of ['TALEP', 'IZLEYICI']) {
+        expect((await list(fx.ids[key], '?limit=100')).items.find((i) => i.id === mine[0].id)).toMatchObject({ canDecide: false });
+      }
+    });
+
+    it('iki görünüm kapsamı açıkken yalnız görülebilen dosyaların talepleri sayılır ve listelenir', async () => {
+      setFlags('true');
+      const linked = await list(fx.ids.ORTAK, '?limit=100');
+      expect(new Set(linked.items.map((i) => i.caseId))).toEqual(new Set([fx.caseId]));
+      expect(linked.total).toBe((await pendingOnCases(fx.ids.ORTAK, [fx.caseId])).length);
+      expect(await list(fx.ids.DIS_ORTAK)).toEqual({ items: [], total: 0, page: 1, limit: 20 });
+      // Tek kapsam açıkken de aynı kural: görülemeyen dosya listeye girmez.
+      for (const flag of FLAGS) {
+        setFlags(undefined);
+        process.env[flag] = 'true';
+        expect({ flag, total: (await list(fx.ids.DIS_ORTAK)).total }).toEqual({ flag, total: 0 });
+      }
+    });
+
+    it('sayfalama: sayfalar birbirini tamamlar, toplam her sayfada aynıdır, son sayfadan sonrası boştur', async () => {
+      const all = await list(fx.ids.ORTAK, '?limit=100');
+      const pages = [];
+      for (let page = 1; page <= Math.ceil(all.total / 2) + 1; page += 1) pages.push(await list(fx.ids.ORTAK, `?page=${page}&limit=2`));
+      expect(pages.flatMap((p) => p.items.map((i) => i.id))).toEqual(all.items.map((i) => i.id));
+      expect(new Set(pages.map((p) => p.total))).toEqual(new Set([all.total]));
+      expect(pages.at(-1)!.items).toEqual([]);
+      for (const query of ['page=0', 'page=x', 'page=1.5', 'limit=0', 'limit=101', 'limit=abc', 'page=1&page=2']) {
+        expect({ query, status: (await get(fx.ids.ORTAK, `/expense-requests/pending-distribution-decisions?${query}`)).status }).toEqual({ query, status: 400 });
+      }
+    });
+
+    it('okuma kayıt yazmaz; karar dosyadaki uçtan verilince talep listeden ve sayıdan düşer', async () => {
+      const before = await list(fx.ids.ORTAK, '?limit=100');
+      const target = before.items.find((i) => i.canDecide)!;
+      expect(await snapshot(target.id)).toEqual(PENDING);
+      expect((await approve(fx.ids.ORTAK, target.id)).status).toBe(201);
+      const after = await list(fx.ids.ORTAK, '?limit=100');
+      expect(after.total).toBe(before.total - 1);
+      expect(after.items.map((i) => i.id)).toEqual(before.items.map((i) => i.id).filter((id) => id !== target.id));
     });
   });
 
