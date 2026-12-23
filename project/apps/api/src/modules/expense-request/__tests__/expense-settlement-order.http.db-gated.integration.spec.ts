@@ -264,33 +264,27 @@ dbDescribe('FINAL R03 K-EK-05 — ödeme, mahsup ve iadenin her sırası aynı b
   });
 
   describe('kısmi ödeme e-postası aynı kuralı yazar', () => {
-    /** Gerçek varsayılan şablon satırı + gerçek doldurucu; `body` verilirse şablon metni onunla değiştirilir. */
-    const lastEmailBody = async (edit: (body: string) => string = (body) => body) => {
+    /** Gerçek varsayılan şablon satırı + gerçek doldurucu. */
+    const lastEmailBody = async () => {
       await seedDefaultMessageTemplates(db, w.tenantId);
       const templates = new MessageTemplateService(db);
       const template = await templates.findByCode(w.tenantId, 'PARTIAL_PAYMENT_BALANCE');
       const input = dispatch.mock.calls[dispatch.mock.calls.length - 1][2] as { templateCode: string; tokens: Record<string, string> };
       expect(input.templateCode).toBe('PARTIAL_PAYMENT_BALANCE');
-      return templates.renderTemplate({ subject: template.subject, body: edit(template.body) }, input.tokens).body;
-    };
-    const withClause = (body: string) => {
-      const line = 'Kalan Tutar: {{remainingAmount}} TL';
-      expect(body).toContain(line);
-      return body.replace(line, `${line}{{settlementClause}}`);
+      return templates.renderTemplate({ subject: template.subject, body: template.body }, input.tokens).body;
     };
 
-    it('kalanı bitiren ödeme: bugünkü şablon kalanı 0.00 yazar; kapanış alanını kullanan şablon mahsup / iade payını da söyler', async () => {
+    it('kalanı bitiren ödeme: varsayılan şablon kalanı 0.00 yazar ve mahsup / iade payını söyler', async () => {
       await run('mahsup');
       await run('iade');
       await run('ödeme');
-      expect(await lastEmailBody()).toContain('Ödenen Tutar: 500.00 TL\nKalan Tutar: 0.00 TL\n');
-      expect(await lastEmailBody(withClause)).toContain('Kalan Tutar: 0.00 TL (500.00 TL mahsup / iade ile kapandı)\n');
+      expect(await lastEmailBody()).toContain('Ödenen Tutar: 500.00 TL\nKalan Tutar: 0.00 TL (500.00 TL mahsup / iade ile kapandı)\n');
     });
 
     it('kalan varken kapanış cümlesi yazılmaz', async () => {
       await run('mahsup');
       await run('ödeme');
-      expect(await lastEmailBody(withClause)).toContain('Ödenen Tutar: 500.00 TL\nKalan Tutar: 200.00 TL\n');
+      expect(await lastEmailBody()).toContain('Ödenen Tutar: 500.00 TL\nKalan Tutar: 200.00 TL\n');
     });
   });
 

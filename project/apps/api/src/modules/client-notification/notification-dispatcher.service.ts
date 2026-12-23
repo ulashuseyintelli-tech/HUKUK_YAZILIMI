@@ -2,7 +2,7 @@ import { assertClientObjectScope } from '../client/client-object-scope';
 import { Injectable, Logger, Optional, ForbiddenException, ConflictException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ClientNotificationService, type ClientNotificationAttachment, type SendEmailDto } from './client-notification.service';
-import { MessageTemplateService, TemplateTokens } from '@/modules/message-template/message-template.service';
+import { MessageTemplateService, TemplateTokens, withAmountCurrency } from '@/modules/message-template/message-template.service';
 import { ExpenseSendApprovalService, type ExpenseSendContext, type ExpenseSendApprovalOutcome } from './expense-send-approval.service';
 
 export interface DispatchInput {
@@ -11,6 +11,7 @@ export interface DispatchInput {
   templateCode: string; // MessageTemplate.code (EMAIL)
   type: string; // ClientNotification.type (ör. CLIENT_APPROVAL, STATEMENT_READY, PAYMENT_INFO)
   tokens: TemplateTokens; // çağıran doldurur (render motoru değişmez — m3a-4)
+  amountCurrency?: string; // Masraf hatırlatması: şablondaki sabit "TL" yerine yazılacak para birimi (bkz. withAmountCurrency).
   persistedTokens?: TemplateTokens; // DBde saklanacak subject/body icin redacted token seti.
   dedupeKey?: string; // Cagiran typed command stable artifact dedupeKey'i verebilir.
   refType: string; // 'ClientApprovalRequest' | 'ClientStatement' | 'ExpenseRequest' ...
@@ -82,9 +83,9 @@ export class NotificationDispatcherService {
    * - ClientService; ClientIntakeLinkService; resendForActor (HTTP resend adapter)
    * </remarks>
    */
-  async dispatch(tenantId: string, userId: string, input: DispatchInput, expenseMessage?: { subject: string; body: string }): Promise<DispatchResult> {
+  async dispatch(tenantId: string, userId: string, input: DispatchInput): Promise<DispatchResult> {
     let dedupeKey = input.dedupeKey ?? this.buildDedupeKey(input.templateCode, input.refType, input.refId);
-    let isExpense = !!expenseMessage || input.refType === 'ExpenseRequest' || ['EXPENSE_REQUEST', 'EXPENSE_REMINDER'].includes(input.templateCode) || input.type === 'MASRAF_ISTEK';
+    let isExpense = input.refType === 'ExpenseRequest' || ['EXPENSE_REQUEST', 'EXPENSE_REMINDER'].includes(input.templateCode) || input.type === 'MASRAF_ISTEK';
     let expenseContext: ExpenseSendContext | undefined;
     let approvalPhaseFailed = false;
 
@@ -92,25 +93,24 @@ export class NotificationDispatcherService {
       // 1) Şablonu bul + render et (fail-closed: çözülmemiş {{token}} → throw → aşağıda 'failed').
       //    Render CLAIM'den ÖNCE: kalıcı claim satırına güvenli subject/body yazılabilsin, hatalı
       //    şablon için orphan claim oluşmasın.
-      const template = expenseMessage ? null : await this.messageTemplate.findByCode(tenantId, input.templateCode);
-      isExpense ||= !!template && ['EXPENSE_REQUEST', 'EXPENSE_REMINDER'].includes(template.category);
-      const { subject, body } = expenseMessage ?? this.messageTemplate.renderTemplate(
-        { subject: template!.subject, body: template!.body },
+      const template = await this.messageTemplate.findByCode(tenantId, input.templateCode);
+      isExpense ||= ['EXPENSE_REQUEST', 'EXPENSE_REMINDER'].includes(template.category);
+      const source = { subject: template.subject, body: template.body };
+      const { subject, body } = this.messageTemplate.renderTemplate(
+        input.amountCurrency ? withAmountCurrency(source, input.amountCurrency) : source,
         input.tokens,
       );
-      const persisted = input.persistedTokens && template
-        ? this.messageTemplate.renderTemplate({ subject: template.subject, body: template.body }, input.persistedTokens)
-        : undefined;
+      const persisted = input.persistedTokens ? this.messageTemplate.renderTemplate(source, input.persistedTokens) : undefined;
 
       const sendDto = {
         clientId: input.clientId,
         caseId: input.caseId,
         type: input.type,
-        subject: subject || template?.subject || '',
+        subject: subject || template.subject || '',
         body,
         persistedSubject: persisted?.subject,
         persistedBody: persisted?.body,
-        templateId: template?.id,
+        templateId: template.id,
         dedupeKey,
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
         ...(input.retryNotificationId ? { retryNotificationId: input.retryNotificationId } : {}),
@@ -122,7 +122,8 @@ export class NotificationDispatcherService {
         if (!this.expenseApproval || input.refType !== 'ExpenseRequest' || !input.refId || input.attachments?.length) {
           throw new ForbiddenException({ code: 'EXPENSE_SEND_DOMAIN_REQUIRED' });
         }
-        const decision = await this.expenseApproval.prepare(tenantId, userId, input.refId, sendDto).catch(error => {
+        const purpose = input.templateCode === 'EXPENSE_REMINDER' ? 'REMINDER' : 'REQUEST';
+        const decision = await this.expenseApproval.prepare(tenantId, userId, input.refId, sendDto, purpose).catch(error => {
           approvalPhaseFailed = true;
           throw error;
         });

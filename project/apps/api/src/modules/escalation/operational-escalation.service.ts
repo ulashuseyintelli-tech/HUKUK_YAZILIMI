@@ -188,6 +188,14 @@ export class OperationalEscalationService {
           if (result === "SENT") {
             notified++;
             guardToPersist = upd.lastNotifiedLevel; // gönderildi → guard ilerler
+          } else if (result === "UNCERTAIN") {
+            // K-EK-21: iletilmiş olabilir → guard ilerler, kendiliğinden yeniden gönderilmez; gönderildi de sayılmaz.
+            guardToPersist = upd.lastNotifiedLevel;
+            failed++;
+            this.logger.warn(
+              `Eskalasyon gönderiminin sonucu BELİRSİZ → yeniden gönderilmeyecek: ` +
+                `tenant ${tenant.id}, task ${task.id}, tier ${upd.notifyTier}`
+            );
           } else {
             // FAILED veya SKIPPED → guard ilerlemez (baseline), aynı tier retry edilebilir kalır.
             guardToPersist = upd.lastNotifiedLevelOnFailure;
@@ -204,7 +212,7 @@ export class OperationalEscalationService {
 
           // K2: dispatch başına TEK aggregated NOTIFICATION_* event (kanal/alıcı detayı metadata'da).
           await this.recordEscalationEvent(tenant.id, task.id, {
-            eventType: `NOTIFICATION_${result}` as any,
+            eventType: `NOTIFICATION_${result === "UNCERTAIN" ? "FAILED" : result}` as any,
             toLevel: upd.notifyTier,
             channel: outcome.channels.length ? outcome.channels.join(",") : null,
             deliveryStatus: result,
@@ -361,6 +369,7 @@ export class OperationalEscalationService {
     const addressText = taskAddressText(task);
     const subject = escalationSubject(task, entity);
     let anySent = false;
+    let anyUncertain = false;
     let anyFailed = false;
     const channels: string[] = [];
     let emailRecipients = 0;
@@ -401,6 +410,7 @@ export class OperationalEscalationService {
             `<b>Eskalasyon:</b><br>${escalationLine}`;
         const r1 = await this.tenantNotifier.sendEmail(tenantId, r.email, subject, html);
         if (r1 === "SENT") anySent = true;
+        else if (r1 === "UNCERTAIN") anyUncertain = true;
         else if (r1 === "FAILED") anyFailed = true;
       }
     }
@@ -423,12 +433,14 @@ export class OperationalEscalationService {
             (link ? ` ${link}` : "");
         const r2 = await this.tenantNotifier.sendSms(tenantId, r.phone, msg);
         if (r2 === "SENT") anySent = true;
+        else if (r2 === "UNCERTAIN") anyUncertain = true;
         else if (r2 === "FAILED") anyFailed = true;
       }
     }
 
-    // En az bir teslim → SENT. Aksi halde gerçek hata varsa FAILED (retry), yoksa SKIPPED (self-heal).
-    const result: DispatchResult = anySent ? "SENT" : anyFailed ? "FAILED" : "SKIPPED";
+    // En az bir teslim → SENT. Belirsiz teslim FAILED'den önce gelir (retry aynı iletiyi ikinci kez gönderebilir).
+    // Aksi halde gerçek hata varsa FAILED (retry), yoksa SKIPPED (self-heal).
+    const result: DispatchResult = anySent ? "SENT" : anyUncertain ? "UNCERTAIN" : anyFailed ? "FAILED" : "SKIPPED";
     return { result, channels, emailRecipients, smsRecipients };
   }
 

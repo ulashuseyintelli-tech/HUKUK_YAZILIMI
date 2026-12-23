@@ -411,6 +411,22 @@ src/modules/case/__tests__/legal-responsible-lawyer-admin-staff.http.db-gated.in
 src/modules/case/__tests__/operation-owner.http.db-gated.integration.spec.ts
 # 3a/T-3: internal pre-send approval, real HTTP/disposable DB and isolated SMTP; distribution is separate.
 src/modules/expense-request/__tests__/expense-send-approval.http.db-gated.integration.spec.ts
+# K-EK-21: yavas e-posta saglayicisi ayni dosyadaki masraf islemini dusurmez; gecici hatada 'tekrar deneyin', belirsizde ikinci e-posta yok (gercek PostgreSQL + yerel sahte SMTP).
+src/modules/expense-request/__tests__/slow-email-provider.db-gated.integration.spec.ts
+# K-EK-23: gonderim kapaliyken masraf e-postasi
+src/modules/expense-request/__tests__/outbound-messaging-disabled.db-gated.integration.spec.ts
+# FINAL R03 F09 K20: pasif muvekkile masraf e-postasi ve hatirlatma gitmez; ic onay tuketilmez
+src/modules/expense-request/__tests__/inactive-client-expense-email.db-gated.integration.spec.ts
+# FINAL R03 F07 K1: masraf e-postasinda yalniz buronun varsayilan hesabi; hesabi degisen onay eski icerikle gonderilmez
+src/modules/expense-request/__tests__/office-payment-account.db-gated.integration.spec.ts
+# FINAL R03 F07 EK-8: gonderim kaniti olmayan talepte hatirlatma reddi; ic onay acilmaz, gonderim denenmez
+src/modules/expense-request/__tests__/reminder-requires-first-send.db-gated.integration.spec.ts
+# FINAL R03 F07 K11: gecersizlesen masraf gonderim onayinin yeniden sunumu ve eski kaydin denetimli kapanisi; gercek HTTP + yerel sahte SMTP
+src/modules/expense-request/__tests__/expense-approval-resubmission.db-gated.integration.spec.ts
+# F07 K10: masraf hatırlatması büronun şablonundan, her seferinde ayrı onayla ve tekrar sınırı içinde gönderilir (PostgreSQL + yerel sahte SMTP).
+src/modules/expense-request/__tests__/expense-reminder-policy.db-gated.integration.spec.ts
+# FINAL R03 F07 K2: sonucu belirsiz masraf gonderiminin gerekceli kapatilmasi; gercek HTTP + PostgreSQL + yerel sahte SMTP
+src/modules/expense-request/__tests__/expense-send-closure.http.db-gated.integration.spec.ts
 # 3b/KI-221–MK-13: canonical expense target, real HTTP and disposable DB with transaction race/rollback acceptance.
 src/modules/expense-request/__tests__/expense-canonical-target.http.db-gated.integration.spec.ts
 # F02 P3-D1 (owner 07.11.2026): GET /cases + GET /cases/:id gorunum kapsami - gercek HTTP (CaseModule) + disposable PostgreSQL.

@@ -389,6 +389,8 @@ src/modules/expense-request/__tests__/opening-expense-basis.spec.ts
 #   basligi, teslimi belirsiz nedenlerde "gonderilmedi" DENMEZ, talep basina TEK takip gorevi, durum ucunda eklemeli alan
 #   yalniz gonderilmemis talebin SON denemesi basarisizsa. E-postanin gonderilme kurallari (owner sozlesmesi W4) DEGISMEZ.
 src/modules/expense-request/__tests__/opening-expense-email-outcome.spec.ts
+# F07 K10: hatırlatma sınırı (24 saatte bir, en çok 3; belirsiz sonuçta yenisi yok).
+src/modules/expense-request/__tests__/expense-reminder-limit.spec.ts
 # Dosya acilisi — otomatik acilis masraf akisinin SONUCU (birim; DB ve SMTP yok). E-posta istenmediyse akis ve gunluk
 #   bugunku gibi kalir, sonuc uretilmez. Istendi ve gonderildiyse sonuc uretilmez, gunluk bugunku iki satiri yazar.
 #   Gonderilemediyse neden son deneme kaydindan okunur, takip gorevi yazilir, gunluk "GONDERILEMEDI (neden: <kod>)" yazar ve

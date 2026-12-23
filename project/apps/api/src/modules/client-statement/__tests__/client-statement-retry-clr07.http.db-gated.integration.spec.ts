@@ -87,7 +87,7 @@ if (limited) {
         const response = await http.get('/client-notifications/overview').expect(200);
         expect(response.body.data).toMatchObject({ channels: expect.any(Object), engines: expect.any(Object), stats: expect.any(Object) });
         expect(response.body.data).not.toHaveProperty('monthlyDeliveries');
-        for (const part of ['example/monthly-delivery/retry', 'monthly-delivery/run-now']) {
+        for (const part of ['example/monthly-delivery/retry', 'example/monthly-delivery/reopen', 'monthly-delivery/run-now']) {
           const denied = await http.post('/client-statements/' + part).expect(403);
           expect(denied.body.code).toBe('F03_READ_ONLY');
         }

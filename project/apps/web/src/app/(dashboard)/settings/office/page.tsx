@@ -34,6 +34,7 @@ import { SettingsSection, WorkbenchHeader, SettingsDrawer, CollectionHeader } fr
 import { PersonAccessInviteCard } from "@/components/settings/person-access-invite-card";
 import { WorkScopePermissionCard } from "@/components/settings/work-scope-permission-card"; // F02-B-1: büro geneli görünüm izinleri (ADMIN)
 import { AccountCardLinkCard } from "@/components/settings/account-card-link-card"; // F02 K-A1 B-1: kartsız hesabı karta bağlama (ADMIN)
+import { DefaultTemplatesCard } from "@/components/message/DefaultTemplatesCard"; // F07 K17: eksik ileti şablonlarını yükleme
 import { PasswordInput } from "@/components/ui/PasswordInput";
 import { LawyerDefaultPermissionsBadge, LawyerDefaultPermissionsStatusBlock } from "@/components/settings/lawyer-default-permissions-status";
 import {
@@ -1984,6 +1985,7 @@ function OfficeSettingsInner() {
               <button onClick={handleTestSmtp} disabled={testingSmtp || !smtpForm.smtpHost} className="px-3.5 py-1.5 rounded-md border border-gray-300 text-[13px] font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50">{testingSmtp ? "..." : "Test et"}</button>
               {smtpTestResult && <span className={`text-[12px] font-medium ${smtpTestResult.success ? "text-green-700" : "text-red-700"}`}>{smtpTestResult.message}</span>}
             </div>
+            <div className="mt-4"><DefaultTemplatesCard /></div>
           </div>
         </div>
         )}

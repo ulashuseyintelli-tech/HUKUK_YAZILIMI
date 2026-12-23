@@ -162,6 +162,8 @@ src/modules/message-template/__tests__/message-template-write-gate.http.spec.ts
 # F07 R03 PR-7: renderTemplate tek gecis + duz metin sozlesmesi (deger ici {{...}} / $& / $' / $$ aynen
 # kalir; {{ ad }} bosluklu bicim; cozulemeyen alan yalniz ozgun sablondan; prototip adi sizmaz). Saf, DB YOK.
 src/modules/message-template/__tests__/render-template-single-pass.spec.ts
+# F07 K10: şablondaki sabit TL etiketi döviz talebinde talebin para birimiyle yazılır.
+src/modules/message-template/__tests__/amount-currency-label.spec.ts
 # OFFICE-P6A-RUNTIME-TRUTH-AND-RELEASE-R01 temporary manifest lease
 src/scripts/__tests__/office-runtime-release-readiness.core.spec.ts
 

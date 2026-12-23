@@ -22,6 +22,16 @@ export interface ExpensePaymentCommand {
   notes?: string;
 }
 
+/** Sonucu belirsiz kalmış masraf gönderimleri; gönderildiği ya da gönderilmediği kesin olanlar gelmez (F07 K2). */
+export interface ExpenseSendClosureView {
+  canClose: boolean;
+  sends: Array<{ notificationId: string; purpose: 'REQUEST' | 'REMINDER'; attemptedAt: string } & (
+    | { state: 'AVAILABLE' }
+    | { state: 'SEND_IN_PROGRESS'; availableAt: string }
+    | { state: 'CLOSED'; closedAt: string; reason: string }
+  )>;
+}
+
 export interface ActualExpenseSummary {
   caseId: string;
   basis: 'TYPED_EXPENSE_ACTUAL';
@@ -2737,6 +2747,19 @@ class ApiClient {
     });
   }
 
+  /** Talebin sonucu belirsiz kalmış gönderimleri ve kullanıcının bunları kapatıp kapatamayacağı (F07 K2). */
+  async getExpenseSendClosure(id: string) {
+    return this.request<ExpenseSendClosureView>(`/expense-requests/${id}/send-closure`);
+  }
+
+  /** Sonucu belirsiz gönderimi gerekçeyle kapatır; hiçbir şey göndermez, güncel durumu döner. */
+  async closeExpenseSend(id: string, command: { notificationId: string; reason: string }) {
+    return this.request<ExpenseSendClosureView>(`/expense-requests/${id}/close-send`, {
+      method: 'POST',
+      body: JSON.stringify(command),
+    });
+  }
+
   /**
    * Gecikme görevi oluştur
    */
@@ -2957,7 +2980,7 @@ class ApiClient {
   }
 
   async seedMessageTemplates() {
-    return this.request<{ success: boolean; message: string }>('/message-templates/seed', {
+    return this.request<{ success: boolean; message: string; added: Array<{ code: string; name: string }>; keptCount: number }>('/message-templates/seed', {
       method: 'POST',
     });
   }
@@ -5741,7 +5764,7 @@ declare module './api' {
     updateMessageTemplate(id: string, data: Partial<MessageTemplate>): Promise<MessageTemplate>;
     deleteMessageTemplate(id: string): Promise<{ success: boolean }>;
     renderMessageTemplate(id: string, tokens: Record<string, string>): Promise<{ subject?: string; body: string }>;
-    seedMessageTemplates(): Promise<{ success: boolean; message: string }>;
+    seedMessageTemplates(): Promise<{ success: boolean; message: string; added: Array<{ code: string; name: string }>; keptCount: number }>;
   }
 }
 

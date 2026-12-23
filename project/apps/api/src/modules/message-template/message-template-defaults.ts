@@ -9,7 +9,8 @@ export function defaultMessageTemplateTokens(category: MessageTemplateCategory):
         // W4-ACT02A/B içerik sözleşmesi: hesap sahibi/unvan + ödeme açıklaması referansı da taşınır.
         return [...commonTokens, 'totalAmount', 'dueDate', 'items', 'officeIban', 'accountHolder', 'paymentReference'];
       case 'EXPENSE_REMINDER':
-        return [...commonTokens, 'totalAmount', 'dueDate', 'items', 'officeIban'];
+        // F07 K10: hatırlatma bu şablondan gönderilir. Tutar alanları talebin KALANIDIR, para birimi talebinkidir.
+        return [...commonTokens, 'totalAmount', 'remainingAmount', 'currency', 'dueDate', 'items', 'officeIban', 'accountHolder', 'paymentReference'];
       case 'COLLECTION_INFO':
         return [...commonTokens, 'totalAmount', 'collectionAmount', 'remainingAmount'];
       case 'CLIENT_INFO':
@@ -17,7 +18,8 @@ export function defaultMessageTemplateTokens(category: MessageTemplateCategory):
       case 'DEBTOR_NOTICE':
         return ['debtorName', 'caseFileNumber', 'executionFileNumber', 'totalAmount', 'dueDate'];
       case 'PAYMENT_INFO':
-        return [...commonTokens, 'totalAmount', 'paidAmount', 'remainingAmount'];
+        // settlementClause: kalanı mahsup / masraf iadesi ile biten talepte kapanış cümlesi; kalan varken boş metin (K-EK-05).
+        return [...commonTokens, 'totalAmount', 'paidAmount', 'remainingAmount', 'settlementClause'];
       case 'CLIENT_APPROVAL':
         return [...commonTokens, 'subjectLabel', 'decision'];
       case 'STATEMENT_READY':
@@ -30,11 +32,8 @@ export function defaultMessageTemplateTokens(category: MessageTemplateCategory):
     }
   }
 
-/** Both callers supply their own tenant; register supplies its current creation transaction. */
-export async function seedDefaultMessageTemplates(
-  db: Pick<Prisma.TransactionClient, 'messageTemplate'>,
-  tenantId: string,
-): Promise<void> {
+/** The one default catalog: new bureau creation and the explicit load from office settings insert these rows. */
+export function defaultMessageTemplateRows(tenantId: string): Prisma.MessageTemplateCreateManyInput[] {
     const templates = [
       {
         // C1-B05-B: gerçekleşen masraf bildirimi (ayrı template/event — owner kararı).
@@ -98,13 +97,15 @@ Saygılarımızla,
         subject: '{{caseFileNumber}} - Masraf Hatırlatma',
         body: `Sayın {{clientName}},
 
-{{executionFileNumber}} sayılı icra dosyası için daha önce talep edilen masrafların henüz karşılanmadığını hatırlatmak isteriz.
+{{caseFileNumber}} sayılı dosyanız için daha önce talep edilen masrafların henüz karşılanmadığını hatırlatmak isteriz.
 
-Toplam Tutar: {{totalAmount}} TL
+Kalan Tutar: {{remainingAmount}} {{currency}}
 Son Ödeme Tarihi: {{dueDate}}
 
 Ödeme Bilgileri:
-{{officeIban}}
+Hesap Sahibi: {{accountHolder}}
+IBAN: {{officeIban}}
+Ödeme Açıklaması: {{paymentReference}}
 
 Saygılarımızla,
 {{officeName}}`,
@@ -165,7 +166,7 @@ Saygılarımızla,
 {{executionFileNumber}} sayılı dosyada kısmi ödemeniz alınmıştır.
 
 Ödenen Tutar: {{paidAmount}} TL
-Kalan Tutar: {{remainingAmount}} TL
+Kalan Tutar: {{remainingAmount}} TL{{settlementClause}}
 
 Saygılarımızla,
 {{officeName}}`,
@@ -256,12 +257,17 @@ Saygılarımızla,
       },
     ];
 
+    return templates.map(template => ({
+      tenantId, ...template, isActive: true, isSystem: true,
+      availableTokens: defaultMessageTemplateTokens(template.category),
+    }));
+}
+
+/** Caller: AuthService.register, inside the transaction that creates the bureau. */
+export async function seedDefaultMessageTemplates(
+  db: Pick<Prisma.TransactionClient, 'messageTemplate'>,
+  tenantId: string,
+): Promise<void> {
     // Existing tenant/code rows, including disabled custom copies, are never updated.
-    await db.messageTemplate.createMany({
-      data: templates.map(template => ({
-        tenantId, ...template, isActive: true, isSystem: true,
-        availableTokens: defaultMessageTemplateTokens(template.category),
-      })),
-      skipDuplicates: true,
-    });
+    await db.messageTemplate.createMany({ data: defaultMessageTemplateRows(tenantId), skipDuplicates: true });
 }

@@ -248,6 +248,8 @@ src/modules/debtor/case-debtor-aval-beneficiary.spec.ts
 src/modules/debtor/case-debtor.service.spec.ts
 src/modules/debtor/debtor-identity-format.spec.ts
 src/modules/debtor/ihbarname-summary.tenant-boundary.spec.ts
+# K-EK-23: borcluya SMS / e-posta canli kipte sahte "gonderildi" kaydi uretmez
+src/modules/debtor/__tests__/debtor-communication-no-fake-success.spec.ts
 src/modules/debtor/quick-note-passive-writer.spec.ts
 src/modules/debtor/third-party-passive-writer.spec.ts
 # I15 Phase A: createExternalCase() P2002 catch-block regression guard (mocked,

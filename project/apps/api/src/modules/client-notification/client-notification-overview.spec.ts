@@ -130,6 +130,48 @@ describe("ClientNotificationService.getNotificationOverview", () => {
     }
   });
 
+  it("K-EK-21: teslimi dogrulanamayan (UNCERTAIN) eskalasyon 'gonderildi' degil, basarisiz sayimindadir", async () => {
+    const { service } = buildService({
+      prisma: {
+        escalationEvent: {
+          groupBy: jest.fn().mockResolvedValue([
+            { deliveryStatus: "SENT", _count: { _all: 3 } },
+            { deliveryStatus: "FAILED", _count: { _all: 1 } },
+            { deliveryStatus: "UNCERTAIN", _count: { _all: 2 } },
+          ]),
+        },
+      },
+    });
+    const { stats } = await service.getNotificationOverview(tenantId);
+    expect(stats.last24hEscalationSent).toBe(3);
+    expect(stats.last24hEscalationFailed).toBe(3);
+  });
+
+  it("K-EK-23: gonderim anahtarini ve sistem e-postasinin ayarli olup olmadigini bildirir; ayar adi ya da degeri vermez", async () => {
+    const keys = ["OUTBOUND_MESSAGING_DISABLED", "EMAIL_PROVIDER", "SMTP_HOST", "SMTP_USER", "SMTP_PASS"] as const;
+    const saved = keys.map((key) => [key, process.env[key]] as const);
+    const outbound = async (values: Partial<Record<(typeof keys)[number], string>>) => {
+      for (const key of keys) {
+        if (values[key] === undefined) delete process.env[key];
+        else process.env[key] = values[key];
+      }
+      return (await buildService().service.getNotificationOverview(tenantId)).outbound;
+    };
+    const smtp = { EMAIL_PROVIDER: "smtp", SMTP_HOST: "smtp.test.invalid", SMTP_USER: "sentetik", SMTP_PASS: "sentetik" };
+    try {
+      expect(await outbound({})).toEqual({ disabled: false, systemEmailConfigured: false });
+      expect(await outbound({ ...smtp, EMAIL_PROVIDER: "mock" })).toEqual({ disabled: false, systemEmailConfigured: false });
+      expect(await outbound({ ...smtp, SMTP_PASS: undefined })).toEqual({ disabled: false, systemEmailConfigured: false });
+      expect(await outbound(smtp)).toEqual({ disabled: false, systemEmailConfigured: true });
+      expect(await outbound({ ...smtp, OUTBOUND_MESSAGING_DISABLED: "true" })).toEqual({ disabled: true, systemEmailConfigured: true });
+    } finally {
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   it("simule NotificationQueue'ya ASLA dokunmaz", async () => {
     const { service, prisma } = buildService();
     await service.getNotificationOverview(tenantId);

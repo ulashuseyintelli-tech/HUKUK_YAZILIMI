@@ -13,7 +13,7 @@ import { OperationDeck } from "@/components/case-detail/OperationDeck";
  * Ölçülen katman: gerçek OperationDeck + gerçek satır bileşeni (jsdom). Satırın eylem bileşenleri (gönderim, ödeme,
  * ters kayıt, iptal, dağıtım kararı) ikame edilir; bu test onların davranışını ölçmez. Veriler sentetiktir.
  */
-vi.mock("@/components/expense/ExpenseSendAction", () => ({ ExpenseSendAction: ({ status }: { status?: string }) => <i data-testid="stub-send" data-status={status} /> }));
+vi.mock("@/components/expense/ExpenseSendAction", () => ({ ExpenseSendAction: ({ status, lastSendUncertain }: { status?: string; lastSendUncertain?: boolean }) => <i data-testid="stub-send" data-status={status} data-uncertain={String(lastSendUncertain)} /> }));
 vi.mock("@/components/expense/ExpensePaymentAction", () => ({ ExpensePaymentAction: ({ status }: { status?: string }) => <i data-testid="stub-payment" data-status={status} /> }));
 vi.mock("@/components/expense/ExpensePaymentReversalAction", () => ({ ExpensePaymentReversalAction: () => <i data-testid="stub-reversal" /> }));
 vi.mock("@/components/expense/ExpenseCancelAction", () => ({ ExpenseCancelAction: () => <i data-testid="stub-cancel" /> }));
@@ -108,6 +108,18 @@ describe("masraf satırı — vade, hatırlatma, son gönderim sonucu durumdan a
     expect(row("sent").getByTestId("expense-row-last-send").getAttribute("data-send-result")).toBe("SENT");
     expect(norm(row("none").getByTestId("expense-row-last-send").textContent)).toBe("Gönderim kaydı yok");
     expect(row("none").getByTestId("expense-row-last-send").getAttribute("data-send-result")).toBe("NONE");
+  });
+
+  it("yalnız sonucu belirsiz son gönderim gönderim eylemine bildirilir (F07 K2)", () => {
+    const at = "2026-03-04T09:00:00.000Z";
+    openFinance([
+      request("uncertain", "PENDING", { lastEmailAttempt: { result: "UNCERTAIN", at } }),
+      request("not-sent", "PENDING", { lastEmailAttempt: { result: "NOT_SENT", at } }),
+      request("sent", "SENT", { lastEmailAttempt: { result: "SENT", at } }),
+      request("none", "PENDING"),
+    ]);
+    const flags = ["uncertain", "not-sent", "sent", "none"].map((id) => row(id).getByTestId("stub-send").getAttribute("data-uncertain"));
+    expect(flags).toEqual(["true", "false", "false", "false"]);
   });
 
   it("hatırlatma sayısı ve tarihi yazılır", () => {

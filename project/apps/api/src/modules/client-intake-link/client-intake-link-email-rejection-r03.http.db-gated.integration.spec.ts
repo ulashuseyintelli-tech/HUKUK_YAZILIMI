@@ -193,6 +193,27 @@ describeDb("FINAL-R03 K-EK-16 — kesin reddedilen form bağlantısı e-postası
       expect(await revokeAudits()).toEqual([]);
     });
 
+    it("büronun e-posta sunucusuna ulaşılamadıysa (K-EK-21) ret yoktur: ekranda gösterilen bağlantı elle paylaşılabilir", async () => {
+      mockSendMail.mockRejectedValue(Object.assign(new Error("sentetik bağlantı reddi"), { code: "ECONNREFUSED" }));
+      const res = await create();
+      expect([res.status, res.body.link?.status, res.body.emailDispatchStatus]).toEqual([201, "ACTIVE", "failed"]);
+      expect((await openForm(res.body.rawToken)).status).toBe(200);
+      expect(await revokeAudits()).toEqual([]);
+    });
+
+    it("gönderim kapalıysa (K-EK-23) ret yoktur: taşıyıcıya gidilmez, bağlantı elle paylaşılabilir", async () => {
+      process.env.OUTBOUND_MESSAGING_DISABLED = "1";
+      try {
+        const res = await create();
+        expect(mockSendMail).not.toHaveBeenCalled();
+        expect([res.status, res.body.link?.status, res.body.emailDispatchStatus]).toEqual([201, "ACTIVE", "failed"]);
+        expect((await openForm(res.body.rawToken)).status).toBe(200);
+        expect(await revokeAudits()).toEqual([]);
+      } finally {
+        delete process.env.OUTBOUND_MESSAGING_DISABLED;
+      }
+    });
+
     it("iptal yazılamazsa sonuç gizlenmez: yanıt bağlantının etkin kaldığını ve elle iptal gerektiğini söyler", async () => {
       mockSendMail.mockRejectedValue(smtpError(550));
       const revoke = jest.spyOn(app.get(ClientIntakeLinkService), "revoke").mockRejectedValueOnce(new Error("sentetik kesinti"));
@@ -239,6 +260,13 @@ describeDb("FINAL-R03 K-EK-16 — kesin reddedilen form bağlantısı e-postası
     it("e-posta hiç gönderilemediyse adres kimseye ulaşmamıştır: bağlantı iptal edilir", async () => {
       const res = await createAndDeliver("anahtar-adressiz", noEmailClientId);
       expect(mockSendMail).not.toHaveBeenCalled();
+      expect([res.body.data.link.status, res.body.data.delivery.status]).toEqual(["REVOKED", "failed"]);
+      expect(await revokeAudits()).toHaveLength(1);
+    });
+
+    it("büronun e-posta sunucusuna ulaşılamadıysa (K-EK-21) adres kimseye ulaşmamıştır: bağlantı iptal edilir", async () => {
+      mockSendMail.mockRejectedValue(Object.assign(new Error("sentetik bağlantı reddi"), { code: "ECONNREFUSED" }));
+      const res = await createAndDeliver("anahtar-ulasilamadi");
       expect([res.body.data.link.status, res.body.data.delivery.status]).toEqual(["REVOKED", "failed"]);
       expect(await revokeAudits()).toHaveLength(1);
     });

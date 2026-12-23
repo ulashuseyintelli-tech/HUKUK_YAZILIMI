@@ -905,6 +905,8 @@ export class ExpenseRequestService {
       // F07 R03 PR-4 (§3.8): iptal, YALNIZ bu talebe bağlı açık takip / gecikme görevlerini aynı işlemde (talep satırı
       // kilidinden sonra) kapatır. Tamamlanmış, iptal edilmiş ve Kontrolde görev değişmez; sıfır satır hata değildir.
       await closeExpenseTasksInTx(tx, tenantId, existing, 'EXPENSE_CANCEL', new Date());
+      // F07 K11: bekleyen ilk gönderim ve hatırlatma onayları da kapanır; Onay Kutusu'nda geçersiz talep kalmaz.
+      await this.sendApproval?.closeOpenApprovals(tx, tenantId, actor.id, existing.id);
       return cancelled;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
@@ -2116,6 +2118,8 @@ export class ExpenseRequestService {
       if (remainingAfterPayment.lte(0)) {
         await closeExpenseTasksInTx(tx, tenantId, { id: requestId, caseId: request.caseId, taskId: updated.taskId },
           'EXPENSE_PAYMENT', new Date());
+        // F07 K11: kalanı biten talebin bekleyen gönderim onayları da kapanır.
+        await this.sendApproval?.closeOpenApprovals(tx, tenantId, userId, requestId);
       }
       return { updated, request, replayed: false, paymentId: createdPayment.id };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });

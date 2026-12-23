@@ -5,7 +5,10 @@ import { Prisma } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '@/prisma/prisma.service';
 import { EmailProviderService, EmailOptions } from '@/modules/notification/email-provider.service';
+import { CLIENT_INACTIVE_REASON } from '@/modules/client-notification/inactive-client';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
+import { OUTBOUND_DISABLED_REASON } from '@/modules/notification/outbound-messaging-switch';
+import { SMTP_TEMPORARILY_UNAVAILABLE_REASON } from '@/modules/notification/smtp-delivery';
 import { findExpenseCatalogEntry } from './expense-item-catalog';
 import type { ExpenseEmailDispatchFailureReason } from './opening-expense-email-outcome';
 import { lockExpenseRequest } from './expense-request-lock';
@@ -18,8 +21,7 @@ import {
   closeExpenseTasksInTx, expenseOverdueTaskKey, expenseOverdueTaskKeyPrefix, expenseSentFollowupTaskKey,
   nextExpenseOverdueTaskSequence, openExpenseOverdueTaskWhere,
 } from './expense-task-link';
-// F07 R03 PR-3: gönderim / hatırlatma sonucunun adlandırılması ve 3a onay eyleminin kodu (yalnız okuma).
-import { EXPENSE_SEND_ACTION } from '@/modules/client-notification/expense-send-approval.service';
+// F07 R03 PR-3: gönderim / hatırlatma sonucunun adlandırılması (yalnız okuma).
 import {
   buildExpenseEmailAcceptedOutcome,
   buildExpenseEmailNotResentOutcome,
@@ -84,6 +86,34 @@ function unresolvedTemplateFieldOf(dispatch: object): { tokens: string[] } | nul
   if (!('failureCode' in dispatch) || dispatch.failureCode !== 'TEMPLATE_FIELD_UNRESOLVED') return null;
   const names = 'unresolvedTokens' in dispatch && Array.isArray(dispatch.unresolvedTokens) ? dispatch.unresolvedTokens : [];
   return { tokens: names.filter((name): name is string => typeof name === 'string') };
+}
+
+/** Gönderimin şablonu ve o şablon büroda yoksa bildirilecek neden. */
+const REQUEST_TEMPLATE = { code: 'EXPENSE_REQUEST', missingReason: 'TEMPLATE_MISSING' } as const;
+const REMINDER_TEMPLATE = { code: 'EXPENSE_REMINDER', missingReason: 'REMINDER_TEMPLATE_MISSING' } as const;
+
+const formatMoney = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+const formatDueDate = (dueDate?: Date | null) => dueDate
+  ? new Date(dueDate).toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' })
+  : 'Belirtilmedi';
+
+/**
+ * Şablonun `items` alanı; ilk gönderim ve hatırlatmanın ORTAK biçimi.
+ * Owner sözleşmesi: kalem TÜRÜ/AÇIKLAMASI kaybolamaz — items request kayıtlarından render edilir
+ * (template hardcoded kategori listesi TAŞIMAZ). Açıklama varsa etikete " — açıklama" eklenir.
+ * R02: müvekkil yüzeyinde SENTENCE-CASE müvekkil etiketi kullanılır (katalog clientLabel;
+ * katalog dışı legacy kodda kayıtlı label'a düşer).
+ */
+function clientItemLines(items: ReadonlyArray<{ itemCode?: string | null; label: string; description?: string | null; finalAmount: { toNumber(): number } }>, currencyLabel: string): string {
+  return items
+    .map((item) => {
+      const clientLabel = findExpenseCatalogEntry(item.itemCode ?? '')?.clientLabel ?? item.label;
+      const base = `- ${clientLabel}: ${formatMoney(item.finalAmount.toNumber())} ${currencyLabel}`;
+      const desc = (item.description ?? '').trim();
+      return desc && desc !== item.label && desc !== clientLabel ? `${base} — ${desc}` : base;
+    })
+    .join('\n');
 }
 
 @Injectable()
@@ -302,6 +332,7 @@ export class ExpenseNotificationService {
             displayName: true,
             name: true,
             email: true,
+            isActive: true,
             contacts: { where: { type: 'EMAIL', isPrimary: true }, take: 1 },
           },
         },
@@ -335,11 +366,9 @@ export class ExpenseNotificationService {
     // çözer (primary EMAIL → any EMAIL → client.email → fail-closed). Aşağıdaki yalnız veri alanı.
     const clientEmail = request.client.email || request.client.contacts?.[0]?.value || '';
 
-    // Office bilgileri + ödeme hesabı (.env öncelikli, yoksa büronun varsayılan hesabı): hatırlatmayla ORTAK okuma.
+    // Büro bilgileri + büronun varsayılan ödeme hesabı: hatırlatmayla ORTAK okuma.
     const paymentAccount = await this.readPaymentAccount(tenantId);
-    const { office, accountHolder, finalIban, paymentAccountHolder } = paymentAccount;
-    const bankName = this.configService.get('BANK_NAME');
-    const branchName = this.configService.get('BANK_BRANCH');
+    const { office, account, accountHolder } = paymentAccount;
 
     // Borçlu isimlerini hazırla
     const debtorNames = request.case.debtors?.map((cd: any) => {
@@ -366,9 +395,9 @@ export class ExpenseNotificationService {
       totalAmount: request.totalAmount.toNumber(),
       dueDate: request.dueDate || undefined,
       accountHolder: accountHolder || undefined,
-      bankName: bankName || undefined,
-      branchName: branchName || undefined,
-      iban: finalIban || undefined,
+      bankName: account?.bankName || undefined,
+      branchName: account?.branchName || undefined,
+      iban: account?.iban || undefined,
       paymentDescription: `${request.case.fileNumber} - Masraf`,
       lawyerName: office?.name,
       officePhone: office?.phone || undefined,
@@ -389,36 +418,19 @@ export class ExpenseNotificationService {
       return { success: false as const, reason };
     };
     // Kapılar hatırlatmayla ORTAKTIR (aynı sıra, aynı kodlar): bkz. firstFailedSendGate.
-    const failedGate = this.firstFailedSendGate(paymentAccount, request.requestItems, emailData.totalAmount);
+    const failedGate = this.firstFailedSendGate(request.client, paymentAccount, request.requestItems, emailData.totalAmount);
     if (failedGate) return failClosed(failedGate.outcome, failedGate.reason);
-
-    const formatMoney = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    // Owner sözleşmesi: kalem TÜRÜ/AÇIKLAMASI kaybolamaz — items request kayıtlarından render edilir
-    // (template hardcoded kategori listesi TAŞIMAZ). Açıklama varsa etikete " — açıklama" eklenir.
-    // R02: müvekkil yüzeyinde SENTENCE-CASE müvekkil etiketi kullanılır (katalog clientLabel;
-    // katalog dışı legacy kodda kayıtlı label'a düşer).
-    const itemsText = request.requestItems
-      .map((item) => {
-        const clientLabel = findExpenseCatalogEntry((item as any).itemCode ?? '')?.clientLabel ?? item.label;
-        const base = `- ${clientLabel}: ${formatMoney(item.finalAmount.toNumber())} TL`;
-        const desc = (item.description ?? '').trim();
-        return desc && desc !== item.label && desc !== clientLabel ? `${base} — ${desc}` : base;
-      })
-      .join('\n');
-    const dueDateText = emailData.dueDate
-      ? new Date(emailData.dueDate).toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' })
-      : 'Belirtilmedi';
 
     // POL-4: yalnız insan-okur alanlar; raw iç-ID YOK. Fail-closed: template'in TÜM token'ları sağlanır.
     const tokens: Record<string, string> = {
       caseFileNumber: emailData.caseFileNumber ?? '',
       clientName: emailData.clientName,
       executionFileNumber: emailData.executionFileNumber ?? '',
-      items: itemsText,
+      items: clientItemLines(request.requestItems, 'TL'),
       totalAmount: formatMoney(emailData.totalAmount),
-      dueDate: dueDateText,
-      officeIban: finalIban as string,
-      accountHolder: paymentAccountHolder,
+      dueDate: formatDueDate(emailData.dueDate),
+      officeIban: account!.iban,
+      accountHolder,
       // R02: client-safe ödeme açıklaması "…- Masraf avansı" (owner kabul metni).
       paymentReference: `${emailData.caseFileNumber ?? ''} - Masraf avansı`,
       officeName: emailData.lawyerName ?? '',
@@ -617,13 +629,13 @@ export class ExpenseNotificationService {
    * <remarks>
    * Çağrıldığı yerler:
    * - ExpenseNotificationService.sendExpenseRequest() → dağıtım başarısız dalı
-   * - ExpenseNotificationService.sendReminder() → dağıtım başarısız dalı (şablon araması yok)
+   * - ExpenseNotificationService.sendReminder() → dağıtım başarısız dalı
    * </remarks>
    */
   private async classifyDispatchFailure(
     tenantId: string,
     dedupeKey: string,
-    templateCode: string | null = 'EXPENSE_REQUEST',
+    template: { code: string; missingReason: ExpenseEmailDispatchFailureReason } = REQUEST_TEMPLATE,
   ): Promise<ExpenseEmailDispatchFailureReason | null> {
     try {
       const notification = await this.prisma.clientNotification.findFirst({
@@ -633,19 +645,20 @@ export class ExpenseNotificationService {
       });
       if (!notification) {
         // Claim satırı hiç oluşmadı: şablon bulunamadı / render edilemedi ya da claim öncesi hata.
-        // Şablon kullanmayan gönderimde (hatırlatma: sabit metin) şablon aranmaz; neden belirlenemez.
-        if (!templateCode) return null;
-        const template = await this.prisma.messageTemplate.findFirst({
-          where: { tenantId, code: templateCode, isActive: true },
+        const found = await this.prisma.messageTemplate.findFirst({
+          where: { tenantId, code: template.code, isActive: true },
           select: { id: true },
         });
-        return template ? null : 'TEMPLATE_MISSING';
+        return found ? null : template.missingReason;
       }
       // PENDING: sağlayıcı çağrısı başladı, sonuç belirsiz (teslim olmuş olabilir; owner güvenlik kuralı).
       if (notification.status === 'PENDING') return 'DELIVERY_UNCERTAIN';
       if (notification.status !== 'FAILED') return null;
       if (notification.errorMessage === 'recipient-missing') return 'RECIPIENT_MISSING';
+      if (notification.errorMessage === CLIENT_INACTIVE_REASON) return 'CLIENT_INACTIVE';
       if (notification.errorMessage === 'smtp-not-configured') return 'SMTP_NOT_CONFIGURED';
+      if (notification.errorMessage === OUTBOUND_DISABLED_REASON) return 'OUTBOUND_DISABLED';
+      if (notification.errorMessage === SMTP_TEMPORARILY_UNAVAILABLE_REASON) return 'DELIVERY_TEMPORARILY_UNAVAILABLE';
       if (notification.errorMessage === 'client-not-found') return null;
       return 'DELIVERY_REJECTED';
     } catch {
@@ -689,9 +702,9 @@ export class ExpenseNotificationService {
   }
 
   /**
-   * Büronun ödeme hesabı okuması — ilk gönderim ve hatırlatmanın ORTAK kaynağı. `.env` değerleri önceliklidir (mevcut
-   * desen; kaynak önceliği K1 kararına kadar DEĞİŞMEZ), yoksa büronun varsayılan banka hesabı kullanılır. Karar vermez:
-   * uygunluğu `firstFailedSendGate` denetler.
+   * Büronun ödeme hesabı okuması — ilk gönderim ve hatırlatmanın ORTAK kaynağı. Yalnız büronun varsayılan banka hesabı
+   * kullanılır (F07 K1): uygulama genelindeki `BANK_*` ayarları okunmaz, hesabı olmayan büroda yerine geçmez. Karar
+   * vermez: uygunluğu `firstFailedSendGate` denetler.
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -709,21 +722,18 @@ export class ExpenseNotificationService {
         bankAccounts: {
           where: { isDefault: true },
           take: 2, // W4 D3: 0 veya >1 default fail-closed tespiti için ikinciyi de getir
-          select: { iban: true, accountName: true },
+          select: { iban: true, accountName: true, bankName: true, branchName: true },
         },
       },
     });
-    const accountHolder: string | undefined = this.configService.get('BANK_ACCOUNT_HOLDER');
-    const envIban: string | undefined = this.configService.get('BANK_IBAN');
     const defaultAccounts = office?.bankAccounts ?? [];
+    const account = defaultAccounts.at(0);
     return {
       office,
-      accountHolder,
-      hasEnvIban: !!envIban,
+      account,
       defaultAccountCount: defaultAccounts.length,
-      finalIban: envIban || defaultAccounts[0]?.iban,
-      // Hesap sahibi/unvan: Office'in DOĞRULANMIŞ default ödeme hesabından (env override mevcut desen).
-      paymentAccountHolder: accountHolder || defaultAccounts[0]?.accountName || office?.name || '',
+      // Hesap sahibi/unvan: varsayılan hesabın sahibi; yazılmamışsa büronun adı.
+      accountHolder: account?.accountName || office?.name || '',
     };
   }
 
@@ -731,6 +741,7 @@ export class ExpenseNotificationService {
    * Müvekkile ödeme isteyen e-postanın fail-closed kapıları (owner sözleşmesi W4): eksik / muğlak ödeme talimatı ya da
    * geçersiz kalem setiyle e-posta ÇIKMAZ. İlk başarısız kapının denetim sonucu ve neden kodunu döner; hepsi geçerse
    * `null`. Sıra ve kodlar ilk gönderimin mevcut sözleşmesidir; hatırlatma aynı kapıları kullanır (F07 R03 PR-3).
+   * Pasif müvekkil (F09 K20) ilk kapıdır: iç onay açılmadan durur; taşıyıcıdan hemen önce `sendEmail` yeniden denetler.
    * Kayıt YAZMAZ: denetim kaydını çağıran yazar (ilk gönderim `EMAIL_FAILED`, hatırlatma `REMINDER_FAILED`).
    *
    * <remarks>
@@ -740,17 +751,19 @@ export class ExpenseNotificationService {
    * </remarks>
    */
   private firstFailedSendGate(
-    account: { hasEnvIban: boolean; defaultAccountCount: number; finalIban?: string | null; paymentAccountHolder: string },
+    client: { isActive?: boolean },
+    payment: { account?: { iban: string }; defaultAccountCount: number; accountHolder: string },
     items: ReadonlyArray<{ finalAmount: { toNumber(): number } }> | null | undefined,
     totalAmount: number,
   ): { outcome: string; reason: string } | null {
-    if (!account.hasEnvIban && account.defaultAccountCount !== 1) {
-      return { outcome: account.defaultAccountCount === 0 ? 'default-account-missing' : 'default-account-ambiguous', reason: 'PAYMENT_ACCOUNT_INVALID' };
+    if (client.isActive === false) return { outcome: CLIENT_INACTIVE_REASON, reason: 'CLIENT_INACTIVE' };
+    if (payment.defaultAccountCount !== 1) {
+      return { outcome: payment.defaultAccountCount === 0 ? 'default-account-missing' : 'default-account-ambiguous', reason: 'PAYMENT_ACCOUNT_INVALID' };
     }
-    if (!account.finalIban) return { outcome: 'iban-missing-fail-closed', reason: 'IBAN_MISSING' };
+    if (!payment.account?.iban) return { outcome: 'iban-missing-fail-closed', reason: 'IBAN_MISSING' };
     if (!items || items.length === 0) return { outcome: 'items-missing', reason: 'ITEMS_MISSING' };
     if (items.some((it) => it.finalAmount.toNumber() <= 0) || totalAmount <= 0) return { outcome: 'non-positive-amount', reason: 'AMOUNT_INVALID' };
-    if (!account.paymentAccountHolder.trim()) return { outcome: 'account-holder-missing', reason: 'ACCOUNT_HOLDER_MISSING' };
+    if (!payment.accountHolder.trim()) return { outcome: 'account-holder-missing', reason: 'ACCOUNT_HOLDER_MISSING' };
     return null;
   }
 
@@ -759,14 +772,13 @@ export class ExpenseNotificationService {
    *
    * Sıra: (1) gerçek ilk gönderim kanıtı, (2) kanonik kalan, (3) ilk gönderimin kalem / ödeme hesabı kapıları,
    * (4) dağıtıcı (3a iç onayı, alıcı çözümü ve taşıma dağıtıcıdadır), (5) sonuç yazımı.
-   * - Hiç gönderilmemiş talep: gönderim kanıtı yokken bu talep için HERHANGİ bir gönderim onayı kaydı (bekleyen,
-   *   onaylanmış ya da sonuçlanmış) varsa 409 `EXPENSE_REMINDER_FIRST_SEND_REQUIRED` (dağıtıcı çağrılmaz, e-posta çıkmaz,
-   *   yeni onay açılmaz). Hiç onay kaydı yokken mevcut 3a akışı korunur: dağıtıcı yalnız iç onay ister (e-posta çıkmaz).
-   *   Böylece bekleyen onayın, karar ile dağıtıcı arasında onaylanması hatırlatma gönderemez. İlk çağrıda doğrudan ret
-   *   ayrı karardır.
+   * - Gönderim kanıtı olmayan talep: onay kaydı olsun olmasın 409 `EXPENSE_REMINDER_FIRST_SEND_REQUIRED` (F07 EK-8).
+   *   Dağıtıcı çağrılmaz, e-posta çıkmaz, yeni onay açılmaz.
    * - Kalan `computeExpenseRemaining` ile hesaplanır (toplam − ödenen − net mahsup − net iade); kalan yoksa 409
-   *   `EXPENSE_REMINDER_NOTHING_DUE`. Gövdede kalan ve talebin para birimi yazılır. Metin sabittir; şablon, IBAN, yeni
-   *   onay ya da sıklık kuralı EKLENMEZ (K1, K10).
+   *   `EXPENSE_REMINDER_NOTHING_DUE`.
+   * - Metin büronun `EXPENSE_REMINDER` şablonundan üretilir (F07 K10); tutar alanlarında kalan ve talebin para birimi yazar.
+   *   Şablon yoksa `REMINDER_TEMPLATE_MISSING`, alanı çözülemezse `REMINDER_TEMPLATE_FIELD_UNRESOLVED`: onay açılmaz.
+   * - Her hatırlatma ayrı iç onay ister ve tekrar sınırına tabidir (`expense-reminder-limit.ts`): sınır aşımında dağıtıcı 409 verir.
    * - Sayaç ve `REMINDER_SENT` yalnız bildirim başına bir kez yazılır. Durum yalnız SENT / REMINDED kaynağında REMINDED
    *   olur; PARTIAL, OVERDUE, LAWYER_PAID ve PENDING korunur.
    * - Gönderilemeyen hatırlatma `REMINDER_FAILED` denetim kaydı bırakır (yalnız sabit kodlar; ham sağlayıcı metni yok).
@@ -783,8 +795,11 @@ export class ExpenseNotificationService {
       where: { id: requestId, tenantId },
       include: {
         requestItems: { orderBy: { sortOrder: 'asc' } },
-        client: { select: { displayName: true, name: true } },
-        case: { select: { fileNumber: true } },
+        client: { select: { displayName: true, name: true, isActive: true } },
+        case: { select: {
+          fileNumber: true, executionFileNumber: true,
+          executionOffice: { select: { name: true } }, responsibleLawyer: { select: { name: true, surname: true } },
+        } },
       },
     });
 
@@ -793,17 +808,10 @@ export class ExpenseNotificationService {
     }
 
     if (!(await hasRecordedExpenseSend(this.prisma, tenantId, request))) {
-      // Durum süzgeci YOK: bekleyen kayıt, karar ile dağıtıcı arasında onaylanabilir.
-      const sendApproval = await this.prisma.officeApprovalRequest.findFirst({
-        where: { tenantId, actionCode: EXPENSE_SEND_ACTION, targetType: 'ExpenseRequest', targetRef: requestId },
-        select: { id: true },
+      throw new ConflictException({
+        code: 'EXPENSE_REMINDER_FIRST_SEND_REQUIRED',
+        message: 'Hatırlatma gönderilmedi. Bu masraf talebinin müvekkile gönderildiği kayıtlı değil; önce masraf e-postası gönderilmelidir.',
       });
-      if (sendApproval) {
-        throw new ConflictException({
-          code: 'EXPENSE_REMINDER_FIRST_SEND_REQUIRED',
-          message: 'Hatırlatma gönderilmedi. Bu masraf talebinin müvekkile gönderildiği kayıtlı değil; önce masraf e-postası gönderilmelidir.',
-        });
-      }
     }
 
     const remaining = await new ClientSettlementReadService(this.prisma)
@@ -832,30 +840,43 @@ export class ExpenseNotificationService {
       };
     };
 
-    const failedGate = this.firstFailedSendGate(await this.readPaymentAccount(tenantId), request.requestItems, request.totalAmount.toNumber());
+    const payment = await this.readPaymentAccount(tenantId);
+    const failedGate = this.firstFailedSendGate(request.client, payment, request.requestItems, request.totalAmount.toNumber());
     if (failedGate) return failed({ outcome: failedGate.outcome }, failedGate.reason);
 
-    const formatMoney = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    const currencyLabel = request.currency === 'TRY' ? 'TL' : request.currency;
-    const remainingText = `${formatMoney(remaining.toNumber())} ${currencyLabel}`;
-    const clientName = request.client.displayName || request.client.name || 'Müvekkil';
-
-    // Hatırlatma e-postası (sabit metin). Hiç ödeme / mahsup / iade yoksa cümle eski biçimiyle kalır; varsa kalan yazılır.
-    const subject = `⏰ Hatırlatma: Masraf Talebi - ${request.case.fileNumber}`;
-    const unpaid = remaining.equals(request.totalAmount)
-      ? `gönderdiğimiz ${remainingText} tutarındaki masraf talebinin henüz ödenmediğini`
-      : `gönderdiğimiz masraf talebinin ${remainingText} tutarındaki kalan kısmının henüz ödenmediğini`;
-    const text = `Sayın ${clientName},\n\n${request.case.fileNumber} numaralı dosyanız için ${unpaid} hatırlatmak isteriz.\n\nÖdemenizi en kısa sürede yapmanızı rica ederiz.\n\nSaygılarımızla`;
-
-    const input = { clientId: request.clientId, caseId: request.caseId, templateCode: 'EXPENSE_REMINDER',
-      type: 'HATIRLATMA', tokens: {}, refType: 'ExpenseRequest', refId: requestId };
-    let result = await this.dispatcher.dispatch(tenantId, userId, input, { subject, body: text });
+    const { fileNumber, executionFileNumber, executionOffice, responsibleLawyer } = request.case;
+    const currency = request.currency === 'TRY' ? 'TL' : request.currency;
+    const remainingAmount = formatMoney(remaining.toNumber());
+    const input = {
+      clientId: request.clientId, caseId: request.caseId, templateCode: REMINDER_TEMPLATE.code, type: 'HATIRLATMA',
+      tokens: {
+        clientName: request.client.displayName || request.client.name || 'Müvekkil',
+        caseFileNumber: fileNumber,
+        // İcra dosya numarası henüz yoksa cümle boş kalmasın diye büro dosya numarası yazar.
+        executionFileNumber: executionFileNumber || fileNumber,
+        executionOfficeName: executionOffice?.name ?? '',
+        lawyerName: responsibleLawyer ? `${responsibleLawyer.name} ${responsibleLawyer.surname}` : '',
+        items: clientItemLines(request.requestItems, currency),
+        // Kurulu şablonlar yalnız `totalAmount` alanını bilir; hatırlatmada istenen tutar her iki alanda da kalandır.
+        totalAmount: remainingAmount,
+        remainingAmount,
+        currency,
+        dueDate: formatDueDate(request.dueDate),
+        officeIban: payment.account!.iban,
+        accountHolder: payment.accountHolder,
+        paymentReference: `${fileNumber} - Masraf avansı`,
+        officeName: payment.office?.name ?? '',
+        officePhone: this.formatDisplayPhone(payment.office?.phone ?? undefined),
+      },
+      amountCurrency: request.currency, refType: 'ExpenseRequest', refId: requestId,
+    };
+    let result = await this.dispatcher.dispatch(tenantId, userId, input);
     if (result.approval) return result.approval;
     let status = result.notificationId ? await this.readExistingNotificationStatus(tenantId, result.dedupeKey, result.notificationId) : null;
     let retried = false;
     if (result.status === 'skipped' && status === 'FAILED') {
       retried = true;
-      result = await this.dispatcher.dispatch(tenantId, userId, { ...input, force: true }, { subject, body: text });
+      result = await this.dispatcher.dispatch(tenantId, userId, { ...input, force: true });
       if (result.approval) return result.approval;
       status = result.notificationId ? await this.readExistingNotificationStatus(tenantId, result.dedupeKey, result.notificationId) : null;
     }
@@ -907,11 +928,15 @@ export class ExpenseNotificationService {
 
     // Gönderilmedi: FAILED (kesin ret), PENDING (sürüyor / belirsiz — yeniden GÖNDERİLMEZ) ve doğrulanamayan ayrılır.
     const unconfirmed = result.status === 'skipped' ? unconfirmedExistingNotification(status) : null;
-    const failureReason = await this.classifyDispatchFailure(tenantId, result.dedupeKey, null);
+    const unresolvedField = unresolvedTemplateFieldOf(result);
+    const failureReason = unresolvedField
+      ? 'REMINDER_TEMPLATE_FIELD_UNRESOLVED' as const
+      : await this.classifyDispatchFailure(tenantId, result.dedupeKey, REMINDER_TEMPLATE);
     return failed(
       {
         outcome: 'delivery-not-confirmed',
         ...(failureReason ? { reason: failureReason } : {}),
+        ...(unresolvedField ? { unresolvedTokens: unresolvedField.tokens } : {}),
         ...(unconfirmed ? { existingNotification: unconfirmed.outcome } : {}),
         ...(retried ? { retried: true } : {}),
         notificationId: result.notificationId ?? null,

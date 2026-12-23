@@ -187,7 +187,7 @@ export function OfficeApprovalDetailDrawer({ requestId, onClose, onDecided }: Pr
           <>
             <div className="flex items-center gap-2 mb-4 text-xs">
               <span className="px-2 py-0.5 rounded bg-gray-100">{statusLabel}</span>
-              <span className="px-2 py-0.5 rounded bg-gray-100">{executionStatusLabel(detail.executionStatus)}</span>
+              <span className="px-2 py-0.5 rounded bg-gray-100">{executionStatusLabel(detail.executionStatus, detail.actionCode)}</span>
               {detail.hasReplacement && (
                 <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-700">Değişiklikle onaylanmış</span>
               )}

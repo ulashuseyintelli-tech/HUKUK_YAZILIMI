@@ -67,6 +67,16 @@ export class ClientStatementController {
   }
 
   /**
+   * F07 K14 — kapanan aylık teslimi yetkili elle yeniden açar (tek deneme) — POST /client-statements/:id/monthly-delivery/reopen
+   * Yetki ve müvekkil kapsamı "güvenli tekrar" ile AYNI. Gövde okunmaz: alıcı daima müvekkilin kayıtlı adresidir.
+   */
+  @Post(':id/monthly-delivery/reopen')
+  async reopenMonthlyDelivery(@Req() req: AuthRequest, @Param('id') id: string) {
+    await this.assertCanRunManualDelivery(req.user.id, req.user.tenantId, req.user.role);
+    return this.monthlyDelivery.reopenDeliveryForActor(req.user.tenantId, req.user.id, id);
+  }
+
+  /**
    * Yetki: scheduler manuel-run ile AYNI politika (owner F02 kararı). VIEWER DENY; elevated =
    * `OfficeApprovalService.isApproverEligible` (PARTNER veya canApproveOfficeActions). ADMIN rolü
    * TEK BAŞINA yetmez. Hiçbir yazma yapılmadan ÖNCE karar verilir; reddte ForbiddenException(reasonCode).

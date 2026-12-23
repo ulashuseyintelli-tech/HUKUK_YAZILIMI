@@ -74,6 +74,11 @@ export const clientStatementApi = {
     const response = await apiClient.post(`/client-statements/${encodeURIComponent(statementId)}/monthly-delivery/retry`);
     return response.data;
   },
+  /** F07 K14 — kapanan aylık teslimi yetkili yeniden açar: müvekkilin kayıtlı güncel adresine tek deneme; alıcı seçilemez. */
+  async reopenMonthlyDelivery(statementId: string): Promise<{ enabled: boolean; target: { outcome: string; reason?: string } | null }> {
+    const response = await apiClient.post(`/client-statements/${encodeURIComponent(statementId)}/monthly-delivery/reopen`);
+    return response.data;
+  },
   /** Dosya bazlı liste (default ACTIVE). */
   async list(caseId: string): Promise<ClientStatement[]> {
     const resp = await apiClient.get<ClientStatement[]>(`/client-statements/case/${caseId}`);

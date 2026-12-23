@@ -13,6 +13,8 @@ import { NotificationHistoryPermissionController } from "./notification-history-
 import { NotificationHistoryPermissionService } from "./notification-history-permission.service";
 import { ClientNotificationHistoryAccessService } from "./client-notification-history-access.service";
 import { ExpenseSendApprovalService } from './expense-send-approval.service';
+import { ExpenseSendClosureController } from './expense-send-closure.controller';
+import { ExpenseSendClosureService } from './expense-send-closure.service';
 import { CaseViewScopeModule } from "../case/case-view-scope.module";
 
 @Module({
@@ -24,7 +26,7 @@ import { CaseViewScopeModule } from "../case/case-view-scope.module";
     AuditModule,
     OfficeApprovalModule,
   ],
-  controllers: [ClientNotificationController, NotificationDispatchController, NotificationHistoryPermissionController],
+  controllers: [ClientNotificationController, NotificationDispatchController, NotificationHistoryPermissionController, ExpenseSendClosureController],
   providers: [
     ClientNotificationService,
     NotificationDispatcherService,
@@ -32,6 +34,7 @@ import { CaseViewScopeModule } from "../case/case-view-scope.module";
     NotificationHistoryPermissionService,
     ClientNotificationHistoryAccessService,
     ExpenseSendApprovalService,
+    ExpenseSendClosureService,
   ],
   exports: [ClientNotificationService, NotificationDispatcherService, ExpenseSendApprovalService, ClientNotificationHistoryAccessService],
 })

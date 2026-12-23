@@ -67,5 +67,11 @@ export class ClientStatementNativeController {
     return this.monthly.retry(req.user.tenantId, id, this.actor(req));
   }
 
+  /** F07 K14 — Caller: nativeStatementApi.reopen -> POST /client-statement-sets/:id/monthly-delivery/reopen. */
+  @Post(':id/monthly-delivery/reopen')
+  reopen(@Req() req: NativeRequest, @Param('id') id: string) {
+    return this.monthly.reopen(req.user.tenantId, id, this.actor(req));
+  }
+
   private actor(req: NativeRequest) { return { userId: req.user.id, role: req.user.role }; }
 }

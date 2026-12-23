@@ -57,10 +57,13 @@ export const INTAKE_LINK_DELIVERY_NOT_SENT_ERROR =
   'E-posta bu işlemde gönderilmedi: bildirim atlandı. Önceki bildirim kaydını kontrol edin.';
 
 /**
- * K-EK-16: `ClientNotificationService.sendEmail` taşıyıcıya HİÇ gitmeden kapattığı talebe bu sabit nedenleri yazar.
- * Böyle bir talep e-posta sunucusunca reddedilmiş DEĞİLDİR (adres ya da büro e-posta ayarı eksiktir).
+ * K-EK-16: `ClientNotificationService.sendEmail` iletiyi alıcı sunucusuna HİÇ vermeden kapattığı talebe bu sabit nedenleri
+ * yazar. Böyle bir talep e-posta sunucusunca reddedilmiş DEĞİLDİR: adres ya da büro e-posta ayarı eksiktir, büronun e-posta
+ * sunucusuna ulaşılamamıştır (K-EK-21), gönderim kapalıdır (K-EK-23) ya da müvekkil pasiftir (F09 K20).
  */
-const EMAIL_NOT_ATTEMPTED_REASONS: ReadonlySet<string> = new Set(['client-not-found', 'recipient-missing', 'smtp-not-configured']);
+const EMAIL_NOT_ATTEMPTED_REASONS: ReadonlySet<string> = new Set([
+  'client-not-found', 'recipient-missing', 'smtp-not-configured', 'smtp-temporarily-unavailable', 'outbound-disabled', 'client-inactive',
+]);
 /** K-EK-16: iptal denetim kaydına yazılan, veri taşımayan neden. */
 type IntakeLinkRevokeReason = 'EMAIL_NOT_DELIVERED';
 
@@ -565,8 +568,8 @@ export class ClientIntakeLinkService {
 
   /**
    * K-EK-16: dağıtıcının `failed` sonucu kesin reddi belirsizden AYIRMAZ. Kesinlik yalnız kalıcı bildirim satırından
-   * okunur (ClientNotificationService.sendEmail): FAILED = kalıcı SMTP reddi (5xx) ya da gönderimin hiç başlamaması;
-   * PENDING = sonuç belirsiz (zaman aşımı, kopma, geçici 4xx). Satır hiç yoksa hata gönderimden önce oluşmuştur
+   * okunur (ClientNotificationService.sendEmail): FAILED = kalıcı SMTP reddi (5xx) ya da iletinin sunucuya hiç verilmemesi;
+   * PENDING = sonuç belirsiz (ileti verildi, yanıt gelmedi ya da koptu). Satır hiç yoksa hata gönderimden önce oluşmuştur
    * (şablon). Okuma hatasında kesinlik İDDİA EDİLMEZ.
    */
   private async emailFailureKind(tenantId: string, clientId: string, dedupeKey: string): Promise<'rejected' | 'not_attempted' | 'uncertain'> {

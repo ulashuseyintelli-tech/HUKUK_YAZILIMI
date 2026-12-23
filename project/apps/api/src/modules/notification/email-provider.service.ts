@@ -1,6 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { fetchWithTimeout } from '../../common/fetch-with-timeout.util';
+import { EMAIL_PROVIDER_NOT_CONFIGURED, isLiveMode, isOutboundMessagingDisabled, missingEmailProviderSettings, refusedBeforeProvider } from './outbound-messaging-switch';
+import { OUTBOUND_DELIVERY_TIMEOUT_MS, SmtpDelivery } from './smtp-delivery';
 
 /**
  * E-posta Provider Servisi
@@ -28,6 +30,9 @@ import { fetchWithTimeout } from '../../common/fetch-with-timeout.util';
  * AWS_REGION=eu-west-1
  * AWS_ACCESS_KEY_ID=xxx
  * AWS_SECRET_ACCESS_KEY=xxx
+ *
+ * K-EK-23: canlı kipte (NODE_ENV=production) bu ayarlar eksikse gönderim REDDEDİLİR; test (mock) taşıyıcısı yalnız geliştirme
+ * ve testte çalışır. OUTBOUND_MESSAGING_DISABLED doluysa hiçbir kipte e-posta çıkmaz.
  */
 
 /**
@@ -73,27 +78,10 @@ const TRANSPORT_NEVER_SENT_CODES: ReadonlySet<string> = new Set([
   'ENETUNREACH',
 ]);
 
-/**
- * SMTP tarafinda KESIN ret sayilan kodlar. `ETIMEDOUT`/`ESOCKET`/`ECONNRESET`/`EPIPE`
- * BILEREK DISARIDA: bu durumlarda veri gonderilmis olabilir.
- */
-const SMTP_DEFINITE_REJECT_CODES: ReadonlySet<string> = new Set([
-  'EAUTH',
-  'EENVELOPE',
-  'EMESSAGE',
-]);
-
-/** Hata nesnesinden KESINLIK cikarir; kanit yoksa BELIRSIZ doner. */
-function classifyTransportError(
-  error: any,
-  extraRejectCodes?: ReadonlySet<string>,
-): EmailDeliveryOutcome {
+/** HTTP saglayicilari (SendGrid / SES): hata nesnesinden KESINLIK cikarir; kanit yoksa BELIRSIZ doner. SMTP: `SmtpDelivery`. */
+function classifyTransportError(error: any): EmailDeliveryOutcome {
   const code = String(error?.code ?? error?.cause?.code ?? '').toUpperCase();
   if (code && TRANSPORT_NEVER_SENT_CODES.has(code)) return 'REJECTED';
-  if (code && extraRejectCodes?.has(code)) return 'REJECTED';
-  // SMTP kalici ret (5xx): sunucu mesaji acikca reddetti.
-  const responseCode = Number(error?.responseCode);
-  if (Number.isFinite(responseCode) && responseCode >= 500 && responseCode < 600) return 'REJECTED';
   // AWS SDK: HTTP yaniti alinmissa sunucu istegi degerlendirmistir.
   const awsStatus = Number(error?.$metadata?.httpStatusCode);
   if (Number.isFinite(awsStatus) && awsStatus > 0) return 'REJECTED';
@@ -129,7 +117,7 @@ export interface EmailOptions {
 }
 
 @Injectable()
-export class EmailProviderService {
+export class EmailProviderService implements OnModuleInit {
   private readonly logger = new Logger(EmailProviderService.name);
   private readonly provider: string;
   private readonly fromEmail: string;
@@ -139,6 +127,18 @@ export class EmailProviderService {
     this.provider = this.configService.get('EMAIL_PROVIDER') || 'mock';
     this.fromEmail = this.configService.get('EMAIL_FROM') || 'noreply@hukuk.local';
     this.fromName = this.configService.get('EMAIL_FROM_NAME') || 'Hukuk Yazılımı';
+  }
+
+  /** K-EK-23: gönderimin yapılamayacağı daha sunucu açılırken bilinir ve günlüğe düşer. */
+  onModuleInit(): void {
+    if (isOutboundMessagingDisabled()) this.logger.warn('Gönderim kapalı (OUTBOUND_MESSAGING_DISABLED): e-posta ve SMS çıkmayacak');
+    else if (isLiveMode() && this.missingSettings().length > 0) {
+      this.logger.error(`Sistem e-postası ayarlı değil; gönderimler reddedilecek. Eksik ayar: ${this.missingSettings().join(', ')}`);
+    }
+  }
+
+  private missingSettings(): string[] {
+    return missingEmailProviderSettings((key) => this.configService.get(key));
   }
 
   /**
@@ -154,8 +154,18 @@ export class EmailProviderService {
 
   /**
    * E-posta gönder
+   *
+   * K-EK-21: sağlayıcı ne kadar yavaş olursa olsun en çok OUTBOUND_DELIVERY_TIMEOUT_MS içinde döner. Çağıranlardan biri
+   * (bilgi talebi) dosya satırını kilitli tutarken gönderir; daha uzun bekleme aynı dosyadaki masraf işlemini düşürüyordu.
    */
   async send(options: EmailOptions): Promise<EmailResult> {
+    const missing = this.missingSettings();
+    const refusal = refusedBeforeProvider(missing, EMAIL_PROVIDER_NOT_CONFIGURED);
+    if (refusal) {
+      this.logger.error(`E-posta gönderilmedi (${refusal.code})${refusal === EMAIL_PROVIDER_NOT_CONFIGURED ? `; eksik ayar: ${missing.join(', ')}` : ''}`);
+      return { success: false, errorCode: refusal.code, errorMessage: refusal.message, provider: this.provider, deliveryOutcome: 'REJECTED' };
+    }
+
     // E-posta adresini doğrula
     if (!this.isValidEmail(options.to)) {
       return {
@@ -175,9 +185,9 @@ export class EmailProviderService {
       case 'smtp':
         return this.sendViaSmtp(options);
       case 'sendgrid':
-        return this.sendViaSendGrid(options);
+        return this.withinTimeout(this.sendViaSendGrid(options));
       case 'ses':
-        return this.sendViaSes(options);
+        return this.withinTimeout(this.sendViaSes(options));
       default:
         return this.sendViaMock(options);
     }
@@ -200,10 +210,30 @@ export class EmailProviderService {
     return results;
   }
 
+  /** HTTP sağlayıcısı süresinde dönmezse çağıran bekletilmez; istek ulaşmış olabilir → sonuç BELİRSİZ. */
+  private async withinTimeout(work: Promise<EmailResult>): Promise<EmailResult> {
+    let timer: NodeJS.Timeout | undefined;
+    const expiry = new Promise<EmailResult>((resolve) => {
+      timer = setTimeout(() => resolve({
+        success: false,
+        errorCode: 'ETIMEDOUT',
+        errorMessage: 'E-posta sağlayıcısı zamanında yanıt vermedi',
+        provider: this.provider,
+        deliveryOutcome: 'INDETERMINATE',
+      }), OUTBOUND_DELIVERY_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([work, expiry]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /**
    * SMTP ile e-posta gönder
    */
   private async sendViaSmtp(options: EmailOptions): Promise<EmailResult> {
+    const delivery = new SmtpDelivery();
     try {
       // nodemailer kullanımı için dinamik import
       const nodemailer = await import('nodemailer');
@@ -216,6 +246,7 @@ export class EmailProviderService {
           user: this.configService.get('SMTP_USER'),
           pass: this.configService.get('SMTP_PASS'),
         },
+        ...delivery.transportOptions,
       });
 
       const mailOptions = {
@@ -234,7 +265,7 @@ export class EmailProviderService {
         })),
       };
 
-      const info = await transporter.sendMail(mailOptions);
+      const info = await delivery.sendWithin(transporter, mailOptions);
 
       return {
         success: true,
@@ -249,7 +280,7 @@ export class EmailProviderService {
         errorCode: error.code || 'SMTP_ERROR',
         errorMessage: error.message,
         provider: 'smtp',
-        deliveryOutcome: classifyTransportError(error, SMTP_DEFINITE_REJECT_CODES),
+        deliveryOutcome: delivery.classify(error) === 'UNCERTAIN' ? 'INDETERMINATE' : 'REJECTED',
       };
     }
   }
@@ -288,7 +319,7 @@ export class EmailProviderService {
             type: att.contentType,
           })),
         }),
-      }, 10_000);
+      }, OUTBOUND_DELIVERY_TIMEOUT_MS);
 
       if (response.ok) {
         const messageId = response.headers.get('x-message-id');
@@ -445,30 +476,6 @@ export class EmailProviderService {
    * Provider durumunu kontrol et
    */
   async checkStatus(): Promise<{ provider: string; configured: boolean }> {
-    let configured = false;
-    
-    switch (this.provider) {
-      case 'smtp':
-        configured = !!(
-          this.configService.get('SMTP_HOST') &&
-          this.configService.get('SMTP_USER') &&
-          this.configService.get('SMTP_PASS')
-        );
-        break;
-      case 'sendgrid':
-        configured = !!this.configService.get('SENDGRID_API_KEY');
-        break;
-      case 'ses':
-        configured = !!(
-          this.configService.get('AWS_ACCESS_KEY_ID') &&
-          this.configService.get('AWS_SECRET_ACCESS_KEY')
-        );
-        break;
-    }
-    
-    return {
-      provider: this.provider,
-      configured,
-    };
+    return { provider: this.provider, configured: this.missingSettings().length === 0 };
   }
 }

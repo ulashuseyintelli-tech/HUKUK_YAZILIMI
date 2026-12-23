@@ -90,7 +90,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       { provide: CLIENT_STATEMENT_DELIVERY_LEDGER_PORT, useExisting: ClientStatementPrismaDeliveryLedgerAdapter },
     ] }).overrideGuard(AuthGuard('jwt')).useValue(new DbIdentityGuard(() => db)).compile();
     app = module.createNestApplication(); app.useLogger(['error']);
-    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true })); await app.init();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true })); await app.listen(0, '127.0.0.1');
     native = module.get(ClientStatementNativeService); monthly = module.get(ClientStatementMonthlyDeliveryService);
     nativeMonthly = module.get(ClientStatementNativeMonthlyService); pdf = module.get(ClientStatementPdfService);
     tenant = await createTenantWithUser(db, suffix, 'e2'); foreign = await createTenantWithUser(db, suffix, 'e2foreign');
@@ -441,5 +441,93 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     expect(result.targets[0]).toMatchObject({ outcome: 'RECONCILIATION_REQUIRED', reason: 'native-source-cut-before-period-end' });
     expect(mail).not.toHaveBeenCalled(); expect(await db.clientStatementNativeDelivery.count({ where: { clientId: f.clientId } })).toBe(0);
     const unchanged = await db.clientStatementNativeSet.findUniqueOrThrow({ where: { id: made.body.id } }); expect(unchanged.status).toBe('ACTIVE'); expect(unchanged.memberHash).toBe(made.body.memberHash);
+  });
+
+  describe('F07 K14 — kapanan dövizli aylık teslimi yetkili yeniden açar', () => {
+    const later = (hours: number) => new Date(RUN_AT.getTime() + hours * 3_600_000);
+    const run = (clientId: string, at: Date) => nativeMonthly.process(tenant.tenantId, clientId, period, at);
+    const recover = (action: 'retry' | 'reopen', setId: string, userId = tenant.userId, data: object = {}) => post(`/client-statement-sets/${setId}/monthly-delivery/${action}`, data, userId);
+    const rejectOnce = () => mail.mockRejectedValueOnce(Object.assign(new Error('kesin ret'), { responseCode: 550 }));
+    const changeEmail = (clientId: string, email: string | null) => db.client.update({ where: { id: clientId }, data: { email } });
+    async function state(clientId: string) {
+      const deliveries = await db.clientStatementNativeDelivery.findMany({ where: { tenantId: tenant.tenantId, clientId } });
+      return { deliveries, notifications: await db.clientNotification.findMany({ where: { tenantId: tenant.tenantId, clientId } }),
+        audits: await db.auditLog.findMany({ where: { tenantId: tenant.tenantId, entityType: 'ClientStatementNativeSet', entityId: { in: deliveries.map(d => d.setId) } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) };
+    }
+    /** Kesin reddedilen `failures` otomatik deneme sonrası teslim. */
+    async function failed(failures: number) {
+      const f = await seed(), email = `client-${seq}@example.test`; process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true';
+      for (let i = 0; i < failures; i++) { rejectOnce(); expect((await run(f.clientId, later(i * 2))).outcome).toBe('FAILED'); }
+      const setId = (await db.clientStatementNativeDelivery.findFirstOrThrow({ where: { clientId: f.clientId } })).setId;
+      return { ...f, email, setId };
+    }
+
+    it('deneme sınırı dolan teslim yalnız elle açılınca bütün belgelerle bir kez gider; aynı satır kullanılır, denetim yazılır', async () => {
+      const f = await failed(3), closed = await state(f.clientId);
+      expect(closed.deliveries).toMatchObject([{ status: 'FAILED', attempts: 3, nextRetryAt: null }]);
+      expect(await run(f.clientId, later(100))).toMatchObject({ outcome: 'SKIPPED_LEDGER_CLAIM_LOST', reason: 'max-attempts' });
+      expect((await recover('retry', f.setId)).body.target.reason).toBe('max-attempts'); expect(await state(f.clientId)).toEqual(closed);
+
+      const result = await recover('reopen', f.setId, tenant.userId, { recipientEmail: 'attacker@example.test' });
+      expect(result.status).toBe(201); expect(result.body).toMatchObject({ enabled: true, target: { outcome: 'DELIVERED' } });
+      expect(mail).toHaveBeenCalledTimes(4); expect(mail.mock.calls[3][0].to).toBe(f.email); expect(mail.mock.calls[3][0].attachments).toHaveLength(2);
+      const after = await state(f.clientId);
+      expect(after.deliveries).toMatchObject([{ id: closed.deliveries[0].id, setId: f.setId, status: 'SENT', attempts: 4 }]);
+      expect(after.notifications).toMatchObject([{ id: closed.notifications[0].id, status: 'SENT' }]);
+      expect(after.audits.filter(a => (a.metadata as any)?.outcome === 'REOPENED')).toMatchObject([{ userId: tenant.userId, metadata: { attempts: 4, periodKey: period.periodKey, recipientChanged: false } }]);
+      expect(JSON.stringify(after)).not.toContain('attacker@example.test');
+      expect((await recover('reopen', f.setId)).body.target.outcome).toBe('RECONCILED'); expect(mail).toHaveBeenCalledTimes(4);
+    });
+
+    it('alıcısı değişen teslim yeni adrese yalnız elle gider; başarısız kalırsa kendiliğinden tekrarlanmaz', async () => {
+      const f = await failed(1); await changeEmail(f.clientId, `k14-${seq}@example.test`);
+      expect((await run(f.clientId, later(48))).outcome).toBe('RECONCILIATION_REQUIRED');
+      expect((await recover('retry', f.setId)).body.target.reason).toBe('native-reservation-scope-changed'); expect(mail).toHaveBeenCalledTimes(1);
+
+      rejectOnce(); expect((await recover('reopen', f.setId)).body.target.outcome).toBe('FAILED');
+      const closed = await state(f.clientId); expect(closed.deliveries).toMatchObject([{ status: 'FAILED', attempts: 2, nextRetryAt: null, recipientEmail: `k14-${seq}@example.test` }]);
+      expect(await run(f.clientId, later(72))).toMatchObject({ outcome: 'SKIPPED_LEDGER_CLAIM_LOST', reason: 'retry-closed' });
+      expect((await recover('retry', f.setId)).body.target.reason).toBe('retry-closed');
+      expect(await state(f.clientId)).toEqual(closed); expect(mail).toHaveBeenCalledTimes(2);
+
+      const [first, second] = await Promise.all([recover('reopen', f.setId), recover('reopen', f.setId)]);
+      expect([first.status, second.status]).toEqual([201, 201]); expect(mail).toHaveBeenCalledTimes(3); expect(mail.mock.calls[2][0].to).toBe(`k14-${seq}@example.test`);
+      const after = await state(f.clientId); expect(after.deliveries).toMatchObject([{ id: closed.deliveries[0].id, status: 'SENT', attempts: 3 }]);
+      expect(after.audits.filter(a => (a.metadata as any)?.outcome === 'REOPENED').map(a => (a.metadata as any).recipientChanged).sort()).toEqual([false, true]);
+      expect(JSON.stringify(after.audits)).not.toContain(f.email); expect(JSON.stringify(after.audits)).not.toContain(`k14-${seq}@example.test`);
+    });
+
+    it('yetkisiz, kapsam dışı, belirsiz, süresi bekleyen ve adressiz teslim yeniden açılmaz; satır yazılmaz', async () => {
+      const f = await failed(3), viewer = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-viewer-${suffix}@example.test`, name: 'CI', surname: 'Viewer', role: 'VIEWER' } });
+      const lawyer = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-lawyer-${suffix}@example.test`, name: 'CI', surname: 'Avukat', role: 'ADMIN' } });
+      await db.caseLawyer.create({ data: { caseId: f.caseId, lawyerId: (await db.lawyer.create({ data: { tenantId: tenant.tenantId, userId: lawyer.id, name: 'CI', surname: 'Avukat', lawyerRank: 'LAWYER' } })).id } });
+      const unrelated = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-partner-${suffix}@example.test`, name: 'CI', surname: 'Bağsız', role: 'ADMIN' } });
+      await db.lawyer.create({ data: { tenantId: tenant.tenantId, userId: unrelated.id, name: 'CI', surname: 'Bağsız', lawyerRank: 'PARTNER' } });
+      const old = await state(f.clientId); mail.mockClear();
+      expect((await recover('reopen', f.setId, viewer.id)).status).toBe(403); expect((await recover('reopen', f.setId, lawyer.id)).status).toBe(403);
+      for (const userId of [unrelated.id, foreign.userId]) {
+        const hidden = await recover('reopen', f.setId, userId), missing = await recover('reopen', 'yok-boyle-set', userId);
+        expect([hidden.status, hidden.body]).toEqual([404, missing.body]);
+      }
+      process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'false'; expect((await recover('reopen', f.setId)).body).toEqual({ enabled: false, target: null });
+      process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true'; await changeEmail(f.clientId, null);
+      expect((await recover('reopen', f.setId)).body.target.outcome).toBe('SKIPPED_NO_RECIPIENT'); expect(await state(f.clientId)).toEqual(old);
+
+      const waiting = await failed(1); await db.clientStatementNativeDelivery.updateMany({ where: { clientId: waiting.clientId }, data: { nextRetryAt: new Date(Date.now() + 3_600_000) } });
+      const uncertain = await failed(3); await db.clientNotification.updateMany({ where: { clientId: uncertain.clientId }, data: { status: 'PENDING' } });
+      const before = [await state(waiting.clientId), await state(uncertain.clientId)]; mail.mockClear();
+      expect((await recover('reopen', waiting.setId)).body.target).toMatchObject({ outcome: 'SKIPPED_LEDGER_CLAIM_LOST', reason: 'delivery-not-closed' });
+      expect((await recover('reopen', uncertain.setId)).body.target.outcome).toBe('RECONCILIATION_REQUIRED');
+      expect([await state(waiting.clientId), await state(uncertain.clientId)]).toEqual(before); expect(mail).not.toHaveBeenCalled();
+    });
+
+    it('yeniden açma denetimi yazılamazsa teslim kapalı kalır ve gönderim başlamaz', async () => {
+      const f = await failed(3), old = await state(f.clientId), real = audit.logInTransaction.bind(audit); mail.mockClear();
+      jest.spyOn(audit, 'logInTransaction').mockImplementation(async (tx, event) => {
+        if ((event.metadata as any)?.outcome === 'REOPENED') throw new Error('reopen-audit-test');
+        return real(tx, event);
+      });
+      expect((await recover('reopen', f.setId)).status).toBe(500); expect(await state(f.clientId)).toEqual(old); expect(mail).not.toHaveBeenCalled();
+    });
   });
 });

@@ -30,8 +30,17 @@ export const OPENING_EXPENSE_EMAIL_REASON_CODES = [
   'TEMPLATE_MISSING',
   // F07 R03 PR-3 (7.2b): şablon VAR ama karşılığı bulunmayan alan içeriyor (eksik şablondan ayrı neden).
   'TEMPLATE_FIELD_UNRESOLVED',
+  // F07 K10: hatırlatma kendi şablonundan gönderilir; nedeni ilk gönderimin şablonundan ayrı bildirilir.
+  'REMINDER_TEMPLATE_MISSING',
+  'REMINDER_TEMPLATE_FIELD_UNRESOLVED',
   'RECIPIENT_MISSING',
+  // F09 K20: pasif müvekkile gönderilmez (kesin gönderilmedi; müvekkil etkinleştirilince yeniden denenebilir).
+  'CLIENT_INACTIVE',
   'SMTP_NOT_CONFIGURED',
+  // K-EK-23: bu kurulumda gönderim tek anahtarla kapalı (kesin gönderilmedi; gönderim açılınca yeniden denenebilir).
+  'OUTBOUND_DISABLED',
+  // K-EK-21: sunucuya ulaşılamadı / zamanında yanıt yok, ileti VERİLMEDİ (kesin gönderilmedi; yeniden denenebilir).
+  'DELIVERY_TEMPORARILY_UNAVAILABLE',
   'DELIVERY_REJECTED',
   'DELIVERY_UNCERTAIN',
   'DELIVERY_NOT_CONFIRMED',
@@ -45,8 +54,13 @@ export type OpeningExpenseEmailReasonCode = (typeof OPENING_EXPENSE_EMAIL_REASON
 export const EXPENSE_EMAIL_DISPATCH_FAILURE_REASONS = [
   'TEMPLATE_MISSING',
   'TEMPLATE_FIELD_UNRESOLVED',
+  'REMINDER_TEMPLATE_MISSING',
+  'REMINDER_TEMPLATE_FIELD_UNRESOLVED',
   'RECIPIENT_MISSING',
+  'CLIENT_INACTIVE',
   'SMTP_NOT_CONFIGURED',
+  'OUTBOUND_DISABLED',
+  'DELIVERY_TEMPORARILY_UNAVAILABLE',
   'DELIVERY_REJECTED',
   'DELIVERY_UNCERTAIN',
 ] as const;
@@ -133,14 +147,39 @@ const FAILURES: Record<OpeningExpenseEmailReasonCode, Omit<OpeningExpenseEmailFa
     requiredInfo: ['Masraf talebi e-posta şablonundaki (EXPENSE_REQUEST) alan adlarının düzeltilmesi'],
     taskTitle: TITLE_NOT_SENT,
   },
+  REMINDER_TEMPLATE_MISSING: {
+    message: `Büroda etkin bir masraf hatırlatma şablonu yok; önce şablonu Büro Ayarları'ndan yükleyin ya da kapalıysa etkinleştirin. ${NOT_RESENT}`,
+    requiredInfo: ['Büro Ayarları → İleti şablonları: masraf hatırlatma şablonu (EXPENSE_REMINDER)'],
+    taskTitle: TITLE_NOT_SENT,
+  },
+  REMINDER_TEMPLATE_FIELD_UNRESOLVED: {
+    message: `Masraf hatırlatma şablonunda karşılığı bulunmayan alan var; önce şablondaki alan adlarını düzeltin. ${NOT_RESENT}`,
+    requiredInfo: ['Masraf hatırlatma şablonundaki (EXPENSE_REMINDER) alan adlarının düzeltilmesi'],
+    taskTitle: TITLE_NOT_SENT,
+  },
   RECIPIENT_MISSING: {
     message: `Müvekkilin e-posta adresi kayıtlı değil; masraf e-postası gönderilmedi. ${NOT_RESENT}`,
     requiredInfo: ['Müvekkilin e-posta adresi'],
     taskTitle: TITLE_NOT_SENT,
   },
+  CLIENT_INACTIVE: {
+    message: `Müvekkil pasif; masraf e-postası gönderilmedi. Göndermek için önce müvekkili etkinleştirin. ${NOT_RESENT}`,
+    requiredInfo: ['Müvekkilin yeniden etkinleştirilmesi'],
+    taskTitle: TITLE_NOT_SENT,
+  },
   SMTP_NOT_CONFIGURED: {
     message: `Büronun e-posta gönderim (SMTP) ayarları yapılmamış; masraf e-postası gönderilmedi. ${NOT_RESENT}`,
     requiredInfo: ['Büro Ayarları → SMTP ayarları'],
+    taskTitle: TITLE_NOT_SENT,
+  },
+  OUTBOUND_DISABLED: {
+    message: `Gönderim kapalı: bu kurulumda e-posta gönderimi sistem yöneticisi tarafından kapatılmış. Masraf e-postası gönderilmedi. ${NOT_RESENT}`,
+    requiredInfo: ['Sistem yöneticisinin e-posta gönderimini açması'],
+    taskTitle: TITLE_NOT_SENT,
+  },
+  DELIVERY_TEMPORARILY_UNAVAILABLE: {
+    message: `E-posta sunucusuna ulaşılamadı ya da sunucu zamanında yanıt vermedi; masraf e-postası gönderilmedi. Lütfen birkaç dakika sonra tekrar deneyin. ${NOT_RESENT}`,
+    requiredInfo: ['Büro SMTP ayarlarının ve e-posta sunucusuna erişimin doğruluğu'],
     taskTitle: TITLE_NOT_SENT,
   },
   DELIVERY_REJECTED: {
@@ -172,6 +211,7 @@ const FAILURES: Record<OpeningExpenseEmailReasonCode, Omit<OpeningExpenseEmailFa
 
 /** Fail-closed kapıların denetim kaydındaki sonuç kodu → neden. */
 const GATE_OUTCOME_REASONS: Record<string, OpeningExpenseEmailReasonCode> = {
+  'client-inactive': 'CLIENT_INACTIVE',
   'default-account-missing': 'PAYMENT_ACCOUNT_MISSING',
   'default-account-ambiguous': 'PAYMENT_ACCOUNT_AMBIGUOUS',
   'iban-missing-fail-closed': 'PAYMENT_IBAN_MISSING',

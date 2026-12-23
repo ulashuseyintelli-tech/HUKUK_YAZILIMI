@@ -3,15 +3,23 @@ import {
   NotFoundException,
   BadRequestException,
   Optional,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
+import { refusedBeforeProvider } from "@/modules/notification/outbound-messaging-switch";
 import {
   SendSmsDto,
   SendEmailDto,
   LogPhoneCallDto,
   CommunicationChannel,
 } from "./dto/communication.dto";
+
+/** Borçluya SMS / e-posta gönderen sağlayıcı henüz bağlı değildir; canlı kipte bu yanıt döner. */
+export const DEBTOR_MESSAGING_NOT_AVAILABLE = {
+  code: "DEBTOR_MESSAGING_NOT_AVAILABLE",
+  message: "İleti gönderilmedi: borçluya SMS ve e-posta gönderimi henüz kullanıma açık değil. İletişim kaydı oluşturulmadı.",
+} as const;
 
 @Injectable()
 export class DebtorCommunicationService {
@@ -35,6 +43,8 @@ export class DebtorCommunicationService {
     if (!debtor.phone) {
       throw new BadRequestException("Borçlunun telefon numarası yok");
     }
+
+    this.refuseFakeDelivery();
 
     // Create communication record
     const communication = await this.prisma.debtorCommunication.create({
@@ -81,6 +91,8 @@ export class DebtorCommunicationService {
     if (!debtor.email) {
       throw new BadRequestException("Borçlunun e-posta adresi yok");
     }
+
+    this.refuseFakeDelivery();
 
     const communication = await this.prisma.debtorCommunication.create({
       data: {
@@ -221,6 +233,16 @@ export class DebtorCommunicationService {
   }
 
   // ==================== MOCK PROVIDERS ====================
+
+  /**
+   * K-EK-23: aşağıdaki taklit taşıyıcılar hiçbir şey göndermez ve yalnız geliştirme / testte çalışır. Canlı kipte ya da
+   * gönderim anahtarı kapalıyken istek satır yazmadan reddedilir; gönderilmemiş ileti "gönderildi" görünmez.
+   * Çağıranlar: sendSms, sendEmail.
+   */
+  private refuseFakeDelivery(): void {
+    const refusal = refusedBeforeProvider(["borçlu iletişim sağlayıcısı"], DEBTOR_MESSAGING_NOT_AVAILABLE);
+    if (refusal) throw new ServiceUnavailableException(refusal);
+  }
 
   private async mockSendSms(phone: string, content: string): Promise<boolean> {
     // Mock SMS sending - always returns true for now
