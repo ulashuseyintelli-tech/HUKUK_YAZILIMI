@@ -84,7 +84,8 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       app = moduleRef.createNestApplication({ logger: false });
       app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
       app.setGlobalPrefix('api');
-      await app.init();
+      // Dinlemeyen sunucuda supertest ilk yanıttan sonra sunucuyu kapatır; eşzamanlı öteki istekler Linux'ta ECONNRESET alır.
+      await app.listen(0, '127.0.0.1');
     };
     startedWithoutGuard = await start().then(() => null, (error: unknown) => error);
     await app.close().catch(() => undefined);
