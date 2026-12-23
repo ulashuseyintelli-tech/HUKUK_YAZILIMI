@@ -6,7 +6,7 @@
 export const DECISION_REFUSAL_TEXT: ReadonlyMap<string, string> = new Map([
   ['OFFICE_APPROVAL_STATUS_CONFLICT', 'Bu talep zaten sonuçlandı; kararınız uygulanmadı. Güncel durumu görmek için pencereyi kapatıp listede Yenile düğmesine basın.'],
   ['OFFICE_APPROVAL_CONCURRENT_CHANGE', 'Talep aynı anda değişti; kararınız uygulanmadı. Pencereyi kapatıp listede Yenile düğmesine basın.'],
-  ['SELF_APPROVAL_FORBIDDEN', 'Kendi talebiniz için karar veremezsiniz. Kararı başka bir onaycı vermelidir.'],
+  ['SELF_APPROVAL_FORBIDDEN', 'Kendi talebiniz ya da oluşturduğunuz masraf için karar veremezsiniz. Kararı başka bir onaycı vermelidir.'],
   ['OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'Bu talep değiştirilerek onaylanamaz. Revizyon isteyin ya da olduğu gibi onaylayın.'],
   ['OFFICE_APPROVAL_NOT_ELIGIBLE', 'Bu talep için onay yetkiniz yok. Karar için etkin avukat kartı ile Ortak Avukat tipi ya da onay yetkisi gerekir.'],
 ]);

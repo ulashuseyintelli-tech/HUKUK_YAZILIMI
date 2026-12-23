@@ -40,7 +40,9 @@ describe('karar reddi — neden kodundan açık metin', () => {
   it.each([
     [409, 'OFFICE_APPROVAL_STATUS_CONFLICT', "Onay talebi 'APPROVED' durumunda; 'PENDING_APPROVAL' bekleniyordu.", /zaten sonuçlandı.*Yenile/],
     [409, 'OFFICE_APPROVAL_CONCURRENT_CHANGE', 'Talep eszamanli degistirildi; karar uygulanmadi.', /aynı anda değişti; kararınız uygulanmadı.*Yenile/],
-    [400, 'SELF_APPROVAL_FORBIDDEN', 'SELF_APPROVAL_FORBIDDEN: Kendi talebinizi onaylayamaz/reddedemezsiniz.', /^Kendi talebiniz için karar veremezsiniz\. .*başka bir onaycı/],
+    [400, 'SELF_APPROVAL_FORBIDDEN', 'SELF_APPROVAL_FORBIDDEN: Kendi talebinizi onaylayamaz/reddedemezsiniz.', /^Kendi talebiniz ya da oluşturduğunuz masraf için karar veremezsiniz\. .*başka bir onaycı/],
+    // Aynı kod, talebi başkasının açtığı ama masrafı karar verenin oluşturduğu işte de gelir: metin bu nedeni de söylemeli.
+    [400, 'SELF_APPROVAL_FORBIDDEN', 'SELF_APPROVAL_FORBIDDEN: Kendi masraf talebinizi onaylayamazsınız.', /oluşturduğunuz masraf için karar veremezsiniz/],
     [400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'Tahsilat iptal onayi degistirerek onaylanamaz.', /değiştirilerek onaylanamaz.*Revizyon isteyin/],
     [403, 'OFFICE_APPROVAL_NOT_ELIGIBLE', 'Onay yetkisi yok (aktif, aynı tenant, PARTNER veya yetkilendirilmiş avukat gerekir).', /onay yetkiniz yok.*Ortak Avukat/],
   ])('%s %s: neden ve yapılacak iş yazar, sunucunun ham metni görünmez', async (status, code, message, expected) => {
