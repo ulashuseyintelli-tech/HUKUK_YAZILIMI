@@ -1,5 +1,6 @@
 import { applyDecorators, CanActivate, ExecutionContext, ForbiddenException, Injectable, NotFoundException, Optional, SetMetadata, UseGuards } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
+import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
 import { isCaseViewScopeEnabled } from "../case/case-view-scope";
 import { CaseViewScopeService } from "../case/case-view-scope.service";
@@ -14,6 +15,11 @@ export const DEBTOR_RECORD_NOT_FOUND: Readonly<Record<DebtorScopedRecord, string
   debtor: "Borçlu bulunamadı",
   address: "Adres bulunamadı",
 };
+
+/** Aktörün yazabildiği borçlu ana kaydı (kural aşağıda). `visibleCase` = CaseViewScopeService.caseRowFilter sonucu. */
+export function writableDebtorWhere(tenantId: string, visibleCase: Prisma.CaseWhereInput): Prisma.DebtorWhereInput {
+  return { tenantId, OR: [{ caseDebtors: { none: {} } }, { caseDebtors: { some: { case: visibleCase } } }] };
+}
 
 /**
  * K-EK-09 (owner 23.12.2026: "yazma daima dosya kapsamı + işlem yetkisi ile sınırlı") — borçlu ana kaydı ve adresine YAZAN uçların kapısı.
@@ -43,7 +49,7 @@ export class DebtorCaseViewScopeGuard implements CanActivate {
     const tenantId = req.user?.tenantId;
     const id = req.params?.[meta.param];
     const visibleCase = await this.scope.caseRowFilter(tenantId, req.user?.id); // aktör / kiracı yoksa 403
-    const writable = { tenantId, OR: [{ caseDebtors: { none: {} } }, { caseDebtors: { some: { case: visibleCase } } }] };
+    const writable = writableDebtorWhere(tenantId, visibleCase);
     const found =
       typeof id !== "string" || !id
         ? 0

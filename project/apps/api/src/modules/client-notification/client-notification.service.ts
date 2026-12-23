@@ -4,6 +4,7 @@ import { assertClientObjectScope } from '../client/client-object-scope';
 import { Injectable, Logger, BadRequestException, NotFoundException, ForbiddenException, Optional, ServiceUnavailableException } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import { looseCaseIdWhere } from "../case/case-view-scope.service";
+import { DEBTOR_RECORD_NOT_FOUND, writableDebtorWhere } from "../debtor/debtor-case-view-scope.guard";
 import { PrismaService } from "../../prisma/prisma.service";
 import { OfficeService } from "../office/office.service";
 import { fetchWithTimeout } from "../../common/fetch-with-timeout.util";
@@ -650,11 +651,21 @@ export class ClientNotificationService {
   }
 
   /** @remarks Called by ClientNotificationController.sendBulkEmail after its action gate. */
-  async sendBulkEmailForActor(tenantId: string, userId: string, data: Parameters<ClientNotificationService['sendBulkEmail']>[2]) {
+  async sendBulkEmailForActor(
+    tenantId: string,
+    userId: string,
+    data: Parameters<ClientNotificationService['sendBulkEmail']>[2],
+    visibleCase?: () => Promise<Prisma.CaseWhereInput>,
+  ) {
     // Authorize the whole Client batch BEFORE any provider/configuration read or partial send.
-    // Debtor recipient authority belongs to its existing independent contract.
     if (data.type === 'clients') {
       for (const clientId of data.recipients) await assertClientObjectScope(this.prisma, tenantId, userId, clientId);
+    } else if (visibleCase) {
+      // K-EK-09: borçlu alıcı, borçlu ana kaydına yazmayla aynı kapsamı ister. Bir alıcı bile kapsam dışıysa kısmî gönderim olmaz;
+      // yalnız görünmeyen dosyalara bağlı borçlu var olmayan borçluyla aynı 404'ü alır. Bayrak kapalıyken verilmez (ek sorgu yok).
+      const recipients = [...new Set(data.recipients)];
+      const writable = await this.prisma.debtor.count({ where: { id: { in: recipients }, ...writableDebtorWhere(tenantId, await visibleCase()) } });
+      if (writable !== recipients.length) throw new NotFoundException(DEBTOR_RECORD_NOT_FOUND.debtor);
     }
     return this.sendBulkEmail(tenantId, userId, data);
   }
