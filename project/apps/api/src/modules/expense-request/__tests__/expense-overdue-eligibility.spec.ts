@@ -4,8 +4,11 @@
  * Ölçülen katman: üç saf yardımcı dosya (`expense-overdue-eligibility`, `expense-send-evidence`, `expense-task-link`).
  * Gerçek HTTP + PostgreSQL kanıtı: expense-overdue-task.http.db-gated.integration.spec.ts.
  */
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { Prisma } from '@prisma/client';
 import { decideOverdueEligibility, isExpensePastDue } from '../expense-overdue-eligibility';
+import { expensePastDueMark } from '../expense-status-view';
 import { expenseSendDedupeKeyPrefix, hasRecordedExpenseSend } from '../expense-send-evidence';
 import {
   EXPENSE_OVERDUE_OPEN_TASK_STATUSES,
@@ -130,5 +133,30 @@ describe('F07 R03 PR-2 — gecikme görevi anahtarı (Task.dedupeKey)', () => {
     expect(openExpenseOverdueTaskWhere('tenant-1', { id: 'er-1', caseId: 'case-1', taskId: null }).OR).toEqual([
       { dedupeKey: { startsWith: 'EXPENSE_OVERDUE:er-1:' } },
     ]);
+  });
+});
+
+describe('FINAL R03 F07 K6 — gecikme işaretlemesi elle yapılır', () => {
+  it('ekrandaki düğme koşulu (vade göstergesi + gönderim kanıtı + SENT / REMINDED / PARTIAL) sunucu kararıyla aynıdır', () => {
+    // Ekran: web components/expense/ExpenseOverdueAction.tsx. Zaten OVERDUE olan satırda düğme sunulmaz.
+    const statuses = ['PENDING', 'SENT', 'REMINDED', 'PARTIAL', 'OVERDUE', 'PAID', 'LAWYER_PAID', 'CANCELLED', 'RECEIVED'];
+    for (const status of statuses) for (const dueDate of [PAST, TODAY, FUTURE, null]) for (const remaining of [D(1), D(0), D(-1)]) for (const hasSendEvidence of [true, false]) {
+      const pastDue = expensePastDueMark({ status, dueDate, remaining, now: NOW });
+      const offered = pastDue && hasSendEvidence && ['SENT', 'REMINDED', 'PARTIAL'].includes(status);
+      const server = decideOverdueEligibility({ status, dueDate, remaining, hasSendEvidence, now: NOW }).ok && status !== 'OVERDUE';
+      expect({ status, dueDate, remaining: remaining.toString(), hasSendEvidence, offered }).toEqual({ status, dueDate, remaining: remaining.toString(), hasSendEvidence, offered: server });
+    }
+  });
+
+  it('zamanlayıcı kaydı yoktur: işaretlemeyi yalnız uç çağırır, masraf modülünde zamanlanmış iş bulunmaz', () => {
+    const src = join(__dirname, '..', '..', '..');
+    const files = (readdirSync(src, { recursive: true }) as string[])
+      .map((file) => file.replace(/\\/g, '/'))
+      .filter((file) => file.endsWith('.ts') && !file.includes('__tests__') && !file.endsWith('.spec.ts'));
+    const read = (file: string) => readFileSync(join(src, file), 'utf8');
+    expect(files.filter((file) => /^(?!\s*(\*|\/\/)).*\.createOverdueTask\(/m.test(read(file)))).toEqual(['modules/expense-request/expense-request.controller.ts']);
+    const expense = files.filter((file) => file.startsWith('modules/expense-request/'));
+    expect(expense.length).toBeGreaterThan(10);
+    expect(expense.filter((file) => /@Cron\(|@Interval\(|SchedulerRegistry|setInterval\(/.test(read(file)))).toEqual([]);
   });
 });

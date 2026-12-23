@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OperationDeck } from "@/components/case-detail/OperationDeck";
 
@@ -14,6 +14,7 @@ import { OperationDeck } from "@/components/case-detail/OperationDeck";
  * ters kayıt, iptal, dağıtım kararı) ikame edilir; bu test onların davranışını ölçmez. Veriler sentetiktir.
  */
 vi.mock("@/components/expense/ExpenseSendAction", () => ({ ExpenseSendAction: ({ status, lastSendUncertain, onSent }: { status?: string; lastSendUncertain?: boolean; onSent?: () => void }) => <i data-testid="stub-send" data-status={status} data-uncertain={String(lastSendUncertain)} onClick={onSent} /> }));
+vi.mock("@/lib/api", () => ({ api: { createExpenseOverdueTask: vi.fn().mockResolvedValue({ id: "t1" }) } }));
 vi.mock("@/components/expense/ExpensePaymentAction", () => ({ ExpensePaymentAction: ({ status }: { status?: string }) => <i data-testid="stub-payment" data-status={status} /> }));
 vi.mock("@/components/expense/ExpensePaymentReversalAction", () => ({ ExpensePaymentReversalAction: () => <i data-testid="stub-reversal" /> }));
 vi.mock("@/components/expense/ExpenseCancelAction", () => ({ ExpenseCancelAction: () => <i data-testid="stub-cancel" /> }));
@@ -122,6 +123,19 @@ describe("masraf satırı — vade, hatırlatma, son gönderim sonucu durumdan a
     expect(mark("uncertain")).toBe("Gönderim doğrulanmadı; vadesi geçti");
     expect([mark("sent"), mark("old-response")]).toEqual(["Vadesi geçti", "Vadesi geçti"]);
     expect(badge("never")).toBe("Bekliyor");
+  });
+
+  it("K6 / Y-6: gecikmiş işaretleme yalnız yazma yetkisi olan kullanıcıya sunulur; işaretleme ve gönderim satırları yeniden okutur", async () => {
+    const items = [request("due", "SENT", { dueDate: "2026-01-10T00:00:00.000Z", pastDue: true, hasSendEvidence: true })];
+    openFinance(items);
+    expect(row("due").queryByRole("button", { name: "Gecikmiş olarak işaretle" })).toBeNull();
+    cleanup();
+    const onRetryExpenseRequests = vi.fn();
+    openFinance(items, { canCancelExpenseRequests: true, onRetryExpenseRequests });
+    await act(async () => { fireEvent.click(row("due").getByRole("button", { name: "Gecikmiş olarak işaretle" })); });
+    expect(onRetryExpenseRequests).toHaveBeenCalledTimes(1);
+    fireEvent.click(row("due").getByTestId("stub-send"));
+    expect(onRetryExpenseRequests).toHaveBeenCalledTimes(2);
   });
 
   it("son gönderim sonucu ayrı satırdır: gönderilemeyen deneme rozeti değiştirmez; deneme yoksa 'Gönderim kaydı yok'", () => {

@@ -11,6 +11,7 @@ import { ExpenseDistributionDecisionRow, useExpenseDistributionDecisions } from 
 import { AutomaticExpenseSetNotice } from "@/components/expense/AutomaticExpenseSetNotice";
 import { ReimbursableExpenseSelect } from "@/components/expense/ReimbursableExpenseSelect";
 import { ExpenseSendAction } from '@/components/expense/ExpenseSendAction';
+import { ExpenseOverdueAction } from '@/components/expense/ExpenseOverdueAction';
 import { ExpenseCancelAction } from '@/components/expense/ExpenseCancelAction';
 import { ExpensePaymentReversalAction } from '@/components/expense/ExpensePaymentReversalAction';
 import { ExpensePaymentAction } from '@/components/expense/ExpensePaymentAction';
@@ -1446,6 +1447,7 @@ export function OperationDeck({
                           <ExpenseDistributionDecisionRow expenseId={item.id} decisions={expenseDistributionDecisions} />
                         )}
                         {caseId && <ExpenseSendAction expenseId={item.id} status={rowStatus} lastSendUncertain={item.lastEmailAttempt?.result === 'UNCERTAIN'} onSent={onRetryExpenseRequests} />}
+                        {caseId && canCancelExpenseRequests && <ExpenseOverdueAction expenseId={item.id} status={rowStatus} pastDue={item.pastDue} hasSendEvidence={item.hasSendEvidence} onMarked={onRetryExpenseRequests} />}
                         {caseId && financeCardsContext && rowStatus !== 'RECEIVED' && <ExpensePaymentAction expenseId={item.id} caseId={caseId} status={rowStatus ?? ''} onRecorded={onRetryExpenseRequests} />}
                         {caseId && item.hasPaymentHistory === true && <ExpensePaymentReversalAction expenseId={item.id} caseId={caseId} onReversed={onRetryExpenseRequests} />}
                         {caseId && canCancelExpenseRequests && <ExpenseCancelAction expenseId={item.id} status={rowStatus}
