@@ -229,7 +229,7 @@ describe('FINAL-R01 B15-6a — TemplateEngineService.getCaseData kayıtlı vergi
   });
 
   it.each([[null], [undefined], [''], ['   ']])(
-    '[9] karşı örnek — vergi dairesi BOŞ (%p): alan taşınmaz, serileştirilmiş veri bugünkü ile aynı (ilçe yedeği sürer)',
+    '[9] karşı örnek — vergi dairesi BOŞ (%p): alan taşınmaz, serileştirilmiş veri aynı kalır (çıktıda ilçe yedeği yoktur: F08 EK-4)',
     async (empty) => {
       const data: any = await (buildCompanyService(empty, empty) as any).getCaseData('case-1', 'tenant-1');
       // Serileştirilmiş biçim üretim kaydı veri parmak izinin girdisidir: anahtar YOK = parmak izi değişmez.
