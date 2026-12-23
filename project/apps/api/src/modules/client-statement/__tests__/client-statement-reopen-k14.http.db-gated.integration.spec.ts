@@ -519,6 +519,16 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
       expect(mail).toHaveBeenCalledTimes(1);
     });
 
+    it('bildirim ekranının sunduğu yeniden açma da bekleyen teslimi bir kez gönderir', async () => {
+      const f = await held();
+      expect(await viewRow(f)).toMatchObject({ state: 'NOT_STARTED', canRecover: false, canReopen: true });
+      switchOn();
+      expect((await reopen(f)).body.target.outcome).toBe('DELIVERED');
+      expect(await ledgerOf(f)).toMatchObject({ status: 'SENT', attempts: 1 });
+      await runAll(f, nextMonth);
+      expect(mail.mock.calls.filter(([message]) => message.to === f.email)).toHaveLength(1);
+    });
+
     it('beklerken geçersiz kılınan ekstre, pasifleşen ya da adresi değişen müvekkil kendiliğinden gönderim almaz', async () => {
       const voided = await held(), passive = await held(), moved = await held();
       await db.clientStatement.update({ where: { id: voided.statementId }, data: { status: 'VOID' } });
