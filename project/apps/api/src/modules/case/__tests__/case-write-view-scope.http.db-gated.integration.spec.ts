@@ -267,6 +267,45 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     }
   });
 
+  it("PUT /cases/:id: dosya düzenleme formunun gövdesi kaydedilir; icra dairesi büroya ait olmalı, UYAP kodu yeni daireyi izler", async () => {
+    const own = await target();
+    const office = async (tenantId: string, uyapCode: string | null) =>
+      (await db.executionOffice.create({ data: { tenantId, name: "Sentetik İcra Dairesi", city: "Ankara", uyapCode } as never })).id;
+    const [coded, uncoded, foreign] = [await office(w.tA, `U-${own.caseId}`), await office(w.tA, null), await office(w.tB, "U-B")];
+    const row = () =>
+      db.case.findUniqueOrThrow({
+        where: { id: own.caseId },
+        select: { fileNumber: true, executionPath: true, executionOfficeId: true, uyapBirimKodu: true, hasUyapWarning: true, notes: true },
+      });
+    const saved = await db.case.findUniqueOrThrow({ where: { id: own.caseId } });
+    // cases/[id]/edit/page.tsx handleSubmit: alanların hepsi her kayıtta gider
+    const save = (change: object) =>
+      send("put", w.u.link, `/cases/${own.caseId}`, {
+        fileNumber: own.fileNumber, executionFileNumber: null, type: saved.type, executionPath: "HACIZ", executionOfficeId: null,
+        startDate: null, notes: "form", caseStatus: saved.caseStatus, ...change,
+      });
+    flag.on();
+    expect((await save({})).status).toBe(200);
+    expect(await row()).toMatchObject({ executionPath: "HACIZ", executionOfficeId: null, notes: "form" });
+    expect((await save({ executionPath: "IFLAS", executionOfficeId: coded })).status).toBe(200);
+    expect(await row()).toMatchObject({ executionPath: "IFLAS", executionOfficeId: coded, uyapBirimKodu: `U-${own.caseId}`, hasUyapWarning: false });
+
+    // Daire değişmeden kaydetmek dosyanın elle girilmiş UYAP kodunu ezmez.
+    await db.case.update({ where: { id: own.caseId }, data: { uyapBirimKodu: "ELLE" } });
+    expect((await save({ executionPath: null, executionOfficeId: coded, notes: "yalnız not" })).status).toBe(200);
+    expect(await row()).toMatchObject({ executionPath: "IFLAS", executionOfficeId: coded, uyapBirimKodu: "ELLE", notes: "yalnız not" });
+
+    const before = await row();
+    for (const change of [{ executionOfficeId: foreign }, { executionOfficeId: w.missing }, { executionPath: "YOK" }]) {
+      expect([change, (await save({ ...change, notes: "yazılmamalı" })).status]).toEqual([change, 400]);
+    }
+    expect(await row()).toEqual(before);
+
+    expect((await save({ executionOfficeId: uncoded })).status).toBe(200);
+    expect(await row()).toMatchObject({ executionOfficeId: uncoded, uyapBirimKodu: null, hasUyapWarning: true });
+    await db.case.update({ where: { id: own.caseId }, data: { executionOfficeId: null } }); // UYAP kodu taraması bu dosyayı saymasın
+  });
+
   it("onay jetonu dosya kapsamının yerine geçmez: kapsam dışına düşen avukatın teyitli tahsilatı 404 alır, satır yazılmaz", async () => {
     const t = await target();
     const body = { caseId: t.caseId, ...receipt() };

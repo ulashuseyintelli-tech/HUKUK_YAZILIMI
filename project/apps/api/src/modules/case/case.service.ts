@@ -3649,23 +3649,24 @@ export class CaseService {
     }
     delete data.clientId;
 
-    // İcra dairesi değiştiyse ve UYAP kodu yoksa, icra dairesinden al
-    if (data.executionOfficeId && !data.uyapBirimKodu) {
-      const executionOffice = await this.prisma.executionOffice.findUnique({
-        where: { id: data.executionOfficeId },
+    // Takip yolu zorunlu kolondur: boş gönderilirse yazılmaz. Değişmeyen icra dairesi de yazılmaz (dosyanın UYAP kodu korunur).
+    if (data.executionPath === null) delete data.executionPath;
+    if (data.executionOfficeId === (existing as any)?.executionOfficeId) delete data.executionOfficeId;
+
+    // CASE-UPDATE-FK-TENANT: courtId + executionOfficeId tenant ownership guard (cross-tenant/geçersiz → 400;
+    // null/undefined → atla — "" yukarıda undefined'a çevrildi). clientId CBND-1 ile yukarıda ele alındı (asla
+    // write edilmediği için FK doğrulaması gereksiz).
+    await this.validateCaseFkOwnership(tenantId, { courtId: data.courtId, executionOfficeId: data.executionOfficeId });
+
+    // İcra dairesi değiştiyse UYAP birim kodu da yeni daireninkidir; dairenin kodu yoksa eskisi kalmaz, uyarı açılır (create() ile aynı).
+    if (data.executionOfficeId) {
+      const executionOffice = await this.prisma.executionOffice.findFirst({
+        where: { id: data.executionOfficeId, tenantId },
         select: { uyapCode: true },
       });
-      if (executionOffice?.uyapCode) {
-        data.uyapBirimKodu = executionOffice.uyapCode;
-        data.hasUyapWarning = false;
-      }
+      data.uyapBirimKodu = executionOffice?.uyapCode || null;
+      data.hasUyapWarning = !data.uyapBirimKodu;
     }
-
-    // CASE-UPDATE-FK-TENANT: courtId tenant ownership guard (cross-tenant/geçersiz → 400; null/undefined
-    // → atla — "" yukarıda undefined'a çevrildi). clientId CBND-1 ile yukarıda ele alındı (asla write
-    // edilmediği için FK doğrulaması gereksiz). executionOfficeId UpdateCaseDto'da YOK (forbidNonWhitelisted
-    // PUT'ta bloklar) → burada doğrulanmaz; o yol patchFlags()'te ele alınır.
-    await this.validateCaseFkOwnership(tenantId, { courtId: data.courtId });
 
     // K3-L (owner GO 2026-09-30 madde 3): oluşturmadaki belge türü sözleşmesi güncellemede de geçerli. Yalnız alt form
     // bir KAMBİYO formuna DEĞİŞİYORSA sonuç durum denetlenir — takip türü bu uçta gönderilemez, mevcut kayıttan alınır.
