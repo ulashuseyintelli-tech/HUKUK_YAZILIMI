@@ -76,11 +76,14 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     // Profil içe aktarma anında okunur; uygulama bu yüzden ortam kurulduktan SONRA yüklenir.
     const { AppModule } = await import('../../app.module');
     const { PrismaService } = await import('../../prisma/prisma.service');
+    const { PublicIntakeRateLimitStore } = await import('../../modules/client-intake-public/public-intake-rate-limit.store');
     boundary = await import('../f03-boundary') as { limited: boolean };
     writeRoutes = writeRoutesOf(moduleGraph(AppModule).controllers);
     Logger.overrideLogger(false);
     const start = async () => {
-      const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(PrismaService).useValue(restricted).compile();
+      // Genel form ucunun hız sınırı Redis yoksa matristen ÖNCE 503 verir; burada ölçülen matristir, bu yüzden sınır izin veren sayaçla kurulur.
+      const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(PrismaService).useValue(restricted)
+        .overrideProvider(PublicIntakeRateLimitStore).useValue({ consume: async () => ({ allowed: true, ipCount: 1, tokenCount: 1, retryAfterMs: 0 }) }).compile();
       app = moduleRef.createNestApplication({ logger: false });
       app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
       app.setGlobalPrefix('api');
