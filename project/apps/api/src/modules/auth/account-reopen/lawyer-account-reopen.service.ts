@@ -121,7 +121,8 @@ export class LawyerAccountReopenService {
     const now = new Date();
     const reason = await this.blockReason(db, tenantId, lawyerId, card.isActive, user);
     // Ayrılışta iptal edilen özel nitelikli veri izninin tarihleri kanıt olarak kalır; o izin zaten bitmiştir.
-    const endingGrantCount = user ? await db.permissionGrant.count({ where: {
+    // Kısıtlı profilde hesap açılamaz, bitecek izin de yoktur; rol o tabloyu okuyamadığı için sayım yapılmaz.
+    const endingGrantCount = user && !limited ? await db.permissionGrant.count({ where: {
       tenantId, subjectUserId: user.id, effect: "ALLOW", OR: [{ validUntil: null }, { validUntil: { gt: now } }],
       NOT: { specialCategoryScope: { is: { revokedAt: { not: null } } } },
     } }) : 0;

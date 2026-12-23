@@ -323,6 +323,22 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     }
   });
 
+  it('avukat hesabı incelemesi rol reddi almaz: açık hesapta durumu, kapalı hesapta neden açılamadığını söyler (K-EK-10)', async () => {
+    const review = async () => {
+      const response = await call('GET', `/lawyers/${lawyer.lawyerId}/account-reopen-review`);
+      return { status: response.status, reopenable: response.body.data?.reopenable ?? response.body.reopenable, reason: response.body.data?.reason ?? response.body.reason };
+    };
+    await sent();
+    expect(await review()).toEqual({ status: 200, reopenable: false, reason: 'ACCOUNT_ALREADY_ACTIVE' });
+    await db.user.update({ where: { id: lawyer.userId }, data: { isActive: false } });
+    try {
+      expect(await review()).toEqual({ status: 200, reopenable: false, reason: 'LINK_SENDING_DISABLED' });
+    } finally {
+      await db.user.update({ where: { id: lawyer.userId }, data: { isActive: true } });
+    }
+    expect(await sent()).toEqual({ writes: [], refusals: [] });
+  });
+
   describe('rolün kendi reddi (42501)', () => {
     const rows = (title: string) => db.task.count({ where: { tenantId, title } });
     const errorLogs = () => db.errorLog.count({ where: { tenantId, source: 'API' } });
