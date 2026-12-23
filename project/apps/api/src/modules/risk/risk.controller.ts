@@ -16,6 +16,7 @@ export class RiskController {
   ) {}
   // Dosya için risk analizi yap
   @Post("case/:caseId/analyze")
+  @CaseViewScoped() // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok 404)
   async analyzeCase(@CurrentUser() user: any, @Param("caseId") caseId: string) {
     return this.riskService.analyzeCase(user.tenantId, caseId);
   }
@@ -52,6 +53,8 @@ export class RiskController {
   // Risk istatistikleri
   @Get("stats")
   async getRiskStats(@CurrentUser() user: any) {
-    return this.riskService.getRiskStats(user.tenantId);
+    // K-EK-09: sayaç da yalnız aktörün görebildiği dosyalardan (yüksek risk listesiyle aynı kapsam).
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(user.tenantId, user.id);
+    return this.riskService.getRiskStats(user.tenantId, caseFilter);
   }
 }

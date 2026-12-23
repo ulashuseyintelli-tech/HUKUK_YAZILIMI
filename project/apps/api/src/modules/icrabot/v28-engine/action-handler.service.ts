@@ -27,7 +27,7 @@
 import { Injectable, Logger, Inject, forwardRef, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { OutboxService, OutboxFailureMarkResult } from './outbox.service';
-import { OutboxScope, outboxRowInScope, outboxScopeWhere } from './outbox-scope';
+import { isCaseVisibleInScope, OutboxScope, outboxRowInScope, outboxScopeWhere } from './outbox-scope';
 import { TimelineService } from './timeline.service';
 import { FactStoreService } from './factstore.service';
 import { maskPhone } from '../../../common/pii-mask.util';
@@ -886,6 +886,8 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
       if (lock.expiresAt <= now) continue;
       // Fail-closed: tenant kapsaminda yalniz sahibi dogrulanmis lock'lar gorunur.
       if (scope.kind === 'tenant' && lock.tenantId !== scope.tenantId) continue;
+      // K-EK-09: anahtar `${caseId}:${key}` biçimindedir; görünmeyen dosyanın kilidi listelenmez.
+      if (!isCaseVisibleInScope(lock.key.split(':')[0], scope)) continue;
       active.push(lock);
     }
 

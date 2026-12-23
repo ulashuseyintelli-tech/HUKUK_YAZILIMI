@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   BankSettlementEvidence,
@@ -14,6 +15,8 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { clientAccountFilter } from './bank-account-scope';
 import { SettlementVerifierAuthorizationService } from './settlement-verifier-authorization.service';
 
 export const BANK_CANDIDATE_SETTLEMENT_TRANSITION_AUDIT_ACTION =
@@ -71,12 +74,27 @@ export class BankCandidateSettlementTransitionService {
     private readonly prisma: PrismaService,
     private readonly authorization: SettlementVerifierAuthorizationService,
     private readonly auditService: AuditService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   async transition(
     input: TransitionBankCandidateSettlementInput,
   ): Promise<TransitionBankCandidateSettlementResult> {
     const normalized = normalizeTransitionInput(input);
+    // K-EK-09: bayrak kapalı → undefined (bugünkü davranış). Kapsam koşulu transaction DIŞINDA çözülür, satır içinde uygulanır.
+    const viewScope = requireCaseViewScope(this.caseViewScope);
+    const visibleCase = await viewScope?.caseRowFilter(
+      normalized.tenantId,
+      normalized.actorUserId,
+    );
+    const caseScope = await viewScope?.scopeWhere(
+      normalized.tenantId,
+      normalized.actorUserId,
+    );
+    // Sahibi müvekkil olan eski hesabın hareketi: müvekkilin dosyası görünmüyorsa aday yoktur. Büro geneli izin → süzgeç yok.
+    const accountFilter = caseScope
+      ? await clientAccountFilter(this.prisma, normalized.tenantId, caseScope)
+      : undefined;
 
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -103,9 +121,18 @@ export class BankCandidateSettlementTransitionService {
           where: {
             id: normalized.transactionId,
             tenantId: normalized.tenantId,
+            ...(accountFilter ? { bankAccount: accountFilter } : {}),
           },
         });
-        if (!candidate) {
+        // Dosyaya bağlanmamış aday büro düzeyidir. Aktörün göremediği dosyayla eşleşmiş aday = var olmayan aday (aynı 404).
+        const hidden =
+          candidate?.matchedCaseId &&
+          visibleCase &&
+          !(await tx.case.findFirst({
+            where: { id: candidate.matchedCaseId, ...visibleCase },
+            select: { id: true },
+          }));
+        if (!candidate || hidden) {
           throw new NotFoundException({
             code: 'BANK_SETTLEMENT_CANDIDATE_NOT_FOUND',
           });

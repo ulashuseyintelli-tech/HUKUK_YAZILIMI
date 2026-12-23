@@ -952,7 +952,7 @@ describe("collection summary refresh", () => {
       expect(screen.queryByText(EMPTY_TEXT)).not.toBeInTheDocument();
     });
 
-    it("etkin alacaklı: tek alacaklı kapsamında firma satırı dağıtımın alacaklısıyla, çoklu alacaklıda alacaklısız okur", async () => {
+    it("etkin alacaklı: tek alacaklı kapsamında firma satırı dağıtımın alacaklısıyla okur; çoklu alacaklıda alacaklı seçilmeden okunmaz ve gönderilmez (FINAL R01 D05-1)", async () => {
       mockReimbursable(async () => ({ data: CANDIDATES }));
       const single = makeDispositionAccountingRecord();
       single.disposition = { ...single.disposition, beneficiaryScope: "SINGLE_CASE_CLIENT", caseClientId: "case-client-9", currency: "USD" };
@@ -963,21 +963,30 @@ describe("collection summary refresh", () => {
       fireEvent.click(screen.getByRole("button", { name: /Dağıtımı Belirle/ }));
       setType("FIRM_EXPENSE_REIMBURSEMENT");
       await waitFor(() => expect(reimbursableCalls()).toEqual(["/expense-requests/case/case-1/reimbursable?currency=USD&caseClientId=case-client-9"]));
+      expect(screen.queryByLabelText(/Alacaklı seçimi/)).not.toBeInTheDocument(); // tek alacaklı: seçim istenmez
       view.unmount();
       getSpy.mockClear();
 
-      render(
-        <OperationDeck
-          caseId="case-1"
-          muhasebeKayitlari={[makeClusterDispositionAccountingRecord()]}
-          eligibleDispositionClients={[{ id: "case-client-1", name: "Alacaklı A" }, { id: "case-client-2", name: "Alacaklı B" }]}
-          onRecommendDisposition={vi.fn()}
-        />,
-      );
-      fireEvent.click(screen.getByRole("button", { name: /Dağıtım & Mutabakat/ }));
-      fireEvent.click(screen.getByRole("button", { name: /Dağıtımı Belirle/ }));
+      const recommendDisposition = openModal({
+        muhasebeKayitlari: [makeClusterDispositionAccountingRecord()],
+        eligibleDispositionClients: [{ id: "case-client-1", name: "Alacaklı A" }, { id: "case-client-2", name: "Alacaklı B" }],
+      });
       setType("FIRM_EXPENSE_REIMBURSEMENT");
-      await waitFor(() => expect(reimbursableCalls()).toEqual(["/expense-requests/case/case-1/reimbursable?currency=TRY"]));
+      expect(screen.getByText("Çok alacaklı dosyada firma masraf mahsubu satırı için alacaklı seçimi zorunlu.")).toBeInTheDocument();
+      expect(screen.getByText("Masraf talebini seçmek için önce alacaklı seçin.")).toBeInTheDocument();
+      expect(saveButton()).toBeDisabled();
+      expect(reimbursableCalls()).toEqual([]);
+
+      fireEvent.change(screen.getByLabelText(/Alacaklı seçimi/), { target: { value: "case-client-2" } });
+      await waitFor(() => expect(screen.getByLabelText("Masraf talebi seçimi")).not.toBeDisabled());
+      expect(reimbursableCalls()).toEqual(["/expense-requests/case/case-1/reimbursable?currency=TRY&caseClientId=case-client-2"]);
+      fireEvent.change(screen.getByLabelText("Masraf talebi seçimi"), { target: { value: "er-1" } });
+      fireEvent.click(saveButton());
+      await waitFor(() => {
+        expect(recommendDisposition).toHaveBeenCalledWith(expect.objectContaining({ id: "disp-1" }), [
+          { type: "FIRM_EXPENSE_REIMBURSEMENT", amount: "100.00", caseClientId: "case-client-2", expenseRequestId: "er-1" },
+        ]);
+      });
     });
 
     it("çoklu alacaklıda müvekkil masraf iadesi: alacaklı seçilmeden okunmaz; alacaklı değişince yeniden okunur ve seçim temizlenir", async () => {

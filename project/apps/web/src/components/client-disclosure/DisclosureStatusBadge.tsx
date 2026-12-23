@@ -14,12 +14,15 @@ const STATUS_PRESENTATION: Record<OfficeDisclosureStatus, { label: string; class
   REVERSED: { label: 'Ters kayıt', className: 'bg-orange-100 text-orange-800' },
 };
 
+/** F09 K1: gönderimi kapatılan sürüm de `CANCELLED` durumundadır; ama iptal edilmedi, e-postası gitmiş olabilir. */
+const SEND_CLOSED_PRESENTATION = { label: 'Gönderimi kapatıldı', className: 'bg-gray-100 text-gray-700' };
+
 export function getOfficeDisclosureStatusLabel(status: OfficeDisclosureStatus): string {
   return STATUS_PRESENTATION[status].label;
 }
 
-export function DisclosureStatusBadge({ status }: { status: OfficeDisclosureStatus }) {
-  const presentation = STATUS_PRESENTATION[status];
+export function DisclosureStatusBadge({ status, sendClosed = false }: { status: OfficeDisclosureStatus; sendClosed?: boolean }) {
+  const presentation = sendClosed ? SEND_CLOSED_PRESENTATION : STATUS_PRESENTATION[status];
   return (
     <span
       className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${presentation.className}`}

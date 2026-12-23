@@ -18,6 +18,11 @@
  * eski mesajlar `before` (mesaj kimliği) ile sayfalanır. [2] ve [17]'deki `orderBy: { createdAt: "asc" }`
  * beklentisi bu yüzden güncellendi (eski beklenti 51+ mesajlı yazışmada en yeni mesajı erişilmez kılıyordu).
  * Açık alan seçimi, kiracı + müvekkil süzgeci ve varsayılan sayfa boyu (50) DEĞİŞMEDİ; [27]+ PR-7 ile eklendi.
+ *
+ * F09 R03 K11 — BİLİNÇLİ SÖZLEŞME DEĞİŞİKLİĞİ: büro okuması ve yazması kullanıcı kimliği alır; müvekkil erişimi K16 ile
+ * çözülür, sayfa ve imleç kullanıcının görevli olduğu dosyalarla süzülür (`portal-office-scope.ts`). Sahte istemci burada
+ * "kullanıcı müvekkilin case-1 dosyasında görevli" sonucunu verir; kuralın kendisi gerçek PostgreSQL ile
+ * `portal-office-object-scope-k11.http.db-gated.integration.spec.ts` içinde ölçülür. Müvekkil tarafı DEĞİŞMEDİ.
  */
 import { PortalService, PORTAL_MESSAGE_RECIPIENT_CLOSED } from "../portal.service";
 import { PORTAL_MESSAGE_MAX_LENGTH, PortalSendMessageDto } from "../dto/portal-message.dto";
@@ -26,6 +31,10 @@ import { plainToInstance } from "class-transformer";
 
 const CLIENT_ID = "client-1";
 const TENANT_ID = "tenant-1";
+const ACTOR_ID = "user-1";
+const CASE_ID = "case-1";
+/** K11 satır süzgeci: dosyasız mesaj ∪ kullanıcının görevli olduğu dosyaların mesajları. */
+const OFFICE_ROW_SCOPE = { AND: [{ OR: [{ caseId: null }, { caseId: { in: [CASE_ID] } }] }] };
 
 const PORTAL_MESSAGE_CLIENT_SELECT_SHAPE = {
   id: true,
@@ -83,8 +92,12 @@ function buildService(over: any = {}) {
       count: jest.fn().mockResolvedValue(over.countResult === undefined ? 0 : over.countResult),
       updateMany: jest.fn().mockResolvedValue(over.updateManyResult === undefined ? { count: 0 } : over.updateManyResult),
     },
+    // F09 R03 K11: aktör + müvekkil erişimi (dosya bağı olan müvekkil; kullanıcı case-1'de görevli).
+    user: { findFirst: jest.fn().mockResolvedValue({ id: ACTOR_ID }) },
     client: {
-      findFirst: jest.fn().mockResolvedValue(over.clientFindFirstResult === undefined ? { id: CLIENT_ID, displayName: "Sentetik Müvekkil" } : over.clientFindFirstResult),
+      findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, displayName: "Sentetik Müvekkil" }),
+      findMany: jest.fn().mockResolvedValue(over.officeAccess === undefined
+        ? [{ id: CLIENT_ID, _count: { caseClients: 1 }, caseClients: [{ caseId: CASE_ID }] }] : over.officeAccess),
     },
     portalNotification: {
       create: jest.fn().mockResolvedValue({}),
@@ -215,8 +228,12 @@ describe("PortalService.getMessages/sendMessageFromClient — CLIENT-P2-U03-I03 
   it("[16] PR-6: sendMessageFromOffice() açık alan seçimiyle yazar; write-contract (data) DEĞİŞMEDİ", async () => {
     const { svc, prisma } = buildService({ createResult: { ...BOUNDED_MESSAGE_ROW, senderType: "OFFICE" } });
     const result: any = await svc.sendMessageFromOffice(CLIENT_ID, TENANT_ID, "Merhaba", "user-1", "Av. Test");
+    // K11: müvekkil okuması yalnız kimlik alır ve K16 dosya ilişkisini taşır (kiracı + müvekkil süzgeci korunur).
     const clientCall = prisma.client.findFirst.mock.calls[0][0];
-    expect(clientCall).toEqual({ where: { id: CLIENT_ID, tenantId: TENANT_ID }, select: { id: true } });
+    expect(clientCall).toEqual({
+      where: { id: CLIENT_ID, tenantId: TENANT_ID, AND: [{ caseClients: { some: { case: expect.objectContaining({ tenantId: TENANT_ID }) } } }] },
+      select: { id: true },
+    });
     const createCall = prisma.portalMessage.create.mock.calls[0][0];
     expect(createCall.select).toEqual(PORTAL_MESSAGE_STAFF_SELECT_SHAPE);
     expect(createCall.data).toEqual({
@@ -241,12 +258,12 @@ describe("PortalService.getMessages/sendMessageFromClient — CLIENT-P2-U03-I03 
 
   it("[17] PR-6: getClientMessages() (staff) açık alan seçimi kullanır; müvekkilden yalnız id + displayName; okuma yazmaz", async () => {
     const { svc, prisma } = buildService();
-    const result: any = await svc.getClientMessages(CLIENT_ID, TENANT_ID);
+    const result: any = await svc.getClientMessages(CLIENT_ID, TENANT_ID, ACTOR_ID);
     expect(prisma.client.findFirst.mock.calls[0][0]).toEqual({
       where: { id: CLIENT_ID, tenantId: TENANT_ID }, select: { id: true, displayName: true },
     });
     const call = prisma.portalMessage.findMany.mock.calls[0][0];
-    expect(call.where).toEqual({ clientId: CLIENT_ID, tenantId: TENANT_ID });
+    expect(call.where).toEqual({ clientId: CLIENT_ID, tenantId: TENANT_ID, ...OFFICE_ROW_SCOPE });
     // F09 R03 PR-7 (tercih 12) — bilinçli güncelleme: büro listesi de en yeni kayıtları seçer.
     expect(call.orderBy).toEqual(NEWEST_FIRST_ORDER);
     expect(call.take).toBe(50);
@@ -287,7 +304,9 @@ describe("F09 R03 PR-6 — mesaj metni doğrulaması ve tercih 11 (servis düzey
   it.each(INVALID)("[21] sendMessageFromOffice() geçersiz içerik (%s) → 400; okuma / yazım / işlem YOK", async (_label, content) => {
     const { svc, prisma } = buildService();
     await expect(svc.sendMessageFromOffice(CLIENT_ID, TENANT_ID, content as any, "user-1", "Av. Test", "case-1")).rejects.toMatchObject({ status: 400 });
+    expect(prisma.user.findFirst).not.toHaveBeenCalled();
     expect(prisma.client.findFirst).not.toHaveBeenCalled();
+    expect(prisma.client.findMany).not.toHaveBeenCalled();
     expect(prisma.case.findFirst).not.toHaveBeenCalled();
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(prisma.portalMessage.create).not.toHaveBeenCalled();
@@ -362,21 +381,21 @@ describe("F09 R03 PR-7 — en yeni sayfa ve `before` sayfalaması (servis düzey
     const client = buildService({ findManyResult: [...NEWEST_FIRST] });
     expect((await client.svc.getMessages(CLIENT_ID, TENANT_ID) as any[]).map(m => m.id)).toEqual(["msg-1", "msg-2", "msg-3"]);
     const staff = buildService({ findManyResult: [...NEWEST_FIRST] });
-    expect((await staff.svc.getClientMessages(CLIENT_ID, TENANT_ID)).messages.map((m: any) => m.id)).toEqual(["msg-1", "msg-2", "msg-3"]);
+    expect((await staff.svc.getClientMessages(CLIENT_ID, TENANT_ID, ACTOR_ID)).messages.map((m: any) => m.id)).toEqual(["msg-1", "msg-2", "msg-3"]);
   });
 
   it("[28] before: imleç kiracı + müvekkil süzgeciyle okunur; sayfa anahtar kümesiyle (createdAt, id) sınırlanır", async () => {
-    for (const read of [
-      (svc: PortalService) => svc.getMessages(CLIENT_ID, TENANT_ID, undefined, CURSOR.id),
-      (svc: PortalService) => svc.getClientMessages(CLIENT_ID, TENANT_ID, undefined, CURSOR.id),
-    ]) {
+    for (const [read, rowScope] of [
+      [(svc: PortalService) => svc.getMessages(CLIENT_ID, TENANT_ID, undefined, CURSOR.id), {}],
+      [(svc: PortalService) => svc.getClientMessages(CLIENT_ID, TENANT_ID, ACTOR_ID, undefined, CURSOR.id), OFFICE_ROW_SCOPE],
+    ] as Array<[(svc: PortalService) => Promise<unknown>, object]>) {
       const { svc, prisma } = buildService({ cursorResult: CURSOR });
       await read(svc);
       expect(prisma.portalMessage.findFirst).toHaveBeenCalledWith({
-        where: { id: CURSOR.id, clientId: CLIENT_ID, tenantId: TENANT_ID }, select: { id: true, createdAt: true },
+        where: { id: CURSOR.id, clientId: CLIENT_ID, tenantId: TENANT_ID, ...rowScope }, select: { id: true, createdAt: true },
       });
       const call = prisma.portalMessage.findMany.mock.calls[0][0];
-      expect(call.where).toEqual(CURSOR_WHERE);
+      expect(call.where).toEqual({ ...CURSOR_WHERE, ...rowScope });
       expect(call.orderBy).toEqual(NEWEST_FIRST_ORDER);
       expect(call.take).toBe(50);
       expect(call).not.toHaveProperty("cursor");
@@ -389,7 +408,7 @@ describe("F09 R03 PR-7 — en yeni sayfa ve `before` sayfalaması (servis düzey
     await expect(client.svc.getMessages(CLIENT_ID, TENANT_ID, undefined, "msg-x")).rejects.toMatchObject({ status: 404 });
     expect(client.prisma.portalMessage.findMany).not.toHaveBeenCalled();
     const staff = buildService({ cursorResult: null });
-    await expect(staff.svc.getClientMessages(CLIENT_ID, TENANT_ID, undefined, "msg-x")).rejects.toMatchObject({ status: 404 });
+    await expect(staff.svc.getClientMessages(CLIENT_ID, TENANT_ID, ACTOR_ID, undefined, "msg-x")).rejects.toMatchObject({ status: 404 });
     expect(staff.prisma.portalMessage.findMany).not.toHaveBeenCalled();
   });
 
@@ -400,16 +419,16 @@ describe("F09 R03 PR-7 — en yeni sayfa ve `before` sayfalaması (servis düzey
     const client = buildService();
     await expect(client.svc.getMessages(CLIENT_ID, TENANT_ID, undefined, before)).rejects.toMatchObject({ status: 400 });
     const staff = buildService();
-    await expect(staff.svc.getClientMessages(CLIENT_ID, TENANT_ID, undefined, before)).rejects.toMatchObject({ status: 400 });
+    await expect(staff.svc.getClientMessages(CLIENT_ID, TENANT_ID, ACTOR_ID, undefined, before)).rejects.toMatchObject({ status: 400 });
     for (const { prisma } of [client, staff]) {
       expect(prisma.portalMessage.findFirst).not.toHaveBeenCalled();
       expect(prisma.portalMessage.findMany).not.toHaveBeenCalled();
     }
   });
 
-  it("[31] büro listesinde müvekkil bulunamazsa 404 imleç okumasından ÖNCE verilir", async () => {
-    const { svc, prisma } = buildService({ clientFindFirstResult: null, cursorResult: CURSOR });
-    await expect(svc.getClientMessages(CLIENT_ID, TENANT_ID, undefined, CURSOR.id)).rejects.toMatchObject({ status: 404 });
+  it("[31] büro listesinde müvekkile erişim yoksa (bulunamadı ya da kapsam dışı) 404 imleç okumasından ÖNCE verilir", async () => {
+    const { svc, prisma } = buildService({ officeAccess: [], cursorResult: CURSOR });
+    await expect(svc.getClientMessages(CLIENT_ID, TENANT_ID, ACTOR_ID, undefined, CURSOR.id)).rejects.toMatchObject({ status: 404 });
     expect(prisma.portalMessage.findFirst).not.toHaveBeenCalled();
     expect(prisma.portalMessage.findMany).not.toHaveBeenCalled();
   });
@@ -417,7 +436,7 @@ describe("F09 R03 PR-7 — en yeni sayfa ve `before` sayfalaması (servis düzey
   it("[32] listeleme (before ile de) hiçbir şey yazmaz (4d: okundu yalnız açılışta)", async () => {
     const { svc, prisma } = buildService({ cursorResult: CURSOR });
     await svc.getMessages(CLIENT_ID, TENANT_ID, undefined, CURSOR.id);
-    await svc.getClientMessages(CLIENT_ID, TENANT_ID, undefined, CURSOR.id);
+    await svc.getClientMessages(CLIENT_ID, TENANT_ID, ACTOR_ID, undefined, CURSOR.id);
     expect(prisma.portalMessage.updateMany).not.toHaveBeenCalled();
     expect(prisma.portalMessage.create).not.toHaveBeenCalled();
     expect(prisma.$transaction).not.toHaveBeenCalled();

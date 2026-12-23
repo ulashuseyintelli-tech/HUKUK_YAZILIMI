@@ -35,8 +35,8 @@ export class CrossFileService {
   /**
    * Aynı borçluyu diğer dosyalarda bul (TCKN/VKN bazlı)
    *
-   * F02 P3 tarama S4 (owner kararı 09.11.2026): `caseFilter` verilirse (okuma uçları, bayrak açıkken) eşleşmeler yalnız aktöre
-   * görünen dosyalardan gelir; verilmezse davranış bugünküyle aynıdır (yazım yolu `copyAddressToCase` süzgeçsiz çağırır).
+   * F02 P3 tarama S4 (owner kararı 09.11.2026): `caseFilter` verilirse (bayrak açıkken) eşleşmeler yalnız aktöre
+   * görünen dosyalardan gelir; verilmezse davranış bugünküyle aynıdır.
    */
   async findSameDebtor(tenantId: string, debtorId: string, caseFilter?: Prisma.CaseWhereInput): Promise<CrossFileMatch[]> {
     const caseScope = caseFilter ? { case: caseFilter } : {};
@@ -248,25 +248,30 @@ export class CrossFileService {
 
   /**
    * Adresi mevcut dosyaya kopyala
+   *
+   * K-EK-09: `caseFilter` verilirse (bayrak açıkken) kaynak ve hedef borçlu aktöre görünen en az bir dosyada olmalıdır;
+   * değilse var olmayan kayıtla aynı 404 döner ve hiçbir satır yazılmaz.
    */
   async copyAddressToCase(
     tenantId: string,
     sourceAddressId: string,
     targetDebtorId: string,
+    caseFilter?: Prisma.CaseWhereInput,
   ): Promise<any> {
-    // Kaynak adresi al
+    const inVisibleCase = caseFilter ? { caseDebtors: { some: { case: caseFilter } } } : {};
+
+    // Kaynak adresi al. `findUnique` bilerek: gövde kimliği tekil metin olmak zorunda (eksik / nesne kimlik süzgeç sayılmaz).
     const sourceAddress = await this.prisma.debtorAddress.findUnique({
-      where: { id: sourceAddressId },
-      include: { debtor: { select: { tenantId: true } } },
+      where: { id: sourceAddressId, debtor: { tenantId, ...inVisibleCase } },
     });
 
-    if (!sourceAddress || sourceAddress.debtor.tenantId !== tenantId) {
+    if (!sourceAddress) {
       throw new NotFoundException('Kaynak adres bulunamadı');
     }
 
     // Hedef borçluyu doğrula
-    const targetDebtor = await this.prisma.debtor.findFirst({
-      where: { id: targetDebtorId, tenantId },
+    const targetDebtor = await this.prisma.debtor.findUnique({
+      where: { id: targetDebtorId, tenantId, ...inVisibleCase },
     });
 
     if (!targetDebtor) {

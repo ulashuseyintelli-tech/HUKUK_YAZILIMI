@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { api } from "@/lib/api";
+import { toActionErrorMessage } from "@/lib/action-error";
 import { TrendingUp, Loader2, Search, Calendar } from "lucide-react";
 import { turkeyToday } from "@/lib/turkey-calendar";
 
@@ -58,8 +59,9 @@ export function InterestReport() {
       if (endDate) params.append("endDate", endDate);
       const res = await api.get(`/reports/interest/${caseId}?${params}`);
       setReport(res.data?.data);
-    } catch (err: any) {
-      setError(err.response?.data?.message || "Rapor yüklenemedi");
+    } catch (err) {
+      // Sunucunun iletisi hata nesnesinin gövdesindedir; kapsam dışı dosya var olmayanla aynı "Dosya bulunamadı"yı alır (K-EK-09).
+      setError(toActionErrorMessage(err, "Rapor yüklenemedi"));
       setReport(null);
     } finally {
       setLoading(false);

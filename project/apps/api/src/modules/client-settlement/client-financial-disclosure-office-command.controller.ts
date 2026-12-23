@@ -1,7 +1,8 @@
 import { F03ReadGuard } from '../../common/f03-read.guard';
-import { Controller, Param, Post, Request, UseGuards } from '@nestjs/common';
+import { Controller, Optional, Param, Post, Request, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
+import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { ClientFinancialDisclosureOfficeService } from '../client-financial-disclosure/client-financial-disclosure-office-service';
 import { ClientFinancialDisclosureCommandService } from './client-financial-disclosure-command.service';
 
@@ -27,6 +28,8 @@ interface AuthRequest {
  *  - Referans çözümü yalnız bu aktörün/tenant'ın gerçekten uygun adayları üzerinden
  *    yapılır; eşleşmeyen her durum generic NotFound ile fail-closed olur
  *    (hash-oracle veya varlık doğrulaması YOK).
+ *  - F09 K10: adaylar, okuma yüzeyindeki listeyle AYNI dosya süzgecinden geçer; aktörün
+ *    göremediği dosyanın başvurusu uydurma başvuruyla aynı 404'ü alır.
  *  - Yetki, aktivasyon bayrağı, POSTED kontrolü, mevcut-root tekliği ve audit aktörü
  *    mevcut `createFromDisposition` domain servisinden gelir; burada YENİDEN YAZILMAZ.
  */
@@ -36,7 +39,13 @@ export class ClientFinancialDisclosureOfficeCommandController {
   constructor(
     private readonly office: ClientFinancialDisclosureOfficeService,
     private readonly command: ClientFinancialDisclosureCommandService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
+
+  /** F09 K10: hazırlama komutunun dosya süzgeci (bayrak kapalı → undefined; bayrak açık + servis yok → 403). */
+  private async caseFilter(tenantId: string, actorUserId: string) {
+    return requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
+  }
 
   /**
    * Cagrildigi yerler:
@@ -49,8 +58,9 @@ export class ClientFinancialDisclosureOfficeCommandController {
     @Param('clientId') clientId: string,
     @Param('preparationReference') preparationReference: string,
   ) {
+    const caseFilter = await this.caseFilter(req.user.tenantId, req.user.id);
     const dispositionId = await this.office.resolvePreparationSourceDispositionId(
-      { tenantId: req.user.tenantId, actorUserId: req.user.id, clientId },
+      { tenantId: req.user.tenantId, actorUserId: req.user.id, clientId, caseFilter },
       preparationReference,
     );
 

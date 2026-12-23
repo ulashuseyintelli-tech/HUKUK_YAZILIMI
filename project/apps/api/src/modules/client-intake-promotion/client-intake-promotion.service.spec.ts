@@ -219,14 +219,15 @@ describe('ClientIntakePromotionService', () => {
       expect(res).toEqual({ result: 'PROMOTED', debtorAddressId: 'da-1', submissionStatus: 'COMPLETED' });
     });
 
-    it('created:false (DUPLICATE) → promotedRef DOLDURULMAZ, DUPLICATE_ADDRESS döner', async () => {
+    it('F08 K7: created:false (DUPLICATE) → alan mevcut adrese bağlanır, gönderim hesabına girer, DUPLICATE_ADDRESS döner', async () => {
       armAddrField();
       mockFindOrCreate.mockResolvedValue({ address: { id: 'da-existing' }, created: false });
+      mockPrisma.clientIntakeField.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1); // approved=1, promoted=1
 
       const res = await service.promoteAddress(TENANT, 'af-1', USER, addrDto);
 
-      expect(mockPrisma.clientIntakeField.update).not.toHaveBeenCalled(); // promotedRef set EDİLMEDİ
-      expect(res).toEqual({ result: 'DUPLICATE_ADDRESS', debtorAddressId: 'da-existing', submissionStatus: 'IN_REVIEW' });
+      expect(mockPrisma.clientIntakeField.update).toHaveBeenCalledWith({ where: { id: 'af-1' }, data: expect.objectContaining({ promotedRefType: 'DebtorAddress', promotedRefId: 'da-existing', promotedById: USER, promotedAt: expect.any(Date) }) });
+      expect(res).toEqual({ result: 'DUPLICATE_ADDRESS', debtorAddressId: 'da-existing', submissionStatus: 'COMPLETED' });
     });
 
     it('ADDRESS olmayan alan reddedilir', async () => {
@@ -274,11 +275,17 @@ describe('ClientIntakePromotionService', () => {
       });
     });
 
-    it('I1A: DUPLICATE (created:false) → audit YAZILMAZ', async () => {
+    it('F08 K7: DUPLICATE (created:false) → AYNI transaction içinde tek audit; sonuç mükerrer olarak yazılır', async () => {
       armAddrField();
       mockFindOrCreate.mockResolvedValue({ address: { id: 'da-existing' }, created: false });
       await service.promoteAddress(TENANT, 'af-1', USER, addrDto);
-      expect(mockAudit.logInTransaction).not.toHaveBeenCalled();
+      expect(mockAudit.logInTransaction).toHaveBeenCalledTimes(1);
+      const [db, input] = mockAudit.logInTransaction.mock.calls[0];
+      expect(db).toBe(mockPrisma);
+      expect(input).toMatchObject({
+        tenantId: TENANT, action: 'CLIENT_INTAKE_PROMOTE_ADDRESS', entityType: 'CLIENT_INTAKE_FIELD', entityId: 'af-1', userId: USER,
+        newValues: { promotedRefType: 'DebtorAddress', promotedRefId: 'da-existing', result: 'DUPLICATE_ADDRESS' },
+      });
     });
   });
 

@@ -10,14 +10,13 @@ import {
   type ClientWorkspaceCommandActor,
 } from '../client/client-workspace-command-authority';
 import { CLIENT_MUTATION_REASON, decideClientOperationalCommand, decideClientWorkspaceCommand } from '../client/client-mutation-policy';
-import { assertClientObjectScope } from '../client/client-object-scope';
+import { assertClientObjectScope, clientCaseObjectScope } from '../client/client-object-scope';
+import { assertOwnedObjectClientScope } from '../client/client-owned-object-scope';
 import { ClientIntakeLinkService } from '../client-intake-link/client-intake-link.service';
 import { clientEmailRecipient } from '../client-notification/client-email-recipient';
 import { ClientIntakeFieldCategory, type Prisma } from '@prisma/client';
-import {
-  redactInfoRequestRecord,
-  redactInfoRequestRecords,
-} from './client-info-request-redaction';
+import { presentInfoRequest, redactInfoRequestRecord, type InfoRequestReader } from './client-info-request-redaction';
+import { RECIPIENT_NOT_REGISTERED, registeredInfoRequestRecipient } from './client-info-request-recipient';
 import { maskEmail } from '../../common/pii-mask.util';
 import { CreateClientInfoRequestDto } from './dto/client-info-request.dto';
 import {
@@ -384,13 +383,16 @@ export class ClientInfoRequestService {
             caseId: dto.caseId,
             debtorId: dto.debtorId,
             action: 'CLIENT_NOTIFICATION_SENT',
+            // F08 K4: bu satır dosya notu olarak dosyayı gören HERKESE döner (GET /address-tasks/case/:caseId/notes);
+            // alıcı adresi maskeli yazılır. Tam adres talep kaydındadır (`requestId`).
             details: {
-              emailTo,
+              requestId: request.id,
+              emailTo: maskEmail(emailTo),
               debtorName: debtor?.name,
               clientName: client.displayName,
             },
             showInNotes: true,
-            noteText: `📬 Müvekkile adres bilgisi talebi gönderildi\nBorçlu: ${debtor?.name || 'Belirtilmemiş'}\nAlıcı: ${emailTo}`,
+            noteText: `📬 Müvekkile adres bilgisi talebi gönderildi\nBorçlu: ${debtor?.name || 'Belirtilmemiş'}\nAlıcı: ${maskEmail(emailTo)}`,
             // D-3a: mevcut AddressAuditLog kaydı KORUNUR; yalnız aktör alanı doldurulur.
             userId: actorUserId ?? undefined,
           },
@@ -520,9 +522,17 @@ export class ClientInfoRequestService {
     }
 
     // F08 R03 PR-2 (§3.5): varsayılan alıcı kanonik çözümleyiciden gelir (birincil e-posta satırı →
-    // uygun e-posta satırı → müvekkil e-postası); açıkça verilen alıcı değiştirilmez. Alıcı ve
-    // sağlayıcı denetimi bağlantı üretiminden ÖNCE yapılır: reddedilen işlem yetim bağlantı bırakmaz.
-    const emailTo = dto.emailTo || clientEmailRecipient(client);
+    // uygun e-posta satırı → müvekkil e-postası). F08 K3: açıkça verilen alıcı yalnız müvekkil kartında
+    // KAYITLI bir adresse kabul edilir. Alıcı ve sağlayıcı denetimi bağlantı üretiminden ÖNCE yapılır:
+    // reddedilen işlem yetim bağlantı bırakmaz.
+    const emailTo = dto.emailTo ? registeredInfoRequestRecipient(client, dto.emailTo) : clientEmailRecipient(client);
+    if (dto.emailTo && !emailTo) {
+      throw new BadRequestException({
+        message:
+          'Bu e-posta adresi müvekkil kartında kayıtlı değil; bilgi talebi gönderilmedi. Önce adresi müvekkil kartına ekleyin ya da kayıtlı bir adres yazın.',
+        reasonCode: RECIPIENT_NOT_REGISTERED,
+      });
+    }
     if (!emailTo) {
       throw new BadRequestException({
         message: 'Müvekkilin e-posta adresi bulunamadı',
@@ -879,13 +889,26 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     // denetim oluşmaz (başarısız komut denetim üretmez).
     const liveClient = await tx.client.findFirst({
       where: { id: owner.clientId, tenantId, caseClients: { some: { caseId: owner.caseId } } },
-      select: { id: true, isActive: true },
+      select: {
+        id: true, isActive: true, email: true,
+        contacts: { where: { type: 'EMAIL' }, select: { type: true, isPrimary: true, value: true } },
+      },
     });
     if (!liveClient) throw new NotFoundException('Bilgi talebi bulunamadı');
     if (!liveClient.isActive) {
       throw new ConflictException({
         message: 'Pasif müvekkile hatırlatma gönderilemez.',
         reasonCode: 'CLIENT_INFO_REQUEST_CLIENT_INACTIVE',
+      });
+    }
+    // F08 K3: hatırlatma da yalnız kayıtlı adrese gider. Talebin saklı alıcısı (kuraldan önce serbest yazılmış ya da
+    // sonradan karttan silinmiş adres) artık kayıtlı değilse gönderim başlamaz.
+    const recipient = registeredInfoRequestRecipient(liveClient, request.emailTo);
+    if (!recipient) {
+      throw new ConflictException({
+        message:
+          'Bu talebin alıcı adresi müvekkil kartında kayıtlı değil; hatırlatma gönderilmedi. Adresi müvekkil kartına ekleyin ya da kayıtlı adrese yeni talep gönderin.',
+        reasonCode: RECIPIENT_NOT_REGISTERED,
       });
     }
 
@@ -914,7 +937,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
 
     // E-postayı gönder
     const emailResult = await this.emailProvider.send({
-      to: request.emailTo,
+      to: recipient,
       subject: generateReminderEmailSubject(emailData, newReminderCount),
       text: generateReminderEmailText(emailData),
     });
@@ -953,7 +976,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     });
 
     return {
-      ...updated,
+      ...presentInfoRequest(updated, { assigned: true, canSend: true }), // bu noktaya yalnız gönderim yetkili görevli gelir
       emailSent: emailResult.success,
       emailError: emailResult.errorMessage,
     };
@@ -979,9 +1002,9 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       });
       if (moved.count !== 1) throw new ConflictException('Bilgi talebi değişti; güncel kaydı kontrol edin.');
       await this.logStatusAudit(tx, tenantId, request.clientId, requestId, 'RESPONDED', actor);
-      return tx.clientInfoRequest.findUniqueOrThrow({ where: { id: requestId }, include: {
+      return presentInfoRequest(await tx.clientInfoRequest.findUniqueOrThrow({ where: { id: requestId }, include: {
         client: { select: { id: true, displayName: true } }, debtor: { select: { id: true, name: true } },
-      } });
+      } }), this.statusResultReader(actor));
     });
   }
 
@@ -1003,7 +1026,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       });
       if (moved.count !== 1) throw new ConflictException('Bilgi talebi değişti; güncel kaydı kontrol edin.');
       await this.logStatusAudit(tx, tenantId, request.clientId, requestId, 'NO_RESPONSE', actor);
-      return tx.clientInfoRequest.findUniqueOrThrow({ where: { id: requestId } });
+      return presentInfoRequest(await tx.clientInfoRequest.findUniqueOrThrow({ where: { id: requestId } }), this.statusResultReader(actor));
     });
   }
 
@@ -1033,6 +1056,46 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
   }
 
   /**
+   * F08 K4 + EK-1: okuyucunun talep içeriğine yetkisi. Erişimi DEĞİŞTİRMEZ (kimin okuyabildiği dosya görünüm kapsamındadır).
+   * Gönderim eşiği `INFO_REQUEST_SEND`, görev ilişkisi yazma uçlarının K16 kuralıyla aynıdır; aktör yoksa ya da başka
+   * bürodansa kapalı davranır.
+   *
+   * @remarks Çağrıldığı yerler: getRequestsForCase(), getRequest(), AddressDiscoveryService.getResearchTimeline().
+   */
+  async infoRequestReader(tenantId: string, caseId: string, actor?: ClientWorkspaceCommandActor): Promise<InfoRequestReader> {
+    if (!actor?.userId || actor.tenantId !== tenantId) return { assigned: false, canSend: false };
+    const base = { userId: actor.userId, role: actor.role };
+    let decision = decideClientWorkspaceCommand({ ...base, elevatedAuthority: false });
+    if (decision.reasonCode === CLIENT_MUTATION_REASON.WORKSPACE_COMMAND_DENIED) {
+      const elevatedAuthority = await this.officeApproval.isApproverEligible(actor.userId, tenantId);
+      decision = decideClientWorkspaceCommand({ ...base, elevatedAuthority });
+    }
+    return { assigned: await this.isAssignedToCase(tenantId, caseId, actor.userId), canSend: decision.allowed };
+  }
+
+  /** K16: dosyanın etkin avukatı ya da görme izinli personeli. Salt okuyucu ve etkin olmayan aktör görevli değildir. Çağıran: infoRequestReader(). */
+  private async isAssignedToCase(tenantId: string, caseId: string, userId: string): Promise<boolean> {
+    try {
+      const where = await clientCaseObjectScope(this.prisma, tenantId, userId, caseId);
+      return (await this.prisma.case.findFirst({ where, select: { id: true } })) !== null;
+    } catch (error) {
+      if (error instanceof ForbiddenException) return false;
+      throw error;
+    }
+  }
+
+  /**
+   * F08 K4: durum yazma yanıtının içeriği (aktörün görevli olduğu `assertActionScope` ile kesindir). Durum işareti gönderim
+   * eşiğine bağlı değildir (D-3a); yükseltilmiş yetki burada sorgulanmaz, ADMIN dışındaki aktör dar içeriği alır. Tam içerik
+   * okuma uçlarındadır.
+   *
+   * @remarks Çağrıldığı yerler: markAsResponded(), markAsNoResponse().
+   */
+  private statusResultReader(actor: ClientWorkspaceCommandActor): InfoRequestReader {
+    return { assigned: true, canSend: decideClientWorkspaceCommand({ userId: actor.userId, role: actor.role, elevatedAuthority: false }).allowed };
+  }
+
+  /**
    * Dosya için talepleri getir
    * @remarks Caller: AddressDiscoveryController.getClientInfoRequestsForCase().
    */
@@ -1042,7 +1105,6 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       if (actor?.tenantId !== tenantId) throw new ForbiddenException('Aktör bağlamı geçersiz.');
       await assertClientObjectScope(this.prisma, tenantId, actor?.userId, clientId, caseId);
     }
-    // GUVENLIK: okuma yolu da redakte edilir (duzeltme oncesi kayitlar baglanti tasiyabilir).
     const rows = await this.prisma.clientInfoRequest.findMany({
       where: { tenantId, caseId, ...(clientId !== undefined ? { clientId } : {}) },
       include: {
@@ -1051,14 +1113,13 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
       },
       orderBy: { sentAt: 'desc' },
     });
-    const sameTenant = !limited && actor?.tenantId === tenantId;
-    const operational = sameTenant && decideClientOperationalCommand({ userId: actor?.userId, role: actor?.role }).allowed;
-    const coarseSend = sameTenant && decideClientWorkspaceCommand({ userId: actor?.userId, role: actor?.role, elevatedAuthority: false }).allowed;
-    const elevated = operational && !coarseSend && rows.length > 0
-      ? await this.officeApproval.isApproverEligible(actor!.userId!, tenantId) : false;
-    const send = sameTenant && decideClientWorkspaceCommand({ userId: actor?.userId, role: actor?.role, elevatedAuthority: elevated }).allowed;
-    return redactInfoRequestRecords(rows).map(row => ({ ...row, actions: {
-      canSendReminder: row.status === 'SENT' && send,
+    if (rows.length === 0) return [];
+    const reader = await this.infoRequestReader(tenantId, caseId, actor);
+    // Kısıtlı profilde işlem uçları kapalıdır; okuma içeriği profile değil yetkiye bağlıdır.
+    const operational = !limited && actor?.tenantId === tenantId && decideClientOperationalCommand({ userId: actor?.userId, role: actor?.role }).allowed;
+    // GUVENLIK: okuma yolu da redakte edilir (duzeltme oncesi kayitlar baglanti tasiyabilir).
+    return rows.map(row => ({ ...presentInfoRequest(row, reader), actions: {
+      canSendReminder: row.status === 'SENT' && !limited && reader.canSend,
       canMarkResponded: row.status === 'SENT' && operational,
       canMarkNoResponse: row.status === 'SENT' && operational,
     } }));
@@ -1077,13 +1138,14 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     }
     if (scope !== undefined && (request.clientId !== scope.clientId || request.caseId !== scope.caseId)) throw new NotFoundException('Bilgi talebi bulunamadı');
     if (actor?.tenantId !== tenantId) throw new ForbiddenException('Aktör bağlamı geçersiz.');
-    await assertClientObjectScope(db, tenantId, actor.userId, request.clientId, request.caseId);
+    await assertOwnedObjectClientScope('Bilgi talebi bulunamadı', db, tenantId, actor.userId, request.clientId, request.caseId);
   }
 
   /**
    * Tek bir talebi getir
+   * @remarks Caller: AddressDiscoveryController.getClientInfoRequest().
    */
-  async getRequest(tenantId: string, requestId: string) {
+  async getRequest(tenantId: string, requestId: string, actor?: ClientWorkspaceCommandActor) {
     const request = await this.prisma.clientInfoRequest.findFirst({
       where: { id: requestId, tenantId },
       include: {
@@ -1098,6 +1160,6 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
     }
 
     // GUVENLIK: detay yolu da redakte edilir.
-    return redactInfoRequestRecord(request);
+    return presentInfoRequest(request, await this.infoRequestReader(tenantId, request.caseId, actor));
   }
 }

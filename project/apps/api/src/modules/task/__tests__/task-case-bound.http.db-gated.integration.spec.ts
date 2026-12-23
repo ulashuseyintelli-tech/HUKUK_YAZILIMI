@@ -21,8 +21,9 @@ import { TASK_VIEW_SCOPE_FLAG } from "../task-view-scope";
  *  2. Görev bir dosyaya BAĞLANIRKEN (oluşturma ya da dosya bağının DEĞİŞMESİ) aktör dosyayı görebilmelidir
  *     (`OFFICE_CASE_VIEW_SCOPE_ENABLED`). Kapsam dışı dosya, var olmayan dosyayla AYNI 400 gövdesini alır (varlık sızmaz).
  *     Bayrak kapalı → bugünkü davranış (yalnız kiracı sınırı) korunur ve karakterize edilir.
- *  3. Dosya bağı DEĞİŞMEYEN güncelleme dosya kapsamına takılmaz (atanan, görmediği dosyaya bağlı görevini düzenlemeyi sürdürür);
- *     bağın kaldırılması (`caseId: null`) kapsam istemez.
+ *  3. K-EK-09 (owner kararı FINAL R03 §3, 23.12.2026 — "yazma daima dosya kapsamı"): okunamayan ya da görülmeyen dosyaya bağlı
+ *     görev düzenlenemez (404); bağın aynı kalması ya da kaldırılması (`caseId: null`) ve görevin aktöre atanmış olması bunu
+ *     değiştirmez. Yazma kapsamının tamamı: task-write-view-scope.http.db-gated.integration.spec.ts.
  *  4. VIEWER görev oluşturamaz (mevcut `ViewerWriteDenyGuard`); ADMIN rolü tek başına dosya kapsamı üretmez (D1 kuralı).
  * Gerçek HTTP (TaskModule + ValidationPipe) + tek kullanımlık PostgreSQL; JWT yerine DB kimliği. Dünya: test/p3-scope-world.
  */
@@ -165,11 +166,19 @@ describeDb("F03-B2 — dosyaya bağlı görev: oluşturma kapsamı + dosya süzg
       expect((await db.task.findUnique({ where: { id: seeded.nobodyOwn } }))?.caseId).toBeNull();
     });
 
-    it("dosya bağı DEĞİŞMEYEN güncelleme kapsamda takılmaz; bağın kaldırılması kapsam istemez", async () => {
-      const same = await put(w.u.nobody, `/tasks/${seeded.c4AssignedNobody}`, { title: title("c4AssignedNobody-duzenlendi"), caseId: w.c.c4 });
+    it("K-EK-09: dosyayı görmeyen atanan bağı aynı bırakarak da kaldırarak da yazamaz (404); dosyayı gören ikisini de yapar", async () => {
+      const path = `/tasks/${seeded.c4AssignedNobody}`;
+      const before = await db.task.findUniqueOrThrow({ where: { id: seeded.c4AssignedNobody } });
+      const missing = await put(w.u.nobody, `/tasks/${w.missing}`, { priority: "HIGH" });
+      for (const body of [{ title: title("c4AssignedNobody-duzenlendi"), caseId: w.c.c4 }, { caseId: null }]) {
+        const refused = await put(w.u.nobody, path, body);
+        expect([refused.status, refused.body]).toEqual([404, missing.body]);
+      }
+      expect(await db.task.findUniqueOrThrow({ where: { id: seeded.c4AssignedNobody } })).toEqual(before);
+      const same = await put(w.u.link, path, { title: title("c4AssignedNobody-duzenlendi"), caseId: w.c.c4 });
       expect(same.status).toBe(200);
       expect((await db.task.findUnique({ where: { id: seeded.c4AssignedNobody } }))?.title).toBe(title("c4AssignedNobody-duzenlendi"));
-      const unlink = await put(w.u.nobody, `/tasks/${seeded.c4AssignedNobody}`, { caseId: null });
+      const unlink = await put(w.u.link, path, { caseId: null });
       expect(unlink.status).toBe(200);
       expect((await db.task.findUnique({ where: { id: seeded.c4AssignedNobody } }))?.caseId).toBeNull();
       await db.task.update({ where: { id: seeded.c4AssignedNobody }, data: { caseId: w.c.c4, title: title("c4AssignedNobody") } });
@@ -197,9 +206,11 @@ describeDb("F03-B2 — dosyaya bağlı görev: oluşturma kapsamı + dosya süzg
         tenantId: w.tA, caseId: w.c.c4, title: title("sakli"), description: secret, createdById: actor, assigneeId: w.u.link,
       } });
       const path = `/tasks/${id}`;
-      const unlinked = await put(actor, path, { caseId: null });
+      // K-EK-09: bağı yalnız dosyayı gören (atanan avukat) kaldırabilir; oluşturan sonra dosyasız görevi okur ve iptal eder.
+      expect((await put(actor, path, { caseId: null })).status).toBe(404);
+      const unlinked = await put(w.u.link, path, { caseId: null });
       expect(unlinked.status).toBe(200);
-      expect(unlinked.body).toMatchObject({ description: null, scopeRestricted: true });
+      expect((await http.get(actor, path)).body).toMatchObject({ description: null, scopeRestricted: true });
       const cancelled = await http.post(actor, path + "/cancel", { reason: secret });
       expect(cancelled.status).toBe(201);
       expect(cancelled.body.task).toMatchObject({ description: null, scopeRestricted: true });
@@ -254,13 +265,14 @@ describeDb("F03-B2 — dosyaya bağlı görev: oluşturma kapsamı + dosya süzg
       expect(filtered.body).toMatchObject({ data: [], meta: { total: 0, summary: { pending: 0 } } });
     });
 
-    it("geçerli düzenleme okunamayan görevin alanlarını döndürmez", async () => {
+    it("K-EK-09: okunamayan görev düzenlenemez; yazma, var olmayan görevle aynı 404'ü alır ve satır değişmez", async () => {
       const path = `/tasks/${seeded.c6}`;
-      expect((await http.get(w.u.nobody, path)).status).toBe(404);
+      const before = await db.task.findUniqueOrThrow({ where: { id: seeded.c6 } });
+      const read = await http.get(w.u.nobody, path);
       const updated = await put(w.u.nobody, path, { priority: "HIGH" });
-      expect(updated.status).toBe(200);
-      expect(updated.body).toEqual({ id: seeded.c6, scopeRestricted: true });
-      expect((await db.task.findUniqueOrThrow({ where: { id: seeded.c6 } })).priority).toBe("HIGH");
+      expect([read.status, updated.status]).toEqual([404, 404]);
+      expect(updated.body).toEqual((await put(w.u.nobody, `/tasks/${w.missing}`, { priority: "HIGH" })).body);
+      expect(await db.task.findUniqueOrThrow({ where: { id: seeded.c6 } })).toEqual(before);
     });
 
     it("başlığı değişmiş masraf takibi işlem geçmişine veya eski açıklama biçimine göre yine gizlenir", async () => {

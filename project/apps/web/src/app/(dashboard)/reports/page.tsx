@@ -5,6 +5,7 @@ import Link from "next/link";
 import { api, type PersonelReport } from "@/lib/api";
 import { getPersonelWorkload } from "@/lib/work-distribution-api";
 import { WorkloadReport } from "@/components/reports/workload-report";
+import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { ResponsibleCandidateSelect, type ResponsibleSelection } from "@/components/case/responsible-candidate-select";
 import { splitPersonelByOwnership } from "@/lib/personel-report-grouping";
@@ -313,6 +314,8 @@ export default function ReportsPage() {
         <div>
           <h1 className="text-2xl font-bold">Raporlar</h1>
           <p className="text-muted-foreground">Dosya ve iş dağılımı raporları</p>
+          {/* K-EK-09: rapor toplamları dosya görünüm kapsamındadır; uygulanan kapsamı sunucu yazar */}
+          <ViewScopeBadge area="cases" className="mt-1" />
         </div>
         <div className="flex items-center gap-2">
           <button

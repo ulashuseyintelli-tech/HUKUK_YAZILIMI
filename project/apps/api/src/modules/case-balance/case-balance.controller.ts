@@ -12,8 +12,9 @@ interface AuthRequest extends Request {
 }
 
 // Owner GO 2026-10-05 (karar 5): VIEWER avans yazamaz. Aynı sınıf düzeyi koruma owner'ın 2026-09-27 kararıyla 12 denetleyiciye
-// bağlanan ViewerWriteDenyGuard'dır (yeni rol / izin yok); okuma fiilleri (GET) etkilenmez. Dosya üyesi OLMAYAN kullanıcının
-// yazma yetkisi bu korumayla DEĞİŞMEZ (ayrı karar).
+// bağlanan ViewerWriteDenyGuard'dır (yeni rol / izin yok); okuma fiilleri (GET) etkilenmez.
+// K-EK-09 (owner 23.12.2026): dosya üyesi OLMAYAN kullanıcının yazma yetkisi — orada ayrı karara bırakılmıştı — dosya görünüm
+// kapsamına bağlandı (bayrak açıkken); PARTNER / MANAGER ve ADMIN şartları ayrıca aranır.
 @Controller('cases/:caseId/balance')
 @UseGuards(AuthGuard('jwt'), ViewerWriteDenyGuard, F03ReadGuard)
 export class CaseBalanceController {
@@ -53,6 +54,7 @@ export class CaseBalanceController {
    * Bakiyeye kredi ekle (ödeme geldi)
    * POST /cases/:caseId/balance/credit
    */
+  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post('credit')
   async credit(
     @Param('caseId') caseId: string,
@@ -69,6 +71,7 @@ export class CaseBalanceController {
    * Idempotency-Key başlığı İSTEĞE BAĞLIDIR: yoksa eski anahtarsız düşüm aynen sürer; varsa aynı anahtar + aynı içerik
    * tek kayıt üretir, farklı içerik 409 ADVANCE_DEBIT_KEY_CONFLICT, geçersiz biçim 400 ADVANCE_DEBIT_KEY_INVALID döner.
    */
+  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post('debit')
   async debit(
     @Param('caseId') caseId: string,
@@ -86,6 +89,7 @@ export class CaseBalanceController {
    * rol yüzeyi = ADMIN). Generic debit'ten farklı olarak typed EXPENSE_ACTUAL sınıflandırması
    * + posting idempotency + QUEUED bildirim intenti üretir.
    */
+  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister; AdminGuard'dan SONRA çalışır (yönetici olmayan her dosyada aynı 403)
   @Post('expense-actual')
   @UseGuards(AdminGuard)
   async postExpenseActual(

@@ -1,7 +1,7 @@
 import { Controller, Get, Post, Put, Delete, Param, Body, UseGuards, Request } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
-import { CaseViewScoped, CaseViewScopedByObject } from '../case/case-view-scope.guard';
+import { CaseViewScoped, CaseViewScopedBy, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 import { CaseJudgmentService, CreateJudgmentDto, UpdateJudgmentDto } from './case-judgment.service';
 
 @Controller('case-judgments')
@@ -14,6 +14,7 @@ export class CaseJudgmentController {
    * Yeni ilam ekle
    * POST /api/case-judgments
    */
+  @CaseViewScopedBy("body") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post()
   async create(@Request() req: any, @Body() dto: CreateJudgmentDto) {
     return this.service.create(req.user.tenantId, req.user.id, dto);
@@ -43,6 +44,7 @@ export class CaseJudgmentController {
    * Ilam guncelle
    * PUT /api/case-judgments/:id
    */
+  @CaseViewScopedByObject("caseJudgment", "id") // K-EK-09: yazım dosya kapsamı ister (dosya kaydın satırından)
   @Put(':id')
   async update(@Request() req: any, @Param('id') id: string, @Body() dto: UpdateJudgmentDto) {
     return this.service.update(req.user.tenantId, id, dto);
@@ -52,6 +54,7 @@ export class CaseJudgmentController {
    * Ilam sil
    * DELETE /api/case-judgments/:id
    */
+  @CaseViewScopedByObject("caseJudgment", "id") // K-EK-09: yazım dosya kapsamı ister (dosya kaydın satırından)
   @Delete(':id')
   async remove(@Request() req: any, @Param('id') id: string) {
     return this.service.remove(req.user.tenantId, id);

@@ -287,6 +287,7 @@ src/modules/document/__tests__/document-template-creditor-resolver-e2.spec.ts
 src/modules/document/__tests__/document-fail-closed-tenant.spec.ts
 src/modules/template-engine/__tests__/template-engine-creditor-address.spec.ts
 # F08 R03 PR-8: alacakli adres satirinda il / ilce bir kez (PDF + Word; saf, DB yok)
+# FINAL-R03 F08 EK-4: vergi dairesi bos tuzel kiside satira ilce basilmaz, yalniz vergi numarasi (ayni spec)
 src/modules/template-engine/__tests__/template-engine-creditor-address-once-f08.spec.ts
 src/modules/error-log/__tests__/all-exceptions.filter.spec.ts
 src/modules/error-log/__tests__/error-dedupe-key.spec.ts

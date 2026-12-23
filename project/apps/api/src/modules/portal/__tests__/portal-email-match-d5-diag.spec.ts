@@ -92,7 +92,10 @@ function buildService(users: FakeUser[], over: any = {}) {
   const prisma: any = {
     $queryRaw: queryRaw,
     $executeRaw: jest.fn().mockResolvedValue(0),
+    // Y-18: müvekkilin dosyası yok; etkin büro kullanıcısında dosya kapsamı geçer (kapsam K11 spec'inin [8] kolunda ölçülür).
+    user: { findFirst: jest.fn().mockResolvedValue({ id: 'aktor' }) },
     client: {
+      findMany: jest.fn().mockResolvedValue([{ id: 'C-NEW', _count: { caseClients: 0 }, caseClients: [] }]),
       findFirst: jest.fn(async ({ where }: any) => ({ id: where.id, tenantId: where.tenantId, isActive: true })),
       findUniqueOrThrow: jest.fn(async () => ({ id: 'C-NEW', hasPortalAccess: false, portalUserId: null })),
       update: jest.fn(async () => ({ id: 'C-NEW', hasPortalAccess: true, portalUserId: 'PU-NEW' })),

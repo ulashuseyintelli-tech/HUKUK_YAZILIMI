@@ -1,8 +1,10 @@
-import { BadRequestException, Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Optional, Query, UseGuards } from '@nestjs/common';
 import { F03JournalReportGuard } from '../../common/f03-read.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AdminGuard } from '../auth/guards/admin.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { assertJournalReportFilterScope, withVisibleSignoffRows } from './accounting-journal-case-scope';
 import { AccountingJournalCutoverReadinessService } from './accounting-journal-cutover-readiness.service';
 import type {
   AccountingJournalCutoverReadinessFilters,
@@ -22,7 +24,10 @@ interface AccountingJournalCutoverReadinessQuery {
 @Controller('accounting-journal')
 @UseGuards(JwtAuthGuard)
 export class AccountingJournalCutoverReadinessController {
-  constructor(private readonly readiness: AccountingJournalCutoverReadinessService) {}
+  constructor(
+    private readonly readiness: AccountingJournalCutoverReadinessService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
+  ) {}
 
   /// <remarks>
   /// Cagrildigi yerler:
@@ -34,8 +39,12 @@ export class AccountingJournalCutoverReadinessController {
   async getCutoverReadiness(
     @CurrentUser('tenantId') tenantId: string,
     @Query() query: AccountingJournalCutoverReadinessQuery = {},
+    @CurrentUser('id') actorUserId?: string,
   ): Promise<AccountingJournalCutoverReadinessReport> {
-    return this.readiness.getCutoverReadiness(buildCutoverReadinessFilters(tenantId, query));
+    const filters = buildCutoverReadinessFilters(tenantId, query);
+    const scope = requireCaseViewScope(this.caseViewScope);
+    await assertJournalReportFilterScope(scope, actorUserId, filters);
+    return withVisibleSignoffRows(scope, tenantId, actorUserId, await this.readiness.getCutoverReadiness(filters));
   }
 }
 

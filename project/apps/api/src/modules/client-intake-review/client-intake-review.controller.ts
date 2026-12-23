@@ -15,6 +15,7 @@ import { CLIENT_MUTATION_REASON, decideClientIntakeReviewCommand } from '../clie
 import { ClientIntakeReviewAuthorizationService } from './client-intake-review-authorization.service';
 import { CaseViewScopedBy, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { ClientIntakeFieldCaseViewScopeGuard } from './client-intake-field-case-view-scope.guard';
 
 interface AuthRequest extends Request {
   user: { id: string; tenantId: string; role?: string };
@@ -119,6 +120,7 @@ export class ClientIntakeReviewController {
 
   /** İncelemeyi üstlen (CLIENT_SUBMITTED → IN_REVIEW) — POST /client-intake-submissions/:id/claim */
   @Post('client-intake-submissions/:id/claim')
+  @CaseViewScopedByObject('clientIntakeSubmission', 'id') // F08 K5 (B) = K-EK-18: karar yazımı okuma ile aynı dosya görünüm kapsamında (kapsam dışı / yok 404)
   async claim(@Req() req: AuthRequest, @Param('id') id: string) {
     const target = await this.service.getCommandTargetBySubmission(req.user.tenantId, id);
     return this.runReviewCommand(
@@ -132,6 +134,7 @@ export class ClientIntakeReviewController {
 
   /** Gönderimi reddet — POST /client-intake-submissions/:id/reject */
   @Post('client-intake-submissions/:id/reject')
+  @CaseViewScopedByObject('clientIntakeSubmission', 'id') // F08 K5 (B) = K-EK-18 (bkz. claim)
   async reject(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: ReviewTransitionDto) {
     const target = await this.service.getCommandTargetBySubmission(req.user.tenantId, id);
     return this.runReviewCommand(
@@ -154,6 +157,7 @@ export class ClientIntakeReviewController {
 
   /** Toplu field review (aynı submission) — POST /client-intake-submissions/:id/fields/bulk-review */
   @Post('client-intake-submissions/:id/fields/bulk-review')
+  @CaseViewScopedByObject('clientIntakeSubmission', 'id') // F08 K5 (B) = K-EK-18 (bkz. claim)
   async bulkReview(@Req() req: AuthRequest, @Param('id') id: string, @Body() dto: BulkReviewFieldsDto) {
     const target = await this.service.getCommandTargetBySubmission(req.user.tenantId, id);
     // §3.9: anlık görüntü işlem (ve kişi başına yetki kilidi) açılmadan ÖNCE alınır.
@@ -191,6 +195,7 @@ export class ClientIntakeReviewController {
 
   /** Tek alan review — POST /client-intake-fields/:fieldId/review */
   @Post('client-intake-fields/:fieldId/review')
+  @UseGuards(ClientIntakeFieldCaseViewScopeGuard) // F08 K5 (B) = K-EK-18 (bkz. claim): alan → gönderim → dosya
   async reviewField(@Req() req: AuthRequest, @Param('fieldId') fieldId: string, @Body() dto: ReviewFieldDto) {
     const target = await this.service.getCommandTargetByField(req.user.tenantId, fieldId);
     // §3.9: anlık görüntü işlem (ve kişi başına yetki kilidi) açılmadan ÖNCE alınır.
