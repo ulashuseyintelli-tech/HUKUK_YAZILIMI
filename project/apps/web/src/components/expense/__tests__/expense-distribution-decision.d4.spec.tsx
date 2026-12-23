@@ -570,6 +570,8 @@ describe("PR-5 — karar görünürlüğü (distributionDecision)", () => {
     const uyari = satirEl("e1").getByRole("note");
     expect(uyari).toBe(onayciYok("e1"));
     expect(uyari).toHaveTextContent(`${DISTRIBUTION_NO_APPROVER_TITLE}. ${DISTRIBUTION_NO_APPROVER_EXPLANATION}`);
+    // FINAL R03 K-EK-01: sunucu masrafı göremeyen onaycıyı saymaz; büroda ortak varken de çıkabilen uyarı bu nedeni yazar.
+    expect(uyari).toHaveTextContent("Bu masrafı göremeyen ortak ya da avukat karar veremez ve uygun onaycı sayılmaz.");
     expect(DISTRIBUTION_NO_APPROVER_TITLE).toBe("Uygun bağımsız onaycı yok");
     expect(DISTRIBUTION_NO_APPROVER_EXPLANATION).toContain("masraf iadesi satırı dağıtımda kesinleşemez");
     expect(DISTRIBUTION_NO_APPROVER_EXPLANATION).toContain("iade satırı yalnız dağıtım onayı verilmiş talebe bağlanabilir");
