@@ -153,7 +153,8 @@ export async function buildScopeApp(db: () => PrismaClient, imports: NonNullable
     .compile();
   const app = moduleRef.createNestApplication();
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
-  await app.init();
+  // Dinlemeyen sunucuda supertest ilk yanıttan sonra sunucuyu kapatır; eşzamanlı öteki istekler Linux'ta ECONNRESET alır.
+  await app.listen(0, "127.0.0.1");
   // Zamanlanmış işler kurulumun HEMEN ardından durdurulur; çağıran takım test verisini bundan SONRA kurar.
   stopScopeAppScheduledJobs(app);
   return app;
