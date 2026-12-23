@@ -200,7 +200,7 @@ describeDb("FINAL-R03 K-EK-20 — müvekkil kimliği etkin türe göre okunur (g
       await expectDocuments(vkn, [tckn]);
     });
 
-    it.each(["KIRA", "NAFAKA"])("%s takip talebi metni de şirketin VKN'sini yazar (bu şablonlarda vergi numarası satırı yoktu)", async (subCategory) => {
+    it.each(["KIRA", "NAFAKA"] as const)("%s takip talebi metni de şirketin VKN'sini yazar (bu şablonlarda vergi numarası satırı yoktu)", async (subCategory) => {
       await db.case.update({ where: { id: w.c.c4 }, data: { type: "GENERAL_EXECUTION", subCategory } });
       await seed({ type: "PERSON", tckn, identityNo: tckn });
       await update({ type: "COMPANY", companyName: COMPANY_NAME, vkn });
