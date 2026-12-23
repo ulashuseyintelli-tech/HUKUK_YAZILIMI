@@ -62,7 +62,7 @@ export class ClientStatementNativeMonthlyService {
     }
   }
 
-  /** Caller: runMonthlyDelivery(). Gönderim anahtarı kapalıyken bekletilmiş ÖNCEKİ dönemleri bir kez dener; kapsam ve taraf denetimi `deliver` içindedir. */
+  /** Caller: runMonthlyDelivery(). Gönderim anahtarı kapalıyken bekletilmiş ÖNCEKİ dönemlerden gönderilebilenleri bir kez dener (denenemeyen satır bekler; koşu başına en eski 500); kapsam ve taraf denetimi `deliver` içindedir. */
   async deliverHeld(scope: { tenantId?: string; clientId?: string }, exceptPeriodKey: string, now: Date): Promise<MonthlyDeliveryTargetResult[]> {
     if (!this.isEnabled() || isOutboundMessagingDisabled()) return [];
     const rows = await this.prisma.clientStatementNativeDelivery.findMany({

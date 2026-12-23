@@ -275,7 +275,8 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
 
   /**
    * Gönderim anahtarı kapalıyken bekletilmiş ÖNCEKİ dönemler: koşu yalnız geçen aya baktığı için anahtar sonraki ay açılırsa
-   * bu dönemleri başka hiçbir otomatik yol göndermez. Her biri bir kez denenir (deneme sayacı 1 olur, listeden çıkar).
+   * bu dönemleri başka hiçbir otomatik yol göndermez. Gönderilebilen her satır bir kez denenir (deneme sayacı 1 olur, listeden çıkar).
+   * Alıcısı olmayan ya da değişmiş satır denenmez: bekler, sonraki koşuda yeniden seçilir; koşu başına en eski 500 satır ele alınır.
    * Ekstre yeniden üretilmez; geçersiz kılınmış ekstre, pasif müvekkil ve değişmiş alıcı gönderim almaz.
    */
   private async deliverHeldPeriods(scope: { tenantId?: string; clientId?: string }, currentPeriodKey: string,
