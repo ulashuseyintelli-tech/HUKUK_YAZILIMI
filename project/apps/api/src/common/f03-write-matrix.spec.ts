@@ -11,71 +11,20 @@ jest.mock('./f03-boundary', () => ({ ...jest.requireActual('./f03-boundary'), li
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { CallHandler, ExecutionContext, ForbiddenException, NestInterceptor, RequestMethod, Type } from '@nestjs/common';
-import { GUARDS_METADATA, METHOD_METADATA, MODULE_METADATA, PATH_METADATA } from '@nestjs/common/constants';
-import { APP_INTERCEPTOR } from '@nestjs/core';
+import { CallHandler, ExecutionContext, ForbiddenException } from '@nestjs/common';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { EMPTY } from 'rxjs';
 import { AppModule } from '../app.module';
+import { moduleGraph, WriteRoute, writeRoutesOf } from './__tests__/f03-write-routes';
 import * as policy from './f03-boundary';
 import { F03ReadGuard } from './f03-read.guard';
 import { F03_DB_WRITE_RIGHTS, F03_WRITE_ROUTES } from './f03-write-matrix';
 
-type Verb = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-type Route = { key: string; method: Verb; controller: Type<unknown>; handler: () => unknown; readOnlyPost: boolean };
-
-/** AppModule'ün `imports` ağacını dolaşır; dinamik modülleri ve `forwardRef` sarmalını da açar. */
-function moduleGraph(root: unknown) {
-  const controllers = new Set<Type<unknown>>();
-  const interceptors = new Set<Type<NestInterceptor>>();
-  const seen = new Set<unknown>();
-  const visit = (entry: any) => {
-    const ref = typeof entry?.forwardRef === 'function' ? entry.forwardRef() : entry;
-    if (!ref || seen.has(ref)) return;
-    seen.add(ref);
-    const type = ref.module ?? ref;
-    const read = (field: string) => [...(ref.module ? ref[field] ?? [] : []), ...(Reflect.getMetadata(field, type) ?? [])];
-    read(MODULE_METADATA.CONTROLLERS).forEach((controller) => controllers.add(controller));
-    read(MODULE_METADATA.PROVIDERS).forEach((provider) => {
-      if (provider?.provide === APP_INTERCEPTOR) interceptors.add(provider.useClass);
-    });
-    if (ref.module) visit(type);
-    read(MODULE_METADATA.IMPORTS).forEach(visit);
-  };
-  visit(root);
-  return { controllers: [...controllers], interceptors: [...interceptors] };
-}
-
-const paths = (value: unknown): string[] => (Array.isArray(value) ? value : [value ?? '']);
-const join = (...parts: string[]) => `/${parts.flatMap((part) => part.split('/')).filter(Boolean).join('/')}`;
-
-function handlersOf(controller: Type<unknown>) {
-  const names = new Set<string>();
-  for (let proto = controller.prototype; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
-    Object.getOwnPropertyNames(proto).forEach((name) => names.add(name));
-  }
-  return [...names].map((name) => controller.prototype[name]).filter((handler) => typeof handler === 'function');
-}
-
 const { controllers, interceptors } = moduleGraph(AppModule);
-const verbs = new Set<number>();
-const writeRoutes: Route[] = controllers.flatMap((controller) => handlersOf(controller).flatMap((handler) => {
-  const verb: number | undefined = Reflect.getMetadata(METHOD_METADATA, handler);
-  if (verb === undefined) return [];
-  verbs.add(verb);
-  if (verb === RequestMethod.GET || verb === RequestMethod.HEAD || verb === RequestMethod.OPTIONS) return [];
-  const method = RequestMethod[verb] as Verb;
-  return paths(Reflect.getMetadata(PATH_METADATA, controller)).flatMap((prefix) =>
-    paths(Reflect.getMetadata(PATH_METADATA, handler)).map((path) => ({
-      key: `${method} ${join(prefix, path)}`,
-      method,
-      controller,
-      handler,
-      readOnlyPost: method === 'POST' && Reflect.getMetadata('allowViewerReadOnlyPost', handler) === true,
-    })));
-}));
+const writeRoutes = writeRoutesOf(controllers);
 
 /** Uca takılı F03 koruması ile AppModule'e kayıtlı genel ara katmanların verdiği karar: geçen uç 'GECER', yoksa ret kodu. */
-function verdict(route: Route): string {
+function verdict(route: WriteRoute): string {
   const context = {
     getType: () => 'http',
     getClass: () => route.controller,
@@ -93,13 +42,13 @@ function verdict(route: Route): string {
   }
 }
 
-const listed = (route: Route) => route.key in F03_WRITE_ROUTES;
+const listed = (route: WriteRoute) => route.key in F03_WRITE_ROUTES;
 
 describe('F03 kısıtlı profil — yazma izin matrisi ile rotaların karşılaştırılması (K-EK-12)', () => {
   it('rotalar gerçek uygulama grafiğinden okundu; her fiil tanınıyor', () => {
     expect(controllers.length).toBeGreaterThan(110);
     expect(writeRoutes.length).toBeGreaterThan(550);
-    expect([...verbs].map((verb) => RequestMethod[verb]).sort()).toEqual(['DELETE', 'GET', 'PATCH', 'POST', 'PUT']);
+    expect([...new Set(writeRoutes.map((route) => route.method))].sort()).toEqual(['DELETE', 'PATCH', 'POST', 'PUT']);
     expect(writeRoutes.map((route) => route.key)).toEqual(expect.arrayContaining(['POST /tasks', 'POST /cases', 'DELETE /cases/:id', 'POST /seed/clients']));
   });
 

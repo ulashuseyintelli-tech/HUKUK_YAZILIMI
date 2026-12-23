@@ -342,6 +342,9 @@ src/scripts/__tests__/enforcement-action-backfill-profiler.db-gated.integration.
 #   Bu manifest'te common/-rooted veya scheduler-related baska bir girdi yoktu → yeni
 #   bloktur (bkz pure/uyap-icrabot-tebligat.txt icin DB-free unit eslesi).
 src/common/__tests__/w3-f03-scheduler-timezone-runtime.db-gated.integration.spec.ts
+#   K-EK-12 / Y-10: kisitli profil GERCEK AppModule + HTTP + belgeli haklarla kurulmus gercek PostgreSQL rolu ile;
+#   izin matrisinin her satiri calisir, oteki butun yazma uclari 403, rolun reddi (42501) 403 F03_ROLE_DENIED.
+src/common/__tests__/f03-restricted-role.http.db-gated.integration.spec.ts
 #
 #   F02 (manuel scheduler yetki/tenant siniri): GERCEK HTTP + JWT + OfficeApproval.isApproverEligible
 #   + PostgreSQL ile yetkisiz cagrinin sifir yan etkiyle reddi, A->B tenant izolasyonu ve cron
