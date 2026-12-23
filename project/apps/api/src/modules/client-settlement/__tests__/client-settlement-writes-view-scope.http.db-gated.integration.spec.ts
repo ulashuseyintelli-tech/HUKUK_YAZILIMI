@@ -22,7 +22,7 @@ import { ClientSettlementModule } from '../client-settlement.module';
  *
  * Gerçek HTTP (ClientSettlementModule) + tek kullanımlık PostgreSQL. Dosya görünüm bayrağı açıkken:
  *  - kapsam dışı istek (işlem yetkisi tam olsa bile) var olmayan kayıtla AYNI 404 yanıtını alır, hiçbir satır yazmaz (K-EK-08),
- *  - dosyayı görmek işlem yetkisi vermez: kapsam içi yetkisiz kullanıcı bugünkü 403'ü alır,
+ *  - dosyayı görmek işlem yetkisi vermez: kapsam içi yetkisiz kullanıcı ve görüntüleyici (VIEWER) hesap bugünkü 403'ü alır,
  *  - kapsam içi yetkili kullanıcının işlemi bugünkü gibi tamamlanır.
  * Bayrak kapalıyken kapsam aranmaz; bugünkü davranış sürer. Bütün kayıtlar sentetiktir.
  */
@@ -53,6 +53,8 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
   let outsiderId: string;
   /** Dosyayı görür, mali işlem yetkisi yok. */
   let staffId: string;
+  /** Görüntüleyici (VIEWER) hesap: dosyanın yönetici ortak avukatına bağlı, yani dosyayı görür. */
+  let viewerId: string;
   /** İkinci dosya: w.adminId ve ikinci göz görmez. */
   let hidden: { caseId: string; caseClientId: string; expenseRequestId: string };
   const http = scopeHttp(() => app);
@@ -113,10 +115,12 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
     approverId = await createWorldUser(db, w, 'approver');
     outsiderId = await createWorldUser(db, w, 'outsider');
     staffId = await createWorldUser(db, w, 'staff');
+    viewerId = await createWorldUser(db, w, 'viewer', 'VIEWER');
     const preparer = await db.lawyer.findFirstOrThrow({ where: { userId: w.adminId }, select: { id: true } });
     const approver = await mkPartner(w.tenantId, approverId, 'Approver');
+    const viewer = await mkPartner(w.tenantId, viewerId, 'Viewer');
     await mkPartner(w.tenantId, outsiderId, 'Outsider');
-    for (const lawyerId of [preparer.id, approver]) await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId } });
+    for (const lawyerId of [preparer.id, approver, viewer]) await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId } });
     const staff = await db.staffMember.create({ data: { tenantId: w.tenantId, userId: staffId, firstName: 'Synthetic', lastName: 'Staff', staffType: 'DIGER' } });
     await db.caseStaff.create({ data: { caseId: w.caseId, staffMemberId: staff.id, roleOnCase: 'KONTROL', canView: true } });
     // Başka büronun yöneticisi: kendi bürosunda yönetici ortak ve büro geneli dosya görme iznine sahip.
@@ -231,7 +235,7 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
         return byId(offsetId, (id) => `/client-offsets/${id}/reverse`, { reason: 'Sentetik mahsup iptali', idempotencyKey: `iptal-${w.suffix}` });
       },
     }],
-    // Ödeme TALEBİ mali kayıt değildir: bugün de işlem yetkisi aranmaz (karar ikinci gözün onayındadır); kapsam yeterlidir.
+    // Ödeme TALEBİ mali kayıt değildir (karar ikinci gözün onayındadır): bugünkü işlem kuralı yalnız VIEWER'ı dışlar; değişmedi.
     ['POST /client-payouts', {
       notFound: 'Dosya bulunamadı', withoutAuthority: 201,
       arrange: async () => ({ real: { path: '/client-payouts', body: payoutDto() }, missing: { path: '/client-payouts', body: payoutDto({ caseId: MISSING }) } }),
@@ -295,6 +299,8 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
       const { real } = await write.arrange();
       const before = await rows();
       flag.on();
+      const viewer = await http.post(viewerId, real.path, real.body);
+      expect([viewer.status, viewer.body.code]).toEqual([403, 'VIEWER_WRITE_DENIED']);
       const unauthorized = await http.post(staffId, real.path, real.body);
       expect(unauthorized.status).toBe(write.withoutAuthority);
       if (write.withoutAuthority === 403) expect(await rows()).toEqual(before);
