@@ -7,7 +7,7 @@ const OPEN_DISPOSITION_STATUSES = ['DISTRIBUTION_RECOMMENDED', 'DISTRIBUTION_APP
  * F06 R03 PR-4 — bir masraf talebine, henüz post EDİLMEMİŞ açık dağıtımların (önerilmiş / onaylanmış) iade satırlarıyla
  * ayrılmış tutar. `computeExpenseRemaining` yalnız post anında yazılan uygulama kayıtlarını düşer; bu ayrılan tutar
  * düşülmezse iki dağıtım aynı kalanı ayrı ayrı önerip onaylatabilir ve ikincisi post'ta reddedilip onaylı durumda takılır.
- * Yalnız ERKEN doğrulama ve seçici içindir (kilitsiz); yetkili karar post() içinde advisory kilit altındaki gerçek kalandır.
+ * Öneri kararı bunu ortak kilit altında okur (Y-56); seçici ve ekran kilitsiz okur. Kesinleşme kararı post() içinde advisory kilit altındaki gerçek kalandır.
  * Callers: DispositionPostingService.assertReimbursementTargetsBindable, ExpenseRequestService.listReimbursableExpensesForCase.
  */
 export async function sumOpenReimbursementReservations(

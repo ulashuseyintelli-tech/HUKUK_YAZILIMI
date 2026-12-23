@@ -12,7 +12,7 @@ import { OfficeApprovalService } from '../../office-approval/office-approval.ser
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
 import {
-  cleanupRemainingWorld, createRemainingWorld, offsetDto, RemainingWorld, remainingFootprint, seedApprovedReimbursement,
+  cleanupRemainingWorld, createRemainingWorld, offsetDto, RemainingWorld, remainingFootprint, seedApprovedReimbursement, seedHeldReimbursement,
 } from './expense-remaining-world.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
@@ -326,6 +326,68 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
       const [cancelled, applied] = await race(state, cancel(cancelling), () => offset(300, 'race-cancel-first-full'));
       expect([status(cancelled), status(applied)]).toEqual(['OK', 400]);
       expect((await footprint()).offsets).toEqual([]);
+    });
+  });
+
+  // FINAL R03 Y-56: öneri de hedef talepleri ortak kilitle kilitler ve kilit altında yeniden doğrular. Kilitsiz sırada iptal
+  // "açık dağıtım yok" görüp geçer, öneri de iptalden önce okuduğu taleple iptal edilmiş masrafa tutar ayırırdı.
+  describe('FINAL R03 Y-56 — iade önerisi (recommend) ortak kilidi alır ve kilit altında yeniden doğrular', () => {
+    let approvals: OfficeApprovalService;
+    beforeEach(() => {
+      approvals = new OfficeApprovalService(b, new AuditService(b));
+      posting = new DispositionPostingService(b, approvals, postingRead);
+    });
+    const recommend = async (held: Awaited<ReturnType<typeof seedHeldReimbursement>>) =>
+      settle(posting.recommend(w.tenantId, held.dispositionId, { lines: held.lines } as never, { userId: w.adminId }));
+    const trace = async (dispositionId: string) => ({
+      status: (await observer.collectionDisposition.findUniqueOrThrow({ where: { id: dispositionId } })).status,
+      lines: await observer.collectionDispositionLine.count({ where: { dispositionId } }),
+      approvals: await observer.officeApprovalRequest.count({ where: { tenantId: w.tenantId, targetRef: dispositionId } }),
+      audits: await observer.auditLog.count({ where: { tenantId: w.tenantId, action: 'OFFICE_APPROVAL_REQUESTED' } }),
+    });
+    const UNTOUCHED = { status: 'HELD_PENDING_DISTRIBUTION', lines: 0, approvals: 0, audits: 0 };
+
+    it('önce iptal (kilit altında), sonra öneri: öneri bekler ve iptal edilmiş talep nedeniyle reddedilir; satır, onay talebi ve denetim oluşmaz', async () => {
+      const held = await seedHeldReimbursement(observer, w, 400);
+      const cancelling = expenseService(a);
+      const state = holdAfter(cancelling, 'findLockedRequest');
+      const [cancelled, recommended] = await race(state, cancel(cancelling), () => recommend(held));
+      expect([status(cancelled), status(recommended), code(recommended)]).toEqual(['OK', 400, 'EXPENSE_REIMBURSEMENT_CANCELLED']);
+      expect(await trace(held.dispositionId)).toEqual(UNTOUCHED);
+    });
+
+    it('önce öneri (kilit altında, yazmak üzere), sonra iptal: iptal bekler ve açık dağıtım nedeniyle 409 alır; talep iptal edilmez', async () => {
+      const held = await seedHeldReimbursement(observer, w, 400);
+      const state = holdAfter(approvals, 'createPendingRequestInTransaction', 1);
+      const [recommended, cancelled] = await race(state, recommend(held), () => cancel(expenseService(a)));
+      expect([status(recommended), status(cancelled), code(cancelled)]).toEqual(['OK', 409, 'EXPENSE_CANCEL_OPEN_DISTRIBUTION']);
+      expect([(await footprint()).status, await trace(held.dispositionId)])
+        .toEqual(['SENT', { status: 'DISTRIBUTION_RECOMMENDED', lines: 1, approvals: 1, audits: 1 }]);
+    });
+
+    it('önce tam ödeme, sonra öneri: öneri bekler ve kalan bittiği için reddedilir; iz bırakmaz', async () => {
+      const held = await seedHeldReimbursement(observer, w, 400);
+      const paying = expenseService(a);
+      const state = holdAfter(paying, 'findLockedRequest');
+      const [paid, recommended] = await race(state, pay(paying, 1000), () => recommend(held));
+      expect([status(paid), status(recommended), code(recommended)]).toEqual(['OK', 400, 'EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING']);
+      expect(await trace(held.dispositionId)).toEqual(UNTOUCHED);
+    });
+
+    it('iki dağıtım aynı kalanı aynı anda ayıramaz: birinci 700 ayırır, bekleyen ikinci 700 reddedilir', async () => {
+      const [one, two] = [await seedHeldReimbursement(observer, w, 700), await seedHeldReimbursement(observer, w, 700)];
+      const state = holdAfter(approvals, 'createPendingRequestInTransaction', 1);
+      const [first, second] = await race(state, recommend(one), () => recommend(two));
+      expect([status(first), status(second), code(second)]).toEqual(['OK', 400, 'EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING']);
+      expect((await trace(two.dispositionId))).toMatchObject({ status: 'HELD_PENDING_DISTRIBUTION', lines: 0, approvals: 0 });
+    });
+
+    it('aynı dağıtım iki kez aynı anda önerilirse yalnız biri yazılır: tek onay talebi, tek satır kümesi', async () => {
+      const held = await seedHeldReimbursement(observer, w, 400);
+      const state = holdAfter(approvals, 'createPendingRequestInTransaction', 1);
+      const [first, second] = await race(state, recommend(held), () => recommend(held));
+      expect([status(first), status(second)]).toEqual(['OK', 409]);
+      expect(await trace(held.dispositionId)).toEqual({ status: 'DISTRIBUTION_RECOMMENDED', lines: 1, approvals: 1, audits: 1 });
     });
   });
 
