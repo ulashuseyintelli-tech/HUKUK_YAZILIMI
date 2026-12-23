@@ -1,4 +1,4 @@
-// FINAL R03 / B03-b — bekleyen talebi şu an neden hiç kimse karara bağlayamıyor: sunucu kodu (`blockedReason`) → ekran metni.
+// FINAL R03 / B03-b, K-EK-03 — bekleyen talebi şu an neden hiç kimse karara bağlayamıyor: sunucu kodu (`blockedReason`) → ekran metni.
 // Kural sunucudadır; burada yetki ya da neden ÜRETİLMEZ. Tablo, `apps/api/src/modules/office-approval/
 // office-approval-blocked-reason.ts` ile BİREBİR aynıdır (approval-blocked-reason.spec.tsx eşitliği kilitler).
 
@@ -24,6 +24,11 @@ export const APPROVAL_BLOCKED_TEXT = {
     title: 'Talep karara kapalı',
     reason: 'Talebin bağlı olduğu masraf bulunamıyor.',
     solution: 'Talep eden bu talebi geri çekmeli; masraf hâlâ gerekiyorsa yeniden oluşturup onaya göndermeli.',
+  },
+  NO_INDEPENDENT_APPROVER: {
+    title: 'Uygun bağımsız onaycı yok',
+    reason: 'Talep eden kendi talebini, masrafı oluşturan kendi masrafını onaylayamaz; karar için başka bir onaycı gerekir.',
+    solution: 'İkinci onaycı ekleyin: ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar) başka bir avukatın kartında "Ortak Avukat" tipini ya da "Büro yönetim ve onay yetkisi (delege)" ayarını seçin, TCKN alanını doldurun ve giriş hesabını karta bağlayın. Talep bekler; onaycı eklenince karara açılır.',
   },
 } satisfies Record<string, ApprovalBlockedText>;
 

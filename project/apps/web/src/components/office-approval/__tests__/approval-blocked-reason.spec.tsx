@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // FINAL R03 / B03-b — kimliği kanıtsız talep edenin talebi karara kapalıdır; askıda kaldığı ve ne yapılacağı ekranda yazar.
+// FINAL R03 / K-EK-03 — tek avukatlı büroda kilit sürer; neden ve çözüm (ikinci onaycı ekleyin + nerede) ekranda yazar.
 vi.mock('@/lib/api/office-approval', () => ({
   officeApprovalApi: {
     getInbox: vi.fn(), getMine: vi.fn(), getDetail: vi.fn(), approve: vi.fn(), reject: vi.fn(),
@@ -12,6 +13,7 @@ vi.mock('@/lib/api/office-approval', () => ({
 }));
 vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ user: { id: 'onayci-1' } }) }));
 import { officeApprovalApi } from '@/lib/api/office-approval';
+import { OFFICE_DELEGATE_LABEL } from '@/lib/office-delegate-scope';
 import OfficeApprovalsPage from '@/app/(dashboard)/office-approvals/page';
 import { ApproverAvailability } from '../ApproverAvailability';
 import { APPROVAL_BLOCKED_TEXT } from '../approval-blocked-reason';
@@ -27,6 +29,58 @@ const KIMLIK = APPROVAL_BLOCKED_TEXT.REQUESTER_IDENTITY_UNPROVEN;
 
 beforeEach(() => {
   for (const mock of Object.values(officeApprovalApi)) vi.mocked(mock).mockReset();
+});
+
+describe('tek ve iki kişilik büro — masraf e-postası ve mali kapanış (K-EK-03)', () => {
+  const TEK = APPROVAL_BLOCKED_TEXT.NO_INDEPENDENT_APPROVER;
+  const WORKS = [
+    ['masraf e-postası', { actionCode: 'EXPENSE_REQUEST_SEND', targetType: 'ExpenseRequest' }],
+    ['mali kapanış', { actionCode: 'FINANCIAL_CASE_CLOSE', targetType: 'LegalCase' }],
+  ] as const;
+
+  it.each(WORKS)('TEK KİŞİLİK BÜRO — %s: talep sahibi nedeni ve çözümü görür; karar düğmesi yoktur, geri çekebilir', async (_label, work) => {
+    const mine = blocked('NO_INDEPENDENT_APPROVER', { ...work, independentApproverCount: 0, requesterUserId: 'onayci-1', canCancel: true });
+    vi.mocked(officeApprovalApi.getInbox).mockResolvedValue([mine]);
+    vi.mocked(officeApprovalApi.getMine).mockResolvedValue([mine]);
+    vi.mocked(officeApprovalApi.getDetail).mockResolvedValue({ ...mine, savedIntent: {} } as never);
+    render(<OfficeApprovalsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Taleplerim' }));
+    fireEvent.click(await screen.findByText('Uygun bağımsız onaycı yok'));
+    const drawer = await screen.findByRole('dialog', { name: 'Onay talebi detayı' });
+    await within(drawer).findByRole('button', { name: 'Talebi Geri Çek' });
+    for (const text of [TEK.title, TEK.reason, TEK.solution]) expect(screen.getAllByText(text)).toHaveLength(2);
+    for (const name of ['Onayla', 'Reddet', 'Revizyon İste', 'Değiştirerek Onayla']) expect(screen.queryByRole('button', { name })).toBeNull();
+  });
+
+  it.each(WORKS)('İKİ KİŞİLİK BÜRO — %s: ikinci onaycı karar düğmelerini görür; "onaycı yok" yazmaz', async (_label, work) => {
+    const row = { ...ROW, ...work, independentApproverCount: 1, canDecide: true };
+    vi.mocked(officeApprovalApi.getInbox).mockResolvedValue([row]);
+    vi.mocked(officeApprovalApi.getDetail).mockResolvedValue({ ...row, savedIntent: {} } as never);
+    render(<OfficeApprovalsPage />);
+    fireEvent.click(await screen.findByText('Uygun bağımsız onaycı sayısı 1'));
+    const drawer = await screen.findByRole('dialog', { name: 'Onay talebi detayı' });
+    for (const name of ['Onayla', 'Reddet', 'Revizyon İste']) expect(await within(drawer).findByRole('button', { name })).toBeEnabled();
+    expect(screen.queryByTestId('approval-blocked-notice')).toBeNull();
+    expect(screen.queryByText(TEK.title)).toBeNull();
+  });
+
+  it('çözümde yazan yerler gerçek ekran adlarıdır', () => {
+    const office = readFileSync(resolvePath(__dirname, '../../../app/(dashboard)/settings/office/page.tsx'), 'utf8');
+    const binding = readFileSync(resolvePath(__dirname, '../../settings/account-card-link-card.tsx'), 'utf8');
+    expect(TEK.solution).toContain('"' + OFFICE_DELEGATE_LABEL + '"');
+    expect(TEK.solution).toContain('"Ortak Avukat" tipini');
+    expect(office).toMatch(/value: 'PARTNER', label: 'Ortak Avukat'/);
+    expect(office).toContain('>Avukatlar</span>');
+    expect(office).toContain('<label>TCKN</label>');
+    expect(binding).toContain('title: "Giriş Hesabı Bağlama"');
+  });
+
+  it('sunucu neden yazmadıysa (ör. müvekkile ödemenin kendi kuralı) yalnız "onaycı yok" görünür; neden uydurulmaz', () => {
+    render(<ApproverAvailability request={{ ...ROW, actionCode: 'CLIENT_PAYOUT_POST', independentApproverCount: 0 }} />);
+    expect(screen.getByText('Uygun bağımsız onaycı yok')).toBeInTheDocument();
+    expect(screen.queryByText(TEK.reason)).toBeNull();
+    expect(screen.queryByText(TEK.solution)).toBeNull();
+  });
 });
 
 describe('karara kapalı onay talebi — neden ve çözüm', () => {

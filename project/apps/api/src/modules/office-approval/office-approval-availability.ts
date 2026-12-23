@@ -12,8 +12,9 @@ import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
 /**
  * `independentApproverCount: null` = sayılamadı (talep edenin / dışlananın kişi anahtarı yok, ya da masraf gönderim
  * talebinde hedef masraf kaydı okunamadığı için dışlanacak üretici bilinmiyor); 0 = gerçekten yok.
- * `blockedReason` (B03-b) = talebi şu an HİÇ KİMSENİN karara bağlayamamasının nedeni; karar yolu aynı durumda 403 / 404
- * verir. Kendi karar yolu olan türlerde (FD) kimlik nedeni yazılmaz: o akışın kuralı ayrıdır.
+ * `blockedReason` (B03-b, K-EK-03) = talebi şu an HİÇ KİMSENİN karara bağlayamamasının nedeni; karar yolu aynı durumda
+ * 400 / 403 / 404 verir. Kendi karar yolu olan türlerde (FD) yazılmaz: o akışın kuralı ayrıdır. Müvekkile ödemede "onaycı yok"
+ * nedeni de yazılmaz: DBIND §5 dar istisnasıyla kanıtlı üst seviye talep eden kendi ödeme talebine karar verebilir.
  */
 export type Availability = {
   independentApproverCount: number | null; canDecide: boolean; canCancel: boolean; viaDelegation?: true;
@@ -66,7 +67,7 @@ export async function readApprovalAvailability(
     // değil): dışlanacak üretici bilinmez, kişiler hiç sayılmadı → 0 değil "sayılamadı". Yetki üretmez (canDecide false).
     const targetReadable = !expense || (req.targetType === 'ExpenseRequest' && !!creatorId);
     const excluded = expense && creatorId !== 'system' ? creatorId : undefined;
-    const blockedReason: ApprovalBlockedReason | undefined = !people.proven(req.requesterUserId) ? 'REQUESTER_IDENTITY_UNPROVEN'
+    const uncountable: ApprovalBlockedReason | undefined = !people.proven(req.requesterUserId) ? 'REQUESTER_IDENTITY_UNPROVEN'
       : !targetReadable ? 'EXPENSE_NOT_FOUND'
       : excluded && !people.proven(excluded) ? 'EXPENSE_CREATOR_IDENTITY_UNPROVEN' : undefined;
     if (targetReadable) {
@@ -81,8 +82,10 @@ export async function readApprovalAvailability(
         if (generic && user.id === actorId) canDecide = true;
       }
     }
+    const blockedReason = uncountable
+      ?? (eligible.size === 0 && req.actionCode !== ActionCode.CLIENT_PAYOUT_POST ? 'NO_INDEPENDENT_APPROVER' as const : undefined);
     output.set(req.id, {
-      independentApproverCount: blockedReason ? null : eligible.size,
+      independentApproverCount: uncountable ? null : eligible.size,
       canDecide,
       ...(viaDelegation ? { viaDelegation: true as const } : {}),
       canCancel: generic && actorId === req.requesterUserId,

@@ -180,10 +180,8 @@ export class OfficeApprovalShadowService {
         actionCode: ActionCode.CHANGE_STATUS,
         target: { resourceType: input.targetType, caseId: input.targetRef },
         reasonCode,
-        // B03-b: talep şu an kimsenin karara bağlayamayacağı durumdaysa neden ve çözüm aynı iletide yazar.
-        message: 'independentApproverCount' in request && request.independentApproverCount === 0
-          ? 'Onay talebi oluşturuldu. Uygun bağımsız onaycı yok.'
-          : approvalRequestedMessage(request),
+        // B03-b, K-EK-03: talep şu an kimsenin karara bağlayamayacağı durumdaysa neden ve çözüm aynı iletide yazar.
+        message: approvalRequestedMessage(request),
         approval: { requestId: request.id, status: 'PENDING_APPROVAL' },
       });
       return { flagMode, evaluated: true, decision, reasonCode, requesterCapacity: capacity, requestId: request.id, block: true, envelope };

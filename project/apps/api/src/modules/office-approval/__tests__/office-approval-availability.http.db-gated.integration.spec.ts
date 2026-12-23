@@ -256,10 +256,16 @@ describeDb('F05 — bağımsız onaycı ve okuma kapsamı (gerçek HTTP + Postgr
       + 've TCKN alanını doldurun. Talep bekler; bilgi tamamlanınca karara açılır.',
     );
     expect(uncounted.envelope?.message).not.toContain('onaycı yok');
-    // Karşı örnek: talep eden kanıtlı ve bağımsız onaycı gerçekten yokken ileti aynen kalır.
+    // Karşı örnek: talep eden kanıtlı ve bağımsız onaycı gerçekten yok. FINAL R03 / K-EK-03: ileti neden ve çözümü de yazar.
     await db.user.updateMany({ where: { tenantId, id: { notIn: [requester, unproven] } }, data: { isActive: false } });
     const none = await evaluate(requester, 'ACIZ');
-    expect(none.envelope?.message).toBe('Onay talebi oluşturuldu. Uygun bağımsız onaycı yok.');
+    expect(none.envelope?.message).toBe(
+      'Onay talebi oluşturuldu. Uygun bağımsız onaycı yok. '
+      + 'Talep eden kendi talebini, masrafı oluşturan kendi masrafını onaylayamaz; karar için başka bir onaycı gerekir. '
+      + 'İkinci onaycı ekleyin: ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar) başka bir avukatın kartında "Ortak Avukat" tipini '
+      + 'ya da "Büro yönetim ve onay yetkisi (delege)" ayarını seçin, TCKN alanını doldurun ve giriş hesabını karta bağlayın. '
+      + 'Talep bekler; onaycı eklenince karara açılır.',
+    );
   });
 
   it('MANAGER yalnız payout kutusunu görür; FD sayımı eyleme özgüdür, genel yüzey karara ve iptale kapalıdır', async () => {

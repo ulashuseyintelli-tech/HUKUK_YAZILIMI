@@ -18,6 +18,7 @@ export function ApproverAvailability({ request }: { request: OfficeApprovalSumma
   if (blocked) return <ApprovalBlockedNotice text={blocked} />;
   const count = request.independentApproverCount;
   if (count === 0) {
+    // Neden kodu yok: türün kendi karar kuralı var (ör. müvekkile ödeme). Tek avukatlı büronun nedeni ve çözümü yukarıda koddan gelir.
     return <div className="my-1 text-sm font-medium text-amber-800">Uygun bağımsız onaycı yok</div>;
   }
   return (
