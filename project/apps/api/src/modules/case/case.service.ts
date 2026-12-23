@@ -3702,15 +3702,22 @@ export class CaseService {
     // Değişmeyen değer yazılmaz: bayat okumayla eşzamanlı bir durum değişikliğini geri almasın.
     const statusChanges = data.status !== undefined && data.status !== (existing as any)?.status;
     if (!statusChanges) delete data.status;
-    const updated = statusChanges
-      ? await auditPendingFinancialCloseRefusal(this.auditService, { tenantId, caseId: id, actorUserId: userId, refusedStatus: data.status }, () =>
+    const updated = await (statusChanges
+      ? auditPendingFinancialCloseRefusal(this.auditService, { tenantId, caseId: id, actorUserId: userId, refusedStatus: data.status }, () =>
           this.prisma.$transaction(async (tx) => {
             await lockCaseStatus(tx, tenantId, id);
             await assertNoPendingFinancialClose(tx, tenantId, id);
             return write(tx);
           }),
         )
-      : await write(this.prisma);
+      : write(this.prisma)
+    ).catch((error) => {
+      // Bu gövdenin yazabildiği tek tekil alan dosya numarasıdır (büro içinde tekil) → create() ile aynı 409.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        throw new ConflictException(`Bu dosya numarası (${data.fileNumber}) zaten kullanılıyor`);
+      }
+      throw error;
+    });
 
     // Audit log
     await this.auditService.log({

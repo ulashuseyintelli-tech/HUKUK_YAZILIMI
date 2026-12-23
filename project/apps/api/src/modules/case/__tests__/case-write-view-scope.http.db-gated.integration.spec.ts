@@ -251,6 +251,22 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     expect(await fingerprint()).toBe(before);
   });
 
+  it("PUT /cases/:id: büroda kullanılan dosya numarası, dosya görünmese de 409 alır ve satır yazılmaz; başka büronun numarası engel değildir", async () => {
+    const [own, hidden, foreign] = [await target(), await target({ members: false }), await target({ tenantId: w.tB })];
+    const rename = (fileNumber: string, extra: object = {}) => send("put", w.u.link, `/cases/${own.caseId}`, { fileNumber, ...extra });
+    flag.on();
+    const before = await fingerprint();
+    for (const extra of [{}, { status: "CLOSED" }]) { // ikinci gövde dosya kilidi altındaki yazma yolundan geçer
+      const res = await rename(hidden.fileNumber, extra);
+      expect([res.status, res.body]).toEqual([409, { statusCode: 409, message: `Bu dosya numarası (${hidden.fileNumber}) zaten kullanılıyor`, error: "Conflict" }]);
+    }
+    expect(await fingerprint()).toBe(before);
+    for (const fileNumber of [foreign.fileNumber, own.fileNumber]) {
+      expect((await rename(fileNumber)).status).toBe(200);
+      expect((await db.case.findUniqueOrThrow({ where: { id: own.caseId } })).fileNumber).toBe(fileNumber);
+    }
+  });
+
   it("onay jetonu dosya kapsamının yerine geçmez: kapsam dışına düşen avukatın teyitli tahsilatı 404 alır, satır yazılmaz", async () => {
     const t = await target();
     const body = { caseId: t.caseId, ...receipt() };
