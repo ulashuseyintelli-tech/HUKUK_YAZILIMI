@@ -20,7 +20,7 @@ const text = (value: unknown): value is string => typeof value === 'string' && v
  *    kaydı dahil) yazılmaz. Önceden politika kapısı var olmayan talebe 403, ödeme komutu kapsam dışı talebe 404 dönüyordu.
  *  - Talep oluşturan rota → dosya (`:caseId` ya da gövdede `caseId`). Aktör dosyanın masraflarının bütününü görmelidir (okuma
  *    uçlarındaki dosya kuralı); yalnız kendi oluşturduğu talebi gören aktör o talebe yazabilir, dosyaya yeni talep açamaz.
- *    İki bayrak da açıkken dosyayı AÇAN kişi ekipte olmasa da yazar (dosya kapsamının "oluşturan" dalı).
+ *    Dosyayı AÇAN kişi ekipte olmasa da YENİ talep açar; var olan talepte yalnız gördüğüne yazar.
  *  - Yazmadığı işaretlenmiş hesap önizlemesi (`@AllowViewerReadOnlyPost()`) hedef taşımaz ve muaftır.
  *
  * Kapsam kuralı burada TANIMLANMAZ (`ExpenseRequestService.requestWriteScopeWhere` / `assertCaseInWriteScope`; iki bayrak da

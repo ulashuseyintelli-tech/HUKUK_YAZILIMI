@@ -297,22 +297,14 @@ export class ExpenseRequestService {
   }
 
   /**
-   * Dosya görünüm bayrağı açıkken yazmada masraf kapsamına eklenen dal: dosyayı AÇAN kişi ekipte olmasa da yazar (dosya
-   * kapsamının var olan "oluşturan" dalı). Bayrak kapalıyken boştur; okuma süzgeçleri bu dalı KULLANMAZ.
-   */
-  private openedCaseWhere(tenantId: string, actorUserId: string): Prisma.CaseWhereInput[] {
-    return isCaseViewScopeEnabled() ? [{ tenantId, createdBy: { id: actorUserId, tenantId, isActive: true } }] : [];
-  }
-
-  /**
    * FINAL R03 K-EK-01 — masraf talebine YAZMANIN satır süzgeci: masraf görünüm kapsamı VE dosya görünüm kapsamı, her biri kendi
-   * bayrağıyla. Dosyadan çıkarılmış talep sahibi ve dosyayı göremeyen `office.expenses.view_all` izinlisi yazamaz.
+   * bayrağıyla. Kimse göremediği masrafa yazamaz. Dosyadan çıkarılmış talep sahibi ve dosyayı göremeyen `office.expenses.view_all` izinlisi yazamaz.
    * `null` → süzme yok (iki bayrak da kapalı ya da büro geneli izinler). Bayraklar kapalıyken sorgu yapılmaz.
    */
   private async requestWriteScopeWhere(tenantId: string, actorUserId: string): Promise<Prisma.ExpenseRequestWhereInput | null> {
     const filters: Prisma.ExpenseRequestWhereInput[] = [];
     const expense = await this.viewScopeWhere(tenantId, actorUserId);
-    if (expense) filters.push({ OR: [expense, ...this.openedCaseWhere(tenantId, actorUserId).map((opened) => ({ case: opened }))] });
+    if (expense) filters.push(expense);
     const caseScope = await this.caseWriteScopeWhere(tenantId, actorUserId);
     if (caseScope) filters.push({ case: { tenantId, AND: [caseScope] } });
     return filters.length ? { AND: filters } : null;
@@ -355,14 +347,16 @@ export class ExpenseRequestService {
 
   /**
    * FINAL R03 K-EK-01 — dosyaya yeni masraf talebi açan uçların YAZMA kapısı: dosya, masraf kapsamının dosya bağı dalında
-   * (`assertCaseExpensesVisible` ile aynı) VE dosya görünüm kapsamında olmalıdır; her biri kendi bayrağıyla. Kapsam dışı dosya
+   * (`assertCaseExpensesVisible` ile aynı) ya da aktörün açtığı dosya, VE dosya görünüm kapsamında olmalıdır; her biri kendi bayrağıyla. Kapsam dışı dosya
    * var olmayan dosyayla AYNI 404'ü alır. Bayraklar kapalıyken ek sorgu yoktur.
    * Çağıran: ExpenseWriteScopeGuard.
    */
   async assertCaseInWriteScope(tenantId: string, caseId: unknown, actorUserId: string): Promise<void> {
     const filters: Prisma.CaseWhereInput[] = [];
     if (await this.viewScopeWhere(tenantId, actorUserId)) {
-      filters.push({ OR: [expenseCaseLinkWhere(tenantId, actorUserId), ...this.openedCaseWhere(tenantId, actorUserId)] });
+      // Dosyayı AÇAN kişi ekipte olmasa da yeni talep açar: kendi talebini görür, ötekiler ve özet ona açılmaz.
+      const opened: Prisma.CaseWhereInput = { tenantId, createdBy: { id: actorUserId, tenantId, isActive: true } };
+      filters.push({ OR: [expenseCaseLinkWhere(tenantId, actorUserId), opened] });
     }
     const caseScope = await this.caseWriteScopeWhere(tenantId, actorUserId);
     if (caseScope) filters.push(caseScope);

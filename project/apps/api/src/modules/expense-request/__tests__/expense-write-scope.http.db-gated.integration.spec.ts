@@ -309,20 +309,22 @@ describeDb("FINAL R03 K-EK-01 / K-EK-08 — masraf yazma uçlarında görünüm 
       p3.off();
     });
 
-    type Expected = Record<"former" | "opener" | "expAll" | "bothAll" | "team" | "nobody", [update: boolean, payment: boolean, create: boolean]>;
+    type Expected = Record<"former" | "opener" | "openerOwn" | "expAll" | "bothAll" | "team" | "nobody", [update: boolean, payment: boolean, create: boolean]>;
     const ALL: [boolean, boolean, boolean] = [true, true, true];
     const NONE: [boolean, boolean, boolean] = [false, false, false];
     const MATRIX: Array<[string, boolean, boolean, Expected]> = [
-      ["iki bayrak açık", true, true, { former: NONE, opener: ALL, expAll: NONE, bothAll: ALL, team: ALL, nobody: NONE }],
-      // Yalnız masraf bayrağı: bugünkü masraf kuralı (talep sahibi kendi talebine yazar, yeni talep açamaz; dosyayı açmak bağ sayılmaz).
-      ["yalnız masraf bayrağı", true, false, { former: [true, true, false], opener: NONE, expAll: ALL, bothAll: ALL, team: ALL, nobody: NONE }],
-      ["yalnız dosya bayrağı", false, true, { former: NONE, opener: ALL, expAll: NONE, bothAll: ALL, team: ALL, nobody: NONE }],
-      ["ikisi kapalı", false, false, { former: ALL, opener: ALL, expAll: ALL, bothAll: ALL, team: ALL, nobody: ALL }],
+      // Dosyayı açan ama ekipte olmayan kişi YENİ talep açar; başkasının göremediği talebine yazamaz, kendi talebine yazar.
+      ["iki bayrak açık", true, true, { former: NONE, opener: [false, false, true], openerOwn: ALL, expAll: NONE, bothAll: ALL, team: ALL, nobody: NONE }],
+      // Yalnız masraf bayrağı: bugünkü masraf kuralı (talep sahibi kendi talebine yazar; yeni talebi dosyaya bağlı olan ya da dosyayı açan oluşturur).
+      ["yalnız masraf bayrağı", true, false, { former: [true, true, false], opener: [false, false, true], openerOwn: ALL, expAll: ALL, bothAll: ALL, team: ALL, nobody: NONE }],
+      ["yalnız dosya bayrağı", false, true, { former: NONE, opener: ALL, openerOwn: ALL, expAll: NONE, bothAll: ALL, team: ALL, nobody: NONE }],
+      ["ikisi kapalı", false, false, { former: ALL, opener: ALL, openerOwn: ALL, expAll: ALL, bothAll: ALL, team: ALL, nobody: ALL }],
     ];
     it.each(MATRIX)("%s: güncelleme, ödeme ve yeni talep; ret aynı 404 ve hiçbir satır değişmez", async (_name, expenseOn, caseOn, expected) => {
       const actors: Record<keyof Expected, [actor: string, caseId: string, requesterId: string]> = {
         former: [former, w.c.c6, former],
         opener: [w.u.creator, w.c.c3, w.u.resp],
+        openerOwn: [w.u.creator, w.c.c3, w.u.creator],
         expAll: [expAll, w.c.c6, w.u.resp],
         bothAll: [bothAll, w.c.c6, w.u.resp],
         team: [w.u.link, w.c.c4, w.u.resp],

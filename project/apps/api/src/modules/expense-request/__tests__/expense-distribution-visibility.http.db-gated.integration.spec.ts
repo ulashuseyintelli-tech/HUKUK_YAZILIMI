@@ -351,7 +351,7 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
       const set = (name: string, value: string | undefined) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; };
       try {
         for (const [expense, caseView, accepted] of [
-          ['true', 'true', ['ACAN', 'BAGLI', 'IKI_IZINLI']],
+          ['true', 'true', ['BAGLI', 'IKI_IZINLI']],
           ['true', undefined, ['BAGLI', 'IKI_IZINLI', 'MASRAF_IZINLI']],
           [undefined, 'true', ['ACAN', 'BAGLI', 'IKI_IZINLI']],
           [undefined, undefined, ['ACAN', 'BAGLI', 'IKI_IZINLI', 'ILISKISIZ', 'MASRAF_IZINLI']],
