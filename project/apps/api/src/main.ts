@@ -2,8 +2,12 @@ import { NestFactory } from "@nestjs/core";
 import { ValidationPipe } from "@nestjs/common";
 import { AppModule } from "./app.module";
 import { applyTrustProxy } from "./common/trust-proxy.config";
+import { listenAlsoOn, resolveListenHosts } from "./listen-address";
 
 async function bootstrap() {
+  // K-EK-23: ayar yokken yalnız bu bilgisayar. Geçersiz ayarda uygulama kurulmadan durur.
+  const [listenHost, ...otherHosts] = resolveListenHosts();
+
   // BOOT SAFLIĞI: API boot'u DB'ye YAZMAZ (seed/db push yok). Veri kurulumu artık
   // explicit komutla: `pnpm db:seed` (prisma/seed.ts) veya `pnpm db:bootstrap` (push+seed).
   const app = await NestFactory.create(AppModule);
@@ -27,8 +31,9 @@ async function bootstrap() {
   app.setGlobalPrefix("api");
 
   const port = process.env.PORT || 8080;
-  await app.listen(port);
-  console.log(`🚀 API running on http://localhost:${port}`);
+  await app.listen(port, listenHost);
+  await listenAlsoOn(app, otherHosts);
+  console.log(`🚀 API running on http://localhost:${port} (dinleme adresi: ${[listenHost, ...otherHosts].join(", ")})`);
 }
 
 bootstrap();
