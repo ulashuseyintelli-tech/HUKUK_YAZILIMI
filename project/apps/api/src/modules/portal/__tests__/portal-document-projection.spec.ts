@@ -252,25 +252,37 @@ describe("PortalService.getDocuments/uploadDocument — CLIENT-P2-U03-I02 explic
   describe("[17] PR-6: getPendingDocuments() (büro inceleme listesi) açık alan seçimi + müvekkil adı + dosya numarası", () => {
     const STAFF_SELECT_SHAPE = { ...PORTAL_DOCUMENT_CLIENT_SELECT_SHAPE, clientId: true, caseId: true };
     const staffRow = (over: any = {}) => ({ ...BOUNDED_DOCUMENT_ROW, clientId: CLIENT_ID, caseId: null, ...over });
-    function buildStaff(rows: any[], clients: any[] = [], cases: any[] = []) {
+    const ACTOR_ID = "user-1";
+    const LABEL_SELECT = { id: true, displayName: true };
+    /**
+     * F09 R03 K11: liste kullanıcı kimliği alır. Erişim sorgusu (`_count` seçer) ile ad sorgusu ayrı yanıtlanır; varsayılan
+     * erişim, belgelerin müvekkillerinde ve dosyalarında görevli kullanıcıdır. `noCase`: hiç dosyası olmayan müvekkiller
+     * (satırı yalnız portal yetkilisi görür). Kural gerçek PostgreSQL ile K11 spec'inde ölçülür.
+     */
+    function buildStaff(rows: any[], clients: any[] = [], cases: any[] = [], over: { access?: any[]; noCase?: string[]; authority?: boolean } = {}) {
       const { svc, prisma } = buildService();
       prisma.portalDocument.findMany.mockResolvedValue(rows);
-      (prisma as any).client = { findMany: jest.fn().mockResolvedValue(clients) };
+      const access = over.access ?? [...new Set(rows.map(row => row.clientId))].map(id => (over.noCase ?? []).includes(id)
+        ? { id, _count: { caseClients: 0 }, caseClients: [] }
+        : { id, _count: { caseClients: 1 }, caseClients: [{ caseId: "gorevli-dosya" }, ...rows.filter(row => row.clientId === id && row.caseId).map(row => ({ caseId: row.caseId }))] });
+      (prisma as any).user = { findFirst: jest.fn().mockResolvedValue({ id: ACTOR_ID }) };
+      (prisma as any).client = { findMany: jest.fn(async ({ select }: any) => (select._count ? access : clients)) };
       (prisma as any).case = { findMany: jest.fn().mockResolvedValue(cases) };
+      (svc as any).officeApproval = { isApproverEligible: jest.fn().mockResolvedValue(over.authority ?? false) };
       return { svc, prisma: prisma as any };
     }
 
     it("belge sorgusu: where/orderBy DEĞİŞMEDİ, select tam olarak onaylı şekilde (filePath / inceleme alanı YOK)", async () => {
       const { svc, prisma } = buildStaff([]);
-      expect(await svc.getPendingDocuments(TENANT_ID)).toEqual([]);
+      expect(await svc.getPendingDocuments(TENANT_ID, ACTOR_ID)).toEqual([]);
       expect(prisma.portalDocument.findMany.mock.calls[0][0]).toEqual({
         where: { tenantId: TENANT_ID, status: "PENDING" },
         orderBy: { createdAt: "asc" },
         select: STAFF_SELECT_SHAPE,
       });
       for (const key of ["filePath", "reviewedBy", "reviewedAt", "reviewNote", "tenantId", "updatedAt"]) expect(STAFF_SELECT_SHAPE).not.toHaveProperty(key);
-      // Boş listede müvekkil / dosya sorgusu atılmaz.
-      expect(prisma.client.findMany).not.toHaveBeenCalled();
+      // Boş listede ad / dosya sorgusu atılmaz; yalnız K11 erişim denetimi çalışır (yetkisiz kullanıcı boş listede de reddedilir).
+      expect(prisma.client.findMany.mock.calls.filter(([args]: any) => !args.select._count)).toEqual([]);
       expect(prisma.case.findMany).not.toHaveBeenCalled();
     });
 
@@ -280,9 +292,9 @@ describe("PortalService.getDocuments/uploadDocument — CLIENT-P2-U03-I02 explic
         [{ id: CLIENT_ID, displayName: "Sentetik Müvekkil" }],
         [{ id: "case-1", fileNumber: "SENTETIK-1", clientId: null, caseClients: [{ clientId: CLIENT_ID }] }],
       );
-      const result: any = await svc.getPendingDocuments(TENANT_ID);
+      const result: any = await svc.getPendingDocuments(TENANT_ID, ACTOR_ID);
       expect(prisma.client.findMany).toHaveBeenCalledWith({
-        where: { tenantId: TENANT_ID, id: { in: [CLIENT_ID] } }, select: { id: true, displayName: true },
+        where: { tenantId: TENANT_ID, id: { in: [CLIENT_ID] } }, select: LABEL_SELECT,
       });
       expect(prisma.case.findMany).toHaveBeenCalledWith({
         where: { tenantId: TENANT_ID, id: { in: ["case-1"] } },
@@ -290,20 +302,21 @@ describe("PortalService.getDocuments/uploadDocument — CLIENT-P2-U03-I02 explic
       });
       expect(result[0]).toEqual({
         ...BOUNDED_DOCUMENT_ROW, id: "doc-1",
-        client: { id: CLIENT_ID, displayName: "Sentetik Müvekkil" }, case: { id: "case-1", fileNumber: "SENTETIK-1" },
+        client: { id: CLIENT_ID, displayName: "Sentetik Müvekkil" }, case: { id: "case-1", fileNumber: "SENTETIK-1" }, clientHasCase: true,
       });
       expect(result[2].case).toBeNull();
       for (const row of result) {
         expect(row).not.toHaveProperty("clientId");
         expect(row).not.toHaveProperty("caseId");
-        expect(Object.keys(row).sort()).toEqual([...Object.keys(BOUNDED_DOCUMENT_ROW), "client", "case"].sort());
+        expect(Object.keys(row).sort()).toEqual([...Object.keys(BOUNDED_DOCUMENT_ROW), "client", "case", "clientHasCase"].sort());
       }
     });
 
     it("dosya doğrudan müvekkile bağlıysa (Case.clientId) numara gösterilir", async () => {
+      // Yalnız eski Case.clientId bağı K16'da dosya bağı sayılmaz: satırı portal yetkilisi görür.
       const { svc } = buildStaff([staffRow({ caseId: "case-1" })], [{ id: CLIENT_ID, displayName: "Sentetik Müvekkil" }],
-        [{ id: "case-1", fileNumber: "SENTETIK-1", clientId: CLIENT_ID, caseClients: [] }]);
-      expect((await svc.getPendingDocuments(TENANT_ID) as any)[0].case).toEqual({ id: "case-1", fileNumber: "SENTETIK-1" });
+        [{ id: "case-1", fileNumber: "SENTETIK-1", clientId: CLIENT_ID, caseClients: [] }], { noCase: [CLIENT_ID], authority: true });
+      expect((await svc.getPendingDocuments(TENANT_ID, ACTOR_ID) as any)[0]).toMatchObject({ case: { id: "case-1", fileNumber: "SENTETIK-1" }, clientHasCase: false });
     });
 
     it("eşleşmeyen müvekkil / belgenin müvekkiline bağlı olmayan dosya → null (ad ya da numara uydurulmaz)", async () => {
@@ -311,11 +324,23 @@ describe("PortalService.getDocuments/uploadDocument — CLIENT-P2-U03-I02 explic
         [staffRow({ id: "doc-1", caseId: "case-other" }), staffRow({ id: "doc-2", clientId: "missing-client", caseId: "case-other" }), staffRow({ id: "doc-3", caseId: "case-missing" })],
         [{ id: CLIENT_ID, displayName: "Sentetik Müvekkil" }],
         [{ id: "case-other", fileNumber: "BASKA-1", clientId: "client-2", caseClients: [] }],
+        { noCase: [CLIENT_ID, "missing-client"], authority: true },
       );
-      const result: any = await svc.getPendingDocuments(TENANT_ID);
+      const result: any = await svc.getPendingDocuments(TENANT_ID, ACTOR_ID);
       expect(result.map((row: any) => row.case)).toEqual([null, null, null]);
       expect(result[1].client).toBeNull();
       expect(JSON.stringify(result)).not.toContain("BASKA-1");
+    });
+
+    it("F09 R03 K11: erişilemeyen müvekkilin, görevli olunmayan dosyanın ve yetkisi olmayana dosyasız müvekkilin belgesi listelenmez", async () => {
+      const rows = [staffRow({ id: "doc-1" }), staffRow({ id: "doc-2", caseId: "case-other" }), staffRow({ id: "doc-3", clientId: "client-2" }), staffRow({ id: "doc-4", clientId: "client-3" })];
+      const { svc, prisma } = buildStaff(rows, [{ id: CLIENT_ID, displayName: "Sentetik Müvekkil" }], [], { access: [
+        { id: CLIENT_ID, _count: { caseClients: 2 }, caseClients: [{ caseId: "case-1" }] },
+        { id: "client-3", _count: { caseClients: 0 }, caseClients: [] },
+      ] });
+      expect((await svc.getPendingDocuments(TENANT_ID, ACTOR_ID) as any[]).map(row => row.id)).toEqual(["doc-1"]);
+      // Ad okuması da yalnız görünen satırların müvekkilleri içindir.
+      expect(prisma.client.findMany).toHaveBeenLastCalledWith({ where: { tenantId: TENANT_ID, id: { in: [CLIENT_ID] } }, select: LABEL_SELECT });
     });
   });
 

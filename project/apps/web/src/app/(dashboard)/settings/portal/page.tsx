@@ -12,6 +12,8 @@ interface PendingDocument {
   id: string;
   client: { id: string; displayName: string | null } | null;
   case: { id: string; fileNumber: string } | null;
+  /** F09 R03 K11: `false` = müvekkilin hiç dosyası yok; belge açılamaz ve karara bağlanamaz. */
+  clientHasCase?: boolean;
   type: string;
   title: string;
   fileName: string;
@@ -23,6 +25,8 @@ interface ClientWithMessages {
   id: string;
   displayName: string;
   type: string;
+  /** F09 R03 K11: `false` = müvekkilin hiç dosyası yok; mesaj yalnız okunur. */
+  clientHasCase?: boolean;
   unreadCount: number;
   lastMessage?: { content: string; createdAt: string; senderType: string };
 }
@@ -78,6 +82,12 @@ function releaseObjectUrlWhenTabCloses(tab: Window, url: string) {
       window.URL.revokeObjectURL(url);
     }
   }, OBJECT_URL_POLL_MS);
+}
+
+/** Okuma hatasının görünen metni: yetkisizlik (403) gövdesinde ileti yoktur, neden burada söylenir. */
+function portalReadErrorMessage(error: unknown, fallback: string): string {
+  if ((error as { status?: unknown } | null)?.status === 403) return "Portal mesajlarını ve belgelerini görme yetkiniz yok.";
+  return toActionErrorMessage(error, fallback);
 }
 
 /** Belge açma hatasının görünen metni: kapsam dışı / bulunmayan belge ile yetkisizlik anlaşılır biçimde ayrılır. */
@@ -146,6 +156,9 @@ export default function PortalManagementPage() {
   const [openingDocs, setOpeningDocs] = useState<Record<string, boolean>>({});
   const [openErrors, setOpenErrors] = useState<Record<string, string>>({});
   const openInFlightRef = useRef(new Set<string>());
+  // F09 R03 K11: onay reddi (kapsam dışı, dosyasız müvekkil, başkası karara bağlamış) belgenin satırında görünür.
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [approveErrors, setApproveErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (activeTab === "documents") {
@@ -170,7 +183,7 @@ export default function PortalManagementPage() {
       if (!Array.isArray(rows)) throw new Error("MALFORMED_PENDING_DOCS");
       setPendingDocs(rows);
     } catch (e) {
-      setDocsError(toActionErrorMessage(e, "Bekleyen belgeler yüklenemedi."));
+      setDocsError(portalReadErrorMessage(e, "Bekleyen belgeler yüklenemedi."));
     } finally {
       setLoading(false);
     }
@@ -190,18 +203,23 @@ export default function PortalManagementPage() {
       if (!Array.isArray(rows)) throw new Error("MALFORMED_CLIENT_LIST");
       setClients(rows);
     } catch (e) {
-      setClientsError(toActionErrorMessage(e, "Müvekkil listesi yüklenemedi."));
+      setClientsError(portalReadErrorMessage(e, "Müvekkil listesi yüklenemedi."));
     } finally {
       setLoading(false);
     }
   };
 
   const handleApprove = async (id: string) => {
+    if (approvingId) return;
+    setApprovingId(id);
+    setApproveErrors(prev => { const next = { ...prev }; delete next[id]; return next; });
     try {
       await api.post(`/portal/admin/documents/${id}/approve`, {});
-      fetchPendingDocs();
+      await fetchPendingDocs();
     } catch (e) {
-      console.error(e);
+      setApproveErrors(prev => ({ ...prev, [id]: toActionErrorMessage(e, "Belge onaylanamadı.") }));
+    } finally {
+      setApprovingId(null);
     }
   };
 
@@ -295,7 +313,7 @@ export default function PortalManagementPage() {
     } catch (e) {
       if (context !== messageContextRef.current) return;
       writeMessages([]);
-      setMessagesError(toActionErrorMessage(e, "Mesajlar yüklenemedi."));
+      setMessagesError(portalReadErrorMessage(e, "Mesajlar yüklenemedi."));
     }
   };
 
@@ -382,6 +400,11 @@ export default function PortalManagementPage() {
     }
   };
 
+  // Yazma kapalıysa giriş alanı yerine nedeni ve ne yapılacağı görünür (sunucu da aynı isteği reddeder).
+  const writeClosedReason = selectedClient?.clientHasCase === false
+    ? "Bu müvekkilin dosyası yok; mesajları yalnız okuyabilirsiniz. Yanıt yazmak için önce bu müvekkille dosya açın."
+    : null;
+
   const formatFileSize = (bytes: number) => {
     if (bytes < 1024) return bytes + " B";
     if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
@@ -394,6 +417,8 @@ export default function PortalManagementPage() {
         <Globe className="h-5 w-5 text-blue-600" />
         <h1 className="text-xl font-semibold">Portal Yönetimi</h1>
       </div>
+      {/* F09 R03 K11: iki liste de dosya görevine göre süzülür; boş liste "büroda hiç yok" anlamına gelmez. */}
+      <p className="text-xs text-gray-500">Yalnız görevli olduğunuz dosyaların müvekkilleri listelenir. Hiç dosyası olmayan müvekkili portal erişimini yöneten yetkili görür.</p>
 
       {/* Tabs */}
       <div className="flex gap-4 border-b">
@@ -478,16 +503,18 @@ export default function PortalManagementPage() {
                     <td className="px-4 py-3 text-gray-600">{new Date(doc.createdAt).toLocaleDateString("tr-TR")}</td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex items-center justify-end gap-2">
-                        <button type="button" disabled={!!openingDocs[doc.id]} onClick={() => void handleOpen(doc)} className="px-3 py-1 border border-gray-300 text-gray-700 text-xs rounded hover:bg-gray-100 disabled:opacity-50 flex items-center gap-1">
+                        <button type="button" disabled={doc.clientHasCase === false || !!openingDocs[doc.id]} onClick={() => void handleOpen(doc)} className="px-3 py-1 border border-gray-300 text-gray-700 text-xs rounded hover:bg-gray-100 disabled:opacity-50 flex items-center gap-1">
                           <Eye className="h-3 w-3" /> {openingDocs[doc.id] ? "Açılıyor…" : "Aç"}
                         </button>
-                        <button disabled={rejecting} onClick={() => handleApprove(doc.id)} className="px-3 py-1 bg-green-600 text-white text-xs rounded hover:bg-green-700 flex items-center gap-1">
+                        <button disabled={doc.clientHasCase === false || rejecting || approvingId !== null} onClick={() => handleApprove(doc.id)} className="px-3 py-1 bg-green-600 text-white text-xs rounded hover:bg-green-700 disabled:opacity-50 flex items-center gap-1">
                           <CheckCircle className="h-3 w-3" /> Onayla
                         </button>
-                        <button disabled={rejecting} onClick={() => openRejection(doc)} className="px-3 py-1 bg-red-600 text-white text-xs rounded hover:bg-red-700 flex items-center gap-1">
+                        <button disabled={doc.clientHasCase === false || rejecting} onClick={() => openRejection(doc)} className="px-3 py-1 bg-red-600 text-white text-xs rounded hover:bg-red-700 disabled:opacity-50 flex items-center gap-1">
                           <XCircle className="h-3 w-3" /> Reddet
                         </button>
                       </div>
+                      {doc.clientHasCase === false && <p className="mt-1 text-xs text-gray-600">Müvekkilin dosyası yok. Belgeyi açmak ve karara bağlamak için önce bu müvekkille dosya açın.</p>}
+                      {approveErrors[doc.id] && <p role="alert" className="mt-1 text-xs text-red-700">{approveErrors[doc.id]}</p>}
                       {openErrors[doc.id] && <p role="alert" data-testid={`pending-doc-open-error-${doc.id}`} className="mt-1 text-xs text-red-700">{openErrors[doc.id]}</p>}
                     </td>
                   </tr>
@@ -599,12 +626,16 @@ export default function PortalManagementPage() {
                       {sendError}
                     </div>
                   )}
+                  {writeClosedReason ? (
+                    <p className="text-sm text-gray-600">{writeClosedReason}</p>
+                  ) : (
                   <div className="flex gap-2">
                     <input type="text" value={newMessage} onChange={e => setNewMessage(e.target.value)} onKeyPress={e => e.key === "Enter" && sendMessage()} placeholder="Mesajınızı yazın..." maxLength={MESSAGE_MAX_LENGTH} className="flex-1 border rounded-lg px-3 py-2" />
                     <button onClick={sendMessage} disabled={sending || !newMessage.trim()} className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-2">
                       <Send className="h-4 w-4" /> Gönder
                     </button>
                   </div>
+                  )}
                 </div>
               </>
             )}

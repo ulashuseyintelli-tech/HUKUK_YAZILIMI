@@ -1,0 +1,427 @@
+/**
+ * F09 R03 K11 (= K-EK-19) — portalın büro tarafında TEK erişim kuralı. HTTP düzeyi + gerçek, tek kullanımlık PostgreSQL.
+ *
+ * Kabul ölçütü (karar metni) → bu dosyadaki karşılığı:
+ *  - "Kapsam içi kullanıcı okur, yazar, okundu yapar ve belge kararı verir" → [1];
+ *  - "kapsam dışı kullanıcı dördünde de aynı reddi alır ve kayıt değişmez" → [2] (yanıt, bulunmayan kaydınkiyle birebir);
+ *  - dosyaya bağlı mesaj / belge yalnız O dosyada görevli olana açılır; liste, sayaç ve imleç aynı süzgeçtedir → [3];
+ *  - "dosya bağı olmayan müvekkilin mesajını kimin okuyacağı tanımlıdır" → [4]: portal erişimini yöneten yetkili
+ *    (PARTNER ya da büro işlemi onay yetkili avukat) okur ve okundu yapar; büro mesajı ve belge kararı müvekkil bir
+ *    dosyaya bağlanana kadar kimseye açık değildir (yazma her zaman dosya kapsamı ister);
+ *  - salt okuyucu, pasif ve başka büro kullanıcısı → [5]; görev, gönderim / karar sırasında geri alınırsa yazılmaz → [6].
+ *
+ * Bütün veri sentetiktir. Kimlik taşıyıcıları sahte kimlikle değiştirilir; `ViewerWriteDenyGuard`, nesne kapsamı ve portal
+ * yetkilisi yüklemi (`OfficeApprovalService.isApproverEligible`) GERÇEK çalışır.
+ */
+jest.mock('../../auth/guards/login-rate-limit.guard', () => ({ PortalLoginRateLimitGuard: class { canActivate() { return true; } } }));
+jest.mock('../../auth/guards/credential-recovery-rate-limit.guard', () => ({ CredentialRecoveryRateLimitGuard: class { canActivate() { return true; } } }));
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import * as http from 'supertest';
+import { PrismaService } from '../../../prisma/prisma.service';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { PortalService } from '../portal.service';
+import { PortalController } from '../portal.controller';
+import { PortalAuthGuard } from '../portal-auth.guard';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { PortalLoginRateLimitGuard } from '../../auth/guards/login-rate-limit.guard';
+import { CredentialRecoveryRateLimitGuard } from '../../auth/guards/credential-recovery-rate-limit.guard';
+import { ClientFinancialDisclosurePortalService } from '../client-financial-disclosure-portal.service';
+import { AuditService } from '../../audit/audit.service';
+import { OfficeApprovalService } from '../../office-approval/office-approval.service';
+
+const url = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !url) throw new Error('Portal office object scope acceptance requires disposable TEST_DATABASE_URL');
+const dbDescribe = url ? describe : describe.skip;
+
+type Target = { clientId: string; messageId: string; documentId: string };
+type Principal = 'staff' | 'viewer' | 'foreign-staff';
+
+const MISSING: Target = { clientId: 'bulunmayan-muvekkil', messageId: 'bulunmayan-mesaj', documentId: 'bulunmayan-belge' };
+const CLIENT_404 = { statusCode: 404, message: 'Müvekkil bulunamadı', error: 'Not Found' };
+const MESSAGE_404 = { statusCode: 404, message: 'Mesaj bulunamadı', error: 'Not Found' };
+const DOCUMENT_404 = { statusCode: 404, message: 'Belge bulunamadı', error: 'Not Found' };
+const CASE_REFERENCE_400 = { statusCode: 400, message: 'Geçersiz dosya referansı', error: 'Bad Request' };
+
+dbDescribe('F09 R03 K11 — portal büro işlemlerinde tek müvekkil / dosya erişim kuralı (HTTP + PostgreSQL)', () => {
+  let a: PrismaService;
+  let b: PrismaService;
+  let app: INestApplication;
+  let root: string;
+  let bucket: string;
+  let tenantId: string;
+  let foreignTenantId: string;
+  let caseId: string;
+  let otherCaseId: string;
+  let linked: Target;
+  let noCase: Target;
+  let caseMessageId: string;
+  let caseDocumentId: string;
+  let lawyerId: string;
+  let otherLawyerId: string;
+  let staffId: string;
+  let blindStaffId: string;
+  let unrelatedAdminId: string;
+  let partnerId: string;
+  let delegateId: string;
+  let idleLawyerId: string;
+  let foreignPartnerId: string;
+  const originalRoot = process.env.HUKUK_DATA_ROOT;
+  const service = (db: PrismaService = a) => new PortalService(
+    db, {} as any, new AuditService(db), new OfficeApprovalService(db, new AuditService(db)), {} as any, {} as any,
+  );
+
+  beforeAll(async () => {
+    a = new PrismaService({ datasources: { db: { url } } }); b = new PrismaService({ datasources: { db: { url } } });
+    await Promise.all([a.$connect(), b.$connect()]);
+    // Kimlik: kiracı ve rol "belirteçten", kullanıcı kimliği başlıktan gelir; DB'deki rol / bağ GERÇEK okunur.
+    const identity = { canActivate(context: any) {
+      const req = context.switchToHttp().getRequest(); const principal = req.headers['x-test-principal'];
+      if (principal !== 'staff' && principal !== 'viewer' && principal !== 'foreign-staff') throw new UnauthorizedException();
+      req.user = {
+        tenantId: principal === 'foreign-staff' ? foreignTenantId : tenantId,
+        id: req.headers['x-test-actor-id'], role: principal === 'viewer' ? 'VIEWER' : 'ADMIN', name: 'Sentetik Personel',
+      };
+      return true;
+    } };
+    const commands = new Proxy({}, { get: (_t, key) => (typeof (PortalService.prototype as any)[key] === 'function'
+      ? (...args: any[]) => (service() as any)[key](...args) : undefined) });
+    const module = await Test.createTestingModule({ controllers: [PortalController], providers: [
+      { provide: PortalService, useValue: commands }, { provide: ClientFinancialDisclosurePortalService, useValue: {} },
+    ] }).overrideGuard(PortalAuthGuard).useValue(identity).overrideGuard(JwtAuthGuard).useValue(identity)
+      .overrideGuard(PortalLoginRateLimitGuard).useValue({ canActivate: () => true })
+      .overrideGuard(CredentialRecoveryRateLimitGuard).useValue({ canActivate: () => true }).compile();
+    app = module.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    await app.init(); await app.listen(0, '127.0.0.1');
+  });
+  afterAll(async () => { await app?.close(); await Promise.all([a.$disconnect(), b.$disconnect()]); });
+
+  const user = async (tenant: string, role: 'ADMIN' | 'USER' | 'VIEWER', extra: Record<string, unknown> = {}) =>
+    (await a.user.create({ data: { tenantId: tenant, role, email: `${randomUUID()}@example.test`, name: 'Sentetik', surname: 'Kullanıcı', ...extra } as any })).id;
+  const lawyerProfile = async (tenant: string, userId: string, extra: Record<string, unknown> = {}) =>
+    (await a.lawyer.create({ data: { tenantId: tenant, userId, name: 'Sentetik', surname: 'Avukat', ...extra } as any })).id;
+  const lawyerOn = async (userId: string, onCase: string) => {
+    await a.caseLawyer.create({ data: { caseId: onCase, lawyerId: await lawyerProfile(tenantId, userId) } });
+  };
+  const staffOn = async (userId: string, onCase: string, canView: boolean) => {
+    const member = await a.staffMember.create({ data: { tenantId, userId, firstName: 'Sentetik', lastName: 'Personel', staffType: 'SEKRETER' } as any });
+    await a.caseStaff.create({ data: { caseId: onCase, staffMemberId: member.id, roleOnCase: 'KONTROL', canView } });
+  };
+  const portalClient = async (displayName: string) => {
+    const id = (await a.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Sentetik', lastName: displayName, displayName, hasPortalAccess: true } })).id;
+    const account = await a.clientPortalUser.create({ data: { clientId: id, email: `${randomUUID()}@example.test`, passwordHash: 'sentetik-giris-yok' } });
+    await a.client.update({ where: { id }, data: { portalUserId: account.id } });
+    return id;
+  };
+  const message = async (clientId: string, content: string, onCase?: string) => (await a.portalMessage.create({ data: {
+    clientId, tenantId, caseId: onCase, senderType: 'CLIENT', senderId: clientId, senderName: 'Sentetik Müvekkil', content,
+  } })).id;
+  const document = async (clientId: string, title: string, onCase?: string) => {
+    const path = join(bucket, `portal-${randomUUID()}.pdf`); fs.writeFileSync(path, '%PDF-sentetik K11 belgesi');
+    return (await a.portalDocument.create({ data: {
+      tenantId, clientId, caseId: onCase, type: 'DIGER', title, fileName: 'sentetik.pdf', filePath: path, fileSize: 24, mimeType: 'application/pdf',
+    } })).id;
+  };
+
+  beforeEach(async () => {
+    tenantId = `k11-test-${randomUUID()}`; foreignTenantId = `k11-foreign-test-${randomUUID()}`;
+    await a.tenant.create({ data: { id: tenantId, slug: tenantId, name: 'Sentetik büro K11' } });
+    await a.tenant.create({ data: { id: foreignTenantId, slug: foreignTenantId, name: 'Sentetik yabancı büro K11' } });
+    root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'f09-k11-portal-doc-')));
+    process.env.HUKUK_DATA_ROOT = root;
+    bucket = join(root, 'portal-documents', tenantId); fs.mkdirSync(bucket, { recursive: true });
+
+    const linkedClientId = await portalClient('Dosyalı Müvekkil');
+    const noCaseClientId = await portalClient('Dosyasız Müvekkil');
+    caseId = (await a.case.create({ data: { tenantId, clientId: linkedClientId, type: 'GENERAL_EXECUTION', fileNumber: `K11-${randomUUID()}` } })).id;
+    otherCaseId = (await a.case.create({ data: { tenantId, clientId: linkedClientId, type: 'GENERAL_EXECUTION', fileNumber: `K11-BASKA-${randomUUID()}` } })).id;
+    await a.caseClient.create({ data: { caseId, clientId: linkedClientId } });
+    await a.caseClient.create({ data: { caseId: otherCaseId, clientId: linkedClientId } });
+
+    lawyerId = await user(tenantId, 'USER'); await lawyerOn(lawyerId, caseId);
+    otherLawyerId = await user(tenantId, 'USER'); await lawyerOn(otherLawyerId, otherCaseId);
+    staffId = await user(tenantId, 'USER'); await staffOn(staffId, caseId, true);
+    blindStaffId = await user(tenantId, 'USER'); await staffOn(blindStaffId, caseId, false);
+    unrelatedAdminId = await user(tenantId, 'ADMIN');
+    partnerId = await user(tenantId, 'ADMIN'); await lawyerProfile(tenantId, partnerId, { lawyerRank: 'PARTNER' });
+    delegateId = await user(tenantId, 'USER'); await lawyerProfile(tenantId, delegateId, { canApproveOfficeActions: true });
+    idleLawyerId = await user(tenantId, 'USER'); await lawyerProfile(tenantId, idleLawyerId);
+    foreignPartnerId = await user(foreignTenantId, 'ADMIN'); await lawyerProfile(foreignTenantId, foreignPartnerId, { lawyerRank: 'PARTNER' });
+
+    linked = { clientId: linkedClientId, messageId: await message(linkedClientId, 'Genel mesaj'), documentId: await document(linkedClientId, 'Genel belge') };
+    caseMessageId = await message(linkedClientId, 'Öteki dosyanın mesajı', otherCaseId);
+    caseDocumentId = await document(linkedClientId, 'Öteki dosyanın belgesi', otherCaseId);
+    noCase = { clientId: noCaseClientId, messageId: await message(noCaseClientId, 'Dosyasız müvekkilin mesajı'), documentId: await document(noCaseClientId, 'Dosyasız müvekkilin belgesi') };
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    const tenants = [tenantId, foreignTenantId]; const clients = [linked.clientId, noCase.clientId];
+    const cases = (await a.case.findMany({ where: { tenantId: { in: tenants } }, select: { id: true } })).map(row => row.id);
+    await a.portalMessage.deleteMany({ where: { tenantId: { in: tenants } } });
+    await a.portalNotification.deleteMany({ where: { clientId: { in: clients } } });
+    await a.portalDocument.deleteMany({ where: { tenantId: { in: tenants } } });
+    await a.auditLog.deleteMany({ where: { tenantId: { in: tenants } } });
+    await a.clientPortalUser.deleteMany({ where: { clientId: { in: clients } } });
+    await a.caseStaff.deleteMany({ where: { caseId: { in: cases } } });
+    await a.caseLawyer.deleteMany({ where: { caseId: { in: cases } } });
+    await a.caseClient.deleteMany({ where: { caseId: { in: cases } } });
+    await a.case.deleteMany({ where: { tenantId: { in: tenants } } });
+    await a.staffMember.deleteMany({ where: { tenantId: { in: tenants } } });
+    await a.lawyer.deleteMany({ where: { tenantId: { in: tenants } } });
+    await a.user.deleteMany({ where: { tenantId: { in: tenants } } });
+    await a.client.deleteMany({ where: { tenantId: { in: tenants } } });
+    await a.tenant.deleteMany({ where: { id: { in: tenants } } });
+    // Yalnız bu testin kendi dosyaları ve boşalan dizinleri; özyinelemeli fiziksel silme yok.
+    for (const name of fs.readdirSync(bucket)) fs.unlinkSync(join(bucket, name));
+    fs.rmdirSync(bucket); fs.rmdirSync(join(root, 'portal-documents')); fs.rmdirSync(root);
+    if (originalRoot === undefined) delete process.env.HUKUK_DATA_ROOT; else process.env.HUKUK_DATA_ROOT = originalRoot;
+  });
+
+  /** İş kayıtlarının tam görüntüsü: okuma / ret hâlinde önce ve sonra birebir aynı kalmalıdır. */
+  async function records() {
+    const tenants = [tenantId, foreignTenantId];
+    return {
+      messages: await a.portalMessage.findMany({ where: { tenantId: { in: tenants } }, orderBy: { id: 'asc' } }),
+      documents: await a.portalDocument.findMany({ where: { tenantId: { in: tenants } }, orderBy: { id: 'asc' } }),
+      notifications: await a.portalNotification.findMany({ where: { clientId: { in: [linked.clientId, noCase.clientId] } }, orderBy: { id: 'asc' } }),
+      audits: await a.auditLog.findMany({ where: { tenantId: { in: tenants } }, orderBy: { id: 'asc' } }),
+    };
+  }
+  const get = (path: string, actorId: string, principal: Principal = 'staff') =>
+    http(app.getHttpServer()).get(path).set('x-test-principal', principal).set('x-test-actor-id', actorId);
+  const post = (path: string, actorId: string, body: unknown = {}, principal: Principal = 'staff') =>
+    http(app.getHttpServer()).post(path).set('x-test-principal', principal).set('x-test-actor-id', actorId).send(body as any);
+  const read = (actorId: string, target: Target, query = '', principal?: Principal) => get(`/portal/admin/messages/${target.clientId}${query}`, actorId, principal);
+  const write = (actorId: string, target: Target, body: unknown = { content: 'Sentetik büro mesajı' }, principal?: Principal) => post(`/portal/admin/messages/${target.clientId}`, actorId, body, principal);
+  const markRead = (actorId: string, target: Target, principal?: Principal) => post(`/portal/admin/messages/${target.clientId}/${target.messageId}/read`, actorId, {}, principal);
+  const decide = (kind: 'approve' | 'reject', actorId: string, target: Target, principal?: Principal) => post(`/portal/admin/documents/${target.documentId}/${kind}`, actorId, {}, principal);
+  const content = (actorId: string, target: Target, principal?: Principal) => get(`/portal/admin/documents/${target.documentId}/content`, actorId, principal);
+  const pendingIds = async (actorId: string, principal?: Principal) =>
+    ((await get('/portal/admin/documents/pending', actorId, principal).expect(200)).body as any[]).map(row => row.id).sort();
+  const clientRows = async (actorId: string, principal?: Principal) =>
+    (await get('/portal/admin/messages/clients', actorId, principal).expect(200)).body as any[];
+  const contents = async (actorId: string, target: Target) =>
+    ((await read(actorId, target).expect(200)).body.messages as any[]).map(row => row.content);
+
+  describe('[1] kapsam içi kullanıcı dört işlemi de yapar', () => {
+    it.each([
+      ['dosyanın avukatı', () => lawyerId],
+      ['görme yetkili dosya personeli', () => staffId],
+    ] as Array<[string, () => string]>)('%s: okur, yazar, okundu yapar, belge kararı verir; her yazımın izi kendi adınadır', async (_label, actor) => {
+      expect((await clientRows(actor())).map(row => row.id)).toEqual([linked.clientId]);
+      expect(await pendingIds(actor())).toEqual([linked.documentId]);
+      expect(await contents(actor(), linked)).toEqual(['Genel mesaj']);
+
+      await write(actor(), linked, { content: 'Yanıt', caseId }).expect(201);
+      const sent = await a.portalMessage.findFirstOrThrow({ where: { tenantId, senderType: 'OFFICE' } });
+      expect(sent).toMatchObject({ clientId: linked.clientId, caseId, senderId: actor(), content: 'Yanıt' });
+
+      await markRead(actor(), linked).expect(201);
+      expect((await a.portalMessage.findUniqueOrThrow({ where: { id: linked.messageId } })).isRead).toBe(true);
+
+      await content(actor(), linked).expect(200);
+      await decide('approve', actor(), linked).expect(201);
+      expect(await a.portalDocument.findUniqueOrThrow({ where: { id: linked.documentId } })).toMatchObject({ status: 'APPROVED', reviewedBy: actor() });
+      const audits = await a.auditLog.findMany({ where: { tenantId }, orderBy: { createdAt: 'asc' } });
+      expect(audits.map(row => [row.entityType, row.action, row.userId])).toEqual([['PortalMessage', 'READ', actor()], ['PortalDocument', 'APPROVE', actor()]]);
+    });
+
+    it('ret kararı da kapsam içinde verilir', async () => {
+      await decide('reject', lawyerId, linked).expect(201);
+      expect((await a.portalDocument.findUniqueOrThrow({ where: { id: linked.documentId } })).status).toBe('REJECTED');
+    });
+  });
+
+  describe('[2] kapsam dışı kullanıcı her işlemde aynı reddi alır, kayıt değişmez', () => {
+    it.each([
+      ['dosyaya bağlı olmayan ADMIN', () => unrelatedAdminId, 'staff'],
+      ['dosyaya bağlı olmayan PARTNER (portal yetkilisi)', () => partnerId, 'staff'],
+      ['görme yetkisi olmayan dosya personeli', () => blindStaffId, 'staff'],
+      ['dosyası olmayan avukat', () => idleLawyerId, 'staff'],
+      ['başka büronun ortağı', () => foreignPartnerId, 'foreign-staff'],
+    ] as Array<[string, () => string, Principal]>)('%s: 404 ve yanıt, bulunmayan kaydınkiyle birebir aynı', async (_label, actor, principal) => {
+      const before = await records();
+      for (const target of [linked, MISSING]) {
+        expect((await read(actor(), target, '', principal).expect(404)).body).toEqual(CLIENT_404);
+        expect((await write(actor(), target, undefined, principal).expect(404)).body).toEqual(CLIENT_404);
+        expect((await write(actor(), target, { content: 'Sentetik', caseId }, principal).expect(404)).body).toEqual(CLIENT_404);
+        expect((await markRead(actor(), target, principal).expect(404)).body).toEqual(CLIENT_404);
+        expect((await decide('approve', actor(), target, principal).expect(404)).body).toEqual(DOCUMENT_404);
+        expect((await decide('reject', actor(), target, principal).expect(404)).body).toEqual(DOCUMENT_404);
+        expect((await content(actor(), target, principal).expect(404)).body).toEqual(DOCUMENT_404);
+      }
+      expect((await clientRows(actor(), principal)).map(row => row.id)).not.toContain(linked.clientId);
+      expect(await pendingIds(actor(), principal)).not.toContain(linked.documentId);
+      expect(await records()).toEqual(before);
+    });
+
+    it('karara bağlanmış belge kapsam dışına "daha önce incelenmiş" demez (404); kapsam içine 409 der', async () => {
+      await decide('approve', lawyerId, linked).expect(201);
+      const before = await records();
+      expect((await decide('reject', unrelatedAdminId, linked).expect(404)).body).toEqual(DOCUMENT_404);
+      expect((await decide('reject', staffId, linked).expect(409)).body.message).toBe('Bu belge daha önce incelenmiş');
+      expect(await records()).toEqual(before);
+    });
+
+    it('portalı kapalı müvekkil kapsam dışına "kapalı" demez (404); kapsam içine 409 der', async () => {
+      await a.client.update({ where: { id: linked.clientId }, data: { hasPortalAccess: false } });
+      const before = await records();
+      expect((await write(unrelatedAdminId, linked).expect(404)).body).toEqual(CLIENT_404);
+      expect((await write(lawyerId, linked).expect(409)).body.code).toBe('PORTAL_MESSAGE_RECIPIENT_CLOSED');
+      expect(await records()).toEqual(before);
+    });
+  });
+
+  describe('[3] bir dosyaya bağlı mesaj / belge yalnız o dosyada görevli olana açılır', () => {
+    it('konuşma, okunmamış sayısı, son mesaj ve bekleyen liste aynı süzgeçtedir', async () => {
+      expect(await contents(lawyerId, linked)).toEqual(['Genel mesaj']);
+      expect(await contents(otherLawyerId, linked)).toEqual(['Genel mesaj', 'Öteki dosyanın mesajı']);
+      expect((await clientRows(lawyerId))[0]).toMatchObject({ id: linked.clientId, unreadCount: 1, lastMessage: { content: 'Genel mesaj' } });
+      expect((await clientRows(otherLawyerId))[0]).toMatchObject({ id: linked.clientId, unreadCount: 2, lastMessage: { content: 'Öteki dosyanın mesajı' } });
+      expect(await pendingIds(lawyerId)).toEqual([linked.documentId]);
+      expect(await pendingIds(otherLawyerId)).toEqual([linked.documentId, caseDocumentId].sort());
+    });
+
+    it('öteki dosyanın mesajı imleç, okundu ve dosya işareti olarak da kullanılamaz; bulunmayanla aynı yanıt', async () => {
+      const hidden = { ...linked, messageId: caseMessageId, documentId: caseDocumentId };
+      const before = await records();
+      expect((await read(lawyerId, linked, `?before=${caseMessageId}`).expect(404)).body).toEqual(MESSAGE_404);
+      expect((await read(lawyerId, linked, '?before=bulunmayan-mesaj').expect(404)).body).toEqual(MESSAGE_404);
+      expect((await markRead(lawyerId, hidden).expect(404)).body).toEqual(MESSAGE_404);
+      expect((await markRead(lawyerId, { ...linked, messageId: 'bulunmayan-mesaj' }).expect(404)).body).toEqual(MESSAGE_404);
+      expect((await write(lawyerId, linked, { content: 'Sentetik', caseId: otherCaseId }).expect(400)).body).toEqual(CASE_REFERENCE_400);
+      expect((await write(lawyerId, linked, { content: 'Sentetik', caseId: 'bulunmayan-dosya' }).expect(400)).body).toEqual(CASE_REFERENCE_400);
+      expect((await decide('approve', lawyerId, hidden).expect(404)).body).toEqual(DOCUMENT_404);
+      expect((await content(lawyerId, hidden).expect(404)).body).toEqual(DOCUMENT_404);
+      expect(await records()).toEqual(before);
+
+      await markRead(otherLawyerId, hidden).expect(201);
+      await write(otherLawyerId, linked, { content: 'Dosya yanıtı', caseId: otherCaseId }).expect(201);
+      await decide('approve', otherLawyerId, hidden).expect(201);
+    });
+
+    it('gösterilen her mesaj okundu yapılabilir (okuma ile okundu aynı kuraldadır)', async () => {
+      for (const actor of [lawyerId, otherLawyerId, staffId]) {
+        for (const row of (await read(actor, linked).expect(200)).body.messages) {
+          await markRead(actor, { ...linked, messageId: row.id }).expect(201);
+        }
+        expect((await clientRows(actor))[0].unreadCount).toBe(0);
+      }
+    });
+  });
+
+  describe('[4] dosya bağı olmayan müvekkil — kim okur', () => {
+    it.each([
+      ['PARTNER', () => partnerId],
+      ['büro işlemi onay yetkili avukat', () => delegateId],
+    ] as Array<[string, () => string]>)('%s okur ve okundu yapar; satır dosyasız olduğunu söyler', async (_label, actor) => {
+      expect(await clientRows(actor())).toEqual([expect.objectContaining({ id: noCase.clientId, clientHasCase: false, unreadCount: 1 })]);
+      expect(await contents(actor(), noCase)).toEqual(['Dosyasız müvekkilin mesajı']);
+      await markRead(actor(), noCase).expect(201);
+      expect((await clientRows(actor()))[0].unreadCount).toBe(0);
+      expect(await a.auditLog.findMany({ where: { tenantId }, select: { action: true, userId: true, entityId: true } }))
+        .toEqual([{ action: 'READ', userId: actor(), entityId: noCase.messageId }]);
+      const pending = (await get('/portal/admin/documents/pending', actor()).expect(200)).body;
+      expect(pending).toEqual([expect.objectContaining({ id: noCase.documentId, clientHasCase: false, case: null })]);
+    });
+
+    it('okuyan yetkili yazamaz ve karar veremez: 409 açık neden, kayıt değişmez; belge içeriği açılmaz', async () => {
+      const before = await records();
+      for (const actor of [partnerId, delegateId]) {
+        const send = await write(actor, noCase).expect(409);
+        expect(send.body).toEqual({ code: 'PORTAL_CLIENT_CASE_REQUIRED', message: 'Müvekkilin bağlı olduğu bir dosya yok. Mesaj göndermek için önce bu müvekkille dosya açılmalıdır.' });
+        for (const kind of ['approve', 'reject'] as const) {
+          const denied = await decide(kind, actor, noCase).expect(409);
+          expect(denied.body).toEqual({ code: 'PORTAL_CLIENT_CASE_REQUIRED', message: 'Müvekkilin bağlı olduğu bir dosya yok. Belgeyi karara bağlamak için önce bu müvekkille dosya açılmalıdır.' });
+        }
+        expect((await content(actor, noCase).expect(404)).body).toEqual(DOCUMENT_404);
+      }
+      expect(await records()).toEqual(before);
+    });
+
+    it.each([
+      ['ADMIN', () => unrelatedAdminId, 'staff'],
+      ['başka dosyada görevli avukat', () => lawyerId, 'staff'],
+      ['başka dosyada görevli personel', () => staffId, 'staff'],
+      ['dosyası olmayan avukat', () => idleLawyerId, 'staff'],
+      ['başka büronun ortağı', () => foreignPartnerId, 'foreign-staff'],
+    ] as Array<[string, () => string, Principal]>)('%s hiçbirini yapamaz: bulunmayan kayıtla aynı 404', async (_label, actor, principal) => {
+      const before = await records();
+      expect((await read(actor(), noCase, '', principal).expect(404)).body).toEqual(CLIENT_404);
+      expect((await write(actor(), noCase, undefined, principal).expect(404)).body).toEqual(CLIENT_404);
+      expect((await markRead(actor(), noCase, principal).expect(404)).body).toEqual(CLIENT_404);
+      expect((await decide('approve', actor(), noCase, principal).expect(404)).body).toEqual(DOCUMENT_404);
+      expect((await decide('reject', actor(), noCase, principal).expect(404)).body).toEqual(DOCUMENT_404);
+      expect((await clientRows(actor(), principal)).map(row => row.id)).not.toContain(noCase.clientId);
+      expect(await pendingIds(actor(), principal)).not.toContain(noCase.documentId);
+      expect(await records()).toEqual(before);
+    });
+
+    it('dosya açılınca istisna biter: dosyada görevli kişi okur, yazar, karar verir; yetkili artık göremez', async () => {
+      const opened = (await a.case.create({ data: { tenantId, clientId: noCase.clientId, type: 'GENERAL_EXECUTION', fileNumber: `K11-YENI-${randomUUID()}` } })).id;
+      await a.caseClient.create({ data: { caseId: opened, clientId: noCase.clientId } });
+      const lawyer = await a.lawyer.findFirstOrThrow({ where: { userId: idleLawyerId } });
+      await a.caseLawyer.create({ data: { caseId: opened, lawyerId: lawyer.id } });
+
+      expect((await read(partnerId, noCase).expect(404)).body).toEqual(CLIENT_404);
+      expect((await markRead(partnerId, noCase).expect(404)).body).toEqual(CLIENT_404);
+      expect((await write(partnerId, noCase).expect(404)).body).toEqual(CLIENT_404);
+      expect((await decide('approve', partnerId, noCase).expect(404)).body).toEqual(DOCUMENT_404);
+
+      expect(await clientRows(idleLawyerId)).toEqual([expect.objectContaining({ id: noCase.clientId, clientHasCase: true })]);
+      expect(await contents(idleLawyerId, noCase)).toEqual(['Dosyasız müvekkilin mesajı']);
+      await markRead(idleLawyerId, noCase).expect(201);
+      await write(idleLawyerId, noCase).expect(201);
+      await decide('approve', idleLawyerId, noCase).expect(201);
+    });
+  });
+
+  describe('[5] salt okuyucu, pasif ve kiracısı uyuşmayan kullanıcı', () => {
+    it('hiçbir kayda bakılmadan 403: kayıt var / yok ayrımı yapılamaz, kayıt değişmez', async () => {
+      const viewer = await user(tenantId, 'VIEWER'); await lawyerOn(viewer, caseId); // dosyaya bağlı olsa da salt okuyucu
+      const passive = await user(tenantId, 'USER', { isActive: false }); await lawyerOn(passive, caseId);
+      const before = await records();
+      for (const [actor, principal] of [[viewer, 'staff'], [passive, 'staff'], ['bulunmayan-kullanici', 'staff'], [lawyerId, 'foreign-staff']] as Array<[string, Principal]>) {
+        for (const target of [linked, noCase, MISSING]) {
+          for (const request of [read(actor, target, '', principal), write(actor, target, undefined, principal), markRead(actor, target, principal),
+            decide('approve', actor, target, principal), decide('reject', actor, target, principal), content(actor, target, principal)]) {
+            expect((await request.expect(403)).body).toEqual({ code: 'CLIENT_READ_DENIED' });
+          }
+        }
+        expect((await get('/portal/admin/messages/clients', actor, principal).expect(403)).body).toEqual({ code: 'CLIENT_READ_DENIED' });
+        expect((await get('/portal/admin/documents/pending', actor, principal).expect(403)).body).toEqual({ code: 'CLIENT_READ_DENIED' });
+      }
+      // Belirteçteki rol de salt okuyucuysa yazma rotasının mevcut kapısı önce konuşur.
+      expect((await write(viewer, linked, undefined, 'viewer').expect(403)).body.code).toBe('VIEWER_WRITE_DENIED');
+      expect(await records()).toEqual(before);
+    });
+  });
+
+  describe('[6] görev, işlem sırasında geri alınırsa', () => {
+    /** İşlem açıldıktan sonra, ilk yazımdan önce aktörün dosya görevini öteki bağlantıdan kaldırır. */
+    const revokedAtStart = () => new Proxy(a, { get(target, key) {
+      if (key === '$transaction') return (fn: any, options: any) => target.$transaction(async tx => {
+        await b.caseLawyer.deleteMany({ where: { caseId, lawyer: { userId: lawyerId } } });
+        return fn(tx);
+      }, options);
+      const value = (target as any)[key]; return typeof value === 'function' ? value.bind(target) : value;
+    } }) as PrismaService;
+
+    it.each([
+      ['büro mesajı', (s: PortalService) => s.sendMessageFromOffice(linked.clientId, tenantId, 'Sentetik', lawyerId, 'Sentetik Personel')],
+      ['dosyaya bağlı büro mesajı', (s: PortalService) => s.sendMessageFromOffice(linked.clientId, tenantId, 'Sentetik', lawyerId, 'Sentetik Personel', caseId)],
+      ['okundu', (s: PortalService) => s.markClientMessageAsRead(linked.clientId, tenantId, linked.messageId, lawyerId)],
+      ['belge kararı', (s: PortalService) => s.reviewDocument(linked.documentId, tenantId, lawyerId, true)],
+    ] as Array<[string, (s: PortalService) => Promise<unknown>]>)('%s yazılmaz: 404, kayıt değişmez', async (_label, run) => {
+      const before = await records();
+      await expect(run(service(revokedAtStart()))).rejects.toMatchObject({ status: 404 });
+      expect(await records()).toEqual(before);
+    });
+  });
+});
