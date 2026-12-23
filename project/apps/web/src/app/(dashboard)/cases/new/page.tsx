@@ -4710,7 +4710,7 @@ function ClientDetailModal({ client, onClose, onSaved }: { client: any; onClose:
                 {isPerson && client.firstName && <div><span className="text-muted-foreground">Ad:</span> {client.firstName}</div>}
                 {isPerson && client.lastName && <div><span className="text-muted-foreground">Soyad:</span> {client.lastName}</div>}
                 {!isPerson && client.companyName && <div className="col-span-2"><span className="text-muted-foreground">Kurum:</span> {client.companyName}</div>}
-                {(client.tckn || client.identityNo) && <div><span className="text-muted-foreground">{isPerson ? 'TCKN:' : 'VKN:'}</span> <span className="font-mono">{client.tckn || client.identityNo}</span></div>}
+                {clientIdentityNo(client) && <div><span className="text-muted-foreground">{partyIdentityFields(client).identityNo ? 'TCKN:' : 'VKN:'}</span> <span className="font-mono">{clientIdentityNo(client)}</span></div>}
                 {client.taxOffice && <div><span className="text-muted-foreground">Vergi Dairesi:</span> {client.taxOffice}</div>}
                 {client.phone && <div><span className="text-muted-foreground">Telefon:</span> {client.phone}</div>}
                 {client.email && <div><span className="text-muted-foreground">E-posta:</span> {client.email}</div>}
@@ -5161,8 +5161,8 @@ function CreditorDirectoryPanel({
                       <span className="font-medium text-sm">{client.displayName || client.name}</span>
                     </div>
                     <div className="text-xs text-muted-foreground mt-0.5 flex flex-wrap gap-2">
-                      {(client.tckn || client.vkn || client.identityNo) && (
-                        <span className="font-mono">{client.tckn || client.vkn || client.identityNo}</span>
+                      {clientIdentityNo(client) && (
+                        <span className="font-mono">{clientIdentityNo(client)}</span>
                       )}
                       {client.phone && (
                         <span className="flex items-center gap-0.5">
@@ -5245,8 +5245,8 @@ function SelectedCreditorCard({ creditor, onRemove, onSaved }: { creditor: any; 
                 </span>
               </div>
               <div className="text-xs text-muted-foreground flex flex-wrap gap-2 mt-0.5">
-                {(creditor.tckn || creditor.vkn || creditor.identityNo) && (
-                  <span className="font-mono">{creditor.tckn || creditor.vkn || creditor.identityNo}</span>
+                {clientIdentityNo(creditor) && (
+                  <span className="font-mono">{clientIdentityNo(creditor)}</span>
                 )}
                 {creditor.phone && <span>{creditor.phone}</span>}
               </div>
