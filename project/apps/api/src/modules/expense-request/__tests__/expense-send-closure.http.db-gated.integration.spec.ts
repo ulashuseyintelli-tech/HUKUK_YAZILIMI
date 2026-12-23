@@ -52,7 +52,9 @@ dbDescribe('F07 K2 — sonucu belirsiz masraf gönderiminin gerekçeli kapatılm
     const asked = await world[action](of, id);
     expect(asked.body).toMatchObject({ approvalStatus: 'PENDING_APPROVAL' });
     await world.approve(of, asked.body.approvalRequestId);
-    world.smtp.script({ delays: { message: 'silent' } });
+    // İleti sunucuya ulaştıktan sonra bağlantı kopar: süre sınırıyla aynı belirsiz sonuç, 4 sn beklemeden. Süre sınırının kendisi
+    // slow-email-provider testinde ölçülür.
+    world.smtp.script({ delays: { message: 'drop' } });
     expect((await world[action](of, id)).body).toMatchObject({ success: false, reasonCode: 'DELIVERY_UNCERTAIN', retryable: false });
     world.smtp.script({});
     return asked.body.approvalRequestId;
