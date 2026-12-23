@@ -65,7 +65,7 @@ const buildPrisma = (officeOver: any = {}, taskOver: any = {}) => ({
   caseTaskEscalationEvent: { create: jest.fn().mockResolvedValue({}) },
 });
 
-const buildNotifier = (email: "SENT" | "FAILED" | "SKIPPED" = "SENT") => ({
+const buildNotifier = (email: "SENT" | "FAILED" | "UNCERTAIN" | "SKIPPED" = "SENT") => ({
   sendEmail: jest.fn().mockResolvedValue(email),
   sendSms: jest.fn().mockResolvedValue("SENT"),
 });
@@ -169,6 +169,19 @@ describe("CaseTaskEscalationService — RESPONSIBLE owner-rebind (G4b)", () => {
     expect(data.caseLastNotifiedLevel).toBeNull();
     expect(data.caseEscalationLevel).toBe("RESPONSIBLE");
     expect(eventOfType(prisma, "NOTIFICATION_FAILED")).toMatchObject({ toLevel: "RESPONSIBLE", deliveryStatus: "FAILED" });
+  });
+
+  it("K-EK-21: teslimi BELİRSİZ → guard ilerler (yeniden gönderilmez), gönderildi SAYILMAZ, iz UNCERTAIN", async () => {
+    const prisma = buildPrisma() as any;
+    const notifier = buildNotifier("UNCERTAIN") as any;
+    const svc = new CaseTaskEscalationService(prisma, notifier, { report: jest.fn().mockResolvedValue(undefined) } as any);
+
+    const res = await svc.processCaseTaskEscalations(D0);
+
+    expect(res).toEqual({ processed: 1, notified: 0, skipped: 0, failed: 1 });
+    expect(prisma.task.update.mock.calls[0][0].data.caseLastNotifiedLevel).toBe("RESPONSIBLE");
+    expect(eventOfType(prisma, "NOTIFICATION_SENT")).toBeUndefined();
+    expect(eventOfType(prisma, "NOTIFICATION_FAILED")).toMatchObject({ toLevel: "RESPONSIBLE", deliveryStatus: "UNCERTAIN" });
   });
 
   it("K-D2: RESPONSIBLE süresi doldu + hasTeamLead=false → MANAGER'a; TIER_ADVANCED", async () => {

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { OfficeService } from "../office/office.service";
 import { fetchWithTimeout } from "../../common/fetch-with-timeout.util";
+import { SmtpDelivery } from "../notification/smtp-delivery";
 import { normalizeTrPhone } from "./escalation-logic";
 import * as nodemailer from "nodemailer";
 
@@ -8,9 +9,11 @@ import * as nodemailer from "nodemailer";
  * Gönderim sonucu (PR-3b.2 retry-safety):
  *  - SENT: en az bir kanal gerçekten teslim etti → guard ilerler.
  *  - FAILED: sağlayıcı hatası/exception (geçici) → guard ilerlemez, sonraki tick retry.
+ *  - UNCERTAIN (K-EK-21): ileti sağlayıcıya verildi, yanıt gelmedi → iletilmiş OLABİLİR. "Gönderildi" sayılmaz ama
+ *    guard ilerler: kendiliğinden yeniden göndermek aynı iletiyi ikinci kez gönderebilir.
  *  - SKIPPED: gönderecek kimse/yapılandırma yok (benign) → guard ilerlemez (self-heal).
  */
-export type DispatchResult = "SENT" | "FAILED" | "SKIPPED";
+export type DispatchResult = "SENT" | "FAILED" | "UNCERTAIN" | "SKIPPED";
 
 /**
  * Tenant-bazlı ham e-posta/SMS gönderici (D-G1: OperationalEscalationService'ten DAVRANIŞ-KORUYAN
@@ -33,6 +36,7 @@ export class TenantNotifier {
   /**
    * Tenant SMTP ile ham e-posta gönderir (PR-3b.2).
    * SKIPPED: SMTP yapılandırılmamış. FAILED: gönderim exception'ı (retry). SENT: başarılı.
+   * UNCERTAIN: ileti verildikten sonra yanıt gelmedi (retry YOK).
    */
   async sendEmail(tenantId: string, to: string, subject: string, html: string): Promise<DispatchResult> {
     const s = await this.officeService.getFullSmtpSettings(tenantId).catch(() => null);
@@ -40,19 +44,21 @@ export class TenantNotifier {
       this.logger.warn(`E-posta skipped (SMTP yapılandırılmamış): tenant ${tenantId}`);
       return "SKIPPED";
     }
+    const delivery = new SmtpDelivery();
     try {
       const transporter = nodemailer.createTransport({
         host: s.smtpHost,
         port: s.smtpPort || 587,
         secure: s.smtpSecure || false,
         auth: { user: s.smtpUser, pass: s.smtpPass },
+        ...delivery.transportOptions,
       } as nodemailer.TransportOptions);
       const from = `"${s.smtpFromName || "Hukuk Bürosu"}" <${s.smtpFromEmail || s.smtpUser}>`;
       await transporter.sendMail({ from, to, subject, html });
       return "SENT";
     } catch (e: any) {
       this.logger.error(`Eskalasyon e-posta hatası (${to}): ${e?.message}`);
-      return "FAILED";
+      return delivery.messageStarted && delivery.classify(e) === "UNCERTAIN" ? "UNCERTAIN" : "FAILED";
     }
   }
 
@@ -60,6 +66,7 @@ export class TenantNotifier {
    * Tenant SMS sağlayıcısı ile ham SMS gönderir (PR-3b.2).
    * SKIPPED: sağlayıcı yok / numara geçersiz / desteklenmeyen sağlayıcı.
    * FAILED: sağlayıcı hata yanıtı veya exception (retry). SENT: başarılı.
+   * UNCERTAIN: istek gönderildi, süresinde yanıt gelmedi (retry YOK).
    */
   async sendSms(tenantId: string, to: string, message: string): Promise<DispatchResult> {
     const s = await this.officeService.getFullSmsSettings(tenantId).catch(() => null);
@@ -110,7 +117,7 @@ export class TenantNotifier {
       return "SKIPPED";
     } catch (e: any) {
       this.logger.error(`Eskalasyon SMS hatası (${to}): ${e?.message}`);
-      return "FAILED";
+      return e?.name === "AbortError" ? "UNCERTAIN" : "FAILED";
     }
   }
 }

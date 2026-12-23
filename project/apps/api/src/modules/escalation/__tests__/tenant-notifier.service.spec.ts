@@ -103,6 +103,11 @@ describe("TenantNotifier.sendSms", () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
+  it("K-EK-21: süresinde yanıt gelmedi (istek ulaşmış olabilir) → UNCERTAIN, FAILED (retry) değil", async () => {
+    mockFetch.mockRejectedValue(Object.assign(new Error("This operation was aborted"), { name: "AbortError" }));
+    expect(await build({ sms: SMS_OK("NETGSM") }).sendSms("t1", "05551112233", "msg")).toBe("UNCERTAIN");
+  });
+
   it("sağlayıcı exception (fetch throw) → FAILED", async () => {
     mockFetch.mockRejectedValue(new Error("network"));
     expect(await build({ sms: SMS_OK("NETGSM") }).sendSms("t1", "05551112233", "msg")).toBe("FAILED");

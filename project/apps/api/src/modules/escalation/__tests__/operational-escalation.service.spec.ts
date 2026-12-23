@@ -146,6 +146,24 @@ describe("OperationalEscalationService.processEscalations", () => {
     expect(eventOfType(prisma, "NOTIFICATION_FAILED")).toMatchObject({ toLevel: "STAFF", channel: "EMAIL", deliveryStatus: "FAILED" });
   });
 
+  it("K-EK-21: teslimi BELİRSİZ → guard ilerler (sonraki tur yeniden göndermez), gönderildi SAYILMAZ, iz UNCERTAIN", async () => {
+    const prisma = buildPrisma() as any;
+    prisma.staffMember.findMany.mockResolvedValue([
+      { id: "s1", firstName: "Bir", lastName: "Personel", email: "bir@buro.com" },
+      { id: "s2", firstName: "İki", lastName: "Personel", email: "iki@buro.com" },
+    ]);
+    // Alıcılardan birinde kesin hata, diğerinde belirsiz sonuç: belirsiz olan kazanır; yoksa ikinci kez gönderilirdi.
+    const notifier = { sendEmail: jest.fn().mockResolvedValueOnce("FAILED").mockResolvedValueOnce("UNCERTAIN"), sendSms: jest.fn() };
+    const svc = new OperationalEscalationService(prisma, notifier as any, { report: jest.fn().mockResolvedValue(undefined) } as any, {} as any);
+
+    const res = await svc.processEscalations(D0);
+
+    expect(res).toEqual({ processed: 1, notified: 0, skipped: 0, failed: 1 });
+    expect(prisma.task.update.mock.calls[0][0].data.lastNotifiedLevel).toBe("STAFF");
+    expect(eventOfType(prisma, "NOTIFICATION_SENT")).toBeUndefined();
+    expect(eventOfType(prisma, "NOTIFICATION_FAILED")).toMatchObject({ toLevel: "STAFF", channel: "EMAIL", deliveryStatus: "UNCERTAIN" });
+  });
+
   it("K2: tier ilerlemesi (STAFF→MANAGER, due) → TIER_ADVANCED + NOTIFICATION event yazılır", async () => {
     const prisma = buildPrisma() as any;
     const officeService = {

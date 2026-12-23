@@ -130,6 +130,23 @@ describe("ClientNotificationService.getNotificationOverview", () => {
     }
   });
 
+  it("K-EK-21: teslimi dogrulanamayan (UNCERTAIN) eskalasyon 'gonderildi' degil, basarisiz sayimindadir", async () => {
+    const { service } = buildService({
+      prisma: {
+        escalationEvent: {
+          groupBy: jest.fn().mockResolvedValue([
+            { deliveryStatus: "SENT", _count: { _all: 3 } },
+            { deliveryStatus: "FAILED", _count: { _all: 1 } },
+            { deliveryStatus: "UNCERTAIN", _count: { _all: 2 } },
+          ]),
+        },
+      },
+    });
+    const { stats } = await service.getNotificationOverview(tenantId);
+    expect(stats.last24hEscalationSent).toBe(3);
+    expect(stats.last24hEscalationFailed).toBe(3);
+  });
+
   it("simule NotificationQueue'ya ASLA dokunmaz", async () => {
     const { service, prisma } = buildService();
     await service.getNotificationOverview(tenantId);

@@ -32,6 +32,8 @@ export const OPENING_EXPENSE_EMAIL_REASON_CODES = [
   'TEMPLATE_FIELD_UNRESOLVED',
   'RECIPIENT_MISSING',
   'SMTP_NOT_CONFIGURED',
+  // K-EK-21: sunucuya ulaşılamadı / zamanında yanıt yok, ileti VERİLMEDİ (kesin gönderilmedi; yeniden denenebilir).
+  'DELIVERY_TEMPORARILY_UNAVAILABLE',
   'DELIVERY_REJECTED',
   'DELIVERY_UNCERTAIN',
   'DELIVERY_NOT_CONFIRMED',
@@ -47,6 +49,7 @@ export const EXPENSE_EMAIL_DISPATCH_FAILURE_REASONS = [
   'TEMPLATE_FIELD_UNRESOLVED',
   'RECIPIENT_MISSING',
   'SMTP_NOT_CONFIGURED',
+  'DELIVERY_TEMPORARILY_UNAVAILABLE',
   'DELIVERY_REJECTED',
   'DELIVERY_UNCERTAIN',
 ] as const;
@@ -141,6 +144,11 @@ const FAILURES: Record<OpeningExpenseEmailReasonCode, Omit<OpeningExpenseEmailFa
   SMTP_NOT_CONFIGURED: {
     message: `Büronun e-posta gönderim (SMTP) ayarları yapılmamış; masraf e-postası gönderilmedi. ${NOT_RESENT}`,
     requiredInfo: ['Büro Ayarları → SMTP ayarları'],
+    taskTitle: TITLE_NOT_SENT,
+  },
+  DELIVERY_TEMPORARILY_UNAVAILABLE: {
+    message: `E-posta sunucusuna ulaşılamadı ya da sunucu zamanında yanıt vermedi; masraf e-postası gönderilmedi. Lütfen birkaç dakika sonra tekrar deneyin. ${NOT_RESENT}`,
+    requiredInfo: ['Büro SMTP ayarlarının ve e-posta sunucusuna erişimin doğruluğu'],
     taskTitle: TITLE_NOT_SENT,
   },
   DELIVERY_REJECTED: {

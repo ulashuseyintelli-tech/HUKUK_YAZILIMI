@@ -263,6 +263,8 @@ src/modules/address-discovery/__tests__/client-info-email-template-escape-f08.sp
 # dis cagri kontrollu). Timeout/soket kopmasi BELIRSIZ; kimlik hatasi, zarf reddi, 5xx ve
 # baglantinin hic kurulmamasi KESIN ret.
 src/modules/notification/__tests__/email-provider-delivery-outcome.spec.ts
+# K-EK-21: uc e-posta tasiyicisinda 4 sn sinir; ileti verilmediyse kesin gonderilmedi, verildiyse belirsiz (gercek nodemailer, 127.0.0.1 sahte SMTP).
+src/modules/notification/__tests__/smtp-time-limit.spec.ts
 #
 #   C2 REVIEW AUTHORITY EXTENSION — CR-1 sozlesme kaniti (SAF, DB-siz)
 #     Owner RATIFIED 2026-08-03: INTAKE_REVIEW_CLAIM/FIELD_DECIDE/SUBMISSION_REJECT

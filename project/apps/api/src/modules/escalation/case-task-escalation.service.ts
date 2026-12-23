@@ -2,7 +2,7 @@ import { currentRecipientOffice, EscalationRecipients, escalationDeliveryCheck, 
 import { Injectable, Logger } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { PrismaService } from "../../prisma/prisma.service";
-import { TenantNotifier } from "./tenant-notifier.service";
+import { TenantNotifier, type DispatchResult } from "./tenant-notifier.service";
 import {
   computeCaseTaskEscalationUpdate,
   channelsForCaseTaskTier,
@@ -144,6 +144,14 @@ export class CaseTaskEscalationService {
           if (outcome.result === "SENT") {
             notified++;
             guardToPersist = upd.caseLastNotifiedLevel;
+          } else if (outcome.result === "UNCERTAIN") {
+            // K-EK-21: iletilmiş olabilir → guard ilerler, kendiliğinden yeniden gönderilmez; gönderildi de sayılmaz.
+            guardToPersist = upd.caseLastNotifiedLevel;
+            failed++;
+            this.logger.warn(
+              `Dosya görevi eskalasyon gönderiminin sonucu BELİRSİZ → yeniden gönderilmeyecek: ` +
+                `tenant ${tenant.id}, task ${task.id}, tier ${upd.notifyTier}`
+            );
           } else {
             guardToPersist = upd.caseLastNotifiedLevelOnFailure;
             if (outcome.result === "FAILED") {
@@ -158,7 +166,7 @@ export class CaseTaskEscalationService {
           }
 
           await this.recordEvent(tenant.id, task.caseId as string, task.id, {
-            eventType: `NOTIFICATION_${outcome.result}`,
+            eventType: `NOTIFICATION_${outcome.result === "UNCERTAIN" ? "FAILED" : outcome.result}`,
             toLevel: upd.notifyTier,
             channel: outcome.channels.length ? outcome.channels.join(",") : null,
             deliveryStatus: outcome.result,
@@ -317,7 +325,7 @@ export class CaseTaskEscalationService {
     tier: CaseTaskTier,
     now: Date,
     nextAt: Date | null
-  ): Promise<{ result: "SENT" | "FAILED" | "SKIPPED"; channels: string[]; emailRecipients: number; smsRecipients: number }> {
+  ): Promise<{ result: DispatchResult; channels: string[]; emailRecipients: number; smsRecipients: number }> {
     const { email, sms } = channelsForCaseTaskTier(tier);
     const resolve = () => this.resolveRecipients(tenantId, office, task, tier);
     const eligible = escalationDeliveryCheck(resolve);
@@ -337,6 +345,7 @@ export class CaseTaskEscalationService {
     const subject = caseTaskEscalationSubject(task, tier);
 
     let anySent = false;
+    let anyUncertain = false;
     let anyFailed = false;
     const channels: string[] = [];
     let emailRecipients = 0;
@@ -355,6 +364,7 @@ export class CaseTaskEscalationService {
         const html = buildCaseTaskEmailHtml({ recipientName: r.name, task, tier, now, nextAt });
         const r1 = await this.tenantNotifier.sendEmail(tenantId, r.email, subject, html);
         if (r1 === "SENT") anySent = true;
+        else if (r1 === "UNCERTAIN") anyUncertain = true;
         else if (r1 === "FAILED") anyFailed = true;
       }
     }
@@ -371,11 +381,13 @@ export class CaseTaskEscalationService {
         const msg = buildCaseTaskSmsText({ recipientName: r.name, task, now });
         const r2 = await this.tenantNotifier.sendSms(tenantId, r.phone, msg);
         if (r2 === "SENT") anySent = true;
+        else if (r2 === "UNCERTAIN") anyUncertain = true;
         else if (r2 === "FAILED") anyFailed = true;
       }
     }
 
-    const result = anySent ? "SENT" : anyFailed ? "FAILED" : "SKIPPED";
+    // Belirsiz teslim FAILED'den önce gelir: retry aynı iletiyi ikinci kez gönderebilir.
+    const result: DispatchResult = anySent ? "SENT" : anyUncertain ? "UNCERTAIN" : anyFailed ? "FAILED" : "SKIPPED";
     return { result, channels, emailRecipients, smsRecipients };
   }
 }

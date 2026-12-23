@@ -1,7 +1,7 @@
 import { limited } from '../../common/f03-boundary';
 import { buildMonthlyStatementDedupeKey, identifyMonthlyStatementPeriod } from '../client-statement/client-statement-monthly-period';
 import { assertClientObjectScope } from '../client/client-object-scope';
-import { Injectable, Logger, BadRequestException, NotFoundException, ForbiddenException, Optional } from "@nestjs/common";
+import { Injectable, Logger, BadRequestException, NotFoundException, ForbiddenException, Optional, ServiceUnavailableException } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import { looseCaseIdWhere } from "../case/case-view-scope.service";
 import { PrismaService } from "../../prisma/prisma.service";
@@ -9,11 +9,15 @@ import { OfficeService } from "../office/office.service";
 import { fetchWithTimeout } from "../../common/fetch-with-timeout.util";
 import { maskEmail, maskPhone } from "../../common/pii-mask.util";
 import * as nodemailer from "nodemailer";
+import { EMAIL_TEMPORARILY_UNAVAILABLE, SMTP_TEMPORARILY_UNAVAILABLE_REASON, SmtpDelivery } from '../notification/smtp-delivery';
 import { clientEmailRecipient } from './client-email-recipient';
 import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-send-approval.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isClientObjectInScope } from '../client/client-object-scope';
 import { CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS, CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES, type StatementDeliveryGuard } from '../client-statement/client-statement-delivery-ledger.contract';
+
+const BULK_DELIVERY_UNCERTAIN_MESSAGE =
+  'E-postanın gönderildiği doğrulanamadı; iletilmiş olabilir. Yeniden göndermeden önce alıcıyla teyit edin.';
 
 interface PoaRecentDeliveryOverviewRow {
   id: string;
@@ -411,7 +415,9 @@ export class ClientNotificationService {
     const last24hFailed = sumGroup(cnStatusGroups as any, "status", "FAILED");
     const last24hPending = sumGroup(cnStatusGroups as any, "status", "PENDING");
     const last24hEscalationSent = sumGroup(escDeliveryGroups as any, "deliveryStatus", "SENT");
-    const last24hEscalationFailed = sumGroup(escDeliveryGroups as any, "deliveryStatus", "FAILED");
+    // Teslimi doğrulanamayan (UNCERTAIN) eskalasyon "gönderildi" değildir; dikkat isteyen sayıma girer.
+    const last24hEscalationFailed =
+      sumGroup(escDeliveryGroups as any, "deliveryStatus", "FAILED") + sumGroup(escDeliveryGroups as any, "deliveryStatus", "UNCERTAIN");
 
     const poaExpiry = {
       pending: sumGroup(poaStatusGroups as any, "status", "PENDING"),
@@ -714,6 +720,23 @@ export class ClientNotificationService {
     }
   }
 
+  /**
+   * Büronun SMTP taşıyıcısı: süre sınırı ve aşama izleme tek yerden (K-EK-21).
+   * Çağıranlar: sendEmail, sendBulkEmail, testSmtpConnection.
+   */
+  private openSmtp(
+    settings: { smtpHost?: string | null; smtpPort?: number | null; smtpSecure?: boolean | null; smtpUser?: string | null; smtpPass?: string | null },
+    delivery: SmtpDelivery,
+  ): nodemailer.Transporter {
+    return nodemailer.createTransport({
+      host: settings.smtpHost,
+      port: settings.smtpPort || 587,
+      secure: settings.smtpSecure || false,
+      auth: { user: settings.smtpUser, pass: settings.smtpPass },
+      ...delivery.transportOptions,
+    } as nodemailer.TransportOptions);
+  }
+
   /** Provider hatasını response, persistence veya log yüzeyine vermeden önce temizler. */
   private sanitizeProviderError(message?: string): string {
     const raw = (message || "Gönderim başarısız").toString();
@@ -804,12 +827,8 @@ export class ClientNotificationService {
       }
     }
 
-    const transporter = nodemailer.createTransport({
-      host: smtpSettings.smtpHost,
-      port: smtpSettings.smtpPort || 587,
-      secure: smtpSettings.smtpSecure || false,
-      auth: { user: smtpSettings.smtpUser, pass: smtpSettings.smtpPass },
-    } as nodemailer.TransportOptions);
+    const delivery = new SmtpDelivery();
+    const transporter = this.openSmtp(smtpSettings, delivery);
 
     // Ek TAŞIMA-ONLY: içerik burada tutulmaz, yalnız nodemailer'a devredilir.
     const attachments = dto.attachments?.length
@@ -865,19 +884,27 @@ export class ClientNotificationService {
         html: safeHtmlBody,
       });
     } catch (error: any) {
-      // OWNER SAFETY: provider çağrısı BAŞLADIKTAN sonra outcome sınıflandırması.
-      // FAILED yalnız KESİN RED (kalıcı SMTP 5xx yanıtı). Diğer her şey (timeout/connection-reset/
-      // transport-exception/4xx/responseCode yok) = SONUÇ BELİRSİZ → PENDING KALIR (güvenli varsayılan;
-      // FAILED VARSAYILMAZ). Belirsizde teslim olmuş olabilir → kör resend duplicate riski.
+      // OWNER SAFETY: provider çağrısı BAŞLADIKTAN sonra outcome sınıflandırması (K-EK-21).
+      // FAILED yalnız iletinin KESİN gönderilmediği kanıtlıysa: kalıcı ret ya da ileti verilmeden önceki geçici hata
+      // (bağlantı / karşılama zaman aşımı, bağlantı reddi, 4xx). Diğer her şey (ileti verildikten sonra yanıt yok,
+      // kanıtsız hata) = SONUÇ BELİRSİZ → PENDING KALIR (güvenli varsayılan; FAILED VARSAYILMAZ). Belirsizde teslim
+      // olmuş olabilir → kör resend duplicate riski.
       const safeError = this.sanitizeProviderError(error?.message);
-      const rc = typeof error?.responseCode === "number" ? error.responseCode : undefined;
-      const definitiveRejection = rc !== undefined && rc >= 500 && rc < 600;
-      if (definitiveRejection) {
+      const failure = delivery.classify(error);
+      if (failure === "TEMPORARY") {
+        await this.prisma.clientNotification.update({
+          where: { id: notification.id },
+          data: { status: "FAILED", errorMessage: SMTP_TEMPORARILY_UNAVAILABLE_REASON },
+        });
+        this.logger.warn(`E-posta gönderilmedi; e-posta sunucusu geçici olarak kullanılamıyor: notif=${notification.id}`);
+        throw new ServiceUnavailableException(EMAIL_TEMPORARILY_UNAVAILABLE);
+      }
+      if (failure === "REJECTED") {
         await this.prisma.clientNotification.update({
           where: { id: notification.id },
           data: { status: "FAILED", errorMessage: safeError },
         });
-        this.logger.error(`E-posta kesin reddedildi (SMTP ${rc}): ${safeError}`);
+        this.logger.error(`E-posta kesin reddedildi (SMTP ${error?.responseCode ?? error?.code}): ${safeError}`);
         throw new BadRequestException(`E-posta gönderilemedi (kesin red)`);
       }
       // Belirsiz sonuç → PENDING kalır (FAILED yapılmaz), delivery-uncertain. Raw error kullanıcıya çıkmaz.
@@ -1596,15 +1623,7 @@ export class ClientNotificationService {
       throw new BadRequestException("SMTP ayarları yapılandırılmamış");
     }
 
-    const transporter = nodemailer.createTransport({
-      host: smtpSettings.smtpHost,
-      port: smtpSettings.smtpPort || 587,
-      secure: smtpSettings.smtpSecure || false,
-      auth: {
-        user: smtpSettings.smtpUser,
-        pass: smtpSettings.smtpPass,
-      },
-    } as nodemailer.TransportOptions);
+    const transporter = this.openSmtp(smtpSettings, new SmtpDelivery());
 
     try {
       await transporter.verify();
@@ -1661,28 +1680,20 @@ export class ClientNotificationService {
       throw new BadRequestException("Seçilen alıcıların hiçbirinde e-posta adresi yok");
     }
 
-    // Transporter oluştur
-    const transporter = nodemailer.createTransport({
-      host: smtpSettings.smtpHost,
-      port: smtpSettings.smtpPort || 587,
-      secure: smtpSettings.smtpSecure || false,
-      auth: {
-        user: smtpSettings.smtpUser,
-        pass: smtpSettings.smtpPass,
-      },
-    } as nodemailer.TransportOptions);
-
     // Her alıcıya e-posta gönder
     const results = { sent: 0, failed: 0, errors: [] as string[] };
     
     for (const recipient of validRecipients) {
+      const delivery = new SmtpDelivery();
+      let accepted = false;
       try {
-        await transporter.sendMail({
+        await this.openSmtp(smtpSettings, delivery).sendMail({
           from: smtpSettings.smtpFromEmail || smtpSettings.smtpUser,
           to: recipient.email!,
           subject: subject,
           text: `Sayın ${recipient.name},\n\n${message}`,
         });
+        accepted = true;
 
         // Bildirim kaydı oluştur
         if (type === "clients") {
@@ -1704,7 +1715,11 @@ export class ClientNotificationService {
         results.sent++;
       } catch (error: any) {
         results.failed++;
-        results.errors.push(`${recipient.email}: ${error.message}`);
+        const failure = accepted ? "UNCERTAIN" : delivery.classify(error);
+        results.errors.push(`${recipient.email}: ${
+          failure === "TEMPORARY" ? EMAIL_TEMPORARILY_UNAVAILABLE.message
+            : failure === "UNCERTAIN" ? BULK_DELIVERY_UNCERTAIN_MESSAGE
+              : error.message}`);
       }
     }
 
