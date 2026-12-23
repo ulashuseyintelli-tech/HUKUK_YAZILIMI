@@ -48,6 +48,7 @@ export class CaseStatusController {
   /// </remarks>
   // Dosya statüsünü değiştir
   @Post(':caseId/change')
+  @CaseViewScoped() // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok 404); kimlik metot düzeyinde → bu satır @UseGuards'ın ÜSTÜNDE kalır
   // F02-D / J-27: VIEWER dosya statüsü değiştiremez (finansal kapanış talebi dahil); kapalı kural, B4/B6 yüklemi.
   @UseGuards(JwtAuthGuard, F03ReadGuard, ViewerWriteDenyGuard)
   async changeStatus(

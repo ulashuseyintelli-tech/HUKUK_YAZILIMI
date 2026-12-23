@@ -10,7 +10,8 @@ import { WorkScopePermissionService } from '../work-scope-permission/work-scope-
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { decisionTime } from '../office-approval/approval-delegation-policy';
 import { TaskAssignmentService } from './task-assignment.service';
-import { TASK_VIEW_ALL_KEY, isTaskViewScopeEnabled, taskViewWhereFor } from './task-view-scope';
+import { CASE_VIEW_ALL_KEY, caseViewWhereFor, isCaseViewScopeEnabled } from '../case/case-view-scope';
+import { TASK_VIEW_ALL_KEY, isTaskViewScopeEnabled, taskViewWhereFor, taskWriteWhere } from './task-view-scope';
 import { TASK_HISTORY_EVENT } from './task-history';
 import { isAwaitingReview } from './task-review';
 import { afterCursor, poolPeople, retiredPosition } from './assignment-pool-policy';
@@ -101,10 +102,22 @@ export class AssignmentPoolService {
     }, { isolationLevel: 'RepeatableRead' });
   }
 
-  private async visibleTask(tx: Tx, tenantId: string, actor: string, id: string) {
+  /** Çağıran: receipt (önceki sonucun okunması). Görev görünüm kapsamı listeyle aynıdır. */
+  private async visibleTask(tx: Tx, tenantId: string, actor: string, id: string, cases: Prisma.CaseWhereInput | null = null) {
     const view = isTaskViewScopeEnabled()
       ? taskViewWhereFor(await this.scope.resolve(tx, tenantId, actor, TASK_VIEW_ALL_KEY), tenantId, actor) : null;
-    return tx.task.findFirst({ where: { tenantId, id, OR: [{ caseId: null }, { case: { tenantId } }], AND: view ?? [] } });
+    return tx.task.findFirst({ where: { tenantId, id, OR: [{ caseId: null }, { case: { tenantId } }],
+      AND: taskWriteWhere(tenantId, view, cases) } });
+  }
+
+  /**
+   * Çağıran: assign (atayan aktör ve kontrol edebilecek kişiler). K-EK-09: yazma, görev görünümüne ek olarak bağlı dosyanın
+   * görünümünü ister; kural `taskWriteWhere` içindedir. Bayrak kapalı → bugünkü davranış.
+   */
+  private async writableTask(tx: Tx, tenantId: string, actor: string, id: string) {
+    const cases = isCaseViewScopeEnabled()
+      ? caseViewWhereFor(await this.scope.resolve(tx, tenantId, actor, CASE_VIEW_ALL_KEY), tenantId, actor) : null;
+    return this.visibleTask(tx, tenantId, actor, id, cases);
   }
 
   private async receipt(tx: Tx, tenantId: string, actor: string, correlationId: string, fingerprint?: string) {
@@ -230,7 +243,7 @@ export class AssignmentPoolService {
     return this.execute(tenantId, actor, idempotencyKey, { operation: 'ASSIGN', taskId, poolId }, async tx => {
       const pool = await this.lockPool(tx, tenantId, poolId);
       if (!pool.isActive) throw missing();
-      const before = await this.visibleTask(tx, tenantId, actor, taskId);
+      const before = await this.writableTask(tx, tenantId, actor, taskId);
       if (!before) throw missing();
       const reviewers = before.reviewRequired ? await tx.user.findMany({
         where: { tenantId, isActive: true, OR: [{ role: 'ADMIN' }, { id: before.createdById ?? '' }] },
@@ -244,7 +257,7 @@ export class AssignmentPoolService {
       const user = await this.tasks.historyActor(tx, tenantId, actor);
       await this.tasks.lockCasesInTx(tx, tenantId, before.caseId);
       await this.tasks.lockTaskInTx(tx, tenantId, taskId);
-      const task = await this.visibleTask(tx, tenantId, actor, taskId);
+      const task = await this.writableTask(tx, tenantId, actor, taskId);
       if (!task) throw missing();
       this.tasks.assertUnchanged(before, task);
       if (task.assigneeId !== null || !['PENDING', 'IN_PROGRESS'].includes(task.status) || isAwaitingReview(task) ||
@@ -257,7 +270,7 @@ export class AssignmentPoolService {
       for (const { id } of reviewers) {
         const reviewer = people.get(id);
         if (reviewer?.person == null || (reviewer.role !== 'ADMIN' && id !== task.createdById)) continue;
-        if (await this.visibleTask(tx, tenantId, id, taskId)) independent.add(reviewer.person);
+        if (await this.writableTask(tx, tenantId, id, taskId)) independent.add(reviewer.person);
       }
       // Kilit beklerken izin günü değişmişse eski sırayla seçim yapma.
       const day = turkeyCalendarDate(checkedAt);

@@ -111,7 +111,7 @@ import { lockOperationOwnerInTx, validateResponsibleSelection } from "./responsi
 import { isTaskViewScopeEnabled, TASK_VIEW_ALL_KEY, taskViewWhereFor } from "../task/task-view-scope";
 import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
 import { isCaseViewScopeEnabled } from "./case-view-scope";
-import { CaseViewScopeService } from "./case-view-scope.service";
+import { CaseViewScopeService, requireCaseViewScope } from "./case-view-scope.service";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
 import type { ExpenseSendApprovalOutcome } from '../client-notification/expense-send-approval.service';
@@ -3815,27 +3815,34 @@ export class CaseService {
     return { success: true };
   }
 
-  async getStats(tenantId: string) {
+  /**
+   * K-EK-09 (FINAL R03): sayaçlar dosya listesiyle (`findAll`) AYNI görünüm kapsamındadır; büro geneli yalnız
+   * `office.cases.view_all` ALLOW ile. Bayrak kapalıyken koşul bugünkü hâliyle kalır.
+   * Çağıran: CaseController.getStats → GET /cases/stats.
+   */
+  async getStats(tenantId: string, actorUserId?: string) {
+    const caseFilter = await requireCaseViewScope(this.caseViewScopeService)?.caseRowFilter(tenantId, actorUserId);
+    const visible: Prisma.CaseWhereInput = caseFilter ? { tenantId, AND: [caseFilter] } : { tenantId };
     const [total, active, closed, thisMonth, ownerless, legalResponsibleMissing] = await Promise.all([
-      this.prisma.case.count({ where: { tenantId } }),
-      this.prisma.case.count({ where: { tenantId, status: "ACTIVE" } }),
-      this.prisma.case.count({ where: { tenantId, status: "CLOSED" } }),
+      this.prisma.case.count({ where: visible }),
+      this.prisma.case.count({ where: { ...visible, status: "ACTIVE" } }),
+      this.prisma.case.count({ where: { ...visible, status: "CLOSED" } }),
       this.prisma.case.count({
         where: {
-          tenantId,
+          ...visible,
           createdAt: {
             gte: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
           },
         },
       }),
       // M2-G5c: Sahipsiz = gerçek-kişi owner yok (responsibleLawyer/Staff ikisi de null); legacy sorumluPersonelId sayılmaz.
-      this.prisma.case.count({ where: { tenantId, responsibleLawyerId: null, responsibleStaffId: null } }),
+      this.prisma.case.count({ where: { ...visible, responsibleLawyerId: null, responsibleStaffId: null } }),
       // WP-3a: LEGAL_RESPONSIBLE_MISSING — aktif (status=ACTIVE) hukuki dosyada operasyon owner PERSONEL
       // (responsibleStaffId dolu) AMA hukuki sorumlu avukat YOK (CaseLawyer.isResponsible=true hiç yok).
       // Warn/report sinyali (kırmızı bayrak); BLOCK YOK. Legacy sorumluPersonelId bu sayıma girmez.
       this.prisma.case.count({
         where: {
-          tenantId,
+          ...visible,
           status: "ACTIVE",
           responsibleStaffId: { not: null },
           lawyers: { none: { isResponsible: true } },
@@ -3955,6 +3962,8 @@ export class CaseService {
    *
    * ASSIGN-4c: `sorumluPersonelId` (User) tenant'a ait mi doğrulanır (yoksa BadRequest);
    * updateMany sonrası tek özet `CASE` UPDATE audit'i üretilir (dosya-başına audit YOK).
+   * K-EK-09: yazma dosya kapsamı ister — bayrak açıkken listede aktörün göremediği (ya da var olmayan) TEK dosya varsa
+   * hiçbir dosya güncellenmez (404); büro geneli izin / bayrak kapalı → bugünkü davranış.
    *
    * @remarks Çağrıldığı yerler:
    * - CaseController.batchUpdate() → POST /cases/batch-update
@@ -3972,6 +3981,13 @@ export class CaseService {
     },
     userId: string, // WP-1c-2: user-driven toplu güncelleme → actor zorunlu
   ) {
+    // Prisma `in: undefined` süzgecini DÜŞÜRÜR: liste gönderilmezse büronun bütün dosyaları güncellenirdi → ilk okumadan önce ret.
+    if (!Array.isArray(caseIds) || caseIds.some((id) => typeof id !== "string" || !id)) {
+      throw new BadRequestException("Güncellenecek dosyalar geçerli bir liste olarak gönderilmelidir. Dosyaları yeniden seçip tekrar deneyin.");
+    }
+    const visible = await requireCaseViewScope(this.caseViewScopeService)?.visibleCaseIds(tenantId, userId, caseIds);
+    if (visible && caseIds.some((id) => !visible.has(id))) throw new NotFoundException("Dosya bulunamadı");
+
     // Lookup ID'lerinin bu tenant'a ait olduğunu kontrol et
     await this.validateLookupIds(tenantId, {
       riskId: updates.riskId,
@@ -4069,8 +4085,9 @@ export class CaseService {
     return { updatedCount: result.count };
   }
 
-  // Eksik UYAP kodlarını düzelt
-  async fixMissingUyapCodes(tenantId: string) {
+  // Eksik UYAP kodlarını düzelt (K-EK-09: bayrak açıkken yalnız aktörün görebildiği dosyalar)
+  async fixMissingUyapCodes(tenantId: string, actorUserId?: string) {
+    const caseFilter = await requireCaseViewScope(this.caseViewScopeService)?.caseRowFilter(tenantId, actorUserId);
     // UYAP kodu olmayan ama icra dairesi olan takipleri bul
     const casesWithoutUyap = await this.prisma.case.findMany({
       where: {
@@ -4080,6 +4097,7 @@ export class CaseService {
           { uyapBirimKodu: null },
           { uyapBirimKodu: '' },
         ],
+        ...(caseFilter ? { AND: [caseFilter] } : {}),
       },
       include: {
         executionOffice: {

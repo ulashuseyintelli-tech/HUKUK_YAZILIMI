@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
 import OpenAI from 'openai';
-import { DecisionType } from '@prisma/client';
+import { DecisionType, type Prisma } from '@prisma/client';
 import { sumAllocatedConfirmedCollections, sumAllocationHeldCollections } from '../../common/collection-confirmed.util';
 
 export interface AiSuggestion {
@@ -376,16 +376,17 @@ Bu dosya için tahsilat olasılığını ve tahmini süreyi hesapla.
   }
 
   // İstatistikler
-  async getAiStats(tenantId: string) {
+  async getAiStats(tenantId: string, caseFilter?: Prisma.CaseWhereInput) {
+    const ofCase = caseFilter ?? { tenantId }; // K-EK-09: süzgeç verilirse yalnız bu süzgece uyan dosyaların kararları
     const [totalDecisions, successfulDecisions, avgConfidence] = await Promise.all([
       this.prisma.decisionLog.count({
-        where: { case: { tenantId }, isAutomatic: true },
+        where: { case: ofCase, isAutomatic: true },
       }),
       this.prisma.decisionLog.count({
-        where: { case: { tenantId }, isAutomatic: true, outcome: 'SUCCESS' },
+        where: { case: ofCase, isAutomatic: true, outcome: 'SUCCESS' },
       }),
       this.prisma.decisionLog.aggregate({
-        where: { case: { tenantId }, isAutomatic: true },
+        where: { case: ofCase, isAutomatic: true },
         _avg: { confidence: true },
       }),
     ]);

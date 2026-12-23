@@ -3,6 +3,7 @@ import { CalendarService } from "./calendar.service";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
+import { CaseViewScopedBy } from "../case/case-view-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 
 // F02-D-2 dilim 5 (owner ek talimatı 30.10.2026): VIEWER takvim olayı oluşturamaz / güncelleyemez / silemez (3 yazma). Kapalı kural OWN-13 §51 / AK-1a / B4-B6 `ViewerWriteDenyGuard`; okuma uçları DEĞİŞMEZ.
@@ -33,6 +34,7 @@ export class CalendarController {
   }
 
   @Post("events")
+  @CaseViewScopedBy("body", "caseId", { optional: true }) // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok 404); dosyasız kayıt mevcut yetkisinde
   async createEvent(
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,
@@ -61,17 +63,19 @@ export class CalendarController {
       type?: string;
       location?: string;
       isCompleted?: boolean;
-    }
+    },
+    @CurrentUser("id") actorUserId?: string
   ) {
-    return this.service.updateEvent(tenantId, id, body);
+    return this.service.updateEvent(tenantId, id, body, this.caseVisibility(tenantId, actorUserId)); // K-EK-09
   }
 
   @Delete("events/:id")
   async deleteEvent(
     @CurrentUser("tenantId") tenantId: string,
-    @Param("id") id: string
+    @Param("id") id: string,
+    @CurrentUser("id") actorUserId?: string
   ) {
-    return this.service.deleteEvent(tenantId, id);
+    return this.service.deleteEvent(tenantId, id, this.caseVisibility(tenantId, actorUserId)); // K-EK-09
   }
 
   @Get("upcoming")
