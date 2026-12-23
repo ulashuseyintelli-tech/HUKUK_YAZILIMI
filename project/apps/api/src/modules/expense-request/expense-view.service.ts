@@ -4,6 +4,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
 import { sumOpenReimbursementReservations } from '@/modules/client-settlement/reimbursement-reservation';
 import { hasRecordedExpenseSend } from './expense-send-evidence';
+import { completedExpensePaymentReversalWhere } from './expense-payment-reversal-completed';
 import { EXPENSE_EMAIL_ATTEMPT_ACTIONS } from './opening-expense-email-outcome';
 import {
   EXPENSE_PAST_DUE_MARK_STATUSES,
@@ -368,7 +369,7 @@ export class ExpenseViewService {
         select: { action: true, details: true, createdAt: true },
       }),
       db.expensePaymentReversal.findMany({
-        where: { tenantId, expenseRequestId: expense.id, status: 'COMPLETED' },
+        where: { ...completedExpensePaymentReversalWhere(tenantId), expenseRequestId: expense.id },
         select: { expensePaymentId: true, completedAt: true },
       }),
       db.expenseAuditLog.findMany({

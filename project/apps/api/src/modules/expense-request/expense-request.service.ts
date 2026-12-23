@@ -22,6 +22,7 @@ import { EXPENSE_GATE_OPEN_STATUSES } from './expense-gate.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { capacityFromUser, isOfficeAdminCapacity } from '../policy-engine/effective-permission-mapping';
 import { expensePaymentReversalReason } from './expense-payment-reversal-http.dto';
+import { completedExpensePaymentReversalWhere } from './expense-payment-reversal-completed';
 import { normalizeExpensePayment, type PaymentInput } from './expense-payment-command';
 import { OfficeApprovalService } from '@/modules/office-approval/office-approval.service';
 import { ExpenseSendApprovalService } from '@/modules/client-notification/expense-send-approval.service';
@@ -945,7 +946,7 @@ export class ExpenseRequestService {
       // tamamlanmış ve tutarı ödemeye eşit ters kaydı olan ödeme. İptal ödeme, avans ve yevmiye satırlarına dokunmaz.
       const payments = await tx.expensePayment.findMany({
         where: { expenseRequestId: existing.id },
-        select: { amount: true, reversals: { where: { tenantId, kind: 'REVERSAL', status: 'COMPLETED' }, select: { amount: true } } },
+        select: { amount: true, reversals: { where: completedExpensePaymentReversalWhere(tenantId), select: { amount: true } } },
       });
       if (payments.some((payment) => !payment.reversals.some((reversal) => reversal.amount.eq(payment.amount)))) {
         throw new BadRequestException('Talebin ters çevrilmemiş ödemesi var; önce ödemenin tamamı ters çevrilmelidir');

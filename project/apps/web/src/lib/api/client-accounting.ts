@@ -201,6 +201,7 @@ export type MovementSourceType =
   | 'CLIENT_PAYOUT'
   | 'EXPENSE_REQUEST'
   | 'EXPENSE_PAYMENT'
+  | 'EXPENSE_PAYMENT_REVERSAL' // Y-55: ödeme geri alma; kendi tarihinde ayrı satır
   | 'CASE_BALANCE';
 
 export type MovementScopeGroup = 'CLIENT_SPECIFIC' | 'CASE_CONTEXT';
@@ -240,6 +241,8 @@ export interface ClientMovementsResult {
   page: number;
   pageSize: number;
   total: number;
+  /** Y-55: bu kurulumda ödeme geri alma kayıtları okunamıyor; satır yokluğu "geri alma yok" demek değildir. */
+  expensePaymentReversalsUnavailable?: true;
 }
 
 export interface MovementsParams {

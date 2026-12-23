@@ -2,6 +2,7 @@ import * as f03 from '../../common/f03-read-fields';
 import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
 import { readActiveAllocationHoldSummary } from '../collection/collection-allocation-hold';
 import {
   buildClientAccountingCurrencyScope,
@@ -124,6 +125,7 @@ export type MovementSourceType =
   | 'CLIENT_OFFSET'
   | 'EXPENSE_REQUEST'
   | 'EXPENSE_PAYMENT'
+  | 'EXPENSE_PAYMENT_REVERSAL' // Y-55: kesinleşmiş ödeme ters kaydı (veritabanı enum'u değil, yalnız okuma sözleşmesi)
   | 'CASE_BALANCE';
 
 /** A grubu (müvekkile özgü) vs B grubu (dosya geneli / paylaşılan bağlam). */
@@ -167,6 +169,8 @@ export interface ClientMovementsResult {
   page: number;
   pageSize: number;
   total: number;
+  /** Y-55: bu kurulumun veritabanı hakkı ters kaydı okumuyor; listede ödeme geri alma satırı OLMAYABİLİR (yok anlamına gelmez). */
+  expensePaymentReversalsUnavailable?: true;
 }
 
 export interface ClientMovementsOptions {
@@ -1009,6 +1013,38 @@ export class ClientSettlementReadService {
       });
     }
 
+    // 4b) Y-55: kesinleşmiş ödeme ters kaydı KENDİ tarihinde ayrı satırdır; 4'teki ödeme satırı silinmez ve değişmez.
+    // Kısıtlı profilde tablo okunamaz: satır yerine açık bilgi döner.
+    const reversals = f03.limited ? [] : await this.prisma.expensePaymentReversal.findMany({
+      where: { ...completedExpensePaymentReversalWhere(tenantId), expensePayment: epWhere },
+      select: {
+        id: true,
+        amount: true,
+        completedAt: true,
+        expensePayment: { select: { reference: true, expenseRequest: { select: { caseId: true, currency: true, case: { select: { fileNumber: true } } } } } },
+      },
+    });
+    for (const r of reversals) {
+      if (!r.completedAt || !inDate(r.completedAt)) continue;
+      const parent = r.expensePayment.expenseRequest;
+      movements.push({
+        id: `ep-rev:${r.id}`,
+        sourceType: 'EXPENSE_PAYMENT_REVERSAL',
+        sourceId: r.id,
+        scopeGroup: 'CLIENT_SPECIFIC',
+        occurredAt: r.completedAt.toISOString(),
+        caseId: parent.caseId,
+        caseNo: parent.case?.fileNumber ?? caseNo.get(parent.caseId) ?? '',
+        caseClientId: null,
+        label: 'Masraf tahsilatı geri alındı',
+        description: r.expensePayment.reference ?? null,
+        amount: r.amount.toString(),
+        currency: parent.currency ?? currency,
+        clientEffect: 'INCREASE_CLIENT_EXPENSE_DEBT',
+        status: 'REVERSED',
+      });
+    }
+
     // ---- B grubu: CASE_CONTEXT (dosya geneli — müvekkile atfedilmez; DISTINCT caseId, çift sayma yok) ----
     if (distinctCaseIds.length > 0) {
       // 5) Collection — borçludan tahsilat (CONFIRMED) + iptal/iade. Müvekkil carisine DOĞRUDAN etki yok.
@@ -1081,6 +1117,6 @@ export class ClientSettlementReadService {
 
     const total = filtered.length;
     const start = (page - 1) * pageSize;
-    return { items: filtered.slice(start, start + pageSize), page, pageSize, total };
+    return { items: filtered.slice(start, start + pageSize), page, pageSize, total, ...(f03.limited ? { expensePaymentReversalsUnavailable: true as const } : {}) };
   }
 }

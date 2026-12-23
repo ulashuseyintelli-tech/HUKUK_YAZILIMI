@@ -25,7 +25,7 @@ import {
   clientStatementApi,
   addDaysInput,
   STATEMENT_STATUS_LABELS,
-  CLIENT_STATEMENT_LINE_LABELS,
+  clientStatementLineLabel,
   type ClientStatement,
 } from '@/lib/api/client-statement';
 import { AccountingPanel } from './AccountingPanel';
@@ -244,7 +244,7 @@ function StatementDetail({ statement, currency, caseNo }: { statement: ClientSta
             {lines.map((l) => (
               <tr key={l.id}>
                 <td className="py-1 pr-2 whitespace-nowrap">{new Date(l.lineDate).toLocaleDateString('tr-TR')}</td>
-                <td className="py-1 pr-2">{CLIENT_STATEMENT_LINE_LABELS[l.lineType] ?? l.lineType}</td>
+                <td className="py-1 pr-2">{clientStatementLineLabel(l)}</td>
                 <td className="py-1 pr-2 whitespace-nowrap">{l.caseId ? (caseNo.get(l.caseId) ?? '—') : '—'}</td>
                 <td className="py-1 pr-2 text-right">{Number(l.debit) ? formatMoneyString(l.debit, cur) : '—'}</td>
                 <td className="py-1 pr-2 text-right">{Number(l.credit) ? formatMoneyString(l.credit, cur) : '—'}</td>

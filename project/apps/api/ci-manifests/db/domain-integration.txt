@@ -301,6 +301,9 @@ src/modules/client-settlement/__tests__/client-accounting-currency-scope.http.db
 #     NO_RECIPIENT): iki sirali + uc es zamanli kosu -> 1 gorev; ekstre / teslim defteri / bildirim 0; e-posta eklenince gorev durumu
 #     degismez (otomatik kapanis ve yeniden gonderim YOK). Duzeltmesiz kodla 9 testin 8'i DUSER (RED kanitlandi).
 src/modules/client-statement/__tests__/client-statement-f07-cancelled-and-no-recipient.http.db-gated.integration.spec.ts
+#   Y-55: kesinlesmis masraf odemesi ters kaydi ekstrede ve caride kendi tarihinde ayri satir; devir donemine gore duser; iki para
+#     birimi; ekstre kapanisi = cari bakiye; onceki ekstre degismez.
+src/modules/client-statement/__tests__/client-statement-expense-payment-reversal.http.db-gated.integration.spec.ts
 #
 #   DEBTOR-LIFECYCLE-ADJACENT-CI-COVERAGE-RECONCILIATION-P1-I11 (R02-E, MAP_NOW)
 #     collection-cancel-reversal.db-gated.integration.spec.ts: already follows the
