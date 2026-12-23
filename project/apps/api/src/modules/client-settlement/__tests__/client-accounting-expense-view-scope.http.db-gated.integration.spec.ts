@@ -13,6 +13,8 @@ import { CASE_VIEW_ALL_KEY } from '../../case/case-view-scope';
 import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
+import { PrismaService } from '../../../prisma/prisma.service';
+import { WorkScopePermissionService } from '../../work-scope-permission/work-scope-permission.service';
 import { ClientSettlementModule } from '../client-settlement.module';
 
 /**
@@ -186,12 +188,18 @@ describeDb('Y-40 — müvekkil carisinde masraf görünüm kapsamı (gerçek HTT
   });
 
   it('bayrak kapalıyken masraf kapsamı için ek sorgu yapılmaz', async () => {
-    const count = jest.spyOn(db.expenseRequest, 'count');
+    const prisma = app.get(PrismaService, { strict: false }); // uygulamanın KENDİ istemcisi (testin `db` istemcisi değil)
+    const count = jest.spyOn(prisma.expenseRequest, 'count');
+    const resolve = jest.spyOn(app.get(WorkScopePermissionService, { strict: false }), 'resolve');
     try {
       for (const path of PATHS) expect((await get(actors.none, path)).status).toBe(200);
-      expect(count).not.toHaveBeenCalled();
+      expect([count.mock.calls.length, resolve.mock.calls.length]).toEqual([0, 0]);
+      expenseFlag.on(); // karşı deney: casuslar gerçekten ölçüyor
+      for (const path of PATHS) expect((await get(actors.none, path)).status).toBe(403);
+      expect([count.mock.calls.length, resolve.mock.calls.length]).toEqual([6, 3]);
     } finally {
       count.mockRestore();
+      resolve.mockRestore();
     }
   });
 });
