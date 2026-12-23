@@ -147,13 +147,15 @@ describe('Y-61 — gönderim kapalıyken bekleyen aylık teslim (K-EK-23)', () =
   beforeEach(() => { mocks.recover.mockReset(); mocks.reopen.mockReset(); });
   afterEach(cleanup);
   const result = { enabled: true, target: { outcome: 'SKIPPED_OUTBOUND_DISABLED', reason: 'outbound-disabled' } };
-  const text = 'Gönderim kapalı; e-posta gönderilmedi, deneme hakkı düşmedi ve teslim bekliyor. Sistem yöneticisi gönderimi açtıktan sonra yeniden deneyin.';
+  const waiting = 'Gönderim kapalı; e-posta gönderilmedi, deneme hakkı düşmedi ve teslim bekliyor. Sistem yöneticisi gönderimi açtıktan sonra yeniden deneyin.';
+  const unchanged = 'Gönderim kapalı; e-posta gönderilmedi, deneme hakkı düşmedi ve teslim durumu değişmedi. Sistem yöneticisi gönderimi açtıktan sonra yeniden deneyin.';
   /** Z1 sunucusu: hiç denenmemiş (0 deneme) ve bildirim satırı olmayan teslim. */
   const held: MonthlyDeliveryRow = { ...row, attempts: 0, state: 'NOT_STARTED', canRecover: false, canReopen: true, clientName: 'Deneme Müvekkil' };
 
   it.each([
-    ['olağan tekrar', row, false], ['yeniden açma', { ...held, attempts: 3, state: 'EXHAUSTED' }, true], ['bekleyen satırı açma', held, true],
-  ])('%s: gönderimin kapalı olduğu ve teslimin beklediği söylenir; istek yinelenmez', async (_label, target, reopen) => {
+    ['olağan tekrar', row, false, unchanged], ['kapanmış teslimi açma', { ...held, attempts: 3, state: 'EXHAUSTED' }, true, unchanged],
+    ['bekleyen satırı açma', held, true, waiting],
+  ])('%s: gönderimin kapalı olduğu söylenir; yalnız hiç denenmemiş teslim için "bekliyor" denir; istek yinelenmez', async (_label, target, reopen, text) => {
     (reopen ? mocks.reopen : mocks.recover).mockResolvedValue(result);
     render(<MonthlyStatementDeliveryRecovery rows={[target]} onRefresh={async () => {}} />);
     fireEvent.click(screen.getByRole('button', { name: reopen ? 'Yeniden aç ve gönder' : 'Güvenli tekrar' }));
@@ -163,8 +165,23 @@ describe('Y-61 — gönderim kapalıyken bekleyen aylık teslim (K-EK-23)', () =
     expect(mocks.recover.mock.calls.length + mocks.reopen.mock.calls.length).toBe(1);
   });
 
-  it('hiç denenmemiş satır "Gönderim kapalı, bekliyor" der; durmuş (kapalı) teslim gibi yazılmaz', () => {
+  it.each([
+    ['yeniden açabilen', true, /hiç denenmedi; sonraki aylık koşuda bir kez denenir ya da şimdi gönderebilirsiniz ·/],
+    ['yetkisi olmayan', false, /hiç denenmedi; sonraki aylık koşuda bir kez denenir ·/],
+  ])('gönderim yeniden açıldıysa satır "kapalı" demez, bundan sonra ne olacağını yazar (%s)', (_label, canReopen, text) => {
+    render(<MonthlyStatementDeliveryRecovery rows={[{ ...held, canReopen }]} outboundDisabled={false} onRefresh={async () => {}} />);
+    expect(screen.getByText(/Gönderim kapalıyken bekletildi/).textContent).toMatch(text);
+    expect(screen.queryByText(/Gönderim kapalı, bekliyor/)).toBeNull();
+  });
+
+  it('gönderimin şu anki durumu bilinmiyorsa satır kapalı ya da açık olduğunu iddia etmez', () => {
     render(<MonthlyStatementDeliveryRecovery rows={[held]} onRefresh={async () => {}} />);
+    expect(screen.getByText(/2026-10/).textContent).toContain('Gönderim kapalıyken bekletildi, hiç denenmedi ·');
+    expect(screen.queryByText(/Gönderim kapalı, bekliyor|sonraki aylık koşuda|şimdi gönderebilirsiniz/)).toBeNull();
+  });
+
+  it('gönderim kapalıyken hiç denenmemiş satır "Gönderim kapalı, bekliyor" der; durmuş (kapalı) teslim gibi yazılmaz', () => {
+    render(<MonthlyStatementDeliveryRecovery rows={[held]} outboundDisabled onRefresh={async () => {}} />);
     expect(document.body.contains(screen.getByText(/Gönderim kapalı, bekliyor — hiç denenmedi; gönderim açılınca bir kez denenir/))).toBe(true);
     expect(screen.queryByText(/teslim kapalı/)).toBeNull();
   });
@@ -173,6 +190,6 @@ describe('Y-61 — gönderim kapalıyken bekleyen aylık teslim (K-EK-23)', () =
     render(<MonthlyStatementDeliveryRecovery rows={[{ ...held, attempts: 1 }, { ...held, statementId: 'b', state: 'RECIPIENT_MISSING', canReopen: false }]} onRefresh={async () => {}} />);
     expect(document.body.contains(screen.getByText(/Gönderim başlamadan durdu — teslim kapalı/))).toBe(true);
     expect(document.body.contains(screen.getByText(/e-posta adresi yok — teslim kapalı/))).toBe(true);
-    expect(screen.queryByText(/bekliyor/)).toBeNull();
+    expect(screen.queryByText(/bekliyor|bekletildi/)).toBeNull();
   });
 });
