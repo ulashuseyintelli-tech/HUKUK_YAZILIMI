@@ -17,6 +17,8 @@ import { toActionErrorMessage } from "@/lib/action-error";
  * - Dosya bu pencerede SEÇİLMEZ: açık dosyanın kimliği gönderilir.
  * - Yetkili /users okuması seçim içindir. Atamanın uygunluğu kayıtta sunucuda doğrulanır.
  * - Her gönderim bir makbuz taşır (`useManualTaskReceipt`): sonucu bilinmeyen gönderim kendiliğinden yinelenmez.
+ * - Atanan kişi dosyayı göremiyorsa sunucu yanıtı `assigneeWarning` taşır (Y-50): görev oluşmuştur, atama engellenmez;
+ *   uyarı okunana kadar pencere açık kalır ve form kapanır (ikinci görev gönderilemez).
  * - Başarısız kayıtta pencere açık kalır, girilen değerler korunur ve hata GÖRÜNÜR olur; başarı yan etkisi çalışmaz.
  */
 export interface CaseTaskCreateModalProps {
@@ -45,6 +47,7 @@ export function CaseTaskCreateModal({ caseId, caseLabel, onClose, onCreated }: C
   const [dueDate, setDueDate] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [assigneeBlind, setAssigneeBlind] = useState(false);
 
   const [assignees, setAssignees] = useState<AssigneeOptions>("loading");
   const [assigneeId, setAssigneeId] = useState("");
@@ -90,6 +93,7 @@ export function CaseTaskCreateModal({ caseId, caseLabel, onClose, onCreated }: C
     const version = saveVersion.current;
     const current = () => version === saveVersion.current;
     let declined = false;
+    let warned = false;
     setSaving(true);
     setError(null);
     try {
@@ -103,15 +107,20 @@ export function CaseTaskCreateModal({ caseId, caseLabel, onClose, onCreated }: C
       };
       const recorded = await receipt.submit(caseId, false, async (manualAttempt, expectedTaskId, renew) => {
         const input = { ...payload, manualAttempt, expectedTaskId };
+        const send = async (body: object) => {
+          const created = await api.createTask(body, AbortSignal.timeout(MANUAL_TASK_TIMEOUT_MS));
+          warned = !!created?.assigneeWarning;
+          return created;
+        };
         try {
-          return await api.createTask(input, AbortSignal.timeout(MANUAL_TASK_TIMEOUT_MS));
+          return await send(input);
         } catch (error) {
           const confirmation = taskLeaveConfirmation(error, payload.assigneeId);
           if (!confirmation) throw error;
           declined = !current() || !window.confirm(TASK_LEAVE_QUESTION) || !current();
           if (declined) throw error;
           renew();
-          return await api.createTask({ ...input, leaveConfirmation: confirmation }, AbortSignal.timeout(MANUAL_TASK_TIMEOUT_MS));
+          return await send({ ...input, leaveConfirmation: confirmation });
         }
       });
       if (!recorded) return;
@@ -126,8 +135,24 @@ export function CaseTaskCreateModal({ caseId, caseLabel, onClose, onCreated }: C
     }
     if (!isMounted()) return;
     onCreated();
-    onClose();
+    if (warned) setAssigneeBlind(true);
+    else onClose();
   });
+
+  if (assigneeBlind) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label="Görev oluşturuldu">
+        <div className="w-full max-w-lg space-y-4 rounded-xl bg-white px-6 py-4">
+          <p role="alert" className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            Görev oluşturuldu. Bu kişi dosyayı göremiyor; görevi tamamlayamaz. Kişiyi dosyaya ekleyin ya da görevi başka birine atayın.
+          </p>
+          <div className="flex justify-end">
+            <button type="button" onClick={onClose} className="rounded-lg bg-primary px-4 py-2 text-sm text-white hover:bg-primary/90">Tamam</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="case-task-create-title">

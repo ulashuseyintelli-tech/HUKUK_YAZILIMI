@@ -66,6 +66,28 @@ describe('CaseTaskCreateModal', () => {
     }, signal);
   });
 
+  it('Y-50: dosyayı göremeyen kişiye atamada görev oluşur, uyarı okunana kadar pencere açık kalır ve ikinci görev gönderilemez', async () => {
+    getUsers.mockResolvedValue({ data: { data: [active] } });
+    createTask.mockImplementation(async data => ({
+      ...await createdTask(data), assigneeWarning: { code: 'ASSIGNEE_CANNOT_VIEW_CASE', message: 'Bu kişi dosyayı göremiyor; görevi tamamlayamaz.' },
+    }));
+    const { onClose, onCreated } = mount();
+    fireEvent.change(await screen.findByLabelText('Atanan kişi'), { target: { value: 'u2' } });
+    fireEvent.change(screen.getByLabelText('Başlık *'), { target: { value: 'Atanan görev' } });
+    fireEvent.click(saveButton());
+    const warning = await screen.findByRole('alert');
+    expect(warning.textContent).toContain('Görev oluşturuldu.');
+    expect(warning.textContent).toContain('Bu kişi dosyayı göremiyor; görevi tamamlayamaz.');
+    expect(createTask).toHaveBeenCalledTimes(1);
+    expect(createTask.mock.calls[0][0]).toMatchObject({ assigneeId: 'u2', caseId: 'case-1' });
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Görevi Oluştur' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Tamam' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onCreated).toHaveBeenCalledTimes(1);
+  });
+
   it('boş açıklama ve tarih gönderilmez (tanımsız); varsayılan öncelik ORTA', async () => {
     createTask.mockImplementation(async data => createdTask(data));
     mount();
