@@ -1,6 +1,13 @@
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { LegalCaseStatus } from '@prisma/client';
+import { LegalCaseStatus, type Prisma } from '@prisma/client';
+import { AuditService } from '../audit/audit.service';
+import {
+  assertApprovalNotOlderThanFinancialClose,
+  assertNoPendingFinancialClose,
+  auditPendingFinancialCloseRefusal,
+  lockCaseStatus,
+} from './pending-financial-close';
 
 // Statü -> Otomasyon davranışı mapping (B.15)
 const STATUS_AUTOMATION_CONFIG: Record<LegalCaseStatus, 'ON' | 'OFF' | 'CONDITIONAL'> = {
@@ -89,6 +96,8 @@ export async function applyCaseStatusChange(
   actorUserId: string,
   reason?: string,
   approvalBinding?: CaseStatusApprovalBinding,
+  /** K-EK-04: işlem içinde dosyayı kilitleyip denetler, güncel satırı döner. Mali kapanışın kendi onayı bunu VERMEZ. */
+  lockAndCheck?: (tx: Prisma.TransactionClient) => Promise<{ caseStatus: LegalCaseStatus; isAutomationEnabled: boolean }>,
 ): Promise<any> {
   if (!newStatus || !KNOWN_STATUSES.has(newStatus)) {
     throw new BadRequestException(`Geçersiz statü değeri: ${String(newStatus)}`);
@@ -103,12 +112,13 @@ export async function applyCaseStatusChange(
     throw new NotFoundException('Dosya bulunamadı');
   }
 
-  const oldStatus = caseData.caseStatus;
-  const automationMode = STATUS_AUTOMATION_CONFIG[newStatus];
-  const nextAutomationEnabled = automationMode === 'OFF' ? false : caseData.isAutomationEnabled;
-  const automationChanged = caseData.isAutomationEnabled !== nextAutomationEnabled;
-
   const applyInTransaction = async (tx: any) => {
+    const current = lockAndCheck ? await lockAndCheck(tx) : caseData;
+    const oldStatus = current.caseStatus;
+    const automationMode = STATUS_AUTOMATION_CONFIG[newStatus];
+    const nextAutomationEnabled = automationMode === 'OFF' ? false : current.isAutomationEnabled;
+    const automationChanged = current.isAutomationEnabled !== nextAutomationEnabled;
+
     const updatedCase = await tx.case.update({
       where: { id: caseId },
       data: {
@@ -163,7 +173,11 @@ export async function applyCaseStatusChange(
 export class CaseStatusService {
   private readonly logger = new Logger(CaseStatusService.name);
 
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    // K-EK-04 ret kaydı (AuditModule küreseldir; uygulamada her zaman vardır).
+    @Optional() private readonly audit?: AuditService,
+  ) {}
 
   // Başlangıç statüsü doğrula (B.5)
   validateInitialStatus(status: LegalCaseStatus): void {
@@ -179,7 +193,10 @@ export class CaseStatusService {
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - CaseStatusController.changeStatus() → POST /case-status/:caseId/change
+  /// - OfficeApprovalExecutorService.applyValidatedIntent() → onaylanmış CHANGE_STATUS talebi
   /// P2b-2c-1 hardening: tenant-scoped lookup (cross-tenant/missing → NotFound 404) + truthful actorUserId = changedById.
+  /// K-EK-04: bekleyen mali kapanış onayı varken 409; onaylı talep, ondan sonra onaylanan kapanışı geri açamaz. Denetim dosya
+  /// kilidi altında yapılır.
   /// </remarks>
   // Statü değiştir (B.17)
   async changeStatus(
@@ -191,12 +208,28 @@ export class CaseStatusService {
     // OFFICE-A07: YALNIZ executor gecirir. Controller bu parametreyi HIC vermez.
     approvalBinding?: CaseStatusApprovalBinding,
   ): Promise<any> {
-    const result = await applyCaseStatusChange(
-      this.prisma, tenantId, caseId, newStatus, actorUserId, reason, approvalBinding,
+    const result = await auditPendingFinancialCloseRefusal(this.audit, { tenantId, caseId, actorUserId, refusedStatus: newStatus }, () =>
+      applyCaseStatusChange(this.prisma, tenantId, caseId, newStatus, actorUserId, reason, approvalBinding, async (tx) => {
+        const current = await lockCaseStatus(tx, tenantId, caseId);
+        await assertNoPendingFinancialClose(tx, tenantId, caseId);
+        if (approvalBinding) await assertApprovalNotOlderThanFinancialClose(tx, tenantId, caseId, approvalBinding.approvalRequestId);
+        return current;
+      }),
     );
 
     this.logger.log(`Case ${caseId} status changed to ${newStatus}`);
     return result;
+  }
+
+  /**
+   * K-EK-04 — erken ret: bekleyen mali kapanış varken ikinci onay talebi ya da teyit isteği üretilmesin.
+   *
+   * @remarks Çağrıldığı yer: CaseStatusController.changeStatus() → POST /case-status/:caseId/change (onay ve teyit kapılarından ÖNCE).
+   */
+  async assertNoPendingFinancialClose(tenantId: string, caseId: string, newStatus: LegalCaseStatus, actorUserId: string): Promise<void> {
+    await auditPendingFinancialCloseRefusal(this.audit, { tenantId, caseId, actorUserId, refusedStatus: newStatus }, () =>
+      assertNoPendingFinancialClose(this.prisma, tenantId, caseId),
+    );
   }
 
   // Statü listesi al

@@ -687,6 +687,25 @@ describe('PAYOUT-APPROVAL-2 (Tasarım B) ClientPayoutService.finalize', () => {
     expect(tx.clientPayout.create).not.toHaveBeenCalled();
   });
 
+  it('K-EK-09: bayrak açık + kapsam servisi bağlanmamış → 403 CASE_VIEW_SCOPE_UNRESOLVED; ödeme yazılmaz', async () => {
+    const flag = 'OFFICE_CASE_VIEW_SCOPE_ENABLED';
+    const previous = process.env[flag];
+    process.env[flag] = 'true';
+    try {
+      const { prisma, tx } = buildPrisma(OUT_1000);
+      const officeApproval = buildOfficeApprovalStub({ getByIdForTenant: jest.fn().mockResolvedValue(approvedRequest()) });
+      await expect(svc(prisma, officeApproval).finalize('t1', 'oar-1', DTO({ amount: '400' }), ACTOR)).rejects.toMatchObject({
+        status: 403,
+        response: { code: 'CASE_VIEW_SCOPE_UNRESOLVED' },
+      });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(tx.clientPayout.create).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env[flag];
+      else process.env[flag] = previous;
+    }
+  });
+
   it('payload drift: onaylanan tutar ≠ finalize tutarı → PAYOUT_FINALIZE_PAYLOAD_DRIFT ile reddedilir', async () => {
     const { prisma, tx } = buildPrisma(OUT_1000);
     // payloadHash amount=400 için hesaplı (approvedRequest default), finalize amount=999 ile çağrılıyor.
@@ -805,6 +824,22 @@ describe('M-4/J-08 payout approval validity and replay', () => {
     const office = buildOfficeApprovalStub();
     await expect(svc(prisma, office).requestPayout('t1', DTO(), ACTOR)).resolves.toEqual({ requested: true, approvalRequestId: 'oar-1', status: 'APPROVED' });
     expect(office.createPendingRequestInTransaction).not.toHaveBeenCalled();
+  });
+
+  it.each(['PENDING_APPROVAL', 'APPROVED'])('aynı anahtar farklı içerikle (%s talep) 409 alır; ortak onay motoruna gidilmez, mevcut talep dönmez', async (status) => {
+    const { prisma, tx } = buildPrisma();
+    tx.officeApprovalRequest.findUnique.mockResolvedValue(approval({ status }));
+    const office = buildOfficeApprovalStub();
+    await expect(svc(prisma, office).requestPayout('t1', DTO({ amount: '399' }), ACTOR)).rejects.toMatchObject({ response: { code: 'PAYOUT_APPROVAL_RENEWAL_CONFLICT' } });
+    expect(office.createPendingRequestInTransaction).not.toHaveBeenCalled();
+  });
+
+  it.each(['REJECTED', 'CANCELLED', 'REVISION_REQUESTED', 'EXPIRED'])('karara bağlanmış talebin (%s) anahtarı farklı içerikle bugünkü gibi yeni talep açar', async (status) => {
+    const { prisma, tx } = buildPrisma();
+    tx.officeApprovalRequest.findUnique.mockResolvedValue(approval({ id: 'eski', status }));
+    const office = buildOfficeApprovalStub();
+    await expect(svc(prisma, office).requestPayout('t1', DTO({ amount: '399' }), ACTOR)).resolves.toEqual({ requested: true, approvalRequestId: 'oar-1', status: 'PENDING_APPROVAL' });
+    expect(office.createPendingRequestInTransaction).toHaveBeenCalledTimes(1);
   });
 
   it('explicit expired renewal preserves financial identity and uses the existing transactional request mechanism', async () => {

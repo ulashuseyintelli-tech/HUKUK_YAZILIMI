@@ -144,6 +144,40 @@ dbDescribe('6a staff-attributed approval ledger — real Nest HTTP and disposabl
     expect(await snapshot()).toEqual(before);
   });
 
+  describe('F08 EK-3 — masraf talebi konusunda etiket her zaman talepten üretilir', () => {
+    const post = (body: Record<string, unknown>) => request(app.getHttpServer())
+      .post(`/client-approvals/case/${caseId}`).set('x-test-actor', lawyer).send({ clientId: client, title: 'Elle yazılan başlık (250 TRY)', ...body });
+    const stored = (id: string) => db.clientApprovalRequest.findUniqueOrThrow({ where: { id } });
+    const euroRequest = () => db.expenseRequest.create({
+      data: { tenantId: tenant, caseId, clientId: client, totalAmount: 250, currency: 'EUR', createdById: lawyer }, select: { id: true },
+    });
+
+    it('çağıranın farklı para birimli etiketi yok sayılır; saklanan, okunan ve müvekkile giden etiket talebin para birimini taşır', async () => {
+      const expense = await euroRequest();
+      const created = await post({ subjectType: 'EXPENSE_REQUEST', subjectId: expense.id, subjectLabel: 'Masraf talebi (250 TRY)' }).expect(201);
+      const label = `Masraf talebi #${expense.id.slice(0, 8)} (250 EUR)`;
+      expect(await stored(created.body.id)).toMatchObject({ subjectLabel: label, subjectId: expense.id, title: 'Elle yazılan başlık (250 TRY)' });
+      expect((await read(`/client-approvals/${created.body.id}`)).subjectLabel).toBe(label);
+
+      office.getOfficeIdentity.mockResolvedValueOnce({ name: 'Synthetic office' });
+      dispatcher.dispatch.mockResolvedValueOnce({ status: 'sent' });
+      await request(app.getHttpServer()).post(`/client-approvals/${created.body.id}/send`).set('x-test-actor', lawyer).send({}).expect(201);
+      expect(dispatcher.dispatch.mock.calls[0][2].tokens.subjectLabel).toBe(label);
+    });
+
+    it('talep kimliği verilmemişse elle yazılan tutar / para birimi yine saklanmaz (etiket boş kalır)', async () => {
+      for (const subjectId of [undefined, '  ']) {
+        const created = await post({ subjectType: 'EXPENSE_REQUEST', subjectId, subjectLabel: 'Masraf talebi (250 TRY)' }).expect(201);
+        expect(await stored(created.body.id)).toMatchObject({ subjectId: null, subjectLabel: null });
+      }
+    });
+
+    it.each(['OPERATION', 'OTHER'])('konu masraf talebi değilse (%s) çağıranın etiketi olduğu gibi korunur', async subjectType => {
+      const created = await post({ subjectType, subjectId: 'serbest-konu', subjectLabel: 'Haciz işlemi onayı (250 TRY)' }).expect(201);
+      expect(await stored(created.body.id)).toMatchObject({ subjectType, subjectId: 'serbest-konu', subjectLabel: 'Haciz işlemi onayı (250 TRY)' });
+    });
+  });
+
   describe('same-request transition concurrency — CL-R03', () => {
     async function pending(status: 'DRAFT' | 'SENT' = 'SENT') {
       return db.clientApprovalRequest.create({ data: {

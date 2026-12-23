@@ -73,7 +73,7 @@ function setup() {
   jest.spyOn(availability, "getAvailability").mockImplementation(async (_db, _t, ids) => new Map(ids.map(id => [id, result])));
   const workScope = { resolve: jest.fn().mockResolvedValue("DENY") } as unknown as WorkScopePermissionService;
   const assignments = new TaskAssignmentService(audit, availability, workScope);
-  const service = new TaskService(db, undefined, audit, undefined, assignments);
+  const service = new TaskService(db, workScope, audit, undefined, assignments); // TaskModule gibi: iki servis aynı izin servisini alır (K-EK-09)
   const controller = new TaskController(service, confirmations);
   return { tx, row, absence, audit, assignments, availability, service, controller, rows, result, confirmations };
 }

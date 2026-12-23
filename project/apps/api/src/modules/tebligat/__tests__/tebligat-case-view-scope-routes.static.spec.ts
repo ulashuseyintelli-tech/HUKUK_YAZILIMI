@@ -7,7 +7,14 @@ jest.mock("pdf-poppler", () => ({
 
 import { RequestMethod } from "@nestjs/common";
 import { GUARDS_METADATA, METHOD_METADATA, MODULE_METADATA, PATH_METADATA } from "@nestjs/common/constants";
-import { CASE_VIEW_SCOPE_OBJECT, CASE_VIEW_SCOPE_PARAM, CaseObjectViewScopeGuard, CaseViewScopeGuard } from "../../case/case-view-scope.guard";
+import {
+  CASE_VIEW_SCOPE_OBJECT,
+  CASE_VIEW_SCOPE_PARAM,
+  CASE_VIEW_SCOPE_SOURCE,
+  CaseObjectViewScopeGuard,
+  CaseViewScopeGuard,
+  CaseViewScopeSource,
+} from "../../case/case-view-scope.guard";
 import { CaseViewScopeModule } from "../../case/case-view-scope.module";
 import { TebligatController } from "../tebligat.controller";
 import { TebligatModule } from "../tebligat.module";
@@ -19,9 +26,11 @@ import { TebligatModule } from "../tebligat.module";
  *  - kendi kimliğiyle okunan → CaseObjectViewScopeGuard (tür + parametre yolda var);
  *  - `summary` → kapı handler içinde (sorgu parametresi `caseId`; DB spec'i davranışı ölçer);
  *  - dış sistem sorguları (DB okumaz) ve gölgedeki `pending-actions` → bilinçli olarak kapısız.
- * Yeni bir GET eklenirse bu envanter kırılır (sınıflandırılmadan geçmez). Yazım uçları kapsam kapısı TAŞIMAZ.
+ * Yeni bir GET eklenirse bu envanter kırılır (sınıflandırılmadan geçmez).
+ * K-EK-09 (owner 23.12.2026): yazım uçları da dosya kapsamı TAŞIR (oluşturma → gövdedeki dosya; diğerleri → tebligat satırı);
+ * tek istisna DB'ye dokunmayan toplu PTT sorgusudur. Davranışı tebligat-case-write-scope HTTP + PostgreSQL spec'i ölçer.
  */
-type Route = { key: string; method: string; scopeParam?: string; object?: { kind: string; param: string } };
+type Route = { key: string; method: string; scopeParam?: string; source?: CaseViewScopeSource; object?: { kind: string; param: string } };
 
 function routes(): Route[] {
   const proto = TebligatController.prototype as unknown as Record<string, object>;
@@ -34,7 +43,10 @@ function routes(): Route[] {
       const method = RequestMethod[Reflect.getMetadata(METHOD_METADATA, h) as number];
       const guards: unknown[] = Reflect.getMetadata(GUARDS_METADATA, h) ?? [];
       const r: Route = { key: `${method} tebligat/${String(path).replace(/^\/|\/$/g, "")}`.replace(/\/$/, ""), method };
-      if (guards.includes(CaseViewScopeGuard)) r.scopeParam = Reflect.getMetadata(CASE_VIEW_SCOPE_PARAM, h) ?? "caseId";
+      if (guards.includes(CaseViewScopeGuard)) {
+        r.scopeParam = Reflect.getMetadata(CASE_VIEW_SCOPE_PARAM, h) ?? "caseId";
+        r.source = Reflect.getMetadata(CASE_VIEW_SCOPE_SOURCE, h);
+      }
       if (guards.includes(CaseObjectViewScopeGuard)) r.object = Reflect.getMetadata(CASE_VIEW_SCOPE_OBJECT, h);
       return r;
     })
@@ -83,8 +95,15 @@ describe("F02 P3 Tebligat — dosyaya bağlı okuma rota envanteri (fail-closed)
     expect(order.indexOf("GET tebligat/pending-actions")).toBeGreaterThan(order.indexOf("GET tebligat/:id"));
   });
 
-  it("yazım uçları kapsam kapısı taşımaz; sınıf kapıları (JWT + VIEWER yazma reddi) aynı", () => {
-    expect(ALL.filter((r) => r.method !== "GET" && (r.scopeParam || r.object)).map((r) => r.key)).toEqual([]);
+  it("yazım uçları dosya kapsamı kapısı taşır (K-EK-09); kapısız tek yazım DB'ye dokunmayan toplu PTT sorgusudur", () => {
+    const writes = ALL.filter((r) => r.method !== "GET");
+    expect(writes.filter((r) => !r.scopeParam && !r.object).map((r) => r.key)).toEqual(["POST tebligat/ptt-track-bulk"]);
+    expect([byKey["POST tebligat"]?.scopeParam, byKey["POST tebligat"]?.source]).toEqual(["caseId", { from: "body", optional: false }]);
+    for (const r of writes.filter((x) => x.object)) expect([r.key, r.object]).toEqual([r.key, { kind: "tebligat", param: "id" }]);
+    expect(writes.filter((r) => r.object)).toHaveLength(7);
+  });
+
+  it("sınıf kapıları (JWT + VIEWER yazma reddi) aynı ve kapsam kapısından önce çalışır", () => {
     const cls: unknown[] = Reflect.getMetadata(GUARDS_METADATA, TebligatController) ?? [];
     expect(cls.map((g) => (g as { name?: string }).name)).toEqual(["JwtAuthGuard", "ViewerWriteDenyGuard"]);
   });

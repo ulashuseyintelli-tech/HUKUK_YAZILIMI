@@ -6,8 +6,8 @@
  */
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { OutboxScope } from './outbox-scope';
-import { assertCaseInScope, isCaseInScope } from './case-scope';
+import { isCaseVisibleInScope, OutboxScope } from './outbox-scope';
+import { assertCaseInScope, filterCaseIdsInScope, isCaseInScope } from './case-scope';
 
 export type EngineRunStatus = 'started' | 'succeeded' | 'failed';
 
@@ -131,6 +131,12 @@ export class EngineRunService {
     return runs.map((r: any) => this.toApiFormat(r));
   }
 
+  /** K-EK-09: kapsamdaki koşu kayıtlarında geçen dosya kimlikleri (görünür dosya süzgecinin girdisi). */
+  async getCaseIds(scope: OutboxScope): Promise<string[]> {
+    const rows = await (this.prisma as any).icrabotEngineRun.groupBy({ by: ['caseId'] });
+    return filterCaseIdsInScope(this.prisma as any, rows.map((row: { caseId: string }) => row.caseId), scope);
+  }
+
   /**
    * Son N gündeki run istatistikleri
    */
@@ -147,18 +153,20 @@ export class EngineRunService {
     // `IcrabotEngineRun` tenantId TASIMAZ ve `Case`'e Prisma relation'i YOKTUR; bu
     // yuzden kapsam, tek authoritative kaynak olan `Case.tenantId` ile parametreli
     // bir JOIN uzerinden kurulur (tenant'in tum case kimliklerini belleğe cekmeden).
-    const runs: Array<{ status: string; startedAt: Date; finishedAt: Date | null }> =
+    const rows: Array<{ caseId?: string; status: string; startedAt: Date; finishedAt: Date | null }> =
       scope.kind === 'platform'
         ? await (this.prisma as any).icrabotEngineRun.findMany({
             where: { startedAt: { gte: since } },
             select: { status: true, startedAt: true, finishedAt: true },
           })
         : await (this.prisma as any).$queryRaw`
-            SELECT r."status", r."startedAt", r."finishedAt"
+            SELECT r."caseId", r."status", r."startedAt", r."finishedAt"
             FROM "IcrabotEngineRun" r
             JOIN "Case" c ON c."id" = r."caseId"
             WHERE r."startedAt" >= ${since} AND c."tenantId" = ${scope.tenantId}
           `;
+
+    const runs = rows.filter((run) => isCaseVisibleInScope(run.caseId, scope)); // K-EK-09
 
     let succeeded = 0;
     let failed = 0;

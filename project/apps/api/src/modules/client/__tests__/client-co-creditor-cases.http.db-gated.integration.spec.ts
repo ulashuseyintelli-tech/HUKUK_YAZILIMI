@@ -83,7 +83,7 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
     const moduleRef = await Test.createTestingModule({
       controllers: [ClientController],
       providers: [
-        { provide: ClientService, useFactory: () => new ClientService(db, new AuditService(db), {} as never) },
+        { provide: ClientService, useFactory: () => new ClientService(db, new AuditService(db), {} as never, undefined, undefined, undefined, scopeService) },
         { provide: ClientIntakeLinkService, useValue: {} },
         { provide: ClientCasesReadService, useFactory: () => new ClientCasesReadService(db, scopeService) },
       ],
@@ -153,7 +153,7 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
     await link('k6', 'B', 'ALACAKLI');
     await link('k6', 'A', 'MUDAHIL');
     await link('k6', 'C', 'MUDAHIL');
-    // (7) arşivli: listede yok, sayımda var (değişmeyen mevcut davranış)
+    // (7) arşivli: listede de sayımda da yok (FINAL-R03 D05-5: tek tanım)
     await mkCase('k7', T, { clientId: client.A, isArchived: true });
     await link('k7', 'A', 'ALACAKLI');
     await mkCase('k7b', T, { clientId: null, isArchived: true });
@@ -337,11 +337,11 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
     const countsFrom = (rows: Array<{ id: string; _count?: { cases: number } }>) =>
       Object.fromEntries(Object.entries(client).filter(([, id]) => rows.some((row) => row.id === id)).map(([key, id]) => [key, rows.find((row) => row.id === id)?._count?.cases]));
 
-    it('liste: A, B, C için kurala göre ayrık dosya sayısı (arşivli dahil; başka büro ve alacaklı olmayan rol hariç)', async () => {
+    it('liste: A, B, C için kurala göre ayrık dosya sayısı (arşivli, başka büro ve alacaklı olmayan rol hariç)', async () => {
       const rows = (await get(u.full, '/clients').expect(200)).body.data;
-      // A: k1,k2,k3,k4,k5 + arşivli k7,k7b = 7 (eski sayım yalnız Case.clientId: k1,k5,k7 = 3). B: k2,k6. C: yalnız MUDAHIL → 0.
+      // A: k1,k2,k3,k4,k5; arşivli k7,k7b sayılmaz (D05-5). B: k2,k6. C: yalnız MUDAHIL → 0.
       // G: Case.clientId = G, kendi CaseClient satırı MUDAHIL → birincil yoldan tam 1.
-      expect(countsFrom(rows)).toEqual({ A: 7, B: 2, C: 0, G: 1 });
+      expect(countsFrom(rows)).toEqual({ A: 5, B: 2, C: 0, G: 1 });
       for (const row of rows) expect(Object.keys(row._count)).toEqual(['cases']);
       const forG = await get(u.full, `/clients/${client.G}/cases`).expect(200);
       expect(forG.body).toMatchObject({ total: 1, cases: [{ id: k.g1, clientRole: 'ALACAKLI' }] });
@@ -354,7 +354,7 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
 
     it('arama yolu aynı sayıları verir', async () => {
       const rows = (await get(u.full, `/clients?search=${suffix}`).expect(200)).body.data;
-      expect(countsFrom(rows)).toEqual({ A: 7, B: 2, C: 0, G: 1 });
+      expect(countsFrom(rows)).toEqual({ A: 5, B: 2, C: 0, G: 1 });
     });
 
     it('müvekkil sayısından bağımsız sabit sorgu: liste için TEK sayım sorgusu; belleğe CaseClient / Case satırı çekilmez', async () => {
@@ -417,10 +417,10 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
       });
     });
 
-    it('değişmeyen mevcut davranış: `_count.cases` dosya görünüm kapsamıyla DARALMAZ', async () => {
+    it('D05-5: `_count.cases` dosya görünüm kapsamıyla DARALIR (müvekkil ekranındaki total ile aynı)', async () => {
       await withFlag('true', async () => {
         const rows = (await get(u.narrow, '/clients').expect(200)).body.data;
-        expect(rows.find((row: { id: string }) => row.id === client.A)._count.cases).toBe(7);
+        expect(rows.find((row: { id: string }) => row.id === client.A)._count.cases).toBe(1); // yalnız k3
       });
     });
 

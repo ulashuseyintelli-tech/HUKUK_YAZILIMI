@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { api } from "@/lib/api";
+import { toActionErrorMessage } from "@/lib/action-error";
 import { FileText, Calculator, Loader2, Download, Search } from "lucide-react";
 import { turkeyToday } from "@/lib/turkey-calendar";
 
@@ -70,8 +71,9 @@ export function CaseDebtReport() {
       if (calculationDate) params.append("calculationDate", calculationDate);
       const res = await api.get(`/reports/case-debt/${caseId}?${params}`);
       setReport(res.data?.data);
-    } catch (err: any) {
-      setError(err.response?.data?.message || "Rapor yüklenemedi");
+    } catch (err) {
+      // Sunucunun iletisi hata nesnesinin gövdesindedir; kapsam dışı dosya var olmayanla aynı "Dosya bulunamadı"yı alır (K-EK-09).
+      setError(toActionErrorMessage(err, "Rapor yüklenemedi"));
       setReport(null);
     } finally {
       setLoading(false);

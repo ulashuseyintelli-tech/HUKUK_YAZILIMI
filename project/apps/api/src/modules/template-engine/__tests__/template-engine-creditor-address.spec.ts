@@ -161,8 +161,8 @@ describe('ARC-07 I07 — TemplateEngineService.getCaseData creditors[] adres ret
  * FINAL-R01 B15-6a — `getCaseData()` kayıtlı vergi dairesini (Client.taxOffice / Debtor.taxOffice) taşır.
  *
  * Kusur: eşleme `taxOffice` alanını hiç taşımıyordu; kayıt dolu olsa bile resmî çıktı ilçeyi basıyordu.
- * Vergi dairesi BOŞKEN alan taşınmaz (anahtar yok): ilçe yedeği ve üretim kaydı veri parmak izi aynen kalır
- * (yedeğin kaldırılması B15-6b owner kararıdır; bu testler ona dokunmaz). Veri sentetiktir.
+ * Vergi dairesi BOŞKEN alan taşınmaz (anahtar yok): üretim kaydı veri parmak izi aynen kalır. Çıktıdaki ilçe yedeği
+ * F08 EK-4 kararıyla kalktı (bkz. template-engine-creditor-address-once-f08.spec.ts). Veri sentetiktir.
  */
 describe('FINAL-R01 B15-6a — TemplateEngineService.getCaseData kayıtlı vergi dairesi', () => {
   const SYNTHETIC_VKN = '1234567890';
@@ -229,7 +229,7 @@ describe('FINAL-R01 B15-6a — TemplateEngineService.getCaseData kayıtlı vergi
   });
 
   it.each([[null], [undefined], [''], ['   ']])(
-    '[9] karşı örnek — vergi dairesi BOŞ (%p): alan taşınmaz, serileştirilmiş veri bugünkü ile aynı (ilçe yedeği sürer)',
+    '[9] karşı örnek — vergi dairesi BOŞ (%p): alan taşınmaz, serileştirilmiş veri aynı kalır (çıktıda ilçe yedeği yoktur: F08 EK-4)',
     async (empty) => {
       const data: any = await (buildCompanyService(empty, empty) as any).getCaseData('case-1', 'tenant-1');
       // Serileştirilmiş biçim üretim kaydı veri parmak izinin girdisidir: anahtar YOK = parmak izi değişmez.
