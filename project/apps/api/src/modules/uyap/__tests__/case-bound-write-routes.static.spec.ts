@@ -20,7 +20,7 @@ const MODULES_DIR = resolve(__dirname, "../..");
 const MODULES = [
   "uyap", "uyap-export", "icrabot", "document", "ocr", "payment-instruction", "tebligat", "bank", "accounting-journal",
   "case-collateral", "case-instrument", "case-judgment", "case-lease", "claim-item", "claim-liability",
-  "case-balance", "cost-package", "expense-block-reason", "group",
+  "case-balance", "cost-package", "expense-block-reason", "group", "precautionary-order", "related-lawsuits",
 ];
 
 type WriteClass = "KAPILI" | "KAPILI_ICERDE" | "DOSYA_DISI" | "KARANTINA";
@@ -252,6 +252,21 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["DELETE /groups/:id", "DOSYA_DISI", GROUP_NOTE],
     ["POST /cases/:caseId/groups/:groupId", "KAPILI", ""],
     ["DELETE /cases/:caseId/groups/:groupId", "KAPILI", ""],
+  ],
+  "precautionary-order/precautionary-order.controller.ts": [
+    ["POST /precautionary-orders", "KAPILI", ""],
+    ["PUT /precautionary-orders/:id", "KAPILI", ""],
+    ["POST /precautionary-orders/:id/apply", "KAPILI", ""],
+    ["POST /precautionary-orders/:id/lift", "KAPILI", ""],
+    ["DELETE /precautionary-orders/:id", "KAPILI", ""],
+    ["POST /precautionary-orders/:id/costs", "KAPILI", ""],
+    ["PUT /precautionary-orders/costs/:costId", "KAPILI", ""],
+    ["DELETE /precautionary-orders/costs/:costId", "KAPILI", ""],
+  ],
+  "related-lawsuits/related-lawsuits.controller.ts": [
+    ["POST /related-lawsuits/check-available", "DOSYA_DISI", "gövdedeki takip türü / tarihlerden saf kural hesabı; DB okumaz / yazmaz"],
+    ["POST /related-lawsuits/recommendations", "DOSYA_DISI", "gövdedeki takip türü / tarihlerden saf kural hesabı; DB okumaz / yazmaz"],
+    ["POST /related-lawsuits/prepare/karsiliksiz-cek", "DOSYA_DISI", "gövdedeki taraf ve çek bilgisinden saf metin; DB okumaz / yazmaz"],
   ],
 };
 

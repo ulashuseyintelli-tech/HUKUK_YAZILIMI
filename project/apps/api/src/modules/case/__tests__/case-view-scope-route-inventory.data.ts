@@ -791,12 +791,12 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /portal/admin/messages/:clientId", "YAZIM", ""],
   ],
   "precautionary-order/precautionary-order.controller.ts": [
-    ["POST /precautionary-orders", "YAZIM", ""],
+    ["POST /precautionary-orders", "KAPILI", ""],
     ["GET /precautionary-orders/:id", "KAPILI", ""],
     ["GET /precautionary-orders/case/:caseId", "KAPILI", ""],
-    ["POST /precautionary-orders/:id/apply", "YAZIM", ""],
-    ["POST /precautionary-orders/:id/lift", "YAZIM", ""],
-    ["POST /precautionary-orders/:id/costs", "YAZIM", ""],
+    ["POST /precautionary-orders/:id/apply", "KAPILI", ""],
+    ["POST /precautionary-orders/:id/lift", "KAPILI", ""],
+    ["POST /precautionary-orders/:id/costs", "KAPILI", ""],
     ["GET /precautionary-orders/:id/costs/total", "KAPILI", ""],
   ],
   "related-lawsuits/related-lawsuits.controller.ts": [
