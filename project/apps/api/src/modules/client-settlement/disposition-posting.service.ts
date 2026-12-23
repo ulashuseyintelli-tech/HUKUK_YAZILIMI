@@ -310,6 +310,8 @@ export class DispositionPostingService {
       actor?.userId ?? null,
     );
 
+    const messageScope = lines.some((l) => REIMBURSEMENT_TYPES.has(l.type)) ? await this.postExpenseMessageScope(tenantId, actor.userId) : null;
+
     await this.prisma.$transaction(async (tx) => {
       // B4+B10: YETKILI aktor kontrolu. Yukaridaki isApproverEligible yalniz UCUZ ERKEN-FAIL'dir; yetki
       // iptaliyle serilesen, VIEWER'i reddeden karar burada, ILK finansal yazimdan ONCE verilir.
@@ -388,7 +390,13 @@ export class DispositionPostingService {
           const remaining = await this.readService.computeExpenseRemaining(tx, tenantId, l.expenseRequestId, er.totalAmount, er.paidTotal);
           const reimbAmount = new Prisma.Decimal(l.amount);
           if (reimbAmount.gt(remaining)) {
-            throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.EXCEEDS_REMAINING, `Reimbursement tutarı (${reimbAmount.toString()}) masraf kalanını (${remaining.toString()}) aşamaz (line ${l.id})`);
+            // Y-81: kesinleştiren masrafı göremiyorsa ret aynıdır, kalan tutar yazılmaz.
+            const hidden = messageScope !== null
+              && (await tx.expenseRequest.count({ where: { AND: [{ id: l.expenseRequestId, tenantId }, messageScope] } })) === 0;
+            throw reimbursementRejection(
+              EXPENSE_REIMBURSEMENT_ERROR.EXCEEDS_REMAINING,
+              `Reimbursement tutarı (${reimbAmount.toString()}) masraf kalanını${hidden ? '' : ` (${remaining.toString()})`} aşamaz (line ${l.id})`,
+            );
           }
           const application = await tx.collectionDispositionExpenseApplication.create({
             data: {
@@ -1030,6 +1038,18 @@ export class DispositionPostingService {
           `İade tutarı (${requested.toString()}) masraf talebinin kalanını (${remaining.toString()}) aşamaz`,
         );
       }
+    }
+  }
+
+  /**
+   * Y-81 — kesinleştirmenin ret iletisinde kalan tutar yazılabilir mi? `null` = hepsi görünür (bayrak kapalı → sorgu yok). Kapsam
+   * çözülemezse hiçbiri görünmez sayılır (kısıtlayıcı yön); kesinleştirme kararı ve kaydı bundan etkilenmez.
+   */
+  private async postExpenseMessageScope(tenantId: string, actorUserId: string): Promise<Prisma.ExpenseRequestWhereInput | null> {
+    try {
+      return await actorExpenseScopeWhere(this.prisma, this.workScope, tenantId, actorUserId);
+    } catch {
+      return { id: { in: [] } };
     }
   }
 

@@ -232,6 +232,26 @@ describeDb('K-EK-22 — mahsup yolunda masraf görünüm kapsamı (gerçek HTTP 
       }
     });
 
+    it('Y-81: kesinleştirme kalanı aşan iadeyi reddederken masrafı göremeyene kalan tutarı yazmaz; görene yazar, ret ve kayıt aynıdır', async () => {
+      const dispositionId = await heldDisposition();
+      expect((await recommend(w.adminId, dispositionId, w.expenseRequestId)).status).toBe(201);
+      expect((await http.post(actors.approver, `/collection-dispositions/${dispositionId}/approve`, {})).status).toBe(201);
+      const { totalAmount } = await db.expenseRequest.findUniqueOrThrow({ where: { id: w.expenseRequestId } });
+      await setRequest({ paidTotal: totalAmount.minus('123.45') }); // öneriden sonra ödendi: kalan 123,45
+      const post = (actor: string) => http.post(actor, `/collection-dispositions/${dispositionId}/post`, {});
+      flagsOn();
+      const before = await trace();
+      for (const [key, seen] of [['none', false], ['denied', false], ['granted', true], ['linked', true]] as const) {
+        const res = await post(actors[key]);
+        expect([key, res.status, res.body.code]).toEqual([key, 400, 'EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING']);
+        expect([key, JSON.stringify(res.body).includes('123.45')]).toEqual([key, seen]);
+      }
+      expenseFlag.off();
+      expect((await post(actors.none)).body.message).toContain('(123.45)'); // bayrak kapalı: bugünkü ileti
+      expect(await trace()).toEqual(before);
+      expect((await dispositionState(dispositionId)).status).toBe('DISTRIBUTION_APPROVED');
+    });
+
     it('kapsam tekrar yanıtından önce aranır (ödemedeki sıra): izni kaldırılan aktörün aynı anahtarlı isteği de var olmayan kaydın yanıtını alır', async () => {
       flagsOn();
       const first = await apply(actors.granted, 'tekrar');

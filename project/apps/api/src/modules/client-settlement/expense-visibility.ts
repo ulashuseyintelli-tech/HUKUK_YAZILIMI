@@ -10,7 +10,7 @@ import type { WorkScopePermissionService } from '../work-scope-permission/work-s
  * Masrafa yazan mahsup ve iade önerisinde aktörün masraf görünüm kapsamı; ödeme ve iptal ile AYNI kural
  * (ExpenseRequestService.viewScopeWhere). null = süzme yok: bayrak kapalı (ek sorgu yok) ya da büro geneli
  * `office.expenses.view_all`. Bayrak açık + aktör / çözücü yok → 403.
- * Callers: ClientOffsetService, DispositionPostingService.recommend.
+ * Callers: ClientOffsetService, DispositionPostingService.{recommend,post}.
  */
 export async function actorExpenseScopeWhere(
   prisma: PrismaService,
@@ -127,6 +127,53 @@ export async function caseExpenseTotalsHidden(
   }
 }
 
+/** Y-82: tek dosyaya, dosya tarafına ya da müvekkile daraltılmış yevmiye raporu. */
+export const JOURNAL_REPORT_EXPENSE_SCOPE_DENIED = {
+  code: 'EXPENSE_VIEW_SCOPE_JOURNAL_REPORT',
+  message:
+    'Süzgeçteki dosyanın ya da müvekkilin tüm masraflarını görme yetkiniz olmadığı için bu daraltılmış muhasebe raporu gösterilemiyor. Süzgeçsiz büro toplamı açıktır.',
+} as const;
+
+/**
+ * Y-82 — mizan ve geçiş hazırlığı masraf hesaplarının tutarını taşır. Büro düzeyi TOPLAM (S1, 09.11.2026) yöneticiye açık kalır; tek
+ * dosyaya, dosya tarafına ya da müvekkile daraltan süzgeçte o kümenin taleplerinden biri bile gizliyse 403, eksik toplam üretilmez.
+ * Sayılan küme: süzgecin kendi talepleri (dosya tarafında yalnız o tarafın müvekkilinin o dosyadaki talepleri) ve o dosyanın / tarafın
+ * alacağından BAŞKA dosyanın masrafına yapılan mahsuplar (yevmiyenin CLIENT_PAYABLE satırı ödenecek dosyaya masrafın tutarıyla yazılır).
+ * Süzgeç yoksa ya da bayrak kapalıysa sorgu yok. Dosya kapsamı (`assertJournalReportFilterScope`) ÖNCE aranır.
+ * Callers: AccountingJournalTrialBalanceController, AccountingJournalCutoverReadinessController.
+ */
+export async function assertJournalReportExpensesVisible(
+  prisma: PrismaService | undefined,
+  viewScope: CaseViewScopeService | undefined,
+  actorUserId: string | undefined,
+  filters: { tenantId: string; caseId?: string; clientId?: string; caseClientId?: string },
+): Promise<void> {
+  const { tenantId, caseId, clientId, caseClientId } = filters;
+  if (!caseId && !clientId && !caseClientId) return;
+  await assertExpensesVisible(prisma, viewScope, tenantId, actorUserId, JOURNAL_REPORT_EXPENSE_SCOPE_DENIED, async (db) => {
+    const party = caseClientId
+      ? await db.caseClient.findFirst({ where: { id: caseClientId, case: { tenantId } }, select: { caseId: true, clientId: true } })
+      : null;
+    const own: Prisma.ExpenseRequestWhereInput[] = [
+      { ...(caseId ? { caseId } : {}), ...(clientId ? { clientId } : {}) },
+      ...(caseClientId ? [party ? { caseId: party.caseId, clientId: party.clientId } : { id: { in: [] } }] : []),
+    ];
+    const offsets = caseId || caseClientId
+      ? await db.clientOffset.findMany({
+          where: {
+            tenantId,
+            ...(caseId ? { payableCaseId: caseId } : {}),
+            ...(caseClientId ? { payableCaseClientId: caseClientId } : {}),
+            ...(clientId ? { clientId } : {}),
+          },
+          select: { expenseRequestId: true },
+          distinct: ['expenseRequestId'],
+        })
+      : [];
+    return { tenantId, OR: [{ AND: own }, { id: { in: offsets.map((offset) => offset.expenseRequestId) } }] };
+  });
+}
+
 /** Ortak gövde: bayrak kapalı → sorgu yok; `where` içindeki taleplerden biri bile gizliyse 403. */
 async function assertExpensesVisible(
   prisma: PrismaService | undefined,
@@ -134,11 +181,12 @@ async function assertExpensesVisible(
   tenantId: string,
   actorUserId: string | undefined,
   denied: { code: string; message: string },
-  where: Prisma.ExpenseRequestWhereInput,
+  filter: Prisma.ExpenseRequestWhereInput | ((db: PrismaService) => Promise<Prisma.ExpenseRequestWhereInput>),
 ): Promise<void> {
   const scope = await embeddedExpenseScope(viewScope, tenantId, actorUserId);
   if (!scope) return;
   if (!prisma) throw new ForbiddenException(denied);
+  const where = typeof filter === 'function' ? await filter(prisma) : filter;
   const total = await prisma.expenseRequest.count({ where });
   if (total && (await prisma.expenseRequest.count({ where: { AND: [where, scope] } })) !== total) {
     throw new ForbiddenException(denied);
