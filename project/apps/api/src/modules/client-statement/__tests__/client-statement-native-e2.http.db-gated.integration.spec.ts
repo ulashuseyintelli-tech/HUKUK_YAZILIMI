@@ -90,7 +90,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       { provide: CLIENT_STATEMENT_DELIVERY_LEDGER_PORT, useExisting: ClientStatementPrismaDeliveryLedgerAdapter },
     ] }).overrideGuard(AuthGuard('jwt')).useValue(new DbIdentityGuard(() => db)).compile();
     app = module.createNestApplication(); app.useLogger(['error']);
-    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true })); await app.init();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true })); await app.listen(0, '127.0.0.1');
     native = module.get(ClientStatementNativeService); monthly = module.get(ClientStatementMonthlyDeliveryService);
     nativeMonthly = module.get(ClientStatementNativeMonthlyService); pdf = module.get(ClientStatementPdfService);
     tenant = await createTenantWithUser(db, suffix, 'e2'); foreign = await createTenantWithUser(db, suffix, 'e2foreign');

@@ -82,7 +82,8 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
     }).overrideGuard(AuthGuard('jwt')).useValue(new DbIdentityGuard(() => db)).compile();
     app = module.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
-    await app.init();
+    // Dinlemeyen sunucuda supertest ilk yanıttan sonra sunucuyu kapatır; eşzamanlı öteki istekler Linux'ta ECONNRESET alır.
+    await app.listen(0, '127.0.0.1');
     monthly = module.get(ClientStatementMonthlyDeliveryService);
     notifications = module.get(ClientNotificationService);
     tenant = await createTenantWithUser(db, suffix, 'k14');
