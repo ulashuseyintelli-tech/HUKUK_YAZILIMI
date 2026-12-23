@@ -2703,7 +2703,10 @@ class ApiClient {
     return this.request<{
       isBlocked: boolean;
       blockingExpenses: any[];
-      totalPending: number;
+      // Sunucu sözleşmesi (GateCheckResult): bloklayan talepler birden çok para birimindeyse tek sayı YOKTUR (null);
+      // ayrım `totalPendingByCurrency` alanındadır. Yalnız TRY talepte alan gelmez ve `totalPending` TL toplamıdır.
+      totalPending: number | null;
+      totalPendingByCurrency?: Array<{ currency: string; amount: number }>;
       message?: string;
     }>(`/expense-requests/case/${caseId}/gate-status`);
   }

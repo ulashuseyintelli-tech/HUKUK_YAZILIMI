@@ -1161,6 +1161,28 @@ describe('ExpenseRequestService - Property Tests', () => {
       );
     });
 
+    // Nihai kapanış B02: kısmi ödeme e-postasının "kalan" tutarı yalnız kilit altında hesaplanan ortak kalandır. Verilmezse
+    // eski `toplam − ödenen` hesabına düşülmez (mahsup / iadeyi görmeyen tutar müvekkile yazılmaz): e-posta gönderilmez.
+    it('kısmi ödeme e-postası: ortak kalan verilmezse eski hesapla tutar YAZILMAZ, e-posta gönderilmez; verilirse o tutar yazılır', async () => {
+      mockPrismaService.client.findFirst.mockResolvedValue({ name: 'Test Müvekkil' });
+      mockPrismaService.case.findFirst.mockResolvedValue({ fileNumber: '2024/1', executionFileNumber: '2024/99' });
+      const notify = (remaining?: Decimal | null) => (service as any).notifyPayment(
+        'tenant-1', 'user-1', 'client-1', 'case-1', 'PARTIAL', 400, 400, 1000, 'pay-x', 'TRY', remaining,
+      );
+
+      await notify(undefined);
+      await notify(null);
+      expect(mockDispatcher.dispatch).not.toHaveBeenCalled();
+
+      // Mahsup / iade düşülmüş ortak kalan (250,00), eski hesabın vereceği 600,00 DEĞİL.
+      await notify(new Decimal(250));
+      expect(mockDispatcher.dispatch).toHaveBeenCalledTimes(1);
+      expect(mockDispatcher.dispatch).toHaveBeenCalledWith('tenant-1', 'user-1', expect.objectContaining({
+        templateCode: 'PARTIAL_PAYMENT_BALANCE', refId: 'pay-x',
+        tokens: expect.objectContaining({ paidAmount: '400.00', remainingAmount: '250.00' }),
+      }));
+    });
+
     it('PAID → dispatcher PAYMENT_RECEIVED', async () => {
       const req = { ...mockExpenseRequest, totalAmount: new Decimal(1000), paidTotal: new Decimal(500), clientId: 'client-1', caseId: 'case-1' };
       mockPrismaService.expenseRequest.findFirst.mockResolvedValue(req);
@@ -1945,6 +1967,48 @@ describe('ExpenseViewService - Property Tests', () => {
     it('should show remaining amount in content when partially paid', () => {
       const clientRequest = viewService.expenseToClientRequest(mockExpenseData);
       expect(clientRequest.content).toContain('Kalan');
+    });
+
+    // İnceleme F-2 (nihai kapanış B02): ortak kalan BİLİNİYOR ve toplamdan küçükse (0 dahil) müvekkil talebi metni bunu
+    // yazar; tam mahsupla kapanmış talep, hiç ödenmemiş taleple aynı metni vermez. Durum alanı DEĞİŞMEZ.
+    describe('müvekkil talebi metni — ortak kalan 0 iken de ayırt edilir (inceleme F-2)', () => {
+      const unpaid = { ...mockExpenseData, status: 'SENT', paidTotal: new Decimal(0), payments: [] };
+      const withRemaining = (expense: any, remaining: number) => viewService.expenseToClientRequest(expense, { remaining: new Decimal(remaining) });
+
+      it('tam mahsup (ödeme yok, ortak kalan 0): "(Kalan: 0,00 TL)" yazılır; dokunulmamış talepten farklıdır; durum BEKLIYOR kalır', () => {
+        const untouched = withRemaining(unpaid, 1500);
+        const offsetClosed = withRemaining(unpaid, 0);
+        expect(untouched.content).toBe('Takip Açılış Masrafları - 1.500,00 TL');
+        expect(offsetClosed.content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL)');
+        expect([untouched.status, offsetClosed.status]).toEqual(['BEKLIYOR', 'BEKLIYOR']);
+        expect(offsetClosed.amount).toBe(1500);
+      });
+
+      it('fazla uygulama (ortak kalan eksi): kırpılmış 0,00 yazılır, eksi tutar yazılmaz', () => {
+        expect(withRemaining(unpaid, -200).content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL)');
+      });
+
+      it('karma kapanış (kısmi ödeme + mahsup, ortak kalan 0): kalan 0,00 yazılır; durum KISMI kalır', () => {
+        const mixed = withRemaining({ ...mockExpenseData, status: 'PARTIAL' }, 0);
+        expect(mixed.content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 0,00 TL)');
+        expect(mixed.status).toBe('KISMI');
+      });
+
+      it('dövizli talepte kalan talebin para birimiyle yazılır', () => {
+        expect(withRemaining({ ...unpaid, currency: 'USD' }, 0).content).toBe('Takip Açılış Masrafları - 1.500,00 USD (Kalan: 0,00 USD)');
+      });
+
+      it('karşı örnekler: tam ÖDENMİŞ talep (TAMAMLANDI) ve ek bilgi verilmeyen çağrı eskisiyle aynıdır', () => {
+        const paid = { ...mockExpenseData, status: 'PAID', paidTotal: new Decimal(1500) };
+        const paidView = withRemaining(paid, 0);
+        expect([paidView.content, paidView.status]).toEqual(['Takip Açılış Masrafları - 1.500,00 TL', 'TAMAMLANDI']);
+        // Ek bilgi yok: eski kural (yalnız kısmi ödemede kalan yazılır).
+        expect(viewService.expenseToClientRequest(unpaid).content).toBe('Takip Açılış Masrafları - 1.500,00 TL');
+        expect(viewService.expenseToClientRequest(paid).content).toBe('Takip Açılış Masrafları - 1.500,00 TL');
+        expect(viewService.expenseToClientRequest(mockExpenseData).content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 1.000,00 TL)');
+        // Ortak kalan pozitif ve toplamdan küçük: eskisi gibi yazılır.
+        expect(withRemaining(unpaid, 500).content).toBe('Takip Açılış Masrafları - 1.500,00 TL (Kalan: 500,00 TL)');
+      });
     });
   });
 

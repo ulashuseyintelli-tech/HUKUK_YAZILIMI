@@ -131,6 +131,64 @@ dbDescribe('F07 R03 PR-2 — OVERDUE masraf kapısı, dosya özeti ve vade kuyru
     });
   });
 
+  // Nihai kapanış B02 (rutin kol): kapı iletisi talebin para birimiyle yazılır; farklı para birimleri tek sayıda toplanmaz.
+  // Dövizli talep satırı doğrudan satırla kurulur (ölçülen katman OKUMA ucudur); kayıtlar sentetiktir.
+  describe('kapı iletisi ve toplamı para birimiyle (nihai kapanış B02)', () => {
+    const addBlocking = (currency: string, total: number) => db.expenseRequest.create({
+      data: { tenantId: w.tenantId, caseId: w.caseId, clientId: w.clientId, createdById: w.adminId, totalAmount: D(total), paidTotal: D(0), currency, status: 'SENT', gateType: 'BLOCKING' } as never,
+    });
+
+    it('tek USD talep: gate-status ve gate-summary "TL" yazmaz; toplam USD olarak bildirilir', async () => {
+      await setRequest({ currency: 'USD' });
+
+      const status = await gateStatus();
+      expect(status).toEqual({
+        isBlocked: true, blockingExpenses: [{ ...blockedRow('OVERDUE', 1000), currency: 'USD' }], totalPending: 1000,
+        totalPendingByCurrency: [{ currency: 'USD', amount: 1000 }],
+        message: '1 adet ödenmemiş masraf talebi var. Toplam: 1000.00 USD',
+      });
+      expect(await gateSummary()).toMatchObject({
+        isBlocked: true, totalPending: 1000, totalPendingByCurrency: [{ currency: 'USD', amount: 1000 }],
+        message: 'Masraf ödenmeden UYAP işlemi yapılamaz. Bekleyen: 1000.00 USD',
+      });
+      expect(JSON.stringify([status.message, (await gateSummary()).message])).not.toContain('TL');
+    });
+
+    it('aynı dosyada TRY ve USD bloklayan talep: tek "TL" toplamı üretilmez; para birimi başına ayrı; karar değişmez', async () => {
+      const usd = await addBlocking('USD', 250);
+
+      const status = await gateStatus();
+      expect(status.isBlocked).toBe(true);
+      expect(status.totalPending).toBeNull();
+      expect(status.totalPendingByCurrency).toEqual([{ currency: 'TRY', amount: 1000 }, { currency: 'USD', amount: 250 }]);
+      expect(status.message).toBe('2 adet ödenmemiş masraf talebi var. Toplam: 1000.00 TL + 250.00 USD');
+      expect((status.blockingExpenses as Array<{ id: string; currency: string }>).map((row) => [row.id, row.currency]).sort())
+        .toEqual([[usd.id, 'USD'], [w.expenseRequestId, 'TRY']].sort());
+      expect((await gateSummary()).message).toBe('Masraf ödenmeden UYAP işlemi yapılamaz. Bekleyen: 1000.00 TL + 250.00 USD');
+      expect(await canPerform('SEND')).toEqual({ canPerform: false, actionType: 'SEND' });
+    });
+
+    it('karşı örnek: iki TRY talepte yanıt eski biçimdedir (para birimi alanı yok, tek TL toplamı)', async () => {
+      await addBlocking('TRY', 250);
+
+      const status = await gateStatus();
+      expect(status).toMatchObject({ isBlocked: true, totalPending: 1250, message: '2 adet ödenmemiş masraf talebi var. Toplam: 1250.00 TL' });
+      expect(status).not.toHaveProperty('totalPendingByCurrency');
+      for (const row of status.blockingExpenses as object[]) expect(row).not.toHaveProperty('currency');
+    });
+
+    it('bayrak açık: ortak kalanı sıfır olan USD talep bloklamaz; bloklayan TRY talebin yanıtı eski biçimdedir', async () => {
+      process.env[GATE_FLAG] = 'true';
+      await addBlocking('USD', 250);
+      await db.expenseRequest.updateMany({ where: { tenantId: w.tenantId, currency: 'USD' }, data: { paidTotal: D(250) } });
+
+      expect(await gateStatus()).toEqual({
+        isBlocked: true, blockingExpenses: [blockedRow('OVERDUE', 1000)], totalPending: 1000,
+        message: '1 adet ödenmemiş masraf talebi var. Toplam: 1000.00 TL',
+      });
+    });
+  });
+
   describe('kalan-bazlı karar AÇIK', () => {
     beforeEach(() => {
       process.env[GATE_FLAG] = 'true';
