@@ -434,13 +434,16 @@ describeDb("F02 P3 tarama S5 / S6 / S7 — kalan dosyaya bağlı okumalar (gerç
       }
     });
 
-    it("yazım yolu kapsama bağlanmadı: POST calendar/events ilişkisiz kullanıcıda bayrakla değişmez (kapsam dışı dosyaya kayıt dahil)", async () => {
-      const body = (title: string) => ({ title, date: soon.toISOString(), type: "DURUSMA", caseId: w.c.c6 });
+    it("K-EK-09: POST calendar/events kapsam dışı dosyaya kayıt açmaz (var olmayan dosyayla aynı 404, satır yok); bayrak kapalı bugünkü sonuç", async () => {
+      const body = (title: string, caseId: string) => ({ title, date: soon.toISOString(), type: "DURUSMA", caseId });
       flag.off();
-      const before = await http.post(w.u.nobody, `/calendar/events`, body(mark("YAZIM", "kapali")));
+      expect((await http.post(w.u.nobody, `/calendar/events`, body(mark("YAZIM", "kapali"), w.c.c6))).status).toBe(201);
       flag.on();
-      const after = await http.post(w.u.nobody, `/calendar/events`, body(mark("YAZIM", "acik")));
-      expect(after.status).toBe(before.status);
+      const missing = await http.post(w.u.nobody, `/calendar/events`, body(mark("YAZIM", "yok"), w.missing));
+      const hidden = await http.post(w.u.nobody, `/calendar/events`, body(mark("YAZIM", "acik"), w.c.c6));
+      expectHiddenResponse(missing, CASE_NOT_FOUND, []);
+      expectHiddenResponse(hidden, CASE_NOT_FOUND, [w.c.c6]);
+      expect(await db.calendarEvent.count({ where: { tenantId: w.tA, title: { in: [mark("YAZIM", "acik"), mark("YAZIM", "yok")] } } })).toBe(0);
     });
   });
 });
