@@ -17,7 +17,10 @@ import * as ts from "typescript";
  * Yeni bir modül kapsama alınırken MODULES listesine adı, WRITES tablosuna rotaları eklenir.
  */
 const MODULES_DIR = resolve(__dirname, "../..");
-const MODULES = ["uyap", "uyap-export", "icrabot", "document", "ocr", "payment-instruction", "tebligat", "bank", "accounting-journal"];
+const MODULES = [
+  "uyap", "uyap-export", "icrabot", "document", "ocr", "payment-instruction", "tebligat", "bank", "accounting-journal",
+  "case-collateral", "case-instrument", "case-judgment", "case-lease",
+];
 
 type WriteClass = "KAPILI" | "KAPILI_ICERDE" | "DOSYA_DISI" | "KARANTINA";
 type Entry = readonly [route: string, cls: WriteClass, note: string];
@@ -185,6 +188,27 @@ const WRITES: Record<string, readonly Entry[]> = {
   ],
   "accounting-journal/accounting-journal-reversal.controller.ts": [
     ["POST /accounting-journal/entries/:entryId/reverse", "KAPILI_ICERDE", "accounting-journal/accounting-journal-reversal.service.ts::reverseEntry"],
+  ],
+  "case-collateral/case-collateral.controller.ts": [
+    ["POST /case-collaterals", "KAPILI", ""],
+    ["PUT /case-collaterals/:id", "KAPILI", ""],
+    ["DELETE /case-collaterals/:id", "KAPILI", ""],
+  ],
+  "case-instrument/case-instrument.controller.ts": [
+    ["POST /case-instruments", "KAPILI", ""],
+    ["POST /case-instruments/chain/analyze", "DOSYA_DISI", "gövdeden saf kambiyo zinciri analizi; DB okumaz / yazmaz"],
+    ["PUT /case-instruments/:id", "KAPILI", ""],
+    ["DELETE /case-instruments/:id", "KAPILI", ""],
+  ],
+  "case-judgment/case-judgment.controller.ts": [
+    ["POST /case-judgments", "KAPILI", ""],
+    ["PUT /case-judgments/:id", "KAPILI", ""],
+    ["DELETE /case-judgments/:id", "KAPILI", ""],
+  ],
+  "case-lease/case-lease.controller.ts": [
+    ["POST /case-leases", "KAPILI", ""],
+    ["PUT /case-leases/:id", "KAPILI", ""],
+    ["DELETE /case-leases/:id", "KAPILI", ""],
   ],
 };
 
