@@ -19,8 +19,9 @@ import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-sc
 
 /**
  * K-EK-09 + S7 ("gereksiz dosya / kişi alanları döndürülmez"): aktörün göremediği dosyayla eşleşmiş hareketin dosyayı ya da kişiyi
- * ele verebilen alanları (açıklama ve referans dosya numarası taşıyabilir). Satır, tarih, tutar, yön, karşı taraf adı ve bankanın
- * kendi referansı büro muhasebesinde kalır.
+ * ele verebilen alanları (açıklama ve referans dosya numarası taşıyabilir). Karşı taraf ADI da kişi kimliğidir: R03 §3 kimliği belli
+ * içeriği varsayılan olarak kapalı sayar, daha geniş istisna yeni owner kararı ister. Satır, tarih, tutar, yön ve bankanın kendi
+ * referansı büro muhasebesinde kalır.
  */
 const HIDDEN_CASE_MOVEMENT_FIELDS: ReadonlySet<string> = new Set([
   'matchedCaseId',
@@ -28,6 +29,7 @@ const HIDDEN_CASE_MOVEMENT_FIELDS: ReadonlySet<string> = new Set([
   'matchedById',
   'description',
   'referenceNo',
+  'counterpartyName',
   'counterpartyIban',
   'counterpartyBank',
 ]);

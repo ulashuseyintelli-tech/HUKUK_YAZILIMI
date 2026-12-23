@@ -17,7 +17,7 @@ import { BankModule } from "../bank.module";
  * F02 P3 K1 (owner kararı 11.11.2026) — banka HAREKET okumaları mevcut ADMIN rolüyle sınırlıdır:
  *   GET /bank/accounts/:id/transactions · GET /bank/transactions/unmatched · GET /bank/stats (hareket sayıları + gelen / giden toplamı).
  * Yeni muhasebe izni YOK. Kiracı sınırı (servis) ve P3 maskelemesi (hesap hareketleri: bayrak açıkken ham yük dönmez; eşleşen dosya /
- * tahsilat kimliği yalnız dosya görünüyorsa döner) aynen korunur. Hesap listesi ve bakiye okumaları DEĞİŞMEZ.
+ * tahsilat kimliği, karşı taraf adı ve öteki kişi alanları yalnız dosya görünüyorsa döner — K-EK-09) aynen korunur. Hesap listesi ve bakiye okumaları DEĞİŞMEZ.
  * K-EK-09 (owner 23.12.2026) + S7 ("gereksiz dosya / kişi alanları döndürülmez"): görünmeyen dosyayla eşleşmiş satırın açıklaması,
  * referansı, karşı taraf IBAN / bankası ve eşleştiren kişisi de boş döner; satır, tutar ve öteki muhasebe alanları aynen kalır.
  * Ham banka yükü eşleşmemiş listede de dönmez. Sahibi müvekkil olan ESKİ hesap (H-13/A öncesi) büro hesabı değildir: aktör o müvekkilin
@@ -159,8 +159,8 @@ describeDb("F02 P3 K1 — banka hareket okumaları yalnız ADMIN (gerçek HTTP +
         const row = rows(res).find((x) => x.id === tx[k])!;
         const sees = visible.includes(k);
         expect([label, k, row.matchedCaseId, row.matchedCollectionId]).toEqual([label, k, sees ? w.c[k] : null, sees ? mark("TAHSILAT", k) : null]);
-        expect([label, k, row.counterpartyName]).toEqual([label, k, mark("KARSI", k)]); // muhasebe alanı korunur
-        if (!sees) expect([label, k, text(res).includes(w.c[k])]).toEqual([label, k, false]);
+        expect([label, k, row.counterpartyName]).toEqual([label, k, sees ? mark("KARSI", k) : null]); // K-EK-09: kişi adı da kapalı
+        if (!sees) for (const leak of [w.c[k], mark("KARSI", k)]) expect([label, k, text(res).includes(leak)]).toEqual([label, k, false]);
       }
       // istatistik bugünkü gibi; eşleşmemiş listenin kapsamı (gizli müvekkil hesabı, ham yük) K-EK-09 bloğunda sınanır
       expect([label, (await http.get(actor, `/bank/transactions/unmatched`)).status]).toEqual([label, 200]);
@@ -171,7 +171,7 @@ describeDb("F02 P3 K1 — banka hareket okumaları yalnız ADMIN (gerçek HTTP +
   it("bayrak açık (K-EK-09): görünmeyen dosyayla eşleşmiş satırın dosyayı / kişiyi ele veren alanları boş; satır, tutar ve öteki alanlar aynen; görünen dosyada ve büro geneli izinde dolu", async () => {
     flag.off();
     const today = rows(await http.get(w.u.admin, `/bank/accounts/${accountA}/transactions`)) as Array<Tx & Record<string, unknown>>;
-    const HIDDEN = { matchedCaseId: null, matchedCollectionId: null, matchedById: null, description: null, referenceNo: null, counterpartyIban: null, counterpartyBank: null };
+    const HIDDEN = { matchedCaseId: null, matchedCollectionId: null, matchedById: null, description: null, referenceNo: null, counterpartyName: null, counterpartyIban: null, counterpartyBank: null };
     flag.on();
     const cases: Array<[string, string, ACaseKey[]]> = [
       ["ADMIN (ilişki / izin yok)", w.u.admin, []],
