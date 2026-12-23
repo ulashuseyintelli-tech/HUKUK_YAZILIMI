@@ -20,6 +20,7 @@ import {
   digestIdempotencyKey,
 } from '../collection/collection-semantic-command';
 import { AuditService } from '../audit/audit.service';
+import { clientAccountFilter } from './bank-account-scope';
 import {
   CollectionChannel,
   CollectionSource,
@@ -185,7 +186,7 @@ export class BankService {
     ownerId?: string;
     isActive?: boolean;
     isIntegrated?: boolean;
-  }) {
+  }, accountFilter?: Prisma.BankAccountWhereInput) {
     return this.db.bankAccount.findMany({
       ...(f03.limited ? { select: f03.bankAccount } : {}),
       where: {
@@ -194,9 +195,15 @@ export class BankService {
         ownerId: filters?.ownerId,
         isActive: filters?.isActive,
         isIntegrated: filters?.isIntegrated,
+        ...(accountFilter ? { AND: [accountFilter] } : {}),
       },
       orderBy: [{ isPrimary: 'desc' }, { bankName: 'asc' }],
     });
+  }
+
+  /** K-EK-09: görünmeyen müvekkilin eski hesabını dışarıda bırakan süzgeç. Çağıran: BankController.accountScope(). */
+  clientAccountFilter(tenantId: string, caseScope: Prisma.CaseWhereInput): Promise<Prisma.BankAccountWhereInput> {
+    return clientAccountFilter(this.prisma, tenantId, caseScope);
   }
 
   /**
@@ -207,12 +214,12 @@ export class BankService {
    * - BankController.getBalance() → GET /bank/accounts/:id/balance (hesap bakiyesi sorgular)
    * </remarks>
    */
-  async getBalance(accountId: string, tenantId: string): Promise<BankBalance> {
+  async getBalance(accountId: string, tenantId: string, accountFilter?: Prisma.BankAccountWhereInput): Promise<BankBalance> {
     if (f03.limited) {
       throw new ForbiddenException({ code: 'F03_READ_ONLY', message: 'Bu profilde banka bağlantısı kapalı.' });
     }
     const account = await this.db.bankAccount.findFirst({
-      where: { id: accountId, tenantId },
+      where: { id: accountId, tenantId, ...accountFilter },
     });
 
     if (!account) {
@@ -237,9 +244,9 @@ export class BankService {
    * - BankController.syncTransactions() → POST /bank/accounts/:id/sync (hesap hareketlerini senkronize eder)
    * </remarks>
    */
-  async syncTransactions(accountId: string, tenantId: string, startDate?: Date, endDate?: Date): Promise<SyncResult> {
+  async syncTransactions(accountId: string, tenantId: string, startDate?: Date, endDate?: Date, accountFilter?: Prisma.BankAccountWhereInput): Promise<SyncResult> {
     const account = await this.db.bankAccount.findFirst({
-      where: { id: accountId, tenantId },
+      where: { id: accountId, tenantId, ...accountFilter },
     });
 
     if (!account) {
@@ -490,10 +497,10 @@ export class BankService {
     transactionType?: string;
     isMatched?: boolean;
     limit?: number;
-  }) {
+  }, accountFilter?: Prisma.BankAccountWhereInput) {
     const account = await this.db.bankAccount.findFirst({
       ...(f03.limited ? { select: { id: true } } : {}),
-      where: { id: accountId, tenantId },
+      where: { id: accountId, tenantId, ...accountFilter },
     });
 
     if (!account) {
@@ -518,15 +525,14 @@ export class BankService {
   }
 
   /**
-   * K-EK-09: hareketin eşleştiği dosya (yoksa null) — yazma ucu, gizli dosyayla eşleşmiş hareketi var olmayan gibi yanıtlar.
-   * Çağrıldığı yer: BankController.matchTransaction() (yalnız dosya görünüm kapsamı açıkken).
+   * K-EK-09: hareketin eşleştiği dosya; hareket yoksa ya da hesabı aktöre görünmüyorsa null. Yazma ucu, gizli hareketi var
+   * olmayan gibi yanıtlar. Çağrıldığı yer: BankController.matchTransaction() (yalnız dosya görünüm kapsamı açıkken).
    */
-  async getMatchedCaseId(transactionId: string, tenantId: string): Promise<string | null> {
-    const row = await this.db.bankTransaction.findFirst({
-      where: { id: transactionId, tenantId },
+  async findMovementCase(transactionId: string, tenantId: string, accountFilter?: Prisma.BankAccountWhereInput): Promise<{ matchedCaseId: string | null } | null> {
+    return this.prisma.bankTransaction.findFirst({
+      where: { id: transactionId, tenantId, ...(accountFilter ? { bankAccount: accountFilter } : {}) },
       select: { matchedCaseId: true },
     });
-    return row?.matchedCaseId ?? null;
   }
 
   /**
@@ -888,13 +894,14 @@ export class BankService {
   /**
    * EFT/Havale gönder
    */
-  async sendTransfer(tenantId: string, request: TransferRequest): Promise<TransferResult> {
+  async sendTransfer(tenantId: string, request: TransferRequest, accountFilter?: Prisma.BankAccountWhereInput): Promise<TransferResult> {
     // Gönderen hesabı bul
     const fromAccount = await this.db.bankAccount.findFirst({
       where: {
         tenantId,
         iban: request.fromIban.replace(/\s/g, '').toUpperCase(),
         isActive: true,
+        ...accountFilter,
       },
     });
 
@@ -1090,12 +1097,13 @@ export class BankService {
   /**
    * Eşleşmemiş işlemleri getir
    */
-  async getUnmatchedTransactions(tenantId: string, limit = 50) {
+  async getUnmatchedTransactions(tenantId: string, limit = 50, accountFilter?: Prisma.BankAccountWhereInput) {
     return this.db.bankTransaction.findMany({
       where: {
         tenantId,
         isMatched: false,
         transactionType: 'INCOMING',
+        ...(accountFilter ? { bankAccount: accountFilter } : {}),
       },
       ...(f03.limited ? { select: f03.unmatched } : { include: {
         bankAccount: {

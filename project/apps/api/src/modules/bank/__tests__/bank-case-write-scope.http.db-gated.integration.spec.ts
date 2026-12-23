@@ -10,6 +10,7 @@ import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { A_CASE_KEYS, buildScopeApp, CASE_NOT_FOUND, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
+import * as boundary from "../../../common/f03-boundary";
 import { CASE_VIEW_ALL_KEY } from "../../case/case-view-scope";
 import { BankModule } from "../bank.module";
 import { SETTLEMENT_VERIFY_PERMISSION_KEY } from "../settlement-verifier-authorization.service";
@@ -23,6 +24,8 @@ import { SETTLEMENT_VERIFY_PERMISSION_KEY } from "../settlement-verifier-authori
  *  - Görünmeyen dosyayla eşleşmiş hareket, yazma uçlarında var olmayan hareketle aynı 404'ü alır (eşleme çakışması sızmaz).
  *  - Kapsam işlem yetkisi ÜRETMEZ: dosyayı gören ama üyesi olmayan kişi onay adımında, insan kartı olmayan kişi 403'te kalır.
  *  - Dosyaya bağlanmamış hareketin kesinleşmesi büro düzeyidir (`bank.settlement.verify`); kapsamdan etkilenmez.
+ *  - Sahibi müvekkil olan ESKİ hesap satırı (yeni müvekkil hesabı müvekkil profilindedir, H-13/A) müvekkilin adını ve IBAN'ını taşır:
+ *    hesap uçlarında yalnız aktörün gördüğü bir dosyanın müvekkili için vardır. Büro hesapları değişmez.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("Bank case write scope requires TEST_DATABASE_URL in CI.");
@@ -71,8 +74,11 @@ describeDb("K-EK-09 — banka yazma uçları dosya görünüm kapsamı (gerçek 
     await app?.close();
     await w?.cleanup(async (tenants) => {
       for (const tenantId of tenants) {
+        await db.bankIntegrationLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.bankTransaction.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.bankAccount.deleteMany({ where: { tenantId } }).catch(() => undefined);
+        await db.caseClient.deleteMany({ where: { case: { tenantId } } }).catch(() => undefined);
+        await db.client.deleteMany({ where: { tenantId } }).catch(() => undefined);
       }
     });
     await db?.$disconnect();
@@ -96,13 +102,13 @@ describeDb("K-EK-09 — banka yazma uçları dosya görünüm kapsamı (gerçek 
       },
     });
   };
-  const mkTx = async (status: "SETTLED" | "PENDING", options: { matchedCaseId?: string; office?: "a" | "b" } = {}) => {
+  const mkTx = async (status: "SETTLED" | "PENDING", options: { matchedCaseId?: string; office?: "a" | "b"; accountId?: string } = {}) => {
     const tenantId = options.office === "b" ? w.tB : w.tA;
     const evidence = status === "SETTLED" ? await mkEvidence(tenantId) : null;
     const row = await db.bankTransaction.create({
       data: {
         tenantId,
-        bankAccountId: account[options.office ?? "a"],
+        bankAccountId: options.accountId ?? account[options.office ?? "a"],
         transactionDate: new Date("2026-07-30T09:00:00.000Z"),
         amount: 500,
         currency: "TRY",
@@ -225,6 +231,15 @@ describeDb("K-EK-09 — banka yazma uçları dosya görünüm kapsamı (gerçek 
       expect(await row(tx.id)).toEqual(before);
     });
 
+    it("dosya kimliği verilmeyen istek de gizli hareketi var olmayandan ayırt ettirmez", async () => {
+      const tx = await mkTx("SETTLED", { matchedCaseId: w.c.c6 });
+      for (const caseId of [undefined, "", "  "]) {
+        const missing = await match(w.u.link, w.missing, caseId);
+        const hidden = await match(w.u.link, tx.id, caseId);
+        expect([caseId, hidden.status, hidden.body]).toEqual([caseId, missing.status, missing.body]);
+      }
+    });
+
     it("iki büro: öteki büronun dosyası ve hareketi kapalıdır; ilişki–dosya uyuşmazlığı yetki üretmez", async () => {
       const txA = await mkTx("SETTLED");
       const txB = await mkTx("SETTLED", { office: "b" });
@@ -285,6 +300,124 @@ describeDb("K-EK-09 — banka yazma uçları dosya görünüm kapsamı (gerçek 
       const ok = await http.post(w.u.link, "/bank/settlement-evidence", body());
       expect([ok.status, ok.body.status]).toEqual([201, "CREATED"]);
       expect((await http.post(w.u.allow, "/bank/settlement-evidence", body())).status).toBe(403);
+    });
+  });
+
+  describe("sahibi müvekkil olan eski hesap satırı", () => {
+    /** Hesap anahtarı = müvekkilin dosyası; `bos` = dosyası olmayan müvekkil, `sahipsiz` = sahibi yazılmamış eski satır. */
+    const client = {} as Record<"c4" | "c6" | "bos", string>;
+    const owned = {} as Record<"c4" | "c6" | "bos" | "sahipsiz", string>;
+    const iban = (key: string) => `TRM${key}${w.suffix}`.toUpperCase(); // havale ucu IBAN'ı büyük harfe çevirip arar
+    const list = async (actor: string, query = "") => {
+      const res = await http.get(actor, `/bank/accounts${query}`);
+      return { status: res.status, ids: ((res.body ?? []) as Array<{ id: string }>).map((a) => a.id).sort(), text: JSON.stringify(res.body ?? {}) };
+    };
+    const transfer = (actor: string, fromIban: string) => http.post(actor, "/bank/transfer", { fromIban, toIban: "TR000000000000000000000000", amount: 1 });
+    const logs = () => db.bankIntegrationLog.count({ where: { tenantId: w.tA } });
+
+    beforeAll(async () => {
+      for (const key of ["c4", "c6", "bos"] as const) {
+        client[key] = (await db.client.create({ data: { tenantId: w.tA, type: "PERSON", name: `MUVEKKIL-${key}-${w.suffix}` } as never })).id;
+        if (key !== "bos") await db.caseClient.create({ data: { caseId: w.c[key], clientId: client[key], role: "ALACAKLI" } });
+      }
+      for (const key of ["c4", "c6", "bos", "sahipsiz"] as const) {
+        const ownerId = key === "sahipsiz" ? null : client[key];
+        owned[key] = (
+          await db.bankAccount.create({ data: { tenantId: w.tA, bankCode: "0001", bankName: "Test Bankası", iban: iban(key), ownerType: "CLIENT", ownerId, ownerName: `MUVEKKIL-${key}-${w.suffix}` } })
+        ).id;
+      }
+    });
+
+    it("bayrak KAPALI (varsayılan): ilişkisiz kişi bütün müvekkil hesaplarını adı ve IBAN'ıyla listeler (karakterizasyon)", async () => {
+      flag.off();
+      const seen = await list(w.u.nobody);
+      expect([seen.status, seen.ids]).toEqual([200, [account.a, ...Object.values(owned)].sort()]);
+      expect([seen.text.includes(`MUVEKKIL-c6-${w.suffix}`), seen.text.includes(iban("c6"))]).toEqual([true, true]);
+    });
+
+    it("bayrak AÇIK, liste: büro hesabı herkese; müvekkil hesabı yalnız görünen dosyanın müvekkili için; bağlanamayan satır yalnız büro geneli izinle", async () => {
+      flag.on();
+      for (const [label, actor, visible] of [...w.visibility, ["VIEWER (atanmış)", w.u.viewer, ["c4"]] as const]) {
+        const full = actor === w.u.allow;
+        const mine = full ? Object.values(owned) : visible.includes("c4") ? [owned.c4] : [];
+        const seen = await list(actor);
+        expect([label, seen.status, seen.ids]).toEqual([label, 200, [account.a, ...mine].sort()]);
+        for (const key of ["c4", "c6", "bos", "sahipsiz"] as const) {
+          const sees = mine.includes(owned[key]);
+          expect([label, key, seen.text.includes(`MUVEKKIL-${key}-${w.suffix}`), seen.text.includes(iban(key))]).toEqual([label, key, sees, sees]);
+        }
+      }
+    });
+
+    it("bayrak AÇIK, süzgeç: gizli müvekkilin hesabı var olmayan müvekkilinkiyle aynı boş listeyi verir; öteki büro yalnız kendi hesabını görür", async () => {
+      flag.on();
+      const missing = await list(w.u.link, `?ownerType=CLIENT&ownerId=${w.missing}`);
+      expect([missing.status, missing.text]).toEqual([200, "[]"]);
+      expect(await list(w.u.link, `?ownerType=CLIENT&ownerId=${client.c6}`)).toEqual(missing);
+      expect((await list(w.u.link, `?ownerType=CLIENT&ownerId=${client.c4}`)).ids).toEqual([owned.c4]);
+      expect((await list(w.v.allow)).ids).toEqual([account.b]);
+    });
+
+    it("bayrak AÇIK, kısıtlı salt okuma profili: sahip kimliği okunamadığı için müvekkil hesabı görünen dosyada da dönmez; büro hesabı döner", async () => {
+      flag.on();
+      const original = boundary.limited;
+      try {
+        Object.assign(boundary, { limited: true });
+        const seen = await list(w.u.link);
+        expect([seen.status, seen.ids]).toEqual([200, [account.a]]);
+        expect((await list(w.u.allow)).ids).toEqual([account.a, ...Object.values(owned)].sort()); // büro geneli izin: bugünkü sorgu
+      } finally {
+        Object.assign(boundary, { limited: original });
+      }
+    });
+
+    it("bayrak AÇIK, bakiye / eşitleme / havale: gizli müvekkilin hesabı var olmayan hesapla aynı yanıtı alır, işlem kaydı yazılmaz; görünende uca ulaşılır", async () => {
+      flag.on();
+      const before = await logs();
+      for (const key of ["c6", "bos", "sahipsiz"] as const) {
+        for (const [name, run] of [
+          ["bakiye", (id: string) => http.get(w.u.link, `/bank/accounts/${id}/balance`)],
+          ["eşitleme", (id: string) => http.post(w.u.link, `/bank/accounts/${id}/sync`, {})],
+        ] as const) {
+          const missing = await run(w.missing);
+          const hidden = await run(owned[key]);
+          expect([key, name, missing.status]).toEqual([key, name, 404]);
+          expect([key, name, hidden.status, hidden.body]).toEqual([key, name, missing.status, missing.body]);
+        }
+        const missing = await transfer(w.u.link, iban("yok"));
+        const hidden = await transfer(w.u.link, iban(key));
+        expect([key, missing.body.errorCode]).toEqual([key, "ACCOUNT_NOT_FOUND"]);
+        expect([key, hidden.status, hidden.body]).toEqual([key, missing.status, missing.body]);
+      }
+      expect(await logs()).toBe(before);
+
+      // Görünen müvekkilin hesabı ve büro hesabı ucun kendi yanıtına ulaşır (entegrasyon yok → 503 / NOT_INTEGRATED).
+      for (const id of [owned.c4, account.a]) expect([id, (await http.get(w.u.link, `/bank/accounts/${id}/balance`)).status]).toEqual([id, 503]);
+      expect((await transfer(w.u.link, iban("c4"))).body.errorCode).toBe("NOT_INTEGRATED");
+      expect((await http.post(w.u.link, `/bank/accounts/${owned.c4}/sync`, {})).status).not.toBe(404);
+    });
+
+    it("bayrak AÇIK, eşleştirme / kesinleştirme: gizli müvekkilin hesabındaki hareket var olmayan hareketle aynı 404; hareket ve dosya değişmez", async () => {
+      flag.on();
+      const before = await traces(w.c.c4);
+      for (const key of ["c6", "bos", "sahipsiz"] as const) {
+        const settled = await mkTx("SETTLED", { accountId: owned[key] });
+        const matched = await match(w.u.link, settled.id, w.c.c4);
+        expect([key, matched.status, matched.body]).toEqual([key, 404, TX_NOT_FOUND]);
+        const pending = await mkTx("PENDING", { accountId: owned[key] });
+        const done = await finality(w.u.link, pending.id, await mkEvidence(w.tA));
+        expect([key, done.status, done.body]).toEqual([key, 404, CANDIDATE_NOT_FOUND]);
+        expect([key, (await row(settled.id)).isMatched, (await row(pending.id)).candidateStatus]).toEqual([key, false, "PENDING"]);
+      }
+      expect(await traces(w.c.c4)).toEqual(before);
+
+      // Görünen müvekkilin hesabında ve büro geneli izinle bugünkü sonuç.
+      const own = await match(w.u.link, (await mkTx("SETTLED", { accountId: owned.c4 })).id, w.c.c4);
+      expect([own.status, own.body.collection?.caseId]).toEqual([201, w.c.c4]);
+      for (const [actor, key] of [[w.u.link, "c4"], [chief, "c6"]] as const) {
+        const done = await finality(actor, (await mkTx("PENDING", { accountId: owned[key] })).id, await mkEvidence(w.tA));
+        expect([key, done.status, done.body.status]).toEqual([key, 201, "TRANSITIONED"]);
+      }
     });
   });
 });

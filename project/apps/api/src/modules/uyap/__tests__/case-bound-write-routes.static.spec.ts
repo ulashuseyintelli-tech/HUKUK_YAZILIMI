@@ -172,9 +172,9 @@ const WRITES: Record<string, readonly Entry[]> = {
   ],
   "bank/bank.controller.ts": [
     ["POST /bank/accounts", "DOSYA_DISI", "büro banka hesabı tanımı (müvekkil hesabı bu uçta reddedilir)"],
-    ["POST /bank/accounts/:id/sync", "DOSYA_DISI", "büro banka hesabı eşitlemesi; otomatik eşleme yalnız günlük kaydıdır, dosyaya yazmaz"],
+    ["POST /bank/accounts/:id/sync", "KAPILI_ICERDE", "bank/bank.controller.ts::accountScope"],
     ["POST /bank/transactions/:id/match", "KAPILI", ""],
-    ["POST /bank/transfer", "DOSYA_DISI", "büro banka hesabından havale; dosya kimliği almaz"],
+    ["POST /bank/transfer", "KAPILI_ICERDE", "bank/bank.controller.ts::accountScope"],
   ],
   "bank/bank-lifecycle.controller.ts": [
     ["POST /bank/settlement-evidence", "DOSYA_DISI", "değişmez doğrulama kanıtı; harekete / dosyaya bağ taşımaz, `bank.settlement.verify` yetkisi ister"],

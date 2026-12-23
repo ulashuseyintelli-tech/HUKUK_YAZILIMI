@@ -116,13 +116,13 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
   ],
   "bank/bank.controller.ts": [
     ["POST /bank/accounts", "DOSYA_DISI", "büro banka hesabı tanımı (müvekkil hesabı bu uçta reddedilir)"],
-    ["GET /bank/accounts", "DOSYA_DISI", "büro banka verisi"],
-    ["GET /bank/accounts/:id/balance", "DOSYA_DISI", "büro banka verisi"],
-    ["POST /bank/accounts/:id/sync", "DOSYA_DISI", "büro banka hesabı eşitlemesi; otomatik eşleme yalnız günlük kaydıdır, dosyaya yazmaz"],
+    ["GET /bank/accounts", "KAPILI_ICERDE", "bank/bank.controller.ts::accountScope"],
+    ["GET /bank/accounts/:id/balance", "KAPILI_ICERDE", "bank/bank.controller.ts::accountScope"],
+    ["POST /bank/accounts/:id/sync", "KAPILI_ICERDE", "bank/bank.controller.ts::accountScope"],
     ["GET /bank/accounts/:id/transactions", "KAPILI_ICERDE", "visibleCaseIds"],
     ["POST /bank/transactions/:id/match", "KAPILI", ""],
-    ["GET /bank/transactions/unmatched", "DOSYA_DISI", "büro banka verisi"],
-    ["POST /bank/transfer", "DOSYA_DISI", "büro banka hesabından havale; dosya kimliği almaz"],
+    ["GET /bank/transactions/unmatched", "KAPILI_ICERDE", "bank/bank.controller.ts::accountScope"],
+    ["POST /bank/transfer", "KAPILI_ICERDE", "bank/bank.controller.ts::accountScope"],
     ["GET /bank/stats", "DOSYA_DISI", "büro banka verisi"],
   ],
   "calendar/calendar.controller.ts": [

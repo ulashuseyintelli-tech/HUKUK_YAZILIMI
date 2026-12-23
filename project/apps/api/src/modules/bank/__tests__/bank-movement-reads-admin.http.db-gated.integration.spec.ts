@@ -20,6 +20,8 @@ import { BankModule } from "../bank.module";
  * tahsilat kimliği yalnız dosya görünüyorsa döner) aynen korunur. Hesap listesi ve bakiye okumaları DEĞİŞMEZ.
  * K-EK-09 (owner 23.12.2026) + S7 ("gereksiz dosya / kişi alanları döndürülmez"): görünmeyen dosyayla eşleşmiş satırın açıklaması,
  * referansı, karşı taraf IBAN / bankası ve eşleştiren kişisi de boş döner; satır, tutar ve öteki muhasebe alanları aynen kalır.
+ * Ham banka yükü eşleşmemiş listede de dönmez. Sahibi müvekkil olan ESKİ hesap (H-13/A öncesi) büro hesabı değildir: aktör o müvekkilin
+ * bir dosyasını görmüyorsa hesap ve hareketleri yoktur.
  * Rol her istekte DB'den okunan GÜNCEL roldür (kimlik kapısı DB kullanıcısını yükler; AdminGuard `req.user.role` okur).
  * Gerçek HTTP + tek kullanımlık PostgreSQL.
  */
@@ -90,6 +92,8 @@ describeDb("F02 P3 K1 — banka hareket okumaları yalnız ADMIN (gerçek HTTP +
       for (const tenantId of tenantIds) {
         await db.bankTransaction.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.bankAccount.deleteMany({ where: { tenantId } }).catch(() => undefined);
+        await db.caseClient.deleteMany({ where: { case: { tenantId } } }).catch(() => undefined);
+        await db.client.deleteMany({ where: { tenantId } }).catch(() => undefined);
       }
     });
     await app?.close();
@@ -206,5 +210,59 @@ describeDb("F02 P3 K1 — banka hareket okumaları yalnız ADMIN (gerçek HTTP +
     } finally {
       await db.user.update({ where: { id: admin.link }, data: { role: "ADMIN" } });
     }
+  });
+
+  describe("K-EK-09 — sahibi müvekkil olan eski hesabın hareketleri ve eşleşmemiş listenin ham yükü", () => {
+    const owned = {} as Record<"c4" | "c6", { account: string; movement: string }>;
+    const iban = (k: string) => `TRM${k}${w.suffix}`.toUpperCase();
+    const unmatched = async (actor: string) => {
+      const res = await http.get(actor, `/bank/transactions/unmatched`);
+      return { status: res.status, ids: rows(res).map((x) => x.id).sort(), raw: rows(res).some((x) => "rawData" in x), text: text(res) };
+    };
+
+    beforeAll(async () => {
+      for (const k of ["c4", "c6"] as const) {
+        const client = await db.client.create({ data: { tenantId: w.tA, type: "PERSON", name: mark("MUVEKKIL", k) } as never });
+        await db.caseClient.create({ data: { caseId: w.c[k], clientId: client.id, role: "ALACAKLI" } });
+        const account = await db.bankAccount.create({ data: { tenantId: w.tA, bankCode: "0001", bankName: "Test Bankası", iban: iban(k), ownerType: "CLIENT", ownerId: client.id, ownerName: mark("MUVEKKIL", k) } });
+        const movement = await db.bankTransaction.create({ data: { tenantId: w.tA, bankAccountId: account.id, transactionDate: past, amount: 30, currency: "TRY", transactionType: "INCOMING", rawData: { ham: mark("HAM", `muvekkil-${k}`) }, counterpartyName: mark("KARSI", `muvekkil-${k}`) } });
+        owned[k] = { account: account.id, movement: movement.id };
+      }
+    });
+
+    it("bayrak kapalı: ADMIN bugünkü gibi iki müvekkil hesabının hareketlerini, IBAN'ını ve ham yükünü alır (karakterizasyon)", async () => {
+      flag.off();
+      for (const k of ["c4", "c6"] as const) {
+        const res = await http.get(w.u.admin, `/bank/accounts/${owned[k].account}/transactions`);
+        expect([k, res.status, rows(res).map((x) => x.id)]).toEqual([k, 200, [owned[k].movement]]);
+      }
+      const list = await unmatched(w.u.admin);
+      expect([list.status, list.ids]).toEqual([200, [tx.unmatched, owned.c4.movement, owned.c6.movement].sort()]);
+      expect([list.raw, list.text.includes(iban("c6"))]).toEqual([true, true]);
+    });
+
+    it("bayrak açık: görünmeyen müvekkilin hesabı var olmayan hesapla aynı 404; eşleşmemiş listede satırı ve IBAN'ı yok; ham yük kimseye dönmez", async () => {
+      flag.on();
+      const cases: Array<[string, string, ReadonlyArray<"c4" | "c6">]> = [
+        ["ADMIN (ilişki / izin yok)", w.u.admin, []],
+        ["ADMIN + c4 CaseLawyer", admin.link, ["c4"]],
+        ["ADMIN + büro geneli ALLOW", admin.allow, ["c4", "c6"]],
+      ];
+      for (const [label, actor, visible] of cases) {
+        for (const k of ["c4", "c6"] as const) {
+          const res = await http.get(actor, `/bank/accounts/${owned[k].account}/transactions`);
+          if (visible.includes(k)) expect([label, k, res.status, rows(res).map((x) => x.id)]).toEqual([label, k, 200, [owned[k].movement]]);
+          else expect([label, k, res.body]).toEqual([label, k, ACCOUNT_NOT_FOUND]);
+        }
+        const list = await unmatched(actor);
+        expect([label, list.status, list.ids, list.raw]).toEqual([label, 200, [tx.unmatched, ...visible.map((k) => owned[k].movement)].sort(), false]);
+        for (const k of ["c4", "c6"] as const) {
+          const sees = visible.includes(k);
+          expect([label, k, list.text.includes(iban(k)), list.text.includes(mark("KARSI", `muvekkil-${k}`))]).toEqual([label, k, sees, sees]);
+        }
+        // Büro hesabının dosyaya bağlanamayan satırı büro yönetimi yetkisinde kalır: karşı taraf ve hesap alanları dolu.
+        expect([label, list.text.includes(`TRA${w.suffix}`)]).toEqual([label, true]);
+      }
+    });
   });
 });
