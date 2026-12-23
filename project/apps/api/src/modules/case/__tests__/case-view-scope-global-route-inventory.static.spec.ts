@@ -319,7 +319,7 @@ describe("F02 P3 — bütün-controller dosya görünüm kapsamı rota envanteri
       }
     }
     expect(problems).toEqual([]);
-    expect(gated).toBeGreaterThanOrEqual(513); // K-EK-09 kapanışı: yazım uçları (POST / PUT / PATCH / DELETE) dâhil. Önceki taban 209: P3 D1–D3b-2 + #3170 + #3172 (81) + S8 3 + S9 3 + S10 1 + S4 31 + S11 15 + S1 23 + S3 23 + S2 0 (15 uç masraf kapsamına bağlandı: BASKA_KAPI) + S5 6 + S6 15 + S7 8
+    expect(gated).toBeGreaterThanOrEqual(524); // K-EK-09 kapanışı: yazım uçları (POST / PUT / PATCH / DELETE) dâhil. Önceki taban 209: P3 D1–D3b-2 + #3170 + #3172 (81) + S8 3 + S9 3 + S10 1 + S4 31 + S11 15 + S1 23 + S3 23 + S2 0 (15 uç masraf kapsamına bağlandı: BASKA_KAPI) + S5 6 + S6 15 + S7 8
   });
 
   it("yazım uçları: DOSYA_DISI olan dosya kimliği okumaz; yolunda dosya kimliği taşıyan kapılıdır ya da kapsamını adıyla yazar", () => {

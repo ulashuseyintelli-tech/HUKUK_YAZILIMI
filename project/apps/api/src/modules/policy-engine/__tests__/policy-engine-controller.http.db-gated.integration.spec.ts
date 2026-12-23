@@ -82,17 +82,20 @@ describeDb("PolicyEngineController — dosya uçları (gerçek HTTP + PostgreSQL
   });
 
   it("istemci karar bağlamı göndererek kimlik ya da büro beyan edemez: 400, karar üretilmez", async () => {
+    const { id: lawyerId } = await db.lawyer.create({ data: { tenantId: w.tA, userId: w.u.admin, name: "Av", surname: "Yönetici" } });
+    await db.caseLawyer.create({ data: { caseId: w.c.c1, lawyerId } });
     const before = await state();
     const context = { authenticatedUserId: w.v.allow, tenantId: w.tB };
     const res = await send("post", w.c.c4, "can-perform-action", w.u.link, { actionCode: "UYAP_QUERY", context });
     expect([res.status, JSON.stringify(res.body)]).toEqual([400, expect.stringContaining("context")]);
-    // Y-46 (Z paketi) birleşince bu uç yalnız ADMIN'e açıktır: aynı istek gövdeye bakılmadan 403 alır.
-    expect([400, 403]).toContain((await send("post", w.c.c4, "action-executed", w.u.link, { ...EXECUTED, context })).status);
+    // Y-46: bu uç yalnız ADMIN'e açıktır; öteki kullanıcı gövdeye bakılmadan 403 alır, ADMIN'in gönderdiği bağlam da 400'dür.
+    expect((await send("post", w.c.c4, "action-executed", w.u.link, { ...EXECUTED, context })).status).toBe(403);
+    const admin = await send("post", w.c.c1, "action-executed", w.u.admin, { ...EXECUTED, context });
+    expect([admin.status, JSON.stringify(admin.body)]).toEqual([400, expect.stringContaining("context")]);
     expect(await state()).toEqual(before);
   });
 
-  // İki POST ucunun geçerli gövdesi bugün 400 alır (gövde alanları doğrulama işareti taşımıyor: Y-46). 200 ölçümü, düzeltmeyle birlikte
-  // `validation-gate/__tests__/case-decision-write-scope…spec` içindedir; burada kusurlu yanıt beklenti olarak yazılmaz.
+  // İki POST ucunun geçerli gövdeyle 200 ölçümü `validation-gate/__tests__/case-decision-write-scope…spec` içindedir (Y-46).
   it("geçerli okuma 200: öneriler sayısıyla döner; geçmiş yalnız istenen dosyanın kararını gösterir", async () => {
     const decide = (caseId: string, reason: string) =>
       db.cpeDecisionLog.create({ data: { caseId, actionCode: "UYAP_QUERY", scope: "CASE", allowed: true, code: "OK", reason, factsUsedKeys: [] } });
