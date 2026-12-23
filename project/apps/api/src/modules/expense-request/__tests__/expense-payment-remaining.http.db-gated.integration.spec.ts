@@ -307,10 +307,20 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal güvenliği: tek kalan, etkin mahsup
   describe('§3.12 — ödeme, eski alındı yolu ve iptalde okuma kapsamı (mevcut bayrak; roller değişmez)', () => {
     let linkedId: string;
     let outsiderId: string;
-    const ROUTES: Array<[string, (actor: string) => http.Test, number]> = [
+    /** F07 K12: iptal ortak / yönetici yetkisi ister; burada ölçülen KAPSAM olduğu için aktöre yönetici kartı verilir (kart kapsam açmaz). */
+    const cancelAsManager = async (userId: string) => {
+      if (userId !== w.foreignAdminId) {
+        await db.lawyer.upsert({
+          where: { userId }, update: { lawyerRank: 'MANAGER' },
+          create: { tenantId: w.tenantId, userId, name: 'Synthetic', surname: 'Manager', lawyerRank: 'MANAGER' },
+        });
+      }
+      return cancel(userId);
+    };
+    const ROUTES: Array<[string, (actor: string) => PromiseLike<http.Response>, number]> = [
       ['POST :id/payment', (actor) => pay(100, undefined, actor), 201],
       ['POST :id/receive', (actor) => receive(100, undefined, actor), 201],
-      ['POST :id/cancel', (actor) => cancel(actor), 201],
+      ['POST :id/cancel', cancelAsManager, 201],
     ];
     beforeEach(async () => {
       // Dosya bağı olan hesap (CaseLawyer) ve aynı büroda ilişkisiz hesap; talebi yönetici oluşturdu.

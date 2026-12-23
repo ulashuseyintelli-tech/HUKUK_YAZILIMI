@@ -4,7 +4,10 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { toActionError } from '@/lib/action-error';
 
-/** OperationDeck expense row; server rechecks history and authority before cancellation. */
+/**
+ * OperationDeck expense row; server rechecks history and authority before cancellation.
+ * FINAL R03 F07 K12: iptal yetkisi (ortak / yönetici) sunucuda aranır; oturumda avukat unvanı bulunmadığı için ekran koşulu yazar.
+ */
 export function ExpenseCancelAction({ expenseId, status, paidAmount, hasPaymentHistory, onCancelled }: {
   expenseId: string;
   status?: string;
@@ -53,6 +56,7 @@ export function ExpenseCancelAction({ expenseId, status, paidAmount, hasPaymentH
       <textarea aria-label="Masraf talebi iptal gerekçesi" value={reason} disabled={busy || activeResult?.ok}
         onChange={event => setReason(event.target.value)} className="mt-1 block w-full rounded border p-2" />
     </label>
+    <p className="mt-1 text-gray-500">Talebi yalnız büro ortağı ya da yöneticisi iptal edebilir.</p>
     <button type="button" onClick={cancel} disabled={busy || activeResult?.ok || !reason.trim()}
       className="mt-1 rounded border px-2 py-1 disabled:opacity-50">
       {busy ? 'İptal ediliyor…' : 'Talebi Gerekçeyle İptal Et'}

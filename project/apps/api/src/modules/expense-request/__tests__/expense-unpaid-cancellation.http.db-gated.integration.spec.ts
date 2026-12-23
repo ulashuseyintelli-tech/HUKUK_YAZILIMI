@@ -74,6 +74,8 @@ dbDescribe('3c unpaid cancellation and payment-history preservation (HTTP + disp
     tenantId = `cancel-test-${randomUUID()}`; foreignTenant = `${tenantId}-foreign`;
     await db.tenant.createMany({ data: [tenantId, foreignTenant].map(t => ({ id: t, slug: t, name: 'Synthetic cancellation' })) });
     actorId = (await db.user.create({ data: { tenantId, email: `${tenantId}@example.test`, name: 'Synthetic', surname: 'Actor', role: 'ADMIN' } })).id;
+    // F07 K12: iptal ortak / yönetici yetkisi ister (yetkisiz aktörler: expense-correction-authority).
+    await db.lawyer.create({ data: { tenantId, userId: actorId, name: 'Synthetic', surname: 'Partner', lawyerRank: 'PARTNER' } });
     viewerId = (await db.user.create({ data: { tenantId, email: `${tenantId}-viewer@example.test`, name: 'Synthetic', surname: 'Viewer', role: 'VIEWER' } })).id;
     foreignActor = (await db.user.create({ data: { tenantId: foreignTenant, email: `${foreignTenant}@example.test`, name: 'Foreign', surname: 'Actor', role: 'ADMIN' } })).id;
     clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Client' } })).id;
@@ -96,6 +98,7 @@ dbDescribe('3c unpaid cancellation and payment-history preservation (HTTP + disp
     await db.task.deleteMany({ where: { tenantId } });
     await db.case.deleteMany({ where: { tenantId } });
     await db.client.deleteMany({ where: { tenantId } });
+    await db.lawyer.deleteMany({ where: { tenantId } });
     await db.user.deleteMany({ where: { tenantId: { in: [tenantId, foreignTenant] } } });
     await db.tenant.deleteMany({ where: { id: { in: [tenantId, foreignTenant] } } });
   });

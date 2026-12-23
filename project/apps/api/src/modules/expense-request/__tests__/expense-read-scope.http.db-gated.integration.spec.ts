@@ -309,6 +309,8 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
       const mk = async () =>
         (await db.expenseRequest.create({ data: { tenantId: w.tA, caseId: w.c.c5, clientId: client[w.tA], totalAmount: 111, createdById: w.u.admin, status: "SENT" } as never })).id;
       const [offId, onId] = [await mk(), await mk()];
+      // F07 K12: iptal ortak / yönetici yetkisi ister; ölçülen kapsam olduğu için ilişkisiz aktöre yönetici kartı verilir (kart kapsam açmaz).
+      await db.lawyer.create({ data: { tenantId: w.tA, userId: w.u.nobody, name: "Av", surname: "S2", lawyerRank: "MANAGER" } });
       try {
         const reason = "kapsam ölçümü";
         // bayrak açıkken iki talep de aktörün okuma kapsamı DIŞINDADIR
@@ -327,6 +329,7 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
         expect(removed.status).toBe(404);
         expect((await db.expenseRequest.findUniqueOrThrow({ where: { id: req.c5 } })).status).toBe("SENT");
       } finally {
+        await db.lawyer.deleteMany({ where: { userId: w.u.nobody } });
         await db.expenseRequest.deleteMany({ where: { id: { in: [offId, onId] } } });
       }
     });

@@ -19,7 +19,6 @@ import { EXPENSE_GATE_OPEN_STATUSES } from './expense-gate.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { capacityFromUser, isOfficeAdminCapacity } from '../policy-engine/effective-permission-mapping';
 import { expensePaymentReversalReason } from './expense-payment-reversal-http.dto';
-import { isOfficeWriteDeniedForRole } from '../office-approval/office-write-role.policy';
 import { normalizeExpensePayment, type PaymentInput } from './expense-payment-command';
 import { OfficeApprovalService } from '@/modules/office-approval/office-approval.service';
 import { ExpenseSendApprovalService } from '@/modules/client-notification/expense-send-approval.service';
@@ -86,6 +85,12 @@ const OPENING_EXPENSE_ALREADY_CREATED = 'Bu takip için açılış masrafları z
  * Bu taleplerde talep eden kişi yoktur: kişi düzeyi öz-onay karşılaştırması uygulanmaz, onaycı yeterliliği yine şarttır.
  */
 export const SYSTEM_EXPENSE_REQUESTER = 'system';
+
+/** FINAL R03 F07 K12: talep iptali ile ödeme ters kaydı aynı yetkiyi ister ve AYNI kod + metinle reddedilir. */
+const EXPENSE_CORRECTION_FORBIDDEN = {
+  code: 'EXPENSE_CORRECTION_FORBIDDEN',
+  message: 'Masraf talebini yalnız büro ortağı ya da yöneticisi iptal edebilir ve ödemesini ters kaydedebilir; kayıt değiştirilmedi. İşlemi bir ortaktan ya da yöneticiden isteyin.',
+} as const;
 
 export interface ExpenseItem {
   /** Kanonik katalog kodu veya bilinen legacy alias (create anında kanonik koda çözülür). */
@@ -742,8 +747,7 @@ export class ExpenseRequestService {
     await this.assertRequestVisible(tenantId, id, actorUserId);
     return this.prisma.$transaction(async tx => {
       const existing = await this.findRemainingLockedRequest(tx, tenantId, id);
-      const actor = await tx.user.findFirst({ where: { id: actorUserId, tenantId, isActive: true }, select: { id: true, role: true } });
-      if (!actor || isOfficeWriteDeniedForRole(actor.role)) throw new ForbiddenException('Masraf talebi iptaline izin yok');
+      const actor = await this.requireOfficeAdminActor(tx, tenantId, actorUserId, EXPENSE_CORRECTION_FORBIDDEN);
       // §3.3: avukatın karşıladığı talebin oluşturma kredisinin akıbeti (K5) karara bağlanana kadar iptal edilmez.
       if (existing.status === 'LAWYER_PAID') {
         throw new ConflictException({ code: 'EXPENSE_CANCEL_LAWYER_PAID_BLOCKED', message: 'Avukatın karşıladığı masraf talebi bu işlemle iptal edilemez' });
@@ -777,6 +781,32 @@ export class ExpenseRequestService {
       await closeExpenseTasksInTx(tx, tenantId, existing, 'EXPENSE_CANCEL', new Date());
       return cancelled;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+  }
+
+  /**
+   * FINAL R03 F07 K12 — büro ortağı / yöneticisi yetkisi: aktif hesap ve AYNI büroda aktif avukat kartı (PARTNER / MANAGER).
+   * ADMIN rolü tek başına yetmez; personel kartı bu yetkiyi taşımaz. Yazan işlemin içinde, yazımdan önce okunur.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseRequestService.cancel() → POST /expense-requests/:id/cancel
+   * - ExpenseRequestService.reversalParentForActor() → ödeme ters kaydı (POST :id/payments/:paymentId/reverse) ve seçenekleri
+   * </remarks>
+   */
+  private async requireOfficeAdminActor(
+    tx: Prisma.TransactionClient, tenantId: string, actorUserId: string, refusal: { code: string; message: string },
+  ) {
+    // Büro ya da aktör boşsa süzgeç eksik kalır (Prisma `undefined` koşulu yok sayar) → kapalı-hata.
+    if (!tenantId || !actorUserId) throw new ForbiddenException(refusal);
+    const actor = await tx.user.findFirst({
+      where: { id: actorUserId, tenantId, isActive: true, role: { in: ['USER', 'ADMIN'] } },
+      include: { lawyer: true, staffMember: true },
+    });
+    const profile = actor?.lawyer ?? actor?.staffMember;
+    if (!actor || !profile || profile.tenantId !== tenantId || !profile.isActive || !isOfficeAdminCapacity(capacityFromUser(actor))) {
+      throw new ForbiddenException(refusal);
+    }
+    return actor;
   }
 
   /** Caller: cancel. Bir masraf talebine uygulanmış ve ters çevrilmemiş tutar (mahsup ya da iade uygulaması tablosu). */
@@ -2010,13 +2040,7 @@ export class ExpenseRequestService {
   }
 
   private async reversalParentForActor(tx: Prisma.TransactionClient, tenantId: string, requestId: string, actorUserId: string) {
-    if (!tenantId || !actorUserId) throw new ForbiddenException({ code: 'EXPENSE_PAYMENT_REVERSAL_FORBIDDEN' });
-    const actor = await tx.user.findFirst({ where: { id: actorUserId, tenantId, isActive: true, role: { in: ['USER', 'ADMIN'] } },
-      include: { lawyer: true, staffMember: true } });
-    const profile = actor?.lawyer ?? actor?.staffMember;
-    if (!actor || !profile || profile.tenantId !== tenantId || !profile.isActive || !isOfficeAdminCapacity(capacityFromUser(actor))) {
-      throw new ForbiddenException({ code: 'EXPENSE_PAYMENT_REVERSAL_FORBIDDEN' });
-    }
+    await this.requireOfficeAdminActor(tx, tenantId, actorUserId, EXPENSE_CORRECTION_FORBIDDEN);
     let scope: Prisma.ExpenseRequestWhereInput | null = null;
     if (isExpenseViewScopeEnabled()) {
       if (!this.workScope) throw new ForbiddenException({ code: 'EXPENSE_VIEW_SCOPE_UNRESOLVED' });

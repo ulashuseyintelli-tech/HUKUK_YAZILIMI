@@ -39,11 +39,19 @@ export async function createOffice(db: PrismaClient, label: string): Promise<str
   return id;
 }
 
-export async function createActor(db: PrismaClient, tenantId: string, actor: OfficeActor): Promise<{ userId: string; lawyerId?: string }> {
+/** Hesap + (verilirse) kart; `caseId` verilirse kart o dosyaya bağlanır (avukat: CaseLawyer, personel: CaseStaff). */
+export async function createActor(
+  db: PrismaClient, tenantId: string, actor: OfficeActor, caseId?: string,
+): Promise<{ userId: string; lawyerId?: string }> {
   const userId = (await db.user.create({
     data: { tenantId, email: `${randomUUID()}@example.test`, name: "Sentetik", surname: "Aktör", role: actor.role ?? "USER" },
   })).id;
-  if (actor.staff) await db.staffMember.create({ data: { tenantId, userId, firstName: "Sentetik", lastName: "Personel", staffType: "MUHASEBE", canApproveFinance: true } });
+  if (actor.staff) {
+    const staffMemberId = (await db.staffMember.create({
+      data: { tenantId, userId, firstName: "Sentetik", lastName: "Personel", staffType: "MUHASEBE", canApproveFinance: true },
+    })).id;
+    if (caseId) await db.caseStaff.create({ data: { caseId, staffMemberId, roleOnCase: "MUHASEBE", canView: true } });
+  }
   if (!actor.rank) return { userId };
   const lawyerId = (await db.lawyer.create({
     data: {
@@ -51,6 +59,7 @@ export async function createActor(db: PrismaClient, tenantId: string, actor: Off
       isActive: actor.cardActive ?? true, canApproveOfficeActions: actor.canApproveOfficeActions ?? false,
     },
   })).id;
+  if (caseId) await db.caseLawyer.create({ data: { caseId, lawyerId } });
   return { userId, lawyerId };
 }
 

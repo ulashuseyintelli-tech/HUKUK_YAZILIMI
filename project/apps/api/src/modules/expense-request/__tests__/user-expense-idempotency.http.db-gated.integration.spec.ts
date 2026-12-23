@@ -90,6 +90,8 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI UEIK', slug: tenantId } });
     await prisma.tenant.create({ data: { id: otherTenantId, name: 'CI UEIK B', slug: otherTenantId } });
     adminId = (await prisma.user.create({ data: { tenantId, email: `admin-ueik-${suffix}@example.test`, name: 'admin', surname: 'UEIK', role: 'ADMIN' } })).id;
+    // F07 K12: iptal ortak / yönetici yetkisi ister.
+    await prisma.lawyer.create({ data: { tenantId, userId: adminId, name: 'admin', surname: 'UEIK', lawyerRank: 'PARTNER' } });
     viewerId = (await prisma.user.create({ data: { tenantId, email: `viewer-ueik-${suffix}@example.test`, name: 'viewer', surname: 'UEIK', role: 'VIEWER' } })).id;
     otherAdminId = (await prisma.user.create({ data: { tenantId: otherTenantId, email: `admin-ueik-b-${suffix}@example.test`, name: 'adminb', surname: 'UEIK', role: 'ADMIN' } })).id;
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'UEIK müvekkil', displayName: 'UEIK müvekkil' } })).id;
