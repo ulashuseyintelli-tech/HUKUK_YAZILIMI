@@ -333,6 +333,9 @@ src/modules/uyap/__tests__/uyap-stats-tenant-scope.db-gated.integration.spec.ts
 src/modules/uyap/authority/__tests__/trigger-haciz-authorization.db-gated.integration.spec.ts
 src/modules/uyap/authority/uyap-authority-freshness.db-gated.integration.spec.ts
 src/scripts/__tests__/enforcement-action-backfill-profiler.db-gated.integration.spec.ts
+#   K-EK-25: bozuk yedekten donus; gercek pg_dump / pg_restore ile hedef ad yalniz dogrulanmis yukleme sonrasi degisir.
+#   Araclar test sunucusunun kapsayicisindan alinir (surum ayni); sunucu kapsayicida degilse PATH'tekiler.
+src/scripts/__tests__/verified-restore.db-gated.integration.spec.ts
 #
 #   W3-F03-SCHEDULER-TIMEZONE-DECLARATION-R01: GERCEK AppModule bootstrap + GERCEK
 #   SchedulerRegistry ile, iki ayri host process.env.TZ altinda (UTC, Europe/Istanbul)

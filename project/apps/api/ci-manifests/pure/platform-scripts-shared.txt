@@ -366,6 +366,8 @@ src/modules/validation-gate/__tests__/validation-gate-authz-tenant.spec.ts
 src/scripts/__tests__/enforcement-action-backfill-classifier.spec.ts
 src/scripts/__tests__/enforcement-action-backfill-profiler.report-hardening.spec.ts
 src/scripts/__tests__/enforcement-action-backfill-profiler.static-purity.spec.ts
+# K-EK-25: dogrulanmis geri yukleme betigi yalniz yerel tek kullanimlik sunucuda calisir (veritabani gerekmez).
+src/scripts/__tests__/verified-restore.spec.ts
 
 # ── GH-04 BATCH A — Priority 0 (guvenlik / tenant sinir / yetkilendirme) ──
 # Bu spec'ler daha once hicbir CI step'ine bagli degildi. Admission oncesi
