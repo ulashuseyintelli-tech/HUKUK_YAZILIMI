@@ -947,12 +947,12 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /template-engine/documents/:artifactId/download", "KAPILI_ICERDE", "isArtifactVisible"],
   ],
   "uyap-export/uyap-export.controller.ts": [
-    ["POST /uyap-export/single", "YAZIM", ""],
-    ["GET /uyap-export/download/:caseId", "ISTISNA", "owner kapsam dışı: UYAP"],
-    ["POST /uyap-export/batch", "YAZIM", ""],
-    ["POST /uyap-export/batch/download", "YAZIM", ""],
-    ["GET /uyap-export/validate/:caseId", "ISTISNA", "owner kapsam dışı: UYAP"],
-    ["GET /uyap-export/exportable", "ISTISNA", "owner kapsam dışı: UYAP"],
+    ["POST /uyap-export/single", "KAPILI", ""],
+    ["GET /uyap-export/download/:caseId", "KAPILI", ""],
+    ["POST /uyap-export/batch", "KAPILI_ICERDE", "uyap-export/uyap-export.service.ts::exportBatchCases"],
+    ["POST /uyap-export/batch/download", "KAPILI_ICERDE", "uyap-export/uyap-export.service.ts::exportBatchCases"],
+    ["GET /uyap-export/validate/:caseId", "KAPILI", ""],
+    ["GET /uyap-export/exportable", "KAPILI_ICERDE", "uyap-export/uyap-export.service.ts::getExportableCases"],
   ],
   "uyap/uyap.controller.ts": [
     ["GET /uyap/poa/validate", "ISTISNA", "owner kapsam dışı: UYAP"],
