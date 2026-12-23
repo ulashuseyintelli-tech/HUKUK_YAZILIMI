@@ -12,8 +12,7 @@ import {
   type OfficeDisclosureTimelineEventType,
 } from '@/lib/api/client-financial-disclosure';
 
-// F09 K1: `SEND_CLOSED` ortak istemci tipinde henüz yok; sunucu, gönderimi kapatılan sürümde `CANCELLED` yerine onu yollar.
-const eventLabel: Record<OfficeDisclosureTimelineEventType | 'SEND_CLOSED', string> = {
+const eventLabel: Record<OfficeDisclosureTimelineEventType, string> = {
   VERSION_CREATED: 'Bildirim sürümü oluşturuldu',
   CORRECTION_DRAFT_CREATED: 'Düzeltme taslağı açıldı',
   OFFICE_APPROVAL_REQUESTED: 'Ofis onayı istendi',

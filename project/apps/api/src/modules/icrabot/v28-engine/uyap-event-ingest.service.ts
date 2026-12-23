@@ -50,14 +50,16 @@ export class UyapEventIngestService {
   ) {}
 
   /**
-   * UYAP event'ini işler
+   * UYAP event'ini işler. `scope` dışındaki dosya (başka büro dahil), var olmayan dosyayla aynı 404'ü alır; satır yazılmaz (Y-25).
    */
-  async ingestEvent(event: UyapEvent): Promise<IngestResult> {
+  async ingestEvent(event: UyapEvent, scope: OutboxScope): Promise<IngestResult> {
     const { case_id: caseId, event_id: eventId, type } = event;
 
     if (!caseId) {
       throw new Error('case_id is required');
     }
+
+    await assertCaseInScope(this.prisma as any, caseId, scope);
 
     this.logger.log(`Ingesting UYAP event: ${type} for case ${caseId}`);
 
@@ -262,16 +264,15 @@ export class UyapEventIngestService {
   }
 
   /**
-   * Batch event işleme. `scope` verilirse (K-EK-09: dosya görünüm kapsamı bayrağı açıkken) kapsam dışı dosyanın olayı,
-   * var olmayan dosyanın olayı gibi sonuçlanır ve hiçbir satır yazmaz.
+   * Batch event işleme. Kapsam dışı dosyanın olayı (K-EK-09 / Y-25), var olmayan dosyanın olayı gibi sonuçlanır ve hiçbir
+   * satır yazmaz.
    */
-  async ingestBatch(events: UyapEvent[], scope?: OutboxScope): Promise<IngestResult[]> {
+  async ingestBatch(events: UyapEvent[], scope: OutboxScope): Promise<IngestResult[]> {
     const results: IngestResult[] = [];
 
     for (const event of events) {
       try {
-        if (scope) await assertCaseInScope(this.prisma as any, event.case_id, scope);
-        const result = await this.ingestEvent(event);
+        const result = await this.ingestEvent(event, scope);
         results.push(result);
       } catch (error: any) {
         this.logger.error(`Failed to ingest event ${event.event_id}: ${error.message}`);

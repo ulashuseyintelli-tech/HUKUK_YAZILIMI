@@ -70,7 +70,7 @@ function Digest({ data, meta, refresh }: Report & { refresh: () => void }) {
     ['Atanmamış', data.unassignedTasks],
     ['Geciken', data.overdueTasks],
     ['Kontrolde bekleyen', data.awaitingReview],
-    ['Bağımsız onaycısı olmayan talep', data.withoutApprover?.count ?? 'Kapsam dışı',
+    ['Şu an karara bağlanamayan talep', data.withoutApprover?.count ?? 'Kapsam dışı',
       requestScope === 'OWN_AND_INBOX' ? 'Kendi talepleriniz ve yetkili olduğunuz gelen kutusundaki talepler'
         : requestScope === 'OWN' ? 'Yalnızca kendi talepleriniz' : null],
   ] as const;
@@ -143,7 +143,7 @@ function Digest({ data, meta, refresh }: Report & { refresh: () => void }) {
       </section>
       {data.withoutApprover && data.withoutApprover.count > 0 && (
         <section className="overflow-hidden rounded-xl border bg-white">
-          <h2 className="border-b px-4 py-3 font-semibold">Bağımsız onaycı bekleyen talepler</h2>
+          <h2 className="border-b px-4 py-3 font-semibold">Şu an karara bağlanamayan talepler</h2>
           <ul className="max-h-72 divide-y overflow-auto">
             {data.withoutApprover.requests.map(row => (
               <li key={row.id}>

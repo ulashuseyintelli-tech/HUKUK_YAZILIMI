@@ -44,6 +44,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { toActionErrorMessage } from '@/lib/action-error';
+import { clientReadDeniedText } from './client-read-denied';
 import type { Client } from '@/lib/api/client.types';
 import { ClientActivityTab } from '@/components/client/client-activity-tab';
 import { ClientActionsTab } from '@/components/client/client-actions-tab';
@@ -293,7 +294,7 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
       setClient(c);
     } catch (error) {
       setClient(null);
-      setError(toActionErrorMessage(error, 'Müvekkil yüklenemedi.'));
+      setError(clientReadDeniedText(error) ?? toActionErrorMessage(error, 'Müvekkil yüklenemedi.'));
     }
   };
 
@@ -337,7 +338,7 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
         if (active) setClient(c);
         if (active) await loadCases({ silent: true });
       } catch (e: any) {
-        if (active) setError(e?.message || 'Müvekkil yüklenemedi');
+        if (active) setError(clientReadDeniedText(e) ?? (e?.message || 'Müvekkil yüklenemedi'));
       } finally {
         if (active) setLoading(false);
       }
@@ -356,7 +357,7 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
   }
   if (error) {
     return (
-      <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center text-sm text-red-700">
+      <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-6 text-center text-sm text-red-700">
         {error}
       </div>
     );

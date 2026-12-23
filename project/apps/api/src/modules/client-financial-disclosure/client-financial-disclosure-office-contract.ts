@@ -78,6 +78,8 @@ export interface OfficeDisclosureSummary {
   readonly actions: OfficeDisclosureActionCapabilities;
   /** F09 K1 — `CANCELLED` sürüm iptal edilmedi, gönderimi kapatıldı. Yalnız doğruyken bulunur. */
   readonly sendClosed?: true;
+  /** F09 Y-37 — `SEND_FAILED` ama teslim edilmediği kanıtlı değil (`RECONCILIATION_REQUIRED`). Yalnız doğruyken bulunur. */
+  readonly deliveryUnverified?: true;
 }
 
 export interface OfficeDisclosureListSurface {
@@ -207,6 +209,7 @@ export interface OfficeDisclosurePreparationSource {
     readonly disclosureId: string;
     readonly currentVersionId: string | null;
     readonly status: OfficeDisclosureStatus | null;
+    readonly deliveryUnverified?: true;
   } | null;
 }
 

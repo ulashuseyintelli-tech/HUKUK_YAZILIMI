@@ -63,6 +63,21 @@ export interface OfficeDisclosureSummary {
   readonly publishedAt: string | null;
   readonly isCurrentEffective: boolean;
   readonly actions: OfficeDisclosureActionCapabilities;
+  /** F09 K1 — `CANCELLED` sürüm iptal edilmedi, gönderimi kapatıldı. Yalnız doğruyken bulunur. */
+  readonly sendClosed?: true;
+}
+
+export const OFFICE_DISCLOSURE_SEND_CLOSURE_STATES = ['AVAILABLE', 'SEND_IN_PROGRESS', 'PROVIDER_ACCEPTED', 'CLOSED'] as const;
+
+/** F09 K1 / K2 — gönderimin kapatılma durumu; yalnız büro detayında. */
+export interface OfficeDisclosureSendClosure {
+  readonly state: (typeof OFFICE_DISCLOSURE_SEND_CLOSURE_STATES)[number];
+  /** Görünürlük bayrağı; nihai kapı sunucudadır. */
+  readonly canClose: boolean;
+  /** `SEND_IN_PROGRESS` durumunda kapatmanın mümkün olacağı an. */
+  readonly availableAt: string | null;
+  /** Yalnız kesin reddi kanıtlı gönderimde `false`. */
+  readonly mayHaveReachedClient: boolean;
 }
 
 export interface OfficeDisclosureListSurface {
@@ -83,7 +98,7 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
     readonly contentApprovedAt: string | null;
   };
   readonly delivery: {
-    readonly state: 'NOT_REQUESTED' | 'PENDING' | 'FAILED_RETRY_AVAILABLE' | 'RECONCILIATION_REQUIRED' | 'PROVIDER_ACCEPTED' | 'PUBLISHED';
+    readonly state: 'NOT_REQUESTED' | 'PENDING' | 'FAILED_RETRY_AVAILABLE' | 'RECONCILIATION_REQUIRED' | 'PROVIDER_ACCEPTED' | 'PUBLISHED' | 'SEND_CLOSED';
     readonly sendRequestedAt: string | null;
     readonly providerAcceptedAt: string | null;
     readonly publishedAt: string | null;
@@ -98,6 +113,10 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
    * `CHANGED`: kaynak artık bu sürümü taşımıyor. Kapanmış sürümlerde `null`; alanı göndermeyen eski yanıtlarda yok.
    */
   readonly sourceStatus?: 'CURRENT' | 'CHANGED' | null;
+  /** Kapatılacak gönderim yoksa `null`; eski sunucuda alan yoktur. */
+  readonly sendClosure?: OfficeDisclosureSendClosure | null;
+  /** F09 K5 — yayımlanmamış düzeltmenin tutarları yerine geçeceği sürümle aynı mı? Engellemeyen uyarı; eski sunucuda alan yoktur. */
+  readonly correctionAmountsUnchanged?: boolean | null;
 }
 
 export interface OfficeDisclosureHistorySurface {
@@ -171,6 +190,8 @@ export const OFFICE_DISCLOSURE_TIMELINE_EVENT_TYPES = [
   'REVERSED',
   'SUPERSEDED',
   'CANCELLED',
+  // F09 K1 — gönderimi kapatılan sürümde `CANCELLED` yerine gelir.
+  'SEND_CLOSED',
 ] as const;
 
 export type OfficeDisclosureTimelineEventType =
@@ -190,6 +211,8 @@ export interface OfficeDisclosureTimelineSurface {
 
 export interface DisclosureApprovalTransitionResult {
   readonly independentApproverCount?: number;
+  /** F09 K10 — onay yetkisi olduğu hâlde dosyayı göremediği için sayılmayan kişi sayısı (eski sunucuda yoktur). */
+  readonly approversWithoutCaseAccess?: number;
   readonly disclosureVersionId: string;
   readonly previousStatus: OfficeDisclosureStatus;
   readonly status: OfficeDisclosureStatus;
@@ -237,6 +260,20 @@ export const clientFinancialDisclosureApi = {
     const result = response.data;
     if (!result || result.disclosureVersionId !== versionId || result.status !== 'CANCELLED') {
       throw new Error('Disclosure cancellation result unavailable');
+    }
+    return { disclosureVersionId: versionId, status: 'CANCELLED' as const };
+  },
+
+  /**
+   * F09 K1 / K2 — yayımlanamayan gönderimi büro içi gerekçeyle kapatır; e-posta yeniden gönderilmez. `expectedStatus`
+   * kayıtla tutmazsa sunucu 409 döner ve hiçbir şey değişmez.
+   */
+  async closeSend(versionId: string, reason: string, expectedStatus: OfficeDisclosureStatus) {
+    const response = await apiClient.post<{ disclosureVersionId: string; status: string } | null>(
+      `/client-financial-disclosures/${encodeURIComponent(versionId)}/close-send`, { reason, expectedStatus });
+    const result = response.data;
+    if (!result || result.disclosureVersionId !== versionId || result.status !== 'CANCELLED') {
+      throw new Error('Disclosure send closure result unavailable');
     }
     return { disclosureVersionId: versionId, status: 'CANCELLED' as const };
   },

@@ -6,7 +6,7 @@ import {
   OfficeApprovalExecutionStatus,
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { OfficeApprovalService } from './office-approval.service';
+import { OfficeApprovalService, type ExecutionWriteGuard } from './office-approval.service';
 import { CaseStatusService } from '../case-status/case-status.service';
 
 // P4-5A — savedIntent/replacementSavedIntent untyped Json; intent.status runtime guard'ı için tüm geçerli LegalCaseStatus.
@@ -58,8 +58,9 @@ export class OfficeApprovalExecutorService {
    * (SUCCEEDED / FAILED / STALE). Scope/status/entry guard ihlalinde fırlatır (yan-etki yok).
    *
    * @param executorUserId yürütmeyi tetikleyen internal context (kim çağırdı); resmi actor DEĞİL (o = approverUserId, K4).
+   * @param beforeWrite yalnız kontrollü yürütme verir (Y-8): ilk yazmanın transaction'ında tetikleyenin dosya kapsamı. Cron vermez.
    */
-  async execute(requestId: string, tenantId: string, executorUserId: string): Promise<OfficeApprovalRequest> {
+  async execute(requestId: string, tenantId: string, executorUserId: string, beforeWrite?: ExecutionWriteGuard): Promise<OfficeApprovalRequest> {
     // 1) LOAD — tenant-scoped (çapraz-tenant/yok → 404; existence-oracle yok).
     const req = await this.officeApproval.getByIdForTenant(requestId, tenantId);
 
@@ -97,18 +98,19 @@ export class OfficeApprovalExecutorService {
 
     // 5-7) EFFECTIVE INTENT + SHAPE + STALENESS (salt-okuma; resolveExecutableIntent — executeRetry ile PAYLAŞILIR, drift YOK).
     //    AWC-missing/already-target/case-yok → stale · malformed → failed · aksi → apply. (Marking BURADA; row NOT_RUN.)
+    const guard: [ExecutionWriteGuard?] = beforeWrite ? [beforeWrite] : [];
     const resolved = await this.resolveExecutableIntent(req);
     if (resolved.kind === 'stale') {
       this.logger.warn(`execute(${requestId}): intent/staleness → STALE`);
-      return this.officeApproval.markExecutionStale(requestId, approverUserId);
+      return this.officeApproval.markExecutionStale(requestId, approverUserId, ...guard);
     }
     if (resolved.kind === 'failed') {
       this.logger.warn(`execute(${requestId}): geçersiz CHANGE_STATUS intent → FAILED`);
-      return this.officeApproval.markExecutionFailed(requestId, approverUserId);
+      return this.officeApproval.markExecutionFailed(requestId, approverUserId, ...guard);
     }
 
     // 8) RUNNING-LOCK CLAIM (K3) — NOT_RUN→RUNNING compare-and-set. Eşzamanlı/çift executor → ConflictException (propagate).
-    await this.officeApproval.markExecutionRunning(requestId, approverUserId);
+    await this.officeApproval.markExecutionRunning(requestId, approverUserId, ...guard);
 
     // 9) APPLY + MARK (PAYLAŞILAN applyValidatedIntent — PURE changeStatus controller-BYPASS; actor=approverUserId K4).
     return this.applyValidatedIntent(req, approverUserId, resolved.intent, executorUserId);

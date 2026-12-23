@@ -155,7 +155,9 @@ export class WorkManagementService {
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
     const counts = await readApprovalAvailability(db, pending, actor, this.cases);
-    const requests = pending.filter(row => counts.get(row.id)?.independentApproverCount === 0)
+    // Sayısı bilinmese de (null) `blockedReason` taşıyan talebi şu an hiç kimse karara bağlayamaz; o da listelenir.
+    const stuck = (id: string) => counts.get(id)?.independentApproverCount === 0 || !!counts.get(id)?.blockedReason;
+    const requests = pending.filter(row => stuck(row.id))
       .map(({ id, createdAt, actionCode }) => ({ id, actionCode, createdAt: createdAt.toISOString() }));
     return { count: requests.length, scope: direct || payout ? 'OWN_AND_INBOX' : 'OWN', requests };
   }

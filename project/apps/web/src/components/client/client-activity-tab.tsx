@@ -14,7 +14,8 @@ type ClientTimelineSource =
   | 'intake_submission'
   | 'client_intake_link_delivery'
   | 'client_document_request'
-  | 'poa_expiry_notification_delivery';
+  | 'poa_expiry_notification_delivery'
+  | 'client_financial_disclosure';
 
 interface ClientTimelineItem {
   id: string;
@@ -43,6 +44,7 @@ const ALL_SOURCES: ClientTimelineSource[] = [
   'client_intake_link_delivery',
   'client_document_request',
   'poa_expiry_notification_delivery',
+  'client_financial_disclosure',
 ];
 
 const SOURCE_LABELS: Record<ClientTimelineSource, string> = {
@@ -51,6 +53,7 @@ const SOURCE_LABELS: Record<ClientTimelineSource, string> = {
   client_intake_link_delivery: 'Intake linki',
   client_document_request: 'Belge talebi',
   poa_expiry_notification_delivery: 'Vekalet hatırlatması',
+  client_financial_disclosure: 'Müvekkil bildirimi',
 };
 
 // Backend bu 3 kaynak için sabit İngilizce title döner (row-özel değil, tek şablon) — burada
@@ -91,6 +94,12 @@ const STATUS_LABELS: Record<string, string> = {
   PARTIALLY_PROMOTED: 'Kısmen işlendi',
   COMPLETED: 'Tamamlandı',
   REJECTED: 'Reddedildi',
+  // F09 K18: mali bildirim olayları. Kapatılan gönderim iptal DEĞİLDİR (DisclosureStatusBadge ile aynı metin).
+  PREPARED: 'Hazırlandı',
+  PUBLISHED: 'Yayımlandı',
+  REVERSED: 'Geri alındı',
+  CANCELLED: 'İptal edildi',
+  SEND_CLOSED: 'Gönderimi kapatıldı',
 };
 
 const TIMELINE_LIMIT = 25;
@@ -119,7 +128,7 @@ function formatDateTime(value?: string | null): string {
 
 function statusClass(status: string): string {
   const up = status.toUpperCase();
-  if (up === 'DELIVERED' || up === 'SENT' || up === 'COMPLETED') return 'bg-green-100 text-green-700';
+  if (up === 'DELIVERED' || up === 'SENT' || up === 'COMPLETED' || up === 'PUBLISHED') return 'bg-green-100 text-green-700';
   if (up === 'FAILED' || up === 'REJECTED') return 'bg-red-100 text-red-700';
   if (up === 'PENDING' || up === 'SENDING' || up === 'IN_REVIEW') return 'bg-yellow-100 text-yellow-700';
   return 'bg-gray-100 text-gray-700';
@@ -131,7 +140,7 @@ function ActivityIcon({ item }: { item: ClientTimelineItem }) {
 
   if (status === 'FAILED') return <XCircle className="h-4 w-4 text-red-600" />;
   if (status === 'DELIVERED' || status === 'COMPLETED') return <CheckCircle2 className="h-4 w-4 text-green-600" />;
-  if (item.source === 'intake_submission' || item.source === 'client_document_request') {
+  if (item.source === 'intake_submission' || item.source === 'client_document_request' || item.source === 'client_financial_disclosure') {
     return <FileText className="h-4 w-4 text-purple-600" />;
   }
   if (item.source === 'client_intake_link_delivery') return <Link2 className="h-4 w-4 text-indigo-600" />;

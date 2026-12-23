@@ -88,7 +88,7 @@ describe('outbox-tenancy Phase 1 (decision C)', () => {
       const factStore = { write: jest.fn().mockResolvedValue(undefined) };
 
       const svc = new ActionFeedbackService(factStore as any, timeline as any, prisma as any);
-      await svc.processCallback({ case_id: 'c9', kind: 'payment_ok', data: {} });
+      await svc.processCallback({ case_id: 'c9', kind: 'payment_ok', data: {} }, { kind: 'platform' });
 
       expect(findUnique).toHaveBeenCalledWith({ where: { id: 'c9' }, select: { tenantId: true } });
       expect(timeline.addEntry).toHaveBeenCalledTimes(1);

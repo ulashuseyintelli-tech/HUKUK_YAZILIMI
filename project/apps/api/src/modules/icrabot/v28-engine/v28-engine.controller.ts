@@ -23,7 +23,7 @@ import { tenantScopeFromRequestUser } from './outbox-scope';
 import { caseVisibility } from './case-visibility';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseViewScoped, CaseViewScopedBy } from '../../case/case-view-scope.guard';
-import { CaseViewScopeService, requireCaseViewScope } from '../../case/case-view-scope.service';
+import { CaseViewScopeService } from '../../case/case-view-scope.service';
 import { AdminGuard } from '../../auth/guards/admin.guard';
 // F02-C B-4 (owner kararı 31.10.2026): VIEWER yazma reddi — sınıf düzeyi, JwtAuthGuard'dan SONRA, containment guard'larından ÖNCE.
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../../auth/guards/viewer-write-deny.guard';
@@ -55,15 +55,15 @@ export class UyapEventController {
   @Post()
   @CaseViewScopedBy('body', 'case_id') // K-EK-09: dosya kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @HttpCode(HttpStatus.OK)
-  async ingestEvent(@Body() event: UyapEvent) {
-    return this.ingestService.ingestEvent(event);
+  async ingestEvent(@Req() req: any, @Body() event: UyapEvent) {
+    // Y-25: dosyanın bürosu bayraktan bağımsız denetlenir; başka büronun dosyası var olmayan dosyayla aynı 404'ü alır.
+    return this.ingestService.ingestEvent(event, tenantScopeFromRequestUser(req.user));
   }
 
   @Post('batch')
   @HttpCode(HttpStatus.OK)
-  async ingestBatch(@Body() events: UyapEvent[], @Req() req?: any) {
-    // K-EK-09: olay başına dosya kapsamı; görünmeyen dosyanın olayı var olmayan dosyanınki gibi sonuçlanır (bayrak kapalı → bugünkü davranış).
-    if (!requireCaseViewScope(this.caseViewScope)) return this.ingestService.ingestBatch(events);
+  async ingestBatch(@Req() req: any, @Body() events: UyapEvent[]) {
+    // K-EK-09 / Y-25: olay başına kapsam; görünmeyen ya da başka büroya ait dosyanın olayı var olmayan dosyanınki gibi sonuçlanır.
     const scope = await caseVisibility(this.caseViewScope, req.user, async () => events.map((event) => event.case_id));
     return this.ingestService.ingestBatch(events, scope);
   }
@@ -365,7 +365,7 @@ export class TimelineController {
   @Get('run/:runId')
   async getTimelineByRun(@Req() req: any, @Param('runId') runId: string) {
     // K-EK-09: görünmeyen dosyanın koşusu, var olmayan koşu gibi boş liste verir.
-    const scope = await caseVisibility(this.caseViewScope, req.user, async (tenant) => (await this.timeline.getTimelineByRun(runId, tenant)).map((e) => e.caseId));
+    const scope = await caseVisibility(this.caseViewScope, req.user, async (tenant) => (await this.timeline.getTimelineByRun(runId, tenant)).map((e) => e.case_id));
     return this.timeline.getTimelineByRun(runId, scope);
   }
 
@@ -766,8 +766,8 @@ export class SeedController {
   @Post(':caseId')
   @CaseViewScoped() // K-EK-09: dosya kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @HttpCode(HttpStatus.CREATED)
-  async seedCase(@Param('caseId') caseId: string) {
-    return this.seed.seedCase(caseId);
+  async seedCase(@Req() req: any, @Param('caseId') caseId: string) {
+    return this.seed.seedCase(caseId, tenantScopeFromRequestUser(req.user)); // Y-25: yalnız çağıranın bürosundaki dosya
   }
 
   /**
@@ -777,10 +777,11 @@ export class SeedController {
   @CaseViewScoped() // K-EK-09: dosya kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @HttpCode(HttpStatus.CREATED)
   async seedUyapEvents(
+    @Req() req: any,
     @Param('caseId') caseId: string,
     @Query('count') count?: string,
   ) {
-    const created = await this.seed.seedUyapEvents(caseId, count ? parseInt(count) : 5);
+    const created = await this.seed.seedUyapEvents(caseId, tenantScopeFromRequestUser(req.user), count ? parseInt(count) : 5);
     return { created };
   }
 }
@@ -861,12 +862,13 @@ export class ActionFeedbackController {
   @HttpCode(HttpStatus.OK)
   @UseGuards(IcrabotV28ExternalIngestGuard)
   async processCallback(
+    @Req() req: any,
     @Body() body: { case_id: string; kind: string; data?: Record<string, any> },
   ) {
     if (!body.case_id) {
       throw new NotFoundException('case_id required');
     }
-    return this.feedback.processCallback(body);
+    return this.feedback.processCallback(body, tenantScopeFromRequestUser(req.user)); // Y-25: yalnız çağıranın bürosundaki dosya
   }
 
   /**

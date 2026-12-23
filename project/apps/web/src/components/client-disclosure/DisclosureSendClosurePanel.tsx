@@ -5,8 +5,11 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button, Card } from '@hukuk/ui';
 import { useAuth } from '@/lib/auth-context';
 import type { ApiHttpError } from '@/lib/api-error';
-import type { OfficeDisclosureStatus } from '@/lib/api/client-financial-disclosure';
-import { closeDisclosureSend, type DisclosureSendClosure } from './disclosure-send-closure';
+import {
+  clientFinancialDisclosureApi,
+  type OfficeDisclosureSendClosure,
+  type OfficeDisclosureStatus,
+} from '@/lib/api/client-financial-disclosure';
 
 const REASON_MAX_LENGTH = 500;
 const SURFACES = ['office-list', 'office-detail', 'office-history', 'office-timeline', 'office-preview'] as const;
@@ -14,7 +17,7 @@ const SURFACES = ['office-list', 'office-detail', 'office-history', 'office-time
 type Form = { context: string; reason: string; confirmed: boolean };
 
 /** Kapatma düğmesi sunulmuyorsa nedeni; kapatılmışsa sonucu. Düğme varsa metin yoktur (pencere anlatır). */
-function closureText(closure: DisclosureSendClosure): string | null {
+function closureText(closure: OfficeDisclosureSendClosure): string | null {
   switch (closure.state) {
     case 'AVAILABLE':
       return closure.canClose ? null : 'Gönderimi kapatmak için onay yetkisi gerekir.';
@@ -50,7 +53,7 @@ function failureText(error: ApiHttpError): string {
  * - FinancialDisclosureWorkspace -> seçili sürümün detayı; kapatılacak gönderim yoksa hiçbir şey çizmez.
  */
 export function DisclosureSendClosurePanel({ clientId, versionId, status, closure }: {
-  clientId: string; versionId: string; status: OfficeDisclosureStatus; closure: DisclosureSendClosure | null;
+  clientId: string; versionId: string; status: OfficeDisclosureStatus; closure: OfficeDisclosureSendClosure | null;
 }) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -65,8 +68,8 @@ export function DisclosureSendClosurePanel({ clientId, versionId, status, closur
   // Hata dönse de sunucudaki durum ilerlemiş olabilir; ekran eski hâlde kalmaz.
   const refresh = (scopeClientId: string) => Promise.all(SURFACES.map(surface =>
     queryClient.invalidateQueries({ queryKey: ['client-financial-disclosures', surface, scopeClientId] })));
-  const mutation = useMutation<void, ApiHttpError, { context: string; clientId: string; versionId: string; reason: string; expectedStatus: OfficeDisclosureStatus }>({
-    mutationFn: command => closeDisclosureSend(command.versionId, command.reason, command.expectedStatus),
+  const mutation = useMutation<unknown, ApiHttpError, { context: string; clientId: string; versionId: string; reason: string; expectedStatus: OfficeDisclosureStatus }>({
+    mutationFn: command => clientFinancialDisclosureApi.closeSend(command.versionId, command.reason, command.expectedStatus),
     onSuccess: async (_result, command) => {
       await refresh(command.clientId);
       if (!active(command.context)) return;
