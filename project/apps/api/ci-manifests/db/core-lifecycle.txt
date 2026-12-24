@@ -342,6 +342,10 @@ src/modules/claim-item/__tests__/claim-summary-currency.http.db-gated.integratio
 #   iddialari duzeltmesiz kodla gecer, eklemeli blok / baslik iddialari duser).
 src/modules/template-engine/__tests__/template-totals-currency.http.db-gated.integration.spec.ts
 
+# Y-1: karsiliksiz cek dilekcesinin yedi ucu — cek kaydi yoksa / ilk evrak cek degilse 500 yerine nedeni soyleyen 400; cekli dosya 200;
+#   baska buro 404. Duzeltmesiz kodda 15 testin 7si DUSER.
+src/modules/template-engine/__tests__/check-complaint-without-check-y1.http.db-gated.integration.spec.ts
+
 # Asama masraf seti — dovizli dosyada oranli kalem matrahi, /stage/OPENING yan kapisi ve eszamanli acilis istegi, GERCEK
 #   HTTP + disposable PostgreSQL. Olculen kusurlar (main ef16f07f): (1) asama seti haciz harcini (anapara x 0,0044) ve satis
 #   harcini (anapara x 0,0113) anapara alacak kalemlerinin SAYISINA uyguluyor; 1.000.000 USD / EUR dosyada haciz seti 4.750,
