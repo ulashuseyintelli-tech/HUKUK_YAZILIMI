@@ -41,7 +41,6 @@ export function CaseTemplates({ onSelectTemplate, currentType }: CaseTemplatesPr
           name: 'Standart İlamlı Takip',
           description: 'Mahkeme kararına dayalı takip',
           type: 'ILAM',
-          interestRate: 24,
           defaultDues: [{ type: 'PRINCIPAL', description: 'Asıl Alacak' }],
           createdAt: new Date().toISOString(),
         },
@@ -50,7 +49,6 @@ export function CaseTemplates({ onSelectTemplate, currentType }: CaseTemplatesPr
           name: 'Çek Takibi',
           description: 'Karşılıksız çek takibi',
           type: 'CHECK',
-          interestRate: 30,
           defaultDues: [
             { type: 'PRINCIPAL', description: 'Çek Bedeli' },
             { type: 'INTEREST', description: 'Temerrüt Faizi' },
@@ -62,7 +60,6 @@ export function CaseTemplates({ onSelectTemplate, currentType }: CaseTemplatesPr
           name: 'Kira Alacağı',
           description: 'Kira borcu takibi',
           type: 'RENTAL',
-          interestRate: 18,
           defaultDues: [
             { type: 'PRINCIPAL', description: 'Kira Borcu' },
             { type: 'EXPENSE', description: 'Aidat Borcu' },

@@ -158,19 +158,6 @@ const KALEM_TURU_LABELS: Record<string, string> = {
   DIGER: "Diğer",
 };
 
-// Faiz oranları (2024 güncel)
-// NOT: YASAL faiz dönemsel hesaplanmalı (2006-2024: %9, 2024+: %24)
-// Bu sabitler sadece referans içindir, gerçek hesaplama backend'de yapılır
-const FAIZ_ORANLARI: Record<string, number> = {
-  TICARI: 48,
-  TICARI_2007_ONCESI: 57,
-  YASAL: 24, // 2024 sonrası oran, 2024 öncesi %9
-  BANKA_TL: 50,
-  KAMU_BANKA_TL: 45,
-  KAMU_BANKA_USD: 5,
-  KAMU_BANKA_EUR: 4,
-};
-
 interface Lawyer { 
   id?: string; 
   name: string; 

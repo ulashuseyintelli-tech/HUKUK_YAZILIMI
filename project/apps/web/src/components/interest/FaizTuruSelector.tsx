@@ -48,14 +48,14 @@ export const FAIZ_TURU_SECENEKLERI: FaizTuruOption[] = [
     shortLabel: 'Ticari (Sabit)',
     description: 'Kullanıcının belirlediği sabit oran. Sözleşmede belirli oran varsa kullanın.',
     variable: false,
-    defaultRate: 48,
+    defaultRate: undefined, // Kullanıcı girmeli
     engineType: InterestTypeCode.COMMERCIAL_FIXED,
   },
   {
     value: 'YASAL',
-    label: 'Yasal Faiz (%9 / %24)',
+    label: 'Yasal Faiz (değişen oran)',
     shortLabel: 'Yasal',
-    description: '3095 sayılı Kanun m.1 - Adi alacaklar için. 2024 öncesi %9, sonrası %24.',
+    description: '3095 sayılı Kanun m.1 - Adi alacaklar için. Dönemin yasal oranı uygulanır.',
     variable: true,
     engineType: InterestTypeCode.LEGAL_3095,
   },

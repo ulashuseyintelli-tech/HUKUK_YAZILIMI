@@ -412,7 +412,7 @@ export function getInterestTypeForKalemTuru(
  */
 export const INTEREST_TYPE_LABELS: Record<InterestTypeCode, string> = {
   YOK: 'Faiz Yok',
-  YASAL: 'Yasal Faiz (%9 / %24)',
+  YASAL: 'Yasal Faiz (değişen oran)',
   TICARI_DEGISEN: 'Ticari Temerrüt - TCMB Avans (Değişen)',
   TICARI_SABIT: 'Ticari - Sabit Oran',
   AKDI: 'Akdi Faiz (Sözleşme)',

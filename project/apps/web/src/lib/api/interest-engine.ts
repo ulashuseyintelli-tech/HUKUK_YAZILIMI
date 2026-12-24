@@ -7,7 +7,6 @@ import { apiClient } from './client';
 export enum InterestTypeCode {
   // ═══════════════════════════════════════════════════════════════════════════
   // YASAL FAİZ (3095 sayılı Kanun m.1)
-  // Not: Nadiren değişir - 2006-2024: %9, 2024+: %24
   // ═══════════════════════════════════════════════════════════════════════════
   LEGAL_3095 = 'LEGAL_3095', // Yasal faiz - adi alacaklar için
   
@@ -327,7 +326,7 @@ export const interestEngineApi = {
  */
 export function getInterestTypeLabel(type: InterestTypeCode): string {
   const labels: Record<InterestTypeCode, string> = {
-    [InterestTypeCode.LEGAL_3095]: 'Yasal Faiz (%9 / %24)',
+    [InterestTypeCode.LEGAL_3095]: 'Yasal Faiz (değişen oran)',
     [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2]: 'Ticari Temerrüt - TCMB Avans (Değişen)',
     [InterestTypeCode.COMMERCIAL_FIXED]: 'Ticari - Sabit Oran',
     [InterestTypeCode.TTK_1530]: 'Geç Ödeme (TTK 1530)',
