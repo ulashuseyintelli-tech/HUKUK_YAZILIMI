@@ -189,6 +189,56 @@ describe('Phase 11 - Task 9: Integration - Lock Prevents Parallel Run', () => {
 });
 
 // ============================================================================
+// R03D-19 / R03D-20: kilit, iş sürerken düşmez; düştüyse iş durur
+// ============================================================================
+
+describe('Temizlik kilidi işin gerçek süresini kapsar', () => {
+  const setup = (overrides: Partial<CleanupConfig> = {}) => {
+    const lock = new InMemoryDistributedLock();
+    const repository = new IntegrationMockRepository();
+    const config = { ...DEFAULT_CLEANUP_CONFIG, ...overrides };
+    return { lock, repository, config, orchestrator: new SnapshotCleanupOrchestratorService(config, lock, repository, new IntegrationMockMetrics()) };
+  };
+  const tenant = { deletable: 1, legalHold: 0, promoted: 0, baseline: 0 };
+
+  it('R03D-19: süre, çağrıda verilen büro sınırından hesaplanır', async () => {
+    const { orchestrator, config } = setup();
+    const result = await orchestrator.runOnce({ maxTenantsPerRun: 2000 });
+    expect(result.lockTtlMs).toBe(2000 * config.perTenantBudgetMs + config.safetyMarginMs);
+  });
+
+  it('R03D-20: tek büro kilit süresinden uzun sürse de ikinci iş başlamaz', async () => {
+    const { orchestrator, repository } = setup({ maxTenantsPerRun: 1, perTenantBudgetMs: 20, safetyMarginMs: 100 });
+    repository.seedTenant('tenant-a', tenant);
+    const gate = repository.holdDeletes();
+    const first = orchestrator.runOnce();
+    await gate.entered;
+    await new Promise((done) => setTimeout(done, 400));
+    const second = await orchestrator.runOnce();
+    gate.release();
+    expect(second.status).toBe('SKIPPED_LOCKED');
+    expect((await first).status).toBe('SUCCESS');
+  });
+
+  it.each([
+    ['kilit kaybedildi', (lock: InMemoryDistributedLock) => { lock.clear(); }],
+    ['kilit sunucusuna ulaşılamıyor', (lock: InMemoryDistributedLock) => { lock.renewLock = async () => { throw new Error('ECONNREFUSED'); }; }],
+  ])('R03D-20: %s → sıradaki büroya geçilmez, iş tamamlanmış sayılmaz', async (_ad, bozul) => {
+    const { orchestrator, repository, lock } = setup({ maxTenantsPerRun: 2, perTenantBudgetMs: 20, safetyMarginMs: 60 });
+    repository.seedTenant('tenant-a', tenant);
+    repository.seedTenant('tenant-b', tenant);
+    const gate = repository.holdDeletes();
+    const run = orchestrator.runOnce();
+    await gate.entered;
+    bozul(lock);
+    await new Promise((done) => setTimeout(done, 250));
+    gate.release();
+    expect(await run).toMatchObject({ status: 'PARTIAL_FAILURE', error: 'LOCK_LOST', tenantsPlanned: 2, tenantsProcessed: 1 });
+    expect(repository.deleteExpiredCalls).toBe(1);
+  });
+});
+
+// ============================================================================
 // Test 9.7: Dry-Run Does Not Mutate
 // ============================================================================
 

@@ -43,7 +43,7 @@ import {
   statusAfterReviewDecision,
 } from "./task-review";
 import { isSameApprovalIdentity } from "@/common/approval-identity";
-import { ReviewTaskShape, TaskAssignmentService } from "./task-assignment.service";
+import { ReviewTaskShape, TaskAssignmentService, rethrowMissingCase } from "./task-assignment.service";
 import { AuditService } from "@/modules/audit/audit.service";
 import { WorkScopePermissionService } from "@/modules/work-scope-permission/work-scope-permission.service";
 import { TASK_VIEW_ALL_KEY, TASK_WRITE_HIDDEN_MESSAGE, isTaskViewScopeEnabled, taskViewWhereFor, taskWriteWhere } from "./task-view-scope";
@@ -406,7 +406,7 @@ export class TaskService {
       if (manualId && await this.prisma.task.findFirst({ where: { id: manualId, tenantId, createdById: userId }, select: { id: true } })) {
         throw new ConflictException({ code: "TASK_MANUAL_ATTEMPT_RECORDED", message: "Bu gönderim daha önce kaydedildi. Görevi listeden kontrol edin." });
       }
-      throw error;
+      rethrowMissingCase(error);
     }
   }
 
@@ -538,7 +538,7 @@ export class TaskService {
         ...(await this.writeCard(tx, tenantId, userId, updated)),
         ...(assignmentChanged ? await this.assigneeWarning(tx, updated) : {}),
       };
-    });
+    }).catch(rethrowMissingCase);
   }
 
   async delete(tenantId: string, id: string) {

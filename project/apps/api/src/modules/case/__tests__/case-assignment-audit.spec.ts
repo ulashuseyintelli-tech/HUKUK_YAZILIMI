@@ -10,6 +10,7 @@
 
 import { BadRequestException } from '@nestjs/common';
 import { CaseService } from '../case.service';
+import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 // Bu testin çıkarılan avukatı hesapsızdır. Gerçek kilit sırası K7.3 PG16 testindedir.
 jest.mock('../../office-lifecycle/lifecycle-locks', () => ({
@@ -116,11 +117,11 @@ describe('ASSIGN-4c CaseService.batchUpdate — tenant guard + özet audit', () 
     const auditLog = jest.fn(async () => undefined);
     const updateMany = jest.fn(async () => ({ count: 2 }));
     const userFindFirst = jest.fn(async () => ('userFound' in opts ? opts.userFound : { id: 'u1', tenantId: 'tenant-1' }));
-    (service as any).prisma = {
+    (service as any).prisma = withCaseOrderTransaction({
       user: { findFirst: userFindFirst },
       case: { updateMany },
       // lookup tabloları: updates yalnız sorumluPersonelId içerdiğinde validateLookupIds bunlara dokunmaz
-    };
+    });
     (service as any).auditService = { log: auditLog };
     return { service, auditLog, updateMany, userFindFirst };
   }

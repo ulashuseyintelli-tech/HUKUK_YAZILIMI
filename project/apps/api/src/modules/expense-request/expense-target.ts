@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { lockCaseOrderForChange } from '../../common/case-task-order';
 
 export const EXPENSE_TARGET_REQUIRED = 'EXPENSE_TARGET_REQUIRED';
 export const EXPENSE_TARGET_MISSING = 'EXPENSE_TARGET_MISSING';
@@ -70,6 +71,7 @@ export async function loadExpenseTargetStatus(
 export async function resolveExpenseTarget(
   tx: Prisma.TransactionClient, caseId: string, tenantId: string, rawClientId?: unknown,
 ): Promise<string> {
+  await lockCaseOrderForChange(tx, [caseId]);
   const cases = await tx.$queryRaw<{ id: string }[]>`
     SELECT id FROM "Case" WHERE id = ${caseId} AND "tenantId" = ${tenantId} FOR UPDATE`;
   if (!cases.length) throw new NotFoundException('Takip bulunamadı');

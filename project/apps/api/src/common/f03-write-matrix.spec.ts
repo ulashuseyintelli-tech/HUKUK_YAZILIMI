@@ -12,12 +12,15 @@ jest.mock('./f03-boundary', () => ({ ...jest.requireActual('./f03-boundary'), li
 // CI liste koşucusu NODE_ENV atamaz; tohum veri uçları yalnız test ortamında kayıtlıdır ve onlar da ölçülmelidir. AppModule'den önce kurulur.
 process.env.NODE_ENV = 'test';
 
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CallHandler, ExecutionContext, ForbiddenException } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { Prisma } from '@prisma/client';
 import { EMPTY } from 'rxjs';
 import { AppModule } from '../app.module';
+import { F03_CLOSED_READ_COLUMNS, F03_DB_READ_RIGHTS } from './__tests__/f03-read-rights';
 import { moduleGraph, WriteRoute, writeRoutesOf } from './__tests__/f03-write-routes';
 import * as policy from './f03-boundary';
 import { F03ReadGuard } from './f03-read.guard';
@@ -101,6 +104,44 @@ describe('F03 kısıtlı profil — yazma izin matrisi ile rotaların karşıla�
     expect(missing).toEqual([]);
     expect(Object.keys(F03_DB_WRITE_RIGHTS).filter((table) => model(table) === '')).toEqual([]);
     expect(JSON.stringify(F03_DB_WRITE_RIGHTS)).not.toMatch(/canSeeFinance|canApproveFinance|canPrepareCollectionDisposition|password/i);
+  });
+
+  describe('okuma hakları sütun düzeyindedir (F03-NORMAL-07)', () => {
+    /** Tablo → modeldeki sütunlar; ilişki alanları sütun değildir. */
+    const columns = Object.fromEntries(Prisma.dmmf.datamodel.models.map((item) => [
+      item.dbName ?? item.name, item.fields.filter((field) => field.kind !== 'object').map((field) => field.dbName ?? field.name),
+    ]));
+    /** Okunan tabloların, rolün okuyamadığı model sütunları. */
+    const unreadable = (model: Record<string, string[]>) => Object.fromEntries(Object.entries(F03_DB_READ_RIGHTS)
+      .map(([table, rights]) => [table, rights === true ? [] : (model[table] ?? []).filter((column) => !rights.includes(column)).sort()] as const)
+      .filter(([, closed]) => closed.length > 0));
+
+    it('politikadaki her tablo ve sütun modelde var', () => {
+      const missing = Object.entries(F03_DB_READ_RIGHTS).flatMap(([table, rights]) => (columns[table]
+        ? (rights === true ? [] : rights).filter((column) => !columns[table].includes(column)).map((column) => `${table}.${column}`)
+        : [table]));
+      expect(missing).toEqual([]);
+    });
+
+    // Burada düşen yeni sütun kısıtlı profilde okunamaz ve tabloyu `select`siz okuyan her uç 403 verir. Politikada olmayan sütunu hak
+    // listesine EKLEMEYİN: okuyan yolları açık `select` ile düzeltin ya da politika değişikliğini owner'a götürün.
+    it('politikanın vermediği model sütunları yalnız adıyla yazılı olanlardır', () => {
+      expect(unreadable(columns)).toEqual(F03_CLOSED_READ_COLUMNS);
+    });
+
+    // Özet, listelerin politika 07 (sha256 11bf2dc5…) ile satır satır karşılaştırıldığı hâlden alındı. Testi geçirmek için DEĞİŞTİRMEYİN:
+    // önce politika değişmeli, listeler yeni politikayla yeniden karşılaştırılmalıdır.
+    it('hak listeleri politikayla karşılaştırılmış hâlinden farklılaşmadı', () => {
+      const sorted = (rights: object): unknown => Object.entries(rights).sort(([x], [y]) => (x < y ? -1 : 1))
+        .map(([key, value]) => [key, Array.isArray(value) ? [...value].sort() : value === true ? true : sorted(value)]);
+      const digest = createHash('sha256').update(JSON.stringify([sorted(F03_DB_READ_RIGHTS), sorted(F03_DB_WRITE_RIGHTS)])).digest('hex');
+      expect(digest).toBe('08d750123beffd6fc84fdb26a4bff71bac2fb111283ddcb19ddc09abeefe7810');
+    });
+
+    it.each(['DebtorAddress', 'Tebligat', 'ClientStatement'])('%s modeline eklenen yeni sütunu bu denetim yakalar', (table) => {
+      const grown = { ...columns, [table]: [...columns[table], 'sentetikYeniSutun'] };
+      expect(unreadable(grown)[table]).toContain('sentetikYeniSutun');
+    });
   });
 
   it('profil kapalıyken hiçbir yazma ucu etkilenmez', () => {

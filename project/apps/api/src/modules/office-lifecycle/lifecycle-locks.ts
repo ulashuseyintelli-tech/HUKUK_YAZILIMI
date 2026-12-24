@@ -1,5 +1,6 @@
 import { ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
+import { lockCaseOrderForChange } from "@/common/case-task-order";
 import { assertCardOfficeInTx } from "../person-availability/manager-continuity";
 import type { Card, LifecycleRequest } from "./access-state";
 import type { Destination } from "./transfer-command";
@@ -59,6 +60,7 @@ export async function lockPeople(tx: Tx, request: LifecycleRequest, targets: Des
 export async function lockWork(tx: Tx, tenantId: string, items: OpenWorkItem[]) {
   const cases = [...new Set(items.flatMap(item => item.caseId ? [item.caseId] : []))];
   const tasks = items.filter(item => ["TASK", "AUTO_SYSTEM", "REJECTED_UNASSIGNED"].includes(item.kind)).map(row => row.id);
+  if (cases.length) await lockCaseOrderForChange(tx, cases);
   if (cases.length) await tx.$queryRaw`SELECT "id" FROM "Case" WHERE "tenantId" = ${tenantId}
     AND "id" IN (${Prisma.join(cases)}) ORDER BY "id" FOR UPDATE`;
   if (tasks.length) await tx.$queryRaw`SELECT "id" FROM "Task" WHERE "tenantId" = ${tenantId}

@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { Prisma, Task, UserRole } from "@prisma/client";
 import { assertAssignmentDay, manualAssignmentTarget, pendingLeaveUpdate, confirmManualLeaveInTx } from "./manual-leave-confirmation";
 import { isSameApprovalIdentity } from "@/common/approval-identity";
+import { lockCaseOrderForTask } from "@/common/case-task-order";
 import { AuditService } from "@/modules/audit/audit.service";
 import { PersonAvailabilityService } from "@/modules/person-availability/person-availability.service";
 import { WorkScopePermissionService } from "@/modules/work-scope-permission/work-scope-permission.service";
@@ -31,6 +32,18 @@ const NO_ELIGIBLE_REVIEWER_MESSAGE = {
   COMPLETE: `Bu görevi, işi yapan kişiden başka kontrol edebilecek kişi yok ${REVIEWERS_HINT}. Görevi ve bağlı dosyayı görebilen bir yönetici bulunmalı ya da kontrol işareti gerekçeyle kaldırılmalıdır.`,
 } as const;
 type NoReviewerMoment = keyof typeof NO_ELIGIBLE_REVIEWER_MESSAGE;
+
+const missingCase = () => new NotFoundException("Dosya bulunamadı. Dosya silinmiş olabilir; listeyi yenileyin.");
+
+/**
+ * Görev yazılırken dosya ortak kilide katılmadan (doğrudan SQL ile) silinmişse yabancı anahtar düşer: 500 yerine aynı 404.
+ *
+ * <remarks>Çağrıldığı yerler: TaskService.create() ve update().</remarks>
+ */
+export function rethrowMissingCase(error: unknown): never {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003" && String(error.meta?.field_name).includes("caseId")) throw missingCase();
+  throw error;
+}
 
 export type ReviewTaskShape = { createdById: string | null; assigneeId: string | null; caseId: string | null };
 
@@ -90,9 +103,11 @@ export class TaskAssignmentService {
   async lockCasesInTx(tx: Prisma.TransactionClient, tenantId: string, ...ids: (string | null | undefined)[]) {
     const keys = [...new Set(ids.filter((id): id is string => !!id))];
     if (!keys.length) return;
+    // Kısıtlı rol dosya satırını kilitleyemez; sırayı dosyayı değiştirenlerle ortak danışma kilidi kurar.
+    const ordered = await lockCaseOrderForTask(tx, keys);
     const locked = await tx.$queryRaw<{ id: string }[]>`
-      SELECT "id" FROM "Case" WHERE "tenantId" = ${tenantId} AND "id" IN (${Prisma.join(keys)}) ORDER BY "id" FOR SHARE`;
-    if (locked.length !== keys.length) throw new NotFoundException("Görev bulunamadı");
+      SELECT "id" FROM "Case" WHERE "tenantId" = ${tenantId} AND "id" IN (${Prisma.join(keys)}) ORDER BY "id" ${ordered ? Prisma.empty : Prisma.sql`FOR SHARE`}`;
+    if (locked.length !== keys.length) throw missingCase();
   }
 
   /** Cagrildigi yerler: TaskService.update/review() ve assignInTx() -> son kilit. */

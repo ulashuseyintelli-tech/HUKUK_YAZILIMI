@@ -9,6 +9,7 @@
 
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { writeCaseInOrder } from '@/common/case-task-order';
 import { ActionCode } from '../types/action-code.enum';
 import { Scope } from '../types/scope.enum';
 import { ActionContext } from '../types/policy-decision.interface';
@@ -209,7 +210,7 @@ export class StateMachineService {
       }
 
       // State güncelle
-      const updated = await this.prisma.case.update({
+      const updated = await writeCaseInOrder(this.prisma, [caseId], this.prisma.case.update({
         where: { id: caseId },
         data: {
           workflowStage: transitionResult.targetState as any,
@@ -219,7 +220,7 @@ export class StateMachineService {
           workflowStage: true,
           updatedAt: true,
         },
-      });
+      }));
 
       // Stage history kaydı
       await this.recordStageHistory(caseId, currentState.currentState, transitionResult.targetState!);
