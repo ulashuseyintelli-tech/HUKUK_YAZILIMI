@@ -19,7 +19,7 @@ import {
   NextAddressSuggestionDTO,
   api,
 } from "@/lib/api";
-import { addressSourceLabel, verificationLabel, verificationNote } from "../address-source";
+import { addressSourceLabel, legalStatusLabels, verificationLabel, verificationNote } from "../address-source";
 
 interface ServiceUpdateModalProps {
   isOpen: boolean;
@@ -82,8 +82,7 @@ export function ServiceUpdateModal({
   // Get addresses and check TK 21/2 eligibility
   const addresses = debtor.addresses || [];
   const selectedAddress = addresses.find(a => a.id === selectedAddressId);
-  const canApplyTK21_2 = selectedAddress?.canApply21_2 && 
-    selectedAddress?.type === "MERNIS" && 
+  const canApplyTK21_2 = selectedAddress?.canApply21_2 && // yalnız kayıtlı karar (ADR-3)
     (status === "RETURNED" || currentStatus === "RETURNED");
 
   // Available statuses based on mode
@@ -291,9 +290,9 @@ export function ServiceUpdateModal({
                     {verificationNote(selectedAddress) && (
                       <span>{addressSourceLabel(selectedAddress.source)}: {verificationNote(selectedAddress)}</span>
                     )}
-                    {selectedAddress.canApply21_2 && (
-                      <span className="bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded">TK 21/2</span>
-                    )}
+                    {legalStatusLabels(selectedAddress).map((label) => (
+                      <span key={label} className="bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded">{label}</span>
+                    ))}
                     {selectedAddress.riskFlags.length > 0 && (
                       <span className="bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded">⚠️ Risk</span>
                     )}
@@ -608,7 +607,7 @@ export function ServiceUpdateModal({
                     </select>
                   </div>
 
-                  {/* TK 21/2 Option - Only for MERNIS addresses */}
+                  {/* TK 21/2: yalnız adres için uygulanabilir kararı kayıtlıysa */}
                   {canApplyTK21_2 && (
                     <div className="p-3 bg-purple-50 border border-purple-200 rounded-lg space-y-3">
                       <div className="flex items-center justify-between">

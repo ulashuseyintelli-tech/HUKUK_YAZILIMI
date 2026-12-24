@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { resolveClientAddress } from '../client/client-address-resolver';
+import { defaultDebtorAddress } from '../debtor/address-verification-basis';
 import { create } from 'xmlbuilder2';
 import { DebtorRole } from '@prisma/client';
 import {
@@ -949,7 +950,7 @@ export class UyapXmlService {
 
   private debtorToTaraf(debtor: any, selectedAddress: any, rolKod: string): UyapTaraf {
     const isIndividual = debtor?.type === 'INDIVIDUAL';
-    const addr = selectedAddress || debtor?.debtorAddresses?.[0];
+    const addr = selectedAddress || defaultDebtorAddress<any>(debtor?.debtorAddresses);
     
     return {
       rolTur: rolKod,

@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
@@ -16,8 +17,8 @@ import {
   ServiceReturnReason,
   Prisma,
 } from "@prisma/client";
-import { addressFullText, editDebtorAddress } from "./address-edit";
-import { foreignAddressWarning, ownAddressesFirst, typeDerivedFields } from "./address-legal-rules";
+import { addressFullText, editDebtorAddress, recordAddressHistory } from "./address-edit";
+import { AddressLegalStatus, foreignAddressWarning, ownAddressesFirst, SERVICE_ELIGIBILITY, TK21_2_ELIGIBILITY, typeDerivedFields } from "./address-legal-rules";
 import {
   addressConfidenceScore,
   isRegistryQuerySource,
@@ -94,7 +95,17 @@ export interface TK21_2RecordDto {
   notes?: string;
 }
 
-export interface AddressDTO {
+/** Tebligata elverişlilik ve TK 21/2 kararı. Verilmeyen alan değişmez; UNDETERMINED kararı kaldırır. */
+export interface AddressEligibilityDto {
+  serviceEligibility?: AddressLegalStatus["serviceEligibility"];
+  tk21_2Eligibility?: AddressLegalStatus["tk21_2Eligibility"];
+  /** Kararın hukuki gerekçesi; zorunlu */
+  basis: string;
+  /** Karar verenin gördüğü satırın `updatedAt` değeri: arada değişen adres için karar yazılmaz */
+  expectedUpdatedAt: string;
+}
+
+export interface AddressDTO extends AddressLegalStatus {
   id: string;
   type: AddressType;
   subType?: AddressSubType;
@@ -105,7 +116,10 @@ export interface AddressDTO {
   postalCode?: string;
   fullText: string;
   legalPriority: LegalPriority;
-  canApply21_2: boolean;
+  /** Elverişlilik kararının gerekçesi ve zamanı; karar yoksa boş */
+  eligibilityBasis?: string;
+  eligibilityDecidedAt?: string;
+  updatedAt?: string;
   verified: boolean;
   verifiedAt?: string;
   /** Doğrulamanın dayanağı; doğrulanmamış adreste yok */
@@ -228,6 +242,12 @@ export class AddressService {
       const verified = addressDto.verified ?? (address.verified && !unsupported);
       const manuallyVerified = verified && (!address.verified || unsupported);
       const verifiedSource = manuallyVerified ? MANUAL_VERIFICATION_BASIS : verifiedSourceAfterEdit(address, addressDto);
+      const { responseOrigin } = addressVerificationFields(address);
+      if (manuallyVerified && responseOrigin) {
+        throw new BadRequestException(
+          `Bu adres elle doğrulanamaz: kurum yanıtına göre borçlunun kendi adresi değil ya da kime ait olduğu belirsiz (${responseOrigin}). Borçluya ait olduğu saha teyidiyle ya da borçlunun kendi adresini bildiren kurum yanıtıyla kaydedilir.`
+        );
+      }
       if (manuallyVerified && isRegistryQuerySource(source)) {
         throw new BadRequestException(
           "Elle doğrulanan adresin kaynağı MERNİS, MERSİS ya da UYAP olamaz. Kurum doğrulaması yalnız kurum yanıtıyla kaydedilir."
@@ -420,7 +440,8 @@ export class AddressService {
    * Suggest the best address for notification based on debtor type
    * Property 3 & 4: Priority order based on debtor type
    */
-  suggestPriorityAddress(debtorType: DebtorType, addresses: AddressDTO[]): AddressDTO | null {
+  suggestPriorityAddress(debtorType: DebtorType, allAddresses: AddressDTO[]): AddressDTO | null {
+    const addresses = allAddresses.filter((a) => a.serviceEligibility !== "NOT_ELIGIBLE"); // elverişsizliği kararlaştırılmış adres önerilmez
     if (addresses.length === 0) return null;
 
     // Başka kişiye ait ya da belirsiz adres yalnız borçlunun hiç adresi kalmadıysa havuza girer (R03D-27).
@@ -529,6 +550,60 @@ export class AddressService {
     return mapping[returnReason] || null;
   }
 
+  // ==================== TEBLİGATA ELVERİŞLİLİK (ADR-3) ====================
+
+  /**
+   * Adresin tebligata elverişliliği ve TK 21/2 uygulanabilirliği için gerekçeli karar yazar. Kurum yanıtı ve doğrulama bu kararı vermez;
+   * önceki karar geçmişte kalır, adresin metni ya da türü değişince karar düşer (editDebtorAddress).
+   */
+  async decideEligibility(tenantId: string, addressId: string, dto: AddressEligibilityDto, userId: string): Promise<AddressDTO> {
+    const address = await this.findAddressWithTenantCheck(tenantId, addressId);
+    const basis = typeof dto?.basis === "string" ? dto.basis.trim() : "";
+    const expectedUpdatedAt = new Date(typeof dto?.expectedUpdatedAt === "string" ? dto.expectedUpdatedAt : NaN);
+    const next = (allowed: readonly string[], value: unknown, current: string | null): string | null => {
+      if (value === undefined) return current;
+      if (value === "UNDETERMINED") return null;
+      if (typeof value !== "string" || !allowed.includes(value)) throw new BadRequestException("Geçersiz elverişlilik değeri");
+      return value;
+    };
+    if (!basis) throw new BadRequestException("Kararın gerekçesi zorunludur");
+    if (Number.isNaN(expectedUpdatedAt.getTime())) throw new BadRequestException("Kararın dayandığı adres kaydının zamanı zorunludur");
+    if (dto.serviceEligibility === undefined && dto.tk21_2Eligibility === undefined) throw new BadRequestException("Karar seçilmedi");
+    const serviceEligibility = next(SERVICE_ELIGIBILITY, dto.serviceEligibility, address.serviceEligibility);
+    const tk21_2Eligibility = next(TK21_2_ELIGIBILITY, dto.tk21_2Eligibility, address.tk21_2Eligibility);
+
+    const { responseOrigin, tk21_2Candidate } = addressVerificationFields(address);
+    if (responseOrigin && (serviceEligibility === "ELIGIBLE" || tk21_2Eligibility === "APPLICABLE")) {
+      throw new BadRequestException(`Bu adres borçlunun kendi adresi sayılmıyor (${responseOrigin}); tebligata elverişli kararı yazılamaz.`);
+    }
+    if (tk21_2Eligibility === "APPLICABLE" && !tk21_2Candidate) {
+      throw new BadRequestException("TK 21/2 yalnız MERNİS ya da ticaret sicili merkez adresi türünde değerlendirilebilir.");
+    }
+    if (tk21_2Eligibility === "APPLICABLE" && serviceEligibility === "NOT_ELIGIBLE") {
+      throw new BadRequestException("Tebligata elverişsiz adres için TK 21/2 uygulanabilir kararı yazılamaz.");
+    }
+
+    const cleared = !serviceEligibility && !tk21_2Eligibility;
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.debtorAddress.updateMany({
+        where: { id: addressId, updatedAt: expectedUpdatedAt },
+        data: {
+          serviceEligibility,
+          tk21_2Eligibility,
+          eligibilityBasis: cleared ? null : basis,
+          eligibilityDecidedById: cleared ? null : userId,
+          eligibilityDecidedAt: cleared ? null : new Date(),
+        },
+      });
+      if (!count || address.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+        throw new ConflictException("Adres siz incelerken değişti. Güncel kaydı açıp kararı yeniden verin.");
+      }
+      await recordAddressHistory(tx, tenantId, address, cleared ? "ELIGIBILITY_CLEARED" : "ELIGIBILITY_DECIDED", address.verified, userId);
+      return tx.debtorAddress.findUniqueOrThrow({ where: { id: addressId } });
+    });
+    return this.toDTO(updated);
+  }
+
   // ==================== TK 21/2 SUPPORT ====================
 
   /**
@@ -546,8 +621,10 @@ export class AddressService {
   async recordTK21_2(tenantId: string, addressId: string, dto: TK21_2RecordDto): Promise<AddressDTO> {
     const address = await this.findAddressWithTenantCheck(tenantId, addressId);
 
-    if (!address.canApply21_2) {
-      throw new BadRequestException("Bu adres için TK 21/2 uygulanamaz");
+    if (!addressVerificationFields(address).canApply21_2) {
+      throw new BadRequestException(
+        "Bu adres için TK 21/2 uygulanabilirliği kararı yok. Önce adres kartından gerekçesiyle karar girin."
+      );
     }
 
     // Validate all required dates
@@ -578,7 +655,6 @@ export class AddressService {
    */
   shouldSuggestTK21_2(address: AddressDTO, lastNotificationFailed: boolean): boolean {
     return (
-      address.type === "MERNIS" &&
       address.canApply21_2 &&
       !address.tk21_2Applied &&
       lastNotificationFailed
@@ -642,11 +718,11 @@ export class AddressService {
       a => a.id !== currentAddressId && a.riskFlags.length === 0
     );
 
-    // Check if TK 21/2 can be applied (for MERNIS addresses)
-    const canApplyTK21_2 = currentAddress.type === 'MERNIS' && 
-                          currentAddress.canApply21_2 && 
+    // TK 21/2 yalnız bu adres için kayıtlı uygulanabilirlik kararı varsa önerilir; karar yoksa bu söylenir (ADR-3).
+    const tk21_2Relevant = currentAddress.tk21_2Candidate &&
                           !currentAddress.tk21_2Applied &&
                           (returnReason === 'ADDRESS_NOT_FOUND' || returnReason === 'MOVED' || returnReason === 'UNCLAIMED');
+    const canApplyTK21_2 = tk21_2Relevant && currentAddress.canApply21_2;
 
     // Get next address based on priority
     const nextAddress = this.suggestPriorityAddress(debtor.type, availableAddresses);
@@ -657,7 +733,7 @@ export class AddressService {
     let shouldAnnounce = false;
 
     if (canApplyTK21_2) {
-      suggestion = `TK 21/2 (bila tebligat) uygulanabilir. MERNİS adresine muhtara teslim yapılabilir.`;
+      suggestion = 'Bu adres için TK 21/2 uygulanabilir kararı kayıtlı: muhtara teslim yapılabilir.';
     } else if (nextAddress) {
       suggestion = `Sıradaki adres: ${AddressTypeLabels[nextAddress.type]} - ${nextAddress.fullText.substring(0, 50)}...`;
     } else if (debtor.type === 'COMPANY') {
@@ -670,6 +746,9 @@ export class AddressService {
       suggestion = 'Tüm adresler tükendi. İlan yoluyla tebligat önerilir.';
     }
 
+    if (tk21_2Relevant && currentAddress.tk21_2Eligibility === 'UNDETERMINED') {
+      suggestion += ' TK 21/2 uygulanabilirliği bu adres için belirlenmedi; adres kartından gerekçesiyle karar girilebilir.';
+    }
     if (warning) suggestion += ` ${warning}`;
 
     return {
@@ -861,7 +940,7 @@ export class AddressService {
     });
 
     // Mark next available address
-    const nextAvailable = sortedChain.find(a => !a.isExhausted && a.address.id !== currentAddressId);
+    const nextAvailable = sortedChain.find(a => !a.isExhausted && a.address.id !== currentAddressId && a.address.serviceEligibility !== 'NOT_ELIGIBLE');
     if (nextAvailable) {
       nextAvailable.nextInChain = true;
     }
@@ -1083,7 +1162,9 @@ export class AddressService {
       postalCode: address.postalCode,
       fullText: address.fullText || `${address.street}, ${address.district || ""} ${address.city}`.trim(),
       legalPriority: address.legalPriority,
-      canApply21_2: address.canApply21_2,
+      eligibilityBasis: address.eligibilityBasis ?? undefined,
+      eligibilityDecidedAt: address.eligibilityDecidedAt?.toISOString(),
+      updatedAt: address.updatedAt?.toISOString(),
       verified: address.verified,
       verifiedAt: address.verifiedAt?.toISOString(),
       ...addressVerificationFields(address),

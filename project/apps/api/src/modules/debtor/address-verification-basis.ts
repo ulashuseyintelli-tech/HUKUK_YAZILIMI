@@ -1,5 +1,6 @@
-import { AddressSource } from "@prisma/client";
+import { AddressSource, AddressType } from "@prisma/client";
 import { foldField } from "@/common/address-hash.util";
+import { addressLegalStatus, AddressLegalStatus, usableByDefault } from "./address-legal-rules";
 
 /**
  * Elle doğrulamanın `DebtorAddress.verifiedSource` dayanağı (FINAL R03 düzeltmesi 2-C, Y-30). Sütunun öteki değerleri: 'FIELD' (saha),
@@ -98,22 +99,50 @@ export function addressVerificationBasis(address: { verified: boolean; verifiedS
   return basis === "FIELD" || basis === MANUAL_VERIFICATION_BASIS ? basis : "UNKNOWN";
 }
 
-/** Yanıtlara eklenen alanlar. `responseOrigin`: doğrulanmamış adres, borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldi; değeri o adresin tanımı. */
-export function addressVerificationFields(address: { verified: boolean; verifiedSource?: string | null }): {
+type AddressRow = {
+  type?: AddressType;
+  verified: boolean;
+  verifiedSource?: string | null;
+  serviceEligibility?: string | null;
+  tk21_2Eligibility?: string | null;
+};
+
+/** Yanıtlara eklenen alanlar: dayanak kodu ve hukuki durum (addressLegalStatus). `responseOrigin`: doğrulanmamış adres, borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldi; değeri o adresin tanımı. */
+export function addressVerificationFields(address: AddressRow): AddressLegalStatus & {
   verificationBasis?: AddressVerificationBasis;
   responseOrigin?: string;
 } {
   const reference = address.verified ? null : address.verifiedSource;
-  return {
+  const origin = {
     verificationBasis: addressVerificationBasis(address),
     responseOrigin: reference?.startsWith(UNATTRIBUTED_RESPONSE) ? reference.slice(UNATTRIBUTED_RESPONSE.length, reference.lastIndexOf(" (")) : undefined,
   };
+  return { ...origin, ...addressLegalStatus({ ...address, ...origin }) };
+}
+
+/** Yanıta gömülen tek adres satırı (dosya borçlusunun seçili adresi gibi). */
+export const withAddressFields = <A extends AddressRow>(address: A) => ({ ...address, ...addressVerificationFields(address) });
+
+/**
+ * Kullanıcı adres seçmemişse kullanılacak adres (belge, UYAP çıktısı, dosya borçlusu, uyarılar): kullanılabilen adreslerden birincil
+ * olan, yoksa ilki. Kullanılabilen adres yoksa boş döner; başkasının adresi sessizce geçmez.
+ */
+export function defaultDebtorAddress<A extends AddressRow & { isPrimary?: boolean }>(addresses?: A[] | null): A | undefined {
+  const usable = (addresses ?? []).filter((address) => usableByDefault(addressVerificationFields(address)));
+  return usable.find((address) => address.isPrimary) ?? usable[0];
 }
 
 /** Adres satırlarını gömen borçlu yanıtına dayanak kodunu ekler; satırın öteki alanları değişmez. */
-export const withAddressVerificationBasis = <A extends { verified: boolean; verifiedSource?: string | null }, T extends { debtorAddresses: A[] }>(debtor: T) => ({
+export const withAddressVerificationBasis = <A extends AddressRow, T extends { debtorAddresses: A[] }>(debtor: T) => ({
   ...debtor,
-  debtorAddresses: debtor.debtorAddresses?.map((address) => ({ ...address, ...addressVerificationFields(address) })),
+  debtorAddresses: debtor.debtorAddresses?.map(withAddressFields),
+});
+
+/** Dosya borçlusu yanıtı: borçlunun adresleri ve seçili adres aynı alanları taşır. */
+export const withCaseDebtorAddressFields = <A extends AddressRow, S extends AddressRow, T extends { debtor: { debtorAddresses: A[] }; selectedAddress: S | null }>(row: T) => ({
+  ...row,
+  debtor: withAddressVerificationBasis(row.debtor),
+  selectedAddress: row.selectedAddress && withAddressFields(row.selectedAddress),
 });
 
 /**

@@ -14,7 +14,7 @@ import { JwtAuthGuard } from "@/modules/auth/guards/jwt-auth.guard";
 import { CaseViewScopedBy, CaseViewScopedByObject } from "@/modules/case/case-view-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
 import { ViewerWriteDenyGuard } from "@/modules/auth/guards/viewer-write-deny.guard";
-import { AddressService, CreateAddressDto, UpdateAddressDto, TK21_2RecordDto, AddressRiskFlagType } from "./address.service";
+import { AddressService, AddressEligibilityDto, CreateAddressDto, UpdateAddressDto, TK21_2RecordDto, AddressRiskFlagType } from "./address.service";
 import { DebtorCaseViewScoped } from "./debtor-case-view-scope.guard";
 
 // F02-D-2 dilim 5 (owner ek talimatı 30.10.2026): VIEWER borçlu adresi / risk bayrağı / doğrulama (MERNİS-MERSİS) / aktif adres YAZAMAZ (11 yazma). Kapalı kural OWN-13 §51 / AK-1a / B4-B6 `ViewerWriteDenyGuard`; okuma uçları DEĞİŞMEZ.
@@ -126,6 +126,13 @@ export class AddressController {
     @Param("flag") flag: AddressRiskFlagType
   ) {
     return this.addressService.removeRiskFlag(req.user.tenantId, addressId, flag);
+  }
+
+  /** Tebligata elverişlilik ve TK 21/2 uygulanabilirliği kararı (FINAL R04 ADR-3); gerekçe zorunlu, önceki karar geçmişte kalır. */
+  @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @Put("addresses/:addressId/eligibility")
+  async decideEligibility(@Request() req: any, @Param("addressId") addressId: string, @Body() dto: AddressEligibilityDto) {
+    return this.addressService.decideEligibility(req.user.tenantId, addressId, dto, req.user.id);
   }
 
   /**

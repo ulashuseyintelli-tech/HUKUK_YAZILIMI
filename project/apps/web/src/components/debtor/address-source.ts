@@ -1,4 +1,4 @@
-import { AddressSourceLabels, type AddressSource, type AddressVerificationBasis } from "@/lib/api";
+import { AddressSourceLabels, type AddressLegalStatusDTO, type AddressSource, type AddressVerificationBasis } from "@/lib/api";
 
 /** Kurum adı taşımayan kaynaklar; ötekilerin hepsi kurum etiketidir. Sunucudaki ADDRESS_SOURCE_CLASS ile eşliği testle sınanır. */
 const NON_INSTITUTION_SOURCES: readonly string[] = ["CONTRACT", "USER_INPUT", "CLIENT", "CROSS_FILE"] satisfies AddressSource[];
@@ -8,6 +8,17 @@ export const isInstitutionSource = (source?: string): boolean => !!source && !NO
 
 /** Adres kaynağının görünen adı; listede olmayan kayıtlı kaynak boş kalmaz. */
 export const addressSourceLabel = (source: string): string => AddressSourceLabels[source as AddressSource] ?? source;
+
+/**
+ * Tebligata elverişlilik ve TK 21/2 durumu (FINAL R04 ADR-3). Doğrulama rozeti bunları söylemez: ikisi de yalnız kayıtlı kararla
+ * belirlenir, karar yoksa "belirlenmedi" yazar. TK 21/2 satırı yalnız aday türde ya da karar varken görünür.
+ */
+export function legalStatusLabels({ serviceEligibility, tk21_2Eligibility, tk21_2Candidate }: AddressLegalStatusDTO): string[] {
+  const service = { ELIGIBLE: "Tebligata elverişli (karar)", NOT_ELIGIBLE: "Tebligata elverişsiz (karar)", UNDETERMINED: "Tebligata elverişlilik belirlenmedi" };
+  const tk21_2 = { APPLICABLE: "TK 21/2 uygulanabilir (karar)", NOT_APPLICABLE: "TK 21/2 uygulanamaz (karar)", UNDETERMINED: "TK 21/2 belirlenmedi" };
+  const decided = tk21_2Eligibility === "APPLICABLE" || tk21_2Eligibility === "NOT_APPLICABLE";
+  return [service[serviceEligibility ?? "UNDETERMINED"], ...(tk21_2Candidate || decided ? [tk21_2[tk21_2Eligibility ?? "UNDETERMINED"]] : [])];
+}
 
 interface VerifiableAddress {
   type?: string;

@@ -16,7 +16,7 @@ describe("CaseDebtorService lehine aval bilgisi (K3-L)", () => {
       case: { findFirst: jest.fn().mockResolvedValue({ id: "case-1", tenantId: "tenant-1" }) },
       debtor: { findFirst: jest.fn().mockResolvedValue({ id: "aval-1", kepAddress: null, debtorAddresses: [] }) },
       debtorAddress: { findFirst: jest.fn() },
-      caseDebtor: { findFirst: jest.fn(), create: jest.fn().mockResolvedValue({ id: "cd-new" }), update: jest.fn() },
+      caseDebtor: { findFirst: jest.fn(), create: jest.fn().mockResolvedValue({ id: "cd-new", debtor: { debtorAddresses: [] }, selectedAddress: null }), update: jest.fn() },
     };
     audit = { log: jest.fn() };
     service = new CaseDebtorService(prisma, audit, {} as any, lifecycleGuard as any);

@@ -10,6 +10,56 @@ const TYPE_RULES: Record<AddressType, { canApply21_2: boolean; legalPriority: Le
   KEP: { canApply21_2: false, legalPriority: "LOW" },
 };
 
+/** Karar girilmemiş (sütun boş) satır: hukuki sonuç bilinmiyor. Hiçbir okuma bunu sessizce true ya da false'a çevirmez. */
+const UNDETERMINED = "UNDETERMINED";
+export const SERVICE_ELIGIBILITY = ["ELIGIBLE", "NOT_ELIGIBLE"] as const;
+export const TK21_2_ELIGIBILITY = ["APPLICABLE", "NOT_APPLICABLE"] as const;
+type Decided<T extends readonly string[]> = T[number] | typeof UNDETERMINED;
+const decided = <T extends readonly string[]>(allowed: T, value?: string | null): Decided<T> =>
+  allowed.includes(value ?? "") ? (value as T[number]) : UNDETERMINED;
+
+export interface AddressLegalStatus {
+  /** Borçlunun kendi adresi mi: doğrulandı / doğrulanmadı / kurum yanıtına göre başka kişinin ya da kime ait olduğu belirsiz */
+  ownAddress: "CONFIRMED" | "NOT_CONFIRMED" | "OTHER_OR_UNCLEAR";
+  /** Hukuken tebligata elverişlilik: yalnız kayıtlı karar belirler */
+  serviceEligibility: Decided<typeof SERVICE_ELIGIBILITY>;
+  /** TK 21/2 uygulanabilirliği: yalnız kayıtlı karar belirler */
+  tk21_2Eligibility: Decided<typeof TK21_2_ELIGIBILITY>;
+  /** Adres türü TK 21/2 değerlendirmesine aday; uygulanabilir demek değildir */
+  tk21_2Candidate: boolean;
+  /** Yalnız `tk21_2Eligibility` APPLICABLE ise true (alanın eski adı; sütundaki değer yalnız adaylıktır) */
+  canApply21_2: boolean;
+}
+
+/**
+ * Adresin birbirinden ayrı üç bilgisi (FINAL R04 ADR-3; tek kural yeri): kimin adresi olduğu, tebligata elverişlilik, TK 21/2.
+ * Kurum yanıtı ve her türlü doğrulama yalnız birincisini belirler. Yanıtlara `addressVerificationFields` ile eklenir.
+ */
+export function addressLegalStatus(address: {
+  type?: AddressType;
+  verificationBasis?: string;
+  responseOrigin?: string;
+  serviceEligibility?: string | null;
+  tk21_2Eligibility?: string | null;
+}): AddressLegalStatus {
+  const foreign = !!address.responseOrigin;
+  const tk21_2Candidate = !foreign && !!address.type && TYPE_RULES[address.type].canApply21_2;
+  const service = decided(SERVICE_ELIGIBILITY, address.serviceEligibility);
+  const tk21_2 = decided(TK21_2_ELIGIBILITY, address.tk21_2Eligibility);
+  const tk21_2Eligibility = tk21_2 === "APPLICABLE" && !tk21_2Candidate ? UNDETERMINED : tk21_2;
+  return {
+    ownAddress: foreign ? "OTHER_OR_UNCLEAR" : address.verificationBasis && address.verificationBasis !== "UNKNOWN" ? "CONFIRMED" : "NOT_CONFIRMED",
+    serviceEligibility: foreign && service === "ELIGIBLE" ? UNDETERMINED : service,
+    tk21_2Eligibility,
+    tk21_2Candidate,
+    canApply21_2: tk21_2Eligibility === "APPLICABLE",
+  };
+}
+
+/** Kullanıcı seçmeden önerilebilen ya da kullanılabilen adres: borçluya ait sayılmayan ve elverişsizliği kararlaştırılmış adres olamaz. */
+export const usableByDefault = (address: { responseOrigin?: string; serviceEligibility?: string | null }): boolean =>
+  !address.responseOrigin && address.serviceEligibility !== "NOT_ELIGIBLE";
+
 /** Satıra yazılan türe bağlı sütunlar: türü yazan her yol bunları da yazar. */
 export const typeDerivedFields = (type: AddressType) => TYPE_RULES[type];
 

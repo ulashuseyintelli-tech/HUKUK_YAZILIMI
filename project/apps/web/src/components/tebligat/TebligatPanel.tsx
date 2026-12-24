@@ -719,7 +719,7 @@ function NewTebligatModal({ caseId, caseDebtorId, priorityCheck, priorityCheckUn
             </select>
             {formData.addressType === "MERNIS" && (
               <p className="text-xs text-blue-600 mt-1">
-                MERNİS adresine tebligat TK 21/2 prosedürü ile işler (ihbar + 15 gün)
+                MERNİS seçimi TK 21/2 uygulanabilirliğini belirlemez; adres kaydındaki karara bakın
               </p>
             )}
           </div>
@@ -1069,7 +1069,7 @@ function PttResultModal({ tebligat, onClose, onSaved }: PttResultModalProps) {
 
 
 // MERNİS Tebligatı Modal — C2b-manuel: başarısız (adreste bulunamadı vb.) tebligat için MERNİS
-// adresine TK 21/2 prosedürüyle yeni tebligat oluşturur. Saf manuel kayıt (POST /:id/create-mernis);
+// adresine yeni tebligat oluşturur. Saf manuel kayıt (POST /:id/create-mernis);
 // elektronik gönderim/sorgu YOK.
 interface MernisTebligatModalProps {
   tebligat: Tebligat;
@@ -1114,7 +1114,7 @@ function MernisTebligatModal({ tebligat, onClose, onSaved }: MernisTebligatModal
         </div>
         <form onSubmit={handleSubmit} className="p-4 space-y-4">
           <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-sm text-blue-700">
-            Başarısız tebligat için MERNİS adresine TK 21/2 prosedürüyle (ihbar + 15 gün) yeni tebligat oluşturulur.
+            Başarısız tebligat için MERNİS adresine yeni tebligat oluşturulur. TK 21/2 uygulanabilirliği adres kaydındaki karara bağlıdır.
           </div>
           <div>
             <label className="block text-sm font-medium mb-1">MERNİS Adresi *</label>

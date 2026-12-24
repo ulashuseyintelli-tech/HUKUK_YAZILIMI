@@ -960,7 +960,7 @@ export class TebligatService {
   ): string {
     switch (nextAction) {
       case TebligatNextAction.MERNIS_TEBLIGAT:
-        return "Bilinen adrese tebligat başarısız oldu. MERNİS adresine TK 21/2 ile tebligat çıkarılmalıdır.";
+        return "Bilinen adrese tebligat başarısız oldu. MERNİS adresine tebligat değerlendirilmelidir; TK 21/2 uygulanabilirliği adres kaydındaki karara bağlıdır.";
       case TebligatNextAction.ILANEN_TEBLIGAT:
         return "MERNİS adresine de tebligat yapılamadı. İlanen tebligat başlatılmalıdır.";
       case TebligatNextAction.TEBLIG_TAMAMLANDI:
@@ -1056,7 +1056,7 @@ export class TebligatService {
       mustUseBilinen = false;
       canUseMernis = true;
       suggestedAction = TebligatNextAction.MERNIS_TEBLIGAT;
-      message = "Bilinen adres başarısız. MERNİS adresine TK 21/2 ile tebligat çıkarılabilir.";
+      message = "Bilinen adres başarısız. MERNİS adresine tebligat çıkarılabilir; TK 21/2 uygulanabilirliği adres kaydındaki karara bağlıdır.";
     } else {
       // Beklemede
       mustUseBilinen = false;
@@ -1246,7 +1246,7 @@ export class TebligatService {
         recipientTcVkn: failedTebligat.recipientTcVkn,
         channel: failedTebligat.channel,
         status: TebligatStatus.HAZIRLANDI,
-        notes: `Bilinen adres başarısız (${failedTebligat.pttResult}). TK 21/2 ile MERNİS adresine tebligat.`,
+        notes: `Bilinen adres başarısız (${failedTebligat.pttResult}). MERNİS adresine tebligat.`,
       },
     });
 

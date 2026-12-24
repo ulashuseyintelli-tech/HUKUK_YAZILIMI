@@ -7,6 +7,7 @@ import { AddressDTO, api } from "@/lib/api";
 import { AddressCard } from "./AddressCard";
 import { AddressFormModal } from "./modals/AddressFormModal";
 import { AddressHistoryModal } from "./modals/AddressHistoryModal";
+import { AddressEligibilityModal } from "./modals/AddressEligibilityModal";
 
 type DebtorPersonType = "NATURAL" | "LEGAL";
 
@@ -40,6 +41,7 @@ export function AddressListSection({
 }: AddressListSectionProps) {
   const [isExpanded, setIsExpanded] = useState(true);
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [eligibilityAddress, setEligibilityAddress] = useState<AddressDTO | null>(null);
   const [editingAddress, setEditingAddress] = useState<AddressDTO | null>(null);
   const [historyAddressId, setHistoryAddressId] = useState<string | null>(null);
 
@@ -101,7 +103,6 @@ export function AddressListSection({
     
     const activeAddress = addresses.find(a => a.id === selectedAddressId);
     const hasVerifiedAddress = addresses.some(a => a.verified);
-    const hasTk21_2Eligible = addresses.some(a => a.canApply21_2);
     
     // Tüzel kişi için öneriler
     if (debtorType === "LEGAL") {
@@ -149,11 +150,11 @@ export function AddressListSection({
         };
       }
       
-      if (hasMernis && hasTk21_2Eligible) {
-        return {
-          type: "success",
-          message: "✓ TK m.10 uyumlu: MERNİS adresi mevcut. İade halinde TK 21/2 (bila tebligat) uygulanabilir."
-        };
+      if (hasMernis) {
+        // TK 21/2 yalnız adres için kayıtlı kararla söylenir (ADR-3)
+        return addresses.some(a => a.type === "MERNIS" && a.canApply21_2)
+          ? { type: "success", message: "MERNİS adresi mevcut; TK 21/2 uygulanabilir kararı kayıtlı." }
+          : { type: "info", message: "MERNİS adresi mevcut; TK 21/2 uygulanabilir kararı kayıtlı değil. Karar adres kartından girilir." };
       }
     }
     
@@ -236,6 +237,7 @@ export function AddressListSection({
                   onEdit={readOnly ? undefined : () => handleEdit(address)}
                   onDelete={readOnly ? undefined : () => handleDelete(address.id)}
                   onViewHistory={() => setHistoryAddressId(address.id)}
+                  onEligibility={() => setEligibilityAddress(address)}
                   verifyUnavailableReason={readOnly ? undefined : REGISTRY_UNAVAILABLE_REASON}
                 />
               ))}
@@ -285,6 +287,18 @@ export function AddressListSection({
           address={editingAddress}
           debtorType={debtorType}
           sourceCaseId={sourceCaseId}
+        />
+      )}
+
+      {eligibilityAddress && (
+        <AddressEligibilityModal
+          address={eligibilityAddress}
+          readOnly={readOnly}
+          onClose={() => setEligibilityAddress(null)}
+          onSaved={() => {
+            setEligibilityAddress(null);
+            onUpdate();
+          }}
         />
       )}
 

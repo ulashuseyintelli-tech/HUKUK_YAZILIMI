@@ -97,6 +97,7 @@ import { ClientInfoRequestService } from "../address-discovery/client-info-reque
 import { InterestEngineService } from "../interest-engine/interest-engine.service";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
 import type { CaseBalanceResult } from "../interest-engine/orchestration/case-balance.service";
+import { withCaseDebtorAddressFields } from "../debtor/address-verification-basis";
 import { toCaseBalanceDisplay } from "../interest-engine/orchestration/case-balance-display";
 import { claimedInterestAmount } from "../interest-engine/assembler/claim-bucket-assembler";
 import { INTEREST_CLAIM_ITEM_TYPES } from "../interest-engine/classification/claim-item-classifier";
@@ -4486,7 +4487,7 @@ export class CaseService {
       orderBy: { createdAt: "asc" },
     });
 
-    return caseDebtors;
+    return caseDebtors.map((row) => withCaseDebtorAddressFields(row));
   }
 
   // ==================== DOSYA AVUKAT YÖNETİMİ ====================

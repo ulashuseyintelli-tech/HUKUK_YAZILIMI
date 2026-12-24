@@ -38,6 +38,8 @@ import type { AuditActor } from "@/modules/client/client.service";
 import {
   addressConfidenceScore,
   addressVerificationFields,
+  defaultDebtorAddress,
+  withAddressFields,
   AddressVerificationBasis,
   losesUnsupportedVerification,
   MANUAL_VERIFICATION_BASIS,
@@ -47,7 +49,7 @@ import {
   withAddressVerificationBasis,
 } from "./address-verification-basis";
 import { addressFullText, editDebtorAddress, recordAddressHistory } from "./address-edit";
-import { typeDerivedFields } from "./address-legal-rules";
+import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
 import {
@@ -333,7 +335,7 @@ export interface DebtorFinancialSummaryDTO {
   }>;
 }
 // Address DTO for frontend
-export interface AddressDTO {
+export interface AddressDTO extends AddressLegalStatus {
   id: string;
   type: string;
   subType?: string;
@@ -344,7 +346,9 @@ export interface AddressDTO {
   postalCode?: string;
   fullText: string;
   legalPriority: string;
-  canApply21_2: boolean;
+  eligibilityBasis?: string;
+  eligibilityDecidedAt?: string;
+  updatedAt: string;
   verified: boolean;
   verifiedAt?: string;
   /** Doğrulamanın dayanağı; doğrulanmamış adreste yok */
@@ -412,6 +416,12 @@ const NOTIFY_FIELD_CATEGORIES: Record<string, "identity" | "contact" | "name"> =
 
 // Cross-file alert'in dikkate aldığı audit action'ları (bkz. getCrossFileDebtorAlerts).
 const CROSS_FILE_ALERT_ACTIONS = ["DEBTOR_UPDATE", "DEBTOR_ADDRESS_UPDATE"] as const;
+
+/** Borçlu kartı: gömülü adresler ve dosyalardaki seçili adres aynı doğrulama / hukuki durum alanlarını taşır. */
+const debtorCard = <T extends Awaited<ReturnType<DebtorService["findOne"]>>>(debtor: T) => ({
+  ...withAddressVerificationBasis(debtor),
+  caseDebtors: debtor.caseDebtors?.map((row) => ({ ...row, selectedAddress: row.selectedAddress && withAddressFields(row.selectedAddress) })),
+});
 
 @Injectable()
 export class DebtorService {
@@ -642,7 +652,7 @@ export class DebtorService {
    */
   async findOneForActor(tenantId: string, id: string, actorUserId: string | undefined) {
     const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
-    if (!caseFilter) return withAddressVerificationBasis(await this.findOne(tenantId, id));
+    if (!caseFilter) return debtorCard(await this.findOne(tenantId, id));
 
     const visibleCaseIds = (
       await this.prisma.caseDebtor.findMany({ where: { debtorId: id, case: caseFilter }, select: { caseId: true } })
@@ -672,7 +682,7 @@ export class DebtorService {
       throw new NotFoundException("Borçlu bulunamadı");
     }
 
-    return withAddressVerificationBasis(debtor);
+    return debtorCard(debtor);
   }
 
 
@@ -2038,7 +2048,7 @@ export class DebtorService {
       include: {
         debtor: {
           include: {
-            debtorAddresses: { where: { isPrimary: true }, take: 1 },
+            debtorAddresses: { orderBy: { isPrimary: "desc" } }, // seçili adres yoksa varsayılanı ayrıntı ekranıyla aynı kural bulur
           },
         },
         selectedAddress: true,
@@ -2054,7 +2064,7 @@ export class DebtorService {
     
     for (const cd of caseDebtors) {
       const debtor = cd.debtor;
-      const address = cd.selectedAddress || debtor.debtorAddresses[0];
+      const address = cd.selectedAddress || defaultDebtorAddress(debtor.debtorAddresses);
       const issues = this.calculateDebtorIssues(cd, debtor, address);
       const alertLevel = this.getMaxAlertLevel(issues);
       const serviceStatus = (cd.serviceStatus as ServiceStatus) || "NOT_STARTED";
@@ -2176,7 +2186,7 @@ export class DebtorService {
     }
 
     const debtor = caseDebtor.debtor;
-    const address = caseDebtor.selectedAddress || debtor.debtorAddresses[0];
+    const address = caseDebtor.selectedAddress || defaultDebtorAddress(debtor.debtorAddresses);
     const issues = this.calculateDebtorIssues(caseDebtor, debtor, address);
     const alertLevel = this.getMaxAlertLevel(issues);
     const serviceStatus = (caseDebtor.serviceStatus as ServiceStatus) || "NOT_STARTED";
@@ -2218,7 +2228,9 @@ export class DebtorService {
         postalCode: addr.postalCode || undefined,
         fullText: addr.fullText || `${addr.street}, ${addr.district || ""} ${addr.city}`.trim(),
         legalPriority: addr.legalPriority,
-        canApply21_2: addr.canApply21_2,
+        eligibilityBasis: addr.eligibilityBasis ?? undefined,
+        eligibilityDecidedAt: addr.eligibilityDecidedAt?.toISOString(),
+        updatedAt: addr.updatedAt?.toISOString(), // karar penceresi görülen satırı bununla bildirir
         verified: addr.verified,
         verifiedAt: addr.verifiedAt?.toISOString(),
         ...addressVerificationFields(addr),

@@ -1,5 +1,6 @@
 import { Injectable, OnModuleInit, Logger, Inject } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { defaultDebtorAddress } from '../debtor/address-verification-basis';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
@@ -127,7 +128,7 @@ export class ValidationGateService implements OnModuleInit {
     const caseDebtors = await this.prisma.caseDebtor.findMany({
       where: { caseId },
       include: {
-        debtor: { select: { id: true, name: true, debtorAddresses: { where: { isPrimary: true }, take: 1, select: { id: true, verified: true, verifiedSource: true } } } },
+        debtor: { select: { id: true, name: true, debtorAddresses: { select: { id: true, isPrimary: true, verified: true, verifiedSource: true, serviceEligibility: true } } } },
         selectedAddress: { select: { id: true, verified: true, verifiedSource: true } },
       },
     });
@@ -136,7 +137,7 @@ export class ValidationGateService implements OnModuleInit {
 
     for (const cd of caseDebtors) {
       const name = cd.debtor?.name || 'Borçlu';
-      const addr = cd.selectedAddress || cd.debtor?.debtorAddresses?.[0] || null;
+      const addr = cd.selectedAddress || defaultDebtorAddress(cd.debtor?.debtorAddresses) || null;
       const signals: PreHacizSignal[] = []; // bu borçlunun sinyalleri (skor için)
 
       const pushSignal = (id: string, text: string) => {

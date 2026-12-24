@@ -12,6 +12,7 @@ import {
   UpdateCaseDebtorDto,
   NotificationMode,
 } from "./dto/case-debtor.dto";
+import { defaultDebtorAddress, withCaseDebtorAddressFields } from "./address-verification-basis";
 import { AuditService } from "../audit/audit.service";
 import { OfficeApprovalService } from "../office-approval/office-approval.service";
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
@@ -76,7 +77,7 @@ export class CaseDebtorService {
       throw new NotFoundException("Takip bulunamadı");
     }
 
-    return this.prisma.caseDebtor.findMany({
+    const caseDebtors = await this.prisma.caseDebtor.findMany({
       where: { caseId, lifecycleStatus: "ACTIVE" },
       include: {
         debtor: {
@@ -86,6 +87,7 @@ export class CaseDebtorService {
       },
       orderBy: { createdAt: "asc" },
     });
+    return caseDebtors.map((row) => withCaseDebtorAddressFields(row));
   }
 
   /// <remarks>
@@ -131,13 +133,10 @@ export class CaseDebtorService {
 
     const avalForDebtorId = await this.resolveAvalBeneficiary(caseId, dto.debtorId, dto.role || "ASIL_BORCLU", dto.avalForDebtorId);
 
-    // If no address selected, use primary address
+    // Adres seçilmediyse varsayılan adres; borçluya ait sayılmayan ya da elverişsiz adres varsayılan olmaz (ADR-3)
     let selectedAddressId = dto.selectedAddressId;
     await this.assertSelectedAddressBelongsToDebtor(dto.debtorId, selectedAddressId);
-    if (!selectedAddressId && debtor.debtorAddresses.length > 0) {
-      const primaryAddress = debtor.debtorAddresses.find((a) => a.isPrimary);
-      selectedAddressId = primaryAddress?.id || debtor.debtorAddresses[0].id;
-    }
+    if (!selectedAddressId) selectedAddressId = defaultDebtorAddress(debtor.debtorAddresses)?.id;
 
     const caseDebtor = await this.prisma.caseDebtor.create({
       data: {
@@ -164,7 +163,7 @@ export class CaseDebtorService {
 
     // TODO: If prepareNotification is true, create notification record
 
-    return caseDebtor;
+    return withCaseDebtorAddressFields(caseDebtor);
   }
 
   /// <remarks>
@@ -256,7 +255,7 @@ export class CaseDebtorService {
       });
     }
 
-    return result;
+    return withCaseDebtorAddressFields(result);
   }
 
   /**

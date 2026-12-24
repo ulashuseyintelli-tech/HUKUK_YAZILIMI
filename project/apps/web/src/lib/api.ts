@@ -850,6 +850,19 @@ class ApiClient {
     });
   }
 
+  /** Tebligata elverişlilik ve TK 21/2 kararı; gerekçe zorunlu */
+  async decideAddressEligibility(addressId: string, data: AddressEligibilityDTO) {
+    return this.request<AddressDTO>(`/addresses/${addressId}/eligibility`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    });
+  }
+
+  /** Adresin değişiklik geçmişi (önceki metin, doğrulama, karar) */
+  async getAddressChanges(addressId: string) {
+    return this.request<AddressChangeDTO[]>(`/addresses/${addressId}/changes`);
+  }
+
   async deleteAddress(addressId: string) {
     return this.request<{ success: boolean }>(`/addresses/${addressId}`, {
       method: "DELETE",
@@ -5432,7 +5445,42 @@ export type AddressVerificationBasis = "REGISTRY_RESPONSE" | "FIELD" | "MANUAL" 
 
 export type VerificationStatus = "NOT_VERIFIED" | "PENDING" | "VERIFIED" | "FAILED" | "OUTDATED";
 
-export interface AddressDTO {
+/** Sunucudaki AddressLegalStatus (FINAL R04 ADR-3): birbirinden ayrı üç bilgi. Karar yoksa UNDETERMINED gelir. */
+export interface AddressLegalStatusDTO {
+  /** Borçlunun kendi adresi mi */
+  ownAddress?: "CONFIRMED" | "NOT_CONFIRMED" | "OTHER_OR_UNCLEAR";
+  /** Hukuken tebligata elverişlilik kararı */
+  serviceEligibility?: "ELIGIBLE" | "NOT_ELIGIBLE" | "UNDETERMINED";
+  /** TK 21/2 uygulanabilirliği kararı */
+  tk21_2Eligibility?: "APPLICABLE" | "NOT_APPLICABLE" | "UNDETERMINED";
+  /** Türü TK 21/2 değerlendirmesine aday; uygulanabilir demek değildir */
+  tk21_2Candidate?: boolean;
+}
+
+export interface AddressEligibilityDTO extends Pick<AddressLegalStatusDTO, "serviceEligibility" | "tk21_2Eligibility"> {
+  basis: string;
+  /** Kararı verenin gördüğü adres kaydının zamanı */
+  expectedUpdatedAt: string;
+}
+
+/** Adresin değişiklikten önceki hâli */
+export interface AddressChangeDTO {
+  id: string;
+  event: "TEXT_CHANGED" | "VERIFIED" | "VERIFICATION_REMOVED" | "ELIGIBILITY_DECIDED" | "ELIGIBILITY_CLEARED";
+  street: string;
+  district?: string | null;
+  city: string;
+  verified: boolean;
+  serviceEligibility?: string | null;
+  tk21_2Eligibility?: string | null;
+  eligibilityBasis?: string | null;
+  /** Boş: kurum yanıtının kaydı */
+  actorUserId?: string | null;
+  actorName?: string | null;
+  createdAt: string;
+}
+
+export interface AddressDTO extends AddressLegalStatusDTO {
   id: string;
   type: AddressType;
   subType?: AddressSubType;
@@ -5443,7 +5491,11 @@ export interface AddressDTO {
   postalCode?: string;
   fullText: string;
   legalPriority: LegalPriority;
+  /** Yalnız TK 21/2 için kayıtlı uygulanabilir kararı varsa true */
   canApply21_2: boolean;
+  eligibilityBasis?: string;
+  eligibilityDecidedAt?: string;
+  updatedAt?: string;
   verified: boolean;
   verifiedAt?: string;
   verificationBasis?: AddressVerificationBasis;
@@ -5493,6 +5545,8 @@ export interface BulkVerificationResultDTO {
 export interface NextAddressSuggestionDTO {
   nextAddress: AddressDTO | null;
   suggestion: string;
+  /** Önerilen adres borçlunun kendi adresi sayılmıyorsa nedeni; öneri metninde de yazar */
+  warning?: string;
   canApplyTK21_2: boolean;
   shouldAnnounce: boolean;
 }

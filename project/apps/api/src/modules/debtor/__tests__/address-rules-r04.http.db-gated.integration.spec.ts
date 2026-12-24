@@ -14,6 +14,9 @@ import { AddressDiscoveryModule } from "../../address-discovery/address-discover
 import { UYAP_QUERY_CODES } from "../../address-discovery/dto/uyap-query.dto";
 import { AuditModule } from "../../audit/audit.module";
 import { PrismaService } from "@/prisma/prisma.service";
+import { TemplateEngineService } from "../../template-engine/template-engine.service";
+import { UyapXmlService } from "../../uyap/uyap-xml.service";
+import { ValidationGateService } from "../../validation-gate/validation-gate.service";
 import { DebtorModule } from "../debtor.module";
 
 /**
@@ -314,5 +317,156 @@ describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık
     const added = await add("Sentetik Eski Sk. 1");
     expect([added === stale, (await row(added)).street, (await row(stale)).street]).toEqual([false, "Sentetik Eski Sk. 1", "Sentetik Taşınan Sk. 8"]);
     expect((await post(`/debtors/${d.id}/addresses`, { addressType: "TEBLIGAT", street: "sentetik eski sk 1", city: "ANKARA", country: "Türkiye" })).body.id).toBe(added);
+  });
+
+  describe("ADR-3 — kurum bilgisi, kendi adresi ve tebligata elverişlilik ayrıdır", () => {
+    const UNDECIDED = { serviceEligibility: "UNDETERMINED", tk21_2Eligibility: "UNDETERMINED", canApply21_2: false };
+    const legal = ({ ownAddress, serviceEligibility, tk21_2Eligibility, canApply21_2, tk21_2Candidate }: any) => ({ ownAddress, serviceEligibility, tk21_2Eligibility, canApply21_2, tk21_2Candidate });
+    /** Borçlu kartı adresleri doğrudan, dosya borçluları iki yerde (borçlunun adresleri + seçili adres) döndürür. */
+    const readers = async (d: { id: string; link: string }, id: string): Promise<Array<[string, any]>> => {
+      const own = (list: any[]) => list.find((a) => a.id === id);
+      const list = (await get(`/debtors?search=${encodeURIComponent((await db.debtor.findUniqueOrThrow({ where: { id: d.id } })).name)}`)).body;
+      const card = (await get(`/debtors/${d.id}`)).body;
+      const caseRows = ((await get(`/cases/${w.c.c4}/debtors`)).body as any[]).find((cd) => cd.id === d.link);
+      return [
+        ["adres listesi", own((await get(`/debtors/${d.id}/addresses`)).body)],
+        ["sıralı liste", own((await get(`/debtors/${d.id}/addresses/sorted`)).body)],
+        ["zincir", (await get(`/debtors/${d.id}/notification-chain`)).body.addresses.map((a: any) => a.address).find((a: any) => a.id === id)],
+        ["borçlu listesi", own((list.data ?? list.debtors ?? list.items)[0].debtorAddresses)],
+        ["borçlu kartı", own(card.debtorAddresses)],
+        ["dosya borçlusu ayrıntısı", own((await get(`/debtors/case/${w.c.c4}/${d.link}`)).body.addresses)],
+        ["dosyanın borçluları", own(caseRows.debtor.debtorAddresses)],
+        ["dosyanın borçluları, seçili adres", caseRows.selectedAddress],
+      ];
+    };
+    const decide = async (id: string, body: object) =>
+      put(`/addresses/${id}/eligibility`, { expectedUpdatedAt: (await row(id)).updatedAt.toISOString(), basis: "Sentetik gerekçe", ...body });
+
+    it("MERNİS yanıtı kendi adresini doğrular ama elverişliliği ve TK 21/2'yi belirlemez; bütün okuma yolları aynı sonucu verir", async () => {
+      const d = await debtor();
+      const id = await address(d.id, { type: "MERNIS", source: "MERNIS", canApply21_2: true, isPrimary: true });
+      const { street } = await row(id);
+      await db.caseDebtor.update({ where: { id: d.link }, data: { selectedAddressId: id } });
+      expect((await answer(await uyapQuery(d.link), { status: "COMPLETED", addresses: [{ fullAddress: street, city: "Ankara" }] })).status).toBe(200);
+      for (const [reader, seen] of await readers(d, id)) {
+        expect([reader, legal(seen)]).toEqual([reader, { ownAddress: "CONFIRMED", ...UNDECIDED, tk21_2Candidate: true }]);
+      }
+      expect((await post(`/addresses/${id}/tk21-2`, { muhtarDeliveryDate: "2026-02-01", doorPostingDate: "2026-02-01", noticeDate: "2026-02-01" })).status).toBe(400);
+      const suggestion = (await post(`/addresses/${id}/suggest-next`, { debtorId: d.id, returnReason: "MOVED" })).body;
+      expect([suggestion.canApplyTK21_2, suggestion.suggestion]).toEqual([false, expect.stringContaining("TK 21/2 uygulanabilirliği bu adres için belirlenmedi")]);
+    });
+
+    it("karar yazılınca aynı sonuç bütün okuma yollarında görünür; karar veren, zaman ve gerekçe kayıtlıdır; TK 21/2 kaydı açılır", async () => {
+      const d = await debtor();
+      const id = await address(d.id, { type: "MERNIS", canApply21_2: true, isPrimary: true });
+      await db.caseDebtor.update({ where: { id: d.link }, data: { selectedAddressId: id } });
+      const res = await decide(id, { serviceEligibility: "ELIGIBLE", tk21_2Eligibility: "APPLICABLE" });
+      expect([res.status, legal(res.body)]).toEqual([200, { ownAddress: "NOT_CONFIRMED", serviceEligibility: "ELIGIBLE", tk21_2Eligibility: "APPLICABLE", canApply21_2: true, tk21_2Candidate: true }]);
+      for (const [reader, seen] of await readers(d, id)) expect([reader, legal(seen)]).toEqual([reader, legal(res.body)]);
+      expect(await row(id)).toMatchObject({ eligibilityBasis: "Sentetik gerekçe", eligibilityDecidedById: w.u.link, eligibilityDecidedAt: expect.any(Date), verified: false });
+      expect((await get(`/addresses/${id}/changes`)).body.map((e: any) => e.event)).toEqual(["ELIGIBILITY_DECIDED"]);
+      expect((await post(`/addresses/${id}/suggest-next`, { debtorId: d.id, returnReason: "MOVED" })).body.canApplyTK21_2).toBe(true);
+      expect((await post(`/addresses/${id}/tk21-2`, { muhtarDeliveryDate: "2026-02-01", doorPostingDate: "2026-02-01", noticeDate: "2026-02-01" })).status).toBe(201);
+    });
+
+    it.each([
+      ["metin", { street: "Sentetik Değişen Sk. 3" }],
+      ["tür", { type: "LEGAL_CENTER" }],
+    ])("%s değişince karar düşer, eski karar geçmişte durur", async (_label, change) => {
+      const d = await debtor();
+      const id = await address(d.id, { type: "MERNIS", canApply21_2: true });
+      await decide(id, { serviceEligibility: "ELIGIBLE", tk21_2Eligibility: "APPLICABLE" });
+      expect(legal((await put(`/addresses/${id}`, change)).body)).toMatchObject(UNDECIDED);
+      expect((await get(`/addresses/${id}/changes`)).body[0]).toMatchObject({ serviceEligibility: "ELIGIBLE", tk21_2Eligibility: "APPLICABLE", eligibilityBasis: "Sentetik gerekçe", eligibilityDecidedById: w.u.link });
+    });
+
+    it("karar reddedilir: gerekçesiz, geçersiz değer, görülen satır değişmiş, aday olmayan tür, başka büro, salt okuyan", async () => {
+      const d = await debtor();
+      const id = await address(d.id, { type: "MERNIS", canApply21_2: true });
+      const declared = await address(d.id);
+      const before = await row(id);
+      expect((await decide(id, { serviceEligibility: "ELIGIBLE", basis: "  " })).status).toBe(400);
+      expect((await decide(id, { serviceEligibility: "EVET" })).status).toBe(400);
+      expect((await decide(id, {})).status).toBe(400);
+      expect((await decide(id, { serviceEligibility: "ELIGIBLE", expectedUpdatedAt: OLD.toISOString() })).status).toBe(409);
+      expect((await decide(declared, { tk21_2Eligibility: "APPLICABLE" })).status).toBe(400);
+      for (const [user, status] of [[w.v.nobody, 404], [w.u.viewer, 403]] as const) {
+        const res = await request(app.getHttpServer()).put(`/addresses/${id}/eligibility`).set("x-test-user-id", user)
+          .send({ expectedUpdatedAt: before.updatedAt.toISOString(), basis: "Sentetik", serviceEligibility: "ELIGIBLE" });
+        expect(res.status).toBe(status);
+      }
+      expect(await row(id)).toEqual(before);
+    });
+
+    const OTHERS: Array<[string, DebtorType, UyapQueryType]> = [["aile", "INDIVIDUAL", "AILE"], ["ortak", "COMPANY", "ORTAKLAR"], ["belirsiz", "INDIVIDUAL", "GUMRUK"], ["işveren", "INDIVIDUAL", "SGK"]];
+    it.each(OTHERS)("%s adresi borçlunun doğrulanmış adresi olmaz: karar ve elle doğrulama reddedilir, varsayılan tebligat adresi seçilmez", async (_label, type, queryType) => {
+      const d = await debtor(type);
+      await answer(await uyapQuery(d.link, queryType), { status: "COMPLETED", addresses: [{ fullAddress: "Sentetik Yabancı Sk. 1", city: "Ankara" }] });
+      const [{ id }] = await rows(d.id);
+      const seen = (await get(`/debtors/${d.id}/addresses`)).body[0];
+      expect(legal(seen)).toEqual({ ownAddress: "OTHER_OR_UNCLEAR", ...UNDECIDED, tk21_2Candidate: false });
+      expect((await decide(id, { serviceEligibility: "ELIGIBLE" })).status).toBe(400);
+      expect((await put(`/addresses/${id}`, { verified: true })).status).toBe(400);
+      expect(await row(id)).toMatchObject({ verified: false, serviceEligibility: null });
+      const detail = (await get(`/debtors/case/${w.c.c4}/${d.link}`)).body;
+      expect([detail.address, detail.issues.map((i: any) => i.code)]).toEqual([undefined, expect.arrayContaining(["MISSING_ADDRESS"])]);
+      await db.caseDebtor.delete({ where: { id: d.link } });
+      expect((await post(`/cases/${w.c.c4}/debtors`, { debtorId: d.id })).body.selectedAddressId).toBeNull();
+      const own = await address(d.id);
+      await db.caseDebtor.deleteMany({ where: { debtorId: d.id } });
+      expect((await post(`/cases/${w.c.c4}/debtors`, { debtorId: d.id })).body.selectedAddressId).toBe(own);
+    });
+
+    it("yetkili yazısı (ticaret sicili) da aynı kuraldadır", async () => {
+      const d = await debtor("COMPANY");
+      await respondLetter(await letter(d.link, "TICARET_SICILI", "YETKILI_SORGU"), { addresses: [{ fullAddress: "Sentetik Yetkili Sk. 1", city: "Ankara" }] });
+      expect(legal((await get(`/debtors/${d.id}/addresses`)).body[0])).toMatchObject({ ownAddress: "OTHER_OR_UNCLEAR", ...UNDECIDED });
+    });
+
+    it("elverişsiz kararlaştırılmış adres ne önerilir ne varsayılan seçilir", async () => {
+      const d = await debtor();
+      const [current, refused, other] = [await address(d.id, { type: "BUSINESS_HQ" }), await address(d.id, { type: "MERNIS" }), await address(d.id, { type: "BUSINESS_BRANCH" })];
+      expect((await decide(refused, { serviceEligibility: "NOT_ELIGIBLE" })).status).toBe(200);
+      expect((await post(`/addresses/${current}/suggest-next`, { debtorId: d.id, returnReason: "MOVED" })).body.nextAddress.id).toBe(other);
+    });
+
+    it("eski satır: yeni alanlar boşken eski canApply21_2=true uygulanabilirlik sayılmaz, satır toplu değiştirilmez", async () => {
+      const d = await debtor();
+      const id = await address(d.id, { type: "LEGAL_CENTER", canApply21_2: true, verified: true, verifiedAt: OLD, verifiedSource: null });
+      const before = await row(id);
+      expect(legal((await get(`/debtors/${d.id}/addresses`)).body[0])).toEqual({ ownAddress: "NOT_CONFIRMED", ...UNDECIDED, tk21_2Candidate: true });
+      expect(await row(id)).toEqual(before);
+    });
+  });
+
+  describe("ADR-3 — belge, UYAP çıktısı ve haciz öncesi uyarı varsayılan adresi aynı kuraldan alır", () => {
+    /** Yalnız veritabanını okuyan özel yöntemler çağrılır; belge dosyası üretilmez, UYAP çağrısı yoktur. */
+    const service = (type: { prototype: object }): any => Object.assign(Object.create(type.prototype), { prisma: db, feeEngine: { getInterestRate: () => 0 }, logger: { warn: () => undefined, log: () => undefined, error: () => undefined } });
+    const outputs = async (d: { id: string; link: string }) => {
+      const name = (await db.debtor.findUniqueOrThrow({ where: { id: d.id } })).name;
+      const document = (await service(TemplateEngineService).getCaseData(w.c.c4, w.tA)).debtors.find((x: any) => x.name === name);
+      const party = await db.caseDebtor.findUniqueOrThrow({ where: { id: d.link }, include: { debtor: { include: { debtorAddresses: true } }, selectedAddress: true } });
+      const uyap = service(UyapXmlService).debtorToTaraf(party.debtor, party.selectedAddress, "1");
+      const warned = (await service(ValidationGateService).checkPreHacizIntelligence(w.tA, w.c.c4)).warnings.some((x: any) => x.id === "INTEL_NO_ADDRESS" && x.path === `debtor.${d.id}`);
+      return [document.address, uyap.adres?.tamAdres, warned];
+    };
+    const foreign = { verifiedSource: "Borçluya ait sayılmayan yanıt: aile üyelerinin adresi (UYAP 13 - sentetik)" };
+
+    it("borçlunun adresi varken yakının birincil adresi, elverişsiz adres geçmez; yalnız onlar varsa adres boş kalır ve uyarılır", async () => {
+      const d = await debtor();
+      await address(d.id, { street: "Sentetik Yakın Sk. 1", isPrimary: true, ...foreign });
+      await address(d.id, { street: "Sentetik Elverişsiz Sk. 1", serviceEligibility: "NOT_ELIGIBLE" });
+      expect(await outputs(d)).toEqual(["", undefined, true]);
+      await address(d.id, { street: "Sentetik Kendi Sk. 1" });
+      expect(await outputs(d)).toEqual(["Sentetik Kendi Sk. 1", "Sentetik Kendi Sk. 1", false]);
+    });
+
+    it("kullanıcının açıkça seçtiği adres değiştirilmez", async () => {
+      const d = await debtor();
+      const chosen = await address(d.id, { street: "Sentetik Seçilen Sk. 1", ...foreign });
+      await address(d.id, { street: "Sentetik Öteki Sk. 1", isPrimary: true });
+      await db.caseDebtor.update({ where: { id: d.link }, data: { selectedAddressId: chosen } });
+      expect(await outputs(d)).toEqual(["Sentetik Seçilen Sk. 1", "Sentetik Seçilen Sk. 1", false]);
+    });
   });
 });
