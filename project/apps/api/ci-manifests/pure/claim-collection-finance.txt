@@ -217,6 +217,8 @@ src/modules/client-statement/__tests__/client-statement-monthly-skip-trace.spec.
 #     (RED kanitlandi). Ayni PR'in e-postasiz aylik ekstre izi birim testleri yukaridaki client-statement-monthly-skip-trace.spec.ts
 #     icindedir (duzeltmesiz kodla 5 test DUSER). Gercek HTTP + disposable DB kabulu db/domain-integration manifestindedir.
 src/modules/client-statement/__tests__/client-statement-case-cancelled-request.spec.ts
+#   Y-77 / 18-A: avans defteri satirinin kayit bagi (yazici bicimleri), ikinci muvekkil izi ve ret metni (saf; DB yok).
+src/modules/client-statement/__tests__/client-statement-case-ownership.spec.ts
 #
 #   ACCOUNTING-JOURNAL surec-ici Nest HTTP smoke spec'leri (owner GO 2026-09-17 "ACCOUNTING-JOURNAL / 4 HTTP SMOKE SPEC'IN CI BAGLAMASI"):
 #     accounting-journal modulunun 18 spec'inin tamami hicbir manifestte degildi; bu 4 HTTP smoke Nest

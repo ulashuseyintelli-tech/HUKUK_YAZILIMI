@@ -44,7 +44,9 @@ export function StatementSection({ caseId, clientId, currency, caseOpenedAt }: S
     enabled: !!caseId,
   });
 
-  const statements = statementsQ.data ?? [];
+  // Uç dosyadaki BÜTÜN müvekkillerin ekstrelerini döner. Bu bölüm tek müvekkilin ekstresidir: ortak alacaklının belgesi ve kapanış
+  // bakiyesi burada listelenmez, yeni ekstrenin varsayılan dönemini de belirlemez (Y-77, karar 18-A).
+  const statements = useMemo(() => (statementsQ.data ?? []).filter((s) => s.clientId === clientId), [statementsQ.data, clientId]);
 
   const onDone = () => {
     setModal(null);

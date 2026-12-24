@@ -22,6 +22,8 @@ const CASE = 'case-1';
 const CLIENT = 'client-1';
 const USER = 'user-1';
 const CC = 'cc-1';
+/** Y-77: tek müvekkilli dosya — üretim ikinci müvekkil izini dosya kaydından okur; iz yoksa davranış eskisi gibidir. */
+const CASE_ROW = { id: CASE, clientId: CLIENT, caseClients: [{ id: CC, clientId: CLIENT }], expenseRequests: [] };
 
 const grp = (currency: string | null, count = 1) => ({ currency, _count: { _all: count } });
 
@@ -51,7 +53,7 @@ const mockCaseBalance: any = { computeCaseBalance: jest.fn() };
 
 function resetMocks() {
   jest.clearAllMocks();
-  mockPrisma.case.findFirst.mockResolvedValue({ id: CASE });
+  mockPrisma.case.findFirst.mockResolvedValue(CASE_ROW);
   mockPrisma.client.findFirst.mockResolvedValue({ id: CLIENT });
   mockPrisma.caseClient.findFirst.mockResolvedValue({ id: CC });
   mockPrisma.caseClient.findMany.mockResolvedValue([{ id: CC, caseId: CASE }]);
@@ -167,7 +169,7 @@ describe('ClientStatementService — E1 kaynak para birimi sınırı', () => {
     });
 
     it('Case.currency denetime GİRMEZ: dosya USD olsa da kaynaklar TL ise üretilir', async () => {
-      mockPrisma.case.findFirst.mockResolvedValue({ id: CASE, currency: 'USD' });
+      mockPrisma.case.findFirst.mockResolvedValue({ ...CASE_ROW, currency: 'USD' });
 
       await service.create(TENANT, CASE, USER, dto);
 
@@ -175,7 +177,7 @@ describe('ClientStatementService — E1 kaynak para birimi sınırı', () => {
     });
 
     it('Case.currency TL olsa da kaynak satırı USD ise reddedilir (doğrudan API çağrısı da yanlış ekstre üretemez)', async () => {
-      mockPrisma.case.findFirst.mockResolvedValue({ id: CASE, currency: 'TRY' });
+      mockPrisma.case.findFirst.mockResolvedValue({ ...CASE_ROW, currency: 'TRY' });
       mockPrisma.clientPayout.groupBy.mockResolvedValue([grp('USD')]);
 
       const error = await rejection(service.create(TENANT, CASE, USER, dto));
@@ -218,7 +220,7 @@ describe('ClientStatementService — E1 kaynak para birimi sınırı', () => {
       await service.create(TENANT, CASE, USER, dto);
 
       expect(mockPrisma.caseBalance.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { caseId: CASE, tenantId: TENANT } }));
-      expect(mockPrisma.expenseRequest.groupBy.mock.calls[0][0].where).toMatchObject({ tenantId: TENANT, caseId: CASE });
+      expect(mockPrisma.expenseRequest.groupBy.mock.calls[0][0].where).toMatchObject({ tenantId: TENANT, caseId: CASE, clientId: CLIENT }); // Y-77: talep belgenin müvekkilinin
       expect(mockPrisma.collectionDisposition.groupBy.mock.calls[0][0].where).toMatchObject({
         tenantId: TENANT,
         caseId: CASE,
@@ -239,7 +241,7 @@ describe('ClientStatementService — E1 kaynak para birimi sınırı', () => {
       expect(offsetWhere.tenantId).toBe(TENANT);
       expect(offsetWhere.OR).toEqual([
         { payableCaseId: CASE, payableCaseClientId: CC, createdAt: { lte: new Date(dto.periodEnd) } },
-        { expenseCaseId: CASE, createdAt: { gte: new Date(dto.periodStart), lte: new Date(dto.periodEnd) } },
+        { expenseCaseId: CASE, clientId: CLIENT, createdAt: { gte: new Date(dto.periodStart), lte: new Date(dto.periodEnd) } },
       ]);
     });
 

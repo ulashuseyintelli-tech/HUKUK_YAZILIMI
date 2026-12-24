@@ -14,6 +14,8 @@ const TENANT = 'tenant-1';
 const CASE = 'case-1';
 const CLIENT = 'client-1';
 const USER = 'user-1';
+/** Y-77: tek müvekkilli dosya — üretim ikinci müvekkil izini dosya kaydından okur; iz yoksa davranış eskisi gibidir. */
+const CASE_ROW = { id: CASE, clientId: CLIENT, caseClients: [{ id: 'cc-A', clientId: CLIENT }], expenseRequests: [] };
 
 const mockPrisma: any = {
   case: { findFirst: jest.fn() },
@@ -29,7 +31,7 @@ const mockPrisma: any = {
   collectionDisposition: { findMany: jest.fn().mockResolvedValue([]), groupBy: jest.fn().mockResolvedValue([]) }, // M2 case-level: POSTED proceeds (disposition+lines)
   collectionDispositionLine: { findMany: jest.fn().mockResolvedValue([]), aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }) }, // Faz B client-level
   ledgerAllocation: { findMany: jest.fn().mockResolvedValue([]) },
-  clientPayout: { findMany: jest.fn(), aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }), groupBy: jest.fn().mockResolvedValue([]) }, // M3 RECORDED payouts
+  clientPayout: { findMany: jest.fn().mockResolvedValue([]), aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }), groupBy: jest.fn().mockResolvedValue([]) }, // M3 RECORDED payouts
   clientOffset: { findMany: jest.fn().mockResolvedValue([]), groupBy: jest.fn().mockResolvedValue([]) }, // TM3 Faz C C-1 — offset satırları (default: yok)
   clientStatement: { create: jest.fn(), update: jest.fn().mockResolvedValue({}), findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn().mockResolvedValue(0) },
   clientStatementLine: { createMany: jest.fn() },
@@ -78,7 +80,7 @@ describe('ClientStatementService', () => {
 
   describe('create / türetim', () => {
     beforeEach(() => {
-      mockPrisma.case.findFirst.mockResolvedValue({ id: CASE });
+      mockPrisma.case.findFirst.mockResolvedValue(CASE_ROW);
       mockPrisma.client.findFirst.mockResolvedValue({ id: CLIENT });
       mockPrisma.caseBalance.findFirst.mockResolvedValue({ id: 'cb-1' });
       mockPrisma.balanceLedger.aggregate.mockResolvedValue({ _sum: { amount: D(100) } }); // opening=100
@@ -206,7 +208,7 @@ describe('ClientStatementService', () => {
 
   describe('create / guard', () => {
     it('periodStart > periodEnd reddedilir', async () => {
-      mockPrisma.case.findFirst.mockResolvedValue({ id: CASE });
+      mockPrisma.case.findFirst.mockResolvedValue(CASE_ROW);
       mockPrisma.client.findFirst.mockResolvedValue({ id: CLIENT });
       await expect(
         service.create(TENANT, CASE, USER, { ...dto, periodStart: '2026-07-01T00:00:00Z', periodEnd: '2026-06-01T00:00:00Z' }),
@@ -294,7 +296,7 @@ describe('ClientStatementService', () => {
 
   describe('CL-R08 — dosya ekstresi otomatik e-posta üretmez', () => {
     it.each([false, true])('create ve audit korunur; bildirim altyapısı kapalı=%s olsa da gönderim/lookup yok', async (unavailable) => {
-      mockPrisma.case.findFirst.mockResolvedValue({ id: CASE });
+      mockPrisma.case.findFirst.mockResolvedValue(CASE_ROW);
       mockPrisma.client.findFirst.mockResolvedValue({ id: CLIENT });
       mockPrisma.caseBalance.findFirst.mockResolvedValue(null);
       mockPrisma.balanceLedger.findMany.mockResolvedValue([]);
@@ -352,7 +354,7 @@ describe('ClientStatementService', () => {
     it('çoklu-alacaklı: create() OTOMATİK-SUPERSEDE YAPMAZ; snapshot clientId-scoped (A/B çakışmaz)', async () => {
       // ClientStatement header clientId taşır (caseId+clientId = caseClientId-eşdeğeri, CaseClient @@unique).
       // create() case+period ile otomatik-supersede YAPMAZ → B'nin collect'i A snapshot'ını bozmaz.
-      mockPrisma.case.findFirst.mockResolvedValue({ id: CASE });
+      mockPrisma.case.findFirst.mockResolvedValue(CASE_ROW);
       mockPrisma.caseBalance.findFirst.mockResolvedValue(null);
       mockPrisma.expenseRequest.findMany.mockResolvedValue([]);
       mockPrisma.caseClient.findFirst.mockResolvedValue(null);
@@ -380,7 +382,7 @@ describe('ClientStatementService', () => {
 
   describe('M2 proceeds — POSTED disposition (model A)', () => {
     beforeEach(() => {
-      mockPrisma.case.findFirst.mockResolvedValue({ id: CASE });
+      mockPrisma.case.findFirst.mockResolvedValue(CASE_ROW);
       mockPrisma.client.findFirst.mockResolvedValue({ id: CLIENT });
       mockPrisma.caseClient.findFirst.mockResolvedValue({ id: 'cc-A' }); // statement'ın alacaklısı
       mockPrisma.caseBalance.findFirst.mockResolvedValue(null); // opening 0
@@ -519,7 +521,7 @@ describe('ClientStatementService', () => {
         { postedAt: new Date(3000), lines: [{ id: 'dl1', type: 'CLIENT_PAYABLE', amount: D(1000), caseClientId: 'cc-A' }] },
       ]);
       mockPrisma.clientPayout.findMany.mockResolvedValue([
-        { id: 'po1', amount: D(400), paidAt: new Date(4000) },
+        { id: 'po1', amount: D(400), paidAt: new Date(4000), caseClientId: 'cc-A' },
       ]);
       await service.create(TENANT, CASE, USER, dto);
 
@@ -537,7 +539,7 @@ describe('ClientStatementService', () => {
 
   describe('Faz 7-E — period-scoped tek-ACTIVE guard + audit', () => {
     beforeEach(() => {
-      mockPrisma.case.findFirst.mockResolvedValue({ id: CASE });
+      mockPrisma.case.findFirst.mockResolvedValue(CASE_ROW);
       mockPrisma.client.findFirst.mockResolvedValue({ id: CLIENT });
       mockPrisma.caseClient.findFirst.mockResolvedValue(null);
       mockPrisma.caseBalance.findFirst.mockResolvedValue(null); // opening 0, ledger okunmaz
@@ -905,7 +907,7 @@ describe('ClientStatementService', () => {
     });
 
     it('12. case-level create REGRESYON: header caseId=CASE dolu, satır caseId=null (kural)', async () => {
-      mockPrisma.case.findFirst.mockResolvedValue({ id: CASE });
+      mockPrisma.case.findFirst.mockResolvedValue(CASE_ROW);
       mockPrisma.client.findFirst.mockResolvedValue({ id: CLIENT });
       mockPrisma.caseClient.findFirst.mockResolvedValue(null);
       mockPrisma.caseBalance.findFirst.mockResolvedValue({ id: 'cb-1' });
