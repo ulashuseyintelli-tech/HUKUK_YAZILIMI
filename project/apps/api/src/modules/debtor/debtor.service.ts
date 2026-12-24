@@ -1660,12 +1660,14 @@ export class DebtorService {
     const canonicalSource = (canonicalUpd?.source ?? address.source) as AddressSource;
     const nextSource = address.verified && misstatesInstitution(address, canonicalSource) ? address.source : canonicalSource;
     const unsupported = losesUnsupportedVerification(address, nextSource) || registryVerifiedTextChanges(address, dto);
+    const verifiedSource = verifiedSourceAfterEdit(address, dto);
     const { addressType: _at, isMernis: _im, sourceCaseId, ...restDto } = dto as any;
     const updated = await this.prisma.debtorAddress.update({
       where: { id: addressId },
       data: {
         ...restDto,
-        verifiedSource: verifiedSourceAfterEdit(address, dto),
+        // Değişmeyen dayanak geri yazılmaz: arada kaydedilen kurum yanıtının ya da saha teyidinin dayanağını silerdi.
+        ...(verifiedSource !== address.verifiedSource ? { verifiedSource } : {}),
         ...(canonicalUpd ? { type: canonicalUpd.type as any, source: nextSource } : {}),
         ...(unsupported
           ? { verified: false, verifiedAt: null, confidenceScore: addressConfidenceScore(nextSource, false) }

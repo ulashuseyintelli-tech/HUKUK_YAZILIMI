@@ -10,6 +10,7 @@ import { AddressSource, DebtorType, InstitutionType, PrismaClient, UyapQueryType
 import * as request from "supertest";
 import { buildScopeApp, createScopeWorld, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
+import { PrismaService } from "../../../prisma/prisma.service";
 import { AddressDiscoveryModule } from "../../address-discovery/address-discovery.module";
 import { INSTITUTION_LETTER_TEMPLATES } from "../../address-discovery/dto/institution-letter.dto";
 import { UYAP_QUERY_CODES } from "../../address-discovery/dto/uyap-query.dto";
@@ -868,6 +869,33 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
       expect([changed.status, changed.body.verified, changed.body.responseOrigin]).toEqual([200, false, EDITED]);
       expect((await edit({ district: "Mamak" })).body.responseOrigin).toBe(EDITED); // ek yinelenmez
       expect((await db.debtorAddress.findUniqueOrThrow({ where: { id } })).verifiedSource).toMatch(/ \(UYAP AN - [^()]+\)$/); // yanıtın referansı kalır
+    });
+
+    it.each(["kurum yanıtı", "saha teyidi"])("borçlu listesi ucu posta kodu düzeltirken araya giren %s kendi dayanağıyla kalır", async (between) => {
+      const d = await debtor();
+      await ask(d.link, "AILE", [REPORTED[1]]);
+      const [{ id }] = await db.debtorAddress.findMany({ where: { debtorId: d.id } });
+      const queryId = await uyapQuery(d.link);
+      const delegate = app.get(PrismaService, { strict: false }).debtorAddress as any;
+      const read = delegate.findFirst;
+      let entered = 0;
+      // Düzenleme satırı okudu, henüz yazmadı: doğrulama tam bu arada kaydedilir.
+      delegate.findFirst = async (args: any) => {
+        const found = await read.call(delegate, args);
+        if (args?.where?.id === id && args?.where?.debtorId === d.id && entered++ === 0) {
+          if (between === "kurum yanıtı") await answer(queryId, { status: "COMPLETED", addresses: [REPORTED[1]] });
+          else await http.post(w.u.link, `/debtors/${d.id}/intelligence`, { addressId: id, intelType: "ACTIVITY_CHECK", result: "VERIFIED_PRESENT" });
+        }
+        return found;
+      };
+      try {
+        expect((await put(`/debtors/${d.id}/addresses/${id}`, { postalCode: "06100" })).status).toBe(200);
+      } finally {
+        delegate.findFirst = read;
+      }
+      expect(entered).toBeGreaterThan(0);
+      const after = await row(id);
+      expect([after.postalCode, after.verified, after.verifiedSource]).toEqual(["06100", true, between === "kurum yanıtı" ? `UYAP ${UYAP_QUERY_CODES.NUFUS_ADRES} - ${queryId}` : "FIELD"]);
     });
 
     it("SGK işyeri yazısı tüzel kişide 'çalıştığı işyeri' demez", async () => {
