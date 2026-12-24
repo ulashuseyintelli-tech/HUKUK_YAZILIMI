@@ -324,6 +324,7 @@ src/modules/case/__tests__/case-create-staff.spec.ts
 src/modules/case/__tests__/case-delete-financial-guard.spec.ts
 src/modules/case/__tests__/case-due-claimitem-sync.spec.ts
 src/modules/case/__tests__/case-due-dto-interest-fields.spec.ts
+src/modules/case/__tests__/claim-description-not-validation-message.spec.ts
 src/modules/case/__tests__/case-find-all-claim-total-zero.spec.ts
 src/modules/case/__tests__/case-flags-audit.spec.ts
 src/modules/case/__tests__/case-include-archived-filter.spec.ts

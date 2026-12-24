@@ -18,6 +18,7 @@ import {
 import { Type } from "class-transformer";
 import { DebtorType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode } from "@prisma/client";
 import { AttorneyFeeBasis } from "../../claim-item/attorney-fee-basis";
+import { IsClaimDescription } from "../../claim-item/claim-description.validator";
 
 export enum CaseType {
   GENERAL_EXECUTION = "GENERAL_EXECUTION",
@@ -293,6 +294,7 @@ export class DueDto {
   @IsEnum(DueType)
   type: DueType;
 
+  @IsClaimDescription()
   @IsString()
   @IsOptional()
   description?: string;

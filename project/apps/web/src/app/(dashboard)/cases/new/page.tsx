@@ -23,7 +23,7 @@ import { runMutation } from "@/lib/mutation-outcome";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { readClientCreateResult, CLIENT_EXISTING_RETURNED_MESSAGE } from "@/lib/client-create-result";
 import { withClientCreateContacts } from "@/lib/client-create-contacts";
-import { buildCreateCaseDuesPayload, buildClaimDocumentFields, ClaimKalemTuruValidationError, mapClaimKalemTuruToDueType, flattenNestedYanAlacaklarRaws, formatCaseDueValidationError, formatCaseCreateAdmissionError } from "@/lib/case-due-payload";
+import { buildCreateCaseDuesPayload, buildClaimDocumentFields, claimDescriptionOrUndefined, claimKalemTuruLabel, ClaimKalemTuruValidationError, mapClaimKalemTuruToDueType, flattenNestedYanAlacaklarRaws, formatCaseDueValidationError, formatCaseCreateAdmissionError } from "@/lib/case-due-payload";
 import { buildUiInterestWriteIntent, type InterestTypeCode as UiInterestTypeCode } from "@/lib/interest-type-resolver";
 import { aggregateListedClaimItems } from "@/lib/case-claim-live-aggregate";
 import { isPoaDuplicateSuppressed, hasPoaInput, buildPoaCreatePayload, stripPoaFields, poaCreateFailureMessage } from "@/lib/poa-ux";
@@ -275,23 +275,12 @@ function hydrateClaimDraftItemsFromDues(dues: DueItem[]): ClaimDraftItem[] {
   }));
 }
 
+/** Listede gösterilen kalem adı. Türü tanınmayan kalem eklenemez ve gönderilemez; eski taslakta varsa adı yazılmaz. */
 function claimItemKalemLabel(kalemTuru?: string): string {
-  switch (kalemTuru) {
-    case 'CEK': return 'Çek Bedeli';
-    case 'SENET': return 'Senet Bedeli';
-    case 'ILAM': return 'İlam Asıl Alacağı';
-    case 'FATURA': return 'Fatura Alacağı';
-    case 'KIRA': return 'Kira Alacağı';
-    case 'NAFAKA': return 'Nafaka Alacağı';
-    // PR-i2: genel fer'i/masraf etiketleri (listede net görünüm)
-    case 'MASRAF': return 'Masraf';
-    case 'YARGILAMA_GIDERI': return 'Yargılama Gideri';
-    case 'VEKALET_UCRETI': return 'Vekalet Ücreti';
-    case 'ISLEMIS_FAIZ': return 'İşlemiş Faiz';
-    case 'CEZAI_SART': return 'Cezai Şart';
-    case 'HARC': return 'Harç';
-    case 'DIGER_FERI': return "Diğer Fer'i Alacak";
-    default: return 'Alacak kalemi türü seçilmelidir.';
+  try {
+    return claimKalemTuruLabel(kalemTuru);
+  } catch {
+    return 'Tür seçilmedi';
   }
 }
 
@@ -307,7 +296,6 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
   // (type/amount/description/dueDate/interest), normal köprü mantığına girmeden.
   if (item.__legacyDue) return [item.__legacyDue as DueItem];
   const kalemTuru = item.kalemTuru as string;
-  const anaKalemLabel = claimItemKalemLabel(kalemTuru);
 
   // 1. Ana Alacak Kalemi
   if (item.bakiyeTutar && item.bakiyeTutar > 0) {
@@ -325,7 +313,7 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
     const opening = buildOpeningDueFields(item, { debtorIds: openingDebtorIds, interestIsNone: item.takipOncesiFaiz === "YOK" });
     newDues.push({
       type: anaDueType,
-      description: anaKalemLabel,
+      description: claimKalemTuruLabel(kalemTuru),
       amount: item.bakiyeTutar.toString(),
       dueDate: item.vadeTarihi || startDate,
       interestType: interestIntent?.interestType,
@@ -2976,7 +2964,7 @@ export default function NewCasePage() {
                       className={`flex items-center justify-between gap-2 rounded border px-2 py-1.5 text-sm bg-white ${editingItemIndex === i ? 'ring-2 ring-blue-400' : ''}`}
                     >
                       <span className="truncate">
-                        <span className="font-medium">{ci.raw?.__legacyDue?.description || claimItemKalemLabel(ci.raw?.kalemTuru)}</span>
+                        <span className="font-medium">{claimDescriptionOrUndefined(ci.raw?.__legacyDue?.description) || claimItemKalemLabel(ci.raw?.kalemTuru)}</span>
                         {ci.raw?.bakiyeTutar ? ` — ${Number(ci.raw.bakiyeTutar).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ${ci.raw?.currency || 'TRY'}` : ''}
                         {ci.raw?.vadeTarihi ? ` · ${ci.raw.vadeTarihi}` : ''}
                         {ci.raw?.ocrDraftId ? <span className="ml-2 text-[11px] text-emerald-700" data-testid="claim-item-ocr-source">Kaynak: evrak tarama (incelendi)</span> : null}
