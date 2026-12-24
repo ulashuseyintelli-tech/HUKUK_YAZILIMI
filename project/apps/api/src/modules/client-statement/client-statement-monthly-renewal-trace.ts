@@ -15,7 +15,8 @@ const NEXT_STEP: Record<StatementRenewalBlock | 'DELIVERY_BOUND', string> = {
   DELIVERY_BOUND:
     'Bu dönem için teslim kaydı bulunduğundan sistem yeni sürümü kendiliğinden üretmedi. ' +
     'Önce dönemin teslim durumuna bakın; müvekkile ekstre gerekiyorsa güncel ekstreyi "Yenilenmesi Gerekebilecek Ekstreler" listesinden yenileyip ' +
-    'elle değerlendirin. Teslim kaydına bağlı para birimi başına belgelerde yenileme reddedilir. ',
+    'elle değerlendirin. Para birimi başına belgelerde: gönderimi hiç denenmemiş (yalnız bekletilmiş) set yenilenebilir ve bekleyen teslim yeni sürüme geçer; ' +
+    'gönderimi denenmiş sette yenileme reddedilir. ',
   EMPTY_PERIOD:
     'Güncel kuralda bu dönem için bu müvekkile ait hareket ya da devir yok; yeni sürüm üretilemez ve yenileme reddedilir. ' +
     `Dönemi kontrol edin; eksik kayıt yoksa ekstreyi ${VOID_SET}. `,

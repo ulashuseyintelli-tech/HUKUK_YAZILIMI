@@ -68,6 +68,36 @@ describe('Yenilenmesi gerekebilecek ekstreler', () => {
     expect(within(await rowOf('set')).getByRole('link')).toHaveAttribute('href', '/clients/c1/accounting');
   });
 
+  it.each([
+    ['E2_DELIVERY_BOUND_SET', 409, /gönderimi daha önce denenmiş.*yenilenemez.*geçersiz kılınamaz/],
+    ['E2_SET_NOT_ACTIVE', 409, /başka bir işlem/],
+    ['E2_CONCURRENT_SET_CHANGE', 409, /başka bir işlem/],
+    ['E2_SOURCE_PARENT_NOT_PROVEN', 403, /dosya.*bağı/],
+    ['E2_COMPLETE_CLIENT_SCOPE_REQUIRED', 403, /bütün dosyalarını görme yetki/],
+    ['E2_BILINMEYEN_KOD', 409, /^Ekstre yenilenemedi\.$/],
+  ])('ham makine kodu (%s) gösterilmez; Türkçe neden yazar', async (code, status, text) => {
+    answer = () => { throw Object.assign(new Error(code), { status, body: { message: code, error: 'Conflict', statusCode: status } }); };
+    show();
+    await renew('set');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(text);
+    expect(alert.textContent).not.toMatch(/[A-Z0-9]+_[A-Z0-9_]+/);
+  });
+
+  it('sunucu hiç yanıt vermezse bağlantı nedeni kaybolmaz', async () => {
+    answer = () => { throw new TypeError('Failed to fetch'); };
+    show();
+    await renew('set');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Sunucuya ulaşılamadı');
+  });
+
+  it('bekleyen aylık teslimi olan set yenilenince yeni sürümün sonraki koşuda gideceği söylenir', async () => {
+    answer = () => ({ id: 'yeni', artifactOutcome: 'COMPLETE', deliveries: [{ status: 'FAILED', attempts: 0, nextRetryAt: null, sentAt: null }] });
+    show();
+    await renew('set');
+    expect(await screen.findByRole('status')).toHaveTextContent(/Gönderim yapılmadı.*bekleyen aylık teslim.*yeni sürümü/);
+  });
+
   it('eksik liste ve okuma hatası "sorun yok" diye sunulmaz', async () => {
     list = { items: [], incomplete: true };
     const view = show();

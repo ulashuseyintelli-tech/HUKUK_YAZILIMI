@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import { clientStatementApi } from '@/lib/api/client-statement';
-import { toActionErrorMessage } from '@/lib/action-error';
 import { useKeyedSubmitLock } from '@/lib/use-submit-lock';
+import { actionRefusalText } from './read-refusal';
 import { MonthlyDeliveryReopenConfirm, outboundDisabledText, renewalRequiredText, reopenOutcomeText } from './monthly-delivery-reopen';
 
 export interface MonthlyDeliveryRow {
@@ -68,7 +68,7 @@ export function MonthlyStatementDeliveryRecovery({ rows, outboundDisabled, onRef
           : outcome === 'DISABLED' ? 'Aylık teslim kapalı; işlem yapılmadı.' : 'İşlem yapılmadı; güncel teslim durumunu kontrol edin.';
         try { await onRefresh(); setMessage(text); }
         catch { setMessage(`${text} Güncel görünüm yenilenemedi; tekrar gönderim başlatmadan listeyi yenileyin.`); }
-      } catch (error) { setMessage(toActionErrorMessage(error, 'Aylık teslim işlemi yapılamadı.')); }
+      } catch (error) { setMessage(actionRefusalText(error, 'Aylık teslim işlemi yapılamadı.')); }
       finally { setBusy(null); }
     });
   };

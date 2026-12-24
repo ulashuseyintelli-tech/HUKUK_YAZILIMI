@@ -135,6 +135,26 @@ describe('E2 set UI and canonical client context', () => {
     expect(screen.getByRole('status')).not.toHaveTextContent(/ulaşmış olabilir|sonucu doğrulandı/);
   });
 
+  it('hiç denenmemiş (bekletilen) sette aynı neden, setin yenilenebileceğini söyler', async () => {
+    api.list.mockResolvedValue([{ ...fixture, deliveries: [{ status: 'FAILED', attempts: 0, nextRetryAt: null, sentAt: null }] }]);
+    const target = { outcome: 'RECONCILIATION_REQUIRED', reason: 'statement-renewal-required' };
+    api.retry.mockResolvedValue({ enabled: true, target }); api.reopen.mockResolvedValue({ enabled: true, target });
+    mount(); fireEvent.click(await screen.findByRole('button', { name: 'Kayıtlı aylık teslimi uzlaştır / tekrar dene' }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/e-posta gönderilmedi: .*hiç denenmediği için.*yenileyin/));
+    expect(screen.getByRole('status')).not.toHaveTextContent('yenilenemez');
+    fireEvent.click(screen.getByRole('button', { name: 'Kapanan teslimi yeniden aç ve gönder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Göndermeyi onayla' }));
+    await waitFor(() => expect(api.reopen).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/hiç denenmediği için.*yenileyin/));
+  });
+
+  it('gönderimi denenmiş set yenilenmek ya da geçersiz kılınmak istenince nedeni yazar', async () => {
+    api.list.mockResolvedValue([{ ...fixture, deliveries: [{ status: 'FAILED', attempts: 1, nextRetryAt: null, sentAt: null }] }]);
+    api.supersede.mockRejectedValue(Object.assign(new Error('x'), { status: 409, body: { message: 'E2_DELIVERY_BOUND_SET' } }));
+    mount(); fireEvent.click(await screen.findByRole('button', { name: 'Seti yenile' }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/gönderimi daha önce denenmiş/));
+  });
+
   describe('F07 K14 — kapanan dövizli aylık teslimi yetkili yeniden açar', () => {
     const delivery = (status: 'PENDING' | 'SENT' | 'FAILED') => ({ ...fixture, deliveries: [{ status, attempts: 3, nextRetryAt: null, sentAt: null }] });
     const open = async () => {

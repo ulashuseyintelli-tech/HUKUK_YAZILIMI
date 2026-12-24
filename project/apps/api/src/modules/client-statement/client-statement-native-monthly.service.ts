@@ -156,6 +156,8 @@ export class ClientStatementNativeMonthlyService {
       if (!reopen && decision.action === 'SKIP') return { outcome: 'SKIPPED_LEDGER_CLAIM_LOST' as const, reason: decision.reason };
       // K1-B: ortak dosyanın toplam faizini taşıyan belge müvekkile gitmez; ne denenir ne bekletilir, kayıt değişmez.
       if (await sharedInterestCheck(tx, tenantId).set(current)) return { outcome: 'RECONCILIATION_REQUIRED' as const, reason: STATEMENT_RENEWAL_REQUIRED, periodKey: period.periodKey };
+      // İlk teslim kaydı seti bağlar: set satırına da yazılır ki bu kilidi bekleyen yenileme, kaydı görmeyen eski görüntüsüyle seti kapatamasın (çakışır, 409).
+      if (!row) await tx.clientStatementNativeSet.update({ where: { id: setId }, data: { status: 'ACTIVE' } });
       if (isOutboundMessagingDisabled()) {
         // Hiç denenmemiş gönderim hak düşürmez: otomatik ilk teslim bekletilir, var olan kayda dokunulmaz.
         if (!row && !actor) await this.auditDelivery(tx, await tx.clientStatementNativeDelivery.create({ data: { ...heldDeliveryData(now), tenantId, clientId: set.clientId, setId,

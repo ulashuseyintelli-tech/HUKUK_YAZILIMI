@@ -4,11 +4,10 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, Spinner } from '@hukuk/ui';
-import { toActionError } from '@/lib/action-error';
 import { clientStatementApi, type AffectedStatement } from '@/lib/api/client-statement';
 import { nativeStatementApi } from '@/lib/api/client-statement-native';
 import { AccountingTable } from './AccountingTable';
-import { readRefusalText } from './read-refusal';
+import { actionRefusalText, readRefusalText } from './read-refusal';
 
 const REASONS: Record<AffectedStatement['reasons'][number], string> = {
   OTHER_CLIENT_MOVEMENTS: 'Eski kuralla üretildi; dosyadaki başka müvekkilin hareketini içeriyor olabilir.',
@@ -35,10 +34,10 @@ export function AffectedStatements() {
       if (!set) await clientStatementApi.supersede(item.id, { periodStart: item.periodStart, periodEnd: item.periodEnd });
       setMessage(set?.artifactOutcome === 'FAILED'
         ? { text: 'Ekstre yenilendi; PDF seti hazır değil. Gönderim yapılmadı.', failed: true }
-        : { text: 'Ekstre yenilendi. Gönderim yapılmadı.', failed: false });
+        : { text: `Ekstre yenilendi. Gönderim yapılmadı.${set?.deliveries?.length ? ' Dönemin bekleyen aylık teslimi yeni sürüme geçti; gönderim açıkken sonraki aylık koşu yeni sürümü gönderir.' : ''}`, failed: false });
       await cache.invalidateQueries({ queryKey: ['affected-client-statements'] });
     } catch (e) {
-      setMessage({ text: toActionError(e, 'Ekstre yenilenemedi.').message, failed: true });
+      setMessage({ text: actionRefusalText(e, 'Ekstre yenilenemedi.'), failed: true });
     } finally {
       setConfirming(null);
       setBusy(false);

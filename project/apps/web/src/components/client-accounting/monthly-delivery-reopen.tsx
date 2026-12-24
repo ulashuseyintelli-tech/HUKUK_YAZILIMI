@@ -18,13 +18,18 @@ export const reservationChangedText = (status?: string): string =>
       : status === 'FAILED' ? 'Müvekkil kartındaki adresi ve belge setini doğrulayın; ardından teslimi yeniden açıp gönderin.'
         : 'Önceki denemenin sonucu belirsiz; e-posta eski adrese ulaşmış olabilir, önce müvekkille teyit edin.'}`;
 
+/** Para birimi başına setin teslimi: `held` hiç denenmemiştir (set yenilenebilir), `attempted` denenmiştir (yenilenemez). TL ekstrede verilmez. */
+export type CurrencySetDelivery = 'held' | 'attempted';
+
 /** FINAL R04 K1-B: hazır belge ortak dosyanın toplam faizini gösterdiği için gönderilmedi (`statement-renewal-required`); hiçbir şey gitmedi. */
-export const renewalRequiredText = (currencySet = false): string =>
+export const renewalRequiredText = (currencySet?: CurrencySetDelivery): string =>
   `Bu işlemde e-posta gönderilmedi: hazır ekstre eski kuralla üretilmiş ve birden çok müvekkilli bir dosyanın toplam faizini gösteriyor. ${
-    currencySet ? 'Teslim kaydına bağlı belge seti yenilenemez; dönemi müvekkille elle değerlendirin.' : 'Güncel bilgi için ekstreyi yenileyin ve dönemi müvekkille elle değerlendirin.'}`;
+    currencySet === 'attempted' ? 'Gönderimi denenmiş belge seti yenilenemez; dönemi müvekkille elle değerlendirin.'
+      : currencySet === 'held' ? 'Gönderim hiç denenmediği için set yenilenebilir: seti yenileyin; bekleyen teslim yeni sürüme geçer.'
+       : 'Güncel bilgi için ekstreyi yenileyin ve dönemi müvekkille elle değerlendirin.'}`;
 
 /** F07 K14 — yeniden açmanın sonucu: ne oldu ve ne yapılmalı. TL ve dövizli ekstre ekranları ortak kullanır. */
-export function reopenOutcomeText(result: MonthlyDeliveryActionResult, currencySet = false): string {
+export function reopenOutcomeText(result: MonthlyDeliveryActionResult, currencySet?: CurrencySetDelivery): string {
   if (!result.enabled) return 'Aylık teslim kapalı; işlem yapılmadı.';
   if (result.target?.reason === 'statement-renewal-required') return renewalRequiredText(currencySet);
   switch (result.target?.outcome) {

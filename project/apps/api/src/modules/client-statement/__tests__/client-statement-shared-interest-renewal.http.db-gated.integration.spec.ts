@@ -26,7 +26,7 @@ import { ClientStatementPrismaDeliveryLedgerAdapter } from '../client-statement-
 import { ClientStatementNotificationDeliveryAdapter } from '../client-statement-notification-delivery.adapter';
 import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { buildMonthlyStatementDedupeKey, resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
-import { nativeMonthlyDedupeKey } from '../client-statement-native.contract';
+import { nativeMonthlyDedupeKey, nativeMonthlyLockKey } from '../client-statement-native.contract';
 
 /**
  * FINAL R04 K1-B / K3-A (2. tur) — ortak dosyanın toplam faizini taşıyan ekstre: etkilenen ekstre listesi dosyayı numarayla değil
@@ -503,6 +503,158 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
       const target = await app.get(ClientStatementNativeMonthlyService).process(tenant.tenantId, clientId, period, RUN_AT);
       expect([target.outcome, target.reason]).toEqual(['SKIPPED_EMPTY_PERIOD', undefined]);
       expect(await tasks(clientId)).toEqual([]);
+    });
+
+    describe('gönderim kapalı olduğu için bekletilen (hiç denenmemiş) set', () => {
+      const deliveries = (clientId: string) => db.clientStatementNativeDelivery.findMany({
+        where: { clientId }, select: { setId: true, memberHash: true, periodKey: true, status: true, attempts: true, lastAttemptAt: true }, orderBy: { periodKey: 'asc' } });
+      const hold = async (clientId: string) => {
+        process.env.OUTBOUND_MESSAGING_DISABLED = '1';
+        expect((await run(clientId))[0].outcome).toBe('SKIPPED_OUTBOUND_DISABLED');
+        delete process.env.OUTBOUND_MESSAGING_DISABLED;
+        expect(await deliveries(clientId)).toMatchObject([{ status: 'FAILED', attempts: 0, lastAttemptAt: null }]);
+      };
+      const heldSet = async () => {
+        const f = await seed();
+        const id = await makeOldSet(f.clientId);
+        await hold(f.clientId);
+        return { ...f, id };
+      };
+      const audits = async (setId: string) => (await db.auditLog.findMany({ where: { entityType: 'ClientStatementNativeSet', entityId: setId }, orderBy: { createdAt: 'asc' } }));
+
+      it('yetkili yeniler: eski belge aynen kalır, bekleyen teslim yeni sürüme geçer ve sonraki koşu yalnız yeni sürümü bir kez gönderir', async () => {
+        const f = await heldSet();
+        await share(f.caseId);
+        expect(await listed(f.clientId)).toEqual(SET_LISTED(f.id));
+        const [snapshot] = await sets(f.clientId);
+        const renewal = await post(`/client-statement-sets/${f.id}/supersede`);
+        expect([renewal.status, renewal.body.message]).toEqual([201, undefined]);
+        expect(renewal.body.deliveries).toMatchObject([{ status: 'FAILED', attempts: 0 }]);
+        const [first, fresh, ...rest] = await sets(f.clientId);
+        expect(rest).toEqual([]);
+        expect(first).toEqual({ ...snapshot, status: 'SUPERSEDED', supersededById: fresh.id, closedAt: expect.any(Date) });
+        expect([informational(first), informational(fresh)]).toEqual([1, 0]);
+        expect(await deliveries(f.clientId)).toMatchObject([{ setId: fresh.id, memberHash: fresh.memberHash, status: 'FAILED', attempts: 0 }]);
+        expect((await audits(fresh.id)).find((a) => a.action === 'CREATE')?.metadata).toMatchObject({ supersedesSetId: f.id, heldDeliveryMoved: true });
+        expect(await listed(f.clientId)).toEqual([]);
+        expect(mail).not.toHaveBeenCalled(); // yenilemenin kendisi gönderim yapmaz
+
+        // Dönem geçmiş olsa da bekleyen teslim kaybolmaz: sonraki ayın koşusu yeni sürümü gönderir.
+        for (let i = 0; i < 2; i += 1) await run(f.clientId, NEXT_RUN_AT);
+        expect((await deliveries(f.clientId))[0]).toMatchObject({ setId: fresh.id, periodKey: period.periodKey, status: 'SENT', attempts: 1 });
+        const sent = await db.clientNotification.findMany({ where: { dedupeKey: nativeMonthlyDedupeKey(tenant.tenantId, f.clientId, period.periodKey) } });
+        expect(sent.map((n) => n.status)).toEqual(['SENT']);
+        expect(await tasks(f.clientId)).toEqual([]);
+      });
+
+      it('dönemin kendi koşusu bekletilmiş seti gönderim açılınca güncel kuralla yeniler ve yalnız yenisini gönderir', async () => {
+        const f = await heldSet();
+        await share(f.caseId);
+        const [target] = await run(f.clientId);
+        expect([target.outcome, target.statementSource, target.reason]).toEqual(['DELIVERED', 'GENERATED', undefined]);
+        const [first, fresh] = await sets(f.clientId);
+        expect([first.id, first.status, fresh.status, informational(fresh)]).toEqual([f.id, 'SUPERSEDED', 'ACTIVE', 0]);
+        expect(await deliveries(f.clientId)).toMatchObject([{ setId: fresh.id, status: 'SENT', attempts: 1 }]);
+        expect(mail).toHaveBeenCalledTimes(1);
+      });
+
+      it('yetkili geçersiz kılar: bekleyen teslim iziyle birlikte kalkar, set gitmez ve dönemin olağan yolu tıkanmaz', async () => {
+        const f = await heldSet();
+        await share(f.caseId);
+        const voided = await post(`/client-statement-sets/${f.id}/void`, { note: 'Eski kuralla üretilmiş' });
+        expect([voided.status, voided.body.status]).toEqual([201, 'VOID']);
+        expect(await deliveries(f.clientId)).toEqual([]);
+        expect((await audits(f.id)).map((a) => (a.metadata as any)?.outcome).filter(Boolean)).toEqual(['HELD_OUTBOUND_DISABLED', 'HELD_RELEASED']);
+        expect(await listed(f.clientId)).toEqual([]);
+        expect((await run(f.clientId))[0]).toMatchObject({ outcome: 'DELIVERED', statementSource: 'GENERATED' });
+        expect(mail).toHaveBeenCalledTimes(1);
+        expect(await db.clientNotification.count({ where: { dedupeKey: nativeMonthlyDedupeKey(tenant.tenantId, f.clientId, period.periodKey) } })).toBe(0);
+      });
+
+      it('yenilenemeyen bekletilmiş sette görevin gösterdiği çıkış (geçersiz kılma) çalışır', async () => {
+        const clientId = await createClient(db, tenant.tenantId, `r04-${suffix}-${++seq}`, `r04-${suffix}-${seq}@example.test`);
+        const caseId = await newCase(clientId, 321.45);
+        const id = await makeSet(clientId);
+        await hold(clientId);
+        await share(caseId);
+        const [target] = await run(clientId);
+        expect([target.outcome, target.reason, target.skipTrace]).toEqual(['RECONCILIATION_REQUIRED', RENEWAL, 'CREATED']);
+        expect((await tasks(clientId))[0].description).toMatch(/devir yok.*geçersiz kılın/);
+        expect(await deliveries(clientId)).toMatchObject([{ setId: id, status: 'FAILED', attempts: 0 }]);
+        expect((await post(`/client-statement-sets/${id}/void`, { note: 'Hareket yok' })).status).toBe(201);
+        expect((await run(clientId))[0].outcome).toBe('SKIPPED_EMPTY_PERIOD');
+        expect(mail).not.toHaveBeenCalled();
+      });
+
+      it('önceki dönemin görevi, denenmemiş setin yenilenebildiğini söyler', async () => {
+        const f = await heldSet();
+        await share(f.caseId);
+        expect((await run(f.clientId, NEXT_RUN_AT)).filter((target) => target.reason === RENEWAL)).toHaveLength(1);
+        const [task] = await tasks(f.clientId);
+        expect(task.description).toMatch(/hiç denenmemiş.*yenilen/);
+        expect(task.description).toMatch(/denenmiş.*reddedilir/);
+        expect((await post(`/client-statement-sets/${f.id}/supersede`)).status).toBe(201);
+      });
+
+      it.each([
+        ['denenmiş ve başarısız', { attempts: 1, lastAttemptAt: new Date(0) }],
+        ['sonucu belirsiz', { status: 'PENDING', attempts: 1, reservedAt: new Date(0) }],
+        ['gönderilmiş', { status: 'SENT', attempts: 1, sentAt: new Date(0) }],
+        ['nedeni bilinmeyen', { attempts: 0, lastError: 'native-delivery-failed' }],
+        ['nedeni yazılmamış', { attempts: 0, lastError: null }],
+      ])('%s teslimin seti yenilenemez ve geçersiz kılınamaz; hiçbir şey değişmez', async (_state, data) => {
+        const f = await heldSet();
+        await db.clientStatementNativeDelivery.updateMany({ where: { setId: f.id }, data: data as never });
+        const state = async () => JSON.stringify([await sets(f.clientId), await db.clientStatementNativeDelivery.findMany({ where: { clientId: f.clientId } })]);
+        const untouched = await state();
+        for (const res of [await post(`/client-statement-sets/${f.id}/supersede`), await post(`/client-statement-sets/${f.id}/void`, { note: 'x' })]) {
+          expect([res.status, res.body.message]).toEqual([409, 'E2_DELIVERY_BOUND_SET']);
+        }
+        expect(await state()).toBe(untouched);
+      });
+
+      /** Dönem kilidini tutar, işleri sırayla gerçek kilit kuyruğuna sokar, sonra bırakır. */
+      const inLockOrder = async (clientId: string, ...jobs: (() => PromiseLike<any>)[]) => {
+        const waiting = async () => Number((await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)[0].n);
+        let started: Promise<any>[] = [];
+        await db.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${nativeMonthlyLockKey(tenant.tenantId, clientId, period.periodKey)}, 0))`;
+          for (const job of jobs) {
+            started = [...started, Promise.resolve(job()).then((value) => value, (error) => ({ error }))];
+            for (let i = 0; (await waiting()) < started.length; i += 1) {
+              if (i > 400) throw new Error('iş kilit kuyruğuna girmedi');
+              await new Promise((done) => setTimeout(done, 25));
+            }
+          }
+        }, { timeout: 60_000 });
+        return Promise.all(started);
+      };
+      const deliver = (setId: string) => () => (app.get(ClientStatementNativeMonthlyService) as any).deliver(tenant.tenantId, setId, RUN_AT);
+      const supersede = (setId: string) => () => post(`/client-statement-sets/${setId}/supersede`).then((res) => res);
+      const voidSet = (setId: string) => () => post(`/client-statement-sets/${setId}/void`, { note: 'x' }).then((res) => res);
+
+      it.each([['yenileme', supersede], ['geçersiz kılma', voidSet]] as const)('%s, önce gelen gönderimi görmeden seti kapatamaz (gerçek kilit)', async (_name, change) => {
+        const waitingSet = await heldSet();
+        const [sent, refused] = await inLockOrder(waitingSet.clientId, deliver(waitingSet.id), change(waitingSet.id));
+        expect([sent.outcome, refused.status]).toEqual(['DELIVERED', 409]);
+        expect((await sets(waitingSet.clientId)).map((s) => [s.id, s.status])).toEqual([[waitingSet.id, 'ACTIVE']]);
+
+        const f = await seed(); // ilk teslim kaydı, değişiklik kilidi beklerken doğar
+        const id = await makeSet(f.clientId);
+        const [first, second] = await inLockOrder(f.clientId, deliver(id), change(id));
+        expect([first.outcome, second.status]).toEqual(['DELIVERED', 409]);
+        expect((await sets(f.clientId)).map((s) => [s.id, s.status])).toEqual([[id, 'ACTIVE']]);
+        expect(await deliveries(f.clientId)).toMatchObject([{ setId: id, status: 'SENT' }]);
+        expect(mail).toHaveBeenCalledTimes(2);
+      });
+
+      it.each([['yenileme', supersede], ['geçersiz kılma', voidSet]] as const)('önce gelen %s bekletilmiş eski seti gönderimden alır (gerçek kilit)', async (_name, change) => {
+        const f = await heldSet();
+        const [changed, stopped] = await inLockOrder(f.clientId, change(f.id), deliver(f.id));
+        expect([changed.status, stopped.error?.message]).toEqual([201, 'E2_SET_CHANGED']);
+        expect(mail).not.toHaveBeenCalled();
+        expect((await deliveries(f.clientId)).filter((row) => row.setId === f.id || row.status !== 'FAILED')).toEqual([]);
+      });
     });
   });
 });
