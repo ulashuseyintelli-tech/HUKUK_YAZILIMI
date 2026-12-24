@@ -69,25 +69,18 @@ describe('AddressDiscoveryService passive CaseDebtor guard', () => {
     expect(prisma.addressResearch.update).not.toHaveBeenCalled();
   });
 
-  it('active getResearchStatus keeps hidden create behavior', async () => {
+  // Y-3 (FINAL R04): okuma satır açmaz; eski beklenti okurken gizli satır açılmasıydı.
+  it('active getResearchStatus reads a missing research as NOT_STARTED without writing', async () => {
     prisma.addressResearch.findFirst.mockResolvedValue(null);
-    prisma.addressResearch.create.mockResolvedValue({
-      id: 'research-1',
-      tenantId: 'tenant-1',
-      caseDebtorId: 'cd-active',
-      status: 'NOT_STARTED',
-    });
     prisma.caseDebtor.findFirst.mockResolvedValue(activeCaseDebtor);
     prisma.clientInfoRequest.findMany.mockResolvedValue([]);
 
     const result = await service.getResearchStatus('tenant-1', 'cd-active');
 
     expect(result.status).toBe('NOT_STARTED');
-    expect(prisma.addressResearch.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ tenantId: 'tenant-1', caseDebtorId: 'cd-active' }),
-      }),
-    );
+    expect(result.id).toBeNull();
+    expect(prisma.addressResearch.create).not.toHaveBeenCalled();
+    expect(prisma.addressResearch.update).not.toHaveBeenCalled();
   });
 
   it('passive existing research read, complete, and exhausted closures stay allowed', async () => {

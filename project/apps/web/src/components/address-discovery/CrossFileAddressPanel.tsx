@@ -32,6 +32,7 @@ export function CrossFileAddressPanel({
   const [loading, setLoading] = useState(true);
   const [copyingId, setCopyingId] = useState<string | null>(null);
   const [copiedIds, setCopiedIds] = useState<Set<string>>(new Set());
+  const [notCopied, setNotCopied] = useState<Record<string, string>>({});
 
   useEffect(() => {
     loadData();
@@ -53,7 +54,11 @@ export function CrossFileAddressPanel({
     if (readOnly) return;
     try {
       setCopyingId(addressId);
-      await api.copyAddressToCase(addressId, debtorId);
+      const result = await api.copyAddressToCase(addressId, debtorId);
+      if (!result.success) {
+        setNotCopied(prev => ({ ...prev, [addressId]: result.message || 'Adres kopyalanamadı' }));
+        return;
+      }
       setCopiedIds(prev => new Set([...prev, addressId]));
       onAddressCopied?.();
     } catch (error) {
@@ -90,12 +95,12 @@ export function CrossFileAddressPanel({
       </CardHeader>
       <CardContent className="space-y-2">
         {addresses.map((addr) => {
-          const isCopied = copiedIds.has(addr.id);
-          const isCopying = copyingId === addr.id;
+          const isCopied = copiedIds.has(addr.addressId);
+          const isCopying = copyingId === addr.addressId;
           
           return (
             <div
-              key={addr.id}
+              key={addr.addressId}
               className="flex items-start justify-between p-3 bg-white rounded-lg border border-blue-100"
             >
               <div className="flex-1 min-w-0">
@@ -109,7 +114,7 @@ export function CrossFileAddressPanel({
                   )}
                 </div>
                 <p className="text-xs text-muted-foreground line-clamp-2 pl-5">
-                  {addr.fullText}
+                  {addr.fullText || addr.street}
                 </p>
                 <div className="flex items-center gap-2 mt-2 pl-5">
                   <Badge variant="outline" className="text-xs">
@@ -129,15 +134,18 @@ export function CrossFileAddressPanel({
                   )}
                   <span className="text-xs text-muted-foreground flex items-center gap-1">
                     <ExternalLink className="w-3 h-3" />
-                    {addr.fromCase.fileNumber}
+                    {addr.fromCaseFileNumber}
                   </span>
+                  {notCopied[addr.addressId] && (
+                    <span role="status" className="text-xs text-amber-700">{notCopied[addr.addressId]}</span>
+                  )}
                 </div>
               </div>
               <Button
                 size="sm"
                 variant={isCopied ? "ghost" : "outline"}
                 className="ml-2 flex-shrink-0"
-                onClick={() => handleCopyAddress(addr.id)}
+                onClick={() => handleCopyAddress(addr.addressId)}
                 disabled={isCopying || isCopied || readOnly}
               >
                 {isCopying ? (

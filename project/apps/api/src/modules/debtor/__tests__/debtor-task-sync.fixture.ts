@@ -2,6 +2,7 @@
 // Diğer borçlu birim testlerinde ana kayıt işleminden bağımsız, kilitli ikinci okumayı temsil eder.
 export function debtorTaskSyncTx(row: object = {}) {
   return {
+    $executeRaw: jest.fn(async () => 0), // kimlik kilidi (debtor-identity.ts); eşzamanlılık gerçek PostgreSQL testinde sınanır
     $queryRaw: jest.fn(async (_sql: TemplateStringsArray, _tenantId: string, id: string) => [{ id }]),
     task: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({}) },
     debtor: {
@@ -12,6 +13,10 @@ export function debtorTaskSyncTx(row: object = {}) {
   };
 }
 
+/** Kimlikli kayıt da işlem içinde yazılır: işlem istemcisi, üstündeki sahte `prisma.debtor` işlevlerini kullanır (çağrı sayaçları ortaktır). */
 export function debtorTaskSyncTransaction() {
-  return jest.fn(async (run: (tx: ReturnType<typeof debtorTaskSyncTx>) => Promise<void>) => run(debtorTaskSyncTx()));
+  return jest.fn(async function (this: { debtor?: object }, run: (tx: ReturnType<typeof debtorTaskSyncTx>) => Promise<unknown>) {
+    const tx = debtorTaskSyncTx();
+    return run({ ...tx, debtor: { ...this?.debtor, ...tx.debtor } });
+  });
 }

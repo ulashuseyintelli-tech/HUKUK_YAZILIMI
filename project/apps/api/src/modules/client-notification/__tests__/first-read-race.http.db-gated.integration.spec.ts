@@ -15,17 +15,17 @@ import { AuditModule } from "../../audit/audit.module";
 import { ClientNotificationModule } from "../client-notification.module";
 
 /**
- * FINAL-R03 Y-21 — kaydı ilk okumada açan iki uç, boş büroda aynı anda gelen isteklerde 500 vermez.
+ * FINAL-R03 Y-21 — satır henüz yokken aynı anda gelen ilk istekler 500 vermez.
  *
- * `GET /client-notifications/overview` büro satırını, `GET /address-discovery/research/:caseDebtorId/suggestions` araştırma
- * satırını yoksa oluşturur. Tekillik çakışmasında satır yeniden okunur: bütün istekler 200 alır, tek satır kalır.
+ * `GET /client-notifications/overview` büro satırını yoksa oluşturur; tekillik çakışmasında satır yeniden okunur.
+ * Adres araştırmasının okuması satır AÇMAZ (FINAL-R04 Y-3); satırı `POST .../research/:caseDebtorId/start` açar ve yarış orada sınanır.
  * Gerçek HTTP + tek kullanımlık PostgreSQL; bütün veri sentetiktir.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("First read race requires TEST_DATABASE_URL in CI.");
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 
-describeDb("FINAL-R03 Y-21 — ilk okumada satır açan uçlarda eşzamanlılık (gerçek HTTP + PostgreSQL)", () => {
+describeDb("FINAL-R03 Y-21 — satır yokken gelen ilk isteklerde eşzamanlılık (gerçek HTTP + PostgreSQL)", () => {
   jest.setTimeout(120_000);
   const ROUNDS = 5;
   const PARALLEL = 4;
@@ -76,16 +76,31 @@ describeDb("FINAL-R03 Y-21 — ilk okumada satır açan uçlarda eşzamanlılık
     }
   });
 
-  it("GET /address-discovery/research/:caseDebtorId/suggestions: eşzamanlı ilk okumalar 200 ve aynı öneriyi alır, tek araştırma satırı kalır", async () => {
+  const caseDebtorWithoutResearch = async (tenantId: string) => {
+    const caseId = (await db.case.create({ data: { tenantId, fileNumber: `Y21-${tenantId}`, type: "GENERAL_EXECUTION" } as never })).id;
+    const debtorId = (await db.debtor.create({ data: { tenantId, type: "COMPANY", name: "Sentetik Borçlu" } })).id;
+    return (await db.caseDebtor.create({ data: { caseId, debtorId } })).id;
+  };
+  const researchRows = (caseDebtorId: string) => db.addressResearch.findMany({ where: { caseDebtorId }, select: { tenantId: true, status: true } });
+
+  it("GET /address-discovery/research/:caseDebtorId/suggestions: eşzamanlı ilk okumalar 200 ve aynı öneriyi alır, araştırma satırı açılmaz", async () => {
     for (let round = 0; round < ROUNDS; round++) {
       const { id, admin } = await emptyOffice();
-      const caseId = (await db.case.create({ data: { tenantId: id, fileNumber: `Y21-${id}`, type: "GENERAL_EXECUTION" } as never })).id;
-      const debtorId = (await db.debtor.create({ data: { tenantId: id, type: "COMPANY", name: "Sentetik Borçlu" } })).id;
-      const caseDebtorId = (await db.caseDebtor.create({ data: { caseId, debtorId } })).id;
+      const caseDebtorId = await caseDebtorWithoutResearch(id);
       const answers = await together(admin, `/address-discovery/research/${caseDebtorId}/suggestions`);
       expect(answers.map((res) => res.status)).toEqual(Array(PARALLEL).fill(200));
       for (const res of answers) expect(res.body).toEqual(answers[0].body);
-      expect(await db.addressResearch.findMany({ where: { caseDebtorId }, select: { tenantId: true, status: true } })).toEqual([{ tenantId: id, status: "NOT_STARTED" }]);
+      expect(await researchRows(caseDebtorId)).toEqual([]);
+    }
+  });
+
+  it("POST /address-discovery/research/:caseDebtorId/start: eşzamanlı ilk başlatmalar 500 vermez, tek araştırma satırı kalır", async () => {
+    for (let round = 0; round < ROUNDS; round++) {
+      const { id, admin } = await emptyOffice();
+      const caseDebtorId = await caseDebtorWithoutResearch(id);
+      const answers = await Promise.all(Array.from({ length: PARALLEL }, () => http.post(admin, `/address-discovery/research/${caseDebtorId}/start`)));
+      expect(answers.map((res) => res.status)).toEqual(Array(PARALLEL).fill(201));
+      expect(await researchRows(caseDebtorId)).toEqual([{ tenantId: id, status: "IN_PROGRESS" }]);
     }
   });
 });

@@ -110,6 +110,7 @@ import {
   sanitizeCaseDebtorsForSubmit,
   saveCaseWizardDraftState,
 } from "@/lib/case-wizard-draft";
+import { caseDebtorIdentityFields, formatCaseDebtorNotFoundError } from "@/lib/debtor-identity-ref";
 import {
   CASE_FORM_SELECTION_MISSING_MESSAGE,
   restoreCaseWizardFormSelection,
@@ -2025,6 +2026,7 @@ export default function NewCasePage() {
         // Yeni CaseDebtor formatı
         caseDebtors: sanitizedCaseDebtors.map(cd => ({
           debtorId: cd.debtorId,
+          ...caseDebtorIdentityFields(cd),
           role: cd.role,
           ...(cd.avalForDebtorId ? { avalForDebtorId: cd.avalForDebtorId } : {}),
           liabilityAmount: cd.liabilityAmount,
@@ -2071,6 +2073,11 @@ export default function NewCasePage() {
       const lawyerReview = lawyerCreationReviewMessage(err);
       if (lawyerReview) {
         setError(lawyerReview);
+        return;
+      }
+      const debtorNotFoundError = formatCaseDebtorNotFoundError(err);
+      if (debtorNotFoundError) {
+        setError(debtorNotFoundError);
         return;
       }
       const openingClaimError = formatOpeningClaimCreateError(err);

@@ -474,6 +474,14 @@ src/modules/asset-query/__tests__/asset-query-case-write-scope.http.db-gated.int
 src/modules/notification/__tests__/notification-case-write-scope.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): borclu, adres, dosya borclusu, ucuncu sahis, dis dosya ve borclu iletisimi yazim uclari dosya kapsami ister
 src/modules/debtor/__tests__/debtor-case-write-scope.http.db-gated.integration.spec.ts
+# FINAL R04 8-A (owner 24.12.2026): borclu listesi, sayaclari, aramasi, karti, disa aktarmasi, mukerrer denetimi ve dosyaya baglanmasi dosya gorunumu kapsaminda; kapsam disi = var olmayan = ayni 404
+src/modules/debtor/__tests__/debtor-office-list-case-view-scope.http.db-gated.integration.spec.ts
+# FINAL R04 8-A: ayni buroda ayni kimlik (TCKN, VKN, DETSIS, muris TCKN) eszamanli istekte de tek borclu; gorunmeyen kayda kimlik numarasiyla basvurulur
+src/modules/debtor/__tests__/debtor-identity-uniqueness.http.db-gated.integration.spec.ts
+# FINAL R04 (R03D-06): borclu ayrintisindaki Yeni Adres formu tek uctan (POST /debtors/:id/addresses) 201 alir
+src/modules/debtor/__tests__/address-form-create.http.db-gated.integration.spec.ts
+# FINAL R04 Y-3: adres arastirmasi durumu ve onerileri okunurken satir yazilmaz
+src/modules/address-discovery/__tests__/address-research-read-without-write.http.db-gated.integration.spec.ts
 # FINAL R03 2-C (Y-30): MERNIS / MERSIS baglantisi yokken tekil ve toplu adres dogrulamasi 503 doner ve hicbir satiri degistirmez
 src/modules/debtor/__tests__/address-registry-verification-no-fake-success.http.db-gated.integration.spec.ts
 # FINAL R03 2-C (Y-30): kullanicinin yazdigi kaynak etiketi adresi dogrulamaz; duzenleme dogrulama durumunu degistirmez

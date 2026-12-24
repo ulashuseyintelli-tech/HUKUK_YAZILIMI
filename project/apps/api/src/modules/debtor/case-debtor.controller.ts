@@ -62,7 +62,7 @@ export class CaseDebtorController {
       caseId,
       actionCode: ActionCode.EDIT_PARTIES,
     });
-    return this.caseDebtorService.addDebtorToCase(tenantId, caseId, dto);
+    return this.caseDebtorService.addDebtorToCase(tenantId, caseId, dto, userId);
   }
 
   @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
@@ -80,7 +80,7 @@ export class CaseDebtorController {
       caseId,
       actionCode: ActionCode.EDIT_PARTIES,
     });
-    return this.caseDebtorService.addMultipleDebtorsToCase(tenantId, caseId, debtors);
+    return this.caseDebtorService.addMultipleDebtorsToCase(tenantId, caseId, debtors, userId);
   }
 
   @CaseViewScopedByObject("caseDebtor", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)

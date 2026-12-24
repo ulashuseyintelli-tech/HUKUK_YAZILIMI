@@ -16,7 +16,7 @@ export const DEBTOR_RECORD_NOT_FOUND: Readonly<Record<DebtorScopedRecord, string
   address: "Adres bulunamadı",
 };
 
-/** Aktörün yazabildiği borçlu ana kaydı (kural aşağıda). `visibleCase` = CaseViewScopeService.caseRowFilter sonucu. */
+/** Aktörün görebildiği ve yazabildiği borçlu ana kaydı (kural aşağıda; FINAL R04 8-A ile okuma da aynı kuraldadır). `visibleCase` = CaseViewScopeService.caseRowFilter sonucu. */
 export function writableDebtorWhere(tenantId: string, visibleCase: Prisma.CaseWhereInput | undefined): Prisma.DebtorWhereInput {
   return { tenantId, OR: [{ caseDebtors: { none: {} } }, { caseDebtors: { some: { case: visibleCase } } }] };
 }
@@ -26,7 +26,8 @@ export function writableDebtorWhere(tenantId: string, visibleCase: Prisma.CaseWh
  * Borçlunun tek bir dosyası yoktur; kural: borçlu aktörün bürosunda VE
  *  - dosyalarından en az biri aktöre görünür (görünürlük kuralı CaseViewScopeService'tedir; burada yeni kural yoktur), YA DA
  *  - hiçbir dosyaya bağlı değildir (büro ana kaydı: dosya açma sihirbazı borçluyu dosyadan önce açar ve düzeltir).
- * Yalnız görünmeyen dosyalara bağlı borçlu = var olmayan borçlu = aynı 404. Okuma uçları (borçlu listesi / kartı) bu kapıyı taşımaz.
+ * Yalnız görünmeyen dosyalara bağlı borçlu = var olmayan borçlu = aynı 404. FINAL R04 8-A (owner 24.12.2026): borçlu / adres kimliğiyle
+ * OKUYAN uçlar da bu kapıyı taşır; liste, sayaç ve dışa aktarma aynı kuralı satır süzgeci olarak kullanır (`writableDebtorWhere`).
  *
  * Yöntem düzeyinde kullanılır; sınıf düzeyindeki kimlik / VIEWER kapılarından SONRA, handler'dan ÖNCE çalışır; işlem yetkileri ayrıca sürer.
  * Bayrak kapalı → sorgu yok, geçer. Bayrak açık + servis ya da kayıt türü yok → 403 (fail-closed).
