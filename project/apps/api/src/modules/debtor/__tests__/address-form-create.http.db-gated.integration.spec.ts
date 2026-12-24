@@ -6,7 +6,7 @@ jest.mock("pdf-poppler", () => ({
 }));
 
 import { INestApplication } from "@nestjs/common";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient, type TaskSubType } from "@prisma/client";
 import { ScopeWorld, buildScopeApp, createScopeWorld, scopeHttp } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { DebtorModule } from "../debtor.module";
@@ -57,7 +57,7 @@ describeDb("R03D-06 — borçlu ayrıntısındaki Yeni Adres formu (HTTP + Postg
   it("yeni adresin öteki yoldaki sonuçları formda da doğar: eksik bilgi görevi güncellenir, saha teyidi görevi bir kez açılır; aynı adres ikinci satır açmaz", async () => {
     const created = await http.post(w.u.link, "/debtors", { type: "INDIVIDUAL", firstName: "Sentetik", lastName: `Adressiz ${w.suffix}` });
     const d = created.body.id;
-    const task = (taskSubType: string) => db.task.findMany({ where: { tenantId: w.tA, debtorId: d, taskSubType }, select: { missingFields: true, status: true, addressId: true } });
+    const task = (taskSubType: TaskSubType) => db.task.findMany({ where: { tenantId: w.tA, debtorId: d, taskSubType }, select: { missingFields: true, status: true, addressId: true } });
     const before = (await task("DEBTOR_INFO"))[0].missingFields as string[];
     await http.post(w.u.link, `/debtors/${d}/addresses`, form()).expect(201);
     const [address] = await rows(d);
