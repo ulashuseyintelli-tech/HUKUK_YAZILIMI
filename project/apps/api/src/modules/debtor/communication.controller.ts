@@ -60,6 +60,7 @@ export class CommunicationController {
 
   // ==================== HISTORY ====================
 
+  @DebtorCaseViewScoped("debtorId") // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Get("debtors/:debtorId/communications")
   getCommunicationHistory(
     @CurrentUser("tenantId") tenantId: string,

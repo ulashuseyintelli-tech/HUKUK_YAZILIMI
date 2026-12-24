@@ -139,7 +139,7 @@ export class ClientIntakePromotionService {
 
       // F46-K1: debtor aynı tenant + aynı case (CaseDebtor) mi?
       const debtor = await tx.debtor.findFirst({ where: { id: debtorId, tenantId }, select: { id: true } });
-      if (!debtor) throw new BadRequestException('Borçlu bulunamadı (tenant)');
+      if (!debtor) throw new BadRequestException('Borçlu bu takibe ait değil'); // 8-A: varlık ayırt edilmez
       const link = await tx.caseDebtor.findFirst({ where: { caseId: sub.caseId, debtorId }, select: { id: true } });
       if (!link) throw new BadRequestException('Borçlu bu takibe ait değil');
 
@@ -251,7 +251,7 @@ export class ClientIntakePromotionService {
 
       // F46-K1: debtor aynı tenant + aynı case (CaseDebtor) mi?
       const debtor = await tx.debtor.findFirst({ where: { id: dto.debtorId, tenantId }, select: { id: true } });
-      if (!debtor) throw new BadRequestException('Borçlu bulunamadı (tenant)');
+      if (!debtor) throw new BadRequestException('Borçlu bu takibe ait değil'); // 8-A: varlık ayırt edilmez
       const cd = await tx.caseDebtor.findFirst({ where: { caseId: field.submission.caseId, debtorId: dto.debtorId }, select: { id: true } });
       if (!cd) throw new BadRequestException('Borçlu bu takibe ait değil');
 
@@ -348,7 +348,7 @@ export class ClientIntakePromotionService {
 
       // F46-K1: debtor aynı tenant + aynı case (CaseDebtor) mi?
       const debtor = await tx.debtor.findFirst({ where: { id: debtorId, tenantId }, select: { id: true } });
-      if (!debtor) throw new BadRequestException('Borçlu bulunamadı (tenant)');
+      if (!debtor) throw new BadRequestException('Borçlu bu takibe ait değil'); // 8-A: varlık ayırt edilmez
       const cd = await tx.caseDebtor.findFirst({ where: { caseId: field.submission.caseId, debtorId }, select: { id: true } });
       if (!cd) throw new BadRequestException('Borçlu bu takibe ait değil');
 

@@ -10,7 +10,7 @@ import { PrismaClient } from '@prisma/client';
 import { buildScopeApp, scopeFlag, scopeHttp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CASE_VIEW_ALL_KEY } from '../../case/case-view-scope';
-import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, RemainingWorld, numberTrace } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -138,19 +138,20 @@ describeDb('Y-40 — müvekkil carisinde masraf görünüm kapsamı (gerçek HTT
     const caseWide = [...PATHS, caseMovements(w.caseId), 'movements?group=CASE_CONTEXT', 'movements?group=bilinmeyen'];
     const before = await get(actors.none, 'movements'); // bayrak kapalı: bugünkü davranış, satır görünür
     expect(before.body.data.items.filter((i: { sourceType: string }) => i.sourceType === 'CASE_BALANCE').map((i: { amount: string }) => i.amount)).toEqual(['777']);
+    expect(JSON.stringify(before.body)).toMatch(numberTrace('777')); // olumlu kontrol: arama gerçek tutarı bulur
 
     expenseFlag.on();
     expect((await http.get(actors.none, `/expense-requests/${hidden.id}`)).status).toBe(404);
     for (const path of caseWide) {
       const res = await get(actors.none, path);
       deniedBody(res);
-      expect(JSON.stringify(res.body)).not.toContain('777');
+      expect(JSON.stringify(res.body)).not.toMatch(numberTrace('777'));
     }
     // Yalnız müvekkile özgü satırlar dosya geneli tutar taşımaz: okunur ve öteki alacaklının tutarı yoktur.
     const own = await get(actors.none, 'movements?group=CLIENT_SPECIFIC');
     expect(own.status).toBe(200);
     expect(own.body.data.items.length).toBeGreaterThan(0);
-    expect(JSON.stringify(own.body)).not.toContain('777');
+    expect(JSON.stringify(own.body)).not.toMatch(numberTrace('777'));
     // Öteki dosyanın hareketinde bu dosyanın gizli masrafı aranmaz.
     expect((await get(actors.none, caseMovements(secondCaseId))).status).toBe(200);
     // Bütün masrafları gören ve bu dosyada masrafı kendisi oluşturan kullanıcı okur.

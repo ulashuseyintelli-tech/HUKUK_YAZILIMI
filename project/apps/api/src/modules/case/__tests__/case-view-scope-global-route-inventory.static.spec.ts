@@ -30,7 +30,8 @@ const EXPECTED_OPEN: Record<string, number> = {};
 /** KAPILI_ICERDE notunda kabul edilen handler içi kapsam çağrıları (keyfî metin kapı sayılmaz). */
 const INNER_MARKERS = ["caseService.findAll", "findOneVisible", "assertCaseVisible", "isArtifactVisible", "findOneForActor", "caseRowFilter", "recordCaseVisible", "assertAllClientCasesVisible", "this.caseFilter(", "visibleCaseIds", "isCaseVisible", "caseVisibility("];
 /** `servis-dosyası::yöntem` biçimindeki notta, yöntemin gövdesinde bulunması gereken kapsam çağrılarından en az biri. */
-const SERVICE_SCOPE_CALLS = /requireCaseViewScope\(|caseRowFilter\(|visibleCaseIds\(|assertCaseVisible\(|isCaseVisible\(|viewScopeWhere\(|maskHiddenCases\(/;
+// `debtorViewScope` (DebtorService) ve `getDebtorsForExport` (ExportImportService) kendi içinde caseRowFilter kullanan ortak süzgeçlerdir (FINAL R04 8-A); davranışları HTTP testiyle ölçülür.
+const SERVICE_SCOPE_CALLS = /requireCaseViewScope\(|caseRowFilter\(|visibleCaseIds\(|assertCaseVisible\(|isCaseVisible\(|viewScopeWhere\(|maskHiddenCases\(|debtorViewScope\(|getDebtorsForExport\(/;
 const SERVICE_NOTE = /^([\w./-]+\.ts)::(\w+)$/;
 
 /** Servis dosyasındaki bir yöntemin gövdesi (aynı girintideki bir sonraki üye bildirimine kadar); bulunamazsa boş dize. */

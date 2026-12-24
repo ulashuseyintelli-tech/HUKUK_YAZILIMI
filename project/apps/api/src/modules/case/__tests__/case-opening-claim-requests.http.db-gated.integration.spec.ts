@@ -258,6 +258,25 @@ describeWithDisposableDb('Dosya açılışında kalem beyanları — POST /cases
     expect(await rows(f.tenantId)).toEqual(EMPTY);
   });
 
+  it('FINAL R04 8-A: sorumluluk seçimi kimlik başvurusuyla (kimlik-ref) gösterilip gönderilirse talep kayıtlı borçlunun dosya satırına bağlanır', async () => {
+    const f = await fixture('basvuru');
+    const no = '10000000146';
+    await prisma.debtor.update({ where: { id: f.b1 }, data: { tckn: no } });
+    const shown = { ...f, b1: 'kimlik-ref:abc' };
+    const requests = { liabilitySelections: [esitPay(shown, 0)] };
+    const previewed = await previewOpening(shown, [vekalet], requests);
+    expect(previewed.body.uygulanabilir).toBe(true);
+    const body = caseBody(shown, 'R', [vekalet], { ...requests, previewHash: previewed.body.onizlemeOzeti });
+    Object.assign(body.caseDebtors[0], { identityNo: no, debtorType: 'INDIVIDUAL' });
+    const opened = await openCase(f, body);
+    expect([opened.status, opened.body.openingClaimRequests?.sorumlulukSecimi?.status]).toEqual([201, 'REQUESTED']);
+    const rowIds = (await prisma.caseDebtor.findMany({ where: { caseId: opened.body.id, debtorId: { in: [f.b1, f.b2] } } })).map((row) => row.id);
+    expect(rowIds).toHaveLength(2);
+    const [pending] = await pendingRequests(f.tenantId);
+    for (const id of rowIds) expect(JSON.stringify(pending.savedIntent)).toContain(id);
+    expect(JSON.stringify(pending.savedIntent)).not.toContain('kimlik-ref');
+  });
+
   it('açılış: ilam bilgisi + tür + vekâlet kaynağı yazılır; faiz beyanı ve seçim YAZILMAZ, onay bekler; onaydan sonra hesaba girer', async () => {
     const f = await fixture('tam');
     const { opened } = await openWithDeclarations(f, 'A');

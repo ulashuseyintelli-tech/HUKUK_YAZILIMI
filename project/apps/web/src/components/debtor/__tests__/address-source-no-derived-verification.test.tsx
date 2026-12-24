@@ -102,7 +102,7 @@ describe("adres kaynağı doğrulama iddiası taşımaz", () => {
   });
 
   it("diğer dosyalardaki adresler: kurum adı taşıyan doğrulanmamış adres 'Doğrulanmamış' yazar, doğrulanmışta yazmaz", async () => {
-    const other = (id: string, verified: boolean) => ({ id, city: "Ankara", fullText: id, source: "MERNIS", verified, fromCase: { fileNumber: "S-1" } });
+    const other = (id: string, verified: boolean) => ({ addressId: id, street: id, city: "Ankara", fullText: id, source: "MERNIS", verified, fromCaseId: "c2", fromCaseFileNumber: "S-1" });
     const load = vi.spyOn(api, "getCrossFileAddresses").mockResolvedValue([other("x1", false)] as never);
     render(<CrossFileAddressPanel debtorId="d1" currentCaseId="c1" />);
     await screen.findByText("x1");

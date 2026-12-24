@@ -85,9 +85,10 @@ export class ExportImportController {
     @Query("city") city?: string,
     @Query("sortBy") sortBy?: string,
     @Query("sortOrder") sortOrder?: string,
-    @Res() res?: Response
+    @Res() res?: Response,
+    @CurrentUser("id") actorUserId?: string // sonda: mevcut konumsal çağrılar değişmez
   ) {
-    const buffer = await this.exportImportService.exportDebtorsToExcel(tenantId, { search, type, riskLevel, city, sortBy, sortOrder });
+    const buffer = await this.exportImportService.exportDebtorsToExcel(tenantId, { search, type, riskLevel, city, sortBy, sortOrder }, actorUserId);
     const filename = `borclular_${new Date().toISOString().split("T")[0]}.xlsx`;
     res!.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res!.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
@@ -103,9 +104,10 @@ export class ExportImportController {
     @Query("city") city?: string,
     @Query("sortBy") sortBy?: string,
     @Query("sortOrder") sortOrder?: string,
-    @Res() res?: Response
+    @Res() res?: Response,
+    @CurrentUser("id") actorUserId?: string // sonda: mevcut konumsal çağrılar değişmez
   ) {
-    const buffer = await this.exportImportService.exportDebtorsToPdf(tenantId, { search, type, riskLevel, city, sortBy, sortOrder });
+    const buffer = await this.exportImportService.exportDebtorsToPdf(tenantId, { search, type, riskLevel, city, sortBy, sortOrder }, actorUserId);
     const filename = `borclular_${new Date().toISOString().split("T")[0]}.pdf`;
     res!.setHeader("Content-Type", "application/pdf");
     res!.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
