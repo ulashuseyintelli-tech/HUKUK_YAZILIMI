@@ -3,6 +3,7 @@
 import React, { useState, useRef } from "react";
 import { Upload, Loader2, Check, X, FileText, AlertCircle, ScanLine } from "lucide-react";
 import { MAX_OCR_UPLOAD_LABEL } from "@/lib/upload-limits";
+import { resolveApiBaseUrl } from "@/lib/api-base-url";
 
 interface PoaScanResult {
   clientType: "PERSON" | "COMPANY" | "PUBLIC";
@@ -91,7 +92,7 @@ export function PoaScannerWizard({ onScanComplete, onClose, compact = false, asB
 
       const token = localStorage.getItem("token");
       const response = await fetch(
-        `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080"}/api/ocr/scan-poa`,
+        `${resolveApiBaseUrl()}/api/ocr/scan-poa`,
         {
           method: "POST",
           headers: token ? { Authorization: `Bearer ${token}` } : {},

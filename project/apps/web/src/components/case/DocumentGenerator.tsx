@@ -13,6 +13,7 @@ import {
   Send,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { resolveApiBaseUrl } from "@/lib/api-base-url";
 import { reportClientError } from "@/lib/error-reporter";
 
 interface DocumentTemplate {
@@ -66,7 +67,7 @@ export function DocumentGenerator({
     try {
       const token = localStorage.getItem('token');
       // Basit bir test - takip talebi oluşturulabilir mi?
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'}/api/template-engine/takip-talebi/case/${caseId}`, {
+      const response = await fetch(`${resolveApiBaseUrl()}/api/template-engine/takip-talebi/case/${caseId}`, {
         headers: { 'Authorization': `Bearer ${token}` },
       });
       if (!response.ok) {
@@ -236,7 +237,7 @@ export function DocumentGenerator({
     setError(null);
     try {
       const token = localStorage.getItem('token');
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'}/api/template-engine/case/${caseId}/pdf?type=${docType}`, {
+      const response = await fetch(`${resolveApiBaseUrl()}/api/template-engine/case/${caseId}/pdf?type=${docType}`, {
         headers: { 'Authorization': `Bearer ${token}` },
       });
       if (!response.ok) {
@@ -270,7 +271,7 @@ export function DocumentGenerator({
     setError(null);
     try {
       const token = localStorage.getItem('token');
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'}/api/template-engine/case/${caseId}/word?type=${docType}`, {
+      const response = await fetch(`${resolveApiBaseUrl()}/api/template-engine/case/${caseId}/word?type=${docType}`, {
         headers: { 'Authorization': `Bearer ${token}` },
       });
       if (!response.ok) {
@@ -304,7 +305,7 @@ export function DocumentGenerator({
     setError(null);
     try {
       const token = localStorage.getItem('token');
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'}/api/template-engine/case/${caseId}/udf/download?type=${docType}`, {
+      const response = await fetch(`${resolveApiBaseUrl()}/api/template-engine/case/${caseId}/udf/download?type=${docType}`, {
         headers: { 'Authorization': `Bearer ${token}` },
       });
       if (!response.ok) {
