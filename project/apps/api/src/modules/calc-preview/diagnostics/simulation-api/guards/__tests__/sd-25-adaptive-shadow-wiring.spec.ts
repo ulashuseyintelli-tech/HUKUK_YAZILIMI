@@ -378,13 +378,13 @@ describe('P6: Circular Dependency Freedom', () => {
     // the import graph is acyclic.
     //
     // Additional runtime check: verify the module loaded without circular ref issues
-    const controller = require('../adaptive-controller');
+    const controller = jest.requireActual('../adaptive-controller');
     expect(controller.evaluateAdaptive).toBeDefined();
     expect(typeof controller.evaluateAdaptive).toBe('function');
   });
 
   it('adaptive-controller.types.ts does not import any SD-2.5 wiring file', () => {
-    const types = require('../adaptive-controller.types');
+    const types = jest.requireActual('../adaptive-controller.types');
     expect(types.AdaptiveState).toBeDefined();
     expect(types.ProviderHealthZone).toBeDefined();
     expect(types.createInitialState).toBeDefined();

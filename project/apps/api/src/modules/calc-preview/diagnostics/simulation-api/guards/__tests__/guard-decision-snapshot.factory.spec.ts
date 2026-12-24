@@ -17,6 +17,7 @@
  */
 
 import { GuardDecisionSnapshotFactory } from '../guard-decision-snapshot.factory';
+import { StaticDriftInputProvider } from '../drift-input-provider';
 import { FixedClock } from '../guard-clock';
 import { StaticGuardConfigProvider } from '../guard-config-provider';
 import { InMemoryRiskSignalProvider, type RawSample } from '../risk-signal-provider';
@@ -368,7 +369,6 @@ describe('FG-1: Single-read snapshot semantics', () => {
       tenantOverrides: { t1: { driftGuardEnabled: true } },
     };
 
-    const { StaticDriftInputProvider } = require('../drift-input-provider');
     const driftInput = {
       tenantId: 't1',
       operation: GuardOperation.PROMOTE,

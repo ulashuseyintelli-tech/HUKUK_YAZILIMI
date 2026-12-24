@@ -315,14 +315,14 @@ dbDescribe('Portal document review/delete — single winner and normal-error com
 
   it('final unlink failure restores the exact DB row and original file without a false success', async () => {
     const before = await snapshot(); const unlink = fs.unlinkSync;
-    jest.spyOn(require('node:fs'), 'unlinkSync').mockImplementation((p: any) => { if (String(p).includes('.pending-delete-')) throw new Error('injected-unlink'); return unlink(p); });
+    jest.spyOn(fs, 'unlinkSync').mockImplementation((p: any) => { if (String(p).includes('.pending-delete-')) throw new Error('injected-unlink'); return unlink(p); });
     await expect(service().deleteDocument(documentId, clientId, tenantId)).rejects.toThrow('injected-unlink');
     expect(await snapshot()).toEqual(before);
   });
 
   it('rename failure leaves the row and original file unchanged', async () => {
     const before = await snapshot();
-    jest.spyOn(require('node:fs'), 'renameSync').mockImplementation(() => { throw new Error('injected-rename'); });
+    jest.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('injected-rename'); });
     await expect(service().deleteDocument(documentId, clientId, tenantId)).rejects.toThrow('injected-rename');
     expect(await snapshot()).toEqual(before);
   });

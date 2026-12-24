@@ -86,7 +86,7 @@
 jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('pdf-poppler is stubbed in unit tests'); } }));
 
 import 'reflect-metadata';
-import { INestApplication, RequestMethod, ValidationPipe } from '@nestjs/common';
+import { INestApplication, RequestMethod, Type, ValidationPipe } from '@nestjs/common';
 import { GUARDS_METADATA, METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { ConfigService } from '@nestjs/config';
 import { JwtModule, JwtService } from '@nestjs/jwt';
@@ -367,7 +367,7 @@ const CLASS_GUARDED = [
   AccountCardLinkController,
 ];
 /** R02: METOT düzeyi ViewerWriteDenyGuard beklenen handler'lar (sınıf düzeyi kapı ölçülmüş sözleşmeleri değiştirirdi). */
-const METHOD_GUARDED: ReadonlyArray<readonly [Function, string]> = [
+const METHOD_GUARDED: ReadonlyArray<readonly [Type<unknown>, string]> = [
   [ClientNotificationController, 'sendEmail'], [ClientNotificationController, 'sendSms'],
   [ClientNotificationController, 'testSmtpConnection'], [ClientNotificationController, 'testSmsConnection'],
   [ClientNotificationController, 'testSend'], [ClientNotificationController, 'sendBulkEmail'],
@@ -392,7 +392,7 @@ const VERB: Record<number, 'get' | 'post' | 'put' | 'delete' | 'patch'> = {
 };
 
 /** Rotanın VIEWER'ı reddeden kapısı: sınıf + metot guard meta verisinden (fail-closed: hiçbiri yoksa 'none'). */
-function denyGuardOf(ctrl: Function, handler: Function): DenyGuard {
+function denyGuardOf(ctrl: Type<unknown>, handler: (...args: never[]) => unknown): DenyGuard {
   const guards: unknown[] = [
     ...((Reflect.getMetadata(GUARDS_METADATA, ctrl) as unknown[] | undefined) ?? []),
     ...((Reflect.getMetadata(GUARDS_METADATA, handler) as unknown[] | undefined) ?? []),
@@ -403,7 +403,7 @@ function denyGuardOf(ctrl: Function, handler: Function): DenyGuard {
   return 'none';
 }
 
-function discoverRoutes(ctrl: Function): Route[] {
+function discoverRoutes(ctrl: Type<unknown>): Route[] {
   const base = String(Reflect.getMetadata(PATH_METADATA, ctrl) ?? '');
   const proto = ctrl.prototype;
   return Object.getOwnPropertyNames(proto)
