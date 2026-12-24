@@ -2025,6 +2025,7 @@ export default function NewCasePage() {
         // Yeni CaseDebtor formatı
         caseDebtors: sanitizedCaseDebtors.map(cd => ({
           debtorId: cd.debtorId,
+          ...(cd.identityNo ? { identityNo: cd.identityNo } : {}),
           role: cd.role,
           ...(cd.avalForDebtorId ? { avalForDebtorId: cd.avalForDebtorId } : {}),
           liabilityAmount: cd.liabilityAmount,
