@@ -13,7 +13,6 @@ import {
   History,
   ShieldCheck,
   ShieldAlert,
-  RefreshCw,
 } from "lucide-react";
 import {
   AddressDTO,
@@ -33,8 +32,8 @@ interface AddressCardProps {
   onEdit?: () => void;
   onDelete?: () => void;
   onViewHistory?: () => void;
-  onVerify?: () => void;
-  isVerifying?: boolean;
+  /** Kurum doğrulaması yapılamıyorsa nedeni: düğme kapalı ve neden yazılı görünür. Boşsa düğme hiç sunulmaz. */
+  verifyUnavailableReason?: string;
 }
 
 export function AddressCard({
@@ -44,8 +43,7 @@ export function AddressCard({
   onEdit,
   onDelete,
   onViewHistory,
-  onVerify,
-  isVerifying,
+  verifyUnavailableReason,
 }: AddressCardProps) {
   const [showMenu, setShowMenu] = useState(false);
 
@@ -128,21 +126,16 @@ export function AddressCard({
                     Geçmiş
                   </button>
                 )}
-                {canVerify && onVerify && (
+                {canVerify && verifyUnavailableReason && (
                   <button
-                    onClick={() => {
-                      onVerify();
-                      setShowMenu(false);
-                    }}
-                    disabled={isVerifying}
-                    className="w-full px-3 py-1.5 text-left text-sm hover:bg-gray-50 flex items-center gap-2 text-blue-600 disabled:opacity-50"
+                    disabled
+                    className="w-full px-3 py-1.5 text-left text-sm flex items-start gap-2 text-gray-500 cursor-not-allowed"
                   >
-                    {isVerifying ? (
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <ShieldCheck className="w-4 h-4" />
-                    )}
-                    {isVerifying ? "Doğrulanıyor..." : isOutdated ? "Yeniden Doğrula" : "Doğrula"}
+                    <ShieldCheck className="w-4 h-4 mt-0.5 flex-shrink-0" />
+                    <span>
+                      {isOutdated ? "Yeniden Doğrula" : "Doğrula"}
+                      <span className="block text-xs">{verifyUnavailableReason}</span>
+                    </span>
                   </button>
                 )}
                 {onEdit && (

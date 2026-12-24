@@ -137,7 +137,7 @@ export class AddressController {
   // ==================== ADDRESS VERIFICATION ====================
 
   /**
-   * Verify address via MERNİS (for INDIVIDUAL debtors)
+   * MERNİS doğrulaması (gerçek kişi). Kurum bağlantısı kurulu değil: 503 REGISTRY_CONNECTION_NOT_ESTABLISHED, hiçbir alan yazılmaz.
    */
   @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post("addresses/:addressId/verify/mernis")
@@ -154,7 +154,7 @@ export class AddressController {
   }
 
   /**
-   * Verify address via MERSİS (for COMPANY debtors)
+   * MERSİS doğrulaması (tüzel kişi). Kurum bağlantısı kurulu değil: 503, hiçbir alan yazılmaz.
    */
   @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post("addresses/:addressId/verify/mersis")
@@ -171,7 +171,7 @@ export class AddressController {
   }
 
   /**
-   * Verify all addresses for a debtor
+   * Toplu doğrulama. Kurum bağlantısı kurulu değil: 503, hiçbir alan yazılmaz.
    */
   @DebtorCaseViewScoped("debtorId") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post("debtors/:debtorId/addresses/verify-all")
