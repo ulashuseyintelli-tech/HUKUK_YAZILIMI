@@ -74,8 +74,7 @@ describeDb("F02 P3 tarama S11 — v28 dosya kimlikli okuma uçları (gerçek HTT
 
   /**
    * `marked`: görünür dosyada yanıt dosyanın işaretini taşır (içerik gerçekten o dosyadan).
-   * `ok`: görünür dosyada beklenen durum. `pattern` ucu bu PR'dan önce de 500 verir (ham sorgu var olmayan bir tablo adına gider);
-   * düzeltmesi bu teslimin konusu değildir. Kapı yine de ölçülür: kapsam dışı dosya servise ulaşmadan 404 alır.
+   * `ok`: görünür dosyada beklenen durum. `pattern` ucu FINAL-R03 Y-2'ye kadar 500 verirdi (ham sorgu var olmayan tablo adına giderdi).
    */
   type Route = { name: string; path: (caseId: string) => string; marked: boolean; ok?: number };
   const ok = (r: Route) => r.ok ?? 200;
@@ -84,7 +83,7 @@ describeDb("F02 P3 tarama S11 — v28 dosya kimlikli okuma uçları (gerçek HTT
     { name: "GET icrabot/v28/facts/:caseId/fact/:key", path: (c) => `/icrabot/v28/facts/${c}/fact/case.iz`, marked: true },
     { name: "GET icrabot/v28/facts/:caseId/flag/:key", path: (c) => `/icrabot/v28/facts/${c}/flag/IZLI`, marked: false },
     { name: "GET icrabot/v28/facts/:caseId/audit", path: (c) => `/icrabot/v28/facts/${c}/audit`, marked: true },
-    { name: "GET icrabot/v28/facts/:caseId/pattern/:pattern", path: (c) => `/icrabot/v28/facts/${c}/pattern/case.*`, marked: false, ok: 500 },
+    { name: "GET icrabot/v28/facts/:caseId/pattern/:pattern", path: (c) => `/icrabot/v28/facts/${c}/pattern/case.*`, marked: true },
     { name: "GET icrabot/v28/facts/:caseId/audit/:key", path: (c) => `/icrabot/v28/facts/${c}/audit/case.iz`, marked: true },
     { name: "GET icrabot/v28/timeline/:caseId", path: (c) => `/icrabot/v28/timeline/${c}`, marked: true },
     { name: "GET icrabot/v28/timeline/:caseId/stats", path: (c) => `/icrabot/v28/timeline/${c}/stats`, marked: false },
@@ -120,6 +119,26 @@ describeDb("F02 P3 tarama S11 — v28 dosya kimlikli okuma uçları (gerçek HTT
       expect(text(res)).not.toContain(mark("b1"));
       expect(text(res)).not.toContain(w.fileNo("b1"));
     });
+  });
+
+  it("Y-2: `pattern` yalnız istenen dosyanın eşleşen olgularını döner; `*` ve `?` dışındaki karakterler düz okunur", async () => {
+    flag.off();
+    const read = async (pattern: string) => {
+      const res = await http.get(w.u.nobody, `/icrabot/v28/facts/${w.c.c6}/pattern/${encodeURIComponent(pattern)}`);
+      expect([pattern, res.status]).toEqual([pattern, 200]);
+      return res.body;
+    };
+    const iz = mark("c6");
+    expect(await read("case.*")).toEqual({ "case.iz": iz });
+    expect(await read("actions.callback.*")).toEqual({ "actions.callback.teslim": { iz } });
+    expect(await read("case.i?")).toEqual({ "case.iz": iz });
+    // `_` ve `%` SQL joker karakteridir; olgu anahtarında düz karakterdir.
+    expect(await read("actions.*.last_status")).toEqual({ "actions.sms.last_status": iz });
+    expect(await read("actions.last_status")).toEqual({});
+    expect(await read("actions.last_*")).toEqual({});
+    expect(await read("%")).toEqual({});
+    expect(await read("case.\\*")).toEqual({});
+    expect(await read("yok.*")).toEqual({});
   });
 
   it("gölge: `feedback/:caseId/callbacks` ve `/last` bugün `:caseId/:actionType` rotasına düşer (kendi handler'ları erişilemez; kapı o rotadadır)", async () => {

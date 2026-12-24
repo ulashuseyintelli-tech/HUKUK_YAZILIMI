@@ -60,6 +60,8 @@ src/modules/office-lifecycle/__tests__/passive-card-history-d03e.http.db-gated.i
 src/modules/office-lifecycle/__tests__/lifecycle-concurrency.db-gated.integration.spec.ts
 src/modules/person-absence/__tests__/person-absence.db-gated.integration.spec.ts
 src/modules/staff/__tests__/staff-account-reopen-o5b.http.db-gated.integration.spec.ts
+# F03 kisitli profil: personel ekleme uc mali sutuna yazmaz (belgeli haklarin sentetik rolu).
+src/modules/staff/__tests__/staff-create-f03-finance-columns.http.db-gated.integration.spec.ts
 src/modules/office/__tests__/office-contact-g1g2.http.db-gated.integration.spec.ts
 src/modules/poa/__tests__/poa-tenant-safety.db-gated.integration.spec.ts
 # Intake delivery replay target/payload identity and real unique-key race recovery.
@@ -339,6 +341,10 @@ src/modules/claim-item/__tests__/claim-summary-currency.http.db-gated.integratio
 #   sabitler. Duzeltmesiz servis / denetleyici koduyla 15 testin 15'i DUSER (RED kanitlandi; her testte parmak izi
 #   iddialari duzeltmesiz kodla gecer, eklemeli blok / baslik iddialari duser).
 src/modules/template-engine/__tests__/template-totals-currency.http.db-gated.integration.spec.ts
+
+# Y-1: karsiliksiz cek dilekcesinin yedi ucu — cek kaydi yoksa / ilk evrak cek degilse 500 yerine nedeni soyleyen 400; cekli dosya 200;
+#   baska buro 404. Duzeltmesiz kodda 15 testin 7si DUSER.
+src/modules/template-engine/__tests__/check-complaint-without-check-y1.http.db-gated.integration.spec.ts
 
 # Asama masraf seti — dovizli dosyada oranli kalem matrahi, /stage/OPENING yan kapisi ve eszamanli acilis istegi, GERCEK
 #   HTTP + disposable PostgreSQL. Olculen kusurlar (main ef16f07f): (1) asama seti haciz harcini (anapara x 0,0044) ve satis

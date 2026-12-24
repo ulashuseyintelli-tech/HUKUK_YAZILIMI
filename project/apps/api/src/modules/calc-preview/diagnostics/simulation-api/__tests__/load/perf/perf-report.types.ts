@@ -109,7 +109,8 @@ export interface PerRPSOverheadDelta {
   deltaSnapshotFetchP99Ms: number;
   deltaDriftCalcP95Ms: number;
   deltaDriftCalcP99Ms: number;
-  deltaEventLoopP99Ms: number;
+  /** null = ölçülmedi (iki adımdan en az biri benzetimli) */
+  deltaEventLoopP99Ms: number | null;
   deltaCpuTotalPercent: number;
   deltaRssMB: number;
 }
@@ -118,7 +119,8 @@ export interface OverheadDelta {
   deltaP99Ms: number;
   deltaCpuPercent: number;
   deltaAllocRateMBPerMin: number;
-  deltaEventLoopP99Ms: number;
+  /** null = ölçülmedi (iki adımdan en az biri benzetimli) */
+  deltaEventLoopP99Ms: number | null;
   sustainableRPSDelta: number;
   splitTimerBreakdown: SplitTimerSnapshot;
   /** Her eşlenmiş RPS noktasındaki detaylı delta */

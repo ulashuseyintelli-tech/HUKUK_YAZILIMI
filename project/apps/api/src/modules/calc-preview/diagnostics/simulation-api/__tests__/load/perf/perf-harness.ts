@@ -267,7 +267,10 @@ export class PerfHarness extends LoadTestRunner {
         .map((r) => r.sweep?.steps.find((s) => s.rps === rps)?.latency.p99 ?? 0)
         .filter((v) => v > 0);
       const elValues = runs
-        .map((r) => r.sweep?.steps.find((s) => s.rps === rps)?.eventLoop.p99Ms ?? 0)
+        .map((r) => {
+          const step = r.sweep?.steps.find((s) => s.rps === rps);
+          return (step?.hostEventLoop ?? step?.eventLoop)?.p99Ms ?? 0;
+        })
         .filter((v) => v > 0);
 
       maxP99Var = Math.max(maxP99Var, PerfHarness.rangeOverMean(p99Values));

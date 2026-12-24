@@ -55,7 +55,10 @@ export interface DbPoolSnapshot {
 export interface SweepStep {
   rps: number;
   latency: HistogramStats;
-  eventLoop: EventLoopSnapshot;
+  /** null = ölçülmedi (benzetimli ölçüm); olay döngüsü eşiği uygulanmaz. */
+  eventLoop: EventLoopSnapshot | null;
+  /** Yalnız benzetimli ölçümde: ölçümü koşan makinenin gerçek olay döngüsü gecikmesi. Bilgi amaçlıdır, tarama kararına girmez. */
+  hostEventLoop?: EventLoopSnapshot;
   cpu: CpuSnapshot;
   memory: MemorySnapshot;
   dbPool: DbPoolSnapshot;
@@ -206,7 +209,7 @@ export class AdaptiveSweep {
     }
 
     // 3. Event loop lag
-    if (step.eventLoop.p99Ms > th.eventLoopP99Ms) {
+    if (step.eventLoop && step.eventLoop.p99Ms > th.eventLoopP99Ms) {
       return `event_loop_p99=${step.eventLoop.p99Ms.toFixed(1)}ms > ${th.eventLoopP99Ms}ms`;
     }
 
@@ -235,7 +238,7 @@ export class AdaptiveSweep {
       step.latency.p99 < SUSTAINABLE_THRESHOLDS.p99Ms &&
       step.latency.p95 < SUSTAINABLE_THRESHOLDS.p95Ms &&
       step.errorRate < SUSTAINABLE_THRESHOLDS.errorRate &&
-      step.eventLoop.p99Ms < SUSTAINABLE_THRESHOLDS.eventLoopP99Ms
+      (step.eventLoop === null || step.eventLoop.p99Ms < SUSTAINABLE_THRESHOLDS.eventLoopP99Ms)
     );
   }
 

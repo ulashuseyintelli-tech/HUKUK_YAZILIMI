@@ -22,6 +22,7 @@ import {
 import { CaseBalanceService, type CaseBalanceResult } from '../interest-engine/orchestration/case-balance.service';
 import { findExpenseCatalogEntry } from '../expense-request/expense-item-catalog';
 import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
+import { resolveCaseStatementLedgerIds } from './client-statement-case-ownership';
 import { formatDateTrIstanbul } from './client-statement-pdf.document';
 import {
   projectAccruedInterest,
@@ -72,7 +73,8 @@ export interface LineDraft {
  * eski ekstre ASLA değişmez. Düzeltme = yeni statement + supersededById.
  *
  * İLKELER:
- * - Case-level sunum mevcut kaynak etkilerini toplar; yeni bakiye/SoT otoritesi üretmez.
+ * - Case-level sunum mevcut kaynak etkilerini toplar; yeni bakiye/SoT otoritesi üretmez. Yalnız belgenin müvekkiline
+ *   bağlanabilen hareketler girer; sahibi belirlenemeyen hareket bakiyeyi etkiliyorsa üretim 409 ile durur (Y-77, karar 18-A).
  *   Devir aynı parasal kaynakları ve işaretleri taşır; ExpenseRequest BİLGİ(0) kalır.
  *   Avans offseti BalanceLedger'da olduğundan ikinci kez sayılmaz.
  * - Collection/TBK100 DAHİL DEĞİL. Tutar Decimal(15,2) (finans hattıyla aynı).
@@ -103,7 +105,7 @@ export class ClientStatementService {
     await this.assertCaseAndClient(tenantId, caseId, dto.clientId);
 
     const caseClientId = await this.resolveCaseClientId(tenantId, caseId, dto.clientId);
-    const snap = await this.collect(tenantId, caseId, periodStart, periodEnd, dto.includeRequests ?? true, caseClientId);
+    const snap = await this.collect(tenantId, caseId, dto.clientId, periodStart, periodEnd, dto.includeRequests ?? true, caseClientId);
 
     const created = await this.prisma.$transaction(async (tx) => {
       // Q7: PERIOD-scoped tek-ACTIVE guard (tenant+case+client+periodStart+periodEnd). Global tek-ACTIVE
@@ -259,6 +261,7 @@ export class ClientStatementService {
         : await this.collect(
             tenantId,
             old.caseId,
+            old.clientId,
             periodStart,
             periodEnd,
             dto.includeRequests ?? true,
@@ -854,6 +857,10 @@ export class ClientStatementService {
    * tarihe göre sıralı runningBalance. Para hareketi işaretli amount ile yürür;
    * bilgi satırı bakiyeyi oynatmaz.
    *
+   * Y-77 / 18-A: masraf talebi, avans defteri ve mahsubun masraf bacağı da belgenin müvekkiline süzülür (dağıtım payı ve müvekkile
+   * ödeme zaten alacaklıya göre okunuyordu). Para birimi denetimi aynı kümeye bakar. Tahakkuk etmiş faiz satırı dosya toplamı
+   * bilgisidir ve öyle adlandırılır; bakiyeye girmez.
+   *
    * <remarks>
    * Çağrıldığı yerler:
    * - ClientStatementService.create() → Yeni ACTIVE statement snapshot üretimi
@@ -863,6 +870,7 @@ export class ClientStatementService {
   private async collect(
     tenantId: string,
     caseId: string,
+    clientId: string,
     periodStart: Date,
     periodEnd: Date,
     includeRequests: boolean,
@@ -875,25 +883,30 @@ export class ClientStatementService {
       where: { caseId, tenantId },
       select: { id: true },
     });
+    // Aidiyet ÖNCE: para birimi reddi öteki müvekkilin kaydından doğmamalıdır.
+    const ownedLedgerIds = await resolveCaseStatementLedgerIds(this.prisma, { tenantId, caseId, clientId, caseBalanceId: balance?.id ?? null, periodEnd });
+    const ledgerOwner: Prisma.BalanceLedgerWhereInput = ownedLedgerIds ? { id: { in: ownedLedgerIds } } : {};
     // E1: ekstreye girecek kaynaklar (devir dahil) yalnız TL ise üretim sürer; aksi halde HİÇBİR kayıt yazılmadan reddedilir.
     await this.assertCaseLevelSourceCurrency(
       tenantId,
       caseId,
+      clientId,
       periodStart,
       periodEnd,
       includeRequests,
       statementCaseClientId,
       balance?.id ?? null,
+      ledgerOwner,
     );
 
     if (balance) {
       const agg = await this.prisma.balanceLedger.aggregate({
         _sum: { amount: true },
-        where: { tenantId, caseBalanceId: balance.id, createdAt: { lt: periodStart } },
+        where: { tenantId, caseBalanceId: balance.id, createdAt: { lt: periodStart }, ...ledgerOwner },
       });
       opening = agg._sum.amount ?? ZERO;
       ledgerRows = await this.prisma.balanceLedger.findMany({
-        where: { tenantId, caseBalanceId: balance.id, createdAt: { gte: periodStart, lte: periodEnd } },
+        where: { tenantId, caseBalanceId: balance.id, createdAt: { gte: periodStart, lte: periodEnd }, ...ledgerOwner },
         select: { id: true, amount: true, type: true, description: true, source: true, createdAt: true },
         orderBy: { createdAt: 'asc' },
       });
@@ -933,7 +946,7 @@ export class ClientStatementService {
       requestRows = await this.prisma.expenseRequest.findMany({
         // İptal edilmiş talep dosya ekstresine girmez (müvekkil düzeyi okumalarla aynı süzgeç). `status` zorunlu enum
         // olduğundan `not` süzgecinde boş (NULL) satır düşmesi söz konusu değildir.
-        where: { tenantId, caseId, status: { not: 'CANCELLED' }, createdAt: { gte: periodStart, lte: periodEnd } },
+        where: { tenantId, caseId, clientId, status: { not: 'CANCELLED' }, createdAt: { gte: periodStart, lte: periodEnd } },
         select: {
           id: true, totalAmount: true, currency: true, status: true, createdAt: true,
           requestItems: { select: { label: true, itemCode: true }, orderBy: { sortOrder: 'asc' } },
@@ -1002,7 +1015,7 @@ export class ClientStatementService {
         createdAt: { gte: periodStart, lte: periodEnd },
         OR: [
           ...(statementCaseClientId ? [{ payableCaseId: caseId, payableCaseClientId: statementCaseClientId }] : []),
-          { expenseCaseId: caseId },
+          { expenseCaseId: caseId, clientId },
         ],
       },
       select: { id: true, amount: true, kind: true, payableCaseId: true, payableCaseClientId: true, expenseCaseId: true, createdAt: true },
@@ -1443,11 +1456,13 @@ export class ClientStatementService {
   private async assertCaseLevelSourceCurrency(
     tenantId: string,
     caseId: string,
+    clientId: string,
     periodStart: Date,
     periodEnd: Date,
     includeRequests: boolean,
     statementCaseClientId: string | null,
     caseBalanceId: string | null,
+    ledgerOwner: Prisma.BalanceLedgerWhereInput,
   ): Promise<void> {
     const inPeriod = { gte: periodStart, lte: periodEnd };
     const observations: ClientStatementCurrencyObservation[] = [];
@@ -1462,7 +1477,7 @@ export class ClientStatementService {
         'BalanceLedger',
         await this.prisma.balanceLedger.groupBy({
           by: ['currency'],
-          where: { tenantId, caseBalanceId, createdAt: { lte: periodEnd } },
+          where: { tenantId, caseBalanceId, createdAt: { lte: periodEnd }, ...ledgerOwner },
           _count: { _all: true },
         }),
       );
@@ -1473,7 +1488,7 @@ export class ClientStatementService {
         await this.prisma.expenseRequest.groupBy({
           by: ['currency'],
           // Ekstreye girmeyen (iptal edilmiş) talep para birimi denetimine de girmez; `collect()` okumasıyla aynı süzgeç.
-          where: { tenantId, caseId, status: { not: 'CANCELLED' }, createdAt: inPeriod },
+          where: { tenantId, caseId, clientId, status: { not: 'CANCELLED' }, createdAt: inPeriod },
           _count: { _all: true },
         }),
       );
@@ -1513,7 +1528,7 @@ export class ClientStatementService {
           tenantId,
           OR: [
             ...(statementCaseClientId ? [{ payableCaseId: caseId, payableCaseClientId: statementCaseClientId, createdAt: { lte: periodEnd } }] : []),
-            { expenseCaseId: caseId, createdAt: inPeriod },
+            { expenseCaseId: caseId, clientId, createdAt: inPeriod },
           ],
         },
         _count: { _all: true },

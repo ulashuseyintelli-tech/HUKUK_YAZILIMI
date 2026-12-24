@@ -3070,7 +3070,13 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
     
     // Çek bilgisi kontrolü
     if (!caseData.instrumentInfo || caseData.instrumentInfo.type !== 'CEK') {
-      throw new Error('Bu dosyada çek bilgisi bulunamadı');
+      // Y-1: iş kuralı reddi 500 değil 400'dür. Çek kaydı olduğu hâlde dilekçeye konu değilse "bulunamadı" denmez.
+      const recordedChecks = await this.prisma.caseInstrument.count({ where: { caseId, instrumentType: 'CEK' } });
+      throw new BadRequestException(
+        recordedChecks > 0
+          ? 'Dosyada çek kaydı var; ancak bu dilekçe yalnız ilk kıymetli evrakı çek olan kambiyo dosyasında otomatik hazırlanır'
+          : 'Bu dosyada çek bilgisi bulunamadı',
+      );
     }
     
     return this.generateKarsiliksizCekSikayet(caseData);

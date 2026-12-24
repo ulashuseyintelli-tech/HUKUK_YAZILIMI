@@ -142,6 +142,38 @@ describe('E1 — dosya ekstresi: sunucu reddi gösterimi', () => {
   });
 });
 
+describe('Y-77 / 18-A — ortak alacaklı dosyası', () => {
+  const OWNERSHIP =
+    'Ekstre oluşturulamadı: müvekkilin dosyayla bağı yok ya da dosyada başka müvekkilin ilişkisi veya kaydı silinmiş bir hareket var; ekstre bakiyesini etkileyen kayıtlar arasında hangi müvekkile ait ' +
+    'olduğu belirlenemeyen hareket bulunuyor — masraf/avans defteri.';
+  const OTHER: ClientStatement = { ...ACTIVE, id: 'st-2', clientId: 'c2', closingBalance: '987.65', periodEnd: '2026-07-31T20:59:59.999Z' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    api.list.mockResolvedValue([ACTIVE, OTHER]);
+    api.create.mockRejectedValue(Object.assign(new Error(OWNERSHIP), { status: 409, body: { code: 'CLIENT_STATEMENT_OWNERSHIP_UNDETERMINED', message: OWNERSHIP } }));
+  });
+
+  it('yalnız seçili müvekkilin ekstresi listelenir; ortak alacaklının kapanışı görünmez ve varsayılan dönemi belirlemez', async () => {
+    withClient(<StatementSection caseId="k1" clientId="c1" currency="TRY" caseOpenedAt={null} />);
+    expect(await screen.findByText('1 aktif')).toBeTruthy();
+    expect(document.body.textContent).toContain('120,00');
+    expect(document.body.textContent).not.toContain('987,65');
+    fireEvent.click(screen.getByRole('button', { name: /Ekstre Oluştur/ }));
+    expect(document.querySelectorAll<HTMLInputElement>('input[type="date"]')[0].value).toBe('2026-07-02'); // c1 ekstresinin sonundan sonraki gün
+  });
+
+  it('sahibi belirsiz hareket reddi (409) sunucu gerekçesiyle gösterilir; "zaten aktif ekstre var" iletisine çevrilmez', async () => {
+    withClient(<StatementSection caseId="k1" clientId="c1" currency="TRY" caseOpenedAt={null} />);
+    await screen.findByText('1 aktif');
+    fireEvent.click(screen.getByRole('button', { name: /Ekstre Oluştur/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Oluştur' }));
+    expect(await screen.findByText(OWNERSHIP)).toBeTruthy();
+    expect(screen.queryByText(/zaten aktif bir ekstre var/)).toBeNull();
+    expect(api.list).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('E1 — genel ekstre: sunucu reddi gösterimi', () => {
   beforeEach(() => {
     vi.clearAllMocks();
