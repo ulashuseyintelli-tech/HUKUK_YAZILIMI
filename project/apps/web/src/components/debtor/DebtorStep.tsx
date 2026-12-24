@@ -34,6 +34,7 @@ import {
   clientAnchorWarning,
   type ClientMatchResult,
 } from "@/lib/client-match";
+import { caseDebtorIdentityFields } from "@/lib/debtor-identity-ref";
 
 // Borç evrakı tarama sonucu tipi
 interface DebtDocumentResult {
@@ -453,15 +454,18 @@ export function DebtorStep({ selectedDebtors, onDebtorsChange, onDebtInfoDetecte
   const handleUseExistingDebtor = async (candidate: ExistingDebtorCandidate) => {
     lastUseExistingCandidateRef.current = candidate;
     // Zaten bu dosyaya eklenmişse tekrar ekleme (addDebtorToCase mükerrer korumasız).
-    if (selectedDebtors.some((sd) => sd.debtorId === candidate.id)) {
+    // Görünmeyen kayıtta id bilinmez; aynı tür + kimlik numarası aynı borçludur.
+    const outside = candidate.outsideViewScope;
+    if (selectedDebtors.some((sd) => sd.debtorId === candidate.id
+      || (!!outside && sd.debtor?.type === outside.type && caseDebtorIdentityFields(sd).identityNo === outside.identityNo))) {
       setUseExistingDebtorError(null);
       setShowNewDebtorModal(false);
       setEditingDebtor(null);
       return;
     }
-    if (candidate.outsideViewScope) {
+    if (outside) {
       // FINAL R04 8-A: kart kullanıcıya kapalıdır (GET 404 döner); kullanıcının girdiği ad gösterilir, bağlama kimlik numarasıyla doğrulanır.
-      const { type, identityNo } = candidate.outsideViewScope;
+      const { type, identityNo } = outside;
       setUseExistingDebtorError(null);
       addDebtorToCase({ id: candidate.id, name: candidate.name, type, identityNo } as Debtor, identityNo);
       setShowNewDebtorModal(false);

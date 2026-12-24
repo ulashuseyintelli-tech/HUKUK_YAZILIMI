@@ -177,7 +177,7 @@ export interface EstateHeir {
 export interface CaseDebtor {
   id?: string;
   debtorId: string;
-  /** Yalnız görünüm kapsamı dışındaki kayıtlı borçluda: dosyaya bağlamak için sunucunun istediği kimlik numarası (FINAL R04 8-A). */
+  /** Yalnız görünüm kapsamı dışındaki kayıtlı borçluda (`debtorId` = `kimlik-ref:…`): sunucunun kaydı bulduğu kimlik numarası (FINAL R04 8-A). */
   identityNo?: string;
   debtor?: Debtor;
   role: DebtorRole;

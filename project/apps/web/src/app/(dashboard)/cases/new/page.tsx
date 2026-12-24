@@ -110,6 +110,7 @@ import {
   sanitizeCaseDebtorsForSubmit,
   saveCaseWizardDraftState,
 } from "@/lib/case-wizard-draft";
+import { caseDebtorIdentityFields, formatCaseDebtorNotFoundError } from "@/lib/debtor-identity-ref";
 import {
   CASE_FORM_SELECTION_MISSING_MESSAGE,
   restoreCaseWizardFormSelection,
@@ -2025,7 +2026,7 @@ export default function NewCasePage() {
         // Yeni CaseDebtor formatı
         caseDebtors: sanitizedCaseDebtors.map(cd => ({
           debtorId: cd.debtorId,
-          ...(cd.identityNo ? { identityNo: cd.identityNo } : {}),
+          ...caseDebtorIdentityFields(cd),
           role: cd.role,
           ...(cd.avalForDebtorId ? { avalForDebtorId: cd.avalForDebtorId } : {}),
           liabilityAmount: cd.liabilityAmount,
@@ -2085,7 +2086,7 @@ export default function NewCasePage() {
         setError(openingClaimError);
         return;
       }
-      setError(formatCaseCreateAdmissionError(err) || formatCaseDueValidationError(err) || err.message || "Takip oluşturulurken bir hata oluştu");
+      setError(formatCaseCreateAdmissionError(err) || formatCaseDebtorNotFoundError(err) || formatCaseDueValidationError(err) || err.message || "Takip oluşturulurken bir hata oluştu");
     } finally { setLoading(false); }
   };
 

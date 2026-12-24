@@ -8,6 +8,7 @@ import {
   Debtor, DebtorType, DebtorAddress, PublicInstitutionType, EstateHeir,
   DebtorTypeLabels, PublicInstitutionTypeLabels,
 } from "@/types/debtor";
+import { createDebtorIdentityRef } from "@/lib/debtor-identity-ref";
 
 // Kamu kurumu arama sonucu tipi
 interface PublicInstitutionResult {
@@ -262,9 +263,10 @@ export function NewDebtorModal({ initialType, editDebtor, onSave, onClose, onUse
         return;
       }
       const identityNo = payload?.tckn || payload?.vkn || payload?.detsisNo || payload?.deceasedTckn;
-      if (!isEditMode && onUseExisting && err?.body?.outsideViewScope && err.body.debtorRef && identityNo) {
+      if (!isEditMode && onUseExisting && err?.body?.outsideViewScope && identityNo) {
         const name = { [DebtorType.INDIVIDUAL]: `${firstName} ${lastName}`, [DebtorType.COMPANY]: companyName, [DebtorType.PUBLIC_INSTITUTION]: institutionName, [DebtorType.ESTATE]: deceasedName }[type];
-        setOutsideCandidate({ id: err.body.debtorRef, name: name.trim(), outsideViewScope: { type, identityNo } });
+        // Sunucu görünmeyen kaydın id'sini vermez; kayda istemcinin ürettiği başvuru + kimlik numarasıyla başvurulur.
+        setOutsideCandidate({ id: createDebtorIdentityRef(), name: name.trim(), outsideViewScope: { type, identityNo } });
         return;
       }
       setError(err?.body?.message || err.message || "Borçlu kaydedilemedi");

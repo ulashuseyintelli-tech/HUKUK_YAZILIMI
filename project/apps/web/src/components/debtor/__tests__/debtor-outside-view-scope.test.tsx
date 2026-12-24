@@ -12,12 +12,12 @@ import { DebtorType, type CaseDebtor } from "@/types/debtor";
 import { sanitizeCaseDebtorsForSubmit } from "@/lib/case-wizard-draft";
 
 /**
- * FINAL R04 8-A: girilen kimlik numarası büroda, kullanıcının göremediği bir borçluya aitse ikinci kayıt açılmaz. Sunucu ad / dosya bilgisi
- * vermeden yalnız kayıt başvurusu döner; sihirbaz kayıtlı borçluyla devam eder ve kimlik numarasını dosya açma isteğine taşır.
+ * FINAL R04 8-A: girilen kimlik numarası büroda, kullanıcının göremediği bir borçluya aitse ikinci kayıt açılmaz. Sunucu id / ad / dosya
+ * bilgisi vermez; sihirbaz kendi ürettiği kimlik başvurusuyla devam eder ve kimlik numarasını dosya açma isteğine taşır.
  */
 const IDENTITY = "10000000146";
 const conflict = () => Object.assign(new Error("Kayıt görünüm kapsamınızda değil"), {
-  body: { code: "DUPLICATE_IDENTITY", message: "Kayıt görünüm kapsamınızda değil", outsideViewScope: true, debtorRef: "gizli-1" },
+  body: { code: "DUPLICATE_IDENTITY", message: "Kayıt görünüm kapsamınızda değil", outsideViewScope: true },
 });
 
 let current: CaseDebtor[] = [];
@@ -55,11 +55,22 @@ describe("mükerrer kimlik — kayıt görünüm kapsamı dışında", () => {
     await fillAndSave(container);
     fireEvent.click(await screen.findByRole("button", { name: "Kayıtlı borçluyla devam et" }));
     await waitFor(() => expect(current).toHaveLength(1));
-    expect(current[0]).toMatchObject({ debtorId: "gizli-1", identityNo: IDENTITY, debtor: { name: "Sentetik Borçlu", type: DebtorType.INDIVIDUAL } });
-    expect(apiGet.mock.calls.map(([url]) => url).filter((url) => String(url).includes("gizli-1"))).toEqual([]);
+    const ref = current[0].debtorId;
+    expect(ref).toMatch(/^kimlik-ref:/);
+    expect(ref).not.toContain(IDENTITY);
+    expect(current[0]).toMatchObject({ identityNo: IDENTITY, debtor: { name: "Sentetik Borçlu", type: DebtorType.INDIVIDUAL } });
+    expect(apiGet.mock.calls.map(([url]) => url).filter((url) => String(url).includes(ref))).toEqual([]);
     expect(screen.queryByTitle("Düzenle")).toBeNull();
     // Rehber listesinde bulunmayan borçlu gönderimden düşmez.
-    expect(sanitizeCaseDebtorsForSubmit(current, [])).toMatchObject([{ debtorId: "gizli-1", identityNo: IDENTITY }]);
+    expect(sanitizeCaseDebtorsForSubmit(current, [])).toMatchObject([{ debtorId: ref, identityNo: IDENTITY }]);
+
+    // Aynı kimlik ikinci kez girilirse listeye ikinci satır eklenmez.
+    fireEvent.click(screen.getAllByText("Şahıs")[0]);
+    await screen.findByText("Yeni Borçlu Ekle");
+    await fillAndSave(container);
+    fireEvent.click(await screen.findByRole("button", { name: "Kayıtlı borçluyla devam et" }));
+    await waitFor(() => expect(screen.queryByText("Yeni Borçlu Ekle")).toBeNull());
+    expect(current).toHaveLength(1);
   });
 
   it("vazgeçilirse borçlu eklenmez", async () => {
