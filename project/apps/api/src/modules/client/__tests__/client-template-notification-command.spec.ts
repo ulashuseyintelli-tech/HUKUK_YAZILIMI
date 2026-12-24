@@ -118,7 +118,7 @@ describe('ClientService.sendTemplateNotification', () => {
     const { svc, dispatcher } = buildHarness();
 
     for (const caseId of [undefined, null]) {
-      await expect(svc.sendTemplateNotification('client-1', 'tenant-1', 'user-1', 'idem-1', { templateCode: 'DOSYA_DURUMU', caseId }))
+      await expect(svc.sendTemplateNotification('client-1', 'tenant-1', 'user-1', 'idem-1', { templateCode: 'DOSYA_DURUMU', caseId: caseId as string | undefined }))
         .rejects.toBeInstanceOf(BadRequestException);
     }
     expect(dispatcher.dispatch).not.toHaveBeenCalled();

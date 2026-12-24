@@ -307,8 +307,9 @@ export class TemplateEngineController {
   async generateTakipTalebiFromCase(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
   ): Promise<GeneratedDocument> {
-    return this.templateEngineService.generateTakipTalebiFromCase(caseId, tenantId);
+    return this.templateEngineService.generateTakipTalebiFromCase(caseId, tenantId, userId);
   }
 
   /**
@@ -443,9 +444,10 @@ export class TemplateEngineController {
     @Param('caseId') caseId: string,
     @Query('type') documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri' = 'takip-talebi',
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
     @Res() res: Response
   ): Promise<void> {
-    const pdfBuffer = await this.templateEngineService.generatePdfFromCase(caseId, documentType, tenantId);
+    const pdfBuffer = await this.templateEngineService.generatePdfFromCase(caseId, documentType, tenantId, userId);
     
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${documentType}-${caseId}.pdf"`);
@@ -489,9 +491,10 @@ export class TemplateEngineController {
     @Param('caseId') caseId: string,
     @Query('type') documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri' = 'takip-talebi',
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
     @Res() res: Response
   ): Promise<void> {
-    const wordBuffer = await this.templateEngineService.generateWordFromCase(caseId, documentType, tenantId);
+    const wordBuffer = await this.templateEngineService.generateWordFromCase(caseId, documentType, tenantId, userId);
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="${documentType}-${caseId}.docx"`);
@@ -524,8 +527,9 @@ export class TemplateEngineController {
     @Param('caseId') caseId: string,
     @Query('type') documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri' = 'takip-talebi',
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
   ): Promise<UdfDocument> {
-    return this.templateEngineService.generateUdfFromCase(caseId, documentType, tenantId);
+    return this.templateEngineService.generateUdfFromCase(caseId, documentType, tenantId, userId);
   }
 
   /**
@@ -541,9 +545,10 @@ export class TemplateEngineController {
     @Param('caseId') caseId: string,
     @Query('type') documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri' = 'takip-talebi',
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
     @Res() res: Response
   ): Promise<void> {
-    const udfDocument = await this.templateEngineService.generateUdfFromCase(caseId, documentType, tenantId);
+    const udfDocument = await this.templateEngineService.generateUdfFromCase(caseId, documentType, tenantId, userId);
     
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('Content-Disposition', `attachment; filename="${documentType}-${caseId}.udf"`);
@@ -586,9 +591,10 @@ export class TemplateEngineController {
     @Param('caseId') caseId: string,
     @Query('type') documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri' = 'takip-talebi',
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
     @Res() res: Response
   ): Promise<void> {
-    const xmlContent = await this.templateEngineService.generateXmlFromCase(caseId, documentType, tenantId);
+    const xmlContent = await this.templateEngineService.generateXmlFromCase(caseId, documentType, tenantId, userId);
     
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${documentType}-${caseId}.xml"`);
@@ -611,8 +617,9 @@ export class TemplateEngineController {
   async generateKarsiliksizCekSikayetFromCase(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
   ): Promise<GeneratedDocument> {
-    return this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId);
+    return this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, userId);
   }
 
   /**
@@ -627,8 +634,9 @@ export class TemplateEngineController {
   async previewKarsiliksizCekSikayet(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
   ): Promise<{ html: string }> {
-    const doc = await this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId);
+    const doc = await this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, userId);
     const html = `
       <div style="font-family: 'Courier New', monospace; white-space: pre-wrap; padding: 20px; background: white; border: 1px solid #ccc;">
         ${doc.content.replace(/\n/g, '<br>')}
@@ -649,9 +657,10 @@ export class TemplateEngineController {
   async downloadKarsiliksizCekSikayetWord(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
     @Res() res: Response
   ): Promise<void> {
-    const wordBuffer = await this.templateEngineService.generateKarsiliksizCekSikayetWord(caseId, tenantId);
+    const wordBuffer = await this.templateEngineService.generateKarsiliksizCekSikayetWord(caseId, tenantId, userId);
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="karsiliksiz-cek-sikayet-${caseId}.docx"`);
@@ -670,9 +679,10 @@ export class TemplateEngineController {
   async downloadKarsiliksizCekSikayet(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
     @Res() res: Response
   ): Promise<void> {
-    const doc = await this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId);
+    const doc = await this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, userId);
     
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="karsiliksiz-cek-sikayet-${caseId}.txt"`);

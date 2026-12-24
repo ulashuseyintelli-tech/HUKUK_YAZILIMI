@@ -488,7 +488,7 @@ describe('ret kapısı atlanamaz — statik tarama', () => {
     const names = direct.map(({ no }) => methodOf(no)).sort();
     // Kapı yöntemi kendisi + karşılıksız çek şikayeti (tutar basmaz: yalnız çek tutarı)
     expect(names).toEqual(['generateKarsiliksizCekSikayetFromCase', 'getCaseDataForOfficialTotals']);
-    expect((source.match(/getCaseDataForOfficialTotals\(caseId, tenantId, '(CASE|PETITION)'\)/g) ?? []).length).toBe(11);
+    expect((source.match(/getCaseDataForOfficialTotals\(caseId, tenantId, '(CASE|PETITION)'[,)]/g) ?? []).length).toBe(11);
   });
 });
 

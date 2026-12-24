@@ -221,6 +221,8 @@ export type UyapTakipYolu = 'HACIZ' | 'IFLAS' | 'REHIN' | 'TAHLIYE';
 export type UyapTakipSekli = 'ILAMSIZ' | 'ILAMLI';
 
 export interface UyapTakipTalebi {
+  /** Y-60: alacaklı numarası maskeli yazıldıysa nedeni (XML yorumu + uyarı). */
+  kimlikNotu?: string;
   /** Dosya belirleyicisi (internal reference) */
   dosyaBelirleyici: string;
   /** Dosya türü */

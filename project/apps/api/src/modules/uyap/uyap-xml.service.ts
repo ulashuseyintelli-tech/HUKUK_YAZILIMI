@@ -1,6 +1,8 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { resolveClientAddress } from '../client/client-address-resolver';
+import { protectCaseDocumentClients, xmlCommentText } from '../client/client-document-identity';
+import { AuditService } from '../audit/audit.service';
 import { create } from 'xmlbuilder2';
 import { DebtorRole } from '@prisma/client';
 import {
@@ -102,6 +104,9 @@ export const UYAP_ROL_TURLERI = {
 
 /** UYAP exchange.dtd formatına uygun dosya verisi */
 export interface UyapExchangeData {
+  /** Y-60: alacaklı numarası maskeli yazıldıysa nedeni (XML yorumu). */
+  identityNotice?: string;
+
   /** Dosya tipi: 1=İcra, 2=İflas */
   dosyaTipi: '1' | '2';
   
@@ -463,11 +468,17 @@ export interface UyapEvrak {
 
 // ==================== SERVICE ====================
 
+/** Y-60: XML bir kişiye değil gönderim işlemine verilir. */
+export const UYAP_SUBMISSION_IDENTITY = 'UYAP_SUBMISSION' as const;
+
 @Injectable()
 export class UyapXmlService {
   private readonly logger = new Logger(UyapXmlService.name);
 
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private readonly auditService: AuditService = new AuditService(prisma),
+  ) {}
 
   /**
    * Case ID'den UYAP e-Takip XML'i oluştur (exchange.dtd formatında)
@@ -478,8 +489,14 @@ export class UyapXmlService {
   /// - UyapController.downloadXmlFromCase() → GET /uyap/xml/case/:caseId/download (UYAP XML indirme)
   /// - UyapController.submitXmlToUyap() → POST /uyap/xml/submit/:caseId (UYAP XML gönderim hazırlığı)
   /// </remarks>
-  async generateFromCase(caseId: string, tenantId: string): Promise<string> {
-    const data = await this.getCaseDataForExchange(caseId, tenantId);
+  // Y-60 (16-A): kişiye verilen XML'de alacaklı numarası yalnız görevli kişiye tam, ötekine maskeli + yorum satırı.
+  // `UYAP_SUBMISSION_IDENTITY`: gönderim belgesi numarayı tam taşır; kişiye dönmez, yetkisi gönderim politikasındadır.
+  async generateFromCase(
+    caseId: string,
+    tenantId: string,
+    reader?: { actorUserId?: string | null } | typeof UYAP_SUBMISSION_IDENTITY,
+  ): Promise<string> {
+    const data = await this.getCaseDataForExchange(caseId, tenantId, reader);
     return this.generateExchangeXml(data);
   }
 
@@ -490,6 +507,7 @@ export class UyapXmlService {
     const doc = create({ version: '1.0', encoding: 'UTF-8' })
       .dtd({ name: 'exchangeData', sysID: 'exchange.dtd' })
       .ele('exchangeData');
+    if (data.identityNotice) doc.com(xmlCommentText(data.identityNotice));
 
     // dosyalar -> dosya
     const dosyalar = doc.ele('dosyalar');
@@ -726,7 +744,11 @@ export class UyapXmlService {
   /// Çağrıldığı yerler:
   /// - UyapXmlService.generateFromCase() → UYAP exchange.dtd XML verisi hazırlama
   /// </remarks>
-  private async getCaseDataForExchange(caseId: string, tenantId: string): Promise<UyapExchangeData> {
+  private async getCaseDataForExchange(
+    caseId: string,
+    tenantId: string,
+    reader?: { actorUserId?: string | null } | typeof UYAP_SUBMISSION_IDENTITY,
+  ): Promise<UyapExchangeData> {
     const caseRecord = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       include: {
@@ -777,8 +799,15 @@ export class UyapXmlService {
 
     // Alacaklılar
     const alacakliIndeksleri: number[] = [];
-    for (const cc of caseRecord.caseClients || []) {
-      const taraf = this.clientToTaraf(cc.client, UYAP_ROL_TURLERI.ALACAKLI.kod);
+    const caseClientRows = (caseRecord.caseClients || []).map((cc) => cc.client);
+    const { clients: creditorClients, notice: identityNotice } =
+      reader === UYAP_SUBMISSION_IDENTITY
+        ? { clients: caseClientRows, notice: undefined }
+        : await protectCaseDocumentClients(this.prisma, this.auditService, tenantId, caseId, caseClientRows, {
+            actorUserId: reader?.actorUserId, document: 'UYAP_E_TAKIP', format: 'XML',
+          });
+    for (const client of creditorClients) {
+      const taraf = this.clientToTaraf(client, UYAP_ROL_TURLERI.ALACAKLI.kod);
       taraflar.push(taraf);
       alacakliIndeksleri.push(tarafIndex++);
     }
@@ -831,6 +860,7 @@ export class UyapXmlService {
     }
 
     return {
+      ...(identityNotice ? { identityNotice } : {}),
       dosyaTipi,
       takipTuru,
       takipYolu,

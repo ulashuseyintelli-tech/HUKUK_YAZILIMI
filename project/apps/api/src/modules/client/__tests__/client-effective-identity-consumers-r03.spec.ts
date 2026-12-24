@@ -3,6 +3,8 @@
  *
  * Kabul: "Tür değişmiş kayıtta belge, dışa aktarma ve birleşik kimlik VKN gösterir." Şirkete dönen kayıtta kolonda kalan
  * eski TCKN hiçbir çıktıya girmez; şirketin VKN'si yoksa alan boş kalır. Şahıs kaydının çıktısı değişmez.
+ * Y-60 (owner 16-A): tam numara yalnız müvekkilin dosyasında görevli aktöre yazılır; burada aktör görevlidir. Görevsiz aktör:
+ * case-document-client-identity-y60.http.db-gated.integration.spec.ts.
  * Birleşik kimlik kuralının kendisi: client-effective-identity-r03.spec.ts.
  */
 import { DocumentService } from '../../document/document.service';
@@ -16,8 +18,9 @@ import { ValidationGateService } from '../../validation-gate/validation-gate.ser
 const TCKN = '10000000146';
 const VKN = '1234567890';
 
+const ACTOR = 'user-1';
 const names = {
-  name: 'Sentetik Taraf', displayName: 'Sentetik Taraf', companyName: 'Sentetik A.Ş.', firstName: 'Sentetik', lastName: 'Taraf',
+  id: 'client-1', name: 'Sentetik Taraf', displayName: 'Sentetik Taraf', companyName: 'Sentetik A.Ş.', firstName: 'Sentetik', lastName: 'Taraf',
   address: 'Sentetik Cad. 1', city: 'Ankara', district: null, region: null, postalCode: null, addresses: [],
 };
 /** Şahıstan şirkete dönmüş kayıt: eski TCKN ve ondan türemiş birleşik kimlik kolonda duruyor. */
@@ -33,21 +36,25 @@ function prismaFor(client: Record<string, unknown>) {
     lawyers: [], formType: null, executionOffice: null, collections: [], dues: [], claims: [], notes: null,
   };
   const none = { findFirst: jest.fn(async () => null) };
-  return {
+  const prisma = {
     case: { findFirst: jest.fn(async () => row) }, claimItem: { findMany: jest.fn(async () => []) },
     caseInstrument: none, caseLease: none, caseJudgment: none, caseCollateral: none,
+    user: { findFirst: jest.fn(async () => ({ id: ACTOR, role: 'USER', isActive: true })) },
+    client: { findFirst: jest.fn(async () => ({ id: 'client-1' })) }, auditLog: { create: jest.fn(async () => ({})) },
+    $transaction: jest.fn(async (work: any) => work(prisma)),
   } as any;
+  return prisma;
 }
 
 const documentIdentity = async (client: any) =>
-  (await new DocumentService(prismaFor(client), new TemplateService()).prepareDocumentData('case-1', 't1')).creditor.identityNo;
+  (await new DocumentService(prismaFor(client), new TemplateService()).prepareDocumentData('case-1', 't1', { actorUserId: ACTOR, document: 'ODEME_EMRI', format: 'PDF' })).creditor.identityNo;
 const templateIdentity = async (client: any) =>
-  (await new DocumentTemplateService(prismaFor(client)).prepareVariablesFromCase('case-1', 't1')).creditor?.identityNo;
+  (await new DocumentTemplateService(prismaFor(client)).prepareVariablesFromCase('case-1', 't1', { actorUserId: ACTOR, document: 'SABLON', format: 'TEXT' })).creditor?.identityNo;
 const exportIdentity = (client: any) =>
   (new UyapCaseMapperService({} as any) as any).mapClientToTaraf(client, 'ALACAKLI').kisi.kimlikNo;
 const exportWarnings = async (client: any) =>
   (await new UyapExportService(prismaFor(client), {} as any, {} as any, {} as any).validateCaseForExport('case-1', 't1')).warnings.filter(w => w.startsWith('Müvekkil'));
-const legacyXml = (client: any) => new UyapXmlService(prismaFor(client)).generateFromCase('case-1', 't1');
+const legacyXml = (client: any) => new UyapXmlService(prismaFor(client)).generateFromCase('case-1', 't1', { actorUserId: ACTOR });
 const gateAccepts = async (client: any) => {
   const gate = new ValidationGateService(prismaFor(client)) as any;
   const field = { path: 'case.clients[0].identity', rule: 'identity_valid', severity: 'ERROR', message: '' };

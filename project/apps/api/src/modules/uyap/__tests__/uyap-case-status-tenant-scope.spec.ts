@@ -88,7 +88,7 @@ describe('CLIENT-SEC-H2B — uyap case-status tenant-scope', () => {
       const controller = new UyapController(uyapService, uyapXmlService, guidedOpenObserve);
       const res: any = { setHeader: jest.fn(), send: jest.fn() };
 
-      await controller.downloadXmlFromCase('case-1', 'tenant-A', res);
+      await controller.downloadXmlFromCase('case-1', 'tenant-A', 'user-A', res);
 
       expect(uyapService.queryCaseStatus).toHaveBeenCalledWith('case-1', 'tenant-A');
       expect(uyapService.queryCaseStatus).not.toHaveBeenCalledWith('case-1');

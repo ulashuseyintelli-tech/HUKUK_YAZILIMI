@@ -16,6 +16,7 @@ import * as bcrypt from 'bcrypt';
 import * as request from 'supertest';
 import { f03TestRole } from '../../../common/__tests__/f03-test-role';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { EXPENSE_VIEW_SCOPE_FLAG } from '../expense-view-scope';
 import { closeExpenseTasksInTx, expenseSentFollowupTaskKey } from '../expense-task-link';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
@@ -104,6 +105,7 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
       await db.errorLog.deleteMany(own);
       await db.case.deleteMany(own);
       await db.client.deleteMany(own);
+      await db.debtor.deleteMany(own);
       await db.lawyer.deleteMany(own);
       await db.user.deleteMany(own);
       await db.office.deleteMany(own);
@@ -130,6 +132,57 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
     expect(payment).not.toHaveProperty('reversedAt');
     expect(payment).not.toHaveProperty('idempotencyKeyDigest');
   };
+
+  /**
+   * R04 Y-84 — Muhasebe Defteri panelinin masraf kapısı yalnız belgeli sütunları okur: yevmiyenin mahsup kimliği (`offsetId`,
+   * `sourceId`) bu role kapalıdır. Mahsup yoksa panel açıktır; masrafı gizli mahsup varsa kapının kendi 403'ü döner (rol reddi değil).
+   */
+  it('GET /accounting-journal/financial-statements: masraf görünüm bayrağı açıkken de rol reddi almaz', async () => {
+    const before = process.env[EXPENSE_VIEW_SCOPE_FLAG];
+    const path = `/accounting-journal/financial-statements?statementType=CLIENT_CASE_STATEMENT&dateBasis=postedAt&from=2026-01-01&to=2026-12-31&currency=TRY&caseId=${caseId}&clientId=${clientId}`;
+    const caseClientId = (await db.caseClient.findFirstOrThrow({ where: { caseId, clientId } })).id;
+    const otherCaseId = (await db.case.create({ data: { tenantId, fileNumber: `Y84-${f03.suffix}`, type: 'GENERAL_EXECUTION' } })).id;
+    const offsetOf = async (createdById: string, expenseCaseId: string) => {
+      const expense = await db.expenseRequest.create({ data: { tenantId, caseId: expenseCaseId, clientId, createdById, totalAmount: 25, status: 'PENDING' } });
+      const offset = await db.clientOffset.create({
+        data: { tenantId, clientId, amount: 25, kind: 'APPLY', payableCaseId: caseId, payableCaseClientId: caseClientId, expenseCaseId, expenseRequestId: expense.id, idempotencyKey: `y84-${randomUUID()}`, createdById },
+      });
+      await db.accountingJournalEntry.create({
+        data: {
+          tenantId, caseId, entryType: 'CLIENT_OFFSET_APPLIED', sourceType: 'CLIENT_OFFSET', sourceId: offset.id, sourceAction: 'apply', idempotencyKey: `y84-${randomUUID()}`, postedAt: new Date('2026-02-02T09:00:00Z'),
+          lines: { create: [{ tenantId, lineNo: 1, accountCode: 'CLIENT_PAYABLE', direction: 'DEBIT', amount: 25, caseId, clientId, caseClientId, offsetId: offset.id }] },
+        },
+      });
+    };
+    process.env[EXPENSE_VIEW_SCOPE_FLAG] = 'true';
+    try {
+      expect((await ok(path)).movements).toEqual([]);
+      await offsetOf((await db.user.findFirstOrThrow({ where: { tenantId } })).id, caseId);
+      expect((await ok(path)).movements).toHaveLength(1);
+      await offsetOf('sentetik-baska-kullanici', otherCaseId); // aktörün görevli olmadığı dosyanın masrafı
+      const response = await get(path);
+      expect({ status: response.status, code: response.body.code }).toEqual({ status: 403, code: 'EXPENSE_VIEW_SCOPE_JOURNAL_REPORT' });
+    } finally {
+      if (before === undefined) delete process.env[EXPENSE_VIEW_SCOPE_FLAG]; else process.env[EXPENSE_VIEW_SCOPE_FLAG] = before;
+      await db.accountingJournalEntry.deleteMany({ where: { tenantId } });
+      await db.clientOffset.deleteMany({ where: { tenantId } });
+      await db.expenseRequest.deleteMany({ where: { tenantId, totalAmount: 25 } });
+    }
+  });
+
+  /**
+   * R04 Y-60 — dosyadan üretilen belge erişim izini bu rolle yazabilir (AuditLog ekleme hakkı belgelidir); numara görevliye tam.
+   * Şablon motorunun dosya belgeleri bu profilde ayrı nedenle kapalıdır: `EstateHeir` okuma hakkı yoktur.
+   */
+  it('GET /documents/case/:caseId/uyap-xml: görevliye tam numara, erişim izi yazılır; rol reddi yok', async () => {
+    const debtor = await db.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu', firstName: 'Sentetik', lastName: 'Borçlu' } });
+    await db.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: 'ASIL_BORCLU' } });
+    await db.client.update({ where: { id: clientId }, data: { tckn: '10000000146' } });
+    await db.case.update({ where: { id: caseId }, data: { clientId } });
+    const response = await get(`/documents/case/${caseId}/uyap-xml`);
+    expect({ status: response.status, code: response.body.code, full: (response.text || String(response.body)).includes('10000000146') }).toEqual({ status: 200, code: undefined, full: true });
+    expect(await db.auditLog.count({ where: { tenantId, action: 'CASE_DOCUMENT_CLIENT_IDENTITY_ACCESS', decisionResult: 'ALLOW' } })).toBe(1);
+  });
 
   it('GET /expense-requests/:id/three-view 200', async () => expectPaidFinance((await ok(`/expense-requests/${paidId}/three-view`)).finance));
 

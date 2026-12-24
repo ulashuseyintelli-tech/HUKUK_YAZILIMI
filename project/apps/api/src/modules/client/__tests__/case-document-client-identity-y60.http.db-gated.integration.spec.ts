@@ -1,0 +1,241 @@
+// UyapModule grafiği `pdf-poppler` yükleyebilir; paket Linux'ta yükleme anında process.exit(1) verir (CI emsali).
+jest.mock('pdf-poppler', () => ({
+  convert: async () => {
+    throw new Error('pdf-poppler is stubbed in unit tests');
+  },
+}));
+
+import { INestApplication } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+import * as AdmZip from 'adm-zip';
+import { randomUUID } from 'node:crypto';
+import * as request from 'supertest';
+import { buildScopeApp, scopeFlag } from '../../../../test/p3-scope-world';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { AuditModule } from '../../audit/audit.module';
+import { AuditService } from '../../audit/audit.service';
+import { DocumentModule } from '../../document/document.module';
+import { PdfModule } from '../../pdf/pdf.module';
+import { RelatedLawsuitsModule } from '../../related-lawsuits/related-lawsuits.module';
+import { extractPdfText, stripWhitespace } from '../../template-engine/__tests__/pdf-text-extract';
+import { TemplateEngineModule } from '../../template-engine/template-engine.module';
+import { UyapExportModule } from '../../uyap-export/uyap-export.module';
+import { UyapModule } from '../../uyap/uyap.module';
+
+/**
+ * Y-60 (owner kararı 16-A) — kural yalnız sihirbaz taslağında değil, DOSYADAN üretilen her belgede aynıdır:
+ *  - Müvekkilin tam TCKN / VKN'si yalnız müvekkilin dosyasında görevli etkin kullanıcının belgesine yazılır.
+ *  - Görevsiz kişi, yönetici ve VIEWER belgeyi alır; numara maskelidir ve belge nedenini söyler.
+ *  - Her erişim denetim izine girer, izde numara yoktur; iz yazılamazsa belge verilmez.
+ * GERÇEK HTTP + tek kullanımlık PostgreSQL. Numaralar sentetiktir; dosya görünüm kapsamı bayrağı kapalıdır.
+ */
+const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !TEST_DB_URL) throw new Error('Y-60 case document gate requires TEST_DATABASE_URL in CI.');
+const describeDb = TEST_DB_URL ? describe : describe.skip;
+
+const TCKN = '10000000146';
+const MASKED_TCKN = '100****46';
+const STALE_TCKN = '20000000082';
+const VKN = '1234567890';
+const MERSIS = '0123456789000015';
+const NOT_ALLOWED = 'bu müvekkilin tam kimlik numarasını görme yetkiniz yok';
+const DENIED = ['unassigned', 'admin', 'viewer'] as const;
+
+type Kind = 'text' | 'pdf' | 'word';
+type Route = { name: string; kind?: Kind; method?: 'get' | 'post'; path: (ids: Ids) => string; body?: (ids: Ids) => object; viewer?: false };
+type Ids = { plain: string; check: string; template: string; noNumberTemplate: string };
+
+const get = (path: string, kind: Kind = 'text'): Route => ({
+  name: `GET ${path}`,
+  kind,
+  path: (ids) => path.replace(':cek', ids.check).replace(':id', ids.plain).replace(':code', ids.template),
+});
+const post = (path: string, body: Route['body'], kind: Kind = 'text', viewer?: false): Route => ({
+  name: `POST ${path}`, method: 'post', kind, body, viewer, path: (ids) => path.replace(':id', ids.plain),
+});
+
+/** Müvekkil numarasını basan, dosyadan üretilen bütün uçlar. */
+const ROUTES: Route[] = [
+  get('/template-engine/takip-talebi/case/:id'),
+  get('/template-engine/case/:id/pdf', 'pdf'),
+  get('/template-engine/case/:id/word', 'word'),
+  get('/template-engine/case/:id/xml'),
+  get('/template-engine/case/:id/xml?type=odeme-emri'),
+  get('/template-engine/case/:id/udf'),
+  get('/template-engine/case/:id/udf/download'),
+  get('/template-engine/karsiliksiz-cek/case/:cek'),
+  get('/template-engine/karsiliksiz-cek/case/:cek/preview'),
+  get('/template-engine/karsiliksiz-cek/case/:cek/word', 'word'),
+  get('/template-engine/karsiliksiz-cek/case/:cek/download'),
+  get('/related-lawsuits/generate/karsiliksiz-cek/:cek'),
+  get('/related-lawsuits/generate/karsiliksiz-cek/:cek/preview'),
+  get('/related-lawsuits/generate/karsiliksiz-cek/:cek/word', 'word'),
+  get('/pdf/takip-talebi/:id', 'pdf'),
+  get('/documents/case/:id/payment-order'),
+  get('/documents/case/:id/uyap-xml'),
+  get('/documents/case/:id/preview-data'),
+  get('/documents/case/:id/generate/:code'),
+  get('/uyap/xml/case/:id'),
+  get('/uyap/xml/case/:id/download'),
+  get('/uyap-export/download/:id'),
+  post('/uyap-export/single', (ids) => ({ caseId: ids.plain })),
+  post('/uyap-export/batch', (ids) => ({ caseIds: [ids.plain] })),
+  post('/uyap-export/batch/download', (ids) => ({ caseIds: [ids.plain] })),
+  post('/template-engine/cases/:id/documents/docx', () => ({}), 'word', false),
+  post('/template-engine/cases/:id/documents/pdf', () => ({}), 'pdf', false),
+  post('/template-engine/cases/:id/documents/xml', () => ({}), 'text', false),
+];
+
+describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek HTTP + PostgreSQL)', () => {
+  jest.setTimeout(300_000);
+  const suffix = randomUUID().slice(0, 8);
+  const tenantId = `y60d-${suffix}`;
+  const flag = scopeFlag();
+  let prisma: PrismaClient;
+  let app: INestApplication;
+  const users: Record<string, string> = {};
+  const ids = {} as Ids;
+  let person: string;
+  let company: string;
+
+  beforeAll(async () => {
+    flag.off();
+    prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL! } } });
+    await prisma.$connect();
+    app = await buildScopeApp(() => prisma, [
+      AuditModule, TemplateEngineModule, RelatedLawsuitsModule, PdfModule, DocumentModule, UyapModule, UyapExportModule,
+    ]);
+    app.useLogger(false);
+
+    await prisma.tenant.create({ data: { id: tenantId, name: 'Sentetik büro', slug: tenantId } });
+    for (const [key, role] of [['assigned', 'USER'], ['unassigned', 'USER'], ['admin', 'ADMIN'], ['viewer', 'VIEWER']] as const) {
+      users[key] = (await prisma.user.create({ data: { tenantId, email: `${key}-${suffix}@example.test`, name: key, surname: 'Y60', role } })).id;
+    }
+    const newClient = async (data: object) => (await prisma.client.create({ data: { tenantId, ...data } as never })).id;
+    person = await newClient({ type: 'INDIVIDUAL', name: 'Sentetik Kişi', displayName: 'Sentetik Kişi', firstName: 'Sentetik', lastName: 'Kişi', tckn: TCKN, identityNo: TCKN });
+    // Türü şirkete dönmüş kayıt: kolonda kalan eski TCKN hiçbir belgeye yazılmaz (K-EK-20).
+    company = await newClient({ type: 'COMPANY', displayName: 'Sentetik Kurum', companyName: 'Sentetik Kurum', vkn: VKN, tckn: STALE_TCKN, identityNo: STALE_TCKN, mersisNo: MERSIS });
+
+    const newCase = async (key: string, type: string) => {
+      const caseId = (await prisma.case.create({
+        data: { tenantId, fileNumber: `Y60D-${key}-${suffix}`, type, clientId: person, startDate: new Date('2026-01-05T00:00:00.000Z') } as never,
+      })).id;
+      await prisma.caseClient.create({ data: { caseId, clientId: person, createdAt: new Date('2026-01-01T00:00:00.000Z') } as never });
+      await prisma.caseClient.create({ data: { caseId, clientId: company, createdAt: new Date('2026-01-02T00:00:00.000Z') } as never });
+      const debtor = await prisma.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu', firstName: 'Sentetik', lastName: 'Borçlu' } as never });
+      await prisma.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: 'ASIL_BORCLU' } as never });
+      await prisma.claimItem.create({
+        data: { tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 100, demandedAmount: 100, amount: 100, currency: 'TRY', interestAccrualStatus: 'NO_INTEREST' } as never,
+      });
+      return caseId;
+    };
+    ids.plain = await newCase('duz', 'GENERAL_EXECUTION');
+    ids.check = await newCase('cek', 'CHECK');
+    await prisma.caseInstrument.create({
+      data: { tenantId, caseId: ids.check, instrumentType: 'CEK', serialNo: 'S-1', amount: 100, currency: 'TRY', bankName: 'Sentetik Banka', issueDate: new Date('2026-01-01T00:00:00.000Z') } as never,
+    });
+    // VIEWER de iki dosyada görevlidir: reddi görevsizlikten değil rolden gelir.
+    for (const key of ['assigned', 'viewer']) {
+      const lawyer = await prisma.lawyer.create({ data: { tenantId, userId: users[key], name: key, surname: 'Y60' } as never });
+      for (const caseId of [ids.plain, ids.check]) await prisma.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
+    }
+    const newTemplate = async (key: string, templateContent: string) =>
+      (await prisma.documentTemplate.create({ data: { code: `Y60D_${key}_${suffix}`, name: key, title: key, category: 'TAKIP_TALEBI', templateContent } as never })).code;
+    ids.template = await newTemplate('NO', 'Alacaklı: {{creditor.name}} {{creditor.identityNo}}');
+    ids.noNumberTemplate = await newTemplate('NONO', 'Alacaklı: {{creditor.name}}');
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await prisma.auditLog.deleteMany({ where: { tenantId } });
+  });
+
+  afterAll(async () => {
+    flag.restore();
+    await app?.close();
+    const own = { where: { tenantId } };
+    await prisma.documentTemplate.deleteMany({ where: { code: { in: [ids.template, ids.noNumberTemplate].filter(Boolean) } } });
+    await prisma.documentArtifact.deleteMany(own);
+    await prisma.auditLog.deleteMany(own);
+    await prisma.claimItem.deleteMany(own);
+    await prisma.case.deleteMany(own);
+    await prisma.debtor.deleteMany(own);
+    await prisma.client.deleteMany(own);
+    await prisma.lawyer.deleteMany(own);
+    await prisma.user.deleteMany(own);
+    await prisma.tenant.deleteMany({ where: { id: tenantId } });
+    await prisma.$disconnect();
+  });
+
+  const call = async (user: string, route: Route) => {
+    const http = request(app.getHttpServer());
+    const pending = route.method === 'post' ? http.post(route.path(ids)).send(route.body?.(ids) ?? {}) : http.get(route.path(ids));
+    const response = await pending.set('x-test-user-id', users[user]).buffer(true).parse((res, done) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => done(null, Buffer.concat(chunks)));
+    });
+    return { status: response.status, content: response.body as Buffer };
+  };
+  const document = async (user: string, route: Route) => {
+    const { status, content } = await call(user, route);
+    expect({ user, status, error: status < 300 ? undefined : content.toString('utf8') }).toEqual({ user, status: route.method === 'post' ? 201 : 200, error: undefined });
+    return stripWhitespace(
+      route.kind === 'pdf' ? extractPdfText(content).text
+        : route.kind === 'word' ? new AdmZip(content).readAsText('word/document.xml').replace(/<[^>]+>/g, '')
+          : content.toString('utf8'),
+    );
+  };
+  const accesses = () => prisma.auditLog.findMany({ where: { tenantId, action: 'CASE_DOCUMENT_CLIENT_IDENTITY_ACCESS' }, orderBy: { createdAt: 'asc' } });
+  const NUMBERS = new RegExp([TCKN, STALE_TCKN, VKN, MERSIS].join('|'));
+  const named = ROUTES.map((route) => [route.name, route] as const);
+
+  it.each(named)('%s: dosyada görevli kişinin belgesinde tam numara vardır; iz kalır, izde numara yoktur', async (_name, route) => {
+    const text = await document('assigned', route);
+    expect({ full: text.includes(TCKN), stale: text.includes(STALE_TCKN), notice: text.includes(stripWhitespace(NOT_ALLOWED)) }).toEqual({ full: true, stale: false, notice: false });
+    const rows = await accesses();
+    expect(rows.map((row) => [row.userId, row.entityType, row.decisionResult])).toEqual(rows.map(() => [users.assigned, 'CLIENT', 'ALLOW']));
+    expect(rows.filter((row) => row.entityId === person)).toHaveLength(1);
+    expect(rows.filter((row) => row.entityId === company).length).toBeLessThanOrEqual(1);
+    expect(JSON.stringify(await prisma.auditLog.findMany({ where: { tenantId } }))).not.toMatch(NUMBERS);
+  });
+
+  it.each(named)('%s: görevsiz kişi, yönetici ve VIEWER belgeyi maskeli numarayla alır; belge nedenini yazar, ret izlenir', async (_name, route) => {
+    for (const user of DENIED.filter((key) => key !== 'viewer' || route.viewer !== false)) {
+      const text = await document(user, route);
+      // Eski PDF ucu gömülü olmayan yazı tipi kullanır: ı / ğ / ş harfleri i / g / s basılır.
+      const expectedNotice = stripWhitespace(route.path(ids).startsWith('/pdf/') ? 'bu müvekkilin tam kimlik numarasini görme yetkiniz yok' : NOT_ALLOWED);
+      expect({ user, leaked: NUMBERS.test(text), masked: text.includes(MASKED_TCKN), notice: text.includes(expectedNotice) })
+        .toEqual({ user, leaked: false, masked: true, notice: true });
+      const rows = await accesses();
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.map((row) => [row.userId, row.decisionResult])).toEqual(rows.map(() => [users[user], 'DENY']));
+      await prisma.auditLog.deleteMany({ where: { tenantId } });
+    }
+  });
+
+  it('denetim izi yazılamazsa hiçbir belge verilmez; hata numarayı taşımaz', async () => {
+    jest.spyOn(app.get(AuditService, { strict: false }), 'logInTransaction').mockRejectedValue(new Error('iz yazılamadı'));
+    for (const route of ROUTES) {
+      const { status, content } = await call('assigned', route);
+      expect({ route: route.name, status, leaked: NUMBERS.test(content.toString('latin1')) }).toEqual({ route: route.name, status: 500, leaked: false });
+    }
+  });
+
+  it('numara basmayan belge iz bırakmaz, not taşımaz ve numarayı içermez', async () => {
+    const silent: Route[] = [
+      get('/template-engine/odeme-emri/case/:id'),
+      get('/template-engine/case/:id/pdf?type=odeme-emri', 'pdf'),
+      get('/template-engine/case/:id/word?type=icra-emri', 'word'),
+      get('/template-engine/itirazin-iptali/case/:id'),
+      get('/documents/case/:id/available-templates'),
+      { name: 'numarasız şablon', path: (i) => `/documents/case/${i.plain}/generate/${i.noNumberTemplate}` },
+      { ...post('/documents/case/:id/sale-request', () => ({ assetDetails: {} })), name: 'satış talebi' },
+    ];
+    for (const route of silent) {
+      const text = await document('unassigned', route);
+      expect({ route: route.name, leaked: NUMBERS.test(text), notice: text.includes(stripWhitespace(NOT_ALLOWED)) }).toEqual({ route: route.name, leaked: false, notice: false });
+    }
+    expect(await accesses()).toEqual([]);
+  });
+});

@@ -1,10 +1,12 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from "../case/due-canonical-overlay";
 import { TemplateService, DocumentData } from "./template.service";
 import { TDocumentDefinitions } from "pdfmake/interfaces";
 import { resolveClientAddress } from "../client/client-address-resolver";
 import { effectiveClientIdentityNo } from "../client/client-effective-identity";
+import { protectCaseDocumentClients, xmlCommentText, type CaseDocumentIdentityAccess } from "../client/client-document-identity";
+import { AuditService } from "../audit/audit.service";
 
 @Injectable()
 export class DocumentService {
@@ -13,7 +15,8 @@ export class DocumentService {
 
   constructor(
     private prisma: PrismaService,
-    private templateService: TemplateService
+    private templateService: TemplateService,
+    @Optional() private readonly auditService: AuditService = new AuditService(prisma),
   ) {
     // pdfmake için basit bir yaklaşım kullanacağız
   }
@@ -32,7 +35,8 @@ export class DocumentService {
   /// - DocumentService.generateIhbarname89_3() → 89/3 ihbarname verisi
   /// - DocumentService.generateAlacakHacziTalebi() → alacak haczi talebi verisi
   /// </remarks>
-  async prepareDocumentData(caseId: string, tenantId?: string): Promise<DocumentData> {
+  // Y-60 (16-A): `identityAccess` yalnız alacaklı numarasını basan belgede verilir; verilmezse numara maskeli kalır.
+  async prepareDocumentData(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess): Promise<DocumentData> {
     // CLIENT-SEC-H2B: fail-closed (CLIENT-SEC-H1 S2 / template-engine.service.ts::getCaseData'nın
     // aynı deseni). Opsiyonel-tenantId fail-open fallback KALDIRILDI; tüm production çağıranlar
     // zaten zorunlu tenantId geçiriyor (doğrulandı) — bu yalnız gelecekteki bir çağıran unutursa
@@ -75,6 +79,9 @@ export class DocumentService {
       throw new BadRequestException("Operasyonel çıktı için aktif borçlu bulunmuyor");
     }
     const lawyer = caseData.lawyers[0]?.lawyer;
+    const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
+      this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [], identityAccess,
+    );
     
     // Alacak kalemlerinden toplam hesapla — onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): Due'daki eski
     // tutar yerine kalemin onaylı tutarı; bağlı kalemi iptal / feragat edilmiş Due toplanmaz. Tür sınıfları DEĞİŞMEDİ.
@@ -119,7 +126,7 @@ export class DocumentService {
       creditor: {
         name: caseData.client?.name || "Alacaklı",
         // K-EK-20: birleşik kimlik etkin türden; şirkete dönmüş kayıtta eski TCKN basılmaz.
-        identityNo: (caseData.client && effectiveClientIdentityNo(caseData.client)) || undefined,
+        identityNo: (creditorClient && effectiveClientIdentityNo(creditorClient)) || undefined,
         // CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 (kök neden düzeltmesi) →
         // CLIENT-ARC-07-OFFICIAL-CONSUMER-ADAPTER-I07 (kaynak-otorite retarget'ı, owner GO):
         // artık ORTAK `resolveClientAddress()` kullanılır — yapısal ClientAddress satırı
@@ -135,6 +142,7 @@ export class DocumentService {
           addresses: (caseData.client as any)?.addresses,
         }).line || undefined,
       },
+      ...(identityNotice ? { identityNotice } : {}),
       debtor: {
         name: debtor?.name || "Borçlu",
         identityNo: debtor?.identityNo || undefined,
@@ -166,8 +174,8 @@ export class DocumentService {
   /// Çağrıldığı yerler:
   /// - DocumentController.getPaymentOrder() → GET /documents/case/:caseId/payment-order (ödeme emri PDF)
   /// </remarks>
-  async generatePaymentOrder(caseId: string, tenantId?: string): Promise<Buffer> {
-    const data = await this.prepareDocumentData(caseId, tenantId);
+  async generatePaymentOrder(caseId: string, tenantId?: string, actorUserId?: string): Promise<Buffer> {
+    const data = await this.prepareDocumentData(caseId, tenantId, { actorUserId, document: 'ODEME_EMRI', format: 'PDF' });
     const docDefinition = this.templateService.getPaymentOrderTemplate(data);
     return this.generatePdf(docDefinition);
   }
@@ -216,12 +224,12 @@ export class DocumentService {
   /// Çağrıldığı yerler:
   /// - DocumentController.getUyapXml() → GET /documents/case/:caseId/uyap-xml (UYAP XML belge üretimi)
   /// </remarks>
-  async generateUyapXml(caseId: string, tenantId?: string): Promise<string> {
-    const data = await this.prepareDocumentData(caseId, tenantId);
+  async generateUyapXml(caseId: string, tenantId?: string, actorUserId?: string): Promise<string> {
+    const data = await this.prepareDocumentData(caseId, tenantId, { actorUserId, document: 'UYAP_XML', format: 'XML' });
 
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <IcraTakip>
-  <DosyaNo>${data.fileNumber}</DosyaNo>
+${data.identityNotice ? `  <!--${xmlCommentText(data.identityNotice)}-->\n` : ""}  <DosyaNo>${data.fileNumber}</DosyaNo>
   <TakipTuru>${data.formType || "GENEL"}</TakipTuru>
   <Alacakli>
     <AdSoyad>${data.creditor.name}</AdSoyad>

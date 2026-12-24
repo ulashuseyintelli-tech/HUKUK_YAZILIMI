@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { create } from 'xmlbuilder2';
+import { xmlCommentText } from '../client/client-document-identity';
 import {
   UyapETakipDosyasi,
   UyapTakipTalebi,
@@ -215,6 +216,7 @@ export class UyapXmlBuilderService {
 
   private addTakipTalebiNode(parent: any, talep: UyapTakipTalebi): void {
     const node = parent.ele('takipTalebi');
+    if (talep.kimlikNotu) node.com(xmlCommentText(talep.kimlikNotu));
     node.ele('dosyaBelirleyici').txt(talep.dosyaBelirleyici);
     node.ele('dosyaTuru').txt(talep.dosyaTuru);
     node.ele('takipTuru').txt(talep.takipTuru);
