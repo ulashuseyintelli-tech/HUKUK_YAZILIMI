@@ -60,6 +60,8 @@ beforeEach(() => {
 it('sunucu müvekkili pasif bildirirse neden ekranda yazar', async () => {
   show({ clientInactive: true });
   expect(await screen.findByTestId('financial-disclosure-client-inactive')).toHaveTextContent(DISCLOSURE_CLIENT_INACTIVE_TEXT);
+  // Müvekkili etkinleştiren ekran yok; uyarı yapılamayan adımı yapılabilir gibi göstermez.
+  expect(screen.getByTestId('financial-disclosure-client-inactive')).toHaveTextContent(/Etkinleştirme şu anda uygulama ekranlarından yapılamıyor\.$/);
 });
 
 it('müvekkil etkinse neden yazılmaz', async () => {

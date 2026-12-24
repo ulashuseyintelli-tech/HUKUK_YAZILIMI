@@ -70,7 +70,7 @@ describe('ClientNotificationService bulk email security', () => {
 
     expect(sendMail.mock.calls.map(([mail]) => mail.to)).toEqual(['client-1@example.com']);
     expect(result.details).toMatchObject({ sent: 1, failed: 1, rejectedInactive: 1 });
-    expect(result.details.errors).toEqual([expect.stringContaining('Müvekkil pasif; ileti gönderilmedi')]);
+    expect(result.details.errors).toEqual([expect.stringMatching(/Müvekkil pasif; ileti gönderilmedi\..*Etkinleştirme şu anda uygulama ekranlarından yapılamıyor\.$/)]);
   });
 
   it.each([

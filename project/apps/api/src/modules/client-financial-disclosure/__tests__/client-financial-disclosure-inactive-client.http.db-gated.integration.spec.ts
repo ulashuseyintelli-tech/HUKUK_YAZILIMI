@@ -39,7 +39,7 @@ describeDb('Owner kararı 3 — pasif müvekkile mali bildirim (HTTP + gerçek P
   const uForeign = `ic-fp-${S}`;
 
   const CLIENT_INACTIVE = 'DISCLOSURE_PUBLICATION_CLIENT_INACTIVE';
-  const INACTIVE_TEXT = /^Müvekkil pasif.*gönderilmedi.*etkinleştirin/;
+  const INACTIVE_TEXT = /^Müvekkil pasif.*gönderilmedi.*etkinleştirin\. Etkinleştirme şu anda uygulama ekranlarından yapılamıyor\.$/;
   const setActive = (isActive: boolean) => prisma.client.update({ where: { id: clA }, data: { isActive } });
 
   const providerCalls: Array<{ to: string }> = [];
