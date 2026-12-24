@@ -387,6 +387,8 @@ src/modules/expense-request/__tests__/expense-unpaid-cancellation.http.db-gated.
 src/modules/expense-request/__tests__/expense-correction-authority.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-payment-remaining.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-payment-remaining-race.db-gated.integration.spec.ts
+# T-3 olcum boslugu: masraf e-postasi / hatirlatma ile odeme ve iptal yarisi (iki yon, pg_blocking_pids); gec gelen sonuc durumu ezmez, odeme kaybolmaz, en cok bir e-posta - gercek HTTP + disposable PostgreSQL + yerel sahte SMTP.
+src/modules/expense-request/__tests__/expense-send-payment-race.http.db-gated.integration.spec.ts
 # FINAL R03 B02-EK-3 / K-EK-05: odeme, mahsup ve iadenin alti siralamasi ayni ekran bilgisini verir (kayitli durum degismez); kalan bitince gorevler kapanir, ters kayit sistemin kapattigi gorevi yeniden acar; kismi odeme e-postasinin kapanis alani - gercek HTTP + disposable PostgreSQL.
 src/modules/expense-request/__tests__/expense-settlement-order.http.db-gated.integration.spec.ts
 # F07 K11 (devami): kalani mahsup ya da masraf iadesiyle biten talebin bekleyen gonderim ve hatirlatma onaylari ayni islemde denetimli kapanir - gercek HTTP + gercek modul baglari + disposable PostgreSQL.
