@@ -312,6 +312,22 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
       expect((await statements(f.clientId)).map((s) => s.status)).toEqual(['SUPERSEDED', 'ACTIVE']);
     });
 
+    it('gönderim kapalıyken bekletilmiş eski ekstrenin çıkışı var: koşu insana bırakır, yetkili yeniler, sonraki koşu yalnız yeni sürümü gönderir', async () => {
+      const f = await seed();
+      const id = await oldStatement(f.clientId);
+      process.env.OUTBOUND_MESSAGING_DISABLED = '1';
+      expect((await run(f.clientId))[0].outcome).toBe('SKIPPED_OUTBOUND_DISABLED');
+      delete process.env.OUTBOUND_MESSAGING_DISABLED;
+      await share(f.caseId);
+      expect((await run(f.clientId))[0]).toMatchObject({ outcome: 'RECONCILIATION_REQUIRED', reason: RENEWAL });
+      expect(mail).not.toHaveBeenCalled();
+      expect((await post(`/client-statements/${id}/supersede`, body)).status).toBe(201);
+      expect((await run(f.clientId))[0].outcome).toBe('DELIVERED');
+      expect(mail).toHaveBeenCalledTimes(1);
+      const [, fresh] = await statements(f.clientId);
+      expect(await db.clientStatementDeliveryLedger.findMany({ where: { clientId: f.clientId, status: 'SENT' }, select: { statementId: true } })).toEqual([{ statementId: fresh.id }]);
+    });
+
     it('teslimi başlamış eski ekstre ne koşuda ne yetkili tekrarında ne yeniden açmada gider; insana tek görev kalır', async () => {
       const f = await seed();
       const id = await oldStatement(f.clientId);
