@@ -184,7 +184,8 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
 
   it('yetersiz bakiye → debit() ile birebir aynı red (politika icat edilmez)', async () => {
     const { service } = buildHarness({ balance: D(100) });
-    await expect(service.postExpenseActual('tenant-1', 'case-1', dto, 'u')).rejects.toThrow('Yetersiz bakiye');
+    // FINAL-R04: tutarlar Türkçe biçimde yazılır ("1750.5 TRY" değil).
+    await expect(service.postExpenseActual('tenant-1', 'case-1', { ...dto, amount: 1750.5 }, 'u')).rejects.toThrow('Yetersiz bakiye. Mevcut: 100,00 TL, Gerekli: 1.750,50 TL');
   });
 
   // F07 R03 PR-8 (8.2): okuma ile yazım arasında bakiye değişirse (ör. satır kilidiyle çalışan ödeme ters kaydı)
