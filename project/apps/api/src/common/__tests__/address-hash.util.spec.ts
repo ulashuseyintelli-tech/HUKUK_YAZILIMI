@@ -80,12 +80,18 @@ describe('RFA-006 findOrCreateDebtorAddress dedup', () => {
   it('race: create P2002 → tekrar findFirst ile mevcut döner (created=false)', async () => {
     const db = {
       debtorAddress: {
-        findFirst: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'A4' }),
+        findFirst: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'A4', ...addr }),
         create: jest.fn().mockRejectedValue({ code: 'P2002' }),
       },
     };
     const res = await findOrCreateDebtorAddress(db, addr);
     expect(res.created).toBe(false);
     expect(res.address.id).toBe('A4');
+  });
+
+  it('aynı metin, farklı ülke → özet eşleşse de mevcut satır verilmez; yazılmamış ülke Türkiye sayılır', async () => {
+    const find = (row: object) => ({ debtorAddress: { findFirst: jest.fn().mockResolvedValue({ id: 'A5', ...addr, ...row }), create: jest.fn().mockResolvedValue({ id: 'YENI' }), updateMany: jest.fn() } });
+    expect((await findOrCreateDebtorAddress(find({ country: 'Almanya' }), addr)).address.id).toBe('YENI');
+    expect((await findOrCreateDebtorAddress(find({ country: 'Türkiye' }), addr)).address.id).toBe('A5');
   });
 });

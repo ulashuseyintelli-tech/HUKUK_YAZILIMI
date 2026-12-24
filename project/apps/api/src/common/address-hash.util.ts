@@ -61,8 +61,10 @@ export function computeAddressHash(a: NormalizableAddress): string | null {
   return sha256(normalizeAddress(a));
 }
 
+/** Aynı sokak, ilçe, il ve ülke; yazılmamış ülke Türkiye'dir. */
 const sameText = (a: NormalizableAddress, b: NormalizableAddress) =>
-  (["street", "district", "city"] as const).every((field) => foldField(a[field]) === foldField(b[field]));
+  (["street", "district", "city"] as const).every((field) => foldField(a[field]) === foldField(b[field])) &&
+  (foldField(a.country) || TURKEY) === (foldField(b.country) || TURKEY);
 
 /**
  * Adres find-or-create (idempotent dedup). data.debtorId + adres alanlarından hash hesaplar:
@@ -98,7 +100,7 @@ export async function findOrCreateDebtorAddress(
       const again = await db.debtorAddress.findFirst({
         where: { debtorId: data.debtorId, addressHash: hash },
       });
-      if (again) return { address: again, created: false };
+      if (again && sameText(again, data)) return { address: again, created: false };
     }
     throw e;
   }
