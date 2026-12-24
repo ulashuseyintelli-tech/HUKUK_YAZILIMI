@@ -663,7 +663,7 @@ describe('ClientActionsTab', () => {
     apiMock.getClientOperatingSnapshot.mockReturnValue(new Promise(() => {}));
 
     const { rerender } = render(<ClientActionsTab clientId="client-1" />);
-    expect(screen.getByRole('status', { name: /Islemler yukleniyor/i })).toBeTruthy();
+    expect(screen.getByRole('status', { name: "İşlemler yükleniyor" })).toBeTruthy();
     expect(screen.getByText(/lemler y.*kleniyor/i)).toBeTruthy();
 
     apiMock.getClientActionCatalog.mockRejectedValue(new Error('failed'));

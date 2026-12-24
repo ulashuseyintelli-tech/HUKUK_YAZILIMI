@@ -221,7 +221,7 @@ export function ClientActionsTab({ clientId, onNavigateActivity }: ClientActions
 
   if (state === 'loading') {
     return (
-      <div className="flex items-center justify-center rounded-lg border bg-gray-50 py-8 text-sm text-gray-500" role="status" aria-label="Islemler yukleniyor">
+      <div className="flex items-center justify-center rounded-lg border bg-gray-50 py-8 text-sm text-gray-500" role="status" aria-label="İşlemler yükleniyor">
         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
         İşlemler yükleniyor...
       </div>
@@ -936,7 +936,7 @@ function ActionItem({
       {templateNotificationResult && (
         <div className={`mt-4 rounded-lg border p-3 ${templateNotificationStatusClass(templateNotificationResult.status)}`}>
           <p className="text-sm font-medium">{templateNotificationStatusText(templateNotificationResult)}</p>
-          <p className="mt-1 text-xs opacity-80">Sablon: {TEMPLATE_NOTIFICATION_OPTIONS.find((option) => option.value === templateNotificationResult.templateCode)?.label ?? templateNotificationResult.templateCode}</p>
+          <p className="mt-1 text-xs opacity-80">Şablon: {TEMPLATE_NOTIFICATION_OPTIONS.find((option) => option.value === templateNotificationResult.templateCode)?.label ?? templateNotificationResult.templateCode}</p>
           <p className="mt-1 text-xs opacity-80">Alıcı, ileti metni ve gönderim hatasının ayrıntısı burada gösterilmez.</p>
         </div>
       )}
