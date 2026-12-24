@@ -417,6 +417,18 @@ describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık
       expect((await post(`/cases/${w.c.c4}/debtors`, { debtorId: d.id })).body.selectedAddressId).toBe(own);
     });
 
+    it.each(["adres ucu", "borçlu listesi ucu"])("yakının adresinin türü MERNİS yapılınca satır TK 21/2 adayı olmaz (%s); saha borçluya ait olduğunu doğrulayınca olur", async (path) => {
+      const d = await debtor();
+      await answer(await uyapQuery(d.link, "AILE"), { status: "COMPLETED", addresses: [{ fullAddress: "Sentetik Tür Sk. 1", city: "Ankara" }] });
+      const [{ id }] = await rows(d.id);
+      const [url, body] = path === "adres ucu" ? [`/addresses/${id}`, { type: "MERNIS" }] : [`/debtors/${d.id}/addresses/${id}`, { addressType: "MERNIS", isMernis: true }];
+      expect((await put(url, body)).status).toBe(200);
+      expect(await row(id)).toMatchObject({ type: "MERNIS", canApply21_2: false, verified: false });
+      expect((await post(`/addresses/${id}/tk21-2`, { muhtarDeliveryDate: "2026-12-01", doorPostingDate: "2026-12-01", noticeDate: "2026-12-01" })).status).toBe(400);
+      expect((await post(`/debtors/${d.id}/intelligence`, { addressId: id, caseId: w.c.c4, intelType: "LOCATION_VERIFICATION", result: "VERIFIED_PRESENT" })).status).toBe(201);
+      expect(await row(id)).toMatchObject({ canApply21_2: true, verified: true, tk21_2Eligibility: null });
+    });
+
     it("yetkili yazısı (ticaret sicili) da aynı kuraldadır", async () => {
       const d = await debtor("COMPANY");
       await respondLetter(await letter(d.link, "TICARET_SICILI", "YETKILI_SORGU"), { addresses: [{ fullAddress: "Sentetik Yetkili Sk. 1", city: "Ankara" }] });

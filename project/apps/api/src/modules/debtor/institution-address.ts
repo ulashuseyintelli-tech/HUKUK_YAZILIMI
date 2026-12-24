@@ -3,6 +3,7 @@ import type { PrismaService } from "@/prisma/prisma.service";
 import { computeAddressHash, findOrCreateDebtorAddress, foldField } from "@/common/address-hash.util";
 
 import { recordAddressHistory } from "./address-edit";
+import { typeDerivedFields } from "./address-legal-rules";
 import { addressConfidenceScore, isInstitutionAddressSource, unattributedResponseReference } from "./address-verification-basis";
 
 export interface InstitutionAddress {
@@ -117,6 +118,7 @@ export async function recordInstitutionAddress(
       where: { id: target.id, verified: false, updatedAt: target.updatedAt },
       data: {
         source,
+        canApply21_2: typeDerivedFields(target.type).canApply21_2,
         verified: true,
         verifiedAt: new Date(),
         verifiedSource: data.verifiedSource,

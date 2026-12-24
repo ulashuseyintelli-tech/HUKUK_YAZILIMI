@@ -64,7 +64,7 @@ describe("DebtorService.createIntelligence (transaction)", () => {
 
   it("PRESENT + addressId + açık INTEL görev → kayıt + adres besleme + görev MANUAL COMPLETED", async () => {
     const prisma = buildPrisma({
-      address: { id: "a1", verified: false, verifiedSource: null, confidenceScore: 10, riskFlags: [] },
+      address: { id: "a1", type: "DECLARED", verified: false, verifiedSource: null, confidenceScore: 10, riskFlags: [] },
       task: { id: "tk", status: "PENDING" },
     }) as any;
     const svc = new DebtorService(prisma, { logInTransaction: jest.fn().mockResolvedValue(undefined), log: jest.fn().mockResolvedValue(undefined) } as any, {} as any);

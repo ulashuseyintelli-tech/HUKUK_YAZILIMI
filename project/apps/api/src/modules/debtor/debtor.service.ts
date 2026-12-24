@@ -47,6 +47,7 @@ import {
   verifiedTextChanges,
   verifiedSourceAfterEdit,
   withAddressVerificationBasis,
+  typeColumnsFor,
 } from "./address-verification-basis";
 import { addressFullText, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
@@ -1390,7 +1391,11 @@ export class DebtorService {
         if (upd) {
           await tx.debtorAddress.update({
             where: { id: dto.addressId },
-            data: { ...upd, ...(upd.verified === undefined ? {} : { verifiedAt: upd.verified ? new Date() : null }) } as any,
+            data: {
+              ...upd,
+              ...(upd.verified === undefined ? {} : { verifiedAt: upd.verified ? new Date() : null }),
+              ...(upd.verified ? { canApply21_2: typeDerivedFields(address.type).canApply21_2 } : {}), // artık borçluya ait
+            } as any,
           });
           if (upd.verified || (address.verified && upd.verified === false)) {
             await recordAddressHistory(tx, tenantId, address, upd.verified ? "VERIFIED" : "VERIFICATION_REMOVED", upd.verified, userId);
@@ -1685,7 +1690,7 @@ export class DebtorService {
         data: {
           ...restDto,
           verifiedSource: verifiedSourceAfterEdit(address, dto),
-          ...(canonicalUpd ? { type: canonicalUpd.type, source: nextSource, ...typeDerivedFields(canonicalUpd.type) } : {}),
+          ...(canonicalUpd ? { type: canonicalUpd.type, source: nextSource, ...typeColumnsFor(address, canonicalUpd.type) } : {}),
           ...(unsupported ? { verified: false, confidenceScore: addressConfidenceScore(nextSource, false) } : {}),
           ...(unsupported || !address.verified ? { verifiedAt: null } : {}), // doğrulanmamış satır doğrulama tarihi taşımaz
         },

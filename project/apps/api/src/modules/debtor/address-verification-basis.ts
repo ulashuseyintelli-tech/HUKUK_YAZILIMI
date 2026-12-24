@@ -1,6 +1,6 @@
 import { AddressSource, AddressType } from "@prisma/client";
 import { foldField } from "@/common/address-hash.util";
-import { addressLegalStatus, AddressLegalStatus, usableByDefault } from "./address-legal-rules";
+import { addressLegalStatus, AddressLegalStatus, typeDerivedFields, usableByDefault } from "./address-legal-rules";
 
 /**
  * Elle doğrulamanın `DebtorAddress.verifiedSource` dayanağı (FINAL R03 düzeltmesi 2-C, Y-30). Sütunun öteki değerleri: 'FIELD' (saha),
@@ -119,6 +119,12 @@ export function addressVerificationFields(address: AddressRow): AddressLegalStat
   };
   return { ...origin, ...addressLegalStatus({ ...address, ...origin }) };
 }
+
+/** Mevcut satıra tür yazılırken türe bağlı sütunlar: borçluya ait sayılmayan adresin türü ne yapılırsa yapılsın TK 21/2 adayı yazılmaz. */
+export const typeColumnsFor = (address: AddressRow, type: AddressType) => {
+  const fields = typeDerivedFields(type);
+  return { ...fields, canApply21_2: fields.canApply21_2 && !addressVerificationFields(address).responseOrigin };
+};
 
 /** Yanıta gömülen tek adres satırı (dosya borçlusunun seçili adresi gibi). */
 export const withAddressFields = <A extends AddressRow>(address: A) => ({ ...address, ...addressVerificationFields(address) });

@@ -29,6 +29,7 @@ import {
   misstatesInstitution,
   verifiedSourceAfterEdit,
   verifiedTextChanges,
+  typeColumnsFor,
 } from "./address-verification-basis";
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
 import { AuditService } from "@/modules/audit/audit.service";
@@ -265,7 +266,7 @@ export class AddressService {
         manuallyVerified,
         data: {
           ...addressDto,
-          ...(addressDto.type ? typeDerivedFields(addressDto.type) : {}),
+          ...(addressDto.type ? typeColumnsFor(address, addressDto.type) : {}),
           verified,
           verifiedAt: manuallyVerified ? new Date() : verified ? address.verifiedAt : null, // doğrulanmamış satır doğrulama tarihi taşımaz
           verifiedSource,
