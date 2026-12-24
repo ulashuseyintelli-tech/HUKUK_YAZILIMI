@@ -145,8 +145,8 @@ describeDb("F03-A2 — müvekkil eksik-bilgi görevinin yeniden doğuşu görev 
         const until = Date.now() + 5000;
         while (!blocked && Date.now() < until) {
           const [row] = await tx.$queryRaw<{ waiting: boolean }[]>`
-            SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-              WHERE datname = current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting`;
+            SELECT EXISTS (SELECT 1 FROM pg_locks
+              WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting`;
           blocked = row.waiting;
           if (!blocked) await new Promise(resolve => setTimeout(resolve, 25));
         }

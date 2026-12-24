@@ -374,8 +374,7 @@ dbDescribe('K7.3 — real JWT/HTTP, bounded grants and atomic lifecycle on dispo
         const until = Date.now() + 4000;
         while (Date.now() < until) {
           const [row] = await tx.$queryRaw<{ blocked: boolean }[]>`
-            SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
-              AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`;
+            SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`;
           if (row.blocked) return tx.$queryRaw<{ id: string }[]>`
             SELECT "id" FROM "User" WHERE "id" = ${actorId} FOR UPDATE SKIP LOCKED`;
           await new Promise(resolve => setTimeout(resolve, 20));

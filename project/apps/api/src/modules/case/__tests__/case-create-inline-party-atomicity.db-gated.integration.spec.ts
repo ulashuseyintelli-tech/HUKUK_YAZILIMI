@@ -214,8 +214,7 @@ describeWithDatabase('DAR ATOMİKLİK — gerçek DB üzerinde geri alma', () =>
       const until = Date.now() + 5000;
       while (!done && Date.now() < until) {
         const [other] = await tx.$queryRaw<{ waiting: boolean }[]>`
-          SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
-            AND pg_backend_pid()=ANY(pg_blocking_pids(pid))) AS waiting`;
+          SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))) AS waiting`;
         if (other.waiting) return;
         await new Promise(resolve => setTimeout(resolve, 20));
       }
