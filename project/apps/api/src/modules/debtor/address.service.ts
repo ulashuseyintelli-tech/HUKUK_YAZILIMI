@@ -356,12 +356,12 @@ export class AddressService {
         serviceHistory: {
           ...(caseFilter ? { where: { caseDebtor: { case: caseFilter } } } : {}),
           orderBy: { createdAt: "desc" },
-          take: 1,
         },
       },
     }));
+    const attempts = await attemptsInForce(this.prisma, tenantId, addresses.flatMap((addr) => addr.serviceHistory));
 
-    return addresses.map((addr) => this.toDTO(addr, addr.serviceHistory[0]));
+    return addresses.map((addr) => this.toDTO(addr, attempts.find((row) => row.addressId === addr.id)));
   }
 
   /**

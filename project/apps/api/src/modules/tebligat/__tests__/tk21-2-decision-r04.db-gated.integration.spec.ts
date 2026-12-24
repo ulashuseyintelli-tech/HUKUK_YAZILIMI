@@ -206,6 +206,14 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
       expect((await chain(w)).chainStatus).not.toBe("DELIVERED"); // geri alınan muhtar satırı "tebligat tamamlandı" saymaz
     });
 
+    it("adres kartı geri alınan muhtar sonucunu o adresin son tebligatı diye göstermez", async () => {
+      const { w, first, second, ids } = await two(false);
+      await decide(second.id);
+      await w.left(ids.b); // borçlu a'nın sonucuna döner
+      const shown = (await chain(w)).addresses.map(({ address }) => [address.id, address.lastNotificationResult?.status]);
+      expect(Object.fromEntries(shown)).toEqual({ [first.id]: "MUHTAR", [second.id]: undefined });
+    });
+
     it("mesaj borçluda ne kaldığını söyler", async () => {
       const { w, first, ids } = await two();
       await decide(first.id);
