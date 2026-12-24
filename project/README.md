@@ -99,7 +99,7 @@ OPENAI_API_KEY="sk-your-openai-api-key"
 ### 4. Veritabanı Kurulumu
 ```powershell
 pnpm db:generate
-pnpm db:push
+pnpm --filter @hukuk/api db:bootstrap
 ```
 
 ### 5. Geliştirme Sunucusu
@@ -211,7 +211,8 @@ Sistem aşağıdaki kuralları otomatik uygular:
 | `pnpm build` | Production build |
 | `pnpm test` | Testleri çalıştır |
 | `pnpm db:generate` | Prisma client |
-| `pnpm db:push` | Şema uygula |
+| `pnpm --filter @hukuk/api db:bootstrap` | Boş veritabanında ilk kurulum (migration + örnek veri) |
+| `pnpm db:push` | Şema uygula (yalnız geliştirme; veritabanı varsayılanlarının tamamını kurmaz) |
 | `pnpm db:studio` | Prisma Studio |
 | `pnpm --filter @hukuk/api test` | API testlerini çalıştır |
 

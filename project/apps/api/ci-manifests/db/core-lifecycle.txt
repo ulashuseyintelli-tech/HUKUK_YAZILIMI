@@ -60,6 +60,8 @@ src/modules/office-lifecycle/__tests__/passive-card-history-d03e.http.db-gated.i
 src/modules/office-lifecycle/__tests__/lifecycle-concurrency.db-gated.integration.spec.ts
 src/modules/person-absence/__tests__/person-absence.db-gated.integration.spec.ts
 src/modules/staff/__tests__/staff-account-reopen-o5b.http.db-gated.integration.spec.ts
+# F03 kisitli profil: personel ekleme uc mali sutuna yazmaz (belgeli haklarin sentetik rolu).
+src/modules/staff/__tests__/staff-create-f03-finance-columns.http.db-gated.integration.spec.ts
 src/modules/office/__tests__/office-contact-g1g2.http.db-gated.integration.spec.ts
 src/modules/poa/__tests__/poa-tenant-safety.db-gated.integration.spec.ts
 # Intake delivery replay target/payload identity and real unique-key race recovery.
