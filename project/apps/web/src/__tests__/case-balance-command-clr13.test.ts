@@ -16,6 +16,10 @@ describe('CL-R13 existing balance SDK command boundary', () => {
     await expect(api.debitCaseBalance('case-1',command)).resolves.toEqual(result);
     expect(call).toHaveBeenCalledWith('/cases/case-1/balance/debit',{method:'POST',body:JSON.stringify(command)});
   });
+  it('masraf kapsamı eksik kişinin bakiyesiz yanıtı sahte 0 değil null ve neden olarak aynen taşınır (Y-78)', async () => {
+    const result={success:true,newBalance:null,ledgerId:'debit',isLow:null,balanceNotice:'neden'};vi.spyOn(api as any,'request').mockResolvedValue(result);
+    await expect(api.debitCaseBalance('case-1',{amount:10,currency:'TRY',source:'manual'})).resolves.toEqual(result);
+  });
   it('preserves an explicit denial instead of reporting success', async () => {
     vi.spyOn(api as any,'request').mockRejectedValue(new Error('ADVANCE_WRITE_FORBIDDEN'));
     await expect(api.creditCaseBalance('case-1',{amount:100,currency:'TRY',source:'manual'},'key')).rejects.toThrow('ADVANCE_WRITE_FORBIDDEN');

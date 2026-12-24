@@ -58,9 +58,35 @@ export function expenseStatusBadge(status: string | null | undefined): ExpenseSt
 
 export const EXPENSE_PAST_DUE_TEXT = "Vadesi geçti";
 
+/**
+ * FINAL R03 F07 EK-3 — kayıtlı durumu "Gecikmiş" olan ama vadesi bulunmayan (eski) talebin notu. Rozet ve kayıt değişmez.
+ * `dueDate === undefined`: sunucu alanı göndermedi (eski yanıt); bilinmeyen vade "yok" diye yazılmaz.
+ */
+export const EXPENSE_NO_DUE_DATE_TEXT = "vade tanımlı değil";
+
+export function expenseOverdueWithoutDueDate(row: { dueDate?: string | null }, shownStatus: string | null | undefined): boolean {
+  return shownStatus === "OVERDUE" && row.dueDate === null;
+}
+
 /** Vade işareti: yalnız sunucunun `pastDue === true` yanıtı. Ekranda iptali doğrulanmış satır işaret taşımaz. */
 export function expenseRowPastDue(row: { pastDue?: boolean | null; dueDate?: string | null }, shownStatus: string | null | undefined): boolean {
   return row.pastDue === true && shownStatus !== "CANCELLED";
+}
+
+/** FINAL R03 F07 EK-4 — müvekkile gönderildiğinin kanıtı olmayan talepte vade geçmesi "müvekkil gecikti" diye okunmaz. */
+export const EXPENSE_PAST_DUE_NOT_SENT_TEXT = "Gönderilmedi; vadesi geçti";
+export const EXPENSE_PAST_DUE_UNCONFIRMED_TEXT = "Gönderim doğrulanmadı; vadesi geçti";
+
+/**
+ * Vade işaretinin metni. Ayrı metin yalnız sunucu `hasSendEvidence === false` dediğinde yazılır (alanı taşımayan eski yanıtta
+ * bugünkü metin). Son denemenin sonucu belirsizse "gönderilmedi" diye kesinleştirilmez; son deneme gönderilmişse
+ * (bildirim izi bırakmayan eski gönderim) bugünkü metin kalır.
+ */
+export function expensePastDueText(row: { hasSendEvidence?: boolean; lastEmailAttempt?: ExpenseLastEmailAttempt | null; auditInfoUnavailable?: boolean }): string {
+  // Deneme bilgisi okunamıyorsa "gönderilmedi" denmez (FINAL R03 Y-38).
+  if (row.auditInfoUnavailable === true) return EXPENSE_PAST_DUE_TEXT;
+  if (row.hasSendEvidence !== false || row.lastEmailAttempt?.result === "SENT") return EXPENSE_PAST_DUE_TEXT;
+  return row.lastEmailAttempt?.result === "UNCERTAIN" ? EXPENSE_PAST_DUE_UNCONFIRMED_TEXT : EXPENSE_PAST_DUE_NOT_SENT_TEXT;
 }
 
 export interface ExpenseLastEmailAttempt {
@@ -75,6 +101,9 @@ const dateText = (value: string | null | undefined): string => {
   const date = value ? new Date(value) : null;
   return date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString("tr-TR") : "tarih okunamadı";
 };
+
+/** FINAL R03 Y-38 — kısıtlı kurulumda sunucu bu iki bilgiyi okuyamaz; ekran "kayıt yok" / "geri alma yok" yerine bunu yazar. */
+export const EXPENSE_AUDIT_INFO_UNAVAILABLE_TEXT = "Gönderim denemesi ve ödeme geri alma bilgisi bu kurulumda okunamıyor.";
 
 export const EXPENSE_NO_SEND_RECORD_TEXT = "Gönderim kaydı yok";
 

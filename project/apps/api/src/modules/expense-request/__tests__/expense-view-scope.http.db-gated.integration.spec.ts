@@ -25,7 +25,7 @@ import { ExpenseRequestService } from '../expense-request.service';
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../expense-view-scope';
 
 /**
- * F02-B dilim 2 — masraf talebi LİSTE (GET /expense-requests) ve İSTATİSTİK (GET /expense-requests/stats) görünüm kapsamı.
+ * F02-B dilim 2 — masraf talebi LİSTE (GET /expense-requests) görünüm kapsamı (istatistik ucu FINAL R03 F07 EK-6 ile kaldırıldı).
  * GERÇEK HTTP (ExpenseRequestController + guard zinciri) + disposable PostgreSQL. Owner kararları (29–30.10.2026):
  *  - İki ayrı anahtar; masraf için `office.expenses.view_all` (F02-B-1 #3047). DENY > ALLOW > NONE.
  *  - Varsayılan kapsam = dosya bağı (CaseLawyer / CaseStaff canView) ∪ oluşturan ∪ onaylayan. Masraf talebi her zaman
@@ -33,7 +33,7 @@ import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../expense-view-s
  *  - ADMIN rolü, rütbe, ReportingLine kapsam ÜRETMEZ; ADMIN/PARTNER'a otomatik grant YOK.
  *  - Geçiş G3: kapsam ETKİNLEŞTİRMESİ ayrı yayın yetkisi → env bayrağı `OFFICE_EXPENSE_VIEW_SCOPE_ENABLED`; KAPALI iken
  *    bugünkü davranış (büro geneli) KORUNUR ve burada karakterize edilir.
- * Kapsam dışı kaydın varlığı sızmaz: liste 200 + boş; istatistik sıfır. Filtreler (caseId/clientId/status) kapsamla KESİŞİR.
+ * Kapsam dışı kaydın varlığı sızmaz: liste 200 + boş. Filtreler (caseId/clientId/status) kapsamla KESİŞİR.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) {
@@ -162,11 +162,6 @@ describeWithDisposableDb('F02-B dilim 2 — masraf liste/istatistik görünüm k
     expect(res.status).toBe(200);
     return (res.body as Array<{ id: string }>).map((r) => r.id).sort();
   };
-  const stats = async (actor: string, query = '') => {
-    const res = await http().get(`/expense-requests/stats${query}`).set('x-test-user-id', actor);
-    expect(res.status).toBe(200);
-    return res.body as { pending: number; sent: number; received: number; totalReceived: number | string };
-  };
   const ids = (...keys: Array<keyof typeof e>) => keys.map((k) => e[k]).sort();
   const ALL = () => ids('e1', 'e2', 'e3', 'e4');
 
@@ -175,10 +170,8 @@ describeWithDisposableDb('F02-B dilim 2 — masraf liste/istatistik görünüm k
       delete process.env[EXPENSE_VIEW_SCOPE_FLAG];
     });
 
-    it('kartsız, bağsız USER büro genelini görür; istatistik büro geneli (etkinleştirme ayrı yayın kararı)', async () => {
+    it('kartsız, bağsız USER büro genelini görür (etkinleştirme ayrı yayın kararı)', async () => {
       expect(await list(u.nobody)).toEqual(ALL());
-      expect(await stats(u.nobody)).toMatchObject({ pending: 2, sent: 1, received: 1 });
-      expect(Number((await stats(u.nobody)).totalReceived)).toBe(400);
     });
 
     it('izin servisi/aktör olmadan da bayrak kapalıyken servis büro genelini döner (mevcut çağıranlar kırılmaz)', async () => {
@@ -194,48 +187,39 @@ describeWithDisposableDb('F02-B dilim 2 — masraf liste/istatistik görünüm k
 
     it('ADMIN rolü kapsam üretmez: kartsız ADMIN yalnız OLUŞTURDUĞU talepleri görür (E3 görünmez)', async () => {
       expect(await list(u.admin)).toEqual(ids('e1', 'e2', 'e4'));
-      expect(await stats(u.admin)).toMatchObject({ pending: 2, sent: 0, received: 1 });
     });
 
-    it('avukat kartı + CaseLawyer → yalnız o dosyanın talepleri; istatistik aynı kapsamda', async () => {
+    it('avukat kartı + CaseLawyer → yalnız o dosyanın talepleri', async () => {
       expect(await list(u.lawyer)).toEqual(ids('e1'));
-      const s = await stats(u.lawyer);
-      expect(s).toMatchObject({ pending: 1, sent: 0, received: 0 });
-      expect(Number(s.totalReceived)).toBe(0);
     });
 
-    it('personel kartı + CaseStaff(canView=true) → o dosya; canView=false → hiçbir şey (200 + boş liste, sıfır istatistik)', async () => {
+    it('personel kartı + CaseStaff(canView=true) → o dosya; canView=false → hiçbir şey (200 + boş liste)', async () => {
       expect(await list(u.staff)).toEqual(ids('e2'));
       expect(await list(u.staffNoView)).toEqual([]);
-      expect(await stats(u.staffNoView)).toMatchObject({ pending: 0, sent: 0, received: 0 });
     });
 
     it('oluşturan kendi talebini, onaylayan onayladığı talebi görür; bağsız USER hiçbir şey görmez', async () => {
       expect(await list(u.creator)).toEqual(ids('e3'));
       expect(await list(u.approver)).toEqual(ids('e4'));
-      expect(Number((await stats(u.approver)).totalReceived)).toBe(400);
       expect(await list(u.nobody)).toEqual([]);
     });
 
     it('view_all ALLOW → büro geneli; ALLOW + DENY → DENY baskın → varsayılan kapsam (burada boş)', async () => {
       expect(await list(u.allow)).toEqual(ALL());
-      expect(await stats(u.allow)).toMatchObject({ pending: 2, sent: 1, received: 1 });
       expect(await list(u.allowDeny)).toEqual([]);
-      expect(await stats(u.allowDeny)).toMatchObject({ pending: 0, sent: 0, received: 0 });
     });
 
     it('filtreler kapsamla KESİŞİR: kapsam dışı dosya için caseId filtresi boş döner; ALLOW için aynı filtre dolu', async () => {
       expect(await list(u.lawyer, `?caseId=${c.c2}`)).toEqual([]);
-      expect(await stats(u.lawyer, `?caseId=${c.c2}`)).toMatchObject({ pending: 0, sent: 0, received: 0 });
       expect(await list(u.allow, `?caseId=${c.c2}`)).toEqual(ids('e2'));
       expect(await list(u.admin, `?status=SENT`)).toEqual([]);
       expect(await list(u.creator, `?status=SENT`)).toEqual(ids('e3'));
       expect(await list(u.allow, `?clientId=${clientId}`)).toEqual(ALL());
     });
 
-    it('FAIL-CLOSED: aktör kimliği olmadan servis çağrısı 403 EXPENSE_VIEW_SCOPE_UNRESOLVED (liste de istatistik de)', async () => {
+    it('FAIL-CLOSED: aktör kimliği olmadan servis çağrısı 403 EXPENSE_VIEW_SCOPE_UNRESOLVED', async () => {
       await expect(service.findAll(tenantId, {})).rejects.toBeInstanceOf(ForbiddenException);
-      await expect(service.getStats(tenantId)).rejects.toMatchObject({ response: { code: 'EXPENSE_VIEW_SCOPE_UNRESOLVED' } });
+      await expect(service.findAll(tenantId, {})).rejects.toMatchObject({ response: { code: 'EXPENSE_VIEW_SCOPE_UNRESOLVED' } });
     });
   });
 });

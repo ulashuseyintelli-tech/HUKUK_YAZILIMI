@@ -347,6 +347,47 @@ describeDb("K-EK-09 — görev yazma kapsamı (gerçek HTTP + tek kullanımlık 
     });
   });
 
+  describe("Y-50 — dosyayı göremeyen kişiye elle atama engellenmez, uyarılır (resp yalnız c1'i, link yalnız c4'ü görür)", () => {
+    const WARNING = { code: "ASSIGNEE_CANNOT_VIEW_CASE", message: "Bu kişi dosyayı göremiyor; görevi tamamlayamaz." };
+    const create = (body: object, actor = w.u.link) => send("post", actor, "/tasks", { title: title(++seq), ...body });
+
+    it.each([["yalnız dosya kapsamı açık", false], ["iki kapsam açık", true]] as const)("oluşturma — %s: görev atanır ve uyarı döner; o kişi görevi gerçekten tamamlayamaz", async (_l, task) => {
+      flags(task, true);
+      const res = await create({ caseId: w.c.c4, assigneeId: w.u.resp });
+      expect([res.status, res.body.assigneeWarning]).toEqual([201, WARNING]);
+      expect((await db.task.findUniqueOrThrow({ where: { id: res.body.id } })).assigneeId).toBe(w.u.resp);
+      expect((await send("put", w.u.resp, `/tasks/${res.body.id}`, { status: "COMPLETED" })).status).toBe(404);
+    });
+
+    it("güncelleme: atanan ya da dosya değişince uyarı döner; aynı atamayı geri gönderen düzenleme uyarmaz", async () => {
+      const task = await mk({ createdById: w.u.link });
+      flags(false, true);
+      const put = async (body: object, actor = w.u.link) => {
+        const res = await send("put", actor, `/tasks/${task.id}`, body);
+        expect(res.status).toBe(200);
+        return res.body;
+      };
+      expect((await put({ assigneeId: w.u.resp })).assigneeWarning).toEqual(WARNING);
+      expect(await put({ title: "EK09 yeni başlık", assigneeId: w.u.resp, caseId: w.c.c4 })).not.toHaveProperty("assigneeWarning");
+      expect(await put({ caseId: w.c.c1 }, u.bothAll)).not.toHaveProperty("assigneeWarning"); // resp c1'i görür
+      expect((await put({ caseId: w.c.c4 }, u.bothAll)).assigneeWarning).toEqual(WARNING);
+      expect(await put({ assigneeId: null })).not.toHaveProperty("assigneeWarning");
+    });
+
+    it("dosyayı gören kişi, büro geneli dosya izni, atanansız ve dosyasız görev uyarı almaz; alan hiç gelmez", async () => {
+      flags(false, true);
+      for (const body of [{ caseId: w.c.c4, assigneeId: w.u.link }, { caseId: w.c.c4, assigneeId: u.bothAll }, { caseId: w.c.c4 }, { assigneeId: w.u.resp }]) {
+        const res = await create(body);
+        expect([res.status, "assigneeWarning" in res.body]).toEqual([201, false]);
+      }
+    });
+
+    it("dosya kapsamı kapalıyken yanıt bugünküyle aynıdır", async () => {
+      const res = await create({ caseId: w.c.c4, assigneeId: w.u.resp });
+      expect([res.status, "assigneeWarning" in res.body]).toEqual([201, false]);
+    });
+  });
+
   it("VIEWER dosyada avukat olsa da görev yazamaz (403); fiziksel silme herkese kapalı kalır (405)", async () => {
     const row = await mk();
     flags(true, true);

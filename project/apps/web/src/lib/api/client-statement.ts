@@ -147,4 +147,11 @@ export const CLIENT_STATEMENT_LINE_LABELS: Record<string, string> = {
   CLIENT_PAYOUT_SENT: 'Müvekkile Ödeme Yapıldı',
   EXPENSE_REQUESTED: 'Müvekkilden Masraf Talep Edildi',
   CLIENT_PAYMENT: 'Masraf Tahsil Edildi',
+  ADJUST: 'Düzeltme Kaydı',
 };
+
+/** Satırın işlem adı. Y-55: masraf tahsilatının geri alınması "Düzeltme Kaydı" türünde saklanır; adı kaynağından yazılır. */
+export function clientStatementLineLabel(line: Pick<ClientStatementLine, 'lineType' | 'refType'>): string {
+  if (line.refType === 'ExpensePaymentReversal') return 'Masraf Tahsilatı Geri Alındı';
+  return CLIENT_STATEMENT_LINE_LABELS[line.lineType] ?? line.lineType;
+}

@@ -383,6 +383,8 @@ src/modules/expense-request/__tests__/expense-payment-remaining.http.db-gated.in
 src/modules/expense-request/__tests__/expense-payment-remaining-race.db-gated.integration.spec.ts
 # FINAL R03 B02-EK-3 / K-EK-05: odeme, mahsup ve iadenin alti siralamasi ayni ekran bilgisini verir (kayitli durum degismez); kalan bitince gorevler kapanir, ters kayit sistemin kapattigi gorevi yeniden acar; kismi odeme e-postasinin kapanis alani - gercek HTTP + disposable PostgreSQL.
 src/modules/expense-request/__tests__/expense-settlement-order.http.db-gated.integration.spec.ts
+# F07 K11 (devami): kalani mahsup ya da masraf iadesiyle biten talebin bekleyen gonderim ve hatirlatma onaylari ayni islemde denetimli kapanir - gercek HTTP + gercek modul baglari + disposable PostgreSQL.
+src/modules/expense-request/__tests__/expense-settled-approval-closure.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-remaining-reserved.http.db-gated.integration.spec.ts
 # FINAL R03 K-EK-07: kapali / arsivdeki dosyada yeni masraf talebi (elle, paket, acilis, asama) gerekce ister; gerekcesiz istek hicbir satir yazmaz, gerekce CREATED denetim satirindadir; istek anahtari ve kapanis yarisi - gercek HTTP + disposable PostgreSQL.
 src/modules/expense-request/__tests__/expense-closed-case-reason.http.db-gated.integration.spec.ts
@@ -396,6 +398,7 @@ src/modules/expense-request/__tests__/expense-send-reminder-f07.http.db-gated.in
 src/modules/expense-request/__tests__/expense-reversal-past-due.http.db-gated.integration.spec.ts
 # F07 R03 PR-4: takip gorevi anahtari + tekillik; tam odeme / iptalde yalniz talebe bagli acik gorevlerin kapanisi (tamamlanmis / iptal / Kontrolde korunur), kapsam 409, kullanici kapanisi yarisi; gonderim hatasi gorevi gercek gonderim kanitiyla kapanir.
 src/modules/expense-request/__tests__/expense-task-closure.http.db-gated.integration.spec.ts
+src/modules/expense-request/__tests__/expense-task-assignee.http.db-gated.integration.spec.ts
 # F07 R03 PR-5: dosya ekrani masraf satiri okumalari (ortak kalan + para birimi, okuma anindaki vade gostergesi, son EMAIL_* sonucu, gonderim kaniti, ters cevrilmis odeme + islem anahtari ozeti, iptal satiri, buro siniri 404, gorunum kapsami) ve dosya listesi masraf kovalari ucu (rota golgesi, 100 kimlik siniri, kapsam).
 src/modules/expense-request/__tests__/expense-view-status.http.db-gated.integration.spec.ts
 # F07 R03 PR-9: cozulemeyen sablon alani GERCEK dagitici + gercek sablon satiriyla (gonderim engeli, ayri neden kodu, yalniz alan adlari; yerel SMTP ikamesi); istatistik ucunda RECEIVED sayiminin olcumu (karakterizasyon; olculdu, degistirilmedi; sayac tanimi ayri owner karari bekler; gorunum kapsami bayraginin iki degeri).
@@ -419,6 +422,7 @@ src/modules/expense-request/__tests__/slow-email-provider.db-gated.integration.s
 src/modules/expense-request/__tests__/outbound-messaging-disabled.db-gated.integration.spec.ts
 # FINAL R03 F09 K20: pasif muvekkile masraf e-postasi ve hatirlatma gitmez; ic onay tuketilmez
 src/modules/expense-request/__tests__/inactive-client-expense-email.db-gated.integration.spec.ts
+src/modules/expense-request/__tests__/package-expense-items.http.db-gated.integration.spec.ts
 # FINAL R03 F07 K1: masraf e-postasinda yalniz buronun varsayilan hesabi; hesabi degisen onay eski icerikle gonderilmez
 src/modules/expense-request/__tests__/office-payment-account.db-gated.integration.spec.ts
 # FINAL R03 F07 EK-8: gonderim kaniti olmayan talepte hatirlatma reddi; ic onay acilmaz, gonderim denenmez
@@ -445,6 +449,10 @@ src/modules/expense-request/__tests__/expense-payment-reversal.http.db-gated.int
 src/modules/case-balance/__tests__/finance-cards-payment.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): masraf avansi yazim uclari (kredi / dusum / gerceklesen masraf) dosya gorunum kapsami ister; kapsam disi 404 + avans / defter / yevmiye satiri degismez - gercek HTTP + disposable PostgreSQL.
 src/modules/case-balance/__tests__/case-balance-case-write-scope.http.db-gated.integration.spec.ts
+# Y-76: dosyanin avans bakiyesi ve hareketleri, dosyanin butun masraflarini goremeyene nedenli 403 verir; bayrak kapaliyken ek sorgu yok; dosya kapsaminin 404'u once - gercek HTTP + disposable PostgreSQL.
+src/modules/case-balance/__tests__/case-balance-expense-view-scope.http.db-gated.integration.spec.ts
+# Y-78: avans yazim yanitlari, yetersiz bakiye iletisi, UYAP hazirligi (3 uc) ve dosya silme reddi bakiye / talep adedi / toplam sizdirmaz; karar ve kayit ayni; bayrak kapaliyken ek sorgu yok - gercek HTTP + disposable PostgreSQL.
+src/modules/stage-trigger/__tests__/advance-disclosure-expense-view-scope.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): masraf blok gerekcesi olusturma / cozme / iptal dosya kapsami ister; dosyaya grup atama / kaldirma dosya kapsami ister ve grup detayina gomulen dosya satirlari yalniz gorunen dosyalardan gelir - gercek HTTP + disposable PostgreSQL.
 src/modules/expense-block-reason/expense-block-reason-case-write-scope.http.db-gated.integration.spec.ts
 src/modules/group/__tests__/group-case-scope.http.db-gated.integration.spec.ts
@@ -554,6 +562,7 @@ src/modules/task/__tests__/assignment-pool-lifecycle.db-gated.integration.spec.t
 src/modules/task/__tests__/assignment-pool.http.db-gated.integration.spec.ts
 # F05 R03 PR-8 — gorev karti kapsami, sistem uretimi ve yeniden acilis.
 src/modules/task/__tests__/task-related-visibility.http.db-gated.integration.spec.ts
+src/modules/task/__tests__/task-closure-reason.http.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-debtor-reopen.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-scheduled-producers.db-gated.integration.spec.ts
 # FINAL-R01 B11: masraf talebine bagli gorevin dosya bagi PUT /tasks/:id ile degismez / kaldirilmaz (409, yazim yok); bagsiz gorev ve ayni dosya serbest; tasima-odeme yarisi.

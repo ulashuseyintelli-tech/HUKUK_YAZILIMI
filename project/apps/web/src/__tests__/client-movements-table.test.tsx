@@ -144,6 +144,31 @@ describe('ClientMovementsTable (Faz A-MOV-FE)', () => {
     expect(screen.getByRole('button', { name: /Filtreleri temizle/ })).toBeInTheDocument();
   });
 
+  it('Y-55: ödeme geri alma kendi tarihinde ayrı satırdır; ödeme satırı kalır ve ikisi karışmaz', async () => {
+    const row = { scopeGroup: 'CLIENT_SPECIFIC', caseId: 'cA', caseNo: '2026/1', caseClientId: null, label: '', description: null, amount: '300', currency: 'TRY' } as const;
+    getMovementsMock.mockResolvedValue({
+      items: [
+        { ...row, id: 'ep-rev:1', sourceType: 'EXPENSE_PAYMENT_REVERSAL', sourceId: 'r1', occurredAt: '2026-10-20T10:00:00.000Z', clientEffect: 'INCREASE_CLIENT_EXPENSE_DEBT', status: 'REVERSED' },
+        { ...row, id: 'ep:1', sourceType: 'EXPENSE_PAYMENT', sourceId: 'p1', occurredAt: '2026-10-06T10:00:00.000Z', clientEffect: 'DECREASE_CLIENT_EXPENSE_DEBT', status: 'PAID' },
+      ],
+      page: 1, pageSize: 25, total: 2,
+    } satisfies ClientMovementsResult);
+    renderTable();
+    const reversal = (await screen.findByText('Masraf Tahsilatı Geri Alındı')).closest('tr')!;
+    expect(reversal).toHaveTextContent('20.10.2026');
+    expect(reversal).toHaveTextContent('Masraf borcu ↑');
+    expect(reversal).toHaveTextContent('Geri alındı');
+    const payment = screen.getByText('Masraf Tahsil Edildi').closest('tr')!;
+    expect(payment).toHaveTextContent('Masraf borcu ↓');
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  it('Y-55: geri alma bilgisi okunamıyorsa liste bunu açıkça yazar', async () => {
+    getMovementsMock.mockResolvedValue({ ...SAMPLE, expensePaymentReversalsUnavailable: true });
+    renderTable();
+    expect(await screen.findByRole('note')).toHaveTextContent(/geri alma bilgisi bu kurulumda okunamıyor/);
+  });
+
   it('error state → "Hareketler yüklenemedi."', async () => {
     getMovementsMock.mockRejectedValue(new Error('boom'));
     renderTable();

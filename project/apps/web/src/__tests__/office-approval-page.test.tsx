@@ -14,6 +14,8 @@ vi.mock("@/lib/api/office-approval", () => ({
   },
 }));
 // Drawer useAuth kullanır (karar aksiyonları); page testi drawer'ı gerçek render eder → mock şart.
+// Masraf dağıtım kararı bölümünün kendi testi var: components/expense/__tests__/pending-distribution-decisions.spec.tsx
+vi.mock("@/components/expense/PendingDistributionDecisions", () => ({ PendingDistributionDecisions: () => null }));
 vi.mock("@/lib/auth-context", () => ({
   useAuth: () => ({ user: { id: "approver-9" } }),
 }));

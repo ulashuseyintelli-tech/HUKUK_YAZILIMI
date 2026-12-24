@@ -1,0 +1,132 @@
+/**
+ * FINAL R03 F06R03-S9-169 — paketten oluşturulan masraf talebi paket kodunu, önerilen toplamı ve kalem satırlarını talep
+ * yazımıyla aynı işlemde yazar; bu yüzden masraf e-postasının (gevşetilmeyen) kapılarından geçer. Eski talepler doldurulmaz.
+ * Gerçek HTTP hattı + PostgreSQL + yerel sahte SMTP. Bütün kayıtlar sentetiktir.
+ */
+import { Logger } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import * as request from 'supertest';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { startExpenseEmailWorld, type ExpenseEmailOffice, type ExpenseEmailWorld } from './expense-email-office.fixture';
+
+const url = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !url) throw new Error('PACKAGE_EXPENSE_ITEMS_TEST_DATABASE_REQUIRED');
+const dbDescribe = url ? describe : describe.skip;
+
+const ACCOUNT = { bankName: 'Sentetik Banka', iban: 'TR000000000000000000000001', accountName: 'Sentetik Büro', isDefault: true };
+const ITEMS = [
+  { itemCode: 'BASVURMA_HARCI', label: 'Başvurma Harcı', suggestedAmount: 615.4, finalAmount: 615.4 },
+  { itemCode: 'TEBLIGAT', label: 'Tebligat Gideri', suggestedAmount: 0.1, finalAmount: 0.2, wasOverridden: true }, // eski kod adı
+  { itemCode: 'DIGER', label: 'Sentetik noter gideri', suggestedAmount: 40, finalAmount: 40 },
+  { itemCode: 'BURO_OZEL', label: 'Büro özel kalemi', suggestedAmount: 5, finalAmount: 5 }, // katalog dışı paket kalemi
+];
+const TOTAL = '660.6';
+
+dbDescribe('FINAL R03 F06R03-S9-169 — paket talebinin kalem satırları ve e-postası (PostgreSQL + yerel sahte SMTP)', () => {
+  jest.setTimeout(90_000);
+  let db: PrismaClient;
+  let world: ExpenseEmailWorld;
+  let office: ExpenseEmailOffice;
+
+  const fromPackage = (body: object = {}) => world.post(office.requesterId, '/expense-requests/from-package', {
+    caseId: office.caseId, clientId: office.clientId, packageCode: 'S9-169-SENTETIK', items: ITEMS, idempotencyKey: randomUUID(), ...body,
+  }) as unknown as Promise<request.Response>;
+  const read = (id: string) => db.expenseRequest.findUniqueOrThrow({ where: { id }, include: { requestItems: { orderBy: { sortOrder: 'asc' } } } });
+
+  beforeAll(async () => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    db = new PrismaClient({ datasources: { db: { url } } });
+    await db.$connect();
+    world = await startExpenseEmailWorld(db);
+  });
+  beforeEach(async () => {
+    world.smtp.received.length = 0;
+    world.smtp.accepted.length = 0;
+    office = await world.createOffice({ bankAccounts: [ACCOUNT] });
+  });
+  afterAll(async () => {
+    await world?.close();
+    await db?.$disconnect();
+    jest.restoreAllMocks();
+  });
+
+  it('paket kodu, önerilen toplam ve kalem satırları yazılır; kalem toplamı talep toplamına kuruşu kuruşuna eşittir', async () => {
+    const created = await fromPackage({ sendEmail: true });
+    expect(created.status).toBe(201);
+    const row = await read(created.body.id);
+
+    expect({ packageCode: row.packageCode, suggested: row.totalSuggested?.toString(), total: row.totalAmount.toString(), status: row.status }).toEqual({
+      packageCode: 'S9-169-SENTETIK', suggested: '660.5', total: TOTAL, status: 'PENDING',
+    });
+    expect(row.requestItems.map((i) => [i.itemCode, i.label, i.description, i.suggestedAmount.toString(), i.finalAmount.toString(), i.wasOverridden, i.sortOrder])).toEqual([
+      ['BASVURMA_HARCI', 'Başvurma Harcı', 'Takip açılışı başvurma harcı', '615.4', '615.4', false, 0],
+      ['TEBLIGAT_GIDERI', 'Tebligat Gideri', 'Tebligat gönderim gideri', '0.1', '0.2', true, 1],
+      ['DIGER', 'Diğer', 'Sentetik noter gideri', '40', '40', false, 2],
+      ['BURO_OZEL', 'Büro özel kalemi', null, '5', '5', false, 3],
+    ]);
+    expect(row.requestItems.reduce((sum, i) => sum.plus(i.finalAmount), row.totalAmount.minus(row.totalAmount)).toString()).toBe(TOTAL);
+    // Gönderim bu uçta yapılmaz: talep "gönderildi" olmaz, e-posta çıkmaz.
+    expect(world.smtp.accepted).toHaveLength(0);
+  });
+
+  it('kuruştan küçük basamaklar kalemde yuvarlanır; toplam yuvarlanmış kalemlerin toplamıdır (yevmiye ve bakiye dahil)', async () => {
+    const items = [1, 2, 3].map((n) => ({ itemCode: `KESIR_${n}`, label: `Kesirli ${n}`, suggestedAmount: 10.004, finalAmount: 10.004 }));
+    const row = await read((await fromPackage({ items })).body.id);
+    expect(row.requestItems.map((i) => i.finalAmount.toString())).toEqual(['10', '10', '10']);
+    expect({ total: row.totalAmount.toString(), suggested: row.totalSuggested?.toString() }).toEqual({ total: '30', suggested: '30' });
+    const lines = await db.accountingJournalLine.findMany({ where: { expenseRequestId: row.id } });
+    expect(lines.map((line) => line.amount.toString())).toEqual(lines.map(() => '30'));
+    expect(lines.length).toBeGreaterThan(0);
+  });
+
+  it('paket talebi değiştirilmemiş e-posta kapısından geçer: iç onaydan sonra kalem dökümü ve toplamıyla TEK e-posta gider', async () => {
+    const { id } = (await fromPackage()).body;
+    await world.requestAndApprove(office, id);
+    expect((await world.send(office, id)).body).toMatchObject({ success: true, newlySent: true });
+
+    expect(world.smtp.accepted).toHaveLength(1);
+    expect((await read(id)).status).toBe('SENT');
+    const [notification] = await db.clientNotification.findMany({ where: { dedupeKey: { contains: `:ExpenseRequest:${id}:` } } });
+    expect(notification.body).toContain('Başvurma harcı: 615,40');
+    expect(notification.body).toContain('Diğer masraf: 40,00 TL — Sentetik noter gideri');
+    expect(notification.body).toContain('660,60');
+  });
+
+  it('e-posta kapısı gevşemez: 0 tutarlı kalemi olan paket talebi ve kalem satırı bulunmayan eski talep gönderilmez; eski talep doldurulmaz', async () => {
+    const zero = (await fromPackage({ items: [ITEMS[0], { ...ITEMS[2], finalAmount: 0 }] })).body.id;
+    const legacy = await world.createExpense(office, { requestItems: undefined, items: [{ type: 'DIGER', description: 'Eski', amount: 1000 }] });
+    const before = await read(legacy);
+
+    for (const id of [zero, legacy]) {
+      expect((await world.send(office, id)).body).toMatchObject({ success: false, reasonCode: 'REQUEST_ITEMS_INVALID' });
+      expect(await world.approvals(id)).toEqual([]);
+    }
+    await fromPackage();
+    expect(await read(legacy)).toMatchObject({ requestItems: [], packageCode: null, totalSuggested: null, updatedAt: before.updatedAt });
+    expect(world.smtp.accepted).toHaveLength(0);
+  });
+
+  it('aynı istek anahtarının tekrarı ve eşzamanlı tekrarı ikinci talep ya da kalem satırı yazmaz', async () => {
+    const idempotencyKey = randomUUID();
+    const replies = [...(await Promise.all([fromPackage({ idempotencyKey }), fromPackage({ idempotencyKey })])), await fromPackage({ idempotencyKey })];
+    expect(replies.map((r) => r.status)).toEqual([201, 201, 201]);
+    expect(new Set(replies.map((r) => r.body.id)).size).toBe(1);
+    expect(await db.expenseRequest.count({ where: { tenantId: office.tenantId } })).toBe(1);
+    expect(await db.expenseRequestItem.count({ where: { expenseRequest: { tenantId: office.tenantId } } })).toBe(ITEMS.length);
+  });
+
+  it.each([
+    ['önerilen tutar yok', { itemCode: 'DIGER', label: 'x', finalAmount: 5 }, /Önerilen tutar belirtilmemiş/],
+    ['önerilen tutar metin', { itemCode: 'DIGER', label: 'x', suggestedAmount: '5', finalAmount: 5 }, /Önerilen tutar belirtilmemiş/],
+    ['kalem kodu boş', { itemCode: ' ', label: 'x', suggestedAmount: 5, finalAmount: 5 }, /kodu ve adı zorunludur/],
+    ['kalem adı yok', { itemCode: 'DIGER', suggestedAmount: 5, finalAmount: 5 }, /kodu ve adı zorunludur/],
+  ])('%s: 400, hiçbir kayıt yazılmaz', async (_label, item, message) => {
+    const res = await fromPackage({ items: [ITEMS[0], item] });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(message);
+    expect(await db.expenseRequest.count({ where: { tenantId: office.tenantId } })).toBe(0);
+    expect(await db.accountingJournalEntry.count({ where: { tenantId: office.tenantId } })).toBe(0);
+  });
+});

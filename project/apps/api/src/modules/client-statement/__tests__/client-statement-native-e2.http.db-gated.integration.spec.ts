@@ -516,6 +516,19 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       expect(mail).toHaveBeenCalledTimes(2); expect(mail.mock.calls.every(([message]) => message.attachments.length === 2)).toBe(true);
     });
 
+    it('bekletilen teslimin alıcısı değişirse olağan tekrar göndermez; yeni adrese yalnız yeniden açma gönderir', async () => {
+      const f = await seed(); process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true';
+      process.env.OUTBOUND_MESSAGING_DISABLED = '1';
+      try { expect((await run(f.clientId, RUN_AT)).outcome).toBe('SKIPPED_OUTBOUND_DISABLED'); }
+      finally { delete process.env.OUTBOUND_MESSAGING_DISABLED; }
+      const { setId } = await db.clientStatementNativeDelivery.findFirstOrThrow({ where: { clientId: f.clientId } });
+      expect((await recover('reopen', setId)).body.target.reason).toBe('delivery-not-closed');
+      await changeEmail(f.clientId, `held-${seq}@example.test`);
+      expect((await recover('retry', setId)).body.target.reason).toBe('native-reservation-scope-changed'); expect(mail).not.toHaveBeenCalled();
+      expect((await recover('reopen', setId)).body.target.outcome).toBe('DELIVERED');
+      expect(mail).toHaveBeenCalledTimes(1); expect(mail.mock.calls[0][0].to).toBe(`held-${seq}@example.test`);
+    });
+
     it('yetkisiz, kapsam dışı, belirsiz, süresi bekleyen ve adressiz teslim yeniden açılmaz; satır yazılmaz', async () => {
       const f = await failed(3), viewer = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-viewer-${suffix}@example.test`, name: 'CI', surname: 'Viewer', role: 'VIEWER' } });
       const lawyer = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-lawyer-${suffix}@example.test`, name: 'CI', surname: 'Avukat', role: 'ADMIN' } });

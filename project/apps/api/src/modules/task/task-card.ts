@@ -2,6 +2,8 @@ import { ForbiddenException } from "@nestjs/common";
 import type { Prisma, Task } from "@prisma/client";
 import { clientObjectScope } from "../client/client-object-scope";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
+import { expenseTaskClosureReasons } from "../expense-request/expense-task-link";
+import { isExpenseViewScopeEnabled } from "../expense-request/expense-view-scope";
 import { TASK_HISTORY_ACTOR, TASK_HISTORY_EVENT } from "./task-history";
 import { isReviewApplicable } from "./task-review";
 
@@ -64,6 +66,19 @@ export async function taskProducerIds(db: Db, tenantId: string, rows: Task[]) {
   return { produced, expenses };
 }
 
+/** Masraf listesinin aktöre uygulanan süzgeci (EK-10). Kapsam çözülemezse hiçbir talep görünür sayılmaz; görev yanıtı yine döner. */
+async function expenseRequestScope(tenantId: string, actorId: string | undefined, caseViewScope: CaseViewScopeService | undefined) {
+  if (!isExpenseViewScopeEnabled()) return null;
+  const hidden: Prisma.ExpenseRequestWhereInput = { id: { in: [] } };
+  if (!caseViewScope) return hidden;
+  try {
+    return await caseViewScope.expenseScopeWhere(tenantId, actorId);
+  } catch (error) {
+    if (error instanceof ForbiddenException) return hidden;
+    throw error;
+  }
+}
+
 /**
  * TaskService liste, detay ve yazım yanıtları. Bağ yalnız doğrulanmış FK'den gelir.
  * Görev izni K16, dosya veya masraf okuma yetkisi vermez. Satır başına sorgu yapılmaz.
@@ -84,7 +99,7 @@ export async function projectTaskCards(
   const userIds = (row: Task) => [row.assigneeId, row.createdById, row.completedByUserId,
     row.reviewSubmittedByUserId, row.reviewedByUserId];
   const people = unique(rows.flatMap(userIds));
-  const [cases, clients, debtors, users, expenses, sources] = await Promise.all([
+  const [cases, clients, debtors, users, expenses, sources, closures] = await Promise.all([
     caseIds.length ? visibleTaskCases(db, tenantId, actorId, caseIds, requireCaseViewScope(caseViewScope)) : [],
     visibleClients(db, tenantId, actorId, unique(rows.map(row => row.clientId))),
     debtorIds.length ? db.debtor.findMany({
@@ -96,6 +111,7 @@ export async function projectTaskCards(
     }) : [],
     db.expenseRequest.findMany({ where: { tenantId, taskId: { in: taskIds } }, select: { taskId: true } }),
     taskProducerIds(db, tenantId, rows),
+    expenseTaskClosureReasons(db, tenantId, rows, () => expenseRequestScope(tenantId, actorId, caseViewScope)),
   ]);
   const byCase = new Map(cases.map(c => [c.id, c]));
   const expenseIds = new Set(expenses.map(expense => expense.taskId));
@@ -123,6 +139,8 @@ export async function projectTaskCards(
       || (row.debtorId && !debtor) || (row.addressId && !addressId));
     return {
       ...task,
+      // FINAL R03 F07 EK-10: sistem kapanışının nedeni; dosyayı ve masrafı göremeyen aktöre null. Durum değişmez.
+      closureReason: file ? closures.get(row.id) ?? null : null,
       scopeRestricted, reviewApplicable: !expense && !sources.produced.has(row.id) && isReviewApplicable(row),
       case: file ?? null, caseId: file?.id ?? null,
       client: client ?? null, clientId: client?.id ?? null,

@@ -13,6 +13,7 @@ import { useAuth } from "@/lib/auth-context";
 import { AssignFromPool } from "@/components/tasks/AssignFromPool";
 import { ActionError } from "@/components/ui/action-error";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { expenseTaskClosureText } from "@/lib/expense-task-closure";
 import { runMutation, runRefreshOnly } from "@/lib/mutation-outcome";
 import { useKeyedSubmitLock, useSubmitLock } from "@/lib/use-submit-lock";
 import { staleLeaveConfirmation, TASK_LEAVE_QUESTION, taskLeaveConfirmation, taskSaveErrorMessage, taskStatusErrorMessage } from "@/lib/task-leave-confirmation";
@@ -45,6 +46,8 @@ interface Task {
   title: string;
   description?: string | null;
   scopeRestricted?: boolean;
+  /** EK-10: sistem kapanışının nedeni (sunucu kodu); kullanıcının kapattığı görevde null. */
+  closureReason?: string | null;
   reviewApplicable?: boolean;
   status: string;
   priority: string;
@@ -586,6 +589,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
         ...(!editingTask && reviewRequired ? { reviewRequired: true } : {}),
       };
 
+      let saved: { data?: unknown } | undefined;
       const write = async <T,>(send: (confirmed: { leaveConfirmation?: string }) => Promise<T>, renew?: () => void) => {
         try {
           return await send({});
@@ -599,10 +603,14 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
         }
       };
       if (editingTask) {
-        await write(confirmed => api.put(`/tasks/${editingTask.id}`, { ...payload, ...confirmed }));
+        saved = await write(confirmed => api.put(`/tasks/${editingTask.id}`, { ...payload, ...confirmed }));
       } else if (!await receipt.submit(payload.caseId, reviewRequired, (manualAttempt, expectedTaskId, renew) =>
-        write(async confirmed => (await api.post<{ id: string }>("/tasks", { ...payload, manualAttempt, expectedTaskId, ...confirmed },
-          { signal: AbortSignal.timeout(MANUAL_TASK_TIMEOUT_MS) })).data, renew))) {
+        write(async confirmed => {
+          const created = await api.post<{ id: string }>("/tasks", { ...payload, manualAttempt, expectedTaskId, ...confirmed },
+            { signal: AbortSignal.timeout(MANUAL_TASK_TIMEOUT_MS) });
+          saved = created;
+          return created.data;
+        }, renew))) {
         return;
       }
 
@@ -610,6 +618,9 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
       setShowModal(false);
       setEditingTask(null);
       resetForm();
+      // Y-50: atama engellenmez; atanan dosyayı göremiyorsa sunucunun uyarısı kayıttan sonra aynen yazılır.
+      const warning = (saved?.data as { assigneeWarning?: { message?: unknown } } | null | undefined)?.assigneeWarning?.message;
+      setInfoNotice(typeof warning === "string" && warning ? `Görev kaydedildi. ${warning}` : null);
       loadTasks();
     } catch (e: unknown) {
       // Sunucunun nedeni (ör. kontrol edebilecek kişi yok) pencerede görünür; pencere açık kalır.
@@ -1012,6 +1023,9 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
                   <span className={`text-xs px-2 py-0.5 rounded ${awaiting ? REVIEW_BADGE_TONE.info : "bg-gray-100"}`} data-testid="task-status-label">
                     {awaiting ? "Kontrolde" : statusLabels[task.status] ?? task.status}
                   </span>
+                  {expenseTaskClosureText(task) && (
+                    <span data-testid="task-closure-reason" className="text-xs text-muted-foreground">{expenseTaskClosureText(task)}</span>
+                  )}
                   {reviewBadge && !awaiting && (
                     <span data-testid="task-review-badge" className={`text-xs px-2 py-0.5 rounded ${REVIEW_BADGE_TONE[reviewBadge.tone]}`}>
                       {reviewBadge.label}
@@ -1412,12 +1426,13 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
                 >
                   <option value="">{editingTask?.assigneeRestricted ? "Mevcut atama korunur" : "Seçiniz"}</option>
                   {editingTask?.assignee && form.assigneeId === editingTask.assignee.id &&
-                    !users.some(u => u.id === form.assigneeId) && (
+                    !users.some(u => u.id === form.assigneeId && u.isActive !== false) && (
                       <option disabled value={form.assigneeId}>
-                        {editingTask.assignee.name} {editingTask.assignee.surname}
+                        {editingTask.assignee.name} {editingTask.assignee.surname}{users.some(u => u.id === form.assigneeId) ? " (pasif)" : ""}
                       </option>
                     )}
-                  {users.map((u) => (
+                  {/* FINAL R03 Y-5: pasif kişiye yeni atama sunulmaz (sunucu da reddeder); mevcut pasif atanan üstteki satırda kalır. */}
+                  {users.filter((u) => u.isActive !== false).map((u) => (
                     <option key={u.id} value={u.id}>{u.name} {u.surname}</option>
                   ))}
                 </select>

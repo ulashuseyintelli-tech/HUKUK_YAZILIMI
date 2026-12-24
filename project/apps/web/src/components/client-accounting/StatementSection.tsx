@@ -15,6 +15,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Card, Badge, Spinner, Button } from '@hukuk/ui';
 import { FileText, Plus, AlertCircle, X, Info, ChevronDown, ChevronUp } from 'lucide-react';
 import { formatMoneyString } from '@/lib/api/client-accounting';
+import { readRefusalText } from './read-refusal';
 import {
   clientStatementApi,
   addDaysInput,
@@ -71,7 +72,7 @@ export function StatementSection({ caseId, clientId, currency, caseOpenedAt }: S
       {statementsQ.isError ? (
         <div className="flex items-center gap-2 text-red-600 text-sm py-4">
           <AlertCircle className="w-4 h-4" />
-          <span>Ekstreler yüklenemedi.</span>
+          <span>{readRefusalText(statementsQ.error, 'Ekstreler yüklenemedi.')}</span>
         </div>
       ) : statements.length === 0 ? (
         <div className="text-sm text-gray-500 py-6 text-center">
@@ -172,7 +173,7 @@ function StatementRow({
               <Spinner className="w-5 h-5" />
             ) : detailQ.isError ? (
               <div className="flex items-center gap-2 text-red-600 text-xs">
-                <AlertCircle className="w-4 h-4" /> Ekstre detayı yüklenemedi.
+                <AlertCircle className="w-4 h-4" /> {readRefusalText(detailQ.error, 'Ekstre detayı yüklenemedi.')}
               </div>
             ) : (
               <StatementDetail statement={detailQ.data!} currency={currency} />

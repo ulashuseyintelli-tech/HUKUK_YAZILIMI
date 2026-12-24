@@ -106,7 +106,7 @@ export async function startExpenseEmailWorld(db: PrismaClient) {
   const get = (actorId: string, path: string) => request(app.getHttpServer()).get(path).set('x-test-user-id', actorId);
 
   const world = {
-    db, smtp, config, route, expenses, transport, dispatcher, gate,
+    db, smtp, config, route, expenses, transport, dispatcher, gate, post, get,
 
     /** `reminderTemplateBody: null` → büroda masraf hatırlatma şablonu yoktur. */
     async createOffice(options: { bankAccounts?: BankAccountSeed[]; templateBody?: string; reminderTemplateBody?: string | null } = {}): Promise<ExpenseEmailOffice> {

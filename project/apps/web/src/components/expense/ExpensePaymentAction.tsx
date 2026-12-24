@@ -12,6 +12,7 @@ import {
   describeExpensePaymentEmail, describeExpensePaymentFailure, formatExpensePaymentAmount, postExpensePayment,
   readExpensePaymentHistory, readExpensePaymentSource, verifyExpensePaymentResult, type ExpensePaymentHistory,
 } from '@/lib/api/expense-payment';
+import { EXPENSE_AUDIT_INFO_UNAVAILABLE_TEXT } from '@/lib/expense-status-badge';
 import { expenseReservationNote } from './expense-reservation-note';
 import { expenseSettlementNote } from './expense-settlement-note';
 
@@ -209,6 +210,7 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
             {row.reversedAt ? ` · ters çevrildi (${displayDate(row.reversedAt)})` : ''}
           </li>)}
         </ul>}
+        {shownHistory.value.auditInfoUnavailable && <p data-testid="expense-payment-audit-unavailable" role="note">{EXPENSE_AUDIT_INFO_UNAVAILABLE_TEXT}</p>}
         {shownHistory.value.listExceedsPaid && <p>Listedeki kayıtların bir kısmı ters çevrilmiş; bu liste ters kaydı ayrı göstermez.</p>}
       </> : <p>Kalan ve önceki ödemeler okunamadı. Tutar sınırını sunucu ödeme anında uygular.</p>}
       <button type="button" onClick={refresh} disabled={busy} className="rounded border px-2 py-1">Kalanı ve geçmişi yeniden oku</button>

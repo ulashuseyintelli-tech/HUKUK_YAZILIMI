@@ -2613,6 +2613,10 @@ class ApiClient {
     return this.request<any[]>(`/expense-requests/by-case/${caseId}`);
   }
 
+  async getPendingDistributionDecisions(page = 1) {
+    return this.request<any>(`/expense-requests/pending-distribution-decisions?page=${page}`);
+  }
+
   async createExpenseRequest(data: { caseId: string; clientId?: string; items: any[]; dueDate?: string; notes?: string; paidByLawyer?: boolean; closedCaseReason?: string; idempotencyKey: string }) {
     return this.request<any>('/expense-requests', {
       method: 'POST',
@@ -2873,7 +2877,8 @@ class ApiClient {
     sourceId?: string;
     description?: string;
   }, idempotencyKey: string) {
-    return this.request<{ success: boolean; newBalance: number; ledgerId: string }>(`/cases/${caseId}/balance/credit`, {
+    // Dosyanın bütün masraflarını göremeyen kişiye bakiye null döner, nedeni balanceNotice taşır (Y-78).
+    return this.request<{ success: boolean; newBalance: number | null; ledgerId: string; balanceNotice?: string }>(`/cases/${caseId}/balance/credit`, {
       method: 'POST',
       headers: { 'Idempotency-Key': idempotencyKey },
       body: JSON.stringify(data),
@@ -2887,7 +2892,7 @@ class ApiClient {
     sourceId?: string;
     description?: string;
   }) {
-    return this.request<{ success: boolean; newBalance: number; ledgerId: string; isLow: boolean }>(`/cases/${caseId}/balance/debit`, {
+    return this.request<{ success: boolean; newBalance: number | null; ledgerId: string; isLow: boolean | null; balanceNotice?: string }>(`/cases/${caseId}/balance/debit`, {
       method: 'POST',
       body: JSON.stringify(data),
     });
@@ -5760,6 +5765,7 @@ declare module './api' {
     // Expense Request methods
     getExpenseRequest(id: string): Promise<ExpenseRequest>;
     getExpenseRequestsByCase(caseId: string): Promise<ExpenseRequest[]>;
+    getPendingDistributionDecisions(page?: number): Promise<import('./expense-distribution-decision').PendingDistributionPage>;
     createExpenseRequest(data: { caseId: string; clientId?: string; items: ExpenseItem[]; dueDate?: string; notes?: string; paidByLawyer?: boolean; closedCaseReason?: string; idempotencyKey: string }): Promise<ExpenseRequest>;
     cancelExpenseRequest(id: string, reason: string): Promise<ExpenseRequest>;
     

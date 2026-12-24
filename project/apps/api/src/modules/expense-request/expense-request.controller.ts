@@ -45,10 +45,7 @@ export class ExpenseRequestController {
     return this.service.findAll(req.user.tenantId, { caseId, clientId, status }, req.user.id);
   }
 
-  @Get('stats')
-  async getStats(@Req() req: AuthRequest, @Query('caseId') caseId?: string) {
-    return this.service.getStats(req.user.tenantId, caseId, req.user.id);
-  }
+  // FINAL R03 F07 EK-6: `GET stats` KALDIRILDI (ürün çağıranı yoktu; ödeme komutuyla kaydedilen ödemeleri göstermiyordu).
 
   /**
    * W4 D1 — kanonik masraf kalemi kataloğu (API-authoritative TEK kaynak; web ikinci
@@ -62,7 +59,7 @@ export class ExpenseRequestController {
   @Get('by-case/:caseId')
   async findByCaseId(@Req() req: AuthRequest, @Param('caseId') caseId: string) {
     // S2: dosyanın talep listesi aktörün masraf kapsamıyla daralır (GET /expense-requests ile aynı kural).
-    return this.service.findByCaseId(req.user.tenantId, caseId, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
+    return this.service.findByCaseId(req.user.tenantId, caseId, await this.service.readScopeWhere(req.user.tenantId, req.user.id), req.user.id);
   }
 
   /**
@@ -90,6 +87,23 @@ export class ExpenseRequestController {
   async getPendingTasks(@Req() req: AuthRequest) {
     // S2: kuyruk aktörün masraf kapsamıyla daralır
     return this.viewService.getPendingExpenseTasks(req.user.tenantId, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
+  }
+
+  /**
+   * FINAL R03 F06R03-S9-172 — kullanıcının görebildiği dosyalarda dağıtım kararı bekleyen masraf talepleri (salt okuma, sayfalı).
+   * GET /expense-requests/pending-distribution-decisions?page=1&limit=20 (limit en çok 100). Karar dosyada verilir.
+   * DİKKAT: ':id' route'undan ÖNCE tanımlı (route-shadow önlemi).
+   */
+  @Get('pending-distribution-decisions')
+  async getPendingDistributionDecisions(@Req() req: AuthRequest, @Query('page') page?: string, @Query('limit') limit?: string) {
+    const read = (raw: unknown, name: string, fallback: number, max: number) => {
+      const value = raw === undefined || raw === '' ? fallback : typeof raw === 'string' ? Number(raw) : Number.NaN;
+      if (!Number.isInteger(value) || value < 1 || value > max) throw new BadRequestException(`${name} 1 ile ${max} arasında tam sayı olmalıdır`);
+      return value;
+    };
+    return this.service.findPendingDistributionDecisions(req.user.tenantId, req.user.id, {
+      page: read(page, 'page', 1, 100_000), limit: read(limit, 'limit', 20, 100),
+    });
   }
 
   /**

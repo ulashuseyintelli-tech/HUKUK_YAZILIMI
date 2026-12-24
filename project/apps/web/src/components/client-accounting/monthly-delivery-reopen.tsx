@@ -10,6 +10,14 @@ export interface MonthlyDeliveryActionResult {
 export const outboundDisabledText = (held = false): string =>
   `Gönderim kapalı; e-posta gönderilmedi, deneme hakkı düşmedi ve ${held ? 'teslim bekliyor' : 'teslim durumu değişmedi'}. Sistem yöneticisi gönderimi açtıktan sonra yeniden deneyin.`;
 
+/** Olağan tekrar: kayıtlı teslimin alıcı adresi ya da belge seti değişmiş; bu işlemde gönderim yok (`native-reservation-scope-changed`).
+ * Sunucu bu nedeni gönderilmiş ve sonucu belirsiz teslimde de döner; yeniden açma yalnız başarısız teslimde önerilir. */
+export const reservationChangedText = (status?: string): string =>
+  `Bu işlemde e-posta gönderilmedi: müvekkilin e-posta adresi ya da dönemin belge seti, teslim kaydedildikten sonra değişmiş. ${
+    status === 'SENT' ? 'Bu dönemin ekstresi daha önce gönderilmiş; yeniden gönderilmez.'
+      : status === 'FAILED' ? 'Müvekkil kartındaki adresi ve belge setini doğrulayın; ardından teslimi yeniden açıp gönderin.'
+        : 'Önceki denemenin sonucu belirsiz; e-posta eski adrese ulaşmış olabilir, önce müvekkille teyit edin.'}`;
+
 /** F07 K14 — yeniden açmanın sonucu: ne oldu ve ne yapılmalı. TL ve dövizli ekstre ekranları ortak kullanır. */
 export function reopenOutcomeText(result: MonthlyDeliveryActionResult): string {
   if (!result.enabled) return 'Aylık teslim kapalı; işlem yapılmadı.';

@@ -6,6 +6,7 @@
 import { useState, useEffect } from "react";
 import { useAuth } from "@/lib/auth-context";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { PendingDistributionDecisions } from "@/components/expense/PendingDistributionDecisions";
 import { ApproverAvailability } from "@/components/office-approval/ApproverAvailability";
 import { ClipboardCheck } from "lucide-react";
 import { officeApprovalApi, type OfficeApprovalSummary, type OfficeApprovalStatusValue } from "@/lib/api/office-approval";
@@ -148,6 +149,8 @@ function ApprovalInbox() {
           </div>
         )}
       </div>
+
+      {view === "inbox" && <PendingDistributionDecisions refresh={refresh} />}
 
       <OfficeApprovalDetailDrawer requestId={selectedId} onClose={() => setSelectedId(null)} onDecided={fetchData} />
     </div>

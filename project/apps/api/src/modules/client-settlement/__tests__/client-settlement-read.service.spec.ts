@@ -833,6 +833,7 @@ function buildMovPrisma(
     clientPayout: { findMany: jest.fn().mockResolvedValue(o.payouts ?? []) },
     expenseRequest: { findMany: jest.fn().mockResolvedValue(o.ers ?? []) },
     expensePayment: { findMany: jest.fn().mockResolvedValue(o.eps ?? []) },
+    expensePaymentReversal: { findMany: jest.fn().mockResolvedValue([]), aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }) },
     collection: { findMany: jest.fn().mockResolvedValue(o.colls ?? []) },
     balanceLedger: { findMany: jest.fn().mockResolvedValue(o.ledger ?? []) },
   } as any;

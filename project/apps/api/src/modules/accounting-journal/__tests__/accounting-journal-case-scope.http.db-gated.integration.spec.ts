@@ -12,6 +12,7 @@ import { A_CASE_KEYS, buildScopeApp, CASE_NOT_FOUND, CaseKey, createScopeWorld, 
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AuditModule } from "../../audit/audit.module";
 import { CASE_VIEW_ALL_KEY } from "../../case/case-view-scope";
+import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from "../../expense-request/expense-view-scope";
 import { AccountingJournalTrialBalanceModule } from "../accounting-journal-trial-balance.module";
 
 /**
@@ -41,6 +42,7 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
   let app: INestApplication;
   let w: ScopeWorld;
   const flag = scopeFlag();
+  const expenseFlag = scopeFlag(EXPENSE_VIEW_SCOPE_FLAG);
   const http = scopeHttp(() => app);
   /** Ortak (PARTNER) + büro geneli görünüm; `adminAll` / `adminResp`: ADMIN rolü + büro geneli / yalnız c1. */
   const x = { chief: "", adminAll: "", adminResp: "", chiefB: "" };
@@ -94,12 +96,14 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
 
   afterAll(async () => {
     flag.restore();
+    expenseFlag.restore();
     await app?.close();
     await w?.cleanup(async (tenants) => {
       for (const tenantId of tenants) {
         await db.accountingJournalEntry.updateMany({ where: { tenantId }, data: { reversalOfEntryId: null } }).catch(() => undefined);
         await db.accountingJournalEntry.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.ledgerEntry.deleteMany({ where: { tenantId } }).catch(() => undefined);
+        await db.expenseRequest.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.caseClient.deleteMany({ where: { case: { tenantId } } }).catch(() => undefined);
         await db.client.deleteMany({ where: { tenantId } }).catch(() => undefined);
       }
@@ -372,6 +376,63 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
       expect(stable(after)).toEqual(stable(before));
       for (const report of ["trial-balance", "cutover-readiness"] as const) {
         for (const actor of [x.chief, w.u.allow, w.u.resp]) expect((await get(actor, report, `caseId=${w.c.c6}`)).status).toBe(403);
+      }
+    });
+
+    it("Y-82: masraf görünüm bayrağı — daraltılmış rapor gizli masrafta 403 (tutar yok); büro toplamı ve masrafı görünen küme açıktır", async () => {
+      const request = (caseId: string, clientId: string, totalAmount: number) =>
+        db.expenseRequest.create({
+          data: { tenantId: w.tA, caseId, clientId, createdById: x.chief, totalAmount, paidTotal: 0, currency: "TRY", status: "SENT", expenseApprovalStatus: "APPROVED" } as never,
+        });
+      const entry = (sourceType: string, entryType: string, amount: number, refs: object) =>
+        db.accountingJournalEntry.create({
+          data: {
+            tenantId: w.tA, currency: "TRY", entryType, sourceType, sourceId: randomUUID(), sourceAction: "Y82", idempotencyKey: `y82-${randomUUID()}`,
+            lines: { create: [{ tenantId: w.tA, lineNo: 1, accountCode: "CLIENT_PAYABLE", direction: "DEBIT", amount, currency: "TRY", ...refs }] },
+          } as never,
+        });
+      const hiddenExpense = await request(w.c.c6, client.hidden, 777.77);
+      const journal = [await entry("EXPENSE_REQUEST", "EXPENSE_REQUEST_RECORDED", 777.77, { caseId: w.c.c6, clientId: client.hidden, expenseRequestId: hiddenExpense.id })];
+      const DENIED = "EXPENSE_VIEW_SCOPE_JOURNAL_REPORT";
+      type Report = "trial-balance" | "cutover-readiness";
+      const narrowed: Array<[Report, string]> = [
+        ["trial-balance", `caseId=${w.c.c6}`], ["trial-balance", `clientId=${client.hidden}`], ["trial-balance", `caseClientId=${link.hidden}`], ["cutover-readiness", `caseId=${w.c.c6}`],
+      ];
+      const answers = async (queries = narrowed) => Promise.all(queries.map(async ([report, query]) => { const r = await get(x.adminAll, report, query); return [r.status, r.body.code]; }));
+      const text = async (query: string) => JSON.stringify((await get(x.adminAll, "trial-balance", query)).body);
+      const offsets: string[] = [];
+      try {
+        expect(await answers()).toEqual(narrowed.map(() => [200, undefined])); // masraf bayrağı kapalı: bugünkü davranış
+        expect(await text(`caseId=${w.c.c6}`)).toContain("777.77"); // tutar raporda gerçekten var
+        expenseFlag.on();
+        expect(await answers()).toEqual(narrowed.map(() => [403, DENIED]));
+        for (const [, query] of narrowed) expect(await text(query)).not.toContain("777.77");
+        // Masrafı olmayan dosya, müvekkilin kendi (masrafsız) hesabı, aynı dosyanın masrafsız tarafı ve büro toplamı açık kalır.
+        for (const query of [`caseId=${w.c.c1}`, `clientId=${client.both}`, `caseClientId=${link.bothC6}`, ""]) expect([query, (await get(x.adminAll, "trial-balance", query)).status]).toEqual([query, 200]);
+        // Dosya kapsamı önce gelir: görünmeyen dosyada masrafın varlığı söylenmez.
+        expectHiddenResponse(await get(x.adminResp, "trial-balance", `caseId=${w.c.c6}`), CASE_NOT_FOUND, [w.c.c6, DENIED]);
+
+        // Çapraz mahsup: c1 alacağından c6'daki gizli masrafa. Tutar c1'in yevmiye satırında durur.
+        const crossExpense = await request(w.c.c6, client.both, 555.55);
+        const offset = await db.clientOffset.create({
+          data: { tenantId: w.tA, clientId: client.both, amount: 555.55, currency: "TRY", kind: "APPLY", payableCaseId: w.c.c1, payableCaseClientId: link.bothC1, expenseCaseId: w.c.c6, expenseRequestId: crossExpense.id, idempotencyKey: `y82-${randomUUID()}`, createdById: x.chief } as never,
+        });
+        offsets.push(offset.id);
+        journal.push(await entry("CLIENT_OFFSET", "CLIENT_OFFSET_APPLIED", 555.55, { caseId: w.c.c1, clientId: client.both, caseClientId: link.bothC1, offsetId: offset.id }));
+        const crossed: Array<[Report, string]> = [["trial-balance", `caseId=${w.c.c1}&sourceType=CLIENT_OFFSET`], ["trial-balance", `caseClientId=${link.bothC1}`]];
+        expect(await answers(crossed)).toEqual(crossed.map(() => [403, DENIED]));
+        for (const [, query] of crossed) expect(await text(query)).not.toContain("555.55");
+        expect((await get(x.adminAll, "trial-balance", `caseClientId=${link.one}`)).status).toBe(200); // aynı dosyanın mahsupsuz tarafı
+
+        await db.permissionGrant.create({ data: { tenantId: w.tA, subjectUserId: x.adminAll, permissionKey: EXPENSE_VIEW_ALL_KEY, effect: "ALLOW", scope: "GLOBAL" } });
+        expect(await answers([...narrowed, ...crossed])).toEqual([...narrowed, ...crossed].map(() => [200, undefined]));
+        expect(await text(crossed[0][1])).toContain("555.55");
+      } finally {
+        expenseFlag.off();
+        await db.permissionGrant.deleteMany({ where: { tenantId: w.tA, subjectUserId: x.adminAll, permissionKey: EXPENSE_VIEW_ALL_KEY } });
+        await db.accountingJournalEntry.deleteMany({ where: { id: { in: journal.map((row) => row.id) } } });
+        await db.clientOffset.deleteMany({ where: { id: { in: offsets } } });
+        await db.expenseRequest.deleteMany({ where: { tenantId: w.tA, createdById: x.chief } });
       }
     });
   });

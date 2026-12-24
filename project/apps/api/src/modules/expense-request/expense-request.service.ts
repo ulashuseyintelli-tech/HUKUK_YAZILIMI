@@ -22,6 +22,7 @@ import { EXPENSE_GATE_OPEN_STATUSES } from './expense-gate.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { capacityFromUser, isOfficeAdminCapacity } from '../policy-engine/effective-permission-mapping';
 import { expensePaymentReversalReason } from './expense-payment-reversal-http.dto';
+import { completedExpensePaymentReversalWhere } from './expense-payment-reversal-completed';
 import { normalizeExpensePayment, type PaymentInput } from './expense-payment-command';
 import { OfficeApprovalService } from '@/modules/office-approval/office-approval.service';
 import { ExpenseSendApprovalService } from '@/modules/client-notification/expense-send-approval.service';
@@ -248,12 +249,12 @@ export class ExpenseRequestService {
   }
 
   /**
-   * F02-B dilim 2 (owner 29–30.10.2026, G3) — liste/istatistik görünüm kapsamı.
+   * F02-B dilim 2 (owner 29–30.10.2026, G3) — liste görünüm kapsamı.
    * Bayrak (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED) KAPALI → null = bugünkü davranış (büro geneli).
    * AÇIK → `office.expenses.view_all` çözümü: ALLOW (DENY yoksa) → büro geneli; DENY / NONE → varsayılan kapsam
    * (dosya bağı ∪ oluşturan ∪ onaylayan; expenseViewScopeWhere). Aktör kimliği ya da izin servisi yoksa FAIL-CLOSED.
    *
-   * @remarks Çağrıldığı yerler: findAll() → GET /expense-requests; getStats() → GET /expense-requests/stats.
+   * @remarks Çağrıldığı yerler: findAll() → GET /expense-requests; readScopeWhere().
    */
   private async viewScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.ExpenseRequestWhereInput | null> {
     if (!isExpenseViewScopeEnabled()) return null;
@@ -266,7 +267,7 @@ export class ExpenseRequestService {
 
   /**
    * F02 P3 tarama S2 (owner kararı 09.11.2026) — masraf görünüm kapsamının OKUMA uçlarına tutarlı uygulanması için satır
-   * süzgeci (liste / istatistikle aynı kural; `viewScopeWhere`). `null` → süzme yok (bayrak kapalı ya da büro geneli izin).
+   * süzgeci (listeyle aynı kural; `viewScopeWhere`). `null` → süzme yok (bayrak kapalı ya da büro geneli izin).
    * Çağıranlar: ExpenseRequestController okuma uçları (tek kayıt, dosya listesi, kuyruklar).
    */
   async readScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.ExpenseRequestWhereInput | null> {
@@ -401,7 +402,7 @@ export class ExpenseRequestService {
 
   /**
    * Dosyanın masraf talepleri + her satırda SALT OKUNUR `distributionDecision` (F06 R03 PR-5): kararı verebilecek bağımsız
-   * kişi sayısı, kararı veren, karar zamanı, ret gerekçesi. Mevcut alanlar aynen kalır. Ek alan yalnız `scope` ile zaten
+   * kişi sayısı, okuyanın karar verip veremeyeceği (`actorUserId`), kararı veren, karar zamanı, ret gerekçesi. Mevcut alanlar aynen kalır. Ek alan yalnız `scope` ile zaten
    * süzülmüş satırlara eklenir (kapsam genişlemez); kurallar: bkz. expense-distribution-decision-view.ts.
    *
    * <remarks>
@@ -409,7 +410,7 @@ export class ExpenseRequestService {
    * - ExpenseRequestController.findByCaseId() → GET /expense-requests/by-case/:caseId
    * </remarks>
    */
-  async findByCaseId(tenantId: string, caseId: string, scope?: Prisma.ExpenseRequestWhereInput | null) {
+  async findByCaseId(tenantId: string, caseId: string, scope?: Prisma.ExpenseRequestWhereInput | null, actorUserId?: string) {
     // scope (F02 P3 tarama S2): verilirse liste yalnız aktörün masraf kapsamındaki talepleri taşır (GET /expense-requests ile aynı).
     const rows = await this.prisma.expenseRequest.findMany({
       where: { tenantId, caseId, ...(scope ? { AND: [scope] } : {}) },
@@ -419,12 +420,64 @@ export class ExpenseRequestService {
       orderBy: { createdAt: 'desc' },
     });
     // Onaycı yeterliliği doğrulanamıyorsa (officeApproval yok) gerçek karar da reddeder: sayım üretilmez (null), 0 yazılmaz.
-    return attachDistributionDecisionView(this.prisma, tenantId, rows, {
+    return attachDistributionDecisionView(this.prisma, tenantId, rows, this.distributionViewOptions(tenantId, actorUserId));
+  }
+
+  /** `distributionDecision` alanının ortak seçenekleri. Çağıranlar: findByCaseId, findPendingDistributionDecisions. */
+  private distributionViewOptions(tenantId: string, actorUserId?: string) {
+    return {
       systemRequesterId: SYSTEM_EXPENSE_REQUESTER,
       approverCountAvailable: !!this.officeApproval,
+      actorUserId,
       // K-EK-01: karar ucu kapsam dışı onaycıya 404 verir → sayım da aynı süzgeci uygular (kapsam kapalıyken ek sorgu yok).
-      visibleTo: isExpenseViewScopeEnabled() || isCaseViewScopeEnabled() ? (approverId, ids) => this.requestIdsVisibleTo(tenantId, approverId, ids) : undefined,
-    });
+      visibleTo: isExpenseViewScopeEnabled() || isCaseViewScopeEnabled()
+        ? (approverId: string, ids: readonly string[]) => this.requestIdsVisibleTo(tenantId, approverId, ids)
+        : undefined,
+    };
+  }
+
+  /**
+   * FINAL R03 F06R03-S9-172 — dağıtım kararı bekleyen talepler, en eski önce. Satırlar ve `total` AYNI süzgeçten, aynı anlık görüntüden
+   * okunur: büro + karar bekliyor + iptal değil + aktörün görebildiği masraf VE dosya (`requestWriteScopeWhere`). Yeni yetki vermez:
+   * `canDecide` dosya ekranındakiyle aynı hesaptır, karar yine dosyada `approve` / `reject` uçlarıyla verilir.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ExpenseRequestController.getPendingDistributionDecisions() → GET /expense-requests/pending-distribution-decisions
+   * </remarks>
+   */
+  async findPendingDistributionDecisions(tenantId: string, actorUserId: string, { page, limit }: { page: number; limit: number }) {
+    const scope = await this.requestWriteScopeWhere(tenantId, actorUserId);
+    const where: Prisma.ExpenseRequestWhereInput = {
+      tenantId, expenseApprovalStatus: 'PENDING_APPROVAL', status: { not: 'CANCELLED' }, ...(scope ? { AND: [scope] } : {}),
+    };
+    const [total, rows] = await this.prisma.$transaction([
+      this.prisma.expenseRequest.count({ where }),
+      this.prisma.expenseRequest.findMany({
+        where,
+        include: {
+          case: { select: { fileNumber: true, executionFileNumber: true } },
+          client: { select: { name: true, displayName: true } },
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const decorated = await attachDistributionDecisionView(this.prisma, tenantId, rows, this.distributionViewOptions(tenantId, actorUserId));
+    const items = decorated.map((row) => ({
+      id: row.id,
+      caseId: row.caseId,
+      fileNumber: row.case.fileNumber,
+      executionFileNumber: row.case.executionFileNumber,
+      clientName: row.client.displayName || row.client.name,
+      totalAmount: row.totalAmount,
+      currency: row.currency,
+      createdAt: row.createdAt,
+      canDecide: row.distributionDecision.canDecide,
+      independentApproverCount: row.distributionDecision.independentApproverCount,
+    }));
+    return { items, total, page, limit };
   }
 
   /** Verilen taleplerden `userId` yazma kapsamında olanlar (`assertRequestInWriteScope` ile aynı süzgeç, toplu). */
@@ -556,8 +609,9 @@ export class ExpenseRequestService {
    * - ExpenseRequestController.createFromPackage() → POST /expense-requests/from-package (istek anahtarı HTTP katmanında ZORUNLU)
    * </remarks>
    *
-   * İSTEK ANAHTARI (F06 R03 PR-1): `create` ile aynı sözleşme; parmak izi ayrıca paket kodunu taşır. Kalem satırı / paket kodu
-   * yazım davranışı DEĞİŞMEZ (bekleyen sahip kararı).
+   * İSTEK ANAHTARI (F06 R03 PR-1): `create` ile aynı sözleşme; parmak izi ayrıca paket kodunu taşır.
+   * KALEMLER (FINAL R03 F06R03-S9-169): paket kodu, önerilen toplam ve kalem satırları talep yazımıyla aynı işlemde yazılır. Kalem
+   * tutarı kuruşa yuvarlanır, toplam yuvarlanmış kalemlerin toplamıdır. Önceden açılmış paket talepleri doldurulmaz.
    */
   async createFromPackage(tenantId: string, userId: string, dto: {
     caseId: string;
@@ -599,6 +653,15 @@ export class ExpenseRequestService {
       }
     }
 
+    for (const item of dto.items) {
+      if (typeof item.suggestedAmount !== 'number' || !Number.isFinite(item.suggestedAmount)) {
+        throw new BadRequestException(`Önerilen tutar belirtilmemiş (${String(item.itemCode ?? 'bilinmeyen kalem')}): eksik tutar 0 sayılmaz`);
+      }
+      if (typeof item.itemCode !== 'string' || !item.itemCode.trim() || typeof item.label !== 'string' || !item.label.trim()) {
+        throw new BadRequestException('Masraf kaleminin kodu ve adı zorunludur');
+      }
+    }
+
     // Eksik paketten kayıt reddi: pakette matraha bağlı (oranlı) kalem varsa ve bu dosyada TL olarak hesaplanamıyorsa
     // (dövizli / karma dosya) paket modu talebi oluşturulmaz; kalemler elle girilerek (POST /expense-requests) kaydedilir.
     // Hesap yapılmaz, kur ya da harç kuralı seçilmez. Paket kodu tanınmıyorsa bugünkü davranış (kayıt) değişmez; pasif
@@ -614,9 +677,25 @@ export class ExpenseRequestService {
       }
     }
 
-    // Calculate totals
-    const totalSuggested = dto.items.reduce((sum, item) => sum + item.suggestedAmount, 0);
-    const totalAmount = dto.items.reduce((sum, item) => sum + item.finalAmount, 0);
+    // Kalem satırları (S9-169). Katalogdaki kalem kanonik kodla ve katalog açıklamasıyla yazılır. "Diğer" gibi açıklaması serbest
+    // kalemde paketteki ad, elle talepteki gibi açıklama olur (e-postada görünür); katalog dışı kalemin adı aynen kalır.
+    const rowItems = dto.items.map((item, sortOrder) => {
+      const entry = findExpenseCatalogEntry(item.itemCode);
+      const suggestedAmount = new Prisma.Decimal(item.suggestedAmount).toDecimalPlaces(2);
+      const finalAmount = new Prisma.Decimal(item.finalAmount).toDecimalPlaces(2);
+      return {
+        itemCode: entry?.code ?? item.itemCode,
+        label: entry?.manualDescriptionRequired ? entry.officeLabel : item.label,
+        description: entry ? (entry.manualDescriptionRequired ? item.label : entry.defaultClientDescription) : null,
+        suggestedAmount,
+        finalAmount,
+        wasOverridden: !finalAmount.equals(suggestedAmount),
+        sortOrder,
+      };
+    });
+    const sumOf = (field: 'suggestedAmount' | 'finalAmount') => rowItems.reduce((sum, item) => sum.plus(item[field]), new Prisma.Decimal(0)).toNumber();
+    const totalSuggested = sumOf('suggestedAmount');
+    const totalAmount = sumOf('finalAmount');
 
     // Convert items to old format for backward compatibility
     const legacyItems = dto.items.map(item => ({
@@ -635,12 +714,8 @@ export class ExpenseRequestService {
           caseId: dto.caseId,
           clientId,
           ...idempotency,
-          // Yeni alanlar (migration sonrası aktif olacak)
-          // packageCode: dto.packageCode,
-          // totalSuggested,
-          // sendEmail: dto.sendEmail || false,
-          // sendSms: dto.sendSms || false,
-          // sendWhatsapp: dto.sendWhatsapp || false,
+          packageCode: dto.packageCode,
+          totalSuggested,
           items: legacyItems as any,
           totalAmount,
           dueDate: dto.dueDate ? new Date(dto.dueDate) : undefined,
@@ -653,6 +728,10 @@ export class ExpenseRequestService {
           client: { select: { id: true, name: true, displayName: true } },
         },
       });
+
+      for (const item of rowItems) {
+        await tx.expenseRequestItem.create({ data: { expenseRequestId: created.id, ...item } });
+      }
 
       // FINAL-R01 A-05: açılış / aşama setleriyle aynı denetim satırı; tekrar (idempotent replay) bu gövdeye girmez.
       await tx.expenseAuditLog.create({
@@ -674,10 +753,8 @@ export class ExpenseRequestService {
       }
       return created;
     });
-    // `dto.sendEmail` bu uçta E-POSTA GÖNDERMEZ ve talebi "gönderildi" YAPMAZ: önceden burada (F06 R03 PR-3 ile kaldırılan) `markAsSent` çağrılıyordu
-    // (e-posta gönderilmeden SENT / sentVia EMAIL yazılıyor, hata yutuluyordu). Paket talebi kalem SATIRI yazmaz (yalnız JSON +
-    // toplam; kalem yazım sözleşmesi owner kararı bekliyor), bu yüzden e-posta kapısı ITEMS_MISSING ile reddeder: paket kipinde
-    // gönderim bu yoldan yapılamaz ve pencere bunu sunmaz.
+    // `dto.sendEmail` bu uçta E-POSTA GÖNDERMEZ ve talebi "gönderildi" YAPMAZ (F06 R03 PR-3): gönderim, kapıları ve iç onayıyla
+    // yalnız `POST /expense-requests/:id/send-email` yolundadır.
 
     return expenseRequest;
   }
@@ -869,7 +946,7 @@ export class ExpenseRequestService {
       // tamamlanmış ve tutarı ödemeye eşit ters kaydı olan ödeme. İptal ödeme, avans ve yevmiye satırlarına dokunmaz.
       const payments = await tx.expensePayment.findMany({
         where: { expenseRequestId: existing.id },
-        select: { amount: true, reversals: { where: { tenantId, kind: 'REVERSAL', status: 'COMPLETED' }, select: { amount: true } } },
+        select: { amount: true, reversals: { where: completedExpensePaymentReversalWhere(tenantId), select: { amount: true } } },
       });
       if (payments.some((payment) => !payment.reversals.some((reversal) => reversal.amount.eq(payment.amount)))) {
         throw new BadRequestException('Talebin ters çevrilmemiş ödemesi var; önce ödemenin tamamı ters çevrilmelidir');
@@ -1027,31 +1104,6 @@ export class ExpenseRequestService {
       });
       return { ...existing, expenseApprovalStatus: decision, approvedAt: decidedAt, approvedById: userId };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
-  }
-
-  // İstatistikler
-  async getStats(tenantId: string, caseId?: string, actorUserId?: string) {
-    const where: any = { tenantId };
-    if (caseId) where.caseId = caseId;
-    const scope = await this.viewScopeWhere(tenantId, actorUserId);
-    if (scope) where.AND = [scope];
-
-    const [pending, sent, received, total] = await Promise.all([
-      this.prisma.expenseRequest.count({ where: { ...where, status: 'PENDING' } }),
-      this.prisma.expenseRequest.count({ where: { ...where, status: { in: ['SENT', 'REMINDED'] } } }),
-      this.prisma.expenseRequest.count({ where: { ...where, status: 'RECEIVED' } }),
-      this.prisma.expenseRequest.aggregate({
-        where: { ...where, status: 'RECEIVED' },
-        _sum: { paidAmount: true },
-      }),
-    ]);
-
-    return {
-      pending,
-      sent,
-      received,
-      totalReceived: total._sum.paidAmount || 0,
-    };
   }
 
   // ==================== YENİ METODLAR ====================

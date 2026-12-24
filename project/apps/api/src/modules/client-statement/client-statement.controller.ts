@@ -16,6 +16,9 @@ import {
 } from './dto/client-statement.dto';
 import { CaseViewScoped, ClientTotalViewScoped } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { assertStatementExpensesVisible } from '../client-settlement/expense-visibility';
+import { isExpenseViewScopeEnabled } from '../expense-request/expense-view-scope';
+import { PrismaService } from '../../prisma/prisma.service';
 
 interface AuthRequest extends Request {
   user: { id: string; tenantId: string; role: string };
@@ -42,7 +45,13 @@ export class ClientStatementController {
     private readonly monthlyDelivery: ClientStatementMonthlyDeliveryService,
     private readonly officeApproval: OfficeApprovalService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
+
+  /** Y-73: ekstre masraf tutarı taşır; dosya kapsamından SONRA sorulur (görünmeyen dosya / müvekkil önce kendi yanıtını alır). */
+  private assertExpensesVisible(req: AuthRequest, source: { clientId: string } | { caseId: string }): Promise<void> {
+    return assertStatementExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, source);
+  }
 
   /**
    * S3 (okuma) + K-EK-09 (yazım): dosya ekstresi dosyasının kapsamına bağlıdır (kapsam dışı = var olmayan ekstre, aynı 404); müvekkil
@@ -50,17 +59,17 @@ export class ClientStatementController {
    */
   private async assertStatementVisible(req: AuthRequest, record: { caseId: string | null; clientId: string }): Promise<void> {
     const viewScope = requireCaseViewScope(this.caseViewScope);
-    if (!viewScope) return;
-    if (record.caseId) {
+    if (viewScope && record.caseId) {
       if (!(await viewScope.isCaseVisible(req.user.tenantId, req.user.id, record.caseId))) throw new NotFoundException('Ekstre bulunamadı');
-    } else {
+    } else if (viewScope) {
       await viewScope.assertAllClientCasesVisible(req.user.tenantId, req.user.id, record.clientId);
     }
+    await this.assertExpensesVisible(req, record.caseId ? { caseId: record.caseId } : { clientId: record.clientId });
   }
 
-  /** Kendi kimliğiyle yazılan ekstre: bayrak kapalıyken ek sorgu yok; var olmayan ekstreyi servis aynı 404 ile karşılar. */
+  /** Kendi kimliğiyle yazılan ekstre: iki bayrak da kapalıyken ek sorgu yok; var olmayan ekstreyi servis aynı 404 ile karşılar. */
   private async assertStatementWritable(req: AuthRequest, id: string): Promise<void> {
-    if (requireCaseViewScope(this.caseViewScope)) await this.assertStatementVisible(req, await this.service.findOne(req.user.tenantId, id));
+    if (requireCaseViewScope(this.caseViewScope) || isExpenseViewScopeEnabled()) await this.assertStatementVisible(req, await this.service.findOne(req.user.tenantId, id));
   }
 
   /**
@@ -123,6 +132,7 @@ export class ClientStatementController {
     @Param('caseId') caseId: string,
     @Body() dto: CreateClientStatementDto,
   ) {
+    await this.assertExpensesVisible(req, { caseId });
     return this.service.create(req.user.tenantId, caseId, req.user.id, dto);
   }
 
@@ -137,6 +147,7 @@ export class ClientStatementController {
     @Param('clientId') clientId: string,
     @Body() dto: CreateClientLevelStatementDto,
   ) {
+    await this.assertExpensesVisible(req, { clientId });
     return this.service.createClientLevel(req.user.tenantId, clientId, req.user.id, dto);
   }
 
@@ -170,7 +181,9 @@ export class ClientStatementController {
     @Param('caseId') caseId: string,
     @Query('status') status?: ClientStatementStatus,
   ) {
-    return this.service.listByCase(req.user.tenantId, caseId, status);
+    const rows = await this.service.listByCase(req.user.tenantId, caseId, status);
+    if (rows.length) await this.assertExpensesVisible(req, { caseId });
+    return rows;
   }
 
   /**
@@ -184,6 +197,7 @@ export class ClientStatementController {
     @Param('clientId') clientId: string,
     @Query('status') status?: ClientStatementStatus,
   ) {
+    await this.assertExpensesVisible(req, { clientId });
     return this.service.listByClient(req.user.tenantId, clientId, status);
   }
 

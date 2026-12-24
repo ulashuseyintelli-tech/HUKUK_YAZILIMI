@@ -3615,6 +3615,7 @@ export default function CaseDetailPage() {
                     pastDue: item.finance.pastDue,
                     hasSendEvidence: item.finance.hasSendEvidence,
                     lastEmailAttempt: item.finance.lastEmailAttempt,
+                    auditInfoUnavailable: item.finance.auditInfoUnavailable,
                     reminderCount: item.finance.reminderCount,
                     lastReminderAt: item.finance.lastReminderAt,
                   })),

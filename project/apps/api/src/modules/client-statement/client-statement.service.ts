@@ -21,6 +21,8 @@ import {
 } from './dto/client-statement.dto';
 import { CaseBalanceService, type CaseBalanceResult } from '../interest-engine/orchestration/case-balance.service';
 import { findExpenseCatalogEntry } from '../expense-request/expense-item-catalog';
+import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
+import { formatDateTrIstanbul } from './client-statement-pdf.document';
 import {
   projectAccruedInterest,
   projectCollectedInterestShares,
@@ -488,7 +490,7 @@ export class ClientStatementService {
     const sourceCaseIds = [...new Set(allLinks.map(l => l.caseId))].sort();
     const relevantRequests = await reader.expenseRequest.findMany({ where: { tenantId, clientId, OR: [
       { status: { not: 'CANCELLED' }, createdAt: { gte: periodStart, lte: periodEnd } },
-      { payments: { some: { paymentDate: { lte: periodEnd } } } },
+      { payments: { some: this.paymentOrReversalUntil(tenantId, periodEnd) } },
     ] }, select: { caseId: true } });
     const payouts = await reader.clientPayout.findMany({ where: { tenantId, caseClientId: { in: links.map(l => l.id) }, status: 'RECORDED', paidAt: { lte: periodEnd } }, select: { caseId: true, caseClientId: true } });
     const dispositions = await reader.collectionDisposition.findMany({ where: { tenantId, status: 'POSTED', manualReversalRequiredAt: null, postedAt: { lte: periodEnd },
@@ -534,6 +536,7 @@ export class ClientStatementService {
    *   ClientPayout (RECORDED)                                            → debit −  (CLIENT_PAYOUT_SENT)
    *   ExpenseRequest (≠CANCELLED)                                        → debit −  (EXPENSE_REQUESTED*)
    *   ExpensePayment                                                     → credit + (CLIENT_PAYMENT*)
+   *   ExpensePaymentReversal (kesinleşmiş; kendi tarihinde)              → debit −  (ADJUST*)
    *   (*) lineType kategorisi mevcut enum'dan; client-level'da debit/credit ile bakiyeyi OYNATIR
    *       (case-level "0-etki" notu yalnız case-level içindir — yeni enum/migration EKLENMEDİ).
    *
@@ -587,6 +590,10 @@ export class ClientStatementService {
       where: { expenseRequest: { tenantId, clientId, ...(currency ? { currency } : {}) }, paymentDate: { lt: periodStart } },
     });
     opening = opening.plus(epBefore._sum.amount ?? ZERO);
+    // Y-55: dönem ÖNCESİNDE kesinleşmiş ödeme ters kaydı devri düşürür (ödeme satırı kalır; ters kayıt kendi dönemine yazılır).
+    const reversalScope = { ...completedExpensePaymentReversalWhere(tenantId), expensePayment: { expenseRequest: { tenantId, clientId, ...(currency ? { currency } : {}) } } };
+    const reversedBefore = await db.expensePaymentReversal.aggregate({ _sum: { amount: true }, where: { ...reversalScope, completedAt: { lt: periodStart } } });
+    opening = opening.minus(reversedBefore._sum.amount ?? ZERO);
 
     // ── dönem-içi hareketler (yön = effect: net pozisyona katkı) ──
     const items: { date: Date; effect: Prisma.Decimal; draft: Omit<LineDraft, 'runningBalance'> }[] = [];
@@ -739,6 +746,30 @@ export class ClientStatementService {
       });
     }
 
+    // Y-55: kesinleşmiş ödeme ters kaydı KENDİ tarihinde ayrı borç satırıdır (debit −). Yeni satır türü eklenmez: "Düzeltme kaydı".
+    const reversals = await db.expensePaymentReversal.findMany({
+      where: { ...reversalScope, completedAt: { gte: periodStart, lte: periodEnd } },
+      select: { id: true, amount: true, completedAt: true, expensePayment: { select: { paymentDate: true, expenseRequest: { select: { caseId: true } } } } },
+    });
+    for (const r of reversals) {
+      if (!r.completedAt) continue;
+      items.push({
+        date: r.completedAt,
+        effect: r.amount.negated(),
+        draft: {
+          lineDate: r.completedAt,
+          lineType: ClientStatementLineType.ADJUST,
+          refType: 'ExpensePaymentReversal',
+          refId: r.id,
+          caseId: r.expensePayment.expenseRequest.caseId,
+          caseClientId: null,
+          debit: r.amount,
+          credit: ZERO,
+          note: `Masraf tahsilatı geri alındı (tahsilat tarihi ${formatDateTrIstanbul(r.expensePayment.paymentDate)})`,
+        },
+      });
+    }
+
     // TM3 Faz C C-1 — ClientOffset (Müvekkil Mahsubu). Her offset İKİ satır (payable + expense bacağı):
     //   APPLY  → payable bacağı debit (net −X) + expense bacağı credit (net +X)  → net delta 0
     //   REVERSAL→ payable bacağı credit (net +X) + expense bacağı debit (net −X)  → net delta 0
@@ -838,7 +869,7 @@ export class ClientStatementService {
     statementCaseClientId: string | null,
   ): Promise<{ opening: Prisma.Decimal; closing: Prisma.Decimal; lines: LineDraft[] }> {
     let opening = ZERO;
-    let ledgerRows: { id: string; amount: Prisma.Decimal; type: BalanceLedgerType; description: string | null; createdAt: Date }[] = [];
+    let ledgerRows: { id: string; amount: Prisma.Decimal; type: BalanceLedgerType; description: string | null; source: string | null; createdAt: Date }[] = [];
 
     const balance = await this.prisma.caseBalance.findFirst({
       where: { caseId, tenantId },
@@ -863,7 +894,7 @@ export class ClientStatementService {
       opening = agg._sum.amount ?? ZERO;
       ledgerRows = await this.prisma.balanceLedger.findMany({
         where: { tenantId, caseBalanceId: balance.id, createdAt: { gte: periodStart, lte: periodEnd } },
-        select: { id: true, amount: true, type: true, description: true, createdAt: true },
+        select: { id: true, amount: true, type: true, description: true, source: true, createdAt: true },
         orderBy: { createdAt: 'asc' },
       });
     }
@@ -997,10 +1028,12 @@ export class ClientStatementService {
     for (const it of items) {
       if (it.kind === 'money') {
         const amt = it.l.amount; // işaretli
+        // Y-55: ödeme ters kaydının defter satırı "gerçekleşen masraf" değildir; tutar ve bakiye etkisi değişmez, adı doğru yazılır.
+        const paymentReversal = /^expense_payment:.+:reversal$/.test(it.l.source ?? '');
         running = running.plus(amt);
         lines.push({
           lineDate: it.l.createdAt,
-          lineType: this.mapLedgerType(it.l.type),
+          lineType: paymentReversal ? ClientStatementLineType.ADJUST : this.mapLedgerType(it.l.type),
           refType: 'BalanceLedger',
           refId: it.l.id,
           caseId: null, // case-level ekstre satırı (parent.caseId dosyayı verir)
@@ -1008,7 +1041,7 @@ export class ClientStatementService {
           debit: amt.lt(ZERO) ? amt.abs() : ZERO,
           credit: amt.gt(ZERO) ? amt : ZERO,
           runningBalance: running,
-          note: it.l.description ?? null,
+          note: paymentReversal ? 'Masraf tahsilatı geri alındı' : it.l.description ?? null,
         });
       } else if (it.kind === 'info') {
         lines.push({
@@ -1558,7 +1591,7 @@ export class ClientStatementService {
       'ExpensePayment',
       await reader.expenseRequest.groupBy({
         by: ['currency'],
-        where: { tenantId, clientId, payments: { some: { paymentDate: { lte: periodEnd } } } },
+        where: { tenantId, clientId, payments: { some: this.paymentOrReversalUntil(tenantId, periodEnd) } },
         _count: { _all: true },
       }),
     );
@@ -1572,6 +1605,14 @@ export class ClientStatementService {
     );
 
     return observations;
+  }
+
+  /** Dönem sonuna kadar ekstreye giren masraf tahsilatı: tahsilatın kendisi ya da (Y-55) kesinleşmiş ters kaydı. */
+  private paymentOrReversalUntil(tenantId: string, periodEnd: Date): Prisma.ExpensePaymentWhereInput {
+    return { OR: [
+      { paymentDate: { lte: periodEnd } },
+      { reversals: { some: { ...completedExpensePaymentReversalWhere(tenantId), completedAt: { lte: periodEnd } } } },
+    ] };
   }
 
   private async findOwned(tenantId: string, id: string) {

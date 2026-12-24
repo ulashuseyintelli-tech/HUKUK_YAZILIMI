@@ -39,6 +39,9 @@ const BalanceLedgerType = {
   REFUND: 'REFUND',
 } as const;
 
+/** İletisi mevcut bakiyeyi taşır; masraf kapsamı eksik kişiye denetleyici tutarsız iletiyle çevirir (Y-78). Yanıt gövdesi aynı 400'dür. */
+export class InsufficientAdvanceException extends BadRequestException {}
+
 export interface CreditBalanceDto {
   amount: number;
   currency: string;
@@ -461,7 +464,7 @@ export class CaseBalanceService {
         }
       }
       if (new Prisma.Decimal(balance.balance).lt(dto.amount)) {
-        throw new BadRequestException(`Yetersiz bakiye. Mevcut: ${balance.balance} ${currency}, Gerekli: ${dto.amount} ${currency}`);
+        throw new InsufficientAdvanceException(`Yetersiz bakiye. Mevcut: ${balance.balance} ${currency}, Gerekli: ${dto.amount} ${currency}`);
       }
       // Ledger kaydı oluştur (negatif tutar)
       const ledger = await tx.balanceLedger.create({
@@ -622,7 +625,7 @@ export class CaseBalanceService {
       }
 
       if (new Prisma.Decimal(balance.balance).lt(dto.amount)) {
-        throw new BadRequestException(`Yetersiz bakiye. Mevcut: ${balance.balance} ${currency}, Gerekli: ${dto.amount} ${currency}`);
+        throw new InsufficientAdvanceException(`Yetersiz bakiye. Mevcut: ${balance.balance} ${currency}, Gerekli: ${dto.amount} ${currency}`);
       }
 
       const ledger = await tx.balanceLedger.create({

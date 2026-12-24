@@ -13,7 +13,9 @@ import { findExpenseCatalogEntry } from './expense-item-catalog';
 import type { ExpenseEmailDispatchFailureReason } from './opening-expense-email-outcome';
 import { lockExpenseRequest } from './expense-request-lock';
 // Ayrı satır: dosyanın ilk içe aktarma satırı eşzamanlı çalışmalarla çakışmasın diye değiştirilmedi.
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, Optional } from '@nestjs/common';
+import { TaskAssignmentService } from '../task/task-assignment.service';
+import { assignExpenseTaskInTx, lockExpenseTaskAssignee } from './expense-task-assignee';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
 import { decideOverdueEligibility } from './expense-overdue-eligibility';
 import { hasRecordedExpenseSend } from './expense-send-evidence';
@@ -94,6 +96,9 @@ const REMINDER_TEMPLATE = { code: 'EXPENSE_REMINDER', missingReason: 'REMINDER_T
 
 const formatMoney = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+/** Müvekkil metnindeki para birimi etiketi; ilk gönderim ve hatırlatmanın ORTAK biçimi (TRY → TL, ötekiler ISO kodu). */
+const currencyLabelOf = (currency: string) => currency === 'TRY' ? 'TL' : currency;
+
 const formatDueDate = (dueDate?: Date | null) => dueDate
   ? new Date(dueDate).toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' })
   : 'Belirtilmedi';
@@ -125,6 +130,8 @@ export class ExpenseNotificationService {
     private emailProvider: EmailProviderService,
     private configService: ConfigService,
     private readonly dispatcher: NotificationDispatcherService,
+    // F07 K7: takip görevinin kişi ve kapsam kuralı görev modülündendir.
+    @Optional() private readonly assignment: TaskAssignmentService = new TaskAssignmentService(),
   ) {}
 
   /**
@@ -422,12 +429,14 @@ export class ExpenseNotificationService {
     if (failedGate) return failClosed(failedGate.outcome, failedGate.reason);
 
     // POL-4: yalnız insan-okur alanlar; raw iç-ID YOK. Fail-closed: template'in TÜM token'ları sağlanır.
+    const currency = currencyLabelOf(request.currency);
     const tokens: Record<string, string> = {
       caseFileNumber: emailData.caseFileNumber ?? '',
       clientName: emailData.clientName,
       executionFileNumber: emailData.executionFileNumber ?? '',
-      items: clientItemLines(request.requestItems, 'TL'),
+      items: clientItemLines(request.requestItems, currency),
       totalAmount: formatMoney(emailData.totalAmount),
+      currency,
       dueDate: formatDueDate(emailData.dueDate),
       officeIban: account!.iban,
       accountHolder,
@@ -446,6 +455,8 @@ export class ExpenseNotificationService {
       templateCode: 'EXPENSE_REQUEST',
       type: 'MASRAF_ISTEK',
       tokens,
+      // Y-57: kurulu şablondaki sabit "TL" etiketi yerine talebin para birimi (hatırlatmayla aynı yol).
+      amountCurrency: request.currency,
       dedupeKey,
       refType: 'ExpenseRequest',
       refId: requestId,
@@ -491,6 +502,9 @@ export class ExpenseNotificationService {
         // Onay hazırlığıyla aynı sırada önce talep, sonra takip görevinin FK
         // kilitleri (kullanıcı ve dosya), en son görev satırları.
         await lockExpenseRequest(tx, tenantId, requestId);
+        const followupAssignee = await lockExpenseTaskAssignee(tx, this.assignment, {
+          tenantId, caseId: request.caseId, actorId: userId === 'system' ? null : userId,
+        });
         if (userId !== 'system') {
           await tx.$queryRaw`SELECT id FROM "User" WHERE "tenantId" = ${tenantId} AND id = ${userId} FOR KEY SHARE`;
         }
@@ -545,18 +559,20 @@ export class ExpenseNotificationService {
             userId,
           },
         });
-        if (!previousDelivery && moved.count === 1) await tx.task.create({
+        if (previousDelivery || moved.count !== 1) return;
+        const followup = await tx.task.create({
           data: withSystemCreation({
             tenantId,
             caseId: request.caseId,
             title: `Masraf Takibi - ${request.case.fileNumber}`,
-            description: `${formattedTotal} TL masraf talebi müvekkile gönderildi. Ödeme takibi yapılmalı.\n\nGönderim: ${formattedDate}`,
+            description: `${formattedTotal} ${currency} masraf talebi müvekkile gönderildi. Ödeme takibi yapılmalı.\n\nGönderim: ${formattedDate}`,
             dedupeKey: followupTaskKey,
             status: 'PENDING',
             priority: 'MEDIUM',
             createdById: userId === 'system' ? null : userId,
           }, 'EXPENSE_SENT_FOLLOWUP'),
         });
+        if (followupAssignee) await assignExpenseTaskInTx(tx, tenantId, followup.id, followupAssignee, 'EXPENSE_SENT_FOLLOWUP');
       });
       this.logger.log(`Masraf talebi bildirimi gönderildi (dispatcher, ${dispatch.status}): requestId=${requestId}`);
       // F07 R03 PR-3 (§3.6): yalnız bu çağrıda sağlayıcının kabul ettiği gönderim YENİ gönderimdir; kayıtlı teslime denk gelen çağrı değildir.
@@ -845,7 +861,7 @@ export class ExpenseNotificationService {
     if (failedGate) return failed({ outcome: failedGate.outcome }, failedGate.reason);
 
     const { fileNumber, executionFileNumber, executionOffice, responsibleLawyer } = request.case;
-    const currency = request.currency === 'TRY' ? 'TL' : request.currency;
+    const currency = currencyLabelOf(request.currency);
     const remainingAmount = formatMoney(remaining.toNumber());
     const input = {
       clientId: request.clientId, caseId: request.caseId, templateCode: REMINDER_TEMPLATE.code, type: 'HATIRLATMA',
@@ -976,6 +992,9 @@ export class ExpenseNotificationService {
     // Caller: ExpenseRequestController.createOverdueTask. This is an explicit user command.
     const task = await this.prisma.$transaction(async tx => {
       await lockExpenseRequest(tx, tenantId, requestId);
+      // Kişiler aktör kilidinden önce ve birlikte kilitlenir (F07 K7); talebin dosyası yalnız aynı bürodan okunur.
+      const target = await tx.expenseRequest.findFirst({ where: { id: requestId, tenantId }, select: { caseId: true } });
+      const assignee = target && await lockExpenseTaskAssignee(tx, this.assignment, { tenantId, caseId: target.caseId, actorId: userId });
       const actor = await lockTaskProducerActor(tx, tenantId, userId);
       const request = await tx.expenseRequest.findFirst({
         where: { id: requestId, tenantId },
@@ -993,7 +1012,7 @@ export class ExpenseNotificationService {
       const created = await tx.task.create({
         data: {
           tenantId, caseId: request.caseId,
-          // Existing G4a behavior: unassigned task; no responsible-lawyer attribution.
+          // F07 K7: görev aşağıda Dosya Sorumlusuna atanır; uygun sorumlu yoksa havuzda (atanmamış) kalır.
           title: `Masraf takibi - ${request.client?.displayName || 'Müvekkil'}`,
           description: `${request.case.fileNumber} dosyası için ${overdue.remainingText} ${request.currency} kalan masraf talebinin (talep toplamı ${formattedTotal} ${request.currency}) vadesi geçti. Müvekkil ile iletişime geçilmeli.`,
           status: 'PENDING', priority: 'HIGH', createdById: userId, dedupeKey: overdue.dedupeKey,
@@ -1005,6 +1024,7 @@ export class ExpenseNotificationService {
           correlationId: newTaskHistoryCorrelationId(), changes: [createdTaskHistory(created, 'EXPENSE_OVERDUE_FOLLOWUP')],
         }),
       });
+      if (assignee) await assignExpenseTaskInTx(tx, tenantId, created.id, assignee, 'EXPENSE_OVERDUE_FOLLOWUP');
       await tx.expenseRequest.update({
         where: { id: requestId },
         // Ödenen toplam ve ödeme satırlarına dokunulmaz (kısmi ödeme geçmişi korunur). Durum değişimi aynı yazımda denetime işlenir.

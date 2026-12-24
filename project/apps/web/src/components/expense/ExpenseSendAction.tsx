@@ -8,8 +8,14 @@ import { expenseSendRequestFailed, interpretExpenseSendResponse, type ExpenseSen
 /**
  * Existing expense row only; this action never creates another expense.
  * F07 K2: sonucu belirsiz gönderim (şimdiki deneme ya da `lastSendUncertain` ile sunucudaki son kayıt) altta gerekçeyle kapatılır.
+ * FINAL R03 Y-6: istek gönderildi ya da belirsiz sonuçlandıysa `onSent` satırı sunucudan yeniden okutur (durum burada uydurulmaz).
  */
-export function ExpenseSendAction({ expenseId, status, lastSendUncertain = false }: { expenseId: string; status?: string; lastSendUncertain?: boolean }) {
+export function ExpenseSendAction({ expenseId, status, lastSendUncertain = false, onSent }: {
+  expenseId: string;
+  status?: string;
+  lastSendUncertain?: boolean;
+  onSent?: () => void | Promise<void>;
+}) {
   const [busy, setBusy] = useState(false);
   const [boundResult, setResult] = useState<{ id: string; value: ExpenseSendUiState } | null>(null);
   const result = boundResult?.id === expenseId ? boundResult.value : null;
@@ -28,6 +34,10 @@ export function ExpenseSendAction({ expenseId, status, lastSendUncertain = false
       if (current.current !== id) return;
       setResult({ id, value: next });
       if (next.kind === 'uncertain') setUncertain((seen) => ({ id, count: (seen?.id === id ? seen.count : 0) + 1 }));
+      if (next.kind === 'accepted' || next.kind === 'uncertain') {
+        // Yeniden okuma hatası gönderim sonucunu değiştirmez; listenin kendi durum bildirimi vardır.
+        try { await onSent?.(); } catch { /* sonuç satırda kalır */ }
+      }
     } catch (error) {
       if (current.current === id) setResult({ id, value: expenseSendRequestFailed(error) });
     } finally { if (current.current === id) setBusy(false); }

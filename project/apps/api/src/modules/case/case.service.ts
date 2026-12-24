@@ -116,6 +116,7 @@ import { isTaskViewScopeEnabled, TASK_VIEW_ALL_KEY, taskViewWhereFor } from "../
 import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
 import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from "./case-view-scope.service";
+import { caseExpenseTotalsHidden } from "../client-settlement/expense-visibility";
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
@@ -3769,7 +3770,7 @@ export class CaseService {
    * SAYILMAZ (her dosyada açılışta var; cascade yalnız bağ satırını siler, kimliği değil).
    * Mevcut 4 finansal sayaç (CBND-4) AYNEN korunur; hata kodu geriye-uyumluluk için değişmedi.
    */
-  private async assertNoCaseFootprint(tenantId: string, caseId: string): Promise<void> {
+  private async assertNoCaseFootprint(tenantId: string, caseId: string, actorUserId: string): Promise<void> {
     const [
       collectionCount, offsetCount, payoutCount, manualReversalCount,
       ledgerEntryCount, claimItemCount, dueCount, tebligatCount, expenseRequestCount,
@@ -3801,7 +3802,14 @@ export class CaseService {
     if (claimItemCount > 0) blockers.push(`${claimItemCount} alacak kalemi (ClaimItem)`);
     if (dueCount > 0) blockers.push(`${dueCount} vade kaydı (Due)`);
     if (tebligatCount > 0) blockers.push(`${tebligatCount} tebligat (Tebligat)`);
-    if (expenseRequestCount > 0) blockers.push(`${expenseRequestCount} masraf talebi (ExpenseRequest)`);
+    if (expenseRequestCount > 0) {
+      // Y-78: ret aynı; bütün masrafları göremeyen kişiye adet yazılmaz.
+      blockers.push(
+        (await caseExpenseTotalsHidden(this.prisma, this.caseViewScopeService, tenantId, actorUserId, caseId))
+          ? 'masraf talebi (ExpenseRequest; adedi masraf görme yetkiniz olmadığı için gösterilmiyor)'
+          : `${expenseRequestCount} masraf talebi (ExpenseRequest)`,
+      );
+    }
     if (taskCount > 0) blockers.push(`${taskCount} görev (Task)`);
     if (decisionLogCount > 0) blockers.push(`${decisionLogCount} karar kaydı (DecisionLog)`);
     if (timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);
@@ -3819,7 +3827,7 @@ export class CaseService {
     const existing = await this.findOne(tenantId, id);
 
     // CS2: transaction'dan ÖNCE — footprint (hukuki/finansal/operasyonel iz) varsa silme hiç denenmez.
-    await this.assertNoCaseFootprint(tenantId, id);
+    await this.assertNoCaseFootprint(tenantId, id, userId);
 
     // Transaction içinde silme ve audit log (veri bütünlüğü için)
     try {

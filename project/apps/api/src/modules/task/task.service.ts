@@ -161,6 +161,16 @@ export class TaskService {
   }
 
   /**
+   * FINAL R03 Y-50 — elle atanan kişi bağlı dosyayı göremiyorsa yanıta uyarı eklenir; atama engellenmez. Kural burada yazılmaz:
+   * `TaskAssignmentService.candidateCanWrite` (atanan kendi görevini görür → ret yalnız dosya kapsamındandır). Uyarı yoksa alan yoktur.
+   * Çağıranlar: create, update.
+   */
+  private async assigneeWarning(tx: Prisma.TransactionClient, task: Task): Promise<{ assigneeWarning?: { code: string; message: string } }> {
+    if (!task.assigneeId || !task.caseId || (await this.assignment.candidateCanWrite(tx, task.tenantId, task.assigneeId, task))) return {};
+    return { assigneeWarning: { code: "ASSIGNEE_CANNOT_VIEW_CASE", message: "Bu kişi dosyayı göremiyor; görevi tamamlayamaz." } };
+  }
+
+  /**
    * F02-B dilim 3 (owner 29–30.10.2026, G3) — liste görünüm kapsamı (data + total + meta.summary birlikte).
    * Bayrak (OFFICE_TASK_VIEW_SCOPE_ENABLED) KAPALI → null = bugünkü davranış (büro geneli).
    * AÇIK → `office.tasks.view_all` çözümü: ALLOW (DENY yoksa) → büro geneli; DENY / NONE → varsayılan kapsam
@@ -389,7 +399,7 @@ export class TaskService {
           correlationId,
           metadata: { authoritySource: TASK_HISTORY_AUTHORITY.CREATOR, historyEvents: changes.map(item => item.eventType) },
         });
-        return this.writeCard(tx, tenantId, userId, created);
+        return { ...(await this.writeCard(tx, tenantId, userId, created)), ...(await this.assigneeWarning(tx, created)) };
       });
     } catch (error) {
       // Aynı deneme daha önce yazıldıysa ret nedeni ne olursa olsun (kimlik çakışması, tüketilmiş izin teyidi…) sonuç "yazılmadı" değildir.
@@ -522,7 +532,12 @@ export class TaskService {
       }
 
       const updated = await this.assignment.updateLockedInTx(tx, existing, actor, data, submittedForReview, "MANUAL");
-      return this.writeCard(tx, tenantId, userId, updated);
+      // Uyarı yalnız atama yeni verildiğinde: kişi ya da dosya değişti, ya da kapalı görev eski atananıyla yeniden açıldı.
+      const assignmentChanged = updated.assigneeId !== existing.assigneeId || updated.caseId !== existing.caseId || willReopen(existing);
+      return {
+        ...(await this.writeCard(tx, tenantId, userId, updated)),
+        ...(assignmentChanged ? await this.assigneeWarning(tx, updated) : {}),
+      };
     });
   }
 

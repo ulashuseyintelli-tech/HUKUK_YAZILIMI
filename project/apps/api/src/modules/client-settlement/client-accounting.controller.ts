@@ -5,6 +5,8 @@ import { ClientAccountingSummaryReadService } from './client-accounting-summary-
 import { ClientSettlementReadService } from './client-settlement-read.service';
 import { ClientTotalViewScoped } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { PrismaService } from '../../prisma/prisma.service';
+import { assertClientExpensesVisible } from './expense-visibility';
 
 /** actor compile-time shape â€” req.user.tenantId auth context. */
 interface AuthRequest {
@@ -25,6 +27,7 @@ export class ClientAccountingController {
     private readonly summaryReadService: ClientAccountingSummaryReadService,
     private readonly movementsReadService: ClientAccountingMovementsReadService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
 
   /** MÃ¼vekkilin (eligible) dosyalarÄ± + caseClientId resolve. tenant-scoped. */
@@ -41,6 +44,7 @@ export class ClientAccountingController {
   @ClientTotalViewScoped()
   async summaryByCurrency(@Request() req: AuthRequest, @Param('clientId') clientId: string) {
     if (!req.user?.id || !req.user?.tenantId) throw new UnauthorizedException();
+    await assertClientExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, clientId); // Y-40
     const data = await this.summaryReadService.getClientAccountingNativeSummary(req.user.tenantId, clientId);
     return { data };
   }
@@ -57,6 +61,7 @@ export class ClientAccountingController {
     @Param('clientId') clientId: string,
     @Query('currency') currency?: string,
   ) {
+    await assertClientExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, clientId); // Y-40
     const data = await this.summaryReadService.getClientAccountingSummary(req.user.tenantId, clientId, currency || 'TRY');
     return { data };
   }
@@ -86,6 +91,9 @@ export class ClientAccountingController {
       if (caseId !== undefined) await viewScope.assertCaseVisible(req.user.tenantId, req.user.id, caseId);
       if (!(scope === 'case' && caseId)) await viewScope.assertAllClientCasesVisible(req.user.tenantId, req.user.id, clientId);
     }
+    // Y-40: masraf kapsamı da aynı ayrımla sorulur (tek dosya → o dosyanın masrafları; müvekkil geneli → hepsi).
+    // Dosya geneli avans satırı dönecekse dosyadaki öteki alacaklıların masrafları da sayılır.
+    await assertClientExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, clientId, scope === 'case' && caseId ? caseId : undefined, group === 'CLIENT_SPECIFIC');
     const data = await this.movementsReadService.getClientAccountingMovements(req.user.tenantId, clientId, {
       scope,
       caseId,
