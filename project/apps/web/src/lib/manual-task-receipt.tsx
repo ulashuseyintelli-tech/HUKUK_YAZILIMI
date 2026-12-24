@@ -9,7 +9,8 @@ type Actor = { tenantId: string; id: string };
 type Receipt = { attempt: string; caseId: string | null; review: boolean; sentAt?: number };
 type Post = (attempt: string, expectedTaskId: string, renew: () => void) => Promise<{ id: string }>;
 // "missing": the server answered 404 for this exact task id. "changed": the task exists but no longer matches the receipt.
-type Outcome = { id: string; title: string; status: string } | "missing" | "changed" | undefined;
+type SavedTask = { id: string; title: string; status: string; warning?: string };
+type Outcome = SavedTask | "missing" | "changed" | undefined;
 
 /** Tek gönderimin en uzun bekleme süresi. */
 export const MANUAL_TASK_TIMEOUT_MS = 10_000;
@@ -76,7 +77,9 @@ async function matches(actor: Actor, r: Receipt, id: string, data: any, signal: 
   if (group.length !== (r.review ? 2 : 1) || (r.review && !group.some(x =>
     x.eventType === "REVIEW_REQUIREMENT_SET" && x.fromValue === "false" && x.toValue === "true"))) return;
   if (typeof data.status !== "string" || !data.status) return;
-  return { id, title: data.title as string, status: data.status as string };
+  // Y-80: gönderim yanıtı kaybolduysa sunucunun atama uyarısı bu okumadan aynen gösterilir.
+  const warning = data.assigneeWarning?.message;
+  return { id, title: data.title as string, status: data.status as string, ...(typeof warning === "string" && warning ? { warning } : {}) };
 }
 
 // Only an opaque receipt is shared. Neither form contents nor credentials are stored.
@@ -97,7 +100,7 @@ export function useManualTaskReceipt(actor: Actor | null, surface: string, onDon
     return key;
   }, [key, casePrefix]);
   const [entry, setEntry] = useState({ key: "", slot: "", raw: "" });
-  const [checked, setChecked] = useState<{ key: string; raw: string; id: string; title: string; status: string; opened: boolean }>();
+  const [checked, setChecked] = useState<SavedTask & { key: string; raw: string; opened: boolean }>();
   const [exit, setExit] = useState<{ key: string; raw: string; kind: "missing" | "changed" }>();
   const [reading, setReading] = useState(false);
   const raw = entry.key === key ? entry.raw : "";
@@ -228,7 +231,7 @@ export function useManualTaskReceipt(actor: Actor | null, surface: string, onDon
   const notice = !raw ? null : raw === "unavailable" ? <p role="alert">Güvenli gönderim kullanılamıyor.</p> :
     raw === "finished" ? <div role="status">Diğer sekmede işlem başlatıldı. Tekrar göndermeyin.
       <button type="button" onClick={finish}>Kapat</button></div> :
-    match ? <div role="status">Görev kaydedildi. <a href={"#task-" + match.id} onClick={event => {
+    match ? <div role="status">Görev kaydedildi. {match.warning && <strong>{match.warning} </strong>}<a href={"#task-" + match.id} onClick={event => {
         event.preventDefault();
         void check(true);
       }}>Göreve git</a>

@@ -31,7 +31,7 @@ const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("K-EK-17 case opening requires TEST_DATABASE_URL in CI.");
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 const INACTIVE_TCKN = "20000000046";
-const ACTIVATE_FIRST = "önce müvekkili etkinleştirin";
+const ACTIVATE_FIRST = "önce müvekkili etkinleştirin. Etkinleştirme şu anda uygulama ekranlarından yapılamıyor.";
 
 describeDb("K-EK-17 — pasif müvekkille dosya açılışı (HTTP + PostgreSQL)", () => {
   jest.setTimeout(180_000);

@@ -49,7 +49,7 @@ describe("FINAL-R03 — Vekaletler penceresi", () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
   it("K-EK-17: pasif müvekkil reddi olduğu gibi gösterilir; form açık kalır, liste yenilenmez", async () => {
-    const message = "Pasif müvekkile vekalet eklenemez; önce müvekkili etkinleştirin.";
+    const message = "Pasif müvekkile vekalet eklenemez; önce müvekkili etkinleştirin. Etkinleştirme şu anda uygulama ekranlarından yapılamıyor.";
     apiMock.post.mockRejectedValue(buildApiHttpError({ message, reasonCode: "POA_CLIENT_INACTIVE" }, 409));
     await openPoaWindow();
     fireEvent.click(screen.getByRole("button", { name: /Yeni Vekalet Ekle/ }));

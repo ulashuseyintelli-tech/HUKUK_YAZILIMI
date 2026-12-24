@@ -47,7 +47,7 @@ dbDescribe('F09 K20 — pasif müvekkil ve masraf e-postası (PostgreSQL + yerel
 
     expect((await world.send(office, id)).body).toMatchObject({
       success: false, status: 'EMAIL_NOT_SENT', reasonCode: 'CLIENT_INACTIVE', retryable: true,
-      message: expect.stringMatching(/^Müvekkil pasif.*masraf e-postası gönderilmedi/),
+      message: expect.stringMatching(/^Müvekkil pasif.*masraf e-postası gönderilmedi.*Etkinleştirme şu anda uygulama ekranlarından yapılamıyor\./),
     });
     expect(await world.approvals(id)).toEqual([]);
     expect(await world.notifications(id)).toEqual([]);
@@ -102,7 +102,7 @@ dbDescribe('F09 K20 — pasif müvekkil ve masraf e-postası (PostgreSQL + yerel
 
     expect((await world.remind(office, id)).body).toMatchObject({
       success: false, status: 'EMAIL_NOT_SENT', reasonCode: 'CLIENT_INACTIVE',
-      message: expect.stringMatching(/^Hatırlatma gönderilmedi\. Müvekkil pasif/),
+      message: expect.stringMatching(/^Hatırlatma gönderilmedi\. Müvekkil pasif.*Etkinleştirme şu anda uygulama ekranlarından yapılamıyor\./),
     });
     expect(await world.approvals(id)).toEqual(approvals);
     expect((await world.audits(id)).at(-1)).toEqual({ action: 'REMINDER_FAILED', details: { via: 'dispatcher', outcome: 'client-inactive' } });

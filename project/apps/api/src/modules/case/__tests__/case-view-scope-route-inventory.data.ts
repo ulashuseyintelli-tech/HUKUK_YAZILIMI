@@ -988,6 +988,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
   ],
   "task/task.controller.ts": [
     ["GET /tasks", "BASKA_KAPI", "görev görünüm kapsamı (task.service.ts:139)"],
+    ["GET /tasks/review-alerts", "BASKA_KAPI", "yalnız aktörün kontrol edebildiği görevler (görev + dosya yazma kapsamı; task-assignment.service.ts::eligibleReviewerIds)"],
     ["GET /tasks/:id", "KAPILI_ICERDE", "findOneForActor"],
     ["POST /tasks", "BASKA_KAPI", "görev yalnız aktörün gördüğü dosyaya bağlanır (F03-B2; task.service.ts::assertCaseBindable, kapsam dışı 400)"],
     ["GET /tasks/:id/cancellations", "BASKA_KAPI", "görev görünüm kapsamı (task.service.ts:276)"],

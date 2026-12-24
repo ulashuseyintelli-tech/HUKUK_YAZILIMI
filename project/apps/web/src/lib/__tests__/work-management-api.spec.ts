@@ -18,6 +18,16 @@ it('uygulama içi özette doğrulanmış sıfır ile görünmeyen onay verisini 
   expect(api.get).toHaveBeenCalledWith('/reports/work-management');
 });
 
+it('motor durumu yalnız sunucu gönderdiyse taşınır; bozuk durum kabul edilmez', async () => {
+  const escalationEngine = { enabled: true, lastRunAt: null, lastRunFailed: false };
+  respond({ ...empty, data: { ...empty.data, escalationEngine } });
+  expect((await getWorkManagement()).data.escalationEngine).toEqual(escalationEngine);
+  respond(empty);
+  expect((await getWorkManagement()).data).not.toHaveProperty('escalationEngine');
+  respond({ ...empty, data: { ...empty.data, escalationEngine: { enabled: 'evet' } } });
+  await expect(getWorkManagement()).rejects.toThrow();
+});
+
 it('havuz kapsamı dışındaki kullanıcı için null ile doğrulanmış boş dizi ayrıdır', async () => {
   respond({ ...empty, data: { ...empty.data, byPool: null } });
   expect((await getWorkManagement()).data.byPool).toBeNull();
