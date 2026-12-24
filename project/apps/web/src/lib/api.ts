@@ -4306,6 +4306,8 @@ export interface Tebligat {
   ilanDate?: string;
   tebligSayilmaDate?: string;
   nextAction?: TebligatNextAction;
+  /** Posta sonucu kayıtlı "TK 21/2 uygulanamaz" kararıyla çelişiyor: sonuç incelenip yeniden girilir */
+  tk21_2ReviewRequired?: boolean;
   notes?: string;
   createdAt: string;
 }
@@ -5472,14 +5474,14 @@ export type AddressVerificationBasis = "REGISTRY_RESPONSE" | "FIELD" | "MANUAL" 
 
 export type VerificationStatus = "NOT_VERIFIED" | "PENDING" | "VERIFIED" | "FAILED" | "OUTDATED";
 
-/** Sunucudaki AddressLegalStatus (FINAL R04 ADR-3): birbirinden ayrı üç bilgi. Karar yoksa UNDETERMINED gelir. */
+/** Sunucudaki AddressLegalStatus (FINAL R04 ADR-3): birbirinden ayrı üç bilgi. Karar yoksa UNDETERMINED, profil kararı okuyamıyorsa UNAVAILABLE gelir. */
 export interface AddressLegalStatusDTO {
   /** Borçlunun kendi adresi mi */
   ownAddress?: "CONFIRMED" | "NOT_CONFIRMED" | "OTHER_OR_UNCLEAR";
   /** Hukuken tebligata elverişlilik kararı */
-  serviceEligibility?: "ELIGIBLE" | "NOT_ELIGIBLE" | "UNDETERMINED";
+  serviceEligibility?: "ELIGIBLE" | "NOT_ELIGIBLE" | "UNDETERMINED" | "UNAVAILABLE";
   /** TK 21/2 uygulanabilirliği kararı */
-  tk21_2Eligibility?: "APPLICABLE" | "NOT_APPLICABLE" | "UNDETERMINED";
+  tk21_2Eligibility?: "APPLICABLE" | "NOT_APPLICABLE" | "UNDETERMINED" | "UNAVAILABLE";
   /** Türü TK 21/2 değerlendirmesine aday; uygulanabilir demek değildir */
   tk21_2Candidate?: boolean;
 }

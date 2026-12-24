@@ -11,11 +11,11 @@ export const addressSourceLabel = (source: string): string => AddressSourceLabel
 
 /**
  * Tebligata elverişlilik ve TK 21/2 durumu (FINAL R04 ADR-3). Doğrulama rozeti bunları söylemez: ikisi de yalnız kayıtlı kararla
- * belirlenir, karar yoksa "belirlenmedi" yazar. TK 21/2 satırı yalnız aday türde ya da karar varken görünür.
+ * belirlenir, karar yoksa "belirlenmedi", okunamıyorsa bunu yazar. TK 21/2 satırı yalnız aday türde ya da karar varken görünür.
  */
 export function legalStatusLabels({ serviceEligibility, tk21_2Eligibility, tk21_2Candidate }: { [K in keyof AddressLegalStatusDTO]: AddressLegalStatusDTO[K] | null }): string[] {
-  const service = { ELIGIBLE: "Tebligata elverişli (karar)", NOT_ELIGIBLE: "Tebligata elverişsiz (karar)", UNDETERMINED: "Tebligata elverişlilik belirlenmedi" };
-  const tk21_2 = { APPLICABLE: "TK 21/2 uygulanabilir (karar)", NOT_APPLICABLE: "TK 21/2 uygulanamaz (karar)", UNDETERMINED: "TK 21/2 belirlenmedi" };
+  const service = { ELIGIBLE: "Tebligata elverişli (karar)", NOT_ELIGIBLE: "Tebligata elverişsiz (karar)", UNDETERMINED: "Tebligata elverişlilik belirlenmedi", UNAVAILABLE: "Tebligata elverişlilik kararı bu profilde okunamıyor" };
+  const tk21_2 = { APPLICABLE: "TK 21/2 uygulanabilir (karar)", NOT_APPLICABLE: "TK 21/2 uygulanamaz (karar)", UNDETERMINED: "TK 21/2 belirlenmedi", UNAVAILABLE: "TK 21/2 kararı bu profilde okunamıyor" };
   const decided = tk21_2Eligibility === "APPLICABLE" || tk21_2Eligibility === "NOT_APPLICABLE";
   return [service[serviceEligibility ?? "UNDETERMINED"], ...(tk21_2Candidate || decided ? [tk21_2[tk21_2Eligibility ?? "UNDETERMINED"]] : [])];
 }
@@ -31,6 +31,16 @@ export const unusableReasons = ({ ownAddress, serviceEligibility, responseOrigin
   ...(ownAddress === "OTHER_OR_UNCLEAR" ? [responseOrigin ? `borçluya ait sayılmıyor: ${responseOrigin}` : "borçluya ait sayılmıyor"] : []),
   ...(serviceEligibility === "NOT_ELIGIBLE" ? ["tebligata elverişsiz (karar)"] : []),
 ];
+
+/** Kullanıcı, kendiliğinden kullanılmayan bir adresi seçiyor: nedeni söylenip onay istenir, seçim engellenmez (K6). */
+export function confirmAddressSelection(address?: AddressOwnership): boolean {
+  const reasons = address ? unusableReasons(address) : [];
+  return !reasons.length || confirm(`Bu adres ${reasons.join("; ")}. Yine de seçilsin mi?`);
+}
+
+/** Posta sonucu "TK 21/2 uygulanamaz" kararıyla çelişen tebligatın satırındaki açıklama. */
+export const TK21_2_REVIEW_TEXT =
+  "Bu adres için TK 21/2 uygulanamaz kararı var: sonucu inceleyin. Karar değişecekse adres kartında değiştirin, sonra PTT sonucunu yeniden girin.";
 
 interface VerifiableAddress {
   type?: string;

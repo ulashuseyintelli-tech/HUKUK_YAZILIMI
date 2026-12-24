@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
 
 // Tebligat Türleri
 const TebligatTypeLabels: Record<string, string> = {
@@ -109,6 +110,7 @@ interface Tebligat {
   muhtarlikDate?: string;
   tebligSayilmaDate?: string;
   nextAction?: string;
+  tk21_2ReviewRequired?: boolean;
   barcodeNo?: string;
   notes?: string;
 }
@@ -498,6 +500,10 @@ export function TebligatPanel({ caseId, caseDebtorId, debtorName, readOnly = fal
                 </div>
               )}
 
+              {t.tk21_2ReviewRequired && (
+                <p role="status" className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-700 mb-3">{TK21_2_REVIEW_TEXT}</p>
+              )}
+
               {/* Aksiyonlar — C2a: readOnly salt-okuma yüzeyinde TÜM mutation aksiyonları (gönder/PTT/MERNİS) gizlenir */}
               {!readOnly && (
               <div className="flex items-center justify-end gap-2 pt-2 border-t">
@@ -510,7 +516,7 @@ export function TebligatPanel({ caseId, caseDebtorId, debtorName, readOnly = fal
                     <Send className="h-3 w-3" /> Gönder
                   </button>
                 )}
-                {t.status === "GONDERILDI" && (
+                {(t.status === "GONDERILDI" || t.tk21_2ReviewRequired) && (
                   <button
                     type="button"
                     onClick={() => {
