@@ -42,7 +42,11 @@ type Templates = typeof INSTITUTION_LETTER_TEMPLATES;
 const LETTER_RESPONSE_SUBJECT: { [I in keyof Templates as `${I}`]: Record<Templates[I]['letterTypes'][number], ByIdentity> } = {
   SGK: {
     ADRES_SORGU: both(own), // borçlunun SGK kayıtlarındaki kendi adresi
-    ISYERI_SORGU: both(unclear('borçlunun çalıştığı işyerinin adresi, işverene ait olabilir')),
+    // Yazı 'borçlunun çalıştığı işyeri'ni sorar. Tüzel kişinin UYAP SGK sorgusundan farklı sınıf bilinçlidir: bu soru şirketin kendi işyerini istemez.
+    ISYERI_SORGU: {
+      person: unclear('borçlunun çalıştığı işyerinin adresi, işverene ait olabilir'),
+      company: unclear('SGK işyeri kaydındaki adres, borçluya ait olduğu yazıdan anlaşılmıyor'),
+    },
     EMEKLI_SORGU: both(unclear('emeklilik bilgisi yanıtındaki adres, bu yazı adres sormaz')),
   },
   VERGI_DAIRESI: {

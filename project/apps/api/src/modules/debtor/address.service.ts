@@ -25,6 +25,7 @@ import {
   MANUAL_VERIFICATION_BASIS,
   misstatesInstitution,
   registryVerifiedTextChanges,
+  verifiedSourceAfterEdit,
 } from "./address-verification-basis";
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
 import { AuditService } from "@/modules/audit/audit.service";
@@ -235,7 +236,7 @@ export class AddressService {
     const unsupported = losesUnsupportedVerification(address, source) || registryVerifiedTextChanges(address, addressDto);
     const verified = addressDto.verified ?? (address.verified && !unsupported);
     const manuallyVerified = verified && (!address.verified || unsupported);
-    const verifiedSource = manuallyVerified ? MANUAL_VERIFICATION_BASIS : address.verifiedSource;
+    const verifiedSource = manuallyVerified ? MANUAL_VERIFICATION_BASIS : verifiedSourceAfterEdit(address, addressDto);
     if (manuallyVerified && isRegistryQuerySource(source)) {
       throw new BadRequestException(
         "Elle doğrulanan adresin kaynağı MERNİS, MERSİS ya da UYAP olamaz. Kurum doğrulaması yalnız kurum yanıtıyla kaydedilir."

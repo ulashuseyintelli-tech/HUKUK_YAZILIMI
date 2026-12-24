@@ -856,6 +856,26 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
       expect(await db.debtorAddress.findMany({ where: { debtorId: d.id } })).toEqual(before);
     });
 
+    it.each(["adres ucu", "borçlu listesi ucu"])("başka kişiye ait satırın metni sonradan değişince (%s) kayıt bunu söyler; harf ve boşluk farkı değişiklik sayılmaz", async (path) => {
+      const d = await debtor();
+      await ask(d.link, "AILE", [REPORTED[1]]);
+      const [{ id }] = await db.debtorAddress.findMany({ where: { debtorId: d.id } });
+      const edit = (body: object) => put(path === "adres ucu" ? `/addresses/${id}` : `/debtors/${d.id}/addresses/${id}`, body);
+      const ORIGIN = "aile üyelerinin adresi";
+      const EDITED = `${ORIGIN}, metni sonradan değiştirildi`;
+      expect((await edit({ street: "sentetik  yeni sk. 2", postalCode: "06100" })).body.responseOrigin).toBe(ORIGIN);
+      const changed = await edit({ street: "Sentetik Başka Sk. 3" });
+      expect([changed.status, changed.body.verified, changed.body.responseOrigin]).toEqual([200, false, EDITED]);
+      expect((await edit({ district: "Mamak" })).body.responseOrigin).toBe(EDITED); // ek yinelenmez
+      expect((await db.debtorAddress.findUniqueOrThrow({ where: { id } })).verifiedSource).toMatch(/ \(UYAP AN - [^()]+\)$/); // yanıtın referansı kalır
+    });
+
+    it("SGK işyeri yazısı tüzel kişide 'çalıştığı işyeri' demez", async () => {
+      const d = await debtor("COMPANY");
+      await respond(d.link, "SGK", "ISYERI_SORGU", [REPORTED[1]]);
+      expect((await seen(d.id))["Sentetik Yeni Sk. 2"]).toEqual([false, undefined, "SGK işyeri kaydındaki adres, borçluya ait olduğu yazıdan anlaşılmıyor"]);
+    });
+
     it("yanıtın kime ait olduğu bütün okuma yollarında ve başka dosyaya kopyada görünür; ham dayanak metni listeye çıkmaz", async () => {
       const tckn = String(Date.now() + 7).slice(-11).padStart(11, "2");
       const d = await debtor();

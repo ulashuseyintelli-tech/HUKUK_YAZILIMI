@@ -43,6 +43,7 @@ import {
   MANUAL_VERIFICATION_BASIS,
   misstatesInstitution,
   registryVerifiedTextChanges,
+  verifiedSourceAfterEdit,
   withAddressVerificationBasis,
 } from "./address-verification-basis";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
@@ -1664,6 +1665,7 @@ export class DebtorService {
       where: { id: addressId },
       data: {
         ...restDto,
+        verifiedSource: verifiedSourceAfterEdit(address, dto),
         ...(canonicalUpd ? { type: canonicalUpd.type as any, source: nextSource } : {}),
         ...(unsupported
           ? { verified: false, verifiedAt: null, confidenceScore: addressConfidenceScore(nextSource, false) }

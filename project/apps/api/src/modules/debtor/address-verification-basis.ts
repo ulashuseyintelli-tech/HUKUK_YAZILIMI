@@ -13,6 +13,29 @@ const UNATTRIBUTED_RESPONSE = "Borçluya ait sayılmayan yanıt: ";
 /** Borçlunun kendi adresini bildirmeyen kurum yanıtının açtığı satırın kaydı: adresin ne olduğu ve yanıtın referansı. Doğrulama dayanağı değildir. */
 export const unattributedResponseReference = (about: string, reference: string) => `${UNATTRIBUTED_RESPONSE}${about} (${reference})`;
 
+const EDITED_SINCE = ", metni sonradan değiştirildi";
+
+/**
+ * Böyle bir satırın adres metni kullanıcı eliyle değişince kayıt bunu da söyler: yeni metni yanıt bildirmedi, ama ilk adresin kime ait
+ * olduğu bilgisi de silinmez (yazım düzeltmesi yakının adresini borçlununki yapmaz). Öteki satırlarda dayanak aynen döner.
+ */
+export function verifiedSourceAfterEdit(address: { verified: boolean; verifiedSource: string | null } & AddressText, next: AddressEdit): string | null {
+  const { verified, verifiedSource } = address;
+  if (verified || !verifiedSource?.startsWith(UNATTRIBUTED_RESPONSE) || !addressTextChanges(address, next)) return verifiedSource;
+  const at = verifiedSource.lastIndexOf(" (");
+  const about = verifiedSource.slice(0, at);
+  return about.endsWith(EDITED_SINCE) ? verifiedSource : about + EDITED_SINCE + verifiedSource.slice(at);
+}
+
+type AddressText = { street: string; city: string; district: string | null; country: string };
+type AddressEdit = { street?: string | null; city?: string | null; district?: string | null; country?: string | null };
+
+/** Sokak, il, ilçe ya da ülke gerçekten değişiyor; harf büyüklüğü, boşluk ve noktalama farkı değişiklik sayılmaz. */
+const addressTextChanges = (address: AddressText, next: AddressEdit): boolean =>
+  (["street", "city", "district", "country"] as const).some(
+    (field) => next[field] !== undefined && foldField(next[field]) !== foldField(address[field]),
+  );
+
 /**
  * Her kaynak etiketinin sınıfı; tek tanım yeri (beşinci tur). QUERY ve RECORD bir kurumun adını taşır ve doğrulanmış satırda o kurumun
  * yanıtı gibi okunur. Etiket tek başına kurum yanıtı kanıtı değildir. Yeni enum değeri sınıflanmadan derlenmez.
@@ -95,18 +118,16 @@ export const withAddressVerificationBasis = <A extends { verified: boolean; veri
 
 /**
  * Kurum yanıtına (ya da dayanağı belirsizse kurum etiketine) dayanan doğrulanmış satırın sokağı, ili, ilçesi veya ülkesi gerçekten değişiyor:
- * kurum bu adresi bildirmedi, doğrulama düşer. Harf büyüklüğü, boşluk ve noktalama farkı değişiklik sayılmaz. Saha ve elle doğrulamada
+ * kurum bu adresi bildirmedi, doğrulama düşer. Saha ve elle doğrulamada
  * kural uygulanmaz (ayrı ürün kararı).
  */
 export function registryVerifiedTextChanges(
-  address: { verified: boolean; source: AddressSource; verifiedSource: string | null; street: string; city: string; district: string | null; country: string },
-  next: { street?: string | null; city?: string | null; district?: string | null; country?: string | null },
+  address: { verified: boolean; source: AddressSource; verifiedSource: string | null } & AddressText,
+  next: AddressEdit,
 ): boolean {
   const basis = addressVerificationBasis(address);
   if (basis !== "REGISTRY_RESPONSE" && !(basis === "UNKNOWN" && isInstitutionAddressSource(address.source))) return false;
-  return (["street", "city", "district", "country"] as const).some(
-    (field) => next[field] !== undefined && foldField(next[field]) !== foldField(address[field]),
-  );
+  return addressTextChanges(address, next);
 }
 
 /** Adres güven puanı (0-100): kaynak %50, doğrulama %50. */
