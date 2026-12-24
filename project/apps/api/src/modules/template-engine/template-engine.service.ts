@@ -50,7 +50,7 @@ import type { TDocumentDefinitions } from 'pdfmake/interfaces';
 import { getTemplatePdfFonts, TEMPLATE_PDF_FONT } from './template-pdf-fonts';
 import { buildGridLine } from './template-pdf-text-grid';
 import { Document, Packer, Paragraph, TextRun, AlignmentType, HeadingLevel, Table, TableRow, TableCell, WidthType, BorderStyle } from 'docx';
-import { isExplicitCaseInterestType, readCaseInterestTypeSource } from '../../common/case-interest-type-source';
+import { DEFAULT_CASE_INTEREST_DESCRIPTION, isExplicitCaseInterestType, readCaseInterestTypeSource } from '../../common/case-interest-type-source';
 import { toTurkeyCalendarDay, turkeyToday } from '../../common/turkey-calendar';
 
 // pdfmake için dinamik import kullanacağız
@@ -900,11 +900,12 @@ export class TemplateEngineService {
       // Eski dosya (kalem kaydı yok): dosya düzeyi tür
       items = [{ id: caseRecord.id, itemType: 'PRINCIPAL', amount: totals.principal, currency: totals.currency, status: 'ACTIVE' }];
     }
-    const currency = totals.currency || 'TRY';
+    const requested = caseRecord.interestDescription;
+    const statement = (totals.currency || 'TRY') === 'TRY' || requested === DEFAULT_CASE_INTEREST_DESCRIPTION ? null : requested;
     return this.stopWithoutRate(() =>
       resolveTemplateInterest(
         resolvePrincipalInterest(items, caseInterest),
-        { tenantId, date, statement: currency === 'TRY' ? null : caseRecord.interestDescription },
+        { tenantId, date, statement },
         this.rateProvider,
       ),
     );

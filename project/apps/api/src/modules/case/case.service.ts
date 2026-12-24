@@ -173,7 +173,7 @@ import { DebtorType } from "@prisma/client";
 import { ClaimItemWriterRouterService } from "../claim-item/claim-item-writer-router.service";
 import { ClaimItemSourceIntegrityException } from "../claim-item/claim-item-source-integrity.guard";
 import { turkeyToday } from "../../common/turkey-calendar";
-import { caseInterestTypeSourceForCreate, isUnconfirmedDefaultLegalInterest, readCaseInterestTypeSource } from "../../common/case-interest-type-source";
+import { caseInterestTypeSourceForCreate, DEFAULT_CASE_INTEREST_DESCRIPTION, isUnconfirmedDefaultLegalInterest, readCaseInterestTypeSource } from "../../common/case-interest-type-source";
 import {
   CASE_OPEN_LAWYER_PERMISSIONS_AUDIT_ACTION,
   decideCaseOpenDefaultPermissions,
@@ -1407,7 +1407,7 @@ export class CaseService {
         return `fiili ödeme tarihindeki T.C. Merkez Bankası ${currencyName} efektif satış kuru üzerinden Türk Lirası karşılığının tahsili talebidir.`;
       case CaseSubCategory.GENEL:
       default:
-        return "değişen oranlarda yasal faizi ile birlikte tahsili talebidir.";
+        return DEFAULT_CASE_INTEREST_DESCRIPTION;
     }
   }
 

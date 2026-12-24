@@ -23,6 +23,7 @@ import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 import { F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from '../f03-write-matrix';
 import { f03DraftDocument, f03PreviewCalls } from './f03-preview-calls';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../test/sentetik-oran-satirlari';
 import { f03TestRole } from './f03-test-role';
 import { moduleGraph, WriteRoute, writeRoutesOf } from './f03-write-routes';
 
@@ -99,6 +100,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     password = randomUUID();
     tenantId = (await db.tenant.create({ data: { name: 'Sentetik büro', slug: `f03-${suffix}` } })).id;
     const officeId = (await db.office.create({ data: { tenantId, name: 'Sentetik ofis' } })).id;
+    await sentetikOranSatirlari(db, tenantId);
     caseId = (await db.case.create({ data: { tenantId, fileNumber: `F03-${suffix}`, type: 'GENERAL_EXECUTION' } })).id;
     clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Müvekkil', displayName: 'Sentetik Müvekkil', firstName: 'Sentetik', lastName: 'Müvekkil' } })).id;
     const debtorId = (await db.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu', firstName: 'Sentetik', lastName: 'Borçlu' } })).id;
@@ -127,6 +129,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       await db.staffMember.deleteMany(own);
       await db.lawyer.deleteMany(own);
       await db.user.deleteMany(own);
+      await sentetikOranSil(db, [tenantId]);
       await db.office.deleteMany(own);
       await db.tenant.deleteMany({ where: { id: tenantId } });
     } finally {
@@ -232,7 +235,8 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
 
     ...Object.fromEntries(['pdf', 'word', 'xml'].map((format) => [`POST /template-engine/takip-talebi/${format}`, () => ({
       path: `/template-engine/takip-talebi/${format}`,
-      body: { ...f03DraftDocument, creditors: [{ type: 'INDIVIDUAL', name: 'Sentetik Müvekkil', clientId }] },
+      // Rolün `rate_schedule` okuma hakkı yok: değişen oranlı taslak ayrı testte 403 ölçülür; oranı yazılı taslak üretilir.
+      body: { ...f03DraftDocument, creditors: [{ type: 'INDIVIDUAL', name: 'Sentetik Müvekkil', clientId }], interestInfo: { type: 'CONTRACTUAL', rate: 36 } },
       status: 201,
     })])),
 
@@ -309,6 +313,19 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     const response = await call('POST', path.replace(':caseId', caseId), path.includes(':caseId') ? body : { ...body, caseId });
     const { writes, refusals: refused } = await sent();
     expect({ status: response.status, code: response.body.code, writes, refused }).toEqual({ status: 403, code: 'F03_READ_ONLY', writes: [], refused: [] });
+  });
+
+  // Owner 25.12.2026: oran merkezî tablodan okunur. Yetki bu değişiklikle genişletilmedi; rol tabloyu okuyamadığı için ekran
+  // varsayılan oran basmak yerine durur. Rolün okuma hakkı kurulumda verilirse bu test bilinçli olarak güncellenir.
+  it.each([
+    ['taslak belge', '/template-engine/takip-talebi/pdf', f03DraftDocument],
+    ['faiz ön izlemesi', '/interest-engine/preview', { principalAmount: 1000, interestType: 'LEGAL_3095', startDate: '2026-01-01', endDate: '2026-02-01' }],
+  ])('oran tablosunu okuyamayan rolde değişen oranlı %s 403 ile durur; yazma ve belge yok', async (_ad, path, body) => {
+    await sent();
+    const response = await call('POST', path, body);
+    const { writes, refusals: refused } = await sent();
+    expect({ status: response.status, code: response.body.code, writes }).toEqual({ status: 403, code: 'F03_ROLE_DENIED', writes: [] });
+    expect(refused.length).toBeGreaterThan(0);
   });
 
   it('belgeli önizlemelerin hiçbiri veritabanına yazma göndermez', async () => {

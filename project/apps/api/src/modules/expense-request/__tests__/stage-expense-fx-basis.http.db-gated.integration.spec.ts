@@ -15,6 +15,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { addLegacyMixedDueFixture } from '../../../../test/legacy-mixed-due-fixture';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -136,6 +137,7 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
 
     tenantId = `test-ci-sefx-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI SEFX', slug: tenantId } });
+    await sentetikOranSatirlari(prisma, tenantId);
     const admin = await prisma.user.create({
       data: { tenantId, email: `admin-${suffix}@example.test`, name: 'admin', surname: 'SEFX', role: 'ADMIN' },
     });
@@ -149,6 +151,7 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
   afterAll(async () => {
     await app?.close();
     await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
+    await sentetikOranSil(prisma, [tenantId]);
     await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     await prisma.$disconnect();
   });

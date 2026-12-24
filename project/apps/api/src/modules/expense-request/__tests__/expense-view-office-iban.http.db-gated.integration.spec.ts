@@ -14,6 +14,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseModule } from '../../case/case.module';
@@ -126,6 +127,7 @@ describeWithDisposableDb('Masraf okuma uçları — büro IBAN’ı yanıtta yok
     await prisma.office.create({
       data: { tenantId: office.b.tenantId, name: 'CI EVI B bürosu', bankAccounts: { create: [{ bankName: 'Sentetik Banka', iban: IBAN.bDefault, isDefault: true }] } },
     });
+    for (const { tenantId } of [office.a, office.b]) await sentetikOranSatirlari(prisma, tenantId);
 
     const createUser = async (tenantId: string, key: string, role: 'ADMIN' | 'USER' | 'VIEWER') =>
       (
@@ -160,6 +162,7 @@ describeWithDisposableDb('Masraf okuma uçları — büro IBAN’ı yanıtta yok
     await app?.close();
     for (const entry of [office.a, office.b]) {
       await prisma.auditLog.deleteMany({ where: { tenantId: entry.tenantId } }).catch(() => undefined);
+      await sentetikOranSil(prisma, [entry.tenantId]);
       await prisma.tenant.deleteMany({ where: { id: entry.tenantId } }).catch(() => undefined);
     }
     await prisma.$disconnect();
