@@ -4,6 +4,8 @@
  * Audit kanıt paketi şeması ve konfigürasyonlar.
  */
 
+import { createHash } from 'crypto';
+
 // Audit package header
 export interface AuditPackageHeader {
   caseId: string;
@@ -142,7 +144,6 @@ export const PII_MASKING_RULES = {
 
 // Hash utility
 export function computeHash(data: unknown): string {
-  const crypto = require('crypto');
   const json = JSON.stringify(data);
-  return crypto.createHash(AUDIT_REPORT_CONFIG.hashAlgorithm).update(json).digest('hex');
+  return createHash(AUDIT_REPORT_CONFIG.hashAlgorithm).update(json).digest('hex');
 }

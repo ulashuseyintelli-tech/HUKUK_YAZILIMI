@@ -17,7 +17,12 @@
  *
  * Test matrisi: **SER-01 … SER-20** (owner §10).
  */
+import * as fs from 'fs';
+import * as http from 'http';
+import * as https from 'https';
+import * as path from 'path';
 import { DebtorRole } from '@prisma/client';
+import * as iconv from 'iconv-lite';
 import {
   UYAP_CANONICAL_SERIALIZER_VERSION,
   serializeUyapExchangeCanonical,
@@ -148,8 +153,8 @@ describe('I01A — escaping ve biçimleme', () => {
   });
 
   it('SER-08/SER-09: çıktı locale/zaman bağımlı DEĞİL (Date/Math kullanılmaz)', () => {
-    const src = require('fs').readFileSync(
-      require('path').resolve(__dirname, '../official-canonical-serializer.ts'),
+    const src = fs.readFileSync(
+      path.resolve(__dirname, '../official-canonical-serializer.ts'),
       'utf8',
     );
     const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
@@ -198,7 +203,6 @@ describe('I01A — ISO-8859-9 byte sınırı', () => {
     expect(r.evidence.encoding).toBe('ISO-8859-9');
     expect(r.evidence.declarationMatchesBytes).toBe(true);
     // Byte'lar ISO-8859-9 olarak decode edildiğinde kaynak XML'e birebir döner.
-    const iconv = require('iconv-lite');
     expect(iconv.decode(r.bytes, 'iso88599')).toBe(r.xml);
   });
 
@@ -268,8 +272,6 @@ describe('I01A — dormant dispatch', () => {
     const fetchSpy = jest.fn();
     const originalFetch = (global as any).fetch;
     (global as any).fetch = fetchSpy;
-    const http = require('http');
-    const https = require('https');
     const httpSpy = jest.spyOn(http, 'request').mockImplementation(() => {
       throw new Error('NETWORK_CALL_FORBIDDEN');
     });

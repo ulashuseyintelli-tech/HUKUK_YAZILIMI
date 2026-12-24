@@ -35,6 +35,9 @@ function freshChaosModule(env: { NODE_ENV?: string; ENABLE_CHAOS_ENDPOINTS?: str
   return ChaosModule;
 }
 
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
 describe('W3-F06 — CALC-PREVIEW-CHAOS off-state kanıtı (KEEP_DORMANT_CONFIG_GATED)', () => {
   afterEach(() => {
     jest.resetModules();
@@ -79,8 +82,6 @@ describe('W3-F06 — CALC-PREVIEW-CHAOS off-state kanıtı (KEEP_DORMANT_CONFIG_
   });
 
   it('[F] app.module.ts ChaosModule.forRoot()/.forTesting() İÇİN import EDİLMEZ (W3-F06: hâlâ unbound)', () => {
-    const { readFileSync } = require('fs');
-    const { join } = require('path');
     const appModuleSrc: string = readFileSync(
       join(__dirname, '..', '..', '..', '..', 'app.module.ts'),
       'utf8',

@@ -6,7 +6,7 @@ import { isEventConsumed } from "./event-consumption";
 const NOTIFICATION_EXPIRED_ACTION = "NOTIFICATION_EXPIRED";
 
 // Forward reference to avoid circular dependency
-let deprecatedTracker: any = null;
+const deprecatedTracker: any = null;
 
 /**
  * @deprecated Bu servis CPE RuleEngine'e taşındı.
