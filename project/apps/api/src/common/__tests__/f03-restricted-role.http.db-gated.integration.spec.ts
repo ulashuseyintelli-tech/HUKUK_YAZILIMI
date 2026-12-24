@@ -388,6 +388,25 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     expect(await sent()).toEqual({ writes: [], refusals: [] });
   });
 
+  // `select`siz okunan tabloya politikada olmayan bir sütun eklenirse buradaki 200'ler 403 olur (sütun denetimi: `f03-write-matrix.spec.ts`).
+  it('dosya ve borçlu okumaları: açık olanlar yanıt verir, kapalı olan adıyla yazılıdır', async () => {
+    const link = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
+    const debtor = `/debtors/${link.debtorId}`;
+    await db.debtorAddress.create({ data: { debtorId: link.debtorId, type: 'DECLARED', source: 'USER_INPUT', street: 'Sentetik Sokak', city: 'Ankara', isPrimary: true } });
+    await sent();
+    const measured: Record<string, unknown> = {};
+    for (const path of ['/cases', `/cases/${caseId}`, `/cases/${caseId}/debtors`, `/debtors/case/${caseId}`, '/debtors', debtor, `${debtor}/addresses`]) {
+      const response = await call('GET', path);
+      const denied = (await sent()).refusals.map((message) => /permission denied for table (\w+)/.exec(message)?.[1]);
+      measured[path.replace(caseId, ':caseId').replace(link.debtorId, ':id')] = response.status === 200 && !denied.length ? 200 : { status: response.status, code: response.body.code, denied };
+    }
+    expect(measured).toEqual({
+      '/cases': 200, '/cases/:caseId': 200, '/cases/:caseId/debtors': 200, '/debtors/case/:caseId': 200, '/debtors': 200, '/debtors/:id': 200,
+      // KISITLI PROFİLDE KAPALI: son tebligat sonucu `ServiceHistory`den gelir; politika bu tabloyu vermez.
+      '/debtors/:id/addresses': { status: 403, code: 'F03_ROLE_DENIED', denied: ['ServiceHistory'] },
+    });
+  });
+
   describe('rolün kendi reddi (42501)', () => {
     const rows = (title: string) => db.task.count({ where: { tenantId, title } });
     const errorLogs = () => db.errorLog.count({ where: { tenantId, source: 'API' } });
