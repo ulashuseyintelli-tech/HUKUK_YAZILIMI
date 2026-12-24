@@ -15,7 +15,7 @@ import { lockTaskProducerActor } from "../task/task-producer-actor";
 import { lockProducerTask, reopenOperationalTask } from "../task/operational-task-reopen";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
 import { normalizePersonName } from "@/common/name-match.util";
-import { Prisma, type AddressSource, type Task } from "@prisma/client";
+import { Prisma, type AddressSource, type AddressType as CanonicalAddressType, type Task } from "@prisma/client";
 import { partyDb, type PartyWriteTxContext } from "@/common/party-write-tx";
 // RFA-006: adres dedup (normalize + hash); tüm write yolları ortak helper kullanır.
 import { computeAddressHash, findOrCreateDebtorAddress } from "@/common/address-hash.util";
@@ -46,6 +46,7 @@ import {
   verifiedSourceAfterEdit,
   withAddressVerificationBasis,
 } from "./address-verification-basis";
+import { typeDerivedFields } from "./address-legal-rules";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
 import {
@@ -60,7 +61,7 @@ import { LegalPeriodCalculationService } from "@/modules/legal-deadline/legal-pe
 // DebtorAddress.type (AddressType) + source (AddressSource) ÜRETİR (asıl kaynak). Deprecated kolonlar
 // (N-d) korunur ama priority/verified/TK21-2 motoru doğru sınıflasın diye type/source yazılır.
 // Enum eşleme (N-a, hukuki karar): EV→DECLARED, IS→BUSINESS_HQ, TEBLIGAT→DECLARED, MERNIS→MERNIS, KEP→KEP.
-const ADDRESS_TYPE_CANONICAL_MAP: Record<string, string> = {
+const ADDRESS_TYPE_CANONICAL_MAP: Record<string, CanonicalAddressType> = {
   EV: 'DECLARED',
   IS: 'BUSINESS_HQ',
   TEBLIGAT: 'DECLARED',
@@ -72,7 +73,7 @@ const ADDRESS_TYPE_CANONICAL_MAP: Record<string, string> = {
 export function mapAddressTypeToCanonical(
   addressType?: string | null,
   isMernis?: boolean | null
-): { type: string; source: string } {
+): { type: CanonicalAddressType; source: AddressSource } {
   if (isMernis || addressType === 'MERNIS') {
     return { type: 'MERNIS', source: 'MERNIS' };
   }
@@ -754,8 +755,9 @@ export class DebtorService {
         const { addressType: _at, isMernis: _im, ...rest } = addr as any;
         const entry: any = {
           ...rest,
-          type: canon.type as any,
-          source: canon.source as any,
+          type: canon.type,
+          source: canon.source,
+          ...typeDerivedFields(canon.type),
           isPrimary: addr.isPrimary ?? index === 0,
           // If clientConfirmed, set addressCategory to DECLARED_CLIENT
           ...(clientConfirmed ? { addressCategory: 'DECLARED_CLIENT' } : {}),
@@ -1557,7 +1559,7 @@ export class DebtorService {
     // DBND-D6A-2: sourceCaseId DebtorAddress'in bir alanı DEĞİL — Prisma write'ına ASLA karışmamalı.
     const { addressType: _at, isMernis: _im, isPrimary: _ip, sourceCaseId, ...rest } = dto as any;
     const { address: createdRaw, created: isNew } = await findOrCreateDebtorAddress(this.prisma, {
-      debtorId, ...rest, type: canonical.type as any, source: canonical.source as any,
+      debtorId, ...rest, type: canonical.type, source: canonical.source, ...typeDerivedFields(canonical.type),
     });
     let created = createdRaw;
 
@@ -1657,7 +1659,7 @@ export class DebtorService {
     // Tür seçimi kaynak iddiası değildir: doğrulanmış satırda kaynağı başka bir kurumu ima edecek biçimde değiştirmez, kaynak korunur.
     // Dayanaksız doğrulama kurum etiketi bırakılırken, kurum dayanaklı doğrulama da adres metni değişirken AddressService.update() ile
     // aynı kurallarla düşer.
-    const canonicalSource = (canonicalUpd?.source ?? address.source) as AddressSource;
+    const canonicalSource = canonicalUpd?.source ?? address.source;
     const nextSource = address.verified && misstatesInstitution(address, canonicalSource) ? address.source : canonicalSource;
     const unsupported = losesUnsupportedVerification(address, nextSource) || registryVerifiedTextChanges(address, dto);
     const verifiedSource = verifiedSourceAfterEdit(address, dto);
@@ -1668,7 +1670,7 @@ export class DebtorService {
         ...restDto,
         // Değişmeyen dayanak geri yazılmaz: arada kaydedilen kurum yanıtının ya da saha teyidinin dayanağını silerdi.
         ...(verifiedSource !== address.verifiedSource ? { verifiedSource } : {}),
-        ...(canonicalUpd ? { type: canonicalUpd.type as any, source: nextSource } : {}),
+        ...(canonicalUpd ? { type: canonicalUpd.type, source: nextSource, ...typeDerivedFields(canonicalUpd.type) } : {}),
         ...(unsupported
           ? { verified: false, verifiedAt: null, confidenceScore: addressConfidenceScore(nextSource, false) }
           : {}),

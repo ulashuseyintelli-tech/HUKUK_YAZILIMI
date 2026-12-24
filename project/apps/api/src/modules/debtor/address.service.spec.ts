@@ -2,6 +2,7 @@ import { describeDb } from '../../../test/describe-db';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AddressService, AddressDTO } from './address.service';
+import { typeDerivedFields } from './address-legal-rules';
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
 import { AuditService } from '@/modules/audit/audit.service';
 import { DebtorCrossCaseNotificationService } from './debtor-cross-case-notification.service';
@@ -90,8 +91,7 @@ describeDb('AddressService Property Tests', () => {
           }),
           (addressData) => {
             // Access private method via prototype
-            const calculateCanApply21_2 = (service as any).calculateCanApply21_2.bind(service);
-            const result = calculateCanApply21_2('MERNIS' as AddressType);
+            const result = typeDerivedFields('MERNIS' as AddressType).canApply21_2;
             return result === true;
           }
         ),
@@ -100,26 +100,22 @@ describeDb('AddressService Property Tests', () => {
     });
 
     it('LEGAL_CENTER addresses should have canApply21_2 = true', () => {
-      const calculateCanApply21_2 = (service as any).calculateCanApply21_2.bind(service);
-      const result = calculateCanApply21_2('LEGAL_CENTER' as AddressType);
+      const result = typeDerivedFields('LEGAL_CENTER' as AddressType).canApply21_2;
       expect(result).toBe(true);
     });
 
     it('DECLARED addresses should have canApply21_2 = false', () => {
-      const calculateCanApply21_2 = (service as any).calculateCanApply21_2.bind(service);
-      const result = calculateCanApply21_2('DECLARED' as AddressType);
+      const result = typeDerivedFields('DECLARED' as AddressType).canApply21_2;
       expect(result).toBe(false);
     });
 
     it('BUSINESS_HQ addresses should have canApply21_2 = false', () => {
-      const calculateCanApply21_2 = (service as any).calculateCanApply21_2.bind(service);
-      const result = calculateCanApply21_2('BUSINESS_HQ' as AddressType);
+      const result = typeDerivedFields('BUSINESS_HQ' as AddressType).canApply21_2;
       expect(result).toBe(false);
     });
 
     it('KEP addresses should have canApply21_2 = false', () => {
-      const calculateCanApply21_2 = (service as any).calculateCanApply21_2.bind(service);
-      const result = calculateCanApply21_2('KEP' as AddressType);
+      const result = typeDerivedFields('KEP' as AddressType).canApply21_2;
       expect(result).toBe(false);
     });
   });
@@ -435,24 +431,18 @@ describeDb('AddressService Property Tests', () => {
   // ============================================
   describe('Additional Properties', () => {
     it('legalPriority should be HIGH for MERNIS and LEGAL_CENTER', () => {
-      const calculateLegalPriority = (service as any).calculateLegalPriority.bind(service);
-      
-      expect(calculateLegalPriority('MERNIS')).toBe('HIGH');
-      expect(calculateLegalPriority('LEGAL_CENTER')).toBe('HIGH');
+      expect(typeDerivedFields('MERNIS').legalPriority).toBe('HIGH');
+      expect(typeDerivedFields('LEGAL_CENTER').legalPriority).toBe('HIGH');
     });
 
     it('legalPriority should be MEDIUM for DECLARED and BUSINESS_HQ types', () => {
-      const calculateLegalPriority = (service as any).calculateLegalPriority.bind(service);
-      
-      expect(calculateLegalPriority('DECLARED')).toBe('MEDIUM');
-      expect(calculateLegalPriority('BUSINESS_HQ')).toBe('MEDIUM');
+      expect(typeDerivedFields('DECLARED').legalPriority).toBe('MEDIUM');
+      expect(typeDerivedFields('BUSINESS_HQ').legalPriority).toBe('MEDIUM');
     });
 
     it('legalPriority should be LOW for BUSINESS_BRANCH and KEP', () => {
-      const calculateLegalPriority = (service as any).calculateLegalPriority.bind(service);
-      
-      expect(calculateLegalPriority('BUSINESS_BRANCH')).toBe('LOW');
-      expect(calculateLegalPriority('KEP')).toBe('LOW');
+      expect(typeDerivedFields('BUSINESS_BRANCH').legalPriority).toBe('LOW');
+      expect(typeDerivedFields('KEP').legalPriority).toBe('LOW');
     });
 
     it('fullText should be built from address components', () => {

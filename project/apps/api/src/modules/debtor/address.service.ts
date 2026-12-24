@@ -16,6 +16,7 @@ import {
   ServiceReturnReason,
   Prisma,
 } from "@prisma/client";
+import { typeDerivedFields } from "./address-legal-rules";
 import {
   addressConfidenceScore,
   isRegistryQuerySource,
@@ -159,11 +160,6 @@ export class AddressService {
       throw new NotFoundException("Borçlu bulunamadı");
     }
 
-    // Calculate canApply21_2 based on type
-    const canApply21_2 = this.calculateCanApply21_2(dto.type);
-
-    // Calculate legalPriority based on type
-    const legalPriority = this.calculateLegalPriority(dto.type);
 
     // Build full text
     const fullText = this.buildFullText(dto);
@@ -186,8 +182,7 @@ export class AddressService {
       postalCode: dto.postalCode,
       country: dto.country || "Türkiye",
       fullText,
-      legalPriority,
-      canApply21_2,
+      ...typeDerivedFields(dto.type),
       verified: false,
       verifiedAt: null,
       isPrimary,
@@ -225,12 +220,8 @@ export class AddressService {
       UPDATABLE_ADDRESS_FIELDS.filter((field) => dto[field] !== undefined).map((field) => [field, dto[field]]),
     ) as Omit<UpdateAddressDto, "sourceCaseId">;
 
-    // Recalculate derived fields if type or source changed
-    const type = addressDto.type || address.type;
     const source = addressDto.source || address.source;
 
-    const canApply21_2 = addressDto.type ? this.calculateCanApply21_2(type) : address.canApply21_2;
-    const legalPriority = addressDto.type ? this.calculateLegalPriority(type) : address.legalPriority;
     // Kaynak etiketi doğrulama vermez. Doğrulama, dayanağı yazılı olmayan kurum etiketi bırakılırken ve kurumun bildirdiği adres metni
     // değişirken düşer (2-C, Y-30).
     const unsupported = losesUnsupportedVerification(address, source) || registryVerifiedTextChanges(address, addressDto);
@@ -264,8 +255,7 @@ export class AddressService {
       data: {
         ...addressDto,
         fullText,
-        canApply21_2,
-        legalPriority,
+        ...(addressDto.type ? typeDerivedFields(addressDto.type) : {}),
         verified,
         verifiedAt: manuallyVerified ? new Date() : unsupported ? null : address.verifiedAt,
         verifiedSource,
@@ -1040,43 +1030,6 @@ export class AddressService {
 
   // ==================== HELPER METHODS ====================
 
-  /**
-   * Property 1: canApply21_2 Flag Consistency
-   */
-  private calculateCanApply21_2(type: AddressType): boolean {
-    switch (type) {
-      case "MERNIS":
-        return true;
-      case "LEGAL_CENTER":
-        return true; // Conditional but allowed
-      case "BUSINESS_HQ":
-      case "BUSINESS_BRANCH":
-      case "DECLARED":
-      case "KEP":
-        return false;
-      default:
-        return false;
-    }
-  }
-
-  /**
-   * Calculate legal priority based on address type
-   */
-  private calculateLegalPriority(type: AddressType): LegalPriority {
-    switch (type) {
-      case "MERNIS":
-      case "LEGAL_CENTER":
-        return "HIGH";
-      case "DECLARED":
-      case "BUSINESS_HQ":
-        return "MEDIUM";
-      case "BUSINESS_BRANCH":
-      case "KEP":
-        return "LOW";
-      default:
-        return "MEDIUM";
-    }
-  }
 
   private buildFullText(dto: { street: string; city: string; district?: string }): string {
     const parts = [dto.street];

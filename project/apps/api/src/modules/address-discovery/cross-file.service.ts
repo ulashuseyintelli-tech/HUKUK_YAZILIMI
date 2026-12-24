@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { findOrCreateDebtorAddress } from '@/common/address-hash.util'; // RFA-006 adres dedup
 import { addressVerificationFields, AddressVerificationBasis } from '../debtor/address-verification-basis';
+import { typeDerivedFields } from '../debtor/address-legal-rules';
 
 export interface CrossFileMatch {
   caseId: string;
@@ -298,6 +299,7 @@ export class CrossFileService {
       postalCode: sourceAddress.postalCode,
       country: sourceAddress.country,
       fullText: sourceAddress.fullText,
+      canApply21_2: typeDerivedFields(sourceAddress.type).canApply21_2,
       legalPriority: 'LOW', // Cross-file adresler düşük öncelikli
       verified: false, // Yeni dosyada doğrulanmamış
       verifiedSource: addressVerificationFields(sourceAddress).responseOrigin ? sourceAddress.verifiedSource : undefined, // kime ait yanıttan geldiği kopyada da görünür

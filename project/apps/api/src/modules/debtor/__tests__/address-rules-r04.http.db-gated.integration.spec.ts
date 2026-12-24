@@ -105,4 +105,44 @@ describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık
       expect([res.status, res.body.addressNotices?.[0]?.code, await rows(d.id)]).toEqual([200, "NOT_DEBTOR_ADDRESS", [before]]);
     });
   });
+
+  describe("R03D-23 — tür değişince TK 21/2 adaylığı ve hukuki öncelik yenilenir", () => {
+    const derived = async (id: string) => {
+      const { type, canApply21_2, legalPriority } = await row(id);
+      return [type, canApply21_2, legalPriority];
+    };
+    /** İki uç türü farklı alanla alır. */
+    const typeBody = { "adres ucu": (type: string) => ({ type }), "borçlu listesi ucu": (type: string) => ({ addressType: type === "MERNIS" ? "MERNIS" : "IS", isMernis: type === "MERNIS" }) };
+
+    describe.each(EDIT_PATHS)("%s", (path, url) => {
+      it("MERNİS'e ve MERNİS'ten: iki yönde de türe uyar, eski değer kalmaz", async () => {
+        const d = await debtor();
+        const id = await address(d.id);
+        expect((await put(url(d.id, id), typeBody[path]("MERNIS"))).status).toBe(200);
+        expect(await derived(id)).toEqual(["MERNIS", true, "HIGH"]);
+        expect((await put(url(d.id, id), typeBody[path]("BUSINESS_HQ"))).status).toBe(200);
+        expect(await derived(id)).toEqual(["BUSINESS_HQ", false, "MEDIUM"]);
+      });
+
+      it("tür değişmeyen düzenleme bu iki alanı değiştirmez", async () => {
+        const d = await debtor();
+        const id = await address(d.id, { legalPriority: "LOW" });
+        expect((await put(url(d.id, id), { postalCode: "06100" })).status).toBe(200);
+        expect(await derived(id)).toEqual(["DECLARED", false, "LOW"]);
+      });
+    });
+
+    it("borçlu listesinden ekleme ve borçlu oluştururken toplu ekleme aynı değerleri yazar", async () => {
+      const d = await debtor();
+      expect((await post(`/debtors/${d.id}/addresses`, { addressType: "MERNIS", isMernis: true, street: "Sentetik Sk. 1", city: "Ankara" })).status).toBe(201);
+      const bulk = await post("/debtors", {
+        type: "INDIVIDUAL", firstName: "Sentetik", lastName: `R04 toplu ${w.suffix}`,
+        addresses: [{ addressType: "MERNIS", isMernis: true, street: "Sentetik Sk. 1", city: "Ankara" }, { addressType: "KEP", street: "Sentetik Sk. 2", city: "Ankara" }],
+      });
+      expect(bulk.status).toBe(201);
+      const values = async (debtorId: string) => (await rows(debtorId)).map((r) => [r.type, r.canApply21_2, r.legalPriority]).sort();
+      expect(await values(d.id)).toEqual([["MERNIS", true, "HIGH"]]);
+      expect(await values(bulk.body.id)).toEqual([["KEP", false, "LOW"], ["MERNIS", true, "HIGH"]]);
+    });
+  });
 });
