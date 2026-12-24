@@ -61,6 +61,9 @@ describe("mükerrer kimlik — kayıt görünüm kapsamı dışında", () => {
     expect(current[0]).toMatchObject({ identityNo: IDENTITY, debtor: { name: "Sentetik Borçlu", type: DebtorType.INDIVIDUAL } });
     expect(apiGet.mock.calls.map(([url]) => url).filter((url) => String(url).includes(ref))).toEqual([]);
     expect(screen.queryByTitle("Düzenle")).toBeNull();
+    // Adresler kullanıcıya kapalıdır; kart "adres yok" demez, varsayılanı sunucu seçer (ADR-3).
+    expect(screen.queryByText("Adres yok")).toBeNull();
+    expect(screen.getByText(/adreslerini göremezsiniz; adresi sistem dosya açılırken seçer/i)).toBeTruthy();
     // Rehber listesinde bulunmayan borçlu gönderimden düşmez.
     expect(sanitizeCaseDebtorsForSubmit(current, [])).toMatchObject([{ debtorId: ref, identityNo: IDENTITY }]);
 

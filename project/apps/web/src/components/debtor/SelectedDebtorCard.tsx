@@ -116,7 +116,7 @@ export function SelectedDebtorCard({ caseDebtor, onUpdate, onRemove, onEdit, ava
             <CheckCircle className="h-3 w-3" /> Adres ✓
           </span>
         )}
-        {!hasUseful && !isEstate && addresses.length === 0 && (
+        {!hasUseful && !isEstate && addresses.length === 0 && !caseDebtor.identityNo && (
           <span className="flex items-center gap-0.5 px-1.5 py-0.5 bg-amber-100 text-amber-700 rounded text-[10px] font-medium" title="Adres bilgisi yok">
             <AlertCircle className="h-3 w-3" /> Adres yok
           </span>
@@ -228,6 +228,9 @@ export function SelectedDebtorCard({ caseDebtor, onUpdate, onRemove, onEdit, ava
                 <p role="status" className="mt-1 text-[11px] text-amber-700">Seçilen adres: {selectionProblems.join("; ")}.</p>
               )}
             </>
+          ) : caseDebtor.identityNo ? (
+            // Görünüm kapsamı dışındaki borçlu (kimlik numarasıyla bağlanır): adresleri kullanıcıya kapalıdır
+            <div className="text-xs text-gray-600 bg-gray-50 px-2 py-1.5 rounded border">Bu borçlunun adreslerini göremezsiniz; adresi sistem dosya açılırken seçer.</div>
           ) : (
             <div className="text-xs text-amber-600 bg-amber-50 px-2 py-1.5 rounded">Adres yok</div>
           )}
