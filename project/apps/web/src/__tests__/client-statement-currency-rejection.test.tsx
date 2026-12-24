@@ -144,7 +144,7 @@ describe('E1 — dosya ekstresi: sunucu reddi gösterimi', () => {
 
 describe('Y-77 / 18-A — ortak alacaklı dosyası', () => {
   const OWNERSHIP =
-    'Ekstre oluşturulamadı: bu dosyada birden çok müvekkil ilişkisi var ve ekstre bakiyesini etkileyen kayıtlar arasında hangi müvekkile ait ' +
+    'Ekstre oluşturulamadı: müvekkilin dosyayla bağı yok ya da dosyada başka müvekkilin ilişkisi veya kaydı silinmiş bir hareket var; ekstre bakiyesini etkileyen kayıtlar arasında hangi müvekkile ait ' +
     'olduğu belirlenemeyen hareket bulunuyor — masraf/avans defteri.';
   const OTHER: ClientStatement = { ...ACTIVE, id: 'st-2', clientId: 'c2', closingBalance: '987.65', periodEnd: '2026-07-31T20:59:59.999Z' };
 

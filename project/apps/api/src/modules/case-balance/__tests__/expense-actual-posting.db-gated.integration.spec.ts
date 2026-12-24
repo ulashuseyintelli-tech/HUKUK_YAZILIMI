@@ -267,12 +267,15 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     expect(debRow?.postingKey).toBeNull();
 
     const balanceRow = await prisma.caseBalance.findUnique({ where: { caseId } });
+    // Ters kayıt GERÇEK bir ödemeyi gösterir: kaydı bulunmayan ödeme bağı ekstrede ikinci müvekkil izi sayılır (Y-77, 18-A).
+    const expense = await prisma.expenseRequest.create({ data: { tenantId, caseId, clientId, createdById: actorId, totalAmount: 10 } });
+    const payment = await prisma.expensePayment.create({ data: { expenseRequestId: expense.id, amount: 10, paymentDate: new Date(), method: 'CASH' } });
     await prisma.$transaction(async (tx) => {
       await service.reverseExpensePaymentCreditInTransaction(tx, tenantId, caseId, {
-        expensePaymentId: `rev-${suffix}`, originalBalanceLedgerId: debRow!.id, caseBalanceId: balanceRow!.id, amount: new Prisma.Decimal(10),
+        expensePaymentId: payment.id, originalBalanceLedgerId: debRow!.id, caseBalanceId: balanceRow!.id, amount: new Prisma.Decimal(10),
       }, 'user-b05b');
     });
-    const revRow = await prisma.balanceLedger.findFirst({ where: { tenantId, sourceId: `rev-${suffix}` } });
+    const revRow = await prisma.balanceLedger.findFirst({ where: { tenantId, sourceId: payment.id } });
     expect(revRow?.type).toBe('DEBIT');
     expect(revRow?.entryKind).toBeNull(); // reversal DEBIT'i typed DEĞİL → ikinci gerçekleşen-masraf maili imkânsız
 

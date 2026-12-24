@@ -10,8 +10,8 @@ import { CLIENT_STATEMENT_SOURCE_LABELS, type ClientStatementCurrencySource } fr
  *
  * Kural: dosya ekstresi yalnız belgenin müvekkiline bağlanabilen hareketleri taşır. Avans defteri (`BalanceLedger`) müvekkil alanı
  * taşımaz; sahibi yalnız satırın gösterdiği kayıttan (masraf ödemesi, masraf talebi, dağıtım satırı) türetilir. Türetilemeyen hareket
- * paylaştırılmaz ve yok sayılmaz: dönem sonuna kadar böyle bir hareket varsa ekstre üretilmez (409). Dosyada başka müvekkil izi yoksa
- * hareketlerin hepsi belgenin müvekkiline aittir ve bu denetim hiçbir şeyi değiştirmez.
+ * paylaştırılmaz ve yok sayılmaz: dönem sonuna kadar böyle bir hareket varsa ekstre üretilmez (409). Belgenin müvekkili dosyaya bağlıysa
+ * ve dosyada başka müvekkil izi yoksa hareketlerin hepsi onundur ve bu denetim hiçbir şeyi değiştirmez.
  */
 export const CLIENT_STATEMENT_OWNERSHIP_UNDETERMINED_CODE = 'CLIENT_STATEMENT_OWNERSHIP_UNDETERMINED' as const;
 
@@ -51,20 +51,23 @@ export function statementOwnershipUndetermined(sources: readonly ClientStatement
   return new ConflictException({
     code: CLIENT_STATEMENT_OWNERSHIP_UNDETERMINED_CODE,
     message:
-      'Ekstre oluşturulamadı: bu dosyada birden çok müvekkil ilişkisi var ve ekstre bakiyesini etkileyen kayıtlar arasında ' +
-      `hangi müvekkile ait olduğu belirlenemeyen hareket bulunuyor — ${where}. Bu hareketler müvekkiller arasında paylaştırılmaz ve ` +
+      'Ekstre oluşturulamadı: müvekkilin dosyayla bağı yok ya da dosyada başka müvekkilin ilişkisi veya kaydı silinmiş bir hareket ' +
+      'var; ekstre bakiyesini etkileyen kayıtlar arasında hangi müvekkile ait olduğu belirlenemeyen hareket bulunuyor — ' +
+      `${where}. Bu hareketler müvekkiller arasında paylaştırılmaz ve ` +
       'yok sayılarak kesin bakiye yazılmaz; hiçbir ekstre kaydı oluşturulmadı.',
     sources: [...sources],
   });
 }
 
 /**
- * Dosya ekstresine girebilecek avans defteri satırları: `null` = dosyada başka müvekkil izi yok, bütün satırlar (davranış eskisi
- * gibi); liste = yalnız bu müvekkile bağlanan satırlar (dönem sonuna kadar). Bakiyeyi etkileyen bir hareketin sahibi
- * belirlenemiyorsa 409 fırlatır. Yalnız okur.
+ * Dosya ekstresine girebilecek avans defteri satırları: `null` = müvekkil dosyaya bağlı (`Case.clientId` ya da `CaseClient`) ve
+ * dosyada başka müvekkil izi yok, bütün satırlar (davranış eskisi gibi); liste = yalnız bu müvekkile bağlanan satırlar (dönem sonuna
+ * kadar). Bakiyeyi etkileyen bir hareketin sahibi belirlenemiyorsa 409 fırlatır. Yalnız okur.
  *
- * İkinci müvekkil izi: dosyanın müvekkili (`Case.clientId`), herhangi bir rolle dosya bağı, masraf talebi (iptal dahil) ya da alacaklı
- * bağı artık dosyada bulunmayan dağıtım satırı / müvekkile ödeme (dosyadan ayrılmış müvekkil).
+ * İkinci müvekkil izi: dosyanın müvekkili (`Case.clientId`), herhangi bir rolle dosya bağı, masraf talebi (iptal dahil), alacaklı
+ * bağı artık dosyada bulunmayan dağıtım satırı / müvekkile ödeme (dosyadan ayrılmış müvekkil) ya da sistem bağı kaydı bulunamayan
+ * veya başka müvekkile giden defter satırı (müvekkili silinmiş ödeme / talep). Müvekkil adlandırmayan satır iz DEĞİLDİR: elle avans,
+ * gerçekleşen masraf, tanınmayan eski biçim ve alacaklısı yazılmamış avans mahsubu tek müvekkilli dosyada bakiyeye girmeyi sürdürür.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -88,11 +91,15 @@ export async function resolveCaseStatementLedgerIds(
   const clientByLink = new Map(file.caseClients.map((link) => [link.id, link.clientId]));
 
   // Etkin alacaklı: satırınki; tek alacaklılı dağıtımda satır boşsa dağıtımınki (iade doğrulamasıyla aynı türetme).
-  const effectiveLink = (line: { caseClientId: string | null; disposition: { beneficiaryScope: string; caseClientId: string | null } }) => {
-    const parent = line.disposition.beneficiaryScope === 'SINGLE_CASE_CLIENT' ? line.disposition.caseClientId : null;
+  type BeneficiaryLine = { caseClientId: string | null; disposition: { beneficiaryScope: string; caseClientId: string | null } };
+  const parentLink = (line: BeneficiaryLine) => (line.disposition.beneficiaryScope === 'SINGLE_CASE_CLIENT' ? line.disposition.caseClientId : null);
+  const effectiveLink = (line: BeneficiaryLine) => {
+    const parent = parentLink(line);
     if (line.caseClientId && parent && line.caseClientId !== parent) return null;
     return line.caseClientId ?? parent;
   };
+  /** Satır ya da dağıtımı bu müvekkilden başkasını (dosyada artık bulunmayan bağ dahil) adlandırıyor mu? */
+  const namesOtherClient = (line: BeneficiaryLine) => [line.caseClientId, parentLink(line)].some((link) => !!link && clientByLink.get(link) !== clientId);
   const dispositionSelect = { select: { beneficiaryScope: true, caseClientId: true } } as const;
   const lines = await db.collectionDispositionLine.findMany({
     where: {
@@ -107,25 +114,6 @@ export async function resolveCaseStatementLedgerIds(
     distinct: ['caseClientId'],
   });
   const orphanPayout = payouts.some((payout) => !clientByLink.has(payout.caseClientId));
-  const detachedLine = lines.some((line) => !!line.caseClientId && !clientByLink.has(line.caseClientId));
-
-  const otherClient =
-    (!!file.clientId && file.clientId !== clientId) ||
-    file.caseClients.some((link) => link.clientId !== clientId) ||
-    file.expenseRequests.length > 0 ||
-    orphanPayout ||
-    detachedLine;
-  if (!otherClient) return null;
-
-  const undetermined = new Set<ClientStatementCurrencySource>();
-  if (orphanPayout) undetermined.add('ClientPayout');
-  if (lines.some((line) => {
-    const link = effectiveLink(line);
-    const owner = link ? clientByLink.get(link) : undefined;
-    // Alacaklısı satırda yazılı olmayan pay ekstreye okunmaz: bu müvekkilinse sessizce eksik bakiye doğardı.
-    return !owner || (owner === clientId && !line.caseClientId);
-  })) undetermined.add('CollectionDisposition');
-
   const ledger = caseBalanceId
     ? await db.balanceLedger.findMany({
         where: { tenantId, caseBalanceId, createdAt: { lte: periodEnd } },
@@ -153,17 +141,44 @@ export async function resolveCaseStatementLedgerIds(
   });
   const clientByPayment = new Map(payments.map((payment) => [payment.id, payment.expenseRequest.clientId]));
   const clientByRequest = new Map(requests.map((request) => [request.id, request.clientId]));
-  const linkByLine = new Map(offsetLines.map((line) => [line.id, effectiveLink(line)]));
+  const lineById = new Map(offsetLines.map((line) => [line.id, line]));
 
   const owned: string[] = [];
+  let unownedLedger = false;
+  let otherClientInLedger = false;
   for (const { id, ref } of refs) {
     let owner: string | undefined;
-    if (ref?.kind === 'EXPENSE_PAYMENT') owner = clientByPayment.get(ref.id) ?? clientByRequest.get(ref.id);
-    else if (ref?.kind === 'EXPENSE_REQUEST') owner = clientByRequest.get(ref.id);
-    else if (ref) owner = clientByLink.get(linkByLine.get(ref.id) ?? '');
-    if (!owner) undetermined.add('BalanceLedger');
+    if (ref?.kind === 'DISPOSITION_LINE') {
+      const line = lineById.get(ref.id);
+      owner = line && clientByLink.get(effectiveLink(line) ?? '');
+      if (!line || namesOtherClient(line)) otherClientInLedger = true;
+    } else if (ref) {
+      owner = (ref.kind === 'EXPENSE_PAYMENT' ? clientByPayment.get(ref.id) : undefined) ?? clientByRequest.get(ref.id);
+      if (owner !== clientId) otherClientInLedger = true;
+    }
+    if (!owner) unownedLedger = true;
     else if (owner === clientId) owned.push(id);
   }
+
+  const linked = file.clientId === clientId || file.caseClients.some((link) => link.clientId === clientId);
+  const otherClient =
+    (!!file.clientId && file.clientId !== clientId) ||
+    file.caseClients.some((link) => link.clientId !== clientId) ||
+    file.expenseRequests.length > 0 ||
+    orphanPayout ||
+    lines.some(namesOtherClient) ||
+    otherClientInLedger;
+  if (linked && !otherClient) return null;
+
+  const undetermined = new Set<ClientStatementCurrencySource>();
+  if (orphanPayout) undetermined.add('ClientPayout');
+  if (lines.some((line) => {
+    const link = effectiveLink(line);
+    const owner = link ? clientByLink.get(link) : undefined;
+    // Alacaklısı satırda yazılı olmayan pay ekstreye okunmaz: bu müvekkilinse sessizce eksik bakiye doğardı.
+    return !owner || (owner === clientId && !line.caseClientId);
+  })) undetermined.add('CollectionDisposition');
+  if (unownedLedger) undetermined.add('BalanceLedger');
   if (undetermined.size > 0) throw statementOwnershipUndetermined([...undetermined].sort());
   return owned;
 }

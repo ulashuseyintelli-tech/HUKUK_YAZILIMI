@@ -33,8 +33,8 @@ describe('parseLedgerSourceRef', () => {
 
 describe('resolveCaseStatementLedgerIds', () => {
   const scope = { tenantId: 't', caseId: 'k', clientId: 'a', caseBalanceId: 'cb', periodEnd: new Date('2026-10-31T00:00:00Z') };
-  const dbWith = (file: unknown, lines: unknown[] = [], payouts: unknown[] = []) => {
-    const ledger = jest.fn().mockResolvedValue([row({ source: 'manual' })]);
+  const dbWith = (file: unknown, lines: unknown[] = [], payouts: unknown[] = [], ledgerRows: LedgerOwnershipRow[] = []) => {
+    const ledger = jest.fn().mockResolvedValue([row({ source: 'manual' }), ...ledgerRows]);
     const none = jest.fn().mockResolvedValue([]);
     const db = {
       case: { findFirst: jest.fn().mockResolvedValue(file) }, collectionDispositionLine: { findMany: jest.fn().mockResolvedValue(lines) }, clientPayout: { findMany: jest.fn().mockResolvedValue(payouts) },
@@ -43,12 +43,19 @@ describe('resolveCaseStatementLedgerIds', () => {
     return { db: db as never, ledger };
   };
 
-  it('dosyada başka müvekkil izi yoksa süzgeç uygulanmaz ve defter okunmaz (müvekkil alanı boş dosya dahil)', async () => {
-    for (const clientId of ['a', null]) {
-      const { db, ledger } = dbWith({ clientId, caseClients: [{ id: 'cc-a', clientId: 'a' }], expenseRequests: [] });
-      await expect(resolveCaseStatementLedgerIds(db, scope)).resolves.toBeNull();
-      expect(ledger).not.toHaveBeenCalled();
+  it('müvekkil dosyaya bağlı ve başka müvekkil izi yoksa süzgeç uygulanmaz (yalnız Case.clientId ya da yalnız CaseClient dahil)', async () => {
+    const link = { id: 'cc-a', clientId: 'a' };
+    for (const [clientId, caseClients] of [['a', [link]], [null, [link]], ['a', []]]) {
+      await expect(resolveCaseStatementLedgerIds(dbWith({ clientId, caseClients, expenseRequests: [] }).db, scope)).resolves.toBeNull();
     }
+  });
+
+  it('dosyayla bağı olmayan müvekkilde sahipsiz defter satırı durdurur; hareket yoksa boş küme döner', async () => {
+    const file = { clientId: null, caseClients: [], expenseRequests: [] };
+    await expect(resolveCaseStatementLedgerIds(dbWith(file).db, scope)).rejects.toMatchObject({ status: 409, response: { sources: ['BalanceLedger'] } });
+    const { db, ledger } = dbWith(file);
+    await expect(resolveCaseStatementLedgerIds(db, { ...scope, caseBalanceId: null })).resolves.toEqual([]);
+    expect(ledger).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -64,9 +71,13 @@ describe('resolveCaseStatementLedgerIds', () => {
   const single = (caseClientId: string | null, parent = 'cc-a') => ({ caseClientId, disposition: { beneficiaryScope: 'SINGLE_CASE_CLIENT', caseClientId: parent } });
   it.each([
     ['ayrılmış alacaklının dağıtım payı', [single('cc-yok', 'cc-yok')], [], ['BalanceLedger', 'CollectionDisposition']],
+    ['alacaklısı yalnız dağıtımda yazılı ayrılmış pay', [single(null, 'cc-yok')], [], ['BalanceLedger', 'CollectionDisposition']],
     ['ayrılmış alacaklıya ödeme', [], [{ caseClientId: 'cc-yok' }], ['BalanceLedger', 'ClientPayout']],
-  ])('%s ikinci müvekkil izidir', async (_name, lines, payouts, sources) => {
-    await expect(resolveCaseStatementLedgerIds(dbWith(alone, lines, payouts).db, scope)).rejects.toMatchObject({ response: { sources } });
+    ['kaydı bulunamayan ödeme kredisi', [], [], ['BalanceLedger'], [row({ source: 'expense_payment:yok', sourceId: 'yok' })]],
+    ['kaydı bulunamayan avans mahsubu', [], [], ['BalanceLedger'], [row({ source: 'disposition_line:yok', sourceId: 'yok' })]],
+    ['kaydı bulunamayan talep kredisi', [], [], ['BalanceLedger'], [row({ source: 'expense_request:yok', sourceId: 'yok' })]],
+  ])('%s ikinci müvekkil izidir', async (_name, lines, payouts, sources, ledgerRows: LedgerOwnershipRow[] = []) => {
+    await expect(resolveCaseStatementLedgerIds(dbWith(alone, lines, payouts, ledgerRows).db, scope)).rejects.toMatchObject({ response: { sources } });
   });
 
   it('kendi payı ve ödemesi ikinci müvekkil izi değildir', async () => {

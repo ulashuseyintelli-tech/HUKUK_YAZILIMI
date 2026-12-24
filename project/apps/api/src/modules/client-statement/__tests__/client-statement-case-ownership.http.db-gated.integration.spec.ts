@@ -358,6 +358,98 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     expect((await create(w.clientId, NOV)).status).toBe(409);
   });
 
+  /** Doğrudan defter satırı: silinmiş kaynak ve eski yazım biçimleri ürün komutlarıyla üretilemez. */
+  const ledgerRow = async (type: 'CREDIT' | 'DEBIT', amount: number, source: string, sourceId: string | null, date = '2026-10-10T10:00:00Z') => {
+    const balance = await db.caseBalance.findUniqueOrThrow({ where: { caseId: w.caseId } });
+    return (await db.balanceLedger.create({
+      data: { tenantId: w.tenantId, caseBalanceId: balance.id, type, amount: new Prisma.Decimal(type === 'DEBIT' ? -amount : amount), source, sourceId, createdAt: at(date) },
+    })).id;
+  };
+
+  it('C2 — dosyayla bağı olmayan müvekkile sahipsiz avans yazılmaz: bağ yoksa 409, bağ kurulunca eskisi gibi', async () => {
+    await db.expenseRequest.deleteMany({ where: { tenantId: w.tenantId } });
+    await db.collectionDisposition.deleteMany({ where: { tenantId: w.tenantId } });
+    await db.caseClient.deleteMany({ where: { caseId: w.caseId } });
+    await db.case.update({ where: { id: w.caseId }, data: { clientId: null } });
+    const stranger = await mkClient('Ilgisiz');
+    expect(balances(await statement(stranger, { ...OCT, periodEnd: '2026-10-05T00:00:00.000Z' }))).toEqual([0, 0]); // hareket yok
+    await manualAdvance(150, '2026-10-10T10:00:00Z');
+    await expectStopped(stranger, OCT, ['150']);
+    await expectStopped(w.clientId, NOV, ['150']); // açılış
+    // Olumlu bağın iki biçimi de yeterlidir: Case.clientId ya da CaseClient.
+    await db.case.update({ where: { id: w.caseId }, data: { clientId: w.clientId } });
+    expect(balances(await statement(w.clientId))).toEqual([0, 150]);
+    await db.case.update({ where: { id: w.caseId }, data: { clientId: null } });
+    await db.caseClient.create({ data: { caseId: w.caseId, clientId: w.clientId, role: 'ALACAKLI' } });
+    expect(balances(await statement(w.clientId, NOV))).toEqual([150, 150]);
+  });
+
+  it('C1 — silinmiş müvekkilin ödemesi: talep ve ödeme zincirleme silinse de defter satırı ikinci müvekkil izidir, 409', async () => {
+    await addB();
+    await pay(b.requestId, 200, '2026-10-10T10:00:00.000Z');
+    // Yevmiye kaydı ödemeyi kısıtlamaz; müvekkil silinince talep, ödeme ve dosya bağı zincirleme gider, defter satırı kalır.
+    await db.client.delete({ where: { id: b.clientId } });
+    expect(await db.expensePayment.count({ where: { expenseRequestId: b.requestId } })).toBe(0);
+    await expectStopped(w.clientId, OCT, ['200']);
+    await expectStopped(w.clientId, NOV, ['200']); // açılış
+    expect(balances(await statement(w.clientId, { ...OCT, periodEnd: '2026-10-09T00:00:00.000Z' }))).toEqual([0, 5000]); // hareketten önce
+  });
+
+  it('C3 — dosyadan ayrılmış müvekkilin tek izi avans mahsubu satırıysa 409; A’nın kendi mahsubu durdurmaz', async () => {
+    const own = await seedApprovedReimbursement(db, w, 100, 250);
+    expect((await http.post(w.adminId, `/collection-dispositions/${own}/post`, {})).status).toBe(201);
+    await db.collectionDisposition.update({ where: { id: own }, data: { postedAt: at('2026-10-15T10:00:00Z') } });
+    await db.balanceLedger.updateMany({ where: { tenantId: w.tenantId, source: { startsWith: 'disposition_line:' } }, data: { createdAt: at('2026-10-15T10:00:00Z') } });
+    const early = { ...OCT, periodEnd: '2026-10-20T00:00:00.000Z' };
+    expect(balances(await statement(w.clientId, early))).toEqual([0, 5350]);
+
+    const other = await mkClient(B_NAME);
+    const link = (await db.caseClient.create({ data: { caseId: w.caseId, clientId: other, role: 'ORTAK_ALACAKLI' } })).id;
+    const line = await db.collectionDispositionLine.create({ data: { dispositionId: own, type: 'OFFSET_CLIENT_ADVANCE', amount: 55, caseClientId: link } as never });
+    await db.collectionDisposition.update({ where: { id: own }, data: { beneficiaryScope: 'CASE_CREDITOR_CLUSTER', caseClientId: null } });
+    await db.collectionDispositionLine.updateMany({ where: { dispositionId: own, caseClientId: null }, data: { caseClientId: w.caseClientId } });
+    await ledgerRow('CREDIT', 55, `disposition_line:${line.id}`, line.id, '2026-10-25T10:00:00Z');
+    expect(balances(await statement(w.clientId))).toEqual([0, 5350]); // B bağlıyken sahibi belli
+    await db.clientStatement.updateMany({ where: { tenantId: w.tenantId }, data: { status: 'VOID' } });
+    await db.caseClient.delete({ where: { id: link } });
+    await expectStopped(w.clientId, OCT, ['55']);
+  });
+
+  it('eski tek müvekkilli veri 409 almaz: eski biçimler, bağ alanı boş satır, ters kayıt, iptal edilmiş talep, elle yazımlar', async () => {
+    const cancelled = (await db.expenseRequest.create({
+      data: { tenantId: w.tenantId, caseId: w.caseId, clientId: w.clientId, createdById: w.adminId, totalAmount: 30, paidTotal: 0, status: 'CANCELLED', createdAt: at('2026-10-05T09:00:00Z') } as never,
+    })).id;
+    const paid = await pay(w.expenseRequestId, 400, '2026-10-10T10:00:00.000Z');
+    await reverse(w.expenseRequestId, paid, '2026-10-11T10:00:00Z');
+    await ledgerRow('CREDIT', 80, `expense_payment:${w.expenseRequestId}`, w.expenseRequestId); // 01.2026 – 07.2026 yazımı
+    await ledgerRow('CREDIT', 70, `expense_request:${w.expenseRequestId}`, w.expenseRequestId); // 10.2026 öncesi tahsil yazımı
+    await ledgerRow('CREDIT', 60, `expense_request:${w.expenseRequestId}`, null);
+    await ledgerRow('CREDIT', 30, `expense_request:${cancelled}`, cancelled); // iptal edilmiş talep kayıt olarak durur
+    await ledgerRow('CREDIT', 20, 'manual', null); // anahtarsız eski elle avans
+    await ledgerRow('DEBIT', 10, 'operation:haciz', null);
+    await ledgerRow('DEBIT', 5, `expense_request:${w.expenseRequestId}:reversal`, w.expenseRequestId); // tanınmayan biçim
+    expect(balances(await statement(w.clientId))).toEqual([0, 5245]);
+    expect(balances(await statement(w.clientId, NOV))).toEqual([5245, 5245]);
+  });
+
+  it('silinmiş kayıt: tek müvekkilli dosyada da kaydı bulunamayan sistem bağı durdurur; veri C1 ile ayırt edilemez', async () => {
+    await pay(w.expenseRequestId, 400, '2026-10-10T10:00:00.000Z');
+    expect(balances(await statement(w.clientId))).toEqual([0, 5400]);
+    await db.clientStatement.updateMany({ where: { tenantId: w.tenantId }, data: { status: 'VOID' } });
+    await db.expenseRequest.delete({ where: { id: w.expenseRequestId } }); // üründe silme yolu yok; yalnız doğrudan veritabanı müdahalesi
+    await expectStopped(w.clientId, OCT, ['400']);
+  });
+
+  it('eski tek müvekkilli veri 409 almaz: alacaklısı yazılmamış çok alacaklı mahsubun kredisi müvekkil adlandırmaz', async () => {
+    const id = await seedApprovedReimbursement(db, w, 100, 250);
+    expect((await http.post(w.adminId, `/collection-dispositions/${id}/post`, {})).status).toBe(201);
+    await db.collectionDisposition.update({ where: { id }, data: { postedAt: at('2026-10-15T10:00:00Z'), beneficiaryScope: 'CASE_CREDITOR_CLUSTER', caseClientId: null } });
+    const line = await db.collectionDispositionLine.findFirstOrThrow({ where: { dispositionId: id, type: 'OFFSET_CLIENT_ADVANCE' } });
+    await db.collectionDispositionLine.update({ where: { id: line.id }, data: { caseClientId: null } });
+    await db.balanceLedger.updateMany({ where: { tenantId: w.tenantId, source: `disposition_line:${line.id}` }, data: { createdAt: at('2026-10-15T10:00:00Z') } });
+    expect((await statement(w.clientId)).lines.filter((l) => l.refType === 'BalanceLedger').map((l) => Number(l.credit))).toEqual([250]);
+  });
+
   it('başka rolle bağlı müvekkil de ikinci ilişkidir; alacaklısı artık dosyada olmayan dağıtım payı sahipsizdir', async () => {
     const other = await mkClient(B_NAME);
     const link = await db.caseClient.create({ data: { caseId: w.caseId, clientId: other, role: 'DIGER' } });
