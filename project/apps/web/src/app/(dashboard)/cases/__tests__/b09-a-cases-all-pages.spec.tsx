@@ -62,18 +62,28 @@ function applyDefaults(overdueIds: string[] = []) {
 
 const norm = (text: string | null | undefined) => (text ?? '').replace(/\s+/g, ' ').trim();
 const shownCount = (all: Row[]) => all.filter((c) => screen.queryByText(c.fileNumber)).length;
+/**
+ * Düğmeler metinlerinden bulunur: `getByRole(..., { name })` bütün satır ve panel düğmelerinin erişilebilir adını
+ * hesaplar; 25 satırlık listede testin süresinin yarısından fazlasını bu alıyordu ve yavaş CI makinesinde 5 sn aşılıyordu.
+ */
+const buttons = () => Array.from(document.querySelectorAll('button'));
+const buttonByText = (label: string) => {
+  const hits = buttons().filter((b) => norm(b.textContent) === label);
+  if (hits.length !== 1) throw new Error(`düğme sayısı ${hits.length}: ${label}`);
+  return hits[0];
+};
 const chip = (label: string) => {
-  const hit = screen.getAllByRole('button').find((b) => norm(b.textContent).replace(/\d+$/, '') === label);
+  const hit = buttons().find((b) => norm(b.textContent).replace(/\d+$/, '') === label);
   if (!hit) throw new Error(`çip yok: ${label}`);
   return hit;
 };
 const chipCount = (label: string) => norm(chip(label).textContent).slice(label.length);
 async function showOverdueChip() {
-  fireEvent.click(screen.getByRole('button', { name: 'Filtre Ekle' }));
+  fireEvent.click(buttonByText('Filtre Ekle'));
   const option = screen.getAllByText('Masraf Süresi Geçti').map((el) => el.closest('label')).find(Boolean);
   if (!option) throw new Error('panel seçeneği yok: Masraf Süresi Geçti');
   fireEvent.click(option.querySelector('input[type="checkbox"]')!);
-  fireEvent.click(screen.getByRole('button', { name: 'Filtre Ekle' }));
+  fireEvent.click(buttonByText('Filtre Ekle'));
 }
 const alertTexts = () => screen.queryAllByRole('alert').map((a) => norm(a.textContent));
 
