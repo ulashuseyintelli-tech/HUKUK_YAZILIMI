@@ -251,7 +251,7 @@ describe("PR-L6e manual CaseDebtor mutation passive guards", () => {
     );
     expect(prisma.caseDebtor.update).toHaveBeenCalledWith({
       where: { id: caseDebtorId },
-      data: { selectedAddressId: addressId },
+      data: { selectedAddressId: addressId, selectedAddressSource: "USER" },
     });
   });
 
