@@ -182,7 +182,7 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
     expect({ user, status, error: status < 300 ? undefined : content.toString('utf8') }).toEqual({ user, status: route.method === 'post' ? 201 : 200, error: undefined });
     return stripWhitespace(
       route.kind === 'pdf' ? extractPdfText(content).text
-        : route.kind === 'word' ? new AdmZip(content).readAsText('word/document.xml').replace(/<[^>]+>/g, '')
+        : route.kind === 'word' ? new AdmZip(content).readAsText('word/document.xml').split(/<[^>]+>/).join('')
           : content.toString('utf8'),
     );
   };

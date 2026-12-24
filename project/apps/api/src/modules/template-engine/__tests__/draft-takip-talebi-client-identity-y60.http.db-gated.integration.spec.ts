@@ -128,7 +128,7 @@ describeWithDisposableDb('Y-60 — taslak takip talebinde müvekkil kimliği sun
       });
   const readText = (format: Format, content: Buffer) => stripWhitespace(
     format === 'pdf' ? extractPdfText(content).text
-      : format === 'word' ? new AdmZip(content).readAsText('word/document.xml').replace(/<[^>]+>/g, '')
+      : format === 'word' ? new AdmZip(content).readAsText('word/document.xml').split(/<[^>]+>/).join('')
         : content.toString('utf8'),
   );
   const draft = async (user: string, format: Format, creditors: object[]) => {
