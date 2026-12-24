@@ -8,6 +8,9 @@ jest.mock('pdf-poppler', () => ({
   convert: async () => { throw new Error('pdf-poppler is stubbed in unit tests'); },
 }));
 
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import * as ts from 'typescript';
 import { OcrService } from '../ocr.service';
 import {
   BAR_NUMBER_PATTERN, COUNTERPARTY_PATTERN, DEBT_AMOUNT_PATTERN, EXTERNAL_AMOUNT_PATTERN, EXTERNAL_CASE_NO_PATTERN,
@@ -92,6 +95,55 @@ describe('OCR metin kalıpları — eski sonuçlarla eşitlik', () => {
   });
 });
 
+describe('OCR avukat adı — karakter düzeyinde rastgele metinde eski sonuçla eşitlik', () => {
+  // Boşluk türleri, katlaması özel harfler (İ ı ſ K, birleşik nokta), yarım emoji ve bitişik önekler dahil.
+  const PARCA = ['av.', 'AV.', 'avukat', 'Avukat', 'av', '.', 'Ad', 'Soyad', 'ab', 'x'];
+  const HARF = [...' \n\t\r\u00a0\u2028\ufeff\u200b.:,-_1aAzZİıIiŞşğĞçÇöÖüÜ\u017f\u212a\u0307é', '\ud83d', '\ude00'];
+
+  it('200.000 metinde ad listesi aynıdır', () => {
+    const rastgele = uretec(4202612);
+    const sec = (liste: string[]) => liste[Math.floor(rastgele() * liste.length)];
+    let eslesen = 0;
+    for (let i = 0; i < 200_000; i++) {
+      let metin = '';
+      for (let n = 1 + Math.floor(rastgele() * 18); n > 0; n--) {
+        const zar = rastgele();
+        metin += zar < 0.45 ? sec(PARCA) : zar < 0.7 ? ' ' : sec(HARF);
+      }
+      const once = eskiAvukatlar(metin);
+      const sonra = findLawyerNames(metin);
+      if (once.length) eslesen++;
+      if (JSON.stringify(once) !== JSON.stringify(sonra)) {
+        throw new Error(`Fark: ${JSON.stringify(metin)} ${JSON.stringify(once)} ${JSON.stringify(sonra)}`);
+      }
+    }
+    expect(eslesen).toBeGreaterThan(10_000);
+  });
+});
+
+describe('OCR kalıpları sınırsız tekrarla başlamaz', () => {
+  // CodeQL `y` bayrağını modellemez: çapasız `\s+…` ya da `[a-z]+…` her konumdan denenir sayılır (js/polynomial-redos).
+  const SINIRSIZ_BASLANGIC = /^\/(?:\((?:\?:|\?<[^>]*>)?)*(?:\[(?:\\.|[^\]\\])*\]|\\.|[^\\[(^])(?:[+*]|\{\d+,\})/;
+  const sinirsizBaslayanlar = (kaynak: string): string[] => {
+    const bulunan: string[] = [];
+    const gez = (dugum: ts.Node): void => {
+      if (ts.isRegularExpressionLiteral(dugum) && SINIRSIZ_BASLANGIC.test(dugum.text)) bulunan.push(dugum.text);
+      ts.forEachChild(dugum, gez);
+    };
+    gez(ts.createSourceFile('kaynak.ts', kaynak, ts.ScriptTarget.Latest, true));
+    return bulunan;
+  };
+
+  it('denetim önceki kalıbı yakalar, sabit metinle başlayanı yakalamaz', () => {
+    expect(sinirsizBaslayanlar('const a = /\\s+[A-Z][a-z]+/iy; const b = /(?:[a-z]+)x/; const c = /av\\.\\s*/; const d = /[A-Z]/i;'))
+      .toEqual(['/\\s+[A-Z][a-z]+/iy', '/(?:[a-z]+)x/']);
+  });
+
+  it('ocr-text-patterns.ts', () => {
+    expect(sinirsizBaslayanlar(readFileSync(join(__dirname, '..', 'ocr-text-patterns.ts'), 'utf8'))).toEqual([]);
+  });
+});
+
 describe('OCR kural yolu — uzun ve tekrarlı metin sunucuyu bekletmez', () => {
   const servis = new OcrService({ get: () => undefined } as never) as unknown as Record<string, (text: string) => unknown>;
   // Boylar eski ifadelerin bir saniyeyi aştığı boylardır (500 boşluk "baro" araması için 8 sn sürüyordu).
@@ -100,6 +152,9 @@ describe('OCR kural yolu — uzun ve tekrarlı metin sunucuyu bekletmez', () => 
     ['harf dizisi + unvan başı', 'a'.repeat(50_000) + ' LTD İcra'],
     ['av.a + avukata', 'av.a' + 'avukata'.repeat(20_000)],
     ['avukat dizisi + boşluk', 'avukat'.repeat(5_000) + ' '.repeat(50_000)],
+    ['av. ab + boşluk', 'av. ab' + ' '.repeat(50_000)],
+    ['av. + boşluk tekrarı', ('av.ab' + ' '.repeat(200)).repeat(250)],
+    ['ad soyad önekle bitişik', 'av.ab avukata '.repeat(4_000)],
     ['vergi no + boşluk', 'vergi no' + '\t'.repeat(50_000)],
     ['yevmiye + boşluk', 'yevmiye' + '\t'.repeat(2_000)],
     ['baro + boşluk', 'baro' + '\t'.repeat(300)],
