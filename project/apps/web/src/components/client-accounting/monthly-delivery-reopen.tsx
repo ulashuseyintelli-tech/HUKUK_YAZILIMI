@@ -18,9 +18,15 @@ export const reservationChangedText = (status?: string): string =>
       : status === 'FAILED' ? 'Müvekkil kartındaki adresi ve belge setini doğrulayın; ardından teslimi yeniden açıp gönderin.'
         : 'Önceki denemenin sonucu belirsiz; e-posta eski adrese ulaşmış olabilir, önce müvekkille teyit edin.'}`;
 
+/** FINAL R04 K1-B: hazır belge ortak dosyanın toplam faizini gösterdiği için gönderilmedi (`statement-renewal-required`); hiçbir şey gitmedi. */
+export const renewalRequiredText = (currencySet = false): string =>
+  `Bu işlemde e-posta gönderilmedi: hazır ekstre eski kuralla üretilmiş ve birden çok müvekkilli bir dosyanın toplam faizini gösteriyor. ${
+    currencySet ? 'Teslim kaydına bağlı belge seti yenilenemez; dönemi müvekkille elle değerlendirin.' : 'Güncel bilgi için ekstreyi yenileyin ve dönemi müvekkille elle değerlendirin.'}`;
+
 /** F07 K14 — yeniden açmanın sonucu: ne oldu ve ne yapılmalı. TL ve dövizli ekstre ekranları ortak kullanır. */
-export function reopenOutcomeText(result: MonthlyDeliveryActionResult): string {
+export function reopenOutcomeText(result: MonthlyDeliveryActionResult, currencySet = false): string {
   if (!result.enabled) return 'Aylık teslim kapalı; işlem yapılmadı.';
+  if (result.target?.reason === 'statement-renewal-required') return renewalRequiredText(currencySet);
   switch (result.target?.outcome) {
     case 'DELIVERED': return 'Sağlayıcı kabulü kaydedildi.';
     case 'RECONCILED': return 'Gönderim kanıtı uzlaştırıldı; yeni e-posta gönderilmedi.';

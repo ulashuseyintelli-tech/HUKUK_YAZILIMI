@@ -110,6 +110,20 @@ describe('E2 set UI and canonical client context', () => {
     expect(screen.getByRole('status')).not.toHaveTextContent('yeniden açıp gönderin');
   });
 
+  it('ortak dosyanın toplam faizini taşıyan set gönderilmeyince nedeni yazar; yenilemenin reddedileceğini gizlemez', async () => {
+    api.list.mockResolvedValue([{ ...fixture, deliveries: [{ status: 'FAILED', attempts: 1, nextRetryAt: null, sentAt: null }] }]);
+    const target = { outcome: 'RECONCILIATION_REQUIRED', reason: 'statement-renewal-required' };
+    api.retry.mockResolvedValue({ enabled: true, target }); api.reopen.mockResolvedValue({ enabled: true, target });
+    mount(); fireEvent.click(await screen.findByRole('button', { name: 'Kayıtlı aylık teslimi uzlaştır / tekrar dene' }));
+    const text = /Bu işlemde e-posta gönderilmedi: .*birden çok müvekkilli bir dosyanın toplam faizini.*yenilenemez/;
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(text));
+    fireEvent.click(await screen.findByRole('button', { name: 'Kapanan teslimi yeniden aç ve gönder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Göndermeyi onayla' }));
+    await waitFor(() => expect(api.reopen).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(text));
+    expect(screen.getByRole('status')).not.toHaveTextContent(/ulaşmış olabilir|sonucu doğrulandı/);
+  });
+
   describe('F07 K14 — kapanan dövizli aylık teslimi yetkili yeniden açar', () => {
     const delivery = (status: 'PENDING' | 'SENT' | 'FAILED') => ({ ...fixture, deliveries: [{ status, attempts: 3, nextRetryAt: null, sentAt: null }] });
     const open = async () => {

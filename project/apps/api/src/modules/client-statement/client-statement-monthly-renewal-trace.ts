@@ -1,0 +1,30 @@
+import { buildMonthlyStatementSkipDedupeKey } from './client-statement-monthly-skip-trace';
+
+/**
+ * AYLIK EKSTRE — YENİLENMESİ GEREKTİĞİ İÇİN GÖNDERİLMEYEN EKSTRENİN KALICI İZİ (FINAL R04 K1-B / K3-A).
+ *
+ * E-postasız atlamayla aynı görev mekanizması: (büro, müvekkil, dönem) başına `Task.dedupeKey` ile TEK görev; otomatik kapanış ve
+ * yeniden gönderim yoktur. Görev tutar, kayıt kimliği ya da iletişim bilgisi taşımaz.
+ */
+export const MONTHLY_STATEMENT_RENEWAL_REASON = 'RENEWAL_REQUIRED';
+
+/** Caller: ClientStatementMonthlyDeliveryService.recordRenewalTrace() → görev yazımı. */
+export function buildMonthlyStatementRenewalTask(input: { tenantId: string; clientId: string; clientName: string; periodKey: string }) {
+  return {
+    tenantId: input.tenantId,
+    clientId: input.clientId,
+    title: `Aylık ekstre gönderilmedi, yenilenmesi gerekiyor: ${input.clientName} (${input.periodKey})`,
+    description:
+      `Müvekkil: ${input.clientName}\n` +
+      `Dönem: ${input.periodKey}\n` +
+      'Neden: hazır ekstre eski kuralla üretilmiş ve birden çok müvekkilli bir dosyanın toplam faizini gösteriyor.\n\n' +
+      'Bu ekstre GÖNDERİLMEDİ ve değiştirilmedi. Bu dönem için teslim kaydı bulunduğundan sistem yeni sürümü kendiliğinden üretmedi. ' +
+      'Önce dönemin teslim durumuna bakın; müvekkile ekstre gerekiyorsa güncel ekstreyi "Etkilenen ekstreler" listesinden yenileyip ' +
+      'elle değerlendirin. Teslim kaydına bağlı para birimi başına belgelerde yenileme reddedilir. ' +
+      'Aynı müvekkil ve dönem için yeniden koşu bu görevi tekrarlamaz.',
+    status: 'PENDING' as const,
+    priority: 'MEDIUM' as const,
+    dedupeKey: buildMonthlyStatementSkipDedupeKey(input.tenantId, input.clientId, input.periodKey, MONTHLY_STATEMENT_RENEWAL_REASON),
+    createdById: null,
+  };
+}

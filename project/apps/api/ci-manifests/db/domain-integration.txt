@@ -311,6 +311,9 @@ src/modules/client-statement/__tests__/client-statement-expense-payment-reversal
 #   FINAL R04 K1-B / K2-A / K3-A / K4-A: cok muvekkilli dosyada avans yazimi muvekkil ister; belgeli sahip atamasi; ortak dosyada
 #     toplam faiz yok; etkilenen eski ekstreler; avans mahsubunda alacakli. Ilk yazilan 24 testin 24'u duzeltmesiz kodla DUSER (RED kanitlandi).
 src/modules/client-statement/__tests__/balance-ledger-owner.http.db-gated.integration.spec.ts
+#   FINAL R04 K1-B / K3-A (2. tur): ortak dosya toplam faizini tasiyan ekstre — liste dosyayi numarayla degil kalici kimlikle bulur;
+#     aylik teslim, bekleyen donem, tekrar ve yeniden acma boyle bir belgeyi gondermez (yeni surum ya da insana tek gorev).
+src/modules/client-statement/__tests__/client-statement-shared-interest-renewal.http.db-gated.integration.spec.ts
 #   Y-77 / 18-A: ortak alacakli dosyasinda muvekkile ozel ekstre — odeme, ters kayit, mahsup, avans ve devir yalniz sahibinde;
 #     sahibi belirsiz hareket 409 ile durdurur (kayit yazilmaz); para birimi kapisi ayni aidiyetle; tek muvekkilli dosya degismez.
 #     Duzeltmesiz kodla 20 testin 17'si DUSER (RED kanitlandi).
