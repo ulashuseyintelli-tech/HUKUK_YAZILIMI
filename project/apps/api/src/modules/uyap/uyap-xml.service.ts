@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { resolveClientAddress } from '../client/client-address-resolver';
-import { defaultDebtorAddress } from '../debtor/address-verification-basis';
+import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { create } from 'xmlbuilder2';
 import { DebtorRole } from '@prisma/client';
 import {
@@ -787,7 +787,7 @@ export class UyapXmlService {
     // Borçlular
     for (const cd of caseRecord.debtors || []) {
       const rolKod = this.mapDebtorRoleToUyapKod(cd.role);
-      const taraf = this.debtorToTaraf(cd.debtor, cd.selectedAddress, rolKod);
+      const taraf = this.debtorToTaraf(cd.debtor, cd, rolKod);
       taraflar.push(taraf);
       tarafIndex++;
     }
@@ -948,9 +948,9 @@ export class UyapXmlService {
     };
   }
 
-  private debtorToTaraf(debtor: any, selectedAddress: any, rolKod: string): UyapTaraf {
+  private debtorToTaraf(debtor: any, selection: { selectedAddress?: any; selectedAddressSource?: string | null }, rolKod: string): UyapTaraf {
     const isIndividual = debtor?.type === 'INDIVIDUAL';
-    const addr = selectedAddress || defaultDebtorAddress<any>(debtor?.debtorAddresses);
+    const addr = effectiveDebtorAddress<any>(selection, debtor?.debtorAddresses).address;
     
     return {
       rolTur: rolKod,

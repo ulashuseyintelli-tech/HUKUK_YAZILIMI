@@ -25,7 +25,7 @@ import {
   TEMPLATE_TOTALS_CURRENCY_REJECTION_CODE,
 } from './template-totals-currency';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
-import { defaultDebtorAddress } from '../debtor/address-verification-basis';
+import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { FeeEngineService } from '../fee-engine/fee-engine.service';
 import { resolveClientAddress } from '../client/client-address-resolver';
@@ -679,8 +679,8 @@ export class TemplateEngineService {
         iban: l.lawyer?.iban,
       })),
       debtors: (caseRecord.debtors || []).map((d: any) => {
-        // Borçlu adresi: önce seçili adres, yoksa varsayılan adres (başkasının ya da elverişsiz adres belgeye kendiliğinden girmez)
-        const addr: any = d.selectedAddress || defaultDebtorAddress<any>(d.debtor?.debtorAddresses);
+        // Başkasının ya da elverişsiz adres belgeye kendiliğinden girmez; uyarıyı yanıta AddressWarningInterceptor ekler
+        const addr: any = effectiveDebtorAddress<any>(d, d.debtor?.debtorAddresses).address;
         const debtorAddress = addr?.street || '';
         const debtorCity = addr?.city || '';
         const debtorDistrict = addr?.district || '';

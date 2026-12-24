@@ -17,6 +17,23 @@ export const unattributedResponseReference = (about: string, reference: string) 
 const EDITED_SINCE = ", metni sonradan değiştirildi";
 
 /**
+ * Satırı açan yanıt borçlunun kendi adresini bildirmiyorsa bildirdiği (FINAL R04 ADR-3; tek okuma yeri). Kalıcı sütundan, o sütun
+ * gelmeden yazılmış satırda dayanak metninden okunur. Doğrulama bu bilgiyi silmez, yalnız engellemesini durdurur.
+ */
+const originOf = (address: { recordedOrigin?: string | null; verifiedSource?: string | null }): string | undefined => {
+  if (address.recordedOrigin) return address.recordedOrigin;
+  const reference = address.verifiedSource;
+  return reference?.startsWith(UNATTRIBUTED_RESPONSE) ? reference.slice(UNATTRIBUTED_RESPONSE.length, reference.lastIndexOf(" (")) : undefined;
+};
+
+/** Mevcut satırı yazan her yolun `recordedOrigin` sütununa koyduğu değer: bilgi korunur, adres metni değiştiyse bunu da söyler. */
+export function recordedOriginAfter(address: { recordedOrigin: string | null; verifiedSource: string | null } & AddressText, next: AddressEdit = {}): string | null {
+  const origin = originOf(address);
+  if (!origin) return null;
+  return addressTextChanges(address, next) && !origin.endsWith(EDITED_SINCE) ? origin + EDITED_SINCE : origin;
+}
+
+/**
  * Böyle bir satırın adres metni kullanıcı eliyle değişince kayıt bunu da söyler: yeni metni yanıt bildirmedi, ama ilk adresin kime ait
  * olduğu bilgisi de silinmez (yazım düzeltmesi yakının adresini borçlununki yapmaz). Öteki satırlarda dayanak aynen döner.
  */
@@ -103,19 +120,26 @@ type AddressRow = {
   type?: AddressType;
   verified: boolean;
   verifiedSource?: string | null;
+  recordedOrigin?: string | null;
   serviceEligibility?: string | null;
   tk21_2Eligibility?: string | null;
 };
 
-/** Yanıtlara eklenen alanlar: dayanak kodu ve hukuki durum (addressLegalStatus). `responseOrigin`: doğrulanmamış adres, borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldi; değeri o adresin tanımı. */
+/**
+ * Yanıtlara eklenen alanlar: dayanak kodu, hukuki durum (addressLegalStatus) ve adresin kökeni. `recordedOrigin`: adresi açan kurum
+ * yanıtı borçlunun kendi adresini bildirmiyordu; değeri o adresin tanımıdır ve doğrulanmış satırda da görünür. `responseOrigin`: aynı
+ * bilgi, satır doğrulanmamışken; adresin borçlununki sayılmasını engeller.
+ */
 export function addressVerificationFields(address: AddressRow): AddressLegalStatus & {
   verificationBasis?: AddressVerificationBasis;
   responseOrigin?: string;
+  recordedOrigin?: string;
 } {
-  const reference = address.verified ? null : address.verifiedSource;
+  const recordedOrigin = originOf(address);
   const origin = {
     verificationBasis: addressVerificationBasis(address),
-    responseOrigin: reference?.startsWith(UNATTRIBUTED_RESPONSE) ? reference.slice(UNATTRIBUTED_RESPONSE.length, reference.lastIndexOf(" (")) : undefined,
+    recordedOrigin,
+    responseOrigin: address.verified ? undefined : recordedOrigin,
   };
   return { ...origin, ...addressLegalStatus({ ...address, ...origin }) };
 }
@@ -129,24 +153,81 @@ export const typeColumnsFor = (address: AddressRow, type: AddressType) => {
 /** Yanıta gömülen tek adres satırı (dosya borçlusunun seçili adresi gibi). */
 export const withAddressFields = <A extends AddressRow>(address: A) => ({ ...address, ...addressVerificationFields(address) });
 
+const isUsable = (address: AddressRow) => usableByDefault(addressVerificationFields(address));
+
 /**
  * Kullanıcı adres seçmemişse kullanılacak adres (belge, UYAP çıktısı, dosya borçlusu, uyarılar): kullanılabilen adreslerden birincil
- * olan, yoksa ilki. Kullanılabilen adres yoksa boş döner; başkasının adresi sessizce geçmez.
+ * olan, yoksa en eskisi. Kullanılabilen adres yoksa boş döner; başkasının adresi sessizce geçmez.
  */
-export function defaultDebtorAddress<A extends AddressRow & { isPrimary?: boolean }>(addresses?: A[] | null): A | undefined {
-  const usable = (addresses ?? []).filter((address) => usableByDefault(addressVerificationFields(address)));
+export function defaultDebtorAddress<A extends AddressRow & { isPrimary?: boolean; createdAt?: Date }>(addresses?: A[] | null): A | undefined {
+  const usable = (addresses ?? []).filter(isUsable).sort((a, b) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0));
   return usable.find((address) => address.isPrimary) ?? usable[0];
 }
 
-/** Adres satırlarını gömen borçlu yanıtına dayanak kodunu ekler; satırın öteki alanları değişmez. */
-export const withAddressVerificationBasis = <A extends AddressRow, T extends { debtorAddresses: A[] }>(debtor: T) => ({
+/** Dosya borçlusunun adresini kim seçti (`CaseDebtor.selectedAddressSource`). Sütun boşsa bilinmiyor; hiçbir okuma bunu uydurmaz. */
+type SelectionSource = "SYSTEM" | "USER";
+type Selection<A> = { selectedAddress?: A | null; selectedAddressSource?: string | null };
+
+/** Yeni dosya borçlusunun adres seçimi (tek kural yeri): istek adres taşımıyorsa sunucu seçer; taşıyıp kimin seçtiğini söylemiyorsa kaynak boş kalır. */
+export const initialAddressSelection = (
+  requested: { selectedAddressId?: string | null; selectedAddressSource?: "USER" },
+  addresses?: (AddressRow & { id: string; isPrimary?: boolean; createdAt?: Date })[] | null,
+): { selectedAddressId?: string; selectedAddressSource?: SelectionSource } => {
+  if (requested.selectedAddressId) return { selectedAddressId: requested.selectedAddressId, selectedAddressSource: requested.selectedAddressSource };
+  const selectedAddressId = defaultDebtorAddress(addresses)?.id;
+  return selectedAddressId ? { selectedAddressId, selectedAddressSource: "SYSTEM" } : {};
+};
+
+export type AddressSelectionWarningCode = "SYSTEM_SELECTION_REPLACED" | "SELECTION_NOT_USABLE" | "SELECTION_SOURCE_UNKNOWN";
+
+/**
+ * Dosya borçlusunun gerçekte kullanılacak adresi (FINAL R04 ADR-3; belge, UYAP çıktısı, haciz öncesi denetim ve ekranın tek kuralı).
+ * Sistemin seçtiği adres sonradan elverişsiz bulunursa ya da borçlununki sayılmazsa kullanılmaz, yerine varsayılan adres geçer.
+ * Kullanıcının açık seçimi engellenmez (K6); kimin seçtiği bilinmeyen eski seçim de değiştirilmez. Üç hâl de uyarı taşır.
+ */
+export function effectiveDebtorAddress<A extends AddressRow & { isPrimary?: boolean; createdAt?: Date }>(
+  selection: Selection<A>,
+  addresses?: A[] | null,
+): { address?: A; warning?: { code: AddressSelectionWarningCode; message: string } } {
+  const { selectedAddress: selected, selectedAddressSource: source } = selection;
+  if (!selected) return { address: defaultDebtorAddress(addresses) };
+  if (isUsable(selected)) return { address: selected };
+  const { responseOrigin } = addressVerificationFields(selected);
+  const reason = responseOrigin ? `borçlunun kendi adresi sayılmıyor (${responseOrigin})` : "tebligata elverişsiz kararı kayıtlı";
+  if (source === "SYSTEM") {
+    const address = defaultDebtorAddress(addresses);
+    const outcome = address ? "kullanılmadı, yerine borçlunun kullanılabilen başka adresi geçti" : "kullanılmadı; kullanılabilen başka adres yok";
+    return { address, warning: { code: "SYSTEM_SELECTION_REPLACED", message: `Adres uyarısı: sistemin seçtiği adres ${outcome}. Nedeni: ${reason}.` } };
+  }
+  return {
+    address: selected,
+    warning:
+      source === "USER"
+        ? { code: "SELECTION_NOT_USABLE", message: `Adres uyarısı: kullanıcının seçtiği adres kullanılıyor, ancak ${reason}.` }
+        : { code: "SELECTION_SOURCE_UNKNOWN", message: `Adres uyarısı: seçili adres kullanılıyor, ancak ${reason} ve adresi kimin seçtiği kayıtlı değil.` },
+  };
+}
+
+/** Dosya borçlusu yanıtlarına eklenen seçim bilgisi; adres seçili değilse ikisi de yoktur. */
+export const addressSelectionFields = <A extends AddressRow>(selection: Selection<A>, addresses?: A[] | null) => ({
+  selectedAddressSource: selection.selectedAddress ? (selection.selectedAddressSource ?? "UNKNOWN") : undefined,
+  selectedAddressWarning: effectiveDebtorAddress(selection, addresses).warning?.message,
+});
+
+/** Adres satırlarını gömen borçlu yanıtına dayanak kodunu ve kullanıcı seçmezse sunucunun seçeceği adresi ekler; öteki alanlar değişmez. */
+export const withAddressVerificationBasis = <A extends AddressRow & { id: string }, T extends { debtorAddresses: A[] }>(debtor: T) => ({
   ...debtor,
   debtorAddresses: debtor.debtorAddresses?.map(withAddressFields),
+  defaultAddressId: defaultDebtorAddress(debtor.debtorAddresses)?.id,
 });
 
 /** Dosya borçlusu yanıtı: borçlunun adresleri ve seçili adres aynı alanları taşır. */
-export const withCaseDebtorAddressFields = <A extends AddressRow, S extends AddressRow, T extends { debtor: { debtorAddresses: A[] }; selectedAddress: S | null }>(row: T) => ({
+export const withCaseDebtorAddressFields = <
+  A extends AddressRow & { id: string },
+  T extends { debtor: { debtorAddresses: A[] }; selectedAddress: A | null; selectedAddressSource?: string | null },
+>(row: T) => ({
   ...row,
+  ...addressSelectionFields(row, row.debtor.debtorAddresses),
   debtor: withAddressVerificationBasis(row.debtor),
   selectedAddress: row.selectedAddress && withAddressFields(row.selectedAddress),
 });

@@ -2,7 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { findOrCreateDebtorAddress } from '@/common/address-hash.util'; // RFA-006 adres dedup
-import { addressVerificationFields, AddressVerificationBasis, typeColumnsFor } from '../debtor/address-verification-basis';
+import { addressVerificationFields, AddressVerificationBasis, recordedOriginAfter, typeColumnsFor } from '../debtor/address-verification-basis';
 
 export interface CrossFileMatch {
   caseId: string;
@@ -302,6 +302,7 @@ export class CrossFileService {
       legalPriority: 'LOW', // Cross-file adresler düşük öncelikli
       verified: false, // Yeni dosyada doğrulanmamış
       verifiedSource: addressVerificationFields(sourceAddress).responseOrigin ? sourceAddress.verifiedSource : undefined, // kime ait yanıttan geldiği kopyada da görünür
+      recordedOrigin: recordedOriginAfter(sourceAddress), // kaynağın saha teyidi kopyaya geçmez, kökeni geçer
       isPrimary: false,
       notes: `Dosya ${sourceAddressId} kaynağından kopyalandı`,
       confidenceScore: Math.max((sourceAddress.confidenceScore || 0) - 20, 10), // Skor düşür

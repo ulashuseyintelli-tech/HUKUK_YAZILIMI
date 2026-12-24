@@ -97,7 +97,7 @@ import { ClientInfoRequestService } from "../address-discovery/client-info-reque
 import { InterestEngineService } from "../interest-engine/interest-engine.service";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
 import type { CaseBalanceResult } from "../interest-engine/orchestration/case-balance.service";
-import { withCaseDebtorAddressFields } from "../debtor/address-verification-basis";
+import { initialAddressSelection, withCaseDebtorAddressFields } from "../debtor/address-verification-basis";
 import { toCaseBalanceDisplay } from "../interest-engine/orchestration/case-balance-display";
 import { claimedInterestAmount } from "../interest-engine/assembler/claim-bucket-assembler";
 import { INTEREST_CLAIM_ITEM_TYPES } from "../interest-engine/classification/claim-item-classifier";
@@ -3135,6 +3135,8 @@ export class CaseService {
         // 5. Borçluları - Yeni CaseDebtor formatı (öncelikli)
         if (dto.caseDebtors && dto.caseDebtors.length > 0) {
           for (const caseDebtorDto of dto.caseDebtors) {
+            // Adres seçilmediyse sunucu seçer; başkasının ya da elverişsiz adres varsayılan olmaz (ADR-3)
+            const addresses = caseDebtorDto.selectedAddressId ? [] : await tx.debtorAddress.findMany({ where: { debtorId: caseDebtorDto.debtorId } });
             await tx.caseDebtor.create({
               data: {
                 caseId: newCase.id,
@@ -3145,7 +3147,7 @@ export class CaseService {
                 liabilityAmount: caseDebtorDto.liabilityAmount,
                 liabilityType: caseDebtorDto.liabilityType,
                 notificationMode: (caseDebtorDto.notificationMode as any) || "NORMAL",
-                selectedAddressId: caseDebtorDto.selectedAddressId,
+                ...initialAddressSelection(caseDebtorDto, addresses),
                 prepareNotification: caseDebtorDto.prepareNotification ?? true,
                 ilanenJustification: caseDebtorDto.ilanenJustification,
                 caseNote: caseDebtorDto.caseNote,

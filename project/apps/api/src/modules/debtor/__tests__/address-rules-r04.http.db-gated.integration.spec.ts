@@ -299,7 +299,9 @@ describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık
       ]);
       expect((await get(`/addresses/${id}/changes`, w.v.nobody)).status).toBe(404);
       expect((await request(app.getHttpServer()).delete(`/debtors/${d.id}/addresses/${id}`).set("x-test-user-id", w.u.link)).status).toBe(200);
-      expect(await db.debtorAddressHistory.count({ where: { addressId: id } })).toBe(2);
+      // FINAL R04 ikinci tur: önceki iki kayıt korunur, silme olayı son hâliyle eklenir
+      const kept = await db.debtorAddressHistory.findMany({ where: { addressId: id }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+      expect([kept.length, kept.at(-1)?.event]).toEqual([3, "DELETED"]);
     });
 
     it("dosya içinden ya da borçluyla birlikte eklenen adres de tam metinle yazılır", async () => {
@@ -458,7 +460,7 @@ describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık
       const name = (await db.debtor.findUniqueOrThrow({ where: { id: d.id } })).name;
       const document = (await service(TemplateEngineService).getCaseData(w.c.c4, w.tA)).debtors.find((x: any) => x.name === name);
       const party = await db.caseDebtor.findUniqueOrThrow({ where: { id: d.link }, include: { debtor: { include: { debtorAddresses: true } }, selectedAddress: true } });
-      const uyap = service(UyapXmlService).debtorToTaraf(party.debtor, party.selectedAddress, "1");
+      const uyap = service(UyapXmlService).debtorToTaraf(party.debtor, party, "1");
       const warned = (await service(ValidationGateService).checkPreHacizIntelligence(w.tA, w.c.c4)).warnings.some((x: any) => x.id === "INTEL_NO_ADDRESS" && x.path === `debtor.${d.id}`);
       return [document.address, uyap.adres?.tamAdres, warned];
     };

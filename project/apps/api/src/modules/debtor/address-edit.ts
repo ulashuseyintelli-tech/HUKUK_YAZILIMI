@@ -1,10 +1,10 @@
-import { ConflictException, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, NotFoundException } from "@nestjs/common";
 import { DebtorAddress, Prisma } from "@prisma/client";
 import { computeAddressHash } from "@/common/address-hash.util";
 import type { PrismaService } from "@/prisma/prisma.service";
-import { AddressEdit, addressTextChanges } from "./address-verification-basis";
+import { AddressEdit, addressTextChanges, recordedOriginAfter } from "./address-verification-basis";
 
-type AddressHistoryEvent = "TEXT_CHANGED" | "VERIFIED" | "VERIFICATION_REMOVED" | "ELIGIBILITY_DECIDED" | "ELIGIBILITY_CLEARED";
+type AddressHistoryEvent = "TEXT_CHANGED" | "VERIFIED" | "VERIFICATION_REMOVED" | "ELIGIBILITY_DECIDED" | "ELIGIBILITY_CLEARED" | "DELETED";
 
 /** Satırın değişiklikten önceki hâlini, değiştireni ve zamanı yazar (FINAL R04 ADR-1). Satırı yazan işlemin içinde çağrılır. */
 export const recordAddressHistory = (
@@ -20,11 +20,29 @@ export const recordAddressHistory = (
       tenantId, debtorId: before.debtorId, addressId: before.id, event, verifiedAfter, actorUserId: actorUserId ?? null,
       type: before.type, source: before.source, street: before.street, city: before.city, district: before.district,
       postalCode: before.postalCode, country: before.country,
-      verified: before.verified, verifiedAt: before.verifiedAt, verifiedSource: before.verifiedSource,
+      verified: before.verified, verifiedAt: before.verifiedAt, verifiedSource: before.verifiedSource, recordedOrigin: before.recordedOrigin,
       serviceEligibility: before.serviceEligibility, tk21_2Eligibility: before.tk21_2Eligibility, eligibilityBasis: before.eligibilityBasis,
       eligibilityDecidedById: before.eligibilityDecidedById, eligibilityDecidedAt: before.eligibilityDecidedAt,
     },
   });
+
+/**
+ * Adresi siler; son hâli, kararı, kökeni ve sileni geçmişte kalır (FINAL R04 ADR-1). İki silme ucunun tek yazma yolu. Bir dosyada seçili
+ * adres silinmez.
+ */
+export async function deleteDebtorAddress(prisma: PrismaService, tenantId: string, addressId: string, userId?: string | null): Promise<DebtorAddress> {
+  return prisma.$transaction(async (tx) => {
+    // Kilit: araya giren düzenleme ya da karar geçmişe yazılmadan silinmez.
+    await tx.$queryRaw`SELECT "id" FROM "DebtorAddress" WHERE "id" = ${addressId} FOR UPDATE`;
+    const address = await tx.debtorAddress.findFirst({ where: { id: addressId, debtor: { tenantId } } });
+    if (!address) throw new NotFoundException("Adres bulunamadı");
+    if (await tx.caseDebtor.count({ where: { selectedAddressId: addressId } })) {
+      throw new BadRequestException("Bu adres aktif takiplerde tebligat adresi olarak seçili. Önce takiplerdeki adresi değiştirin.");
+    }
+    await recordAddressHistory(tx, tenantId, address, "DELETED", false, userId);
+    return tx.debtorAddress.delete({ where: { id: addressId } });
+  });
+}
 
 /** Tek satırlık adres metni; ekleme ve düzenleme aynı biçimi yazar. */
 export const addressFullText = (a: { street: string; district?: string | null; city: string }): string =>
@@ -65,6 +83,7 @@ export async function editDebtorAddress(
           where: { id: before.id, updatedAt: before.updatedAt },
           data: {
             ...data,
+            recordedOrigin: recordedOriginAfter(before, edit),
             ...((["street", "district", "city"] as const).some((field) => next[field] !== before[field]) ? { fullText: addressFullText(next) } : {}),
             addressHash: taken ? null : addressHash, // metni başka satırınkiyle aynı olan satır özeti taşıyamaz
             ...(decided && (textChanged || typeChanged) ? UNDECIDED : {}),

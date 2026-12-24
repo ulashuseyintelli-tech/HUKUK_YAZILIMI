@@ -403,6 +403,25 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       expect(refused.join()).toContain('permission denied for table UyapRequestLog');
     });
 
+    it('adres sütunları eklenince eski borçlu ekranları çalışır; adres geçmişini okuyan yeni uçlar 403 verir (FINAL R04 ADR-1 / ADR-3)', async () => {
+      const link = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
+      const address = await db.debtorAddress.create({ data: { debtorId: link.debtorId, type: 'DECLARED', source: 'CLIENT', street: 'Sentetik Sokak 1', city: 'Ankara' } });
+      try {
+        await sent();
+        for (const path of [`/debtors/${link.debtorId}`, `/debtors/${link.debtorId}/addresses`, `/debtors/case/${caseId}`, `/debtors/case/${caseId}/${link.id}`, `/cases/${caseId}/debtors`]) {
+          const response = await call('GET', path);
+          expect({ path, status: response.status, refusals: (await sent()).refusals }).toEqual({ path, status: 200, refusals: [] });
+        }
+        for (const path of [`/addresses/${address.id}/changes`, `/debtors/${link.debtorId}/deleted-addresses`]) {
+          const response = await call('GET', path);
+          expect({ path, status: response.status, body: response.body }).toEqual({ path, status: 403, body: ROLE_REFUSED });
+          expect((await sent()).refusals.join()).toContain('permission denied for table DebtorAddressHistory');
+        }
+      } finally {
+        await db.debtorAddress.delete({ where: { id: address.id } });
+      }
+    });
+
     it.each([
       '/reports/pre-haciz-risk-distribution',
       '/policy-engine/cases/:caseId/next-actions',

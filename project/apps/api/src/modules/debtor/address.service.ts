@@ -17,7 +17,7 @@ import {
   ServiceReturnReason,
   Prisma,
 } from "@prisma/client";
-import { addressFullText, editDebtorAddress, recordAddressHistory } from "./address-edit";
+import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { AddressLegalStatus, foreignAddressWarning, ownAddressesFirst, SERVICE_ELIGIBILITY, TK21_2_ELIGIBILITY, typeDerivedFields } from "./address-legal-rules";
 import {
   addressConfidenceScore,
@@ -127,6 +127,8 @@ export interface AddressDTO extends AddressLegalStatus {
   verificationBasis?: AddressVerificationBasis;
   /** Doğrulanmamış adres borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldiyse o adresin tanımı */
   responseOrigin?: string;
+  /** Aynı bilgi, adres sonradan doğrulansa da */
+  recordedOrigin?: string;
   riskFlags: AddressRiskFlag[];
   isPrimary: boolean;
   tk21_2Applied: boolean;
@@ -243,10 +245,10 @@ export class AddressService {
       const verified = addressDto.verified ?? (address.verified && !unsupported);
       const manuallyVerified = verified && (!address.verified || unsupported);
       const verifiedSource = manuallyVerified ? MANUAL_VERIFICATION_BASIS : verifiedSourceAfterEdit(address, addressDto);
-      const { responseOrigin } = addressVerificationFields(address);
-      if (manuallyVerified && responseOrigin) {
+      const { recordedOrigin } = addressVerificationFields(address); // saha teyitli satırda da: metin ile doğrulama aynı istekte gelebilir
+      if (manuallyVerified && recordedOrigin) {
         throw new BadRequestException(
-          `Bu adres elle doğrulanamaz: kurum yanıtına göre borçlunun kendi adresi değil ya da kime ait olduğu belirsiz (${responseOrigin}). Borçluya ait olduğu saha teyidiyle ya da borçlunun kendi adresini bildiren kurum yanıtıyla kaydedilir.`
+          `Bu adres elle doğrulanamaz: kurum yanıtına göre borçlunun kendi adresi değil ya da kime ait olduğu belirsiz (${recordedOrigin}). Borçluya ait olduğu saha teyidiyle ya da borçlunun kendi adresini bildiren kurum yanıtıyla kaydedilir.`
         );
       }
       if (manuallyVerified && isRegistryQuerySource(source)) {
@@ -321,21 +323,8 @@ export class AddressService {
   /**
    * Delete an address
    */
-  async delete(tenantId: string, addressId: string): Promise<void> {
-    const address = await this.findAddressWithTenantCheck(tenantId, addressId);
-
-    // Check if address is used in any case debtor
-    const usedInCases = await this.prisma.caseDebtor.count({
-      where: { selectedAddressId: addressId },
-    });
-
-    if (usedInCases > 0) {
-      throw new BadRequestException(
-        "Bu adres aktif takiplerde tebligat adresi olarak seçili. Önce takiplerdeki adresi değiştirin."
-      );
-    }
-
-    await this.prisma.debtorAddress.delete({ where: { id: addressId } });
+  async delete(tenantId: string, addressId: string, actorUserId?: string): Promise<void> {
+    await deleteDebtorAddress(this.prisma, tenantId, addressId, actorUserId);
   }
 
   /**
@@ -379,8 +368,19 @@ export class AddressService {
    */
   async getAddressChanges(tenantId: string, addressId: string) {
     await this.findAddressWithTenantCheck(tenantId, addressId);
+    return this.readAddressHistory(tenantId, { addressId });
+  }
+
+  /** Borçlunun silinmiş adreslerinin bütün geçmişi, yeniden eskiye; her adresin DELETED satırı son hâlidir. */
+  async getDeletedAddresses(tenantId: string, debtorId: string) {
+    if (!(await this.prisma.debtor.count({ where: { id: debtorId, tenantId } }))) throw new NotFoundException("Borçlu bulunamadı");
+    const deleted = await this.prisma.debtorAddressHistory.findMany({ where: { tenantId, debtorId, event: "DELETED" }, select: { addressId: true } });
+    return this.readAddressHistory(tenantId, { debtorId, addressId: { in: deleted.map((row) => row.addressId) } });
+  }
+
+  private async readAddressHistory(tenantId: string, where: Prisma.DebtorAddressHistoryWhereInput) {
     const rows = await this.prisma.debtorAddressHistory.findMany({
-      where: { tenantId, addressId },
+      where: { ...where, tenantId },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
     const users = await this.prisma.user.findMany({
@@ -431,7 +431,7 @@ export class AddressService {
 
     await this.prisma.caseDebtor.update({
       where: { id: caseDebtorId },
-      data: { selectedAddressId: addressId },
+      data: { selectedAddressId: addressId, selectedAddressSource: "USER" },
     });
   }
 
@@ -877,6 +877,8 @@ export class AddressService {
     currentAddressId?: string;
     totalAttempts: number;
     exhaustedCount: number;
+    /** Tebligata elverişsiz kararı olan, bu yüzden kalan sayılmayan adresler */
+    notEligibleCount: number;
     remainingCount: number;
     chainStatus: 'ACTIVE' | 'EXHAUSTED' | 'DELIVERED';
     recommendation: string;
@@ -941,7 +943,8 @@ export class AddressService {
     });
 
     // Mark next available address
-    const nextAvailable = sortedChain.find(a => !a.isExhausted && a.address.id !== currentAddressId && a.address.serviceEligibility !== 'NOT_ELIGIBLE');
+    const remaining = sortedChain.filter(a => !a.isExhausted && a.address.serviceEligibility !== 'NOT_ELIGIBLE');
+    const nextAvailable = remaining.find(a => a.address.id !== currentAddressId);
     if (nextAvailable) {
       nextAvailable.nextInChain = true;
     }
@@ -949,7 +952,8 @@ export class AddressService {
     // Calculate totals
     const totalAttempts = addressChain.reduce((sum, a) => sum + a.attemptCount, 0);
     const exhaustedCount = addressChain.filter(a => a.isExhausted).length;
-    const remainingCount = addressChain.length - exhaustedCount;
+    const remainingCount = remaining.length;
+    const notEligibleCount = addressChain.length - exhaustedCount - remainingCount;
 
     // Determine chain status
     let chainStatus: 'ACTIVE' | 'EXHAUSTED' | 'DELIVERED' = 'ACTIVE';
@@ -975,7 +979,10 @@ export class AddressService {
       const warning = foreignAddressWarning(nextAvailable.address);
       recommendation = `Sıradaki adres: ${AddressTypeLabels[nextAvailable.address.type]}${warning ? `. ${warning}` : ''}`;
     } else {
-      recommendation = 'Aktif adres üzerinden tebligat devam ediyor.';
+      recommendation = 'Aktif adres üzerinden tebligat devam ediyor.'; // kalan tek adres seçili ve kullanılabilir olan
+    }
+    if (notEligibleCount > 0 && chainStatus !== 'DELIVERED') {
+      recommendation += ` ${notEligibleCount} adres tebligata elverişsiz kararı nedeniyle sayılmadı.`;
     }
 
     return {
@@ -983,6 +990,7 @@ export class AddressService {
       currentAddressId: currentAddressId || undefined,
       totalAttempts,
       exhaustedCount,
+      notEligibleCount,
       remainingCount,
       chainStatus,
       recommendation,

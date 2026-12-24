@@ -1,4 +1,5 @@
-import { Controller, Get, Post, Body, Query, Param, UseGuards, Res } from '@nestjs/common';
+import { Controller, Get, Post, Body, Query, Param, UseGuards, UseInterceptors, Res } from '@nestjs/common';
+import { AddressWarningInterceptor } from '../debtor/address-warning.interceptor';
 import { Response } from 'express';
 import { IsString, IsOptional, IsObject } from 'class-validator';
 import { RelatedLawsuitsService, LawsuitAvailability, LawsuitRecommendation } from './related-lawsuits.service';
@@ -229,6 +230,7 @@ export class RelatedLawsuitsController {
   /// - RelatedLawsuitsController.generateKarsiliksizCekSikayet() → GET /related-lawsuits/generate/karsiliksiz-cek/:caseId (karşılıksız çek şikayet üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3 tarama S8: aynı belgenin template-engine yolu D2'de kapılı; bu yol da dosya kapsamına bağlı
+  @UseInterceptors(AddressWarningInterceptor)
   @Get('generate/karsiliksiz-cek/:caseId')
   async generateKarsiliksizCekSikayet(
     @Param('caseId') caseId: string,
@@ -247,6 +249,7 @@ export class RelatedLawsuitsController {
   /// - RelatedLawsuitsController.previewKarsiliksizCekSikayet() → GET /related-lawsuits/generate/karsiliksiz-cek/:caseId/preview (karşılıksız çek şikayet önizleme)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3 tarama S8
+  @UseInterceptors(AddressWarningInterceptor)
   @Get('generate/karsiliksiz-cek/:caseId/preview')
   async previewKarsiliksizCekSikayet(
     @Param('caseId') caseId: string,
@@ -270,6 +273,7 @@ export class RelatedLawsuitsController {
   /// - RelatedLawsuitsController.downloadKarsiliksizCekSikayetWord() → GET /related-lawsuits/generate/karsiliksiz-cek/:caseId/word (karşılıksız çek şikayet Word indirme)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3 tarama S8
+  @UseInterceptors(AddressWarningInterceptor)
   @Get('generate/karsiliksiz-cek/:caseId/word')
   async downloadKarsiliksizCekSikayetWord(
     @Param('caseId') caseId: string,

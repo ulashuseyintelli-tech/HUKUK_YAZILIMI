@@ -1395,6 +1395,9 @@ model DebtorAddress {
   verified       Boolean   @default(false)
   verifiedAt     DateTime?
   verifiedSource String? // Sorgu referansı
+  // Adresi açan kurum yanıtı borçlunun kendi adresini bildirmiyorsa bildirdiği (R04 ADR-3): doğrulamadan bağımsızdır, hiçbir sonuç silmez.
+  // Boş: böyle bir kayıt yok ya da satır R04 öncesinden (o satırda bilgi verifiedSource metnindedir).
+  recordedOrigin String?
 
   // Risk Durumu
   riskFlags AddressRiskFlag[]
@@ -1476,7 +1479,7 @@ model DebtorAddressHistory {
   debtor    Debtor @relation(fields: [debtorId], references: [id], onDelete: Cascade)
   addressId String
 
-  event         String // TEXT_CHANGED | VERIFIED | VERIFICATION_REMOVED | ELIGIBILITY_DECIDED | ELIGIBILITY_CLEARED
+  event         String // TEXT_CHANGED | VERIFIED | VERIFICATION_REMOVED | ELIGIBILITY_DECIDED | ELIGIBILITY_CLEARED | DELETED
   verifiedAfter Boolean // değişiklikten sonra satır doğrulanmış mı
 
   // Önceki adres
@@ -1492,6 +1495,7 @@ model DebtorAddressHistory {
   verified       Boolean
   verifiedAt     DateTime?
   verifiedSource String?
+  recordedOrigin String?
 
   // Önceki uygunluk kararı
   serviceEligibility     String?
@@ -1901,6 +1905,7 @@ model CaseDebtor {
   notificationMode    DebtorNotificationMode @default(NORMAL)
   selectedAddressId   String?
   selectedAddress     DebtorAddress?         @relation(fields: [selectedAddressId], references: [id])
+  selectedAddressSource String? // SYSTEM | USER (R04): seçimi kim yaptı. Boş = bilinmiyor; geriye dönük doldurulmaz
   prepareNotification Boolean                @default(true)
   ilanenJustification String? // İlanen tebligat gerekçesi
 

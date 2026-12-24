@@ -4,8 +4,12 @@
 ALTER TABLE "DebtorAddress" ADD COLUMN     "eligibilityBasis" TEXT,
 ADD COLUMN     "eligibilityDecidedAt" TIMESTAMP(3),
 ADD COLUMN     "eligibilityDecidedById" TEXT,
+ADD COLUMN     "recordedOrigin" TEXT,
 ADD COLUMN     "serviceEligibility" TEXT,
 ADD COLUMN     "tk21_2Eligibility" TEXT;
+
+-- AlterTable
+ALTER TABLE "CaseDebtor" ADD COLUMN     "selectedAddressSource" TEXT;
 
 -- AlterTable
 ALTER TABLE "UyapQuery" ADD COLUMN     "renewsQueryId" TEXT;
@@ -28,6 +32,7 @@ CREATE TABLE "DebtorAddressHistory" (
     "verified" BOOLEAN NOT NULL,
     "verifiedAt" TIMESTAMP(3),
     "verifiedSource" TEXT,
+    "recordedOrigin" TEXT,
     "serviceEligibility" TEXT,
     "tk21_2Eligibility" TEXT,
     "eligibilityBasis" TEXT,

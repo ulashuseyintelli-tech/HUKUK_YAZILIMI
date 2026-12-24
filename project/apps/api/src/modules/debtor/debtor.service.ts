@@ -37,8 +37,10 @@ import { OfficeApprovalService } from "@/modules/office-approval/office-approval
 import type { AuditActor } from "@/modules/client/client.service";
 import {
   addressConfidenceScore,
+  addressSelectionFields,
   addressVerificationFields,
-  defaultDebtorAddress,
+  effectiveDebtorAddress,
+  recordedOriginAfter,
   withAddressFields,
   AddressVerificationBasis,
   losesUnsupportedVerification,
@@ -49,7 +51,7 @@ import {
   withAddressVerificationBasis,
   typeColumnsFor,
 } from "./address-verification-basis";
-import { addressFullText, editDebtorAddress, recordAddressHistory } from "./address-edit";
+import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
@@ -233,6 +235,8 @@ export interface DebtorListItemDTO {
   identityMasked?: string;
   phoneMasked?: string;
   addressShort?: string;
+  /** Seçili adres elverişsizse ya da borçlununki sayılmıyorsa ne kullanıldığı ve nedeni */
+  selectedAddressWarning?: string;
   serviceStatus: ServiceStatus;
   /** Pre-computed label with date, e.g. "Tebliğ Edildi — 12.01.2026" */
   serviceLabel: string;
@@ -305,6 +309,8 @@ export interface DebtorDetailDTO extends DebtorListItemDTO {
   // Addresses (Tebligat Kanunu'na uygun)
   addresses?: AddressDTO[];
   selectedAddressId?: string;
+  /** Adresi kim seçti: SYSTEM | USER | UNKNOWN (kayıtlı değil); adres seçili değilse yok */
+  selectedAddressSource?: string;
   service: ServiceDTO;
   assets: AssetsDTO;
   riskFlags: string[];
@@ -355,6 +361,7 @@ export interface AddressDTO extends AddressLegalStatus {
   /** Doğrulamanın dayanağı; doğrulanmamış adreste yok */
   verificationBasis?: AddressVerificationBasis;
   responseOrigin?: string;
+  recordedOrigin?: string;
   riskFlags: string[];
   isPrimary: boolean;
   tk21_2Applied: boolean;
@@ -421,7 +428,11 @@ const CROSS_FILE_ALERT_ACTIONS = ["DEBTOR_UPDATE", "DEBTOR_ADDRESS_UPDATE"] as c
 /** Borçlu kartı: gömülü adresler ve dosyalardaki seçili adres aynı doğrulama / hukuki durum alanlarını taşır. */
 const debtorCard = <T extends Awaited<ReturnType<DebtorService["findOne"]>>>(debtor: T) => ({
   ...withAddressVerificationBasis(debtor),
-  caseDebtors: debtor.caseDebtors?.map((row) => ({ ...row, selectedAddress: row.selectedAddress && withAddressFields(row.selectedAddress) })),
+  caseDebtors: debtor.caseDebtors?.map((row) => ({
+    ...row,
+    ...addressSelectionFields(row, debtor.debtorAddresses),
+    selectedAddress: row.selectedAddress && withAddressFields(row.selectedAddress),
+  })),
 });
 
 @Injectable()
@@ -1394,6 +1405,7 @@ export class DebtorService {
             data: {
               ...upd,
               ...(upd.verified === undefined ? {} : { verifiedAt: upd.verified ? new Date() : null }),
+              recordedOrigin: recordedOriginAfter(address), // saha sonucu adresin kökenini silmez
               ...(upd.verified ? { canApply21_2: typeDerivedFields(address.type).canApply21_2 } : {}), // artık borçluya ait
             } as any,
           });
@@ -1840,7 +1852,7 @@ export class DebtorService {
     };
   }
 
-  async deleteAddress(tenantId: string, debtorId: string, addressId: string) {
+  async deleteAddress(tenantId: string, debtorId: string, addressId: string, actorUserId?: string) {
     await this.findOne(tenantId, debtorId);
 
     const address = await this.prisma.debtorAddress.findFirst({
@@ -1851,18 +1863,7 @@ export class DebtorService {
       throw new NotFoundException("Adres bulunamadı");
     }
 
-    // Check if address is used in any case
-    const usedInCases = await this.prisma.caseDebtor.count({
-      where: { selectedAddressId: addressId },
-    });
-
-    if (usedInCases > 0) {
-      throw new BadRequestException(
-        "Bu adres aktif takiplerde tebligat adresi olarak seçili. Önce takiplerdeki adresi değiştirin."
-      );
-    }
-
-    const deleted = await this.prisma.debtorAddress.delete({ where: { id: addressId } });
+    const deleted = await deleteDebtorAddress(this.prisma, tenantId, addressId, actorUserId);
     // PR-D4c: son adres silinince "adres eksik" completeness görevi yeniden açılabilir → senkronla.
     await this.syncDebtorTaskByIdSafe(tenantId, debtorId);
     return deleted;
@@ -2069,7 +2070,7 @@ export class DebtorService {
     
     for (const cd of caseDebtors) {
       const debtor = cd.debtor;
-      const address = cd.selectedAddress || defaultDebtorAddress(debtor.debtorAddresses);
+      const { address } = effectiveDebtorAddress(cd, debtor.debtorAddresses);
       const issues = this.calculateDebtorIssues(cd, debtor, address);
       const alertLevel = this.getMaxAlertLevel(issues);
       const serviceStatus = (cd.serviceStatus as ServiceStatus) || "NOT_STARTED";
@@ -2130,6 +2131,7 @@ export class DebtorService {
         identityMasked: this.maskIdentity(debtor.identityNo, debtor.type),
         phoneMasked: this.maskPhone(debtor.phone),
         addressShort: address ? `${address.district || ""}/${address.city || ""}`.replace(/^\//, "") : undefined,
+        selectedAddressWarning: addressSelectionFields(cd, debtor.debtorAddresses).selectedAddressWarning,
         serviceStatus,
         serviceLabel: this.computeServiceLabel(serviceStatus, cd),
         deliveredAt: cd.deliveredAt?.toISOString(),
@@ -2191,7 +2193,7 @@ export class DebtorService {
     }
 
     const debtor = caseDebtor.debtor;
-    const address = caseDebtor.selectedAddress || defaultDebtorAddress(debtor.debtorAddresses);
+    const { address } = effectiveDebtorAddress(caseDebtor, debtor.debtorAddresses);
     const issues = this.calculateDebtorIssues(caseDebtor, debtor, address);
     const alertLevel = this.getMaxAlertLevel(issues);
     const serviceStatus = (caseDebtor.serviceStatus as ServiceStatus) || "NOT_STARTED";
@@ -2244,6 +2246,7 @@ export class DebtorService {
         tk21_2Applied: addr.tk21_2Applied || false,
       })),
       selectedAddressId: caseDebtor.selectedAddressId || undefined,
+      ...addressSelectionFields(caseDebtor, debtor.debtorAddresses),
       serviceStatus,
       serviceLabel: this.computeServiceLabel(serviceStatus, caseDebtor),
       finalizationDate,
@@ -2267,7 +2270,7 @@ export class DebtorService {
         sgkWage: (caseDebtor.assetSgkWage as AssetQueryStatus) || "UNKNOWN",
         lastQueryAt: caseDebtor.assetLastQueryAt?.toISOString(),
       },
-      riskFlags: this.extractRiskFlags(debtor, debtor.debtorAddresses, caseDebtor.selectedAddressId || undefined),
+      riskFlags: this.extractRiskFlags(debtor, debtor.debtorAddresses, caseDebtor.selectedAddressId ? address?.id : undefined),
       financialSummary,
       staleDays: this.calculateStaleDays(caseDebtor.updatedAt),
       quickNote: caseDebtor.quickNote || undefined,
@@ -2971,6 +2974,7 @@ export class DebtorService {
           returnedAt: null,
           returnReason: null,
           selectedAddressId: newAddressId || caseDebtor.selectedAddressId,
+          ...(newAddressId ? { selectedAddressSource: "USER" } : {}),
         },
       });
     });

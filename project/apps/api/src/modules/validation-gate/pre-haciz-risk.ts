@@ -13,6 +13,8 @@
  *   INTEL_ETEBLIGAT_NO_PHYSICAL_VERIFY  = YÜKSEK
  *   INTEL_NO_ADDRESS                    = YÜKSEK  (D4e-5/D5-Q1: adressiz borçlu = haciz riski)
  *   INTEL_VERIFIED_ABSENT_RECENT        = YÜKSEK  (D4e-5/D5-Q2: borçlu orada YOK kanıtı = risk, "var" değil)
+ *   INTEL_ADDRESS_SELECTION_*           = YÜKSEK  (R04 ADR-3: seçili adres elverişsiz ya da borçlununki sayılmıyor)
+ *   INTEL_ADDRESS_SYSTEM_SELECTION_REPLACED = ORTA (R04 ADR-3: sistemin seçtiği böyle bir adresin yerine başkası geçti)
  *   INTEL_90D_MISSING                   = ORTA    (D4e-5/D5-Q3: yalnız VERIFIED_PRESENT sust, PENDING/IN_FIELD susturmaz)
  *
  * <remarks>
@@ -30,6 +32,9 @@ export const PRE_HACIZ_SIGNAL_WEIGHTS: Record<string, { severity: RiskSeverity; 
   INTEL_ETEBLIGAT_NO_PHYSICAL_VERIFY: { severity: "HIGH", points: 40 },
   INTEL_NO_ADDRESS: { severity: "HIGH", points: 40 },
   INTEL_VERIFIED_ABSENT_RECENT: { severity: "HIGH", points: 40 },
+  INTEL_ADDRESS_SELECTION_NOT_USABLE: { severity: "HIGH", points: 40 },
+  INTEL_ADDRESS_SELECTION_SOURCE_UNKNOWN: { severity: "HIGH", points: 40 },
+  INTEL_ADDRESS_SYSTEM_SELECTION_REPLACED: { severity: "MEDIUM", points: 20 },
   INTEL_90D_MISSING: { severity: "MEDIUM", points: 20 },
 };
 

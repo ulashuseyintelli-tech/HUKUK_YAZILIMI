@@ -74,7 +74,7 @@ export class AddressController {
   @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Delete("addresses/:addressId")
   async deleteAddress(@Request() req: any, @Param("addressId") addressId: string) {
-    await this.addressService.delete(req.user.tenantId, addressId);
+    await this.addressService.delete(req.user.tenantId, addressId, req.user.id);
     return { success: true };
   }
 
@@ -95,6 +95,13 @@ export class AddressController {
   @Get("addresses/:addressId/changes")
   async getAddressChanges(@Request() req: any, @Param("addressId") addressId: string) {
     return this.addressService.getAddressChanges(req.user.tenantId, addressId);
+  }
+
+  /** Silinen adreslerin geçmişi: son hâli, kararı, kökeni ve sileni. Satır artık olmadığı için kapsam borçlu üzerinden denetlenir. */
+  @DebtorCaseViewScoped("debtorId") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @Get("debtors/:debtorId/deleted-addresses")
+  async getDeletedAddresses(@Request() req: any, @Param("debtorId") debtorId: string) {
+    return this.addressService.getDeletedAddresses(req.user.tenantId, debtorId);
   }
 
   /**

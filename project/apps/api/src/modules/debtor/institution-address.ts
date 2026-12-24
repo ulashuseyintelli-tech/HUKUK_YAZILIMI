@@ -1,10 +1,11 @@
+import { ConflictException } from "@nestjs/common";
 import { AddressSource, DebtorAddress, Prisma } from "@prisma/client";
 import type { PrismaService } from "@/prisma/prisma.service";
 import { computeAddressHash, findOrCreateDebtorAddress, foldField } from "@/common/address-hash.util";
 
 import { recordAddressHistory } from "./address-edit";
 import { typeDerivedFields } from "./address-legal-rules";
-import { addressConfidenceScore, isInstitutionAddressSource, unattributedResponseReference } from "./address-verification-basis";
+import { addressConfidenceScore, isInstitutionAddressSource, recordedOriginAfter, unattributedResponseReference } from "./address-verification-basis";
 
 export interface InstitutionAddress {
   tenantId: string;
@@ -39,6 +40,7 @@ const noticeMessage = (code: AddressNoticeCode, about?: string): string =>
   })[code];
 
 const RESPONSE_ATTEMPTS = 3;
+const RECORD_ATTEMPTS = 5;
 
 /**
  * Kurum yanıtının durumu ile bildirdiği adresler tek işlemde yazılır (FINAL R04, R03D-10): biri yazılamazsa hiçbiri kalmaz. Aynı
@@ -88,7 +90,9 @@ export async function recordInstitutionAddress(
   db: Prisma.TransactionClient,
   data: InstitutionAddress,
   respondedAt: Date | null,
+  attempt = 1,
 ): Promise<{ address: { id: string }; recorded: boolean; notice?: AddressNotice }> {
+  if (attempt > RECORD_ATTEMPTS) throw new ConflictException("Kurum yanıtındaki adres aynı anda başka bir işlemle değiştiriliyor. Yanıtı yeniden kaydedin.");
   const { notDebtorAddress, tenantId, ...fields } = data;
   const notice = (code: AddressNoticeCode): AddressNotice => ({ address: data.fullText, code, message: noticeMessage(code, notDebtorAddress) });
   const rows = await db.debtorAddress.findMany({
@@ -122,10 +126,11 @@ export async function recordInstitutionAddress(
         verified: true,
         verifiedAt: new Date(),
         verifiedSource: data.verifiedSource,
+        recordedOrigin: recordedOriginAfter(target), // doğrulama, satırı açan yanıtın ne bildirdiğini silmez
         confidenceScore: addressConfidenceScore(source, true),
       },
     });
-    if (!count) return recordInstitutionAddress(db, data, respondedAt);
+    if (!count) return recordInstitutionAddress(db, data, respondedAt, attempt + 1);
     await recordAddressHistory(db, tenantId, target, "VERIFIED", true);
     return { address: target, recorded: true };
   }
@@ -145,10 +150,10 @@ export async function recordInstitutionAddress(
     ...fields,
     type: "DECLARED",
     ...(notDebtorAddress
-      ? { verified: false, verifiedSource: unattributedResponseReference(notDebtorAddress, data.verifiedSource), confidenceScore: addressConfidenceScore(data.source, false) }
+      ? { verified: false, verifiedSource: unattributedResponseReference(notDebtorAddress, data.verifiedSource), recordedOrigin: notDebtorAddress, confidenceScore: addressConfidenceScore(data.source, false) }
       : { verified: true, verifiedAt: new Date() }),
   });
   // Aynı anda işlenen başka yanıt satırı önce açtı: güncel hâliyle yeniden değerlendirilir.
-  if (!created) return recordInstitutionAddress(db, data, respondedAt);
+  if (!created) return recordInstitutionAddress(db, data, respondedAt, attempt + 1);
   return { address, recorded: true, notice: notDebtorAddress ? notice("ADDED_UNVERIFIED") : undefined };
 }

@@ -12,7 +12,7 @@ import {
   UpdateCaseDebtorDto,
   NotificationMode,
 } from "./dto/case-debtor.dto";
-import { defaultDebtorAddress, withCaseDebtorAddressFields } from "./address-verification-basis";
+import { initialAddressSelection, withCaseDebtorAddressFields } from "./address-verification-basis";
 import { AuditService } from "../audit/audit.service";
 import { OfficeApprovalService } from "../office-approval/office-approval.service";
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
@@ -133,10 +133,7 @@ export class CaseDebtorService {
 
     const avalForDebtorId = await this.resolveAvalBeneficiary(caseId, dto.debtorId, dto.role || "ASIL_BORCLU", dto.avalForDebtorId);
 
-    // Adres seçilmediyse varsayılan adres; borçluya ait sayılmayan ya da elverişsiz adres varsayılan olmaz (ADR-3)
-    let selectedAddressId = dto.selectedAddressId;
-    await this.assertSelectedAddressBelongsToDebtor(dto.debtorId, selectedAddressId);
-    if (!selectedAddressId) selectedAddressId = defaultDebtorAddress(debtor.debtorAddresses)?.id;
+    await this.assertSelectedAddressBelongsToDebtor(dto.debtorId, dto.selectedAddressId);
 
     const caseDebtor = await this.prisma.caseDebtor.create({
       data: {
@@ -147,7 +144,7 @@ export class CaseDebtorService {
         liabilityAmount: dto.liabilityAmount,
         liabilityType: dto.liabilityType,
         notificationMode: dto.notificationMode || "NORMAL",
-        selectedAddressId,
+        ...initialAddressSelection(dto, debtor.debtorAddresses),
         prepareNotification: dto.prepareNotification ?? true,
         ilanenJustification: dto.ilanenJustification,
         debtorLawyerId: dto.debtorLawyerId,
@@ -221,6 +218,10 @@ export class CaseDebtorService {
     // K3-L: lehine aval bilgisi yalnız AVAL rolünde; rol AVAL'dan çıkarsa bilgi temizlenir (DB CHECK ile aynı kural).
     const effectiveRole = dto.role ?? caseDebtor.role;
     const data: Record<string, unknown> = { ...dto };
+    // Başka adres seçmek kullanıcının açık seçimidir. Ekranın aynı adresi geri göndermesi seçim sayılmaz; kaynak değişmez.
+    if (dto.selectedAddressId !== undefined && dto.selectedAddressId !== caseDebtor.selectedAddressId) {
+      data.selectedAddressSource = dto.selectedAddressId ? "USER" : null;
+    }
     if (dto.avalForDebtorId !== undefined) {
       data.avalForDebtorId = await this.resolveAvalBeneficiary(
         caseDebtor.caseId,
