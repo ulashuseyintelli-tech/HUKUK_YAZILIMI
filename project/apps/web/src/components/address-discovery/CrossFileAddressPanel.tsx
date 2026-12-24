@@ -116,18 +116,16 @@ export function CrossFileAddressPanel({
                     {addressSourceLabel(addr.source)}
                   </Badge>
                   {addr.verified ? (
-                    <>
-                      <Badge variant="outline" className="text-xs">
-                        {verificationLabel(addr)}
-                      </Badge>
-                      {verificationNote(addr) && (
-                        <span className="text-xs text-muted-foreground">{verificationNote(addr)}</span>
-                      )}
-                    </>
+                    <Badge variant="outline" className="text-xs">
+                      {verificationLabel(addr)}
+                    </Badge>
                   ) : isInstitutionSource(addr.source) && (
                     <Badge variant="outline" className="text-xs bg-gray-100 text-gray-600">
                       Doğrulanmamış
                     </Badge>
+                  )}
+                  {verificationNote(addr) && (
+                    <span className="text-xs text-muted-foreground">{verificationNote(addr)}</span>
                   )}
                   <span className="text-xs text-muted-foreground flex items-center gap-1">
                     <ExternalLink className="w-3 h-3" />

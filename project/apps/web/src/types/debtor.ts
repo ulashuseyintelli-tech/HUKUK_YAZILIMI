@@ -105,6 +105,8 @@ export interface DebtorAddress {
   verified?: boolean;
   /** Doğrulamanın dayanağı (kurum yanıtı / saha / elle / belirsiz); doğrulanmamış adreste gelmez */
   verificationBasis?: AddressVerificationBasis;
+  /** Doğrulanmamış adres borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldiyse o adresin tanımı */
+  responseOrigin?: string;
   /** Doğrulama tarihi */
   verifiedAt?: string;
 }

@@ -14,6 +14,7 @@ interface VerifiableAddress {
   source?: string;
   verified?: boolean;
   verificationBasis?: AddressVerificationBasis;
+  responseOrigin?: string;
 }
 
 const VERIFICATION_LABELS: Record<AddressVerificationBasis, string> = {
@@ -28,12 +29,14 @@ export const verificationLabel = (address: VerifiableAddress): string =>
   VERIFICATION_LABELS[address.verificationBasis ?? "UNKNOWN"] ?? VERIFICATION_LABELS.UNKNOWN;
 
 /**
- * Rozetin yanındaki açıklama: adres kurum adı ya da MERNİS türü taşıyor ama doğrulama o yanıta dayanmıyor. Yalnız bilineni söyler;
+ * Rozetin yanındaki açıklama: adres kurum adı ya da MERNİS türü taşıyor ama doğrulama o yanıta dayanmıyor, ya da
+ * doğrulanmamış adres borçlunun kendi adresini bildirmeyen bir yanıttan geldi. Yalnız bilineni söyler;
  * doğrulanmış satırda dayanak saha ya da elle olsa da kurum yanıtı ayrıca kayıtlı olabilir. Açıklama gerekmiyorsa boş döner.
  */
-export function verificationNote({ type, source, verified, verificationBasis }: VerifiableAddress): string | undefined {
+export function verificationNote({ type, source, verified, verificationBasis, responseOrigin }: VerifiableAddress): string | undefined {
   const institution = isInstitutionSource(source);
-  if (!verified) return institution ? "yalnız etiket; kurum yanıtı kayıtlı değil" : undefined;
+  if (!verified && responseOrigin) return `kurum yanıtından: ${responseOrigin}; borçluya ait doğrulanmış adres sayılmaz`;
+  if (!verified) return institution ? "kaynak etiketi doğrulama değildir" : undefined;
   if (!institution && type !== "MERNIS") return undefined;
   if (verificationBasis === "FIELD" || verificationBasis === "MANUAL") return "doğrulama kurum yanıtına dayanmıyor";
   if (verificationBasis !== "REGISTRY_RESPONSE") return "doğrulamanın dayanağı bilinmiyor";

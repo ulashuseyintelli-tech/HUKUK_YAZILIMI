@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotFoundException, BadRequestException, Optional, Inject } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { recordInstitutionAddress, UNKNOWN_CITY } from '../debtor/institution-address';
+import { AddressNotice, recordInstitutionAddress, UNKNOWN_CITY } from '../debtor/institution-address';
+import { responseSubjectNotice, uyapResponseSubject } from './address-response-subject';
 import {
   CreateUyapQueryDto,
   UpdateUyapQueryResponseDto,
@@ -175,20 +176,21 @@ export class UyapQueryService {
       },
     });
 
-    // Adresler varsa işle
-    if (dto.addresses && dto.addresses.length > 0) {
-      await this.processQueryAddresses(tenantId, queryId, dto.addresses);
-    }
+    // Adresler varsa işle; doğrulanmayan adresin nedeni yanıtla döner.
+    const { addressNotices } = dto.addresses?.length
+      ? await this.processQueryAddresses(tenantId, queryId, dto.addresses)
+      : { addressNotices: [] };
 
     this.logger.log(
       `UYAP sorgu sonucu kaydedildi: ${query.queryCode} - ${dto.status} (${dto.addresses?.length || 0} adres)`
     );
 
-    return updated;
+    return { ...updated, addressNotices };
   }
 
   /**
-   * Sorgudan gelen adresleri DebtorAddress'e ekle
+   * Sorgudan gelen adresleri DebtorAddress'e ekle. `addresses`: bu yanıtla açılan ya da doğrulanan satırlar; `addressNotices`:
+   * doğrulanmamış kalan her adresin nedeni.
    */
   async processQueryAddresses(
     tenantId: string,
@@ -199,7 +201,7 @@ export class UyapQueryService {
       where: { id: queryId, tenantId },
       include: {
         caseDebtor: {
-          include: { debtor: { select: { id: true } } },
+          include: { debtor: { select: { id: true, type: true } } },
         },
       },
     });
@@ -216,11 +218,14 @@ export class UyapQueryService {
     const debtorId = query.caseDebtor.debtor.id;
     const addressSource = this.getAddressSourceFromQueryType(query.queryType as UyapQueryType);
 
-    const recordedAddresses = []; // yeni açılan ya da bu yanıtla doğrulanan satırlar
+    const subject = uyapResponseSubject(query.queryType, query.caseDebtor.debtor.type);
+
+    const recordedAddresses = [];
+    const addressNotices: AddressNotice[] = [];
 
     for (const addr of addresses) {
-      // Idempotent: aynı metinli satır varsa yenisi açılmaz; doğrulanmamışsa bu yanıtla doğrulanır.
-      const { address, recorded } = await recordInstitutionAddress(this.prisma, {
+      // Idempotent: aynı metinli satır varsa yenisi açılmaz. Yalnız borçlunun kendi adresini bildiren yanıt doğrular.
+      const { address, recorded, notice } = await recordInstitutionAddress(this.prisma, {
         debtorId,
         fullText: addr.fullAddress,
         city: addr.city || UNKNOWN_CITY,
@@ -229,7 +234,9 @@ export class UyapQueryService {
         postalCode: addr.postalCode,
         source: addressSource as any,
         verifiedSource: `UYAP ${query.queryCode} - ${queryId}`,
+        notDebtorAddress: subject.kind === 'DEBTOR' ? undefined : subject.about,
       }, query.respondedAt);
+      if (notice) addressNotices.push(notice);
 
       if (!recorded) {
         this.logger.log(`Adres zaten mevcut, atlanıyor: ${addr.fullAddress.substring(0, 50)}...`);
@@ -247,7 +254,7 @@ export class UyapQueryService {
 
     this.logger.log(`${recordedAddresses.length} adres kurum yanıtıyla kaydedildi (UYAP ${query.queryCode})`);
 
-    return recordedAddresses;
+    return { addresses: recordedAddresses, addressNotices };
   }
 
   /**
@@ -262,7 +269,7 @@ export class UyapQueryService {
       where: { tenantId, caseDebtorId },
       include: {
         requestedByUser: { select: { name: true, surname: true } },
-        caseDebtor: { select: { lifecycleStatus: true } },
+        caseDebtor: { select: { lifecycleStatus: true, debtor: { select: { type: true } } } },
       },
       orderBy: { requestedAt: 'desc' },
     });
@@ -271,6 +278,7 @@ export class UyapQueryService {
       ...query,
       caseDebtorLifecycleStatus: query.caseDebtor?.lifecycleStatus,
       caseDebtorLifecycleLabel: query.caseDebtor?.lifecycleStatus,
+      addressNotice: responseSubjectNotice(uyapResponseSubject(query.queryType, query.caseDebtor?.debtor?.type)),
     }));
   }
 

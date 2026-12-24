@@ -37,7 +37,7 @@ import { OfficeApprovalService } from "@/modules/office-approval/office-approval
 import type { AuditActor } from "@/modules/client/client.service";
 import {
   addressConfidenceScore,
-  addressVerificationBasis,
+  addressVerificationFields,
   AddressVerificationBasis,
   losesUnsupportedVerification,
   MANUAL_VERIFICATION_BASIS,
@@ -346,6 +346,7 @@ export interface AddressDTO {
   verifiedAt?: string;
   /** Doğrulamanın dayanağı; doğrulanmamış adreste yok */
   verificationBasis?: AddressVerificationBasis;
+  responseOrigin?: string;
   riskFlags: string[];
   isPrimary: boolean;
   tk21_2Applied: boolean;
@@ -1582,7 +1583,7 @@ export class DebtorService {
       // DBND-D6A-2: yeni adres = adres değişikliği (idempotent eşleşmede tetiklenmez, best-effort).
       await this.notifyCrossCaseAddressChangeSafe(tenantId, debtorId, created.createdAt, sourceCaseId);
     }
-    return { ...created, verificationBasis: addressVerificationBasis(created) };
+    return { ...created, ...addressVerificationFields(created) };
   }
 
   private async notifyCrossCaseAddressChangeSafe(
@@ -1687,7 +1688,7 @@ export class DebtorService {
     // için tüketir). changeGeneration = güncelleme-ÖNCESİ updatedAt.
     await this.notifyCrossCaseAddressChangeSafe(tenantId, debtorId, address.updatedAt, sourceCaseId);
 
-    return { ...updated, verificationBasis: addressVerificationBasis(updated) };
+    return { ...updated, ...addressVerificationFields(updated) };
   }
 
   /**
@@ -2209,7 +2210,7 @@ export class DebtorService {
         canApply21_2: addr.canApply21_2,
         verified: addr.verified,
         verifiedAt: addr.verifiedAt?.toISOString(),
-        verificationBasis: addressVerificationBasis(addr),
+        ...addressVerificationFields(addr),
         riskFlags: (addr.riskFlags || []) as string[],
         isPrimary: addr.isPrimary,
         tk21_2Applied: addr.tk21_2Applied || false,

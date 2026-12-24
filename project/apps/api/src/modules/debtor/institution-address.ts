@@ -1,7 +1,7 @@
 import { AddressSource } from "@prisma/client";
 import { computeAddressHash, findOrCreateDebtorAddress, foldField } from "@/common/address-hash.util";
 import type { PrismaService } from "@/prisma/prisma.service";
-import { addressConfidenceScore, isInstitutionAddressSource } from "./address-verification-basis";
+import { addressConfidenceScore, isInstitutionAddressSource, unattributedResponseReference } from "./address-verification-basis";
 
 export interface InstitutionAddress {
   debtorId: string;
@@ -13,46 +13,72 @@ export interface InstitutionAddress {
   source: AddressSource;
   /** Yanıtın referansı: 'UYAP <kod> - <sorgu>' ya da 'Kurum Yazısı - <yazı>' */
   verifiedSource: string;
+  /** Yanıt borçlunun kendi adresini bildirmiyorsa bildirdiği adresin tanımı; doluysa hiçbir satır doğrulanmaz */
+  notDebtorAddress?: string;
 }
+
+/** Kurumun bildirdiği adres neden doğrulanmadı; yanıt gövdesinde döner ve ekranda gösterilir. */
+export type AddressNoticeCode = "ADDED_UNVERIFIED" | "NOT_DEBTOR_ADDRESS" | "FIELD_VISIT_ABSENT" | "STALE_RESPONSE" | "INCOMPLETE_RESPONSE";
+export interface AddressNotice {
+  address: string;
+  code: AddressNoticeCode;
+  message: string;
+}
+
+const noticeMessage = (code: AddressNoticeCode, about?: string): string =>
+  ({
+    ADDED_UNVERIFIED: `Adres doğrulanmamış olarak eklendi. Yanıtın bildirdiği: ${about}.`,
+    NOT_DEBTOR_ADDRESS: `Kayıtlı adres bu yanıtla doğrulanmadı. Yanıtın bildirdiği: ${about}.`,
+    FIELD_VISIT_ABSENT: 'Adres doğrulanmadı: son saha sonucu "adreste bulunamadı". Doğrulama için yeni saha sonucu gerekir.',
+    STALE_RESPONSE: "Adres doğrulanmadı: kayıt bu yanıttan sonra değiştirilmiş ya da yanıtın tarihi kayıtlı değil.",
+    INCOMPLETE_RESPONSE: "Adres doğrulanmadı: yanıtta il ya da ilçe eksik, kayıtlı adreste dolu.",
+  })[code];
 
 /** Yanıtta ili gelmeyen adresin il değeri. */
 export const UNKNOWN_CITY = "Bilinmiyor";
 
 const TEXT_FIELDS = ["street", "city", "district"] as const;
+const inTurkey = (row: { country: string }) => foldField(row.country) === foldField("Türkiye"); // yanıtlar ülke taşımaz
 const isBlank = (value?: string | null) => !foldField(value) || foldField(value) === foldField(UNKNOWN_CITY);
 
 /**
- * Kurumun bildirdiği adresi doğrulanmış kaydeder (FINAL R03 düzeltmesi 2-C, Y-30). Aynı adres satırların GÜNCEL sokak / il / ilçe / ülke
- * metniyle aranır; metni sonradan değiştirilmiş satır eski özetiyle eşleşmez.
+ * Kurumun bildirdiği adresi kaydeder (FINAL R03 düzeltmesi 2-C, Y-30); yanıt borçlunun kendi adresini bildiriyorsa doğrulanmış.
+ * Aynı adres satırların GÜNCEL sokak / il / ilçe / ülke metniyle aranır; metni sonradan değiştirilmiş satır eski özetiyle eşleşmez.
  * - Aynı metinde doğrulanmış satır varsa hiçbir şey yazılmaz.
  * - Yoksa bir doğrulanmamış satır (önce birincil, sonra en eski) bu yanıtla doğrulanır. Kurum etiketi yanıt veren kurumunkiyle
  *   değişir; sözleşme / müvekkil gibi kurum dışı kaynak ve satırın türü korunur.
  * - Son saha sonucu "adreste bulunamadı" olan satır doğrulanmaz ve aynı adres ikinci kez açılmaz: çelişkiyi yeni saha sonucu çözer.
  * - Yanıttan sonra değişmiş satır da doğrulanmaz: eski yanıtın yeniden işlenmesi yeni yanıt değildir.
+ * - `notDebtorAddress` doluysa mevcut satır değişmez, yeni satır doğrulanmamış açılır ve kime ait yanıttan geldiğini taşır.
+ * Doğrulanmamış kalan adreste nedeni `notice` söyler.
  */
 export async function recordInstitutionAddress(
   db: PrismaService,
   data: InstitutionAddress,
   respondedAt: Date | null,
-): Promise<{ address: { id: string }; recorded: boolean }> {
+): Promise<{ address: { id: string }; recorded: boolean; notice?: AddressNotice }> {
+  const { notDebtorAddress, ...fields } = data;
+  const notice = (code: AddressNoticeCode): AddressNotice => ({ address: data.fullText, code, message: noticeMessage(code, notDebtorAddress) });
   const rows = await db.debtorAddress.findMany({
     where: { debtorId: data.debtorId },
     orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }, { id: "asc" }],
   });
   const same = foldField(data.street)
-    ? rows.filter((row) => TEXT_FIELDS.every((field) => foldField(row[field]) === foldField(data[field])) && foldField(row.country) === foldField("Türkiye"))
+    ? rows.filter((row) => TEXT_FIELDS.every((field) => foldField(row[field]) === foldField(data[field])) && inTurkey(row))
     : [];
 
   if (same.length) {
     const target = same.find((row) => row.verified) ?? same[0];
-    if (target.verified || !respondedAt || target.updatedAt > respondedAt) return { address: target, recorded: false };
+    if (target.verified) return { address: target, recorded: false };
+    if (notDebtorAddress) return { address: target, recorded: false, notice: notice("NOT_DEBTOR_ADDRESS") };
+    if (!respondedAt || target.updatedAt > respondedAt) return { address: target, recorded: false, notice: notice("STALE_RESPONSE") };
     const visits = await db.debtorIntelligence.findMany({
       where: { addressId: { in: same.map((row) => row.id) }, result: { in: ["VERIFIED_PRESENT", "VERIFIED_ABSENT"] } },
       orderBy: { createdAt: "desc" },
       distinct: ["addressId"],
       select: { result: true },
     });
-    if (visits.some((visit) => visit.result === "VERIFIED_ABSENT")) return { address: target, recorded: false };
+    if (visits.some((visit) => visit.result === "VERIFIED_ABSENT")) return { address: target, recorded: false, notice: notice("FIELD_VISIT_ABSENT") };
 
     const source = isInstitutionAddressSource(target.source) ? data.source : target.source;
     // `updatedAt` koşulu: okuma ile yazma arasında değişen satır doğrulanmaz, güncel hâliyle yeniden değerlendirilir.
@@ -73,10 +99,20 @@ export async function recordInstitutionAddress(
   const holder = addressHash ? rows.find((row) => row.addressHash === addressHash) : undefined;
   if (holder) {
     // Kurumun boş bıraktığı alan sonradan doldurulmuş: aynı eksik yanıt ne satırı doğrular ne mükerrerini açar.
-    if (TEXT_FIELDS.every((field) => isBlank(data[field]) || foldField(holder[field]) === foldField(data[field]))) return { address: holder, recorded: false };
+    if (inTurkey(holder) && TEXT_FIELDS.every((field) => isBlank(data[field]) || foldField(holder[field]) === foldField(data[field]))) {
+      return { address: holder, recorded: false, notice: holder.verified ? undefined : notice(notDebtorAddress ? "NOT_DEBTOR_ADDRESS" : "INCOMPLETE_RESPONSE") };
+    }
     // Satırın metni artık başka; eski özeti kurumun bildirdiği adresin kaydını engellemesin.
     await db.debtorAddress.updateMany({ where: { id: holder.id, addressHash }, data: { addressHash: null } });
   }
-  const { address, created } = await findOrCreateDebtorAddress(db, { ...data, type: "DECLARED", verified: true, verifiedAt: new Date() });
-  return { address, recorded: created };
+  const { address, created } = await findOrCreateDebtorAddress(db, {
+    ...fields,
+    type: "DECLARED",
+    ...(notDebtorAddress
+      ? { verified: false, verifiedSource: unattributedResponseReference(notDebtorAddress, data.verifiedSource), confidenceScore: addressConfidenceScore(data.source, false) }
+      : { verified: true, verifiedAt: new Date() }),
+  });
+  // Aynı anda işlenen başka yanıt satırı önce açtı: güncel hâliyle yeniden değerlendirilir.
+  if (!created) return recordInstitutionAddress(db, data, respondedAt);
+  return { address, recorded: true, notice: notDebtorAddress ? notice("ADDED_UNVERIFIED") : undefined };
 }

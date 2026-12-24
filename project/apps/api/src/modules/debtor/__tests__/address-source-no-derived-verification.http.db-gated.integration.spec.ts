@@ -6,11 +6,13 @@ jest.mock("pdf-poppler", () => ({
 }));
 
 import { INestApplication } from "@nestjs/common";
-import { AddressSource, PrismaClient } from "@prisma/client";
+import { AddressSource, DebtorType, InstitutionType, PrismaClient, UyapQueryType } from "@prisma/client";
 import * as request from "supertest";
 import { buildScopeApp, createScopeWorld, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AddressDiscoveryModule } from "../../address-discovery/address-discovery.module";
+import { INSTITUTION_LETTER_TEMPLATES } from "../../address-discovery/dto/institution-letter.dto";
+import { UYAP_QUERY_CODES } from "../../address-discovery/dto/uyap-query.dto";
 import { AuditModule } from "../../audit/audit.module";
 import { ValidationGateService } from "../../validation-gate/validation-gate.service";
 import { AddressService } from "../address.service";
@@ -24,7 +26,8 @@ import { DebtorService } from "../debtor.service";
  * COMPLETED yanıtlı sorgudan yazılır; elle doğrulama dayanağını (MANUAL) taşır ve kurum etiketiyle birleşmez. Dördüncü tur: doğrulanmış
  * satır başka bir kurum etiketine çevrilemez, kurum dayanaklı satırın adresi değişince doğrulama düşer, yanıtlar dayanağı taşır. Beşinci
  * tur: kural bütün kurum etiketlerini kapsar (kaynak × dayanak × verified tablosu) ve yeni kurum yanıtı, metni aynı olan doğrulanmamış
- * satırı doğrular. Gerçek HTTP + tek kullanımlık PostgreSQL.
+ * satırı doğrular. Altıncı tur: yanıt yalnız borçlunun kendi adresini bildiriyorsa doğrular (bütün sorgu ve yazı türleri tabloda);
+ * doğrulama yazılmazsa nedeni yanıt gövdesindedir; ülke değişikliği de kurum doğrulamasını düşürür. Gerçek HTTP + tek kullanımlık PostgreSQL.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("Address source verification requires TEST_DATABASE_URL in CI.");
@@ -48,8 +51,8 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
   const http = scopeHttp(() => app);
 
   let sequence = 0;
-  const debtor = async () => {
-    const id = (await db.debtor.create({ data: { tenantId: w.tA, type: "INDIVIDUAL", name: `Sentetik ${++sequence}-${w.suffix}` } as never })).id;
+  const debtor = async (type: DebtorType = "INDIVIDUAL") => {
+    const id = (await db.debtor.create({ data: { tenantId: w.tA, type, name: `Sentetik ${++sequence}-${w.suffix}` } as never })).id;
     const link = (await db.caseDebtor.create({ data: { caseId: w.c.c4, debtorId: id } as never })).id;
     return { id, link };
   };
@@ -60,8 +63,8 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
     const { type, source, verified, verifiedAt, verifiedSource, confidenceScore } = await row(id);
     return { type, source, verified, verifiedAt, verifiedSource, confidenceScore };
   };
-  const uyapQuery = async (caseDebtorId: string, status: "PENDING" | "COMPLETED" | "FAILED" | "NO_RESULT" = "PENDING") =>
-    (await db.uyapQuery.create({ data: { tenantId: w.tA, caseDebtorId, queryType: "NUFUS_ADRES", queryCode: "AA", requestedBy: w.u.link, status } })).id;
+  const uyapQuery = async (caseDebtorId: string, status: "PENDING" | "COMPLETED" | "FAILED" | "NO_RESULT" = "PENDING", queryType: UyapQueryType = "NUFUS_ADRES") =>
+    (await db.uyapQuery.create({ data: { tenantId: w.tA, caseDebtorId, queryType, queryCode: UYAP_QUERY_CODES[queryType], requestedBy: w.u.link, status } })).id;
   const answer = (queryId: string, body: object) => put(`/address-discovery/uyap-query/${queryId}/response`, body);
   const processAddresses = (queryId: string, addresses: object[]) => http.post(w.u.link, `/address-discovery/uyap-query/${queryId}/process-addresses`, { addresses });
   const put = (path: string, body: object) => request(app.getHttpServer()).put(path).set("x-test-user-id", w.u.link).send(body);
@@ -189,7 +192,7 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
     expect((await answer(queryId, { status: "COMPLETED" })).status).toBe(200);
     expect((await processAddresses(queryId, [{ fullAddress: "Sentetik Sorgu Sk. 1 Ankara", city: "Ankara" }])).status).toBe(201);
 
-    const letter = await db.institutionLetter.create({ data: { tenantId: w.tA, caseDebtorId: d.link, institution: "SGK", letterType: "ADRES", subject: "Sentetik", body: "Sentetik", status: "SENT" } as never });
+    const letter = await db.institutionLetter.create({ data: { tenantId: w.tA, caseDebtorId: d.link, institution: "SGK", letterType: "ADRES_SORGU", subject: "Sentetik", body: "Sentetik", status: "SENT" } as never });
     const answered = await put(`/address-discovery/institution-letter/${letter.id}/responded`, { responseNotes: "Sentetik", addresses: [{ fullAddress: "Sentetik Yazı Sk. 1 Ankara", city: "Ankara" }] });
     expect(answered.status).toBe(200);
 
@@ -429,9 +432,9 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
     const stored = (extra: object) => ({ type: "DECLARED", ...TEXT, verified: true, verifiedAt: OLD, confidenceScore: 98, ...extra });
 
     describe.each(PATHS)("%s", (_path, url) => {
-      it.each(BACKED)("%s: sokak, il ya da ilçe değişince verified ve verifiedAt düşer; kaynak ve dayanak kaydı kalır", async (_label, basis) => {
+      it.each(BACKED)("%s: sokak, il, ilçe ya da ülke değişince verified ve verifiedAt düşer; kaynak ve dayanak kaydı kalır", async (_label, basis) => {
         const d = await debtor();
-        for (const change of [{ street: "Sentetik Işık Sk. No:53" }, { city: "İzmir" }, { district: "Beşiktaş" }]) {
+        for (const change of [{ street: "Sentetik Işık Sk. No:53" }, { city: "İzmir" }, { district: "Beşiktaş" }, { country: "Almanya" }]) {
           const id = await address(d.id, stored(basis));
           const res = await put(url(d.id, id), change);
           expect([res.status, res.body.verified]).toEqual([200, false]);
@@ -450,6 +453,7 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
           { street: "  SENTETİK  IŞIK SK.  NO:5/3 ", city: "istanbul", district: " ŞİŞLİ" },
           { ...TEXT, postalCode: "34360" },
           { postalCode: "34361" },
+          { country: " TÜRKİYE " },
         ]) {
           expect((await put(url(d.id, id), same)).status).toBe(200);
           expect(await state(id)).toEqual(before);
@@ -587,7 +591,7 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
       return id;
     };
     const letter = async (link: string, city?: string) => {
-      const { id } = await db.institutionLetter.create({ data: { tenantId: w.tA, caseDebtorId: link, institution: "SGK", letterType: "ADRES", subject: "Sentetik", body: "Sentetik", status: "SENT" } as never });
+      const { id } = await db.institutionLetter.create({ data: { tenantId: w.tA, caseDebtorId: link, institution: "SGK", letterType: "ADRES_SORGU", subject: "Sentetik", body: "Sentetik", status: "SENT" } as never });
       expect((await put(`/address-discovery/institution-letter/${id}/responded`, { addresses: [{ fullAddress: TEXT.street, city: city ?? TEXT.city, district: TEXT.district }] })).status).toBe(200);
       return id;
     };
@@ -727,6 +731,203 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
       const done = await Promise.all(queries.map((q) => answer(q, { status: "COMPLETED", addresses: [reported()] })));
       expect(done.map((r) => r.status)).toEqual([200, 200]);
       expect((await rows(d.id)).map((r) => [r.id, r.verified])).toEqual([[id, true]]);
+    });
+  });
+
+  describe("kurum yanıtı yalnız borçlunun kendi adresini bildiriyorsa doğrular", () => {
+    // Beklenen sınıflar burada ayrıca yazılıdır: [gerçek kişi, tüzel kişi] için yanıt borçlunun kendi adresini bildirir mi?
+    const QUERIES: Record<UyapQueryType, [boolean, boolean]> = {
+      NUFUS_ADRES: [true, false],
+      SGK: [false, true],
+      TICARET_ODASI: [false, true],
+      VERGI_DAIRESI: [true, true],
+      GSM: [true, false],
+      GUMRUK: [false, false],
+      ORTAKLAR: [false, false],
+      AILE: [false, false],
+      ORTAK_DETAY: [false, false],
+    };
+    const LETTER_TYPES: Record<InstitutionType, Record<string, [boolean, boolean]>> = {
+      SGK: { ADRES_SORGU: [true, true], ISYERI_SORGU: [false, false], EMEKLI_SORGU: [false, false] },
+      VERGI_DAIRESI: { ADRES_SORGU: [true, true], MUKELLEFIYET_SORGU: [true, true] },
+      TICARET_SICILI: { ADRES_SORGU: [false, true], ORTAK_SORGU: [false, false], YETKILI_SORGU: [false, false] },
+      BELEDIYE: { ADRES_SORGU: [true, true], EMLAK_SORGU: [false, false] },
+      TAPU: { GAYRIMENKUL_SORGU: [false, false] },
+      NUFUS: { ADRES_SORGU: [true, false], AILE_SORGU: [false, false] },
+    };
+    const TYPES: Array<[DebtorType, 0 | 1]> = [["INDIVIDUAL", 0], ["ESTATE", 0], ["COMPANY", 1], ["PUBLIC_INSTITUTION", 1]];
+    const KNOWN = { street: "Sentetik Kayıtlı Sk. 1", city: "Ankara", district: "Çankaya" };
+    const REPORTED = [
+      { fullAddress: KNOWN.street, city: KNOWN.city, district: KNOWN.district },
+      { fullAddress: "Sentetik Yeni Sk. 2", city: "Ankara", district: "Çankaya" },
+    ];
+    const respond = async (link: string, institution: InstitutionType, letterType: string, addresses: object[] = REPORTED) => {
+      const { id } = await db.institutionLetter.create({ data: { tenantId: w.tA, caseDebtorId: link, institution, letterType, subject: "Sentetik", body: "Sentetik", status: "SENT" } });
+      return put(`/address-discovery/institution-letter/${id}/responded`, { addresses });
+    };
+    const ask = async (link: string, queryType: UyapQueryType, addresses: object[] = REPORTED) => answer(await uyapQuery(link, "PENDING", queryType), { status: "COMPLETED", addresses });
+    const seen = async (debtorId: string) => {
+      const list = (await http.get(w.u.link, `/debtors/${debtorId}/addresses`)).body as any[];
+      return Object.fromEntries(list.map((r) => [r.street, [r.verified, r.verificationBasis, r.responseOrigin]]));
+    };
+    const codes = (res: request.Response) => (res.body.addressNotices as any[] | undefined)?.map((n) => [n.address, n.code]);
+
+    it("tablolar bütün UYAP sorgu türlerini ve kurumların bütün yazı türlerini kapsar", () => {
+      expect(Object.keys(QUERIES).sort()).toEqual(Object.values(UyapQueryType).sort());
+      expect(Object.keys(LETTER_TYPES).sort()).toEqual(Object.values(InstitutionType).sort());
+      for (const [institution, types] of Object.entries(LETTER_TYPES)) expect(Object.keys(types).sort()).toEqual([...INSTITUTION_LETTER_TEMPLATES[institution as InstitutionType].letterTypes].sort());
+    });
+
+    const check = async (debtorId: string, res: request.Response, own: boolean) => {
+      expect(res.status).toBe(200);
+      const list = await seen(debtorId);
+      if (own) {
+        expect(list).toEqual({ [KNOWN.street]: [true, "REGISTRY_RESPONSE", undefined], "Sentetik Yeni Sk. 2": [true, "REGISTRY_RESPONSE", undefined] });
+        expect(codes(res)).toEqual([]);
+      } else {
+        expect(list).toEqual({ [KNOWN.street]: [false, undefined, undefined], "Sentetik Yeni Sk. 2": [false, undefined, expect.stringMatching(/\S{3}/)] });
+        expect(codes(res)).toEqual([[KNOWN.street, "NOT_DEBTOR_ADDRESS"], ["Sentetik Yeni Sk. 2", "ADDED_UNVERIFIED"]]);
+        for (const notice of res.body.addressNotices) expect(notice.message).toContain(list["Sentetik Yeni Sk. 2"][2]);
+        const added = await db.debtorAddress.findFirstOrThrow({ where: { debtorId, street: "Sentetik Yeni Sk. 2" } });
+        expect(added).toMatchObject({ verified: false, verifiedAt: null });
+      }
+    };
+
+    it.each(TYPES.flatMap(([type, side]) => Object.entries(QUERIES).map(([query, own]) => [type, query as UyapQueryType, own[side]] as const)))(
+      "UYAP — %s borçlu, %s sorgusu: borçlunun kendi adresi mi → %s",
+      async (type, query, own) => {
+        const d = await debtor(type);
+        const known = await address(d.id, { ...KNOWN, type: "DECLARED", source: "CLIENT" });
+        const before = await row(known);
+        const res = await ask(d.link, query);
+        await check(d.id, res, own);
+        if (!own) expect(await row(known)).toEqual(before);
+      },
+    );
+
+    it.each(TYPES.flatMap(([type, side]) => Object.entries(LETTER_TYPES).flatMap(([institution, types]) =>
+      Object.entries(types).filter(() => institution !== "TAPU").map(([letterType, own]) => [type, institution as InstitutionType, letterType, own[side]] as const))))(
+      "kurum yazısı — %s borçlu, %s / %s: borçlunun kendi adresi mi → %s",
+      async (type, institution, letterType, own) => {
+        const d = await debtor(type);
+        // İnceleme senaryosu: türü ve etiketi MERNİS olan doğrulanmamış satır.
+        const known = await address(d.id, { ...KNOWN, type: "MERNIS", source: "MERNIS" });
+        const before = await row(known);
+        const res = await respond(d.link, institution, letterType);
+        await check(d.id, res, own);
+        if (!own) expect(await row(known)).toEqual(before);
+      },
+    );
+
+    it("tanınmayan yazı türü belirsiz sayılır: doğrulamaz", async () => {
+      const d = await debtor();
+      const res = await respond(d.link, "SGK", "ESKI_TUR", [REPORTED[1]]);
+      expect([res.status, codes(res)]).toEqual([200, [["Sentetik Yeni Sk. 2", "ADDED_UNVERIFIED"]]]);
+      expect((await seen(d.id))["Sentetik Yeni Sk. 2"][0]).toBe(false);
+    });
+
+    it("bekleyen sorgu listesi uyarıyı taşır: yalnız borçlunun kendi adresini bildirmeyen türlerde, borçlu türüne göre", async () => {
+      for (const [type, side] of [["INDIVIDUAL", 0], ["COMPANY", 1]] as const) {
+        const d = await debtor(type);
+        for (const query of Object.keys(QUERIES) as UyapQueryType[]) await uyapQuery(d.link, "PENDING", query);
+        const list = (await http.get(w.u.link, `/address-discovery/uyap-query/debtor/${d.link}`)).body as any[];
+        expect(Object.fromEntries(list.map((q) => [q.queryType, !q.addressNotice]))).toEqual(Object.fromEntries(Object.entries(QUERIES).map(([q, own]) => [q, own[side]])));
+        expect(list.find((q) => q.queryType === "AILE").addressNotice).toMatch(/aile üyelerinin adresi.*borçluya ait doğrulanmış adres sayılmaz/);
+      }
+    });
+
+    it("ekran akışı (aynı adres iki uçtan): tek doğrulanmamış satır kalır, iki yanıt da nedeni söyler", async () => {
+      const d = await debtor();
+      const id = await uyapQuery(d.link, "PENDING", "AILE");
+      expect(codes(await answer(id, { status: "COMPLETED", addresses: [REPORTED[1]] }))).toEqual([["Sentetik Yeni Sk. 2", "ADDED_UNVERIFIED"]]);
+      const again = await processAddresses(id, [REPORTED[1]]);
+      expect([again.status, again.body.addresses, codes(again)]).toEqual([201, [], [["Sentetik Yeni Sk. 2", "NOT_DEBTOR_ADDRESS"]]]);
+      expect(await db.debtorAddress.count({ where: { debtorId: d.id } })).toBe(1);
+    });
+
+    it("sonradan borçlunun kendi adresini bildiren yanıt aynı satırı doğrular; başka kişi kaydı kalkar. Başka kişi yanıtı doğrulanmış satıra dokunmaz", async () => {
+      const d = await debtor();
+      await ask(d.link, "AILE", [REPORTED[1]]);
+      expect((await seen(d.id))["Sentetik Yeni Sk. 2"]).toEqual([false, undefined, expect.stringContaining("aile üyelerinin adresi")]);
+      expect(codes(await ask(d.link, "NUFUS_ADRES", [REPORTED[1]]))).toEqual([]);
+      expect(await seen(d.id)).toEqual({ "Sentetik Yeni Sk. 2": [true, "REGISTRY_RESPONSE", undefined] });
+      const before = await db.debtorAddress.findMany({ where: { debtorId: d.id } });
+      expect(codes(await ask(d.link, "ORTAKLAR", [REPORTED[1]]))).toEqual([]);
+      expect(await db.debtorAddress.findMany({ where: { debtorId: d.id } })).toEqual(before);
+    });
+
+    it("yanıtın kime ait olduğu bütün okuma yollarında ve başka dosyaya kopyada görünür; ham dayanak metni listeye çıkmaz", async () => {
+      const tckn = String(Date.now() + 7).slice(-11).padStart(11, "2");
+      const d = await debtor();
+      const twin = (await db.debtor.create({ data: { tenantId: w.tA, type: "INDIVIDUAL", name: `Sentetik ikiz-aile-${w.suffix}`, tckn } as never })).id;
+      await db.caseDebtor.create({ data: { caseId: w.c.c1, debtorId: twin } as never });
+      await db.debtor.update({ where: { id: d.id }, data: { tckn } });
+      await ask(d.link, "AILE", [REPORTED[1]]);
+      const origin = expect.stringContaining("aile üyelerinin adresi");
+      const [{ id }] = await db.debtorAddress.findMany({ where: { debtorId: d.id } });
+      const raw = (await http.get(w.u.link, `/debtors/${d.id}/addresses`)).body;
+      expect(JSON.stringify(raw)).not.toMatch(/verifiedSource|UYAP AN - /);
+      expect((await http.get(w.u.link, `/debtors/${d.id}`)).body.debtorAddresses[0].responseOrigin).toEqual(origin);
+      expect((await app.get(DebtorService, { strict: false }).getCaseDebtorDetail(w.tA, w.c.c4, d.link)).addresses![0].responseOrigin).toEqual(origin);
+      expect((await put(`/debtors/${d.id}/addresses/${id}`, { postalCode: "06100" })).body.responseOrigin).toEqual(origin);
+      expect((await put(`/addresses/${id}`, { notes: "" })).body.responseOrigin).toEqual(origin);
+      const cross = (await http.get(w.u.link, `/address-discovery/cross-file/${twin}/addresses?currentCaseId=${w.c.c1}`)).body;
+      expect(cross[0].responseOrigin).toEqual(origin);
+      expect((await http.post(w.u.link, "/address-discovery/cross-file/copy-address", { sourceAddressId: id, targetDebtorId: twin })).status).toBe(201);
+      expect((await seen(twin))["Sentetik Yeni Sk. 2"]).toEqual([false, undefined, origin]);
+      // Saha teyidi kendi dayanağını yazar.
+      expect((await http.post(w.u.link, `/debtors/${d.id}/intelligence`, { addressId: id, intelType: "ACTIVITY_CHECK", result: "VERIFIED_PRESENT" })).status).toBe(201);
+      expect((await seen(d.id))["Sentetik Yeni Sk. 2"]).toEqual([true, "FIELD", undefined]);
+    });
+
+    describe("doğrulama yazılmadıysa nedeni yanıt gövdesindedir", () => {
+      const ONE = [REPORTED[0]];
+
+      it("son saha sonucu 'bulunamadı': UYAP yanıtı, adres işleme ve kurum yazısı aynı nedeni verir; satır değişmez", async () => {
+        const d = await debtor();
+        const id = await address(d.id, { ...KNOWN, source: "CLIENT" });
+        expect((await http.post(w.u.link, `/debtors/${d.id}/intelligence`, { addressId: id, intelType: "ACTIVITY_CHECK", result: "VERIFIED_ABSENT" })).status).toBe(201);
+        const before = await db.debtorAddress.findMany({ where: { debtorId: d.id } });
+        const queryId = await uyapQuery(d.link);
+        const responses = [await answer(queryId, { status: "COMPLETED", addresses: ONE }), await processAddresses(queryId, ONE), await respond(d.link, "SGK", "ADRES_SORGU", ONE)];
+        expect(responses.map((r) => [r.status, codes(r)])).toEqual([200, 201, 200].map((status) => [status, [[KNOWN.street, "FIELD_VISIT_ABSENT"]]]));
+        expect(responses[0].body.addressNotices[0].message).toMatch(/saha sonucu/);
+        expect(await db.debtorAddress.findMany({ where: { debtorId: d.id } })).toEqual(before);
+      });
+
+      it("yanıttan sonra değişen satır ve kurumun eksik bıraktığı alan da sessiz kalmaz", async () => {
+        const d = await debtor();
+        const queryId = await uyapQuery(d.link);
+        await answer(queryId, { status: "COMPLETED", addresses: ONE });
+        const [{ id }] = await db.debtorAddress.findMany({ where: { debtorId: d.id } });
+        expect((await put(`/addresses/${id}`, { verified: false })).status).toBe(200);
+        expect(codes(await processAddresses(queryId, ONE))).toEqual([[KNOWN.street, "STALE_RESPONSE"]]);
+
+        const other = await debtor();
+        const partial = [{ ...REPORTED[0], district: undefined }];
+        await ask(other.link, "NUFUS_ADRES", partial);
+        const [row] = await db.debtorAddress.findMany({ where: { debtorId: other.id } });
+        expect((await put(`/addresses/${row.id}`, { district: KNOWN.district })).status).toBe(200);
+        expect(codes(await ask(other.link, "NUFUS_ADRES", partial))).toEqual([[KNOWN.street, "INCOMPLETE_RESPONSE"]]);
+      });
+
+      it("adressiz yanıt ve zaten doğrulanmış adres uyarı üretmez", async () => {
+        const d = await debtor();
+        expect(codes(await ask(d.link, "NUFUS_ADRES", []))).toEqual([]);
+        expect(codes(await ask(d.link, "NUFUS_ADRES", ONE))).toEqual([]);
+        expect(codes(await respond(d.link, "SGK", "ADRES_SORGU", ONE))).toEqual([]);
+      });
+    });
+
+    it.each(["adres ucu", "borçlu listesi ucu"])("ülkesi değiştirilen satır (%s) Türkiye'deki adresi bildiren yanıtla doğrulanmaz; yanıt kendi satırını açar", async (path) => {
+      const d = await debtor();
+      await ask(d.link, "NUFUS_ADRES", [REPORTED[0]]);
+      const [{ id }] = await db.debtorAddress.findMany({ where: { debtorId: d.id } });
+      const changed = await put(path === "adres ucu" ? `/addresses/${id}` : `/debtors/${d.id}/addresses/${id}`, { country: "Almanya" });
+      expect([changed.status, changed.body.verified]).toEqual([200, false]);
+      expect(codes(await ask(d.link, "NUFUS_ADRES", [REPORTED[0]]))).toEqual([]);
+      const rows = await db.debtorAddress.findMany({ where: { debtorId: d.id }, orderBy: { country: "asc" } });
+      expect(rows.map((r) => [r.country, r.verified])).toEqual([["Almanya", false], ["Türkiye", true]]);
     });
   });
 

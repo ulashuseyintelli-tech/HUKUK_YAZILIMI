@@ -44,13 +44,14 @@ const SCREENS: Array<[string, (address: ReturnType<typeof row>) => Promise<void>
   }],
 ];
 // Beklenti DEĞİŞTİ (beşinci tur): doğrulanmış satırda not "kurum yanıtı kayıtlı değil" diyordu; saha teyidi almış satırda kurum yanıtı
-// kayıtlı olabilir. Bu ibare yalnız doğrulanmamış satırda kaldı.
-const OLD_NOTE = /kurum yanıtı kayıtlı değil/;
+// kayıtlı olabilir. Altıncı tur: aynı ibare doğrulanmamış satırda da yanlış olabiliyordu; yerine yalnız bilinen yazılır.
+const LABEL_ONLY = /kaynak etiketi doğrulama değildir/;
+const NOT_DEBTOR = /borçluya ait doğrulanmış adres sayılmaz/;
 const NOT_INSTITUTION = /doğrulama kurum yanıtına dayanmıyor/;
 const UNKNOWN_BASIS = /doğrulamanın dayanağı bilinmiyor/;
 const NOT_MERNIS = /doğrulama MERNİS yanıtına dayanmıyor/;
 const MAYBE_NOT_MERNIS = /MERNİS yanıtı olmayabilir/;
-const NOTES = [OLD_NOTE, NOT_INSTITUTION, UNKNOWN_BASIS, NOT_MERNIS, MAYBE_NOT_MERNIS];
+const NOTES = [LABEL_ONLY, NOT_DEBTOR, NOT_INSTITUTION, UNKNOWN_BASIS, NOT_MERNIS, MAYBE_NOT_MERNIS];
 const expectOnly = (note?: RegExp) => expect(NOTES.filter((n) => screen.queryAllByText(n).length > 0)).toEqual(note ? [note] : []);
 
 describe.each(SCREENS)("doğrulama dayanağı — %s", (_name, show) => {
@@ -84,6 +85,18 @@ describe.each(SCREENS)("doğrulama dayanağı — %s", (_name, show) => {
     expectOnly();
     cleanup();
     await show(row({ verified: false }));
+    expect(screen.queryByText(/doğrulandı|Doğrulanmış \(/)).toBeNull();
+    expectOnly(LABEL_ONLY);
+    expect(screen.queryByText(/kayıtlı değil/)).toBeNull();
+    cleanup();
+    await show(row({ type: "DECLARED", source: "CLIENT", verified: false }));
+    expectOnly();
+  });
+
+  it.each(["UYAP", "MERNIS", "CROSS_FILE"])("doğrulanmamış adres başka kişiye ait yanıttan geldiyse kime ait olduğu yazar (kaynak %s)", async (source) => {
+    await show(row({ type: "DECLARED", source, verified: false, responseOrigin: "aile üyelerinin adresi" }));
+    expect(screen.getAllByText(/aile üyelerinin adresi/)).toHaveLength(1);
+    expectOnly(NOT_DEBTOR);
     expect(screen.queryByText(/doğrulandı|Doğrulanmış \(/)).toBeNull();
   });
 });

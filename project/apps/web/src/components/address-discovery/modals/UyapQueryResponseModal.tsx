@@ -11,7 +11,7 @@ import {
   AlertTriangle,
   X
 } from 'lucide-react';
-import { api, UyapQueryDTO, AddressFromQueryDTO } from '@/lib/api';
+import { api, UyapQueryDTO, AddressFromQueryDTO, AddressNoticeDTO } from '@/lib/api';
 
 interface UyapQueryResponseModalProps {
   open: boolean;
@@ -32,6 +32,18 @@ export function UyapQueryResponseModal({
   const [errorMessage, setErrorMessage] = useState('');
   const [addresses, setAddresses] = useState<AddressFromQueryDTO[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  // Sonuç kaydedildi ama bazı adresler doğrulanmadı: nedenleri kullanıcı kapatana kadar görünür.
+  const [notices, setNotices] = useState<AddressNoticeDTO[]>([]);
+
+  const finish = () => {
+    onSuccess?.();
+    onClose();
+  };
+  const close = () => {
+    if (submitting) return; // kayıt sürerken kapanırsa doğrulanmama nedeni görülmez
+    if (notices.length > 0) finish();
+    else onClose();
+  };
 
   const addAddress = () => {
     setAddresses([
@@ -56,7 +68,7 @@ export function UyapQueryResponseModal({
       const validAddresses = addresses.filter(a => a.fullAddress.trim());
       
       // Record the query response
-      await api.recordUyapQueryResponse(query.id, {
+      const recorded = await api.recordUyapQueryResponse(query.id, {
         status,
         errorMessage: status === 'FAILED' ? errorMessage : undefined,
         addresses: status === 'COMPLETED' ? validAddresses : undefined,
@@ -72,8 +84,9 @@ export function UyapQueryResponseModal({
         }
       }
       
-      onSuccess?.();
-      onClose();
+      // Liste yenilemesi pencereyi kaldırabildiği için bildirim varken kapanışa bırakılır.
+      if (recorded.addressNotices?.length) setNotices(recorded.addressNotices);
+      else finish();
     } catch (error: any) {
       alert(error.message || 'Sonuç kaydedilemedi');
     } finally {
@@ -85,7 +98,7 @@ export function UyapQueryResponseModal({
 
   return (
     <>
-      <div className="fixed inset-0 bg-black/50 z-50" onClick={onClose} />
+      <div className="fixed inset-0 bg-black/50 z-50" onClick={close} />
       
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
         <div className="bg-white rounded-lg shadow-xl w-full max-w-2xl max-h-[90vh] overflow-hidden">
@@ -94,11 +107,28 @@ export function UyapQueryResponseModal({
               <Database className="w-5 h-5" />
               UYAP Sorgu Sonucu - {query.queryCode}
             </h2>
-            <button onClick={onClose} className="p-1 hover:bg-gray-100 rounded">
+            <button onClick={close} aria-label="Kapat" className="p-1 hover:bg-gray-100 rounded">
               <X className="w-5 h-5" />
             </button>
           </div>
 
+          {notices.length > 0 ? (
+            <>
+              <div role="status" className="p-4 overflow-y-auto max-h-[60vh] space-y-3 text-sm">
+                <p className="font-medium">Sorgu sonucu kaydedildi. Aşağıdaki adresler doğrulanmış sayılmadı:</p>
+                {notices.map((notice, index) => (
+                  <div key={index} className="p-3 border border-amber-200 bg-amber-50 rounded-lg text-amber-900">
+                    <p className="font-medium break-words">{notice.address}</p>
+                    <p>{notice.message}</p>
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-end p-4 border-t bg-gray-50">
+                <Button onClick={finish}>Tamam</Button>
+              </div>
+            </>
+          ) : (
+          <>
           <div className="p-4 overflow-y-auto max-h-[60vh] space-y-4">
             {/* Status Selection */}
             <div className="space-y-2">
@@ -160,6 +190,9 @@ export function UyapQueryResponseModal({
             {/* Addresses */}
             {status === 'COMPLETED' && (
               <div className="space-y-3">
+                {query.addressNotice && (
+                  <p className="p-3 text-sm rounded-lg border border-amber-200 bg-amber-50 text-amber-900">{query.addressNotice}</p>
+                )}
                 <div className="flex items-center justify-between">
                   <label className="text-sm font-medium">Bulunan Adresler</label>
                   <Button type="button" variant="outline" size="sm" onClick={addAddress}>
@@ -230,6 +263,8 @@ export function UyapQueryResponseModal({
               {submitting ? <Spinner size="sm" /> : 'Sonucu Kaydet'}
             </Button>
           </div>
+          </>
+          )}
         </div>
       </div>
     </>

@@ -88,16 +88,16 @@ describe("adres kaynağı doğrulama iddiası taşımaz", () => {
   ])("kart: %s türünde %s kaynaklı doğrulanmamış adres açıkça işaretlenir", (type, source) => {
     render(<AddressCard address={address({ type, source })} />);
     expect(screen.getByText("Doğrulanmamış")).toBeTruthy();
-    expect(screen.getByText(/kurum yanıtı kayıtlı değil/)).toBeTruthy();
+    expect(screen.getByText(/kaynak etiketi doğrulama değildir/)).toBeTruthy();
   });
 
   // Beklenti DEĞİŞTİ (dördüncü tur): ibare her doğrulanmış adreste kalkıyordu; saha ya da elle doğrulama kurum doğrulaması gibi görünürdü.
   it("kart: kurum yanıtıyla doğrulanmış adreste ve kurum adı taşımayan kaynakta bu ibare yok", () => {
     render(<AddressCard address={address({ verified: true, verificationStatus: "VERIFIED", verificationBasis: "REGISTRY_RESPONSE" })} />);
-    expect(screen.queryByText(/kurum yanıtı kayıtlı değil/)).toBeNull();
+    expect(screen.queryByText(/kaynak etiketi doğrulama değildir/)).toBeNull();
     cleanup();
     render(<AddressCard address={address({ type: "DECLARED", source: "CONTRACT" })} />);
-    expect(screen.queryByText(/kurum yanıtı kayıtlı değil/)).toBeNull();
+    expect(screen.queryByText(/kaynak etiketi doğrulama değildir/)).toBeNull();
     expect(screen.queryByText("Doğrulanmamış")).toBeNull();
   });
 

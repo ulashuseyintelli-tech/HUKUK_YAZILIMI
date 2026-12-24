@@ -2,7 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { findOrCreateDebtorAddress } from '@/common/address-hash.util'; // RFA-006 adres dedup
-import { addressVerificationBasis, AddressVerificationBasis } from '../debtor/address-verification-basis';
+import { addressVerificationFields, AddressVerificationBasis } from '../debtor/address-verification-basis';
 
 export interface CrossFileMatch {
   caseId: string;
@@ -22,6 +22,8 @@ export interface CrossFileAddressDto {
   verified: boolean;
   /** Doğrulamanın dayanağı; doğrulanmamış adreste yok */
   verificationBasis?: AddressVerificationBasis;
+  /** Doğrulanmamış adres borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldiyse o adresin tanımı */
+  responseOrigin?: string;
   confidenceScore?: number;
   fromCaseId: string;
   fromCaseFileNumber: string;
@@ -239,7 +241,7 @@ export class CrossFileService {
         fullText: address.fullText || undefined,
         source: address.source,
         verified: address.verified,
-        verificationBasis: addressVerificationBasis(address),
+        ...addressVerificationFields(address),
         confidenceScore: address.confidenceScore || undefined,
         fromCaseId: fromCase.id,
         fromCaseFileNumber: fromCase.fileNumber,
@@ -298,6 +300,7 @@ export class CrossFileService {
       fullText: sourceAddress.fullText,
       legalPriority: 'LOW', // Cross-file adresler düşük öncelikli
       verified: false, // Yeni dosyada doğrulanmamış
+      verifiedSource: addressVerificationFields(sourceAddress).responseOrigin ? sourceAddress.verifiedSource : undefined, // kime ait yanıttan geldiği kopyada da görünür
       isPrimary: false,
       notes: `Dosya ${sourceAddressId} kaynağından kopyalandı`,
       confidenceScore: Math.max((sourceAddress.confidenceScore || 0) - 20, 10), // Skor düşür

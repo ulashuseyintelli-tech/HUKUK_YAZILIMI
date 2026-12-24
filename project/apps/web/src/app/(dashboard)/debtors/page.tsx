@@ -948,7 +948,7 @@ function AddressManager({
                       ) : (
                         <span className="text-xs bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded">Doğrulanmadı</span>
                       )}
-                      {addr.verified && verificationNote(addr) && (
+                      {verificationNote(addr) && (
                         <span className="text-xs text-gray-500">{verificationNote(addr)}</span>
                       )}
                       {addr.isPrimary && <span className="text-xs bg-primary/10 text-primary px-1.5 py-0.5 rounded">Birincil</span>}

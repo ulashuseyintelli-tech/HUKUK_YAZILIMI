@@ -288,7 +288,7 @@ export function ServiceUpdateModal({
                     {selectedAddress.verified && (
                       <span className="bg-green-100 text-green-700 px-1.5 py-0.5 rounded">✓ {verificationLabel(selectedAddress)}</span>
                     )}
-                    {selectedAddress.verified && verificationNote(selectedAddress) && (
+                    {verificationNote(selectedAddress) && (
                       <span>{addressSourceLabel(selectedAddress.source)}: {verificationNote(selectedAddress)}</span>
                     )}
                     {selectedAddress.canApply21_2 && (

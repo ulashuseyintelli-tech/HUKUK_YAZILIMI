@@ -3,9 +3,15 @@ import { foldField } from "@/common/address-hash.util";
 
 /**
  * Elle doğrulamanın `DebtorAddress.verifiedSource` dayanağı (FINAL R03 düzeltmesi 2-C, Y-30). Sütunun öteki değerleri: 'FIELD' (saha),
- * 'UYAP <kod> - <sorgu>' ve 'Kurum Yazısı - <yazı>'. Saha teyidi ya da kurum yanıtı yerine geçmez.
+ * 'UYAP <kod> - <sorgu>', 'Kurum Yazısı - <yazı>' ve doğrulanmamış satırda unattributedResponseReference. Saha teyidi ya da kurum yanıtı
+ * yerine geçmez.
  */
 export const MANUAL_VERIFICATION_BASIS = "MANUAL";
+
+const UNATTRIBUTED_RESPONSE = "Borçluya ait sayılmayan yanıt: ";
+
+/** Borçlunun kendi adresini bildirmeyen kurum yanıtının açtığı satırın kaydı: adresin ne olduğu ve yanıtın referansı. Doğrulama dayanağı değildir. */
+export const unattributedResponseReference = (about: string, reference: string) => `${UNATTRIBUTED_RESPONSE}${about} (${reference})`;
 
 /**
  * Her kaynak etiketinin sınıfı; tek tanım yeri (beşinci tur). QUERY ve RECORD bir kurumun adını taşır ve doğrulanmış satırda o kurumun
@@ -69,24 +75,36 @@ export function addressVerificationBasis(address: { verified: boolean; verifiedS
   return basis === "FIELD" || basis === MANUAL_VERIFICATION_BASIS ? basis : "UNKNOWN";
 }
 
+/** Yanıtlara eklenen alanlar. `responseOrigin`: doğrulanmamış adres, borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldi; değeri o adresin tanımı. */
+export function addressVerificationFields(address: { verified: boolean; verifiedSource?: string | null }): {
+  verificationBasis?: AddressVerificationBasis;
+  responseOrigin?: string;
+} {
+  const reference = address.verified ? null : address.verifiedSource;
+  return {
+    verificationBasis: addressVerificationBasis(address),
+    responseOrigin: reference?.startsWith(UNATTRIBUTED_RESPONSE) ? reference.slice(UNATTRIBUTED_RESPONSE.length, reference.lastIndexOf(" (")) : undefined,
+  };
+}
+
 /** Adres satırlarını gömen borçlu yanıtına dayanak kodunu ekler; satırın öteki alanları değişmez. */
 export const withAddressVerificationBasis = <A extends { verified: boolean; verifiedSource?: string | null }, T extends { debtorAddresses: A[] }>(debtor: T) => ({
   ...debtor,
-  debtorAddresses: debtor.debtorAddresses?.map((address) => ({ ...address, verificationBasis: addressVerificationBasis(address) })),
+  debtorAddresses: debtor.debtorAddresses?.map((address) => ({ ...address, ...addressVerificationFields(address) })),
 });
 
 /**
- * Kurum yanıtına (ya da dayanağı belirsizse kurum etiketine) dayanan doğrulanmış satırın sokağı, ili veya ilçesi gerçekten değişiyor:
+ * Kurum yanıtına (ya da dayanağı belirsizse kurum etiketine) dayanan doğrulanmış satırın sokağı, ili, ilçesi veya ülkesi gerçekten değişiyor:
  * kurum bu adresi bildirmedi, doğrulama düşer. Harf büyüklüğü, boşluk ve noktalama farkı değişiklik sayılmaz. Saha ve elle doğrulamada
  * kural uygulanmaz (ayrı ürün kararı).
  */
 export function registryVerifiedTextChanges(
-  address: { verified: boolean; source: AddressSource; verifiedSource: string | null; street: string; city: string; district: string | null },
-  next: { street?: string | null; city?: string | null; district?: string | null },
+  address: { verified: boolean; source: AddressSource; verifiedSource: string | null; street: string; city: string; district: string | null; country: string },
+  next: { street?: string | null; city?: string | null; district?: string | null; country?: string | null },
 ): boolean {
   const basis = addressVerificationBasis(address);
   if (basis !== "REGISTRY_RESPONSE" && !(basis === "UNKNOWN" && isInstitutionAddressSource(address.source))) return false;
-  return (["street", "city", "district"] as const).some(
+  return (["street", "city", "district", "country"] as const).some(
     (field) => next[field] !== undefined && foldField(next[field]) !== foldField(address[field]),
   );
 }

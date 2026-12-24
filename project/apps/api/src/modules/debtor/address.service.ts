@@ -19,7 +19,7 @@ import {
 import {
   addressConfidenceScore,
   isRegistryQuerySource,
-  addressVerificationBasis,
+  addressVerificationFields,
   AddressVerificationBasis,
   losesUnsupportedVerification,
   MANUAL_VERIFICATION_BASIS,
@@ -107,6 +107,8 @@ export interface AddressDTO {
   verifiedAt?: string;
   /** Doğrulamanın dayanağı; doğrulanmamış adreste yok */
   verificationBasis?: AddressVerificationBasis;
+  /** Doğrulanmamış adres borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldiyse o adresin tanımı */
+  responseOrigin?: string;
   riskFlags: AddressRiskFlag[];
   isPrimary: boolean;
   tk21_2Applied: boolean;
@@ -1114,7 +1116,7 @@ export class AddressService {
       canApply21_2: address.canApply21_2,
       verified: address.verified,
       verifiedAt: address.verifiedAt?.toISOString(),
-      verificationBasis: addressVerificationBasis(address),
+      ...addressVerificationFields(address),
       riskFlags: address.riskFlags || [],
       isPrimary: address.isPrimary,
       tk21_2Applied: address.tk21_2Applied || false,

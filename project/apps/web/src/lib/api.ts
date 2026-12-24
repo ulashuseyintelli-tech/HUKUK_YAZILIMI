@@ -3055,14 +3055,14 @@ class ApiClient {
   }
 
   async recordUyapQueryResponse(id: string, data: UpdateUyapQueryResponseDTO) {
-    return this.request<UyapQueryDTO>(`/address-discovery/uyap-query/${id}/response`, {
+    return this.request<UyapQueryDTO & { addressNotices?: AddressNoticeDTO[] }>(`/address-discovery/uyap-query/${id}/response`, {
       method: 'PUT',
       body: JSON.stringify(data),
     });
   }
 
   async processUyapQueryAddresses(id: string, addresses: AddressFromQueryDTO[]) {
-    return this.request<any[]>(`/address-discovery/uyap-query/${id}/process-addresses`, {
+    return this.request<{ addresses: any[]; addressNotices: AddressNoticeDTO[] }>(`/address-discovery/uyap-query/${id}/process-addresses`, {
       method: 'POST',
       body: JSON.stringify({ addresses }),
     });
@@ -3100,7 +3100,7 @@ class ApiClient {
   }
 
   async markInstitutionLetterAsResponded(id: string, data: MarkLetterAsRespondedDTO) {
-    return this.request<InstitutionLetterDTO>(`/address-discovery/institution-letter/${id}/responded`, {
+    return this.request<InstitutionLetterDTO & { addressNotices?: AddressNoticeDTO[] }>(`/address-discovery/institution-letter/${id}/responded`, {
       method: 'PUT',
       body: JSON.stringify(data),
     });
@@ -4945,6 +4945,13 @@ export interface CreateUyapQueryDTO {
   notes?: string;
 }
 
+/** Kurum yanıtındaki adresin neden doğrulanmadığı */
+export interface AddressNoticeDTO {
+  address: string;
+  code: string;
+  message: string;
+}
+
 export interface UyapQueryDTO {
   id: string;
   caseDebtorId: string;
@@ -4955,6 +4962,8 @@ export interface UyapQueryDTO {
   respondedAt?: string;
   response?: any;
   errorMessage?: string;
+  /** Sorgu borçlunun kendi adresini bildirmiyorsa yanıt penceresinde gösterilen uyarı */
+  addressNotice?: string;
   addressesFound: number;
   requestedByUser?: { name: string; surname: string };
   caseDebtor?: {
@@ -5064,6 +5073,8 @@ export interface CrossFileAddressDTO {
   source: string;
   verified: boolean;
   verificationBasis?: AddressVerificationBasis;
+  /** Doğrulanmamış adres borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldiyse o adresin tanımı */
+  responseOrigin?: string;
   fromCase: {
     id: string;
     fileNumber: string;
@@ -5436,6 +5447,8 @@ export interface AddressDTO {
   verified: boolean;
   verifiedAt?: string;
   verificationBasis?: AddressVerificationBasis;
+  /** Doğrulanmamış adres borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldiyse o adresin tanımı */
+  responseOrigin?: string;
   riskFlags: AddressRiskFlag[];
   isPrimary: boolean;
   tk21_2Applied: boolean;
