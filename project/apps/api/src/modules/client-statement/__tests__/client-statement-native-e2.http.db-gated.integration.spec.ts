@@ -27,6 +27,7 @@ import { AuditWriterService } from '../../interest-engine/audit/audit-writer.ser
 import { VersionPinningService } from '../../interest-engine/version/version-pinning.service';
 import { RateProviderService } from '../../interest-engine/rates/rate-provider.service';
 import { ClientStatementService } from '../client-statement.service';
+import { ClientStatementReviewService } from '../client-statement-review.service';
 import { ClientStatementController } from '../client-statement.controller';
 import { ClientStatementNativeController } from '../client-statement-native.controller';
 import { ClientStatementNativeService } from '../client-statement-native.service';
@@ -82,7 +83,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       new LegalReportRendererService(new SegmentReporterService()), new AuditWriterService(), new VersionPinningService());
     const balance = new CaseBalanceService(db as any, new RateProviderService(db as any), engine);
     const module = await Test.createTestingModule({ controllers: [ClientStatementController, ClientStatementNativeController], providers: [
-      ClientStatementService, ClientStatementNativeService, ClientStatementNativeMonthlyService, ClientStatementMonthlyDeliveryService, ClientStatementPdfService,
+      ClientStatementService, ClientStatementReviewService, ClientStatementNativeService, ClientStatementNativeMonthlyService, ClientStatementMonthlyDeliveryService, ClientStatementPdfService,
       ClientStatementNotificationDeliveryAdapter, ClientStatementPrismaDeliveryLedgerAdapter, ClientNotificationService, NotificationDispatcherService, MessageTemplateService,
       { provide: PrismaService, useValue: db }, { provide: AuditService, useValue: audit }, { provide: OfficeService, useValue: office },
       { provide: OfficeApprovalService, useValue: new OfficeApprovalService(db as any, audit) }, { provide: CaseBalanceService, useValue: balance },
@@ -349,6 +350,32 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       const result = balance.currencyResults.find(c => c.currency === doc.currency)!.result!;
       expect(Number(line.informationalAmount)).toBeCloseTo(result.finalDebtStates.reduce((n, d) => n + d.accruedInterest, 0), 2);
     }
+  });
+
+  it('FINAL R04 K1-B / K3-A: ortak dosyada toplam faiz ve yalnız faizden doğan para birimi belgesi yok; eski set listelenir, tek tek yenilenince düşer', async () => {
+    const f = await seed();
+    await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'PRINCIPAL',
+      originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: 'EUR', interestTypeCode: 'CONTRACTUAL', interestRate: 10,
+      interestStartDate: new Date('2026-10-01T00:00:00Z'), interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
+    const informational = (set: any) => set.documents.flatMap((d: any) => d.render.lines.filter((l: any) => l.isInformational).map(() => d.currency));
+    const affected = async () => {
+      const r = await get(`/client-statements/review/affected?clientId=${f.clientId}`); expect(r.status).toBe(200);
+      return r.body.items.map((i: any) => [i.id, i.kind, i.reasons]);
+    };
+    const old = (await create(f)).body;
+    expect(informational(old)).toEqual(['EUR']);
+    expect(await affected()).toEqual([]);
+
+    const other = await createClient(db, tenant.tenantId, `e2-ortak-${suffix}-${seq}`, `ortak-${seq}@example.test`);
+    await linkClient(db, f.caseId, other, tenant.userId);
+    expect(await affected()).toEqual([[old.id, 'CURRENCY_SET', ['CASE_TOTAL_INTEREST']]]);
+    const renewed = await post(`/client-statement-sets/${old.id}/supersede`);
+    expect(renewed.status).toBe(201);
+    expect(informational(renewed.body)).toEqual([]);
+    expect(renewed.body.documents.map((d: any) => [d.currency, d.render.closingBalance])).toEqual([['TRY', '5000'], ['USD', '100']]);
+    expect(await affected()).toEqual([]);
+    const kept = await db.clientStatementNativeSet.findUniqueOrThrow({ where: { id: old.id }, include: { documents: true } });
+    expect([kept.status, informational(kept)]).toEqual(['SUPERSEDED', ['EUR']]); // geçmiş belge aynen durur
   });
 
   it('unproven canonical interest is a visible whole-set refusal, never a silently omitted currency', async () => {

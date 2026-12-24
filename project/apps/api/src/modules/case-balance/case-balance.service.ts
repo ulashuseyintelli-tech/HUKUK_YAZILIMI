@@ -4,7 +4,7 @@ import { limited } from '../../common/f03-boundary';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ClientNotificationService } from '@/modules/client-notification/client-notification.service';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
-import { capacityFromUser, isOfficeAdminCapacity } from '@/modules/policy-engine/effective-permission-mapping';
+import { assertAdvanceActor, recordWriteOwner, replayOwnerMatches, resolveWriteOwner } from './balance-ledger-owner';
 import {
   AccountingJournalWriterService,
   buildAccountingJournal,
@@ -48,6 +48,7 @@ export interface CreditBalanceDto {
   source: string;        // "expense_request:xxx", "manual"
   sourceId?: string;
   description?: string;
+  clientId?: string;     // hareketin müvekkili; birden çok müvekkilli dosyada zorunlu (K2-A). Kaynaklı (context) yazımda okunmaz.
 }
 
 /** Server-only context. HTTP credit callers cannot supply a transaction or posting identity. */
@@ -70,6 +71,7 @@ export interface DebitBalanceDto {
   source: string;        // "operation:haciz", "operation:tebligat"
   sourceId?: string;
   description?: string;
+  clientId?: string;     // K2-A: birden çok müvekkilli dosyada zorunlu
 }
 
 /**
@@ -81,6 +83,8 @@ export interface PostExpenseActualDto {
   currency: string;
   postingKey: string;
   description?: string;
+  /** K2-A: masrafın müvekkili; birden çok müvekkilli dosyada zorunlu. */
+  clientId?: string;
 }
 
 export interface PostExpenseActualResult {
@@ -362,7 +366,7 @@ export class CaseBalanceService {
     }
     const writeCredit = async (tx: Prisma.TransactionClient) => {
       if (!context) {
-        await this.assertDirectActor(tx, tenantId, userId);
+        await assertAdvanceActor(tx, tenantId, userId);
         const keyLock = `advance-credit-key|${tenantId}|${directPostingKey}`;
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${keyLock}, 0))`;
       }
@@ -374,12 +378,14 @@ export class CaseBalanceService {
           if (existing.caseBalanceId !== balance.id || existing.type !== 'CREDIT' || existing.currency !== currency
             || !new Prisma.Decimal(existing.amount).eq(dto.amount) || existing.source !== dto.source
             || existing.sourceId !== (dto.sourceId ?? null) || existing.description !== (dto.description || 'Masraf avansı alındı')
-            || existing.createdById !== userId) {
+            || existing.createdById !== userId || !(await replayOwnerMatches(tx, existing.id, dto.clientId))) {
             throw new ConflictException({ code: 'ADVANCE_CREDIT_KEY_CONFLICT', message: 'Aynı kredi anahtarı farklı içerikle kullanılamaz.' });
           }
           return { balance, ledger: existing };
         }
       }
+      // K2-A: kaynaklı (ödeme / talep) kredinin müvekkili kaydından türer; doğrudan kredide yazımla birlikte kaydedilir.
+      const owner = context ? null : await resolveWriteOwner(tx, { tenantId, caseId, caseBalanceId: balance.id }, dto.clientId);
       // Ledger kaydı oluştur
       const ledger = await tx.balanceLedger.create({
         data: {
@@ -395,6 +401,7 @@ export class CaseBalanceService {
           createdById: userId,
         },
       });
+      await recordWriteOwner(tx, { tenantId, balanceLedgerId: ledger.id, userId, owner });
 
       // Bakiyeyi güncelle
       const updatedBalance = await tx.caseBalance.update({
@@ -440,7 +447,7 @@ export class CaseBalanceService {
     const currency = this.requireAdvanceCurrency(dto.currency);
     // Transaction ile güncelle
     const result = await this.prisma.$transaction(async (tx) => {
-      await this.assertDirectActor(tx, tenantId, userId);
+      await assertAdvanceActor(tx, tenantId, userId);
       if (directPostingKey) {
         // Kilit sırası kredi ile aynı: önce anahtar kilidi, sonra dosya para birimi kilidi.
         const keyLock = `advance-debit-key|${tenantId}|${directPostingKey}`;
@@ -456,13 +463,14 @@ export class CaseBalanceService {
             || existing.entryKind != null
             || !new Prisma.Decimal(existing.amount).eq(new Prisma.Decimal(dto.amount).neg()) || existing.source !== dto.source
             || existing.sourceId !== (dto.sourceId ?? null) || existing.description !== (dto.description || 'Masraf harcandı')
-            || existing.createdById !== userId) {
+            || existing.createdById !== userId || !(await replayOwnerMatches(tx, existing.id, dto.clientId))) {
             throw new ConflictException({ code: 'ADVANCE_DEBIT_KEY_CONFLICT', message: 'Aynı düşüm anahtarı farklı içerikle kullanılamaz.' });
           }
           // Tekrar: yeni defter satırı, bakiye düşümü ve yevmiye YOK; önceki kayıt güncel bakiyeyle döner.
           return { balance, ledger: existing, lowThreshold: balance.lowThreshold };
         }
       }
+      const owner = await resolveWriteOwner(tx, { tenantId, caseId, caseBalanceId: balance.id }, dto.clientId); // K2-A
       if (new Prisma.Decimal(balance.balance).lt(dto.amount)) {
         throw new InsufficientAdvanceException(`Yetersiz bakiye. Mevcut: ${balance.balance} ${currency}, Gerekli: ${dto.amount} ${currency}`);
       }
@@ -481,6 +489,7 @@ export class CaseBalanceService {
           createdById: userId,
         },
       });
+      await recordWriteOwner(tx, { tenantId, balanceLedgerId: ledger.id, userId, owner });
 
       // Bakiyeyi güncelle
       // The H07 advisory lock is preserved; the conditional write also protects
@@ -508,19 +517,6 @@ export class CaseBalanceService {
     };
   }
 
-  /** Direct API/service writes only; trusted expense contexts retain their own action authority. */
-  private async assertDirectActor(tx: Prisma.TransactionClient, tenantId: string, userId: string): Promise<void> {
-    if (!tenantId || !userId) throw new ForbiddenException({ code: 'ADVANCE_WRITE_FORBIDDEN' });
-    const actor = await tx.user.findFirst({
-      where: { id: userId, tenantId, isActive: true, role: { in: ['USER', 'ADMIN'] } },
-      include: { lawyer: true, staffMember: true },
-    });
-    const profile = actor?.lawyer ?? actor?.staffMember;
-    if (!actor || !profile || profile.tenantId !== tenantId || !profile.isActive || !isOfficeAdminCapacity(capacityFromUser(actor))) {
-      throw new ForbiddenException({ code: 'ADVANCE_WRITE_FORBIDDEN', message: 'Masraf avansı yazımı için PARTNER/MANAGER yetkisi gerekir.' });
-    }
-  }
-
   private validateDirectInput(dto: CreditBalanceDto | DebitBalanceDto): void {
     if (!Number.isFinite(dto?.amount) || dto.amount <= 0 || new Prisma.Decimal(dto.amount).decimalPlaces() > 2
       || new Prisma.Decimal(dto.amount).gt('9999999999999.99') || typeof dto.source !== 'string' || !dto.source.trim()
@@ -545,6 +541,7 @@ export class CaseBalanceService {
    *   rollback ETMEZ (outcome-6) — dispatch best-effort'tur ve asla throw ile yayılmaz.
    * - Alıcı: dosyanın KESİN TEK creditor müvekkili (CaseClient ∪ Case.clientId aday kümesi tam 1
    *   farklı müvekkile inerse); belirsizse GÖNDERİM YOK (broadcast yasak) — posting yine POSTED olur.
+   *   Çok müvekkilli dosyada masrafın seçilen müvekkiline (K2-A) bildirim gönderilmesi ayrı karardır; burada başlatılmaz.
    * - ExpenseRequest RECEIVED/PAID bu komuta DÖNÜŞTÜRÜLMEZ (onlar müvekkil ödemesi = CREDIT).
    *
    * <remarks>
@@ -619,10 +616,14 @@ export class CaseBalanceService {
         select: { id: true },
       });
       if (existing) {
+        if (!(await replayOwnerMatches(tx, existing.id, dto.clientId))) {
+          throw new ConflictException({ code: 'EXPENSE_ACTUAL_KEY_CONFLICT', message: 'Aynı masraf anahtarı başka müvekkil için kullanılamaz.' });
+        }
         // İdempotent replay: ikinci ledger/intent/mail YOK (outcome: en fazla 1). Mevcut intent'e
         // DOKUNULMAZ (QUEUED ise drain işler; PENDING/SENT/FAILED durumları korunur).
         return { alreadyPosted: true as const, ledgerId: existing.id, intentId: null, newBalance: Number(balance.balance) };
       }
+      const owner = await resolveWriteOwner(tx, { tenantId, caseId, caseBalanceId: balance.id }, dto.clientId); // K2-A
 
       if (new Prisma.Decimal(balance.balance).lt(dto.amount)) {
         throw new InsufficientAdvanceException(`Yetersiz bakiye. Mevcut: ${balance.balance} ${currency}, Gerekli: ${dto.amount} ${currency}`);
@@ -643,6 +644,7 @@ export class CaseBalanceService {
           createdById: userId,
         },
       });
+      await recordWriteOwner(tx, { tenantId, balanceLedgerId: ledger.id, userId, owner });
 
       // Koşullu düşüm (debit() ile birebir): dosya danışma kilidini almayan bir yazar (ör. satır kilidiyle çalışan
       // ödeme ters kaydı) okuma ile yazım arasında bakiyeyi düşürdüyse koşul güncel satırda tutmaz; işlem tamamen
@@ -891,12 +893,13 @@ export class CaseBalanceService {
   }
 
   /**
-   * Manuel düzeltme
+   * Manuel düzeltme (üretimde çağıranı yok). K2-A: elle yazımla aynı müvekkil kuralı.
    */
-  async adjust(tenantId: string, caseId: string, amount: number, reason: string, userId: string) {
+  async adjust(tenantId: string, caseId: string, amount: number, reason: string, userId: string, clientId?: string) {
     const balance = await this.getOrCreateBalance(tenantId, caseId);
 
     const result = await this.prisma.$transaction(async (tx) => {
+      const owner = await resolveWriteOwner(tx, { tenantId, caseId, caseBalanceId: balance.id }, clientId);
       const ledger = await tx.balanceLedger.create({
         data: {
           tenantId,
@@ -908,6 +911,7 @@ export class CaseBalanceService {
           createdById: userId,
         },
       });
+      await recordWriteOwner(tx, { tenantId, balanceLedgerId: ledger.id, userId, owner });
 
       const updatedBalance = await tx.caseBalance.update({
         where: { id: balance.id },

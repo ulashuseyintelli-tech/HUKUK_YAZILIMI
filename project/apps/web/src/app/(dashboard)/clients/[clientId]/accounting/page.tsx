@@ -31,6 +31,7 @@ import {
 } from '@/lib/api/client-accounting';
 import { PayoutCreateModal } from '@/components/client-accounting/PayoutCreateModal';
 import { PendingPayoutRequests } from '@/components/client-accounting/PendingPayoutRequests';
+import { AdvanceMovementsSection } from '@/components/client-accounting/AdvanceMovementsSection';
 import { StatementSection } from '@/components/client-accounting/StatementSection';
 import { ClientCariView } from '@/components/client-accounting/ClientCariView';
 import { AccountingTable } from '@/components/client-accounting/AccountingTable';
@@ -369,6 +370,9 @@ export default function ClientAccountingPage() {
           </>
         )}
       </Card>
+
+      {/* Masraf avansı hareketleri — elle yazım ve hareketin müvekkili (FINAL R04 K2-A) */}
+      {caseId && <AdvanceMovementsSection key={caseId} caseId={caseId} currency={currency} />}
 
       {/* Müvekkil Ekstresi — Faz 7-E: liste + Oluştur/Yenile (immutable snapshot, period-scoped) */}
       {caseId && (

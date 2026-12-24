@@ -739,12 +739,12 @@ export function OperationDeck({
     String(distributionModalRecord?.disposition?.beneficiaryScope || "").toUpperCase().includes("CLUSTER");
 
   /**
-   * Satır alacaklı taşır mı? Müvekkile atfedilen satırlar her zaman; büro (firma) masraf mahsubu yalnız çoklu alacaklıda
-   * (FINAL R01 D05-1: sunucu alacaklısız büro satırını EXPENSE_REIMBURSEMENT_CREDITOR_REQUIRED ile reddeder).
+   * Satır alacaklı taşır mı? Müvekkile atfedilen satırlar her zaman; büro (firma) masraf mahsubu ve avans mahsubu yalnız
+   * çoklu alacaklıda (FINAL R01 D05-1, FINAL R04 K4-A: sunucu alacaklısız satırı reddeder).
    */
   const lineCarriesCreditor = (type: DispositionPostingLineType) =>
     isClientAttributedDistributionType(type) ||
-    (isExpenseReimbursementDistributionType(type) && hasMultipleCreditors() && !getSingleCreditorId());
+    ((isExpenseReimbursementDistributionType(type) || type === "OFFSET_CLIENT_ADVANCE") && hasMultipleCreditors() && !getSingleCreditorId());
 
   const updateDistributionLine = (lineId: string, updates: Partial<DistributionDecisionLineState>) => {
     setDistributionLines((lines) =>
@@ -817,6 +817,9 @@ export function OperationDeck({
       }
       if (line.type === "FIRM_EXPENSE_REIMBURSEMENT" && lineCarriesCreditor(line.type) && !line.caseClientId) {
         return "Çok alacaklı dosyada firma masraf mahsubu satırı için alacaklı seçimi zorunlu.";
+      }
+      if (line.type === "OFFSET_CLIENT_ADVANCE" && lineCarriesCreditor(line.type) && !line.caseClientId) {
+        return "Çok alacaklı dosyada müvekkil avans mahsubu satırı için alacaklı seçimi zorunlu.";
       }
       if (isExpenseReimbursementDistributionType(line.type) && !line.expenseRequestId) {
         return "Masraf iadesi ve masraf mahsubu satırında masraf talebi seçimi zorunlu.";

@@ -1,6 +1,8 @@
 import { ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { CaseBalanceService } from '../case-balance.service';
+import { BalanceLedgerOwnerService } from '../balance-ledger-owner.service';
+import { ClientStatementReviewService } from '../../client-statement/client-statement-review.service';
 import { F03JournalReportGuard } from '../../../common/f03-read.guard';
 import * as policy from '../../../common/f03-boundary';
 
@@ -37,6 +39,12 @@ describe('F03 case accounting read', () => {
       });
     },
   );
+
+  it('FINAL R04: sahip durumu ve etkilenen ekstre listesi kısıtlı profilde tablo okumadan kodlu 403 verir', async () => {
+    const db = new Proxy({}, { get: () => { throw new Error('veritabanı okunmamalıydı'); } });
+    await expect(new BalanceLedgerOwnerService(db as never, {} as never).list('t', 'd')).rejects.toMatchObject({ response: { code: 'F03_READ_ONLY' } });
+    await expect(new ClientStatementReviewService(db as never).list('t', 'u')).rejects.toMatchObject({ response: { code: 'F03_READ_ONLY' } });
+  });
 
   it('returns absence without querying movements', async () => {
     const { db, service } = harness(null);

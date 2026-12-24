@@ -80,12 +80,15 @@ export default function ClientsListPage() {
           </h1>
           <p className="text-sm text-gray-500 mt-1">{clients.length} müvekkil</p>
         </div>
-        <Link
-          href="/clients/new"
-          className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:opacity-90"
-        >
-          <Plus className="h-4 w-4" /> Yeni Müvekkil
-        </Link>
+        <div className="flex items-center gap-4">
+          <Link href="/clients/statement-review" className="text-sm underline">Yenilenecek ekstreler</Link>
+          <Link
+            href="/clients/new"
+            className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:opacity-90"
+          >
+            <Plus className="h-4 w-4" /> Yeni Müvekkil
+          </Link>
+        </div>
       </div>
 
       {/* Search */}

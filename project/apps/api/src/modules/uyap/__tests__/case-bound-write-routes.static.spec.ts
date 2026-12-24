@@ -239,6 +239,7 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /cases/:caseId/balance/credit", "KAPILI", ""],
     ["POST /cases/:caseId/balance/debit", "KAPILI", ""],
     ["POST /cases/:caseId/balance/expense-actual", "KAPILI", ""],
+    ["POST /cases/:caseId/balance/ledger/:ledgerId/owner", "KAPILI", ""],
   ],
   "cost-package/cost-package.controller.ts": [
     ["POST /cost-packages/compute", "KAPILI", ""],

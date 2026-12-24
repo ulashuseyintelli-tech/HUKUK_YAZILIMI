@@ -2876,6 +2876,8 @@ class ApiClient {
     source: string;
     sourceId?: string;
     description?: string;
+    /** Birden çok müvekkilli dosyada zorunlu (FINAL R04 K2-A). */
+    clientId?: string;
   }, idempotencyKey: string) {
     // Dosyanın bütün masraflarını göremeyen kişiye bakiye null döner, nedeni balanceNotice taşır (Y-78).
     return this.request<{ success: boolean; newBalance: number | null; ledgerId: string; balanceNotice?: string }>(`/cases/${caseId}/balance/credit`, {
@@ -2891,6 +2893,8 @@ class ApiClient {
     source: string;
     sourceId?: string;
     description?: string;
+    /** Birden çok müvekkilli dosyada zorunlu (FINAL R04 K2-A). */
+    clientId?: string;
   }) {
     return this.request<{ success: boolean; newBalance: number | null; ledgerId: string; isLow: boolean | null; balanceNotice?: string }>(`/cases/${caseId}/balance/debit`, {
       method: 'POST',

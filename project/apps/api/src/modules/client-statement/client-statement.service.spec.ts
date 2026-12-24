@@ -689,7 +689,8 @@ describe('ClientStatementService', () => {
       // CASE_CONTEXT kaynakları client-level toplamada hiç çağrılmaz
       expect(mockPrisma.balanceLedger.findMany).not.toHaveBeenCalled();
       expect(mockPrisma.balanceLedger.aggregate).not.toHaveBeenCalled();
-      expect(mockPrisma.caseBalance.findFirst).not.toHaveBeenCalled();
+      // FINAL R04 K1-B: avans hesabı yalnız "dosyanın tek müvekkili mi" sorusu için aranır; tutarı okunmaz.
+      expect(mockPrisma.caseBalance.findFirst.mock.calls.every(([args]: any[]) => JSON.stringify(args.select) === '{"id":true}')).toBe(true);
       // yalnız 4 CLIENT_SPECIFIC kaynağı kullanıldı
       expect(mockPrisma.collectionDisposition.findMany).toHaveBeenCalled();
       expect(mockPrisma.clientPayout.findMany).toHaveBeenCalled();

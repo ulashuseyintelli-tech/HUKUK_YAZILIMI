@@ -22,7 +22,7 @@ import {
 import { CaseBalanceService, type CaseBalanceResult } from '../interest-engine/orchestration/case-balance.service';
 import { findExpenseCatalogEntry } from '../expense-request/expense-item-catalog';
 import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
-import { resolveCaseStatementLedgerIds } from './client-statement-case-ownership';
+import { resolveCaseStatementLedgerIds, soleClientCaseIds } from './client-statement-case-ownership';
 import { formatDateTrIstanbul } from './client-statement-pdf.document';
 import {
   projectAccruedInterest,
@@ -39,6 +39,8 @@ import {
 
 const ZERO = new Prisma.Decimal(0);
 const STATEMENT_CURRENCY = CLIENT_STATEMENT_SUPPORTED_CURRENCY;
+/** Üretim kuralı: 2 = hareketler sahibine göre (18-A, K2-A) + ortak dosyada toplam faiz yok (K1-B). Boş = daha eski kural (K3-A listesi). */
+export const CLIENT_STATEMENT_RULE_VERSION = 2;
 const INTEREST_CLAIM_ITEM_TYPES = [
   ClaimItemType.INTEREST,
   ClaimItemType.PRE_INTEREST,
@@ -512,7 +514,8 @@ export class ClientStatementService {
     };
     for (const row of observations) if (row.count > 0) add(row.currency);
     const balances = new Map<string, CaseBalanceResult>();
-    for (const caseId of [...new Set(links.map(x => x.caseId))].sort()) {
+    // K1-B: ortak dosyanın faizi bu müvekkilin belgesine girmez → hesaplanmaz, para birimi belgesi de açmaz.
+    for (const caseId of [...await soleClientCaseIds(reader, tenantId, clientId, links.map(x => x.caseId))].sort()) {
       const balance = await this.caseBalance.computeCaseBalance(tenantId, caseId, periodEnd.toISOString().slice(0, 10), reader);
       balances.set(caseId, balance);
       for (const result of balance.currencyResults) {
@@ -827,7 +830,8 @@ export class ClientStatementService {
     }
     const accruedInterest = await this.loadAccruedInterest(
       tenantId,
-      [...new Set(ccRows.map((row) => row.caseId))],
+      // K1-B: yalnız müvekkilin tek müvekkili olduğu dosyalar (para birimi başına belgede çağıran aynı kümeyi hesaplamıştır).
+      native ? [...native.balances.keys()] : [...await soleClientCaseIds(db, tenantId, clientId, ccRows.map((row) => row.caseId))],
       periodEnd,
       native?.reader, currency, native?.balances,
     );
@@ -859,7 +863,7 @@ export class ClientStatementService {
    *
    * Y-77 / 18-A: masraf talebi, avans defteri ve mahsubun masraf bacağı da belgenin müvekkiline süzülür (dağıtım payı ve müvekkile
    * ödeme zaten alacaklıya göre okunuyordu). Para birimi denetimi aynı kümeye bakar. Tahakkuk etmiş faiz satırı dosya toplamı
-   * bilgisidir ve öyle adlandırılır; bakiyeye girmez.
+   * bilgisidir, bakiyeye girmez ve yalnız müvekkil dosyanın tek müvekkiliyse yazılır (K1-B).
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -1176,7 +1180,7 @@ export class ClientStatementService {
       }
     }
 
-    const accruedInterest = await this.loadAccruedInterest(tenantId, [caseId], periodEnd);
+    const accruedInterest = await this.loadAccruedInterest(tenantId, [...await soleClientCaseIds(this.prisma, tenantId, clientId, [caseId])], periodEnd);
     if (accruedInterest[0]) {
       lines.push({
         lineDate: periodEnd,
@@ -1424,6 +1428,7 @@ export class ClientStatementService {
         status: ClientStatementStatus.ACTIVE,
         note: header.note,
         generatedById: header.userId,
+        ruleVersion: CLIENT_STATEMENT_RULE_VERSION,
       },
     });
 
