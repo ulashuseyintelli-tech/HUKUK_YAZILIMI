@@ -807,7 +807,7 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
     );
 
     it.each(TYPES.flatMap(([type, side]) => Object.entries(LETTER_TYPES).flatMap(([institution, types]) =>
-      Object.entries(types).filter(() => institution !== "TAPU").map(([letterType, own]) => [type, institution as InstitutionType, letterType, own[side]] as const))))(
+      Object.entries(types).map(([letterType, own]) => [type, institution as InstitutionType, letterType, own[side]] as const))))(
       "kurum yazısı — %s borçlu, %s / %s: borçlunun kendi adresi mi → %s",
       async (type, institution, letterType, own) => {
         const d = await debtor(type);

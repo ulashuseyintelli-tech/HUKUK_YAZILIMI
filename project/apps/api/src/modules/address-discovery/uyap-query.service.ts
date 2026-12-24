@@ -1,4 +1,5 @@
 import { Injectable, Logger, NotFoundException, BadRequestException, Optional, Inject } from '@nestjs/common';
+import { AddressSource } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AddressNotice, recordInstitutionAddress, UNKNOWN_CITY } from '../debtor/institution-address';
 import { responseSubjectNotice, uyapResponseSubject } from './address-response-subject';
@@ -232,7 +233,7 @@ export class UyapQueryService {
         district: addr.district,
         street: addr.street || addr.fullAddress.substring(0, 200),
         postalCode: addr.postalCode,
-        source: addressSource as any,
+        source: addressSource,
         verifiedSource: `UYAP ${query.queryCode} - ${queryId}`,
         notDebtorAddress: subject.kind === 'DEBTOR' ? undefined : subject.about,
       }, query.respondedAt);
@@ -378,8 +379,8 @@ export class UyapQueryService {
   /**
    * Sorgu tipine göre AddressSource enum değeri
    */
-  private getAddressSourceFromQueryType(queryType: UyapQueryType): string {
-    const mapping: Record<UyapQueryType, string> = {
+  private getAddressSourceFromQueryType(queryType: UyapQueryType): AddressSource {
+    const mapping: Record<UyapQueryType, AddressSource> = {
       [UyapQueryType.NUFUS_ADRES]: 'UYAP_AA',
       [UyapQueryType.SGK]: 'UYAP_AB',
       [UyapQueryType.TICARET_ODASI]: 'UYAP_AF',
@@ -390,7 +391,7 @@ export class UyapQueryService {
       [UyapQueryType.AILE]: 'UYAP',
       [UyapQueryType.ORTAK_DETAY]: 'UYAP',
     };
-    return mapping[queryType] || 'UYAP';
+    return mapping[queryType];
   }
 
   /**

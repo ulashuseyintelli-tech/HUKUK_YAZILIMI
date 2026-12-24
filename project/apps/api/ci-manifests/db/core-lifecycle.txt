@@ -474,6 +474,8 @@ src/modules/notification/__tests__/notification-case-write-scope.http.db-gated.i
 src/modules/debtor/__tests__/debtor-case-write-scope.http.db-gated.integration.spec.ts
 # FINAL R03 2-C (Y-30): MERNIS / MERSIS baglantisi yokken tekil ve toplu adres dogrulamasi 503 doner ve hicbir satiri degistirmez
 src/modules/debtor/__tests__/address-registry-verification-no-fake-success.http.db-gated.integration.spec.ts
+# FINAL R04 §3: adres dogrulamasi, hukuki uygunluk (belirlenmedi dahil), kurum yaniti ve UYAP sorgusu yenileme kurallari - gercek HTTP + disposable PostgreSQL.
+src/modules/debtor/__tests__/address-rules-r04.http.db-gated.integration.spec.ts
 # FINAL R03 2-C (Y-30): kullanicinin yazdigi kaynak etiketi adresi dogrulamaz; duzenleme dogrulama durumunu degistirmez
 src/modules/debtor/__tests__/address-source-no-derived-verification.http.db-gated.integration.spec.ts
 # F02 P3-D3b-1 (owner 08.11.2026): dosya kayitlarinin dosya kimlikli okuma yollari (teminat/cek-senet/ilam/kira, 8 GET) - gercek HTTP + disposable PostgreSQL.

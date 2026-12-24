@@ -1,0 +1,108 @@
+// CaseLifecycleModule zincirinin çektiği pdf-poppler Linux'ta import anında çıkar; bu test PDF dönüştürmez.
+jest.mock("pdf-poppler", () => ({
+  convert: async () => {
+    throw new Error("pdf-poppler is stubbed in unit tests");
+  },
+}));
+
+import { INestApplication } from "@nestjs/common";
+import { DebtorType, InstitutionType, PrismaClient, UyapQueryType } from "@prisma/client";
+import * as request from "supertest";
+import { buildScopeApp, createScopeWorld, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
+import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
+import { AddressDiscoveryModule } from "../../address-discovery/address-discovery.module";
+import { UYAP_QUERY_CODES } from "../../address-discovery/dto/uyap-query.dto";
+import { AuditModule } from "../../audit/audit.module";
+import { DebtorModule } from "../debtor.module";
+
+/**
+ * FINAL R04 §3 — borçlu, adres, tebligat kuralları (R03D-22, R03D-23, R03D-27, ADR-1, ADR-2, ADR-3).
+ * Gerçek HTTP + tek kullanımlık PostgreSQL; bütün veri sentetiktir, UYAP çağrısı yoktur.
+ */
+const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !TEST_DB_URL) throw new Error("Address rules (R04) require TEST_DATABASE_URL in CI.");
+const describeDb = TEST_DB_URL ? describe : describe.skip;
+
+const OLD = new Date("2026-01-01T00:00:00.000Z");
+
+describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık PostgreSQL)", () => {
+  jest.setTimeout(180_000);
+  let db: PrismaClient;
+  let app: INestApplication;
+  let w: ScopeWorld;
+  const flag = scopeFlag();
+  const http = scopeHttp(() => app);
+  const put = (path: string, body: object) => request(app.getHttpServer()).put(path).set("x-test-user-id", w.u.link).send(body);
+  const post = (path: string, body: object) => http.post(w.u.link, path, body);
+  const get = (path: string) => http.get(w.u.link, path);
+
+  let sequence = 0;
+  const debtor = async (type: DebtorType = "INDIVIDUAL") => {
+    const id = (await db.debtor.create({ data: { tenantId: w.tA, type, name: `Sentetik R04 ${++sequence}-${w.suffix}` } as never })).id;
+    const link = (await db.caseDebtor.create({ data: { caseId: w.c.c4, debtorId: id } as never })).id;
+    return { id, link };
+  };
+  const address = async (debtorId: string, extra: object = {}) =>
+    (await db.debtorAddress.create({ data: { debtorId, street: `Sentetik Sk. ${++sequence}`, city: "Ankara", type: "DECLARED", source: "CLIENT", ...extra } as never })).id;
+  const row = (id: string) => db.debtorAddress.findUniqueOrThrow({ where: { id } });
+  const rows = (debtorId: string) => db.debtorAddress.findMany({ where: { debtorId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+  const letter = async (caseDebtorId: string, institution: InstitutionType, letterType: string) =>
+    (await db.institutionLetter.create({ data: { tenantId: w.tA, caseDebtorId, institution, letterType, subject: "Sentetik", body: "Sentetik", status: "SENT" } })).id;
+  const respondLetter = (id: string, body: object) => put(`/address-discovery/institution-letter/${id}/responded`, body);
+  const uyapQuery = async (caseDebtorId: string, queryType: UyapQueryType = "NUFUS_ADRES", status: "PENDING" | "COMPLETED" | "FAILED" | "NO_RESULT" = "PENDING") =>
+    (await db.uyapQuery.create({ data: { tenantId: w.tA, caseDebtorId, queryType, queryCode: UYAP_QUERY_CODES[queryType], requestedBy: w.u.link, status } })).id;
+  const answer = (queryId: string, body: object) => put(`/address-discovery/uyap-query/${queryId}/response`, body);
+
+  /** Adres düzenlemenin iki ucu: çekmece / form ve borçlu listesi. */
+  const EDIT_PATHS = [
+    ["adres ucu", (_d: string, id: string) => `/addresses/${id}`],
+    ["borçlu listesi ucu", (d: string, id: string) => `/debtors/${d}/addresses/${id}`],
+  ] as const;
+
+  beforeAll(async () => {
+    db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+    await db.$connect();
+    app = await buildScopeApp(() => db, [AuditModule, DebtorModule, AddressDiscoveryModule]);
+    w = await createScopeWorld(db, "adresr04");
+    flag.off();
+  });
+  afterAll(async () => {
+    flag.restore();
+    await app?.close();
+    await w?.cleanup(async (tenants) => {
+      const where = { tenantId: { in: tenants } };
+      const ofDebtor = { debtor: where };
+      await db.debtorIntelligence.deleteMany({ where });
+      await db.debtorCrossCaseNotification.deleteMany({ where });
+      await db.taskHistoryEvent.deleteMany({ where });
+      await db.task.deleteMany({ where });
+      await db.uyapQuery.deleteMany({ where });
+      await db.institutionLetter.deleteMany({ where });
+      await db.caseDebtor.deleteMany({ where: ofDebtor });
+      await db.debtorAddress.deleteMany({ where: ofDebtor });
+      await db.debtor.deleteMany({ where });
+    });
+    await db?.$disconnect();
+  });
+
+  describe("R03D-22 — adresli Tapu yanıtı", () => {
+    it.each(["INDIVIDUAL", "COMPANY"] as const)("%s borçlu: yanıt kaydedilir, adres doğrulanmamış açılır ve başka bir kurumun etiketini almaz", async (type) => {
+      const d = await debtor(type);
+      const id = await letter(d.link, "TAPU", "GAYRIMENKUL_SORGU");
+      const res = await respondLetter(id, { addresses: [{ fullAddress: "Sentetik Taşınmaz Sk. 1", city: "Ankara", district: "Mamak" }] });
+      expect([res.status, res.body.status, res.body.addressesFound]).toEqual([200, "RESPONDED", 1]);
+      expect(res.body.addressNotices).toEqual([expect.objectContaining({ code: "ADDED_UNVERIFIED", message: expect.stringContaining("taşınmazın adresi") })]);
+      expect((await rows(d.id)).map((r) => [r.street, r.source, r.verified, r.verifiedAt, r.canApply21_2])).toEqual([["Sentetik Taşınmaz Sk. 1", "USER_INPUT", false, null, false]]);
+      const [seen] = (await get(`/debtors/${d.id}/addresses`)).body;
+      expect([seen.responseOrigin, seen.verificationBasis]).toEqual([expect.stringContaining("taşınmazın adresi"), undefined]);
+    });
+
+    it("kayıtlı adresle aynı metni bildiren Tapu yanıtı mevcut satırı doğrulamaz ve değiştirmez", async () => {
+      const d = await debtor();
+      const known = await address(d.id, { street: "Sentetik Taşınmaz Sk. 2" });
+      const before = await row(known);
+      const res = await respondLetter(await letter(d.link, "TAPU", "GAYRIMENKUL_SORGU"), { addresses: [{ fullAddress: "Sentetik Taşınmaz Sk. 2", city: "Ankara" }] });
+      expect([res.status, res.body.addressNotices?.[0]?.code, await rows(d.id)]).toEqual([200, "NOT_DEBTOR_ADDRESS", [before]]);
+    });
+  });
+});

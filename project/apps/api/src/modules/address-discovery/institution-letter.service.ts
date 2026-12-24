@@ -1,4 +1,5 @@
 import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import { AddressSource } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AddressNotice, recordInstitutionAddress, UNKNOWN_CITY } from '../debtor/institution-address';
 import { letterResponseSubject } from './address-response-subject';
@@ -173,7 +174,7 @@ export class InstitutionLetterService {
           city: addr.city || UNKNOWN_CITY,
           district: addr.district,
           street: addr.fullAddress.substring(0, 200),
-          source: addressSource as any,
+          source: addressSource,
           verifiedSource: `Kurum Yazısı - ${letterId}`,
           notDebtorAddress: subject.kind === 'DEBTOR' ? undefined : subject.about,
         }, respondedAt);
@@ -361,15 +362,16 @@ hakkında aşağıda belirtilen bilgilerin tarafımıza iletilmesini rica ederiz
     return requests[institution]?.[letterType] || 'İlgili bilgilerin tarafımıza iletilmesi';
   }
 
-  private getAddressSourceFromInstitution(institution: InstitutionType): string {
-    const mapping: Record<InstitutionType, string> = {
+  /** Geçersiz etiket derlenmez. Tapu'nun kendi etiketi yoktur; başka kurumun etiketi verilmez, yanıtın referansı verifiedSource'tadır. */
+  private getAddressSourceFromInstitution(institution: InstitutionType): AddressSource {
+    const mapping: Record<InstitutionType, AddressSource> = {
       [InstitutionType.SGK]: 'SGK_LETTER',
       [InstitutionType.VERGI_DAIRESI]: 'VERGI_LETTER',
       [InstitutionType.TICARET_SICILI]: 'TICARET_SICILI_LETTER',
       [InstitutionType.BELEDIYE]: 'BELEDIYE_LETTER',
-      [InstitutionType.TAPU]: 'OTHER',
+      [InstitutionType.TAPU]: 'USER_INPUT',
       [InstitutionType.NUFUS]: 'MERNIS',
     };
-    return mapping[institution] || 'OTHER';
+    return mapping[institution];
   }
 }
