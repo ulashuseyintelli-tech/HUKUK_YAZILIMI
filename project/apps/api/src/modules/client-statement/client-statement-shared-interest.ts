@@ -5,6 +5,9 @@ import { toClientSafeFileReference, type ClientStatementRenderV1 } from './clien
 /** Aylık teslim nedeni: belge ortak dosyanın toplam faizini taşıyor; gönderilmez, güncel kuralla yenilenmesi gerekir. */
 export const STATEMENT_RENEWAL_REQUIRED = 'statement-renewal-required';
 
+/** Etkilenen set güncel kuralla neden yenilenemedi: dönemde müvekkile ait kayıt yok ya da kaynak kayıtlar yeni belgeye izin vermiyor. */
+export type StatementRenewalBlock = 'EMPTY_PERIOD' | 'SOURCE_REFUSED';
+
 export interface InterestStatement {
   readonly caseId: string | null;
   readonly clientId: string;

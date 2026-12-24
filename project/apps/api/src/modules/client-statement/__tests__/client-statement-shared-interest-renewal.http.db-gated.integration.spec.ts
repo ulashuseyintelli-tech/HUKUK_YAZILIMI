@@ -67,6 +67,8 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
   const suffix = randomUUID().slice(0, 8), mail = jest.fn();
   /** Dosya → motorun döndüreceği tahakkuk faizi (TL). Verilmeyen dosyada faiz yoktur. */
   const accrued = new Map<string, number>();
+  /** Faizi hesaplanamayan dosyalar. */
+  const failing = new Set<string>();
   const saved = FLAGS.map((name) => process.env[name]);
   const office = {
     getFullSmtpSettings: async () => ({ smtpHost: 'smtp.example.test', smtpUser: 'r04@example.test', smtpPass: 'test-only' }),
@@ -75,7 +77,7 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
   };
   const engine = {
     computeCaseBalance: async (_tenantId: string, caseId: string) => ({
-      currencyResults: [{ currency: 'TRY', result: { finalDebtStates: [{ currency: 'TRY', accruedInterest: accrued.get(caseId) ?? 0 }] } }],
+      currencyResults: failing.has(caseId) ? [{ currency: 'TRY', result: null, skippedReason: 'ENGINE_ERROR' }] : [{ currency: 'TRY', result: { finalDebtStates: [{ currency: 'TRY', accruedInterest: accrued.get(caseId) ?? 0 }] } }],
     }),
   };
 
@@ -422,6 +424,85 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
       expect(held.map((target) => target.outcome)).toEqual(['RECONCILIATION_REQUIRED']);
       expect(await db.clientNotification.count({ where: { dedupeKey: nativeMonthlyDedupeKey(tenant.tenantId, f.clientId, period.periodKey) } })).toBe(0);
       expect((await sets(f.clientId)).find((s) => s.id === id)?.status).toBe('ACTIVE');
+    });
+
+    /** Müvekkilin dönemde hareketi ve devri yok: seti yalnız sonradan ortak olan dosyanın toplam faizi açmıştır. */
+    const interestOnlySet = async () => {
+      const clientId = await createClient(db, tenant.tenantId, `r04-${suffix}-${++seq}`, `r04-${suffix}-${seq}@example.test`);
+      const caseId = await newCase(clientId, 321.45);
+      const id = await makeSet(clientId);
+      await share(caseId);
+      return { clientId, caseId, id };
+    };
+
+    it('yalnız ortak dosyanın toplam faizinden oluşan set: koşu yeni sürüm üretemeyince insana tek görev kalır; elle yenileme nedeni ve çıkışı söyler', async () => {
+      const f = await interestOnlySet();
+      const snapshot = await sets(f.clientId);
+      for (let i = 0; i < 2; i += 1) {
+        const [target, ...others] = await run(f.clientId);
+        expect([target.outcome, target.reason, target.statementSource, target.skipTrace, others.length])
+          .toEqual(['RECONCILIATION_REQUIRED', RENEWAL, 'NONE', i ? 'ALREADY_RECORDED' : 'CREATED', 0]);
+      }
+      expect(mail).not.toHaveBeenCalled();
+      expect(await db.clientStatementNativeDelivery.count({ where: { clientId: f.clientId } })).toBe(0);
+      const [task, ...more] = await tasks(f.clientId);
+      expect([task.status, more.length]).toEqual(['PENDING', 0]);
+      expect(task.description).toContain('GÖNDERİLMEDİ');
+      expect(task.description).toMatch(/hareket.*devir.*yok/);
+      expect(task.description).toContain('geçersiz kılın');
+      expect(task.description).not.toContain('teslim kaydı bulunduğundan');
+      for (const trace of [f.id, f.caseId, '321', '@example.test']) expect(`${task.title} ${task.description}`).not.toContain(trace);
+
+      const renewal = await post(`/client-statement-sets/${f.id}/supersede`);
+      expect([renewal.status, renewal.body.code]).toEqual([400, 'E2_EMPTY_PERIOD']);
+      expect(renewal.body.message).toMatch(/hareket.*devir.*yok.*geçersiz kılın/);
+      expect(await sets(f.clientId)).toEqual(snapshot);
+      expect(await listed(f.clientId)).toEqual(SET_LISTED(f.id));
+
+      // İletinin gösterdiği çıkış gerçekten çalışır: set geçersiz kılınınca listeden düşer, koşu olağan boş döneme döner.
+      expect((await post(`/client-statement-sets/${f.id}/void`, { note: 'Dönemde bu müvekkile ait hareket yok' })).status).toBe(201);
+      expect(await listed(f.clientId)).toEqual([]);
+      expect((await run(f.clientId))[0].outcome).toBe('SKIPPED_EMPTY_PERIOD');
+      expect(await tasks(f.clientId)).toHaveLength(1);
+      expect(mail).not.toHaveBeenCalled();
+    });
+
+    it('eşzamanlı iki koşu yenilenemeyen set için tek görev bırakır; set değişmez, e-posta gitmez', async () => {
+      const f = await interestOnlySet();
+      const targets = (await Promise.all([run(f.clientId), run(f.clientId)])).map(([target]) => target);
+      expect(targets.map((target) => target.reason)).toEqual([RENEWAL, RENEWAL]);
+      expect(targets.map((target) => target.skipTrace).sort()).toEqual(['ALREADY_RECORDED', 'CREATED']);
+      expect((await sets(f.clientId)).map((s) => [s.id, s.status])).toEqual([[f.id, 'ACTIVE']]);
+      expect(mail).not.toHaveBeenCalled();
+    });
+
+    it('yenileme başka bir dosyanın kaynağı kanıtlanamadığı için reddedilirse de set gitmez ve insana görev kalır', async () => {
+      const f = await seed();
+      const id = await makeSet(f.clientId);
+      await share(f.caseId);
+      failing.add(await newCase(f.clientId, 0));
+      const [target] = await run(f.clientId);
+      expect([target.outcome, target.reason, target.skipTrace]).toEqual(['RECONCILIATION_REQUIRED', RENEWAL, 'CREATED']);
+      const [task] = await tasks(f.clientId);
+      expect(task.description).toContain('kaynak kayıtları');
+      expect(task.description).not.toMatch(/devir.*yok|teslim kaydı bulunduğundan/);
+      expect((await sets(f.clientId)).map((s) => [s.id, s.status])).toEqual([[id, 'ACTIVE']]);
+      expect(mail).not.toHaveBeenCalled();
+    });
+
+    it('hareketi, devri ve faizi olmayan dönemde yeni set isteği nedeni yazar; geçersiz kılınacak bir set varmış gibi konuşmaz', async () => {
+      const clientId = await createClient(db, tenant.tenantId, `r04-${suffix}-${++seq}`);
+      const caseId = await newCase(clientId, 0);
+      await share(caseId);
+      const res = await post(`/client-statement-sets/client/${clientId}`, body);
+      expect([res.status, res.body.code]).toEqual([400, 'E2_EMPTY_PERIOD']);
+      expect(res.body.message).toMatch(/hareket.*devir.*yok/);
+      expect(res.body.message).not.toContain('geçersiz kılın');
+      expect(await sets(clientId)).toEqual([]);
+      // Koşu seti gördükten sonra biri geçersiz kılarsa: bu bir arıza değil, olağan boş dönemdir; görev doğmaz.
+      const target = await app.get(ClientStatementNativeMonthlyService).process(tenant.tenantId, clientId, period, RUN_AT);
+      expect([target.outcome, target.reason]).toEqual(['SKIPPED_EMPTY_PERIOD', undefined]);
+      expect(await tasks(clientId)).toEqual([]);
     });
   });
 });

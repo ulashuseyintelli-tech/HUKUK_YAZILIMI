@@ -7,7 +7,7 @@ import { NotificationDispatcherService } from '../client-notification/notificati
 import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
 import { ClientStatementNativeService, type NativeStatementActor } from './client-statement-native.service';
 import { sharedInterestCheck, STATEMENT_RENEWAL_REQUIRED } from './client-statement-shared-interest';
-import { nativeMonthlyDedupeKey, nativeMonthlyLockKey } from './client-statement-native.contract';
+import { isEmptyPeriodRefusal, nativeMonthlyDedupeKey, nativeMonthlyLockKey } from './client-statement-native.contract';
 import { buildStatementAttachmentFilename, buildStatementDeliveryTokens } from './client-statement-delivery.contract';
 import { formatClosingBalanceLine, formatTrAmount } from './client-statement-pdf.document';
 import { isOutboundMessagingDisabled, OUTBOUND_DISABLED_REASON } from '../notification/outbound-messaging-switch';
@@ -56,9 +56,13 @@ export class ClientStatementNativeMonthlyService {
     if (!this.isEnabled()) return { ...base, outcome: 'RECONCILIATION_REQUIRED', reason: 'native-period-disabled' };
     try {
       const set = await this.native.ensureMonthly(tenantId, clientId, period.periodStart, period.periodEnd);
+      if ('renewalBlock' in set) {
+        return { ...base, statementSource: 'NONE', outcome: 'RECONCILIATION_REQUIRED', reason: STATEMENT_RENEWAL_REQUIRED, periodKey: period.periodKey, renewalBlock: set.renewalBlock };
+      }
       return { ...base, statementSource: set.generated ? 'GENERATED' : 'REUSED', ...await this.deliver(tenantId, set.id, now) };
     } catch (error) {
       if (error instanceof ForbiddenException) throw error;
+      if (isEmptyPeriodRefusal(error)) return { ...base, statementSource: 'NONE', outcome: 'SKIPPED_EMPTY_PERIOD' };
       return { ...base, statementSource: 'NONE', outcome: 'FAILED', reason: 'native-set-not-ready' };
     }
   }

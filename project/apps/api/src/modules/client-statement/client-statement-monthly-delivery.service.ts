@@ -14,7 +14,7 @@ import { buildMonthlyStatementNoRecipientTask } from './client-statement-monthly
 import { buildMonthlyStatementRenewalTask } from './client-statement-monthly-renewal-trace';
 import { nativeMonthlyLockKey } from './client-statement-native.contract';
 import { ClientStatementService } from './client-statement.service';
-import { sharedInterestCheck, STATEMENT_RENEWAL_REQUIRED } from './client-statement-shared-interest';
+import { sharedInterestCheck, STATEMENT_RENEWAL_REQUIRED, type StatementRenewalBlock } from './client-statement-shared-interest';
 import {
   CLIENT_STATEMENT_UNSUPPORTED_CURRENCY_CODE,
   type ClientStatementCurrencySource,
@@ -117,6 +117,8 @@ export interface MonthlyDeliveryTargetResult {
   reason?: string;
   /** Yalnız `statement-renewal-required`: gönderilmeyen ekstrenin dönemi. */
   periodKey?: string;
+  /** Yalnız `statement-renewal-required`: teslimi başlamamış set güncel kuralla yenilenemedi; yoksa neden teslim kaydıdır. */
+  renewalBlock?: StatementRenewalBlock;
   /** SKIPPED_UNSUPPORTED_CURRENCY, SKIPPED_NO_RECIPIENT ve otomatik koşuda `statement-renewal-required`: atlamanın kalıcı izi (görev) yazıldı mı? Atlama hiçbir koşulda "gönderildi" sayılmaz. */
   skipTrace?: MonthlyStatementSkipTraceResult;
   skipResolution?: import('./client-statement-monthly-skip-trace').MonthlyStatementSkipResolution;
@@ -670,10 +672,10 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
   }
 
   /** Caller: runMonthlyDelivery() → `statement-renewal-required` ile gönderilmeyen her hedef (genel ekstre ve para birimi başına set). */
-  private async recordRenewalTrace({ tenantId, clientId }: { tenantId: string; clientId: string }, periodKey: string): Promise<MonthlyStatementSkipTraceResult> {
+  private async recordRenewalTrace({ tenantId, clientId, renewalBlock }: MonthlyDeliveryTargetResult, periodKey: string): Promise<MonthlyStatementSkipTraceResult> {
     try {
       const client = await this.prisma.client.findFirstOrThrow({ where: { tenantId, id: clientId } });
-      const data = buildMonthlyStatementRenewalTask({ tenantId, clientId, clientName: this.resolveClientName(client), periodKey });
+      const data = buildMonthlyStatementRenewalTask({ tenantId, clientId, clientName: this.resolveClientName(client), periodKey, renewalBlock });
       await this.prisma.task.create({ data: withSystemCreation(data, 'MONTHLY_STATEMENT_RENEWAL') });
       return 'CREATED';
     } catch (error: any) {

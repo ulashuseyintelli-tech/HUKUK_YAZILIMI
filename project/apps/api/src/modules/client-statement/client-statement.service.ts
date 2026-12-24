@@ -22,6 +22,7 @@ import {
 import { CaseBalanceService, type CaseBalanceResult } from '../interest-engine/orchestration/case-balance.service';
 import { findExpenseCatalogEntry } from '../expense-request/expense-item-catalog';
 import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
+import { EMPTY_PERIOD_REFUSAL } from './client-statement-native.contract';
 import { lockCaseOwnership, resolveCaseStatementLedgerIds, soleClientCaseIds } from './client-statement-case-ownership';
 import { formatDateTrIstanbul } from './client-statement-pdf.document';
 import {
@@ -570,7 +571,7 @@ export class ClientStatementService {
         if (!result.result && result.skippedReason !== 'NO_BUCKETS') throw new ConflictException({ code: 'E2_INTEREST_NOT_PROVEN', reason: result.skippedReason });
       }
     }
-    if (!currencies.size) throw new BadRequestException({ code: 'E2_EMPTY_PERIOD' });
+    if (!currencies.size) throw new BadRequestException(EMPTY_PERIOD_REFUSAL);
     const documents = [];
     for (const currency of [...currencies].sort()) {
       documents.push({ currency, ...await this.collectClientLevel(tenantId, clientId, periodStart, periodEnd, { reader, currency, balances }) });
