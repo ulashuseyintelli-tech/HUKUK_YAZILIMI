@@ -163,7 +163,7 @@ export class TaskService {
   /**
    * FINAL R03 Y-50 — elle atanan kişi bağlı dosyayı göremiyorsa yanıta uyarı eklenir; atama engellenmez. Kural burada yazılmaz:
    * `TaskAssignmentService.candidateCanWrite` (atanan kendi görevini görür → ret yalnız dosya kapsamındandır). Uyarı yoksa alan yoktur.
-   * Çağıranlar: create, update.
+   * Çağıranlar: create, update, findOneForActor (Y-80).
    */
   private async assigneeWarning(tx: Prisma.TransactionClient, task: Task): Promise<{ assigneeWarning?: { code: string; message: string } }> {
     if (!task.assigneeId || !task.caseId || (await this.assignment.candidateCanWrite(tx, task.tenantId, task.assigneeId, task))) return {};
@@ -340,7 +340,10 @@ export class TaskService {
       throw new NotFoundException("Görev bulunamadı");
     }
 
-    return (await projectTaskCards(this.prisma, tenantId, actorUserId, [task], this.caseViewScope))[0];
+    const card = (await projectTaskCards(this.prisma, tenantId, actorUserId, [task], this.caseViewScope))[0];
+    // Y-80: oluşturma yanıtı yolda kaybolduysa oluşturan uyarıyı burada görür (ekran sonucu bu uçtan doğrular). Başkasına yazılmaz.
+    if (task.createdById !== actorUserId || CLOSED_TASK_STATUSES.has(task.status)) return card;
+    return { ...card, ...(await this.assigneeWarning(this.prisma, task)) };
   }
 
   // Çağıran: TaskController.create → POST /tasks.
