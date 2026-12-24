@@ -1749,6 +1749,15 @@ export class ClientNotificationService {
     };
     
     for (const recipient of validRecipients) {
+      // Gönderim uzun sürebilir: sıradayken pasifleşen müvekkil, kendi gönderiminden hemen önce yeniden denetlenir.
+      const current = type === "clients"
+        ? await this.prisma.client.findMany({ where: { id: recipient.id, tenantId }, select: { isActive: true } }) : [];
+      if (current[0]?.isActive === false) {
+        results.failed++;
+        results.rejectedInactive++;
+        results.errors.push(`${recipient.email}: ${CLIENT_INACTIVE.message}`);
+        continue;
+      }
       const delivery = new SmtpDelivery();
       let accepted = false;
       try {

@@ -56,4 +56,20 @@ describe('ClientNotificationService bulk email security', () => {
     });
     expect(sendMail.mock.calls[0][0]).not.toHaveProperty('html');
   });
+
+  it('toplu gönderim sürerken pasifleşen müvekkili kendi sırasında yeniden denetler ve nedeniyle atlar', async () => {
+    const row = (id: string, isActive: boolean) => ({ id, email: `${id}@example.com`, displayName: id, isActive });
+    const passive = new Set<string>();
+    prisma.client.findMany.mockImplementation(async ({ where }: any) =>
+      (typeof where.id === 'string' ? [where.id] : where.id.in).map((id: string) => row(id, !passive.has(id))));
+    sendMail.mockImplementation(async () => { passive.add('client-2'); return { messageId: 'message-1' }; });
+
+    const result = await service.sendBulkEmail('tenant-1', 'user-1', {
+      recipients: ['client-1', 'client-2'], subject: 'Konu', message: 'Metin', type: 'clients',
+    });
+
+    expect(sendMail.mock.calls.map(([mail]) => mail.to)).toEqual(['client-1@example.com']);
+    expect(result.details).toMatchObject({ sent: 1, failed: 1, rejectedInactive: 1 });
+    expect(result.details.errors).toEqual([expect.stringContaining('Müvekkil pasif; ileti gönderilmedi')]);
+  });
 });

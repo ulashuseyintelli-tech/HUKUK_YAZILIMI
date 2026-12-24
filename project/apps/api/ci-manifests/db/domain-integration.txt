@@ -645,6 +645,8 @@ src/modules/case/__tests__/debtor-ledger-balance-stable-order.db-gated.integrati
 src/modules/portal/__tests__/portal-office-surface-pr6.http.db-gated.integration.spec.ts
 # F09 R03 PR-1 (tercih 4 ve 5): guncel kaynak kapisi — onay tamamlama ve yayin kapilari kaynagi islem aninda yeniden okur; ofis detayinda okuma ani uyarisi (HTTP + gercek PostgreSQL).
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-source-gate.http.db-gated.integration.spec.ts
+# FINAL R04 owner karari 3 (24.12.2026): pasif muvekkile mali bildirim gonderilmez / yayimlanmaz — yayin, bekleyen gonderim, yeniden deneme, portal tamamlama, eszamanli pasiflestirme (HTTP + gercek PostgreSQL).
+src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-inactive-client.http.db-gated.integration.spec.ts
 # F09 R03 PR-8 (22.12.2026): portal kimlik — pasif muvekkil okuma ani kapisi (giris, acik oturum, sifre sifirlama istek + tamamlama, FD portal okumasi) + ilk portal sifresi asgari 8 (DTO + servis); gercek HTTP + JWT + PostgreSQL, sentetik veri.
 # FINAL-R01 B06-d1 (22.12.2026): ayni spec — tarihsel pasif muvekkil yeniden etkinlesince acik kalmis portal hesabi ayni islemde kapanir (eski OLCUM testi "erisim kapali kalir" yonune cevrildi); yanki / hesapsiz kayit / zaten kapali hesap karsi ornekleri.
 # FINAL-R01 B06-a2 (22.12.2026): ayni spec — maskeli (uc+ yildiz) e-posta portal hesabi acma / yeniden acmada 400 CLIENT_MASKED_VALUE_REJECTED; hesap / bayrak / surum / denetim degismez; tek-iki yildiz maske sayilmaz; yetki sirasi korunur.

@@ -1,8 +1,8 @@
 /**
  * F09 K20 — pasif müvekkile bildirim gönderilmez: elle, toplu ve otomatik gönderimde tek kural, tek metin.
  *
- * Mali bildirim (tahsilat hesabı) bu kuralın dışındadır: kendi taşıma yolunu kullanır ve pasif müvekkile gidip
- * gitmeyeceği proje sahibinin ayrı kararıdır (F09 K9 ile K20 çelişkisi).
+ * Mali bildirim de bu kurala tabidir (owner kararı 3, 24.12.2026); kendi taşıma yolunu kullandığı için denetimi
+ * `ClientFinancialDisclosurePublicationService.assertClientActive` içindedir.
  */
 export const CLIENT_INACTIVE = {
   code: 'CLIENT_INACTIVE',
