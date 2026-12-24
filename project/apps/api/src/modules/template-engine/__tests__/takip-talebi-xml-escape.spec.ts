@@ -1,4 +1,4 @@
-/** CodeQL js/reflected-xss (#23): istekten gelen alacaklı / borçlu türü XML özniteliğine kaçışlanarak yazılır (saf; DB yok). */
+/** CodeQL js/reflected-xss (#23): istekten gelen tür, tutar ve oran değerleri XML'e kaçışlanarak yazılır (saf; DB yok). */
 import { TemplateEngineService, type TemplateData } from '../template-engine.service';
 
 const INJECT = '"><script xmlns="http://www.w3.org/1999/xhtml">1</script><x y="';
@@ -30,6 +30,29 @@ describe('takip talebi XML — istek değerleri belgeye etiket ekleyemez', () =>
     const xml = build().generateTakipTalebiXml({ ...data, [field]: [{ ...(data[field][0] as object), type: INJECT }] } as unknown as TemplateData);
     expect(xml).not.toContain('<script');
     expect(xml).toContain(`type="${ESCAPED}"`);
+  });
+
+  // Sayı beklenen alanlar da istek gövdesinden gelir; çalışma anında metin olabilir.
+  it.each([
+    ['Amount', { claimItems: [{ ...(data.claimItems[0] as object), amount: INJECT }] }],
+    ['Principal', { totals: { ...data.totals, principal: INJECT } }],
+    ['Interest', { totals: { ...data.totals, interest: INJECT } }],
+    ['Fees', { totals: { ...data.totals, fees: INJECT } }],
+    ['Total', { totals: { ...data.totals, total: INJECT } }],
+    ['Rate', { interestInfo: { ...data.interestInfo, rate: INJECT } }],
+    ['VariableRate', { interestInfo: { ...data.interestInfo, variableRate: INJECT } }],
+  ])('%s alanı kaçışlanır', (tag, change) => {
+    const xml = build().generateTakipTalebiXml({ ...data, ...change } as unknown as TemplateData);
+    expect(xml).not.toContain('<script');
+    expect(xml).toContain(`<${tag}>${ESCAPED}</${tag}>`);
+  });
+
+  it('sayısal alanların çıktısı değişmez (sıfır ve boş değer dahil)', () => {
+    const xml = build().generateTakipTalebiXml(data);
+    for (const line of [
+      '<Amount>1000</Amount>', '<Principal>1000</Principal>', '<Interest>0</Interest>', '<Fees>0</Fees>',
+      '<Total>1000</Total>', '<Rate>24</Rate>', '<VariableRate>undefined</VariableRate>',
+    ]) expect(xml).toContain(line);
   });
 
   it('olağan türlerde çıktı değişmez', () => {
