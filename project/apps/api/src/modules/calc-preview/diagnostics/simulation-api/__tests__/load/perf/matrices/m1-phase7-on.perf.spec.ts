@@ -226,6 +226,9 @@ describe('M1 — Phase-7 ON Baseline (Simulated Run)', () => {
     // Δp99 >= 0 (Phase-7 ON ek maliyet ekler)
     expect(delta.deltaP99Ms).toBeGreaterThanOrEqual(0);
 
+    // Benzetimde olay döngüsü farkı ölçülmez; 0 diye raporlanmaz.
+    expect(delta.deltaEventLoopP99Ms).toBeNull();
+
     // Phase-7 split timers non-zero (M1'de aktif, M0'da 0)
     expect(delta.splitTimerBreakdown.phase7_drift_calc_ms.p95).toBeGreaterThan(0);
     expect(delta.splitTimerBreakdown.phase7_snapshot_fetch_ms.p95).toBeGreaterThan(0);
@@ -250,7 +253,7 @@ describe('M1 — Phase-7 ON Baseline (Simulated Run)', () => {
     console.log(`SustainableRPS delta: ${delta.sustainableRPSDelta}`);
     console.log(`Δp99 (at sustainable): ${delta.deltaP99Ms.toFixed(2)}ms`);
     console.log(`ΔCPU%: ${delta.deltaCpuPercent.toFixed(3)}%`);
-    console.log(`ΔEL p99: ${delta.deltaEventLoopP99Ms.toFixed(2)}ms`);
+    console.log(`ΔEL p99: ${delta.deltaEventLoopP99Ms === null ? 'ölçülmedi' : `${delta.deltaEventLoopP99Ms.toFixed(2)}ms`}`);
     console.log(`Phase-7 breakdown (p95): fetch=${delta.splitTimerBreakdown.phase7_snapshot_fetch_ms.p95.toFixed(3)}ms, calc=${delta.splitTimerBreakdown.phase7_drift_calc_ms.p95.toFixed(3)}ms, audit=${delta.splitTimerBreakdown.phase7_audit_write_ms.p95.toFixed(3)}ms, emit=${delta.splitTimerBreakdown.phase7_metrics_emit_ms.p95.toFixed(3)}ms`);
     console.log(`\nPer-RPS Delta Table:`);
     console.log(`${'RPS'.padStart(8)} | ${'Δp50'.padStart(8)} | ${'Δp95'.padStart(8)} | ${'Δp99'.padStart(8)} | ${'Δfetch95'.padStart(9)} | ${'Δcalc95'.padStart(8)} | ${'ΔCPU%'.padStart(8)} | ${'ΔRSS MB'.padStart(8)}`);

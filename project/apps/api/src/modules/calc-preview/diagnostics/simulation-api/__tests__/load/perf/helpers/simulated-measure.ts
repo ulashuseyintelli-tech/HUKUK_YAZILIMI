@@ -9,7 +9,7 @@
  *
  * CPU: process.cpuUsage() delta (core-normalized)
  * Memory: process.memoryUsage() gerçek
- * EventLoop: karar alanı (`eventLoop`) modeldendir; gerçek monitorEventLoopDelay `hostEventLoop` alanında raporlanır.
+ * EventLoop: karar alanı (`eventLoop`) null'dır (ölçülmedi); gerçek monitorEventLoopDelay `hostEventLoop` alanında raporlanır.
  * A10-05: gerçek yük üretilmediği için ölçülen gecikme koşucunun duraklamasıdır; karar alanına yazılınca ilk adımdaki tek bir
  * duraklama breakpoint=10, sustainable=13 üretip testi aralıklı düşürüyordu.
  *
@@ -61,9 +61,6 @@ export const DEFAULT_SIMULATED_CONFIG: SimulatedMeasureConfig = {
   phase7Enabled: false,
   phase7CostMs: 0.8,
 };
-
-/** Benzetimli yük olay döngüsünü meşgul etmez: modelin katkısı sıfırdır. */
-const MODEL_EVENT_LOOP: EventLoopSnapshot = { p50Ms: 0, p95Ms: 0, p99Ms: 0, maxMs: 0 };
 
 // ============================================================================
 // Seeded PRNG (deterministic jitter)
@@ -228,7 +225,7 @@ export class SimulatedMeasureGenerator {
       return {
         rps,
         latency: splitTimers.request_duration_ms,
-        eventLoop: { ...MODEL_EVENT_LOOP },
+        eventLoop: null,
         hostEventLoop,
         cpu,
         memory,

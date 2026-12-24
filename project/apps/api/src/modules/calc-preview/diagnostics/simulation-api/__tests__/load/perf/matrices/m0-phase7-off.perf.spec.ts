@@ -266,7 +266,7 @@ describe('M0 — Phase-7 OFF Baseline (Simulated Run)', () => {
     console.log(`EL p99 variance: ${(result.eventLoopP99Variance * 100).toFixed(2)}% (informational)`);
     console.log(`Stable: ${result.isStable}`);
     const allRpsPerRun = result.runs.map(
-      (r) => (r.sweep?.steps ?? []).map((s) => `${s.rps}→p99:${s.latency.p99.toFixed(1)}/el:${(s.hostEventLoop ?? s.eventLoop).p99Ms.toFixed(3)}`).join(' | '),
+      (r) => (r.sweep?.steps ?? []).map((s) => `${s.rps}→p99:${s.latency.p99.toFixed(1)}/el:${(s.hostEventLoop ?? s.eventLoop)?.p99Ms.toFixed(3)}`).join(' | '),
     );
     for (let i = 0; i < allRpsPerRun.length; i++) {
       console.log(`Run ${i}: ${allRpsPerRun[i]}`);
