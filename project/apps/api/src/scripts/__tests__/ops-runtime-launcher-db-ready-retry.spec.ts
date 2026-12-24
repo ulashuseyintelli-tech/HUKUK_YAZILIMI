@@ -9,6 +9,9 @@
  * degildir; bkz. ops-runtime-launcher-listener-contract.spec.ts.
  *
  * pwsh bulunamazsa test ATLANMAZ, DUSER (CI'da sessiz gecis olmasin).
+ *
+ * Birbirinden bagimsiz senaryolar `it.concurrent` ile ortusur (jest varsayilani: en cok 5); her biri kendi gecici
+ * kokunu, kilidini ve sayacini kullanir. Iki baslaticinin yarisini olcen son test ortusmez, tek basina kosar.
  */
 import { spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
@@ -140,10 +143,23 @@ function collect(root: string, stdout: string, stderr: string, status: number | 
   };
 }
 
-function runLauncher(scenario: string[], o: RunOptions = {}): RunResult {
+/** `spawnSync` esdegeri; olay dongusunu durdurmaz. */
+function runPwsh(args: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const p = spawn('pwsh', args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 90_000 });
+    let stdout = '';
+    let stderr = '';
+    p.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; });
+    p.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
+    p.on('error', reject);
+    p.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+async function runLauncher(scenario: string[], o: RunOptions = {}): Promise<RunResult> {
   const root = makeRoot(scenario);
-  const r = spawnSync('pwsh', driverArgs(root, o), { encoding: 'utf8', timeout: 90_000 });
-  return collect(root, String(r.stdout), String(r.stderr), r.status);
+  const r = await runPwsh(driverArgs(root, o));
+  return collect(root, r.stdout, r.stderr, r.status);
 }
 
 function allLogText(root: string): string {
@@ -164,16 +180,16 @@ describe('OFFICE A3 — API baslaticisi DB-hazir sinirli yeniden denemesi', () =
     for (const r of roots) fs.rmSync(r, { recursive: true, force: true });
   });
 
-  it('canli varsayilanlar: 24 deneme x 5 sn butcesi korunur, kodsuz 23 siniri 12 deneme / 90 sn', () => {
-    const r = runLauncher(['0|DB_READY']);
+  it.concurrent('canli varsayilanlar: 24 deneme x 5 sn butcesi korunur, kodsuz 23 siniri 12 deneme / 90 sn', async () => {
+    const r = await runLauncher(['0|DB_READY']);
     expect(r.defaults).toBe('24,5,12,90');
     expect(r.exit).toBe(0);
     expect(r.probes).toBe(1);
     expect(r.spawns).toBe(1);
   });
 
-  it('DB sonradan hazir olur: 20, 20, kodsuz 23, kodsuz 23, 0 -> tek cocuk baslar, cikis 0', () => {
-    const r = runLauncher(['20|DB_UNAVAILABLE', '20|DB_UNAVAILABLE', TRANSIENT, TRANSIENT, '0|DB_READY']);
+  it.concurrent('DB sonradan hazir olur: 20, 20, kodsuz 23, kodsuz 23, 0 -> tek cocuk baslar, cikis 0', async () => {
+    const r = await runLauncher(['20|DB_UNAVAILABLE', '20|DB_UNAVAILABLE', TRANSIENT, TRANSIENT, '0|DB_READY']);
     expect(r.exit).toBe(0);
     expect(r.probes).toBe(5);
     expect(r.spawns).toBe(1);
@@ -182,69 +198,69 @@ describe('OFFICE A3 — API baslaticisi DB-hazir sinirli yeniden denemesi', () =
     expect(r.launcherLog).toContain('db ready (application-credential SELECT 1)');
   });
 
-  it('deneme siniri tukenir: kodsuz 23 surekli, Max=3 -> 4 probe sonra cikis 23, cocuk YOK', () => {
-    const r = runLauncher([TRANSIENT], { max: 3, window: 600 });
+  it.concurrent('deneme siniri tukenir: kodsuz 23 surekli, Max=3 -> 4 probe sonra cikis 23, cocuk YOK', async () => {
+    const r = await runLauncher([TRANSIENT], { max: 3, window: 600 });
     expect(r.exit).toBe(23);
     expect(r.probes).toBe(4);
     expect(r.spawns).toBe(0);
     expect(r.launcherLog).toContain('DB_NOT_READY(UNCLASSIFIED) exit 23');
   });
 
-  it('sure siniri tukenir: kodsuz 23 surekli, Window=1 sn, PollSec=1 -> 2 probe sonra cikis 23', () => {
-    const r = runLauncher([TRANSIENT], { max: 100, window: 1, pollSec: 1 });
+  it.concurrent('sure siniri tukenir: kodsuz 23 surekli, Window=1 sn, PollSec=1 -> 2 probe sonra cikis 23', async () => {
+    const r = await runLauncher([TRANSIENT], { max: 100, window: 1, pollSec: 1 });
     expect(r.exit).toBe(23);
     expect(r.probes).toBe(2);
     expect(r.spawns).toBe(0);
   });
 
-  it('genel DbAttempts butcesi asilmaz: kodsuz 23 surekli, Attempts=5 -> 5 probe, cikis 23', () => {
-    const r = runLauncher([TRANSIENT], { attempts: 5, max: 12, window: 600 });
+  it.concurrent('genel DbAttempts butcesi asilmaz: kodsuz 23 surekli, Attempts=5 -> 5 probe, cikis 23', async () => {
+    const r = await runLauncher([TRANSIENT], { attempts: 5, max: 12, window: 600 });
     expect(r.exit).toBe(23);
     expect(r.probes).toBe(5);
     expect(r.spawns).toBe(0);
   });
 
-  it('butce UNAVAILABLE ile biterse eski TIMEOUT korunur: kodsuz 23, 20, 20 / Attempts=3 -> cikis 10', () => {
-    const r = runLauncher([TRANSIENT, '20|DB_UNAVAILABLE', '20|DB_UNAVAILABLE'], { attempts: 3 });
+  it.concurrent('butce UNAVAILABLE ile biterse eski TIMEOUT korunur: kodsuz 23, 20, 20 / Attempts=3 -> cikis 10', async () => {
+    const r = await runLauncher([TRANSIENT, '20|DB_UNAVAILABLE', '20|DB_UNAVAILABLE'], { attempts: 3 });
     expect(r.exit).toBe(10);
     expect(r.probes).toBe(3);
     expect(r.spawns).toBe(0);
   });
 
-  it.each([
+  it.concurrent.each([
     ['kodlu 23 (P1003)', 23, '23|DB_ERROR_UNCLASSIFIED code=P1003'],
     ['kimlik dogrulama 21', 19, '21|DB_AUTH_FAILED'],
     ['kimlik uyusmazligi 22', 13, '22|DB_IDENTITY_MISMATCH host=db.example port=1 db=other'],
     ['env eksik 24', 14, '24|DB_ENV_MISSING'],
     ['url ayristirma 25', 14, '25|DB_URL_PARSE_FAILED'],
-  ])('kalici hata tekrar dongusune girmez: %s -> tek probe, cikis %i, cocuk YOK', (_name, code, line) => {
-    const r = runLauncher([line, '0|DB_READY']);
+  ])('kalici hata tekrar dongusune girmez: %s -> tek probe, cikis %i, cocuk YOK', async (_name, code, line) => {
+    const r = await runLauncher([line, '0|DB_READY']);
     expect(r.exit).toBe(code);
     expect(r.probes).toBe(1);
     expect(r.spawns).toBe(0);
   });
 
-  it('gecici hata sonrasi kalici hata gelirse hemen durur: kodsuz 23, 21 -> 2 probe, cikis 19', () => {
-    const r = runLauncher([TRANSIENT, '21|DB_AUTH_FAILED', '0|DB_READY']);
+  it.concurrent('gecici hata sonrasi kalici hata gelirse hemen durur: kodsuz 23, 21 -> 2 probe, cikis 19', async () => {
+    const r = await runLauncher([TRANSIENT, '21|DB_AUTH_FAILED', '0|DB_READY']);
     expect(r.exit).toBe(19);
     expect(r.probes).toBe(2);
     expect(r.spawns).toBe(0);
   });
 
-  it('geriye uyumluluk: yeni anahtarlar yoksa kodsuz 23 eskisi gibi hemen cikis 23', () => {
-    const r = runLauncher([TRANSIENT, '0|DB_READY'], { legacyConfig: true });
+  it.concurrent('geriye uyumluluk: yeni anahtarlar yoksa kodsuz 23 eskisi gibi hemen cikis 23', async () => {
+    const r = await runLauncher([TRANSIENT, '0|DB_READY'], { legacyConfig: true });
     expect(r.exit).toBe(23);
     expect(r.probes).toBe(1);
     expect(r.spawns).toBe(0);
   });
 
-  it('sirlar loglanmaz: token/stdout/stderr ve .env parolasi launcher ve cocuk loglarinda yok', () => {
+  it.concurrent('sirlar loglanmaz: token/stdout/stderr ve .env parolasi launcher ve cocuk loglarinda yok', async () => {
     const root = makeRoot([
       `20|DB_UNAVAILABLE postgresql://acc_user:${SECRET}@localhost:5432/hukuk_db`,
       TRANSIENT,
       '0|DB_READY',
     ]);
-    const r = spawnSync('pwsh', driverArgs(root, {}), { encoding: 'utf8', timeout: 90_000 });
+    const r = await runPwsh(driverArgs(root, {}));
     const res = collect(root, String(r.stdout), String(r.stderr), r.status);
     expect(res.exit).toBe(0);
     expect(res.spawns).toBe(1);
