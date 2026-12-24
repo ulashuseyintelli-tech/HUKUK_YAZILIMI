@@ -16,7 +16,7 @@ import {
   Min,
 } from "class-validator";
 import { Type } from "class-transformer";
-import { DocumentSourceType, InterestAccrualStatus, InterestTypeCode } from "@prisma/client";
+import { DebtorType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode } from "@prisma/client";
 import { AttorneyFeeBasis } from "../../claim-item/attorney-fee-basis";
 
 export enum CaseType {
@@ -156,10 +156,18 @@ export class CaseDebtorDto {
   @IsString()
   debtorId: string;
 
-  /** Yalnız borçlu kullanıcının görünüm kapsamında değilse gerekir: borçlunun TCKN / VKN / DETSİS numarası (FINAL R04 8-A). */
+  /**
+   * Borçlu kullanıcının görünüm kapsamında değilse gerekir: borçlunun TCKN / VKN / DETSİS / muris TCKN numarası (FINAL R04 8-A).
+   * Görünen borçluda verilirse kullanılmaz; sihirbaz, borçlu gönderimden önce kapsam dışına çıkmış olabileceği için her zaman yollar.
+   */
   @IsString()
   @IsOptional()
   identityNo?: string;
+
+  /** Yalnız `debtorId` bir kimlik başvurusuysa (`kimlik-ref:…`) gerekir: numaranın hangi tür borçluya ait olduğu. */
+  @IsEnum(DebtorType)
+  @IsOptional()
+  debtorType?: DebtorType;
 
   @IsString()
   @IsOptional()

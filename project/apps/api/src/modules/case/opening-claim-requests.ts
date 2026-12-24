@@ -223,6 +223,17 @@ export interface OpeningClaimPlan {
   }>;
 }
 
+/** Plandaki kişi başvurularını (`kimlik-ref:…`) kayıtlı borçlu kimliğine çevirir; önizleme özeti gösterilen girdinin özeti olarak kalır. */
+export function rebindOpeningClaimPlan(plan: OpeningClaimPlan, debtorIdByRef: ReadonlyMap<string, string>): OpeningClaimPlan {
+  return {
+    ...plan,
+    liabilitySelections: plan.liabilitySelections.map((selection) => ({
+      ...selection,
+      parties: selection.parties.map((party) => ({ ...party, debtorId: debtorIdByRef.get(party.debtorId) ?? party.debtorId })),
+    })),
+  };
+}
+
 export interface OpeningClaimEvaluation {
   readonly preview: OpeningClaimPreview;
   readonly plan: OpeningClaimPlan;

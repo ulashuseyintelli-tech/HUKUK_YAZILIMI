@@ -474,6 +474,8 @@ src/modules/notification/__tests__/notification-case-write-scope.http.db-gated.i
 src/modules/debtor/__tests__/debtor-case-write-scope.http.db-gated.integration.spec.ts
 # FINAL R04 8-A (owner 24.12.2026): borclu listesi, sayaclari, aramasi, karti, disa aktarmasi, mukerrer denetimi ve dosyaya baglanmasi dosya gorunumu kapsaminda; kapsam disi = var olmayan = ayni 404
 src/modules/debtor/__tests__/debtor-office-list-case-view-scope.http.db-gated.integration.spec.ts
+# FINAL R04 8-A: ayni buroda ayni kimlik (TCKN, VKN, DETSIS, muris TCKN) eszamanli istekte de tek borclu; gorunmeyen kayda kimlik numarasiyla basvurulur
+src/modules/debtor/__tests__/debtor-identity-uniqueness.http.db-gated.integration.spec.ts
 # FINAL R04 (R03D-06): borclu ayrintisindaki Yeni Adres formu tek uctan (POST /debtors/:id/addresses) 201 alir
 src/modules/debtor/__tests__/address-form-create.http.db-gated.integration.spec.ts
 # FINAL R04 Y-3: adres arastirmasi durumu ve onerileri okunurken satir yazilmaz
