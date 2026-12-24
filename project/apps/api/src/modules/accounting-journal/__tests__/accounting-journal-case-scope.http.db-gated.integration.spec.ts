@@ -435,5 +435,44 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
         await db.expenseRequest.deleteMany({ where: { tenantId: w.tA, createdById: x.chief } });
       }
     });
+
+    it("Y-84 (owner kararı 19-A): dosya / müvekkil taşımayan her süzgeç de masraf görme yetkisi ister; süzgeçsiz büro toplamı açık kalır", async () => {
+      const DENIED = "EXPENSE_VIEW_SCOPE_JOURNAL_REPORT";
+      const expense = await db.expenseRequest.create({
+        data: { tenantId: w.tA, caseId: w.c.c6, clientId: client.hidden, createdById: x.chief, totalAmount: 777.77, paidTotal: 0, currency: "TRY", status: "SENT", expenseApprovalStatus: "APPROVED" } as never,
+      });
+      const journal = await db.accountingJournalEntry.create({
+        data: {
+          tenantId: w.tA, currency: "TRY", entryType: "EXPENSE_REQUEST_RECORDED", sourceType: "EXPENSE_REQUEST", sourceId: expense.id, sourceAction: "Y84", idempotencyKey: `y84-${randomUUID()}`,
+          postedAt: new Date("2026-03-10T09:00:00.000Z"),
+          lines: { create: [{ tenantId: w.tA, lineNo: 1, accountCode: "CLIENT_EXPENSE_RECEIVABLE", direction: "DEBIT", amount: 777.77, currency: "TRY", caseId: w.c.c6, clientId: client.hidden, expenseRequestId: expense.id }] },
+        } as never,
+      });
+      const day = "postedFrom=2026-03-10T00:00:00.000Z&postedTo=2026-03-10T23:59:59.999Z";
+      const statement = `statementType=CLIENT_CASE_STATEMENT&dateBasis=postedAt&from=2026-03-01&to=2026-03-31&currency=TRY&caseId=${w.c.c6}&clientId=${client.hidden}`;
+      const narrowed: Array<[string, string]> = [
+        ...["sourceType=EXPENSE_REQUEST", "entryType=EXPENSE_REQUEST_RECORDED", "accountCode=CLIENT_EXPENSE_RECEIVABLE", "sourceAction=Y84", "currency=TRY", day,
+          "postedFrom=2026-03-10T00:00:00.000Z", "postedTo=2026-03-10T23:59:59.999Z"].map((query): [string, string] => ["trial-balance", query]),
+        ["cutover-readiness", day], ["cutover-readiness", "currency=TRY"],
+        ["financial-statements", statement],
+      ];
+      const answers = () => Promise.all(narrowed.map(async ([report, query]) => { const r = await http.get(x.adminAll, `/accounting-journal/${report}?${query}`); return [report, query, r.status, r.body.code]; }));
+      const open = narrowed.map(([report, query]) => [report, query, 200, undefined]);
+      const officeTotals = async () => (await Promise.all((["trial-balance", "cutover-readiness"] as const).map((report) => get(x.adminAll, report)))).map((r) => r.status);
+      try {
+        expect(await answers()).toEqual(open); // masraf bayrağı kapalı: bugünkü davranış
+        expect(JSON.stringify((await get(x.adminAll, "trial-balance", "sourceType=EXPENSE_REQUEST")).body)).toContain("777.77"); // tek masrafa gerçekten iniliyor
+        expenseFlag.on();
+        expect(await answers()).toEqual(narrowed.map(([report, query]) => [report, query, 403, DENIED]));
+        expect(await officeTotals()).toEqual([200, 200]);
+        await db.permissionGrant.create({ data: { tenantId: w.tA, subjectUserId: x.adminAll, permissionKey: EXPENSE_VIEW_ALL_KEY, effect: "ALLOW", scope: "GLOBAL" } });
+        expect(await answers()).toEqual(open);
+      } finally {
+        expenseFlag.off();
+        await db.permissionGrant.deleteMany({ where: { tenantId: w.tA, subjectUserId: x.adminAll, permissionKey: EXPENSE_VIEW_ALL_KEY } });
+        await db.accountingJournalEntry.delete({ where: { id: journal.id } });
+        await db.expenseRequest.delete({ where: { id: expense.id } });
+      }
+    });
   });
 });

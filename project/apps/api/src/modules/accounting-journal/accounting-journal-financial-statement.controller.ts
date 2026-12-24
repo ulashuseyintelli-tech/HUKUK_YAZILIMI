@@ -1,6 +1,9 @@
-import { BadRequestException, Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Optional, Query, UseGuards } from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PrismaService } from '../../prisma/prisma.service';
+import { CaseViewScopeService } from '../case/case-view-scope.service';
+import { assertJournalReportExpensesVisible } from '../client-settlement/expense-visibility';
 import { AccountingJournalFinancialStatementProjectionService } from './accounting-journal-financial-statement.projection.service';
 import type {
   FinancialStatementDateBasis,
@@ -30,7 +33,11 @@ const DATE_BASIS: readonly FinancialStatementDateBasis[] = ['postedAt'];
 @Controller('accounting-journal')
 @UseGuards(JwtAuthGuard)
 export class AccountingJournalFinancialStatementController {
-  constructor(private readonly projection: AccountingJournalFinancialStatementProjectionService) {}
+  constructor(
+    private readonly projection: AccountingJournalFinancialStatementProjectionService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    @Optional() private readonly prisma?: PrismaService,
+  ) {}
 
   /// <remarks>
   /// Cagrildigi yerler:
@@ -49,8 +56,13 @@ export class AccountingJournalFinancialStatementController {
   async getFinancialStatement(
     @CurrentUser('tenantId') tenantId: string,
     @Query() query: FinancialStatementQuery = {},
+    @CurrentUser('id') actorUserId?: string,
   ): Promise<FinancialStatementReadReport> {
-    return this.projection.getClientCaseStatement(buildFinancialStatementRequest(tenantId, query));
+    const request = buildFinancialStatementRequest(tenantId, query);
+    const { caseId, clientId, caseClientId } = request.scope;
+    // Y-84: müvekkil borcu satırı mahsup edilen masrafın tutarını taşır; mizanın dosya / müvekkil süzgeciyle aynı kural.
+    await assertJournalReportExpensesVisible(this.prisma, this.caseViewScope, actorUserId, { tenantId, caseId, clientId, caseClientId: caseClientId ?? undefined });
+    return this.projection.getClientCaseStatement(request);
   }
 }
 

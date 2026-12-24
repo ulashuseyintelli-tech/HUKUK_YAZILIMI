@@ -127,11 +127,11 @@ export async function caseExpenseTotalsHidden(
   }
 }
 
-/** Y-82: tek dosyaya, dosya tarafına ya da müvekkile daraltılmış yevmiye raporu. */
+/** Y-82, Y-84: süzgeçle daraltılmış yevmiye raporu. */
 export const JOURNAL_REPORT_EXPENSE_SCOPE_DENIED = {
   code: 'EXPENSE_VIEW_SCOPE_JOURNAL_REPORT',
   message:
-    'Süzgeçteki dosyanın ya da müvekkilin tüm masraflarını görme yetkiniz olmadığı için bu daraltılmış muhasebe raporu gösterilemiyor. Süzgeçsiz büro toplamı açıktır.',
+    'Bu daraltılmış muhasebe raporunun kapsadığı tüm masrafları görme yetkiniz olmadığı için rapor gösterilemiyor. Gerekiyorsa büro yöneticinizden masraf görüntüleme izni isteyin.',
 } as const;
 
 /**
@@ -139,8 +139,11 @@ export const JOURNAL_REPORT_EXPENSE_SCOPE_DENIED = {
  * dosyaya, dosya tarafına ya da müvekkile daraltan süzgeçte o kümenin taleplerinden biri bile gizliyse 403, eksik toplam üretilmez.
  * Sayılan küme: süzgecin kendi talepleri (dosya tarafında yalnız o tarafın müvekkilinin o dosyadaki talepleri) ve o dosyanın / tarafın
  * alacağından BAŞKA dosyanın masrafına yapılan mahsuplar (yevmiyenin CLIENT_PAYABLE satırı ödenecek dosyaya masrafın tutarıyla yazılır).
+ * Y-84 (owner kararı 19-A) — dosya / müvekkil taşımayan HER süzgeç de (kaynak, hesap, işlem, para birimi, tarih) tek masrafın tutarına
+ * inebilir: o zaman küme büronun bütün talepleridir. Süzgeçsiz istek yalnız parametresiz istektir; sunucu varsayılan tarih aralığı
+ * uygulamaz, bu yüzden açıkça verilen her tarih sınırı daraltma sayılır. Yeni eklenen süzgeç kendiliğinden bu kurala girer.
  * Süzgeç yoksa ya da bayrak kapalıysa sorgu yok. Dosya kapsamı (`assertJournalReportFilterScope`) ÖNCE aranır.
- * Callers: AccountingJournalTrialBalanceController, AccountingJournalCutoverReadinessController.
+ * Callers: AccountingJournalTrialBalanceController, AccountingJournalCutoverReadinessController, AccountingJournalFinancialStatementController.
  */
 export async function assertJournalReportExpensesVisible(
   prisma: PrismaService | undefined,
@@ -148,9 +151,11 @@ export async function assertJournalReportExpensesVisible(
   actorUserId: string | undefined,
   filters: { tenantId: string; caseId?: string; clientId?: string; caseClientId?: string },
 ): Promise<void> {
-  const { tenantId, caseId, clientId, caseClientId } = filters;
-  if (!caseId && !clientId && !caseClientId) return;
+  const { tenantId, caseId, clientId, caseClientId, ...rest } = filters;
+  const bySubject = !!(caseId || clientId || caseClientId);
+  if (!bySubject && Object.values(rest).every((value) => value === undefined)) return;
   await assertExpensesVisible(prisma, viewScope, tenantId, actorUserId, JOURNAL_REPORT_EXPENSE_SCOPE_DENIED, async (db) => {
+    if (!bySubject) return { tenantId };
     const party = caseClientId
       ? await db.caseClient.findFirst({ where: { id: caseClientId, case: { tenantId } }, select: { caseId: true, clientId: true } })
       : null;
