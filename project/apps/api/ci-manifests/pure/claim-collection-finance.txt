@@ -248,6 +248,7 @@ src/modules/accounting-journal/__tests__/accounting-journal-posting-mode.spec.ts
 src/modules/accounting-journal/__tests__/accounting-journal-reversal.service.spec.ts
 src/modules/accounting-journal/__tests__/accounting-journal-source.types.spec.ts
 src/modules/accounting-journal/__tests__/accounting-journal-trial-balance.controller.spec.ts
+src/modules/accounting-journal/__tests__/journal-report-query-filters.spec.ts
 src/modules/accounting-journal/__tests__/accounting-journal-trial-balance.service.spec.ts
 src/modules/accounting-journal/__tests__/accounting-journal.builder.spec.ts
 src/modules/accounting-journal/__tests__/accounting-journal.writer.spec.ts
