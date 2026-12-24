@@ -2,7 +2,7 @@ import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundExce
 import { Prisma, type OfficeApprovalRequest, type OfficeApprovalStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
-import { applicableDelegations, currentDelegations, decisionTime, lockApprovalPeople, lockDelegationTarget } from '../office-approval/approval-delegation-policy';
+import { applicableDelegations, currentDelegations, decisionTime, isDbLockConflict, lockApprovalPeople, lockDelegationTarget } from '../office-approval/approval-delegation-policy';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { approvalBlockedMessage } from '../office-approval/office-approval-blocked-reason';
 import { lockAndAssertExecutionRole } from '../office-approval/office-approval-execution-authority';
@@ -59,8 +59,11 @@ const PREVIOUS_SEND_UNCERTAIN = {
   code: 'EXPENSE_SEND_PREVIOUS_UNCERTAIN',
   message: 'Yeni e-posta gönderilmedi. Önceki gönderimin sonucu belli değil; müvekkile ulaşmış olabilir. Yeni gönderim için önce büro ortağı ya da yöneticisi bu gönderimi gerekçe yazarak kapatmalıdır.',
 };
-/** Prisma: işlem süresi (P2028), bağlantı havuzu (P2024), yazma çakışması / kilitlenme (P2034). */
-const TRANSIENT_DB_CODES = ['P2028', 'P2024', 'P2034'];
+/** Prisma: işlem süresi (P2028), bağlantı havuzu (P2024). Kilit çakışması / kilitlenme `isDbLockConflict` ile tanınır. */
+const TRANSIENT_DB_CODES = ['P2028', 'P2024'];
+/** Taraf hesaplarının kilidi alınamadı (`lockApprovalPeople`): aynı geçici çakışma, kural reddi değil. */
+const isPeopleLockConflict = (error: unknown) => error instanceof ConflictException
+  && (error.getResponse() as { code?: unknown }).code === 'APPROVAL_AUTHORITY_CONFLICT';
 const APPROVAL_STALE_MESSAGE = 'E-posta gönderilmedi. Onaylanan içerik güncel değil ya da onay artık geçerli değil; gönderimi yeniden başlatın.';
 const REMAINING_CHANGED = {
   code: 'EXPENSE_REMINDER_REMAINING_CHANGED',
@@ -124,7 +127,10 @@ export class ExpenseSendApprovalService {
   private async assertRecordedAuthority(tx: Prisma.TransactionClient, row: OfficeApprovalRequest, locked: Set<string>) {
     const tenantId = row.tenantId;
     const actor = row.approverUserId;
-    const denied = () => new ForbiddenException({ code: 'EXPENSE_SEND_APPROVER_NOT_ELIGIBLE' });
+    const denied = () => new ForbiddenException({
+      code: 'EXPENSE_SEND_APPROVER_NOT_ELIGIBLE',
+      message: 'E-posta gönderilmedi. Gönderimi onaylayan kişinin yetkisi doğrulanamadı ya da artık geçerli değil; yetkili bir kişiden yeniden onay alınmalıdır.',
+    });
     if (!actor || !locked.has(actor) || !locked.has(row.requesterUserId) || !row.decidedAt) throw denied();
     const audits = await tx.auditLog.findMany({
       where: { tenantId, entityType: 'OFFICE_APPROVAL', entityId: row.id, action: 'OFFICE_APPROVAL_APPROVED' },
@@ -166,7 +172,10 @@ export class ExpenseSendApprovalService {
     await lockAndAssertExecutionRole(tx, userId);
     await assertClientObjectScope(tx, tenantId, userId, request.clientId, request.caseId);
     if (content.clientId !== request.clientId || content.caseId !== request.caseId) {
-      throw new ForbiddenException({ code: 'EXPENSE_SEND_PARENT_MISMATCH' });
+      throw new ForbiddenException({
+        code: 'EXPENSE_SEND_PARENT_MISMATCH',
+        message: 'E-posta gönderilmedi. Gönderimin müvekkili ya da dosyası masraf talebiyle eşleşmiyor; sayfayı yenileyip gönderimi yeniden başlatın.',
+      });
     }
     if (['CANCELLED', 'PAID', 'RECEIVED'].includes(request.status)) {
       throw new ConflictException({
@@ -194,7 +203,10 @@ export class ExpenseSendApprovalService {
       throw new ForbiddenException({ code: 'APPROVAL_IDENTITY_UNPROVEN', message: approvalIdentityUnprovenMessage(['REQUESTER']) });
     }
     const recipient = clientEmailRecipient(request.client);
-    if (!recipient) throw new ConflictException({ code: 'EXPENSE_SEND_RECIPIENT_MISSING' });
+    if (!recipient) throw new ConflictException({
+      code: 'EXPENSE_SEND_RECIPIENT_MISSING',
+      message: 'E-posta gönderilmedi. Müvekkilin e-posta adresi kayıtlı değil; adresi ekleyip yeniden deneyin.',
+    });
     const business = {
       id: request.id, caseId: request.caseId, clientId: request.clientId,
       amount: request.totalAmount.toFixed(2), currency: request.currency,
@@ -243,7 +255,10 @@ export class ExpenseSendApprovalService {
     if (unproven.length) throw new ForbiddenException({ code: 'APPROVAL_IDENTITY_UNPROVEN', message: approvalIdentityUnprovenMessage(unproven) });
     if (await isSameApprovalIdentity(tx, row.approverUserId, row.requesterUserId, tenantId)
       || (createdById !== 'system' && await isSameApprovalIdentity(tx, row.approverUserId, createdById, tenantId))) {
-      throw new ForbiddenException({ code: 'SELF_APPROVAL_FORBIDDEN' });
+      throw new ForbiddenException({
+        code: 'SELF_APPROVAL_FORBIDDEN',
+        message: 'E-posta gönderilmedi. Gönderimi isteyen ya da masraf talebi oluşturan kişi ile onaylayan aynı kişi; bağımsız bir kişinin onayı gerekir.',
+      });
     }
   }
 
@@ -326,8 +341,8 @@ export class ExpenseSendApprovalService {
       return await this.prisma.$transaction(work);
     } catch (error) {
       const code = String((error as { code?: unknown } | null)?.code);
-      if (!TRANSIENT_DB_CODES.includes(code)) throw error;
-      this.logger.warn(`Masraf gönderimi öncesi denetim tamamlanamadı (${code})`);
+      if (!TRANSIENT_DB_CODES.includes(code) && !isDbLockConflict(error) && !isPeopleLockConflict(error)) throw error;
+      this.logger.warn(`Masraf gönderimi öncesi denetim tamamlanamadı (${isPeopleLockConflict(error) ? 'APPROVAL_AUTHORITY_CONFLICT' : code})`);
       throw new ConflictException({
         code: 'EXPENSE_SEND_CHECK_INCOMPLETE',
         message: 'E-posta gönderilmedi. Gönderim öncesi denetim zamanında tamamlanamadı; e-posta sunucusuna hiç bağlanılmadı. Lütfen tekrar deneyin.',
@@ -410,7 +425,7 @@ export class ExpenseSendApprovalService {
       await this.closeOpenApprovals(tx, tenantId, userId, id, { approvalRequestId: row.id, purpose, delivered: !!accepted });
       if (row.actionCode !== EXPENSE_SEND_ACTION || row.targetType !== 'ExpenseRequest' || row.targetRef !== id
         || stableJsonHash(row.savedIntent) !== row.payloadHash || (row.savedIntent as Record<string, unknown>)?.contentHash !== intent.contentHash) {
-        throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_STALE' });
+        throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_STALE', message: APPROVAL_STALE_MESSAGE });
       }
       if (row.status !== 'APPROVED') {
         const outcome = expenseSendApprovalOutcome(row.id, row.status);

@@ -586,4 +586,114 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
     expect(world.smtp.received).toHaveLength(1);
     await expectNoSecondMail(mail);
   });
+
+  describe('gönderim öncesi ret nedeni kullanıcıya anlaşılır yazılır', () => {
+    /** İkinci işlem, son denetimin beklediği kilidi tutarken son denetimin elindeki kilidi ister: PostgreSQL birini düşürür. */
+    const untilSomeoneWaits = async () => {
+      for (;;) {
+        const [{ n }] = await db.$queryRaw<Array<{ n: number }>>`SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`;
+        if (n > 0) return;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    };
+    async function expectIncompleteThenSingleMail(mail: Mail, reply: Reply, connections: number): Promise<void> {
+      expect([reply.status, reply.body.code]).toEqual([409, 'EXPENSE_SEND_CHECK_INCOMPLETE']);
+      expect(reply.body.message).toMatch(/^E-posta gönderilmedi\..*sunucusuna hiç bağlanılmadı\. Lütfen tekrar deneyin\.$/);
+      expect(world.smtp.connections()).toBe(connections);
+      expect((await click(mail)).body).toMatchObject({ success: true, newlySent: true });
+      expect(world.smtp.received).toHaveLength(1);
+      await expectNoSecondMail(mail);
+    }
+
+    it.each(MAILS)('ham sorguda kilitlenme (P2010 / 40P01, %s): "sunucu reddetti" denmez, yeniden tıklama TEK e-posta çıkarır', async (mail) => {
+      await ready(mail);
+      const connections = world.smtp.connections();
+      const { point: prepared, mailing } = await clickUntil(mail, holdBeforeTransport);
+      const original = requestLock.lockExpenseRequest;
+      const LOCK = 777_001;
+      let holding: Promise<unknown> = Promise.resolve();
+      let raw: any;
+      const spy = jest.spyOn(requestLock, 'lockExpenseRequest').mockImplementation(async (tx, tenantId, requestId) => {
+        await original(tx, tenantId, requestId);
+        spy.mockRestore();
+        const held = barrier();
+        holding = db.$transaction(async (other) => {
+          await other.$executeRaw`SELECT pg_advisory_xact_lock(${LOCK})`;
+          held.reach();
+          await untilSomeoneWaits();
+          await original(other, tenantId, requestId);
+        }, { timeout: 30_000 });
+        await Promise.race([held.reached, holding]);
+        try {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(${LOCK})`;
+        } catch (error) {
+          raw = error;
+          throw error;
+        }
+      });
+      prepared.release();
+      const reply = await mailing;
+      await holding;
+      expect([raw?.code, raw?.meta?.code]).toEqual(['P2010', '40P01']);
+      await expectIncompleteThenSingleMail(mail, reply, connections);
+    });
+
+    it('onaycının hesabı o an değiştiriliyorsa da gönderilmediği söylenir ve yeniden denenebilir', async () => {
+      await ready('remind');
+      const connections = world.smtp.connections();
+      const { point: prepared, mailing } = await clickUntil('remind', holdBeforeTransport);
+      const held = barrier();
+      const holding = db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${office.approverId} FOR UPDATE`;
+        held.reach();
+        await held.gate;
+      }, { timeout: 30_000 });
+      await Promise.race([held.reached, holding]);
+      prepared.release();
+      const reply = await mailing;
+      held.release();
+      await holding;
+      await expectIncompleteThenSingleMail('remind', reply, connections);
+    });
+
+    it.each(MAILS)('müvekkilin e-posta adresi yoksa (%s) eksik bilgi söylenir', async (mail) => {
+      await ready(mail);
+      const connections = world.smtp.connections();
+      await db.client.update({ where: { id: office.clientId }, data: { email: null } });
+      const reply = await deliver(mail);
+      expect([reply.status, reply.body.code]).toEqual([409, 'EXPENSE_SEND_RECIPIENT_MISSING']);
+      expect(reply.body.message).toBe('E-posta gönderilmedi. Müvekkilin e-posta adresi kayıtlı değil; adresi ekleyip yeniden deneyin.');
+      expect(world.smtp.connections()).toBe(connections);
+    });
+
+    it.each([
+      ['EXPENSE_SEND_APPROVER_NOT_ELIGIBLE', 403, /onaylayan.*yetki.*yeniden onay/i, async () => {
+        await db.lawyer.update({ where: { userId: office.approverId }, data: { lawyerRank: 'LAWYER' } });
+      }],
+      ['SELF_APPROVAL_FORBIDDEN', 403, /talebi oluşturan.*onaylayan aynı kişi/i, async () => {
+        await db.expenseRequest.update({ where: { id }, data: { createdById: office.approverId } });
+      }],
+      ['EXPENSE_SEND_APPROVAL_STALE', 409, /yeniden başlatın/i, async () => {
+        await db.officeApprovalRequest.updateMany({ where: { targetRef: id, executionStatus: 'NOT_RUN' }, data: { payloadHash: 'sentetik-uyusmaz' } });
+      }],
+    ] as const)('%s iletisiz dönmez', async (code, status, message, spoil) => {
+      await ready('send');
+      const connections = world.smtp.connections();
+      await spoil();
+      const reply = await deliver('send');
+      expect([reply.status, reply.body.code]).toEqual([status, code]);
+      expect(reply.body.message).toMatch(/^E-posta gönderilmedi\. /);
+      expect(reply.body.message).toMatch(message);
+      expect(world.smtp.connections()).toBe(connections);
+    });
+
+    it('EXPENSE_SEND_PARENT_MISMATCH iletisiz dönmez', async () => {
+      await ready('send');
+      const content = { clientId: 'baska-muvekkil', caseId: office.caseId, subject: 'Sentetik', body: 'Sentetik' };
+      await expect(world.gate.prepare(office.tenantId, office.requesterId, id, content)).rejects.toMatchObject({
+        status: 403, response: { code: 'EXPENSE_SEND_PARENT_MISMATCH', message: expect.stringMatching(/^E-posta gönderilmedi\. .*yeniden başlatın/) },
+      });
+    });
+  });
 });
