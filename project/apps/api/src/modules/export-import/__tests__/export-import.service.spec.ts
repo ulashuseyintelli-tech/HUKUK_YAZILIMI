@@ -15,6 +15,7 @@ import {
 import { parseIdsParam } from "../export-import.controller";
 import { generalClientExportFilterSubtitle, presentGeneralClientExport } from '../client-export.presenter';
 import * as ExcelJS from 'exceljs';
+import { spawnSync } from 'child_process';
 
 describe("formatClientTypeLabel", () => {
   it("bilinen türler → TR etiket", () => {
@@ -210,7 +211,7 @@ describe('K16 general client export field boundary', () => {
     // Copy exact PDF bytes: the locked PDF.js reader misreads pooled Node 20 Buffers.
     // The same locked reader parses this buffer outside Jest; keep it outside
     // the Jest VM. A timeout, parser error or malformed output must still fail.
-    const reader = require('child_process').spawnSync(process.execPath, [
+    const reader = spawnSync(process.execPath, [
       '-e',
       "require(process.argv[1])(Uint8Array.from(require('fs').readFileSync(0)),{version:'v2.0.550'}).then(r=>process.stdout.write(JSON.stringify({text:r.text,numpages:r.numpages}))).catch(e=>{console.error(e.message);process.exitCode=1;})",
       require.resolve('pdf-parse/lib/pdf-parse.js'),

@@ -10,6 +10,19 @@ import { applyEndorsementPass, EndorsementExtractor } from "./endorsement-extrac
 import * as sharp from "sharp";
 import * as AdmZip from "adm-zip";
 import * as mammoth from "mammoth";
+import {
+  BAR_NUMBER_PATTERN,
+  COUNTERPARTY_PATTERN,
+  DEBT_AMOUNT_PATTERN,
+  EXTERNAL_AMOUNT_PATTERN,
+  EXTERNAL_CASE_NO_PATTERN,
+  VKN_PATTERN,
+  YEVMIYE_PATTERN,
+  findCompanyName,
+  findEnforcementOffice,
+  findLawyerNames,
+  findNotaryNumber,
+} from "./ocr-text-patterns";
 import { RuntimeStoragePaths, runtimeStoragePaths } from "../../common/storage/runtime-storage-paths";
 
 /** Tesseract dil kodlari — model varlik kontrolu ve recognize cagrisi ayni kumeyi kullanir. */
@@ -1691,21 +1704,11 @@ JSON formatında yanıt ver:
     const tckn = tcknMatch ? tcknMatch[1] : undefined;
 
     // VKN bul (10 haneli sayı)
-    const vknMatch = text.match(/vergi\s*(?:no|numarası|kimlik)\s*[:\s]*(\d{10})/i);
+    const vknMatch = text.match(VKN_PATTERN);
     const vkn = vknMatch ? vknMatch[1] : undefined;
 
     // Şirket adı bul
-    const companyPatterns = [
-      /([A-ZĞÜŞİÖÇ][A-ZĞÜŞİÖÇa-zğüşıöç\s]+(?:A\.?Ş\.?|LTD\.?\s*ŞTİ\.?|ANONİM\s*ŞİRKETİ|LİMİTED\s*ŞİRKETİ))/i,
-    ];
-    let companyName: string | undefined;
-    for (const pattern of companyPatterns) {
-      const match = text.match(pattern);
-      if (match) {
-        companyName = match[1].trim();
-        break;
-      }
-    }
+    const companyName = findCompanyName(text)?.trim();
 
     // Yetkileri tespit et
     const canCollect = lowerText.includes("ahzu kabza") || lowerText.includes("para alma") || lowerText.includes("tahsil");
@@ -1714,11 +1717,11 @@ JSON formatında yanıt ver:
     const canRelease = lowerText.includes("ibra");
 
     // Noter bilgileri
-    const notaryMatch = text.match(/(\d+)\.\s*noter/i);
-    const notaryName = notaryMatch ? `${notaryMatch[1]}. Noter` : undefined;
+    const notaryNumber = findNotaryNumber(text);
+    const notaryName = notaryNumber ? `${notaryNumber}. Noter` : undefined;
 
     // Yevmiye no
-    const yevmiyeMatch = text.match(/yevmiye\s*(?:no|numarası)?\s*[:\s]*(\d+)/i);
+    const yevmiyeMatch = text.match(YEVMIYE_PATTERN);
     const poaNumber = yevmiyeMatch ? yevmiyeMatch[1] : undefined;
 
     // Tarih bul (tüm tarihleri bul)
@@ -1783,15 +1786,10 @@ JSON formatında yanıt ver:
     }
 
     // Avukat adı (birden fazla olabilir)
-    const lawyerRegex = /(?:av\.|avukat)\s*([A-ZĞÜŞİÖÇ][a-zğüşıöç]+\s+[A-ZĞÜŞİÖÇ][a-zğüşıöç]+)/gi;
-    const lawyers: { name: string; barNumber?: string; barCity?: string }[] = [];
-    let lawyerMatch;
-    while ((lawyerMatch = lawyerRegex.exec(text)) !== null) {
-      lawyers.push({ name: lawyerMatch[1] });
-    }
+    const lawyers: { name: string; barNumber?: string; barCity?: string }[] = findLawyerNames(text).map((name) => ({ name }));
 
     // Baro sicil no
-    const barMatch = text.match(/(?:baro\s*(?:sicil)?\s*(?:no|numarası)?)\s*[:\s]*(\d+)/i);
+    const barMatch = text.match(BAR_NUMBER_PATTERN);
     const lawyerBarNumber = barMatch ? barMatch[1] : undefined;
     
     // İlk avukata baro sicil no ekle
@@ -2318,14 +2316,14 @@ JSON formatında yanıt ver:
     const tcknMatches = text.match(/\b(\d{11})\b/g);
     
     // VKN bul (10 haneli sayı)
-    const vknMatch = text.match(/vergi\s*(?:no|numarası|kimlik)\s*[:\s]*(\d{10})/i);
+    const vknMatch = text.match(VKN_PATTERN);
     
     // Şirket adı bul
-    const companyMatch = text.match(/([A-ZĞÜŞİÖÇ][A-ZĞÜŞİÖÇa-zğüşıöç\s]+(?:A\.?Ş\.?|LTD\.?\s*ŞTİ\.?|ANONİM\s*ŞİRKETİ|LİMİTED\s*ŞİRKETİ))/i);
+    const companyName = findCompanyName(text);
     
-    if (companyMatch) {
+    if (companyName) {
       parties.push({
-        name: companyMatch[1].trim(),
+        name: companyName.trim(),
         type: "COMPANY",
         role: "BORCLU",
         identityNo: vknMatch?.[1],
@@ -2334,7 +2332,7 @@ JSON formatında yanıt ver:
     }
     
     // Tutar bul
-    const amountMatch = text.match(/(?:toplam|tutar|bedel|miktar)\s*[:\s]*([0-9.,]+)\s*(?:tl|₺|türk lirası)/i);
+    const amountMatch = text.match(DEBT_AMOUNT_PATTERN);
     const amount = amountMatch ? parseFloat(amountMatch[1].replace(/\./g, "").replace(",", ".")) : undefined;
     
     // Para birimi
@@ -2608,19 +2606,17 @@ JSON formatında yanıt ver:
     const matchedKeywords: string[] = [];
 
     // İcra dairesi tespiti
-    const officeMatch = text.match(/(\d+)\.\s*İcra\s*(?:Dairesi|Müdürlüğü)/i) ||
-                        text.match(/([\wğüşıöçĞÜŞİÖÇ\s]+)\s*İcra\s*(?:Dairesi|Müdürlüğü)/i);
-    const externalOffice = officeMatch ? officeMatch[0].trim() : undefined;
+    const externalOffice = findEnforcementOffice(text)?.trim();
     if (externalOffice) matchedKeywords.push("icra dairesi");
 
     // Dosya numarası tespiti
-    const caseNoMatch = text.match(/(?:Dosya\s*(?:No|Numarası)?|Esas\s*No)\s*[:\s]*(\d{4}\/\d+)/i) ||
+    const caseNoMatch = text.match(EXTERNAL_CASE_NO_PATTERN) ||
                         text.match(/(\d{4}\/\d{3,})/);
     const externalCaseNo = caseNoMatch ? caseNoMatch[1] : undefined;
     if (externalCaseNo) matchedKeywords.push("dosya no");
 
     // Tutar tespiti
-    const amountMatch = text.match(/(?:toplam|alacak|tutar|borç)\s*[:\s]*([\d.,]+)\s*(?:TL|TRY|₺|USD|\$|EUR|€)/i);
+    const amountMatch = text.match(EXTERNAL_AMOUNT_PATTERN);
     let claimAmount: number | undefined;
     let claimCurrency: "TRY" | "USD" | "EUR" = "TRY";
     if (amountMatch) {
@@ -2631,7 +2627,7 @@ JSON formatında yanıt ver:
     }
 
     // Karşı borçlu tespiti
-    const counterpartyMatch = text.match(/(?:borçlu|davalı)\s*[:\s]*([A-ZĞÜŞİÖÇ][a-zğüşıöç]+(?:\s+[A-ZĞÜŞİÖÇ][a-zğüşıöç]+)*)/i);
+    const counterpartyMatch = text.match(COUNTERPARTY_PATTERN);
     const counterpartyName = counterpartyMatch ? counterpartyMatch[1] : undefined;
     if (counterpartyName) matchedKeywords.push("borçlu");
 

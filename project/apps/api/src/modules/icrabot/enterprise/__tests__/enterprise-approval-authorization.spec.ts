@@ -418,7 +418,7 @@ describe('I02 · PII teshis HTTP yuzeyi kaldirildi', () => {
 
   it('runtime export yuzeyinde PiiMaskingController YOK', () => {
     // Kaynak metni degil, gercek modul export'lari uzerinden dogrulama.
-    const exported = require('../enterprise.controller');
+    const exported = jest.requireActual('../enterprise.controller');
     expect(Object.keys(exported)).not.toContain('PiiMaskingController');
     expect(Object.keys(exported)).toContain('ApprovalWorkflowController');
   });
