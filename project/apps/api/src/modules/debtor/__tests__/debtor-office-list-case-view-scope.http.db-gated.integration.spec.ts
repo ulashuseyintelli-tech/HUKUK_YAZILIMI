@@ -228,14 +228,14 @@ describeDb("FINAL R04 8-A — borçlu listesi / kartı / dışa aktarması dosya
   describe("mükerrer kimlik", () => {
     const person = (k: Key, extra: object = {}) => ({ type: "INDIVIDUAL", firstName: "Yeni", lastName: "Kişi", tckn: id[k], ...extra });
     const countOf = (k: Key) => db.debtor.count({ where: { tenantId: w.tA, tckn: id[k] } });
-    const leaks = () => [mark("c6"), "existingDebtor\":{", id.c6, w.c.c6, w.fileNo("c6")];
+    const leaks = () => [d.c6, mark("c6"), "existingDebtor\":{", id.c6, w.c.c6, w.fileNo("c6")];
 
     it("görünen borçluda bugünkü 409 (mevcut kayıt bilgisiyle); görünmeyende kayıt açılmaz ama ad, tür ve dosya söylenmez", async () => {
       flag.on();
       const shown = await http.post(w.u.link, "/debtors", person("c4"));
       expect([shown.status, shown.body.code, shown.body.existingDebtor]).toEqual([409, "DUPLICATE_IDENTITY", { id: d.c4, name: mark("c4"), type: "INDIVIDUAL", identityNo: id.c4 }]);
       const hidden = await http.post(w.u.link, "/debtors", person("c6"));
-      expect([hidden.status, hidden.body.code, hidden.body.outsideViewScope, hidden.body.debtorRef, "existingDebtor" in hidden.body]).toEqual([409, "DUPLICATE_IDENTITY", true, d.c6, false]);
+      expect([hidden.status, hidden.body.code, hidden.body.outsideViewScope, "debtorRef" in hidden.body, "existingDebtor" in hidden.body]).toEqual([409, "DUPLICATE_IDENTITY", true, false, false]);
       for (const leak of leaks()) expect(JSON.stringify(hidden.body)).not.toContain(leak);
       const check = await http.post(w.u.link, "/debtors/check-duplicate", { type: "INDIVIDUAL", tckn: id.c6 });
       expect(check.body).toEqual({ isDuplicate: true, existingDebtor: null, outsideViewScope: true });

@@ -574,6 +574,11 @@ export class CheckDuplicateDto {
   @IsEnum(DebtorType)
   type: DebtorType;
 
+  /** Tereke borçlusunda murisin TCKN'si. */
+  @IsString()
+  @IsOptional()
+  deceasedTckn?: string;
+
   @IsString()
   @IsOptional()
   tckn?: string;

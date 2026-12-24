@@ -25,6 +25,10 @@ import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/
 import { AddressService, type CreateAddressDto } from "./address.service";
 import { writableDebtorWhere } from "./debtor-case-view-scope.guard";
 import {
+  DEBTOR_IDENTITY_FIELDS, DEBTOR_IDENTITY_TX_OPTIONS, debtorDateInput, debtorIdentityOf, debtorIdentityWhere, lockDebtorIdentitiesInTx,
+  type DebtorIdentity,
+} from "./debtor-identity";
+import {
   AddDebtorAddressDto,
   CreateDebtorDto,
   UpdateDebtorDto,
@@ -694,7 +698,7 @@ export class DebtorService {
   /// </remarks>
   async create(
     tenantId: string,
-    dto: CreateDebtorDto,
+    input: CreateDebtorDto,
     actor?: AuditActor,
     // DAR ATOMİKLİK (owner GO 2026-09-12): POST /cases satır içi (legacy) borçlusu, dosya
     // yazmalarıyla AYNI transaction'a katılır. VERİLMEZSE davranış BİREBİR eskisi gibidir.
@@ -703,29 +707,39 @@ export class DebtorService {
     const db = partyDb(this.prisma, txCtx);
 
     // Validate required fields based on type
-    this.validateDebtorByType(dto);
+    this.validateDebtorByType(input);
 
-    // Check for duplicates (KESİN kimlik: TCKN/VKN/DETSİS) → exact duplicate engellenir.
+    // Kimlik alanları tek biçimde (ayraçsız) yazılır; "yalnız ayraç" boş sayılır.
+    const identity = debtorIdentityOf(input);
+    const dto: CreateDebtorDto = { ...input };
+    for (const field of DEBTOR_IDENTITY_FIELDS) if (dto[field]) dto[field] = identity[field];
+    const birthDate = debtorDateInput(dto.birthDate, "Doğum tarihi");
+    const deathDate = debtorDateInput(dto.deathDate, "Ölüm tarihi");
+
+    // Check for duplicates (KESİN kimlik: TCKN/VKN/DETSİS/muris TCKN) → exact duplicate engellenir.
     // FINAL R04 8-A: aktör verildiyse mevcut kayıt bilgisi yalnız görebildiği borçlu için döner. Aktörsüz çağrı (dosya açılışının satır içi
     // borçlusu) kimlik numarasıyla mevcut kaydı yeniden kullanır; yanıta borçlu bilgisi koymaz.
     const scope = actor ? await this.debtorViewScope(tenantId, actor.userId) : undefined;
-    const duplicate = await this.findDuplicateInScope(tenantId, dto, scope?.debtor, undefined, db);
-    if (duplicate?.outsideViewScope) {
-      throw new ConflictException({
-        code: "DUPLICATE_IDENTITY",
-        message:
-          "Bu kimlik numarası büroda kayıtlı bir borçluya ait, ancak kayıt görünüm kapsamınızda değil. Yeni kayıt açılmadı. Borçluyu bir dosyaya eklemek için dosya açma ekranında \"Yeni Borçlu\" ile aynı kimlik numarasını girip kayıtlı borçluyla devam edin.",
-        outsideViewScope: true,
-        debtorRef: duplicate.id,
-      });
-    }
-    if (duplicate) {
-      throw new ConflictException({
-        code: "DUPLICATE_IDENTITY",
-        message: "Bu kimlik numarasına sahip borçlu zaten mevcut",
-        existingDebtor: duplicate,
-      });
-    }
+    const assertIdentityFree = async (client: Prisma.TransactionClient) => {
+      const duplicate = await this.findDuplicateInScope(tenantId, identity, scope?.debtor, undefined, client);
+      if (duplicate?.outsideViewScope) {
+        // Görünmeyen kaydın kimliği (id) de verilmez: kayda kimlik numarasıyla başvurulur (resolveIdentityReferences).
+        throw new ConflictException({
+          code: "DUPLICATE_IDENTITY",
+          message:
+            "Bu kimlik numarası büroda kayıtlı bir borçluya ait, ancak kayıt görünüm kapsamınızda değil. Yeni kayıt açılmadı. Borçluyu bir dosyaya eklemek için dosya açma ekranında \"Yeni Borçlu\" ile aynı kimlik numarasını girip kayıtlı borçluyla devam edin.",
+          outsideViewScope: true,
+        });
+      }
+      if (duplicate) {
+        throw new ConflictException({
+          code: "DUPLICATE_IDENTITY",
+          message: "Bu kimlik numarasına sahip borçlu zaten mevcut",
+          existingDebtor: duplicate,
+        });
+      }
+    };
+    await assertIdentityFree(db);
 
     // PR-D: KİMLİK YOK + benzer isim → otomatik merge/block YOK; İNSAN KARARI (review).
     // İki farklı "Ayşe Yılmaz" meşru olabilir → kullanıcı [mevcut kullan]/[ayrı kişi]/[vazgeç] seçer.
@@ -799,10 +813,12 @@ export class DebtorService {
     })();
 
     // Create debtor with addresses and estate heirs
-    const debtor = await db.debtor.create({
+    const write = (client: Prisma.TransactionClient) => client.debtor.create({
       data: {
         tenantId,
         ...debtorData,
+        birthDate,
+        deathDate,
         name,
         identityNo,
         addressIntakeMode,
@@ -828,6 +844,17 @@ export class DebtorService {
         estateHeirs: true,
       },
     });
+    // Kimlikli kayıt: kilit + kilit altında yeniden denetim + yazma TEK işlemde (eşzamanlı istek ikinci kaydı açamaz).
+    const lockedWrite = async (tx: Prisma.TransactionClient) => {
+      await lockDebtorIdentitiesInTx(tx, tenantId, Object.values(identity));
+      await assertIdentityFree(tx);
+      return write(tx);
+    };
+    const debtor = !Object.keys(identity).length
+      ? await write(db)
+      : txCtx
+        ? await lockedWrite(txCtx.tx)
+        : await this.prisma.$transaction(lockedWrite, DEBTOR_IDENTITY_TX_OPTIONS);
 
     // Task D1A: DEBTOR_CREATE audit (aktör YALNIZ auth context'ten; body/dto'dan türetilmez).
     // create() KENDİ transaction'ına sarılı DEĞİL (mevcut davranış korunur) → standalone log().
@@ -863,8 +890,11 @@ export class DebtorService {
   /// Çağrıldığı yerler:
   /// - DebtorController.update() → PUT /debtors/:id (userId req.user.id'den; Task D1A)
   /// </remarks>
-  async update(tenantId: string, id: string, dto: UpdateDebtorDto, actor?: AuditActor) {
+  async update(tenantId: string, id: string, input: UpdateDebtorDto, actor?: AuditActor) {
     const existing = await this.findOne(tenantId, id);
+    const dto: UpdateDebtorDto = { ...input };
+    const given = debtorIdentityOf(input);
+    for (const field of DEBTOR_IDENTITY_FIELDS) if (dto[field]) dto[field] = given[field];
 
     // If type is changing, validate new type requirements
     const newType = dto.type || existing.type;
@@ -892,14 +922,14 @@ export class DebtorService {
 
     const scope = actor ? await this.debtorViewScope(tenantId, actor.userId) : undefined; // FINAL R04 8-A
 
-    // Check for duplicates if identity number is changing
-    if (dto.tckn || dto.vkn || dto.detsisNo) {
-      const duplicate = await this.findDuplicateInScope(tenantId, {
-        type: newType as DebtorType,
-        tckn: dto.tckn,
-        vkn: dto.vkn,
-        detsisNo: dto.detsisNo,
-      }, scope?.debtor, id);
+    // Check for duplicates if identity number is changing. Numarası DEĞİŞMEYEN düzenleme denetlenmez: form kimliği her kayıtta yollar ve
+    // mevcut verideki mükerrer kayıtların telefonu / adresi de düzenlenebilmelidir; yeni mükerrerlik doğmaz.
+    const current = debtorIdentityOf(existing);
+    const changing: DebtorIdentity = {};
+    for (const field of DEBTOR_IDENTITY_FIELDS) if (given[field] && given[field] !== current[field]) changing[field] = given[field];
+    const identityChanging = Object.keys(changing).length > 0;
+    const assertIdentityFree = async (client: Prisma.TransactionClient) => {
+      const duplicate = await this.findDuplicateInScope(tenantId, changing, scope?.debtor, id, client);
       if (duplicate) {
         throw new ConflictException({
           // PR-U2: create ile tutarlı code (frontend yapısal ayırt etsin). confirmSimilarNameUpdate GEÇMEZ.
@@ -908,7 +938,8 @@ export class DebtorService {
           ...(duplicate.outsideViewScope ? { outsideViewScope: true } : { existingDebtor: duplicate }),
         });
       }
-    }
+    };
+    if (identityChanging) await assertIdentityFree(this.prisma);
 
     // Computed `name` ve `identityNo` TEK KAYNAK türevidir → her update'te mevcut+dto birleşiminden
     // YENİDEN hesaplanır (PR-D1). `??` ile yalnız dto'da gelmeyen alan mevcuttan alınır.
@@ -918,6 +949,8 @@ export class DebtorService {
     // (cross-case bildirim fan-out parametresi) — aralarında kod bağı yok.
     const { estateHeirs, confirmSimilarNameUpdate, sourceCaseId, ...debtorDto } = dto as any;
     const updateData: any = { ...debtorDto };
+    if (dto.birthDate !== undefined) updateData.birthDate = debtorDateInput(dto.birthDate, "Doğum tarihi");
+    if (dto.deathDate !== undefined) updateData.deathDate = debtorDateInput(dto.deathDate, "Ölüm tarihi");
 
     // DBND-D1: tip GERÇEKTEN değişiyorsa (existing.type !== newType), eski tipin yeni tipe ait
     // OLMAYAN alanlarını açıkça null'a çek. foreignFields kontrolü dto'nun yeni değer taşımasını
@@ -975,37 +1008,36 @@ export class DebtorService {
 
     // PR-D2b: estateHeirs gönderildiyse mirasçı listesini ATOMİK replace et (deleteMany+create
     // + scalar update aynı transaction'da → yarım güncelleme riski yok). Gönderilmezse dokunma.
-    let result;
-    if (estateHeirs !== undefined) {
-      result = await this.prisma.$transaction(async (tx) => {
-        await tx.estateHeir.deleteMany({ where: { debtorId: id } });
-        return tx.debtor.update({
-          where: { id },
-          data: {
-            ...updateData,
-            estateHeirs: {
-              create: (estateHeirs as any[]).map((h) => ({
-                name: h.name,
-                tckn: h.tckn || null,
-                address: h.address || "", // Zorunlu alan (şema)
-                city: h.city || null,
-                district: h.district || null,
-                shareRatio: h.shareRatio || null,
-                phone: h.phone || null,
-                email: h.email || null,
-              })),
-            },
-          },
-          include: { debtorAddresses: true, estateHeirs: true },
-        });
-      });
-    } else {
-      result = await this.prisma.debtor.update({
+    // Kimlik numarası değişiyorsa kilit + kilit altında yeniden denetim de aynı işlemdedir (eşzamanlı ekleme / düzenleme).
+    const write = async (tx: Prisma.TransactionClient) => {
+      if (identityChanging) {
+        await lockDebtorIdentitiesInTx(tx, tenantId, Object.values(changing));
+        await assertIdentityFree(tx);
+      }
+      if (estateHeirs !== undefined) await tx.estateHeir.deleteMany({ where: { debtorId: id } });
+      return tx.debtor.update({
         where: { id },
-        data: updateData,
+        data: estateHeirs === undefined ? updateData : {
+          ...updateData,
+          estateHeirs: {
+            create: (estateHeirs as any[]).map((h) => ({
+              name: h.name,
+              tckn: h.tckn || null,
+              address: h.address || "", // Zorunlu alan (şema)
+              city: h.city || null,
+              district: h.district || null,
+              shareRatio: h.shareRatio || null,
+              phone: h.phone || null,
+              email: h.email || null,
+            })),
+          },
+        },
         include: { debtorAddresses: true, estateHeirs: true },
       });
-    }
+    };
+    const result = identityChanging || estateHeirs !== undefined
+      ? await this.prisma.$transaction(write, DEBTOR_IDENTITY_TX_OPTIONS)
+      : await write(this.prisma);
 
     // Task D1A: DEBTOR_UPDATE audit (aktör YALNIZ auth context'ten; body/dto'dan türetilmez).
     // update() transaction'a sarılı DEĞİL (estateHeirs dalı hariç, o zaten kendi tx'inde) →
@@ -1537,7 +1569,7 @@ export class DebtorService {
 
   async checkDuplicate(tenantId: string, dto: CheckDuplicateDto, actorUserId?: string) {
     const scope = await this.debtorViewScope(tenantId, actorUserId); // FINAL R04 8-A
-    const duplicate = await this.findDuplicateInScope(tenantId, dto, scope?.debtor);
+    const duplicate = await this.findDuplicateInScope(tenantId, debtorIdentityOf(dto), scope?.debtor);
     if (duplicate?.outsideViewScope) return { isDuplicate: true, existingDebtor: null, outsideViewScope: true };
     return {
       isDuplicate: !!duplicate,
@@ -1547,20 +1579,20 @@ export class DebtorService {
 
   /**
    * Mükerrer kimlik denetimi büronun tamamına bakar (ikinci kayıt açılmasın); sonuç aktörün kapsamına göre daraltılır (FINAL R04 8-A):
-   * görünen kayıt varsa o döner, yalnız görünmeyen kayıt varsa ad / tür / kimlik no'suz işaret döner.
+   * görünen kayıt varsa o döner, yalnız görünmeyen kayıt varsa id / ad / tür / kimlik no'suz işaret döner.
    */
   private async findDuplicateInScope(
     tenantId: string,
-    dto: { type?: DebtorType; tckn?: string; vkn?: string; detsisNo?: string },
+    identity: DebtorIdentity,
     visibleDebtor: Prisma.DebtorWhereInput | undefined,
     excludeId?: string,
     db: Prisma.TransactionClient = this.prisma,
   ) {
-    const duplicate = await this.checkDuplicateInternal(tenantId, dto, excludeId, db);
+    const duplicate = await this.checkDuplicateInternal(tenantId, identity, excludeId, db);
     if (!duplicate) return null;
     if (!visibleDebtor) return { ...duplicate, outsideViewScope: undefined };
-    const shown = await this.checkDuplicateInternal(tenantId, dto, excludeId, db, visibleDebtor);
-    return shown ? { ...shown, outsideViewScope: undefined } : { id: duplicate.id, outsideViewScope: true as const };
+    const shown = await this.checkDuplicateInternal(tenantId, identity, excludeId, db, visibleDebtor);
+    return shown ? { ...shown, outsideViewScope: undefined } : { outsideViewScope: true as const };
   }
 
   private async debtorsInScope<T extends { id: string }>(
@@ -1574,38 +1606,22 @@ export class DebtorService {
 
   private async checkDuplicateInternal(
     tenantId: string,
-    dto: { type?: DebtorType; tckn?: string; vkn?: string; detsisNo?: string },
+    identity: DebtorIdentity,
     excludeId?: string,
     // DAR ATOMİKLİK: ortak transaction içinde çağrıldığında dedup okuması da AYNI client'tan.
     db: Prisma.TransactionClient = this.prisma,
     visibleDebtor?: Prisma.DebtorWhereInput,
   ) {
-    const conditions: any[] = [];
-
-    if (dto.tckn) {
-      conditions.push({ tckn: dto.tckn });
-    }
-    if (dto.vkn) {
-      conditions.push({ vkn: dto.vkn });
-    }
-    if (dto.detsisNo) {
-      conditions.push({ detsisNo: dto.detsisNo });
-    }
-
-    if (conditions.length === 0) return null;
-
-    const where: any = {
-      tenantId,
-      OR: conditions,
-      ...(visibleDebtor ? { AND: [visibleDebtor] } : {}),
-    };
-
-    if (excludeId) {
-      where.id = { not: excludeId };
-    }
+    const match = await debtorIdentityWhere(db, tenantId, identity);
+    if (!match) return null;
 
     return db.debtor.findFirst({
-      where,
+      where: {
+        ...match,
+        tenantId,
+        ...(visibleDebtor ? { AND: [visibleDebtor] } : {}),
+        ...(excludeId ? { id: { not: excludeId } } : {}),
+      },
       select: { id: true, name: true, type: true, identityNo: true },
     });
   }

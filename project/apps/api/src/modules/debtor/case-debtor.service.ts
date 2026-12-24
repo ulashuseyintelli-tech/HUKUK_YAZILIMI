@@ -19,7 +19,7 @@ import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/
 import type { AuditActor } from "@/modules/client/client.service";
 import { buildCaseDebtorFieldDiff } from "./case-debtor-audit.util";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
-import { assertHiddenDebtorsIdentified, CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE } from "./debtor-case-binding";
+import { assertHiddenDebtorsIdentified, CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE, resolveIdentityReferences } from "./debtor-case-binding";
 
 @Injectable()
 export class CaseDebtorService {
@@ -98,7 +98,7 @@ export class CaseDebtorService {
   /// - CaseDebtorController.addDebtorToCase() → POST /cases/:caseId/debtors (Dosyaya mevcut borçlu ekleme)
   /// - CaseDebtorService.bulkAddDebtorsToCase() → Çoklu borçlu ekleme
   /// </remarks>
-  async addDebtorToCase(tenantId: string, caseId: string, dto: AddDebtorToCaseDto, actorUserId?: string) {
+  async addDebtorToCase(tenantId: string, caseId: string, input: AddDebtorToCaseDto, actorUserId?: string) {
     // Verify case belongs to tenant
     const caseRecord = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
@@ -107,6 +107,11 @@ export class CaseDebtorService {
     if (!caseRecord) {
       throw new NotFoundException("Takip bulunamadı");
     }
+
+    // FINAL R04 8-A: görünmeyen kayıtlı borçluya id'siyle değil, kimlik numarasıyla başvurulur.
+    const visibleCase = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
+    const references = await resolveIdentityReferences(this.prisma, tenantId, [input], visibleCase);
+    const dto: AddDebtorToCaseDto = { ...input, debtorId: references.get(input.debtorId) ?? input.debtorId };
 
     // Verify debtor belongs to tenant
     const debtor = await this.prisma.debtor.findFirst({
@@ -119,7 +124,6 @@ export class CaseDebtorService {
     }
 
     // FINAL R04 8-A: görünmeyen borçlu ancak kimlik numarası bilinerek bağlanır (yoksa var olmayan borçluyla aynı 404).
-    const visibleCase = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
     const boundOutsideScope = (await assertHiddenDebtorsIdentified(this.prisma, tenantId, [dto], visibleCase)).length > 0;
 
     // Check if debtor already exists in case with same role
