@@ -1,5 +1,6 @@
 import { Injectable, OnModuleInit, Logger, Inject } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { addressRows } from '@/common/f03-read-fields';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -450,7 +451,7 @@ export class ValidationGateService implements OnModuleInit {
           debtors: {
             include: {
               debtor: {
-                include: { debtorAddresses: true, estateHeirs: true }
+                include: { debtorAddresses: addressRows(true), estateHeirs: true }
               }
             }
           },

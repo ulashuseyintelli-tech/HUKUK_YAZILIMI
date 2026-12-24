@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
-export { limited } from './f03-boundary';
+import { limited } from './f03-boundary';
+export { limited };
 
 // Only interactive F03 reads use these lists. Scope predicates remain in the services.
 // Filter keys can require SQL rights without appearing in an HTTP response.
@@ -52,6 +53,27 @@ export const clientStatementLine = {
   caseId: true, debit: true, credit: true, runningBalance: true,
   interestAmount: true, createdAt: true,
 } as const satisfies Prisma.ClientStatementLineSelect;
+
+/** Politika 07'nin DebtorAddress sütunları. FINAL R04 ile gelen karar ve köken sütunları listede yoktur. */
+const debtorAddress = {
+  id: true, debtorId: true, type: true, subType: true, addressType: true, addressCategory: true,
+  street: true, district: true, city: true, postalCode: true, country: true, fullText: true, rawAddress: true, addressHash: true,
+  source: true, sourceDetail: true, retrievedAt: true, evidenceId: true, evidenceType: true, notes: true,
+  isPrimary: true, isMernis: true, isCurrent: true, isCurrentCandidate: true, legalPriority: true, priorityScore: true,
+  confidenceLevel: true, confidenceScore: true, riskFlags: true, riskNotes: true,
+  verified: true, verifiedAt: true, verifiedSource: true, canApply21_2: true, tk21_2Applied: true,
+  tk21_2DoorPostDate: true, tk21_2MuhtarDate: true, tk21_2NoticeDate: true, createdAt: true, updatedAt: true,
+} as const satisfies Prisma.DebtorAddressSelect;
+
+/**
+ * Bütün adres satırını isteyen okumanın bağımsız değişkeni. Kısıtlı profilde yalnız okunabilen sütunları ister; gelmeyen karar
+ * sütunlarını addressLegalStatus UNAVAILABLE diye bildirir, "karar yok" saymaz.
+ */
+export const addressRows = <T extends true | Prisma.DebtorAddressFindManyArgs>(args: T): T => {
+  if (!limited) return args;
+  const { include, ...rest }: Prisma.DebtorAddressFindManyArgs = args === true ? {} : args;
+  return { ...rest, select: { ...debtorAddress, ...include } } as unknown as T;
+};
 
 export const notificationWithCase = { ...notificationQueue, case: { select: { fileNumber: true } } } as const;
 export const unmatched = {

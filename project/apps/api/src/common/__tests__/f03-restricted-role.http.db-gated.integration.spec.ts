@@ -64,10 +64,26 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     return { userId: user.id, lawyerId: card.id, email, token: login.body.token as string };
   }
 
+  /**
+   * Politika 07 bu tabloları sütun sütun verir: DebtorAddress'in FINAL R04 ile gelen altı sütunu listede yoktur ve bu profilde okunamaz;
+   * EstateHeir, Asset ve DebtorCommunication'ın bugünkü bütün sütunları listededir.
+   */
+  const NEW_ADDRESS_COLUMNS = ['serviceEligibility', 'tk21_2Eligibility', 'eligibilityBasis', 'eligibilityDecidedAt', 'eligibilityDecidedById', 'recordedOrigin'];
+  async function narrowAddressRights() {
+    for (const [table, closed] of [['DebtorAddress', NEW_ADDRESS_COLUMNS], ['EstateHeir', []], ['Asset', []], ['DebtorCommunication', []]] as const) {
+      const rows = await db.$queryRaw<{ name: string }[]>`SELECT column_name AS name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ${table}`;
+      const open = rows.map((row) => row.name).filter((name) => !(closed as readonly string[]).includes(name));
+      expect(open).toHaveLength(rows.length - closed.length);
+      await db.$executeRawUnsafe(`REVOKE SELECT ON public."${table}" FROM "${role}"`);
+      await db.$executeRawUnsafe(`GRANT SELECT (${open.map((name) => `"${name}"`).join(', ')}) ON public."${table}" TO "${role}"`);
+    }
+  }
+
   beforeAll(async () => {
     // Tek kullanımlık test veritabanı: yarıda kalmış bir koşunun şeması varsa temizlenir.
     await db.$executeRawUnsafe('DROP SCHEMA IF EXISTS f03_guard CASCADE');
     await f03.create();
+    await narrowAddressRights();
     Object.assign(process.env, { DATABASE_URL: f03.url, HUKUK_F03_LIMITED_WRITES: '1', HUKUK_INTERACTIVE_ONLY: '1', JWT_SECRET: randomUUID() + randomUUID() });
     restricted = new PrismaClient({ datasources: { db: { url: f03.url } }, log: [{ emit: 'event', level: 'query' }, { emit: 'event', level: 'error' }] });
     restricted.$on('query', (event) => { statements.push(event.query); });
@@ -403,28 +419,47 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       expect(refused.join()).toContain('permission denied for table UyapRequestLog');
     });
 
-    it('yeni adres sütunları eski borçlu ekranlarını kapatmaz; adres geçmişini okuyan yeni uçlar 403 verir (FINAL R04 ADR-1 / ADR-3)', async () => {
+    it('yeni adres sütunları eski borçlu ekranlarını kapatmaz; okunamayan karar söylenir; geçmişi okuyan yeni uçlar 403 verir (FINAL R04 ADR-1 / ADR-3)', async () => {
       const link = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
-      const address = await db.debtorAddress.create({ data: { debtorId: link.debtorId, type: 'DECLARED', source: 'CLIENT', street: 'Sentetik Sokak 1', city: 'Ankara' } });
+      const address = await db.debtorAddress.create({
+        data: { debtorId: link.debtorId, type: 'MERNIS', source: 'CLIENT', street: 'Sentetik Sokak 1', city: 'Ankara', serviceEligibility: 'NOT_ELIGIBLE', tk21_2Eligibility: 'NOT_APPLICABLE' },
+      });
+      const tebligat = await db.tebligat.create({
+        data: {
+          tenantId, caseId, caseDebtorId: link.id, addressId: address.id, tebligatType: 'ODEME_EMRI', addressType: 'MERNIS', addressText: 'Sentetik Sokak 1', recipientName: 'Sentetik', channel: 'PTT',
+          status: 'MUHTARLIGA_BIRAKILDI', pttResult: 'MUHTARLIGA_BIRAKILDI', tk21Type: 'TK_21_2',
+        },
+      });
       try {
         await sent();
         const denied: Record<string, unknown> = {};
-        for (const path of ['/debtors/:debtorId', '/debtors/:debtorId/addresses', '/debtors/case/:caseId', '/debtors/case/:caseId/:linkId', '/cases/:caseId/debtors', '/cases/:caseId']) {
+        const bodies: Record<string, any> = {};
+        for (const path of [
+          '/debtors', '/debtors/:debtorId', '/debtors/:debtorId/addresses', '/debtors/case/:caseId', '/debtors/case/:caseId/:linkId', '/cases/:caseId/debtors', '/cases/:caseId',
+          '/tebligat/case/:caseId', '/tebligat/case-debtor/:linkId', '/template-engine/takip-talebi/case/:caseId', '/uyap/xml/case/:caseId',
+        ]) {
           const response = await call('GET', path.replace(':debtorId', link.debtorId).replace(':caseId', caseId).replace(':linkId', link.id));
           const tables = [...(await sent()).refusals.join().matchAll(/permission denied for (\w+ \w+)/g)].map((match) => match[1]);
           denied[path] = response.status === 200 && !tables.length ? 200 : [response.status, ...new Set(tables)];
+          bodies[path] = response.body?.data ?? response.body;
         }
-        // Borçlu kartı ve adres listesi bu profilde önceden de kapalıdır; nedenleri belgeli okuma listesinde olmayan eski tablolardır.
+        // Adres listesi bu profilde önceden de kapalıdır: tebligat geçmişi belgeli okuma listesinde yoktur.
         expect(denied).toEqual({
-          '/cases/:caseId': 200, '/cases/:caseId/debtors': 200, '/debtors/case/:caseId': 200, '/debtors/case/:caseId/:linkId': 200,
-          '/debtors/:debtorId': [403, 'table EstateHeir'], '/debtors/:debtorId/addresses': [403, 'table ServiceHistory'],
+          '/debtors': 200, '/debtors/:debtorId': 200, '/debtors/:debtorId/addresses': [403, 'table ServiceHistory'], '/debtors/case/:caseId': 200, '/debtors/case/:caseId/:linkId': 200,
+          '/cases/:caseId/debtors': 200, '/cases/:caseId': 200, '/tebligat/case/:caseId': 200, '/tebligat/case-debtor/:linkId': 200,
+          '/template-engine/takip-talebi/case/:caseId': 200, '/uyap/xml/case/:caseId': 200,
         });
+        // Karar kayıtlı ama okunamıyor: ne "belirlenmedi" ne de elverişli gibi görünür; kullanılan adres uyarı taşır.
+        expect(bodies['/debtors/:debtorId'].debtorAddresses.find((row: any) => row.id === address.id)).toMatchObject({ street: 'Sentetik Sokak 1', serviceEligibility: 'UNAVAILABLE', tk21_2Eligibility: 'UNAVAILABLE' });
+        expect(bodies['/debtors/case/:caseId/:linkId'].selectedAddressWarning).toContain('okunamıyor');
+        expect(bodies['/uyap/xml/case/:caseId'].addressWarnings.join()).toContain('okunamıyor');
         for (const path of [`/addresses/${address.id}/changes`, `/debtors/${link.debtorId}/deleted-addresses`]) {
           const response = await call('GET', path);
           expect({ path, status: response.status, body: response.body }).toEqual({ path, status: 403, body: ROLE_REFUSED });
-          expect((await sent()).refusals.join()).toContain('permission denied for table DebtorAddressHistory');
+          expect((await sent()).refusals.join()).toContain('permission denied for table DebtorAddress'); // adresin kendisi ya da geçmişi
         }
       } finally {
+        await db.tebligat.delete({ where: { id: tebligat.id } });
         await db.debtorAddress.delete({ where: { id: address.id } });
       }
     });

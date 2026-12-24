@@ -2,6 +2,7 @@ import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from "@nes
 import type { Request, Response } from "express";
 import { map, Observable } from "rxjs";
 import { PrismaService } from "@/prisma/prisma.service";
+import { addressRows } from "@/common/f03-read-fields";
 import { AddressSelectionWarningCode, effectiveDebtorAddress } from "./address-verification-basis";
 
 /** İndirilen belgenin yanıt başlığı: yalnız uyarı kodları (ad ya da adres taşımaz). */
@@ -16,7 +17,7 @@ export async function caseAddressWarnings(
   const rows = await prisma.caseDebtor.findMany({
     where: { caseId, case: { tenantId }, lifecycleStatus: "ACTIVE" },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    include: { debtor: { include: { debtorAddresses: true } }, selectedAddress: true },
+    include: { debtor: { include: { debtorAddresses: addressRows(true) } }, selectedAddress: addressRows(true) },
   });
   return rows.flatMap((row) => {
     const { warning } = effectiveDebtorAddress(row, row.debtor.debtorAddresses);

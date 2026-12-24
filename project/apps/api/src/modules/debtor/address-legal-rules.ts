@@ -1,4 +1,5 @@
 import { AddressType, LegalPriority } from "@prisma/client";
+import { limited } from "@/common/f03-boundary";
 
 /** Adres türünün TK 21/2 adaylığı ve tebligat sırası (FINAL R04 §3; tek tanım yeri). Yeni tür sınıflanmadan derlenmez. */
 const TYPE_RULES: Record<AddressType, { canApply21_2: boolean; legalPriority: LegalPriority }> = {
@@ -14,9 +15,11 @@ const TYPE_RULES: Record<AddressType, { canApply21_2: boolean; legalPriority: Le
 const UNDETERMINED = "UNDETERMINED";
 export const SERVICE_ELIGIBILITY = ["ELIGIBLE", "NOT_ELIGIBLE"] as const;
 export const TK21_2_ELIGIBILITY = ["APPLICABLE", "NOT_APPLICABLE"] as const;
-type Decided<T extends readonly string[]> = T[number] | typeof UNDETERMINED;
+/** Kısıtlı profil karar sütunlarını okuyamaz (addressRows): karar olup olmadığı bilinmiyor. */
+export const UNAVAILABLE = "UNAVAILABLE";
+type Decided<T extends readonly string[]> = T[number] | typeof UNDETERMINED | typeof UNAVAILABLE;
 const decided = <T extends readonly string[]>(allowed: T, value?: string | null): Decided<T> =>
-  allowed.includes(value ?? "") ? (value as T[number]) : UNDETERMINED;
+  allowed.includes(value ?? "") ? (value as T[number]) : limited && value === undefined ? UNAVAILABLE : UNDETERMINED;
 
 export interface AddressLegalStatus {
   /** Borçlunun kendi adresi mi: doğrulandı / doğrulanmadı / kurum yanıtına göre başka kişinin ya da kime ait olduğu belirsiz */

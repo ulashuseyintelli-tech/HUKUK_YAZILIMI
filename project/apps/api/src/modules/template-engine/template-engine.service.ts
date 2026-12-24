@@ -27,6 +27,7 @@ import {
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
+import { addressRows } from '@/common/f03-read-fields';
 import { FeeEngineService } from '../fee-engine/fee-engine.service';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
@@ -479,11 +480,11 @@ export class TemplateEngineService {
           include: { 
             debtor: {
               include: {
-                debtorAddresses: true,
+                debtorAddresses: addressRows(true),
                 estateHeirs: true,
               }
             },
-            selectedAddress: true,
+            selectedAddress: addressRows(true),
           } 
         }, 
         dues: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },

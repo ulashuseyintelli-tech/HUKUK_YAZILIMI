@@ -4,9 +4,10 @@ import {
   BadRequestException,
   Logger,
 } from "@nestjs/common";
-import { DebtorType, Prisma } from "@prisma/client";
+import { DebtorType, Prisma, Tebligat } from "@prisma/client";
 import { randomUUID } from "crypto";
 import { PrismaService } from "../../prisma/prisma.service";
+import { limited } from "@/common/f03-boundary";
 import { DebtorService } from "../debtor/debtor.service";
 import { addressFullText } from "../debtor/address-edit";
 import { foldField } from "@/common/address-hash.util";
@@ -147,13 +148,15 @@ export class TebligatService {
 
   /**
    * Liste satırına `tk21_2ReviewRequired` ekler: posta sonucu "TK 21/2 uygulanamaz" kararıyla çelişiyor, ekran sonucu yeniden girdirir.
-   * İki hâl: rejim karar yüzünden hiç yazılmadı, ya da rejim yazıldıktan sonra bu karar verildi.
+   * İki hâl: rejim karar yüzünden hiç yazılmadı, ya da rejim yazıldıktan sonra bu karar verildi. İkincisi kararı okur; kısıtlı profil
+   * kararı okuyamaz ve posta sonucu da yazamaz, orada yalnız birincisi işaretlenir.
    */
-  private async withTk212Review<T extends { status: string; pttResult?: string | null; tk21Type?: string | null; nextAction?: string | null }>(tenantId: string, rows: T[]) {
+  private async withTk212Review<T extends object>(tenantId: string, rows: T[]) {
     return Promise.all(rows.map(async (row) => {
-      const awaiting = Object.entries(AWAITING_TK21_2_REVIEW).every(([field, value]) => (row[field as keyof T] ?? null) === value);
-      const contradicted = row.status === TebligatStatus.MUHTARLIGA_BIRAKILDI && row.tk21Type === Tk21Type.TK_21_2;
-      return { ...row, tk21_2ReviewRequired: awaiting || (contradicted && (await this.tk21_2Refused(tenantId, row as any))) };
+      const awaiting = Object.entries(AWAITING_TK21_2_REVIEW).every(([field, value]) => ((row as Record<string, unknown>)[field] ?? null) === value);
+      const tebligat = row as unknown as Tebligat;
+      const contradicted = !limited && tebligat.status === "MUHTARLIGA_BIRAKILDI" && tebligat.tk21Type === "TK_21_2";
+      return { ...row, tk21_2ReviewRequired: awaiting || (contradicted && (await this.tk21_2Refused(tenantId, tebligat))) };
     }));
   }
 

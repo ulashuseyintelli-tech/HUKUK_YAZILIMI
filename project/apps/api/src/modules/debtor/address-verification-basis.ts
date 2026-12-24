@@ -1,6 +1,6 @@
 import { AddressSource, AddressType } from "@prisma/client";
 import { foldField } from "@/common/address-hash.util";
-import { addressLegalStatus, AddressLegalStatus, typeDerivedFields, usableByDefault } from "./address-legal-rules";
+import { addressLegalStatus, AddressLegalStatus, typeDerivedFields, UNAVAILABLE, usableByDefault } from "./address-legal-rules";
 
 /**
  * Elle doğrulamanın `DebtorAddress.verifiedSource` dayanağı (FINAL R03 düzeltmesi 2-C, Y-30). Sütunun öteki değerleri: 'FIELD' (saha),
@@ -178,13 +178,18 @@ export const initialAddressSelection = (
   return selectedAddressId ? { selectedAddressId, selectedAddressSource: "SYSTEM" } : {};
 };
 
-export type AddressSelectionWarningCode = "SYSTEM_SELECTION_REPLACED" | "SELECTION_NOT_USABLE" | "SELECTION_SOURCE_UNKNOWN" | "NO_USABLE_ADDRESS";
+const unreadable = (address?: AddressRow): { code: AddressSelectionWarningCode; message: string } | undefined =>
+  address && addressVerificationFields(address).serviceEligibility === UNAVAILABLE
+    ? { code: "DECISION_UNAVAILABLE", message: "Adres uyarısı: kullanılan adresin tebligata elverişlilik kararı bu profilde okunamıyor; elverişsiz kararı kayıtlı olabilir." }
+    : undefined;
+
+export type AddressSelectionWarningCode = "SYSTEM_SELECTION_REPLACED" | "SELECTION_NOT_USABLE" | "SELECTION_SOURCE_UNKNOWN" | "NO_USABLE_ADDRESS" | "DECISION_UNAVAILABLE";
 
 /**
  * Dosya borçlusunun gerçekte kullanılacak adresi (FINAL R04 ADR-3; belge, UYAP çıktısı, haciz öncesi denetim ve ekranın tek kuralı).
  * Sistemin seçtiği adres sonradan elverişsiz bulunursa ya da borçlununki sayılmazsa kullanılmaz, yerine varsayılan adres geçer.
  * Kullanıcının açık seçimi engellenmez (K6); kimin seçtiği bilinmeyen eski seçim de değiştirilmez. Seçim yokken kayıtlı adreslerin hiçbiri
- * kullanılamıyorsa adres boş kalır. Bu hâllerin hepsi uyarı taşır; hiç adresi olmayan borçluda uyarı yoktur (eksiklik kayıttadır).
+ * kullanılamıyorsa adres boş kalır. Kararı okunamayan adres (kısıtlı profil) kullanılır ama elverişli sayılmaz. Bu hâllerin hepsi uyarı taşır; hiç adresi olmayan borçluda uyarı yoktur (eksiklik kayıttadır).
  */
 export function effectiveDebtorAddress<A extends AddressRow & { isPrimary?: boolean; createdAt?: Date }>(
   selection: Selection<A>,
@@ -193,10 +198,10 @@ export function effectiveDebtorAddress<A extends AddressRow & { isPrimary?: bool
   const { selectedAddress: selected, selectedAddressSource: source } = selection;
   if (!selected) {
     const address = defaultDebtorAddress(addresses);
-    if (address || !addresses?.length) return { address };
+    if (address || !addresses?.length) return { address, warning: unreadable(address) };
     return { warning: { code: "NO_USABLE_ADDRESS", message: "Adres uyarısı: borçlunun kullanılabilen adresi yok, adres boş bırakıldı. Kayıtlı adresler tebligata elverişsiz ya da borçlunun kendi adresi sayılmıyor." } };
   }
-  if (isUsable(selected)) return { address: selected };
+  if (isUsable(selected)) return { address: selected, warning: unreadable(selected) };
   const { responseOrigin } = addressVerificationFields(selected);
   const reason = responseOrigin ? `borçlunun kendi adresi sayılmıyor (${responseOrigin})` : "tebligata elverişsiz kararı kayıtlı";
   if (source === "SYSTEM") {

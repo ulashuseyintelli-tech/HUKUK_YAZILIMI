@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, ConflictException, BadRequestException, 
 import { lockPeople } from "../office-lifecycle/lifecycle-locks";
 import { lockK73CaseSubjectsInTx, revokeLostK73ScopesInTx } from '../client/client-special-category-access';
 import { PrismaService } from "@/prisma/prisma.service";
+import { addressRows } from "@/common/f03-read-fields";
 import { assertNotOffboardingInTx, lastLifecycleAction } from "../office-lifecycle/access-state";
 import { buildCheckPenaltySummary, type CheckInstrumentRow, type CheckPenaltyItemRow } from "./check-penalty-summary";
 import { hasPendingCheckPenaltyFormation } from "../claim-item/formation-cek/check-penalty-formation-status";
@@ -4480,10 +4481,10 @@ export class CaseService {
         debtor: {
           include: {
             estateHeirs: true,
-            debtorAddresses: true,
+            debtorAddresses: addressRows(true),
           },
         },
-        selectedAddress: true,
+        selectedAddress: addressRows(true),
       },
       orderBy: { createdAt: "asc" },
     });

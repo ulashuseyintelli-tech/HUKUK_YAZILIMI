@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { addressRows } from '@/common/f03-read-fields';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { create } from 'xmlbuilder2';
@@ -750,8 +751,8 @@ export class UyapXmlService {
         debtors: { 
           where: { lifecycleStatus: 'ACTIVE' },
           include: { 
-            debtor: { include: { debtorAddresses: true } },
-            selectedAddress: true,
+            debtor: { include: { debtorAddresses: addressRows(true) } },
+            selectedAddress: addressRows(true),
           } 
         },
         claimItems: true,

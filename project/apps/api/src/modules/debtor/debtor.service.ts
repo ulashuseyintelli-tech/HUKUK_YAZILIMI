@@ -11,6 +11,7 @@ import {
   Optional,
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
+import { addressRows } from "@/common/f03-read-fields";
 import { lockTaskProducerActor } from "../task/task-producer-actor";
 import { lockProducerTask, reopenOperationalTask } from "../task/operational-task-reopen";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
@@ -606,7 +607,7 @@ export class DebtorService {
       this.prisma.debtor.findMany({
         where,
         include: {
-          debtorAddresses: true,
+          debtorAddresses: addressRows(true),
           estateHeirs: true,
           _count: { select: { caseDebtors: true, assets: true } },
         },
@@ -639,12 +640,12 @@ export class DebtorService {
     const debtor = await this.prisma.debtor.findFirst({
       where: { id, tenantId },
       include: {
-        debtorAddresses: { orderBy: { isPrimary: "desc" } },
+        debtorAddresses: addressRows({ orderBy: { isPrimary: "desc" } }),
         estateHeirs: true,
         caseDebtors: {
           include: {
             case: { select: { id: true, fileNumber: true, status: true, caseStatus: true } },
-            selectedAddress: true,
+            selectedAddress: addressRows(true),
           },
         },
         assets: true,
@@ -675,13 +676,13 @@ export class DebtorService {
     const debtor = await this.prisma.debtor.findFirst({
       where: { id, tenantId },
       include: {
-        debtorAddresses: { orderBy: { isPrimary: "desc" } },
+        debtorAddresses: addressRows({ orderBy: { isPrimary: "desc" } }),
         estateHeirs: true,
         caseDebtors: {
           where: { case: caseFilter },
           include: {
             case: { select: { id: true, fileNumber: true, status: true, caseStatus: true } },
-            selectedAddress: true,
+            selectedAddress: addressRows(true),
           },
         },
         assets: true,
@@ -2100,10 +2101,10 @@ export class DebtorService {
       include: {
         debtor: {
           include: {
-            debtorAddresses: { orderBy: { isPrimary: "desc" } }, // seçili adres yoksa varsayılanı ayrıntı ekranıyla aynı kural bulur
+            debtorAddresses: addressRows({ orderBy: { isPrimary: "desc" } }), // seçili adres yoksa varsayılanı ayrıntı ekranıyla aynı kural bulur
           },
         },
-        selectedAddress: true,
+        selectedAddress: addressRows(true),
       },
       orderBy: [
         { role: "asc" },
@@ -2227,10 +2228,10 @@ export class DebtorService {
       include: {
         debtor: {
           include: {
-            debtorAddresses: { orderBy: { isPrimary: "desc" } },
+            debtorAddresses: addressRows({ orderBy: { isPrimary: "desc" } }),
           },
         },
-        selectedAddress: true,
+        selectedAddress: addressRows(true),
       },
     });
 

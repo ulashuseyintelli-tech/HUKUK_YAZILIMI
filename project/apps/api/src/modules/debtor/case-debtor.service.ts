@@ -6,6 +6,7 @@ import {
   ForbiddenException,
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
+import { addressRows } from "@/common/f03-read-fields";
 import { TebligatStatus } from "@prisma/client";
 import {
   AddDebtorToCaseDto,
@@ -81,9 +82,9 @@ export class CaseDebtorService {
       where: { caseId, lifecycleStatus: "ACTIVE" },
       include: {
         debtor: {
-          include: { debtorAddresses: true },
+          include: { debtorAddresses: addressRows(true) },
         },
-        selectedAddress: true,
+        selectedAddress: addressRows(true),
       },
       orderBy: { createdAt: "asc" },
     });

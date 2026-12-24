@@ -6,6 +6,7 @@ import {
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
+import { addressRows } from "@/common/f03-read-fields";
 import { findOrCreateDebtorAddress } from "@/common/address-hash.util"; // RFA-006 adres dedup
 import {
   AddressType,
@@ -343,7 +344,7 @@ export class AddressService {
       throw new NotFoundException("Borçlu bulunamadı");
     }
 
-    const addresses = await this.prisma.debtorAddress.findMany({
+    const addresses = await this.prisma.debtorAddress.findMany(addressRows({
       where: { debtorId },
       orderBy: [
         { isPrimary: "desc" },
@@ -357,7 +358,7 @@ export class AddressService {
           take: 1,
         },
       },
-    });
+    }));
 
     return addresses.map((addr) => this.toDTO(addr, addr.serviceHistory[0]));
   }
