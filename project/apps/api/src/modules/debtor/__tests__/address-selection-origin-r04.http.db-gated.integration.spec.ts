@@ -232,6 +232,22 @@ describeDb("FINAL R04 §3 — adres kökeni, seçim kaynağı, silme geçmişi (
       expect(await outputs(d)).toMatchObject({ document: "", uyap: undefined, detail: undefined, ...warned("sistemin seçtiği"), gate: expect.arrayContaining(["INTEL_NO_ADDRESS"]) });
     });
 
+    it.each([
+      ["hepsi elverişsiz", [{ serviceEligibility: "NOT_ELIGIBLE", isPrimary: true }, { serviceEligibility: "NOT_ELIGIBLE" }]],
+      ["biri yakınının, öteki elverişsiz", [LEGACY_FOREIGN, { serviceEligibility: "NOT_ELIGIBLE" }]],
+    ])("seçim yokken kullanılabilen adres de yoksa adres boş kalır ve bu, çıktıda söylenir: %s", async (_label, rows) => {
+      const d = await debtor();
+      for (const extra of rows) await address(d.id, extra);
+      await reattach(d);
+      expect(await link(d.link)).toMatchObject({ selectedAddressId: null, selectedAddressSource: null });
+      expect(await outputs(d)).toMatchObject({ document: "", uyap: undefined, detail: undefined, ...warned("kullanılabilen adresi yok"), gate: ["INTEL_NO_ADDRESS"] });
+      const gate = await service(ValidationGateService).checkPreHacizIntelligence(w.tA, w.c.c4);
+      expect(gate.warnings.find((x: any) => x.path === `debtor.${d.id}` && x.id === "INTEL_NO_ADDRESS").message).not.toContain("kayıtlı adresi yok");
+      expect((await get(`/uyap/xml/case/${w.c.c4}/download`)).headers["x-adres-uyari"]).toContain("NO_USABLE_ADDRESS");
+      const second = await address(d.id);
+      expect(await outputs(d)).toMatchObject({ document: (await row(second)).street, warning: undefined, outputWarnings: [], gate: [] });
+    });
+
     it("kullanıcının açık seçimi engellenmez ve değiştirilmez; elverişsizliği her çıktıda uyarılır (K6)", async () => {
       const { d, chosen, chosenText } = await refusedLater();
       expect((await post(`/case-debtors/${d.link}/active-address`, { addressId: chosen })).status).toBeLessThan(300);

@@ -178,19 +178,24 @@ export const initialAddressSelection = (
   return selectedAddressId ? { selectedAddressId, selectedAddressSource: "SYSTEM" } : {};
 };
 
-export type AddressSelectionWarningCode = "SYSTEM_SELECTION_REPLACED" | "SELECTION_NOT_USABLE" | "SELECTION_SOURCE_UNKNOWN";
+export type AddressSelectionWarningCode = "SYSTEM_SELECTION_REPLACED" | "SELECTION_NOT_USABLE" | "SELECTION_SOURCE_UNKNOWN" | "NO_USABLE_ADDRESS";
 
 /**
  * Dosya borçlusunun gerçekte kullanılacak adresi (FINAL R04 ADR-3; belge, UYAP çıktısı, haciz öncesi denetim ve ekranın tek kuralı).
  * Sistemin seçtiği adres sonradan elverişsiz bulunursa ya da borçlununki sayılmazsa kullanılmaz, yerine varsayılan adres geçer.
- * Kullanıcının açık seçimi engellenmez (K6); kimin seçtiği bilinmeyen eski seçim de değiştirilmez. Üç hâl de uyarı taşır.
+ * Kullanıcının açık seçimi engellenmez (K6); kimin seçtiği bilinmeyen eski seçim de değiştirilmez. Seçim yokken kayıtlı adreslerin hiçbiri
+ * kullanılamıyorsa adres boş kalır. Bu hâllerin hepsi uyarı taşır; hiç adresi olmayan borçluda uyarı yoktur (eksiklik kayıttadır).
  */
 export function effectiveDebtorAddress<A extends AddressRow & { isPrimary?: boolean; createdAt?: Date }>(
   selection: Selection<A>,
   addresses?: A[] | null,
 ): { address?: A; warning?: { code: AddressSelectionWarningCode; message: string } } {
   const { selectedAddress: selected, selectedAddressSource: source } = selection;
-  if (!selected) return { address: defaultDebtorAddress(addresses) };
+  if (!selected) {
+    const address = defaultDebtorAddress(addresses);
+    if (address || !addresses?.length) return { address };
+    return { warning: { code: "NO_USABLE_ADDRESS", message: "Adres uyarısı: borçlunun kullanılabilen adresi yok, adres boş bırakıldı. Kayıtlı adresler tebligata elverişsiz ya da borçlunun kendi adresi sayılmıyor." } };
+  }
   if (isUsable(selected)) return { address: selected };
   const { responseOrigin } = addressVerificationFields(selected);
   const reason = responseOrigin ? `borçlunun kendi adresi sayılmıyor (${responseOrigin})` : "tebligata elverişsiz kararı kayıtlı";

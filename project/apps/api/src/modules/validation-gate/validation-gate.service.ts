@@ -167,12 +167,13 @@ export class ValidationGateService implements OnModuleInit {
       }
 
       // FINAL R04 ADR-3: elverişsiz ya da borçlununki sayılmayan seçili adres sessizce hedef olmaz.
-      if (addressWarning) pushSignal(`INTEL_ADDRESS_${addressWarning.code}`, addressWarning.message);
+      if (addressWarning && addressWarning.code !== 'NO_USABLE_ADDRESS') pushSignal(`INTEL_ADDRESS_${addressWarning.code}`, addressWarning.message);
 
       if (!addr) {
         // YENİ (D4e-5/D5-Q1 FIX): adressiz borçlu artık SESSİZ değil. Adres-ekseni sinyalleri (S2/S3)
         // değerlendirilemez; kök sinyal INTEL_NO_ADDRESS (YÜKSEK).
-        pushSignal('INTEL_NO_ADDRESS', 'Borçlunun kayıtlı adresi yok; haciz hedef adresi belirsiz.');
+        const missing = cd.debtor?.debtorAddresses?.length ? 'Borçlunun kullanılabilen adresi yok' : 'Borçlunun kayıtlı adresi yok';
+        pushSignal('INTEL_NO_ADDRESS', `${missing}; haciz hedef adresi belirsiz.`);
       } else {
         // S2: e-tebligat (UETS/KEP) teslim AMA o adres için fiziksel VERIFIED_PRESENT yok.
         const channel = (cd as any).serviceChannel;

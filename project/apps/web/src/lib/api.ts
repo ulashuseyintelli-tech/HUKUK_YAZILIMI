@@ -242,6 +242,7 @@ export interface ExpensePaymentReversalResult {
 const ADDRESS_WARNING_TEXTS: Record<string, string> = {
   SYSTEM_SELECTION_REPLACED: "Sistemin seçtiği adres kullanılamadığı için yerine borçlunun başka adresi kullanıldı ya da adres boş bırakıldı.",
   SELECTION_NOT_USABLE: "Kullanıcının seçtiği adres tebligata elverişsiz ya da borçluya ait sayılmıyor; belgede bu adres kullanıldı.",
+  NO_USABLE_ADDRESS: "Borçlunun kayıtlı adresleri tebligata elverişsiz ya da borçluya ait sayılmıyor; belgede adres boş bırakıldı.",
   SELECTION_SOURCE_UNKNOWN: "Kimin seçtiği kayıtlı olmayan bir adres tebligata elverişsiz ya da borçluya ait sayılmıyor; belgede bu adres kullanıldı.",
 };
 
