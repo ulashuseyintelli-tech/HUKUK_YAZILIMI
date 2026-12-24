@@ -3,7 +3,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
-import { assertJournalReportExpensesVisible } from '../client-settlement/expense-visibility';
+import { assertStatementOffsetExpensesVisible } from '../client-settlement/expense-visibility';
 import { AccountingJournalFinancialStatementProjectionService } from './accounting-journal-financial-statement.projection.service';
 import type {
   FinancialStatementDateBasis,
@@ -59,10 +59,11 @@ export class AccountingJournalFinancialStatementController {
     @CurrentUser('id') actorUserId?: string,
   ): Promise<FinancialStatementReadReport> {
     const request = buildFinancialStatementRequest(tenantId, query);
-    const { caseId, clientId, caseClientId } = request.scope;
-    // Y-84: müvekkil borcu satırı mahsup edilen masrafın tutarını taşır; mizanın dosya / müvekkil süzgeciyle aynı kural.
-    await assertJournalReportExpensesVisible(this.prisma, this.caseViewScope, actorUserId, { tenantId, caseId, clientId, caseClientId: caseClientId ?? undefined });
-    return this.projection.getClientCaseStatement(request);
+    const report = await this.projection.getClientCaseStatement(request);
+    // Y-84: bu ekstreye masraf tutarı yalnız mahsupla girer; giren mahsuplardan birinin masrafı bile gizliyse 403 (satır düşürülmez).
+    // Okumadan SONRA sorulur: arada yazılan mahsubun tutarı yanıta girmez.
+    await assertStatementOffsetExpensesVisible(this.prisma, this.caseViewScope, tenantId, actorUserId, () => this.projection.expenseRequestIdsOf(request));
+    return report;
   }
 }
 

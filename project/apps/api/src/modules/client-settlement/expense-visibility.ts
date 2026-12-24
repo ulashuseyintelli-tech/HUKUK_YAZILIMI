@@ -143,7 +143,7 @@ export const JOURNAL_REPORT_EXPENSE_SCOPE_DENIED = {
  * inebilir: o zaman küme büronun bütün talepleridir. Süzgeçsiz istek yalnız parametresiz istektir; sunucu varsayılan tarih aralığı
  * uygulamaz, bu yüzden açıkça verilen her tarih sınırı daraltma sayılır. Yeni eklenen süzgeç kendiliğinden bu kurala girer.
  * Süzgeç yoksa ya da bayrak kapalıysa sorgu yok. Dosya kapsamı (`assertJournalReportFilterScope`) ÖNCE aranır.
- * Callers: AccountingJournalTrialBalanceController, AccountingJournalCutoverReadinessController, AccountingJournalFinancialStatementController.
+ * Callers: AccountingJournalTrialBalanceController, AccountingJournalCutoverReadinessController.
  */
 export async function assertJournalReportExpensesVisible(
   prisma: PrismaService | undefined,
@@ -176,6 +176,26 @@ export async function assertJournalReportExpensesVisible(
         })
       : [];
     return { tenantId, OR: [{ AND: own }, { id: { in: offsets.map((offset) => offset.expenseRequestId) } }] };
+  });
+}
+
+/**
+ * Y-84 — dosya ekranındaki müvekkil ekstresi (yalnız müvekkil borcu hesabı) masraf tutarını ancak mahsup satırıyla taşır. Sayılan küme
+ * ekstreye GERÇEKTEN giren masraflardır: mahsup edilmemiş gizli talep ekstreyi kapatmaz; giren biri gizliyse 403, satır düşürülüp yanlış
+ * bakiye verilmez. `null` (masrafı bulunamayan mahsup) kısıtlayıcı yönde sayılır. Bayrak kapalı ya da büro geneli izin → sorgu yok.
+ * Callers: AccountingJournalFinancialStatementController.
+ */
+export async function assertStatementOffsetExpensesVisible(
+  prisma: PrismaService | undefined,
+  viewScope: CaseViewScopeService | undefined,
+  tenantId: string,
+  actorUserId: string | undefined,
+  expenseRequestIds: () => Promise<string[] | null>,
+): Promise<void> {
+  await assertExpensesVisible(prisma, viewScope, tenantId, actorUserId, JOURNAL_REPORT_EXPENSE_SCOPE_DENIED, async () => {
+    const ids = await expenseRequestIds();
+    if (!ids) throw new ForbiddenException(JOURNAL_REPORT_EXPENSE_SCOPE_DENIED);
+    return { tenantId, id: { in: ids } };
   });
 }
 
