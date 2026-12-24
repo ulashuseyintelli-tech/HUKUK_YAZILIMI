@@ -12,6 +12,11 @@ import { CaseViewScopeGuard } from '../case/case-view-scope.guard';
 // (template-engine.controller ile aynı güvenli desen).
 // Hata yanıtını genel süzgeç verir (AllExceptionsFilter): ret kapısının durum kodu ve gövdesi aynen döner, beklenmeyen hata genel iletiyle
 // 500 olur ve ham ayrıntı yalnız sunucu hata kaydına yazılır. Bu yüzden uçlarda yerel catch YOKTUR.
+
+/** Bu uç gömülü olmayan Helvetica (WinAnsi) kullanır; bu yazı tipinde olmayan harfler bozuk basılırdı (Y-60 notu okunabilsin). */
+const WIN_ANSI_MISSING: Record<string, string> = { ı: 'i', İ: 'I', ğ: 'g', Ğ: 'G', ş: 's', Ş: 'S' };
+const toStandardFontText = (text: string): string => text.replace(/[ıİğĞşŞ]/g, (letter) => WIN_ANSI_MISSING[letter]);
+
 @Controller('pdf')
 @UseGuards(JwtAuthGuard)
 export class PdfController {
@@ -28,12 +33,13 @@ export class PdfController {
     @Param('caseId') caseId: string,
     // CLIENT-SEC-H1 (S2): tenantId body/path'ten DEĞİL, authenticated principal'dan.
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
     @Res() res: Response,
   ) {
-    const document = await this.templateEngine.generateTakipTalebiFromCase(caseId, tenantId);
+    const document = await this.templateEngine.generateTakipTalebiFromCase(caseId, tenantId, userId);
     const pdfBuffer = await this.pdfService.generateTakipTalebiPdf({
       title: document.title,
-      content: document.content,
+      content: toStandardFontText(document.content),
       fileNumber: caseId,
       date: new Date().toLocaleDateString('tr-TR'),
     });

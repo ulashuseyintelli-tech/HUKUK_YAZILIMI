@@ -2,7 +2,8 @@ import { Controller, Get, Post, Body, Param, Query, UseGuards, Req, Res, Headers
 import { AddressWarningInterceptor } from '../debtor/address-warning.interceptor';
 import { Response } from 'express';
 import { UyapService } from './uyap.service';
-import { UyapXmlService } from './uyap-xml.service';
+import { UYAP_SUBMISSION_IDENTITY, UyapXmlService } from './uyap-xml.service';
+import { maskIdentity } from '../../common/pii-mask.util';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 // Güvenlik paketi 01 P1: salt okur (VIEWER) rolü bu denetleyicide yazma / yürütme POST'u çağıramaz.
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
@@ -348,8 +349,9 @@ export class UyapController {
   async generateXmlFromCase(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
   ) {
-    const xml = await this.uyapXmlService.generateFromCase(caseId, tenantId);
+    const xml = await this.uyapXmlService.generateFromCase(caseId, tenantId, { actorUserId: userId });
     const validation = this.uyapXmlService.validateXml(xml);
     
     return {
@@ -378,9 +380,10 @@ export class UyapController {
   async downloadXmlFromCase(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
     @Res() res: Response,
   ) {
-    const xml = await this.uyapXmlService.generateFromCase(caseId, tenantId);
+    const xml = await this.uyapXmlService.generateFromCase(caseId, tenantId, { actorUserId: userId });
     
     // Dosya adı için case bilgisini al (tenantId zaten bu metotta scope'ta — CLIENT-SEC-H2B)
     const caseData = await this.uyapService.queryCaseStatus(caseId, tenantId);
@@ -444,8 +447,8 @@ export class UyapController {
       actionCode: ActionCode.UYAP_SEND,
     });
 
-    // XML oluştur
-    const xml = await this.uyapXmlService.generateFromCase(caseId, tenantId);
+    // XML oluştur (Y-60: gönderim belgesi numarayı tam taşır; yanıttaki kısa önizleme maskelenir)
+    const xml = await this.uyapXmlService.generateFromCase(caseId, tenantId, UYAP_SUBMISSION_IDENTITY);
     
     // XML doğrula
     const validation = this.uyapXmlService.validateXml(xml);
@@ -479,7 +482,7 @@ export class UyapController {
       message: result.success
         ? 'Yerel simülasyon tamamlandı; UYAP sistemine herhangi bir iletim yapılmadı.'
         : (result.errorMessage ?? 'Yerel simülasyon başarısız'),
-      xml: xml.substring(0, 500) + '...',
+      xml: xml.replace(/<(tcKimlikNo|vergiNo|mersisNo)>([^<]+)</g, (_m, tag, no) => `<${tag}>${maskIdentity(no)}<`).substring(0, 500) + '...',
     };
   }
 

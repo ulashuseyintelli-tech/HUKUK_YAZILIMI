@@ -228,6 +228,18 @@ describeDb("K-EK-10 — geri dönen avukatın hesabını yeniden açma", () => {
     expect(await state()).toEqual(before);
   });
 
+  // Owner kararı 10-B: bağlantı yalnız hesapta kayıtlı adrese gider; istek başka adres veremez.
+  it("istekle başka e-posta verilemez: 400, hiçbir şey yazılmaz ve hiçbir adrese bağlantı gitmez", async () => {
+    await departAndReturn();
+    const before = await state();
+    const sentBefore = sent.length;
+    for (const field of ["email", "newEmail", "to"]) {
+      expect((await reopen(admin, { [field]: "yeni-adres@example.test" })).status).toBe(400);
+    }
+    expect(await state()).toEqual(before);
+    expect(sent.length).toBe(sentBefore);
+  });
+
   it("açılamayacak hesapta neden gösterilir ve istek hiçbir şey yazmadan 409 alır", async () => {
     const check = async (reason: string) => {
       const before = await state();

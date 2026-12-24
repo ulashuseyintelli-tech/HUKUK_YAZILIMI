@@ -235,8 +235,9 @@ export class RelatedLawsuitsController {
   async generateKarsiliksizCekSikayet(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
   ) {
-    const document = await this.relatedLawsuitsService.generateKarsiliksizCekSikayet(caseId, tenantId);
+    const document = await this.relatedLawsuitsService.generateKarsiliksizCekSikayet(caseId, tenantId, userId);
     return { document };
   }
 
@@ -254,8 +255,9 @@ export class RelatedLawsuitsController {
   async previewKarsiliksizCekSikayet(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
   ) {
-    const document = await this.relatedLawsuitsService.generateKarsiliksizCekSikayet(caseId, tenantId);
+    const document = await this.relatedLawsuitsService.generateKarsiliksizCekSikayet(caseId, tenantId, userId);
     const html = `
       <div style="font-family: 'Courier New', monospace; white-space: pre-wrap; padding: 20px; background: white; border: 1px solid #ccc;">
         ${document.content.replace(/\n/g, '<br>')}
@@ -278,9 +280,10 @@ export class RelatedLawsuitsController {
   async downloadKarsiliksizCekSikayetWord(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
     @Res() res: Response
   ) {
-    const wordBuffer = await this.relatedLawsuitsService.generateKarsiliksizCekSikayetWord(caseId, tenantId);
+    const wordBuffer = await this.relatedLawsuitsService.generateKarsiliksizCekSikayetWord(caseId, tenantId, userId);
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="karsiliksiz-cek-sikayet-${caseId}.docx"`);

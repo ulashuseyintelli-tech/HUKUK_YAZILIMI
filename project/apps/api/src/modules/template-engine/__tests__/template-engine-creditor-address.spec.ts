@@ -218,7 +218,8 @@ describe('FINAL-R01 B15-6a — TemplateEngineService.getCaseData kayıtlı vergi
 
   it('[7] vergi dairesi DOLU: alacaklı ve borçlu eşlemesi kayıtlı değeri taşır; ilçe ayrı alanda kalır', async () => {
     const data: any = await (buildCompanyService('Sentetikvergi', 'Borçluvergi') as any).getCaseData('case-1', 'tenant-1');
-    expect(data.creditors[0]).toMatchObject({ taxNo: SYNTHETIC_VKN, taxOffice: 'Sentetikvergi', district: 'Örnekilçe' });
+    // Y-60 (owner 16-A): belgeyi isteyen verilmeden okunan veri alacaklı numarasını maskeli taşır.
+    expect(data.creditors[0]).toMatchObject({ taxNo: '123****90', taxOffice: 'Sentetikvergi', district: 'Örnekilçe' });
     expect(data.debtors[0]).toMatchObject({ taxNo: SYNTHETIC_VKN, taxOffice: 'Borçluvergi', district: 'Borçluilçe' });
   });
 
@@ -237,7 +238,7 @@ describe('FINAL-R01 B15-6a — TemplateEngineService.getCaseData kayıtlı vergi
       const debtor = JSON.parse(JSON.stringify(data.debtors[0]));
       expect(Object.keys(creditor)).not.toContain('taxOffice');
       expect(Object.keys(debtor)).not.toContain('taxOffice');
-      expect(creditor).toMatchObject({ taxNo: SYNTHETIC_VKN, district: 'Örnekilçe' });
+      expect(creditor).toMatchObject({ taxNo: '123****90', district: 'Örnekilçe' });
       expect(debtor).toMatchObject({ taxNo: SYNTHETIC_VKN, district: 'Borçluilçe' });
     },
   );

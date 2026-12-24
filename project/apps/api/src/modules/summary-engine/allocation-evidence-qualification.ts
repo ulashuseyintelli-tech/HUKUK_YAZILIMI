@@ -266,12 +266,6 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
     rationale: 'Mutation invariant ve immutable snapshot girdisi.',
   },
   {
-    path: 'src/modules/client-notification/client-notification.service.ts',
-    classification: 'DISPLAY_ONLY',
-    access: 'NON_CLAIM_ITEM',
-    rationale: 'Template placeholder; allocation authority üretmez.',
-  },
-  {
     path: 'src/modules/collection/collection-cancel-executor.ts',
     classification: 'RECONCILED_CACHE',
     access: 'WRITE',

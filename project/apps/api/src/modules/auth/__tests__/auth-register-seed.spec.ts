@@ -58,7 +58,7 @@ describe('PR-B AuthService.register tenant-create auto-seed', () => {
     expect(tx.messageTemplate.createMany).toHaveBeenCalledTimes(1);
     const templates = tx.messageTemplate.createMany.mock.calls[0][0];
     expect(templates.skipDuplicates).toBe(true);
-    expect(templates.data).toHaveLength(12);
+    expect(templates.data).toHaveLength(14);
     expect(templates.data.every((row: any) => row.tenantId === 't1' && row.isActive && row.isSystem)).toBe(true);
     expect(mockedSeed.mock.invocationCallOrder[0]).toBeLessThan(tx.messageTemplate.createMany.mock.invocationCallOrder[0]);
     // sıralama: seed, user create'ten SONRA

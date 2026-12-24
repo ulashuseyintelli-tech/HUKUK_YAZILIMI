@@ -1,8 +1,10 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveClientIdentityNo } from '../client/client-effective-identity';
+import { protectCaseDocumentClients, type CaseDocumentIdentityAccess } from '../client/client-document-identity';
+import { AuditService } from '../audit/audit.service';
 
 export interface TemplateVariables {
   // Dosya Bilgileri
@@ -65,7 +67,10 @@ export interface TemplateVariables {
 
 @Injectable()
 export class DocumentTemplateService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private readonly auditService: AuditService = new AuditService(prisma),
+  ) {}
 
   // Tüm şablonları listele
   async findAll(category?: string, subCategory?: string) {
@@ -172,7 +177,8 @@ export class DocumentTemplateService {
   /// Çağrıldığı yerler:
   /// - DocumentTemplateService.generateDocument() → /documents/case/:caseId/generate/:templateCode şablon verisi
   /// </remarks>
-  async prepareVariablesFromCase(caseId: string, tenantId?: string): Promise<TemplateVariables> {
+  // Y-60 (16-A): `identityAccess` yalnız alacaklı numarasını basan şablonda verilir; verilmezse numara maskeli kalır.
+  async prepareVariablesFromCase(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess): Promise<TemplateVariables> {
     // CLIENT-SEC-H2B: fail-closed (CLIENT-SEC-H1 S2 / template-engine.service.ts::getCaseData'nın
     // aynı deseni, document.service.ts::prepareDocumentData ile tutarlı). Opsiyonel-tenantId
     // fail-open fallback KALDIRILDI; tüm production çağıranlar zaten zorunlu tenantId geçiriyor.
@@ -211,6 +217,9 @@ export class DocumentTemplateService {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
     const lawyer = caseData.lawyers[0]?.lawyer;
+    const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
+      this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [], identityAccess,
+    );
 
     // Tutarları hesapla — onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): Due'daki eski tutar yerine
     // kalemin onaylı tutarı; bağlı kalemi iptal / feragat edilmiş Due toplanmaz. Tür sınıfları DEĞİŞMEDİ.
@@ -234,6 +243,7 @@ export class DocumentTemplateService {
       .reduce((sum, d) => sum + Number(d.amount), 0) || 0;
 
     return {
+      ...(identityNotice ? { identityNotice } : {}),
       fileNumber: caseData.fileNumber,
       date: new Date().toLocaleDateString('tr-TR'),
       caseType: caseData.type,
@@ -249,7 +259,7 @@ export class DocumentTemplateService {
 
       creditor: caseData.client ? {
         name: caseData.client.name || undefined,
-        identityNo: effectiveClientIdentityNo(caseData.client) || undefined, // K-EK-20: etkin tür
+        identityNo: effectiveClientIdentityNo(creditorClient) || undefined, // K-EK-20: etkin tür
         // C2-I08 E2: doğrudan flat okuma kaldırıldı — kanonik resolveClientAddress.
         address: resolveClientAddress({
           address: caseData.client.address,
@@ -334,9 +344,13 @@ export class DocumentTemplateService {
   /// Çağrıldığı yerler:
   /// - DocumentController.generateFromTemplate() → GET /documents/case/:caseId/generate/:templateCode (şablondan belge üretimi)
   /// </remarks>
-  async generateDocument(caseId: string, templateCode: string, tenantId?: string): Promise<string> {
+  async generateDocument(caseId: string, templateCode: string, tenantId?: string, actorUserId?: string): Promise<string> {
     const template = await this.findByCode(templateCode);
-    const variables = await this.prepareVariablesFromCase(caseId, tenantId);
-    return this.renderTemplate(template.templateContent, variables);
+    const printsIdentity = template.templateContent.includes('creditor.identityNo');
+    const variables = await this.prepareVariablesFromCase(
+      caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined,
+    );
+    const content = this.renderTemplate(template.templateContent, variables);
+    return variables.identityNotice ? `${variables.identityNotice}\n\n${content}` : content;
   }
 }

@@ -18,6 +18,8 @@ export interface DocumentData {
     identityNo?: string;
     address?: string;
   };
+  /** Y-60: alacaklı numarası maskeli yazıldıysa nedeni. */
+  identityNotice?: string;
   debtor: {
     name: string;
     identityNo?: string;
@@ -71,6 +73,7 @@ export class TemplateService {
           },
           layout: "noBorders",
         },
+        ...(data.identityNotice ? [{ text: data.identityNotice, color: "#C00000" }] : []),
         { text: "\n" },
 
         // Borçlu bilgileri

@@ -139,7 +139,7 @@ type Route = {
   path: string;
   body?: object;
 };
-/** Şablonu DB'ye YAZAN yedi uç (iki denetleyici). */
+/** Şablonu DB'ye YAZAN altı uç (iki denetleyici). */
 const TEMPLATE_WRITE_ROUTES: Route[] = [
   {
     handler: 'MessageTemplateController.create',
@@ -162,11 +162,6 @@ const TEMPLATE_WRITE_ROUTES: Route[] = [
     path: '/client-notifications/templates/T1',
     body: { isActive: false },
   },
-  {
-    handler: 'ClientNotificationController.createDefaultTemplates',
-    method: 'post',
-    path: '/client-notifications/templates/create-defaults',
-  },
 ];
 const READ_ROUTES = [
   '/message-templates',
@@ -183,7 +178,7 @@ const SCOPE: Record<string, { templateWrite: string[]; outOfScopeWrite: string[]
     outOfScopeWrite: ['renderTemplate'],
   },
   ClientNotificationController: {
-    templateWrite: ['createEmailTemplate', 'updateEmailTemplate', 'createDefaultTemplates'],
+    templateWrite: ['createEmailTemplate', 'updateEmailTemplate'],
     // şablon dışı gönderim / bağlantı testi uçları: bu işin kapsamı DIŞINDA, değişmedi
     outOfScopeWrite: ['sendEmail', 'sendSms', 'sendBulkEmail', 'testSmtpConnection', 'testSmsConnection', 'testSend'],
   },
@@ -271,7 +266,7 @@ describe('Şablon YAZMA kapısı — VIEWER reddedilir, düzenleme yetkisi büro
       MessageTemplateController: [...SCOPE.MessageTemplateController.templateWrite].sort(),
       ClientNotificationController: [...SCOPE.ClientNotificationController.templateWrite].sort(),
     });
-    expect(TEMPLATE_WRITE_ROUTES).toHaveLength(7);
+    expect(TEMPLATE_WRITE_ROUTES).toHaveLength(6);
   });
 
   describe.each(TEMPLATE_WRITE_ROUTES)('$method $path', (route) => {
@@ -312,6 +307,12 @@ describe('Şablon YAZMA kapısı — VIEWER reddedilir, düzenleme yetkisi büro
       expect(res.status).toBe(200);
       expect(allCalls().length).toBeGreaterThan(0);
     });
+  });
+
+  it('kaldırılan POST /client-notifications/templates/create-defaults → 404; servis çağrılmaz (owner kararı 15-A)', async () => {
+    const res = await request(app.getHttpServer()).post('/client-notifications/templates/create-defaults').set('x-test-actor', 'admin');
+    expect(res.status).toBe(404);
+    expect(allCalls()).toEqual([]);
   });
 
   it('önizleme (POST /message-templates/:id/render) şablonu YAZMAZ → VIEWER için de DEĞİŞMEZ (201, servis çağrılır)', async () => {

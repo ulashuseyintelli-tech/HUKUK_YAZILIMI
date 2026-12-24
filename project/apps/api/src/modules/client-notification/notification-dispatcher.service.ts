@@ -1,3 +1,4 @@
+import { assertCaseStatusNotificationComplete } from './case-status-notification';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { Injectable, Logger, Optional, ForbiddenException, ConflictException, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
@@ -226,6 +227,7 @@ export class NotificationDispatcherService {
       throw new ForbiddenException({ code: 'STATEMENT_SEND_DOMAIN_REQUIRED' });
     }
     await assertClientObjectScope(this.prisma, tenantId, userId, input.clientId, input.caseId ?? undefined);
+    assertCaseStatusNotificationComplete(input.templateCode, input.caseId, input.tokens as Record<string, unknown>);
     // Etiketleri nötr ama kategorisi ekstre olan özel kodlu şablon da aynı kapıdadır. Kapsam
     // denetiminden SONRA okunur (kapsam dışı aktöre şablon bilgisi sızmaz). Şablon yoksa ret
     // üretilmez: `dispatch` eksik şablonu mevcut sözleşmesiyle `failed` bildirir. Başka okuma

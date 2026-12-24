@@ -11,6 +11,7 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../../auth/guards/viewer-write-deny.guard';
 import { CaseViewScopeGuard } from '../../case/case-view-scope.guard';
 import { TemplateEngineController } from '../template-engine.controller';
+import { DraftClientIdentityService } from '../draft-client-identity.service';
 import { TemplateEngineService } from '../template-engine.service';
 
 const CONTENT = 'TAKİP TALEBİ\nAlacaklı: <script>alert("ğ")</script> & Oğlu\n';
@@ -24,6 +25,7 @@ describe('POST /template-engine/takip-talebi/download — içerik güvenliği', 
       providers: [
         { provide: TemplateEngineService, useValue: { generateTakipTalebi: () => ({ content: CONTENT }) } },
         { provide: PrismaService, useValue: {} }, // adres uyarısı yalnız :caseId taşıyan uçta veritabanına bakar
+        { provide: DraftClientIdentityService, useValue: {} }, // bu uç kimlik çözmez (Y-60 yalnız pdf / word / xml)
       ],
     })
       .overrideGuard(JwtAuthGuard).useValue({ canActivate: () => true })

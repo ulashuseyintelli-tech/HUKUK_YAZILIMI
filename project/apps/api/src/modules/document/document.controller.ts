@@ -43,9 +43,10 @@ export class DocumentController {
   async getPaymentOrder(
     @Param("caseId") caseId: string,
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
     @Res() res: Response,
   ) {
-    const pdf = await this.documentService.generatePaymentOrder(caseId, tenantId);
+    const pdf = await this.documentService.generatePaymentOrder(caseId, tenantId, userId);
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="odeme-emri-${caseId}.pdf"`
@@ -117,9 +118,10 @@ export class DocumentController {
   async getUyapXml(
     @Param("caseId") caseId: string,
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
     @Res() res: Response,
   ) {
-    const xml = await this.documentService.generateUyapXml(caseId, tenantId);
+    const xml = await this.documentService.generateUyapXml(caseId, tenantId, userId);
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="uyap-${caseId}.xml"`
@@ -137,8 +139,9 @@ export class DocumentController {
   async getPreviewData(
     @Param("caseId") caseId: string,
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
   ) {
-    return this.documentService.prepareDocumentData(caseId, tenantId);
+    return this.documentService.prepareDocumentData(caseId, tenantId, { actorUserId: userId, document: "ONIZLEME_VERISI", format: "JSON" });
   }
 
   // ==================== BELGE ŞABLONLARI ====================
@@ -197,11 +200,13 @@ export class DocumentController {
     @Param("caseId") caseId: string,
     @Param("templateCode") templateCode: string,
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
   ) {
     const content = await this.documentTemplateService.generateDocument(
       caseId,
       templateCode,
       tenantId,
+      userId,
     );
     const template =
       await this.documentTemplateService.findByCode(templateCode);
