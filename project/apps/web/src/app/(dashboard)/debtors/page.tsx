@@ -271,8 +271,9 @@ export default function DebtorsPage() {
   };
 
   const handleDebtorUpdated = (updatedDebtor: Debtor) => {
-    setDebtors((prev) => prev.map((d) => (d.id === updatedDebtor.id ? updatedDebtor : d)));
-    setSelectedDebtor(updatedDebtor);
+    // Kayıt yanıtı dosya sayısını / satırlarını taşımaz: eldeki değer korunur, sıfıra düşmez.
+    setDebtors((prev) => prev.map((d) => (d.id === updatedDebtor.id ? { ...d, ...updatedDebtor } : d)));
+    setSelectedDebtor((prev) => (prev?.id === updatedDebtor.id ? { ...prev, ...updatedDebtor } : updatedDebtor));
   };
 
   const openNewModal = (type: DebtorType) => {
@@ -1483,7 +1484,7 @@ function DebtorDetailModal({ debtor, onClose, onUpdate, onDelete }: DebtorDetail
               {/* Case Count */}
               <div>
                 <label className="text-xs text-gray-500">Bağlı Dosya Sayısı</label>
-                <p className="font-medium">{debtor._count?.caseDebtors || 0} dosya</p>
+                <p className="font-medium">{debtor._count?.caseDebtors ?? debtor.caseDebtors?.length ?? 0} dosya</p>
               </div>
             </div>
           )}

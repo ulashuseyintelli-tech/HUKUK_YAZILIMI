@@ -21,8 +21,8 @@ describe("borçlu kaydı reddi görünür", () => {
     expect(alert.parentElement!.className).toContain("overflow-y-auto");
   });
 
-  it("Borçlular ekranındaki düzenleme penceresinde de hata aynı biçimdedir", () => {
-    const page = readFileSync(resolve(__dirname, "../../../app/(dashboard)/debtors/page.tsx"), "utf8");
+  it.each(["../../../app/(dashboard)/debtors/page.tsx", "../modals/AddressFormModal.tsx"])("%s: kaydırılan pencerede hata aynı biçimdedir", (file) => {
+    const page = readFileSync(resolve(__dirname, file), "utf8");
     const block = page.slice(page.indexOf("{error && ("), page.indexOf("{error}", page.indexOf("{error && (")));
     expect(block).toContain('role="alert"');
     expect(block).toContain("sticky top-0");
