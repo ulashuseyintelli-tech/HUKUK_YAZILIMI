@@ -6,6 +6,10 @@
 import { DebtorService, computeIntelAddressUpdate } from "../debtor.service";
 
 describe("computeIntelAddressUpdate — asimetrik overwrite (M-c/M-d)", () => {
+  it("VERIFIED_ABSENT: elle doğrulama (MANUAL) kurum kaydı değildir, düşer", () => {
+    expect(computeIntelAddressUpdate({ verified: true, verifiedSource: "MANUAL", confidenceScore: 70, riskFlags: [] }, "VERIFIED_ABSENT")).toMatchObject({ verified: false, confidenceScore: 20 });
+  });
+
   it("VERIFIED_PRESENT: verified=true + verifiedSource=FIELD + confidence max(existing,80)", () => {
     expect(computeIntelAddressUpdate({ verified: false, confidenceScore: 50 }, "VERIFIED_PRESENT"))
       .toEqual({ verified: true, verifiedSource: "FIELD", confidenceScore: 80 });

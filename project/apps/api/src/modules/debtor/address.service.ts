@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
 import { findOrCreateDebtorAddress } from "@/common/address-hash.util"; // RFA-006 adres dedup
@@ -15,6 +16,17 @@ import {
   ServiceReturnReason,
   Prisma,
 } from "@prisma/client";
+import {
+  addressConfidenceScore,
+  isRegistryQuerySource,
+  addressVerificationFields,
+  AddressVerificationBasis,
+  losesUnsupportedVerification,
+  MANUAL_VERIFICATION_BASIS,
+  misstatesInstitution,
+  registryVerifiedTextChanges,
+  verifiedSourceAfterEdit,
+} from "./address-verification-basis";
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
 import { AuditService } from "@/modules/audit/audit.service";
 import type { AuditActor } from "@/modules/client/client.service";
@@ -94,6 +106,10 @@ export interface AddressDTO {
   canApply21_2: boolean;
   verified: boolean;
   verifiedAt?: string;
+  /** Doğrulamanın dayanağı; doğrulanmamış adreste yok */
+  verificationBasis?: AddressVerificationBasis;
+  /** Doğrulanmamış adres borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldiyse o adresin tanımı */
+  responseOrigin?: string;
   riskFlags: AddressRiskFlag[];
   isPrimary: boolean;
   tk21_2Applied: boolean;
@@ -109,20 +125,14 @@ export interface AddressDTO {
   confidenceScore?: number;
 }
 
-// Verification result DTO
-export interface VerificationResultDto {
-  success: boolean;
-  verified: boolean;
-  source: AddressSource;
-  message: string;
-  newAddress?: {
-    street: string;
-    city: string;
-    district?: string;
-    postalCode?: string;
-  };
-  verifiedAt: string;
-}
+/** MERNİS / MERSİS ile gerçek bağlantı yok: doğrulama ucu bu yanıtla durur, hiçbir alan yazmaz (FINAL R03 düzeltmesi 2-C, Y-30). */
+const registryNotConnected = () =>
+  new ServiceUnavailableException({
+    statusCode: 503,
+    error: "Service Unavailable",
+    code: "REGISTRY_CONNECTION_NOT_ESTABLISHED",
+    message: "Kurum bağlantısı kurulu değil. Adres doğrulanmadı ve kayıt değiştirilmedi.",
+  });
 
 @Injectable()
 export class AddressService {
@@ -136,7 +146,8 @@ export class AddressService {
   // ==================== CRUD OPERATIONS ====================
 
   /**
-   * Create a new address for a debtor
+   * Create a new address for a debtor. Kaynak kullanıcının yazdığı etikettir, kurum yanıtı değildir: yeni adres
+   * her kaynakta doğrulanmamış yazılır (FINAL R03 düzeltmesi 2-C, Y-30).
    */
   async create(tenantId: string, debtorId: string, dto: CreateAddressDto): Promise<AddressDTO> {
     // Verify debtor exists and belongs to tenant
@@ -153,9 +164,6 @@ export class AddressService {
 
     // Calculate legalPriority based on type
     const legalPriority = this.calculateLegalPriority(dto.type);
-
-    // Calculate verified based on source
-    const verified = this.calculateVerified(dto.source);
 
     // Build full text
     const fullText = this.buildFullText(dto);
@@ -180,11 +188,11 @@ export class AddressService {
       fullText,
       legalPriority,
       canApply21_2,
-      verified,
-      verifiedAt: verified ? new Date() : null,
+      verified: false,
+      verifiedAt: null,
       isPrimary,
       notes: dto.notes,
-      confidenceScore: this.calculateConfidenceScore(dto.source, verified),
+      confidenceScore: addressConfidenceScore(dto.source, false),
     });
 
     return this.toDTO(address);
@@ -223,8 +231,24 @@ export class AddressService {
 
     const canApply21_2 = addressDto.type ? this.calculateCanApply21_2(type) : address.canApply21_2;
     const legalPriority = addressDto.type ? this.calculateLegalPriority(type) : address.legalPriority;
-    const verified = addressDto.verified !== undefined ? addressDto.verified :
-                     addressDto.source ? this.calculateVerified(source) : address.verified;
+    // Kaynak etiketi doğrulama vermez. Doğrulama, dayanağı yazılı olmayan kurum etiketi bırakılırken ve kurumun bildirdiği adres metni
+    // değişirken düşer (2-C, Y-30).
+    const unsupported = losesUnsupportedVerification(address, source) || registryVerifiedTextChanges(address, addressDto);
+    const verified = addressDto.verified ?? (address.verified && !unsupported);
+    const manuallyVerified = verified && (!address.verified || unsupported);
+    const verifiedSource = manuallyVerified ? MANUAL_VERIFICATION_BASIS : verifiedSourceAfterEdit(address, addressDto);
+    if (manuallyVerified && isRegistryQuerySource(source)) {
+      throw new BadRequestException(
+        "Elle doğrulanan adresin kaynağı MERNİS, MERSİS ya da UYAP olamaz. Kurum doğrulaması yalnız kurum yanıtıyla kaydedilir."
+      );
+    }
+    if (verified && !manuallyVerified && misstatesInstitution(address, source)) {
+      throw new BadRequestException(
+        "Doğrulanmış adresin kaynağı bu şekilde değiştirilemez: adres, yanıt vermemiş bir kurumun doğruladığı adres gibi görünür. Kaynağı değiştirmek için önce doğrulamayı kaldırın."
+      );
+    }
+    // Puan yalnız girdisi değişince yeniden hesaplanır: saha teyidiyle yazılmış puan adres metni düzeltilince ezilmez.
+    const scoreInputChanged = source !== address.source || verified !== address.verified;
 
     // Rebuild full text if address fields changed
     const fullText = (addressDto.street || addressDto.city || addressDto.district)
@@ -243,8 +267,12 @@ export class AddressService {
         canApply21_2,
         legalPriority,
         verified,
-        verifiedAt: verified && !address.verified ? new Date() : address.verifiedAt,
-        confidenceScore: this.calculateConfidenceScore(source, verified),
+        verifiedAt: manuallyVerified ? new Date() : unsupported ? null : address.verifiedAt,
+        verifiedSource,
+        confidenceScore:
+          scoreInputChanged || address.confidenceScore === null
+            ? addressConfidenceScore(source, verified)
+            : address.confidenceScore,
       },
     });
 
@@ -900,10 +928,10 @@ export class AddressService {
   // ==================== ADDRESS VERIFICATION ====================
 
   /**
-   * Verify address via MERNİS (for INDIVIDUAL debtors)
-   * Simulates MERNİS API call - in production would call actual API
+   * MERNİS doğrulaması (gerçek kişi). Kurum bağlantısı kurulu değildir: kayıt, borçlu türü ve TCKN denetiminden sonra
+   * açık kodla durur; verified / verifiedAt / source / adres yazılmaz. Gerçek yanıt olmadan sonuç üretilmez.
    */
-  async verifyViaMernis(tenantId: string, addressId: string, tckn: string): Promise<VerificationResultDto> {
+  async verifyViaMernis(tenantId: string, addressId: string, tckn: string): Promise<never> {
     const address = await this.findAddressWithTenantCheck(tenantId, addressId);
     
     // Get debtor to check type
@@ -919,69 +947,13 @@ export class AddressService {
       throw new BadRequestException('Geçerli bir TCKN gereklidir');
     }
 
-    // Simulate MERNİS API call (in production, call actual API)
-    // For now, simulate with 80% success rate and random address updates
-    const simulatedSuccess = Math.random() > 0.2;
-    
-    if (simulatedSuccess) {
-      // Simulate address found - sometimes with updates
-      const hasUpdate = Math.random() > 0.7;
-      
-      const result: VerificationResultDto = {
-        success: true,
-        verified: true,
-        source: 'MERNIS',
-        message: hasUpdate 
-          ? 'MERNİS kaydı bulundu. Adres güncellemesi mevcut.'
-          : 'MERNİS kaydı doğrulandı. Adres güncel.',
-        verifiedAt: new Date().toISOString(),
-      };
-
-      if (hasUpdate) {
-        // Simulate minor address update
-        result.newAddress = {
-          street: address.street,
-          city: address.city,
-          district: address.district || undefined,
-          postalCode: address.postalCode || undefined,
-        };
-      }
-
-      // Update address in database
-      await this.prisma.debtorAddress.update({
-        where: { id: addressId },
-        data: {
-          verified: true,
-          verifiedAt: new Date(),
-          source: 'MERNIS',
-          ...(hasUpdate && result.newAddress ? {
-            street: result.newAddress.street,
-            city: result.newAddress.city,
-            district: result.newAddress.district,
-            postalCode: result.newAddress.postalCode,
-            fullText: this.buildFullText(result.newAddress as any),
-          } : {}),
-        },
-      });
-
-      return result;
-    } else {
-      // Simulate address not found or mismatch
-      return {
-        success: true,
-        verified: false,
-        source: 'MERNIS',
-        message: 'MERNİS kaydında bu adres bulunamadı veya eşleşmiyor.',
-        verifiedAt: new Date().toISOString(),
-      };
-    }
+    throw registryNotConnected();
   }
 
   /**
-   * Verify address via MERSİS (for COMPANY debtors)
-   * Simulates MERSİS API call - in production would call actual API
+   * MERSİS doğrulaması (tüzel kişi). `verifyViaMernis` ile aynı kural: denetimlerden sonra açık kodla durur, yazmaz.
    */
-  async verifyViaMersis(tenantId: string, addressId: string, vkn: string): Promise<VerificationResultDto> {
+  async verifyViaMersis(tenantId: string, addressId: string, vkn: string): Promise<never> {
     const address = await this.findAddressWithTenantCheck(tenantId, addressId);
     
     // Get debtor to check type
@@ -997,42 +969,7 @@ export class AddressService {
       throw new BadRequestException('Geçerli bir VKN gereklidir');
     }
 
-    // Simulate MERSİS API call
-    const simulatedSuccess = Math.random() > 0.15;
-    
-    if (simulatedSuccess) {
-      const hasUpdate = Math.random() > 0.6;
-      
-      const result: VerificationResultDto = {
-        success: true,
-        verified: true,
-        source: 'MERSIS',
-        message: hasUpdate 
-          ? 'MERSİS kaydı bulundu. Ticaret Sicili adresi güncellemesi mevcut.'
-          : 'MERSİS kaydı doğrulandı. Şirket merkez adresi güncel.',
-        verifiedAt: new Date().toISOString(),
-      };
-
-      // Update address in database
-      await this.prisma.debtorAddress.update({
-        where: { id: addressId },
-        data: {
-          verified: true,
-          verifiedAt: new Date(),
-          source: 'MERSIS',
-        },
-      });
-
-      return result;
-    } else {
-      return {
-        success: true,
-        verified: false,
-        source: 'MERSIS',
-        message: 'MERSİS kaydında bu şirket veya adres bulunamadı.',
-        verifiedAt: new Date().toISOString(),
-      };
-    }
+    throw registryNotConnected();
   }
 
   /**
@@ -1085,69 +1022,20 @@ export class AddressService {
   }
 
   /**
-   * Bulk verify all addresses for a debtor
+   * Borçlunun bütün kurum adreslerini doğrulama. Bağlantı kurulu olmadığı için borçlu denetiminden sonra tekil uçlarla
+   * aynı kodla durur; "0 doğrulandı" gibi yapılmış izlenimi veren bir sonuç dönmez.
    */
-  async verifyAllAddresses(tenantId: string, debtorId: string): Promise<{
-    total: number;
-    verified: number;
-    failed: number;
-    results: Array<{ addressId: string; type: AddressType; result: VerificationResultDto }>;
-  }> {
+  async verifyAllAddresses(tenantId: string, debtorId: string): Promise<never> {
     const debtor = await this.prisma.debtor.findFirst({
       where: { id: debtorId, tenantId },
-      include: { debtorAddresses: true },
+      select: { id: true },
     });
 
     if (!debtor) {
       throw new NotFoundException('Borçlu bulunamadı');
     }
 
-    const results: Array<{ addressId: string; type: AddressType; result: VerificationResultDto }> = [];
-    let verified = 0;
-    let failed = 0;
-
-    for (const address of debtor.debtorAddresses) {
-      try {
-        let result: VerificationResultDto;
-
-        if (debtor.type === 'INDIVIDUAL' && address.type === 'MERNIS') {
-          result = await this.verifyViaMernis(tenantId, address.id, debtor.tckn || '');
-        } else if (debtor.type === 'COMPANY' && address.type === 'LEGAL_CENTER') {
-          result = await this.verifyViaMersis(tenantId, address.id, debtor.vkn || '');
-        } else {
-          // Skip non-verifiable addresses
-          continue;
-        }
-
-        results.push({ addressId: address.id, type: address.type, result });
-        
-        if (result.verified) {
-          verified++;
-        } else {
-          failed++;
-        }
-      } catch (error) {
-        failed++;
-        results.push({
-          addressId: address.id,
-          type: address.type,
-          result: {
-            success: false,
-            verified: false,
-            source: address.source,
-            message: error instanceof Error ? error.message : 'Doğrulama hatası',
-            verifiedAt: new Date().toISOString(),
-          },
-        });
-      }
-    }
-
-    return {
-      total: debtor.debtorAddresses.length,
-      verified,
-      failed,
-      results,
-    };
+    throw registryNotConnected();
   }
 
   // ==================== HELPER METHODS ====================
@@ -1190,24 +1078,6 @@ export class AddressService {
     }
   }
 
-  /**
-   * Property 2: Verified Flag Based on Source
-   */
-  private calculateVerified(source: AddressSource): boolean {
-    switch (source) {
-      case "MERNIS":
-      case "MERSIS":
-      case "UYAP":
-        return true;
-      case "USER_INPUT":
-      case "CONTRACT":
-      case "TICARET_SICILI":
-        return false;
-      default:
-        return false;
-    }
-  }
-
   private buildFullText(dto: { street: string; city: string; district?: string }): string {
     const parts = [dto.street];
     if (dto.district) parts.push(dto.district);
@@ -1247,6 +1117,7 @@ export class AddressService {
       canApply21_2: address.canApply21_2,
       verified: address.verified,
       verifiedAt: address.verifiedAt?.toISOString(),
+      ...addressVerificationFields(address),
       riskFlags: address.riskFlags || [],
       isPrimary: address.isPrimary,
       tk21_2Applied: address.tk21_2Applied || false,
@@ -1263,43 +1134,5 @@ export class AddressService {
       // Confidence score from database
       confidenceScore: address.confidenceScore ?? undefined,
     };
-  }
-
-  /**
-   * Calculate confidence score based on source and verification status
-   * Score: 0-100
-   * Factors:
-   * - Source reliability (50%): MERNIS/UYAP = 100, TICARET_SICILI = 90, CLIENT = 60, etc.
-   * - Verification (50%): Verified = 100, Not verified = 30
-   */
-  private calculateConfidenceScore(source: AddressSource, verified: boolean): number {
-    // Source reliability scores
-    const sourceScores: Record<AddressSource, number> = {
-      MERNIS: 100,
-      MERSIS: 95,
-      TICARET_SICILI: 90,
-      CONTRACT: 75,
-      USER_INPUT: 40,
-      UYAP: 95,
-      UYAP_AA: 95,
-      UYAP_AB: 90,
-      UYAP_AF: 90,
-      UYAP_AJ: 85,
-      UYAP_AR: 80,
-      SGK_LETTER: 85,
-      VERGI_LETTER: 85,
-      TICARET_SICILI_LETTER: 90,
-      BELEDIYE_LETTER: 75,
-      CLIENT: 60,
-      CROSS_FILE: 70,
-    };
-
-    const sourceScore = sourceScores[source] || 30;
-    const verificationScore = verified ? 100 : 30;
-    
-    // Weighted average (source: 50%, verification: 50%)
-    const totalScore = Math.round(sourceScore * 0.5 + verificationScore * 0.5);
-    
-    return Math.min(100, Math.max(0, totalScore));
   }
 }

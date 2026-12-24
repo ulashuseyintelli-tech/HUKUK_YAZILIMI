@@ -1,14 +1,17 @@
 "use client";
 
 import { useState } from "react";
-import { Plus, MapPin, ChevronDown, ChevronUp, Lightbulb, AlertCircle, ShieldCheck, RefreshCw } from "lucide-react";
+import { Plus, MapPin, ChevronDown, ChevronUp, Lightbulb, AlertCircle, ShieldCheck } from "lucide-react";
 import { Button } from "@hukuk/ui";
-import { AddressDTO, api, VerificationResultDTO } from "@/lib/api";
+import { AddressDTO, api } from "@/lib/api";
 import { AddressCard } from "./AddressCard";
 import { AddressFormModal } from "./modals/AddressFormModal";
 import { AddressHistoryModal } from "./modals/AddressHistoryModal";
 
 type DebtorPersonType = "NATURAL" | "LEGAL";
+
+/** MERNİS / MERSİS ile gerçek bağlantı yok; sunucu da aynı nedenle 503 döner ve hiçbir alan yazmaz (Y-30). */
+const REGISTRY_UNAVAILABLE_REASON = "Kurum bağlantısı kurulu değil";
 
 interface AddressListSectionProps {
   debtorId: string;
@@ -39,9 +42,6 @@ export function AddressListSection({
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingAddress, setEditingAddress] = useState<AddressDTO | null>(null);
   const [historyAddressId, setHistoryAddressId] = useState<string | null>(null);
-  const [verifyingAddressId, setVerifyingAddressId] = useState<string | null>(null);
-  const [isVerifyingAll, setIsVerifyingAll] = useState(false);
-  const [verificationResult, setVerificationResult] = useState<{ addressId: string; result: VerificationResultDTO } | null>(null);
 
   const handleSetActive = async (addressId: string) => {
     if (readOnly) return;
@@ -62,59 +62,6 @@ export function AddressListSection({
       onUpdate();
     } catch (err: any) {
       alert(err.message || "Adres silinemedi");
-    }
-  };
-
-  const handleVerify = async (address: AddressDTO) => {
-    if (readOnly) return;
-    if (!identityNo) {
-      alert("Doğrulama için TCKN/VKN bilgisi gereklidir");
-      return;
-    }
-
-    setVerifyingAddressId(address.id);
-    setVerificationResult(null);
-    
-    try {
-      let result: VerificationResultDTO;
-      
-      if (debtorType === "NATURAL" && address.type === "MERNIS") {
-        result = await api.verifyAddressViaMernis(address.id, identityNo);
-      } else if (debtorType === "LEGAL" && address.type === "LEGAL_CENTER") {
-        result = await api.verifyAddressViaMersis(address.id, identityNo);
-      } else {
-        alert("Bu adres türü için doğrulama desteklenmiyor");
-        return;
-      }
-
-      setVerificationResult({ addressId: address.id, result });
-      
-      if (result.verified) {
-        onUpdate();
-      }
-    } catch (err: any) {
-      alert(err.message || "Doğrulama başarısız");
-    } finally {
-      setVerifyingAddressId(null);
-    }
-  };
-
-  const handleVerifyAll = async () => {
-    if (readOnly) return;
-    if (!identityNo) {
-      alert("Doğrulama için TCKN/VKN bilgisi gereklidir");
-      return;
-    }
-
-    setIsVerifyingAll(true);
-    try {
-      const result = await api.verifyAllAddresses(debtorId);
-      alert(`Doğrulama tamamlandı: ${result.verified} başarılı, ${result.failed} başarısız`);
-      onUpdate();
-    } catch (err: any) {
-      alert(err.message || "Toplu doğrulama başarısız");
-    } finally {
-      setIsVerifyingAll(false);
     }
   };
 
@@ -289,32 +236,9 @@ export function AddressListSection({
                   onEdit={readOnly ? undefined : () => handleEdit(address)}
                   onDelete={readOnly ? undefined : () => handleDelete(address.id)}
                   onViewHistory={() => setHistoryAddressId(address.id)}
-                  onVerify={readOnly ? undefined : () => handleVerify(address)}
-                  isVerifying={verifyingAddressId === address.id}
+                  verifyUnavailableReason={readOnly ? undefined : REGISTRY_UNAVAILABLE_REASON}
                 />
               ))}
-            </div>
-          )}
-
-          {/* Verification Result Toast */}
-          {verificationResult && (
-            <div
-              className={`p-3 rounded-lg text-sm ${
-                verificationResult.result.verified
-                  ? "bg-emerald-50 border border-emerald-200 text-emerald-700"
-                  : "bg-amber-50 border border-amber-200 text-amber-700"
-              }`}
-            >
-              <div className="font-medium">
-                {verificationResult.result.verified ? "✓ Doğrulama Başarılı" : "⚠ Doğrulama Başarısız"}
-              </div>
-              <div className="text-xs mt-1">{verificationResult.result.message}</div>
-              <button
-                onClick={() => setVerificationResult(null)}
-                className="text-xs underline mt-2"
-              >
-                Kapat
-              </button>
             </div>
           )}
 
@@ -335,19 +259,19 @@ export function AddressListSection({
               <Button
                 variant="outline"
                 size="sm"
-                onClick={handleVerifyAll}
-                disabled={isVerifyingAll || readOnly}
-                className="text-blue-600 border-blue-200 hover:bg-blue-50"
+                disabled
+                aria-describedby={`registry-unavailable-${caseDebtorId}`}
               >
-                {isVerifyingAll ? (
-                  <RefreshCw className="w-4 h-4 mr-1 animate-spin" />
-                ) : (
-                  <ShieldCheck className="w-4 h-4 mr-1" />
-                )}
-                {isVerifyingAll ? "Doğrulanıyor..." : "Tümünü Doğrula"}
+                <ShieldCheck className="w-4 h-4 mr-1" />
+                Tümünü Doğrula
               </Button>
             )}
           </div>
+          {hasUnverifiedAddresses && identityNo && (
+            <p id={`registry-unavailable-${caseDebtorId}`} className="text-xs text-gray-600">
+              {REGISTRY_UNAVAILABLE_REASON}. MERNİS / MERSİS doğrulaması yapılamaz.
+            </p>
+          )}
         </div>
       )}
 

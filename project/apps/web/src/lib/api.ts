@@ -3055,14 +3055,14 @@ class ApiClient {
   }
 
   async recordUyapQueryResponse(id: string, data: UpdateUyapQueryResponseDTO) {
-    return this.request<UyapQueryDTO>(`/address-discovery/uyap-query/${id}/response`, {
+    return this.request<UyapQueryDTO & { addressNotices?: AddressNoticeDTO[] }>(`/address-discovery/uyap-query/${id}/response`, {
       method: 'PUT',
       body: JSON.stringify(data),
     });
   }
 
   async processUyapQueryAddresses(id: string, addresses: AddressFromQueryDTO[]) {
-    return this.request<any[]>(`/address-discovery/uyap-query/${id}/process-addresses`, {
+    return this.request<{ addresses: any[]; addressNotices: AddressNoticeDTO[] }>(`/address-discovery/uyap-query/${id}/process-addresses`, {
       method: 'POST',
       body: JSON.stringify({ addresses }),
     });
@@ -3100,7 +3100,7 @@ class ApiClient {
   }
 
   async markInstitutionLetterAsResponded(id: string, data: MarkLetterAsRespondedDTO) {
-    return this.request<InstitutionLetterDTO>(`/address-discovery/institution-letter/${id}/responded`, {
+    return this.request<InstitutionLetterDTO & { addressNotices?: AddressNoticeDTO[] }>(`/address-discovery/institution-letter/${id}/responded`, {
       method: 'PUT',
       body: JSON.stringify(data),
     });
@@ -4945,6 +4945,13 @@ export interface CreateUyapQueryDTO {
   notes?: string;
 }
 
+/** Kurum yanıtındaki adresin neden doğrulanmadığı */
+export interface AddressNoticeDTO {
+  address: string;
+  code: string;
+  message: string;
+}
+
 export interface UyapQueryDTO {
   id: string;
   caseDebtorId: string;
@@ -4955,6 +4962,8 @@ export interface UyapQueryDTO {
   respondedAt?: string;
   response?: any;
   errorMessage?: string;
+  /** Sorgu borçlunun kendi adresini bildirmiyorsa yanıt penceresinde gösterilen uyarı */
+  addressNotice?: string;
   addressesFound: number;
   requestedByUser?: { name: string; surname: string };
   caseDebtor?: {
@@ -5063,6 +5072,9 @@ export interface CrossFileAddressDTO {
   type: string;
   source: string;
   verified: boolean;
+  verificationBasis?: AddressVerificationBasis;
+  /** Doğrulanmamış adres borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldiyse o adresin tanımı */
+  responseOrigin?: string;
   fromCase: {
     id: string;
     fileNumber: string;
@@ -5393,7 +5405,18 @@ export type AddressSource =
   | "TICARET_SICILI"  // Ticaret Sicil Gazetesi
   | "CONTRACT"        // Sözleşme
   | "USER_INPUT"      // Manuel giriş
-  | "UYAP";           // UYAP sorgusu
+  | "UYAP"            // UYAP sorgusu
+  | "UYAP_AA"         // UYAP: nüfus / adres
+  | "UYAP_AB"         // UYAP: SGK
+  | "UYAP_AF"         // UYAP: ticaret odası
+  | "UYAP_AJ"         // UYAP: vergi dairesi
+  | "UYAP_AR"         // UYAP: GSM
+  | "SGK_LETTER"            // SGK yazı yanıtı
+  | "VERGI_LETTER"          // Vergi dairesi yazı yanıtı
+  | "TICARET_SICILI_LETTER" // Ticaret sicili yazı yanıtı
+  | "BELEDIYE_LETTER"       // Belediye yazı yanıtı
+  | "CLIENT"          // Müvekkil beyanı
+  | "CROSS_FILE";     // Başka dosyadan
 
 export type AddressRiskFlag = 
   | "ADDRESS_SUSPECT" // Adres şüpheli
@@ -5403,6 +5426,9 @@ export type AddressRiskFlag =
   | "REFUSED";        // Tebellüğden imtina
 
 export type LegalPriority = "HIGH" | "MEDIUM" | "LOW";
+
+/** Adres doğrulamasının dayanağı (sunucu kodu): kurum yanıtı / saha / elle / belirsiz. Doğrulanmamış adreste gelmez. */
+export type AddressVerificationBasis = "REGISTRY_RESPONSE" | "FIELD" | "MANUAL" | "UNKNOWN";
 
 export type VerificationStatus = "NOT_VERIFIED" | "PENDING" | "VERIFIED" | "FAILED" | "OUTDATED";
 
@@ -5420,6 +5446,9 @@ export interface AddressDTO {
   canApply21_2: boolean;
   verified: boolean;
   verifiedAt?: string;
+  verificationBasis?: AddressVerificationBasis;
+  /** Doğrulanmamış adres borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldiyse o adresin tanımı */
+  responseOrigin?: string;
   riskFlags: AddressRiskFlag[];
   isPrimary: boolean;
   tk21_2Applied: boolean;
@@ -5568,6 +5597,17 @@ export const AddressSourceLabels: Record<AddressSource, string> = {
   CONTRACT: "Sözleşme",
   USER_INPUT: "Manuel Giriş",
   UYAP: "UYAP Sorgusu",
+  UYAP_AA: "UYAP MERNİS Adres Sorgusu",
+  UYAP_AB: "UYAP SGK Sorgusu",
+  UYAP_AF: "UYAP Ticaret Odası Sorgusu",
+  UYAP_AJ: "UYAP Vergi Dairesi Sorgusu",
+  UYAP_AR: "UYAP GSM Sorgusu",
+  SGK_LETTER: "SGK Yazı Yanıtı",
+  VERGI_LETTER: "Vergi Dairesi Yazı Yanıtı",
+  TICARET_SICILI_LETTER: "Ticaret Sicili Yazı Yanıtı",
+  BELEDIYE_LETTER: "Belediye Yazı Yanıtı",
+  CLIENT: "Müvekkil Beyanı",
+  CROSS_FILE: "Başka Dosyadan",
 };
 
 export const AddressRiskFlagLabels: Record<AddressRiskFlag, string> = {

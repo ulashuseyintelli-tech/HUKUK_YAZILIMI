@@ -15,7 +15,7 @@ import { lockTaskProducerActor } from "../task/task-producer-actor";
 import { lockProducerTask, reopenOperationalTask } from "../task/operational-task-reopen";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
 import { normalizePersonName } from "@/common/name-match.util";
-import { Prisma, type Task } from "@prisma/client";
+import { Prisma, type AddressSource, type Task } from "@prisma/client";
 import { partyDb, type PartyWriteTxContext } from "@/common/party-write-tx";
 // RFA-006: adres dedup (normalize + hash); tüm write yolları ortak helper kullanır.
 import { computeAddressHash, findOrCreateDebtorAddress } from "@/common/address-hash.util";
@@ -35,6 +35,17 @@ import {
 import { AuditService } from "@/modules/audit/audit.service";
 import { OfficeApprovalService } from "@/modules/office-approval/office-approval.service";
 import type { AuditActor } from "@/modules/client/client.service";
+import {
+  addressConfidenceScore,
+  addressVerificationFields,
+  AddressVerificationBasis,
+  losesUnsupportedVerification,
+  MANUAL_VERIFICATION_BASIS,
+  misstatesInstitution,
+  registryVerifiedTextChanges,
+  verifiedSourceAfterEdit,
+  withAddressVerificationBasis,
+} from "./address-verification-basis";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
 import {
@@ -103,7 +114,7 @@ export function intelligenceLocationDedupeKey(debtorId: string, addressId?: stri
 /**
  * PR-D4e-3a: İstihbarat sonucunun DebtorAddress'e ASİMETRİK beslemesi (saf, test edilebilir).
  * PRESENT güçlendirir (verified=true/FIELD/confidence↑). ABSENT otoriter verified=true'yu
- * KÖRLEMESİNE ezmez (yalnız kaynak boş/zayıf/FIELD ise verified=false) + riskFlag + confidence↓.
+ * KÖRLEMESİNE ezmez (yalnız kaynak boş/zayıf/FIELD/MANUAL ise verified=false) + riskFlag + confidence↓.
  * INCONCLUSIVE/NOT_FOUND/PENDING/IN_FIELD → adres update YOK (null döner).
  */
 export function computeIntelAddressUpdate(
@@ -119,7 +130,7 @@ export function computeIntelAddressUpdate(
   }
   if (result === 'VERIFIED_ABSENT') {
     const src = existing.verifiedSource;
-    const weak = !src || src === 'FIELD'; // otoriter (UYAP/MERNIS/Kurum) DEĞİL
+    const weak = !src || src === 'FIELD' || src === MANUAL_VERIFICATION_BASIS; // otoriter (UYAP/MERNIS/Kurum) DEĞİL
     const flags = Array.from(new Set([...(existing.riskFlags || []), 'ADDRESS_SUSPECT']));
     return {
       ...(weak ? { verified: false } : {}), // güçlü kayıt-doğrulamasını koru
@@ -334,6 +345,9 @@ export interface AddressDTO {
   canApply21_2: boolean;
   verified: boolean;
   verifiedAt?: string;
+  /** Doğrulamanın dayanağı; doğrulanmamış adreste yok */
+  verificationBasis?: AddressVerificationBasis;
+  responseOrigin?: string;
   riskFlags: string[];
   isPrimary: boolean;
   tk21_2Applied: boolean;
@@ -581,7 +595,7 @@ export class DebtorService {
     const data = debtors.map((d) => {
       const missingFields = computeDebtorMissingFields(d as any);
       return {
-        ...d,
+        ...withAddressVerificationBasis(d),
         missingFields,
         missingFieldsCount: missingFields.length,
         isComplete: missingFields.length === 0,
@@ -622,11 +636,11 @@ export class DebtorService {
    * DebtorController.findOne → GET /debtors/:id (F02 P3 tarama S4, owner kararı 09.11.2026).
    * Borçlu kartı büro geneli ana kayıttır ve görünür kalır; yanıta gömülen DOSYA ayrıntıları (dosya borçlusu satırları ile dosya
    * no / durum, dosyalı iletişim kayıtları) yalnız aktöre görünen dosyalardan gelir. Dosyasız iletişim kayıtları değişmez.
-   * Bayrak kapalı → `findOne` ile aynı sorgu ve gövde (ek sorgu yok). Yazım yolları iç `findOne`'ı kullanmayı sürdürür.
+   * Bayrak kapalı → `findOne` ile aynı sorgu ve gövde (ek sorgu yok). Adresler iki hâlde de doğrulama dayanağı kodunu taşır. Yazım yolları iç `findOne`'ı kullanmayı sürdürür.
    */
   async findOneForActor(tenantId: string, id: string, actorUserId: string | undefined) {
     const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
-    if (!caseFilter) return this.findOne(tenantId, id);
+    if (!caseFilter) return withAddressVerificationBasis(await this.findOne(tenantId, id));
 
     const visibleCaseIds = (
       await this.prisma.caseDebtor.findMany({ where: { debtorId: id, case: caseFilter }, select: { caseId: true } })
@@ -656,7 +670,7 @@ export class DebtorService {
       throw new NotFoundException("Borçlu bulunamadı");
     }
 
-    return debtor;
+    return withAddressVerificationBasis(debtor);
   }
 
 
@@ -998,7 +1012,7 @@ export class DebtorService {
     // o case fan-out'tan hariç tutulur; verilmezse (bugünkü çoğu çağrı) hariç tutma uygulanmaz.
     await this.notifyCrossCaseFieldGroupChangesSafe(tenantId, id, existing, result, sourceCaseId, actor);
 
-    return result;
+    return withAddressVerificationBasis(result); // borçlu kartı bu yanıtı doğrudan ekrana koyar
   }
 
   private async notifyCrossCaseFieldGroupChangesSafe(
@@ -1570,7 +1584,7 @@ export class DebtorService {
       // DBND-D6A-2: yeni adres = adres değişikliği (idempotent eşleşmede tetiklenmez, best-effort).
       await this.notifyCrossCaseAddressChangeSafe(tenantId, debtorId, created.createdAt, sourceCaseId);
     }
-    return created;
+    return { ...created, ...addressVerificationFields(created) };
   }
 
   private async notifyCrossCaseAddressChangeSafe(
@@ -1633,17 +1647,32 @@ export class DebtorService {
     // PR-D5-final-1: addressType/isMernis değişirse kanonik type/source güncellenir. Fallback artık
     // deprecated KOLONU değil, MEVCUT KANONİK type'ı okur (canonicalToAddressType). Deprecated kolona
     // YAZILMAZ (dto'dan ayrıştırılır).
+    // 2-C (Y-30): ekran bu iki alanı her düzenlemede gönderir. Sınıf değişmiyorsa tür / kaynak yeniden yazılmaz; yoksa
+    // posta kodu düzeltmesi doğrulanmış bir adresin kaynağını kurum yanıtı olmadan MERNIS yapardı.
+    const currentAddressType = canonicalToAddressType(address.type);
+    const currentIsMernis = address.type === 'MERNIS';
+    const requested = mapAddressTypeToCanonical(dto.addressType ?? currentAddressType, dto.isMernis ?? currentIsMernis);
     const canonicalUpd =
-      dto.addressType !== undefined || dto.isMernis !== undefined
-        ? mapAddressTypeToCanonical(
-            dto.addressType ?? canonicalToAddressType(address.type),
-            dto.isMernis ?? address.type === 'MERNIS'
-          )
-        : null;
+      requested.type !== mapAddressTypeToCanonical(currentAddressType, currentIsMernis).type ? requested : null;
+    // Tür seçimi kaynak iddiası değildir: doğrulanmış satırda kaynağı başka bir kurumu ima edecek biçimde değiştirmez, kaynak korunur.
+    // Dayanaksız doğrulama kurum etiketi bırakılırken, kurum dayanaklı doğrulama da adres metni değişirken AddressService.update() ile
+    // aynı kurallarla düşer.
+    const canonicalSource = (canonicalUpd?.source ?? address.source) as AddressSource;
+    const nextSource = address.verified && misstatesInstitution(address, canonicalSource) ? address.source : canonicalSource;
+    const unsupported = losesUnsupportedVerification(address, nextSource) || registryVerifiedTextChanges(address, dto);
+    const verifiedSource = verifiedSourceAfterEdit(address, dto);
     const { addressType: _at, isMernis: _im, sourceCaseId, ...restDto } = dto as any;
     const updated = await this.prisma.debtorAddress.update({
       where: { id: addressId },
-      data: { ...restDto, ...(canonicalUpd ? { type: canonicalUpd.type as any, source: canonicalUpd.source as any } : {}) },
+      data: {
+        ...restDto,
+        // Değişmeyen dayanak geri yazılmaz: arada kaydedilen kurum yanıtının ya da saha teyidinin dayanağını silerdi.
+        ...(verifiedSource !== address.verifiedSource ? { verifiedSource } : {}),
+        ...(canonicalUpd ? { type: canonicalUpd.type as any, source: nextSource } : {}),
+        ...(unsupported
+          ? { verified: false, verifiedAt: null, confidenceScore: addressConfidenceScore(nextSource, false) }
+          : {}),
+      },
     });
 
     // DBND-D6A-1: DEBTOR_ADDRESS_UPDATE audit — entityId BİLEREK debtorId (addressId DEĞİL), çünkü
@@ -1663,7 +1692,7 @@ export class DebtorService {
     // için tüketir). changeGeneration = güncelleme-ÖNCESİ updatedAt.
     await this.notifyCrossCaseAddressChangeSafe(tenantId, debtorId, address.updatedAt, sourceCaseId);
 
-    return updated;
+    return { ...updated, ...addressVerificationFields(updated) };
   }
 
   /**
@@ -2185,6 +2214,7 @@ export class DebtorService {
         canApply21_2: addr.canApply21_2,
         verified: addr.verified,
         verifiedAt: addr.verifiedAt?.toISOString(),
+        ...addressVerificationFields(addr),
         riskFlags: (addr.riskFlags || []) as string[],
         isPrimary: addr.isPrimary,
         tk21_2Applied: addr.tk21_2Applied || false,

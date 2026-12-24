@@ -28,7 +28,7 @@ const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("Address discovery write scope requires TEST_DATABASE_URL in CI.");
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 
-type Target = Record<"caseDebtorId" | "debtorId" | "addressId" | "queryId" | "draftId" | "sentId", string>;
+type Target = Record<"caseDebtorId" | "debtorId" | "addressId" | "queryId" | "answeredId" | "draftId" | "sentId", string>;
 type Command = { name: string; notFound: string; ok: 200 | 201; call: (actor: string, target: Target) => request.Test };
 
 describeDb("FINAL-R03 K-EK-09 — adres araştırması yazma kapsamı (gerçek HTTP + PostgreSQL)", () => {
@@ -60,11 +60,13 @@ describeDb("FINAL-R03 K-EK-09 — adres araştırması yazma kapsamı (gerçek H
       ...debtor,
       caseDebtorId,
       queryId: (await db.uyapQuery.create({ data: { tenantId, caseDebtorId, queryType: "GSM", queryCode: "AR", requestedBy: k === "b1" ? w.v.allow : w.u.admin } })).id,
+      // Adres yalnız yanıtı COMPLETED kaydedilmiş sorgudan işlenir (2-C, Y-30).
+      answeredId: (await db.uyapQuery.create({ data: { tenantId, caseDebtorId, queryType: "VERGI_DAIRESI", queryCode: "AJ", status: "COMPLETED", requestedBy: k === "b1" ? w.v.allow : w.u.admin } })).id,
       draftId: await letter("DRAFT"),
       sentId: await letter("SENT"),
     };
   };
-  const missing = (): Target => ({ caseDebtorId: w.missing, debtorId: w.missing, addressId: w.missing, queryId: w.missing, draftId: w.missing, sentId: w.missing });
+  const missing = (): Target => ({ caseDebtorId: w.missing, debtorId: w.missing, addressId: w.missing, queryId: w.missing, answeredId: w.missing, draftId: w.missing, sentId: w.missing });
 
   /** Yazımın dokunabileceği her satır. */
   async function state() {
@@ -87,7 +89,7 @@ describeDb("FINAL-R03 K-EK-09 — adres araştırması yazma kapsamı (gerçek H
     { name: "araştırmayı tükendi işaretle", notFound: CASE, ok: 200, call: (a, t) => send("put", a, `research/${t.caseDebtorId}/exhausted`) },
     { name: "UYAP sorgusu ekle", notFound: CASE, ok: 201, call: (a, t) => send("post", a, "uyap-query", { caseDebtorId: t.caseDebtorId, queryType: "SGK" }) },
     { name: "UYAP sorgu sonucunu yaz", notFound: QUERY, ok: 200, call: (a, t) => send("put", a, `uyap-query/${t.queryId}/response`, { status: "COMPLETED", addresses: FOUND }) },
-    { name: "UYAP sorgusunun adreslerini işle", notFound: QUERY, ok: 201, call: (a, t) => send("post", a, `uyap-query/${t.queryId}/process-addresses`, { addresses: FOUND }) },
+    { name: "UYAP sorgusunun adreslerini işle", notFound: QUERY, ok: 201, call: (a, t) => send("post", a, `uyap-query/${t.answeredId}/process-addresses`, { addresses: FOUND }) },
     { name: "kurum yazısı ekle", notFound: CASE, ok: 201, call: (a, t) => send("post", a, "institution-letter", { caseDebtorId: t.caseDebtorId, institution: "SGK", letterType: "ADRES_SORGU" }) },
     { name: "kurum yazısını gönderildi işaretle", notFound: LETTER, ok: 200, call: (a, t) => send("put", a, `institution-letter/${t.draftId}/sent`, { sentMethod: "POSTA" }) },
     { name: "kurum yazısını yanıtlandı işaretle", notFound: LETTER, ok: 200, call: (a, t) => send("put", a, `institution-letter/${t.sentId}/responded`, { responseNotes: "Sentetik", addresses: FOUND }) },
@@ -176,7 +178,7 @@ describeDb("FINAL-R03 K-EK-09 — adres araştırması yazma kapsamı (gerçek H
 
     it("sorgu satırı başka büronun dosya borçlusunu gösteriyorsa adres o büroya yazılmaz (404)", async () => {
       const foreign = await target("b1");
-      const queryId = (await db.uyapQuery.create({ data: { tenantId: w.tA, caseDebtorId: foreign.caseDebtorId, queryType: "GSM", queryCode: "AR", requestedBy: w.u.admin } })).id;
+      const queryId = (await db.uyapQuery.create({ data: { tenantId: w.tA, caseDebtorId: foreign.caseDebtorId, queryType: "GSM", queryCode: "AR", status: "COMPLETED", requestedBy: w.u.admin } })).id;
       const before = await state();
       const res = await send("post", w.u.allow, `uyap-query/${queryId}/process-addresses`, { addresses: FOUND });
       expectHiddenResponse(res, hidden(QUERY), [foreign.debtorId, foreign.caseDebtorId]);
