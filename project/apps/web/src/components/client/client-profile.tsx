@@ -670,7 +670,7 @@ function PoaUploadCard({ clientId, poa, onUploaded }: { clientId: string; poa: C
       });
       await onUploaded();
     } catch {
-      setMessage({ kind: 'error', text: 'Dosya yüklenemedi. Lutfen dosya turu ve boyutunu kontrol edin.' });
+      setMessage({ kind: 'error', text: 'Dosya yüklenemedi. Lütfen dosya türünü ve boyutunu kontrol edin.' });
     } finally {
       setUploading(false);
     }

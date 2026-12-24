@@ -29,6 +29,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { FeeEngineService } from '../fee-engine/fee-engine.service';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
+import { protectCaseDocumentClients, xmlCommentText, type CaseDocumentIdentityAccess } from '../client/client-document-identity';
 import type { TDocumentDefinitions } from 'pdfmake/interfaces';
 import { getTemplatePdfFonts, TEMPLATE_PDF_FONT } from './template-pdf-fonts';
 import { buildGridLine } from './template-pdf-text-grid';
@@ -163,6 +164,8 @@ export interface TemplateData {
   cekFormationPreview?: CekFormationPreviewInput;
   draftComputedItems?: Array<{ type: string; amount: number; currency: string; source: string; previewHash: string }>;
   draftPenaltyNotice?: string;
+  // Y-60: müvekkil numarası yazılmadıysa / maskeli yazıldıysa nedeni (taslak: DraftClientIdentityService; dosyadan: getCaseData)
+  draftIdentityNotice?: string;
   interestInfo: { type: 'YASAL' | 'TICARI' | 'CUSTOM'; rate?: number; description: string; variableRate: boolean };
   caseType: string;
   subCategory: string;
@@ -224,6 +227,8 @@ export interface UdfDocument {
     executionOfficeCode?: string;
     caseType: string;
     subCategory: string;
+    /** Y-60: alacaklı numarası maskeli yazıldıysa nedeni. */
+    identityNotice?: string;
   };
   content: {
     sections: Array<{
@@ -377,9 +382,9 @@ export class TemplateEngineService {
   /// - TemplateEngineController.generateTakipTalebiFromCase() → GET /template-engine/takip-talebi/case/:caseId (takip talebi üretimi)
   /// - PdfController.downloadTakipTalebi() → GET /pdf/takip-talebi/:caseId (legacy PDF üretimi)
   /// </remarks>
-  async generateTakipTalebiFromCase(caseId: string, tenantId: string): Promise<GeneratedDocument> {
-    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'CASE');
-    return this.generateTakipTalebi(caseData);
+  async generateTakipTalebiFromCase(caseId: string, tenantId: string, actorUserId?: string): Promise<GeneratedDocument> {
+    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'CASE', this.identityAccess('takip-talebi', 'TEXT', actorUserId));
+    return this.withIdentityNotice(this.generateTakipTalebi(caseData), caseData);
   }
 
   /// <remarks>
@@ -440,7 +445,7 @@ export class TemplateEngineService {
   /// - TemplateEngineService.generateDolandiricilikSucDuyurusuFromCase() → suç duyurusu verisi
   /// - TemplateEngineService.generateDocumentFromCase() → merkezi doküman üretim verisi
   /// </remarks>
-  private async getCaseData(caseId: string, tenantId?: string): Promise<TemplateData> {
+  private async getCaseData(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess): Promise<TemplateData> {
     // CLIENT-SEC-H1 (S2): fail-closed. Opsiyonel-tenantId fail-open fallback ({id: caseId})
     // KALDIRILDI; tenantId yoksa case yüklenmez. Tüm generate*FromCase yolları buradan geçtiği
     // için bu guard hepsini cross-tenant sızıntıya karşı korur.
@@ -495,6 +500,10 @@ export class TemplateEngineService {
     if (!caseRecord.debtors?.length) {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
+    // Y-60 (16-A): alacaklının tam numarası yalnız görevli kişinin belgesine; ötekinde maskeli + not.
+    const { clients: creditorClients, notice: draftIdentityNotice } = await protectCaseDocumentClients(
+      this.prisma, this.auditService, tenantId, caseId, (caseRecord.caseClients || []).map((c: any) => c.client ?? {}), identityAccess,
+    );
     
     // Alacak kalemleri - önce claimItems, yoksa dues, yoksa boş array
     // K3-L Faz 2: belgeye TALEP EDİLEN kalemler girer (iptal/feragat ve sanal hariç; tahsil edilmiş kalem talep
@@ -638,7 +647,9 @@ export class TemplateEngineService {
       filingDate: caseRecord.startDate?.toISOString().split('T')[0] || new Date().toISOString().split('T')[0],
       executionNumber: caseRecord.executionNumber,
       executionOffice: { name: caseRecord.executionOffice?.name || '', city: caseRecord.executionOffice?.city || '', uyapCode: caseRecord.executionOffice?.uyapCode },
-      creditors: (caseRecord.caseClients || []).map((c: any) => {
+      ...(draftIdentityNotice ? { draftIdentityNotice } : {}),
+      creditors: creditorClients.map((client: any) => {
+        const c = { client };
         // I07: yapısal ClientAddress (varsa) resmi çıktının tek kaynağıdır; yoksa legacy
         // flat kolona AÇIKÇA düşer (resolveClientAddress, §49.6 D05 Stage 1 ile uyumlu).
         const resolved = resolveClientAddress({
@@ -728,6 +739,20 @@ export class TemplateEngineService {
   }
 
   /**
+   * Y-60: alacaklı numarasını basan dosya belgeleri — takip talebi (her biçim) ile XML / UDF. Ödeme / icra emrinin metin
+   * biçimleri numara basmaz: erişim izi oluşmaz, veri maskeli kalır.
+   */
+  private identityAccess(documentType: string, format: string, actorUserId?: string): CaseDocumentIdentityAccess | undefined {
+    if (documentType !== 'takip-talebi' && format !== 'XML' && format !== 'UDF') return undefined;
+    return { actorUserId, document: documentType.toUpperCase().replace(/-/g, '_'), format };
+  }
+
+  /** Metin belgede not başa yazılır (PDF / Word / XML / UDF kendi yerinde gösterir). */
+  private withIdentityNotice(doc: GeneratedDocument, data: TemplateData): GeneratedDocument {
+    return data.draftIdentityNotice ? { ...doc, content: `${data.draftIdentityNotice}\n\n${doc.content}` } : doc;
+  }
+
+  /**
    * RESMÎ ÇIKTI RET KAPISI (owner kararı 2026-10-03, "KARMA PARA BİRİMLİ BELGE: B"): dosya kaydından belge üreten HER yol
    * veriyi buradan alır. Belgeye basılacak toplam (tutar + para birimi etiketi) geçerli tek tutar değilse — karma para
    * birimi, para birimi kayıtlı olmayan kalem, ya da toplam etiketinin kalemlerin para birimiyle uyuşmaması — belge
@@ -743,8 +768,13 @@ export class TemplateEngineService {
    * ///    → etiket = şablondaki sabit "TL"
    * /// </remarks>
    */
-  private async getCaseDataForOfficialTotals(caseId: string, tenantId: string | undefined, label: 'CASE' | 'PETITION'): Promise<TemplateData> {
-    const caseData = await this.getCaseData(caseId, tenantId);
+  private async getCaseDataForOfficialTotals(
+    caseId: string,
+    tenantId: string | undefined,
+    label: 'CASE' | 'PETITION',
+    identityAccess?: CaseDocumentIdentityAccess,
+  ): Promise<TemplateData> {
+    const caseData = await this.getCaseData(caseId, tenantId, identityAccess);
     const status = buildTemplateTotalsCurrencyStatus(
       caseData.claimItems,
       label === 'PETITION' ? { paraBirimi: 'TRY', kaynak: 'SABIT_TL' } : { paraBirimi: caseData.totals.currency, kaynak: 'DOSYA_PARA_BIRIMI' },
@@ -1907,15 +1937,21 @@ Borclu: ............................    Yediemin: ..............................
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - TemplateEngineController.downloadPdfFromCase() → GET /template-engine/case/:caseId/pdf (case PDF indirme)
-  /// - TemplateEngineService.generateDocumentFromCase() → merkezi PDF üretimi
   /// </remarks>
   async generatePdfFromCase(
     caseId: string,
     documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri',
     tenantId?: string,
+    actorUserId?: string,
   ): Promise<Buffer> {
-    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'CASE');
-    
+    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'CASE', this.identityAccess(documentType, 'PDF', actorUserId));
+    return this.renderCasePdf(caseData, documentType);
+  }
+
+  private async renderCasePdf(
+    caseData: TemplateData,
+    documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri',
+  ): Promise<Buffer> {
     // Takip talebi için resmi formatlı PDF kullan
     if (documentType === 'takip-talebi') {
       return this.generateTakipTalebiPdfFormatted(caseData);
@@ -1943,15 +1979,21 @@ Borclu: ............................    Yediemin: ..............................
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - TemplateEngineController.downloadWordFromCase() → GET /template-engine/case/:caseId/word (case Word indirme)
-  /// - TemplateEngineService.generateDocumentFromCase() → merkezi Word üretimi
   /// </remarks>
   async generateWordFromCase(
     caseId: string,
     documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri',
     tenantId?: string,
+    actorUserId?: string,
   ): Promise<Buffer> {
-    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'CASE');
-    
+    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'CASE', this.identityAccess(documentType, 'DOCX', actorUserId));
+    return this.renderCaseWord(caseData, documentType);
+  }
+
+  private async renderCaseWord(
+    caseData: TemplateData,
+    documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri',
+  ): Promise<Buffer> {
     // Takip talebi için resmi formatlı Word kullan
     if (documentType === 'takip-talebi') {
       return this.generateTakipTalebiWordFormatted(caseData);
@@ -1985,8 +2027,9 @@ Borclu: ............................    Yediemin: ..............................
     caseId: string,
     documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri',
     tenantId?: string,
+    actorUserId?: string,
   ): Promise<UdfDocument> {
-    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'CASE');
+    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'CASE', this.identityAccess(documentType, 'UDF', actorUserId));
     
     const documentCodeMap: Record<string, string> = {
       'takip-talebi': 'ORNEK_1',
@@ -2024,15 +2067,21 @@ Borclu: ............................    Yediemin: ..............................
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - TemplateEngineController.downloadXmlFromCase() → GET /template-engine/case/:caseId/xml (case XML indirme)
-  /// - TemplateEngineService.generateDocumentFromCase() → merkezi XML üretimi
   /// </remarks>
   async generateXmlFromCase(
     caseId: string,
     documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri',
     tenantId?: string,
+    actorUserId?: string,
   ): Promise<string> {
-    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'CASE');
-    
+    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'CASE', this.identityAccess(documentType, 'XML', actorUserId));
+    return this.renderCaseXml(caseData, documentType);
+  }
+
+  private renderCaseXml(
+    caseData: TemplateData,
+    documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri',
+  ): string {
     const documentCodeMap: Record<string, string> = {
       'takip-talebi': 'ORNEK_1',
       'odeme-emri': 'ORNEK_7',
@@ -2079,7 +2128,7 @@ Borclu: ............................    Yediemin: ..............................
     <ExecutionPath>${escapeXml(data.executionPath)}</ExecutionPath>
     <CreatedAt>${new Date().toISOString()}</CreatedAt>
   </Metadata>
-  
+  ${data.draftIdentityNotice ? `<!--${xmlCommentText(escapeXml(data.draftIdentityNotice))}-->` : ''}
   <ExecutionOffice>
     <Name>${escapeXml(data.executionOffice.name)}</Name>
     <City>${escapeXml(data.executionOffice.city)}</City>
@@ -2331,6 +2380,9 @@ Borclu: ............................    Yediemin: ..............................
         ...(data.isDraft ? [{ text: DRAFT_DOCUMENT_NOTICE, bold: true, color: '#C00000', margin: [0, 0, 0, 6] as [number, number, number, number] }] : []),
         ...(data.isDraft && (data.draftPenaltyNotice || (data.draftExcludedItems?.length ?? 0) > 0)
           ? [{ text: data.draftPenaltyNotice ?? DRAFT_EXCLUDED_PENALTY_NOTICE, color: '#C00000', margin: [0, 0, 0, 6] as [number, number, number, number] }]
+          : []),
+        ...(data.draftIdentityNotice
+          ? [{ text: data.draftIdentityNotice, color: '#C00000', margin: [0, 0, 0, 6] as [number, number, number, number] }]
           : []),
         // Başlık satırı
         {
@@ -2762,6 +2814,9 @@ Borclu: ............................    Yediemin: ..............................
           ...(data.isDraft && (data.draftPenaltyNotice || (data.draftExcludedItems?.length ?? 0) > 0)
             ? [new Paragraph({ children: [new TextRun({ text: data.draftPenaltyNotice ?? DRAFT_EXCLUDED_PENALTY_NOTICE, color: 'C00000', size: 16, font: 'Courier New' })] })]
             : []),
+          ...(data.draftIdentityNotice
+            ? [new Paragraph({ children: [new TextRun({ text: data.draftIdentityNotice, color: 'C00000', size: 16, font: 'Courier New' })] })]
+            : []),
           // Başlık satırı
           new Paragraph({
             children: [
@@ -2879,7 +2934,8 @@ Borclu: ............................    Yediemin: ..............................
         fileNumber: data.fileNumber,
         executionOfficeCode: data.executionOffice.uyapCode,
         caseType: data.caseType,
-        subCategory: data.subCategory
+        subCategory: data.subCategory,
+        ...(data.draftIdentityNotice ? { identityNotice: data.draftIdentityNotice } : {}),
       },
       content: {
         sections: [
@@ -3065,8 +3121,8 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
   /// - TemplateEngineController.downloadKarsiliksizCekSikayet() → GET /template-engine/karsiliksiz-cek/case/:caseId/download
   /// - RelatedLawsuitsService.generateKarsiliksizCekSikayet() → ilgili dava şikayet dilekçesi üretimi
   /// </remarks>
-  async generateKarsiliksizCekSikayetFromCase(caseId: string, tenantId?: string): Promise<GeneratedDocument> {
-    const caseData = await this.getCaseData(caseId, tenantId);
+  async generateKarsiliksizCekSikayetFromCase(caseId: string, tenantId?: string, actorUserId?: string, format = 'TEXT'): Promise<GeneratedDocument> {
+    const caseData = await this.getCaseData(caseId, tenantId, { actorUserId, document: 'KARSILIKSIZ_CEK_SIKAYET', format });
     
     // Çek bilgisi kontrolü
     if (!caseData.instrumentInfo || caseData.instrumentInfo.type !== 'CEK') {
@@ -3079,7 +3135,7 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
       );
     }
     
-    return this.generateKarsiliksizCekSikayet(caseData);
+    return this.withIdentityNotice(this.generateKarsiliksizCekSikayet(caseData), caseData);
   }
 
   /**
@@ -3090,8 +3146,8 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
   /// - TemplateEngineController.downloadKarsiliksizCekSikayetWord() → GET /template-engine/karsiliksiz-cek/case/:caseId/word
   /// - RelatedLawsuitsService.generateKarsiliksizCekSikayetWord() → ilgili dava Word üretimi
   /// </remarks>
-  async generateKarsiliksizCekSikayetWord(caseId: string, tenantId?: string): Promise<Buffer> {
-    const doc = await this.generateKarsiliksizCekSikayetFromCase(caseId, tenantId);
+  async generateKarsiliksizCekSikayetWord(caseId: string, tenantId?: string, actorUserId?: string): Promise<Buffer> {
+    const doc = await this.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, actorUserId, 'DOCX');
     return this.textToWord(doc.content, doc.title);
   }
 
@@ -3462,8 +3518,8 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
     tenantId?: string,
     actorUserId?: string,
   ): Promise<{ buffer: Buffer; artifact?: any; fromCache: boolean; selection?: ProceedingSelection }> {
-    // 1. Case verisini çek
-    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'CASE');
+    // 1. Case verisini çek (Y-60: müvekkil numarasına erişim kararı ve izi burada BİR kez verilir; render aynı veriyi kullanır)
+    const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'CASE', this.identityAccess(documentType, format, actorUserId));
     
     // 2. Veri hash'i oluştur (cache key için)
     const dataHash = this.generateDataHash(caseData);
@@ -3508,13 +3564,13 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
     
     switch (format) {
       case 'DOCX':
-        buffer = await this.generateWordFromCase(caseId, documentType, tenantId);
+        buffer = await this.renderCaseWord(caseData, documentType);
         break;
       case 'PDF':
-        buffer = await this.generatePdfFromCase(caseId, documentType, tenantId);
+        buffer = await this.renderCasePdf(caseData, documentType);
         break;
       case 'XML':
-        const xmlContent = await this.generateXmlFromCase(caseId, documentType, tenantId);
+        const xmlContent = this.renderCaseXml(caseData, documentType);
         buffer = Buffer.from(xmlContent, 'utf-8');
         break;
       default:

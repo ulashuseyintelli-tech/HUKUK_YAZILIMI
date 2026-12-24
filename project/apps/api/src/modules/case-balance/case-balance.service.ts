@@ -5,6 +5,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { ClientNotificationService } from '@/modules/client-notification/client-notification.service';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { assertAdvanceActor, recordWriteOwner, replayOwnerMatches, resolveWriteOwner } from './balance-ledger-owner';
+import { displayCurrency, formatTrAmount } from '@/modules/client-statement/client-statement-pdf.document';
 import {
   AccountingJournalWriterService,
   buildAccountingJournal,
@@ -14,6 +15,11 @@ import {
   type BalanceLedgerRecordedType,
   type ValidatedJournalEntryDraft,
 } from '../accounting-journal';
+
+function insufficientAdvanceMessage(available: Prisma.Decimal, required: number, currency: string): string {
+  const unit = displayCurrency(currency);
+  return `Yetersiz bakiye. Mevcut: ${formatTrAmount(available)} ${unit}, Gerekli: ${formatTrAmount(required)} ${unit}`;
+}
 
 /**
  * Case Balance Service (Masraf Avansı Ledger)
@@ -472,7 +478,7 @@ export class CaseBalanceService {
       }
       const owner = await resolveWriteOwner(tx, { tenantId, caseId, caseBalanceId: balance.id }, dto.clientId); // K2-A
       if (new Prisma.Decimal(balance.balance).lt(dto.amount)) {
-        throw new InsufficientAdvanceException(`Yetersiz bakiye. Mevcut: ${balance.balance} ${currency}, Gerekli: ${dto.amount} ${currency}`);
+        throw new InsufficientAdvanceException(insufficientAdvanceMessage(balance.balance, dto.amount, currency));
       }
       // Ledger kaydı oluştur (negatif tutar)
       const ledger = await tx.balanceLedger.create({
@@ -626,7 +632,7 @@ export class CaseBalanceService {
       const owner = await resolveWriteOwner(tx, { tenantId, caseId, caseBalanceId: balance.id }, dto.clientId); // K2-A
 
       if (new Prisma.Decimal(balance.balance).lt(dto.amount)) {
-        throw new InsufficientAdvanceException(`Yetersiz bakiye. Mevcut: ${balance.balance} ${currency}, Gerekli: ${dto.amount} ${currency}`);
+        throw new InsufficientAdvanceException(insufficientAdvanceMessage(balance.balance, dto.amount, currency));
       }
 
       const ledger = await tx.balanceLedger.create({

@@ -699,11 +699,17 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       await prisma.debtorAddress.create({
         data: { debtorId: debtor.id, street: 'Borçlu Sok. No:3', district: DEBTOR_DISTRICT, city: 'Borçluil', isPrimary: true } as never,
       });
-      return openCase(fileNumber, {
+      const caseId = await openCase(fileNumber, {
         creditors: [{ id: client.id, type: 'COMPANY', name: 'Sentetik Ticaret A.Ş.' }],
         caseDebtors: [{ debtorId: debtor.id, role: 'ASIL_BORCLU' }],
         dues: [principal(10_000)],
       });
+      // Y-60 (owner 16-A): tam vergi numarası yalnız müvekkilin dosyasında görevli kişinin belgesine yazılır.
+      const lawyer =
+        (await prisma.lawyer.findFirst({ where: { tenantId, userId: adminId } })) ??
+        (await prisma.lawyer.create({ data: { tenantId, userId: adminId, name: 'Görevli', surname: 'Avukat', isActive: true } as never }));
+      await prisma.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
+      return caseId;
     };
 
     const takipTalebi = async (caseId: string) => {

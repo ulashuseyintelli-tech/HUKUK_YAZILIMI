@@ -12,6 +12,7 @@ import { Type } from 'class-transformer';
 import { InterestTypeCode } from '@prisma/client';
 import type { ClaimSummaryCurrencyStatus, ClaimSummaryTotals } from '../claim-summary-currency';
 import { AttorneyFeeBasis } from '../attorney-fee-basis';
+import { IsClaimDescription } from '../claim-description.validator';
 
 export { AttorneyFeeBasis };
 
@@ -158,6 +159,7 @@ export class CreateClaimItemDto {
   @IsString()
   noInterestReason?: string;
 
+  @IsClaimDescription()
   @IsOptional()
   @IsString()
   description?: string;

@@ -248,6 +248,7 @@ src/modules/accounting-journal/__tests__/accounting-journal-posting-mode.spec.ts
 src/modules/accounting-journal/__tests__/accounting-journal-reversal.service.spec.ts
 src/modules/accounting-journal/__tests__/accounting-journal-source.types.spec.ts
 src/modules/accounting-journal/__tests__/accounting-journal-trial-balance.controller.spec.ts
+src/modules/accounting-journal/__tests__/journal-report-query-filters.spec.ts
 src/modules/accounting-journal/__tests__/accounting-journal-trial-balance.service.spec.ts
 src/modules/accounting-journal/__tests__/accounting-journal.builder.spec.ts
 src/modules/accounting-journal/__tests__/accounting-journal.writer.spec.ts
@@ -324,6 +325,7 @@ src/modules/case/__tests__/case-create-staff.spec.ts
 src/modules/case/__tests__/case-delete-financial-guard.spec.ts
 src/modules/case/__tests__/case-due-claimitem-sync.spec.ts
 src/modules/case/__tests__/case-due-dto-interest-fields.spec.ts
+src/modules/case/__tests__/claim-description-not-validation-message.spec.ts
 src/modules/case/__tests__/case-find-all-claim-total-zero.spec.ts
 src/modules/case/__tests__/case-flags-audit.spec.ts
 src/modules/case/__tests__/case-include-archived-filter.spec.ts
@@ -440,6 +442,8 @@ src/modules/expense-request/__tests__/automatic-stage-expense-set.spec.ts
 src/modules/client/__tests__/client-bank-account-h13a.spec.ts
 # MESE pilot (owner GO-COMPLETE 12.11.2026): kanuni faiz (3095 md.1) oran tablosu - resmi kaynak/kanit, bitisik kapali donemler, 7589 sonrasi %31 (reeskont x 0,80); seed-interest-rates.ts tuketir.
 src/modules/interest-engine/rates/__tests__/legal-3095-rate-table.spec.ts
+# Owner karari R8-4: oran yukleme betigi derleme ciktisina ve kurulum / acilis yoluna girmez.
+src/modules/interest-engine/rates/__tests__/rate-seed-not-released.static.spec.ts
 # Secimlik kalem bazli borclu sorumlulugu (karar gunlugu 2026-11-15, DEBTOR-OD07-CLAIM-LIABILITY-SELECTION-SA01): saf alan modulu - pay yuvarlama, atif cozumleme, tur / kapasite, izdusum, reddedilen girdiler, borclu bakiyesi ek alanlari.
 src/modules/claim-liability/__tests__/claim-liability.domain.spec.ts
 # Due yazim yolu bagli kanonik kalemi korur (owner karari 18.11.2026, K1 / K2): saf karar kurali - gonderilmeyen alan degismez, ayni deger degisiklik sayilmaz, yuksek etkili alan ihlali, ret sozlesmeleri.

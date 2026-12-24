@@ -8,6 +8,7 @@ import {
   FolderOpen, Scale, Banknote, Edit2, Upload, Scan
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { resolveApiBaseUrl } from "@/lib/api-base-url";
 
 // Üçüncü şahıs türleri
 export enum ThirdPartyType {
@@ -217,7 +218,7 @@ interface OcrExternalCaseResult {
   // PDF indirme yardımcı fonksiyonu
   const downloadPdf = async (endpoint: string, body: any, filename: string) => {
     const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080";
+    const apiUrl = resolveApiBaseUrl();
     
     const response = await fetch(`${apiUrl}/api${endpoint}`, {
       method: "POST",

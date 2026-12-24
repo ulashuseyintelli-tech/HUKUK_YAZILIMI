@@ -42,8 +42,8 @@ const ACTION_LABELS: Partial<Record<ClientActionCatalogItem['key'], string>> = {
   'intake.link.create': 'Intake linki oluştur',
   'intake.link.send': 'Intake linki gönder',
   'poa.reminder.send': 'Vekalet hatırlatması gönder',
-  'notification.template.send': 'Sablon bildirim gonder',
-  'document.request.send': 'Belge talebi gonder',
+  'notification.template.send': 'Şablon bildirimi gönder',
+  'document.request.send': 'Belge talebi gönder',
   'case.open_related': 'İlgili dosyaları aç',
   'activity.view_timeline': 'Aktiviteyi görüntüle',
 };
@@ -51,12 +51,12 @@ const ACTION_LABELS: Partial<Record<ClientActionCatalogItem['key'], string>> = {
 const ACTION_DESCRIPTIONS: Partial<Record<ClientActionCatalogItem['key'], string>> = {
   'contact.update_missing_info': 'Müvekkil kimlik ve iletişim ekranına gider.',
   'intake.link.create': 'Uygun ilgili dosya için intake linki oluşturma hazırlığı.',
-  'intake.link.send': 'Gerçek gönderim sonraki typed command fazında açılır.',
+  'intake.link.send': 'Bağlantıyı e-posta ile gönderme bu ekranda henüz açık değil.',
   'poa.reminder.send': 'Süresi yaklaşan aktif vekalet için iç ekip hatırlatması gönderir.',
-  'notification.template.send': 'V1 allowlist sablonlarindan guvenli muvekkil bildirimi gonderir.',
-  'document.request.send': 'V1 allowlist belge talebini guvenli bildirim altyapisiyla gonderir.',
+  'notification.template.send': 'Hazır şablonlardan seçilen bildirimi müvekkile e-posta ile gönderir.',
+  'document.request.send': 'Seçilen belgeleri müvekkilden e-posta ile ister.',
   'case.open_related': 'Müvekkile bağlı dosyalar görünümüne gider.',
-  'activity.view_timeline': 'Read-only aktivite zaman çizelgesine geçer.',
+  'activity.view_timeline': 'Müvekkilin işlem geçmişini açar.',
 };
 
 
@@ -78,10 +78,13 @@ const TEMPLATE_NOTIFICATION_OPTIONS: Array<{ value: ClientWorkspaceTemplateNotif
   { value: 'GENEL_BILGILENDIRME', label: 'Genel bilgilendirme' },
   { value: 'DOSYA_DURUMU', label: 'Dosya durumu' },
 ];
+/** Dosya bilgisi taşıyan şablon: dosya belli değilse kullanıcı seçmeden gönderilmez (sunucu da reddeder). */
+const CASE_STATUS_TEMPLATE_CODE: ClientWorkspaceTemplateNotificationCode = 'DOSYA_DURUMU';
+const CASE_OPTIONS_PAGE_SIZE = 200;
 const DEFAULT_TEMPLATE_NOTIFICATION_CODE: ClientWorkspaceTemplateNotificationCode = 'GENEL_BILGILENDIRME';
 const DOCUMENT_REQUEST_OPTIONS: Array<{ value: ClientWorkspaceDocumentRequestCode; label: string }> = [
   { value: 'GENEL_BELGE', label: 'Genel belge' },
-  { value: 'DOSYA_EVRAKI', label: 'Dosya evraki' },
+  { value: 'DOSYA_EVRAKI', label: 'Dosya evrakı' },
 ];
 const DEFAULT_DOCUMENT_REQUEST_CODES: ClientWorkspaceDocumentRequestCode[] = ['GENEL_BELGE'];
 const SNAPSHOT_LABELS = {
@@ -163,13 +166,25 @@ function oldLinkNotice(signal: ClientOperatingSnapshot['signals'][number]) {
   return 'E-posta kesin gönderilemediyse eski link iptal edilmiştir; sonuç belirsizse eski link etkin kalır.';
 }
 function disabledText(item: ClientActionCatalogItem) {
-  return item.disabledReason || item.requiredState || 'Bu işlem sonraki fazda açılacak.';
+  return item.disabledReason || item.requiredState || 'Bu işlem henüz açık değil.';
 }
 
 function sortVisibleActions(items: ClientActionCatalogItem[]) {
   return items
     .filter((item) => item.visibility === 'visible')
     .sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
+}
+
+type CaseOption = { id: string; fileNumber: string };
+
+/** Müvekkilin, kullanıcının görevli olduğu bütün dosyaları (sunucu sayfa sayfa verir). */
+async function loadAssignedCases(clientId: string): Promise<CaseOption[]> {
+  const options: CaseOption[] = [];
+  for (let page = 1; ; page += 1) {
+    const result = await api.getClientCases(clientId, { assigned: true, limit: CASE_OPTIONS_PAGE_SIZE, page });
+    options.push(...result.cases.map(({ id, fileNumber }) => ({ id, fileNumber })));
+    if (result.cases.length === 0 || options.length >= result.total) return options;
+  }
 }
 
 export function ClientActionsTab({ clientId, onNavigateActivity }: ClientActionsTabProps) {
@@ -221,7 +236,7 @@ export function ClientActionsTab({ clientId, onNavigateActivity }: ClientActions
 
   if (state === 'loading') {
     return (
-      <div className="flex items-center justify-center rounded-lg border bg-gray-50 py-8 text-sm text-gray-500" role="status" aria-label="Islemler yukleniyor">
+      <div className="flex items-center justify-center rounded-lg border bg-gray-50 py-8 text-sm text-gray-500" role="status" aria-label="İşlemler yükleniyor">
         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
         İşlemler yükleniyor...
       </div>
@@ -377,9 +392,9 @@ function poaReminderStatusClass(status: ClientWorkspacePoaReminderResult['status
 }
 
 function templateNotificationStatusText(result: ClientWorkspaceTemplateNotificationResult) {
-  if (result.status === 'sent') return 'Sablon bildirimi gonderildi.';
+  if (result.status === 'sent') return 'Şablon bildirimi gönderildi.';
   if (result.status === 'skipped') return 'Bu işlemde yeni şablon bildirimi gönderilmedi; önceki gönderimin sonucu burada doğrulanmıyor. Bildirim geçmişini kontrol edin.';
-  return 'Sablon bildirimi gonderilemedi.';
+  return 'Şablon bildirimi gönderilemedi.';
 }
 
 function templateNotificationStatusClass(status: ClientWorkspaceTemplateNotificationResult['status']) {
@@ -389,9 +404,9 @@ function templateNotificationStatusClass(status: ClientWorkspaceTemplateNotifica
 }
 
 function documentRequestStatusText(result: ClientWorkspaceDocumentRequestResult) {
-  if (result.status === 'sent') return 'Belge talebi gonderildi.';
+  if (result.status === 'sent') return 'Belge talebi gönderildi.';
   if (result.status === 'skipped') return 'Bu işlemde yeni belge talebi gönderilmedi; önceki talebin sonucu burada doğrulanmıyor. Bildirim geçmişini kontrol edin.';
-  return 'Belge talebi gonderilemedi.';
+  return 'Belge talebi gönderilemedi.';
 }
 
 function documentRequestStatusClass(status: ClientWorkspaceDocumentRequestResult['status']) {
@@ -435,6 +450,9 @@ function ActionItem({
   const [expiresAt, setExpiresAt] = useState('');
   const [maxUses, setMaxUses] = useState('');
   const [templateCode, setTemplateCode] = useState<ClientWorkspaceTemplateNotificationCode>(DEFAULT_TEMPLATE_NOTIFICATION_CODE);
+  const [caseOptions, setCaseOptions] = useState<CaseOption[] | null>(null);
+  const [caseOptionsFailed, setCaseOptionsFailed] = useState(false);
+  const [selectedCaseId, setSelectedCaseId] = useState('');
   const [documentCodes, setDocumentCodes] = useState<Set<ClientWorkspaceDocumentRequestCode>>(() => new Set(DEFAULT_DOCUMENT_REQUEST_CODES));
   const [runningCommand, setRunningCommand] = useState<'create' | 'deliver' | 'poaReminder' | 'templateNotification' | 'documentRequest' | null>(null);
   const [commandError, setCommandError] = useState('');
@@ -444,6 +462,21 @@ function ActionItem({
   const [templateNotificationResult, setTemplateNotificationResult] = useState<ClientWorkspaceTemplateNotificationResult | null>(null);
   const [documentRequestResult, setDocumentRequestResult] = useState<ClientWorkspaceDocumentRequestResult | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const targetClientId = item.target?.clientId;
+  const caseSelectionNeeded = canSendTemplateNotification && formOpen && templateCode === CASE_STATUS_TEMPLATE_CODE && !item.target?.caseId;
+  const caseSelectionMissing = caseSelectionNeeded && !selectedCaseId;
+
+  useEffect(() => {
+    if (!caseSelectionNeeded || !targetClientId || caseOptions || caseOptionsFailed) return;
+    let active = true;
+    loadAssignedCases(targetClientId)
+      .then((options) => { if (active) setCaseOptions(options); })
+      .catch(() => { if (active) setCaseOptionsFailed(true); });
+    return () => {
+      active = false;
+    };
+  }, [caseSelectionNeeded, targetClientId, caseOptions, caseOptionsFailed]);
 
   const resetCommandForm = () => {
     setScope(new Set(DEFAULT_INTAKE_SCOPE));
@@ -561,7 +594,8 @@ function ActionItem({
   };
   const handleTemplateNotification = async (event: FormEvent) => {
     event.preventDefault();
-    if (!canSendTemplateNotification || runningCommand) return;
+    if (!canSendTemplateNotification || runningCommand || caseSelectionMissing) return;
+    const caseId = item.target?.caseId || (caseSelectionNeeded ? selectedCaseId : undefined);
 
     setRunningCommand('templateNotification');
     setCommandError('');
@@ -573,13 +607,13 @@ function ActionItem({
     try {
       const result = await api.sendClientWorkspaceTemplateNotification(item.target!.clientId, {
         templateCode,
-        ...(item.target?.caseId ? { caseId: item.target.caseId } : {}),
+        ...(caseId ? { caseId } : {}),
       });
       setTemplateNotificationResult(result);
       setFormOpen(false);
       await onRefreshModels();
     } catch (error) {
-      setCommandError(commandErrorMessage(error, 'Sablon bildirimi gonderilemedi.'));
+      setCommandError(commandErrorMessage(error, 'Şablon bildirimi gönderilemedi.'));
     } finally {
       setRunningCommand(null);
     }
@@ -591,7 +625,7 @@ function ActionItem({
 
     const selectedDocumentCodes = Array.from(documentCodes);
     if (selectedDocumentCodes.length === 0) {
-      setCommandError('Lutfen en az bir belge talebi secin.');
+      setCommandError('Lütfen en az bir belge türü seçin.');
       return;
     }
 
@@ -611,7 +645,7 @@ function ActionItem({
       setFormOpen(false);
       await onRefreshModels();
     } catch (error) {
-      setCommandError(commandErrorMessage(error, 'Belge talebi gonderilemedi.'));
+      setCommandError(commandErrorMessage(error, 'Belge talebi gönderilemedi.'));
     } finally {
       setRunningCommand(null);
     }
@@ -663,7 +697,7 @@ function ActionItem({
             onClick={onNavigateActivity}
             className="inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-200 px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-50"
           >
-            Ac
+            Aç
             <ArrowRight className="h-3.5 w-3.5" />
           </button>
         ) : isLink ? (
@@ -671,7 +705,7 @@ function ActionItem({
             href={item.href!}
             className="inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-200 px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-50"
           >
-            Ac
+            Aç
             <ArrowRight className="h-3.5 w-3.5" />
           </Link>
         ) : canCreateIntakeLink ? (
@@ -707,7 +741,7 @@ function ActionItem({
             }}
             className="inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-200 px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-50"
           >
-            {formOpen ? 'Kapat' : 'Sec'}
+            {formOpen ? 'Kapat' : 'Seç'}
           </button>
         ) : canSendDocumentRequest ? (
           <button
@@ -720,7 +754,7 @@ function ActionItem({
             }}
             className="inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-200 px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-50"
           >
-            {formOpen ? 'Kapat' : 'Sec'}
+            {formOpen ? 'Kapat' : 'Seç'}
           </button>
         ) : (
           <button
@@ -739,7 +773,7 @@ function ActionItem({
             <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
               <p className="font-medium">Yeniden yeni link oluştur ve gönder</p>
               <p className="mt-1">{retryAsNewFormNotice(retryAsNewSignal)}</p>
-              <p className="mt-1">Bu mevcut linki yeniden gönderme veya aynı link retry işlemi değildir.</p>
+              <p className="mt-1">Mevcut link yeniden gönderilmez.</p>
             </div>
           )}
           <div>
@@ -796,7 +830,7 @@ function ActionItem({
               onClick={handleCreateAndDeliver}
               className="rounded-md bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
             >
-              {runningCommand === 'deliver' ? 'Gönderiliyor...' : 'Link oluştur ve e-posta ile gonder'}
+              {runningCommand === 'deliver' ? 'Gönderiliyor...' : 'Link oluştur ve e-posta ile gönder'}
             </button>
             <button
               type="button"
@@ -817,7 +851,7 @@ function ActionItem({
         <form id={formId} onSubmit={handleTemplateNotification} className="mt-4 space-y-3 rounded-lg border border-blue-100 bg-blue-50/40 p-3">
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-xs font-medium text-gray-700">
-              Sablon
+              Şablon
               <select
                 value={templateCode}
                 onChange={(event) => setTemplateCode(event.target.value as ClientWorkspaceTemplateNotificationCode)}
@@ -830,17 +864,43 @@ function ActionItem({
             </label>
             <div className="text-xs text-gray-600">
               <p className="font-medium text-gray-700">Kapsam</p>
-              <p className="mt-1">Alici, govde ve token alanlari backend tarafinda guvenli sekilde uretilir.</p>
-              {item.target?.caseId && <p className="mt-1">Dosya baglami kullanilacak.</p>}
+              <p className="mt-1">Alıcı ve ileti metni müvekkil kaydından ve seçilen şablondan hazırlanır.</p>
+              {item.target?.caseId && <p className="mt-1">Bildirim, seçili dosyayla ilişkilendirilir.</p>}
             </div>
           </div>
+          {caseSelectionNeeded && (
+            caseOptionsFailed ? (
+              <p className="text-xs text-red-600">
+                Dosyalar yüklenemedi; dosya seçilmeden bu bildirim gönderilemez.{' '}
+                <button type="button" onClick={() => setCaseOptionsFailed(false)} className="font-medium underline">Dosyaları yeniden yükle</button>
+              </p>
+            ) : !caseOptions ? (
+              <p className="text-xs text-gray-600" role="status">Dosyalar yükleniyor...</p>
+            ) : caseOptions.length === 0 ? (
+              <p className="text-xs text-amber-700">Bu müvekkilin görevli olduğunuz açık dosyası yok; dosya durumu bildirimi gönderilemez.</p>
+            ) : (
+              <label className="block text-xs font-medium text-gray-700">
+                Dosya
+                <select
+                  value={selectedCaseId}
+                  onChange={(event) => setSelectedCaseId(event.target.value)}
+                  className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-normal"
+                >
+                  <option value="">Bildirimin gideceği dosyayı seçin</option>
+                  {caseOptions.map((option) => (
+                    <option key={option.id} value={option.id}>{option.fileNumber}</option>
+                  ))}
+                </select>
+              </label>
+            )
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="submit"
-              disabled={isBusy}
+              disabled={isBusy || caseSelectionMissing}
               className="rounded-md bg-blue-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-60"
             >
-              {runningCommand === 'templateNotification' ? 'Gonderiliyor...' : 'Sablon bildirimi gonder'}
+              {runningCommand === 'templateNotification' ? 'Gönderiliyor...' : 'Şablon bildirimi gönder'}
             </button>
             <button
               type="button"
@@ -851,7 +911,7 @@ function ActionItem({
               }}
               className="rounded-md border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-600 hover:bg-white disabled:opacity-60"
             >
-              Vazgec
+              Vazgeç
             </button>
           </div>
         </form>
@@ -861,7 +921,7 @@ function ActionItem({
         <form id={formId} onSubmit={handleDocumentRequest} className="mt-4 space-y-3 rounded-lg border border-blue-100 bg-blue-50/40 p-3">
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <p className="text-xs font-medium text-gray-700">Belge talebi tipleri</p>
+              <p className="text-xs font-medium text-gray-700">İstenecek belgeler</p>
               <div className="mt-2 space-y-1.5">
                 {DOCUMENT_REQUEST_OPTIONS.map((option) => (
                   <label key={option.value} className="flex items-center gap-2 text-sm text-gray-700">
@@ -878,8 +938,8 @@ function ActionItem({
             </div>
             <div className="text-xs text-gray-600">
               <p className="font-medium text-gray-700">Kapsam</p>
-              <p className="mt-1">Alici, govde, token ve saglayici payload alanlari backend tarafinda guvenli sekilde uretilir.</p>
-              {item.target?.caseId && <p className="mt-1">Dosya baglami kullanilacak.</p>}
+              <p className="mt-1">Alıcı ve ileti metni müvekkil kaydından ve seçilen belgelerden hazırlanır.</p>
+              {item.target?.caseId && <p className="mt-1">Bildirim, seçili dosyayla ilişkilendirilir.</p>}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -888,7 +948,7 @@ function ActionItem({
               disabled={isBusy}
               className="rounded-md bg-blue-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-60"
             >
-              {runningCommand === 'documentRequest' ? 'Gonderiliyor...' : 'Belge talebi gonder'}
+              {runningCommand === 'documentRequest' ? 'Gönderiliyor...' : 'Belge talebi gönder'}
             </button>
             <button
               type="button"
@@ -900,7 +960,7 @@ function ActionItem({
               }}
               className="rounded-md border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-600 hover:bg-white disabled:opacity-60"
             >
-              Vazgec
+              Vazgeç
             </button>
           </div>
         </form>
@@ -927,7 +987,7 @@ function ActionItem({
       {deliveryResult && (
         <div className={`mt-4 rounded-lg border p-3 ${deliveryStatusClass(deliveryResult.delivery.status)}`}>
           <p className="text-sm font-medium">{deliveryStatusText(deliveryResult)}</p>
-          <p className="mt-1 text-xs opacity-80">Gönderim komutu raw link döndürmez; link güvenlik nedeniyle bu ekranda gösterilmez.</p>
+          <p className="mt-1 text-xs opacity-80">Link, güvenlik nedeniyle bu ekranda gösterilmez.</p>
           {deliveryResult.delivery.status === 'failed' && deliveryResult.delivery.error && (
             <p className="mt-2 text-xs">{deliveryResult.delivery.error}</p>
           )}
@@ -936,15 +996,15 @@ function ActionItem({
       {templateNotificationResult && (
         <div className={`mt-4 rounded-lg border p-3 ${templateNotificationStatusClass(templateNotificationResult.status)}`}>
           <p className="text-sm font-medium">{templateNotificationStatusText(templateNotificationResult)}</p>
-          <p className="mt-1 text-xs opacity-80">Sablon: {TEMPLATE_NOTIFICATION_OPTIONS.find((option) => option.value === templateNotificationResult.templateCode)?.label ?? templateNotificationResult.templateCode}</p>
-          <p className="mt-1 text-xs opacity-80">Yanitta alici, govde, dedupe veya saglayici hata detayi gosterilmez.</p>
+          <p className="mt-1 text-xs opacity-80">Şablon: {TEMPLATE_NOTIFICATION_OPTIONS.find((option) => option.value === templateNotificationResult.templateCode)?.label ?? templateNotificationResult.templateCode}</p>
+          <p className="mt-1 text-xs opacity-80">Alıcı, ileti metni ve gönderim hatasının ayrıntısı burada gösterilmez.</p>
         </div>
       )}
       {documentRequestResult && (
         <div className={`mt-4 rounded-lg border p-3 ${documentRequestStatusClass(documentRequestResult.status)}`}>
           <p className="text-sm font-medium">{documentRequestStatusText(documentRequestResult)}</p>
           <p className="mt-1 text-xs opacity-80">Belgeler: {documentRequestResult.documentCodes.map((code) => DOCUMENT_REQUEST_OPTIONS.find((option) => option.value === code)?.label ?? code).join(', ')}</p>
-          <p className="mt-1 text-xs opacity-80">Yanitta alici, govde, token, dedupe veya saglayici hata detayi gosterilmez.</p>
+          <p className="mt-1 text-xs opacity-80">Alıcı, ileti metni ve gönderim hatasının ayrıntısı burada gösterilmez.</p>
         </div>
       )}
       {poaReminderResult && (

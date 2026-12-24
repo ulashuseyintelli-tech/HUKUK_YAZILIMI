@@ -43,9 +43,9 @@ describe('CLIENT-SEC-H1 (S2) — PDF takip-talebi auth + tenant', () => {
       const res = buildRes();
 
       // Caller tenant-A; TenantB'ye ait case-B istense de service'e (case-B, tenant-A) gider.
-      await controller.downloadTakipTalebi('case-B', 'tenant-A', res);
+      await controller.downloadTakipTalebi('case-B', 'tenant-A', 'user-A', res);
 
-      expect(templateEngine.generateTakipTalebiFromCase).toHaveBeenCalledWith('case-B', 'tenant-A');
+      expect(templateEngine.generateTakipTalebiFromCase).toHaveBeenCalledWith('case-B', 'tenant-A', 'user-A'); // Y-60: aktör, numara izni için
       expect(templateEngine.generateTakipTalebiFromCase).not.toHaveBeenCalledWith('case-B');
       expect(templateEngine.generateTakipTalebiFromCase).not.toHaveBeenCalledWith('case-B', undefined);
       expect(res.status).toHaveBeenCalledWith(HttpStatus.OK);

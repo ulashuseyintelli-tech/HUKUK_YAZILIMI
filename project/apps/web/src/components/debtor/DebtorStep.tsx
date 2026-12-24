@@ -7,6 +7,7 @@ import {
   AlertTriangle, Scroll, FileCheck
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { resolveApiBaseUrl } from "@/lib/api-base-url";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { MAX_OCR_UPLOAD_BYTES, MAX_OCR_UPLOAD_LABEL } from "@/lib/upload-limits";
 import { nameMatchKey } from "@/lib/lawyer-match";
@@ -542,7 +543,7 @@ export function DebtorStep({ selectedDebtors, onDebtorsChange, onDebtInfoDetecte
       
       const token = localStorage.getItem("token");
       const response = await fetch(
-        `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080"}/api/ocr/scan-debt-document`,
+        `${resolveApiBaseUrl()}/api/ocr/scan-debt-document`,
         {
           method: "POST",
           headers: token ? { Authorization: `Bearer ${token}` } : {},

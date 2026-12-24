@@ -70,7 +70,7 @@ export function buildCreateCaseDuesPayload(dues: CreateCaseDueInput[]): CreateCa
     .filter((due) => due.amount && Number.parseFloat(String(due.amount)) > 0)
     .map((due) => ({
       type: due.type,
-      description: due.description || undefined,
+      description: claimDescriptionOrUndefined(due.description),
       amount: Number.parseFloat(String(due.amount)),
       dueDate: due.dueDate,
       interestType: due.interestType,
@@ -329,6 +329,49 @@ const CLAIM_KALEM_DUE_TYPE: Record<string, ClaimDueType> = {
 
 export const CLAIM_KALEM_TURU_VALIDATION_MESSAGE = 'Alacak kalemi türü seçilmelidir.';
 
+/** Kalem türünün listede, `Due.description`'da ve oradan takip talebinde görünen adı; metinler formdaki adlarla aynıdır. */
+const CLAIM_KALEM_LABEL: Record<string, string> = {
+  CEK: 'Çek Bedeli',
+  SENET: 'Senet Bedeli',
+  FATURA: 'Fatura Alacağı',
+  KIRA: 'Kira Alacağı',
+  AIDAT: 'Aidat / Site Gideri',
+  ASIL_ALACAK: 'Genel Alacak',
+  KREDI: 'Kredi Alacağı',
+  BANKA: 'Banka Alacağı (İİK 68)',
+  IPOTEK: 'İpotek Alacağı',
+  REHIN: 'Rehin Alacağı',
+  ILAM: 'İlam Asıl Alacağı',
+  NAFAKA: 'Nafaka Alacağı',
+  NAFAKA_BIRIKIMIS: 'Birikmiş Nafaka',
+  NAFAKA_ISLEYECEK: 'İşleyecek Nafaka',
+  MASRAF: 'Masraf',
+  YARGILAMA_GIDERI: 'Yargılama Gideri',
+  VEKALET_UCRETI: 'Vekalet Ücreti',
+  ISLEMIS_FAIZ: 'İşlemiş Faiz',
+  CEZAI_SART: 'Cezai Şart',
+  HARC: 'Harç',
+  DIGER_FERI: "Diğer Fer'i Alacak",
+  ILAM_YARGILAMA_GIDERI: 'Yargılama Giderleri',
+  ILAM_VEKALET_UCRETI: 'Karşı Taraf Vekalet Ücreti',
+  ILAM_ISLEMIS_FAIZ: 'İşlemiş Faiz (Dava-İlam Arası)',
+};
+
+/** Kalem türünün adı. Tanınmayan / boş tür ad ALMAZ, reddedilir: doğrulama iletisi kalem adı yerine geçemez. */
+export function claimKalemTuruLabel(kalemTuru?: unknown): string {
+  mapClaimKalemTuruToDueType(kalemTuru);
+  return CLAIM_KALEM_LABEL[kalemTuru as string];
+}
+
+/**
+ * Kaydedilecek kalem açıklaması. Eski taslakta açıklama yerine doğrulama iletisi durabilir; o metin gönderilmez
+ * (açıklama boş gidince belge kalem türünün adını yazar).
+ */
+export function claimDescriptionOrUndefined(description?: string | null): string | undefined {
+  const text = description?.trim().replace(/\.$/, '');
+  return !text || text === CLAIM_KALEM_TURU_VALIDATION_MESSAGE.slice(0, -1) ? undefined : (description as string);
+}
+
 export class ClaimKalemTuruValidationError extends Error {
   readonly code = 'CLAIM_KALEM_TURU_INVALID';
 
@@ -352,7 +395,7 @@ export function mapClaimKalemTuruToDueType(kalemTuru?: unknown): ClaimDueType {
   if (typeof kalemTuru !== 'string' || kalemTuru.trim().length === 0) {
     throw new ClaimKalemTuruValidationError();
   }
-  const mapped = CLAIM_KALEM_DUE_TYPE[kalemTuru];
+  const mapped = Object.prototype.hasOwnProperty.call(CLAIM_KALEM_DUE_TYPE, kalemTuru) ? CLAIM_KALEM_DUE_TYPE[kalemTuru] : undefined;
   if (!mapped) {
     throw new ClaimKalemTuruValidationError();
   }

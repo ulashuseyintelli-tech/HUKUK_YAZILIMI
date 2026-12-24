@@ -1,7 +1,9 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
+import { protectCaseDocumentClients } from '../client/client-document-identity';
+import { AuditService } from '../audit/audit.service';
 import {
   UyapETakipDosyasi,
   UyapTakipTalebi,
@@ -52,7 +54,10 @@ interface ClaimItemWithInstrument {
  */
 @Injectable()
 export class UyapCaseMapperService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private readonly auditService: AuditService = new AuditService(prisma),
+  ) {}
 
   /**
    * Tek bir case'i UYAP takip talebine dönüştür
@@ -61,7 +66,8 @@ export class UyapCaseMapperService {
   /// Çağrıldığı yerler:
   /// - UyapCaseMapperService.mapCasesToETakipDosyasi() → UYAP e-takip dosyası üretimi
   /// </remarks>
-  async mapCaseToTakipTalebi(caseId: string, tenantId: string): Promise<UyapTakipTalebi> {
+  // Y-60 (16-A): alacaklı numarası yalnız görevli kişiye tam; ötekine maskeli + not (aktör yoksa maskeli).
+  async mapCaseToTakipTalebi(caseId: string, tenantId: string, actorUserId?: string): Promise<UyapTakipTalebi> {
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       include: {
@@ -119,10 +125,12 @@ export class UyapCaseMapperService {
     const taraflar: UyapTaraf[] = [];
 
     // Alacaklı (müvekkil) - caseClients üzerinden
-    for (const cc of caseData.caseClients) {
-      if (cc.client) {
-        taraflar.push(this.mapClientToTaraf(cc.client, 'ALACAKLI'));
-      }
+    const { clients: creditorClients, notice: kimlikNotu } = await protectCaseDocumentClients(
+      this.prisma, this.auditService, tenantId, caseId, caseData.caseClients.flatMap((cc) => (cc.client ? [cc.client] : [])),
+      { actorUserId, document: 'UYAP_E_TAKIP_DISA_AKTARIM', format: 'XML' },
+    );
+    for (const client of creditorClients) {
+      taraflar.push(this.mapClientToTaraf(client, 'ALACAKLI'));
     }
 
     // Borçlular
@@ -156,6 +164,7 @@ export class UyapCaseMapperService {
 
     // Takip talebi oluştur
     const takipTalebi: UyapTakipTalebi = {
+      ...(kimlikNotu ? { kimlikNotu } : {}),
       dosyaBelirleyici: caseData.fileNumber,
       dosyaTuru: this.mapDosyaTuru(caseData.type),
       takipTuru,
@@ -184,12 +193,13 @@ export class UyapCaseMapperService {
   /// </remarks>
   async mapCasesToETakipDosyasi(
     caseIds: string[],
-    tenantId: string
+    tenantId: string,
+    actorUserId?: string,
   ): Promise<UyapETakipDosyasi> {
     const takipTalepleri: UyapTakipTalebi[] = [];
 
     for (const caseId of caseIds) {
-      const talep = await this.mapCaseToTakipTalebi(caseId, tenantId);
+      const talep = await this.mapCaseToTakipTalebi(caseId, tenantId, actorUserId);
       takipTalepleri.push(talep);
     }
 

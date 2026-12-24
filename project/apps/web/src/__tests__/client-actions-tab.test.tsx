@@ -10,6 +10,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
     api: {
       getClientActionCatalog: vi.fn(),
       getClientOperatingSnapshot: vi.fn(),
+      getClientCases: vi.fn(),
       createClientWorkspaceIntakeLink: vi.fn(),
       createClientWorkspaceIntakeLinkAndDeliver: vi.fn(),
       sendClientWorkspacePoaReminder: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 const apiMock = api as unknown as {
   getClientActionCatalog: ReturnType<typeof vi.fn>;
   getClientOperatingSnapshot: ReturnType<typeof vi.fn>;
+  getClientCases: ReturnType<typeof vi.fn>;
   createClientWorkspaceIntakeLink: ReturnType<typeof vi.fn>;
   createClientWorkspaceIntakeLinkAndDeliver: ReturnType<typeof vi.fn>;
   sendClientWorkspacePoaReminder: ReturnType<typeof vi.fn>;
@@ -260,7 +262,7 @@ describe('ClientActionsTab', () => {
     fireEvent.click(screen.getByRole('button', { name: /Yeni link olu.tur ve e-posta ile g.nder/i }));
 
     await waitFor(() => expect(screen.getByText(/Yeniden yeni link olu.tur ve g.nder/i)).toBeTruthy());
-    expect(screen.getByText(/mevcut linki yeniden g.nderme veya ayn. link retry/i)).toBeTruthy();
+    expect(screen.getByText(/Mevcut link yeniden gönderilmez/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /^Link olu.tur ve e-posta ile g.nder$/i }));
 
     await waitFor(() => expect(apiMock.createClientWorkspaceIntakeLinkAndDeliver).toHaveBeenCalledTimes(1));
@@ -349,7 +351,7 @@ describe('ClientActionsTab', () => {
     mockReady([
       action({
         key: 'notification.template.send',
-        label: 'Sablon bildirimi gonder',
+        label: 'Şablon bildirimi gönder',
         category: 'notification',
         enabled: true,
         href: undefined,
@@ -362,31 +364,98 @@ describe('ClientActionsTab', () => {
     render(<ClientActionsTab clientId="client-1" />);
 
     await waitFor(() => expect(screen.getByText(/ablon bildirim/i)).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: /Sec/i }));
-    fireEvent.change(screen.getByLabelText(/Sablon/i), { target: { value: 'DOSYA_DURUMU' } });
-    fireEvent.click(screen.getByRole('button', { name: /^Sablon bildirimi gonder$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Seç/i }));
+    fireEvent.change(screen.getByLabelText(/Şablon/i), { target: { value: 'DOSYA_DURUMU' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Şablon bildirimi gönder$/i }));
 
     await waitFor(() => expect(apiMock.sendClientWorkspaceTemplateNotification).toHaveBeenCalledTimes(1));
     expect(apiMock.sendClientWorkspaceTemplateNotification).toHaveBeenCalledWith('client-1', {
       templateCode: 'DOSYA_DURUMU',
       caseId: 'case-1',
     });
-    expect(await screen.findByText(/Sablon bildirimi gonderildi/i)).toBeTruthy();
-    expect(screen.getByText(/Yanitta alici, govde, dedupe/i)).toBeTruthy();
+    expect(await screen.findByText(/Şablon bildirimi gönderildi/i)).toBeTruthy();
+    expect(screen.getByText(/gönderim hatasının ayrıntısı burada gösterilmez/)).toBeTruthy();
     expect(screen.queryByText(/@example/i)).toBeNull();
     expect(screen.queryByText(/dedupe-key/i)).toBeNull();
     await waitFor(() => expect(apiMock.getClientActionCatalog).toHaveBeenCalledTimes(2));
     expect(apiMock.getClientOperatingSnapshot).toHaveBeenCalledTimes(2);
   });
 
+  // R04 (Y-63): dosya durumu bildirimi dosya bilgisi taşır; dosya belirsizse kullanıcı seçmeden gönderilmez.
+  describe('birden çok dosyada dosya durumu bildirimi', () => {
+    const templateAction = () => action({
+      key: 'notification.template.send',
+      label: 'Şablon bildirimi gönder',
+      category: 'notification',
+      enabled: true,
+      href: undefined,
+      target: { clientId: 'client-1' },
+      requiredState: 'TEMPLATE_NOTIFICATION_READY',
+      order: 36,
+    });
+    const openCaseStatus = async () => {
+      mockReady([templateAction()]);
+      render(<ClientActionsTab clientId="client-1" />);
+      await waitFor(() => expect(screen.getByText(/ablon bildirim/i)).toBeTruthy());
+      fireEvent.click(screen.getByRole('button', { name: /Seç/i }));
+      fireEvent.change(screen.getByLabelText(/Şablon/i), { target: { value: 'DOSYA_DURUMU' } });
+    };
+    const submit = () => screen.getByRole('button', { name: /^Şablon bildirimi gönder$/i });
+
+    it('seçim yapılmadan gönderilemez; seçilen dosyayla gönderilir', async () => {
+      apiMock.getClientCases
+        .mockResolvedValueOnce({ cases: [{ id: 'case-1', fileNumber: 'D-1' }], total: 2, page: 1, limit: 200 })
+        .mockResolvedValueOnce({ cases: [{ id: 'case-2', fileNumber: 'D-2' }], total: 2, page: 2, limit: 200 });
+      await openCaseStatus();
+
+      const select = await screen.findByLabelText('Dosya');
+      expect(apiMock.getClientCases).toHaveBeenNthCalledWith(1, 'client-1', { assigned: true, limit: 200, page: 1 });
+      expect(apiMock.getClientCases).toHaveBeenNthCalledWith(2, 'client-1', { assigned: true, limit: 200, page: 2 });
+      expect(submit()).toBeDisabled();
+      fireEvent.submit(submit().closest('form')!);
+      expect(apiMock.sendClientWorkspaceTemplateNotification).not.toHaveBeenCalled();
+
+      fireEvent.change(select, { target: { value: 'case-2' } });
+      expect(submit()).toBeEnabled();
+      fireEvent.click(submit());
+      await waitFor(() => expect(apiMock.sendClientWorkspaceTemplateNotification).toHaveBeenCalledWith('client-1', {
+        templateCode: 'DOSYA_DURUMU', caseId: 'case-2',
+      }));
+    });
+
+    it('dosyalar yüklenemezse gönderim kapalı kalır, yeniden denenebilir', async () => {
+      apiMock.getClientCases
+        .mockRejectedValueOnce(new Error('ağ'))
+        .mockResolvedValueOnce({ cases: [{ id: 'case-1', fileNumber: 'D-1' }], total: 1, page: 1, limit: 200 });
+      await openCaseStatus();
+
+      expect(await screen.findByText(/Dosyalar yüklenemedi/)).toBeTruthy();
+      expect(submit()).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Dosyaları yeniden yükle' }));
+      expect(await screen.findByLabelText('Dosya')).toBeTruthy();
+      expect(submit()).toBeDisabled();
+    });
+
+    it('genel bilgilendirme dosya seçimi istemez', async () => {
+      mockReady([templateAction()]);
+      render(<ClientActionsTab clientId="client-1" />);
+      await waitFor(() => expect(screen.getByText(/ablon bildirim/i)).toBeTruthy());
+      fireEvent.click(screen.getByRole('button', { name: /Seç/i }));
+
+      expect(screen.queryByLabelText('Dosya')).toBeNull();
+      expect(submit()).toBeEnabled();
+      expect(apiMock.getClientCases).not.toHaveBeenCalled();
+    });
+  });
+
   it('keeps disabled template notification unavailable', async () => {
     mockReady([
       action({
         key: 'notification.template.send',
-        label: 'Sablon bildirimi gonder',
+        label: 'Şablon bildirimi gönder',
         category: 'notification',
         enabled: false,
-        disabledReason: 'Sablon bildirimi icin uygun alici yok.',
+        disabledReason: 'Şablon bildirimi için uygun alıcı yok.',
         href: undefined,
         target: { clientId: 'client-1' },
         order: 36,
@@ -395,7 +464,7 @@ describe('ClientActionsTab', () => {
 
     render(<ClientActionsTab clientId="client-1" />);
 
-    await waitFor(() => expect(screen.getByText('Sablon bildirimi icin uygun alici yok.')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Şablon bildirimi için uygun alıcı yok.')).toBeTruthy());
     expect(screen.getByRole('button', { name: /Kapal/i })).toBeTruthy();
     expect(apiMock.sendClientWorkspaceTemplateNotification).not.toHaveBeenCalled();
   });
@@ -405,7 +474,7 @@ describe('ClientActionsTab', () => {
     mockReady([
       action({
         key: 'notification.template.send',
-        label: 'Sablon bildirimi gonder',
+        label: 'Şablon bildirimi gönder',
         category: 'notification',
         enabled: true,
         href: undefined,
@@ -418,19 +487,19 @@ describe('ClientActionsTab', () => {
     render(<ClientActionsTab clientId="client-1" />);
 
     await waitFor(() => expect(screen.getByText(/ablon bildirim/i)).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: /Sec/i }));
-    fireEvent.click(screen.getByRole('button', { name: /^Sablon bildirimi gonder$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Seç/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Şablon bildirimi gönder$/i }));
 
     await waitFor(() => expect(apiMock.sendClientWorkspaceTemplateNotification).toHaveBeenCalledTimes(1));
     expect(await screen.findByRole('alert')).toHaveTextContent('Template send failed');
-    expect(screen.queryByText(/Sablon bildirimi gonderildi/i)).toBeNull();
+    expect(screen.queryByText(/Şablon bildirimi gönderildi/i)).toBeNull();
   });
 
   it('sends an enabled document request with selected allowlist document codes', async () => {
     mockReady([
       action({
         key: 'document.request.send',
-        label: 'Belge talebi gonder',
+        label: 'Belge talebi gönder',
         category: 'document',
         enabled: true,
         href: undefined,
@@ -442,19 +511,19 @@ describe('ClientActionsTab', () => {
 
     render(<ClientActionsTab clientId="client-1" />);
 
-    await waitFor(() => expect(screen.getByText('Belge talebi gonder')).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: /Sec/i }));
-    expect(screen.getByText(/Belge talebi tipleri/i)).toBeTruthy();
-    fireEvent.click(screen.getByLabelText('Dosya evraki'));
-    fireEvent.click(screen.getByRole('button', { name: /^Belge talebi gonder$/i }));
+    await waitFor(() => expect(screen.getByText('Belge talebi gönder')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Seç/i }));
+    expect(screen.getByText(/İstenecek belgeler/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('Dosya evrakı'));
+    fireEvent.click(screen.getByRole('button', { name: /^Belge talebi gönder$/i }));
 
     await waitFor(() => expect(apiMock.sendClientWorkspaceDocumentRequest).toHaveBeenCalledTimes(1));
     expect(apiMock.sendClientWorkspaceDocumentRequest).toHaveBeenCalledWith('client-1', {
       documentCodes: ['GENEL_BELGE', 'DOSYA_EVRAKI'],
       caseId: 'case-1',
     });
-    expect(await screen.findByText(/Belge talebi gonderildi/i)).toBeTruthy();
-    expect(screen.getByText(/Yanitta alici, govde, token, dedupe/i)).toBeTruthy();
+    expect(await screen.findByText(/Belge talebi gönderildi/i)).toBeTruthy();
+    expect(screen.getByText(/gönderim hatasının ayrıntısı burada gösterilmez/)).toBeTruthy();
     expect(screen.queryByText(/@example/i)).toBeNull();
     expect(screen.queryByText(/dedupe-key/i)).toBeNull();
     await waitFor(() => expect(apiMock.getClientActionCatalog).toHaveBeenCalledTimes(2));
@@ -465,7 +534,7 @@ describe('ClientActionsTab', () => {
     mockReady([
       action({
         key: 'document.request.send',
-        label: 'Belge talebi gonder',
+        label: 'Belge talebi gönder',
         category: 'document',
         enabled: false,
         disabledReason: 'Document request requires the active V1 email template.',
@@ -487,7 +556,7 @@ describe('ClientActionsTab', () => {
     mockReady([
       action({
         key: 'document.request.send',
-        label: 'Belge talebi gonder',
+        label: 'Belge talebi gönder',
         category: 'document',
         enabled: true,
         href: undefined,
@@ -499,20 +568,20 @@ describe('ClientActionsTab', () => {
 
     render(<ClientActionsTab clientId="client-1" />);
 
-    await waitFor(() => expect(screen.getByText('Belge talebi gonder')).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: /Sec/i }));
-    fireEvent.click(screen.getByRole('button', { name: /^Belge talebi gonder$/i }));
+    await waitFor(() => expect(screen.getByText('Belge talebi gönder')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Seç/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Belge talebi gönder$/i }));
 
     await waitFor(() => expect(apiMock.sendClientWorkspaceDocumentRequest).toHaveBeenCalledTimes(1));
     expect(await screen.findByRole('alert')).toHaveTextContent('Document request failed');
-    expect(screen.queryByText(/Belge talebi gonderildi/i)).toBeNull();
+    expect(screen.queryByText(/Belge talebi gönderildi/i)).toBeNull();
   });
 
   it('validates empty document request selection before calling the command endpoint', async () => {
     mockReady([
       action({
         key: 'document.request.send',
-        label: 'Belge talebi gonder',
+        label: 'Belge talebi gönder',
         category: 'document',
         enabled: true,
         href: undefined,
@@ -524,12 +593,12 @@ describe('ClientActionsTab', () => {
 
     render(<ClientActionsTab clientId="client-1" />);
 
-    await waitFor(() => expect(screen.getByText('Belge talebi gonder')).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: /Sec/i }));
+    await waitFor(() => expect(screen.getByText('Belge talebi gönder')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Seç/i }));
     fireEvent.click(screen.getByLabelText('Genel belge'));
-    fireEvent.click(screen.getByRole('button', { name: /^Belge talebi gonder$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Belge talebi gönder$/i }));
 
-    await waitFor(() => expect(screen.getByText(/en az bir belge talebi/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/en az bir belge türü/i)).toBeTruthy());
     expect(apiMock.sendClientWorkspaceDocumentRequest).not.toHaveBeenCalled();
   });
 
@@ -539,7 +608,7 @@ describe('ClientActionsTab', () => {
     mockReady([
       action({
         key: 'notification.template.send',
-        label: 'Sablon bildirimi gonder',
+        label: 'Şablon bildirimi gönder',
         category: 'notification',
         enabled: true,
         href: undefined,
@@ -552,12 +621,12 @@ describe('ClientActionsTab', () => {
     render(<ClientActionsTab clientId="client-1" />);
 
     await waitFor(() => expect(screen.getByText(/ablon bildirim/i)).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: /Sec/i }));
-    fireEvent.click(screen.getByRole('button', { name: /^Sablon bildirimi gonder$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Seç/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Şablon bildirimi gönder$/i }));
 
     expect(await screen.findByText(/Bu işlemde yeni şablon bildirimi gönderilmedi; önceki gönderimin sonucu burada doğrulanmıyor/)).toBeTruthy();
     expect(screen.queryByText(/daha .nce g.nderildi/i)).toBeNull();
-    expect(screen.queryByText(/Sablon bildirimi gonderildi/i)).toBeNull();
+    expect(screen.queryByText(/Şablon bildirimi gönderildi/i)).toBeNull();
   });
 
   it('atlanan belge talebi "daha önce işlendi" demez', async () => {
@@ -565,7 +634,7 @@ describe('ClientActionsTab', () => {
     mockReady([
       action({
         key: 'document.request.send',
-        label: 'Belge talebi gonder',
+        label: 'Belge talebi gönder',
         category: 'document',
         enabled: true,
         href: undefined,
@@ -577,14 +646,14 @@ describe('ClientActionsTab', () => {
 
     render(<ClientActionsTab clientId="client-1" />);
 
-    await waitFor(() => expect(screen.getByText('Belge talebi gonder')).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: /Sec/i }));
-    fireEvent.click(screen.getByLabelText('Dosya evraki'));
-    fireEvent.click(screen.getByRole('button', { name: /^Belge talebi gonder$/i }));
+    await waitFor(() => expect(screen.getByText('Belge talebi gönder')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Seç/i }));
+    fireEvent.click(screen.getByLabelText('Dosya evrakı'));
+    fireEvent.click(screen.getByRole('button', { name: /^Belge talebi gönder$/i }));
 
     expect(await screen.findByText(/Bu işlemde yeni belge talebi gönderilmedi; önceki talebin sonucu burada doğrulanmıyor/)).toBeTruthy();
     expect(screen.queryByText(/daha .nce i.lendi/i)).toBeNull();
-    expect(screen.queryByText(/Belge talebi gonderildi/i)).toBeNull();
+    expect(screen.queryByText(/Belge talebi gönderildi/i)).toBeNull();
   });
 
   it('kesin gönderilemeyen e-postada oluşturulan linkin iptal edildiğini ve ne yapılacağını söyler (K-EK-16)', async () => {
@@ -663,7 +732,7 @@ describe('ClientActionsTab', () => {
     apiMock.getClientOperatingSnapshot.mockReturnValue(new Promise(() => {}));
 
     const { rerender } = render(<ClientActionsTab clientId="client-1" />);
-    expect(screen.getByRole('status', { name: /Islemler yukleniyor/i })).toBeTruthy();
+    expect(screen.getByRole('status', { name: "İşlemler yükleniyor" })).toBeTruthy();
     expect(screen.getByText(/lemler y.*kleniyor/i)).toBeTruthy();
 
     apiMock.getClientActionCatalog.mockRejectedValue(new Error('failed'));

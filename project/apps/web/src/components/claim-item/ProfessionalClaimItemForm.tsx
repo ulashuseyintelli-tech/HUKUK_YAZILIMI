@@ -481,9 +481,9 @@ interface Props {
   borcluSayisi?: number;
   fileNumber?: string;
   executionOffice?: { name: string; city: string; uyapCode?: string };
-  creditors?: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; taxOffice?: string; address?: string }>;
+  creditors?: Array<{ clientId?: string; type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; taxOffice?: string; address?: string }>;
   lawyers?: Array<{ name: string; barNumber: string; barCity: string; address?: string }>;
-  debtors?: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; taxOffice?: string; address?: string; role?: string }>;
+  debtors?: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; taxOffice?: string; address?: string; city?: string; district?: string; addressNotice?: string; role?: string }>;
   /** K3-L Faz 2b: dosya borçluları (rol + lehine aval) — çek tazminatı taslak önizlemesinde sorumlu kümesi için */
   caseDebtors?: CheckPenaltyPreviewDebtor[];
   /**
@@ -536,12 +536,20 @@ import { isCorporateParty, partyIdentityFields } from "@/lib/client-display";
 
 /**
  * Y-17: taslak takip talebinin Word, PDF ve XML çıktısı taraf kimliğini aynı alanlarla taşır (etiket kimlik türüne göre basılır).
- * Y-60: müvekkil listesi numaraları maskeli döndürür; maskeli değer kimlik numarası gibi basılmaz, alan boş kalır.
+ * Y-60: müvekkil listesi numaraları maskeli döndürür; maskeli değer kimlik numarası gibi basılmaz. Kayıtlı müvekkilde
+ * numara yerine `clientId` gider; tam numarayı, görme yetkisi olan kişinin belgesine sunucu yazar (16-A).
  */
-function draftPartyIdentity(party: any): { identityNo: string; taxNo: string; taxOffice: string } {
+function draftPartyIdentity(party: any): { clientId?: string; identityNo: string; taxNo: string; taxOffice: string } {
   const { identityNo, taxNo } = partyIdentityFields(party);
+  if (identityWrittenByServer(party)) return { clientId: party.clientId, identityNo: '', taxNo: '', taxOffice: '' };
   if (hasMaskedIdentity(party)) return { identityNo: '', taxNo: '', taxOffice: '' };
   return { identityNo, taxNo, taxOffice: taxNo ? party.taxOffice || party.vergiDairesi || '' : '' };
+}
+
+/** Y-60: kayıtlı müvekkilin tam numarası ekranda yok; belgeye sunucu yazar. */
+function identityWrittenByServer(party: any): boolean {
+  const { identityNo, taxNo } = partyIdentityFields(party);
+  return !!party.clientId && (hasMaskedIdentity(party) || !(identityNo || taxNo));
 }
 
 /** Y-60: tarafın belgeye gidecek numarası maskeli mi (`123****90`)? */
@@ -1437,7 +1445,11 @@ export function ProfessionalClaimItemForm({
   // Taslak Takip Talebi PDF / XML düğmeleri masraf ve SON BORÇ'u satırlardan alır; masraf hesaplanamadıysa eksik kalem 0 sayılıp
   // toplam basılmaz (owner kararı 12: "eksik bilgi sıfır sayılmasın"): düğmeler pasif ve neden görünür.
   const taslakBelgeEngelli = masrafHesaplanamadi !== null;
-  const maskeliKimlikliTaraflar = [...(creditors || []), ...(debtors || [])].filter(hasMaskedIdentity).map((p) => p.name || 'adsız taraf');
+  const sunucununYazacagiTaraflar = (creditors || []).filter(identityWrittenByServer).map((p) => p.name || 'adsız taraf');
+  const maskeliKimlikliTaraflar = [...(creditors || []).filter((p) => !identityWrittenByServer(p)), ...(debtors || [])]
+    .filter(hasMaskedIdentity).map((p) => p.name || 'adsız taraf');
+  const adresiAcilistaGelecekler = (debtors || []).filter((d) => d.addressNotice && !d.address).map((d) => d.name || 'adsız borçlu');
+  const adressizBorclular = (debtors || []).filter((d) => !d.address && !d.addressNotice).map((d) => d.name || 'adsız borçlu');
   const TASLAK_BELGE_ENGEL_MESAJI = "Masraf hesaplanamadığı için taslak belge (PDF / XML) üretilemez.";
   const tahsilOranlariGecerli = (!paraBirimiKisitli || satirAlani("tahsil_0")?.durum === "GECERLI") && !masrafHesaplanamadi;
   // Tutar yerine "gösterilemez" / "hesaplanamadı" yazılan toplam satırı vurgulu tutar biçimiyle (büyük, renkli) basılmaz
@@ -2634,11 +2646,27 @@ export function ProfessionalClaimItemForm({
                   {TASLAK_BELGE_ENGEL_MESAJI}
                 </p>
               )}
+              {/* Y-60 (16-A): kayıtlı müvekkilin numarasını sunucu yazar; yetki yoksa boş kalacağı indirmeden önce söylenir */}
+              {isCalculated && hesapOzeti.length > 0 && sunucununYazacagiTaraflar.length > 0 && (
+                <p data-testid="taslak-belge-sunucu-kimlik-notu" className="text-[9px] text-gray-600">
+                  Kimlik / vergi numarasını sunucu yazar: {sunucununYazacagiTaraflar.join(', ')}. Bu müvekkilin bir dosyasında
+                  görevli değilseniz numara boş kalır ve belgede nedeni yazar.
+                </p>
+              )}
               {/* Y-60: maskeli gelen numara hiçbir çıktıya yazılmaz; eksik kaldığı indirmeden önce söylenir */}
               {isCalculated && hesapOzeti.length > 0 && maskeliKimlikliTaraflar.length > 0 && (
                 <p data-testid="taslak-belge-maskeli-kimlik-notu" className="text-[9px] text-amber-800">
                   Kimlik / vergi numarası taslak belgeye yazılmaz: {maskeliKimlikliTaraflar.join(', ')}. Numara bu ekrana maskeli
                   gelir. Belgeyi kullanmadan önce numarayı elle ekleyin.
+                </p>
+              )}
+              {/* FINAL-R04: borçlunun adresi taslakta sessizce boş kalmaz; kapsam dışı kayıtlı borçluda kayıttaki bilgi açıklanmaz */}
+              {isCalculated && hesapOzeti.length > 0 && (adresiAcilistaGelecekler.length > 0 || adressizBorclular.length > 0) && (
+                <p data-testid="taslak-belge-borclu-notu" className="text-[9px] text-amber-800">
+                  {adresiAcilistaGelecekler.length > 0 && (
+                    <>Taslakta sizin yazdığınız ad kullanılır; kayıtlı ad ve adres dosya açılınca kayıttan gelir: {adresiAcilistaGelecekler.join(', ')}. </>
+                  )}
+                  {adressizBorclular.length > 0 && <>Adresi olmayan borçlu: {adressizBorclular.join(', ')}. Taslakta adres boş kalır.</>}
                 </p>
               )}
               {/* Takip Talebi İndirme Butonları */}
@@ -2698,7 +2726,7 @@ export function ProfessionalClaimItemForm({
                               : (`${d.firstName || ''} ${d.lastName || ''}`.trim() || d.name || ''),
                             // Şahıs için TC, Kurum için VKN
                             ...draftPartyIdentity(d),
-                            address: d.address || '',
+                            address: d.address || d.addressNotice || '',
                             city: d.city || '',
                             district: d.district || '',
                             role: d.role || 'Borçlu',
@@ -2865,7 +2893,7 @@ export function ProfessionalClaimItemForm({
                           type: d.type || 'COMPANY',
                           name: d.companyName || d.name || d.displayName || `${d.firstName || ''} ${d.lastName || ''}`.trim(),
                           ...draftPartyIdentity(d),
-                          address: d.address || '',
+                          address: d.address || d.addressNotice || '',
                           city: d.city || '',
                           district: d.district || '',
                           role: d.role || 'Borçlu',

@@ -22,7 +22,7 @@ import * as bcrypt from 'bcrypt';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 import { F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from '../f03-write-matrix';
-import { f03PreviewCalls } from './f03-preview-calls';
+import { f03DraftDocument, f03PreviewCalls } from './f03-preview-calls';
 import { f03TestRole } from './f03-test-role';
 import { moduleGraph, WriteRoute, writeRoutesOf } from './f03-write-routes';
 
@@ -229,6 +229,12 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       return { path: `/tasks/${task.id}/review`, body: { decision: 'APPROVE' }, status: 201 };
     },
     'POST /tasks/:id/review-requirement': async () => ({ path: `/tasks/${(await newTask({ assigneeId: lawyer.userId })).id}/review-requirement`, body: { required: true }, status: 201 }),
+
+    ...Object.fromEntries(['pdf', 'word', 'xml'].map((format) => [`POST /template-engine/takip-talebi/${format}`, () => ({
+      path: `/template-engine/takip-talebi/${format}`,
+      body: { ...f03DraftDocument, creditors: [{ type: 'INDIVIDUAL', name: 'Sentetik Müvekkil', clientId }] },
+      status: 201,
+    })])),
 
     'POST /error-logs/log': () => ({ path: '/error-logs/log', body: { message: 'Sentetik istemci hatası', level: 'ERROR' }, status: 201 }),
     'POST /uyap-export/batch/download': () => ({ path: '/uyap-export/batch/download', body: { caseIds: [caseId] }, status: 201 }),
@@ -442,6 +448,15 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       const response = await call('GET', path.replace(':caseId', own.id));
       expect({ status: response.status, body: response.body }).toEqual({ status: 403, body: ROLE_REFUSED });
       expect((await sent()).refusals.join()).toContain('permission denied for table');
+    });
+
+    // Owner kararı 4-B: kısıtlı role mahsup defteri okuması verilmez; ekran 500 ya da sıfır tutar değil, açık 403 görür.
+    it('mahsup defterini okuyan uç açık 403 verir; deftere okuma hakkı yoktur', async () => {
+      const [{ allowed }] = await db.$queryRawUnsafe<Array<{ allowed: boolean }>>(`SELECT has_any_column_privilege('${role}', '"LedgerAllocation"', 'SELECT') AS allowed`);
+      expect(allowed).toBe(false);
+      const response = await call('GET', `/collections/cover/${caseId}`);
+      expect({ status: response.status, body: response.body }).toEqual({ status: 403, body: ROLE_REFUSED });
+      expect((await sent()).refusals.join()).toContain('permission denied for table LedgerAllocation');
     });
 
     it('profil kapalıyken aynı ret gizlenmez: 500 kalır ve hata kaydına düşer', async () => {

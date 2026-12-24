@@ -345,7 +345,6 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /client-notifications/case/:caseId", "BASKA_KAPI", "bildirim geçmişi kendi kapısı (history-access.service.ts:22-103)"],
     ["GET /client-notifications/templates", "DOSYA_DISI", "şablon"],
     ["POST /client-notifications/templates", "DOSYA_DISI", "büro e-posta şablonu (OfficeF01); dosya verisi yok"],
-    ["POST /client-notifications/templates/create-defaults", "DOSYA_DISI", "büro e-posta şablonu (OfficeF01); dosya verisi yok"],
     ["POST /client-notifications/test-smtp", "DOSYA_DISI", "büro ileti sağlayıcı bağlantı denemesi; dosya verisi yok"],
     ["POST /client-notifications/test-sms", "DOSYA_DISI", "büro ileti sağlayıcı bağlantı denemesi; dosya verisi yok"],
     ["POST /client-notifications/test-send", "BASKA_KAPI", "K16 müvekkil nesne kapsamı (CaseLawyer ∪ CaseStaff canView; bayraksız, her zaman açık)"],

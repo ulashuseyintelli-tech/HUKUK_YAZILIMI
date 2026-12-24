@@ -26,6 +26,7 @@ import {
 } from '@/lib/financial-statement-period';
 import { TURKEY_CALENDAR_TIME_ZONE } from '@/lib/turkey-calendar';
 import { AccountingTable } from './AccountingTable';
+import { readRefusalText } from './read-refusal';
 import {
   financialStatementApi,
   financialStatementAccountLabel,
@@ -127,7 +128,7 @@ export function FinancialStatementPanel({ caseId, clientId, caseClientId, curren
       ) : statementQ.isError ? (
         <div className="flex items-center gap-2 text-red-600 text-sm py-4">
           <AlertCircle className="w-4 h-4" />
-          <span>Muhasebe defteri yüklenemedi.</span>
+          <span>{readRefusalText(statementQ.error, 'Muhasebe defteri yüklenemedi.')}</span>
         </div>
       ) : !report ? (
         <div className="text-sm text-gray-500 py-6 text-center">Seçili dönemde defter hareketi bulunmuyor.</div>

@@ -154,6 +154,8 @@ export interface Debtor {
   // Relations
   debtorAddresses?: DebtorAddress[];
   _count?: { caseDebtors: number; assets: number };
+  /** Yalnız kart yanıtında (`GET /debtors/:id`): kullanıcının görebildiği dosyalardaki satırlar. */
+  caseDebtors?: { id: string }[];
   // PR-D4d: anlık completeness sinyali (backend findAll'dan, task'tan bağımsız)
   missingFields?: string[];
   missingFieldsCount?: number;

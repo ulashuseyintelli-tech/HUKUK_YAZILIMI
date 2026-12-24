@@ -240,6 +240,8 @@ src/modules/client-notification/__tests__/inactive-client-refusal.http.db-gated.
 src/modules/client-notification/__tests__/bulk-email-debtor-case-scope.http.db-gated.integration.spec.ts
 # FINAL R03 F07 K17: eksik varsayilan sablonlari yukleme; var olan ezilmez, yukleme denetime yazilir
 src/modules/message-template/__tests__/default-template-load.http.db-gated.integration.spec.ts
+# FINAL R04 Y-63 (15-A): varsayilan sablonlar tek uctan (message-templates/seed) yuklenir, eski uc 404; muvekkil sablon bildirimi yuklenen metinle gonderilebilir
+src/modules/client-notification/__tests__/default-templates-single-catalog.http.db-gated.integration.spec.ts
 src/modules/greeting/__tests__/greeting-delivery-outcome.db-gated.integration.spec.ts
 #
 #   F04 (posting / cancellation / reversal race): gercek PostgreSQL uzerinde iki commit
@@ -584,6 +586,8 @@ src/modules/client/__tests__/client-timeline-disclosure-k18.http.db-gated.integr
 src/modules/client/__tests__/client-co-creditor-cases.http.db-gated.integration.spec.ts
 # FINAL-R03 D05-5: muvekkilin dosya sayisi uc yuzeyde tek tanim (liste, muvekkil ekrani, dosya listesi); arsivli haric + gorunum kapsami
 src/modules/client/__tests__/client-case-count-one-definition-r03.http.db-gated.integration.spec.ts
+# R04 Y-60 (16-A): dosyadan uretilen her belgede muvekkil numarasi yalniz gorevliye tam, otekine maskeli + not; erisim izi; iz yazilamazsa belge yok
+src/modules/client/__tests__/case-document-client-identity-y60.http.db-gated.integration.spec.ts
 src/modules/client/__tests__/client-deactivation-portal.http.db-gated.integration.spec.ts
 src/modules/client-approval/__tests__/client-approval-ledger-read.http.db-gated.integration.spec.ts
 # F08 R03 PR-3: onay kaydi + form baglantisi — pasif muvekkil, kopmus iliski, konu bagi (gercek PostgreSQL)

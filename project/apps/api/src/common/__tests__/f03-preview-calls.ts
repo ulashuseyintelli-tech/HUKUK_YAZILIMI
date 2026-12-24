@@ -16,6 +16,8 @@ const document = {
   caseType: 'GENERAL_EXECUTION', subCategory: 'GENEL', executionPath: 'ILAMSIZ',
 };
 
+export { document as f03DraftDocument };
+
 export function f03PreviewCalls(ids: PreviewIds): Record<string, { path?: string; body: object; status?: number }> {
   const manual = { source: 'MANUAL', confidence: 1 };
   return {
@@ -51,8 +53,8 @@ export function f03PreviewCalls(ids: PreviewIds): Record<string, { path?: string
     'POST /ocr/classify-text': { body: {}, status: 400 },
     'POST /ocr/supported-formats': { body: {} },
     'POST /poa/check/valid-for-lawyers': { body: { clientId: ids.clientId, lawyerIds: [ids.lawyerId] } },
-    ...Object.fromEntries(['haciz-tutanagi', 'icra-emri', 'odeme-emri', 'takip-talebi', 'takip-talebi/download', 'takip-talebi/pdf',
-      'takip-talebi/preview', 'takip-talebi/udf', 'takip-talebi/word', 'takip-talebi/xml'].map((name) => [`POST /template-engine/${name}`, { body: document }])),
+    ...Object.fromEntries(['haciz-tutanagi', 'icra-emri', 'odeme-emri', 'takip-talebi', 'takip-talebi/download',
+      'takip-talebi/preview', 'takip-talebi/udf'].map((name) => [`POST /template-engine/${name}`, { body: document }])),
     'POST /uyap/xml/validate': { body: { xml: '<exchangeData><dosyalar></dosyalar></exchangeData>' } },
     'POST /validation-gate/bank-claim-validation': { body: { mahiyetCode: 'BANKA' } },
   };

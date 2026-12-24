@@ -309,11 +309,11 @@ class ApiClient {
       }
       // Network hatası - API'ye bağlanılamıyor
       if (err.name === 'TypeError' && err.message === 'Failed to fetch') {
-        throw new Error('API sunucusuna bağlanılamıyor. Lütfen API\'nin çalıştığından emin olun (http://localhost:8080). Terminalde "pnpm run dev" komutunu çalıştırın.');
+        throw new Error('Sunucuya bağlanılamıyor. İnternet bağlantınızı denetleyip yeniden deneyin; sorun sürerse büro yöneticisine bildirin.');
       }
       // ERR_CONNECTION_REFUSED
       if (err.message?.includes('ERR_CONNECTION_REFUSED') || err.message?.includes('ECONNREFUSED')) {
-        throw new Error('API sunucusu yanıt vermiyor. Lütfen API\'yi yeniden başlatın.');
+        throw new Error('Sunucu yanıt vermiyor. Biraz sonra yeniden deneyin; sorun sürerse büro yöneticisine bildirin.');
       }
       throw err;
     }
@@ -1024,12 +1024,14 @@ class ApiClient {
   /**
    * F06 R03 PR-6 (CL-R06): müvekkilin dosyaları — Case.clientId YA DA alacaklı / ortak alacaklı CaseClient.
    * Cagrildigi yerler:
-   * - ClientProfile.loadCases -> GET /clients/:clientId/cases (Dosyalar sekmesi, "Dosya" kartı) — tek tüketici
+   * - ClientProfile.loadCases -> GET /clients/:clientId/cases (Dosyalar sekmesi, "Dosya" kartı)
+   * - ClientActionsTab dosya durumu bildirimi dosya seçimi (`assigned`: yalnız komutun kabul edeceği dosyalar)
    */
-  async getClientCases(clientId: string, params?: { page?: number; limit?: number }) {
+  async getClientCases(clientId: string, params?: { page?: number; limit?: number; assigned?: boolean }) {
     const query = new URLSearchParams();
     if (params?.page) query.set("page", params.page.toString());
     if (params?.limit) query.set("limit", params.limit.toString());
+    if (params?.assigned) query.set("assigned", "true");
     const suffix = query.toString();
     return this.request<ClientCasesResponse>(`/clients/${encodeURIComponent(clientId)}/cases${suffix ? `?${suffix}` : ""}`);
   }
