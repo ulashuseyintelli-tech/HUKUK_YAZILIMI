@@ -37,8 +37,6 @@ export const CLIENT_FINANCIAL_DISCLOSURE_ERROR_CODES = [
   'DISCLOSURE_HASH_MISMATCH',
   'DISCLOSURE_IMMUTABLE',
   'DISCLOSURE_CONCURRENT_MODIFICATION',
-  // F09 R03 PR-3 (tercih 2): yeni bildirim yalnız kökün kapanmış (iptal / geri alınmış) SON sürümünden hazırlanır.
-  'DISCLOSURE_REISSUE_NOT_ALLOWED',
 ] as const;
 
 export type ClientFinancialDisclosureErrorCode =
@@ -128,11 +126,6 @@ export interface CreateDisclosureVersionInput {
    * Caller versiyon numarası VEREMEZ — sequence transaction içinde hesaplanır (§19).
    */
   readonly sendIdempotencyKey: string;
-  /**
-   * F09 R03 PR-4 — ilk sürümü hazırlayan büro kullanıcısı. YALNIZ denetim kaydı içindir; yetki kararı vermez
-   * (yetki çağıran komut servisindedir). Verilmezse denetim kaydı yazılmaz.
-   */
-  readonly actorUserId?: string;
 }
 
 export interface CreateDisclosureVersionResult {
@@ -159,16 +152,6 @@ export interface CreateDisclosureCorrectionResult extends CreateDisclosureVersio
   readonly status: ClientFinancialDisclosureStatus;
 }
 
-/** F09 R03 PR-3 (tercih 2) — iptal ya da geri alma sonrası aynı dağıtım için yeni bildirim sürümü. */
-export interface CreateDisclosureReissueInput {
-  readonly tenantId: string;
-  readonly clientId: string;
-  readonly actorUserId: string;
-  /** Kökün kapanmış (CANCELLED / REVERSED) SON sürümü. */
-  readonly disclosureVersionId: string;
-  readonly caseFilter?: Prisma.CaseWhereInput;
-}
-
 export type DisclosureIntegrityVerdict = 'MATCH' | 'MISMATCH';
 
 export interface VerifyDisclosureSnapshotResult {
@@ -176,17 +159,6 @@ export interface VerifyDisclosureSnapshotResult {
   readonly versionId: string;
   readonly expectedSnapshotHash: string;
   readonly recomputedSnapshotHash: string;
-}
-
-/**
- * F09 R03 PR-1 — kaynak güncelliği de istenen doğrulamanın sonucu. `SOURCE_CHANGED`: kalıcı anlık görüntü
- * kendi içinde tutarlı, fakat dayandığı dağıtım / tahsilat kaydı işlem anında artık bu sürümü taşımıyor.
- */
-export type DisclosureIntegrityWithSourceVerdict = DisclosureIntegrityVerdict | 'SOURCE_CHANGED';
-
-export interface VerifyDisclosureSnapshotWithSourceResult
-  extends Omit<VerifyDisclosureSnapshotResult, 'verdict'> {
-  readonly verdict: DisclosureIntegrityWithSourceVerdict;
 }
 
 function disclosureMessage(code: ClientFinancialDisclosureErrorCode): string {
@@ -207,8 +179,6 @@ function disclosureMessage(code: ClientFinancialDisclosureErrorCode): string {
       'Idempotency key was already used with a different disclosure payload.',
     DISCLOSURE_HASH_MISMATCH: 'Persisted disclosure snapshot failed hash re-verification.',
     DISCLOSURE_IMMUTABLE: 'Disclosure version is immutable in its current lifecycle state.',
-    DISCLOSURE_REISSUE_NOT_ALLOWED:
-      'A new disclosure may only be prepared from the latest cancelled or reversed version while no other version is open or published.',
     DISCLOSURE_CONCURRENT_MODIFICATION:
       'Disclosure source changed while the snapshot was being prepared.',
   };

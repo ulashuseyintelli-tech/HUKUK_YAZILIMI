@@ -137,7 +137,7 @@ describe('ExpenseNotificationService.sendExpenseRequest — dağıtım başarıs
       $queryRaw: jest.fn().mockResolvedValue([]),
       expenseRequest: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) }, // SENT geçişi: atomik koşullu güncelleme
       expenseAuditLog: { create: auditCreate, findFirst: jest.fn().mockResolvedValue(null) },
-      task: { findMany: jest.fn().mockResolvedValue([]), create: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({ count: 0 }), findFirst: jest.fn().mockResolvedValue(null) },
+      task: { create: jest.fn().mockResolvedValue({}) },
     };
     const notificationFindFirst =
       options.notification instanceof Error ? jest.fn().mockRejectedValue(options.notification) : jest.fn().mockResolvedValue(options.notification ?? null);
@@ -214,7 +214,7 @@ describe('ExpenseNotificationService.sendExpenseRequest — dağıtım başarıs
   it('başarılı gönderimde sınıflandırma okuması YAPILMAZ; talep SENT + EMAIL_SENT + takip görevi aynen', async () => {
     const { svc, tx, notificationFindFirst, templateFindFirst, failedAudit } = makeService({ dispatch: { status: 'sent', notificationId: 'n-1', dedupeKey: DEDUPE } });
 
-    expect(await svc.sendExpenseRequest(TENANT, REQ, 'system')).toEqual({ success: true, notificationId: 'n-1', newlySent: true });
+    expect(await svc.sendExpenseRequest(TENANT, REQ, 'system')).toEqual({ success: true, notificationId: 'n-1' });
     expect(notificationFindFirst).not.toHaveBeenCalled();
     expect(templateFindFirst).not.toHaveBeenCalled();
     expect(failedAudit()).toBeUndefined();
@@ -336,8 +336,6 @@ describe('ExpenseRequestService — açılış talebinin e-posta durumu ve takip
           status: 'PENDING',
           priority: 'MEDIUM',
           dedupeKey: 'EXPENSE_EMAIL_NOT_SENT:exp-1',
-          historyEvents: { create: expect.objectContaining({ eventType: 'CREATED', actorType: 'SYSTEM',
-            authoritySource: 'SYSTEM_PRODUCER', details: expect.objectContaining({ producer: 'EXPENSE_EMAIL_NOT_SENT' }) }) },
           createdById: null,
         },
       });

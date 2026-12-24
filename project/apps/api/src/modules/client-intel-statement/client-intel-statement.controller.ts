@@ -32,7 +32,6 @@ export class ClientIntelStatementController {
   ) {}
   /** Beyan oluştur (ACTIVE) — POST /client-intel-statements/case/:caseId */
   @Post('case/:caseId')
-  @CaseViewScoped() // K-EK-09: yazma da dosya kapsamında (kapsam dışı / yok 404)
   async create(
     @Req() req: AuthRequest,
     @Param('caseId') caseId: string,
@@ -43,7 +42,6 @@ export class ClientIntelStatementController {
 
   /** Geri al (ACTIVE → RETRACTED) — POST /client-intel-statements/:id/retract */
   @Post(':id/retract')
-  @CaseViewScopedByObject('clientIntelStatement', 'id') // K-EK-09: yazma da dosya kapsamında (kapsam dışı / yok 404)
   async retract(
     @Req() req: AuthRequest,
     @Param('id') id: string,
@@ -54,7 +52,6 @@ export class ClientIntelStatementController {
 
   /** Yanlış çıktı (ACTIVE → FALSE_POSITIVE) — POST /client-intel-statements/:id/false-positive */
   @Post(':id/false-positive')
-  @CaseViewScopedByObject('clientIntelStatement', 'id') // K-EK-09: yazma da dosya kapsamında (kapsam dışı / yok 404)
   async falsePositive(
     @Req() req: AuthRequest,
     @Param('id') id: string,
@@ -65,7 +62,6 @@ export class ClientIntelStatementController {
 
   /** Düzeltme (eski SUPERSEDED + yeni ACTIVE) — POST /client-intel-statements/:id/supersede */
   @Post(':id/supersede')
-  @CaseViewScopedByObject('clientIntelStatement', 'id') // K-EK-09: yazma da dosya kapsamında (kapsam dışı / yok 404)
   async supersede(
     @Req() req: AuthRequest,
     @Param('id') id: string,

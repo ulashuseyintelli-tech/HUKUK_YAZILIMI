@@ -9,6 +9,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { 
+  RATE_PROVIDER_SCHEMA_VERSION,
   RateEntrySchema, 
   RatesForPeriodResponseSchema,
   CoverageInfoSchema,
@@ -339,7 +340,6 @@ describe('Rate Provider Contract - Semantic Validation', () => {
 
 describe('Rate Provider Contract - Version', () => {
   test('schema version is v1', () => {
-    const { RATE_PROVIDER_SCHEMA_VERSION } = require('./schema');
     expect(RATE_PROVIDER_SCHEMA_VERSION).toBe('v1');
   });
 });

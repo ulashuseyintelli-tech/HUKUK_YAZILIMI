@@ -26,9 +26,8 @@ import { CASE_VIEW_SCOPE_FLAG } from "../case-view-scope";
 /**
  * F02 P3-D3b-2 (owner kararı 08.11.2026) — FAIL-CLOSED rota envanteri: KENDİ kimliğiyle okunan dosya nesnelerinin her OKUMA (GET)
  * ucu CaseObjectViewScopeGuard taşır; kapının okuduğu nesne türü ve parametre yolda gerçekten bulunur. Bu beş controller'da
- * kapısız GET kalmaz (dosya kimlikli olanlar D3b-1 kapısını taşır). K-EK-09 (owner 23.12.2026): kaydı kendi kimliğiyle YAZAN uçlar
- * (PUT / DELETE) aynı nesne kapısını, yeni kayıt (POST) gövdedeki dosyanın kapısını taşır; ücret sözleşmesi yazımları kapsamı servis
- * içinde arar (envanterde KAPILI_ICERDE). Kapı, nesnenin kendi servisinin "bulunamadı" mesajını kullanır (var olmayanla aynı gövde).
+ * kapısız GET kalmaz (dosya kimlikli olanlar D3b-1 kapısını taşır). Yazım uçları (POST / PUT / DELETE; sözleşme update /
+ * terminate dahil) kapı TAŞIMAZ. Kapı, nesnenin kendi servisinin "bulunamadı" mesajını kullanır (var olmayanla aynı gövde).
  */
 type Route = { ctrl: string; method: string; full: string; scope: boolean; object: CaseViewScopeObjectMeta | undefined };
 
@@ -61,17 +60,6 @@ const EXPECTED: Record<string, CaseViewScopeObjectMeta> = {
   "GET case-fee-agreements/case-client/:caseClientId/active": { kind: "caseClient", param: "caseClientId" },
   "GET case-fee-agreements/:agreementId": { kind: "caseFeeAgreement", param: "agreementId" },
 };
-/** K-EK-09: dört kayıt türünde güncelleme ve silme de aynı nesne kapısını taşır. */
-const EXPECTED_WRITES: Record<string, CaseViewScopeObjectMeta> = {
-  "PUT case-collaterals/:id": { kind: "caseCollateral", param: "id" },
-  "DELETE case-collaterals/:id": { kind: "caseCollateral", param: "id" },
-  "PUT case-instruments/:id": { kind: "caseInstrument", param: "id" },
-  "DELETE case-instruments/:id": { kind: "caseInstrument", param: "id" },
-  "PUT case-judgments/:id": { kind: "caseJudgment", param: "id" },
-  "DELETE case-judgments/:id": { kind: "caseJudgment", param: "id" },
-  "PUT case-leases/:id": { kind: "caseLease", param: "id" },
-  "DELETE case-leases/:id": { kind: "caseLease", param: "id" },
-};
 
 describe("F02 P3-D3b-2 — kendi kimlikli dosya nesnesi okuma rota envanteri (fail-closed)", () => {
   it("envanter boş değil: beş controller okundu (25 + 6 uç)", () => {
@@ -79,9 +67,9 @@ describe("F02 P3-D3b-2 — kendi kimlikli dosya nesnesi okuma rota envanteri (fa
     expect(ALL.filter((r) => r.ctrl === "case-fee-agreements")).toHaveLength(6);
   });
 
-  it("nesne kapısı tam olarak talimattaki 7 GET'te ve dört kaydın güncelleme / silme uçlarında; tür ve parametre doğru, parametre yolda var", () => {
+  it("nesne kapısı tam olarak talimattaki 7 GET'te; tür ve parametre doğru, parametre yolda var", () => {
     const got = Object.fromEntries(ALL.filter((r) => r.object).map((r) => [key(r), r.object]));
-    expect(got).toEqual({ ...EXPECTED, ...EXPECTED_WRITES });
+    expect(got).toEqual(EXPECTED);
     for (const r of ALL.filter((x) => x.object)) expect([key(r), r.full.includes(`:${r.object!.param}`)]).toEqual([key(r), true]);
   });
 
@@ -91,12 +79,10 @@ describe("F02 P3-D3b-2 — kendi kimlikli dosya nesnesi okuma rota envanteri (fa
     expect(gets.filter((r) => r.scope && r.object).map(key)).toEqual([]);
   });
 
-  it("K-EK-09: kapı dekoratörü taşımayan yazım yalnız saf çözümleme ucu ve kapsamı servis içinde arayan üç sözleşme ucudur", () => {
+  it("yazım uçları kapı taşımaz (D3b-2 dışı; sözleşme update / terminate dahil)", () => {
     const writes = ALL.filter((r) => r.method !== "GET");
-    expect(writes.filter((r) => r.scope).map(key).sort()).toEqual(["POST case-collaterals", "POST case-instruments", "POST case-judgments", "POST case-leases"]);
-    expect(writes.filter((r) => !r.scope && !r.object).map(key).sort()).toEqual([
-      "POST case-fee-agreements", "POST case-fee-agreements/:agreementId", "POST case-fee-agreements/:agreementId/terminate", "POST case-instruments/chain/analyze",
-    ]);
+    expect(writes.filter((r) => r.scope || r.object).map(key)).toEqual([]);
+    expect(writes.map(key)).toEqual(expect.arrayContaining(["POST case-fee-agreements/:agreementId", "POST case-fee-agreements/:agreementId/terminate"]));
   });
 
   it("404 mesajları nesnenin kendi servisinin 'bulunamadı' mesajıdır; dosya–müvekkil bağı D3b-1 ile aynı", () => {
@@ -122,13 +108,6 @@ describe("F02 P3-D3b-2 — kendi kimlikli dosya nesnesi okuma rota envanteri (fa
       clientOffset: "Mahsup kaydı bulunamadı",
       clientIntelStatement: "İstihbarat beyanı bulunamadı",
       clientIntakeSubmission: "Gönderim bulunamadı",
-      // K-EK-09 (23.12.2026) yazım uçları; davranışlarını kendi modüllerinin *-case-write-scope HTTP + DB spec'leri ölçer
-      expenseBlockReason: "Blok gerekçesi bulunamadı",
-      precautionaryCost: "Masraf kalemi bulunamadı",
-      addressTask: "Adres görevi bulunamadı",
-      thirdParty: "Üçüncü şahıs bulunamadı",
-      externalCase: "Dış dosya bulunamadı",
-      debtorCrossCaseNotification: "Bildirim bulunamadı",
     });
   });
 

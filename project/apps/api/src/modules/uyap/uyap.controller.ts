@@ -11,8 +11,6 @@ import { CpeRequired, ScopeResolvers } from '@/modules/policy-engine';
 import { ActionCode } from '@/modules/policy-engine/types/action-code.enum';
 import { GuidedOpenObserveService } from '../permission-diagnostics/guided-open-observe.service';
 import { PushHacizRequestDto } from './dto/haciz-request.dto';
-import { isCaseViewScopeEnabled } from '../case/case-view-scope';
-import { CaseViewScoped, CaseViewScopedBy, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 
 // CLIENT-SEC-H2A: UyapRequestLog modelinde tenantId kolonu yok — /history tenant-scope
 // UYGULANAMAZ (şema-seviyesi eksiklik, kod-only fix yok). Kalıcı şema/migration çözümü ayrı
@@ -34,12 +32,6 @@ const RETRY_CONTAINMENT_ERROR = {
 // Güvenlik paketi 01 P1 (owner Ek 90): ViewerWriteDenyGuard JwtAuthGuard'dan SONRA. Okuma nitelikli POST'lar
 // (xml/validate, debtor/assets) @AllowViewerReadOnlyPost ile işaretli; öteki POST'lar (gönderim uçları, haciz, test/payment-order,
 // xml/import taslağı, retry-failed) salt okura 403 VIEWER_WRITE_DENIED verir.
-//
-// K-EK-09 (owner 23.12.2026): dosya kimliği taşıyan HER uç (okuma + yazma) D1 dosya görünüm kapsamını ister; kapsam dışı = var
-// olmayan = aynı 404, politika kararı ve istek kaydı oluşmaz. Sayaçlar ve müvekkil düzeyi vekâlet sorusu görünen dosyalarla
-// sınırlıdır. Kapsam işlem yetkisinin (politika motoru, vekâlet, atama, VIEWER reddi) yerine GEÇMEZ. Bayrak kapalı → bugünkü davranış.
-// Kapısız kalanlar dosyaya bağlanmaz: mts/:referenceNo ve lawsuit/status/:evkNo (dış referans sorgusu, dosya satırı okumaz),
-// history ve retry-failed (503), xml/validate (saf) ve xml/import (sabit taslak yanıt).
 @Controller('uyap')
 @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
 export class UyapController {
@@ -62,10 +54,7 @@ export class UyapController {
     @Req() req: any,
   ) {
     const tenantId = req.user?.tenantId;
-    // K-EK-09: müvekkilin görünen dosyası yoksa yanıt "vekâlet bulunamadı" ile aynıdır (vekâlet varlığı sızmaz).
-    const result = isCaseViewScopeEnabled()
-      ? await this.uyapService.validatePowerOfAttorneyForActor(clientId, lawyerId, tenantId, req.user?.id)
-      : await this.uyapService.validatePowerOfAttorney(clientId, lawyerId, tenantId);
+    const result = await this.uyapService.validatePowerOfAttorney(clientId, lawyerId, tenantId);
     return {
       ...result,
       canProceedToUyap: result.isValid,
@@ -76,7 +65,6 @@ export class UyapController {
    * Takip için tüm vekaletleri kontrol et (UYAP gönderimi öncesi)
    * @param caseId - Takip ID
    */
-  @CaseViewScoped() // K-EK-09
   @Get('poa/validate/case/:caseId')
   async validateCasePoa(@Param('caseId') caseId: string, @Req() req: any) {
     const tenantId = req.user?.tenantId;
@@ -94,9 +82,9 @@ export class UyapController {
   // SEC-XTEN-UYAP-STATS-01: tenantId authenticated principal'dan (@CurrentUser) gelir; body/query
   // tenant authority DEĞİLDİR. Aggregate sayılar artık cross-tenant sızdırılmaz.
   @Get('status')
-  async getStatus(@CurrentUser('tenantId') tenantId: string, @CurrentUser('id') actorUserId?: string) {
+  async getStatus(@CurrentUser('tenantId') tenantId: string) {
     const isConnected = await this.uyapService.checkConnection();
-    const stats = await this.uyapService.getStats(tenantId, ...this.scopeActor(actorUserId));
+    const stats = await this.uyapService.getStats(tenantId);
 
     return {
       connected: isConnected,
@@ -111,19 +99,13 @@ export class UyapController {
    */
   // SEC-XTEN-UYAP-STATS-01: tenantId authenticated principal'dan (@CurrentUser) gelir.
   @Get('stats')
-  async getStats(@CurrentUser('tenantId') tenantId: string, @CurrentUser('id') actorUserId?: string) {
-    return this.uyapService.getStats(tenantId, ...this.scopeActor(actorUserId));
-  }
-
-  /** K-EK-09: sayaçlar yalnız aktörün gördüğü dosyaların istekleridir; bayrak kapalıyken servis çağrısı bugünküyle aynıdır. */
-  private scopeActor(actorUserId?: string): [string?] {
-    return isCaseViewScopeEnabled() ? [actorUserId] : [];
+  async getStats(@CurrentUser('tenantId') tenantId: string) {
+    return this.uyapService.getStats(tenantId);
   }
 
   /**
    * Ödeme emri gönder (test)
    */
-  @CaseViewScopedBy('body') // K-EK-09
   @Post('test/payment-order')
   async testPaymentOrder(
     @Body() body: any,
@@ -151,7 +133,6 @@ export class UyapController {
   /**
    * Tebligat durumu sorgula
    */
-  @CaseViewScopedByObject('tebligat', 'id') // K-EK-09
   @Get('tebligat/:id')
   async checkTebligat(@Param('id') id: string, @CurrentUser('tenantId') tenantId: string) {
     return this.uyapService.checkTebligatStatus(id, tenantId);
@@ -183,7 +164,6 @@ export class UyapController {
   /// P5 (owner Ek 94): TAKIP_TALEBI 400 UYAP_TAKIP_TALEBI_XML_SUBMIT_REQUIRED (yalnız xml/submit); aktör vekalete EK olarak
   /// dosyaya atanmış olmalı (kapı ACTING_LAWYER_NOT_ASSIGNED_TO_CASE).
   /// </remarks>
-  @CaseViewScopedBy('body') // K-EK-09
   @Post('document/submit')
   async submitDocument(@Body() body: any, @CurrentUser('tenantId') tenantId: string, @Req() req?: any) {
     return this.uyapService.submitDocument({
@@ -200,7 +180,6 @@ export class UyapController {
   /**
    * Takip durumunu sorgula
    */
-  @CaseViewScoped() // K-EK-09
   @Get('case/:caseId/status')
   async queryCaseStatus(
     @Param('caseId') caseId: string,
@@ -213,7 +192,6 @@ export class UyapController {
   /**
    * Borçlu mal varlığı sorgula
    */
-  @CaseViewScopedBy('body') // K-EK-09
   @Post('debtor/assets')
   @AllowViewerReadOnlyPost() // okuma: taslak mal varlığı sorgusu; dosya / iş verisi yazmaz (yalnız UyapRequestLog izi, GET sorguları gibi)
   async queryDebtorAssets(@Body() body: { debtorIdentityNo: string; caseId: string }, @CurrentUser('tenantId') tenantId: string) {
@@ -237,7 +215,6 @@ export class UyapController {
    * 
    * @CpeRequired - Haciz talebi HIGH risk aksiyon
    */
-  @CaseViewScopedBy('body') // K-EK-09
   @Post('haciz')
   @CpeRequired(ActionCode.TRIGGER_HACIZ, ScopeResolvers.fromBody)
   async pushHacizRequest(
@@ -276,7 +253,6 @@ export class UyapController {
   /// <remarks>
   /// Güvenlik paketi 01 P1: politika kapısı UYAP_LAWSUIT_FILE (aşamadan bağımsız; kapıları UYAP_SEND ile aynı); aktör req.user.id.
   /// </remarks>
-  @CaseViewScopedBy('body') // K-EK-09
   @Post('lawsuit/criminal')
   async submitCriminalComplaint(@Body() body: any, @CurrentUser('tenantId') tenantId: string, @Req() req?: any) {
     return this.uyapService.submitCriminalComplaint({
@@ -302,7 +278,6 @@ export class UyapController {
   /// <remarks>
   /// Güvenlik paketi 01 P1: politika kapısı UYAP_LAWSUIT_FILE (aşamadan bağımsız; kapıları UYAP_SEND ile aynı); aktör req.user.id.
   /// </remarks>
-  @CaseViewScopedBy('body') // K-EK-09
   @Post('lawsuit/civil')
   async submitCivilLawsuit(@Body() body: any, @CurrentUser('tenantId') tenantId: string, @Req() req?: any) {
     return this.uyapService.submitCivilLawsuit({
@@ -341,7 +316,6 @@ export class UyapController {
   /// Çağrıldığı yerler:
   /// - UyapController.generateXmlFromCase() → GET /uyap/xml/case/:caseId (case bazlı UYAP XML üretimi)
   /// </remarks>
-  @CaseViewScoped() // K-EK-09
   @Get('xml/case/:caseId')
   async generateXmlFromCase(
     @Param('caseId') caseId: string,
@@ -370,7 +344,6 @@ export class UyapController {
   /// Çağrıldığı yerler:
   /// - UyapController.downloadXmlFromCase() → GET /uyap/xml/case/:caseId/download (case bazlı UYAP XML indirme)
   /// </remarks>
-  @CaseViewScoped() // K-EK-09
   @Get('xml/case/:caseId/download')
   async downloadXmlFromCase(
     @Param('caseId') caseId: string,
@@ -411,7 +384,6 @@ export class UyapController {
   /// UYAP_SEND politika kapısı artık iç `submitDocument(..., UYAP_SEND)` çağrısında TEK kez değerlendirilir (ikinci karar yok).
   /// Mevcut aşama kısıtı KORUNUR (UYAP_SEND aşamaya bağlı); personel / avukat olmayan aktör reddedilir.
   /// </remarks>
-  @CaseViewScoped() // K-EK-09
   @Post('xml/submit/:caseId')
   @CpeRequired(ActionCode.UYAP_SEND)
   async submitXmlToUyap(

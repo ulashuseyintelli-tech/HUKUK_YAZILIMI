@@ -21,7 +21,5 @@ RUN pnpm exec nest build
 # kayması sessizce sızamaz). node:20-alpine zaten UTC; bu satır niyeti açık yapar.
 ENV NODE_ENV=production
 ENV TZ=UTC
-# Uygulama varsayılan olarak yalnız geri döngüyü dinler; kapsayıcı içinde yayımlanan bağlantı noktası için açılır.
-ENV API_LISTEN_HOST=0.0.0.0
 EXPOSE 8080
 CMD ["node", "dist/main.js"]

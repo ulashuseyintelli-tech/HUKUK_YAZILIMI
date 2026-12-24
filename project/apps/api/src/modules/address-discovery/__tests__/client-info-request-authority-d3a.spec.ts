@@ -51,9 +51,7 @@ function buildHarness(opts: { eligible?: boolean; emailOk?: boolean; requestFoun
     },
     user: { findFirst: jest.fn().mockResolvedValue({ id: 'user-1' }) },
     $queryRaw: jest.fn().mockResolvedValue([{ id: REQUEST_ID }]),
-    // FINAL-R01 B15-2: otomatik yol ucluye ozgu danisma kilidini islem icinde alir.
-    $executeRaw: jest.fn().mockResolvedValue(1),
-    client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, displayName: 'Muvekkil', email: 'muvekkil@example.test', isActive: true }) },
+    client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, displayName: 'Muvekkil', email: 'muvekkil@example.test' }) },
     office: { findFirst: jest.fn().mockResolvedValue({ name: 'Buro', phone: null, email: null }) },
     clientInfoRequest: {
       create: jest.fn().mockResolvedValue({ id: REQUEST_ID, clientId: CLIENT_ID, caseId: CASE_ID }),
@@ -322,14 +320,10 @@ describe('D-3a — durum isaretleri: VIEWER kapali, USER/ADMIN acik (elevated SA
 describe('D-3a — otomatik dosya-olusturma yolu korunur ve istemciden ASILAMAZ', () => {
   it('sendAutoRequestOnCaseCreate aktor ISTEMEZ; gonderim yapar, audit "system" aktoru ile ClientNotification yazar', async () => {
     const h = buildHarness();
-    // F08 R03 PR-1: otomatik yol dosyayi buro suzgeciyle (findFirst) okur; ayni uclu icin onceki
-    // talep yoksa gonderir.
-    const manualCase = await h.prisma.case.findFirst();
-    h.prisma.case.findFirst = jest.fn().mockResolvedValue({
-      ...manualCase,
-      caseClients: [{ client: { id: CLIENT_ID, displayName: 'Muvekkil', email: 'muvekkil@example.test', isActive: true, contacts: [] } }],
+    h.prisma.case.findUnique = jest.fn().mockResolvedValue({
+      caseClients: [{ client: { id: CLIENT_ID, displayName: 'Muvekkil', email: 'muvekkil@example.test', contacts: [] } }],
+      debtors: [{ debtor: { id: 'debtor-1', name: 'Borclu' } }],
     });
-    h.prisma.clientInfoRequest.findFirst = jest.fn().mockResolvedValue(null);
     await h.service.sendAutoRequestOnCaseCreate(TENANT, CASE_ID);
     expect(h.emailProvider.send).toHaveBeenCalledTimes(1);
     expect(h.prisma.clientNotification.create.mock.calls[0][0].data.sentById).toBe('system');

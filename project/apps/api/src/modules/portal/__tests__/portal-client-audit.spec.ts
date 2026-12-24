@@ -21,18 +21,11 @@ const RAW_PASSWORD = 'CokGizliSifre!9988';
 
 function build(over: any = {}) {
   const currentClient = { isActive: true, ...(over.beforeClient ?? { id: 'c1', hasPortalAccess: false, portalUserId: null }) };
-  // Y-18: müvekkilin dosyası yok; etkin büro kullanıcısında dosya kapsamı geçer (kapsam K11 spec'inin [8] kolunda ölçülür).
-  const scope = {
-    user: { findFirst: jest.fn().mockResolvedValue({ id: 'aktor' }) },
-    findMany: jest.fn().mockResolvedValue([{ id: 'c1', _count: { caseClients: 0 }, caseClients: [] }]),
-  };
   const tx = {
-    user: scope.user,
     // D5-DIAG-R01: yazımdan önce transaction içinde adres kilidi + çakışma ölçümü (bu dosyada çakışma yok).
     $executeRaw: jest.fn().mockResolvedValue(0),
     $queryRaw: jest.fn(async (sql: any) => Array.isArray(sql) ? [currentClient] : []),
     client: {
-      findMany: scope.findMany,
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       // Gerçek Prisma update TÜM satırı döndürür → mock da before ile birleştirir (sadık diff).
       findUniqueOrThrow: jest.fn().mockResolvedValue({ ...currentClient }),
@@ -45,8 +38,7 @@ function build(over: any = {}) {
     },
   };
   const prisma = {
-    user: scope.user,
-    client: { findMany: scope.findMany, findFirst: jest.fn().mockResolvedValue({ id: 'c1', tenantId: 't1', ...currentClient }) },
+    client: { findFirst: jest.fn().mockResolvedValue({ id: 'c1', tenantId: 't1', ...currentClient }) },
     clientPortalUser: {
       findFirst: jest.fn().mockResolvedValue(null),
       findUnique: jest.fn().mockResolvedValue(null),

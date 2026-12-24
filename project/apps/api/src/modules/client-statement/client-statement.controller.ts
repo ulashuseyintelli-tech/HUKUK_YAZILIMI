@@ -16,9 +16,6 @@ import {
 } from './dto/client-statement.dto';
 import { CaseViewScoped, ClientTotalViewScoped } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
-import { assertStatementExpensesVisible } from '../client-settlement/expense-visibility';
-import { isExpenseViewScopeEnabled } from '../expense-request/expense-view-scope';
-import { PrismaService } from '../../prisma/prisma.service';
 
 interface AuthRequest extends Request {
   user: { id: string; tenantId: string; role: string };
@@ -45,32 +42,7 @@ export class ClientStatementController {
     private readonly monthlyDelivery: ClientStatementMonthlyDeliveryService,
     private readonly officeApproval: OfficeApprovalService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
-    @Optional() private readonly prisma?: PrismaService,
   ) {}
-
-  /** Y-73: ekstre masraf tutarı taşır; dosya kapsamından SONRA sorulur (görünmeyen dosya / müvekkil önce kendi yanıtını alır). */
-  private assertExpensesVisible(req: AuthRequest, source: { clientId: string } | { caseId: string }): Promise<void> {
-    return assertStatementExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, source);
-  }
-
-  /**
-   * S3 (okuma) + K-EK-09 (yazım): dosya ekstresi dosyasının kapsamına bağlıdır (kapsam dışı = var olmayan ekstre, aynı 404); müvekkil
-   * düzeyi (genel) ekstre müvekkilin bütün dosyalarını görmeyi gerektirir (403; eksik dosyalarla belge gösterilmez, değiştirilmez).
-   */
-  private async assertStatementVisible(req: AuthRequest, record: { caseId: string | null; clientId: string }): Promise<void> {
-    const viewScope = requireCaseViewScope(this.caseViewScope);
-    if (viewScope && record.caseId) {
-      if (!(await viewScope.isCaseVisible(req.user.tenantId, req.user.id, record.caseId))) throw new NotFoundException('Ekstre bulunamadı');
-    } else if (viewScope) {
-      await viewScope.assertAllClientCasesVisible(req.user.tenantId, req.user.id, record.clientId);
-    }
-    await this.assertExpensesVisible(req, record.caseId ? { caseId: record.caseId } : { clientId: record.clientId });
-  }
-
-  /** Kendi kimliğiyle yazılan ekstre: iki bayrak da kapalıyken ek sorgu yok; var olmayan ekstreyi servis aynı 404 ile karşılar. */
-  private async assertStatementWritable(req: AuthRequest, id: string): Promise<void> {
-    if (requireCaseViewScope(this.caseViewScope) || isExpenseViewScopeEnabled()) await this.assertStatementVisible(req, await this.service.findOne(req.user.tenantId, id));
-  }
 
   /**
    * G7 manuel aylık teslim — POST /client-statements/monthly-delivery/run-now
@@ -91,19 +63,7 @@ export class ClientStatementController {
   @Post(':id/monthly-delivery/retry')
   async retryMonthlyDelivery(@Req() req: AuthRequest, @Param('id') id: string) {
     await this.assertCanRunManualDelivery(req.user.id, req.user.tenantId, req.user.role);
-    await this.assertStatementWritable(req, id);
     return this.monthlyDelivery.retryDeliveryForActor(req.user.tenantId, req.user.id, id);
-  }
-
-  /**
-   * F07 K14 — kapanan aylık teslimi yetkili elle yeniden açar (tek deneme) — POST /client-statements/:id/monthly-delivery/reopen
-   * Yetki ve müvekkil kapsamı "güvenli tekrar" ile AYNI. Gövde okunmaz: alıcı daima müvekkilin kayıtlı adresidir.
-   */
-  @Post(':id/monthly-delivery/reopen')
-  async reopenMonthlyDelivery(@Req() req: AuthRequest, @Param('id') id: string) {
-    await this.assertCanRunManualDelivery(req.user.id, req.user.tenantId, req.user.role);
-    await this.assertStatementWritable(req, id);
-    return this.monthlyDelivery.reopenDeliveryForActor(req.user.tenantId, req.user.id, id);
   }
 
   /**
@@ -126,13 +86,11 @@ export class ClientStatementController {
 
   /** Ekstre üret (ACTIVE) — POST /client-statements/case/:caseId */
   @Post('case/:caseId')
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (bayrak açıkken)
   async create(
     @Req() req: AuthRequest,
     @Param('caseId') caseId: string,
     @Body() dto: CreateClientStatementDto,
   ) {
-    await this.assertExpensesVisible(req, { caseId });
     return this.service.create(req.user.tenantId, caseId, req.user.id, dto);
   }
 
@@ -141,13 +99,11 @@ export class ClientStatementController {
    * POST /client-statements/client/:clientId  (':id/...' route'larından ÖNCE; static 'client' segment ayırır)
    */
   @Post('client/:clientId')
-  @ClientTotalViewScoped() // K-EK-09: müvekkil düzeyi belge müvekkilin bütün dosyalarını görmeyi ister (bayrak açıkken)
   async createClientLevel(
     @Req() req: AuthRequest,
     @Param('clientId') clientId: string,
     @Body() dto: CreateClientLevelStatementDto,
   ) {
-    await this.assertExpensesVisible(req, { clientId });
     return this.service.createClientLevel(req.user.tenantId, clientId, req.user.id, dto);
   }
 
@@ -158,7 +114,6 @@ export class ClientStatementController {
     @Param('id') id: string,
     @Body() dto: SupersedeClientStatementDto,
   ) {
-    await this.assertStatementWritable(req, id);
     return this.service.supersede(req.user.tenantId, id, req.user.id, dto);
   }
 
@@ -169,7 +124,6 @@ export class ClientStatementController {
     @Param('id') id: string,
     @Body() body: VoidClientStatementDto,
   ) {
-    await this.assertStatementWritable(req, id);
     return this.service.void(req.user.tenantId, id, req.user.id, body.note);
   }
 
@@ -181,9 +135,7 @@ export class ClientStatementController {
     @Param('caseId') caseId: string,
     @Query('status') status?: ClientStatementStatus,
   ) {
-    const rows = await this.service.listByCase(req.user.tenantId, caseId, status);
-    if (rows.length) await this.assertExpensesVisible(req, { caseId });
-    return rows;
+    return this.service.listByCase(req.user.tenantId, caseId, status);
   }
 
   /**
@@ -197,7 +149,6 @@ export class ClientStatementController {
     @Param('clientId') clientId: string,
     @Query('status') status?: ClientStatementStatus,
   ) {
-    await this.assertExpensesVisible(req, { clientId });
     return this.service.listByClient(req.user.tenantId, clientId, status);
   }
 
@@ -205,7 +156,16 @@ export class ClientStatementController {
   @Get(':id')
   async findOne(@Req() req: AuthRequest, @Param('id') id: string) {
     const record = await this.service.findOne(req.user.tenantId, id);
-    await this.assertStatementVisible(req, record);
+    // S3: dosya ekstresi dosyasının kapsamına bağlıdır (kapsam dışı = var olmayan ekstre, aynı 404); müvekkil düzeyi (genel)
+    // ekstre müvekkilin bütün dosyalarını görmeyi gerektirir (403; eksik dosyalarla belge gösterilmez).
+    const viewScope = requireCaseViewScope(this.caseViewScope);
+    if (viewScope) {
+      if (record.caseId) {
+        if (!(await viewScope.isCaseVisible(req.user.tenantId, req.user.id, record.caseId))) throw new NotFoundException('Ekstre bulunamadı');
+      } else {
+        await viewScope.assertAllClientCasesVisible(req.user.tenantId, req.user.id, record.clientId);
+      }
+    }
     return record;
   }
 }

@@ -1,8 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException, Logger } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import type { Prisma } from '@prisma/client';
-import { CLIENT_INTAKE_WRITE_TX, assertIntakeClientActive, lockClientIntakeFieldSubmission, lockClientIntakeSubmission } from '../../common/client-intake-submission-lock';
-import { computeClientIntakeSubmissionStatus } from '../../common/client-intake-submission-status';
+import { CLIENT_INTAKE_WRITE_TX, lockClientIntakeFieldSubmission, lockClientIntakeSubmission } from '../../common/client-intake-submission-lock';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isOfficeWriteDeniedForRole } from '../office-approval/office-write-role.policy';
@@ -122,13 +121,12 @@ export class ClientIntakePromotionService {
 
       const sub = await tx.clientIntakeSubmission.findFirst({
         where: { id: submissionId, tenantId },
-        select: { id: true, status: true, caseId: true, clientId: true },
+        select: { id: true, status: true, caseId: true },
       });
       if (!sub) throw new NotFoundException('Gönderim bulunamadı');
 
       // I1A: promote yetkisi — herhangi bir yazmadan/detaydan ÖNCE.
       await this.assertCanManagePromotion(userId, tenantId, tx);
-      await assertIntakeClientActive(tx, tenantId, sub.clientId);
 
       if (
         sub.status !== ClientIntakeSubmissionStatus.IN_REVIEW &&
@@ -215,8 +213,7 @@ export class ClientIntakePromotionService {
   /**
    * ADDRESS alanını DebtorAddress(source=CLIENT)'e promote et (Faz 4.6b — HYBRID).
    * Ham müvekkil beyanı rawAddress'te korunur; YAPISAL street/city personelden (dto).
-   * Duplicate (aynı hash) → F08 K7: yeni adres YOK, mevcut kayıt DEĞİŞMEZ; alan mevcut adrese bağlanıp kapanır,
-   * gönderim hesabına girer, denetim satırı sonucu mükerrer olarak yazar; yanıt DUPLICATE_ADDRESS.
+   * Duplicate (aynı hash) → promotedRef DOLDURULMAZ, DUPLICATE_ADDRESS döner (audit doğru).
    * Soft-intel promote (promote()) davranışına DOKUNMAZ.
    *
    * <remarks>
@@ -232,14 +229,13 @@ export class ClientIntakePromotionService {
         where: { id: fieldId, submission: { tenantId } },
         select: {
           id: true, category: true, value: true, reviewStatus: true, promotedRefId: true,
-          submission: { select: { id: true, status: true, caseId: true, clientId: true } },
+          submission: { select: { id: true, status: true, caseId: true } },
         },
       });
       if (!field) throw new NotFoundException('Alan bulunamadı');
 
       // I1A: promote yetkisi — herhangi bir yazmadan/detaydan ÖNCE.
       await this.assertCanManagePromotion(userId, tenantId, tx);
-      await assertIntakeClientActive(tx, tenantId, field.submission.clientId);
 
       if (field.category !== 'ADDRESS') throw new BadRequestException('Yalnız ADDRESS alanı bu uçtan promote edilir');
       if (field.reviewStatus !== ClientIntakeFieldReviewStatus.APPROVED) throw new BadRequestException('Yalnız onaylı (APPROVED) alan promote edilir');
@@ -276,29 +272,35 @@ export class ClientIntakePromotionService {
         rawAddress: field.value, // ham müvekkil beyanı korunur
       };
 
-      // F08 K7: aynı borçluya eşzamanlı iki adres aktarımı (ayrı gönderimlerden) sıraya girer; ikinci, birincinin yazdığı
-      // adresi görür ve mükerrer sonuç alır. Kilitsiz hâlde benzersizlik kuralına çarpar ve işlem 500 ile geri alınırdı.
-      await tx.$queryRaw`SELECT "id" FROM "Debtor" WHERE "id" = ${dto.debtorId} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
+      // Atomik: bul-veya-oluştur (RFA-006 ortak helper) + (created ise) promotedRef damgası tek transaction.
+      const r = await findOrCreateDebtorAddress(tx, data);
+      if (r.created) {
+        await tx.clientIntakeField.update({
+          where: { id: fieldId },
+          data: { promotedRefType: 'DebtorAddress', promotedRefId: r.address.id, promotedAt: new Date(), promotedById: userId },
+        });
+        // I1A: yalnız GERÇEK promote'ta audit — DUPLICATE dalında (r.created=false) kanonik
+        // yazma yok, audit de yok (aşağıdaki !created kontrolü).
+        await this.audit.logInTransaction(tx, {
+          tenantId,
+          action: 'CLIENT_INTAKE_PROMOTE_ADDRESS',
+          entityType: 'CLIENT_INTAKE_FIELD',
+          entityId: fieldId,
+          userId,
+          oldValues: { reviewStatus: field.reviewStatus, promotedRefId: field.promotedRefId },
+          newValues: { promotedRefType: 'DebtorAddress', promotedRefId: r.address.id },
+        });
+      }
+      const { address, created } = r;
 
-      // Atomik: bul-veya-oluştur (RFA-006 ortak helper) + promotedRef damgası + audit tek transaction.
-      const { address, created } = await findOrCreateDebtorAddress(tx, data);
-      const result: PromoteAddressResult['result'] = created ? 'PROMOTED' : 'DUPLICATE_ADDRESS';
-      await tx.clientIntakeField.update({
-        where: { id: fieldId },
-        data: { promotedRefType: 'DebtorAddress', promotedRefId: address.id, promotedAt: new Date(), promotedById: userId },
-      });
-      await this.audit.logInTransaction(tx, {
-        tenantId,
-        action: 'CLIENT_INTAKE_PROMOTE_ADDRESS',
-        entityType: 'CLIENT_INTAKE_FIELD',
-        entityId: fieldId,
-        userId,
-        oldValues: { reviewStatus: field.reviewStatus, promotedRefId: field.promotedRefId },
-        newValues: { promotedRefType: 'DebtorAddress', promotedRefId: address.id, ...(created ? {} : { result }) },
-      });
+      if (!created) {
+        // DUPLICATE: yeni kanonik kayıt YOK → promotedRef DOLDURULMADI (D3). Audit doğru kalır.
+        this.logger.log(`Promote-address DUPLICATE: field ${fieldId} → mevcut DebtorAddress ${address.id} (promotedRef set edilmedi)`);
+        return { result: 'DUPLICATE_ADDRESS', debtorAddressId: address.id, submissionStatus: subStatus };
+      }
 
       const submissionStatus = await this.recomputeSubmissionStatus(field.submission.id, subStatus, userId, tx);
-      return { result, debtorAddressId: address.id, submissionStatus };
+      return { result: 'PROMOTED', debtorAddressId: address.id, submissionStatus };
 
     }, CLIENT_INTAKE_WRITE_TX);
   }
@@ -325,14 +327,13 @@ export class ClientIntakePromotionService {
         where: { id: fieldId, submission: { tenantId } },
         select: {
           id: true, category: true, label: true, value: true, reviewStatus: true, promotedRefId: true,
-          submission: { select: { id: true, status: true, caseId: true, clientId: true } },
+          submission: { select: { id: true, status: true, caseId: true } },
         },
       });
       if (!field) throw new NotFoundException('Alan bulunamadı');
 
       // I1A: promote yetkisi — herhangi bir yazmadan/detaydan ÖNCE.
       await this.assertCanManagePromotion(userId, tenantId, tx);
-      await assertIntakeClientActive(tx, tenantId, field.submission.clientId);
 
       // SOFT_TO_INTEL kapsamındaki 8 kategori (soft-6 + ASSET/CONTACT). ADDRESS bu uçtan promote EDİLMEZ.
       const intelCategory = SOFT_TO_INTEL[field.category];
@@ -393,7 +394,7 @@ export class ClientIntakePromotionService {
     }, CLIENT_INTAKE_WRITE_TX);
   }
 
-  /** Bekleyen alan yoksa ve APPROVED alanların tamamı promote edildiyse COMPLETED, kalan varsa PARTIALLY_PROMOTED.
+  /** APPROVED alanların tamamı promote edildiyse COMPLETED, kalan varsa PARTIALLY_PROMOTED.
    * Çağrıldığı yerler: promote(), promoteAddress(), promoteSoftField() (kaynak kilidi altında).
    */
   private async recomputeSubmissionStatus(
@@ -408,14 +409,12 @@ export class ClientIntakePromotionService {
     const promotedTotal = await db.clientIntakeField.count({
       where: { submissionId, reviewStatus: ClientIntakeFieldReviewStatus.APPROVED, promotedRefId: { not: null } },
     });
-    // F08 R03 PR-4 (§3.11): bekleyen alanı olan gönderim "tamamlandı" olmaz (yalnız hesap kuralı).
-    const pendingTotal = await db.clientIntakeField.count({
-      where: { submissionId, reviewStatus: ClientIntakeFieldReviewStatus.PENDING },
-    });
-    const newStatus = computeClientIntakeSubmissionStatus(
-      { pending: pendingTotal, approved: approvedTotal, promoted: promotedTotal },
-      fallback,
-    );
+    let newStatus = fallback;
+    if (approvedTotal > 0) {
+      newStatus = promotedTotal >= approvedTotal
+        ? ClientIntakeSubmissionStatus.COMPLETED
+        : ClientIntakeSubmissionStatus.PARTIALLY_PROMOTED;
+    }
     if (newStatus !== fallback) {
       await db.clientIntakeSubmission.update({
         where: { id: submissionId },

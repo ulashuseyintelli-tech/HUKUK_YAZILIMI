@@ -4,14 +4,12 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  Optional,
 } from '@nestjs/common';
 import {
   CollectionDispositionBeneficiaryScope,
   CollectionDispositionStatus,
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { ClientFinancialDisclosureWriterService } from '../client-financial-disclosure/client-financial-disclosure-writer.service';
 import { DispositionPostingService } from './disposition-posting.service';
 import {
@@ -38,10 +36,6 @@ import {
  * yetki kapısı ofis onayıdır (§41.3, PARTNER/MANAGER/yetkilendirilmiş avukat) ve BURADA
  * GEVŞETİLMEZ. Aynı kaynak nesne (`CollectionDisposition`) için repository'nin canonical
  * hazırlama yetkisi budur; yeni bir yetki modeli ÜRETİLMEZ.
- *
- * F09 K10 — DOSYA KAPSAMI: iki HTTP yolu da (ofis hazırlama ucu ve `POST /collection-dispositions/:id/
- * financial-disclosure`) bu servisten geçer. İşlemi yapanın göremediği dosyanın dağıtım kararı, hiç yokmuş gibi
- * AYNI 404'ü alır. Bayrak kapalıyken ek sorgu yoktur, davranış değişmez.
  */
 @Injectable()
 export class ClientFinancialDisclosureCommandService {
@@ -51,7 +45,6 @@ export class ClientFinancialDisclosureCommandService {
     private readonly prisma: PrismaService,
     private readonly writer: ClientFinancialDisclosureWriterService,
     private readonly posting: DispositionPostingService,
-    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   /**
@@ -110,8 +103,6 @@ export class ClientFinancialDisclosureCommandService {
       }),
     );
 
-    // F09 K10: bayrak açık + kapsam servisi yok → 403 (kayıt okunmadan önce).
-    const caseScope = requireCaseViewScope(this.caseViewScope);
     // Kaynak dispozisyon TENANT-SCOPED okunur; `caseId`/`caseClientId` BURADAN türetilir.
     const disposition = await this.prisma.collectionDisposition.findFirst({
       where: { id: dispositionId, tenantId },
@@ -123,7 +114,7 @@ export class ClientFinancialDisclosureCommandService {
         beneficiaryScope: true,
       },
     });
-    if (!disposition || (caseScope && !(await caseScope.isCaseVisible(tenantId, actor.userId, disposition.caseId)))) {
+    if (!disposition) {
       throw new NotFoundException('Dağıtım kararı bulunamadı');
     }
     if (
@@ -158,8 +149,6 @@ export class ClientFinancialDisclosureCommandService {
       // Tenant-scoped ve DETERMİNİSTİK: caller idempotency anahtarı VEREMEZ, dolayısıyla
       // çift gönderim anahtarı uydurulamaz ve tekrar çağrı doğal olarak replay olur.
       sendIdempotencyKey: `client-financial-disclosure:${disposition.id}`,
-      // F09 R03 PR-4: hazırlayan kişi ilk sürümün denetim kaydına yazılır (yetki yukarıda doğrulandı).
-      actorUserId: actor.userId,
     });
 
     // §7.4 gözlemlenebilirlik: yasak alanlar telemetri yardımcısı tarafından fail-closed

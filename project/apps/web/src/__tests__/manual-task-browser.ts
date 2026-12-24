@@ -6,8 +6,7 @@ beforeEach(() => {
   localStorage.clear();
   vi.stubGlobal('crypto', webcrypto);
   Object.defineProperty(navigator, 'locks', { configurable: true, value: {
-    request: async (_key: string, options: unknown, run?: (lock: object) => unknown) =>
-      typeof options === 'function' ? options({}) : run?.({}),
+    request: async (_key: string, _options: unknown, run: (lock: object) => unknown) => run({}),
   } });
 });
 afterEach(() => {

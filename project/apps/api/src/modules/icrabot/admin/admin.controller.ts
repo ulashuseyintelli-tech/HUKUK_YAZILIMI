@@ -25,7 +25,7 @@ import { AuditReportService } from './audit-report.service';
 import { AdminRole } from '../config/admin-panel.config';
 import { JobFilter, JobStatus } from '../config/job-monitor.config';
 import { AuditExportOptions } from '../config/audit-report.config';
-import { CaseViewScoped, CaseViewScopedBy } from '../../case/case-view-scope.guard';
+import { CaseViewScoped } from '../../case/case-view-scope.guard';
 
 @Controller('icrabot/admin')
 @UseGuards(JwtAuthGuard)
@@ -126,7 +126,6 @@ export class AdminController {
   // ==================== LOCKS ====================
 
   @Post('locks/:lockType/request-override')
-  @CaseViewScopedBy('body') // K-EK-09: dosya kapsamı (modül bugün AppModule'e bağlı değil; bağlanırsa kapı hazır)
   async requestLockOverride(
     @Param('lockType') lockType: string,
     @Body('caseId') caseId: string,
@@ -199,7 +198,6 @@ export class AdminController {
   }
 
   @Post('cases/:id/quarantine')
-  @CaseViewScoped('id') // K-EK-09: dosya kapsamı (modül bugün AppModule'e bağlı değil; bağlanırsa kapı hazır)
   async quarantineCase(
     @Param('id') caseId: string,
     @Body('reason') reason: string,
@@ -213,7 +211,6 @@ export class AdminController {
   }
 
   @Post('cases/:id/unquarantine')
-  @CaseViewScoped('id') // K-EK-09: dosya kapsamı (modül bugün AppModule'e bağlı değil; bağlanırsa kapı hazır)
   async unquarantineCase(@Param('id') caseId: string, @Req() req: any) {
     const tenantId = req.user.tenantId;
     const userId = req.user.id;
@@ -264,7 +261,6 @@ export class AdminController {
   }
 
   @Post('audit/:caseId/export')
-  @CaseViewScoped() // K-EK-09: dosya kapsamı (modül bugün AppModule'e bağlı değil; bağlanırsa kapı hazır)
   async exportAudit(
     @Param('caseId') caseId: string,
     @Body() options: AuditExportOptions,

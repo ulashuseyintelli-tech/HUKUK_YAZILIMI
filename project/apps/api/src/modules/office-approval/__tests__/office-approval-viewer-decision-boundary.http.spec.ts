@@ -65,7 +65,6 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_APPROVE_ACTION_CODE,
 } from '../../client-financial-disclosure/client-financial-disclosure-approval.contract';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
-import { syntheticTckn } from './synthetic-tckn.fixture';
 
 const TENANT = 'tenant-A';
 const REQUESTER = 'u-req';
@@ -100,8 +99,6 @@ const ACTORS: Record<string, ActorRow> = {
   'admin-partner': { id: 'u-ap', role: 'ADMIN', lawyer: PARTNER },
   requester: { id: REQUESTER, role: 'USER', lawyer: null },
 };
-/** Her aktör AYRI ve kanıtlı bir kişidir (B03-b: kişisi kanıtsız tarafın talebi karara kapalıdır). */
-const tcknOf = (actor: ActorRow) => syntheticTckn(Object.values(ACTORS).indexOf(actor));
 
 /** TEST-ONLY JWT yerine geçen guard: `x-test-actor` başlığı → `request.user`. */
 @Injectable()
@@ -233,7 +230,6 @@ const DISPOSITION = {
 /** Sahte prisma — yalnız bu yolların okuduğu/yazdığı şekiller; yazmalar bellek içi kayda uygulanır. */
 const fakePrisma: any = {
   user: {
-    findMany: jest.fn().mockResolvedValue([]),
     findUnique: jest.fn(async ({ where }: { where: { id: string } }) => {
       const actor = Object.values(ACTORS).find((a) => a.id === where.id);
       if (!actor) return null;
@@ -242,15 +238,13 @@ const fakePrisma: any = {
         role: actor.role,
         isActive: true,
         tenantId: TENANT,
-        // Talep eden kartsız değildir: avukat değil, personel kartlı kişidir.
-        staffMember: actor.id === REQUESTER ? { id: 'staff-requester', tenantId: TENANT, tckn: tcknOf(actor) } : null,
-        lawyer: actor.lawyer ? { ...actor.lawyer, tenantId: TENANT, tckn: tcknOf(actor), officeId: 'office-A' } : null,
+        staffMember: null,
+        lawyer: actor.lawyer ? { ...actor.lawyer, tenantId: TENANT, tckn: null, officeId: 'office-A' } : null,
       };
     }),
   },
   // B1: F01 hedef ofisi verilmezse tenant'ın tek ofisi (Office.tenantId @unique) okunur.
   office: { findUnique: jest.fn(async () => ({ id: 'office-A' })) },
-  approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
   officeApprovalRequest: {
     findUnique: jest.fn(async ({ where }: { where: { id: string } }) =>
       db.requests.has(where.id) ? { ...db.requests.get(where.id) } : null,
@@ -286,7 +280,7 @@ const fakePrisma: any = {
     }),
   },
   $executeRaw: jest.fn(async () => 1), // pg_advisory_xact_lock
-  $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('clock_timestamp()') ? [{ at: new Date() }] : []), // B10: aktör satırı FOR SHARE kilidi
+  $queryRaw: jest.fn(async () => []), // B10: aktör satırı FOR SHARE kilidi
 };
 fakePrisma.$transaction = jest.fn(async (fn: (tx: unknown) => unknown) => fn(fakePrisma));
 
@@ -658,7 +652,7 @@ describe('VIEWER ONAY KARARI SINIRI — gerçek HTTP giriş yolları', () => {
     });
   });
 
-  describe('Bağlı VIEWER yetkili okumayı korur, karar veremez', () => {
+  describe('OKUMA DEĞİŞMEDİ — bağlı VIEWER inbox ve detayı bugünkü gibi görür', () => {
     it.each(['viewer-partner', 'viewer-delegate'])('GET /office-approvals/inbox (%s) → 200, bekleyen talepler listelenir', async (actor) => {
       const res = await get('/office-approvals/inbox', actor);
       expect(res.status).toBe(200);
@@ -668,13 +662,13 @@ describe('VIEWER ONAY KARARI SINIRI — gerçek HTTP giriş yolları', () => {
     it.each(['viewer-partner', 'viewer-delegate'])('GET /office-approvals/oar-generic (%s) → 200 detay', async (actor) => {
       const res = await get('/office-approvals/oar-generic', actor);
       expect(res.status).toBe(200);
-      expect(res.body.data).toMatchObject({ id: 'oar-generic', status: 'PENDING_APPROVAL', canDecide: false });
+      expect(res.body.data).toMatchObject({ id: 'oar-generic', status: 'PENDING_APPROVAL' });
     });
 
-    it('bağsız VIEWER inbox → 403', async () => {
+    it('bağsız VIEWER inbox → boş liste (değişmedi)', async () => {
       const res = await get('/office-approvals/inbox', 'viewer');
-      expect(res.status).toBe(403);
-      expect(res.body).not.toHaveProperty('data');
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual([]);
     });
   });
 

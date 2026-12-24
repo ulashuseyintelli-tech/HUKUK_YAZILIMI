@@ -16,7 +16,6 @@ import { ActionCode } from "../policy-engine/types/action-code.enum";
 import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { sumConfirmedCollections } from "../../common/collection-confirmed.util";
 import { claimNotificationEvent, eventIdempotencyKey } from "./event-consumption";
-import { automationExpenseSetMetadata, stageTransitionIdempotencyKey } from "../expense-request/automatic-stage-expense-set";
 
 // Workflow stage to expense stage code mapping
 const STAGE_TO_EXPENSE_CODE: Partial<Record<WorkflowStage, string>> = {
@@ -389,9 +388,7 @@ export class WorkflowEngine {
       });
 
       if (rule.nextStage) {
-        // Geçiş satırı beklenen masraf setini ve olayın istek anahtarını taşır (set yazılamadıysa Finans bölümünde görünür).
-        await this.applyStageChangeInTx(tx, caseId, tenantId, rule.nextStage, rule.reason,
-          expenseStageCode ? { stageCode: expenseStageCode, idempotencyKey: eventIdempotencyKey(rule.action, eventRef.id) } : undefined);
+        await this.applyStageChangeInTx(tx, caseId, tenantId, rule.nextStage, rule.reason);
       }
 
       await tx.case.update({
@@ -451,7 +448,6 @@ export class WorkflowEngine {
     tenantId: string,
     newStage: WorkflowStage,
     reason: string,
-    expenseSet?: { stageCode: string; idempotencyKey: string },
   ): Promise<void> {
     const caseRow = await tx.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } });
     if (!caseRow) {
@@ -465,7 +461,6 @@ export class WorkflowEngine {
         action: `Aşama değişikliği: ${newStage}`,
         description: reason,
         triggeredBy: TriggerType.AUTO,
-        ...(expenseSet ? { metadata: automationExpenseSetMetadata(expenseSet.stageCode, expenseSet.idempotencyKey) as Prisma.InputJsonValue } : {}),
       },
     });
   }
@@ -489,45 +484,32 @@ export class WorkflowEngine {
       throw new NotFoundException("Dosya bulunamadı");
     }
 
-    // Aşama masraf seti bekleyen geçiş, beklenen seti kendi satırında taşır; setin istek anahtarı bu satırın kimliğinden türetilir.
-    const expenseStageCode = STAGE_TO_EXPENSE_CODE[newStage];
-    // Geçiş KOŞULLU yazılır: dosya zaten bu aşamadaysa (eşzamanlı ikinci işleme / yeniden deneme) yeni geçiş satırı ve yeni
-    // masraf seti YOKTUR — anahtar geçiş satırına bağlı olduğundan, aynı geçişin iki satırı iki set demektir.
-    const lifecycle = await this.prisma.$transaction(async (tx) => {
-      const moved = await tx.case.updateMany({
-        where: { id: caseId, tenantId, workflowStage: { not: newStage } },
+    await this.prisma.$transaction([
+      this.prisma.case.update({
+        where: { id: caseId },
         data: { workflowStage: newStage },
-      });
-      if (moved.count === 0) {
-        return null;
-      }
-      return tx.caseLifecycle.create({
+      }),
+      this.prisma.caseLifecycle.create({
         data: {
           caseId,
           stage: newStage,
           action: `Aşama değişikliği: ${newStage}`,
           description: reason,
           triggeredBy: triggerType,
-          ...(expenseStageCode ? { metadata: automationExpenseSetMetadata(expenseStageCode) as Prisma.InputJsonValue } : {}),
         },
-      });
-    }, { maxWait: 10_000, timeout: 10_000 }); // toplu işlemede havuz beklemesi: önceki dizi biçimli işlemle aynı tolerans
-    if (!lifecycle) {
-      this.logger.log(`Case ${caseId} already at stage ${newStage}; no transition written`);
-      return;
-    }
+      }),
+    ]);
 
     this.logger.log(`Case ${caseId} stage updated to ${newStage}`);
 
     // Aşama değişikliğinde otomatik masraf seti oluştur (arka planda)
-    // İstek anahtarı AYNI transaction'da yazılan geçiş satırının kimliğine bağlıdır: aynı geçiş için tek set (yeniden deneme
-    // ya da kullanıcının Finans bölümünden tamamlaması ikinci talep yazmaz). Hedefi otomasyon SEÇMEZ: çok alacaklı /
-    // alacaklısız dosyada set yazılmaz, neden Finans bölümünde okunur.
+    // NOT: bu çağrı istek anahtarı (idempotencyKey) GÖNDERMEZ → aşama masraf seti mükerrer korumasının DIŞINDADIR
+    // (aynı aşama değişimi tekrar işlenirse ikinci talep yazılabilir); anahtarlı koruma yalnız POST .../stage/:stageCode
+    // çağıranlarındadır. Bu yolun mükerrer kuralı ayrı owner kararıdır.
+    const expenseStageCode = STAGE_TO_EXPENSE_CODE[newStage];
     if (expenseStageCode && caseData?.tenantId) {
       this.expenseRequestService
-        .createStageExpenseSet(caseId, expenseStageCode, caseData.tenantId, 'system', {
-          idempotencyKey: stageTransitionIdempotencyKey(lifecycle.id),
-        })
+        .createStageExpenseSet(caseId, expenseStageCode, caseData.tenantId, 'system')
         .then(() => {
           this.logger.log(`Otomatik ${expenseStageCode} masrafları oluşturuldu: ${caseId}`);
         })

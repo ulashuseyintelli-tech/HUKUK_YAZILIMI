@@ -24,7 +24,6 @@ import { AuthService } from '../auth.service';
 import { LoginRateLimitGuard } from '../guards/login-rate-limit.guard';
 import { OFFICE_PUBLIC_REGISTRATION_FLAG } from '../guards/public-registration-enabled.guard';
 import { PasswordResetService } from '../password-reset/password-reset.service';
-import * as f03 from '../../../common/f03-boundary';
 import { seedLookupCatalog } from '../../lookup/lookup-seed';
 
 jest.mock('../../lookup/lookup-seed');
@@ -131,22 +130,6 @@ describe('K-A1 a′ — POST /api/auth/register kişi kartıyla doğar (gerçek 
     expect(tx.staffMember.create).toHaveBeenCalledTimes(1);
     expect(tx.staffMember.create.mock.calls[0][0].data).toMatchObject({ tenantId: 't-ka1', userId: 'u-ka1', tckn: '20000000046', staffType: 'SEKRETER', firstName: 'AD', lastName: 'SOYAD' });
     expect(tx.lawyer.create).not.toHaveBeenCalled();
-  });
-
-  // Şemada bu üç alanın varsayılanı veritabanındadır; `prisma db push` ile kurulan veritabanında varsayılan OLUŞMAZ.
-  it.each([
-    ['tam profil: üç mali yetki açıkça false yazılır', false, { canSeeFinance: false, canApproveFinance: false, canPrepareCollectionDisposition: false }],
-    ['kısıtlı profil: üç mali yetki veritabanı komutuna hiç katılmaz', true, {}],
-  ])('STAFF kartı, %s', async (_ad, limited, beklenen) => {
-    const onceki = f03.limited;
-    Object.assign(f03, { limited });
-    try {
-      await post({ ...BASE, personType: 'STAFF', staffType: 'SEKRETER', tckn: '20000000046' }).expect(201);
-    } finally {
-      Object.assign(f03, { limited: onceki });
-    }
-    const data = tx.staffMember.create.mock.calls[0][0].data;
-    expect(Object.fromEntries(Object.entries(data).filter(([ad]) => (f03.financeFields as readonly string[]).includes(ad)))).toEqual(beklenen);
   });
 
   it.each([

@@ -65,16 +65,18 @@ describe('payment-mapper (G4b-1)', () => {
   });
 
   it('COLLECTION confirmation kararı yalnız status üzerinden verilir; confirmedAt karara girmez', () => {
-    const res = mapPayments([], [
+    const rows = [
       { ...collection({ id: 'C1', status: 'PENDING' }), confirmedAt: '2025-03-11' },
       { ...collection({ id: 'C2', status: 'CONFIRMED' }), confirmedAt: null },
-    ]);
+    ];
+    const res = mapPayments([], rows);
 
     expect(res.payments.map((p) => p.id)).toEqual(['C2']);
   });
 
   it('status=CONFIRMED ile confirmedAt=null birlikteyken COLLECTION payment üretilir', () => {
-    const res = mapPayments([], [{ ...collection({ id: 'C1', status: 'CONFIRMED' }), confirmedAt: null }]);
+    const row = { ...collection({ id: 'C1', status: 'CONFIRMED' }), confirmedAt: null };
+    const res = mapPayments([], [row]);
 
     expect(res.source).toBe('COLLECTION');
     expect(res.payments).toEqual([expect.objectContaining({ id: 'C1' })]);

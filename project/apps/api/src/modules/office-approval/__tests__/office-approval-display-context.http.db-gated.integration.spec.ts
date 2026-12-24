@@ -10,7 +10,6 @@ import { CASE_VIEW_SCOPE_FLAG } from '../../case/case-view-scope';
 import { ClaimItemModule } from '../../claim-item/claim-item.module';
 import { ClaimLiabilityModule } from '../../claim-liability/claim-liability.module';
 import { OfficeApprovalService } from '../office-approval.service';
-import { syntheticTckn } from './synthetic-tckn.fixture';
 
 /**
  * Onay Kutusu görünüm bağlamı — kişi adları + GÜNCEL dosya (GERÇEK HTTP + disposable PostgreSQL). Tutarlar ve adlar SENTETİKTİR.
@@ -92,13 +91,13 @@ describeWithDisposableDb('Onay Kutusu görünüm bağlamı — adlar ve güncel 
       data: { tenantId, email: `ctx-req-${suffix}@example.test`, name: 'Sentetik', surname: 'Talepçi', role: 'USER' },
     });
     const requesterLawyer = await prisma.lawyer.create({
-      data: { tenantId, officeId: office.id, userId: requesterUser.id, name: 'Sentetik', surname: 'Talepçi', lawyerRank: 'LAWYER', tckn: syntheticTckn(1) },
+      data: { tenantId, officeId: office.id, userId: requesterUser.id, name: 'Sentetik', surname: 'Talepçi', lawyerRank: 'LAWYER' },
     });
     const approverUser = await prisma.user.create({
       data: { tenantId, email: `ctx-appr-${suffix}@example.test`, name: 'Sentetik', surname: 'Onaycı', role: 'ADMIN' },
     });
     const approverLawyer = await prisma.lawyer.create({
-      data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Sentetik', surname: 'Onaycı', lawyerRank: 'PARTNER', tckn: syntheticTckn(2) },
+      data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Sentetik', surname: 'Onaycı', lawyerRank: 'PARTNER' },
     });
     const fileNumber = `CTX-${label}-${suffix}`;
     const legalCase = await prisma.case.create({
@@ -161,12 +160,10 @@ describeWithDisposableDb('Onay Kutusu görünüm bağlamı — adlar ve güncel 
   }
   const detail = (id: string, userId: string) => http().get(`/office-approvals/${id}`).set('x-test-user-id', userId);
 
-  it('kapsam dışı onaylayan talebi göremez (Y-8); dosya bağı kalkan talep eden adları görür, dosya numarası / kalem adı / dosya kimliği VERİLMEZ; savedIntent aynen döner', async () => {
+  it('kapsam dışı onaylayan: adlar görünür, dosya numarası / kalem adı / dosya kimliği VERİLMEZ; savedIntent aynen döner', async () => {
     const f = await fixture('scope-out');
     const id = await ask(f, [capped(f, f.itemIds[0])]);
-    expect((await detail(id, f.approverUserId)).status).toBe(404);
-    await prisma.caseLawyer.deleteMany({ where: { caseId: f.caseId } });
-    const res = await detail(id, f.requesterUserId);
+    const res = await detail(id, f.approverUserId);
     expect(res.status).toBe(200);
     expect(res.body.data.displayContext).toEqual({
       requesterName: 'Sentetik Talepçi',
@@ -211,7 +208,6 @@ describeWithDisposableDb('Onay Kutusu görünüm bağlamı — adlar ve güncel 
   it('karar yanıtı ve sonraki detay onaylayan adını taşır; liste satırları talep eden adını taşır', async () => {
     const f = await fixture('decided');
     const id = await ask(f, [capped(f, f.itemIds[0])]);
-    await prisma.caseLawyer.create({ data: { caseId: f.caseId, lawyerId: f.approverLawyerId, casePermissions: {} } }); // Y-8: karar dosyayı görmeyi ister
     const inbox = await http().get('/office-approvals/inbox').set('x-test-user-id', f.approverUserId);
     expect(inbox.status).toBe(200);
     const row = inbox.body.data.find((entry: { id: string }) => entry.id === id);
@@ -259,10 +255,7 @@ describeWithDisposableDb('Onay Kutusu görünüm bağlamı — adlar ve güncel 
         status: OfficeApprovalStatus.PENDING_APPROVAL,
       } as never,
     });
-    expect((await detail(crafted.id, a.approverUserId)).status).toBe(404); // Y-8: dosyası çözülemeyen talep kapalı
-    process.env[CASE_VIEW_SCOPE_FLAG] = 'false';
     const res = await detail(crafted.id, a.approverUserId);
-    process.env[CASE_VIEW_SCOPE_FLAG] = 'true';
     expect(res.status).toBe(200);
     expect(res.body.data.displayContext).toEqual({
       requesterName: null,
@@ -289,8 +282,7 @@ describeWithDisposableDb('Onay Kutusu görünüm bağlamı — adlar ve güncel 
       idempotencyKey: `ctx-na-${randomUUID()}`,
       reason: 'Sentetik',
     } as never);
-    expect((await detail(crafted.id, f.approverUserId)).status).toBe(404); // Y-8: dosyası çözülemeyen talep kapalı
-    const res = await detail(crafted.id, f.requesterUserId);
+    const res = await detail(crafted.id, f.approverUserId);
     expect(res.body.data.displayContext).toEqual({
       requesterName: 'Sentetik Talepçi',
       approverName: null,

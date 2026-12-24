@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { statusApprovalPendingMessage } from "@/lib/guarded-edge";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
@@ -15,14 +14,12 @@ import {
 import { CASE_STATUS_OPTIONS } from "@/lib/case-statuses";
 import { Badge } from "@hukuk/ui";
 import { api } from "@/lib/api";
-import { isDefiniteRefusal, toActionErrorMessage } from "@/lib/action-error";
+import { toActionErrorMessage } from "@/lib/action-error";
 import { bulkAssignResponsible, type BulkAssignResult } from "@/lib/bulk-assign-responsible";
 import { BulkDocumentGenerator } from "@/components/case";
 import { ResponsibleCandidateSelect, type ResponsibleSelection } from "@/components/case/responsible-candidate-select";
 import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
 import { MultiSelectDropdown, QuickFilterChip, ActiveFilterPill, QuickFilterHelpBanner, MissingBadge } from "@/components/ui";
-import { caseMatchesExpenseFilter, countCaseExpenseBuckets, readCaseExpenseBuckets } from "@/lib/case-expense-buckets";
-import { caseListIncompleteCounts, loadAllCasePages, type CaseListIncompleteNotice } from "@/lib/case-list-pages";
 
 interface CaseItem {
   id: string;
@@ -32,8 +29,6 @@ interface CaseItem {
   status: string;
   caseStatus?: string;
   client?: { id: string; name: string; displayName?: string };
-  // FINAL-R01 B13-a1: satırın alacaklı üyelikleri (sunucu yalnız ALACAKLI / ORTAK_ALACAKLI satırlarını döner).
-  caseClients?: { clientId: string; role?: string }[];
   debtors: { debtor: { id: string; name: string; address?: string; identityNo?: string; phone?: string; email?: string } }[];
   lawyers?: { lawyer: { id: string; name: string; surname: string } }[];
   principalAmount?: number;
@@ -65,19 +60,6 @@ interface CaseItem {
     dueDate?: string;
     sentAt?: string;
   };
-}
-
-/**
- * FINAL-R01 B13-a1 — müvekkil süzgeci sunucudaki üyelik kuralını okur (api: modules/client/client-case-membership.ts):
- * dosya müvekkile aittir ⇔ birincil müvekkili odur YA DA `caseClients`'ta ALACAKLI / ORTAK_ALACAKLI rolüyle kayıtlıdır.
- * Yalnız birincil müvekkile bakmak, sunucunun döndüğü ortak alacaklı satırını istemcide yeniden eliyordu.
- */
-const CLIENT_CASE_MEMBERSHIP_ROLES: readonly string[] = ["ALACAKLI", "ORTAK_ALACAKLI"];
-function caseBelongsToAnyClient(c: Pick<CaseItem, "client" | "caseClients">, clientIds: readonly string[]): boolean {
-  if (c.client?.id && clientIds.includes(c.client.id)) return true;
-  return (c.caseClients ?? []).some(
-    (cc) => typeof cc.role === "string" && CLIENT_CASE_MEMBERSHIP_ROLES.includes(cc.role) && clientIds.includes(cc.clientId),
-  );
 }
 
 interface FilterState {
@@ -145,8 +127,6 @@ interface FilterCounts {
   expensePending: number;
   expenseSent: number;
   expenseOverdue: number;
-  expensePartial: number;
-  expenseLawyerPaid: number;
   expenseReceived: number;
 }
 
@@ -431,7 +411,7 @@ const allQuickFilters: QuickFilter[] = [
       title: "Vekalet Eksik",
       effect: "Vekaletname olmadan evrak üretimi ve temsil doğrulaması risklidir.",
       solution: "Evraklar > Vekaletname yükleyin ve müvekkil ile eşleyin.",
-      tip: "Birden çok alacaklı varsa hepsinin vekaleti aranır. Vekalet süresi dolmuş olabilir, kontrol edin.",
+      tip: "Vekalet süresi dolmuş olabilir, kontrol edin.",
     },
     fixTarget: { key: "case.documents.powerOfAttorney", section: "documents", field: "poaUpload", expand: "documentsTab" },
     hasFix: true,
@@ -668,8 +648,8 @@ const allQuickFilters: QuickFilter[] = [
     countKey: "expenseSent",
     helpText: {
       title: "Masraf Talebi Gönderildi",
-      effect: "Müvekkile masraf talebi gönderilmiş ya da hatırlatılmış, ödeme bekleniyor.",
-      solution: "Ödeme geldiğinde dosyadaki masraf talebine ödeme kaydedin.",
+      effect: "Müvekkile masraf talebi gönderilmiş, ödeme bekleniyor.",
+      solution: "Ödeme geldiğinde durumu 'Alındı' olarak güncelleyin.",
     },
     hasFix: false,
   },
@@ -683,42 +663,11 @@ const allQuickFilters: QuickFilter[] = [
     countKey: "expenseOverdue",
     helpText: {
       title: "Masraf Süresi Geçti",
-      effect: "Bu dosyalarda 'Gecikmiş' işaretli ya da vadesi geçmiş, tamamı ödenmemiş masraf talebi var.",
+      effect: "Masraf talebinin son ödeme tarihi geçmiş, ödeme alınamamış.",
       solution: "Müvekkile hatırlatma gönderin veya iletişime geçin.",
       tip: "Hatırlatma mesajı göndermek için dosyaya girin.",
     },
     hasFix: true,
-  },
-  // F07 EK-1 (owner kararı: c): "Alındı" yalnız tam ödenmiş talep; kısmi ödenen ve avukatın karşıladığı ayrı sayaç.
-  { 
-    id: "expense-partial", 
-    label: "Masraf Kısmen Ödendi", 
-    color: "warning", 
-    category: "expense", 
-    filterKey: "expenseRequestStatus", 
-    filterValue: "PARTIAL", 
-    countKey: "expensePartial",
-    helpText: {
-      title: "Masraf Kısmen Ödendi",
-      effect: "Bu dosyalarda bir kısmı ödenmiş, kalanı beklenen masraf talebi var.",
-      solution: "Kalan ödeme geldiğinde dosyadaki masraf talebine ödeme kaydedin.",
-    },
-    hasFix: false,
-  },
-  { 
-    id: "expense-lawyer-paid", 
-    label: "Masrafı Avukat Karşıladı", 
-    color: "purple", 
-    category: "expense", 
-    filterKey: "expenseRequestStatus", 
-    filterValue: "LAWYER_PAID", 
-    countKey: "expenseLawyerPaid",
-    helpText: {
-      title: "Masrafı Avukat Karşıladı",
-      effect: "Bu dosyalarda avukatın karşıladığı masraf talebi var. Müvekkil ödemesi sayılmaz.",
-      solution: "Talebin ayrıntısını görmek için dosyaya girin.",
-    },
-    hasFix: false,
   },
   { 
     id: "expense-received", 
@@ -730,7 +679,7 @@ const allQuickFilters: QuickFilter[] = [
     countKey: "expenseReceived",
     helpText: {
       title: "Masraf Alındı",
-      effect: "Bu dosyalarda tamamı ödenmiş masraf talebi var. Eski 'alındı' kayıtları ödeme sayılmaz.",
+      effect: "Müvekkilden masraf ödemesi alınmış.",
       solution: "Takip işlemlerine devam edebilirsiniz.",
     },
     hasFix: false,
@@ -772,11 +721,6 @@ export default function CasesPage() {
   // WSMR-A4o: okuma HATASI "Takip bulunamadı" ile AYNI gorunemez — ana takip
   // listesi sayfasi bu bulgu icin en yuksek trafikli yuzey.
   const [casesLoadError, setCasesLoadError] = useState<string | null>(null);
-  // FINAL-R01 B09-A: yüklenen dosya sayısı sunucunun toplamından azsa (güvenlik üst sınırı / yükleme sırasında değişen
-  // liste) ekranda açıkça yazılır; liste sessizce kesilmez.
-  const [casesIncomplete, setCasesIncomplete] = useState<CaseListIncompleteNotice | null>(null);
-  // Bayat (yerini yeni yüklemeye bırakmış) çok sayfalı okumanın sonucu uygulanmaz.
-  const casesFetchTokenRef = useRef(0);
   const [selectedCases, setSelectedCases] = useState<string[]>([]);
   const [showBulkDocModal, setShowBulkDocModal] = useState(false);
   const [processingIds, setProcessingIds] = useState<string[]>([]);
@@ -808,10 +752,6 @@ export default function CasesPage() {
   const [activeQuickFilters, setActiveQuickFilters] = useState<string[]>([]);
   const [visibleFilterIds, setVisibleFilterIds] = useState<string[]>(defaultVisibleFilterIds);
   const [showFilterPicker, setShowFilterPicker] = useState(false);
-  // F07 R03 PR-5: dosyaların BÜTÜN masraf taleplerinin durum kümesi (GET /expense-requests/case-buckets).
-  // `byCaseId` null: henüz okunmadı ya da okunamadı — sayaç / süzgeç dosyanın son talep durumuna döner (`failed` ekranda yazılır).
-  const [expenseBuckets, setExpenseBuckets] = useState<{ byCaseId: Map<string, string[]> | null; failed: boolean }>({ byCaseId: null, failed: false });
-  const expenseBucketsTokenRef = useRef(0);
   const [filterCounts, setFilterCounts] = useState<FilterCounts>({
     // Aksiyon
     active: 0,
@@ -851,8 +791,6 @@ export default function CasesPage() {
     expensePending: 0,
     expenseSent: 0,
     expenseOverdue: 0,
-    expensePartial: 0,
-    expenseLawyerPaid: 0,
     expenseReceived: 0,
   });
   
@@ -937,21 +875,6 @@ export default function CasesPage() {
     if (cases.length > 0) {
       calculateFilterCounts(cases);
     }
-  }, [cases, expenseBuckets]);
-
-  // Masraf kovaları: liste her yüklendiğinde ekrandaki dosyalar için yeniden okunur; bayat yanıt uygulanmaz.
-  useEffect(() => {
-    const token = ++expenseBucketsTokenRef.current;
-    if (cases.length === 0) {
-      setExpenseBuckets({ byCaseId: null, failed: false });
-      return;
-    }
-    // Önceki listenin haritası yeni dosyalara uygulanmaz: yanıt gelene kadar dosyanın son talep durumu kullanılır.
-    setExpenseBuckets((prev) => (prev.byCaseId === null ? prev : { byCaseId: null, failed: false }));
-    readCaseExpenseBuckets((url) => api.get(url), cases.map((c) => c.id)).then((byCaseId) => {
-      if (token !== expenseBucketsTokenRef.current) return;
-      setExpenseBuckets({ byCaseId, failed: byCaseId === null });
-    });
   }, [cases]);
 
   const calculateFilterCounts = (allCases: CaseItem[]) => {
@@ -967,7 +890,7 @@ export default function CasesPage() {
       collection7d: 0, noCollection90d: 0, amount50k: 0, amount250k: 0,
       typeRental: 0, typeCheck: 0, typeBond: 0, typeGeneral: 0, multiDebtor: 0,
       automationOff: 0, automationError: 0, automationPending: 0,
-      expensePending: 0, expenseSent: 0, expenseOverdue: 0, expensePartial: 0, expenseLawyerPaid: 0, expenseReceived: 0,
+      expensePending: 0, expenseSent: 0, expenseOverdue: 0, expenseReceived: 0,
     };
 
     allCases.forEach((c: any) => {
@@ -995,8 +918,7 @@ export default function CasesPage() {
       if (c.risk?.name?.toLowerCase().includes('yüksek') || c.risk?.name?.toLowerCase().includes('kritik')) counts.highRisk++;
       
       // === EKSİK VERİ ===
-      // FINAL R01 D05-4: sunucu bütün alacaklı müvekkilleri okur; sayaç, süzgeç ve rozet yalnız bu alandan beslenir.
-      if (c.hasValidPoa === false) counts.noPoa++;
+      if (c.client && c.lawyers && c.lawyers.length > 0 && c.hasValidPoa === false) counts.noPoa++;
       
       // Adres kontrolü: selectedAddress, debtor.addresses (JSON) veya debtor.address alanı
       const hasAddress = c.debtors?.some((d: any) => {
@@ -1047,15 +969,11 @@ export default function CasesPage() {
       if (c.automationStatus === "PENDING") counts.automationPending++;
       
       // === MASRAF TALEBİ ===
-      // Aşağıda `countCaseExpenseBuckets` ile tek seferde hesaplanır (süzgeçle aynı kural).
+      if (c.expenseRequestStatus === "PENDING") counts.expensePending++;
+      if (c.expenseRequestStatus === "SENT" || c.expenseRequestStatus === "REMINDED") counts.expenseSent++;
+      if (c.expenseRequestStatus === "OVERDUE") counts.expenseOverdue++;
+      if (c.expenseRequestStatus === "RECEIVED") counts.expenseReceived++;
     });
-    const expenseCounts = countCaseExpenseBuckets(allCases, expenseBuckets.byCaseId);
-    counts.expensePending = expenseCounts.pending;
-    counts.expenseSent = expenseCounts.sent;
-    counts.expenseOverdue = expenseCounts.overdue;
-    counts.expensePartial = expenseCounts.partial;
-    counts.expenseLawyerPaid = expenseCounts.lawyerPaid;
-    counts.expenseReceived = expenseCounts.received;
 
     setFilterCounts(counts);
   };
@@ -1089,12 +1007,6 @@ export default function CasesPage() {
             (newFilters[filterDef.filterKey] as string) = filterDef.filterValue;
           }
           setFilters(newFilters);
-        }
-        // Masraf süzgeci tek değerlidir: masraf çipleri tek seçimlidir. Yenisi etkinleşince diğeri etkinlikten çıkar;
-        // böylece etkin çipin sayacı ile listelenen dosya kümesi aynı kalır.
-        if (filterDef.filterKey === 'expenseRequestStatus') {
-          const others = prev.filter(id => allQuickFilters.find(f => f.id === id)?.filterKey !== 'expenseRequestStatus');
-          return [...others, filterId];
         }
         return [...prev, filterId];
       }
@@ -1248,7 +1160,6 @@ export default function CasesPage() {
   };
 
   const fetchCases = async () => {
-    const token = ++casesFetchTokenRef.current;
     try {
       setLoading(true);
       setCasesLoadError(null);
@@ -1264,19 +1175,18 @@ export default function CasesPage() {
       // URL'den gelen clientId varsa API'ye gönder
       if (urlClientId) params.clientId = urlClientId;
 
-      // FINAL-R01 B09-A: sunucu sayfalıdır (varsayılan 20 dosya); `meta` okunur ve BÜTÜN sayfalar sırayla çekilir.
-      // Önceden tek istek atılıyor, `meta` okunmuyordu → 20'den fazla dosyada liste ve sayaçlar sessizce eksikti.
-      // Govde SOZLESMEYE karsi dogrulanir (lib/case-list-pages): HTTP 200 ile donen malformed/bos ya da `meta`'siz
-      // bir govde BASARI SAYILMAZ. Aksi halde `response.data` erisimi dogal bir
+      const response = await api.getCases(params);
+      // Govde SOZLESMEYE karsi dogrulanir: HTTP 200 ile donen malformed/bos bir
+      // govde BASARI SAYILMAZ. Aksi halde `response.data` erisimi dogal bir
       // `TypeError` firlatir — bu da asagidaki `toActionErrorMessage`'in AG
       // HATASI sezgisiyle (`.name === "TypeError"`) yanlislikla "sunucuya
       // ulasilamadi" olarak siniflandirilir (bkz. lib/action-error.ts
       // `isNetworkError`). Sunucu aslinda YANIT VERDI, yalniz govde bozuk —
-      // kullaniciya dogru mesaj gitmesi icin acikca `Error` firlatilir (MALFORMED_CASES_RESPONSE).
-      const loaded = await loadAllCasePages<CaseItem>((page, limit) => api.getCases({ ...params, page, limit }));
-      if (token !== casesFetchTokenRef.current) return;
-      setCases(loaded.cases);
-      setCasesIncomplete(loaded.incomplete ? { loaded: loaded.cases.length, total: loaded.total, changed: loaded.changedDuringLoad === true } : null);
+      // kullaniciya dogru mesaj gitmesi icin acikca `Error` firlatilir.
+      if (!response || typeof response !== "object" || !Array.isArray(response.data)) {
+        throw new Error("MALFORMED_CASES_RESPONSE");
+      }
+      setCases(response.data);
       // SAHIPSIZ-DOSYALAR-G1b: doğru sahipsiz toplamı (server-side; chip rozeti).
       // WSMR-A4-AB-11: artık fire-and-forget silent-swallow DEĞİL — bkz. fetchStats().
       fetchStats();
@@ -1286,10 +1196,9 @@ export default function CasesPage() {
       // bulunamadı" (gercekten bos) render'i ile AYNI ekrana dusuyordu — okuma
       // hatasi yokluk gibi gorunuyordu. Artik gorunur olur; mevcut `cases`
       // (bir onceki basarili yuklemeden kalan) SILINMEZ.
-      if (token !== casesFetchTokenRef.current) return;
       setCasesLoadError(toActionErrorMessage(error, "Takipler yüklenemedi."));
     } finally {
-      if (token === casesFetchTokenRef.current) setLoading(false);
+      setLoading(false);
     }
   };
 
@@ -1333,7 +1242,7 @@ export default function CasesPage() {
     }
     if (filters.city.length > 0 && !filters.city.includes(c.executionOffice?.city || '')) return false;
     if (filters.executionOfficeId.length > 0 && !filters.executionOfficeId.includes(c.executionOffice?.id || '')) return false;
-    if (filters.clientId.length > 0 && !caseBelongsToAnyClient(c, filters.clientId)) return false;
+    if (filters.clientId.length > 0 && !filters.clientId.includes(c.client?.id || '')) return false;
     if (filters.lawyerId.length > 0 && !c.lawyers?.some(l => filters.lawyerId.includes(l.lawyer.id))) return false;
     // M2-G5d-1b: "Dosya Sorumlusu" filtresi server-side'a taşındı (responsibleLawyerId/StaffId); client-side staffId filtresi kaldırıldı.
     
@@ -1350,8 +1259,6 @@ export default function CasesPage() {
     }
     
     if (filters.asamaId.length > 0 && !filters.asamaId.includes(c.asama?.id || '')) return false;
-    // Masraf hızlı süzgeci: sayaçla aynı kova kuralı (lib/case-expense-buckets)
-    if (!caseMatchesExpenseFilter(c, filters.expenseRequestStatus, expenseBuckets.byCaseId)) return false;
     if (filters.dateFrom) {
       const caseDate = new Date(c.startDate || c.createdAt);
       if (caseDate < new Date(filters.dateFrom)) return false;
@@ -1628,9 +1535,6 @@ export default function CasesPage() {
 
   const handleBulkStatusChange = async () => {
     if (selectedCases.length === 0 || !bulkStatus) return;
-    const pendingMessages: string[] = []; // onaya düşen dosyalar: statü değişmedi, başarı sayılmaz
-    const labelOf = (caseId: string) => cases.find((c: any) => c.id === caseId)?.fileNumber || caseId;
-    let processed = 0; // yanıtı alınan dosya sayısı; hata sıradaki dosyanındır
     try {
       setProcessingIds(selectedCases);
       // P3-2B-2: her case için kanonik route (generic PATCH /cases yerine). Atomik değil: ilk hatada durur (mevcut davranış korundu).
@@ -1643,31 +1547,14 @@ export default function CasesPage() {
         if (result.status === "cancelled") {
           break; // kullanıcı bu case için vazgeçti → kalan case'ler işlenmez (graceful stop)
         }
-        if (result.status === "approval_pending") {
-          pendingMessages.push(`${labelOf(caseId)}: ${statusApprovalPendingMessage(result.envelope)}`);
-        }
-        processed += 1;
       }
       fetchCases();
       setSelectedCases([]);
       setShowBulkStatusModal(false);
       setBulkStatus("");
-    } catch (error) {
-      // K-EK-04: hangi dosya, neden; kalanlar işlenmedi. İşlenen dosyalar seçimden çıkar, liste gerçek durumu gösterir.
-      const [failedId, ...skipped] = selectedCases.slice(processed);
-      const reason = toActionErrorMessage(error, 'Toplu statü değiştirme başarısız.');
-      alert(
-        (failedId
-          ? isDefiniteRefusal(error)
-            ? `${labelOf(failedId)}: statü değişmedi. ${reason}`
-            : `${labelOf(failedId)}: statünün değişip değişmediği doğrulanamadı. Yenilenen listeden kontrol edin.`
-          : reason) +
-          (skipped.length > 0 ? `\n\nİşlenmeyen dosyalar: ${skipped.map(labelOf).join(', ')}` : ''),
-      );
-      setSelectedCases(selectedCases.slice(processed));
-      fetchCases();
+    } catch (error: any) {
+      alert(error.message || 'Toplu statü değiştirme başarısız');
     } finally {
-      if (pendingMessages.length > 0) alert(pendingMessages.join('\n'));
       setProcessingIds([]);
     }
   };
@@ -1849,29 +1736,6 @@ export default function CasesPage() {
           </button>
         </div>
       )}
-      {casesIncomplete && (() => {
-        /* FINAL-R01 B09-A: liste sessizce kesilmez — eksikse sayilariyla yazilir.
-           O-5: sayilar ekrandaki listenin SU ANKI uzunlugundan turetilir (kalici silme listeyi yerelde daraltir).
-           O-1: liste iki denemede de yukleme sirasinda degistiyse sayilar tutsa bile bir dosya atlanmis olabilir;
-           "N dosyadan N tanesi" yazilmaz, durum ayri metinle bildirilir. */
-        const shown = caseListIncompleteCounts(casesIncomplete, cases.length);
-        return (
-          <div role="alert" data-testid="cases-list-incomplete-notice" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-            {casesIncomplete.changed ? (
-              <>
-                Liste eksik olabilir: yükleme sırasında dosya listesi değişti (yeniden denendi, yine değişti). {shown.loaded} dosya
-                yüklendi; sunucunun bildirdiği son toplam {shown.total}. Sayaçlar ve süzgeçler yalnız yüklenen dosyalar üzerinden
-                hesaplanır. Güncel liste için yenileyin.
-              </>
-            ) : (
-              <>
-                Liste eksik: toplam {shown.total} dosyadan {shown.loaded} tanesi yüklendi. Sayaçlar ve süzgeçler yalnız
-                yüklenen dosyalar üzerinden hesaplanır.
-              </>
-            )}
-          </div>
-        );
-      })()}
       {lookupFailures.length > 0 && (
         /* WSMR-A4k: filtre menusu BOS acildiysa bunun nedeni gorunur olmali. */
         <div role="alert" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
@@ -2136,12 +2000,6 @@ export default function CasesPage() {
           Görünüm Kaydet
         </button>
       </div>
-
-      {expenseBuckets.failed && (
-        <p data-testid="expense-buckets-fallback-notice" className="mb-3 text-xs text-amber-700">
-          Masraf talepleri okunamadı; masraf süzgeçleri ve sayaçları dosyanın yalnız son talebine göre hesaplandı, vadeye bakılmadı.
-        </p>
-      )}
 
       {/* Aktif Hızlı Filtre Help Banner */}
       {activeQuickFilters.length > 0 && (() => {

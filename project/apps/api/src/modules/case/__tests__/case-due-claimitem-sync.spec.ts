@@ -356,10 +356,6 @@ describe('CaseService Due ↔ ClaimItem post-create sync (PR-ALACAK-1)', () => {
     const dto = { type: DueType.PRINCIPAL, description: 'Ana alacak', amount: 1000, dueDate: '2026-01-01', isPrimary: true };
 
     const result = await service.createDue('tenant-1', 'case-1', dto as any, 'requester-1');
-    // F04: personelin kapatılmasıyla aynı sıra, karşılıklı hesap/kart beklemesi yok.
-    const locks = (tx.$queryRaw.mock.calls as unknown as [TemplateStringsArray][])
-      .map(([sql]) => sql.join('?')).filter(sql => /FOR SHARE/.test(sql));
-    expect(locks.slice(0, 3).map(sql => sql.match(/FROM "(\w+)"/)?.[1])).toEqual(["Lawyer", "StaffMember", "User"]);
 
     expect(result).toEqual({
       applied: false,

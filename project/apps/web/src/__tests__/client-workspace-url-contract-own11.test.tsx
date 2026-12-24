@@ -38,7 +38,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/api', () => ({
   api: {
     getClient: vi.fn(),
-    getClientCases: vi.fn(),
+    getCases: vi.fn(),
     getClientActionCatalog: vi.fn(),
     getClientOperatingSnapshot: vi.fn(),
     getClientAddresses: vi.fn(),
@@ -126,7 +126,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   currentSearchParams = new URLSearchParams();
   apiMock.getClient.mockResolvedValue({ data: CLIENT });
-  apiMock.getClientCases.mockResolvedValue({ cases: [], total: 0 });
+  apiMock.getCases.mockResolvedValue({ data: [] });
   apiMock.getClientActionCatalog.mockResolvedValue({ data: [] });
   apiMock.getClientOperatingSnapshot.mockResolvedValue({ data: SNAPSHOT });
   apiMock.getClientAddresses.mockResolvedValue([]);
@@ -140,7 +140,7 @@ beforeEach(() => {
 
 describe('[1-6] sekme başlatma — query parametresi', () => {
   it('CL-Z03 mounts the existing actions from the canonical client workspace with both parents', async () => {
-    apiMock.getClientCases.mockResolvedValue({ cases: [{ id: 'case-1', fileNumber: '2026/1', caseStatus: 'DERDEST' }], total: 1 });
+    apiMock.getCases.mockResolvedValue({ data: [{ id: 'case-1', fileNumber: '2026/1', caseStatus: 'DERDEST' }] });
     apiMock.getClientInfoRequestsForCase.mockResolvedValue([{ id: 'request-1', clientId: 'client-1', caseId: 'case-1',
       status: 'SENT', emailTo: 'synthetic@example.test', emailSubject: 'Synthetic info request',
       sentAt: '2026-11-13T00:00:00Z', reminderCount: 0,

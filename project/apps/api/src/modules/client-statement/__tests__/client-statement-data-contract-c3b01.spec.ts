@@ -55,7 +55,7 @@ export const C3_RENDER_FORBIDDEN_LINE_FIELDS = [
 ] as const;
 
 const buildPrisma = () => ({
-  case: { findFirst: jest.fn().mockResolvedValue({ id: CASE_A, clientId: CLIENT, caseClients: [], expenseRequests: [] }) }, // Y-77: başka müvekkil izi yok
+  case: { findFirst: jest.fn().mockResolvedValue({ id: CASE_A }) },
   client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT }) },
   caseClient: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
   caseBalance: { findFirst: jest.fn().mockResolvedValue({ id: 'cb-1' }) },
@@ -66,7 +66,6 @@ const buildPrisma = () => ({
   },
   expenseRequest: { findMany: jest.fn().mockResolvedValue([]), aggregate: jest.fn().mockResolvedValue({ _sum: { totalAmount: null } }), groupBy: jest.fn().mockResolvedValue([]) },
   expensePayment: { findMany: jest.fn().mockResolvedValue([]), aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }) },
-  expensePaymentReversal: { findMany: jest.fn().mockResolvedValue([]), aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }) },
   collectionDisposition: { findMany: jest.fn().mockResolvedValue([]), groupBy: jest.fn().mockResolvedValue([]) },
   collectionDispositionLine: { findMany: jest.fn().mockResolvedValue([]), aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }) },
   ledgerAllocation: { findMany: jest.fn().mockResolvedValue([]) },

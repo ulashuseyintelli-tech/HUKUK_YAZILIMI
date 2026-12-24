@@ -1,8 +1,6 @@
 import type { Prisma } from '@prisma/client';
-import { assertClientObjectScope, clientCaseObjectScope, clientObjectScope } from '../client/client-object-scope';
-import { assertOwnedObjectClientScope } from '../client/client-owned-object-scope';
-import { decideClientWorkspaceCommand, CLIENT_MUTATION_REASON } from '../client/client-mutation-policy';
-import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException, ConflictException } from "@nestjs/common";
+import { assertClientObjectScope, clientObjectScope } from '../client/client-object-scope';
+import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { PoaStatus, PoaScopeType } from "@prisma/client";
 import * as fs from "fs";
@@ -127,32 +125,6 @@ export const POA_SCOPE_NOT_EVALUATED: PoaScopeAssessment = {
   scopeMessage: 'İşlem/dosya kapsamı doğrulanmadı. Gönderim yetkisi ayrıca denetlenir.',
 };
 
-/** İşlem içi / dışı ortak okuma-yazma istemcisi (F08 R03 PR-7). */
-type PoaDb = Prisma.TransactionClient | PrismaService;
-
-/**
- * F08 R03 PR-7 (§3.16) — dış okuma projeksiyonu: iç dosya yolu (`filePath`) yanıtta bulunmaz;
- * yerine yalnız dosyanın VAR olduğunu söyleyen `hasFile` döner. Diğer iş alanları (dosya boyutu
- * ve türü dahil) aynen kalır. Model A alanlarına dokunmaz. Saf işlevdir.
- *
- * @remarks Çağrıldığı yerler: PoaService'in aktör-yüzlü okumaları (findByClientForActor,
- * findOneForActor, getExpiringPoasForActor), create() / update() dönüşü, presentPoaValidation().
- */
-export function presentPoaRead<T extends { filePath?: string | null }>(
-  row: T,
-): Omit<T, 'filePath'> & { hasFile: boolean } {
-  const { filePath, ...rest } = row;
-  return { ...rest, hasFile: typeof filePath === 'string' && filePath.length > 0 };
-}
-
-/** Geçerlilik yanıtındaki `poa` satırına aynı projeksiyonu uygular; diğer alanlar değişmez. */
-export function presentPoaValidation<T extends { poa?: any }>(result: T): T {
-  return result?.poa ? { ...result, poa: presentPoaRead(result.poa) } : result;
-}
-
-/** Var olmayan ve kapsam dışındaki vekâletin ortak 404 metni (K-EK-09). */
-const POA_NOT_FOUND = "Vekalet bulunamadı";
-
 export interface PoaValidationResult extends PoaScopeAssessment {
   isValid: boolean;
   poa?: any;
@@ -233,155 +205,38 @@ export class PoaService {
     };
   }
 
-  private async caseLinkPoa(db: Prisma.TransactionClient, id: string, tenantId: string, actor: ClientWorkspaceCommandActor) {
-    if (!actor?.userId || actor.tenantId !== tenantId) throw new ForbiddenException({ code: 'CLIENT_READ_DENIED' });
-    const currentUser = await db.user.findFirst({
-      where: { id: actor.userId, tenantId, isActive: true, role: { in: ['USER', 'ADMIN'] } }, select: { role: true },
-    });
-    if (!currentUser || currentUser.role !== String(actor.role ?? '').trim().toUpperCase()) {
-      throw new ForbiddenException({ code: 'CLIENT_READ_DENIED' });
-    }
-    const poa = await db.clientPowerOfAttorney.findFirst({
-      where: { id, tenantId, client: { tenantId } }, select: { id: true, clientId: true, updatedAt: true },
-    });
-    if (!poa) throw new NotFoundException(POA_NOT_FOUND);
-    await assertOwnedObjectClientScope(POA_NOT_FOUND, db, tenantId, actor.userId, poa.clientId);
-    return poa;
-  }
-
-  private async canManageCaseLinks(actor: ClientWorkspaceCommandActor, tenantId: string): Promise<boolean> {
-    const coarse = decideClientWorkspaceCommand({ userId: actor.userId, role: actor.role, elevatedAuthority: false });
-    if (coarse.allowed) return true;
-    if (coarse.reasonCode !== CLIENT_MUTATION_REASON.WORKSPACE_COMMAND_DENIED) return false;
-    return decideClientWorkspaceCommand({ userId: actor.userId, role: actor.role,
-      elevatedAuthority: await this.officeApproval.isApproverEligible(actor.userId!, tenantId) }).allowed;
-  }
-
-  /** Declared links only: neither a validity result nor UYAP operation authority. */
-  async listCaseLinks(id: string, tenantId: string, actor: ClientWorkspaceCommandActor) {
-    return this.prisma.$transaction(async (tx) => {
-      const poa = await this.caseLinkPoa(tx, id, tenantId, actor);
-      const scope = await clientCaseObjectScope(tx, tenantId, actor.userId);
-      const links = await tx.poaCaseLink.findMany({
-        where: { poaId: id, tenantId, clientId: poa.clientId, case: scope },
-        select: { caseId: true, sourcePoaUpdatedAt: true, case: { select: { fileNumber: true } } },
-        orderBy: { caseId: 'asc' },
-      });
-      return { data: links.map(link => ({ caseId: link.caseId, fileNumber: link.case.fileNumber,
-        sourcePoaUpdatedAt: link.sourcePoaUpdatedAt.toISOString(),
-        sourceChanged: link.sourcePoaUpdatedAt.getTime() !== poa.updatedAt.getTime() })),
-        poaUpdatedAt: poa.updatedAt.toISOString(), visibility: 'AUTHORIZED_CASES_ONLY' as const,
-        canManageLinks: await this.canManageCaseLinks(actor, tenantId) };
-    }, { isolationLevel: 'RepeatableRead' });
-  }
-
-  async listCaseLinkCandidates(id: string, query: { page?: string; limit?: string; q?: string }, tenantId: string, actor: ClientWorkspaceCommandActor) {
-    const parsePage = (raw: unknown, fallback: number, maximum: number) => {
-      if (raw === undefined) return fallback;
-      if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw) || Number(raw) > maximum) {
-        throw new BadRequestException('Geçersiz sayfalama');
-      }
-      return Number(raw);
-    };
-    const page = parsePage(query.page, 1, 100000), limit = parsePage(query.limit, 20, 100);
-    if (query.q !== undefined && (typeof query.q !== 'string' || query.q.length > 120)) throw new BadRequestException('Geçersiz dosya araması');
-    return this.prisma.$transaction(async (tx) => {
-      const poa = await this.caseLinkPoa(tx, id, tenantId, actor);
-      const scope = await clientCaseObjectScope(tx, tenantId, actor.userId);
-      const where: Prisma.CaseWhereInput = { AND: [scope, { caseClients: { some: { clientId: poa.clientId } } },
-        ...(query.q?.trim() ? [{ fileNumber: { contains: query.q.trim(), mode: 'insensitive' as const } }] : [])] };
-      const [cases, total] = await Promise.all([
-        tx.case.findMany({ where, select: { id: true, fileNumber: true }, orderBy: { id: 'asc' }, skip: (page - 1) * limit, take: limit }),
-        tx.case.count({ where }),
-      ]);
-      return { data: cases.map(c => ({ caseId: c.id, fileNumber: c.fileNumber })),
-        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
-    }, { isolationLevel: 'RepeatableRead' });
-  }
-
-  async linkCase(id: string, caseId: string, input: { expectedPoaUpdatedAt: string }, tenantId: string, actor: ClientWorkspaceCommandActor) {
-    return this.changeCaseLink(id, caseId, input, tenantId, actor, true);
-  }
-
-  async unlinkCase(id: string, caseId: string, input: { expectedPoaUpdatedAt: string }, tenantId: string, actor: ClientWorkspaceCommandActor) {
-    return this.changeCaseLink(id, caseId, input, tenantId, actor, false);
-  }
-
-  private async changeCaseLink(id: string, caseId: string, input: { expectedPoaUpdatedAt: string }, tenantId: string, actor: ClientWorkspaceCommandActor, linked: boolean) {
-    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => k !== 'expectedPoaUpdatedAt') ||
-      typeof input.expectedPoaUpdatedAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(input.expectedPoaUpdatedAt) ||
-      !Number.isFinite(Date.parse(input.expectedPoaUpdatedAt)) || new Date(input.expectedPoaUpdatedAt).toISOString() !== input.expectedPoaUpdatedAt) throw new BadRequestException('POA kaynak sürümü zorunludur');
-    if (typeof caseId !== 'string' || !caseId) throw new NotFoundException('Dosya bulunamadı');
-    if (!actor?.userId || actor.tenantId !== tenantId) throw new ForbiddenException({ code: 'CLIENT_READ_DENIED' });
-    return this.prisma.$transaction(async (tx) => {
-      // Serialize only this POA's link commands and source changes, without modifying its updatedAt.
-      await tx.$queryRaw`SELECT "id" FROM "ClientPowerOfAttorney" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
-      const poa = await this.caseLinkPoa(tx, id, tenantId, actor);
-      return runAuthorizedClientWorkspaceCommand({
-        isApproverEligible: (userId, actorTenantId) => this.officeApproval.isApproverEligible(userId, actorTenantId, tx),
-        auditLog: record => this.audit.logInTransaction(tx, record),
-      }, actor, { tenantId, clientId: poa.clientId, commandType: CLIENT_WORKSPACE_COMMAND.POA_UPDATE }, async () => {
-        await assertClientObjectScope(tx, tenantId, actor.userId, poa.clientId, caseId);
-        if (new Date(input.expectedPoaUpdatedAt).getTime() !== poa.updatedAt.getTime()) {
-          throw new ConflictException({ code: 'POA_SOURCE_CHANGED', message: 'Vekalet kaynağı değişti; yenileyip yeniden gözden geçirin.' });
-        }
-        const current = await tx.poaCaseLink.findUnique({ where: { poaId_caseId: { poaId: id, caseId } } });
-        let changed = false;
-        if (linked && !current) {
-          await tx.poaCaseLink.create({ data: { tenantId, poaId: id, clientId: poa.clientId, caseId, sourcePoaUpdatedAt: poa.updatedAt } });
-          changed = true;
-        } else if (linked && current && current.sourcePoaUpdatedAt.getTime() !== poa.updatedAt.getTime()) {
-          await tx.poaCaseLink.update({ where: { id: current.id }, data: { sourcePoaUpdatedAt: poa.updatedAt } });
-          changed = true;
-        } else if (!linked && current) {
-          await tx.poaCaseLink.delete({ where: { id: current.id } });
-          changed = true;
-        }
-        return { caseId, linked, changed, sourcePoaUpdatedAt: poa.updatedAt.toISOString() };
-      }, result => ({ poaId: id, ...result, scope: 'DECLARED_CASE_LINK_ONLY' }));
-    });
-  }
-
   /**
    * Müvekkilin tüm vekaletlerini getir
    */
   /** External actor read. @remarks Called by PoaController.findByClient; raw internal readers retain their existing business authority. */
   async findByClientForActor(clientId: string, tenantId: string, actorUserId: string) {
     await assertClientObjectScope(this.prisma, tenantId, actorUserId, clientId);
-    return (await this.findByClient(clientId, tenantId)).map(presentPoaRead);
+    return this.findByClient(clientId, tenantId);
   }
 
-  /** @remarks Called by PoaController.findOne; resolves the real parent before access. Dış okuma: iç dosya yolu dönmez. */
+  /** @remarks Called by PoaController.findOne and PoaService.getFile; resolves the real parent before access. */
   async findOneForActor(id: string, tenantId: string, actorUserId: string | undefined) {
-    return presentPoaRead(await this.findOneRowForActor(id, tenantId, actorUserId));
-  }
-
-  /**
-   * Aynı kapsam denetimi, HAM satırla (iç dosya yolu dahil) — yalnız servis içi dosya okuması içindir.
-   * @remarks Çağrıldığı yerler: PoaService.findOneForActor, PoaService.getFile.
-   */
-  private async findOneRowForActor(id: string, tenantId: string, actorUserId: string | undefined) {
     const poa = await this.findOne(id, tenantId);
-    await assertOwnedObjectClientScope(POA_NOT_FOUND, this.prisma, tenantId, actorUserId, poa.clientId);
+    await assertClientObjectScope(this.prisma, tenantId, actorUserId, poa.clientId);
     return poa;
   }
 
   /** @remarks Called by PoaController.checkValidPoa; internal validity consumers use checkValidPoa. */
   async checkValidPoaForActor(clientId: string, lawyerId: string, tenantId: string, actorUserId: string) {
     await assertClientObjectScope(this.prisma, tenantId, actorUserId, clientId);
-    return presentPoaValidation(await this.checkValidPoa(clientId, lawyerId, tenantId));
+    return this.checkValidPoa(clientId, lawyerId, tenantId);
   }
 
   /** @remarks Called by PoaController.checkValidPoaForLawyers; internal validity consumers retain the raw reader. */
   async checkValidPoaForLawyersForActor(clientId: string, lawyerIds: string[], tenantId: string, actorUserId: string) {
     await assertClientObjectScope(this.prisma, tenantId, actorUserId, clientId);
-    return presentPoaValidation(await this.checkValidPoaForLawyers(clientId, lawyerIds, tenantId));
+    return this.checkValidPoaForLawyers(clientId, lawyerIds, tenantId);
   }
 
   /** @remarks Called by PoaController.getExpiringPoas; the scheduled expiry path remains internal. */
   async getExpiringPoasForActor(tenantId: string, days: number, actorUserId: string) {
     const objectScope = await clientObjectScope(this.prisma, tenantId, actorUserId);
-    return (await this.getExpiringPoas(tenantId, days, objectScope)).map(presentPoaRead);
+    return this.getExpiringPoas(tenantId, days, objectScope);
   }
 
   async findByClient(clientId: string, tenantId: string) {
@@ -406,8 +261,8 @@ export class PoaService {
   /**
    * Tek bir vekalet getir
    */
-  async findOne(id: string, tenantId: string, db: PoaDb = this.prisma) {
-    const poa = await db.clientPowerOfAttorney.findFirst({
+  async findOne(id: string, tenantId: string) {
+    const poa = await this.prisma.clientPowerOfAttorney.findFirst({
       where: {
         id,
         client: { tenantId },
@@ -425,7 +280,7 @@ export class PoaService {
     });
 
     if (!poa) {
-      throw new NotFoundException(POA_NOT_FOUND);
+      throw new NotFoundException("Vekalet bulunamadı");
     }
 
     return poa;
@@ -453,13 +308,13 @@ export class PoaService {
     if (!input.clientId) {
       throw new BadRequestException('clientId zorunludur');
     }
-    const created = await runAuthorizedClientWorkspaceCommand(
+    return runAuthorizedClientWorkspaceCommand(
       this.workspaceCommandDeps(),
       actor,
       { tenantId, clientId: input.clientId, commandType: CLIENT_WORKSPACE_COMMAND.POA_CREATE },
       async () => {
         await assertClientObjectScope(this.prisma, tenantId, actor?.userId, input.clientId);
-        return this.createUnchecked(input, tenantId, actor?.userId);
+        return this.createUnchecked(input, tenantId);
       },
       (r: any) => ({
         poaId: r?.id ?? null,
@@ -467,41 +322,20 @@ export class PoaService {
         lawyerCount: input.lawyerIds?.length ?? 0,
       }),
     );
-    return presentPoaRead(created);
   }
 
   /**
    * Vekalet olusturma govdesi — yetki KARARI YOKTUR; yalniz `create()` (yetki verilmis) cagirir.
    * @remarks Çağrıldığı yerler: PoaService.create() (D-4 kapisindan sonra).
    */
-  private async createUnchecked(dto: CreatePoaDto, tenantId: string, actorUserId: string | null | undefined) {
-    // F08 R03 PR-7 (§3.16): vekâlet satırı ve avukat bağı AYNI işlemde yazılır; bağ hatası (ör.
-    // bulunamayan avukat) satırı da geri alır — avukatsız yarım vekâlet kalmaz. Nesne kapsamı
-    // yazımın işleminde yeniden okunur (karar ile yazım arasında kapsam değişirse yazım olmaz).
-    return this.prisma.$transaction(async (tx) => {
-      await assertClientObjectScope(tx, tenantId, actorUserId, dto.clientId);
-      return this.createInTransaction(tx, dto, tenantId);
-    });
-  }
-
-  /** @remarks Çağrıldığı yerler: PoaService.createUnchecked() (tek işlem gövdesi). */
-  private async createInTransaction(tx: Prisma.TransactionClient, dto: CreatePoaDto, tenantId: string) {
-    // Müvekkil kontrolü. K-EK-17: pasif müvekkile vekâlet eklenmez (mükerrer tarama dahil). Satır `FOR SHARE` ile
-    // tutulur (emsal: client-approval.service assertActiveClient): eşzamanlı pasifleştirme ya bu işlemin bitmesini
-    // bekler ya da burada güncel (pasif) değer okunur. Yetki ve nesne kapsamı çağıranda ÖNCE denetlenmiştir.
-    await tx.$queryRaw`SELECT "id" FROM "Client" WHERE "id" = ${dto.clientId} AND "tenantId" = ${tenantId} FOR SHARE`;
-    const client = await tx.client.findFirst({
+  private async createUnchecked(dto: CreatePoaDto, tenantId: string) {
+    // Müvekkil kontrolü
+    const client = await this.prisma.client.findFirst({
       where: { id: dto.clientId, tenantId },
     });
 
     if (!client) {
       throw new NotFoundException("Müvekkil bulunamadı");
-    }
-    if (!client.isActive) {
-      throw new ConflictException({
-        message: "Pasif müvekkile vekalet eklenemez; önce müvekkili etkinleştirin.",
-        reasonCode: "POA_CLIENT_INACTIVE",
-      });
     }
 
     // Süreli vekalet kontrolü
@@ -516,7 +350,7 @@ export class PoaService {
     // hayatta nadiren 2 ayrı vekalet olabilir → bu PR yalnız TARAMA kaynaklı duplicate'i bastırır;
     // kullanıcı "yine de yeni kayıt aç" override'ı ileride tasarlanabilir.)
     if (dto.notaryName && dto.dateIssued) {
-      const activePoas = await tx.clientPowerOfAttorney.findMany({
+      const activePoas = await this.prisma.clientPowerOfAttorney.findMany({
         where: { clientId: dto.clientId, isActive: true },
       });
       const wantNotary = normalizeNotaryName(dto.notaryName);
@@ -530,13 +364,13 @@ export class PoaService {
         );
         const enrichment = buildPoaEnrichment(match, dto);
         if (Object.keys(enrichment).length > 0) {
-          await tx.clientPowerOfAttorney.update({ where: { id: match.id }, data: enrichment });
+          await this.prisma.clientPowerOfAttorney.update({ where: { id: match.id }, data: enrichment });
         }
         // Fix E: suppress edilen MEVCUT POA'ya taramadan gelen lawyerIds'i idempotent +
         // tenant-güvenli reconcile et. Eskiden eklenmiyordu → reactivate edilen müvekkilde
         // aktif POA avukatsız kalıyordu ("geçerli vekalet bulunamadı"). addLawyers DEĞİŞMEDEN ayrı yol.
-        await this.reconcileSuppressedLawyers(match.id, dto.lawyerIds, tenantId, tx);
-        const existing = await this.findOne(match.id, tenantId, tx);
+        await this.reconcileSuppressedLawyers(match.id, dto.lawyerIds, tenantId);
+        const existing = await this.findOne(match.id, tenantId);
         // PR-2a: kullanıcıya "mükerrer bastırıldı" sinyali. TRANSIENT alan (persist edilmez,
         // API kontratı bozulmaz) → frontend bilgilendirici notice gösterir.
         return { ...(existing as any), _suppressedDuplicate: true };
@@ -546,7 +380,7 @@ export class PoaService {
     const { lawyerIds, clientId: _, ...poaData } = dto;
 
     // Vekalet oluştur
-    const poa = await tx.clientPowerOfAttorney.create({
+    const poa = await this.prisma.clientPowerOfAttorney.create({
       data: {
         ...poaData,
         // UYAP-POA-TENANT-SAFETY-I01: tenant server-authoritative parametreden gelir; client
@@ -568,12 +402,12 @@ export class PoaService {
 
     // Avukatları ekle
     if (lawyerIds && lawyerIds.length > 0) {
-      await this.linkLawyers(poa.id, lawyerIds, tenantId, tx); // D-4: yetki+audit create()'te BIR kez; ic bag ayri karar URETMEZ
+      await this.linkLawyers(poa.id, lawyerIds, tenantId); // D-4: yetki+audit create()'te BIR kez; ic bag ayri karar URETMEZ
     }
 
     this.logger.log(`Yeni vekalet oluşturuldu: ${poa.id} (Müvekkil: ${client.displayName})`);
 
-    return this.findOne(poa.id, tenantId, tx);
+    return this.findOne(poa.id, tenantId);
   }
 
   /**
@@ -593,13 +427,14 @@ export class PoaService {
     const input = projectPoaWritableInput(dto as unknown as Record<string, unknown>, 'UPDATE') as UpdatePoaDto;
     // Tenant-scoped okuma (yan etki YOK): audit entityId icin clientId; yok/cross-tenant → NotFound.
     const existing = await this.findOne(id, tenantId);
-    // K-EK-09: kapsam yetkiden ÖNCE; yetkisiz kişi kapsam dışı vekâletin varlığını 403'ten öğrenemez.
-    await assertOwnedObjectClientScope(POA_NOT_FOUND, this.prisma, tenantId, actor?.userId, existing.clientId);
-    const updated = await runAuthorizedClientWorkspaceCommand(
+    return runAuthorizedClientWorkspaceCommand(
       this.workspaceCommandDeps(),
       actor,
       { tenantId, clientId: existing.clientId, commandType: CLIENT_WORKSPACE_COMMAND.POA_UPDATE },
-      () => this.updateUnchecked(id, input, tenantId, existing, actor?.userId),
+      async () => {
+        await assertClientObjectScope(this.prisma, tenantId, actor?.userId, existing.clientId);
+        return this.updateUnchecked(id, input, tenantId, existing);
+      },
       () => ({
         poaId: id,
         status: 'updated',
@@ -607,14 +442,13 @@ export class PoaService {
         lawyersReplaced: input.lawyerIds !== undefined,
       }),
     );
-    return presentPoaRead(updated);
   }
 
   /**
    * Guncelleme govdesi — yetki KARARI YOKTUR; yalniz `update()` (yetki verilmis) cagirir.
    * @remarks Çağrıldığı yerler: PoaService.update() (D-4 kapisindan sonra).
    */
-  private async updateUnchecked(id: string, dto: UpdatePoaDto, tenantId: string, existing: { validUntil?: Date | null; clientId: string }, actorUserId: string | null | undefined) {
+  private async updateUnchecked(id: string, dto: UpdatePoaDto, tenantId: string, existing: { validUntil?: Date | null }) {
 
     // Süreli vekalet kontrolü
     if (dto.isLimited && !dto.validUntil && !existing.validUntil) {
@@ -623,36 +457,24 @@ export class PoaService {
 
     const { lawyerIds, ...poaData } = dto;
 
-    // F08 R03 PR-7 (§3.16): alan güncellemesi, eski bağların silinmesi ve yeni bağların yazılması
-    // AYNI işlemdedir; bağ hatası (ör. bulunamayan avukat) alanları ve MEVCUT avukat bağlarını
-    // olduğu gibi bırakır.
-    const result = await this.prisma.$transaction(async (tx) => {
-      // Aynı vekâletin güncellemeleri (yalnız avukat listesi değişse de) sıraya girer: eşzamanlı iki
-      // "listeyi değiştir" isteği birleşik liste ya da iki ana vekil bırakamaz. Dosya bağı komutları
-      // da aynı satır kilidini kullanır.
-      await tx.$queryRaw`SELECT "id" FROM "ClientPowerOfAttorney" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
-      await assertOwnedObjectClientScope(POA_NOT_FOUND, tx, tenantId, actorUserId, existing.clientId);
-      await tx.clientPowerOfAttorney.update({
-        where: { id },
-        data: poaData,
-      });
-
-      // Avukatları güncelle
-      if (lawyerIds !== undefined) {
-        // Mevcut avukatları sil
-        await tx.poaLawyer.deleteMany({ where: { poaId: id } });
-        // Yeni avukatları ekle
-        if (lawyerIds.length > 0) {
-          await this.linkLawyers(id, lawyerIds, tenantId, tx); // D-4: tek karar/tek audit update()'te
-        }
-      }
-
-      return this.findOne(id, tenantId, tx);
+    const poa = await this.prisma.clientPowerOfAttorney.update({
+      where: { id },
+      data: poaData,
     });
+
+    // Avukatları güncelle
+    if (lawyerIds !== undefined) {
+      // Mevcut avukatları sil
+      await this.prisma.poaLawyer.deleteMany({ where: { poaId: id } });
+      // Yeni avukatları ekle
+      if (lawyerIds.length > 0) {
+        await this.linkLawyers(id, lawyerIds, tenantId); // D-4: tek karar/tek audit update()'te
+      }
+    }
 
     this.logger.log(`Vekalet güncellendi: ${id}`);
 
-    return result;
+    return this.findOne(id, tenantId);
   }
 
   /**
@@ -680,20 +502,19 @@ export class PoaService {
   /// </remarks>
   async delete(id: string, tenantId: string, actor?: AuditActor) {
     const existing = await this.findOne(id, tenantId); // Yetki kontrolü + old snapshot
-    // K-EK-09: kapsam yetkiden ÖNCE; yetkisiz kişi kapsam dışı vekâletin varlığını 403'ten öğrenemez.
-    await assertOwnedObjectClientScope(POA_NOT_FOUND, this.prisma, tenantId, actor?.userId, existing.clientId);
 
     // P1A: iptal yetkisi — transaction'dan ÖNCE (yetkisiz aktör hiçbir yazma yapmaz).
     await this.assertCanManagePoaLifecycle(actor?.userId, tenantId);
+    await assertClientObjectScope(this.prisma, tenantId, actor?.userId, existing.clientId);
 
     // P1A: revoke + audit AYNI transaction (old snapshot revoke ÖNCESİ alındı).
     return this.prisma.$transaction(async (tx) => {
-      await assertOwnedObjectClientScope(POA_NOT_FOUND, tx, tenantId, actor?.userId, existing.clientId);
+      await assertClientObjectScope(tx, tenantId, actor?.userId, existing.clientId);
       const { count } = await tx.clientPowerOfAttorney.updateMany({
         where: { id, client: { tenantId } },
         data: { status: PoaStatus.REVOKED, isActive: false },
       });
-      if (count === 0) throw new NotFoundException(POA_NOT_FOUND);
+      if (count === 0) throw new NotFoundException("Vekalet bulunamadı");
 
       await this.audit.logInTransaction(tx, {
         tenantId,
@@ -719,7 +540,7 @@ export class PoaService {
    */
   async addLawyers(poaId: string, lawyerIds: string[], tenantId: string, actor: ClientWorkspaceCommandActor) {
     const poa = await this.findOne(poaId, tenantId); // tenant-scoped okuma; audit icin clientId
-    await assertOwnedObjectClientScope(POA_NOT_FOUND, this.prisma, tenantId, actor?.userId, poa.clientId);
+    await assertClientObjectScope(this.prisma, tenantId, actor?.userId, poa.clientId);
     return runAuthorizedClientWorkspaceCommand(
       this.workspaceCommandDeps(),
       actor,
@@ -741,11 +562,11 @@ export class PoaService {
    * (create() satır ~220, update() satır ~252) zaten aynı tenant'a ait id kullanıyor — bu guard onlar
    * için no-op (fazladan bir tenant-scoped sorgu, davranış değişmez).
    */
-  private async linkLawyers(poaId: string, lawyerIds: string[], tenantId: string, db: PoaDb = this.prisma) {
-    await this.findOne(poaId, tenantId, db); // Yetki kontrolü (removeLawyer ile aynı desen)
+  private async linkLawyers(poaId: string, lawyerIds: string[], tenantId: string) {
+    await this.findOne(poaId, tenantId); // Yetki kontrolü (removeLawyer ile aynı desen)
 
     // Avukatların varlığını kontrol et
-    const lawyers = await db.lawyer.findMany({
+    const lawyers = await this.prisma.lawyer.findMany({
       where: { id: { in: lawyerIds }, tenantId },
     });
 
@@ -762,7 +583,7 @@ export class PoaService {
       isPrimary: index === 0,
     }));
 
-    await db.poaLawyer.createMany({ data });
+    await this.prisma.poaLawyer.createMany({ data });
 
     return { success: true, count: lawyerIds.length };
   }
@@ -786,12 +607,11 @@ export class PoaService {
     poaId: string,
     lawyerIds: string[] | undefined,
     tenantId: string,
-    db: PoaDb = this.prisma,
   ): Promise<void> {
     if (!lawyerIds || lawyerIds.length === 0) return; // boş → no-op
 
     // Mevcut bağlar (filtre + primary kararı için tek sorgu)
-    const existingLinks = await db.poaLawyer.findMany({
+    const existingLinks = await this.prisma.poaLawyer.findMany({
       where: { poaId },
       select: { lawyerId: true, isPrimary: true },
     });
@@ -802,7 +622,7 @@ export class PoaService {
     if (candidateIds.length === 0) return; // hepsi zaten bağlı → no-op
 
     // Multitenant guard: yalnız bu tenant'a ait avukatlar (cross-tenant/invalid FİLTRELENİR)
-    const validLawyers = await db.lawyer.findMany({
+    const validLawyers = await this.prisma.lawyer.findMany({
       where: { id: { in: candidateIds }, tenantId },
       select: { id: true },
     });
@@ -818,7 +638,7 @@ export class PoaService {
       isPrimary: !hasPrimaryAlready && index === 0,
     }));
 
-    await db.poaLawyer.createMany({ data, skipDuplicates: true });
+    await this.prisma.poaLawyer.createMany({ data, skipDuplicates: true });
     this.logger.log(
       `[Fix E] suppress reconcile → POA ${poaId}: ${data.length} avukat bağı eklendi (idempotent)`,
     );
@@ -832,7 +652,7 @@ export class PoaService {
    */
   async removeLawyer(poaId: string, lawyerId: string, tenantId: string, actor: ClientWorkspaceCommandActor) {
     const poa = await this.findOne(poaId, tenantId); // Yetki kontrolü (tenant) + audit icin clientId
-    await assertOwnedObjectClientScope(POA_NOT_FOUND, this.prisma, tenantId, actor?.userId, poa.clientId);
+    await assertClientObjectScope(this.prisma, tenantId, actor?.userId, poa.clientId);
     return runAuthorizedClientWorkspaceCommand(
       this.workspaceCommandDeps(),
       actor,
@@ -1062,7 +882,7 @@ export class PoaService {
     // veya yok → NotFound (mevcut davranış). Yetki kararı hemen ardından, yazımdan ÖNCE gelir.
     const poa = await this.findOne(poaId, tenantId);
 
-    await assertOwnedObjectClientScope(POA_NOT_FOUND, this.prisma, tenantId, actor?.userId, poa.clientId);
+    await assertClientObjectScope(this.prisma, tenantId, actor?.userId, poa.clientId);
     return runAuthorizedClientWorkspaceCommand(
       {
         isApproverEligible: (userId, actorTenantId) =>
@@ -1185,7 +1005,7 @@ export class PoaService {
    * Vekalet dosyasını getir
    */
   async getFile(poaId: string, tenantId: string, actorUserId?: string) {
-    const poa = await this.findOneRowForActor(poaId, tenantId, actorUserId);
+    const poa = await this.findOneForActor(poaId, tenantId, actorUserId);
 
     if (!poa.filePath) {
       throw new NotFoundException("Dosya bulunamadı");
@@ -1220,7 +1040,7 @@ export class PoaService {
    */
   async deleteFile(poaId: string, tenantId: string, actor: ClientWorkspaceCommandActor) {
     const poa = await this.findOne(poaId, tenantId);
-    await assertOwnedObjectClientScope(POA_NOT_FOUND, this.prisma, tenantId, actor?.userId, poa.clientId);
+    await assertClientObjectScope(this.prisma, tenantId, actor?.userId, poa.clientId);
     return runAuthorizedClientWorkspaceCommand(
       this.workspaceCommandDeps(),
       actor,

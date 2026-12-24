@@ -10,7 +10,6 @@ import { ErrorFloodGuard } from "../internal/error-flood-guard";
 import { computeFingerprint } from "../internal/error-fingerprint";
 import { buildServerLogEntry } from "../internal/server-log.builder";
 import { redactPii } from "../error-log.sanitize";
-import { roleRefusal, roleRefusedException } from "../../../common/f03-role-refusal";
 
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -21,17 +20,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
     private readonly floodGuard: ErrorFloodGuard,
   ) {}
 
-  catch(thrown: unknown, host: ArgumentsHost): void {
+  catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const res: any = ctx.getResponse();
     const req: any = ctx.getRequest();
-
-    // F03 kısıtlı profil: veritabanı rolünün reddi sunucu hatası değildir; açık 403 döner.
-    const refusal = roleRefusal(thrown);
-    const exception = refusal === null ? thrown : roleRefusedException();
-    if (refusal !== null && this.floodGuard.shouldPersist(`F03_ROLE_DENIED|${refusal}`)) {
-      this.fallback.warn(`F03_ROLE_DENIED ${req?.method ?? ""} ${redactPii(req?.url) ?? ""}: ${refusal}`);
-    }
 
     const isHttp = exception instanceof HttpException;
     const status = isHttp ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;

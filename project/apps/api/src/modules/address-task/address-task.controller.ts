@@ -11,7 +11,7 @@ import {
   ForbiddenException,
   Optional,
 } from '@nestjs/common';
-import { CaseViewScoped, CaseViewScopedBy, CaseViewScopedByObject } from '../case/case-view-scope.guard';
+import { CaseViewScoped } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { AddressTaskService, CompleteTaskParams } from './address-task.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -152,7 +152,6 @@ export class AddressTaskController {
    *          geçirilir → borçlu o dosyanın borçlusu (CaseDebtor) değilse 400. Scheduler ve
    *          triggerAddressWorkflowForCase servisi doğrudan çağırır ve bu bayrağı geçmez.
    */
-  @CaseViewScopedBy('body') // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post('create')
   @HttpCode(HttpStatus.CREATED)
   async createTask(
@@ -183,7 +182,6 @@ export class AddressTaskController {
    * @remarks Çağıran: api.ts#triggerAddressWorkflow. Tenant=auth context;
    *          body.tenantId gelirse auth ile eşleşmeli (yoksa 403).
    */
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post('case/:caseId/trigger-address-workflow')
   @HttpCode(HttpStatus.OK)
   async triggerAddressWorkflow(
@@ -203,7 +201,6 @@ export class AddressTaskController {
    * Görev durumunu güncelle
    * @remarks Çağıran: api.ts (görev durum güncelleme). Tenant=auth context (sahiplik guard'ı).
    */
-  @CaseViewScopedByObject('addressTask', 'taskId') // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post(':taskId/status')
   @HttpCode(HttpStatus.OK)
   async updateTaskStatus(
@@ -219,7 +216,6 @@ export class AddressTaskController {
    * Görevi tamamla
    * @remarks Çağıran: api.ts#completeAddressTask. Tenant=auth context (sahiplik guard'ı).
    */
-  @CaseViewScopedByObject('addressTask', 'taskId') // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post(':taskId/complete')
   @HttpCode(HttpStatus.OK)
   async completeTask(
@@ -235,7 +231,6 @@ export class AddressTaskController {
    * Görevi iptal et
    * @remarks Çağıran: api.ts#cancelAddressTask. Tenant=auth context (sahiplik guard'ı).
    */
-  @CaseViewScopedByObject('addressTask', 'taskId') // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post(':taskId/cancel')
   @HttpCode(HttpStatus.OK)
   async cancelTask(
@@ -252,7 +247,6 @@ export class AddressTaskController {
    * @remarks Çağıran: api.ts (görev başarısız). Tenant=auth context (sahiplik guard'ı).
    *          Scheduler aynı servis metodunu tenantId'siz çağırır (sistem bağlamı).
    */
-  @CaseViewScopedByObject('addressTask', 'taskId') // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post(':taskId/fail')
   @HttpCode(HttpStatus.OK)
   async failTask(
@@ -269,7 +263,6 @@ export class AddressTaskController {
    * Adresler zaten alınmış, görev manuel olarak kapatılıyor
    * @remarks Çağıran: api.ts#confirmAddressTaskReceived. Tenant=auth context (sahiplik guard'ı).
    */
-  @CaseViewScopedByObject('addressTask', 'taskId') // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post(':taskId/confirm-received')
   @HttpCode(HttpStatus.OK)
   async confirmReceived(
@@ -303,7 +296,6 @@ export class AddressTaskController {
    * @remarks Çağıran: api.ts#notifyAddressReceived. Tenant=auth context;
    *          body.tenantId gelirse auth ile eşleşmeli (yoksa 403).
    */
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post('case/:caseId/debtor/:debtorId/address-received')
   @HttpCode(HttpStatus.OK)
   async addressReceived(

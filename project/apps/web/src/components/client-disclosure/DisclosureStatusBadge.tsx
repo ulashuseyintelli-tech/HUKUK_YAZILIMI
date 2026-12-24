@@ -14,25 +14,12 @@ const STATUS_PRESENTATION: Record<OfficeDisclosureStatus, { label: string; class
   REVERSED: { label: 'Ters kayıt', className: 'bg-orange-100 text-orange-800' },
 };
 
-/** F09 K1: gönderimi kapatılan sürüm de `CANCELLED` durumundadır; ama iptal edilmedi, e-postası gitmiş olabilir. */
-const SEND_CLOSED_PRESENTATION = { label: 'Gönderimi kapatıldı', className: 'bg-gray-100 text-gray-700' };
-
-/** F09 Y-37: gönderim hata verdi ama e-postanın gitmediği kanıtlı değil. */
-const DELIVERY_UNVERIFIED_PRESENTATION = { label: 'Teslim doğrulanamadı', className: 'bg-amber-100 text-amber-800' };
-
-/** Ayrımı sunucu yapar; alan ortak okuma tipinde henüz olmadığı için savunmalı okunur. */
-export const isDisclosureDeliveryUnverified = (item: { readonly status: OfficeDisclosureStatus | null }): boolean =>
-  item.status === 'SEND_FAILED' && (item as { deliveryUnverified?: unknown }).deliveryUnverified === true;
-
 export function getOfficeDisclosureStatusLabel(status: OfficeDisclosureStatus): string {
   return STATUS_PRESENTATION[status].label;
 }
 
-export function DisclosureStatusBadge({ status, sendClosed = false, deliveryUnverified = false }: {
-  status: OfficeDisclosureStatus; sendClosed?: boolean; deliveryUnverified?: boolean;
-}) {
-  const presentation = sendClosed ? SEND_CLOSED_PRESENTATION
-    : deliveryUnverified ? DELIVERY_UNVERIFIED_PRESENTATION : STATUS_PRESENTATION[status];
+export function DisclosureStatusBadge({ status }: { status: OfficeDisclosureStatus }) {
+  const presentation = STATUS_PRESENTATION[status];
   return (
     <span
       className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${presentation.className}`}

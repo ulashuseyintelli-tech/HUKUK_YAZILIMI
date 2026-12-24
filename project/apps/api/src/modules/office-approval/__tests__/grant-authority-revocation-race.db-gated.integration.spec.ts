@@ -148,8 +148,6 @@ describeWithDisposableDb('K4-2..4 — yetki verme / erişim açma yazıları yet
     const targetCl = await prisma.caseLawyer.create({
       data: { caseId: legalCase.id, lawyerId: target.lawyerId, casePermissions: {} },
     });
-    // Portal hesabını açan yetkili müvekkilin dosyasında görevlidir (Y-18).
-    for (const { lawyerId } of [partner, delegate]) await prisma.caseLawyer.create({ data: { caseId: legalCase.id, lawyerId } });
     const client = await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `CI K42 muvekkil ${label}` } as never });
     const caseClient = await prisma.caseClient.create({ data: { caseId: legalCase.id, clientId: client.id } });
 

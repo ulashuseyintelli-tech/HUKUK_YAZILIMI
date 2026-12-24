@@ -5,6 +5,7 @@
  * AYNI merkezi etiketi tüketir (parity); bilinmeyen status raw sızdırmaz; debit/credit/running
  * davranışı BU PATCH'te değişmez (yalnız note alanı).
  */
+import * as fs from 'fs';
 import { ClientStatementService } from '../client-statement.service';
 
 const RAW_ENUMS = ['PENDING', 'SENT', 'REMINDED', 'PARTIAL', 'RECEIVED', 'PAID', 'LAWYER_PAID', 'OVERDUE'];
@@ -50,7 +51,6 @@ describe('W4-ACT02A expenseRequestNote — client-safe Türkçe etiket', () => {
 
   it('client-level ve case-level AYNI merkezi üreticiyi kullanır (kaynak-kod parity kilidi)', () => {
     // İkinci bir mapping/inline şablon geri gelirse bu test kırılır.
-    const fs = require('fs');
     const src = fs.readFileSync(require.resolve('../client-statement.service.ts'), 'utf8');
     const calls = (src.match(/this\.expenseRequestNote\(/g) || []).length;
     expect(calls).toBe(2); // tam iki tüketici: collectClientLevel + collect

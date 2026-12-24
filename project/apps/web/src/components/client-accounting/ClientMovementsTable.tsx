@@ -27,7 +27,6 @@ import {
 } from '@/lib/api/client-accounting';
 import { AccountingPanel } from './AccountingPanel';
 import { AccountingTable } from './AccountingTable';
-import { readRefusalText } from './read-refusal';
 
 const MOV_PAGE_SIZE = 25;
 
@@ -40,7 +39,6 @@ const GROUP_LABEL: Record<MovementScopeGroup, string> = {
 const SOURCE_TYPE_LABEL: Record<MovementSourceType, string> = {
   EXPENSE_REQUEST: 'Müvekkilden Masraf Talep Edildi',
   EXPENSE_PAYMENT: 'Masraf Tahsil Edildi',
-  EXPENSE_PAYMENT_REVERSAL: 'Masraf Tahsilatı Geri Alındı',
   CLIENT_PAYOUT: 'Müvekkile Ödeme Yapıldı',
   COLLECTION_DISPOSITION: 'Müvekkile Borç Oluştu',
   COLLECTION: 'Borçludan Tahsilat Geldi',
@@ -66,7 +64,6 @@ const STATUS_LABEL: Record<string, string> = {
   CREDIT: 'Alacak',
   ADJUST: 'Düzeltme',
   REFUND: 'İade',
-  REVERSED: 'Geri alındı',
 };
 
 /** Kaynak kayıt referansı (ileride satır→kart link'i için): kısa id + tam id title'da. */
@@ -252,9 +249,6 @@ export function ClientMovementsTable({ clientId, currency = 'TRY', cases, classN
             Birleşik hareket görünümüdür; tek bir yürüyen bakiye değildir. <strong>Dosya geneli</strong> satırlar
             (borçlu tahsilatı, masraf/avans hareketi) çoklu alacaklıda doğrudan müvekkile atfedilmez.
           </p>
-          {data?.expensePaymentReversalsUnavailable && (
-            <p role="note" className="text-[11px] text-amber-700">Ödeme geri alma bilgisi bu kurulumda okunamıyor; geri alınmış bir tahsilat bu listede ayrıca görünmez.</p>
-          )}
         </div>
       }
     >
@@ -265,7 +259,7 @@ export function ClientMovementsTable({ clientId, currency = 'TRY', cases, classN
       ) : movQ.isError ? (
         <div className="flex items-center gap-2 px-4 py-6 text-sm text-red-600">
           <AlertCircle className="h-4 w-4" />
-          <span>{readRefusalText(movQ.error, 'Hareketler yüklenemedi.')}</span>
+          <span>Hareketler yüklenemedi.</span>
         </div>
       ) : !data || data.items.length === 0 ? (
         <div className="px-4 py-6 text-center text-sm text-gray-500">

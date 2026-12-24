@@ -19,7 +19,6 @@ import { UyapAuthorityStaleError } from './authority/uyap-authority-stale.error'
 // yalniz case-seviyesi bir on-kosuldur, actor-specific authority SAYILMAZ.
 import { TriggerHacizAuthorizationService } from './authority/trigger-haciz-authorization.service';
 import { UyapAuthorityFactProvider, UYAP_AUTHORITY_FACT_KEYS } from './authority/uyap-authority-fact.provider';
-import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service'; // K-EK-09
 
 /**
  * UYAP Entegrasyon Servisi
@@ -189,8 +188,6 @@ export class UyapService {
     // (vekalet + geçerli avukat ataması). @Optional yalnız doğrudan-constructor test yüzeyi içindir; production DI'da
     // UyapModule.providers her zaman verir. Yoksa gönderim fail-closed reddedilir (assertSubmitAuthorityStillValid).
     @Optional() private readonly submitAuthorityFacts?: UyapAuthorityFactProvider,
-    // K-EK-09: dosya görünüm kapsamı (sayaçlar + müvekkil düzeyi vekâlet sorusu). Bayrak açık + servis yok → 403 (fail-closed).
-    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   /**
@@ -333,24 +330,6 @@ export class UyapService {
       daysRemaining: result.daysRemaining,
       poaId: result.poa?.id,
     };
-  }
-
-  /**
-   * K-EK-09: `GET /uyap/poa/validate` — vekâlet sorusu müvekkil düzeyindedir. Dosya görünüm kapsamı açıkken yalnız aktörün
-   * gördüğü bir dosyanın müvekkili için yanıtlanır; aksi hâlde var olmayan müvekkille AYNI yanıt döner (vekâlet varlığı, kalan
-   * gün ve kayıt kimliği sızmaz). Büro geneli izin ve kapalı bayrak → bugünkü davranış. Gönderim kapıları bunu kullanmaz.
-   * @remarks Çağıran: UyapController.validatePoa().
-   */
-  async validatePowerOfAttorneyForActor(clientId: string, lawyerId: string, tenantId: string, actorUserId?: string): Promise<PoaValidationResult> {
-    const scope = await requireCaseViewScope(this.caseViewScope)?.scopeWhere(tenantId, actorUserId);
-    if (scope && clientId && lawyerId) {
-      const visible = await this.prisma.case.findFirst({
-        where: { tenantId, caseClients: { some: { clientId } }, AND: [scope] },
-        select: { id: true },
-      });
-      if (!visible) return { ...POA_SCOPE_NOT_EVALUATED, isValid: false, message: 'Geçerli vekalet bulunamadı' };
-    }
-    return this.validatePowerOfAttorney(clientId, lawyerId, tenantId);
   }
 
   /**
@@ -1482,9 +1461,7 @@ export class UyapService {
   // DEĞİL). Eksik/boş/whitespace tenantId → fail-closed sıfır sonuç, Prisma'ya HİÇ ulaşılmaz;
   // undefined tenant filtresinin Prisma tarafından sessizce yoksayılmasına güvenilmez. Tenant-scoped
   // eşitlik filtresi legacy tenantId=NULL kayıtları doğal olarak dışlar (SQL NULL eşitlik semantiği).
-  // K-EK-09: dosya görünüm kapsamı açıkken yalnız aktörün gördüğü dosyaların istekleri sayılır; dosyaya bağlanamayan istek
-  // (caseId boş) yalnız büro geneli izinle sayılır. Bayrak kapalı → ek sorgu yok, bugünkü büro sayımı.
-  async getStats(tenantId: string, actorUserId?: string): Promise<{
+  async getStats(tenantId: string): Promise<{
     total: number;
     pending: number;
     success: number;
@@ -1494,22 +1471,14 @@ export class UyapService {
       return { total: 0, pending: 0, success: 0, failed: 0 };
     }
 
-    const visible = await requireCaseViewScope(this.caseViewScope)?.visibleCaseIds(tenantId, actorUserId, await this.requestLogCaseIds(tenantId));
-    const where = { tenantId, ...(visible ? { caseId: { in: [...visible] } } : {}) };
     const [total, pending, success, failed] = await Promise.all([
-      this.prisma.uyapRequestLog.count({ where }),
-      this.prisma.uyapRequestLog.count({ where: { ...where, status: 'PENDING' } }),
-      this.prisma.uyapRequestLog.count({ where: { ...where, status: 'SUCCESS' } }),
-      this.prisma.uyapRequestLog.count({ where: { ...where, status: 'FAILED' } }),
+      this.prisma.uyapRequestLog.count({ where: { tenantId } }),
+      this.prisma.uyapRequestLog.count({ where: { tenantId, status: 'PENDING' } }),
+      this.prisma.uyapRequestLog.count({ where: { tenantId, status: 'SUCCESS' } }),
+      this.prisma.uyapRequestLog.count({ where: { tenantId, status: 'FAILED' } }),
     ]);
 
     return { total, pending, success, failed };
-  }
-
-  /** Büronun UYAP istek kayıtlarında geçen dosya kimlikleri (kapsam süzgecinin girdisi). */
-  private async requestLogCaseIds(tenantId: string): Promise<Array<string | null>> {
-    const rows = await this.prisma.uyapRequestLog.findMany({ where: { tenantId, caseId: { not: null } }, distinct: ['caseId'], select: { caseId: true } });
-    return rows.map((row) => row.caseId);
   }
 
   // ==================== DAVA AÇMA (İLGİLİ DAVALAR) ====================

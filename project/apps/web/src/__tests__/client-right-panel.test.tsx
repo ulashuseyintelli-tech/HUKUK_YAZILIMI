@@ -20,7 +20,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
     ...actual,
     api: {
       getClient: vi.fn(),
-      getClientCases: vi.fn(),
+      getCases: vi.fn(),
       getClientActionCatalog: vi.fn(),
       getClientOperatingSnapshot: vi.fn(),
     },
@@ -29,7 +29,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 
 const apiMock = api as unknown as {
   getClient: ReturnType<typeof vi.fn>;
-  getClientCases: ReturnType<typeof vi.fn>;
+  getCases: ReturnType<typeof vi.fn>;
   getClientActionCatalog: ReturnType<typeof vi.fn>;
   getClientOperatingSnapshot: ReturnType<typeof vi.fn>;
 };
@@ -120,7 +120,7 @@ describe('ClientRightPanel', () => {
     apiMock.getClientOperatingSnapshot.mockResolvedValue({ data: snapshot() });
     apiMock.getClientActionCatalog.mockResolvedValue({ data: visibleActions() });
     apiMock.getClient.mockResolvedValue({ data: client });
-    apiMock.getClientCases.mockResolvedValue({ cases: [], total: 0 });
+    apiMock.getCases.mockResolvedValue({ data: [] });
   });
 
   it('renders snapshot signals and visible action summaries without running commands', async () => {
@@ -135,7 +135,7 @@ describe('ClientRightPanel', () => {
       />,
     );
 
-    await waitFor(() => expect(screen.getByText('Vekâletin süresi dolmak üzere')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('POA expires soon')).toBeTruthy());
 
     expect(apiMock.getClientOperatingSnapshot).toHaveBeenCalledWith('client-1');
     expect(apiMock.getClientActionCatalog).toHaveBeenCalledWith('client-1');
@@ -161,10 +161,10 @@ describe('ClientRightPanel', () => {
     await waitFor(() => expect(screen.getByText('Operasyon paneli')).toBeTruthy());
 
     expect(apiMock.getClient).toHaveBeenCalledWith('client-1');
-    expect(apiMock.getClientCases).toHaveBeenCalledWith('client-1', { limit: 100 });
+    expect(apiMock.getCases).toHaveBeenCalledWith({ clientId: 'client-1', limit: 100 });
     expect(apiMock.getClientOperatingSnapshot).toHaveBeenCalledWith('client-1');
     expect(apiMock.getClientActionCatalog).toHaveBeenCalledWith('client-1');
-    expect(screen.getByText('Salt okunur durum ve işlem özeti')).toBeTruthy();
+    expect(screen.getByText('Read-only durum ve aksiyon özeti')).toBeTruthy();
     expect(screen.getByRole('tablist', { name: /Client workspace sections/i })).toBeTruthy();
     expect(screen.getByRole('tab', { name: /Genel/i }).getAttribute('aria-selected')).toBe('true');
     fireEvent.click(screen.getByRole('tab', { name: /lemler/i }));

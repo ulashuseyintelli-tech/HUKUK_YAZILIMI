@@ -44,7 +44,7 @@ dbDescribe('G1/G2 contacts and O-5 — real Nest DI, JWT, HTTP and disposable Po
   const makeStaff = async (userId: string | null, extra: Record<string, unknown> = {}) => db.staffMember.create({
     data: { tenantId, officeId, userId, firstName: 'Sentetik', lastName: 'Personel', staffType: 'SEKRETER', ...extra },
   });
-  const grant = async (key = G1, extra: Record<string, unknown> = {}) => db.permissionGrant.create({ data: {
+  const grant = async (key: typeof G1 | typeof G2 = G1, extra: Record<string, unknown> = {}) => db.permissionGrant.create({ data: {
     tenantId, subjectUserId: actorId, permissionKey: key, scope: 'GLOBAL', effect: 'ALLOW', grantedByUserId: adminId,
     validFrom: new Date(Date.now() - 60_000), validUntil: new Date(Date.now() + 3_600_000), ...extra,
   } });
@@ -56,24 +56,21 @@ dbDescribe('G1/G2 contacts and O-5 — real Nest DI, JWT, HTTP and disposable Po
     resets: await db.passwordResetToken.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
     audits: await db.auditLog.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
   });
-  const patchOffice = async (body: unknown, id = actorId) => request(server()).patch('/office-contact/office').set(await headers(id)).send(body);
-  const patchStaff = async (body: unknown, id = actorId, target = targetId) => request(server()).patch(`/office-contact/staff/${target}`).set(await headers(id)).send(body);
+  const patchOffice = async (body: object, id = actorId) => request(server()).patch('/office-contact/office').set(await headers(id)).send(body);
+  const patchStaff = async (body: object, id = actorId, target = targetId) => request(server()).patch(`/office-contact/staff/${target}`).set(await headers(id)).send(body);
   const review = async () => request(server()).get(`/staff/${staffId}/account-reopen-review`).set(await headers(adminId));
-  const reopen = async (body: unknown) => request(server()).post(`/staff/${staffId}/account-reopen`).set(await headers(adminId)).send(body);
-  const waitForBlockedRequest = async (blocker: number | null = null) => {
+  const reopen = async (body: object) => request(server()).post(`/staff/${staffId}/account-reopen`).set(await headers(adminId)).send(body);
+  const waitForBlockedRequest = async () => {
     const deadline = Date.now() + 5000;
     while (Date.now() < deadline) {
-      const rows = await db.$queryRaw<Array<{ count: number }>>`SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
-        AND (${blocker}::int IS NULL OR ${blocker}::int = ANY(pg_blocking_pids(pid)))`;
+      const rows = await db.$queryRaw<Array<{ count: number }>>`SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
       if (rows[0].count > 0) return true;
       await new Promise(resolve => setTimeout(resolve, 25));
     }
     return false;
   };
   const closeAccount = async () => {
-    // F04 DELETE bütün ALLOW izinlerini sona erdirir. G1/G2 incelemesi için tarihsel kapalı hesap.
-    await db.user.update({ where: { id: actorId }, data: { isActive: false } });
-    await db.staffMember.update({ where: { id: staffId }, data: { isActive: false } });
+    expect((await request(server()).delete(`/staff/${staffId}`).set(await headers(adminId))).status).toBe(200);
     const re = await request(server()).post(`/staff/${staffId}/reactivate`).set(await headers(adminId)).send(REACTIVATE);
     expect(re.status).toBe(201);
     expect(re.body.data.linkedAccount).toEqual({ exists: true, isActive: false });
@@ -248,65 +245,18 @@ dbDescribe('G1/G2 contacts and O-5 — real Nest DI, JWT, HTTP and disposable Po
     const done = await reopen({ reviewFingerprint: r.body.data.reviewFingerprint, keepGrantIds: [], keepContactGrantIds: [] });
     expect(done.status).toBe(500); expect(await state()).toEqual(before); expect(c.id).toBeTruthy();
   });
-  it.each(['ADMIN', 'STAFF'] as const)('G1 %s waits for departure before locking the actor and rechecks access', async kind => {
-    const writerId = kind === 'ADMIN' ? adminId : actorId;
-    if (kind === 'ADMIN') {
-      await db.lawyer.create({ data: { tenantId, officeId, userId: adminId, lawyerRank: 'PARTNER', name: 'G1', surname: 'Test' } });
-    } else await grant();
-    const removeHeaders = await headers(adminId), patchHeaders = await headers(writerId);
-    const pending: Array<Promise<request.Response>> = [];
-    try {
-      await db.$transaction(async tx => {
-        const waiter = async (holder: number) => {
-          const until = Date.now() + 5000;
-          do {
-            const [row] = await tx.$queryRaw<Array<{ pid: number }>>`
-              SELECT pid FROM pg_locks WHERE NOT granted AND ${holder}::int = ANY(pg_blocking_pids(pid)) LIMIT 1`;
-            if (row) return row.pid;
-            await new Promise(resolve => setTimeout(resolve, 15));
-          } while (Date.now() < until);
-          throw new Error('Expected PostgreSQL lock wait was not observed');
-        };
-        // The DELETE holds Office and waits at Tenant. Its actor and target are still unlocked.
-        const [gate] = await tx.$queryRaw<Array<{ pid: number }>>`
-          SELECT pg_backend_pid() AS pid FROM "Tenant" WHERE id = ${tenantId} FOR NO KEY UPDATE`;
-        pending.push(request(server()).delete(`/staff/${staffId}`).set(removeHeaders).then(r => r));
-        const departure = await waiter(gate.pid);
-        pending.push(request(server()).patch('/office-contact/office').set(patchHeaders).send({ phone: 'after-wait' }).then(r => r));
-        await waiter(departure);
-        // No holder can be waiting on Office with a prior card or account lock.
-        const cards = kind === 'ADMIN'
-          ? await tx.$queryRaw`SELECT id FROM "Lawyer" WHERE "tenantId" = ${tenantId} AND "userId" = ${writerId} FOR UPDATE SKIP LOCKED`
-          : await tx.$queryRaw`SELECT id FROM "StaffMember" WHERE "tenantId" = ${tenantId} AND id = ${staffId} FOR UPDATE SKIP LOCKED`;
-        expect(cards).toHaveLength(1);
-        expect(await tx.$queryRaw`SELECT id FROM "User" WHERE "tenantId" = ${tenantId} AND id = ${writerId} FOR UPDATE SKIP LOCKED`)
-          .toHaveLength(1);
-      }, { timeout: 15000 });
-    } finally { await Promise.allSettled(pending); }
-    const [removed, edited] = await Promise.all(pending);
-    expect(removed.status).toBe(200);
-    expect(edited.status).toBe(kind === 'ADMIN' ? 200 : 403);
-    expect((await db.user.findUniqueOrThrow({ where: { tenantId, id: actorId } })).isActive).toBe(false);
-    expect((await db.office.findUniqueOrThrow({ where: { tenantId } })).phone).toBe(kind === 'ADMIN' ? 'after-wait' : null);
-    expect(await db.auditLog.count({ where: { tenantId, entityType: 'OFFICE', action: 'UPDATE', userId: writerId } }))
-      .toBe(kind === 'ADMIN' ? 1 : 0);
-  });
   it('rechecks a revoked G1 after an observed real User-row lock wait', async () => {
     const g = await grant(); const h = await headers();
-    let release!: () => void, ready!: (pid: number) => void;
-    const gate = new Promise<void>(r => { release = r; }), locked = new Promise<number>(r => { ready = r; });
+    let release!: () => void, ready!: () => void;
+    const gate = new Promise<void>(r => { release = r; }), locked = new Promise<void>(r => { ready = r; });
     const holder = db.$transaction(async tx => {
-      const [row] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid FROM "User" WHERE "id" = ${actorId} FOR UPDATE`;
-      ready(row.pid); await gate;
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${actorId} FOR UPDATE`;
+      ready(); await gate;
       await tx.permissionGrant.update({ where: { id: g.id }, data: { validUntil: new Date() } });
     }, { timeout: 15_000 });
-    const holderPid = await locked;
+    await locked;
     const pending = request(server()).patch('/office-contact/office').set(h).send({ phone: 'must-not-write' }).then(r => r);
-    try {
-      expect(await waitForBlockedRequest(holderPid)).toBe(true);
-      // The contact mutation must already hold the staff row while waiting for the User lock.
-      expect(await db.$queryRaw`SELECT "id" FROM "StaffMember" WHERE "id" = ${staffId} FOR UPDATE SKIP LOCKED`).toEqual([]);
-    } finally { release(); await holder; }
+    try { expect(await waitForBlockedRequest()).toBe(true); } finally { release(); await holder; }
     expect((await pending).status).toBe(403);
     expect((await db.office.findUniqueOrThrow({ where: { id: officeId } })).phone).toBeNull();
     expect(await db.auditLog.count({ where: { tenantId } })).toBe(0);

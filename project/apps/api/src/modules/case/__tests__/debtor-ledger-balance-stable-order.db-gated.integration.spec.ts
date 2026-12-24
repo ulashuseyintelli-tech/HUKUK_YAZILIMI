@@ -105,7 +105,23 @@ describeWithDisposableDb('Borçlu bakiyesi okumaları borçluları kararlı sır
       { key: 'M', createdAt: same, id: 'cd-m' },
       { key: 'K', createdAt: same, id: 'cd-k' },
     ]);
+    await prisma.claimItem.create({
+      data: {
+        tenantId: f.tenantId, caseId: f.caseId, itemType: 'PRINCIPAL', description: 'Önceki kalem',
+        originalAmount: '25.50', demandedAmount: '25.50', amount: '25.50', currency: 'TRY', sortOrder: 0, isAllDebtorsLiable: true,
+      } as never,
+    });
     const balances = await caseService.getDebtorLedgerBalances(f.tenantId, f.caseId);
+    const state = await caseService.getClaimLiabilityState(f.tenantId, f.caseId);
+    expect(state.borclular.map(row => [f.keyOf(row.caseDebtorId), row.etkin])).toEqual([
+      ['P', false], ['K', true], ['M', true], ['Z', true],
+    ]);
+    expect(state.kalemler.map(k => [k.tutar, k.ortakKalan])).toEqual([[25.5, 25.5], [1000, 1000]]);
+    for (const row of balances.borclular) {
+      expect(row.kalemler.map(k => [k.tutar, k.kalan])).toEqual([[25.5, 25.5], [1000, 1000]]);
+    }
+    expect(balances.dosyaKalani).toEqual([{ paraBirimi: 'TRY', kalan: 1025.5 }]);
+    expect(state.dosyaKalani).toEqual(balances.dosyaKalani);
     expect(balances.borclular.map((row) => f.keyOf(row.caseDebtorId))).toEqual(['K', 'M', 'Z']);
   });
 

@@ -7,72 +7,10 @@ import { AuditService } from '../audit/audit.service';
 
 export const NOTIFICATION_HISTORY_AUDIT_PERMISSION = 'client.notification-history.audit' as const;
 
-/** `ADMIN` rolü izne bağlı değildir · `ALLOWED` süren izin · `SCHEDULED` ileri tarihli izin · `DENIED` süren açık ret. */
-export type NotificationHistoryPermissionAccess = 'ADMIN' | 'ALLOWED' | 'SCHEDULED' | 'DENIED' | 'NONE';
-
-export interface NotificationHistoryPermissionRow {
-  readonly userId: string;
-  readonly name: string;
-  readonly isActive: boolean;
-  readonly access: NotificationHistoryPermissionAccess;
-  /** Kişi bütün bildirim geçmişini bugün gerçekten görüyor mu (okuma kapısının kuralı: tek ve etkin büro profili). */
-  readonly effective: boolean;
-  readonly validFrom: Date | null;
-  readonly validUntil: Date | null;
-}
-
 /** Owner-authorized G1 surface only; this does not itself authorize reading notification history. */
 @Injectable()
 export class NotificationHistoryPermissionService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService) {}
-
-  /**
-   * F09 K18 — izin ekranının listesi: büronun etkin kullanıcıları ve süren / planlı izni kalmış öteki hesaplar.
-   * Salt okuma; e-posta, gerekçe ve izni veren kişi dönmez. Kural burada yeniden TANIMLANMAZ: `effective`,
-   * ClientNotificationHistoryAccessService'in okuma kapısının ekrandaki karşılığıdır.
-   * Çağrıldığı yer: NotificationHistoryPermissionController.list → GET /client-notifications/history-audit-permissions.
-   */
-  async list(tenantId: string, actorUserId: string): Promise<NotificationHistoryPermissionRow[]> {
-    if ([tenantId, actorUserId].some(value => typeof value !== 'string' || value.length === 0)) throw new ForbiddenException('NOTIFICATION_HISTORY_ADMIN_REQUIRED');
-    const actor = await this.prisma.user.findFirst({ where: { id: actorUserId, tenantId, isActive: true, role: 'ADMIN' }, select: { id: true } });
-    if (!actor) throw new ForbiddenException('NOTIFICATION_HISTORY_ADMIN_REQUIRED');
-    const now = new Date();
-    const grants = await this.prisma.permissionGrant.findMany({
-      where: {
-        tenantId, permissionKey: NOTIFICATION_HISTORY_AUDIT_PERMISSION, scope: PermissionGrantScope.GLOBAL,
-        OR: [{ validUntil: null }, { validUntil: { gt: now } }],
-      },
-      orderBy: [{ validFrom: 'asc' }, { id: 'asc' }],
-      select: { subjectUserId: true, effect: true, validFrom: true, validUntil: true },
-    });
-    const allowed = [...new Set(grants.filter(grant => grant.effect === 'ALLOW').map(grant => grant.subjectUserId))];
-    const profile = { select: { tenantId: true, isActive: true } } as const;
-    const users = await this.prisma.user.findMany({
-      where: { tenantId, OR: [{ isActive: true, role: { in: ['ADMIN', 'USER'] } }, { id: { in: allowed } }] },
-      orderBy: [{ name: 'asc' }, { surname: 'asc' }, { id: 'asc' }],
-      select: { id: true, name: true, surname: true, role: true, isActive: true, lawyer: profile, staffMember: profile },
-    });
-    return users.map(user => {
-      const own = grants.filter(grant => grant.subjectUserId === user.id);
-      const current = own.filter(grant => grant.validFrom <= now);
-      const allow = current.filter(grant => grant.effect === 'ALLOW');
-      const planned = own.filter(grant => grant.effect === 'ALLOW' && grant.validFrom > now);
-      const access: NotificationHistoryPermissionAccess = user.role === 'ADMIN' ? 'ADMIN'
-        : current.some(grant => grant.effect === 'DENY') ? 'DENIED'
-        : allow.length ? 'ALLOWED' : planned.length ? 'SCHEDULED' : 'NONE';
-      // Birden çok süren izin varsa ekranda en geç biten (süresiz olan) gösterilir.
-      const shown = access === 'ALLOWED' ? allow : access === 'SCHEDULED' ? planned : [];
-      const longest = shown.reduce<(typeof shown)[number] | null>((best, grant) =>
-        !best || (best.validUntil && (!grant.validUntil || grant.validUntil > best.validUntil)) ? grant : best, null);
-      const profiles = [user.lawyer, user.staffMember].filter(row => row !== null);
-      const readable = profiles.length === 1 && profiles[0].isActive && profiles[0].tenantId === tenantId;
-      return {
-        userId: user.id, name: `${user.name} ${user.surname}`.trim(), isActive: user.isActive, access,
-        effective: user.isActive && (access === 'ADMIN' || (access === 'ALLOWED' && user.role === 'USER' && readable)),
-        validFrom: longest?.validFrom ?? null, validUntil: longest?.validUntil ?? null,
-      };
-    });
-  }
 
   /** Caller: NotificationHistoryPermissionController.grant; JWT identity supplies tenant and actor. */
   async grant(tenantId: string, actorUserId: string, subjectUserId: string, body: unknown) {

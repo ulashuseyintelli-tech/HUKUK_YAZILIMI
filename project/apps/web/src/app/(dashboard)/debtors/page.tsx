@@ -33,7 +33,6 @@ import {
   DebtorRiskLevel,
 } from "@/types/debtor";
 import { NewDebtorModal } from "@/components/debtor/NewDebtorModal";
-import { addressSourceLabel, verificationLabel, verificationNote } from "@/components/debtor/address-source";
 import { buildDebtorQuery } from "@/lib/debtor-query";
 
 const PAGE_SIZE = 25; // PR-D3: sunucu tarafı sayfa boyutu
@@ -50,21 +49,6 @@ const DEBTOR_MISSING_LABELS: Record<string, string> = {
 };
 const debtorMissingTooltip = (codes?: string[]) =>
   (codes || []).map((c) => DEBTOR_MISSING_LABELS[c] || c).join(", ");
-
-/**
- * Borçluyu görmek ile değiştirmek ayrı kapsamdadır. Sunucu kapsam dışı borçlu ile silinmiş borçluya aynı 404'ü
- * ("Borçlu bulunamadı") verir; ekranda açık borçluda bu ileti yerine iki olası neden yazılır. Diğer hatalar
- * ("Adres bulunamadı" 404'ü dahil) olduğu gibi geçer.
- */
-async function debtorWrite<T>(request: Promise<T>): Promise<T> {
-  try {
-    return await request;
-  } catch (error) {
-    const { status, message } = (error ?? {}) as { status?: number; message?: string };
-    if (status !== 404 || message !== "Borçlu bulunamadı") throw error;
-    throw new Error("Bu borçlu değiştirilemedi: kayıt silinmiş olabilir ya da görebildiğiniz bir dosyaya bağlı değil. Listeyi yenileyip yeniden deneyin.");
-  }
-}
 
 export default function DebtorsPage() {
   const searchParams = useSearchParams();
@@ -220,7 +204,7 @@ export default function DebtorsPage() {
 
     setDeleting(debtor.id);
     try {
-      await debtorWrite(api.delete(`/debtors/${debtor.id}`));
+      await api.delete(`/debtors/${debtor.id}`);
       refetchDebtors(); // server-side: mevcut sayfayı yeniden çek (toplam/sayfa doğru kalsın)
     } catch (e: any) {
       alert(e.message || "Borçlu silinemedi");
@@ -774,10 +758,13 @@ const CANONICAL_TO_ADDRESS_TYPE: Record<string, string> = {
 };
 const canonicalToAddressType = (type?: string) => CANONICAL_TO_ADDRESS_TYPE[type || ""] || "TEBLIGAT";
 
-/** Adres kaynağının listedeki adı: elle girişte Müvekkil / Manuel, ötekilerde kaynağın kendi adı. */
-const listSourceLabel = (addr: DebtorAddress): string => {
-  if (!addr.source || addr.source === "USER_INPUT") return addr.addressCategory === "DECLARED_CLIENT" ? "Müvekkil" : "Manuel";
-  return addr.source === "MERNIS" ? "MERNİS" : addressSourceLabel(addr.source);
+/** Adres kaynağı insan-okunur: Müvekkil / MERNİS / Sistem / Manuel. */
+const addressSourceLabel = (addr: DebtorAddress): string => {
+  if (addr.addressCategory === "DECLARED_CLIENT") return "Müvekkil";
+  const s = addr.source;
+  if (s === "MERNIS") return "MERNİS";
+  if (!s || s === "USER_INPUT") return "Manuel";
+  return "Sistem";
 };
 
 type AddressForm = {
@@ -866,9 +853,9 @@ function AddressManager({
         isMernis: form.isMernis,
       };
       if (editingId) {
-        await debtorWrite(api.put(`/debtors/${debtorId}/addresses/${editingId}`, payload));
+        await api.put(`/debtors/${debtorId}/addresses/${editingId}`, payload);
       } else {
-        await debtorWrite(api.post(`/debtors/${debtorId}/addresses`, payload));
+        await api.post(`/debtors/${debtorId}/addresses`, payload);
       }
       await refetch();
       cancelForm();
@@ -885,7 +872,7 @@ function AddressManager({
     setBusy(true);
     setErr("");
     try {
-      await debtorWrite(api.delete(`/debtors/${debtorId}/addresses/${addr.id}`));
+      await api.delete(`/debtors/${debtorId}/addresses/${addr.id}`);
       await refetch();
     } catch (e: any) {
       setErr(e.response?.data?.message || e.message || "Adres silinemedi");
@@ -899,7 +886,7 @@ function AddressManager({
     setBusy(true);
     setErr("");
     try {
-      await debtorWrite(api.post(`/debtors/${debtorId}/addresses/${addr.id}/set-primary`));
+      await api.post(`/debtors/${debtorId}/addresses/${addr.id}/set-primary`);
       await refetch();
     } catch (e: any) {
       setErr(e.response?.data?.message || e.message || "Birincil adres ayarlanamadı");
@@ -942,14 +929,11 @@ function AddressManager({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
                       <span className="text-xs bg-gray-200 px-1.5 py-0.5 rounded">{addressTypeLabel(canonicalToAddressType(addr.type))}</span>
-                      <span className="text-xs bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">{listSourceLabel(addr)}</span>
+                      <span className="text-xs bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">{addressSourceLabel(addr)}</span>
                       {addr.verified ? (
-                        <span className="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded">✓ {verificationLabel(addr)}</span>
+                        <span className="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded">✓ Doğrulandı</span>
                       ) : (
                         <span className="text-xs bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded">Doğrulanmadı</span>
-                      )}
-                      {verificationNote(addr) && (
-                        <span className="text-xs text-gray-500">{verificationNote(addr)}</span>
                       )}
                       {addr.isPrimary && <span className="text-xs bg-primary/10 text-primary px-1.5 py-0.5 rounded">Birincil</span>}
                     </div>
@@ -1142,7 +1126,7 @@ function DebtorDetailModal({ debtor, onClose, onUpdate, onDelete }: DebtorDetail
       }
 
       // PR-U5: confirmSimilarNameUpdate transient → backend "Benzerliğe rağmen güncelle" review'ını geçer.
-      const res = await debtorWrite(api.put<Debtor>(`/debtors/${debtor.id}`, { ...payload, confirmSimilarNameUpdate: opts.confirmSimilarNameUpdate }));
+      const res = await api.put<Debtor>(`/debtors/${debtor.id}`, { ...payload, confirmSimilarNameUpdate: opts.confirmSimilarNameUpdate });
       onUpdate(res.data);
       setIsEditing(false);
     } catch (e: any) {
@@ -1158,7 +1142,7 @@ function DebtorDetailModal({ debtor, onClose, onUpdate, onDelete }: DebtorDetail
     if (!confirm("Bu borçluyu silmek istediğinize emin misiniz?")) return;
     setDeleting(true);
     try {
-      await debtorWrite(api.delete(`/debtors/${debtor.id}`));
+      await api.delete(`/debtors/${debtor.id}`);
       onDelete();
     } catch (e: any) {
       setError(e.message || "Silme başarısız");

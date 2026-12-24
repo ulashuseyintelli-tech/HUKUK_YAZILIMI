@@ -1,14 +1,12 @@
-import { Controller, Get, Post, Body, Param, Query, UseGuards, Req, Optional, NotFoundException } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, Query, UseGuards, Req, Optional } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { Request } from 'express';
-import { ExpenseBlockStatus, Prisma } from '@prisma/client';
+import { ExpenseBlockStatus } from '@prisma/client';
 import { ExpenseBlockReasonService } from './expense-block-reason.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { EXPENSE_VIEW_ALL_KEY, assertCaseExpensesVisible, expenseCaseLinkWhere, isExpenseViewScopeEnabled } from '../expense-request/expense-view-scope';
+import { assertCaseExpensesVisible } from '../expense-request/expense-view-scope';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
-import { CaseViewScoped, CaseViewScopedByObject } from '../case/case-view-scope.guard';
-import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import {
   CreateExpenseBlockReasonDto,
   TransitionExpenseBlockReasonDto,
@@ -31,62 +29,31 @@ export class ExpenseBlockReasonController {
     private readonly service: ExpenseBlockReasonService,
     @Optional() private readonly prisma?: PrismaService,
     @Optional() private readonly workScope?: WorkScopePermissionService,
-    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   /**
    * Savunma kaydı oluştur (OPEN)
    * POST /expense-block-reasons/case/:caseId
    */
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post('case/:caseId')
   async create(
     @Req() req: AuthRequest,
     @Param('caseId') caseId: string,
     @Body() dto: CreateExpenseBlockReasonDto,
   ) {
-    // K-EK-09: okuma ucunun masraf kapısı (S2) yazımda da aranır.
-    await assertCaseExpensesVisible(this.prisma as never, this.workScope as never, req.user.tenantId, caseId, req.user.id);
-    return this.service.create(req.user.tenantId, caseId, req.user.id, dto, await this.requestCaseFilter(req.user.tenantId, req.user.id));
-  }
-
-  /**
-   * K-EK-09: gövdedeki masraf talebinin aranacağı dosyalar: dosya ve masraf görünüm kapsamının kesişimi. Kapsam dışı dosyanın
-   * talebi olmayan taleple aynı 404'ü alır (varlık sızmaz). Bayraklar kapalı → süzgeç ve ek sorgu yok. Çağıran: create.
-   */
-  private async requestCaseFilter(tenantId: string, userId: string): Promise<Prisma.CaseWhereInput | undefined> {
-    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, userId);
-    if (!isExpenseViewScopeEnabled()) return caseFilter;
-    if ((await this.workScope?.resolve(this.prisma as never, tenantId, userId, EXPENSE_VIEW_ALL_KEY)) === 'ALLOW') return caseFilter;
-    return { AND: [caseFilter ?? {}, expenseCaseLinkWhere(tenantId, userId)] };
-  }
-
-  /**
-   * K-EK-09: çözme / iptal de okuma ucunun masraf kapısını (S2) arar; masraflarını göremediği dosyanın gerekçesi olmayan kayıtla
-   * aynı 404'ü alır. Bayrak kapalı → ek sorgu yok. Çağıranlar: resolve, cancel.
-   */
-  private async assertReasonExpensesVisible(tenantId: string, userId: string, id: string): Promise<void> {
-    if (!isExpenseViewScopeEnabled()) return;
-    const reason = await this.prisma?.expenseBlockReason.findFirst({ where: { id, tenantId }, select: { caseId: true } });
-    try {
-      await assertCaseExpensesVisible(this.prisma as never, this.workScope as never, tenantId, reason?.caseId, userId);
-    } catch (error) {
-      throw error instanceof NotFoundException ? new NotFoundException('Blok gerekçesi bulunamadı') : error;
-    }
+    return this.service.create(req.user.tenantId, caseId, req.user.id, dto);
   }
 
   /**
    * Gerekçeyi çöz (OPEN → RESOLVED)
    * POST /expense-block-reasons/:id/resolve
    */
-  @CaseViewScopedByObject('expenseBlockReason', 'id') // K-EK-09: dosya kayıttan çözülür (kapsam dışı / yok aynı 404)
   @Post(':id/resolve')
   async resolve(
     @Req() req: AuthRequest,
     @Param('id') id: string,
     @Body() body: TransitionExpenseBlockReasonDto,
   ) {
-    await this.assertReasonExpensesVisible(req.user.tenantId, req.user.id, id);
     return this.service.resolve(req.user.tenantId, id, req.user.id, body.note);
   }
 
@@ -94,14 +61,12 @@ export class ExpenseBlockReasonController {
    * Gerekçeyi iptal et (OPEN → CANCELLED) — silinmez
    * POST /expense-block-reasons/:id/cancel
    */
-  @CaseViewScopedByObject('expenseBlockReason', 'id') // K-EK-09: dosya kayıttan çözülür (kapsam dışı / yok aynı 404)
   @Post(':id/cancel')
   async cancel(
     @Req() req: AuthRequest,
     @Param('id') id: string,
     @Body() body: TransitionExpenseBlockReasonDto,
   ) {
-    await this.assertReasonExpensesVisible(req.user.tenantId, req.user.id, id);
     return this.service.cancel(req.user.tenantId, id, req.user.id, body.note);
   }
 

@@ -20,7 +20,7 @@ import {
  * 
  * Tests:
  * Property 1: canApply21_2 Flag Consistency
- * Property 2: Source Label Never Verifies
+ * Property 2: Verified Flag Based on Source
  * Property 3: Priority Order for Individual Debtors
  * Property 4: Priority Order for Company Debtors
  * Property 5: Service Attempt Address Recording
@@ -125,56 +125,37 @@ describeDb('AddressService Property Tests', () => {
   });
 
   // ============================================
-  // Property 2: Source Label Never Verifies
+  // Property 2: Verified Flag Based on Source
   // ============================================
-  // FINAL R03 düzeltmesi 2-C (Y-30): beklenti DEĞİŞTİ. Önceki beklenti "MERNIS / MERSIS / UYAP kaynağı adresi kendiliğinden
-  // doğrular" idi; kaynağı kullanıcı yazar, kurum yanıtı değildir. Yazılan satır sahte istemcide yakalanır (veri tabanı değişmez).
-  describe('Property 2: Source Label Never Verifies', () => {
-    const allSources = Object.values(AddressSource);
-    const withStored = (stored: object) => {
-      const written: any[] = [];
-      const db = {
-        debtor: { findFirst: async () => ({ id: 'd1' }) },
-        debtorAddress: {
-          count: async () => 0,
-          findFirst: async ({ where }: any) => (where.addressHash ? null : { id: 'a1', debtorId: 'd1', riskFlags: [], ...stored }),
-          create: async ({ data }: any) => (written.push(data), { id: 'a1', ...data }),
-          update: async ({ data }: any) => (written.push(data), { id: 'a1', ...stored, ...data }),
-        },
-      };
-      const audit = { log: jest.fn() };
-      const notify = { notifyFieldGroupChanges: jest.fn() };
-      return { written, target: new AddressService(db as any, {} as any, audit as any, notify as any) };
-    };
+  describe('Property 2: Verified Flag Based on Source', () => {
+    // Only MERNIS, MERSIS, UYAP are trusted in the actual implementation
+    const trustedSources: AddressSource[] = ['MERNIS', 'MERSIS', 'UYAP'];
+    const untrustedSources: AddressSource[] = ['USER_INPUT', 'CLIENT', 'CONTRACT', 'CROSS_FILE', 'TICARET_SICILI'];
 
-    it.each(allSources)('create with source %s writes an unverified address', async (source) => {
-      const { written, target } = withStored({});
-      await target.create('t1', 'd1', { type: 'MERNIS', source, street: 'Test Sokak No:1', city: 'İstanbul' });
-      expect(written).toEqual([expect.objectContaining({ source, verified: false, verifiedAt: null })]);
+    it('trusted sources should auto-verify addresses', () => {
+      fc.assert(
+        fc.property(
+          fc.constantFrom(...trustedSources),
+          (source) => {
+            const calculateVerified = (service as any).calculateVerified.bind(service);
+            return calculateVerified(source) === true;
+          }
+        ),
+        { numRuns: 50 }
+      );
     });
 
-    // Beklenti DEĞİŞTİ (dördüncü tur): doğrulanmış satır MERNIS / MERSIS / UYAP* etiketini de alıyordu; kurum yanıtı olmadan
-    // kurum doğrulaması gibi görünürdü. Doğrulanmamış satırda beklenti aynı. Beşinci tur: ticaret sicili ve kurum yazıları da kurumdur.
-    it.each(allSources)('update to source %s never turns a verified row into a registry-labelled one', async (source) => {
-      const at = new Date('2026-01-01T00:00:00.000Z');
-      const registry = !['CONTRACT', 'USER_INPUT', 'CLIENT', 'CROSS_FILE'].includes(source);
-      for (const stored of [{ verified: false, verifiedAt: null }, { verified: true, verifiedAt: at }]) {
-        const { written, target } = withStored({ type: 'MERNIS', source: 'CLIENT', ...stored });
-        const update = target.update('t1', 'a1', { source });
-        if (registry && stored.verified) {
-          await expect(update).rejects.toMatchObject({ status: 400 });
-          expect(written).toEqual([]);
-        } else {
-          await update;
-          expect(written).toEqual([expect.objectContaining({ source, ...stored })]);
-        }
-      }
-    });
-
-    it('explicit verified=true still verifies', async () => {
-      const { written, target } = withStored({ type: 'MERNIS', source: 'CLIENT', verified: false, verifiedAt: null });
-      await target.update('t1', 'a1', { verified: true });
-      expect(written).toEqual([expect.objectContaining({ verified: true, verifiedAt: expect.any(Date) })]);
+    it('untrusted sources should not auto-verify addresses', () => {
+      fc.assert(
+        fc.property(
+          fc.constantFrom(...untrustedSources),
+          (source) => {
+            const calculateVerified = (service as any).calculateVerified.bind(service);
+            return calculateVerified(source) === false;
+          }
+        ),
+        { numRuns: 50 }
+      );
     });
   });
 

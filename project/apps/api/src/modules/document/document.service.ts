@@ -4,7 +4,6 @@ import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from "..
 import { TemplateService, DocumentData } from "./template.service";
 import { TDocumentDefinitions } from "pdfmake/interfaces";
 import { resolveClientAddress } from "../client/client-address-resolver";
-import { effectiveClientIdentityNo } from "../client/client-effective-identity";
 
 @Injectable()
 export class DocumentService {
@@ -118,8 +117,7 @@ export class DocumentService {
       } : undefined,
       creditor: {
         name: caseData.client?.name || "Alacaklı",
-        // K-EK-20: birleşik kimlik etkin türden; şirkete dönmüş kayıtta eski TCKN basılmaz.
-        identityNo: (caseData.client && effectiveClientIdentityNo(caseData.client)) || undefined,
+        identityNo: caseData.client?.identityNo || undefined,
         // CLIENT-DOCUMENT-ADDRESS-OUTPUT-DEFECT-R01 (kök neden düzeltmesi) →
         // CLIENT-ARC-07-OFFICIAL-CONSUMER-ADAPTER-I07 (kaynak-otorite retarget'ı, owner GO):
         // artık ORTAK `resolveClientAddress()` kullanılır — yapısal ClientAddress satırı

@@ -26,6 +26,7 @@ const REPORT_TYPES = [
   { id: 'collection', name: 'Tahsilat Raporu' },
   { id: 'client', name: 'Müvekkil Raporu' },
   { id: 'risk', name: 'Risk Analiz Raporu' },
+  { id: 'performance', name: 'Performans Raporu' },
   { id: 'expiring-poa', name: 'Vekalet Uyarı Raporu' },
 ];
 
@@ -81,6 +82,18 @@ export function ScheduledReports() {
           isActive: true,
           lastRun: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString(),
           nextRun: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+        },
+        {
+          id: '2',
+          name: 'Aylık Performans Raporu',
+          reportType: 'performance',
+          schedule: 'monthly',
+          dayOfMonth: 1,
+          time: '08:00',
+          recipients: ['admin@example.com', 'manager@example.com'],
+          isActive: true,
+          lastRun: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(),
+          nextRun: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
         },
       ]);
     } finally {
@@ -286,14 +299,11 @@ export function ScheduledReports() {
                     </span>
                   </div>
                   <p className="text-sm text-gray-500 mt-1">
-                    {report.reportType === 'performance'
-                      ? 'Kullanımdan kaldırılan rapor türü'
-                      : REPORT_TYPES.find(t => t.id === report.reportType)?.name}
+                    {REPORT_TYPES.find(t => t.id === report.reportType)?.name}
                   </p>
                 </div>
                 <div className="flex items-center gap-1">
                   <button
-                    disabled={report.reportType === 'performance' && !report.isActive}
                     onClick={() => toggleActive(report.id)}
                     className={`p-2 rounded-lg ${report.isActive ? 'text-yellow-600 hover:bg-yellow-50' : 'text-green-600 hover:bg-green-50'}`}
                     title={report.isActive ? 'Duraklat' : 'Etkinleştir'}
@@ -301,7 +311,6 @@ export function ScheduledReports() {
                     {report.isActive ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
                   </button>
                   <button
-                    disabled={report.reportType === 'performance'}
                     onClick={() => editReport(report)}
                     className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg"
                   >

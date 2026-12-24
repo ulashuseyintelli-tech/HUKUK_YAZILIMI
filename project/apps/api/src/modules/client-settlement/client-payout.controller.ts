@@ -63,7 +63,6 @@ export class ClientPayoutController {
    * yalnızca artık hiçbir route'tan ULAŞILMAZ.
    */
   @Post()
-  @CaseViewScopedBy('body', 'caseId') // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı = yok, aynı 404)
   async create(@Request() req: AuthRequest, @Body() body: CreateClientPayoutDto) {
     const data = await this.service.requestPayout(req.user.tenantId, body, { userId: req.user.id });
     return { data };
@@ -74,7 +73,6 @@ export class ClientPayoutController {
    * satırı henüz yaratılmaz. Onaylandıktan sonra POST /:approvalRequestId/finalize ile kesinleştirilir.
    */
   @Post('request')
-  @CaseViewScopedBy('body', 'caseId') // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı = yok, aynı 404)
   async request(@Request() req: AuthRequest, @Body() body: CreateClientPayoutDto) {
     const data = await this.service.requestPayout(req.user.tenantId, body, { userId: req.user.id });
     return { data };
@@ -85,7 +83,6 @@ export class ClientPayoutController {
    * mevcut payout create transaction mantığını çalıştırır (advisory lock + taze outstanding recheck).
    */
   @Post(':approvalRequestId/finalize')
-  @CaseViewScopedBy('body', 'caseId') // K-EK-09: gövdedeki dosya; onay talebinin KENDİ dosyası serviste denetlenir
   async finalize(
     @Request() req: AuthRequest,
     @Param('approvalRequestId') approvalRequestId: string,

@@ -1,4 +1,3 @@
-import { OfficeApprovalService } from "../../office-approval/office-approval.service";
 /**
  * H2 — Yetki/rütbe alanları (lawyerRank, defaultPermissions, permissionsLocked,
  * canModifyOtherPermissions) write-path guard'ı.
@@ -35,18 +34,17 @@ const build = (opts: { self?: Record<string, unknown>; actorUser?: unknown } = {
     $transaction: jest.fn(async (cb: any) => cb(prisma)),
   };
   const audit: any = { log: jest.fn().mockResolvedValue(undefined), logInTransaction: jest.fn().mockResolvedValue(undefined) };
-  // H2 sorgu sayısına yanıt projeksiyonundaki ayrı F01 okumasını katma.
-  const approval = new OfficeApprovalService(prisma, audit);
-  jest.spyOn(approval, "isF01ActorAuthorized").mockResolvedValue(false);
-  return { svc: new LawyerService(prisma, audit, approval), prisma, audit };
+  return { svc: new LawyerService(prisma, audit, officeApproval as ConstructorParameters<typeof LawyerService>[2]), prisma, audit };
 };
 
 const ADMIN = { userId: "admin1", role: "ADMIN" };
 const PARTNER_ACTOR = { userId: "p1", role: "USER" };
-const partnerUser = { tenantId: TENANT, isActive: true, lawyer: { tenantId: TENANT, isActive: true, lawyerRank: "PARTNER" } };
+const partnerUser = { tenantId: TENANT, isActive: true, lawyer: { lawyerRank: "PARTNER" } };
 const NONPARTNER_ACTOR = { userId: "u1", role: "USER" };
 const nonPartnerUser = { tenantId: TENANT, isActive: true, lawyer: { lawyerRank: "LAWYER" } };
 const staffUser = { tenantId: TENANT, isActive: true, lawyer: null };
+
+const officeApproval: Pick<ConstructorParameters<typeof LawyerService>[2], 'isF01ActorAuthorized'> = { isF01ActorAuthorized: async () => false };
 
 describe("H2 LawyerService — privileged field guard (lawyerRank/defaultPermissions/permissionsLocked/canModifyOtherPermissions)", () => {
   // ── YETKİLİ: ADMIN ──

@@ -5,8 +5,8 @@
  * `@default(false)` olan sütunu değer verilmese de INSERT'e katar; bu yüzden ekleme 42501 ile 500 dönerdi.
  * Şemada varsayılan veritabanına bırakılınca (`dbgenerated()`) üç sütun INSERT'e girmez, değeri veritabanı yazar.
  *
- * Düzenek: gerçek denetleyici + F01 kapısı + servis (HTTP), tek kullanımlık PostgreSQL ve belgeli F03 haklarının ortak rolü
- * (`f03TestRole`); test izin EKLEMEZ. İstemci, ağacın kendi üretilmiş `@prisma/client` paketidir. Kişiler sentetiktir.
+ * Düzenek: gerçek denetleyici + F01 kapısı + servis (HTTP), tek kullanımlık PostgreSQL ve oturum AÇAMAYAN sentetik rol.
+ * INSERT izni F03 izin listesindeki (politika 06) sütunlarla aynıdır; test izin EKLEMEZ. Kişiler sentetiktir.
  */
 // Gerçek sınır modülü bir kez, kısıtlı kurulumun ortam değerleriyle değerlendirilir.
 jest.mock('../../../common/f03-boundary', () => {
@@ -19,13 +19,13 @@ jest.mock('../../../common/f03-boundary', () => {
   }
 });
 
+import { randomUUID } from 'node:crypto';
 import { ExecutionContext, INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
-import { f03TestRole } from '../../../common/__tests__/f03-test-role';
 import * as policy from '../../../common/f03-boundary';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -40,15 +40,21 @@ if (process.env.CI && !TEST_DB_URL) {
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 
 const MALI = ['canSeeFinance', 'canApproveFinance', 'canPrepareCollectionDisposition'] as const;
+/** F03 izin listesinde (politika 06) personel tablosuna INSERT izni olan sütunlar. Mali üçlü listede YOKTUR. */
+const EKLENEBILIR = [
+  'canApproveDocuments', 'canCreateCase', 'canEditCase', 'canGenerateDocuments', 'canSendNotifications', 'createdAt',
+  'email', 'firstName', 'id', 'isActive', 'isDefaultForNewCases', 'lastName', 'mobilePhone', 'officeId', 'phone',
+  'sortOrder', 'staffType', 'tenantId', 'updatedAt',
+];
 
 describeDb('F03 kısıtlı profil: personel ekleme mali sütunlara yazmaz (gerçek HTTP + PostgreSQL)', () => {
   jest.setTimeout(120_000);
 
-  const full = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
-  const f03 = f03TestRole(full, TEST_DB_URL);
-  const { suffix, role } = f03;
+  const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+  const role = `f03_test_${suffix}`;
   const tenantId = `test-f03-staff-${suffix}`;
   const sql: string[] = [];
+  let full: PrismaClient;
   let restricted: PrismaClient;
   let fullApp: INestApplication;
   let restrictedApp: INestApplication;
@@ -79,8 +85,17 @@ describeDb('F03 kısıtlı profil: personel ekleme mali sütunlara yazmaz (gerç
   });
 
   beforeAll(async () => {
-    await f03.create();
-    const client = new PrismaClient({ datasources: { db: { url: f03.url } }, log: [{ emit: 'event', level: 'query' }] });
+    full = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+    await full.$connect();
+    await full.$executeRawUnsafe(`CREATE ROLE "${role}" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`);
+    await full.$executeRawUnsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
+    await full.$executeRawUnsafe(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO "${role}"`);
+    await full.$executeRawUnsafe(
+      `GRANT INSERT (${EKLENEBILIR.map((column) => `"${column}"`).join(', ')}) ON public."StaffMember" TO "${role}"`,
+    );
+    const url = new URL(TEST_DB_URL);
+    url.searchParams.set('options', `-c role=${role}`);
+    const client = new PrismaClient({ datasources: { db: { url: url.toString() } }, log: [{ emit: 'event', level: 'query' }] });
     client.$on('query', (event) => { sql.push(event.query); });
     restricted = client as unknown as PrismaClient;
     await restricted.$connect();
@@ -101,12 +116,14 @@ describeDb('F03 kısıtlı profil: personel ekleme mali sütunlara yazmaz (gerç
     await restrictedApp?.close();
     await fullApp?.close();
     await restricted?.$disconnect();
-    await full.auditLog.deleteMany({ where: { tenantId } });
+    if (!full) return;
     await full.staffMember.deleteMany({ where: { tenantId } });
     await full.user.deleteMany({ where: { tenantId } });
     await full.office.deleteMany({ where: { tenantId } });
     await full.tenant.deleteMany({ where: { id: tenantId } });
-    await f03.drop();
+    // Rol küme düzeyindedir: izinleri ve kendisi bu koşuyla birlikte kalkar.
+    await full.$executeRawUnsafe(`DROP OWNED BY "${role}"`);
+    await full.$executeRawUnsafe(`DROP ROLE "${role}"`);
     await full.$disconnect();
   });
 

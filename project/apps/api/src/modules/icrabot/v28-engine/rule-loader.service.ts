@@ -14,7 +14,6 @@
  */
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { roleRefusal } from '../../../common/f03-role-refusal';
 import { RuleDefinition } from './engine-runner.service';
 import * as yaml from 'js-yaml';
 import * as fs from 'fs';
@@ -227,8 +226,7 @@ export class RuleLoaderService implements OnModuleInit {
         name: p.name,
         ruleCount: p._count?.rules || 0,
       }));
-    } catch (error) {
-      if (roleRefusal(error)) throw error; // kısıtlı profilde rol reddi "paket yok" gibi görünmez
+    } catch {
       return [];
     }
   }

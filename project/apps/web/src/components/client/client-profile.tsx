@@ -6,7 +6,7 @@
  * REBIND: eski sürüm sahte `'REAL'|'LEGAL'` enum + API hatasında DEMO mock veriye düşüyordu
  * (gerçek entegrasyonu maskeliyordu). Artık kanonik `Client` (@/lib/api/client.types) + YALNIZ gerçek veri:
  *   - api.getClient(id)  → kimlik/iletişim/adres + powerOfAttorneys (POA sekmesi)
- *   - api.getClientCases(clientId) → Dosyalar sekmesi (findOne cases içermez; ortak alacaklı olunan dosyalar dahil)
+ *   - api.getCases({ clientId }) → Dosyalar sekmesi (findOne cases içermez)
  * v1 sekmeleri: Genel · Kimlik & İletişim · Dosyalar · Vekalet · Portal · Bilgi Talepleri ·
  * İstihbarat · Intake · İşlemler · Aktivite. Bilgi Talepleri (ClientInfoRequest) = legacy/email
  * adapter kanalı, İstihbarat/Intake canonical'dır (kör merge yok; bkz. client-info-requests-tab.tsx).
@@ -44,7 +44,6 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { toActionErrorMessage } from '@/lib/action-error';
-import { clientReadDeniedText } from './client-read-denied';
 import type { Client } from '@/lib/api/client.types';
 import { ClientActivityTab } from '@/components/client/client-activity-tab';
 import { ClientActionsTab } from '@/components/client/client-actions-tab';
@@ -69,18 +68,9 @@ interface ClientCaseRow {
   id: string;
   fileNumber?: string | null;
   caseStatus?: string | null;
-  /** FINAL-R01 B13-b-fx: dosyanın para birimi kodu (sunucu satırda döner); tutarlar bu kodla biçimlenir, çevrilmez. */
-  currency?: string | null;
   totalClaim?: number | null;
   totalCollected?: number | null;
-  /** CL-R06: müvekkilin bu dosyadaki rolü (ortak alacaklı etiketi için). */
-  clientRole?: 'ALACAKLI' | 'ORTAK_ALACAKLI' | null;
-  /** D05-3: dosyanın birden çok alacaklısı var; tutarlar "Dosya toplamı" diye etiketlenir (pay hesaplanmaz). */
-  hasMultipleCreditors?: boolean | null;
 }
-
-/** Dosyalar sekmesinin tek istekte okuduğu satır sayısı; sayaçlar bu sınırla KESİLMEZ (sunucu `total`). */
-const CLIENT_CASES_PAGE_LIMIT = 100;
 
 interface ClientPoaRow {
   id: string;
@@ -137,22 +127,8 @@ interface ClientProfileProps {
   clientId: string;
 }
 
-/**
- * FINAL-R01 B13-b-fx — dosya satırı tutarı dosyanın KENDİ para birimi koduyla biçimlenir (çeviri / toplama yok).
- * Kod gelmeyen satır bugünkü gibi TL biçimindedir. Tanınmayan kod TL simgesine DÜŞMEZ: tutar koduyla birlikte yazılır.
- */
-const fmtCaseAmount = (n?: number | null, currency?: string | null) => {
-  const amount = Number(n || 0);
-  const code = currency || 'TRY';
-  try {
-    return new Intl.NumberFormat('tr-TR', { style: 'currency', currency: code }).format(amount);
-  } catch {
-    return `${new Intl.NumberFormat('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount)} ${code}`;
-  }
-};
-
-/** FINAL R01 D05-3 (owner kararı: B): çok alacaklı dosyada tutar müvekkilin payı değil, dosyanın bütünüdür. */
-const caseTotalLabel = <span className="text-xs font-normal text-gray-500"> Dosya toplamı</span>;
+const fmtTRY = (n?: number | null) =>
+  new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(Number(n || 0));
 
 const fmtDate = (d?: string | null) => {
   if (!d) return '—';
@@ -187,8 +163,6 @@ const statusColor = (s?: string | null) => {
 export function ClientProfile({ clientId }: ClientProfileProps) {
   const [client, setClient] = useState<Client | null>(null);
   const [cases, setCases] = useState<ClientCaseRow[]>([]);
-  // CL-R06: sayaç ve "Dosya" kartı sunucunun `total` değerini gösterir (liste sayfa sınırıyla kesilse de).
-  const [casesTotal, setCasesTotal] = useState<number | null>(null);
   // WSMR-A4m: dosya listesi okunamadiysa GORUNUR olur; "bagli dosya yok"
   // ile "okunamadi" KARISTIRILMAZ.
   const [casesError, setCasesError] = useState<string | null>(null);
@@ -294,14 +268,12 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
       setClient(c);
     } catch (error) {
       setClient(null);
-      setError(clientReadDeniedText(error) ?? toActionErrorMessage(error, 'Müvekkil yüklenemedi.'));
+      setError(toActionErrorMessage(error, 'Müvekkil yüklenemedi.'));
     }
   };
 
   /**
-   * WSMR-A4m · Dosyalar ayrı endpoint (findOne cases döndürmez).
-   * CL-R06 (F06 R03 PR-6): GET /clients/:clientId/cases — müvekkilin ortak alacaklı olduğu dosyalar da gelir
-   * (eski GET /cases?clientId yalnız birincil müvekkile bakıyordu).
+   * WSMR-A4m · Dosyalar ayrı endpoint (GET /cases?clientId; findOne cases döndürmez).
    *
    * Okuma başarısız olursa eski hâlde `setCases([])` "Bağlı dosya bulunamadı"
    * render'ini TETİKLİYORDU — müvekkilin dosyaları OLDUĞU hâlde okunamadığında
@@ -313,11 +285,10 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
   const loadCases = async (opts?: { silent?: boolean }) => {
     if (!opts?.silent) setCasesError(null);
     try {
-      const caseRes = await api.getClientCases(clientId, { limit: CLIENT_CASES_PAGE_LIMIT });
-      const list = caseRes?.cases as ClientCaseRow[] | undefined;
-      if (!Array.isArray(list) || typeof caseRes?.total !== 'number') throw new Error('MALFORMED_CASE_LIST');
+      const caseRes = await api.getCases({ clientId, limit: 100 });
+      const list = (caseRes?.data ?? []) as ClientCaseRow[];
+      if (!Array.isArray(list)) throw new Error('MALFORMED_CASE_LIST');
       setCases(list);
-      setCasesTotal(caseRes.total);
       setCasesError(null);
     } catch (caseErr) {
       setCasesError(toActionErrorMessage(caseErr, 'Dosyalar yüklenemedi.'));
@@ -331,14 +302,13 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
       setError(null);
       setClient(null);
       setCases([]);
-      setCasesTotal(null);
       setCasesError(null);
       try {
         const c = await loadClient();
         if (active) setClient(c);
         if (active) await loadCases({ silent: true });
       } catch (e: any) {
-        if (active) setError(clientReadDeniedText(e) ?? (e?.message || 'Müvekkil yüklenemedi'));
+        if (active) setError(e?.message || 'Müvekkil yüklenemedi');
       } finally {
         if (active) setLoading(false);
       }
@@ -357,7 +327,7 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
   }
   if (error) {
     return (
-      <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-6 text-center text-sm text-red-700">
+      <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center text-sm text-red-700">
         {error}
       </div>
     );
@@ -390,8 +360,7 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
   const tabs: { id: TabId; label: string; count?: number }[] = [
     { id: 'overview', label: 'Genel' },
     { id: 'identity', label: 'Kimlik & İletişim' },
-    // Okuma hatasında doğrulanmış sayı yoksa sayaç GÖSTERİLMEZ ("0" dosya yok demektir; kart "—" gösterir).
-    { id: 'cases', label: 'Dosyalar', count: casesError && casesTotal === null ? undefined : casesTotal ?? cases.length },
+    { id: 'cases', label: 'Dosyalar', count: cases.length },
     { id: 'poa', label: 'Vekalet', count: poas.length },
     { id: 'portal', label: 'Portal' },
     { id: 'info-requests', label: 'Bilgi Talepleri' },
@@ -480,7 +449,7 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
           {/* Genel */}
           {tab === 'overview' && (
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <OverviewCard icon={<FileText className="h-3.5 w-3.5" />} label="Dosya" value={casesError ? '—' : String(casesTotal ?? cases.length)} />
+              <OverviewCard icon={<FileText className="h-3.5 w-3.5" />} label="Dosya" value={casesError ? '—' : String(cases.length)} />
               <OverviewCard icon={<FileCheck className="h-3.5 w-3.5" />} label="Vekalet" value={String(poas.length)} />
               <OverviewCard icon={<Phone className="h-3.5 w-3.5" />} label="Telefon" value={phone || '—'} />
               <OverviewCard icon={<Mail className="h-3.5 w-3.5" />} label="E-posta" value={email || '—'} />
@@ -548,27 +517,16 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
               ) : cases.length === 0 ? (
                 <p className="text-center py-6 text-gray-500">Bağlı dosya bulunamadı</p>
               ) : (
-                <>
-                {casesTotal !== null && casesTotal > cases.length && (
-                  <p className="text-xs text-gray-500">
-                    Toplam {casesTotal} dosyadan ilk {cases.length} tanesi gösteriliyor.
-                  </p>
-                )}
-                {cases.map((c) => (
+                cases.map((c) => (
                   <div key={c.id} className="p-4 border rounded-lg hover:bg-gray-50">
                     <div className="flex items-start justify-between">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Link
-                          href={`/cases/${c.id}`}
-                          className="font-medium text-blue-600 hover:underline flex items-center gap-1"
-                        >
-                          {c.fileNumber || c.id}
-                          <ExternalLink className="h-3 w-3" />
-                        </Link>
-                        {c.clientRole === 'ORTAK_ALACAKLI' && (
-                          <span className="px-2 py-0.5 rounded text-xs bg-indigo-50 text-indigo-700">Ortak alacaklı</span>
-                        )}
-                      </div>
+                      <Link
+                        href={`/cases/${c.id}`}
+                        className="font-medium text-blue-600 hover:underline flex items-center gap-1"
+                      >
+                        {c.fileNumber || c.id}
+                        <ExternalLink className="h-3 w-3" />
+                      </Link>
                       {c.caseStatus && (
                         <span className={`px-2 py-0.5 rounded text-xs ${statusColor(c.caseStatus)}`}>
                           {c.caseStatus}
@@ -578,22 +536,15 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
                     <div className="mt-3 grid grid-cols-2 gap-4 text-sm">
                       <div>
                         <p className="text-gray-500">Toplam Alacak</p>
-                        <p className="font-medium">
-                          {fmtCaseAmount(c.totalClaim, c.currency)}
-                          {c.hasMultipleCreditors && caseTotalLabel}
-                        </p>
+                        <p className="font-medium">{fmtTRY(c.totalClaim)}</p>
                       </div>
                       <div>
                         <p className="text-gray-500">Tahsil Edilen</p>
-                        <p className="font-medium text-green-600">
-                          {fmtCaseAmount(c.totalCollected, c.currency)}
-                          {c.hasMultipleCreditors && caseTotalLabel}
-                        </p>
+                        <p className="font-medium text-green-600">{fmtTRY(c.totalCollected)}</p>
                       </div>
                     </div>
                   </div>
-                ))}
-                </>
+                ))
               )}
             </div>
           )}

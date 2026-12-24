@@ -8,7 +8,6 @@ import {
   Param,
   Query,
   UseGuards,
-  Optional,
 } from "@nestjs/common";
 import { DebtorService } from "./debtor.service";
 import {
@@ -25,18 +24,14 @@ import { CurrentUser } from "../auth/decorators/current-user.decorator";
 import { DebtorCrossCaseNotificationService } from "./debtor-cross-case-notification.service";
 import { CaseDebtorService } from "./case-debtor.service";
 import { DebtorCrossCaseNotificationTaskLinkService } from "./debtor-cross-case-notification-task-link.service";
-import { CaseViewScoped, CaseViewScopedBy, CaseViewScopedByObject } from "../case/case-view-scope.guard";
-import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
-import { DebtorCaseViewScoped } from "./debtor-case-view-scope.guard";
+import { CaseViewScoped, CaseViewScopedByObject } from "../case/case-view-scope.guard";
 
 // F02 P3 Bulgu 3 (09.11.2026): web'in kullandığı dosyaya bağlı borçlu OKUMALARI dosya görünüm kapsamına bağlı (mevcut CaseViewScopeService sözleşmesi;
 //   yeni kural / anahtar / bayrak YOK). Bayrak kapalıyken ek sorgu yok, davranış aynı. Bayrak açıkken kapsam dışı ve olmayan dosya / dosya borçlusu AYNI 404.
 //   - `case/:caseId`, `case/:caseId/:caseDebtorId`, `case/:caseId/:caseDebtorId/service/history` → yoldaki dosya kiracı + kapsamla doğrulanır
 //     (CaseViewScopeGuard). Dosya borçlusu servis sorgusunda `id + caseId + case.tenantId` ile o dosyaya bağlıdır: başka dosyanın borçlusu 404.
 //   - `case-debtors/:caseDebtorId/active-process-summary` → dosya CaseDebtor satırından (aktör kiracısında) çözülür (CaseObjectViewScopeGuard).
-//   Genel borçlu platformunun OKUMALARI (`GET /debtors`, `:id`, `statistics`) bu kapıya BAĞLANMADI (kapsam dışı).
-// K-EK-09 (owner 23.12.2026): YAZIM uçları dosya kapsamı ister. Dosya yolda ise dosyanın kendisi; borçlu ana kaydı ve adresinde borçlunun görünen en az bir
-//   dosyası (DebtorCaseViewScopeGuard); çapraz dosya bildiriminde bildirimin dosyası. Kapısız iki uç büro ana kaydıdır: `POST /debtors`, `check-duplicate`.
+//   Genel borçlu platformu (`GET /debtors`, `:id`, `statistics`, çapraz dosya bildirimleri) ve yazım uçları bu kapıya BAĞLANMADI (kapsam dışı).
 // F02-D-2 dilim 5 (owner ek talimatı 30.10.2026): VIEWER borçlu / adres / istihbarat / tebligat durumu / çapraz dosya bildirimi YAZAMAZ (13 yazma); `check-duplicate` saf arama → açık. Kapalı kural OWN-13 §51 / AK-1a / B4-B6 `ViewerWriteDenyGuard`; okuma uçları DEĞİŞMEZ.
 @Controller("debtors")
 @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
@@ -45,9 +40,7 @@ export class DebtorController {
     private debtorService: DebtorService,
     private crossCaseNotification: DebtorCrossCaseNotificationService,
     private caseDebtorService: CaseDebtorService,
-    private taskLink: DebtorCrossCaseNotificationTaskLinkService,
-    // K-EK-09: kişinin bildirim listesinde satır süzgeci (bayrak açıkken zorunlu; yoksa 403)
-    @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    private taskLink: DebtorCrossCaseNotificationTaskLinkService
   ) {}
 
   // ==================== CASE DEBTORS (FAZ 1) ====================
@@ -81,7 +74,6 @@ export class DebtorController {
     return this.debtorService.getCaseDebtorDetail(tenantId, caseId, caseDebtorId);
   }
 
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Put("case/:caseId/:caseDebtorId/note")
   updateQuickNote(
     @CurrentUser("tenantId") tenantId: string,
@@ -95,7 +87,6 @@ export class DebtorController {
 
   // ==================== FAZ 2: TEBLİGAT YÖNETİMİ ====================
 
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Put("case/:caseId/:caseDebtorId/service")
   updateServiceStatus(
     @CurrentUser("tenantId") tenantId: string,
@@ -133,7 +124,6 @@ export class DebtorController {
     return this.debtorService.getServiceHistory(tenantId, caseId, caseDebtorId);
   }
 
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("case/:caseId/:caseDebtorId/service/retry")
   startNewServiceAttempt(
     @CurrentUser("tenantId") tenantId: string,
@@ -190,16 +180,12 @@ export class DebtorController {
   ///   tanımlanmalı (aksi halde Nest bunu debtor id'si sanır).
   /// </remarks>
   @Get("cross-case-notifications")
-  async listCrossCaseNotifications(
+  listCrossCaseNotifications(
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") recipientUserId: string,
     @Query("status") status?: "PENDING" | "ACKNOWLEDGED" | "EXPIRED"
   ) {
-    // K-EK-09: alıcı, artık göremediği dosyanın bildirimini (dosya no, kimlik) listede görmez; bayrak kapalı → bugünkü çağrı.
-    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, recipientUserId);
-    return caseFilter
-      ? this.crossCaseNotification.listForRecipient(tenantId, recipientUserId, status, caseFilter)
-      : this.crossCaseNotification.listForRecipient(tenantId, recipientUserId, status);
+    return this.crossCaseNotification.listForRecipient(tenantId, recipientUserId, status);
   }
 
   /// <remarks>
@@ -209,7 +195,6 @@ export class DebtorController {
   ///   GELMEZ. tenantId/recipientUserId YALNIZ JWT'den türetilir; compare-and-set kendi
   ///   recipientUserId + tenantId + status=PENDING dışındaki kayıtları etkilemez.
   /// </remarks>
-  @CaseViewScopedByObject("debtorCrossCaseNotification", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("cross-case-notifications/:id/acknowledge")
   acknowledgeCrossCaseNotification(
     @CurrentUser("tenantId") tenantId: string,
@@ -241,7 +226,6 @@ export class DebtorController {
   ///   (DBND-D6-TASK-LINK; kullanıcı-tetikli, idempotent — D6A-2 çekirdeğine YAZMA yapmaz,
   ///   D6A-2-SURFACE DTO'suna dokunmaz). tenantId/recipientUserId YALNIZ JWT'den türetilir.
   /// </remarks>
-  @CaseViewScopedByObject("debtorCrossCaseNotification", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("cross-case-notifications/:id/create-task")
   createTaskForCrossCaseNotification(
     @CurrentUser("tenantId") tenantId: string,
@@ -266,8 +250,6 @@ export class DebtorController {
     return this.debtorService.create(tenantId, dto, { userId });
   }
 
-  @CaseViewScopedBy("body", "sourceCaseId", { optional: true }) // K-EK-09: gövdedeki dosya verilmişse o da görünmeli
-  @DebtorCaseViewScoped("id") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Put(":id")
   update(
     @CurrentUser("tenantId") tenantId: string,
@@ -278,7 +260,6 @@ export class DebtorController {
     return this.debtorService.update(tenantId, id, dto, { userId });
   }
 
-  @DebtorCaseViewScoped("id") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Delete(":id")
   delete(
     @CurrentUser("tenantId") tenantId: string,
@@ -303,8 +284,6 @@ export class DebtorController {
 
   // ==================== INTELLIGENCE (PR-D4e-3a) ====================
 
-  @CaseViewScopedBy("body", "caseId", { optional: true }) // K-EK-09: gövdedeki dosya verilmişse o da görünmeli
-  @DebtorCaseViewScoped("id") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post(":id/intelligence")
   createIntelligence(
     @CurrentUser("tenantId") tenantId: string,
@@ -315,8 +294,6 @@ export class DebtorController {
     return this.debtorService.createIntelligence(tenantId, debtorId, userId, dto);
   }
 
-  @CaseViewScopedBy("body", "sourceCaseId", { optional: true }) // K-EK-09: gövdedeki dosya verilmişse o da görünmeli
-  @DebtorCaseViewScoped("id") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post(":id/addresses")
   addAddress(
     @CurrentUser("tenantId") tenantId: string,
@@ -326,8 +303,6 @@ export class DebtorController {
     return this.debtorService.addAddress(tenantId, debtorId, dto);
   }
 
-  @CaseViewScopedBy("body", "sourceCaseId", { optional: true }) // K-EK-09: gövdedeki dosya verilmişse o da görünmeli
-  @DebtorCaseViewScoped("id") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Put(":id/addresses/:addressId")
   updateAddress(
     @CurrentUser("tenantId") tenantId: string,
@@ -356,7 +331,6 @@ export class DebtorController {
     return this.debtorService.getCrossFileDebtorAlerts(tenantId, debtorId, excludeCaseId, actorUserId);
   }
 
-  @DebtorCaseViewScoped("id") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Delete(":id/addresses/:addressId")
   deleteAddress(
     @CurrentUser("tenantId") tenantId: string,
@@ -366,7 +340,6 @@ export class DebtorController {
     return this.debtorService.deleteAddress(tenantId, debtorId, addressId);
   }
 
-  @DebtorCaseViewScoped("id") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Post(":id/addresses/:addressId/set-primary")
   setPrimaryAddress(
     @CurrentUser("tenantId") tenantId: string,

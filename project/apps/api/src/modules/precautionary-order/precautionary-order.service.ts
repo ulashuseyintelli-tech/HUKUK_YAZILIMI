@@ -63,11 +63,6 @@ export class PrecautionaryOrderService {
    * İhtiyati haciz kararı oluştur
    */
   async create(tenantId: string, dto: CreatePrecautionaryOrderDto, userId?: string) {
-    // Y-47: kimlik verilmezse Prisma süzgeci düşer ve büronun rastgele bir dosyası bulunurdu; sorgudan önce reddedilir.
-    if (typeof dto?.caseId !== 'string' || dto.caseId.trim() === '') {
-      throw new BadRequestException('İhtiyati haciz kararı için dosya seçilmelidir.');
-    }
-
     // Case'i kontrol et
     const caseRecord = await this.prisma.case.findFirst({
       where: { id: dto.caseId, tenantId },

@@ -14,7 +14,6 @@ import { isDisclosurePublicationEnabled } from './client-financial-disclosure-ac
 import { ClientFinancialDisclosureController } from './client-financial-disclosure.controller';
 import { ClientFinancialDisclosureOfficeService } from './client-financial-disclosure-office-service';
 import { CaseViewScopeModule } from '../case/case-view-scope.module';
-import { CaseViewScopeService } from '../case/case-view-scope.service';
 
 /**
  * CLIENT-FINANCIAL-DISCLOSURE-PRODUCTION-ACTIVATION-R01 / I02 — PRODUCTION COMPOSITION BINDING
@@ -87,11 +86,9 @@ import { CaseViewScopeService } from '../case/case-view-scope.service';
     },
     {
       provide: ClientFinancialDisclosureApprovalService,
-      inject: [PrismaService, CaseViewScopeService],
-      useFactory: (prisma: PrismaService, caseScope: CaseViewScopeService) =>
-        // F09 R03 PR-4: onay zinciri denetim kayıtları ve içerik talebindeki onaycı sayımı üretim bileşiminde AÇIKTIR.
-        // F09 K10: bağımsız onaycı sayımı dosya görünüm kapsamını hesaba katar.
-        new ClientFinancialDisclosureApprovalService(prisma, { chainVisibility: true, caseScope }),
+      inject: [PrismaService],
+      useFactory: (prisma: PrismaService) =>
+        new ClientFinancialDisclosureApprovalService(prisma),
     },
     {
       provide: ClientFinancialDisclosurePublicationService,

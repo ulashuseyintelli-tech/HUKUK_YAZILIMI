@@ -159,11 +159,6 @@ src/modules/office/__tests__/office-f01-lawyer-contact-tier.spec.ts
 # gercek OfficeApprovalService uzerinden in-process HTTP, DB YOK; uretim modulunun DI grafigi de
 # derlenir. Yeni job / Jest cagrisi YOK; mevcut OFFICE process'ine eklenir.
 src/modules/message-template/__tests__/message-template-write-gate.http.spec.ts
-# F07 R03 PR-7: renderTemplate tek gecis + duz metin sozlesmesi (deger ici {{...}} / $& / $' / $$ aynen
-# kalir; {{ ad }} bosluklu bicim; cozulemeyen alan yalniz ozgun sablondan; prototip adi sizmaz). Saf, DB YOK.
-src/modules/message-template/__tests__/render-template-single-pass.spec.ts
-# F07 K10: şablondaki sabit TL etiketi döviz talebinde talebin para birimiyle yazılır.
-src/modules/message-template/__tests__/amount-currency-label.spec.ts
 # OFFICE-P6A-RUNTIME-TRUTH-AND-RELEASE-R01 temporary manifest lease
 src/scripts/__tests__/office-runtime-release-readiness.core.spec.ts
 
@@ -192,11 +187,6 @@ src/modules/office-approval/__tests__/office-approval-executor.service.spec.ts
 src/modules/office-approval/__tests__/office-approval-read.service.spec.ts
 src/modules/office-approval/__tests__/office-approval.controller.spec.ts
 src/modules/office-approval/__tests__/office-approval.service.spec.ts
-src/modules/office-approval/__tests__/approver-card-eligibility.spec.ts
-src/modules/office-approval/__tests__/office-approval-blocked-reason.spec.ts
-# FINAL R03 Y-8: her onay ureticisinin hedef turu dosya cozucusunde yazilidir (kaynak taramasi); cozulemeyen tur kapali.
-src/modules/office-approval/__tests__/office-approval-case-scope.spec.ts
-src/modules/office-approval/__tests__/office-approval-refusal.spec.ts
 src/modules/office-approval/__tests__/office-work-routing.spec.ts
 src/modules/office/__tests__/office-credential-encryption.characterization.spec.ts
 src/modules/office/__tests__/office-credential-encryption.util.spec.ts
@@ -209,8 +199,6 @@ src/modules/staff/__tests__/staff-deactivate-lifecycle.spec.ts
 src/modules/staff/__tests__/staff-update-active-boundary.spec.ts
 src/modules/staff/__tests__/staff-duplicate-guard.spec.ts
 src/modules/staff/__tests__/staff-list-masking.spec.ts
-# FINAL-R01 D03-e: pasif personel listesi yalniz F01 yetkilisine doner; varsayilan liste ve TCKN maskesi degismez.
-src/modules/staff/__tests__/staff-passive-list-d03e.spec.ts
 src/modules/staff/__tests__/staff-update-duplicate-guard.spec.ts
 # O-5 (owner 05.11.2026, C politikasi): pasif personel create ile sessizce acilmaz; ayri F01
 #   yeniden etkinlestirme (izinler yalniz govdeden, kosullu yazim + STAFF_REACTIVATE ayni tx).
@@ -270,9 +258,6 @@ src/modules/staff/__tests__/staff-update-masked-tckn.spec.ts
 # StaffService.remove() mutation + AuditService yazimini ayni transaction context'inde
 # kilitler; audit failure rollback read-back, attribution, 403/self ve tenant sinirini kapsar.
 src/modules/staff/__tests__/staff-cap09a-consumer.spec.ts
-# F04 R03: ayni buro, etkin hesap ve tekil personel/avukat bagi.
-src/modules/person-availability/__tests__/person-availability.service.spec.ts
-src/modules/person-absence/__tests__/absence-period.spec.ts
 
 # ── OFFICE-P5-B02R1 — public-institutions ADMIN kapisi (owner-ratified successor) ─
 # /seed/* icindeki TEK global (tenant'siz) tablo mutasyonuna ek ADMIN rol kapisi.
@@ -530,7 +515,5 @@ src/modules/debtor/__tests__/debtor-case-view-scope-routes.static.spec.ts
 src/modules/case/__tests__/case-view-scope-artifact-tenant.static.spec.ts
 # F02 P3 tarama (owner 09.11.2026): butun-controller dosya gorunum kapsami rota envanteri (fail-closed kaynak taramasi; siniflanmamis yeni rota / controller kirmizi).
 src/modules/case/__tests__/case-view-scope-global-route-inventory.static.spec.ts
-# FINAL R03 K-EK-09: cekirdek modullerin butun yazma rotalari (POST/PUT/PATCH/DELETE) dosya kapsami envanteri (kapali-hata; kapisiz yeni yazma rotasi kirmizi).
-src/modules/case/__tests__/case-write-scope-route-inventory.static.spec.ts
 # Due degisikligi onayinin onay altyapisindaki dali (owner karari 19.11.2026): niyet surumuyle ayrim, isleyici kaydi, kapali-hata, eski derleme reddi.
 src/modules/office-approval/__tests__/office-approval-domain-sync.case-due-change.spec.ts

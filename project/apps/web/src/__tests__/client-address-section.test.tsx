@@ -19,7 +19,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
     ...actual,
     api: {
       getClient: vi.fn(),
-      getClientCases: vi.fn(),
+      getCases: vi.fn(),
       getClientActionCatalog: vi.fn(),
       getClientOperatingSnapshot: vi.fn(),
       createClientAddress: vi.fn(),
@@ -35,7 +35,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 
 const apiMock = api as unknown as {
   getClient: ReturnType<typeof vi.fn>;
-  getClientCases: ReturnType<typeof vi.fn>;
+  getCases: ReturnType<typeof vi.fn>;
   getClientActionCatalog: ReturnType<typeof vi.fn>;
   getClientOperatingSnapshot: ReturnType<typeof vi.fn>;
   createClientAddress: ReturnType<typeof vi.fn>;
@@ -90,7 +90,7 @@ describe('ClientAddressSection — flat fallback (addresses boş)', () => {
     apiMock.getClient.mockResolvedValue({
       data: { ...baseClient, address: 'Atatürk Cad. No:5', city: 'İstanbul', district: 'Kadıköy', addresses: [] },
     });
-    apiMock.getClientCases.mockResolvedValue({ cases: [], total: 0 });
+    apiMock.getCases.mockResolvedValue({ data: [] });
     apiMock.getClientAddresses.mockResolvedValue([]);
   });
 
@@ -135,7 +135,7 @@ describe('ClientAddressSection — çok-adres listesi', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     apiMock.getClient.mockResolvedValue({ data: { ...baseClient, addresses } });
-    apiMock.getClientCases.mockResolvedValue({ cases: [], total: 0 });
+    apiMock.getCases.mockResolvedValue({ data: [] });
     apiMock.getClientAddresses.mockResolvedValue([]);
     vi.stubGlobal('confirm', vi.fn(() => true));
   });

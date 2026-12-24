@@ -3,8 +3,7 @@
  *
  * Çalıştırma:
  *   pnpm db:seed       → npx tsx prisma/seed.ts (yalnız seed: users + form types)
- *   pnpm db:bootstrap  → prisma migrate deploy && db:seed (boş veritabanında ilk kurulum; veritabanı varsayılanları
- *                        yalnız migration ile oluşur, `db push` StaffMember mali varsayılanlarını kurmaz)
+ *   pnpm db:bootstrap  → db:push && db:seed (ilk kurulum convenience wrapper)
  *   pnpm db:push       → şema (DDL) — ayrı, explicit
  *
  * API/boot HİÇBİR ZAMAN bu scripti çağırmaz (boot saflığı). Eski src/prisma/db-init.ts'in

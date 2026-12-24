@@ -19,7 +19,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
     ...actual,
     api: {
       getClient: vi.fn(),
-      getClientCases: vi.fn(),
+      getCases: vi.fn(),
       getClientActionCatalog: vi.fn(),
       getClientOperatingSnapshot: vi.fn(),
       uploadClientWorkspacePoaFile: vi.fn(),
@@ -29,7 +29,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 
 const apiMock = api as unknown as {
   getClient: ReturnType<typeof vi.fn>;
-  getClientCases: ReturnType<typeof vi.fn>;
+  getCases: ReturnType<typeof vi.fn>;
   getClientActionCatalog: ReturnType<typeof vi.fn>;
   getClientOperatingSnapshot: ReturnType<typeof vi.fn>;
   uploadClientWorkspacePoaFile: ReturnType<typeof vi.fn>;
@@ -86,7 +86,7 @@ function clientWithPoa(fileSize: number | null = null) {
 describe('ClientProfile POA upload tab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    apiMock.getClientCases.mockResolvedValue({ cases: [], total: 0 });
+    apiMock.getCases.mockResolvedValue({ data: [] });
     apiMock.getClientActionCatalog.mockResolvedValue({ data: [] });
     apiMock.getClientOperatingSnapshot.mockResolvedValue({ data: snapshot });
     apiMock.uploadClientWorkspacePoaFile.mockResolvedValue({

@@ -229,24 +229,3 @@ describe('Sihirbaz — açılış yanıtındaki masraf talebi sonucu', () => {
     expect(alertSpy).not.toHaveBeenCalled();
   });
 });
-
-describe('F04 — ortak dosya oluşturma işleminde avukat incelemesi', () => {
-  it.each([
-    ['LAWYER_REACTIVATION_REVIEW', /Pasif avukat kartı.*Büro Ayarları/],
-    ['LAWYER_IDENTITY_REVIEW', /Ad ve soyad benzerliği.*baro/],
-  ] as const)('%s yanıtını açıklar, taslağı korur ve ayrı avukat isteği göndermez', async (code, message) => {
-    routeApi();
-    seedReadyDraft('TRY');
-    const draft = JSON.parse(localStorage.getItem(DRAFT_KEY)!);
-    draft.lawyers.push({ isNew: true, name: 'Yeni', surname: 'Avukat', barNumber: 'Test-1' });
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
-    mocked.createCase.mockRejectedValueOnce(Object.assign(new Error('Çakışma'), { status: 409, body: { code } }));
-    render(<NewCasePage />);
-    await submit('Sadece Oluştur (Mail Sonra)');
-    expect(await screen.findByText(message)).toBeTruthy();
-    expect(mocked.createCase.mock.calls[0][0].lawyers).toContainEqual(expect.objectContaining({ name: 'Yeni' }));
-    expect(mocked.post.mock.calls.some(([path]) => String(path).startsWith('/lawyers'))).toBe(false);
-    expect(push).not.toHaveBeenCalled();
-    expect(JSON.parse(localStorage.getItem(DRAFT_KEY)!).lawyers).toContainEqual(expect.objectContaining({ name: 'Yeni' }));
-  });
-});

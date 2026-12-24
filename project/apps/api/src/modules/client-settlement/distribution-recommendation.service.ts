@@ -235,11 +235,9 @@ export class DistributionRecommendationService {
     const clientId = caseClient?.client?.id;
     if (!clientId) return [];
 
-    // Canonical reuse: getEligibility (computeExpenseRequestUnpaid). Same-case filter.
-    // Bu liste mahsup değil DAĞITIM bilgisidir: yeni mahsuba kapalı ama ödenmemiş talep (F07 R03 K8) burada kalır; mahsup
-    // süzgeci masraf iadesi adaylarını sessizce daraltmaz.
+    // Canonical reuse: getEligibility.eligibleExpenseRequests (computeExpenseRequestUnpaid). Same-case filter.
     const eligibility = await this.offset.getEligibility(tenantId, actorUserId, clientId, disp.currency);
-    return [...eligibility.eligibleExpenseRequests, ...(eligibility.offsetBlockedExpenseRequests ?? [])]
+    return eligibility.eligibleExpenseRequests
       .filter((e) => e.expenseCaseId === disp.caseId)
       .map((e) => ({
         expenseRequestId: e.expenseRequestId,

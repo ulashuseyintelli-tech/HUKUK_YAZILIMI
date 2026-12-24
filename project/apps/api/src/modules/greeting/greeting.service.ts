@@ -1,7 +1,6 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { ClientNotificationService } from "../client-notification/client-notification.service";
-import { CLIENT_INACTIVE } from "../client-notification/inactive-client";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { SCHEDULER_TIMEZONE } from "../../common/scheduler-timezone";
 import { reportCronJobFailure } from "../../common/cron-failure-reporting";
@@ -295,8 +294,6 @@ export class GreetingService {
     });
 
     if (!client) throw new NotFoundException("Müvekkil bulunamadı");
-    // F09 K20: kanal hakkı (claim) ayrılmadan önce; müvekkil aynı gün etkinleştirilirse tebrik yine gönderilebilir.
-    if (client.isActive === false) throw new BadRequestException(CLIENT_INACTIVE);
 
     let specialDay;
     if (specialDayId) {

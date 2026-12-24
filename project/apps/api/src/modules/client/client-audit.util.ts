@@ -1,3 +1,4 @@
+import * as f03 from '../../common/f03-boundary';
 /**
  * Client Audit — sanitized field-level diff (C0-a)
  *
@@ -16,7 +17,6 @@
  *      (ClientService DIŞI client.update bypass'ı; portal erişim-bayrağı diff'i PORTAL_ACCESS_FIELDS ile)
  */
 import { createHash } from 'crypto';
-import { effectiveClientIdentityNo } from './client-effective-identity';
 
 /** Serbest-metin PII için geri-döndürülemez özet (ham değer ASLA loglanmaz). */
 function digest(value: unknown): { digest: string; length: number } | null {
@@ -131,8 +131,8 @@ export function buildContactsDiff(
   const old = oldContacts ?? [];
   const oldPhones = old.filter((c) => c.type !== 'EMAIL').map((c) => c.value);
   const oldEmails = old.filter((c) => c.type === 'EMAIL').map((c) => c.value);
-  const newP = newPhones === undefined ? oldPhones : (newPhones ?? []).map((p) => p.value).filter(Boolean);
-  const newE = newEmails === undefined ? oldEmails : (newEmails ?? []).map((e) => e.value).filter(Boolean);
+  const newP = f03.limited && newPhones === undefined ? oldPhones : (newPhones ?? []).map((p) => p.value).filter(Boolean);
+  const newE = f03.limited && newEmails === undefined ? oldEmails : (newEmails ?? []).map((e) => e.value).filter(Boolean);
 
   const sameSet = (a: string[], b: string[]) =>
     a.length === b.length && [...a].sort().join('|') === [...b].sort().join('|');
@@ -159,7 +159,7 @@ export function buildClientRemoveSnapshot(oldRow: Record<string, any>): Record<s
   return {
     type: oldRow.type ?? null,
     displayNameDigest: digest(oldRow.displayName ?? oldRow.name),
-    identityMasked: maskTail(effectiveClientIdentityNo(oldRow), 4),
+    identityMasked: maskTail(oldRow.tckn ?? oldRow.vkn ?? oldRow.identityNo, 4),
     wasActive: oldRow.isActive ?? null,
   };
 }

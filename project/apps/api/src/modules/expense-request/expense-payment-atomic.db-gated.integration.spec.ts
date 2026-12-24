@@ -6,7 +6,6 @@ import { AccountingJournalWriterService } from '../accounting-journal';
 import { CaseBalanceService } from '../case-balance/case-balance.service';
 import { ExpenseRequestService } from './expense-request.service';
 import { PaymentInput } from './expense-payment-command';
-import { projectTaskCards } from '../task/task-card';
 import { lockExpenseRequest } from './expense-request-lock';
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -54,16 +53,13 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
       }
     }
     const commands = {
-      assertRequestInWriteScope: (...args: Parameters<ExpenseRequestService['assertRequestInWriteScope']>) => service().assertRequestInWriteScope(...args),
-      assertRequestWritable: (...args: Parameters<ExpenseRequestService['assertRequestWritable']>) => service().assertRequestWritable(...args),
       recordPayment: (...args: Parameters<ExpenseRequestService['recordPayment']>) => service().recordPayment(...args),
       markAsReceived: (...args: Parameters<ExpenseRequestService['markAsReceived']>) => service().markAsReceived(...args),
     };
     const module = await Test.createTestingModule({ controllers: [ExpenseRequestController], providers: [
       CpeRequiredGuard, { provide: CasePolicyEngine, useValue: cpe }, { provide: PrismaService, useValue: a },
       { provide: ExpenseRequestService, useValue: commands },
-      { provide: ExpenseNotificationService, useValue: new ExpenseNotificationService(a, {} as never, {} as never, {} as never) },
-      ...[ExpenseGateService, ExpenseViewService, ExpenseCalculatorService].map(provide => ({ provide, useValue: {} })),
+      ...[ExpenseGateService, ExpenseViewService, ExpenseCalculatorService, ExpenseNotificationService].map(provide => ({ provide, useValue: {} })),
     ] }).overrideGuard(AuthGuard('jwt')).useValue(new Identity()).compile();
     app = module.createNestApplication(); await app.init(); await app.listen(0, '127.0.0.1');
   });
@@ -71,8 +67,6 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     tenantId = `payment-test-${randomUUID()}`;
     await a.tenant.create({ data: { id: tenantId, slug: tenantId, name: 'Synthetic payment' } });
     userId = (await a.user.create({ data: { tenantId, email: `${tenantId}@example.test`, name: 'Synthetic', surname: 'Actor', role: 'ADMIN' } })).id;
-    // F07 K12 / K5: iptal ve avukatın karşıladığı talep ortak / yönetici yetkisi ister.
-    await a.lawyer.create({ data: { tenantId, userId, name: 'Synthetic', surname: 'Partner', lawyerRank: 'PARTNER' } });
     clientId = (await a.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Client' } })).id;
     caseId = (await a.case.create({ data: { tenantId, type: 'GENERAL_EXECUTION', fileNumber: tenantId, clientId, currency: 'TRY' } })).id;
     await a.caseBalance.create({ data: { tenantId, caseId, balance: 0, currency: 'TRY' } });
@@ -87,29 +81,26 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     await a.accountingJournalEntry.deleteMany({ where: { tenantId } });
     await a.balanceLedger.deleteMany({ where: { tenantId } });
     await a.expenseRequest.deleteMany({ where: { tenantId } });
-    await a.clientNotification.deleteMany({ where: { tenantId } });
     await a.caseBalance.deleteMany({ where: { tenantId } });
-    await a.taskHistoryEvent.deleteMany({ where: { tenantId } });
     await a.task.deleteMany({ where: { tenantId } });
     await a.case.deleteMany({ where: { tenantId } });
     await a.client.deleteMany({ where: { tenantId } });
-    await a.lawyer.deleteMany({ where: { tenantId } });
     await a.user.deleteMany({ where: { tenantId } });
     await a.tenant.delete({ where: { id: tenantId } });
   });
   afterAll(async () => { await app?.close(); await Promise.all([a.$disconnect(), b.$disconnect()]); });
 
-  function service(db = a, failAfter?: 'journal' | 'credit' | 'audit' | 'task' | 'history') {
+  function service(db = a, failAfter?: 'journal' | 'credit' | 'audit' | 'task') {
     // Faults occur AFTER the selected real DB write, inside the real transaction.
-    const access: any = failAfter === 'audit' || failAfter === 'task' || failAfter === 'history' ? new Proxy(db, {
+    const access: any = failAfter === 'audit' || failAfter === 'task' ? new Proxy(db, {
       get(target, key) {
         if (key === '$transaction') return (fn: any, options: any) => target.$transaction(async tx => fn(new Proxy(tx, {
           get(inner, model) {
             const delegate: any = (inner as any)[model];
-            if (model !== (failAfter === 'audit' ? 'expenseAuditLog' : failAfter === 'history' ? 'taskHistoryEvent' : 'task')) return typeof delegate === 'function' ? delegate.bind(inner) : delegate;
+            if (model !== (failAfter === 'audit' ? 'expenseAuditLog' : 'task')) return typeof delegate === 'function' ? delegate.bind(inner) : delegate;
             return new Proxy(delegate, { get(obj, action) {
               const method = obj[action];
-              if (action !== (failAfter === 'task' ? 'updateMany' : 'create')) return typeof method === 'function' ? method.bind(obj) : method;
+              if (action !== (failAfter === 'audit' ? 'create' : 'updateMany')) return typeof method === 'function' ? method.bind(obj) : method;
               return async (...args: any[]) => { await method.apply(obj, args); throw new Error(`injected-${failAfter}`); };
             } });
           },
@@ -134,7 +125,6 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
   const pay = (s = service(), body = input(), actor = userId, request = requestId, tenant = tenantId) => s.recordPayment(tenant, request, body, actor);
   async function snapshot() {
     return {
-      history: await a.taskHistoryEvent.findMany({ where: { tenantId } }),
       requests: await a.expenseRequest.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
       payments: await a.expensePayment.findMany({ where: { expenseRequest: { tenantId } }, orderBy: { id: 'asc' } }),
       ledger: await a.balanceLedger.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
@@ -239,68 +229,12 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     expect(await snapshot()).toEqual(before); expect(dispatch).not.toHaveBeenCalled();
   });
 
-  it.each(['journal', 'credit', 'audit', 'task', 'history'] as const)('failure after real %s write rolls back payment, journal, advance, parent, audit and task', async fault => {
+  it.each(['journal', 'credit', 'audit', 'task'] as const)('failure after real %s write rolls back payment, journal, advance, parent, audit and task', async fault => {
     const task = await a.task.create({ data: { tenantId, caseId, title: 'Synthetic payment task', createdById: userId, status: 'PENDING' } });
     await a.expenseRequest.update({ where: { id: requestId }, data: { taskId: task.id } });
     const before = await snapshot();
     await expect(pay(service(a, fault), input({ amount: 100 }))).rejects.toThrow(`injected-${fault}`);
     expect(await snapshot()).toEqual(before); expect(dispatch).not.toHaveBeenCalled();
-  });
-
-  async function sentAndOverdue() {
-    await a.clientNotification.create({ data: {
-      tenantId, clientId, caseId, channel: 'EMAIL', type: 'MASRAF_ISTEK',
-      subject: 'Synthetic', body: 'Synthetic', status: 'SENT', sentById: userId,
-      dedupeKey: 'EXPENSE_REQUEST:ExpenseRequest:' + requestId + ':1',
-    } });
-    await a.expenseRequest.update({
-      where: { id: requestId, tenantId },
-      data: { status: 'SENT', sentAt: new Date(), dueDate: new Date(Date.now() - 86_400_000) },
-    });
-  }
-
-  it('F05 overdue command returns only the new task id, preserving both origins after the request points to the next task', async () => {
-    const create = () => http(app.getHttpServer()).post(`/expense-requests/${requestId}/create-overdue-task`)
-      .set('x-test-user-id', userId).send({}).expect(201);
-    await sentAndOverdue();
-    const first = await create();
-    const replay = await create();
-    expect(replay.body).toEqual({ id: first.body.id });
-    expect(await a.taskHistoryEvent.count({ where: { tenantId, taskId: first.body.id } })).toBe(1);
-    await a.task.update({ where: { tenantId, id: first.body.id }, data: { status: 'CANCELLED' } });
-    const second = await create();
-    for (const result of [first, second]) expect(result.body).toEqual({ id: expect.any(String) });
-    expect(first.body.id).not.toBe(second.body.id);
-    expect((await a.expenseRequest.findFirstOrThrow({ where: { tenantId, id: requestId } })).taskId).toBe(second.body.id);
-    for (const taskId of [first.body.id, second.body.id]) {
-      const event = await a.taskHistoryEvent.findFirstOrThrow({ where: { tenantId, taskId, eventType: 'CREATED' } });
-      expect(event).toMatchObject({
-        actorType: 'USER', actorUserId: userId, authoritySource: 'CREATOR', details: { producer: 'EXPENSE_OVERDUE_FOLLOWUP' },
-      });
-    }
-    const detached = await a.task.update({
-      where: { tenantId, id: first.body.id },
-      data: { title: 'Synthetic edited title', description: 'Synthetic financial information', caseId: null },
-    });
-    const [card] = await projectTaskCards(a, tenantId, userId, [detached]);
-    expect(card).toMatchObject({ title: 'Masraf takibi', description: null, reviewApplicable: false, scopeRestricted: true });
-  });
-
-  it('manual overdue task records the caller and the payment closes it as a system action', async () => {
-    const notifications = new ExpenseNotificationService(a, {} as never, {} as never, {} as never);
-    await sentAndOverdue();
-    const task = await notifications.createOverdueTask(tenantId, requestId, userId);
-    const events = () => a.taskHistoryEvent.findMany({ where: { tenantId, taskId: task.id }, orderBy: { createdAt: 'asc' } });
-    expect(await events()).toEqual([expect.objectContaining({
-      actorType: 'USER', actorUserId: userId, actorRole: 'ADMIN', authoritySource: 'CREATOR', eventType: 'CREATED',
-      details: expect.objectContaining({ producer: 'EXPENSE_OVERDUE_FOLLOWUP' }),
-    })]);
-    await pay(service(), input({ amount: 100 }));
-    expect(await events()).toEqual([
-      expect.objectContaining({ actorType: 'USER', eventType: 'CREATED' }),
-      expect.objectContaining({ actorType: 'SYSTEM', actorUserId: null, authoritySource: 'SYSTEM_PRODUCER',
-        eventType: 'STATUS_CHANGED', fromValue: 'PENDING', toValue: 'COMPLETED' }),
-    ]);
   });
 
   it('full payment completes only the bound tenant/case task; corrupted pointer rolls everything back', async () => {
@@ -311,42 +245,28 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     await a.task.update({ where: { id: task.id }, data: { caseId } });
     await pay(service(), input({ amount: 100 }));
     expect((await a.task.findUniqueOrThrow({ where: { id: task.id } })).status).toBe('COMPLETED');
-    await pay(service(), input({ amount: 100 }));
-    expect(await a.taskHistoryEvent.findMany({ where: { tenantId, taskId: task.id } })).toEqual([
-      expect.objectContaining({
-        eventType: 'STATUS_CHANGED', actorType: 'SYSTEM', actorUserId: null, actorRole: null,
-        authoritySource: 'SYSTEM_PRODUCER', fromValue: 'PENDING', toValue: 'COMPLETED',
-        details: { producer: 'EXPENSE_PAYMENT' },
-      }),
-    ]);
   });
 
   it('metadata update accepts unchanged financial echoes; status/items changes cannot bypass payment', async () => {
     const s = service(); const items = [{ type: 'TEST', description: 'Synthetic', amount: 100 }];
     await a.expenseRequest.update({ where: { id: requestId }, data: { items } });
-    await s.update(tenantId, requestId, { notes: 'metadata', status: 'PENDING', items }, userId);
+    await s.update(tenantId, requestId, { notes: 'metadata', status: 'PENDING', items });
     expect((await a.expenseRequest.findUniqueOrThrow({ where: { id: requestId } })).notes).toBe('metadata');
     const before = await snapshot();
-    await expect(s.update(tenantId, requestId, { status: 'PAID' }, userId)).rejects.toMatchObject({ status: 409 });
-    await expect(s.update(tenantId, requestId, { items: [{ ...items[0], amount: 1 }] }, userId)).rejects.toMatchObject({ status: 409 });
+    await expect(s.update(tenantId, requestId, { status: 'PAID' })).rejects.toMatchObject({ status: 409 });
+    await expect(s.update(tenantId, requestId, { items: [{ ...items[0], amount: 1 }] })).rejects.toMatchObject({ status: 409 });
     expect(await snapshot()).toEqual(before);
   });
 
-  it('K-EK-01: denetim yazımı düşerse vade / not değişikliği de geri alınır', async () => {
-    const before = await snapshot();
-    await expect(service(a, 'audit').update(tenantId, requestId, { notes: 'Sentetik not', dueDate: '2026-11-01' }, userId)).rejects.toThrow('injected-audit');
-    expect(await snapshot()).toEqual(before);
-  });
-
-  // F06 R03 PR-3: delete / send / remind servis yöntemleri kaldırıldı; satır kilidini paylaşan kalan durum yazarı iptaldir.
-  it.each(['cancel'] as const)('payment winning the parent lock prevents stale %s from overwriting PARTIAL', async () => {
+  it.each(['cancel', 'delete', 'send', 'remind'] as const)('payment winning the parent lock prevents stale %s from overwriting PARTIAL', async action => {
     const s = service(a); const other = service(b);
     let held!: () => void; let release!: () => void;
     const locked = new Promise<void>(r => { held = r; }); const proceed = new Promise<void>(r => { release = r; });
     const find = (s as any).findLockedRequest.bind(s);
     jest.spyOn(s as any, 'findLockedRequest').mockImplementation(async (...args) => { const row = await find(...args); held(); await proceed; return row; });
     const paying = pay(s); await locked;
-    const writing = other.cancel(tenantId, requestId, 'Synthetic unpaid cancellation', userId);
+    const writing = (action === 'cancel' ? other.cancel(tenantId, requestId, 'Synthetic unpaid cancellation', userId) : action === 'delete' ? other.delete(tenantId, requestId)
+      : action === 'send' ? other.markAsSent(tenantId, requestId, 'EMAIL') : other.markAsReminded(tenantId, requestId));
     // Attach rejection before releasing the lock to avoid an unhandled rejection in the harness.
     const rejected = expect(writing).rejects.toMatchObject({ status: 400 }); release();
     await paying; await rejected;
@@ -429,11 +349,10 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     }
   });
 
-  it('tenant mismatch is hidden by the real HTTP target gate (404) with no financial writes or CPE call', async () => {
+  it('tenant mismatch is denied by the real HTTP expense resolver with no financial writes or CPE call', async () => {
     const before = await snapshot();
     await http(app.getHttpServer()).post('/expense-requests/not-in-this-tenant/payment').set('x-test-user-id', userId)
-      .send({ ...input(), paymentDate: input().paymentDate.toISOString() })
-      .expect(404, { statusCode: 404, message: 'Masraf talebi bulunamadı', error: 'Not Found' });
+      .send({ ...input(), paymentDate: input().paymentDate.toISOString() }).expect(403);
     expect(cpe.canPerformAction).not.toHaveBeenCalled(); expect(await snapshot()).toEqual(before);
   });
 });

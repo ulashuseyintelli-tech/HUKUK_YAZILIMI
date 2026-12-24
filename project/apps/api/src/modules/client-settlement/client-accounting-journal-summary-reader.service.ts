@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
 
 const ELIGIBLE_ROLES = ['ALACAKLI', 'ORTAK_ALACAKLI'];
 const ZERO = new Prisma.Decimal(0);
@@ -271,7 +270,12 @@ export class ClientAccountingJournalSummaryReaderService {
             },
           }) as Promise<ExpensePaymentJournalEntryRow[]>,
           (this.prisma as PrismaService & { expensePaymentReversal: { findMany(args: unknown): Promise<unknown[]> } }).expensePaymentReversal.findMany({
-            where: { ...completedExpensePaymentReversalWhere(tenantId), expensePaymentId: { in: paymentIds } },
+            where: {
+              tenantId,
+              expensePaymentId: { in: paymentIds },
+              kind: 'REVERSAL',
+              status: 'COMPLETED',
+            },
             select: {
               expensePaymentId: true,
               status: true,

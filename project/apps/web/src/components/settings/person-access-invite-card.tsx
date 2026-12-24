@@ -24,7 +24,6 @@ interface InviteRow {
   createdAt: string;
   consumed: boolean;
   revoked: boolean;
-  accountHasPassword?: boolean;
 }
 
 // Backend user-invite-token.util.ts redactEmail ile AYNI mantık olmalı (eşleştirme buna dayanır).
@@ -38,20 +37,6 @@ function redactEmail(email: string): string {
 
 function normalizeEmail(e: string | null | undefined): string {
   return String(e ?? "").trim().toLowerCase();
-}
-
-/** Y-31: sunucunun teslim sonucu. "Tekrar Gönder" yalnız kullanıcının kararıyla çalışır; ekran kendiliğinden yinelemez. */
-function deliveryNotice(input: unknown, sentText: string): { sent: boolean; text: string } {
-  switch ((input as { delivery?: string } | null)?.delivery) {
-    case "ACCEPTED":
-      return { sent: true, text: sentText };
-    case "REJECTED":
-      return { sent: false, text: "Davet hazır ama e-posta gönderilemedi. E-posta ayarını kontrol edip “Tekrar Gönder” ile yeniden deneyin." };
-    case "INDETERMINATE":
-      return { sent: false, text: "Davet hazır ama e-postanın ulaşıp ulaşmadığı doğrulanamadı. Kişiye sorun; ulaşmadıysa “Tekrar Gönder” ile yeni bağlantı gönderin." };
-    default:
-      return { sent: false, text: "Teslim sonucu okunamadı. Kişiye sorun; e-posta ulaşmadıysa “Tekrar Gönder” ile yeni bağlantı gönderin." };
-  }
 }
 
 type Status = "none" | "pending" | "accepted" | "revoked" | "expired";
@@ -95,20 +80,14 @@ export function PersonAccessInviteCard({
   firstName,
   lastName,
   email,
-  linked = false,
   formDirty,
-  onCardChanged,
 }: {
   personType: "lawyer" | "staff";
   personId?: string;
   firstName?: string;
   lastName?: string;
   email?: string;
-  /** Kartın giriş hesabı var: sunucu böyle karta yeni davet açmaz, kart da önermez. */
-  linked?: boolean;
   formDirty: boolean;
-  /** Davet açma ve davet iptali kişi kartının hesap bağını (dolayısıyla kart satırını) yazar; başarıdan sonra çağrılır. */
-  onCardChanged?: () => void;
 }) {
   const { user } = useAuth();
   const isAdmin = user?.role === "ADMIN";
@@ -118,11 +97,7 @@ export function PersonAccessInviteCard({
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [delivery, setDelivery] = useState<ReturnType<typeof deliveryNotice> | null>(null);
   const [ambiguous, setAmbiguous] = useState(false); // aynı maskeye düşen >1 davet → mutasyon güvenliği
-
-  // Bu pencerede iptal edilen davet: iptal kart bağını çözer, `linked` ise pencere kapanana kadar eski değeri taşır.
-  const [revokedHere, setRevokedHere] = useState(false);
 
   const savedEmail = normalizeEmail(email);
   const hasEmail = savedEmail.length > 0;
@@ -145,13 +120,12 @@ export function PersonAccessInviteCard({
       }
       const rows = (await api.listInvites("all")) as InviteRow[];
       const want = redactEmail(savedEmail);
-      // K-EK-10: parolası olan hesabın tüketilmemiş bağlantısı davet değildir; onu LawyerAccountReopenCard gösterir.
       const matches = rows
-        .filter((r) => r.email === want && (r.consumed || !r.accountHasPassword))
+        .filter((r) => r.email === want)
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       setInvite(matches[0] ?? null);
-      // Maskeli e-posta lossy → aynı maskeye birden fazla hesap düşerse hangi kişi olduğu KESİN değil.
-      setAmbiguous(new Set(matches.map((r) => r.userId)).size > 1);
+      // Maskeli e-posta lossy → aynı maskeye birden fazla davet düşerse hangi kişi olduğu KESİN değil.
+      setAmbiguous(matches.length > 1);
     } catch (err: any) {
       setError(err?.body?.message || err?.message || "Davet durumu okunamadı.");
     } finally {
@@ -161,17 +135,12 @@ export function PersonAccessInviteCard({
 
   // personId/email değişince (modal başka kişiye açılınca) yeniden yükle.
   useEffect(() => {
-    setDelivery(null);
-    setRevokedHere(false);
     load();
   }, [load, personId]);
 
   if (!isAdmin || !personId) return null;
 
   const status = deriveStatus(invite);
-  const canInvite = status === "none" && !linked;
-  // İptalden sonra başka hesaba bağlanan kart: sunucu bağlı karta davet açmaz (409).
-  const linkedAfterRevoke = status === "revoked" && linked && !revokedHere;
 
   // Davet GÖNDEREN aksiyonlar için ortak engel: e-posta yok veya kaydedilmemiş değişiklik var.
   const sendBlockedReason = !hasEmail
@@ -184,17 +153,15 @@ export function PersonAccessInviteCard({
   const doCreate = async () => {
     setBusy(true);
     setError(null);
-    setDelivery(null);
     try {
-      const result = await api.createInvite({
+      await api.createInvite({
         email: String(email ?? "").trim(),
         name: (firstName ?? "").trim(),
         surname: (lastName ?? "").trim() || undefined,
         role: "USER",
         ...(personType === "lawyer" ? { lawyerId: personId } : { staffMemberId: personId }),
       });
-      setDelivery(deliveryNotice(result, "Davet e-postası gönderildi; kişi bağlantıdan parolasını belirler."));
-      onCardChanged?.();
+      flash("Giriş daveti gönderildi — parola belirleme e-postası yollandı.");
       await load();
     } catch (err: any) {
       setError(err?.body?.message || err?.message || "Davet gönderilemedi.");
@@ -207,10 +174,9 @@ export function PersonAccessInviteCard({
     if (!invite) return;
     setBusy(true);
     setError(null);
-    setDelivery(null);
     try {
-      const result = await api.resendInvite(invite.inviteId);
-      setDelivery(deliveryNotice(result, "Davet yeniden gönderildi (yeni bağlantı; eski bağlantı geçersiz)."));
+      await api.resendInvite(invite.inviteId);
+      flash("Davet yeniden gönderildi (yeni bağlantı; eski bağlantı geçersiz).");
       await load();
     } catch (err: any) {
       setError(err?.body?.message || err?.message || "Yeniden gönderilemedi.");
@@ -224,12 +190,9 @@ export function PersonAccessInviteCard({
     if (!window.confirm("Bu giriş davetini iptal etmek istediğinize emin misiniz? Bağlantı kullanılamaz olur.")) return;
     setBusy(true);
     setError(null);
-    setDelivery(null);
     try {
       await api.revokeInvite(invite.inviteId);
-      setRevokedHere(true);
       flash("Giriş daveti iptal edildi.");
-      onCardChanged?.();
       await load();
     } catch (err: any) {
       setError(err?.body?.message || err?.message || "İptal edilemedi.");
@@ -262,11 +225,11 @@ export function PersonAccessInviteCard({
         <>
           {/* Durum + tarih satırları */}
           {status === "none" && (
-            <p className="text-stone-600">{linked ? "Bu kartın giriş hesabı var; davet gerekmez." : "Bu kişiye henüz giriş daveti gönderilmedi."}</p>
+            <p className="text-stone-600">Bu kişiye henüz giriş daveti gönderilmedi.</p>
           )}
           {status === "pending" && invite && (
             <div className="space-y-0.5 text-stone-600">
-              <p>Oluşturuldu: {fmt(invite.createdAt)}</p>
+              <p>Gönderildi: {fmt(invite.createdAt)}</p>
               <p>Geçerlilik: {fmt(invite.expiresAt)}</p>
             </div>
           )}
@@ -274,7 +237,7 @@ export function PersonAccessInviteCard({
             <p className="text-stone-600">Kabul edildi (geçerlilik: {fmt(invite.expiresAt)}).</p>
           )}
           {status === "revoked" && (
-            <p className="text-stone-600">Bu davet iptal edildi.{linkedAfterRevoke && " Bu kartın giriş hesabı var; davet gerekmez."}</p>
+            <p className="text-stone-600">Bu davet iptal edildi.</p>
           )}
           {status === "expired" && invite && (
             <p className="text-stone-600">Geçerlilik doldu: {fmt(invite.expiresAt)}.</p>
@@ -282,7 +245,7 @@ export function PersonAccessInviteCard({
 
           {/* Aksiyon butonları */}
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {canInvite && (
+            {status === "none" && (
               <button
                 type="button"
                 onClick={doCreate}
@@ -293,12 +256,12 @@ export function PersonAccessInviteCard({
                 Giriş Daveti Gönder
               </button>
             )}
-            {/* pending/expired → resend. revoked → yeni davet (Y-24): sunucu iptal edilmiş daveti yeniden göndermez, çünkü iptal kart
-                bağını çözer; issue() bekleyen hesabı devralıp kartı yeniden bağlar. */}
-            {(status === "pending" || status === "expired" || (status === "revoked" && !linkedAfterRevoke)) && (
+            {/* pending/expired/revoked → resend. revoke() User'ı SİLMEZ → issue() Conflict atar,
+                bu yüzden revoked'da da yeni davet = resend (revokedAt:null + yeni token). */}
+            {(status === "pending" || status === "expired" || status === "revoked") && (
               <button
                 type="button"
-                onClick={status === "revoked" ? doCreate : doResend}
+                onClick={doResend}
                 disabled={sendDisabled || ambiguous}
                 className={`${btnBase} ${
                   status === "revoked"
@@ -332,7 +295,7 @@ export function PersonAccessInviteCard({
           )}
 
           {/* Engel açıklaması (yalnız gönderen aksiyon varken) */}
-          {sendBlockedReason && status !== "accepted" && !linkedAfterRevoke && (status !== "none" || canInvite) && (
+          {sendBlockedReason && status !== "accepted" && (
             <p className="mt-1.5 text-[11px] text-amber-600">{sendBlockedReason}</p>
           )}
 
@@ -340,11 +303,6 @@ export function PersonAccessInviteCard({
           {toast && (
             <p className="mt-1.5 flex items-center gap-1 text-[11px] text-green-600">
               <Check className="h-3.5 w-3.5" /> {toast}
-            </p>
-          )}
-          {delivery && (
-            <p role={delivery.sent ? "status" : "alert"} className={`mt-1.5 text-[11px] ${delivery.sent ? "text-green-600" : "text-amber-700"}`}>
-              {delivery.text}
             </p>
           )}
           {error && <p className="mt-1.5 text-[11px] text-red-600">{error}</p>}

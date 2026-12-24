@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { ExpenseBlockStatus, Prisma } from '@prisma/client';
+import { ExpenseBlockStatus } from '@prisma/client';
 import { CreateExpenseBlockReasonDto } from './dto/expense-block-reason.dto';
 
 /**
@@ -35,10 +35,9 @@ export class ExpenseBlockReasonService {
    * <remarks>
    * Çağrıldığı yerler:
    * - ExpenseBlockReasonController.create() → POST /expense-block-reasons/case/:caseId (savunma kaydı oluştur)
-   * `caseFilter` (K-EK-09): dosya ve masraf görünüm kapsamı; masraf talebi yalnız bu dosyalarda aranır. Bayraklar kapalıyken undefined.
    * </remarks>
    */
-  async create(tenantId: string, caseId: string, userId: string, dto: CreateExpenseBlockReasonDto, caseFilter?: Prisma.CaseWhereInput) {
+  async create(tenantId: string, caseId: string, userId: string, dto: CreateExpenseBlockReasonDto) {
     // FK guard: case aynı tenant'a mı ait?
     const caseItem = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
@@ -51,7 +50,7 @@ export class ExpenseBlockReasonService {
     // FK guard: expenseRequest verildiyse aynı tenant + aynı case'e mi ait?
     if (dto.expenseRequestId) {
       const er = await this.prisma.expenseRequest.findFirst({
-        where: { id: dto.expenseRequestId, tenantId, ...(caseFilter ? { case: caseFilter } : {}) },
+        where: { id: dto.expenseRequestId, tenantId },
         select: { id: true, caseId: true },
       });
       if (!er) {

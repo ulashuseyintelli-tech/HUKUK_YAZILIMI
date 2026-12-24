@@ -37,7 +37,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
     ...actual,
     api: {
       getClient: vi.fn(),
-      getClientCases: vi.fn(),
+      getCases: vi.fn(),
       getClientActionCatalog: vi.fn(),
       getClientOperatingSnapshot: vi.fn(),
       createClientAddress: vi.fn(),
@@ -97,7 +97,7 @@ function structuredRow(over: Record<string, unknown> = {}) {
 
 async function renderProfileIdentityTab(client: Record<string, unknown>) {
   apiMock.getClient.mockResolvedValue({ data: client });
-  apiMock.getClientCases.mockResolvedValue({ cases: [], total: 0 });
+  apiMock.getCases.mockResolvedValue({ data: [] });
   apiMock.getClientActionCatalog.mockResolvedValue({ data: [] });
   apiMock.getClientOperatingSnapshot.mockResolvedValue({ data: rightPanelSnapshot });
   render(<ClientProfile clientId="client-1" />);

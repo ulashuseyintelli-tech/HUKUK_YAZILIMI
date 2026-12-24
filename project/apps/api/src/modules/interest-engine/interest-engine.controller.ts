@@ -194,11 +194,6 @@ export class InterestEngineController {
     @CurrentUser('id') userId: string,
     @Body() dto: CalculateRequestDto,
   ): Promise<CalculateResponseDto> {
-    // K-EK-09: hesap kaydı gövdedeki dosyaya yazılır → dosya aktöre görünmeli (kapsam dışı / yok aynı 404). Kimlik verilmediyse
-    // bugünkü doğrulama hatası döner; bayrak kapalı → ek sorgu yok.
-    if (dto?.request?.caseId && !(await this.recordCaseVisible(tenantId, userId, dto.request.caseId))) {
-      throw new NotFoundException('Dosya bulunamadı');
-    }
     const startTime = Date.now();
 
     try {

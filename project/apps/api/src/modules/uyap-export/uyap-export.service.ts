@@ -1,7 +1,5 @@
-import { Injectable, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
+import { Injectable, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
-import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { UyapXmlBuilderService } from './uyap-xml-builder.service';
 import { UyapCaseMapperService } from './uyap-case-mapper.service';
 import { UyapDocumentService } from './uyap-document.service';
@@ -32,8 +30,6 @@ export class UyapExportService {
     private xmlBuilder: UyapXmlBuilderService,
     private caseMapper: UyapCaseMapperService,
     private documentService: UyapDocumentService,
-    // K-EK-09: yalnız dosya görünüm kapsamı bayrağı açıkken kullanılır; bayrak açık + servis yok → 403 (fail-closed).
-    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   /**
@@ -110,18 +106,8 @@ export class UyapExportService {
     caseIds: string[],
     tenantId: string,
     batchName?: string,
-    includeDocuments = false,
-    actorUserId?: string,
+    includeDocuments = false
   ): Promise<ExportResultDto> {
-    // K-EK-09: dosya kimlikleri GÖVDEDEN gelir ve güvenilmezdir. Biri bile aktörün kapsamında değilse (ya da yoksa) bütün istek
-    // aynı 404'ü alır; kaç dosyanın gizli olduğu söylenmez, XML üretilmez. Bayrak kapalı → ek sorgu yok, bugünkü 400 sürer.
-    const visibleCase = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
-    if (visibleCase) {
-      const requested = [...new Set(caseIds)];
-      const visible = await this.prisma.case.count({ where: { AND: [visibleCase], id: { in: requested } } });
-      if (visible !== requested.length) throw new NotFoundException('Dosya bulunamadı');
-    }
-
     // Tüm case'lerin tenant'a ait olduğunu kontrol et
     const cases = await this.prisma.case.findMany({
       where: { id: { in: caseIds }, tenantId },
@@ -227,8 +213,7 @@ export class UyapExportService {
     } else {
       for (const cc of caseData.caseClients) {
         const client = cc.client;
-        const identity = effectiveClientIdentityColumns(client);
-        if (!identity.tckn && !identity.vkn) {
+        if (!client.tckn && !client.vkn) {
           warnings.push(`Müvekkil ${client.displayName || client.name}: Kimlik numarası eksik`);
         }
         // K-3 (owner 22.11.2026): resmî UYAP exchange.dtd gerçek kişide `ad` ve `soyad` ZORUNLU tutar
@@ -279,7 +264,7 @@ export class UyapExportService {
   /// Çağrıldığı yerler:
   /// - UyapExportController.getExportableCases() → GET /uyap-export/exportable (export edilebilir aktif dosyalar)
   /// </remarks>
-  async getExportableCases(tenantId: string, limit = 100, actorUserId?: string): Promise<{
+  async getExportableCases(tenantId: string, limit = 100): Promise<{
     cases: Array<{
       id: string;
       fileNumber: string;
@@ -289,16 +274,12 @@ export class UyapExportService {
     }>;
     total: number;
   }> {
-    // K-EK-09: liste de toplam da yalnız aktörün görebildiği dosyalar (sınırdan ÖNCE süzülür); bayrak kapalı → bugünkü sorgu.
-    const visibleCase = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
-    const where = {
-      tenantId,
-      caseStatus: 'DERDEST' as const, // Sadece aktif dosyalar
-      debtors: { some: { lifecycleStatus: 'ACTIVE' as const } },
-      ...(visibleCase ? { AND: [visibleCase] } : {}),
-    };
     const cases = await this.prisma.case.findMany({
-      where,
+      where: {
+        tenantId,
+        caseStatus: 'DERDEST', // Sadece aktif dosyalar
+        debtors: { some: { lifecycleStatus: 'ACTIVE' } },
+      },
       include: {
         caseClients: { include: { client: true } },
         debtors: { where: { lifecycleStatus: 'ACTIVE' } },
@@ -315,7 +296,13 @@ export class UyapExportService {
       hasWarnings: !c.uyapBirimKodu || c.hasUyapWarning,
     }));
 
-    const total = await this.prisma.case.count({ where });
+    const total = await this.prisma.case.count({
+      where: {
+        tenantId,
+        caseStatus: 'DERDEST',
+        debtors: { some: { lifecycleStatus: 'ACTIVE' } },
+      },
+    });
 
     return { cases: result, total };
   }

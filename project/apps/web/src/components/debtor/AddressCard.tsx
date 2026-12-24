@@ -13,17 +13,18 @@ import {
   History,
   ShieldCheck,
   ShieldAlert,
+  RefreshCw,
 } from "lucide-react";
 import {
   AddressDTO,
   AddressTypeLabels,
   AddressTypeIcons,
+  AddressSourceLabels,
   AddressRiskFlagLabels,
   LegalPriorityLabels,
   VerificationStatus,
 } from "@/lib/api";
 import { ConfidenceScoreBadge } from "../address-discovery/ConfidenceScoreBadge";
-import { addressSourceLabel, isInstitutionSource, verificationLabel, verificationNote } from "./address-source";
 
 interface AddressCardProps {
   address: AddressDTO;
@@ -32,8 +33,8 @@ interface AddressCardProps {
   onEdit?: () => void;
   onDelete?: () => void;
   onViewHistory?: () => void;
-  /** Kurum doğrulaması yapılamıyorsa nedeni: düğme kapalı ve neden yazılı görünür. Boşsa düğme hiç sunulmaz. */
-  verifyUnavailableReason?: string;
+  onVerify?: () => void;
+  isVerifying?: boolean;
 }
 
 export function AddressCard({
@@ -43,7 +44,8 @@ export function AddressCard({
   onEdit,
   onDelete,
   onViewHistory,
-  verifyUnavailableReason,
+  onVerify,
+  isVerifying,
 }: AddressCardProps) {
   const [showMenu, setShowMenu] = useState(false);
 
@@ -53,7 +55,7 @@ export function AddressCard({
   // Verification status helpers
   const canVerify = address.type === "MERNIS" || address.type === "LEGAL_CENTER";
   const isOutdated = address.verificationStatus === "OUTDATED";
-  const note = verificationNote(address);
+  const isNotVerified = address.verificationStatus === "NOT_VERIFIED";
 
   return (
     <div
@@ -81,8 +83,7 @@ export function AddressCard({
               {AddressTypeLabels[address.type]}
             </div>
             <div className="text-xs text-gray-500">
-              {addressSourceLabel(address.source)}
-              {note && ` (${note})`}
+              {AddressSourceLabels[address.source]}
             </div>
           </div>
         </div>
@@ -127,16 +128,21 @@ export function AddressCard({
                     Geçmiş
                   </button>
                 )}
-                {canVerify && verifyUnavailableReason && (
+                {canVerify && onVerify && (
                   <button
-                    disabled
-                    className="w-full px-3 py-1.5 text-left text-sm flex items-start gap-2 text-gray-500 cursor-not-allowed"
+                    onClick={() => {
+                      onVerify();
+                      setShowMenu(false);
+                    }}
+                    disabled={isVerifying}
+                    className="w-full px-3 py-1.5 text-left text-sm hover:bg-gray-50 flex items-center gap-2 text-blue-600 disabled:opacity-50"
                   >
-                    <ShieldCheck className="w-4 h-4 mt-0.5 flex-shrink-0" />
-                    <span>
-                      {isOutdated ? "Yeniden Doğrula" : "Doğrula"}
-                      <span className="block text-xs">{verifyUnavailableReason}</span>
-                    </span>
+                    {isVerifying ? (
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <ShieldCheck className="w-4 h-4" />
+                    )}
+                    {isVerifying ? "Doğrulanıyor..." : isOutdated ? "Yeniden Doğrula" : "Doğrula"}
                   </button>
                 )}
                 {onEdit && (
@@ -220,7 +226,7 @@ export function AddressCard({
             ) : (
               <ShieldCheck className="w-3 h-3" />
             )}
-            {verificationLabel(address) + (isOutdated ? " · Güncelleme gerekli" : "")}
+            {isOutdated ? "Güncelleme Gerekli" : "Doğrulanmış"}
             {address.daysSinceVerification !== undefined && (
               <span className="text-[10px] opacity-75">
                 ({address.daysSinceVerification}g)
@@ -230,7 +236,7 @@ export function AddressCard({
         )}
         
         {/* Not Verified Badge */}
-        {!address.verified && (canVerify || isInstitutionSource(address.source)) && (
+        {!address.verified && canVerify && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-600">
             <ShieldAlert className="w-3 h-3" />
             Doğrulanmamış

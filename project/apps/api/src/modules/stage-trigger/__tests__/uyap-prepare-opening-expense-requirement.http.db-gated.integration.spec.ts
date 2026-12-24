@@ -246,7 +246,7 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
   };
 
   const createManualRequest = async (caseId: string, items: Array<{ type: string; description: string; amount: number }>) => {
-    const res = await post('/expense-requests', { idempotencyKey: randomUUID(), caseId, clientId, items });
+    const res = await post('/expense-requests', { caseId, clientId, items });
     expect(res.status).toBe(201);
     return res.body.id as string;
   };
@@ -304,7 +304,7 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
     message: expect.stringMatching(new RegExp(`^${CONSEQUENCE} Açılış masraf talebi otomatik oluşturulmadı: `)),
     requiredInfo: ['Peşin harç tutarı (TL)'],
     notCalculableItems: [{ itemCode: 'PESIN_HARC', label: 'Peşin Harç' }],
-    completionPath: clientAssigned ? COMPLETION_PATH : `Dosyada alacaklı müvekkil ilişkisi eksik; masraf talebi için önce dosyaya alacaklı müvekkil bağlanmalıdır. ${COMPLETION_PATH}`,
+    completionPath: clientAssigned ? COMPLETION_PATH : `Dosyaya müvekkil atanmamış; masraf talebi için önce müvekkil atanmalıdır. ${COMPLETION_PATH}`,
     clientAssigned,
     caseCurrency: currency,
     basisCurrencies,
@@ -485,7 +485,6 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
     it('paket modu talebi dövizli dosyada oluşturulmaz (peşin harç hesaplanamayan eksik paket, 409) — açılış masrafı belirlenmemiş kalır', async () => {
       const caseId = await openUsdCase('usd-paket');
       const res = await post('/expense-requests/from-package', {
-        idempotencyKey: randomUUID(),
         caseId,
         clientId,
         packageCode: 'UYAP_PRE',
@@ -565,8 +564,7 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
       const requestId = await createManualRequest(caseId, withAdvanceFee);
       expect(await gateStatus(caseId)).not.toHaveProperty('openingExpense');
 
-      // FINAL R03 F07 K12: talebi yalnız büro ortağı / yöneticisi iptal eder.
-      const cancelled = await post(`/expense-requests/${requestId}/cancel`, { reason: 'yanlış girildi' }, advanceUserId);
+      const cancelled = await post(`/expense-requests/${requestId}/cancel`, { reason: 'yanlış girildi' });
       expect(cancelled.status).toBe(201);
 
       expect(await gateStatus(caseId)).toMatchObject({ isBlocked: true, blockingExpenses: [], openingExpense: { reasonCode: NOT_DETERMINED } });
@@ -622,30 +620,13 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
       }
     });
 
-    it('UYAP gönderim hazırlığı paket bazlıdır (müvekkilden bağımsız): müvekkilsiz dövizli dosyada da reddedilir; önce alacaklı müvekkil bağlanması söylenir', async () => {
+    it('UYAP gönderim hazırlığı paket bazlıdır (müvekkilden bağımsız): müvekkilsiz dövizli dosyada da reddedilir; önce müvekkil atanması söylenir', async () => {
       const caseId = await openUsdCase('usd-muvekkilsiz-hazirlik', {});
 
       const prepared = await prepare(caseId);
 
       expect(prepared.body).toMatchObject({ action: 'BLOCKED', openingExpense: notDeterminedOf('USD', ['USD'], false) });
-      expect(prepared.body.blockReason).toContain('Dosyada alacaklı müvekkil ilişkisi eksik; masraf talebi için önce dosyaya alacaklı müvekkil bağlanmalıdır.');
-    });
-
-    it('F06 R03 PR-5: hazırlık engeli masraf HEDEFİNDEN de bağımsızdır — Case.clientId ile alacaklı ilişkisi ayrışsa bile iki yönde de reddedilir', async () => {
-      // (a) Case.clientId dolu, alacaklı ilişkisi YOK: masraf kapısı kilitlenmez (talep oluşturulamaz); hazırlık yine reddedilir.
-      const staleCaseId = await openUsdCase('usd-hedefsiz-hazirlik');
-      await prisma.caseClient.deleteMany({ where: { caseId: staleCaseId } });
-      expect((await prisma.case.findUniqueOrThrow({ where: { id: staleCaseId } })).clientId).toBe(clientId);
-      expect(await gateStatus(staleCaseId)).toEqual(GATE_READY);
-      const stale = await prepare(staleCaseId);
-      expect(stale.body).toMatchObject({ action: 'BLOCKED', openingExpense: notDeterminedOf('USD', ['USD'], false) });
-
-      // (b) Case.clientId BOŞ, alacaklı ilişkisi VAR: masraf kapısı da kilitlidir; hazırlık reddedilir (hedef adımı istenmez).
-      const linkedCaseId = await openUsdCase('usd-hedefli-hazirlik');
-      await prisma.case.update({ where: { id: linkedCaseId }, data: { clientId: null } });
-      expect((await gateStatus(linkedCaseId)).openingExpense).toEqual(notDeterminedOf('USD', ['USD']));
-      const linked = await prepare(linkedCaseId);
-      expect(linked.body).toMatchObject({ action: 'BLOCKED', openingExpense: notDeterminedOf('USD', ['USD']) });
+      expect(prepared.body.blockReason).toContain('Dosyaya müvekkil atanmamış; masraf talebi için önce müvekkil atanmalıdır.');
     });
   });
 

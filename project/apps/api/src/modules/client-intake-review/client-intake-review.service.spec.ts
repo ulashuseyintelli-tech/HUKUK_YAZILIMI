@@ -12,7 +12,7 @@ const USER = 'user-1';
 // Kanonik modeller mock'ta VAR — review sonrası HİÇ çağrılmamalı (davranışsal sınır).
 const mockPrisma: any = {
   clientIntakeSubmission: { findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn() },
-  clientIntakeField: { findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
+  clientIntakeField: { findFirst: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
   clientIntelStatement: { create: jest.fn() },
   asset: { create: jest.fn() },
   debtorAddress: { create: jest.fn() },
@@ -29,8 +29,6 @@ describe('ClientIntakeReviewService', () => {
     mockPrisma.clientIntakeSubmission.update.mockResolvedValue({ id: 'sub-1', status: 'IN_REVIEW' });
     mockPrisma.clientIntakeField.update.mockResolvedValue({ id: 'f-1' });
     mockPrisma.clientIntakeField.updateMany.mockResolvedValue({ count: 1 });
-    mockPrisma.clientIntakeField.findMany.mockResolvedValue([]);
-    mockPrisma.clientIntakeField.count.mockResolvedValue(0);
     const module: TestingModule = await Test.createTestingModule({
       providers: [ClientIntakeReviewService, { provide: PrismaService, useValue: mockPrisma }],
     }).compile();
@@ -63,33 +61,11 @@ describe('ClientIntakeReviewService', () => {
 
   describe('reviewField', () => {
     it('IN_REVIEW + promote edilmemiş → APPROVED', async () => {
-      mockPrisma.clientIntakeField.findFirst.mockResolvedValue({ id: 'f-1', promotedRefId: null, reviewStatus: 'PENDING', submission: { id: 'sub-1', status: 'IN_REVIEW' } });
+      mockPrisma.clientIntakeField.findFirst.mockResolvedValue({ id: 'f-1', promotedRefId: null, submission: { id: 'sub-1', status: 'IN_REVIEW' } });
       mockPrisma.clientIntakeSubmission.findFirst.mockResolvedValue({ id: 'sub-1', fields: [] }); // getOne
       await service.reviewField(TENANT, 'f-1', USER, 'APPROVE', 'uygun');
-      // F08 R03 PR-4 (§3.9): yazım KOŞULLUDUR — okunan durum hâlâ aynıysa yazılır.
-      expect(mockPrisma.clientIntakeField.updateMany).toHaveBeenCalledWith({ where: { id: 'f-1', submissionId: 'sub-1', promotedRefId: null, reviewStatus: 'PENDING' }, data: { reviewStatus: 'APPROVED', reviewNote: 'uygun' } });
+      expect(mockPrisma.clientIntakeField.update).toHaveBeenCalledWith({ where: { id: 'f-1', submissionId: 'sub-1', promotedRefId: null }, data: { reviewStatus: 'APPROVED', reviewNote: 'uygun' } });
       assertNoCanonicalWrite();
-    });
-
-    it('F08 §3.9: koşullu yazım hiçbir satıra uymazsa 409 (sessiz ezme yok)', async () => {
-      mockPrisma.clientIntakeField.findFirst.mockResolvedValue({ id: 'f-1', promotedRefId: null, reviewStatus: 'PENDING', submission: { id: 'sub-1', status: 'IN_REVIEW' } });
-      mockPrisma.clientIntakeField.updateMany.mockResolvedValue({ count: 0 });
-      await expect(service.reviewField(TENANT, 'f-1', USER, 'APPROVE')).rejects.toMatchObject({ status: 409, response: { reasonCode: 'CLIENT_INTAKE_FIELD_REVIEW_CONFLICT' } });
-      expect(mockPrisma.clientIntakeSubmission.update).not.toHaveBeenCalled();
-    });
-
-    it('F08 §3.9: çağıranın gördüğü durum güncel durumla uyuşmuyorsa 409; yazım yok', async () => {
-      mockPrisma.clientIntakeField.findFirst.mockResolvedValue({ id: 'f-1', promotedRefId: null, reviewStatus: 'APPROVED', submission: { id: 'sub-1', status: 'IN_REVIEW' } });
-      await expect(service.reviewField(TENANT, 'f-1', USER, 'REJECT', undefined, { expectedReviewStatus: 'PENDING' })).rejects.toMatchObject({ status: 409 });
-      expect(mockPrisma.clientIntakeField.updateMany).not.toHaveBeenCalled();
-    });
-
-    it('F08 §3.11: kısmen aktarılmış gönderimde kalan alan kararlanır; bekleyen kalmayınca ortak kural COMPLETED hesaplar', async () => {
-      mockPrisma.clientIntakeField.findFirst.mockResolvedValue({ id: 'f-2', promotedRefId: null, reviewStatus: 'PENDING', submission: { id: 'sub-1', status: 'PARTIALLY_PROMOTED' } });
-      mockPrisma.clientIntakeField.count.mockResolvedValueOnce(0).mockResolvedValueOnce(1).mockResolvedValueOnce(1); // bekleyen 0, onaylı 1, aktarılmış 1
-      mockPrisma.clientIntakeSubmission.findFirst.mockResolvedValue({ id: 'sub-1', fields: [] });
-      await service.reviewField(TENANT, 'f-2', USER, 'REJECT');
-      expect(mockPrisma.clientIntakeSubmission.update).toHaveBeenCalledWith({ where: { id: 'sub-1', tenantId: TENANT }, data: expect.objectContaining({ status: 'COMPLETED', reviewedById: USER }) });
     });
 
     it('submission IN_REVIEW değilse reddedilir (claim şart)', async () => {
@@ -114,50 +90,12 @@ describe('ClientIntakeReviewService', () => {
       mockPrisma.clientIntakeSubmission.findFirst
         .mockResolvedValueOnce({ id: 'sub-1', status: 'IN_REVIEW' }) // findOwned
         .mockResolvedValue({ id: 'sub-1', fields: [] }); // getOne
-      mockPrisma.clientIntakeField.findMany.mockResolvedValue([
-        { id: 'f-1', reviewStatus: 'PENDING', promotedRefId: null },
-        { id: 'f-2', reviewStatus: 'PENDING', promotedRefId: null },
-      ]);
-      mockPrisma.clientIntakeField.updateMany.mockResolvedValue({ count: 2 });
-      const res = await service.bulkReviewFields(TENANT, 'sub-1', USER, ['f-1', 'f-2'], 'APPROVE');
+      await service.bulkReviewFields(TENANT, 'sub-1', USER, ['f-1', 'f-2'], 'APPROVE');
       expect(mockPrisma.clientIntakeField.updateMany).toHaveBeenCalledWith({
         where: { id: { in: ['f-1', 'f-2'] }, submissionId: 'sub-1', promotedRefId: null },
         data: { reviewStatus: 'APPROVED', reviewNote: null },
       });
-      expect(res.bulkResult).toEqual({ requested: 2, applied: 2, rejected: 0, rejectedFields: [] });
       assertNoCanonicalWrite();
-    });
-
-    it('F08 §3.9: eşleşmeyen alan sessizce atlanmaz — uygulanan ve reddedilen ayrı sayılır', async () => {
-      mockPrisma.clientIntakeSubmission.findFirst
-        .mockResolvedValueOnce({ id: 'sub-1', status: 'IN_REVIEW' })
-        .mockResolvedValue({ id: 'sub-1', fields: [] });
-      mockPrisma.clientIntakeField.findMany.mockResolvedValue([
-        { id: 'f-1', reviewStatus: 'PENDING', promotedRefId: null },
-        { id: 'f-2', reviewStatus: 'APPROVED', promotedRefId: 'cis-1' },
-      ]);
-      const res = await service.bulkReviewFields(TENANT, 'sub-1', USER, ['f-1', 'f-2', 'f-yok', 'f-1'], 'REJECT');
-      expect(mockPrisma.clientIntakeField.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['f-1'] }, submissionId: 'sub-1', promotedRefId: null },
-        data: { reviewStatus: 'REJECTED', reviewNote: null },
-      });
-      expect(res.bulkResult).toEqual({
-        requested: 3,
-        applied: 1,
-        rejected: 2,
-        rejectedFields: [{ fieldId: 'f-2', reason: 'PROMOTED' }, { fieldId: 'f-yok', reason: 'NOT_IN_SUBMISSION' }],
-      });
-    });
-
-    it('F08 §3.9: hiçbir alan uygulanamazsa 409 + sayım; yazım ve damga yok', async () => {
-      mockPrisma.clientIntakeSubmission.findFirst.mockResolvedValue({ id: 'sub-1', status: 'IN_REVIEW' });
-      mockPrisma.clientIntakeField.findMany.mockResolvedValue([]);
-      await expect(service.bulkReviewFields(TENANT, 'sub-1', USER, ['f-yok'], 'APPROVE')).rejects.toMatchObject({
-        status: 409,
-        response: { reasonCode: 'CLIENT_INTAKE_FIELD_REVIEW_CONFLICT', bulkResult: { requested: 1, applied: 0, rejected: 1 } },
-      });
-      expect(mockPrisma.clientIntakeField.updateMany).not.toHaveBeenCalled();
-      expect(mockPrisma.clientIntakeSubmission.update).not.toHaveBeenCalled();
     });
 
     it('IN_REVIEW değilse reddedilir', async () => {
@@ -171,36 +109,14 @@ describe('ClientIntakeReviewService', () => {
       mockPrisma.clientIntakeSubmission.findFirst
         .mockResolvedValueOnce({ id: 'sub-1', status: 'IN_REVIEW' }) // findOwned
         .mockResolvedValue({ id: 'sub-1', fields: [] }); // getOne
-      const res = await service.rejectSubmission(TENANT, 'sub-1', USER, 'eksik');
+      await service.rejectSubmission(TENANT, 'sub-1', USER, 'eksik');
       expect(mockPrisma.clientIntakeSubmission.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'sub-1', tenantId: TENANT }, data: expect.objectContaining({ status: 'REJECTED' }) }));
-      // YALNIZ PENDING → REJECTED; F08 R03 PR-4 (§3.10): gerekçe reddedilen alanların mevcut not alanına yazılır.
-      expect(mockPrisma.clientIntakeField.updateMany).toHaveBeenCalledWith({
-        where: { submissionId: 'sub-1', reviewStatus: 'PENDING', promotedRefId: null },
-        data: { reviewStatus: 'REJECTED', reviewNote: 'eksik' },
-      });
-      expect(res.rejection).toEqual({ rejectedFieldCount: 1, noteStoredOn: 'FIELDS', rejectedFieldIds: [] });
-      assertNoCanonicalWrite();
-    });
-
-    it('gerekçe verilmezse alan notuna dokunulmaz (eski yazım biçimi)', async () => {
-      mockPrisma.clientIntakeSubmission.findFirst
-        .mockResolvedValueOnce({ id: 'sub-1', status: 'IN_REVIEW' })
-        .mockResolvedValue({ id: 'sub-1', fields: [] });
-      const res = await service.rejectSubmission(TENANT, 'sub-1', USER);
+      // YALNIZ PENDING → REJECTED
       expect(mockPrisma.clientIntakeField.updateMany).toHaveBeenCalledWith({
         where: { submissionId: 'sub-1', reviewStatus: 'PENDING', promotedRefId: null },
         data: { reviewStatus: 'REJECTED' },
       });
-      expect(res.rejection.noteStoredOn).toBe('NONE');
-    });
-
-    it('F08 §3.10: reddedilecek bekleyen alan yoksa gerekçe denetim kaydına yönlendirilir', async () => {
-      mockPrisma.clientIntakeSubmission.findFirst
-        .mockResolvedValueOnce({ id: 'sub-1', status: 'IN_REVIEW' })
-        .mockResolvedValue({ id: 'sub-1', fields: [] });
-      mockPrisma.clientIntakeField.updateMany.mockResolvedValue({ count: 0 });
-      const res = await service.rejectSubmission(TENANT, 'sub-1', USER, 'eksik');
-      expect(res.rejection).toEqual({ rejectedFieldCount: 0, noteStoredOn: 'AUDIT', rejectedFieldIds: [] });
+      assertNoCanonicalWrite();
     });
 
     it('terminal submission reddedilemez', async () => {

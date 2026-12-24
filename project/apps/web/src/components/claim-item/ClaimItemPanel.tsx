@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import { api, type ClaimLiabilityStateDTO } from "@/lib/api";
 import { CLAIM_LIABILITY_KIND_LABELS, ClaimLiabilitySelectionDrawer } from "./ClaimLiabilitySelectionDrawer";
 import { ActionError } from '@/components/ui/action-error';
-import { isDefiniteRefusal, toActionErrorMessage } from '@/lib/action-error';
+import { toActionErrorMessage } from '@/lib/action-error';
 import { runMutation, runRefreshOnly } from '@/lib/mutation-outcome';
 import { useKeyedSubmitLock } from '@/lib/use-submit-lock';
 import { getInterestReadDisplayLabel } from "@/lib/interest-type-resolver";
@@ -210,9 +210,8 @@ export function ClaimItemPanel({
   };
   const [addType, setAddType] = useState<string>("");
   const [editItem, setEditItem] = useState<ClaimItem | null>(null); // PR-5c: metadata-edit modal hedefi
-  // Seçimlik borçlu sorumluluğu: kalem başına durum (sunucu hesabı). Okunamazsa etiket ve yazma girişi yoktur; nedeni yazılır (Y-22).
+  // Seçimlik borçlu sorumluluğu: kalem başına durum (sunucu hesabı). Okunamazsa panel aynen çalışır, etiket gösterilmez.
   const [liability, setLiability] = useState<ClaimLiabilityStateDTO | null>(null);
-  const [liabilityUnreadable, setLiabilityUnreadable] = useState<string | null>(null);
   const [liabilityTarget, setLiabilityTarget] = useState<{ claimItemIds: string[]; presetJointAll: boolean } | null>(null);
   const [liabilityNotice, setLiabilityNotice] = useState<string | null>(null);
   // Seçim, metadata düzenlemesi gibi ONAYA giden bir taleptir (kalem doğrudan değişmez). Dosya sayfası paneli
@@ -222,11 +221,8 @@ export function ClaimItemPanel({
   const loadLiability = async (): Promise<void> => {
     try {
       setLiability(await api.getCaseClaimLiability(caseId));
-      setLiabilityUnreadable(null);
-    } catch (error) {
-      const retry = "Sayfayı yenileyip yeniden deneyin.";
+    } catch {
       setLiability(null);
-      setLiabilityUnreadable(isDefiniteRefusal(error) ? toActionErrorMessage(error, retry) : retry);
     }
   };
 
@@ -572,11 +568,6 @@ export function ClaimItemPanel({
                 Tümü müteselsil (kısa yol)
               </button>
             </div>
-          )}
-          {liabilityUnreadable && (
-            <p data-testid="claim-liability-unreadable" className="mt-2 text-xs text-amber-700">
-              Borçlu sorumluluğu okunamadı; kalemlerde sorumluluk etiketi gösterilmiyor. {liabilityUnreadable}
-            </p>
           )}
           {liabilityNotice && (
             <p data-testid="claim-liability-notice" className="mt-2 text-xs text-indigo-800">

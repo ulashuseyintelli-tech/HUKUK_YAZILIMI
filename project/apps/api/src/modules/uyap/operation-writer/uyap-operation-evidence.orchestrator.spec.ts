@@ -1,3 +1,5 @@
+import type { LinkCpeDecisionCommand } from './uyap-cpe-decision-link-writer.types';
+import type { CreateUyapOperationCommand } from './uyap-operation-writer.types';
 import { UyapOperationEvidenceOrchestrator } from './uyap-operation-evidence.orchestrator';
 import { UyapAuthoritySnapshot } from '../authority/uyap-authority-snapshot.types';
 
@@ -48,14 +50,14 @@ function makeOrchestrator(cfg: Record<string, string>) {
   const tx = {} as any;
   const prisma = { $transaction: jest.fn(async (fn: any) => fn(tx)) };
   const operationWriter = {
-    createOperationWithFirstAttemptWithinTransaction: jest.fn(async () => ({
+    createOperationWithFirstAttemptWithinTransaction: jest.fn(async (_tx: unknown, _command: CreateUyapOperationCommand) => ({
       operation: { id: 'op-1' },
       firstAttempt: { id: 'att-1' },
       created: true,
     })),
   };
   const linkWriter = {
-    linkWithinTransaction: jest.fn(async () => ({ link: { id: 'l-1' }, created: true })),
+    linkWithinTransaction: jest.fn(async (_tx: unknown, _command: LinkCpeDecisionCommand) => ({ link: { id: 'l-1' }, created: true })),
   };
   const authoritySnapshots = {
     revalidate: jest.fn(async () => ({ fresh: true, snapshot: FIXTURE_SNAPSHOT })),

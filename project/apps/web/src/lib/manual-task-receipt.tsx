@@ -2,42 +2,23 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { sha256Hex } from "@/lib/expense-payment-attempt";
-import { createIdempotencyKey } from "@/lib/idempotency-key";
 
 type Actor = { tenantId: string; id: string };
-type Receipt = { attempt: string; caseId: string | null; review: boolean; sentAt?: number };
-type Post = (attempt: string, expectedTaskId: string, renew: () => void) => Promise<{ id: string }>;
+type Receipt = { attempt: string; caseId: string | null; review: boolean };
 // "missing": the server answered 404 for this exact task id. "changed": the task exists but no longer matches the receipt.
 type Outcome = { id: string; title: string; status: string } | "missing" | "changed" | undefined;
 
-/** Tek gönderimin en uzun bekleme süresi. */
-export const MANUAL_TASK_TIMEOUT_MS = 10_000;
-// Kilit yokken başka sekmenin süren gönderimi görülemez; makbuz bu süre dolmadan bırakılmaz.
-const UNLOCKED_SEND_WINDOW_MS = 15_000;
-
-// crypto.subtle ve navigator.locks düz http adresinde yoktur; özet ve kimlik bu yüzden onlarsız üretilir.
-function taskId(actor: Actor, r: Receipt) {
-  return "m" + sha256Hex(JSON.stringify(["manual-task-v1", actor.tenantId, actor.id, r.caseId, r.attempt]));
-}
-
-/** Sekmeler arası kilit. Tarayıcı kilidi yoksa makbuz denetimiyle sürülür; son güvence sunucudaki tekil görev kimliğidir. */
-function exclusive<T>(key: string, run: (lock: object | null) => Promise<T>): Promise<T> {
-  return navigator.locks ? navigator.locks.request(key, { ifAvailable: true }, run) as Promise<T> : run({});
-}
-
-/** Sunucu bu gönderimi kesin olarak yazmadı. 401 ve 404 kesin sayılmaz; kullanıcı sonucu ayrıca denetler. */
-function rejected(error: unknown) {
-  const failure = error as { status?: number; body?: { code?: string; message?: string } } | null;
-  if ([400, 403, 422].includes(failure?.status ?? 0)) return true;
-  // Sunucu yazılmış denemeyi her durumda bu kodla bildirir; öteki 409 yanıtlarında işlem geri alınmıştır.
-  return failure?.status === 409 && !!(failure.body?.code || failure.body?.message) &&
-    failure.body.code !== "TASK_MANUAL_ATTEMPT_RECORDED";
+async function taskId(actor: Actor, r: Receipt) {
+  const bytes = new TextEncoder().encode(JSON.stringify([
+    "manual-task-v1", actor.tenantId, actor.id, r.caseId, r.attempt,
+  ]));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return "m" + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
 }
 
 async function verify(actor: Actor, r: Receipt): Promise<Outcome> {
   if (!/^[a-f0-9-]{36}$/.test(r.attempt) || typeof r.review !== "boolean") return;
-  const id = taskId(actor, r);
+  const id = await taskId(actor, r);
   const signal = AbortSignal.timeout(10_000);
   let data;
   try { ({ data } = await api.get("/tasks/" + id, { signal })); }
@@ -121,47 +102,30 @@ export function useManualTaskReceipt(actor: Actor | null, surface: string, onDon
     return () => window.removeEventListener("storage", changed);
   }, [key, casePrefix, sync]);
 
-  /** `true`: görev kaydedildi. `false`: gönderilmedi ya da sonuç belirsiz; neden `notice` alanındadır. Kesin ret fırlatılır. */
-  async function submit(caseId: string | undefined, review: boolean, post: Post) {
+  async function submit(caseId: string | undefined, review: boolean, post: (attempt: string, expectedTaskId: string) => Promise<{ id: string }>) {
     if (!actor || raw || entry.key !== key) return false;
-    const r: Receipt = { attempt: createIdempotencyKey(), caseId: caseId ?? null, review };
-    let saved = "";
-    // `sentAt` yalnız istek sürerken durur; yanıt ya da hata gelince kalkar.
-    function store(sending: boolean) {
-      const next = JSON.stringify(sending ? { ...r, sentAt: Date.now() } : r);
-      localStorage.setItem(key, next);
-      if (!saved || own.current === saved) own.current = next;
-      saved = next;
-    }
-    // Aynı denemenin izin teyidiyle ikinci gönderimi. Makbuz bu arada bırakıldıysa istek çıkmaz.
-    function renew() {
-      if (localStorage.getItem(key) === saved) return store(true);
-      const message = "Gönderim başka sekmede bırakıldı. Görevi yeniden kaydedin.";
-      throw Object.assign(new Error(message), { status: 409, body: { message } });
-    }
-    function settle() {
-      if (localStorage.getItem(key) === saved) store(false);
-      sync();
-    }
-    return exclusive(key, async lock => {
+    if (!navigator.locks || !crypto.randomUUID) throw new Error("Güvenli gönderim kullanılamıyor.");
+    const r = { attempt: crypto.randomUUID(), caseId: caseId ?? null, review };
+    const saved = JSON.stringify(r);
+    own.current = saved;
+    return navigator.locks.request(key, { ifAvailable: true }, async lock => {
       if (!lock) {
         setEntry({ key, slot: key, raw: "finished" });
         return false;
       }
+      if (localStorage.getItem(pendingKey()) !== null) { sync(); return false; }
+      const id = await taskId(actor, r);
+      if (localStorage.getItem(pendingKey()) !== null) { sync(); return false; }
+      localStorage.setItem(key, saved);
       try {
-        if (localStorage.getItem(pendingKey()) !== null) { sync(); return false; }
-        store(true);
-      } catch {
-        setEntry({ key, slot: key, raw: "unavailable" });
-        return false;
-      }
-      const id = taskId(actor, r);
-      try {
-        const result = await post(r.attempt, id, renew);
-        if (result?.id !== id) { settle(); return false; }
+        const result = await post(r.attempt, id);
+        if (result?.id !== id) { sync(); return false; }
       } catch (error) {
-        if (!rejected(error)) {
-          settle();
+        const failure = error as { status?: number; body?: { code?: string } };
+        const rejectedReview = failure?.status === 409 &&
+          ["TASK_REVIEW_NOT_APPLICABLE", "TASK_REVIEW_NO_ELIGIBLE_REVIEWER"].includes(failure.body?.code ?? "");
+        if (!rejectedReview && ![400, 403, 422].includes(failure?.status ?? 0)) {
+          sync();
           return false;
         }
         if (localStorage.getItem(key) === saved) localStorage.removeItem(key);
@@ -170,7 +134,7 @@ export function useManualTaskReceipt(actor: Actor | null, surface: string, onDon
       }
       if (localStorage.getItem(key) === saved) localStorage.removeItem(key);
       sync();
-      return true;
+      return own.current === saved;
     });
   }
 
@@ -182,14 +146,12 @@ export function useManualTaskReceipt(actor: Actor | null, surface: string, onDon
   // The only way out for a send that never created a task. It needs a user click after a 404, no send in
   // progress in another tab (same lock) and a second 404 right before the receipt is dropped. The draft stays open.
   async function release() {
-    if (!actor || way !== "missing" || reading) return;
+    if (!actor || way !== "missing" || reading || !navigator.locks) return;
     setReading(true);
     setExit(undefined);
     try {
-      await exclusive(key, async lock => {
+      await navigator.locks.request(key, { ifAvailable: true }, async lock => {
         if (!lock || localStorage.getItem(entry.slot) !== raw) return;
-        const age = Date.now() - ((JSON.parse(raw) as Receipt).sentAt ?? 0);
-        if (!navigator.locks && age >= 0 && age < UNLOCKED_SEND_WINDOW_MS) return;
         const outcome = await verify(actor, JSON.parse(raw));
         if (localStorage.getItem(entry.slot) !== raw) return;
         if (outcome === "missing") localStorage.removeItem(entry.slot);
@@ -214,15 +176,14 @@ export function useManualTaskReceipt(actor: Actor | null, surface: string, onDon
   }
 
   async function finish() {
-    const close = async () => {
+    if (!navigator.locks) return;
+    await navigator.locks.request(key, async () => {
       if ((match || way === "changed") && localStorage.getItem(entry.slot) === raw) {
         localStorage.removeItem(entry.slot);
         if (own.current === raw && localStorage.getItem(pendingKey()) === null) onDone();
       }
       sync();
-    };
-    if (navigator.locks) await navigator.locks.request(key, close);
-    else await close();
+    });
   }
 
   const notice = !raw ? null : raw === "unavailable" ? <p role="alert">Güvenli gönderim kullanılamıyor.</p> :
@@ -244,9 +205,5 @@ export function useManualTaskReceipt(actor: Actor | null, surface: string, onDon
     </div> : <div role="alert">Sonuç henüz doğrulanamadı. Tekrar göndermeyin. Başka dosyadaki işlemi görev listesinden kontrol edin.
       <button type="button" disabled={reading} onClick={() => void check()}>Sonucu kontrol et</button>
     </div>;
-  return {
-    blocked: !actor || !!raw || entry.key !== key,
-    notice: notice && <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 [&_a]:underline [&_button]:ml-2 [&_button]:font-medium [&_button]:underline">{notice}</div>,
-    submit,
-  };
+  return { blocked: !!raw || entry.key !== key, notice, submit };
 }

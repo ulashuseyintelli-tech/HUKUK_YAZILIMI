@@ -27,8 +27,6 @@ import {
   SimulatedMeasureGenerator,
   DEFAULT_SIMULATED_CONFIG,
 } from '../helpers/simulated-measure';
-import { EventLoopMonitor } from '../helpers/event-loop-monitor';
-import { SplitTimer } from '../helpers/split-timer';
 import { MatrixReport } from '../perf-report.types';
 
 jest.setTimeout(120_000);
@@ -200,34 +198,6 @@ describe('M0 — Phase-7 OFF Baseline (Simulated Run)', () => {
     harness.eventLoopMonitor.stop();
   });
 
-  // A10-05: 25.11.2026 main koşusundaki kırmızının (Expected > 13, Received 10) belirlenimli üretimi. İlk adımda konak olay
-  // döngüsü 200 ms duraklamış gibi okunur; benzetimli tarama kapasite sonucunu konağın duraklamasından türetmemelidir.
-  it('konak duraklaması benzetimli taramanın sonucunu değiştirmez (A10-05)', async () => {
-    const sweep = (firstStepLagMs: number) => {
-      let reading = 0;
-      const monitor = {
-        // 1. okuma adım başındaki boşaltma, 2. okuma ilk adımın ölçümüdür.
-        snapshot: () => {
-          const p99Ms = ++reading === 2 ? firstStepLagMs : 20;
-          return { p50Ms: 20, p95Ms: 20, p99Ms, maxMs: p99Ms };
-        },
-      } as unknown as EventLoopMonitor;
-      const measure = new SimulatedMeasureGenerator(new SplitTimer(), monitor, { ...DEFAULT_SIMULATED_CONFIG, seed: 42 }).createMeasureFn();
-      return harness.adaptiveSweep.run(C2_SWEEP_CONFIG, measure);
-    };
-
-    const calm = await sweep(20);
-    const stalled = await sweep(200);
-
-    expect(stalled.breakpointRPS).toBeGreaterThan(stalled.sustainableRPS);
-    expect(stalled.steps.map((s) => [s.rps, s.latency.p99, s.isBreakpoint])).toEqual(
-      calm.steps.map((s) => [s.rps, s.latency.p99, s.isBreakpoint]),
-    );
-    expect([stalled.breakpointRPS, stalled.sustainableRPS]).toEqual([calm.breakpointRPS, calm.sustainableRPS]);
-    // Duraklama kaybolmaz: gerçek okuma bilgi alanında raporlanır.
-    expect(stalled.steps[0].hostEventLoop?.p99Ms).toBe(200);
-  });
-
   it('3-run repeatability — p99 varyasyonu <%10 (measure only)', async () => {
     const runOnce = async (): Promise<MatrixReport> => {
       // Not: eventLoopMonitor.start() runWithRepeatability tarafından çağrılır
@@ -266,7 +236,7 @@ describe('M0 — Phase-7 OFF Baseline (Simulated Run)', () => {
     console.log(`EL p99 variance: ${(result.eventLoopP99Variance * 100).toFixed(2)}% (informational)`);
     console.log(`Stable: ${result.isStable}`);
     const allRpsPerRun = result.runs.map(
-      (r) => (r.sweep?.steps ?? []).map((s) => `${s.rps}→p99:${s.latency.p99.toFixed(1)}/el:${(s.hostEventLoop ?? s.eventLoop)?.p99Ms.toFixed(3)}`).join(' | '),
+      (r) => (r.sweep?.steps ?? []).map((s) => `${s.rps}→p99:${s.latency.p99.toFixed(1)}/el:${s.eventLoop.p99Ms.toFixed(3)}`).join(' | '),
     );
     for (let i = 0; i < allRpsPerRun.length; i++) {
       console.log(`Run ${i}: ${allRpsPerRun[i]}`);

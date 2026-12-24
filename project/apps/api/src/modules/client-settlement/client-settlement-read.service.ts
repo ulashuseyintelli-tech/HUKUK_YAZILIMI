@@ -2,7 +2,6 @@ import * as f03 from '../../common/f03-read-fields';
 import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
 import { readActiveAllocationHoldSummary } from '../collection/collection-allocation-hold';
 import {
   buildClientAccountingCurrencyScope,
@@ -15,7 +14,7 @@ import {
 import { assertNativeSummaryMoney, nativeSummaryCurrency, nativeSummaryUnavailable, type ClientAccountingNativeGroup, type ClientAccountingNativeSummary } from './client-accounting-native-summary';
 
 const ZERO = new Prisma.Decimal(0);
-export const ELIGIBLE_ROLES = ['ALACAKLI', 'ORTAK_ALACAKLI'];
+const ELIGIBLE_ROLES = ['ALACAKLI', 'ORTAK_ALACAKLI'];
 
 export interface ClientAccountingCaseItem {
   caseId: string;
@@ -65,10 +64,7 @@ export interface ClientCaseBreakdownItem {
   allocationHeld: string;
   /** K3-L — pendingDistribution − allocationHeld: mahsubu tamamlanmış, dağıtım bekleyen tutar. */
   pendingDistributionExcludingHeld: string;
-  /** Hesap yoksa '0' kalır (geriye uyumluluk); bu değer yalnız `advanceAccountExists` true iken bir bakiyedir. */
   advanceBalance: string;
-  /** B02-EK-4 — dosyanın bu para biriminde avans hesabı (CaseBalance) var mı. false → "hesap yok"; bakiye sıfır DEĞİL. */
-  advanceAccountExists: boolean;
   /** pendingDistribution < 0 → veri tutarsızlığı (sessiz sıfırlama YOK; kontrol gerekli). */
   needsReview: boolean;
   /**
@@ -105,7 +101,6 @@ export interface ClientAccountingSummary {
     allocationHeld: string; // Σ mahsubu BEKLETİLEN tahsilat (dağıtıma kapalı; pendingDistribution içinde)
     pendingDistributionExcludingHeld: string; // pendingDistribution − allocationHeld
     advanceBalance: string; // Σ CaseBalance.balance
-    advanceAccountExists: boolean; // B02-EK-4 — en az bir dosyada bu para biriminde avans hesabı var mı
   };
   /** Herhangi bir dosyada pendingDistribution negatif → kontrol gerekli. */
   needsReview: boolean;
@@ -125,7 +120,6 @@ export type MovementSourceType =
   | 'CLIENT_OFFSET'
   | 'EXPENSE_REQUEST'
   | 'EXPENSE_PAYMENT'
-  | 'EXPENSE_PAYMENT_REVERSAL' // Y-55: kesinleşmiş ödeme ters kaydı (veritabanı enum'u değil, yalnız okuma sözleşmesi)
   | 'CASE_BALANCE';
 
 /** A grubu (müvekkile özgü) vs B grubu (dosya geneli / paylaşılan bağlam). */
@@ -169,8 +163,6 @@ export interface ClientMovementsResult {
   page: number;
   pageSize: number;
   total: number;
-  /** Y-55: bu kurulumun veritabanı hakkı ters kaydı okumuyor; listede ödeme geri alma satırı OLMAYABİLİR (yok anlamına gelmez). */
-  expensePaymentReversalsUnavailable?: true;
 }
 
 export interface ClientMovementsOptions {
@@ -457,12 +449,11 @@ export class ClientSettlementReadService {
     }
 
     // B grubu — DISTINCT caseId scope (dosya geneli; müvekkile atfedilmez)
-    const bByCase = new Map<string, { debtorCollection: Prisma.Decimal; pendingDist: Prisma.Decimal; allocationHeld: Prisma.Decimal; advance: Prisma.Decimal; advanceAccountExists: boolean; needsReview: boolean }>();
+    const bByCase = new Map<string, { debtorCollection: Prisma.Decimal; pendingDist: Prisma.Decimal; allocationHeld: Prisma.Decimal; advance: Prisma.Decimal; needsReview: boolean }>();
     let totalDebtorCollection = ZERO;
     let totalPendingDist = ZERO;
     let totalAllocationHeld = ZERO;
     let totalAdvance = ZERO;
-    let anyAdvanceAccount = false;
     let anyNeedsReview = false;
     for (const caseId of distinctCaseIds) {
       const collAgg = await db.collection.aggregate({
@@ -489,11 +480,8 @@ export class ClientSettlementReadService {
       if (needsReview) anyNeedsReview = true;
       // G1: avans bakiyesi yalnız istenen para biriminin bakiyesidir (başka para birimi bu toplama eklenmez; kapsam dışı olarak bildirilir).
       const bal = await db.caseBalance.findFirst({ where: { tenantId, caseId, currency }, select: { balance: true } });
-      // B02-EK-4: hesap yokluğu sıfır bakiye değildir; toplama katkısı yoktur ve ayrı alanda bildirilir.
-      const advanceAccountExists = bal != null;
-      if (advanceAccountExists) anyAdvanceAccount = true;
       const advance = bal?.balance ?? ZERO;
-      bByCase.set(caseId, { debtorCollection, pendingDist, allocationHeld, advance, advanceAccountExists, needsReview });
+      bByCase.set(caseId, { debtorCollection, pendingDist, allocationHeld, advance, needsReview });
       totalDebtorCollection = totalDebtorCollection.plus(debtorCollection);
       totalPendingDist = totalPendingDist.plus(pendingDist);
       totalAllocationHeld = totalAllocationHeld.plus(allocationHeld);
@@ -569,7 +557,7 @@ export class ClientSettlementReadService {
     }
     const caseBreakdown: ClientCaseBreakdownItem[] = distinctCaseIds.map((caseId) => {
       const a = aByCase.get(caseId) ?? { payableNet: ZERO, paid: ZERO };
-      const b = bByCase.get(caseId) ?? { debtorCollection: ZERO, pendingDist: ZERO, allocationHeld: ZERO, advance: ZERO, advanceAccountExists: false, needsReview: false };
+      const b = bByCase.get(caseId) ?? { debtorCollection: ZERO, pendingDist: ZERO, allocationHeld: ZERO, advance: ZERO, needsReview: false };
       const e = expByCase.get(caseId) ?? { requested: ZERO, paid: ZERO, unpaid: ZERO };
       const m = caseMeta.get(caseId) ?? { caseNumber: '', executionFileNumber: null, role: '' };
       return {
@@ -589,7 +577,6 @@ export class ClientSettlementReadService {
         allocationHeld: b.allocationHeld.toString(),
         pendingDistributionExcludingHeld: b.pendingDist.minus(b.allocationHeld).toString(),
         advanceBalance: b.advance.toString(),
-        advanceAccountExists: b.advanceAccountExists,
         needsReview: b.needsReview,
         paraBirimiKapsami: currencyScope.dosyalar.get(caseId) as ClientAccountingCaseCurrencyScopeInfo,
       };
@@ -613,7 +600,6 @@ export class ClientSettlementReadService {
         allocationHeld: totalAllocationHeld.toString(),
         pendingDistributionExcludingHeld: totalPendingDist.minus(totalAllocationHeld).toString(),
         advanceBalance: totalAdvance.toString(),
-        advanceAccountExists: anyAdvanceAccount,
       },
       needsReview: anyNeedsReview,
       caseBreakdown,
@@ -1013,38 +999,6 @@ export class ClientSettlementReadService {
       });
     }
 
-    // 4b) Y-55: kesinleşmiş ödeme ters kaydı KENDİ tarihinde ayrı satırdır; 4'teki ödeme satırı silinmez ve değişmez.
-    // Kısıtlı profilde tablo okunamaz: satır yerine açık bilgi döner.
-    const reversals = f03.limited ? [] : await this.prisma.expensePaymentReversal.findMany({
-      where: { ...completedExpensePaymentReversalWhere(tenantId), expensePayment: epWhere },
-      select: {
-        id: true,
-        amount: true,
-        completedAt: true,
-        expensePayment: { select: { reference: true, expenseRequest: { select: { caseId: true, currency: true, case: { select: { fileNumber: true } } } } } },
-      },
-    });
-    for (const r of reversals) {
-      if (!r.completedAt || !inDate(r.completedAt)) continue;
-      const parent = r.expensePayment.expenseRequest;
-      movements.push({
-        id: `ep-rev:${r.id}`,
-        sourceType: 'EXPENSE_PAYMENT_REVERSAL',
-        sourceId: r.id,
-        scopeGroup: 'CLIENT_SPECIFIC',
-        occurredAt: r.completedAt.toISOString(),
-        caseId: parent.caseId,
-        caseNo: parent.case?.fileNumber ?? caseNo.get(parent.caseId) ?? '',
-        caseClientId: null,
-        label: 'Masraf tahsilatı geri alındı',
-        description: r.expensePayment.reference ?? null,
-        amount: r.amount.toString(),
-        currency: parent.currency ?? currency,
-        clientEffect: 'INCREASE_CLIENT_EXPENSE_DEBT',
-        status: 'REVERSED',
-      });
-    }
-
     // ---- B grubu: CASE_CONTEXT (dosya geneli — müvekkile atfedilmez; DISTINCT caseId, çift sayma yok) ----
     if (distinctCaseIds.length > 0) {
       // 5) Collection — borçludan tahsilat (CONFIRMED) + iptal/iade. Müvekkil carisine DOĞRUDAN etki yok.
@@ -1117,6 +1071,6 @@ export class ClientSettlementReadService {
 
     const total = filtered.length;
     const start = (page - 1) * pageSize;
-    return { items: filtered.slice(start, start + pageSize), page, pageSize, total, ...(f03.limited ? { expensePaymentReversalsUnavailable: true as const } : {}) };
+    return { items: filtered.slice(start, start + pageSize), page, pageSize, total };
   }
 }

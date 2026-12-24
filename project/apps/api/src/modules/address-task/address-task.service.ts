@@ -1,5 +1,4 @@
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { maskEmail } from '../../common/pii-mask.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ClientNotificationService } from '../client-notification/client-notification.service';
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
@@ -50,18 +49,6 @@ export interface CompleteTaskParams {
   resultData?: any;
   resolution?: ManualTaskResolution;
   resolutionNotes?: string;
-}
-
-/** Metindeki (nesne ve dizi içi dahil) e-posta adreslerini maskeler; zaten maskeli adrese dokunmaz. */
-function maskEmailsInValue(value: unknown): unknown {
-  if (typeof value === 'string') {
-    return value.replace(/[^\s<>"'(),;:[\]]+@[^\s<>"'(),;:[\]]+/g, (email) => (email.includes('****@') ? email : maskEmail(email)));
-  }
-  if (Array.isArray(value)) return value.map(maskEmailsInValue);
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, maskEmailsInValue(inner)]));
-  }
-  return value;
 }
 
 @Injectable()
@@ -508,20 +495,15 @@ export class AddressTaskService {
       take: 50, // Son 50 not
     });
 
-    return logs.map((log) => {
-      // F08 K4: bildirim satırı dosyayı gören HERKESE döner. Yeni satırlar maskeli yazılır; eski satırlardaki ham alıcı
-      // adresi okunurken maskelenir (kayıt değişmez).
-      const show = log.action.startsWith('CLIENT_NOTIFICATION_') ? maskEmailsInValue : (value: unknown) => value;
-      return {
-        id: log.id,
-        content: show(log.noteText) || log.action,
-        createdAt: log.createdAt.toISOString(),
-        createdBy: { name: 'Sistem' },
-        type: 'SISTEM' as const,
-        action: log.action,
-        details: show(log.details),
-      };
-    });
+    return logs.map((log) => ({
+      id: log.id,
+      content: log.noteText || log.action,
+      createdAt: log.createdAt.toISOString(),
+      createdBy: { name: 'Sistem' },
+      type: 'SISTEM' as const,
+      action: log.action,
+      details: log.details,
+    }));
   }
 
   /**

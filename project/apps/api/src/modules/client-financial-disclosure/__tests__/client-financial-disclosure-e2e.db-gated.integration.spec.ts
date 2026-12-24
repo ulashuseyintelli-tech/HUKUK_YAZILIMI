@@ -499,9 +499,7 @@ describeDb('CLIENT-FD-ACT-R01-I06 — uçtan uca kabul (gerçek Nest composition
       });
       try {
         await request(http.getHttpServer()).post(`/client-financial-disclosures/${next}/publish`).set('x-test-user', uP1).expect(500);
-        // F09 R03 PR-4: denetim yazımı altıncı bağımsız değişkenle eski / yeni gerekçeyi de taşır; eylem ve kişi beklentisi aynıdır.
-        expect(fault).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'CLIENT_FINANCIAL_DISCLOSURE_SUPERSEDED', expect.anything(), { actorType: 'USER', userId: uP1 },
-          { newValues: { correctionReason: 'Düzeltme' } });
+        expect(fault).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'CLIENT_FINANCIAL_DISCLOSURE_SUPERSEDED', expect.anything(), { actorType: 'USER', userId: uP1 });
       } finally { fault.mockRestore(); }
       expect((await read(id)).status).toBe('PUBLISHED'); expect((await read(next)).status).toBe('SEND_PENDING');
       const before = await persisted(next);
@@ -619,7 +617,6 @@ describeDb('CLIENT-FD-ACT-R01-I06 — uçtan uca kabul (gerçek Nest composition
       const detail = await request(http.getHttpServer()).get(`/client-financial-disclosures/office/clients/${clA}/versions/${id}`).set('x-test-user', uP1).expect(200);
       expect(detail.body.delivery.state).toBe('FAILED_RETRY_AVAILABLE');
       expect(detail.body.actions.canRetryPublication).toBe(true);
-      expect(detail.body).not.toHaveProperty('deliveryUnverified');
       await postRecovery(http, id).expect(201).expect(r => expect(r.body.status).toBe('PUBLISHED'));
       const before = await persisted(id);
       await postRecovery(http, id).expect(409);

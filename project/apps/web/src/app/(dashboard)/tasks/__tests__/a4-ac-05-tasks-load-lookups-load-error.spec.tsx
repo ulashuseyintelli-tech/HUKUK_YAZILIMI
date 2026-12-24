@@ -1,6 +1,6 @@
+import { createdTask } from '@/__tests__/manual-task-browser';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, within, cleanup, act, fireEvent, waitFor } from '@testing-library/react';
-import { createdTask } from '@/__tests__/manual-task-browser';
 import TasksPage from '../page';
 import { api } from '@/lib/api';
 
@@ -270,8 +270,7 @@ describe('WSMR-A4-AC-05 — tasks#loadLookups okuma hatası', () => {
     await waitFor(() =>
       expect(mocked.post).toHaveBeenCalledWith(
         '/tasks',
-        expect.objectContaining({ title: 'Yeni görev', caseId: undefined, assigneeId: undefined, manualAttempt: expect.any(String) }),
-        { signal: expect.any(AbortSignal) },
+        expect.objectContaining({ title: 'Yeni görev', caseId: undefined, assigneeId: undefined, manualAttempt: expect.any(String) }), { signal: expect.any(AbortSignal) },
       ),
     );
   });

@@ -29,7 +29,6 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_APPROVE_ACTION_CODE,
 } from '../../client-financial-disclosure/client-financial-disclosure-approval.contract';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
-import { syntheticTckn } from './synthetic-tckn.fixture';
 
 const TENANT = 't1';
 const REQUESTER = 'u-req';
@@ -57,8 +56,6 @@ const USERS: Record<string, UserRow> = {
   'u-vd': { id: 'u-vd', role: 'VIEWER', lawyer: DELEGATE },
   [REQUESTER]: { id: REQUESTER, role: 'USER', lawyer: PARTNER },
 };
-/** Her aktör AYRI ve kanıtlı bir kişidir (B03-b: kişisi kanıtsız tarafın talebi karara kapalıdır). */
-const tcknOf = (userId: string) => syntheticTckn(Object.keys(USERS).indexOf(userId));
 
 const pending = (id: string, actionCode: string, over: Row = {}): Row => {
   const savedIntent = { kind: actionCode, ref: id };
@@ -104,11 +101,10 @@ function harness(requests: Row[]) {
           isActive: true,
           tenantId: TENANT,
           staffMember: null,
-          lawyer: u.lawyer ? { ...u.lawyer, tenantId: TENANT, tckn: tcknOf(u.id) } : null,
+          lawyer: u.lawyer ? { ...u.lawyer, tenantId: TENANT, tckn: null } : null,
         };
       }),
     },
-    approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
     officeApprovalRequest: {
       findUnique: jest.fn(async ({ where }: { where: { id: string } }) =>
         store.has(where.id) ? { ...store.get(where.id) } : null,
@@ -123,7 +119,7 @@ function harness(requests: Row[]) {
   };
   prisma.$transaction = jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma));
   // K4-1: karar tx'i aktörün Lawyer → User satırlarını FOR SHARE kilitler (sahte: satır döndürmez).
-  prisma.$queryRaw = jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('clock_timestamp()') ? [{ at: new Date() }] : []);
+  prisma.$queryRaw = jest.fn(async () => []);
   const audit = { log: jest.fn(async (_entry: Record<string, unknown>) => undefined) };
   const domainSync = { syncAfterDecision: jest.fn(async (_tx: unknown, _updated: unknown) => undefined) };
   const svc = new OfficeApprovalService(prisma, audit as never, domainSync as never);

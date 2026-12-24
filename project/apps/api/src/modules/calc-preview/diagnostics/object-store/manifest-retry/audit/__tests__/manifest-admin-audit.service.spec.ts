@@ -158,8 +158,6 @@ describeDb('ManifestAdminAuditService', () => {
 
   describe('NORMAL → DEGRADED transition', () => {
     it('should transition after 3 consecutive failures', async () => {
-      // Sağlık denetimi (50 ms) araya girip NORMAL'e döndürmesin.
-      mockPrisma.$queryRaw.mockRejectedValue(new Error('DB still down'));
       mockPrisma.$executeRawUnsafe.mockRejectedValue(new Error('DB error'));
       
       // Trigger 3 failures
@@ -213,8 +211,6 @@ describeDb('ManifestAdminAuditService', () => {
   describe('DEGRADED → NORMAL transition', () => {
     it('should recover when health check succeeds', async () => {
       // Force into DEGRADED mode
-      // Sağlık denetimi (50 ms) zorlama bitmeden çalışabilir; veritabanı baştan erişilemez olmalı.
-      mockPrisma.$queryRaw.mockRejectedValue(new Error('DB still down'));
       mockPrisma.$executeRawUnsafe.mockRejectedValue(new Error('DB error'));
       for (let i = 0; i < 3; i++) {
         service.append(createTestEvent());
@@ -235,13 +231,14 @@ describeDb('ManifestAdminAuditService', () => {
 
     it('should stay DEGRADED when health check fails', async () => {
       // Force into DEGRADED mode
-      // Sağlık denetimi (50 ms) zorlama bitmeden çalışabilir; veritabanı baştan erişilemez olmalı.
-      mockPrisma.$queryRaw.mockRejectedValue(new Error('DB still down'));
       mockPrisma.$executeRawUnsafe.mockRejectedValue(new Error('DB error'));
       for (let i = 0; i < 3; i++) {
         service.append(createTestEvent());
         await service.flush('manual');
       }
+      
+      // Health check fails
+      mockPrisma.$queryRaw.mockRejectedValue(new Error('DB still down'));
       
       // Wait for health check interval
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -253,8 +250,6 @@ describeDb('ManifestAdminAuditService', () => {
   describe('DEGRADED mode behavior', () => {
     it('should write to file in DEGRADED mode', async () => {
       // Force into DEGRADED mode
-      // Sağlık denetimi (50 ms) zorlama bitmeden çalışabilir; veritabanı baştan erişilemez olmalı.
-      mockPrisma.$queryRaw.mockRejectedValue(new Error('DB still down'));
       mockPrisma.$executeRawUnsafe.mockRejectedValue(new Error('DB error'));
       for (let i = 0; i < 3; i++) {
         service.append(createTestEvent());
@@ -302,8 +297,6 @@ describeDb('ManifestAdminAuditService', () => {
       const badService = new ManifestAdminAuditService(mockPrisma as any, badPathConfig);
       
       // Force into DEGRADED mode
-      // Sağlık denetimi (50 ms) zorlama bitmeden çalışabilir; veritabanı baştan erişilemez olmalı.
-      mockPrisma.$queryRaw.mockRejectedValue(new Error('DB still down'));
       mockPrisma.$executeRawUnsafe.mockRejectedValue(new Error('DB error'));
       for (let i = 0; i < 3; i++) {
         badService.append(createTestEvent());

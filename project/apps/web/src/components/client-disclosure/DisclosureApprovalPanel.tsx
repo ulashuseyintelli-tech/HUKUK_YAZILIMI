@@ -5,15 +5,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/lib/auth-context';
 import { Button, Card, Spinner } from '@hukuk/ui';
 import { CheckCircle2 } from 'lucide-react';
-import { APPROVAL_BLOCKED_TEXT } from '@/components/office-approval/approval-blocked-reason';
 import {
   clientFinancialDisclosureApi,
-  type DisclosureApprovalTransitionResult,
   type OfficeDisclosureActionCapabilities,
 } from '@/lib/api/client-financial-disclosure';
+import { officeApprovalApi } from '@/lib/api/office-approval';
 
-/** F09 R03 PR-4 (tercih 8): talep edenden ayrı İKİ onaycı gerekir (ofis onayı + içerik onayı). */
-const INDEPENDENT_APPROVER_THRESHOLD = 2;
+const DISCLOSURE_APPROVAL_ACTION = 'CLIENT_FINANCIAL_DISCLOSURE_APPROVE';
+const DISCLOSURE_APPROVAL_TARGET = 'ClientFinancialDisclosureVersion';
 
 type ApprovalAction =
   | { readonly kind: 'request-office' }
@@ -37,7 +36,7 @@ const successMessage: Record<ApprovalAction['kind'], string> = {
   'reconcile-consumed': 'Kayıtlı onay kararı bildirime uygulandı.',
   'request-content': 'İçerik ve alıcı onaya gönderildi.',
   'complete-content': 'İçerik onayı tamamlandı.',
-  publish: 'Yayın ve gönderim işlemi tamamlandı.',
+  publish: 'Yayın ve teslim işlemi tamamlandı.',
 };
 
 const errorMessage: Record<ApprovalAction['kind'], string> = {
@@ -46,22 +45,7 @@ const errorMessage: Record<ApprovalAction['kind'], string> = {
   'reconcile-consumed': 'Kayıtlı onay kararı bildirime uygulanamadı.',
   'request-content': 'İçerik onay talebi oluşturulamadı.',
   'complete-content': 'İçerik onayı tamamlanamadı.',
-  // Yayın hatası gönderim hakkında hüküm vermez: sağlayıcı e-postayı kabul ettikten sonra yayın kapısı düşmüş olabilir.
-  publish: 'Yayın tamamlanamadı; gönderim durumu denetim panelinden kontrol edilmelidir.',
-};
-
-/** F09 K10: sunucu, görülemeyen dosyanın bildirimiyle var olmayan bildirimi ayırt etmez (404); ileti ikisini birlikte söyler. */
-const NOT_FOUND_MESSAGE = 'Bildirim bulunamadı ya da bu dosyayı görme yetkiniz yok. Sayfayı yenileyin.';
-
-/**
- * F09 K10 (tercih 8): eşik altındaki onaycı sayısının nedeni. Sunucu, onay yetkisi olduğu hâlde dosyayı göremediği için
- * saymadığı kişilerin yalnız SAYISINI döner; alan yoksa ya da geçersizse neden uydurulmaz.
- */
-const hiddenApproverReason = (result: unknown): string | null => {
-  const count = (result as Partial<DisclosureApprovalTransitionResult> | null | undefined)?.approversWithoutCaseAccess;
-  return typeof count === 'number' && Number.isInteger(count) && count > 0
-    ? `Onay yetkisi olan ${count} kişi bu dosyayı göremiyor; onay verebilmesi için dosyada görevlendirilmesi gerekir.`
-    : null;
+  publish: 'Yayın ve teslim işlemi tamamlanamadı.',
 };
 
 /**
@@ -83,7 +67,7 @@ export function DisclosureApprovalPanel({
   const currentContext = useRef(contextKey);
   currentContext.current = contextKey;
   const [selection, setSelection] = useState({ contextKey, email: '' });
-  const [notice, setNotice] = useState<{ contextKey: string; text: React.ReactNode } | null>(null);
+  const [notice, setNotice] = useState<{ contextKey: string; text: string } | null>(null);
   const [error, setError] = useState<{ contextKey: string; text: string } | null>(null);
   const recipientStage = actions.canRequestContentApproval || actions.canCompleteContentApproval || actions.canPublish;
   const recipients = useQuery({
@@ -103,10 +87,19 @@ export function DisclosureApprovalPanel({
           return clientFinancialDisclosureApi.requestOfficeApproval(action.versionId);
         case 'reconcile-consumed':
           return clientFinancialDisclosureApi.reconcileConsumedOfficeApproval(action.versionId);
-        case 'complete-office':
-          // F09 R03 PR-4: genel Onay Kutusu sorgulanmaz. Kutu FD talebini yalnız bazı onaycılara gösterir (MANAGER'a
-          // göstermez); bekleyen talebi sunucu sürümün kendi kaydından çözer. Talep kimliği ekrana hiç gelmez.
-          return clientFinancialDisclosureApi.completeOfficeApproval(action.versionId);
+        case 'complete-office': {
+          // Inbox yalnız eligible approver'a, kendi talepleri hariç, tenant-scoped kayıt döndürür.
+          // ID komut bağlama girdisidir; UI'a render edilmez ve disclosure projection'ına eklenmez.
+          const inbox = await officeApprovalApi.getInbox('PENDING_APPROVAL');
+          const request = inbox.find(
+            (entry) =>
+              entry.actionCode === DISCLOSURE_APPROVAL_ACTION &&
+              entry.targetType === DISCLOSURE_APPROVAL_TARGET &&
+              entry.targetRef === action.versionId,
+          );
+          if (!request) throw new Error('Disclosure approval binding unavailable');
+          return clientFinancialDisclosureApi.completeOfficeApproval(action.versionId, request.id);
+        }
         case 'request-content':
           return clientFinancialDisclosureApi.requestContentApproval(
             action.versionId,
@@ -125,36 +118,9 @@ export function DisclosureApprovalPanel({
     onSuccess: async (_result, action) => {
       if (currentContext.current === action.contextKey) {
         if (action.kind === 'publish' && (!_result || typeof _result !== 'object' || !('status' in _result) || _result.status !== 'PUBLISHED')) {
-          setError({ contextKey: action.contextKey, text: 'Bildirim yayımlanmadı; gönderim durumu denetim panelinden kontrol edilmelidir.' });
+          setError({ contextKey: action.contextKey, text: 'Bildirim yayımlanmadı; teslim durumu denetim panelinden kontrol edilmelidir.' });
         } else {
-          // F09 R03 PR-4 (tercih 8): sayım ofis onayı VE içerik onayı talebinin sonucunda döner. Eşiğin (2) altındaysa
-          // sonuç bunu açıkça söyler. Yalnız bilgidir: talep oluşmuştur, kural sunucuda aynen uygulanır.
-          const expectedStatus = action.kind === 'request-office' ? 'OFFICE_APPROVAL_PENDING'
-            : action.kind === 'request-content' ? 'CONTENT_APPROVAL_PENDING' : null;
-          const count = expectedStatus !== null && !!_result && typeof _result === 'object' &&
-            'status' in _result && _result.status === expectedStatus &&
-            'independentApproverCount' in _result && typeof _result.independentApproverCount === 'number'
-            ? _result.independentApproverCount : null;
-          const belowThreshold = count !== null && count < INDEPENDENT_APPROVER_THRESHOLD;
-          const hiddenReason = hiddenApproverReason(_result);
-          setNotice({
-            contextKey: action.contextKey,
-            text: !belowThreshold ? successMessage[action.kind] : count === 0 ? (
-              <>
-                {successMessage[action.kind]}{' '}
-                <span className="font-medium text-amber-800">Uygun bağımsız onaycı yok. {hiddenReason ?? APPROVAL_BLOCKED_TEXT.NO_INDEPENDENT_APPROVER.solution}</span>
-                {action.kind === 'request-office' ? <>{' '}<a className="underline" href="/office-approvals?view=mine">Taleplerim</a></> : null}
-              </>
-            ) : (
-              <>
-                {successMessage[action.kind]}{' '}
-                <span className="font-medium text-amber-800">
-                  Yalnız bir bağımsız onaycı var; ofis onayı ve içerik onayı için iki ayrı onaycı gerekir.
-                  {hiddenReason ? ` ${hiddenReason}` : null}
-                </span>
-              </>
-            ),
-          });
+          setNotice({ contextKey: action.contextKey, text: successMessage[action.kind] });
         }
         if (action.kind === 'request-content') setSelection({ contextKey: action.contextKey, email: '' });
       }
@@ -173,30 +139,10 @@ export function DisclosureApprovalPanel({
         }),
       ]);
     },
-    onError: (cause, action) => {
+    onError: (_cause, action) => {
       // Provider/backend ayrıntısı ve teknik hata kimlikleri office UI'a taşınmaz.
       if (currentContext.current === action.contextKey) {
-        const status = (cause as { status?: number } | null)?.status;
-        const denied = action.kind === 'complete-office' && status === 403;
-        setError({
-          contextKey: action.contextKey,
-          text: status === 404 ? NOT_FOUND_MESSAGE : denied ? 'Yetkiniz yok' : errorMessage[action.kind],
-        });
-      }
-      // Yayın komutu hata dönse de sunucuda sağlayıcı kabul kanıtı yazılmış olabilir; denetim paneli eski
-      // hâlde kalmasın diye detay / liste / geçmiş yenilenir. Diğer komutlarda durum değişmediği için yenilenmez.
-      if (action.kind === 'publish') {
-        void Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: ['client-financial-disclosures', 'office-list', action.clientId],
-          }),
-          queryClient.invalidateQueries({
-            queryKey: ['client-financial-disclosures', 'office-detail', action.clientId, action.versionId],
-          }),
-          queryClient.invalidateQueries({
-            queryKey: ['client-financial-disclosures', 'office-history', action.clientId],
-          }),
-        ]);
+        setError({ contextKey: action.contextKey, text: errorMessage[action.kind] });
       }
     },
   });

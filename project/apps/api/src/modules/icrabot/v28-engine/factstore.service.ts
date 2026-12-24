@@ -441,17 +441,12 @@ export class FactStoreService {
   ): Promise<Record<string, any>> {
     await assertCaseInScope(this.prisma as any, caseId, scope);
 
-    // Glob → SQL LIKE. Yalnız `*` ve `?` jokerdir; LIKE'ın kendi jokerleri (`%`, `_`) ve kaçış karakteri düz okunur.
-    const likePattern = pattern
-      .replace(/[\\%_]/g, '\\$&')
-      .replace(/\*/g, '%')
-      .replace(/\?/g, '_');
+    // Convert glob pattern to SQL LIKE
+    const likePattern = pattern.replace(/\*/g, '%').replace(/\?/g, '_');
 
-    // Y-2: tablo ve sütun adı Prisma modelininkidir (`IcrabotCaseFact`, `caseId`); getSnapshot ile aynı kaynak.
     const facts = await (this.prisma as any).$queryRaw`
-      SELECT "key", "value" FROM "IcrabotCaseFact"
-      WHERE "caseId" = ${caseId} AND "key" LIKE ${likePattern}
-      ORDER BY "key"
+      SELECT key, value FROM icrabot_case_facts
+      WHERE case_id = ${caseId} AND key LIKE ${likePattern}
     `;
 
     return Object.fromEntries((facts as any[]).map((f) => [f.key, f.value]));

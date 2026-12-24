@@ -18,7 +18,11 @@ export enum InstitutionLetterStatus {
 }
 
 // Kurum yazı şablonları
-export const INSTITUTION_LETTER_TEMPLATES = {
+export const INSTITUTION_LETTER_TEMPLATES: Record<InstitutionType, {
+  name: string;
+  letterTypes: string[];
+  defaultSubject: string;
+}> = {
   [InstitutionType.SGK]: {
     name: 'Sosyal Güvenlik Kurumu',
     letterTypes: ['ADRES_SORGU', 'ISYERI_SORGU', 'EMEKLI_SORGU'],
@@ -49,7 +53,7 @@ export const INSTITUTION_LETTER_TEMPLATES = {
     letterTypes: ['ADRES_SORGU', 'AILE_SORGU'],
     defaultSubject: 'Borçlu Nüfus ve Adres Bilgisi Talebi',
   },
-} as const satisfies Record<InstitutionType, { name: string; letterTypes: readonly string[]; defaultSubject: string }>;
+};
 
 export class CreateInstitutionLetterDto {
   @IsString()

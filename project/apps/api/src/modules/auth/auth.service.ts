@@ -8,7 +8,6 @@ import {
 import { JwtService } from "@nestjs/jwt";
 import * as bcrypt from "bcrypt";
 import { PrismaService } from "@/prisma/prisma.service";
-import * as f03 from "@/common/f03-boundary";
 import { isValidTckn } from "@/common/identity-validation.util";
 import { RegisterDto, LoginDto } from "./dto/auth.dto";
 import { toPublicAuthTenant, toPublicAuthUser } from "./user-public-projection";
@@ -99,8 +98,6 @@ export class AuthService {
             tckn: dto.tckn,
             email: dto.email,
             staffType: dto.staffType!,
-            // Şemada varsayılan veritabanındadır; `prisma db push` onu kurmaz. Kısıtlı rol bu sütunlara yazamaz.
-            ...(f03.limited ? {} : { canSeeFinance: false, canApproveFinance: false, canPrepareCollectionDisposition: false }),
           },
         });
       }

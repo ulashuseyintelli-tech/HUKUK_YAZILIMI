@@ -111,7 +111,7 @@ describeDb('Muhasebe Defteri: yazıcı → okuyucu sınırı (gerçek PostgreSQL
     });
     // Dağıtım kesinleştirme, ödeme ve mahsup için PARTNER (office-admin) kapasitesi gerekir.
     await prisma.lawyer.create({
-      data: { tenantId: tenant.id, name: 'Defter', surname: 'Ortak', lawyerRank: 'PARTNER', userId: user.id, tckn: '10000000146' },
+      data: { tenantId: tenant.id, name: 'Defter', surname: 'Ortak', lawyerRank: 'PARTNER', userId: user.id },
     });
 
     const kase = await prisma.case.create({

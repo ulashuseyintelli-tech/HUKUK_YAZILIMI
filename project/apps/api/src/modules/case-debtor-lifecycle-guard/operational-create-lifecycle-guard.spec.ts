@@ -82,8 +82,6 @@ function makeUyapQueryService(guard = activeGuard()) {
     case: { tenantId, fileNumber: "2026/1" },
     debtor: { id: "debtor-1", name: "Borçlu", identityNo: "111", type: "INDIVIDUAL" },
   };
-  // Yazılan durum sonraki okumada görünür: adres yalnız COMPLETED sorgudan işlenir (2-C, Y-30).
-  let status = "PENDING";
   const prisma = {
     caseDebtor: { findFirst: jest.fn().mockResolvedValue(caseDebtor) },
     uyapQuery: {
@@ -92,7 +90,7 @@ function makeUyapQueryService(guard = activeGuard()) {
         return Promise.resolve({
           id: "uyap-query-1",
           tenantId,
-          status,
+          status: "PENDING",
           queryCode: "AA",
           queryType: "NUFUS_ADRES",
           caseDebtor: { debtor: { id: "debtor-1" } },
@@ -101,10 +99,9 @@ function makeUyapQueryService(guard = activeGuard()) {
       create: jest.fn().mockImplementation(({ data }: any) =>
         Promise.resolve({ id: "uyap-query-1", ...data, caseDebtor })
       ),
-      update: jest.fn().mockImplementation(({ data }: any) => {
-        status = data.status ?? status;
-        return Promise.resolve({ id: "uyap-query-1", ...data });
-      }),
+      update: jest.fn().mockImplementation(({ data }: any) =>
+        Promise.resolve({ id: "uyap-query-1", ...data })
+      ),
     },
   };
   return { service: new UyapQueryService(prisma as any, guard as any), prisma, guard };

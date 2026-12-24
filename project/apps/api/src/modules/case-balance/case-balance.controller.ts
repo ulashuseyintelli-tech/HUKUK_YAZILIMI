@@ -1,17 +1,10 @@
-import { BadRequestException, Controller, Get, Post, Body, Param, UseGuards, Req, Headers, Optional } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, UseGuards, Req, Headers } from '@nestjs/common';
 import { F03ReadGuard } from '../../common/f03-read.guard';
-import { CaseBalanceService, CreditBalanceDto, DebitBalanceDto, InsufficientAdvanceException, PostExpenseActualDto } from './case-balance.service';
+import { CaseBalanceService, CreditBalanceDto, DebitBalanceDto, PostExpenseActualDto } from './case-balance.service';
 import { AuthGuard } from '@nestjs/passport';
 import { AdminGuard } from '@/modules/auth/guards/admin.guard';
 import { ViewerWriteDenyGuard } from '@/modules/auth/guards/viewer-write-deny.guard';
 import { CaseViewScoped } from '@/modules/case/case-view-scope.guard';
-import { CaseViewScopeService } from '@/modules/case/case-view-scope.service';
-import {
-  assertCaseBalanceExpensesVisible,
-  CASE_EXPENSE_TOTALS_HIDDEN_NOTICE,
-  caseExpenseTotalsHidden,
-} from '@/modules/client-settlement/expense-visibility';
-import { PrismaService } from '@/prisma/prisma.service';
 import { Request } from 'express';
 
 interface AuthRequest extends Request {
@@ -19,36 +12,12 @@ interface AuthRequest extends Request {
 }
 
 // Owner GO 2026-10-05 (karar 5): VIEWER avans yazamaz. Aynı sınıf düzeyi koruma owner'ın 2026-09-27 kararıyla 12 denetleyiciye
-// bağlanan ViewerWriteDenyGuard'dır (yeni rol / izin yok); okuma fiilleri (GET) etkilenmez.
-// K-EK-09 (owner 23.12.2026): dosya üyesi OLMAYAN kullanıcının yazma yetkisi — orada ayrı karara bırakılmıştı — dosya görünüm
-// kapsamına bağlandı (bayrak açıkken); PARTNER / MANAGER ve ADMIN şartları ayrıca aranır.
+// bağlanan ViewerWriteDenyGuard'dır (yeni rol / izin yok); okuma fiilleri (GET) etkilenmez. Dosya üyesi OLMAYAN kullanıcının
+// yazma yetkisi bu korumayla DEĞİŞMEZ (ayrı karar).
 @Controller('cases/:caseId/balance')
 @UseGuards(AuthGuard('jwt'), ViewerWriteDenyGuard, F03ReadGuard)
 export class CaseBalanceController {
-  constructor(
-    private readonly caseBalanceService: CaseBalanceService,
-    @Optional() private readonly caseViewScope?: CaseViewScopeService,
-    @Optional() private readonly prisma?: PrismaService,
-  ) {}
-
-  /**
-   * Y-78 — yazım yetkisi ve kayıt değişmez; dosyanın bütün masraflarını göremeyen kişiye yeni bakiye (null), eşik bilgisi (null) ve
-   * "yetersiz bakiye" iletisindeki mevcut tutar yerine neden döner. Denetim yazımdan sonradır.
-   */
-  private async withoutHiddenBalance<T extends { newBalance: number; isLow?: boolean }>(req: AuthRequest, caseId: string, write: () => Promise<T>) {
-    const hidden = () => caseExpenseTotalsHidden(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId);
-    let result: T;
-    try {
-      result = await write();
-    } catch (error) {
-      if (error instanceof InsufficientAdvanceException && (await hidden())) {
-        throw new BadRequestException(`Yetersiz bakiye. ${CASE_EXPENSE_TOTALS_HIDDEN_NOTICE}`);
-      }
-      throw error;
-    }
-    if (!(await hidden())) return result;
-    return { ...result, newBalance: null, ...('isLow' in result ? { isLow: null } : {}), balanceNotice: CASE_EXPENSE_TOTALS_HIDDEN_NOTICE };
-  }
+  constructor(private readonly caseBalanceService: CaseBalanceService) {}
 
   /**
    * Dosya bakiyesini getir
@@ -59,7 +28,6 @@ export class CaseBalanceController {
     @Param('caseId') caseId: string,
     @Req() req: AuthRequest,
   ) {
-    await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
     return this.caseBalanceService.getBalance(req.user.tenantId, caseId);
   }
 
@@ -72,11 +40,9 @@ export class CaseBalanceController {
     @Param('caseId') caseId: string,
     @Req() req: AuthRequest,
   ) {
-    await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
     return this.caseBalanceService.getLedger(req.user.tenantId, caseId);
   }
 
-  /** Yalnız yöneticinin yazdığı EXPENSE_ACTUAL satırlarını toplar; masraf talebi ve ödemesi taşımaz → masraf kapsamı aranmaz (Y-76). */
   @CaseViewScoped()
   @Get('expense-actual-summary')
   async getActualExpenseSummary(@Param('caseId') caseId: string, @Req() req: AuthRequest) {
@@ -87,7 +53,6 @@ export class CaseBalanceController {
    * Bakiyeye kredi ekle (ödeme geldi)
    * POST /cases/:caseId/balance/credit
    */
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post('credit')
   async credit(
     @Param('caseId') caseId: string,
@@ -95,26 +60,20 @@ export class CaseBalanceController {
     @Req() req: AuthRequest,
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.withoutHiddenBalance(req, caseId, () =>
-      this.caseBalanceService.credit(req.user.tenantId, caseId, dto, req.user.id, undefined, idempotencyKey),
-    );
+    return this.caseBalanceService.credit(req.user.tenantId, caseId, dto, req.user.id, undefined, idempotencyKey);
   }
 
   /**
    * Bakiyeden düş (masraf yapıldı)
    * POST /cases/:caseId/balance/debit
-   * Idempotency-Key başlığı İSTEĞE BAĞLIDIR: yoksa eski anahtarsız düşüm aynen sürer; varsa aynı anahtar + aynı içerik
-   * tek kayıt üretir, farklı içerik 409 ADVANCE_DEBIT_KEY_CONFLICT, geçersiz biçim 400 ADVANCE_DEBIT_KEY_INVALID döner.
    */
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post('debit')
   async debit(
     @Param('caseId') caseId: string,
     @Body() dto: DebitBalanceDto,
     @Req() req: AuthRequest,
-    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.withoutHiddenBalance(req, caseId, () => this.caseBalanceService.debit(req.user.tenantId, caseId, dto, req.user.id, idempotencyKey));
+    return this.caseBalanceService.debit(req.user.tenantId, caseId, dto, req.user.id);
   }
 
   /**
@@ -124,7 +83,6 @@ export class CaseBalanceController {
    * rol yüzeyi = ADMIN). Generic debit'ten farklı olarak typed EXPENSE_ACTUAL sınıflandırması
    * + posting idempotency + QUEUED bildirim intenti üretir.
    */
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister; AdminGuard'dan SONRA çalışır (yönetici olmayan her dosyada aynı 403)
   @Post('expense-actual')
   @UseGuards(AdminGuard)
   async postExpenseActual(
@@ -132,6 +90,6 @@ export class CaseBalanceController {
     @Body() dto: PostExpenseActualDto,
     @Req() req: AuthRequest,
   ) {
-    return this.withoutHiddenBalance(req, caseId, () => this.caseBalanceService.postExpenseActual(req.user.tenantId, caseId, dto, req.user.id));
+    return this.caseBalanceService.postExpenseActual(req.user.tenantId, caseId, dto, req.user.id);
   }
 }

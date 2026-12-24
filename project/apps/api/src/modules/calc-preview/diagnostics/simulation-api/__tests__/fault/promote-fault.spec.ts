@@ -18,6 +18,7 @@ import {
   selectScenario,
 } from './fault-injector';
 import { createFaultablePromoteStore } from './db-fault-wrapper';
+import { LRUCache } from 'lru-cache';
 
 // ============================================================================
 // Helpers
@@ -126,8 +127,6 @@ describe('Promote Store — Fault Injection (Tier-0)', () => {
       // This is a documentation/behavioral test:
       // After "restart" (new adapter instance), seenKeys is empty.
       // Duplicate audit entries are acceptable post-restart.
-
-      const { LRUCache } = require('lru-cache');
 
       // Simulate first process lifetime
       const cache1 = new LRUCache({ max: 50000, ttl: 86400000 });

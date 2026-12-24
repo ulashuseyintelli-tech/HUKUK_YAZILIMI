@@ -1,16 +1,7 @@
-import { Inject, Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
-import { randomUUID } from 'crypto';
-import Redis, { type RedisOptions } from 'ioredis';
-import { setTimeout as wait } from 'timers/promises';
-import { INTERACTIVE_ONLY } from '../../common/interactive-only';
-import { IntegrationErrorReporter } from '../error-log/integration-error-reporter';
+import { Inject, Injectable, OnModuleDestroy } from '@nestjs/common';
+import Redis from 'ioredis';
 
 export const PUBLIC_INTAKE_REDIS_CLIENT = Symbol('PUBLIC_INTAKE_REDIS_CLIENT');
-
-/** K-EK-15: sunucu günlüğünde ve hata kayıtlarında aranan sabit kod. */
-const PUBLIC_INTAKE_REDIS_DOWN = 'PUBLIC_INTAKE_REDIS_DOWN';
-const REDIS_DOWN_MESSAGE =
-  'Redis kullanılamıyor. Müvekkiller bilgi formunu açamaz ve gönderemez. Redis servisini denetleyin; servis düzelince form kendiliğinden açılır.';
 
 const KEY_PREFIX = 'hukuk:client-intake:rate-limit:v1';
 const HASH_KEY = /^[a-f0-9]{64}$/;
@@ -61,16 +52,12 @@ export function resolvePublicIntakeRedisUrl(env: NodeJS.ProcessEnv = process.env
   return url;
 }
 
-export function createPublicIntakeRedisClient(
-  retryStrategy: RedisOptions['retryStrategy'] = (attempt) => Math.min(attempt * 100, 1_000),
-): Redis {
+export function createPublicIntakeRedisClient(): Redis {
   const client = new Redis(resolvePublicIntakeRedisUrl(), {
     lazyConnect: true,
     connectTimeout: 1_000,
     maxRetriesPerRequest: 1,
-    // Bağlantıyı kabul edip yanıt vermeyen Redis form isteğini askıda bırakmaz; istek 503 ile kapanır.
-    commandTimeout: 3_000,
-    retryStrategy,
+    retryStrategy: (attempt) => Math.min(attempt * 100, 1_000),
   });
   // Komut hatası guard tarafından fail-closed HTTP sonucuna çevrilir; EventEmitter
   // `error` event'inin process'i düşürmesi engellenir, credential/URL loglanmaz.
@@ -78,66 +65,10 @@ export function createPublicIntakeRedisClient(
   return client;
 }
 
-/**
- * K-EK-15: Redis formun ihtiyacını karşılıyor mu? Formun sınır işlemi, bir saniyede kendiliğinden silinen rastgele
- * anahtarlarla bir kez çalışır; bağlanabilmek yetmez (dolu bellek ya da salt okunur kopya da formu kapatır).
- * Tek deneme yapılır ve bağlantı kapanır; Redis yokken sürekli yeniden bağlanma döngüsü başlamaz.
- */
-export async function isPublicIntakeRedisReady(): Promise<boolean> {
-  const redis = createPublicIntakeRedisClient(() => null);
-  const key = () => `${KEY_PREFIX}:check:${randomUUID()}`;
-  try {
-    await redis.eval(CONSUME_SCRIPT, 2, key(), key(), 1_000, 1, 1);
-    return true;
-  } catch {
-    return false;
-  } finally {
-    redis.disconnect();
-  }
-}
-
 /** Redis Lua ile IP + token penceresini tek atomik adımda tüketir. */
 @Injectable()
 export class PublicIntakeRateLimitStore implements OnModuleDestroy {
-  private readonly logger = new Logger(PublicIntakeRateLimitStore.name);
-  private readonly stopped = new AbortController();
-
-  constructor(
-    @Inject(PUBLIC_INTAKE_REDIS_CLIENT) private readonly redis: Redis,
-    @Optional() private readonly errorReporter?: IntegrationErrorReporter,
-  ) {}
-
-  /**
-   * K-EK-15: Redis durunca, bir müvekkil 503 almadan uyarı üretir; her kesintide bir kez. `main.ts` başlatır,
-   * testler ve betikler Redis'e bağlanmaz.
-   */
-  async watch(everyMs = 30_000): Promise<void> {
-    const { signal } = this.stopped;
-    let ready = true;
-    while (!signal.aborted) {
-      const now = await isPublicIntakeRedisReady();
-      if (now !== ready && !signal.aborted) await this.report(now);
-      ready = now;
-      await wait(everyMs, undefined, { signal }).catch(() => undefined);
-    }
-  }
-
-  private async report(ready: boolean): Promise<void> {
-    if (ready) {
-      this.logger.log('PUBLIC_INTAKE_REDIS_UP: Redis yeniden kullanılabiliyor; müvekkil bilgi formu açık.');
-      return;
-    }
-    this.logger.warn(`${PUBLIC_INTAKE_REDIS_DOWN}: ${REDIS_DOWN_MESSAGE}`);
-    // Yalnız etkileşimli kipte zamanlanmış iş veritabanına yazmaz; uyarı sunucu günlüğünde kalır.
-    if (INTERACTIVE_ONLY) return;
-    await this.errorReporter?.report({
-      source: 'API',
-      operation: 'publicIntake.redis',
-      level: 'WARN',
-      error: { message: REDIS_DOWN_MESSAGE },
-      metadata: { safeErrorCode: PUBLIC_INTAKE_REDIS_DOWN },
-    });
-  }
+  constructor(@Inject(PUBLIC_INTAKE_REDIS_CLIENT) private readonly redis: Redis) {}
 
   async consume(input: PublicIntakeRateLimitInput): Promise<PublicIntakeRateLimitResult> {
     this.assertInput(input);
@@ -167,7 +98,6 @@ export class PublicIntakeRateLimitStore implements OnModuleDestroy {
   }
 
   onModuleDestroy(): void {
-    this.stopped.abort();
     this.redis.disconnect(false);
   }
 

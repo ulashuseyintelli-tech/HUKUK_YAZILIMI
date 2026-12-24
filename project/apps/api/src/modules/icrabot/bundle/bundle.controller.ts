@@ -133,7 +133,6 @@ export class BundleController {
   // ==================== AUDIT EXPORT ====================
 
   @Post('audit-export/:caseId/export')
-  @CaseViewScoped() // K-EK-09: dosya kapsamı (modül bugün AppModule'e bağlı değil; bağlanırsa kapı hazır)
   async exportCaseAudit(
     @Param('caseId') caseId: string,
     @Req() req: any,

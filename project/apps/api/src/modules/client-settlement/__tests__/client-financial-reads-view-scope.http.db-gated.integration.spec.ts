@@ -463,16 +463,12 @@ describeDb("F02 P3 tarama S3 — müvekkil mali okumaları (gerçek HTTP + tek k
       expect(before.status).toBe(403); // mevcut hazırlama yetkisi (assertCanPrepareDisposition) — bayraktan bağımsız
     });
 
-    it("yazma da dosya kapsamı ister (K-EK-09): POST client-payout-manual-reversals/:id/close ilişkisiz kullanıcıda bayrak açıkken var olmayan iş akışıyla aynı 404'ü alır", async () => {
-      // Önceki beklenti (yalnız okumalar kapılıydı): yanıt bayrakla değişmez. Bütün yazma uçları: client-settlement-writes-view-scope spec'i.
+    it("yazım yolları kapsama bağlanmadı: POST client-payout-manual-reversals/:id/close ilişkisiz kullanıcıda bayrakla değişmez", async () => {
       flag.off();
       const before = await http.post(w.u.nobody, `/client-payout-manual-reversals/${reversal.c6}/close`, {});
-      expect(before.status).not.toBe(404); // bayrak kapalı: bugünkü yanıt (kapsam aranmaz)
       flag.on();
-      const missing = await http.post(w.u.nobody, `/client-payout-manual-reversals/${w.missing}/close`, {});
       const after = await http.post(w.u.nobody, `/client-payout-manual-reversals/${reversal.c6}/close`, {});
-      expect([after.status, after.body]).toEqual([404, nf("Manual reversal workflow bulunamadi")]);
-      expect([missing.status, missing.body]).toEqual([after.status, after.body]);
+      expect([after.status, after.body]).toEqual([before.status, before.body]);
     });
 
     it("kimliksiz istek 401 alır", async () => {

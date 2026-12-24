@@ -30,7 +30,6 @@ import {
   SubmitApprovalDecisionDto,
 } from './dto/enterprise-approval.dto';
 import { ApprovalWorkflowService, ApprovalDecision } from './approval-workflow.service';
-import { CaseViewScopedBy } from '../../case/case-view-scope.guard';
 
 // ============================================================
 // PII MASKING CONTROLLER — KALDIRILDI
@@ -127,7 +126,6 @@ export class ApprovalWorkflowController {
    * Create an approval request
    */
   @Post('request')
-  @CaseViewScopedBy('body') // K-EK-09: dosya kapsamı (modül bugün AppModule'e bağlı değil; bağlanırsa kapı hazır)
   @HttpCode(HttpStatus.CREATED)
   async createRequest(
     @Body() body: CreateApprovalRequestDto,

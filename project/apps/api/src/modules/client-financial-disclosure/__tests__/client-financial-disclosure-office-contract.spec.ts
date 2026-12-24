@@ -13,15 +13,6 @@ import {
 } from '../client-financial-disclosure-office-contract';
 import { ClientFinancialDisclosureOfficeService } from '../client-financial-disclosure-office-service';
 import * as renderer from '../client-financial-disclosure-renderer';
-import { evaluateDisclosureSourceState } from '../client-financial-disclosure-source';
-
-// F09 R03 PR-1: kaynak güncelliğinin kendisi bu saf testin konusu değil (sahte istemcide kaynak tabloları yok);
-// gerçek okuma `client-financial-disclosure-source-gate.http.db-gated.integration.spec.ts` içinde gerçek
-// PostgreSQL ile kanıtlanır. Burada yalnız ofis detayının bu sonucu nasıl taşıdığı doğrulanır.
-jest.mock('../client-financial-disclosure-source', () => ({
-  evaluateDisclosureSourceState: jest.fn(),
-}));
-const evaluateSource = evaluateDisclosureSourceState as jest.MockedFunction<typeof evaluateDisclosureSourceState>;
 
 const T = 'tenant-a';
 const U = 'user-a';
@@ -149,8 +140,6 @@ describe('CODEX-X1 PRE01 — office financial disclosure contract', () => {
   beforeEach(() => {
     process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG] = 'true';
     process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'true';
-    evaluateSource.mockReset();
-    evaluateSource.mockResolvedValue('CURRENT');
   });
 
   afterAll(() => {
@@ -363,71 +352,6 @@ describe('CODEX-X1 PRE01 — office financial disclosure contract', () => {
     expect((await read(partner)).canCreateCorrection).toBe(false);
   });
 
-  it('F09 PR-3 iptal yeteneği: onaycı yeterliliği + yazım bayrağı + gönderimi sahiplenilmemiş açık sürüm; yayın bayrağına bağlı değil', async () => {
-    const read = async (row: ReturnType<typeof version>, actor: typeof partner | typeof staff = partner) => {
-      const prisma = buildPrisma({ actor, versions: [row] });
-      return (await new ClientFinancialDisclosureOfficeService(prisma as any).getDetail({ tenantId: T, actorUserId: U, clientId: C }, V)).actions;
-    };
-    for (const status of ['DRAFT', 'OFFICE_APPROVAL_PENDING', 'OFFICE_APPROVED', 'CONTENT_APPROVAL_PENDING', 'CONTENT_APPROVED'] as const) {
-      expect((await read(version(status))).canCancel).toBe(true);
-      expect((await read(version(status), staff)).canCancel).toBe(false);
-    }
-    // Gönderim niyeti kalıcı, sahiplenme yok → iptal edilebilir; sahiplenilmiş → edilemez.
-    expect((await read({ ...version('SEND_PENDING'), sendRequestedAt: null })).canCancel).toBe(true);
-    expect((await read(version('SEND_PENDING'))).canCancel).toBe(false);
-    // Sağlayıcı izi taşıyan satır, sahiplenme alanı boş olsa da iptal edilemez.
-    expect((await read({ ...version('SEND_PENDING'), sendRequestedAt: null, providerMessageId: 'PROVIDER-SECRET-ID' })).canCancel).toBe(false);
-    expect((await read({ ...version('SEND_PENDING'), sendRequestedAt: null, sendFailureCode: 'SMTP_RAW_FAILURE_CODE' })).canCancel).toBe(false);
-    for (const status of ['SEND_FAILED', 'PUBLISHED', 'SUPERSEDED', 'REVERSED', 'CANCELLED'] as const) {
-      expect((await read(version(status))).canCancel).toBe(false);
-    }
-    process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'false';
-    expect((await read(version('OFFICE_APPROVED'))).canCancel).toBe(true);
-    process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG] = 'false';
-    expect((await read(version('OFFICE_APPROVED'))).canCancel).toBe(false);
-  });
-
-  it('F09 PR-3 yeni bildirim yeteneği: hazırlama yeterliliği + kökün kapanmış SON sürümü + kökte açık / yayımlanmış sürüm yok', async () => {
-    const read = async (
-      row: ReturnType<typeof version>,
-      siblings: Array<{ id: string; disclosureId: string; version: number; status: string }>,
-      actor: typeof partner | typeof staff = partner,
-    ) => {
-      const prisma = buildPrisma({ actor, versions: [row] });
-      prisma.clientFinancialDisclosureVersion.findMany.mockResolvedValue(siblings as any);
-      const actions = (await new ClientFinancialDisclosureOfficeService(prisma as any).getDetail({ tenantId: T, actorUserId: U, clientId: C }, V)).actions;
-      return { actions, prisma };
-    };
-    const self = (status: string, n = 1) => ({ id: V, disclosureId: D, version: n, status });
-    const other = (status: string, n: number) => ({ id: `other-${n}`, disclosureId: D, version: n, status });
-
-    for (const status of ['CANCELLED', 'REVERSED'] as const) {
-      const only = await read(version(status), [self(status)]);
-      expect(only.actions.canPrepareNew).toBe(true);
-      // Kök durumu kiracı süzgeciyle ve yalnız bu kök için okunur.
-      expect(only.prisma.clientFinancialDisclosureVersion.findMany).toHaveBeenCalledWith({
-        where: { tenantId: T, disclosureId: { in: [D] } },
-        select: { id: true, disclosureId: true, version: true, status: true },
-      });
-      expect((await read(version(status), [self(status)], staff)).actions.canPrepareNew).toBe(false);
-      // Daha yeni bir sürüm varsa (açık, yayımlanmış ya da kapanmış) bu sürümden hazırlanmaz.
-      for (const newer of ['DRAFT', 'SEND_PENDING', 'SEND_FAILED', 'PUBLISHED', 'CANCELLED']) {
-        expect((await read(version(status), [self(status), other(newer, 2)])).actions.canPrepareNew).toBe(false);
-      }
-      // Kökte daha eski bir YAYIMLANMIŞ sürüm duruyorsa yol düzeltmedir, yeni bildirim değil.
-      expect((await read(version(status), [other('PUBLISHED', 1), self(status, 2)])).actions.canPrepareNew).toBe(false);
-      expect((await read(version(status), [other('SUPERSEDED', 1), self(status, 2)])).actions.canPrepareNew).toBe(true);
-    }
-    // Açık ya da yayımlanmış sürümde kök durumu hiç okunmaz ve yetenek kapalıdır.
-    for (const status of ['DRAFT', 'CONTENT_APPROVED', 'SEND_PENDING', 'SEND_FAILED', 'PUBLISHED', 'SUPERSEDED'] as const) {
-      const open = await read(version(status), [self(status)]);
-      expect(open.actions.canPrepareNew).toBe(false);
-      expect(open.prisma.clientFinancialDisclosureVersion.findMany).not.toHaveBeenCalled();
-    }
-    process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG] = 'false';
-    expect((await read(version('CANCELLED'), [self('CANCELLED')])).actions.canPrepareNew).toBe(false);
-  });
-
   it('kanıtsız eski SEND_FAILED retry capability üretmez ve ham provider hata kodu/detayı sızdırmaz', async () => {
     const prisma = buildPrisma({ versions: [version(ClientFinancialDisclosureStatus.SEND_FAILED)] });
     const result = await new ClientFinancialDisclosureOfficeService(prisma as any).getDetail(
@@ -457,148 +381,8 @@ describe('CODEX-X1 PRE01 — office financial disclosure contract', () => {
     const detail = await new ClientFinancialDisclosureOfficeService(prisma as any).getDetail({ tenantId: T, actorUserId: U, clientId: C }, V);
     expect(detail.delivery.state).toBe('PENDING');
     expect(detail.actions.canPublish).toBe(true);
-    expect(detail.actions.canCancel).toBe(true);
     expect(detail.actions.canRetryPublication).toBe(false);
-    // F09 K1: "hiç gönderilmedi" ile "bir kez denendi, sahiplenme serbest bırakıldı" ayrımı gönderim izlerinden okunur.
-    expect(detail.sendClosure).toBeNull();
-    expect(prisma.auditLog.findMany).toHaveBeenCalledTimes(1);
-    expect(prisma.auditLog.findMany.mock.calls[0][0].where).toEqual({
-      tenantId: T, entityType: 'ClientFinancialDisclosureVersion', entityId: V,
-      action: { in: ['CLIENT_FINANCIAL_DISCLOSURE_SENT', 'CLIENT_FINANCIAL_DISCLOSURE_SEND_FAILED'] },
-    });
-  });
-
-  it('F09 K1 kapatma bilgisi: onaycı yeterliliği + yazım bayrağı; yayın bayrağına bağlı değil; `actions` içinde yer almaz; kabul edilmiş gönderimde kapatma yok (K2)', async () => {
-    const old = new Date('2026-08-08T10:00:00.000Z');
-    const read = async (row: ReturnType<typeof version>, actor: typeof partner | typeof staff = partner) => {
-      const prisma = buildPrisma({ actor, versions: [row] });
-      return new ClientFinancialDisclosureOfficeService(prisma as any).getDetail({ tenantId: T, actorUserId: U, clientId: C }, V);
-    };
-    for (const status of ['SEND_PENDING', 'SEND_FAILED'] as const) {
-      const row = { ...version(status), sendRequestedAt: old };
-      const open = await read(row);
-      expect(open.sendClosure).toEqual({ state: 'AVAILABLE', canClose: true, availableAt: null, mayHaveReachedClient: true });
-      expect(Object.keys(open.actions).some((name) => /close/i.test(name))).toBe(false);
-      expect((await read(row, staff)).sendClosure).toMatchObject({ state: 'AVAILABLE', canClose: false });
-      process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'false';
-      expect((await read(row)).sendClosure?.canClose).toBe(true);
-      process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG] = 'false';
-      expect((await read(row)).sendClosure?.canClose).toBe(false);
-      process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'true';
-      process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG] = 'true';
-    }
-    const inFlight = await read({ ...version('SEND_PENDING'), sendRequestedAt: new Date() });
-    expect(inFlight.sendClosure).toMatchObject({ state: 'SEND_IN_PROGRESS', canClose: false, availableAt: expect.any(String) });
-    const accepted = await read({ ...version('SEND_PENDING'), sendRequestedAt: old, providerMessageId: 'PROVIDER-SECRET-ID', providerAcceptedAt: old });
-    expect(accepted.sendClosure).toEqual({ state: 'PROVIDER_ACCEPTED', canClose: false, availableAt: null, mayHaveReachedClient: true });
-    for (const status of ['DRAFT', 'CONTENT_APPROVED', 'PUBLISHED', 'SUPERSEDED', 'REVERSED', 'CANCELLED'] as const) {
-      expect((await read(version(status))).sendClosure).toBeNull();
-    }
-  });
-
-  it('F09 K1 kapatılan gönderim iptalden ayrı görünür: liste, geçmiş, detay ve çizelge; gerekçe yüzeye çıkmaz; kapatma kaydı yalnız kapanmış sürüm için ve kiracı süzgeciyle okunur', async () => {
-    const closure = { entityId: V, action: 'CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED', actorType: 'USER', userId: 'closing-user',
-      createdAt: new Date('2026-08-09T10:00:00.000Z'), metadata: { reason: 'GİZLİ GEREKÇE', mayHaveReachedClient: false } };
-    const scope = { tenantId: T, actorUserId: U, clientId: C };
-    const build = (row: ReturnType<typeof version>, audits: unknown[]) => {
-      const prisma = buildPrisma({ versions: [row] });
-      prisma.auditLog.findMany.mockResolvedValue(audits as any);
-      return { prisma, service: new ClientFinancialDisclosureOfficeService(prisma as any) };
-    };
-
-    const closed = build(version('CANCELLED'), [closure]);
-    const list = await closed.service.getList(scope);
-    expect(closed.prisma.auditLog.findMany).toHaveBeenCalledWith({
-      where: { tenantId: T, entityType: 'ClientFinancialDisclosureVersion', entityId: { in: [V] }, action: 'CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED' },
-      select: { entityId: true, metadata: true },
-    });
-    const history = await closed.service.getHistory(scope, D);
-    const detail = await closed.service.getDetail(scope, V);
-    const timeline = await closed.service.getTimeline(scope, V);
-    expect(list.items[0].sendClosed).toBe(true);
-    expect(history.items[0].sendClosed).toBe(true);
-    expect(detail).toMatchObject({
-      sendClosed: true, delivery: { state: 'SEND_CLOSED' },
-      sendClosure: { state: 'CLOSED', canClose: false, availableAt: null, mayHaveReachedClient: false },
-    });
-    expect(timeline.events.filter((event) => event.type === 'SEND_CLOSED').map((event) => event.actor)).toEqual(['OFFICE_USER']);
-    expect(timeline.events.some((event) => event.type === 'CANCELLED')).toBe(false);
-    for (const surface of [list, history, detail, timeline]) {
-      expect(JSON.stringify(surface)).not.toContain('GİZLİ');
-      expect(JSON.stringify(surface)).not.toContain('closing-user');
-    }
-
-    // Kapatma kaydı olmayan iptal bugünkü gibi görünür; açık sürümde kapatma kaydı hiç aranmaz.
-    const cancelled = build(version('CANCELLED'), []);
-    expect((await cancelled.service.getList(scope)).items[0]).not.toHaveProperty('sendClosed');
-    expect(await cancelled.service.getDetail(scope, V)).toMatchObject({ delivery: { state: 'NOT_REQUESTED' }, sendClosure: null });
-    expect((await cancelled.service.getTimeline(scope, V)).events.some((event) => event.type === 'CANCELLED')).toBe(true);
-    const draft = build(version('DRAFT'), []);
-    await draft.service.getList(scope);
-    expect(draft.prisma.auditLog.findMany).not.toHaveBeenCalled();
-  });
-
-  it('F09 Y-37 teslimi doğrulanamayan başarısız gönderim liste, geçmiş, detay ve hazırlama kaynağında ayrılır; kanıtlı ret ayrılmaz; yeniden gönderme koruması değişmez', async () => {
-    process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG] = 'true';
-    process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'true';
-    const scope = { tenantId: T, actorUserId: U, clientId: C };
-    const read = async (row: ReturnType<typeof version>, outcome: string | null) => {
-      const prisma = buildPrisma({ versions: [row] });
-      prisma.auditLog.findMany.mockResolvedValue((outcome === null ? [] : [{ tenantId: T, entityId: V, action: 'CLIENT_FINANCIAL_DISCLOSURE_SEND_FAILED',
-        metadata: { disclosureId: D, version: 1, sendRequestedAt: row.sendRequestedAt!.toISOString(), provider: 'smtp', deliveryOutcome: outcome, failureCode: row.sendFailureCode } }]) as any);
-      prisma.collectionDisposition.findMany.mockResolvedValue([{ id: 'disposition-a', postedAt: new Date('2026-08-08T08:00:00.000Z'), currency: 'TRY',
-        totalAmount: '2500.75', caseId: K, clientFinancialDisclosures: [{ id: D, currentVersionId: V, currentVersion: row }] }] as any);
-      prisma.case.findMany.mockResolvedValue([{ id: K, fileNumber: 'OFFICE-42' }] as any);
-      const service = new ClientFinancialDisclosureOfficeService(prisma as any);
-      const detail = await service.getDetail(scope, V);
-      const sources = await service.getPreparationSources(scope);
-      expect(JSON.stringify(sources)).not.toContain('raw provider stack secret');
-      return { detail, marks: [(await service.getList(scope)).items[0], (await service.getHistory(scope, D)).items[0], detail, sources.items[0].existingDisclosure!]
-        .map((item) => (item as { deliveryUnverified?: true }).deliveryUnverified) };
-    };
-    for (const outcome of [null, 'INDETERMINATE']) {
-      const { detail, marks } = await read(version('SEND_FAILED'), outcome);
-      expect(marks).toEqual([true, true, true, true]);
-      expect(detail).toMatchObject({ status: 'SEND_FAILED', delivery: { state: 'RECONCILIATION_REQUIRED' }, actions: { canRetryPublication: false, canPublish: false } });
-    }
-    const rejected = await read(version('SEND_FAILED'), 'REJECTED');
-    expect(rejected.marks).toEqual([undefined, undefined, undefined, undefined]);
-    expect(rejected.detail).not.toHaveProperty('deliveryUnverified');
-    expect(rejected.detail).toMatchObject({ delivery: { state: 'FAILED_RETRY_AVAILABLE' }, actions: { canRetryPublication: true } });
-    for (const status of ['DRAFT', 'SEND_PENDING', 'PUBLISHED', 'CANCELLED'] as const) {
-      expect([status, (await read(version(status), null)).marks]).toEqual([status, [undefined, undefined, undefined, undefined]]);
-    }
-  });
-
-  it('F09 K5 tutar karşılaştırması: önceki sürüm aynı kiracı ve kökte okunur; görünen herhangi bir tutar farkı uyarıyı kapatır; önceki sürüm okunamazsa "değişmedi" denmez', async () => {
-    const correction = { ...version('CONTENT_APPROVAL_PENDING'), supersedesVersionId: 'version-previous' };
-    const base = { currency: 'TRY', totalCollected: '2500.75', clientNetAmount: '1750.50', lines: correction.lines };
-    const read = async (row: object, previous: object | null) => {
-      const prisma = buildPrisma({ versions: [row as ReturnType<typeof version>] });
-      prisma.clientFinancialDisclosureVersion.findFirst.mockResolvedValueOnce(row as any).mockResolvedValueOnce(previous as any);
-      const detail = await new ClientFinancialDisclosureOfficeService(prisma as any).getDetail({ tenantId: T, actorUserId: U, clientId: C }, V);
-      return { unchanged: detail.correctionAmountsUnchanged, calls: prisma.clientFinancialDisclosureVersion.findFirst.mock.calls };
-    };
-    const [payable, fee] = [{ type: 'CLIENT_PAYABLE', amount: '1750.5' }, { type: 'CONTRACTUAL_FEE_WITHHELD', amount: '750.25' }];
-    const same = await read(correction, { ...base, lines: [payable, fee] });
-    expect(same.unchanged).toBe(true); // Kalem sırası ve sayı yazımı ("1750.5") fark sayılmaz.
-    expect(same.calls[1][0].where).toEqual({ id: 'version-previous', tenantId: T, disclosureId: D });
-    for (const difference of [
-      { currency: 'USD' },
-      { totalCollected: '2500.76' },
-      { clientNetAmount: '1750.51' },
-      { lines: [payable, { ...fee, amount: '750.26' }] },
-      { lines: [payable, { ...fee, type: 'FIRM_EXPENSE_REIMBURSEMENT' }] },
-      { lines: [payable] },
-    ]) {
-      expect([difference, (await read(correction, { ...base, ...difference })).unchanged]).toEqual([difference, false]);
-    }
-    expect((await read(correction, null)).unchanged).toBeNull();
-    // Düzeltme olmayan ya da yayımlanmış sürümde önceki sürüm hiç okunmaz.
-    for (const row of [version('DRAFT'), { ...version('PUBLISHED'), supersedesVersionId: 'version-previous' }]) {
-      const { unchanged, calls } = await read(row, base);
-      expect([unchanged, calls.length]).toEqual([null, 1]);
-    }
+    expect(prisma.auditLog.findMany).not.toHaveBeenCalled();
   });
 
   it('CL-R10 preserves historical accepted dates for already published superseded versions', async () => {
@@ -675,59 +459,6 @@ describe('CODEX-X1 PRE01 — office financial disclosure contract', () => {
     expect(history.surface).toBe('OFFICE_HISTORY');
     expect(history.items.map((item) => item.versionId)).toEqual([V, 'version-old']);
     expect(history.currentEffectiveVersionId).toBe(V);
-  });
-
-  it('F09 PR-1 tercih 5: detay kaynak durumunu okuma anında, kiracı kapsamıyla türetir ve yüzeye yalnız sonucu taşır', async () => {
-    for (const status of [ClientFinancialDisclosureStatus.DRAFT, ClientFinancialDisclosureStatus.PUBLISHED]) {
-      for (const state of ['CURRENT', 'CHANGED'] as const) {
-        evaluateSource.mockReset();
-        evaluateSource.mockResolvedValue(state);
-        const prisma = buildPrisma({ versions: [version(status)] });
-        const detail = await new ClientFinancialDisclosureOfficeService(prisma as any).getDetail(
-          { tenantId: T, actorUserId: U, clientId: C },
-          V,
-        );
-        expect(detail.sourceStatus).toBe(state);
-        expect(evaluateSource).toHaveBeenCalledTimes(1);
-        expect(evaluateSource).toHaveBeenCalledWith(prisma, { tenantId: T, disclosureVersionId: V });
-        expect(() => assertOfficeDisclosureProjectionSafe(detail)).not.toThrow();
-      }
-    }
-  });
-
-  it('F09 PR-1 tercih 5: kapanmış sürümde kaynak okunmaz; liste ve geçmiş yüzeyi kaynak alanı taşımaz', async () => {
-    for (const status of [
-      ClientFinancialDisclosureStatus.SUPERSEDED,
-      ClientFinancialDisclosureStatus.REVERSED,
-      ClientFinancialDisclosureStatus.CANCELLED,
-    ]) {
-      const prisma = buildPrisma({ versions: [version(status)] });
-      const detail = await new ClientFinancialDisclosureOfficeService(prisma as any).getDetail(
-        { tenantId: T, actorUserId: U, clientId: C },
-        V,
-      );
-      expect(detail.sourceStatus).toBeNull();
-    }
-    expect(evaluateSource).not.toHaveBeenCalled();
-
-    const service = new ClientFinancialDisclosureOfficeService(buildPrisma() as any);
-    const list = await service.getList({ tenantId: T, actorUserId: U, clientId: C });
-    const history = await service.getHistory({ tenantId: T, actorUserId: U, clientId: C }, D);
-    expect(JSON.stringify([list, history])).not.toContain('sourceStatus');
-    expect(evaluateSource).not.toHaveBeenCalled();
-  });
-
-  it('F09 PR-1 tercih 5: kapsam dışı sürümde kaynak okunmaz; altyapı hatası "kaynak değişti" diye gösterilmez', async () => {
-    const outOfScope = buildPrisma({ caseClients: [] });
-    await expect(
-      new ClientFinancialDisclosureOfficeService(outOfScope as any).getDetail({ tenantId: T, actorUserId: U, clientId: C }, V),
-    ).rejects.toBeInstanceOf(OfficeDisclosureProjectionNotFoundError);
-    expect(evaluateSource).not.toHaveBeenCalled();
-
-    evaluateSource.mockRejectedValue(new Error('synthetic connection failure'));
-    await expect(
-      new ClientFinancialDisclosureOfficeService(buildPrisma() as any).getDetail({ tenantId: T, actorUserId: U, clientId: C }, V),
-    ).rejects.toThrow('synthetic connection failure');
   });
 
   it('salt-okunur projeksiyon duplicate send veya lifecycle mutation çağrısı üretmez', async () => {

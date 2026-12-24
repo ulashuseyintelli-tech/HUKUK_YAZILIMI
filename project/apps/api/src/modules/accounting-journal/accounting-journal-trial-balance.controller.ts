@@ -1,12 +1,8 @@
-import { BadRequestException, Controller, Get, Optional, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Query, UseGuards } from '@nestjs/common';
 import { F03JournalReportGuard } from '../../common/f03-read.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
-import { PrismaService } from '../../prisma/prisma.service';
 import { AdminGuard } from '../auth/guards/admin.guard';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
-import { assertJournalReportExpensesVisible } from '../client-settlement/expense-visibility';
-import { assertJournalReportFilterScope } from './accounting-journal-case-scope';
 import { AccountingJournalTrialBalanceService } from './accounting-journal-trial-balance.service';
 import type {
   AccountingJournalTrialBalanceFilters,
@@ -77,11 +73,7 @@ const ENTRY_TYPES: readonly AccountingJournalEntryType[] = [
 @Controller('accounting-journal')
 @UseGuards(JwtAuthGuard)
 export class AccountingJournalTrialBalanceController {
-  constructor(
-    private readonly trialBalance: AccountingJournalTrialBalanceService,
-    @Optional() private readonly caseViewScope?: CaseViewScopeService,
-    @Optional() private readonly prisma?: PrismaService,
-  ) {}
+  constructor(private readonly trialBalance: AccountingJournalTrialBalanceService) {}
 
   /// <remarks>
   /// Cagrildigi yerler:
@@ -93,12 +85,8 @@ export class AccountingJournalTrialBalanceController {
   async getTrialBalance(
     @CurrentUser('tenantId') tenantId: string,
     @Query() query: AccountingJournalTrialBalanceQuery = {},
-    @CurrentUser('id') actorUserId?: string,
   ): Promise<AccountingJournalTrialBalanceReport> {
-    const filters = buildTrialBalanceFilters(tenantId, query);
-    await assertJournalReportFilterScope(requireCaseViewScope(this.caseViewScope), actorUserId, filters);
-    await assertJournalReportExpensesVisible(this.prisma, this.caseViewScope, actorUserId, filters);
-    return this.trialBalance.getTrialBalance(filters);
+    return this.trialBalance.getTrialBalance(buildTrialBalanceFilters(tenantId, query));
   }
 }
 

@@ -74,7 +74,7 @@ export interface MatrixIndexEntry {
   breakpointRPS: number | null;
   /** Genel p99 latency (ms) — sweep varsa son sustainable step'ten */
   p99Ms: number | null;
-  /** Event loop p99 (ms); benzetimli koşuda null = ölçülmedi */
+  /** Event loop p99 (ms) */
   eventLoopP99Ms: number | null;
   /** Heap trend — leak suspected? (M4 only) */
   leakSuspected: boolean | null;
@@ -230,7 +230,7 @@ export function buildIndexEntry(report: MatrixReport, runKey: string): MatrixInd
 
     if (sustainableStep) {
       p99Ms = sustainableStep.latency.p99;
-      eventLoopP99Ms = sustainableStep.eventLoop?.p99Ms ?? null;
+      eventLoopP99Ms = sustainableStep.eventLoop.p99Ms;
     }
   }
 
@@ -313,10 +313,7 @@ export function computeOverheadDelta(m0: MatrixReport, m1: MatrixReport): Overhe
       deltaDriftCalcP99Ms:
         m1Step.splitTimers.phase7_drift_calc_ms.p99 -
         m0Step.splitTimers.phase7_drift_calc_ms.p99,
-      deltaEventLoopP99Ms:
-        m1Step.eventLoop && m0Step.eventLoop
-          ? m1Step.eventLoop.p99Ms - m0Step.eventLoop.p99Ms
-          : null,
+      deltaEventLoopP99Ms: m1Step.eventLoop.p99Ms - m0Step.eventLoop.p99Ms,
       deltaCpuTotalPercent: m1Step.cpu.totalPercent - m0Step.cpu.totalPercent,
       deltaRssMB:
         Math.round(m1Step.memory.rssKB / 1024) -
@@ -334,7 +331,7 @@ export function computeOverheadDelta(m0: MatrixReport, m1: MatrixReport): Overhe
     deltaP99Ms: summaryDelta?.deltaP99Ms ?? 0,
     deltaCpuPercent: summaryDelta?.deltaCpuTotalPercent ?? 0,
     deltaAllocRateMBPerMin: 0, // M4'ten hesaplanır
-    deltaEventLoopP99Ms: summaryDelta?.deltaEventLoopP99Ms ?? null,
+    deltaEventLoopP99Ms: summaryDelta?.deltaEventLoopP99Ms ?? 0,
     sustainableRPSDelta:
       (m1Sweep?.sustainableRPS ?? 0) - (m0Sweep?.sustainableRPS ?? 0),
     splitTimerBreakdown: m1.splitTimers ?? {

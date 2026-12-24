@@ -3,17 +3,11 @@
 import { useEffect, useState, useRef } from "react";
 import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
-import { downloadVerified, validateDownloadBody } from "@/lib/verified-download";
-import { Globe, FileText, MessageCircle, CheckCircle, XCircle, Clock, Send, User, Eye } from "lucide-react";
+import { Globe, FileText, MessageCircle, CheckCircle, XCircle, Clock, Send, User } from "lucide-react";
 
-// F09 R03 PR-6: büro inceleme listesi ham clientId yerine müvekkil adı + dosya numarası döndürür;
-// eşleşme yoksa alan null gelir (ad / numara uydurulmaz).
 interface PendingDocument {
   id: string;
-  client: { id: string; displayName: string | null } | null;
-  case: { id: string; fileNumber: string } | null;
-  /** F09 R03 K11: `false` = müvekkilin hiç dosyası yok; belge açılamaz ve karara bağlanamaz. */
-  clientHasCase?: boolean;
+  clientId: string;
   type: string;
   title: string;
   fileName: string;
@@ -25,10 +19,6 @@ interface ClientWithMessages {
   id: string;
   displayName: string;
   type: string;
-  /** F09 R03 K11: `false` = müvekkilin hiç dosyası yok; mesaj yalnız okunur. */
-  clientHasCase?: boolean;
-  /** F09 K15: `true` = portal erişimi kapalı; geçmiş okunur, yeni mesajı sunucu reddeder. */
-  portalClosed?: boolean;
   unreadCount: number;
   lastMessage?: { content: string; createdAt: string; senderType: string };
 }
@@ -41,66 +31,6 @@ interface Message {
   createdAt: string;
   isRead?: boolean;
 }
-
-// Sunucudaki üst sınırla aynı (API: PORTAL_MESSAGE_MAX_LENGTH).
-const MESSAGE_MAX_LENGTH = 5000;
-
-// F09 R03 PR-7 (tercih 12): sunucu EN YENİ sayfayı (artan sırada) döndürür; eski mesajlar `before` ile okunur.
-// Sayfa boyu sunucuda sabittir; tam sayfa geldiyse daha eski mesaj olabilir.
-const MESSAGE_PAGE_SIZE = 50;
-
-/**
- * En yeni sayfayı, daha önce yüklenmiş ESKİ sayfaları silmeden listeye işler. Önceki listeyle hiç kesişmeyen sayfa
- * (ilk okuma ya da arada bir sayfadan fazla yeni mesaj) listeyi tümüyle yeniler: arada görünmeyen boşluk kalmaz.
- */
-function mergeLatestPage<T extends { id: string }>(previous: T[], page: T[]): { rows: T[]; replaced: boolean } {
-  const pageIds = new Set(page.map(row => row.id));
-  const overlap = previous.findIndex(row => pageIds.has(row.id));
-  if (overlap < 0) return { rows: page, replaced: true };
-  return { rows: [...previous.slice(0, overlap), ...page], replaced: false };
-}
-
-// F09 R03 PR-9 (tercih 13): büro belgeyi görerek karar verir. Yeni sekmede YALNIZ güvenle gösterilebilen türler açılır.
-// Karar sunucunun bildirdiği türe göre verilir (sunucu türü saklanan dosyanın denetimli uzantısından üretir; müvekkilin
-// beyan ettiği türü kullanmaz) ve blob, buradaki SABİT türle yeniden sarılır: tarayıcı içeriği başka bir tür olarak
-// yorumlayamaz. Betik çalıştırabilecek tür (text/html, image/svg+xml …) listede yoktur; diğer her şey indirme olur.
-const INLINE_VIEWABLE_TYPES: ReadonlyMap<string, string> = new Map([
-  ["application/pdf", "application/pdf"],
-  ["image/png", "image/png"],
-  ["image/jpeg", "image/jpeg"],
-]);
-// Sekme, açılır pencere engeline takılmamak için tıklama anında (istekten ÖNCE) alınır; yalnız adı güvenle
-// gösterilebilir türe işaret eden belgede. Sekmenin kullanılıp kullanılmayacağına yine sunucu türü karar verir.
-const VIEWABLE_FILE_NAME = /\.(pdf|png|jpe?g)$/i;
-const OBJECT_URL_POLL_MS = 2000;
-const OBJECT_URL_MAX_LIFETIME_MS = 10 * 60 * 1000;
-
-/** Object URL sekme kapanınca (en geç üst sürede) serbest bırakılır; açık sekmedeki belge o ana kadar okunur kalır. */
-function releaseObjectUrlWhenTabCloses(tab: Window, url: string) {
-  const startedAt = Date.now();
-  const timer = window.setInterval(() => {
-    if (tab.closed || Date.now() - startedAt >= OBJECT_URL_MAX_LIFETIME_MS) {
-      window.clearInterval(timer);
-      window.URL.revokeObjectURL(url);
-    }
-  }, OBJECT_URL_POLL_MS);
-}
-
-/** Okuma hatasının görünen metni: yetkisizlik (403) gövdesinde ileti yoktur, neden burada söylenir. */
-function portalReadErrorMessage(error: unknown, fallback: string): string {
-  if ((error as { status?: unknown } | null)?.status === 403) return "Portal mesajlarını ve belgelerini görme yetkiniz yok.";
-  return toActionErrorMessage(error, fallback);
-}
-
-/** Belge açma hatasının görünen metni: kapsam dışı / bulunmayan belge ile yetkisizlik anlaşılır biçimde ayrılır. */
-function documentOpenErrorMessage(error: unknown): string {
-  const status = (error as { status?: unknown } | null)?.status;
-  if (status === 403) return "Bu belgeyi açma yetkiniz yok.";
-  if (status === 404) return "Belge bulunamadı ya da bu belgeyi görme yetkiniz yok.";
-  return toActionErrorMessage(error, "Belge açılamadı.");
-}
-
-const PORTAL_CLOSED_MARK = <span className="shrink-0 rounded bg-gray-200 px-1.5 py-0.5 text-xs font-normal text-gray-700">Portal kapalı</span>;
 
 const DOC_TYPES: Record<string, string> = {
   VEKALET: "Vekaletname",
@@ -128,41 +58,11 @@ export default function PortalManagementPage() {
   const readInFlightRef = useRef(new Set<string>());
   const [readErrors, setReadErrors] = useState<Record<string, string>>({});
   useEffect(() => () => { messageContextRef.current += 1; }, []);
-  // F09 R03 PR-7: eski sayfalar. Liste aynasından en eski yüklü mesaj okunur.
-  const [hasOlder, setHasOlder] = useState(false);
-  const [loadingOlder, setLoadingOlder] = useState(false);
-  const [olderError, setOlderError] = useState<string | null>(null);
-  const messagesRef = useRef<Message[]>([]);
-  /**
-   * Listeye TEK yazım yolu: ayna, durumla aynı anda güncellenir. Aynı render aralığında çözülen ikinci yanıt
-   * (gönderim sonrası yenileme + eski sayfa) hesabını bayat listeden yapıp öncekinin yazdığını ezemez.
-   */
-  const writeMessages = (next: Message[]) => {
-    messagesRef.current = next;
-    setMessages(next);
-  };
-  const olderInFlightRef = useRef(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const lastShownMessageIdRef = useRef<string | null>(null);
-  // En yeni mesaj değişince (ilk okuma / gönderim) liste sonuna inilir; eski sayfa eklenmesi ya da okundu
-  // güncellemesi son mesajı değiştirmediği için kaydırmaz.
-  useEffect(() => {
-    const last = messages.length ? messages[messages.length - 1].id : null;
-    if (last && last !== lastShownMessageIdRef.current) messagesEndRef.current?.scrollIntoView?.({ block: "end" });
-    lastShownMessageIdRef.current = last;
-  }, [messages]);
   const [rejectionDocument, setRejectionDocument] = useState<PendingDocument | null>(null);
   const [clientRejectionReason, setClientRejectionReason] = useState("");
   const [internalReviewNote, setInternalReviewNote] = useState("");
   const [rejectionError, setRejectionError] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState(false);
-  // F09 R03 PR-9: belge başına "açılıyor" durumu ve AYRI, görünür hata ("boş liste" ya da karar hatasıyla karışmaz).
-  const [openingDocs, setOpeningDocs] = useState<Record<string, boolean>>({});
-  const [openErrors, setOpenErrors] = useState<Record<string, string>>({});
-  const openInFlightRef = useRef(new Set<string>());
-  // F09 R03 K11: onay reddi (kapsam dışı, dosyasız müvekkil, başkası karara bağlamış) belgenin satırında görünür.
-  const [approvingId, setApprovingId] = useState<string | null>(null);
-  const [approveErrors, setApproveErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (activeTab === "documents") {
@@ -187,7 +87,7 @@ export default function PortalManagementPage() {
       if (!Array.isArray(rows)) throw new Error("MALFORMED_PENDING_DOCS");
       setPendingDocs(rows);
     } catch (e) {
-      setDocsError(portalReadErrorMessage(e, "Bekleyen belgeler yüklenemedi."));
+      setDocsError(toActionErrorMessage(e, "Bekleyen belgeler yüklenemedi."));
     } finally {
       setLoading(false);
     }
@@ -207,61 +107,18 @@ export default function PortalManagementPage() {
       if (!Array.isArray(rows)) throw new Error("MALFORMED_CLIENT_LIST");
       setClients(rows);
     } catch (e) {
-      setClientsError(portalReadErrorMessage(e, "Müvekkil listesi yüklenemedi."));
+      setClientsError(toActionErrorMessage(e, "Müvekkil listesi yüklenemedi."));
     } finally {
       setLoading(false);
     }
   };
 
   const handleApprove = async (id: string) => {
-    if (approvingId) return;
-    setApprovingId(id);
-    setApproveErrors(prev => { const next = { ...prev }; delete next[id]; return next; });
     try {
       await api.post(`/portal/admin/documents/${id}/approve`, {});
-      await fetchPendingDocs();
+      fetchPendingDocs();
     } catch (e) {
-      setApproveErrors(prev => ({ ...prev, [id]: toActionErrorMessage(e, "Belge onaylanamadı.") }));
-    } finally {
-      setApprovingId(null);
-    }
-  };
-
-  /**
-   * F09 R03 PR-9: belgeyi büro kapsamlı görüntüleme ucundan alır. Salt okumadır; karar vermez, listeyi değiştirmez.
-   * Gövde doğrulanmadan (boş / sıfır bayt / JSON hata gövdesi) hiçbir sekme ya da indirme tetiklenmez.
-   */
-  const handleOpen = async (doc: PendingDocument) => {
-    if (openInFlightRef.current.has(doc.id)) return;
-    openInFlightRef.current.add(doc.id);
-    setOpeningDocs(prev => ({ ...prev, [doc.id]: true }));
-    setOpenErrors(prev => { const next = { ...prev }; delete next[doc.id]; return next; });
-    const tab = VIEWABLE_FILE_NAME.test(doc.fileName) ? window.open("", "_blank") : null;
-    if (tab) tab.opener = null; // açılan belge bu pencereye geri erişemez
-    try {
-      const res = await api.get<Blob>(`/portal/admin/documents/${encodeURIComponent(doc.id)}/content`, { responseType: "blob" });
-      const body: unknown = res?.data;
-      if (!(body instanceof Blob) || !validateDownloadBody(body).ok) throw new Error("INVALID_DOCUMENT_BODY");
-      const fixedType = INLINE_VIEWABLE_TYPES.get(body.type.split(";")[0].trim().toLowerCase());
-      if (tab && !tab.closed && fixedType) {
-        const url = window.URL.createObjectURL(new Blob([body], { type: fixedType }));
-        tab.location.replace(url);
-        releaseObjectUrlWhenTabCloses(tab, url);
-      } else {
-        // Tarayıcıda güvenle gösterilemeyen tür (ör. Word) ya da sekme açılamadı: indirme olarak sunulur.
-        tab?.close();
-        const outcome = downloadVerified(body, { fileName: doc.fileName, fallbackFileName: "belge" });
-        if (!outcome.ok) throw new Error("INVALID_DOCUMENT_BODY");
-      }
-    } catch (e) {
-      tab?.close();
-      const message = e instanceof Error && e.message === "INVALID_DOCUMENT_BODY"
-        ? "Sunucudan geçerli bir belge alınamadı; belge açılmadı."
-        : documentOpenErrorMessage(e);
-      setOpenErrors(prev => ({ ...prev, [doc.id]: message }));
-    } finally {
-      openInFlightRef.current.delete(doc.id);
-      setOpeningDocs(prev => { const next = { ...prev }; delete next[doc.id]; return next; });
+      console.error(e);
     }
   };
 
@@ -300,52 +157,21 @@ export default function PortalManagementPage() {
   const selectClient = async (client: ClientWithMessages) => {
     const context = ++messageContextRef.current;
     setSelectedClient(client);
-    writeMessages([]);
+    setMessages([]);
     setReadErrors({});
     setSending(false);
     setSendError(null);
     setMessagesError(null);
-    setHasOlder(false);
-    setOlderError(null);
     try {
       const res = await api.get<{ messages: any[] }>(`/portal/admin/messages/${client.id}`);
       const rows = res.data?.messages;
       if (!Array.isArray(rows)) throw new Error("MALFORMED_MESSAGE_LIST");
       if (context !== messageContextRef.current) return;
-      writeMessages(rows);
-      setHasOlder(rows.length >= MESSAGE_PAGE_SIZE);
+      setMessages(rows);
     } catch (e) {
       if (context !== messageContextRef.current) return;
-      writeMessages([]);
-      setMessagesError(portalReadErrorMessage(e, "Mesajlar yüklenemedi."));
-    }
-  };
-
-  /**
-   * F09 R03 PR-7: en eski yüklü mesajdan ESKİ sayfayı okur ve listenin başına ekler. Salt okumadır (okundu yalnız
-   * mesajın açılmasıyla kaydedilir). Müvekkil değiştiyse bayat yanıt yeni seçimin listesine yazılmaz.
-   */
-  const loadOlderMessages = async () => {
-    const oldest = messagesRef.current[0];
-    if (!selectedClient || !oldest || olderInFlightRef.current) return;
-    const context = messageContextRef.current;
-    const clientId = selectedClient.id;
-    olderInFlightRef.current = true;
-    setLoadingOlder(true);
-    setOlderError(null);
-    try {
-      const res = await api.get<{ messages: any[] }>(`/portal/admin/messages/${clientId}?before=${encodeURIComponent(oldest.id)}`);
-      const rows = res.data?.messages;
-      if (!Array.isArray(rows)) throw new Error("MALFORMED_MESSAGE_LIST");
-      if (context !== messageContextRef.current || messagesRef.current[0]?.id !== oldest.id) return;
-      const known = new Set(messagesRef.current.map(row => row.id));
-      writeMessages([...(rows as Message[]).filter(row => !known.has(row.id)), ...messagesRef.current]);
-      setHasOlder(rows.length >= MESSAGE_PAGE_SIZE);
-    } catch (e) {
-      if (context === messageContextRef.current) setOlderError(toActionErrorMessage(e, "Daha eski mesajlar yüklenemedi."));
-    } finally {
-      olderInFlightRef.current = false;
-      setLoadingOlder(false);
+      setMessages([]);
+      setMessagesError(toActionErrorMessage(e, "Mesajlar yüklenemedi."));
     }
   };
 
@@ -358,7 +184,7 @@ export default function PortalManagementPage() {
       const result = await api.post<{ success: boolean }>(`/portal/admin/messages/${clientId}/${message.id}/read`, {});
       if (result.data?.success !== true) throw new Error("MALFORMED_READ_RESULT");
       if (context !== messageContextRef.current) return;
-      writeMessages(messagesRef.current.map(row => row.id === message.id ? { ...row, isRead: true } : row));
+      setMessages(prev => prev.map(row => row.id === message.id ? { ...row, isRead: true } : row));
       setReadErrors(prev => { const next = { ...prev }; delete next[message.id]; return next; });
       void fetchClients();
     } catch (error) {
@@ -387,15 +213,7 @@ export default function PortalManagementPage() {
       const res = await api.get<{ messages: any[] }>(`/portal/admin/messages/${clientId}`);
       if (context !== messageContextRef.current) return;
       const rows = res.data?.messages;
-      if (Array.isArray(rows)) {
-        // F09 R03 PR-7: gönderim sonrası yenileme, yüklenmiş eski sayfaları silmez.
-        const merged = mergeLatestPage(messagesRef.current, rows as Message[]);
-        writeMessages(merged.rows);
-        if (merged.replaced) {
-          setHasOlder(rows.length >= MESSAGE_PAGE_SIZE);
-          setOlderError(null);
-        }
-      }
+      if (Array.isArray(rows)) setMessages(rows);
     } catch (e) {
       if (context !== messageContextRef.current) return;
       setSendError(toActionErrorMessage(e, "Mesaj gönderilemedi."));
@@ -403,13 +221,6 @@ export default function PortalManagementPage() {
       if (context === messageContextRef.current) setSending(false);
     }
   };
-
-  // Yazma kapalıysa giriş alanı yerine nedeni ve ne yapılacağı görünür (sunucu da aynı isteği reddeder).
-  const writeClosedReason = selectedClient?.portalClosed
-    ? "Bu müvekkilin portal erişimi kapalı; yazışmayı yalnız okuyabilirsiniz. Yeni mesaj için önce müvekkil kartından portal erişimi açılmalıdır."
-    : selectedClient?.clientHasCase === false
-      ? "Bu müvekkilin dosyası yok; mesajları yalnız okuyabilirsiniz. Yanıt yazmak için önce bu müvekkille dosya açın."
-      : null;
 
   const formatFileSize = (bytes: number) => {
     if (bytes < 1024) return bytes + " B";
@@ -423,8 +234,6 @@ export default function PortalManagementPage() {
         <Globe className="h-5 w-5 text-blue-600" />
         <h1 className="text-xl font-semibold">Portal Yönetimi</h1>
       </div>
-      {/* F09 R03 K11: iki liste de dosya görevine göre süzülür; boş liste "büroda hiç yok" anlamına gelmez. */}
-      <p className="text-xs text-gray-500">Yalnız görevli olduğunuz dosyaların müvekkilleri listelenir. Hiç dosyası olmayan müvekkili portal erişimini yöneten yetkili görür.</p>
 
       {/* Tabs */}
       <div className="flex gap-4 border-b">
@@ -487,8 +296,6 @@ export default function PortalManagementPage() {
               <thead className="bg-gray-50 border-b">
                 <tr>
                   <th className="text-left px-4 py-3 font-medium">Belge</th>
-                  <th className="text-left px-4 py-3 font-medium">Müvekkil</th>
-                  <th className="text-left px-4 py-3 font-medium">Dosya</th>
                   <th className="text-left px-4 py-3 font-medium">Tür</th>
                   <th className="text-left px-4 py-3 font-medium">Boyut</th>
                   <th className="text-left px-4 py-3 font-medium">Tarih</th>
@@ -502,26 +309,18 @@ export default function PortalManagementPage() {
                       <div className="font-medium">{doc.title}</div>
                       <div className="text-xs text-gray-500">{doc.fileName}</div>
                     </td>
-                    <td className="px-4 py-3" data-testid={`pending-doc-client-${doc.id}`}>{doc.client?.displayName || "—"}</td>
-                    <td className="px-4 py-3 text-gray-600" data-testid={`pending-doc-case-${doc.id}`}>{doc.case?.fileNumber || "—"}</td>
                     <td className="px-4 py-3">{DOC_TYPES[doc.type] || doc.type}</td>
                     <td className="px-4 py-3 text-gray-600">{formatFileSize(doc.fileSize)}</td>
                     <td className="px-4 py-3 text-gray-600">{new Date(doc.createdAt).toLocaleDateString("tr-TR")}</td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex items-center justify-end gap-2">
-                        <button type="button" disabled={doc.clientHasCase === false || !!openingDocs[doc.id]} onClick={() => void handleOpen(doc)} className="px-3 py-1 border border-gray-300 text-gray-700 text-xs rounded hover:bg-gray-100 disabled:opacity-50 flex items-center gap-1">
-                          <Eye className="h-3 w-3" /> {openingDocs[doc.id] ? "Açılıyor…" : "Aç"}
-                        </button>
-                        <button disabled={doc.clientHasCase === false || rejecting || approvingId !== null} onClick={() => handleApprove(doc.id)} className="px-3 py-1 bg-green-600 text-white text-xs rounded hover:bg-green-700 disabled:opacity-50 flex items-center gap-1">
+                        <button disabled={rejecting} onClick={() => handleApprove(doc.id)} className="px-3 py-1 bg-green-600 text-white text-xs rounded hover:bg-green-700 flex items-center gap-1">
                           <CheckCircle className="h-3 w-3" /> Onayla
                         </button>
-                        <button disabled={doc.clientHasCase === false || rejecting} onClick={() => openRejection(doc)} className="px-3 py-1 bg-red-600 text-white text-xs rounded hover:bg-red-700 disabled:opacity-50 flex items-center gap-1">
+                        <button disabled={rejecting} onClick={() => openRejection(doc)} className="px-3 py-1 bg-red-600 text-white text-xs rounded hover:bg-red-700 flex items-center gap-1">
                           <XCircle className="h-3 w-3" /> Reddet
                         </button>
                       </div>
-                      {doc.clientHasCase === false && <p className="mt-1 text-xs text-gray-600">Müvekkilin dosyası yok. Belgeyi açmak ve karara bağlamak için önce bu müvekkille dosya açın.</p>}
-                      {approveErrors[doc.id] && <p role="alert" className="mt-1 text-xs text-red-700">{approveErrors[doc.id]}</p>}
-                      {openErrors[doc.id] && <p role="alert" data-testid={`pending-doc-open-error-${doc.id}`} className="mt-1 text-xs text-red-700">{openErrors[doc.id]}</p>}
                     </td>
                   </tr>
                 ))}
@@ -553,12 +352,9 @@ export default function PortalManagementPage() {
               ) : (
                 clients.map(client => (
                   <div key={client.id} onClick={() => selectClient(client)} className={`p-3 border-b cursor-pointer hover:bg-gray-50 ${selectedClient?.id === client.id ? "bg-blue-50" : ""}`}>
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center justify-between">
                       <span className="font-medium text-sm">{client.displayName}</span>
-                      <span className="flex shrink-0 items-center gap-1">
-                        {client.portalClosed && PORTAL_CLOSED_MARK}
-                        {client.unreadCount > 0 && <span className="bg-red-500 text-white text-xs px-1.5 py-0.5 rounded-full">{client.unreadCount}</span>}
-                      </span>
+                      {client.unreadCount > 0 && <span className="bg-red-500 text-white text-xs px-1.5 py-0.5 rounded-full">{client.unreadCount}</span>}
                     </div>
                     {client.lastMessage && (
                       <p className="text-xs text-gray-500 truncate mt-1">{client.lastMessage.content}</p>
@@ -582,7 +378,6 @@ export default function PortalManagementPage() {
               <>
                 <div className="p-3 border-b font-medium text-sm flex items-center gap-2">
                   <User className="h-4 w-4" /> {selectedClient.displayName}
-                  {selectedClient.portalClosed && PORTAL_CLOSED_MARK}
                 </div>
                 {messagesError && (
                   /* WSMR-A4m: mesaj okuma hatasi GORUNUR olur. */
@@ -598,20 +393,6 @@ export default function PortalManagementPage() {
                   </div>
                 )}
                 <div className="flex-1 overflow-y-auto p-4 space-y-3">
-                  {(hasOlder || olderError) && messages.length > 0 && (
-                    /* F09 R03 PR-7: ilk sayfa en yeni mesajlardır; eskiler istenince okunur. */
-                    <div className="text-center">
-                      {olderError && <p role="alert" className="mb-1 text-xs text-red-700">{olderError}</p>}
-                      <button
-                        type="button"
-                        onClick={() => void loadOlderMessages()}
-                        disabled={loadingOlder}
-                        className="text-xs text-blue-600 underline hover:text-blue-800 disabled:opacity-50"
-                      >
-                        {loadingOlder ? "Yükleniyor..." : "Daha eski mesajları göster"}
-                      </button>
-                    </div>
-                  )}
                   {messages.map(msg => (
                     <div key={msg.id} className={`flex ${msg.senderType === "OFFICE" ? "justify-end" : "justify-start"}`}>
                       <div className={`max-w-[70%] rounded-lg p-3 ${msg.senderType === "OFFICE" ? "bg-blue-600 text-white" : "bg-gray-100"}`}>
@@ -628,7 +409,6 @@ export default function PortalManagementPage() {
                       </div>
                     </div>
                   ))}
-                  <div ref={messagesEndRef} />
                 </div>
                 <div className="border-t p-3">
                   {sendError && (
@@ -636,16 +416,12 @@ export default function PortalManagementPage() {
                       {sendError}
                     </div>
                   )}
-                  {writeClosedReason ? (
-                    <p className="text-sm text-gray-600">{writeClosedReason}</p>
-                  ) : (
                   <div className="flex gap-2">
-                    <input type="text" value={newMessage} onChange={e => setNewMessage(e.target.value)} onKeyPress={e => e.key === "Enter" && sendMessage()} placeholder="Mesajınızı yazın..." maxLength={MESSAGE_MAX_LENGTH} className="flex-1 border rounded-lg px-3 py-2" />
+                    <input type="text" value={newMessage} onChange={e => setNewMessage(e.target.value)} onKeyPress={e => e.key === "Enter" && sendMessage()} placeholder="Mesajınızı yazın..." className="flex-1 border rounded-lg px-3 py-2" />
                     <button onClick={sendMessage} disabled={sending || !newMessage.trim()} className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-2">
                       <Send className="h-4 w-4" /> Gönder
                     </button>
                   </div>
-                  )}
                 </div>
               </>
             )}

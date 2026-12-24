@@ -10,14 +10,10 @@ describe('ClientInfoRequestService debtor ownership guard', () => {
     prisma = {
       case: { findFirst: jest.fn() },
       client: { findFirst: jest.fn() },
-      user: { findFirst: jest.fn().mockResolvedValue({ id: 'u1' }) },
       office: { findFirst: jest.fn() },
       clientInfoRequest: { create: jest.fn() },
       clientNotification: { create: jest.fn() },
     };
-    // FINAL-R01 B15-1: bilgi talebi tek işlemde yürür (müvekkil satırı FOR SHARE); taklit işlem aynı istemciyi verir.
-    prisma.$queryRaw = jest.fn().mockResolvedValue([{ id: 'client-1' }]);
-    prisma.$transaction = jest.fn((run: (tx: any) => unknown) => run(prisma));
     emailProvider = { send: jest.fn() };
     // D-3a: ctor'a AuditService + OfficeApprovalService eklendi; bu vaka ADMIN aktorle kosar
     // (eligibility sorgusuz) — olculen sey debtor ownership guard'idir.
@@ -38,7 +34,6 @@ describe('ClientInfoRequestService debtor ownership guard', () => {
       id: 'client-1',
       displayName: 'Müvekkil',
       email: 'client@example.com',
-      isActive: true,
     });
     prisma.office.findFirst.mockResolvedValue(null);
 

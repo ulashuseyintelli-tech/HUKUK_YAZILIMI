@@ -195,9 +195,6 @@ export default function IntakeLinksCard({
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Link üretilemedi.";
       setFormError(msg);
-      // K-EK-16: kesin rette sunucu bağlantıyı oluşturup iptal etmiştir; liste bir kez okunur ki iptal satırı görünsün.
-      const reasonCode = (err as { body?: { reasonCode?: unknown } } | null)?.body?.reasonCode;
-      if (reasonCode === "CLIENT_INTAKE_LINK_EMAIL_REJECTED") await loadLinks();
     } finally {
       setCreating(false);
     }

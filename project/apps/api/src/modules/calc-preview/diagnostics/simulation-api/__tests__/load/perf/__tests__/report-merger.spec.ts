@@ -10,10 +10,7 @@
 
 import { ReportMerger } from '../report-merger';
 import { MatrixReport, MatrixId } from '../perf-report.types';
-import { AdaptiveSweep, SweepStep } from '../helpers/adaptive-sweep';
-import { EventLoopMonitor } from '../helpers/event-loop-monitor';
-import { SimulatedMeasureGenerator } from '../helpers/simulated-measure';
-import { SplitTimer } from '../helpers/split-timer';
+import { SweepStep } from '../helpers/adaptive-sweep';
 
 // ============================================================================
 // Fixture helper — minimal MatrixReport üretici
@@ -319,40 +316,5 @@ describe('ReportMerger — Task 20.4 contract tests', () => {
 
     // Diğer warning korunmuş
     expect(m4InComposite.warnings).toContain('some-other-warning');
-  });
-
-  // Benzetimli koşuda gerçek yük olmadığı için olay döngüsü farkı ölçülmez; birleşik rapor bunu 0.00 ms diye göstermemelidir.
-  it('Test 5: benzetimli M0 + M1 — olay döngüsü null (ölçülmedi), konak okuması ayrı alanda', async () => {
-    const hostEl = { p50Ms: 20, p95Ms: 21, p99Ms: 22, maxMs: 23 };
-    const monitor = { snapshot: () => hostEl } as unknown as EventLoopMonitor;
-    const simulated = async (matrixId: MatrixId, phase7Enabled: boolean) => {
-      const report = makeReport(matrixId, 'run-sim', '2026-02-15T11:00:00Z');
-      const measure = new SimulatedMeasureGenerator(new SplitTimer(), monitor, { phase7Enabled }).createMeasureFn();
-      const steps = [await measure(10, 0.1), await measure(15, 0.1)];
-      report.sweep = { steps, sustainableRPS: AdaptiveSweep.computeSustainableRPS(steps), breakpointRPS: null, capacityEnvelope: [] };
-      return report;
-    };
-
-    const { report } = merger.merge([await simulated('M0', false), await simulated('M1', true)]);
-
-    expect(report.index.map((e) => [e.sustainableRPS, e.eventLoopP99Ms])).toEqual([[15, null], [15, null]]);
-    expect(report.overheadDelta?.deltaEventLoopP99Ms).toBeNull();
-    expect(report.overheadDelta?.perRPSDeltas.map((d) => d.deltaEventLoopP99Ms)).toEqual([null, null]);
-    // Ham adımlar da rapora girer: ölçülmeyen alan orada da 0 görünmez, konağın okuması kaybolmaz.
-    for (const step of report.matrices.flatMap((m) => m.sweep?.steps ?? [])) {
-      expect(step.eventLoop).toBeNull();
-      expect(step.hostEventLoop).toEqual(hostEl);
-    }
-  });
-
-  it('Test 6: ölçülmüş olay döngüsü değeri ve gerçek 0 farkı korunur', () => {
-    const opts = { withSweep: true, sustainableRPS: 15 };
-    const { report } = merger.merge([
-      makeReport('M0', 'run-real', '2026-02-15T11:00:00Z', opts),
-      makeReport('M1', 'run-real', '2026-02-15T12:00:00Z', opts),
-    ]);
-
-    expect(report.index.map((e) => e.eventLoopP99Ms)).toEqual([10, 10]);
-    expect(report.overheadDelta?.deltaEventLoopP99Ms).toBe(0);
   });
 });

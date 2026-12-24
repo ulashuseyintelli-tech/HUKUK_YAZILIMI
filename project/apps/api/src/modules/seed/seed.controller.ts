@@ -1,4 +1,3 @@
-import { getRequestId } from '../../common/request-id.middleware';
 import { Controller, Post, Get, Query, UseGuards, Request } from '@nestjs/common';
 import { SeedService } from './seed.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -16,7 +15,7 @@ export class SeedController {
   async seedAll(@Request() req: any) {
     // OWN-13 I02-R3 (owner D04): seedAll CLIENT üretimini de içerir → AYNI elevated aktör.
     const actor = buildClientMutationActor({ userId: req.user.id, tenantId: req.user.tenantId, role: req.user.role });
-    return this.seedService.seedAll(req.user.tenantId, actor, getRequestId(req));
+    return this.seedService.seedAll(req.user.tenantId, actor);
   }
 
   @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
@@ -63,8 +62,7 @@ export class SeedController {
   @Post('staff')
   async seedStaff(@Request() req: any) {
     assertOfficeWriteRole(req.user?.role); // AK-1a
-    const actor = buildClientMutationActor({ userId: req.user.id, tenantId: req.user.tenantId, role: req.user.role });
-    return this.seedService.seedStaff(req.user.tenantId, actor, getRequestId(req));
+    return this.seedService.seedStaff(req.user.tenantId);
   }
 
   @UseGuards(JwtAuthGuard)

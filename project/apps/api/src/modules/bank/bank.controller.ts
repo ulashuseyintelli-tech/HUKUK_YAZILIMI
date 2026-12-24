@@ -1,6 +1,5 @@
 import { F03ReadGuard } from '../../common/f03-read.guard';
-import { Controller, Get, Post, Put, Delete, Body, NotFoundException, Param, Query, UseGuards, Req, Optional, ServiceUnavailableException } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, Req, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { BankService } from './bank.service';
 import { normalizeOptionalCaseDebtorId } from '../collection/collection-source-identity';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -14,25 +13,7 @@ import {
   RECEIPT_AUTHORIZATION_SURFACES,
   ReceiptObjectScopeAuthorizationService,
 } from '../collection/receipt-object-scope-authorization.service';
-import { CaseViewScopedBy } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
-
-/**
- * K-EK-09 + S7 ("gereksiz dosya / kişi alanları döndürülmez"): aktörün göremediği dosyayla eşleşmiş hareketin dosyayı ya da kişiyi
- * ele verebilen alanları (açıklama ve referans dosya numarası taşıyabilir). Karşı taraf ADI da kişi kimliğidir: R03 §3 kimliği belli
- * içeriği varsayılan olarak kapalı sayar, daha geniş istisna yeni owner kararı ister. Satır, tarih, tutar, yön ve bankanın kendi
- * referansı büro muhasebesinde kalır.
- */
-const HIDDEN_CASE_MOVEMENT_FIELDS: ReadonlySet<string> = new Set([
-  'matchedCaseId',
-  'matchedCollectionId',
-  'matchedById',
-  'description',
-  'referenceNo',
-  'counterpartyName',
-  'counterpartyIban',
-  'counterpartyBank',
-]);
 
 // F02-D-2 dilim 1 (owner devam talimatı 30.10.2026): VIEWER banka hesabı ekleyemez, senkron tetikleyemez, hareket eşleştiremez,
 // EFT/havale GÖNDEREMEZ (para hareketi). Ölçülen boşluk: yalnız JWT; BankService rol sormuyor; eşleştirmedeki nesne-kapsam
@@ -52,16 +33,6 @@ export class BankController {
     private receiptAuthorization?: ReceiptObjectScopeAuthorizationService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
-
-  /**
-   * K-EK-09: hesap ve hareket uçlarının ortak süzgeci — sahibi müvekkil olan eski hesap ve hareketleri, aktör o müvekkilin bir
-   * dosyasını görmüyorsa var olmayan hesap / hareketle aynı yanıtı alır (kural: clientAccountFilter). Bayrak kapalı ya da büro
-   * geneli izin → undefined (bugünkü sorgu). Büro hesapları değişmez.
-   */
-  private async accountScope(tenantId: string, actorUserId?: string): Promise<Prisma.BankAccountWhereInput | undefined> {
-    const caseScope = await requireCaseViewScope(this.caseViewScope)?.scopeWhere(tenantId, actorUserId);
-    return caseScope ? this.bankService.clientAccountFilter(tenantId, caseScope) : undefined;
-  }
 
   // ==================== HESAP YÖNETİMİ ====================
 
@@ -83,14 +54,13 @@ export class BankController {
     @Query('ownerId') ownerId?: string,
     @Query('isActive') isActive?: string,
     @Query('isIntegrated') isIntegrated?: string,
-    @CurrentUser('id') actorUserId?: string, // sonda: mevcut konumsal çağrılar değişmez
   ) {
     return this.bankService.getBankAccounts(tenantId, {
       ownerType,
       ownerId,
       isActive: isActive === 'true' ? true : isActive === 'false' ? false : undefined,
       isIntegrated: isIntegrated === 'true' ? true : isIntegrated === 'false' ? false : undefined,
-    }, await this.accountScope(tenantId, actorUserId));
+    });
   }
 
   /**
@@ -102,8 +72,8 @@ export class BankController {
   /// - BankService.getBalance() → tenant kontrollü hesap bakiyesi sorgusu
   /// </remarks>
   @Get('accounts/:id/balance')
-  async getBalance(@CurrentUser('tenantId') tenantId: string, @Param('id') id: string, @CurrentUser('id') actorUserId?: string) {
-    return this.bankService.getBalance(id, tenantId, await this.accountScope(tenantId, actorUserId));
+  async getBalance(@CurrentUser('tenantId') tenantId: string, @Param('id') id: string) {
+    return this.bankService.getBalance(id, tenantId);
   }
 
   // ==================== HESAP HAREKETLERİ ====================
@@ -121,14 +91,12 @@ export class BankController {
     @CurrentUser('tenantId') tenantId: string,
     @Param('id') id: string,
     @Body() body: { startDate?: string; endDate?: string },
-    @CurrentUser('id') actorUserId?: string,
   ) {
     return this.bankService.syncTransactions(
       id,
       tenantId,
       body.startDate ? new Date(body.startDate) : undefined,
       body.endDate ? new Date(body.endDate) : undefined,
-      await this.accountScope(tenantId, actorUserId),
     );
   }
 
@@ -158,19 +126,16 @@ export class BankController {
       transactionType,
       isMatched: isMatched === 'true' ? true : isMatched === 'false' ? false : undefined,
       limit: limit ? parseInt(limit) : undefined,
-    }, await this.accountScope(tenantId, actorUserId));
+    });
     // F02 P3 tarama S7 (owner kararı 09.11.2026): banka hareketleri büro muhasebesi kapsamında kalır (hareket satırları
     // süzülmez). Bayrak açıkken gereksiz dosya / kişi alanları dönmez: ham banka yükü (`rawData`) hiç dönmez; eşleşen dosya
     // ve tahsilat kimliği yalnız dosya aktöre görünüyorsa döner. Ayrı muhasebe izni YOK; okuma K1 ile ADMIN rolüne sınırlı (yukarıdaki AdminGuard).
-    // K-EK-09: görünmeyen dosyayla eşleşmiş satırda dosyayı / kişiyi ele veren öteki serbest alanlar da boş döner (HIDDEN_CASE_MOVEMENT_FIELDS).
     const viewScope = requireCaseViewScope(this.caseViewScope);
     if (!viewScope) return rows;
     const list = rows as Array<Record<string, unknown> & { matchedCaseId?: string | null }>;
     const visible = await viewScope.visibleCaseIds(tenantId, actorUserId, list.map((row) => row.matchedCaseId));
     return list.map(({ rawData: _rawData, ...row }) =>
-      visible && row.matchedCaseId && !visible.has(row.matchedCaseId)
-        ? Object.fromEntries(Object.entries(row).map(([field, value]) => [field, HIDDEN_CASE_MOVEMENT_FIELDS.has(field) ? null : value]))
-        : row,
+      visible && row.matchedCaseId && !visible.has(row.matchedCaseId) ? { ...row, matchedCaseId: null, matchedCollectionId: null } : row,
     );
   }
 
@@ -183,7 +148,6 @@ export class BankController {
   /// - BankService.matchTransaction() → tenant kontrollü banka hareketi eşleştirme
   /// </remarks>
   @Post('transactions/:id/match')
-  @CaseViewScopedBy('body', 'caseId', { optional: true }) // K-EK-09: onay jetonundan ÖNCE dosya kapsamı; kimlik yoksa ucun kendi 400'ü
   async matchTransaction(
     @CurrentUser('tenantId') tenantId: string,
     @Param('id') id: string,
@@ -198,16 +162,6 @@ export class BankController {
     // Satır içi gövde tipi class-validator'dan geçmez: string olmayan değer 400; AYNI normalize değer hem onay
     // jetonu bağlamasına hem servise verilir.
     const caseDebtorId = normalizeOptionalCaseDebtorId(body?.caseDebtorId);
-    // K-EK-09: hareket aktörün göremediği bir dosyayla zaten eşleşmişse ya da görünmeyen müvekkilin hesabındaysa var olmayan
-    // hareketle AYNI yanıt (aşağıdaki sınırın "hareket yok" gövdesi); eşleme çakışması (409) ve dosya kimliği eksikliği (400)
-    // gizli hareketi ele vermez.
-    const viewScope = requireCaseViewScope(this.caseViewScope);
-    if (viewScope) {
-      const movement = await this.bankService.findMovementCase(id, tenantId, await this.accountScope(tenantId, userId));
-      if (!movement || (movement.matchedCaseId && !(await viewScope.isCaseVisible(tenantId, userId, movement.matchedCaseId)))) {
-        throw new NotFoundException({ code: 'RECEIPT_BANK_TRANSACTION_NOT_FOUND' });
-      }
-    }
     const caseId = await this.receiptAuthorization.resolveBankCaseId({
       tenantId,
       transactionId: id,
@@ -242,12 +196,8 @@ export class BankController {
   async getUnmatchedTransactions(
     @CurrentUser('tenantId') tenantId: string,
     @Query('limit') limit?: string,
-    @CurrentUser('id') actorUserId?: string, // sonda: mevcut konumsal çağrılar değişmez
   ) {
-    const rows = await this.bankService.getUnmatchedTransactions(tenantId, limit ? parseInt(limit) : undefined, await this.accountScope(tenantId, actorUserId));
-    // S7 + K-EK-09: dosyaya bağlanamayan satır büro yönetimi yetkisinde kalır; ham banka yükü (`rawData`) bayrak açıkken burada da dönmez.
-    if (!requireCaseViewScope(this.caseViewScope)) return rows;
-    return (rows as Array<Record<string, unknown>>).map(({ rawData: _rawData, ...row }) => row);
+    return this.bankService.getUnmatchedTransactions(tenantId, limit ? parseInt(limit) : undefined);
   }
 
   // ==================== TRANSFER ====================
@@ -283,7 +233,7 @@ export class BankController {
       currency: body.currency || 'TRY',
       description: body.description,
       referenceNo: body.referenceNo,
-    }, await this.accountScope(tenantId, userId));
+    });
   }
 
   // ==================== İSTATİSTİKLER ====================

@@ -26,8 +26,6 @@ import { ClientFinancialDisclosurePublicationService } from './client-financial-
 import { ClientFinancialDisclosureWriterService } from './client-financial-disclosure-writer.service';
 import { ClientFinancialDisclosureOfficeQueryDto } from './dto/client-financial-disclosure-office.dto';
 import {
-  CancelClientFinancialDisclosureDto,
-  CloseClientFinancialDisclosureSendDto,
   CompleteDisclosureOfficeApprovalDto,
   RequestDisclosureContentApprovalDto,
   ReverseClientFinancialDisclosureDto,
@@ -39,11 +37,7 @@ import {
 @Injectable()
 class FinancialDisclosureAccessGuard implements CanActivate {
   canActivate(): boolean {
-    if (limited) {
-      throw new ForbiddenException({
-        code: 'F03_READ_ONLY', message: 'Bu bölüm bu kurulumda kapalı. Gerekiyorsa sistem yöneticinize başvurun.',
-      });
-    }
+    if (limited) throw new ForbiddenException({ code: 'F03_READ_ONLY' });
     return true;
   }
 }
@@ -54,10 +48,6 @@ class FinancialDisclosureAccessGuard implements CanActivate {
  * Bu controller yalnız JWT'den gelen tenant/actor bağlamını ve strict activation gate'lerini
  * mevcut domain servislerine taşır. Yeterlilik, four-eyes, stale snapshot, tenant/object scope,
  * provider allowlist ve conditional-update kuralları servislerin canonical uygulamasında kalır.
- *
- * F09 K10 — DOSYA KAPSAMI: okuma uçları gibi BÜTÜN yazım uçları (onay, yayın, yeniden gönderim, iptal, gönderimi kapatma,
- * geri alma, supersede, düzeltme, yeni bildirim) aktörün dosya görünüm süzgecini servise taşır. Dosyayı göremeyen kişi, onay
- * yetkisi olsa bile, var olmayan sürümle AYNI 404'ü alır; süzgeç var olan hiçbir denetimin yerine geçmez.
  */
 @Controller('client-financial-disclosures')
 @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard, FinancialDisclosureAccessGuard)
@@ -70,7 +60,7 @@ export class ClientFinancialDisclosureController {
     @Optional() @Inject(ClientFinancialDisclosureWriterService) private readonly writer?: ClientFinancialDisclosureWriterService,
   ) {}
 
-  /** F02 P3 tarama S3 + F09 K10: bildirim okuma ve yazımlarının dosya süzgeci (bayrak kapalı → undefined; bayrak açık + servis yok → 403). */
+  /** F02 P3 tarama S3: büro bildirim okumalarının dosya süzgeci (bayrak kapalı → undefined; bayrak açık + servis yok → 403). */
   private async caseFilter(tenantId: string, actorUserId: string) {
     return requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
   }
@@ -200,12 +190,11 @@ export class ClientFinancialDisclosureController {
     @Param('disclosureVersionId') disclosureVersionId: string,
   ) {
     this.assertWriteEnabled();
-    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.approval.requestOfficeApproval({
+    return this.approval.requestOfficeApproval({
       tenantId,
       disclosureVersionId,
       requesterUserId: actorUserId,
-      caseFilter,
-    }));
+    });
   }
 
   /**
@@ -220,14 +209,12 @@ export class ClientFinancialDisclosureController {
     @Body() body: CompleteDisclosureOfficeApprovalDto,
   ) {
     this.assertWriteEnabled();
-    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.approval.completeOfficeApproval({
+    return this.approval.completeOfficeApproval({
       tenantId,
       disclosureVersionId,
-      // F09 R03 PR-4: istemci talep kimliği göndermek zorunda değildir; servis sürümün kendi bağından çözer.
-      approvalRequestId: body?.approvalRequestId,
+      approvalRequestId: body.approvalRequestId,
       approverUserId: actorUserId,
-      caseFilter,
-    }));
+    });
   }
 
   /**
@@ -249,12 +236,11 @@ export class ClientFinancialDisclosureController {
     @Param('disclosureVersionId') disclosureVersionId: string,
   ) {
     this.assertWriteEnabled();
-    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.approval.reconcileConsumedOfficeApproval({
+    return this.approval.reconcileConsumedOfficeApproval({
       tenantId,
       disclosureVersionId,
       actorUserId,
-      caseFilter,
-    }));
+    });
   }
 
   /**
@@ -269,14 +255,13 @@ export class ClientFinancialDisclosureController {
     @Body() body: RequestDisclosureContentApprovalDto,
   ) {
     this.assertWriteEnabled();
-    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.approval.requestContentApproval({
+    return this.approval.requestContentApproval({
       tenantId,
       disclosureVersionId,
       requesterUserId: actorUserId,
       approvedRecipientEmail: body.approvedRecipientEmail,
       approvedRecipientPortalUserId: body.approvedRecipientPortalUserId,
-      caseFilter,
-    }));
+    });
   }
 
   /**
@@ -290,12 +275,11 @@ export class ClientFinancialDisclosureController {
     @Param('disclosureVersionId') disclosureVersionId: string,
   ) {
     this.assertWriteEnabled();
-    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.approval.completeContentApproval({
+    return this.approval.completeContentApproval({
       tenantId,
       disclosureVersionId,
       contentApproverUserId: actorUserId,
-      caseFilter,
-    }));
+    });
   }
 
   /**
@@ -312,7 +296,7 @@ export class ClientFinancialDisclosureController {
     @Param('disclosureVersionId') disclosureVersionId: string,
   ) {
     this.assertPublicationEnabled();
-    const scope = { tenantId, disclosureVersionId, actorUserId, caseFilter: await this.caseFilter(tenantId, actorUserId) };
+    const scope = { tenantId, disclosureVersionId, actorUserId };
     await this.publication.beginSend(scope);
     return this.publication.dispatchAndPublish(scope);
   }
@@ -330,64 +314,9 @@ export class ClientFinancialDisclosureController {
     @Param('disclosureVersionId') disclosureVersionId: string,
   ) {
     this.assertPublicationEnabled();
-    const scope = { tenantId, disclosureVersionId, actorUserId, caseFilter: await this.caseFilter(tenantId, actorUserId) };
+    const scope = { tenantId, disclosureVersionId, actorUserId };
     await this.publication.retrySend(scope);
     return this.publication.dispatchAndPublish(scope);
-  }
-
-  /**
-   * F09 R03 PR-3 (tercih 1) — gönderimi hiç sahiplenilmemiş sürümün gerekçeli iptali.
-   *
-   * Cagrildigi yerler:
-   * - clientFinancialDisclosureApi.cancel() -> Office DisclosureCancelPanel ("Vazgeç / iptal et").
-   *
-   * Yalnız yazım kapısına bağlıdır (yayın kapısına DEĞİL): iptal gönderim yapmaz ve yayın kapalıyken de bekleyen
-   * bir sürümden vazgeçilebilmelidir. Yetki (onaycı yeterliliği), durum, gönderim sahiplenmesi ve eşzamanlılık
-   * kapıları yayın servisindedir; kapsam `reverse` ile aynıdır (kiracı + sürüm + F09 K10 dosya kapsamı).
-   */
-  @Post(':disclosureVersionId/cancel')
-  cancel(
-    @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') actorUserId: string,
-    @Param('disclosureVersionId') disclosureVersionId: string,
-    @Body() body: CancelClientFinancialDisclosureDto,
-  ) {
-    this.assertWriteEnabled();
-    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.publication.cancelUnsentVersion({
-      tenantId,
-      disclosureVersionId,
-      actorUserId,
-      reason: body.reason,
-      expectedStatus: body.expectedStatus,
-      caseFilter,
-    }));
-  }
-
-  /**
-   * F09 K1 — yayımlanamayan gönderimin (sonucu belirsiz, kalıcı reddedilmiş ya da yarım kalmış) gerekçeyle kapatılması.
-   *
-   * Cagrildigi yerler:
-   * - closeDisclosureSend() -> Office DisclosureSendClosurePanel ("Gönderimi kapat").
-   *
-   * İptal gibi yalnız yazım kapısına bağlıdır: sağlayıcı çağrılmaz, yayın kapalıyken de kapatılabilir. Sağlayıcının kabul
-   * ettiği (K2) ve hiç gönderilmemiş sürüm reddedilir; bütün kapılar yayın servisindedir, kapsam iptal ile aynıdır.
-   */
-  @Post(':disclosureVersionId/close-send')
-  closeSend(
-    @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') actorUserId: string,
-    @Param('disclosureVersionId') disclosureVersionId: string,
-    @Body() body: CloseClientFinancialDisclosureSendDto,
-  ) {
-    this.assertWriteEnabled();
-    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.publication.closeClaimedSend({
-      tenantId,
-      disclosureVersionId,
-      actorUserId,
-      reason: body.reason,
-      expectedStatus: body.expectedStatus,
-      caseFilter,
-    }));
   }
 
   /**
@@ -402,13 +331,12 @@ export class ClientFinancialDisclosureController {
     @Body() body: ReverseClientFinancialDisclosureDto,
   ) {
     this.assertPublicationEnabled();
-    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.publication.reversePublishedVersion({
+    return this.publication.reversePublishedVersion({
       tenantId,
       disclosureVersionId,
       actorUserId,
       correctionReason: body.correctionReason,
-      caseFilter,
-    }));
+    });
   }
 
   /**
@@ -423,14 +351,13 @@ export class ClientFinancialDisclosureController {
     @Body() body: SupersedeClientFinancialDisclosureDto,
   ) {
     this.assertPublicationEnabled();
-    return this.caseFilter(tenantId, actorUserId).then((caseFilter) => this.publication.supersedePublishedVersion({
+    return this.publication.supersedePublishedVersion({
       tenantId,
       supersededVersionId,
       supersedingVersionId: body.supersedingVersionId,
       actorUserId,
       correctionReason: body.correctionReason,
-      caseFilter,
-    }));
+    });
   }
 
   /**
@@ -450,28 +377,6 @@ export class ClientFinancialDisclosureController {
     if (!this.writer) throw new ForbiddenException('Disclosure correction writer is unavailable.');
     const created = await this.writer.createCorrectionVersion({ tenantId, actorUserId, clientId, disclosureVersionId,
       correctionReason: body.correctionReason, caseFilter: await this.caseFilter(tenantId, actorUserId) });
-    return { disclosureId: created.disclosureId, disclosureVersionId: created.versionId,
-      version: created.version, status: created.status, replayed: created.replayed };
-  }
-
-  /**
-   * F09 R03 PR-3 (tercih 2) — iptal ya da geri alma sonrası aynı dağıtım için yeni bildirim taslağı.
-   *
-   * Cagrildigi yerler:
-   * - clientFinancialDisclosureApi.reissue() -> Office DisclosureCancelPanel ("Yeni bildirim hazırla").
-   * Düzeltme taslağıyla aynı hazırlama yetkisini ve aynı büro dosya süzgecini kullanır; gövde almaz.
-   */
-  @Post('office/clients/:clientId/versions/:disclosureVersionId/reissue')
-  async createReissue(
-    @CurrentUser('tenantId') tenantId: string,
-    @CurrentUser('id') actorUserId: string,
-    @Param('clientId') clientId: string,
-    @Param('disclosureVersionId') disclosureVersionId: string,
-  ) {
-    this.assertWriteEnabled();
-    if (!this.writer) throw new ForbiddenException('Disclosure reissue writer is unavailable.');
-    const created = await this.writer.createReissueVersion({ tenantId, actorUserId, clientId, disclosureVersionId,
-      caseFilter: await this.caseFilter(tenantId, actorUserId) });
     return { disclosureId: created.disclosureId, disclosureVersionId: created.versionId,
       version: created.version, status: created.status, replayed: created.replayed };
   }

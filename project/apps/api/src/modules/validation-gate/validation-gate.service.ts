@@ -3,7 +3,6 @@ import { PrismaService } from '../../prisma/prisma.service';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
-import { effectiveClientIdentityNo } from '../client/client-effective-identity';
 import { buildPreHacizRisk, DebtorRisk, RiskLevel, PreHacizSignal } from './pre-haciz-risk';
 
 /**
@@ -59,9 +58,8 @@ interface ValidationRule {
 interface BendDefinition {
   name: string;
   applies_to: string[] | 'ALL';
-  /** Koşullu bentte (ör. tereke) kapı listesi ve alanlar `conditional` içindedir. */
-  required_at_gates?: GateId[];
-  fields?: ValidationRule[];
+  required_at_gates: GateId[];
+  fields: ValidationRule[];
   conditional?: {
     when: Record<string, any>;
     required_at_gates: GateId[];
@@ -330,12 +328,11 @@ export class ValidationGateService implements OnModuleInit {
 
     // 1. Ornek1 bent kurallarini kontrol et
     for (const [bendKey, bend] of Object.entries(this.rules.ornek1_bends)) {
-      // Bu bent bu gate icin gecerli mi? (Y-44: koşullu bent kapı listesini `conditional` içinde taşır)
-      const { required_at_gates: bendGates = [], fields: bendFields = [] } = bend.conditional ?? bend;
-      if (!bendGates.includes(gateId)) continue;
+      // Bu bent bu gate icin gecerli mi?
+      if (!bend.required_at_gates.includes(gateId)) continue;
 
-      // Bu bent bu takip tipi icin gecerli mi? (koşullu bentte takip türü değil koşul belirler)
-      if (!bend.conditional && bend.applies_to !== 'ALL' && !bend.applies_to.includes(caseType)) continue;
+      // Bu bent bu takip tipi icin gecerli mi?
+      if (bend.applies_to !== 'ALL' && !bend.applies_to.includes(caseType)) continue;
 
       // Kosullu bent mi?
       if (bend.conditional) {
@@ -344,7 +341,7 @@ export class ValidationGateService implements OnModuleInit {
       }
 
       // Alanlari kontrol et
-      for (const field of bendFields) {
+      for (const field of bend.fields) {
         checkedFields.push(field.path);
         const result = this.validateField(field, caseData, additionalData);
         
@@ -442,7 +439,7 @@ export class ValidationGateService implements OnModuleInit {
           debtors: {
             include: {
               debtor: {
-                include: { debtorAddresses: true, estateHeirs: true }
+                include: { debtorAddresses: true }
               }
             }
           },
@@ -478,23 +475,13 @@ export class ValidationGateService implements OnModuleInit {
         collateral = await this.prisma.caseCollateral.findFirst({ where: { caseId } });
       } catch { /* Model sorgusu başarısız */ }
 
-      // Dosyadan çıkarılmış (pasif) borçlu için bilgi aranmaz.
-      const debtors = (caseData.debtors ?? []).filter(cd => cd.lifecycleStatus !== 'PASSIVE');
-      const estates = debtors.filter(cd => cd.debtor?.type === 'ESTATE');
-
-      const clients = caseData.caseClients?.map(cc => cc.client) || (caseData.client ? [caseData.client] : []);
       return {
         ...caseData,
-        debtors: debtors.map(cd => ({ ...cd, name: cd.debtor?.name })),
-        flags: { isEstateCase: estates.length > 0 },
-        // Mirasçısı girilmemiş tek tereke bile kuralı düşürür.
-        estateHeirs: estates.every(cd => cd.debtor.estateHeirs?.length > 0) ? estates.flatMap(cd => cd.debtor.estateHeirs) : [],
         instrument,
         lease,
         judgment,
         collateral,
-        // K-EK-20: `case.clients[0].identity` kuralı etkin türün numarasını okur; eski TCKN şirket kimliği sayılmaz.
-        clients: clients.map(client => ({ ...client, identity: effectiveClientIdentityNo(client) })),
+        clients: caseData.caseClients?.map(cc => cc.client) || (caseData.client ? [caseData.client] : []),
       };
     } catch (error) {
       this.logger.error(`Dosya verisi alinamadi: ${caseId}`, error);
@@ -565,15 +552,6 @@ export class ValidationGateService implements OnModuleInit {
     caseData: any,
     additionalData?: Record<string, any>
   ): { valid: boolean; value?: any } {
-    // `[*]`: kural listenin HER öğesinde aranır (ör. bütün borçluların seçili adresi)
-    const wildcard = field.path.indexOf('[*]');
-    if (wildcard >= 0) {
-      const list = this.getNestedValue({ case: caseData, wizard: additionalData }, field.path.slice(0, wildcard));
-      const valid = Array.isArray(list) && list.length > 0
-        && list.every((_, i) => this.validateField({ ...field, path: field.path.replace('[*]', `[${i}]`) }, caseData, additionalData).valid);
-      return { valid, value: list };
-    }
-
     const value = this.getNestedValue({ case: caseData, wizard: additionalData }, field.path);
 
     switch (field.rule) {

@@ -11,15 +11,6 @@ import {
   IntakeFieldReviewStatus,
 } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
-import {
-  bulkReviewIntakeFieldsExpecting,
-  commonIntakeReviewStatus,
-  getIntakeReviewCapability,
-  INTAKE_REVIEW_NOTE_MAX_LENGTH,
-  readIntakeBulkResult,
-  reviewIntakeFieldExpecting,
-  type IntakeExpectedReviewStatus,
-} from "@/lib/intake-api";
 
 /**
  * Müvekkil Bilgi Formu — Gönderim İncelemesi (Faz 4.7 PR-C1) — personel/JWT.
@@ -78,21 +69,10 @@ export default function IntakeSubmissionDetailPage({ params }: { params: { id: s
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [promotionCapability, setPromotionCapability] = useState<{ submissionId: string; canPromote: boolean } | null>(null);
   const [capabilityError, setCapabilityError] = useState<string | null>(null);
-  // F08 R03 PR-5 (§3.12): kullanıcının KENDİ inceleme yetkisi sunucudan okunur. `null` = henüz
-  // bilinmiyor; yalnız açık `true` düğmeleri açar. Okuma hatası yetki SAYILMAZ.
-  const [canReview, setCanReview] = useState<boolean | null>(null);
-  const [reviewCapabilityError, setReviewCapabilityError] = useState(false);
-  // Ret gerekçesi girişi (§3.10): gönderim reddi gerekçesiz gönderilmez.
-  const [rejectOpen, setRejectOpen] = useState(false);
-  const [rejectReason, setRejectReason] = useState("");
-  const [bulkNotice, setBulkNotice] = useState("");
 
   const load = useCallback(async () => {
     setPromotionCapability(null);
     setCapabilityError(null);
-    setCanReview(null);
-    setReviewCapabilityError(false);
-    setBulkNotice("");
     setError("");
     setLoadError(null);
     setNotFound(false);
@@ -100,12 +80,6 @@ export default function IntakeSubmissionDetailPage({ params }: { params: { id: s
       const d = await api.getIntakeSubmission(params.id);
       setSub(d);
       setSelected(new Set());
-      try {
-        setCanReview((await getIntakeReviewCapability()).canReview === true);
-      } catch {
-        setCanReview(false);
-        setReviewCapabilityError(true);
-      }
       try {
         const capability = await api.getIntakePromotionCapability(params.id);
         setPromotionCapability({ submissionId: params.id, canPromote: capability.canPromote === true });
@@ -144,41 +118,10 @@ export default function IntakeSubmissionDetailPage({ params }: { params: { id: s
     load();
   }, [load]);
 
-  // Alan kararı IN_REVIEW ve kısmen aktarılmış gönderimde verilebilir (§3.11: ilk aktarım
-  // incelemeyi dondurmaz); aktarılmış alan düzenlenemez.
-  const isInReview = sub?.status === "IN_REVIEW" || sub?.status === "PARTIALLY_PROMOTED";
+  const isInReview = sub?.status === "IN_REVIEW";
   const canClaim = sub?.status === "CLIENT_SUBMITTED";
   const canReject = sub?.status === "CLIENT_SUBMITTED" || sub?.status === "IN_REVIEW";
   const fieldEditable = (f: IntakeSubmissionField) => isInReview && !f.promotedRefId;
-  const reviewAllowed = canReview === true;
-  const reviewLockText = reviewCapabilityError
-    ? "İnceleme yetkiniz doğrulanamadı; işlem düğmeleri kapalıdır. Sayfayı yenileyip tekrar deneyin."
-    : canReview === false
-      ? "Bu gönderimi görüntüleyebilirsiniz; inceleme (üstlenme / onay / ret) için inceleme izniniz yok. İzin, büro yöneticisi tarafından verilir."
-      : "";
-  const hasReviewActions = canClaim || canReject || (isInReview && !!sub?.fields.some((f) => !f.promotedRefId));
-
-  // Yazma ucu reddettiyse ekrandaki bilgi bayattır:
-  //  - 403 → inceleme yetkisi yeniden okunur (izin oturum içinde geri alınmış olabilir); düğmeler
-  //    yetkisizken etkin görünmeye devam etmez.
-  //  - 409 → alan / gönderim o arada değişmiştir; güncel durum yeniden yüklenir.
-  // Sunucunun açıklaması her iki durumda da kullanıcıya gösterilir.
-  const handleWriteFailure = async (e: unknown, fallback: string) => {
-    const message = e instanceof Error && e.message ? e.message : fallback;
-    const status = (e as { status?: unknown } | null)?.status;
-    if (status === 403) {
-      try {
-        setCanReview((await getIntakeReviewCapability()).canReview === true);
-        setReviewCapabilityError(false);
-      } catch {
-        setCanReview(false);
-        setReviewCapabilityError(true);
-      }
-    } else if (status === 409) {
-      await load();
-    }
-    setError(message);
-  };
 
   const claim = async () => {
     setBusy(true);
@@ -187,7 +130,7 @@ export default function IntakeSubmissionDetailPage({ params }: { params: { id: s
       await api.claimIntakeSubmission(params.id);
       await load();
     } catch (e) {
-      await handleWriteFailure(e, "Üstlenilemedi.");
+      setError(e instanceof Error ? e.message : "Üstlenilemedi.");
     } finally {
       setBusy(false);
     }
@@ -197,15 +140,9 @@ export default function IntakeSubmissionDetailPage({ params }: { params: { id: s
     setBusy(true);
     setError("");
     try {
-      // §3.9: ekranın gördüğü durum karara eklenir; alan o arada değiştiyse sunucu 409 döner.
-      const seen = sub?.fields.find((f) => f.id === fieldId)?.reviewStatus as IntakeExpectedReviewStatus | undefined;
-      setSub(
-        seen === "PENDING" || seen === "APPROVED" || seen === "REJECTED"
-          ? await reviewIntakeFieldExpecting<IntakeSubmissionDetail>(fieldId, decision, seen)
-          : await api.reviewIntakeField(fieldId, decision),
-      );
+      setSub(await api.reviewIntakeField(fieldId, decision));
     } catch (e) {
-      await handleWriteFailure(e, "İşlem başarısız.");
+      setError(e instanceof Error ? e.message : "İşlem başarısız.");
     } finally {
       setBusy(false);
     }
@@ -215,42 +152,24 @@ export default function IntakeSubmissionDetailPage({ params }: { params: { id: s
     if (selected.size === 0) return;
     setBusy(true);
     setError("");
-    setBulkNotice("");
     try {
-      const ids = Array.from(selected);
-      const updated = await bulkReviewIntakeFieldsExpecting<IntakeSubmissionDetail>(
-        params.id,
-        ids,
-        decision,
-        commonIntakeReviewStatus(ids.map((id) => sub?.fields.find((f) => f.id === id)?.reviewStatus)),
-      );
+      const updated = await api.bulkReviewIntakeFields(params.id, Array.from(selected), decision);
       setSub(updated);
       setSelected(new Set());
-      // §3.9: uygulanamayan alan sessizce geçilmez; sunucunun sayımı kullanıcıya gösterilir.
-      const bulk = readIntakeBulkResult(updated);
-      if (bulk && bulk.rejected.length > 0) {
-        setBulkNotice(
-          `${bulk.applied} alana karar uygulandı; ${bulk.rejected.length} alana uygulanamadı (durumu değişmiş, aktarılmış ya da bu gönderimde değil). Güncel durumu kontrol edin.`,
-        );
-      }
     } catch (e) {
-      await handleWriteFailure(e, "Toplu işlem başarısız.");
+      setError(e instanceof Error ? e.message : "Toplu işlem başarısız.");
     } finally {
       setBusy(false);
     }
   };
 
   const rejectSubmission = async () => {
-    const reason = rejectReason.trim();
-    if (!reason) return;
     setBusy(true);
     setError("");
     try {
-      setSub(await api.rejectIntakeSubmission(params.id, reason));
-      setRejectOpen(false);
-      setRejectReason("");
+      setSub(await api.rejectIntakeSubmission(params.id));
     } catch (e) {
-      await handleWriteFailure(e, "Reddedilemedi.");
+      setError(e instanceof Error ? e.message : "Reddedilemedi.");
     } finally {
       setBusy(false);
     }
@@ -313,12 +232,6 @@ export default function IntakeSubmissionDetailPage({ params }: { params: { id: s
       </div>
 
       {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
-      {bulkNotice && <p role="status" data-testid="bulk-review-notice" className="mt-3 text-sm text-amber-700">{bulkNotice}</p>}
-      {reviewLockText && hasReviewActions && (
-        <p role="status" data-testid="review-capability-notice" className="mt-3 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-          {reviewLockText}
-        </p>
-      )}
       {capabilityError && <p role="status" className="mt-3 text-sm text-amber-700">{capabilityError}</p>}
       {promotionCapability?.submissionId === sub.id && promotionCapability.canPromote &&
         (sub.status === "IN_REVIEW" || sub.status === "PARTIALLY_PROMOTED") &&
@@ -334,7 +247,7 @@ export default function IntakeSubmissionDetailPage({ params }: { params: { id: s
           <button
             type="button"
             onClick={claim}
-            disabled={busy || !reviewAllowed}
+            disabled={busy}
             className="rounded-md bg-slate-800 text-white px-4 py-2 text-sm font-medium hover:bg-slate-900 disabled:opacity-60"
           >
             İncelemeyi üstlen
@@ -345,7 +258,7 @@ export default function IntakeSubmissionDetailPage({ params }: { params: { id: s
             <button
               type="button"
               onClick={() => bulkReview("APPROVE")}
-              disabled={busy || !reviewAllowed || selected.size === 0}
+              disabled={busy || selected.size === 0}
               className="rounded-md border border-green-300 text-green-700 px-3 py-2 text-sm font-medium hover:bg-green-50 disabled:opacity-50"
             >
               Seçili alanları onayla ({selected.size})
@@ -353,7 +266,7 @@ export default function IntakeSubmissionDetailPage({ params }: { params: { id: s
             <button
               type="button"
               onClick={() => bulkReview("REJECT")}
-              disabled={busy || !reviewAllowed || selected.size === 0}
+              disabled={busy || selected.size === 0}
               className="rounded-md border border-red-300 text-red-700 px-3 py-2 text-sm font-medium hover:bg-red-50 disabled:opacity-50"
             >
               Seçili alanları reddet ({selected.size})
@@ -363,56 +276,14 @@ export default function IntakeSubmissionDetailPage({ params }: { params: { id: s
         {canReject && (
           <button
             type="button"
-            onClick={() => setRejectOpen(true)}
-            disabled={busy || !reviewAllowed || rejectOpen}
+            onClick={rejectSubmission}
+            disabled={busy}
             className="ml-auto rounded-md border border-red-300 text-red-700 px-3 py-2 text-sm font-medium hover:bg-red-50 disabled:opacity-60"
           >
             Gönderimi reddet
           </button>
         )}
       </div>
-
-      {/* Ret gerekçesi (§3.10): gönderim reddi gerekçeyle birlikte gönderilir. */}
-      {canReject && rejectOpen && reviewAllowed && (
-        <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3" data-testid="reject-reason-panel">
-          <label htmlFor="intake-reject-reason" className="block text-xs font-medium text-red-800 mb-1">
-            Ret gerekçesi
-          </label>
-          <textarea
-            id="intake-reject-reason"
-            autoFocus
-            aria-required="true"
-            aria-describedby="intake-reject-reason-help"
-            value={rejectReason}
-            onChange={(e) => setRejectReason(e.target.value)}
-            maxLength={INTAKE_REVIEW_NOTE_MAX_LENGTH}
-            rows={3}
-            className="w-full rounded-md border border-red-200 px-3 py-2 text-sm"
-            placeholder="Gönderimin neden reddedildiğini yazın."
-          />
-          <p id="intake-reject-reason-help" className="mt-1 text-xs text-red-700">
-            Gerekçe zorunludur ve kayda yazılır. Karar verilmemiş alanlar reddedilir; onaylanmış alanlara dokunulmaz.
-          </p>
-          <div className="mt-2 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => { setRejectOpen(false); setRejectReason(""); }}
-              disabled={busy}
-              className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-white disabled:opacity-60"
-            >
-              Vazgeç
-            </button>
-            <button
-              type="button"
-              onClick={rejectSubmission}
-              disabled={busy || !rejectReason.trim()}
-              className="rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-60"
-            >
-              Reddi onayla
-            </button>
-          </div>
-        </div>
-      )}
 
       {canClaim && (
         <p className="mt-2 text-xs text-slate-500">
@@ -434,7 +305,7 @@ export default function IntakeSubmissionDetailPage({ params }: { params: { id: s
                     aria-label={`Seç: ${CATEGORY_LABELS[f.category] ?? f.category}`}
                     className="mt-1 rounded border-slate-300 disabled:opacity-40"
                     checked={selected.has(f.id)}
-                    disabled={!fieldEditable(f) || !reviewAllowed}
+                    disabled={!fieldEditable(f)}
                     onChange={() => toggleSelect(f.id)}
                   />
                 )}
@@ -455,7 +326,7 @@ export default function IntakeSubmissionDetailPage({ params }: { params: { id: s
                     <button
                       type="button"
                       onClick={() => reviewOne(f.id, "APPROVE")}
-                      disabled={busy || !reviewAllowed}
+                      disabled={busy}
                       className="rounded-md border border-green-300 text-green-700 px-2.5 py-1 text-xs font-medium hover:bg-green-50 disabled:opacity-50"
                     >
                       Onayla
@@ -463,7 +334,7 @@ export default function IntakeSubmissionDetailPage({ params }: { params: { id: s
                     <button
                       type="button"
                       onClick={() => reviewOne(f.id, "REJECT")}
-                      disabled={busy || !reviewAllowed}
+                      disabled={busy}
                       className="rounded-md border border-red-300 text-red-700 px-2.5 py-1 text-xs font-medium hover:bg-red-50 disabled:opacity-50"
                     >
                       Reddet

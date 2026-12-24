@@ -91,13 +91,13 @@ describeWithDisposableDb('ClaimItem attorneyFeeBasis — HTTP + kapı + K4 onay 
       data: { tenantId, email: `afb-req-${suffix}@example.test`, name: 'Req', surname: 'Lawyer', role: 'USER' },
     });
     const requesterLawyer = await prisma.lawyer.create({
-      data: { tenantId, officeId: office.id, userId: requesterUser.id, name: 'Req', surname: 'Lawyer', lawyerRank: 'LAWYER', tckn: '10000000146' },
+      data: { tenantId, officeId: office.id, userId: requesterUser.id, name: 'Req', surname: 'Lawyer', lawyerRank: 'LAWYER' },
     });
     const approverUser = await prisma.user.create({
       data: { tenantId, email: `afb-appr-${suffix}@example.test`, name: 'Appr', surname: 'Partner', role: 'ADMIN' },
     });
     await prisma.lawyer.create({
-      data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Appr', surname: 'Partner', lawyerRank: 'PARTNER', tckn: '20000000046' },
+      data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Appr', surname: 'Partner', lawyerRank: 'PARTNER' },
     });
     const legalCase = await prisma.case.create({
       data: { tenantId, fileNumber: `CI-AFB-${label}-${suffix}`, type: 'GENERAL_EXECUTION' },

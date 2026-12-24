@@ -70,7 +70,4 @@ if [ ! -f "$RUNNER" ]; then
   exit 1
 fi
 
-# 2026-12-23 (bellek siniri): --runInBand butun listeyi TEK surecte kosar ve her spec'in modul kaydi heap'te birikir.
-# db/core-lifecycle Node 20'nin ~2 GB varsayilaninda "heap out of memory" ile durdu (main CI 51313459325, 1972 MB;
-# dusen test yoktu). Sinir burada yukseltilir; spec listesi, sira ve secim degismez.
-exec node --max-old-space-size="${CI_MANIFEST_MAX_OLD_SPACE_MB:-6144}" "$RUNNER" "$NAME" --ci --forceExit --runInBand --runTestsByPath
+exec node "$RUNNER" "$NAME" --ci --forceExit --runInBand --runTestsByPath

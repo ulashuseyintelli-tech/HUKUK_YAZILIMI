@@ -203,37 +203,6 @@ describe('ClientInfoRequestsTab', () => {
     expect(apiMock.getClientInfoRequestsForCase).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    ['geçici arıza', 'Hatırlatma gönderilemedi: e-posta sunucusuna ulaşılamadı; hatırlatma kaydedilmedi. Lütfen birkaç dakika sonra tekrar deneyin.'],
-    ['kesin ret', 'Hatırlatma gönderilemedi: e-posta sunucusu tarafından reddedildi. Müvekkilin e-posta adresini kontrol edin.'],
-  ])('Z-20: gönderilemeyen hatırlatmada sunucunun iletisi gösterilir (%s)', async (_ad, message) => {
-    await openScoped();
-    apiMock.sendClientInfoRequestReminder.mockRejectedValue(
-      Object.assign(new Error('private provider details'), { body: { reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED', message } }));
-    fireEvent.click(screen.getByRole('button', { name: 'Hatırlat' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Hatırlatmayı gönder' }));
-    expect((await screen.findByRole('alert')).textContent).toBe(message);
-    expect(apiMock.sendClientInfoRequestReminder).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([undefined, '   ', ['a'], { x: 1 }])('Z-20: sunucu iletisi %s ise bugünkü sabit metin yazılır', async (message) => {
-    await openScoped();
-    apiMock.sendClientInfoRequestReminder.mockRejectedValue(
-      Object.assign(new Error('private provider details'), { body: { reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_FAILED', message } }));
-    fireEvent.click(screen.getByRole('button', { name: 'Hatırlat' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Hatırlatmayı gönder' }));
-    expect((await screen.findByRole('alert')).textContent).toBe('Hatırlatma gönderilemedi; hatırlatma kaydedilmedi.');
-  });
-
-  it('Z-20: sonucu belirsiz gönderimde sunucu metni ne derse desin yeniden gönderme uyarısı korunur', async () => {
-    await openScoped();
-    apiMock.sendClientInfoRequestReminder.mockRejectedValue(
-      Object.assign(new Error('x'), { body: { reasonCode: 'CLIENT_INFO_REQUEST_EMAIL_OUTCOME_UNKNOWN', message: 'tekrar deneyin' } }));
-    fireEvent.click(screen.getByRole('button', { name: 'Hatırlat' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Hatırlatmayı gönder' }));
-    expect((await screen.findByRole('alert')).textContent).toBe('Gönderim sonucu doğrulanamadı. Yeniden göndermeden önce mevcut sonucu kontrol edin.');
-  });
-
   it('does not accept an unverified successful HTTP payload as a reminder success', async () => {
     await openScoped();
     apiMock.sendClientInfoRequestReminder.mockResolvedValue(scopedRow({ reminderCount: 1, emailSent: false }));

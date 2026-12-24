@@ -22,7 +22,7 @@ import {
   InterestType,
 } from './dto/claim-item.dto';
 import { previewCekFormation } from './formation-cek/cek-formation-preview';
-import { CaseViewScoped, CaseViewScopedBy, CaseViewScopedByObject } from '../case/case-view-scope.guard';
+import { CaseViewScoped, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 
 @Controller('claim-items')
 @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
@@ -31,7 +31,6 @@ export class ClaimItemController {
 
   // Alacak kalemi oluştur
   @Post()
-  @CaseViewScopedBy('body') // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   async create(
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') actorUserId: string,
@@ -66,7 +65,6 @@ export class ClaimItemController {
 
   // Alacak kalemi güncelle
   @Put(':id')
-  @CaseViewScopedByObject('claimItem', 'id') // K-EK-09: yazım dosya kapsamı ister (dosya kalem satırından; kapsam dışı / yok aynı 404)
   async update(
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') actorUserId: string,
@@ -79,7 +77,6 @@ export class ClaimItemController {
 
   // Alacak kalemi sil
   @Delete(':id')
-  @CaseViewScopedByObject('claimItem', 'id') // K-EK-09: yazım dosya kapsamı ister (dosya kalem satırından; kapsam dışı / yok aynı 404)
   async remove(
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') actorUserId: string,
@@ -91,7 +88,6 @@ export class ClaimItemController {
 
   // Evraktan otomatik alacak kalemleri oluştur
   @Post('auto-generate')
-  @CaseViewScopedBy('body') // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   async autoGenerate(
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') actorUserId: string,
@@ -139,7 +135,6 @@ export class ClaimItemController {
   // KALDIRILMIŞ işlev: faiz kalemi ekleme — 410 CLAIM_ITEM_ENDPOINT_REMOVED (yazma yok). Rota ve
   // JwtAuthGuard/ViewerWriteDenyGuard sınırı korunur (owner GO 2026-09-28, seçenek B).
   @Post('case/:caseId/add-interest')
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   async addInterest(
     @CurrentUser('tenantId') tenantId: string,
     @Param('caseId') caseId: string,
@@ -156,7 +151,6 @@ export class ClaimItemController {
 
   // Dosyaya masraf kalemi ekle
   @Post('case/:caseId/add-expense')
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   async addExpense(
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') actorUserId: string,
@@ -178,7 +172,6 @@ export class ClaimItemController {
 
   // Dosyaya harç kalemi ekle
   @Post('case/:caseId/add-fee')
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   async addFee(
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') actorUserId: string,
@@ -200,7 +193,6 @@ export class ClaimItemController {
 
   // Dosyaya vekalet ücreti kalemi ekle
   @Post('case/:caseId/add-attorney-fee')
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   async addAttorneyFee(
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') actorUserId: string,
@@ -223,7 +215,6 @@ export class ClaimItemController {
   // KALDIRILMIŞ işlev: toplu faiz yeniden hesaplama — 410 CLAIM_ITEM_ENDPOINT_REMOVED (yazma yok).
   // Rota ve guard sınırı korunur (owner GO 2026-09-28, seçenek B).
   @Post('case/:caseId/recalculate-interest')
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   async recalculateInterest(
     @CurrentUser('tenantId') tenantId: string,
     @Param('caseId') caseId: string,
@@ -236,7 +227,6 @@ export class ClaimItemController {
 
   // Kural motorundan alacak kalemleri oluştur
   @Post('case/:caseId/generate-from-rules')
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   async generateFromRules(
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') actorUserId: string,

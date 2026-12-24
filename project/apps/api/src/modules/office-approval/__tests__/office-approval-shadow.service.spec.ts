@@ -299,23 +299,6 @@ describe('P4-3B OfficeApprovalShadowService — enforce (BLOK + typed APPROVAL_R
     expect(r.reasonCode).toBe('DELEGATED_NO_SELF_APPROVE');
   });
 
-  it.each([
-    ['kartı pasif', { isActive: false, tenantId: 't1' }],
-    ['kartı başka büronun', { isActive: true, tenantId: 't-OTHER' }],
-  ])('B03-c: %s PARTNER kendi adına yetkili SAYILMAZ → BLOCK+create (INACTIVE_LAWYER_CARD); kartı etkin PARTNER değişmez', async (_label, over) => {
-    const card = { lawyerRank: 'PARTNER', canApproveOfficeActions: false };
-    const blocked = make({ flag: 'enforce', user: u({ lawyer: { ...card, ...over } }) });
-    const r = await blocked.svc.evaluate(baseInput);
-    expect(r).toMatchObject({ decision: 'WOULD_REQUIRE_APPROVAL', reasonCode: 'INACTIVE_LAWYER_CARD', requesterCapacity: 'PARTNER', block: true });
-    expect(blocked.officeApproval.createPendingRequest).toHaveBeenCalledTimes(1);
-    // Karar kartın durumunu ve bürosunu gerçekten okur (okuma sessizce düşerse bu satır kırılır).
-    expect(blocked.prisma.user.findUnique.mock.calls[0][0].include.lawyer.select).toMatchObject({ isActive: true, tenantId: true });
-
-    const allowed = make({ flag: 'enforce', user: u({ lawyer: { ...card, isActive: true, tenantId: 't1' } }) });
-    expect(await allowed.svc.evaluate(baseInput)).toMatchObject({ decision: 'ALLOW', reasonCode: 'PARTNER_SELF_AUTHORITY' });
-    expect(allowed.officeApproval.createPendingRequest).not.toHaveBeenCalled();
-  });
-
   it('Acceptance#10: actionCode != CHANGE_STATUS (flag enforce olsa bile) → no-op (evaluated:false, block YOK, create YOK)', async () => {
     const { svc, officeApproval, prisma } = make({ flag: 'enforce', user: lawyerPlain() });
     const r = await svc.evaluate({ ...baseInput, actionCode: 'POST_DISPOSITION' });

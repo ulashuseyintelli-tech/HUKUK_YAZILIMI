@@ -4,7 +4,6 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { isAllocationHeldCollection } from "@/lib/collection-allocation-hold";
 import { deriveFinanceSourceStatus, financeSourceContextKey } from "@/lib/operation-deck-finance-sources";
 import { recordCurrencySuffix, sharedRecordCurrency } from "@/lib/record-currency-display";
-import { statusApprovalPendingMessage } from "@/lib/guarded-edge";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -12,6 +11,7 @@ import {
   ArrowLeft,
   Loader2,
   Edit,
+  Share2,
   Trash2,
   RefreshCw,
   Save,
@@ -31,7 +31,6 @@ import {
   Bell,
   FileText,
   Eye,
-  EyeOff,
   Settings,
   Phone,
   Mail,
@@ -72,7 +71,7 @@ import { dueApprovalNotice, dueBlockNotice } from "@/components/finance/DueModal
 import { FaizDokumuPanel } from "@/components/interest";
 import { OperationDeck } from "@/components/case-detail";
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from "@/lib/iik78-inactivity";
-import { CaseTaskCancelModal, CaseTaskCreateModal } from "@/components/case-detail/CaseTaskCreateModal";
+import { CaseTaskCreateModal } from "@/components/case-detail/CaseTaskCreateModal";
 import {
   CASE_TASK_MAX_PAGES,
   CASE_TASK_OPEN_STATUSES,
@@ -82,7 +81,6 @@ import {
   taskRowsFromListResponse,
   type CaseDeckTask,
 } from "@/lib/case-task-deck";
-import { deckPriorityOf } from "@/lib/case-task-deck";
 import IntakeLinksCard from "@/components/case/IntakeLinksCard";
 import { IntelStatementSection } from "@/components/case/IntelStatementSection";
 import { ClientApprovalLedgerCard } from "@/components/case/ClientApprovalLedgerCard";
@@ -126,8 +124,6 @@ interface CaseDetail {
   subType?: string;
   status: string;
   caseStatus: string;
-  showToClient?: boolean; // müvekkil portalı dosya listesinde görünür mü
-  canChangeClientVisibility?: boolean; // F09 K16: sunucu kararı; yazma ucu yetkiyi yeniden denetler
   executionPath: string;
   caseDate: string;
   principalAmount?: number;
@@ -838,10 +834,7 @@ export default function CaseDetailPage() {
     activeCases: number;
     totalCases: number;
     last30dActions: number;
-    /** `includesSharedCase`: toplam, birden çok alacaklısı olan dosya içeriyor → tutar müvekkilin payı değildir (D05-3). */
-    byCurrency: Record<string, { totalClaim: number; totalCollected: number; totalExpense: number; expenseCollected: number; includesSharedCase: boolean }>;
-    /** Y-4: en az bir dosyanın masrafı kullanıcının masraf kapsamı dışında → masraf toplamı yazılmaz. */
-    expenseHidden: boolean;
+    byCurrency: Record<string, { totalClaim: number; totalCollected: number; totalExpense: number; expenseCollected: number }>;
     totalReceivable: number;
     totalCollected: number;
     totalExpense: number;
@@ -941,7 +934,6 @@ export default function CaseDetailPage() {
   // Takip Statüsü (caseStatus) Düzenleme State
   const [editingCaseStatus, setEditingCaseStatus] = useState(false);
   const [caseStatusValue, setCaseStatusValue] = useState('');
-  const [caseStatusNotice, setCaseStatusNotice] = useState<string | null>(null);
   const [savingCaseStatus, setSavingCaseStatus] = useState(false);
   // P3-2C-FE: kanonik statü değişimini guarded-edge consumer ile sar (flag OFF → modal hiç açılmaz, davranış değişmez).
   const { run: runGuardedStatus, modal: guardedStatusModal } = useGuardedAction();
@@ -1014,18 +1006,10 @@ export default function CaseDetailPage() {
   const [taskActionNotice, setTaskActionNotice] = useState<string | null>(null);
   // F03-B2 (OFP-02): dosyaya bağlı Task satırları (GET /tasks?caseId=). Adres görevi ve masraf türevi görevden AYRI kaynaktır;
   // eylemleri yalnız `/tasks` uçlarına gider. Okuma hatası sessiz kalmaz; liste kısaltıldıysa ekran bunu söyler.
-  const taskTenantId = user?.tenantId;
-  const taskActorId = user?.id;
-  const taskActorRole = user?.role;
-  const taskScope = JSON.stringify([params.id, taskTenantId, taskActorId, taskActorRole]);
-  const caseTasksRequest = useRef({ scope: taskScope, sequence: 0 });
-  const [taskList, setTaskList] = useState<{ scope: string; rows: CaseDeckTask[] } | null>(null);
-  const caseTasks = taskList?.scope === taskScope ? taskList.rows : [];
+  const [caseTasks, setCaseTasks] = useState<CaseDeckTask[]>([]);
   const [caseTasksLoadError, setCaseTasksLoadError] = useState<string | null>(null);
-  const [caseTasksIncomplete, setCaseTasksIncomplete] = useState<"truncated" | "invalid" | null>(null);
-  const [taskCreateScope, setTaskCreateScope] = useState<string | null>(null);
-  const [cancelTaskId, setCancelTaskId] = useState<string | null>(null);
-  const cancelTask = caseTasks.find(task => task.id === cancelTaskId && task.canCancel);
+  const [caseTasksTruncated, setCaseTasksTruncated] = useState(false);
+  const [taskCreateOpen, setTaskCreateOpen] = useState(false);
 
   // Expense Three-View State (OperationDeck entegrasyonu)
   const [expenseThreeViewData, setExpenseThreeViewData] = useState<Array<{
@@ -1158,21 +1142,6 @@ export default function CaseDetailPage() {
     }
   }, [caseDateValue, params.id, fetchCase]);
 
-  // F09 K16: dosyayı müvekkil portalında göster / gizle
-  const [savingClientVisibility, setSavingClientVisibility] = useState(false);
-  const handleToggleClientVisibility = useCallback(async () => {
-    if (!caseData) return;
-    try {
-      setSavingClientVisibility(true);
-      await api.patch(`/cases/${caseData.id}`, { showToClient: !caseData.showToClient });
-      await fetchCase();
-    } catch (error) {
-      alert(toActionErrorMessage(error, "Müvekkile gösterim değiştirilemedi."));
-    } finally {
-      setSavingClientVisibility(false);
-    }
-  }, [caseData, fetchCase]);
-
   // Takip statüsü (caseStatus) kaydetme
   const handleSaveCaseStatus = useCallback(async () => {
     if (!caseStatusValue || !params.id) return;
@@ -1187,14 +1156,12 @@ export default function CaseDetailPage() {
       if (result.status === "cancelled") {
         return; // kullanıcı vazgeçti: başarı işleme yok, UI eski durumda kalır (finally setSavingCaseStatus(false))
       }
-      // Onaya düşen kapanışta statü değişmez; sessiz kalınmaz.
-      setCaseStatusNotice(result.status === "approval_pending" ? statusApprovalPendingMessage(result.envelope) : null);
       // Veriyi yenile
       await fetchCase();
       setEditingCaseStatus(false);
     } catch (error) {
       console.error("Takip statüsü güncellenemedi:", error);
-      alert(toActionErrorMessage(error, "Takip statüsü güncellenemedi."));
+      alert("Takip statüsü güncellenirken bir hata oluştu");
     } finally {
       setSavingCaseStatus(false);
     }
@@ -1578,59 +1545,30 @@ export default function CaseDetailPage() {
   // F03-B2: dosyanın açık Task satırları. Durum başına sayfalı okunur (sunucu üst sınırı 100); sayfa sınırı aşılırsa
   // liste kısaltılmış sayılır ve ekranda yazılır (eksik liste "hepsi bu" gibi sunulmaz).
   const fetchCaseTasks = useCallback(async () => {
-    if (typeof params.id !== "string" || !params.id || !taskTenantId || !taskActorId || !taskActorRole || caseTasksRequest.current.scope !== taskScope) return;
-    const sequence = ++caseTasksRequest.current.sequence;
-    const current = () => isMountedRef.current && caseTasksRequest.current.scope === taskScope
-      && caseTasksRequest.current.sequence === sequence;
+    if (!params.id) return;
     try {
       setCaseTasksLoadError(null);
-      setCaseTasksIncomplete(null);
       const collected: CaseDeckTask[] = [];
-      const seen = new Set<string>();
       let truncated = false;
       for (const status of CASE_TASK_OPEN_STATUSES) {
         for (let page = 1; ; page++) {
-          const response = await api.getTasks({ caseId: params.id, status, page, limit: CASE_TASK_PAGE_SIZE });
-          if (!current()) return;
-          const result = taskRowsFromListResponse(response, { caseId: params.id, tenantId: taskTenantId, status, page });
-          if (!result || result.rows.some(row => seen.has(row.id))) {
-            setTaskList(null);
-            setCaseTasksIncomplete("invalid");
-            return;
-          }
-          const { rows, totalPages } = result;
+          const { rows, totalPages } = taskRowsFromListResponse(
+            await api.getTasks({ caseId: params.id as string, status, page, limit: CASE_TASK_PAGE_SIZE }),
+          );
           for (const row of rows) {
-            seen.add(row.id);
-            const deckTask = taskRowToDeckTask(row, { id: taskActorId, role: taskActorRole });
+            const deckTask = taskRowToDeckTask(row);
             if (deckTask) collected.push(deckTask);
           }
           if (page >= totalPages) break;
           if (page >= CASE_TASK_MAX_PAGES) { truncated = true; break; }
         }
       }
-      setTaskList({ scope: taskScope, rows: collected });
-      setCaseTasksIncomplete(truncated ? "truncated" : null);
+      setCaseTasks(collected);
+      setCaseTasksTruncated(truncated);
     } catch (error) {
-      if (!current()) return;
-      setTaskList(null);
-      setCaseTasksIncomplete(null);
-      setCaseTasksLoadError((error as { status?: number })?.status === 403
-        ? "Dosya görevlerini görme yetkiniz yok."
-        : toActionErrorMessage(error, "Dosya görevleri yüklenemedi."));
+      setCaseTasksLoadError(toActionErrorMessage(error, "Dosya görevleri yüklenemedi."));
     }
-  }, [params.id, taskScope, taskTenantId, taskActorId, taskActorRole]);
-
-  useEffect(() => {
-    caseTasksRequest.current.scope = taskScope;
-    caseTasksRequest.current.sequence++;
-    setTaskList(null);
-    setCaseTasksLoadError(null);
-    setCaseTasksIncomplete(null);
-    setTaskCreateScope(null);
-    setCancelTaskId(null);
-    setTaskActionNotice(null);
-    setTaskActionError(null);
-  }, [taskScope]);
+  }, [params.id]);
 
   // Fetch expense three-view data for OperationDeck
   const fetchExpenseThreeViewData = useCallback(async () => {
@@ -1914,44 +1852,17 @@ export default function CaseDetailPage() {
       const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
       
       // Group by currency
-      const byCurrency: Record<string, { totalClaim: number; totalCollected: number; totalExpense: number; expenseCollected: number; includesSharedCase: boolean }> = {};
+      const byCurrency: Record<string, { totalClaim: number; totalCollected: number; totalExpense: number; expenseCollected: number }> = {};
       
-      // FINAL-R01 B13-a1: `GET /cases?clientId=` üyelik kuralını okur (birincil müvekkil YA DA alacaklı rollü CaseClient);
-      // aşağıdaki DOSYA SAYILARI bu kümeden hesaplanır. TUTARLAR yalnız birincil müvekkili bu müvekkil olan dosyalardan
-      // toplanır: ortak alacaklı olunan dosyanın tutarı dosyanın bütünüdür, kişiye atfedilmez (FINAL R01 D05-3, owner
-      // kararı: B). Birincil müvekkil alanı hiç gelmeyen satır (eski yanıt biçimi) sayılır.
-      const isPrimaryClientCase = (c: any) => {
-        const primaryClientId = c.clientId !== undefined ? c.clientId : c.client?.id;
-        return primaryClientId === undefined || primaryClientId === clientId;
-      };
-
-      // Çok alacaklılık sunucudaki kuralla aynı okunur: birincil müvekkil ∪ alacaklı rollü taraflar. Alan gelmezse etiket yazılmaz.
-      const hasMultipleCreditors = (c: any) => (Array.isArray(c.caseClients) ? c.caseClients : []).some((link: any) =>
-        link?.clientId !== clientId && ['ALACAKLI', 'ORTAK_ALACAKLI'].includes(link?.role));
-
-      const statsOf = (currency: string) =>
-        (byCurrency[currency] ??= { totalClaim: 0, totalCollected: 0, totalExpense: 0, expenseCollected: 0, includesSharedCase: false });
-      // Y-4: bir dosyanın masrafı kullanıcının masraf kapsamı dışındaysa (`expenseTotals: null`) kartın toplamı eksik kalırdı;
-      // hiçbir para biriminde sayı yazılmaz, yerine "—" ve neden gösterilir.
-      const expenseHidden = cases.some((c: any) => isPrimaryClientCase(c) && c.expenseTotals === null);
-
       cases.forEach((c: any) => {
-        if (!isPrimaryClientCase(c)) return;
         const currency = c.currency || 'TRY';
-        const caseStats = statsOf(currency);
-        caseStats.totalClaim += Number(c.totalClaim) || Number(c.principalAmount) || 0;
-        caseStats.totalCollected += Number(c.totalCollected) || 0;
-        caseStats.includesSharedCase ||= hasMultipleCreditors(c);
-        // B02-EK-5: masraf, talebin kendi para biriminde toplanır (dosyanın para birimine katılmaz). `expenseTotals`
-        // taşımayan eski yanıt biçiminde tek toplam dosyanın para biriminde okunur.
-        const expenseLines: Array<{ currency: string; total: unknown; collected: unknown }> = expenseHidden
-          ? []
-          : c.expenseTotals ?? [{ currency, total: c.totalExpense, collected: c.expenseCollected }];
-        expenseLines.forEach((line) => {
-          const expenseStats = statsOf(line.currency);
-          expenseStats.totalExpense += Number(line.total) || 0;
-          expenseStats.expenseCollected += Number(line.collected) || 0;
-        });
+        if (!byCurrency[currency]) {
+          byCurrency[currency] = { totalClaim: 0, totalCollected: 0, totalExpense: 0, expenseCollected: 0 };
+        }
+        byCurrency[currency].totalClaim += Number(c.totalClaim) || Number(c.principalAmount) || 0;
+        byCurrency[currency].totalCollected += Number(c.totalCollected) || 0;
+        byCurrency[currency].totalExpense += Number(c.totalExpense) || 0;
+        byCurrency[currency].expenseCollected += Number(c.expenseCollected) || 0;
       });
       
       const stats = {
@@ -1963,7 +1874,6 @@ export default function CaseDetailPage() {
         }).length,
         // Finansal veriler para birimine göre gruplu
         byCurrency,
-        expenseHidden,
         // TRY toplamları (geriye uyumluluk)
         totalReceivable: byCurrency['TRY']?.totalClaim || 0,
         totalCollected: byCurrency['TRY']?.totalCollected || 0,
@@ -2462,20 +2372,9 @@ export default function CaseDetailPage() {
                   {downloadingDoc === 'xml' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
                 </button>
                 <UyapExportButton caseId={caseData.id} fileNumber={caseData.fileNumber} variant="icon" />
-                {caseData.canChangeClientVisibility === true && (
-                  <button
-                    onClick={handleToggleClientVisibility}
-                    disabled={savingClientVisibility}
-                    className="px-3 py-1.5 text-sm border rounded hover:bg-gray-50 flex items-center gap-1 disabled:opacity-50"
-                    title={caseData.showToClient
-                      ? "Dosya müvekkil portalında görünüyor. Gizlerseniz yayımlanmış mali bildirimleri görünür kalır."
-                      : "Dosya müvekkil portalında gizli."}
-                  >
-                    {caseData.showToClient ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    {caseData.showToClient ? "Müvekkilden gizle" : "Müvekkile göster"}
-                  </button>
-                )}
                 <button onClick={() => setEditMode(true)} className="p-2 hover:bg-gray-100 rounded" title="Düzenle"><Edit className="h-4 w-4" /></button>
+                <button className="p-2 hover:bg-gray-100 rounded" title="Paylaş"><Share2 className="h-4 w-4" /></button>
+                <button className="p-2 hover:bg-red-50 rounded text-red-600" title="Sil"><Trash2 className="h-4 w-4" /></button>
               </>
             )}
           </div>
@@ -2716,7 +2615,7 @@ export default function CaseDetailPage() {
                           {statusOptions.find(s => s.value === caseData.caseStatus)?.label || caseData.caseStatus}
                         </span>
                         <button
-                          onClick={() => { setEditingCaseStatus(true); setCaseStatusNotice(null); setCaseStatusValue(caseData.caseStatus || ''); }}
+                          onClick={() => { setEditingCaseStatus(true); setCaseStatusValue(caseData.caseStatus || ''); }}
                           className="p-1 bg-purple-50 border border-purple-200 rounded hover:bg-purple-100 hover:border-purple-300 transition-colors"
                           title="Statüyü Değiştir"
                         >
@@ -2726,12 +2625,6 @@ export default function CaseDetailPage() {
                     )}
                   </div>
                 </div>
-                {caseStatusNotice && (
-                  <p role="status" className="rounded border border-amber-200 bg-amber-50 px-1.5 py-1 text-[10px] text-amber-800">
-                    {caseStatusNotice}{' '}
-                    <Link href="/office-approvals?view=mine" className="underline">Taleplerim</Link>
-                  </p>
-                )}
               </div>
             </div>
           </div>
@@ -3458,15 +3351,7 @@ export default function CaseDetailPage() {
                   </button>
                 </div>
               )}
-              {caseTasksIncomplete === "invalid" && (
-                <div role="status" className="m-2 flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                  <span>Dosya görevleri doğrulanamadı. Yapılacaklar listesi eksik olabilir.</span>
-                  <button type="button" onClick={fetchCaseTasks} className="shrink-0 rounded bg-amber-100 px-2 py-1 hover:bg-amber-200">
-                    Dosya görevlerini yeniden yükle
-                  </button>
-                </div>
-              )}
-              {caseTasksIncomplete === "truncated" && !caseTasksLoadError && (
+              {caseTasksTruncated && !caseTasksLoadError && (
                 <div role="status" className="m-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
                   Bu dosyanın açık görevlerinin tamamı burada listelenmiyor; tam liste Görevler ekranındadır.
                 </div>
@@ -3526,8 +3411,8 @@ export default function CaseDetailPage() {
                       createdAt: note.createdAt,
                       createdBy: note.createdBy,
                     })),
-                  // Masraf talepleri (expense three-view'dan); iptal edilmiş talep bekleyen talep DEĞİLDİR, listelenmez
-                  ...expenseThreeViewData.filter((item) => item.clientRequest.status !== 'IPTAL').map((item) => ({
+                  // Masraf talepleri (expense three-view'dan)
+                  ...expenseThreeViewData.map((item) => ({
                     id: item.clientRequest.id,
                     type: 'MASRAF_TALEBI' as const,
                     content: item.clientRequest.content,
@@ -3552,7 +3437,7 @@ export default function CaseDetailPage() {
                   ...caseTasks,
                   // Masraf görevleri (expense three-view'dan)
                   ...expenseThreeViewData
-                    .filter((item) => item.task.status !== 'YAPILDI' && item.task.status !== 'IPTAL')
+                    .filter((item) => item.task.status !== 'YAPILDI')
                     .map((item) => ({
                       id: item.task.id,
                       title: item.task.title,
@@ -3562,9 +3447,7 @@ export default function CaseDetailPage() {
                       taskType: 'EXPENSE_REQUEST',
                       status: item.task.status,
                       dueDate: item.task.dueDate,
-                      // Gecikmiş talebin görevi URGENT gelir: üç kademeye indirilir, adı "Acil" yazılır (lib/case-task-deck).
-                      // Diğer öncelik değerleri eskisi gibi aktarılır.
-                      ...((item.task.priority === 'URGENT' ? deckPriorityOf(item.task.priority) : null) ?? { priority: item.task.priority }),
+                      priority: item.task.priority,
                       category: 'SURE_BAGLI' as const,
                     })),
                   // Örnek sistem önerisi - workflowStage'e göre
@@ -3604,20 +3487,6 @@ export default function CaseDetailPage() {
                     hasPaymentHistory: item.finance.hasPaymentHistory,
                     remainingAmount: item.finance.remainingAmount,
                     items: item.finance.items,
-                    // F07 R03 PR-5: sunucunun okuma anında verdiği alanlar (eski yanıtta yoksa satır eski biçimde çizilir)
-                    currency: item.finance.currency,
-                    remaining: item.finance.remaining,
-                    remainingNeedsReview: item.finance.remainingNeedsReview,
-                    // FINAL R03 B02-EK-1: kesinleşmemiş dağıtıma ayrılan tutar ve takılan dağıtım uyarısı
-                    reservedForDistribution: item.finance.reservedForDistribution,
-                    distributionBlocked: item.finance.distributionBlocked,
-                    dueDate: item.finance.dueDate,
-                    pastDue: item.finance.pastDue,
-                    hasSendEvidence: item.finance.hasSendEvidence,
-                    lastEmailAttempt: item.finance.lastEmailAttempt,
-                    auditInfoUnavailable: item.finance.auditInfoUnavailable,
-                    reminderCount: item.finance.reminderCount,
-                    lastReminderAt: item.finance.lastReminderAt,
                   })),
                 ]}
                 caseCurrency={caseData.currency}
@@ -3650,25 +3519,22 @@ export default function CaseDetailPage() {
                 }}
                 // F03-B2 (owner kararı K2-a): gerçek görev oluşturma penceresi. VIEWER görev yazamaz (sunucu da reddeder) →
                 // düğme hiç sunulmaz; API'nin reddedeceği bir eylem ekranda gösterilmez.
-                caseTasksUnavailable={taskList?.scope !== taskScope || !!caseTasksLoadError}
-                onAddTask={user && user.role !== 'VIEWER' ? () => setTaskCreateScope(taskScope) : undefined}
+                onAddTask={user && user.role !== 'VIEWER' ? () => setTaskCreateOpen(true) : undefined}
                 onTaskAction={async (taskId, action) => {
                   // F03-B2: dosyaya bağlı Task satırı kendi uçlarına gider (`/tasks`); adres görevi uçlarıyla karışmaz.
-                  const task = caseTasks.find(row => row.id === taskId);
-                  if (task) {
-                    if (action === 'cancel') {
-                      if (task.canCancel) setCancelTaskId(taskId);
+                  // İptal gerekçe ister (POST /tasks/:id/cancel) ve bu listede iptal penceresi yoktur → istek gönderilmez.
+                  if (caseTasks.some((task) => task.id === taskId)) {
+                    if (action !== 'complete') {
+                      setTaskActionError('Görev iptali gerekçe ister; iptal için Görevler ekranını kullanın.');
                       return;
                     }
                     try {
                       const saved = await api.updateTask(taskId, { status: 'COMPLETED' });
-                      if (caseTasksRequest.current.scope !== taskScope) return;
                       setTaskActionError(null);
                       // F03-C: sunucu görevi kontrole aldıysa (devam ediyor + kontrol bekliyor) "tamamlandı" denmez.
                       setTaskActionNotice(saved?.status === 'IN_PROGRESS' && saved?.reviewStatus === 'AWAITING' ? CASE_TASK_REVIEW_SUBMITTED_TEXT : null);
                       fetchCaseTasks();
                     } catch (error) {
-                      if (caseTasksRequest.current.scope !== taskScope) return;
                       setTaskActionNotice(null);
                       const reason = toActionErrorMessage(error, 'Görev tamamlanamadı.').trim();
                       setTaskActionError(`${/[.!?…]$/.test(reason) ? reason : `${reason}.`} Görev listede duruyor.`);
@@ -4567,12 +4433,12 @@ export default function CaseDetailPage() {
               ) : clientStats ? (
                 <div className="space-y-3">
                   {Object.entries(clientStats.byCurrency).map(([currency, data]) => {
-                    // Masraf talebinin para birimi serbest metindir: ISO biçiminde olmayan kod Intl'e verilmez (hata bütün ekranı düşürürdü).
-                    const formatCurrency = (val: number) => /^[A-Z]{3}$/.test(currency)
-                      ? new Intl.NumberFormat('tr-TR', { style: 'currency', currency, maximumFractionDigits: 0 }).format(val)
-                      : `${val.toLocaleString('tr-TR', { maximumFractionDigits: 0 })}${recordCurrencySuffix(currency)}`;
+                    const formatCurrency = (val: number) => new Intl.NumberFormat('tr-TR', { 
+                      style: 'currency', 
+                      currency: currency, 
+                      maximumFractionDigits: 0 
+                    }).format(val);
                     const ratio = data.totalClaim > 0 ? data.totalCollected / data.totalClaim : 0;
-                    const caseTotalLabel = data.includesSharedCase && <p className="text-[8px] text-gray-500">Dosya toplamı</p>;
                     
                     return (
                       <div key={currency} className="bg-white rounded-lg p-2 border border-emerald-100">
@@ -4591,34 +4457,23 @@ export default function CaseDetailPage() {
                           <div>
                             <p className="text-xs font-bold text-gray-900">{formatCurrency(data.totalClaim)}</p>
                             <p className="text-[8px] text-gray-500">Alacak</p>
-                            {caseTotalLabel}
                           </div>
                           <div>
                             <p className="text-xs font-bold text-emerald-600">{formatCurrency(data.totalCollected)}</p>
                             <p className="text-[8px] text-gray-500">Tahsil</p>
-                            {caseTotalLabel}
                           </div>
                           <div>
                             <p className={`text-xs font-bold ${
                               data.totalExpense === 0 ? 'text-gray-400' :
                               data.expenseCollected === 0 ? 'text-red-600' :
                               data.expenseCollected >= data.totalExpense ? 'text-emerald-600' : 'text-amber-600'
-                            }`}>{clientStats.expenseHidden ? '—' : formatCurrency(data.totalExpense)}</p>
+                            }`}>{formatCurrency(data.totalExpense)}</p>
                             <p className="text-[8px] text-gray-500">Masraf</p>
-                            {data.totalExpense > 0 && (
-                              <p className="text-[8px] text-gray-500">Ödenen: {formatCurrency(data.expenseCollected)}</p>
-                            )}
                           </div>
                         </div>
                       </div>
                     );
                   })}
-                  {Object.values(clientStats.byCurrency).some((data) => data.includesSharedCase) && (
-                    <p className="text-[10px] text-gray-600">Dosya toplamı: birden çok alacaklısı olan dosyanın tutarı dosyanın bütünüdür; müvekkilin payı değildir.</p>
-                  )}
-                  {clientStats.expenseHidden && (
-                    <p className="text-[10px] text-gray-600">Masraf toplamı gösterilmiyor: bazı masraf talepleri görüntüleme kapsamınız dışında.</p>
-                  )}
                   {Object.keys(clientStats.byCurrency).length === 0 && (
                     <p className="text-xs text-gray-400 text-center py-2">Finansal veri yok</p>
                   )}
@@ -4828,27 +4683,12 @@ export default function CaseDetailPage() {
       )}
 
       {/* F03-B2: DOSYADAN GÖREV OLUŞTURMA */}
-      {caseData && caseData.id === params.id && taskCreateScope === taskScope && (
+      {caseData && taskCreateOpen && (
         <CaseTaskCreateModal
           caseId={caseData.id}
           caseLabel={caseData.fileNumber || undefined}
-          onClose={() => setTaskCreateScope(null)}
+          onClose={() => setTaskCreateOpen(false)}
           onCreated={fetchCaseTasks}
-        />
-      )}
-      {caseData && caseData.id === params.id && cancelTask && (
-        <CaseTaskCancelModal
-          key={cancelTask.id}
-          taskId={cancelTask.id}
-          title={cancelTask.title}
-          onClose={() => setCancelTaskId(null)}
-          onCancelled={() => {
-            setCancelTaskId(null);
-            setTaskActionError(null);
-            setTaskActionNotice("Görev iptal edildi.");
-            setTaskList({ scope: taskScope, rows: caseTasks.filter(row => row.id !== cancelTask.id) });
-            void fetchCaseTasks();
-          }}
         />
       )}
 

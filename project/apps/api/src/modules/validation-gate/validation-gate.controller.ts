@@ -25,7 +25,6 @@ export class ValidationGateController {
    */
   // CLIENT-SEC-H1 (S3): 6 POST endpoint fail-closed — JwtAuthGuard + authenticated principal'dan tenantId.
   @Post(':caseId/validate/:gateId')
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard) // F02-D-2 dilim 5: validateGate ValidationResult YAZAR
   async validateGate(
     @Param('caseId') caseId: string,
@@ -41,7 +40,6 @@ export class ValidationGateController {
    * POST /api/validation-gate/:caseId/validate-all
    */
   @Post(':caseId/validate-all')
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard) // F02-D-2 dilim 5: validateGate ValidationResult YAZAR
   async validateAllGates(
     @Param('caseId') caseId: string,
@@ -56,7 +54,6 @@ export class ValidationGateController {
    * POST /api/validation-gate/:caseId/case-creation
    */
   @Post(':caseId/case-creation')
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard) // F02-D-2 dilim 5: validateGate ValidationResult YAZAR
   async validateCaseCreation(
     @Param('caseId') caseId: string,
@@ -71,7 +68,6 @@ export class ValidationGateController {
    * POST /api/validation-gate/:caseId/ornek1-generation
    */
   @Post(':caseId/ornek1-generation')
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard) // F02-D-2 dilim 5: validateGate ValidationResult YAZAR
   async validateOrnek1Generation(
     @Param('caseId') caseId: string,
@@ -86,7 +82,6 @@ export class ValidationGateController {
    * POST /api/validation-gate/:caseId/service-of-process
    */
   @Post(':caseId/service-of-process')
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard) // F02-D-2 dilim 5: validateGate ValidationResult YAZAR
   async validateServiceOfProcess(
     @Param('caseId') caseId: string,
@@ -101,7 +96,6 @@ export class ValidationGateController {
    * POST /api/validation-gate/:caseId/uyap-integration
    */
   @Post(':caseId/uyap-integration')
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard) // F02-D-2 dilim 5: validateGate ValidationResult YAZAR
   async validateUyapIntegration(
     @Param('caseId') caseId: string,

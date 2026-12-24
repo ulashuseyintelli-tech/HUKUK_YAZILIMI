@@ -19,7 +19,6 @@ import {
   NextAddressSuggestionDTO,
   api,
 } from "@/lib/api";
-import { addressSourceLabel, verificationLabel, verificationNote } from "../address-source";
 
 interface ServiceUpdateModalProps {
   isOpen: boolean;
@@ -286,10 +285,7 @@ export function ServiceUpdateModal({
                 <div className="mt-2 text-xs text-blue-700">
                   <div className="flex items-center gap-2 flex-wrap">
                     {selectedAddress.verified && (
-                      <span className="bg-green-100 text-green-700 px-1.5 py-0.5 rounded">✓ {verificationLabel(selectedAddress)}</span>
-                    )}
-                    {verificationNote(selectedAddress) && (
-                      <span>{addressSourceLabel(selectedAddress.source)}: {verificationNote(selectedAddress)}</span>
+                      <span className="bg-green-100 text-green-700 px-1.5 py-0.5 rounded">✓ Doğrulanmış</span>
                     )}
                     {selectedAddress.canApply21_2 && (
                       <span className="bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded">TK 21/2</span>

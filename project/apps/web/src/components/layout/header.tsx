@@ -7,7 +7,6 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
-import { clientIdentityNo } from "@/lib/client-display";
 
 const mobileNavigation = [
   { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
@@ -98,7 +97,7 @@ export function Header() {
           url: `/clients?search=${encodeURIComponent(searchQuery)}&limit=5`,
           map: (c: any): SearchResult => ({
             type: 'client', id: c.id, title: c.displayName || c.name,
-            subtitle: clientIdentityNo(c) ?? undefined,
+            subtitle: c.tckn || c.vkn,
           }),
         },
         {

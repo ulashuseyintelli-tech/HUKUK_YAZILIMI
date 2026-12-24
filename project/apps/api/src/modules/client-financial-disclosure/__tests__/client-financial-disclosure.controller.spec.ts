@@ -4,34 +4,25 @@ import { ForbiddenException } from '@nestjs/common';
 import { PATH_METADATA } from '@nestjs/common/constants';
 import { validate } from 'class-validator';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
-import { CASE_VIEW_SCOPE_FLAG } from '../../case/case-view-scope';
 import {
   CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG,
   CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG,
 } from '../client-financial-disclosure-activation';
 import { ClientFinancialDisclosureController } from '../client-financial-disclosure.controller';
 import { ClientFinancialDisclosureWriterService } from '../client-financial-disclosure-writer.service';
-import {
-  CancelClientFinancialDisclosureDto,
-  CloseClientFinancialDisclosureSendDto,
-  RequestDisclosureContentApprovalDto,
-} from '../dto/client-financial-disclosure.dto';
+import { RequestDisclosureContentApprovalDto } from '../dto/client-financial-disclosure.dto';
 
 const TENANT_ID = 'tenant-1';
 const ACTOR_ID = 'user-1';
 const VERSION_ID = 'version-1';
 
-function buildController(caseViewScope?: { caseRowFilter: jest.Mock }) {
+function buildController() {
   const writer = { createCorrectionVersion: jest.fn().mockResolvedValue({
     disclosureId: 'root-1', versionId: 'version-2', version: 2, status: 'DRAFT', replayed: false,
-  }), createReissueVersion: jest.fn().mockResolvedValue({
-    disclosureId: 'root-1', versionId: 'version-3', version: 3, status: 'DRAFT', replayed: false,
-    snapshotHash: 'INTERNAL-HASH', sourceFingerprint: 'INTERNAL-FINGERPRINT',
   }) };
   const approval = {
     requestOfficeApproval: jest.fn().mockResolvedValue({ status: 'OFFICE_APPROVAL_PENDING' }),
     completeOfficeApproval: jest.fn().mockResolvedValue({ status: 'OFFICE_APPROVED' }),
-    reconcileConsumedOfficeApproval: jest.fn().mockResolvedValue({ status: 'OFFICE_APPROVED' }),
     requestContentApproval: jest.fn().mockResolvedValue({ status: 'CONTENT_APPROVAL_PENDING' }),
     completeContentApproval: jest.fn().mockResolvedValue({ status: 'CONTENT_APPROVED' }),
   };
@@ -41,8 +32,6 @@ function buildController(caseViewScope?: { caseRowFilter: jest.Mock }) {
     retrySend: jest.fn().mockResolvedValue({ status: 'SEND_PENDING' }),
     reversePublishedVersion: jest.fn().mockResolvedValue({ status: 'REVERSED' }),
     supersedePublishedVersion: jest.fn().mockResolvedValue({ status: 'SUPERSEDED' }),
-    cancelUnsentVersion: jest.fn().mockResolvedValue({ status: 'CANCELLED' }),
-    closeClaimedSend: jest.fn().mockResolvedValue({ status: 'CANCELLED', mayHaveReachedClient: true }),
   };
   const office = {
     getRecipientSelection: jest.fn().mockResolvedValue({ surface: 'OFFICE_RECIPIENT_SELECTION', options: [], selectedRecipient: null }),
@@ -63,7 +52,7 @@ function buildController(caseViewScope?: { caseRowFilter: jest.Mock }) {
       approval as any,
       publication as any,
       office as any,
-      caseViewScope as any,
+      undefined,
       writer as any,
     ),
     approval,
@@ -319,136 +308,6 @@ describe('CODEX-CLIENT-X2-B05 — Financial Disclosure HTTP adapter', () => {
     ).rejects.toMatchObject({ response: { code: 'DISCLOSURE_WRITE_NOT_ENABLED' } });
     expect(publication.beginSend).not.toHaveBeenCalled();
     expect(publication.dispatchAndPublish).not.toHaveBeenCalled();
-  });
-
-  it('F09 PR-3 iptal: JWT kiracı / kişi, sürüm, gerekçe ve beklenen durum yayın servisine aynen taşınır', async () => {
-    const { controller, publication } = buildController();
-    const result = await controller.cancel(TENANT_ID, ACTOR_ID, VERSION_ID, { reason: 'Vazgeçildi', expectedStatus: 'OFFICE_APPROVED' });
-    expect(publication.cancelUnsentVersion).toHaveBeenCalledWith({
-      tenantId: TENANT_ID, disclosureVersionId: VERSION_ID, actorUserId: ACTOR_ID, reason: 'Vazgeçildi', expectedStatus: 'OFFICE_APPROVED',
-    });
-    expect(result).toEqual({ status: 'CANCELLED' });
-  });
-
-  it('F09 PR-3 iptal: yayın bayrağı kapalıyken çalışır; yazım bayrağı kapalıyken servise ulaşmadan reddedilir', async () => {
-    const { controller, publication } = buildController();
-    process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'false';
-    await controller.cancel(TENANT_ID, ACTOR_ID, VERSION_ID, { reason: 'Vazgeçildi', expectedStatus: 'DRAFT' });
-    expect(publication.cancelUnsentVersion).toHaveBeenCalledTimes(1);
-
-    delete process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG];
-    expect(() => controller.cancel('secret-tenant', ACTOR_ID, 'secret-version', { reason: 'Vazgeçildi', expectedStatus: 'DRAFT' }))
-      .toThrow(ForbiddenException);
-    expect(publication.cancelUnsentVersion).toHaveBeenCalledTimes(1);
-  });
-
-  it('F09 PR-3 iptal DTO: gerekçe zorunlu (boş / yalnız boşluk / 501 karakter ret) ve beklenen durum yalnız iptal edilebilir durumlardan biri', async () => {
-    const invalid = async (reason: unknown, expectedStatus: unknown) => {
-      const dto = new CancelClientFinancialDisclosureDto();
-      Object.assign(dto, { reason, expectedStatus });
-      return (await validate(dto)).map((error) => error.property);
-    };
-    expect(await invalid('Vazgeçildi', 'DRAFT')).toEqual([]);
-    expect(await invalid('g'.repeat(500), 'SEND_PENDING')).toEqual([]);
-    for (const reason of ['', '   ', '\n\t', 'g'.repeat(501), undefined, 7]) {
-      expect(await invalid(reason, 'DRAFT')).toEqual(['reason']);
-    }
-    for (const status of ['SEND_FAILED', 'PUBLISHED', 'SUPERSEDED', 'REVERSED', 'CANCELLED', '', undefined]) {
-      expect(await invalid('Vazgeçildi', status)).toEqual(['expectedStatus']);
-    }
-  });
-
-  it('F09 K1 gönderimi kapatma: girdi yayın servisine aynen taşınır, hiçbir gönderim komutu çağrılmaz; yayın bayrağından bağımsız, yazım bayrağına bağlı', async () => {
-    const { controller, publication } = buildController();
-    process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'false';
-    const result = await controller.closeSend(TENANT_ID, ACTOR_ID, VERSION_ID, { reason: 'Yanıt alınamadı', expectedStatus: 'SEND_FAILED' });
-    expect(publication.closeClaimedSend).toHaveBeenCalledWith({
-      tenantId: TENANT_ID, disclosureVersionId: VERSION_ID, actorUserId: ACTOR_ID, reason: 'Yanıt alınamadı', expectedStatus: 'SEND_FAILED',
-    });
-    expect(result).toEqual({ status: 'CANCELLED', mayHaveReachedClient: true });
-    for (const send of [publication.beginSend, publication.retrySend, publication.dispatchAndPublish]) expect(send).not.toHaveBeenCalled();
-
-    delete process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG];
-    expect(() => controller.closeSend('secret-tenant', ACTOR_ID, 'secret-version', { reason: 'Yanıt alınamadı', expectedStatus: 'SEND_FAILED' }))
-      .toThrow(ForbiddenException);
-    expect(publication.closeClaimedSend).toHaveBeenCalledTimes(1);
-  });
-
-  it('F09 K1 gönderimi kapatma DTO: gerekçe kuralları iptal ile aynı; beklenen durum yalnız gönderim durumlarından biri', async () => {
-    const invalid = async (reason: unknown, expectedStatus: unknown) => {
-      const dto = new CloseClientFinancialDisclosureSendDto();
-      Object.assign(dto, { reason, expectedStatus });
-      return (await validate(dto)).map((error) => error.property);
-    };
-    for (const status of ['SEND_PENDING', 'SEND_FAILED']) expect(await invalid('g'.repeat(500), status)).toEqual([]);
-    for (const reason of ['', '   ', '\n\t', 'g'.repeat(501), undefined, 7]) expect(await invalid(reason, 'SEND_FAILED')).toEqual(['reason']);
-    for (const status of ['DRAFT', 'CONTENT_APPROVED', 'PUBLISHED', 'SUPERSEDED', 'REVERSED', 'CANCELLED', '', undefined]) {
-      expect(await invalid('Yanıt alınamadı', status)).toEqual(['expectedStatus']);
-    }
-  });
-
-  it('F09 PR-3 yeni bildirim: JWT kiracı / kişi, müvekkil, sürüm ve dosya süzgeci yazara taşınır; yanıt iç alan taşımaz', async () => {
-    const { controller, writer } = buildController();
-    const result = await controller.createReissue(TENANT_ID, ACTOR_ID, 'client-1', VERSION_ID);
-    expect(writer.createReissueVersion).toHaveBeenCalledWith({
-      tenantId: TENANT_ID, actorUserId: ACTOR_ID, clientId: 'client-1', disclosureVersionId: VERSION_ID, caseFilter: undefined,
-    });
-    expect(result).toEqual({ disclosureId: 'root-1', disclosureVersionId: 'version-3', version: 3, status: 'DRAFT', replayed: false });
-
-    process.env[CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG] = 'false';
-    await expect(controller.createReissue(TENANT_ID, ACTOR_ID, 'client-1', VERSION_ID)).rejects.toBeInstanceOf(ForbiddenException);
-    expect(writer.createReissueVersion).toHaveBeenCalledTimes(1);
-  });
-
-  describe('F09 K10 — yazım uçları dosya görünüm kapsamını servise taşır', () => {
-    type Built = ReturnType<typeof buildController>;
-    const WRITES: ReadonlyArray<[string, (c: Built['controller']) => unknown, (b: Built) => jest.Mock[]]> = [
-      ['request-office-approval', (c) => c.requestOfficeApproval(TENANT_ID, ACTOR_ID, VERSION_ID), (b) => [b.approval.requestOfficeApproval]],
-      ['complete-office-approval', (c) => c.completeOfficeApproval(TENANT_ID, ACTOR_ID, VERSION_ID, {}), (b) => [b.approval.completeOfficeApproval]],
-      ['reconcile-consumed-office-approval', (c) => c.reconcileConsumedOfficeApproval(TENANT_ID, ACTOR_ID, VERSION_ID),
-        (b) => [b.approval.reconcileConsumedOfficeApproval]],
-      ['request-content-approval', (c) => c.requestContentApproval(TENANT_ID, ACTOR_ID, VERSION_ID, { approvedRecipientEmail: 'a@example.test' }),
-        (b) => [b.approval.requestContentApproval]],
-      ['complete-content-approval', (c) => c.completeContentApproval(TENANT_ID, ACTOR_ID, VERSION_ID), (b) => [b.approval.completeContentApproval]],
-      ['publish', (c) => c.publish(TENANT_ID, ACTOR_ID, VERSION_ID), (b) => [b.publication.beginSend, b.publication.dispatchAndPublish]],
-      ['retry-publication', (c) => c.retryPublication(TENANT_ID, ACTOR_ID, VERSION_ID), (b) => [b.publication.retrySend, b.publication.dispatchAndPublish]],
-      ['cancel', (c) => c.cancel(TENANT_ID, ACTOR_ID, VERSION_ID, { reason: 'Vazgeçildi', expectedStatus: 'DRAFT' }), (b) => [b.publication.cancelUnsentVersion]],
-      ['close-send', (c) => c.closeSend(TENANT_ID, ACTOR_ID, VERSION_ID, { reason: 'Yanıt alınamadı', expectedStatus: 'SEND_FAILED' }), (b) => [b.publication.closeClaimedSend]],
-      ['reverse', (c) => c.reverse(TENANT_ID, ACTOR_ID, VERSION_ID, { correctionReason: 'Gerekçe' }), (b) => [b.publication.reversePublishedVersion]],
-      ['supersede', (c) => c.supersede(TENANT_ID, ACTOR_ID, VERSION_ID, { supersedingVersionId: 'version-2', correctionReason: 'Gerekçe' }),
-        (b) => [b.publication.supersedePublishedVersion]],
-    ];
-    const FILTER = { tenantId: TENANT_ID, AND: [{ createdById: ACTOR_ID }] };
-    const original = process.env[CASE_VIEW_SCOPE_FLAG];
-    beforeEach(() => { process.env[CASE_VIEW_SCOPE_FLAG] = 'true'; });
-    afterEach(() => {
-      if (original === undefined) delete process.env[CASE_VIEW_SCOPE_FLAG];
-      else process.env[CASE_VIEW_SCOPE_FLAG] = original;
-    });
-
-    it.each(WRITES)('%s: JWT aktörünün dosya süzgeci servis girdisindedir', async (_name, run, targets) => {
-      const scope = { caseRowFilter: jest.fn().mockResolvedValue(FILTER) };
-      const built = buildController(scope);
-      await run(built.controller);
-      expect(scope.caseRowFilter).toHaveBeenCalledWith(TENANT_ID, ACTOR_ID);
-      for (const target of targets(built)) {
-        expect(target).toHaveBeenCalledTimes(1);
-        expect(target).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT_ID, caseFilter: FILTER }));
-      }
-    });
-
-    it.each(WRITES)('%s: kapsam bayrağı açık ama kapsam servisi yoksa 403; servise ulaşılmaz', async (_name, run, targets) => {
-      const built = buildController();
-      await expect(run(built.controller)).rejects.toMatchObject({ status: 403, response: { code: 'CASE_VIEW_SCOPE_UNRESOLVED' } });
-      for (const target of targets(built)) expect(target).not.toHaveBeenCalled();
-    });
-
-    it.each(WRITES)('%s: kapsam bayrağı kapalıyken süzgeç taşınmaz (bugünkü davranış)', async (_name, run, targets) => {
-      process.env[CASE_VIEW_SCOPE_FLAG] = 'false';
-      const built = buildController();
-      await run(built.controller);
-      for (const target of targets(built)) expect(target.mock.calls[0][0].caseFilter).toBeUndefined();
-    });
   });
 
   it('DTO validation serbest içerik/konu yüzeyi olmadan geçersiz e-postayı reddeder', async () => {

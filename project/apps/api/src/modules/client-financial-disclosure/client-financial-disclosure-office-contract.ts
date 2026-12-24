@@ -32,9 +32,7 @@ export type OfficeDisclosureDeliveryState =
   | 'FAILED_RETRY_AVAILABLE'
   | 'RECONCILIATION_REQUIRED'
   | 'PROVIDER_ACCEPTED'
-  | 'PUBLISHED'
-  // F09 K1: gönderim denendi ve gerekçeyle kapatıldı. `NOT_REQUESTED` (hiç gönderilmedi) ile karışmaz.
-  | 'SEND_CLOSED';
+  | 'PUBLISHED';
 
 export interface OfficeDisclosureActionCapabilities {
   readonly canRequestOfficeApproval: boolean;
@@ -48,17 +46,6 @@ export interface OfficeDisclosureActionCapabilities {
   readonly canReverse: boolean;
   readonly canSupersede: boolean;
   readonly canCreateCorrection?: boolean;
-  /**
-   * F09 R03 PR-3 (tercih 1) — "Vazgeç / iptal et" GÖRÜNÜRLÜK bayrağı: onaycı yeterliliği + iptal edilebilir durum
-   * + gönderimi sahiplenilmemiş. Nihai kapı komut yolundadır (kesin retten sonra yeniden deneme için serbest
-   * bırakılmış gönderim liste ve geçmişte ayırt edilmez; komut onu 409 ile reddeder. Detayda ayırt edilir: `false`).
-   */
-  readonly canCancel?: boolean;
-  /**
-   * F09 R03 PR-3 (tercih 2) — "Yeni bildirim hazırla" GÖRÜNÜRLÜK bayrağı: hazırlama yeterliliği + sürüm kökün
-   * kapanmış (iptal / geri alınmış) SON sürümü + kökte açık ya da yayımlanmış sürüm yok.
-   */
-  readonly canPrepareNew?: boolean;
 }
 
 export interface OfficeDisclosureSummary {
@@ -76,10 +63,6 @@ export interface OfficeDisclosureSummary {
   readonly publishedAt: string | null;
   readonly isCurrentEffective: boolean;
   readonly actions: OfficeDisclosureActionCapabilities;
-  /** F09 K1 — `CANCELLED` sürüm iptal edilmedi, gönderimi kapatıldı. Yalnız doğruyken bulunur. */
-  readonly sendClosed?: true;
-  /** F09 Y-37 — `SEND_FAILED` ama teslim edilmediği kanıtlı değil (`RECONCILIATION_REQUIRED`). Yalnız doğruyken bulunur. */
-  readonly deliveryUnverified?: true;
 }
 
 export interface OfficeDisclosureListSurface {
@@ -105,30 +88,6 @@ export interface OfficeDisclosureDeliveryEvidence {
   readonly publishedAt: string | null;
 }
 
-/**
- * F09 R03 PR-1 (tercih 5) — sürümün dayandığı kaynağın OKUMA ANINDAKİ hâli. Kalıcı bir alan DEĞİLDİR; her
- * okumada yeniden türetilir. `CHANGED`: dağıtım artık POSTED değil, tahsilat artık CONFIRMED değil ya da kaynak
- * parmak izi sürümde kayıtlı değerden farklı. Kaynak kimliği, durumu ve parmak izi yüzeye ÇIKMAZ.
- */
-export type OfficeDisclosureSourceStatus = 'CURRENT' | 'CHANGED';
-
-/**
- * F09 K1 / K2 — gönderimin kapatılma durumu (yalnız ofis detayında). Kapatma yayın işlemlerinden ayrı bir karar olduğu
- * için `actions` içinde DEĞİLDİR. Hata kodu, sağlayıcı kimliği ve kapatma gerekçesi yüzeye çıkmaz.
- */
-export interface OfficeDisclosureSendClosure {
-  /**
-   * `AVAILABLE`: gerekçeyle kapatılabilir. `SEND_IN_PROGRESS`: sağlayıcı çağrısı sürüyor olabilir; `availableAt` anından
-   * sonra kapatılabilir. `PROVIDER_ACCEPTED`: sağlayıcı kabul etti, kapatılamaz (K2). `CLOSED`: kapatıldı.
-   */
-  readonly state: 'AVAILABLE' | 'SEND_IN_PROGRESS' | 'PROVIDER_ACCEPTED' | 'CLOSED';
-  /** GÖRÜNÜRLÜK bayrağı (onaycı yeterliliği + yazım kapısı); nihai kapı komut yolundadır. */
-  readonly canClose: boolean;
-  readonly availableAt: string | null;
-  /** E-posta müvekkile ulaşmış olabilir mi? Yalnız kesin reddi kanıtlı gönderimde `false`. */
-  readonly mayHaveReachedClient: boolean;
-}
-
 export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly lines: readonly OfficeDisclosureLine[];
   readonly approval: OfficeDisclosureApprovalState;
@@ -138,19 +97,6 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly correctionReason: string | null;
   readonly reversedAt: string | null;
   readonly cancelledAt: string | null;
-  /**
-   * Yalnız ofis detayında; liste, geçmiş ve portal yüzeylerinde YOKTUR. Yerine geçilmiş, geri alınmış ya da
-   * iptal edilmiş sürümde hesaplanmaz (`null`).
-   */
-  readonly sourceStatus: OfficeDisclosureSourceStatus | null;
-  /** F09 K1 — kapatılacak bir gönderim yoksa (hiç gönderilmemiş, yayımlanmış, iptal edilmiş) `null`. */
-  readonly sendClosure: OfficeDisclosureSendClosure | null;
-  /**
-   * F09 K5 — yayımlanmamış düzeltmenin görünen bütün tutarları, yerine geçeceği sürümle aynı mı? Engellemeyen büro
-   * uyarısıdır: hiçbir komut okumaz; önizlemeye, mühre, e-postaya ve portala girmez. Düzeltme olmayan ya da
-   * yayımlanmış sürümde `null`.
-   */
-  readonly correctionAmountsUnchanged: boolean | null;
 }
 
 export interface OfficeDisclosureHistorySurface {
@@ -162,12 +108,8 @@ export interface OfficeDisclosureHistorySurface {
 
 export type OfficeDisclosureTimelineEventType =
   | 'VERSION_CREATED'
-  // F09 R03 PR-4: sürüm bir düzeltme taslağı olarak açıldıysa `VERSION_CREATED` yerine bu olay görünür.
-  | 'CORRECTION_DRAFT_CREATED'
   | 'OFFICE_APPROVAL_REQUESTED'
   | 'OFFICE_APPROVED'
-  // F09 R03 PR-4: içerik ve alıcı onayının istendiği an (alıcının seçildiği adım).
-  | 'CONTENT_APPROVAL_REQUESTED'
   | 'CONTENT_APPROVED'
   | 'SEND_REQUESTED'
   | 'PROVIDER_ACCEPTED'
@@ -175,9 +117,7 @@ export type OfficeDisclosureTimelineEventType =
   | 'PUBLISHED'
   | 'REVERSED'
   | 'SUPERSEDED'
-  | 'CANCELLED'
-  // F09 K1: `CANCELLED` yerine görünür (gönderim denenmişti; iptal değil, gerekçeli kapatma).
-  | 'SEND_CLOSED';
+  | 'CANCELLED';
 
 export interface OfficeDisclosureTimelineEvent {
   readonly type: OfficeDisclosureTimelineEventType;
@@ -209,7 +149,6 @@ export interface OfficeDisclosurePreparationSource {
     readonly disclosureId: string;
     readonly currentVersionId: string | null;
     readonly status: OfficeDisclosureStatus | null;
-    readonly deliveryUnverified?: true;
   } | null;
 }
 

@@ -74,11 +74,6 @@ export const clientStatementApi = {
     const response = await apiClient.post(`/client-statements/${encodeURIComponent(statementId)}/monthly-delivery/retry`);
     return response.data;
   },
-  /** F07 K14 — kapanan aylık teslimi yetkili yeniden açar: müvekkilin kayıtlı güncel adresine tek deneme; alıcı seçilemez. */
-  async reopenMonthlyDelivery(statementId: string): Promise<{ enabled: boolean; target: { outcome: string; reason?: string } | null }> {
-    const response = await apiClient.post(`/client-statements/${encodeURIComponent(statementId)}/monthly-delivery/reopen`);
-    return response.data;
-  },
   /** Dosya bazlı liste (default ACTIVE). */
   async list(caseId: string): Promise<ClientStatement[]> {
     const resp = await apiClient.get<ClientStatement[]>(`/client-statements/case/${caseId}`);
@@ -147,11 +142,4 @@ export const CLIENT_STATEMENT_LINE_LABELS: Record<string, string> = {
   CLIENT_PAYOUT_SENT: 'Müvekkile Ödeme Yapıldı',
   EXPENSE_REQUESTED: 'Müvekkilden Masraf Talep Edildi',
   CLIENT_PAYMENT: 'Masraf Tahsil Edildi',
-  ADJUST: 'Düzeltme Kaydı',
 };
-
-/** Satırın işlem adı. Y-55: masraf tahsilatının geri alınması "Düzeltme Kaydı" türünde saklanır; adı kaynağından yazılır. */
-export function clientStatementLineLabel(line: Pick<ClientStatementLine, 'lineType' | 'refType'>): string {
-  if (line.refType === 'ExpensePaymentReversal') return 'Masraf Tahsilatı Geri Alındı';
-  return CLIENT_STATEMENT_LINE_LABELS[line.lineType] ?? line.lineType;
-}

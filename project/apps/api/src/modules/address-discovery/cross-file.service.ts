@@ -2,7 +2,6 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { findOrCreateDebtorAddress } from '@/common/address-hash.util'; // RFA-006 adres dedup
-import { addressVerificationFields, AddressVerificationBasis } from '../debtor/address-verification-basis';
 
 export interface CrossFileMatch {
   caseId: string;
@@ -20,10 +19,6 @@ export interface CrossFileAddressDto {
   fullText?: string;
   source: string;
   verified: boolean;
-  /** Doğrulamanın dayanağı; doğrulanmamış adreste yok */
-  verificationBasis?: AddressVerificationBasis;
-  /** Doğrulanmamış adres borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldiyse o adresin tanımı */
-  responseOrigin?: string;
   confidenceScore?: number;
   fromCaseId: string;
   fromCaseFileNumber: string;
@@ -40,8 +35,8 @@ export class CrossFileService {
   /**
    * Aynı borçluyu diğer dosyalarda bul (TCKN/VKN bazlı)
    *
-   * F02 P3 tarama S4 (owner kararı 09.11.2026): `caseFilter` verilirse (bayrak açıkken) eşleşmeler yalnız aktöre
-   * görünen dosyalardan gelir; verilmezse davranış bugünküyle aynıdır.
+   * F02 P3 tarama S4 (owner kararı 09.11.2026): `caseFilter` verilirse (okuma uçları, bayrak açıkken) eşleşmeler yalnız aktöre
+   * görünen dosyalardan gelir; verilmezse davranış bugünküyle aynıdır (yazım yolu `copyAddressToCase` süzgeçsiz çağırır).
    */
   async findSameDebtor(tenantId: string, debtorId: string, caseFilter?: Prisma.CaseWhereInput): Promise<CrossFileMatch[]> {
     const caseScope = caseFilter ? { case: caseFilter } : {};
@@ -198,9 +193,7 @@ export class CrossFileService {
             },
           },
         },
-        // F09 Y-48: son kullanım / tebliğ bilgisi de yalnız görünen dosyalardan gelir.
         serviceHistory: {
-          ...(caseFilter ? { where: { caseDebtor: { case: caseFilter } } } : {}),
           orderBy: { actionDate: 'desc' },
           take: 1,
         },
@@ -241,7 +234,6 @@ export class CrossFileService {
         fullText: address.fullText || undefined,
         source: address.source,
         verified: address.verified,
-        ...addressVerificationFields(address),
         confidenceScore: address.confidenceScore || undefined,
         fromCaseId: fromCase.id,
         fromCaseFileNumber: fromCase.fileNumber,
@@ -256,30 +248,25 @@ export class CrossFileService {
 
   /**
    * Adresi mevcut dosyaya kopyala
-   *
-   * K-EK-09: `caseFilter` verilirse (bayrak açıkken) kaynak ve hedef borçlu aktöre görünen en az bir dosyada olmalıdır;
-   * değilse var olmayan kayıtla aynı 404 döner ve hiçbir satır yazılmaz.
    */
   async copyAddressToCase(
     tenantId: string,
     sourceAddressId: string,
     targetDebtorId: string,
-    caseFilter?: Prisma.CaseWhereInput,
   ): Promise<any> {
-    const inVisibleCase = caseFilter ? { caseDebtors: { some: { case: caseFilter } } } : {};
-
-    // Kaynak adresi al. `findUnique` bilerek: gövde kimliği tekil metin olmak zorunda (eksik / nesne kimlik süzgeç sayılmaz).
+    // Kaynak adresi al
     const sourceAddress = await this.prisma.debtorAddress.findUnique({
-      where: { id: sourceAddressId, debtor: { tenantId, ...inVisibleCase } },
+      where: { id: sourceAddressId },
+      include: { debtor: { select: { tenantId: true } } },
     });
 
-    if (!sourceAddress) {
+    if (!sourceAddress || sourceAddress.debtor.tenantId !== tenantId) {
       throw new NotFoundException('Kaynak adres bulunamadı');
     }
 
     // Hedef borçluyu doğrula
-    const targetDebtor = await this.prisma.debtor.findUnique({
-      where: { id: targetDebtorId, tenantId, ...inVisibleCase },
+    const targetDebtor = await this.prisma.debtor.findFirst({
+      where: { id: targetDebtorId, tenantId },
     });
 
     if (!targetDebtor) {
@@ -300,7 +287,6 @@ export class CrossFileService {
       fullText: sourceAddress.fullText,
       legalPriority: 'LOW', // Cross-file adresler düşük öncelikli
       verified: false, // Yeni dosyada doğrulanmamış
-      verifiedSource: addressVerificationFields(sourceAddress).responseOrigin ? sourceAddress.verifiedSource : undefined, // kime ait yanıttan geldiği kopyada da görünür
       isPrimary: false,
       notes: `Dosya ${sourceAddressId} kaynağından kopyalandı`,
       confidenceScore: Math.max((sourceAddress.confidenceScore || 0) - 20, 10), // Skor düşür

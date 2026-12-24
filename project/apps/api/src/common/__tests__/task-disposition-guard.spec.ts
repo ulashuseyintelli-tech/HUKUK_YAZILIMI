@@ -7,7 +7,7 @@
  * `apps/web/src/__tests__/task-disposition-invariants.test.ts`
  */
 
-const guard = require('../../../../../scripts/governance/task-disposition-guard.cjs');
+const guard = jest.requireActual('../../../../../scripts/governance/task-disposition-guard.cjs');
 
 type Json = Record<string, any>;
 

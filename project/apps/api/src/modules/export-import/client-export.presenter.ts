@@ -1,6 +1,5 @@
 import { maskEmail, maskIdentity, maskPhone } from '../../common/pii-mask.util';
 import { resolveClientAddress } from '../client/client-address-resolver';
-import { effectiveClientIdentityNo } from '../client/client-effective-identity';
 
 /**
  * Callers: ExportImportService.exportClientsToExcel / exportClientsToPdf.
@@ -21,8 +20,6 @@ export function presentGeneralClientExport(client: Record<string, any>) {
     tckn: mask(client.tckn, maskIdentity),
     vkn: mask(client.vkn, maskIdentity),
     identityNo: mask(client.identityNo, maskIdentity),
-    /** Listeye basılan tek numara (K-EK-20: etkin türün kimliği). */
-    effectiveIdentityNo: mask(effectiveClientIdentityNo(client), maskIdentity),
     phone: mask(client.phone, maskPhone),
     email: mask(client.email, maskEmail),
     city: address.city,

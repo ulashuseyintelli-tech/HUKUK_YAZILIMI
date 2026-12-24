@@ -25,7 +25,6 @@ import { RecentCases } from '@/components/dashboard/recent-cases';
 import { FavoriteCases } from '@/components/dashboard/favorite-cases';
 import { QuickSummary } from '@/components/dashboard/quick-summary';
 import { ReminderWidget } from '@/components/reminders/reminder-widget';
-import { ViewScopeBadge } from '@/components/scope/ViewScopeBadge';
 
 /**
  * GET /automation/stats yanıtından kullanılan alan. Gövde ZARFSIZDIR:
@@ -257,8 +256,6 @@ export default function DashboardPage() {
         <div>
           <h1 className="text-lg font-bold">Dashboard</h1>
           <p className="text-xs text-muted-foreground">Otomasyon durumu</p>
-          {/* K-EK-09: dosya sayaçları (istatistik kartları ve özet şeridi) dosya görünüm kapsamındadır; kapsamı sunucu yazar */}
-          <p className="text-xs text-muted-foreground">Dosya sayaçları <ViewScopeBadge area="cases" /></p>
         </div>
         <div className="flex items-center gap-2">
           <button

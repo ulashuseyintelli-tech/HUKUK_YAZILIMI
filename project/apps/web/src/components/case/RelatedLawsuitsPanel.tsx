@@ -284,7 +284,7 @@ export function RelatedLawsuitsPanel({
       window.URL.revokeObjectURL(url);
     } catch (err: any) {
       console.error('Word indirilemedi:', err);
-      alert('Word dosyası indirilemedi: ' + (err.message || 'Bilinmeyen hata'));
+      alert('Word dosyası indirilemedi');
     }
   };
 

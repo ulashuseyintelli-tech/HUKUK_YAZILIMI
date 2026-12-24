@@ -121,7 +121,7 @@ export class ScenarioHarnessService {
             ...event,
             case_id: testCaseId,
             timestamp: new Date().toISOString(),
-          }, scope);
+          });
           eventsProcessed++;
         } catch (e: any) {
           errors.push(`Event ${event.event_id}: ${e.message}`);

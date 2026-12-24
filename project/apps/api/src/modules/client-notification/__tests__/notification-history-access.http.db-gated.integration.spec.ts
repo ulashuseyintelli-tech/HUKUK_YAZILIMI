@@ -180,10 +180,7 @@ dbDescribe('K17 notification history — real HTTP, authorization, projection an
   });
   it('permission does not survive inactive profile/account or tenant change; reads create no grant/audit/history rows', async () => {
     const a = await actor('staff'); await grant(a.userId);
-    // Y-65: yalnız bu testin iki bürosu sayılır; aynı veritabanındaki başka dosyanın satırları sonucu değiştirmez.
-    const own = { where: { tenantId: { in: [tenant, foreign] } } };
-    const rows = async () => ({ notifications: await db.clientNotification.count(own), grants: await db.permissionGrant.count(own), audits: await db.auditLog.count(own) });
-    const before = await rows();
+    const before = { notifications: await db.clientNotification.count(), grants: await db.permissionGrant.count(), audits: await db.auditLog.count() };
     expect((await get(a.userId).expect(200)).body).toHaveLength(4);
     await db.staffMember.update({ where: { id: a.staffId }, data: { isActive: false } });
     expect((await get(a.userId).expect(200)).body).toEqual([]);
@@ -193,7 +190,7 @@ dbDescribe('K17 notification history — real HTTP, authorization, projection an
     await db.user.update({ where: { id: a.userId }, data: { isActive: true, tenantId: foreign } });
     expect((await history.read(tenant, a.userId, { kind: 'client', id: client })).items).toEqual([]);
     expect((await get(a.userId).expect(200)).body).toEqual([]);
-    expect(await rows()).toEqual(before);
+    expect({ notifications: await db.clientNotification.count(), grants: await db.permissionGrant.count(), audits: await db.auditLog.count() }).toEqual(before);
   });
   it.each(['RESPONSIBLE', 'ASSIGNED', 'ASSISTANT', 'INTERN'])('case-lawyer role %s follows the current canonical assignment allowlist', async role => {
     const a = await actor('lawyer'); await assignLawyer(a, role);

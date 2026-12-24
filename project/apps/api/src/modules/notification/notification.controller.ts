@@ -33,12 +33,6 @@ export class NotificationController {
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
-  /** K-EK-09: kendi kimliğiyle yazılan bildirimin dosyası kayıttan çözülür (bayrak kapalı → undefined, ek sorgu yok). */
-  private caseVisibility(tenantId: string, actorUserId?: string) {
-    const viewScope = requireCaseViewScope(this.caseViewScope);
-    return viewScope ? (caseId: string) => viewScope.isCaseVisible(tenantId, actorUserId, caseId) : undefined;
-  }
-
   // Dosya için tebligatları getir
   @Get("case/:caseId")
   @CaseViewScoped() // F02 P3 tarama S5–S7: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
@@ -48,7 +42,6 @@ export class NotificationController {
 
   // Ödeme emri tebligatı oluştur
   @Post("case/:caseId/payment-order")
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok aynı 404)
   async createPaymentOrder(
     @CurrentUser("tenantId") tenantId: string,
     @Param("caseId") caseId: string,
@@ -62,19 +55,18 @@ export class NotificationController {
   async updateStatus(
     @CurrentUser("tenantId") tenantId: string,
     @Param("id") id: string,
-    @Body() body: { status: NotificationStatus; deliveredAt?: string; errorMessage?: string },
-    @CurrentUser("id") actorUserId?: string
+    @Body() body: { status: NotificationStatus; deliveredAt?: string; errorMessage?: string }
   ) {
     return this.notificationService.updateStatus(tenantId, id, body.status, {
       deliveredAt: body.deliveredAt ? new Date(body.deliveredAt) : undefined,
       errorMessage: body.errorMessage,
-    }, this.caseVisibility(tenantId, actorUserId));
+    });
   }
 
   // E-Tebligat durumu kontrol et
   @Post(":id/check-status")
-  async checkStatus(@CurrentUser("tenantId") tenantId: string, @Param("id") id: string, @CurrentUser("id") actorUserId?: string) {
-    return this.notificationService.checkETebligatStatus(tenantId, id, this.caseVisibility(tenantId, actorUserId));
+  async checkStatus(@CurrentUser("tenantId") tenantId: string, @Param("id") id: string) {
+    return this.notificationService.checkETebligatStatus(tenantId, id);
   }
 
   // Ödeme süresi bilgisi
@@ -86,7 +78,6 @@ export class NotificationController {
 
   // SMS gönder
   @Post("case/:caseId/sms")
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok aynı 404)
   async sendSMS(
     @CurrentUser("id") userId: string,
     @CurrentUser("tenantId") tenantId: string,
@@ -106,7 +97,6 @@ export class NotificationController {
 
   // Email gönder
   @Post("case/:caseId/email")
-  @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok aynı 404)
   async sendEmail(
     @CurrentUser("id") userId: string,
     @CurrentUser("tenantId") tenantId: string,

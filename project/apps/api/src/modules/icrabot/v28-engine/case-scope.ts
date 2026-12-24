@@ -23,7 +23,7 @@
  *   controller bu kapsami uretemez (bkz. `tenantScopeFromRequestUser`).
  */
 import { NotFoundException } from '@nestjs/common';
-import { isCaseVisibleInScope, OutboxScope } from './outbox-scope';
+import { OutboxScope } from './outbox-scope';
 
 /** `Case` sahiplik sorgusu icin gereken minimal Prisma yuzeyi. */
 export interface CaseScopeReader {
@@ -79,7 +79,6 @@ export async function isCaseInScope(
 ): Promise<boolean> {
   if (scope.kind === 'platform') return true;
   if (typeof caseId !== 'string' || caseId.length === 0) return false;
-  if (!isCaseVisibleInScope(caseId, scope)) return false; // K-EK-09: kullanıcının görmediği dosya = kapsam dışı
 
   const owned = await client.case.findFirst({
     where: { id: caseId, tenantId: scope.tenantId },
@@ -122,5 +121,5 @@ export async function filterCaseIdsInScope(
   });
 
   const ownedIds = new Set(owned.map((c) => c.id));
-  return unique.filter((id) => ownedIds.has(id) && isCaseVisibleInScope(id, scope));
+  return unique.filter((id) => ownedIds.has(id));
 }

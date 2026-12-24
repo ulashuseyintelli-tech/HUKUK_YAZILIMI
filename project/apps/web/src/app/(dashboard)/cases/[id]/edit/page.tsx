@@ -1,12 +1,10 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
-import { statusApprovalPendingMessage } from "@/lib/guarded-edge";
+import { useState, useEffect } from "react";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import { useRouter, useParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Save, Loader2, AlertCircle, Check } from "lucide-react";
-import { isDefiniteRefusal, toActionErrorMessage } from "@/lib/action-error";
 import { api } from "@/lib/api";
 import { CASE_STATUS_OPTIONS } from "@/lib/case-statuses";
 
@@ -59,16 +57,12 @@ export default function EditCasePage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
   const [caseData, setCaseData] = useState<CaseData | null>(null);
   const [originalStatus, setOriginalStatus] = useState<string | undefined>(undefined);
   // P3-2C-FE: edit-form statü değişimini guarded-edge consumer ile sar (flag OFF → modal hiç açılmaz, davranış değişmez).
   const { run: runGuardedStatus, modal: guardedStatusModal } = useGuardedAction();
   const [executionOffices, setExecutionOffices] = useState<ExecutionOffice[]>([]);
   const [selectedCity, setSelectedCity] = useState("");
-  const [savedOffice, setSavedOffice] = useState({ id: "", city: "" }); // Y-67: kayıtlı daire ve ili
-  const [officeError, setOfficeError] = useState<string | null>(null);
-  const officeSelectRef = useRef<HTMLSelectElement>(null);
 
   useEffect(() => {
     loadData();
@@ -88,10 +82,10 @@ export default function EditCasePage() {
       setExecutionOffices(officesRes.data?.data || []);
       
       // İcra dairesinin ilini bul
-      const office = (officesRes.data?.data || []).find((o: ExecutionOffice) => o.id === data.executionOfficeId);
-      setSelectedCity(office?.city ?? "");
-      setSavedOffice({ id: data.executionOfficeId ?? "", city: office?.city ?? "" });
-      setOfficeError(null);
+      if (data.executionOfficeId) {
+        const office = (officesRes.data?.data || []).find((o: ExecutionOffice) => o.id === data.executionOfficeId);
+        if (office) setSelectedCity(office.city);
+      }
     } catch (err: any) {
       setError(err.message || "Veri yüklenemedi");
     } finally {
@@ -103,20 +97,9 @@ export default function EditCasePage() {
     e.preventDefault();
     if (!caseData) return;
 
-    // Y-67: il değişip daire seçilmediyse ya da kayıtlı daire boşaltıldıysa kaydedilmez; formdaki öteki alanlar durur.
-    if (!caseData.executionOfficeId && (savedOffice.id || selectedCity !== savedOffice.city)) {
-      setError(null);
-      setNotice(null);
-      setOfficeError(`Değişiklikler kaydedilmedi. ${selectedCity && selectedCity !== savedOffice.city ? "Yeni ile ait icra dairesini seçin." : "İcra dairesini seçin."}`);
-      officeSelectRef.current?.focus();
-      return;
-    }
-
-    let otherFieldsSaved = false; // K-EK-04: hata iletisi neyin kaydedildiğini söyler
     try {
       setSaving(true);
       setError(null);
-      setNotice(null);
       
       // P3-2B-2: statü DEĞİŞMİŞSE kör PUT'tan çıkar, kanonik /case-status route'una gönder (önce edit, sonra statü).
       const statusChanged = (caseData.caseStatus || undefined) !== (originalStatus || undefined);
@@ -131,8 +114,6 @@ export default function EditCasePage() {
         notes: caseData.notes,
         ...(statusChanged ? {} : { caseStatus: caseData.caseStatus }),
       });
-      otherFieldsSaved = true;
-      setSavedOffice({ id: caseData.executionOfficeId ?? "", city: selectedCity });
 
       if (statusChanged && caseData.caseStatus) {
         // P3-2C-FE: kanonik statü değişimi guarded-edge consumer ile sarıldı. Flag OFF → run normal {ok}, modal açılmaz.
@@ -144,29 +125,14 @@ export default function EditCasePage() {
         if (result.status === "cancelled") {
           return; // finally setSaving(false) çalışır; formda kalır
         }
-        if (result.status === "approval_pending") {
-          // Öteki alanlar PUT ile yazıldı, statü yazılmadı: başarı ekranına geçme, alanı kayıtlı değere döndür.
-          setCaseData((prev) => (prev ? { ...prev, caseStatus: originalStatus } : prev));
-          setNotice(`Diğer değişiklikler kaydedildi. ${statusApprovalPendingMessage(result.envelope)}`);
-          return;
-        }
       }
 
       setSuccess(true);
       setTimeout(() => {
         router.push(`/cases/${caseId}`);
       }, 1000);
-    } catch (err) {
-      const reason = toActionErrorMessage(err, "Lütfen tekrar deneyin.");
-      if (otherFieldsSaved && !isDefiniteRefusal(err)) {
-        await loadData(); // yanıt gelmedi: statü yazılmış olabilir, form kayıtlı değeri gösterir
-        setError("Diğer değişiklikler kaydedildi; statünün değişip değişmediği doğrulanamadı. Formdaki statüyü kontrol edin.");
-      } else if (otherFieldsSaved) {
-        setCaseData((prev) => (prev ? { ...prev, caseStatus: originalStatus } : prev));
-        setError(`Diğer değişiklikler kaydedildi; statü değişmedi. ${reason}`);
-      } else {
-        setError(`Değişiklikler kaydedilmedi. ${reason}`);
-      }
+    } catch (err: any) {
+      setError(err.message || "Kaydetme başarısız");
     } finally {
       setSaving(false);
     }
@@ -223,16 +189,6 @@ export default function EditCasePage() {
         <div className="bg-green-50 text-green-700 p-4 rounded-lg mb-6 flex items-center gap-2">
           <Check className="h-5 w-5" />
           Değişiklikler kaydedildi, yönlendiriliyorsunuz...
-        </div>
-      )}
-
-      {notice && (
-        <div role="status" className="bg-amber-50 text-amber-800 p-4 rounded-lg mb-6 flex items-center gap-2">
-          <AlertCircle className="h-5 w-5" />
-          <span>
-            {notice}{" "}
-            <Link href="/office-approvals?view=mine" className="underline">Taleplerim</Link>
-          </span>
         </div>
       )}
 
@@ -309,13 +265,11 @@ export default function EditCasePage() {
           <h3 className="font-semibold mb-4">İcra Dairesi</h3>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label htmlFor="execution-office-city" className="block text-sm font-medium mb-1">İl</label>
+              <label className="block text-sm font-medium mb-1">İl</label>
               <select
-                id="execution-office-city"
                 value={selectedCity}
                 onChange={(e) => {
                   setSelectedCity(e.target.value);
-                  setOfficeError(null);
                   updateField('executionOfficeId', '');
                 }}
                 className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary"
@@ -327,17 +281,10 @@ export default function EditCasePage() {
               </select>
             </div>
             <div>
-              <label htmlFor="execution-office" className="block text-sm font-medium mb-1">İcra Dairesi</label>
+              <label className="block text-sm font-medium mb-1">İcra Dairesi</label>
               <select
-                id="execution-office"
-                ref={officeSelectRef}
-                aria-invalid={!!officeError}
-                aria-describedby={officeError ? 'execution-office-error' : undefined}
                 value={caseData.executionOfficeId || ''}
-                onChange={(e) => {
-                  updateField('executionOfficeId', e.target.value);
-                  setOfficeError(null);
-                }}
+                onChange={(e) => updateField('executionOfficeId', e.target.value)}
                 className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary"
                 disabled={!selectedCity}
               >
@@ -346,7 +293,6 @@ export default function EditCasePage() {
                   <option key={office.id} value={office.id}>{office.name}</option>
                 ))}
               </select>
-              {officeError && <p id="execution-office-error" role="alert" className="mt-1 text-sm text-red-700">{officeError}</p>}
             </div>
           </div>
         </div>

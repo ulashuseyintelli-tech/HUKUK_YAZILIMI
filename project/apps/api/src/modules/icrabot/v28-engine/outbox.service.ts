@@ -373,12 +373,6 @@ export class OutboxService {
     });
   }
 
-  /** K-EK-09: kapsamdaki kuyruk satırlarında geçen dosya kimlikleri (görünür dosya süzgecinin girdisi). */
-  async getCaseIds(scope: OutboxScope): Promise<string[]> {
-    const rows = await (this.prisma as any).icrabotOutboxAction.groupBy({ by: ['caseId'], where: outboxScopeWhere(scope) });
-    return rows.map((row: { caseId: string }) => row.caseId);
-  }
-
   /**
    * Outbox istatistiklerini döner
    */

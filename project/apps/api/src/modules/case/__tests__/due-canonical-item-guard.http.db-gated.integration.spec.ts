@@ -14,7 +14,6 @@ import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { ClaimItemModule } from '../../claim-item/claim-item.module';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
-import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { resolveDormantNumericInterestProjection } from '../../uyap/numeric-interest-projection.adapter';
 import { CaseModule } from '../case.module';
 import { CASE_VIEW_SCOPE_FLAG } from '../case-view-scope';
@@ -133,17 +132,15 @@ describeWithDisposableDb('Due yazım yolu bağlı kanonik kalemi korur — HTTP 
         versionHash: `due-guard-${suffix}`,
       },
     });
-    // B03-b: onaya giden taraflar kimliği kanıtlı kişi olmalı (kartta geçerli TCKN); numaralar üretilmiştir.
-    let kisi = 0;
     const mkLawyer = async (key: string, role: 'USER' | 'ADMIN' | 'VIEWER', rank: 'LAWYER' | 'AUTHORIZED' | 'PARTNER') => {
       const user = await prisma.user.create({ data: { tenantId, email: `dg-${key}-${suffix}@example.test`, name: 'Sentetik', surname: key, role } });
-      const lawyer = await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: user.id, name: 'Sentetik', surname: key, lawyerRank: rank, tckn: syntheticTckn(++kisi) } });
+      const lawyer = await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: user.id, name: 'Sentetik', surname: key, lawyerRank: rank } });
       return { userId: user.id, lawyerId: lawyer.id };
     };
     const mkStaff = async (key: string, canSeeFinance: boolean) => {
       const user = await prisma.user.create({ data: { tenantId, email: `dg-${key}-${suffix}@example.test`, name: 'Sentetik', surname: key, role: 'USER' } });
       const staff = await prisma.staffMember.create({
-        data: { tenantId, officeId: office.id, userId: user.id, firstName: 'Sentetik', lastName: key, staffType: 'SEKRETER', canSeeFinance, tckn: syntheticTckn(++kisi) },
+        data: { tenantId, officeId: office.id, userId: user.id, firstName: 'Sentetik', lastName: key, staffType: 'SEKRETER', canSeeFinance },
       });
       return { userId: user.id, staffMemberId: staff.id };
     };
@@ -346,12 +343,14 @@ describeWithDisposableDb('Due yazım yolu bağlı kanonik kalemi korur — HTTP 
       },
     );
 
-    it('mevcut giriş kuralları aynen: uyumsuz para birimi ve Due ucundan "faiz işler" 400; hiçbir kayıt değişmez', async () => {
+    it('mevcut giriş kuralları aynen: para birimi değişikliği (yayın hattı: FR-7 yok → yüksek etkili 409) ve Due ucundan "faiz işler" 400; hiçbir kayıt değişmez', async () => {
       const f = await fixture('parabirimi');
       await approveAccrues(f);
+      // R5D yayin hatti uyarlamasi: #3290 (FR-7 dosya para birimi kabulu) bu hatta yok; para birimi degisikligi bagli kalemin
+      // yuksek etkili alani olarak yazimdan ONCE 409 ile reddedilir (main'de ayni istek 400 CASE_CLAIM_CURRENCY_MISMATCH).
       await expectRejectedWithoutWrite(f, () => patch(f.duePath, f.yetkili.userId, { currency: 'USD' }), {
-        status: 400,
-        code: 'CASE_CLAIM_CURRENCY_MISMATCH',
+        status: 409,
+        code: 'DUE_CHANGE_REQUIRES_CLAIM_ITEM_APPROVAL',
       });
       // Due ucu "faiz işler" durumunu ve başlangıç dayanağını hiçbir zaman yazamaz (PR-A2 sınırı).
       await expectRejectedWithoutWrite(f, () => patch(f.duePath, f.yetkili.userId, { interestAccrualStatus: 'ACCRUES' }), { status: 400 });

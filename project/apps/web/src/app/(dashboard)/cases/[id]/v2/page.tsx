@@ -9,6 +9,8 @@ import {
   ArrowLeft,
   Loader2,
   Edit,
+  Share2,
+  Trash2,
   Copy,
   ChevronDown,
   CheckCircle2,
@@ -317,6 +319,12 @@ export default function CaseDetailV2Page() {
             </button>
             <button className="p-1.5 hover:bg-emerald-700 rounded">
               <Edit className="w-4 h-4" />
+            </button>
+            <button className="p-1.5 hover:bg-emerald-700 rounded">
+              <Share2 className="w-4 h-4" />
+            </button>
+            <button className="p-1.5 hover:bg-emerald-700 rounded">
+              <Trash2 className="w-4 h-4" />
             </button>
           </div>
         </div>

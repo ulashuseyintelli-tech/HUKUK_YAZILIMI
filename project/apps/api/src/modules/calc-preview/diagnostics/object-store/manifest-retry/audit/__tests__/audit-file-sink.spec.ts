@@ -13,6 +13,12 @@ import * as path from 'path';
 import * as os from 'os';
 
 const createTestEvent = (id: string): AuditEvent => ({
+  actionId: null,
+  outcome: null,
+  takeoverFrom: null,
+  errorCode: null,
+  errorMessage: null,
+  degradedContext: null,
   eventType: 'DLQ_RESOLVE',
   actor: 'test-user',
   requestId: `req-${id}`,

@@ -254,7 +254,7 @@ export class TimelineService {
   /**
    * Belirli bir run'a ait timeline entry'lerini döner
    */
-  async getTimelineByRun(runId: string, scope: OutboxScope): Promise<TimelineEntryResponse[]> {
+  async getTimelineByRun(runId: string, scope: OutboxScope): Promise<any[]> {
     // V28-XTEN-I02: runId cagiran-kontrollu. Run'in sahibi case kapsam disindaysa
     // (veya run hic yoksa) AYNI sonuc doner: bos liste — varlik sizintisi yok.
     const run = await (this.prisma as any).icrabotEngineRun.findUnique({
@@ -264,11 +264,10 @@ export class TimelineService {
     if (!run) return [];
     if (!(await isCaseInScope(this.prisma as any, run.caseId, scope))) return [];
 
-    const entries = await (this.prisma as any).icrabotTimelineEntry.findMany({
+    return (this.prisma as any).icrabotTimelineEntry.findMany({
       where: { runId },
       orderBy: { createdAt: 'asc' },
     });
-    return entries.map((e: any) => this.toApiFormat(e)); // Y-26: ham satırdaki BigInt sürüm JSON'a çevrilemez
   }
 
   /**

@@ -510,7 +510,6 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
     }));
     await prisma.expenseRequest.create({ data: { tenantId, caseId: usd, clientId, items: legacyItems, totalAmount: 5857.9, status: 'PENDING', createdById: adminId } });
     const savedTl = await post('/expense-requests/from-package', {
-      idempotencyKey: randomUUID(),
       caseId: tl,
       clientId,
       packageCode: OPENING,
@@ -566,7 +565,7 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
         finalAmount: item.finalAmount,
       }));
     const fromPackage = (caseId: string, items: unknown, extra: Record<string, unknown> = {}, packageCode: string = OPENING) =>
-      post('/expense-requests/from-package', { idempotencyKey: randomUUID(), caseId, clientId, packageCode, items, ...extra });
+      post('/expense-requests/from-package', { caseId, clientId, packageCode, items, ...extra });
     const stripFootprint = async (caseId: string) => {
       const { requests, journalEntries, caseBalances, balanceLedgers } = await footprintOf(caseId);
       return { requests, journalEntries, caseBalances, balanceLedgers };
@@ -696,7 +695,7 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
     it('ADMIN: talep, kanonik kalem satırları ve muhasebe günlüğü girilen tutarlarla yazılır; sistem peşin harcı hesaplamaz', async () => {
       const before = await footprintOf(usdCaseId);
 
-      const res = await post('/expense-requests', { idempotencyKey: randomUUID(), caseId: usdCaseId, clientId, items: manualItems });
+      const res = await post('/expense-requests', { caseId: usdCaseId, clientId, items: manualItems });
 
       expect({ status: res.status, requestStatus: res.body?.status, totalAmount: Number(res.body?.totalAmount) }).toEqual({ status: 201, requestStatus: 'PENDING', totalAmount: 2888.5 });
       const row = await prisma.expenseRequest.findUniqueOrThrow({ where: { id: res.body.id }, include: { requestItems: { orderBy: { sortOrder: 'asc' } } } });
@@ -709,7 +708,7 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
       const caseId = await openCase('elle-usd-user', { ...inCurrency('USD'), ...withClient(), dues: [principal(1_000_000)] });
       const userId = await asRole('USER');
 
-      const res = await http().post('/expense-requests').set('x-test-user-id', userId).send({ idempotencyKey: randomUUID(), caseId, clientId, items: manualItems });
+      const res = await http().post('/expense-requests').set('x-test-user-id', userId).send({ caseId, clientId, items: manualItems });
 
       expect({ status: res.status, totalAmount: Number(res.body?.totalAmount) }).toEqual({ status: 201, totalAmount: 2888.5 });
     });
@@ -718,7 +717,7 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
       const caseId = await openCase('elle-usd-viewer', { ...inCurrency('USD'), ...withClient(), dues: [principal(1_000_000)] });
       const viewerId = await asRole('VIEWER');
 
-      const res = await http().post('/expense-requests').set('x-test-user-id', viewerId).send({ idempotencyKey: randomUUID(), caseId, clientId, items: manualItems });
+      const res = await http().post('/expense-requests').set('x-test-user-id', viewerId).send({ caseId, clientId, items: manualItems });
 
       expect({ status: res.status, code: res.body?.code }).toEqual({ status: 403, code: 'VIEWER_WRITE_DENIED' });
       expect((await footprintOf(caseId)).requests).toEqual([]);
@@ -731,7 +730,7 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
     ])('elle girişte de eksik tutar kabul edilmez (%s): 400, kayıt yok', async (title, item) => {
       const caseId = await openCase(`elle-usd-bos-${String(title).replace(/\s+/g, '-')}`, { ...inCurrency('USD'), ...withClient(), dues: [principal(1_000_000)] });
 
-      const res = await post('/expense-requests', { idempotencyKey: randomUUID(), caseId, clientId, items: [item] });
+      const res = await post('/expense-requests', { caseId, clientId, items: [item] });
 
       expect({ status: res.status, message: res.body?.message }).toEqual({ status: 400, message: expect.stringContaining('tutarı pozitif olmalı') });
       expect((await footprintOf(caseId)).requests).toEqual([]);

@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto';
-import { getRequestId } from '../../common/request-id.middleware';
 import {
   Controller,
   Get,
@@ -11,14 +9,12 @@ import {
   Param,
   Query,
   UseGuards,
-  Request,
 } from "@nestjs/common";
 import { LawyerService } from "./lawyer.service";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
 import { OfficeF01AuthorizationGuard } from "../office-approval/office-f01-authorization.guard";
 import { PatchLawyerDto, UpdateLawyerDto, validateLawyerUpdateInput } from "./dto/update-lawyer.dto";
-import { ReactivateLawyerDto } from "./dto/reactivate-lawyer.dto";
 import { CreateLawyerDto } from "./dto/create-lawyer.dto";
 
 @Controller("lawyers")
@@ -92,19 +88,6 @@ export class LawyerController {
     return actorUserId
       ? this.lawyerService.create(tenantId, data, { userId: actorUserId, role: actorRole })
       : this.lawyerService.create(tenantId, data);
-  }
-
-  /** Çağrıldığı yerler: Büro ayarlarında avukatın dönüşünü inceleme. */
-  @Post(":id/reactivate")
-  @UseGuards(OfficeF01AuthorizationGuard)
-  reactivate(
-    @CurrentUser("tenantId") tenantId: string,
-    @Param("id") id: string,
-    @Body() data: ReactivateLawyerDto,
-    @Request() req: any,
-    @CurrentUser("id") userId: string,
-  ) {
-    return this.lawyerService.reactivate(tenantId, id, data, { userId, requestId: getRequestId(req) ?? randomUUID() });
   }
 
   // Avukat güncelle

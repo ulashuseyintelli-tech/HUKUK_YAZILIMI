@@ -42,6 +42,12 @@ const validV2Carrier: IdempotencyContextCarrierV2 = {
 };
 
 const mockDlqEntry: DlqEntry = {
+  isPoison: false,
+  poisonReason: null,
+  lastRedrivenAt: null,
+  redriveCount: 0,
+  nextAllowedRedriveAt: null,
+  rateLimitReason: null,
   id: 'dlq-001',
   bundleId: 'bundle-001',
   attempt: 7,

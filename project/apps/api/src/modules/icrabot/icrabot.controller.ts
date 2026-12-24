@@ -99,7 +99,6 @@ export class IcrabotController {
    * POST /api/icrabot/cases/:caseId/start
    */
   @Post('cases/:caseId/start')
-  @CaseViewScoped() // K-EK-09: dosya kapsamı (modül bugün AppModule'e bağlı değil; bağlanırsa kapı hazır)
   async startAutomation(
     @Param('caseId') caseId: string,
     @Request() req: any
@@ -112,7 +111,6 @@ export class IcrabotController {
    * POST /api/icrabot/cases/:caseId/stop
    */
   @Post('cases/:caseId/stop')
-  @CaseViewScoped() // K-EK-09: dosya kapsamı (modül bugün AppModule'e bağlı değil; bağlanırsa kapı hazır)
   async stopAutomation(@Param('caseId') caseId: string, @Request() req: any) {
     await this.icrabotService.stopAutomation(caseId, req.user.tenantId, req.user.id);
     return { success: true };
@@ -123,7 +121,6 @@ export class IcrabotController {
    * POST /api/icrabot/cases/:caseId/run/:recipeId
    */
   @Post('cases/:caseId/run/:recipeId')
-  @CaseViewScoped() // K-EK-09: dosya kapsamı (modül bugün AppModule'e bağlı değil; bağlanırsa kapı hazır)
   async runRecipe(
     @Param('caseId') caseId: string,
     @Param('recipeId') recipeId: string,
@@ -171,7 +168,6 @@ export class IcrabotController {
    * POST /api/icrabot/cases/:caseId/check-etebligat
    */
   @Post('cases/:caseId/check-etebligat')
-  @CaseViewScoped() // K-EK-09: dosya kapsamı (modül bugün AppModule'e bağlı değil; bağlanırsa kapı hazır)
   async checkEtebligat(
     @Param('caseId') caseId: string,
     @Request() req: any
@@ -184,7 +180,6 @@ export class IcrabotController {
    * POST /api/icrabot/cases/:caseId/check-finalization
    */
   @Post('cases/:caseId/check-finalization')
-  @CaseViewScoped() // K-EK-09: dosya kapsamı (modül bugün AppModule'e bağlı değil; bağlanırsa kapı hazır)
   async checkFinalization(
     @Param('caseId') caseId: string,
     @Request() req: any
@@ -197,7 +192,6 @@ export class IcrabotController {
    * POST /api/icrabot/cases/:caseId/run-asset-queries
    */
   @Post('cases/:caseId/run-asset-queries')
-  @CaseViewScoped() // K-EK-09: dosya kapsamı (modül bugün AppModule'e bağlı değil; bağlanırsa kapı hazır)
   async runAssetQueries(
     @Param('caseId') caseId: string,
     @Request() req: any
@@ -210,7 +204,6 @@ export class IcrabotController {
    * POST /api/icrabot/cases/:caseId/sync-safahat
    */
   @Post('cases/:caseId/sync-safahat')
-  @CaseViewScoped() // K-EK-09: dosya kapsamı (modül bugün AppModule'e bağlı değil; bağlanırsa kapı hazır)
   async syncSafahat(
     @Param('caseId') caseId: string,
     @Request() req: any
@@ -225,7 +218,6 @@ export class IcrabotController {
    * POST /api/icrabot/cases/:caseId/transition
    */
   @Post('cases/:caseId/transition')
-  @CaseViewScoped() // K-EK-09: dosya kapsamı (modül bugün AppModule'e bağlı değil; bağlanırsa kapı hazır)
   async processEvent(
     @Param('caseId') caseId: string,
     @Body() body: { event: string; context?: Record<string, any> },

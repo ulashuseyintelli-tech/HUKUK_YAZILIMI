@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { staffWriteFixture } from './staff-write.fixture';
+import { StaffService } from '../staff.service';
 
 const TENANT = 'staff-update-test';
 const STAFF_ID = 'staff-target';
@@ -20,7 +20,7 @@ const build = (isActive = true) => {
     $transaction: jest.fn(),
   };
   const audit = { log: jest.fn(), logInTransaction: jest.fn() };
-  const service = staffWriteFixture(prisma, audit);
+  const service = new StaffService(prisma as never, audit as never);
   return { service, prisma, audit };
 };
 

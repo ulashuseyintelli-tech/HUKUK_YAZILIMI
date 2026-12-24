@@ -144,7 +144,6 @@ describeWithDisposableDb('Dosya açılışında kalem beyanları — POST /cases
         name: 'Dosya',
         surname: 'Açan',
         lawyerRank: 'LAWYER',
-        tckn: '10000000146',
         ...(openerDefaults ? { defaultPermissions: openerDefaults } : {}),
       },
     });
@@ -160,7 +159,7 @@ describeWithDisposableDb('Dosya açılışında kalem beyanları — POST /cases
       });
     }
     const approverUser = await prisma.user.create({ data: { tenantId, email: `onay-${suffix}@example.test`, name: 'Onay', surname: 'Veren', role: 'ADMIN' } });
-    await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Onay', surname: 'Veren', lawyerRank: 'PARTNER', tckn: '20000000046' } });
+    await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Onay', surname: 'Veren', lawyerRank: 'PARTNER' } });
     const client = await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `Sentetik Alacaklı ${suffix}` } });
     const b1 = await prisma.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu Bir' } as never });
     const b2 = await prisma.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu İki' } as never });

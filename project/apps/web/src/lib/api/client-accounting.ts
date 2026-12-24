@@ -163,8 +163,6 @@ export interface ClientCaseBreakdownItem {
   allocationHeld?: string;
   pendingDistributionExcludingHeld?: string;
   advanceBalance: string;
-  /** B02-EK-4 — bu para biriminde avans hesabı var mı; eski sunucuda yoktur, yokluğu "hesap yok" anlamına GELMEZ. */
-  advanceAccountExists?: boolean;
   needsReview: boolean;
   /** G1 — eski sunucuda yoktur (eklemeli alan); yokluğu "kapsam dışı yok" anlamına GELMEZ, yalnız bilgi verilemez. */
   paraBirimiKapsami?: ClientCaseCurrencyScope;
@@ -189,8 +187,6 @@ export interface ClientAccountingSummary {
     allocationHeld?: string;
     pendingDistributionExcludingHeld?: string;
     advanceBalance: string;
-    /** B02-EK-4 — dosyalardan en az birinde avans hesabı var mı; eski sunucuda yoktur. */
-    advanceAccountExists?: boolean;
   };
   needsReview: boolean;
   caseBreakdown: ClientCaseBreakdownItem[];
@@ -205,7 +201,6 @@ export type MovementSourceType =
   | 'CLIENT_PAYOUT'
   | 'EXPENSE_REQUEST'
   | 'EXPENSE_PAYMENT'
-  | 'EXPENSE_PAYMENT_REVERSAL' // Y-55: ödeme geri alma; kendi tarihinde ayrı satır
   | 'CASE_BALANCE';
 
 export type MovementScopeGroup = 'CLIENT_SPECIFIC' | 'CASE_CONTEXT';
@@ -245,8 +240,6 @@ export interface ClientMovementsResult {
   page: number;
   pageSize: number;
   total: number;
-  /** Y-55: bu kurulumda ödeme geri alma kayıtları okunamıyor; satır yokluğu "geri alma yok" demek değildir. */
-  expensePaymentReversalsUnavailable?: true;
 }
 
 export interface MovementsParams {
@@ -264,10 +257,9 @@ export interface ClientAccountingNativeGroup {
   clientId: string;
   currency: string;
   clientScoped: ClientAccountingSummary['clientScoped'] & { offsetApplied: string };
-  // `advanceAccountExists` opsiyonel kalır: eski sunucunun yanıtı da geçerlidir (B02-EK-4).
-  caseScopedContext: Required<Omit<ClientAccountingSummary['caseScopedContext'], 'advanceAccountExists'>> & Pick<ClientAccountingSummary['caseScopedContext'], 'advanceAccountExists'>;
+  caseScopedContext: Required<ClientAccountingSummary['caseScopedContext']>;
   needsReview: boolean;
-  caseBreakdown: Array<Required<Omit<ClientCaseBreakdownItem, 'paraBirimiKapsami' | 'advanceAccountExists'>> & Pick<ClientCaseBreakdownItem, 'advanceAccountExists'> & {
+  caseBreakdown: Array<Required<Omit<ClientCaseBreakdownItem, 'paraBirimiKapsami'>> & {
     currency: string; offsetPayableApplied: string; offsetExpenseApplied: string;
   }>;
 }

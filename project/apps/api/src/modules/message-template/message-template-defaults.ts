@@ -9,8 +9,7 @@ export function defaultMessageTemplateTokens(category: MessageTemplateCategory):
         // W4-ACT02A/B içerik sözleşmesi: hesap sahibi/unvan + ödeme açıklaması referansı da taşınır.
         return [...commonTokens, 'totalAmount', 'dueDate', 'items', 'officeIban', 'accountHolder', 'paymentReference'];
       case 'EXPENSE_REMINDER':
-        // F07 K10: hatırlatma bu şablondan gönderilir. Tutar alanları talebin KALANIDIR, para birimi talebinkidir.
-        return [...commonTokens, 'totalAmount', 'remainingAmount', 'currency', 'dueDate', 'items', 'officeIban', 'accountHolder', 'paymentReference'];
+        return [...commonTokens, 'totalAmount', 'dueDate', 'items', 'officeIban'];
       case 'COLLECTION_INFO':
         return [...commonTokens, 'totalAmount', 'collectionAmount', 'remainingAmount'];
       case 'CLIENT_INFO':
@@ -18,8 +17,7 @@ export function defaultMessageTemplateTokens(category: MessageTemplateCategory):
       case 'DEBTOR_NOTICE':
         return ['debtorName', 'caseFileNumber', 'executionFileNumber', 'totalAmount', 'dueDate'];
       case 'PAYMENT_INFO':
-        // settlementClause: kalanı mahsup / masraf iadesi ile biten talepte kapanış cümlesi; kalan varken boş metin (K-EK-05).
-        return [...commonTokens, 'totalAmount', 'paidAmount', 'remainingAmount', 'settlementClause'];
+        return [...commonTokens, 'totalAmount', 'paidAmount', 'remainingAmount'];
       case 'CLIENT_APPROVAL':
         return [...commonTokens, 'subjectLabel', 'decision'];
       case 'STATEMENT_READY':
@@ -32,8 +30,11 @@ export function defaultMessageTemplateTokens(category: MessageTemplateCategory):
     }
   }
 
-/** The one default catalog: new bureau creation and the explicit load from office settings insert these rows. */
-export function defaultMessageTemplateRows(tenantId: string): Prisma.MessageTemplateCreateManyInput[] {
+/** Both callers supply their own tenant; register supplies its current creation transaction. */
+export async function seedDefaultMessageTemplates(
+  db: Pick<Prisma.TransactionClient, 'messageTemplate'>,
+  tenantId: string,
+): Promise<void> {
     const templates = [
       {
         // C1-B05-B: gerçekleşen masraf bildirimi (ayrı template/event — owner kararı).
@@ -97,15 +98,13 @@ Saygılarımızla,
         subject: '{{caseFileNumber}} - Masraf Hatırlatma',
         body: `Sayın {{clientName}},
 
-{{caseFileNumber}} sayılı dosyanız için daha önce talep edilen masrafların henüz karşılanmadığını hatırlatmak isteriz.
+{{executionFileNumber}} sayılı icra dosyası için daha önce talep edilen masrafların henüz karşılanmadığını hatırlatmak isteriz.
 
-Kalan Tutar: {{remainingAmount}} {{currency}}
+Toplam Tutar: {{totalAmount}} TL
 Son Ödeme Tarihi: {{dueDate}}
 
 Ödeme Bilgileri:
-Hesap Sahibi: {{accountHolder}}
-IBAN: {{officeIban}}
-Ödeme Açıklaması: {{paymentReference}}
+{{officeIban}}
 
 Saygılarımızla,
 {{officeName}}`,
@@ -166,7 +165,7 @@ Saygılarımızla,
 {{executionFileNumber}} sayılı dosyada kısmi ödemeniz alınmıştır.
 
 Ödenen Tutar: {{paidAmount}} TL
-Kalan Tutar: {{remainingAmount}} TL{{settlementClause}}
+Kalan Tutar: {{remainingAmount}} TL
 
 Saygılarımızla,
 {{officeName}}`,
@@ -257,17 +256,12 @@ Saygılarımızla,
       },
     ];
 
-    return templates.map(template => ({
-      tenantId, ...template, isActive: true, isSystem: true,
-      availableTokens: defaultMessageTemplateTokens(template.category),
-    }));
-}
-
-/** Caller: AuthService.register, inside the transaction that creates the bureau. */
-export async function seedDefaultMessageTemplates(
-  db: Pick<Prisma.TransactionClient, 'messageTemplate'>,
-  tenantId: string,
-): Promise<void> {
     // Existing tenant/code rows, including disabled custom copies, are never updated.
-    await db.messageTemplate.createMany({ data: defaultMessageTemplateRows(tenantId), skipDuplicates: true });
+    await db.messageTemplate.createMany({
+      data: templates.map(template => ({
+        tenantId, ...template, isActive: true, isSystem: true,
+        availableTokens: defaultMessageTemplateTokens(template.category),
+      })),
+      skipDuplicates: true,
+    });
 }

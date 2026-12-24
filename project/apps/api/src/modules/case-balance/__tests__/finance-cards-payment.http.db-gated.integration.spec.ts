@@ -27,7 +27,7 @@ import { classifyAction } from '../../policy-engine/effective-permission-mapping
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Finance card/payment HTTP acceptance requires disposable TEST_DATABASE_URL');
 const dbDescribe = url ? describe : describe.skip;
-const stages = ['INITIAL','PAYMENT_ORDER','WAITING_RESPONSE','OBJECTION','ENFORCEMENT','SEIZURE','SALE_REQUEST','AUCTION','COLLECTION','PARTIAL_PAYMENT','FULL_PAYMENT','CLOSED','SUSPENDED'];
+const stages = ['INITIAL','PAYMENT_ORDER','WAITING_RESPONSE','OBJECTION','ENFORCEMENT','SEIZURE','SALE_REQUEST','AUCTION','COLLECTION','PARTIAL_PAYMENT','FULL_PAYMENT','CLOSED','SUSPENDED'] as const;
 
 dbDescribe('M3b/Y3 scoped reads and stage-independent payment (real HTTP/disposable PostgreSQL)', () => {
   let db: PrismaService, app: INestApplication, balances: CaseBalanceService, payments: ExpenseRequestService;
@@ -35,15 +35,12 @@ dbDescribe('M3b/Y3 scoped reads and stage-independent payment (real HTTP/disposa
   const dispatch = jest.fn();
   const previousFlag = process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
   const resolver = { resolve: jest.fn(async () => 'NONE') };
-  const decisionLog = jest.fn(async () => 'synthetic-decision');
+  const decisionLog = jest.fn(async (_caseId: string, _action: ActionCode) => 'synthetic-decision');
   beforeAll(async () => {
     db = new PrismaService({ datasources: { db: { url } } }); await db.$connect();
     const writer = new AccountingJournalWriterService(db);
     balances = new CaseBalanceService(db, writer);
-    // K-EK-01: yazma kapısı dosya kapsamını da arar → servis dosya kapsamı servisini alır (son parametre).
-    const caseViewScope = new CaseViewScopeService(db, resolver as any);
-    payments = new ExpenseRequestService(db, balances, {} as any, {} as any, { dispatch } as any, {} as any, writer,
-      undefined, undefined, undefined, undefined, undefined, caseViewScope);
+    payments = new ExpenseRequestService(db, balances, {} as any, {} as any, { dispatch } as any, {} as any, writer);
     const facts: any = { getFacts: async (id: string) => {
       const row = await db.case.findUniqueOrThrow({ where: { id } });
       return new Map([['case.is_closed', row.caseStatus === 'HITAM'], ['case.is_archived', row.isArchived]]);
@@ -60,7 +57,7 @@ dbDescribe('M3b/Y3 scoped reads and stage-independent payment (real HTTP/disposa
     const module = await Test.createTestingModule({ controllers: [CaseBalanceController, ExpenseRequestController], providers: [
       CpeRequiredGuard, CaseViewScopeGuard, { provide: PrismaService, useValue: db }, { provide: CaseBalanceService, useValue: balances },
       { provide: CasePolicyEngine, useValue: engine }, { provide: ExpenseRequestService, useValue: payments },
-      { provide: CaseViewScopeService, useValue: caseViewScope },
+      { provide: CaseViewScopeService, useValue: new CaseViewScopeService(db, resolver as any) },
       ...[ExpenseGateService, ExpenseViewService, ExpenseCalculatorService, ExpenseNotificationService].map(provide => ({ provide, useValue: {} })),
     ] }).overrideGuard(AuthGuard('jwt')).useValue(new Identity()).compile();
     app = module.createNestApplication(); await app.listen(0, '127.0.0.1');
@@ -133,7 +130,7 @@ dbDescribe('M3b/Y3 scoped reads and stage-independent payment (real HTTP/disposa
     const before = await snapshot(); expect((await get(foreign.id)).status).toBe(404); expect(await snapshot()).toEqual(before);
   });
   it('inactive identity is rejected before read', async () => { await db.user.update({ where: { id: actorId }, data: { isActive: false } }); expect((await get()).status).toBe(401); });
-  it.each(stages.flatMap(stage => ['payment','receive'].map(route => [stage, route])))('%s /%s uses the real stage-independent engine and atomic command', async (stage, route) => {
+  it.each(stages.flatMap(stage => ['payment','receive'].map(route => [stage, route] as const)))('%s /%s uses the real stage-independent engine and atomic command', async (stage, route) => {
     await db.case.update({ where: { id: caseId }, data: { workflowStage: stage } });
     const response = await post(route); expect(response.status).toBe(201); expect(response.body.paidTotal).toBe('600');
     expect(await db.expensePayment.count({ where: { expenseRequestId: requestId } })).toBe(1);
@@ -147,8 +144,7 @@ dbDescribe('M3b/Y3 scoped reads and stage-independent payment (real HTTP/disposa
       await db.expenseRequest.update({ where: { id: requestId }, data: { status: mode === 'CANCELLED' ? 'CANCELLED' : 'PENDING' } });
       await db.case.update({ where: { id: caseId }, data: { caseStatus: mode === 'CLOSED' ? 'HITAM' : 'DERDEST', isArchived: mode === 'ARCHIVED' } });
       await db.caseBalance.upsert({ where: { caseId }, create: { tenantId, caseId, balance: 0, currency: mode === 'CURRENCY' ? 'USD' : 'TRY' }, update: { currency: mode === 'CURRENCY' ? 'USD' : 'TRY' } });
-      // FINAL R03 K-EK-02: tek alacaklılı dosyada ilk ödeme avans hesabını açar; hesapsız ret yalnız alacaklı bağı yokken sürer.
-      if (mode === 'NO_ACCOUNT') { await db.caseBalance.delete({ where: { caseId } }); await db.caseClient.deleteMany({ where: { caseId } }); }
+      if (mode === 'NO_ACCOUNT') await db.caseBalance.delete({ where: { caseId } });
       const before = await snapshot(); expect((await post(route)).status).toBe(['VIEWER','CLOSED','ARCHIVED'].includes(mode) ? 403 : 409);
       expect(await snapshot()).toEqual(before);
     }

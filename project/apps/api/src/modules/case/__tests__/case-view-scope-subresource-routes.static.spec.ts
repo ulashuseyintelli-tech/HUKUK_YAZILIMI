@@ -15,9 +15,8 @@ import { CASE_VIEW_SCOPE_PARAM, CaseViewScopeGuard } from "../case-view-scope.gu
 /**
  * F02 P3-D3 (owner kararı 08.11.2026) — FAIL-CLOSED rota envanteri: dosya kimliği YOLDA olan her dosya alt kaynağı OKUMA (GET)
  * ucu CaseViewScopeGuard taşır ve kapının okuduğu parametre adı yolda gerçekten bulunur (case.controller `:id`, diğerleri
- * `:caseId`). D1 detayı (`GET cases/:id`, servis düzeyinde findOneVisible) kapı TAŞIMAZ. Dosya kimlikli yeni bir GET kapısız
- * eklenirse bu spec kırmızı. K-EK-09 (owner kararı FINAL R03 §3, 23.12.2026): case.controller'ın dosya kimlikli YAZIM uçları da
- * aynı kapıyı taşır; yazma uçlarının tam envanteri case-write-scope-route-inventory.static.spec.ts'tedir.
+ * `:caseId`). Yazım uçları (POST / PUT / PATCH / DELETE; D3 dışı) ve D1 detayı (`GET cases/:id`, servis düzeyinde
+ * findOneVisible) kapı TAŞIMAZ. Dosya kimlikli yeni bir GET kapısız eklenirse bu spec kırmızı.
  */
 type Route = { ctrl: string; name: string; method: string; full: string; guarded: boolean; param: string | undefined };
 
@@ -64,18 +63,17 @@ describe("F02 P3-D3 — dosya alt kaynağı okuma rota envanteri (fail-closed)",
   });
 
   // cases 14: seçimlik borçlu sorumluluğu okuması (GET cases/:id/claim-liability, karar günlüğü 2026-11-15) eklendi.
-  it("kapılı OKUMA ucu sayıları: cases 14, balance 3 (Y3 dahil), groups 1, case-debtor 2 = 20", () => {
-    const g = ALL.filter((r) => r.guarded && r.method === "GET");
+  it("kapılı uç sayıları: cases 14, balance 3 (Y3 dahil), groups 1, case-debtor 2 = 20; hepsi GET", () => {
+    const g = ALL.filter((r) => r.guarded);
+    expect(g.every((r) => r.method === "GET")).toBe(true);
     const count = (ctrl: string) => g.filter((r) => r.ctrl === ctrl).length;
     expect([count("cases"), count("cases/:caseId/balance"), count("cases/:caseId/groups"), count("(kök)")]).toEqual([14, 3, 1, 2]);
     expect(ALL.find((r) => r.full === "cases/:caseId/balance/expense-actual-summary"))
       .toMatchObject({ method: "GET", guarded: true, param: "caseId" });
   });
 
-  it("K-EK-09: case.controller'ın dosya kimlikli HER yazım ucu kapılı; dosya kimliksiz uç kapı taşımaz (D3b kendi kimlikli kayıtlar ayrı)", () => {
-    const writes = ALL.filter((r) => r.ctrl === "cases" && r.method !== "GET" && caseKeyed(r));
-    expect(writes.filter((r) => !r.guarded).map(key)).toEqual([]);
-    expect(writes).toHaveLength(22);
-    expect(ALL.filter((r) => r.guarded && !caseKeyed(r)).map(key)).toEqual([]);
+  it("yazım uçları ve dosya kimliksiz uçlar kapı taşımaz (D3 dışı; D3b kendi kimlikli kayıtlar ayrı)", () => {
+    expect(ALL.filter((r) => r.guarded && (r.method !== "GET" || !caseKeyed(r))).map(key)).toEqual([]);
+    expect(ALL.some((r) => r.method === "PUT" && r.full === "case-debtors/:id" && !r.guarded)).toBe(true);
   });
 });

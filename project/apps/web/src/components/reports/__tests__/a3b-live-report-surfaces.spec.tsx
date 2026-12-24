@@ -2,9 +2,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import { ClientPerformanceReport } from '../client-performance';
 import { LawyerWorkloadReport } from '../lawyer-workload';
-import { PdfExportModal } from '../pdf-export';
-import { EmailReportModal } from '../email-report-modal';
-import { ScheduledReports } from '../scheduled-reports';
 import { api } from '@/lib/api';
 
 /**
@@ -54,9 +51,6 @@ describe('ClientPerformanceReport', () => {
 });
 
 describe('LawyerWorkloadReport', () => {
-  const meta = { asOf: '2026-12-12T12:00:00.000Z', taskScope: 'OFFICE', caseScope: 'VISIBLE', unassignedTasks: 8 };
-  const lawyer = { id: 'l1', name: 'Gerçek', surname: 'Avukat', openTasks: 21, overdueTasks: 5, awaitingReview: 3, activeCases: null };
-
   it('hata: uydurma avukat satırı GÖSTERMEZ', async () => {
     mocked.get.mockRejectedValue(new Error('down'));
     render(<LawyerWorkloadReport />);
@@ -65,50 +59,12 @@ describe('LawyerWorkloadReport', () => {
     expect(screen.getByRole('button', { name: 'Tekrar dene' })).toBeTruthy();
   });
 
-  it('kart ve tablo aynı sınırlı ölçüleri gösterir, atanmamış işleri kişilere çoğaltmaz', async () => {
-    mocked.get.mockResolvedValue({ data: {
-      success: true, meta, data: [lawyer, { ...lawyer, id: 'l2', name: 'İkinci', activeCases: 0 }],
-    } });
+  it('doğrulanmış veri: gerçek avukat listelenir', async () => {
+    mocked.get.mockResolvedValue({
+      data: { data: [{ id: 'l1', name: 'Gerçek', surname: 'Avukat', totalCases: 5, activeCases: 3, closedCases: 2, pendingTasks: 1, upcomingHearings: 0, totalCollected: 0, workloadScore: 10 }] },
+    });
     render(<LawyerWorkloadReport />);
     expect(await screen.findByText(/Gerçek/)).toBeTruthy();
-    expect(mocked.get).toHaveBeenCalledWith('/reports/lawyer-workload');
-    expect(screen.getByText('Yalnız planlama içindir.')).toBeTruthy();
-    expect(screen.getByText(/Bürodaki tüm görevler/)).toBeTruthy();
-    expect(screen.getByText(/Yalnızca görebildiğiniz dosyalar/)).toBeTruthy();
-    expect(document.querySelector('time')?.dateTime).toBe(meta.asOf);
-    for (const view of ['Kartlar', 'Tablo']) {
-      fireEvent.click(screen.getByRole('button', { name: view }));
-      expect(screen.getByText('8')).toBeTruthy();
-      expect(screen.getByText('Kapsam dışı')).toBeTruthy();
-      expect(screen.getByText('0')).toBeTruthy();
-      for (const value of ['21', '5', '3']) expect(screen.getAllByText(value)).toHaveLength(2);
-      expect(screen.queryByText(/Yoğun|Düşük|%|Ort\.|Tamamlanan|Tahsilat/)).toBeNull();
-    }
-  });
-
-  it('403 ile geçerli boş ve eksik yanıtı ayırır', async () => {
-    mocked.get.mockRejectedValueOnce({ status: 403 });
-    const first = render(<LawyerWorkloadReport />);
-    expect((await screen.findByRole('alert')).textContent).toContain('Yetkiniz yok');
-    expect(screen.queryByText('Henüz veri yok')).toBeNull();
-    first.unmount();
-    mocked.get.mockResolvedValueOnce({ data: { success: true, data: [] } });
-    render(<LawyerWorkloadReport />);
-    expect(await screen.findByRole('alert')).toBeTruthy();
-    mocked.get.mockResolvedValueOnce({ data: { success: true, data: [], meta } });
-    fireEvent.click(screen.getByRole('button', { name: 'Tekrar dene' }));
-    expect(await screen.findByText('Henüz veri yok')).toBeTruthy();
-    expect(screen.getByText('8')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
-  });
-});
-
-describe('Kişi raporlarını desteklemeyen kanallar', () => {
-  it('PDF, e-posta ve zamanlama seçeneklerinde personel performansı yoktur', async () => {
-    mocked.get.mockResolvedValue({ data: { data: [] } });
-    render(<><PdfExportModal isOpen onClose={vi.fn()} /><EmailReportModal isOpen onClose={vi.fn()} /><ScheduledReports /></>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Yeni Zamanlama' }));
-    expect(screen.getAllByText('Dosya Özet Raporu')).toHaveLength(3);
-    expect(screen.queryAllByText(/Performans Raporu/)).toHaveLength(0);
   });
 });

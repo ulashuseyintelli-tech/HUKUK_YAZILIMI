@@ -2,7 +2,6 @@
  * G4c-3 shadow-compare service testleri — summary-engine vs computeBalance gözlem (mock'lu).
  */
 
-import { Logger } from '@nestjs/common';
 import { BalanceShadowCompareService } from '../balance-shadow-compare.service';
 import type { SummaryEngineService } from '../../summary-engine/summary-engine.service';
 import type { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
@@ -79,29 +78,10 @@ describe('BalanceShadowCompareService (G4c-3)', () => {
       makeEngine(engineResult([{ currency: 'TRY', totalDue: 800, totalInterest: 0 }])),
     );
     const res = await svc.compare('t1', 'missing', '2025-06-01');
-    expect(res.summaryErrorCode).toBe('SUMMARY_UNAVAILABLE');
-    expect(res.summaryError).toBe('Özet bakiye hesaplanamadı. Yeniden deneyin; sürerse sistem yöneticinize başvurun.');
+    expect(res.summaryError).toBe('Dosya bulunamadı');
     expect(res.summaryCurrency).toBeNull();
     expect(res.comparisons[0].matchStatus).toBe('ENGINE_ONLY');
     expect(res.comparisons[0].engineTotalDue).toBe(800);
-  });
-
-  it('Y-23: ham veritabanı hatası yanıta girmez; sabit metin ve kod döner, ayrıntı yalnız sunucu günlüğündedir', async () => {
-    const raw = 'Invalid `prisma.case.findFirst()` invocation: PostgresError { code: "42501", message: "permission denied for table Case" }';
-    const summary = { calculateSummary: async () => { throw new Error(raw); } } as unknown as SummaryEngineService;
-    const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
-    try {
-      const res = await new BalanceShadowCompareService(summary, makeEngine(engineResult([{ currency: 'TRY', totalDue: 800, totalInterest: 0 }]))).compare('t1', 'c1', '2025-06-01');
-      expect(res.summaryErrorCode).toBe('SUMMARY_UNAVAILABLE');
-      expect(JSON.stringify(res)).not.toMatch(/prisma|Postgres|42501|permission denied/i);
-      expect(res.comparisons[0].engineTotalDue).toBe(800);
-      expect(JSON.stringify(logged.mock.calls)).toContain('permission denied for table Case');
-    } finally { logged.mockRestore(); }
-  });
-
-  it('özet hesaplanınca hata metni ve kodu boştur', async () => {
-    const res = await new BalanceShadowCompareService(makeSummary({ sonBorc: 1, takipSonrasiFaiz: 0 }, 'TRY'), makeEngine(engineResult([]))).compare('t1', 'c1', '2025-06-01');
-    expect([res.summaryError, res.summaryErrorCode]).toEqual([null, null]);
   });
 
   it('SUMMARY_ONLY: summary bakiye var, engine o currency için result null', async () => {

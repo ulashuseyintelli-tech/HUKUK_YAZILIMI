@@ -1,7 +1,6 @@
 import { ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
-import { EXPENSE_VIEW_ALL_KEY, expenseViewWhereFor, isExpenseViewScopeEnabled } from "../expense-request/expense-view-scope";
 import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
 import { CASE_VIEW_ALL_KEY, caseViewWhereFor, isCaseViewScopeEnabled } from "./case-view-scope";
 
@@ -24,8 +23,7 @@ type Db = Prisma.TransactionClient | PrismaService;
  *  - TemplateEngineController.downloadArtifact (D2) → isArtifactVisible();
  *  - CaseObjectViewScopeGuard (D3b-2: kendi kimlikli kayıt / ücret sözleşmesi okuma uçları) → isCaseObjectVisible();
  *  - TebligatController (P3 Tebligat, 09.11.2026: `summary`) → assertCaseVisible() / scopeWhere(); `:id` ve
- *    `case-debtor/:caseDebtorId` → CaseObjectViewScopeGuard ("tebligat" / "caseDebtor");
- *  - CaseService.findAll ve ClientCasesReadService.listClientCases (Y-4) → embeddedExpenseScope() → expenseScopeWhere().
+ *    `case-debtor/:caseDebtorId` → CaseObjectViewScopeGuard ("tebligat" / "caseDebtor").
  */
 @Injectable()
 export class CaseViewScopeService {
@@ -42,19 +40,6 @@ export class CaseViewScopeService {
     }
     const resolution = await this.workScope.resolve(db, tenantId, actorUserId, CASE_VIEW_ALL_KEY);
     return caseViewWhereFor(resolution, tenantId, actorUserId);
-  }
-
-  /**
-   * Y-4 — dosya satırına GÖMÜLEN masraf bilgisinin (son talep, durum, toplamlar) talep süzgeci. Dosyayı görebilmek masraf
-   * taleplerini görme izni ÜRETMEZ: kural, bayrak ve anahtar masraf listesinin aynısıdır (`expense-view-scope.ts`), dosya
-   * görünüm bayrağından bağımsızdır. Bayrak kapalı → null (ek sorgu yok); açık → ALLOW için null (büro geneli), DENY / NONE
-   * için varsayılan masraf kapsamı; aktör / kiracı / izin servisi yoksa 403 (fail-closed).
-   */
-  async expenseScopeWhere(tenantId: string, actorUserId?: string | null): Promise<Prisma.ExpenseRequestWhereInput | null> {
-    if (!isExpenseViewScopeEnabled()) return null;
-    if (!tenantId || !actorUserId || !this.workScope) throw new ForbiddenException(EXPENSE_VIEW_SCOPE_UNRESOLVED);
-    const resolution = await this.workScope.resolve(this.prisma, tenantId, actorUserId, EXPENSE_VIEW_ALL_KEY);
-    return expenseViewWhereFor(resolution, tenantId, actorUserId);
   }
 
   /**
@@ -232,24 +217,6 @@ export class CaseViewScopeService {
         return (await this.prisma.collectionDisposition.findFirst({ where, select }))?.caseId ?? null;
       case "clientPayoutManualReversal": // P3 tarama S3: satır aktör kiracısında; dosya FK'li
         return (await this.prisma.clientPayoutManualReversal.findFirst({ where, select }))?.caseId ?? null;
-      case "expenseBlockReason": // K-EK-09: satır aktör kiracısında; dosya FK'li
-        return (await this.prisma.expenseBlockReason.findFirst({ where, select }))?.caseId ?? null;
-      case "precautionaryCost": { // K-EK-09: masraf kalemi → ihtiyati haciz kararı → dosya (satırlar aktör kiracısında)
-        const row = await this.prisma.precautionaryCost.findFirst({ where, select: { precautionaryOrderId: true } });
-        return row ? this.caseIdOf(tenantId, "precautionaryOrder", row.precautionaryOrderId) : null;
-      }
-      case "addressTask": // K-EK-09: satır aktör kiracısında; dosya FK'li
-        return (await this.prisma.addressTask.findFirst({ where, select }))?.caseId ?? null;
-      case "thirdParty": { // K-EK-09: üçüncü şahıs → dosya borçlusu → dosya (satır aktör kiracısında)
-        const row = await this.prisma.thirdParty.findFirst({ where, select: { caseDebtorId: true } });
-        return row ? this.caseIdOf(tenantId, "caseDebtor", row.caseDebtorId) : null;
-      }
-      case "externalCase": { // K-EK-09: dış dosya (alacak haczi) → dosya borçlusu → dosya
-        const row = await this.prisma.externalCase.findFirst({ where, select: { caseDebtorId: true } });
-        return row ? this.caseIdOf(tenantId, "caseDebtor", row.caseDebtorId) : null;
-      }
-      case "debtorCrossCaseNotification": // K-EK-09: bildirimin etkilediği dosya (satır aktör kiracısında; dosya FK'li)
-        return (await this.prisma.debtorCrossCaseNotification.findFirst({ where, select: { affectedCaseId: true } }))?.affectedCaseId ?? null;
       default:
         return null;
     }
@@ -268,12 +235,6 @@ export function looseCaseIdWhere(visible: Set<string> | null): { OR: Array<{ cas
 export const CLIENT_TOTAL_SCOPE_DENIED = {
   code: "CASE_VIEW_SCOPE_CLIENT_TOTAL",
   message: "Bu müvekkilin tüm dosyalarını görme yetkiniz olmadığı için müvekkil düzeyi mali belge gösterilemiyor",
-} as const;
-
-/** Y-4: masraf listesinin fail-closed gövdesiyle aynı. */
-const EXPENSE_VIEW_SCOPE_UNRESOLVED = {
-  code: "EXPENSE_VIEW_SCOPE_UNRESOLVED",
-  message: "Masraf görünüm kapsamı çözümlenemedi",
 } as const;
 
 /** P3-D3b-2: kendi kimliğiyle okunan, dosyaya bağlı nesne türleri (yeni kural değildir; dosya bu satırlardan çözülür). */
@@ -297,13 +258,7 @@ export type CaseScopedObjectKind =
   | "clientPayoutManualReversal" // P3 tarama S3: GET /client-payout-manual-reversals/:id
   | "clientOffset" // P3 tarama S3: GET /client-offsets/:offsetId/detail (iki dosya: ödenecek + masraf)
   | "clientIntelStatement" // P3 tarama S5 (10.11.2026): GET /client-intel-statements/:id
-  | "clientIntakeSubmission" // P3 tarama S5: GET /client-intake-submissions/:id
-  | "expenseBlockReason" // K-EK-09 (23.12.2026): POST /expense-block-reasons/:id/{resolve,cancel}
-  | "precautionaryCost" // K-EK-09: PUT / DELETE /precautionary-orders/costs/:costId
-  | "addressTask" // K-EK-09: POST /address-tasks/:taskId/{status,complete,cancel,fail,confirm-received}
-  | "thirdParty" // K-EK-09: PUT / DELETE /third-parties/:id, POST /third-parties/:id/{ihbarname,response,send-next}
-  | "externalCase" // K-EK-09: PUT / DELETE /external-cases/:id, POST /external-cases/:id/{transition-status,close,collection}
-  | "debtorCrossCaseNotification"; // K-EK-09: POST /debtors/cross-case-notifications/:id/{acknowledge,create-task}
+  | "clientIntakeSubmission"; // P3 tarama S5: GET /client-intake-submissions/:id
 
 /**
  * Handler / servis içi kapı yardımcısı: bayrak kapalı → undefined (bugünkü davranış, sorgu yok); bayrak açık + kapsam servisi
@@ -314,18 +269,4 @@ export function requireCaseViewScope(service: CaseViewScopeService | undefined):
   if (!isCaseViewScopeEnabled()) return undefined;
   if (!service) throw new ForbiddenException({ code: "CASE_VIEW_SCOPE_UNRESOLVED", message: "Dosya görünüm kapsamı çözümlenemedi" });
   return service;
-}
-
-/**
- * Y-4 — `requireCaseViewScope`'un masraf karşılığı: masraf bayrağı kapalı → null (ek sorgu yok); bayrak açık + kapsam servisi
- * enjekte edilmemiş → 403. Dosya satırı döndüren iki okuma (GET /cases, GET /clients/:clientId/cases) aynı süzgeci bununla alır.
- */
-export async function embeddedExpenseScope(
-  service: CaseViewScopeService | undefined,
-  tenantId: string,
-  actorUserId: string | null | undefined,
-): Promise<Prisma.ExpenseRequestWhereInput | null> {
-  if (!isExpenseViewScopeEnabled()) return null;
-  if (!service) throw new ForbiddenException(EXPENSE_VIEW_SCOPE_UNRESOLVED);
-  return service.expenseScopeWhere(tenantId, actorUserId);
 }

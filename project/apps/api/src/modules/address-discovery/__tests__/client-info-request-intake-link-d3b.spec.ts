@@ -47,27 +47,22 @@ function buildHarness(opts: { emailOk?: boolean; expiresAt?: Date | null } = {})
         client: { id: CLIENT_ID, displayName: 'Muvekkil' },
         lawyers: [],
         debtors: [{ debtor: { id: 'debtor-1', name: 'Borclu', identityNo: '11111111111' } }],
-        // F08 R03 PR-1: otomatik yol da ayni buro suzgecli findFirst okumasini kullanir.
-        caseClients: [{ client: { id: CLIENT_ID, displayName: 'Muvekkil', email: 'muvekkil@example.test', isActive: true, contacts: [] } }],
+      }),
+      findUnique: jest.fn().mockResolvedValue({
+        caseClients: [{ client: { id: CLIENT_ID, displayName: 'Muvekkil', email: 'muvekkil@example.test', contacts: [] } }],
+        debtors: [{ debtor: { id: 'debtor-1', name: 'Borclu' } }],
       }),
     },
-    user: { findFirst: jest.fn().mockResolvedValue({ id: 'user-1' }) },
-    client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, displayName: 'Muvekkil', email: 'muvekkil@example.test', isActive: true }) },
+    client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, displayName: 'Muvekkil', email: 'muvekkil@example.test' }) },
     office: { findFirst: jest.fn().mockResolvedValue({ name: 'Buro' }) },
     clientInfoRequest: {
       create: jest.fn().mockResolvedValue({ id: 'req-1', clientId: CLIENT_ID, caseId: CASE_ID }),
       delete: jest.fn().mockResolvedValue({}),
-      findFirst: jest.fn().mockResolvedValue(null),
     },
     clientNotification: { create: jest.fn().mockResolvedValue({}) },
     addressAuditLog: { create: jest.fn().mockResolvedValue({}) },
     tenant: { findUnique: jest.fn().mockResolvedValue({ settings: {} }) },
   };
-  // FINAL-R01 B15-1: bilgi talebi tek islemde yurur (muvekkil satiri FOR SHARE); taklit islem ayni istemciyi verir.
-  prisma.$queryRaw = jest.fn().mockResolvedValue([{ id: CLIENT_ID }]);
-  // FINAL-R01 B15-2: otomatik yol ucluye ozgu danisma kilidini islem icinde alir.
-  prisma.$executeRaw = jest.fn().mockResolvedValue(1);
-  prisma.$transaction = jest.fn((run: (tx: AnyRecord) => unknown) => run(prisma));
   const emailProvider: AnyRecord = {
     send: jest.fn().mockResolvedValue(emailOk ? { success: true } : { success: false, errorMessage: 'smtp down' }),
   };

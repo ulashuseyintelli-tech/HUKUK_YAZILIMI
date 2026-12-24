@@ -1,4 +1,3 @@
-import { isUsableApproverCard } from '../../common/approval-identity';
 import type { DisclosureApproverCandidate } from './client-financial-disclosure-approval.contract';
 
 /**
@@ -20,9 +19,6 @@ import type { DisclosureApproverCandidate } from './client-financial-disclosure-
  * `UserRole.ADMIN` finansal onaylayıcı SAYILMAZ — owner'ın "sıradan staff final approver
  * olamaz" kuralı ve lawyer-binding invariant'ı gereği. Yeni role enum'u ÜRETİLMEZ.
  *
- * FINAL R03 / Y-14: bağlı avukat kartı aynı büronun ETKİN kartı olmalıdır (`isUsableApproverCard`; B03-c'nin öteki onay
- * politikalarıyla ortak yüklem). Karar, yayın, sayım ve ekran yetkisi bu fonksiyonu kullandığından kural tek yerdedir.
- *
  * Tek kaynak: hem Nest tarafındaki `ClientFinancialDisclosureApprovalPolicy` hem de dormant
  * `ClientFinancialDisclosureApprovalService` bu fonksiyonu çağırır → drift YOK.
  */
@@ -34,8 +30,7 @@ export function isDisclosureApproverEligible(
 ): boolean {
   if (!candidate || !candidate.isActive || candidate.tenantId !== tenantId) return false;
   const lawyer = candidate.lawyer;
-  // Lawyer linki YOK → staff; final financial approver OLAMAZ. Kartı pasif ya da başka büronun kartı olan da olamaz.
-  if (!isUsableApproverCard(lawyer, tenantId)) return false;
+  if (!lawyer) return false; // Lawyer linki YOK → staff; final financial approver OLAMAZ.
   return (
     (typeof lawyer.lawyerRank === 'string' &&
       (CLIENT_FINANCIAL_DISCLOSURE_APPROVER_RANKS as readonly string[]).includes(
@@ -50,7 +45,7 @@ export const DISCLOSURE_APPROVER_CANDIDATE_SELECT = {
   id: true,
   isActive: true,
   tenantId: true,
-  lawyer: { select: { tenantId: true, isActive: true, lawyerRank: true, canApproveOfficeActions: true } },
+  lawyer: { select: { lawyerRank: true, canApproveOfficeActions: true } },
 } as const;
 
 /**

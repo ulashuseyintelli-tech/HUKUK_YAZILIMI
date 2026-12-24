@@ -18,8 +18,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { Prisma, PrismaClient } from '@prisma/client';
-import { OfficeApprovalService } from '../../office-approval/office-approval.service';
+import { PrismaClient } from '@prisma/client';
 
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -100,7 +99,8 @@ describeWithDatabase('DAR ATOMİKLİK — gerçek DB üzerinde geri alma', () =>
       lawyerService,
       debtorService,
     );
-    (caseService as any).officeApproval = new OfficeApprovalService(prisma, audit);
+    // Personel atama adımı bu suite'in konusu değil; sabitlenir.
+    (caseService as any).assignCaseStaff = jest.fn(async () => ({ selectionProvided: false, assigned: [] }));
   });
 
   afterEach(async () => {
@@ -108,9 +108,6 @@ describeWithDatabase('DAR ATOMİKLİK — gerçek DB üzerinde geri alma', () =>
     await prisma.auditLog.deleteMany({ where: { tenantId } });
     await prisma.caseClient.deleteMany({ where: { case: { tenantId } } });
     await prisma.caseLawyer.deleteMany({ where: { case: { tenantId } } });
-    await prisma.taskHistoryEvent.deleteMany({ where: { tenantId } });
-    await prisma.caseStaff.deleteMany({ where: { case: { tenantId } } });
-    await prisma.staffMember.deleteMany({ where: { tenantId } });
     await prisma.case.deleteMany({ where: { tenantId } });
     await prisma.clientContact.deleteMany({ where: { client: { tenantId } } });
     await prisma.clientAddress.deleteMany({ where: { client: { tenantId } } });
@@ -137,151 +134,6 @@ describeWithDatabase('DAR ATOMİKLİK — gerçek DB üzerinde geri alma', () =>
     ],
   });
 
-  const makeLawyer = (isDefaultForNewCases = false) => prisma.lawyer.create({
-    data: { tenantId, name: 'Hedef', surname: 'Sentetik', lawyerRank: 'PARTNER', isDefaultForNewCases },
-  });
-  const makeCase = () => prisma.case.create({
-    data: { tenantId, fileNumber: randomUUID(), type: 'GENERAL_EXECUTION' },
-  });
-  const freeze = (entityType: 'LAWYER' | 'STAFF', entityId: string) => prisma.auditLog.create({ data: {
-    tenantId, entityType, entityId, action: 'OFFICE_ACCESS_FROZEN', decisionResult: 'SUCCESS',
-    actorType: 'USER', userId: actorId, metadata: { subjectId: null, tokenVersion: null },
-  } });
-
-  it.each([true, false])('F04: dondurulmuş avukatın açık seçimi dosya açılışını durdurur (varsayılan %s)', async isDefault => {
-    const lawyer = await makeLawyer(isDefault);
-    await freeze('LAWYER', lawyer.id);
-    const before = await partyCounts(prisma, tenantId);
-    const dto = { ...inlineDto(randomUUID()), lawyers: [{ id: lawyer.id }] };
-    await expect(caseService.create(tenantId, dto as any, actorId, 'ADMIN'))
-      .rejects.toMatchObject({ status: 409, response: { code: 'OFFBOARDING_IN_PROGRESS' } });
-    expect(await partyCounts(prisma, tenantId)).toEqual(before);
-  });
-
-  it.each([true, false])('F04: açıkça seçilen dondurulmuş personel üyelik edinemez (varsayılan %s)', async isDefault => {
-    const person = await prisma.staffMember.create({
-      data: { tenantId, firstName: 'Hedef', lastName: 'Sentetik', staffType: 'DIGER', isDefaultForNewCases: isDefault },
-    });
-    await freeze('STAFF', person.id);
-    const before = await partyCounts(prisma, tenantId);
-    const dto = { ...inlineDto(randomUUID()), staff: [{ staffMemberId: person.id }] };
-    await expect(caseService.create(tenantId, dto as any, actorId, 'ADMIN'))
-      .rejects.toMatchObject({ status: 409, response: { code: 'OFFBOARDING_IN_PROGRESS' } });
-    expect(await partyCounts(prisma, tenantId)).toEqual(before);
-  });
-
-  it('F04: otomatik ekleme dondurulmuş avukat ve personeli atlar, diğer varsayılanlar atanır', async () => {
-    const makeStaff = () => prisma.staffMember.create({ data: {
-      tenantId, firstName: 'Hedef', lastName: 'Sentetik', staffType: 'DIGER', isDefaultForNewCases: true,
-    } });
-    const frozenLawyer = await makeLawyer(true), eligibleLawyer = await makeLawyer(true);
-    const frozenStaff = await makeStaff(), eligibleStaff = await makeStaff();
-    await freeze('LAWYER', frozenLawyer.id);
-    await freeze('STAFF', frozenStaff.id);
-    const dto = { ...inlineDto(randomUUID()), lawyers: [] };
-    const created = await caseService.create(tenantId, dto as any, actorId, 'ADMIN');
-    const where = { caseId: created.id };
-    expect(await prisma.caseLawyer.findMany({ where, select: { lawyerId: true, isResponsible: true } }))
-      .toEqual([{ lawyerId: eligibleLawyer.id, isResponsible: true }]);
-    expect(await prisma.caseStaff.findMany({ where, select: { staffMemberId: true } }))
-      .toEqual([{ staffMemberId: eligibleStaff.id }]);
-  });
-
-  it.each(['LAWYER', 'STAFF'] as const)('F04: devirdeki %s kartı ekip üyeliği edinemez', async kind => {
-    const { id: caseId } = await makeCase();
-    const card = kind === 'LAWYER' ? await makeLawyer() : await prisma.staffMember.create({
-      data: { tenantId, firstName: 'Hedef', lastName: 'Sentetik', staffType: 'DIGER' },
-    });
-    await freeze(kind, card.id);
-    const add = kind === 'LAWYER'
-      ? caseService.addCaseLawyer(tenantId, caseId, { lawyerId: card.id }, actorId)
-      : caseService.addCaseStaff(tenantId, caseId, { staffMemberId: card.id }, actorId);
-    await expect(add).rejects.toMatchObject({ status: 409, response: { code: 'OFFBOARDING_IN_PROGRESS' } });
-    expect(await prisma.caseLawyer.count({ where: { caseId } })).toBe(0);
-    expect(await prisma.caseStaff.count({ where: { caseId } })).toBe(0);
-  });
-
-  // İkinci bağlantının gerçekten ilgili satırı beklediğini gözle. Süreye dayalı yarış yok.
-  async function race(
-    change: (tx: Prisma.TransactionClient) => Promise<unknown>, write: () => Promise<unknown>,
-  ) {
-    let pending!: Promise<unknown>;
-    await prisma.$transaction(async tx => {
-      await change(tx);
-      let done = false;
-      pending = write().finally(() => { done = true; });
-      pending.catch(() => undefined);
-      const until = Date.now() + 5000;
-      while (!done && Date.now() < until) {
-        const [other] = await tx.$queryRaw<{ waiting: boolean }[]>`
-          SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
-            AND pg_backend_pid()=ANY(pg_blocking_pids(pid))) AS waiting`;
-        if (other.waiting) return;
-        await new Promise(resolve => setTimeout(resolve, 20));
-      }
-      throw new Error('Yazma işlemi hedef kilidini beklemedi.');
-    }, { timeout: 10000 });
-    return pending;
-  }
-
-  it('F04: sorumlu seçilmeyen açılış aktör kartını beklerken hesap kapanırsa taraf ve ekip yazılmaz', async () => {
-    const actor = await prisma.lawyer.create({
-      data: { tenantId, userId: actorId, name: 'Test', surname: 'Aktor', lawyerRank: 'PARTNER' },
-    });
-    const before = await partyCounts(prisma, tenantId);
-    await expect(race(
-      async tx => {
-        await tx.$queryRaw`SELECT "id" FROM "Lawyer" WHERE "tenantId" = ${tenantId} AND "id" = ${actor.id} FOR UPDATE`;
-        await tx.user.update({ where: { id: actorId }, data: { isActive: false } });
-      },
-      () => caseService.create(tenantId, inlineDto(randomUUID()) as any, actorId, 'ADMIN'),
-    )).rejects.toMatchObject({ status: 403 });
-    expect(await partyCounts(prisma, tenantId)).toEqual(before);
-    expect(await prisma.caseLawyer.count({ where: { case: { tenantId } } })).toBe(0);
-    expect(await prisma.caseStaff.count({ where: { case: { tenantId } } })).toBe(0);
-    expect(domainEventIngest.appendInTransaction).not.toHaveBeenCalled();
-  });
-
-  it('F04: avukat eklerken eşzamanlı pasifleştirme önce tamamlanırsa yeni sorumlu yazılmaz', async () => {
-    const { id: caseId } = await makeCase();
-    const { id } = await makeLawyer();
-    await expect(race(
-      tx => tx.lawyer.update({ where: { id }, data: { isActive: false } }),
-      () => caseService.addCaseLawyer(tenantId, caseId, { lawyerId: id }, actorId),
-    )).rejects.toMatchObject({ status: 400 });
-    expect(await prisma.caseLawyer.count({ where: { caseId } })).toBe(0);
-  });
-
-  it('F04: kilit alınırken yeni varsayılan olan avukat açılışa sessizce eklenmez', async () => {
-    const selected = await makeLawyer();
-    const late = await makeLawyer();
-    const before = await partyCounts(prisma, tenantId);
-    const dto = { ...inlineDto(randomUUID()), lawyers: [{ id: selected.id }] };
-    await expect(race(
-      async tx => {
-        // SELECT ... FOR SHARE seçili avukatta bekler. Sorgunun başlangıcında ikinci kart henüz varsayılan değildir.
-        await tx.lawyer.update({ where: { id: selected.id }, data: { name: 'Seçili' } });
-        await tx.lawyer.update({ where: { id: late.id }, data: { isDefaultForNewCases: true } });
-      },
-      () => caseService.create(tenantId, dto as any, actorId, 'ADMIN'),
-    )).rejects.toMatchObject({ status: 409 });
-    expect(await partyCounts(prisma, tenantId)).toEqual(before);
-    expect(await prisma.caseLawyer.count({ where: { lawyerId: late.id } })).toBe(0);
-  });
-
-  it('F04: devir sırasında sorumlu olan avukatın rolü eski PATCH isteğiyle bozulamaz', async () => {
-    const { id: caseId } = await makeCase();
-    const { id: lawyerId } = await makeLawyer();
-    const { id } = await prisma.caseLawyer.create({ data: { caseId, lawyerId, role: 'ASSIGNED', isResponsible: false } });
-    await expect(race(
-      tx => tx.caseLawyer.update({ where: { id }, data: { role: 'RESPONSIBLE', isResponsible: true } }),
-      () => caseService.updateCaseLawyer(tenantId, caseId, id, { role: 'ASSISTANT' }, actorId),
-    )).rejects.toMatchObject({ status: 409 });
-    expect(await prisma.caseLawyer.findUniqueOrThrow({ where: { id } }))
-      .toMatchObject({ isResponsible: true, role: 'RESPONSIBLE' });
-    expect(await prisma.auditLog.count({ where: { tenantId, entityId: id } })).toBe(0);
-  });
-
   it('SONRAKİ HATA: yeni avukat / ofis / müvekkil / iletişim / adres / audit satırlarının HİÇBİRİ kalmaz', async () => {
     const before = await partyCounts(prisma, tenantId);
     domainEventIngest.appendInTransaction.mockRejectedValueOnce(new Error('DOMAIN_EVENT_PATLADI'));
@@ -300,7 +152,12 @@ describeWithDatabase('DAR ATOMİKLİK — gerçek DB üzerinde geri alma', () =>
     expect(after.cases).toBe(0);
   });
 
-  it('F04: yetkili ön kontrolde yalnız ad benzerliği 409 verir, hiçbir taraf yazılmaz', async () => {
+  // B3 (owner GO 2026-09-27): dosya içi yol avukat servisine AKTÖR taşımaz (AK-2: yalnız atıf). Ayrıcalıksız pasif
+  // eşleşmenin yeniden etkinleşmesi artık yaşam döngüsü yetkisi istediği için bu yoldan HİÇ gerçekleşmez (fail-closed;
+  // aynı yolda ayrıcalıklı eşleşme zaten AK-2 ile 403'tü). 2026-09-12'deki "yeniden etkinleştirilen kayıt geri alınır"
+  // güvencesi burada "yeniden etkinleştirme HİÇ yapılmaz, hiçbir satır kalmaz" olarak ölçülür. Aktörü bu yola taşımak
+  // owner kararıdır (karar paketi K1).
+  it('B3: dosya içi pasif eşleşme yeniden ETKİNLEŞMEZ (403); avukat pasif kalır, REACTIVATE audit\'i ve taraf yazması YOK', async () => {
     const office = await prisma.office.create({ data: { tenantId, name: 'Büro' } });
     const pasif = await prisma.lawyer.create({
       data: { tenantId, officeId: office.id, name: 'Ada', surname: 'Lovelace', isActive: false },
@@ -309,7 +166,7 @@ describeWithDatabase('DAR ATOMİKLİK — gerçek DB üzerinde geri alma', () =>
 
     await expect(
       caseService.create(tenantId, inlineDto('ATOM/2') as any, actorId, 'ADMIN'),
-    ).rejects.toMatchObject({ status: 409, response: { code: 'LAWYER_IDENTITY_REVIEW' } });
+    ).rejects.toThrow(/yeniden etkinleştirme/);
 
     const sonra = await prisma.lawyer.findUniqueOrThrow({ where: { id: pasif.id } });
     expect(sonra.isActive).toBe(false); // B3: reaktivasyon HİÇ yapılmadı

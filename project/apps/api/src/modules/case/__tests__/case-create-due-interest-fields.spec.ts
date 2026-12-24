@@ -21,7 +21,6 @@ function setup() {
   const claimItemCreate = jest.fn(async ({ data }: any) => ({ id: 'claim-1', ...data }));
 
   const tx = {
-    $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql.join('?').includes('FROM "User"') ? [{ role: 'USER' }] : []),
     executionOffice: { findUnique: jest.fn(async () => null) },
     case: {
       create: jest.fn(async ({ data }: any) => ({

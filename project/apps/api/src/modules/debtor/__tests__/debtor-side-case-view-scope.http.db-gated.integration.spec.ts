@@ -6,7 +6,6 @@ jest.mock("pdf-poppler", () => ({
 }));
 
 import { INestApplication } from "@nestjs/common";
-import { SchedulerRegistry } from "@nestjs/schedule";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { A_CASE_KEYS, ACaseKey, CASE_NOT_FOUND, CaseKey, ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp } from "../../../../test/p3-scope-world";
@@ -29,7 +28,7 @@ import { DebtorService } from "../debtor.service";
  *     kalır; gömülü dosya ayrıntıları yalnız görünen dosyalardan gelir. Çapraz dosya uyarısında görünmeyen dosyalar için yalnız
  *     kiracı içi sayı döner — dosya kimliği, numarası ve sorumlusu verilmez.
  * Gerçek HTTP (AddressDiscovery + AddressTask + AssetQuery + Debtor modülleri, ValidationPipe) + tek kullanımlık PostgreSQL.
- * Sözleşme D1 ile aynıdır (yeni kural / anahtar / bayrak YOK). Bayrak kapalı: davranış bugünküyle aynı. Yazım uçları da bayrak açıkken dosya kapsamındadır (K-EK-09).
+ * Sözleşme D1 ile aynıdır (yeni kural / anahtar / bayrak YOK). Bayrak kapalı: davranış bugünküyle aynı. Yazım uçları değişmez.
  */
 /** Sıra duyarsız karşılaştırma: sıralama ölçütü olmayan (ya da eşit değerli) listelerde satır sırası sorgudan sorguya değişebilir. */
 const canon = (value: unknown): unknown =>
@@ -348,16 +347,6 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
       expect((staff.body as Array<{ fromCaseId: string; fromCaseFileNumber: string }>).map((x) => [x.fromCaseId, x.fromCaseFileNumber])).toEqual([[w.c.c5, w.fileNo("c5")]]);
     });
 
-    it("zamanlanmış işler bu test uygulamasında durdurulmuştur — süresi geçmiş adres görevlerine zamanlayıcı karışamaz", () => {
-      const jobs = [...app.get(SchedulerRegistry, { strict: false }).getCronJobs()];
-      // Boş kanıt olmasın: bu takımın kurduğu veriye yazan iki iş kayıtlıdır (durdurulacak bir şey VAR) …
-      expect(jobs.map(([name]) => name)).toEqual(
-        expect.arrayContaining(["AddressTaskSchedulerService.checkOverdueTasks", "AddressTaskSchedulerService.publishOutboxEvents"]),
-      );
-      // … ve ortak kurucu (buildScopeApp) hepsini durdurmuştur.
-      expect(jobs.filter(([, job]) => job.isActive).map(([name]) => name)).toEqual([]);
-    });
-
     it("GET address-tasks/debtor/:debtorId ve address-tasks/overdue — yalnız görünen dosyaların adres görevleri", async () => {
       for (const actor of actorsUnderTest()) {
         const byDebtor = await http.get(actor, `/address-tasks/debtor/${shared.debtor}`);
@@ -376,44 +365,6 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
         for (const k of SHARED_CASES) expect([actor, k, has(history, "ORTAK-GECMIS", k)]).toEqual([actor, k, seen(actor).includes(k)]);
         const chain = await http.get(actor, `/debtors/${shared.debtor}/notification-chain`);
         expect([chain.status, chain.body.totalAttempts]).toEqual([200, seen(actor).length]);
-      }
-    });
-
-    it("adres listesi, sıralı liste, sayım, zincir ve sıradaki adres — son tebligat tarihi / sonucu ve deneme sayısı yalnız görünen dosyalardan (K-EK-09)", async () => {
-      // Aynı adrese üç dosyadan sırayla deneme: en yenisi c6'nın. Süzgeç yoksa gizli dosyanın tarihi ve sonucu "son tebligat" olarak görünür.
-      const debtorId = (await db.debtor.create({ data: { tenantId: w.tA, type: "COMPANY", name: mark("SONUC", "borclu") } as never })).id;
-      const address = async (label: string, isPrimary: boolean) =>
-        (await db.debtorAddress.create({ data: { debtorId, street: mark("SONUC-SOKAK", label), city: "Ankara", isPrimary } as never })).id;
-      const main = await address("ana", true);
-      const spare = await address("yedek", false); // yalnız c6'dan deneme görmüş adres
-      const attempt = { c1: { status: "SENT", date: "2026-02-01T00:00:00.000Z" }, c4: { status: "RETURNED", date: "2026-03-01T00:00:00.000Z" }, c6: { status: "DELIVERED", date: "2026-04-01T00:00:00.000Z" } };
-      for (const k of SHARED_CASES) {
-        const caseDebtorId = (await db.caseDebtor.create({ data: { caseId: w.c[k], debtorId } as never })).id;
-        for (const addressId of k === "c6" ? [main, spare] : [main])
-          await db.serviceHistory.create({ data: { caseDebtorId, addressId, toStatus: attempt[k].status as never, actionDate: new Date(attempt[k].date) } });
-      }
-      const row = (rows: Array<{ id: string }>, id: string) => rows.find((r) => r.id === id) as never as { lastNotificationResult?: object; stats?: object };
-      for (const actor of actorsUnderTest()) {
-        const visible = seen(actor) as Array<keyof typeof attempt>;
-        const last = visible.length ? attempt[visible[visible.length - 1]] : undefined;
-        const spareLast = visible.includes("c6") ? attempt.c6 : undefined;
-        const count = (status: string) => visible.filter((k) => attempt[k].status === status).length;
-        const successRate = visible.length ? Math.round((count("DELIVERED") / visible.length) * 100) : 0;
-
-        const list = await http.get(actor, `/debtors/${debtorId}/addresses`);
-        expect([actor, list.status, row(list.body, main).lastNotificationResult, row(list.body, spare).lastNotificationResult]).toEqual([actor, 200, last, spareLast]);
-        const sorted = await http.get(actor, `/debtors/${debtorId}/addresses/sorted`);
-        expect([actor, sorted.status, row(sorted.body, main).lastNotificationResult, row(sorted.body, main).stats]).toEqual([actor, 200, last, { totalAttempts: visible.length, successRate, lastResult: last?.status }]);
-        const stats = await http.get(actor, `/addresses/${main}/stats`);
-        expect([actor, stats.status, stats.body]).toEqual([actor, 200, { totalAttempts: visible.length, successCount: count("DELIVERED"), failureCount: count("RETURNED"), successRate, lastAttemptDate: last?.date, lastResult: last?.status }]);
-        const chain = await http.get(actor, `/debtors/${debtorId}/notification-chain`);
-        const inChain = (chain.body.addresses as Array<{ address: { id: string; lastNotificationResult?: object }; attemptCount: number }>).find((a) => a.address.id === main);
-        expect([actor, chain.status, inChain?.attemptCount, inChain?.address.lastNotificationResult]).toEqual([actor, 200, visible.length, last]);
-      }
-      // Yazma yanıtı da aynı kuralda: öneri, borçlunun görünen dosyası olana açıktır; önerilen adresin gizli denemesi dönmez.
-      for (const [actor, expected] of [[w.u.link, undefined], [w.u.allow, attempt.c6]] as const) {
-        const next = await http.post(actor, `/addresses/${main}/suggest-next`, { debtorId, returnReason: "MOVED" });
-        expect([actor, next.status, next.body.nextAddress.id, next.body.nextAddress.lastNotificationResult]).toEqual([actor, 201, spare, expected]);
       }
     });
 
@@ -465,13 +416,10 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
       "/address-tasks/overdue",
       `/addresses/${shared.addr}/history`,
       `/debtors/${shared.debtor}/notification-chain`,
-      `/debtors/${shared.debtor}/addresses`,
-      `/debtors/${shared.debtor}/addresses/sorted`,
-      `/addresses/${shared.addr}/stats`,
       `/debtors/${shared.debtor}/communications`,
       "/third-parties/overdue",
     ];
-    it("on dört uç: aynı durum ve aynı gövde", async () => {
+    it("on bir uç: aynı durum ve aynı gövde", async () => {
       for (const path of PATHS()) {
         flag.off();
         const before = await http.get(w.u.nobody, path);
@@ -484,10 +432,10 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
     });
   });
 
-  describe("yazım uçları: mevcut işlem yetkisi + dosya kapsamı (K-EK-09)", () => {
+  describe("yazım uçları ve mevcut işlem yetkileri değişmez", () => {
     afterAll(() => flag.off());
 
-    it("VIEWER yazma reddi kapsam kapısından bağımsız 403; ilişkisiz kullanıcının yazımı bayrak açıkken 404 alır", async () => {
+    it("VIEWER yazma reddi kapsam kapısından bağımsız 403; ilişkisiz kullanıcının yazımı bayrak açıkken de kapsam kapısına takılmaz", async () => {
       for (const set of [flag.off, flag.on]) {
         set();
         const viewer = await http.post(w.u.viewer, `/address-discovery/research/${cd.c4}/start`);
@@ -498,7 +446,8 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
       const before = await http.post(w.u.nobody, `/address-discovery/research/${cd.c5}/start`);
       flag.on();
       const after = await http.post(w.u.nobody, `/address-discovery/research/${cd.c6}/start`);
-      expect([before.status, after.status]).toEqual([201, 404]);
+      expect(after.status).toBe(before.status);
+      expect(after.status).not.toBe(404);
     });
   });
 });

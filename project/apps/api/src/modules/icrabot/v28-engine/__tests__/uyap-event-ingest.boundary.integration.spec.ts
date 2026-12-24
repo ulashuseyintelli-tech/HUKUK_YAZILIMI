@@ -79,7 +79,7 @@ describeIf('UyapEventIngest — Boundary Tenant Resolution (spec-15)', () => {
       event_id: `evt-${randomUUID()}`,
       case_id: caseId,
       type: 'TEST_EVENT',
-    } as any, { kind: 'tenant', tenantId });
+    } as any);
 
     // Boundary, GERÇEK case satırından tenantId çözdü; her addEntry çağrısı onu taşımalı.
     expect(timelineStub.addEntry).toHaveBeenCalled();
@@ -95,7 +95,7 @@ describeIf('UyapEventIngest — Boundary Tenant Resolution (spec-15)', () => {
       event_id: `evt-${randomUUID()}`,
       case_id: caseId,
       type: 'TEST_EVENT',
-    } as any, { kind: 'tenant', tenantId });
+    } as any);
 
     // Boundary tek sefer çözüp engine-runner'a EXPLICIT geçirmeli (per-insert lookup değil).
     expect(engineRunnerStub.runRulesForEvent).toHaveBeenCalledWith(

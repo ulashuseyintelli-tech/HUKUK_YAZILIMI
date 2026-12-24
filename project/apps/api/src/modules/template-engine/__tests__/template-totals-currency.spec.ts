@@ -7,16 +7,7 @@
  *
  * Gerçek HTTP + PostgreSQL ölçümü: template-totals-currency.http.db-gated.integration.spec.ts.
  */
-import { BadRequestException, type INestApplication, NotFoundException } from '@nestjs/common';
-import { APP_FILTER } from '@nestjs/core';
-import { Test } from '@nestjs/testing';
-import * as request from 'supertest';
-import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
-import { CaseViewScopeGuard } from '../../case/case-view-scope.guard';
-import { ErrorFloodGuard } from '../../error-log/internal/error-flood-guard';
-import { ErrorLogService } from '../../error-log/error-log.service';
-import { AllExceptionsFilter } from '../../error-log/filters/all-exceptions.filter';
-import { PdfService } from '../../pdf/pdf.service';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PdfController } from '../../pdf/pdf.controller';
 import { TemplateEngineController } from '../template-engine.controller';
 import { TemplateEngineService, type TemplateData } from '../template-engine.service';
@@ -491,59 +482,51 @@ describe('ret kapısı atlanamaz — statik tarama', () => {
   });
 });
 
-describe('belge uçları hata yanıtı (gerçek HTTP + genel hata süzgeci)', () => {
-  const REFUSED = { code: 'BELGE_TOPLAMI_PARA_BIRIMI_GECERSIZ', message: 'Resmî belge üretilemedi: neden', paraBirimiDurumu: { durum: 'KARMA_PARA_BIRIMI' } };
-  const RAW = "connect ECONNREFUSED 10.0.0.5:5432 C:/sunucu/gizli-yol";
-  let app: INestApplication;
-  let failure: Error;
-  const logged = jest.fn().mockResolvedValue(undefined);
+describe('denetleyiciler ret yanıtını 500 hatasına ÇEVİRMEZ — durum kodu ve gövde olduğu gibi döner', () => {
+  const buildRes = () => {
+    const res: any = {};
+    res.set = jest.fn().mockReturnValue(res);
+    res.setHeader = jest.fn().mockReturnValue(res);
+    res.status = jest.fn().mockReturnValue(res);
+    res.json = jest.fn().mockReturnValue(res);
+    res.send = jest.fn().mockReturnValue(res);
+    return res;
+  };
+  const rejection = () =>
+    new BadRequestException({ code: 'BELGE_TOPLAMI_PARA_BIRIMI_GECERSIZ', message: 'Resmî belge üretilemedi: neden', paraBirimiDurumu: { durum: 'KARMA_PARA_BIRIMI' } });
 
-  beforeAll(async () => {
-    const fail = () => new Proxy({}, { get: (_, key) => (String(key).startsWith('generate') ? () => { throw failure; } : undefined) });
-    const moduleRef = await Test.createTestingModule({
-      controllers: [PdfController, TemplateEngineController],
-      providers: [
-        { provide: PdfService, useFactory: fail },
-        { provide: TemplateEngineService, useFactory: fail },
-        { provide: ErrorLogService, useValue: { log: logged } },
-        { provide: ErrorFloodGuard, useValue: { shouldPersist: () => false } },
-        { provide: APP_FILTER, useClass: AllExceptionsFilter },
-      ],
-    })
-      .useMocker(() => ({}))
-      .overrideGuard(JwtAuthGuard).useValue({ canActivate: () => true })
-      .overrideGuard(CaseViewScopeGuard).useValue({ canActivate: () => true })
-      .compile();
-    app = moduleRef.createNestApplication();
-    await app.listen(0, '127.0.0.1');
-  });
-  afterAll(async () => { await app.close(); });
+  it('merkezi üretim ucu: 400 gövdesi aynen döner; başka büro (404) 404 kalır; beklenmeyen hata 500', async () => {
+    for (const [error, status, body] of [
+      [rejection(), 400, rejection().getResponse()],
+      [new NotFoundException('Dosya bulunamadı'), 404, new NotFoundException('Dosya bulunamadı').getResponse()],
+      [new Error('beklenmeyen'), 500, { message: 'beklenmeyen' }],
+    ] as Array<[Error, number, unknown]>) {
+      const service: any = { generateDocumentFromCase: jest.fn().mockRejectedValue(error) };
+      const res = buildRes();
+      jest.spyOn(console, 'error').mockImplementation(() => undefined);
 
-  const CALLS: Array<[method: 'get' | 'post', path: string]> = [
-    ['get', '/pdf/takip-talebi/case-1'],
-    ['post', '/pdf/generate'],
-    ['post', '/pdf/generate-table'],
-    ['post', '/template-engine/takip-talebi/pdf'],
-    ['post', '/template-engine/takip-talebi/word'],
-    ['post', '/template-engine/takip-talebi/xml'],
-    ['post', '/template-engine/cases/case-1/documents/xml'],
-  ];
-  const call = (method: 'get' | 'post', path: string) => request(app.getHttpServer())[method](path).send(method === 'post' ? { title: 'Belge', content: 'x', headers: [], rows: [] } : undefined);
+      await new TemplateEngineController(service).generateDocumentFromCase('case-1', 'xml', 'takip-talebi', 't1', 'u1', res);
 
-  it.each(CALLS)('%s %s: ret yanıtı (400 / 404) durum kodu ve gövdesiyle aynen döner', async (method, path) => {
-    for (const error of [new BadRequestException(REFUSED), new NotFoundException('Dosya bulunamadı')]) {
-      failure = error;
-      const res = await call(method, path);
-      expect({ status: res.status, body: res.body }).toEqual({ status: error.getStatus(), body: error.getResponse() });
+      expect({ status: res.status.mock.calls[0][0], body: res.json.mock.calls[0][0] }).toEqual({ status, body });
+      expect(res.send).not.toHaveBeenCalled();
     }
   });
 
-  it.each(CALLS)('%s %s: beklenmeyen hata genel iletiyle 500 döner; ham ayrıntı yanıta girmez, sunucu hata kaydına gider', async (method, path) => {
-    failure = new Error(RAW);
-    logged.mockClear();
-    const res = await call(method, path);
-    expect({ status: res.status, body: res.body }).toEqual({ status: 500, body: { statusCode: 500, message: 'Internal server error' } });
-    expect(res.headers['content-type']).toContain('application/json');
-    expect(logged).toHaveBeenCalledTimes(1);
+  it('eski PDF ucu: 400 gövdesi aynen döner (500 "PDF olusturulamadi" DEĞİL); başka hata eski 500 gövdesini korur', async () => {
+    const buildController = (error: Error) => {
+      const templateEngine: any = { generateTakipTalebiFromCase: jest.fn().mockRejectedValue(error) };
+      return new PdfController({ generateTakipTalebiPdf: jest.fn() } as any, templateEngine);
+    };
+
+    const rejected = buildRes();
+    await buildController(rejection()).downloadTakipTalebi('case-1', 't1', rejected);
+    expect({ status: rejected.status.mock.calls[0][0], body: rejected.json.mock.calls[0][0] }).toEqual({ status: 400, body: rejection().getResponse() });
+
+    const failed = buildRes();
+    await buildController(new Error('boom')).downloadTakipTalebi('case-1', 't1', failed);
+    expect({ status: failed.status.mock.calls[0][0], body: failed.json.mock.calls[0][0] }).toEqual({
+      status: 500,
+      body: { success: false, message: 'PDF olusturulamadi', error: 'boom' },
+    });
   });
 });

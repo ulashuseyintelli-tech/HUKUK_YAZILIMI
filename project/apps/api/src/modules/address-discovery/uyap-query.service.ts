@@ -1,7 +1,6 @@
 import { Injectable, Logger, NotFoundException, BadRequestException, Optional, Inject } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { AddressNotice, recordInstitutionAddress, UNKNOWN_CITY } from '../debtor/institution-address';
-import { responseSubjectNotice, uyapResponseSubject } from './address-response-subject';
+import { findOrCreateDebtorAddress } from '@/common/address-hash.util'; // RFA-006 adres dedup
 import {
   CreateUyapQueryDto,
   UpdateUyapQueryResponseDto,
@@ -153,11 +152,6 @@ export class UyapQueryService {
       throw new BadRequestException('Bu sorgu zaten sonuçlandırılmış');
     }
 
-    // Adres doğrulanmış yazılır; dayanağı yalnız tamamlanmış yanıttır (2-C, Y-30). Durum yazılmadan önce reddedilir.
-    if (dto.status !== 'COMPLETED' && dto.addresses?.length) {
-      throw new BadRequestException('Adres yalnız tamamlanmış (COMPLETED) sorgu yanıtıyla kaydedilebilir');
-    }
-
     const updated = await this.prisma.uyapQuery.update({
       where: { id: queryId },
       data: {
@@ -176,21 +170,20 @@ export class UyapQueryService {
       },
     });
 
-    // Adresler varsa işle; doğrulanmayan adresin nedeni yanıtla döner.
-    const { addressNotices } = dto.addresses?.length
-      ? await this.processQueryAddresses(tenantId, queryId, dto.addresses)
-      : { addressNotices: [] };
+    // Adresler varsa işle
+    if (dto.addresses && dto.addresses.length > 0) {
+      await this.processQueryAddresses(tenantId, queryId, dto.addresses);
+    }
 
     this.logger.log(
       `UYAP sorgu sonucu kaydedildi: ${query.queryCode} - ${dto.status} (${dto.addresses?.length || 0} adres)`
     );
 
-    return { ...updated, addressNotices };
+    return updated;
   }
 
   /**
-   * Sorgudan gelen adresleri DebtorAddress'e ekle. `addresses`: bu yanıtla açılan ya da doğrulanan satırlar; `addressNotices`:
-   * doğrulanmamış kalan her adresin nedeni.
+   * Sorgudan gelen adresleri DebtorAddress'e ekle
    */
   async processQueryAddresses(
     tenantId: string,
@@ -201,7 +194,7 @@ export class UyapQueryService {
       where: { id: queryId, tenantId },
       include: {
         caseDebtor: {
-          include: { debtor: { select: { id: true, type: true } } },
+          include: { debtor: { select: { id: true } } },
         },
       },
     });
@@ -210,51 +203,44 @@ export class UyapQueryService {
       throw new NotFoundException('Sorgu bulunamadı');
     }
 
-    // Yanıtsız, başarısız ya da sonuçsuz sorgu adres doğrulamasının dayanağı olamaz (2-C, Y-30).
-    if (query.status !== 'COMPLETED') {
-      throw new BadRequestException('Adresler yalnız yanıtı tamamlanmış (COMPLETED) sorgudan işlenebilir');
-    }
-
     const debtorId = query.caseDebtor.debtor.id;
     const addressSource = this.getAddressSourceFromQueryType(query.queryType as UyapQueryType);
 
-    const subject = uyapResponseSubject(query.queryType, query.caseDebtor.debtor.type);
-
-    const recordedAddresses = [];
-    const addressNotices: AddressNotice[] = [];
+    const createdAddresses = [];
 
     for (const addr of addresses) {
-      // Idempotent: aynı metinli satır varsa yenisi açılmaz. Yalnız borçlunun kendi adresini bildiren yanıt doğrular.
-      const { address, recorded, notice } = await recordInstitutionAddress(this.prisma, {
+      // RFA-006: normalize hash dedup (eski zayıf fullText findFirst yerine). Idempotent.
+      const { address: newAddress, created } = await findOrCreateDebtorAddress(this.prisma, {
         debtorId,
         fullText: addr.fullAddress,
-        city: addr.city || UNKNOWN_CITY,
+        city: addr.city || 'Bilinmiyor',
         district: addr.district,
         street: addr.street || addr.fullAddress.substring(0, 200),
         postalCode: addr.postalCode,
+        type: 'DECLARED',
         source: addressSource as any,
         verifiedSource: `UYAP ${query.queryCode} - ${queryId}`,
-        notDebtorAddress: subject.kind === 'DEBTOR' ? undefined : subject.about,
-      }, query.respondedAt);
-      if (notice) addressNotices.push(notice);
+        verified: true,
+        verifiedAt: new Date(),
+      });
 
-      if (!recorded) {
+      if (!created) {
         this.logger.log(`Adres zaten mevcut, atlanıyor: ${addr.fullAddress.substring(0, 50)}...`);
         continue;
       }
 
-      recordedAddresses.push(address);
+      createdAddresses.push(newAddress);
     }
 
     // Sorguyu güncelle
     await this.prisma.uyapQuery.update({
       where: { id: queryId },
-      data: { addressesFound: recordedAddresses.length },
+      data: { addressesFound: createdAddresses.length },
     });
 
-    this.logger.log(`${recordedAddresses.length} adres kurum yanıtıyla kaydedildi (UYAP ${query.queryCode})`);
+    this.logger.log(`${createdAddresses.length} yeni adres eklendi (UYAP ${query.queryCode})`);
 
-    return { addresses: recordedAddresses, addressNotices };
+    return createdAddresses;
   }
 
   /**
@@ -269,7 +255,7 @@ export class UyapQueryService {
       where: { tenantId, caseDebtorId },
       include: {
         requestedByUser: { select: { name: true, surname: true } },
-        caseDebtor: { select: { lifecycleStatus: true, debtor: { select: { type: true } } } },
+        caseDebtor: { select: { lifecycleStatus: true } },
       },
       orderBy: { requestedAt: 'desc' },
     });
@@ -278,7 +264,6 @@ export class UyapQueryService {
       ...query,
       caseDebtorLifecycleStatus: query.caseDebtor?.lifecycleStatus,
       caseDebtorLifecycleLabel: query.caseDebtor?.lifecycleStatus,
-      addressNotice: responseSubjectNotice(uyapResponseSubject(query.queryType, query.caseDebtor?.debtor?.type)),
     }));
   }
 

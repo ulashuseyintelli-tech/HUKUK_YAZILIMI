@@ -43,7 +43,6 @@ export class CollectionController {
    * POST /collections
    */
   @Post()
-  @CaseViewScopedBy("body") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok 404)
   async create(
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,
@@ -99,7 +98,6 @@ export class CollectionController {
    * PUT /collections/:id
    */
   @Put(":id")
-  @CaseViewScopedByObject("collection", "id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok 404)
   update(
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") actorUserId: string,
@@ -117,7 +115,6 @@ export class CollectionController {
    * POST /collections/:id/cancel
    */
   @Post(":id/cancel")
-  @CaseViewScopedByObject("collection", "id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok 404)
   cancel(
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") actorUserId: string,

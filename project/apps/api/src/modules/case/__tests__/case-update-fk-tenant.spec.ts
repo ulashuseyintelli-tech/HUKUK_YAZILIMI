@@ -9,7 +9,7 @@
  *
  * CBND-1 (H1) notu: clientId artık bu FK-ownership mekanizmasından TAMAMEN çıkarıldı — aşağıdaki
  * "CBND-1" describe bloğundaki ayrı yan-kapı guard'ı (existing.clientId'den FARKLI değer → 409,
- * her durumda data'dan silinir) devrede; update() validateCaseFkOwnership'e yalnız courtId ve executionOfficeId verir.
+ * her durumda data'dan silinir) devrede; validateCaseFkOwnership artık yalnız courtId'yi doğrular.
  *
  * Test deseni (case-assignment-audit/case-create-sorumlu ile aynı): mock prisma + findOne override.
  */
