@@ -10,7 +10,7 @@ async function bootstrap() {
   const [listenHost, ...otherHosts] = resolveListenHosts();
 
   // BOOT SAFLIĞI: API boot'u DB'ye YAZMAZ (seed/db push yok). Veri kurulumu artık
-  // explicit komutla: `pnpm db:seed` (prisma/seed.ts) veya `pnpm db:bootstrap` (push+seed).
+  // explicit komutla: `pnpm db:seed` (prisma/seed.ts) veya `pnpm db:bootstrap` (migrate deploy+seed).
   const app = await NestFactory.create(AppModule);
 
   // PF-005: Reverse proxy arkasında gerçek client IP'si için (tek hop; ayrıntı trust-proxy.config.ts)

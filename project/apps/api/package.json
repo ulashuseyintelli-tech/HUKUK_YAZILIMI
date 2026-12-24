@@ -17,7 +17,7 @@
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
     "db:seed": "npx --yes tsx prisma/seed.ts",
-    "db:bootstrap": "pnpm db:push && pnpm db:seed",
+    "db:bootstrap": "prisma migrate deploy && pnpm db:seed",
     "db:migrate": "prisma migrate dev",
     "db:studio": "prisma studio",
     "seed:rates": "ts-node scripts/seed-interest-rates.ts",
