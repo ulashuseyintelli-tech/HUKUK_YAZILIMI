@@ -250,7 +250,6 @@ class SimpleHistogram {
     lines.push(`# TYPE ${this.name} histogram`);
 
     // Cumulative bucket counts (le semantics — already cumulative in observe())
-    let sum = 0;
     let count = 0;
     for (const b of this.buckets) {
       const c = this.bucketCounts.get(b) ?? 0;

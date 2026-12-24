@@ -353,7 +353,7 @@ describe('Feature Flag Mid-Flight Toggle — Fault Injection F14 (Tier-1)', () =
       };
 
       const stateRepo = createMockStateRepo();
-      stateRepo.updateWithRetry.mockImplementation(async (_id: string, mutate: Function) => {
+      stateRepo.updateWithRetry.mockImplementation(async (_id: string, mutate: (state: EscalationState) => object) => {
         const state: EscalationState = {
           incidentId: 'inc-f14',
           currentLevel: 'L1',

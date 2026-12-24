@@ -307,6 +307,8 @@ src/modules/error-log/__tests__/public-intake-token-log-redaction.spec.ts
 src/modules/error-log/__tests__/resolve-error-log.dto.spec.ts
 src/modules/error-log/__tests__/server-log.builder.spec.ts
 src/modules/esign/__tests__/esign-h2a-containment.spec.ts
+# R04 CodeQL js/request-forgery: islem numarasi saglayici adresinde tek yol parcasi (fetch taklit; ag yok)
+src/modules/esign/__tests__/esign-status-url-segment.spec.ts
 src/modules/esign/__tests__/esign-tenant-write-population.spec.ts
 src/modules/interest-engine/__tests__/golden-fixture-matrix.spec.ts
 src/modules/interest-engine/__tests__/scenario-diagnostic.static.spec.ts
@@ -358,6 +360,8 @@ src/modules/template-engine/__tests__/template-engine-proceeding-selection.spec.
 src/modules/template-engine/__tests__/template-engine-controller-no-pii-log.static.spec.ts
 # F02-D-2 dilim 2 (30.10.2026): template-engine VIEWER saf uretim POST bekcisi (controller + servis kaynagi; DB/HTTP yok)
 src/modules/template-engine/__tests__/template-engine-viewer-read-only-posts.static.spec.ts
+# R04 CodeQL js/reflected-xss: takip talebi metin indirmesi ek dosya + nosniff (yalniz sentetik HTTP; DB yok)
+src/modules/template-engine/__tests__/takip-talebi-download-content-safety.http.spec.ts
 # Belge PDF'i Turkce harfler (ı İ ş Ş ğ Ğ): standart Courier yerine gomulu Roboto (owner karari 2026-10-04, karar 2). Uc PDF yolu
 # (taslak / dosya / merkezi uretim) PDF'in ICINDEKI metni okuyup pdfmake'e verilen belge tanimiyla esitler; metin cikarici
 # yalniz test yardimcisi. Izgara yerlesimi (odeme / icra emri) birim testi. Saf (DB yok). Duzeltmesiz servis koduyla
@@ -553,6 +557,8 @@ src/common/__tests__/approval-identity-proof.spec.ts
 src/common/__tests__/request-id.middleware.spec.ts
 src/common/__tests__/test-db-env.spec.ts
 src/modules/address-task/utils/address-normalizer.spec.ts
+# R04 CodeQL js/reflected-xss: AI taslak indirmesi ek dosya + nosniff (yalniz sentetik HTTP; DB / dis cagri yok)
+src/modules/ai/ai-document-download-content-safety.http.spec.ts
 src/modules/ai/ai.service.collection-status.spec.ts
 src/modules/automation/__tests__/automation.service.spec.ts
 src/modules/automation/__tests__/poa-expiry-delivery.service.spec.ts
@@ -814,6 +820,8 @@ src/modules/ocr/__tests__/endorsement-region-detector.spec.ts
 src/modules/ocr/__tests__/ocr-extraction-feedback.dto.spec.ts
 src/modules/ocr/__tests__/ocr-feedback.service.spec.ts
 src/modules/ocr/__tests__/ocr-safety-invariants.spec.ts
+# R04 CodeQL js/polynomial-redos: OCR kaliplari dogrusal ve eski ifadelerle ayni sonuc (saf)
+src/modules/ocr/__tests__/ocr-text-patterns.spec.ts
 src/modules/ocr/__tests__/page-candidate-extractor.spec.ts
 src/modules/ocr/__tests__/page-extraction-prompt.spec.ts
 src/modules/ocr/__tests__/pdf-segmentation.spec.ts
