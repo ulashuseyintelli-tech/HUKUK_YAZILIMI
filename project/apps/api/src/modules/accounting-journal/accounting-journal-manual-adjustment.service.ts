@@ -4,13 +4,10 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
-  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service';
-import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { isOfficeAdminCapacity, capacityFromUser } from '../policy-engine/effective-permission-mapping';
 import { PrismaService } from '../../prisma/prisma.service';
-import { type HiddenJournalReferences, hiddenJournalReferences } from './accounting-journal-case-scope';
 import { buildAccountingJournal } from './accounting-journal.builder';
 import { createCanonicalSourceHash } from './accounting-journal-source-hash';
 import type {
@@ -72,7 +69,6 @@ export class AccountingJournalManualAdjustmentService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly journalWriter: AccountingJournalWriterService,
-    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   /// <remarks>
@@ -87,10 +83,7 @@ export class AccountingJournalManualAdjustmentService {
   ): Promise<AccountingJournalManualAdjustmentResult> {
     const normalized = normalizeInput(tenantId, actorUserId, input);
     await this.assertOfficeAdmin(normalized.tenantId, normalized.actorUserId);
-    // K-EK-09: satırlardan birinin dosyası aktöre görünmüyorsa o kimlik kiracıda YOKMUŞ gibi reddedilir (aynı sıra, aynı gövde).
-    const scope = requireCaseViewScope(this.caseViewScope);
-    const hidden = await hiddenJournalReferences(this.prisma, scope, normalized.tenantId, normalized.actorUserId, normalized.lines);
-    await this.assertLineReferencesInTenant(normalized.tenantId, normalized.lines, hidden);
+    await this.assertLineReferencesInTenant(normalized.tenantId, normalized.lines);
 
     return this.prisma.$transaction(async (tx) => {
       const source = buildManualAdjustmentSource(normalized);
@@ -159,11 +152,7 @@ export class AccountingJournalManualAdjustmentService {
    * Mirrors this repo's established tenant-ownership checks: case/client -> NotFoundException
    * (case.service.ts, client.service.ts), caseClient -> BadRequestException (case-fee-agreement.service.ts).
    */
-  private async assertLineReferencesInTenant(
-    tenantId: string,
-    lines: NormalizedManualAdjustmentLine[],
-    hidden: HiddenJournalReferences | null,
-  ): Promise<void> {
+  private async assertLineReferencesInTenant(tenantId: string, lines: NormalizedManualAdjustmentLine[]): Promise<void> {
     const caseIds = distinctNonNull(lines.map((line) => line.caseId));
     const clientIds = distinctNonNull(lines.map((line) => line.clientId));
     const caseClientIds = distinctNonNull(lines.map((line) => line.caseClientId));
@@ -180,21 +169,21 @@ export class AccountingJournalManualAdjustmentService {
         : Promise.resolve([]),
     ]);
 
-    if (findMissing(caseIds, ownedCases, hidden?.caseIds)) {
+    if (findMissing(caseIds, ownedCases)) {
       throw new NotFoundException({
         code: 'ACCOUNTING_JOURNAL_MANUAL_ADJUSTMENT_CASE_NOT_FOUND',
         message: 'Manual adjustment line references a case that does not exist in this tenant.',
       });
     }
 
-    if (findMissing(clientIds, ownedClients, hidden?.clientIds)) {
+    if (findMissing(clientIds, ownedClients)) {
       throw new NotFoundException({
         code: 'ACCOUNTING_JOURNAL_MANUAL_ADJUSTMENT_CLIENT_NOT_FOUND',
         message: 'Manual adjustment line references a client that does not exist in this tenant.',
       });
     }
 
-    if (findMissing(caseClientIds, ownedCaseClients, hidden?.caseClientIds)) {
+    if (findMissing(caseClientIds, ownedCaseClients)) {
       throw new BadRequestException({
         code: 'ACCOUNTING_JOURNAL_MANUAL_ADJUSTMENT_CASE_CLIENT_INVALID',
         message: 'Manual adjustment line references a caseClientId that is invalid or foreign to this tenant.',
@@ -207,13 +196,9 @@ function distinctNonNull(values: ReadonlyArray<string | null>): string[] {
   return Array.from(new Set(values.filter((value): value is string => value !== null)));
 }
 
-function findMissing(
-  ids: ReadonlyArray<string>,
-  found: ReadonlyArray<{ id: string }>,
-  hidden?: ReadonlySet<string>,
-): string | undefined {
+function findMissing(ids: ReadonlyArray<string>, found: ReadonlyArray<{ id: string }>): string | undefined {
   const foundIds = new Set(found.map((row) => row.id));
-  return ids.find((id) => !foundIds.has(id) || hidden?.has(id));
+  return ids.find((id) => !foundIds.has(id));
 }
 
 interface NormalizedManualAdjustmentLine {

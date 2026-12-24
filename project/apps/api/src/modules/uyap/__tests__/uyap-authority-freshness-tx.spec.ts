@@ -1,3 +1,4 @@
+import type { CreateUyapOperationCommand } from '../operation-writer/uyap-operation-writer.types';
 /**
  * UYAP-AUTHORITY-FRESHNESS-TX-I01 — authority snapshot + TX-1 revalidation birim testleri
  *
@@ -481,7 +482,7 @@ describe('UYAP-AUTHORITY-FRESHNESS-TX-I01 — TX-1 rollback ve orphan', () => {
     prisma.$transaction = jest.fn(async (fn: any) => fn(prisma));
 
     const operationWriter = {
-      createOperationWithFirstAttemptWithinTransaction: jest.fn(async () => {
+      createOperationWithFirstAttemptWithinTransaction: jest.fn(async (_tx: unknown, _command: CreateUyapOperationCommand) => {
         writes.operation++;
         writes.attempt++;
         return { operation: { id: 'op-1' }, firstAttempt: { id: 'att-1' }, created: true };

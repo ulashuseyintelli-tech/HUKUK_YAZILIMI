@@ -118,10 +118,7 @@ describeWithDisposableDb('Ekstre kaynak para birimi sınırı (HTTP + disposable
     if (savedMonthlyEnv === undefined) delete process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY;
     else process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY = savedMonthlyEnv;
     await app?.close();
-    for (const t of [t1, t2]) if (t) {
-      await prisma.taskHistoryEvent.deleteMany({ where: { tenantId: t.tenantId } });
-      await cleanupTenant(prisma, t.tenantId);
-    }
+    for (const t of [t1, t2]) if (t) await cleanupTenant(prisma, t.tenantId);
     await prisma.$disconnect();
   });
 
@@ -401,7 +398,7 @@ describeWithDisposableDb('Ekstre kaynak para birimi sınırı (HTTP + disposable
       await addPostedPayable(prisma, { ...base, caseClientId: f.caseClientId, userId: t1.userId, amount: 600, currency: 'TRY', postedAt: BEFORE_PERIOD, key: next() });
       let appliedId: string | null = null;
       for (const [kind, amount] of [['APPLY', 100], ['REVERSAL', 100], ['APPLY', 70]] as const) {
-        const offset = await prisma.clientOffset.create({ data: { tenantId: t1.tenantId, clientId: f.clientId, payableCaseId: f.caseId, payableCaseClientId: f.caseClientId,
+        const offset: { id: string } = await prisma.clientOffset.create({ data: { tenantId: t1.tenantId, clientId: f.clientId, payableCaseId: f.caseId, payableCaseClientId: f.caseClientId,
           expenseCaseId: f.caseId, expenseRequestId: `synthetic-${next()}`, amount, currency: 'TRY', kind,
           ...(kind === 'REVERSAL' ? { reversesOffsetId: appliedId, reason: 'Synthetic full reversal fixture' } : {}),
           idempotencyKey: next(), createdById: t1.userId, createdAt: BEFORE_PERIOD } });
@@ -430,10 +427,6 @@ describeWithDisposableDb('Ekstre kaynak para birimi sınırı (HTTP + disposable
       const generated = await post(`/client-statements/client/${f.clientId}`, { periodStart: month.periodStart.toISOString(), periodEnd: month.periodEnd.toISOString() });
       expect(generated.status).toBe(201);
       expect(await prisma.task.findUniqueOrThrow({ where: { id: target.id } })).toMatchObject({ status: 'COMPLETED', completedByUserId: null, resolutionType: 'AUTO_SYSTEM' });
-      expect(await prisma.taskHistoryEvent.findMany({ where: { tenantId: t1.tenantId, taskId: target.id } })).toEqual([
-        expect.objectContaining({ eventType: 'STATUS_CHANGED', fromValue: 'PENDING', toValue: 'COMPLETED',
-          actorType: 'SYSTEM', authoritySource: 'SYSTEM_PRODUCER', details: { producer: 'MONTHLY_STATEMENT_SKIP' } }),
-      ]);
       for (const task of [otherMonth, unknown, cancelled]) expect((await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).status).toBe(task.status);
       await Promise.all(Array.from({ length: 3 }, () => resolveMonthlyStatementSkipTasks(prisma as any, t1.tenantId, generated.body.id)));
       expect(await prisma.auditLog.count({ where: { tenantId: t1.tenantId, action: 'MONTHLY_STATEMENT_SKIP_RESOLVED', entityId: target.id } })).toBe(1);
@@ -464,7 +457,7 @@ describeWithDisposableDb('Ekstre kaynak para birimi sınırı (HTTP + disposable
       expect(generated.status).toBe(201);
       let reachedUpdate = false;
       let reachedAudit = false;
-      const failing = { $transaction: (run: any) => prisma.$transaction(tx => run(new Proxy(tx, {
+      const failing = { $transaction: <T>(run: (tx: Prisma.TransactionClient) => Promise<T>) => prisma.$transaction(tx => run(new Proxy(tx, {
         get(target, key) {
           const value = (target as any)[key];
           if (key !== 'task' && key !== 'auditLog') return typeof value === 'function' ? value.bind(target) : value;

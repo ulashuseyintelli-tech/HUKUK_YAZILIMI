@@ -1,3 +1,4 @@
+import { GuardOperation } from '../guard-policy-resolver.types';
 /**
  * SD-3 D3 Task 4: Telemetry Updates — Fallback Counter + Error Code
  *
@@ -210,7 +211,7 @@ describe('SD-3 Task 4: Telemetry Updates', () => {
       };
 
       const evaluator = new AdaptiveShadowEvaluator(deps);
-      evaluator.evaluateIfEnabled('canary-tenant', 'SIMULATION_PREVIEW');
+      evaluator.evaluateIfEnabled('canary-tenant', GuardOperation.EVALUATE);
 
       // Error emitted for mapper unavailable
       expect(metrics.errors).toHaveLength(1);
@@ -243,7 +244,7 @@ describe('SD-3 Task 4: Telemetry Updates', () => {
       };
 
       const evaluator = new AdaptiveShadowEvaluator(deps);
-      evaluator.evaluateIfEnabled('canary-tenant', 'SIMULATION_PREVIEW');
+      evaluator.evaluateIfEnabled('canary-tenant', GuardOperation.EVALUATE);
 
       expect(metrics.errors).toHaveLength(0);
       expect(metrics.evaluations).toHaveLength(1);
@@ -265,7 +266,7 @@ describe('SD-3 Task 4: Telemetry Updates', () => {
       };
 
       const evaluator = new AdaptiveShadowEvaluator(deps);
-      evaluator.evaluateIfEnabled('non-canary', 'SIMULATION_PREVIEW');
+      evaluator.evaluateIfEnabled('non-canary', GuardOperation.EVALUATE);
 
       expect(metrics.errors).toHaveLength(0);
     });
@@ -354,7 +355,7 @@ describe('SD-3 Task 4: Telemetry Updates', () => {
       };
 
       const evaluator = new AdaptiveShadowEvaluator(deps);
-      evaluator.evaluateIfEnabled('non-canary', 'SIMULATION_PREVIEW');
+      evaluator.evaluateIfEnabled('non-canary', GuardOperation.EVALUATE);
 
       const metrics = await registry.getMetricsAsJSON();
       const fallbackMetric = metrics.find((m) => m.name === 'guard_adaptive_input_fallback_total');
@@ -398,7 +399,7 @@ describe('SD-3 Task 4: Telemetry Updates', () => {
             };
 
             const evaluator = new AdaptiveShadowEvaluator(deps);
-            evaluator.evaluateIfEnabled(tenantId, 'SIMULATION_PREVIEW');
+            evaluator.evaluateIfEnabled(tenantId, GuardOperation.EVALUATE);
 
             // Check eval metrics
             for (const e of metrics.evaluations) {

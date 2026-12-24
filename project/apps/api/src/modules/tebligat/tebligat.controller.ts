@@ -2,7 +2,6 @@ import {
   Controller,
   ForbiddenException,
   Get,
-  NotFoundException,
   Optional,
   Post,
   Put,
@@ -25,8 +24,8 @@ import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
 import { isCaseViewScopeEnabled } from "../case/case-view-scope";
-import { CaseViewScoped, CaseViewScopedBy, CaseViewScopedByObject } from "../case/case-view-scope.guard";
-import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
+import { CaseViewScoped, CaseViewScopedByObject } from "../case/case-view-scope.guard";
+import { CaseViewScopeService } from "../case/case-view-scope.service";
 
 // F02 P3 Tebligat (R12 Kabul A sonrası, 09.11.2026): dosyaya bağlı tebligat OKUMALARI D1 dosya görünüm kapsamına bağlanır
 // (yeni kural / anahtar / bayrak YOK; CaseViewScopeService sözleşmesi aynen):
@@ -35,10 +34,8 @@ import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-sc
 //    GET case-debtor/:caseDebtorId → CaseDebtor);
 //  - özet (`summary?caseId=`) → caseId verilirse dosya doğrulanır, verilmezse yalnız kapsamdaki dosyalar sayılır.
 // Bayrak KAPALI → ek sorgu yok, davranış bugünküyle aynı. Kapsam dışı = var olmayan: AYNI 404 gövdesi.
-// Kapsam dışı bırakılanlar: dış sistem sorguları (ptt-track, uets-check, uets-status, electronic-channel — DB okumaz);
-// `pending-actions` (bugün `:id` gölgesinde 404; erişilebilir KILINMADI).
-// K-EK-09 (owner 23.12.2026): YAZIM uçları da dosya kapsamı ister — oluşturmada dosya gövdeden, diğerlerinde SUNUCUDAKİ tebligat
-// satırından çözülür; VIEWER yazma reddi (403) önce çalışır ve değişmez.
+// Kapsam dışı bırakılanlar: yazım uçları (değişmez); dış sistem sorguları (ptt-track, uets-check, uets-status,
+// electronic-channel — DB okumaz); `pending-actions` (bugün `:id` gölgesinde 404; erişilebilir KILINMADI).
 
 // F02-D-2 dilim 3 (owner "Burada başla" + ek talimat 30.10.2026): VIEWER tebligat oluşturamaz / güncelleyemez / gönderildi işaretleyemez, PTT ve elektronik sonuç yazamaz,
 // MERNİS tebligatı açamaz, UETS/KEP ile GÖNDEREMEZ, toplu PTT sorgusu tetikleyemez (dış sistem). Ölçülen boşluk: yalnız JWT;
@@ -67,27 +64,12 @@ export class TebligatController {
     return { tenantId, ...(scope ? { AND: [scope] } : {}) };
   }
 
-  /**
-   * K-EK-09: PTT / elektronik sonuç, tebligatın yanında borçlunun dosya kaydına da yazar (CaseDebtor.serviceStatus + geçmiş).
-   * Tebligat.caseId ile CaseDebtor.caseId arasında DB kısıtı olmadığı için borçlu satırının dosyası ayrıca doğrulanır; görünmüyorsa
-   * tebligat bulunamadı ile aynı 404. Bayrak kapalı → ek sorgu yok.
-   */
-  private async assertDebtorRowVisible(tenantId: string, actorUserId: string, tebligatId: string): Promise<void> {
-    const scope = requireCaseViewScope(this.caseViewScope);
-    if (!scope) return;
-    const { caseDebtorId } = await this.tebligatService.findById(tenantId, tebligatId);
-    if (caseDebtorId && !(await scope.isCaseObjectVisible(tenantId, actorUserId, "caseDebtor", caseDebtorId))) {
-      throw new NotFoundException("Tebligat bulunamadı");
-    }
-  }
-
   // ==================== CRUD ====================
 
   /**
    * Yeni tebligat oluştur
    * POST /tebligat
    */
-  @CaseViewScopedBy("body") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post()
   create(
     @CurrentUser("tenantId") tenantId: string,
@@ -178,7 +160,6 @@ export class TebligatController {
    * Tebligat güncelle
    * PUT /tebligat/:id
    */
-  @CaseViewScopedByObject("tebligat", "id") // K-EK-09: yazım dosya kapsamı ister (dosya tebligat satırından)
   @Put(":id")
   update(
     @CurrentUser("tenantId") tenantId: string,
@@ -192,7 +173,6 @@ export class TebligatController {
    * Tebligatı gönderildi olarak işaretle
    * POST /tebligat/:id/send
    */
-  @CaseViewScopedByObject("tebligat", "id") // K-EK-09: yazım dosya kapsamı ister (dosya tebligat satırından)
   @Post(":id/send")
   markAsSent(
     @CurrentUser("tenantId") tenantId: string,
@@ -208,15 +188,13 @@ export class TebligatController {
    * PTT sonucunu kaydet
    * POST /tebligat/:id/ptt-result
    */
-  @CaseViewScopedByObject("tebligat", "id") // K-EK-09: yazım dosya kapsamı ister (dosya tebligat satırından)
   @Post(":id/ptt-result")
-  async recordPttResult(
+  recordPttResult(
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") actorUserId: string,
     @Param("id") id: string,
     @Body() dto: RecordPttResultDto
   ) {
-    await this.assertDebtorRowVisible(tenantId, actorUserId, id);
     return this.tebligatService.recordPttResult(tenantId, id, dto, actorUserId);
   }
 
@@ -225,14 +203,11 @@ export class TebligatController {
    * Tebligat.status + CaseDebtor.serviceStatus senkronu + istihbarat tetiği (atomik).
    * POST /tebligat/:id/electronic-result
    */
-  @CaseViewScopedByObject("tebligat", "id") // K-EK-09: yazım dosya kapsamı ister (dosya tebligat satırından)
   @Post(":id/electronic-result")
-  async recordElectronicResult(
+  recordElectronicResult(
     @CurrentUser("tenantId") tenantId: string,
-    @CurrentUser("id") actorUserId: string,
     @Param("id") id: string
   ) {
-    await this.assertDebtorRowVisible(tenantId, actorUserId, id);
     return this.tebligatService.recordElectronicResult(tenantId, id);
   }
 
@@ -266,7 +241,6 @@ export class TebligatController {
    * Başarısız tebligat için MERNİS tebligatı oluştur
    * POST /tebligat/:id/create-mernis
    */
-  @CaseViewScopedByObject("tebligat", "id") // K-EK-09: yazım dosya kapsamı ister (dosya tebligat satırından)
   @Post(":id/create-mernis")
   createMernisTebligat(
     @CurrentUser("tenantId") tenantId: string,
@@ -327,7 +301,6 @@ export class TebligatController {
    * UETS ile tebligat gonder
    * POST /tebligat/:id/send-uets
    */
-  @CaseViewScopedByObject("tebligat", "id") // K-EK-09: yazım dosya kapsamı ister (dosya tebligat satırından)
   @Post(":id/send-uets")
   async sendViaUets(
     @CurrentUser("tenantId") tenantId: string,
@@ -351,7 +324,6 @@ export class TebligatController {
    * KEP ile tebligat gonder
    * POST /tebligat/:id/send-kep
    */
-  @CaseViewScopedByObject("tebligat", "id") // K-EK-09: yazım dosya kapsamı ister (dosya tebligat satırından)
   @Post(":id/send-kep")
   async sendViaKep(
     @CurrentUser("tenantId") tenantId: string,

@@ -11,10 +11,23 @@ import { FileText, Search, Loader2, ChevronRight, RefreshCw, AlertTriangle } fro
 import { portalApiUrl } from "@/lib/config/portal-api-url";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { formatPortalPrincipalAmount, PORTAL_PRINCIPAL_COLUMN_LABEL } from "@/lib/portal-principal-amount";
-// F09 R03 PR-5 (tercih 14): dosya durumu sözlüğü tek kaynaktan gelir; kapanış türleri müvekkile
-// tek nötr "Kapandı" etiketiyle gösterilir, tanınmayan değer ham kod göstermez.
-import { portalCaseStatusLabel, portalCaseStatusTone } from "@/lib/portal-case-labels";
 
+
+const statusLabels: Record<string, string> = {
+  DERDEST: "Derdest",
+  ISLEMDE: "İşlemde",
+  DERKENAR: "Derkenar",
+  KAPALI: "Kapalı",
+  ARSIV: "Arşiv",
+};
+
+const statusColors: Record<string, string> = {
+  DERDEST: "bg-blue-100 text-blue-700",
+  ISLEMDE: "bg-green-100 text-green-700",
+  DERKENAR: "bg-amber-100 text-amber-700",
+  KAPALI: "bg-gray-100 text-gray-700",
+  ARSIV: "bg-gray-100 text-gray-500",
+};
 
 export default function PortalCasesPage() {
   const router = useRouter();
@@ -198,8 +211,8 @@ export default function PortalCasesPage() {
                     {c.debtors?.map((d: any) => d.debtor?.name).join(", ") || "-"}
                   </td>
                   <td className="px-4 py-3">
-                    <span className={`px-2 py-0.5 rounded text-xs ${portalCaseStatusTone(c.caseStatus)}`}>
-                      {portalCaseStatusLabel(c.caseStatus)}
+                    <span className={`px-2 py-0.5 rounded text-xs ${statusColors[c.caseStatus] || "bg-gray-100"}`}>
+                      {statusLabels[c.caseStatus] || c.caseStatus}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right font-medium">

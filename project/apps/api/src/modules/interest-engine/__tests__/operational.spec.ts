@@ -234,27 +234,6 @@ describe('Task 17.4-17.5: Controller and API Tests', () => {
       expect(response.error?.message).toContain('rates are required');
     });
 
-    /**
-     * FINAL-R03 Y-47: dosya ekranındaki faiz hesaplayıcının gönderdiği gövde (web `interest-calculator.tsx`; aynı gövdeyi
-     * web testi de sabitler). Özel oran kullanıcının girdiği sözleşme oranıdır; oran tablosu gerekmez.
-     */
-    it('Y-47: ekranın gövdesi JSON olarak kabul edilir; eski düz gövde reddedilir', async () => {
-      const claimBucket = { id: 'ekran-hesabi', amount: 100000, currency: 'TRY', startDate: '2025-01-01', interestType: 'CONTRACTUAL', dayCountBasis: 365, fixedRate: 0.24 };
-      const body = JSON.parse(JSON.stringify({
-        request: {
-          caseId: 'case-1', claimBuckets: [claimBucket], asOfDate: '2026-01-01', mode: 'PREVIEW',
-          options: { dayCountBasis: 365, sameDayPaymentRule: 'START_OF_DAY', roundingMode: 'HALF_UP', roundingScope: 'PER_SEGMENT', gapPolicy: 'BLOCK', claimPriorityRule: 'OLDEST_DUE_FIRST' },
-        },
-        rates: [{ id: 'ekran-ozel-oran', interestType: 'CONTRACTUAL', validFrom: '2025-01-01', validTo: null, annualRate: 0.24, source: 'CONTRACT', versionHash: 'ozel-oran-0.24', createdAt: '2025-01-01T00:00:00.000Z' }],
-      })) as CalculateRequestDto;
-      const response = await controller.calculate('tenant-1', 'user-1', body);
-      expect(response.error).toBeUndefined();
-      expect(response.result).toMatchObject({ totalInterest: 24000, segments: [{ periodStart: '2025-01-01', periodEnd: '2026-01-01', days: 365, rate: 0.24, segmentInterest: 24000 }] });
-
-      const oldBody = { principalItems: [claimBucket], asOfDate: '2026-01-01', caseId: 'case-1' } as unknown as CalculateRequestDto;
-      expect(await controller.calculate('tenant-1', 'user-1', oldBody)).toMatchObject({ success: false, error: { message: 'request is required' } });
-    });
-
     it('should handle policy block gracefully', async () => {
       const ratesWithGap: RateEntry[] = [
         { id: 'r1', interestType: InterestTypeCode.LEGAL_3095, validFrom: '2025-01-01', validTo: '2025-02-01', annualRate: 0.24, source: RateSourceType.TCMB, versionHash: 'h1', createdAt: '2025-01-01T00:00:00Z' },

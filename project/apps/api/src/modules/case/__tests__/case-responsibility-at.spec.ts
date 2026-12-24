@@ -83,7 +83,7 @@ describe("WP-1d-3 TemporalResponsibilityService.getResponsibilityAt", () => {
 // permissionHardGuard, sonrasında responsibilityHistoryService + legalResponsibleLawyerService +
 // guidedOpenObserve ctor arg'ı ekledi. Bu yardımcılar getResponsibilityAt'i etkilemez (yalnız delete +
 // warn-only emit) ama ctor/çağrı imzaları güncel tutulmalı (aksi halde bu spec kırılır).
-function makeController(getResp = jest.fn(async () => ({ ok: true }))) {
+function makeController(getResp = jest.fn(async (_tenantId: string, _caseId: string, _asOf: Date) => ({ ok: true }))) {
   const temporal = { getResponsibilityAt: getResp } as any;
   const warnOnly = { recordWouldDeny: jest.fn().mockResolvedValue(undefined) } as any;
   const hardGuard = { assertBridgeAdmin: jest.fn().mockResolvedValue(undefined) } as any;

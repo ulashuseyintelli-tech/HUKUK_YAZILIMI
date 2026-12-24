@@ -7,11 +7,8 @@ import {
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
-import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
-import { nativeMonthlyLockKey } from './client-statement-native.contract';
 import { clientEmailRecipient } from '../client-notification/client-email-recipient';
-import { maskEmail } from '../../common/pii-mask.util';
 import { buildMonthlyStatementDedupeKey, identifyMonthlyStatementPeriod } from './client-statement-monthly-period';
 import {
   CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES,
@@ -19,12 +16,6 @@ import {
   computeNextRetryAt,
   decideDeliveryClaim,
   canClaimStatementDelivery,
-  canReopenStatementDelivery,
-  hasOtherPeriodDelivery,
-  heldDeliveryData,
-  isHeldDelivery,
-  HELD_DELIVERY,
-  HELD_DELIVERY_BATCH,
   truncateLedgerError,
   type ClientStatementDeliveryLedgerPort,
   type ClientStatementDeliveryLedgerRecord,
@@ -180,7 +171,7 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
           where: {
             ...commonWhere,
             status: ClientStatementDeliveryStatus.FAILED,
-            nextRetryAt: { lte: input.now },
+            OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: input.now } }],
           },
           data: {
             status: ClientStatementDeliveryStatus.PENDING,
@@ -204,52 +195,18 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
 
   /** Callers: monthly run and target-bound HTTP recovery. No transport inside DB transactions. */
   async inspectDelivery(input: ClientStatementDeliveryLedgerReservation) {
-    const pair = await this.pair(this.prisma, input, input.reopen);
-    return { ledger: pair.row ? this.toRecord(pair.row) : null, notificationStatus: pair.status,
-      ...(input.reopen ? { recipientChanged: pair.row?.recipientEmail !== input.recipientEmail,
-        otherPeriodDelivery: await hasOtherPeriodDelivery(this.prisma, input) } : {}) };
-  }
-
-  /** Caller: ClientStatementMonthlyDeliveryService.deliverStatement() — gönderim anahtarı kapalıyken otomatik koşu. */
-  async holdDelivery(input: ClientStatementDeliveryLedgerReservation): Promise<void> {
-    await this.prisma.$transaction(async tx => {
-      await this.lockAndAuthorize(tx, input);
-      const pair = await this.pair(tx, input);
-      if (pair.row || pair.status !== 'NONE') return;
-      await tx.clientStatementDeliveryLedger.create({ data: {
-        tenantId: input.tenantId, clientId: input.clientId, statementId: input.statementId, periodKey: input.periodKey,
-        recipientEmail: input.recipientEmail, dedupeKey: input.dedupeKey, ...heldDeliveryData(input.now),
-      } });
-      await this.auditTransition(tx, input, 'HELD_OUTBOUND_DISABLED', HELD_DELIVERY.attempts);
-    });
-  }
-
-  /** Caller: ClientStatementMonthlyDeliveryService.runMonthlyDelivery() — anahtar açıkken bekleyen önceki dönemler. */
-  async findHeldDeliveries(scope: { tenantId?: string; clientId?: string }, exceptPeriodKey: string) {
-    return this.prisma.clientStatementDeliveryLedger.findMany({
-      where: {
-        ...HELD_DELIVERY, periodKey: { not: exceptPeriodKey },
-        ...(scope.tenantId ? { tenantId: scope.tenantId } : { tenant: ACTIVE_TENANT_WHERE }),
-        ...(scope.clientId ? { clientId: scope.clientId } : {}),
-        statement: { status: 'ACTIVE' }, client: { isActive: true },
-      },
-      select: { tenantId: true, clientId: true, statementId: true },
-      orderBy: [{ periodKey: 'asc' }, { id: 'asc' }], take: HELD_DELIVERY_BATCH,
-    });
+    const pair = await this.pair(this.prisma, input);
+    return { ledger: pair.row ? this.toRecord(pair.row) : null, notificationStatus: pair.status };
   }
 
   async claimDelivery(input: ClientStatementDeliveryLedgerReservation) {
     return this.prisma.$transaction(async tx => {
       await this.lockAndAuthorize(tx, input);
-      const pair = await this.pair(tx, input, input.reopen);
-      let claim: ClientStatementDeliveryLedgerRecord | null;
-      if (input.reopen) claim = await this.reopenClosed(tx, input, pair);
-      else {
-        if (!canClaimStatementDelivery(pair.row?.status, pair.status, input.actorUserId, isHeldDelivery(pair.row))) return null;
-        claim = pair.row ? await this.claimExisting(input, tx) : await this.claimUsing(tx, input);
-        if (claim) await this.auditTransition(tx, input, 'CLAIMED', claim.attempts);
-      }
+      const pair = await this.pair(tx, input);
+      if (!canClaimStatementDelivery(pair.row?.status, pair.status, input.actorUserId)) return null;
+      const claim = pair.row ? await this.claimExisting(input, tx) : await this.claimUsing(tx, input);
       if (!claim) return null;
+      await this.auditTransition(tx, input, 'CLAIMED', claim.attempts);
       const retryNotificationId = pair.notification?.id;
       return {
         ...claim, retryFailed: pair.status === 'FAILED', retryNotificationId,
@@ -268,32 +225,10 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
     });
   }
 
-  /**
-   * F07 K14 — yetkilinin kapalı teslimi elle açması: aynı satır, aynı dönem anahtarı, TEK deneme, tek denetim kaydı.
-   * Dönem kilidi altında çalışır; yeni teslim satırı oluşturmaz ve belirsiz / gönderilmiş kayda dokunmaz.
-   */
-  private async reopenClosed(tx: Prisma.TransactionClient, input: ClientStatementDeliveryLedgerReservation,
-    pair: Awaited<ReturnType<ClientStatementPrismaDeliveryLedgerAdapter['pair']>>) {
-    if (!input.actorUserId) throw new ForbiddenException('MONTHLY_DELIVERY_AUTHORITY_REQUIRED');
-    const row = pair.row;
-    const recipientChanged = row?.recipientEmail !== input.recipientEmail;
-    if (!row || !canReopenStatementDelivery(this.toRecord(row), pair.status, recipientChanged) || await hasOtherPeriodDelivery(tx, input)) return null;
-    const changed = await tx.clientStatementDeliveryLedger.updateMany({
-      where: { id: row.id, status: 'FAILED', attempts: row.attempts, recipientEmail: row.recipientEmail },
-      data: { status: 'PENDING', attempts: { increment: 1 }, recipientEmail: input.recipientEmail,
-        reservedAt: input.now, lastAttemptAt: input.now, nextRetryAt: null, lastError: null },
-    });
-    if (changed.count !== 1) return null;
-    const claim = await tx.clientStatementDeliveryLedger.findUniqueOrThrow({ where: { id: row.id } });
-    await this.auditTransition(tx, input, 'REOPENED', claim.attempts, { recipientChanged, recipient: maskEmail(input.recipientEmail) },
-      { attempts: row.attempts, recipient: maskEmail(row.recipientEmail) });
-    return this.toRecord(claim);
-  }
-
   async reconcileSent(input: ClientStatementDeliveryLedgerReservation): Promise<boolean> {
     return this.prisma.$transaction(async tx => {
       await this.lockAndAuthorize(tx, input);
-      const pair = await this.pair(tx, input, input.reopen);
+      const pair = await this.pair(tx, input);
       if (!pair.row || pair.status !== 'SENT') return false;
       if (pair.row.status === 'SENT') return true;
       const changed = await tx.clientStatementDeliveryLedger.updateMany({
@@ -319,8 +254,7 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
       const delivered = pair.status === 'SENT';
       await tx.clientStatementDeliveryLedger.update({ where: { id: pair.row.id }, data: delivered
         ? { status: 'SENT', sentAt: pair.notification!.sentAt, reservedAt: null, nextRetryAt: null, lastError: null }
-        // F07 K14: elle açılan deneme başarısızsa teslim yine kapanır; kendiliğinden tekrar planlanmaz.
-        : { status: 'FAILED', sentAt: null, reservedAt: null, nextRetryAt: input.reopen ? null : computeNextRetryAt(claim.attempts, input.now), lastError: truncateLedgerError(error) },
+        : { status: 'FAILED', sentAt: null, reservedAt: null, nextRetryAt: computeNextRetryAt(claim.attempts, input.now), lastError: truncateLedgerError(error) },
       });
       await this.auditTransition(tx, input, delivered ? 'SENT' : 'FAILED', claim.attempts);
       return delivered ? 'SENT' : 'FAILED';
@@ -328,11 +262,6 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
   }
 
   private async lockAndAuthorize(tx: Prisma.TransactionClient, input: ClientStatementDeliveryLedgerReservation, finishing = false) {
-    const periodKey = nativeMonthlyLockKey(input.tenantId, input.clientId, input.periodKey);
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${periodKey}, 0))`;
-    if (await tx.clientStatementNativeDelivery.count({ where: { tenantId: input.tenantId, clientId: input.clientId, periodKey: input.periodKey } })) {
-      throw new ClientStatementDeliveryLedgerInvariantError('Native monthly period already reserved; reconciliation required');
-    }
     const key = `client-notification-dispatch|${input.tenantId}|${input.dedupeKey}`;
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
     const statement = await tx.clientStatement.findFirst({ where: { id: input.statementId, tenantId: input.tenantId,
@@ -359,9 +288,9 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
   }
 
   private async pair(db: Pick<Prisma.TransactionClient, 'clientStatementDeliveryLedger' | 'clientNotification'>,
-    input: ClientStatementDeliveryLedgerReservation, recipientMayDiffer = false) {
+    input: ClientStatementDeliveryLedgerReservation) {
     const row = await db.clientStatementDeliveryLedger.findUnique({ where: { dedupeKey: input.dedupeKey } });
-    if (row) this.assertSameReservationScope(row, recipientMayDiffer ? { ...input, recipientEmail: row.recipientEmail } : input);
+    if (row) this.assertSameReservationScope(row, input);
     if ((input.actorUserId && !row) || input.dedupeKey !== buildMonthlyStatementDedupeKey(input.statementId, input.periodKey) ||
       (row && (row.status === 'SENT') !== !!row.sentAt) ||
       await db.clientStatementDeliveryLedger.count({ where: { tenantId: input.tenantId, statementId: input.statementId } }) !== (row ? 1 : 0)) {
@@ -381,12 +310,11 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
   }
 
   private async auditTransition(tx: Prisma.TransactionClient, input: ClientStatementDeliveryLedgerReservation,
-    outcome: string, attempts: number, details: Record<string, string | boolean> = {}, oldValues?: Record<string, string | number>) {
+    outcome: string, attempts: number) {
     if (!this.audit || !input.auditActorId) throw new ClientStatementDeliveryLedgerInvariantError('Teslim audit bağı eksik');
     await this.audit.logInTransaction(tx, {
       tenantId: input.tenantId, userId: input.auditActorId, action: 'UPDATE', entityType: 'ClientStatement', entityId: input.statementId,
-      ...(oldValues ? { oldValues } : {}),
-      newValues: { deliveryOutcome: outcome, attempts, periodKey: input.periodKey, ...details },
+      newValues: { deliveryOutcome: outcome, attempts, periodKey: input.periodKey },
       description: 'Monthly statement delivery state transition',
     });
   }

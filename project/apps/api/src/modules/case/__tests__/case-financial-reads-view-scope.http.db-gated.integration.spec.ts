@@ -349,14 +349,15 @@ describeDb("F02 P3 tarama S1 — dosya düzeyi mali okumalar (gerçek HTTP + tek
     });
   });
 
-  describe("K-EK-09 (owner 23.12.2026): yazım yolu da dosya kapsamı ister", () => {
+  describe("yazım yolları kapsama bağlanmadı (mevcut işlem yetkileri geçerli)", () => {
     afterAll(() => flag.off());
-    it("POST claim-items/case/:caseId/recalculate-interest: bayrak kapalıyken kapıya takılmaz; bayrak açıkken ilişkisiz kullanıcı var olmayan dosyayla aynı 404'ü alır", async () => {
-      const recalculate = (caseId: string) => http.post(w.u.nobody, `/claim-items/case/${caseId}/recalculate-interest`, {});
+    it("POST claim-items/case/:caseId/recalculate-interest: ilişkisiz kullanıcı bayrak açıkken de aynı yanıtı alır", async () => {
       flag.off();
-      expect((await recalculate(w.c.c6)).body).not.toEqual(CASE_NOT_FOUND);
+      const before = await http.post(w.u.nobody, `/claim-items/case/${w.c.c6}/recalculate-interest`, {});
       flag.on();
-      for (const caseId of [w.c.c6, w.c.b1, w.missing]) expectHiddenResponse(await recalculate(caseId), CASE_NOT_FOUND, [w.fileNo("c6"), w.fileNo("b1")]);
+      const after = await http.post(w.u.nobody, `/claim-items/case/${w.c.c6}/recalculate-interest`, {});
+      expect(after.status).toBe(before.status);
+      expect(after.body).not.toEqual(CASE_NOT_FOUND);
     });
   });
 });

@@ -12,26 +12,14 @@ import { AuditService } from "../audit/audit.service";
 import { OfficeApprovalService } from "../office-approval/office-approval.service";
 import { EmailProviderService } from "../notification/email-provider.service";
 import { PORTAL_PASSWORD_MIN_LENGTH } from "./dto/portal-password.dto";
-import { PORTAL_MESSAGE_CONTENT_INVALID, PORTAL_MESSAGE_MAX_LENGTH } from "./dto/portal-message.dto";
 import { buildClientFieldDiff, PORTAL_ACCESS_FIELDS } from "../client/client-audit.util";
 import { disableClientPortalAccessInTx, lockClientPortalState } from "../client/client-portal-access-state";
-import { CLIENT_MASKED_VALUE_REJECTED, findMaskedClientWriteFields } from "../client/client-masked-write-guard";
 import { hasActiveClientLegalHold, lockClientLegalHoldState } from "../client/client-legal-hold-state";
-import { assertClientObjectScope, clientCaseObjectScope } from "../client/client-object-scope";
+import { assertClientObjectScope } from "../client/client-object-scope";
 import type { AuditActor } from "../client/client.service";
 import { generateRawInviteToken, hashInviteToken } from "../auth/invite/user-invite-token.util";
 import * as bcrypt from "bcrypt";
 import { toCuratedAssetQuery } from "./asset-query-projection";
-import {
-  assertPortalClientHasCase,
-  isPortalRowVisible,
-  PORTAL_ACCOUNT_CLIENT_NOT_FOUND,
-  portalRowScope,
-  readPortalOfficeAccess,
-  requirePortalAccountScope,
-  requirePortalOfficeAccess,
-} from "./portal-office-scope";
-import { clearPasswordChangeAttempts, takePasswordChangeAttempt } from "./portal-password-change-limit";
 import { ACTIVE_TENANT_LIFECYCLE, isLoginableLifecycle } from "../tenant/tenant-lifecycle";
 
 /**
@@ -39,8 +27,6 @@ import { ACTIVE_TENANT_LIFECYCLE, isLoginableLifecycle } from "../tenant/tenant-
  * önceki isteğin commit'ini GÖRMESİNE dayanır; bu yüzden yalıtım düzeyi bağlantı varsayılanına bırakılmaz, sabitlenir.
  */
 const PORTAL_ACCESS_WRITE_TX = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted };
-
-const PORTAL_ACCESS_MANAGEMENT_DENIED = "Portal erişimi yönetimi için yetki yok (PARTNER veya yetkilendirilmiş avukat gerekir)";
 
 /** D5-DIAG-R01 — biçim farkıyla eşleşmede getirilecek en çok aday; sınır dolarsa sonuç belirsiz sayılır (kapalı yön). */
 export const PORTAL_EMAIL_CANDIDATE_LIMIT = 5;
@@ -147,9 +133,8 @@ const CASE_DETAIL_SELECT = Prisma.validator<Prisma.CaseSelect>()({
  * getDocuments() ve uploadDocument() ORTAK kullanır. filePath (internal storage location),
  * reviewedBy/reviewedAt/reviewNote (internal review workflow), clientId/tenantId (authorization
  * context) ve updatedAt KASITLI olarak DIŞARIDA — getDocument()/deleteDocument() (internal
- * download/delete helper) ve reviewDocument() bu sabiti kullanmaz, kendi raw doc erişimlerini
- * korur. Büro inceleme listesi (getPendingDocuments) kendi sabitini kullanır:
- * PORTAL_DOCUMENT_STAFF_SELECT.
+ * download/delete helper) ve admin document metodları bu sabiti kullanmaz, kendi raw doc
+ * erişimlerini korur.
  */
 const PORTAL_DOCUMENT_CLIENT_SELECT = Prisma.validator<Prisma.PortalDocumentSelect>()({
   id: true,
@@ -164,46 +149,14 @@ const PORTAL_DOCUMENT_CLIENT_SELECT = Prisma.validator<Prisma.PortalDocumentSele
 });
 
 /**
- * F09 R03 PR-6: büro belge inceleme listesinin (getPendingDocuments) okuduğu sütunlar. Müvekkil sabitinden AYRI
- * tutulur (iki sözleşme bağımsız evrilir). clientId / caseId yalnız müvekkil adı ve dosya numarası eşlemesi için
- * okunur, dış yanıta ham hâliyle çıkmaz. filePath (depolama yolu), reviewedBy / reviewedAt / reviewNote (iç inceleme),
- * tenantId ve updatedAt KASITLI olarak DIŞARIDA.
- */
-const PORTAL_DOCUMENT_STAFF_SELECT = Prisma.validator<Prisma.PortalDocumentSelect>()({
-  id: true,
-  clientId: true,
-  caseId: true,
-  type: true,
-  title: true,
-  description: true,
-  fileName: true,
-  fileSize: true,
-  mimeType: true,
-  status: true,
-  createdAt: true,
-});
-
-/**
  * CLIENT-P2-U03-I03: portal message client-facing response contract (POL-D §21/BP-06 §23).
  * getMessages() ve sendMessageFromClient() ORTAK kullanır. senderId (internal technical actor
  * identifier — OFFICE mesajlarında staff User.id, CLIENT mesajlarında clientId), clientId/
- * tenantId (authorization context) ve readAt KASITLI olarak DIŞARIDA. Büro yüzeyi
- * (sendMessageFromOffice()/getClientMessages()) kendi sabitini kullanır: PORTAL_MESSAGE_STAFF_SELECT.
+ * tenantId (authorization context) ve readAt KASITLI olarak DIŞARIDA — sendMessageFromOffice()/
+ * getClientMessages()/getClientsWithMessages()/getUnreadMessageCount()/markMessagesAsRead()
+ * (staff-facing) bu sabiti kullanmaz, kendi raw erişimlerini korur.
  */
 const PORTAL_MESSAGE_CLIENT_SELECT = Prisma.validator<Prisma.PortalMessageSelect>()({
-  id: true,
-  content: true,
-  senderType: true,
-  senderName: true,
-  isRead: true,
-  createdAt: true,
-});
-
-/**
- * F09 R03 PR-6: büro mesaj yanıtlarının (sendMessageFromOffice / getClientMessages) açık alan seçimi. Müvekkil
- * sabitinden AYRI tutulur. senderId (personel User.id), clientId / tenantId / caseId ve readAt KASITLI olarak DIŞARIDA.
- */
-const PORTAL_MESSAGE_STAFF_SELECT = Prisma.validator<Prisma.PortalMessageSelect>()({
   id: true,
   content: true,
   senderType: true,
@@ -289,8 +242,8 @@ function clientDocumentRejectionMessage(reason: unknown): string {
  * uygunluğu. Kural aktör başına AYRI kurulur (getCaseDetail körlemesine kopyalanmaz):
  *   - `client` (portal aktörü): dosya aynı tenant'ta, müvekkile bağlı (Case.clientId veya CaseClient) VE
  *     müvekkile görünür (`showToClient`) olmalı — müvekkilin göremediği dosyayı işaretlemesi kapsam dışıdır.
- *   - `office` (personel → müvekkil mesajı): dosya aynı tenant'ta ve mesajın hedef müvekkiline bağlı olmalı; personel
- *     ayrıca O dosyada görevli olmalıdır (F09 R03 K11, `portal-office-scope.ts`). Görünürlük şartı eklenmez.
+ *   - `office` (personel → müvekkil mesajı): dosya aynı tenant'ta ve mesajın hedef müvekkiline bağlı olmalı;
+ *     personelin mevcut yetki kapsamı (tenant'ın aktif kullanıcısı) DEĞİŞMEZ, görünürlük şartı eklenmez.
  * Ret cevabı nesnenin VARLIĞINI SIZDIRMAZ: yabancı tenant · aynı tenant başka müvekkil · bulunmayan · biçimsiz
  * id → hepsi AYNI 400 "Geçersiz dosya referansı". `caseId` verilmemişse (undefined/null/boş) davranış değişmez.
  */
@@ -299,26 +252,11 @@ export const PORTAL_CASE_REFERENCE_INVALID = "Geçersiz dosya referansı";
 /**
  * D5-SEC-R01 — sıfırlama parola politikasının (en az 8 karakter, string; sıfırlama sayfasıyla aynı) servis düzeyindeki
  * karşılığı. HTTP'de DTO doğrular; bu kontrol servis doğrudan çağrıldığında da politikayı korur ve token'dan ÖNCE çalışır.
- * resetPassword, changePassword (yeni parola) ve createPortalUser (ilk parola + yeniden açma; F09 R03 tercih 10) kullanır;
- * login mevcut parolaya politika UYGULAMAZ.
+ * resetPassword ve changePassword (yeni parola) kullanır; login mevcut parolaya politika UYGULAMAZ.
  */
 function assertPortalPasswordPolicy(value: unknown): void {
   if (typeof value !== "string" || value.length < PORTAL_PASSWORD_MIN_LENGTH) {
     throw new BadRequestException(`Şifre en az ${PORTAL_PASSWORD_MIN_LENGTH} karakter olmalıdır`);
-  }
-}
-
-/** F09 R03 PR-6 (tercih 11): alıcının portalı kapalıyken büro mesajı reddinin kodu. */
-export const PORTAL_MESSAGE_RECIPIENT_CLOSED = "PORTAL_MESSAGE_RECIPIENT_CLOSED";
-
-/**
- * F09 R03 PR-6 — mesaj metni kuralının (metin, tamamı boşluk değil, en fazla PORTAL_MESSAGE_MAX_LENGTH) servis
- * düzeyindeki karşılığı. HTTP'de DTO doğrular; bu kontrol servis doğrudan çağrıldığında da kuralı korur ve her
- * okuma / yazımdan ÖNCE çalışır. İki gönderme yolu (müvekkil, büro) ORTAK kullanır.
- */
-function assertPortalMessageContent(value: unknown): asserts value is string {
-  if (typeof value !== "string" || !value.trim() || value.length > PORTAL_MESSAGE_MAX_LENGTH) {
-    throw new BadRequestException(PORTAL_MESSAGE_CONTENT_INVALID);
   }
 }
 
@@ -348,31 +286,10 @@ export class PortalService {
    */
   private async assertCanManagePortalAccess(userId: string | undefined, tenantId: string): Promise<void> {
     if (!userId || !(await this.officeApproval.isApproverEligible(userId, tenantId))) {
-      throw new ForbiddenException(PORTAL_ACCESS_MANAGEMENT_DENIED);
+      throw new ForbiddenException(
+        "Portal erişimi yönetimi için yetki yok (PARTNER veya yetkilendirilmiş avukat gerekir)"
+      );
     }
-  }
-
-  /**
-   * Y-18: hesap yazımında dosya kapsamı (`portal-office-scope.ts`, 4. madde). Aktör yoksa, pasifse ya da salt okuyucuysa
-   * portal yetkisi de yoktur: aynı okunur 403 döner.
-   */
-  private async assertPortalAccountScope(
-    db: Prisma.TransactionClient,
-    userId: string | undefined,
-    tenantId: string,
-    clientId: string,
-  ): Promise<void> {
-    try {
-      await requirePortalAccountScope(db, tenantId, userId ?? "", clientId);
-    } catch (error) {
-      if (error instanceof ForbiddenException) throw new ForbiddenException(PORTAL_ACCESS_MANAGEMENT_DENIED);
-      throw error;
-    }
-  }
-
-  /** F09 R03 K11: dosyasız müvekkilin mesajını okuyacak kişi, portal erişimini yöneten yetkilidir (aynı yüklem). */
-  private portalAuthority(userId: string, tenantId: string, db?: Prisma.TransactionClient) {
-    return () => this.officeApproval.isApproverEligible(userId, tenantId, db);
   }
 
   /**
@@ -386,7 +303,9 @@ export class PortalService {
     tenantId: string,
   ): Promise<void> {
     if (!userId || !(await this.officeApproval.isApproverEligibleInTx(tx, userId, tenantId))) {
-      throw new ForbiddenException(PORTAL_ACCESS_MANAGEMENT_DENIED);
+      throw new ForbiddenException(
+        "Portal erişimi yönetimi için yetki yok (PARTNER veya yetkilendirilmiş avukat gerekir)"
+      );
     }
   }
 
@@ -406,34 +325,17 @@ export class PortalService {
       throw new BadRequestException("Müvekkil, e-posta ve şifre alanları gerekli");
     }
 
-    // Y-18: dosya kapsamı her şeyden önce; kapsam dışı müvekkil bulunmayanla aynı 404'ü alır.
-    await this.assertPortalAccountScope(this.prisma, actor?.userId, tenantId, clientId);
+    // Müvekkil kontrolü
     const client = await this.prisma.client.findFirst({
       where: { id: clientId, tenantId },
     });
 
     if (!client) {
-      throw new NotFoundException(PORTAL_ACCOUNT_CLIENT_NOT_FOUND);
+      throw new NotFoundException("Müvekkil bulunamadı");
     }
 
     // Task 10-S: yetkisiz aktör hiçbir yazma yapmaz (mutasyondan/audit'ten ÖNCE).
     await this.assertCanManagePortalAccess(actor?.userId, tenantId);
-
-    // FINAL-R01 B06-a2 (F08 R03 §3.17 ilkesi): maskeli gösterim değeri portal hesabının giriş adresi olamaz. Büro
-    // müvekkil listesi e-postayı maskeli döndürür; o değer geri gelirse hesap açma / yeniden açma reddedilir. Kural
-    // müvekkil güncellemesindekiyle AYNI (üç ya da daha çok ardışık yıldız). Yetki kontrolünden SONRA, her yazma ve
-    // denetim kaydından ÖNCE; yanıt alan ADINI taşır, değerini taşımaz. Genel e-posta biçim denetimi DEĞİLDİR.
-    if (findMaskedClientWriteFields({ email }).length > 0) {
-      throw new BadRequestException({
-        message: "Maskeli (yıldızlı) e-posta portal hesabına yazılamaz. E-posta adresinin tamamını yazın.",
-        reasonCode: CLIENT_MASKED_VALUE_REJECTED,
-        fields: ["email"],
-      });
-    }
-
-    // F09 R03 tercih 10: ilk portal parolası (ve yeniden açmada verilen parola) sıfırlama / değiştirme ile AYNI tek
-    // tanıma tabidir. Yetki kontrolünden SONRA, her yazma ve denetim kaydından ÖNCE; HTTP'de ayrıca DTO doğrular.
-    assertPortalPasswordPolicy(password);
 
     if (!client.isActive) {
       throw new ConflictException("Pasif müvekkile portal erişimi açılamaz; önce müvekkili etkinleştirin");
@@ -476,7 +378,6 @@ export class PortalService {
       await this.prisma.$transaction(async (tx) => {
         await this.assertCanManagePortalAccessInTx(tx, actor?.userId, tenantId); // K4-3: ilk yazmadan ÖNCE
         const before = await lockClientPortalState(tx, tenantId, clientId);
-        await this.assertPortalAccountScope(tx, actor?.userId, tenantId, clientId); // Y-18: kilit altında, ilk yazmadan ÖNCE
         if (!before.isActive) {
           throw new ConflictException("Pasif müvekkile portal erişimi açılamaz; önce müvekkili etkinleştirin");
         }
@@ -519,7 +420,6 @@ export class PortalService {
     const portalUserId = await this.prisma.$transaction(async (tx) => {
       await this.assertCanManagePortalAccessInTx(tx, actor?.userId, tenantId); // K4-3: ilk yazmadan ÖNCE
       const before = await lockClientPortalState(tx, tenantId, clientId);
-      await this.assertPortalAccountScope(tx, actor?.userId, tenantId, clientId); // Y-18: kilit altında, ilk yazmadan ÖNCE
       if (!before.isActive) {
         throw new ConflictException("Pasif müvekkile portal erişimi açılamaz; önce müvekkili etkinleştirin");
       }
@@ -653,7 +553,7 @@ export class PortalService {
     }
     const include = {
       client: {
-        select: { id: true, displayName: true, tenantId: true, type: true, isActive: true, tenant: { select: { lifecycle: true } } },
+        select: { id: true, displayName: true, tenantId: true, type: true, tenant: { select: { lifecycle: true } } },
       },
     };
     // Owner model A: eski normalize çakışmada birebir yazım da hesap seçemez.
@@ -676,13 +576,6 @@ export class PortalService {
     // `login()` ile aynı yüklem ve aynı sıra: kontrol bcrypt'ten SONRA (personel tarafındaki gerekçeyle aynı kod sırası;
     // süre eşitliği ölçülmüş bir güvence DEĞİLDİR) ve mesaj yanlış-parola dalıyla BİREBİR AYNI. Giriş sayacı/lastLoginAt YAZILMAZ.
     if (!isLoginableLifecycle(portalUser.client?.tenant?.lifecycle)) {
-      throw new UnauthorizedException("Geçersiz e-posta veya şifre");
-    }
-
-    // F09 R03 tercih 9: müvekkil PASİFSE (Client.isActive) giriş reddedilir — hesap satırı açık kalmış olsa da. Kontrol
-    // okuma anındadır (veri toplu değiştirilmez); kiracı kapısıyla aynı yerde: bcrypt'ten SONRA, yazımdan ÖNCE, mesaj
-    // yanlış-parola dalıyla BİREBİR AYNI. Kapalı yön: alan okunamazsa da ret. Giriş sayacı/lastLoginAt YAZILMAZ.
-    if (portalUser.client?.isActive !== true) {
       throw new UnauthorizedException("Geçersiz e-posta veya şifre");
     }
 
@@ -856,12 +749,10 @@ export class PortalService {
       throw new NotFoundException("Kullanıcı bulunamadı");
     }
 
-    takePasswordChangeAttempt(portalUserId); // F09 K19: karşılaştırmadan ÖNCE sayılır; sınır dolduysa 429
     const isValid = await bcrypt.compare(oldPassword, portalUser.passwordHash);
     if (!isValid) {
       throw new UnauthorizedException("Mevcut şifre yanlış");
     }
-    clearPasswordChangeAttempts(portalUserId);
 
     const passwordHash = await bcrypt.hash(newPassword, 10);
 
@@ -879,29 +770,6 @@ export class PortalService {
       entityId: portalUserId,
     });
 
-    return { success: true };
-  }
-
-  /**
-   * F09 K19 — çıkışta oturum sunucuda da kapanır: sürüm artar, önceki belirteçler sonraki istekte 401 alır.
-   *
-   * Sürüm hesap başınadır (oturum başına kayıt tutulmaz), bu yüzden çıkış hesabın BÜTÜN cihazlardaki oturumlarını kapatır.
-   * Artış, çıkışı isteyen oturumun sürümüne koşulludur: eşzamanlı ikinci istek ya da geciken bir çıkış, sonradan açılmış
-   * oturumu düşürmez ve ikinci iz yazmaz.
-   */
-  async logout(session: { id: string; tenantId: string; tokenVersion: number }) {
-    const closed = await this.prisma.clientPortalUser.updateMany({
-      where: { id: session.id, tokenVersion: session.tokenVersion },
-      data: { tokenVersion: { increment: 1 } },
-    });
-    if (closed.count > 0) {
-      await this.audit.log({
-        tenantId: session.tenantId,
-        action: "PORTAL_LOGOUT",
-        entityType: "CLIENT_PORTAL_USER",
-        entityId: session.id,
-      });
-    }
     return { success: true };
   }
 
@@ -924,7 +792,7 @@ export class PortalService {
       this.logger.log("Şifre sıfırlama talebi: e-posta alanı metin değil — token üretilmedi, e-posta gönderilmedi");
       return { success: true };
     }
-    const include = { client: { select: { isActive: true, tenant: { select: { lifecycle: true } } } } };
+    const include = { client: { select: { tenant: { select: { lifecycle: true } } } } };
     // Owner model A: girişle aynı global normalize tekillik; birebir yazım istisnası yoktur.
     const resolved = await this.resolveActivePortalUserByFoldedEmail(email);
     const portalUser = resolved.id
@@ -954,13 +822,6 @@ export class PortalService {
       return { success: true };
     }
 
-    // F09 R03 tercih 9: müvekkil PASİFSE sıfırlama token'ı ÜRETİLMEZ ve e-posta GÖNDERİLMEZ; dış cevap bilinmeyen
-    // kullanıcıyla AYNI kalır (enumeration-safe). Kapalı yön: alan okunamazsa da token üretilmez.
-    if ((portalUser as any).client?.isActive !== true) {
-      this.logger.log("Şifre sıfırlama talebi: müvekkil pasif — token üretilmedi, e-posta gönderilmedi");
-      return { success: true };
-    }
-
     const rawToken = generateRawInviteToken();
     const resetToken = hashInviteToken(rawToken);
     const resetTokenExp = new Date(Date.now() + 3600000); // 1 saat
@@ -968,13 +829,12 @@ export class PortalService {
     // D5-SEC-R01: token YALNIZ hesap hâlâ aktifse yazılır (koşullu, atomik). Hesap okunduktan sonra eşzamanlı kapatma
     // commit olduysa WHERE yeniden değerlendirilir → 0 satır: pasif hesaba token YAZILMAZ ve e-posta GÖNDERİLMEZ.
     // Dış cevap aynı kalır (enumeration-safe). Talep önce yazılırsa kapatma aynı update'te token'ı siler.
-    // F09 R03 tercih 9: müvekkilin aktifliği de AYNI koşullu yazımdadır (okuma ile yazım arasındaki pasifleşme kapalı yönde).
     const written = await this.prisma.clientPortalUser.updateMany({
-      where: { id: portalUser.id, isActive: true, client: { isActive: true } },
+      where: { id: portalUser.id, isActive: true },
       data: { resetToken, resetTokenExp },
     });
     if (written.count !== 1) {
-      this.logger.log("Şifre sıfırlama talebi: hesap ya da müvekkil talep sırasında kapandı — token yazılmadı, e-posta gönderilmedi");
+      this.logger.log("Şifre sıfırlama talebi: hesap talep sırasında kapandı — token yazılmadı, e-posta gönderilmedi");
       return { success: true };
     }
 
@@ -1061,9 +921,7 @@ export class PortalService {
         // D5-SEC-R01: PASİF hesap sıfırlama token'ıyla parola DEĞİŞTİREMEZ. Yüklem aynı atomik WHERE'de (ayrı
         // ön-okuma YOK): eşleşme 0 → geçersiz/süresi dolmuş token ile AYNI 400 (hesap durumu sızdırılmaz).
         isActive: true,
-        // F09 R03 tercih 9: müvekkil PASİFSE (hesap satırı açık kalmış olsa da) önceden üretilmiş token KULLANILAMAZ;
-        // aynı atomik WHERE, aynı 400, token tüketilmez.
-        client: { isActive: true, tenant: { lifecycle: ACTIVE_TENANT_LIFECYCLE } },
+        client: { tenant: { lifecycle: ACTIVE_TENANT_LIFECYCLE } },
       },
       data: {
         passwordHash,
@@ -1091,8 +949,13 @@ export class PortalService {
    * /// </remarks>
    */
   async disablePortalUser(clientId: string, tenantId: string, actor?: AuditActor) {
-    // Y-18: dosya kapsamı her şeyden önce; kapsam dışı müvekkil bulunmayanla aynı 404'ü alır.
-    await this.assertPortalAccountScope(this.prisma, actor?.userId, tenantId, clientId);
+    const client = await this.prisma.client.findFirst({
+      where: { id: clientId, tenantId },
+    });
+
+    if (!client) {
+      throw new NotFoundException("Müvekkil bulunamadı");
+    }
 
     // Task 10-S: yetkisiz aktör hiçbir yazma yapmaz (mutasyondan/audit'ten ÖNCE).
     await this.assertCanManagePortalAccess(actor?.userId, tenantId);
@@ -1100,10 +963,8 @@ export class PortalService {
     // C0 bypass fix: portal kullanıcıları pasifle + client erişim-bayrağı kapat + audit AYNI transaction.
     await this.prisma.$transaction(async (tx) => {
       await this.assertCanManagePortalAccessInTx(tx, actor?.userId, tenantId); // K4-3: ilk yazmadan ÖNCE
-      await lockClientPortalState(tx, tenantId, clientId);
-      await this.assertPortalAccountScope(tx, actor?.userId, tenantId, clientId); // Y-18: kilit altında, ilk yazmadan ÖNCE
       await disableClientPortalAccessInTx(tx, this.audit, tenantId, clientId, actor?.userId, 'PORTAL_DISABLE');
-    }, PORTAL_ACCESS_WRITE_TX);
+    });
 
     return { success: true };
   }
@@ -1177,7 +1038,7 @@ export class PortalService {
 
   /**
    * Portal bildirimi oluştur (internal - diğer servislerden çağrılır)
-   * @remarks Callers: reviewDocument, sendMessageFromOffice (ikisi de kendi transaction'ını verir).
+   * @remarks Callers: reviewDocument (same transaction), sendMessageFromOffice (existing default client).
    */
   async createNotification(data: {
     clientId: string;
@@ -1378,93 +1239,16 @@ export class PortalService {
 
   /**
    * Bekleyen belgeleri getir (büro için)
-   *
-   * F09 R03 PR-6: yanıt yalnız inceleme için gereken alanları taşır + müvekkil görünen adı + dosya numarası.
-   * PortalDocument'ta ilişki yoktur (düz clientId / caseId); ad ve numara iki toplu, kiracı süzgeçli okumayla eşlenir.
-   * Dosya numarası yalnız dosya belgenin müvekkiline bağlıysa gösterilir (büro mesajındaki CLIENT-K1 yüklemiyle aynı);
-   * eşleşmeyen kayıt için `null` döner, ad / numara uydurulmaz.
-   * F09 R03 K11: liste, karar ucuyla aynı müvekkil / dosya kuralına bağlıdır (`portal-office-scope.ts`). `clientHasCase`
-   * yalnız dosyasız müvekkilde `false`tur: satır portal yetkilisine görünür, karar dosya açılana kadar verilemez.
    */
-  async getPendingDocuments(tenantId: string, actorUserId: string) {
-    const pending = await this.prisma.portalDocument.findMany({
+  async getPendingDocuments(tenantId: string) {
+    return this.prisma.portalDocument.findMany({
       where: { tenantId, status: "PENDING" },
       orderBy: { createdAt: "asc" },
-      select: PORTAL_DOCUMENT_STAFF_SELECT,
     });
-    const access = await readPortalOfficeAccess(
-      this.prisma, tenantId, actorUserId, { id: { in: [...new Set(pending.map(doc => doc.clientId))] } }, this.portalAuthority(actorUserId, tenantId),
-    );
-    const documents = pending.flatMap(doc => {
-      const scope = access.get(doc.clientId);
-      return scope && isPortalRowVisible(scope, doc.caseId) ? [{ ...doc, clientHasCase: scope.hasCase }] : [];
-    });
-    const clientIds = [...new Set(documents.map(doc => doc.clientId))];
-    const caseIds = [...new Set(documents.flatMap(doc => (doc.caseId ? [doc.caseId] : [])))];
-    const clients = clientIds.length === 0 ? [] : await this.prisma.client.findMany({
-      where: { tenantId, id: { in: clientIds } },
-      select: { id: true, displayName: true },
-    });
-    const cases = caseIds.length === 0 ? [] : await this.prisma.case.findMany({
-      where: { tenantId, id: { in: caseIds } },
-      select: {
-        id: true,
-        fileNumber: true,
-        clientId: true,
-        caseClients: { where: { clientId: { in: clientIds } }, select: { clientId: true } },
-      },
-    });
-    const clientById = new Map(clients.map(row => [row.id, row]));
-    const caseById = new Map(cases.map(row => [row.id, row]));
-    return documents.map(({ clientId, caseId, ...doc }) => {
-      const client = clientById.get(clientId);
-      const linked = caseId && client ? caseById.get(caseId) : undefined;
-      const related = linked && (linked.clientId === clientId || linked.caseClients.some(link => link.clientId === clientId));
-      return {
-        ...doc,
-        client: client ? { id: client.id, displayName: client.displayName } : null,
-        case: linked && related ? { id: linked.id, fileNumber: linked.fileNumber } : null,
-      };
-    });
-  }
-
-  /**
-   * Büro incelemesi için tek belgenin depolama kaydı (F09 R03 PR-9, tercih 13). Caller: PortalController.viewDocumentForOffice.
-   *
-   * Kiracı + müvekkil nesne kapsamı (`assertClientObjectScope`: dosyanın avukatı ∪ görme yetkili dosya personeli; ADMIN /
-   * unvan kısayolu yok, VIEWER reddedilir). Belge bir dosyaya bağlıysa aktör O dosyada olmalıdır.
-   *  - Aktör denetimi belge aramasından ÖNCE yapılır: yetkisiz kullanıcı (403) belgenin var / yok olduğunu ayırt edemez.
-   *  - Kapsam dışı belge ile bulunmayan belge AYNI 404 yanıtını verir.
-   *  - Salt okuma: durum, karar, bildirim ve denetim kaydı değişmez. Dönen yol YALNIZ controller'ın kova içi okumasında
-   *    kullanılır; dış yanıta girmez. Saklanan (istemci beyanı) `mimeType` bilerek seçilmez.
-   * Müvekkil indirme yardımcısı `getDocument` bu uç için KULLANILMAZ (principal'ı müvekkildir, nesne kapsamı taşımaz).
-   */
-  async getDocumentForOfficeReview(documentId: string, tenantId: string, actorUserId: string) {
-    await clientCaseObjectScope(this.prisma, tenantId, actorUserId);
-    // Prisma tanımsız süzgeci düşürür; boş / metin olmayan kimlik hiçbir belgeyle eşleşmemelidir.
-    if (typeof documentId !== "string" || !documentId) throw new NotFoundException("Belge bulunamadı");
-    const doc = await this.prisma.portalDocument.findFirst({
-      where: { id: documentId, tenantId },
-      select: { id: true, clientId: true, caseId: true, filePath: true },
-    });
-    if (!doc) throw new NotFoundException("Belge bulunamadı");
-    try {
-      await assertClientObjectScope(this.prisma, tenantId, actorUserId, doc.clientId, doc.caseId ?? undefined);
-    } catch (error) {
-      if (error instanceof NotFoundException) throw new NotFoundException("Belge bulunamadı");
-      throw error;
-    }
-    return { id: doc.id, filePath: doc.filePath };
   }
 
   /**
    * Belgeyi onayla/reddet (büro için)
-   *
-   * F09 R03 PR-9: karar, bildirimle AYNI işlemde denetim kaydı yazar (kişi + karar). Denetim yazılamazsa karar da geri
-   * alınır. İç not ve müvekkile gösterilen gerekçe METNİ, belge başlığı, dosya adı ve yol denetim kaydına girmez (4c
-   * ayrımı korunur; yalnız "var / yok" bayrağı yazılır).
-   * F09 R03 K11: karar müvekkil / dosya kapsamı ister (`portal-office-scope.ts`). Kapsam, belgenin durumundan ÖNCE ve
-   * yazımla aynı işlemde denetlenir: kapsam dışı kişi "daha önce incelenmiş" bilgisini almaz, bulunmayan belgeyle aynı 404'ü alır.
    */
   async reviewDocument(documentId: string, tenantId: string, userId: string, approved: boolean, note?: string, clientRejectionReason?: string) {
     // Callers: PortalController.approveDocument / rejectDocument; existing JWT access policy is unchanged.
@@ -1476,11 +1260,7 @@ export class PortalService {
     return this.prisma.$transaction(async tx => {
       await this.lockDocument(tx, tenantId, documentId);
       const doc = await tx.portalDocument.findFirst({ where: { id: documentId, tenantId } });
-      // Yetkisiz kullanıcı (403) belge bulunsa da bulunmasa da burada reddedilir.
-      const access = await readPortalOfficeAccess(tx, tenantId, userId, { id: doc?.clientId ?? "" }, this.portalAuthority(userId, tenantId, tx));
-      const scope = doc ? access.get(doc.clientId) : undefined;
-      if (!doc || !scope || !isPortalRowVisible(scope, doc.caseId)) throw new NotFoundException("Belge bulunamadı");
-      assertPortalClientHasCase(scope, "Belgeyi karara bağlamak");
+      if (!doc) throw new NotFoundException("Belge bulunamadı");
       if (doc.status !== "PENDING") throw new ConflictException("Bu belge daha önce incelenmiş");
       const recipient = await tx.client.findFirst({ where: { id: doc.clientId, tenantId }, select: { id: true } });
       if (!recipient) throw new NotFoundException("Belge bulunamadı");
@@ -1492,16 +1272,6 @@ export class PortalService {
         message: approved ? `"${doc.title}" başlıklı belgeniz onaylandı.` : clientDocumentRejectionMessage(publicReason),
         ...(publicReason === undefined ? {} : { clientRejectionReason: publicReason }),
       }, tx);
-      await this.audit.logInTransaction(tx, {
-        tenantId, entityType: "PortalDocument", entityId: doc.id, action: approved ? "APPROVE" : "REJECT",
-        userId, actorType: "USER", decisionResult: "SUCCESS",
-        description: approved ? "Portal belgesi onaylandı" : "Portal belgesi reddedildi",
-        oldValues: { status: "PENDING" }, newValues: { status: approved ? "APPROVED" : "REJECTED" },
-        metadata: {
-          clientId: doc.clientId, ...(doc.caseId ? { caseId: doc.caseId } : {}),
-          internalNotePresent: !!note?.trim(), clientRejectionReasonPresent: publicReason !== undefined,
-        },
-      });
       return { success: true };
     }, PORTAL_ACCESS_WRITE_TX);
   }
@@ -1509,51 +1279,21 @@ export class PortalService {
   // ==================== MESAJLAŞMA ====================
 
   /**
-   * F09 R03 PR-7 (tercih 12): yazışmanın (kiracı + müvekkil) bir sayfası. EN YENİ `limit` kayıt seçilir ve sayfa
-   * artan (eski → yeni) sırada döner; `before` (mesaj kimliği) verilirse o mesajdan ESKİ kayıtlar okunur.
-   *  - İmleç satırı kiracı + müvekkil süzgeciyle çözülür; başka müvekkilin / kiracının kimliği "bulunamadı"dan
-   *    ayırt edilemez (Prisma `cursor` seçeneği imleci `where` dışında çözdüğü için KULLANILMAZ).
-   *  - Sıra (createdAt, id): aynı milisaniyedeki mesajlar sayfa sınırında ne kaybolur ne yinelenir.
-   *  - Salt okuma: okundu yalnız alıcının o mesajı açmasıdır (4d); listeleme hiçbir şey yazmaz.
-   *  - `rows`: büro okumasının satır süzgeci (K11); imleç ve sayfa aynı süzgeçten geçer, görülmeyen mesaj imleç olamaz.
+   * Mesajları getir (müvekkil için)
    */
-  private async listConversationPage<S extends Prisma.PortalMessageSelect>(
-    clientId: string, tenantId: string, limit: number, before: unknown, select: S, rows?: Prisma.PortalMessageWhereInput,
-  ) {
-    const visible = rows ? { AND: [rows] } : {};
-    let older: Prisma.PortalMessageWhereInput = {};
-    if (before !== undefined) {
-      if (typeof before !== "string" || !before.trim() || before.length > 200) {
-        throw new BadRequestException("Geçersiz mesaj referansı");
-      }
-      const cursor = await this.prisma.portalMessage.findFirst({
-        where: { id: before, clientId, tenantId, ...visible },
-        select: { id: true, createdAt: true },
-      });
-      if (!cursor) throw new NotFoundException("Mesaj bulunamadı");
-      older = { OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] };
-    }
-    const newestFirst = await this.prisma.portalMessage.findMany({
-      where: { clientId, tenantId, ...older, ...visible },
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+  async getMessages(clientId: string, tenantId: string, limit: number = 50) {
+    return this.prisma.portalMessage.findMany({
+      where: { clientId, tenantId },
+      orderBy: { createdAt: "asc" },
       take: limit,
-      select,
+      select: PORTAL_MESSAGE_CLIENT_SELECT,
     });
-    return newestFirst.reverse();
-  }
-
-  /**
-   * Mesajları getir (müvekkil için) — en yeni sayfa; eski mesajlar `before` ile sayfalanır (F09 R03 PR-7).
-   */
-  async getMessages(clientId: string, tenantId: string, limit: number = 50, before?: unknown) {
-    return this.listConversationPage(clientId, tenantId, limit, before, PORTAL_MESSAGE_CLIENT_SELECT);
   }
 
   /**
    * Mesaj gönder (müvekkil)
    */
   async sendMessageFromClient(clientId: string, tenantId: string, content: string, senderName: string, caseId?: string) {
-    assertPortalMessageContent(content);
     const caseRef = await this.resolveCaseReference(caseId, { actor: "client", clientId, tenantId });
     const message = await this.prisma.portalMessage.create({
       data: {
@@ -1574,69 +1314,39 @@ export class PortalService {
 
   /**
    * Mesaj gönder (büro)
-   *
-   * F09 R03 PR-6:
-   *  - tercih 11: portal erişimi kapalı ya da pasif müvekkile büro mesajı yazılamaz. "Açık" = müvekkil aktif +
-   *    `hasPortalAccess` + AKTİF portal hesabı (bayrak açık kalmış ama hesabı kapalı / olmayan tarihsel satırda mesaj
-   *    kimseye ulaşmaz → aynı ret). Durum, müvekkil satırı kilitliyken okunur (`lockClientPortalState`; pasifleştirme
-   *    ve portal kapatma ile aynı ebeveyn-önce sıra) → kapatma ile yarışta kapanmış portala mesaj yazılamaz.
-   *  - mesaj + müvekkil bildirimi TEK işlemdir: bildirim yazılamazsa mesaj da geri alınır (yarım kayıt üzerine
-   *    kullanıcının yeniden göndermesiyle oluşan mükerrer mesaj zemini kalmaz).
-   *  - yanıt açık alan seçimidir (PORTAL_MESSAGE_STAFF_SELECT).
-   * Okuma tarafı (yazışma geçmişi, müvekkil listesi) bu kapıdan ETKİLENMEZ.
-   *
-   * F09 R03 K11: gönderen, müvekkilin dosyasında (mesaj bir dosyaya işaretliyse O dosyada) görevli olmalıdır
-   * (`portal-office-scope.ts`). Kapsam "portal kapalı" bilgisinden önce ve yazımla aynı işlemde yeniden denetlenir.
    */
   async sendMessageFromOffice(clientId: string, tenantId: string, content: string, userId: string, userName: string, caseId?: string) {
-    assertPortalMessageContent(content);
+    // Müvekkil kontrolü
+    const client = await this.prisma.client.findFirst({
+      where: { id: clientId, tenantId },
+    });
 
-    const access = await requirePortalOfficeAccess(this.prisma, tenantId, userId, clientId, this.portalAuthority(userId, tenantId));
-    assertPortalClientHasCase(access, "Mesaj göndermek");
+    if (!client) {
+      throw new NotFoundException("Müvekkil bulunamadı");
+    }
 
     const caseRef = await this.resolveCaseReference(caseId, { actor: "office", clientId, tenantId });
-    // Kullanıcının görevli olmadığı dosya, geçersiz dosya referansından ayırt edilemez.
-    if (caseRef !== undefined && !access.caseIds.includes(caseRef)) throw new BadRequestException(PORTAL_CASE_REFERENCE_INVALID);
-    const message = await this.prisma.$transaction(async (tx) => {
-      const state = await lockClientPortalState(tx, tenantId, clientId);
-      // Görev, yukarıdaki denetimden sonra geri alınmış olabilir: ilk yazımdan önce aynı işlemde yinelenir.
-      await assertClientObjectScope(tx, tenantId, userId, clientId, caseRef);
-      const account = state.isActive && state.hasPortalAccess
-        ? await tx.clientPortalUser.findFirst({
-            where: { clientId, isActive: true, client: { tenantId } },
-            select: { id: true },
-          })
-        : null;
-      if (!account) {
-        throw new ConflictException({
-          code: PORTAL_MESSAGE_RECIPIENT_CLOSED,
-          message: "Portal erişimi kapalı ya da pasif müvekkile mesaj gönderilemez",
-        });
-      }
-      const created = await tx.portalMessage.create({
-        data: {
-          clientId,
-          tenantId,
-          caseId: caseRef,
-          content,
-          senderType: "OFFICE",
-          senderId: userId,
-          senderName: userName,
-        },
-        select: PORTAL_MESSAGE_STAFF_SELECT,
-      });
-
-      // Müvekkile bildirim gönder (aynı işlem)
-      await this.createNotification({
+    const message = await this.prisma.portalMessage.create({
+      data: {
         clientId,
+        tenantId,
         caseId: caseRef,
-        type: "MESAJ",
-        title: "Yeni Mesaj",
-        message: `${userName} size bir mesaj gönderdi.`,
-        linkUrl: "/portal/messages",
-      }, tx);
-      return created;
-    }, PORTAL_ACCESS_WRITE_TX);
+        content,
+        senderType: "OFFICE",
+        senderId: userId,
+        senderName: userName,
+      },
+    });
+
+    // Müvekkile bildirim gönder
+    await this.createNotification({
+      clientId,
+      caseId: caseRef,
+      type: "MESAJ",
+      title: "Yeni Mesaj",
+      message: `${userName} size bir mesaj gönderdi.`,
+      linkUrl: "/portal/messages",
+    });
 
     this.logger.log(`Portal mesajı gönderildi (büro): ${clientId}`);
     return message;
@@ -1677,19 +1387,16 @@ export class PortalService {
     const readerId = reader.id;
     const senderType = reader.type === "CLIENT" ? "OFFICE" : "CLIENT";
     return this.prisma.$transaction(async tx => {
-      // F09 R03 K11: büro kullanıcısı için okuma ile AYNI kural. Müvekkil erişimi mesaj aranmadan önce çözülür: kapsam
-      // dışı müvekkil bulunmayan müvekkille, görülmeyen mesaj bulunmayan mesajla aynı yanıtı alır.
-      const access = reader.type === "OFFICE"
-        ? await requirePortalOfficeAccess(tx, tenantId, readerId, clientId, this.portalAuthority(readerId, tenantId, tx))
-        : undefined;
       const where = { id: messageId, clientId, tenantId, senderType };
       const message = await tx.portalMessage.findFirst({ where, select: { id: true, caseId: true } });
-      if (!message || (access && !isPortalRowVisible(access, message.caseId))) throw new NotFoundException("Mesaj bulunamadı");
+      if (!message) throw new NotFoundException("Mesaj bulunamadı");
       if (reader.type === "CLIENT") {
         const account = await tx.clientPortalUser.findFirst({
           where: { id: readerId, clientId, isActive: true, client: { tenantId } }, select: { id: true },
         });
         if (!account) throw new ForbiddenException("Mesaj erişimi reddedildi");
+      } else {
+        await assertClientObjectScope(tx, tenantId, readerId, clientId, message.caseId ?? undefined);
       }
       // Compare-and-set preserves the first timestamp and emits one actor trace even on concurrent opens.
       const changed = await tx.portalMessage.updateMany({
@@ -1709,65 +1416,44 @@ export class PortalService {
 
   /**
    * Müvekkil listesi (mesajlaşma için - büro)
-   *
-   * F09 R03 K11: yalnız kullanıcının erişebildiği müvekkiller; okunmamış sayısı ve son mesaj da konuşmayla aynı satır
-   * süzgecinden geçer (`portal-office-scope.ts`). `clientHasCase` yalnız dosyasız müvekkilde `false`tur: okunur, yazılmaz.
-   *
-   * F09 K15: portalı kapanan müvekkil, kullanıcının görebildiği bir yazışması varsa listede kalır ve `portalClosed` ile
-   * işaretlenir; geçmişi okunur, yeni mesajı `sendMessageFromOffice` reddeder. Hesap satırı kapatmada silinmez.
    */
-  async getClientsWithMessages(tenantId: string, actorUserId: string) {
-    const access = await readPortalOfficeAccess(
-      this.prisma, tenantId, actorUserId, { OR: [{ hasPortalAccess: true }, { portalUser: { isNot: null } }] },
-      this.portalAuthority(actorUserId, tenantId),
-    );
+  async getClientsWithMessages(tenantId: string) {
+    // Portal erişimi olan müvekkilleri getir
     const clients = await this.prisma.client.findMany({
-      where: { tenantId, id: { in: [...access.keys()] } },
+      where: { tenantId, hasPortalAccess: true },
       select: {
         id: true,
         displayName: true,
         type: true,
-        isActive: true,
-        hasPortalAccess: true,
-        portalUser: { select: { isActive: true } },
       },
       orderBy: { displayName: "asc" },
     });
 
     // Her müvekkil için okunmamış mesaj sayısını hesapla
     const result = await Promise.all(
-      clients.map(async ({ isActive, hasPortalAccess, portalUser, ...client }) => {
-        const scope = access.get(client.id)!; // liste erişim anahtarlarıyla süzüldü
-        const rows = portalRowScope(scope);
+      clients.map(async (client) => {
         const unreadCount = await this.prisma.portalMessage.count({
-          where: { clientId: client.id, tenantId, senderType: "CLIENT", isRead: false, ...rows },
+          where: { clientId: client.id, tenantId, senderType: "CLIENT", isRead: false },
         });
         const lastMessage = await this.prisma.portalMessage.findFirst({
-          where: { clientId: client.id, tenantId, ...rows },
+          where: { clientId: client.id, tenantId },
           orderBy: { createdAt: "desc" },
           select: { content: true, createdAt: true, senderType: true },
         });
-        // Okunacak yazışması olmayan kapalı müvekkil listeye girmez (yalnız öteki dosyada yazışma olduğu da sızmaz).
-        if (!hasPortalAccess && !lastMessage) return null;
-        // `sendMessageFromOffice` içindeki alıcı koşulunun aynısı: işaretli satıra yazma 409 alır.
-        const portalClosed = !(isActive && hasPortalAccess && portalUser?.isActive);
-        return { ...client, clientHasCase: scope.hasCase, portalClosed, unreadCount, lastMessage };
+        return { ...client, unreadCount, lastMessage };
       })
     );
 
-    return result.filter(row => row !== null);
+    return result;
   }
 
   /**
-   * Müvekkil mesajlarını getir (büro için) — en yeni sayfa; eski mesajlar `before` ile sayfalanır (F09 R03 PR-7).
-   * F09 R03 K11: müvekkil / dosya kapsamı (`portal-office-scope.ts`); görevli olunmayan dosyanın mesajı sayfaya girmez.
+   * Müvekkil mesajlarını getir (büro için)
    */
-  async getClientMessages(clientId: string, tenantId: string, actorUserId: string, limit: number = 50, before?: unknown) {
-    const access = await requirePortalOfficeAccess(this.prisma, tenantId, actorUserId, clientId, this.portalAuthority(actorUserId, tenantId));
-    // Müvekkil kontrolü — F09 R03 PR-6: yanıta yalnız müvekkil referansı + görünen ad çıkar (kimlik, adres, iç not yok).
+  async getClientMessages(clientId: string, tenantId: string, limit: number = 50) {
+    // Müvekkil kontrolü
     const client = await this.prisma.client.findFirst({
       where: { id: clientId, tenantId },
-      select: { id: true, displayName: true },
     });
 
     if (!client) {
@@ -1775,7 +1461,11 @@ export class PortalService {
     }
 
     // Mesajları getir
-    const messages = await this.listConversationPage(clientId, tenantId, limit, before, PORTAL_MESSAGE_STAFF_SELECT, portalRowScope(access));
+    const messages = await this.prisma.portalMessage.findMany({
+      where: { clientId, tenantId },
+      orderBy: { createdAt: "asc" },
+      take: limit,
+    });
 
     return { client, messages };
   }

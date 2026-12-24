@@ -34,7 +34,6 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_APPROVE_ACTION_CODE,
 } from '../../client-financial-disclosure/client-financial-disclosure-approval.contract';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
-import { syntheticTckn } from './synthetic-tckn.fixture';
 
 const TENANT = 't1';
 const REQUESTER = 'u-req';
@@ -82,10 +81,6 @@ function officeHarness(users: Record<string, UserRow>, requests: Row[]) {
   const prisma: any = {
     user: {
       findUnique: jest.fn(async ({ where }: { where: { id: string } }) => {
-        // Talep eden ve karar veren AYRI, kanıtlı kişilerdir (B03-b: kişisi kanıtsız tarafın talebi karara kapalıdır).
-        if (where.id === REQUESTER) {
-          return { id: REQUESTER, role: 'USER', isActive: true, tenantId: TENANT, lawyer: null, staffMember: { id: 'staff-req', tenantId: TENANT, tckn: syntheticTckn(0) } };
-        }
         const u = users[where.id];
         if (!u) return null;
         return {
@@ -94,7 +89,7 @@ function officeHarness(users: Record<string, UserRow>, requests: Row[]) {
           isActive: true,
           tenantId: TENANT,
           staffMember: null,
-          lawyer: u.lawyer ? { ...u.lawyer, tenantId: TENANT, tckn: syntheticTckn(1) } : null,
+          lawyer: u.lawyer ? { ...u.lawyer, tenantId: TENANT, tckn: null } : null,
         };
       }),
     },
@@ -309,7 +304,7 @@ describe('3) bağlam ayrımı — okuma DEĞİŞMEDİ; yürütme B4 (2026-09-27)
   });
 
   it('OKUMA: FD çalışma alanı / yayın uygunluk yüklemi (isDisclosureApproverEligible) rol OKUMAZ — DEĞİŞMEDİ', () => {
-    expect(isDisclosureApproverEligible({ id: 'u-vm', isActive: true, tenantId: TENANT, lawyer: { ...MANAGER, isActive: true } }, TENANT)).toBe(true);
+    expect(isDisclosureApproverEligible({ id: 'u-vm', isActive: true, tenantId: TENANT, lawyer: MANAGER }, TENANT)).toBe(true);
   });
 
   it('GEÇMİŞ KARAR: VIEWER\'ın ÖNCEDEN kaydedilmiş FD ofis onayı için idempotent tekrar yine replayed döner; yazma YOK', async () => {

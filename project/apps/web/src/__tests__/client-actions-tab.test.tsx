@@ -148,9 +148,7 @@ describe('ClientActionsTab', () => {
     expect(apiMock.getClientOperatingSnapshot).toHaveBeenCalledWith('client-1');
     expect(screen.getByText('Durum')).toBeTruthy();
     expect(screen.getByText('Dikkat')).toBeTruthy();
-    expect(screen.getByText('İletişim bilgileri eksik')).toBeTruthy();
-    expect(screen.getByText('Eksik bilgi: telefon.')).toBeTruthy();
-    expect(screen.queryByText(/Contact information|Missing contact/)).toBeNull();
+    expect(screen.getByText('Contact information is incomplete')).toBeTruthy();
   });
 
   it('renders enabled navigation and keeps send action disabled', async () => {
@@ -219,26 +217,16 @@ describe('ClientActionsTab', () => {
     expect(apiMock.getClientOperatingSnapshot).toHaveBeenCalledTimes(2);
   });
 
-  it('Y-66: tanınmayan sinyalde sunucunun metni kalır; sinyal gizlenmez', async () => {
-    apiMock.getClientOperatingSnapshot.mockResolvedValue({
-      data: snapshot({ signals: [{ key: 'yeni.sinyal', label: 'Yeni durum', description: 'Yeni açıklama', severity: 'info', target: { clientId: 'client-1' } }] }),
-    });
-    render(<ClientActionsTab clientId="client-1" />);
-    expect(await screen.findByText('Yeni durum')).toBeTruthy();
-    expect(screen.getByText('Yeni açıklama')).toBeTruthy();
-  });
-
-  it.each<[string, string, RegExp, RegExp]>([
-    // K-EK-16: kesin gönderilemeyen e-postanın linki iptal edilmiştir; belirsiz sonuçta eski link etkin kalır.
-    ['intake.delivery_failed', 'Bilgi formu bağlantısı gönderilemedi', /Önceki g.nderim ba.ar.s.z oldu/i, /E-posta kesin gönderilemediyse eski link iptal edilmiştir; sonuç belirsizse eski link etkin kalır\./],
-    ['intake.delivery_stuck', 'Bilgi formu bağlantısının gönderimi tamamlanmadı', /Önceki g.nderim tamamlanmadan kald./i, /Eski link otomatik iptal edilmez/i],
-  ])('opens the retry-as-new flow from %s signal without using existing-link resend', async (key, label, copyMatcher, oldLinkMatcher) => {
+  it.each<[string, string, RegExp]>([
+    ['intake.delivery_failed', 'Intake link delivery failed', /Önceki g.nderim ba.ar.s.z oldu/i],
+    ['intake.delivery_stuck', 'Intake link delivery is stuck', /Önceki g.nderim tamamlanmadan kald./i],
+  ])('opens the retry-as-new flow from %s signal without using existing-link resend', async (key, label, copyMatcher) => {
     apiMock.getClientOperatingSnapshot.mockResolvedValue({
       data: snapshot({
         signals: [
           {
             key,
-            label: 'Intake link delivery needs attention',
+            label,
             description: 'Delivery needs manual attention.',
             severity: 'warning',
             actionKey: 'intake.link.create',
@@ -251,9 +239,8 @@ describe('ClientActionsTab', () => {
     render(<ClientActionsTab clientId="client-1" />);
 
     await waitFor(() => expect(screen.getByText(label)).toBeTruthy());
-    expect(screen.queryByText(/needs (manual )?attention/)).toBeNull();
     expect(screen.getByText(copyMatcher)).toBeTruthy();
-    expect(screen.getByText(oldLinkMatcher)).toBeTruthy();
+    expect(screen.getByText(/Eski link otomatik iptal edilmez/i)).toBeTruthy();
     expect(screen.getByText('Intake link sending requires dispatch and idempotency contracts.')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Kapal/i })).toBeTruthy();
 
@@ -533,83 +520,9 @@ describe('ClientActionsTab', () => {
     expect(apiMock.sendClientWorkspaceDocumentRequest).not.toHaveBeenCalled();
   });
 
-  // F08 R03 PR-6 (§3.14): "atlandı" sonucu, önceki gönderimin başarılı olduğunu söylemez.
-  it('atlanan şablon bildirimi "daha önce gönderildi" demez', async () => {
-    apiMock.sendClientWorkspaceTemplateNotification.mockResolvedValueOnce({ clientId: 'client-1', caseId: 'case-1', templateCode: 'GENEL_BILGILENDIRME', status: 'skipped' });
-    mockReady([
-      action({
-        key: 'notification.template.send',
-        label: 'Sablon bildirimi gonder',
-        category: 'notification',
-        enabled: true,
-        href: undefined,
-        target: { clientId: 'client-1', caseId: 'case-1' },
-        requiredState: 'TEMPLATE_NOTIFICATION_READY',
-        order: 36,
-      }),
-    ]);
-
-    render(<ClientActionsTab clientId="client-1" />);
-
-    await waitFor(() => expect(screen.getByText(/ablon bildirim/i)).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: /Sec/i }));
-    fireEvent.click(screen.getByRole('button', { name: /^Sablon bildirimi gonder$/i }));
-
-    expect(await screen.findByText(/Bu işlemde yeni şablon bildirimi gönderilmedi; önceki gönderimin sonucu burada doğrulanmıyor/)).toBeTruthy();
-    expect(screen.queryByText(/daha .nce g.nderildi/i)).toBeNull();
-    expect(screen.queryByText(/Sablon bildirimi gonderildi/i)).toBeNull();
-  });
-
-  it('atlanan belge talebi "daha önce işlendi" demez', async () => {
-    apiMock.sendClientWorkspaceDocumentRequest.mockResolvedValueOnce({ clientId: 'client-1', caseId: 'case-1', documentCodes: ['GENEL_BELGE'], status: 'skipped' });
-    mockReady([
-      action({
-        key: 'document.request.send',
-        label: 'Belge talebi gonder',
-        category: 'document',
-        enabled: true,
-        href: undefined,
-        target: { clientId: 'client-1', caseId: 'case-1' },
-        requiredState: 'DOCUMENT_REQUEST_READY',
-        order: 37,
-      }),
-    ]);
-
-    render(<ClientActionsTab clientId="client-1" />);
-
-    await waitFor(() => expect(screen.getByText('Belge talebi gonder')).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: /Sec/i }));
-    fireEvent.click(screen.getByLabelText('Dosya evraki'));
-    fireEvent.click(screen.getByRole('button', { name: /^Belge talebi gonder$/i }));
-
-    expect(await screen.findByText(/Bu işlemde yeni belge talebi gönderilmedi; önceki talebin sonucu burada doğrulanmıyor/)).toBeTruthy();
-    expect(screen.queryByText(/daha .nce i.lendi/i)).toBeNull();
-    expect(screen.queryByText(/Belge talebi gonderildi/i)).toBeNull();
-  });
-
-  it('kesin gönderilemeyen e-postada oluşturulan linkin iptal edildiğini ve ne yapılacağını söyler (K-EK-16)', async () => {
-    apiMock.createClientWorkspaceIntakeLinkAndDeliver.mockResolvedValueOnce({
-      link: { id: 'link-2', clientId: 'client-1', caseId: 'case-1', scope: ['ADDRESS'], status: 'REVOKED' },
-      delivery: { id: 'delivery-1', status: 'failed', channel: 'EMAIL', attemptCount: 1, error: 'E-posta gönderilemedi (kesin red)' },
-    });
-
-    render(<ClientActionsTab clientId="client-1" />);
-
-    await waitFor(() => expect(screen.getAllByText(/Intake linki olu/i)[0]).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: /Olu/i }));
-    fireEvent.click(screen.getByRole('button', { name: /e-posta ile g.nder/i }));
-
-    expect(await screen.findByText(
-      'E-posta gönderilemedi; oluşturulan link iptal edildi. Müvekkilin e-posta adresini ve büronun e-posta ayarlarını kontrol edip yeni link oluşturun.',
-    )).toBeTruthy();
-    expect(screen.queryByText(/Link oluşturuldu/)).toBeNull();
-    expect(screen.queryByText(/doğrulanamadı/)).toBeNull();
-    expect(screen.queryByText(/e-posta gönderildi/i)).toBeNull();
-  });
-
   it('shows failed delivery status without optimistic success', async () => {
     apiMock.createClientWorkspaceIntakeLinkAndDeliver.mockResolvedValueOnce({
-      link: { id: 'link-2', clientId: 'client-1', caseId: 'case-1', scope: ['ADDRESS'], status: 'ACTIVE' },
+      link: { id: 'link-2', clientId: 'client-1', caseId: 'case-1', scope: ['ADDRESS'] },
       delivery: { id: 'delivery-1', status: 'failed', channel: 'EMAIL', attemptCount: 1, error: 'SMTP unavailable' },
     });
 
@@ -620,8 +533,7 @@ describe('ClientActionsTab', () => {
     fireEvent.click(screen.getByRole('button', { name: /e-posta ile g.nder/i }));
 
     await waitFor(() => expect(apiMock.createClientWorkspaceIntakeLinkAndDeliver).toHaveBeenCalledTimes(1));
-    // F08 K8 (A): sonucu belirsiz gönderim "gönderilemedi" değil "doğrulanamadı" yazılır; link etkin kalır (K-EK-16).
-    expect(await screen.findByText('Link oluşturuldu; e-posta gönderimi doğrulanamadı. Yeniden göndermeden önce müvekkille teyit edin.')).toBeTruthy();
+    expect(await screen.findByText(/g.nderilemedi/i)).toBeTruthy();
     expect(screen.getByText('SMTP unavailable')).toBeTruthy();
     expect(screen.queryByText(/e-posta g.nderildi/i)).toBeNull();
   });

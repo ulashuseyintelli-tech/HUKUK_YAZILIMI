@@ -5,8 +5,6 @@ import { X, Plus, Trash2, Send, Loader2, Package, AlertCircle, CheckCircle } fro
 import { api, ExpenseItem } from "@/lib/api";
 import { notCalculableLabels, type CostPackageIncompleteSuggestion } from "@/lib/cost-package-suggestion";
 import { expenseSendRequestFailed, interpretExpenseSendResponse, type ExpenseSendUiState } from "@/lib/expense-send-result";
-import { createIdempotencyKey } from "@/lib/idempotency-key";
-import { toActionError } from "@/lib/action-error";
 
 interface ExpenseRequestModalProps {
   isOpen: boolean;
@@ -48,9 +46,6 @@ interface ComputedItem {
 // web İKİNCİ bağımsız sabit liste TAŞIMAZ. Katalog yüklenemezse manuel ekleme fail-closed kapanır.
 type ExpenseCatalogEntry = { value: string; label: string; manualDescriptionRequired: boolean };
 
-/** Sunucu, kapalı / arşivdeki dosyada gerekçesiz talebi bu kodla reddeder; hiçbir kayıt oluşmaz (FINAL R03 K-EK-07). */
-const CLOSED_CASE_REASON_REQUIRED = "EXPENSE_CLOSED_CASE_REASON_REQUIRED";
-
 export function ExpenseRequestModal({
   isOpen,
   onClose,
@@ -71,8 +66,6 @@ export function ExpenseRequestModal({
     createdRequestRef.current = null;
     setCreatedRequestId(null);
     setSendState(null);
-    setClosedCaseWarning(null);
-    setClosedCaseReason("");
   }, [caseId, clientId, isOpen]);
   // Paket modu vs manuel mod
   const [mode, setMode] = useState<"package" | "manual">(initialPackageCode ? "package" : "manual");
@@ -102,10 +95,6 @@ export function ExpenseRequestModal({
   const submittingRef = useRef(false);
   const [createdRequestId, setCreatedRequestId] = useState<string | null>(null);
   const [sendState, setSendState] = useState<ExpenseSendUiState | null>(null);
-  // Kapalı dosya uyarısı (metin sunucudan) ve zorunlu gerekçe. Reddedilen istek kayıt yazmadığı için gerekçeli istek AYNI istek
-  // anahtarıyla gider; gerekçe bu yüzden form imzasına girmez.
-  const [closedCaseWarning, setClosedCaseWarning] = useState<string | null>(null);
-  const [closedCaseReason, setClosedCaseReason] = useState("");
 
   // Paketleri yükle
   useEffect(() => {
@@ -223,31 +212,9 @@ export function ExpenseRequestModal({
   // gösterilmez ve bu paketten talep oluşturulmaz (eksik tutar 0 sayılmaz, kalem sessizce atlanmaz).
   const packageIncomplete = mode === "package" && incompleteSuggestion !== null;
 
-  // E-posta gönderimi iki kipte de talep oluştuktan sonra gerçek gönderim ucuyla yapılır (paket talebi de kalem satırı yazar;
-  // FINAL R03 F06R03-S9-169).
-  const willSend = !paidByLawyer && sendAfterCreate;
-
-  // İSTEK ANAHTARI (F06 R03 PR-1): oluşturma isteği kullanıcı işlemi başına TEK anahtar taşır. Anahtar form açılışında
-  // üretilir; yanıt kaybında / yeniden denemede AYNI anahtar gider (sunucu tek talep döndürür). Form içeriği değişince ya da
-  // talep oluştuktan sonra form sıfırlanınca yeni işlem başlar ve anahtar yenilenir. Güvenli entropi yoksa anahtar üretilmez;
-  // gönderimde hata görünür olur ve istek başlatılmaz.
-  const createKeyRef = useRef<string | null>(null);
-  const createSignature = JSON.stringify([
-    caseId, mode, selectedClientId, dueDate, notes, paidByLawyer,
-    mode === "package"
-      ? [selectedPackage, computedItems.map((item) => [item.itemCode, item.label, item.suggestedAmount, item.finalAmount])]
-      : items.map((item) => [item.type, item.description, item.amount]),
-  ]);
-  // Anahtar İÇERİĞE bağlıdır, pencerenin açık olmasına değil: yanıtı kaybolan istekten sonra pencere kapatılıp aynı içerikle
-  // yeniden açılırsa AYNI anahtar gider (sunucu mevcut talebi döndürür). Yeni anahtar yalnız içerik değişince ya da talep
-  // oluşup form sıfırlanınca (resetForm) üretilir.
-  useEffect(() => {
-    try {
-      createKeyRef.current = createIdempotencyKey("expense-request");
-    } catch {
-      createKeyRef.current = null;
-    }
-  }, [createSignature]);
+  // E-posta gönderimi yalnız ELLE kipte yapılır: paket talebi kalem satırı yazmadığı için e-posta kapısı ITEMS_MISSING ile reddeder
+  // (kalem yazım sözleşmesi owner kararı bekliyor). Paket kipinde kutu kapalı ve nedeni yazılıdır; "gönderildi" iddiası yok.
+  const willSend = mode === "manual" && !paidByLawyer && sendAfterCreate;
 
   const resetForm = () => {
     setItems([{ type: "TEBLIGAT_GIDERI", description: "Tebligat gönderim gideri", amount: 0 }]);
@@ -258,11 +225,8 @@ export function ExpenseRequestModal({
     setSendAfterCreate(false);
     setPaidByLawyer(false);
     createdRequestRef.current = null;
-    createKeyRef.current = null; // başarıdan sonra: bir sonraki talep yeni işlem, yeni anahtar
     setCreatedRequestId(null);
     setSendState(null);
-    setClosedCaseWarning(null);
-    setClosedCaseReason("");
   };
 
   // Talep oluşturulduysa pencere kapanırken form sıfırlanır (bir sonraki açılış eski talebin sonucunu göstermesin) ve dosya
@@ -271,7 +235,6 @@ export function ExpenseRequestModal({
   // Gönderim denenirken pencere kapanmaz (sonuç kaybolur / kapalı pencerede dolar). Yeniden denenebilir başarısızlık gösterilirken
   // kapatmak talebin kimliğini atar: o talep başka ekrandan gönderilemediği için kullanıcı onaylar.
   const retryPending = createdRequestId !== null && sendState !== null && sendState.kind !== "accepted" && sendState.retryable;
-  const closedCaseReasonNeeded = createdRequestId === null && closedCaseWarning !== null;
   const handleClose = () => {
     if (submittingRef.current) return;
     if (retryPending && !window.confirm("Bu talep için e-posta gönderilemedi. Pencereyi kapatırsanız aynı talep buradan yeniden gönderilemez. Kapatılsın mı?")) return;
@@ -307,9 +270,6 @@ export function ExpenseRequestModal({
       let requestId = createdRequestRef.current;
 
       if (requestId === null) {
-        // Aynı form içeriğinin yeniden denemesi aynı anahtarı gönderir (yanıt kaybolduysa sunucu mevcut talebi döndürür).
-        const idempotencyKey = createKeyRef.current ?? (createKeyRef.current = createIdempotencyKey("expense-request"));
-        const closedCase = closedCaseReasonNeeded ? { closedCaseReason: closedCaseReason.trim() } : {};
         let request;
         if (mode === "package") {
           // Paket modunda - yeni API kullan
@@ -331,8 +291,6 @@ export function ExpenseRequestModal({
             // Gönderim bu çağrıda DEĞİL, aşağıda gerçek gönderim ucuyla yapılır (sonucu pencerede gösterilir)
             sendEmail: false,
             paidByLawyer, // Avukat karşıladı flag'i
-            idempotencyKey,
-            ...closedCase,
           });
         } else {
           // Manuel mod - eski API
@@ -345,8 +303,6 @@ export function ExpenseRequestModal({
               ? `${notes ? notes + '\n' : ''}[Avukat tarafından karşılandı - Müvekkilden tahsil edilecek]`
               : notes || undefined,
             paidByLawyer, // Avukat karşıladı flag'i
-            idempotencyKey,
-            ...closedCase,
           });
         }
         requestId = request?.id ?? null;
@@ -371,9 +327,7 @@ export function ExpenseRequestModal({
       onSuccess?.();
       onClose();
     } catch (error: any) {
-      const failure = toActionError(error, "Masraf talebi oluşturulamadı");
-      if (failure.code === CLOSED_CASE_REASON_REQUIRED) setClosedCaseWarning(failure.message);
-      else alert(error.message || "Masraf talebi oluşturulamadı");
+      alert(error.message || "Masraf talebi oluşturulamadı");
     } finally {
       submittingRef.current = false;
       setSaving(false);
@@ -397,7 +351,7 @@ export function ExpenseRequestModal({
                 {target?.name || clientName} • {executionFileNumber || caseFileNumber}
               </p>
             </div>
-            <button type="button" aria-label="Pencereyi kapat" onClick={handleClose} className="p-1.5 hover:bg-gray-100 rounded-lg">
+            <button onClick={handleClose} className="p-1.5 hover:bg-gray-100 rounded-lg">
               <X className="h-5 w-5 text-gray-500" />
             </button>
           </div>
@@ -414,8 +368,7 @@ export function ExpenseRequestModal({
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-5">
           {/* Talep oluşturulduktan sonra alanlar kilitlenir: yeniden deneme AYNI talebi kullanır, formdaki değer o talebe yansımaz */}
-          {/* İstek sürerken de kilitlidir: uçuştaki isteğin içeriği değişirse anahtar yenilenir ve yanıt kaybında ikinci talep yazılabilirdi */}
-          <fieldset disabled={createdRequestId !== null || loading} className="space-y-4 min-w-0">
+          <fieldset disabled={createdRequestId !== null} className="space-y-4 min-w-0">
           <div>
             <label htmlFor="expense-target" className="block text-sm font-medium">Masraf hedefi</label>
             <select id="expense-target" value={target ? selectedClientId : ''} onChange={event => setSelectedClientId(event.target.value)} className="w-full border rounded px-3 py-2">
@@ -499,7 +452,6 @@ export function ExpenseRequestModal({
                         <div className="relative">
                           <input
                             type="number"
-                            aria-label={`${item.label} tutarı`}
                             value={item.finalAmount || ""}
                             onChange={(e) => updateComputedItem(index, Number(e.target.value) || 0)}
                             disabled={!item.isEditable}
@@ -574,7 +526,6 @@ export function ExpenseRequestModal({
                 {items.map((item, index) => (
                   <div key={index} className="flex gap-2 items-start">
                     <select
-                      aria-label={`${index + 1}. kalem türü`}
                       value={item.type}
                       onChange={(e) => updateItem(index, "type", e.target.value)}
                       className="w-32 border rounded-lg px-2 py-2 text-sm focus:ring-2 focus:ring-blue-200 focus:border-blue-400"
@@ -592,7 +543,6 @@ export function ExpenseRequestModal({
                     </select>
                     <input
                       type="text"
-                      aria-label={`${index + 1}. kalem açıklaması`}
                       value={item.description}
                       onChange={(e) => updateItem(index, "description", e.target.value)}
                       placeholder="Açıklama"
@@ -601,7 +551,6 @@ export function ExpenseRequestModal({
                     <div className="relative">
                       <input
                         type="number"
-                        aria-label={`${index + 1}. kalem tutarı`}
                         value={item.amount || ""}
                         onChange={(e) => updateItem(index, "amount", e.target.value)}
                         placeholder="0"
@@ -611,8 +560,6 @@ export function ExpenseRequestModal({
                     </div>
                     {items.length > 1 && (
                       <button
-                        type="button"
-                        aria-label={`${index + 1}. kalemi sil`}
                         onClick={() => removeItem(index)}
                         className="p-2 text-red-500 hover:bg-red-50 rounded-lg"
                       >
@@ -651,9 +598,8 @@ export function ExpenseRequestModal({
 
           {/* Son Ödeme Tarihi */}
           <div>
-            <label htmlFor="expense-due-date" className="block text-sm font-medium text-gray-700 mb-1">Son Ödeme Tarihi</label>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Son Ödeme Tarihi</label>
             <input
-              id="expense-due-date"
               type="date"
               value={dueDate}
               onChange={(e) => setDueDate(e.target.value)}
@@ -663,9 +609,8 @@ export function ExpenseRequestModal({
 
           {/* Notlar */}
           <div>
-            <label htmlFor="expense-notes" className="block text-sm font-medium text-gray-700 mb-1">Notlar (Opsiyonel)</label>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Notlar (Opsiyonel)</label>
             <textarea
-              id="expense-notes"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Ek açıklama..."
@@ -689,8 +634,6 @@ export function ExpenseRequestModal({
               <span className="text-sm text-gray-700">
                 <span className="font-medium">Kendim karşıladım</span>
                 <span className="text-gray-500 text-xs block">Masraf bakiyeye eklenir, müvekkilden tahsil edilecek olarak işaretlenir</span>
-                {/* FINAL R03 F07 K5: yetki sunucuda aranır; oturumda avukat unvanı bulunmadığı için ekran koşulu yazar. */}
-                <span className="text-gray-500 text-xs block">Bu kaydı yalnız büro ortağı ya da yöneticisi yapabilir.</span>
               </span>
             </label>
             
@@ -699,34 +642,21 @@ export function ExpenseRequestModal({
                 <input
                   type="checkbox"
                   checked={willSend}
+                  disabled={mode === "package"}
                   onChange={(e) => setSendAfterCreate(e.target.checked)}
                   className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
                 />
                 <span className="text-sm text-gray-700">
                   Oluşturduktan sonra e-posta gönderim onayı iste
+                  {mode === "package" && (
+                    <span className="text-gray-500 text-xs block">Paket kipinde e-posta gönderimi bu pencerede henüz yapılamıyor; talep oluşturulur, e-posta gönderilmez.</span>
+                  )}
                 </span>
               </label>
             )}
           </div>
           </fieldset>
         </div>
-
-        {/* Kapalı dosya uyarısı ve zorunlu gerekçe (sunucu gerekçesiz isteği reddettikten sonra; talep oluşunca kalkar) */}
-        {closedCaseReasonNeeded && (
-          <div data-testid="expense-closed-case" className="mx-5 mb-3 p-3 rounded-lg border bg-amber-50 border-amber-300 text-sm text-amber-900">
-            <p role="alert" className="font-medium">{closedCaseWarning}</p>
-            <label className="block mt-2">
-              Kapalı dosyada masraf gerekçesi (zorunlu)
-              <textarea
-                value={closedCaseReason}
-                onChange={(event) => setClosedCaseReason(event.target.value)}
-                disabled={loading}
-                rows={2}
-                className="mt-1 w-full border rounded-lg px-3 py-2 text-sm text-gray-900 focus:ring-2 focus:ring-amber-200 focus:border-amber-400 resize-none"
-              />
-            </label>
-          </div>
-        )}
 
         {/* Gönderim sonucu (talep oluşturulduktan sonra) */}
         {createdRequestId !== null && sendState !== null && (
@@ -753,7 +683,7 @@ export function ExpenseRequestModal({
             </p>
             <p className="mt-1">{sendState.message}</p>
             {sendState.kind === 'approval' && (
-              <p className="mt-2"><a href="/office-approvals?view=mine" target="_blank" rel="noreferrer" className="underline">Onay Kutusu</a> — karar: {sendState.approvalStatus}. Onaydan sonra gönderimi kontrol edin.</p>
+              <p className="mt-2"><a href="/office-approvals" target="_blank" rel="noreferrer" className="underline">Onay Kutusu</a> — karar: {sendState.approvalStatus}. Onaydan sonra gönderimi kontrol edin.</p>
             )}
             {sendState.kind !== "accepted" && sendState.requiredInfo.length > 0 && (
               <p className="mt-1">Gereken bilgi: {sendState.requiredInfo.join("; ")}</p>
@@ -781,7 +711,7 @@ export function ExpenseRequestModal({
           {(createdRequestId === null || (sendState !== null && sendState.kind !== "accepted" && (sendState.retryable || sendState.kind === 'approval')) || loading) && (
           <button
             onClick={handleSubmit}
-            disabled={loading || totalAmount <= 0 || packageIncomplete || (createdRequestId === null && !target) || (closedCaseReasonNeeded && !closedCaseReason.trim())}
+            disabled={loading || totalAmount <= 0 || packageIncomplete || (createdRequestId === null && !target)}
             className="px-4 py-2 text-sm bg-amber-600 text-white rounded-lg hover:bg-amber-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
           >
             {loading ? (

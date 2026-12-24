@@ -49,7 +49,7 @@ describeDb('M-4/J-08 payout actor A, 168 hours and idempotency (HTTP + disposabl
   let actors: Record<string, string>;
 
   const bearer = (id: string) => jwt.sign({ sub: id, tenantId: 'ignored-token-claim', role: 'ADMIN', tokenVersion: 0 });
-  const post = (url: string, user: string, body: unknown) => request(app.getHttpServer()).post(url).set('Authorization', `Bearer ${bearer(user)}`).send(body);
+  const post = (url: string, user: string, body: object) => request(app.getHttpServer()).post(url).set('Authorization', `Bearer ${bearer(user)}`).send(body);
   const get = (url: string, user: string) => request(app.getHttpServer()).get(url).set('Authorization', `Bearer ${bearer(user)}`);
   const dto = (over: Record<string, unknown> = {}) => ({ caseId: fixture.payableCaseId, caseClientId: fixture.payableCaseClientId,
     amount: '400', currency: 'TRY', note: 'M4 acceptance', idempotencyKey: seedKey + '-payout', ...over });

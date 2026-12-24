@@ -8,6 +8,7 @@
  * updateCaseStaff `this.prisma`/`this.auditService` kullanır → constructor stub'lanır, ikisi override edilir.
  */
 
+import type { AuditLogInput } from '../../audit/audit.service';
 import { NotFoundException } from '@nestjs/common';
 import { CaseService } from '../case.service';
 
@@ -38,7 +39,7 @@ describe('CaseService.updateCaseStaff (PR-ASSIGN-3a)', () => {
       ...data,
       staffMember: { id: 'sm-1', firstName: 'Ali', lastName: 'Veli', staffType: 'MUHASEBE' },
     }));
-    const auditLog = jest.fn(async () => undefined);
+    const auditLog = jest.fn(async (_input: AuditLogInput) => undefined);
     const mockPrisma = {
       case: {
         findFirst: jest.fn(async () =>

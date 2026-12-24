@@ -225,16 +225,6 @@ src/modules/automation/__tests__/workflow-engine-legal-time-cutover.spec.ts
 src/modules/automation/__tests__/workflow-engine-remaining-tenant-boundaries.spec.ts
 src/modules/automation/__tests__/workflow-engine-remaining-tenant-boundaries.static-guard.spec.ts
 src/modules/case-balance/__tests__/case-balance-tenant-isolation.spec.ts
-src/modules/case-balance/__tests__/f03-balance-read.spec.ts
-# FINAL-R01 K-1/K-2/K-3: kisitli profilde salt okunur iliskilere yazan uclarin koruma bagi (metadata + gercek koruma).
-src/common/f03-read-guard-wiring.spec.ts
-# K-EK-12: kisitli profilde varsayilan ret (belgeli izin matrisi <-> gercek rotalar; HTTP sirasi).
-src/common/f03-write-matrix.spec.ts
-src/common/f03-write-matrix.http.spec.ts
-# K-EK-13: kisitli profil, veritabanindaki f03_guard islevi olmadan acilmaz ve nedenini yazar.
-src/common/f03-startup-check.spec.ts
-# Y-10: kisitli profilde veritabani rolunun reddi (42501) 500 degil acik 403 F03_ROLE_DENIED.
-src/common/f03-role-refusal.spec.ts
 src/modules/case-debtor-lifecycle-guard/case-debtor-lifecycle-guard-required-ci-coverage.static.spec.ts
 src/modules/case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service.spec.ts
 src/modules/case-debtor-lifecycle-guard/manual-case-debtor-mutation-lifecycle-guard.spec.ts
@@ -248,8 +238,6 @@ src/modules/debtor/case-debtor-aval-beneficiary.spec.ts
 src/modules/debtor/case-debtor.service.spec.ts
 src/modules/debtor/debtor-identity-format.spec.ts
 src/modules/debtor/ihbarname-summary.tenant-boundary.spec.ts
-# K-EK-23: borcluya SMS / e-posta canli kipte sahte "gonderildi" kaydi uretmez
-src/modules/debtor/__tests__/debtor-communication-no-fake-success.spec.ts
 src/modules/debtor/quick-note-passive-writer.spec.ts
 src/modules/debtor/third-party-passive-writer.spec.ts
 # I15 Phase A: createExternalCase() P2002 catch-block regression guard (mocked,
@@ -288,9 +276,6 @@ src/modules/document/__tests__/document-creditor-address.spec.ts
 src/modules/document/__tests__/document-template-creditor-resolver-e2.spec.ts
 src/modules/document/__tests__/document-fail-closed-tenant.spec.ts
 src/modules/template-engine/__tests__/template-engine-creditor-address.spec.ts
-# F08 R03 PR-8: alacakli adres satirinda il / ilce bir kez (PDF + Word; saf, DB yok)
-# FINAL-R03 F08 EK-4: vergi dairesi bos tuzel kiside satira ilce basilmaz, yalniz vergi numarasi (ayni spec)
-src/modules/template-engine/__tests__/template-engine-creditor-address-once-f08.spec.ts
 src/modules/error-log/__tests__/all-exceptions.filter.spec.ts
 src/modules/error-log/__tests__/error-dedupe-key.spec.ts
 src/modules/error-log/__tests__/error-fingerprint.spec.ts
@@ -302,7 +287,6 @@ src/modules/error-log/__tests__/error-log.controller.spec.ts
 src/modules/error-log/__tests__/error-log.dedupe.service.spec.ts
 src/modules/error-log/__tests__/error-log.sanitize.spec.ts
 src/modules/error-log/__tests__/error-reporter.spec.ts
-src/modules/error-log/__tests__/public-intake-redis-warning.spec.ts
 src/modules/error-log/__tests__/public-intake-token-log-redaction.spec.ts
 src/modules/error-log/__tests__/resolve-error-log.dto.spec.ts
 src/modules/error-log/__tests__/server-log.builder.spec.ts
@@ -369,8 +353,6 @@ src/modules/validation-gate/__tests__/validation-gate-authz-tenant.spec.ts
 src/scripts/__tests__/enforcement-action-backfill-classifier.spec.ts
 src/scripts/__tests__/enforcement-action-backfill-profiler.report-hardening.spec.ts
 src/scripts/__tests__/enforcement-action-backfill-profiler.static-purity.spec.ts
-# K-EK-25: dogrulanmis geri yukleme betigi yalniz yerel tek kullanimlik sunucuda calisir (veritabani gerekmez).
-src/scripts/__tests__/verified-restore.spec.ts
 
 # ── GH-04 BATCH A — Priority 0 (guvenlik / tenant sinir / yetkilendirme) ──
 # Bu spec'ler daha once hicbir CI step'ine bagli degildi. Admission oncesi
@@ -378,7 +360,6 @@ src/scripts/__tests__/verified-restore.spec.ts
 # yazmadiklari ve askida kalmadiklari teyit edildi.
 src/modules/bank/__tests__/settlement-verifier-authorization.service.spec.ts
 src/modules/calc-preview/__tests__/calc-preview-trace-security.spec.ts
-src/modules/calc-preview/cache/versioned-cache.lifecycle.spec.ts
 src/modules/calc-preview/diagnostics/__tests__/diagnostics-rate-limit.guard.spec.ts
 src/modules/calc-preview/diagnostics/__tests__/diagnostics-rbac.guard.spec.ts
 src/modules/calc-preview/diagnostics/simulation-api/__tests__/fault/chaos/c3-drift-boundary.chaos.spec.ts
@@ -398,8 +379,6 @@ src/modules/escalation/__tests__/escalation-logic.spec.ts
 src/modules/escalation/__tests__/operational-escalation.service.spec.ts
 # KI-019 / F02-D: processEscalations kiraci kapsami (cron GLOBAL, manuel tek kiraci) + controller guard/403.
 src/modules/escalation/__tests__/operational-escalation-tenant-scope.spec.ts
-# F05 B02 G8: iki eskalasyon, POA, bildirim, ayarlar ve G6 dry-run okuyucusu.
-src/modules/office/work-pool/__tests__/office-work-pool-g8.spec.ts
 src/modules/escalation/__tests__/tenant-notifier.service.spec.ts
 src/modules/interest-engine/__tests__/payment-boundary.characterization.spec.ts
 src/modules/interest-engine/legal-application-plan/__tests__/i05-unit-property-security.spec.ts
@@ -436,7 +415,6 @@ src/scripts/__tests__/adr014-session-observation-facts.security.spec.ts
 # DB env TANIMSIZ kosum: 6/6 spec, 29 test PASS; skip/todo 0.
 # Urun/fixture/mock/beklenti DEGISMEDI; yeni job/Jest cagrisi YOK (CI-8 butcesi korunur).
 src/modules/report/__tests__/pre-haciz-risk-distribution.spec.ts
-src/modules/report/__tests__/dashboard-risk-summary.spec.ts
 src/modules/report/__tests__/report-passive-policy.spec.ts
 src/modules/report/__tests__/report-person-filter-g5a.spec.ts
 src/modules/report/__tests__/report-personel-real-person-g5b.spec.ts
@@ -835,7 +813,6 @@ src/modules/task/__tests__/task-include.spec.ts
 src/modules/task/__tests__/task.service.spec.ts
 src/modules/task/__tests__/task-view-scope.spec.ts
 src/modules/task/__tests__/task-history.spec.ts
-src/modules/task/__tests__/manual-leave-confirmation.spec.ts
 src/modules/task/__tests__/task-review.spec.ts
 src/modules/task/__tests__/task-jwt-disconnect.spec.ts
 src/modules/validation-gate/__tests__/pre-haciz-intelligence.spec.ts
@@ -930,8 +907,6 @@ src/modules/summary-engine/__tests__/allocation-representative-replay.static-gua
 #   Negatif kontrol: ayar kaldirilinca 1-hop ve 2-hop FAIL (req.ip=127.0.0.1). express/lockfile DEGISMEDI.
 #   Kardes: src/tests/* saf spec'leri bu manifestte.
 src/tests/trust-proxy.spec.ts
-# K-EK-23 (dinleme adresi): gercek main.ts bootstrap + kucuk modul; DB yok, bos port. Varsayilan yalniz geri dongu adresleri.
-src/tests/listen-address.spec.ts
 
 # ── P05C-P02 SAF KVKK SPEC'I (owner GO 2026-09-21, DB secicilerinin tasinmasi) ──
 #   `policy-engine/__tests__/kvkk-compliance.spec.ts` PrismaService'i MOCK'lar, DB gerektirmez;

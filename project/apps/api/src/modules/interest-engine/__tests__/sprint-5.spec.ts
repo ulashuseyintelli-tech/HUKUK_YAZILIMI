@@ -14,7 +14,7 @@ import { SegmentReporterService } from '../reporter/segment-reporter.service';
 import { AuditWriterService } from '../audit/audit-writer.service';
 import { VersionPinningService } from '../version/version-pinning.service';
 import { RateEntry, RateSourceType } from '../rates/rate-entry.entity';
-import { CalculationRequest, generateInputHash, GapPolicy } from '../types/calculation.types';
+import { CalculationRequest, DEFAULT_INTERPRETATION_PROFILE_ID, generateInputHash, GapPolicy } from '../types/calculation.types';
 import { ClaimBucket, InterestTypeCode } from '../types/domain.types';
 import { CalculationMode, RoundingMode, RoundingScope, SameDayPaymentRule } from '../types/common.types';
 
@@ -67,7 +67,7 @@ describe('Sprint-5: Main Engine + Integration', () => {
         const claims = [createClaim('c1', amount, '2025-01-01')];
         const request1 = createRequest(CalculationMode.PREVIEW, claims, endDate.toISOString().split('T')[0]);
         const request2 = createRequest(CalculationMode.PREVIEW, claims, endDate.toISOString().split('T')[0]);
-        return generateInputHash(request1) === generateInputHash(request2);
+        return generateInputHash(request1, DEFAULT_INTERPRETATION_PROFILE_ID) === generateInputHash(request2, DEFAULT_INTERPRETATION_PROFILE_ID);
       }), { numRuns: 50 });
     });
   });

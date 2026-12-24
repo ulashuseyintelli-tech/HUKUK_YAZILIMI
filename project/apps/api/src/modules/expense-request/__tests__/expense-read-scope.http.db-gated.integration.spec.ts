@@ -124,8 +124,6 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
     ["GET expense-requests/case/:caseId/three-view", (c) => `/expense-requests/case/${c}/three-view`],
     ["GET expense-requests/case/:caseId/finance-items", (c) => `/expense-requests/case/${c}/finance-items`],
     ["GET expense-requests/case/:caseId/opening-status", (c) => `/expense-requests/case/${c}/opening-status`],
-    ["GET expense-requests/case/:caseId/automatic-sets", (c) => `/expense-requests/case/${c}/automatic-sets`],
-    ["GET expense-requests/case/:caseId/reimbursable", (c) => `/expense-requests/case/${c}/reimbursable?currency=TRY`],
     ["GET expense-requests/case/:caseId/gate-status", (c) => `/expense-requests/case/${c}/gate-status`],
     ["GET expense-requests/case/:caseId/can-perform/:actionType", (c) => `/expense-requests/case/${c}/can-perform/TEBLIGAT`],
     ["GET expense-requests/case/:caseId/gate-summary", (c) => `/expense-requests/case/${c}/gate-summary`],
@@ -248,8 +246,7 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
       expect((await http.get(w.u.noView, `/expense-requests/case/${w.c.c1}/summary`)).body).toEqual(CASE_EXPENSE_NOT_FOUND);
     });
 
-    // F06 R03 PR-3: iki kuyruk ucu `:id` rotasından ÖNCE tanımlıdır (önceden `:id` gölgesinde 404 dönüyorlardı).
-    it("kuyruk servisleri kapsamla daralır; HTTP'de `due-reminders` ve `pending-tasks` 200 döner ve aynı kapsamla daralır", async () => {
+    it("kuyruk servisleri kapsamla daralır; HTTP'de `due-reminders` ve `pending-tasks` bugün `:id` rotasının gölgesindedir", async () => {
       const service = app.get(ExpenseRequestService);
       for (const [label, actor, visible] of EXPECT) {
         const scope = await service.readScopeWhere(w.tA, actor());
@@ -258,36 +255,13 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
         expect([label, due.map((x) => x.id).sort()]).toEqual([label, sorted(visible)]);
         expect([label, pending.length]).toEqual([label, visible.length]);
       }
-      const ALL = ["c1", "c3", "c4", "c5", "c6", "own", "appr"];
       for (const tail of ["due-reminders", "pending-tasks"]) {
-        // bayrak AÇIK: her aktör yalnız kapsamındaki talepleri alır (servis düzeyi iddiayla aynı içerik, HTTP'den)
-        for (const [label, actor, visible] of EXPECT) {
-          const res = await http.get(actor(), `/expense-requests/${tail}`);
-          expect([tail, label, res.status, ids(res)]).toEqual([tail, label, 200, sorted(visible)]);
-          for (const k of ALL) if (!visible.includes(k)) expect([tail, label, k, JSON.stringify(res.body).includes(req[k])]).toEqual([tail, label, k, false]);
-          // başka büronun talebi hiçbir aktöre görünmez
-          expect([tail, label, JSON.stringify(res.body).includes(req.b1)]).toEqual([tail, label, false]);
-        }
-        // başka büronun büro geneli izinli kullanıcısı yalnız kendi bürosunu alır
-        expect([tail, ids(await http.get(expAllB, `/expense-requests/${tail}`))]).toEqual([tail, [req.b1]]);
-        // bayrak KAPALI: kapsam uygulanmaz (büro geneli); kiracı sınırı bayraktan bağımsızdır
         flag.off();
         const before = await http.get(w.u.nobody, `/expense-requests/${tail}`);
         flag.on();
         const after = await http.get(w.u.nobody, `/expense-requests/${tail}`);
-        expect([tail, before.status, ids(before)]).toEqual([tail, 200, sorted(ALL)]);
-        expect([tail, JSON.stringify(before.body).includes(req.b1)]).toEqual([tail, false]);
-        expect([tail, after.status, after.body]).toEqual([tail, 200, []]);
-      }
-    });
-
-    it("`due-reminders?days=`: sayı olmayan / aralık dışı değer 400 döner (geçersiz tarihle 500'e düşmez); geçerli değer 200", async () => {
-      for (const bad of ["abc", "5abc", "-1", "366", "1.5", "999999999999"]) {
-        const res = await http.get(w.u.nobody, `/expense-requests/due-reminders?days=${bad}`);
-        expect([bad, res.status]).toEqual([bad, 400]);
-      }
-      for (const good of ["0", "30", "365"]) {
-        expect([good, (await http.get(w.u.nobody, `/expense-requests/due-reminders?days=${good}`)).status]).toEqual([good, 200]);
+        expect([tail, before.status, before.body]).toEqual([tail, 404, REQ_NOT_FOUND]);
+        expect([tail, after.body]).toEqual([tail, REQ_NOT_FOUND]);
       }
     });
 
@@ -300,38 +274,13 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
       await expect(service.assertCaseExpensesVisible(w.tA, undefined as never, w.u.link)).rejects.toMatchObject({ status: 404 });
     });
 
-    // F06 R03 PR-3: `POST :id/remind` kaldırıldı; aynı iddia hâlâ var olan yazım ucuyla (gerekçeli iptal) ölçülür. Her bayrak
-    // durumu için ayrı, bu teste özgü talep kullanılır (dünyanın T-c5 talebi değişmez).
-    // F07 R03 PR-1 (§3.12): iptal artık okuma kapsamına bağlıdır. Bu testin eski beklentisi ("bayrakla değişmez": bayrak açıkken
-    // kapsam dışı aktör iptal edebilir) kapatılan açığı sabitliyordu; bayrak açık beklentisi 404 + talep değişmez oldu.
-    // Bayrak kapalı davranışı aynıdır. Ödeme / alındı / iptal matrisi: expense-payment-remaining.http.db-gated.integration.spec.ts.
-    it("iptal bayrak açıkken okuma kapsamına bağlıdır: kapsam dışı aktör var olmayan taleple aynı 404'ü alır; bayrak kapalıyken davranış değişmez", async () => {
-      const mk = async () =>
-        (await db.expenseRequest.create({ data: { tenantId: w.tA, caseId: w.c.c5, clientId: client[w.tA], totalAmount: 111, createdById: w.u.admin, status: "SENT" } as never })).id;
-      const [offId, onId] = [await mk(), await mk()];
-      // F07 K12: iptal ortak / yönetici yetkisi ister; ölçülen kapsam olduğu için ilişkisiz aktöre yönetici kartı verilir (kart kapsam açmaz).
-      await db.lawyer.create({ data: { tenantId: w.tA, userId: w.u.nobody, name: "Av", surname: "S2", lawyerRank: "MANAGER" } });
-      try {
-        const reason = "kapsam ölçümü";
-        // bayrak açıkken iki talep de aktörün okuma kapsamı DIŞINDADIR
-        expect((await http.get(w.u.nobody, `/expense-requests/${onId}`)).body).toEqual(REQ_NOT_FOUND);
-        flag.off();
-        const before = await http.post(w.u.nobody, `/expense-requests/${offId}/cancel`, { reason });
-        flag.on();
-        const after = await http.post(w.u.nobody, `/expense-requests/${onId}/cancel`, { reason });
-        expect([before.status, before.body.status]).toEqual([201, "CANCELLED"]);
-        expect([after.status, after.body]).toEqual([404, REQ_NOT_FOUND]);
-        const rows = await db.expenseRequest.findMany({ where: { id: { in: [offId, onId] } }, select: { id: true, status: true } });
-        expect(rows.map((x) => [x.id === offId ? "off" : "on", x.status]).sort()).toEqual([["off", "CANCELLED"], ["on", "SENT"]]);
-        // kaldırılan uç: rota yok (404, `:id` gövdesi değil); dünyanın talebi değişmez
-        const removed = await http.post(w.u.nobody, `/expense-requests/${req.c5}/remind`, {});
-        expect([removed.status, removed.body]).not.toEqual([404, REQ_NOT_FOUND]);
-        expect(removed.status).toBe(404);
-        expect((await db.expenseRequest.findUniqueOrThrow({ where: { id: req.c5 } })).status).toBe("SENT");
-      } finally {
-        await db.lawyer.deleteMany({ where: { userId: w.u.nobody } });
-        await db.expenseRequest.deleteMany({ where: { id: { in: [offId, onId] } } });
-      }
+    it("yazım / işlem yolları kapsama bağlanmadı: kapsam dışı aktörün hatırlatma işlemi bayrakla değişmez", async () => {
+      flag.off();
+      const before = await http.post(w.u.nobody, `/expense-requests/${req.c5}/remind`, {});
+      flag.on();
+      const after = await http.post(w.u.nobody, `/expense-requests/${req.c5}/remind`, {});
+      expect(after.status).toBe(before.status);
+      expect(after.body).not.toEqual(REQ_NOT_FOUND);
     });
   });
 
@@ -448,11 +397,11 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
       flag.off(); p3.off();
     });
 
-    it('legacy field list stays exact and its pending totals are canonical (K-EK-06: 470 TRY + 500 USD); the explicit TRY read adds 470', async () => {
+    it('legacy response stays exact; the explicit TRY read adds canonical 470 without changing any legacy field', async () => {
       const before = await totals();
       const legacy = await http.get(w.u.link, url());
       expect(legacy.status).toBe(200);
-      expect(legacy.body).toEqual({ totalRequested: 1500, totalPaid: 200, totalPending: 970, requestCount: 2, paidCount: 0, pendingCount: 2, blockingUnpaid: 970 });
+      expect(legacy.body).toEqual({ totalRequested: 1500, totalPaid: 200, totalPending: 1300, requestCount: 2, paidCount: 0, pendingCount: 2, blockingUnpaid: 1300 });
       const current = await http.get(w.u.link, url(w.c.c4, selectedClient, 'TRY'));
       expect(current.status).toBe(200);
       expect(current.body).toEqual({ ...legacy.body, expenseUnpaid: '470', expenseUnpaidCurrency: 'TRY' });
@@ -464,12 +413,7 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
 
     it('global total and case rows reuse the same remaining; single-case reads do not gain a global-client access requirement', async () => {
       const path = `/clients/${selectedClient}/accounting/summary?currency=TRY`;
-      // Y-40: cari toplamı bütün masrafları görmeyi ister; büro geneli DOSYA izni tek başına yetmez.
-      const caseOnly = await http.get(w.u.allow, path);
-      expect([caseOnly.status, caseOnly.body.code]).toEqual([403, 'EXPENSE_VIEW_SCOPE_CLIENT_TOTAL']);
-      const grant = await db.permissionGrant.create({ data: { tenantId: w.tA, subjectUserId: w.u.allow, permissionKey: 'office.expenses.view_all', effect: 'ALLOW', scope: 'GLOBAL' } as never });
       const global = await http.get(w.u.allow, path);
-      await db.permissionGrant.delete({ where: { id: grant.id } });
       expect(global.status).toBe(200);
       expect(global.body.data.clientScoped.expenseUnpaid).toBe('1070');
       expect(global.body.data.caseBreakdown.find((r: any) => r.caseId === w.c.c4).expenseUnpaid).toBe('470');

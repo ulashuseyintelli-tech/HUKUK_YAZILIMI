@@ -12,12 +12,6 @@
 
 import { CaseService } from "../case.service";
 
-// Bu testin çıkarılan avukatı hesapsızdır. Gerçek kilit sırası K7.3 PG16 testindedir.
-jest.mock('../../office-lifecycle/lifecycle-locks', () => ({
-  ...jest.requireActual('../../office-lifecycle/lifecycle-locks'),
-  lockPeople: jest.fn(async () => ({ userId: null })),
-}));
-
 const CASE_ID = "case-1";
 
 const makeService = () => {
@@ -60,9 +54,6 @@ describe("WP-1d-2-pre — CASE_LAWYER audit metadata.caseId", () => {
     }));
     (service as any).prisma = {
       case: { findFirst: jest.fn(async () => ({ id: CASE_ID, tenantId: "t1" })) },
-      $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
-        sql.join('?').includes('FROM "Lawyer"') ? [{ id: "law-1", isActive: true }] : []),
-      auditLog: { findFirst: jest.fn().mockResolvedValue(null) },
       lawyer: { findFirst: jest.fn(async () => ({ id: "law-1", tenantId: "t1", lawyerRank: "LAWYER", isActive: true })) },
       // WP-1d-5-9: addCaseLawyer count + doğrudan create (eski $transaction yok).
       caseLawyer: { findFirst: jest.fn(async () => null), count: jest.fn(async () => 0), create: txCreate },
@@ -78,7 +69,7 @@ describe("WP-1d-2-pre — CASE_LAWYER audit metadata.caseId", () => {
       // WP-1d-5-9: non-responsible silme doğrudan delete (eski $transaction/auto-promote yok).
       caseLawyer: {
         findFirst: jest.fn(async () => ({ id: "cl-1", caseId: CASE_ID, lawyerId: "law-1", lawyer: { userId: null }, role: "ASSIGNED", isResponsible: false })),
-        deleteMany: jest.fn(async () => ({ count: 1 })),
+        delete: jest.fn(async () => ({})),
       },
     };
     await (service as any).removeCaseLawyer("t1", CASE_ID, "cl-1", "u1");

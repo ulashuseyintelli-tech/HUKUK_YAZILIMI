@@ -1,7 +1,6 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
-import { expenseCurrencyCode } from './expense-status-view';
 import {
   loadOpeningExpenseRequirement,
   openingExpenseBlocksExpenseGate,
@@ -18,25 +17,6 @@ function isExpenseRemainingGateEnabled(): boolean {
   return process.env.EXPENSE_REMAINING_GATE_ENABLED?.toLowerCase() === 'true';
 }
 
-/**
- * Masraf kapısının ve dosya özetinin "ödenmemiş (açık)" saydığı talep durumları. OVERDUE (vadesi geçmiş diye işaretlenen)
- * talep ödenmemiş kalır → adaydır (F07 R03 PR-2, §3.4). LAWYER_PAID (K5) ve eski RECEIVED (K18) kayıtları bilerek dışarıdadır.
- *
- * <remarks>
- * Çağrıldığı yerler:
- * - ExpenseGateService.evaluateGate() / isUyapBlockedLegacy() (iki aday süzgeci)
- * - ExpenseRequestService.getExpenseSummaryForCase() → GET /expense-requests/case/:caseId/summary
- * </remarks>
- */
-export const EXPENSE_GATE_OPEN_STATUSES = ['PENDING', 'SENT', 'REMINDED', 'PARTIAL', 'OVERDUE'] as const;
-
-/** Bloklayan taleplerin bir para birimindeki kalan toplamı. */
-export interface GatePendingTotal {
-  /** ISO para birimi kodu (büyük harf). */
-  currency: string;
-  amount: number;
-}
-
 export interface GateCheckResult {
   isBlocked: boolean;
   blockingExpenses: Array<{
@@ -46,20 +26,9 @@ export interface GateCheckResult {
     paidTotal: number;
     remaining: number;
     status: string;
-    /** Talebin para birimi. YALNIZ yanıtta TRY dışı para birimi bulunduğunda gelir (o zaman bütün satırlarda). */
-    currency?: string;
   }>;
-  /**
-   * Yalnız TUTARI BELİRLİ taleplerin kalanını toplar; `openingExpense` varsa toplam eksiktir (belirlenmemiş tutar 0 sayılmaz).
-   * Bloklayan talepler TEK para birimindeyse o para birimindeki toplamdır. Birden çok para birimi varsa `null`dır: farklı
-   * para birimleri tek sayıda TOPLANMAZ; ayrım `totalPendingByCurrency` alanındadır.
-   */
-  totalPending: number | null;
-  /**
-   * Para birimi başına kalan toplamı (TRY önce, sonra kod sırası). YALNIZ bloklayan talepler arasında TRY dışı para birimi
-   * bulunduğunda gelir; yalnız TRY talep içeren yanıt eski biçimiyle aynıdır (alan yoktur, `totalPending` TL toplamıdır).
-   */
-  totalPendingByCurrency?: GatePendingTotal[];
+  /** Yalnız TUTARI BELİRLİ taleplerin kalanını toplar; `openingExpense` varsa toplam eksiktir (belirlenmemiş tutar 0 sayılmaz). */
+  totalPending: number;
   message?: string;
   /** Açılış masrafı belirlenmediyse gelir: tutar YOKTUR ve masraf şartı sağlanmış SAYILMAZ. */
   openingExpense?: OpeningExpenseNotDetermined;
@@ -156,7 +125,7 @@ export class ExpenseGateService {
         caseId,
         tenantId,
         gateType: 'BLOCKING',
-        status: { in: [...EXPENSE_GATE_OPEN_STATUSES] },
+        status: { in: ['PENDING', 'SENT', 'REMINDED', 'PARTIAL'] },
       },
       select: {
         id: true,
@@ -165,16 +134,11 @@ export class ExpenseGateService {
         totalAmount: true,
         paidTotal: true,
         status: true,
-        currency: true,
       },
     });
 
     const flagOn = isExpenseRemainingGateEnabled();
     const blockingExpenses: GateCheckResult['blockingExpenses'] = [];
-    // Bloklayan satırların para birimi (satırlarla aynı sırada). Kilit KARARI para birimine bakmaz; yalnız toplam ve ileti.
-    const blockingCurrencies: string[] = [];
-    // Para birimi başına kalan toplamı (ondalık; kayan nokta toplamı değil).
-    const totals = new Map<string, typeof candidates[number]['totalAmount']>();
     for (const exp of candidates) {
       // FAZ-1b dual-eval: legacy (totalAmount−paidTotal) vs true remaining (computeExpenseRemaining = +offset/reimbursement).
       const legacyRemaining = exp.totalAmount.minus(exp.paidTotal);
@@ -198,48 +162,17 @@ export class ExpenseGateService {
         remaining: shownRemaining.toNumber(),
         status: exp.status,
       });
-      const currency = expenseCurrencyCode(exp.currency);
-      blockingCurrencies.push(currency);
-      totals.set(currency, totals.get(currency)?.plus(shownRemaining) ?? shownRemaining);
     }
-
-    // Toplam talebin PARA BİRİMİYLE tutulur: dövizli talep "TL" diye yazılmaz, farklı para birimleri tek sayıda toplanmaz.
-    // Sıra çalışma ortamının yerel ayarına bağlı değildir: kodlar büyük harfli ISO kodudur, düz karşılaştırma yeter.
-    const currencies = [...totals.keys()].sort((a, b) => (a === 'TRY' ? -1 : b === 'TRY' ? 1 : a < b ? -1 : a > b ? 1 : 0));
-    // Yalnız TRY (ya da hiç) bloklayan talep: yanıt eski biçimiyle BİREBİR aynıdır (para birimi alanı eklenmez).
-    const onlyTry = currencies.every((currency) => currency === 'TRY');
 
     const result: GateCheckResult = {
       isBlocked: blockingExpenses.length > 0,
-      blockingExpenses: onlyTry
-        ? blockingExpenses
-        : blockingExpenses.map((exp, index) => ({ ...exp, currency: blockingCurrencies[index] })),
-      // Yalnız TRY: eski hesap aynen. Tek dövizli: o para biriminin ondalık toplamı. Birden çok para birimi: tek sayı yok.
-      totalPending: currencies.length > 1 ? null
-        : onlyTry ? blockingExpenses.reduce((sum, exp) => sum + exp.remaining, 0)
-        : totals.get(currencies[0])!.toNumber(),
+      blockingExpenses,
+      totalPending: blockingExpenses.reduce((sum, exp) => sum + exp.remaining, 0),
     };
-    if (!onlyTry) {
-      result.totalPendingByCurrency = currencies.map((currency) => ({ currency, amount: totals.get(currency)!.toNumber() }));
-    }
     if (result.isBlocked) {
-      result.message = `${result.blockingExpenses.length} adet ödenmemiş masraf talebi var. Toplam: ${this.pendingTotalText(result)}`;
+      result.message = `${result.blockingExpenses.length} adet ödenmemiş masraf talebi var. Toplam: ${result.totalPending.toFixed(2)} TL`;
     }
     return result;
-  }
-
-  /**
-   * Kapı iletilerindeki bekleyen tutar metni: para birimi başına "<tutar> <birim>", birden çok para birimi " + " ile.
-   * TRY "TL" diye yazılır; yalnız TRY talepte metin eski metinle aynıdır ("1431.10 TL").
-   *
-   * <remarks>
-   * Çağrıldığı yerler:
-   * - ExpenseGateService.evaluateGate() / getGateSummary()
-   * </remarks>
-   */
-  private pendingTotalText(gate: Pick<GateCheckResult, 'totalPending' | 'totalPendingByCurrency'>): string {
-    const totals = gate.totalPendingByCurrency ?? [{ currency: 'TRY', amount: gate.totalPending ?? 0 }];
-    return totals.map((total) => `${total.amount.toFixed(2)} ${total.currency === 'TRY' ? 'TL' : total.currency}`).join(' + ');
   }
 
   /**
@@ -385,7 +318,7 @@ export class ExpenseGateService {
           caseId,
           tenantId,
           gateType: 'BLOCKING',
-          status: { in: [...EXPENSE_GATE_OPEN_STATUSES] },
+          status: { in: ['PENDING', 'SENT', 'REMINDED', 'PARTIAL'] },
         },
       });
       return count > 0;
@@ -490,14 +423,12 @@ export class ExpenseGateService {
     return {
       isBlocked: gateCheck.isBlocked,
       totalPending: gateCheck.totalPending,
-      // Yalnız TRY dışı para birimi bulunduğunda gelir (bkz. GateCheckResult.totalPendingByCurrency).
-      ...(gateCheck.totalPendingByCurrency ? { totalPendingByCurrency: gateCheck.totalPendingByCurrency } : {}),
       blockingCount: gateCheck.blockingExpenses.length,
       expenses: gateCheck.blockingExpenses,
       canSubmitToUyap: !gateCheck.isBlocked,
       canSendNotification: !gateCheck.isBlocked,
       message: gateCheck.isBlocked 
-        ? `Masraf ödenmeden UYAP işlemi yapılamaz. Bekleyen: ${this.pendingTotalText(gateCheck)}`
+        ? `Masraf ödenmeden UYAP işlemi yapılamaz. Bekleyen: ${gateCheck.totalPending.toFixed(2)} TL`
         : 'UYAP işlemleri için hazır.',
     };
   }

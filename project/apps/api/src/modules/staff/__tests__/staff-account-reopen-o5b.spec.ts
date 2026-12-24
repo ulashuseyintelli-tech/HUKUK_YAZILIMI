@@ -5,7 +5,7 @@
  *  1) Yetki: F01 kapısı (controller) + GÜNCEL DB rolü ADMIN (servis; inceleme ve yazımda).
  *  2) İnceleme: rol, hesap durumu, iki F02 anahtarındaki GLOBAL bitmemiş ALLOW kayıtları (ileri tarihliler dahil),
  *     bilgi olarak DENY anahtarları ve içerik parmak izi; parola / e-posta / TCKN yok.
- *  3) Yazım TEK transaction: danışma kilidi → ADMIN → kart kilitleri → User kilidi → ADMIN ve F01 → yeniden okuma → koşullu hesap açma +
+ *  3) Yazım TEK transaction: danışma kilidi → ADMIN → User kilidi → kart kilidi → yeniden okuma → koşullu hesap açma +
  *     tokenVersion artışı → seçilmeyen ALLOW'ların sona ermesi → sıfırlama belirteçlerinin iptali → denetim.
  *  4) Bayat inceleme (içerik / süre / updatedAt), bilinmeyen korunacak kimlik, uygulanamayan durum → yazım YOK.
  *  5) DENY ve F02 dışı izinler, rol ve parola yazılmaz.
@@ -40,7 +40,7 @@ const ALLOW = [
 ];
 const DENY = [{ permissionKey: 'office.expenses.view_all' }];
 
-type Opts = { card?: any; user?: any; allow?: any[]; actorAdmin?: boolean | 'lostWhileLocked'; actorF01?: boolean; userUpdateCount?: number; auditThrows?: boolean };
+type Opts = { card?: any; user?: any; allow?: any[]; actorAdmin?: boolean | 'lostWhileLocked'; userUpdateCount?: number; auditThrows?: boolean };
 
 const build = (opts: Opts = {}) => {
   const calls: string[] = [];
@@ -49,15 +49,12 @@ const build = (opts: Opts = {}) => {
   const allow = opts.allow ?? ALLOW;
   let adminChecks = 0;
   const tx: any = {
-    office: { findUnique: jest.fn().mockResolvedValue({ id: 'own' }) },
-    auditLog: { findFirst: jest.fn().mockResolvedValue(null) },
     $executeRaw: jest.fn(async (_s: TemplateStringsArray, ...v: unknown[]) => { calls.push(`ADVISORY:${String(v[0])}`); return 1; }),
     $queryRaw: jest.fn(async (s: TemplateStringsArray) => {
       const sql = s.join('?');
-      calls.push(sql.includes('"Lawyer"') ? 'LOCK_LAWYER' : sql.includes('"StaffMember"') ? 'LOCK_CARD' : sql.includes('"User"') ? 'LOCK_USER' : 'SQL');
-      return sql.includes('"User"') ? [{ id: USER.id }] : [];
+      calls.push(sql.includes('"StaffMember"') ? 'LOCK_CARD' : sql.includes('"User"') ? 'LOCK_USER' : 'SQL');
+      return [];
     }),
-    clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
     staffMember: { findFirst: jest.fn(async () => card), update: jest.fn(), updateMany: jest.fn() },
     user: {
       findFirst: jest.fn(async ({ where }: any) => {
@@ -79,7 +76,7 @@ const build = (opts: Opts = {}) => {
         if (where.id) return allow.filter((g) => where.id.in.includes(g.id));
         return where.effect === 'ALLOW' ? allow : DENY;
       }),
-      updateMany: jest.fn(async ({ where }: any) => { if (where.NOT) return { count: 0 }; calls.push('GRANT_EXPIRE'); return { count: where.id.in.length }; }),
+      updateMany: jest.fn(async ({ where }: any) => { calls.push('GRANT_EXPIRE'); return { count: where.id.in.length }; }),
       deleteMany: jest.fn(),
       create: jest.fn(),
     },
@@ -94,8 +91,7 @@ const build = (opts: Opts = {}) => {
     }),
   };
   const wsp = new WorkScopePermissionService(prisma, audit);
-  const officeApproval = { isF01ActorAuthorized: jest.fn(async () => { calls.push('F01_CHECK'); return opts.actorF01 ?? true; }) };
-  return { svc: new StaffService(prisma, audit, wsp, officeApproval as any), prisma, tx, audit, calls, officeApproval };
+  return { svc: new StaffService(prisma, audit, wsp), prisma, tx, audit, calls };
 };
 
 const yazimYok = (tx: any, calls: string[]) => {
@@ -165,29 +161,23 @@ describe('O-5b StaffService.reopenAccount — tek transaction', () => {
   const onayla = async (b: ReturnType<typeof build>, keepGrantIds: string[] = ['g-masraf'], fp?: string | null) =>
     b.svc.reopenAccount(ID, TENANT, { reviewFingerprint: (fp ?? (await fingerprintOf())) as string, keepGrantIds }, ACTOR);
 
-  it('başarı: kilit → ADMIN → avukat → personel → User → ADMIN ve F01 (kilit sonrası) sırası; hesap açılır + tokenVersion artar; yalnız seçilmeyen ALLOW biter; belirteç iptal; denetim', async () => {
+  it('başarı: kilit → ADMIN → User → ADMIN (kilit sonrası) → kart sırası; hesap açılır + tokenVersion artar; yalnız seçilmeyen ALLOW biter; belirteç iptal; denetim', async () => {
     const b = build();
     const res = await onayla(b);
     expect(b.calls).toEqual([
       'ADVISORY:work-scope-permission:t1:staff:s1',
       'ADMIN_CHECK',
-      'LOCK_LAWYER',
-      'LOCK_CARD',
       'LOCK_USER',
       'ADMIN_CHECK', // yazıma esas karar User kilidinden SONRA
-      'F01_CHECK',
+      'LOCK_CARD',
       'USER_UPDATE',
       'GRANT_EXPIRE',
       'AUDIT:UPDATE', // görev anahtarı (g-gorev + g-ileri)
-      'LOCK_USER', // K7.3: aynı transaction içindeki özne kilidi
       'RESET_REVOKE',
       'AUDIT:STAFF_ACCOUNT_REOPEN',
     ]);
     expect(b.tx.user.updateMany).toHaveBeenCalledWith({
-      where: {
-        id: USER_ID, tenantId: TENANT, isActive: false, passwordHash: { not: null }, updatedAt: USER.updatedAt,
-        lawyer: null, staffMember: { id: ID, tenantId: TENANT },
-      },
+      where: { id: USER_ID, tenantId: TENANT, isActive: false, passwordHash: { not: null }, updatedAt: USER.updatedAt },
       data: { isActive: true, tokenVersion: { increment: 1 } },
     });
     const expire = b.tx.permissionGrant.updateMany.mock.calls[0][0];
@@ -217,24 +207,6 @@ describe('O-5b StaffService.reopenAccount — tek transaction', () => {
     const where = b.tx.permissionGrant.updateMany.mock.calls[0][0].where;
     expect(where.id.in).toEqual(['g-gorev', 'g-masraf', 'g-ileri']);
     expect(where.effect).toBe('ALLOW');
-  });
-
-  it.each([
-    ['yabancı büroya bağlı kart', { card: { ...CARD, officeId: 'other' } }, NotFoundException],
-    ['aynı hesapta ikinci avukat bağı', { user: { ...USER, lawyer: { id: 'lawyer' } } }, ConflictException],
-  ] as const)('%s → inceleme ve önceki parmak iziyle yazım reddedilir', async (_label, opts, expected) => {
-    const b = build(opts);
-    await expect(b.svc.reviewAccountReopen(ID, TENANT, ACTOR.userId)).rejects.toBeInstanceOf(expected);
-    await expect(onayla(b, [], await fingerprintOf())).rejects.toBeInstanceOf(expected);
-    expect(b.tx.permissionGrant.findMany).not.toHaveBeenCalled();
-    yazimYok(b.tx, b.calls);
-  });
-
-  it.each([null, 'own'])('geçerli büro bağı (%s) → inceleme ve geri açma korunur', async officeId => {
-    const b = build({ card: { ...CARD, officeId } });
-    const review = await b.svc.reviewAccountReopen(ID, TENANT, ACTOR.userId);
-    expect(review.reopenable).toBe(true);
-    await expect(onayla(b, [], review.reviewFingerprint)).resolves.toMatchObject({ account: { isActive: true } });
   });
 
   it('bayat parmak izi → 409 STAFF_ACCOUNT_REVIEW_STALE; hiçbir şey yazılmaz', async () => {
@@ -274,23 +246,13 @@ describe('O-5b StaffService.reopenAccount — tek transaction', () => {
     yazimYok(b.tx, b.calls);
   });
 
-  it('ön kontrol geçer ama User kilidinden sonra aktör ADMIN değil → 403; kart kilitli olsa da hiçbir yazım yok', async () => {
+  it('ön kontrol geçer ama User kilidinden sonra aktör ADMIN değil → 403; kart kilidi ve hiçbir yazım yok', async () => {
     const fp = await fingerprintOf();
     const b = build({ actorAdmin: 'lostWhileLocked' });
     const err = await onayla(b, ['g-masraf'], fp).catch((e) => e);
     expect(err).toBeInstanceOf(ForbiddenException);
     expect(err.getResponse().code).toBe('STAFF_ACCOUNT_REOPEN_ADMIN_REQUIRED');
-    expect(b.calls).toEqual(['ADVISORY:work-scope-permission:t1:staff:s1', 'ADMIN_CHECK', 'LOCK_LAWYER', 'LOCK_CARD', 'LOCK_USER', 'ADMIN_CHECK']);
-    yazimYok(b.tx, b.calls);
-  });
-
-  it('iletişim izni yokken de kilit sonrası ADMIN aktörü F01 yetkisini kaybederse 403, hiçbir yazım yok', async () => {
-    const b = build({ actorF01: false });
-    await expect(onayla(b)).rejects.toBeInstanceOf(ForbiddenException);
-    expect(b.officeApproval.isF01ActorAuthorized).toHaveBeenCalledWith(ACTOR.userId, TENANT, undefined, { write: true, db: b.tx });
-    expect(b.calls).toEqual([
-      'ADVISORY:work-scope-permission:t1:staff:s1', 'ADMIN_CHECK', 'LOCK_LAWYER', 'LOCK_CARD', 'LOCK_USER', 'ADMIN_CHECK', 'F01_CHECK',
-    ]);
+    expect(b.calls).toEqual(['ADVISORY:work-scope-permission:t1:staff:s1', 'ADMIN_CHECK', 'LOCK_USER', 'ADMIN_CHECK']);
     yazimYok(b.tx, b.calls);
   });
 

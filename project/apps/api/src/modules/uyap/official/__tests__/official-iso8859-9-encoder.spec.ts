@@ -1,3 +1,4 @@
+import { resolveOfficialTakipTuru } from '../official-codelist-registry';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -278,13 +279,13 @@ describe('P04A-ENC — tip yüzeyi + runtime savunması', () => {
 describe('P04A-ENC — P02B / P03A regresyon (davranış değişmedi)', () => {
   it('(14) P02B serializer: RESOLVED → SERIALIZED_DRAFT, unresolved → REJECTED (değişmedi)', () => {
     const resolvedInput: OfficialExchangeInput = {
-      dosya: { dosyaTipi: '1' },
+      dosya: { dosyaTipi: '1', takipTuruResolution: resolveOfficialTakipTuru({ proceedingType: 'GENERAL_EXECUTION' }) },
       taraflar: [{ id: 'T1', roleResolution: resolveOfficialRole(DebtorRole.ADI_KEFIL), kisi: { adi: 'A', soyadi: 'B' } }],
     };
     expect(serializeOfficialExchange(resolvedInput).status).toBe('SERIALIZED_DRAFT');
 
     const unresolvedInput: OfficialExchangeInput = {
-      dosya: { dosyaTipi: '1' },
+      dosya: { dosyaTipi: '1', takipTuruResolution: resolveOfficialTakipTuru({ proceedingType: 'GENERAL_EXECUTION' }) },
       taraflar: [{ id: 'T1', roleResolution: resolveOfficialRole(DebtorRole.MIRASCI), kisi: { adi: 'A', soyadi: 'B' } }],
     };
     expect(serializeOfficialExchange(unresolvedInput).status).toBe('REJECTED');

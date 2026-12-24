@@ -57,7 +57,6 @@ export class ThirdPartyController {
     return this.thirdPartyService.getThirdPartiesForCaseDebtor(tenantId, caseDebtorId);
   }
 
-  @CaseViewScopedByObject("caseDebtor", "caseDebtorId") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("case-debtors/:caseDebtorId/third-parties")
   createThirdParty(
     @CurrentUser("tenantId") tenantId: string,
@@ -67,7 +66,6 @@ export class ThirdPartyController {
     return this.thirdPartyService.create(tenantId, caseDebtorId, dto);
   }
 
-  @CaseViewScopedByObject("thirdParty", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Put("third-parties/:id")
   updateThirdParty(
     @CurrentUser("tenantId") tenantId: string,
@@ -77,7 +75,6 @@ export class ThirdPartyController {
     return this.thirdPartyService.update(tenantId, id, dto);
   }
 
-  @CaseViewScopedByObject("thirdParty", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Delete("third-parties/:id")
   deleteThirdParty(
     @CurrentUser("tenantId") tenantId: string,
@@ -88,7 +85,6 @@ export class ThirdPartyController {
 
   // ==================== İHBARNAME ====================
 
-  @CaseViewScopedByObject("thirdParty", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("third-parties/:id/ihbarname")
   recordIhbarname(
     @CurrentUser("tenantId") tenantId: string,
@@ -98,7 +94,6 @@ export class ThirdPartyController {
     return this.thirdPartyService.recordIhbarname(tenantId, id, dto);
   }
 
-  @CaseViewScopedByObject("thirdParty", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("third-parties/:id/response")
   recordResponse(
     @CurrentUser("tenantId") tenantId: string,
@@ -136,7 +131,6 @@ export class ThirdPartyController {
    * Sonraki ihbarnameyi gönder (89/1 -> 89/2 -> 89/3)
    * POST /third-parties/:id/send-next
    */
-  @CaseViewScopedByObject("thirdParty", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("third-parties/:id/send-next")
   sendNextIhbarname(
     @CurrentUser("tenantId") tenantId: string,
@@ -178,7 +172,6 @@ export class ThirdPartyController {
    * Yeni dış dosya ekle (alacak haczi)
    * POST /case-debtors/:caseDebtorId/external-cases
    */
-  @CaseViewScopedByObject("caseDebtor", "caseDebtorId") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("case-debtors/:caseDebtorId/external-cases")
   createExternalCase(
     @CurrentUser("tenantId") tenantId: string,
@@ -193,7 +186,6 @@ export class ThirdPartyController {
    * Dış dosya güncelle (yalnız metadata — attachmentStatus BURADAN değişmez)
    * PUT /external-cases/:id
    */
-  @CaseViewScopedByObject("externalCase", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Put("external-cases/:id")
   updateExternalCase(
     @CurrentUser("tenantId") tenantId: string,
@@ -209,7 +201,6 @@ export class ThirdPartyController {
    * DEBTOR-EXTERNAL-CASE-STATUS-INTEGRITY-P1-I15-D2-I02 (OWNER-RATIFIED).
    * POST /external-cases/:id/transition-status
    */
-  @CaseViewScopedByObject("externalCase", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("external-cases/:id/transition-status")
   transitionExternalCaseStatus(
     @CurrentUser("tenantId") tenantId: string,
@@ -225,7 +216,6 @@ export class ThirdPartyController {
    * DEBTOR-EXTERNAL-CASE-STATUS-INTEGRITY-P1-I15-D2-I02 (OWNER-RATIFIED).
    * POST /external-cases/:id/close
    */
-  @CaseViewScopedByObject("externalCase", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("external-cases/:id/close")
   closeExternalCase(
     @CurrentUser("tenantId") tenantId: string,
@@ -240,7 +230,6 @@ export class ThirdPartyController {
    * Dış dosyaya tahsilat ekle
    * POST /external-cases/:id/collection
    */
-  @CaseViewScopedByObject("externalCase", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("external-cases/:id/collection")
   async addExternalCaseCollection(
     @CurrentUser("tenantId") tenantId: string,
@@ -277,7 +266,6 @@ export class ThirdPartyController {
    * Dış dosya sil
    * DELETE /external-cases/:id
    */
-  @CaseViewScopedByObject("externalCase", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Delete("external-cases/:id")
   deleteExternalCase(
     @CurrentUser("tenantId") tenantId: string,

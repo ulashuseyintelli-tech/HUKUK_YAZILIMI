@@ -15,12 +15,7 @@ export async function lockClientPortalState(tx: Prisma.TransactionClient, tenant
 
 /**
  * The caller retains its own action authority; no nested transaction or role inference.
- * Callers: ClientService.remove/update (actual deactivation), PortalService.disablePortalUser,
- * ClientService.update (actual reactivation — FINAL-R01 B06-d1).
- *
- * FINAL-R01 B06-d1 (CLIENT-PORTAL-DEACTIVATION-4A-SA01 / Charter §50.3): `CLIENT_REACTIVATION` yalnız HÂLÂ AÇIK
- * kalmış hesabı kapatır (4a öncesinde pasifleşmiş "tarihsel" kayıt). Zaten kapalı hesaba dokunmaz: belirteç
- * sürümü artmaz, ikinci denetim kaydı yazılmaz. Kayıt başınadır; toplu kapatma / geri doldurma değildir.
+ * Callers: ClientService.remove/update (actual deactivation), PortalService.disablePortalUser.
  */
 export async function disableClientPortalAccessInTx(
   tx: Prisma.TransactionClient,
@@ -28,11 +23,11 @@ export async function disableClientPortalAccessInTx(
   tenantId: string,
   clientId: string,
   userId: string | undefined,
-  source: 'CLIENT_DEACTIVATION' | 'PORTAL_DISABLE' | 'CLIENT_REACTIVATION',
+  source: 'CLIENT_DEACTIVATION' | 'PORTAL_DISABLE',
 ) {
   const before = await lockClientPortalState(tx, tenantId, clientId);
   const revoked = await tx.clientPortalUser.updateMany({
-    where: { clientId, client: { tenantId }, ...(source === 'CLIENT_REACTIVATION' ? { isActive: true } : {}) },
+    where: { clientId, client: { tenantId } },
     data: { isActive: false, tokenVersion: { increment: 1 }, resetToken: null, resetTokenExp: null },
   });
   if (before.hasPortalAccess || source === 'PORTAL_DISABLE') {

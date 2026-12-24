@@ -272,9 +272,9 @@ describe('AK-2 — normal şablonlar çalışmaya DEVAM eder', () => {
   it('mükerrer dal DEĞİŞMEDİ: normal şablon + mevcut kayıt → mevcut döner, oluşturma ve audit YOK', async () => {
     const { svc, prisma, audit, committed } = build({
       actorUser: delegateUser,
-      existing: [{ id: 'L-old', barNumber: 'B-100', name: 'Ada', surname: 'Lovelace', isActive: true, tenantId: TENANT }],
+      existing: [{ id: 'L-old', name: 'Ada', surname: 'Lovelace', isActive: true, tenantId: TENANT }],
     });
-    const res: any = await svc.create(TENANT, { ...MINIMAL, barNumber: 'B-100', lawyerRank: 'LAWYER' } as never, DELEGATE_ACTOR);
+    const res: any = await svc.create(TENANT, { ...MINIMAL, lawyerRank: 'LAWYER' } as never, DELEGATE_ACTOR);
     expect(res._existingReturned).toBe(true);
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(audit.logInTransaction).not.toHaveBeenCalled();

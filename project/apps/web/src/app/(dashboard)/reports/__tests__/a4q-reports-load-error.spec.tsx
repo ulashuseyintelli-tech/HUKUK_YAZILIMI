@@ -23,7 +23,7 @@ import { api } from '@/lib/api';
  */
 
 vi.mock('@/lib/api', () => ({
-  api: { get: vi.fn(), getPersonelReport: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
+  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
 }));
 
 vi.mock('@/components/dashboard/advanced-stats', () => ({ AdvancedStats: () => null }));
@@ -139,50 +139,5 @@ describe('Filtre lookup okuma hatası', () => {
 
     const alerts = await screen.findAllByRole('alert');
     expect(alerts.some((a) => /Filtre listeleri yüklenemedi/.test(a.textContent || ''))).toBe(true);
-  });
-});
-
-describe('Kişi Bazlı İş Dağılımı', () => {
-  const meta = { asOf: '2026-12-12T12:00:00.000Z', taskScope: 'VISIBLE', caseScope: 'OFFICE', unassignedTasks: 11 } as const;
-  const row = { personel: 'Test Avukat', personelId: 'l1', ownerId: 'l1', ownerType: 'LAWYER', totalCases: 6, closedCases: 2, activeCases: 4, openTasks: 7, overdueTasks: 2, awaitingReview: 1 } as const;
-  const openTab = () => fireEvent.click(screen.getByRole('button', { name: 'Kişi Bazlı İş Dağılımı' }));
-
-  it('görev ve dosya kapsamını ayrı gösterir, kişi bazında oran ve tahsilat sunmaz', async () => {
-    routeApi();
-    vi.mocked(api.getPersonelReport).mockResolvedValueOnce({
-      success: true, meta, data: [
-        row,
-        { ...row, personel: 'Eski Hesap', ownerType: 'LEGACY_USER', openTasks: null, overdueTasks: null, awaitingReview: null },
-      ],
-    });
-    render(<ReportsPage />);
-    await screen.findByText('12');
-    openTab();
-    expect(await screen.findByText('Test Avukat')).toBeTruthy();
-    expect(screen.getByText('Eski Hesap')).toBeTruthy();
-    expect(screen.getByText('Yalnız planlama içindir.')).toBeTruthy();
-    expect(screen.getByText(/Yalnızca görebildiğiniz görevler/)).toBeTruthy();
-    expect(screen.getByText(/Bürodaki tüm dosyalar/)).toBeTruthy();
-    expect(screen.getByText('11')).toBeTruthy();
-    expect(screen.getAllByText('Kapsam dışı')).toHaveLength(3);
-    expect(screen.queryByText(/Kapama Oranı|Kapanış Oranı|^Tahsilat$|%|₺/)).toBeNull();
-    expect(screen.queryByRole('alert')).toBeNull();
-  });
-
-  it('tekrar açıldığında 403 eski satır göstermez', async () => {
-    routeApi();
-    vi.mocked(api.getPersonelReport)
-      .mockResolvedValueOnce({ success: true, data: [row], meta })
-      .mockRejectedValueOnce({ status: 403 });
-    render(<ReportsPage />);
-    await screen.findByText('12');
-    openTab();
-    await screen.findByText('Test Avukat');
-    fireEvent.click(screen.getByRole('button', { name: 'Genel Bakış' }));
-    await screen.findByText('12');
-    openTab();
-    expect((await screen.findByRole('alert')).textContent).toContain('Yetkiniz yok');
-    expect(screen.queryByText('Test Avukat')).toBeNull();
-    expect(screen.queryByText('Henüz veri yok')).toBeNull();
   });
 });

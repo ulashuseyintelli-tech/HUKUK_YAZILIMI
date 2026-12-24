@@ -265,16 +265,16 @@ describe('Müvekkil Muhasebesi sayfası — para birimi', () => {
     });
   });
 
-  describe('avans hesabı yok (sunucu `exists:false`)', () => {
+  describe('avans kaydı yok (sunucu `exists:false`)', () => {
     beforeEach(() => {
       accounting.getCaseBalance.mockResolvedValue({ exists: false });
     });
 
-    it('USD dosya: avans kartı "Avans hesabı yok" yazar — ₺0,00 / $0,00 / 0 ya da bir para birimi UYDURMAZ', async () => {
+    it('USD dosya: avans kartı "Avans kaydı yok" yazar — ₺0,00 / $0,00 / 0 ya da bir para birimi UYDURMAZ', async () => {
       nav.search = 'caseId=caseU';
       renderPage();
       await waitForCards();
-      expect(cardValue('Masraf/Avans Bakiyesi').value).toBe('Avans hesabı yok');
+      expect(cardValue('Masraf/Avans Bakiyesi').value).toBe('Avans kaydı yok');
       const card = sectionOf('Masraf/Avans Bakiyesi');
       expect(card.textContent).not.toMatch(/[₺$€£]\s?0|0,00/);
       // Öteki kartlar etkilenmez
@@ -285,7 +285,7 @@ describe('Müvekkil Muhasebesi sayfası — para birimi', () => {
       nav.search = 'caseId=caseT';
       renderPage();
       await waitForCards();
-      expect(cardValue('Masraf/Avans Bakiyesi').value).toBe('Avans hesabı yok');
+      expect(cardValue('Masraf/Avans Bakiyesi').value).toBe('Avans kaydı yok');
     });
 
     it('KONTROL: kayıt varsa (exists:true) tutar kendi para birimiyle yazılır', async () => {

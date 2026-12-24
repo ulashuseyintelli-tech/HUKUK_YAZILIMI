@@ -16,26 +16,12 @@ function makeService(
     id: "audit-1",
     createdAt: new Date("2026-06-25T10:00:00.000Z"),
   }));
-  const clUpdate = jest.fn(async (_a: any) => ({ count: 1 }));
+  const clUpdate = jest.fn(async (_a: any) => ({}));
   const caseUpdate = jest.fn(async (_a: any) => ({}));
   const actorRead = jest.fn(async (_a: any) => 'actor' in opts ? opts.actor : {
     role: 'ADMIN', isActive: true, staffMember: null,
   });
-  const card = { tenantId: "t1", officeId: null };
-  const tx = {
-    user: { findFirst: actorRead },
-    $queryRaw: jest.fn(async (sql: TemplateStringsArray, ..._values: unknown[]) => sql.join('').includes('FROM "Lawyer"')
-      ? [{ id: "L1", userId: null }, { id: "L2", userId: null }] : [{ id: "u-admin" }]),
-    case: { findFirst: jest.fn(async () => ({ id: "c1", lawyers: [{ id: "cl-new" }] })) },
-    lawyer: { findFirst: jest.fn(async () => ({ ...card, isActive: true, userId: null, user: null })) },
-    caseLawyer: {
-      findMany: jest.fn(async () => [
-        { id: "cl-old", lawyerId: "L1", lawyer: card, isResponsible: true },
-      ]),
-      updateMany: clUpdate,
-    },
-    auditLog: { create: auditCreate, findFirst: jest.fn(async () => null) },
-  };
+  const tx = { user: { findFirst: actorRead }, $queryRaw: jest.fn(async (_sql: TemplateStringsArray, ..._values: unknown[]) => [{ id: 'u-admin' }]), caseLawyer: { update: clUpdate }, auditLog: { create: auditCreate } };
   const prisma = {
     user: { findFirst: actorRead },
     case: {
@@ -111,11 +97,9 @@ describe("LegalResponsibleLawyerService.changeLegalResponsibleLawyer (WP-1d-5-4)
     await service.changeLegalResponsibleLawyer('t1', 'c1', DTO, 'u-admin', 'ADMIN');
     expect(actorRead).toHaveBeenCalledTimes(2);
     expect(actorRead).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'u-admin', tenantId: 't1' } }));
-    const locks = tx.$queryRaw.mock.calls.map(([sql]) => sql.join(''));
-    expect(locks.map(x => x.match(/FROM "(\w+)"/)?.[1])).toEqual(['Lawyer', 'StaffMember', 'User', 'Case', 'CaseLawyer']);
-    const [lockSql] = tx.$queryRaw.mock.calls[2] ?? [];
+    const [lockSql] = tx.$queryRaw.mock.calls[0] ?? [];
     expect(lockSql?.join('')).toContain('FOR UPDATE');
-    expect(tx.$queryRaw.mock.invocationCallOrder[2]).toBeLessThan(actorRead.mock.invocationCallOrder[1]);
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(actorRead.mock.invocationCallOrder[1]);
   });
   it("1+2: ADMIN başarı → eski demote, yeni promote; role coupling (clear-before-set sırası)", async () => {
     const { service, clUpdate } = makeService();
@@ -129,11 +113,11 @@ describe("LegalResponsibleLawyerService.changeLegalResponsibleLawyer (WP-1d-5-4)
     });
     // clear-before-set: önce demote (cl-old), sonra promote (cl-new)
     expect(clUpdate).toHaveBeenNthCalledWith(1, {
-      where: { id: "cl-old", caseId: "c1", lawyerId: "L1", isResponsible: true },
+      where: { id: "cl-old" },
       data: { isResponsible: false, role: "ASSIGNED" },
     });
     expect(clUpdate).toHaveBeenNthCalledWith(2, {
-      where: { id: "cl-new", caseId: "c1", lawyerId: "L2", isResponsible: false },
+      where: { id: "cl-new" },
       data: { isResponsible: true, role: "RESPONSIBLE" },
     });
   });

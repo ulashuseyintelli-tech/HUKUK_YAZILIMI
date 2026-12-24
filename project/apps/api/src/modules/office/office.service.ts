@@ -1,4 +1,3 @@
-import { OfficeWorkPoolReader } from './work-pool/office-work-pool-reader.service';
 import {
   BadRequestException,
   Injectable,
@@ -79,7 +78,6 @@ export class OfficeService {
     private prisma: PrismaService,
     private audit: AuditService,
     private readonly officeApproval?: OfficeApprovalService,
-    private readonly pools: OfficeWorkPoolReader = OfficeWorkPoolReader.fromPrisma(prisma),
   ) {
     this.workPoolMutation = new OfficeWorkPoolMutationService(prisma);
   }
@@ -190,7 +188,7 @@ export class OfficeService {
 
   // Büro bilgilerini getir (yoksa oluştur)
   async getOrCreate(tenantId: string) {
-    const read = () => this.prisma.office.findUnique({
+    let office = await this.prisma.office.findUnique({
       where: { tenantId },
       include: {
         bankAccounts: {
@@ -202,7 +200,6 @@ export class OfficeService {
         },
       },
     });
-    let office = await read();
 
     if (!office) {
       // Tenant bilgisini al
@@ -261,11 +258,6 @@ export class OfficeService {
         });
 
         return created;
-      }).catch(async (error: unknown) => {
-        // Y-21: aynı anda gelen ilk okuma satırı önce açtı → onun satırı okunur; başka hata olduğu gibi yayılır.
-        const opened = (error as { code?: string } | null)?.code === "P2002" ? await read() : null;
-        if (!opened) throw error;
-        return opened;
       });
     }
 
@@ -654,14 +646,10 @@ export class OfficeService {
     const office = await this.getOrCreate(tenantId);
     const data = pickOfficeFields(body, OFFICE_POA_EXPIRY_FIELDS);
 
-    // Alıcılar Office üzerinde kalır. Kişisel seçimler ayrılış ile aynı kilitte doğrulanır.
-    const updated = body.poaExpiryRecipientLawyerIds?.length
-      ? (await this.workPoolMutation.applyTargetState({
-          tenantId, actorUserId: userId,
-          source: { mode: "EXPLICIT", targetStates: {}, reselectionFingerprint: body.reselectionFingerprint },
-          legacyPassthrough: data,
-        })).office
-      : await this.prisma.office.update({ where: { id: office.id }, data });
+    const updated = await this.prisma.office.update({
+      where: { id: office.id },
+      data,
+    });
     await this.logSettingsChange(tenantId, userId, "POA_EXPIRY", office, data);
     return this.projectForActor(tenantId, updated, actor);
   }
@@ -669,21 +657,15 @@ export class OfficeService {
   // Görev & Eskalasyon ayarlarını getir (büro-geneli politika; motor PR-3b okur)
   async getEscalationSettings(tenantId: string) {
     const office = await this.getOrCreate(tenantId);
-    const at = new Date();
-    const [escalationManagerLawyerIds, escalationFounderLawyerIds, opStaffTypes] = await Promise.all([
-      this.pools.lawyers(tenantId, "ESCALATION_MANAGER", office.escalationManagerLawyerIds, at),
-      this.pools.lawyers(tenantId, "ESCALATION_FOUNDER", office.escalationFounderLawyerIds, at),
-      this.pools.staffTypes(tenantId, office.opStaffTypes, at),
-    ]);
     return {
-      escalationManagerLawyerIds,
-      escalationFounderLawyerIds,
+      escalationManagerLawyerIds: office.escalationManagerLawyerIds,
+      escalationFounderLawyerIds: office.escalationFounderLawyerIds,
       opReminderDays: office.opReminderDays,
       opFounderDays: office.opFounderDays,
       opRepeatMonths: office.opRepeatMonths,
       opEmailEnabled: office.opEmailEnabled,
       opSmsEnabled: office.opSmsEnabled,
-      opStaffTypes, // L1 alıcı personel türleri
+      opStaffTypes: office.opStaffTypes, // L1 alıcı personel türleri
       // D-G5: dosya görevi (case-task) owner-first eskalasyon ayarları (operasyonelden AYRI)
       escalationTeamLeadLawyerIds: office.escalationTeamLeadLawyerIds,
       caseTaskOwnerDays: office.caseTaskOwnerDays,
@@ -702,9 +684,10 @@ export class OfficeService {
     const data = pickOfficeFields(body, OFFICE_ESCALATION_FIELDS);
 
     // ── OFFICE-WR01-B02 AŞAMA 4 — DUAL-WRITE (§9.2 AŞAMA 4, §9.4) ────────────────────────
-    // Üç havuzda legacy dizi ve dönemsel üyelik aynı işlemde güncellenir. Ayrılış
-    // sonrasında gereken 409 yanıtındaki doğrulama değeri yalnız primitive'e gider.
-    // Office alan haritasına, kayıtlı ayarlara ve ayar değişikliği günlüğüne girmez.
+    // API sözleşmesi DEĞİŞMEZ: route, gövde şekli, authorization, response şekli ve admin
+    // panelinin gönderim davranışı aynıdır. Değişen tek şey, üç havuz alanının artık TEK
+    // mutation primitive'i üzerinden — legacy dizi + effective-dated üyelik AYNI transaction'da
+    // — yazılmasıdır. Legacy diziler AUTHORITATIVE kalır; üyelik tablosu MIRROR'dır.
     //
     // Bu servis AYRICA transaction AÇMAZ (§11.5.7 madde 1): kilit alma, effectiveAt üretimi,
     // fark hesabı ve iki yazma primitive'in içindedir. İç içe transaction, Office kilidinin
@@ -742,7 +725,7 @@ export class OfficeService {
     try {
       const result = await this.workPoolMutation.applyTargetState({
         tenantId,
-        source: { mode: "EXPLICIT", targetStates, reselectionFingerprint: body.reselectionFingerprint },
+        source: { mode: "EXPLICIT", targetStates },
         actorUserId: userId,
         // Havuz DIŞI eskalasyon alanları AYNI transaction'da yazılır; havuz kolonları buradan
         // GEÇEMEZ (primitive fail-closed reddeder).

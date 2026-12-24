@@ -118,7 +118,7 @@ describeWithDisposableDatabase('OFFICE E2E A-J - controlled Nest HTTP and dispos
     officeApproval = new OfficeApprovalService(prisma as never, audit);
     const officeService = new OfficeService(prisma as never, audit, officeApproval);
     const lawyerService = new LawyerService(prisma as never, audit, officeApproval);
-    const staffService = new StaffService(prisma as never, audit, undefined, officeApproval);
+    const staffService = new StaffService(prisma as never, audit);
     const reportingLineService = new ReportingLineService(prisma as never, audit);
     const emailProvider = {
       send: jest.fn(async (options: { text?: string }) => {
@@ -230,7 +230,6 @@ describeWithDisposableDatabase('OFFICE E2E A-J - controlled Nest HTTP and dispos
         name: 'Ada',
         surname: 'Partner',
         lawyerRank: 'PARTNER',
-        tckn: '10000000146',
         uyapUsername: 'partner-uyap-user',
         uyapToken: 'must-never-leave-the-api',
         eSignatureSerial: 'must-never-leave-the-api-e-sign',
@@ -254,7 +253,6 @@ describeWithDisposableDatabase('OFFICE E2E A-J - controlled Nest HTTP and dispos
         name: 'Grace',
         surname: 'Lawyer',
         lawyerRank: 'LAWYER',
-        tckn: '20000000046',
       },
     });
     const staffUser = await prisma.user.create({

@@ -1,7 +1,7 @@
 import { Controller, Get, Post, Put, Delete, Param, Body, UseGuards, Request } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
-import { CaseViewScoped, CaseViewScopedBy, CaseViewScopedByObject } from '../case/case-view-scope.guard';
+import { CaseViewScoped, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 import { CaseCollateralService, CreateCollateralDto, UpdateCollateralDto } from './case-collateral.service';
 
 @Controller('case-collaterals')
@@ -14,7 +14,6 @@ export class CaseCollateralController {
    * Yeni teminat ekle
    * POST /api/case-collaterals
    */
-  @CaseViewScopedBy("body") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post()
   async create(@Request() req: any, @Body() dto: CreateCollateralDto) {
     return this.service.create(req.user.tenantId, req.user.id, dto);
@@ -44,7 +43,6 @@ export class CaseCollateralController {
    * Teminat guncelle
    * PUT /api/case-collaterals/:id
    */
-  @CaseViewScopedByObject("caseCollateral", "id") // K-EK-09: yazım dosya kapsamı ister (dosya kaydın satırından)
   @Put(':id')
   async update(@Request() req: any, @Param('id') id: string, @Body() dto: UpdateCollateralDto) {
     return this.service.update(req.user.tenantId, id, dto);
@@ -54,7 +52,6 @@ export class CaseCollateralController {
    * Teminat sil
    * DELETE /api/case-collaterals/:id
    */
-  @CaseViewScopedByObject("caseCollateral", "id") // K-EK-09: yazım dosya kapsamı ister (dosya kaydın satırından)
   @Delete(':id')
   async remove(@Request() req: any, @Param('id') id: string) {
     return this.service.remove(req.user.tenantId, id);

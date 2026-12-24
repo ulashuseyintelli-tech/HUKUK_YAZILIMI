@@ -6,7 +6,6 @@ import {
   ConflictException,
   NotFoundException,
   ForbiddenException,
-  Optional,
 } from '@nestjs/common';
 import {
   Prisma,
@@ -18,8 +17,6 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { AuditService } from '../audit/audit.service';
-import { CASE_OBJECT_NOT_FOUND } from '../case/case-view-scope.guard';
-import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import {
   CreateCaseFeeAgreementInput,
   UpdateCaseFeeAgreementInput,
@@ -51,7 +48,6 @@ export class CaseFeeAgreementService {
     private readonly prisma: PrismaService,
     private readonly officeApproval: OfficeApprovalService,
     private readonly audit: AuditService,
-    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   /**
@@ -68,7 +64,6 @@ export class CaseFeeAgreementService {
     actor: { userId: string },
   ): Promise<CaseFeeAgreement> {
     if (!actor?.userId) throw new BadRequestException('create için actor (userId) gerekir');
-    await this.assertInViewScope(requireCaseViewScope(this.caseViewScope), tenantId, actor.userId, 'caseClient', input?.caseClientId);
     await this.assertCanManage(actor.userId, tenantId);
     if (!input?.caseClientId) throw new BadRequestException('caseClientId gerekir');
     const norm = this.validateFeeShape(input);
@@ -143,7 +138,6 @@ export class CaseFeeAgreementService {
     actor: { userId: string },
   ): Promise<CaseFeeAgreement> {
     if (!actor?.userId) throw new BadRequestException('update için actor (userId) gerekir');
-    await this.assertInViewScope(requireCaseViewScope(this.caseViewScope), tenantId, actor.userId, 'caseFeeAgreement', agreementId);
     await this.assertCanManage(actor.userId, tenantId);
     const norm = this.validateFeeShape(input);
 
@@ -235,7 +229,6 @@ export class CaseFeeAgreementService {
     actor: { userId: string },
   ): Promise<CaseFeeAgreement> {
     if (!actor?.userId) throw new BadRequestException('terminate için actor (userId) gerekir');
-    await this.assertInViewScope(requireCaseViewScope(this.caseViewScope), tenantId, actor.userId, 'caseFeeAgreement', agreementId);
     await this.assertCanManage(actor.userId, tenantId);
 
     await this.prisma.$transaction(async (tx) => {
@@ -378,23 +371,6 @@ export class CaseFeeAgreementService {
     }
 
     return { flatAmount, percentageBps, feeBase, effectiveFrom };
-  }
-
-  /**
-   * K-EK-09 — sözleşme yazımı da dosya kapsamı ister: okuma uçlarıyla aynı kural, aynı 404 gövdesi (kapsam dışı = yok) ve
-   * işlem yetkisinden ÖNCE. Kapı serviste: `create`in dosyası gövdedeki alacaklıdan çözülür, rota kapısı nesneyi yalnız
-   * yoldan okur. Bayrak kapalı → `scope` undefined; sorgu yok, bugünkü davranış.
-   */
-  private async assertInViewScope(
-    scope: CaseViewScopeService | undefined,
-    tenantId: string,
-    actorUserId: string,
-    kind: 'caseClient' | 'caseFeeAgreement',
-    objectId: unknown,
-  ): Promise<void> {
-    if (scope && !(await scope.isCaseObjectVisible(tenantId, actorUserId, kind, objectId))) {
-      throw new NotFoundException(CASE_OBJECT_NOT_FOUND[kind]);
-    }
   }
 
   /** Mutasyon yetkisi: PARTNER / yetkilendirilmiş avukat (isApproverEligible). Değilse 403. */

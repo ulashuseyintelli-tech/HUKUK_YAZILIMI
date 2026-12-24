@@ -316,14 +316,16 @@ describe('ADR-014 PR-10 case calculation-summary compatibility adapter', () => {
 
   it('multi-currency results remain separate and scalar legacy mapping is unavailable', () => {
     const tryResult = makeBalance().currencyResults[0];
-    const usdResult = {
+    const tryState = tryResult.result?.finalDebtStates?.[0];
+    if (!tryState) throw new Error('TRY fixture requires a final debt state');
+    const usdResult: typeof tryResult = {
       ...tryResult,
       currency: 'USD',
       grossPrincipal: 500,
       result: {
         ...tryResult.result!,
         finalDebtStates: [{
-          ...tryResult.result!.finalDebtStates[0],
+          ...tryState,
           claimId: 'claim-usd',
           currency: 'USD',
           principal: 500,

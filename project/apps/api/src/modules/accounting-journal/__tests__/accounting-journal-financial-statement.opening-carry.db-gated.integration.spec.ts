@@ -98,7 +98,7 @@ describeDb('Muhasebe Defteri: açılış devri (gerçek PostgreSQL)', () => {
       select: { id: true },
     });
     await prisma.lawyer.create({
-      data: { tenantId: tenant.id, name: 'Açılış', surname: 'Ortak', lawyerRank: 'PARTNER', userId: user.id, tckn: '10000000146' },
+      data: { tenantId: tenant.id, name: 'Açılış', surname: 'Ortak', lawyerRank: 'PARTNER', userId: user.id },
     });
 
     const kase = await prisma.case.create({

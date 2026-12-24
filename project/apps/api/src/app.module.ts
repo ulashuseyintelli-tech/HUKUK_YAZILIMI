@@ -32,7 +32,6 @@ import { LookupModule } from "./modules/lookup/lookup.module";
 import { GroupModule } from "./modules/group/group.module";
 import { ReportModule } from "./modules/report/report.module";
 import { OfficeModule } from "./modules/office/office.module";
-import { OfficeLifecycleModule } from "./modules/office-lifecycle/office-lifecycle.module";
 import { PermissionDiagnosticsModule } from "./modules/permission-diagnostics/permission-diagnostics.module";
 import { OfficeApprovalModule } from "./modules/office-approval/office-approval.module";
 import { OfficeApprovalExecutorModule } from "./modules/office-approval/office-approval-executor.module";
@@ -112,7 +111,6 @@ import { MetricsAggregatorModule } from "./modules/metrics-aggregator/metrics-ag
 import { MetricsRegistryModule } from "./modules/metrics-registry/metrics-registry.module";
 import { HttpMetricsMiddleware } from "./modules/metrics-registry/http-metrics.middleware";
 import { RequestIdMiddleware } from "./common/request-id.middleware";
-import { F03ProfileModule } from "./common/f03-profile.module";
 // TODO: IcrabotModule geçici olarak devre dışı - Prisma client regenerate gerekli
 // import { IcrabotModule } from "./modules/icrabot/icrabot.module";
 
@@ -177,7 +175,6 @@ function getConditionalImports(): Type<unknown>[] {
     SmokeModule,
     UserModule,
     TenantModule,
-    F03ProfileModule, // K-EK-12 / K-EK-13: kısıtlı profilde varsayılan ret ve açılış denetimi
     CaseModule,
     DebtorModule,
     TaskModule,
@@ -201,7 +198,6 @@ function getConditionalImports(): Type<unknown>[] {
     GroupModule,
     ReportModule,
     OfficeModule,
-    OfficeLifecycleModule,
     PermissionDiagnosticsModule,
     OfficeApprovalModule,
     OfficeApprovalExecutorModule, // P4-5A: CHANGE_STATUS deferred executor (internal callable; route YOK; config-gated @Cron sweep VAR — default-OFF no-op; bkz. office-approval-executor-cron.service.ts)

@@ -20,7 +20,7 @@ const clEvent = (over: Partial<any> = {}) => ({
 });
 
 function makeSvc(opts: { events?: any[]; horizon?: any; junctions?: Record<string, any>; snapshot?: any; caseInTenant?: any } = {}) {
-  const findMany = jest.fn(async () => opts.events ?? []);
+  const findMany = jest.fn(async (_args: { where: unknown }) => opts.events ?? []);
   const auditFindFirst = jest.fn(async () => opts.horizon ?? null);
   const clFindUnique = jest.fn(async ({ where }: any) => (opts.junctions ?? {})[where.id] ?? null);
   const clFindFirst = jest.fn(async () => opts.snapshot ?? null);

@@ -17,6 +17,8 @@ const HEAD = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
 const MERGE_SHA = 'c'.repeat(40);
 
+export {};
+
 type Json = Record<string, any>;
 
 /** Butun gate'leri PASS eden temel senaryo; testler tek tek bozar. */
@@ -584,7 +586,7 @@ describe('closeout — contract (owner 3.9, 3.15, 3.16)', () => {
   });
 
   it('48. an unexpected GitHub PR payload fails closed', async () => {
-    const cases: Json[] = [
+    const cases: (Json | null)[] = [
       null,
       {},
       { state: 'OPEN' },

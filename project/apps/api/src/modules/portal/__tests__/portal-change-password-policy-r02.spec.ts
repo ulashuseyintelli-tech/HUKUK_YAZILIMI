@@ -13,7 +13,7 @@ import { PortalService } from '../portal.service';
 async function build(currentPassword: string) {
   const passwordHash = await bcrypt.hash(currentPassword, 4);
   const user = { id: 'PU1', email: 'a@x.com', clientId: 'C1', passwordHash, tokenVersion: 3, isActive: true,
-    client: { id: 'C1', displayName: 'M', tenantId: 'T1', type: 'PERSON', isActive: true, tenant: { lifecycle: 'ACTIVE' } } };
+    client: { id: 'C1', displayName: 'M', tenantId: 'T1', type: 'PERSON', tenant: { lifecycle: 'ACTIVE' } } };
   const prisma = {
     $queryRaw: jest.fn().mockResolvedValue([user]),
     clientPortalUser: {

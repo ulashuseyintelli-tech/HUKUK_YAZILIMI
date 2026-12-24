@@ -1,5 +1,4 @@
 import type { Prisma } from '@prisma/client';
-import { OUTBOUND_MESSAGING_DISABLED } from '../notification/outbound-messaging-switch';
 
 /**
  * CAD C3-B05 — KALICI TESLİM DEFTERİ (OUTBOX) SÖZLEŞMESİ.
@@ -52,7 +51,6 @@ export type ClientStatementDeliveryClaimSkipReason =
   | 'max-attempts'
   | 'fresh-pending'
   | 'retry-not-due'
-  | 'retry-closed'
   | 'unknown-status';
 
 export type ClientStatementDeliveryClaimDecision =
@@ -85,9 +83,7 @@ export function decideDeliveryClaim(
   }
 
   if (existing.status === 'FAILED') {
-    // F07 K14: sıradaki denemesi planlanmamış kayıt kapalıdır (başarısız kalan elle yeniden açma); kendiliğinden tekrarlanmaz.
-    if (!existing.nextRetryAt) return { action: 'SKIP', reason: 'retry-closed' };
-    if (existing.nextRetryAt > now) {
+    if (existing.nextRetryAt && existing.nextRetryAt > now) {
       return { action: 'SKIP', reason: 'retry-not-due' };
     }
     return { action: 'CLAIM', kind: 'RETRY_FAILED' };
@@ -117,78 +113,21 @@ export interface ClientStatementDeliveryLedgerReservation {
   now: Date;
   actorUserId?: string;
   auditActorId?: string;
-  /** F07 K14: yetkilinin kapalı teslimi elle açtığı TEK deneme. Otomatik koşu ve olağan tekrar bunu hiç vermez. */
-  reopen?: boolean;
 }
 
 export interface ClientStatementDeliveryEvidence {
   ledger: ClientStatementDeliveryLedgerRecord | null;
   notificationStatus: 'NONE' | 'PENDING' | 'FAILED' | 'SENT' | 'CONFLICT';
-  /** Yalnız `reopen` girdisinde dolar. */
-  recipientChanged?: boolean;
-  otherPeriodDelivery?: boolean;
 }
 
-/**
- * Gönderim anahtarı (`OUTBOUND_MESSAGING_DISABLED`) kapalıyken BEKLETİLEN teslim: hiç denenmemiştir (`attempts` 0), hak
- * tüketmez ve bildirim satırı yoktur. Anahtar açılınca ilk koşu ya da yetkili onu bir kez dener; deneme sayacı o anda 1 olur
- * ve kayıt bir daha "bekleyen" sayılmaz. Belirsiz (PENDING) teslim ve nedeni bilinmeyen kayıt bekleyen değildir.
- */
-export const HELD_DELIVERY = { status: 'FAILED', attempts: 0, lastError: OUTBOUND_MESSAGING_DISABLED.code } as const;
-
-export function isHeldDelivery(row: Pick<ClientStatementDeliveryLedgerRecord, 'status' | 'attempts' | 'lastError'> | null | undefined): boolean {
-  return row?.status === HELD_DELIVERY.status && row.attempts === HELD_DELIVERY.attempts && row.lastError === HELD_DELIVERY.lastError;
-}
-
-/** Bekletilen teslim satırının yazılacak alanları (eski ve dövizli defter ortak). */
-export const heldDeliveryData = (now: Date) => ({ ...HELD_DELIVERY, nextRetryAt: now });
-
-/** Bir otomatik koşuda ele alınacak en çok bekleyen teslim; kalanı sonraki koşuya kalır. */
-export const HELD_DELIVERY_BATCH = 500;
-
-/** Only an automatic first delivery can start without either record; a held (never attempted) one can start from its row alone. */
+/** Only an automatic first delivery can start without either record. */
 export function canClaimStatementDelivery(
   ledger: ClientStatementDeliveryLedgerStatus | undefined,
   notification: ClientStatementDeliveryEvidence['notificationStatus'],
   actorUserId?: string,
-  held = false,
 ): boolean {
-  return (ledger === 'FAILED' && (notification === 'FAILED' || (notification === 'NONE' && held))) ||
+  return (ledger === 'FAILED' && notification === 'FAILED') ||
     (!actorUserId && ledger === undefined && notification === 'NONE');
-}
-
-/** F07 K14: kesin gönderilmemiş ve olağan tekrarın bir daha açamayacağı teslim (sınır dolmuş, tekrarı planlanmamış ya da alıcısı değişmiş). */
-export function isDeliveryClosed(
-  ledger: Pick<ClientStatementDeliveryLedgerRecord, 'status' | 'attempts' | 'nextRetryAt'> | null,
-  recipientChanged: boolean,
-): boolean {
-  return ledger?.status === 'FAILED' && (recipientChanged || isTerminalAttempt(ledger.attempts) || !ledger.nextRetryAt);
-}
-
-/**
- * F07 K14: yetkili hangi teslimi elle yeniden açabilir. Belirsiz (PENDING), çelişkili ve gönderilmiş kayıt hiçbir zaman açılmaz.
- * Bildirim satırı taşıyıcıdan önce açılır; satırsız FAILED teslim hiç başlamamıştır ve olağan tekrar onu açamaz (canClaimStatementDelivery).
- */
-export function canReopenStatementDelivery(
-  ledger: Parameters<typeof isDeliveryClosed>[0],
-  notification: ClientStatementDeliveryEvidence['notificationStatus'],
-  recipientChanged: boolean,
-): boolean {
-  return notification === 'NONE' ? ledger?.status === 'FAILED' : notification === 'FAILED' && isDeliveryClosed(ledger, recipientChanged);
-}
-
-/** F07 K14: aynı müvekkil ve dönemin başka bir ekstresi (ör. yenilenmeden önceki) gönderilmiş ya da sonucu belirsizse ikinci teslim açılmaz. */
-export async function hasOtherPeriodDelivery(
-  db: Pick<Prisma.TransactionClient, 'clientStatementDeliveryLedger' | 'clientNotification'>,
-  scope: Pick<ClientStatementDeliveryLedgerReservation, 'tenantId' | 'clientId' | 'periodKey' | 'dedupeKey'>,
-): Promise<boolean> {
-  const { tenantId, clientId, periodKey, dedupeKey } = scope;
-  return await db.clientStatementDeliveryLedger.count({
-    where: { tenantId, clientId, periodKey, dedupeKey: { not: dedupeKey }, status: { not: 'FAILED' } },
-  }) > 0 || await db.clientNotification.count({
-    where: { tenantId, clientId, status: { not: 'FAILED' },
-      AND: [{ dedupeKey: { startsWith: 'STATEMENT_MONTHLY:ClientStatement:', endsWith: `:${periodKey}` } }, { dedupeKey: { not: dedupeKey } }] },
-  }) > 0;
 }
 
 /**
@@ -206,10 +145,6 @@ export interface ClientStatementDeliveryLedgerPort {
   inspectDelivery?(input: ClientStatementDeliveryLedgerReservation): Promise<ClientStatementDeliveryEvidence>;
   claimDelivery?(input: ClientStatementDeliveryLedgerReservation): Promise<ClientStatementDeliveryLedgerRecord | null>;
   reconcileSent?(input: ClientStatementDeliveryLedgerReservation): Promise<boolean>;
-  /** Gönderim anahtarı kapalı: hiç kaydı olmayan otomatik teslimi hak tüketmeden bekletir; mevcut kayda dokunmaz. */
-  holdDelivery?(input: ClientStatementDeliveryLedgerReservation): Promise<void>;
-  /** Bekletilen teslimler (`exceptPeriodKey`: koşunun kendi dönemi zaten ayrıca işlenir). */
-  findHeldDeliveries?(scope: { tenantId?: string; clientId?: string }, exceptPeriodKey: string): Promise<{ tenantId: string; clientId: string; statementId: string }[]>;
   finishDelivery?(input: ClientStatementDeliveryLedgerReservation, claim: ClientStatementDeliveryLedgerRecord, sent: boolean, error?: string): Promise<'SENT' | 'FAILED' | 'UNCERTAIN'>;
 }
 

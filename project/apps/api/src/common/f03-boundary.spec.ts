@@ -36,19 +36,6 @@ describe('F03 interactive profile', () => {
       expect(() => api.checkFinance(yes, yes)).not.toThrow();
       expect(() => api.checkFinance({}, yes)).not.toThrow();
     });
-  it('keeps the omitted contact group and its audit count outside the restricted profile', async () => {
-    const base = load('absent', '0');
-    const remove = jest.fn();
-    const tx = { clientContact: { deleteMany: remove } } as unknown as Parameters<typeof base.clearChannels>[0];
-    await base.clearChannels(tx, 't', 'c', 'u', 4, { phones: [] });
-    expect(remove).toHaveBeenCalledWith({ where: { clientId: 'c', type: { in: ['MOBILE', 'HOME_PHONE', 'WORK_PHONE', 'FAX'] } } });
-    await base.clearChannels(tx, 't', 'c', 'u', 5, { emails: [] });
-    expect(remove).toHaveBeenLastCalledWith({ where: { clientId: 'c', type: { in: ['EMAIL'] } } });
-    const { buildContactsDiff } = await import('../modules/client/client-audit.util');
-    const before = [{ type: 'EMAIL', value: 'a@example.invalid' }, { type: 'MOBILE', value: '5550000000' }];
-    expect(buildContactsDiff(before, [], undefined).emails.newCount).toBe(1);
-    expect(buildContactsDiff(before, undefined, []).phones.newCount).toBe(1);
-  });
   it('denies special content access', () => {
     expect(() => api.checkSensitiveContent()).toThrow();
   });

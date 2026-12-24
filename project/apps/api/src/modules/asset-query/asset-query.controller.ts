@@ -28,7 +28,6 @@ export class AssetQueryController {
    * POST /asset-queries/debtor/:caseDebtorId/run
    * Start asset queries for a debtor
    */
-  @CaseViewScopedByObject('caseDebtor', 'caseDebtorId') // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post('debtor/:caseDebtorId/run')
   async runQueries(
     @Request() req: any,
@@ -38,7 +37,7 @@ export class AssetQueryController {
     return this.assetQueryService.runQueries(
       req.user.tenantId,
       caseDebtorId,
-      req.user.id, // JwtStrategy kullanıcı satırını verir; `userId` alanı yoktur (Y-45)
+      req.user.userId,
       dto
     );
   }
@@ -80,7 +79,6 @@ export class AssetQueryController {
    * PUT /asset-queries/:queryId/result
    * Update query result (typically called by background job)
    */
-  @CaseViewScopedByObject('assetQuery', 'queryId') // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Put(':queryId/result')
   async updateQueryResult(
     @Request() req: any,
@@ -98,7 +96,6 @@ export class AssetQueryController {
    * PUT /asset-queries/:queryId/processing
    * Mark query as processing
    */
-  @CaseViewScopedByObject('assetQuery', 'queryId') // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Put(':queryId/processing')
   async markAsProcessing(
     @Request() req: any,
@@ -112,7 +109,6 @@ export class AssetQueryController {
    * DELETE /asset-queries/:queryId
    * Cancel a queued query
    */
-  @CaseViewScopedByObject('assetQuery', 'queryId') // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Delete(':queryId')
   async cancelQuery(
     @Request() req: any,

@@ -6,8 +6,6 @@ import { ExpenseGateService } from '@/modules/expense-request/expense-gate.servi
 import type { OpeningExpenseNotDetermined, OpeningExpenseRequirement } from '@/modules/expense-request/opening-expense-requirement';
 import { CasePolicyEngine } from '@/modules/policy-engine/case-policy-engine.service';
 import { ActionCode } from '@/modules/policy-engine/types/action-code.enum';
-import { CaseViewScopeService } from '@/modules/case/case-view-scope.service';
-import { CASE_EXPENSE_TOTALS_HIDDEN_NOTICE, caseExpenseTotalsHidden } from '@/modules/client-settlement/expense-visibility';
 
 export interface TriggerStageParams {
   eventCode: string;
@@ -90,7 +88,6 @@ export class StageTriggerService {
     private caseBalanceService: CaseBalanceService,
     private expenseGateService: ExpenseGateService,
     @Optional() @Inject(CasePolicyEngine) private casePolicyEngine?: CasePolicyEngine,
-    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {
     if (this.casePolicyEngine) {
       this.logger.log('StageTriggerService: CasePolicyEngine entegrasyonu aktif');
@@ -324,8 +321,6 @@ export class StageTriggerService {
     openingRequirement?: OpeningExpenseRequirement,
   ): Promise<TriggerStageResult> {
     const packageCode = 'UYAP_PRE';
-    // Y-78: karar aynı kalır; dosyanın bütün masraflarını göremeyen kişiye talep adedi, toplam ve bakiye yerine neden yazılır.
-    const totalsHidden = () => caseExpenseTotalsHidden(this.prisma, this.caseViewScope, tenantId, userId, caseId);
 
     // Masraf kapısı (mevcut ratifiye kural: gate_type=BLOCKING talep karşılanmadıkça UYAP işlemi yapılamaz; NON_BLOCKING engel
     // olmaz — expense-request-system gereksinim 4, ExpenseGateService; durum uçları ile AYNI karar). Politika motoru bağlamı
@@ -333,16 +328,12 @@ export class StageTriggerService {
     // reddetmez. Ret gerekçesi durum ucunun gerekçesiyle AYNIDIR (tutar dahil).
     const gate = await this.expenseGateService.checkGateForCase(tenantId, caseId);
     if (gate.isBlocked) {
-      // Açılış masrafı belirlenmediği için kilitliyse nedeni ve düzeltme yolu (tutarsız) korunur.
-      const message = (await totalsHidden())
-        ? `${gate.openingExpense ? `${gate.openingExpense.message} ${gate.openingExpense.completionPath}` : 'Ödenmemiş masraf talebi olduğu için UYAP işlemi yapılamaz.'} ${CASE_EXPENSE_TOTALS_HIDDEN_NOTICE}`
-        : gate.message;
       return {
         action: 'BLOCKED',
-        blockReason: message,
+        blockReason: gate.message,
         suggestion: {
           title: 'Masraf karşılanmadı',
-          description: message || 'Ödenmemiş masraf talebi var.',
+          description: gate.message || 'Ödenmemiş masraf talebi var.',
         },
       };
     }
@@ -377,8 +368,6 @@ export class StageTriggerService {
     // MESAJ yokluğu "0 TL" diye (gerçek sıfır bakiye gibi) YAZMAZ — owner kararı 5: yokluk sahte sıfır kaydı gibi üretilmez.
     const availableAdvanceText = balance.exists ? `${availableAdvance} TL` : 'avans kaydı yok';
 
-    const hidden = await totalsHidden();
-
     // Bakiye yeterliyse hazır
     if (Number(availableAdvance) >= computed.totalSuggested) {
       return {
@@ -386,11 +375,9 @@ export class StageTriggerService {
         caseStatus: 'READY_FOR_UYAP',
         suggestion: {
           title: 'UYAP\'a gönderime hazır',
-          description: hidden
-            ? `Masraf avansı yönünden engel yok. Gönderim yapabilirsiniz. ${CASE_EXPENSE_TOTALS_HIDDEN_NOTICE}`
-            : balance.exists
-              ? `Bakiyeniz yeterli (${availableAdvance} TL). Gönderim yapabilirsiniz.`
-              : 'Gerekli avans tutarı yok. Gönderim yapabilirsiniz.',
+          description: balance.exists
+            ? `Bakiyeniz yeterli (${availableAdvance} TL). Gönderim yapabilirsiniz.`
+            : 'Gerekli avans tutarı yok. Gönderim yapabilirsiniz.',
           packageCode,
         },
       };
@@ -399,9 +386,7 @@ export class StageTriggerService {
     // Bakiye yetersiz, modal aç
     return {
       action: 'OPEN_EXPENSE_MODAL',
-      blockReason: hidden
-        ? `Yetersiz bakiye. ${CASE_EXPENSE_TOTALS_HIDDEN_NOTICE}`
-        : `Yetersiz bakiye. Gerekli: ${computed.totalSuggested} TL, Mevcut: ${availableAdvanceText}`,
+      blockReason: `Yetersiz bakiye. Gerekli: ${computed.totalSuggested} TL, Mevcut: ${availableAdvanceText}`,
       suggestion: {
         title: `${computed.packageName} için masraf gerekiyor`,
         description: `Toplam: ${computed.totalSuggested.toLocaleString('tr-TR')} TL`,

@@ -28,7 +28,6 @@ import { previewCekFormation, type CekFormationPreviewInput } from '../claim-ite
 import { PrismaService } from '../../prisma/prisma.service';
 import { FeeEngineService } from '../fee-engine/fee-engine.service';
 import { resolveClientAddress } from '../client/client-address-resolver';
-import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import type { TDocumentDefinitions } from 'pdfmake/interfaces';
 import { getTemplatePdfFonts, TEMPLATE_PDF_FONT } from './template-pdf-fonts';
 import { buildGridLine } from './template-pdf-text-grid';
@@ -237,69 +236,6 @@ export interface UdfDocument {
     lawyerName: string;
     timestamp: string;
   };
-}
-
-/**
- * F08 R03 PR-8 (§3.18) — takip talebi çıktılarında alacaklı adres satırı.
- *
- * Dosya yolunda `address` kanonik çözümleyicinin (`resolveClientAddress`) satırıdır ve ilçe / ili
- * ZATEN taşır ("Sokak, İlçe/İl, …"); ilçe ve il ayrıca eklenince çıktıda ikişer kez görünüyordu.
- * Taslak (sihirbaz) yolunda `address` yalnız sokak olabilir; o durumda ekleme sürer.
- *
- * Kural: ilçe / il, adres satırının `,` ya da `/` ile ayrılmış bir PARÇASINA eşitse (tr-TR
- * harf duyarsız) yeniden eklenmez. Parça eşitliği aranır, alt dize DEĞİL: "İstanbul Caddesi"
- * sokağı, "İstanbul" ilinin yazılmasını engellemez. İlçe / il değerinin kendisi ayırıcı
- * içeriyorsa ("İlçe / İl" tek alana yazılmış) bütün parçaları satırda aranır.
- * Çözümleyici sırası ve veri değişmez.
- *
- * @remarks Çağrıldığı yerler:
- * - TemplateEngineService.generateTakipTalebiPdfFormatted()
- * - TemplateEngineService.generateTakipTalebiWordFormatted()
- */
-export function formatCreditorAddressLine(creditor: {
-  address?: string | null;
-  district?: string | null;
-  city?: string | null;
-}): string {
-  const fold = (value: string) => value.trim().toLocaleLowerCase('tr-TR');
-  const line = String(creditor.address ?? '');
-  const pieces = (value: string) => value.split(/[,/]/).map(fold).filter(Boolean);
-  const present = new Set(pieces(line));
-  const extras = [creditor.district, creditor.city].filter((part): part is string => {
-    if (typeof part !== 'string' || !part.trim()) return false;
-    const wanted = pieces(part);
-    return wanted.length === 0 || !wanted.every((piece) => present.has(piece));
-  });
-  return [line, ...extras].filter(Boolean).join(' / ');
-}
-
-/**
- * FINAL-R01 B15-6a — kayıtlı vergi dairesi (Client.taxOffice / Debtor.taxOffice) → resmî çıktı verisi.
- *
- * Dolu değer kırpılarak taşınır. Boş / yalnız boşluk / metin olmayan değer `undefined` döner: alan veriye
- * girmez ve üretim kaydı veri parmak izi bugünkü hâliyle kalır.
- *
- * @remarks Çağrıldığı yerler:
- * - TemplateEngineService.getCaseData() (alacaklı ve borçlu eşlemesi)
- * - formatTaxIdentity()
- */
-function registeredTaxOffice(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  return value.trim() || undefined;
-}
-
-/**
- * F08 EK-4 — takip talebinde tüzel kişinin vergi kimliği parantezi (PDF ve Word aynı metni basar).
- * Vergi dairesi girilmemişse yalnız vergi numarası yazılır: ilçe adı vergi dairesi adı değildir, onun yerine
- * basılmaz; ilçe yalnız adres satırında kalır.
- *
- * @remarks Çağrıldığı yerler:
- * - TemplateEngineService.generateTakipTalebiPdfFormatted()
- * - TemplateEngineService.generateTakipTalebiWordFormatted()
- */
-function formatTaxIdentity(party: { taxNo?: string; taxOffice?: string }, label: 'Vergi Numarası' | 'Vergi No'): string {
-  const taxOffice = registeredTaxOffice(party.taxOffice);
-  return ` (${taxOffice ? `Vergi Dairesi: ${taxOffice} ` : ''}${label}: ${party.taxNo})`;
 }
 
 @Injectable()
@@ -649,15 +585,11 @@ export class TemplateEngineService {
           postalCode: c.client?.postalCode,
           addresses: c.client?.addresses,
         });
-        // K-EK-20: tür değişmiş kayıtta öteki türün numarası belgeye taşınmaz.
-        const identity = effectiveClientIdentityColumns<any>(c.client ?? {});
         return {
           type: c.client?.type || 'INDIVIDUAL',
           name: c.client?.displayName || c.client?.name || '',
-          identityNo: identity.tckn,
-          taxNo: identity.vkn,
-          // FINAL-R01 B15-6a: kayıtlı vergi dairesi resmî çıktıya taşınır (boşsa alan taşınmaz; F08 EK-4: ilçe yedeği yok).
-          taxOffice: registeredTaxOffice(c.client?.taxOffice),
+          identityNo: c.client?.tckn,
+          taxNo: c.client?.vkn,
           address: resolved.line || undefined,
           city: resolved.city || undefined,
           district: resolved.district || undefined,
@@ -704,8 +636,6 @@ export class TemplateEngineService {
           name: d.debtor?.displayName || d.debtor?.name || '', 
           identityNo: d.debtor?.tckn || d.debtor?.identityNo, 
           taxNo: d.debtor?.vkn, 
-          // FINAL-R01 B15-6a: kayıtlı vergi dairesi resmî çıktıya taşınır (boşsa alan taşınmaz; F08 EK-4: ilçe yedeği yok).
-          taxOffice: registeredTaxOffice(d.debtor?.taxOffice),
           address: debtorAddress, 
           role: this.getDebtorRoleLabel(d.role),
           city: debtorCity,
@@ -969,6 +899,17 @@ export class TemplateEngineService {
       content = content.replace(/\{\{lawyerNames\}\}/g, lawyerNames);
     } else {
       content = content.replace(/\{\{lawyerNames\}\}/g, '');
+    }
+    
+    // isCompany kontrolü (alacaklı şirket mi?)
+    if (data.creditors.length > 0) {
+      const creditorType = data.creditors[0].type as string;
+      const isCompany = creditorType === 'COMPANY' || creditorType === 'TUZEL';
+      if (isCompany) {
+        content = content.replace(/\{\{#if creditor\.isCompany\}\}([\s\S]*?)\{\{else\}\}[\s\S]*?\{\{\/if\}\}/g, '$1');
+      } else {
+        content = content.replace(/\{\{#if creditor\.isCompany\}\}[\s\S]*?\{\{else\}\}([\s\S]*?)\{\{\/if\}\}/g, '$1');
+      }
     }
     
     return content;
@@ -1486,7 +1427,7 @@ Yukarıda yazdığım hakkımın alınmasını talep ederim.
 
 1-Alacaklının ve varsa kanuni temsilcisinin vekilinin adı, soyadı, vergi kimlik numarası, T.C. kimlik numarası, alacaklı veya vekili adına ödemenin yapılacağı banka adıyla hesap bilgileri ve yerleşim yerindeki adresi, alacaklı yabancı ülkede oturuyorsa Türkiye'de göstereceği yerleşim yerindeki adresi:
 
-{{creditor.name}}{{#if creditor.identityNo}} (T.C.Kimlik No:{{creditor.identityNo}}){{/if}}{{#if creditor.taxNo}} (Vergi No:{{creditor.taxNo}}){{/if}}
+{{creditor.name}}{{#if creditor.identityNo}} (T.C.Kimlik No:{{creditor.identityNo}}){{/if}}
 {{creditor.address}}
 
 {{#if lawyer.name}}Av.{{lawyer.name}}
@@ -1553,7 +1494,7 @@ Yukarıda yazdığım hakkımın alınmasını talep ederim.
 
 1-Alacaklının ve varsa kanuni temsilcisinin vekilinin adı, soyadı, vergi kimlik numarası, T.C. kimlik numarası, alacaklı veya vekili adına ödemenin yapılacağı banka adıyla hesap bilgileri ve yerleşim yerindeki adresi, alacaklı yabancı ülkede oturuyorsa Türkiye'de göstereceği yerleşim yerindeki adresi:
 
-{{creditor.name}}{{#if creditor.identityNo}} (T.C.Kimlik No:{{creditor.identityNo}}){{/if}}{{#if creditor.taxNo}} (Vergi No:{{creditor.taxNo}}){{/if}}
+{{creditor.name}}{{#if creditor.identityNo}} (T.C.Kimlik No:{{creditor.identityNo}}){{/if}}
 {{creditor.address}}
 
 {{#if lawyer.name}}Av.{{lawyer.name}}
@@ -2090,7 +2031,7 @@ Borclu: ............................    Yediemin: ..............................
 
     for (const c of data.creditors) {
       xml += `
-    <Creditor type="${escapeXml(String(c.type))}">
+    <Creditor type="${c.type}">
       <Name>${escapeXml(c.name)}</Name>
       <IdentityNo>${escapeXml(c.identityNo)}</IdentityNo>
       <TaxNo>${escapeXml(c.taxNo)}</TaxNo>
@@ -2124,7 +2065,7 @@ Borclu: ............................    Yediemin: ..............................
 
     for (const d of data.debtors) {
       xml += `
-    <Debtor type="${escapeXml(String(d.type))}" role="${escapeXml(d.role)}">
+    <Debtor type="${d.type}" role="${escapeXml(d.role)}">
       <Name>${escapeXml(d.name)}</Name>
       <IdentityNo>${escapeXml(d.identityNo)}</IdentityNo>
       <TaxNo>${escapeXml(d.taxNo)}</TaxNo>
@@ -2144,7 +2085,7 @@ Borclu: ............................    Yediemin: ..............................
     <ClaimItem>
       <Type>${escapeXml(item.type)}</Type>
       <Description>${escapeXml(item.description)}</Description>
-      <Amount>${escapeXml(String(item.amount))}</Amount>
+      <Amount>${item.amount}</Amount>
       <Currency>${escapeXml(item.currency)}</Currency>
       <DueDate>${escapeXml(item.dueDate)}</DueDate>
       <InterestType>${escapeXml(item.interestType)}</InterestType>
@@ -2155,18 +2096,18 @@ Borclu: ............................    Yediemin: ..............................
   </ClaimItems>
   
   <Totals>
-    <Principal>${escapeXml(String(data.totals.principal))}</Principal>
-    <Interest>${escapeXml(String(data.totals.interest))}</Interest>
-    <Fees>${escapeXml(String(data.totals.fees))}</Fees>
-    <Total>${escapeXml(String(data.totals.total))}</Total>
+    <Principal>${data.totals.principal}</Principal>
+    <Interest>${data.totals.interest}</Interest>
+    <Fees>${data.totals.fees}</Fees>
+    <Total>${data.totals.total}</Total>
     <Currency>${escapeXml(data.totals.currency)}</Currency>
   </Totals>
   
   <InterestInfo>
     <Type>${escapeXml(data.interestInfo.type)}</Type>
-    <Rate>${escapeXml(String(data.interestInfo.rate || 0))}</Rate>
+    <Rate>${data.interestInfo.rate || 0}</Rate>
     <Description>${escapeXml(data.interestInfo.description)}</Description>
-    <VariableRate>${escapeXml(String(data.interestInfo.variableRate))}</VariableRate>
+    <VariableRate>${data.interestInfo.variableRate}</VariableRate>
   </InterestInfo>`;
 
     // Çek/Senet bilgisi varsa ekle
@@ -2218,7 +2159,7 @@ Borclu: ............................    Yediemin: ..............................
     const printer = new PdfPrinterClass(fonts);
     
     // Alacaklı bilgisi - tam format
-    const creditor = data.creditors[0] || { name: '', address: '', identityNo: '', taxNo: '', taxOffice: '', city: '', district: '' };
+    const creditor = data.creditors[0] || { name: '', address: '', identityNo: '', taxNo: '', city: '', district: '' };
     
     // Avukat bilgisi - tam iletişim bilgileri
     const lawyer = data.lawyers[0] || { name: '', address: '', phone: '', fax: '', bankName: '', branchName: '', iban: '', barNumber: '', barCity: '' };
@@ -2226,13 +2167,14 @@ Borclu: ............................    Yediemin: ..............................
     // Alacaklı metni oluştur - BESA GIDA formatında
     let creditorText = `${creditor.name}`;
     if (creditor.taxNo) {
-      creditorText += formatTaxIdentity(creditor, 'Vergi Numarası');
+      creditorText += ` (Vergi Dairesi: ${creditor.district || '...'} Vergi Numarası: ${creditor.taxNo})`;
     } else if (creditor.identityNo) {
       creditorText += ` (T.C. Kimlik No: ${creditor.identityNo})`;
     }
     // Alacaklı adresi - tam format
     if (creditor.address) {
-      creditorText += `\n${formatCreditorAddressLine(creditor)}`;
+      const fullAddress = [creditor.address, creditor.district, creditor.city].filter(Boolean).join(' / ');
+      creditorText += `\n${fullAddress}`;
     }
     
     // Avukat bilgisi ekle - tam format
@@ -2260,13 +2202,13 @@ Borclu: ............................    Yediemin: ..............................
     const debtorLines = data.debtors.map(d => {
       let line = `${d.name}`;
       if (d.taxNo) {
-        line += formatTaxIdentity(d, 'Vergi No');
+        line += ` (Vergi Dairesi: ${d.district || '...'} Vergi No: ${d.taxNo})`;
       } else if (d.identityNo) {
         line += ` (T.C. Kimlik No: ${d.identityNo})`;
       }
-      // Borçlu adresi. F08 EK-4: tüzel kişide ilçe / il satırda bir kez geçer; gerçek kişi satırı değişmez.
+      // Borçlu adresi
       if (d.address) {
-        const fullAddress = d.taxNo ? formatCreditorAddressLine(d) : [d.address, d.district, d.city].filter(Boolean).join(' / ');
+        const fullAddress = [d.address, d.district, d.city].filter(Boolean).join(' / ');
         line += `\n${fullAddress}`;
       }
       return line;
@@ -2564,13 +2506,15 @@ Borclu: ............................    Yediemin: ..............................
     // Alacaklı metni oluştur - UYAP formatında
     let creditorText = `${creditor.name}`;
     if (creditor.taxNo) {
-      creditorText += formatTaxIdentity(creditor, 'Vergi Numarası');
+      const vergiDairesi = creditor.taxOffice || creditor.district || '...';
+      creditorText += ` (Vergi Dairesi: ${vergiDairesi} Vergi Numarası: ${creditor.taxNo})`;
     } else if (creditor.identityNo) {
       creditorText += ` (T.C. Kimlik No: ${creditor.identityNo})`;
     }
     // Alacaklı adresi - tam format
     if (creditor.address) {
-      creditorText += `\n${formatCreditorAddressLine(creditor)}`;
+      const fullAddress = [creditor.address, creditor.district, creditor.city].filter(Boolean).join(' / ');
+      creditorText += `\n${fullAddress}`;
     }
     
     // Avukat bilgisi ekle - tam format
@@ -2601,13 +2545,14 @@ Borclu: ............................    Yediemin: ..............................
     const debtorLines = data.debtors.map((d, index) => {
       let line = `${index + 1}-${d.name}`;
       if (d.taxNo) {
-        line += formatTaxIdentity(d, 'Vergi No');
+        const vergiDairesi = d.taxOffice || d.district || '...';
+        line += ` (Vergi Dairesi: ${vergiDairesi} Vergi No: ${d.taxNo})`;
       } else if (d.identityNo) {
         line += ` (T.C. Kimlik No: ${d.identityNo})`;
       }
-      // Borçlu adresi. F08 EK-4: tüzel kişide ilçe / il satırda bir kez geçer; gerçek kişi satırı değişmez.
+      // Borçlu adresi
       if (d.address) {
-        const fullAddress = d.taxNo ? formatCreditorAddressLine(d) : [d.address, d.district, d.city].filter(Boolean).join(' / ');
+        const fullAddress = [d.address, d.district, d.city].filter(Boolean).join(' / ');
         line += `\n${fullAddress}`;
       }
       return line;
@@ -2977,7 +2922,7 @@ Borclu: ............................    Yediemin: ..............................
       content: `
                               {{executionOffice.city}} İCRA CEZA MAHKEMESİNE
 
-MÜŞTEKİ        : {{creditor.name}} {{#if creditor.identityNo}}(TCKN: {{creditor.identityNo}}){{/if}}{{#if creditor.taxNo}}(VKN: {{creditor.taxNo}}){{/if}}
+MÜŞTEKİ        : {{creditor.name}} {{#if creditor.identityNo}}({{#if creditor.isCompany}}VKN{{else}}TCKN{{/if}}: {{creditor.identityNo}}){{/if}}
                  {{creditor.address}}
 
 VEKİLLERİ      : {{#each lawyers}}{{name}}

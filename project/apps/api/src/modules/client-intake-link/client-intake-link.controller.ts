@@ -1,7 +1,6 @@
 import { F03ReadGuard } from '../../common/f03-read.guard';
 import { Controller, Get, Post, Body, Param, Query, UseGuards, Req } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
-import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { Request } from 'express';
 import { ClientIntakeLinkStatus } from '@prisma/client';
 import { ClientIntakeLinkService } from './client-intake-link.service';
@@ -75,7 +74,6 @@ export class ClientIntakeLinkController {
   }
 
   /** İptal (ACTIVE → REVOKED) — POST /client-intake-links/:id/revoke */
-  @UseGuards(ViewerWriteDenyGuard) // K-EK-09: salt okuma rolü bağlantı satırına inmeden 403 alır (var olan = var olmayan)
   @Post(':id/revoke')
   async revoke(@Req() req: AuthRequest, @Param('id') id: string) {
     const link = await this.service.findOne(req.user.tenantId, id, req.user.id);

@@ -5,12 +5,10 @@ import {
   Injectable,
   NotFoundException,
   OnModuleInit,
-  Optional,
 } from '@nestjs/common';
 import { ClaimItemType, OfficeApprovalRequest, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
-import { CaseViewScopeService } from '../../case/case-view-scope.service';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { OfficeApprovalDomainSyncService } from '../../office-approval/office-approval-domain-sync.service';
 import { throwClaimItemFormationContextRequired } from '../claim-item-formation-containment';
@@ -23,7 +21,6 @@ import {
 } from '../formation-intent/claim-item-formation-intent.contract';
 import {
   ClaimItemFormationOfficeApprovalAdapter,
-  withPendingFormationApprovalCount,
   type ClaimItemFormationBatchAdmissionResult,
 } from '../formation-intent/claim-item-formation-office-approval.adapter';
 import { HumanClaimItemFormationAdmissionService } from '../formation-intent/human-claim-item-formation-admission.service';
@@ -92,7 +89,6 @@ export interface CekAutoGenerateFormationResult {
   readonly applied: false;
   readonly approvalRequired: true;
   readonly approvalRequestId: string;
-  readonly independentApproverCount?: number | null;
   readonly data: {
     readonly replayed: boolean;
     readonly approvalStatus: string;
@@ -130,13 +126,12 @@ export class CekAutoGenerateFormationService implements OnModuleInit {
     private readonly domainSync: OfficeApprovalDomainSyncService,
     router: ClaimItemWriterRouterService,
     @Inject(CEK_AUTO_GENERATE_FORMATION_OPTIONS) private readonly options: CekAutoGenerateFormationOptions,
-    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {
     this.clock = options.clock ?? (() => new Date());
     this.authorization = new ClaimItemFormationAuthorizationAdapter(router);
     this.instruments = new CaseInstrumentExactRecordResolverService(prisma);
     this.legalBasis = new CekLegalBasisReleaseResolverService({ allowDraftContent: options.allowDraftLegalContent });
-    this.adapter = new ClaimItemFormationOfficeApprovalAdapter(prisma, audit, caseViewScope);
+    this.adapter = new ClaimItemFormationOfficeApprovalAdapter(prisma, audit);
   }
 
   onModuleInit(): void {
@@ -413,11 +408,11 @@ export class CekAutoGenerateFormationService implements OnModuleInit {
     return components;
   }
 
-  private async replayResult(
+  private replayResult(
     existing: NonNullable<Awaited<ReturnType<ClaimItemFormationOfficeApprovalAdapter['findBatch']>>>,
     actorUserId: string,
     command: CekAutoGenerateCommand,
-  ): Promise<CekAutoGenerateFormationResult> {
+  ): CekAutoGenerateFormationResult {
     const { approval, intents } = existing;
     const reference = approval.savedIntent as unknown as ClaimItemFormationBatchApprovalRefV1 | null;
     if (
@@ -431,8 +426,7 @@ export class CekAutoGenerateFormationService implements OnModuleInit {
         message: 'Bu idempotencyKey farklı bir oluşum talebi için kullanıldı.',
       });
     }
-    const current = await withPendingFormationApprovalCount(this.prisma, approval, this.caseViewScope);
-    return this.toResult({ approval: current, intents, replayed: true }, command.instrumentId);
+    return this.toResult({ approval, intents, replayed: true }, command.instrumentId);
   }
 
   private toResult(result: ClaimItemFormationBatchAdmissionResult, instrumentId: string): CekAutoGenerateFormationResult {
@@ -440,9 +434,6 @@ export class CekAutoGenerateFormationService implements OnModuleInit {
       applied: false,
       approvalRequired: true,
       approvalRequestId: result.approval.id,
-      ...(result.approval.independentApproverCount !== undefined
-        ? { independentApproverCount: result.approval.independentApproverCount }
-        : {}),
       data: {
         replayed: result.replayed,
         approvalStatus: result.approval.status,

@@ -70,7 +70,7 @@ export class AuditExportService {
       where: { id: caseId, tenantId },
       select: {
         id: true,
-        uyapDosyaNo: true,
+        executionFileNumber: true,
         workflowStage: true,
         type: true,
       },
@@ -104,7 +104,7 @@ export class AuditExportService {
     const packageContent: AuditPackageContent = {
       case: {
         id: caseData.id,
-        uyapDosyaNo: caseData.uyapDosyaNo || '',
+        uyapDosyaNo: caseData.executionFileNumber || '',
         stage: caseData.workflowStage,
         icraType: caseData.type,
       },

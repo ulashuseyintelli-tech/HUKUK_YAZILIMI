@@ -10,7 +10,6 @@ import {
 } from "@/lib/case-opening-claims";
 import { isPrincipalClaimKalemTuru } from "@/lib/case-due-payload";
 import { useState, useEffect, useCallback, useRef } from "react";
-import { caseClaimCurrencyMatches, CASE_CLAIM_CURRENCY_MESSAGE } from "@/lib/case-claim-currency";
 import {
   Calculator,
   Receipt,
@@ -481,9 +480,9 @@ interface Props {
   borcluSayisi?: number;
   fileNumber?: string;
   executionOffice?: { name: string; city: string; uyapCode?: string };
-  creditors?: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; taxOffice?: string; address?: string }>;
+  creditors?: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; address?: string }>;
   lawyers?: Array<{ name: string; barNumber: string; barCity: string; address?: string }>;
-  debtors?: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; taxOffice?: string; address?: string; role?: string }>;
+  debtors?: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; address?: string; role?: string }>;
   /** K3-L Faz 2b: dosya borçluları (rol + lehine aval) — çek tazminatı taslak önizlemesinde sorumlu kümesi için */
   caseDebtors?: CheckPenaltyPreviewDebtor[];
   /**
@@ -532,23 +531,6 @@ import type { ParaBirimiAlani } from '@/hooks/useCaseCalculation';
 import { assertNoMockInProduction } from '@/lib/config/feature-flags';
 import { CASE_FORM_SELECTION_REQUIRED_FOR_DOCUMENT_MESSAGE } from '@/lib/case-wizard-form-selection';
 import { turkeyToday } from "@/lib/turkey-calendar";
-import { isCorporateParty, partyIdentityFields } from "@/lib/client-display";
-
-/**
- * Y-17: taslak takip talebinin Word, PDF ve XML çıktısı taraf kimliğini aynı alanlarla taşır (etiket kimlik türüne göre basılır).
- * Y-60: müvekkil listesi numaraları maskeli döndürür; maskeli değer kimlik numarası gibi basılmaz, alan boş kalır.
- */
-function draftPartyIdentity(party: any): { identityNo: string; taxNo: string; taxOffice: string } {
-  const { identityNo, taxNo } = partyIdentityFields(party);
-  if (hasMaskedIdentity(party)) return { identityNo: '', taxNo: '', taxOffice: '' };
-  return { identityNo, taxNo, taxOffice: taxNo ? party.taxOffice || party.vergiDairesi || '' : '' };
-}
-
-/** Y-60: tarafın belgeye gidecek numarası maskeli mi (`123****90`)? */
-function hasMaskedIdentity(party: any): boolean {
-  const { identityNo, taxNo } = partyIdentityFields(party);
-  return (identityNo || taxNo).includes('*');
-}
 
 /**
  * Backend API'den faiz preview hesaplama (TEK KAYNAK)
@@ -1437,7 +1419,6 @@ export function ProfessionalClaimItemForm({
   // Taslak Takip Talebi PDF / XML düğmeleri masraf ve SON BORÇ'u satırlardan alır; masraf hesaplanamadıysa eksik kalem 0 sayılıp
   // toplam basılmaz (owner kararı 12: "eksik bilgi sıfır sayılmasın"): düğmeler pasif ve neden görünür.
   const taslakBelgeEngelli = masrafHesaplanamadi !== null;
-  const maskeliKimlikliTaraflar = [...(creditors || []), ...(debtors || [])].filter(hasMaskedIdentity).map((p) => p.name || 'adsız taraf');
   const TASLAK_BELGE_ENGEL_MESAJI = "Masraf hesaplanamadığı için taslak belge (PDF / XML) üretilemez.";
   const tahsilOranlariGecerli = (!paraBirimiKisitli || satirAlani("tahsil_0")?.durum === "GECERLI") && !masrafHesaplanamadi;
   // Tutar yerine "gösterilemez" / "hesaplanamadı" yazılan toplam satırı vurgulu tutar biçimiyle (büyük, renkli) basılmaz
@@ -1504,8 +1485,6 @@ export function ProfessionalClaimItemForm({
               <label className="block text-[10px] text-gray-500 mb-0.5">Para Birimi</label>
               <select
                 value={kalem.currency}
-                disabled
-                title="FR-7: Alacak kalemi dosya para biriminde olmalıdır; tutar çevrilmez."
                 onChange={(e) => setKalem(prev => ({ ...prev, currency: e.target.value }))}
                 className="w-full border rounded px-1.5 py-0.5 text-xs"
               >
@@ -1513,7 +1492,6 @@ export function ProfessionalClaimItemForm({
                   <option key={opt.value} value={opt.value}>{opt.label}</option>
                 ))}
               </select>
-              {!caseClaimCurrencyMatches(currency, kalem.currency) && <p role="alert" className="text-xs text-red-600">{CASE_CLAIM_CURRENCY_MESSAGE}</p>}
             </div>
             <div>
               <label className="block text-[10px] text-gray-500 mb-0.5">Vade/Keşide Tarihi *</label>
@@ -2634,13 +2612,6 @@ export function ProfessionalClaimItemForm({
                   {TASLAK_BELGE_ENGEL_MESAJI}
                 </p>
               )}
-              {/* Y-60: maskeli gelen numara hiçbir çıktıya yazılmaz; eksik kaldığı indirmeden önce söylenir */}
-              {isCalculated && hesapOzeti.length > 0 && maskeliKimlikliTaraflar.length > 0 && (
-                <p data-testid="taslak-belge-maskeli-kimlik-notu" className="text-[9px] text-amber-800">
-                  Kimlik / vergi numarası taslak belgeye yazılmaz: {maskeliKimlikliTaraflar.join(', ')}. Numara bu ekrana maskeli
-                  gelir. Belgeyi kullanmadan önce numarayı elle ekleyin.
-                </p>
-              )}
               {/* Takip Talebi İndirme Butonları */}
               {isCalculated && hesapOzeti.length > 0 && (
                 <div className="flex gap-1">
@@ -2661,14 +2632,16 @@ export function ProfessionalClaimItemForm({
                         
                         // Creditors verisini düzgün formatla - type'a göre TC veya VKN
                         const formattedCreditors = (creditors || []).map((c: any) => {
-                          const isCompany = isCorporateParty(c.type);
+                          const isCompany = c.type === 'COMPANY' || c.type === 'TUZEL';
                           return {
                             type: isCompany ? 'COMPANY' : 'INDIVIDUAL',
                             name: isCompany 
                               ? (c.companyName || c.name || c.displayName || '')
                               : (`${c.firstName || ''} ${c.lastName || ''}`.trim() || c.name || ''),
                             // Şahıs için TC, Kurum için VKN
-                            ...draftPartyIdentity(c),
+                            identityNo: !isCompany ? (c.tckn || c.identityNo || '') : '',
+                            taxNo: isCompany ? (c.vkn || c.taxNo || '') : '',
+                            taxOffice: isCompany ? (c.taxOffice || c.vergiDairesi || '') : '',
                             address: c.address || '',
                             city: c.city || '',
                             district: c.district || '',
@@ -2690,14 +2663,16 @@ export function ProfessionalClaimItemForm({
                         
                         // Debtors verisini düzgün formatla - type'a göre TC veya VKN
                         const formattedDebtors = (debtors || []).map((d: any) => {
-                          const isCompany = isCorporateParty(d.type);
+                          const isCompany = d.type === 'COMPANY' || d.type === 'TUZEL';
                           return {
                             type: isCompany ? 'COMPANY' : 'INDIVIDUAL',
                             name: isCompany 
                               ? (d.companyName || d.name || d.displayName || '')
                               : (`${d.firstName || ''} ${d.lastName || ''}`.trim() || d.name || ''),
                             // Şahıs için TC, Kurum için VKN
-                            ...draftPartyIdentity(d),
+                            identityNo: !isCompany ? (d.tckn || d.identityNo || '') : '',
+                            taxNo: isCompany ? (d.vkn || d.taxNo || '') : '',
+                            taxOffice: isCompany ? (d.taxOffice || d.vergiDairesi || '') : '',
                             address: d.address || '',
                             city: d.city || '',
                             district: d.district || '',
@@ -2841,7 +2816,8 @@ export function ProfessionalClaimItemForm({
                         const formattedCreditors = (creditors || []).map((c: any) => ({
                           type: c.type || 'COMPANY',
                           name: c.companyName || c.name || c.displayName || '',
-                          ...draftPartyIdentity(c),
+                          identityNo: c.tckn || c.identityNo || '',
+                          taxNo: c.vkn || c.taxNo || '',
                           address: c.address || '',
                           city: c.city || '',
                           district: c.district || '',
@@ -2864,7 +2840,8 @@ export function ProfessionalClaimItemForm({
                         const formattedDebtors = (debtors || []).map((d: any) => ({
                           type: d.type || 'COMPANY',
                           name: d.companyName || d.name || d.displayName || `${d.firstName || ''} ${d.lastName || ''}`.trim(),
-                          ...draftPartyIdentity(d),
+                          identityNo: d.tckn || d.identityNo || '',
+                          taxNo: d.vkn || d.taxNo || '',
                           address: d.address || '',
                           city: d.city || '',
                           district: d.district || '',
@@ -2942,7 +2919,8 @@ export function ProfessionalClaimItemForm({
                         const formattedCreditors = (creditors || []).map((c: any) => ({
                           type: c.type || 'COMPANY',
                           name: c.companyName || c.name || c.displayName || '',
-                          ...draftPartyIdentity(c),
+                          identityNo: c.tckn || c.identityNo || '',
+                          taxNo: c.vkn || c.taxNo || '',
                           address: c.address || '',
                           city: c.city || '',
                           district: c.district || '',
@@ -2965,7 +2943,8 @@ export function ProfessionalClaimItemForm({
                         const formattedDebtors = (debtors || []).map((d: any) => ({
                           type: d.type || 'COMPANY',
                           name: d.companyName || d.name || d.displayName || `${d.firstName || ''} ${d.lastName || ''}`.trim(),
-                          ...draftPartyIdentity(d),
+                          identityNo: d.tckn || d.identityNo || '',
+                          taxNo: d.vkn || d.taxNo || '',
                           address: d.address || '',
                           city: d.city || '',
                           district: d.district || '',

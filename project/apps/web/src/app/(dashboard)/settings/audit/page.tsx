@@ -49,9 +49,6 @@ const actionLabels: Record<string, { label: string; color: string }> = {
   LOGIN: { label: 'Giriş', color: 'bg-purple-100 text-purple-700' },
   LOGOUT: { label: 'Çıkış', color: 'bg-gray-100 text-gray-700' },
   EXPORT: { label: 'Dışa Aktarma', color: 'bg-yellow-100 text-yellow-700' },
-  MESSAGE_TEMPLATE_DEFAULTS_LOADED: { label: 'Varsayılan şablonlar yüklendi', color: 'bg-green-100 text-green-700' },
-  OFFICE_APPROVAL_SUPERSEDED: { label: 'Onay talebi yenisiyle değişti', color: 'bg-blue-100 text-blue-700' },
-  OFFICE_APPROVAL_CANCELLED: { label: 'Onay talebi iptal edildi', color: 'bg-red-100 text-red-700' },
 };
 
 const entityLabels: Record<string, string> = {
@@ -62,8 +59,6 @@ const entityLabels: Record<string, string> = {
   DEBTOR: 'Borçlu',
   TASK: 'Görev',
   DOCUMENT: 'Belge',
-  MESSAGE_TEMPLATE: 'Mesaj şablonu',
-  OFFICE_APPROVAL: 'Onay talebi',
 };
 
 function labelAction(action: string): string {

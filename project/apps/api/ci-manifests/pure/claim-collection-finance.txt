@@ -210,14 +210,6 @@ src/modules/client-statement/__tests__/client-statement-currency-e1.spec.ts
 #     servisiyle 6 birim testi DUSER (RED kanitlandi). Gercek HTTP + disposable DB kabulu db/domain-integration manifestindeki E1 spec'inde.
 src/modules/client-statement/__tests__/client-statement-monthly-skip-trace.spec.ts
 #
-#   F07 R03 PR-8 — IPTAL EDILMIS MASRAF TALEBI DOSYA EKSTRESINDE: dosya ekstresi (`collect`) talepleri durum suzgeci olmadan okuyor,
-#     iptal edilmis talep bilgi satiri olarak "(islemde)" notuyla gorunuyordu; ayni eksik para birimi denetiminde de vardi. Iki okumaya
-#     muvekkil duzeyi ile ayni `status: { not: 'CANCELLED' }` suzgeci eklendi (`ExpenseRequest.status` zorunlu enum: bos satir tuzagi yok).
-#     Tahakkuk fisi / BalanceLedger / etiket islevi DEGISMEZ. Servis (prisma mock); DB yok. Duzeltmesiz servisle 5 testin 3'u DUSER
-#     (RED kanitlandi). Ayni PR'in e-postasiz aylik ekstre izi birim testleri yukaridaki client-statement-monthly-skip-trace.spec.ts
-#     icindedir (duzeltmesiz kodla 5 test DUSER). Gercek HTTP + disposable DB kabulu db/domain-integration manifestindedir.
-src/modules/client-statement/__tests__/client-statement-case-cancelled-request.spec.ts
-#
 #   ACCOUNTING-JOURNAL surec-ici Nest HTTP smoke spec'leri (owner GO 2026-09-17 "ACCOUNTING-JOURNAL / 4 HTTP SMOKE SPEC'IN CI BAGLAMASI"):
 #     accounting-journal modulunun 18 spec'inin tamami hicbir manifestte degildi; bu 4 HTTP smoke Nest
 #     seviyesinde (Test.createTestingModule + INestApplication + supertest + JWT/Passport; servisler mock,
@@ -260,24 +252,12 @@ src/modules/accounting-journal/__tests__/client-offset-journal-source.adapter.sp
 #     DB env tanimsiz kosum: 7/7 spec, 127 test PASS; FAIL 0, skip/todo 0. Urun/fixture/mock/beklenti
 #     DEGISMEDI; skip/todo EKLENMEDI; yeni Jest cagrisi YOK (CI-8 bütce kapisi korunur).
 src/modules/expense-request/__tests__/expense-gate-faz1b.spec.ts
-#   F07 R03 PR-2: OVERDUE kapi aday suzgeclerinde (iki bayrak degeri + eski yol); gecikme gorevi uygunlugu, gonderim kaniti, gorev anahtari (saf).
-src/modules/expense-request/__tests__/expense-gate-overdue.spec.ts
-src/modules/expense-request/__tests__/expense-overdue-eligibility.spec.ts
-#   F07 R03 PR-3: gonderim / hatirlatma sonucu (yeni gonderim ayrimi, durum korunmasi, cozulemeyen sablon alani, hatirlatma kaniti / kalan / sayac) (saf).
-src/modules/expense-request/__tests__/expense-send-result-f07.spec.ts
-#   F07 R03 PR-4: masraf talebi <-> gorev bagi; takip / gonderim hatasi anahtarlari, otomatik kapanabilir durum suzgeci (bos inceleme durumu dali) (saf).
-src/modules/expense-request/__tests__/expense-task-link.spec.ts
-#   F07 R03 PR-5: dosya ekrani masraf satiri — vade isareti yuklemi, son e-posta denemesi gorunumu, islem anahtari ozeti, para birimi metni (saf).
-src/modules/expense-request/__tests__/expense-status-view.spec.ts
 src/modules/expense-request/__tests__/expense-notification-dispatcher-migration.spec.ts
 src/modules/expense-request/__tests__/expense-request-controller-cpe.spec.ts
-#   FINAL R03 K-EK-01 / K-EK-08: masraf yazma uclarinin tamaminda hedef kapisi (talep / dosya; politika kapisindan once; kapali-hata) (saf).
-src/modules/expense-request/__tests__/expense-write-scope.guard.spec.ts
 src/modules/expense-request/expense-calculator.spec.ts
 src/modules/expense-request/expense-payment-reversal-contract.service.spec.ts
 src/modules/expense-request/expense-payment-reversal-runtime.service.spec.ts
 src/modules/expense-request/expense-request.spec.ts
-src/modules/expense-request/__tests__/expense-payment-remaining-lock.spec.ts
 #   Masraf kapisi (ExpenseGateService) ve paket hesabi (CostPackageService.computeExpenseRequest) — buro (tenant) siniri,
 #     saf birim (DB yok): dosya sahipligi dosya kimligi + cagiranin burosu ile TEK sorguda aranir, bulunamazsa "Takip
 #     bulunamadi" ve talep / paket okunmaz; bos ya da metin olmayan buro / dosya kimliginde sorguya HIC gidilmez (Prisma
@@ -286,10 +266,6 @@ src/modules/expense-request/__tests__/expense-payment-remaining-lock.spec.ts
 #     servis koduyla 51 testin 49'u DUSER (RED kanitlandi); gecen 2 test mevcut davranisi sabitler.
 src/modules/expense-request/__tests__/expense-gate-tenant-scope.spec.ts
 src/modules/expense-request/__tests__/expense-view-scope.spec.ts
-#     F06 R03 PR-5 — dagitim karari gorunurlugu, saf (DB yok): bagimsiz onayci sayaci (system talebi, talep eden dislanir,
-#     ayni kisinin iki hesabi, personel / pasif / VIEWER / baska buro sayilmaz) ve satir zenginlestirme (tek havuz okumasi,
-#     karar veren adi, en son dagitim reddinin gerekcesi). Gercek HTTP + PostgreSQL esi db/core-lifecycle'da.
-src/modules/expense-request/__tests__/expense-distribution-decision-view.spec.ts
 src/modules/cost-package/__tests__/cost-package-compute-tenant-scope.spec.ts
 
 # ── TOPLU CI KAPATMA (owner EK TALIMAT 2026-09-18 "TOPLU CI KAPATMA"; olculen main 1736a4e6) ──
@@ -389,8 +365,6 @@ src/modules/expense-request/__tests__/opening-expense-basis.spec.ts
 #   basligi, teslimi belirsiz nedenlerde "gonderilmedi" DENMEZ, talep basina TEK takip gorevi, durum ucunda eklemeli alan
 #   yalniz gonderilmemis talebin SON denemesi basarisizsa. E-postanin gonderilme kurallari (owner sozlesmesi W4) DEGISMEZ.
 src/modules/expense-request/__tests__/opening-expense-email-outcome.spec.ts
-# F07 K10: hatırlatma sınırı (24 saatte bir, en çok 3; belirsiz sonuçta yenisi yok).
-src/modules/expense-request/__tests__/expense-reminder-limit.spec.ts
 # Dosya acilisi — otomatik acilis masraf akisinin SONUCU (birim; DB ve SMTP yok). E-posta istenmediyse akis ve gunluk
 #   bugunku gibi kalir, sonuc uretilmez. Istendi ve gonderildiyse sonuc uretilmez, gunluk bugunku iki satiri yazar.
 #   Gonderilemediyse neden son deneme kaydindan okunur, takip gorevi yazilir, gunluk "GONDERILEMEDI (neden: <kod>)" yazar ve
@@ -432,12 +406,6 @@ src/modules/fee-engine/__tests__/fee-preview-case-summary-parity.spec.ts
 src/modules/fee-engine/__tests__/fee-preview-service-callers.spec.ts
 # Asama masraf seti ISTEK ANAHTARI saf kararlari (anahtar dogrulama, parmak izi, tekrar / cakisma / iptal karari).
 src/modules/expense-request/__tests__/stage-expense-idempotency.spec.ts
-# F06 R03 PR-1 — elle / paket istek anahtari saf kararlari (zorunluluk, ayrilmis onek, parmak izi alanlari).
-src/modules/expense-request/__tests__/user-expense-idempotency.spec.ts
-src/modules/expense-request/__tests__/automatic-stage-expense-set.spec.ts
-src/modules/client/__tests__/client-bank-account-h13a.spec.ts
-# MESE pilot (owner GO-COMPLETE 12.11.2026): kanuni faiz (3095 md.1) oran tablosu - resmi kaynak/kanit, bitisik kapali donemler, 7589 sonrasi %31 (reeskont x 0,80); seed-interest-rates.ts tuketir.
-src/modules/interest-engine/rates/__tests__/legal-3095-rate-table.spec.ts
 # Secimlik kalem bazli borclu sorumlulugu (karar gunlugu 2026-11-15, DEBTOR-OD07-CLAIM-LIABILITY-SELECTION-SA01): saf alan modulu - pay yuvarlama, atif cozumleme, tur / kapasite, izdusum, reddedilen girdiler, borclu bakiyesi ek alanlari.
 src/modules/claim-liability/__tests__/claim-liability.domain.spec.ts
 # Due yazim yolu bagli kanonik kalemi korur (owner karari 18.11.2026, K1 / K2): saf karar kurali - gonderilmeyen alan degismez, ayni deger degisiklik sayilmaz, yuksek etkili alan ihlali, ret sozlesmeleri.
@@ -446,3 +414,6 @@ src/modules/case/__tests__/due-canonical-item-guard.spec.ts
 src/modules/case/__tests__/due-change-approval.spec.ts
 src/modules/case/__tests__/due-effective-change.spec.ts
 src/modules/case/__tests__/due-canonical-overlay.spec.ts
+src/modules/client/__tests__/client-bank-account-h13a.spec.ts
+# MESE pilot (owner GO-COMPLETE 12.11.2026): kanuni faiz (3095 md.1) oran tablosu - resmi kaynak/kanit, bitisik kapali donemler, 7589 sonrasi %31 (reeskont x 0,80); seed-interest-rates.ts tuketir.
+src/modules/interest-engine/rates/__tests__/legal-3095-rate-table.spec.ts

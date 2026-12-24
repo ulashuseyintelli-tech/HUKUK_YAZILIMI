@@ -64,7 +64,6 @@
 #     response shape kanıtlanır. poa.service.ts (staff/admin) DEĞİŞMEDİ, dokunulmadı.
 #
 src/modules/client/__tests__/client-action-catalog.spec.ts
-src/modules/client/__tests__/client-case-membership.spec.ts
 src/modules/client/__tests__/client-address-archive-restore-audit-i02.spec.ts
 src/modules/client/__tests__/client-address-create-update-audit-i04a.spec.ts
 src/modules/client/__tests__/client-address-lifecycle-invariant.spec.ts
@@ -77,7 +76,6 @@ src/modules/client/__tests__/client-audit.spec.ts
 src/modules/client/__tests__/client-controller-validation.spec.ts
 src/modules/client/__tests__/client-core-p0.spec.ts
 src/modules/client/__tests__/client-create-checksum.spec.ts
-src/modules/client/__tests__/client-mutation-readback.spec.ts
 src/modules/client/__tests__/client-document-request-command.spec.ts
 src/modules/client/__tests__/client-operating-snapshot.spec.ts
 #
@@ -241,11 +239,6 @@ src/modules/poa/__tests__/poa-mutation-authority-d4.spec.ts
 #     gecersiz kilamaz). Bos kimlik ve identityNo sozlesmesi DEGISMEDI; mevcut veri DUZELTILMEZ.
 src/modules/client/__tests__/client-identity-checksum-tightening-d1b.spec.ts
 src/modules/client/__tests__/client-identity-reasoncode-consistency.spec.ts
-# FINAL-R03 K-EK-20: etkin ture gore kimlik kural tablosu (saf)
-src/modules/client/__tests__/client-effective-identity-r03.spec.ts
-src/modules/client/__tests__/client-effective-identity-consumers-r03.spec.ts
-# FINAL-R03 K-EK-09: muvekkil modullerinin yazma rotalari (POST / PUT / PATCH / DELETE) kapali envanteri; yeni rota siniflanmadan gecmez.
-src/modules/client/__tests__/client-write-scope-route-inventory-r03.static.spec.ts
 #
 #   D-3a (owner GO 2026-09-06) muvekkil bilgi talebi gonderim yetkisi + durum kapisi (SAF, DB-siz)
 #     create/reminder GERCEK e-posta gonderiyordu ve yalniz JwtAuthGuard tasiyordu (VIEWER dahil
@@ -263,15 +256,10 @@ src/modules/address-discovery/__tests__/client-info-request-authority-d3a.spec.t
 #     link kimligi doner. Otomatik SISTEM yolu aktor tasimadigi icin link URETMEZ.
 #     review != promotion ayrimi DEGISMEZ.
 src/modules/address-discovery/__tests__/client-info-request-intake-link-d3b.spec.ts
-src/modules/address-discovery/__tests__/client-info-email-template-escape-f08.spec.ts
 # CLIENT-P5-PROVIDER-OUTCOME-R01: SMTP ve SES yollarinin kesinlik siniflandirmasi (gercek servis,
 # dis cagri kontrollu). Timeout/soket kopmasi BELIRSIZ; kimlik hatasi, zarf reddi, 5xx ve
 # baglantinin hic kurulmamasi KESIN ret.
 src/modules/notification/__tests__/email-provider-delivery-outcome.spec.ts
-# K-EK-21: uc e-posta tasiyicisinda 4 sn sinir; ileti verilmediyse kesin gonderilmedi, verildiyse belirsiz (gercek nodemailer, 127.0.0.1 sahte SMTP).
-src/modules/notification/__tests__/smtp-time-limit.spec.ts
-# K-EK-23: tek gonderim kapali anahtari + canli kipte sahte tasiyici yasagi
-src/modules/notification/__tests__/outbound-messaging-switch.spec.ts
 #
 #   C2 REVIEW AUTHORITY EXTENSION — CR-1 sozlesme kaniti (SAF, DB-siz)
 #     Owner RATIFIED 2026-08-03: INTAKE_REVIEW_CLAIM/FIELD_DECIDE/SUBMISSION_REJECT
@@ -287,8 +275,6 @@ src/modules/client/__tests__/client-intake-review-authority-extension.spec.ts
 #     (veri kaybi yok, cift satir yok). Seed/import/OCR/case yollari create
 #     uzerinden ayni kapidan gecer.
 src/modules/client/__tests__/client-flat-writer-closure-e1.spec.ts
-# F08 R03 PR-9: maskeli deger kaynagi ezemez (saf kural)
-src/modules/client/__tests__/client-masked-write-guard-f08.spec.ts
 #
 #   C2-I08 E4 — I08 executor cekirdegi (SAF, DB-siz)
 #     A4-parity siniflandirma · fail-closed plan · uc kapi + DB hedef guard'i ·
@@ -305,7 +291,6 @@ src/modules/client/__tests__/client-legal-hold-b03.spec.ts
 src/modules/client/__tests__/client-special-category-b04.spec.ts
 #     C3-B05 (§13/9): POA gecerlilik matrisi + efektif capability tek kapisi (POA siz dort yetki etkisiz).
 src/modules/client/__tests__/client-poa-capability-binding-b05.spec.ts
-src/modules/client/__tests__/client-poa-validity-y20.spec.ts
 #     C3-B06 (§13/10): UYAP aktarim gate CLIENT tarafi — POA+dayanak, break-glass yok, deny audit.
 src/modules/client/__tests__/client-uyap-transfer-gate-b06.spec.ts
 #     C3-B07: hukuki audit uniform contract — katalog drift-guard + kanal kurali + PII dogrulayici.
@@ -396,7 +381,6 @@ src/modules/client-intake-public/public-intake-rate-limit.guard.spec.ts
 #     Frozen C2 review commands consume exact tenant/actor PermissionGrant authority;
 #     role-only access, cross-tenant targets and promotion-authority collapse fail closed.
 src/modules/client-intake-review/client-intake-review-authority-wiring.spec.ts
-src/modules/client-intake-review/client-intake-review-capability-f08.spec.ts
 #
 #   CODEX-CLIENT-X3-B07 terminal intake review state-machine coverage (SAF, DB-siz)
 #     Claim/field/bulk/reject/queue transitions and the hard module boundary that keeps
@@ -475,7 +459,6 @@ src/modules/client-settlement/__tests__/distribution-recommendation.http-smoke.s
 #     JWT tenant/actor scope, strict WRITE+PUBLICATION fail-closed gates, canonical approval
 #     and publication service sequencing, and no direct dispatch bypass (SAF, DB-siz).
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure.controller.spec.ts
-src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-restricted-profile-y33.spec.ts
 
 #   PR-1.3 (#2339) FD tuketilmis onay karari kurtarma — reconcileConsumedOfficeApproval (SAF, DB-siz)
 #     #2339 spec'i ekledi ama hicbir manifeste eklemedi (dogrulama yalniz yerel modul kosusuydu);
@@ -491,8 +474,6 @@ src/modules/client-financial-disclosure/__tests__/consumed-approval-recovery-r01
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-renderer.spec.ts
 src/modules/client-financial-disclosure/__tests__/client-safe-file-reference.spec.ts
 src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-office-contract.spec.ts
-# F09 R03 K1 / K2: gonderim kapatma kurali (saf) — hangi durum kapatilir, hangi kanit sinifi yazilir; gercek-PostgreSQL karsiligi db/domain-integration.txt'te.
-src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-send-closure.spec.ts
 src/modules/client-financial-disclosure/__tests__/office-preparation-command-r01.spec.ts
 
 #   CODEX-CLIENT-X2-B06 Financial Disclosure fail-closed source and visibility boundary
@@ -536,9 +517,3 @@ src/modules/portal/__tests__/portal-client-audit.spec.ts
 src/modules/portal/__tests__/portal-jwt-fail-closed.spec.ts
 src/modules/portal/__tests__/rfa013-portaluser-reactivate.spec.ts
 src/modules/client-intake-promotion/client-intake-promotion-capability.spec.ts
-# F08 R03 PR-4: gonderim durumunun tek hesap kurali (saf)
-src/common/client-intake-submission-status-f08.spec.ts
-# F09 R03 PR-1 (tercih 4 ve 5): guncel kaynak okumasinin saf sinirlari (kiraci suzgeci, yalniz kaynaktan dogan ret, altyapi hatasi yutulmaz).
-src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-source.spec.ts
-# F09 R03 PR-2: ortak e-posta saglayicisi alici adresini ve ham hata nesnesini gunluge yazmaz (saf; donus degerleri degismez).
-src/modules/client-financial-disclosure/__tests__/client-financial-disclosure-email-provider-log-privacy.spec.ts

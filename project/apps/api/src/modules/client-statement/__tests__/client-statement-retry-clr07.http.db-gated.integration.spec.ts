@@ -1,9 +1,12 @@
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
+import { ClientService } from '../../client/client.service';
 import { ClientBankAccountController } from '../../client/client-bank-account.controller';
+import { ClientBankAccountService } from '../../client/client-bank-account.service';
 import { ClientFinancialDisclosureController } from '../../client-financial-disclosure/client-financial-disclosure.controller';
 import { ClientIntelStatementController } from '../../client-intel-statement/client-intel-statement.controller';
 import { ClientIntakeLinkController } from '../../client-intake-link/client-intake-link.controller';
 import { ClientApprovalController } from '../../client-approval/client-approval.controller';
+import { ClientSettlementReadService } from '../../client-settlement/client-settlement-read.service';
 import { AddressDiscoveryController } from '../../address-discovery/address-discovery.controller';
 import { limited } from '../../../common/f03-boundary';
 import { ClientNotificationController } from '../../client-notification/client-notification.controller';
@@ -66,7 +69,7 @@ if (limited) {
         getGreetingSettings: async () => ({}), getEscalationSettings: async () => ({}),
         getPoaExpirySettings: async () => ({ poaExpiryNotificationEnabled: false }) };
       const identity = { canActivate(ctx: ExecutionContext) {
-        ctx.switchToHttp().getRequest().user = { id: 'test-admin', role: 'ADMIN', tenantId: 'test-restricted' };
+        ctx.switchToHttp().getRequest().user = { id: 'uA', role: 'ADMIN', tenantId: 'home' };
         return true;
       } };
       const retry = jest.fn();
@@ -87,16 +90,33 @@ if (limited) {
         const response = await http.get('/client-notifications/overview').expect(200);
         expect(response.body.data).toMatchObject({ channels: expect.any(Object), engines: expect.any(Object), stats: expect.any(Object) });
         expect(response.body.data).not.toHaveProperty('monthlyDeliveries');
-        for (const part of ['example/monthly-delivery/retry', 'example/monthly-delivery/reopen', 'monthly-delivery/run-now']) {
+        for (const part of ['example/monthly-delivery/retry', 'monthly-delivery/run-now']) {
           const denied = await http.post('/client-statements/' + part).expect(403);
           expect(denied.body.code).toBe('F03_READ_ONLY');
         }
-        for (const part of ['client-notifications/bulk-email', 'client-notifications/test-smtp', 'clients/example/bank-accounts',
+        for (const part of ['client-notifications/bulk-email', 'client-notifications/test-smtp', 'clients/cl/bank-accounts',
           'address-discovery/client-info-request/one/reminder', 'client-approvals/one/send',
-          'client-intel-statements/one/retract', 'client-intake-links/case/example', 'client-financial-disclosures/one/retry-publication']) {
+          'client-intel-statements/one/retract', 'client-intake-links/case/d01', 'client-financial-disclosures/one/retry-publication']) {
           const denied = await http.post('/' + part).expect(403);
           expect(denied.body.code).toBe('F03_READ_ONLY');
         }
+        const db = prisma as unknown as PrismaService;
+        const actor = { userId: 'uA', tenantId: 'home' };
+        const audit = {} as AuditService;
+        const officeApproval = { isApproverEligible: async () => true } as unknown as OfficeApprovalService;
+        const core = new ClientService(db, audit, officeApproval, undefined, undefined, new ClientNotificationHistoryAccessService(db));
+        const timeline = await core.getTimeline('cl', 'home', {
+          sources: 'client_notification,intake_submission,client_intake_link_delivery,client_document_request,poa_expiry_notification_delivery',
+        }, actor.userId);
+        expect(Array.isArray(timeline.data)).toBe(true);
+        await expect(core.getTimeline('cl', 'home', {}, 'uX')).rejects.toMatchObject({ status: 403, response: { code: 'CLIENT_READ_DENIED' } });
+        for (const name of ['ClientNotification', 'ClientIntakeSubmission', 'ClientIntakeLinkDelivery', 'ClientDocumentRequest', 'PoaExpiryNotificationDelivery']) {
+          expect(queries.some(sql => sql.includes('"' + name + '"'))).toBe(true);
+        }
+        const bank = await new ClientBankAccountService(db, audit, officeApproval).list('cl', actor);
+        expect(bank.capabilities).toMatchObject({ canCreate: false, canUpdate: false });
+        const native = await new ClientSettlementReadService(db).getClientAccountingNativeSummary('home', 'cl');
+        expect(native.clientId).toBe('cl');
         expect(queries.length).toBeGreaterThan(0);
         expect(queries.filter(sql => /ClientStatementDeliveryLedger|\b(?:UPDATE|INSERT|DELETE)\b/i.test(sql))).toEqual([]);
         expect(retry).not.toHaveBeenCalled();
@@ -419,8 +439,7 @@ if (limited) {
       actorId = (await db.user.create({ data: { tenantId: t.tenantId, role: 'ADMIN', email: `actor-${suffix}-${++seq}@example.test`, name: 'CI', surname: 'Actor' } })).id;
       if (kind !== 'admin-only') await db.lawyer.create({ data: { tenantId: t.tenantId, userId: actorId, name: 'CI', surname: 'Other', lawyerRank: 'PARTNER' } }); else expected = 403;
     }
-    // B03-c: kartı pasif avukat onaycı sayılmaz; yetki reddi (403) kayda bakılmadan önce verilir.
-    if (kind === 'inactive-profile') { await db.lawyer.update({ where: { id: lawyerId }, data: { isActive: false } }); expected = 403; }
+    if (kind === 'inactive-profile') await db.lawyer.update({ where: { id: lawyerId }, data: { isActive: false } });
     if (kind === 'wrong-period') await db.clientStatementDeliveryLedger.update({ where: { id: f.ledger.id }, data: { periodKey: '2000-01' } });
     if (kind === 'void') await db.clientStatement.update({ where: { id: f.statement.id }, data: { status: 'VOID' } });
     if (kind === 'missing-ledger') await db.clientStatementDeliveryLedger.delete({ where: { id: f.ledger.id } });

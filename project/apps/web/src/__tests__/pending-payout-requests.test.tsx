@@ -134,15 +134,6 @@ describe('PendingPayoutRequests', () => {
     );
   });
 
-  it('sıfır bağımsız onaycıda mevcut özel ödeme onayı ve geri çekme korunur', async () => {
-    getMineMock.mockResolvedValue([summaryRow({ status: 'PENDING_APPROVAL' })]);
-    getDetailMock.mockResolvedValue(detailRow({ status: 'PENDING_APPROVAL', independentApproverCount: 0 }));
-    renderWidget();
-    expect(await screen.findByText('Uygun bağımsız onaycı yok')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Onayla' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Geri Çek' })).toBeInTheDocument();
-  });
-
   it('PENDING_APPROVAL talep listede görünür ama "Kesinleştir" butonu YOK', async () => {
     getMineMock.mockResolvedValue([summaryRow({ status: 'PENDING_APPROVAL' })]);
     getDetailMock.mockResolvedValue(detailRow({ status: 'PENDING_APPROVAL' }));

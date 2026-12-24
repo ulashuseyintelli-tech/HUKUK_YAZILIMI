@@ -42,7 +42,6 @@ import { TriggerHacizAuthorizationService } from './authority/trigger-haciz-auth
 // I15-D1-R1: CaseDebtor target-binding — kanonik lifecycle guard (8 modülde zaten reuse
 // edilen tek mekanizma). Yalnız PrismaModule'e bağlıdır, cycle yok.
 import { CaseDebtorLifecycleGuardModule } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.module';
-import { CaseViewScopeModule } from '../case/case-view-scope.module'; // K-EK-09: dosya görünüm kapsamı (CaseModule DEĞİL)
 
 // Re-export UYAP codes for external use
 export * from './uyap-codes';
@@ -60,7 +59,6 @@ export * from './uyap-codes';
     // I04B: masraf blok siniflandirmasi salt-okuma tuketilir (cycle YOK).
     ExpenseBlockReasonModule,
     CaseDebtorLifecycleGuardModule,
-    CaseViewScopeModule,
   ],
   controllers: [UyapController],
   providers: [

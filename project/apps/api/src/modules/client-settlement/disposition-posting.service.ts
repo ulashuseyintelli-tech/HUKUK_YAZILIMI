@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional, NotFoundException, BadRequestException, ForbiddenException, ConflictException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException, ConflictException } from '@nestjs/common';
 import { Prisma, CollectionDispositionLineType, OfficeApprovalStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { assertNoActiveCollectionAllocationHold } from '../collection/collection-allocation-hold';
@@ -18,16 +18,10 @@ import {
   isPrepareEligibleUser,
 } from '../client-financial-disclosure/client-financial-disclosure-prepare-eligibility';
 import { ClientSettlementReadService } from './client-settlement-read.service';
-import { sumOpenReimbursementReservations } from './reimbursement-reservation';
 import { FinanceApprovalIntentBuilder } from './finance-approval-intent.builder';
 import { FinanceRiskEngine } from './finance-risk.engine';
 import { FinanceRiskCollectionDispositionInput, FinanceRiskDecision, FinanceRiskEvaluation } from './finance-risk.types';
 import { clientOffsetLockKey } from './expense-remaining-lock';
-import { syncExpenseTasksWithRemaining } from '../expense-request/expense-task-link';
-import { closeSettledExpenseApprovals } from '../expense-request/expense-settled-approvals';
-import { ExpenseSendApprovalService } from '../client-notification/expense-send-approval.service';
-import { actorExpenseScopeWhere } from './expense-visibility';
-import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 
 const HELD = CollectionDispositionLineType.HELD_PENDING_DISTRIBUTION;
 /** CLUSTER'da caseClientId zorunlu olan müvekkile-atfedilen tipler. */
@@ -40,27 +34,6 @@ const REIMBURSEMENT_TYPES = new Set<CollectionDispositionLineType>([
   CollectionDispositionLineType.CLIENT_EXPENSE_REIMBURSEMENT,
   CollectionDispositionLineType.FIRM_EXPENSE_REIMBURSEMENT,
 ]);
-
-/**
- * F06 R03 PR-4 — iade satırına bağlanan masraf talebinin ret kodları (kararlı sözleşme; recommend() ve post() aynı kodları verir).
- * Gövde: `{ statusCode: 400, error: 'Bad Request', code, message }` — eski kodsuz 400 gövdesinin üst kümesidir.
- */
-export const EXPENSE_REIMBURSEMENT_ERROR = {
-  NOT_FOUND: 'EXPENSE_REIMBURSEMENT_NOT_FOUND',
-  CANCELLED: 'EXPENSE_REIMBURSEMENT_CANCELLED',
-  NOT_APPROVED: 'EXPENSE_REIMBURSEMENT_NOT_APPROVED',
-  CURRENCY_MISMATCH: 'EXPENSE_REIMBURSEMENT_CURRENCY_MISMATCH',
-  CLIENT_MISMATCH: 'EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH',
-  /** FINAL R01 D05-1 — çok alacaklı dosyada büro masraf iadesi satırının alacaklısı seçilmemiş. */
-  CREDITOR_REQUIRED: 'EXPENSE_REIMBURSEMENT_CREDITOR_REQUIRED',
-  EXCEEDS_REMAINING: 'EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING',
-} as const;
-export type ExpenseReimbursementErrorCode = (typeof EXPENSE_REIMBURSEMENT_ERROR)[keyof typeof EXPENSE_REIMBURSEMENT_ERROR];
-
-/** Callers: DispositionPostingService.assertReimbursementTargetsBindable (recommend) ve post() iade doğrulaması. */
-function reimbursementRejection(code: ExpenseReimbursementErrorCode, message: string): BadRequestException {
-  return new BadRequestException({ statusCode: 400, error: 'Bad Request', code, message });
-}
 
 /** P4 OfficeApprovalRequest action sözleşmesi (disposition post onayı). */
 const APPROVAL_ACTION_CODE = 'COLLECTION_DISPOSITION_POST';
@@ -113,9 +86,6 @@ export class DispositionPostingService {
     private readonly financeRisk: FinanceRiskEngine = new FinanceRiskEngine(),
     private readonly approvalIntentBuilder: FinanceApprovalIntentBuilder = new FinanceApprovalIntentBuilder(),
     private readonly journalWriter: AccountingJournalWriterService = new AccountingJournalWriterService(prisma),
-    @Optional() private readonly workScope?: WorkScopePermissionService,
-    // F07 K11: kalanı iadeyle biten talebin bekleyen gönderim onayları aynı işlemde kapanır.
-    @Optional() private readonly sendApproval?: ExpenseSendApprovalService,
   ) {}
 
   /**
@@ -141,16 +111,6 @@ export class DispositionPostingService {
     await this.assertCollectionConfirmed(disp);
     const resolved = this.resolveLines(disp, dto?.lines ?? []);
     await this.assertCaseClientRoles(tenantId, disp.caseId, resolved);
-    // F06 R03 PR-4: iade satırının bağlandığı masraf talebi öneri anında da doğrulanır — onay isteği OLUŞMADAN önce
-    // (reddedilen öneri onay kuyruğuna düşmez). Bu ilk doğrulama kilitsizdir (geçersiz istek kilit almadan düşer); önerinin
-    // kararı aşağıda, ortak kilit altında yinelenen doğrulamadır (Y-56). Kesinleşme kararı post() içindedir.
-    // Önerenin masraf kapsamı dışındaki talep, olmayan taleple aynı yanıtı alır (ödeme ve mahsupla aynı kural). Yalnız önerende
-    // aranır: masrafı satıra o bağlar; onaylayan ve kesinleştiren satırı değiştiremez.
-    const reimbursedIds = this.reimbursedExpenseIds(resolved);
-    const expenseScope = reimbursedIds.length > 0
-      ? await actorExpenseScopeWhere(this.prisma, this.workScope, tenantId, actor.userId)
-      : null;
-    await this.assertReimbursementTargetsBindable(this.prisma, tenantId, disp, resolved, expenseScope);
 
     const riskInput = this.toRiskInput(tenantId, disp, resolved);
     const recommendRisk = this.financeRisk.evaluateCollectionDispositionRecommend(riskInput);
@@ -163,28 +123,19 @@ export class DispositionPostingService {
       riskEvaluation: postRisk,
     });
 
-    // FINAL R03 Y-56: ortak kalan kilidi → dağıtım satırı → yeniden doğrulama → onay talebi + satırlar + durum, TEK işlemde.
-    // İptal, ödeme, mahsup ve başka bir öneri aynı kilidi tutarak yazar: kilidi önce alan kazanır, öteki onun sonucunu okur.
-    // Reddedilen öneri onay talebi bırakmaz. Kilit sırası post() ile aynıdır (ortak kilit → dağıtım satırı). READ COMMITTED
-    // açıkça sabitlenir: kilit altındaki okuma, kilidi bırakan işlemin yazdığını görmek zorundadır.
-    const approval = await this.prisma.$transaction(async (tx) => {
-      await this.lockReimbursementTargets(tx, tenantId, disp, reimbursedIds);
-      const held = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "CollectionDisposition"
-        WHERE "id" = ${dispositionId} AND "tenantId" = ${tenantId} AND "status" = 'HELD_PENDING_DISTRIBUTION' FOR NO KEY UPDATE`;
-      if (held.length === 0) throw new ConflictException('Disposition eşzamanlı değişti (HELD değil); öneri uygulanmadı');
-      await this.assertReimbursementTargetsBindable(tx, tenantId, disp, resolved, expenseScope);
+    // P4 onay talebi: 4-goz (requester onaylayamaz). OfficeApproval risk motoru degil; REQUIRE_APPROVAL tuketicisidir.
+    const approval = await this.officeApproval.createPendingRequest({
+      tenantId,
+      actionCode: APPROVAL_ACTION_CODE,
+      targetType: APPROVAL_TARGET_TYPE,
+      targetRef: dispositionId,
+      requesterUserId: actor.userId,
+      savedIntent,
+      reason: this.approvalIntentBuilder.buildOfficeApprovalReason(postRisk),
+      idempotencyKey: `collection-disposition-recommend:${dispositionId}`,
+    });
 
-      // P4 onay talebi: 4-goz (requester onaylayamaz). OfficeApproval risk motoru degil; REQUIRE_APPROVAL tuketicisidir.
-      const approval = await this.officeApproval.createPendingRequestInTransaction({
-        tenantId,
-        actionCode: APPROVAL_ACTION_CODE,
-        targetType: APPROVAL_TARGET_TYPE,
-        targetRef: dispositionId,
-        requesterUserId: actor.userId,
-        savedIntent,
-        reason: this.approvalIntentBuilder.buildOfficeApprovalReason(postRisk),
-        idempotencyKey: `collection-disposition-recommend:${dispositionId}`,
-      }, tx);
+    await this.prisma.$transaction(async (tx) => {
       await tx.collectionDispositionLine.deleteMany({ where: { dispositionId } });
       for (const r of resolved) {
         await tx.collectionDispositionLine.create({
@@ -202,8 +153,7 @@ export class DispositionPostingService {
         },
       });
       if (upd.count === 0) throw new ConflictException('Disposition eşzamanlı değişti (HELD değil); öneri uygulanmadı');
-      return approval;
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+    });
 
     this.logger.log(`CollectionDisposition RECOMMENDED: ${dispositionId} (${resolved.length} satır, approval=${approval.id})`);
     return { recommended: true, dispositionId, lineCount: resolved.length, approvalRequestId: approval.id };
@@ -310,8 +260,6 @@ export class DispositionPostingService {
       actor?.userId ?? null,
     );
 
-    const messageScope = lines.some((l) => REIMBURSEMENT_TYPES.has(l.type)) ? await this.postExpenseMessageScope(tenantId, actor.userId) : null;
-
     await this.prisma.$transaction(async (tx) => {
       // B4+B10: YETKILI aktor kontrolu. Yukaridaki isApproverEligible yalniz UCUZ ERKEN-FAIL'dir; yetki
       // iptaliyle serilesen, VIEWER'i reddeden karar burada, ILK finansal yazimdan ONCE verilir.
@@ -322,8 +270,6 @@ export class DispositionPostingService {
       await this.assertCollectionConfirmedForUpdate(tx, disp, tenantId);
 
       let caseBalanceId: string | null = null;
-      // FINAL R03 K-EK-05: iade alan talebin bu işlemden önceki ve sonraki ortak kalanı (aynı talebe birden çok satır olabilir).
-      const reimbursed = new Map<string, { before: Prisma.Decimal; after: Prisma.Decimal }>();
       for (const l of lines) {
         // OFFSET_CLIENT_ADVANCE → bakiye etkisi YALNIZ BalanceLedger'dan (avans defteri; çift-sayım yok).
         // Yön CREDIT(+): borçlu tahsilatı müvekkilin avansladığı masrafı geri ödüyor → avans havuzuna para döner.
@@ -358,7 +304,7 @@ export class DispositionPostingService {
             where: { id: l.expenseRequestId, tenantId, caseId: disp.caseId },
             select: { clientId: true },
           });
-          if (!erForLock) throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.NOT_FOUND, `Reimbursement hedefi masraf bulunamadı/scope dışı (line ${l.id})`);
+          if (!erForLock) throw new BadRequestException(`Reimbursement hedefi masraf bulunamadı/scope dışı (line ${l.id})`);
           // ClientOffsetService (APPLY/REVERSAL) ile BİREBİR aynı key — computeExpenseRemaining üzerinde
           // eşzamanlı APPLY yarışını (over-apply) önler. Lock, authoritative okuma+hesaptan ÖNCE alınır.
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${clientOffsetLockKey(tenantId, erForLock.clientId, disp.currency)}))`;
@@ -366,37 +312,14 @@ export class DispositionPostingService {
             where: { id: l.expenseRequestId, tenantId, caseId: disp.caseId },
             select: { totalAmount: true, paidTotal: true, currency: true, status: true, expenseApprovalStatus: true, clientId: true },
           });
-          if (!er) throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.NOT_FOUND, `Reimbursement hedefi masraf bulunamadı/scope dışı (line ${l.id})`);
-          if (er.status === 'CANCELLED') throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CANCELLED, `Reimbursement hedefi masraf CANCELLED (line ${l.id})`);
-          if (er.expenseApprovalStatus !== 'APPROVED') throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.NOT_APPROVED, `Reimbursement hedefi masraf onaylı (APPROVED) değil (line ${l.id})`);
-          if ((er.currency ?? 'TRY') !== disp.currency) throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CURRENCY_MISMATCH, `Cross-currency reimbursement yasak (line ${l.id})`);
-          // F06 R03 PR-4 + FINAL R01 D05-1: alacaklı–müvekkil eşleşmesi HER iade satırında aranır (yetkili karar; kilit altında).
-          // Etkin alacaklısı olmayan satır kesinleşmez: çok alacaklı dosyada karardan önce onaylanmış alacaklısız firma satırı
-          // da burada kodlu 400 alır (satırlar onaydan sonra donuk olduğundan alacaklı burada tamamlanamaz / tahmin edilmez).
-          // Onaylanmış kayıttan yeniden öneri yolu yoktur; ileti tek açık yolu söyler (iptal → REVERSED, yeni tahsilat → yeni taslak).
-          const creditorCaseClientId = this.effectiveReimbursementCreditor(disp, l);
-          if (!creditorCaseClientId) {
-            throw l.type === CollectionDispositionLineType.FIRM_EXPENSE_REIMBURSEMENT
-              ? reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CREDITOR_REQUIRED, `Çok alacaklı dosyada büro masraf iadesi satırının alacaklısı seçilmemiş; dağıtım kesinleştirilemez. Onaylanmış dağıtım değiştirilemez: tahsilatın iptal edilip yeniden kaydedilmesi ve dağıtımın alacaklı seçilerek önerilmesi gerekir.`)
-              : reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CLIENT_MISMATCH, `Müvekkil masraf iadesi satırının alacaklısı yok (line ${l.id})`);
-          }
-          const creditor = await tx.caseClient.findFirst({
-            where: { id: creditorCaseClientId, caseId: disp.caseId, client: { tenantId } },
-            select: { clientId: true },
-          });
-          if (!creditor || creditor.clientId !== er.clientId) {
-            throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CLIENT_MISMATCH, `Masraf talebinin müvekkili iade satırının alacaklısıyla eşleşmiyor (line ${l.id})`);
-          }
+          if (!er) throw new BadRequestException(`Reimbursement hedefi masraf bulunamadı/scope dışı (line ${l.id})`);
+          if (er.status === 'CANCELLED') throw new BadRequestException(`Reimbursement hedefi masraf CANCELLED (line ${l.id})`);
+          if (er.expenseApprovalStatus !== 'APPROVED') throw new BadRequestException(`Reimbursement hedefi masraf onaylı (APPROVED) değil (line ${l.id})`);
+          if ((er.currency ?? 'TRY') !== disp.currency) throw new BadRequestException(`Cross-currency reimbursement yasak (line ${l.id})`);
           const remaining = await this.readService.computeExpenseRemaining(tx, tenantId, l.expenseRequestId, er.totalAmount, er.paidTotal);
           const reimbAmount = new Prisma.Decimal(l.amount);
           if (reimbAmount.gt(remaining)) {
-            // Y-81: kesinleştiren masrafı göremiyorsa ret aynıdır, kalan tutar yazılmaz.
-            const hidden = messageScope !== null
-              && (await tx.expenseRequest.count({ where: { AND: [{ id: l.expenseRequestId, tenantId }, messageScope] } })) === 0;
-            throw reimbursementRejection(
-              EXPENSE_REIMBURSEMENT_ERROR.EXCEEDS_REMAINING,
-              `Reimbursement tutarı (${reimbAmount.toString()}) masraf kalanını${hidden ? '' : ` (${remaining.toString()})`} aşamaz (line ${l.id})`,
-            );
+            throw new BadRequestException(`Reimbursement tutarı (${reimbAmount.toString()}) masraf kalanını (${remaining.toString()}) aşamaz (line ${l.id})`);
           }
           const application = await tx.collectionDispositionExpenseApplication.create({
             data: {
@@ -432,10 +355,6 @@ export class DispositionPostingService {
             clientId: er.clientId,
             application,
           });
-          reimbursed.set(l.expenseRequestId, {
-            before: reimbursed.get(l.expenseRequestId)?.before ?? remaining,
-            after: remaining.minus(reimbAmount),
-          });
         }
       }
       const upd = await tx.collectionDisposition.updateMany({
@@ -449,15 +368,6 @@ export class DispositionPostingService {
         if (!write.ok) {
           throw new ConflictException('Accounting journal write failed: ' + write.errors.map((error) => error.code).join(', '));
         }
-      }
-
-      // FINAL R03 K-EK-05: iade kalanı bitirdiyse talebin açık görevleri kapanır (talep "ödendi" yazılmaz). Talep ve görev
-      // satırları EN SON ve talep kimliği sırasıyla kilitlenir.
-      for (const [expenseRequestId, { before, after }] of [...reimbursed].sort(([a], [b]) => (a < b ? -1 : 1))) {
-        await syncExpenseTasksWithRemaining(tx, tenantId, {
-          expenseRequestId, remainingBefore: before, remainingAfter: after, producer: 'EXPENSE_REIMBURSEMENT',
-        });
-        await closeSettledExpenseApprovals(tx, this.sendApproval, tenantId, actor.userId!, expenseRequestId, after);
       }
     });
 
@@ -781,21 +691,11 @@ export class DispositionPostingService {
    * KILIT SIRASI (dongusel bekleme analizi — yalniz asagida SAYILAN yollar icin):
    *   post()                    : Collection(row) -> clientOffset(advisory, reimb. satiri varsa)
    *                               -> CollectionDisposition(row, CAS) -> journal
-   *                               -> ExpenseRequest(row) -> Task(row)  [yalniz iade kalani bitirdiyse]
    *   CollectionCancelExecutor  : Collection(row) -> ledger/journal        [clientOffset/disposition ALMAZ]
-   *   recommend()               : clientOffset(advisory, iade satiri varsa) -> CollectionDisposition(row)
-   *                               -> onay talebi + satirlar             [Collection/ExpenseRequest(row) ALMAZ]
    *   Reversal PRE-POST (CAS)   : CollectionDisposition(row, tek-ifade)    [Collection/clientOffset ALMAZ]
    *   Reversal POSTED yolu      : journal storno -> CollectionDisposition(row, marker)
    *                               -> clientOffset(advisory, createReimbursementReversals)
-   *                               -> ExpenseRequest(row) -> Task(row)  [yalniz kalan yeniden acildiysa]
    *   ClientOffsetService       : clientOffset -> payout                   [Collection ALMAZ]
-   *                               -> ExpenseRequest(row) -> Task(row)  [yalniz kalan bittiyse / yeniden acildiysa]
-   *   ExpenseRequestService     : clientOffset -> ExpenseRequest(row) -> CaseBalance(row) / Task(row)
-   *                               (odeme, iptal, odeme ters kaydi)       [Collection/disposition ALMAZ]
-   *
-   * ExpenseRequest ve Task satirlari her yolda clientOffset'ten SONRA ve en son alinir (gorev adimi:
-   * expense-task-link.ts, syncExpenseTasksWithRemaining); bu iki satiri tutan hicbir yol clientOffset istemez.
    *
    * DIKKAT: post() ile Reversal POSTED yolu, clientOffset ve CollectionDisposition ciftini
    * TERS sirada alir (post: clientOffset->disposition; POSTED yolu: disposition->clientOffset).
@@ -898,17 +798,12 @@ export class DispositionPostingService {
         if (CLIENT_ATTRIBUTED.has(ln.type) && !caseClientId) {
           throw new BadRequestException(`Satır ${i}: çoklu-alacaklı (CLUSTER) ${ln.type} için caseClientId zorunlu`);
         }
-        // FINAL R01 D05-1: alacaklısız büro masraf iadesi satırında müvekkil eşleşmesi sınanamaz (masraf dosyadaki herhangi
-        // bir müvekkilin olabilir) → alacaklı zorunlu. Tek alacaklı kapsamında etkin alacaklı dağıtımınkidir; kural orada yok.
-        if (ln.type === CollectionDispositionLineType.FIRM_EXPENSE_REIMBURSEMENT && !caseClientId) {
-          throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CREDITOR_REQUIRED, `Satır ${i}: çok alacaklı dosyada büro masraf iadesi için alacaklı seçilmelidir`);
-        }
       }
       // FAZ-1b: reimbursement satırı bir ExpenseRequest'i kapatır → expenseRequestId ZORUNLU (1:1 binding;
       // hedef ExpenseRequest tam doğrulaması post()'ta finansal anda yapılır: APPROVED + remaining + currency).
       let expenseRequestId: string | null = ln.expenseRequestId ?? null;
       if (REIMBURSEMENT_TYPES.has(ln.type)) {
-        if (typeof expenseRequestId !== 'string' || !expenseRequestId.trim()) {
+        if (!expenseRequestId) {
           throw new BadRequestException(`Satır ${i}: ${ln.type} için expenseRequestId zorunlu (kapatılan masraf)`);
         }
       } else {
@@ -922,135 +817,6 @@ export class DispositionPostingService {
       );
     }
     return resolved;
-  }
-
-  /**
-   * F06 R03 PR-4 — iade satırının ETKİN alacaklısı: SINGLE_CASE_CLIENT kapsamında dağıtımın `caseClientId`'si; CLUSTER
-   * kapsamında satırın `caseClientId`'si (null yalnız D05-1'den önce yazılmış alacaklısız firma satırında; kesinleşmez).
-   * Callers: assertReimbursementTargetsBindable (recommend), post() iade doğrulaması.
-   */
-  private effectiveReimbursementCreditor(
-    disp: { beneficiaryScope: string; caseClientId: string | null },
-    line: { caseClientId?: string | null },
-  ): string | null {
-    // Tek alacaklı kapsamında etkin alacaklı HER ZAMAN dağıtımın alacaklısıdır: satırdaki başka bir alacaklı kimliği
-    // (firma satırında resolveLines satırın değerini korur) eşleşmeyi başka müvekkile kaydıramaz.
-    if (disp.beneficiaryScope === 'SINGLE_CASE_CLIENT') return disp.caseClientId ?? line.caseClientId ?? null;
-    return line.caseClientId ?? null;
-  }
-
-  /** Öneride iade satırı bağlanan talepler (yinelenmeden). Caller: recommend(). */
-  private reimbursedExpenseIds(resolved: ResolvedLine[]): string[] {
-    return [...new Set(resolved.filter((line) => REIMBURSEMENT_TYPES.has(line.type)).map((line) => line.expenseRequestId as string))];
-  }
-
-  /**
-   * FINAL R03 Y-56 — önerinin hedef masraf taleplerini post(), mahsup, ödeme ve iptal ile BİREBİR aynı ortak kilitle kilitler
-   * (birden çok müvekkil varsa anahtar sırasıyla). Kilit beklenirken talebin müvekkili değiştiyse tutulan kilit yanlıştır → 409.
-   * Caller: recommend().
-   */
-  private async lockReimbursementTargets(
-    tx: Prisma.TransactionClient, tenantId: string, disp: { caseId: string; currency: string }, expenseRequestIds: string[],
-  ): Promise<void> {
-    if (expenseRequestIds.length === 0) return;
-    const keys = async () => [...new Set((await tx.expenseRequest.findMany({
-      where: { id: { in: expenseRequestIds }, tenantId, caseId: disp.caseId }, select: { clientId: true },
-    })).map((request) => clientOffsetLockKey(tenantId, request.clientId, disp.currency)))].sort();
-    const locked = await keys();
-    for (const key of locked) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
-    if ((await keys()).some((key) => !locked.includes(key))) {
-      throw new ConflictException({ code: 'EXPENSE_REMAINING_LOCK_TARGET_CHANGED', message: 'Masraf talebinin müvekkili işlem sırasında değişti; işlemi yeniden deneyin' });
-    }
-  }
-
-  /**
-   * F06 R03 PR-4 — öneri anı iade doğrulaması (onay isteği oluşmadan ÖNCE). Her iade satırının masraf talebi: bu büroda ve bu
-   * dosyada var; iptal değil; APPROVED; para birimi dağıtımınkiyle aynı; müvekkili satırın etkin alacaklısının müvekkili;
-   * aynı talebe bağlanan satırların TOPLAMI ≤ kalan (kalan = ClientSettlementReadService.computeExpenseRemaining, post() ile
-   * aynı hesap). recommend() iki kez çağırır: kilit almadan erken ret için ve ortak kilit altında önerinin kararı için (Y-56).
-   * Kesinleşme kararı post() içinde ortak kilit altında yeniden verilir.
-   * Callers: recommend().
-   */
-  private async assertReimbursementTargetsBindable(
-    db: Prisma.TransactionClient,
-    tenantId: string,
-    disp: { id: string; caseId: string; currency: string; beneficiaryScope: string; caseClientId: string | null },
-    resolved: ResolvedLine[],
-    scope: Prisma.ExpenseRequestWhereInput | null,
-  ): Promise<void> {
-    const reimbursements = resolved
-      .map((line, index) => ({ line, index }))
-      .filter(({ line }) => REIMBURSEMENT_TYPES.has(line.type));
-    if (reimbursements.length === 0) return;
-
-    const expenseRequestIds = this.reimbursedExpenseIds(resolved);
-    const requests = await db.expenseRequest.findMany({
-      where: { id: { in: expenseRequestIds }, tenantId, caseId: disp.caseId, ...(scope ? { AND: [scope] } : {}) },
-      select: { id: true, totalAmount: true, paidTotal: true, currency: true, status: true, expenseApprovalStatus: true, clientId: true },
-    });
-    const requestById = new Map(requests.map((request) => [request.id, request]));
-
-    const creditorIds = [...new Set(
-      reimbursements.map(({ line }) => this.effectiveReimbursementCreditor(disp, line)).filter((id): id is string => !!id),
-    )];
-    const creditors = creditorIds.length === 0
-      ? []
-      : await db.caseClient.findMany({
-          where: { id: { in: creditorIds }, caseId: disp.caseId, client: { tenantId } },
-          select: { id: true, clientId: true },
-        });
-    const clientIdByCreditor = new Map(creditors.map((creditor) => [creditor.id, creditor.clientId]));
-
-    const requestedByExpense = new Map<string, Prisma.Decimal>();
-    for (const { line, index } of reimbursements) {
-      const expenseRequestId = line.expenseRequestId as string;
-      const request = requestById.get(expenseRequestId);
-      if (!request) {
-        throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.NOT_FOUND, `Satır ${index}: masraf talebi bulunamadı ya da bu dosyanın kapsamı dışında`);
-      }
-      if (request.status === 'CANCELLED') {
-        throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CANCELLED, `Satır ${index}: iptal edilmiş masraf talebi iade satırına bağlanamaz`);
-      }
-      if (request.expenseApprovalStatus !== 'APPROVED') {
-        throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.NOT_APPROVED, `Satır ${index}: masraf talebi dağıtım için onaylı (APPROVED) değil`);
-      }
-      if ((request.currency ?? 'TRY') !== disp.currency) {
-        throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CURRENCY_MISMATCH, `Satır ${index}: masraf talebinin para birimi dağıtımın para birimiyle (${disp.currency}) aynı olmalı`);
-      }
-      // Eşleşme her iade satırında aranır; alacaklısı olmayan satırda sessizce atlanmaz (CLUSTER'da alacaklı zorunluluğu:
-      // resolveLines, D05-1).
-      const creditorId = this.effectiveReimbursementCreditor(disp, line);
-      if (!creditorId || clientIdByCreditor.get(creditorId) !== request.clientId) {
-        throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.CLIENT_MISMATCH, `Satır ${index}: masraf talebinin müvekkili satırın alacaklısıyla eşleşmiyor`);
-      }
-      requestedByExpense.set(expenseRequestId, (requestedByExpense.get(expenseRequestId) ?? new Prisma.Decimal(0)).plus(line.amount));
-    }
-
-    // Post edilmemiş başka açık dağıtımların aynı talebe ayırdığı tutar kalandan düşülür (aynı kalan iki kez önerilmesin).
-    const reservedByExpense = await sumOpenReimbursementReservations(db, tenantId, [...requestedByExpense.keys()], disp.id);
-    for (const [expenseRequestId, requested] of requestedByExpense) {
-      const request = requestById.get(expenseRequestId)!;
-      const actualRemaining = await this.readService.computeExpenseRemaining(db, tenantId, expenseRequestId, request.totalAmount, request.paidTotal);
-      const remaining = Prisma.Decimal.max(0, actualRemaining.minus(reservedByExpense.get(expenseRequestId) ?? 0));
-      if (requested.gt(remaining)) {
-        throw reimbursementRejection(
-          EXPENSE_REIMBURSEMENT_ERROR.EXCEEDS_REMAINING,
-          `İade tutarı (${requested.toString()}) masraf talebinin kalanını (${remaining.toString()}) aşamaz`,
-        );
-      }
-    }
-  }
-
-  /**
-   * Y-81 — kesinleştirmenin ret iletisinde kalan tutar yazılabilir mi? `null` = hepsi görünür (bayrak kapalı → sorgu yok). Kapsam
-   * çözülemezse hiçbiri görünmez sayılır (kısıtlayıcı yön); kesinleştirme kararı ve kaydı bundan etkilenmez.
-   */
-  private async postExpenseMessageScope(tenantId: string, actorUserId: string): Promise<Prisma.ExpenseRequestWhereInput | null> {
-    try {
-      return await actorExpenseScopeWhere(this.prisma, this.workScope, tenantId, actorUserId);
-    } catch {
-      return { id: { in: [] } };
-    }
   }
 
   /** Her caseClientId BU case'in eligible alacaklısı (ALACAKLI/ORTAK_ALACAKLI) olmalı; yabancı/uygunsuz rol reddedilir. */

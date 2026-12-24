@@ -17,7 +17,6 @@ import {
   ShieldAlert,
   UserRound,
 } from 'lucide-react';
-import { clientSignalText } from './client-operating-texts';
 import { api, type ClientActionCatalogItem, type ClientOperatingSnapshot, type ClientWorkspaceCreateAndDeliverResult, type ClientWorkspaceDocumentRequestCode, type ClientWorkspaceDocumentRequestResult, type ClientWorkspacePoaReminderResult, type ClientWorkspaceTemplateNotificationCode, type ClientWorkspaceTemplateNotificationResult, type CreateClientWorkspaceIntakeLinkInput, type CreateIntakeLinkResult, type IntakeFieldCategory } from '@/lib/api';
 
 interface ClientActionsTabProps {
@@ -154,13 +153,7 @@ function retryAsNewSignalDetail(signal: ClientOperatingSnapshot['signals'][numbe
 
 function retryAsNewFormNotice(signal: ClientOperatingSnapshot['signals'][number]) {
   const prefix = signal.key === 'intake.delivery_stuck' ? 'Önceki gönderim tamamlanmadan kaldı.' : 'Önceki gönderim başarısız oldu.';
-  return `${prefix} Yeni bir intake bağlantısı oluşturulacak ve yeni e-posta gönderimi denenecek. ${oldLinkNotice(signal)}`;
-}
-
-/** K-EK-16: kesin gönderilemeyen e-postanın linki sunucuda iptal edilmiştir; belirsiz sonuçta link etkin kalır. */
-function oldLinkNotice(signal: ClientOperatingSnapshot['signals'][number]) {
-  if (signal.key === 'intake.delivery_stuck') return 'Eski link otomatik iptal edilmez.';
-  return 'E-posta kesin gönderilemediyse eski link iptal edilmiştir; sonuç belirsizse eski link etkin kalır.';
+  return `${prefix} Yeni bir intake bağlantısı oluşturulacak ve yeni e-posta gönderimi denenecek. Eski link otomatik iptal edilmez.`;
 }
 function disabledText(item: ClientActionCatalogItem) {
   return item.disabledReason || item.requiredState || 'Bu işlem sonraki fazda açılacak.';
@@ -280,16 +273,15 @@ export function ClientActionsTab({ clientId, onNavigateActivity }: ClientActions
         <div className="space-y-2">
           {snapshot.signals.map((signal) => {
             const retrySignal = isRetryAsNewSignal(signal);
-            const text = clientSignalText(signal, snapshot.contact.missingFields);
             return (
               <div key={`${signal.key}-${signal.target.caseId ?? 'client'}`} className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-sm ${severityClass(signal.severity)}`}>
                 <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
                 <div className="min-w-0 flex-1">
-                  <p className="font-medium">{text.label}</p>
-                  <p className="text-xs opacity-80">{text.description}</p>
+                  <p className="font-medium">{signal.label}</p>
+                  <p className="text-xs opacity-80">{signal.description}</p>
                   {retrySignal && (
                     <div className="mt-2 space-y-2">
-                      <p className="text-xs opacity-90">{retryAsNewSignalDetail(signal)} {oldLinkNotice(signal)}</p>
+                      <p className="text-xs opacity-90">{retryAsNewSignalDetail(signal)} Eski link otomatik iptal edilmez.</p>
                       <button
                         type="button"
                         disabled={!retryActionAvailable}
@@ -347,14 +339,9 @@ function endOfDayIso(dateStr: string): string {
 
 function deliveryStatusText(result: ClientWorkspaceCreateAndDeliverResult) {
   if (result.delivery.status === 'sent') return 'Link oluşturuldu ve e-posta gönderildi.';
-  if (result.delivery.status === 'failed') {
-    // K-EK-16: e-posta kesin gönderilemediyse sunucu linki iptal eder; belirsiz sonuçta (F08 K8) link etkin kalır.
-    return result.link.status === 'REVOKED'
-      ? 'E-posta gönderilemedi; oluşturulan link iptal edildi. Müvekkilin e-posta adresini ve büronun e-posta ayarlarını kontrol edip yeni link oluşturun.'
-      : 'Link oluşturuldu; e-posta gönderimi doğrulanamadı. Yeniden göndermeden önce müvekkille teyit edin.';
-  }
+  if (result.delivery.status === 'failed') return 'Link oluşturuldu ancak e-posta gonderilemedi.';
   if (result.delivery.status === 'sending') return 'Link oluşturuldu; e-posta gönderimi işleniyor.';
-  return 'Link oluşturuldu; e-posta gönderimi bekliyor.';
+  return 'Link oluşturuldu; e-posta gonderimi bekliyor.';
 }
 
 function deliveryStatusClass(status: ClientWorkspaceCreateAndDeliverResult['delivery']['status']) {
@@ -378,7 +365,7 @@ function poaReminderStatusClass(status: ClientWorkspacePoaReminderResult['status
 
 function templateNotificationStatusText(result: ClientWorkspaceTemplateNotificationResult) {
   if (result.status === 'sent') return 'Sablon bildirimi gonderildi.';
-  if (result.status === 'skipped') return 'Bu işlemde yeni şablon bildirimi gönderilmedi; önceki gönderimin sonucu burada doğrulanmıyor. Bildirim geçmişini kontrol edin.';
+  if (result.status === 'skipped') return 'Bu sablon bildirimi daha once gonderildigi icin tekrar gonderilmedi.';
   return 'Sablon bildirimi gonderilemedi.';
 }
 
@@ -390,7 +377,7 @@ function templateNotificationStatusClass(status: ClientWorkspaceTemplateNotifica
 
 function documentRequestStatusText(result: ClientWorkspaceDocumentRequestResult) {
   if (result.status === 'sent') return 'Belge talebi gonderildi.';
-  if (result.status === 'skipped') return 'Bu işlemde yeni belge talebi gönderilmedi; önceki talebin sonucu burada doğrulanmıyor. Bildirim geçmişini kontrol edin.';
+  if (result.status === 'skipped') return 'Bu belge talebi daha once islendigi icin tekrar gonderilmedi.';
   return 'Belge talebi gonderilemedi.';
 }
 

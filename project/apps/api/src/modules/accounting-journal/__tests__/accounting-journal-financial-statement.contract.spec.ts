@@ -110,18 +110,18 @@ describe('ACCT-5A Financial Statement read contract', () => {
         caseClientId: 'case-client-1',
       },
     });
-    expect((readRequest as Record<string, unknown>).tenantIdOverride).toBeUndefined();
-    expect((readRequest as Record<string, unknown>).queryTenantId).toBeUndefined();
+    expect(Reflect.get(readRequest, 'tenantIdOverride')).toBeUndefined();
+    expect(Reflect.get(readRequest, 'queryTenantId')).toBeUndefined();
   });
 
   it('keeps the response as a reporting statement surface, not a Trial Balance diagnostic contract', () => {
     expect(report.surface).toBe('FINANCIAL_STATEMENT');
     expect(report.sourceBasis).toBe('JOURNAL_DERIVED_PROJECTION');
     expect(report.reconciliation.trialBalanceEvidenceStatus).toBe('BALANCED');
-    expect((report as Record<string, unknown>).rows).toBeUndefined();
-    expect((report as Record<string, unknown>).totals).toBeUndefined();
-    expect((report as Record<string, unknown>).diagnostics).toBeUndefined();
-    expect((report as Record<string, unknown>).sourceBreakdown).toBeUndefined();
+    expect(Reflect.get(report, 'rows')).toBeUndefined();
+    expect(Reflect.get(report, 'totals')).toBeUndefined();
+    expect(Reflect.get(report, 'diagnostics')).toBeUndefined();
+    expect(Reflect.get(report, 'sourceBreakdown')).toBeUndefined();
   });
 
   it('keeps currency explicit and forbids silent FX conversion fields', () => {
@@ -129,8 +129,8 @@ describe('ACCT-5A Financial Statement read contract', () => {
     expect(report.opening.currency).toBe(report.currency);
     expect(report.closing.currency).toBe(report.currency);
     expect(report.movements.every((movement) => movement.currency === report.currency)).toBe(true);
-    expect((report as Record<string, unknown>).reportingCurrency).toBeUndefined();
-    expect((report as Record<string, unknown>).fxRate).toBeUndefined();
+    expect(Reflect.get(report, 'reportingCurrency')).toBeUndefined();
+    expect(Reflect.get(report, 'fxRate')).toBeUndefined();
   });
 
   it('does not expose writer, raw journal, legal ledger, or TBK100 internals in the read contract', () => {

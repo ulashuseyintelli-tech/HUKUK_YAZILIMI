@@ -24,9 +24,6 @@ export interface CreateNotificationDto {
   metadata?: any;
 }
 
-/** Dosyanın çağırana görünüp görünmediği; bayrak kapalıyken verilmez. */
-type CaseVisibility = (caseId: string) => Promise<boolean>;
-
 @Injectable()
 export class NotificationService {
   private readonly logger = new Logger(NotificationService.name);
@@ -43,13 +40,12 @@ export class NotificationService {
   }
 
   // Tenant guard: notification'ın (doğrudan ya da bağlı case üzerinden) çağıran tenant'a ait olduğunu doğrula.
-  // K-EK-09: dosyaya bağlı bildirim ayrıca dosya kapsamı ister (kapsam dışı = var olmayan, aynı 404); dosyasız büro bildirimi mevcut yetkisinde kalır.
-  private async assertNotificationOwnership(tenantId: string, notificationId: string, caseVisibility?: CaseVisibility): Promise<void> {
+  private async assertNotificationOwnership(tenantId: string, notificationId: string): Promise<void> {
     const exists = await this.prisma.notificationQueue.findFirst({
       where: { id: notificationId, OR: [{ tenantId }, { case: { tenantId } }] },
-      select: { id: true, caseId: true },
+      select: { id: true },
     });
-    if (!exists || (exists.caseId && caseVisibility && !(await caseVisibility(exists.caseId)))) throw new NotFoundException("Notification not found");
+    if (!exists) throw new NotFoundException("Notification not found");
   }
 
   // Tebligat oluştur
@@ -130,10 +126,9 @@ export class NotificationService {
     tenantId: string,
     notificationId: string,
     status: NotificationStatus,
-    details?: { deliveredAt?: Date; responseAt?: Date; errorMessage?: string },
-    caseVisibility?: CaseVisibility
+    details?: { deliveredAt?: Date; responseAt?: Date; errorMessage?: string }
   ) {
-    await this.assertNotificationOwnership(tenantId, notificationId, caseVisibility);
+    await this.assertNotificationOwnership(tenantId, notificationId);
 
     const notification = await this.prisma.notificationQueue.update({
       where: { id: notificationId },
@@ -168,8 +163,8 @@ export class NotificationService {
   }
 
   // E-Tebligat kontrolü
-  async checkETebligatStatus(tenantId: string, notificationId: string, caseVisibility?: CaseVisibility) {
-    await this.assertNotificationOwnership(tenantId, notificationId, caseVisibility);
+  async checkETebligatStatus(tenantId: string, notificationId: string) {
+    await this.assertNotificationOwnership(tenantId, notificationId);
 
     const notification = await this.prisma.notificationQueue.findUnique({
       where: { id: notificationId },

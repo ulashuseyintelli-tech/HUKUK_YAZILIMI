@@ -1,26 +1,19 @@
 import { limited } from '../../common/f03-boundary';
 import { buildMonthlyStatementDedupeKey, identifyMonthlyStatementPeriod } from '../client-statement/client-statement-monthly-period';
 import { assertClientObjectScope } from '../client/client-object-scope';
-import { Injectable, Logger, BadRequestException, NotFoundException, ForbiddenException, Optional, ServiceUnavailableException } from "@nestjs/common";
+import { Injectable, Logger, BadRequestException, NotFoundException, ForbiddenException, Optional } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import { looseCaseIdWhere } from "../case/case-view-scope.service";
-import { DEBTOR_RECORD_NOT_FOUND, writableDebtorWhere } from "../debtor/debtor-case-view-scope.guard";
 import { PrismaService } from "../../prisma/prisma.service";
 import { OfficeService } from "../office/office.service";
 import { fetchWithTimeout } from "../../common/fetch-with-timeout.util";
 import { maskEmail, maskPhone } from "../../common/pii-mask.util";
 import * as nodemailer from "nodemailer";
-import { isOutboundMessagingDisabled, missingEmailProviderSettings, OUTBOUND_DISABLED_REASON, OUTBOUND_MESSAGING_DISABLED } from '../notification/outbound-messaging-switch';
-import { EMAIL_TEMPORARILY_UNAVAILABLE, SMTP_TEMPORARILY_UNAVAILABLE_REASON, SmtpDelivery } from '../notification/smtp-delivery';
 import { clientEmailRecipient } from './client-email-recipient';
-import { CLIENT_INACTIVE, CLIENT_INACTIVE_REASON } from './inactive-client';
 import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-send-approval.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isClientObjectInScope } from '../client/client-object-scope';
-import { CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS, CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES, hasOtherPeriodDelivery, type StatementDeliveryGuard } from '../client-statement/client-statement-delivery-ledger.contract';
-
-const BULK_DELIVERY_UNCERTAIN_MESSAGE =
-  'E-postanın gönderildiği doğrulanamadı; iletilmiş olabilir. Yeniden göndermeden önce alıcıyla teyit edin.';
+import { CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS, CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES, type StatementDeliveryGuard } from '../client-statement/client-statement-delivery-ledger.contract';
 
 interface PoaRecentDeliveryOverviewRow {
   id: string;
@@ -418,9 +411,7 @@ export class ClientNotificationService {
     const last24hFailed = sumGroup(cnStatusGroups as any, "status", "FAILED");
     const last24hPending = sumGroup(cnStatusGroups as any, "status", "PENDING");
     const last24hEscalationSent = sumGroup(escDeliveryGroups as any, "deliveryStatus", "SENT");
-    // Teslimi doğrulanamayan (UNCERTAIN) eskalasyon "gönderildi" değildir; dikkat isteyen sayıma girer.
-    const last24hEscalationFailed =
-      sumGroup(escDeliveryGroups as any, "deliveryStatus", "FAILED") + sumGroup(escDeliveryGroups as any, "deliveryStatus", "UNCERTAIN");
+    const last24hEscalationFailed = sumGroup(escDeliveryGroups as any, "deliveryStatus", "FAILED");
 
     const poaExpiry = {
       pending: sumGroup(poaStatusGroups as any, "status", "PENDING"),
@@ -558,13 +549,9 @@ export class ClientNotificationService {
 
     const monthlyDeliveries = [];
     if (!limited && this.prisma.clientStatementDeliveryLedger) {
-      const select = { statementId: true, clientId: true, periodKey: true, dedupeKey: true, status: true, attempts: true, nextRetryAt: true, reservedAt: true, updatedAt: true,
-        sentAt: true, recipientEmail: true, statement: { select: { tenantId: true, clientId: true, periodStart: true, periodEnd: true, status: true, caseId: true } },
-        client: { select: { isActive: true, email: true, contacts: true, displayName: true, firstName: true, lastName: true, companyName: true } } } satisfies Prisma.ClientStatementDeliveryLedgerSelect;
-      const recent = await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId }, orderBy: { updatedAt: 'desc' }, take: 20, select });
-      // F07 K14: yeni gönderilenler listeyi doldurunca, elle yeniden açılabilecek başarısız teslim ekrandan düşmez.
-      const rows = [...recent, ...await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId, status: 'FAILED', statement: { status: 'ACTIVE' },
-        statementId: { notIn: recent.map(row => row.statementId) } }, orderBy: { updatedAt: 'desc' }, take: 50, select })];
+      const rows = await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId }, orderBy: { updatedAt: 'desc' }, take: 20,
+        select: { statementId: true, clientId: true, periodKey: true, dedupeKey: true, status: true, attempts: true, nextRetryAt: true, reservedAt: true, updatedAt: true,
+          sentAt: true, recipientEmail: true, statement: { select: { tenantId: true, clientId: true, periodStart: true, periodEnd: true, status: true, caseId: true } }, client: { select: { isActive: true, email: true, contacts: true } } } });
       const eligible = !!actorUserId && !!this.officeApproval && await this.officeApproval.isApproverEligible(actorUserId, tenantId);
       for (const row of rows) {
         const notifications = await this.prisma.clientNotification.findMany({ where: { tenantId, dedupeKey: row.dedupeKey }, take: 2,
@@ -572,49 +559,29 @@ export class ClientNotificationService {
         const n = notifications.length === 1 ? notifications[0] : null;
         const valid = n && n.caseId === null && (n.status === 'SENT' || n.deliveredAt === null) && n.clientId === row.clientId && n.channel === 'EMAIL' && n.type === 'STATEMENT_READY' &&
           ['SENT', 'FAILED', 'PENDING'].includes(n.status) && ((n.status === 'SENT') === (n.sentAt !== null));
-        const address = clientEmailRecipient(row.client)?.trim().toLowerCase();
-        const recipient = address?.includes('@') ? address : null, sameRecipient = recipient === row.recipientEmail;
+        const recipient = clientEmailRecipient(row.client)?.trim().toLowerCase();
         const period = identifyMonthlyStatementPeriod(row.statement.periodStart, row.statement.periodEnd);
         const matching = period?.periodKey === row.periodKey && row.statement.tenantId === tenantId && row.statement.clientId === row.clientId &&
           row.dedupeKey === buildMonthlyStatementDedupeKey(row.statementId, row.periodKey) &&
           (row.status === 'SENT') === !!row.sentAt &&
           await this.prisma.clientStatementDeliveryLedger.count({ where: { tenantId, statementId: row.statementId } }) === 1;
-        let state = !matching || !row.client.isActive || row.statement.status !== 'ACTIVE' || row.statement.caseId ? 'RECONCILIATION_REQUIRED'
+        const state = !matching || !row.client.isActive || row.statement.status !== 'ACTIVE' || row.statement.caseId || recipient !== row.recipientEmail ? 'RECONCILIATION_REQUIRED'
           : notifications.length > 1 || (n && !valid) ? 'RECONCILIATION_REQUIRED'
           : n?.status === 'PENDING' ? 'RECONCILIATION_REQUIRED'
           : n?.status === 'SENT' ? (row.status === 'SENT' ? 'SENT' : 'RECONCILE_SENT')
           : row.status === 'SENT' ? 'RECONCILIATION_REQUIRED'
-          : row.status === 'PENDING' ? (row.reservedAt && row.reservedAt.getTime() >= now.getTime() - CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES * 60_000 ? 'IN_PROGRESS' : 'RECONCILIATION_REQUIRED')
-          // Buradan sonrası kesin gönderilmemiş (FAILED) teslimdir. F07 K14: RETRY_* dışındakiler kapalıdır.
-          : !recipient ? 'RECIPIENT_MISSING'
-          : !sameRecipient ? 'RECIPIENT_CHANGED'
           : row.attempts >= CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS ? 'EXHAUSTED'
-          : !n ? 'NOT_STARTED'
-          : !row.nextRetryAt ? 'REOPEN_FAILED'
-          : row.nextRetryAt > now ? 'RETRY_NOT_DUE' : 'RETRY_ELIGIBLE';
-        let reopenable = ['RECIPIENT_CHANGED', 'EXHAUSTED', 'NOT_STARTED', 'REOPEN_FAILED'].includes(state);
-        if (reopenable && await hasOtherPeriodDelivery(this.prisma, { tenantId, clientId: row.clientId, periodKey: row.periodKey, dedupeKey: row.dedupeKey })) {
-          state = 'PERIOD_DELIVERY_EXISTS'; reopenable = false;
-        }
+          : row.status === 'PENDING' && row.reservedAt && row.reservedAt.getTime() >= now.getTime() - CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES * 60_000 ? 'IN_PROGRESS'
+          : row.status !== 'FAILED' || n?.status !== 'FAILED' ? 'RECONCILIATION_REQUIRED'
+          : row.nextRetryAt && row.nextRetryAt > now ? 'RETRY_NOT_DUE' : 'RETRY_ELIGIBLE';
         const related = eligible && await isClientObjectInScope(this.prisma, tenantId, actorUserId, row.clientId);
-        const actionable = process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY === 'true' && !!related;
         monthlyDeliveries.push({ statementId: row.statementId, periodKey: row.periodKey, attempts: row.attempts,
-          // Eylemin kime ait olduğu görünsün; ad yalnız müvekkile bağlı yetkiliye, adres hiç kimseye verilmez.
-          clientName: related ? displayNameOf(row.client) : null,
-          state, nextRetryAt: row.nextRetryAt?.toISOString() ?? null,
-          canRecover: actionable && sameRecipient && ['RETRY_ELIGIBLE', 'RECONCILE_SENT'].includes(state),
-          // Gönderildiği kanıtlı ama alıcısı değişmiş teslim de yalnız bu uçtan (göndermeden) uzlaştırılır.
-          canReopen: actionable && (reopenable || (state === 'RECONCILE_SENT' && !!recipient && !sameRecipient)) });
+          state, nextRetryAt: row.nextRetryAt?.toISOString() ?? null, canRecover: process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY === 'true' && !!related && ['RETRY_ELIGIBLE', 'RECONCILE_SENT'].includes(state) });
       }
     }
     return {
       generatedAt: now.toISOString(),
       ...(!limited && this.prisma.clientStatementDeliveryLedger ? { monthlyDeliveries } : {}),
-      // K-EK-23: kurulum düzeyi durum (büro ayarından bağımsız). Yalnız iki evet/hayır; ayar adı ya da değeri verilmez.
-      outbound: {
-        disabled: isOutboundMessagingDisabled(),
-        systemEmailConfigured: missingEmailProviderSettings((key) => process.env[key]).length === 0,
-      },
       channels,
       engines,
       stats: {
@@ -651,21 +618,11 @@ export class ClientNotificationService {
   }
 
   /** @remarks Called by ClientNotificationController.sendBulkEmail after its action gate. */
-  async sendBulkEmailForActor(
-    tenantId: string,
-    userId: string,
-    data: Parameters<ClientNotificationService['sendBulkEmail']>[2],
-    visibleCase?: () => Promise<Prisma.CaseWhereInput | undefined>,
-  ) {
+  async sendBulkEmailForActor(tenantId: string, userId: string, data: Parameters<ClientNotificationService['sendBulkEmail']>[2]) {
     // Authorize the whole Client batch BEFORE any provider/configuration read or partial send.
+    // Debtor recipient authority belongs to its existing independent contract.
     if (data.type === 'clients') {
       for (const clientId of data.recipients) await assertClientObjectScope(this.prisma, tenantId, userId, clientId);
-    } else if (visibleCase) {
-      // K-EK-09: borçlu alıcı, borçlu ana kaydına yazmayla aynı kapsamı ister. Bir alıcı bile kapsam dışıysa kısmî gönderim olmaz;
-      // yalnız görünmeyen dosyalara bağlı borçlu var olmayan borçluyla aynı 404'ü alır. Bayrak kapalıyken verilmez (ek sorgu yok).
-      const recipients = [...new Set(data.recipients)];
-      const writable = await this.prisma.debtor.count({ where: { id: { in: recipients }, ...writableDebtorWhere(tenantId, await visibleCase()) } });
-      if (writable !== recipients.length) throw new NotFoundException(DEBTOR_RECORD_NOT_FOUND.debtor);
     }
     return this.sendBulkEmail(tenantId, userId, data);
   }
@@ -757,23 +714,6 @@ export class ClientNotificationService {
     }
   }
 
-  /**
-   * Büronun SMTP taşıyıcısı: süre sınırı ve aşama izleme tek yerden (K-EK-21).
-   * Çağıranlar: sendEmail, sendBulkEmail, testSmtpConnection.
-   */
-  private openSmtp(
-    settings: { smtpHost?: string | null; smtpPort?: number | null; smtpSecure?: boolean | null; smtpUser?: string | null; smtpPass?: string | null },
-    delivery: SmtpDelivery,
-  ): nodemailer.Transporter {
-    return nodemailer.createTransport({
-      host: settings.smtpHost,
-      port: settings.smtpPort || 587,
-      secure: settings.smtpSecure || false,
-      auth: { user: settings.smtpUser, pass: settings.smtpPass },
-      ...delivery.transportOptions,
-    } as nodemailer.TransportOptions);
-  }
-
   /** Provider hatasını response, persistence veya log yüzeyine vermeden önce temizler. */
   private sanitizeProviderError(message?: string): string {
     const raw = (message || "Gönderim başarısız").toString();
@@ -821,11 +761,6 @@ export class ClientNotificationService {
           .catch(() => undefined);
       }
     };
-    if (isOutboundMessagingDisabled()) {
-      // Masraf onayı `begin` ile yürütmeye alınmadan önce: gönderim açılınca aynı onay geçerlidir.
-      await markClaimFailed(OUTBOUND_DISABLED_REASON);
-      throw new ServiceUnavailableException(OUTBOUND_MESSAGING_DISABLED);
-    }
 
     // Müvekkil + CANONICAL recipient resolution (TEK source-of-truth): primary EMAIL → any EMAIL → client.email.
     const client = await this.prisma.client.findFirst({
@@ -835,11 +770,6 @@ export class ClientNotificationService {
     if (!client) {
       await markClaimFailed("client-not-found");
       throw new BadRequestException("Müvekkil bulunamadı");
-    }
-    if (client.isActive === false) {
-      // F09 K20: bütün e-posta üreticileri buradan geçer. Masraf onayı `begin` ile yürütmeye alınmadan önce reddedilir.
-      await markClaimFailed(CLIENT_INACTIVE_REASON);
-      throw new BadRequestException(CLIENT_INACTIVE);
     }
     const recipientEmail = clientEmailRecipient(client);
     if (!recipientEmail) {
@@ -874,8 +804,12 @@ export class ClientNotificationService {
       }
     }
 
-    const delivery = new SmtpDelivery();
-    const transporter = this.openSmtp(smtpSettings, delivery);
+    const transporter = nodemailer.createTransport({
+      host: smtpSettings.smtpHost,
+      port: smtpSettings.smtpPort || 587,
+      secure: smtpSettings.smtpSecure || false,
+      auth: { user: smtpSettings.smtpUser, pass: smtpSettings.smtpPass },
+    } as nodemailer.TransportOptions);
 
     // Ek TAŞIMA-ONLY: içerik burada tutulmaz, yalnız nodemailer'a devredilir.
     const attachments = dto.attachments?.length
@@ -931,27 +865,19 @@ export class ClientNotificationService {
         html: safeHtmlBody,
       });
     } catch (error: any) {
-      // OWNER SAFETY: provider çağrısı BAŞLADIKTAN sonra outcome sınıflandırması (K-EK-21).
-      // FAILED yalnız iletinin KESİN gönderilmediği kanıtlıysa: kalıcı ret ya da ileti verilmeden önceki geçici hata
-      // (bağlantı / karşılama zaman aşımı, bağlantı reddi, 4xx). Diğer her şey (ileti verildikten sonra yanıt yok,
-      // kanıtsız hata) = SONUÇ BELİRSİZ → PENDING KALIR (güvenli varsayılan; FAILED VARSAYILMAZ). Belirsizde teslim
-      // olmuş olabilir → kör resend duplicate riski.
+      // OWNER SAFETY: provider çağrısı BAŞLADIKTAN sonra outcome sınıflandırması.
+      // FAILED yalnız KESİN RED (kalıcı SMTP 5xx yanıtı). Diğer her şey (timeout/connection-reset/
+      // transport-exception/4xx/responseCode yok) = SONUÇ BELİRSİZ → PENDING KALIR (güvenli varsayılan;
+      // FAILED VARSAYILMAZ). Belirsizde teslim olmuş olabilir → kör resend duplicate riski.
       const safeError = this.sanitizeProviderError(error?.message);
-      const failure = delivery.classify(error);
-      if (failure === "TEMPORARY") {
-        await this.prisma.clientNotification.update({
-          where: { id: notification.id },
-          data: { status: "FAILED", errorMessage: SMTP_TEMPORARILY_UNAVAILABLE_REASON },
-        });
-        this.logger.warn(`E-posta gönderilmedi; e-posta sunucusu geçici olarak kullanılamıyor: notif=${notification.id}`);
-        throw new ServiceUnavailableException(EMAIL_TEMPORARILY_UNAVAILABLE);
-      }
-      if (failure === "REJECTED") {
+      const rc = typeof error?.responseCode === "number" ? error.responseCode : undefined;
+      const definitiveRejection = rc !== undefined && rc >= 500 && rc < 600;
+      if (definitiveRejection) {
         await this.prisma.clientNotification.update({
           where: { id: notification.id },
           data: { status: "FAILED", errorMessage: safeError },
         });
-        this.logger.error(`E-posta kesin reddedildi (SMTP ${error?.responseCode ?? error?.code}): ${safeError}`);
+        this.logger.error(`E-posta kesin reddedildi (SMTP ${rc}): ${safeError}`);
         throw new BadRequestException(`E-posta gönderilemedi (kesin red)`);
       }
       // Belirsiz sonuç → PENDING kalır (FAILED yapılmaz), delivery-uncertain. Raw error kullanıcıya çıkmaz.
@@ -1213,10 +1139,6 @@ export class ClientNotificationService {
         data: { status: 'FAILED', errorMessage: reason },
       });
     };
-    if (isOutboundMessagingDisabled()) {
-      await markClaimFailed(OUTBOUND_DISABLED_REASON);
-      throw new ServiceUnavailableException(OUTBOUND_MESSAGING_DISABLED);
-    }
     const client = await this.prisma.client.findFirst({
       where: { id: dto.clientId, tenantId },
       include: { contacts: true },
@@ -1225,10 +1147,6 @@ export class ClientNotificationService {
     if (!client) {
       await markClaimFailed('client-not-found');
       throw new BadRequestException("Müvekkil bulunamadı");
-    }
-    if (client.isActive === false) {
-      await markClaimFailed(CLIENT_INACTIVE_REASON);
-      throw new BadRequestException(CLIENT_INACTIVE);
     }
 
     // Telefon numarasını bul
@@ -1554,14 +1472,6 @@ export class ClientNotificationService {
   // CLIENT-SEC-H2B: atomik tenant-scoped update. `updateMany({id,tenantId})` + count===0 kontrolü
   // ile cross-tenant ve nonexistent template AYNI güvenli sonucu üretir (varlık ifşası yok);
   // read-then-write TOCTOU'suna dönülmez (bkz. office-approval.service.ts'in aynı deseni).
-  //
-  // F07 R03 PR-7 — sistem şablonu politikası `MessageTemplateService.update` ile AYNIDIR: sistem
-  // şablonunda yalnız konu ve gövde yazılır; ad ve etkinlik sessizce düşer (pasifleştirilemez /
-  // yeniden adlandırılamaz). Ayrım yine atomik ve büro kapsamlıdır: iki koşullu `updateMany`
-  // (`isSystem` hiçbir güncelleme yolunda yazılmaz, bu yüzden iki adım arasında yarış yoktur).
-  //
-  // Çağrıldığı yerler:
-  // - ClientNotificationController.updateEmailTemplate() → PUT /client-notifications/templates/:id
   async updateEmailTemplate(
     tenantId: string,
     templateId: string,
@@ -1573,8 +1483,8 @@ export class ClientNotificationService {
       isDefault?: boolean;
     }
   ) {
-    let result = await this.prisma.messageTemplate.updateMany({
-      where: { id: templateId, tenantId, isSystem: false },
+    const result = await this.prisma.messageTemplate.updateMany({
+      where: { id: templateId, tenantId },
       data: {
         name: data.name,
         subject: data.subject,
@@ -1582,15 +1492,6 @@ export class ClientNotificationService {
         isActive: data.isActive,
       },
     });
-    if (result.count === 0) {
-      const systemWhere = { id: templateId, tenantId, isSystem: true };
-      // Prisma, yazılacak alanı olmayan updateMany için 0 döndürür (gerçek PostgreSQL'de ölçüldü).
-      // İstek yalnız düşen alanları taşıyorsa (ör. `{ isActive: false }`) satır YAZILMAZ; varlığı
-      // aynı büro kapsamıyla sayılır ve mevcut satır döndürülür (birinci yazım yoluyla aynı sonuç).
-      result = data.subject !== undefined || data.body !== undefined
-        ? await this.prisma.messageTemplate.updateMany({ where: systemWhere, data: { subject: data.subject, body: data.body } })
-        : { count: await this.prisma.messageTemplate.count({ where: systemWhere }) };
-    }
     if (result.count === 0) {
       throw new NotFoundException("Şablon bulunamadı");
     }
@@ -1678,7 +1579,15 @@ export class ClientNotificationService {
       throw new BadRequestException("SMTP ayarları yapılandırılmamış");
     }
 
-    const transporter = this.openSmtp(smtpSettings, new SmtpDelivery());
+    const transporter = nodemailer.createTransport({
+      host: smtpSettings.smtpHost,
+      port: smtpSettings.smtpPort || 587,
+      secure: smtpSettings.smtpSecure || false,
+      auth: {
+        user: smtpSettings.smtpUser,
+        pass: smtpSettings.smtpPass,
+      },
+    } as nodemailer.TransportOptions);
 
     try {
       await transporter.verify();
@@ -1704,7 +1613,6 @@ export class ClientNotificationService {
     if (!recipients || recipients.length === 0) {
       throw new BadRequestException("En az bir alıcı seçilmelidir");
     }
-    if (isOutboundMessagingDisabled()) throw new ServiceUnavailableException(OUTBOUND_MESSAGING_DISABLED);
 
     // SMTP ayarlarını al
     const smtpSettings = await this.officeService.getFullSmtpSettings(tenantId);
@@ -1714,17 +1622,13 @@ export class ClientNotificationService {
 
     // Alıcıları getir
     let recipientList: { id: string; email: string | null; name: string }[] = [];
-    // F09 K20: pasif müvekkile gönderilmez; sessizce düşürülmez, nedeniyle birlikte "başarısız" sayılır.
-    let inactiveRecipients: string[] = [];
     
     if (type === "clients") {
       const clients = await this.prisma.client.findMany({
         where: { id: { in: recipients }, tenantId },
-        select: { id: true, email: true, displayName: true, isActive: true },
+        select: { id: true, email: true, displayName: true },
       });
-      inactiveRecipients = clients.filter(c => c.isActive === false).map(c => c.email || c.displayName || "Müvekkil");
-      recipientList = clients.filter(c => c.isActive !== false)
-        .map(c => ({ id: c.id, email: c.email, name: c.displayName || "Müvekkil" }));
+      recipientList = clients.map(c => ({ id: c.id, email: c.email, name: c.displayName || "Müvekkil" }));
     } else {
       const debtors = await this.prisma.debtor.findMany({
         where: { id: { in: recipients }, tenantId },
@@ -1736,29 +1640,32 @@ export class ClientNotificationService {
     // E-posta adresi olanları filtrele
     const validRecipients = recipientList.filter(r => r.email);
     
-    if (validRecipients.length === 0 && inactiveRecipients.length === 0) {
+    if (validRecipients.length === 0) {
       throw new BadRequestException("Seçilen alıcıların hiçbirinde e-posta adresi yok");
     }
 
+    // Transporter oluştur
+    const transporter = nodemailer.createTransport({
+      host: smtpSettings.smtpHost,
+      port: smtpSettings.smtpPort || 587,
+      secure: smtpSettings.smtpSecure || false,
+      auth: {
+        user: smtpSettings.smtpUser,
+        pass: smtpSettings.smtpPass,
+      },
+    } as nodemailer.TransportOptions);
+
     // Her alıcıya e-posta gönder
-    const results = {
-      sent: 0,
-      failed: inactiveRecipients.length,
-      errors: inactiveRecipients.map(recipient => `${recipient}: ${CLIENT_INACTIVE.message}`),
-      rejectedInactive: inactiveRecipients.length,
-    };
+    const results = { sent: 0, failed: 0, errors: [] as string[] };
     
     for (const recipient of validRecipients) {
-      const delivery = new SmtpDelivery();
-      let accepted = false;
       try {
-        await this.openSmtp(smtpSettings, delivery).sendMail({
+        await transporter.sendMail({
           from: smtpSettings.smtpFromEmail || smtpSettings.smtpUser,
           to: recipient.email!,
           subject: subject,
           text: `Sayın ${recipient.name},\n\n${message}`,
         });
-        accepted = true;
 
         // Bildirim kaydı oluştur
         if (type === "clients") {
@@ -1780,18 +1687,13 @@ export class ClientNotificationService {
         results.sent++;
       } catch (error: any) {
         results.failed++;
-        const failure = accepted ? "UNCERTAIN" : delivery.classify(error);
-        results.errors.push(`${recipient.email}: ${
-          failure === "TEMPORARY" ? EMAIL_TEMPORARILY_UNAVAILABLE.message
-            : failure === "UNCERTAIN" ? BULK_DELIVERY_UNCERTAIN_MESSAGE
-              : error.message}`);
+        results.errors.push(`${recipient.email}: ${error.message}`);
       }
     }
 
     return {
       success: true,
-      message: `${results.sent} e-posta gönderildi, ${results.failed} başarısız${
-        results.rejectedInactive ? ` (${results.rejectedInactive} pasif müvekkile gönderilmedi)` : ""}`,
+      message: `${results.sent} e-posta gönderildi, ${results.failed} başarısız`,
       details: results,
     };
   }

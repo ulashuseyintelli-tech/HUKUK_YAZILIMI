@@ -11,15 +11,7 @@
  *               hicbir controller/HTTP yolu bu kapsami uretmez.
  */
 export type OutboxScope =
-  | {
-      readonly kind: 'tenant';
-      readonly tenantId: string;
-      /**
-       * K-EK-09: isteği yapan kullanıcının GÖREBİLDİĞİ dosyalar. Yalnız dosya görünüm kapsamı bayrağı açıkken ve kullanıcı
-       * büro geneli izinli değilken taşınır (bkz. `case-visibility.ts`). Alan yoksa kapsam yalnız kiracıdır (bugünkü davranış).
-       */
-      readonly visibleCaseIds?: ReadonlySet<string>;
-    }
+  | { readonly kind: 'tenant'; readonly tenantId: string }
   | { readonly kind: 'platform' };
 
 /**
@@ -43,23 +35,12 @@ export function tenantScopeFromRequestUser(user: unknown): OutboxScope {
   return { kind: 'tenant', tenantId };
 }
 
-/** K-EK-09: kapsam görünür dosya kümesi taşıyorsa dosya bu kümede olmalıdır; taşımıyorsa dosya süzmesi yoktur. */
-export function isCaseVisibleInScope(caseId: string | null | undefined, scope: OutboxScope): boolean {
-  if (scope.kind !== 'tenant' || !scope.visibleCaseIds) return true;
-  return typeof caseId === 'string' && scope.visibleCaseIds.has(caseId);
-}
-
 /**
  * Kapsami Prisma `where` fragmentine cevirir.
  * `platform` icin bos nesne doner (filtre yok) — bu bilincli ve tek yerdedir.
- * Dosya süzgeci `AND` altındadır: çağıranın kendi `caseId` / `OR` koşuluyla çakışıp ezilmez.
  */
 export function outboxScopeWhere(scope: OutboxScope): Record<string, unknown> {
-  if (scope.kind !== 'tenant') return {};
-  return {
-    tenantId: scope.tenantId,
-    ...(scope.visibleCaseIds ? { AND: [{ caseId: { in: [...scope.visibleCaseIds] } }] } : {}),
-  };
+  return scope.kind === 'tenant' ? { tenantId: scope.tenantId } : {};
 }
 
 /**
@@ -67,10 +48,10 @@ export function outboxScopeWhere(scope: OutboxScope): Record<string, unknown> {
  * Satirin kendi `tenantId`'si NULL ise tenant kapsaminda ASLA gorunmez (fail-closed).
  */
 export function outboxRowInScope(
-  row: { tenantId?: string | null; caseId?: string | null } | null | undefined,
+  row: { tenantId?: string | null } | null | undefined,
   scope: OutboxScope,
 ): boolean {
   if (!row) return false;
   if (scope.kind === 'platform') return true;
-  return typeof row.tenantId === 'string' && row.tenantId === scope.tenantId && isCaseVisibleInScope(row.caseId, scope);
+  return typeof row.tenantId === 'string' && row.tenantId === scope.tenantId;
 }

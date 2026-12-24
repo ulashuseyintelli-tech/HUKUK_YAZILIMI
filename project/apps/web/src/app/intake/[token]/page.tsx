@@ -87,9 +87,8 @@ export default function IntakeFormPage({ params }: { params: { token: string } }
       <form onSubmit={handleSubmit} className="space-y-4">
         {(schema?.scope ?? []).map((cat) => (
           <div key={cat}>
-            <label htmlFor={`intake-${cat}`} className="block text-sm font-medium text-slate-700 mb-1">{CATEGORY_LABELS[cat] ?? cat}</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">{CATEGORY_LABELS[cat] ?? cat}</label>
             <textarea
-              id={`intake-${cat}`}
               className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-400"
               rows={2}
               value={values[cat] ?? ""}

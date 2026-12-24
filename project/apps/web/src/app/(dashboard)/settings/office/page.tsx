@@ -4,17 +4,12 @@ import { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { Building2, Users, Plus, Pencil, Trash2, Check, X, Star, CreditCard, Loader2, Mail, MessageSquare, GripVertical, Clock, ChevronRight, RefreshCw } from "lucide-react";
 import { api } from "@/lib/api";
-import { AbsenceDialog } from "./absence-dialog";
-import { DepartureDialog } from "./departure-dialog";
 import { sanitizeLawyerIbanPayload } from "@/lib/lawyer-iban-payload";
 import { buildBankAccountCreatePayload, buildBankAccountUpdatePayload } from "@/lib/bank-account-payload";
 import { buildLawyerUpdatePayload } from "@/lib/lawyer-update-payload";
 import { ActionError } from "@/components/ui/action-error";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { runMutation, runRefreshOnly } from "@/lib/mutation-outcome";
-import { LawyerReactivation } from "./lawyer-reactivation";
-import { PassiveStaff, type HistoryView, type OpenHistory } from "./passive-history";
-import { lawyerCreationReviewMessage, readOnLeave, type DepartureCard } from "@/lib/office-lifecycle-api";
 import { classifyLawyerDeactivationFailure } from "@/lib/lawyer-deactivation";
 import {
   classifyStaffReactivationFailure,
@@ -28,13 +23,11 @@ import { StaffReactivationDialog, type StaffReactivationOutcome } from "@/compon
 // O-5b: yeniden etkinleştirilmiş personelin KAPALI giriş hesabını yönetici gözden geçirmesiyle açma (F01 + güncel ADMIN).
 import { StaffAccountReopenDialog } from "@/components/settings/staff-account-reopen-dialog";
 import { StaffAccountReopenCard } from "@/components/settings/staff-account-reopen-card";
-import { LawyerAccountReopenCard } from "@/components/settings/lawyer-account-reopen-card"; // K-EK-10
 import { useKeyedSubmitLock } from "@/lib/use-submit-lock";
 import { SettingsSection, WorkbenchHeader, SettingsDrawer, CollectionHeader } from "@/components/settings/settings-shell";
 import { PersonAccessInviteCard } from "@/components/settings/person-access-invite-card";
 import { WorkScopePermissionCard } from "@/components/settings/work-scope-permission-card"; // F02-B-1: büro geneli görünüm izinleri (ADMIN)
 import { AccountCardLinkCard } from "@/components/settings/account-card-link-card"; // F02 K-A1 B-1: kartsız hesabı karta bağlama (ADMIN)
-import { DefaultTemplatesCard } from "@/components/message/DefaultTemplatesCard"; // F07 K17: eksik ileti şablonlarını yükleme
 import { PasswordInput } from "@/components/ui/PasswordInput";
 import { LawyerDefaultPermissionsBadge, LawyerDefaultPermissionsStatusBlock } from "@/components/settings/lawyer-default-permissions-status";
 import {
@@ -60,67 +53,6 @@ const bankAccountTitle = (acc: Pick<BankAccount, "bankName" | "iban">): string =
  */
 const hasBankAccountId = (acc: { id?: unknown }): boolean => typeof acc.id === "string" && acc.id.trim() !== "";
 const BANK_ROW_UNREADABLE_REASON = "Hesap kimliği okunamadı; bu satır düzenlenemez ve silinemez. Sayfayı yenileyip tekrar deneyin.";
-/**
- * FINAL-R01 B14: düzenleme formunun açıldığı andaki kart sürümü (okunan satırın `updatedAt` metni). Kayıtta
- * `expectedUpdatedAt` olarak gider; kart o andan sonra değiştiyse sunucu 409 döner ve hiçbir alan yazılmaz. Satırda
- * sürüm yoksa alan hiç gönderilmez. Sürüm YALNIZ formun açıldığı satırdan okunur: 409 sonrası yenilenen listeden
- * alınmaz, yoksa bayat form değerleri güncel sürümle gidip başka yöneticinin değişikliğini sessizce ezerdi.
- */
-const cardVersion = (row: unknown): { expectedUpdatedAt?: string } => {
-  const value = (row as { updatedAt?: unknown } | null)?.updatedAt;
-  return typeof value === "string" && value ? { expectedUpdatedAt: value } : {};
-};
-const staleCardMessage = (card: "Avukat" | "Personel") =>
-  `${card} kartı siz formu açtıktan sonra değişti; kaydınız yazılmadı. Formu kapatıp güncel kartı listeden yeniden açın.`;
-// FINAL-R01 K2-01: avukat listesi bu alanları hiç taşımaz; formda boş görünürler ve araya giren değişiklikleri
-// karşılaştırmayla ANLAŞILAMAZ. Bu alanlardan biri yazılıyorsa kayıt, formun açıldığı andaki sürümle gönderilir.
-const LAWYER_FIELDS_ABSENT_FROM_LIST = ["tckn", "vergiNo", "iban", "bankName", "branchName"] as const;
-const lawyerCardVersion = (row: unknown, payload: Record<string, unknown>) => {
-  const openedUpdatedAt = (row as { openedUpdatedAt?: string } | null)?.openedUpdatedAt;
-  const writesUnseenField = LAWYER_FIELDS_ABSENT_FROM_LIST.some((field) => field in payload);
-  return cardVersion(writesUnseenField && openedUpdatedAt ? { updatedAt: openedUpdatedAt } : row);
-};
-/**
- * Düzenleme formunun başlangıç değerleri (kart satırından). Modal formu bununla kurar; FINAL-R01 K-02 sürüm yenilemesi de
- * yenilenen satırın, formun açıldığı andaki değerlerle AYNI formu verip vermediğini bununla ölçer.
- */
-const staffFormFrom = (staff: any) => ({
-  firstName: staff?.firstName || "", lastName: staff?.lastName || "", tckn: staff?.tckn || "",
-  email: staff?.email || "", phone: staff?.phone || "", staffType: staff?.staffType || "DIGER",
-  mobilePhone: staff?.mobilePhone || "", whatsappPhone: staff?.whatsappPhone || "",
-  canCreateCase: staff?.canCreateCase || false, canEditCase: staff?.canEditCase || false,
-  canGenerateDocuments: staff?.canGenerateDocuments || false, canApproveDocuments: staff?.canApproveDocuments || false,
-  canSeeFinance: staff?.canSeeFinance || false, canApproveFinance: staff?.canApproveFinance || false,
-  canPrepareCollectionDisposition: staff?.canPrepareCollectionDisposition || false,
-  isDefaultForNewCases: staff?.isDefaultForNewCases || false,
-});
-const lawyerFormFrom = (lawyer: any, permissionStatus: LawyerDefaultPermissionsStatus | null) => ({
-  name: lawyer?.name || "", surname: lawyer?.surname || "", tckn: lawyer?.tckn || "",
-  title: lawyer?.title || "", barNumber: lawyer?.barNumber || "", barCity: lawyer?.barCity || "",
-  vergiNo: lawyer?.vergiNo || "", email: lawyer?.email || "", phone: lawyer?.phone || "",
-  mobilePhone: lawyer?.mobilePhone || "", whatsappPhone: lawyer?.whatsappPhone || "",
-  fax: lawyer?.fax || "", address: lawyer?.address || "",
-  bankName: lawyer?.bankName || "", branchName: lawyer?.branchName || "", iban: lawyer?.iban || "",
-  role: lawyer?.role || "EMPLOYEE", canSign: lawyer?.canSign || false,
-  canAppearInUyap: lawyer?.canAppearInUyap || false, isDefaultForNewCases: lawyer?.isDefaultForNewCases || false,
-  // Yeni alanlar
-  lawyerRank: lawyer?.lawyerRank || "LAWYER",
-  permissionsLocked: lawyer?.permissionsLocked || false,
-  canModifyOtherPermissions: lawyer?.canModifyOtherPermissions || false,
-  // K1-4b: Office Approval delegation flag (yalniz duzenleme modunda anlamli; create DTO'su kabul etmiyor)
-  canApproveOfficeActions: lawyer?.canApproveOfficeActions || false,
-  // Varsayılan yetkiler. K3-L KP-9: kayıtlı değer biliniyorsa işaretler ONU gösterir (okuma yanıtı alanı taşımadığı
-  // için form eskiden hep aşağıdaki sabit yedeği gösteriyordu); bilinmiyorsa ya da kayıt yoksa yedek kullanılır.
-  defaultPermissions: defaultPermissionsFormValue(permissionStatus, lawyer?.defaultPermissions || {
-    canEditCase: true,
-    canGenerateDocs: true,
-    canSyncUYAP: false,
-    canViewFinance: true,
-    canEditFinance: false,
-    canChangeStatus: false,
-    canEditParties: false,
-  }),
-});
 interface Lawyer { 
   id: string; 
   name: string; 
@@ -194,15 +126,6 @@ const SECTION_READ_KEY: Record<OfficeSection, ReadKey> = {
   office: "office", bank: "office", lawyers: "office", staff: "staff",
   smtp: "smtp", sms: "sms", greeting: "greeting", escalation: "escalation",
 };
-function managerContinuityMessage(code?: string): string | undefined {
-  if (code === "LAST_ACTIVE_PARTNER") {
-    return "Büronun son etkin ortak avukatı korunmalıdır. Önce başka bir ortak avukata giriş erişimi sağlayın.";
-  }
-  if (code === "LAST_ACTIVE_ADMIN") {
-    return "Büronun son etkin yönetici hesabı korunmalıdır. Önce başka bir yönetici hesabını etkinleştirin.";
-  }
-}
-
 const isDeniedError = (e: unknown): boolean => {
   const err = e as { status?: number; response?: { status?: number } } | null | undefined;
   return err?.status === 403 || err?.response?.status === 403;
@@ -244,50 +167,6 @@ export default function OfficeSettingsPage() {
       <OfficeSettingsInner />
     </Suspense>
   );
-}
-
-function useLeaveBadges() {
-  const revision = useRef(0);
-  const [state, setState] = useState<ReadState>("loading");
-  const [asOf, setAsOf] = useState("");
-  const [expired, setExpired] = useState(false);
-  // Son kesin yanıt yetki reddi miydi? `state` yeniden okuma sürerken "loading" olur; bu değer yeni bir başarıya kadar korunur.
-  const [refused, setRefused] = useState(false);
-  const [cards, setCards] = useState<Set<string>>(new Set());
-  // Ayrılış ve devir kaydını okuyabildiği kart türleri: geçici hatada son bilinen değer korunur, ilk okuma bitmeden boştur.
-  const [departureHistory, setDepartureHistory] = useState<DepartureCard["cardType"][]>([]);
-  const refresh = useCallback(async () => {
-    const request = ++revision.current;
-    setState("loading");
-    try {
-      const { people, asOf, departureHistory } = await readOnLeave();
-      if (revision.current !== request) return;
-      setAsOf(asOf);
-      setExpired(false);
-      setRefused(false);
-      setDepartureHistory(departureHistory);
-      setCards(new Set(people.map(p => p.cardType + ":" + p.cardId)));
-      setState("ready");
-    } catch (error) {
-      if (revision.current !== request) return;
-      setCards(new Set());
-      const status = (error as { status?: number })?.status;
-      if (status === 401 || status === 403) { setExpired(status === 401); setRefused(true); }
-      setState(status === 401 || status === 403 ? "denied" : "error");
-    }
-  }, []);
-  useEffect(() => {
-    void refresh();
-    window.addEventListener("focus", refresh);
-    return () => {
-      ++revision.current;
-      window.removeEventListener("focus", refresh);
-    };
-  }, [refresh]);
-  const badge = (type: DepartureCard["cardType"], id: string) => state === "ready" && cards.has(type + ":" + id)
-    ? <span className="inline-flex shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-950">İzinli</span>
-    : null;
-  return { badge, state, refresh, asOf, expired, refused, departureHistory };
 }
 
 function OfficeSettingsInner() {
@@ -332,13 +211,8 @@ function OfficeSettingsInner() {
   // basarisiz oldugunu belirsizlestirirdi.
   const [loadError, setLoadError] = useState<string | null>(null);
   const [lawyerActionError, setLawyerActionError] = useState<string | null>(null);
-  const [lawyerEditError, setLawyerEditError] = useState<{ id: string; message: string } | null>(null);
   const [bankActionError, setBankActionError] = useState<string | null>(null);
   const [staffActionError, setStaffActionError] = useState<string | null>(null);
-  const [staffEditError, setStaffEditError] = useState<{ id: string; message: string } | null>(null);
-  // FINAL-R01 K-02: açık kartın sürümü yenilenirken (> 0) kart formunun Kaydet düğmesi kapalıdır.
-  const [cardVersionRefreshes, setCardVersionRefreshes] = useState(0);
-  const [staffReordering, setStaffReordering] = useState(false);
   const [lawyerStale, setLawyerStale] = useState<string | null>(null);
   const [bankStale, setBankStale] = useState<string | null>(null);
   const [staffStale, setStaffStale] = useState<string | null>(null);
@@ -366,20 +240,6 @@ function OfficeSettingsInner() {
   const [editingBank, setEditingBank] = useState<BankAccount | null>(null);
   const [editingStaff, setEditingStaff] = useState<StaffMember | null>(null);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
-  const leave = useLeaveBadges();
-  const [absence, setAbsence] = useState<DepartureCard | "mine" | null>(null);
-  useEffect(() => {
-    if (leave.expired || (leave.state === "denied" && absence && absence !== "mine")) setAbsence(null);
-  }, [leave.expired, leave.state, absence]);
-  const [departure, setDeparture] = useState<DepartureCard | null>(null);
-  // FINAL-R01 D03-e: pasif kartın geçmişi. Personel çekmecesi herkese açık olduğundan giriş OLUMLU büro yetkisi ister:
-  // `GET /office` F01 kapılıdır; yetki sonradan düşerse izin durumu okuması reddedilir ve açık pencere kapanır.
-  const [history, setHistory] = useState<{ view: HistoryView; card: DepartureCard } | null>(null);
-  const historyAllowed = readState.office === "ready" && !leave.refused;
-  // Ayrılış ve devir kaydı daha dar yetki ister (avukat kartında doğrudan onay yetkisi); kararı sunucu bildirir.
-  const historyClosed = !historyAllowed || (history?.view === "departure" && !leave.departureHistory.includes(history.card.cardType));
-  useEffect(() => { if (historyClosed) setHistory(null); }, [historyClosed]);
-  const openHistory: OpenHistory = (view, card) => setHistory({ view, card });
   // PR-S: kimliksiz benzer-isim review (personel) — { candidates, data(yeniden POST için form) }
   const [staffSimilar, setStaffSimilar] = useState<{ candidates: { id: string; name: string }[]; data: any } | null>(null);
   // PR-U3: personel UPDATE-path benzer-isim review — 2 buton (güncelle/vazgeç). Create'ten ayrı.
@@ -527,7 +387,6 @@ function OfficeSettingsInner() {
       console.log('İşlenmiş staff verisi:', staffData.map((s: any) => ({ id: s.id, name: s.firstName, isDefault: s.isDefaultForNewCases })));
       setStaffList([...staffData]); // Yeni array referansı oluştur
       if (opts?.initial) setRead("staff", "ready");
-      return staffData as StaffMember[];
     } catch (e) {
       // PR-2A1 DEPENDENCY_FIXED: okuma hatasi YUTULMAZ; bos liste gibi gosterilmez.
       if (opts?.initial) {
@@ -551,14 +410,12 @@ function OfficeSettingsInner() {
       if (opts?.initial && !isCurrentRead("office", token)) return; // bayat / unmount: geç yanıt ezmez
       setOffice(res.data);
       // K3-L KP-9: varsayılan yetki durumu. Okunamazsa sayfa aynen çalışır; durum "bilinmiyor" kalır (rozet gösterilmez).
-      let permissionStatuses: Map<string, LawyerDefaultPermissionsStatus> | null = null;
       try {
         const statusRes = await api.get("/lawyers/default-permissions/status");
-        permissionStatuses = parseLawyerDefaultPermissionsStatuses(statusRes?.data);
+        setLawyerPermissionStatuses(parseLawyerDefaultPermissionsStatuses(statusRes?.data));
       } catch {
-        permissionStatuses = null;
+        setLawyerPermissionStatuses(null);
       }
-      setLawyerPermissionStatuses(permissionStatuses);
       const officeInit = {
         name: res.data?.name || "", address: res.data?.address || "", city: res.data?.city || "",
         district: res.data?.district || "", postalCode: res.data?.postalCode || "",
@@ -571,7 +428,6 @@ function OfficeSettingsInner() {
       if (JSON.stringify(officeFormRef.current) === JSON.stringify(officeInitialRef.current)) setOfficeForm(officeInit);
       setOfficeInitial(officeInit);
       if (opts?.initial) setRead("office", "ready");
-      return { lawyers: (res.data?.lawyers ?? []) as Lawyer[], permissionStatuses };
     } catch (e) {
       // PR-2A1 DEPENDENCY_FIXED: okuma hatasi YUTULMAZ; mutation refresh'i olarak
       // cagrildiginda propagate edilir (aksi halde SUCCESS_STALE hic calismaz).
@@ -846,7 +702,6 @@ function OfficeSettingsInner() {
   // PR-U1: confirmSimilarNameUpdate=true → "Benzerliğe rağmen güncelle" (isim review'ını bilinçli geç).
   const submitLawyer = async (data: any, confirmSimilarNameUpdate: boolean) => {
     if (writeBlocked("office")) return;
-    setLawyerEditError(null);
     setSaving(true);
     try {
       // PR-1 IBAN SÖZLEŞMESİ: backend (lawyer.service.ts CANDIDATE-H1) `iban` alanını
@@ -856,7 +711,7 @@ function OfficeSettingsInner() {
       // Çözüm: boş/whitespace ise alanı body'den TAMAMEN ÇIKAR (mevcut değer korunur),
       // doluysa normalize edip (boşluksuz, büyük harf) gönder. Backend guard'ı DEĞİŞMEZ.
       const payload = sanitizeLawyerIbanPayload(data);
-      if (editingLawyer?.id) await api.put(`/lawyers/${editingLawyer.id}`, { ...payload, confirmSimilarNameUpdate, ...lawyerCardVersion(editingLawyer, payload) });
+      if (editingLawyer?.id) await api.put(`/lawyers/${editingLawyer.id}`, { ...payload, confirmSimilarNameUpdate });
       else {
         const res = await api.post("/lawyers", payload);
         const body = (res as any)?.data?.data ?? (res as any)?.data;
@@ -864,21 +719,6 @@ function OfficeSettingsInner() {
       }
       await loadOffice(); setShowLawyerModal(false); setEditingLawyer(null); setLawyerSimilar(null); showSaved();
     } catch (e: any) {
-      const continuity = editingLawyer && managerContinuityMessage(e?.body?.code);
-      if (continuity) {
-        setLawyerSimilar(null);
-        setLawyerEditError({ id: editingLawyer.id, message: continuity });
-        return;
-      }
-      // FINAL-R01 B14: kart başka oturumda değişti. Açık formda uyar, listeyi yenile; form kapanmaz, istek yeniden gönderilmez.
-      if (editingLawyer && e?.body?.code === "LAWYER_REVIEW_STALE") {
-        setLawyerSimilar(null);
-        setLawyerEditError({ id: editingLawyer.id, message: staleCardMessage("Avukat") });
-        await loadOffice();
-        return;
-      }
-      const lawyerReview = !editingLawyer && lawyerCreationReviewMessage(e);
-      if (lawyerReview) { alert(lawyerReview); return; }
       // PR-U1: isim benzerliği → review diyaloğu (güncellemeyi onayla/vazgeç). Kimlik collision → hard block.
       if (e?.body?.code === "SIMILAR_NAME_REVIEW") { setLawyerSimilar({ candidates: e.body.candidates || [], data }); return; }
       if (e?.body?.code === "DUPLICATE_IDENTITY") { alert(e.body.message || "Bu kimlik/baro numarasına sahip başka bir avukat mevcut."); return; }
@@ -887,40 +727,6 @@ function OfficeSettingsInner() {
   };
 
   const handleSaveLawyer = (data: any) => submitLawyer(data, false);
-
-  // FINAL-R01 K-02: düzenleme penceresi İÇİNDEKİ kart yazımı (giriş daveti / davet iptali / hesap bağlama) kartın
-  // satırını, dolayısıyla sürümünü değiştirir; yazan, formu açık tutan kullanıcının kendisidir. Liste yeniden okunur ve
-  // açık kartın sürümü yeni satırdan alınır — YALNIZ yeni satır (avukatta ayrıca varsayılan yetki durumu) formun açıldığı
-  // andaki değerlerle AYNI formu veriyorsa. Fark varsa araya başka yöneticinin değişikliği girmiştir: sürüm alınmaz ve
-  // kayıt eskisi gibi 409 alır (B14 koruması gevşemez). Form yeniden kurulmaz; yazılmış kaydedilmemiş değerler kalır.
-  const refreshOpenCardVersion = async (kind: "staff" | "lawyer", id: string, openedFormJson: string) => {
-    setCardVersionRefreshes((n) => n + 1);
-    try {
-      let fresh: unknown;
-      let freshForm: unknown;
-      if (kind === "staff") {
-        fresh = (await loadStaff())?.find((s) => s.id === id);
-        freshForm = staffFormFrom(fresh);
-      } else {
-        const read = await loadOffice();
-        fresh = read?.lawyers.find((l) => l.id === id);
-        // Varsayılan yetki durumu okunamadıysa form iki kez aynı yedeği üretir; değişiklik ANLAŞILAMAZ → sürüm alınmaz.
-        const status = read?.permissionStatuses?.get(id);
-        if (!status) return;
-        freshForm = lawyerFormFrom(fresh, status);
-      }
-      const version = cardVersion(fresh).expectedUpdatedAt;
-      if (!version || JSON.stringify(freshForm) !== openedFormJson) return;
-      if (kind === "staff") setEditingStaff((cur) => (cur?.id === id ? ({ ...cur, updatedAt: version } as StaffMember) : cur));
-      else setEditingLawyer((cur) => {
-        if (cur?.id !== id) return cur;
-        const row = cur as Lawyer & { updatedAt?: string; openedUpdatedAt?: string };
-        return { ...row, updatedAt: version, openedUpdatedAt: row.openedUpdatedAt ?? row.updatedAt } as Lawyer;
-      });
-    } finally {
-      if (pageMountedRef.current) setCardVersionRefreshes((n) => n - 1);
-    }
-  };
 
   // O-1: önce devralansız istek gider — sorumlu dosyası olmayan avukatı backend doğrudan pasifleştirir,
   // gereksiz seçim istenmez. Backend devralan isterse seçim açılır ve seçimle AYNI kilit anahtarıyla yeniden
@@ -964,7 +770,7 @@ function OfficeSettingsInner() {
           }
           // Diğer her hata GİZLENMEZ: backend'in güvenli mesajı (ya da genel metin) görünür.
           setLawyerReplacement((p) => (p?.lawyerId === id ? { ...p, notice: "", missingCaseIds: [] } : p));
-          setLawyerActionError(managerContinuityMessage(outcome.error.code) ?? failure.message);
+          setLawyerActionError(failure.message);
           return;
         }
         setLawyerReplacement((p) => (p?.lawyerId === id ? null : p));
@@ -1149,10 +955,9 @@ function OfficeSettingsInner() {
   // update: confirmSimilarNameUpdate ("Benzerliğe rağmen güncelle").
   const submitStaff = async (data: any, opts: { forceCreate?: boolean; confirmSimilarNameUpdate?: boolean } = {}) => {
     if (writeBlocked("staff")) return;
-    setStaffEditError(null);
     setSaving(true);
     try {
-      if (editingStaff?.id) await api.put(`/staff/${editingStaff.id}`, { ...data, confirmSimilarNameUpdate: opts.confirmSimilarNameUpdate, ...cardVersion(editingStaff) });
+      if (editingStaff?.id) await api.put(`/staff/${editingStaff.id}`, { ...data, confirmSimilarNameUpdate: opts.confirmSimilarNameUpdate });
       else {
         const res = await api.post("/staff", { ...data, forceCreate: opts.forceCreate });
         const body = (res as any)?.data?.data ?? (res as any)?.data;
@@ -1160,13 +965,6 @@ function OfficeSettingsInner() {
       }
       await loadStaff(); setShowStaffModal(false); setEditingStaff(null); setStaffSimilar(null); setStaffUpdateReview(null); showSaved();
     } catch (e: any) {
-      // FINAL-R01 B14: kart başka oturumda değişti. Açık formda uyar, listeyi yenile; form kapanmaz, istek yeniden gönderilmez.
-      if (editingStaff?.id && e?.body?.code === "STAFF_REVIEW_STALE") {
-        setStaffUpdateReview(null);
-        setStaffEditError({ id: editingStaff.id, message: staleCardMessage("Personel") });
-        await loadStaff();
-        return;
-      }
       // benzer-isim → review diyaloğu (otomatik kaydetme yok). create=3 buton, update=2 buton.
       if (e?.body?.code === "SIMILAR_NAME_REVIEW") {
         if (editingStaff?.id) setStaffUpdateReview({ candidates: e.body.candidates || [], data });
@@ -1185,7 +983,8 @@ function OfficeSettingsInner() {
     } finally { setSaving(false); }
   };
 
-  // O-5: davet hesabı karttan ayrılabilir. O-5b incelemesi yalnız işlem sonrası bağlı ve kapalı hesap içindir.
+  // O-5: yöneticinin onayladığı izinlerle ayrı yeniden etkinleştirme (F01). Giriş hesabı / rol / büro geneli izin
+  // DEĞİŞMEZ; sonuç mesajı yanıttaki gerçek hesap durumunu söyler. Otomatik yeniden deneme YOK.
   const confirmStaffReactivation = async (values: StaffReactivationValues): Promise<StaffReactivationOutcome> => {
     const target = staffReactivation;
     if (!target) return { ok: false, message: "Gözden geçirilecek personel kaydı yok; hiçbir değişiklik yapılmadı." };
@@ -1195,11 +994,7 @@ function OfficeSettingsInner() {
       const body = (res as any)?.data?.data ?? (res as any)?.data;
       setShowStaffModal(false); setEditingStaff(null);
       await loadStaff();
-      return {
-        ok: true,
-        message: reactivationResultMessage(body),
-        canReviewAccount: body?.linkedAccount?.exists === true && body.linkedAccount.isActive === false,
-      };
+      return { ok: true, message: reactivationResultMessage(body) };
     } catch (e: unknown) {
       return { ok: false, message: classifyStaffReactivationFailure(e) };
     }
@@ -1223,7 +1018,7 @@ function OfficeSettingsInner() {
       });
       if (!rowLock.isMounted()) return;
       if (outcome.status === "FAILED") {
-        setStaffActionError(managerContinuityMessage(outcome.error.code) ?? outcome.error.message);
+        setStaffActionError(outcome.error.message);
         return; // satır KORUNUR
       }
       showSaved();
@@ -1273,44 +1068,6 @@ function OfficeSettingsInner() {
   const resetOffice = () => setOfficeForm(officeInitial);
 
   const lawyers = office?.lawyers ?? [];
-  // Kaynak kişi de sayılır. Aynı adlı kartların etiketi seçimden sonra değişmez.
-  const departureNames = new Map<string, number>();
-  const nameKey = (type: string, name: string) => type + ":" + name.trim().replace(/\s+/g, " ").toLocaleLowerCase("tr-TR");
-  function countName(type: string, name: string) {
-    const key = nameKey(type, name);
-    departureNames.set(key, (departureNames.get(key) ?? 0) + 1);
-  }
-  for (const l of lawyers) countName("LAWYER", [l.name, l.surname].join(" "));
-  for (const s of staffList) countName("STAFF", [s.firstName, s.lastName].join(" "));
-  function cardSuffix(type: DepartureCard["cardType"], id: string, name: string, barNumber?: string | null) {
-    if ((departureNames.get(nameKey(type, name)) ?? 0) < 2) return "";
-    return (barNumber ? " · Sicil " + barNumber : "") + " · Kart " + id;
-  }
-  function candidateNotice(state: ReadState, name: string) {
-    if (state === "ready") return "";
-    if (state === "denied") return name + " listesini görme yetkiniz yok.";
-    return name + (state === "loading" ? " listesi yükleniyor." : " listesi yüklenemedi.");
-  }
-  const candidateWarning = [candidateNotice(readState.office, "Avukat"), candidateNotice(readState.staff, "Personel")].filter(Boolean).join(" ");
-  const departureCandidates: DepartureCard[] = departure ? [
-    ...(readState.office === "ready" ? lawyers.filter(l => l.isActive !== false && !staleLockedIds.includes("lawyer:" + l.id))
-      .map(l => ({ cardType: "LAWYER" as const, cardId: l.id, label: [l.name, l.surname].join(" ") + cardSuffix("LAWYER", l.id, [l.name, l.surname].join(" "), l.barNumber) })) : []),
-    ...(readState.staff === "ready" ? staffList.filter(s => s.isActive !== false && !staleLockedIds.includes("staff:" + s.id))
-      .map(s => ({ cardType: "STAFF" as const, cardId: s.id, label: [s.firstName, s.lastName].join(" ") + cardSuffix("STAFF", s.id, [s.firstName, s.lastName].join(" ")) })) : []),
-  ].filter(c => c.cardType !== departure.cardType || c.cardId !== departure.cardId) : [];
-
-  const refreshAfterDeparture = async (person: DepartureCard) => {
-    const lawyer = person.cardType === "LAWYER";
-    const key = (lawyer ? "lawyer:" : "staff:") + person.cardId;
-    const refreshed = await runRefreshOnly(() => lawyer
-      ? loadOffice({ propagateError: true }) : loadStaff({ propagateError: true }));
-    if (!refreshed) {
-      const message = "Ayrılış tamamlandı, ancak liste yenilenemedi.";
-      if (lawyer) setLawyerStale(message);
-      else setStaffStale(message);
-      setStaleLockedIds(prev => prev.includes(key) ? prev : [...prev, key]);
-    }
-  };
   const officeFilledCount = [office?.name, office?.barAssociation, office?.email, office?.phone, office?.city, office?.address].filter(Boolean).length;
   const lawyerRoleCounts = lawyers.reduce<Record<string, number>>((a, l) => { const k = lawyerRankLabel(l); a[k] = (a[k] || 0) + 1; return a; }, {});
   const lawyerDist = Object.keys(lawyerRoleCounts).length > 1 ? Object.entries(lawyerRoleCounts).map(([k, v]) => `${v} ${k}`).join(" · ") : "";
@@ -1328,27 +1085,14 @@ function OfficeSettingsInner() {
       <div className="flex-1 min-h-0 overflow-auto">
         <div className="w-full max-w-[1500px] mx-auto flex flex-col gap-4 py-0.5">
           {/* Header — dashboard ile aynı sol hizada */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Building2 className="h-5 w-5 text-primary" />
               <h1 className="text-lg font-bold">Büro Ayarları</h1>
       <ActionError message={loadError} />
             </div>
-            <button type="button" disabled={leave.expired} onClick={() => setAbsence("mine")}
-              className="rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50">
-              İzinlerim
-            </button>
             {saved && <span className="text-green-600 text-xs flex items-center gap-1"><Check className="h-3 w-3" />Kaydedildi</span>}
           </div>
-          {leave.state === "ready" && <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
-            <span>İzin durumları · {leave.asOf.split("-").reverse().join(".")}</span>
-            <button type="button" onClick={() => void leave.refresh()} className="underline underline-offset-2">İzin durumlarını yenile</button>
-          </div>}
-          {leave.state === "denied" && <p role="status" className="text-xs text-stone-600">{leave.expired ? "Oturumunuz sona erdi." : "İzin durumlarını görme yetkiniz yok."}</p>}
-          {leave.state === "error" && <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-amber-900">
-            <span>İzin durumları yüklenemedi.</span>
-            <button type="button" onClick={() => void leave.refresh()} className="underline underline-offset-2">İzin durumlarını yenile</button>
-          </div>}
           <div className="flex gap-4">
             {/* Büro & Banka — mavi/kurumsal */}
             <div className="flex-1 min-w-0 bg-blue-50/30 border border-slate-200 border-t-[3px] border-t-blue-500 rounded-2xl p-4 shadow-sm">
@@ -1455,7 +1199,6 @@ function OfficeSettingsInner() {
                   {readState.office === "ready" && lawyers.map((l) => { const rl = lawyerRankLabel(l); return (
                     <button key={l.id} onClick={() => { setEditingLawyer(l); setShowLawyerModal(true); }} className="w-full text-left flex items-center gap-2 px-4 py-2 border-b border-stone-100 hover:bg-indigo-50/40 transition">
                       <span className="text-[13px] font-medium text-gray-900 truncate flex-1">{(l as any).title || "Av."} {l.name} {l.surname}</span>
-                      {leave.badge("LAWYER", l.id)}
                       <span className={`text-[11px] font-medium rounded-full px-2 py-0.5 ${roleBadgeClass(rl)}`}>{rl}</span>
                     </button>
                   ); })}
@@ -1474,9 +1217,8 @@ function OfficeSettingsInner() {
                 <div className="max-h-[300px] overflow-auto">
                   {readState.staff !== "ready" && <div className="px-4 py-6"><ReadNotice state={readState.staff} onRetry={() => retryRead("staff")} /></div>}
                   {readState.staff === "ready" && staffList.map((s) => { const rl = getStaffTypeLabel(s.staffType); return (
-                    <button key={s.id} disabled={staffReordering} onClick={() => { setEditingStaff(s); setShowStaffModal(true); }} className="disabled:cursor-not-allowed w-full text-left flex items-center gap-2 px-4 py-2 border-b border-stone-100 hover:bg-indigo-50/40 transition">
+                    <button key={s.id} onClick={() => { setEditingStaff(s); setShowStaffModal(true); }} className="w-full text-left flex items-center gap-2 px-4 py-2 border-b border-stone-100 hover:bg-indigo-50/40 transition">
                       <span className="text-[13px] font-medium text-gray-900 truncate flex-1">{s.firstName} {s.lastName}</span>
-                      {leave.badge("STAFF", s.id)}
                       <span className={`text-[11px] font-medium rounded-full px-2 py-0.5 ${roleBadgeClass(rl)}`}>{rl}</span>
                     </button>
                   ); })}
@@ -1642,7 +1384,6 @@ function OfficeSettingsInner() {
         {drawerSection === "lawyers" && (
         <div className="h-full flex flex-col bg-white">
           <CollectionHeader title="Avukatlar" description="Büro avukatları — sıra ve yeni-takip varsayılanı" actionLabel="Ekle" onAction={() => { setEditingLawyer(null); setShowLawyerModal(true); }} />
-          {!lawyerStale && <LawyerReactivation refresh={async () => { await loadOffice({ propagateError: true }); }} onStale={setLawyerStale} onHistory={historyAllowed ? openHistory : undefined} departure={leave.departureHistory.includes("LAWYER")} />}
           <ActionError message={lawyerActionError} />
           {lawyerStale ? (
             <div role="status" className="mb-2 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
@@ -1777,21 +1518,6 @@ function OfficeSettingsInner() {
                       <div className="min-w-0">
                         <p className="text-[13px] font-semibold text-gray-900 truncate">{(lawyer as any).displayName || `${(lawyer as any).title || "Av."} ${lawyer.name} ${lawyer.surname}`}</p>
                         <p className="text-[11px] text-gray-500 truncate">{lawyer.barNumber || "-"} • <span className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium ${roleBadgeClass(lawyerRankLabel(lawyer))}`}>{lawyerRankLabel(lawyer)}</span>{lawyerPermissionStatuses?.get(lawyer.id) ? <> • <LawyerDefaultPermissionsBadge status={lawyerPermissionStatuses.get(lawyer.id)} /></> : null}</p>
-                        {leave.badge("LAWYER", lawyer.id)}
-                        <button type="button"
-                          className="mr-3 inline-flex items-center text-[11px] font-medium text-indigo-700 hover:underline disabled:opacity-40"
-                          disabled={leave.expired || leave.state === "denied" || staleLockedIds.includes("lawyer:" + lawyer.id) || deactivatingLawyerIds.includes(lawyer.id)}
-                          aria-label={[lawyer.name, lawyer.surname].join(" ") + cardSuffix("LAWYER", lawyer.id, [lawyer.name, lawyer.surname].join(" "), lawyer.barNumber) + " için izin işlemleri"}
-                          onClick={() => setAbsence({ cardType: "LAWYER", cardId: lawyer.id, label: [lawyer.name, lawyer.surname].join(" ") + cardSuffix("LAWYER", lawyer.id, [lawyer.name, lawyer.surname].join(" "), lawyer.barNumber) })}>
-                          İzin işlemleri <ChevronRight aria-hidden="true" className="h-3 w-3" />
-                        </button>
-                        <button type="button"
-                          className="inline-flex items-center text-[11px] font-medium text-stone-600 hover:underline disabled:opacity-40"
-                          disabled={staleLockedIds.includes("lawyer:" + lawyer.id) || deactivatingLawyerIds.includes(lawyer.id)}
-                          aria-label={[lawyer.name, lawyer.surname].join(" ") + cardSuffix("LAWYER", lawyer.id, [lawyer.name, lawyer.surname].join(" "), lawyer.barNumber) + " için ayrılış işlemleri"}
-                          onClick={() => setDeparture({ cardType: "LAWYER", cardId: lawyer.id, label: [lawyer.name, lawyer.surname].join(" ") + cardSuffix("LAWYER", lawyer.id, [lawyer.name, lawyer.surname].join(" "), lawyer.barNumber) })}>
-                          Ayrılış işlemleri{cardSuffix("LAWYER", lawyer.id, [lawyer.name, lawyer.surname].join(" "), lawyer.barNumber)} <ChevronRight aria-hidden="true" className="h-3 w-3" />
-                        </button>
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -1826,8 +1552,6 @@ function OfficeSettingsInner() {
         {drawerSection === "staff" && (
         <div className="h-full flex flex-col bg-white">
           <CollectionHeader title="Personel" description="Büro personeli — sıra ve yeni-takip varsayılanı" actionLabel="Ekle" onAction={() => { setEditingStaff(null); setShowStaffModal(true); }} />
-          {/* Aktif kart kümesi değişince (ayrılış, yeniden etkinleştirme) pasif liste kapanır; eski liste ekranda kalmaz. */}
-          {historyAllowed && <PassiveStaff key={staffList.map((s) => s.id).sort().join()} typeLabel={getStaffTypeLabel} departure={leave.departureHistory.includes("STAFF")} onHistory={openHistory} />}
           <ActionError message={staffActionError} />
           {staffStale ? (
             <div role="status" className="mb-2 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
@@ -1866,34 +1590,23 @@ function OfficeSettingsInner() {
                       const draggedIndex = parseInt(e.dataTransfer.getData('staffIndex'));
                       if (draggedId === staff.id) return;
 
-                      // FINAL-R01 K2-02: sıralama + yenileme bitene kadar ikinci sürükleme başlamaz; geç dönen eski okuma yeni
-                      // sırayı ezemez (avukat sıralamasıyla aynı kilit kalıbı).
-                      await rowLock.run('office:staff-order', async () => {
-                        // Yeni sıralama oluştur
-                        const newList = [...staffList];
-                        const [draggedStaff] = newList.splice(draggedIndex, 1);
-                        newList.splice(index, 0, draggedStaff);
+                      // Yeni sıralama oluştur
+                      const newList = [...staffList];
+                      const [draggedStaff] = newList.splice(draggedIndex, 1);
+                      newList.splice(index, 0, draggedStaff);
 
-                        // Optimistic update
-                        setStaffList(newList);
-                        setStaffReordering(true);
+                      // Optimistic update
+                      setStaffList(newList);
 
-                        // API'ye gönder
-                        try {
-                          await api.put('/staff/order/update', { staffIds: newList.map(s => s.id) });
-                          // FINAL-R01 K-01: sıralama HER satırın sürümünü (updatedAt) değiştirir. Liste yeniden okunmazsa
-                          // sonradan açılan kart formu eski sürümü gönderir ve tek kullanıcı yanlış 409 alır (avukat
-                          // sıralamasıyla aynı kalıp: başarıdan sonra kanonik liste).
-                          await loadStaff();
-                          if (rowLock.isMounted()) showSaved();
-                        } catch (err) {
-                          console.error(err);
-                          // Hata durumunda geri al
-                          await loadStaff();
-                        } finally {
-                          if (rowLock.isMounted()) setStaffReordering(false);
-                        }
-                      });
+                      // API'ye gönder
+                      try {
+                        await api.put('/staff/order/update', { staffIds: newList.map(s => s.id) });
+                        showSaved();
+                      } catch (err) {
+                        console.error(err);
+                        // Hata durumunda geri al
+                        await loadStaff();
+                      }
                     }}
                     className={`flex items-center justify-between gap-2 px-2.5 py-2 border-l-2 ${staff.isDefaultForNewCases ? 'border-amber-400' : 'border-transparent'} hover:bg-white/60 cursor-move transition-colors`}
                   >
@@ -1902,21 +1615,6 @@ function OfficeSettingsInner() {
                       <div className="min-w-0">
                         <p className="text-[13px] font-semibold text-gray-900 truncate">{staff.firstName} {staff.lastName}</p>
                         <p className="text-[11px] text-gray-500 truncate"><span className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium ${getStaffTypeColor(staff.staffType)}`}>{getStaffTypeLabel(staff.staffType)}</span></p>
-                        {leave.badge("STAFF", staff.id)}
-                        <button type="button"
-                          className="mr-3 inline-flex items-center text-[11px] font-medium text-indigo-700 hover:underline disabled:opacity-40"
-                          disabled={leave.expired || leave.state === "denied" || staleLockedIds.includes("staff:" + staff.id)}
-                          aria-label={[staff.firstName, staff.lastName].join(" ") + cardSuffix("STAFF", staff.id, [staff.firstName, staff.lastName].join(" ")) + " için izin işlemleri"}
-                          onClick={() => setAbsence({ cardType: "STAFF", cardId: staff.id, label: [staff.firstName, staff.lastName].join(" ") + cardSuffix("STAFF", staff.id, [staff.firstName, staff.lastName].join(" ")) })}>
-                          İzin işlemleri <ChevronRight aria-hidden="true" className="h-3 w-3" />
-                        </button>
-                        <button type="button"
-                          className="inline-flex items-center text-[11px] font-medium text-stone-600 hover:underline disabled:opacity-40"
-                          disabled={staleLockedIds.includes("staff:" + staff.id)}
-                          aria-label={[staff.firstName, staff.lastName].join(" ") + cardSuffix("STAFF", staff.id, [staff.firstName, staff.lastName].join(" ")) + " için ayrılış işlemleri"}
-                          onClick={() => setDeparture({ cardType: "STAFF", cardId: staff.id, label: [staff.firstName, staff.lastName].join(" ") + cardSuffix("STAFF", staff.id, [staff.firstName, staff.lastName].join(" ")) })}>
-                          Ayrılış işlemleri{cardSuffix("STAFF", staff.id, [staff.firstName, staff.lastName].join(" "))} <ChevronRight aria-hidden="true" className="h-3 w-3" />
-                        </button>
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -1938,7 +1636,7 @@ function OfficeSettingsInner() {
                       >
                         {staff.isDefaultForNewCases ? '⭐ Varsayılan' : '☆ Seç'}
                       </button>
-                      <button onClick={() => { setEditingStaff(staff); setShowStaffModal(true); }} disabled={staffReordering} className="p-1.5 hover:bg-indigo-100 rounded-md disabled:opacity-40 disabled:cursor-not-allowed" title="Düzenle"><Pencil className="h-3.5 w-3.5 text-gray-500" /></button>
+                      <button onClick={() => { setEditingStaff(staff); setShowStaffModal(true); }} className="p-1.5 hover:bg-indigo-100 rounded-md" title="Düzenle"><Pencil className="h-3.5 w-3.5 text-gray-500" /></button>
                       <button type="button" onClick={() => handleDeleteStaff(staff.id)} disabled={staleLockedIds.includes(`staff:${staff.id}`)} aria-label={`${staff.firstName ?? ''} ${staff.lastName ?? ''} personelini sil`} className="p-1.5 hover:bg-red-100 rounded-md disabled:opacity-40" title="Sil"><Trash2 className="h-3.5 w-3.5 text-red-500" /></button>
                     </div>
                   </div>
@@ -1985,7 +1683,6 @@ function OfficeSettingsInner() {
               <button onClick={handleTestSmtp} disabled={testingSmtp || !smtpForm.smtpHost} className="px-3.5 py-1.5 rounded-md border border-gray-300 text-[13px] font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50">{testingSmtp ? "..." : "Test et"}</button>
               {smtpTestResult && <span className={`text-[12px] font-medium ${smtpTestResult.success ? "text-green-700" : "text-red-700"}`}>{smtpTestResult.message}</span>}
             </div>
-            <div className="mt-4"><DefaultTemplatesCard /></div>
           </div>
         </div>
         )}
@@ -2243,34 +1940,7 @@ function OfficeSettingsInner() {
       )}
 
       {/* Modals */}
-      {absence && !leave.expired && (absence === "mine" || leave.state !== "denied") && (
-        <AbsenceDialog
-          key={absence === "mine" ? "mine" : absence.cardType + ":" + absence.cardId}
-          person={absence === "mine" ? null : absence}
-          onClose={() => setAbsence(null)}
-          onChanged={leave.refresh}
-        />
-      )}
-      {!historyClosed && history?.view === "absence" && (
-        <AbsenceDialog readOnly person={history.card} onClose={() => setHistory(null)} onChanged={leave.refresh} />
-      )}
-      {!historyClosed && history?.view === "departure" && (
-        <DepartureDialog readOnly person={history.card} candidates={[]} onClose={() => setHistory(null)} onCompleted={() => undefined} />
-      )}
-      {departure && (
-        <DepartureDialog
-          key={departure.cardType + ":" + departure.cardId}
-          person={departure}
-          activeAtOpen={departure.cardType === "LAWYER"
-            ? lawyers.some(l => l.id === departure.cardId && l.isActive !== false)
-            : staffList.some(s => s.id === departure.cardId && s.isActive !== false)}
-          candidates={departureCandidates}
-          candidateWarning={candidateWarning}
-          onClose={() => setDeparture(null)}
-          onCompleted={() => refreshAfterDeparture(departure)}
-        />
-      )}
-      {showLawyerModal && <LawyerModal lawyer={editingLawyer} permissionStatus={editingLawyer?.id ? lawyerPermissionStatuses?.get(editingLawyer.id) ?? null : null} onSave={handleSaveLawyer} onClose={() => { setShowLawyerModal(false); setEditingLawyer(null); setLawyerEditError(null); }} saving={saving || cardVersionRefreshes > 0} errorMessage={lawyerEditError && lawyerEditError.id === editingLawyer?.id ? lawyerEditError.message : null} onCardWritten={(opened) => { if (editingLawyer?.id) void refreshOpenCardVersion("lawyer", editingLawyer.id, opened); }} />}
+      {showLawyerModal && <LawyerModal lawyer={editingLawyer} permissionStatus={editingLawyer?.id ? lawyerPermissionStatuses?.get(editingLawyer.id) ?? null : null} onSave={handleSaveLawyer} onClose={() => { setShowLawyerModal(false); setEditingLawyer(null); }} saving={saving} />}
 
       {/* PR-U1: avukat update-path benzer-isim review (2 buton: güncelle / vazgeç; merge YOK) */}
       {lawyerSimilar && (
@@ -2304,7 +1974,7 @@ function OfficeSettingsInner() {
         </div>
       )}
       {showBankModal && <BankModal account={editingBank} onSave={handleSaveBankAccount} onClose={() => { setShowBankModal(false); setEditingBank(null); setBankActionError(null); }} saving={saving} errorMessage={bankActionError} />}
-      {showStaffModal && <StaffModal staff={editingStaff} onSave={handleSaveStaff} onClose={() => { setShowStaffModal(false); setEditingStaff(null); setStaffEditError(null); }} saving={saving || cardVersionRefreshes > 0} errorMessage={staffEditError && staffEditError.id === editingStaff?.id ? staffEditError.message : null} onCardWritten={(opened) => { if (editingStaff?.id) void refreshOpenCardVersion("staff", editingStaff.id, opened); }} />}
+      {showStaffModal && <StaffModal staff={editingStaff} onSave={handleSaveStaff} onClose={() => { setShowStaffModal(false); setEditingStaff(null); }} saving={saving} />}
 
       {/* PR-S: benzer-isim review diyaloğu (kimliksiz personel, otomatik karar YOK) */}
       {staffSimilar && (
@@ -2406,7 +2076,7 @@ function OfficeSettingsInner() {
 
 
 // Kişi kartı modal çerçevesi: panel görünür alana sığar, yalnız form gövdesi kayar; başlık, kapatma ve İptal/Kaydet görünür kalır.
-function PersonModalFrame({ title, widthClass, onSubmit, onClose, saving, errorMessage, children }: { title: string; widthClass: string; onSubmit: (e: React.FormEvent) => void; onClose: () => void; saving: boolean; errorMessage?: string | null; children: React.ReactNode }) {
+function PersonModalFrame({ title, widthClass, onSubmit, onClose, saving, children }: { title: string; widthClass: string; onSubmit: (e: React.FormEvent) => void; onClose: () => void; saving: boolean; children: React.ReactNode }) {
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
       <div data-testid="person-modal-panel" className={`bg-white rounded-lg w-full ${widthClass} max-h-full flex flex-col`}>
@@ -2418,7 +2088,6 @@ function PersonModalFrame({ title, widthClass, onSubmit, onClose, saving, errorM
           <div data-testid="person-modal-body" className="space-y-3 overflow-y-auto min-h-0 flex-1 px-4">
             {children}
           </div>
-          <ActionError message={errorMessage} className="mx-4 mt-2 shrink-0" />
           <div className="flex justify-end gap-2 p-4 pt-3 shrink-0">
             <button type="button" onClick={onClose} className="px-3 py-1 border rounded">İptal</button>
             <button type="submit" disabled={saving} className="px-3 py-1 bg-primary text-white rounded disabled:opacity-50">{saving ? "..." : "Kaydet"}</button>
@@ -2430,8 +2099,34 @@ function PersonModalFrame({ title, widthClass, onSubmit, onClose, saving, errorM
 }
 
 // Avukat Modal
-function LawyerModal({ lawyer, permissionStatus = null, onSave, onClose, saving, errorMessage, onCardWritten }: { lawyer: any; permissionStatus?: LawyerDefaultPermissionsStatus | null; onSave: (data: any) => void; onClose: () => void; saving: boolean; errorMessage: string | null; onCardWritten?: (openedFormJson: string) => void }) {
-  const [form, setForm] = useState(() => lawyerFormFrom(lawyer, permissionStatus));
+function LawyerModal({ lawyer, permissionStatus = null, onSave, onClose, saving }: { lawyer: any; permissionStatus?: LawyerDefaultPermissionsStatus | null; onSave: (data: any) => void; onClose: () => void; saving: boolean }) {
+  const [form, setForm] = useState({
+    name: lawyer?.name || "", surname: lawyer?.surname || "", tckn: lawyer?.tckn || "",
+    title: lawyer?.title || "", barNumber: lawyer?.barNumber || "", barCity: lawyer?.barCity || "",
+    vergiNo: lawyer?.vergiNo || "", email: lawyer?.email || "", phone: lawyer?.phone || "",
+    mobilePhone: lawyer?.mobilePhone || "", whatsappPhone: lawyer?.whatsappPhone || "",
+    fax: lawyer?.fax || "", address: lawyer?.address || "",
+    bankName: lawyer?.bankName || "", branchName: lawyer?.branchName || "", iban: lawyer?.iban || "",
+    role: lawyer?.role || "EMPLOYEE", canSign: lawyer?.canSign || false,
+    canAppearInUyap: lawyer?.canAppearInUyap || false, isDefaultForNewCases: lawyer?.isDefaultForNewCases || false,
+    // Yeni alanlar
+    lawyerRank: lawyer?.lawyerRank || "LAWYER",
+    permissionsLocked: lawyer?.permissionsLocked || false,
+    canModifyOtherPermissions: lawyer?.canModifyOtherPermissions || false,
+    // K1-4b: Office Approval delegation flag (yalniz duzenleme modunda anlamli; create DTO'su kabul etmiyor)
+    canApproveOfficeActions: lawyer?.canApproveOfficeActions || false,
+    // Varsayılan yetkiler. K3-L KP-9: kayıtlı değer biliniyorsa işaretler ONU gösterir (okuma yanıtı alanı taşımadığı
+    // için form eskiden hep aşağıdaki sabit yedeği gösteriyordu); bilinmiyorsa ya da kayıt yoksa yedek kullanılır.
+    defaultPermissions: defaultPermissionsFormValue(permissionStatus, lawyer?.defaultPermissions || {
+      canEditCase: true,
+      canGenerateDocs: true,
+      canSyncUYAP: false,
+      canViewFinance: true,
+      canEditFinance: false,
+      canChangeStatus: false,
+      canEditParties: false,
+    }),
+  });
 
   // K1-7-4B: kaydedilmemiş değişiklik tespiti (davet KAYDEDİLMİŞ kişi bilgisinden üretilir).
   // PR-1.5: aynı ilk-yükleme anı, güncelleme gövdesinin de referansıdır — dokunulmayan
@@ -2441,9 +2136,6 @@ function LawyerModal({ lawyer, permissionStatus = null, onSave, onClose, saving,
   const lawyerInitialJson = useRef<string | null>(null);
   if (lawyerInitialJson.current === null) lawyerInitialJson.current = JSON.stringify(form);
   const isLawyerDirty = lawyerInitialJson.current !== JSON.stringify(form);
-  // FINAL-R01 K-02: pencere içi kart yazımı (davet / davet iptali / hesap bağlama) kart sürümünü değiştirir; sayfa
-  // listeyi yeniden okuyup açık kartın sürümünü yeniler. Ölçüt formun AÇILDIĞI andaki değerleridir.
-  const cardWritten = () => onCardWritten?.(lawyerInitialJson.current ?? "");
 
   // Avukat tipine göre varsayılan yetkileri ayarla
   const handleRankChange = (rank: string) => {
@@ -2507,7 +2199,7 @@ function LawyerModal({ lawyer, permissionStatus = null, onSave, onClose, saving,
   ];
 
   return (
-    <PersonModalFrame title={lawyer ? "Avukat Düzenle" : "Yeni Avukat"} widthClass="max-w-2xl" onSubmit={handleSubmit} onClose={onClose} saving={saving} errorMessage={errorMessage}>
+    <PersonModalFrame title={lawyer ? "Avukat Düzenle" : "Yeni Avukat"} widthClass="max-w-2xl" onSubmit={handleSubmit} onClose={onClose} saving={saving}>
           {/* Kişisel Bilgiler */}
           <div className="grid grid-cols-4 gap-2">
             <div><label>Ad *</label><input value={form.name} onChange={e => setForm({...form, name: e.target.value})} required className="w-full border rounded px-2 py-1" /></div>
@@ -2658,13 +2350,10 @@ function LawyerModal({ lawyer, permissionStatus = null, onSave, onClose, saving,
               firstName={lawyer.name}
               lastName={lawyer.surname}
               email={lawyer.email}
-              linked={!!lawyer.userId}
               formDirty={isLawyerDirty}
-              onCardChanged={cardWritten}
             />
           )}
-          {lawyer?.id && <AccountCardLinkCard personType="lawyer" personId={lawyer.id} personUserId={lawyer.userId ?? null} formDirty={isLawyerDirty} onLinked={cardWritten} />}
-          {lawyer?.id && <LawyerAccountReopenCard lawyerId={lawyer.id} lawyerName={`${lawyer.name} ${lawyer.surname}`} personUserId={lawyer.userId ?? null} />}
+          {lawyer?.id && <AccountCardLinkCard personType="lawyer" personId={lawyer.id} personUserId={lawyer.userId ?? null} formDirty={isLawyerDirty} />}
           {lawyer?.id && <WorkScopePermissionCard personType="lawyer" personId={lawyer.id} formDirty={isLawyerDirty} />}
     </PersonModalFrame>
   );
@@ -2711,15 +2400,22 @@ function BankModal({ account, onSave, onClose, saving, errorMessage }: { account
 
 
 // Personel Modal
-function StaffModal({ staff, onSave, onClose, saving, errorMessage = null, onCardWritten }: { staff: any; onSave: (data: any) => void; onClose: () => void; saving: boolean; errorMessage?: string | null; onCardWritten?: (openedFormJson: string) => void }) {
-  const [form, setForm] = useState(() => staffFormFrom(staff));
+function StaffModal({ staff, onSave, onClose, saving }: { staff: any; onSave: (data: any) => void; onClose: () => void; saving: boolean }) {
+  const [form, setForm] = useState({
+    firstName: staff?.firstName || "", lastName: staff?.lastName || "", tckn: staff?.tckn || "",
+    email: staff?.email || "", phone: staff?.phone || "", staffType: staff?.staffType || "DIGER",
+    mobilePhone: staff?.mobilePhone || "", whatsappPhone: staff?.whatsappPhone || "",
+    canCreateCase: staff?.canCreateCase || false, canEditCase: staff?.canEditCase || false,
+    canGenerateDocuments: staff?.canGenerateDocuments || false, canApproveDocuments: staff?.canApproveDocuments || false,
+    canSeeFinance: staff?.canSeeFinance || false, canApproveFinance: staff?.canApproveFinance || false,
+    canPrepareCollectionDisposition: staff?.canPrepareCollectionDisposition || false,
+    isDefaultForNewCases: staff?.isDefaultForNewCases || false,
+  });
 
   // K1-7-4B: kaydedilmemiş değişiklik tespiti (davet KAYDEDİLMİŞ kişi bilgisinden üretilir).
   const staffInitialJson = useRef<string | null>(null);
   if (staffInitialJson.current === null) staffInitialJson.current = JSON.stringify(form);
   const isStaffDirty = staffInitialJson.current !== JSON.stringify(form);
-  // FINAL-R01 K-02: bkz. LawyerModal `cardWritten`.
-  const cardWritten = () => onCardWritten?.(staffInitialJson.current ?? "");
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -2728,7 +2424,7 @@ function StaffModal({ staff, onSave, onClose, saving, errorMessage = null, onCar
   };
 
   return (
-    <PersonModalFrame title={staff ? "Personel Düzenle" : "Yeni Personel"} widthClass="max-w-md" onSubmit={handleSubmit} onClose={onClose} saving={saving} errorMessage={errorMessage}>
+    <PersonModalFrame title={staff ? "Personel Düzenle" : "Yeni Personel"} widthClass="max-w-md" onSubmit={handleSubmit} onClose={onClose} saving={saving}>
           <div className="grid grid-cols-2 gap-2">
             <div><label>Ad *</label><input value={form.firstName} onChange={e => setForm({...form, firstName: e.target.value})} required className="w-full border rounded px-2 py-1" /></div>
             <div><label>Soyad *</label><input value={form.lastName} onChange={e => setForm({...form, lastName: e.target.value})} required className="w-full border rounded px-2 py-1" /></div>
@@ -2809,10 +2505,9 @@ function StaffModal({ staff, onSave, onClose, saving, errorMessage = null, onCar
               lastName={staff.lastName}
               email={staff.email}
               formDirty={isStaffDirty}
-              onCardChanged={cardWritten}
             />
           )}
-          {staff?.id && <AccountCardLinkCard personType="staff" personId={staff.id} personUserId={staff.userId ?? null} formDirty={isStaffDirty} onLinked={cardWritten} />}
+          {staff?.id && <AccountCardLinkCard personType="staff" personId={staff.id} personUserId={staff.userId ?? null} formDirty={isStaffDirty} />}
           {staff?.id && (
             <StaffAccountReopenCard
               staffId={staff.id}

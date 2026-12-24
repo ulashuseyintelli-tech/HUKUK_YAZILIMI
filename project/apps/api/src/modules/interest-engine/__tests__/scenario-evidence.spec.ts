@@ -29,6 +29,10 @@ const NULL_TOTALS: BalanceDisplayTotals = {
 function makeCurrency(overrides: Partial<CaseBalanceDisplayCurrency> = {}): CaseBalanceDisplayCurrency {
   return {
     currency: 'TRY',
+    grossPrincipal: 0,
+    remainingPrincipal: 0,
+    preEnforcementInterest: 0,
+    postEnforcementInterest: 0,
     interest: 0,
     claimRemaining: 0,
     collected: 0,

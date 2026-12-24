@@ -1,4 +1,3 @@
-import { withSystemCreation } from '../task/task-history';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Inject, forwardRef, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
@@ -7,27 +6,20 @@ import { CaseBalanceService } from '@/modules/case-balance/case-balance.service'
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { OfficeService } from '@/modules/office/office.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
-import { sumOpenReimbursementReservations } from '../client-settlement/reimbursement-reservation';
 import { WorkScopePermissionService } from '@/modules/work-scope-permission/work-scope-permission.service';
-import { EXPENSE_VIEW_ALL_KEY, assertCaseExpensesVisible, expenseCaseLinkWhere, expenseViewWhereFor, isExpenseViewScopeEnabled } from './expense-view-scope';
-import { isCaseViewScopeEnabled } from '../case/case-view-scope';
-import { CaseViewScopeService } from '../case/case-view-scope.service';
+import { EXPENSE_VIEW_ALL_KEY, assertCaseExpensesVisible, expenseViewWhereFor, isExpenseViewScopeEnabled } from './expense-view-scope';
 import { ExpenseCalculatorService, CaseData, EXPENSE_SET_TEMPLATES } from './expense-calculator.service';
 import { ExpenseNotificationService } from './expense-notification.service';
 import { ExpensePaymentReversalContractService, ExpensePaymentReversalRequestKind } from './expense-payment-reversal-contract.service';
 import { lockExpenseRequest } from './expense-request-lock';
-import { closeExpenseTasksInTx, syncExpenseTasksWithRemaining } from './expense-task-link';
-import { isExpenseClosedByOffsetOrReimbursement } from './expense-status-view';
-import { EXPENSE_GATE_OPEN_STATUSES } from './expense-gate.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { capacityFromUser, isOfficeAdminCapacity } from '../policy-engine/effective-permission-mapping';
 import { expensePaymentReversalReason } from './expense-payment-reversal-http.dto';
-import { completedExpensePaymentReversalWhere } from './expense-payment-reversal-completed';
+import { isOfficeWriteDeniedForRole } from '../office-approval/office-write-role.policy';
 import { normalizeExpensePayment, type PaymentInput } from './expense-payment-command';
 import { OfficeApprovalService } from '@/modules/office-approval/office-approval.service';
 import { ExpenseSendApprovalService } from '@/modules/client-notification/expense-send-approval.service';
 import { isSameApprovalIdentity } from '@/common/approval-identity';
-import { attachDistributionDecisionView } from './expense-distribution-decision-view';
 export type { PaymentInput } from './expense-payment-command';
 import {
   AccountingJournalWriterService,
@@ -44,7 +36,6 @@ import { findExpenseCatalogEntry } from './expense-item-catalog';
 import { incompleteSuggestionConflictBody, loadIncompleteSuggestion } from '@/modules/cost-package/cost-package-basis';
 import {
   buildExpenseEmailAcceptedOutcome,
-  buildExpenseEmailNotResentOutcome,
   buildExpenseEmailNotSentResult,
   buildOpeningExpenseEmailNotSentStatus,
   describeOpeningExpenseEmailFailure,
@@ -67,19 +58,7 @@ import {
   stageExpenseRequestFingerprint,
 } from './stage-expense-idempotency';
 
-import { EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED, loadExpenseTargetStatus, resolveExpenseTarget } from './expense-target';
-import { ClosedCaseAudit, closedCaseExpenseSetNotice, EXPENSE_CLOSED_CASE_REASON_REQUIRED, requireClosedCaseReason } from './expense-closed-case';
-import {
-  AUTOMATIC_EXPENSE_SET_UNEXPECTED_FAILURE,
-  AUTOMATION_EXPENSE_SET_METADATA_KEY,
-  AUTOMATION_TRANSITION_NOT_FOUND,
-  AutomaticExpenseSetGap,
-  AutomaticExpenseSetStatus,
-  AutomationExpenseSetMarker,
-  readAutomationExpenseSetMarker,
-} from './automatic-stage-expense-set';
-import { fingerprintDueDate, manualExpenseRequestFingerprint, packageExpenseRequestFingerprint } from './user-expense-idempotency';
-import { clientOffsetLockKey } from '@/modules/client-settlement/expense-remaining-lock';
+import { loadExpenseTargetStatus, resolveExpenseTarget } from './expense-target';
 
 const OPENING_EXPENSE_ALREADY_CREATED = 'Bu takip için açılış masrafları zaten oluşturulmuş';
 
@@ -90,18 +69,6 @@ const OPENING_EXPENSE_ALREADY_CREATED = 'Bu takip için açılış masrafları z
  * Bu taleplerde talep eden kişi yoktur: kişi düzeyi öz-onay karşılaştırması uygulanmaz, onaycı yeterliliği yine şarttır.
  */
 export const SYSTEM_EXPENSE_REQUESTER = 'system';
-
-/** FINAL R03 F07 K12: talep iptali ile ödeme ters kaydı aynı yetkiyi ister ve AYNI kod + metinle reddedilir. */
-const EXPENSE_CORRECTION_FORBIDDEN = {
-  code: 'EXPENSE_CORRECTION_FORBIDDEN',
-  message: 'Masraf talebini yalnız büro ortağı ya da yöneticisi iptal edebilir ve ödemesini ters kaydedebilir; kayıt değiştirilmedi. İşlemi bir ortaktan ya da yöneticiden isteyin.',
-} as const;
-
-/** FINAL R03 F07 K5 (ilk adım): "avukat karşıladı" talebi müvekkil avansına kredi yazar; bu ilk krediyi yalnız ortak / yönetici yazar. */
-const EXPENSE_LAWYER_PAID_FORBIDDEN = {
-  code: 'EXPENSE_LAWYER_PAID_FORBIDDEN',
-  message: 'Avukatın karşıladığı masrafı yalnız büro ortağı ya da yöneticisi kaydedebilir; talep oluşturulmadı. Kaydı bir ortaktan ya da yöneticiden isteyin.',
-} as const;
 
 export interface ExpenseItem {
   /** Kanonik katalog kodu veya bilinen legacy alias (create anında kanonik koda çözülür). */
@@ -117,7 +84,6 @@ export interface CreateExpenseRequestDto {
   dueDate?: string;
   notes?: string;
   paidByLawyer?: boolean; // Avukat kendisi karşıladı - müvekkilden tahsil edilecek
-  closedCaseReason?: string; // Kapalı / arşivdeki dosyada zorunlu gerekçe (FINAL R03 K-EK-07)
 }
 
 export interface UpdateExpenseRequestDto {
@@ -167,38 +133,14 @@ type JournalableExpensePaymentRow = {
 export interface ExpenseSummary {
   totalRequested: number;
   totalPaid: number;
-  /** Ortak kalan toplamı (toplam − ödenen − net mahsup − net iade); `expenseUnpaid` ile aynı hesap (K-EK-06). */
   totalPending: number;
   requestCount: number;
   paidCount: number;
   pendingCount: number;
-  /** Açık ve zorunlu (BLOCKING) taleplerin ortak kalan toplamı. */
   blockingUnpaid: number;
   /** Opt-in only: same existing remaining computation, scoped to the explicitly requested currency. */
   expenseUnpaid?: string;
   expenseUnpaidCurrency?: string;
-}
-
-/** F06 R03 PR-4 — `GET /expense-requests/case/:caseId/reimbursable` 400 kodları. */
-export const EXPENSE_REIMBURSABLE_CURRENCY_INVALID = 'EXPENSE_REIMBURSABLE_CURRENCY_INVALID';
-export const EXPENSE_REIMBURSABLE_CASE_CLIENT_INVALID = 'EXPENSE_REIMBURSABLE_CASE_CLIENT_INVALID';
-
-/** F06 R03 PR-4 — iade satırına bağlanabilir masraf talebi (seçici satırı). Tutarlar ondalık dizgedir. */
-export interface ReimbursableExpenseCandidate {
-  expenseRequestId: string;
-  /** Talebin notu; yoksa aşama adı; aşamasız talepte "Manuel Masraf Talebi". */
-  description: string;
-  stageCode: string | null;
-  clientId: string;
-  clientName: string;
-  currency: string;
-  totalAmount: string;
-  /** Yeni iade satırına bağlanabilecek en çok tutar: ortak kalan − dağıtıma ayrılan. */
-  remaining: string;
-  /** Ortak kalan ve kesinleşmemiş dağıtımlara ayrılan tutar; dosya satırı ve ödeme ekranındaki iki sayının aynısı (B02-EK-1). */
-  commonRemaining: string;
-  reservedForDistribution: string;
-  createdAt: string;
 }
 
 @Injectable()
@@ -226,8 +168,6 @@ export class ExpenseRequestService {
     private readonly officeApproval?: OfficeApprovalService,
     @Optional() private readonly sendApproval?: ExpenseSendApprovalService,
     @Optional() @Inject(ClientSettlementReadService) private readonly settlementRead?: ClientSettlementReadService,
-    // K-EK-01: yazma kapısının dosya kapsamı kuralı (dosya bayrağı açıkken zorunlu; bkz. caseWriteScopeWhere)
-    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   async findAll(tenantId: string, params?: { caseId?: string; clientId?: string; status?: ExpenseRequestStatus }, actorUserId?: string) {
@@ -249,12 +189,12 @@ export class ExpenseRequestService {
   }
 
   /**
-   * F02-B dilim 2 (owner 29–30.10.2026, G3) — liste görünüm kapsamı.
+   * F02-B dilim 2 (owner 29–30.10.2026, G3) — liste/istatistik görünüm kapsamı.
    * Bayrak (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED) KAPALI → null = bugünkü davranış (büro geneli).
    * AÇIK → `office.expenses.view_all` çözümü: ALLOW (DENY yoksa) → büro geneli; DENY / NONE → varsayılan kapsam
    * (dosya bağı ∪ oluşturan ∪ onaylayan; expenseViewScopeWhere). Aktör kimliği ya da izin servisi yoksa FAIL-CLOSED.
    *
-   * @remarks Çağrıldığı yerler: findAll() → GET /expense-requests; readScopeWhere().
+   * @remarks Çağrıldığı yerler: findAll() → GET /expense-requests; getStats() → GET /expense-requests/stats.
    */
   private async viewScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.ExpenseRequestWhereInput | null> {
     if (!isExpenseViewScopeEnabled()) return null;
@@ -267,7 +207,7 @@ export class ExpenseRequestService {
 
   /**
    * F02 P3 tarama S2 (owner kararı 09.11.2026) — masraf görünüm kapsamının OKUMA uçlarına tutarlı uygulanması için satır
-   * süzgeci (listeyle aynı kural; `viewScopeWhere`). `null` → süzme yok (bayrak kapalı ya da büro geneli izin).
+   * süzgeci (liste / istatistikle aynı kural; `viewScopeWhere`). `null` → süzme yok (bayrak kapalı ya da büro geneli izin).
    * Çağıranlar: ExpenseRequestController okuma uçları (tek kayıt, dosya listesi, kuyruklar).
    */
   async readScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.ExpenseRequestWhereInput | null> {
@@ -276,7 +216,7 @@ export class ExpenseRequestService {
 
   /**
    * S2 — tek masraf talebi OKUMASI: kapsam dışı talep var olmayan taleple AYNI 404'ü alır (içerik üretilmeden önce).
-   * Yazma işlemleri bu kapıyı KULLANMAZ: `assertRequestWritable` (FINAL R03 K-EK-01).
+   * Yazım / işlem yolları `findOne` kullanmayı sürdürür; mevcut işlem yetkileri değişmez.
    */
   async assertRequestVisible(tenantId: string, id: string, actorUserId?: string): Promise<void> {
     const scope = await this.viewScopeWhere(tenantId, actorUserId);
@@ -286,86 +226,13 @@ export class ExpenseRequestService {
   }
 
   /**
-   * FINAL R03 K-EK-01 (R03 §3 K-EK-09: "yazma daima dosya kapsamı + işlem yetkisi") — masrafa YAZMANIN dosya süzgeci. `null` →
-   * dosya görünüm bayrağı kapalı ya da büro geneli dosya izni. Kural `CaseViewScopeService`'indir; servis yoksa kapalı-hata.
-   */
-  private async caseWriteScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.CaseWhereInput | null> {
-    if (!isCaseViewScopeEnabled()) return null;
-    if (!this.caseViewScope) {
-      throw new ForbiddenException({ code: 'CASE_VIEW_SCOPE_UNRESOLVED', message: 'Dosya görünüm kapsamı çözümlenemedi' });
-    }
-    return this.caseViewScope.scopeWhere(tenantId, actorUserId);
-  }
-
-  /**
-   * FINAL R03 K-EK-01 — masraf talebine YAZMANIN satır süzgeci: masraf görünüm kapsamı VE dosya görünüm kapsamı, her biri kendi
-   * bayrağıyla. Kimse göremediği masrafa yazamaz. Dosyadan çıkarılmış talep sahibi ve dosyayı göremeyen `office.expenses.view_all` izinlisi yazamaz.
-   * `null` → süzme yok (iki bayrak da kapalı ya da büro geneli izinler). Bayraklar kapalıyken sorgu yapılmaz.
-   */
-  private async requestWriteScopeWhere(tenantId: string, actorUserId: string): Promise<Prisma.ExpenseRequestWhereInput | null> {
-    const filters: Prisma.ExpenseRequestWhereInput[] = [];
-    const expense = await this.viewScopeWhere(tenantId, actorUserId);
-    if (expense) filters.push(expense);
-    const caseScope = await this.caseWriteScopeWhere(tenantId, actorUserId);
-    if (caseScope) filters.push({ case: { tenantId, AND: [caseScope] } });
-    return filters.length ? { AND: filters } : null;
-  }
-
-  /**
-   * Yazma işlemlerinin servis içi kapısı: kapsam dışı talep var olmayan taleple AYNI 404'ü alır, hiçbir kayıt yazılmaz.
-   * Bayraklar kapalıyken ek sorgu yoktur.
-   * Çağıranlar: cancel, recordPayment, assertSendActorScope; ExpenseRequestController.createOverdueTask.
-   */
-  async assertRequestWritable(tenantId: string, id: string, actorUserId: string): Promise<void> {
-    const scope = await this.requestWriteScopeWhere(tenantId, actorUserId);
-    if (!scope) return;
-    const writable = await this.prisma.expenseRequest.findFirst({ where: { id, tenantId, AND: [scope] }, select: { id: true } });
-    if (!writable) throw new NotFoundException('Masraf talebi bulunamadı');
-  }
-
-  /**
-   * FINAL R03 K-EK-08 — `:id` taşıyan bütün YAZMA rotalarının talep kapısı: talep bu büroda ve aktörün yazma kapsamında
-   * (`requestWriteScopeWhere`) olmalıdır. Var olmayan, başka büroya ait ve kapsam dışı talep AYNI 404'ü alır.
-   * `assertRequestWritable`'dan farkı: varlık, bayraklar kapalıyken de denetlenir (politika kapısının var olmayan talebe
-   * verdiği 403'e hiç ulaşılmaz).
-   * Çağıran: ExpenseWriteScopeGuard.
-   */
-  async assertRequestInWriteScope(tenantId: string, id: string, actorUserId: string): Promise<void> {
-    const scope = await this.requestWriteScopeWhere(tenantId, actorUserId);
-    const target = await this.prisma.expenseRequest.findFirst({ where: { id, tenantId, ...(scope ? { AND: [scope] } : {}) }, select: { id: true } });
-    if (!target) throw new NotFoundException('Masraf talebi bulunamadı');
-  }
-
-  /**
    * S2 — dosyanın BÜTÜN masraf taleplerinden üretilen okumalar (özet, ayrıntı, üç görünüm, finans kalemleri, açılış durumu,
    * masraf kapısı, engel nedenleri): aktör büro geneli izinli ya da dosyaya bağlı (kapsamın dosya bağı dalı) olmalı.
    * Yalnız kendi oluşturduğu / onayladığı talepleri gören aktör dosyanın bütününü görmez → var olmayan dosyayla aynı 404
    * (eksik taleplerle özet üretilmez). Bayrak kapalı → geçer (ek sorgu yok).
    */
-  async assertCaseExpensesVisible(tenantId: string, caseId: unknown, actorUserId?: string): Promise<void> {
+  async assertCaseExpensesVisible(tenantId: string, caseId: string, actorUserId?: string): Promise<void> {
     return assertCaseExpensesVisible(this.prisma, this.workScope as never, tenantId, caseId, actorUserId);
-  }
-
-  /**
-   * FINAL R03 K-EK-01 — dosyaya yeni masraf talebi açan uçların YAZMA kapısı: dosya, masraf kapsamının dosya bağı dalında
-   * (`assertCaseExpensesVisible` ile aynı) ya da aktörün açtığı dosya, VE dosya görünüm kapsamında olmalıdır; her biri kendi bayrağıyla. Kapsam dışı dosya
-   * var olmayan dosyayla AYNI 404'ü alır. Bayraklar kapalıyken ek sorgu yoktur.
-   * Çağıran: ExpenseWriteScopeGuard.
-   */
-  async assertCaseInWriteScope(tenantId: string, caseId: unknown, actorUserId: string): Promise<void> {
-    const filters: Prisma.CaseWhereInput[] = [];
-    if (await this.viewScopeWhere(tenantId, actorUserId)) {
-      // Dosyayı AÇAN kişi ekipte olmasa da yeni talep açar: kendi talebini görür, ötekiler ve özet ona açılmaz.
-      const opened: Prisma.CaseWhereInput = { tenantId, createdBy: { id: actorUserId, tenantId, isActive: true } };
-      filters.push({ OR: [expenseCaseLinkWhere(tenantId, actorUserId), opened] });
-    }
-    const caseScope = await this.caseWriteScopeWhere(tenantId, actorUserId);
-    if (caseScope) filters.push(caseScope);
-    if (!filters.length) return;
-    const target = typeof caseId === 'string' && caseId
-      ? await this.prisma.case.findFirst({ where: { id: caseId, tenantId, AND: filters }, select: { id: true } })
-      : null;
-    if (!target) throw new NotFoundException('Takip bulunamadı');
   }
 
   async findOne(tenantId: string, id: string) {
@@ -400,107 +267,18 @@ export class ExpenseRequestService {
     return request;
   }
 
-  /**
-   * Dosyanın masraf talepleri + her satırda SALT OKUNUR `distributionDecision` (F06 R03 PR-5): kararı verebilecek bağımsız
-   * kişi sayısı, okuyanın karar verip veremeyeceği (`actorUserId`), kararı veren, karar zamanı, ret gerekçesi. Mevcut alanlar aynen kalır. Ek alan yalnız `scope` ile zaten
-   * süzülmüş satırlara eklenir (kapsam genişlemez); kurallar: bkz. expense-distribution-decision-view.ts.
-   *
-   * <remarks>
-   * Çağrıldığı yerler:
-   * - ExpenseRequestController.findByCaseId() → GET /expense-requests/by-case/:caseId
-   * </remarks>
-   */
-  async findByCaseId(tenantId: string, caseId: string, scope?: Prisma.ExpenseRequestWhereInput | null, actorUserId?: string) {
+  async findByCaseId(tenantId: string, caseId: string, scope?: Prisma.ExpenseRequestWhereInput | null) {
     // scope (F02 P3 tarama S2): verilirse liste yalnız aktörün masraf kapsamındaki talepleri taşır (GET /expense-requests ile aynı).
-    const rows = await this.prisma.expenseRequest.findMany({
+    return this.prisma.expenseRequest.findMany({
       where: { tenantId, caseId, ...(scope ? { AND: [scope] } : {}) },
       include: {
         client: { select: { id: true, name: true, displayName: true } },
       },
       orderBy: { createdAt: 'desc' },
     });
-    // Onaycı yeterliliği doğrulanamıyorsa (officeApproval yok) gerçek karar da reddeder: sayım üretilmez (null), 0 yazılmaz.
-    return attachDistributionDecisionView(this.prisma, tenantId, rows, this.distributionViewOptions(tenantId, actorUserId));
   }
 
-  /** `distributionDecision` alanının ortak seçenekleri. Çağıranlar: findByCaseId, findPendingDistributionDecisions. */
-  private distributionViewOptions(tenantId: string, actorUserId?: string) {
-    return {
-      systemRequesterId: SYSTEM_EXPENSE_REQUESTER,
-      approverCountAvailable: !!this.officeApproval,
-      actorUserId,
-      // K-EK-01: karar ucu kapsam dışı onaycıya 404 verir → sayım da aynı süzgeci uygular (kapsam kapalıyken ek sorgu yok).
-      visibleTo: isExpenseViewScopeEnabled() || isCaseViewScopeEnabled()
-        ? (approverId: string, ids: readonly string[]) => this.requestIdsVisibleTo(tenantId, approverId, ids)
-        : undefined,
-    };
-  }
-
-  /**
-   * FINAL R03 F06R03-S9-172 — dağıtım kararı bekleyen talepler, en eski önce. Satırlar ve `total` AYNI süzgeçten, aynı anlık görüntüden
-   * okunur: büro + karar bekliyor + iptal değil + aktörün görebildiği masraf VE dosya (`requestWriteScopeWhere`). Yeni yetki vermez:
-   * `canDecide` dosya ekranındakiyle aynı hesaptır, karar yine dosyada `approve` / `reject` uçlarıyla verilir.
-   *
-   * <remarks>
-   * Çağrıldığı yerler:
-   * - ExpenseRequestController.getPendingDistributionDecisions() → GET /expense-requests/pending-distribution-decisions
-   * </remarks>
-   */
-  async findPendingDistributionDecisions(tenantId: string, actorUserId: string, { page, limit }: { page: number; limit: number }) {
-    const scope = await this.requestWriteScopeWhere(tenantId, actorUserId);
-    const where: Prisma.ExpenseRequestWhereInput = {
-      tenantId, expenseApprovalStatus: 'PENDING_APPROVAL', status: { not: 'CANCELLED' }, ...(scope ? { AND: [scope] } : {}),
-    };
-    const [total, rows] = await this.prisma.$transaction([
-      this.prisma.expenseRequest.count({ where }),
-      this.prisma.expenseRequest.findMany({
-        where,
-        include: {
-          case: { select: { fileNumber: true, executionFileNumber: true } },
-          client: { select: { name: true, displayName: true } },
-        },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    const decorated = await attachDistributionDecisionView(this.prisma, tenantId, rows, this.distributionViewOptions(tenantId, actorUserId));
-    const items = decorated.map((row) => ({
-      id: row.id,
-      caseId: row.caseId,
-      fileNumber: row.case.fileNumber,
-      executionFileNumber: row.case.executionFileNumber,
-      clientName: row.client.displayName || row.client.name,
-      totalAmount: row.totalAmount,
-      currency: row.currency,
-      createdAt: row.createdAt,
-      canDecide: row.distributionDecision.canDecide,
-      independentApproverCount: row.distributionDecision.independentApproverCount,
-    }));
-    return { items, total, page, limit };
-  }
-
-  /** Verilen taleplerden `userId` yazma kapsamında olanlar (`assertRequestInWriteScope` ile aynı süzgeç, toplu). */
-  private async requestIdsVisibleTo(tenantId: string, userId: string, ids: readonly string[]): Promise<ReadonlySet<string>> {
-    const scope = await this.requestWriteScopeWhere(tenantId, userId);
-    if (!scope) return new Set(ids);
-    const rows = await this.prisma.expenseRequest.findMany({ where: { id: { in: [...ids] }, tenantId, AND: [scope] }, select: { id: true } });
-    return new Set(rows.map((row) => row.id));
-  }
-
-  /**
-   * Elle masraf talebi.
-   *
-   * <remarks>
-   * Çağrıldığı yerler:
-   * - ExpenseRequestController.create() → POST /expense-requests (istek anahtarı HTTP katmanında ZORUNLU)
-   * </remarks>
-   *
-   * İSTEK ANAHTARI (F06 R03 PR-1): `options.idempotencyKey` verilirse aynı (büro, anahtar) + aynı içerik tekrarı yeni talep,
-   * kalem, günlük ya da bakiye kredisi YAZMAZ; mevcut talep `idempotentReplay: true` ile döner. Farklı içerik ya da iptal
-   * edilmiş talebin anahtarı 409. Anahtarsız iç çağrı bu korumanın dışındadır.
-   */
-  async create(tenantId: string, userId: string, dto: CreateExpenseRequestDto, options?: { idempotencyKey?: unknown }) {
+  async create(tenantId: string, userId: string, dto: CreateExpenseRequestDto) {
     // Validate case exists
     const caseItem = await this.prisma.case.findFirst({
       where: { id: dto.caseId, tenantId },
@@ -534,17 +312,13 @@ export class ExpenseRequestService {
     // Calculate total
     const totalAmount = normalizedItems.reduce((sum, item) => sum + item.amount, 0);
 
-    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, dto.paidByLawyer ? { userId } : null, dto.closedCaseReason, (clientId) => manualExpenseRequestFingerprint({
-      caseId: dto.caseId, clientId, items: normalizedItems,
-      // Yazım `dto.paidByLawyer`'ı doğruluk değeriyle okur; özet de aynı okumayı kullanır (ikisi ayrışmasın).
-      dueDate: fingerprintDueDate(dto.dueDate), paidByLawyer: Boolean(dto.paidByLawyer),
-    }), async (tx, clientId, idempotency, closedCase) => {
+    const expenseRequest = await this.prisma.$transaction(async (tx) => {
+      const clientId = await resolveExpenseTarget(tx, dto.caseId, tenantId, dto.clientId);
       const created = await tx.expenseRequest.create({
         data: {
           tenantId,
           caseId: dto.caseId,
           clientId,
-          ...idempotency,
           items: dto.items as any,
           totalAmount,
           dueDate: dto.dueDate ? new Date(dto.dueDate) : undefined,
@@ -575,16 +349,6 @@ export class ExpenseRequestService {
         });
       }
 
-      // FINAL-R01 A-05: açılış / aşama setleriyle aynı denetim satırı; tekrar (idempotent replay) bu gövdeye girmez.
-      await tx.expenseAuditLog.create({
-        data: {
-          expenseRequestId: created.id,
-          action: 'CREATED',
-          details: { source: 'MANUAL', itemCount: normalizedItems.length, totalAmount, ...closedCase },
-          userId,
-        },
-      });
-
       await this.writeExpenseRequestRecordedJournal(tx, tenantId, userId, created as JournalableExpenseRequestRow);
       if (dto.paidByLawyer) {
         await this.caseBalanceService.credit(tenantId, dto.caseId, {
@@ -603,16 +367,6 @@ export class ExpenseRequestService {
    * Paket bazlı masraf talebi oluştur
    * Yeni masraf otomasyon sistemi için
    */
-  /**
-   * <remarks>
-   * Çağrıldığı yerler:
-   * - ExpenseRequestController.createFromPackage() → POST /expense-requests/from-package (istek anahtarı HTTP katmanında ZORUNLU)
-   * </remarks>
-   *
-   * İSTEK ANAHTARI (F06 R03 PR-1): `create` ile aynı sözleşme; parmak izi ayrıca paket kodunu taşır.
-   * KALEMLER (FINAL R03 F06R03-S9-169): paket kodu, önerilen toplam ve kalem satırları talep yazımıyla aynı işlemde yazılır. Kalem
-   * tutarı kuruşa yuvarlanır, toplam yuvarlanmış kalemlerin toplamıdır. Önceden açılmış paket talepleri doldurulmaz.
-   */
   async createFromPackage(tenantId: string, userId: string, dto: {
     caseId: string;
     clientId?: string;
@@ -630,8 +384,7 @@ export class ExpenseRequestService {
     sendSms?: boolean;
     sendWhatsapp?: boolean;
     paidByLawyer?: boolean; // Avukat kendisi karşıladı
-    closedCaseReason?: string; // Kapalı / arşivdeki dosyada zorunlu gerekçe (FINAL R03 K-EK-07)
-  }, options?: { idempotencyKey?: unknown }) {
+  }) {
     // Validate case exists
     const caseItem = await this.prisma.case.findFirst({
       where: { id: dto.caseId, tenantId },
@@ -653,15 +406,6 @@ export class ExpenseRequestService {
       }
     }
 
-    for (const item of dto.items) {
-      if (typeof item.suggestedAmount !== 'number' || !Number.isFinite(item.suggestedAmount)) {
-        throw new BadRequestException(`Önerilen tutar belirtilmemiş (${String(item.itemCode ?? 'bilinmeyen kalem')}): eksik tutar 0 sayılmaz`);
-      }
-      if (typeof item.itemCode !== 'string' || !item.itemCode.trim() || typeof item.label !== 'string' || !item.label.trim()) {
-        throw new BadRequestException('Masraf kaleminin kodu ve adı zorunludur');
-      }
-    }
-
     // Eksik paketten kayıt reddi: pakette matraha bağlı (oranlı) kalem varsa ve bu dosyada TL olarak hesaplanamıyorsa
     // (dövizli / karma dosya) paket modu talebi oluşturulmaz; kalemler elle girilerek (POST /expense-requests) kaydedilir.
     // Hesap yapılmaz, kur ya da harç kuralı seçilmez. Paket kodu tanınmıyorsa bugünkü davranış (kayıt) değişmez; pasif
@@ -677,25 +421,9 @@ export class ExpenseRequestService {
       }
     }
 
-    // Kalem satırları (S9-169). Katalogdaki kalem kanonik kodla ve katalog açıklamasıyla yazılır. "Diğer" gibi açıklaması serbest
-    // kalemde paketteki ad, elle talepteki gibi açıklama olur (e-postada görünür); katalog dışı kalemin adı aynen kalır.
-    const rowItems = dto.items.map((item, sortOrder) => {
-      const entry = findExpenseCatalogEntry(item.itemCode);
-      const suggestedAmount = new Prisma.Decimal(item.suggestedAmount).toDecimalPlaces(2);
-      const finalAmount = new Prisma.Decimal(item.finalAmount).toDecimalPlaces(2);
-      return {
-        itemCode: entry?.code ?? item.itemCode,
-        label: entry?.manualDescriptionRequired ? entry.officeLabel : item.label,
-        description: entry ? (entry.manualDescriptionRequired ? item.label : entry.defaultClientDescription) : null,
-        suggestedAmount,
-        finalAmount,
-        wasOverridden: !finalAmount.equals(suggestedAmount),
-        sortOrder,
-      };
-    });
-    const sumOf = (field: 'suggestedAmount' | 'finalAmount') => rowItems.reduce((sum, item) => sum.plus(item[field]), new Prisma.Decimal(0)).toNumber();
-    const totalSuggested = sumOf('suggestedAmount');
-    const totalAmount = sumOf('finalAmount');
+    // Calculate totals
+    const totalSuggested = dto.items.reduce((sum, item) => sum + item.suggestedAmount, 0);
+    const totalAmount = dto.items.reduce((sum, item) => sum + item.finalAmount, 0);
 
     // Convert items to old format for backward compatibility
     const legacyItems = dto.items.map(item => ({
@@ -704,18 +432,19 @@ export class ExpenseRequestService {
       amount: item.finalAmount,
     }));
 
-    const expenseRequest = await this.writeUserExpenseRequest(tenantId, dto.caseId, dto.clientId, options?.idempotencyKey, dto.paidByLawyer ? { userId } : null, dto.closedCaseReason, (clientId) => packageExpenseRequestFingerprint({
-      caseId: dto.caseId, clientId, packageCode: dto.packageCode, items: dto.items,
-      dueDate: fingerprintDueDate(dto.dueDate), paidByLawyer: Boolean(dto.paidByLawyer),
-    }), async (tx, clientId, idempotency, closedCase) => {
+    const expenseRequest = await this.prisma.$transaction(async (tx) => {
+      const clientId = await resolveExpenseTarget(tx, dto.caseId, tenantId, dto.clientId);
       const created = await tx.expenseRequest.create({
         data: {
           tenantId,
           caseId: dto.caseId,
           clientId,
-          ...idempotency,
-          packageCode: dto.packageCode,
-          totalSuggested,
+          // Yeni alanlar (migration sonrası aktif olacak)
+          // packageCode: dto.packageCode,
+          // totalSuggested,
+          // sendEmail: dto.sendEmail || false,
+          // sendSms: dto.sendSms || false,
+          // sendWhatsapp: dto.sendWhatsapp || false,
           items: legacyItems as any,
           totalAmount,
           dueDate: dto.dueDate ? new Date(dto.dueDate) : undefined,
@@ -729,20 +458,6 @@ export class ExpenseRequestService {
         },
       });
 
-      for (const item of rowItems) {
-        await tx.expenseRequestItem.create({ data: { expenseRequestId: created.id, ...item } });
-      }
-
-      // FINAL-R01 A-05: açılış / aşama setleriyle aynı denetim satırı; tekrar (idempotent replay) bu gövdeye girmez.
-      await tx.expenseAuditLog.create({
-        data: {
-          expenseRequestId: created.id,
-          action: 'CREATED',
-          details: { source: 'PACKAGE', packageCode: dto.packageCode, itemCount: dto.items.length, totalAmount, ...closedCase },
-          userId,
-        },
-      });
-
       await this.writeExpenseRequestRecordedJournal(tx, tenantId, userId, created as JournalableExpenseRequestRow);
       if (dto.paidByLawyer) {
         await this.caseBalanceService.credit(tenantId, dto.caseId, {
@@ -753,79 +468,15 @@ export class ExpenseRequestService {
       }
       return created;
     });
-    // `dto.sendEmail` bu uçta E-POSTA GÖNDERMEZ ve talebi "gönderildi" YAPMAZ (F06 R03 PR-3): gönderim, kapıları ve iç onayıyla
-    // yalnız `POST /expense-requests/:id/send-email` yolundadır.
+    // `dto.sendEmail` bu uçta E-POSTA GÖNDERMEZ ve talebi "gönderildi" YAPMAZ: önceden burada `markAsSent` çağrılıyordu
+    // (e-posta gönderilmeden SENT / sentVia EMAIL yazılıyor, hata yutuluyordu). Paket talebi kalem SATIRI yazmaz (yalnız JSON +
+    // toplam; kalem yazım sözleşmesi owner kararı bekliyor), bu yüzden e-posta kapısı ITEMS_MISSING ile reddeder: paket kipinde
+    // gönderim bu yoldan yapılamaz ve pencere bunu sunmaz.
 
     return expenseRequest;
   }
 
-  /**
-   * Elle ve paket talebinin ortak yazım kabuğu: istek anahtarı varsa aşama yolundaki sırayı izler — anahtar başına danışma
-   * kilidi → hedef çözümü (dosya kilidi) → kilit altında anahtarla yeniden okuma → parmak izi kararı → yazım → P2002'de
-   * kazananı taze işlemde yeniden okuma. Kilit metni aşama yoluyla AYNIDIR: benzersiz kısıt (büro, anahtar) yollar arasında
-   * ortaktır, bu yüzden aynı anahtarın elle / paket / aşama yazımları birbirini bekler.
-   *
-   * F07 K5 (ilk adım): `advanceCreditor` verilirse ("avukat karşıladı" → avansa kredi) ortak / yönetici yetkisi hedef çözümünden,
-   * anahtar tekrarından ve her yazımdan ÖNCE aranır; yetkisiz aktör anahtarla başkasının talebini de okuyamaz.
-   *
-   * FINAL R03 K-EK-07: kapalı / arşivdeki dosyada yeni yazım gerekçe ister (`requireClosedCaseReason`); gerekçe parmak izine girmez.
-   *
-   * <remarks>
-   * Çağrıldığı yerler:
-   * - ExpenseRequestService.create()
-   * - ExpenseRequestService.createFromPackage()
-   * </remarks>
-   */
-  private async writeUserExpenseRequest<T extends { id: string }>(
-    tenantId: string, caseId: string, rawClientId: unknown, rawKey: unknown, advanceCreditor: { userId: string } | null, rawClosedCaseReason: unknown,
-    fingerprintOf: (clientId: string) => string,
-    write: (
-      tx: Prisma.TransactionClient, clientId: string, idempotency: { idempotencyKey?: string; requestFingerprint?: string }, closedCase: ClosedCaseAudit,
-    ) => Promise<T>,
-  ): Promise<T> {
-    const keyCheck = checkStageExpenseIdempotencyKey(rawKey);
-    if (!keyCheck.ok) throw new BadRequestException({ code: keyCheck.code, message: keyCheck.message });
-    const idempotencyKey = keyCheck.key;
-    const resolveTarget = async (tx: Prisma.TransactionClient): Promise<string> => {
-      if (advanceCreditor) await this.requireOfficeAdminActor(tx, tenantId, advanceCreditor.userId, EXPENSE_LAWYER_PAID_FORBIDDEN);
-      return resolveExpenseTarget(tx, caseId, tenantId, rawClientId);
-    };
-    const closedCaseAudit = (tx: Prisma.TransactionClient) => requireClosedCaseReason(tx, tenantId, caseId, rawClosedCaseReason);
-    if (!idempotencyKey) {
-      return this.prisma.$transaction(async (tx) => write(tx, await resolveTarget(tx), {}, await closedCaseAudit(tx)));
-    }
-    const include = {
-      case: { select: { id: true, fileNumber: true, executionFileNumber: true } },
-      client: { select: { id: true, name: true, displayName: true } },
-    } as const;
-    const replay = async (tx: Prisma.TransactionClient, clientId: string): Promise<T | null> => {
-      const existing = await tx.expenseRequest.findFirst({ where: { tenantId, idempotencyKey }, include });
-      if (!existing) return null;
-      const decision = decideStageExpenseIdempotency(existing, fingerprintOf(clientId));
-      if (decision.outcome !== 'REPLAY') throw new ConflictException({ code: decision.code, message: decision.message });
-      this.logger.log(`Expense request replayed for idempotency key (request ${existing.id})`);
-      return { ...existing, idempotentReplay: true } as unknown as T;
-    };
-    try {
-      return await this.prisma.$transaction(async (tx) => {
-        await this.lockStageExpenseIdempotencyKey(tx, tenantId, idempotencyKey);
-        const clientId = await resolveTarget(tx);
-        const replayed = await replay(tx, clientId);
-        if (replayed) return replayed;
-        const created = await write(tx, clientId, { idempotencyKey, requestFingerprint: fingerprintOf(clientId) }, await closedCaseAudit(tx));
-        return { ...created, idempotentReplay: false };
-      });
-    } catch (error) {
-      // Danışma kilidini kullanmayan eşzamanlı bir yazıcı kazanmış olabilir: benzersiz kısıt son savunmadır.
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        const replayed = await this.prisma.$transaction(async (tx) => replay(tx, await resolveTarget(tx)));
-        if (replayed) return replayed;
-      }
-      throw error;
-    }
-  }
-
-  /** Callers: update/cancel/recordPayment ve dağıtım kararı. (send / remind / delete / finalizeAndSend F06 R03 PR-3 ile kaldırıldı.) */
+  /** Callers: update/send/remind/cancel/delete/recordPayment/finalizeAndSend. */
   private async findLockedRequest(tx: Prisma.TransactionClient, tenantId: string, id: string) {
     await lockExpenseRequest(tx, tenantId, id);
     const request = await tx.expenseRequest.findFirst({ where: { id, tenantId } });
@@ -833,50 +484,8 @@ export class ExpenseRequestService {
     return request;
   }
 
-  /**
-   * F07 R03 PR-1 — "kalan" üzerinde karar veren komutların (ödeme, iptal, ödeme ters kaydı) kilit sırası: ORTAK kalan kilidi → talep satırı.
-   * Ortak kilit, mahsup (ClientOffsetService), masraf iadesi (DispositionPostingService) ve iade ters kaydının
-   * (CollectionReversalService) aldığı kilidin BİREBİR aynısıdır: aynı `clientOffsetLockKey` yardımcısı ve aynı
-   * `pg_advisory_xact_lock(hashtext(...))` çağrısı (`hashtextextended` AYRI bir kilit üretir, burada kullanılmaz).
-   * Kilit öncesi okuma yalnız kilit anahtarı girdilerini (müvekkil, para birimi) verir; karar verisi kilit altında
-   * yeniden okunan satırdır. Girdiler kilitli satırla uyuşmuyorsa yanlış kilit altında karar verilmez (409).
-   * Client-settlement talep satırını ortak kilitten ÖNCE kilitlemediği için ortak kilit → satır sırası döngü kurmaz.
-   * Callers: recordPayment (markAsReceived dahil), cancel.
-   */
-  private async findRemainingLockedRequest(tx: Prisma.TransactionClient, tenantId: string, id: string) {
-    const target = await this.lockSharedRemaining(tx, tenantId, id);
-    if (!target) throw new NotFoundException('Masraf talebi bulunamadı');
-    const request = await this.findLockedRequest(tx, tenantId, id);
-    this.assertSharedRemainingTarget(target, request);
-    return request;
-  }
-
-  /**
-   * Ortak kalan kilidini alır ve kilit anahtarının girdilerini döner; talep yoksa kilit almadan `null` döner (yanıtı çağıran verir).
-   * Callers: findRemainingLockedRequest, reversePaymentForActor, reversePaymentInTransaction.
-   */
-  private async lockSharedRemaining(tx: Prisma.TransactionClient, tenantId: string, id: string) {
-    const target = await tx.expenseRequest.findFirst({ where: { id, tenantId }, select: { clientId: true, currency: true } });
-    if (target) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${clientOffsetLockKey(tenantId, target.clientId, target.currency)}))`;
-    return target;
-  }
-
-  private assertSharedRemainingTarget(target: { clientId: string; currency: string } | null, request: { clientId: string; currency: string }): void {
-    if (target?.clientId !== request.clientId || target.currency !== request.currency) {
-      throw new ConflictException({ code: 'EXPENSE_REMAINING_LOCK_TARGET_CHANGED', message: 'Talebin müvekkili ya da para birimi işlem sırasında değişti; işlemi yeniden deneyin' });
-    }
-  }
-
-  /**
-   * Vade / not güncellemesi (mali alan ve durum değiştirilemez). FINAL R03 K-EK-01: değişen her alan eski ve yeni değeriyle,
-   * güncellemeyle AYNI işlemde tek denetim satırına (`UPDATED`) yazılır; değer değişmediyse denetim satırı oluşmaz.
-   *
-   * <remarks>
-   * Çağrıldığı yerler:
-   * - ExpenseRequestController.update() → PUT /expense-requests/:id (kapsam: ExpenseWriteScopeGuard)
-   * </remarks>
-   */
-  async update(tenantId: string, id: string, dto: UpdateExpenseRequestDto, actorUserId: string) {
+  async update(tenantId: string, id: string, dto: UpdateExpenseRequestDto) {
+    // Caller: ExpenseRequestController.update (PUT); metadata only, financial echoes may be unchanged.
     if (!dto || typeof dto !== 'object' || Array.isArray(dto)) throw new BadRequestException('Güncelleme girdisi geçersiz');
     return this.prisma.$transaction(async tx => {
       const existing = await this.findLockedRequest(tx, tenantId, id);
@@ -891,31 +500,56 @@ export class ExpenseRequestService {
         }
       }
       const data: Prisma.ExpenseRequestUpdateInput = {};
-      const changes: Record<string, string | null> = {};
       if (dto.dueDate !== undefined) {
         if (dto.dueDate !== null && typeof dto.dueDate !== 'string') throw new BadRequestException('Vade tarihi geçersiz');
         const dueDate = dto.dueDate ? new Date(dto.dueDate) : null;
         if (dueDate && !Number.isFinite(dueDate.getTime())) throw new BadRequestException('Vade tarihi geçersiz');
         data.dueDate = dueDate;
-        const [dueDateBefore, dueDateAfter] = [existing.dueDate, dueDate].map((value) => value?.toISOString() ?? null);
-        if (dueDateBefore !== dueDateAfter) Object.assign(changes, { dueDateBefore, dueDateAfter });
       }
       if (dto.notes !== undefined) {
         if (dto.notes !== null && typeof dto.notes !== 'string') throw new BadRequestException('Not metin olmalıdır');
         data.notes = dto.notes;
-        if (existing.notes !== dto.notes) Object.assign(changes, { notesBefore: existing.notes, notesAfter: dto.notes });
       }
-      const updated = await tx.expenseRequest.update({
+      return tx.expenseRequest.update({
         where: { id }, data,
         include: {
           case: { select: { id: true, fileNumber: true, executionFileNumber: true } },
           client: { select: { id: true, name: true, displayName: true } },
         },
       });
-      if (Object.keys(changes).length > 0) {
-        await tx.expenseAuditLog.create({ data: { expenseRequestId: id, action: 'UPDATED', userId: actorUserId, details: changes } });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+  }
+
+  async markAsSent(tenantId: string, id: string, channel: string, notificationId?: string) {
+    // Caller: ExpenseRequestController.markAsSent; preserve the existing eligible states.
+    if (typeof channel !== 'string' || !channel.trim()
+      || (notificationId !== undefined && typeof notificationId !== 'string')) throw new BadRequestException('Gönderim girdisi geçersiz');
+    return this.prisma.$transaction(async tx => {
+      const existing = await this.findLockedRequest(tx, tenantId, id);
+      if (existing.status !== 'PENDING' && existing.status !== 'REMINDED') {
+        throw new BadRequestException('Bu talep zaten gönderilmiş veya tamamlanmış');
       }
-      return updated;
+      if (!this.sendApproval) throw new ForbiddenException({ code: 'EXPENSE_SEND_APPROVAL_REQUIRED' });
+      await this.sendApproval.assertRecordedSend(tx, tenantId, id);
+      if (notificationId !== undefined && notificationId !== existing.notificationId) {
+        throw new BadRequestException('Gönderim bildirimi doğrulanmış kayıtla eşleşmiyor');
+      }
+      return tx.expenseRequest.update({
+        where: { id }, data: { status: 'SENT', sentAt: new Date(), sentVia: channel, notificationId },
+      });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+  }
+
+  async markAsReminded(tenantId: string, id: string) {
+    // Caller: ExpenseRequestController.markAsReminded.
+    return this.prisma.$transaction(async tx => {
+      const existing = await this.findLockedRequest(tx, tenantId, id);
+      if (existing.status !== 'SENT' && existing.status !== 'REMINDED') {
+        throw new BadRequestException('Sadece gönderilmiş talepler için hatırlatma yapılabilir');
+      }
+      return tx.expenseRequest.update({
+        where: { id }, data: { status: 'REMINDED', reminderCount: { increment: 1 }, lastReminderAt: new Date() },
+      });
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
@@ -929,107 +563,32 @@ export class ExpenseRequestService {
     if (typeof reason !== 'string' || !reason.trim()) throw new BadRequestException('İptal gerekçesi zorunludur');
     if (typeof actorUserId !== 'string' || !actorUserId.trim()) throw new ForbiddenException('İptal işlemi için doğrulanmış aktör gereklidir');
     const cancellationReason = reason.trim();
-    // F07 R03 PR-1 (§3.12), K-EK-01: iptal yazma kapsamına bağlıdır; kapsam dışı talep var olmayan taleple aynı 404'ü alır
-    // (yazım yok). Bayraklar kapalıyken ek sorgu yoktur; roller değişmez.
-    await this.assertRequestWritable(tenantId, id, actorUserId);
     return this.prisma.$transaction(async tx => {
-      const existing = await this.findRemainingLockedRequest(tx, tenantId, id);
-      const actor = await this.requireOfficeAdminActor(tx, tenantId, actorUserId, EXPENSE_CORRECTION_FORBIDDEN);
-      // §3.3: avukatın karşıladığı talebin oluşturma kredisinin akıbeti (K5) karara bağlanana kadar iptal edilmez.
-      if (existing.status === 'LAWYER_PAID') {
-        throw new ConflictException({ code: 'EXPENSE_CANCEL_LAWYER_PAID_BLOCKED', message: 'Avukatın karşıladığı masraf talebi bu işlemle iptal edilemez' });
-      }
+      const existing = await this.findLockedRequest(tx, tenantId, id);
+      const actor = await tx.user.findFirst({ where: { id: actorUserId, tenantId, isActive: true }, select: { id: true, role: true } });
+      if (!actor || isOfficeWriteDeniedForRole(actor.role)) throw new ForbiddenException('Masraf talebi iptaline izin yok');
       if (['RECEIVED', 'PAID', 'PARTIAL'].includes(existing.status) || new Prisma.Decimal(existing.paidTotal).gt(0)) {
         throw new BadRequestException('Ödeme alınmış talepler iptal edilemez');
       }
-      // FINAL R03 F07 K3: ödemelerinin TAMAMI ters çevrilmiş talep iptal edilebilir. Ters çevrilmiş sayılan ödeme: aynı büroda
-      // tamamlanmış ve tutarı ödemeye eşit ters kaydı olan ödeme. İptal ödeme, avans ve yevmiye satırlarına dokunmaz.
-      const payments = await tx.expensePayment.findMany({
-        where: { expenseRequestId: existing.id },
-        select: { amount: true, reversals: { where: completedExpensePaymentReversalWhere(tenantId), select: { amount: true } } },
-      });
-      if (payments.some((payment) => !payment.reversals.some((reversal) => reversal.amount.eq(payment.amount)))) {
-        throw new BadRequestException('Talebin ters çevrilmemiş ödemesi var; önce ödemenin tamamı ters çevrilmelidir');
-      }
+      const payment = await tx.expensePayment.findFirst({ where: { expenseRequestId: existing.id }, select: { id: true } });
+      if (payment) throw new BadRequestException('Ödeme geçmişi bulunan talep bu işlemle iptal edilemez');
       if (existing.status === 'CANCELLED') {
         if (existing.responseNotes !== cancellationReason) throw new ConflictException('İlk iptal gerekçesi değiştirilemez');
         return existing;
-      }
-      // §3.2: ters çevrilmemiş mahsup ya da iade uygulaması varken iptal reddedilir; otomatik ters kayıt oluşturulmaz.
-      // Ters kayıtlar ayrı ve tam tutarlı satırlardır → etkin tutar = Σ APPLY − Σ REVERSAL (ortak kilit altında okunur).
-      const activeOffset = await this.activeApplicationAmount(tx.clientOffset, tenantId, existing.id);
-      if (activeOffset.gt(0)) {
-        throw new ConflictException({ code: 'EXPENSE_CANCEL_ACTIVE_OFFSET', message: 'Talebe uygulanmış, ters çevrilmemiş mahsup var; önce mahsup ters çevrilmelidir' });
-      }
-      const activeReimbursement = await this.activeApplicationAmount(tx.collectionDispositionExpenseApplication, tenantId, existing.id);
-      if (activeReimbursement.gt(0)) {
-        throw new ConflictException({ code: 'EXPENSE_CANCEL_ACTIVE_REIMBURSEMENT', message: 'Talebe uygulanmış, ters çevrilmemiş masraf iadesi var; önce iade ters çevrilmelidir' });
-      }
-      // FINAL R03 B02-EK-2: kesinleşmemiş (önerilmiş / onaylanmış) dağıtım bu talebe tutar ayırmışsa önce dağıtım çözülür; aksi
-      // halde onaylı dağıtım iptal edilmiş talebe kesinleştirilemez ve takılı kalırdı. Kesinleştirme aynı ortak kilidi kullanır.
-      const reserved = (await sumOpenReimbursementReservations(tx, tenantId, [existing.id])).get(existing.id);
-      if (reserved) {
-        throw new ConflictException({
-          code: 'EXPENSE_CANCEL_OPEN_DISTRIBUTION',
-          message: `Kesinleşmemiş bir tahsilat dağıtımı bu talebe ${reserved.toFixed(2)} ${existing.currency} ayırmış; önce dağıtım sonuçlandırılmalıdır (onay bekliyorsa reddedilmeli ya da geri çekilmelidir)`,
-        });
       }
       const cancelled = await tx.expenseRequest.update({ where: { id }, data: { status: 'CANCELLED', responseNotes: cancellationReason } });
       await tx.expenseAuditLog.create({ data: {
         expenseRequestId: existing.id, action: 'CANCELLED', userId: actor.id,
         details: { statusBefore: existing.status, statusAfter: 'CANCELLED', reason: cancellationReason },
       } });
-      // F07 R03 PR-4 (§3.8): iptal, YALNIZ bu talebe bağlı açık takip / gecikme görevlerini aynı işlemde (talep satırı
-      // kilidinden sonra) kapatır. Tamamlanmış, iptal edilmiş ve Kontrolde görev değişmez; sıfır satır hata değildir.
-      await closeExpenseTasksInTx(tx, tenantId, existing, 'EXPENSE_CANCEL', new Date());
-      // F07 K11: bekleyen ilk gönderim ve hatırlatma onayları da kapanır; Onay Kutusu'nda geçersiz talep kalmaz.
-      await this.sendApproval?.closeOpenApprovals(tx, tenantId, actor.id, existing.id);
       return cancelled;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
   /**
-   * FINAL R03 F07 K12 / K5 — büro ortağı / yöneticisi yetkisi: aktif hesap ve AYNI büroda aktif avukat kartı (PARTNER / MANAGER).
-   * ADMIN rolü tek başına yetmez; personel kartı bu yetkiyi taşımaz. Yazan işlemin içinde, yazımdan önce okunur.
-   *
-   * <remarks>
-   * Çağrıldığı yerler:
-   * - ExpenseRequestService.cancel() → POST /expense-requests/:id/cancel
-   * - ExpenseRequestService.reversalParentForActor() → ödeme ters kaydı (POST :id/payments/:paymentId/reverse) ve seçenekleri
-   * - ExpenseRequestService.writeUserExpenseRequest() → "avukat karşıladı" talebi (POST /expense-requests, /from-package)
-   * </remarks>
-   */
-  private async requireOfficeAdminActor(
-    tx: Prisma.TransactionClient, tenantId: string, actorUserId: string, refusal: { code: string; message: string },
-  ) {
-    // Büro ya da aktör boşsa süzgeç eksik kalır (Prisma `undefined` koşulu yok sayar) → kapalı-hata.
-    if (!tenantId || !actorUserId) throw new ForbiddenException(refusal);
-    const actor = await tx.user.findFirst({
-      where: { id: actorUserId, tenantId, isActive: true, role: { in: ['USER', 'ADMIN'] } },
-      include: { lawyer: true, staffMember: true },
-    });
-    const profile = actor?.lawyer ?? actor?.staffMember;
-    if (!actor || !profile || profile.tenantId !== tenantId || !profile.isActive || !isOfficeAdminCapacity(capacityFromUser(actor))) {
-      throw new ForbiddenException(refusal);
-    }
-    return actor;
-  }
-
-  /** Caller: cancel. Bir masraf talebine uygulanmış ve ters çevrilmemiş tutar (mahsup ya da iade uygulaması tablosu). */
-  private async activeApplicationAmount(
-    table: { aggregate(args: { _sum: { amount: true }; where: { tenantId: string; expenseRequestId: string; kind: 'APPLY' | 'REVERSAL' } }): Promise<{ _sum: { amount: Prisma.Decimal | null } }> },
-    tenantId: string,
-    expenseRequestId: string,
-  ): Promise<Prisma.Decimal> {
-    const applied = await table.aggregate({ _sum: { amount: true }, where: { tenantId, expenseRequestId, kind: 'APPLY' } });
-    const reversed = await table.aggregate({ _sum: { amount: true }, where: { tenantId, expenseRequestId, kind: 'REVERSAL' } });
-    return new Prisma.Decimal(applied._sum.amount ?? 0).minus(reversed._sum.amount ?? 0);
-  }
-
-  /**
    * S8-B FAZ-1b — Masraf DAĞITIM-UYGUNLUĞU onayı (collection-lifecycle status'tan AYRI eksen). PENDING_APPROVAL → APPROVED.
-   * Yalnız APPROVED masraf otomatik dağıtıma (CollectionDisposition reimbursement) girer. Müvekkile gönderim (send-email)
-   * ile KARIŞTIRILMAZ — bu iç dağıtım-onayı. Kurallar: bkz. decideDistribution (O-7).
+   * Yalnız APPROVED masraf otomatik dağıtıma (CollectionDisposition reimbursement) girer. finalizeAndSend (müvekkile
+   * gönder) ile KARIŞTIRILMAZ — bu iç dağıtım-onayı. Kurallar: bkz. decideDistribution (O-7).
    */
   async approveForDistribution(tenantId: string, id: string, userId: string) {
     return this.decideDistribution(tenantId, id, userId, 'APPROVED');
@@ -1104,6 +663,45 @@ export class ExpenseRequestService {
       });
       return { ...existing, expenseApprovalStatus: decision, approvedAt: decidedAt, approvedById: userId };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+  }
+
+  async delete(tenantId: string, id: string) {
+    // Caller: ExpenseRequestController.delete. Parent delete and payment serialize on the same row.
+    return this.prisma.$transaction(async tx => {
+      const existing = await this.findLockedRequest(tx, tenantId, id);
+      if (existing.status !== 'PENDING' || new Prisma.Decimal(existing.paidTotal).gt(0)) {
+        throw new BadRequestException('Sadece bekleyen ve ödeme alınmamış talepler silinebilir');
+      }
+      const payment = await tx.expensePayment.findFirst({ where: { expenseRequestId: existing.id }, select: { id: true } });
+      if (payment) throw new BadRequestException('Ödeme geçmişi bulunan talep silinemez');
+      await tx.expenseRequest.delete({ where: { id } });
+      return { success: true };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+  }
+
+  // İstatistikler
+  async getStats(tenantId: string, caseId?: string, actorUserId?: string) {
+    const where: any = { tenantId };
+    if (caseId) where.caseId = caseId;
+    const scope = await this.viewScopeWhere(tenantId, actorUserId);
+    if (scope) where.AND = [scope];
+
+    const [pending, sent, received, total] = await Promise.all([
+      this.prisma.expenseRequest.count({ where: { ...where, status: 'PENDING' } }),
+      this.prisma.expenseRequest.count({ where: { ...where, status: { in: ['SENT', 'REMINDED'] } } }),
+      this.prisma.expenseRequest.count({ where: { ...where, status: 'RECEIVED' } }),
+      this.prisma.expenseRequest.aggregate({
+        where: { ...where, status: 'RECEIVED' },
+        _sum: { paidAmount: true },
+      }),
+    ]);
+
+    return {
+      pending,
+      sent,
+      received,
+      totalReceived: total._sum.paidAmount || 0,
+    };
   }
 
   // ==================== YENİ METODLAR ====================
@@ -1202,136 +800,6 @@ export class ExpenseRequestService {
   }
 
   /**
-   * Otomatik masraf setlerinden OLUŞMAMIŞ olanlar ve nedeni (SALT OKUMA; karar okuma anındaki dosya durumundan türetilir).
-   *
-   * - Aşama seti: aşama geçişi satırı (`CaseLifecycle`, `metadata.automationExpenseSet`) bir set bekliyor ve o setin istek
-   *   anahtarıyla kayıtlı talep yoksa eksiktir. İşaretsiz (eski) geçişler sayılmaz; iptal edilmiş talep "eksik" değildir.
-   * - Açılış seti: dosyada hiç (iptal edilmemiş) masraf talebi yokken ve neden belirlenebiliyorsa (hedef / matrah) bildirilir.
-   * Neden sırası: alacaklı yok → dövizli matrah (hedef seçilse de oluşturulamaz) → hedef seçimi gerekli → dosya kapalı → beklenmeyen hata.
-   * Kapalı / arşivdeki dosyada (`closedCase`) set yalnız kullanıcının gerekçesiyle oluşturulur (FINAL R03 K-EK-07).
-   *
-   * <remarks>
-   * Çağrıldığı yerler:
-   * - ExpenseRequestController.getAutomaticExpenseSetStatus() → GET /expense-requests/case/:caseId/automatic-sets
-   * </remarks>
-   */
-  async getAutomaticExpenseSetStatus(caseId: string, tenantId: string): Promise<AutomaticExpenseSetStatus> {
-    const caseItem = await this.prisma.case.findFirst({
-      where: { id: caseId, tenantId },
-      select: { currency: true, caseStatus: true, isArchived: true, claimItems: { where: { itemType: 'PRINCIPAL' }, select: { currency: true } } },
-    });
-    if (!caseItem) {
-      throw new NotFoundException('Takip bulunamadı');
-    }
-    const closedCaseMessage = closedCaseExpenseSetNotice(caseItem);
-
-    const [target, lifecycles, openingRequest, activeExpenseRequestCount, openingBasis] = await Promise.all([
-      loadExpenseTargetStatus(this.prisma, caseId, tenantId),
-      this.prisma.caseLifecycle.findMany({
-        // Yalnız masraf seti işareti taşıyan geçişler (işaretsiz not / tebligat satırları sınırı tüketmesin)
-        where: { caseId, case: { tenantId }, metadata: { path: [AUTOMATION_EXPENSE_SET_METADATA_KEY, 'stageCode'], not: Prisma.AnyNull } },
-        orderBy: { createdAt: 'desc' },
-        take: 500,
-        select: { id: true, metadata: true, createdAt: true },
-      }),
-      // İptal edilmiş açılış talebi de "açılış seti oluşturuldu" sayılır (iptal kullanıcı kararıdır; eksik set değildir)
-      this.prisma.expenseRequest.findFirst({ where: { caseId, tenantId, stageCode: 'OPENING' }, select: { id: true } }),
-      this.prisma.expenseRequest.count({ where: { caseId, tenantId, status: { not: 'CANCELLED' } } }),
-      this.evaluateOpeningExpenseBasisForCase(caseId, tenantId),
-    ]);
-
-    const expected = lifecycles
-      .map((row) => ({ row, marker: readAutomationExpenseSetMarker(row) }))
-      .filter((entry): entry is { row: typeof lifecycles[number]; marker: AutomationExpenseSetMarker } => entry.marker !== null);
-    const written = expected.length === 0 ? [] : await this.prisma.expenseRequest.findMany({
-      where: { tenantId, idempotencyKey: { in: expected.map((entry) => entry.marker.idempotencyKey) } },
-      select: { idempotencyKey: true },
-    });
-    const writtenKeys = new Set(written.map((row) => row.idempotencyKey));
-
-    // Neden önceliği: alacaklı yok → matrah hesaplanamıyor (hedef seçilse de oluşturulamaz) → hedef seçimi gerekli → dosya kapalı → beklenmeyen hata
-    const missingTarget = target.available
-      ? null
-      : { reasonCode: EXPENSE_TARGET_MISSING, message: 'Alacaklı ilişkisi eksik: dosyaya bağlı uygun alacaklı müvekkil yok. Önce dosyaya alacaklı müvekkil ekleyin.', creatable: false };
-    const selectTarget = target.available && target.selectionRequired
-      ? { reasonCode: EXPENSE_TARGET_REQUIRED, message: 'Hedef seçimi gerekli: dosyada birden fazla alacaklı var. Masrafın isteneceği müvekkili seçip seti oluşturun.', creatable: true }
-      : null;
-    const closedCase = closedCaseMessage
-      ? { reasonCode: EXPENSE_CLOSED_CASE_REASON_REQUIRED, message: 'Kapalı ya da arşivdeki dosyada otomatik masraf seti oluşturulmaz. Masraf gerçekse gerekçesini yazıp seti buradan oluşturun.', creatable: true }
-      : null;
-
-    const gaps: AutomaticExpenseSetGap[] = [];
-    if (!openingRequest && activeExpenseRequestCount === 0) {
-      const openingGap = missingTarget
-        ?? (openingBasis.calculable ? null : { reasonCode: openingBasis.reasonCode, message: openingBasis.message, creatable: false })
-        ?? selectTarget;
-      if (openingGap) {
-        gaps.push({ kind: 'OPENING', stageCode: 'OPENING', stageName: EXPENSE_SET_TEMPLATES.OPENING.name, ...openingGap });
-      }
-    }
-    for (const { row, marker } of expected) {
-      if (writtenKeys.has(marker.idempotencyKey)) continue;
-      const template = EXPENSE_SET_TEMPLATES[marker.stageCode as keyof typeof EXPENSE_SET_TEMPLATES];
-      if (!template || template.code === 'OPENING') continue;
-      const basis = evaluateStageExpenseBasis(template, {
-        caseCurrency: caseItem.currency,
-        basisRecordCurrencies: caseItem.claimItems.map((item) => item.currency),
-      });
-      const gap = missingTarget
-        ?? (basis.calculable ? null : { reasonCode: basis.reasonCode, message: basis.message, creatable: false })
-        ?? selectTarget
-        ?? closedCase
-        ?? {
-          reasonCode: AUTOMATIC_EXPENSE_SET_UNEXPECTED_FAILURE,
-          message: 'Otomatik masraf seti beklenmeyen bir hata nedeniyle oluşturulmadı. Seti buradan oluşturabilirsiniz.',
-          creatable: true,
-        };
-      gaps.push({ kind: 'STAGE_TRANSITION', stageCode: template.code, stageName: template.name, transitionId: row.id, occurredAt: row.createdAt, ...gap });
-    }
-
-    return {
-      caseId,
-      target: { available: target.available, selectionRequired: target.selectionRequired, candidates: target.candidates },
-      ...(closedCaseMessage ? { closedCase: { message: closedCaseMessage } } : {}),
-      gaps,
-    };
-  }
-
-  /**
-   * Oluşmamış otomatik aşama setini KULLANICI oluşturur: istek anahtarı kullanıcıdan alınmaz, aşama geçişi satırından
-   * türetilir (otomasyonun kullandığı anahtarın aynısı) → aynı geçiş için otomasyon ve kullanıcı toplamda TEK set yazar;
-   * tekrar `idempotentReplay: true` döner. Geçiş bu büronun bu dosyasına ait ve bu aşama setini bekliyor olmalıdır.
-   *
-   * <remarks>
-   * Çağrıldığı yerler:
-   * - ExpenseRequestController.createStageExpenses() → POST /expense-requests/case/:caseId/stage/:stageCode (`automationTransitionId` ile)
-   * </remarks>
-   */
-  async createStageExpenseSetForTransition(
-    caseId: string,
-    stageCode: string,
-    tenantId: string,
-    userId: string,
-    transitionId: unknown,
-    clientId?: unknown,
-    closedCaseReason?: unknown,
-  ) {
-    const notFound = () => new NotFoundException({ code: AUTOMATION_TRANSITION_NOT_FOUND, message: 'Bu dosyada bu masraf setini bekleyen aşama geçişi bulunamadı.' });
-    if (typeof transitionId !== 'string' || !transitionId.trim()) {
-      throw new BadRequestException({ code: AUTOMATION_TRANSITION_NOT_FOUND, message: 'automationTransitionId metin olmalıdır' });
-    }
-    const lifecycle = await this.prisma.caseLifecycle.findFirst({
-      where: { id: transitionId.trim(), caseId, case: { tenantId } },
-      select: { id: true, metadata: true },
-    });
-    const marker = lifecycle ? readAutomationExpenseSetMarker(lifecycle) : null;
-    if (!marker || marker.stageCode !== stageCode || stageCode === 'OPENING') {
-      throw notFound();
-    }
-    return this.createStageExpenseSet(caseId, stageCode, tenantId, userId, { idempotencyKey: marker.idempotencyKey, clientId, closedCaseReason });
-  }
-
-  /**
    * Açılış masraf talebinin istenen e-postası GÖNDERİLEMEDİ: nedeni son e-posta denemesinin denetim kaydından çözer
    * (dosya sayfasının okuduğu kayıtla aynı) ve talep başına TEK takip görevi yazar. Görev yazımı en-iyi-çabadır:
    * yazılamazsa neden yine döner, akış bozulmaz. Talep durumunu, denetim kaydını ve e-posta gönderimini DEĞİŞTİRMEZ.
@@ -1374,7 +842,7 @@ export class ExpenseRequestService {
     const requiredInfo = failure.requiredInfo.length > 0 ? `\n\nGereken bilgi: ${failure.requiredInfo.join('; ')}` : '';
     try {
       await this.prisma.task.create({
-        data: withSystemCreation({
+        data: {
           tenantId,
           caseId: request.caseId,
           title: `${failure.taskTitle} - ${request.case.fileNumber}`,
@@ -1384,7 +852,7 @@ export class ExpenseRequestService {
           // Talep başına tek görev: aynı talep için ikinci kayıt benzersizlik kısıtına takılır
           dedupeKey: `EXPENSE_EMAIL_NOT_SENT:${request.id}`,
           createdById: null,
-        }, 'EXPENSE_EMAIL_NOT_SENT'),
+        },
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -1407,10 +875,8 @@ export class ExpenseRequestService {
    * - ExpenseRequestController.createOpeningExpenses() → POST /expense-requests/case/:caseId/opening
    * - ExpenseRequestService.createStageExpenseSet() → POST /expense-requests/case/:caseId/stage/OPENING
    * </remarks>
-   *
-   * Kapalı / arşivdeki dosyada `closedCaseReason` zorunludur (FINAL R03 K-EK-07).
    */
-  async createOpeningExpenseSet(caseId: string, tenantId: string, userId: string, clientId?: unknown, closedCaseReason?: unknown) {
+  async createOpeningExpenseSet(caseId: string, tenantId: string, userId: string, clientId?: unknown) {
     // Case ve client bilgilerini al
     const caseItem = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
@@ -1558,7 +1024,6 @@ export class ExpenseRequestService {
       if (concurrent) {
         throw new BadRequestException(OPENING_EXPENSE_ALREADY_CREATED);
       }
-      const closedCase = await requireClosedCaseReason(tx, tenantId, caseId, closedCaseReason);
 
       // ExpenseRequest oluştur
       const expenseRequest = await tx.expenseRequest.create({
@@ -1600,7 +1065,7 @@ export class ExpenseRequestService {
         data: {
           expenseRequestId: expenseRequest.id,
           action: 'CREATED',
-          details: { stageCode: 'OPENING', itemCount: calculatedItems.length, totalAmount, ...closedCase },
+          details: { stageCode: 'OPENING', itemCount: calculatedItems.length, totalAmount },
           userId,
         },
       });
@@ -1639,18 +1104,14 @@ export class ExpenseRequestService {
    *
    * İSTEK ANAHTARI (isteğe bağlı, owner 2026-10-03): `options.idempotencyKey` verilirse aynı (büro, anahtar, dosya, aşama, hedef)
    * tekrarı yeni talep YAZMAZ, mevcut talebi `idempotentReplay: true` ile döndürür; aynı anahtar farklı içerikle ya da iptal
-   * edilmiş talebin anahtarıyla gelirse 409. Anahtarsız çağrılar bu korumanın DIŞINDADIR; iş akışı yolu anahtarı aşama
-   * geçişi satırından türetir (F06 R03 PR-2).
-   *
-   * KAPALI DOSYA (FINAL R03 K-EK-07): kapalı / arşivdeki dosyada `options.closedCaseReason` zorunludur; iş akışı gerekçe
-   * vermediği için bu dosyada set yazmaz (409), neden Finans bölümünde okunur.
+   * edilmiş talebin anahtarıyla gelirse 409. Anahtarsız çağrılar (iş akışı yolu dahil) bu korumanın DIŞINDADIR.
    */
   async createStageExpenseSet(
     caseId: string,
     stageCode: string,
     tenantId: string,
     userId: string,
-    options?: { idempotencyKey?: unknown; clientId?: unknown; closedCaseReason?: unknown },
+    options?: { idempotencyKey?: unknown; clientId?: unknown },
   ) {
     const template = EXPENSE_SET_TEMPLATES[stageCode as keyof typeof EXPENSE_SET_TEMPLATES];
     if (!template) {
@@ -1674,7 +1135,7 @@ export class ExpenseRequestService {
           message: 'Açılış masraf seti idempotencyKey kabul etmez; açılış seti dosya başına tek kez oluşturulur',
         });
       }
-      return this.createOpeningExpenseSet(caseId, tenantId, userId, options?.clientId, options?.closedCaseReason);
+      return this.createOpeningExpenseSet(caseId, tenantId, userId, options?.clientId);
     }
 
     const write = async (tx: Prisma.TransactionClient) => {
@@ -1718,7 +1179,6 @@ export class ExpenseRequestService {
           tariffCurrency: basis.tariffCurrency,
         });
       }
-      const closedCase = await requireClosedCaseReason(tx, tenantId, caseId, options?.closedCaseReason);
 
       // Anapara hesapla
       const principalAmount = caseItem.claimItems.reduce(
@@ -1775,7 +1235,7 @@ export class ExpenseRequestService {
         data: {
           expenseRequestId: expenseRequest.id,
           action: 'CREATED',
-          details: { stageCode, itemCount: calculatedItems.length, totalAmount, ...closedCase },
+          details: { stageCode, itemCount: calculatedItems.length, totalAmount },
           userId,
         },
       });
@@ -2001,50 +1461,11 @@ export class ExpenseRequestService {
     return validated.draft;
   }
   /**
-   * FINAL R03 K-EK-02 (= F07 K9) — dosyanın avans hesabı yoksa ilk masraf ödemesi hesabı AYNI işlemde açar; ödeme geri alınırsa
-   * hesap da geri alınır. Hesap talebin para biriminde ve sıfır bakiyeyle açılır; bakiyeyi yalnız ardından gelen kredi yazar.
-   *
-   * Hesap DOSYAYA aittir (`CaseBalance.caseId` tekil). Bu yüzden yalnız dosyanın tek uygun alacaklısı varsa ve talebin müvekkili
-   * o alacaklıysa açılır. Alacaklı bağı yoksa ya da birden çok alacaklı varsa avansın kime ait olduğu belirsizdir: hesap açılmaz,
-   * kredi adımı bugünkü 409'u (EXPENSE_PAYMENT_ADVANCE_MISSING) verir ve hiçbir satır yazılmaz.
-   *
-   * Kilit: anahtar metni, avans hesabını açan diğer yazıcılarınkiyle (CaseBalanceService.resolveCurrencyBalance) BİREBİR aynı
-   * olmalıdır; aksi halde eşzamanlı ilk kayıtlar birbirini beklemez. Dosya satırı bu kilitten ÖNCE tutulur (KEY SHARE): masraf
-   * oluşturma da önce dosyayı, sonra bu kilidi alır (resolveExpenseTarget → kredi); ters sıra karşılıklı kilitlenme üretirdi.
-   *
-   * <remarks>
-   * Çağrıldığı yerler:
-   * - ExpenseRequestService.recordPayment() → POST /expense-requests/:id/payment ve :id/receive
-   * </remarks>
-   */
-  private async openAdvanceAccountForFirstPayment(
-    tx: Prisma.TransactionClient, tenantId: string, request: { caseId: string; clientId: string; currency: string },
-  ): Promise<boolean> {
-    const { caseId, clientId, currency } = request;
-    if (await tx.caseBalance.findUnique({ where: { caseId }, select: { id: true } })) return false;
-    const { candidates } = await loadExpenseTargetStatus(tx, caseId, tenantId);
-    if (candidates.length !== 1 || candidates[0].clientId !== clientId) return false;
-    await tx.$queryRaw`SELECT id FROM "Case" WHERE id = ${caseId} AND "tenantId" = ${tenantId} FOR KEY SHARE`;
-    const lock = `advance-currency|${tenantId}|${caseId}`;
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lock}, 0))`;
-    // Kilit beklenirken hesap başka bir işlemde açılmış olabilir → ikinci hesap yazılmaz, var olan hesap kullanılır.
-    const opened = await tx.caseBalance.createMany({
-      data: [{ tenantId, caseId, currency, balance: 0, lowThreshold: 500 }], skipDuplicates: true,
-    });
-    return opened.count === 1;
-  }
-
-  /**
    * Ödeme kaydet ve durum güncelle
    */
   async recordPayment(tenantId: string, requestId: string, payment: PaymentInput, userId: string) {
     // Callers: ExpenseRequestController.recordPayment; markAsReceived legacy alias (same CPE command).
     const command = normalizeExpensePayment(tenantId, requestId, userId, payment);
-    // F07 R03 PR-1 (§3.12), K-EK-01: ödeme / alındı yazma kapsamına bağlıdır; kapsam dışı talep var olmayan taleple aynı
-    // 404'ü alır (yazım yok). Bayraklar kapalıyken ek sorgu yoktur; roller değişmez.
-    await this.assertRequestWritable(tenantId, requestId, userId);
-    // Bu ödemeden SONRAKİ ortak kalan (işlem içinde, kilit altında hesaplanır); kısmi ödeme e-postası bunu kullanır.
-    let remainingAfterPayment: Prisma.Decimal | null = null;
     const responseInclude = {
       case: { select: { id: true, fileNumber: true } },
       client: { select: { id: true, name: true } },
@@ -2053,8 +1474,7 @@ export class ExpenseRequestService {
     const result = await this.prisma.$transaction(async (tx) => {
       const keyLock = `expense-payment-key:${tenantId}:${command.idempotencyKey}`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${keyLock}, 0))`;
-      // Sıra: ödeme anahtarı → ortak kalan kilidi (mahsup / iade ile aynı) → talep satırı.
-      const request = await this.findRemainingLockedRequest(tx, tenantId, requestId);
+      const request = await this.findLockedRequest(tx, tenantId, requestId);
       if (request.status === 'CANCELLED') {
         throw new ConflictException({ code: 'EXPENSE_PAYMENT_PARENT_CANCELLED', message: 'İptal edilmiş talebe ödeme kaydedilemez' });
       }
@@ -2086,10 +1506,6 @@ export class ExpenseRequestService {
         return { updated: updated!, request, replayed: true, paymentId: previousPayment.id };
       }
 
-      // §3.3: avukatın karşıladığı talebe ödeme yazılmaz (avansa ikinci kredi oluşmaz); K5 kararına kadar 409.
-      if (request.status === 'LAWYER_PAID') {
-        throw new ConflictException({ code: 'EXPENSE_PAYMENT_LAWYER_PAID_BLOCKED', message: 'Avukatın karşıladığı masraf talebine ödeme kaydedilemez' });
-      }
       // Historical receive-only rows are not silently converted or credited a second time.
       if (request.status === 'RECEIVED') {
         throw new ConflictException({ code: 'EXPENSE_PAYMENT_LEGACY_RECEIPT_REQUIRES_RECONCILIATION', message: 'Eski alındı kaydı otomatik olarak yeni ödemeye dönüştürülemez' });
@@ -2104,20 +1520,10 @@ export class ExpenseRequestService {
       if (typeof request.currency !== 'string' || request.currency.length === 0) {
         throw new ConflictException({ code: 'EXPENSE_PAYMENT_CURRENCY_MISSING', message: 'Talep para birimi açıkça belirtilmelidir' });
       }
-      // §3.1: tavan ortak kalan hesabıdır (toplam − ödenen − net mahsup − net iade), ortak kilit altında okunur.
-      // Mahsup ya da iadeyle kapanmış talepte kalan sıfırdır → her yeni ödeme aynı 400 ile reddedilir.
-      const remaining = await (this.settlementRead ?? new ClientSettlementReadService(this.prisma))
-        .computeExpenseRemaining(tx, tenantId, request.id, total, paid);
       const newPaid = paid.plus(command.amount);
-      if (command.amount.gt(remaining) || newPaid.gt(total)) {
-        const shown = remaining.isNegative() ? new Prisma.Decimal(0) : remaining;
-        // B02-EK-1: dağıtıma ayrılan tutar tavanı değiştirmez; kullanıcı ekranda gördüğü iki sayıyı ret metninde de görür.
-        const reserved = (await sumOpenReimbursementReservations(tx, tenantId, [request.id])).get(request.id);
-        const reservedText = reserved?.gt(0) ? ` (kesinleşmemiş dağıtıma ayrılan: ${reserved.toFixed(2)} ${request.currency})` : '';
-        throw new BadRequestException(`Ödeme tutarı kalan tutarı aşıyor. Kalan: ${shown.toFixed(2)} ${request.currency}${reservedText}`);
+      if (newPaid.gt(total)) {
+        throw new BadRequestException(`Ödeme tutarı kalan tutarı aşıyor. Kalan: ${total.minus(paid).toFixed(2)} ${request.currency}`);
       }
-      remainingAfterPayment = remaining.minus(command.amount);
-      // Statü kuralı değişmedi: PAID yalnız DOĞRUDAN ödenen toplam = talep toplamı iken (mahsup / iade nakit ödemeye eklenmez).
       const newStatus: ExpenseRequestStatus = newPaid.eq(total) ? 'PAID' : 'PARTIAL';
       const createdPayment = await tx.expensePayment.create({
         data: {
@@ -2134,7 +1540,6 @@ export class ExpenseRequestService {
         reference: createdPayment.reference ?? command.reference,
         createdAt: createdPayment.createdAt ?? command.paymentDate,
       });
-      const advanceAccountOpened = await this.openAdvanceAccountForFirstPayment(tx, tenantId, request);
       await this.caseBalanceService.credit(tenantId, request.caseId, {
         amount: command.amount.toNumber(), currency: request.currency, source: `expense_payment:${createdPayment.id}`,
         sourceId: createdPayment.id, description: `Masraf ödemesi - ${command.reference || 'Manuel'}`,
@@ -2157,21 +1562,17 @@ export class ExpenseRequestService {
             amount: command.amount.toNumber(), method: command.method, reference: command.reference,
             newPaidTotal: newPaid.toNumber(), newStatus, paymentId: createdPayment.id,
             idempotencyKey: command.idempotencyKey, commandFingerprint: command.fingerprint,
-            ...(advanceAccountOpened ? { advanceAccountOpened } : {}),
           },
         },
       });
-      // F07 R03 PR-4 (§3.8): kalanı bitiren ödeme, YALNIZ bu talebe bağlı açık takip / gecikme görevlerini kapatır (talep satırı
-      // kilidinden sonra, aynı işlemde). Ölçü ortak kalandır, kayıtlı durum değil (B02-EK-3 / K-EK-05): kalanın bir bölümü mahsup
-      // ya da iadeyle kapandıysa durum PARTIAL kalır, görev yine kapanır.
-      // Kapsam denetimi ile kapanış AYRIDIR: `taskId` bağı başka büro ya da dosyayı
-      // gösteriyorsa ödeme 409 ile geri alınır (satır kilitlenerek okunur); doğru kapsamdaki görev önceden kapanmış, iptal
-      // edilmiş ya da Kontrolde ise ödeme geçer ve görev değişmez — koşullu yazımın sıfır satır etkilemesi hata değildir.
-      if (remainingAfterPayment.lte(0)) {
-        await closeExpenseTasksInTx(tx, tenantId, { id: requestId, caseId: request.caseId, taskId: updated.taskId },
-          'EXPENSE_PAYMENT', new Date());
-        // F07 K11: kalanı biten talebin bekleyen gönderim onayları da kapanır.
-        await this.sendApproval?.closeOpenApprovals(tx, tenantId, userId, requestId);
+      if (newStatus === 'PAID' && updated.taskId) {
+        const moved = await tx.task.updateMany({
+          where: { id: updated.taskId, tenantId, caseId: request.caseId },
+          data: { status: 'COMPLETED', completedAt: new Date(), resolutionType: 'AUTO_SYSTEM', completedByUserId: null },
+        });
+        if (moved.count !== 1) {
+          throw new ConflictException({ code: 'EXPENSE_PAYMENT_TASK_SCOPE_MISMATCH', message: 'Ödeme görevi aynı büro ve dosyada bulunamadı' });
+        }
       }
       return { updated, request, replayed: false, paymentId: createdPayment.id };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
@@ -2180,7 +1581,7 @@ export class ExpenseRequestService {
     if (!result.replayed) {
       await this.notifyPayment(tenantId, userId, result.request.clientId, result.request.caseId,
         result.updated.status, command.amount.toNumber(), Number(result.updated.paidTotal),
-        Number(result.request.totalAmount), result.paymentId, result.request.currency, remainingAfterPayment);
+        Number(result.request.totalAmount), result.paymentId, result.request.currency);
       this.logger.log(`Payment recorded for expense ${requestId}: ${command.amount.toFixed(2)} ${result.request.currency}`);
     }
     return { ...result.updated, idempotentReplay: result.replayed };
@@ -2215,21 +1616,16 @@ export class ExpenseRequestService {
   async reversePaymentForActor(tenantId: string, requestId: string, paymentId: string, reason: string, actorUserId: string) {
     const normalizedReason = expensePaymentReversalReason({ reason });
     return this.prisma.$transaction(async tx => {
-      // Sıra: ortak kalan kilidi (mahsup / iade / ödeme ile aynı) → talep satırı (K-EK-05: ters kayıt da kalana göre görev açar).
-      const lockTarget = await this.lockSharedRemaining(tx, tenantId, requestId);
       await lockExpenseRequest(tx, tenantId, requestId);
       const parent = await this.reversalParentForActor(tx, tenantId, requestId, actorUserId);
-      this.assertSharedRemainingTarget(lockTarget, parent);
       const payment = await tx.expensePayment.findFirst({ where: { id: paymentId, expenseRequestId: parent.id } });
       if (!payment) throw new NotFoundException('Masraf ödemesi bulunamadı');
       const source = await this.publicReversalSource(tx, parent, payment);
       if (source.reversal) return this.publicReversalResult(source.reversal, 'REPLAYED');
       if (parent.status === 'CANCELLED') throw new ConflictException({ code: 'EXPENSE_PAYMENT_PARENT_CANCELLED_BLOCKED' });
       // All new corrections sharing this account serialize, including different expense parents.
-      // NO KEY UPDATE: dağıtım, hesaba bağlı avans hareketini ortak kilitten ÖNCE yazar (satırda KEY SHARE); FOR UPDATE onunla
-      // çakışır ve iki komut birbirini beklerdi (40P01). Bakiye güncellemesi zaten bu kipte kilitler.
       await tx.$queryRaw`SELECT "id" FROM "CaseBalance" WHERE "id" = ${source.balance.id}
-        AND "tenantId" = ${tenantId} AND "caseId" = ${parent.caseId} FOR NO KEY UPDATE`;
+        AND "tenantId" = ${tenantId} AND "caseId" = ${parent.caseId} FOR UPDATE`;
       const locked = await tx.caseBalance.findFirst({ where: { id: source.balance.id, tenantId, caseId: parent.caseId } });
       if (!locked || locked.currency !== source.credit.currency) throw new ConflictException({ code: 'EXPENSE_PAYMENT_REVERSAL_SOURCE_INCONSISTENT' });
       if (locked.balance.lt(payment.amount)) throw new ConflictException({ code: 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE', message: 'Kaynak dosya avans bakiyesi tam ters kayıt için yetersiz' });
@@ -2248,7 +1644,13 @@ export class ExpenseRequestService {
   }
 
   private async reversalParentForActor(tx: Prisma.TransactionClient, tenantId: string, requestId: string, actorUserId: string) {
-    await this.requireOfficeAdminActor(tx, tenantId, actorUserId, EXPENSE_CORRECTION_FORBIDDEN);
+    if (!tenantId || !actorUserId) throw new ForbiddenException({ code: 'EXPENSE_PAYMENT_REVERSAL_FORBIDDEN' });
+    const actor = await tx.user.findFirst({ where: { id: actorUserId, tenantId, isActive: true, role: { in: ['USER', 'ADMIN'] } },
+      include: { lawyer: true, staffMember: true } });
+    const profile = actor?.lawyer ?? actor?.staffMember;
+    if (!actor || !profile || profile.tenantId !== tenantId || !profile.isActive || !isOfficeAdminCapacity(capacityFromUser(actor))) {
+      throw new ForbiddenException({ code: 'EXPENSE_PAYMENT_REVERSAL_FORBIDDEN' });
+    }
     let scope: Prisma.ExpenseRequestWhereInput | null = null;
     if (isExpenseViewScopeEnabled()) {
       if (!this.workScope) throw new ForbiddenException({ code: 'EXPENSE_VIEW_SCOPE_UNRESOLVED' });
@@ -2342,8 +1744,7 @@ export class ExpenseRequestService {
       });
     }
 
-    // recordPayment and reversal both change paidTotal; use the fresh parent after the same shared + row locks.
-    const lockTarget = await this.lockSharedRemaining(tx, tenantId, payment.expenseRequestId);
+    // recordPayment and reversal both change paidTotal; use the fresh parent after the same row lock.
     await lockExpenseRequest(tx, tenantId, payment.expenseRequestId);
     const racedReversal = await tx.expensePaymentReversal.findFirst({
       where: { tenantId, expensePaymentId, kind: 'REVERSAL' },
@@ -2351,7 +1752,6 @@ export class ExpenseRequestService {
     if (racedReversal) return toExpensePaymentReversalResult(racedReversal, 'REPLAYED');
     const parent = await tx.expenseRequest.findFirst({ where: { id: payment.expenseRequestId, tenantId } });
     if (!parent) throw new NotFoundException('Masraf talebi bulunamadı');
-    this.assertSharedRemainingTarget(lockTarget, parent);
     if (parent.status === 'CANCELLED') {
       throw new ConflictException({
         code: 'EXPENSE_PAYMENT_PARENT_CANCELLED_BLOCKED',
@@ -2405,8 +1805,6 @@ export class ExpenseRequestService {
     });
     const paidAfter = new Prisma.Decimal(contract.parentAfterReversal.paidTotal);
     const nextStatus = recomputeExpenseRequestStatusAfterPaymentReversal(parent, paidAfter);
-    const remainingBefore = await (this.settlementRead ?? new ClientSettlementReadService(this.prisma))
-      .computeExpenseRemaining(tx, tenantId, parent.id, new Prisma.Decimal(parent.totalAmount), new Prisma.Decimal(parent.paidTotal));
 
     const pendingReversal = await tx.expensePaymentReversal.create({
       data: {
@@ -2517,10 +1915,6 @@ export class ExpenseRequestService {
         userId,
       },
     });
-    // K-EK-05: bitmiş kalan ters kayıtla yeniden doğduysa sistemin kapattığı görevler aynı işlemde yeniden açılır.
-    await syncExpenseTasksWithRemaining(tx, tenantId, {
-      expenseRequestId: parent.id, remainingBefore, remainingAfter: remainingBefore.plus(payment.amount), producer: 'EXPENSE_PAYMENT_REVERSAL',
-    });
 
     return toExpensePaymentReversalResult(
       completedReversal,
@@ -2548,17 +1942,9 @@ export class ExpenseRequestService {
     totalAmount: number,
     paymentId: string | null,
     currency: string,
-    // F07 R03 PR-1: ödeme işleminde kilit altında hesaplanan ortak kalan (mahsup ve iade düşülmüş). Kısmi ödeme e-postasının
-    // "kalan" tutarı YALNIZ budur; verilmezse eski `toplam − ödenen` hesabına DÜŞÜLMEZ (nihai kapanış B02), e-posta gitmez.
-    canonicalRemaining?: Prisma.Decimal | null,
   ): Promise<void> {
     if (newStatus !== 'PAID' && newStatus !== 'PARTIAL') return; // yalnız PAID/PARTIAL
     if (!paymentId) return;
-    if (newStatus === 'PARTIAL' && !canonicalRemaining) {
-      // Mahsup / iadeyi görmeyen bir "kalan" müvekkile yazılmaz. Ödeme kaydı commit edilmiştir ve değişmez.
-      this.logger.warn(`EXPENSE_PAYMENT_EMAIL_REMAINING_UNAVAILABLE: ödeme kaydı korundu; ortak kalan verilmediği için kısmi ödeme e-postası gönderilmedi (payment=${paymentId})`);
-      return;
-    }
     // Existing PAYMENT_RECEIVED/PARTIAL_PAYMENT_BALANCE system templates label amounts as TL.
     // A committed non-TRY payment must not trigger that incorrect financial statement.
     if (currency !== 'TRY') {
@@ -2591,12 +1977,7 @@ export class ExpenseRequestService {
       const templateCode = newStatus === 'PAID' ? 'PAYMENT_RECEIVED' : 'PARTIAL_PAYMENT_BALANCE';
       if (newStatus === 'PARTIAL') {
         tokens.paidAmount = paymentAmount.toFixed(2); // bu ödeme (m35-2)
-        tokens.remainingAmount = canonicalRemaining!.toFixed(2); // yukarıda zorunlu kılındı (eski hesap yedeği yok)
-        // B02-EK-3 / K-EK-05: kalanı mahsup / iade ile biten talepte "kalan 0" gerekçesiyle yazılır. Alan her kısmi ödemede vardır
-        // (kalan varken boş metin): şablon `Kalan Tutar: {{remainingAmount}} TL{{settlementClause}}` ile kullanır.
-        const total = new Prisma.Decimal(totalAmount), paidTotal = new Prisma.Decimal(newPaidTotal);
-        tokens.settlementClause = isExpenseClosedByOffsetOrReimbursement({ status: newStatus, totalAmount: total, paidTotal, remaining: canonicalRemaining! })
-          ? ` (${total.minus(paidTotal).toFixed(2)} TL mahsup / iade ile kapandı)` : '';
+        tokens.remainingAmount = new Prisma.Decimal(totalAmount).minus(newPaidTotal).toFixed(2);
       }
 
       await this.dispatcher.dispatch(tenantId, userId, {
@@ -2614,6 +1995,32 @@ export class ExpenseRequestService {
   }
 
   /**
+   * Masraf talebi kesinleştir ve gönder
+   */
+  async finalizeAndSend(tenantId: string, requestId: string, channel: string = 'EMAIL', userId: string) {
+    // Caller: ExpenseRequestController.finalizeAndSend. Existing dispatch semantics are unchanged.
+    if (typeof channel !== 'string' || !channel.trim()) throw new BadRequestException('Gönderim kanalı geçersiz');
+    const result = await this.prisma.$transaction(async tx => {
+      const request = await this.findLockedRequest(tx, tenantId, requestId);
+      if (request.status !== 'PENDING') throw new BadRequestException('Sadece bekleyen talepler gönderilebilir');
+      if (!this.sendApproval) throw new ForbiddenException({ code: 'EXPENSE_SEND_APPROVAL_REQUIRED' });
+      await this.sendApproval.assertRecordedSend(tx, tenantId, requestId);
+      const updated = await tx.expenseRequest.update({
+        where: { id: requestId }, data: { status: 'SENT', sentAt: new Date(), sentVia: channel },
+      });
+      await tx.expenseAuditLog.create({
+        data: {
+          expenseRequestId: requestId, action: 'SENT',
+          details: { channel, sentAt: new Date().toISOString() }, userId,
+        },
+      });
+      return updated;
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+    this.logger.log(`Expense request ${requestId} finalized and sent via ${channel}`);
+    return result;
+  }
+
+  /**
    * Masraf talebi e-postası gönder (NotificationService kullanarak)
    */
   async sendExpenseEmail(tenantId: string, requestId: string, userId: string) {
@@ -2621,41 +2028,10 @@ export class ExpenseRequestService {
   }
 
   /**
-   * F07 R03 PR-3 — gönderim ve hatırlatma komutlarının ÖN kapısı: aktör ve görünüm kapsamı, diğer bütün kapılardan
-   * (ödeme hesabı, kalem, şablon, alıcı, iç onay) ÖNCE doğrulanır. Kapsam dışı kullanıcı var olmayan taleple AYNI 404'ü
-   * alır; hiçbir denetim kaydı (`EMAIL_FAILED` dahil), onay satırı ya da neden üretilmez.
-   * - Görünüm kapsamı: `assertRequestWritable` (bayraklar kapalıyken ek sorgu yok).
-   * - Aktör kapsamı: 3a iç onay kapısının kullandığı müvekkil / dosya nesne kapsamı (`assertClientObjectScope`; dosyaya
-   *   bağlı avukat ya da görüntüleme yetkili personel). Kural burada YENİDEN tanımlanmaz, aynı yüklem öne alınır; roller
-   *   değişmez. Etkin USER / ADMIN olmayan hesap mevcut 403'ü alır.
-   * Dosya açılış otomasyonu bu kapıyı KULLANMAZ (o yol `sendExpenseEmail` çağırır; kapsamı onay kapısında denetlenir).
-   *
-   * <remarks>
-   * Çağrıldığı yerler:
-   * - ExpenseRequestController.sendExpenseEmail() → POST /expense-requests/:id/send-email
-   * - ExpenseRequestController.sendReminder() → POST /expense-requests/:id/send-reminder
-   * </remarks>
-   */
-  async assertSendActorScope(tenantId: string, requestId: string, actorUserId: string): Promise<void> {
-    await this.assertRequestWritable(tenantId, requestId, actorUserId);
-    const request = await this.prisma.expenseRequest.findFirst({ where: { id: requestId, tenantId }, select: { clientId: true, caseId: true } });
-    if (!request) throw new NotFoundException('Masraf talebi bulunamadı');
-    try {
-      await assertClientObjectScope(this.prisma, tenantId, actorUserId, request.clientId, request.caseId);
-    } catch (error) {
-      // Kapsam dışı müvekkil / dosya: talebin varlığı açıklanmaz.
-      if (error instanceof NotFoundException) throw new NotFoundException('Masraf talebi bulunamadı');
-      throw error;
-    }
-  }
-
-  /**
    * Masraf talebi penceresinin gönderim denemesi: gerçek gönderim (`sendExpenseRequest`) + sonucun mevcut sonuç
    * sözleşmesiyle adlandırılması. Başarıda sağlayıcı KABULÜ bildirilir (alıcıya teslim doğrulanmaz); başarısızlıkta neden son
    * e-posta denemesinin denetim kaydından çözülür (dosya açılış sonucuyla aynı eşleme) ve yeniden denenebilirlik bildirilir.
    * Talep durumunu ve gönderim kurallarını DEĞİŞTİRMEZ; yeniden deneme aynı talep üzerinden aynı uçla yapılır (ikinci talep yok).
-   * F07 R03 PR-3 (§3.6): çağrı önceden gönderilmiş kayda denk geldiyse (`newlySent: false`) yeni kabul bildirilmez;
-   * `EMAIL_ALREADY_SENT` + "Yeniden gönderilmedi" döner (`success` alanı #3103 sözleşmesi gereği `true` kalır).
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -2666,8 +2042,7 @@ export class ExpenseRequestService {
     const result = await this.expenseNotification.sendExpenseRequest(tenantId, requestId, userId);
     if ('approvalRequired' in result && result.approvalRequired) return result;
     if (result.success === true) {
-      const notResent = 'newlySent' in result && result.newlySent === false;
-      return { ...result, ...(notResent ? buildExpenseEmailNotResentOutcome() : buildExpenseEmailAcceptedOutcome()) };
+      return { ...result, ...buildExpenseEmailAcceptedOutcome() };
     }
 
     const request = await this.prisma.expenseRequest.findFirst({
@@ -2719,102 +2094,34 @@ export class ExpenseRequestService {
       blockingUnpaid: 0,
     };
 
-    // K-EK-06: bekleyen toplamlar talep satırı, iade seçicisi ve mahsupla AYNI ortak kalandandır; her talep bir kez okunur.
-    const settlement = this.settlementRead ?? new ClientSettlementReadService(this.prisma);
-    let pending = new Prisma.Decimal(0);
-    let blocking = new Prisma.Decimal(0);
-    let unpaid = new Prisma.Decimal(0);
     for (const req of requests) {
-      const remaining = await settlement.computeExpenseRemaining(this.prisma, tenantId, req.id, req.totalAmount, req.paidTotal);
+      const total = req.totalAmount.toNumber();
+      const paid = req.paidTotal.toNumber();
 
-      summary.totalRequested += req.totalAmount.toNumber();
-      summary.totalPaid += req.paidTotal.toNumber();
-      pending = pending.plus(remaining);
-      if (req.currency === remainingCurrency) unpaid = unpaid.plus(remaining);
+      summary.totalRequested += total;
+      summary.totalPaid += paid;
+      summary.totalPending += (total - paid);
 
       if (req.status === 'PAID') {
         summary.paidCount++;
-      } else if ((EXPENSE_GATE_OPEN_STATUSES as readonly string[]).includes(req.status)) {
+      } else if (['PENDING', 'SENT', 'REMINDED', 'PARTIAL'].includes(req.status)) {
         summary.pendingCount++;
-        if (req.gateType === 'BLOCKING') blocking = blocking.plus(remaining);
+        if (req.gateType === 'BLOCKING') {
+          summary.blockingUnpaid += (total - paid);
+        }
       }
     }
-    summary.totalPending = pending.toNumber();
-    summary.blockingUnpaid = blocking.toNumber();
 
     if (remainingCurrency !== undefined) {
+      let unpaid = new Prisma.Decimal(0);
+      for (const req of requests) {
+        if (req.currency !== remainingCurrency) continue;
+        unpaid = unpaid.plus(await this.settlementRead!.computeExpenseRemaining(this.prisma, tenantId, req.id, req.totalAmount, req.paidTotal));
+      }
       summary.expenseUnpaid = unpaid.toString();
       summary.expenseUnpaidCurrency = remainingCurrency;
     }
     return summary;
-  }
-
-  /**
-   * F06 R03 PR-4 — dağıtım kararındaki masraf iadesi satırına bağlanabilecek masraf talepleri (sunucu taraflı seçici; salt okuma).
-   * Yalnız şu şartların HEPSİNİ sağlayan talepler döner: aynı büro, aynı dosya, iptal değil, dağıtım için onaylı (APPROVED),
-   * para birimi = `currency`, kalan > 0 ve (`caseClientId` verildiyse) talebin müvekkili o dosya alacaklısının müvekkili.
-   * Kalan, post() ile AYNI hesaptır (ClientSettlementReadService.computeExpenseRemaining). İstemci süzgeç uydurmaz.
-   * <remarks>
-   * Çağrıldığı yerler:
-   * - ExpenseRequestController.getReimbursableExpenses() → GET /expense-requests/case/:caseId/reimbursable.
-   * </remarks>
-   */
-  async listReimbursableExpensesForCase(tenantId: string, caseId: string, currency: unknown, caseClientId?: unknown): Promise<ReimbursableExpenseCandidate[]> {
-    if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) {
-      throw new BadRequestException({ code: EXPENSE_REIMBURSABLE_CURRENCY_INVALID, message: 'Para birimi (currency) üç harfli ISO kodu olmalıdır.' });
-    }
-    let clientId: string | undefined;
-    if (caseClientId !== undefined) {
-      const creditor = typeof caseClientId === 'string' && caseClientId.trim()
-        ? await this.prisma.caseClient.findFirst({
-            where: { id: caseClientId, caseId, role: { in: ['ALACAKLI', 'ORTAK_ALACAKLI'] }, client: { tenantId } },
-            select: { clientId: true },
-          })
-        : null;
-      if (!creditor) {
-        throw new BadRequestException({ code: EXPENSE_REIMBURSABLE_CASE_CLIENT_INVALID, message: 'Alacaklı (caseClientId) bu dosyaya ait değil ya da alacaklı rolünde değil.' });
-      }
-      clientId = creditor.clientId;
-    }
-    if (!this.settlementRead) throw new ServiceUnavailableException('Kalan masraf hesabı kullanılamıyor.');
-
-    const requests = await this.prisma.expenseRequest.findMany({
-      where: { tenantId, caseId, status: { not: 'CANCELLED' }, expenseApprovalStatus: 'APPROVED', currency, ...(clientId ? { clientId } : {}) },
-      select: {
-        id: true, notes: true, stageCode: true, clientId: true, currency: true, totalAmount: true, paidTotal: true, createdAt: true,
-        client: { select: { name: true, displayName: true } },
-      },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      take: 200,
-    });
-
-    // Post edilmemiş açık dağıtımların (önerilmiş / onaylanmış) aynı talebe ayırdığı tutar da kalandan düşülür:
-    // seçici, öneri doğrulamasının kabul edeceği tutarı gösterir.
-    const reservedByExpense = await sumOpenReimbursementReservations(this.prisma, tenantId, requests.map((request) => request.id));
-    const candidates: ReimbursableExpenseCandidate[] = [];
-    for (const request of requests) {
-      const actualRemaining = await this.settlementRead.computeExpenseRemaining(this.prisma, tenantId, request.id, request.totalAmount, request.paidTotal);
-      const reserved = reservedByExpense.get(request.id) ?? new Prisma.Decimal(0);
-      const remaining = actualRemaining.minus(reserved);
-      if (!remaining.gt(0)) continue;
-      const stageName = request.stageCode
-        ? (EXPENSE_SET_TEMPLATES as Record<string, { name: string } | undefined>)[request.stageCode]?.name ?? request.stageCode
-        : 'Manuel Masraf Talebi';
-      candidates.push({
-        expenseRequestId: request.id,
-        description: request.notes?.trim() || stageName,
-        stageCode: request.stageCode,
-        clientId: request.clientId,
-        clientName: request.client?.displayName || request.client?.name || '',
-        currency: request.currency,
-        totalAmount: request.totalAmount.toString(),
-        remaining: remaining.toString(),
-        commonRemaining: actualRemaining.toFixed(2),
-        reservedForDistribution: reserved.toFixed(2),
-        createdAt: request.createdAt.toISOString(),
-      });
-    }
-    return candidates;
   }
 
   /**

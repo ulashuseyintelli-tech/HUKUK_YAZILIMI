@@ -56,8 +56,6 @@ describeDb("D5-SEC-R01 — portal sıfırlama: pasif hesap, kapatmada token ipta
     const ts = Date.now();
     const tenant = await prisma.tenant.create({ data: { name: `D5-SEC-R01 ${ts}`, slug: `d5-sec-r01-${ts}` } });
     tenantId = tenant.id; createdTenantIds.push(tenant.id);
-    // Y-18: dosya kapsamı aktörü veritabanından okur; müvekkiller dosyasızdır.
-    await prisma.user.create({ data: { id: ACTOR.userId, tenantId, email: `d5-sec-r01-${ts}@example.test`, role: "ADMIN", name: "Sentetik", surname: "Aktör" } });
   });
 
   afterAll(async () => {
@@ -65,7 +63,6 @@ describeDb("D5-SEC-R01 — portal sıfırlama: pasif hesap, kapatmada token ipta
       await prisma.auditLog.deleteMany({ where: { tenantId: tid } });
       await prisma.clientPortalUser.deleteMany({ where: { client: { tenantId: tid } } });
       await prisma.client.deleteMany({ where: { tenantId: tid } });
-      await prisma.user.deleteMany({ where: { tenantId: tid } });
       await prisma.tenant.deleteMany({ where: { id: tid } });
     }
     await module.close();

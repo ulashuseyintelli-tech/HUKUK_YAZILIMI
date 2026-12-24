@@ -41,8 +41,6 @@ export interface GuardedEdgeConfirmation {
 export interface GuardedEdgeApproval {
   requestId: string;
   status: string; // 'PENDING_APPROVAL'
-  /** K-EK-03: talep şu an karara kapalıysa neden kodu (office-approval-blocked-reason.ts); zarfın iletisi nedeni ve çözümü yazar. */
-  blockedReason?: string;
 }
 
 /** Guarded-Edge outcome zarfı (GuidedOpenDecision'ın HTTP projeksiyonu). */

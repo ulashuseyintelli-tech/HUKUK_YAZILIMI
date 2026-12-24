@@ -4,13 +4,10 @@ import {
   CLIENT_DISCLOSURE_ALLOWED_FIELDS,
   CLIENT_DISCLOSURE_ALLOWED_LINE_FIELDS,
   CLIENT_DISCLOSURE_FORBIDDEN_FIELDS,
-  CLIENT_DISCLOSURE_PORTAL_LIST_FIELDS,
-  CLIENT_DISCLOSURE_PORTAL_ONLY_FIELDS,
   ClientDisclosureProjectionForbiddenError,
   ClientDisclosureProjectionNotFoundError,
 } from '../client-financial-disclosure-projection.contract';
 import {
-  assertPortalListItemShape,
   assertProjectionShape,
   ClientFinancialDisclosureProjectionService,
 } from '../client-financial-disclosure-projection.service';
@@ -204,60 +201,6 @@ describeDb('CLIENT-P2-U03-TRACK-B-I05 — client disclosure projection (gerçek 
     expect(item?.isCurrentEffective).toBe(false);
     expect((await svc.getCurrentSurface(scopeA)).items.map((i) => i.disclosureId))
       .not.toContain(v.versionId);
-    // F09 R03 PR-5: geri alma tarihi + "kökün güncel sürümü hâlâ bu sürüm" (yerine yenisi yok).
-    expect(item?.reversedAt).toBe('2026-07-06T10:00:00.000Z');
-    expect(item?.isCurrentVersion).toBe(true);
-  });
-
-  it('[3b] F09 R03 PR-5: geri alınanın yerine yenisi yayımlanınca işaret yeni sürüme geçer', async () => {
-    const v1 = await seedVersion({
-      key: `rr-1-${S}`, caseId: caseA, caseClientId: ccA,
-      status: 'REVERSED', version: 1, published: true, reversed: true,
-    });
-    // PR-3 sonrası biçim: yeni sürüm geri alınana BAĞLANMAZ; kök işaretçisi yeni sürüme taşınır.
-    const v2 = await seedVersion({
-      key: `rr-2-${S}`, caseId: caseA, caseClientId: ccA, rootId: v1.rootId,
-      status: 'PUBLISHED', version: 2, published: true, current: true,
-    });
-    const cur = await svc.getCurrentSurface(scopeA);
-    const his = await svc.getHistorySurface(scopeA);
-    const fresh = cur.items.find((i) => i.disclosureId === v2.versionId);
-    const old = his.items.find((i) => i.disclosureId === v1.versionId);
-    expect(fresh?.isCurrentVersion).toBe(true);
-    expect(fresh?.isCurrentEffective).toBe(true);
-    expect(fresh?.reversedAt).toBeNull();
-    expect(old?.remittanceStatus).toBe('REVERSED');
-    expect(old?.isCurrentVersion).toBe(false);
-    expect(old?.reversedAt).toBe('2026-07-06T10:00:00.000Z');
-    expect(his.items.map((i) => i.disclosureId)).not.toContain(v2.versionId);
-    expect(cur.items.map((i) => i.disclosureId)).not.toContain(v1.versionId);
-  });
-
-  it('[3c] F09 R03 PR-5: başka müvekkilin / başka kökün sürümü işareti ETKİLEMEZ; liste öğesi anahtarları birebir', async () => {
-    const mine = await seedVersion({
-      key: `ri-a-${S}`, caseId: caseA, caseClientId: ccA,
-      status: 'REVERSED', published: true, reversed: true, current: true,
-    });
-    await seedVersion({
-      key: `ri-b-${S}`, caseId: caseA2, caseClientId: ccA2,
-      status: 'PUBLISHED', published: true, current: true,
-    });
-    await seedVersion({
-      key: `ri-c-${S}`, caseId: caseA, caseClientId: ccA,
-      status: 'PUBLISHED', published: true, current: true,
-    });
-    const his = await svc.getHistorySurface(scopeA);
-    const item = his.items.find((i) => i.disclosureId === mine.versionId);
-    expect(item?.isCurrentVersion).toBe(true);
-    for (const row of [...his.items, ...(await svc.getCurrentSurface(scopeA)).items]) {
-      expect(Object.keys(row).sort()).toEqual([...CLIENT_DISCLOSURE_PORTAL_LIST_FIELDS].sort());
-      for (const forbidden of CLIENT_DISCLOSURE_FORBIDDEN_FIELDS) {
-        expect(Object.keys(row)).not.toContain(forbidden);
-      }
-    }
-    // Başka müvekkil bu kaydı kendi geçmişinde görmez.
-    const other = await svc.getHistorySurface({ tenantId: tA, portalUserId: puA2 });
-    expect(other.items.map((i) => i.disclosureId)).not.toContain(mine.versionId);
   });
 
   // ── yetki zinciri ────────────────────────────────────────────────────────────
@@ -373,39 +316,5 @@ describeDb('CLIENT-P2-U03-TRACK-B-I05 — client disclosure projection (gerçek 
     expect(() =>
       assertProjectionShape({ ...base, lines: [{ type: 'X', amount: '1.00', sortOrder: 0 }] } as never),
     ).toThrow(ClientDisclosureProjectionForbiddenError);
-  });
-
-  it('[12] F09 R03 PR-5: e-posta işleyicisi / mühür sınırı olan izinli liste DEĞİŞMEDİ; portal alanları ayrı sabitte', () => {
-    // Bu dizi mührün ve e-posta işleyicisinin girdi sınırıdır; bayt düzeyinde sabit kalır.
-    expect([...CLIENT_DISCLOSURE_ALLOWED_FIELDS]).toEqual([
-      'disclosureId', 'version', 'fileNumber', 'currency', 'totalCollected', 'clientNetAmount', 'lines',
-      'approvedAt', 'notifiedAt', 'publishedAt', 'isCurrentEffective', 'supersedesDisclosureId',
-      'supersededByDisclosureId', 'isReversed', 'correctionReason', 'remittanceStatus',
-    ]);
-    expect([...CLIENT_DISCLOSURE_PORTAL_ONLY_FIELDS]).toEqual(['reversedAt', 'isCurrentVersion']);
-    for (const field of CLIENT_DISCLOSURE_PORTAL_ONLY_FIELDS) {
-      expect(CLIENT_DISCLOSURE_ALLOWED_FIELDS as readonly string[]).not.toContain(field);
-      expect(CLIENT_DISCLOSURE_FORBIDDEN_FIELDS as readonly string[]).not.toContain(field);
-    }
-  });
-
-  it('[13] F09 R03 PR-5: portal liste öğesi şekil guard’ı fazla VE eksik alanda fail-closed patlar', () => {
-    const base = {
-      disclosureId: 'x', version: 1, fileNumber: '2026/1', currency: 'TRY', totalCollected: '1.00',
-      clientNetAmount: '1.00', lines: [], approvedAt: null, notifiedAt: null, publishedAt: null,
-      isCurrentEffective: true, supersedesDisclosureId: null, supersededByDisclosureId: null,
-      isReversed: false, correctionReason: null, remittanceStatus: 'PUBLISHED' as const,
-      reversedAt: null, isCurrentVersion: true,
-    };
-    expect(() => assertPortalListItemShape(base)).not.toThrow();
-    expect(() => assertPortalListItemShape({ ...base, snapshotHash: 'leak' } as never)).toThrow(
-      ClientDisclosureProjectionForbiddenError,
-    );
-    const { reversedAt: _dropped, ...missing } = base;
-    expect(() => assertPortalListItemShape(missing as never)).toThrow(
-      ClientDisclosureProjectionForbiddenError,
-    );
-    // Tekil okuma / e-posta projeksiyonu guard’ı portal alanlarını KABUL ETMEZ.
-    expect(() => assertProjectionShape(base as never)).toThrow(ClientDisclosureProjectionForbiddenError);
   });
 });

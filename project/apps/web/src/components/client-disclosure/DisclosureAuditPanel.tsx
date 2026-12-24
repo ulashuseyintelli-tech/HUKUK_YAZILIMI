@@ -14,19 +14,16 @@ import {
 
 const eventLabel: Record<OfficeDisclosureTimelineEventType, string> = {
   VERSION_CREATED: 'Bildirim sürümü oluşturuldu',
-  CORRECTION_DRAFT_CREATED: 'Düzeltme taslağı açıldı',
   OFFICE_APPROVAL_REQUESTED: 'Ofis onayı istendi',
   OFFICE_APPROVED: 'Ofis onayı tamamlandı',
-  CONTENT_APPROVAL_REQUESTED: 'İçerik ve alıcı onayı istendi',
   CONTENT_APPROVED: 'İçerik ve alıcı onayı tamamlandı',
-  SEND_REQUESTED: 'Gönderim işlemi başlatıldı',
-  PROVIDER_ACCEPTED: 'E-posta sağlayıcısı kabul etti',
-  SEND_FAILED: 'Gönderim işlemi başarısız oldu',
+  SEND_REQUESTED: 'Teslim işlemi başlatıldı',
+  PROVIDER_ACCEPTED: 'Teslim sağlayıcısı kabul etti',
+  SEND_FAILED: 'Teslim işlemi başarısız oldu',
   PUBLISHED: 'Bildirim yayımlandı',
   REVERSED: 'Bildirim ters kayıtla kapatıldı',
   SUPERSEDED: 'Bildirim yeni sürümle değiştirildi',
   CANCELLED: 'Bildirim iptal edildi',
-  SEND_CLOSED: 'Gönderim gerekçeyle kapatıldı',
 };
 
 const actorLabel = (event: OfficeDisclosureTimelineEvent) => {
@@ -71,7 +68,7 @@ export function DisclosureAuditPanel({
     onSuccess: async (result, command) => {
       if (currentContext.current === command.contextKey) {
         if (result?.status === 'PUBLISHED') setNotice({ contextKey: command.contextKey, text: 'Bildirim yayımlandı; sağlayıcı kabulü posta kutusuna teslim veya okunma kanıtı değildir.' });
-        else setError({ contextKey: command.contextKey, text: 'Bildirim yayımlanmadı; güncel gönderim durumu kontrol edilmelidir.' });
+        else setError({ contextKey: command.contextKey, text: 'Bildirim yayımlanmadı; güncel teslim durumu kontrol edilmelidir.' });
       }
       await Promise.all([
         queryClient.invalidateQueries({
@@ -90,14 +87,7 @@ export function DisclosureAuditPanel({
     },
     onError: (_error, command) => {
       // Provider/backend ayrıntısı ve teknik hata kimlikleri office UI'a taşınmaz.
-      // Metin gönderim hakkında hüküm vermez: sağlayıcı kabul edip yayın kapısı düşmüş ya da hiç gönderim denenmemiş olabilir.
-      if (currentContext.current === command.contextKey) setError({ contextKey: command.contextKey, text: 'İşlem tamamlanamadı; güncel gönderim durumu kontrol edilmelidir.' });
-      // Hata dönse de sunucuda kabul kanıtı yazılmış olabilir; ekran eski hâlde kalmasın.
-      void Promise.all(['office-list', 'office-history'].map((surface) =>
-        queryClient.invalidateQueries({ queryKey: ['client-financial-disclosures', surface, clientId] }),
-      ).concat(['office-detail', 'office-timeline'].map((surface) =>
-        queryClient.invalidateQueries({ queryKey: ['client-financial-disclosures', surface, clientId, versionId] }),
-      )));
+      if (currentContext.current === command.contextKey) setError({ contextKey: command.contextKey, text: 'Kontrollü teslim işlemi tamamlanamadı.' });
     },
   });
 
@@ -115,13 +105,13 @@ export function DisclosureAuditPanel({
 
       {deliveryFailed ? (
         <div role="alert" className="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-          E-posta sağlayıcısının bildirimi kabul etmediği doğrulandı. İçerik ve
-          alıcı mühürü korunarak kontrollü retry başlatılabilir.
+          Teslim sağlayıcısının bildirimi kabul etmediği doğrulandı. İçerik ve
+          alıcı mühürü korunarak yalnız kontrollü retry başlatılabilir.
         </div>
       ) : null}
 
       {delivery.state === 'RECONCILIATION_REQUIRED' ? (
-        <div role="alert" className="mt-3 text-amber-900">Gönderim sonucu belirsiz; uzlaştırma için kanıt gerekiyor. Yeniden gönderim ve yayınlama engelli.</div>
+        <div role="alert" className="mt-3 text-amber-900">Teslim sonucu belirsiz; uzlaştırma için kanıt gerekiyor. Yeniden gönderim ve yayınlama engelli.</div>
       ) : null}
       {accepted ? <p className="mt-3">Sağlayıcı kabul kanıtı kayıtlı. Yayınlama yeniden e-posta gönderilmeden tamamlanabilir.</p> : null}
       {(deliveryFailed || accepted) && actions.canRetryPublication ? (
@@ -132,7 +122,7 @@ export function DisclosureAuditPanel({
           disabled={retry.isPending}
           onClick={() => retry.mutate({ contextKey, versionId })}
         >
-          {retry.isPending ? <Spinner className="h-4 w-4" /> : accepted ? 'Yeniden göndermeden yayınlamayı tamamla' : 'Kontrollü gönderim retry’ını başlat'}
+          {retry.isPending ? <Spinner className="h-4 w-4" /> : accepted ? 'Yeniden göndermeden yayınlamayı tamamla' : 'Kontrollü teslim retry’ını başlat'}
         </Button>
       ) : null}
 

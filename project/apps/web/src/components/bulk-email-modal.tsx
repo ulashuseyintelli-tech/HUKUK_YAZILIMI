@@ -69,7 +69,7 @@ export function BulkEmailModal({ isOpen, onClose, recipients, type }: BulkEmailM
         type,
       });
       if (session.current !== currentSession) return;
-      const body = unwrapEnvelope<{ success?: unknown; details?: { sent?: unknown; failed?: unknown; errors?: unknown; rejectedInactive?: unknown } }>(response);
+      const body = unwrapEnvelope<{ success?: unknown; details?: { sent?: unknown; failed?: unknown; errors?: unknown } }>(response);
       const sent = body?.details?.sent, failed = body?.details?.failed;
       const errors = body?.details?.errors;
       if (body?.success !== true || typeof sent !== 'number' || typeof failed !== 'number' ||
@@ -77,18 +77,12 @@ export function BulkEmailModal({ isOpen, onClose, recipients, type }: BulkEmailM
           !Array.isArray(errors) || errors.length !== failed) {
         setOutcome({ complete: false, message: 'Toplu gönderim sonucu doğrulanamadı. Otomatik tekrar yapılmadı.' });
       } else {
-        // F09 K20: sunucu pasif müvekkile göndermez ve sayısını bildirir; ham hata satırları (adres, sağlayıcı metni) gösterilmez.
-        const inactive = body.details?.rejectedInactive;
-        const inactiveNote = typeof inactive === 'number' && Number.isSafeInteger(inactive) && inactive > 0 && inactive <= failed
-          ? ` ${inactive} alıcıya, müvekkil pasif olduğu için gönderilmedi; göndermek için önce müvekkili etkinleştirin.` : '';
-        setOutcome({ complete: failed === 0, message: `Sunucu kabulü: ${sent}. Başarısız/belirsiz sonuç: ${failed}.${inactiveNote} Alıcıya teslim teyidi değildir. Otomatik tekrar yapılmadı.` });
+        setOutcome({ complete: failed === 0, message: `Sunucu kabulü: ${sent}. Başarısız/belirsiz sonuç: ${failed}. Alıcıya teslim teyidi değildir. Otomatik tekrar yapılmadı.` });
       }
     } catch (e: unknown) {
       if (session.current !== currentSession) return;
-      const { status, body } = (e ?? {}) as { status?: number; body?: { code?: unknown; message?: unknown } };
-      // K-EK-23: gönderim bu kurulumda kapalıysa sonuç belirsiz değildir; sunucunun kendi açıklaması gösterilir.
-      const outboundDisabled = body?.code === 'OUTBOUND_MESSAGING_DISABLED' && typeof body.message === 'string' ? body.message : null;
-      setOutcome({ complete: false, message: outboundDisabled ?? (status === 403 ? 'Toplu e-posta gönderme yetkiniz yok.' : 'Toplu e-posta sonucu alınamadı. Otomatik tekrar yapılmadı.') });
+      const status = (e as { status?: number })?.status;
+      setOutcome({ complete: false, message: status === 403 ? 'Toplu e-posta gönderme yetkiniz yok.' : 'Toplu e-posta sonucu alınamadı. Otomatik tekrar yapılmadı.' });
     } finally {
       if (session.current === currentSession) { inFlight.current = false; setSending(false); }
     }

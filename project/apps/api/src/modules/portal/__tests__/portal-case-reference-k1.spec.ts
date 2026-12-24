@@ -5,10 +5,7 @@
  * yabancı tenant dosyası · aynı tenant başka müvekkilin dosyası · bulunmayan dosya → AYNI 400 (varlık sızmaz) ve
  * HİÇBİR satır yazılmaz; geçerli ilişki → satır dosya id'siyle yazılır. Aktör kapsamı ayrı: müvekkil yalnız
  * kendisine GÖRÜNÜR (`showToClient`) ve bağlı dosyayı işaretleyebilir; personel hedef müvekkile bağlı tenant
- * dosyasını işaretleyebilir (görünürlük şartı eklenmez).
- *
- * F09 R03 K11 — bilinçli güncelleme: personel ayrıca O dosyada görevli olmalıdır (K16; ilişki `CaseClient`). Yalnız eski
- * `Case.clientId` ile bağlı dosyaya işaretli büro mesajını kimse okuyamayacağı için böyle referans da AYNI 400'ü alır.
+ * dosyasını işaretleyebilir (görünürlük şartı eklenmez — mevcut personel kapsamı korunur).
  *
  * Mock Prisma `case.findFirst`, verilen `where` yüklemini küçük bir bellek içi veri kümesine UYGULAR; böylece test
  * yüklemin yalnız şeklini değil ANLAMINI da ölçer (tenant, müvekkil ilişkisi, görünürlük).
@@ -22,11 +19,10 @@ import { PortalController } from "../portal.controller";
 
 const T = "tenant-A"; const T2 = "tenant-B";
 const C = "client-1"; const C_OTHER = "client-2"; const C_FRN = "client-frn";
-const CASES = [
+const CASES: { id: string; tenantId: string; showToClient: boolean; clientId: string | null; links: string[] }[] = [
   { id: "case-own-visible", tenantId: T, showToClient: true, clientId: null, links: [C] },
   { id: "case-own-direct", tenantId: T, showToClient: true, clientId: C, links: [] },
   { id: "case-own-hidden", tenantId: T, showToClient: false, clientId: null, links: [C] },
-  { id: "case-own-unassigned", tenantId: T, showToClient: true, clientId: null, links: [C], unassigned: true },
   { id: "case-other-client", tenantId: T, showToClient: true, clientId: null, links: [C_OTHER] },
   { id: "case-foreign-tenant", tenantId: T2, showToClient: true, clientId: null, links: [C_FRN, C] },
 ];
@@ -45,21 +41,8 @@ function build() {
     portalDocument: { create: jest.fn(async ({ data }: any) => ({ id: "doc-1", ...data })) },
     portalMessage: { create: jest.fn(async ({ data }: any) => ({ id: "msg-1", ...data })) },
     portalNotification: { create: jest.fn(async ({ data }: any) => ({ id: "n-1", ...data })) },
-    // F09 R03 K11: kullanıcı, müvekkilin `unassigned` olmayan dosyalarında görevlidir.
-    user: { findFirst: jest.fn(async () => ({ id: "user-1" })) },
-    client: {
-      findFirst: jest.fn(async ({ where }: any) => (where.id === C && where.tenantId === T ? { id: C, tenantId: T } : null)),
-      findMany: jest.fn(async ({ where }: any) => {
-        if (where.AND[0].id !== C || where.tenantId !== T) return [];
-        const linked = CASES.filter((k) => k.tenantId === T && (k.links as string[]).includes(C));
-        return [{ id: C, _count: { caseClients: linked.length }, caseClients: linked.filter((k) => !(k as any).unassigned).map((k) => ({ caseId: k.id })) }];
-      }),
-    },
-    // F09 R03 PR-6: büro mesajı tek işlemde, müvekkil satırı kilidi altında yazılır (portalı açık, aktif müvekkil).
-    $queryRaw: jest.fn(async () => [{ id: C, isActive: true, hasPortalAccess: true, portalUserId: "portal-user-1" }]),
-    clientPortalUser: { findFirst: jest.fn(async () => ({ id: "portal-user-1" })) },
+    client: { findFirst: jest.fn(async ({ where }: any) => (where.id === C && where.tenantId === T ? { id: C, tenantId: T } : null)) },
   };
-  prisma.$transaction = jest.fn(async (fn: any) => fn(prisma));
   const service = new PortalService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any);
   return { service, prisma };
 }
@@ -76,7 +59,7 @@ const ENDPOINTS: Array<[string, (s: PortalService, c?: any) => Promise<any>, str
 ];
 
 describe("CLIENT-K1 — portal caseId referansı aktör kapsamında doğrulanır", () => {
-  describe.each(ENDPOINTS)("%s", (name, call, model) => {
+  describe.each(ENDPOINTS)("%s", (_name, call, model) => {
     it.each([
       ["yabancı tenant dosyası", "case-foreign-tenant"],
       ["aynı tenant başka müvekkilin dosyası", "case-other-client"],
@@ -91,7 +74,7 @@ describe("CLIENT-K1 — portal caseId referansı aktör kapsamında doğrulanır
       expect(prisma.portalNotification.create).not.toHaveBeenCalled();
     });
 
-    it.each([["CaseClient ilişkisiyle", "case-own-visible"], ...(name === "büro mesajı" ? [] : [["Case.clientId ilişkisiyle", "case-own-direct"]])])(
+    it.each([["CaseClient ilişkisiyle", "case-own-visible"], ["Case.clientId ilişkisiyle", "case-own-direct"]])(
       "geçerli ilişki (%s) → satır dosya id'siyle yazılır", async (_l, caseId) => {
         const { service, prisma } = build();
         await call(service, caseId);
@@ -122,15 +105,7 @@ describe("CLIENT-K1 — portal caseId referansı aktör kapsamında doğrulanır
     }
   });
 
-  it.each([["görevli olmadığı dosya", "case-own-unassigned"], ["yalnız eski Case.clientId ile bağlı dosya", "case-own-direct"]])(
-    "F09 R03 K11 — büro mesajı, müvekkilin %s için AYNI 400'ü alır; hiçbir satır yazılmaz", async (_label, caseId) => {
-      const { service, prisma } = build();
-      await expect(officeMsg(service, caseId)).rejects.toMatchObject({ status: 400, message: PORTAL_CASE_REFERENCE_INVALID });
-      expect(prisma.portalMessage.create).not.toHaveBeenCalled();
-      expect(prisma.portalNotification.create).not.toHaveBeenCalled();
-    });
-
-  it("aktör ayrımı: personel, görevli olduğu GİZLİ dosyayı işaretleyebilir (görünürlük şartı yok) + bildirim aynı id", async () => {
+  it("aktör ayrımı: personel, müvekkile bağlı GİZLİ dosyayı işaretleyebilir (personel kapsamı korunur) + bildirim aynı id", async () => {
     const { service, prisma } = build();
     await officeMsg(service, "case-own-hidden");
     expect(prisma.case.findFirst.mock.calls[0][0].where.showToClient).toBeUndefined();

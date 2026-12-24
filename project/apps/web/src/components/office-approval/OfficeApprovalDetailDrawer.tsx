@@ -8,8 +8,6 @@ import Link from "next/link";
 import { officeApprovalApi, type OfficeApprovalSummary, type OfficeApprovalDetail } from "@/lib/api/office-approval";
 import { relativeTime } from "@/lib/relative-time";
 import { useAuth } from "@/lib/auth-context";
-import { ApproverAvailability } from "./ApproverAvailability";
-import { toActionErrorMessage } from "@/lib/action-error";
 import { STATUS_LABELS } from "./status-labels";
 import { OfficeApprovalDecisionActions } from "./OfficeApprovalDecisionActions";
 import { PayoutFinalizeAction } from "./PayoutFinalizeAction";
@@ -141,7 +139,7 @@ export function OfficeApprovalDetailDrawer({ requestId, onClose, onDecided }: Pr
         if (!cancelled) setDetail(d);
       })
       .catch((e: any) => {
-        if (!cancelled) setError(e?.status === 403 ? "Yetkiniz yok" : toActionErrorMessage(e, e?.message || "Detay yüklenemedi"));
+        if (!cancelled) setError(e?.message || "Detay yüklenemedi");
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -181,13 +179,13 @@ export function OfficeApprovalDetailDrawer({ requestId, onClose, onDecided }: Pr
         </div>
 
         {loading && <div className="p-4 text-center text-gray-500">Yükleniyor...</div>}
-        {error && <div role="alert" className="p-4 text-center text-red-600 text-sm">{error}</div>}
+        {error && <div className="p-4 text-center text-red-600 text-sm">{error}</div>}
 
         {detail && !loading && !error && (
           <>
             <div className="flex items-center gap-2 mb-4 text-xs">
               <span className="px-2 py-0.5 rounded bg-gray-100">{statusLabel}</span>
-              <span className="px-2 py-0.5 rounded bg-gray-100">{executionStatusLabel(detail.executionStatus, detail.actionCode)}</span>
+              <span className="px-2 py-0.5 rounded bg-gray-100">{executionStatusLabel(detail.executionStatus)}</span>
               {detail.hasReplacement && (
                 <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-700">Değişiklikle onaylanmış</span>
               )}
@@ -198,7 +196,6 @@ export function OfficeApprovalDetailDrawer({ requestId, onClose, onDecided }: Pr
             <Field label="İşlem" value={actionLabel(detail.actionCode, detail.savedIntent)} />
             <Field label="Hedef" value={targetTypeLabel(detail.targetType)} />
             <CaseContextField detail={detail} />
-            <ApproverAvailability request={detail} />
             <Field label="Talep eden" value={personValue(detail.displayContext?.requesterName, detail.displayContext)} />
             {detail.approverUserId && (
               <Field label="Karar veren" value={personValue(detail.displayContext?.approverName, detail.displayContext)} />

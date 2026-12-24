@@ -1,6 +1,6 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { AddressSource, Prisma } from '@prisma/client';
+import { AddressSource } from '@prisma/client';
 
 /**
  * Güven Skoru Hesaplama Servisi
@@ -61,16 +61,15 @@ export class ConfidenceScoreService {
    * Tenant sınırı: addressId GERÇEKTEN bu tenant'ın bir borçlusuna ait mi?
    * Confidence uçları ham addressId aldığı için her erişimde ownership doğrulanmalı
    * (aksi halde başka tenant'ın adresi okunur/güncellenir). Bulunamazsa 404.
-   * F09 Y-19: `caseFilter` verilirse (bayrak açıkken) adresin borçlusu aktöre görünen en az bir dosyada olmalı; değilse aynı 404.
    * <remarks>
    * Çağrıldığı yerler:
    * - AddressDiscoveryController.getConfidenceScore() → GET /address-discovery/confidence/:addressId
    * - AddressDiscoveryController.getConfidenceScoreBreakdown() → GET /address-discovery/confidence/:addressId/breakdown
    * </remarks>
    */
-  async assertAddressBelongsToTenant(tenantId: string, addressId: string, caseFilter?: Prisma.CaseWhereInput): Promise<void> {
+  async assertAddressBelongsToTenant(tenantId: string, addressId: string): Promise<void> {
     const owned = await this.prisma.debtorAddress.findFirst({
-      where: { id: addressId, debtor: { tenantId, ...(caseFilter ? { caseDebtors: { some: { case: caseFilter } } } : {}) } },
+      where: { id: addressId, debtor: { tenantId } },
       select: { id: true },
     });
     if (!owned) {
@@ -80,15 +79,14 @@ export class ConfidenceScoreService {
 
   /**
    * Tenant sınırı: debtorId bu tenant'a ait mi? Bulunamazsa 404.
-   * K-EK-09: `caseFilter` verilirse (bayrak açıkken) borçlu aktöre görünen en az bir dosyada da olmalı; değilse aynı 404.
    * <remarks>
    * Çağrıldığı yerler:
    * - AddressDiscoveryController.updateAllScoresForDebtor() → POST /address-discovery/confidence/debtor/:debtorId/update-all
    * </remarks>
    */
-  async assertDebtorBelongsToTenant(tenantId: string, debtorId: string, caseFilter?: Prisma.CaseWhereInput): Promise<void> {
+  async assertDebtorBelongsToTenant(tenantId: string, debtorId: string): Promise<void> {
     const owned = await this.prisma.debtor.findFirst({
-      where: { id: debtorId, tenantId, ...(caseFilter ? { caseDebtors: { some: { case: caseFilter } } } : {}) },
+      where: { id: debtorId, tenantId },
       select: { id: true },
     });
     if (!owned) {
@@ -215,17 +213,14 @@ export class ConfidenceScoreService {
    * bunu garanti etmiyordu: guard'i atlayan tek bir yeni cagiran sessizce
    * cross-tenant okuma/yazma acardi. Artik tenant baglami derleme zamaninda
    * zorunludur ve sahiplik bu metodun ILK islemidir.
-   *
-   * F09 Y-19 / Y-48: `caseFilter` verilirse kapsam da denetlenir ve tebligat oranı yalnız görünen dosyalardan hesaplanır.
    */
-  async computeAddressScore(tenantId: string, addressId: string, caseFilter?: Prisma.CaseWhereInput): Promise<number> {
-    await this.assertAddressBelongsToTenant(tenantId, addressId, caseFilter);
+  async computeAddressScore(tenantId: string, addressId: string): Promise<number> {
+    await this.assertAddressBelongsToTenant(tenantId, addressId);
 
     const address = await this.prisma.debtorAddress.findUnique({
       where: { id: addressId },
       include: {
         serviceHistory: {
-          ...(caseFilter ? { where: { caseDebtor: { case: caseFilter } } } : {}),
           select: { toStatus: true },
         },
       },

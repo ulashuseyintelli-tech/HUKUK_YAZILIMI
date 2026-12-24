@@ -1,5 +1,4 @@
-import { ForbiddenException, HttpException, HttpStatus } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 
 /**
  * CLIENT-P2-U03-TRACK-B-I03 — APPROVAL WORKFLOW AND INTEGRITY GATES
@@ -45,10 +44,7 @@ export const CLIENT_FINANCIAL_DISCLOSURE_APPROVAL_AUTHORIZATION_ERROR_CODES = [
   'DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN',
 ] as const;
 
-/**
- * 409 — yaşam döngüsü / bütünlük ihlali (§41.4/§41.5). Tek istisna `DISCLOSURE_APPROVAL_VERSION_NOT_FOUND`: 404
- * (F09 K10 — sürüm yok, başka büroda ya da işlemi yapanın göremediği dosyada; üçü ayırt edilemez).
- */
+/** 409 — yaşam döngüsü / bütünlük ihlali (§41.4/§41.5). */
 export const CLIENT_FINANCIAL_DISCLOSURE_APPROVAL_INVARIANT_ERROR_CODES = [
   'DISCLOSURE_APPROVAL_VERSION_NOT_FOUND',
   'DISCLOSURE_APPROVAL_STATUS_INVALID',
@@ -63,9 +59,6 @@ export const CLIENT_FINANCIAL_DISCLOSURE_APPROVAL_INVARIANT_ERROR_CODES = [
   // PR-1.3: generic yuzey tarafindan tuketilmis fakat FD yasam dongusune
   // RECONCILE EDILEMEYEN karar (REJECTED / APPROVED_WITH_CHANGES / eksik karar kaydi).
   'DISCLOSURE_APPROVAL_UNSUPPORTED_CONSUMED_DECISION',
-  // F09 R03 PR-1 (tercih 4): onay tamamlanırken kaynak (POSTED dağıtım + CONFIRMED tahsilat + parmak izi)
-  // işlem anında yeniden okundu ve sürümün kayıtlı kaynağıyla tutmadı.
-  'DISCLOSURE_APPROVAL_SOURCE_CHANGED',
 ] as const;
 
 export type ClientFinancialDisclosureApprovalAuthorizationErrorCode =
@@ -94,16 +87,15 @@ export class ClientFinancialDisclosureApprovalAuthorizationError extends Forbidd
   }
 }
 
-/** Yaşam döngüsü / bütünlük ihlali (409; bulunamayan sürüm 404). Sızıntı sınırı yukarıdakiyle aynıdır. */
-export class ClientFinancialDisclosureApprovalError extends HttpException {
+/** Yaşam döngüsü / bütünlük ihlali (409). Sızıntı sınırı yukarıdakiyle aynıdır. */
+export class ClientFinancialDisclosureApprovalError extends ConflictException {
   constructor(readonly code: ClientFinancialDisclosureApprovalInvariantErrorCode) {
-    const statusCode = code === 'DISCLOSURE_APPROVAL_VERSION_NOT_FOUND' ? HttpStatus.NOT_FOUND : HttpStatus.CONFLICT;
     super({
-      statusCode,
+      statusCode: 409,
       error: 'Client Financial Disclosure Approval Invariant Violation',
       code,
       message: approvalMessage(code),
-    }, statusCode);
+    });
     this.name = 'ClientFinancialDisclosureApprovalError';
   }
 }
@@ -117,9 +109,6 @@ export interface DisclosureApproverCandidate {
   readonly isActive: boolean;
   readonly tenantId: string | null;
   readonly lawyer: {
-    /** Okunduysa kartın bürosu da denetlenir; `isActive` zorunludur (alanı okumayan çağıran derlenmez). */
-    readonly tenantId?: string | null;
-    readonly isActive: boolean;
     readonly lawyerRank: string | null;
     readonly canApproveOfficeActions: boolean | null;
   } | null;
@@ -150,21 +139,13 @@ export interface RequestOfficeApprovalInput {
   readonly tenantId: string;
   readonly disclosureVersionId: string;
   readonly requesterUserId: string;
-  /** F09 K10: işlemi yapanın dosya görünüm süzgeci (bayrak kapalı → yok); sürüm bu süzgeçle okunur. */
-  readonly caseFilter?: Prisma.CaseWhereInput;
 }
 
 export interface CompleteOfficeApprovalInput {
   readonly tenantId: string;
   readonly disclosureVersionId: string;
-  /**
-   * F09 R03 PR-4 — İSTEĞE BAĞLI. Verilmezse talep, sürümün kendi bağından sunucuda çözülür; verilirse bu sürüme
-   * ait olduğu aynen doğrulanır.
-   */
-  readonly approvalRequestId?: string;
+  readonly approvalRequestId: string;
   readonly approverUserId: string;
-  /** F09 K10: işlemi yapanın dosya görünüm süzgeci (bayrak kapalı → yok); sürüm bu süzgeçle okunur. */
-  readonly caseFilter?: Prisma.CaseWhereInput;
 }
 
 export interface RequestContentApprovalInput {
@@ -173,16 +154,12 @@ export interface RequestContentApprovalInput {
   readonly requesterUserId: string;
   readonly approvedRecipientEmail: string;
   readonly approvedRecipientPortalUserId?: string | null;
-  /** F09 K10: işlemi yapanın dosya görünüm süzgeci (bayrak kapalı → yok); sürüm bu süzgeçle okunur. */
-  readonly caseFilter?: Prisma.CaseWhereInput;
 }
 
 export interface CompleteContentApprovalInput {
   readonly tenantId: string;
   readonly disclosureVersionId: string;
   readonly contentApproverUserId: string;
-  /** F09 K10: işlemi yapanın dosya görünüm süzgeci (bayrak kapalı → yok); sürüm bu süzgeçle okunur. */
-  readonly caseFilter?: Prisma.CaseWhereInput;
 }
 
 export interface DisclosureApprovalTransitionResult {
@@ -195,17 +172,6 @@ export interface DisclosureApprovalTransitionResult {
   readonly replayed: boolean;
   /** Yalnız ofis onayı adımlarında dolu. */
   readonly approvalRequestId?: string;
-  /**
-   * Ofis onayı talebi ve içerik onayı talebi sonucunda dolu (talep edenden bağımsız onaycı sayısı; yalnız bilgi).
-   * İki talepte de ofis onayını isteyenin kişi anahtarı yoksa sayım yapılamaz ve alan DÖNMEZ (0 uydurulmaz).
-   * F09 K10: dosya görünüm kapsamı açıkken yalnız bu dosyayı görebilen onaycılar sayılır.
-   */
-  readonly independentApproverCount?: number;
-  /**
-   * F09 K10 — onay yeterliliği olduğu hâlde bu dosyayı göremediği için yukarıdaki sayıma GİRMEYEN kişi sayısı: eşik
-   * altındaki sonucun nedeni. Yalnız sıfırdan büyükse döner (kapsam bayrağı kapalıyken hiç dönmez); yalnız bilgidir.
-   */
-  readonly approversWithoutCaseAccess?: number;
 }
 
 function approvalMessage(code: ClientFinancialDisclosureApprovalErrorCode): string {
@@ -237,8 +203,6 @@ function approvalMessage(code: ClientFinancialDisclosureApprovalErrorCode): stri
       'Persisted notification content failed hash re-verification.',
     DISCLOSURE_APPROVAL_UNSUPPORTED_CONSUMED_DECISION:
       'The approval request was consumed with a decision that cannot be reconciled into the disclosure lifecycle.',
-    DISCLOSURE_APPROVAL_SOURCE_CHANGED:
-      'The collection or distribution record this disclosure is based on has changed; this version may not be approved.',
     DISCLOSURE_APPROVAL_CONCURRENT_TRANSITION:
       'A concurrent lifecycle transition already advanced this disclosure version.',
   };

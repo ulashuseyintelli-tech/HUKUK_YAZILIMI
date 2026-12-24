@@ -24,7 +24,6 @@ import { ClaimItemModule } from "../claim-item/claim-item.module";
 import { SummaryEngineModule } from "../summary-engine/summary-engine.module";
 import { OfficeApprovalModule } from "../office-approval/office-approval.module";
 // F02 P3-D1 / P3-D2: dosya görünüm kapsamı — tek uygulama noktası CaseViewScopeService (`office.cases.view_all`).
-import { WorkScopePermissionModule } from "../work-scope-permission/work-scope-permission.module";
 import { CaseViewScopeModule } from "./case-view-scope.module";
 // Açılış kalem beyanları: sorumluluk seçimi talebi mevcut seçim servisiyle açılır (ClaimLiabilityModule CaseModule'ü
 // içe aktarmaz → döngü yok).
@@ -53,11 +52,10 @@ import { CaseDueApprovalHandlerService } from "./case-due-approval-handler.servi
     // K2: dosya avukatı/personel yetki verme kapısı (F01 yazma kuralı) — OfficeApprovalService.
     OfficeApprovalModule,
     CaseViewScopeModule,
-    WorkScopePermissionModule,
     ClaimLiabilityModule,
   ],
   controllers: [CaseController, CasePaymentPreviewController],
   providers: [CaseService, CasePaymentPreviewService, ResponsibleCandidatesService, TemporalResponsibilityService, ResponsibilityHistoryService, LegalResponsibleLawyerService, CaseOpeningClaimRequestsService, CaseDueApprovalHandlerService],
-  exports: [CaseService, ResponsibleCandidatesService, TemporalResponsibilityService, ResponsibilityHistoryService],
+  exports: [CaseService, TemporalResponsibilityService, ResponsibilityHistoryService],
 })
 export class CaseModule {}

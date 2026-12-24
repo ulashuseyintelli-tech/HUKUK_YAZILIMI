@@ -56,19 +56,12 @@ function build(overrides: any = {}) {
     poaExpiryRecipientLawyerIds: [],
   }];
   const prisma: any = {
-    auditLog: { findMany: jest.fn().mockResolvedValue([]) },
-    clientPowerOfAttorney: {
-      findMany: jest.fn().mockResolvedValue(overrides.poas || []),
-      findFirst: jest.fn(async ({ where }) => overrides.poas?.find((row: any) => row.id === where.id) ?? null),
-    },
+    clientPowerOfAttorney: { findMany: jest.fn().mockResolvedValue(overrides.poas || []) },
     office: {
-      findUnique: jest.fn(async () => ({ ...overrides.officeSettings?.[0], ...overrides.office })),
+      findUnique: jest.fn().mockResolvedValue(overrides.office || { escalationManagerLawyerIds: [] }),
       findMany: jest.fn().mockResolvedValue(overrides.officeSettings || defaultOfficeSettings),
     },
-    lawyer: { findMany: jest.fn(async ({ where }) => [
-      ...(overrides.managers || []),
-      ...(overrides.poas || []).flatMap((p: any) => p.lawyers.map((link: any) => link.lawyer)),
-    ].filter(row => row && where.id.in.includes(row.id))) },
+    lawyer: { findMany: jest.fn().mockResolvedValue(overrides.managers || []) },
     user: { findMany: jest.fn().mockResolvedValue(overrides.admins || []) },
     notificationQueue: { create: jest.fn() },
     poaExpiryNotificationDelivery: delivery,
@@ -80,23 +73,6 @@ function build(overrides: any = {}) {
 }
 
 describe("PoaExpiryDeliveryService", () => {
-  it("havuz okunamazsa yalnız etkilenen kaydı durdurur, sıradaki birincil avukata devam eder", async () => {
-    const previous = process.env.OFFICE_WORK_POOL_READ_SOURCE;
-    process.env.OFFICE_WORK_POOL_READ_SOURCE = "EFFECTIVE_DATED";
-    try {
-      const { service, notifier, delivery, prisma } = build({
-        poas: [poa(), poa({ id: "poa-2", lawyers: [link(lawyer(), { isPrimary: true })] })],
-      });
-      expect(await service.sendExpiringPoaNotifications(NOW)).toMatchObject({ scanned: 2, failed: 1, sent: 1 });
-      expect(notifier.sendEmail).toHaveBeenCalledTimes(1);
-      expect(prisma.user.findMany).not.toHaveBeenCalled();
-      expect(delivery.create.mock.calls[0][0].data.recipientSource).toBe("PRIMARY_ATTORNEY");
-    } finally {
-      if (previous === undefined) delete process.env.OFFICE_WORK_POOL_READ_SOURCE;
-      else process.env.OFFICE_WORK_POOL_READ_SOURCE = previous;
-    }
-  });
-
   it("primary attorney varsa yalniz onu recipient yapar ve dedupe expiry tarihini kullanir", async () => {
     const primary = lawyer({ id: "law-primary", email: " PRIMARY@LAW.TEST ", userId: "user-primary" });
     const secondary = lawyer({ id: "law-secondary", email: "secondary@law.test" });
@@ -266,35 +242,6 @@ describe("PoaExpiryDeliveryService", () => {
   });
 
   // ACT-07: büro-geneli POA expiry ayarları (eşik/enable/alıcı-override)
-  it("K-EK-21: sonucu belirsiz teslim deneme hakkını kapatır; sonraki çalışma ikinci e-postayı göndermez", async () => {
-    const { service, delivery, notifier } = build({ poas: [poa({ lawyers: [link(lawyer())] })], dispatch: "UNCERTAIN" });
-    expect(await service.sendExpiringPoaNotifications(NOW)).toMatchObject({ sent: 0, failed: 1 });
-    const stored = delivery.update.mock.calls[0][0].data as any;
-    expect(stored).toEqual({ status: "FAILED", attempts: 3, nextRetryAt: null, lastError: "Delivery uncertain; automatic resend suppressed" });
-
-    // İki saat sonraki çalışma aynı kaydı bulur (bekleme süresi 60 dakikadır).
-    delivery.create.mockRejectedValueOnce(p2002());
-    delivery.findUnique
-      .mockResolvedValueOnce({ id: "delivery-1", attempts: 1, ...stored })
-      .mockResolvedValueOnce({ id: "delivery-1", attempts: 2, status: "PENDING" });
-    delivery.updateMany.mockResolvedValueOnce({ count: 1 });
-    expect(await service.sendExpiringPoaNotifications(new Date(NOW.getTime() + 2 * 3_600_000))).toMatchObject({ sent: 0, failed: 0, skipped: 1 });
-    expect(notifier.sendEmail).toHaveBeenCalledTimes(1);
-  });
-
-  it("K-EK-23: gönderim anahtarı kapalıyken rezervasyon ve deneme hakkı harcanmaz; açılınca uyarı gider", async () => {
-    const { service, delivery, notifier } = build({ poas: [poa({ lawyers: [link(lawyer())] })] });
-    process.env.OUTBOUND_MESSAGING_DISABLED = "1";
-    try {
-      expect(await service.sendExpiringPoaNotifications(NOW)).toMatchObject({ sent: 0, failed: 0, skipped: 1 });
-    } finally {
-      delete process.env.OUTBOUND_MESSAGING_DISABLED;
-    }
-    expect(delivery.create).not.toHaveBeenCalled();
-    expect(notifier.sendEmail).not.toHaveBeenCalled();
-    expect(await service.sendExpiringPoaNotifications(NOW)).toMatchObject({ sent: 1 });
-  });
-
   it("büro poaExpiryNotificationEnabled=false ise o büronun POA'ları atlanır, mail gitmez", async () => {
     const { service, notifier } = build({
       poas: [poa({ lawyers: [link(lawyer())] })],
@@ -333,39 +280,6 @@ describe("PoaExpiryDeliveryService", () => {
     expect(notifier.sendEmail).toHaveBeenCalledTimes(1);
     expect(delivery.create.mock.calls[0][0].data.windowKey).toBe("D60");
     expect(delivery.create.mock.calls[0][0].data.dedupeKey).toContain(":D60");
-  });
-
-  it.each(["bağı kaldırılan", "kapatılan"])("rezervasyondan sonra %s vekâletin eski alıcısına teslim etmez", async kind => {
-    const original = poa({ lawyers: [link(lawyer(), { isPrimary: true })] });
-    const { service, notifier, delivery, prisma } = build({ poas: [original] });
-    delivery.create.mockImplementation(async ({ data }) => {
-      prisma.clientPowerOfAttorney.findFirst.mockResolvedValue(kind === "kapatılan" ? null : poa());
-      return { id: "delivery", ...data };
-    });
-    const result = await service.sendExpiringPoaNotifications(NOW);
-    expect(notifier.sendEmail).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ failed: 1, sent: 0 });
-    expect(prisma.clientPowerOfAttorney.findFirst).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({
-        tenantId: "t1", id: original.id, clientId: original.client.id, isLimited: true, isActive: true,
-        status: "ACTIVE", validUntil: original.validUntil,
-      }),
-    }));
-    expect(delivery.update).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ status: "FAILED", lastError: "Recipient not confirmed" }),
-    }));
-  });
-
-  it("rezervasyon sırasında iptal edilen kişisel seçime teslim etmez", async () => {
-    const managers = ["first", "second"].map(id => lawyer({ id, email: id + "@example.test" }));
-    const office = { tenantId: "t1", poaExpiryRecipientLawyerIds: ["first", "second"] };
-    const { service, notifier, delivery } = build({ poas: [poa()], managers, officeSettings: [office] });
-    delivery.create.mockImplementation(async ({ data }) => {
-      if (data.recipientEmail === "second@example.test") office.poaExpiryRecipientLawyerIds = ["first"];
-      return { id: "delivery", ...data };
-    });
-    await service.sendExpiringPoaNotifications(NOW);
-    expect(notifier.sendEmail.mock.calls.map((call: any[]) => call[1])).toEqual(["first@example.test"]);
   });
 
   it("büronun poaExpiryRecipientLawyerIds override'ı geçerliyse waterfall'ı atlar, OFFICE_OVERRIDE kullanılır", async () => {

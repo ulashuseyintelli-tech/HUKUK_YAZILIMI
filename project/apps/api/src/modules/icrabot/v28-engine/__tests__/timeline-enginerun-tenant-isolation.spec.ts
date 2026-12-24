@@ -131,7 +131,7 @@ describe('I02 — Timeline dolayli sahiplik: runId / entryId (TL-R02)', () => {
     const { prisma } = buildPrisma();
     const svc = new TimelineService(prisma);
 
-    expect((await svc.getTimelineByRun('run-1', T1)).map((e) => e.entry_id)).toEqual(['e-1']);
+    expect((await svc.getTimelineByRun('run-1', T1)).map((e: Row) => e.id)).toEqual(['e-1']);
     expect(await svc.getTimelineByRun('run-1', T2)).toEqual([]);
     expect(await svc.getTimelineByRun('yok', T2)).toEqual([]);
   });

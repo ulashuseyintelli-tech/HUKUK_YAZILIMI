@@ -1,8 +1,6 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { AddressResearchStatus, DebtorType, Prisma } from '@prisma/client';
-import type { ClientWorkspaceCommandActor } from '../client/client-workspace-command-authority';
-import { presentInfoRequest } from './client-info-request-redaction';
+import { AddressResearchStatus, DebtorType } from '@prisma/client';
 import { ClientInfoRequestService } from './client-info-request.service';
 import { CrossFileService } from './cross-file.service';
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
@@ -81,11 +79,6 @@ export class AddressDiscoveryService {
           caseDebtorId,
           status: 'NOT_STARTED',
         },
-      }).catch(async (error: unknown) => {
-        // Y-21: aynı anda gelen ilk istek satırı önce açtı → onun satırı okunur; başka hata olduğu gibi yayılır.
-        const opened = (error as { code?: string } | null)?.code === 'P2002' ? await this.findResearchForTenant(tenantId, caseDebtorId) : null;
-        if (!opened) throw error;
-        return opened;
       });
     }
 
@@ -100,7 +93,7 @@ export class AddressDiscoveryService {
   /// - AddressDiscoveryController.getResearchStatus() → GET /address-discovery/research/:caseDebtorId (research status card)
   /// - AddressDiscoveryService.suggestNextAction() → GET /address-discovery/research/:caseDebtorId/suggestions (suggestion calculation)
   /// </remarks>
-  async getResearchStatus(tenantId: string, caseDebtorId: string, caseFilter?: Prisma.CaseWhereInput) {
+  async getResearchStatus(tenantId: string, caseDebtorId: string) {
     const research = await this.getOrCreateResearch(tenantId, caseDebtorId);
 
     // İlgili verileri al
@@ -135,18 +128,16 @@ export class AddressDiscoveryService {
       throw new NotFoundException('Dosya borçlusu bulunamadı');
     }
 
-    // Cross-file adres sayısı (F09 Y-48: süzgeç verilirse okuyana görünmeyen dosyanın adresi sayılmaz)
+    // Cross-file adres sayısı
     const crossFileCount = await this.crossFileService.getCrossFileAddressCount(
       tenantId,
       caseDebtor.debtor.id,
       caseDebtor.case.id,
-      caseFilter,
     );
 
     // Müvekkil bilgi talepleri
-    // FINAL-R01 B04-2 (kiracı sınırı): satırın bürosu da süzülür; bürosu dosyanın bürosuyla uyuşmayan satır sayılmaz.
     const clientInfoRequests = await this.prisma.clientInfoRequest.findMany({
-      where: { tenantId, caseId: caseDebtor.case.id },
+      where: { caseId: caseDebtor.case.id },
       select: { status: true },
     });
 
@@ -215,9 +206,9 @@ export class AddressDiscoveryService {
   /// Çağrıldığı yerler:
   /// - AddressDiscoveryController.getSuggestions() → GET /address-discovery/research/:caseDebtorId/suggestions (next action suggestions)
   /// </remarks>
-  async suggestNextAction(tenantId: string, caseDebtorId: string, caseFilter?: Prisma.CaseWhereInput): Promise<ResearchSuggestion[]> {
+  async suggestNextAction(tenantId: string, caseDebtorId: string): Promise<ResearchSuggestion[]> {
     await this.caseDebtorLifecycleGuard.assertActiveByCaseDebtorId(tenantId, caseDebtorId);
-    const status = await this.getResearchStatus(tenantId, caseDebtorId, caseFilter);
+    const status = await this.getResearchStatus(tenantId, caseDebtorId);
     const suggestions: ResearchSuggestion[] = [];
 
     const { statistics, debtor } = status;
@@ -294,13 +285,13 @@ export class AddressDiscoveryService {
   }
 
   /**
-   * Araştırma timeline'ını getir (F08 K4 + EK-1: bilgi talebi satırlarında adres ve yanıt notu okuyucuya göre daralır)
+   * Araştırma timeline'ını getir
    */
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - AddressDiscoveryController.getResearchTimeline() → GET /address-discovery/research/:caseDebtorId/timeline (adres araştırma geçmişi)
   /// </remarks>
-  async getResearchTimeline(tenantId: string, caseDebtorId: string, actor?: ClientWorkspaceCommandActor): Promise<ResearchTimelineItem[]> {
+  async getResearchTimeline(tenantId: string, caseDebtorId: string): Promise<ResearchTimelineItem[]> {
     const caseDebtor = await this.prisma.caseDebtor.findFirst({
       where: { id: caseDebtorId },
       include: { case: { select: { tenantId: true, id: true } } },
@@ -317,14 +308,12 @@ export class AddressDiscoveryService {
     };
 
     // Müvekkil bilgi talepleri
-    // FINAL-R01 B04-2 (kiracı sınırı): satırın bürosu da süzülür; bürosu dosyanın bürosuyla uyuşmayan satır dönmez.
     const clientRequests = await this.prisma.clientInfoRequest.findMany({
-      where: { tenantId, caseId: caseDebtor.case.id },
+      where: { caseId: caseDebtor.case.id },
       orderBy: { sentAt: 'desc' },
     });
 
-    const reader = await this.clientInfoRequestService.infoRequestReader(tenantId, caseDebtor.case.id, actor);
-    for (const req of clientRequests.map(row => presentInfoRequest(row, reader))) {
+    for (const req of clientRequests) {
       timeline.push({
         date: req.sentAt,
         type: 'CLIENT_INFO',

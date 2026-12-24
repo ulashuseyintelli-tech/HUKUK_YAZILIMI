@@ -36,10 +36,6 @@ export interface OfficeDisclosureActionCapabilities {
   readonly canReverse: boolean;
   readonly canSupersede: boolean;
   readonly canCreateCorrection?: boolean;
-  /** F09 R03 PR-3 — gönderimi başlamamış bildirimin gerekçeli iptali (görünürlük; nihai kapı sunucuda). */
-  readonly canCancel?: boolean;
-  /** F09 R03 PR-3 — iptal / geri alma sonrası aynı tahsilat için yeni bildirim taslağı (görünürlük). */
-  readonly canPrepareNew?: boolean;
 }
 
 export interface OfficeDisclosureRecipientSelection {
@@ -63,21 +59,6 @@ export interface OfficeDisclosureSummary {
   readonly publishedAt: string | null;
   readonly isCurrentEffective: boolean;
   readonly actions: OfficeDisclosureActionCapabilities;
-  /** F09 K1 — `CANCELLED` sürüm iptal edilmedi, gönderimi kapatıldı. Yalnız doğruyken bulunur. */
-  readonly sendClosed?: true;
-}
-
-export const OFFICE_DISCLOSURE_SEND_CLOSURE_STATES = ['AVAILABLE', 'SEND_IN_PROGRESS', 'PROVIDER_ACCEPTED', 'CLOSED'] as const;
-
-/** F09 K1 / K2 — gönderimin kapatılma durumu; yalnız büro detayında. */
-export interface OfficeDisclosureSendClosure {
-  readonly state: (typeof OFFICE_DISCLOSURE_SEND_CLOSURE_STATES)[number];
-  /** Görünürlük bayrağı; nihai kapı sunucudadır. */
-  readonly canClose: boolean;
-  /** `SEND_IN_PROGRESS` durumunda kapatmanın mümkün olacağı an. */
-  readonly availableAt: string | null;
-  /** Yalnız kesin reddi kanıtlı gönderimde `false`. */
-  readonly mayHaveReachedClient: boolean;
 }
 
 export interface OfficeDisclosureListSurface {
@@ -98,7 +79,7 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
     readonly contentApprovedAt: string | null;
   };
   readonly delivery: {
-    readonly state: 'NOT_REQUESTED' | 'PENDING' | 'FAILED_RETRY_AVAILABLE' | 'RECONCILIATION_REQUIRED' | 'PROVIDER_ACCEPTED' | 'PUBLISHED' | 'SEND_CLOSED';
+    readonly state: 'NOT_REQUESTED' | 'PENDING' | 'FAILED_RETRY_AVAILABLE' | 'RECONCILIATION_REQUIRED' | 'PROVIDER_ACCEPTED' | 'PUBLISHED';
     readonly sendRequestedAt: string | null;
     readonly providerAcceptedAt: string | null;
     readonly publishedAt: string | null;
@@ -108,15 +89,6 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly correctionReason: string | null;
   readonly reversedAt: string | null;
   readonly cancelledAt: string | null;
-  /**
-   * Sürümün dayandığı tahsilat / dağıtım kaydının OKUMA ANINDAKİ hâli (sunucuda türetilir, kalıcı değildir).
-   * `CHANGED`: kaynak artık bu sürümü taşımıyor. Kapanmış sürümlerde `null`; alanı göndermeyen eski yanıtlarda yok.
-   */
-  readonly sourceStatus?: 'CURRENT' | 'CHANGED' | null;
-  /** Kapatılacak gönderim yoksa `null`; eski sunucuda alan yoktur. */
-  readonly sendClosure?: OfficeDisclosureSendClosure | null;
-  /** F09 K5 — yayımlanmamış düzeltmenin tutarları yerine geçeceği sürümle aynı mı? Engellemeyen uyarı; eski sunucuda alan yoktur. */
-  readonly correctionAmountsUnchanged?: boolean | null;
 }
 
 export interface OfficeDisclosureHistorySurface {
@@ -170,18 +142,10 @@ export interface OfficeDisclosurePreviewSurface {
   };
 }
 
-/**
- * F09 R03 PR-4 (tercih 7) — müvekkile gösterilen gerekçenin (düzeltme ve geri alma) üst sınırı. Ekrandaki TEK tanım;
- * sunucudaki `CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH` ile aynı değerdir (sunucu ayrıca doğrular).
- */
-export const CLIENT_FINANCIAL_DISCLOSURE_CLIENT_VISIBLE_REASON_MAX_LENGTH = 500;
-
 export const OFFICE_DISCLOSURE_TIMELINE_EVENT_TYPES = [
   'VERSION_CREATED',
-  'CORRECTION_DRAFT_CREATED',
   'OFFICE_APPROVAL_REQUESTED',
   'OFFICE_APPROVED',
-  'CONTENT_APPROVAL_REQUESTED',
   'CONTENT_APPROVED',
   'SEND_REQUESTED',
   'PROVIDER_ACCEPTED',
@@ -190,8 +154,6 @@ export const OFFICE_DISCLOSURE_TIMELINE_EVENT_TYPES = [
   'REVERSED',
   'SUPERSEDED',
   'CANCELLED',
-  // F09 K1 — gönderimi kapatılan sürümde `CANCELLED` yerine gelir.
-  'SEND_CLOSED',
 ] as const;
 
 export type OfficeDisclosureTimelineEventType =
@@ -210,9 +172,6 @@ export interface OfficeDisclosureTimelineSurface {
 }
 
 export interface DisclosureApprovalTransitionResult {
-  readonly independentApproverCount?: number;
-  /** F09 K10 — onay yetkisi olduğu hâlde dosyayı göremediği için sayılmayan kişi sayısı (eski sunucuda yoktur). */
-  readonly approversWithoutCaseAccess?: number;
   readonly disclosureVersionId: string;
   readonly previousStatus: OfficeDisclosureStatus;
   readonly status: OfficeDisclosureStatus;
@@ -246,48 +205,6 @@ export const clientFinancialDisclosureApi = {
         result.disclosureVersionId === versionId || !Number.isInteger(result.version) || result.version < 2 ||
         !OFFICE_DISCLOSURE_STATUSES.includes(result.status) || typeof result.replayed !== 'boolean') {
       throw new Error('Disclosure correction result unavailable');
-    }
-    return result;
-  },
-
-  /**
-   * F09 R03 PR-3 — gönderimi başlamamış bildirimi gerekçeyle iptal eder. `expectedStatus` ekranın gördüğü
-   * durumdur; kayıtla tutmazsa sunucu 409 döner ve hiçbir şey değişmez. Gerekçe büro içidir.
-   */
-  async cancel(versionId: string, reason: string, expectedStatus: OfficeDisclosureStatus) {
-    const response = await apiClient.post<{ disclosureVersionId: string; status: string }>(
-      `/client-financial-disclosures/${encodeURIComponent(versionId)}/cancel`, { reason, expectedStatus });
-    const result = response.data;
-    if (!result || result.disclosureVersionId !== versionId || result.status !== 'CANCELLED') {
-      throw new Error('Disclosure cancellation result unavailable');
-    }
-    return { disclosureVersionId: versionId, status: 'CANCELLED' as const };
-  },
-
-  /**
-   * F09 K1 / K2 — yayımlanamayan gönderimi büro içi gerekçeyle kapatır; e-posta yeniden gönderilmez. `expectedStatus`
-   * kayıtla tutmazsa sunucu 409 döner ve hiçbir şey değişmez.
-   */
-  async closeSend(versionId: string, reason: string, expectedStatus: OfficeDisclosureStatus) {
-    const response = await apiClient.post<{ disclosureVersionId: string; status: string } | null>(
-      `/client-financial-disclosures/${encodeURIComponent(versionId)}/close-send`, { reason, expectedStatus });
-    const result = response.data;
-    if (!result || result.disclosureVersionId !== versionId || result.status !== 'CANCELLED') {
-      throw new Error('Disclosure send closure result unavailable');
-    }
-    return { disclosureVersionId: versionId, status: 'CANCELLED' as const };
-  },
-
-  /** F09 R03 PR-3 — iptal / geri alma sonrası aynı tahsilat için yeni taslak; onaylar ve alıcı baştan alınır. */
-  async reissue(clientId: string, versionId: string) {
-    const response = await apiClient.post<{
-      disclosureId: string; disclosureVersionId: string; version: number; status: OfficeDisclosureStatus; replayed: boolean;
-    }>(`/client-financial-disclosures/office/clients/${encodeURIComponent(clientId)}/versions/${encodeURIComponent(versionId)}/reissue`);
-    const result = response.data;
-    if (!result || typeof result.disclosureId !== 'string' || typeof result.disclosureVersionId !== 'string' ||
-        result.disclosureVersionId === versionId || !Number.isInteger(result.version) || result.version < 2 ||
-        result.status !== 'DRAFT' || typeof result.replayed !== 'boolean') {
-      throw new Error('Disclosure reissue result unavailable');
     }
     return result;
   },
@@ -426,15 +343,14 @@ export const clientFinancialDisclosureApi = {
     return response.data;
   },
 
-  /**
-   * OFFICE_APPROVED geçişini ister. F09 R03 PR-4: talep kimliği GÖNDERİLMEZ; bekleyen talebi sunucu sürümün kendi
-   * kaydından çözer. Böylece kutusunda FD talebi görünmeyen onaycı (ör. MANAGER) da onayı buradan tamamlar ve
-   * talep kimliği hiçbir ofis yanıtına / ekranına taşınmaz. Yetki ve kişi ayrılığı sunucuda aynen denetlenir.
-   */
-  async completeOfficeApproval(versionId: string): Promise<DisclosureApprovalTransitionResult> {
+  /** Pending OfficeApprovalRequest bağını tüketerek OFFICE_APPROVED geçişini ister. */
+  async completeOfficeApproval(
+    versionId: string,
+    approvalRequestId: string,
+  ): Promise<DisclosureApprovalTransitionResult> {
     const response = await apiClient.post<DisclosureApprovalTransitionResult>(
       `/client-financial-disclosures/${encodeURIComponent(versionId)}/complete-office-approval`,
-      {},
+      { approvalRequestId },
     );
     return response.data;
   },

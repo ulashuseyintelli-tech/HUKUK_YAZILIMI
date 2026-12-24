@@ -21,6 +21,7 @@ vi.mock("@/lib/api", () => ({
     computeExpenseRequest: vi.fn(),
     createExpenseRequestFromPackage: vi.fn(),
     createExpenseRequest: vi.fn(),
+    sendExpenseRequest: vi.fn(),
     sendExpenseEmail: vi.fn(),
   },
 }));
@@ -32,6 +33,7 @@ const mocked = api as unknown as Record<
   | "computeExpenseRequest"
   | "createExpenseRequestFromPackage"
   | "createExpenseRequest"
+  | "sendExpenseRequest"
   | "sendExpenseEmail",
   Fn
 >;
@@ -130,7 +132,7 @@ describe("ExpenseRequestModal — Oluştur ve Gönder", () => {
   it('3a: onay beklerken gönderildi demez; onay sonrası aynı talebi kullanır, ikinci masraf oluşturmaz', async () => {
     mocked.sendExpenseEmail.mockResolvedValueOnce({ success: false, approvalRequired: true, approvalRequestId: 'approval-3a', approvalStatus: 'PENDING_APPROVAL', message: 'İç onay bekleniyor; e-posta gönderilmedi.' }).mockResolvedValueOnce(ACCEPTED);
     renderModal(); await fillManualAndCheckSend(); fireEvent.click(sendButton());
-    expect(await screen.findByRole('link', { name: 'Onay Kutusu' })).toHaveAttribute('href', '/office-approvals?view=mine');
+    await screen.findByRole('link', { name: 'Onay Kutusu' });
     expect(resultBox().textContent).toContain('gönderilmedi');
     fireEvent.click(screen.getByRole('button', { name: 'Onay Durumunu Kontrol Et ve Gönder' }));
     await waitFor(() => expect(mocked.sendExpenseEmail).toHaveBeenCalledTimes(2));
@@ -149,6 +151,7 @@ describe("ExpenseRequestModal — Oluştur ve Gönder", () => {
     expect(mocked.createExpenseRequest).toHaveBeenCalledTimes(1);
     expect(mocked.sendExpenseEmail).toHaveBeenCalledTimes(1);
     expect(mocked.sendExpenseEmail).toHaveBeenCalledWith("talep-elle");
+    expect(mocked.sendExpenseRequest).not.toHaveBeenCalled();
   });
 
   it("başarı: sağlayıcı kabulü söylenir, alıcıya teslim DOĞRULANMAZ; pencere sonucu gösterip açık kalır", async () => {
@@ -522,47 +525,42 @@ describe("ExpenseRequestModal — Oluştur ve Gönder", () => {
     expect(amount.closest("fieldset")?.disabled).toBe(true);
   });
 
-  it("FINAL R03 F06R03-S9-169 — paket kipi: kutu kullanılabilir; talep bir kez oluşur, gerçek gönderim ucu o taleple çağrılır, sonuç pencerede kalır", async () => {
+  it("paket kipi: e-posta kutusu kapalı ve nedeni yazılı; 'Oluştur' talebi gönderimsiz oluşturur, gönderim denenmez", async () => {
     const onClose = vi.fn();
     renderModal({ initialPackageCode: "UYAP_PRE", onClose });
     await screen.findByText("Başvurma Harcı");
 
     const box = screen.getByLabelText(/Oluşturduktan sonra e-posta gönderim onayı iste/) as HTMLInputElement;
-    expect({ disabled: box.disabled, checked: box.checked }).toEqual({ disabled: false, checked: false });
-    expect(screen.queryByText(/Paket kipinde e-posta gönderimi/)).toBeNull();
-    fireEvent.click(box);
+    expect(box.disabled).toBe(true);
+    expect(box.checked).toBe(false);
+    expect(screen.getByText(/Paket kipinde e-posta gönderimi bu pencerede henüz yapılamıyor/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Oluştur ve Gönder" })).toBeNull();
 
-    fireEvent.click(sendButton());
-    await screen.findByTestId("expense-send-result");
-    expect(mocked.createExpenseRequestFromPackage).toHaveBeenCalledTimes(1);
-    // Oluşturma çağrısı e-posta göndermez; gönderim ayrı uçtadır (kapıları ve iç onayı orada işler).
-    expect(mocked.createExpenseRequestFromPackage.mock.calls[0][0]).toMatchObject({ packageCode: "UYAP_PRE", sendEmail: false });
-    const created = await mocked.createExpenseRequestFromPackage.mock.results[0].value;
-    expect(mocked.sendExpenseEmail.mock.calls).toEqual([[created.id]]);
-    expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it("paket kipi, kutu işaretsiz: talep gönderimsiz oluşur, pencere kapanır", async () => {
-    const onClose = vi.fn();
-    renderModal({ initialPackageCode: "UYAP_PRE", onClose });
-    await screen.findByText("Başvurma Harcı");
     fireEvent.click(screen.getByRole("button", { name: "Oluştur" }));
     await waitFor(() => {
       expect(onClose).toHaveBeenCalledTimes(1);
     });
     expect(mocked.createExpenseRequestFromPackage).toHaveBeenCalledTimes(1);
+    expect(mocked.createExpenseRequestFromPackage.mock.calls[0][0]).toMatchObject({ packageCode: "UYAP_PRE", sendEmail: false });
     expect(mocked.sendExpenseEmail).not.toHaveBeenCalled();
+    expect(mocked.sendExpenseRequest).not.toHaveBeenCalled();
   });
 
-  it("elle kipte işaretlenen kutu paket kipine geçince işaretli ve görünür kalır; düğme gönderimi söyler", async () => {
-    renderModal();
+  it("elle kipte işaretlenen kutu paket kipine geçince gönderimi AÇMAZ (paket kipinde gönderim yok)", async () => {
+    const onClose = vi.fn();
+    renderModal({ onClose });
     await fillManualAndCheckSend(); // kutu işaretli, elle kip
     fireEvent.click(screen.getByRole("button", { name: "Paket Seç" }));
+    await screen.findByText("Başvurma Harcı").catch(() => undefined);
     fireEvent.change(screen.getByRole("combobox", { name: "Masraf Paketi" }), { target: { value: "UYAP_PRE" } });
     await screen.findByText("Başvurma Harcı");
 
-    expect((screen.getByLabelText(/Oluşturduktan sonra e-posta gönderim onayı iste/) as HTMLInputElement).checked).toBe(true);
-    expect(sendButton()).toBeEnabled();
+    expect((screen.getByLabelText(/Oluşturduktan sonra e-posta gönderim onayı iste/) as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Oluştur" }));
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+    expect(mocked.sendExpenseEmail).not.toHaveBeenCalled();
   });
 
   it("kutu işaretsizken 'Oluştur': gönderim denenmez, pencere eskisi gibi kapanır", async () => {
@@ -580,6 +578,7 @@ describe("ExpenseRequestModal — Oluştur ve Gönder", () => {
 
     expect(mocked.createExpenseRequest).toHaveBeenCalledTimes(1);
     expect(mocked.sendExpenseEmail).not.toHaveBeenCalled();
+    expect(mocked.sendExpenseRequest).not.toHaveBeenCalled();
   });
 
   it("'Kendim karşıladım': gönderim denenmez (mevcut davranış)", async () => {
@@ -596,30 +595,6 @@ describe("ExpenseRequestModal — Oluştur ve Gönder", () => {
       expect(onClose).toHaveBeenCalledTimes(1);
     });
     expect(mocked.sendExpenseEmail).not.toHaveBeenCalled();
-  });
-
-  it("F07 K5: 'Kendim karşıladım' yetki koşulu işaretin yanında yazılıdır; yetkisiz rolün reddinde sunucunun nedeni gösterilir, pencere açık ve form dolu kalır", async () => {
-    const message = "Avukatın karşıladığı masrafı yalnız büro ortağı ya da yöneticisi kaydedebilir; talep oluşturulmadı. Kaydı bir ortaktan ya da yöneticiden isteyin.";
-    mocked.createExpenseRequest.mockRejectedValue(new Error(message));
-    const onClose = vi.fn();
-    const onSuccess = vi.fn();
-    renderModal({ onClose, onSuccess });
-    await waitFor(() => {
-      expect(mocked.getExpenseCatalog).toHaveBeenCalled();
-    });
-    expect(screen.getByText("Bu kaydı yalnız büro ortağı ya da yöneticisi yapabilir.")).toBeInTheDocument();
-    const amount = screen.getAllByRole("spinbutton")[0] as HTMLInputElement;
-    const paidByLawyer = screen.getByLabelText(/Kendim karşıladım/) as HTMLInputElement;
-    fireEvent.change(amount, { target: { value: "252" } });
-    fireEvent.click(paidByLawyer);
-
-    fireEvent.click(screen.getByRole("button", { name: "Karşıladım & Kaydet" }));
-    await waitFor(() => {
-      expect(window.alert).toHaveBeenCalledWith(message);
-    });
-    expect(mocked.createExpenseRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ paidByLawyer: true }));
-    expect([onClose.mock.calls.length, onSuccess.mock.calls.length]).toEqual([0, 0]);
-    expect([amount.value, paidByLawyer.checked]).toEqual(["252", true]);
   });
 
   it("talep oluşturma başarısızsa uyarı verilir ve gönderim denenmez", async () => {

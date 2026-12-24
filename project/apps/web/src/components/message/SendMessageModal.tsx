@@ -5,14 +5,6 @@ import { X, Send, Loader2, Mail, MessageSquare, Eye, RefreshCw } from "lucide-re
 import { api, MessageTemplate, MessageTemplateCategory, MessageTemplateChannel } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
 
-/**
- * K-EK-23: bu pencere gerçek bir gönderim ucuna bağlı DEĞİLDİR. Eskiden bir saniye bekleyip "Mesaj gönderildi! (Simülasyon)"
- * diyordu; gönderilmemiş ileti gönderilmiş sanılıyordu. Gönderim bağlanana kadar (ayrı ürün işi) ileti yalnız hazırlanır ve
- * önizlenir, "Gönder" kapalıdır ve hiçbir durumda başarı bildirilmez.
- */
-const SENDING_UNAVAILABLE =
-  'Bu pencereden ileti gönderilemez; yalnız hazırlayıp önizleyebilirsiniz. Müvekkile e-posta ya da SMS göndermek için Müvekkiller (Ayarlar) sayfasındaki "E-posta Gönder" ve "SMS Gönder" düğmelerini kullanın.';
-
 interface SendMessageModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -35,7 +27,6 @@ interface SendMessageModalProps {
     totalAmount: number;
     dueDate?: string;
   };
-  /** Yalnız gerçek gönderim doğrulanınca çağrılmalıdır; gönderim bağlı olmadığı için şu an hiç çağrılmaz. */
   onSuccess?: () => void;
 }
 
@@ -58,19 +49,24 @@ const CHANNEL_ICONS: Record<MessageTemplateChannel, React.ReactNode> = {
 export function SendMessageModal({
   isOpen,
   onClose,
+  recipientType,
+  recipientId,
   recipientName,
   recipientEmail,
   recipientPhone,
+  caseId,
   caseFileNumber,
   executionFileNumber,
   executionOfficeName,
   defaultCategory,
   expenseData,
+  onSuccess,
 }: SendMessageModalProps) {
   const [templates, setTemplates] = useState<MessageTemplate[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
   const [selectedChannel, setSelectedChannel] = useState<MessageTemplateChannel>('EMAIL');
   const [loading, setLoading] = useState(false);
+  const [sending, setSending] = useState(false);
   const [previewMode, setPreviewMode] = useState(false);
   const [renderedContent, setRenderedContent] = useState<{ subject?: string; body: string } | null>(null);
   
@@ -81,7 +77,9 @@ export function SendMessageModal({
 
   // WSMR-A4-AC-07: eskiden catch dalında yalnız console.error ile hata
   // yutuluyordu — `templates` boş kalınca "Bu kanal için şablon
-  // bulunamadı" (GERÇEK boşlukla AYNI) görünüyordu.
+  // bulunamadı" (GERÇEK boşlukla AYNI) görünüyordu. Gönderme tarafı
+  // (handleSend) SIMULATED/TODO'DUR ve bu dilimde DEĞİŞTİRİLMEZ — yalnız
+  // bu okuma yolu (loadTemplates) düzeltilir.
   const [templateLoadError, setTemplateLoadError] = useState<string | null>(null);
   const [templateRetrying, setTemplateRetrying] = useState(false);
   const isMountedRef = useRef(true);
@@ -206,6 +204,43 @@ export function SendMessageModal({
     }
   };
 
+  // Mesaj gönder
+  const handleSend = async () => {
+    if (!recipientEmail && selectedChannel === 'EMAIL') {
+      alert('Alıcının e-posta adresi bulunamadı');
+      return;
+    }
+    if (!recipientPhone && (selectedChannel === 'SMS' || selectedChannel === 'WHATSAPP')) {
+      alert('Alıcının telefon numarası bulunamadı');
+      return;
+    }
+
+    setSending(true);
+    try {
+      // TODO: Gerçek gönderim API'si
+      // await api.sendMessage({
+      //   recipientType,
+      //   recipientId,
+      //   channel: selectedChannel,
+      //   templateId: customMode ? undefined : selectedTemplateId,
+      //   subject: customMode ? customSubject : renderedContent?.subject,
+      //   body: customMode ? customBody : renderedContent?.body,
+      //   caseId,
+      // });
+
+      // Şimdilik simüle et
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      
+      alert('Mesaj gönderildi! (Simülasyon)');
+      onSuccess?.();
+      onClose();
+    } catch (error: any) {
+      alert(error.message || 'Mesaj gönderilemedi');
+    } finally {
+      setSending(false);
+    }
+  };
+
   // Kanal değiştiğinde uygun şablonları filtrele
   const filteredTemplates = useMemo(() => {
     return templates.filter(t => t.channel === selectedChannel);
@@ -241,7 +276,6 @@ export function SendMessageModal({
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          <p role="note" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">{SENDING_UNAVAILABLE}</p>
           {loading ? (
             <div className="flex items-center justify-center py-12">
               <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
@@ -449,12 +483,16 @@ export function SendMessageModal({
               </button>
             )}
             <button
-              disabled
-              title={SENDING_UNAVAILABLE}
-              className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+              onClick={previewMode ? handleSend : handlePreview}
+              disabled={sending || (!selectedTemplate && !customMode) || (customMode && !customBody)}
+              className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
             >
-              <Send className="h-4 w-4" />
-              Gönder
+              {sending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Send className="h-4 w-4" />
+              )}
+              {previewMode ? 'Gönder' : 'Önizle ve Gönder'}
             </button>
           </div>
         </div>

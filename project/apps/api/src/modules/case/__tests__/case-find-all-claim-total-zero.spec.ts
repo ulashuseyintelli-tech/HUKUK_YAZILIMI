@@ -24,7 +24,9 @@ describe('CaseService.findAll ClaimItem total authority', () => {
         count: jest.fn().mockResolvedValue(1),
       },
       collection: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }) },
-      expenseRequest: { groupBy: jest.fn().mockResolvedValue([]) },
+      expenseRequest: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { totalAmount: null, paidAmount: null } }),
+      },
       claimItem: {
         aggregate: jest.fn().mockResolvedValue({ _sum: { demandedAmount: 0 }, _count: 1 }),
       },
@@ -48,7 +50,9 @@ describe('CaseService.findAll ClaimItem total authority', () => {
         count: jest.fn().mockResolvedValue(1),
       },
       collection: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }) },
-      expenseRequest: { groupBy: jest.fn().mockResolvedValue([]) },
+      expenseRequest: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { totalAmount: null, paidAmount: null } }),
+      },
       claimItem: {
         aggregate: jest.fn().mockResolvedValue({ _sum: { demandedAmount: null }, _count: 0 }),
       },
@@ -67,7 +71,9 @@ describe('CaseService.findAll ClaimItem total authority', () => {
         count: jest.fn().mockResolvedValue(1),
       },
       collection: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 500 } }) },
-      expenseRequest: { groupBy: jest.fn().mockResolvedValue([]) },
+      expenseRequest: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { totalAmount: null, paidAmount: null } }),
+      },
       claimItem: {
         aggregate: jest.fn().mockResolvedValue({ _sum: { demandedAmount: 1000 }, _count: 1 }),
       },

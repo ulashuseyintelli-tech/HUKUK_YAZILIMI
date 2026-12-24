@@ -39,30 +39,12 @@ const build = (opts: { self?: Record<string, unknown>; actorUser?: unknown } = {
 
 const ADMIN = { userId: "admin1", role: "ADMIN" };
 const PARTNER_ACTOR = { userId: "p1", role: "USER" };
-const partnerUser = { tenantId: TENANT, isActive: true, lawyer: { tenantId: TENANT, isActive: true, lawyerRank: "PARTNER" } };
+const partnerUser = { tenantId: TENANT, isActive: true, lawyer: { lawyerRank: "PARTNER" } };
 const NONPARTNER_ACTOR = { userId: "u1", role: "USER" };
 const nonPartnerUser = { tenantId: TENANT, isActive: true, lawyer: { lawyerRank: "LAWYER" } };
 const staffUser = { tenantId: TENANT, isActive: true, lawyer: null };
 
 describe("K1-4b LawyerService — office approval delegation (canApproveOfficeActions write-path)", () => {
-  it("atama ile aynı sırada: hedef ve aktör avukatı birlikte, hesaptan önce kilitlenir", async () => {
-    const { svc, prisma } = build();
-    await svc.update(TENANT, LAWYER_ID, { canApproveOfficeActions: true }, ADMIN);
-    const [query, ...params] = prisma.$queryRaw.mock.calls[0];
-    expect(query.join("?")).toMatch(/FROM "Lawyer".*ORDER BY "id" FOR UPDATE/s);
-    expect(params).toEqual([TENANT, LAWYER_ID, ADMIN.userId]);
-    expect(prisma.$queryRaw.mock.calls[1][0].join("?")).toContain('FROM "User"');
-  });
-
-  it.each([{ tenantId: TENANT, isActive: false }, { tenantId: "other", isActive: true }])(
-    "kilit kapsamı dışındaki PARTNER kartı yazma yetkisi vermez (%j)", async card => {
-      const { svc, prisma } = build({ actorUser: { ...partnerUser, lawyer: { ...card, lawyerRank: "PARTNER" } } });
-      await expect(svc.update(TENANT, LAWYER_ID, { canApproveOfficeActions: true }, PARTNER_ACTOR))
-        .rejects.toBeInstanceOf(ForbiddenException);
-      expect(prisma.lawyer.update).not.toHaveBeenCalled();
-    },
-  );
-
   // ── YETKİLİ: ADMIN ──
   it("ADMIN false→true ayarlar → yazılır + AuditLog (from:false,to:true); user-lookup YAPILMAZ (ADMIN kısa-yol)", async () => {
     const { svc, prisma, audit } = build();

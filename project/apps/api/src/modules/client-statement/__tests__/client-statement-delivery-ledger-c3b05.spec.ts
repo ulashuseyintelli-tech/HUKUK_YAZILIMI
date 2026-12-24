@@ -3,10 +3,8 @@ import {
   CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES,
   CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS,
   CLIENT_STATEMENT_DELIVERY_RETRY_MINUTES,
-  canReopenStatementDelivery,
   computeNextRetryAt,
   decideDeliveryClaim,
-  isDeliveryClosed,
   isTerminalAttempt,
   truncateLedgerError,
   type ClientStatementDeliveryLedgerRecord,
@@ -223,36 +221,6 @@ describe('CAD C3-B05 — teslim defteri karar çekirdeği (saf)', () => {
     expect(decideDeliveryClaim(due, NOW)).toEqual({ action: 'CLAIM', kind: 'RETRY_FAILED' });
   });
 
-  it('F07 K14 — sıradaki denemesi planlanmamış FAILED kayıt kapalıdır; otomatik koşu ve olağan tekrar açamaz', () => {
-    expect(decideDeliveryClaim(ledgerRecord({ status: 'FAILED', attempts: 2, nextRetryAt: null }), NOW)).toEqual({
-      action: 'SKIP',
-      reason: 'retry-closed',
-    });
-  });
-
-  it.each([
-    ['deneme sınırı dolmuş', { status: 'FAILED', attempts: 3 }, false, true],
-    ['sıradaki denemesi planlanmamış', { status: 'FAILED', attempts: 2 }, false, true],
-    ['alıcısı değişmiş', { status: 'FAILED', attempts: 1, nextRetryAt: NOW }, true, true],
-    ['olağan tekrarı bekleyen', { status: 'FAILED', attempts: 1, nextRetryAt: NOW }, false, false],
-    ['süren', { status: 'PENDING', attempts: 3 }, true, false],
-    ['gönderilmiş', { status: 'SENT', attempts: 3, sentAt: NOW }, true, false],
-  ] as const)('F07 K14 — %s teslim kapalı mı', (_label, overrides, recipientChanged, closed) => {
-    expect(isDeliveryClosed(ledgerRecord(overrides), recipientChanged)).toBe(closed);
-  });
-
-  it('F07 K14 — belirsiz, çelişkili ya da gönderilmiş bildirim hiçbir durumda yeniden açılmaz', () => {
-    const closed = ledgerRecord({ status: 'FAILED', attempts: 3 });
-    for (const notification of ['PENDING', 'CONFLICT', 'SENT'] as const) {
-      expect(canReopenStatementDelivery(closed, notification, true)).toBe(false);
-    }
-    expect(canReopenStatementDelivery(closed, 'FAILED', false)).toBe(true);
-    expect(canReopenStatementDelivery(null, 'NONE', false)).toBe(false);
-    expect(canReopenStatementDelivery(ledgerRecord({ status: 'PENDING' }), 'NONE', true)).toBe(false);
-    // Hiç başlamamış gönderim: bildirim satırı yok; olağan tekrar bunu hiçbir zaman açmaz.
-    expect(canReopenStatementDelivery(ledgerRecord({ status: 'FAILED', nextRetryAt: NOW }), 'NONE', false)).toBe(true);
-  });
-
   it('[B05-7] retry gecikmesi ve terminal sınır emsalle aynıdır (POA teslim deseni)', () => {
     expect(CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS).toBe(3);
     expect(CLIENT_STATEMENT_DELIVERY_RETRY_MINUTES).toBe(60);
@@ -381,12 +349,11 @@ describe('X3-B03 — Prisma teslim defteri adaptörü', () => {
     ledger.findUnique.mockResolvedValue(persistentRow({
       status: ClientStatementDeliveryStatus.FAILED,
       reservedAt: null,
-      nextRetryAt: new Date(NOW.getTime() - 1),
+      nextRetryAt: null,
     }));
     ledger.updateMany.mockResolvedValue({ count: 0 });
 
     await expect(adapter.claim(reservation)).resolves.toBeNull();
-    expect(ledger.updateMany).toHaveBeenCalledTimes(1);
     expect(ledger.findUnique).toHaveBeenCalledTimes(1);
   });
 

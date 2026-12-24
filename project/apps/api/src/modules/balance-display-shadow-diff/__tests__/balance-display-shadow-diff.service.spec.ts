@@ -64,6 +64,7 @@ function canonicalBalance(overrides: Partial<CaseBalanceResult> = {}): CaseBalan
     currencyResults: [
       {
         currency: 'TRY',
+        grossPrincipal: 1000,
         result: {
           engineVersion: 'engine-v1',
           totalDue: 900,
@@ -491,6 +492,7 @@ describe('BalanceDisplayShadowDiffService', () => {
         currencyResults: [
           {
             currency: 'TRY',
+            grossPrincipal: 750,
             result: {
               engineVersion: 'engine-v1',
               totalDue: 775,
@@ -549,6 +551,7 @@ describe('BalanceDisplayShadowDiffService', () => {
         currencyResults: [
           {
             currency: 'TRY',
+            grossPrincipal: 1000,
             result: {
               engineVersion: 'engine-v1',
               totalDue: 900,
@@ -752,6 +755,7 @@ describe('BalanceDisplayShadowDiffService', () => {
       currencyResults: [
         {
           currency: 'TRY',
+          grossPrincipal: 1000,
           result: {
             engineVersion: 'engine-v1',
             totalDue: 900,
@@ -784,7 +788,7 @@ describe('BalanceDisplayShadowDiffService', () => {
         faizSegmentleri: { takipOncesi: [], takipSonrasi: [{ id: 'legacy-post' }] },
         toplamTahsilat: 100,
         kalanBorc: 1100,
-        sonBorc: 225,
+        sonBorc: 1225, // 1000 brüt anapara + 25 faiz + 50 masraf + 150 vekalet
         icraMasraflari: 50,
         vekaletUcreti: 150,
       }),
@@ -826,6 +830,7 @@ describe('BalanceDisplayShadowDiffService', () => {
       currencyResults: [
         {
           currency: 'TRY',
+          grossPrincipal: 1,
           result: {
             engineVersion: 'engine-v1',
             totalDue: 1,
@@ -887,6 +892,7 @@ describe('BalanceDisplayShadowDiffService', () => {
         currencyResults: [
           {
             currency: 'TRY',
+            grossPrincipal: 750,
             result: {
               engineVersion: 'engine-v1',
               totalDue: 775,
@@ -1078,6 +1084,7 @@ describe('BalanceDisplayShadowDiffService', () => {
         currencyResults: [
           {
             currency: 'TRY',
+            grossPrincipal: 1000,
             result: {
               engineVersion: 'engine-v1',
               totalDue: 900,
@@ -1088,6 +1095,7 @@ describe('BalanceDisplayShadowDiffService', () => {
           },
           {
             currency: 'USD',
+            grossPrincipal: 45,
             result: {
               engineVersion: 'engine-v1',
               totalDue: 50,

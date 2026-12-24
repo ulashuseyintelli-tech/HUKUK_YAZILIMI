@@ -23,20 +23,6 @@ export class CalendarService {
     return filter ? { AND: [filter] } : {};
   }
 
-  /**
-   * K-EK-09 — yazılacak kayıt okumayla AYNI kurala tabidir: dosyası aktöre görünmeyen (ya da var olmayan) kayıt, var olmayan
-   * kayıtla aynı 404'ü alır; kaydı eklemiş olmak dosya erişimi üretmez. Dosyasız kayıt mevcut yetkisinde kalır.
-   *
-   * @remarks Çağrıldığı yerler: updateEvent() → PUT /calendar/events/:id; deleteEvent() → DELETE /calendar/events/:id.
-   */
-  private async assertWritableEvent(tenantId: string, eventId: string, caseVisibility?: CaseVisibility): Promise<void> {
-    const event = await this.prisma.calendarEvent.findFirst({ where: { id: eventId, tenantId } });
-    const visible = event?.caseId ? await caseVisibility?.([event.caseId]) : null;
-    if (!event || (visible && !visible.has(event.caseId as string))) {
-      throw new NotFoundException("Etkinlik bulunamadı");
-    }
-  }
-
   async getEvents(tenantId: string, year: number, month: number, caseVisibility?: CaseVisibility) {
     const startDate = new Date(year, month - 1, 1);
     const endDate = new Date(year, month, 0, 23, 59, 59);
@@ -83,26 +69,32 @@ export class CalendarService {
     type?: string;
     location?: string;
     isCompleted?: boolean;
-  }, caseVisibility?: CaseVisibility) {
-    await this.assertWritableEvent(tenantId, eventId, caseVisibility);
+  }) {
+    const event = await this.prisma.calendarEvent.findFirst({
+      where: { id: eventId, tenantId },
+    });
+
+    if (!event) {
+      throw new NotFoundException("Etkinlik bulunamadı");
+    }
 
     return this.prisma.calendarEvent.update({
       where: { id: eventId },
-      // Gövde tipi çalışma anında süzülmez: yalnız bu alanlar yazılır (kaydın dosyası, bürosu, oluşturanı DEĞİŞMEZ).
       data: {
-        title: data.title,
-        description: data.description,
+        ...data,
         date: data.date ? new Date(data.date) : undefined,
-        time: data.time,
-        type: data.type,
-        location: data.location,
-        isCompleted: data.isCompleted,
       },
     });
   }
 
-  async deleteEvent(tenantId: string, eventId: string, caseVisibility?: CaseVisibility) {
-    await this.assertWritableEvent(tenantId, eventId, caseVisibility);
+  async deleteEvent(tenantId: string, eventId: string) {
+    const event = await this.prisma.calendarEvent.findFirst({
+      where: { id: eventId, tenantId },
+    });
+
+    if (!event) {
+      throw new NotFoundException("Etkinlik bulunamadı");
+    }
 
     await this.prisma.calendarEvent.delete({
       where: { id: eventId },

@@ -108,11 +108,11 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
     const office = await prisma.office.create({ data: { tenantId, name: `LIAB office ${label}` } });
     const requesterUser = await prisma.user.create({ data: { tenantId, email: `liab-req-${suffix}@example.test`, name: 'Talep', surname: 'Eden', role: 'USER' } });
     const requesterLawyer = await prisma.lawyer.create({
-      data: { tenantId, officeId: office.id, userId: requesterUser.id, name: 'Talep', surname: 'Eden', lawyerRank: 'LAWYER', tckn: '10000000146' },
+      data: { tenantId, officeId: office.id, userId: requesterUser.id, name: 'Talep', surname: 'Eden', lawyerRank: 'LAWYER' },
     });
     const approverUser = await prisma.user.create({ data: { tenantId, email: `liab-appr-${suffix}@example.test`, name: 'Onay', surname: 'Veren', role: 'ADMIN' } });
     await prisma.lawyer.create({
-      data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Onay', surname: 'Veren', lawyerRank: 'PARTNER', tckn: '20000000046' },
+      data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Onay', surname: 'Veren', lawyerRank: 'PARTNER' },
     });
     const legalCase = await prisma.case.create({
       data: { tenantId, fileNumber: `LIAB-SEL-${label}-${suffix}`, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST', status: 'ACTIVE', currency: 'TRY' } as never,

@@ -43,54 +43,6 @@ export function clientIdentity(
   return { label: 'VKN', value: client.vkn ?? null };
 }
 
-/** Kimlik numarası taşıyan taraf (müvekkil ya da borçlu). `identityNo` birleşik, `taxNo` belge verisindeki vergi no alanıdır. */
-export interface PartyIdentitySource {
-  type?: string | null;
-  tckn?: string | null;
-  vkn?: string | null;
-  identityNo?: string | null;
-  taxNo?: string | null;
-}
-
-/** Vergi numarasıyla tanınan türler: müvekkil `COMPANY` / `PUBLIC`, borçlu `PUBLIC_INSTITUTION`, eski istemci değeri `TUZEL`. */
-export function isCorporateParty(type?: string | null): boolean {
-  return type === 'COMPANY' || type === 'PUBLIC' || type === 'PUBLIC_INSTITUTION' || type === 'TUZEL';
-}
-
-/**
- * FINAL-R03 K-EK-20 / Y-17 — belge verisinde taraf kimliği, ETKİN TÜRE uygun alanda (sunucudaki
- * `client-effective-identity.ts` ile aynı kural): `identityNo` "T.C. Kimlik No", `taxNo` "Vergi No" diye basılır.
- * Şirket kaydında kalmış eski TCKN hiçbir alana yazılmaz. Sonuca yeniden uygulanabilir (değişmez).
- *
- * @remarks Çağrıldığı yerler:
- * - NewCasePage (kalem formuna giden alacaklı / borçlu)
- * - ProfessionalClaimItemForm (taslak takip talebi Word / PDF / XML)
- * - clientIdentityNo()
- */
-export function partyIdentityFields(party: PartyIdentitySource): { identityNo: string; taxNo: string } {
-  const tckn = party.tckn?.trim() || '';
-  const tax = party.vkn?.trim() || party.taxNo?.trim() || '';
-  const unified = party.identityNo?.trim() || '';
-  if (isCorporateParty(party.type)) {
-    const staleTckn = unified === tckn || /^\d{11}$/.test(unified);
-    return { identityNo: '', taxNo: tax || (staleTckn ? '' : unified) };
-  }
-  const identityNo = tckn || (unified === tax ? '' : unified);
-  return { identityNo, taxNo: identityNo ? '' : tax };
-}
-
-/**
- * K-EK-20 — ekranda gösterilecek tek kimlik numarası; yoksa null.
- *
- * @remarks Çağrıldığı yerler:
- * - NewCasePage (müvekkil rehberi, seçili kart, ayrıntı penceresi)
- * - Header (üst arama)
- */
-export function clientIdentityNo(client: PartyIdentitySource): string | null {
-  const { identityNo, taxNo } = partyIdentityFields(client);
-  return identityNo || taxNo || null;
-}
-
 const PHONE_TOKENS = ['MOBILE', 'PHONE', 'TEL', 'FAX', 'GSM'];
 
 function isPhoneChannel(type?: string | null): boolean {

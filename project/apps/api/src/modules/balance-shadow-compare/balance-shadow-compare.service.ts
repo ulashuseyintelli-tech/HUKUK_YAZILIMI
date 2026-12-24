@@ -11,7 +11,7 @@
  * <remarks>Çağrıldığı yerler: BalanceShadowCompareController GET /balance-compare/case/:caseId.</remarks>
  */
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { SummaryEngineService } from '../summary-engine/summary-engine.service';
 import { CaseBalanceService, CaseBalanceResult } from '../interest-engine/orchestration/case-balance.service';
 
@@ -41,9 +41,7 @@ export interface BalanceShadowCompareResult {
   asOfDate: string;
   summaryCurrency: string | null;
   /** summary-engine throw ederse (ör. case yok) mesaj; engine sonucu yine döner. */
-  /** Kullanıcıya gösterilebilir sabit metin; ham hata taşımaz (Y-23). */
   summaryError: string | null;
-  summaryErrorCode: 'SUMMARY_UNAVAILABLE' | null;
   engineSource: CaseBalanceResult['source'];
   comparisons: CurrencyComparison[];
   /** computeBalance diagnostics passthrough (gözlem). */
@@ -59,8 +57,6 @@ function round2(n: number): number {
 
 @Injectable()
 export class BalanceShadowCompareService {
-  private readonly logger = new Logger(BalanceShadowCompareService.name);
-
   constructor(
     private readonly summary: SummaryEngineService,
     private readonly engine: CaseBalanceService,
@@ -76,16 +72,14 @@ export class BalanceShadowCompareService {
     let summarySonBorc: number | null = null;
     let summaryInterest: number | null = null;
     let summaryCurrency: string | null = null;
-    let summaryFailed = false;
+    let summaryError: string | null = null;
     try {
       const summaryResult = await this.summary.calculateSummary(tenantId, caseId, new Date(asOfDate));
       summaryCurrency = summaryResult.currency ?? null;
       summarySonBorc = summaryResult.totals.sonBorc ?? null;
       summaryInterest = summaryResult.totals.takipSonrasiFaiz ?? null;
     } catch (e) {
-      // Y-23: ham hata (veritabanı iletisi olabilir) yalnız günlükte kalır.
-      summaryFailed = true;
-      this.logger.error(`Özet bakiye hesaplanamadı (dosya ${caseId}): ${e instanceof Error ? e.message : String(e)}`);
+      summaryError = e instanceof Error ? e.message : String(e);
     }
 
     // computeBalance (per-currency; case yok ise diagnostic, throw etmez)
@@ -145,8 +139,7 @@ export class BalanceShadowCompareService {
       caseId,
       asOfDate,
       summaryCurrency,
-      summaryError: summaryFailed ? 'Özet bakiye hesaplanamadı. Yeniden deneyin; sürerse sistem yöneticinize başvurun.' : null,
-      summaryErrorCode: summaryFailed ? 'SUMMARY_UNAVAILABLE' : null,
+      summaryError,
       engineSource: engineResult.source,
       comparisons,
       engineDiagnostics: engineResult.diagnostics,

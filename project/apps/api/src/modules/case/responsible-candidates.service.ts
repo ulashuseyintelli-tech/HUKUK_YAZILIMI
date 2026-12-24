@@ -1,14 +1,8 @@
-import { assertNotOffboardingInTx } from "../office-lifecycle/access-state";
 import {
   BadRequestException,
-  ConflictException,
-  ForbiddenException,
   Injectable,
-  Optional,
   NotFoundException,
 } from "@nestjs/common";
-import type { Prisma } from "@prisma/client";
-import { CaseViewScopeService, requireCaseViewScope } from "./case-view-scope.service";
 import { PrismaService } from "@/prisma/prisma.service";
 import { AuditService } from "../audit/audit.service";
 
@@ -109,7 +103,7 @@ export const formatStaff = (s: {
  * Cross-tenant/pasif aday: tenant-scoped sorgu eşleşmez → otomatik reddedilir.
  */
 export async function validateResponsibleSelection(
-  prisma: Pick<Prisma.TransactionClient, "lawyer" | "staffMember">,
+  prisma: PrismaService,
   tenantId: string,
   dto: { responsibleLawyerId?: string; responsibleStaffId?: string },
   opts: { allowNone: boolean }
@@ -159,53 +153,11 @@ export async function validateResponsibleSelection(
   return { responsibleLawyerId: null, responsibleStaffId: staffId };
 }
 
-type Owner = { responsibleLawyerId: string | null; responsibleStaffId: string | null };
-type OwnerChoice = { responsibleLawyerId?: string; responsibleStaffId?: string };
-
-const ownerFields = { responsibleLawyerId: true, responsibleStaffId: true } as const;
-const sameOwner = (left: Owner, right: Owner) =>
-  left.responsibleLawyerId === right.responsibleLawyerId && left.responsibleStaffId === right.responsibleStaffId;
-
-/**
- * Çağrıldığı yerler: CaseService.create ve assignOperationOwnerInTx.
- * Hesapsız aday geçerlidir. Aktörle adayı aynı sorguda, tür içinde artan sırada kilitle.
- * Boş kilit sonucu sonradan eklenen kart için doğrulama sayılmaz.
- */
-export async function lockOperationOwnerInTx(
-  tx: Prisma.TransactionClient, tenantId: string, userId: string, dto: OwnerChoice
-): Promise<Owner> {
-  if (!tenantId || !userId) throw new ForbiddenException("Dosya işlemi için aktör doğrulanamadı.");
-  const lawyerId = dto.responsibleLawyerId?.trim() || null;
-  const staffId = dto.responsibleStaffId?.trim() || null;
-  // Diğer dosyanın ekip ve geçiş alanı FK kontrolleri KEY SHARE alır.
-  // Kart/hesap güncellemelerini bekletirken bu kontrollerle çakışma.
-  const lawyers = await tx.$queryRaw<{ id: string }[]>`
-    SELECT "id" FROM "Lawyer" WHERE "tenantId" = ${tenantId}
-      AND ("id" = ${lawyerId} OR "userId" = ${userId}) ORDER BY "id" FOR SHARE`;
-  const staff = await tx.$queryRaw<{ id: string }[]>`
-    SELECT "id" FROM "StaffMember" WHERE "tenantId" = ${tenantId}
-      AND ("id" = ${staffId} OR "userId" = ${userId}) ORDER BY "id" FOR SHARE`;
-  await tx.$queryRaw`SELECT "id" FROM "User" WHERE "tenantId" = ${tenantId} AND "id" = ${userId} FOR SHARE`;
-  const actor = await tx.user.findFirst({
-    where: { tenantId, id: userId, isActive: true }, select: { id: true, role: true },
-  });
-  if (!actor || actor.role === "VIEWER") throw new ForbiddenException("Dosya işlemi için yetkiniz yok.");
-  const choice = await validateResponsibleSelection(tx, tenantId, dto, { allowNone: false });
-  if ((lawyerId && !lawyers.some(row => row.id === lawyerId)) ||
-      (staffId && !staff.some(row => row.id === staffId))) {
-    throw new ConflictException("Sorumlu adayı değişti. Listeyi yenileyin.");
-  }
-  if (lawyerId) await assertNotOffboardingInTx(tx, tenantId, "LAWYER", lawyerId);
-  if (staffId) await assertNotOffboardingInTx(tx, tenantId, "STAFF", staffId);
-  return choice;
-}
-
 @Injectable()
 export class ResponsibleCandidatesService {
   constructor(
     private prisma: PrismaService,
-    private auditService: AuditService,
-    @Optional() private readonly caseView?: CaseViewScopeService
+    private auditService: AuditService
   ) {}
 
   /**
@@ -319,54 +271,44 @@ export class ResponsibleCandidatesService {
     dto: { responsibleLawyerId?: string; responsibleStaffId?: string },
     userId: string
   ): Promise<{ responsibleLawyerId: string | null; responsibleStaffId: string | null }> {
-    return this.prisma.$transaction(tx =>
-      this.assignOperationOwnerInTx(tx, tenantId, caseId, dto, userId)
-    );
-  }
+    // M2-A3a: ortak validator (exactly-one) — geçersiz seçimde DB'ye dokunulmadan 400.
+    const resolved = await validateResponsibleSelection(this.prisma, tenantId, dto, {
+      allowNone: false,
+    });
 
-  /**
-   * Çağrıldığı yerler: assignResponsiblePerson (PATCH /cases/:id/responsible-person), applyTransfers.
-   * Dosya kapsamı, eski değer ve zorunlu iz çağıranın işlemi içinde doğrulanır.
-   */
-  async assignOperationOwnerInTx(
-    tx: Prisma.TransactionClient, tenantId: string, caseId: string, dto: OwnerChoice, userId: string,
-    expected?: Owner, source: "PATCH /cases/:id/responsible-person" | "OFFICE_LIFECYCLE_TRANSFER" = "PATCH /cases/:id/responsible-person",
-    requestId?: string,
-  ): Promise<Owner> {
-    if (!tenantId || !caseId || !userId) throw new NotFoundException("Dosya bulunamadı.");
-    const view = requireCaseViewScope(this.caseView);
-    const before = await tx.case.findFirst({
-      where: { tenantId, id: caseId, ...await view?.scopeWhere(tenantId, userId, tx) },
-      select: ownerFields,
+    // dosya bu tenant'a ait olmalı (cross-tenant dosya → 404). WP-1a: eski owner'ı da oku (audit old→new).
+    const kase = await this.prisma.case.findFirst({
+      where: { id: caseId, tenantId },
+      select: { id: true, responsibleLawyerId: true, responsibleStaffId: true },
     });
-    if (!before) throw new NotFoundException("Dosya bulunamadı.");
-    const next = await lockOperationOwnerInTx(tx, tenantId, userId, dto);
-    await tx.$queryRaw`SELECT "id" FROM "Case" WHERE "tenantId" = ${tenantId} AND "id" = ${caseId} FOR UPDATE`;
-    if (view) {
-      await tx.$queryRaw`
-        SELECT cl."id" FROM "CaseLawyer" cl JOIN "Lawyer" l ON l."id" = cl."lawyerId"
-        WHERE cl."caseId" = ${caseId} AND l."tenantId" = ${tenantId} AND l."userId" = ${userId}
-        ORDER BY cl."id" FOR SHARE OF cl`;
-      await tx.$queryRaw`
-        SELECT cs."id" FROM "CaseStaff" cs JOIN "StaffMember" s ON s."id" = cs."staffMemberId"
-        WHERE cs."caseId" = ${caseId} AND s."tenantId" = ${tenantId} AND s."userId" = ${userId}
-        ORDER BY cs."id" FOR SHARE OF cs`;
-    }
-    const where = { tenantId, id: caseId, ...await view?.scopeWhere(tenantId, userId, tx) };
-    const old = await tx.case.findFirst({ where, select: ownerFields });
-    if (!old) throw new NotFoundException("Dosya bulunamadı.");
-    if (!sameOwner(old, before) || (expected && !sameOwner(old, expected))) {
-      throw new ConflictException("Dosya sorumlusu değişti. Dosyayı yenileyin.");
-    }
-    if (sameOwner(old, next)) return next;
-    const updated = await tx.case.updateMany({ where: { ...where, ...old }, data: next });
-    if (updated.count !== 1) throw new ConflictException("Dosya sorumlusu değişti. Dosyayı yenileyin.");
-    await this.auditService.logInTransaction(tx, {
-      tenantId, action: "UPDATE", entityType: "CASE", entityId: caseId, userId,
-      oldValues: old, newValues: next,
-      ...(requestId ? { requestId, correlationId: requestId } : {}),
-      metadata: { changeType: "OPERATION_OWNER", source },
+    if (!kase) throw new NotFoundException("Dosya bulunamadı.");
+
+    await this.prisma.case.update({
+      where: { id: caseId },
+      data: {
+        responsibleLawyerId: resolved.responsibleLawyerId,
+        responsibleStaffId: resolved.responsibleStaffId,
+      },
     });
-    return next;
+
+    // WP-1a: K2 owner-change audit (old→new + actor + tenant). best-effort (AuditService.log try/catch'li).
+    await this.auditService.log({
+      tenantId,
+      action: "UPDATE",
+      entityType: "CASE",
+      entityId: caseId,
+      userId,
+      oldValues: {
+        responsibleLawyerId: kase.responsibleLawyerId,
+        responsibleStaffId: kase.responsibleStaffId,
+      },
+      newValues: {
+        responsibleLawyerId: resolved.responsibleLawyerId,
+        responsibleStaffId: resolved.responsibleStaffId,
+      },
+      metadata: { changeType: "OPERATION_OWNER", source: "PATCH /cases/:id/responsible-person" },
+    });
+
+    return resolved;
   }
 }

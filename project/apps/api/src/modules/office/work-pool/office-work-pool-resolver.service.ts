@@ -5,6 +5,7 @@ import {
   OfficeLawyerPoolResolution,
   OfficeStaffTypePoolKind,
   OfficeStaffTypePoolResolution,
+  OfficeWorkPoolDiagnostic,
   OfficeWorkPoolEvaluation,
 } from './office-work-pool.contract';
 import {
@@ -23,7 +24,12 @@ import { OfficeWorkPoolReadPort, OFFICE_WORK_POOL_READ_PORT } from './office-wor
  *
  * Karar mantığı burada YOKTUR (predikat kopyası yok); loglama evaluator'da YOKTUR (IO yok).
  *
- * B02 Aşama 5–6: OfficeWorkPoolReader üzerinden seçimlidir. Varsayılan kaynak LEGACY.
+ * RUNTIME DAVRANIŞ DEĞİŞİKLİĞİ = YOK. Bu servis AŞAMA 3'te hiçbir `@Module` providers listesinde
+ * DEĞİLDİR ve altı mevcut okuyucudan hiçbiri onu çağırmaz (CONSUMER WIRING = 0/6):
+ * `operational-escalation.service.ts`, `case-task-escalation.service.ts`,
+ * `poa-expiry-delivery.service.ts`, `client-notification.service.ts`,
+ * `office.service.ts` (admin GET), `scripts/g6-backfill-dry-run.ts`.
+ * Legacy düz diziler source-of-truth olarak KALIR (OD-B02-03; okuma cutover'ı AŞAMA 6 / G8).
  *
  * PASİF KULLANICI SINIRI (§7.7, bağlayıcı): resolver YALNIZ effective-dated ÜYELİĞİ çözer ve
  * kişinin current-state aktiflik bayrağına HİÇ BAKMAZ. Üyelik (effective-dated) ile kişinin
@@ -56,7 +62,7 @@ export class OfficeWorkPoolResolverService {
   ): Promise<OfficeLawyerPoolResolution> {
     const snapshot = await this.reader.readPoolSnapshot(tenantId, poolKind);
     const evaluation = evaluateOfficeLawyerPool(poolKind, asOf, tenantId, snapshot);
-    this.report(evaluation, poolKind, asOf);
+    this.report(evaluation, poolKind, asOf, tenantId);
     return evaluation.resolution;
   }
 
@@ -72,7 +78,7 @@ export class OfficeWorkPoolResolverService {
   ): Promise<OfficeStaffTypePoolResolution> {
     const snapshot = await this.reader.readPoolSnapshot(tenantId, poolKind);
     const evaluation = evaluateOfficeStaffTypePool(poolKind, asOf, tenantId, snapshot);
-    this.report(evaluation, poolKind, asOf);
+    this.report(evaluation, poolKind, asOf, tenantId);
     return evaluation.resolution;
   }
 
@@ -90,6 +96,7 @@ export class OfficeWorkPoolResolverService {
     evaluation: OfficeWorkPoolEvaluation<unknown>,
     poolKind: OfficeWorkPoolKind,
     asOf: Date,
+    tenantId: string,
   ): void {
     const { resolution, diagnostics } = evaluation;
 
@@ -98,6 +105,7 @@ export class OfficeWorkPoolResolverService {
         JSON.stringify({
           event: 'office_work_pool_anchor_missing',
           poolKind,
+          tenantId,
           asOf: asOf.toISOString(),
           outcome: 'UNKNOWN',
           reason: 'ANCHOR_MISSING',
@@ -109,10 +117,9 @@ export class OfficeWorkPoolResolverService {
       this.logger.warn(
         JSON.stringify({
           event: 'office_work_pool_structural_anomaly',
+          tenantId,
           asOf: asOf.toISOString(),
-          poolKind,
-          code: diagnostic.code,
-          ...(diagnostic.code === 'DUPLICATE_ACTIVE_MEMBER' ? { activeRowCount: diagnostic.activeRowCount } : {}),
+          ...(diagnostic as OfficeWorkPoolDiagnostic),
         }),
       );
     }

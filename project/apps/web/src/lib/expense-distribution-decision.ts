@@ -1,8 +1,8 @@
 // D4 — Masraf DAĞITIM UYGUNLUĞU kararı (onay / ret): okuma durumunun ve sunucu yanıtlarının saf sınıflandırması.
 //
 // Bu karar ödeme, müvekkile gönderim ya da finalize DEĞİLDİR. Yalnız masrafın tahsilat dağıtımında büroya geri
-// ödenebilecek ve müvekkil alacağından mahsup edilebilecek masraf sayılıp sayılmayacağını belirler (API: dağıtım
-// kesinleştirmesinde geri ödeme satırı ve mahsup yalnız `expenseApprovalStatus = APPROVED` masrafı kabul eder; F07 K8). Karar yalnız PENDING_APPROVAL'dan verilir; sonra değişmez.
+// ödenebilecek masraf sayılıp sayılmayacağını belirler (API: dağıtım kesinleştirmesinde geri ödeme satırı yalnız
+// `expenseApprovalStatus = APPROVED` masrafı kabul eder). Karar yalnız PENDING_APPROVAL'dan verilir; sonra değişmez.
 //
 // Yetki (genel onaycı: PARTNER ya da onay yetkisi verilmiş avukat) ve kişi düzeyi öz-onay kararını SUNUCU verir
 // (#3072, O-7). Web rol, rütbe ya da hesap kimliği karşılaştırmasıyla kural ÜRETMEZ; yalnız sunucunun yanıtını açıklar.
@@ -11,82 +11,14 @@ import type { ActionErrorContract } from './action-error';
 
 export type DistributionApprovalStatus = 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
 
-/**
- * F06 R03 PR-5 — sunucunun `distributionDecision` alanından okunan salt okunur karar bilgisi. Her alan AYRI AYRI
- * doğrulanır; alan yoksa / tanınmazsa `null` = BİLİNMİYOR (eski yanıt). `null` hiçbir yerde sıfır ya da "yok" sayılmaz.
- */
-export interface DistributionDecisionInfo {
-  /** Kararı verebilecek bağımsız kişi sayısı; sunucu yalnız kararı bekleyen ve iptal edilmemiş talepte üretir. */
-  independentApproverCount: number | null;
-  /** Sunucu "bu kullanıcı bu kararı verebilir" dedi. Alan yoksa / tanınmazsa `false`: düğme çizilmez (FINAL R03 D06-3). */
-  canDecide: boolean;
-  decidedByName: string | null;
-  /** Karar zamanı (ISO 8601; ayrıştırılabilir olduğu doğrulanmıştır). */
-  decidedAt: string | null;
-  rejectionNote: string | null;
-  /** Gerekçe kayıtlı; metin bu kullanıcıya gönderilmemiş olabilir (FINAL R03 D06-2). */
-  rejectionNoteRecorded: boolean;
-  /** Sunucu ret gerekçesinin kaydını bu kurulumda okuyamıyor (FINAL R03 Y-38 eki). */
-  auditInfoUnavailable?: true;
-}
-
-/** `GET /expense-requests/pending-distribution-decisions` satırı: kullanıcının görebildiği, dağıtım kararı bekleyen talep (FINAL R03 F06R03-S9-172). */
-export interface PendingDistributionItem {
-  id: string;
-  caseId: string;
-  fileNumber: string | null;
-  executionFileNumber: string | null;
-  clientName: string | null;
-  totalAmount: string | number;
-  currency: string;
-  createdAt: string;
-  canDecide?: boolean;
-  independentApproverCount: number | null;
-}
-
-export interface PendingDistributionPage {
-  items: PendingDistributionItem[];
-  total: number;
-  page: number;
-  limit: number;
-}
-
-export const UNKNOWN_DISTRIBUTION_DECISION_INFO: DistributionDecisionInfo = {
-  independentApproverCount: null,
-  canDecide: false,
-  decidedByName: null,
-  decidedAt: null,
-  rejectionNote: null,
-  rejectionNoteRecorded: false,
-};
-
 export type ExpenseDistributionState =
-  | { kind: 'KNOWN'; approvalStatus: DistributionApprovalStatus; cancelled: boolean; decision: DistributionDecisionInfo }
+  | { kind: 'KNOWN'; approvalStatus: DistributionApprovalStatus; cancelled: boolean }
   | { kind: 'UNKNOWN' };
 
 const APPROVAL_STATUSES: ReadonlySet<string> = new Set(['PENDING_APPROVAL', 'APPROVED', 'REJECTED']);
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : undefined;
-}
-
-const text = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '' ? value.trim() : null);
-
-/** Satırdaki `distributionDecision` alanı. Alan yoksa (eski yanıt) ya da biçimi tanınmıyorsa bütün değerler bilinmiyor. */
-export function readDistributionDecisionInfo(row: unknown): DistributionDecisionInfo {
-  const d = record(record(row)?.distributionDecision);
-  if (!d) return UNKNOWN_DISTRIBUTION_DECISION_INFO;
-  const count = d.independentApproverCount;
-  const decidedAt = text(d.decidedAt);
-  return {
-    independentApproverCount: typeof count === 'number' && Number.isInteger(count) && count >= 0 ? count : null,
-    canDecide: d.canDecide === true,
-    decidedByName: text(d.decidedByName),
-    decidedAt: decidedAt !== null && Number.isFinite(Date.parse(decidedAt)) ? decidedAt : null,
-    rejectionNote: text(d.rejectionNote),
-    rejectionNoteRecorded: d.rejectionNoteRecorded === true,
-    ...(d.auditInfoUnavailable === true ? { auditInfoUnavailable: true as const } : {}),
-  };
 }
 
 /**
@@ -99,59 +31,25 @@ export function readDistributionState(row: unknown): ExpenseDistributionState {
   const status = r?.status;
   if (typeof approval !== 'string' || !APPROVAL_STATUSES.has(approval)) return { kind: 'UNKNOWN' };
   if (typeof status !== 'string' || status.trim() === '') return { kind: 'UNKNOWN' };
-  return {
-    kind: 'KNOWN',
-    approvalStatus: approval as DistributionApprovalStatus,
-    cancelled: status === 'CANCELLED',
-    decision: readDistributionDecisionInfo(r),
-  };
+  return { kind: 'KNOWN', approvalStatus: approval as DistributionApprovalStatus, cancelled: status === 'CANCELLED' };
 }
 
-type KnownDistributionState = Extract<ExpenseDistributionState, { kind: 'KNOWN' }>;
-
-/** Karar bekleyen ve iptal edilmemiş talep. */
-function isAwaitingDecision(state: ExpenseDistributionState | undefined): state is KnownDistributionState {
+/** Karar düğmeleri yalnız bekleyen ve iptal edilmemiş talepte sunulur. */
+export function canOfferDistributionDecision(state: ExpenseDistributionState | undefined): boolean {
   return state?.kind === 'KNOWN' && state.approvalStatus === 'PENDING_APPROVAL' && !state.cancelled;
 }
 
-/**
- * Karar düğmeleri yalnız bekleyen, iptal edilmemiş ve SUNUCUNUN "bu kullanıcı karar verebilir" dediği talepte sunulur
- * (FINAL R03 D06-3). Karar isteğini sunucu yine doğrular.
- */
-export function canOfferDistributionDecision(state: ExpenseDistributionState | undefined): boolean {
-  return isAwaitingDecision(state) && state.decision.canDecide;
-}
-
-/**
- * Kararı bekleyen talepte sunucu bağımsız onaycı sayısını SIFIR bildirdi. Sayı bilinmiyorsa (`null`: eski yanıt, alan
- * okunamadı) ya da durum bilinmiyorsa false: bilinmeyen, "onaycı yok" olarak gösterilmez.
- */
-export function hasNoIndependentDistributionApprover(state: ExpenseDistributionState | undefined): boolean {
-  return isAwaitingDecision(state) && state.decision.independentApproverCount === 0;
-}
-
-export const DISTRIBUTION_NO_APPROVER_TITLE = 'Uygun bağımsız onaycı yok';
-
-export const DISTRIBUTION_NO_APPROVER_EXPLANATION =
-  'Büroda bu talep için dağıtım kararı verebilecek, talebi oluşturan kişiden bağımsız bir büro ortağı (PARTNER) ya da onay yetkisi verilmiş avukat bulunmuyor. Karar verilemediği sürece bu talebe bağlı masraf iadesi satırı dağıtımda kesinleşemez: iade satırı yalnız dağıtım onayı verilmiş talebe bağlanabilir. Aynı nedenle bu masraf mahsup edilemez. Çözüm: büroya başka bir büro ortağı eklenmesi ya da bir avukata onay yetkisi verilmesi; bu kişi talebi oluşturandan farklı olmalı ve dosyanın masraflarını görebilmelidir.';
-
-/** Ret gerekçesi kayıtlı ama metni bu kullanıcıya gönderilmedi (FINAL R03 D06-2). */
-export const DISTRIBUTION_NOTE_RESTRICTED = 'kayıtlı; metni yalnız talebi oluşturan ve dağıtım kararı yetkisi olanlar görür.';
-
-/** Kısıtlı kurulum (FINAL R03 Y-38 eki). */
-export const DISTRIBUTION_NOTE_UNAVAILABLE = 'bu kurulumda okunamıyor.';
-
 export const DISTRIBUTION_STATUS_LABEL: Record<DistributionApprovalStatus, string> = {
-  PENDING_APPROVAL: 'Onay bekliyor: dağıtımda geri ödenmez, mahsup edilemez',
-  APPROVED: 'Onaylandı: dağıtımda geri ödemeye ve mahsuba uygun',
-  REJECTED: 'Reddedildi: dağıtımda geri ödemeye ve mahsuba alınmaz',
+  PENDING_APPROVAL: 'Onay bekliyor',
+  APPROVED: 'Onaylandı: dağıtımda geri ödemeye uygun',
+  REJECTED: 'Reddedildi: dağıtımda geri ödemeye alınmaz',
 };
 
 export const DISTRIBUTION_APPROVE_EXPLANATION =
-  'Onay, bu masrafın tahsilat dağıtımında büroya geri ödenebilecek ve müvekkil alacağından mahsup edilebilecek masraf sayılmasını sağlar. Ödeme ya da mahsup yapmaz, müvekkile bir şey göndermez ve talebi sonlandırmaz. Karar verildikten sonra bu ekrandan değiştirilemez.';
+  'Onay, bu masrafın tahsilat dağıtımında büroya geri ödenebilecek masraf sayılmasını sağlar. Ödeme yapmaz, müvekkile bir şey göndermez ve talebi sonlandırmaz. Karar verildikten sonra bu ekrandan değiştirilemez.';
 
 export const DISTRIBUTION_REJECT_EXPLANATION =
-  'Ret, bu masrafın tahsilat dağıtımında geri ödemeye alınmamasını ve mahsup edilememesini sağlar. Talebi iptal etmez; ödeme ya da müvekkile bildirim değildir. Karar verildikten sonra bu ekrandan değiştirilemez.';
+  'Ret, bu masrafın tahsilat dağıtımında geri ödemeye alınmamasını sağlar. Talebi iptal etmez; ödeme ya da müvekkile bildirim değildir. Karar verildikten sonra bu ekrandan değiştirilemez.';
 
 export const DISTRIBUTION_DECISION_FALLBACK = 'Dağıtım kararı kaydedilemedi.';
 

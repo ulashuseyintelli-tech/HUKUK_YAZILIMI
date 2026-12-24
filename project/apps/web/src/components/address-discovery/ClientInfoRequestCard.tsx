@@ -71,12 +71,9 @@ export function ClientInfoRequestActions({ request, onUpdate }: ClientInfoReques
       catch { if (active(key)) setMessage({ context: key, text: 'İşlem tamamlandı; liste yenilenemedi. Tekrar işlem yapmadan güncel kaydı kontrol edin.' }); }
     } catch (error: unknown) {
       if (!active(key)) return;
-      const body = typeof error === 'object' && error !== null && 'body' in error ? (error as { body?: { reasonCode?: string; message?: unknown } }).body : undefined;
-      // Kesin başarısızlıkta neden ve yapılacak iş sunucunun iletisindedir; `error.message` (iç ayrıntı taşıyabilir) gösterilmez.
-      const serverMessage = typeof body?.message === 'string' ? body.message.trim() : '';
+      const body = typeof error === 'object' && error !== null && 'body' in error ? (error as { body?: { reasonCode?: string } }).body : undefined;
       setMessage({ context: key, text: action !== 'REMIND' ? 'Durum güncellenemedi. Güncel yetki ve talep durumunu kontrol edin.'
-        : body?.reasonCode === 'CLIENT_INFO_REQUEST_EMAIL_FAILED' ? serverMessage || 'Hatırlatma gönderilemedi; hatırlatma kaydedilmedi.'
-        : body?.reasonCode === 'CLIENT_INFO_REQUEST_RECIPIENT_NOT_REGISTERED' ? 'Hatırlatma gönderilmedi: talebin alıcı adresi müvekkil kartında kayıtlı değil. Adresi müvekkil kartına ekleyin ya da kayıtlı adrese yeni talep gönderin.'
+        : body?.reasonCode === 'CLIENT_INFO_REQUEST_EMAIL_FAILED' ? 'Hatırlatma gönderilemedi; hatırlatma kaydedilmedi.'
           : 'Gönderim sonucu doğrulanamadı. Yeniden göndermeden önce mevcut sonucu kontrol edin.' });
     } finally { inFlight.current = false; if (active(key)) setBusy(null); }
   };

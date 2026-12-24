@@ -10,12 +10,6 @@ import {
   ClientFinancialDisclosureApprovalAuthorizationError,
   ClientFinancialDisclosureApprovalError,
 } from '../client-financial-disclosure-approval.contract';
-import {
-  CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_AUTHORIZATION_ERROR_CODES,
-  CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_INVARIANT_ERROR_CODES,
-  ClientFinancialDisclosurePublicationAuthorizationError,
-  ClientFinancialDisclosurePublicationError,
-} from '../client-financial-disclosure-publication.contract';
 import { ActionCode } from '../../policy-engine/types/action-code.enum';
 
 /**
@@ -29,8 +23,6 @@ const candidate = (over: Partial<{
   lawyerRank: string | null;
   canApproveOfficeActions: boolean | null;
   lawyer: null;
-  cardActive: boolean;
-  cardTenantId: string;
 }>) => ({
   id: 'u1',
   isActive: over.isActive ?? true,
@@ -39,8 +31,6 @@ const candidate = (over: Partial<{
     over.lawyer === null
       ? null
       : {
-          tenantId: over.cardTenantId ?? T,
-          isActive: over.cardActive ?? true,
           lawyerRank: over.lawyerRank === undefined ? 'LAWYER' : over.lawyerRank,
           canApproveOfficeActions: over.canApproveOfficeActions ?? false,
         },
@@ -93,14 +83,6 @@ describe('CLIENT-P2-U03-TRACK-B-I03 — approver eligibility (§41.3 canonical p
     expect(isDisclosureApproverEligible(undefined, T)).toBe(false);
   });
 
-  it('[P7b] Y-14: kartı pasif ya da başka büronun kartı olan hesap reddedilir (ortak, yönetici ve yetki verilmiş avukat)', () => {
-    for (const rank of [{ lawyerRank: 'PARTNER' }, { lawyerRank: 'MANAGER' }, { canApproveOfficeActions: true }]) {
-      expect(isDisclosureApproverEligible(candidate(rank), T)).toBe(true);
-      expect(isDisclosureApproverEligible(candidate({ ...rank, cardActive: false }), T)).toBe(false);
-      expect(isDisclosureApproverEligible(candidate({ ...rank, cardTenantId: 'tenant-2' }), T)).toBe(false);
-    }
-  });
-
   it('[P8] §41.3 SUPER_ADMIN bulgusu: UserRole HİÇ okunmaz — predikat yalnız Lawyer üzerinden çözer', () => {
     // Yeni role enum'u üretilmedi; UserRole.ADMIN finansal onaylayıcı SAYILMAZ.
     expect(Object.keys(DISCLOSURE_APPROVER_CANDIDATE_SELECT).sort()).toEqual([
@@ -120,7 +102,7 @@ describe('CLIENT-P2-U03-TRACK-B-I03 — sözleşme sınırları', () => {
     );
   });
 
-  it('[P10] yetkilendirme hataları 403, invariant hataları 409, bulunamayan sürüm 404 döner ve kod taşır', () => {
+  it('[P10] yetkilendirme hataları 403, invariant hataları 409 döner ve kod taşır', () => {
     for (const code of CLIENT_FINANCIAL_DISCLOSURE_APPROVAL_AUTHORIZATION_ERROR_CODES) {
       const err = new ClientFinancialDisclosureApprovalAuthorizationError(code);
       expect(err.getStatus()).toBe(403);
@@ -128,23 +110,8 @@ describe('CLIENT-P2-U03-TRACK-B-I03 — sözleşme sınırları', () => {
     }
     for (const code of CLIENT_FINANCIAL_DISCLOSURE_APPROVAL_INVARIANT_ERROR_CODES) {
       const err = new ClientFinancialDisclosureApprovalError(code);
-      // F09 K10: sürüm yok / başka büroda / görülemeyen dosyada → okuma uçlarıyla aynı 404; diğer bütün kodlar 409.
-      const status = code === 'DISCLOSURE_APPROVAL_VERSION_NOT_FOUND' ? 404 : 409;
-      expect(err.getStatus()).toBe(status);
-      expect(err.getResponse()).toMatchObject({ statusCode: status, code });
+      expect(err.getStatus()).toBe(409);
       expect(err.code).toBe(code);
-    }
-  });
-
-  it('[P10b] yayın hataları da aynı kurala uyar: yetki 403, bulunamayan sürüm 404, diğer invariant hataları 409', () => {
-    for (const code of CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_AUTHORIZATION_ERROR_CODES) {
-      expect(new ClientFinancialDisclosurePublicationAuthorizationError(code).getStatus()).toBe(403);
-    }
-    for (const code of CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_INVARIANT_ERROR_CODES) {
-      const err = new ClientFinancialDisclosurePublicationError(code);
-      const status = code === 'DISCLOSURE_PUBLICATION_VERSION_NOT_FOUND' ? 404 : 409;
-      expect(err.getStatus()).toBe(status);
-      expect(err.getResponse()).toMatchObject({ statusCode: status, code });
     }
   });
 

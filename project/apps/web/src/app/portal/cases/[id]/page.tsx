@@ -12,10 +12,25 @@ import { portalApiUrl } from "@/lib/config/portal-api-url";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { dueTypeLabel } from "@/lib/due-type-labels";
 import { debtorTypeLabel } from "@/lib/debtor-type-labels";
-// F09 R03 PR-5 (tercih 14): dosya durumu ve aşama sözlüğü tek kaynaktan gelir; kapanış türleri
-// müvekkile tek nötr "Kapandı" etiketiyle gösterilir, tanınmayan değer ham kod göstermez.
-import { portalCaseStatusLabel, portalWorkflowStageLabel } from "@/lib/portal-case-labels";
 
+
+const statusLabels: Record<string, string> = {
+  DERDEST: "Derdest",
+  ISLEMDE: "İşlemde",
+  DERKENAR: "Derkenar",
+  KAPALI: "Kapalı",
+  ARSIV: "Arşiv",
+};
+
+const stageLabels: Record<string, string> = {
+  INITIAL: "Başlangıç",
+  PAYMENT_ORDER: "Ödeme Emri",
+  WAITING_RESPONSE: "Yanıt Bekleniyor",
+  OBJECTION: "İtiraz",
+  SEIZURE: "Haciz",
+  SALE: "Satış",
+  COMPLETED: "Tamamlandı",
+};
 
 // CLIENT-P2-U03-TRACK-A-I01: DebtorRole canonical 12 değer (schema.prisma) — exhaustive.
 // Beklenmeyen/gelecekteki bir değer ham enum token'ı göstermeden nötr fallback'e düşer.
@@ -254,7 +269,7 @@ export default function PortalCaseDetailPage() {
             ? "bg-green-100 text-green-700" 
             : "bg-gray-100 text-gray-700"
         }`}>
-          {portalCaseStatusLabel(caseData.caseStatus)}
+          {statusLabels[caseData.caseStatus] || caseData.caseStatus}
         </span>
       </div>
 
@@ -304,7 +319,7 @@ export default function PortalCaseDetailPage() {
             </div>
             <div>
               <p className="text-sm text-gray-500">Aşama</p>
-              <p className="text-xl font-bold">{portalWorkflowStageLabel(caseData.workflowStage)}</p>
+              <p className="text-xl font-bold">{stageLabels[caseData.workflowStage] || "-"}</p>
             </div>
           </div>
         </div>

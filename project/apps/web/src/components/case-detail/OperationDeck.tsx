@@ -1,22 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CASE_TASK_DECK_TYPE } from "@/lib/case-task-deck";
 import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
 import { collectionFinanceTotalCurrencies, splitCollectionFinanceTotals } from "@/lib/collection-allocation-hold";
 import { resolveFinanceSourceView, type FinanceSourceStatus } from "@/lib/operation-deck-finance-sources";
 import { recordCurrencySuffix } from "@/lib/record-currency-display";
 import { FinanceSourceListNotice, FinanceSourceRefreshNote } from "./FinanceSourceNotice";
 import { ExpenseDistributionDecisionRow, useExpenseDistributionDecisions } from "@/components/expense/ExpenseDistributionDecision";
-import { AutomaticExpenseSetNotice } from "@/components/expense/AutomaticExpenseSetNotice";
-import { ReimbursableExpenseSelect } from "@/components/expense/ReimbursableExpenseSelect";
 import { ExpenseSendAction } from '@/components/expense/ExpenseSendAction';
-import { ExpenseOverdueAction } from '@/components/expense/ExpenseOverdueAction';
 import { ExpenseCancelAction } from '@/components/expense/ExpenseCancelAction';
 import { ExpensePaymentReversalAction } from '@/components/expense/ExpensePaymentReversalAction';
 import { ExpensePaymentAction } from '@/components/expense/ExpensePaymentAction';
-import { ExpenseRequestRow } from '@/components/expense/ExpenseRequestRow';
-import { expenseCardTotals, formatExpenseAmount, type ExpenseLastEmailAttempt } from '@/lib/expense-status-badge';
 import { CaseFinanceCard, type CaseFinanceCardsContext } from '@/components/expense/CaseFinanceCard';
 import {
   FileText, ListTodo, Receipt, Database, FolderOpen, MessageSquare,
@@ -78,8 +72,6 @@ interface DispositionPostingLineInput {
   amount: string | number;
   caseClientId?: string | null;
   note?: string;
-  /** F06 R03 PR-4 — yalnız masraf iadesi / masraf mahsubu satırında: bağlanan onaylı masraf talebi. */
-  expenseRequestId?: string;
 }
 
 interface DispositionPostingRecord {
@@ -132,9 +124,6 @@ interface DistributionDecisionLineState {
   // FAZ-2 — backend provenance (yalnız recommend()'den prefill edilen satırlarda dolu; FE hesaplamaz).
   origin?: "FEE_MANUAL" | "FEE_AGREEMENT" | "CLIENT_PAYABLE_RESIDUAL";
   feeAgreementId?: string;
-  // F06 R03 PR-4 — iade satırına bağlanan masraf talebi ve sunucunun bildirdiği kalanı (FE hesaplamaz).
-  expenseRequestId?: string;
-  expenseRemaining?: string;
 }
 
 // Eski Note tipi (geriye uyumluluk)
@@ -157,8 +146,6 @@ interface Task {
   priority?: "HIGH" | "MEDIUM" | "LOW";
   /** F03-B2: kaynağın kendi öncelik adı (Task satırı: Acil / Yüksek / Orta / Düşük). Verilmezse üç kademeli varsayılan ad yazılır. */
   priorityLabel?: string;
-  assigneeLabel?: string;
-  canCancel?: boolean;
   /** Doluysa satırda tamamlama eylemi sunulmaz; bu metin gösterilir (F03-C: kontrolde bekleyen görev). */
   passiveText?: string;
   category?: "SONRAKI_HAMLE" | "SURE_BAGLI" | "RISK";
@@ -181,18 +168,6 @@ interface FinanceItem {
   hasPaymentHistory?: boolean;
   remainingAmount?: number;
   items?: Array<{ code: string; label: string; suggestedAmount?: number; finalAmount: number; wasOverridden?: boolean }>;
-  // F07 R03 PR-5 (yalnız MASRAF_TALEP; sunucunun okuma anında verdiği alanlar — bkz. components/expense/ExpenseRequestRow.tsx)
-  remaining?: string;
-  remainingNeedsReview?: boolean;
-  reservedForDistribution?: string;
-  distributionBlocked?: boolean;
-  dueDate?: string | null;
-  pastDue?: boolean;
-  hasSendEvidence?: boolean;
-  lastEmailAttempt?: ExpenseLastEmailAttempt | null;
-  auditInfoUnavailable?: boolean;
-  reminderCount?: number;
-  lastReminderAt?: string | null;
 }
 
 interface UyapQuery {
@@ -308,7 +283,6 @@ interface OperationDeckProps {
   onAddIcraNote?: () => void;
   onAddClientRequest?: (type: ClientRequest['type']) => void;
   onCompleteRequest?: (requestId: string) => void;
-  caseTasksUnavailable?: boolean;
   onAddTask?: () => void;
   onOpenChat?: () => void;
   onTaskAction?: (taskId: string, action: "complete" | "cancel") => void;
@@ -396,10 +370,6 @@ const clientAttributedDistributionTypes = new Set<DispositionPostingLineType>([
 
 const isClientAttributedDistributionType = (type: DispositionPostingLineType) =>
   clientAttributedDistributionTypes.has(type);
-
-/** F06 R03 PR-4 — onaylı masraf talebine bağlanması zorunlu satır türleri. */
-const isExpenseReimbursementDistributionType = (type: DispositionPostingLineType) =>
-  type === "CLIENT_EXPENSE_REIMBURSEMENT" || type === "FIRM_EXPENSE_REIMBURSEMENT";
 
 const parseAmountCents = (value: string | number | null | undefined) => {
   if (value === null || value === undefined || value === "") return 0;
@@ -514,7 +484,6 @@ export function OperationDeck({
   onAddIcraNote,
   onAddClientRequest,
   onCompleteRequest,
-  caseTasksUnavailable,
   onAddTask,
   onOpenChat,
   onTaskAction,
@@ -728,36 +697,13 @@ export function OperationDeck({
     resetRecommendationState();
   };
 
-  /** Dağıtımın kendi alacaklısı (tek alacaklı kapsamı); çoklu alacaklıda boş. Sunucudaki kuralla aynı. */
-  const getSingleCreditorId = () => {
-    const disposition = distributionModalRecord?.disposition;
-    return String(disposition?.beneficiaryScope || "").toUpperCase() === "SINGLE_CASE_CLIENT" ? disposition?.caseClientId || "" : "";
-  };
-
-  const hasMultipleCreditors = () =>
-    eligibleClientsForDisposition.length > 1 ||
-    String(distributionModalRecord?.disposition?.beneficiaryScope || "").toUpperCase().includes("CLUSTER");
-
-  /**
-   * Satır alacaklı taşır mı? Müvekkile atfedilen satırlar her zaman; büro (firma) masraf mahsubu yalnız çoklu alacaklıda
-   * (FINAL R01 D05-1: sunucu alacaklısız büro satırını EXPENSE_REIMBURSEMENT_CREDITOR_REQUIRED ile reddeder).
-   */
-  const lineCarriesCreditor = (type: DispositionPostingLineType) =>
-    isClientAttributedDistributionType(type) ||
-    (isExpenseReimbursementDistributionType(type) && hasMultipleCreditors() && !getSingleCreditorId());
-
   const updateDistributionLine = (lineId: string, updates: Partial<DistributionDecisionLineState>) => {
     setDistributionLines((lines) =>
       lines.map((line) => {
         if (line.id !== lineId) return line;
         const nextLine = { ...line, ...updates };
-        if (updates.type && !lineCarriesCreditor(updates.type)) {
+        if (updates.type && !isClientAttributedDistributionType(updates.type)) {
           nextLine.caseClientId = "";
-        }
-        // F06 R03 PR-4: tür ya da alacaklı değişince masraf talebi seçimi temizlenir (aday listesi değişir).
-        if (nextLine.type !== line.type || nextLine.caseClientId !== line.caseClientId) {
-          nextLine.expenseRequestId = undefined;
-          nextLine.expenseRemaining = undefined;
         }
         return nextLine;
       }),
@@ -788,11 +734,6 @@ export function OperationDeck({
     setDistributionSubmitError(null);
   };
 
-  // F06 R03 PR-4 — iade satırının ETKİN alacaklısı (sunucudaki kuralla aynı): tek alacaklı kapsamında dağıtımın alacaklısı;
-  // değilse satırın alacaklısı (büro satırı dahil; FINAL R01 D05-1).
-  const getReimbursementCreditorId = (line: DistributionDecisionLineState) =>
-    getSingleCreditorId() || (lineCarriesCreditor(line.type) ? line.caseClientId : "");
-
   const getDistributionValidationMessage = () => {
     const disposition = distributionModalRecord?.disposition;
     if (!distributionModalRecord || !disposition) return "Dağıtım kaydı bulunamadı.";
@@ -805,7 +746,9 @@ export function OperationDeck({
     if (!Number.isFinite(targetCents) || targetCents <= 0) return "Dağıtım tutarı geçerli değil.";
     if (distributionLines.length === 0) return "En az bir dağıtım satırı gerekir.";
 
-    const requiresClientSelection = hasMultipleCreditors();
+    const requiresClientSelection =
+      eligibleClientsForDisposition.length > 1 ||
+      String(disposition.beneficiaryScope || "").toUpperCase().includes("CLUSTER");
 
     for (const line of distributionLines) {
       const lineAmountCents = parseAmountCents(line.amount);
@@ -814,24 +757,6 @@ export function OperationDeck({
       }
       if (requiresClientSelection && isClientAttributedDistributionType(line.type) && !line.caseClientId) {
         return "Müvekkil payı ve müvekkil masraf iadesi için alacaklı seçimi zorunlu.";
-      }
-      if (line.type === "FIRM_EXPENSE_REIMBURSEMENT" && lineCarriesCreditor(line.type) && !line.caseClientId) {
-        return "Çok alacaklı dosyada firma masraf mahsubu satırı için alacaklı seçimi zorunlu.";
-      }
-      if (isExpenseReimbursementDistributionType(line.type) && !line.expenseRequestId) {
-        return "Masraf iadesi ve masraf mahsubu satırında masraf talebi seçimi zorunlu.";
-      }
-    }
-
-    // Aynı talebe bağlanan satırların toplamı talebin kalanını aşamaz (kalan sunucudan gelir; otorite yine sunucudur).
-    const reimbursementLines = distributionLines.filter((line) => isExpenseReimbursementDistributionType(line.type) && line.expenseRequestId);
-    for (const line of reimbursementLines) {
-      const requestedCents = reimbursementLines
-        .filter((other) => other.expenseRequestId === line.expenseRequestId)
-        .reduce((sum, other) => sum + parseAmountCents(other.amount), 0);
-      const remainingCents = parseAmountCents(line.expenseRemaining);
-      if (!Number.isFinite(remainingCents) || requestedCents > remainingCents) {
-        return "Masraf iadesi tutarı seçilen masraf talebinin kalanını aşamaz.";
       }
     }
 
@@ -856,14 +781,11 @@ export function OperationDeck({
         type: line.type,
         amount: formatAmountInput(parseAmountCents(line.amount)),
       };
-      if (lineCarriesCreditor(line.type) && line.caseClientId) {
+      if (isClientAttributedDistributionType(line.type) && line.caseClientId) {
         payloadLine.caseClientId = line.caseClientId;
       }
       if (line.note.trim()) {
         payloadLine.note = line.note.trim();
-      }
-      if (isExpenseReimbursementDistributionType(line.type) && line.expenseRequestId) {
-        payloadLine.expenseRequestId = line.expenseRequestId;
       }
       return payloadLine;
     });
@@ -1055,7 +977,6 @@ export function OperationDeck({
   const collectionsView = resolveFinanceSourceView(collectionsSource);
   const expenseRequestsView = resolveFinanceSourceView(expenseRequestsSource);
   const expenseRequestItems = expenseRequestsView.hasData ? financeItems.filter(f => f.type === "MASRAF_TALEP") : [];
-  const expenseRequestTotals = expenseCardTotals(expenseRequestItems, confirmedExpenseCancellations.caseId === caseId ? confirmedExpenseCancellations.ids : []);
   // D4: masraf dağıtım uygunluğu durumu ve kararı. Durum yalnız Finans sekmesi açıkken ve bölümde talep varken okunur
   // (GET /expense-requests/by-case/:caseId); bölümün satır kaynağı (three-view) bu alanı taşımaz. Sekme her açıldığında
   // durum yeniden okunur.
@@ -1178,11 +1099,6 @@ export function OperationDeck({
                       <div key={task.id} className="flex items-center justify-between p-2 rounded border border-slate-200 bg-white">
                         <div>
                           <p className="text-sm text-slate-700">{task.title}</p>
-                          {task.taskType === CASE_TASK_DECK_TYPE && task.assigneeLabel && (
-                            <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">
-                              <User aria-hidden="true" className="h-3 w-3" /> {task.assigneeLabel}
-                            </p>
-                          )}
                           {task.dueDate && (
                             <p className="text-xs text-slate-400 flex items-center gap-1 mt-0.5">
                               <Calendar className="w-3 h-3" /> {formatDate(task.dueDate)}
@@ -1222,17 +1138,6 @@ export function OperationDeck({
                               <Check aria-hidden="true" className="w-4 h-4 text-emerald-600" />
                             </button>
                           )}
-                          {task.taskType === CASE_TASK_DECK_TYPE && task.canCancel && onTaskAction && (
-                            <button
-                              type="button"
-                              onClick={() => onTaskAction(task.id, "cancel")}
-                              aria-label={`Görevi iptal et: ${task.title}`}
-                              title="Görevi iptal et"
-                              className="rounded p-1 hover:bg-red-100"
-                            >
-                              <X aria-hidden="true" className="h-4 w-4 text-red-600" />
-                            </button>
-                          )}
                         </div>
                       </div>
                     ))}
@@ -1262,7 +1167,7 @@ export function OperationDeck({
               )}
 
               {/* Boş durum */}
-              {!caseTasksUnavailable && tasks.filter(t => t.status === "BEKLIYOR").length === 0 && (
+              {tasks.filter(t => t.status === "BEKLIYOR").length === 0 && (
                 <div className="text-center py-6 text-slate-400">
                   <ListTodo className="w-8 h-8 mx-auto mb-2 opacity-50" />
                   <p className="text-sm">Bekleyen iş yok</p>
@@ -1391,18 +1296,11 @@ export function OperationDeck({
                 ) : (
                 <div className="p-3 rounded-lg bg-amber-50 border border-amber-200">
                   <p className="text-[10px] text-amber-600 uppercase tracking-wide">Masraf Talebi</p>
-                  {/* Toplam para birimi başına ayrı yazılır; iptal edilmiş talep toplama girmez (F07 R03 PR-5). */}
-                  {expenseRequestTotals.length <= 1 ? (
-                    <p className="text-lg font-bold text-amber-700" data-testid="finance-expense-request-total">
-                      {formatExpenseAmount(expenseRequestTotals[0]?.total ?? 0, expenseRequestTotals[0]?.currency)}
-                    </p>
-                  ) : (
-                    <div className="font-bold text-amber-700" data-testid="finance-expense-request-total">
-                      {expenseRequestTotals.map(line => <p key={line.currency} className="text-sm">{formatExpenseAmount(line.total, line.currency)}</p>)}
-                    </div>
-                  )}
-                  <p className="text-[9px] text-amber-500" data-testid="finance-expense-request-paid">
-                    Ödenen: {expenseRequestTotals.length === 0 ? formatTL(0) : expenseRequestTotals.map(line => formatExpenseAmount(line.paid, line.currency)).join(" · ")}
+                  <p className="text-lg font-bold text-amber-700" data-testid="finance-expense-request-total">
+                    {formatTL(expenseRequestItems.reduce((s, f) => s + f.amount, 0))}
+                  </p>
+                  <p className="text-[9px] text-amber-500">
+                    Ödenen: {formatTL(expenseRequestItems.reduce((s, f) => s + (f.paidAmount || 0), 0))}
                   </p>
                   <FinanceSourceRefreshNote view={expenseRequestsView} testId="finance-expense-request-refresh" />
                 </div>
@@ -1429,9 +1327,6 @@ export function OperationDeck({
                 </div>}
               </div>
 
-              {/* F06: oluşmamış otomatik masraf setleri ve nedeni (sunucu kararı); hedef seçilerek buradan oluşturulur */}
-              {caseId && <AutomaticExpenseSetNotice caseId={caseId} onCreated={onRetryExpenseRequests} />}
-
               {/* Masraf Talepleri (Expense Requests): kaynak okunmadıkça bölüm "talep yok" gibi gizlenmez, durumu yazılır */}
               {(expenseRequestItems.length > 0 || expenseRequestsView.status !== "READY") && (
                 <div>
@@ -1442,21 +1337,59 @@ export function OperationDeck({
                   <div className="space-y-2 max-h-[360px] overflow-y-auto">
                     {expenseRequestItems.map(item => {
                       const rowStatus = confirmedExpenseCancellations.caseId === caseId && confirmedExpenseCancellations.ids.includes(item.id) ? 'CANCELLED' : item.status;
-                      return <ExpenseRequestRow key={`${caseId}:${item.id}`} item={item} status={rowStatus}>
+                      return <div key={`${caseId}:${item.id}`} className={`p-3 rounded-lg border ${
+                        rowStatus === 'PAID' ? 'border-emerald-200 bg-emerald-50/50' :
+                        rowStatus === 'PARTIAL' ? 'border-amber-200 bg-amber-50/50' :
+                        'border-slate-200 bg-white'
+                      }`}>
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-sm font-medium text-slate-700">{item.description}</span>
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-medium ${
+                            rowStatus === 'PAID' ? 'bg-emerald-100 text-emerald-700' :
+                            rowStatus === 'PARTIAL' ? 'bg-amber-100 text-amber-700' :
+                            'bg-slate-100 text-slate-600'
+                          }`}>
+                            {rowStatus === 'PAID' ? 'Ödendi' : rowStatus === 'PARTIAL' ? 'Kısmi' : rowStatus === 'CANCELLED' ? 'İptal Edildi' : 'Bekliyor'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-slate-500">{formatDate(item.date)}</span>
+                          <div className="text-right">
+                            <span className="font-semibold text-slate-700">{formatTL(item.amount)}</span>
+                            {item.paidAmount !== undefined && item.paidAmount > 0 && item.paidAmount < item.amount && (
+                              <span className="text-emerald-600 ml-2">({formatTL(item.paidAmount)} ödendi)</span>
+                            )}
+                          </div>
+                        </div>
+                        {/* Kalem detayları */}
+                        {item.items && item.items.length > 0 && (
+                          <div className="mt-2 pt-2 border-t border-slate-100">
+                            <div className="space-y-1">
+                              {item.items.slice(0, 3).map((subItem, idx) => (
+                                <div key={idx} className="flex justify-between text-[10px] text-slate-500">
+                                  <span>{subItem.label}</span>
+                                  <span>{formatTL(subItem.finalAmount)}</span>
+                                </div>
+                              ))}
+                              {item.items.length > 3 && (
+                                <p className="text-[10px] text-slate-400 italic">+{item.items.length - 3} kalem daha</p>
+                              )}
+                            </div>
+                          </div>
+                        )}
                         {/* D4: dağıtım uygunluğu durumu ve kararı (ödeme / müvekkile gönderim / finalize DEĞİL) */}
                         {caseId && (
                           <ExpenseDistributionDecisionRow expenseId={item.id} decisions={expenseDistributionDecisions} />
                         )}
-                        {caseId && <ExpenseSendAction expenseId={item.id} status={rowStatus} lastSendUncertain={item.lastEmailAttempt?.result === 'UNCERTAIN'} onSent={onRetryExpenseRequests} />}
-                        {caseId && canCancelExpenseRequests && <ExpenseOverdueAction expenseId={item.id} status={rowStatus} pastDue={item.pastDue} hasSendEvidence={item.hasSendEvidence} onMarked={onRetryExpenseRequests} />}
-                        {caseId && financeCardsContext && rowStatus !== 'RECEIVED' && <ExpensePaymentAction expenseId={item.id} caseId={caseId} status={rowStatus ?? ''} onRecorded={onRetryExpenseRequests} />}
+                        {caseId && <ExpenseSendAction expenseId={item.id} status={rowStatus} />}
+                        {caseId && financeCardsContext && <ExpensePaymentAction expenseId={item.id} caseId={caseId} status={rowStatus ?? ''} onRecorded={onRetryExpenseRequests} />}
                         {caseId && item.hasPaymentHistory === true && <ExpensePaymentReversalAction expenseId={item.id} caseId={caseId} onReversed={onRetryExpenseRequests} />}
                         {caseId && canCancelExpenseRequests && <ExpenseCancelAction expenseId={item.id} status={rowStatus}
                           paidAmount={item.paidAmount} hasPaymentHistory={item.hasPaymentHistory} onCancelled={() => {
                             setConfirmedExpenseCancellations(previous => ({ caseId, ids: previous.caseId === caseId ? [...new Set([...previous.ids, item.id])] : [item.id] }));
                             onRetryExpenseRequests?.();
                           }} />}
-                      </ExpenseRequestRow>;
+                      </div>;
                     })}
                   </div>
                   )}
@@ -2157,7 +2090,7 @@ export function OperationDeck({
 
               <div className="space-y-3">
                 {distributionLines.map((line, index) => {
-                  const requiresClientField = lineCarriesCreditor(line.type);
+                  const requiresClientField = isClientAttributedDistributionType(line.type);
 
                   return (
                     <div key={line.id} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -2238,19 +2171,6 @@ export function OperationDeck({
                           </div>
                         )}
                       </div>
-
-                      {isExpenseReimbursementDistributionType(line.type) && (
-                        <ReimbursableExpenseSelect
-                          caseId={caseId}
-                          currency={activeDistributionCurrency}
-                          caseClientId={getReimbursementCreditorId(line)}
-                          creditorRequired={requiresClientField}
-                          value={line.expenseRequestId ?? ""}
-                          onChange={(expenseRequestId, candidate) =>
-                            updateDistributionLine(line.id, { expenseRequestId: expenseRequestId || undefined, expenseRemaining: candidate?.remaining })
-                          }
-                        />
-                      )}
 
                       <label className="mt-3 block text-xs font-medium text-slate-600">
                         Not

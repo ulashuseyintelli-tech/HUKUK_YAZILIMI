@@ -13,10 +13,6 @@ import { isValidTckn } from './identity-validation.util';
  *
  * BİLİNEN SINIR (F02 karar listesi K-A1): kartsız hesabın aday kümesi BOŞTUR → kartsız talep eden ile aynı
  * kişinin kartlı hesabı ayrı kişi gibi görünür. Bu yüklem kimlik kanıtı ÜRETMEZ; mevcut kanıtı tüketir.
- * FINAL R03 / B03-b: genel onay motoru bu boşluğu artık KULLANMAZ — tek kanıtlı kişi anahtarı olmayan tarafın talebi
- * karara kapalıdır (`findUnresolvedApprovalParties`; ekranın kullandığı kuralla aynı). Sınır yalnız kendi karar yolu
- * olan akışlarda sürer (K-30; k30-unlinked-second-account spec'i ölçer): mali bildirim onayı (bayrak
- * `OFFICE_APPROVAL_IDENTITY_PROOF_REQUIRED` kapalıyken), masraf dağıtım kararı ve görev kontrolü (bayraktan bağımsız).
  *
  * Sorgular SIRALIDIR: interaktif transaction istemcisi eşzamanlı sorgu çalıştırmaz.
  */
@@ -34,14 +30,6 @@ export async function resolveApprovalIdentityCandidates(
       staffMember: { select: { tenantId: true, tckn: true } },
     },
   });
-  return approvalIdentityCandidates(user, tenantId);
-}
-
-/** Tek hesap ve toplu onay kutusu okumasının ortak kimlik doğrulaması. */
-export function approvalIdentityCandidates(
-  user: { lawyer: { tenantId: string; tckn: string | null } | null; staffMember: { tenantId: string; tckn: string | null } | null } | null,
-  tenantId: string,
-): Set<string> {
   const candidates = new Set<string>();
   if (user?.lawyer && user.lawyer.tenantId === tenantId && isValidTckn(user.lawyer.tckn)) {
     candidates.add(String(user.lawyer.tckn).replace(/\D/g, ''));
@@ -50,33 +38,6 @@ export function approvalIdentityCandidates(
     candidates.add(String(user.staffMember.tckn).replace(/\D/g, ''));
   }
   return candidates;
-}
-
-/**
- * Hesabın TEK kanıtlı kişi anahtarı: aynı büro + kartlarında TAM BİR geçerli TCKN. Kart yok, geçerli TCKN yok ya da iki
- * kartta farklı TCKN → null (kişi kanıtsız). Ekran bilgisi (sayım, `canDecide`) ve karar AYNI kuralı kullanır (B03-b).
- */
-export function provenApprovalPersonKey(
-  user: (Parameters<typeof approvalIdentityCandidates>[0] & { tenantId: string | null }) | null,
-  tenantId: string,
-): string | null {
-  if (!user || user.tenantId !== tenantId) return null;
-  const keys = approvalIdentityCandidates(user, tenantId);
-  return keys.size === 1 ? [...keys][0] : null;
-}
-
-/**
- * FINAL R03 / B03-c (owner kararı: "Sayılmasın") — onay yetkisi veren avukat kartı aynı büronun ETKİN kartıdır.
- * Hesabı etkin olsa bile kartı pasif ya da başka büronun kartı olan kişi onaycı SAYILMAZ: onay kutusu, sayım, karar,
- * mali karar ve kesinleştirme bu TEK yüklemi kullanır. `isActive` tipte ZORUNLUDUR: alanı okumayan çağıran
- * derlenmez, böylece sayım ile karar ayrışamaz. `tenantId` okunmamışsa yalnız büro denetimi atlanır, yeni yetki doğmaz.
- * Y-14: mali bildirimin kendi karar ve yayın yolu da (`isDisclosureApproverEligible`) bu yüklemi kullanır; istisna yoktur.
- */
-export function isUsableApproverCard<T extends { tenantId?: string | null; isActive: boolean }>(
-  card: T | null | undefined,
-  tenantId: string,
-): card is T {
-  return !!card && card.isActive !== false && (!card.tenantId || card.tenantId === tenantId);
 }
 
 /** Aynı hesap ya da aynı tenant'ta geçerli TCKN kesişimi → aynı kişi. */
@@ -112,7 +73,6 @@ export const APPROVAL_IDENTITY_UNPROVEN = 'APPROVAL_IDENTITY_UNPROVEN';
  * Öz-onaya DUYARLI türler (owner karar listesi K-A1-sınır): COLLECTION_VOID, FINANCIAL_CASE_CLOSE,
  * CLAIM_ITEM_HIGH_IMPACT_CHANGE ve FD onayı. Değerler enum/sabitlerle BİREBİR aynıdır (saf spec drift'i yakalar);
  * policy-engine ya da collection modülüne import bağımlılığı bilinçli olarak kurulmaz.
- * B03-b'den sonra genel onay motoru kanıtı türden ve bayraktan BAĞIMSIZ ister; bayrak yalnız FD onayını etkiler.
  */
 export const APPROVAL_IDENTITY_PROOF_SENSITIVE_ACTION_CODES: ReadonlySet<string> = new Set([
   'COLLECTION_VOID',
@@ -121,7 +81,7 @@ export const APPROVAL_IDENTITY_PROOF_SENSITIVE_ACTION_CODES: ReadonlySet<string>
   'CLIENT_FINANCIAL_DISCLOSURE_APPROVE',
 ]);
 
-export type ApprovalIdentityParty = 'REQUESTER' | 'APPROVER' | 'OFFICE_APPROVER' | 'CONTENT_APPROVER' | 'EXPENSE_CREATOR';
+export type ApprovalIdentityParty = 'REQUESTER' | 'APPROVER' | 'OFFICE_APPROVER' | 'CONTENT_APPROVER';
 
 export function isApprovalIdentityProofRequired(env: NodeJS.ProcessEnv = process.env): boolean {
   return env[APPROVAL_IDENTITY_PROOF_FLAG]?.toLowerCase() === 'true';
@@ -148,85 +108,15 @@ export async function findUnprovenApprovalIdentities(
   return unproven;
 }
 
-/**
- * FINAL R03 / B03-b (owner kararı B: "karar okumaya hizalanır") — genel onay motorunda TEK kanıtlı kişi anahtarı olmayan
- * taraflar. Bayraktan ve işlem türünden BAĞIMSIZDIR; kural ekranın kullandığıyla aynıdır (`provenApprovalPersonKey`).
- * Çağıran boş olmayan sonucu 403'e çevirir: talep açık kalır, kart bağlanınca kendiliğinden karara açılır.
- * Sorgular SIRALIDIR (interaktif transaction istemcisi).
- */
-export async function findUnresolvedApprovalParties(
-  db: ApprovalIdentityDb,
-  tenantId: string,
-  parties: ReadonlyArray<{ party: ApprovalIdentityParty; userId: string }>,
-): Promise<ApprovalIdentityParty[]> {
-  const unproven: ApprovalIdentityParty[] = [];
-  for (const { party, userId } of parties) {
-    const user = await db.user.findUnique({
-      where: { id: userId },
-      select: {
-        tenantId: true,
-        lawyer: { select: { tenantId: true, tckn: true } },
-        staffMember: { select: { tenantId: true, tckn: true } },
-      },
-    });
-    if (!provenApprovalPersonKey(user, tenantId)) unproven.push(party);
-  }
-  return unproven;
-}
-
 const PARTY_LABEL: Record<ApprovalIdentityParty, string> = {
   REQUESTER: 'talep edenin',
   APPROVER: 'karar verenin',
   OFFICE_APPROVER: 'ofis onaylayıcısının',
   CONTENT_APPROVER: 'içerik onaylayıcısının',
-  EXPENSE_CREATOR: 'masrafı oluşturanın',
 };
 
-/** Onaylayanın gördüğü uyarı (owner: "talep edenin kişi kartı yok — kart bağlayın"): neden + yapılacak iş. Kişisel veri içermez. */
+/** Onaylayanın gördüğü uyarı (owner: "talep edenin kişi kartı yok — kart bağlayın"). Kişisel veri içermez. */
 export function approvalIdentityUnprovenMessage(unproven: ReadonlyArray<ApprovalIdentityParty>): string {
   const who = unproven.map((p) => PARTY_LABEL[p]).join(' ve ');
-  return `Kişi kimliği kanıtlanamadı: ${who} kişi kartı ya da kartında tek ve geçerli TCKN yok. `
-    + 'ADMIN hesabıyla Büro Ayarları ekranında giriş hesabına kart bağlayın ve TCKN alanını doldurun, sonra yeniden deneyin.';
-}
-
-/** Toplu okuma için kişi bağı. Kimlik değerleri bu fonksiyon dışına verilmez. */
-export async function readApprovalPeople(db: Prisma.TransactionClient, tenantId: string, related: Set<string>) {
-  const users = await db.user.findMany({
-    where: { tenantId, OR: [{ id: { in: [...related] } }, { isActive: true, lawyer: { tenantId, isActive: true } }] },
-    select: {
-      id: true, tenantId: true, role: true, isActive: true,
-      lawyer: { select: { tenantId: true, isActive: true, tckn: true, lawyerRank: true, canApproveOfficeActions: true } },
-      staffMember: { select: { tenantId: true, tckn: true } },
-    },
-  });
-  const identities = new Map(users.map(user => [user.id, provenApprovalPersonKey(user, tenantId)]));
-  const candidates = users.filter(u => u.isActive && u.tenantId === tenantId && !u.staffMember &&
-    u.lawyer?.tenantId === tenantId && u.lawyer.isActive && identities.get(u.id));
-
-  const persons = new Map([...new Set(identities.values())].map((key, index) => [key, index]));
-  return {
-    /**
-     * Hesabın tek kanıtlı kişi anahtarı var mı. `independent()` boş listesinin iki anlamını ayırır: talep edenin (ya da
-     * dışlananın) anahtarı yoksa "ondan bağımsız" kişi SAYILAMAZ; anahtar varsa boş liste gerçekten sıfır kişidir.
-     * Yalnız bilgidir; yetki üretmez.
-     */
-    proven(userId: string) {
-      return !!identities.get(userId);
-    },
-    independent(requesterId: string, excludedId?: string) {
-      const requester = identities.get(requesterId);
-      const excluded = excludedId && identities.get(excludedId);
-      if (!requester || (excludedId && !excluded)) return [];
-      return candidates.flatMap(u => {
-        const key = identities.get(u.id);
-        if (!key || key === requester || key === excluded) return [];
-        const { id, role, isActive, tenantId, lawyer } = u;
-        return [{
-          id, role, isActive, tenantId, staffMember: null,
-          lawyer: lawyer && { isActive: lawyer.isActive, lawyerRank: lawyer.lawyerRank, canApproveOfficeActions: lawyer.canApproveOfficeActions },
-          person: persons.get(key)!,
-        }];
-      });
-    },
-  };
+  return `Kişi kimliği kanıtlanamadı: ${who} kişi kartı (geçerli TCKN) yok — kart bağlayın.`;
 }

@@ -33,7 +33,6 @@ const mockPrisma: any = {
   balanceLedger: { aggregate: jest.fn(), findMany: jest.fn(), groupBy: jest.fn() },
   expenseRequest: { findMany: jest.fn(), groupBy: jest.fn() },
   expensePayment: { findMany: jest.fn(), aggregate: jest.fn() },
-  expensePaymentReversal: { findMany: jest.fn(), aggregate: jest.fn() },
   collectionDisposition: { findMany: jest.fn(), groupBy: jest.fn() },
   collectionDispositionLine: { findMany: jest.fn(), aggregate: jest.fn() },
   ledgerAllocation: { findMany: jest.fn() },
@@ -63,8 +62,6 @@ function resetMocks() {
   mockPrisma.expenseRequest.groupBy.mockResolvedValue([grp('TRY')]);
   mockPrisma.expensePayment.findMany.mockResolvedValue([]);
   mockPrisma.expensePayment.aggregate.mockResolvedValue({ _sum: { amount: null } });
-  mockPrisma.expensePaymentReversal.findMany.mockResolvedValue([]);
-  mockPrisma.expensePaymentReversal.aggregate.mockResolvedValue({ _sum: { amount: null } });
   mockPrisma.collectionDisposition.findMany.mockResolvedValue([]);
   mockPrisma.collectionDisposition.groupBy.mockResolvedValue([grp('TRY')]);
   mockPrisma.collectionDispositionLine.findMany.mockResolvedValue([]);

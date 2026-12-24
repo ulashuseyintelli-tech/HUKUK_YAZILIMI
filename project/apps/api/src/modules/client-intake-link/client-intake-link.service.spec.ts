@@ -12,7 +12,7 @@ import { createHash } from 'crypto';
 import { PrismaService } from '@/prisma/prisma.service';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { OfficeService } from '@/modules/office/office.service';
-import { ClientIntakeLinkService, INTAKE_LINK_DELIVERY_NOT_SENT_ERROR } from './client-intake-link.service';
+import { ClientIntakeLinkService } from './client-intake-link.service';
 import { CreateClientIntakeLinkDto } from './dto/client-intake-link.dto';
 import { AuditService } from '../audit/audit.service';
 
@@ -28,7 +28,6 @@ const mockPrisma: any = {
   clientIntakeLink: { create: jest.fn(), update: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() },
   clientIntakeLinkDelivery: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
   $transaction: jest.fn(),
-  $queryRaw: jest.fn(), // F08 R03 PR-11: eski uç create() müvekkil satırını işlem içinde FOR SHARE ile tutar
 };
 const mockDispatcher: any = { dispatch: jest.fn().mockResolvedValue({ status: 'sent' }) };
 const mockOffice: any = { getOfficeIdentity: jest.fn().mockResolvedValue({ name: 'Test Buro' }) };
@@ -330,31 +329,6 @@ describe('ClientIntakeLinkService', () => {
       expect(finalUpdateArg.data.lastError).toBe('SMTP hata [REDACTED_INTAKE_LINK]');
       expect(res.delivery).toMatchObject({ status: 'failed', error: 'SMTP hata [REDACTED_INTAKE_LINK]' });
       expect(JSON.stringify(res)).not.toContain('raw-secret-token');
-    });
-
-    // F08 R03 PR-6 (§3.14): dağıtıcı gönderimi atladıysa bu işlemde e-posta gitmemiştir.
-    it.each([
-      ['önceki bildirim kaydı var', { status: 'skipped', dedupeKey: 'dedupe-1', notificationId: 'notification-old' }],
-      ['bildirim kimliği olmadan atlandı', { status: 'skipped', dedupeKey: 'dedupe-1' }],
-    ])('dispatch atlanırsa (%s) teslim SENT yazılmaz: FAILED + sabit açıklama', async (_label, dispatch) => {
-      mockDispatcher.dispatch.mockResolvedValue(dispatch);
-      mockPrisma.clientIntakeLinkDelivery.update.mockImplementation(async ({ data }: any) => makeDelivery({
-        status: typeof data.status === 'string' ? data.status : 'SENDING',
-        attemptCount: 1,
-        notificationId: data.notificationId ?? null,
-        lastError: data.lastError ?? null,
-      }));
-
-      const res = await service.createAndDeliverForClientWorkspace(TENANT, CLIENT, CASE, USER, 'idem-1', { scope: ['ADDRESS'] as any });
-
-      const finalUpdateArg = mockPrisma.clientIntakeLinkDelivery.update.mock.calls[1][0];
-      expect(finalUpdateArg.data.status).toBe('FAILED');
-      expect(finalUpdateArg.data.lastError).toBe(INTAKE_LINK_DELIVERY_NOT_SENT_ERROR);
-      expect(finalUpdateArg.data.notificationId).toBe((dispatch as any).notificationId);
-      expect(res.delivery.status).toBe('failed');
-      expect(res.delivery.status).not.toBe('sent');
-      expect(res.delivery.error).toBe(INTAKE_LINK_DELIVERY_NOT_SENT_ERROR);
-      expect(INTAKE_LINK_DELIVERY_NOT_SENT_ERROR).not.toMatch(/https?:|@|dedupe/i);
     });
   });
 

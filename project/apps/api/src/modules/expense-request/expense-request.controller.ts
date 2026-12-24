@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Body, Param, Query, UseGuards, Req, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, Req, BadRequestException } from '@nestjs/common';
 import { ExpenseRequestService, CreateExpenseRequestDto, UpdateExpenseRequestDto, PaymentInput } from './expense-request.service';
 import { activeExpenseCatalogForClient } from './expense-item-catalog';
 import { ExpenseGateService } from './expense-gate.service';
@@ -7,25 +7,19 @@ import { ExpenseViewService } from './expense-view.service';
 import { ExpenseCalculatorService } from './expense-calculator.service';
 import { AuthGuard } from '@nestjs/passport';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
-import { F03ReadGuard } from '../../common/f03-read.guard';
-import { ExpenseWriteScopeGuard } from './expense-write-scope.guard';
 import { ExpenseRequestStatus } from '@prisma/client';
 import { Request } from 'express';
 // CPE Integration - Phase 3
 import { CpeRequired, CpeRequiredGuard } from '@/modules/policy-engine';
 import { ActionCode } from '@/modules/policy-engine/types/action-code.enum';
 import { expensePaymentReversalReason } from './expense-payment-reversal-http.dto';
-import { checkUserExpenseIdempotencyKey } from './user-expense-idempotency';
-import { AUTOMATION_TRANSITION_KEY_EXCLUSIVE } from './automatic-stage-expense-set';
 
 interface AuthRequest extends Request {
   user: { id: string; tenantId: string };
 }
 
 @Controller('expense-requests')
-// Sıra bağlayıcıdır: ExpenseWriteScopeGuard bütün yazma uçlarının hedefini (talep ya da dosya; görünmüyorsa 404) dosya politikası
-// kapısından (403 + karar kaydı) ÖNCE denetler (K-EK-01, K-EK-08).
-@UseGuards(AuthGuard('jwt'), F03ReadGuard, ViewerWriteDenyGuard, ExpenseWriteScopeGuard, CpeRequiredGuard)
+@UseGuards(AuthGuard('jwt'), ViewerWriteDenyGuard, CpeRequiredGuard)
 export class ExpenseRequestController {
   constructor(
     private readonly service: ExpenseRequestService,
@@ -45,7 +39,10 @@ export class ExpenseRequestController {
     return this.service.findAll(req.user.tenantId, { caseId, clientId, status }, req.user.id);
   }
 
-  // FINAL R03 F07 EK-6: `GET stats` KALDIRILDI (ürün çağıranı yoktu; ödeme komutuyla kaydedilen ödemeleri göstermiyordu).
+  @Get('stats')
+  async getStats(@Req() req: AuthRequest, @Query('caseId') caseId?: string) {
+    return this.service.getStats(req.user.tenantId, caseId, req.user.id);
+  }
 
   /**
    * W4 D1 — kanonik masraf kalemi kataloğu (API-authoritative TEK kaynak; web ikinci
@@ -59,63 +56,7 @@ export class ExpenseRequestController {
   @Get('by-case/:caseId')
   async findByCaseId(@Req() req: AuthRequest, @Param('caseId') caseId: string) {
     // S2: dosyanın talep listesi aktörün masraf kapsamıyla daralır (GET /expense-requests ile aynı kural).
-    return this.service.findByCaseId(req.user.tenantId, caseId, await this.service.readScopeWhere(req.user.tenantId, req.user.id), req.user.id);
-  }
-
-  /**
-   * Vadesi yaklaşan masraf taleplerini getir
-   * GET /expense-requests/due-reminders
-   * DİKKAT: ':id' route'undan ÖNCE tanımlı (route-shadow önlemi; F06 R03 PR-3 — önceden ':id' gölgesinde 404 dönüyordu).
-   */
-  @Get('due-reminders')
-  async getDueReminders(@Req() req: AuthRequest, @Query('days') days?: string) {
-    // Uç artık erişilebilir: `days` doğrulanır (sayı olmayan / aralık dışı değer geçersiz tarih üretip 500'e düşmesin)
-    const daysBeforeDue = days === undefined || days === '' ? 2 : Number(days);
-    if (!Number.isInteger(daysBeforeDue) || daysBeforeDue < 0 || daysBeforeDue > 365) {
-      throw new BadRequestException('days 0 ile 365 arasında tam sayı olmalıdır');
-    }
-    // S2: kuyruk aktörün masraf kapsamıyla daralır
-    return this.notificationService.findDueReminders(req.user.tenantId, daysBeforeDue, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
-  }
-
-  /**
-   * Yapılacaklar paneli için bekleyen masraf task'ları
-   * GET /expense-requests/pending-tasks
-   * DİKKAT: ':id' route'undan ÖNCE tanımlı (route-shadow önlemi; F06 R03 PR-3).
-   */
-  @Get('pending-tasks')
-  async getPendingTasks(@Req() req: AuthRequest) {
-    // S2: kuyruk aktörün masraf kapsamıyla daralır
-    return this.viewService.getPendingExpenseTasks(req.user.tenantId, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
-  }
-
-  /**
-   * FINAL R03 F06R03-S9-172 — kullanıcının görebildiği dosyalarda dağıtım kararı bekleyen masraf talepleri (salt okuma, sayfalı).
-   * GET /expense-requests/pending-distribution-decisions?page=1&limit=20 (limit en çok 100). Karar dosyada verilir.
-   * DİKKAT: ':id' route'undan ÖNCE tanımlı (route-shadow önlemi).
-   */
-  @Get('pending-distribution-decisions')
-  async getPendingDistributionDecisions(@Req() req: AuthRequest, @Query('page') page?: string, @Query('limit') limit?: string) {
-    const read = (raw: unknown, name: string, fallback: number, max: number) => {
-      const value = raw === undefined || raw === '' ? fallback : typeof raw === 'string' ? Number(raw) : Number.NaN;
-      if (!Number.isInteger(value) || value < 1 || value > max) throw new BadRequestException(`${name} 1 ile ${max} arasında tam sayı olmalıdır`);
-      return value;
-    };
-    return this.service.findPendingDistributionDecisions(req.user.tenantId, req.user.id, {
-      page: read(page, 'page', 1, 100_000), limit: read(limit, 'limit', 20, 100),
-    });
-  }
-
-  /**
-   * Dosya listesinin masraf kovaları: verilen dosyaların (aktörün kapsamındaki) bütün masraf taleplerinin durum kümesi (salt okuma).
-   * GET /expense-requests/case-buckets?caseIds=<kimlik>,<kimlik>… (en çok 100 kimlik)
-   * DİKKAT: ':id' route'undan ÖNCE tanımlı (route-shadow önlemi). F07 R03 PR-5.
-   */
-  @Get('case-buckets')
-  async getCaseBuckets(@Req() req: AuthRequest, @Query('caseIds') caseIds?: string | string[]) {
-    const ids = (Array.isArray(caseIds) ? caseIds : [caseIds ?? '']).flatMap((value) => String(value).split(',')).map((value) => value.trim()).filter(Boolean);
-    // Satır süzgeci büro sınırı + aktörün masraf kapsamıdır (GET /expense-requests ile aynı kural).
-    return this.viewService.getCaseExpenseBuckets(req.user.tenantId, ids, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
+    return this.service.findByCaseId(req.user.tenantId, caseId, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
   }
 
   @Get(':id')
@@ -137,23 +78,9 @@ export class ExpenseRequestController {
       expensePaymentReversalReason(body), req.user.id);
   }
 
-  /**
-   * Elle masraf talebi. Gövde `idempotencyKey` ZORUNLUDUR (F06 R03 PR-1): aynı kullanıcı işleminin tekrarı AYNI anahtarı,
-   * meşru yeni talep YENİ anahtarı gönderir. Eksik anahtar 400; `automation:` önekli anahtar 400.
-   */
   @Post()
-  async create(@Req() req: AuthRequest, @Body() dto: CreateExpenseRequestDto & { idempotencyKey?: unknown }) {
-    return this.service.create(req.user.tenantId, req.user.id, dto, { idempotencyKey: this.userIdempotencyKey(dto?.idempotencyKey, true) });
-  }
-
-  /**
-   * Kullanıcı uçlarının istek anahtarı kapısı: zorunluluk (elle, paket) ve sunucuya ayrılmış önek reddi (elle, paket, aşama).
-   * Callers: create, createFromPackage, createStageExpenses.
-   */
-  private userIdempotencyKey(raw: unknown, required: boolean): string | undefined {
-    const check = checkUserExpenseIdempotencyKey(raw, { required });
-    if (!check.ok) throw new BadRequestException({ code: check.code, message: check.message });
-    return check.key ?? undefined;
+  async create(@Req() req: AuthRequest, @Body() dto: CreateExpenseRequestDto) {
+    return this.service.create(req.user.tenantId, req.user.id, dto);
   }
 
   @Post('from-package')
@@ -176,22 +103,29 @@ export class ExpenseRequestController {
       sendSms?: boolean;
       sendWhatsapp?: boolean;
       paidByLawyer?: boolean;
-      closedCaseReason?: string;
-      idempotencyKey?: unknown;
     },
   ) {
-    return this.service.createFromPackage(req.user.tenantId, req.user.id, dto, { idempotencyKey: this.userIdempotencyKey(dto?.idempotencyKey, true) });
+    return this.service.createFromPackage(req.user.tenantId, req.user.id, dto);
   }
 
   @Put(':id')
   async update(@Req() req: AuthRequest, @Param('id') id: string, @Body() dto: UpdateExpenseRequestDto) {
-    return this.service.update(req.user.tenantId, id, dto, req.user.id);
+    return this.service.update(req.user.tenantId, id, dto);
   }
 
-  // F06 R03 PR-3: `POST :id/send`, `POST :id/remind` ve `POST :id/finalize` KALDIRILDI. Üçünün de ürün çağıranı yoktu ve
-  // gönderim / hatırlatma YAPMADAN yalnız durumu değiştiriyorlardı (`remind` kanıt da aramıyordu). "Gönderildi" ve
-  // "hatırlatıldı" durumu yalnız kalıcı gönderim kanıtıyla, gerçek gönderim yollarında yazılır: `POST :id/send-email`,
-  // `POST :id/send-reminder`.
+  @Post(':id/send')
+  async markAsSent(
+    @Req() req: AuthRequest,
+    @Param('id') id: string,
+    @Body() body: { channel: string; notificationId?: string },
+  ) {
+    return this.service.markAsSent(req.user.tenantId, id, body.channel, body.notificationId);
+  }
+
+  @Post(':id/remind')
+  async markAsReminded(@Req() req: AuthRequest, @Param('id') id: string) {
+    return this.service.markAsReminded(req.user.tenantId, id);
+  }
 
   @Post(':id/receive')
   @CpeRequired(ActionCode.RECORD_EXPENSE_PAYMENT, { caseIdFromExpenseParam: true })
@@ -208,18 +142,20 @@ export class ExpenseRequestController {
     return this.service.cancel(req.user.tenantId, id, body?.reason as string, req.user.id);
   }
 
-  // F06 R03 PR-3: `DELETE :id` KAPATILDI — silme, talebin denetim izini ve istek anahtarını da siliyordu (geçmiş silinmez).
-  // Talebi geri çekmenin yolu gerekçeli iptaldir: `POST :id/cancel`.
+  @Delete(':id')
+  async delete(@Req() req: AuthRequest, @Param('id') id: string) {
+    return this.service.delete(req.user.tenantId, id);
+  }
 
   // ==================== YENİ ENDPOINT'LER ====================
 
   /**
-   * Otomatik açılış masraf seti oluştur (kapalı / arşivdeki dosyada gövde `closedCaseReason` zorunlu — FINAL R03 K-EK-07)
+   * Otomatik açılış masraf seti oluştur
    * POST /expense-requests/case/:caseId/opening
    */
   @Post('case/:caseId/opening')
-  async createOpeningExpenses(@Req() req: AuthRequest, @Param('caseId') caseId: string, @Body() body?: { clientId?: unknown; closedCaseReason?: unknown }) {
-    return this.service.createOpeningExpenseSet(caseId, req.user.tenantId, req.user.id, body?.clientId, body?.closedCaseReason);
+  async createOpeningExpenses(@Req() req: AuthRequest, @Param('caseId') caseId: string, @Body() body?: { clientId?: unknown }) {
+    return this.service.createOpeningExpenseSet(caseId, req.user.tenantId, req.user.id, body?.clientId);
   }
 
   /**
@@ -233,68 +169,45 @@ export class ExpenseRequestController {
   }
 
   /**
-   * Oluşmamış otomatik masraf setleri ve nedeni (salt okuma): hedef seçimi gerekli / alacaklı ilişkisi eksik / dövizli
-   * matrah / beklenmeyen hata. Dosyanın Finans bölümü okur.
-   * GET /expense-requests/case/:caseId/automatic-sets
-   */
-  @Get('case/:caseId/automatic-sets')
-  async getAutomaticExpenseSetStatus(@Req() req: AuthRequest, @Param('caseId') caseId: string) {
-    await this.service.assertCaseExpensesVisible(req.user.tenantId, caseId, req.user.id);
-    return this.service.getAutomaticExpenseSetStatus(caseId, req.user.tenantId);
-  }
-
-  /**
-   * Dağıtım kararındaki masraf iadesi satırına bağlanabilecek masraf talepleri (salt okuma; sunucu taraflı seçici) — F06 R03 PR-4.
-   * GET /expense-requests/case/:caseId/reimbursable?currency=<ISO>&caseClientId=<CaseClient.id>
-   * `currency` zorunludur; `caseClientId` isteğe bağlıdır (verilirse bu dosyanın ALACAKLI / ORTAK_ALACAKLI kaydı olmalıdır).
-   */
-  @Get('case/:caseId/reimbursable')
-  async getReimbursableExpenses(
-    @Req() req: AuthRequest,
-    @Param('caseId') caseId: string,
-    @Query('currency') currency?: string,
-    @Query('caseClientId') caseClientId?: string,
-  ) {
-    await this.service.assertCaseExpensesVisible(req.user.tenantId, caseId, req.user.id); // S2: kapsam dışı / başka büro dosyası = 404
-    return this.service.listReimbursableExpensesForCase(req.user.tenantId, caseId, currency, caseClientId);
-  }
-
-  /**
    * Aşama bazlı masraf seti oluştur
    * POST /expense-requests/case/:caseId/stage/:stageCode
    *
    * Gövde `idempotencyKey` (isteğe bağlı): aynı kullanıcı işleminin tekrarı (çift tıklama, yeniden deneme) AYNI anahtarı,
    * meşru yeni işlem YENİ anahtarı gönderir. Aynı büro + anahtar + aynı içerik → mevcut talep (`idempotentReplay: true`);
-   * farklı içerik → 409. Anahtarsız çağrılar mükerrer korumasının DIŞINDADIR. `automation:` önekli anahtar 400 (sunucuya ayrılmış).
-   *
-   * Gövde `automationTransitionId` (isteğe bağlı): oluşmamış otomatik seti tamamlar. Anahtar kullanıcıdan alınmaz, aşama
-   * geçişinden türetilir (aynı geçiş için tek set); `idempotencyKey` ile birlikte gönderilemez (400).
-   *
-   * Gövde `closedCaseReason`: kapalı / arşivdeki dosyada zorunlu gerekçe (FINAL R03 K-EK-07); yoksa 409.
+   * farklı içerik → 409. Anahtarsız çağrılar mükerrer korumasının DIŞINDADIR.
    */
   @Post('case/:caseId/stage/:stageCode')
   async createStageExpenses(
     @Req() req: AuthRequest,
     @Param('caseId') caseId: string,
     @Param('stageCode') stageCode: string,
-    @Body() body?: { idempotencyKey?: unknown; clientId?: unknown; automationTransitionId?: unknown; closedCaseReason?: unknown },
+    @Body() body?: { idempotencyKey?: unknown; clientId?: unknown },
   ) {
-    if (body?.automationTransitionId !== undefined && body.automationTransitionId !== null) {
-      if (body.idempotencyKey !== undefined && body.idempotencyKey !== null) {
-        throw new BadRequestException({ code: AUTOMATION_TRANSITION_KEY_EXCLUSIVE, message: 'automationTransitionId ile idempotencyKey birlikte gönderilemez' });
-      }
-      return this.service.createStageExpenseSetForTransition(caseId, stageCode, req.user.tenantId, req.user.id, body.automationTransitionId, body.clientId, body.closedCaseReason);
-    }
     return this.service.createStageExpenseSet(caseId, stageCode, req.user.tenantId, req.user.id, {
-      idempotencyKey: this.userIdempotencyKey(body?.idempotencyKey, false),
+      idempotencyKey: body?.idempotencyKey,
       clientId: body?.clientId,
-      closedCaseReason: body?.closedCaseReason,
     });
   }
 
   /**
+   * Masraf talebi kesinleştir ve gönder
+   * POST /expense-requests/:id/finalize
+   * 
+   * @CpeRequired - Masraf onaylama HIGH risk aksiyon
+   */
+  @Post(':id/finalize')
+  @CpeRequired(ActionCode.APPROVE_EXPENSE, { caseIdFromExpenseParam: true })
+  async finalizeAndSend(
+    @Req() req: AuthRequest,
+    @Param('id') id: string,
+    @Body() body: { channel?: string },
+  ) {
+    return this.service.finalizeAndSend(req.user.tenantId, id, body.channel || 'EMAIL', req.user.id);
+  }
+
+  /**
    * S8-B FAZ-1b — Masraf DAĞITIM-UYGUNLUĞU onayı (PENDING_APPROVAL → APPROVED). Yalnız APPROVED masraf
-   * otomatik dağıtıma (reimbursement) girer. Müvekkile gönderim (send-email) AYRI eksendir; bu iç dağıtım-onayı.
+   * otomatik dağıtıma (reimbursement) girer. finalize (müvekkile gönder) AYRI; bu iç dağıtım-onayı.
    * POST /expense-requests/:id/approve
    */
   @Post(':id/approve')
@@ -304,13 +217,12 @@ export class ExpenseRequestController {
   }
 
   /**
-   * S8-B FAZ-1b — Masraf dağıtım-onayını reddet (PENDING_APPROVAL → REJECTED). Gerekçe (note) ZORUNLUDUR
-   * (boşsa servis 400 döner).
+   * S8-B FAZ-1b — Masraf dağıtım-onayını reddet (PENDING_APPROVAL → REJECTED). Gerekçe (note) opsiyonel.
    * POST /expense-requests/:id/reject
    */
   @Post(':id/reject')
   @CpeRequired(ActionCode.APPROVE_EXPENSE, { caseIdFromExpenseParam: true })
-  async rejectForDistribution(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: { note: string } | null) {
+  async rejectForDistribution(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: { note?: string }) {
     return this.service.rejectForDistribution(req.user.tenantId, id, req.user.id, body?.note);
   }
 
@@ -420,8 +332,6 @@ export class ExpenseRequestController {
    */
   @Post(':id/send-email')
   async sendExpenseEmail(@Req() req: AuthRequest, @Param('id') id: string) {
-    // F07 R03 PR-3: aktör / görünüm kapsamı bütün gönderim kapılarından ÖNCE; kapsam dışı = var olmayan talep (404), iz yok.
-    await this.service.assertSendActorScope(req.user.tenantId, id, req.user.id);
     return this.service.sendExpenseEmailWithOutcome(req.user.tenantId, id, req.user.id);
   }
 
@@ -431,9 +341,18 @@ export class ExpenseRequestController {
    */
   @Post(':id/send-reminder')
   async sendReminder(@Req() req: AuthRequest, @Param('id') id: string) {
-    // F07 R03 PR-3: aktör / görünüm kapsamı hatırlatmanın bütün kapılarından ÖNCE (bkz. send-email).
-    await this.service.assertSendActorScope(req.user.tenantId, id, req.user.id);
     return this.notificationService.sendReminder(req.user.tenantId, id, req.user.id);
+  }
+
+  /**
+   * Vadesi yaklaşan masraf taleplerini getir
+   * GET /expense-requests/due-reminders
+   */
+  @Get('due-reminders')
+  async getDueReminders(@Req() req: AuthRequest, @Query('days') days?: string) {
+    const daysBeforeDue = days ? parseInt(days, 10) : 2;
+    // S2: kuyruk aktörün masraf kapsamıyla daralır
+    return this.notificationService.findDueReminders(req.user.tenantId, daysBeforeDue, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
   }
 
   /**
@@ -442,9 +361,6 @@ export class ExpenseRequestController {
    */
   @Post(':id/create-overdue-task')
   async createOverdueTask(@Req() req: AuthRequest, @Param('id') id: string) {
-    // F07 R03 PR-2 (§3.12), K-EK-01: gecikme işaretleme yazma kapsamına bağlıdır; kapsam dışı talep var olmayan taleple aynı
-    // 404'ü alır (yazım yok). Bayraklar kapalıyken ek sorgu yoktur; roller değişmez.
-    await this.service.assertRequestWritable(req.user.tenantId, id, req.user.id);
     return this.notificationService.createOverdueTask(req.user.tenantId, id, req.user.id);
   }
 
@@ -468,6 +384,16 @@ export class ExpenseRequestController {
   async getThreeViewForCase(@Req() req: AuthRequest, @Param('caseId') caseId: string) {
     await this.service.assertCaseExpensesVisible(req.user.tenantId, caseId, req.user.id); // S2
     return this.viewService.getThreeViewDataForCase(req.user.tenantId, caseId);
+  }
+
+  /**
+   * Yapılacaklar paneli için bekleyen masraf task'ları
+   * GET /expense-requests/pending-tasks
+   */
+  @Get('pending-tasks')
+  async getPendingTasks(@Req() req: AuthRequest) {
+    // S2: kuyruk aktörün masraf kapsamıyla daralır
+    return this.viewService.getPendingExpenseTasks(req.user.tenantId, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
   }
 
   /**

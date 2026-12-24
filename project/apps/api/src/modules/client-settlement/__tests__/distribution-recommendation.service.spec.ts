@@ -350,23 +350,6 @@ describe('DistributionRecommendationService (S8-B FAZ-1a)', () => {
     expectNoWriteDelegation(prisma);
   });
 
-  it('F07 R03 K8 — mahsuba kapalı ama ödenmemiş masraf bilgi listesinde kalır (mahsup süzgeci iade adaylarını daraltmaz)', async () => {
-    const row = (expenseRequestId: string, expenseCaseId = 'case-1') => ({
-      expenseCaseId, expenseRequestId, clientId: 'client-1', currency: 'TRY', unpaidAmount: '5000', caseNumber: '2026/1', requestStatus: 'SENT',
-    });
-    const { svc, prisma } = makeService({
-      eligibility: {
-        eligibleExpenseRequests: [row('er-acik')],
-        offsetBlockedExpenseRequests: [row('er-kapali'), row('er-baska-dosya', 'OTHER')],
-      },
-    });
-    const r = await svc.generate('t1', 'disp-1', {}, ACTOR);
-    expect(r.expenseModule.candidates.map((c) => c.expenseRequestId)).toEqual(['er-acik', 'er-kapali']);
-    expect(r.expenseModule.candidates.every((c) => c.applied === false && c.remaining === '5000')).toBe(true);
-    expect(r.suggestedLines.map((l) => l.type)).toEqual(['CLIENT_PAYABLE']);
-    expectNoWriteDelegation(prisma);
-  });
-
   it('CLUSTER remains manual advisory-only with no candidate or write delegation', async () => {
     const { svc, prisma, offset, feeAgreements } = makeService({
       disp: defaultDisp({ beneficiaryScope: 'CASE_CREDITOR_CLUSTER', caseClientId: null }),

@@ -23,7 +23,7 @@ const DISP_APPROVED = { ...DISP_HELD, status: 'DISTRIBUTION_APPROVED', approvalR
 
 function buildApproval(opts: { eligible?: boolean; requestId?: string } = {}) {
   return {
-    createPendingRequestInTransaction: jest.fn().mockResolvedValue({ id: opts.requestId ?? 'appr-1' }),
+    createPendingRequest: jest.fn().mockResolvedValue({ id: opts.requestId ?? 'appr-1' }),
     approve: jest.fn().mockResolvedValue({}),
     isApproverEligible: jest.fn().mockResolvedValue(opts.eligible ?? true),
     // B4+B10: transaction içindeki yetkili kontrol (kilit + VIEWER reddi + yüklem) — gerçek davranışı
@@ -35,13 +35,8 @@ function buildApproval(opts: { eligible?: boolean; requestId?: string } = {}) {
 
 const DEFAULT_ELIGIBLE_USER = { isActive: true, tenantId: 't1', lawyer: { id: 'lw-1' }, staffMember: null };
 
-const DEFAULT_EXPENSE_REQUEST = { totalAmount: D(50), paidTotal: D(0), currency: 'TRY', status: 'SENT', expenseApprovalStatus: 'APPROVED', clientId: 'client-A' };
-
-function buildPrisma(opts: { disp?: any; col?: any; validCaseClients?: any[]; lines?: any[]; approval?: any; expenseRequest?: any; expenseRequests?: Record<string, any>; user?: any; allocationHold?: any; reservations?: any[] } = {}) {
-  const caseClients = opts.validCaseClients ?? [{ id: 'cc-A', clientId: 'client-A' }];
+function buildPrisma(opts: { disp?: any; col?: any; validCaseClients?: any[]; lines?: any[]; approval?: any; expenseRequest?: any; user?: any; allocationHold?: any } = {}) {
   const tx = {
-    // F06 R03 PR-4: post() içindeki alacaklı–müvekkil eşleşmesi (etkin alacaklının müvekkili)
-    caseClient: { findFirst: jest.fn().mockImplementation(async ({ where }: any) => caseClients.find((row) => row.id === where.id) ?? null) },
     $executeRaw: jest.fn().mockResolvedValue(1), // ROLL-001: pg_advisory_xact_lock
     // F04: assertCollectionConfirmedForUpdate() -> SELECT ... FOR UPDATE (kilitli Collection okumasi).
     // Kilitli okuma, transaction disindaki `collection.findFirst` ile AYNI fixture'i yansitir.
@@ -57,7 +52,7 @@ function buildPrisma(opts: { disp?: any; col?: any; validCaseClients?: any[]; li
     caseBalance: { findFirst: jest.fn().mockResolvedValue({ id: 'cb-1', currency: 'TRY' }), create: jest.fn().mockResolvedValue({ id: 'cb-new' }) },
     balanceLedger: { create: jest.fn().mockResolvedValue({}) },
     // FAZ-1b reimbursement application + tx-içi expenseRequest doğrulaması
-    expenseRequest: { findFirst: jest.fn().mockResolvedValue(opts.expenseRequest === undefined ? DEFAULT_EXPENSE_REQUEST : opts.expenseRequest) },
+    expenseRequest: { findFirst: jest.fn().mockResolvedValue(opts.expenseRequest ?? { totalAmount: D(50), paidTotal: D(0), currency: 'TRY', status: 'SENT', expenseApprovalStatus: 'APPROVED', clientId: 'client-A' }) },
     collectionDispositionExpenseApplication: {
       create: jest.fn().mockImplementation(({ data }: any) => Promise.resolve({
         id: 'app-1',
@@ -87,28 +82,12 @@ function buildPrisma(opts: { disp?: any; col?: any; validCaseClients?: any[]; li
     collection: { findFirst: jest.fn().mockResolvedValue(opts.col === undefined ? { status: 'CONFIRMED' } : opts.col) },
     // K3-L: mahsubu bekletilen tahsilat (HELD) dağıtıma kapalı; varsayılan bekletme yok
     collectionAllocationHold: { findFirst: jest.fn().mockResolvedValue(opts.allocationHold ?? null) },
-    caseClient: { findMany: jest.fn().mockResolvedValue(caseClients) },
-    // F06 R03 PR-4: recommend() iade doğrulaması — istenen her kimlik için talep (expenseRequests[id] === null → bulunamadı)
-    expenseRequest: {
-      findMany: jest.fn().mockImplementation(async ({ where }: any) =>
-        (where.id.in as string[]).flatMap((id) => {
-          const row = opts.expenseRequests && id in opts.expenseRequests ? opts.expenseRequests[id] : (opts.expenseRequest ?? DEFAULT_EXPENSE_REQUEST);
-          return row ? [{ id, ...row }] : [];
-        })),
-    },
-    collectionDispositionLine: {
-      findMany: jest.fn().mockResolvedValue(opts.lines ?? []),
-      // açık (post edilmemiş) başka dağıtımların aynı talebe ayırdığı tutar — varsayılan: ayrılmış tutar yok
-      groupBy: jest.fn().mockResolvedValue(opts.reservations ?? []),
-    },
+    caseClient: { findMany: jest.fn().mockResolvedValue(opts.validCaseClients ?? [{ id: 'cc-A', clientId: 'client-A' }]) },
+    collectionDispositionLine: { findMany: jest.fn().mockResolvedValue(opts.lines ?? []) },
     officeApprovalRequest: { findFirst: jest.fn().mockResolvedValue(opts.approval === undefined ? { status: 'APPROVED' } : opts.approval) },
     user: { findUnique: jest.fn().mockResolvedValue(opts.user === undefined ? DEFAULT_ELIGIBLE_USER : opts.user) },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
   };
-  // Y-56: öneri, hedef talepleri ortak kilit altında (işlem içinde) aynı kaynaktan yeniden okur.
-  Object.assign(tx.expenseRequest, { findMany: prisma.expenseRequest.findMany });
-  Object.assign(tx.caseClient, { findMany: prisma.caseClient.findMany });
-  Object.assign(tx.collectionDispositionLine, { groupBy: prisma.collectionDispositionLine.groupBy });
   return { prisma, tx };
 }
 function buildReadService(remaining?: any) {
@@ -128,7 +107,7 @@ describe('DispositionPostingService.recommend', () => {
       expect.objectContaining({ where: { collectionId: DISP_HELD.collectionId, status: 'HELD' } }),
     );
     expect(tx.collectionDispositionLine.create).not.toHaveBeenCalled();
-    expect(approval.createPendingRequestInTransaction).not.toHaveBeenCalled();
+    expect(approval.createPendingRequest).not.toHaveBeenCalled();
   });
 
   it('SINGLE happy: sum==total → RECOMMENDED + lines + caseClientId inherit + P4 talebi (finansal etki YOK)', async () => {
@@ -138,10 +117,10 @@ describe('DispositionPostingService.recommend', () => {
 
     expect(res.recommended).toBe(true);
     expect(res.approvalRequestId).toBe('appr-1');
-    expect(approval.createPendingRequestInTransaction).toHaveBeenCalledWith(
-      expect.objectContaining({ actionCode: 'COLLECTION_DISPOSITION_POST', targetRef: 'd1', requesterUserId: 'u1' }), tx,
+    expect(approval.createPendingRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ actionCode: 'COLLECTION_DISPOSITION_POST', targetRef: 'd1', requesterUserId: 'u1' }),
     );
-    const pendingArg = approval.createPendingRequestInTransaction.mock.calls[0][0];
+    const pendingArg = approval.createPendingRequest.mock.calls[0][0];
     expect(pendingArg.reason).toContain('Dagitim kesinlesmeden once yetkili onayi gerekir.');
     expect(pendingArg.idempotencyKey).toBe('collection-disposition-recommend:d1');
     expect(pendingArg.savedIntent).toEqual(expect.objectContaining({
@@ -192,7 +171,7 @@ describe('DispositionPostingService.recommend', () => {
     await expect(svc(prisma, approval).recommend('t1', 'd1', {
       lines: [{ type: 'CLIENT_PAYABLE', amount: '75' }, { type: 'OTHER', amount: '25' }],
     }, { userId: 'u1' })).rejects.toThrow(/manuel inceleme|OTHER/);
-    expect(approval.createPendingRequestInTransaction).not.toHaveBeenCalled();
+    expect(approval.createPendingRequest).not.toHaveBeenCalled();
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
   it('sum < total → reject, $transaction açılmaz', async () => {
@@ -217,7 +196,7 @@ describe('DispositionPostingService.recommend', () => {
   });
 
   it('CLUSTER explicit caseClientId ile kabul', async () => {
-    const { prisma, tx } = buildPrisma({ disp: { ...DISP_HELD, beneficiaryScope: 'CASE_CREDITOR_CLUSTER', caseClientId: null }, validCaseClients: [{ id: 'cc-A', clientId: 'client-A' }, { id: 'cc-B', clientId: 'client-A' }] });
+    const { prisma, tx } = buildPrisma({ disp: { ...DISP_HELD, beneficiaryScope: 'CASE_CREDITOR_CLUSTER', caseClientId: null }, validCaseClients: [{ id: 'cc-A' }, { id: 'cc-B' }] });
     const res = await svc(prisma).recommend('t1', 'd1', {
       lines: [{ type: 'CLIENT_PAYABLE', amount: '70', caseClientId: 'cc-A' }, { type: 'CLIENT_EXPENSE_REIMBURSEMENT', amount: '30', caseClientId: 'cc-B', expenseRequestId: 'er-b' }],
     }, { userId: 'u1' });
@@ -550,227 +529,5 @@ describe('B4 + B10 — dağıtım post yetkisi transaction içinde, ilk mali yaz
     expect(tx.accountingJournalEntry.create).not.toHaveBeenCalled();
     expect(tx.collectionDisposition.updateMany).not.toHaveBeenCalled();
     expect(approval.markExecutionSucceeded).not.toHaveBeenCalled();
-  });
-});
-
-// F06 R03 PR-4 — iade satırına bağlanan masraf talebi: öneri anında (onay isteğinden ÖNCE) ve post() içinde doğrulama
-describe('F06 R03 PR-4 — iade satırı ↔ onaylı masraf talebi', () => {
-  const ER = (over: Record<string, unknown> = {}) => ({ ...DEFAULT_EXPENSE_REQUEST, totalAmount: D(100), ...over });
-  const CLUSTER = { ...DISP_HELD, beneficiaryScope: 'CASE_CREDITOR_CLUSTER', caseClientId: null };
-  const TWO_CREDITORS = [{ id: 'cc-A', clientId: 'client-A' }, { id: 'cc-B', clientId: 'client-B' }];
-  const clientLine = (over: Record<string, unknown> = {}) => ({ type: 'CLIENT_EXPENSE_REIMBURSEMENT', amount: '100', expenseRequestId: 'er1', ...over });
-  const firmLine = (over: Record<string, unknown> = {}) => ({ type: 'FIRM_EXPENSE_REIMBURSEMENT', amount: '100', expenseRequestId: 'er1', ...over });
-  const coded = (code: string) => ({ status: 400, response: { statusCode: 400, error: 'Bad Request', code, message: expect.any(String) } });
-
-  describe('recommend', () => {
-    const expectRejected = async (code: string, prismaOpts: any, lines: any[], remaining?: Prisma.Decimal) => {
-      const { prisma, tx } = buildPrisma(prismaOpts);
-      const approval = buildApproval();
-      await expect(svc(prisma, approval, buildReadService(remaining)).recommend('t1', 'd1', { lines } as any, { userId: 'u1' })).rejects.toMatchObject(coded(code));
-      // reddedilen öneri onay kuyruğuna düşmez; satır / durum yazılmaz
-      expect(approval.createPendingRequestInTransaction).not.toHaveBeenCalled();
-      expect(prisma.$transaction).not.toHaveBeenCalled();
-      expect(tx.collectionDispositionLine.create).not.toHaveBeenCalled();
-      return prisma;
-    };
-
-    it('talep bu büroda / bu dosyada yok → EXPENSE_REIMBURSEMENT_NOT_FOUND (okuma büro + dosya ile sınırlı)', async () => {
-      const prisma = await expectRejected('EXPENSE_REIMBURSEMENT_NOT_FOUND', { expenseRequests: { er1: null } }, [clientLine()]);
-      expect(prisma.expenseRequest.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ['er1'] }, tenantId: 't1', caseId: 'case1' } }));
-    });
-
-    it('masraf görünüm bayrağı açık ama izin çözücüsü yok → 403 ile kapanır; talep okunmaz, onay talebi açılmaz', async () => {
-      const previous = process.env.OFFICE_EXPENSE_VIEW_SCOPE_ENABLED;
-      process.env.OFFICE_EXPENSE_VIEW_SCOPE_ENABLED = 'true';
-      try {
-        const { prisma } = buildPrisma();
-        const approval = buildApproval();
-        await expect(svc(prisma, approval).recommend('t1', 'd1', { lines: [clientLine()] } as any, { userId: 'u1' })).rejects.toMatchObject({
-          status: 403, response: { code: 'EXPENSE_VIEW_SCOPE_UNRESOLVED' },
-        });
-        expect(prisma.expenseRequest.findMany).not.toHaveBeenCalled();
-        expect(approval.createPendingRequestInTransaction).not.toHaveBeenCalled();
-      } finally {
-        if (previous === undefined) delete process.env.OFFICE_EXPENSE_VIEW_SCOPE_ENABLED;
-        else process.env.OFFICE_EXPENSE_VIEW_SCOPE_ENABLED = previous;
-      }
-    });
-
-    it('iptal edilmiş talep → EXPENSE_REIMBURSEMENT_CANCELLED', async () => {
-      await expectRejected('EXPENSE_REIMBURSEMENT_CANCELLED', { expenseRequest: ER({ status: 'CANCELLED' }) }, [clientLine()]);
-    });
-
-    it.each(['PENDING_APPROVAL', 'REJECTED'])('onaylı olmayan talep (%s) → EXPENSE_REIMBURSEMENT_NOT_APPROVED', async (expenseApprovalStatus) => {
-      await expectRejected('EXPENSE_REIMBURSEMENT_NOT_APPROVED', { expenseRequest: ER({ expenseApprovalStatus }) }, [clientLine()]);
-    });
-
-    it('para birimi dağıtımınkinden farklı → EXPENSE_REIMBURSEMENT_CURRENCY_MISMATCH', async () => {
-      await expectRejected('EXPENSE_REIMBURSEMENT_CURRENCY_MISMATCH', { expenseRequest: ER({ currency: 'USD' }) }, [clientLine()]);
-    });
-
-    it('para birimi boş talep TRY sayılır (post() ile aynı kural)', async () => {
-      const { prisma } = buildPrisma({ expenseRequest: ER({ currency: null }) });
-      await expect(svc(prisma).recommend('t1', 'd1', { lines: [clientLine()] } as any, { userId: 'u1' })).resolves.toMatchObject({ recommended: true });
-    });
-
-    it.each([
-      ['müvekkil masraf iadesi', clientLine()],
-      ['firma masraf mahsubu (SINGLE: etkin alacaklı = dağıtımın alacaklısı)', firmLine()],
-    ])('talebin müvekkili etkin alacaklının müvekkili değil — %s → EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH', async (_n, line) => {
-      await expectRejected('EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH', { expenseRequest: ER({ clientId: 'client-B' }) }, [line]);
-    });
-
-    it('CLUSTER: satırın alacaklısı başka müvekkil → EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH (iki tür için de)', async () => {
-      for (const line of [clientLine({ caseClientId: 'cc-B' }), firmLine({ caseClientId: 'cc-B' })]) {
-        await expectRejected('EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH', { disp: CLUSTER, validCaseClients: TWO_CREDITORS }, [line]);
-      }
-    });
-
-    it('etkin alacaklının dosya kaydı çözülemiyorsa eşleşme kanıtlanamaz → EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH (fail-closed)', async () => {
-      await expectRejected('EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH', { validCaseClients: [] }, [firmLine()]);
-    });
-
-    it('tutar kalanı aşıyor → EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING; kalan 0 ise her tutar aşar', async () => {
-      await expectRejected('EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING', {}, [clientLine()], D(99.99));
-      await expectRejected('EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING', {}, [clientLine({ amount: '0.01' }), { type: 'CLIENT_PAYABLE', amount: '99.99' }], D(0));
-    });
-
-    it('aynı talebe iki satır: TOPLAMLARI kalanı aşıyorsa ret; kalana eşitse kabul (kalan talep başına, kilitten önce ve kilit altında birer kez hesaplanır)', async () => {
-      const lines = [clientLine({ amount: '60' }), firmLine({ amount: '40' })];
-      await expectRejected('EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING', {}, lines, D(99));
-      const { prisma, tx } = buildPrisma();
-      const read = buildReadService(D(100));
-      await expect(svc(prisma, undefined, read).recommend('t1', 'd1', { lines } as any, { userId: 'u1' })).resolves.toMatchObject({ recommended: true, lineCount: 2 });
-      expect(read.computeExpenseRemaining.mock.calls).toEqual([[prisma, 't1', 'er1', D(50), D(0)], [tx, 't1', 'er1', D(50), D(0)]]);
-    });
-
-    it('açık (post edilmemiş) başka dağıtımların ayırdığı tutar kalandan düşer; sorgu büro + açık durum + kendi dağıtımı hariç', async () => {
-      const reservations = [{ expenseRequestId: 'er1', _sum: { amount: D(40) } }];
-      const lines = [clientLine({ amount: '60.01' }), { type: 'CLIENT_PAYABLE', amount: '39.99' }];
-      const rejected = buildPrisma({ reservations });
-      await expect(svc(rejected.prisma, undefined, buildReadService(D(100))).recommend('t1', 'd1', { lines } as any, { userId: 'u1' }))
-        .rejects.toMatchObject({ response: { code: 'EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING' } });
-      const accepted = buildPrisma({ reservations });
-      await expect(svc(accepted.prisma, undefined, buildReadService(D(100))).recommend('t1', 'd1', { lines: [clientLine({ amount: '60' }), { type: 'CLIENT_PAYABLE', amount: '40' }] } as any, { userId: 'u1' }))
-        .resolves.toMatchObject({ recommended: true });
-      expect(accepted.prisma.collectionDispositionLine.groupBy).toHaveBeenCalledWith(expect.objectContaining({
-        where: { expenseRequestId: { in: ['er1'] }, disposition: { tenantId: 't1', status: { in: ['DISTRIBUTION_RECOMMENDED', 'DISTRIBUTION_APPROVED'] }, id: { not: 'd1' } } },
-      }));
-    });
-
-    it('tek alacaklı kapsamı: satıra yazılan BAŞKA alacaklı eşleşmeyi kaydıramaz (etkin alacaklı dağıtımınkidir)', async () => {
-      const { prisma } = buildPrisma({ validCaseClients: TWO_CREDITORS, expenseRequest: ER({ clientId: 'client-B' }) });
-      await expect(svc(prisma, undefined, buildReadService(D(100))).recommend('t1', 'd1', { lines: [firmLine({ amount: '100', caseClientId: 'cc-B' })] } as any, { userId: 'u1' }))
-        .rejects.toMatchObject({ response: { code: 'EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH' } });
-    });
-
-    it('eşleşen mutlu yol: doğrulama onay isteğinden ÖNCE koşar; satır talep kimliğiyle yazılır', async () => {
-      const { prisma, tx } = buildPrisma({ disp: CLUSTER, validCaseClients: TWO_CREDITORS, expenseRequests: { erA: ER(), erB: ER({ clientId: 'client-B', totalAmount: D(30) }) } });
-      const approval = buildApproval();
-      const read = buildReadService(D(70));
-      const res = await svc(prisma, approval, read).recommend('t1', 'd1', {
-        lines: [clientLine({ amount: '70', caseClientId: 'cc-A', expenseRequestId: 'erA' }), firmLine({ amount: '30', caseClientId: 'cc-B', expenseRequestId: 'erB' })],
-      } as any, { userId: 'u1' });
-      expect(res).toMatchObject({ recommended: true, lineCount: 2 });
-      expect(read.computeExpenseRemaining.mock.invocationCallOrder[0]).toBeLessThan(approval.createPendingRequestInTransaction.mock.invocationCallOrder[0]);
-      expect(tx.collectionDispositionLine.create.mock.calls.map(([a]: any[]) => [a.data.type, a.data.caseClientId, a.data.expenseRequestId])).toEqual([
-        ['CLIENT_EXPENSE_REIMBURSEMENT', 'cc-A', 'erA'],
-        ['FIRM_EXPENSE_REIMBURSEMENT', 'cc-B', 'erB'],
-      ]);
-    });
-
-    it.each(['client-A', 'client-Z'])('D05-1 — CLUSTER + alacaklısı verilmemiş firma satırı kodlu 400 alır (masrafın müvekkili %s); onay isteği ve satır oluşmaz', async (clientId) => {
-      const lines = [firmLine({ amount: '40' }), { type: 'CLIENT_PAYABLE', amount: '60', caseClientId: 'cc-A' }];
-      await expectRejected('EXPENSE_REIMBURSEMENT_CREDITOR_REQUIRED', { disp: CLUSTER, validCaseClients: TWO_CREDITORS, expenseRequest: ER({ clientId }) }, lines);
-    });
-
-    it('D05-1 — tek alacaklı kapsamında alacaklısız firma satırı bugünkü gibi önerilir (satır alacaklısız yazılır)', async () => {
-      const { prisma, tx } = buildPrisma({ expenseRequest: ER() });
-      await expect(svc(prisma).recommend('t1', 'd1', { lines: [firmLine()] } as any, { userId: 'u1' })).resolves.toMatchObject({ recommended: true });
-      expect(tx.collectionDispositionLine.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ type: 'FIRM_EXPENSE_REIMBURSEMENT', caseClientId: null, expenseRequestId: 'er1' }) }));
-    });
-
-    it('iade satırı yoksa masraf okuması yapılmaz', async () => {
-      const { prisma } = buildPrisma();
-      const read = buildReadService();
-      await svc(prisma, undefined, read).recommend('t1', 'd1', { lines: [{ type: 'CLIENT_PAYABLE', amount: '100' }] }, { userId: 'u1' });
-      expect(prisma.expenseRequest.findMany).not.toHaveBeenCalled();
-      expect(read.computeExpenseRemaining).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('post', () => {
-    const LINE = { id: 'l1', type: 'CLIENT_EXPENSE_REIMBURSEMENT', amount: D(100), caseClientId: 'cc-A', expenseRequestId: 'er1' };
-    const FIRM = { id: 'l1', type: 'FIRM_EXPENSE_REIMBURSEMENT', amount: D(100), caseClientId: null, expenseRequestId: 'er1' };
-    const expectRejected = async (code: string, prismaOpts: any, remaining?: Prisma.Decimal) => {
-      const { prisma, tx } = buildPrisma({ disp: DISP_APPROVED, lines: [LINE], ...prismaOpts });
-      const approval = buildApproval();
-      await expect(svc(prisma, approval, buildReadService(remaining)).post('t1', 'd1', { userId: 'u3' })).rejects.toMatchObject(coded(code));
-      expect(tx.collectionDispositionExpenseApplication.create).not.toHaveBeenCalled();
-      expect(tx.accountingJournalEntry.create).not.toHaveBeenCalled();
-      expect(tx.collectionDisposition.updateMany).not.toHaveBeenCalled();
-      expect(approval.markExecutionSucceeded).not.toHaveBeenCalled();
-      return tx;
-    };
-
-    it('talep bu büroda / bu dosyada yok → EXPENSE_REIMBURSEMENT_NOT_FOUND (kilit alınmadan)', async () => {
-      const tx = await expectRejected('EXPENSE_REIMBURSEMENT_NOT_FOUND', { expenseRequest: null });
-      expect(tx.expenseRequest.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'er1', tenantId: 't1', caseId: 'case1' } }));
-      expect(tx.$executeRaw).not.toHaveBeenCalled();
-    });
-
-    it('iptal edilmiş talep → EXPENSE_REIMBURSEMENT_CANCELLED', async () => {
-      await expectRejected('EXPENSE_REIMBURSEMENT_CANCELLED', { expenseRequest: ER({ status: 'CANCELLED' }) });
-    });
-
-    it.each(['PENDING_APPROVAL', 'REJECTED'])('onaylı olmayan talep (%s) → EXPENSE_REIMBURSEMENT_NOT_APPROVED', async (expenseApprovalStatus) => {
-      await expectRejected('EXPENSE_REIMBURSEMENT_NOT_APPROVED', { expenseRequest: ER({ expenseApprovalStatus }) });
-    });
-
-    it('para birimi farklı → EXPENSE_REIMBURSEMENT_CURRENCY_MISMATCH', async () => {
-      await expectRejected('EXPENSE_REIMBURSEMENT_CURRENCY_MISMATCH', { expenseRequest: ER({ currency: 'USD' }) });
-    });
-
-    it('tutar kalanı aşıyor → EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING', async () => {
-      await expectRejected('EXPENSE_REIMBURSEMENT_EXCEEDS_REMAINING', {}, D(99.99));
-    });
-
-    it('talebin müvekkili satırın alacaklısının müvekkili değil → EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH (kilit altında, kalan hesabından önce)', async () => {
-      const read = buildReadService();
-      const { prisma, tx } = buildPrisma({ disp: DISP_APPROVED, lines: [LINE], expenseRequest: ER({ clientId: 'client-B' }) });
-      await expect(svc(prisma, undefined, read).post('t1', 'd1', { userId: 'u3' })).rejects.toMatchObject(coded('EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH'));
-      expect(tx.caseClient.findFirst).toHaveBeenCalledWith({ where: { id: 'cc-A', caseId: 'case1', client: { tenantId: 't1' } }, select: { clientId: true } });
-      expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
-      expect(read.computeExpenseRemaining).not.toHaveBeenCalled();
-      expect(tx.collectionDispositionExpenseApplication.create).not.toHaveBeenCalled();
-      expect(tx.collectionDisposition.updateMany).not.toHaveBeenCalled();
-    });
-
-    it('firma satırı (SINGLE, satırda alacaklı yok): etkin alacaklı dağıtımın alacaklısıdır → uyuşmazsa CLIENT_MISMATCH, uyuşursa APPLY', async () => {
-      await expectRejected('EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH', { lines: [FIRM], expenseRequest: ER({ clientId: 'client-B' }) });
-      const { prisma, tx } = buildPrisma({ disp: DISP_APPROVED, lines: [FIRM] });
-      await svc(prisma).post('t1', 'd1', { userId: 'u3' });
-      expect(tx.caseClient.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: 'cc-A' }) }));
-      expect(tx.collectionDispositionExpenseApplication.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ reimbursementScope: 'FIRM_FRONTED' }) }));
-    });
-
-    it('etkin alacaklının dosya kaydı yoksa → CLIENT_MISMATCH (fail-closed)', async () => {
-      await expectRejected('EXPENSE_REIMBURSEMENT_CLIENT_MISMATCH', { lines: [FIRM], validCaseClients: [] });
-    });
-
-    it.each(['client-A', 'client-Z'])('D05-1 — CLUSTER + alacaklısı verilmemiş firma satırı (karardan önce onaylanmış) kodlu 400 alır (masrafın müvekkili %s); APPLY / fiş / POSTED yok', async (clientId) => {
-      await expectRejected('EXPENSE_REIMBURSEMENT_CREDITOR_REQUIRED', {
-        disp: { ...DISP_APPROVED, beneficiaryScope: 'CASE_CREDITOR_CLUSTER', caseClientId: null },
-        lines: [FIRM], validCaseClients: TWO_CREDITORS, expenseRequest: ER({ clientId }),
-      });
-    });
-
-    it('eşleşen mutlu yol: eşleşme kilitten SONRA, APPLY yazımından ÖNCE doğrulanır', async () => {
-      const { prisma, tx } = buildPrisma({ disp: DISP_APPROVED, lines: [LINE] });
-      await expect(svc(prisma).post('t1', 'd1', { userId: 'u3' })).resolves.toEqual({ posted: true, dispositionId: 'd1', lineCount: 1 });
-      const order = (mock: unknown) => (mock as jest.Mock).mock.invocationCallOrder[0];
-      expect(order(tx.$executeRaw)).toBeLessThan(order(tx.caseClient.findFirst));
-      expect(order(tx.caseClient.findFirst)).toBeLessThan(order(tx.collectionDispositionExpenseApplication.create));
-    });
   });
 });

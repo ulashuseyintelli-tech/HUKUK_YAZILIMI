@@ -1,11 +1,6 @@
-import { lockProducerTask, reopenOperationalTask } from '../task/operational-task-reopen';
 import * as f03 from '../../common/f03-boundary';
-import {
-  CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
-  CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED_AUDIT_ACTION,
-} from '../client-financial-disclosure/client-financial-disclosure-publication.contract';
 import { assertClientObjectScope, clientObjectScope, isClientObjectInScope } from './client-object-scope';
-import { Injectable, Inject, BadRequestException, ConflictException, ForbiddenException, NotFoundException, Optional, ServiceUnavailableException, Logger } from '@nestjs/common';
+import { Injectable, Inject, BadRequestException, ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
@@ -15,7 +10,7 @@ import { ClientNotificationHistoryAccessService } from '../client-notification/c
 import { buildClientFieldDiff, buildContactsDiff, buildClientRemoveSnapshot } from './client-audit.util';
 import { Prisma, type Client } from '@prisma/client';
 import { partyDb, runPartyWrite, type PartyWriteTxContext } from '../../common/party-write-tx';
-import { withSystemCreation, systemTransition, TASK_HISTORY_PRODUCER_CLIENT_CONTACT } from '../task/task-history';
+import { TASK_HISTORY_PRODUCER_CLIENT_CONTACT, diffTaskHistory, newTaskHistoryCorrelationId, systemTaskHistoryRow } from '../task/task-history';
 import {
   assertChangedIdentityChecksum,
   assertCreateIdentityChecksum,
@@ -35,14 +30,8 @@ import {
 // C3-B01 (§13/5 K5.5): rıza-kapılı tercih bayrakları için fail-closed kapı (DI'sız tüketim).
 import { assertClientConsentGateForWrite } from './client-consent.service';
 import { presentInternalClient } from './client-internal-read.presenter';
-import { activePoaWindow } from './client-poa-validity';
-import { effectiveClientIdentityNo } from './client-effective-identity';
-import { withClientCaseCounts } from './client-case-membership';
-import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { clientUpdateBusinessPayload, requireClientUpdateVersion, clientVersionConflict } from './client-update-version';
-import { assertNoMaskedClientWrite } from './client-masked-write-guard';
 import { disableClientPortalAccessInTx } from './client-portal-access-state';
-import { presentPoaRead } from '../poa/poa.service';
 
 /** C0-a: audit actor — YALNIZ auth context'ten (req.user.id); body/data'dan ASLA türetilmez. */
 export interface AuditActor {
@@ -105,8 +94,7 @@ export type ClientTimelineSource =
   | 'intake_submission'
   | 'client_intake_link_delivery'
   | 'client_document_request'
-  | 'poa_expiry_notification_delivery'
-  | 'client_financial_disclosure';
+  | 'poa_expiry_notification_delivery';
 
 export interface ClientTimelineQuery {
   limit?: string;
@@ -313,17 +301,7 @@ const CLIENT_TIMELINE_V2_SOURCES: ClientTimelineSource[] = [
   'client_intake_link_delivery',
   'client_document_request',
   'poa_expiry_notification_delivery',
-  'client_financial_disclosure',
 ];
-/** F09 K18 — mali bildirim satırının durumu ve özeti: yalnız ne oldu; tutar, alıcı ve gerekçe hiçbir alanda yoktur. */
-const DISCLOSURE_TIMELINE_SUMMARIES = {
-  PREPARED: 'Mali bildirim hazırlandı.',
-  PUBLISHED: 'Mali bildirim yayımlandı.',
-  REVERSED: 'Mali bildirim geri alındı.',
-  CANCELLED: 'Mali bildirim iptal edildi.',
-  SEND_CLOSED: 'Mali bildirimin gönderimi kapatıldı.',
-} as const;
-type DisclosureTimelineEvent = { versionId: string; caseId: string; status: keyof typeof DISCLOSURE_TIMELINE_SUMMARIES; at: Date };
 const CLIENT_TIMELINE_ALLOWED_SOURCES = new Set<ClientTimelineSource>([...CLIENT_TIMELINE_DEFAULT_SOURCES, ...CLIENT_TIMELINE_V2_SOURCES]);
 const CLIENT_INTAKE_DELIVERY_STALE_MS = 15 * 60 * 1000;
 const CLIENT_POA_REMINDER_WINDOW_KEY = 'D30';
@@ -331,9 +309,6 @@ const CLIENT_POA_DELIVERY_LOCK_TIMEOUT_MS = 15 * 60 * 1000;
 const CLIENT_POA_DELIVERY_MAX_ATTEMPTS = 3;
 const CLIENT_TEMPLATE_NOTIFICATION_DEDUPE_PREFIX = 'CLIENT_WORKSPACE_TEMPLATE_NOTIFICATION';
 const CLIENT_DOCUMENT_REQUEST_TEMPLATE_CODE = 'CLIENT_DOCUMENT_REQUEST_V1';
-/** FINAL-R01 B05: dağıtıcı gönderimi atladığında belge talebi kaydına yazılan sabit, veri taşımayan açıklama. */
-export const CLIENT_DOCUMENT_REQUEST_NOT_SENT_ERROR =
-  'E-posta bu işlemde gönderilmedi: bildirim atlandı. Önceki bildirim kaydını kontrol edin.';
 const CLIENT_DOCUMENT_REQUEST_DEDUPE_PREFIX = 'CLIENT_WORKSPACE_DOCUMENT_REQUEST';
 const CLIENT_FOLLOW_UP_FRESH_MS = 15 * 60 * 1000;
 
@@ -363,8 +338,6 @@ export class ClientService {
     private poaExpiryDelivery?: PoaExpiryDeliveryService,
     private notificationDispatcher?: NotificationDispatcherService,
     @Inject(ClientNotificationHistoryAccessService) private readonly notificationHistory?: ClientNotificationHistoryAccessService,
-    // Test modül bağlamları sağlamayabilir; bayrak açıkken eksikse requireCaseViewScope 403 verir (fail-closed).
-    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   private async getPoaReminderDeliveryState(
@@ -586,7 +559,7 @@ export class ClientService {
   }
 
   // Tüm müvekkilleri listele
-  async findAll(tenantId: string, type?: string, readScope?: Prisma.ClientWhereInput, actorUserId?: string) {
+  async findAll(tenantId: string, type?: string, readScope?: Prisma.ClientWhereInput) {
     const clients = await this.prisma.client.findMany({
       where: { 
         tenantId, 
@@ -599,23 +572,14 @@ export class ClientService {
         // FIX B (PR-1): Vekalet sütunu için aktif vekaletleri getir (liste eskiden POA join etmiyordu
         // → sütun daima "+Ekle" gösteriyordu, aktif vekaleti olan müvekkilde bile).
         powerOfAttorneys: { where: { isActive: true }, orderBy: { createdAt: 'desc' } },
+        _count: {
+          select: { cases: true }
+        }
       },
       orderBy: [{ createdAt: 'desc' }],
     });
     this.logger.debug(`CLIENT_LIST count=${clients.length} tenantId=${tenantId}`);
-    // F06 R03 PR-6 (CL-R06): `_count.cases` artık üyelik kuralıyla (Case.clientId YA DA alacaklı / ortak alacaklı
-    // CaseClient; ayrık dosya) hesaplanır — eski ilişki sayımı yalnız Case.clientId'yi sayıyordu. Yanıt biçimi aynı.
-    return withClientCaseCounts(this.prisma, tenantId, clients, await this.caseCountScope(tenantId, actorUserId));
-  }
-
-  /**
-   * D05-5 — müvekkil listesindeki dosya sayısının görünüm kapsamı: müvekkil ekranı (ClientCasesReadService) ve dosya listesi
-   * (CaseService.findAll) ile AYNI kaynak. Yeni kapsam kuralı tanımlamaz; `null` → bayrak kapalı ya da büro geneli izin.
-   *
-   * @remarks Çağrıldığı yerler: findAll() ve search() → readInternalClients() → GET /clients
-   */
-  private async caseCountScope(tenantId: string, actorUserId: string | undefined): Promise<Prisma.CaseWhereInput | null> {
-    return (await requireCaseViewScope(this.caseViewScope)?.scopeWhere(tenantId, actorUserId)) ?? null;
+    return clients;
   }
 
   // Tek müvekkil getir
@@ -657,10 +621,7 @@ export class ClientService {
   private async mutationResult(tx: Prisma.TransactionClient, id: string, tenantId: string) {
     const result = await this.findOne(id, tenantId, { includeInactive: true }, tx);
     if (!result) throw new NotFoundException('Müvekkil bulunamadı');
-    // F08 R03 PR-11 (§3.16): yazma yanıtı da vekâlet satırında iç dosya yolu taşımaz (okumalarla aynı
-    // sınırlı projeksiyon: `filePath` yerine `hasFile`); diğer alanlar ve sözleşme değişmez.
-    if (!Array.isArray(result.powerOfAttorneys)) return result;
-    return { ...result, powerOfAttorneys: result.powerOfAttorneys.map((poa) => presentPoaRead(poa)) };
+    return result;
   }
 
   /**
@@ -670,8 +631,8 @@ export class ClientService {
   async readInternalClients(tenantId: string, actorUserId: string, type?: string, search?: string) {
     const scope = await this.internalClientReadScope(tenantId, actorUserId);
     const clients = search
-      ? await this.search(tenantId, search, scope, actorUserId)
-      : await this.findAll(tenantId, type, scope, actorUserId);
+      ? await this.search(tenantId, search, scope)
+      : await this.findAll(tenantId, type, scope);
     return clients.map(client => presentInternalClient(client, 'LIST'));
   }
 
@@ -812,9 +773,6 @@ export class ClientService {
             },
           })
         : Promise.resolve([]),
-      sources.includes('client_financial_disclosure')
-        ? this.disclosureTimelineEvents(tenantId, id, actorUserId, scanTake, cursor)
-        : Promise.resolve([]),
     ]);
 
     const items = [
@@ -823,7 +781,6 @@ export class ClientService {
       ...groups[2].map((row: any) => this.intakeLinkDeliveryTimelineItem(row)),
       ...groups[3].map((row: any) => this.documentRequestTimelineItem(row)),
       ...groups[4].map((row: any) => this.poaExpiryDeliveryTimelineItem(id, row)),
-      ...groups[5].map((row) => this.disclosureTimelineItem(row)),
     ]
       .sort(compareTimelineItems)
       .filter((item) => !cursor || isAfterCursor(item, cursor));
@@ -941,7 +898,7 @@ export class ClientService {
       this.prisma.clientIntakeLink.findFirst({
         where: { tenantId, clientId: id },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        select: { id: true, status: true, expiresAt: true, caseId: true, useCount: true, maxUses: true },
+        select: { id: true, status: true, expiresAt: true, caseId: true },
       }),
       this.prisma.clientNotification.findFirst({
         where: { tenantId, clientId: id },
@@ -1250,18 +1207,13 @@ export class ClientService {
       dedupeKey,
     });
 
-    // FINAL-R01 B05: yalnız dağıtıcının "sent" sonucu SENT + sentAt yazar. "Atlandı" (aynı bildirim için
-    // önceki kayıt) bu işlemde e-posta gitmediği anlamına gelir; "gönderildi" diye kaydedilmez. Enum değeri
-    // eklenmez: form bağlantısı tesliminde olduğu gibi kayıt FAILED + sabit, veri taşımayan açıklama alır.
-    const finalStatus = dispatch.status === 'sent' ? 'SENT' : 'FAILED';
+    const finalStatus = dispatch.status === 'failed' ? 'FAILED' : 'SENT';
     await (this.prisma as any).clientDocumentRequest.update({
       where: { id: artifact.id },
       data: {
         status: finalStatus,
         ...(dispatch.notificationId ? { notificationId: dispatch.notificationId } : {}),
-        ...(finalStatus === 'SENT'
-          ? { sentAt: new Date(), lastError: null }
-          : { lastError: dispatch.status === 'skipped' ? CLIENT_DOCUMENT_REQUEST_NOT_SENT_ERROR : 'Document request delivery failed.' }),
+        ...(finalStatus === 'SENT' ? { sentAt: new Date(), lastError: null } : { lastError: 'Document request delivery failed.' }),
       },
     });
 
@@ -1452,63 +1404,6 @@ export class ClientService {
 
   private encodeTimelineCursor(item: ClientTimelineItem): string {
     return Buffer.from(JSON.stringify({ occurredAt: item.occurredAt, source: item.source, id: item.id })).toString('base64url');
-  }
-
-  /**
-   * F09 K18 (A) — mali bildirimin hazırlandı / yayımlandı / geri alındı / iptal / gönderimi kapatıldı olayları.
-   *
-   * Yalnız kimlik ve zaman damgası SEÇİLİR; tutar, para birimi, alıcı adresi, gerekçe ve içerik okunmaz. Dosya kapsamı
-   * bildirim ekranıyla aynıdır (`caseRowFilter`): görünmeyen dosyanın bildirimi satır üretmez. Kapatılan gönderim sürümde
-   * `CANCELLED` durur; iptalden denetim kaydıyla ayrılır ve iptal gibi gösterilmez (F09 K1). Bir sürüm birden çok olay
-   * ürettiği için her damga kendi sırasıyla ve imleç zamanıyla sınırlanarak okunur. Kısıtlı profilde (F03) tablo okunamaz.
-   *
-   * Çağrıldığı yer: getTimeline().
-   */
-  private async disclosureTimelineEvents(
-    tenantId: string, clientId: string, actorUserId: string | undefined, take: number, cursor: ClientTimelineCursor | null,
-  ): Promise<DisclosureTimelineEvent[]> {
-    if (f03.limited) return [];
-    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId ?? '');
-    const read = async (field: 'createdAt' | 'publishedAt' | 'reversedAt' | 'cancelledAt', status: DisclosureTimelineEvent['status']) => {
-      const rows = await this.prisma.clientFinancialDisclosureVersion.findMany({
-        where: {
-          tenantId,
-          disclosure: { tenantId, caseClient: { clientId, case: { AND: [{ tenantId }, caseFilter ?? {}] } } },
-          [field]: { ...(field === 'createdAt' ? {} : { not: null }), ...(cursor ? { lte: new Date(cursor.occurredAt) } : {}) },
-        },
-        orderBy: [{ [field]: 'desc' }, { id: 'desc' }],
-        take,
-        select: { id: true, createdAt: true, publishedAt: true, reversedAt: true, cancelledAt: true, disclosure: { select: { caseId: true } } },
-      });
-      return rows.map((row): DisclosureTimelineEvent => ({ versionId: row.id, caseId: row.disclosure.caseId, status, at: row[field]! }));
-    };
-    const [prepared, published, reversed, cancelled] = await Promise.all([
-      read('createdAt', 'PREPARED'), read('publishedAt', 'PUBLISHED'), read('reversedAt', 'REVERSED'), read('cancelledAt', 'CANCELLED'),
-    ]);
-    const closed = new Set(cancelled.length === 0 ? [] : (await this.prisma.auditLog.findMany({
-      where: {
-        tenantId, entityType: CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY, action: CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED_AUDIT_ACTION,
-        entityId: { in: cancelled.map((event) => event.versionId) },
-      },
-      select: { entityId: true },
-    })).map((audit) => audit.entityId));
-    return [
-      ...prepared, ...published, ...reversed,
-      ...cancelled.map((event): DisclosureTimelineEvent => (closed.has(event.versionId) ? { ...event, status: 'SEND_CLOSED' } : event)),
-    ];
-  }
-
-  private disclosureTimelineItem(event: DisclosureTimelineEvent): ClientTimelineItem {
-    return {
-      id: `${event.versionId}:${event.status}`,
-      source: 'client_financial_disclosure',
-      eventType: `FINANCIAL_DISCLOSURE_${event.status}`,
-      occurredAt: toIso(event.at),
-      title: 'Mali bildirim',
-      summary: DISCLOSURE_TIMELINE_SUMMARIES[event.status],
-      status: event.status,
-      caseId: event.caseId,
-    };
   }
 
   private notificationTimelineItem(row: any): ClientTimelineItem {
@@ -1726,8 +1621,7 @@ export class ClientService {
         tckn: data.tckn,
         companyName: data.companyName,
         vkn: data.vkn,
-        // K-EK-20: birleşik kimlik kaydın türüne göre kurulur (şirket / kamu → VKN, şahıs → TCKN).
-        identityNo: effectiveClientIdentityNo({ ...data, type: data.type || 'PERSON' }) ?? undefined,
+        identityNo: data.tckn || data.vkn || data.identityNo,
         taxOffice: data.taxOffice,
         email: primaryEmail,
         phone: primaryPhone,
@@ -1873,8 +1767,6 @@ export class ClientService {
     await assertClientObjectScope(this.prisma, tenantId, actor?.userId, id);
     const expectedVersion = requireClientUpdateVersion(data);
     data = clientUpdateBusinessPayload(data);
-    // F08 R03 PR-9 (§3.17): maskeli gösterim değeri (kimlik / telefon / e-posta) kaynağı ezemez.
-    assertNoMaskedClientWrite(data);
     // Lifecycle kapısı (assertCanManageLifecycle) AŞAĞIDA, kendi yerinde AYNEN korunur;
     // OWN-13 onu ne gevşetir ne değiştirir.
     // C0-a (acceptance #2): contacts diff için old snapshot CONTACTS ile alınır.
@@ -1917,29 +1809,6 @@ export class ClientService {
     if (reactivating) {
       assertReactivationIdentityChecksum(effectiveIdentity);
     }
-
-    // FINAL-R01 B06-b: birleşik kimlik (`identityNo`) GELEN değil YAZILACAK SON değerlerden hesaplanır.
-    // Şahıs kaydında kural AYNI kalır (tckn → vkn → serbest değer); istek tckn, vkn ya da tür değişimi taşımıyorsa
-    // davranış aynen korunur. İki kimlikli kayıtta yalnız biri boşaltılınca / değişince eski ifade (`data.tckn ||
-    // data.vkn || data.identityNo`) mevcut öteki kimliği görmüyor ve alan bayat kalıyordu.
-    // Son iki kimlik de boşsa: gönderilen serbest değer yazılır; gönderilmemişse mevcut değer yalnız
-    // eski tckn / vkn'den türemişse boşaltılır, serbest (pasaport benzeri) değer DOKUNULMADAN kalır.
-    // İnceleme sonrası (P-01): numara ETKİN TÜRE göre seçilir (etkin tür = istekteki tür, yoksa kayıttaki tür).
-    // K-EK-20 (owner kararı, seçenek 2): şirket / kamu kaydında eski TCKN kolonda kalır ama birleşik kimliğe
-    // YAZILMAZ (VKN boşsa alan boş kalır). Yalnız tür değişen istek de türemiş birleşik kimliği yeniden kurar;
-    // serbest (pasaport benzeri) değere dokunmaz.
-    const identityFieldSent = data.tckn !== undefined || data.vkn !== undefined;
-    const identityNoDerivedFromExisting =
-      !!existing.identityNo && (existing.identityNo === existing.tckn || existing.identityNo === existing.vkn);
-    const identityEffectiveType = data.type ?? existing.type;
-    const identityTypeChanged = identityEffectiveType !== existing.type;
-    const rederiveIdentityNo =
-      identityFieldSent || (identityTypeChanged && (identityNoDerivedFromExisting || !existing.identityNo));
-    const effectiveTypedIdentity = effectiveClientIdentityNo({ type: identityEffectiveType, ...effectiveIdentity });
-    const nextIdentityNo: string | undefined = !rederiveIdentityNo
-      ? (data.tckn || data.vkn || data.identityNo)
-      : (effectiveTypedIdentity
-        || (data.identityNo !== undefined ? data.identityNo : identityNoDerivedFromExisting ? '' : undefined));
 
     // PR-U4: UPDATE-PATH kimlik-block (önce guard YOKTU). Müvekkilde TCKN zorunlu/kesin ayrıştırıcı →
     // isim-review YOK (false-positive riski); yalnız kesin kimlik (TCKN/VKN) collision block.
@@ -1986,8 +1855,8 @@ export class ClientService {
 
     // Birincil telefon ve email
     f03.checkChannels(data);
-    const primaryPhone = data.phones?.find((p: any) => p.isPrimary)?.value || data.phones?.[0]?.value || (data.phones?.length === 0 ? null : data.phone);
-    const primaryEmail = data.emails?.find((e: any) => e.isPrimary)?.value || data.emails?.[0]?.value || (data.emails?.length === 0 ? null : data.email);
+    const primaryPhone = data.phones?.find((p: any) => p.isPrimary)?.value || data.phones?.[0]?.value || (f03.limited && data.phones?.length === 0 ? null : data.phone);
+    const primaryEmail = data.emails?.find((e: any) => e.isPrimary)?.value || data.emails?.[0]?.value || (f03.limited && data.emails?.length === 0 ? null : data.email);
     
     // C2-I08 E1 (owner disposition 2026-08-06): update() flat adres kolonlarını ARTIK
     // YAZMAZ; adres mutasyonunun kanonik yolu ClientAddress (client-address.service).
@@ -2040,7 +1909,7 @@ export class ClientService {
         tckn: data.tckn,
         companyName: data.companyName,
         vkn: data.vkn,
-        identityNo: nextIdentityNo,
+        identityNo: data.tckn || data.vkn || data.identityNo,
         taxOffice: data.taxOffice,
         email: primaryEmail,
         phone: primaryPhone,
@@ -2147,7 +2016,7 @@ export class ClientService {
         await disableClientPortalAccessInTx(tx, this.audit, tenantId, id, actor?.userId, 'CLIENT_DEACTIVATION');
       }
 
-    // Yalnız gönderilen iletişim gruplarını değiştir.
+    // Contacts güncelle (sil ve yeniden oluştur)
     if (data.phones || data.emails) {
       await f03.clearChannels(tx, tenantId, id, actor?.userId, expectedVersion + 1, data);
       
@@ -2209,18 +2078,6 @@ export class ClientService {
       }
     }
 
-      // FINAL-R01 B06-d1 (CLIENT-PORTAL-DEACTIVATION-4A-SA01 / Charter §50.3): müvekkilin yeniden
-      // etkinleştirilmesi portal erişimini kendiliğinden AÇMAZ. 4a'dan önce pasifleşmiş kayıtta hesap
-      // satırı açık kalmış olabilir; GERÇEK pasif → aktif geçişinde o hesap AYNI işlemde mevcut kapatma
-      // mekanizmasıyla kapatılır (hesap pasif, belirteç sürümü artar, sıfırlama bağı silinir, bayrak
-      // kapanır, ayrı kaynak etiketli denetim kaydı). Yalnız bu kayıt; toplu kapatma / geri doldurma YOK.
-      // Değişmeyen `isActive:true` yankısı buraya girmez; hesabı olmayan kayıtta hesap oluşturulmaz.
-      // Portal sonrasında yalnız mevcut yetkili açma işlemiyle (portal/admin/create-user) açılır.
-      // İletişim / adres yazımlarından SONRA çağrılır: bayrak kapanırken sürüm bir kez daha artar.
-      if (reactivating) {
-        await disableClientPortalAccessInTx(tx, this.audit, tenantId, id, actor?.userId, 'CLIENT_REACTIVATION');
-      }
-
       const updated = await this.mutationResult(tx, id, tenantId);
       await this.audit.logInTransaction(tx, {
         tenantId,
@@ -2280,7 +2137,7 @@ export class ClientService {
    */
   private async syncContactFollowUpTaskSafe(
     tenantId: string,
-    client: { id: string; phone?: string | null; email?: string | null; contactFollowUpStatus?: string | null; backfillActorId?: string },
+    client: { id: string; phone?: string | null; email?: string | null; contactFollowUpStatus?: string | null },
     response?: ContactSyncResult,
   ): Promise<boolean> {
     try {
@@ -2300,100 +2157,101 @@ export class ClientService {
     }
   }
 
-  /** Çağrıldığı yer: syncContactFollowUpTaskSafe. */
   private async syncContactFollowUpTask(
     tenantId: string,
-    source: { id: string; phone?: string | null; email?: string | null; contactFollowUpStatus?: string | null; backfillActorId?: string }
+    client: { id: string; phone?: string | null; email?: string | null; contactFollowUpStatus?: string | null }
   ): Promise<ContactSyncResult | void> {
-    const dedupeKey = contactTaskDedupeKey(source.id);
-    return this.prisma.$transaction(async tx => {
-      const existing = await lockProducerTask(tx, tenantId, dedupeKey, { clientId: source.id });
-      // Commit sonrasındaki eski eksiklik bilgisi daha yeni bir tamamlama veya muafiyeti geri çeviremez.
-      const bulk = source.backfillActorId;
-      const client = await tx.client.findFirstOrThrow({
-        where: { id: source.id, tenantId,
-          ...(bulk ? { isActive: true, contactFollowUpStatus: null, AND: [await clientObjectScope(tx, tenantId, bulk)] } : {}),
-        },
-        select: { id: true, phone: true, email: true, contactFollowUpStatus: true },
-      });
-      if (bulk && (source.phone !== client.phone || source.email !== client.email)) {
-        throw new ConflictException('İletişim bilgisi tarama sırasında değişti.');
+    const dedupeKey = contactTaskDedupeKey(client.id);
+    const existing = await this.prisma.task.findUnique({ where: { dedupeKey } });
+
+    // WAIVED: kalıcı karar → görev üretme; açık görev varsa iptal et.
+    if (client.contactFollowUpStatus === 'WAIVED') {
+      if (existing && existing.status !== 'CANCELLED' && existing.status !== 'COMPLETED') {
+        await this.prisma.task.update({ where: { id: existing.id }, data: { status: 'CANCELLED' } });
       }
+      return;
+    }
 
-      // WAIVED: kalıcı karar → görev üretme; açık görev varsa iptal et.
-      if (client.contactFollowUpStatus === 'WAIVED') {
-        if (existing && existing.status !== 'CANCELLED' && existing.status !== 'COMPLETED') {
-          await tx.task.update({
-            where: { id: existing.id, tenantId, clientId: client.id, dedupeKey, status: existing.status },
-            data: { status: 'CANCELLED', historyEvents: systemTransition(existing, TASK_HISTORY_PRODUCER_CLIENT_CONTACT, 'CANCELLED') },
-          });
-        }
-        return;
-      }
+    const missing = computeMissingContactFields(client);
 
-      const missing = computeMissingContactFields(client);
-
-      // Eksik yok → tamamlandı.
-      if (missing.length === 0) {
-        if (existing && existing.status !== 'COMPLETED' && existing.status !== 'CANCELLED') {
-          await tx.task.update({
-            where: { id: existing.id, tenantId, clientId: client.id, dedupeKey, status: existing.status },
-            // PR-PERF-1: sistem kapanışı → AUTO_SYSTEM + completedByUserId null (insan kapanışından ayrılır).
-            data: {
-              status: 'COMPLETED', completedAt: new Date(), resolutionType: 'AUTO_SYSTEM', completedByUserId: null,
-              historyEvents: systemTransition(existing, TASK_HISTORY_PRODUCER_CLIENT_CONTACT, 'COMPLETED'),
-            },
-          });
-        }
-        if (client.contactFollowUpStatus === 'ACTIVE') {
-          return tx.client.update({
-            where: { id: client.id },
-            data: { contactFollowUpStatus: 'COMPLETED', version: { increment: 1 } },
-          });
-        }
-        return;
-      }
-
-      // Eksik var, WAIVED değil → tek satır upsert (dedupe ile tek aktif görev).
-      const now = new Date();
-      const due = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000); // +3 gün SLA
-      const description = `Eksik iletişim bilgisi: ${missing.join(', ')}`;
-      const reopening = !!existing && (existing.status === 'COMPLETED' || existing.status === 'CANCELLED');
-
-      if (existing && reopening) {
-        await reopenOperationalTask(tx, this.audit, existing, TASK_HISTORY_PRODUCER_CLIENT_CONTACT, due,
-          { missingFields: missing, description });
-      } else if (existing) {
-        await tx.task.update({
-          where: { id: existing.id, tenantId, clientId: client.id, dedupeKey, status: existing.status },
-          data: { missingFields: missing, description },
-        });
-      } else {
-        await tx.task.create({
-          data: withSystemCreation({
-            tenantId,
-            clientId: client.id,
-            title: 'Müvekkil iletişim bilgilerini tamamla',
-            description,
-            status: 'PENDING',
-            priority: 'MEDIUM',
-            taskCategory: 'OPERATIONAL_COMPLETENESS',
-            dedupeKey,
-            missingFields: missing,
-            dueDate: due,
-            escalationLevel: 'STAFF',
-            nextFollowUpAt: due,
-          }, TASK_HISTORY_PRODUCER_CLIENT_CONTACT),
+    // Eksik yok → tamamlandı.
+    if (missing.length === 0) {
+      if (existing && existing.status !== 'COMPLETED' && existing.status !== 'CANCELLED') {
+        await this.prisma.task.update({
+          where: { id: existing.id },
+          // PR-PERF-1: sistem kapanışı → AUTO_SYSTEM + completedByUserId null (insan kapanışından ayrılır).
+          data: { status: 'COMPLETED', completedAt: new Date(), resolutionType: 'AUTO_SYSTEM', completedByUserId: null },
         });
       }
-
-      if (client.contactFollowUpStatus !== 'ACTIVE') {
-        return tx.client.update({
+      if (client.contactFollowUpStatus === 'ACTIVE') {
+        return this.prisma.client.update({
           where: { id: client.id },
-          data: { contactFollowUpStatus: 'ACTIVE', version: { increment: 1 } },
+          data: { contactFollowUpStatus: 'COMPLETED', version: { increment: 1 } },
         });
       }
-    });
+      return;
+    }
+
+    // Eksik var, WAIVED değil → tek satır upsert (dedupe ile tek aktif görev).
+    const now = new Date();
+    const due = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000); // +3 gün SLA
+    const description = `Eksik iletişim bilgisi: ${missing.join(', ')}`;
+    const reopening = !!existing && (existing.status === 'COMPLETED' || existing.status === 'CANCELLED');
+
+    if (existing) {
+      const updateTask = this.prisma.task.update({
+        where: { id: existing.id },
+        data: {
+          missingFields: missing,
+          description,
+          // Kapalı görevi yeniden aç + SLA/eskalasyonu sıfırla; açık görevse sadece eksik listesini güncelle.
+          // PR-PERF-1: yeniden açılışta eski kapanış izini de temizle (stale atıf bırakmaz).
+          ...(reopening
+            ? { status: 'PENDING', completedAt: null, completedByUserId: null, resolutionType: null, dueDate: due, escalationLevel: 'STAFF', nextFollowUpAt: due }
+            : {}),
+        },
+      });
+      if (reopening) {
+        // F03-A2 (OFP-03a): kapalı (tamamlanmış / iptal edilmiş) görevin sistemce YENİDEN DOĞUŞU görev geçmişine yazılır. Yeniden
+        // açma davranışı DEĞİŞMEZ (yukarıdaki güncelleme aynıdır); güncelleme ve geçmiş satırları tek işlemdedir. Aktör kullanıcı
+        // yoktur (sistem üreticisi); önceki kapanış atfı geçmiş satırında saklanır.
+        const correlationId = newTaskHistoryCorrelationId();
+        const before = {
+          status: existing.status, priority: existing.priority, assigneeId: existing.assigneeId, dueDate: existing.dueDate, caseId: existing.caseId,
+          completedAt: existing.completedAt, completedByUserId: existing.completedByUserId, resolutionType: existing.resolutionType,
+        };
+        const rows = diffTaskHistory(before, { ...before, status: 'PENDING', dueDate: due }).map((change) =>
+          systemTaskHistoryRow({ tenantId: existing.tenantId, taskId: existing.id, producer: TASK_HISTORY_PRODUCER_CLIENT_CONTACT, change, correlationId }),
+        );
+        await this.prisma.$transaction([updateTask, this.prisma.taskHistoryEvent.createMany({ data: rows })]);
+      } else {
+        await updateTask;
+      }
+    } else {
+      await this.prisma.task.create({
+        data: {
+          tenantId,
+          clientId: client.id,
+          title: 'Müvekkil iletişim bilgilerini tamamla',
+          description,
+          status: 'PENDING',
+          priority: 'MEDIUM',
+          taskCategory: 'OPERATIONAL_COMPLETENESS',
+          dedupeKey,
+          missingFields: missing,
+          dueDate: due,
+          escalationLevel: 'STAFF',
+          nextFollowUpAt: due,
+        },
+      });
+    }
+
+    if (client.contactFollowUpStatus !== 'ACTIVE') {
+      return this.prisma.client.update({
+        where: { id: client.id },
+        data: { contactFollowUpStatus: 'ACTIVE', version: { increment: 1 } },
+      });
+    }
   }
 
   /**
@@ -2445,7 +2303,6 @@ export class ClientService {
         phone: c.phone,
         email: c.email,
         contactFollowUpStatus: null,
-        backfillActorId: actor.userId,
       });
       if (!ok) { failed++; continue; }
       createdOrUpdated++;
@@ -2490,8 +2347,8 @@ export class ClientService {
   }
 
   // Arama
-  async search(tenantId: string, query: string, readScope?: Prisma.ClientWhereInput, actorUserId?: string) {
-    const clients = await this.prisma.client.findMany({
+  async search(tenantId: string, query: string, readScope?: Prisma.ClientWhereInput) {
+    return this.prisma.client.findMany({
       where: {
         tenantId,
         isActive: true,
@@ -2508,12 +2365,10 @@ export class ClientService {
           { email: { contains: query, mode: 'insensitive' } },
         ],
       },
-      include: { contacts: true, powerOfAttorneys: { where: { isActive: true }, orderBy: { createdAt: 'desc' } } },
+      include: { contacts: true, powerOfAttorneys: { where: { isActive: true }, orderBy: { createdAt: 'desc' } }, _count: { select: { cases: true } } },
       orderBy: { name: 'asc' },
       take: 20,
     });
-    // F06 R03 PR-6 (CL-R06): findAll ile aynı kural ve aynı yanıt biçimi (`_count.cases`).
-    return withClientCaseCounts(this.prisma, tenantId, clients, await this.caseCountScope(tenantId, actorUserId));
   }
 }
 
@@ -3111,7 +2966,9 @@ function buildClientOperatingSnapshot(
     });
   }
 
-  const { active: activePoas, nearestValidUntil, expiring: poaExpiring } = activePoaWindow(poas, now);
+  const activePoas = poas.filter((poa) => String(poa.status ?? '').toUpperCase() === 'ACTIVE' && !isPastDate(poa.validUntil, now));
+  const nearestValidUntil = earliestDate(activePoas.map((poa) => poa.validUntil));
+  const poaExpiring = !!nearestValidUntil && new Date(nearestValidUntil).getTime() <= now.getTime() + 30 * 24 * 60 * 60 * 1000;
   const poaStatus = activePoas.length === 0
     ? poas.length > 0
       ? 'expired_or_inactive'
@@ -3143,7 +3000,7 @@ function buildClientOperatingSnapshot(
     if (followUpSignal) signals.push(followUpSignal);
   }
 
-  const intakeStatus = computeIntakeStatus(latestSubmission, latestLink, now);
+  const intakeStatus = computeIntakeStatus(latestSubmission, latestLink);
   if (intakeStatus === 'submitted' || intakeStatus === 'in_review') {
     signals.push({
       key: 'intake.pending_review',
@@ -3388,14 +3245,7 @@ function isFreshFollowUp(row: { updatedAt?: Date | string | null; createdAt?: Da
   return !!updatedAt && now.getTime() - updatedAt.getTime() <= CLIENT_FOLLOW_UP_FRESH_MS;
 }
 
-/**
- * F08 R03 PR-6 (§3.14): "aktif link" yalnız müvekkilin bugün gerçekten kullanabileceği bağlantıdır.
- * Kayıt durumu ACTIVE olsa da süresi dolmuş ya da kullanım hakkı tükenmiş bağlantı aktif sayılmaz
- * (herkese açık form bu ikisini zaten reddeder).
- *
- * @remarks Çağrıldığı yerler: buildClientOperatingSnapshot().
- */
-export function computeIntakeStatus(latestSubmission: any | null, latestLink: any | null, now: Date = new Date()): ClientOperatingSnapshot['intake']['status'] {
+function computeIntakeStatus(latestSubmission: any | null, latestLink: any | null): ClientOperatingSnapshot['intake']['status'] {
   if (latestSubmission) {
     const status = String(latestSubmission.status ?? '').toUpperCase();
     if (status === 'CLIENT_SUBMITTED') return 'submitted';
@@ -3403,12 +3253,7 @@ export function computeIntakeStatus(latestSubmission: any | null, latestLink: an
     if (status === 'COMPLETED') return 'completed';
     if (status === 'REJECTED') return 'rejected';
   }
-  if (String(latestLink?.status ?? '').toUpperCase() === 'ACTIVE') {
-    const expired = !!latestLink.expiresAt && new Date(latestLink.expiresAt).getTime() <= now.getTime();
-    const exhausted = typeof latestLink.useCount === 'number' && typeof latestLink.maxUses === 'number'
-      && latestLink.useCount >= latestLink.maxUses;
-    if (!expired && !exhausted) return 'link_active';
-  }
+  if (String(latestLink?.status ?? '').toUpperCase() === 'ACTIVE') return 'link_active';
   return 'none';
 }
 

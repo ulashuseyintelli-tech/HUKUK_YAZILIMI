@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClientActivityTab } from '@/components/client/client-activity-tab';
 import { api } from '@/lib/api';
@@ -78,7 +78,7 @@ describe('ClientActivityTab', () => {
       expect(screen.getByText('Bu müvekkil için görüntülenebilir etkinlik yok.')).toBeTruthy();
     });
     expect(apiMock.get).toHaveBeenCalledWith(
-      '/clients/client-1/timeline?limit=25&sources=client_notification,intake_submission,client_intake_link_delivery,client_document_request,poa_expiry_notification_delivery,client_financial_disclosure',
+      '/clients/client-1/timeline?limit=25&sources=client_notification,intake_submission,client_intake_link_delivery,client_document_request,poa_expiry_notification_delivery',
     );
   });
 
@@ -203,34 +203,6 @@ describe('ClientActivityTab', () => {
     expect(screen.getAllByRole('listitem')).toHaveLength(3);
   });
 
-  it('F09 K18: mali bildirim olayları yalnız durum olarak görünür; kapatılan gönderim iptal gibi gösterilmez', async () => {
-    const event = (status: string, summary: string) => ({
-      id: `v-1:${status}`, source: 'client_financial_disclosure', eventType: `FINANCIAL_DISCLOSURE_${status}`,
-      title: 'Mali bildirim', summary, status, occurredAt: '2026-06-21T09:00:00.000Z', caseId: 'case-1',
-      // Sunucu bu alanları göndermez; gönderse de ekran göstermez.
-      amount: '7431,29', recipientEmail: 'gizli-alici@example.test', reason: 'gizli-gerekce',
-    });
-    apiMock.get.mockResolvedValue(timelineResponse([
-      event('PREPARED', 'Mali bildirim hazırlandı.'),
-      event('PUBLISHED', 'Mali bildirim yayımlandı.'),
-      event('REVERSED', 'Mali bildirim geri alındı.'),
-      event('CANCELLED', 'Mali bildirim iptal edildi.'),
-      event('SEND_CLOSED', 'Mali bildirimin gönderimi kapatıldı.'),
-    ]));
-
-    render(<ClientActivityTab clientId="client-1" />);
-
-    await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(5));
-    const rows = screen.getAllByRole('listitem');
-    ['Hazırlandı', 'Yayımlandı', 'Geri alındı', 'İptal edildi', 'Gönderimi kapatıldı'].forEach((label, index) => {
-      expect(within(rows[index]).getByText(label)).toBeTruthy();
-    });
-    expect(rows[4].textContent).not.toMatch(/iptal/i);
-    expect(within(rows[1]).getByText('Yayımlandı').className).toContain('green');
-    expect(within(rows[4]).getByText('Gönderimi kapatıldı').className).toContain('gray');
-    expect(document.body.textContent).not.toMatch(/7431|gizli|SEND_CLOSED|client_financial_disclosure/);
-  });
-
   it('shows "Daha fazla göster" only when hasNextPage is true, and loads more on click', async () => {
     apiMock.get.mockResolvedValueOnce({
       data: {
@@ -256,7 +228,7 @@ describe('ClientActivityTab', () => {
 
     await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(2));
     expect(apiMock.get).toHaveBeenLastCalledWith(
-      '/clients/client-1/timeline?limit=25&sources=client_notification,intake_submission,client_intake_link_delivery,client_document_request,poa_expiry_notification_delivery,client_financial_disclosure&cursor=cursor-1',
+      '/clients/client-1/timeline?limit=25&sources=client_notification,intake_submission,client_intake_link_delivery,client_document_request,poa_expiry_notification_delivery&cursor=cursor-1',
     );
     expect(screen.queryByRole('button', { name: 'Daha fazla göster' })).toBeNull();
   });
@@ -329,7 +301,7 @@ describe('ClientActivityTab', () => {
     // edilir; tek toplam-cagri-sayisi degil, GERCEK parametre.
     expect(apiMock.get).toHaveBeenNthCalledWith(
       2,
-      '/clients/client-1/timeline?limit=25&sources=client_notification,intake_submission,client_intake_link_delivery,client_document_request,poa_expiry_notification_delivery,client_financial_disclosure&cursor=cursor-1',
+      '/clients/client-1/timeline?limit=25&sources=client_notification,intake_submission,client_intake_link_delivery,client_document_request,poa_expiry_notification_delivery&cursor=cursor-1',
     );
   });
 

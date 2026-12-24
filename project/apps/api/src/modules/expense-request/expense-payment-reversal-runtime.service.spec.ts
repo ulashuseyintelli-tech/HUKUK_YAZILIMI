@@ -141,10 +141,6 @@ function buildHarness(options: { payment?: any; originalJournal?: any; originalL
   let createdReversal: any = null;
   const tx: any = {
     $queryRaw: jest.fn().mockResolvedValue([{ id: 'expense-request-1' }]),
-    // K-EK-05: ters kayıt ortak kalan kilidini alır ve kalanı mahsup / iade toplamlarıyla okur (burada mahsup ve iade yok).
-    $executeRaw: jest.fn().mockResolvedValue(1),
-    clientOffset: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }) },
-    collectionDispositionExpenseApplication: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }) },
     expensePaymentReversal: {
       findFirst: jest.fn().mockResolvedValue(options.existingReversal ?? null),
       create: jest.fn().mockImplementation(async ({ data }: any) => {

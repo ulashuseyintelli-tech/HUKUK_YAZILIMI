@@ -55,7 +55,6 @@ export class ClientPayoutManualReversalController {
   /// - ClientPayoutManualReversalController.close() -> POST /client-payout-manual-reversals/:id/close (manuel reversal workflow kapatma)
   /// </remarks>
   @Post(':id/close')
-  @CaseViewScopedByObject('clientPayoutManualReversal', 'id') // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı = yok, aynı 404)
   async close(@Request() req: AuthRequest, @Param('id') id: string, @Body() body: CloseClientPayoutManualReversalDto) {
     const data = await this.service.close(req.user.tenantId, req.user.id, id, body);
     return { data };

@@ -3,18 +3,7 @@
 jest.mock("pdf-poppler", () => ({ convert: async () => { throw new Error("pdf-poppler is stubbed in unit tests"); } }));
 
 import "reflect-metadata";
-import { INestApplication, UnauthorizedException } from "@nestjs/common";
-import { ConfigService } from "@nestjs/config";
-import { JwtService } from "@nestjs/jwt";
-import { PassportModule } from "@nestjs/passport";
-import { Test } from "@nestjs/testing";
-import { randomUUID } from "node:crypto";
-import * as request from "supertest";
-import { F03ReadGuard } from "@/common/f03-read.guard";
-import { AuthService } from "../../auth/auth.service";
-import { JwtStrategy } from "../../auth/strategies/jwt.strategy";
-import { CaseService } from "../../case/case.service";
-import { TaskService } from "../task.service";
+import { UnauthorizedException } from "@nestjs/common";
 import { ExecutionContextHost } from "@nestjs/core/helpers/execution-context-host";
 import { CaseController } from "../../case/case.controller";
 import { Prisma } from "@prisma/client";
@@ -78,83 +67,5 @@ describe("Task readback JWT disconnect", () => {
     const auth = passport().mockRejectedValue(dbError("P1017"));
     await expect(check("findOne")).rejects.toMatchObject({ status: 503 });
     expect(auth).toHaveBeenCalledTimes(1);
-  });
-
-  // Kapsam sınırı: yeniden deneme yalnız üç okuma ucundadır; yazma ve öteki uçlar bugünkü gibi tek denemede kalır.
-  it("only the three read endpoints opt in", () => {
-    const optedIn = [TaskController, CaseController].flatMap(controller =>
-      Object.getOwnPropertyNames(controller.prototype)
-        .filter(name => typeof (controller.prototype as never)[name] === "function")
-        .filter(name => Reflect.getMetadataKeys((controller.prototype as never)[name])
-          .some((key: unknown) => typeof key === "symbol" && key.description === "retryJwtRead"))
-        .map(name => `${controller.name}.${name}`));
-    expect(optedIn.sort()).toEqual(["CaseController.findOne", "TaskController.findHistory", "TaskController.findOne"]);
-  });
-
-  describe("gerçek JWT stratejisiyle HTTP", () => {
-    const secret = randomUUID();
-    const validateUser = jest.fn();
-    const taskService = { findOneForActor: jest.fn(), findHistory: jest.fn(), findAll: jest.fn(), create: jest.fn() };
-    const caseService = { findOneVisible: jest.fn() };
-    const user = { id: "u1", tenantId: "t1", role: "USER" };
-    let app: INestApplication;
-    let token: string;
-
-    beforeAll(async () => {
-      // Denetleyicilerin öteki bağımlılıkları bu yolda çağrılmaz.
-      const module = await Test.createTestingModule({
-        imports: [PassportModule],
-        controllers: [TaskController, CaseController],
-        providers: [
-          JwtStrategy,
-          { provide: ConfigService, useValue: { get: () => secret } },
-          { provide: AuthService, useValue: { validateUser } },
-          { provide: TaskService, useValue: taskService },
-          { provide: CaseService, useValue: caseService },
-        ],
-      }).useMocker(() => ({})).overrideGuard(F03ReadGuard).useValue({ canActivate: () => true }).compile();
-      app = module.createNestApplication();
-      app.useLogger(false);
-      await app.listen(0, "127.0.0.1");
-      token = new JwtService({ secret }).sign({ sub: "u1", tenantId: "t1" });
-    });
-    afterAll(() => app?.close());
-    beforeEach(() => {
-      validateUser.mockReset();
-      for (const mock of [...Object.values(taskService), caseService.findOneVisible]) mock.mockReset().mockResolvedValue({ id: "x" });
-    });
-    const send = (method: "get" | "post", url: string) =>
-      request(app.getHttpServer())[method](url).set("Authorization", `Bearer ${token}`);
-
-    it.each(["/cases/c1", "/tasks/t1", "/tasks/t1/history"])("GET %s kopan bağlantıdan sonra 200 döner", async url => {
-      validateUser.mockRejectedValueOnce(dbError("P1017")).mockResolvedValue(user);
-      await send("get", url).expect(200);
-      expect(validateUser).toHaveBeenCalledTimes(2);
-    });
-
-    it.each(["/cases/c1", "/tasks/t1", "/tasks/t1/history"])("GET %s bağlantı gelmezse 503 ve sabit ileti döner", async url => {
-      validateUser.mockRejectedValue(dbError("P1017"));
-      const res = await send("get", url).expect(503);
-      expect(res.body.message).toBe("Veritabanına geçici olarak erişilemiyor.");
-      expect(res.text).not.toMatch(/P1017|connection/);
-      expect(validateUser).toHaveBeenCalledTimes(6);
-      expect(caseService.findOneVisible).not.toHaveBeenCalled();
-      expect(taskService.findOneForActor).not.toHaveBeenCalled();
-      expect(taskService.findHistory).not.toHaveBeenCalled();
-    });
-
-    it.each([["post", "/tasks"], ["get", "/tasks"]] as const)("%s %s yeniden denenmez", async (method, url) => {
-      validateUser.mockRejectedValue(dbError("P1017"));
-      await send(method, url).expect(500);
-      expect(validateUser).toHaveBeenCalledTimes(1);
-      expect(taskService.create).not.toHaveBeenCalled();
-      expect(taskService.findAll).not.toHaveBeenCalled();
-    });
-
-    it("yeniden denemede oturum geçersizse 401 döner", async () => {
-      validateUser.mockRejectedValueOnce(dbError("P1017")).mockResolvedValue(null);
-      await send("get", "/tasks/t1").expect(401);
-      expect(taskService.findOneForActor).not.toHaveBeenCalled();
-    });
   });
 });

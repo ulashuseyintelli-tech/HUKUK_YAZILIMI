@@ -664,21 +664,20 @@ describeWithDisposableDb('UYAP gönderim uçları — çalışma zamanı yetkisi
       expect(await cpeRows(caseId)).toEqual([]);
     });
 
-    it('geçerli işlem kodu → 200 ve eski yanıt biçimi { success, data } (Y-46: önceden kod taşıyan her gövde 400 alıyordu)', async () => {
-      const caseId = await openCase('k3-actioncode');
-      const res = await as(staffId).post(`/policy-engine/cases/${caseId}/can-perform-action`, { actionCode: 'UYAP_SEND' });
+    it('bağlamsız gövde → 200 ve eski yanıt biçimi { success, data }', async () => {
+      const caseId = await openCase('k3-bos');
+      const res = await as(staffId).post(`/policy-engine/cases/${caseId}/can-perform-action`, {});
       expect(res.status).toBe(200);
       expect(Object.keys(res.body).sort()).toEqual(['data', 'success']);
       expect(res.body.success).toBe(true);
       expect(typeof res.body.data?.allowed).toBe('boolean');
     });
 
-    it.each([['kodsuz', {}], ['bilinmeyen kodlu', { actionCode: 'YOK_BOYLE' }]])('%s gövde → 400; karar satırı YAZILMAZ (Y-46)', async (ad, body) => {
-      const caseId = await openCase(`k3-${ad.split(' ')[0]}`);
-      const res = await as(staffId).post(`/policy-engine/cases/${caseId}/can-perform-action`, body);
+    it('BİLİNEN SINIR (ölçüm, bu PR değiştirmedi): üretim doğrulama hattında `actionCode` içeren her gövde de 400 (DTO süslemesiz → forbidNonWhitelisted)', async () => {
+      const caseId = await openCase('k3-actioncode');
+      const res = await as(staffId).post(`/policy-engine/cases/${caseId}/can-perform-action`, { actionCode: 'UYAP_SEND' });
       expect(res.status).toBe(400);
-      expect(JSON.stringify(res.body)).toContain('İşlem kodu (actionCode) geçersiz.');
-      expect(await cpeRows(caseId)).toEqual([]);
+      expect(JSON.stringify(res.body)).toContain('property actionCode should not exist');
     });
   });
 });

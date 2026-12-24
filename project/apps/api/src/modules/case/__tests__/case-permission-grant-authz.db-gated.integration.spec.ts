@@ -475,17 +475,14 @@ describeWithDisposableDb('K2 — dosya yetkisi verme/değiştirme F01 yönetim k
       expect(await teamRows(f)).toEqual(before);
     });
 
-    it('görünüm kapsamı açık (F02 P3-D1; K-EK-09): öz-ekleme var olmayan dosyayla aynı 404 alır, üyelik yazılmaz, dosya görünür OLMAZ', async () => {
+    it('görünüm kapsamı açık (F02 P3-D1): reddedilen öz-ekleme dosyayı görünür KILMAZ', async () => {
       const f = await fixture('team-scope');
       const previous = process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;
       process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED = 'true';
       try {
         const view = () => http().get(`/cases/${f.a.caseId}`).set('x-test-user-id', f.outsider.userId);
         expect((await view()).status).toBe(404);
-        const hidden = await addLawyer(f.outsider.userId, f.a.caseId, { lawyerId: f.outsider.lawyerId });
-        const missing = await addLawyer(f.outsider.userId, 'yok-' + f.a.caseId, { lawyerId: f.outsider.lawyerId });
-        expect([hidden.status, hidden.body]).toEqual([404, missing.body]);
-        expect(await prisma.caseLawyer.count({ where: { caseId: f.a.caseId, lawyerId: f.outsider.lawyerId } })).toBe(0);
+        expectGrantForbidden(await addLawyer(f.outsider.userId, f.a.caseId, { lawyerId: f.outsider.lawyerId }));
         expect((await view()).status).toBe(404);
       } finally {
         if (previous === undefined) delete process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED;

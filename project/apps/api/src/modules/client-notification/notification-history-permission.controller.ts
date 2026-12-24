@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { NotificationHistoryPermissionService } from './notification-history-permission.service';
@@ -9,12 +9,6 @@ import { NotificationHistoryPermissionService } from './notification-history-per
 @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
 export class NotificationHistoryPermissionController {
   constructor(private readonly permissions: NotificationHistoryPermissionService) {}
-
-  /** F09 K18 izin ekranı: kimde izin var. Yalnız yönetici okur (servis güncel DB rolünü arar). */
-  @Get()
-  async list(@Req() req: { user: { tenantId: string; id: string } }) {
-    return { data: await this.permissions.list(req.user.tenantId, req.user.id) };
-  }
 
   /** Caller: authenticated ADMIN API consumer; service rechecks the current DB role in the write transaction. */
   @Post(':subjectUserId')

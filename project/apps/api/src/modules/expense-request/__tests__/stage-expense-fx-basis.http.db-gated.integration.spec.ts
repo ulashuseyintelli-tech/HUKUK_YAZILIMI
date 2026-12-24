@@ -444,11 +444,7 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
       expect((await stage(caseId, 'RE_NOTIFICATION')).status).toBe(201);
       // İptal edilmemiş açılış talebi varken yenisi oluşmaz
       expect(brief(await opening(caseId))).toEqual({ status: 400, code: undefined, message: ALREADY_CREATED });
-      // F07 K12: iptal ortak / yönetici yetkisi ister; bu dünyanın yöneticisinin (ADMIN) avukat kartı yoktur.
-      const partner = await prisma.user.create({ data: { tenantId, email: `partner-${suffix}@example.test`, name: 'ortak', surname: 'SEFX', role: 'USER' } });
-      await prisma.lawyer.create({ data: { tenantId, userId: partner.id, name: 'ortak', surname: 'SEFX', lawyerRank: 'PARTNER' } });
-      const cancelled = await http().post(`/expense-requests/${created.requests[0].id}/cancel`).set('x-test-user-id', partner.id)
-        .send({ reason: 'test: açılış seti yeniden oluşturulacak' });
+      const cancelled = await post(`/expense-requests/${created.requests[0].id}/cancel`, { reason: 'test: açılış seti yeniden oluşturulacak' });
       expect({ status: cancelled.status, newStatus: cancelled.body?.status }).toEqual({ status: 201, newStatus: 'CANCELLED' });
 
       const res = await opening(caseId);

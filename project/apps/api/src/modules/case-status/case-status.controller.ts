@@ -3,7 +3,6 @@ import { CaseStatusService } from './case-status.service';
 import { ChangeCaseStatusDto } from './dto/change-case-status.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
-import { F03ReadGuard } from '../../common/f03-read.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { GuidedOpenObserveService } from '../permission-diagnostics/guided-open-observe.service';
 import { GuidedEdgeGateService } from '../permission-diagnostics/guided-edge/guided-edge-gate.service';
@@ -48,9 +47,8 @@ export class CaseStatusController {
   /// </remarks>
   // Dosya statüsünü değiştir
   @Post(':caseId/change')
-  @CaseViewScoped() // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok 404); kimlik metot düzeyinde → bu satır @UseGuards'ın ÜSTÜNDE kalır
   // F02-D / J-27: VIEWER dosya statüsü değiştiremez (finansal kapanış talebi dahil); kapalı kural, B4/B6 yüklemi.
-  @UseGuards(JwtAuthGuard, F03ReadGuard, ViewerWriteDenyGuard)
+  @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
   async changeStatus(
     @CurrentUser('id') actorUserId: string,
     @CurrentUser('tenantId') tenantId: string,
@@ -79,8 +77,6 @@ export class CaseStatusController {
         reason: body.reason ?? null,
       });
     }
-    // K-EK-04: mali kapanış onayı beklerken statü başka yoldan değişmez (409); onay talebi / teyit isteği üretilmeden önce.
-    await this.caseStatusService.assertNoPendingFinancialClose(tenantId, caseId, body.status, actorUserId);
     // P4-2/P4-3A/P4-3B: OfficeApproval gate (flag OFFICE_APPROVAL_CHANGE_STATUS_GATE; observe'den SONRA, P3 confirm gate ÖNCESİ).
     //  - off (varsayılan) → no-op → mevcut davranış AYNEN.   - observe (P4-2) → GÖLGE (audit; akış/statü DEĞİŞMEZ).
     //  - create (P4-3A)   → PERSIST-ONLY: request PENDING oluşturulur, DÖNÜŞ KULLANILMAZ (statü yine değişir).

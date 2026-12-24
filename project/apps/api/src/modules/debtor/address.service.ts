@@ -65,14 +65,6 @@ export interface UpdateAddressDto {
   sourceCaseId?: string;
 }
 
-/**
- * PUT /addresses/:addressId gövdesinden yazılabilen adres alanları (UpdateAddressDto'nun kolonları). Gövde süsleyicisiz arayüzdür: doğrulama
- * katmanı fazladan alanı elemez; `debtorId` ya da ilişki alanı yazılsaydı adres başka bir borçluya (başka büroya bile) taşınabilirdi (K-EK-09).
- */
-const UPDATABLE_ADDRESS_FIELDS = [
-  "type", "subType", "source", "street", "city", "district", "postalCode", "country", "notes", "verified", "riskFlags",
-] as const satisfies ReadonlyArray<keyof UpdateAddressDto>;
-
 export interface TK21_2RecordDto {
   muhtarDeliveryDate: string;
   doorPostingDate: string;
@@ -212,10 +204,7 @@ export class AddressService {
     // DBND-D6A-1: sourceCaseId DebtorAddress kolonu DEĞİL — Prisma'ya yazılmadan ayrıştırılır,
     // yalnız aşağıdaki audit metadata'sına gider. DBND-D6A-2 de aynı alanı bağımsız olarak
     // kendi fan-out'unda tüketir (kod bağı yok).
-    const { sourceCaseId } = dto;
-    const addressDto = Object.fromEntries(
-      UPDATABLE_ADDRESS_FIELDS.filter((field) => dto[field] !== undefined).map((field) => [field, dto[field]]),
-    ) as Omit<UpdateAddressDto, "sourceCaseId">;
+    const { sourceCaseId, ...addressDto } = dto;
 
     // Recalculate derived fields if type or source changed
     const type = addressDto.type || address.type;
@@ -310,11 +299,8 @@ export class AddressService {
 
   /**
    * Get all addresses for a debtor
-   *
-   * K-EK-09: adres büro ana kaydıdır ve görünür kalır; `caseFilter` verilirse (bayrak açıkken) `lastNotificationResult` yalnız
-   * aktöre görünen dosyaların tebligatından gelir. Verilmezse davranış bugünküyle aynıdır.
    */
-  async getAddressesForDebtor(tenantId: string, debtorId: string, caseFilter?: Prisma.CaseWhereInput): Promise<AddressDTO[]> {
+  async getAddressesForDebtor(tenantId: string, debtorId: string): Promise<AddressDTO[]> {
     // Verify debtor exists
     const debtor = await this.prisma.debtor.findFirst({
       where: { id: debtorId, tenantId },
@@ -333,7 +319,6 @@ export class AddressService {
       ],
       include: {
         serviceHistory: {
-          ...(caseFilter ? { where: { caseDebtor: { case: caseFilter } } } : {}),
           orderBy: { createdAt: "desc" },
           take: 1,
         },
@@ -565,15 +550,14 @@ export class AddressService {
     tenantId: string,
     debtorId: string,
     currentAddressId: string,
-    returnReason: ServiceReturnReason,
-    caseFilter?: Prisma.CaseWhereInput // K-EK-09: önerilen adresin son tebligat sonucu yalnız görünen dosyalardan
+    returnReason: ServiceReturnReason
   ): Promise<{
     nextAddress: AddressDTO | null;
     suggestion: string;
     canApplyTK21_2: boolean;
     shouldAnnounce: boolean;
   }> {
-    const addresses = await this.getAddressesForDebtor(tenantId, debtorId, caseFilter);
+    const addresses = await this.getAddressesForDebtor(tenantId, debtorId);
     const currentAddress = addresses.find(a => a.id === currentAddressId);
     
     if (!currentAddress) {
@@ -651,7 +635,7 @@ export class AddressService {
    * Get address success statistics
    * Phase 3: Akıllı Adres Önerisi
    */
-  async getAddressSuccessStats(tenantId: string, addressId: string, caseFilter?: Prisma.CaseWhereInput): Promise<{
+  async getAddressSuccessStats(tenantId: string, addressId: string): Promise<{
     totalAttempts: number;
     successCount: number;
     failureCount: number;
@@ -662,8 +646,7 @@ export class AddressService {
     const address = await this.findAddressWithTenantCheck(tenantId, addressId);
 
     const history = await this.prisma.serviceHistory.findMany({
-      // K-EK-09: `caseFilter` verilirse yalnız aktöre görünen dosyaların denemeleri sayılır (`getAddressHistory` ile aynı süzgeç).
-      where: { addressId, ...(caseFilter ? { caseDebtor: { case: caseFilter } } : {}) },
+      where: { addressId },
       orderBy: { createdAt: 'desc' },
     });
 
@@ -688,18 +671,18 @@ export class AddressService {
    * Get all addresses sorted by success rate
    * Phase 3: Akıllı Adres Önerisi
    */
-  async getAddressesSortedBySuccessRate(tenantId: string, debtorId: string, caseFilter?: Prisma.CaseWhereInput): Promise<Array<AddressDTO & {
+  async getAddressesSortedBySuccessRate(tenantId: string, debtorId: string): Promise<Array<AddressDTO & {
     stats: {
       totalAttempts: number;
       successRate: number;
       lastResult?: string;
     };
   }>> {
-    const addresses = await this.getAddressesForDebtor(tenantId, debtorId, caseFilter);
+    const addresses = await this.getAddressesForDebtor(tenantId, debtorId);
     
     const addressesWithStats = await Promise.all(
       addresses.map(async (addr) => {
-        const stats = await this.getAddressSuccessStats(tenantId, addr.id, caseFilter);
+        const stats = await this.getAddressSuccessStats(tenantId, addr.id);
         return {
           ...addr,
           stats: {
@@ -770,7 +753,7 @@ export class AddressService {
       throw new NotFoundException('Borçlu bulunamadı');
     }
 
-    const addresses = await this.getAddressesForDebtor(tenantId, debtorId, caseFilter);
+    const addresses = await this.getAddressesForDebtor(tenantId, debtorId);
     
     // Get current active address from case debtor
     // F02 P3 tarama S4: `caseFilter` verilirse (okuma ucu, bayrak açıkken) seçili adres ve tebligat denemeleri yalnız aktöre

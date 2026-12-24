@@ -220,7 +220,7 @@ describeWithDisposableDb('I15 Phase B — AssetQuery idempotency', () => {
     const fx = await createFixture('t12');
     const key = 'req-bypass';
     const persistedKey = `${fx.tenantId}:${fx.caseDebtorId}:${key}_VEHICLE`;
-    await (prisma as any).assetQuery.create({
+    const persisted = await prisma.assetQuery.create({
       data: {
         tenantId: fx.tenantId,
         caseDebtorId: fx.caseDebtorId,
@@ -238,7 +238,8 @@ describeWithDisposableDb('I15 Phase B — AssetQuery idempotency', () => {
     });
     const count = await prisma.assetQuery.count({ where: { caseDebtorId: fx.caseDebtorId, queryType: 'VEHICLE' } });
     expect(count).toBe(1);
-    expect(replay.queries[0].idempotencyKey ?? persistedKey).toBeTruthy();
+    expect(persisted.idempotencyKey).toBe(persistedKey);
+    expect(replay.queries[0].id).toBe(persisted.id);
   });
 
   // TEST 13: no idempotencyKey supplied (optional field) — still works, no crash

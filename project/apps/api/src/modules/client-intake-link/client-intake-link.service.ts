@@ -1,6 +1,5 @@
 import { assertClientObjectScope, clientObjectScope } from '../client/client-object-scope';
-import { assertOwnedObjectClientScope } from '../client/client-owned-object-scope';
-import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import { randomBytes, createHash } from 'crypto';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ClientIntakeLinkDeliveryStatus, ClientIntakeLinkStatus, Prisma } from '@prisma/client';
@@ -50,22 +49,6 @@ const DELIVERY_WITH_LINK_SELECT = {
 } as const;
 
 const REDACTED_INTAKE_URL = '[REDACTED_INTAKE_LINK]';
-/** Var olmayan ve kapsam dışındaki bağlantının ortak 404 metni (K-EK-09). */
-const INTAKE_LINK_NOT_FOUND = 'İntake linki bulunamadı';
-/** F08 R03 PR-6: dağıtıcı gönderimi atladığında teslim kaydına yazılan sabit, veri taşımayan açıklama. */
-export const INTAKE_LINK_DELIVERY_NOT_SENT_ERROR =
-  'E-posta bu işlemde gönderilmedi: bildirim atlandı. Önceki bildirim kaydını kontrol edin.';
-
-/**
- * K-EK-16: `ClientNotificationService.sendEmail` iletiyi alıcı sunucusuna HİÇ vermeden kapattığı talebe bu sabit nedenleri
- * yazar. Böyle bir talep e-posta sunucusunca reddedilmiş DEĞİLDİR: adres ya da büro e-posta ayarı eksiktir, büronun e-posta
- * sunucusuna ulaşılamamıştır (K-EK-21), gönderim kapalıdır (K-EK-23) ya da müvekkil pasiftir (F09 K20).
- */
-const EMAIL_NOT_ATTEMPTED_REASONS: ReadonlySet<string> = new Set([
-  'client-not-found', 'recipient-missing', 'smtp-not-configured', 'smtp-temporarily-unavailable', 'outbound-disabled', 'client-inactive',
-]);
-/** K-EK-16: iptal denetim kaydına yazılan, veri taşımayan neden. */
-type IntakeLinkRevokeReason = 'EMAIL_NOT_DELIVERED';
 
 type IntakeLinkWriteDb = Pick<PrismaService, 'clientIntakeLink'> | Prisma.TransactionClient;
 
@@ -78,8 +61,7 @@ type IntakeLinkWriteDb = Pick<PrismaService, 'clientIntakeLink'> | Prisma.Transa
  * - Ham token = 32 byte random → base64url. DB'ye YALNIZ sha256(token) = tokenHash yazılır.
  *   Ham token ASLA saklanmaz; yalnız create yanıtında + mailde TEK sefer döner.
  * - Liste/detay tokenHash'i DÖNDÜRMEZ (PUBLIC_SELECT).
- * - Mail best-effort: sonucu BELİRSİZ kalan gönderimde link ACTIVE kalır (Faz 3 omurgası).
- * - K-EK-16: e-posta KESİN reddedilirse link iptal edilir (bilgi talebindeki davranışla aynı).
+ * - Mail best-effort: başarısız olsa da link ACTIVE kalır (Faz 3 omurgası).
  * - Multitenant: case/client aynı tenant doğrulanır.
  */
 @Injectable()
@@ -96,39 +78,18 @@ export class ClientIntakeLinkService {
   /**
    * Link üret (ACTIVE) + best-effort INTAKE_LINK maili. rawToken + intakeUrl TEK sefer döner.
    *
-   * K-EK-16: e-posta sunucusu iletiyi kesin reddederse link iptal edilir ve komut 503 + neden koduyla biter; ölü
-   * adres dönmez (emsal: bilgi talebi). Ret alıcı adresinden de büronun kendi SMTP oturumundan da (535) gelebilir;
-   * ileti bu yüzden iki nedeni de söyler. Sonuç belirsizse ya da e-posta hiç denenmediyse link etkin kalır.
-   *
    * <remarks>
    * Çağrıldığı yerler:
    * - ClientIntakeLinkController.create() → POST /client-intake-links/case/:caseId
    * </remarks>
    */
   async create(tenantId: string, caseId: string, userId: string, dto: CreateClientIntakeLinkDto) {
-    // F08 R03 PR-11 (§3.1): nesne kapsamı, aktiflik sınırı ve bağlantı yazımı TEK işlemdedir. Müvekkil satırı
-    // `FOR SHARE` ile tutulur (emsal: client-approval.service assertActiveClient): eşzamanlı pasifleştirme ya bu
-    // işlemin bitmesini bekler ya da burada güncel (pasif) değer okunur. Denetim sırası ve ret yanıtları aynıdır.
-    const result = await this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "Client" WHERE "id" = ${dto.clientId} AND "tenantId" = ${tenantId} FOR SHARE`;
-      await assertClientObjectScope(tx, tenantId, userId, dto.clientId, caseId);
-      await this.assertLegacyCreateBoundary(tx, tenantId, caseId, dto.clientId);
-      return this.createLinkRecord(tx, tenantId, dto.clientId, caseId, userId, dto);
-    });
+    await assertClientObjectScope(this.prisma, tenantId, userId, dto.clientId, caseId);
+    await this.assertLegacyCreateBoundary(tenantId, caseId, dto.clientId);
+    const result = await this.createLinkRecord(this.prisma, tenantId, dto.clientId, caseId, userId, dto);
 
     // best-effort mail (state'i bozmaz)
     const emailDispatchStatus = await this.notifyLink(tenantId, userId, result.link.id, dto.clientId, caseId, result.intakeUrl, result.link.expiresAt);
-    if (emailDispatchStatus === 'rejected') {
-      const link = await this.revokeUndeliveredLink(tenantId, userId, result.link);
-      const intakeLinkRevoked = link.status !== ClientIntakeLinkStatus.ACTIVE;
-      throw new ServiceUnavailableException({
-        message: intakeLinkRevoked
-          ? 'Form bağlantısının e-postası gönderilemedi: e-posta sunucusu tarafından reddedildi; bağlantı iptal edildi. Müvekkilin e-posta adresini ve büronun e-posta ayarlarını kontrol edip yeni bağlantı oluşturun.'
-          : 'Form bağlantısının e-postası gönderilemedi: e-posta sunucusu tarafından reddedildi, ancak bağlantı iptal edilemedi; bağlantıyı listeden elle iptal edin.',
-        reasonCode: 'CLIENT_INTAKE_LINK_EMAIL_REJECTED',
-        intakeLinkRevoked,
-      });
-    }
 
     // rawToken + intakeUrl YALNIZ burada (tek sefer) döner; sonra erişilemez.
     return { ...result, emailDispatchStatus };
@@ -140,11 +101,7 @@ export class ClientIntakeLinkService {
    * <remarks>
    * Çağrıldığı yerler:
    * - ClientController.createIntakeLink() -> POST /clients/:clientId/cases/:caseId/intake-links
-   * - ClientInfoRequestService.createRequestInTransaction() -> form bağlantılı elle bilgi talebi (kendi `tx`'i ile)
    * </remarks>
-   *
-   * FINAL-R01 G-1: `outerTx` verilirse yeni işlem AÇILMAZ; aynı kilit + denetim + yazım çağıranın işleminde yürür
-   * (çağıran bir havuz bağlantısını tutarken ikinci bağlantı istenmez). Verilmezse davranış aynıdır.
    */
   async createForClientWorkspace(
     tenantId: string,
@@ -152,56 +109,10 @@ export class ClientIntakeLinkService {
     caseId: string,
     userId: string,
     dto: CreateClientWorkspaceIntakeLinkDto,
-    outerTx?: Prisma.TransactionClient,
   ) {
-    // FINAL-R01 B15-1 (§3.1): eski uç `create` ile AYNI desen — müvekkil satırı `FOR SHARE` + 1b + sınır denetimi +
-    // bağlantı yazımı TEK işlemdedir. Eşzamanlı pasifleştirme ya bu işlemin bitmesini bekler ya da burada güncel
-    // (pasif) değer okunur. Denetim sırası, ret yanıtları ve dönüş değeri aynıdır.
-    const write = async (tx: Prisma.TransactionClient) => {
-      await tx.$queryRaw`SELECT "id" FROM "Client" WHERE "id" = ${clientId} AND "tenantId" = ${tenantId} FOR SHARE`;
-      await assertClientObjectScope(tx, tenantId, userId, clientId, caseId);
-      await this.assertClientWorkspaceCreateBoundary(tx, tenantId, clientId, caseId);
-      return this.createLinkRecord(tx, tenantId, clientId, caseId, userId, dto);
-    };
-    return outerTx ? write(outerTx) : this.prisma.$transaction(write);
-  }
-
-  /**
-   * FINAL-R01 G-1: çağıranın işleminde (`outerTx`) üretilen ama o işlem GERİ ALINDIĞI için kaybolan bağlantıyı,
-   * adresi alıcıya ulaşmış olabileceğinden, doğrudan REVOKED olarak ve iptal denetim kaydıyla yazar. Bağlantı hiçbir
-   * anda ACTIVE olmaz. Kimlik aynıdır: satır aslında duruyorsa yazım çakışır ve hata döner (üzerine yazılmaz).
-   *
-   * <remarks>
-   * Çağrıldığı yerler:
-   * - ClientInfoRequestService.revokeAttemptIntakeLink() -> yalnız `revoke()` satırı bulamadığında
-   * </remarks>
-   */
-  async recordRolledBackLinkAsRevoked(
-    tenantId: string,
-    userId: string,
-    created: Awaited<ReturnType<ClientIntakeLinkService['createForClientWorkspace']>>,
-  ): Promise<void> {
-    const { link, rawToken } = created;
-    await this.prisma.$transaction(async (tx) => {
-      await tx.clientIntakeLink.create({
-        data: {
-          ...link,
-          tenantId,
-          tokenHash: createHash('sha256').update(rawToken).digest('hex'),
-          status: ClientIntakeLinkStatus.REVOKED,
-        },
-        select: { id: true },
-      });
-      await this.audit.logInTransaction(tx, {
-        tenantId,
-        action: 'CLIENT_INTAKE_LINK_REVOKE',
-        entityType: 'CLIENT_INTAKE_LINK',
-        entityId: link.id,
-        userId,
-        oldValues: { id: link.id, status: link.status, clientId: link.clientId, caseId: link.caseId },
-        newValues: { status: ClientIntakeLinkStatus.REVOKED },
-      });
-    });
+    await assertClientObjectScope(this.prisma, tenantId, userId, clientId, caseId);
+    await this.assertClientWorkspaceCreateBoundary(tenantId, clientId, caseId);
+    return this.createLinkRecord(this.prisma, tenantId, clientId, caseId, userId, dto);
   }
 
   /**
@@ -223,7 +134,7 @@ export class ClientIntakeLinkService {
   ) {
     const normalizedIdempotencyKey = this.normalizeIdempotencyKey(idempotencyKey);
     await assertClientObjectScope(this.prisma, tenantId, userId, clientId, caseId);
-    await this.assertClientWorkspaceCreateBoundary(this.prisma, tenantId, clientId, caseId);
+    await this.assertClientWorkspaceCreateBoundary(tenantId, clientId, caseId);
 
     const existing = await this.findDeliveryByIdempotencyKey(tenantId, normalizedIdempotencyKey);
     if (existing) {
@@ -235,11 +146,7 @@ export class ClientIntakeLinkService {
     let created: { link: any; rawToken: string; intakeUrl: string; delivery: any };
     try {
       created = await this.prisma.$transaction(async (tx) => {
-        // FINAL-R01 B15-1 (§3.1): müvekkil satırı `FOR SHARE` ile tutulur ve aktiflik / ilişki sınırı AYNI işlemde
-        // yeniden okunur (emsal: `create`). Yukarıdaki işlem dışı ön denetim yalnız erken rettir.
-        await tx.$queryRaw`SELECT "id" FROM "Client" WHERE "id" = ${clientId} AND "tenantId" = ${tenantId} FOR SHARE`;
         await assertClientObjectScope(tx, tenantId, userId, clientId, caseId);
-        await this.assertClientWorkspaceCreateBoundary(tx, tenantId, clientId, caseId);
         const result = await this.createLinkRecord(tx, tenantId, clientId, caseId, userId, dto);
         const delivery = await tx.clientIntakeLinkDelivery.create({
           data: {
@@ -289,27 +196,18 @@ export class ClientIntakeLinkService {
       created.intakeUrl,
       created.link.expiresAt,
     );
-    // F08 R03 PR-6 (§3.14): yalnız sağlayıcının kabul ettiği gönderim SENT yazılır. Dağıtıcının
-    // "atlandı" sonucu (aynı bildirim için önceki kayıt, gönderim koşulunun oluşmaması) bu işlemde
-    // e-posta gitmediği anlamına gelir; "gönderildi" diye kaydedilmez. Enum değeri eklenmez (§9-K8):
-    // kayıt FAILED + sabit, veri taşımayan açıklama alır.
     const failed = dispatch.status === 'failed';
-    const sent = dispatch.status === 'sent';
-    // K-EK-16: e-postanın gitmediği KESİNSE bağlantı da yaşamaz; adres yanıtta dönmediği için kimsede yoktur.
-    // Sonuç belirsizse (e-posta ulaşmış olabilir) bağlantı etkin kalır. İptal, teslim kaydından ÖNCE yazılır.
-    const undelivered = failed && (await this.emailFailureKind(tenantId, clientId, created.delivery.dedupeKey)) !== 'uncertain';
-    const link = undelivered ? await this.revokeUndeliveredLink(tenantId, userId, created.link) : created.link;
     const finalDelivery = await this.prisma.clientIntakeLinkDelivery.update({
       where: { id: created.delivery.id },
       data: {
-        status: sent ? ClientIntakeLinkDeliveryStatus.SENT : ClientIntakeLinkDeliveryStatus.FAILED,
+        status: failed ? ClientIntakeLinkDeliveryStatus.FAILED : ClientIntakeLinkDeliveryStatus.SENT,
         notificationId: dispatch.notificationId,
-        lastError: sent ? null : failed ? this.sanitizeDeliveryError(dispatch.error) : INTAKE_LINK_DELIVERY_NOT_SENT_ERROR,
+        lastError: failed ? this.sanitizeDeliveryError(dispatch.error) : null,
       },
       select: DELIVERY_SELECT,
     });
 
-    return { link, delivery: this.toDeliveryResponse(finalDelivery) };
+    return { link: created.link, delivery: this.toDeliveryResponse(finalDelivery) };
   }
 
   /**
@@ -318,22 +216,20 @@ export class ClientIntakeLinkService {
    * <remarks>
    * Çağrıldığı yerler:
    * - ClientIntakeLinkController.revoke() → POST /client-intake-links/:id/revoke
-   * - ClientInfoRequestService.revokeAttemptIntakeLink() → talep kaydı oluşmayan girişim
-   * - ClientIntakeLinkService.revokeUndeliveredLink() → e-postası teslim edilemeyen bağlantı (`reason` ile)
    * </remarks>
    */
-  async revoke(tenantId: string, id: string, userId: string, reason?: IntakeLinkRevokeReason) {
+  async revoke(tenantId: string, id: string, userId: string) {
     const existing = await this.prisma.clientIntakeLink.findFirst({ where: { id, tenantId }, select: { id: true, status: true, clientId: true, caseId: true } });
-    if (!existing) throw new NotFoundException(INTAKE_LINK_NOT_FOUND);
-    await assertOwnedObjectClientScope(INTAKE_LINK_NOT_FOUND, this.prisma, tenantId, userId, existing.clientId, existing.caseId);
+    if (!existing) throw new NotFoundException('İntake linki bulunamadı');
+    await assertClientObjectScope(this.prisma, tenantId, userId, existing.clientId, existing.caseId);
     if (existing.status !== ClientIntakeLinkStatus.ACTIVE) {
       throw new BadRequestException(`Yalnız ACTIVE link iptal edilebilir (durum: ${existing.status})`);
     }
 
     return this.prisma.$transaction(async (tx) => {
       const current = await tx.clientIntakeLink.findFirst({ where: { id, tenantId }, select: { clientId: true, caseId: true } });
-      if (!current) throw new NotFoundException(INTAKE_LINK_NOT_FOUND);
-      await assertOwnedObjectClientScope(INTAKE_LINK_NOT_FOUND, tx, tenantId, userId, current.clientId, current.caseId);
+      if (!current) throw new NotFoundException('İntake linki bulunamadı');
+      await assertClientObjectScope(tx, tenantId, userId, current.clientId, current.caseId);
       const updated = await tx.clientIntakeLink.update({
         where: { id },
         data: { status: ClientIntakeLinkStatus.REVOKED },
@@ -347,7 +243,7 @@ export class ClientIntakeLinkService {
         entityId: id,
         userId,
         oldValues: existing,
-        newValues: { status: ClientIntakeLinkStatus.REVOKED, ...(reason ? { reason } : {}) },
+        newValues: { status: ClientIntakeLinkStatus.REVOKED },
       });
 
       return updated;
@@ -375,7 +271,6 @@ export class ClientIntakeLinkService {
 
   /**
    * Tek link (metadata) — tokenHash DÖNDÜRMEZ.
-   * F09 Y-19: aktör (rol) denetimi satırdan ÖNCE yapılır; salt okuma rolü var olan ve olmayan kimlikte aynı 403ü alır.
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -383,10 +278,9 @@ export class ClientIntakeLinkService {
    * </remarks>
    */
   async findOne(tenantId: string, id: string, actorUserId?: string) {
-    await clientObjectScope(this.prisma, tenantId, actorUserId);
     const record = await this.prisma.clientIntakeLink.findFirst({ where: { id, tenantId }, select: PUBLIC_SELECT });
-    if (!record) throw new NotFoundException(INTAKE_LINK_NOT_FOUND);
-    await assertOwnedObjectClientScope(INTAKE_LINK_NOT_FOUND, this.prisma, tenantId, actorUserId, record.clientId, record.caseId);
+    if (!record) throw new NotFoundException('İntake linki bulunamadı');
+    await assertClientObjectScope(this.prisma, tenantId, actorUserId, record.clientId, record.caseId);
     return record;
   }
 
@@ -447,23 +341,22 @@ export class ClientIntakeLinkService {
     return error?.code === 'P2002' || (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002');
   }
 
-  private async assertLegacyCreateBoundary(db: Prisma.TransactionClient, tenantId: string, caseId: string, clientId: string): Promise<void> {
-    const caseItem = await db.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } });
+  private async assertLegacyCreateBoundary(tenantId: string, caseId: string, clientId: string): Promise<void> {
+    const caseItem = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } });
     if (!caseItem) throw new NotFoundException('Takip bulunamadı');
 
-    // F08 R03 PR-3 (§3.1): pasif müvekkile eski uçtan da bağlantı üretilmez (çalışma alanı sınırıyla aynı).
-    const client = await db.client.findFirst({ where: { id: clientId, tenantId, isActive: true }, select: { id: true } });
+    const client = await this.prisma.client.findFirst({ where: { id: clientId, tenantId }, select: { id: true } });
     if (!client) throw new NotFoundException('Müvekkil bulunamadı');
   }
 
-  private async assertClientWorkspaceCreateBoundary(db: Prisma.TransactionClient, tenantId: string, clientId: string, caseId: string): Promise<void> {
-    const caseItem = await db.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } });
+  private async assertClientWorkspaceCreateBoundary(tenantId: string, clientId: string, caseId: string): Promise<void> {
+    const caseItem = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } });
     if (!caseItem) throw new NotFoundException('Takip bulunamadı');
 
-    const client = await db.client.findFirst({ where: { id: clientId, tenantId, isActive: true }, select: { id: true } });
+    const client = await this.prisma.client.findFirst({ where: { id: clientId, tenantId, isActive: true }, select: { id: true } });
     if (!client) throw new NotFoundException('Müvekkil bulunamadı');
 
-    const caseClient = await db.caseClient.findFirst({ where: { caseId, clientId }, select: { id: true } });
+    const caseClient = await this.prisma.caseClient.findFirst({ where: { caseId, clientId }, select: { id: true } });
     if (!caseClient) throw new NotFoundException('Takip/müvekkil ilişkisi bulunamadı');
   }
 
@@ -568,44 +461,13 @@ export class ClientIntakeLinkService {
     }
   }
 
-  /**
-   * K-EK-16: dağıtıcının `failed` sonucu kesin reddi belirsizden AYIRMAZ. Kesinlik yalnız kalıcı bildirim satırından
-   * okunur (ClientNotificationService.sendEmail): FAILED = kalıcı SMTP reddi (5xx) ya da iletinin sunucuya hiç verilmemesi;
-   * PENDING = sonuç belirsiz (ileti verildi, yanıt gelmedi ya da koptu). Satır hiç yoksa hata gönderimden önce oluşmuştur
-   * (şablon). Okuma hatasında kesinlik İDDİA EDİLMEZ.
-   */
-  private async emailFailureKind(tenantId: string, clientId: string, dedupeKey: string): Promise<'rejected' | 'not_attempted' | 'uncertain'> {
-    try {
-      const notification = await this.prisma.clientNotification.findFirst({
-        where: { tenantId, clientId, dedupeKey },
-        orderBy: { createdAt: 'desc' },
-        select: { status: true, errorMessage: true },
-      });
-      if (!notification) return 'not_attempted';
-      if (notification.status !== 'FAILED') return 'uncertain';
-      return EMAIL_NOT_ATTEMPTED_REASONS.has(notification.errorMessage ?? '') ? 'not_attempted' : 'rejected';
-    } catch {
-      return 'uncertain';
-    }
-  }
-
-  /** K-EK-16: iptal hatası asıl sonucu maskelemez; dönen `status` bağlantının gerçekten iptal edilip edilmediğini gösterir. */
-  private async revokeUndeliveredLink<T extends { id: string; status: ClientIntakeLinkStatus }>(tenantId: string, userId: string, link: T) {
-    try {
-      return await this.revoke(tenantId, link.id, userId, 'EMAIL_NOT_DELIVERED');
-    } catch (error: any) {
-      this.logger.error(`Teslim edilemeyen form bağlantısı iptal edilemedi (link=${link.id}): ${error?.name ?? 'Error'}`);
-      return link;
-    }
-  }
-
   private sanitizeDeliveryError(message?: string): string {
     return (message || 'Intake link delivery failed').toString().replace(/https?:\/\/\S+/g, REDACTED_INTAKE_URL).slice(0, 500);
   }
 
   /**
    * INTAKE_LINK maili — BEST-EFFORT. Token/URL app-log'una yazılmaz; tamamen try/catch.
-   * Mail (veya token okuması) başarısız olsa bile throw etmez; kesin ret (K-EK-16) `rejected` olarak döner.
+   * Mail (veya token okuması) başarısız olsa bile link ACTIVE kalır, throw etmez.
    */
   private async notifyLink(
     tenantId: string,
@@ -615,7 +477,7 @@ export class ClientIntakeLinkService {
     caseId: string,
     intakeUrl: string,
     expiresAt: Date | null,
-  ): Promise<IntakeLinkEmailDispatchStatus | 'rejected'> {
+  ): Promise<IntakeLinkEmailDispatchStatus> {
     try {
       const tokens = await this.buildLinkNotificationTokens(tenantId, clientId, caseId, intakeUrl, expiresAt);
 
@@ -629,7 +491,6 @@ export class ClientIntakeLinkService {
         refType: 'ClientIntakeLink',
         refId: linkId,
       });
-      if (result?.status === 'failed' && (await this.emailFailureKind(tenantId, clientId, result.dedupeKey)) === 'rejected') return 'rejected';
       // Dispatch failure can include an uncertain provider outcome. Do not expose its raw error.
       return result?.status === 'sent' || result?.status === 'failed' || result?.status === 'skipped'
         ? result.status : 'unknown';

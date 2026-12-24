@@ -7,13 +7,7 @@ import {
   type PrismaClient,
 } from '@prisma/client';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
-import {
-  readApprovalPeople,
-  findUnprovenApprovalIdentities,
-  isSameApprovalIdentity,
-  resolveApprovalIdentityCandidates,
-  type ApprovalIdentityParty,
-} from '../../common/approval-identity';
+import { findUnprovenApprovalIdentities, isSameApprovalIdentity, type ApprovalIdentityParty } from '../../common/approval-identity';
 import { canonicalMoney, domainSeparatedHash } from './client-financial-disclosure-canonical';
 import {
   DISCLOSURE_APPROVER_CANDIDATE_SELECT,
@@ -41,10 +35,6 @@ import {
 } from './client-financial-disclosure-renderer.contract';
 import { renderClientFinancialDisclosure } from './client-financial-disclosure-renderer';
 import { verifyPersistedDisclosureSnapshot } from './client-financial-disclosure-writer.service';
-import {
-  CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
-  CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS,
-} from './client-financial-disclosure-publication.contract';
 
 /** Onaya kapalı terminal yaşam döngüsü durumları (§41.4). */
 const TERMINAL_STATUSES: readonly ClientFinancialDisclosureStatus[] = [
@@ -80,7 +70,7 @@ const VERSION_SELECT = {
   correctionReason: true,
   supersededByVersion: { select: { id: true } },
   lines: { select: { type: true, amount: true, sortOrder: true } },
-  disclosure: { select: { caseId: true, currentVersionId: true, case: { select: { fileNumber: true } } } },
+  disclosure: { select: { currentVersionId: true, case: { select: { fileNumber: true } } } },
 } as const;
 
 type LoadedVersion = {
@@ -114,16 +104,8 @@ type LoadedVersion = {
     amount: unknown;
     sortOrder: number;
   }>;
-  disclosure: { caseId: string; currentVersionId: string | null; case: { fileNumber: string } };
+  disclosure: { currentVersionId: string | null; case: { fileNumber: string } };
 };
-
-/**
- * F09 K10 — onaycı sayımının dosya kapsamı bağlantı noktası (üretimde `CaseViewScopeService`). `null` → kişi için süzme
- * yok (kapsam bayrağı kapalı ya da büro geneli dosya görünümü verilmiş).
- */
-export interface DisclosureApproverCaseScope {
-  scopeWhere(tenantId: string, actorUserId: string, db: Prisma.TransactionClient): Promise<Prisma.CaseWhereInput | null>;
-}
 
 /**
  * CLIENT-P2-U03-TRACK-B-I03 — APPROVAL WORKFLOW AND INTEGRITY GATES
@@ -148,24 +130,7 @@ export interface DisclosureApproverCaseScope {
  *      ise geçiş REDDEDİLİR. Uygulama pre-check'ine TEK BAŞINA güvenilmez.
  */
 export class ClientFinancialDisclosureApprovalService {
-  /**
-   * F09 R03 PR-4 — `chainVisibility`: onay zinciri görünürlüğü (her geçişin denetim kaydı + içerik onayı talebinde
-   * bağımsız onaycı sayımı). Üretimdeki TEK kurulum yeri (`ClientFinancialDisclosureModule`) bunu AÇIK verir; bu,
-   * gerçek modül + gerçek PostgreSQL testiyle kilitlidir. Seçenek verilmeden kurulan örnek eski davranışı korur:
-   * başka fazın sahipliğindeki test düzenekleri (`office-approval/__tests__`) bu sınıfı `auditLog` /
-   * `officeApprovalRequest` / `user.findMany` taşımayan dar sahte istemcilerle kurar ve o dosyalara bu birimde
-   * dokunulamaz. Seçenek bir ortam bayrağı DEĞİLDİR; çalışma anında değiştirilemez.
-   *
-   * F09 K10 — `caseScope`: bağımsız onaycı sayımının dosya görünüm kapsamı; aynı kurulum yeri verir. İşlemi YAPANIN
-   * kapsamı bundan ayrıdır: her komut girdisindeki `caseFilter` ile sürüm okunurken uygulanır.
-   */
-  constructor(
-    private readonly prisma: PrismaClient,
-    private readonly options: {
-      readonly chainVisibility?: boolean;
-      readonly caseScope?: DisclosureApproverCaseScope;
-    } = {},
-  ) {}
+  constructor(private readonly prisma: PrismaClient) {}
 
   /**
    * `DRAFT → OFFICE_APPROVAL_PENDING` (§5.1). Talep TAM OLARAK bu versiyona ve bu
@@ -178,17 +143,9 @@ export class ClientFinancialDisclosureApprovalService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
-        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
         this.assertNotTerminal(version);
         await this.assertActorInTenant(tx, input.requesterUserId, input.tenantId);
-
-        // FINAL-R01 B03-a: içerik onayı talebindeki (requestContentApproval) koşulla AYNI. Talep edenin kişi anahtarı
-        // yoksa "ondan bağımsız" kişi sayılamaz; 0 dönmek yanlış "uygun bağımsız onaycı yok" sonucu üretirdi →
-        // sayım VERİLMEZ (alan yanıtta yer almaz). Yalnız bilgidir; hiçbir kapıyı açmaz ya da kapatmaz.
-        const countIndependent = async () =>
-          (await resolveApprovalIdentityCandidates(tx, input.requesterUserId, input.tenantId)).size === 1
-            ? await this.countIndependentApprovers(tx, version, input.requesterUserId)
-            : {};
 
         // Idempotent replay: aynı requester + aynı hash için zaten aktif bir talep varsa
         // ikinci talep AÇILMAZ, canonical mevcut sonuç döner.
@@ -220,7 +177,6 @@ export class ClientFinancialDisclosureApprovalService {
               status: version.status,
               replayed: true,
               approvalRequestId: existing.id,
-              ...(await countIndependent()),
             };
           }
           throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_STATUS_INVALID');
@@ -268,7 +224,6 @@ export class ClientFinancialDisclosureApprovalService {
           },
         });
         this.assertSingleTransition(moved.count);
-        await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.OFFICE_APPROVAL_REQUESTED, input.requesterUserId);
 
         return {
           disclosureVersionId: version.id,
@@ -276,7 +231,6 @@ export class ClientFinancialDisclosureApprovalService {
           status: ClientFinancialDisclosureStatus.OFFICE_APPROVAL_PENDING,
           replayed: false,
           approvalRequestId: request.id,
-          ...(await countIndependent()),
         };
       });
     } catch (error) {
@@ -312,22 +266,13 @@ export class ClientFinancialDisclosureApprovalService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
-        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
         this.assertNotTerminal(version);
-
-        // F09 R03 PR-4 — talep kimliği İSTEĞE BAĞLIDIR. Verilmezse talep, kilit altında okunan SÜRÜMÜN KENDİ bağından
-        // (`officeApprovalRequestId`) çözülür: sürüm ↔ talep bağı tektir (yalnız DRAFT → OFFICE_APPROVAL_PENDING
-        // geçişinde, alan boşken yazılır ve bir daha değişmez). Böylece onaycı talep kimliğini genel Onay Kutusu'ndan
-        // taşımak zorunda kalmaz ve kimlik hiçbir FD okuma yüzeyine çıkmaz. Kimlik VERİLİRSE aşağıdaki eşleşme
-        // denetimleri aynen çalışır (yanlış / başka sürüme ait kimlik reddedilir). Yeterlilik, kişi ayrılığı, VIEWER
-        // sınırı, bayat anlık görüntü ve güncel kaynak kapıları iki yolda da AYNIDIR.
-        const approvalRequestId = input.approvalRequestId ?? version.officeApprovalRequestId;
 
         // Idempotent replay: aynı talep + aynı approver ile zaten onaylanmışsa ikinci geçiş YOK.
         if (
           version.status === ClientFinancialDisclosureStatus.OFFICE_APPROVED &&
-          approvalRequestId !== null &&
-          version.officeApprovalRequestId === approvalRequestId &&
+          version.officeApprovalRequestId === input.approvalRequestId &&
           version.officeApprovedById === input.approverUserId
         ) {
           return {
@@ -335,17 +280,14 @@ export class ClientFinancialDisclosureApprovalService {
             previousStatus: version.status,
             status: version.status,
             replayed: true,
-            approvalRequestId,
+            approvalRequestId: input.approvalRequestId,
           };
         }
 
         this.assertExactStatus(version, ClientFinancialDisclosureStatus.OFFICE_APPROVAL_PENDING);
-        if (!approvalRequestId) {
-          throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_REQUEST_NOT_FOUND');
-        }
 
         const request = await tx.officeApprovalRequest.findFirst({
-          where: { id: approvalRequestId, tenantId: input.tenantId },
+          where: { id: input.approvalRequestId, tenantId: input.tenantId },
           select: {
             id: true,
             actionCode: true,
@@ -400,8 +342,7 @@ export class ClientFinancialDisclosureApprovalService {
         // VIEWER ONAY KARARI SINIRI — rol karar anında, sürüm/talep yazmalarından ÖNCE okunur.
         await this.assertDecisionRoleAllowed(tx, input.approverUserId);
         await this.assertApproverEligible(tx, input.approverUserId, version.tenantId);
-        // Tercih 4: anlık görüntü + işlem anındaki kaynak; ret halinde sürüm de talep de yazılmaz.
-        await this.assertSnapshotAndSourceCurrent(tx, version);
+        await this.assertSnapshotFresh(tx, version);
 
         const moved = await tx.clientFinancialDisclosureVersion.updateMany({
           where: {
@@ -432,7 +373,6 @@ export class ClientFinancialDisclosureApprovalService {
           },
         });
         this.assertSingleTransition(decided.count);
-        await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.OFFICE_APPROVED, input.approverUserId);
 
         return {
           disclosureVersionId: version.id,
@@ -468,13 +408,11 @@ export class ClientFinancialDisclosureApprovalService {
     tenantId: string;
     /** ZORUNLU: komutu veren kullanıcı. Kayıtlı approver ile AYNI olmak zorundadır. */
     actorUserId: string;
-    /** F09 K10: işlemi yapanın dosya görünüm süzgeci (bayrak kapalı → yok). */
-    caseFilter?: Prisma.CaseWhereInput;
   }): Promise<DisclosureApprovalTransitionResult> {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
-        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
         this.assertNotTerminal(version);
 
         // IDEMPOTENT: zaten ilerlemişse yeni geçiş/audit ÜRETİLMEZ.
@@ -566,8 +504,7 @@ export class ClientFinancialDisclosureApprovalService {
         // B4: kayıtlı kararın kurtarılması da YÜRÜTMEDİR — kurtarma anında VIEWER olan aktör kurtaramaz.
         await this.assertDecisionRoleAllowed(tx, request.approverUserId);
         await this.assertApproverEligible(tx, request.approverUserId, version.tenantId);
-        // Tercih 4: kurtarma da aynı geçişi yapar; kayıtlı karar, kaynağı tutmayan sürüme taşınmaz.
-        await this.assertSnapshotAndSourceCurrent(tx, version);
+        await this.assertSnapshotFresh(tx, version);
 
         // KAYITLI karar aynen taşınır; recovery zamani onay zamani DEGILDIR.
         const moved = await tx.clientFinancialDisclosureVersion.updateMany({
@@ -586,8 +523,6 @@ export class ClientFinancialDisclosureApprovalService {
         });
         // Eszamanli recovery: yalniz BIR gecis; digeri 0 satir gorur.
         this.assertSingleTransition(moved.count);
-        // F09 R03 PR-4: kayıtlı karar sürüme taşındı; karar veren kişi (= komutu veren) denetim kaydına yazılır.
-        await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.OFFICE_APPROVED, request.approverUserId, { recovered: true });
 
         // Talep YENIDEN MUTATE EDILMEZ — zaten APPROVED.
         return {
@@ -616,7 +551,7 @@ export class ClientFinancialDisclosureApprovalService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
-        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
         this.assertNotTerminal(version);
         await this.assertActorInTenant(tx, input.requesterUserId, input.tenantId);
 
@@ -631,14 +566,7 @@ export class ClientFinancialDisclosureApprovalService {
         }
         await assertDisclosureRecipient(tx, version.tenantId, version.id, recipientEmail, recipientPortalUserId);
         await this.assertSnapshotFresh(tx, version);
-        // F09 R03 PR-2 (tercih 6): mühürlenmiş sürüm YENİDEN ÜRETİLMEZ. Yinelemede (durum zaten
-        // CONTENT_APPROVAL_PENDING) özet, bugünkü renderer çıktısından değil KALICI metinden hesaplanır; böylece
-        // metin biçimi değişmeden önce mühürlenmiş sürümün yinelemesi bozulmaz ve içerik onaycısının onaylayacağı
-        // metin değişmez. Kalıcı metin yoksa / bozuksa özet tutmaz → aşağıdaki 409. Renderer yalnız ilk
-        // mühürlemede (OFFICE_APPROVED) çalışır.
-        const content = version.status === ClientFinancialDisclosureStatus.CONTENT_APPROVAL_PENDING
-          ? version.notificationContent ?? ''
-          : this.renderNotificationContent(version);
+        const content = this.renderNotificationContent(version);
         const contentHash = this.notificationContentHash({
           tenantId: version.tenantId,
           disclosureVersionId: version.id,
@@ -648,25 +576,6 @@ export class ClientFinancialDisclosureApprovalService {
           approvedRecipientPortalUserId: recipientPortalUserId,
         });
 
-        // F09 R03 PR-4 (tercih 8): bağımsız onaycı sayımı içerik onayı talebinde de döner. Ölçüt ofis onayı
-        // talebindekiyle AYNIDIR (ofis onayını İSTEYEN kişiden bağımsız, yeterli onaycı sayısı); yalnız BİLGİDİR,
-        // hiçbir kapıyı açmaz ya da kapatmaz. Talep kaydı okunamazsa sayım verilmez (uydurulmaz).
-        // Talep edenin kişi anahtarı yoksa (kart yok / kartta tek ve geçerli kimlik numarası yok) "ondan bağımsız"
-        // kişi sayılamaz; ortak okuma bu durumda boş liste verir. Bu aşamada ofis onayı zaten verilmiştir, 0 dönmek
-        // ekranda yanlış "uygun bağımsız onaycı yok" sonucu üretirdi → sayım VERİLMEZ (alan yanıtta yer almaz).
-        const officeRequest = this.options.chainVisibility === true && version.officeApprovalRequestId
-          ? await tx.officeApprovalRequest.findFirst({
-              where: { id: version.officeApprovalRequestId, tenantId: version.tenantId },
-              select: { requesterUserId: true },
-            })
-          : null;
-        const requesterIdentityKnown = officeRequest
-          ? (await resolveApprovalIdentityCandidates(tx, officeRequest.requesterUserId, version.tenantId)).size === 1
-          : false;
-        const independentApproverCount = officeRequest && requesterIdentityKnown
-          ? await this.countIndependentApprovers(tx, version, officeRequest.requesterUserId)
-          : {};
-
         // Idempotent replay: aynı içerik+alıcı ile zaten hazırlanmışsa ikinci geçiş YOK.
         if (version.status === ClientFinancialDisclosureStatus.CONTENT_APPROVAL_PENDING) {
           if (version.notificationContentHash === contentHash) {
@@ -675,7 +584,6 @@ export class ClientFinancialDisclosureApprovalService {
               previousStatus: version.status,
               status: version.status,
               replayed: true,
-              ...independentApproverCount,
             };
           }
           throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_STATUS_INVALID');
@@ -697,15 +605,12 @@ export class ClientFinancialDisclosureApprovalService {
           },
         });
         this.assertSingleTransition(moved.count);
-        // Alıcıyı SEÇEN kişi. Alıcı adresi denetim kaydına YAZILMAZ (sürümde mühürlüdür).
-        await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.CONTENT_APPROVAL_REQUESTED, input.requesterUserId);
 
         return {
           disclosureVersionId: version.id,
           previousStatus: ClientFinancialDisclosureStatus.OFFICE_APPROVED,
           status: ClientFinancialDisclosureStatus.CONTENT_APPROVAL_PENDING,
           replayed: false,
-          ...independentApproverCount,
         };
       });
     } catch (error) {
@@ -726,7 +631,7 @@ export class ClientFinancialDisclosureApprovalService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this.lockVersion(tx, input.tenantId, input.disclosureVersionId);
-        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId, input.caseFilter);
+        const version = await this.loadVersion(tx, input.tenantId, input.disclosureVersionId);
         this.assertNotTerminal(version);
 
         if (
@@ -816,8 +721,7 @@ export class ClientFinancialDisclosureApprovalService {
         // VIEWER ONAY KARARI SINIRI — rol karar anında, sürüm yazmasından ÖNCE okunur.
         await this.assertDecisionRoleAllowed(tx, input.contentApproverUserId);
         await this.assertApproverEligible(tx, input.contentApproverUserId, version.tenantId);
-        // Tercih 4: anlık görüntü + işlem anındaki kaynak.
-        await this.assertSnapshotAndSourceCurrent(tx, version);
+        await this.assertSnapshotFresh(tx, version);
 
         const moved = await tx.clientFinancialDisclosureVersion.updateMany({
           where: {
@@ -833,7 +737,6 @@ export class ClientFinancialDisclosureApprovalService {
           },
         });
         this.assertSingleTransition(moved.count);
-        await this.writeAudit(tx, version, CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS.CONTENT_APPROVED, input.contentApproverUserId);
 
         return {
           disclosureVersionId: version.id,
@@ -858,18 +761,13 @@ export class ClientFinancialDisclosureApprovalService {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-financial-disclosure-approval:${tenantId}:${versionId}`}, 0))`;
   }
 
-  /**
-   * F09 K10 — `caseFilter`: işlemi yapanın dosya görünüm süzgeci. Yeterlilik, öz-onay, durum ve yineleme kapılarından
-   * ÖNCE çalışır: dosyayı göremeyen kişi (onay yetkisi olsa da olmasa da) sürüm hiç yokmuş gibi AYNI 404'ü alır.
-   */
   private async loadVersion(
     tx: Prisma.TransactionClient,
     tenantId: string,
     versionId: string,
-    caseFilter: Prisma.CaseWhereInput | undefined,
   ): Promise<LoadedVersion> {
     const version = await tx.clientFinancialDisclosureVersion.findFirst({
-      where: { id: versionId, tenantId, ...(caseFilter ? { disclosure: { case: caseFilter } } : {}) },
+      where: { id: versionId, tenantId },
       select: VERSION_SELECT,
     });
     if (!version) {
@@ -911,102 +809,6 @@ export class ClientFinancialDisclosureApprovalService {
     if (verdict.verdict !== 'MATCH') {
       throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_STALE_SNAPSHOT');
     }
-  }
-
-  /**
-   * F09 R03 PR-1 — GÜNCEL KAYNAK KAPISI (tercih 4). Onay TAMAMLAMA geçişlerinden (ofis onayı, tüketilmiş ofis
-   * onayının kurtarılması, içerik onayı) HEMEN ÖNCE, diğer bütün kapılardan sonra çalışır: kalıcı anlık görüntü
-   * MATCH olmalı VE dağıtım POSTED, tahsilat CONFIRMED, kaynak parmak izi sürümde kayıtlı değerle aynı olmalıdır.
-   * Kaynak aynı işlem içinde, işlem anında yeniden okunur; tutmazsa `DISCLOSURE_APPROVAL_SOURCE_CHANGED` (409)
-   * ve hiçbir yazım yok. Mevcut ret kodlarının önceliği korunur (anlık görüntü bozuksa yine STALE_SNAPSHOT).
-   *
-   * Idempotent tekrar dalları bu kapıya GİRMEZ: verilmiş karar yeniden yargılanmaz. Onay TALEBİ geçişleri
-   * (`requestOfficeApproval`, `requestContentApproval`) kapsam dışıdır; onlar `assertSnapshotFresh` ile kalır.
-   */
-  private async assertSnapshotAndSourceCurrent(
-    tx: Prisma.TransactionClient,
-    version: LoadedVersion,
-  ): Promise<void> {
-    const verdict = await verifyPersistedDisclosureSnapshot(tx, {
-      tenantId: version.tenantId,
-      versionId: version.id,
-      requireCurrentSource: true,
-    });
-    if (verdict.verdict === 'SOURCE_CHANGED') {
-      throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_SOURCE_CHANGED');
-    }
-    if (verdict.verdict !== 'MATCH') {
-      throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_STALE_SNAPSHOT');
-    }
-  }
-
-  /**
-   * F09 R03 PR-4 — onay zinciri adımının denetim kaydı. KOŞULLU yazım başarıyla doğrulandıktan SONRA ve AYNI
-   * işlemde çağrılır: kayıt yazılamazsa geçiş de geri sarılır; reddedilen ya da yinelenen komut kayıt üretmez.
-   * Metadata yalnız kök kimliği ve sürüm numarasıdır — tutar, alıcı adresi, bildirim metni, özet ve talep kimliği
-   * YAZILMAZ (§35.14). Kişi `userId` sütunundadır; ofis yüzeylerine kişi sınıfı dışında bir şey çıkmaz (KI-230).
-   */
-  private async writeAudit(
-    tx: Prisma.TransactionClient,
-    version: LoadedVersion,
-    action: (typeof CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS)[keyof typeof CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS],
-    userId: string,
-    extra: Record<string, boolean> = {},
-  ): Promise<void> {
-    if (this.options.chainVisibility !== true) return;
-    if (typeof userId !== 'string' || userId.trim().length === 0) {
-      throw new ClientFinancialDisclosureApprovalAuthorizationError('DISCLOSURE_APPROVAL_NOT_ELIGIBLE');
-    }
-    await tx.auditLog.create({
-      data: {
-        tenantId: version.tenantId,
-        action,
-        entityType: CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
-        entityId: version.id,
-        actorType: 'USER',
-        userId,
-        decisionResult: 'ALLOWED',
-        reasonCode: action,
-        metadata: { disclosureId: version.disclosureId, version: version.version, ...extra },
-      },
-    });
-  }
-
-  /**
-   * Talep edenden KİŞİ düzeyinde bağımsız, yeterli (VIEWER olmayan) onaycı sayısı. Ofis onayı talebinde öteden beri
-   * dönen sayımın aynısıdır; F09 R03 PR-4 ile içerik onayı talebi de aynı ölçütü kullanır. Yalnız bilgidir.
-   *
-   * F09 K10: onaylayacak kişinin dosyayı da görmesi gerektiğinden yalnız bu dosyayı görebilenler sayılır; yeterli olup
-   * dosyayı göremeyenler `approversWithoutCaseAccess` ile (yalnız varsa) ayrıca bildirilir.
-   */
-  private async countIndependentApprovers(
-    tx: Prisma.TransactionClient,
-    version: LoadedVersion,
-    requesterUserId: string,
-  ): Promise<Pick<DisclosureApprovalTransitionResult, 'independentApproverCount' | 'approversWithoutCaseAccess'>> {
-    const people = await readApprovalPeople(tx, version.tenantId, new Set([requesterUserId]));
-    const candidates = people.independent(requesterUserId).filter(user =>
-      !isDisclosureDecisionRoleDenied(user.role) && isDisclosureApproverEligible(user, version.tenantId));
-    const visible = new Set<number>();
-    // Sorgular SIRALIDIR: interaktif transaction istemcisi eşzamanlı sorgu çalıştırmaz.
-    for (const user of candidates) {
-      if (await this.canSeeCase(tx, version, user.id)) visible.add(user.person);
-    }
-    const withoutCaseAccess = new Set(candidates.map(user => user.person)).size - visible.size;
-    return {
-      independentApproverCount: visible.size,
-      ...(withoutCaseAccess > 0 ? { approversWithoutCaseAccess: withoutCaseAccess } : {}),
-    };
-  }
-
-  /** F09 K10 — kişi sürümün dosyasını görebiliyor mu (kapsam verilmemişse ya da kişi için süzme yoksa: evet). */
-  private async canSeeCase(tx: Prisma.TransactionClient, version: LoadedVersion, userId: string): Promise<boolean> {
-    const scope = await this.options.caseScope?.scopeWhere(version.tenantId, userId, tx);
-    if (!scope) return true;
-    return (await tx.case.findFirst({
-      where: { id: version.disclosure.caseId, tenantId: version.tenantId, AND: [scope] },
-      select: { id: true },
-    })) !== null;
   }
 
   /** Aktör tenant kapsamı (requester için; onay yetkisi ARAMAZ). */

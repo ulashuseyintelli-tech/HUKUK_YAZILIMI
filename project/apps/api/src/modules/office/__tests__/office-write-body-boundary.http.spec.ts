@@ -104,8 +104,8 @@ describe('OFFICE yazma uçları — gerçek HTTP zincirinde gövde sınırı (7 
       }),
     },
     office: {
-      findUnique: jest.fn(async () => OFFICE_ROW),
-      update: jest.fn(async ({ data }: { data: Record<string, unknown> }) => ({ ...OFFICE_ROW, ...data })),
+      findUnique: jest.fn(async (_args: { where: { tenantId?: string; id?: string } }) => OFFICE_ROW),
+      update: jest.fn(async ({ data }: { where: { id: string }; data: Record<string, unknown> }) => ({ ...OFFICE_ROW, ...data })),
     },
   };
   const audit = { log: jest.fn() };
@@ -200,7 +200,7 @@ describe('OFFICE yazma uçları — gerçek HTTP zincirinde gövde sınırı (7 
       expect(writes()).toBe(0);
       const ok = await put(route.path, writer, route.valid, 'tenant-B');
       expect(ok.status).toBe(200);
-      const officeLookups = prisma.office.findUnique.mock.calls.map((c) => (c[0] as { where: { tenantId?: string } }).where.tenantId).filter(Boolean);
+      const officeLookups = prisma.office.findUnique.mock.calls.map((c) => c[0].where.tenantId).filter(Boolean);
       expect(officeLookups).toContain('tenant-B');
       expect(officeLookups).not.toContain('tenant-VICTIM');
     });

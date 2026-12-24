@@ -34,8 +34,6 @@ export interface GuardedEdgeConfirmation {
 export interface GuardedEdgeApproval {
   requestId: string;
   status: string; // 'PENDING_APPROVAL'
-  /** K-EK-03: talep şu an karara kapalıysa neden kodu; zarfın iletisi nedeni ve çözümü yazar. */
-  blockedReason?: string;
 }
 
 export interface GuardedEdgeOutcomeEnvelope {
@@ -90,22 +88,6 @@ export function isApprovalRequiredEnvelope(
   x: unknown,
 ): x is GuardedEdgeOutcomeEnvelope & { outcome: "APPROVAL_REQUIRED" } {
   return isGuardedEdgeOutcomeEnvelope(x) && x.outcome === "APPROVAL_REQUIRED";
-}
-
-/**
- * Onaya yönlenen statü değişikliğinin kullanıcı metni: statü DEĞİŞMEDİ. Dosyada kapanış talebi zaten bekliyorsa sunucu
- * yeni talep yazmaz. Büro onayı kapısının (mali kapanış dışı) iletisi "uygun onaycı yok" bilgisini taşır; korunur.
- * Karara kapalı kapanış talebinde (K-EK-03, ör. tek kişilik büro) sunucunun iletisi eklenir: neden ve ikinci onaycı çözümü.
- */
-export function statusApprovalPendingMessage(
-  env: Pick<GuardedEdgeOutcomeEnvelope, "actionCode" | "reasonCode" | "message" | "approval">,
-): string {
-  const blocked = env.approval?.blockedReason && env.message ? ` ${env.message}` : "";
-  if (env.reasonCode === "FINANCIAL_CASE_CLOSE_PENDING_EXISTS") {
-    return `Statü değişmedi: bu dosya için zaten bekleyen bir kapanış onayı var, yeni talep oluşturulmadı.${blocked}`;
-  }
-  if (env.actionCode !== "FINANCIAL_CASE_CLOSE" && env.message) return `Statü değişmedi. ${env.message}`;
-  return `Statü değişmedi: değişiklik yetkili onayına gönderildi.${blocked}`;
 }
 
 /** Zarftan confirmation bloğunu çıkarır (yoksa null). */

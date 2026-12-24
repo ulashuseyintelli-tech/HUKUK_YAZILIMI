@@ -1,9 +1,8 @@
 import { Controller, Get, Post, Body, Query, UseGuards, Request } from '@nestjs/common';
-import { IsDateString, IsString, IsOptional, IsIn, Matches } from 'class-validator';
+import { IsString, IsOptional, IsIn } from 'class-validator';
 import { LimitationEngineService, LimitationCheckResult, EnforcementRecommendation } from './limitation-engine.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
-import { CaseViewScopedBy } from '../case/case-view-scope.guard';
 
 // ============================================
 // DTO'LAR
@@ -62,8 +61,6 @@ export class RecommendEnforcementDto {
   role?: string;
 }
 
-const START_DATE_MESSAGE = 'Başlangıç tarihi geçersiz. Tarihi YYYY-AA-GG biçiminde gönderin.';
-
 export class LogLimitationRiskDto {
   @IsOptional()
   @IsString()
@@ -76,10 +73,8 @@ export class LogLimitationRiskDto {
   @IsString()
   role?: string;
 
-  // Yalnız ISO tarih: `new Date('03.04.2024')` hata vermez, 4 Mart okur; hafta / saat kısaltmaları ise Invalid Date üretir.
   @IsOptional()
-  @Matches(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/, { message: START_DATE_MESSAGE })
-  @IsDateString({ strict: true }, { message: START_DATE_MESSAGE })
+  @IsString()
   startDateInput?: string;
 
   @IsIn(['GREEN', 'YELLOW', 'RED', 'UNKNOWN'])
@@ -167,9 +162,8 @@ export class LimitationEngineController {
    * POST /limitation-engine/log-risk
    */
   @Post('log-risk')
-  @CaseViewScopedBy('body', 'caseId', { optional: true }) // K-EK-09: dosya verildiyse kapsam ister (kapsam dışı / yok aynı 404); dosya açılmadan da kaydedilir
   async logRisk(@Request() req: any, @Body() dto: LogLimitationRiskDto) {
-    const { tenantId, id: userId } = req.user; // JwtStrategy kullanıcı satırını verir; `userId` alanı yoktur (Y-45)
+    const { tenantId, userId } = req.user;
 
     await this.limitationEngine.logLimitationRisk(tenantId, userId, dto.caseId || null, {
       claimTypeCode: dto.claimTypeCode,

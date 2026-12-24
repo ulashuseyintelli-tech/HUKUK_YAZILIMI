@@ -179,7 +179,7 @@ dbDescribe('K16 internal client read — real HTTP/PostgreSQL scope and field pr
       powerOfAttorneys: [{ id: 'p', notes: 'private note' }], portalUser: { email }, notes: 'private note' };
     const before = JSON.stringify(source); const result = presentInternalClient(source, 'LIST');
     expect(result.bankAccounts[0].iban).toBe('TR12****1234'); expect(result.addresses[0]).toEqual({ city: 'City' });
-    expect(result.powerOfAttorneys[0]).toEqual({ id: 'p', hasFile: false }); expect(result.portalUser.email).toBe('sy****@example.test'); expect(JSON.stringify(source)).toBe(before);
+    expect(result.powerOfAttorneys[0]).toEqual({ id: 'p' }); expect(result.portalUser.email).toBe('sy****@example.test'); expect(JSON.stringify(source)).toBe(before);
   });
   it('CI smoke fixture supplies explicit read membership idempotently and cleans only its own profile', async () => {
     await db.tenant.update({ where: { id: tenant }, data: { slug: 'demo-firma' } });

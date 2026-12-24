@@ -47,8 +47,23 @@ function createMockJob(overrides: Partial<RetryQueueJob> = {}): RetryQueueJob {
 }
 
 
+const openDlqDefaults = {
+  redrivenAt: null,
+  redrivenBy: null,
+  carrierJson: null,
+  carrierVersion: null,
+  carrierTruncated: false,
+  isPoison: false,
+  poisonReason: null,
+  lastRedrivenAt: null,
+  redriveCount: 0,
+  nextAllowedRedriveAt: null,
+  rateLimitReason: null,
+};
+
 function createMockRetryQueue(): jest.Mocked<IManifestRetryQueueRepository> {
   return {
+    queryWithCursor: jest.fn(),
     enqueue: jest.fn(),
     claimNext: jest.fn(),
     scheduleRetry: jest.fn(),
@@ -62,6 +77,10 @@ function createMockRetryQueue(): jest.Mocked<IManifestRetryQueueRepository> {
 
 function createMockDlqRepo(): jest.Mocked<IManifestDlqRepository> {
   return {
+    queryWithCursor: jest.fn(),
+    atomicRedrive: jest.fn(),
+    markAsPoison: jest.fn(),
+    findByCorrelationId: jest.fn(),
     upsert: jest.fn(),
     getById: jest.fn(),
     getByBundleId: jest.fn(),
@@ -326,6 +345,7 @@ describe('ManifestRetryWorkerService', () => {
         errorMessage: 'Request timeout',
       });
       mockDlqRepo.upsert.mockResolvedValue({
+        ...openDlqDefaults,
         id: 'dlq-1',
         bundleId: job.bundleId,
         attempt: 7,
@@ -364,6 +384,7 @@ describe('ManifestRetryWorkerService', () => {
         errorMessage: 'Access denied',
       });
       mockDlqRepo.upsert.mockResolvedValue({
+        ...openDlqDefaults,
         id: 'dlq-1',
         bundleId: job.bundleId,
         attempt: 1,
@@ -414,6 +435,7 @@ describe('ManifestRetryWorkerService', () => {
         errorMessage: 'Timeout',
       });
       mockDlqRepo.upsert.mockResolvedValue({
+        ...openDlqDefaults,
         id: 'dlq-1',
         bundleId: job.bundleId,
         attempt: 1,
@@ -456,6 +478,7 @@ describe('ManifestRetryWorkerService', () => {
         errorMessage: 'Timeout',
       });
       mockDlqRepo.upsert.mockResolvedValue({
+        ...openDlqDefaults,
         id: 'dlq-1',
         bundleId: job.bundleId,
         attempt: 1,
@@ -492,6 +515,7 @@ describe('ManifestRetryWorkerService', () => {
       mockRetryQueue.claimNext.mockResolvedValue({ claimed: true, job, reason: 'CLAIMED' });
       mockManifestWriter.tryWriteManifest.mockRejectedValue(new Error('Unexpected error'));
       mockDlqRepo.upsert.mockResolvedValue({
+        ...openDlqDefaults,
         id: 'dlq-1',
         bundleId: job.bundleId,
         attempt: 1,
@@ -519,6 +543,7 @@ describe('ManifestRetryWorkerService', () => {
       mockRetryQueue.claimNext.mockResolvedValue({ claimed: true, job, reason: 'CLAIMED' });
       mockManifestWriter.tryWriteManifest.mockRejectedValue(new Error('Unexpected error'));
       mockDlqRepo.upsert.mockResolvedValue({
+        ...openDlqDefaults,
         id: 'dlq-1',
         bundleId: job.bundleId,
         attempt: 2,

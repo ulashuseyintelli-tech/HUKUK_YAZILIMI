@@ -7,18 +7,6 @@ export function generateRawInviteToken(): string {
   return crypto.randomBytes(32).toString("base64url");
 }
 
-// "." base64url alfabesinde yoktur; sıradan davet belirteci bu önekle başlayamaz.
-const REOPEN_PREFIX = "reopen.";
-
-/** K-EK-10: daha önce kullanılmış hesabı yeniden açan bağlantının belirteci. Amacı öneki taşır, önek karmaya girer. */
-export function generateReopenToken(): string {
-  return REOPEN_PREFIX + generateRawInviteToken();
-}
-
-export function isReopenToken(raw: string): boolean {
-  return raw.startsWith(REOPEN_PREFIX);
-}
-
 /** Rest'te saklanan/karşılaştırılan değer. Ham token asla saklanmaz. */
 export function hashInviteToken(raw: string): string {
   return crypto.createHash("sha256").update(raw, "utf8").digest("hex");

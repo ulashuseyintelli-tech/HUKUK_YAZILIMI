@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import {
-  Prisma,
   OfficeApprovalExecutionStatus,
   OfficeApprovalStatus,
   PrismaClient,
@@ -238,8 +237,6 @@ describeWithDisposableDb('K3 toplu formation temeli (tek onay → çok kalem, at
     const result = await adapter.createBatchAtomic({ batchIdempotencyKey: batch.key, items: batch.items });
 
     expect(result.replayed).toBe(false);
-    // FINAL-R01 B03-a: talep edenin kişi anahtarı (kartta tek ve geçerli kimlik numarası) yok → sayı 0 değil null (sayılamadı).
-    expect(result.approval).toHaveProperty("independentApproverCount", null);
     expect(result.approval.targetType).toBe(CLAIM_ITEM_FORMATION_BATCH_APPROVAL_TARGET_TYPE);
     expect(result.approval.status).toBe(OfficeApprovalStatus.PENDING_APPROVAL);
     expect((result.approval.savedIntent as any).version).toBe(CLAIM_ITEM_FORMATION_BATCH_APPROVAL_REF_VERSION);
@@ -264,7 +261,6 @@ describeWithDisposableDb('K3 toplu formation temeli (tek onay → çok kalem, at
 
     expect(again.replayed).toBe(true);
     expect(again.approval.id).toBe(first.approval.id);
-    expect(again.approval).toHaveProperty('independentApproverCount', null);
     expect(again.intents.map((intent) => intent.id)).toEqual(first.intents.map((intent) => intent.id));
 
     const altered = { ...batch.items[1], intentChecksum: hash('altered'), idempotencyKey: `${batch.key}:PENALTY` };
@@ -272,26 +268,6 @@ describeWithDisposableDb('K3 toplu formation temeli (tek onay → çok kalem, at
       adapter.createBatchAtomic({ batchIdempotencyKey: batch.key, items: [batch.items[0], altered] }),
     ).rejects.toBeInstanceOf(ClaimItemFormationAdmissionError);
     expect(await prisma.officeApprovalRequest.count({ where: { tenantId, targetRef: first.approval.targetRef } })).toBe(1);
-  });
-
-  it('P2002 sonrası kazanan toplu talebi güncel sayaçla döndürür, terminal duruma sayaç eklemez', async () => {
-    const batch = await prepareBatch('unique', await source('unique'));
-    const input = { batchIdempotencyKey: batch.key, items: batch.items };
-    const first = await adapter.createBatchAtomic(input);
-    const race = jest.spyOn(prisma, '$transaction').mockRejectedValueOnce(
-      new Prisma.PrismaClientKnownRequestError('unique conflict', { code: 'P2002', clientVersion: Prisma.prismaVersion.client }),
-    );
-    try {
-      const replay = await adapter.createBatchAtomic(input);
-      expect(replay.replayed).toBe(true);
-      expect(replay.approval).toMatchObject({ id: first.approval.id, independentApproverCount: null });
-    } finally {
-      race.mockRestore();
-    }
-    await approve(first.approval.id);
-    const terminal = await adapter.createBatchAtomic(input);
-    expect(terminal.approval.status).toBe('APPROVED');
-    expect(terminal.approval).not.toHaveProperty('independentApproverCount');
   });
 
   it('eşzamanlı çift istek tek toplu talep üretir', async () => {
@@ -304,7 +280,6 @@ describeWithDisposableDb('K3 toplu formation temeli (tek onay → çok kalem, at
 
     expect(new Set(results.map((result) => result.approval.id)).size).toBe(1);
     expect(results.filter((result) => result.replayed)).toHaveLength(1);
-    for (const result of results) expect(result.approval).toHaveProperty('independentApproverCount', null);
     expect(
       await prisma.claimItemFormationIntent.count({ where: { tenantId, approvalRequestId: results[0].approval.id } }),
     ).toBe(2);

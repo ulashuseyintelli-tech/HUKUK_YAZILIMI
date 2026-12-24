@@ -16,8 +16,6 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { FactStoreService } from './factstore.service';
 import { TimelineService } from './timeline.service';
 import { resolveTenantIdOrThrow } from './tenant-resolver';
-import { assertCaseInScope } from './case-scope';
-import { OutboxScope } from './outbox-scope';
 import { EngineRunnerService, RuleDefinition, RunResult } from './engine-runner.service';
 import { RuleLoaderService } from './rule-loader.service';
 
@@ -50,16 +48,14 @@ export class UyapEventIngestService {
   ) {}
 
   /**
-   * UYAP event'ini işler. `scope` dışındaki dosya (başka büro dahil), var olmayan dosyayla aynı 404'ü alır; satır yazılmaz (Y-25).
+   * UYAP event'ini işler
    */
-  async ingestEvent(event: UyapEvent, scope: OutboxScope): Promise<IngestResult> {
+  async ingestEvent(event: UyapEvent): Promise<IngestResult> {
     const { case_id: caseId, event_id: eventId, type } = event;
 
     if (!caseId) {
       throw new Error('case_id is required');
     }
-
-    await assertCaseInScope(this.prisma as any, caseId, scope);
 
     this.logger.log(`Ingesting UYAP event: ${type} for case ${caseId}`);
 
@@ -264,15 +260,14 @@ export class UyapEventIngestService {
   }
 
   /**
-   * Batch event işleme. Kapsam dışı dosyanın olayı (K-EK-09 / Y-25), var olmayan dosyanın olayı gibi sonuçlanır ve hiçbir
-   * satır yazmaz.
+   * Batch event işleme
    */
-  async ingestBatch(events: UyapEvent[], scope: OutboxScope): Promise<IngestResult[]> {
+  async ingestBatch(events: UyapEvent[]): Promise<IngestResult[]> {
     const results: IngestResult[] = [];
 
     for (const event of events) {
       try {
-        const result = await this.ingestEvent(event, scope);
+        const result = await this.ingestEvent(event);
         results.push(result);
       } catch (error: any) {
         this.logger.error(`Failed to ingest event ${event.event_id}: ${error.message}`);
