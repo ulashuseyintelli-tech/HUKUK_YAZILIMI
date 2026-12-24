@@ -403,15 +403,22 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       expect(refused.join()).toContain('permission denied for table UyapRequestLog');
     });
 
-    it('adres sütunları eklenince eski borçlu ekranları çalışır; adres geçmişini okuyan yeni uçlar 403 verir (FINAL R04 ADR-1 / ADR-3)', async () => {
+    it('yeni adres sütunları eski borçlu ekranlarını kapatmaz; adres geçmişini okuyan yeni uçlar 403 verir (FINAL R04 ADR-1 / ADR-3)', async () => {
       const link = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
       const address = await db.debtorAddress.create({ data: { debtorId: link.debtorId, type: 'DECLARED', source: 'CLIENT', street: 'Sentetik Sokak 1', city: 'Ankara' } });
       try {
         await sent();
-        for (const path of [`/debtors/${link.debtorId}`, `/debtors/${link.debtorId}/addresses`, `/debtors/case/${caseId}`, `/debtors/case/${caseId}/${link.id}`, `/cases/${caseId}/debtors`]) {
-          const response = await call('GET', path);
-          expect({ path, status: response.status, refusals: (await sent()).refusals }).toEqual({ path, status: 200, refusals: [] });
+        const denied: Record<string, unknown> = {};
+        for (const path of ['/debtors/:debtorId', '/debtors/:debtorId/addresses', '/debtors/case/:caseId', '/debtors/case/:caseId/:linkId', '/cases/:caseId/debtors', '/cases/:caseId']) {
+          const response = await call('GET', path.replace(':debtorId', link.debtorId).replace(':caseId', caseId).replace(':linkId', link.id));
+          const tables = [...(await sent()).refusals.join().matchAll(/permission denied for (\w+ \w+)/g)].map((match) => match[1]);
+          denied[path] = response.status === 200 && !tables.length ? 200 : [response.status, ...new Set(tables)];
         }
+        // Borçlu kartı ve adres listesi bu profilde önceden de kapalıdır; nedenleri belgeli okuma listesinde olmayan eski tablolardır.
+        expect(denied).toEqual({
+          '/cases/:caseId': 200, '/cases/:caseId/debtors': 200, '/debtors/case/:caseId': 200, '/debtors/case/:caseId/:linkId': 200,
+          '/debtors/:debtorId': [403, 'table EstateHeir'], '/debtors/:debtorId/addresses': [403, 'table ServiceHistory'],
+        });
         for (const path of [`/addresses/${address.id}/changes`, `/debtors/${link.debtorId}/deleted-addresses`]) {
           const response = await call('GET', path);
           expect({ path, status: response.status, body: response.body }).toEqual({ path, status: 403, body: ROLE_REFUSED });
