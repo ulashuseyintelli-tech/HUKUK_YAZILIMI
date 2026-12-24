@@ -35,7 +35,8 @@ export function NativeClientStatementSection({ clientId }: { clientId: string })
       if (!active.current) return;
       const outOfScope = 'Bu işlem veya belge kapsamına erişilemiyor.';
       setMessage(error?.status === 403 ? readRefusalText(error, outOfScope) : error?.status === 404 ? outOfScope
-        : error?.status === 409 ? 'İşlem tamamlanamadı: belge, kaynak veya teslim durumu uygun değil.' : 'İşlem tamamlanamadı.');
+        : error?.status === 409 ? 'İşlem tamamlanamadı: belge, kaynak veya teslim durumu uygun değil.'
+          : error?.status === 400 ? readRefusalText(error, 'İşlem tamamlanamadı.') : 'İşlem tamamlanamadı.');
     } finally { if (active.current) setBusy(false); }
   }
 

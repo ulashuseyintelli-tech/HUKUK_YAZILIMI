@@ -59,6 +59,17 @@ describe('E2 set UI and canonical client context', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Belge seti oluştur' }));
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Belge seti kaydedildi; PDF seti hazır değil. Gönderim yapılmadı.'));
   });
+  it('boş dönem reddinde sunucunun nedeni görünür; makine kodu ya da nedensiz 400 genel metne düşer', async () => {
+    const reason = 'Bu dönemde bu müvekkile ait hareket ya da devir yok; seti geçersiz kılın.';
+    const refuse = (body: object) => Object.assign(new Error('x'), { status: 400, body });
+    api.list.mockResolvedValue([fixture]);
+    api.supersede.mockRejectedValueOnce(refuse({ code: 'E2_EMPTY_PERIOD', message: reason })).mockRejectedValueOnce(refuse({ message: 'E2_MONTH_REQUIRED' }));
+    mount(); const button = await screen.findByRole('button', { name: 'Seti yenile' });
+    fireEvent.click(button); await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(reason));
+    fireEvent.click(button); await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('İşlem tamamlanamadı.'));
+    api.create.mockRejectedValueOnce(refuse({ code: 'E2_EMPTY_PERIOD', message: reason }));
+    fireEvent.click(screen.getByRole('button', { name: 'Belge seti oluştur' })); await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(reason));
+  });
   it('read denial is a visible error, not an empty list', async () => {
     api.list.mockRejectedValue(Object.assign(new Error('denied'), { status: 403 })); mount();
     await screen.findByRole('alert'); expect(screen.queryByText('Henüz belge seti yok.')).not.toBeInTheDocument();

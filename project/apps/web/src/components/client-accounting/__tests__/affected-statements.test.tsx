@@ -59,6 +59,15 @@ describe('Yenilenmesi gerekebilecek ekstreler', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
+  it('yenilenemeyen para birimi setinde sunucunun nedeni ve çıkışı görünür; set ekranına giden bağlantı satırda durur', async () => {
+    const reason = 'Bu dönemde bu müvekkile ait hareket ya da devir yok; seti geçersiz kılın.';
+    answer = () => { throw Object.assign(new Error('x'), { status: 400, body: { code: 'E2_EMPTY_PERIOD', message: reason } }); };
+    show();
+    await renew('set');
+    expect(await screen.findByRole('alert')).toHaveTextContent(reason);
+    expect(within(await rowOf('set')).getByRole('link')).toHaveAttribute('href', '/clients/c1/accounting');
+  });
+
   it('eksik liste ve okuma hatası "sorun yok" diye sunulmaz', async () => {
     list = { items: [], incomplete: true };
     const view = show();
