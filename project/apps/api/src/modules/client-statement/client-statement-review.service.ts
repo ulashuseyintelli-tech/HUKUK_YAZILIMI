@@ -4,8 +4,7 @@ import { limited } from '../../common/f03-boundary';
 import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { PrismaService } from '@/prisma/prisma.service';
 import { assertAdvanceActor } from '../case-balance/balance-ledger-owner';
-import { loadCaseOwnership, type CaseOwnership } from './client-statement-case-ownership';
-import type { ClientStatementRenderV1 } from './client-statement-render.contract';
+import { sharedInterestCheck } from './client-statement-shared-interest';
 
 /**
  * OTHER_CLIENT_MOVEMENTS: ortak dosyada eski kuralla üretilmiş; başka müvekkilin hareketi bakiyeye katılmış olabilir.
@@ -42,11 +41,7 @@ export class ClientStatementReviewService {
     if (limited) throw readOnlyRefusal(); // kısıtlı profilin sahip tablosunu okuma hakkı yoktur
     await assertAdvanceActor(this.prisma, tenantId, userId);
     const scope = { tenantId, status: ClientStatementStatus.ACTIVE, ...(clientId ? { clientId } : {}) };
-    const ownerships = new Map<string, Promise<CaseOwnership | null>>();
-    const shared = async (caseId: string, owner: string) => {
-      if (!ownerships.has(caseId)) ownerships.set(caseId, this.ownership(tenantId, caseId));
-      return (await ownerships.get(caseId))?.hasOtherClient(owner) ?? false;
-    };
+    const interest = sharedInterestCheck(this.prisma, tenantId);
     const result: AffectedStatement[] = [];
 
     const statements = await this.prisma.clientStatement.findMany({
@@ -55,7 +50,7 @@ export class ClientStatementReviewService {
       select: {
         id: true, caseId: true, clientId: true, periodStart: true, periodEnd: true, createdAt: true, ruleVersion: true,
         client: clientSelect, case: { select: { fileNumber: true } },
-        lines: { where: { lineType: ClientStatementLineType.INFORMATIONAL_ACCRUED_INTEREST }, select: { caseId: true } },
+        lines: { where: { lineType: ClientStatementLineType.INFORMATIONAL_ACCRUED_INTEREST }, select: { lineType: true, caseId: true, refId: true } },
       },
     });
     const documented = await this.prisma.balanceLedgerOwner.findMany({
@@ -64,15 +59,10 @@ export class ClientStatementReviewService {
     });
     for (const s of statements) {
       const reasons: AffectedStatementReason[] = [];
-      for (const line of s.lines) {
-        const caseId = s.caseId ?? line.caseId;
-        if (caseId && (await shared(caseId, s.clientId))) {
-          reasons.push('CASE_TOTAL_INTEREST');
-          break;
-        }
-      }
-      if (s.caseId && s.ruleVersion === null && (await shared(s.caseId, s.clientId))) reasons.push('OTHER_CLIENT_MOVEMENTS');
-      if (s.caseId && documented.some((d) => d.balanceLedger.caseBalance.caseId === s.caseId && d.createdAt > s.createdAt && d.balanceLedger.createdAt <= s.periodEnd)) {
+      if (await interest.statement(s)) reasons.push('CASE_TOTAL_INTEREST');
+      if (s.caseId && s.ruleVersion === null && (await interest.shared(s.caseId, s.clientId))) reasons.push('OTHER_CLIENT_MOVEMENTS');
+      // İki an da dosyanın sahiplik kilidi altında aynı saatten yazılır (lockCaseOwnership); eşitlikte kapsayan yön.
+      if (s.caseId && documented.some((d) => d.balanceLedger.caseBalance.caseId === s.caseId && d.createdAt >= s.createdAt && d.balanceLedger.createdAt <= s.periodEnd)) {
         reasons.push('OWNER_CHANGED_LATER');
       }
       if (reasons.length === 0) continue;
@@ -86,38 +76,17 @@ export class ClientStatementReviewService {
       where: scope,
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       select: {
-        id: true, clientId: true, periodStart: true, periodEnd: true, createdAt: true, sourceCaseIds: true,
+        id: true, clientId: true, periodStart: true, periodEnd: true, createdAt: true, sourceCaseIds: true, interestCaseIds: true,
         client: clientSelect, documents: { select: { render: true } },
       },
     });
     for (const set of sets) {
-      if (!(await this.carriesSharedInterest(tenantId, set, shared))) continue;
+      if (!(await interest.set(set))) continue;
       result.push({
         id: set.id, kind: 'CURRENCY_SET', caseId: null, caseNumber: null, clientId: set.clientId, clientName: nameOf(set.client),
         periodStart: set.periodStart, periodEnd: set.periodEnd, createdAt: set.createdAt, reasons: ['CASE_TOTAL_INTEREST'],
       });
     }
     return result;
-  }
-
-  /** Para birimi başına belge iç kimlik taşımaz; faiz satırı dosyasına yazılı dosya numarasıyla bağlanır. Numarası yoksa kapsayan yön: listelenir. */
-  private async carriesSharedInterest(
-    tenantId: string,
-    set: { clientId: string; sourceCaseIds: string[]; documents: { render: unknown }[] },
-    shared: (caseId: string, clientId: string) => Promise<boolean>,
-  ): Promise<boolean> {
-    const interest = set.documents.flatMap((doc) => (doc.render as ClientStatementRenderV1).lines.filter((line) => line.informationalAmount !== null));
-    if (interest.length === 0) return false;
-    const numbers = new Set(interest.map((line) => line.fileReference?.value ?? null));
-    const cases = await this.prisma.case.findMany({ where: { tenantId, id: { in: set.sourceCaseIds } }, select: { id: true, fileNumber: true } });
-    for (const file of cases) {
-      if ((numbers.has(null) || numbers.has(file.fileNumber)) && (await shared(file.id, set.clientId))) return true;
-    }
-    return false;
-  }
-
-  private async ownership(tenantId: string, caseId: string): Promise<CaseOwnership | null> {
-    const balance = await this.prisma.caseBalance.findFirst({ where: { tenantId, caseId }, select: { id: true } });
-    return loadCaseOwnership(this.prisma, { tenantId, caseId, caseBalanceId: balance?.id ?? null });
   }
 }

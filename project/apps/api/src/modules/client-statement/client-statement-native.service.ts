@@ -1,12 +1,13 @@
 import { systemCompletion } from '../task/task-history';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { ClientStatementLineType, Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { assertClientObjectScope, clientCaseObjectScope } from '../client/client-object-scope';
 import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
 import { ClientStatementService } from './client-statement.service';
+import { sharedInterestCheck } from './client-statement-shared-interest';
 import { ClientStatementPdfService } from './client-statement-pdf.service';
 import { buildClientStatementRender } from './client-statement-render.mapper';
 import { resolveClientSafeFileReferences } from './client-statement-file-reference';
@@ -44,14 +45,21 @@ export class ClientStatementNativeService {
 
   /** Trusted caller only: NativeMonthlyService, with an already resolved closed calendar month. No actorless HTTP path. */
   async ensureMonthly(tenantId: string, clientId: string, start: Date, end: Date) {
-    if (!identifyMonthlyStatementPeriod(start, end)) throw new BadRequestException('E2_MONTH_REQUIRED');
+    const period = identifyMonthlyStatementPeriod(start, end);
+    if (!period) throw new BadRequestException('E2_MONTH_REQUIRED');
     return this.prisma.$transaction(async tx => {
       await this.lock(tx, tenantId, clientId, start, end);
       const client = await tx.client.findFirst({ where: { id: clientId, tenantId, isActive: true, tenant: ACTIVE_TENANT_WHERE }, select: { id: true } });
       if (!client) throw new NotFoundException('Müvekkil bulunamadı');
       const existing = await tx.clientStatementNativeSet.findFirst({ where: { tenantId, clientId, periodStart: start, periodEnd: end, status: 'ACTIVE' }, include: includeDocuments });
-      if (existing) { this.assertComplete(existing); return { ...existing, generated: false }; }
-      return { ...await this.generate(tx, tenantId, clientId, 'SYSTEM_MONTHLY_STATEMENT', start, end), generated: true };
+      if (existing) {
+        this.assertComplete(existing);
+        // K1-B: teslimi hiç başlamamış, ortak dosyanın toplam faizini taşıyan set gönderilmeden önce güncel kuralla yenilenir.
+        const renew = await sharedInterestCheck(tx, tenantId).set(existing) &&
+          !await tx.clientStatementNativeDelivery.count({ where: { tenantId, clientId, periodKey: period.periodKey } });
+        if (!renew) return { ...existing, generated: false };
+      }
+      return { ...await this.generate(tx, tenantId, clientId, 'SYSTEM_MONTHLY_STATEMENT', start, end, existing?.id), generated: true };
     }, { isolationLevel: 'RepeatableRead', timeout: 60_000 });
   }
 
@@ -177,6 +185,7 @@ export class ClientStatementNativeService {
     const drafts = projection.documents;
     if (drafts.some(d => d.lines.some(l => !l.caseId))) throw new ConflictException('E2_SOURCE_PARENT_NOT_PROVEN');
     const sourceCaseIds = projection.sourceCaseIds;
+    const interestCaseIds = [...new Set(drafts.flatMap(d => d.lines.flatMap(l => l.lineType === ClientStatementLineType.INFORMATIONAL_ACCRUED_INTEREST && l.caseId ? [l.caseId] : [])))].sort();
     const linkCount = await tx.caseClient.findMany({ where: { clientId, client: { tenantId }, case: { tenantId }, caseId: { in: sourceCaseIds } }, select: { caseId: true } });
     if (new Set(linkCount.map(l => l.caseId)).size !== sourceCaseIds.length) throw new ConflictException('E2_SOURCE_PARENT_NOT_PROVEN');
     const client = await tx.client.findFirstOrThrow({ where: { tenantId, id: clientId }, select: { displayName: true, name: true, firstName: true, lastName: true } });
@@ -189,7 +198,7 @@ export class ClientStatementNativeService {
       return { currency: draft.currency, render: JSON.parse(JSON.stringify(render)) as Prisma.InputJsonValue, renderHash: nativeStatementHash(render) };
     });
     const set = await tx.clientStatementNativeSet.create({ data: { tenantId, clientId, periodStart: start, periodEnd: end, sourceCutAt,
-      generatedById: userId, sourceCaseIds, memberCount: documents.length, memberHash: nativeStatementMembership(documents), documents: { create: documents } }, include: includeDocuments });
+      generatedById: userId, sourceCaseIds, interestCaseIds, memberCount: documents.length, memberHash: nativeStatementMembership(documents), documents: { create: documents } }, include: includeDocuments });
     if (active) await tx.clientStatementNativeSet.update({ where: { id: active.id }, data: { supersededById: set.id } });
     await this.audit.logInTransaction(tx, { tenantId, userId, action: 'CREATE', entityType: 'ClientStatementNativeSet', entityId: set.id,
       description: 'Complete native-currency client statement set generated', metadata: { clientId, sourceCutAt: sourceCutAt.toISOString(),

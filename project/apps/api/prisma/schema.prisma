@@ -11162,6 +11162,7 @@ model ClientStatementNativeSet {
   periodEnd DateTime
   sourceCutAt DateTime
   sourceCaseIds String[]
+  interestCaseIds String[] @default([]) // tahakkuk faizi satırlarının dosyaları (FINAL R04); faiz satırı varken boş = eski set
   memberCount Int
   memberHash String
   status ClientStatementStatus @default(ACTIVE)
