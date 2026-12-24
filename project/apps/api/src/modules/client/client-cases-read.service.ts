@@ -6,7 +6,7 @@ import { loadCaseExpenseSummaries, type CaseExpenseSummary } from '../case/case-
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from '../case/case-view-scope.service';
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from '../case/iik78-inactivity';
 import { EXCLUDE_ALLOCATION_HELD_COLLECTIONS } from '../collection/collection-allocation-hold';
-import { assertClientObjectScope } from './client-object-scope';
+import { assertClientObjectScope, clientCaseObjectScope } from './client-object-scope';
 import {
   CLIENT_CASE_MEMBERSHIP_ROLES,
   clientCaseMembershipWhere,
@@ -96,11 +96,16 @@ export class ClientCasesReadService {
     clientId: string,
     tenantId: string,
     actorUserId: string | undefined,
-    query: { page?: string; limit?: string } = {},
+    query: { page?: string; limit?: string; assigned?: string } = {},
   ): Promise<ClientCasesResponse> {
     const page = parsePositiveInt(query.page, 'page', 1, CLIENT_CASES_MAX_PAGE);
     const limit = parsePositiveInt(query.limit, 'limit', CLIENT_CASES_DEFAULT_LIMIT, CLIENT_CASES_MAX_LIMIT);
+    if (query.assigned !== undefined && query.assigned !== 'true') throw new BadRequestException('Geçersiz assigned');
     await assertClientObjectScope(this.prisma, tenantId, actorUserId, clientId);
+    // `assigned=true`: yalnız müvekkil komutlarının kabul edeceği dosyalar (aktörün görevli olduğu, alacaklı kaydı bulunan — K16).
+    const commandScope: Prisma.CaseWhereInput | null = query.assigned
+      ? { AND: [await clientCaseObjectScope(this.prisma, tenantId, actorUserId), { caseClients: { some: { clientId } } }] }
+      : null;
     const client = await this.prisma.client.findFirst({ where: { id: clientId, tenantId, isActive: true }, select: { id: true } });
     if (!client) throw new NotFoundException('Client not found');
     const viewScope = (await requireCaseViewScope(this.caseViewScope)?.scopeWhere(tenantId, actorUserId)) ?? null;
@@ -110,7 +115,7 @@ export class ClientCasesReadService {
     const where: Prisma.CaseWhereInput = {
       tenantId,
       isArchived: false,
-      AND: [clientCaseMembershipWhere(clientId), ...(viewScope ? [viewScope] : [])],
+      AND: [clientCaseMembershipWhere(clientId), ...(viewScope ? [viewScope] : []), ...(commandScope ? [commandScope] : [])],
     };
     const [rows, total] = await Promise.all([
       this.prisma.case.findMany({

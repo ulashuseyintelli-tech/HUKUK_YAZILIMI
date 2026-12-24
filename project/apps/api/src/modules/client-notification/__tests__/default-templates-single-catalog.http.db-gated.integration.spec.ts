@@ -136,13 +136,21 @@ dbDescribe('Y-63 — varsayılan bildirim şablonları tek listeden (HTTP + Post
     expect(after.length).toBeGreaterThan(1);
   });
 
-  it.each([...CLIENT_TEMPLATE_NOTIFICATION_CODES])('yüklenen %s metni müvekkil bildiriminde eksik alan kalmadan gönderilir', async (templateCode) => {
-    const { tenantId, actorId, lawyerId } = await createOffice(`gonderim-${templateCode.toLowerCase()}`);
+  /** Büro + yüklü şablonlar + bir müvekkil; dosyalar isteğe göre aktöre atanır (K16: atanan dosya görünür dosyadır). */
+  const createSender = async (key: string, cases: Array<{ visible: boolean; execution?: boolean }>) => {
+    const { tenantId, actorId, lawyerId } = await createOffice(key);
     expect((await createDefaults(actorId)).status).toBe(201);
     const clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', displayName: 'Sentetik Müvekkil', name: 'Sentetik Müvekkil', email: 'alici@test.invalid' } })).id;
-    const caseId = (await db.case.create({ data: { tenantId, fileNumber: `R04-Y63-${suffix}`, type: 'GENERAL_EXECUTION', clientId } })).id;
-    await db.caseClient.create({ data: { caseId, clientId } });
-    await db.caseLawyer.create({ data: { caseId, lawyerId } });
+    const caseIds: string[] = [];
+    for (const [index, options] of cases.entries()) {
+      const caseId = (await db.case.create({ data: {
+        tenantId, fileNumber: `R04-Y63-${key}-${index}-${suffix}`, type: 'GENERAL_EXECUTION', clientId,
+        ...(options.execution ? { executionFileNumber: `2026/${index + 1} Esas` } : {}),
+      } })).id;
+      await db.caseClient.create({ data: { caseId, clientId } });
+      if (options.visible) await db.caseLawyer.create({ data: { caseId, lawyerId } });
+      caseIds.push(caseId);
+    }
     const sent: Array<{ subject: string; body: string }> = [];
     const transport = {
       claimNotificationSlot: async () => ({ kind: 'ACQUIRED', notificationId: 'sentetik' }),
@@ -150,13 +158,77 @@ dbDescribe('Y-63 — varsayılan bildirim şablonları tek listeden (HTTP + Post
     };
     const dispatcher = new NotificationDispatcherService(prisma, transport as never, new MessageTemplateService(prisma, audit));
     const clients = new ClientService(prisma, audit, {} as never, undefined, dispatcher);
+    // Ekranın gönderdiği hedef: işlem kataloğunun döndürdüğü `target` (test dosyayı elle vermez).
+    const target = async () => (await clients.getActionCatalog(clientId, tenantId, 'ADMIN', actorId)).data
+      .find((item) => item.key === 'notification.template.send')!;
+    const send = (templateCode: (typeof CLIENT_TEMPLATE_NOTIFICATION_CODES)[number], caseId?: string) =>
+      clients.sendTemplateNotification(clientId, tenantId, actorId, `y63-${key}-${suffix}`, { templateCode, ...(caseId ? { caseId } : {}) });
+    return { tenantId, actorId, clientId, caseIds, sent, target, send, dispatcher };
+  };
+  /** Gövdede "Ad:" biçiminde değeri boş kalmış satır yok; konu dosya numarasıyla başlar. */
+  const expectNoBlankField = (mail: { subject: string; body: string }) => {
+    expect(mail.body).not.toMatch(/(No|Dairesi):[ \t]*$/m);
+    expect(mail.subject).not.toMatch(/^\s*-/);
+  };
 
-    const result = await clients.sendTemplateNotification(clientId, tenantId, actorId, `y63-${suffix}`, { templateCode, caseId });
+  it.each([...CLIENT_TEMPLATE_NOTIFICATION_CODES])('yüklenen %s metni katalog hedefiyle, eksik alan kalmadan gönderilir', async (templateCode) => {
+    const office = await createSender(`gonderim-${templateCode.toLowerCase()}`, [{ visible: true, execution: true }]);
+    const action = await office.target();
+    expect(action).toMatchObject({ enabled: true, target: { clientId: office.clientId, caseId: office.caseIds[0] } });
+
+    const result = await office.send(templateCode, action.target?.caseId);
 
     expect(result.status).toBe('sent');
-    expect(sent).toHaveLength(1);
-    expect(sent[0].body).toContain('Sentetik Müvekkil');
-    expect(`${sent[0].subject}${sent[0].body}`).not.toMatch(/{{|<p>/);
-    if (templateCode === 'DOSYA_DURUMU') expect(sent[0].body).toContain(`R04-Y63-${suffix}`);
+    expect(office.sent).toHaveLength(1);
+    expect(office.sent[0].body).toContain('Sentetik Müvekkil');
+    expect(`${office.sent[0].subject}${office.sent[0].body}`).not.toMatch(/{{|<p>/);
+    expectNoBlankField(office.sent[0]);
+    if (templateCode === 'DOSYA_DURUMU') {
+      expect(office.sent[0].subject).toContain(`-0-${suffix}`);
+      expect(office.sent[0].body).toContain('2026/1 Esas');
+    }
+  });
+
+  it('dosyanın icra numarası ve dairesi kayıtlı değilse dosya durumu bildirimi boş satır taşımaz', async () => {
+    const office = await createSender('icrasiz', [{ visible: true }]);
+
+    expect((await office.send('DOSYA_DURUMU', office.caseIds[0])).status).toBe('sent');
+
+    expectNoBlankField(office.sent[0]);
+    expect(office.sent[0].body).toMatch(/İcra Dosya No: Henüz kayıtlı değil$/m);
+    expect(office.sent[0].body).toMatch(/İcra Dairesi: Henüz kayıtlı değil$/m);
+  });
+
+  it('birden çok görünür dosyada katalog dosya seçmez; sunucu seçilmemiş dosya durumu bildirimini reddeder', async () => {
+    const office = await createSender('cok-dosya', [{ visible: true, execution: true }, { visible: true, execution: true }]);
+    expect((await office.target()).target).toEqual({ clientId: office.clientId });
+
+    await expect(office.send('DOSYA_DURUMU')).rejects.toMatchObject({ status: 400, message: expect.stringContaining('dosya seçin') });
+    expect(office.sent).toHaveLength(0);
+
+    expect((await office.send('GENEL_BILGILENDIRME')).status).toBe('sent');
+    expect((await office.send('DOSYA_DURUMU', office.caseIds[1])).status).toBe('sent');
+    expect(office.sent[1].subject).toContain(`-1-${suffix}`);
+  });
+
+  it('görünmeyen ikinci dosya seçim istetmez: katalog görünür tek dosyayı verir', async () => {
+    const office = await createSender('gorunmeyen', [{ visible: true, execution: true }, { visible: false, execution: true }]);
+
+    expect((await office.target()).target).toEqual({ clientId: office.clientId, caseId: office.caseIds[0] });
+    await expect(office.send('DOSYA_DURUMU', office.caseIds[1])).rejects.toMatchObject({ status: 404 });
+    expect(office.sent).toHaveLength(0);
+  });
+
+  it('genel yeniden gönderim ucu da dosyasız ya da boş dosya alanlı dosya durumu bildirimini reddeder', async () => {
+    const office = await createSender('yeniden', [{ visible: true, execution: true }]);
+    const full = { clientName: 'Sentetik Müvekkil', caseFileNumber: 'R04-1', executionFileNumber: '2026/1', executionOfficeName: 'Sentetik Daire' };
+    const resend = (caseId: string | undefined, tokens: Record<string, string>) => office.dispatcher.resendForActor(office.tenantId, office.actorId, {
+      clientId: office.clientId, caseId, templateCode: 'DOSYA_DURUMU', type: 'DOSYA_DURUMU', refType: 'Sentetik', refId: 'y63', tokens,
+    });
+
+    await expect(resend(undefined, full)).rejects.toMatchObject({ status: 400 });
+    await expect(resend(office.caseIds[0], { ...full, executionFileNumber: ' ' })).rejects.toMatchObject({ status: 400 });
+    expect(office.sent).toHaveLength(0);
+    expect((await resend(office.caseIds[0], full)).status).toBe('sent');
   });
 });

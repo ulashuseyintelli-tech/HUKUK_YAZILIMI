@@ -309,6 +309,15 @@ dbDescribe('1b canonical Client object boundary — real Nest HTTP and PostgreSQ
     await req('post', `/clients/${clientId}/document-requests/send`, admin, { caseId: otherCase, documentCodes: ['GENEL_BELGE'] }).expect(404);
     expect(await snapshot()).toEqual(before);
   });
+  it('dosya listesi `assigned=true` ile yalnız aktörün görevli olduğu, komutların kabul edeceği dosyaları döner', async () => {
+    const link = await db.caseClient.create({ data: { caseId: otherCase, clientId } });
+    try {
+      const ids = async (query: string) => ((await req('get', `/clients/${clientId}/cases${query}`).expect(200)).body.cases as Array<{ id: string }>).map((row) => row.id);
+      expect((await ids('')).sort()).toEqual([caseId, otherCase].sort());
+      expect(await ids('?assigned=true')).toEqual([caseId]);
+      await req('get', `/clients/${clientId}/cases?assigned=belki`).expect(400);
+    } finally { await db.caseClient.delete({ where: { id: link.id } }); }
+  });
   it('direct workspace notification services reject missing or unrelated actor before dispatch or idempotency writes', async () => {
     const send = jest.spyOn(dispatcher, 'dispatch'); const before = await snapshot();
     await expect(core.sendPoaReminder(otherId, tenant, admin)).rejects.toMatchObject({ status: 404 });
@@ -319,9 +328,13 @@ dbDescribe('1b canonical Client object boundary — real Nest HTTP and PostgreSQ
   });
   it('retains optional null case semantics without weakening canonical Client scope', async () => {
     const send = jest.spyOn(dispatcher, 'dispatch').mockResolvedValue({ status: 'sent' } as any);
-    await req('post', `/clients/${clientId}/template-notifications/send`, admin, { templateCode: 'DOSYA_DURUMU', caseId: null })
+    await req('post', `/clients/${clientId}/template-notifications/send`, admin, { templateCode: 'GENEL_BILGILENDIRME', caseId: null })
       .set('idempotency-key', '1b-null-case').expect(201);
     expect(send).toHaveBeenCalledWith(tenant, admin, expect.objectContaining({ clientId, caseId: undefined }));
+    // Dosya durumu bildirimi dosya bilgisi taşır: dosya seçilmeden gönderilmez (R04 Y-63).
+    await req('post', `/clients/${clientId}/template-notifications/send`, admin, { templateCode: 'DOSYA_DURUMU', caseId: null })
+      .set('idempotency-key', '1b-null-case-status').expect(400);
+    expect(send).toHaveBeenCalledTimes(1);
     await req('post', `/clients/${clientId}/legal-holds`, admin, { scopeType: 'CLIENT', caseId: null, reason: 'Synthetic optional case' }).expect(201);
     const calls = send.mock.calls.length;
     await req('post', `/clients/${otherId}/template-notifications/send`, admin, { templateCode: 'DOSYA_DURUMU', caseId: null })
