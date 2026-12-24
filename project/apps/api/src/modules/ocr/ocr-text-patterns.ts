@@ -74,8 +74,7 @@ export function findLawyerNames(text: string): string[] {
   // Aynı kelimenin içinde birden çok önek olabilir: kelime sonu ve ardındaki soyad bir kez aranır.
   let wordEnd = -1;
   let nameEnd = -1;
-  let found: RegExpExecArray | null;
-  while ((found = prefix.exec(text)) !== null) {
+  while (prefix.test(text)) {
     const start = prefix.lastIndex;
     if (start >= text.length || !NAME_START.test(text[start])) continue;
     if (start + 1 >= wordEnd) {
