@@ -19,6 +19,8 @@ import { OfficeApprovalService } from '../office-approval/office-approval.servic
 import { isClientObjectInScope } from '../client/client-object-scope';
 import { CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS, CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES, hasOtherPeriodDelivery, type StatementDeliveryGuard } from '../client-statement/client-statement-delivery-ledger.contract';
 
+const BULK_CLIENT_STATE_UNREADABLE_MESSAGE =
+  "Müvekkilin güncel durumu okunamadı; ileti gönderilmedi. Yalnız bu alıcı için yeniden deneyebilirsiniz.";
 const BULK_DELIVERY_UNCERTAIN_MESSAGE =
   'E-postanın gönderildiği doğrulanamadı; iletilmiş olabilir. Yeniden göndermeden önce alıcıyla teyit edin.';
 
@@ -1750,13 +1752,16 @@ export class ClientNotificationService {
     
     for (const recipient of validRecipients) {
       // Gönderim uzun sürebilir: sıradayken pasifleşen müvekkil, kendi gönderiminden hemen önce yeniden denetlenir.
-      const current = type === "clients"
-        ? await this.prisma.client.findMany({ where: { id: recipient.id, tenantId }, select: { isActive: true } }) : [];
-      if (current[0]?.isActive === false) {
-        results.failed++;
-        results.rejectedInactive++;
-        results.errors.push(`${recipient.email}: ${CLIENT_INACTIVE.message}`);
-        continue;
+      // Durumu okunamayan ya da kaydı artık olmayan müvekkile gönderilmez; öbür alıcılar ve önceki sonuçlar etkilenmez.
+      if (type === "clients") {
+        const [current] = await this.prisma.client
+          .findMany({ where: { id: recipient.id, tenantId }, select: { isActive: true } }).catch(() => []);
+        if (!current || current.isActive === false) {
+          results.failed++;
+          if (current) results.rejectedInactive++;
+          results.errors.push(`${recipient.email}: ${current ? CLIENT_INACTIVE.message : BULK_CLIENT_STATE_UNREADABLE_MESSAGE}`);
+          continue;
+        }
       }
       const delivery = new SmtpDelivery();
       let accepted = false;

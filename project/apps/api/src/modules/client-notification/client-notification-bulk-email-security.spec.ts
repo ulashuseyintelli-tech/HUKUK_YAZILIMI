@@ -72,4 +72,23 @@ describe('ClientNotificationService bulk email security', () => {
     expect(result.details).toMatchObject({ sent: 1, failed: 1, rejectedInactive: 1 });
     expect(result.details.errors).toEqual([expect.stringContaining('Müvekkil pasif; ileti gönderilmedi')]);
   });
+
+  it.each([
+    ['okuma hata verirse', async () => { throw new Error('sentetik bağlantı hatası'); }],
+    ['kayıt artık yoksa', async () => []],
+  ])('ara pasiflik okumasında %s o alıcıya göndermez, nedenini yazar, öbür alıcıları sürdürür', async (_ad, reread) => {
+    const row = (id: string) => ({ id, email: `${id}@example.com`, displayName: id, isActive: true });
+    prisma.client.findMany.mockImplementation(async ({ where }: any) =>
+      typeof where.id !== 'string' ? where.id.in.map(row) : where.id === 'client-2' ? reread() : [row(where.id)]);
+
+    const result = await service.sendBulkEmail('tenant-1', 'user-1', {
+      recipients: ['client-1', 'client-2', 'client-3'], subject: 'Konu', message: 'Metin', type: 'clients',
+    });
+
+    expect(sendMail.mock.calls.map(([mail]) => mail.to)).toEqual(['client-1@example.com', 'client-3@example.com']);
+    expect(result.details).toEqual({
+      sent: 2, failed: 1, rejectedInactive: 0,
+      errors: ['client-2@example.com: Müvekkilin güncel durumu okunamadı; ileti gönderilmedi. Yalnız bu alıcı için yeniden deneyebilirsiniz.'],
+    });
+  });
 });
