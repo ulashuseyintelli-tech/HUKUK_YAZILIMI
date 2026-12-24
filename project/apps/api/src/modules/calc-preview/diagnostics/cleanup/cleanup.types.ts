@@ -202,6 +202,15 @@ export interface IDistributedLock {
    * @returns true if released, false if not held or wrong lockId
    */
   releaseLock(lockKey: string, lockId: string): Promise<boolean>;
+
+  /**
+   * Restart the TTL of a held lock
+   * 
+   * Only renews if lockId matches; never re-acquires a lost lock.
+   * 
+   * @returns true if renewed, false if the lock is no longer held by lockId
+   */
+  renewLock(lockKey: string, lockId: string, ttlMs: number): Promise<boolean>;
 }
 
 // ============================================================================

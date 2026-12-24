@@ -8,7 +8,8 @@
  * Key Design Decisions:
  * - runId generated at start (UUID v4) for audit trail
  * - runNow timestamp captured once, passed to all tenants (determinism)
- * - Lock acquired before any work, released in finally block
+ * - Lock acquired before any work, renewed while working, released in finally block
+ * - Lock lost or not renewable → no further tenant is started, run ends with LOCK_LOST
  * - Allowlist → Blocklist → maxTenantsPerRun precedence
  * - Invalid tenantId → SKIPPED_INVALID_TENANT (not FAIL)
  * - Slow tenant → log + metric, but NOT skipped
@@ -59,7 +60,9 @@ export class SnapshotCleanupOrchestratorService {
     const startedAt = Date.now();
     const runNow = new Date(startedAt); // Single timestamp for determinism
     const dryRun = options.dryRun ?? false;
-    const lockTtlMs = calculateLockTtlMs(this.config);
+    // R03D-19: süre, bu çağrıda işlenebilecek en çok büro sayısından hesaplanır.
+    const maxTenants = options.maxTenantsPerRun ?? this.config.maxTenantsPerRun;
+    const lockTtlMs = calculateLockTtlMs({ ...this.config, maxTenantsPerRun: maxTenants });
 
     this.logger.log('[CleanupOrchestrator] Starting run', {
       runId,
@@ -68,6 +71,7 @@ export class SnapshotCleanupOrchestratorService {
     });
 
     // Try to acquire lock
+    let heldUntil = Date.now() + lockTtlMs;
     const lockResult = await this.lock.acquireLock(CLEANUP_LOCK_KEY, lockTtlMs);
 
     if (!lockResult.acquired) {
@@ -81,9 +85,22 @@ export class SnapshotCleanupOrchestratorService {
 
     const lockId = lockResult.lockId!;
 
+    // R03D-20: iş beklenenden uzun sürerse kilit düşmesin diye süre çalışırken yenilenir. Yenileme "artık senin değil" derse
+    // ya da süre dolana kadar başarılamazsa sıradaki büroya geçilmez.
+    const renewal = setInterval(async () => {
+      const renewedAt = Date.now();
+      try {
+        heldUntil = await this.lock.renewLock(CLEANUP_LOCK_KEY, lockId, lockTtlMs) ? renewedAt + lockTtlMs : 0;
+        if (heldUntil === 0) clearInterval(renewal);
+      } catch (error) {
+        this.logger.warn('[CleanupOrchestrator] Lock renewal failed', { runId, error: error instanceof Error ? error.message : String(error) });
+      }
+    }, Math.max(1, Math.floor(lockTtlMs / 3)));
+
     try {
-      return await this.executeRun(runId, startedAt, runNow, lockTtlMs, dryRun, options);
+      return await this.executeRun(runId, startedAt, runNow, lockTtlMs, dryRun, options, maxTenants, () => Date.now() < heldUntil);
     } finally {
+      clearInterval(renewal);
       // Always release lock
       const released = await this.lock.releaseLock(CLEANUP_LOCK_KEY, lockId);
       this.logger.debug('[CleanupOrchestrator] Lock released', {
@@ -104,6 +121,8 @@ export class SnapshotCleanupOrchestratorService {
     lockTtlMs: number,
     dryRun: boolean,
     options: CleanupRunOptions,
+    maxTenants: number,
+    lockHeld: () => boolean,
   ): Promise<CleanupRunResult> {
     // 1. Discover tenants (deterministic order: ASC)
     const allTenants = await this.repository.listDistinctTenantIds();
@@ -111,7 +130,6 @@ export class SnapshotCleanupOrchestratorService {
 
     // 2. Apply allowlist → blocklist → maxTenantsPerRun
     const filteredTenants = this.filterTenants(allTenants, options);
-    const maxTenants = options.maxTenantsPerRun ?? this.config.maxTenantsPerRun;
     const tenantsToProcess = filteredTenants.slice(0, maxTenants);
     const tenantsPlanned = tenantsToProcess.length;
 
@@ -132,8 +150,14 @@ export class SnapshotCleanupOrchestratorService {
     let totalDeleted = 0;
     let totalProtected = 0;
     let slowTenantCount = 0;
+    let lockLost = false;
 
     for (const tenantId of tenantsToProcess) {
+      if (!lockHeld()) {
+        lockLost = true;
+        this.logger.error('[CleanupOrchestrator] Lock lost - stopping run', { runId, tenantsProcessed, tenantsPlanned });
+        break;
+      }
       const result = await this.processTenant(tenantId, runNow, dryRun, runId);
       tenantResults.push(result);
       tenantsProcessed++;
@@ -159,13 +183,15 @@ export class SnapshotCleanupOrchestratorService {
     const durationMs = completedAt - startedAt;
 
     // 4. Determine run status
-    const status = this.determineRunStatus(
-      tenantsSucceeded,
-      tenantsFailed,
-      tenantsSkippedInvalid,
-      tenantsPlanned,
-      dryRun,
-    );
+    const status = lockLost
+      ? (tenantsSucceeded > 0 ? 'PARTIAL_FAILURE' : 'FAILED')
+      : this.determineRunStatus(
+        tenantsSucceeded,
+        tenantsFailed,
+        tenantsSkippedInvalid,
+        tenantsPlanned,
+        dryRun,
+      );
 
     this.metrics.recordRunDuration(durationMs, status);
 
@@ -199,6 +225,7 @@ export class SnapshotCleanupOrchestratorService {
       slowTenantCount,
       durationMs,
       ...(options.emitPerTenantMetrics && { tenantResults }),
+      ...(lockLost && { error: 'LOCK_LOST' }),
     };
   }
 
