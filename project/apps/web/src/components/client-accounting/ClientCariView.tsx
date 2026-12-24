@@ -528,7 +528,7 @@ export function OffsetStatusBadge({ elig, loading }: { elig?: OffsetEligibility;
       label = 'Alacak Kaynağı Yok';
       dot = 'bg-amber-500';
       cls = 'text-amber-700 border-amber-200 bg-amber-50';
-      tip = 'Mahsup yapılabilmesi için müvekkile ödenecek kesinleşmiş bir alacak (proceeds) bulunmalıdır.';
+      tip = 'Mahsup yapılabilmesi için müvekkile ödenecek kesinleşmiş bir alacak bulunmalıdır.';
     } else if (hasBlockedExpense) {
       label = 'Masraf Mahsuba Kapalı';
       dot = 'bg-amber-500';

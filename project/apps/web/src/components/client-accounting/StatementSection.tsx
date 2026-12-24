@@ -78,7 +78,7 @@ export function StatementSection({ caseId, clientId, currency, caseOpenedAt }: S
         </div>
       ) : statements.length === 0 ? (
         <div className="text-sm text-gray-500 py-6 text-center">
-          Henüz ekstre oluşturulmamış. Bir dönem seçip <strong>Ekstre Oluştur</strong> ile immutable snapshot üretebilirsiniz.
+          Henüz ekstre oluşturulmamış. Bir dönem seçip <strong>Ekstre Oluştur</strong> ile dönemin ekstresini üretebilirsiniz.
         </div>
       ) : (
         <div className="overflow-auto border rounded-lg">
@@ -365,8 +365,8 @@ function StatementFormModal({
           <div className="flex items-start gap-2 rounded-md bg-amber-50 border border-amber-100 p-2 text-[11px] text-amber-800">
             <Info className="w-4 h-4 mt-0.5 shrink-0" />
             <span>
-              Ekstre kesinleşince <strong>değişmez</strong> (immutable snapshot). Düzeltme için yeni ekstre üretilir
-              (<strong>Yenile</strong> = supersede; eski ekstre "Yenilendi" olarak kalır).
+              Ekstre kesinleşince <strong>değişmez</strong>. Düzeltme için yeni ekstre üretilir
+              (<strong>Yenile</strong>; eski ekstre "Yenilendi" olarak kalır).
             </span>
           </div>
 

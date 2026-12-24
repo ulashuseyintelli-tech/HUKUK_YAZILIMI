@@ -142,6 +142,7 @@ describe('Masraf avansı hareketleri', () => {
     show();
     expect(await screen.findByRole('alert')).toHaveTextContent('Masrafları görme yetkiniz yok.');
     expect(screen.queryByText('Avans hareketi yok.')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Hareket Ekle' })).toBeDisabled();
+    // Yazma yetkisi sunucudan okunmadan giriş gösterilmez (önceden düğme pasif duruyordu).
+    expect(screen.queryByRole('button', { name: 'Hareket Ekle' })).toBeNull();
   });
 });

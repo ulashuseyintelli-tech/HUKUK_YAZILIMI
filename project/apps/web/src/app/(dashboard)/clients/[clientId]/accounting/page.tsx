@@ -218,7 +218,7 @@ export default function ClientAccountingPage() {
           value={outstandingQ.data ? formatMoneyString(outstandingQ.data.outstanding, currency) : null}
           note={
             <>
-              Müvekkile ödenecek proceeds bakiyesi. Masraf talepleri bu tutara <strong>dâhil değildir</strong>.
+              Tahsilatlardan müvekkile ödenecek tutar. Masraf talepleri bu tutara <strong>dâhil değildir</strong>.
             </>
           }
           action={
@@ -276,7 +276,7 @@ export default function ClientAccountingPage() {
                 : formatMoneyString(balanceQ.data.balance, balanceQ.data.currency)
               : null
           }
-          note="BalanceLedger/CaseBalance kaynaklı avans hareketleri. Payout defteri değildir."
+          note="Dosyaların masraf avansı hareketleri. Müvekkile yapılan ödemeler burada yer almaz."
         />
 
         {/* 5 — Borçlu Tahsilatı */}

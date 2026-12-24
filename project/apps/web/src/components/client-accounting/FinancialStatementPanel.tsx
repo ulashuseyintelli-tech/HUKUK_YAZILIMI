@@ -106,8 +106,8 @@ export function FinancialStatementPanel({ caseId, clientId, caseClientId, curren
       <div className="mb-2 flex items-start gap-2 rounded-md bg-blue-50 border border-blue-100 p-2 text-[11px] text-blue-800">
         <Info className="w-4 h-4 mt-0.5 shrink-0" />
         <span>
-          Bu defter, AccountingJournal kaynağından <strong>canlı</strong> okunur; yukarıdaki <strong>Müvekkil Ekstresi</strong>{' '}
-          gibi dönemsel bir kayıt (snapshot) ALMAZ.
+          Bu defter muhasebe kayıtlarından her açılışta <strong>güncel</strong> okunur; yukarıdaki <strong>Müvekkil Ekstresi</strong>{' '}
+          gibi dönem kaydı olarak saklanmaz.
         </span>
       </div>
 
