@@ -77,10 +77,10 @@ describeWin("C37 — OCR dil modeli dis kokten SALT-OKUNUR [WINDOWS]", () => {
   let OCR_TESSERACT_LANGS: string[];
   const configStub = { get: jest.fn(() => undefined) } as any;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     // Tembel yukleme: Linux'ta bu blok hic calismaz (bkz. dosya basligi).
-    Tesseract = require("tesseract.js");
-    const mod = require("../../../modules/ocr/ocr.service");
+    Tesseract = await import("tesseract.js");
+    const mod = await import("../../../modules/ocr/ocr.service");
     OcrService = mod.OcrService;
     OCR_TESSERACT_LANGS = mod.OCR_TESSERACT_LANGS;
   });

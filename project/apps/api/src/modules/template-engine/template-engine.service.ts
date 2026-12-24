@@ -3639,7 +3639,6 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
    * Veri hash'i oluştur - cache key için
    */
   private generateDataHash(data: TemplateData): string {
-    const crypto = require('crypto');
     // K3-L Faz 2: render'a giren TÜM girdiler hash'e girer (eksik alan → bayat önbellek riski)
     const relevantData = {
       fileNumber: (data as any).fileNumber ?? null,
@@ -3661,7 +3660,7 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
       filingDate: (data as any).filingDate ?? null,
       executionNumber: (data as any).executionNumber ?? null,
     };
-    return crypto.createHash('sha256').update(JSON.stringify(relevantData)).digest('hex').substring(0, 16);
+    return createHash('sha256').update(JSON.stringify(relevantData)).digest('hex').substring(0, 16);
   }
 
   /**
