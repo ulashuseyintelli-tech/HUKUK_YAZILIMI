@@ -169,6 +169,15 @@ describeDb("FINAL R04 §3 — adres kökeni, seçim kaynağı, silme geçmişi (
       await expectForeign(d, id);
     });
 
+    it("saha teyitli yakın adresi başka borçluya kopyalanınca kökeni de geçer", async () => {
+      const { d, id } = await relatives();
+      await visit(d, id, "VERIFIED_PRESENT");
+      const target = await debtor();
+      const copied = await post("/address-discovery/cross-file/copy-address", { sourceAddressId: id, targetDebtorId: target.id });
+      expect([copied.status, copied.body.success]).toEqual([201, true]);
+      await expectForeign(target, copied.body.newAddressId);
+    });
+
     it("sütunu boş eski satırda köken metinden okunur ve ilk yazımda taşınır; kökeni kayıtlı olmayan satıra uydurulmaz", async () => {
       const d = await debtor();
       const [old, own] = [await address(d.id, LEGACY_FOREIGN), await address(d.id)];
