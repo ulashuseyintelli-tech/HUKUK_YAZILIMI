@@ -1,6 +1,7 @@
 import { assertCaseStatusNotificationComplete } from './case-status-notification';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { Injectable, Logger, Optional, ForbiddenException, ConflictException, NotFoundException } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ClientNotificationService, type ClientNotificationAttachment, type SendEmailDto } from './client-notification.service';
 import { MessageTemplateService, TemplateTokens, withAmountCurrency } from '@/modules/message-template/message-template.service';
@@ -13,6 +14,8 @@ export interface DispatchInput {
   type: string; // ClientNotification.type (ör. CLIENT_APPROVAL, STATEMENT_READY, PAYMENT_INFO)
   tokens: TemplateTokens; // çağıran doldurur (render motoru değişmez — m3a-4)
   amountCurrency?: string; // Masraf hatırlatması: şablondaki sabit "TL" yerine yazılacak para birimi (bkz. withAmountCurrency).
+  /** Masraf hatırlatması: metnin üretildiği kalan. Yalnız sunucu içi; hiçbir istek gövdesinden doldurulmaz. */
+  renderedRemaining?: Prisma.Decimal;
   persistedTokens?: TemplateTokens; // DBde saklanacak subject/body icin redacted token seti.
   dedupeKey?: string; // Cagiran typed command stable artifact dedupeKey'i verebilir.
   refType: string; // 'ClientApprovalRequest' | 'ClientStatement' | 'ExpenseRequest' ...
@@ -124,7 +127,7 @@ export class NotificationDispatcherService {
           throw new ForbiddenException({ code: 'EXPENSE_SEND_DOMAIN_REQUIRED' });
         }
         const purpose = input.templateCode === 'EXPENSE_REMINDER' ? 'REMINDER' : 'REQUEST';
-        const decision = await this.expenseApproval.prepare(tenantId, userId, input.refId, sendDto, purpose).catch(error => {
+        const decision = await this.expenseApproval.prepare(tenantId, userId, input.refId, sendDto, purpose, input.renderedRemaining).catch(error => {
           approvalPhaseFailed = true;
           throw error;
         });

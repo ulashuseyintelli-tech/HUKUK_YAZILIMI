@@ -24,6 +24,9 @@ export type ExpenseSendUiState =
 const ACCEPTED_FALLBACK = 'E-posta gönderim sunucusu tarafından kabul edildi. Alıcıya teslim edildiği doğrulanmaz.';
 const UNCERTAIN_FALLBACK = 'Masraf e-postasının gönderilip gönderilmediği doğrulanamadı. Başarılı sayılmadı.';
 
+/** Sunucu gönderim öncesi denetimi süresinde bitiremedi: e-posta sunucusuna bağlanılmadı, gönderilmediği kesin; aynı talepte yeniden denenebilir. */
+const CHECK_INCOMPLETE = 'EXPENSE_SEND_CHECK_INCOMPLETE';
+
 const asStringList = (value: unknown): readonly string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0) : [];
 
@@ -71,7 +74,8 @@ export function interpretExpenseSendResponse(response: unknown): ExpenseSendUiSt
 export function expenseSendRequestFailed(error: unknown): ExpenseSendUiState {
   const status = error && typeof error === 'object' && 'status' in error ? (error as { status?: unknown }).status : null;
   if (typeof status === 'number' && status >= 400 && status < 500) {
-    return { kind: 'not-sent', message: toActionError(error, 'Masraf gönderimi reddedildi.').message, requiredInfo: [], retryable: false };
+    const { message, code } = toActionError(error, 'Masraf gönderimi reddedildi.');
+    return { kind: 'not-sent', message, requiredInfo: [], retryable: code === CHECK_INCOMPLETE };
   }
   const detail = error instanceof Error && error.message ? ` (${error.message})` : '';
   return {
