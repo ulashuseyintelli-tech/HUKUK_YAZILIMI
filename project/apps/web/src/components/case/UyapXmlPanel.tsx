@@ -12,6 +12,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { AddressWarningList } from "./AddressWarningList";
 
 interface UyapXmlPanelProps {
   caseId: string;
@@ -36,6 +37,7 @@ interface XmlResponse {
   officialContractVersion?: string | null;
   cutoverStatus?: string;
   generatedAt: string;
+  addressWarnings?: string[];
 }
 
 export function UyapXmlPanel({ caseId, fileNumber, hasUyapCode }: UyapXmlPanelProps) {
@@ -156,6 +158,8 @@ export function UyapXmlPanel({ caseId, fileNumber, hasUyapCode }: UyapXmlPanelPr
           Yerel Simülasyon (STUB)
         </button>
       </div>
+
+      <AddressWarningList warnings={submitResult?.addressWarnings ?? xmlData?.addressWarnings} />
 
       {/* Hata Mesajı */}
       {error && (

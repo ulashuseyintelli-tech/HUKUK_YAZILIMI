@@ -1,4 +1,4 @@
-import type { AddressVerificationBasis } from "@/lib/api";
+import type { AddressLegalStatusDTO, AddressVerificationBasis } from "@/lib/api";
 
 // ==================== ENUMS ====================
 
@@ -107,6 +107,10 @@ export interface DebtorAddress {
   verificationBasis?: AddressVerificationBasis;
   /** Doğrulanmamış adres borçlunun kendi adresini bildirmeyen bir kurum yanıtından geldiyse o adresin tanımı */
   responseOrigin?: string;
+  /** Aynı bilgi, adres sonradan doğrulansa da */
+  recordedOrigin?: string;
+  ownAddress?: AddressLegalStatusDTO["ownAddress"];
+  serviceEligibility?: AddressLegalStatusDTO["serviceEligibility"];
   /** Doğrulama tarihi */
   verifiedAt?: string;
 }
@@ -153,6 +157,8 @@ export interface Debtor {
   notes?: string;
   // Relations
   debtorAddresses?: DebtorAddress[];
+  /** Adres seçilmezse sunucunun seçeceği adres; kullanılabilir adres yoksa boş */
+  defaultAddressId?: string;
   _count?: { caseDebtors: number; assets: number };
   // PR-D4d: anlık completeness sinyali (backend findAll'dan, task'tan bağımsız)
   missingFields?: string[];
@@ -188,7 +194,10 @@ export interface CaseDebtor {
   tebligatLegalMethod?: TebligatLegalMethod;  // Hukuki yöntem
   tebligatDeliveryType?: TebligatDeliveryType; // Hız (sadece POSTAL için)
   isElectronicRequired?: boolean;              // Elektronik zorunlu mu?
+  /** Boş: adresi sunucu kendi kuralıyla seçer */
   selectedAddressId?: string;
+  /** Kullanıcı seçtiyse "USER"; kaynağı bilinmeyen eski taslak seçiminde boş */
+  selectedAddressSource?: "USER";
   selectedAddress?: DebtorAddress;
   prepareNotification: boolean;
   ilanenJustification?: string;

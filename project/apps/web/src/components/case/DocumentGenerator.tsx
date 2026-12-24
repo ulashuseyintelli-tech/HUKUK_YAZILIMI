@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { reportClientError } from "@/lib/error-reporter";
+import { AddressWarningList } from "./AddressWarningList";
 
 interface DocumentTemplate {
   id: string;
@@ -54,6 +55,7 @@ export function DocumentGenerator({
   const [documentStatus, setDocumentStatus] = useState<{
     canGenerate: boolean;
     missingFields: string[];
+    addressWarnings?: string[];
   }>({ canGenerate: true, missingFields: [] });
 
   // Şablonları ve belge durumunu yükle
@@ -77,7 +79,8 @@ export function DocumentGenerator({
         });
         setError(errorData.message || 'Belge oluşturulamıyor');
       } else {
-        setDocumentStatus({ canGenerate: true, missingFields: [] });
+        const { addressWarnings } = await response.json().catch(() => ({}));
+        setDocumentStatus({ canGenerate: true, missingFields: [], addressWarnings });
         setError(null);
       }
     } catch (err: any) {
@@ -398,6 +401,8 @@ export function DocumentGenerator({
           </div>
         </div>
       )}
+
+      <AddressWarningList warnings={documentStatus.addressWarnings} />
 
       {error && !documentStatus.missingFields.includes(error) && (
         <div className="bg-red-50 text-red-700 p-3 rounded-lg mb-4 text-sm flex items-center gap-2">

@@ -2031,6 +2031,7 @@ export default function NewCasePage() {
           liabilityType: cd.liabilityType,
           notificationMode: cd.notificationMode,
           selectedAddressId: cd.selectedAddressId,
+          selectedAddressSource: cd.selectedAddressSource,
           prepareNotification: cd.prepareNotification,
           ilanenJustification: cd.ilanenJustification,
           caseNote: cd.caseNote,

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "@hukuk/ui";
 import { AddressChangeDTO, AddressDTO, AddressEligibilityDTO, api } from "@/lib/api";
+import { AddressChangeItem } from "./AddressChangeItem";
 
 interface AddressEligibilityModalProps {
   address: AddressDTO;
@@ -16,14 +17,6 @@ const OWN_ADDRESS_LABELS = {
   CONFIRMED: "Borçlunun kendi adresi olduğu doğrulandı",
   NOT_CONFIRMED: "Borçlunun kendi adresi olduğu doğrulanmadı",
   OTHER_OR_UNCLEAR: "Başka kişinin adresi ya da kime ait olduğu belirsiz",
-};
-
-const EVENT_LABELS: Record<AddressChangeDTO["event"], string> = {
-  TEXT_CHANGED: "Adres metni değişti",
-  VERIFIED: "Doğrulandı",
-  VERIFICATION_REMOVED: "Doğrulama kaldırıldı",
-  ELIGIBILITY_DECIDED: "Elverişlilik kararı yazıldı",
-  ELIGIBILITY_CLEARED: "Elverişlilik kararı kalktı",
 };
 
 /** Adresin tebligata elverişliliği ve TK 21/2 uygulanabilirliği (FINAL R04 ADR-3): gerekçeli karar ve değişiklik geçmişi. */
@@ -138,14 +131,7 @@ export function AddressEligibilityModal({ address, readOnly = false, onClose, on
           ) : (
             <ul className="space-y-2">
               {changes.map((change) => (
-                <li key={change.id}>
-                  <div>{EVENT_LABELS[change.event]} · {new Date(change.createdAt).toLocaleString("tr-TR")} · {change.actorUserId ? change.actorName ?? "Bilinmeyen kullanıcı" : "Kurum yanıtı"}</div>
-                  <div className="text-gray-600">
-                    Önceki: {[change.street, change.district, change.city].filter(Boolean).join(", ")}
-                    {change.verified && " (doğrulanmıştı)"}
-                    {change.eligibilityBasis && `; önceki kararın gerekçesi: ${change.eligibilityBasis}`}
-                  </div>
-                </li>
+                <AddressChangeItem key={change.id} change={change} />
               ))}
             </ul>
           )}

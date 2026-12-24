@@ -20,6 +20,7 @@ import {
   Check,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { AddressWarningList } from "./AddressWarningList";
 
 // ============================================
 // TİPLER
@@ -149,7 +150,7 @@ export function RelatedLawsuitsPanel({
   });
   const [saving, setSaving] = useState(false);
   const [generatingDoc, setGeneratingDoc] = useState(false);
-  const [generatedDoc, setGeneratedDoc] = useState<{ title: string; content: string } | null>(null);
+  const [generatedDoc, setGeneratedDoc] = useState<{ title: string; content: string; addressWarnings?: string[] } | null>(null);
   
   // Düzenleme modu - açılmış dava bilgilerini güncelleme
   const [editingLawsuit, setEditingLawsuit] = useState<OpenedLawsuit | null>(null);
@@ -206,7 +207,7 @@ export function RelatedLawsuitsPanel({
     try {
       if (selectedLawsuit.lawsuit.code === 'KARSILIKSIZ_CEK') {
         const response = await api.get(`/related-lawsuits/generate/karsiliksiz-cek/${caseId}`);
-        setGeneratedDoc(response.data.document);
+        setGeneratedDoc({ ...response.data.document, addressWarnings: response.data.addressWarnings });
       } else {
         // Diğer davalar için genel şablon
         setGeneratedDoc({
@@ -639,6 +640,7 @@ export function RelatedLawsuitsPanel({
                       </button>
                     </div>
                   </div>
+                  <AddressWarningList warnings={generatedDoc.addressWarnings} />
                   <div className="p-3 bg-white max-h-60 overflow-y-auto">
                     <pre className="text-[10px] whitespace-pre-wrap font-mono text-gray-700">
                       {generatedDoc.content}

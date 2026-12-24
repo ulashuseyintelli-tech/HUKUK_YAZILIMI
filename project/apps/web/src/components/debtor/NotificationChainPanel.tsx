@@ -147,6 +147,12 @@ export function NotificationChainPanel({
               <span className="text-xs font-semibold text-red-600">{chain.exhaustedCount}</span>
               <span className="text-[9px] text-gray-500">Tükenen</span>
             </div>
+            {!!chain.notEligibleCount && (
+              <div className="flex items-center gap-0.5">
+                <span className="text-xs font-semibold text-amber-700">{chain.notEligibleCount}</span>
+                <span className="text-[9px] text-gray-500">Elverişsiz</span>
+              </div>
+            )}
           </div>
 
           {/* Recommendation - Compact */}

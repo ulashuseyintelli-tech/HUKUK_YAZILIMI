@@ -13,12 +13,24 @@ export const addressSourceLabel = (source: string): string => AddressSourceLabel
  * Tebligata elverişlilik ve TK 21/2 durumu (FINAL R04 ADR-3). Doğrulama rozeti bunları söylemez: ikisi de yalnız kayıtlı kararla
  * belirlenir, karar yoksa "belirlenmedi" yazar. TK 21/2 satırı yalnız aday türde ya da karar varken görünür.
  */
-export function legalStatusLabels({ serviceEligibility, tk21_2Eligibility, tk21_2Candidate }: AddressLegalStatusDTO): string[] {
+export function legalStatusLabels({ serviceEligibility, tk21_2Eligibility, tk21_2Candidate }: { [K in keyof AddressLegalStatusDTO]: AddressLegalStatusDTO[K] | null }): string[] {
   const service = { ELIGIBLE: "Tebligata elverişli (karar)", NOT_ELIGIBLE: "Tebligata elverişsiz (karar)", UNDETERMINED: "Tebligata elverişlilik belirlenmedi" };
   const tk21_2 = { APPLICABLE: "TK 21/2 uygulanabilir (karar)", NOT_APPLICABLE: "TK 21/2 uygulanamaz (karar)", UNDETERMINED: "TK 21/2 belirlenmedi" };
   const decided = tk21_2Eligibility === "APPLICABLE" || tk21_2Eligibility === "NOT_APPLICABLE";
   return [service[serviceEligibility ?? "UNDETERMINED"], ...(tk21_2Candidate || decided ? [tk21_2[tk21_2Eligibility ?? "UNDETERMINED"]] : [])];
 }
+
+type AddressOwnership = Pick<AddressLegalStatusDTO, "ownAddress" | "serviceEligibility"> & { responseOrigin?: string };
+
+/** Sistemin kendiliğinden kullanabileceği adres: borçluya ait sayılır ve elverişsiz kararı yoktur (sunucudaki varsayılan adres kuralı). */
+export const isUsableByDefault = ({ ownAddress, serviceEligibility }: AddressOwnership): boolean =>
+  ownAddress !== "OTHER_OR_UNCLEAR" && serviceEligibility !== "NOT_ELIGIBLE";
+
+/** Adresin neden kendiliğinden kullanılmadığı; kullanılabilir adreste boş. */
+export const unusableReasons = ({ ownAddress, serviceEligibility, responseOrigin }: AddressOwnership): string[] => [
+  ...(ownAddress === "OTHER_OR_UNCLEAR" ? [responseOrigin ? `borçluya ait sayılmıyor: ${responseOrigin}` : "borçluya ait sayılmıyor"] : []),
+  ...(serviceEligibility === "NOT_ELIGIBLE" ? ["tebligata elverişsiz (karar)"] : []),
+];
 
 interface VerifiableAddress {
   type?: string;

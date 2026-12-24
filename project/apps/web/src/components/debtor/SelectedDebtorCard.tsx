@@ -4,9 +4,13 @@ import React, { useState, useEffect } from "react";
 import { X, Users, Building2, Landmark, MapPin, ChevronDown, ChevronUp, Phone, Mail, FileText, Edit2, Zap, Truck, AlertCircle, CheckCircle, Scroll, Barcode } from "lucide-react";
 import {
   CaseDebtor, Debtor, DebtorType, DebtorRole,
-  DebtorRoleLabels, DebtorTypeLabels,
+  DebtorRoleLabels, DebtorTypeLabels, DebtorAddress,
   TebligatLegalMethod, TebligatDeliveryType,
 } from "@/types/debtor";
+import { isUsableByDefault, unusableReasons } from "./address-source";
+
+const addressOptionLabel = (addr: DebtorAddress): string =>
+  [`${addr.city}${addr.district ? ` / ${addr.district}` : ""}`, addr.street, ...unusableReasons(addr)].filter(Boolean).join(" — ") + (addr.isPrimary ? " (Ana)" : "");
 
 // Elektronik tebligat zorunlu mu?
 function isElectronicNotificationRequired(debtor: Debtor): boolean {
@@ -41,7 +45,7 @@ function hasUsefulAddresses(debtor: Debtor): boolean {
     // Yararlı güven seviyesi mi?
     const hasUsefulConfidence = !addr.confidenceLevel || usefulConfidenceLevels.includes(addr.confidenceLevel);
     
-    return isCurrent && hasUsefulCategory && hasUsefulConfidence;
+    return isUsableByDefault(addr) && isCurrent && hasUsefulCategory && hasUsefulConfidence;
   });
 }
 
@@ -76,6 +80,10 @@ export function SelectedDebtorCard({ caseDebtor, onUpdate, onRemove, onEdit, ava
   }, [debtor?.id, caseDebtor.tebligatLegalMethod, isEstate, isElectronicRequired, onUpdate]);
   
   if (!debtor) return null;
+
+  const defaultAddress = addresses.find((addr) => addr.id === debtor.defaultAddressId);
+  const selectedAddress = addresses.find((addr) => !!addr.id && addr.id === caseDebtor.selectedAddressId);
+  const selectionProblems = selectedAddress ? unusableReasons(selectedAddress) : [];
 
   const currentLegalMethod = caseDebtor.tebligatLegalMethod || getDefaultLegalMethod(debtor);
   const currentDeliveryType = caseDebtor.tebligatDeliveryType || TebligatDeliveryType.NORMAL;
@@ -187,7 +195,7 @@ export function SelectedDebtorCard({ caseDebtor, onUpdate, onRemove, onEdit, ava
           )}
         </div>
         <div>
-          <label className="block text-xs font-medium mb-1 flex items-center gap-1">
+          <label htmlFor={`address-${caseDebtor.debtorId}`} className="block text-xs font-medium mb-1 flex items-center gap-1">
             <MapPin className="h-3 w-3" /> {isEstate ? "Mirasçılar" : "Tebligat Adresi"}
           </label>
           {isEstate ? (
@@ -195,20 +203,31 @@ export function SelectedDebtorCard({ caseDebtor, onUpdate, onRemove, onEdit, ava
               {debtor.estateHeirs?.length || 0} mirasçıya ayrı tebligat
             </div>
           ) : addresses.length > 0 ? (
-            <select
-              value={caseDebtor.selectedAddressId || ""}
-              onChange={(e) => {
-                const addr = addresses.find((a) => a.id === e.target.value);
-                onUpdate({ selectedAddressId: e.target.value, selectedAddress: addr });
-              }}
-              className="w-full border rounded px-2 py-1.5 text-xs"
-            >
-              {addresses.map((addr) => (
-                <option key={addr.id} value={addr.id}>
-                  {addr.city}{addr.district ? ` / ${addr.district}` : ""}{addr.isPrimary ? " (Ana)" : ""}
+            <>
+              <select
+                id={`address-${caseDebtor.debtorId}`}
+                value={selectedAddress?.id ?? ""}
+                onChange={(e) => {
+                  const addr = addresses.find((a) => !!a.id && a.id === e.target.value);
+                  onUpdate({ selectedAddressId: addr?.id, selectedAddressSource: addr ? "USER" : undefined, selectedAddress: addr });
+                }}
+                className="w-full border rounded px-2 py-1.5 text-xs"
+              >
+                <option value="">
+                  {defaultAddress
+                    ? `Sistem seçer: ${addressOptionLabel(defaultAddress)}`
+                    : addresses.some(isUsableByDefault)
+                      ? "Sistem dosya açılırken seçer"
+                      : "Sistem seçmez: kullanılabilir adres yok"}
                 </option>
-              ))}
-            </select>
+                {addresses.map((addr) => (
+                  <option key={addr.id} value={addr.id}>{addressOptionLabel(addr)}</option>
+                ))}
+              </select>
+              {selectionProblems.length > 0 && (
+                <p role="status" className="mt-1 text-[11px] text-amber-700">Seçilen adres: {selectionProblems.join("; ")}.</p>
+              )}
+            </>
           ) : (
             <div className="text-xs text-amber-600 bg-amber-50 px-2 py-1.5 rounded">Adres yok</div>
           )}
