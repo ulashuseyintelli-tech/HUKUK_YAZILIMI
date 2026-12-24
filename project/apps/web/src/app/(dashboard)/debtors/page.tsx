@@ -91,6 +91,8 @@ export default function DebtorsPage() {
   const [totalPages, setTotalPages] = useState(1);
   const [refetchToken, setRefetchToken] = useState(0);
   const refetchDebtors = () => setRefetchToken((t) => t + 1);
+  // Kart açıkken yapılan yenileme tabloyu "Yükleniyor..." ile değiştirmez; bir sonraki okumaya uygulanır.
+  const quietRefetchRef = useRef(false);
   // Stale-response guard: yalnız en son istek state'i günceller (debounce + page reset yarışı).
   const reqIdRef = useRef(0);
   // PR-D5-c: server-side sıralama. sortBy null → backend default (createdAt desc).
@@ -164,8 +166,10 @@ export default function DebtorsPage() {
 
   const fetchDebtors = async () => {
     const myReq = ++reqIdRef.current;
+    const quiet = quietRefetchRef.current;
+    quietRefetchRef.current = false;
     try {
-      setLoading(true);
+      if (!quiet) setLoading(true);
       if (myReq === reqIdRef.current) setDebtorsLoadError(null);
       const qs = buildDebtorQuery({ page: currentPage, limit: PAGE_SIZE, search: debouncedSearch, type: typeFilter, riskLevel: riskFilter, city: debouncedCity, sortBy: sortBy ?? undefined, sortOrder });
       // findAll → { data: Debtor[], meta: { total, page, limit, totalPages } }
@@ -272,8 +276,12 @@ export default function DebtorsPage() {
 
   const handleDebtorUpdated = (updatedDebtor: Debtor) => {
     // Kayıt yanıtı dosya sayısını / satırlarını taşımaz: eldeki değer korunur, sıfıra düşmez.
-    setDebtors((prev) => prev.map((d) => (d.id === updatedDebtor.id ? { ...d, ...updatedDebtor } : d)));
+    // Tamlık bilgisini (Tam / Eksik rozeti) yalnız liste ucu hesaplar: eskisi bırakılır, liste yeniden okunur.
+    const staleCompleteness = { missingFields: undefined, missingFieldsCount: undefined, isComplete: undefined };
+    setDebtors((prev) => prev.map((d) => (d.id === updatedDebtor.id ? { ...d, ...staleCompleteness, ...updatedDebtor } : d)));
     setSelectedDebtor((prev) => (prev?.id === updatedDebtor.id ? { ...prev, ...updatedDebtor } : updatedDebtor));
+    quietRefetchRef.current = true;
+    refetchDebtors();
   };
 
   const openNewModal = (type: DebtorType) => {
