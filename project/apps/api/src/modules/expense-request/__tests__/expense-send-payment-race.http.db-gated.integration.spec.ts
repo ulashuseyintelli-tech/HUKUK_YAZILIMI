@@ -112,6 +112,19 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
     return { ...point, disarm: () => spy.mockRestore() };
   }
 
+  /** Metin üretildikten sonra, iç onay hazırlığından önce durur. */
+  function holdBeforePrepare() {
+    const point = barrier();
+    const original = world.gate.prepare.bind(world.gate);
+    const spy = jest.spyOn(world.gate, 'prepare').mockImplementation(async (...args) => {
+      spy.mockRestore();
+      point.reach();
+      await point.gate;
+      return original(...args);
+    });
+    return point;
+  }
+
   /** İç onay hazırlığı geçtikten sonra, taşıyıcıdan hemen önceki son denetimden önce durur. */
   function holdBeforeTransport() {
     const point = barrier();
@@ -178,10 +191,11 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
   }, waiting);
 
   /** Onayı verilmiş, gönderilmeye hazır ilk e-posta ya da hatırlatma; sahte sunucunun sayaçları sıfırlanır. */
-  async function ready(mail: Mail, beforeReminder: () => Promise<unknown> = async () => undefined): Promise<void> {
-    office = await world.createOffice({ bankAccounts: [ACCOUNT] });
+  async function ready(mail: Mail, beforeReminder: () => Promise<unknown> = async () => undefined,
+    { template, expense = {} }: { template?: string; expense?: Record<string, unknown> } = {}): Promise<void> {
+    office = await world.createOffice({ bankAccounts: [ACCOUNT], ...(template ? { reminderTemplateBody: template } : {}) });
     settledTenants.push(office.tenantId);
-    id = await world.createExpense(office, { expenseApprovalStatus: 'APPROVED' });
+    id = await world.createExpense(office, { expenseApprovalStatus: 'APPROVED', ...expense });
     await world.requestAndApprove(office, id);
     if (mail === 'remind') {
       expect((await click('send')).body).toMatchObject({ success: true, newlySent: true });
@@ -449,14 +463,7 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
       await ready('remind', before);
       const connections = world.smtp.connections();
       const approvals = (await world.approvals(id)).length;
-      const point = barrier();
-      const original = world.gate.prepare.bind(world.gate);
-      const spy = jest.spyOn(world.gate, 'prepare').mockImplementation(async (...args) => {
-        spy.mockRestore();
-        point.reach();
-        await point.gate;
-        return original(...args);
-      });
+      const point = holdBeforePrepare();
       const mailing = deliver('remind');
       await reachedBy(point, mailing);
       expect((await move()).status).toBe(201);
@@ -464,6 +471,57 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
       const refused = await mailing;
       expect(await world.approvals(id)).toHaveLength(approvals);
       await expectRefusedThenCurrent(refused, connections, oldAmount, newAmount);
+    });
+
+    it('kalem satırında yeni kalanla aynı tutar yazsa da eski kalanı yazan metin onaya sunulmaz', async () => {
+      const item = (label: string, amount: number, sortOrder: number) => ({ itemCode: 'TEBLIGAT', label, suggestedAmount: amount, finalAmount: amount, sortOrder });
+      await ready('remind', NOTHING, {
+        template: '{{items}}\n{{remainingAmount}} TL',
+        expense: { requestItems: { create: [item('Birinci gider', 400, 0), item('İkinci gider', 600, 1)] } },
+      });
+      const approvals = (await world.approvals(id)).length;
+      const point = holdBeforePrepare();
+      const mailing = deliver('remind');
+      await reachedBy(point, mailing);
+      expect((await pay()).status).toBe(201);
+      point.release();
+      const refused = await mailing;
+      expect([refused.status, refused.body.code]).toEqual([409, 'EXPENSE_REMINDER_REMAINING_CHANGED']);
+      expect(await world.approvals(id)).toHaveLength(approvals);
+      expect(world.smtp.received).toHaveLength(0);
+    });
+
+    it.each([
+      ['TRY, tek satırda iki alan', 'Toplam: {{totalAmount}} TL, kalan: {{remainingAmount}} TL', 'TRY', 'Toplam: 1.000,00 TL, kalan: 1.000,00 TL'],
+      ['EUR, tek satırda iki alan', 'Toplam: {{totalAmount}} TL, kalan: {{remainingAmount}} TL', 'EUR', 'Toplam: 1.000,00 EUR, kalan: 1.000,00 EUR'],
+      ['USD, simge önde', 'Kalan ₺{{totalAmount}} (₺{{remainingAmount}})', 'USD', 'Kalan 1.000,00 USD (1.000,00 USD)'],
+      ['EUR, para birimi alanı önde', 'Kalan {{currency}} {{remainingAmount}}', 'EUR', 'Kalan EUR 1.000,00'],
+      ['TRY, virgül bitişik', 'Kalan,{{remainingAmount}} TL', 'TRY', 'Kalan,1.000,00 TL'],
+      ['EUR, virgül bitişik', 'Kalan,{{remainingAmount}} TL', 'EUR', 'Kalan,1.000,00 EUR'],
+      ['TRY, nokta bitişik', 'Kalan...{{remainingAmount}} TL', 'TRY', 'Kalan...1.000,00 TL'],
+      ['TRY, tutar alanı yok', 'Masraf ödemeniz bekleniyor.', 'TRY', 'Masraf ödemeniz bekleniyor.'],
+    ])('kalan değişmediyse şablonun yazımı engel olmaz (%s): onaya düşer ve TEK ileti çıkar', async (_name, template, currency, expected) => {
+      await ready('remind', NOTHING, { template, expense: { currency } });
+      expect((await click('remind')).body).toMatchObject({ success: true, newlySent: true });
+      expect(mailTexts()).toEqual([expect.stringContaining(expected)]);
+      await expectNoSecondMail('remind');
+      expect(world.smtp.received).toHaveLength(1);
+    });
+
+    it('kalan istemciden alınmaz: istek gövdesindeki değer yok sayılır, onay sunucunun hesabını taşır; kalansız çağrı reddedilir', async () => {
+      await ready('remind');
+      const forged = { renderedRemaining: '1.00', reminderRemaining: '1.00', remainingAmount: '1.00' };
+      expect((await world.post(office.requesterId, `/expense-requests/${id}/send-reminder`, forged)).body).toMatchObject({ success: true, newlySent: true });
+      const intents = (await db.officeApprovalRequest.findMany({ where: { targetRef: id }, select: { savedIntent: true } }))
+        .map((row) => (row.savedIntent as Record<string, unknown>).reminderRemaining).filter((value) => value !== undefined);
+      expect(intents).toEqual(['1000.00']);
+      expect(mailTexts()).toEqual([expect.stringContaining('Toplam Tutar: 1.000,00 TL')]);
+
+      const approvals = (await world.approvals(id)).length;
+      const content = { clientId: office.clientId, caseId: office.caseId, subject: 'Sentetik', body: 'Sentetik' };
+      await expect(world.gate.prepare(office.tenantId, office.requesterId, id, content, 'REMINDER'))
+        .rejects.toMatchObject({ status: 403, response: { code: 'EXPENSE_SEND_DOMAIN_REQUIRED' } });
+      expect(await world.approvals(id)).toHaveLength(approvals);
     });
 
     it('ilk gönderim istenen TOPLAMI yazar: araya kısmi ödeme girse de onaylanan toplam değişmediği için gider ve doğru kalır', async () => {

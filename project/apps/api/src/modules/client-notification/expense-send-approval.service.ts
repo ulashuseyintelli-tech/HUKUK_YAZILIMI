@@ -19,7 +19,7 @@ export const EXPENSE_SEND_ACTION = 'EXPENSE_REQUEST_SEND';
 export const EXPENSE_SEND_VERSION = 'EXPENSE_SEND_V1';
 /** Sonucu belirsizken gerekçeyle kapatılan gönderimin masraf denetim kaydı (F07 K2; ExpenseSendClosureService yazar). */
 export const EXPENSE_SEND_CLOSED = 'SEND_CLOSED';
-export interface ExpenseSendContent { clientId: string; caseId?: string; subject: string; body: string; templateId?: string }
+export interface ExpenseSendContent { clientId: string; caseId?: string; subject: string; body: string }
 /** İlk gönderim ile hatırlatma ayrı onay türleridir: biri ötekinin açık onayını kapatmaz (F07 K11). */
 export type ExpenseSendPurpose = 'REQUEST' | 'REMINDER';
 /** Server-only call context, never accepted from the public send DTO. */
@@ -317,23 +317,6 @@ export class ExpenseSendApprovalService {
   }
 
   /**
-   * Hatırlatma metni kilit alınmadan önce üretilir. Şablonun tutar alanlarının yerinde kilit altındaki kalan yazmıyorsa metin
-   * bayattır: güncel kalana bağlanıp onaya sunulmaz. Tutar alanı olmayan şablonda bayatlayacak tutar da yoktur.
-   */
-  private async assertWritesRemaining(tx: Prisma.TransactionClient, tenantId: string, content: ExpenseSendContent, remaining: string): Promise<void> {
-    const template = content.templateId
-      ? await tx.messageTemplate.findFirst({ where: { id: content.templateId, tenantId }, select: { subject: true, body: true } }) : null;
-    if (!template) return;
-    const amount = Number(remaining).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const stale = ([[template.subject ?? '', content.subject], [template.body, content.body]] as const).some(([source, text]) =>
-      // Alanın aynı satırdaki sabit öneki ("Kalan Tutar: "); para simgesi döviz talebinde değiştirildiği için aranmaz.
-      [...source.matchAll(/([^{}\r\n]*)\{\{\s*(?:totalAmount|remainingAmount)\s*\}\}/g)].some(([, prefix]) =>
-        !new RegExp(`${literal(prefix.replace(/₺\s*$/, ''))}₺?\\s*(?<![\\d.,])${literal(amount)}(?!\\d)`).test(text)));
-    if (stale) throw new ConflictException(REMAINING_CHANGED);
-  }
-
-  /**
    * Taşıyıcıdan ÖNCEKİ işlem (onay hazırlığı ya da son denetim). Süre / kilit nedeniyle tamamlanamazsa e-posta sunucusuna hiç
    * bağlanılmamıştır: gönderilmediği KESİNDİR ve öyle bildirilir ("sunucu reddetti" ya da "belirsiz" denmez). Kendiliğinden yeniden
    * denenmez, süre sınırı değişmez. Kural retleri (403 / 404 / 409) olduğu gibi geçer.
@@ -382,13 +365,19 @@ export class ExpenseSendApprovalService {
     }
   }
 
-  async prepare(tenantId: string, userId: string, id: string, content: ExpenseSendContent, purpose: ExpenseSendPurpose = 'REQUEST') {
+  /**
+   * `renderedRemaining`: hatırlatma metninin üretildiği kalan. Metin kilit alınmadan önce üretilir; kilit altındaki kalan
+   * farklıysa metin bayattır ve güncel kalana bağlanıp onaya sunulmaz. Tutar METİNDE ARANMAZ: şablonun yazımı büroya aittir.
+   * Yalnız sunucu içinde taşınır (ExpenseNotificationService.sendReminder → dağıtıcı); vermeyen hatırlatma çağrısı reddedilir.
+   */
+  async prepare(tenantId: string, userId: string, id: string, content: ExpenseSendContent, purpose: ExpenseSendPurpose = 'REQUEST', renderedRemaining?: Prisma.Decimal) {
+    if (purpose === 'REMINDER' && !renderedRemaining) throw new ForbiddenException({ code: 'EXPENSE_SEND_DOMAIN_REQUIRED' });
     return this.beforeTransport(async tx => {
       const { request, intent: snapshotIntent, locked, legacyClosed } = await this.snapshot(tx, tenantId, userId, id, content);
       // F07 K10: hatırlatma onayı o hatırlatmanın sırasına bağlıdır; öncekinin onayı yenisini göndermez.
       const turn = purpose === 'REMINDER' ? await this.reminderTurn(tx, tenantId, request) : null;
       const reminderRemaining = turn ? await this.remainingOf(tx, tenantId, request) : null;
-      if (reminderRemaining) await this.assertWritesRemaining(tx, tenantId, content, reminderRemaining);
+      if (turn && renderedRemaining!.toFixed(2) !== reminderRemaining) throw new ConflictException(REMAINING_CHANGED);
       const intent = turn ? { ...snapshotIntent, purpose, reminderSequence: turn.sequence, reminderRemaining } : snapshotIntent;
       const contentKey = `expense-send:${id}:${intent.contentHash}`;
       const key = `${contentKey}:${intent.paymentAccountHash}${turn ? `:reminder:${turn.sequence}` : ''}`;
@@ -442,7 +431,14 @@ export class ExpenseSendApprovalService {
     });
   }
 
-  /** Re-check immediately before transport, using the exact recipient and payload transport will use. */
+  /**
+   * Re-check immediately before transport, using the exact recipient and payload transport will use.
+   *
+   * Güvencenin sınırı: buradaki denetimler bu işlem commit edildiği ANDA geçerlidir. E-posta sunucusu işlemin DIŞINDA aranır
+   * (ağ beklerken satır kilidi tutulmaz); commit ile sunucunun iletiyi kabulü arasında işlenen ödeme, ters kayıt, mahsup, iade
+   * ya da iptal iletiyi geri çağırmaz. O küçük pencerede müvekkile, son denetim anında doğru olan tutar gider. Pencere ikinci
+   * e-posta doğurmaz (RUNNING kaydı) ve o sırada yazılan ödeme / iptal gönderim sonucuyla ezilmez.
+   */
   async begin(tenantId: string, userId: string, context: ExpenseSendContext, content: ExpenseSendContent, recipient: string) {
     return this.beforeTransport(async tx => {
       const snap = await this.snapshot(tx, tenantId, userId, context.expenseRequestId, content);
@@ -459,7 +455,7 @@ export class ExpenseSendApprovalService {
         // Onaylı iki farklı hatırlatma yarışabilir: sınır taşıyıcıdan hemen önce, aynı kilit altında yeniden denetlenir.
         const { refusal } = await this.reminderTurn(tx, tenantId, snap.request, row.id);
         if (refusal) throw new ConflictException(refusal);
-        // Metinde onay anındaki kalan yazar; arada ödeme, ters kayıt, mahsup ya da iade işlendiyse eski tutar müvekkile gitmez.
+        // Metinde onay anındaki kalan yazar; bu denetime kadar ödeme, ters kayıt, mahsup ya da iade işlendiyse e-posta başlatılmaz.
         if (approvedRemaining(row) !== await this.remainingOf(tx, tenantId, snap.request)) {
           throw new ConflictException(REMAINING_CHANGED);
         }

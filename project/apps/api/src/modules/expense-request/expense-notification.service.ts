@@ -884,7 +884,7 @@ export class ExpenseNotificationService {
         officeName: payment.office?.name ?? '',
         officePhone: this.formatDisplayPhone(payment.office?.phone ?? undefined),
       },
-      amountCurrency: request.currency, refType: 'ExpenseRequest', refId: requestId,
+      amountCurrency: request.currency, renderedRemaining: remaining, refType: 'ExpenseRequest', refId: requestId,
     };
     let result = await this.dispatcher.dispatch(tenantId, userId, input);
     if (result.approval) return result.approval;
