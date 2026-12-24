@@ -42,7 +42,7 @@ describeDb('UserInvite atomic consumption — independent pools and disposable P
       const deadline = Date.now() + 4000;
       while (Date.now() < deadline) {
         const waiting = await tx.$queryRaw<{ pid: number }[]>`
-          SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`;
+          SELECT pid FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`;
         if (waiting.length > 0) {
           await change(tx);
           return snapshot(tx);
@@ -478,7 +478,7 @@ describeDb('UserInvite atomic consumption — independent pools and disposable P
       const deadline = Date.now() + 4000;
       while (Date.now() < deadline) {
         const waiting = await tx.$queryRaw<Array<{ pid: number }>>`
-          SELECT pid FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`;
+          SELECT pid FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`;
         if (waiting.length > 0) {
           return tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE SKIP LOCKED`;
         }

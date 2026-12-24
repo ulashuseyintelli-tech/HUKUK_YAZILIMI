@@ -20,6 +20,12 @@ export function isDelegable(request: Pick<Request, 'actionCode' | 'targetType'>)
     (request.actionCode === 'EXPENSE_REQUEST_SEND' && request.targetType === 'ExpenseRequest');
 }
 
+/** Kilit beklemesi, kilitlenme ya da serileştirme çakışması. Ham sorguda Prisma P2034 değil, P2010 + PostgreSQL kodunu verir. */
+export function isDbLockConflict(error: unknown): boolean {
+  return error instanceof Prisma.PrismaClientKnownRequestError &&
+    (error.code === 'P2034' || (error.code === 'P2010' && ['55P03', '40P01', '40001'].includes(String(error.meta?.code))));
+}
+
 /** Yönetim, karar ve masraf gönderimi aynı sırayı kullanır. User kilidi yeni kartın FK kontrolünü de bekletir. */
 export async function lockApprovalPeople(tx: Db, tenantId: string, userIds: string[]) {
   const ids = [...new Set(userIds)];
@@ -40,8 +46,7 @@ export async function lockApprovalPeople(tx: Db, tenantId: string, userIds: stri
     await tx.$queryRaw`SELECT id FROM "User" WHERE "tenantId" = ${tenantId} AND id IN (${list}) ORDER BY id FOR UPDATE`;
     await tx.$queryRaw`SELECT set_config('lock_timeout', ${previous.setting}, true)`;
   } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError &&
-      (error.code === 'P2034' || (error.code === 'P2010' && ['55P03', '40P01', '40001'].includes(String(error.meta?.code))))) {
+    if (isDbLockConflict(error)) {
       throw new ConflictException({ code: 'APPROVAL_AUTHORITY_CONFLICT', message: 'Yetki güncelleniyor. Talebi yenileyin.' });
     }
     throw error;
