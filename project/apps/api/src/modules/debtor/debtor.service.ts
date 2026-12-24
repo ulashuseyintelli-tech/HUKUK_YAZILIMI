@@ -42,10 +42,11 @@ import {
   losesUnsupportedVerification,
   MANUAL_VERIFICATION_BASIS,
   misstatesInstitution,
-  registryVerifiedTextChanges,
+  verifiedTextChanges,
   verifiedSourceAfterEdit,
   withAddressVerificationBasis,
 } from "./address-verification-basis";
+import { addressFullText, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { typeDerivedFields } from "./address-legal-rules";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
@@ -755,6 +756,7 @@ export class DebtorService {
         const { addressType: _at, isMernis: _im, ...rest } = addr as any;
         const entry: any = {
           ...rest,
+          fullText: addressFullText(rest),
           type: canon.type,
           source: canon.source,
           ...typeDerivedFields(canon.type),
@@ -1081,6 +1083,7 @@ export class DebtorService {
 
     const dependencyCountChecks = [
       { label: "adres", count: this.prisma.debtorAddress.count({ where: { debtorId: id } }) },
+      { label: "adres geçmişi", count: this.prisma.debtorAddressHistory.count({ where: { tenantId, debtorId: id } }) },
       { label: "tereke mirasçısı", count: this.prisma.estateHeir.count({ where: { debtorId: id } }) },
       { label: "malvarlığı", count: this.prisma.asset.count({ where: { debtorId: id } }) },
       {
@@ -1343,14 +1346,8 @@ export class DebtorService {
     if (!debtor) throw new NotFoundException("Borçlu bulunamadı");
 
     // addressId verilirse o adres AYNI borçluya ait olmalı.
-    let address: { id: string; verified: boolean; verifiedSource: string | null; confidenceScore: number | null; riskFlags: string[] } | null = null;
-    if (dto.addressId) {
-      const addr = await this.prisma.debtorAddress.findFirst({
-        where: { id: dto.addressId, debtorId },
-        select: { id: true, verified: true, verifiedSource: true, confidenceScore: true, riskFlags: true },
-      });
-      if (!addr) throw new BadRequestException("Adres bu borçluya ait değil");
-      address = addr as any;
+    if (dto.addressId && !(await this.prisma.debtorAddress.findFirst({ where: { id: dto.addressId, debtorId }, select: { id: true } }))) {
+      throw new BadRequestException("Adres bu borçluya ait değil");
     }
 
     const isResolved = dto.result === "VERIFIED_PRESENT" || dto.result === "VERIFIED_ABSENT" || dto.result === "INCONCLUSIVE" || dto.result === "NOT_FOUND";
@@ -1374,10 +1371,20 @@ export class DebtorService {
       });
 
       // Adres besleme (asimetrik; yalnız PRESENT/ABSENT + addressId).
-      if (address && dto.addressId) {
+      if (dto.addressId) {
+        // Karar kilit altında okunan güncel satıra göre verilir: araya giren düzenleme ya da kurum yanıtı ezilmez.
+        await tx.$queryRaw`SELECT "id" FROM "DebtorAddress" WHERE "id" = ${dto.addressId} AND "debtorId" = ${debtorId} FOR UPDATE`;
+        const address = await tx.debtorAddress.findFirst({ where: { id: dto.addressId, debtorId } });
+        if (!address) throw new BadRequestException("Adres bu borçluya ait değil");
         const upd = computeIntelAddressUpdate(address, dto.result);
         if (upd) {
-          await tx.debtorAddress.update({ where: { id: dto.addressId }, data: upd as any });
+          await tx.debtorAddress.update({
+            where: { id: dto.addressId },
+            data: { ...upd, ...(upd.verified === undefined ? {} : { verifiedAt: upd.verified ? new Date() : null }) } as any,
+          });
+          if (upd.verified || (address.verified && upd.verified === false)) {
+            await recordAddressHistory(tx, tenantId, address, upd.verified ? "VERIFIED" : "VERIFICATION_REMOVED", upd.verified, userId);
+          }
         }
       }
 
@@ -1559,7 +1566,7 @@ export class DebtorService {
     // DBND-D6A-2: sourceCaseId DebtorAddress'in bir alanı DEĞİL — Prisma write'ına ASLA karışmamalı.
     const { addressType: _at, isMernis: _im, isPrimary: _ip, sourceCaseId, ...rest } = dto as any;
     const { address: createdRaw, created: isNew } = await findOrCreateDebtorAddress(this.prisma, {
-      debtorId, ...rest, type: canonical.type, source: canonical.source, ...typeDerivedFields(canonical.type),
+      debtorId, ...rest, fullText: addressFullText(rest), type: canonical.type, source: canonical.source, ...typeDerivedFields(canonical.type),
     });
     let created = createdRaw;
 
@@ -1656,25 +1663,23 @@ export class DebtorService {
     const requested = mapAddressTypeToCanonical(dto.addressType ?? currentAddressType, dto.isMernis ?? currentIsMernis);
     const canonicalUpd =
       requested.type !== mapAddressTypeToCanonical(currentAddressType, currentIsMernis).type ? requested : null;
+    const { addressType: _at, isMernis: _im, sourceCaseId, ...restDto } = dto as any;
     // Tür seçimi kaynak iddiası değildir: doğrulanmış satırda kaynağı başka bir kurumu ima edecek biçimde değiştirmez, kaynak korunur.
     // Dayanaksız doğrulama kurum etiketi bırakılırken, kurum dayanaklı doğrulama da adres metni değişirken AddressService.update() ile
     // aynı kurallarla düşer.
-    const canonicalSource = canonicalUpd?.source ?? address.source;
-    const nextSource = address.verified && misstatesInstitution(address, canonicalSource) ? address.source : canonicalSource;
-    const unsupported = losesUnsupportedVerification(address, nextSource) || registryVerifiedTextChanges(address, dto);
-    const verifiedSource = verifiedSourceAfterEdit(address, dto);
-    const { addressType: _at, isMernis: _im, sourceCaseId, ...restDto } = dto as any;
-    const updated = await this.prisma.debtorAddress.update({
-      where: { id: addressId },
-      data: {
-        ...restDto,
-        // Değişmeyen dayanak geri yazılmaz: arada kaydedilen kurum yanıtının ya da saha teyidinin dayanağını silerdi.
-        ...(verifiedSource !== address.verifiedSource ? { verifiedSource } : {}),
-        ...(canonicalUpd ? { type: canonicalUpd.type, source: nextSource, ...typeDerivedFields(canonicalUpd.type) } : {}),
-        ...(unsupported
-          ? { verified: false, verifiedAt: null, confidenceScore: addressConfidenceScore(nextSource, false) }
-          : {}),
-      },
+    const { before, after: updated } = await editDebtorAddress(this.prisma, address, dto, { tenantId, userId: actor?.userId }, (address) => {
+      const canonicalSource = canonicalUpd?.source ?? address.source;
+      const nextSource = address.verified && misstatesInstitution(address, canonicalSource) ? address.source : canonicalSource;
+      const unsupported = losesUnsupportedVerification(address, nextSource) || verifiedTextChanges(address, dto);
+      return {
+        data: {
+          ...restDto,
+          verifiedSource: verifiedSourceAfterEdit(address, dto),
+          ...(canonicalUpd ? { type: canonicalUpd.type, source: nextSource, ...typeDerivedFields(canonicalUpd.type) } : {}),
+          ...(unsupported ? { verified: false, confidenceScore: addressConfidenceScore(nextSource, false) } : {}),
+          ...(unsupported || !address.verified ? { verifiedAt: null } : {}), // doğrulanmamış satır doğrulama tarihi taşımaz
+        },
+      };
     });
 
     // DBND-D6A-1: DEBTOR_ADDRESS_UPDATE audit — entityId BİLEREK debtorId (addressId DEĞİL), çünkü
@@ -1692,7 +1697,7 @@ export class DebtorService {
     // DBND-D6A-2: mevcut adresin içeriği değişti (best-effort, DBND-D6A-1'in yukarıdaki audit
     // yazımından BAĞIMSIZ — ayrı bir kalıcı bildirim üretir, aynı sourceCaseId'yi kendi amacı
     // için tüketir). changeGeneration = güncelleme-ÖNCESİ updatedAt.
-    await this.notifyCrossCaseAddressChangeSafe(tenantId, debtorId, address.updatedAt, sourceCaseId);
+    await this.notifyCrossCaseAddressChangeSafe(tenantId, debtorId, before.updatedAt, sourceCaseId);
 
     return { ...updated, ...addressVerificationFields(updated) };
   }

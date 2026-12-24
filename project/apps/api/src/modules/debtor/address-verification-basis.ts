@@ -28,10 +28,10 @@ export function verifiedSourceAfterEdit(address: { verified: boolean; verifiedSo
 }
 
 type AddressText = { street: string; city: string; district: string | null; country: string };
-type AddressEdit = { street?: string | null; city?: string | null; district?: string | null; country?: string | null };
+export type AddressEdit = { street?: string | null; city?: string | null; district?: string | null; country?: string | null };
 
 /** Sokak, il, ilçe ya da ülke gerçekten değişiyor; harf büyüklüğü, boşluk ve noktalama farkı değişiklik sayılmaz. */
-const addressTextChanges = (address: AddressText, next: AddressEdit): boolean =>
+export const addressTextChanges = (address: AddressText, next: AddressEdit): boolean =>
   (["street", "city", "district", "country"] as const).some(
     (field) => next[field] !== undefined && foldField(next[field]) !== foldField(address[field]),
   );
@@ -117,18 +117,11 @@ export const withAddressVerificationBasis = <A extends { verified: boolean; veri
 });
 
 /**
- * Kurum yanıtına (ya da dayanağı belirsizse kurum etiketine) dayanan doğrulanmış satırın sokağı, ili, ilçesi veya ülkesi gerçekten değişiyor:
- * kurum bu adresi bildirmedi, doğrulama düşer. Saha ve elle doğrulamada
- * kural uygulanmaz (ayrı ürün kararı).
+ * Doğrulanmış satırın sokağı, ili, ilçesi veya ülkesi gerçekten değişiyor: hangi dayanakla doğrulanmış olursa olsun (kurum, saha, elle)
+ * doğrulanan adres artık bu değildir, doğrulama düşer (owner kararı, FINAL R04 ADR-1).
  */
-export function registryVerifiedTextChanges(
-  address: { verified: boolean; source: AddressSource; verifiedSource: string | null } & AddressText,
-  next: AddressEdit,
-): boolean {
-  const basis = addressVerificationBasis(address);
-  if (basis !== "REGISTRY_RESPONSE" && !(basis === "UNKNOWN" && isInstitutionAddressSource(address.source))) return false;
-  return addressTextChanges(address, next);
-}
+export const verifiedTextChanges = (address: { verified: boolean } & AddressText, next: AddressEdit): boolean =>
+  address.verified && addressTextChanges(address, next);
 
 /** Adres güven puanı (0-100): kaynak %50, doğrulama %50. */
 export function addressConfidenceScore(source: AddressSource, verified: boolean): number {

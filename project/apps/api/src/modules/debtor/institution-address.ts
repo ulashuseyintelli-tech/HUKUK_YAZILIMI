@@ -1,9 +1,11 @@
-import { AddressSource } from "@prisma/client";
+import { AddressSource, DebtorAddress, Prisma } from "@prisma/client";
 import { computeAddressHash, findOrCreateDebtorAddress, foldField } from "@/common/address-hash.util";
-import type { PrismaService } from "@/prisma/prisma.service";
+
+import { recordAddressHistory } from "./address-edit";
 import { addressConfidenceScore, isInstitutionAddressSource, unattributedResponseReference } from "./address-verification-basis";
 
 export interface InstitutionAddress {
+  tenantId: string;
   debtorId: string;
   street: string;
   city: string;
@@ -41,6 +43,13 @@ const TEXT_FIELDS = ["street", "city", "district"] as const;
 const inTurkey = (row: { country: string }) => foldField(row.country) === foldField("Türkiye"); // yanıtlar ülke taşımaz
 const isBlank = (value?: string | null) => !foldField(value) || foldField(value) === foldField(UNKNOWN_CITY);
 
+/** Bildirilen metin bir satırın geçmişteki metniyse o satır: özet düzenlemede yenilendiği için eski metin geçmişten aranır. */
+async function editedFrom(db: Prisma.TransactionClient, tenantId: string, data: InstitutionAddress, rows: DebtorAddress[]) {
+  const past = await db.debtorAddressHistory.findMany({ where: { tenantId, debtorId: data.debtorId, event: "TEXT_CHANGED" }, orderBy: { createdAt: "desc" } });
+  const from = past.find((row) => inTurkey(row) && TEXT_FIELDS.every((field) => foldField(row[field]) === foldField(data[field])));
+  return from && rows.find((row) => row.id === from.addressId);
+}
+
 /**
  * Kurumun bildirdiği adresi kaydeder (FINAL R03 düzeltmesi 2-C, Y-30); yanıt borçlunun kendi adresini bildiriyorsa doğrulanmış.
  * Aynı adres satırların GÜNCEL sokak / il / ilçe / ülke metniyle aranır; metni sonradan değiştirilmiş satır eski özetiyle eşleşmez.
@@ -53,11 +62,11 @@ const isBlank = (value?: string | null) => !foldField(value) || foldField(value)
  * Doğrulanmamış kalan adreste nedeni `notice` söyler.
  */
 export async function recordInstitutionAddress(
-  db: PrismaService,
+  db: Prisma.TransactionClient,
   data: InstitutionAddress,
   respondedAt: Date | null,
 ): Promise<{ address: { id: string }; recorded: boolean; notice?: AddressNotice }> {
-  const { notDebtorAddress, ...fields } = data;
+  const { notDebtorAddress, tenantId, ...fields } = data;
   const notice = (code: AddressNoticeCode): AddressNotice => ({ address: data.fullText, code, message: noticeMessage(code, notDebtorAddress) });
   const rows = await db.debtorAddress.findMany({
     where: { debtorId: data.debtorId },
@@ -92,18 +101,21 @@ export async function recordInstitutionAddress(
         confidenceScore: addressConfidenceScore(source, true),
       },
     });
-    return count ? { address: target, recorded: true } : recordInstitutionAddress(db, data, respondedAt);
+    if (!count) return recordInstitutionAddress(db, data, respondedAt);
+    await recordAddressHistory(db, tenantId, target, "VERIFIED", true);
+    return { address: target, recorded: true };
   }
 
   const addressHash = computeAddressHash(data);
-  const holder = addressHash ? rows.find((row) => row.addressHash === addressHash) : undefined;
+  const holder =
+    (addressHash ? rows.find((row) => row.addressHash === addressHash) : undefined) ?? (await editedFrom(db, tenantId, data, rows));
   if (holder) {
     // Kurumun boş bıraktığı alan sonradan doldurulmuş: aynı eksik yanıt ne satırı doğrular ne mükerrerini açar.
     if (inTurkey(holder) && TEXT_FIELDS.every((field) => isBlank(data[field]) || foldField(holder[field]) === foldField(data[field]))) {
       return { address: holder, recorded: false, notice: holder.verified ? undefined : notice(notDebtorAddress ? "NOT_DEBTOR_ADDRESS" : "INCOMPLETE_RESPONSE") };
     }
     // Satırın metni artık başka; eski özeti kurumun bildirdiği adresin kaydını engellemesin.
-    await db.debtorAddress.updateMany({ where: { id: holder.id, addressHash }, data: { addressHash: null } });
+    if (holder.addressHash === addressHash) await db.debtorAddress.updateMany({ where: { id: holder.id, addressHash }, data: { addressHash: null } });
   }
   const { address, created } = await findOrCreateDebtorAddress(db, {
     ...fields,

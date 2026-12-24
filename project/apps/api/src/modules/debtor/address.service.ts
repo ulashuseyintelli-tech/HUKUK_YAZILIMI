@@ -16,6 +16,7 @@ import {
   ServiceReturnReason,
   Prisma,
 } from "@prisma/client";
+import { addressFullText, editDebtorAddress } from "./address-edit";
 import { foreignAddressWarning, ownAddressesFirst, typeDerivedFields } from "./address-legal-rules";
 import {
   addressConfidenceScore,
@@ -25,8 +26,8 @@ import {
   losesUnsupportedVerification,
   MANUAL_VERIFICATION_BASIS,
   misstatesInstitution,
-  registryVerifiedTextChanges,
   verifiedSourceAfterEdit,
+  verifiedTextChanges,
 } from "./address-verification-basis";
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
 import { AuditService } from "@/modules/audit/audit.service";
@@ -161,8 +162,6 @@ export class AddressService {
     }
 
 
-    // Build full text
-    const fullText = this.buildFullText(dto);
 
     // Check if this is the first address (make it primary)
     const existingCount = await this.prisma.debtorAddress.count({
@@ -181,7 +180,7 @@ export class AddressService {
       district: dto.district,
       postalCode: dto.postalCode,
       country: dto.country || "Türkiye",
-      fullText,
+      fullText: addressFullText(dto),
       ...typeDerivedFields(dto.type),
       verified: false,
       verifiedAt: null,
@@ -220,50 +219,42 @@ export class AddressService {
       UPDATABLE_ADDRESS_FIELDS.filter((field) => dto[field] !== undefined).map((field) => [field, dto[field]]),
     ) as Omit<UpdateAddressDto, "sourceCaseId">;
 
-    const source = addressDto.source || address.source;
+    const { before, after: updated } = await editDebtorAddress(this.prisma, address, addressDto, { tenantId, userId: actor?.userId }, (address) => {
+      const source = addressDto.source || address.source;
 
-    // Kaynak etiketi doğrulama vermez. Doğrulama, dayanağı yazılı olmayan kurum etiketi bırakılırken ve kurumun bildirdiği adres metni
-    // değişirken düşer (2-C, Y-30).
-    const unsupported = losesUnsupportedVerification(address, source) || registryVerifiedTextChanges(address, addressDto);
-    const verified = addressDto.verified ?? (address.verified && !unsupported);
-    const manuallyVerified = verified && (!address.verified || unsupported);
-    const verifiedSource = manuallyVerified ? MANUAL_VERIFICATION_BASIS : verifiedSourceAfterEdit(address, addressDto);
-    if (manuallyVerified && isRegistryQuerySource(source)) {
-      throw new BadRequestException(
-        "Elle doğrulanan adresin kaynağı MERNİS, MERSİS ya da UYAP olamaz. Kurum doğrulaması yalnız kurum yanıtıyla kaydedilir."
-      );
-    }
-    if (verified && !manuallyVerified && misstatesInstitution(address, source)) {
-      throw new BadRequestException(
-        "Doğrulanmış adresin kaynağı bu şekilde değiştirilemez: adres, yanıt vermemiş bir kurumun doğruladığı adres gibi görünür. Kaynağı değiştirmek için önce doğrulamayı kaldırın."
-      );
-    }
-    // Puan yalnız girdisi değişince yeniden hesaplanır: saha teyidiyle yazılmış puan adres metni düzeltilince ezilmez.
-    const scoreInputChanged = source !== address.source || verified !== address.verified;
+      // Kaynak etiketi doğrulama vermez. Doğrulama, dayanağı yazılı olmayan kurum etiketi bırakılırken (2-C, Y-30) ve adres metni
+      // değişirken (ADR-1, her dayanakta) düşer.
+      const unsupported = losesUnsupportedVerification(address, source) || verifiedTextChanges(address, addressDto);
+      const verified = addressDto.verified ?? (address.verified && !unsupported);
+      const manuallyVerified = verified && (!address.verified || unsupported);
+      const verifiedSource = manuallyVerified ? MANUAL_VERIFICATION_BASIS : verifiedSourceAfterEdit(address, addressDto);
+      if (manuallyVerified && isRegistryQuerySource(source)) {
+        throw new BadRequestException(
+          "Elle doğrulanan adresin kaynağı MERNİS, MERSİS ya da UYAP olamaz. Kurum doğrulaması yalnız kurum yanıtıyla kaydedilir."
+        );
+      }
+      if (verified && !manuallyVerified && misstatesInstitution(address, source)) {
+        throw new BadRequestException(
+          "Doğrulanmış adresin kaynağı bu şekilde değiştirilemez: adres, yanıt vermemiş bir kurumun doğruladığı adres gibi görünür. Kaynağı değiştirmek için önce doğrulamayı kaldırın."
+        );
+      }
+      // Puan yalnız girdisi değişince yeniden hesaplanır: saha teyidiyle yazılmış puan adres metni düzeltilince ezilmez.
+      const scoreInputChanged = source !== address.source || verified !== address.verified;
 
-    // Rebuild full text if address fields changed
-    const fullText = (addressDto.street || addressDto.city || addressDto.district)
-      ? this.buildFullText({
-          street: addressDto.street || address.street,
-          city: addressDto.city || address.city,
-          district: addressDto.district ?? address.district ?? undefined,
-        })
-      : address.fullText;
-
-    const updated = await this.prisma.debtorAddress.update({
-      where: { id: addressId },
-      data: {
-        ...addressDto,
-        fullText,
-        ...(addressDto.type ? typeDerivedFields(addressDto.type) : {}),
-        verified,
-        verifiedAt: manuallyVerified ? new Date() : unsupported ? null : address.verifiedAt,
-        verifiedSource,
-        confidenceScore:
-          scoreInputChanged || address.confidenceScore === null
-            ? addressConfidenceScore(source, verified)
-            : address.confidenceScore,
-      },
+      return {
+        manuallyVerified,
+        data: {
+          ...addressDto,
+          ...(addressDto.type ? typeDerivedFields(addressDto.type) : {}),
+          verified,
+          verifiedAt: manuallyVerified ? new Date() : verified ? address.verifiedAt : null, // doğrulanmamış satır doğrulama tarihi taşımaz
+          verifiedSource,
+          confidenceScore:
+            scoreInputChanged || address.confidenceScore === null
+              ? addressConfidenceScore(source, verified)
+              : address.confidenceScore,
+        },
+      };
     });
 
     // DBND-D6A-1: DEBTOR_ADDRESS_UPDATE audit — entityId BİLEREK address.debtorId (addressId DEĞİL),
@@ -282,7 +273,7 @@ export class AddressService {
     // yazımından BAĞIMSIZ — ayrı bir kalıcı bildirim üretir, aynı sourceCaseId'yi kendi amacı
     // için tüketir). changeGeneration = güncelleme-ÖNCESİ updatedAt (aynı önceki duruma karşı
     // yarışan çağrılar dedupe edilsin diye — DebtorService.updateAddress() ile AYNI desen).
-    await this.notifyCrossCaseAddressChangeSafe(tenantId, address.debtorId, address.updatedAt, sourceCaseId);
+    await this.notifyCrossCaseAddressChangeSafe(tenantId, address.debtorId, before.updatedAt, sourceCaseId);
 
     return this.toDTO(updated);
   }
@@ -359,6 +350,24 @@ export class AddressService {
     });
 
     return addresses.map((addr) => this.toDTO(addr, addr.serviceHistory[0]));
+  }
+
+  /**
+   * Adresin değişiklik geçmişi (FINAL R04 ADR-1), yeniden eskiye: her satır değişiklikten önceki hâli, değiştireni ve zamanı taşır.
+   * Aktörü boş satır kurum yanıtının kaydıdır; dayanağı adreste ya da bir sonraki geçmiş satırındadır.
+   */
+  async getAddressChanges(tenantId: string, addressId: string) {
+    await this.findAddressWithTenantCheck(tenantId, addressId);
+    const rows = await this.prisma.debtorAddressHistory.findMany({
+      where: { tenantId, addressId },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    });
+    const users = await this.prisma.user.findMany({
+      where: { tenantId, id: { in: rows.flatMap((row) => row.actorUserId ?? []) } },
+      select: { id: true, name: true, surname: true },
+    });
+    const names = new Map(users.map((user) => [user.id, [user.name, user.surname].filter(Boolean).join(" ")]));
+    return rows.map(({ tenantId: _tenantId, ...row }) => ({ ...row, actorName: (row.actorUserId && names.get(row.actorUserId)) || null }));
   }
 
   // ==================== ACTIVE ADDRESS MANAGEMENT ====================
@@ -1044,12 +1053,6 @@ export class AddressService {
   // ==================== HELPER METHODS ====================
 
 
-  private buildFullText(dto: { street: string; city: string; district?: string }): string {
-    const parts = [dto.street];
-    if (dto.district) parts.push(dto.district);
-    parts.push(dto.city);
-    return parts.join(", ");
-  }
 
   private async findAddressWithTenantCheck(tenantId: string, addressId: string) {
     const address = await this.prisma.debtorAddress.findFirst({

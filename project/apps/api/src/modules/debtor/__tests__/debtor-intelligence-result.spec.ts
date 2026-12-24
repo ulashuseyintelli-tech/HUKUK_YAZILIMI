@@ -44,7 +44,9 @@ describe("DebtorService.createIntelligence (transaction)", () => {
   const buildPrisma = (over: { debtor?: any; address?: any; task?: any; actor?: { id: string; role: string } | null } = {}) => {
     const tx = {
       debtorIntelligence: { create: jest.fn().mockResolvedValue({ id: "intel1" }) },
-      debtorAddress: { update: jest.fn().mockResolvedValue({}) },
+      // R04 ADR-1: adres kilit altında, işlemin içinde okunur; doğrulama değişikliği geçmişe yazılır.
+      debtorAddress: { update: jest.fn().mockResolvedValue({}), findFirst: jest.fn().mockResolvedValue(over.address ?? null) },
+      debtorAddressHistory: { create: jest.fn().mockResolvedValue({}) },
       $queryRaw: jest.fn().mockResolvedValue(over.task ? [over.task] : []),
       taskHistoryEvent: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
       task: {
@@ -73,11 +75,14 @@ describe("DebtorService.createIntelligence (transaction)", () => {
     expect(intelData).toMatchObject({ tenantId: "t1", debtorId: "d1", addressId: "a1", result: "VERIFIED_PRESENT", createdById: "u9" });
     expect(prisma._tx.debtorAddress.update.mock.calls[0][0].data).toMatchObject({ verified: true, verifiedSource: "FIELD", confidenceScore: 80 });
     expect(prisma._tx.task.update.mock.calls[0][0].data).toMatchObject({ status: "COMPLETED", resolutionType: "MANUAL", completedByUserId: "u9" });
-    expect(prisma._tx.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(prisma._tx.debtorAddress.update.mock.calls[0][0].data.verifiedAt).toBeInstanceOf(Date);
+    expect(prisma._tx.debtorAddressHistory.create.mock.calls[0][0].data).toMatchObject({ tenantId: "t1", addressId: "a1", event: "VERIFIED", actorUserId: "u9" });
+    expect(prisma._tx.$queryRaw).toHaveBeenCalledTimes(3);
+    expect(prisma._tx.$queryRaw.mock.calls[1][0].join("?")).toMatch(/FROM "DebtorAddress".*"debtorId".*FOR UPDATE/s);
     const [actorSql, ...actorArgs] = prisma._tx.$queryRaw.mock.calls[0];
     expect(actorSql.join("?")).toMatch(/FROM "User".*"tenantId".*"isActive".*FOR SHARE/s);
     expect(actorArgs).toEqual(["t1", "u9"]);
-    const [sql, ...args] = prisma._tx.$queryRaw.mock.calls[1];
+    const [sql, ...args] = prisma._tx.$queryRaw.mock.calls[2];
     expect(sql.join("?")).toMatch(/FROM "Task".*"tenantId".*"debtorId".*FOR UPDATE/s);
     expect(args).toEqual(expect.arrayContaining(["INTEL:LOCATION:d1:a1", "t1", "d1"]));
     expect(prisma._tx.taskHistoryEvent.createMany).toHaveBeenCalledWith({

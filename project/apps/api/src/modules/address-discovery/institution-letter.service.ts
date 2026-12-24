@@ -169,6 +169,7 @@ export class InstitutionLetterService {
       for (const addr of dto.addresses) {
         // Idempotent: aynı metinli satır varsa yenisi açılmaz. Yalnız borçlunun kendi adresini bildiren yanıt doğrular.
         const { notice } = await recordInstitutionAddress(this.prisma, {
+          tenantId,
           debtorId,
           fullText: addr.fullAddress,
           city: addr.city || UNKNOWN_CITY,

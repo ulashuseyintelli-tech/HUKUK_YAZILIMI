@@ -13,6 +13,7 @@ import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AddressDiscoveryModule } from "../../address-discovery/address-discovery.module";
 import { UYAP_QUERY_CODES } from "../../address-discovery/dto/uyap-query.dto";
 import { AuditModule } from "../../audit/audit.module";
+import { PrismaService } from "@/prisma/prisma.service";
 import { DebtorModule } from "../debtor.module";
 
 /**
@@ -34,7 +35,7 @@ describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık
   const http = scopeHttp(() => app);
   const put = (path: string, body: object) => request(app.getHttpServer()).put(path).set("x-test-user-id", w.u.link).send(body);
   const post = (path: string, body: object) => http.post(w.u.link, path, body);
-  const get = (path: string) => http.get(w.u.link, path);
+  const get = (path: string, user: string = w.u.link) => http.get(user, path);
 
   let sequence = 0;
   const debtor = async (type: DebtorType = "INDIVIDUAL") => {
@@ -183,5 +184,135 @@ describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık
       const sorted = (await get(`/debtors/${d.id}/addresses/sorted`)).body as any[];
       expect([sorted.length, sorted[2].id]).toEqual([3, foreign]);
     });
+  });
+
+  describe("ADR-1 — esaslı metin değişince doğrulama düşer, geçmiş korunur", () => {
+    const AT = new Date("2026-01-05T10:00:00Z");
+    const BASES: Array<[string, object]> = [
+      ["saha", { source: "CLIENT", verifiedSource: "FIELD" }],
+      ["elle", { source: "CONTRACT", verifiedSource: "MANUAL" }],
+      ["kurum yanıtı", { source: "UYAP_AA", verifiedSource: "UYAP AA - sentetik" }],
+      ["dayanaksız", { source: "CLIENT", verifiedSource: null }],
+    ];
+    const history = async (addressId: string) => (await get(`/addresses/${addressId}/changes`)).body as any[];
+
+    describe.each(EDIT_PATHS)("%s", (_path, url) => {
+      it.each(BASES)("%s dayanağı: sokak, il ya da ilçe değişince düşer; geçmişte kim, ne zaman, hangi dayanak ve eski metin durur", async (_label, basis: any) => {
+        for (const change of [{ street: "Sentetik Yeni Sk. 9" }, { city: "İzmir" }, { district: "Mamak" }]) {
+          const d = await debtor();
+          const id = await address(d.id, { district: "Çankaya", verified: true, verifiedAt: AT, confidenceScore: 90, ...basis });
+          const before = await row(id);
+          expect((await put(url(d.id, id), change)).body).toMatchObject({ verified: false });
+          expect(await row(id)).toMatchObject({ ...change, verified: false, verifiedAt: null });
+          const events = await history(id);
+          expect(events).toHaveLength(1);
+          expect(events[0]).toMatchObject({
+            event: "TEXT_CHANGED", verifiedAfter: false, actorUserId: w.u.link, street: before.street, city: before.city, district: before.district,
+            verified: true, verifiedAt: AT.toISOString(), verifiedSource: basis.verifiedSource,
+          });
+          expect(Date.parse(events[0].createdAt)).toBeGreaterThan(Date.now() - 60_000);
+        }
+      });
+
+      it("harf, boşluk, noktalama ve posta kodu farkı doğrulamayı düşürmez, geçmiş açmaz", async () => {
+        const d = await debtor();
+        const id = await address(d.id, { district: "Çankaya", verified: true, verifiedAt: AT, source: "CLIENT", verifiedSource: "FIELD" });
+        const { street } = await row(id);
+        expect((await put(url(d.id, id), { street: ` ${street.toLocaleUpperCase("tr")}. `, city: "ankara", postalCode: "06100" })).status).toBe(200);
+        expect(await row(id)).toMatchObject({ verified: true, verifiedAt: AT, verifiedSource: "FIELD" });
+        expect(await history(id)).toEqual([]);
+      });
+
+      it("tam metin ve tekilleştirme özeti yeni metne göre yenilenir; aynı adres ikinci satır açmaz (R03D-08)", async () => {
+        const d = await debtor();
+        const first = (await post(`/debtors/${d.id}/addresses`, { addressType: "TEBLIGAT", street: "Sentetik Eski Sk. 1", city: "Ankara" })).body.id;
+        expect((await put(url(d.id, first), { street: "Sentetik Yeni Sk. 2" })).status).toBe(200);
+        expect((await row(first)).fullText).toBe("Sentetik Yeni Sk. 2, Ankara");
+        const add = async (street: string) => (await post(`/debtors/${d.id}/addresses`, { addressType: "TEBLIGAT", street, city: "Ankara" })).body.id;
+        expect(await add("Sentetik Yeni Sk. 2")).toBe(first);
+        expect(await add("Sentetik Eski Sk. 1")).not.toBe(first);
+      });
+
+      it("metin başka bir satırınkiyle aynı olursa istek düşmez; öteki satırın özeti korunur", async () => {
+        const d = await debtor();
+        const add = async (street: string) => (await post(`/debtors/${d.id}/addresses`, { addressType: "TEBLIGAT", street, city: "Ankara" })).body.id;
+        const [one, two] = [await add("Sentetik Bir Sk. 1"), await add("Sentetik İki Sk. 2")];
+        expect((await put(url(d.id, two), { street: "Sentetik Bir Sk. 1" })).status).toBe(200);
+        expect([(await row(one)).addressHash === null, (await row(two)).addressHash]).toEqual([false, null]);
+      });
+
+      it.each(["saha teyidi", "kurum yanıtı"])("metin düzenlenirken araya giren %s eski metne aittir: yeni metin doğrulanmış kalmaz (R03D-29)", async (between) => {
+        const d = await debtor();
+        const id = await address(d.id, { district: "Çankaya", source: "CLIENT" });
+        const { street } = await row(id);
+        const queryId = await uyapQuery(d.link);
+        const delegate = app.get(PrismaService, { strict: false }).debtorAddress as any;
+        const read = delegate.findFirst;
+        let entered = 0;
+        delegate.findFirst = async (args: any) => {
+          const found = await read.call(delegate, args);
+          if (args?.where?.id === id && entered++ === 0) {
+            if (between === "kurum yanıtı") await answer(queryId, { status: "COMPLETED", addresses: [{ fullAddress: street, city: "Ankara", district: "Çankaya" }] });
+            else await post(`/debtors/${d.id}/intelligence`, { addressId: id, intelType: "ACTIVITY_CHECK", result: "VERIFIED_PRESENT" });
+            expect((await row(id)).verified).toBe(true);
+          }
+          return found;
+        };
+        try {
+          expect((await put(url(d.id, id), { street: "Sentetik Yarış Sk. 7" })).status).toBe(200);
+        } finally {
+          delegate.findFirst = read;
+        }
+        expect(entered).toBeGreaterThan(0);
+        expect(await row(id)).toMatchObject({ street: "Sentetik Yarış Sk. 7", verified: false, verifiedAt: null });
+        expect((await history(id)).find((e) => e.event === "TEXT_CHANGED")).toMatchObject({ street, verified: true });
+      });
+    });
+
+    it("doğrulama kaldırılınca tarih de kalkar; kaldıran ve eski dayanak geçmişte durur (R03D-24)", async () => {
+      const d = await debtor();
+      const stored = { source: "CLIENT", verified: true, verifiedAt: AT, verifiedSource: "FIELD" };
+      const byHand = await address(d.id, stored);
+      expect((await put(`/addresses/${byHand}`, { verified: false })).body.verifiedAt).toBeUndefined();
+      const byVisit = await address(d.id, stored);
+      expect((await post(`/debtors/${d.id}/intelligence`, { addressId: byVisit, intelType: "ACTIVITY_CHECK", result: "VERIFIED_ABSENT" })).status).toBe(201);
+      for (const id of [byHand, byVisit]) {
+        expect(await row(id)).toMatchObject({ verified: false, verifiedAt: null });
+        expect(await history(id)).toEqual([expect.objectContaining({ event: "VERIFICATION_REMOVED", actorUserId: w.u.link, verifiedAt: AT.toISOString(), verifiedSource: "FIELD" })]);
+      }
+    });
+
+    it("elle, saha ve kurum doğrulaması tarihini ve geçmişini yazar; silinen adresin geçmişi kalır, başka büro göremez", async () => {
+      const d = await debtor();
+      const id = await address(d.id, { source: "CLIENT" });
+      await put(`/addresses/${id}`, { verified: true });
+      await post(`/debtors/${d.id}/intelligence`, { addressId: id, intelType: "ACTIVITY_CHECK", result: "VERIFIED_PRESENT" });
+      const now = await row(id);
+      expect([now.verifiedSource, now.verifiedAt instanceof Date]).toEqual(["FIELD", true]);
+      const events = await history(id);
+      expect(events.map((e) => [e.event, e.verified, e.verifiedAfter, e.verifiedSource])).toEqual([
+        ["VERIFIED", true, true, "MANUAL"],
+        ["VERIFIED", false, true, null],
+      ]);
+      expect((await get(`/addresses/${id}/changes`, w.v.nobody)).status).toBe(404);
+      expect((await request(app.getHttpServer()).delete(`/debtors/${d.id}/addresses/${id}`).set("x-test-user-id", w.u.link)).status).toBe(200);
+      expect(await db.debtorAddressHistory.count({ where: { addressId: id } })).toBe(2);
+    });
+
+    it("dosya içinden ya da borçluyla birlikte eklenen adres de tam metinle yazılır", async () => {
+      const d = await debtor();
+      const added = (await post(`/debtors/${d.id}/addresses`, { addressType: "TEBLIGAT", street: "Sentetik Ek Sk. 4", district: "Mamak", city: "Ankara" })).body.id;
+      expect((await row(added)).fullText).toBe("Sentetik Ek Sk. 4, Mamak, Ankara");
+    });
+  });
+
+  it("R03D-08 — özeti eski düzenlemeden kalma satır başka adresi yutmaz; ülkesi yazılmış ve yazılmamış aynı adres tek satırdır", async () => {
+    const d = await debtor();
+    const add = async (street: string) => (await post(`/debtors/${d.id}/addresses`, { addressType: "TEBLIGAT", street, city: "Ankara" })).body.id;
+    const stale = await add("Sentetik Eski Sk. 1");
+    await db.debtorAddress.update({ where: { id: stale }, data: { street: "Sentetik Taşınan Sk. 8" } }); // R04 öncesi düzenleme: özet eski
+    const added = await add("Sentetik Eski Sk. 1");
+    expect([added === stale, (await row(added)).street, (await row(stale)).street]).toEqual([false, "Sentetik Eski Sk. 1", "Sentetik Taşınan Sk. 8"]);
+    expect((await post(`/debtors/${d.id}/addresses`, { addressType: "TEBLIGAT", street: "sentetik eski sk 1", city: "ANKARA", country: "Türkiye" })).body.id).toBe(added);
   });
 });

@@ -90,6 +90,13 @@ export class AddressController {
       : this.addressService.getAddressHistory(req.user.tenantId, addressId);
   }
 
+  /** Adresin değişiklik geçmişi: önceki metin, doğrulama dayanağı, değiştiren ve zamanı. Adres gibi büro ana kaydıdır. */
+  @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @Get("addresses/:addressId/changes")
+  async getAddressChanges(@Request() req: any, @Param("addressId") addressId: string) {
+    return this.addressService.getAddressChanges(req.user.tenantId, addressId);
+  }
+
   /**
    * Add risk flag to an address
    */

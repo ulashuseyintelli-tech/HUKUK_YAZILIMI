@@ -160,11 +160,12 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
     expect(await state(id)).toMatchObject({ source: "CONTRACT", verified: true, verifiedAt: OLD, verifiedSource: "FIELD" });
   });
 
+  // Beklenti DEĞİŞTİ (FINAL R04 ADR-1, owner kararı): metin değişince kurum dışı kaynaktaki dayanaksız doğrulama da düşer.
   // Beklenti DEĞİŞTİ (dördüncü tur): UYAP satırı da sokak değişince doğrulanmış kalıyordu; kurumun bildirmediği adres onun
   // yanıtıyla doğrulanmış görünürdü. Kaynağın yeniden yazılmaması beklentisi üç satırda da aynıdır.
   it.each([
-    ["MERNİS türü, kaynağı müvekkil beyanı", { type: "MERNIS", source: "CLIENT" }, { addressType: "MERNIS", isMernis: true }, {}],
-    ["şube, kaynağı sözleşme", { type: "BUSINESS_BRANCH", source: "CONTRACT" }, { addressType: "IS", isMernis: false }, {}],
+    ["MERNİS türü, kaynağı müvekkil beyanı", { type: "MERNIS", source: "CLIENT" }, { addressType: "MERNIS", isMernis: true }, { verified: false, verifiedAt: null, confidenceScore: 45 }],
+    ["şube, kaynağı sözleşme", { type: "BUSINESS_BRANCH", source: "CONTRACT" }, { addressType: "IS", isMernis: false }, { verified: false, verifiedAt: null, confidenceScore: 53 }],
     ["bildirilen adres, kaynağı UYAP", { type: "DECLARED", source: "UYAP_AA" }, { addressType: "TEBLIGAT", isMernis: false }, { verified: false, verifiedAt: null, confidenceScore: 63 }],
   ])("borçlu listesi düzenlemesi, sınıf değişmiyorsa kaynağı yeniden yazmaz: %s", async (_label, stored, form, changed) => {
     const d = await debtor();
@@ -418,7 +419,7 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
     });
   });
 
-  describe("kurum dayanaklı ya da kurum kaynaklı doğrulanmış satırda adres metni değişirse doğrulama düşer", () => {
+  describe("doğrulanmış satırda adres metni değişirse doğrulama her dayanakta düşer", () => {
     const TEXT = { street: "Sentetik Işık Sk. No:5/3", city: "İstanbul", district: "Şişli", postalCode: "34000" };
     const PATHS = [
       ["adres servisi", (_d: string, id: string) => `/addresses/${id}`],
@@ -461,15 +462,17 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
         }
       });
 
-      // Bugünkü davranış; değişmesi ayrı ürün kararıdır.
+      // Beklenti DEĞİŞTİ (FINAL R04 ADR-1, owner kararı): saha, elle ve dayanaksız doğrulama da metin değişince düşer; kaynak ve dayanak kaydı kalır.
       it.each([["FIELD", "CLIENT"], ["MANUAL", "CONTRACT"], ["FIELD", "MERNIS"], [null, "CLIENT"]])(
-        "kurum dışı dayanak (%s, kaynak %s): adres metni değişse de doğrulama kalır",
+        "kurum dışı dayanak (%s, kaynak %s): adres metni değişince doğrulama düşer",
         async (verifiedSource, source) => {
           const d = await debtor();
           const id = await address(d.id, stored({ source, verifiedSource }));
           const before = await state(id);
           expect((await put(url(d.id, id), { street: "Sentetik Başka Sk. 9", city: "İzmir" })).status).toBe(200);
-          expect(await state(id)).toEqual(before);
+          const after = await state(id);
+          expect(after).toEqual({ ...before, verified: false, verifiedAt: null, confidenceScore: after.confidenceScore });
+          expect(after.confidenceScore).toBeLessThan(98);
         },
       );
     });

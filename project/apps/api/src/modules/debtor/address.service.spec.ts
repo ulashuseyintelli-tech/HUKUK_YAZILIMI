@@ -2,6 +2,7 @@ import { describeDb } from '../../../test/describe-db';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AddressService, AddressDTO } from './address.service';
+import { addressFullText } from './address-edit';
 import { typeDerivedFields } from './address-legal-rules';
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
 import { AuditService } from '@/modules/audit/audit.service';
@@ -90,7 +91,7 @@ describeDb('AddressService Property Tests', () => {
             city: fc.string({ minLength: 1, maxLength: 50 }),
           }),
           (addressData) => {
-            // Access private method via prototype
+
             const result = typeDerivedFields('MERNIS' as AddressType).canApply21_2;
             return result === true;
           }
@@ -129,14 +130,17 @@ describeDb('AddressService Property Tests', () => {
     const allSources = Object.values(AddressSource);
     const withStored = (stored: object) => {
       const written: any[] = [];
-      const db = {
+      const db: any = {
         debtor: { findFirst: async () => ({ id: 'd1' }) },
         debtorAddress: {
           count: async () => 0,
           findFirst: async ({ where }: any) => (where.addressHash ? null : { id: 'a1', debtorId: 'd1', riskFlags: [], ...stored }),
           create: async ({ data }: any) => (written.push(data), { id: 'a1', ...data }),
-          update: async ({ data }: any) => (written.push(data), { id: 'a1', ...stored, ...data }),
+          updateMany: async ({ data }: any) => (written.push(data), { count: 1 }),
+          findUniqueOrThrow: async () => ({ id: 'a1', riskFlags: [], ...stored, ...written[0] }),
         },
+        debtorAddressHistory: { create: async () => ({}) },
+        $transaction: async (run: any) => run(db),
       };
       const audit = { log: jest.fn() };
       const notify = { notifyFieldGroupChanges: jest.fn() };
@@ -446,9 +450,7 @@ describeDb('AddressService Property Tests', () => {
     });
 
     it('fullText should be built from address components', () => {
-      const buildFullText = (service as any).buildFullText.bind(service);
-      
-      const result = buildFullText({
+      const result = addressFullText({
         street: 'Atatürk Cad. No:1',
         city: 'Ankara',
         district: 'Çankaya',
