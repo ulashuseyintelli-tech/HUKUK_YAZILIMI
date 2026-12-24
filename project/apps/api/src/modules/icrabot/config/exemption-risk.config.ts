@@ -85,7 +85,7 @@ export function computeExemptionRisk(
   debtorProfile: DebtorProfile
 ): ExemptionRiskResult {
   // Varsayılan düşük risk
-  let result: ExemptionRiskResult = {
+  const result: ExemptionRiskResult = {
     score: 0,
     note: 'Haczedilmezlik riski düşük.',
     ruleId: null,

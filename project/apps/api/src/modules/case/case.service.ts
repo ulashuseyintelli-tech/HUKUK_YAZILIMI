@@ -3114,13 +3114,12 @@ export class CaseService {
         const openingLawyerAssignments: { caseLawyerId: string; lawyerId: string }[] = [];
         if (dto.lawyers && dto.lawyers.length > 0) {
           for (const lawyerDto of dto.lawyers) {
-            let lawyerId: string;
             let lawyerRank: string | null = null;
             
             // RFA-016: inline-yeni avukat id'si tx ÖNCESİ guard'lı LawyerService.create ile resolve
             // edildi (reuse/reactivate dahil). Burada tx.lawyer.create YOK; yalnız id kullanılır.
             if (!lawyerDto.id) continue; // isimsiz/çözülemeyen → atla
-            lawyerId = lawyerDto.id;
+            const lawyerId = lawyerDto.id;
             const existingLawyer = await tx.lawyer.findUnique({
               where: { id: lawyerId },
               select: { lawyerRank: true },
@@ -6252,8 +6251,8 @@ export class CaseService {
 
     // 3. Faiz hesabı - şimdilik basit hesaplama
     // TODO: interest-engine entegrasyonu tamamlandığında aktif edilecek
-    let takipOncesiFaiz = 0;
-    let takipSonrasiFaiz = 0;
+    const takipOncesiFaiz = 0;
+    const takipSonrasiFaiz = 0;
     const faizSegmentleri = { takipOncesi: [] as any[], takipSonrasi: [] as any[] };
 
     // 4. Çek tazminatı ve komisyon
