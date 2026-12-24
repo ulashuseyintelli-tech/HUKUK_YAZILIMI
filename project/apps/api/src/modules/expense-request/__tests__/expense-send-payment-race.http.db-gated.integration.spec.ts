@@ -5,13 +5,22 @@
  * sunucusuna gider. Eski yarış testi (`expense-payment-atomic`), kaldırılan markAsSent / markAsReminded yöntemlerini
  * ölçüyordu; burada bugünkü gönderim yolu ölçülür. Sıra rastgele bekleme ile değil, bariyerle kurulur: birinci komut talep
  * satırının kilidini tutarken ikincinin o kilitte GERÇEKTEN beklediği `pg_blocking_pids` ile doğrulanır.
+ * Beklemeler süreyle değil olayla biter: ya beklenen an gelir ya da komut sonuçlanır. Makine duraklayıp ön denetim işlem süresini
+ * aşarsa ürün "gönderilmedi, tekrar deneyin" (EXPENSE_SEND_CHECK_INCOMPLETE) der; düzenek kullanıcının yapacağı gibi yeniden tıklar.
  * Bütün kayıtlar sentetiktir.
  */
 import { Logger } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import type { PrismaService } from '../../../prisma/prisma.service';
+import { AuditService } from '../../audit/audit.service';
+import { ClientOffsetService } from '../../client-settlement/client-offset.service';
+import { ClientSettlementReadService } from '../../client-settlement/client-settlement-read.service';
+import { clientOffsetLockKey } from '../../client-settlement/expense-remaining-lock';
+import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
 import * as requestLock from '../expense-request-lock';
 import { startExpenseEmailWorld, type ExpenseEmailOffice, type ExpenseEmailWorld } from './expense-email-office.fixture';
+import { offsetDto, seedPostedDisposition, seedPostedReimbursement, type RemainingWorld } from './expense-remaining-world.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('EXPENSE_SEND_PAYMENT_RACE_TEST_DATABASE_REQUIRED');
@@ -29,6 +38,7 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
   let office: ExpenseEmailOffice;
   let id: string;
   const releases: Array<() => void> = [];
+  const settledTenants: string[] = [];
 
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url } } });
@@ -45,6 +55,18 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
     world.smtp.script({});
   });
   afterAll(async () => {
+    // Mali satırlar büro silinmesini engeller; yalnız bu testin büroları.
+    const mine = { tenantId: { in: settledTenants } };
+    await db.collectionDispositionExpenseApplication.deleteMany({ where: { ...mine, kind: 'REVERSAL' } });
+    await db.collectionDispositionExpenseApplication.deleteMany({ where: mine });
+    await db.clientOffset.deleteMany({ where: { ...mine, kind: 'REVERSAL' } });
+    await db.clientOffset.deleteMany({ where: mine });
+    await db.expensePaymentReversal.deleteMany({ where: mine });
+    await db.accountingJournalLine.deleteMany({ where: mine });
+    await db.accountingJournalEntry.deleteMany({ where: mine });
+    await db.collectionDispositionLine.deleteMany({ where: { disposition: mine } });
+    await db.collectionDisposition.deleteMany({ where: mine });
+    await db.collection.deleteMany({ where: mine });
     await world?.close();
     await db?.$disconnect();
   });
@@ -72,32 +94,35 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
       point.reach();
       await point.gate;
     });
-    return hold;
+    return Object.assign(hold, { disarm: () => spy.mockRestore() });
   }
 
   /** E-posta sunucusu iletiyi kabul ettikten sonra, sonuç talebe yazılmadan önce durur. */
   function holdAfterDelivery() {
     const point = barrier();
     const original = world.dispatcher.dispatch.bind(world.dispatcher);
-    jest.spyOn(world.dispatcher, 'dispatch').mockImplementationOnce(async (...args) => {
+    const spy = jest.spyOn(world.dispatcher, 'dispatch').mockImplementation(async (...args) => {
       const result = await original(...args);
+      if (result.status !== 'sent') return result;
+      spy.mockRestore();
       point.reach();
       await point.gate;
       return result;
     });
-    return point;
+    return { ...point, disarm: () => spy.mockRestore() };
   }
 
   /** İç onay hazırlığı geçtikten sonra, taşıyıcıdan hemen önceki son denetimden önce durur. */
   function holdBeforeTransport() {
     const point = barrier();
     const original = world.gate.begin.bind(world.gate);
-    jest.spyOn(world.gate, 'begin').mockImplementationOnce(async (...args) => {
+    const spy = jest.spyOn(world.gate, 'begin').mockImplementation(async (...args) => {
+      spy.mockRestore();
       point.reach();
       await point.gate;
       return original(...args);
     });
-    return point;
+    return { ...point, disarm: () => spy.mockRestore() };
   }
 
   /** supertest isteği `then` çağrılınca başlatır; burada hemen başlatılır. */
@@ -110,36 +135,57 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
     })]);
   }
 
-  async function waitBlockedBy(pid: number): Promise<void> {
-    const deadline = Date.now() + 3_000;
-    while (Date.now() < deadline) {
-      const [{ n }] = await db.$queryRaw<Array<{ n: number }>>`SELECT count(*)::int AS n FROM pg_stat_activity
-        WHERE datname = current_database() AND ${pid}::int = ANY(pg_blocking_pids(pid))`;
-      if (n > 0) return;
-      await new Promise((resolve) => setTimeout(resolve, 10));
+  /** Gönderim kesin olarak yapılmadı ve ürün yeniden denemeyi istiyor (yalnız makine duraklamasında görülür). */
+  const mustClickAgain = (reply: Reply) => reply.status === 409 && reply.body.code === 'EXPENSE_SEND_CHECK_INCOMPLETE';
+  async function click(mail: Mail): Promise<Reply> {
+    for (;;) {
+      const reply = await deliver(mail);
+      if (!mustClickAgain(reply)) return reply;
     }
-    throw new Error('İkinci komut birincinin satır kilidinde BEKLEMEDİ');
+  }
+  /** Gönderimi başlatır ve bariyere GERÇEKTEN ulaşmasını bekler. */
+  async function clickUntil<P extends { reached: Promise<void>; disarm: () => void }>(mail: Mail, arm: () => P): Promise<{ point: P; mailing: Promise<Reply> }> {
+    for (;;) {
+      const point = arm();
+      const mailing = deliver(mail);
+      const early = await Promise.race([point.reached.then(() => null), mailing]);
+      if (!early) return { point, mailing };
+      point.disarm();
+      if (!mustClickAgain(early)) await reachedBy({ reached: new Promise(() => undefined) }, mailing);
+    }
   }
 
-  /** Aynı satırda bekleyenler birbirinin ardına dizilir; doğrudan değil, kilit bekleyen işlem sayısı okunur. */
-  async function waitWaiters(atLeast: number): Promise<void> {
-    const deadline = Date.now() + 3_000;
-    while (Date.now() < deadline) {
-      const [{ n }] = await db.$queryRaw<Array<{ n: number }>>`SELECT count(*)::int AS n FROM pg_stat_activity
-        WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`;
-      if (n >= atLeast) return;
+  /** Koşul gerçekleşene kadar bekler; beklemesi gereken komut önce sonuçlanırsa beklememiş demektir. */
+  async function waitLocked(isLocked: () => Promise<boolean>, waiting: Promise<unknown>): Promise<void> {
+    let settled = false;
+    const mark = () => { settled = true; };
+    waiting.then(mark, mark);
+    while (!(await isLocked())) {
+      if (settled) throw new Error('İkinci komut birincinin kilidinde BEKLEMEDİ');
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    throw new Error(`${atLeast} komut kilitte BEKLEMEDİ`);
   }
+  const waitBlockedBy = (pid: number, waiting: Promise<unknown>) => waitLocked(async () => {
+    const [{ n }] = await db.$queryRaw<Array<{ n: number }>>`SELECT count(*)::int AS n FROM pg_stat_activity
+      WHERE datname = current_database() AND ${pid}::int = ANY(pg_blocking_pids(pid))`;
+    return n > 0;
+  }, waiting);
+  /** Aynı satırda bekleyenler birbirinin ardına dizilir; doğrudan değil, kilit bekleyen işlem sayısı okunur. */
+  const waitWaiters = (atLeast: number, waiting: Promise<unknown>) => waitLocked(async () => {
+    const [{ n }] = await db.$queryRaw<Array<{ n: number }>>`SELECT count(*)::int AS n FROM pg_stat_activity
+      WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`;
+    return n >= atLeast;
+  }, waiting);
 
   /** Onayı verilmiş, gönderilmeye hazır ilk e-posta ya da hatırlatma; sahte sunucunun sayaçları sıfırlanır. */
-  async function ready(mail: Mail): Promise<void> {
+  async function ready(mail: Mail, beforeReminder: () => Promise<unknown> = async () => undefined): Promise<void> {
     office = await world.createOffice({ bankAccounts: [ACCOUNT] });
-    id = await world.createExpense(office);
+    settledTenants.push(office.tenantId);
+    id = await world.createExpense(office, { expenseApprovalStatus: 'APPROVED' });
     await world.requestAndApprove(office, id);
     if (mail === 'remind') {
-      expect((await world.send(office, id)).body).toMatchObject({ success: true, newlySent: true });
+      expect((await click('send')).body).toMatchObject({ success: true, newlySent: true });
+      await beforeReminder();
       const asked = await world.remind(office, id);
       expect(asked.body).toMatchObject({ approvalRequired: true, approvalStatus: 'PENDING_APPROVAL' });
       await world.approve(office, asked.body.approvalRequestId);
@@ -174,14 +220,12 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
   describe.each(MAILS)('ödeme önce kazanır — %s', (mail) => {
     it.each([[400, 'PARTIAL'], [1000, 'PAID']] as const)('e-posta kabul edildi, sonucu yazılmadan %d ödendi: durum %s kalır', async (amount, status) => {
       await ready(mail);
-      const delivered = holdAfterDelivery();
-      const mailing = deliver(mail);
-      await reachedBy(delivered, mailing);
+      const { point: delivered, mailing } = await clickUntil(mail, holdAfterDelivery);
       const row = holdRowLock();
       const paying = start(world.pay(office, id, amount));
       await reachedBy(row, paying);
       delivered.release();
-      await waitBlockedBy(row.pid);
+      await waitBlockedBy(row.pid, mailing);
       row.release();
 
       expect((await paying).status).toBe(201);
@@ -194,14 +238,12 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
 
     it('e-posta kabul edildi, sonucu yazılmadan talep iptal edildi: durum CANCELLED kalır', async () => {
       await ready(mail);
-      const delivered = holdAfterDelivery();
-      const mailing = deliver(mail);
-      await reachedBy(delivered, mailing);
+      const { point: delivered, mailing } = await clickUntil(mail, holdAfterDelivery);
       const row = holdRowLock();
       const cancelling = start(world.cancelExpense(office, id));
       await reachedBy(row, cancelling);
       delivered.release();
-      await waitBlockedBy(row.pid);
+      await waitBlockedBy(row.pid, mailing);
       row.release();
 
       expect((await cancelling).status).toBe(201);
@@ -215,14 +257,12 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
     it('taşıyıcıdan hemen önce tamamı ödendi: e-posta HİÇ çıkmaz, durum PAID kalır', async () => {
       await ready(mail);
       const connections = world.smtp.connections();
-      const prepared = holdBeforeTransport();
-      const mailing = deliver(mail);
-      await reachedBy(prepared, mailing);
+      const { point: prepared, mailing } = await clickUntil(mail, holdBeforeTransport);
       const row = holdRowLock();
       const paying = start(world.pay(office, id, 1000));
       await reachedBy(row, paying);
       prepared.release();
-      await waitBlockedBy(row.pid);
+      await waitBlockedBy(row.pid, mailing);
       row.release();
 
       expect((await paying).status).toBe(201);
@@ -238,14 +278,12 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
   describe.each(MAILS)('gönderim önce kazanır — %s', (mail) => {
     it.each([[400, 'PARTIAL'], [1000, 'PAID']] as const)('sonuç yazılırken %d ödeme bekler, sonra tam bir kez işlenir (%s)', async (amount, status) => {
       await ready(mail);
-      const delivered = holdAfterDelivery();
-      const mailing = deliver(mail);
-      await reachedBy(delivered, mailing);
+      const { point: delivered, mailing } = await clickUntil(mail, holdAfterDelivery);
       const row = holdRowLock();
       delivered.release();
       await reachedBy(row, mailing);
       const paying = start(world.pay(office, id, amount));
-      await waitBlockedBy(row.pid);
+      await waitBlockedBy(row.pid, paying);
       row.release();
 
       expect((await mailing).body).toMatchObject({ success: true, newlySent: true });
@@ -263,14 +301,13 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
       await ready(mail);
       // Sunucu kabulü geciktirir: ikinci tıklama, ilk e-posta HÂLÂ yoldayken sonuçlanır.
       world.smtp.script({ delays: { message: 2_000 } });
-      const row = holdRowLock(2); // 1: iç onay hazırlığı, 2: taşıyıcıdan hemen önceki son denetim
-      const mailing = deliver(mail);
-      await reachedBy(row, mailing);
+      // 1. kilit: iç onay hazırlığı, 2. kilit: taşıyıcıdan hemen önceki son denetim
+      const { point: row, mailing } = await clickUntil(mail, () => holdRowLock(2));
       expect(world.smtp.received).toHaveLength(0);
       const paying = start(world.pay(office, id, 400));
-      await waitBlockedBy(row.pid);
+      await waitBlockedBy(row.pid, paying);
       const second = deliver(mail);
-      await waitWaiters(2);
+      await waitWaiters(2, second);
       row.release();
 
       expect((await second).body).not.toMatchObject({ newlySent: true });
@@ -282,5 +319,213 @@ dbDescribe('masraf gönderimi / hatırlatması ile ödeme yarışı (HTTP + Post
       expect(world.smtp.received).toHaveLength(1);
       await expectNoSecondMail(mail);
     });
+  });
+
+  describe('hatırlatma, işlem arasında değişen kalanı eski tutarla GÖNDERMEZ', () => {
+    const settlement = () => ({ tenantId: office.tenantId, adminId: office.approverId, clientId: office.clientId, caseId: office.caseId,
+      caseClientId, expenseRequestId: id, suffix: id, currency: 'TRY' }) as RemainingWorld;
+    let caseClientId: string;
+    const offsets = () => {
+      const prisma = db as unknown as PrismaService;
+      return new ClientOffsetService(prisma, new AuditService(prisma), new ClientSettlementReadService(prisma), undefined, undefined, world.gate);
+    };
+    const asReply = (work: Promise<unknown>): Promise<Reply> => work.then((body) => ({ status: 201, body }));
+    const applyOffset = () => asReply(offsets().createOffset(office.tenantId, office.approverId, offsetDto(settlement(), 400, 'yaris') as never));
+    const reverseOffset = async () => {
+      const applied = await db.clientOffset.findFirstOrThrow({ where: { expenseRequestId: id, kind: 'APPLY' } });
+      return asReply(offsets().reverseOffset(office.tenantId, office.approverId, applied.id, { reason: 'Sentetik mahsup iptali', idempotencyKey: `geri-${id}` } as never));
+    };
+    const reversePayment = async () => {
+      const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: id } });
+      return start(world.post(office.approverId, `/expense-requests/${id}/payments/${payment.id}/reverse`, { reason: 'Sentetik ödeme iadesi' }));
+    };
+    const pay = () => start(world.pay(office, id, 400));
+    const seedPayable = async () => {
+      caseClientId = (await db.caseClient.findFirstOrThrow({ where: { caseId: office.caseId } })).id;
+      await seedPostedDisposition(db, settlement(), [{ type: 'CLIENT_PAYABLE', amount: 5000 }]);
+    };
+    const NOTHING = async () => undefined;
+
+    /** Sahte sunucuya ulaşan iletilerin çözülmüş gövdesi. */
+    const mailTexts = () => world.smtp.received.map(({ raw }) => {
+      const [head, ...rest] = raw.split('\r\n\r\n');
+      const text = rest.join('\r\n\r\n');
+      return /base64/i.test(head) ? Buffer.from(text, 'base64').toString('utf8')
+        : text.replace(/=\r\n/g, '').replace(/(?:=[0-9A-F]{2})+/g, (hex) => Buffer.from(hex.replace(/=/g, ''), 'hex').toString('utf8'));
+    });
+
+    /** Ret anlaşılırdır, sunucuya bağlanılmaz; yeni onayla giden TEK ileti yalnız güncel tutarı yazar. */
+    async function expectRefusedThenCurrent(refused: Reply, connections: number, oldAmount: string, newAmount: string): Promise<void> {
+      expect([refused.status, refused.body.code]).toEqual([409, 'EXPENSE_REMINDER_REMAINING_CHANGED']);
+      expect(refused.body.message).toMatch(/^Hatırlatma gönderilmedi\. Talebin kalan tutarı bu arada değişti;.*yeni iç onay istenir\.$/);
+      expect(world.smtp.connections()).toBe(connections);
+      expect(await auditCount('REMINDER_SENT')).toBe(0);
+
+      const asked = await world.remind(office, id);
+      expect(asked.body).toMatchObject({ approvalRequired: true, approvalStatus: 'PENDING_APPROVAL' });
+      await world.approve(office, asked.body.approvalRequestId);
+      expect((await click('remind')).body).toMatchObject({ success: true, newlySent: true });
+      expect(mailTexts()).toEqual([expect.stringContaining(`Toplam Tutar: ${newAmount} TL`)]);
+      expect(mailTexts()[0]).not.toContain(oldAmount);
+      await expectNoSecondMail('remind');
+    }
+
+    it.each([
+      ['ödeme (kalan azalır)', NOTHING, pay, '1.000,00', '600,00'],
+      ['ödeme iadesi / ters kaydı (kalan artar)', pay, reversePayment, '600,00', '1.000,00'],
+    ] as const)('%s talep satırının kilidini tutarken son denetim bekler ve yeni kalanı görür', async (_name, before, move, oldAmount, newAmount) => {
+      await ready('remind', before);
+      const connections = world.smtp.connections();
+      const { point: prepared, mailing } = await clickUntil('remind', holdBeforeTransport);
+      const row = holdRowLock();
+      const moving = move().then((reply) => reply);
+      await reachedBy(row, moving);
+      prepared.release();
+      await waitBlockedBy(row.pid, mailing);
+      row.release();
+      expect((await moving).status).toBe(201);
+      await expectRefusedThenCurrent(await mailing, connections, oldAmount, newAmount);
+    });
+
+    it.each([
+      ['mahsup (kalan azalır)', seedPayable, applyOffset, '1.000,00', '600,00'],
+      ['mahsup ters kaydı (kalan artar)', async () => { await seedPayable(); await applyOffset(); }, reverseOffset, '600,00', '1.000,00'],
+    ] as const)('%s ortak kalan kilidi altında işlenince son denetim yeni kalanı görür', async (_name, before, move, oldAmount, newAmount) => {
+      await ready('remind', before);
+      const connections = world.smtp.connections();
+      const { point: prepared, mailing } = await clickUntil('remind', holdBeforeTransport);
+      // Ortak kalan kilidi (mahsup / iade / ödeme) testin elindeyken mahsup GERÇEKTEN bekler.
+      const held = barrier();
+      let pid = 0;
+      const holding = db.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${clientOffsetLockKey(office.tenantId, office.clientId, 'TRY')}))`;
+        pid = (await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`)[0].pid;
+        held.reach();
+        await held.gate;
+      });
+      await Promise.race([held.reached, holding]);
+      const moving = move().then((reply) => reply);
+      await waitBlockedBy(pid, moving);
+      held.release();
+      await holding;
+      expect((await moving).status).toBe(201);
+      prepared.release();
+      await expectRefusedThenCurrent(await mailing, connections, oldAmount, newAmount);
+    });
+
+    it.each(['iade (kalan azalır)', 'iadenin ters kaydı (kalan artar)'])('dağıtımdaki masraf %s son denetimden önce işlenirse eski tutar gitmez', async (move) => {
+      const undoing = move.includes('ters');
+      let applied: Awaited<ReturnType<typeof seedPostedReimbursement>> | undefined;
+      const apply = async () => { await seedPayable(); applied = await seedPostedReimbursement(db, settlement(), 400); };
+      await ready('remind', undoing ? apply : NOTHING);
+      const connections = world.smtp.connections();
+      const { point: prepared, mailing } = await clickUntil('remind', holdBeforeTransport);
+      await (undoing ? applied!.reverse() : apply());
+      prepared.release();
+      await expectRefusedThenCurrent(await mailing, connections, undoing ? '600,00' : '1.000,00', undoing ? '1.000,00' : '600,00');
+    });
+
+    it('iptal son denetimden önce işlenirse hatırlatma çıkmaz ve nedeni söylenir', async () => {
+      await ready('remind');
+      const connections = world.smtp.connections();
+      const { point: prepared, mailing } = await clickUntil('remind', holdBeforeTransport);
+      const row = holdRowLock();
+      const cancelling = start(world.cancelExpense(office, id));
+      await reachedBy(row, cancelling);
+      prepared.release();
+      await waitBlockedBy(row.pid, mailing);
+      row.release();
+      expect((await cancelling).status).toBe(201);
+      const refused = await mailing;
+      expect([refused.status, refused.body.code, refused.body.message])
+        .toEqual([409, 'EXPENSE_SEND_LIFECYCLE_DENIED', 'E-posta gönderilmedi. Masraf talebi iptal edilmiş.']);
+      expect(world.smtp.connections()).toBe(connections);
+    });
+
+    it.each([
+      ['azalırsa', NOTHING, pay, '1.000,00', '600,00'],
+      ['artarsa', pay, reversePayment, '600,00', '1.000,00'],
+    ] as const)('metin üretildikten sonra, onay hazırlığından ÖNCE kalan %s eski metin yeni kalana bağlanıp onaya sunulmaz', async (_name, before, move, oldAmount, newAmount) => {
+      await ready('remind', before);
+      const connections = world.smtp.connections();
+      const approvals = (await world.approvals(id)).length;
+      const point = barrier();
+      const original = world.gate.prepare.bind(world.gate);
+      const spy = jest.spyOn(world.gate, 'prepare').mockImplementation(async (...args) => {
+        spy.mockRestore();
+        point.reach();
+        await point.gate;
+        return original(...args);
+      });
+      const mailing = deliver('remind');
+      await reachedBy(point, mailing);
+      expect((await move()).status).toBe(201);
+      point.release();
+      const refused = await mailing;
+      expect(await world.approvals(id)).toHaveLength(approvals);
+      await expectRefusedThenCurrent(refused, connections, oldAmount, newAmount);
+    });
+
+    it('ilk gönderim istenen TOPLAMI yazar: araya kısmi ödeme girse de onaylanan toplam değişmediği için gider ve doğru kalır', async () => {
+      await ready('send');
+      const { point: prepared, mailing } = await clickUntil('send', holdBeforeTransport);
+      expect((await pay()).status).toBe(201);
+      prepared.release();
+      expect((await mailing).body).toMatchObject({ success: true, newlySent: true });
+      expect(mailTexts()).toEqual([expect.stringContaining('1.000,00')]);
+      expect((await db.expenseRequest.findUniqueOrThrow({ where: { id } })).totalAmount.toFixed(2)).toBe('1000.00');
+      await expectPaidOnce(400, 'PARTIAL');
+    });
+
+    it('kalanı taşımayan eski onay: aynı metin yeniden onaya sunulur, kilitlenip kalmaz', async () => {
+      await ready('remind');
+      const row = await db.officeApprovalRequest.findFirstOrThrow({ where: { targetRef: id, executionStatus: 'NOT_RUN', status: 'APPROVED' } });
+      const { reminderRemaining, ...older } = row.savedIntent as Record<string, unknown>;
+      expect(reminderRemaining).toBe('1000.00');
+      const payloadHash = stableJsonHash(older);
+      await db.officeApprovalRequest.update({ where: { id: row.id }, data: { savedIntent: older as never, payloadHash } });
+      const connections = world.smtp.connections();
+      const asked = await world.remind(office, id);
+      expect(asked.body).toMatchObject({ approvalRequired: true, approvalStatus: 'PENDING_APPROVAL', message: expect.stringContaining('kalan tutarı değişti') });
+      expect(asked.body.approvalRequestId).not.toBe(row.id);
+      expect(world.smtp.connections()).toBe(connections);
+      await world.approve(office, asked.body.approvalRequestId);
+      expect((await click('remind')).body).toMatchObject({ success: true, newlySent: true });
+      expect(mailTexts()).toEqual([expect.stringContaining('Toplam Tutar: 1.000,00 TL')]);
+    });
+  });
+
+  it.each(MAILS)('ön denetim işlem süresini aşarsa (%s) "sunucu reddetti" denmez: gönderilmediği söylenir, kendiliğinden denenmez, yeniden tıklama TEK e-posta çıkarır', async (mail) => {
+    await ready(mail);
+    const connections = world.smtp.connections();
+    const { point: prepared, mailing } = await clickUntil(mail, holdBeforeTransport);
+    const held = barrier();
+    let pid = 0;
+    // Talep satırı, son denetimin kendi süre sınırı (5 sn) dolana kadar başka işlemdedir. Süre dolsa da kilitte bekleyen sorgu
+    // kilit bırakılmadan dönmez; bu yüzden bekleyen işlemin yaşı veritabanından okunur ve sınır GERÇEKTEN aşılınca bırakılır.
+    const holding = db.$transaction(async (tx) => {
+      pid = (await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`)[0].pid;
+      await requestLock.lockExpenseRequest(tx, office.tenantId, id);
+      held.reach();
+      await held.gate;
+    }, { timeout: 50_000 });
+    await Promise.race([held.reached, holding]);
+    prepared.release();
+    await waitLocked(async () => {
+      const [{ n }] = await db.$queryRaw<Array<{ n: number }>>`SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND ${pid}::int = ANY(pg_blocking_pids(pid)) AND clock_timestamp() - xact_start > interval '5500 milliseconds'`;
+      return n > 0;
+    }, mailing);
+    held.release();
+    await holding;
+    const reply = await mailing;
+
+    expect([reply.status, reply.body.code]).toEqual([409, 'EXPENSE_SEND_CHECK_INCOMPLETE']);
+    expect(reply.body.message).toMatch(/^E-posta gönderilmedi\..*sunucusuna hiç bağlanılmadı\. Lütfen tekrar deneyin\.$/);
+    expect(world.smtp.connections()).toBe(connections);
+    expect(await auditCount(sentAction(mail))).toBe(0);
+    expect((await click(mail)).body).toMatchObject({ success: true, newlySent: true });
+    expect(world.smtp.received).toHaveLength(1);
+    await expectNoSecondMail(mail);
   });
 });

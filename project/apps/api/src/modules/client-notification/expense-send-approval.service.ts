@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma, type OfficeApprovalRequest, type OfficeApprovalStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
@@ -12,13 +12,14 @@ import { approvalIdentityUnprovenMessage, isSameApprovalIdentity, resolveApprova
 import { maskEmail, maskIban, maskTckn } from '../../common/pii-mask.util';
 import { lockExpenseRequest } from '../expense-request/expense-request-lock';
 import { expenseReminderTurn } from '../expense-request/expense-reminder-limit';
+import { ClientSettlementReadService } from '../client-settlement/client-settlement-read.service';
 import { clientEmailRecipient } from './client-email-recipient';
 
 export const EXPENSE_SEND_ACTION = 'EXPENSE_REQUEST_SEND';
 export const EXPENSE_SEND_VERSION = 'EXPENSE_SEND_V1';
 /** Sonucu belirsizken gerekçeyle kapatılan gönderimin masraf denetim kaydı (F07 K2; ExpenseSendClosureService yazar). */
 export const EXPENSE_SEND_CLOSED = 'SEND_CLOSED';
-export interface ExpenseSendContent { clientId: string; caseId?: string; subject: string; body: string }
+export interface ExpenseSendContent { clientId: string; caseId?: string; subject: string; body: string; templateId?: string }
 /** İlk gönderim ile hatırlatma ayrı onay türleridir: biri ötekinin açık onayını kapatmaz (F07 K11). */
 export type ExpenseSendPurpose = 'REQUEST' | 'REMINDER';
 /** Server-only call context, never accepted from the public send DTO. */
@@ -58,6 +59,16 @@ const PREVIOUS_SEND_UNCERTAIN = {
   code: 'EXPENSE_SEND_PREVIOUS_UNCERTAIN',
   message: 'Yeni e-posta gönderilmedi. Önceki gönderimin sonucu belli değil; müvekkile ulaşmış olabilir. Yeni gönderim için önce büro ortağı ya da yöneticisi bu gönderimi gerekçe yazarak kapatmalıdır.',
 };
+/** Prisma: işlem süresi (P2028), bağlantı havuzu (P2024), yazma çakışması / kilitlenme (P2034). */
+const TRANSIENT_DB_CODES = ['P2028', 'P2024', 'P2034'];
+const APPROVAL_STALE_MESSAGE = 'E-posta gönderilmedi. Onaylanan içerik güncel değil ya da onay artık geçerli değil; gönderimi yeniden başlatın.';
+const REMAINING_CHANGED = {
+  code: 'EXPENSE_REMINDER_REMAINING_CHANGED',
+  message: 'Hatırlatma gönderilmedi. Talebin kalan tutarı bu arada değişti; e-posta eski tutarı yazacaktı. Hatırlatmayı yeniden başlatın; güncel tutar için yeni iç onay istenir.',
+};
+const REMAINING_CHANGED_NOTE = 'Önceki onaydan sonra talebin kalan tutarı değişti';
+/** Hatırlatma onayının bağlı olduğu kalan. Bu alan yazılmadan önce verilmiş onay hangi kalana ait olduğunu taşımaz: yeniden onay ister. */
+const approvedRemaining = (row: Pick<OfficeApprovalRequest, 'savedIntent'>) => (row.savedIntent as { reminderRemaining?: unknown } | null)?.reminderRemaining;
 const isSendClosed = (row: Pick<OfficeApprovalRequest, 'status' | 'executionStatus'>) => row.status === 'APPROVED' && row.executionStatus === 'STALE';
 
 /** Türü yazılmadan önce açılmış hatırlatma onayı, o günkü sabit konusundan tanınır. */
@@ -77,6 +88,8 @@ export const legacyExpenseSendNotificationKey = (id: string) => `EXPENSE_REQUEST
  */
 @Injectable()
 export class ExpenseSendApprovalService {
+  private readonly logger = new Logger(ExpenseSendApprovalService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly approval: OfficeApprovalService,
@@ -156,7 +169,10 @@ export class ExpenseSendApprovalService {
       throw new ForbiddenException({ code: 'EXPENSE_SEND_PARENT_MISMATCH' });
     }
     if (['CANCELLED', 'PAID', 'RECEIVED'].includes(request.status)) {
-      throw new ConflictException({ code: 'EXPENSE_SEND_LIFECYCLE_DENIED' });
+      throw new ConflictException({
+        code: 'EXPENSE_SEND_LIFECYCLE_DENIED',
+        message: `E-posta gönderilmedi. Masraf talebi ${request.status === 'CANCELLED' ? 'iptal edilmiş' : 'ödenmiş'}.`,
+      });
     }
     const legacy = await tx.clientNotification.findFirst({ where: {
       tenantId, dedupeKey: legacyExpenseSendNotificationKey(id), status: { in: ['SENT', 'PENDING'] },
@@ -211,7 +227,7 @@ export class ExpenseSendApprovalService {
       || row.tenantId !== tenantId || intent?.version !== EXPENSE_SEND_VERSION || intent.contentHash !== current.contentHash
       || stableJsonHash(row.savedIntent) !== row.payloadHash || row.status !== 'APPROVED'
       || !row.approverUserId || (row.expiresAt && row.expiresAt <= new Date())) {
-      throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_STALE' });
+      throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_STALE', message: APPROVAL_STALE_MESSAGE });
     }
     // Hesap özeti taşımayan kayıt bu kuraldan öncedir: içerik özeti (şablondaki IBAN dahil) yukarıda eşleşmiştir.
     if (intent.paymentAccountHash !== undefined && intent.paymentAccountHash !== current.paymentAccountHash) {
@@ -295,6 +311,47 @@ export class ExpenseSendApprovalService {
     return sent ? closed.find(row => expenseSendNotificationKey(id, row) === sent.dedupeKey) : undefined;
   }
 
+  /** Ortak kalan (toplam − ödenen − net mahsup − net iade), kilitli talep satırından; son commit edilmiş mahsup / iade okunur. */
+  private async remainingOf(tx: Prisma.TransactionClient, tenantId: string, request: { id: string; totalAmount: Prisma.Decimal; paidTotal: Prisma.Decimal }): Promise<string> {
+    return (await new ClientSettlementReadService(this.prisma).computeExpenseRemaining(tx, tenantId, request.id, request.totalAmount, request.paidTotal)).toFixed(2);
+  }
+
+  /**
+   * Hatırlatma metni kilit alınmadan önce üretilir. Şablonun tutar alanlarının yerinde kilit altındaki kalan yazmıyorsa metin
+   * bayattır: güncel kalana bağlanıp onaya sunulmaz. Tutar alanı olmayan şablonda bayatlayacak tutar da yoktur.
+   */
+  private async assertWritesRemaining(tx: Prisma.TransactionClient, tenantId: string, content: ExpenseSendContent, remaining: string): Promise<void> {
+    const template = content.templateId
+      ? await tx.messageTemplate.findFirst({ where: { id: content.templateId, tenantId }, select: { subject: true, body: true } }) : null;
+    if (!template) return;
+    const amount = Number(remaining).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const stale = ([[template.subject ?? '', content.subject], [template.body, content.body]] as const).some(([source, text]) =>
+      // Alanın aynı satırdaki sabit öneki ("Kalan Tutar: "); para simgesi döviz talebinde değiştirildiği için aranmaz.
+      [...source.matchAll(/([^{}\r\n]*)\{\{\s*(?:totalAmount|remainingAmount)\s*\}\}/g)].some(([, prefix]) =>
+        !new RegExp(`${literal(prefix.replace(/₺\s*$/, ''))}₺?\\s*(?<![\\d.,])${literal(amount)}(?!\\d)`).test(text)));
+    if (stale) throw new ConflictException(REMAINING_CHANGED);
+  }
+
+  /**
+   * Taşıyıcıdan ÖNCEKİ işlem (onay hazırlığı ya da son denetim). Süre / kilit nedeniyle tamamlanamazsa e-posta sunucusuna hiç
+   * bağlanılmamıştır: gönderilmediği KESİNDİR ve öyle bildirilir ("sunucu reddetti" ya da "belirsiz" denmez). Kendiliğinden yeniden
+   * denenmez, süre sınırı değişmez. Kural retleri (403 / 404 / 409) olduğu gibi geçer.
+   */
+  private async beforeTransport<T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    try {
+      return await this.prisma.$transaction(work);
+    } catch (error) {
+      const code = String((error as { code?: unknown } | null)?.code);
+      if (!TRANSIENT_DB_CODES.includes(code)) throw error;
+      this.logger.warn(`Masraf gönderimi öncesi denetim tamamlanamadı (${code})`);
+      throw new ConflictException({
+        code: 'EXPENSE_SEND_CHECK_INCOMPLETE',
+        message: 'E-posta gönderilmedi. Gönderim öncesi denetim zamanında tamamlanamadı; e-posta sunucusuna hiç bağlanılmadı. Lütfen tekrar deneyin.',
+      });
+    }
+  }
+
   /** Kapanan onayın izi: kayıt silinmez, verilmiş karar değişmez; ham niyet ve karar notu denetime yazılmaz. */
   private auditClosed(tx: Prisma.TransactionClient, row: OfficeApprovalRequest, userId: string, status: OfficeApprovalStatus, reason: 'RESUBMITTED' | 'CONTENT_CHANGED' | 'ALREADY_DELIVERED' | 'EXPENSE_CLOSED', successorId?: string) {
     return this.audit.logInTransaction(tx, {
@@ -326,11 +383,13 @@ export class ExpenseSendApprovalService {
   }
 
   async prepare(tenantId: string, userId: string, id: string, content: ExpenseSendContent, purpose: ExpenseSendPurpose = 'REQUEST') {
-    return this.prisma.$transaction(async tx => {
+    return this.beforeTransport(async tx => {
       const { request, intent: snapshotIntent, locked, legacyClosed } = await this.snapshot(tx, tenantId, userId, id, content);
       // F07 K10: hatırlatma onayı o hatırlatmanın sırasına bağlıdır; öncekinin onayı yenisini göndermez.
       const turn = purpose === 'REMINDER' ? await this.reminderTurn(tx, tenantId, request) : null;
-      const intent = turn ? { ...snapshotIntent, purpose, reminderSequence: turn.sequence } : snapshotIntent;
+      const reminderRemaining = turn ? await this.remainingOf(tx, tenantId, request) : null;
+      if (reminderRemaining) await this.assertWritesRemaining(tx, tenantId, content, reminderRemaining);
+      const intent = turn ? { ...snapshotIntent, purpose, reminderSequence: turn.sequence, reminderRemaining } : snapshotIntent;
       const contentKey = `expense-send:${id}:${intent.contentHash}`;
       const key = `${contentKey}:${intent.paymentAccountHash}${turn ? `:reminder:${turn.sequence}` : ''}`;
       const byKey = (idempotencyKey: string) => tx.officeApprovalRequest.findUnique({ where: { tenantId_idempotencyKey: { tenantId, idempotencyKey } } });
@@ -345,7 +404,10 @@ export class ExpenseSendApprovalService {
       const decidedBeforeClosed = previous?.status === 'APPROVED' && ['NOT_RUN', 'FAILED'].includes(previous.executionStatus)
         && !!sends?.closed.some(send => send.runningStartedAt && previous.decidedAt && send.runningStartedAt > previous.decidedAt);
       const closedSend = !!previous && !accepted && (isSendClosed(previous) || decidedBeforeClosed);
-      const resubmitted = closedSend ? CLOSED_SEND_NOTE : previous && RESUBMITTABLE_DECISIONS[previous.status];
+      // Onay başka bir kalana aitse aynı metin de yeniden onaya sunulur; yoksa son denetim onu hep reddederdi.
+      const remainingChanged = 'reminderRemaining' in intent && previous?.status === 'APPROVED' && ['NOT_RUN', 'FAILED'].includes(previous.executionStatus)
+        && approvedRemaining(previous) !== intent.reminderRemaining;
+      const resubmitted = closedSend ? CLOSED_SEND_NOTE : remainingChanged ? REMAINING_CHANGED_NOTE : previous && RESUBMITTABLE_DECISIONS[previous.status];
       let row = previous;
       if (!row || resubmitted) {
         row = await this.approval.createPendingRequestInTransaction({
@@ -382,10 +444,10 @@ export class ExpenseSendApprovalService {
 
   /** Re-check immediately before transport, using the exact recipient and payload transport will use. */
   async begin(tenantId: string, userId: string, context: ExpenseSendContext, content: ExpenseSendContent, recipient: string) {
-    return this.prisma.$transaction(async tx => {
+    return this.beforeTransport(async tx => {
       const snap = await this.snapshot(tx, tenantId, userId, context.expenseRequestId, content);
       const row = await tx.officeApprovalRequest.findFirst({ where: { id: context.approvalRequestId, tenantId, targetRef: context.expenseRequestId } });
-      if (!row || recipient !== snap.recipient) throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_STALE' });
+      if (!row || recipient !== snap.recipient) throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_STALE', message: APPROVAL_STALE_MESSAGE });
       await this.assertDecision(tx, tenantId, row, snap.intent, snap.request.createdById, snap.locked);
       if (row.idempotencyKey && await this.acceptedAfterClosure(tx, tenantId, context.expenseRequestId, row.idempotencyKey, row.id)) {
         throw new ConflictException({
@@ -397,6 +459,10 @@ export class ExpenseSendApprovalService {
         // Onaylı iki farklı hatırlatma yarışabilir: sınır taşıyıcıdan hemen önce, aynı kilit altında yeniden denetlenir.
         const { refusal } = await this.reminderTurn(tx, tenantId, snap.request, row.id);
         if (refusal) throw new ConflictException(refusal);
+        // Metinde onay anındaki kalan yazar; arada ödeme, ters kayıt, mahsup ya da iade işlendiyse eski tutar müvekkile gitmez.
+        if (approvedRemaining(row) !== await this.remainingOf(tx, tenantId, snap.request)) {
+          throw new ConflictException(REMAINING_CHANGED);
+        }
       } else if ((await this.uncertainSends(tx, tenantId, context.expenseRequestId, row.id)).unresolved) {
         throw new ConflictException(PREVIOUS_SEND_UNCERTAIN);
       }
@@ -404,7 +470,7 @@ export class ExpenseSendApprovalService {
         where: { id: row.id, status: 'APPROVED', executionStatus: { in: ['NOT_RUN', 'FAILED'] } },
         data: { executionStatus: 'RUNNING', runningStartedAt: new Date() },
       });
-      if (moved.count !== 1) throw new ConflictException({ code: 'EXPENSE_SEND_ALREADY_RUNNING' });
+      if (moved.count !== 1) throw new ConflictException({ code: 'EXPENSE_SEND_ALREADY_RUNNING', message: 'Bu e-postanın gönderimi zaten sürüyor; ikinci e-posta gönderilmedi.' });
       await this.audit.logInTransaction(tx, { tenantId, userId, action: 'OFFICE_APPROVAL_EXECUTION_STARTED', entityType: 'OFFICE_APPROVAL', entityId: row.id, metadata: { payloadHash: row.payloadHash } });
     });
   }

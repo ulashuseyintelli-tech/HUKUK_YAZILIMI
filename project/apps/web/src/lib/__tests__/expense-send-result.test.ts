@@ -50,4 +50,12 @@ describe("interpretExpenseSendResponse", () => {
     expect(state.message).toContain("bilinmiyor");
     expect(state.kind === "error" && state.retryable).toBe(true);
   });
+
+  it.each([
+    ["EXPENSE_SEND_CHECK_INCOMPLETE", "E-posta gönderilmedi. Lütfen tekrar deneyin.", true],
+    ["EXPENSE_SEND_LIFECYCLE_DENIED", "E-posta gönderilmedi. Masraf talebi ödenmiş.", false],
+  ])("409 %s: sunucunun metni gösterilir; yalnız tamamlanamayan ön denetim yeniden denenebilir", (code, message, retryable) => {
+    const error = Object.assign(new Error("409"), { status: 409, body: { code, message } });
+    expect(expenseSendRequestFailed(error)).toEqual({ kind: "not-sent", message, requiredInfo: [], retryable });
+  });
 });
