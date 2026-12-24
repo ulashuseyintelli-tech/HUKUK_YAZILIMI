@@ -1,6 +1,7 @@
 // OFFICE-AUTH-P01: parola değişince eski JWT'lerin tokenVersion karşılaştırmasıyla
 // reddedilmesi (session revocation foundation) + generateToken payload'ına tokenVersion eklenmesi.
 import { UnauthorizedException } from "@nestjs/common";
+import * as bcrypt from "bcrypt";
 import { AuthService } from "../auth.service";
 
 function makeSvc(findUniqueImpl: (args: any) => any) {
@@ -65,8 +66,7 @@ describe("AuthService — OFFICE-AUTH-P01 tokenVersion revocation", () => {
     prisma.user.findFirst.mockImplementation((args: any) =>
       args.where.tenant?.slug === "tenant-one" ? { ...ACTIVE_USER(3), passwordHash: "$2b$10$abcxyzabcxyzabcxyzabcuFqzWK8j8y8y8y8y8y8y8y8y8y8y8y8y" } : null
     );
-    const bcrypt = require("bcrypt");
-    jest.spyOn(bcrypt, "compare").mockResolvedValue(true);
+    jest.spyOn(bcrypt, "compare").mockResolvedValue(true as never);
     await svc.login({ email: "a@x.com", password: "whatever", tenantSlug: "tenant-one" } as any);
     expect(jwt.sign).toHaveBeenCalledWith(
       expect.objectContaining({ sub: "u1", tokenVersion: 3 })

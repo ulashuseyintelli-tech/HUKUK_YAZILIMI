@@ -247,9 +247,20 @@ export class ESignService {
     }
   }
 
+  /**
+   * İşlem numarası istekten gelir; sağlayıcı adresinde tek bir yol parçası olarak kalır
+   * (gizli başlıklar sağlayıcının başka bir ucuna gönderilemez).
+   */
+  private transactionPathSegment(transactionId: string): string {
+    if (transactionId === '.' || transactionId === '..') {
+      throw new BadRequestException('Geçersiz işlem numarası');
+    }
+    return encodeURIComponent(transactionId);
+  }
+
   private async checkStatusEGuven(transactionId: string): Promise<ESignStatus> {
     try {
-      const response = await fetchWithTimeout(`${this.apiUrl}/status/${transactionId}`, {
+      const response = await fetchWithTimeout(`${this.apiUrl}/status/${this.transactionPathSegment(transactionId)}`, {
         headers: {
           'X-API-Key': this.apiKey,
           'X-API-Secret': this.apiSecret,
@@ -347,7 +358,7 @@ export class ESignService {
 
   private async checkStatusTurkcell(transactionId: string): Promise<ESignStatus> {
     try {
-      const response = await fetchWithTimeout(`${this.apiUrl}/mobilimza/status/${transactionId}`, {
+      const response = await fetchWithTimeout(`${this.apiUrl}/mobilimza/status/${this.transactionPathSegment(transactionId)}`, {
         headers: {
           'Authorization': `Bearer ${this.apiKey}`,
         },
@@ -461,7 +472,7 @@ export class ESignService {
 
   private async checkStatusETugra(transactionId: string): Promise<ESignStatus> {
     try {
-      const response = await fetchWithTimeout(`${this.apiUrl}/api/durum/${transactionId}`, {
+      const response = await fetchWithTimeout(`${this.apiUrl}/api/durum/${this.transactionPathSegment(transactionId)}`, {
         headers: {
           'X-Auth-Token': this.apiKey,
         },
