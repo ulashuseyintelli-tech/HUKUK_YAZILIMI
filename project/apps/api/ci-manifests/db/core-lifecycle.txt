@@ -476,6 +476,8 @@ src/modules/debtor/__tests__/debtor-case-write-scope.http.db-gated.integration.s
 src/modules/debtor/__tests__/address-registry-verification-no-fake-success.http.db-gated.integration.spec.ts
 # FINAL R04 §3: adres dogrulamasi, hukuki uygunluk (belirlenmedi dahil), kurum yaniti ve UYAP sorgusu yenileme kurallari - gercek HTTP + disposable PostgreSQL.
 src/modules/debtor/__tests__/address-rules-r04.http.db-gated.integration.spec.ts
+# FINAL R04 ADR-3 ikinci tur: adres kökeni kalıcı, seçim kaynağı ayrı, silinen adres geçmişi, çıktı uyarısı - gercek HTTP + disposable PostgreSQL.
+src/modules/debtor/__tests__/address-selection-origin-r04.http.db-gated.integration.spec.ts
 # FINAL R03 2-C (Y-30): kullanicinin yazdigi kaynak etiketi adresi dogrulamaz; duzenleme dogrulama durumunu degistirmez
 src/modules/debtor/__tests__/address-source-no-derived-verification.http.db-gated.integration.spec.ts
 # F02 P3-D3b-1 (owner 08.11.2026): dosya kayitlarinin dosya kimlikli okuma yollari (teminat/cek-senet/ilam/kira, 8 GET) - gercek HTTP + disposable PostgreSQL.
@@ -490,6 +492,8 @@ src/modules/case/__tests__/case-view-scope-d2b-artifacts.http.db-gated.integrati
 src/modules/tebligat/__tests__/tebligat-case-view-scope.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): tebligat yazim uclari dosya kapsami ister (olusturma + 7 nesne ucu); kapsam disi 404 + satir yazilmaz - gercek HTTP + disposable PostgreSQL.
 src/modules/tebligat/__tests__/tebligat-case-write-scope.http.db-gated.integration.spec.ts
+# FINAL R04 ADR-3: kayitli "TK 21/2 uygulanamaz" karari varken rejim ve tarih yazilmaz, sonuc incelemeye duser - disposable PostgreSQL.
+src/modules/tebligat/__tests__/tk21-2-decision-r04.db-gated.integration.spec.ts
 # F02 P3 Bulgu 3 (09.11.2026): web'in kullandigi dosyaya bagli borclu okumalari (liste / detay / tebligat gecmisi / aktif surec ozeti, 4 GET) - gercek HTTP + disposable PostgreSQL.
 src/modules/debtor/__tests__/debtor-case-view-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S8 / S9 (owner 09.11.2026): alternatif belge yolu (related-lawsuits karsiliksiz cek, 3 GET) + ihtiyati haciz okumalari (3 GET) - gercek HTTP + disposable PostgreSQL.
