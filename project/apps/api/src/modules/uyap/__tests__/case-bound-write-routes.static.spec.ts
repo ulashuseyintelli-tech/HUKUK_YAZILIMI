@@ -329,7 +329,7 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["DELETE /debtors/:id/addresses/:addressId", "KAPILI", ""],
     ["POST /debtors/:id/addresses/:addressId/set-primary", "KAPILI", ""],
     ["POST /debtors", "DOSYA_DISI", "yeni borçlu büro ana kaydıdır; dosya açma sihirbazı onu dosyadan önce oluşturur"],
-    ["POST /debtors/check-duplicate", "DOSYA_DISI", "mükerrer borçlu araması; yalnız okur, dosyaya yazmaz"],
+    ["POST /debtors/check-duplicate", "DOSYA_DISI", "mükerrer borçlu araması; yalnız okur, dosyaya yazmaz (görünmeyen kaydın ayrıntısı verilmez, 8-A)"],
   ],
   "debtor/case-debtor.controller.ts": [
     ["POST /cases/:caseId/debtors", "KAPILI", ""],
@@ -357,7 +357,6 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /debtors/:debtorId/communications/call", "KAPILI", ""],
   ],
   "debtor/address.controller.ts": [
-    ["POST /debtors/:debtorId/addresses", "KAPILI", ""],
     ["PUT /addresses/:addressId", "KAPILI", ""],
     ["DELETE /addresses/:addressId", "KAPILI", ""],
     ["POST /addresses/:addressId/risk-flags", "KAPILI", ""],

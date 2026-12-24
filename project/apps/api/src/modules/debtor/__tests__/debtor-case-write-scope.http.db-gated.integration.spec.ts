@@ -251,7 +251,11 @@ describeDb("K-EK-09 — borçlu yazım uçları dosya görünüm kapsamı (gerç
       expect((await http.post(w.u.nobody, "/debtors/check-duplicate", { type: "COMPANY", vkn: "1234567890" })).status).toBe(201);
       // Yalnız görünmeyen dosyanın borçlusu: kart kapalı; aktör onu KENDİ dosyasına ekleyince açılır.
       expect((await note(w.u.link, hidden.debtor)).body.message).toBe("Borçlu bulunamadı");
-      expect((await http.post(w.u.link, `/cases/${visible.caseId}/debtors`, { debtorId: hidden.debtor })).status).toBe(201);
+      // FINAL R04 8-A (owner 24.12.2026): yalnız kaydın kimliğini (id) bilmek bağlamaya yetmez; borçlunun kimlik numarası gerekir.
+      const bind = (extra: object) => http.post(w.u.link, `/cases/${visible.caseId}/debtors`, { debtorId: hidden.debtor, ...extra });
+      expect((await bind({})).body.message).toBe("Borçlu bulunamadı");
+      const { identityNo } = await db.debtor.update({ where: { id: hidden.debtor }, data: { identityNo: "SENTETIK-KIMLIK-1" } });
+      expect((await bind({ identityNo })).status).toBe(201);
       expect((await note(w.u.link, hidden.debtor)).status).toBe(200);
     });
 

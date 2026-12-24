@@ -15,7 +15,7 @@ import {
   CreateDebtorDto,
   UpdateDebtorDto,
   CheckDuplicateDto,
-  CreateDebtorAddressDto,
+  AddDebtorAddressDto,
   UpdateDebtorAddressDto,
   CreateDebtorIntelligenceDto,
 } from "./dto/debtor.dto";
@@ -34,7 +34,7 @@ import { DebtorCaseViewScoped } from "./debtor-case-view-scope.guard";
 //   - `case/:caseId`, `case/:caseId/:caseDebtorId`, `case/:caseId/:caseDebtorId/service/history` → yoldaki dosya kiracı + kapsamla doğrulanır
 //     (CaseViewScopeGuard). Dosya borçlusu servis sorgusunda `id + caseId + case.tenantId` ile o dosyaya bağlıdır: başka dosyanın borçlusu 404.
 //   - `case-debtors/:caseDebtorId/active-process-summary` → dosya CaseDebtor satırından (aktör kiracısında) çözülür (CaseObjectViewScopeGuard).
-//   Genel borçlu platformunun OKUMALARI (`GET /debtors`, `:id`, `statistics`) bu kapıya BAĞLANMADI (kapsam dışı).
+// FINAL R04 8-A (owner 24.12.2026): borçlu listesi, sayaçları, mükerrer denetimi servis süzgeciyle; borçlu kimlikli okumalar DebtorCaseViewScopeGuard ile kapsamdadır.
 // K-EK-09 (owner 23.12.2026): YAZIM uçları dosya kapsamı ister. Dosya yolda ise dosyanın kendisi; borçlu ana kaydı ve adresinde borçlunun görünen en az bir
 //   dosyası (DebtorCaseViewScopeGuard); çapraz dosya bildiriminde bildirimin dosyası. Kapısız iki uç büro ana kaydıdır: `POST /debtors`, `check-duplicate`.
 // F02-D-2 dilim 5 (owner ek talimatı 30.10.2026): VIEWER borçlu / adres / istihbarat / tebligat durumu / çapraz dosya bildirimi YAZAMAZ (13 yazma); `check-duplicate` saf arama → açık. Kapalı kural OWN-13 §51 / AK-1a / B4-B6 `ViewerWriteDenyGuard`; okuma uçları DEĞİŞMEZ.
@@ -62,12 +62,14 @@ export class DebtorController {
   getDebtorsForCase(
     @CurrentUser("tenantId") tenantId: string,
     @Param("caseId") caseId: string,
-    @Query("includePassive") includePassive?: string
+    @Query("includePassive") includePassive?: string,
+    @CurrentUser("id") actorUserId?: string // sonda: mevcut konumsal çağrılar değişmez
   ) {
     return this.debtorService.getDebtorsForCase(
       tenantId,
       caseId,
-      includePassive === "true"
+      includePassive === "true",
+      actorUserId
     );
   }
 
@@ -163,7 +165,8 @@ export class DebtorController {
     @Query("riskLevel") riskLevel?: string,
     @Query("city") city?: string,
     @Query("sortBy") sortBy?: string,
-    @Query("sortOrder") sortOrder?: string
+    @Query("sortOrder") sortOrder?: string,
+    @CurrentUser("id") actorUserId?: string // sonda: mevcut konumsal çağrılar değişmez
   ) {
     return this.debtorService.findAll(tenantId, {
       page: page ? parseInt(page) : undefined,
@@ -174,12 +177,12 @@ export class DebtorController {
       city,
       sortBy,
       sortOrder,
-    });
+    }, actorUserId);
   }
 
   @Get("statistics")
-  getStatistics(@CurrentUser("tenantId") tenantId: string) {
-    return this.debtorService.getStatistics(tenantId);
+  getStatistics(@CurrentUser("tenantId") tenantId: string, @CurrentUser("id") actorUserId?: string) {
+    return this.debtorService.getStatistics(tenantId, actorUserId);
   }
 
   /// <remarks>
@@ -251,7 +254,8 @@ export class DebtorController {
     return this.taskLink.createTaskForNotification(tenantId, notificationId, recipientUserId);
   }
 
-  /** F02 P3 tarama S4: borçlu kartı büro geneli ana kayıttır; gömülü dosya ayrıntıları yalnız aktöre görünen dosyalardan gelir. */
+  /** Gömülü dosya ayrıntıları yalnız aktöre görünen dosyalardan gelir (F02 P3 tarama S4). */
+  @DebtorCaseViewScoped("id") // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Get(":id")
   findOne(@CurrentUser("tenantId") tenantId: string, @Param("id") id: string, @CurrentUser("id") actorUserId?: string) {
     return this.debtorService.findOneForActor(tenantId, id, actorUserId);
@@ -294,9 +298,10 @@ export class DebtorController {
   @Post("check-duplicate")
   checkDuplicate(
     @CurrentUser("tenantId") tenantId: string,
-    @Body() dto: CheckDuplicateDto
+    @Body() dto: CheckDuplicateDto,
+    @CurrentUser("id") actorUserId?: string
   ) {
-    return this.debtorService.checkDuplicate(tenantId, dto);
+    return this.debtorService.checkDuplicate(tenantId, dto, actorUserId);
   }
 
   // ==================== ADDRESS MANAGEMENT ====================
@@ -321,7 +326,7 @@ export class DebtorController {
   addAddress(
     @CurrentUser("tenantId") tenantId: string,
     @Param("id") debtorId: string,
-    @Body() dto: CreateDebtorAddressDto
+    @Body() dto: AddDebtorAddressDto
   ) {
     return this.debtorService.addAddress(tenantId, debtorId, dto);
   }
@@ -345,6 +350,7 @@ export class DebtorController {
   ///   paylaşılan Debtor.id'nin başka aktif dosyada yakın zamanda güncellenip güncellenmediğini
   ///   kontrol eder; DBND-D6A-1 pull/MVP, push bildirim DEĞİL)
   /// </remarks>
+  @DebtorCaseViewScoped("id") // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Get(":id/cross-file-alerts")
   getCrossFileAlerts(
     @CurrentUser("tenantId") tenantId: string,
@@ -352,7 +358,7 @@ export class DebtorController {
     @Query("excludeCaseId") excludeCaseId?: string,
     @CurrentUser("id") actorUserId?: string
   ) {
-    // F02 P3 tarama S4: görünmeyen dosyalar için yalnız sayı döner (kimlik / dosya no / sorumlu verilmez).
+    // FINAL R04 8-A: uyarı yalnız görünen dosyalara dayanır; görünmeyen dosyanın varlığı ve sayısı söylenmez.
     return this.debtorService.getCrossFileDebtorAlerts(tenantId, debtorId, excludeCaseId, actorUserId);
   }
 

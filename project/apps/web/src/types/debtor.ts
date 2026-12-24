@@ -185,6 +185,8 @@ export interface EstateHeir {
 export interface CaseDebtor {
   id?: string;
   debtorId: string;
+  /** Yalnız görünüm kapsamı dışındaki kayıtlı borçluda (`debtorId` = `kimlik-ref:…`): sunucunun kaydı bulduğu kimlik numarası (FINAL R04 8-A). */
+  identityNo?: string;
   debtor?: Debtor;
   role: DebtorRole;
   // K3-L Faz 2b: aval verenin LEHİNE aval verdiği dosya borçlusu (Debtor.id); yalnız rol AVAL iken

@@ -18,8 +18,9 @@ import { DebtorController } from "../debtor.controller";
  * F02 P3 Bulgu 3 (09.11.2026) — FAIL-CLOSED rota envanteri. DebtorController'daki her GET tam olarak bir sınıfa düşer:
  *  - dosya kimliği yolda → CaseViewScopeGuard (`caseId`);
  *  - kendi kimliğiyle okunan dosya borçlusu → CaseObjectViewScopeGuard (`caseDebtor`, parametre yolda);
- *  - genel borçlu platformu (borçlu kişi / liste / istatistik) → dekoratörsüz, bilinçli kapsam dışı; aktörün kendi bildirim listesi ve borçlu kartı
- *    dekoratörsüzdür, satırları handler / servis içinde görünür dosyalarla süzülür (`cross-case-notifications` K-EK-09 ile).
+ *  - borçlu kimliğiyle okunan kart ve çapraz dosya uyarısı → DebtorCaseViewScopeGuard (FINAL R04 8-A, owner 24.12.2026; önceki beklenti kapısızdı);
+ *  - liste, istatistik ve aktörün kendi bildirim listesi → dekoratörsüz; satırları servis içinde görünür dosyalarla süzülür (8-A / K-EK-09).
+ *    Süzgecin davranışı debtor-office-list-case-view-scope HTTP testindedir.
  * Yeni bir uç eklenirse envanter kırılır. K-EK-09 (owner 23.12.2026): YAZIM uçları da dosya kapsamı ister; kapısız iki uç büro ana kaydıdır
  * (`POST /debtors`, `check-duplicate`). İşlem yetkileri ayrıca sürer.
  * Web bağı: web istemcisinin GERÇEKTEN çağırdığı dosyaya bağlı borçlu okuma yolları kaynaktan okunur ve kapılı uçlara eşlenir.
@@ -53,7 +54,8 @@ const ALL = routes();
 const byKey = Object.fromEntries(ALL.map((r) => [r.key, r]));
 const CASE_SCOPED = ["GET debtors/case/:caseId", "GET debtors/case/:caseId/:caseDebtorId", "GET debtors/case/:caseId/:caseDebtorId/service/history"];
 const OBJECT_SCOPED = "GET debtors/case-debtors/:caseDebtorId/active-process-summary";
-const OUT_OF_SCOPE = ["GET debtors", "GET debtors/statistics", "GET debtors/cross-case-notifications", "GET debtors/:id", "GET debtors/:id/cross-file-alerts"];
+const DEBTOR_SCOPED = ["GET debtors/:id", "GET debtors/:id/cross-file-alerts"];
+const ROW_FILTERED = ["GET debtors", "GET debtors/statistics", "GET debtors/cross-case-notifications"];
 const WEB = resolve(__dirname, "../../../../../web/src");
 const web = (rel: string) => readFileSync(resolve(WEB, rel), "utf8");
 
@@ -83,10 +85,11 @@ describe("F02 P3 Bulgu 3 — dosyaya bağlı borçlu okuma rota envanteri (fail-
     expect(CASE_OBJECT_NOT_FOUND.caseDebtor).toBe("Dosya bulunamadı");
   });
 
-  it("her GET sınıflandırılmış: kapılı 4 + bilinçli kapsam dışı (genel borçlu platformu) 5", () => {
+  it("her GET sınıflandırılmış: dosya kapılı 4 + borçlu kapılı 2 + servis süzgeçli 3", () => {
     const gets = ALL.filter((r) => r.method === "GET").map((r) => r.key).sort();
-    expect(gets).toEqual([...CASE_SCOPED, OBJECT_SCOPED, ...OUT_OF_SCOPE].sort());
-    for (const k of OUT_OF_SCOPE) expect([k, byKey[k]?.scopeParam, byKey[k]?.object]).toEqual([k, undefined, undefined]);
+    expect(gets).toEqual([...CASE_SCOPED, OBJECT_SCOPED, ...DEBTOR_SCOPED, ...ROW_FILTERED].sort());
+    for (const k of DEBTOR_SCOPED) expect([k, byKey[k]?.debtor, byKey[k]?.guards]).toEqual([k, { record: "debtor", param: "id" }, [DebtorCaseViewScopeGuard]]);
+    for (const k of ROW_FILTERED) expect([k, byKey[k]?.guards]).toEqual([k, []]);
   });
 
   it("K-EK-09: her yazım ucu dosya kapsamı ister (yoldaki dosya / bildirimin dosyası / borçlunun görünen bir dosyası + verilmişse gövdedeki dosya); kapısız iki uç büro ana kaydı", () => {

@@ -3,7 +3,7 @@
  * Gerçek HTTP hattı + PostgreSQL + yerel sahte SMTP. Bütün kayıtlar sentetiktir.
  */
 import { Logger } from '@nestjs/common';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { mailBody } from '../../notification/__tests__/scripted-smtp-server.fixture';
 import { startExpenseEmailWorld, type ExpenseEmailOffice, type ExpenseEmailWorld } from './expense-email-office.fixture';
@@ -320,9 +320,9 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
       const content = (body: string) => ({ clientId: office.clientId, caseId: office.caseId, subject: 'Sentetik hatırlatma', body });
       const contexts = [];
       for (const body of ['Birinci metin', 'İkinci metin']) {
-        const asked = await world.gate.prepare(office.tenantId, office.requesterId, id, content(body), 'REMINDER');
+        const asked = await world.gate.prepare(office.tenantId, office.requesterId, id, content(body), 'REMINDER', new Prisma.Decimal(1000));
         await world.approve(office, (asked as { outcome: { approvalRequestId: string } }).outcome.approvalRequestId);
-        const allowed = await world.gate.prepare(office.tenantId, office.requesterId, id, content(body), 'REMINDER');
+        const allowed = await world.gate.prepare(office.tenantId, office.requesterId, id, content(body), 'REMINDER', new Prisma.Decimal(1000));
         contexts.push({ body, context: (allowed as { context: { expenseRequestId: string; approvalRequestId: string } }).context });
       }
       const outcomes = await Promise.allSettled(contexts.map(({ body, context }) =>

@@ -16,6 +16,7 @@ import {
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CaseViewScoped, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { DebtorCaseViewScoped } from '../debtor/debtor-case-view-scope.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { AddressDiscoveryService } from './address-discovery.service';
 import { ClientInfoRequestService } from './client-info-request.service';
@@ -170,6 +171,7 @@ export class AddressDiscoveryController {
   /**
    * Aynı borçluyu diğer dosyalarda bul
    */
+  @DebtorCaseViewScoped('debtorId') // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Get('cross-file/:debtorId')
   async findSameDebtor(
     @Request() req: any,
@@ -185,6 +187,7 @@ export class AddressDiscoveryController {
   /**
    * Diğer dosyalardaki adresleri getir
    */
+  @DebtorCaseViewScoped('debtorId') // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Get('cross-file/:debtorId/addresses')
   async getCrossFileAddresses(
     @Request() req: any,
@@ -218,6 +221,7 @@ export class AddressDiscoveryController {
   /**
    * Cross-file adres sayısını getir
    */
+  @DebtorCaseViewScoped('debtorId') // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Get('cross-file/:debtorId/count')
   async getCrossFileAddressCount(
     @Request() req: any,

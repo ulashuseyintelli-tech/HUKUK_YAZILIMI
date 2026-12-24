@@ -361,6 +361,14 @@ dbDescribe('F07 PR-7 — şablon ikinci yazım yolu ve ekstre resend kapısı (H
       });
     });
 
+    it('hatırlatma metninin kalanı istemciden kabul edilmez: tanınmayan alan 400, kayıt ve gönderim yok', async () => {
+      const before = await sideEffects();
+      const forged = await resend({ ...base(), renderedRemaining: '1.00' });
+      expect(forged.status).toBe(400);
+      expect(JSON.stringify(forged.body)).toContain('renderedRemaining');
+      expect(await sideEffects()).toEqual(before);
+    });
+
     it('denetim: masraf reddi değişmedi (EXPENSE_SEND_DOMAIN_REQUIRED) ve ekstre reddinden önce gelir', async () => {
       const before = await sideEffects();
       const plain = await resend({ ...base(), templateCode: 'EXPENSE_REQUEST' });

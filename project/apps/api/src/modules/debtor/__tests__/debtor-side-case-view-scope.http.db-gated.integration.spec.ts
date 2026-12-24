@@ -297,9 +297,16 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
     const seen = (actor: string): string[] =>
       actor === w.u.allow ? [...SHARED_CASES] : actor === w.u.link ? ["c4"] : actor === w.u.resp ? ["c1"] : [];
     const actorsUnderTest = () => [w.u.link, w.u.resp, w.u.nobody, w.u.allow];
+    /** FINAL R04 8-A (owner 24.12.2026): hiçbir dosyası görünmeyen borçlu, borçlu kimlikli okumalarda var olmayan borçludur (eski beklenti: kart görünür, satırlar boş). */
+    const expectDebtorHidden = async (actor: string, ...paths: string[]) => {
+      for (const path of paths) expectHiddenResponse(await http.get(actor, path), DEBTOR_NOT_FOUND, [mark("ORTAK", "borclu")]);
+    };
+    const DEBTOR_NOT_FOUND = { statusCode: 404, message: "Borçlu bulunamadı", error: "Not Found" };
+    const ADDRESS_NOT_FOUND = { statusCode: 404, message: "Adres bulunamadı", error: "Not Found" };
 
-    it("GET debtors/:id — borçlu kartı görünür kalır; dosya borçlusu satırları ve dosyalı iletişimler yalnız görünen dosyalardan", async () => {
+    it("GET debtors/:id — görünen dosyası olmayana 404; kartta dosya borçlusu satırları ve dosyalı iletişimler yalnız görünen dosyalardan", async () => {
       for (const actor of actorsUnderTest()) {
+        if (!seen(actor).length) { await expectDebtorHidden(actor, `/debtors/${shared.debtor}`); continue; }
         const res = await http.get(actor, `/debtors/${shared.debtor}`);
         expect([res.status, res.body.name]).toEqual([200, mark("ORTAK", "borclu")]);
         expect((res.body.caseDebtors as Array<{ case: { fileNumber: string } }>).map((x) => x.case.fileNumber).sort()).toEqual(seen(actor).map((k) => w.fileNo(k as K)).sort());
@@ -311,14 +318,14 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
       }
     });
 
-    it("GET debtors/:id/cross-file-alerts — görünmeyen dosyalar için yalnız sayı; kimlik, dosya no, sorumlu ve kaynak dosya verilmez", async () => {
+    it("GET debtors/:id/cross-file-alerts — uyarı yalnız görünen dosyalara dayanır; görünmeyen dosyanın varlığı, sayısı ve değişikliği söylenmez (8-A)", async () => {
       const call = (actor: string) => http.get(actor, `/debtors/${shared.debtor}/cross-file-alerts?excludeCaseId=${w.c.c4}`);
       const link = await call(w.u.link); // c4'ü görür; c1 ve c6 gizli
-      expect([link.status, link.body.hasAlert, link.body.otherActiveCases, link.body.hiddenOtherActiveCaseCount, link.body.sourceCaseId]).toEqual([200, true, [], 2, null]);
+      expect([link.status, link.body]).toEqual([200, { hasAlert: false, lastChangedAt: null, categories: [], sourceCaseId: null, otherActiveCases: [] }]);
       for (const k of ["c1", "c6"] as const) for (const leak of [w.c[k], w.fileNo(k)]) expect(text(link)).not.toContain(leak);
       expect(text(link)).not.toContain("Av P3"); // sorumlu adı
       const resp = await call(w.u.resp); // c1'i görür
-      expect([(resp.body.otherActiveCases as Array<{ caseId: string }>).map((x) => x.caseId), resp.body.hiddenOtherActiveCaseCount, resp.body.sourceCaseId]).toEqual([[w.c.c1], 1, null]);
+      expect([(resp.body.otherActiveCases as Array<{ caseId: string }>).map((x) => x.caseId), "hiddenOtherActiveCaseCount" in resp.body, resp.body.sourceCaseId]).toEqual([[w.c.c1], false, null]);
       const allow = await call(w.u.allow); // büro geneli izin: süzme yok, alan eklenmez
       expect([(allow.body.otherActiveCases as Array<{ caseId: string }>).map((x) => x.caseId).sort(), "hiddenOtherActiveCaseCount" in allow.body, allow.body.sourceCaseId]).toEqual([
         [w.c.c1, w.c.c6].sort(),
@@ -333,6 +340,11 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
       const DEBTOR_CASES: ACaseKey[][] = [["c4"], ["c6"], ["c6", "c5"]];
       for (const [label, actor, visible] of w.visibility) {
         const sees = (k: ACaseKey) => (visible as ACaseKey[]).includes(k);
+        if (!SHARED_CASES.some((k) => sees(k as ACaseKey))) {
+          const base = `/address-discovery/cross-file/${shared.debtor}`;
+          await expectDebtorHidden(actor, base, `${base}/addresses?currentCaseId=${w.c.c1}`, `${base}/count?currentCaseId=${w.c.c1}`);
+          continue;
+        }
         const matches = await http.get(actor, `/address-discovery/cross-file/${shared.debtor}`);
         expect([label, matches.status, (matches.body as Array<{ caseId: string }>).map((x) => x.caseId).sort()]).toEqual([label, 200, MATCH_CASES.filter(sees).map((k) => w.c[k]).sort()]);
         const addresses = await http.get(actor, `/address-discovery/cross-file/${shared.debtor}/addresses?currentCaseId=${w.c.c1}`);
@@ -343,8 +355,10 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
         expect([label, count.body]).toEqual([label, { count: from.length }]);
         for (const k of A_CASE_KEYS.filter((x) => !sees(x))) for (const res of [matches, addresses]) for (const leak of [w.fileNo(k), w.c[k]]) expect([label, k, text(res).includes(leak)]).toEqual([label, k, false]);
       }
-      // staff yalnız c5'i görür: iki dosyadaki eşleşen borçlunun adresi görünür dosyadan (c5) gelir, gizli c6'dan değil.
+      // staff yalnız c5'i görür (ortak borçlu bu ölçüm için c5'e de bağlanır): iki dosyadaki eşleşen borçlunun adresi görünür dosyadan (c5) gelir, gizli c6'dan değil.
+      const viaC5 = await db.caseDebtor.create({ data: { caseId: w.c.c5, debtorId: shared.debtor } as never });
       const staff = await http.get(w.u.staff, `/address-discovery/cross-file/${shared.debtor}/addresses?currentCaseId=${w.c.c1}`);
+      await db.caseDebtor.delete({ where: { id: viaC5.id } });
       expect((staff.body as Array<{ fromCaseId: string; fromCaseFileNumber: string }>).map((x) => [x.fromCaseId, x.fromCaseFileNumber])).toEqual([[w.c.c5, w.fileNo("c5")]]);
     });
 
@@ -360,8 +374,11 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
 
     it("GET address-tasks/debtor/:debtorId ve address-tasks/overdue — yalnız görünen dosyaların adres görevleri", async () => {
       for (const actor of actorsUnderTest()) {
-        const byDebtor = await http.get(actor, `/address-tasks/debtor/${shared.debtor}`);
-        expect((byDebtor.body.tasks as Array<{ caseId: string }>).map((x) => x.caseId).sort()).toEqual(seen(actor).map((k) => w.c[k as K]).sort());
+        if (!seen(actor).length) await expectDebtorHidden(actor, `/address-tasks/debtor/${shared.debtor}`);
+        else {
+          const byDebtor = await http.get(actor, `/address-tasks/debtor/${shared.debtor}`);
+          expect((byDebtor.body.tasks as Array<{ caseId: string }>).map((x) => x.caseId).sort()).toEqual(seen(actor).map((k) => w.c[k as K]).sort());
+        }
         const overdue = await http.get(actor, "/address-tasks/overdue");
         const overdueCases = new Set((overdue.body.tasks as Array<{ caseId: string }>).map((x) => x.caseId));
         const visibleA = actor === w.u.allow ? [...A_CASE_KEYS] : (seen(actor) as ACaseKey[]);
@@ -371,6 +388,11 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
 
     it("GET addresses/:addressId/history ve debtors/:debtorId/notification-chain — tebligat denemeleri yalnız görünen dosyalardan", async () => {
       for (const actor of actorsUnderTest()) {
+        if (!seen(actor).length) {
+          expectHiddenResponse(await http.get(actor, `/addresses/${shared.addr}/history`), ADDRESS_NOT_FOUND, []);
+          await expectDebtorHidden(actor, `/debtors/${shared.debtor}/notification-chain`);
+          continue;
+        }
         const history = await http.get(actor, `/addresses/${shared.addr}/history`);
         expect([history.status, (history.body as unknown[]).length]).toEqual([200, seen(actor).length]);
         for (const k of SHARED_CASES) expect([actor, k, has(history, "ORTAK-GECMIS", k)]).toEqual([actor, k, seen(actor).includes(k)]);
@@ -395,17 +417,22 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
       const row = (rows: Array<{ id: string }>, id: string) => rows.find((r) => r.id === id) as never as { lastNotificationResult?: object; stats?: object };
       for (const actor of actorsUnderTest()) {
         const visible = seen(actor) as Array<keyof typeof attempt>;
-        const last = visible.length ? attempt[visible[visible.length - 1]] : undefined;
+        if (!visible.length) {
+          await expectDebtorHidden(actor, `/debtors/${debtorId}/addresses`, `/debtors/${debtorId}/addresses/sorted`, `/debtors/${debtorId}/notification-chain`);
+          expectHiddenResponse(await http.get(actor, `/addresses/${main}/stats`), ADDRESS_NOT_FOUND, []);
+          continue;
+        }
+        const last = attempt[visible[visible.length - 1]];
         const spareLast = visible.includes("c6") ? attempt.c6 : undefined;
         const count = (status: string) => visible.filter((k) => attempt[k].status === status).length;
-        const successRate = visible.length ? Math.round((count("DELIVERED") / visible.length) * 100) : 0;
+        const successRate = Math.round((count("DELIVERED") / visible.length) * 100);
 
         const list = await http.get(actor, `/debtors/${debtorId}/addresses`);
         expect([actor, list.status, row(list.body, main).lastNotificationResult, row(list.body, spare).lastNotificationResult]).toEqual([actor, 200, last, spareLast]);
         const sorted = await http.get(actor, `/debtors/${debtorId}/addresses/sorted`);
-        expect([actor, sorted.status, row(sorted.body, main).lastNotificationResult, row(sorted.body, main).stats]).toEqual([actor, 200, last, { totalAttempts: visible.length, successRate, lastResult: last?.status }]);
+        expect([actor, sorted.status, row(sorted.body, main).lastNotificationResult, row(sorted.body, main).stats]).toEqual([actor, 200, last, { totalAttempts: visible.length, successRate, lastResult: last.status }]);
         const stats = await http.get(actor, `/addresses/${main}/stats`);
-        expect([actor, stats.status, stats.body]).toEqual([actor, 200, { totalAttempts: visible.length, successCount: count("DELIVERED"), failureCount: count("RETURNED"), successRate, lastAttemptDate: last?.date, lastResult: last?.status }]);
+        expect([actor, stats.status, stats.body]).toEqual([actor, 200, { totalAttempts: visible.length, successCount: count("DELIVERED"), failureCount: count("RETURNED"), successRate, lastAttemptDate: last.date, lastResult: last.status }]);
         const chain = await http.get(actor, `/debtors/${debtorId}/notification-chain`);
         const inChain = (chain.body.addresses as Array<{ address: { id: string; lastNotificationResult?: object }; attemptCount: number }>).find((a) => a.address.id === main);
         expect([actor, chain.status, inChain?.attemptCount, inChain?.address.lastNotificationResult]).toEqual([actor, 200, visible.length, last]);
@@ -419,6 +446,7 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
 
     it("GET debtors/:debtorId/communications — dosyalı kayıtlar süzülür, dosyasız kayıt kalır; sayım aynı süzgeçle; caseId süzgeci doğrulanır", async () => {
       for (const actor of actorsUnderTest()) {
+        if (!seen(actor).length) { await expectDebtorHidden(actor, `/debtors/${shared.debtor}/communications`); continue; }
         const res = await http.get(actor, `/debtors/${shared.debtor}/communications`);
         expect([res.status, res.body.meta.total, (res.body.data as unknown[]).length]).toEqual([200, seen(actor).length + 1, seen(actor).length + 1]);
         expect(has(res, "ORTAK-ILETISIM", "dosyasiz")).toBe(true);

@@ -12,6 +12,7 @@ import {
 } from './dto/client-intel-statement.dto';
 import { CaseViewScoped, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { DebtorCaseViewScoped } from '../debtor/debtor-case-view-scope.guard';
 
 interface AuthRequest extends Request {
   user: { id: string; tenantId: string };
@@ -38,7 +39,9 @@ export class ClientIntelStatementController {
     @Param('caseId') caseId: string,
     @Body() dto: CreateClientIntelStatementDto,
   ) {
-    return this.service.create(req.user.tenantId, caseId, req.user.id, dto);
+    // FINAL R04 8-A: beyanın borçlusu da aktöre görünmeli (dosyaya bağlı değilse var olmayan borçluyla aynı 404).
+    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(req.user.tenantId, req.user.id);
+    return this.service.create(req.user.tenantId, caseId, req.user.id, dto, caseFilter);
   }
 
   /** Geri al (ACTIVE → RETRACTED) — POST /client-intel-statements/:id/retract */
@@ -86,6 +89,7 @@ export class ClientIntelStatementController {
   }
 
   /** Borçlu bazlı liste (default ACTIVE) — GET /client-intel-statements/debtor/:debtorId?status= */
+  @DebtorCaseViewScoped('debtorId') // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
   @Get('debtor/:debtorId')
   async listByDebtor(
     @Req() req: AuthRequest,

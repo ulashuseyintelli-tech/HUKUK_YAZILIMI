@@ -14,7 +14,7 @@ import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseBalanceModule } from '../../case-balance/case-balance.module';
 import { ClientSettlementModule } from '../../client-settlement/client-settlement.module';
 import {
-  cleanupRemainingWorld, createRemainingWorld, createWorldUser, offsetDto, RemainingWorld, seedApprovedReimbursement,
+  cleanupRemainingWorld, createRemainingWorld, createWorldUser, offsetDto, RemainingWorld, seedApprovedReimbursement, numberTrace,
 } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { ClientStatementModule } from '../client-statement.module';
@@ -127,7 +127,10 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
   /** A'nın çıktısında B'ye ait hiçbir iz yok: kalem adı, talep tutarı, ad, kimlikler. */
   const expectNoTraceOfB = (body: unknown, extra: string[] = []) => {
     const text = JSON.stringify(body);
-    for (const trace of [B_ITEM, '777', B_NAME, b.clientId, b.caseClientId, b.requestId, ...extra]) expect(text).not.toContain(trace);
+    for (const trace of [B_ITEM, '777', B_NAME, b.clientId, b.caseClientId, b.requestId, ...extra]) {
+      if (/^[\d.]+$/.test(trace)) expect(text).not.toMatch(numberTrace(trace));
+      else expect(text).not.toContain(trace);
+    }
   };
   const footprint = async () => [
     await db.clientStatement.count({ where: { tenantId: w.tenantId } }),
@@ -165,6 +168,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
       ['2026-10-10', 'BalanceLedger', 'ADVANCE_CREDIT', 0, 200],
     ]);
     expect(JSON.stringify(other)).not.toContain(w.expenseRequestId);
+    expect(JSON.stringify(other)).toMatch(numberTrace('777')); // olumlu kontrol: arama B'nin gerçek tutarını kendi ekstresinde bulur
   });
 
   it('ters yön: A’nın ödemesi yalnız A’nın ekstresini etkiler', async () => {

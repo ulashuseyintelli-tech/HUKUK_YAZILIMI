@@ -229,3 +229,9 @@ export async function cleanupRemainingWorld(db: PrismaClient, w: RemainingWorld)
   await quiet(db.user.deleteMany({ where: { tenantId: { in: [tenantId, w.foreignTenantId] } } }));
   await quiet(db.tenant.deleteMany({ where: { id: { in: [tenantId, w.foreignTenantId] } } }));
 }
+
+/**
+ * Çıktıda bir sayının (tutar, hata kodu) kendisini arar: "777", "777,00", "-777". Rastgele üretilen kimliğin parçasını saymaz
+ * (`f07p1-c29d777e-892`); düz `toContain('777')` bu yüzden ara sıra nedensiz düşüyordu.
+ */
+export const numberTrace = (value: string) => new RegExp(`(?<![0-9a-z]|[0-9a-z]-)${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![0-9a-z]|-[0-9a-z])`, 'i');

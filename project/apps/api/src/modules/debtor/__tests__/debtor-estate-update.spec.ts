@@ -11,7 +11,8 @@ const buildEstatePrisma = (existing: any) => {
   const tx = {
     ...sync,
     estateHeir: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
-    debtor: { ...sync.debtor, update: jest.fn().mockImplementation((a: any) => Promise.resolve({ ...existing, ...a.data })) },
+    // Muris TCKN'si değişince kimlik denetimi kilit altında (işlem içinde) yinelenir: başka kayıt yok.
+    debtor: { ...sync.debtor, findFirst: jest.fn().mockResolvedValue(null), update: jest.fn().mockImplementation((a: any) => Promise.resolve({ ...existing, ...a.data })) },
   };
   return {
     _tx: tx,
