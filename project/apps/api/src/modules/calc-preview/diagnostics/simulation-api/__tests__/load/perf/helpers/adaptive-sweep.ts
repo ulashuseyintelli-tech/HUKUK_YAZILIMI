@@ -56,6 +56,8 @@ export interface SweepStep {
   rps: number;
   latency: HistogramStats;
   eventLoop: EventLoopSnapshot;
+  /** Yalnız benzetimli ölçümde: ölçümü koşan makinenin gerçek olay döngüsü gecikmesi. Bilgi amaçlıdır, tarama kararına girmez. */
+  hostEventLoop?: EventLoopSnapshot;
   cpu: CpuSnapshot;
   memory: MemorySnapshot;
   dbPool: DbPoolSnapshot;

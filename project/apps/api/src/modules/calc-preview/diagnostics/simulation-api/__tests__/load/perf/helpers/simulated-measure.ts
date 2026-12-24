@@ -9,7 +9,9 @@
  *
  * CPU: process.cpuUsage() delta (core-normalized)
  * Memory: process.memoryUsage() gerçek
- * EventLoop: gerçek monitorEventLoopDelay
+ * EventLoop: karar alanı (`eventLoop`) modeldendir; gerçek monitorEventLoopDelay `hostEventLoop` alanında raporlanır.
+ * A10-05: gerçek yük üretilmediği için ölçülen gecikme koşucunun duraklamasıdır; karar alanına yazılınca ilk adımdaki tek bir
+ * duraklama breakpoint=10, sustainable=13 üretip testi aralıklı düşürüyordu.
  *
  * @see .kiro/specs/perf-characterization/design.md — Karar C2-1
  */
@@ -59,6 +61,9 @@ export const DEFAULT_SIMULATED_CONFIG: SimulatedMeasureConfig = {
   phase7Enabled: false,
   phase7CostMs: 0.8,
 };
+
+/** Benzetimli yük olay döngüsünü meşgul etmez: modelin katkısı sıfırdır. */
+const MODEL_EVENT_LOOP: EventLoopSnapshot = { p50Ms: 0, p95Ms: 0, p99Ms: 0, maxMs: 0 };
 
 // ============================================================================
 // Seeded PRNG (deterministic jitter)
@@ -124,7 +129,7 @@ export class SimulatedMeasureGenerator {
    * 3. CPU delta ölçümü
    * 4. Sentetik latency hesaplama (monotonic + jitter)
    * 5. SplitTimer'a kayıt
-   * 6. EL snapshot (gerçek)
+   * 6. EL snapshot (gerçek; yalnız `hostEventLoop`)
    * 7. Memory snapshot (gerçek)
    */
   createMeasureFn(): MeasureFn {
@@ -195,8 +200,8 @@ export class SimulatedMeasureGenerator {
         totalPercent: Number.isFinite(rawTotal) ? Math.max(0, rawTotal) : 0,
       };
 
-      // 6. EL snapshot (gerçek)
-      const eventLoop: EventLoopSnapshot = this.eventLoopMonitor.snapshot();
+      // 6. EL snapshot (gerçek; karara girmez)
+      const hostEventLoop: EventLoopSnapshot = this.eventLoopMonitor.snapshot();
 
       // 7. Memory snapshot (gerçek)
       const mem = process.memoryUsage();
@@ -223,7 +228,8 @@ export class SimulatedMeasureGenerator {
       return {
         rps,
         latency: splitTimers.request_duration_ms,
-        eventLoop,
+        eventLoop: { ...MODEL_EVENT_LOOP },
+        hostEventLoop,
         cpu,
         memory,
         dbPool,
