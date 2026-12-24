@@ -1238,7 +1238,7 @@ function DebtorDetailModal({ debtor, onClose, onUpdate, onDelete }: DebtorDetail
 
         <div className="p-4 overflow-y-auto max-h-[calc(90vh-130px)]">
           {error && (
-            <div className="mb-4 p-3 bg-red-50 text-red-600 rounded-lg text-sm flex items-center gap-2">
+            <div role="alert" className="sticky top-0 z-10 mb-4 p-3 bg-red-50 text-red-600 rounded-lg text-sm flex items-center gap-2 shadow">
               <AlertTriangle className="h-4 w-4" /> {error}
             </div>
           )}

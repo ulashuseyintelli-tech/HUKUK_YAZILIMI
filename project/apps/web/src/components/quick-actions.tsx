@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
+import { buildApiUrl } from '@/lib/api-transport';
 import { runMutation } from '@/lib/mutation-outcome';
 import { useKeyedSubmitLock } from '@/lib/use-submit-lock';
 import { useRouter } from 'next/navigation';
@@ -127,14 +128,14 @@ export function QuickActions() {
               };
             };
             const res = await throwIfNotOk(
-              await fetch('http://localhost:8080/api/seed/all', { method: 'POST', headers }),
+              await fetch(buildApiUrl('/seed/all'), { method: 'POST', headers }),
             );
             const data = await res.json();
             await throwIfNotOk(
-              await fetch('http://localhost:8080/api/seed/fix-clients', { method: 'POST', headers }),
+              await fetch(buildApiUrl('/seed/fix-clients'), { method: 'POST', headers }),
             );
             await throwIfNotOk(
-              await fetch('http://localhost:8080/api/seed/fix-lawyers', { method: 'POST', headers }),
+              await fetch(buildApiUrl('/seed/fix-lawyers'), { method: 'POST', headers }),
             );
             return data;
           },
@@ -212,7 +213,8 @@ export function QuickActions() {
               </button>
             </div>
             <div className="p-4 grid grid-cols-3 gap-3">
-              {QUICK_ACTIONS.map((action) => (
+              {/* Örnek veri yazan işlem üretim derlemesinde gösterilmez. */}
+              {QUICK_ACTIONS.filter((action) => !action.isAction || process.env.NODE_ENV !== 'production').map((action) => (
                 <button
                   key={action.id}
                   onClick={() => handleAction(action)}
