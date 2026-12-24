@@ -172,6 +172,44 @@ describeDb("1-A — bakılmayan kontrol uyarısı", () => {
     expect(await events(id)).toHaveLength(1);
   });
 
+  it("bir büronun kilitli görevi öteki büronun uyarısını engellemez; kilit kalkınca sonraki tur tamamlar", async () => {
+    const id = await submitted("kilit");
+    const other = await db.task.create({ data: {
+      tenantId: otherTenant, title: `1A-oteki-${suffix}`, status: "IN_PROGRESS", reviewRequired: true, reviewStatus: "AWAITING",
+      reviewSubmittedAt: new Date(SUBMITTED.getTime() + 1000), createdById: u.other,
+    } });
+    const locker = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+    let release!: () => void;
+    let locked!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const ready = new Promise<void>(resolve => { locked = resolve; });
+    const lock = locker.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "Task" WHERE "id" = ${id} FOR UPDATE`;
+      locked();
+      await held;
+    }, { timeout: 60_000 });
+    try {
+      await ready;
+      const service = engine();
+      jest.spyOn((service as any).logger, "error").mockImplementation(() => undefined);
+      const run = service.processOverdueReviewAlerts(DUE);
+      await new Promise(resolve => setTimeout(resolve, 7_000)); // Prisma işlem süresi (5 sn) dolsun
+      release();
+      await lock;
+      expect(await run).toEqual({ raised: 1, failed: 1 });
+      expect(await alerts(u.other)).toEqual([other.id]);
+      expect(await events(id)).toHaveLength(0);
+      expect(await engine().processOverdueReviewAlerts(DUE)).toEqual({ raised: 1, failed: 0 });
+      expect(await events(id)).toHaveLength(1);
+    } finally {
+      release();
+      await lock.catch(() => undefined);
+      await locker.$disconnect();
+      await db.taskHistoryEvent.deleteMany({ where: { tenantId: otherTenant } });
+      await db.task.deleteMany({ where: { tenantId: otherTenant } });
+    }
+  });
+
   it("uyarı görev geçmişinde sistem olayı olarak görünür", async () => {
     const id = await submitted("gecmis");
     await engine().processOverdueReviewAlerts(DUE);

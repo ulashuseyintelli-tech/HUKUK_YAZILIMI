@@ -59,14 +59,14 @@ export class CaseTaskEscalationService {
     const result = await runWithOverlapGuard('CaseTaskEscalationService.scheduledRun', async () => {
       let failed = false;
       try {
-        await this.processCaseTaskEscalations();
+        failed = !!(await this.processCaseTaskEscalations()).taskErrors;
       } catch (error) {
         failed = true;
         this.logger.error("Dosya görevi eskalasyon turu hatası:", error);
         reportCronJobFailure(this.errorReporter, "caseTaskEscalation.scheduledRun", error);
       }
       try {
-        await this.processOverdueReviewAlerts();
+        if ((await this.processOverdueReviewAlerts()).failed) failed = true;
       } catch (error) {
         failed = true;
         this.logger.error("Bakılmayan kontrol uyarısı turu hatası:", error);
@@ -80,17 +80,33 @@ export class CaseTaskEscalationService {
   }
 
   /**
+   * Tek görevin (ya da `taskId` yoksa tek büronun okumasının) hatası: yazılır, bildirilir, tur sıradakiyle sürer.
+   * Çağrıldığı yerler: processCaseTaskEscalations(), processOverdueReviewAlerts().
+   */
+  private reportItemFailure(jobId: string, error: unknown, tenantId: string, taskId?: string): void {
+    this.logger.error(`${jobId}: tenant ${tenantId}${taskId ? `, task ${taskId}` : ""} işlenemedi:`, error);
+    reportCronJobFailure(this.errorReporter, jobId, error, { tenantId });
+  }
+
+  /**
    * Tüm tenant'ların caseId'li + LEGAL_WORKFLOW görevlerini (atanmış olsun olmasın) owner-first işler.
    * Lazy-adopt: caseEscalationLevel=null görev RESPONSIBLE'dan başlatılır (creator dokunulmaz).
    * Flag'den BAĞIMSIZ — doğrudan çağrılabilir (test/manuel).
+   * `taskErrors`: beklenmeyen hatayla işlenemeyen görev / okunamayan büro sayısı (yalnız varsa); `failed` bunları da içerir.
    */
   async processCaseTaskEscalations(
     now: Date = new Date()
-  ): Promise<{ processed: number; notified: number; skipped: number; failed: number }> {
+  ): Promise<{ processed: number; notified: number; skipped: number; failed: number; taskErrors?: number }> {
     let processed = 0;
     let notified = 0;
     let skipped = 0;
     let failed = 0;
+    let taskErrors = 0;
+    const itemFailed = (error: unknown, tenantId: string, taskId?: string) => {
+      failed++;
+      taskErrors++;
+      this.reportItemFailure("caseTaskEscalation.scheduledRun", error, tenantId, taskId);
+    };
 
     // C15-S1-MODIFIED PR-2: eleme QUERY-LEVEL. Yüklem enumeration sorgusunun KENDİSİNDE;
     // "önce hepsini çek sonra ele" YAPILMAZ (aradaki pencerede ACTIVE olmayan tenant seçilirdi).
@@ -115,6 +131,9 @@ export class CaseTaskEscalationService {
           status: { in: ["PENDING", "IN_PROGRESS"] },
         },
         include: { case: { select: { fileNumber: true } } },
+      }).catch(error => {
+        itemFailed(error, tenant.id);
+        return [];
       });
 
       const cfg: CaseTaskEscalationConfig = {
@@ -127,85 +146,89 @@ export class CaseTaskEscalationService {
 
       for (const task of tasks) {
         processed++;
-        const prevLevel = task.caseEscalationLevel as CaseTaskTier | null;
-        const upd = computeCaseTaskEscalationUpdate(
-          {
-            createdAt: task.createdAt,
-            caseEscalationLevel: prevLevel,
-            caseLastNotifiedLevel: task.caseLastNotifiedLevel as CaseTaskTier | null,
-            caseNextFollowUpAt: task.caseNextFollowUpAt,
-          },
-          cfg,
-          now
-        );
+        try {
+          const prevLevel = task.caseEscalationLevel as CaseTaskTier | null;
+          const upd = computeCaseTaskEscalationUpdate(
+            {
+              createdAt: task.createdAt,
+              caseEscalationLevel: prevLevel,
+              caseLastNotifiedLevel: task.caseLastNotifiedLevel as CaseTaskTier | null,
+              caseNextFollowUpAt: task.caseNextFollowUpAt,
+            },
+            cfg,
+            now
+          );
 
-        // Audit: tier GERÇEKTEN ilerlediyse iz bırak (lazy-adopt'ta prevLevel=null → TIER_ADVANCED yok).
-        if (prevLevel && upd.caseEscalationLevel !== prevLevel) {
-          await this.recordEvent(tenant.id, task.caseId as string, task.id, {
-            eventType: "TIER_ADVANCED",
-            fromLevel: prevLevel,
-            toLevel: upd.caseEscalationLevel,
-          });
-        }
+          // Audit: tier GERÇEKTEN ilerlediyse iz bırak (lazy-adopt'ta prevLevel=null → TIER_ADVANCED yok).
+          if (prevLevel && upd.caseEscalationLevel !== prevLevel) {
+            await this.recordEvent(tenant.id, task.caseId as string, task.id, {
+              eventType: "TIER_ADVANCED",
+              fromLevel: prevLevel,
+              toLevel: upd.caseEscalationLevel,
+            });
+          }
 
-        // retry-safety: guard (caseLastNotifiedLevel) yalnız SENT'te ilerler; zaman çizelgesi her zaman kalıcı.
-        let guardToPersist: CaseTaskTier | null = upd.caseLastNotifiedLevel;
+          // retry-safety: guard (caseLastNotifiedLevel) yalnız SENT'te ilerler; zaman çizelgesi her zaman kalıcı.
+          let guardToPersist: CaseTaskTier | null = upd.caseLastNotifiedLevel;
 
-        if (upd.notifyTier) {
-          const outcome = await this.dispatch(tenant.id, office, task, upd.notifyTier, now, upd.caseNextFollowUpAt);
-          if (outcome.result === "SENT") {
-            notified++;
-            guardToPersist = upd.caseLastNotifiedLevel;
-          } else if (outcome.result === "UNCERTAIN") {
-            // K-EK-21: iletilmiş olabilir → guard ilerler, kendiliğinden yeniden gönderilmez; gönderildi de sayılmaz.
-            guardToPersist = upd.caseLastNotifiedLevel;
-            failed++;
-            this.logger.warn(
-              `Dosya görevi eskalasyon gönderiminin sonucu BELİRSİZ → yeniden gönderilmeyecek: ` +
-                `tenant ${tenant.id}, task ${task.id}, tier ${upd.notifyTier}`
-            );
-          } else {
-            guardToPersist = upd.caseLastNotifiedLevelOnFailure;
-            if (outcome.result === "FAILED") {
+          if (upd.notifyTier) {
+            const outcome = await this.dispatch(tenant.id, office, task, upd.notifyTier, now, upd.caseNextFollowUpAt);
+            if (outcome.result === "SENT") {
+              notified++;
+              guardToPersist = upd.caseLastNotifiedLevel;
+            } else if (outcome.result === "UNCERTAIN") {
+              // K-EK-21: iletilmiş olabilir → guard ilerler, kendiliğinden yeniden gönderilmez; gönderildi de sayılmaz.
+              guardToPersist = upd.caseLastNotifiedLevel;
               failed++;
               this.logger.warn(
-                `Dosya görevi eskalasyon gönderimi BAŞARISIZ → guard ilerletilmedi (retry): ` +
+                `Dosya görevi eskalasyon gönderiminin sonucu BELİRSİZ → yeniden gönderilmeyecek: ` +
                   `tenant ${tenant.id}, task ${task.id}, tier ${upd.notifyTier}`
               );
             } else {
-              skipped++;
+              guardToPersist = upd.caseLastNotifiedLevelOnFailure;
+              if (outcome.result === "FAILED") {
+                failed++;
+                this.logger.warn(
+                  `Dosya görevi eskalasyon gönderimi BAŞARISIZ → guard ilerletilmedi (retry): ` +
+                    `tenant ${tenant.id}, task ${task.id}, tier ${upd.notifyTier}`
+                );
+              } else {
+                skipped++;
+              }
             }
+
+            await this.recordEvent(tenant.id, task.caseId as string, task.id, {
+              eventType: `NOTIFICATION_${outcome.result === "UNCERTAIN" ? "FAILED" : outcome.result}`,
+              toLevel: upd.notifyTier,
+              channel: outcome.channels.length ? outcome.channels.join(",") : null,
+              deliveryStatus: outcome.result,
+              metadata: {
+                channels: outcome.channels,
+                emailRecipients: outcome.emailRecipients,
+                smsRecipients: outcome.smsRecipients,
+                notifyTier: upd.notifyTier,
+              },
+            });
           }
 
-          await this.recordEvent(tenant.id, task.caseId as string, task.id, {
-            eventType: `NOTIFICATION_${outcome.result === "UNCERTAIN" ? "FAILED" : outcome.result}`,
-            toLevel: upd.notifyTier,
-            channel: outcome.channels.length ? outcome.channels.join(",") : null,
-            deliveryStatus: outcome.result,
-            metadata: {
-              channels: outcome.channels,
-              emailRecipients: outcome.emailRecipients,
-              smsRecipients: outcome.smsRecipients,
-              notifyTier: upd.notifyTier,
+          await this.prisma.task.update({
+            where: { id: task.id },
+            data: {
+              caseEscalationLevel: upd.caseEscalationLevel,
+              caseLastNotifiedLevel: guardToPersist,
+              caseNextFollowUpAt: upd.caseNextFollowUpAt,
             },
           });
+        } catch (error) {
+          itemFailed(error, tenant.id, task.id);
         }
-
-        await this.prisma.task.update({
-          where: { id: task.id },
-          data: {
-            caseEscalationLevel: upd.caseEscalationLevel,
-            caseLastNotifiedLevel: guardToPersist,
-            caseNextFollowUpAt: upd.caseNextFollowUpAt,
-          },
-        });
       }
     }
 
     this.logger.log(
       `Dosya görevi eskalasyon turu: processed=${processed} notified=${notified} skipped=${skipped} failed=${failed}`
     );
-    return { processed, notified, skipped, failed };
+    return { processed, notified, skipped, failed, ...(taskErrors ? { taskErrors } : {}) };
   }
 
   /**
@@ -213,9 +236,11 @@ export class CaseTaskEscalationService {
    * GET /tasks/review-alerts ile uygulama içinde görür; e-posta / SMS gönderilmez, görev değişmez. Aynı bekleyiş
    * (`reviewSubmittedAt`) için tek olay yazılır; görev satırı kilidi eşzamanlı turları ve kontrol kararını sıraya sokar.
    *
+   * Bir görevin hatası öteki görevleri ve büroları durdurmaz; sonraki tur o görevi yeniden dener.
+   *
    * Çağrıldığı yer: scheduledRun() (motor açıksa). Bayraktan bağımsız çağrılabilir (test).
    */
-  async processOverdueReviewAlerts(now: Date = new Date()): Promise<number> {
+  async processOverdueReviewAlerts(now: Date = new Date()): Promise<{ raised: number; failed: number }> {
     const awaiting = { status: "IN_PROGRESS", reviewStatus: TASK_REVIEW_STATUS.AWAITING } as const;
     const tasks = await this.prisma.task.findMany({
       where: { ...awaiting, reviewSubmittedAt: { not: null }, tenant: ACTIVE_TENANT_WHERE },
@@ -223,33 +248,39 @@ export class CaseTaskEscalationService {
     });
     const holidays = new Map<string, HolidayRow[]>();
     let raised = 0;
+    let failed = 0;
     for (const { id, tenantId, reviewSubmittedAt } of tasks) {
       if (!reviewSubmittedAt) continue;
-      let days = holidays.get(tenantId);
-      if (!days) {
-        days = await this.prisma.specialDay.findMany({
-          where: { OR: [{ tenantId }, { tenantId: null }], isActive: true, type: { in: ["NATIONAL", "RELIGIOUS"] } },
-          select: { month: true, day: true, isVariable: true, year: true },
+      try {
+        let days = holidays.get(tenantId);
+        if (!days) {
+          days = await this.prisma.specialDay.findMany({
+            where: { OR: [{ tenantId }, { tenantId: null }], isActive: true, type: { in: ["NATIONAL", "RELIGIOUS"] } },
+            select: { month: true, day: true, isVariable: true, year: true },
+          });
+          holidays.set(tenantId, days);
+        }
+        if (fullBusinessDaysBetween(reviewSubmittedAt, now, days) < REVIEW_OVERDUE_BUSINESS_DAYS) continue;
+        raised += await this.prisma.$transaction(async tx => {
+          await tx.$queryRaw`SELECT "id" FROM "Task" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
+          if (!(await tx.task.count({ where: { id, tenantId, ...awaiting, reviewSubmittedAt } }))) return 0;
+          const toValue = reviewSubmittedAt.toISOString();
+          const event = { tenantId, taskId: id, eventType: TASK_REVIEW_EVENT.OVERDUE_ALERT, toValue };
+          if (await tx.taskHistoryEvent.count({ where: event })) return 0;
+          await tx.taskHistoryEvent.create({
+            data: systemTaskHistoryRow({
+              tenantId, taskId: id, producer: "REVIEW_OVERDUE_ALERT",
+              change: { eventType: event.eventType, fromValue: null, toValue },
+            }),
+          });
+          return 1;
         });
-        holidays.set(tenantId, days);
+      } catch (error) {
+        failed++;
+        this.reportItemFailure("caseTaskEscalation.overdueReviewAlerts", error, tenantId, id);
       }
-      if (fullBusinessDaysBetween(reviewSubmittedAt, now, days) < REVIEW_OVERDUE_BUSINESS_DAYS) continue;
-      raised += await this.prisma.$transaction(async tx => {
-        await tx.$queryRaw`SELECT "id" FROM "Task" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
-        if (!(await tx.task.count({ where: { id, tenantId, ...awaiting, reviewSubmittedAt } }))) return 0;
-        const toValue = reviewSubmittedAt.toISOString();
-        const event = { tenantId, taskId: id, eventType: TASK_REVIEW_EVENT.OVERDUE_ALERT, toValue };
-        if (await tx.taskHistoryEvent.count({ where: event })) return 0;
-        await tx.taskHistoryEvent.create({
-          data: systemTaskHistoryRow({
-            tenantId, taskId: id, producer: "REVIEW_OVERDUE_ALERT",
-            change: { eventType: event.eventType, fromValue: null, toValue },
-          }),
-        });
-        return 1;
-      });
     }
-    return raised;
+    return { raised, failed };
   }
 
   /** Append-only audit (best-effort; yazım hatası motoru BOZMAZ). */

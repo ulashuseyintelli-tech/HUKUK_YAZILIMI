@@ -106,6 +106,31 @@ describe("OperationalEscalationService.processEscalations", () => {
     expect(eventOfType(prisma, "NOTIFICATION_SKIPPED")).toMatchObject({ toLevel: "STAFF", deliveryStatus: "SKIPPED" });
   });
 
+  it("tek görevin ya da tek büronun hatası öteki görevleri ve büroları durdurmaz; hata sayılır ve bildirilir", async () => {
+    const prisma = buildPrisma() as any;
+    const [t1] = await prisma.tenant.findMany();
+    const [row] = await prisma.task.findMany();
+    prisma.tenant.findMany.mockResolvedValue(["okunamayan", "t1", "t2"].map((id) => ({ ...t1, id })));
+    prisma.task.findMany.mockImplementation(async ({ where }: any) => {
+      if (where.tenantId === "okunamayan") throw new Error("sentetik okuma hatası");
+      return where.tenantId === "t1" ? [{ ...row, id: "bozuk" }, { ...row, id: "saglam" }] : [{ ...row, id: "oteki" }];
+    });
+    prisma.task.update.mockImplementation(async ({ where }: any) => {
+      if (where.id === "bozuk") throw new Error("sentetik satır hatası");
+    });
+    const report = jest.fn().mockResolvedValue(undefined);
+    const svc = new OperationalEscalationService(prisma, { sendEmail: jest.fn().mockResolvedValue("SENT"), sendSms: jest.fn() } as any, { report } as any, {} as any);
+    jest.spyOn((svc as any).logger, "error").mockImplementation(() => undefined);
+
+    const res = await svc.processEscalations(D0);
+
+    expect(prisma.task.update.mock.calls.map(([args]: any) => args.where.id)).toEqual(["bozuk", "saglam", "oteki"]);
+    expect(res).toMatchObject({ processed: 3, failed: 2 });
+    expect(report.mock.calls.map(([input]) => [input.operation, input.tenantId])).toEqual([
+      ["operationalEscalation.scheduledRun", "okunamayan"], ["operationalEscalation.scheduledRun", "t1"],
+    ]);
+  });
+
   it("SMTP varsa: SENT → guard İLERLER (STAFF), e-posta personele gider, notified", async () => {
     const prisma = buildPrisma() as any;
     const officeService = {

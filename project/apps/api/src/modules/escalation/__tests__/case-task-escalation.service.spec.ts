@@ -6,6 +6,7 @@
  */
 
 import { CaseTaskEscalationService } from "../case-task-escalation.service";
+import { caseTaskEscalationStatus } from "../case-task-escalation-status";
 import { addDays } from "../escalation-logic";
 
 const D0 = new Date(2026, 5, 1, 9, 0, 0);
@@ -215,6 +216,86 @@ describe("CaseTaskEscalationService — RESPONSIBLE owner-rebind (G4b)", () => {
     expect(prisma.task.findMany.mock.calls[0][0].include).toEqual({ case: { select: { fileNumber: true } } });
     expect(where.assigneeId).toBeUndefined(); // G4b: assigneeId artık filtrelenmez
     expect(where.status).toEqual({ in: ["PENDING", "IN_PROGRESS"] });
+  });
+});
+
+describe("CaseTaskEscalationService — tek görevin hatası turu durdurmaz", () => {
+  afterEach(() => {
+    delete process.env.CASE_TASK_ESCALATION_ENABLED;
+  });
+  const setup = (prisma: any) => {
+    const report = jest.fn().mockResolvedValue(undefined);
+    const svc = new CaseTaskEscalationService(prisma, buildNotifier("SENT") as any, { report } as any);
+    jest.spyOn((svc as any).logger, "error").mockImplementation(() => undefined);
+    return { svc, report };
+  };
+  const twoOffices = () => {
+    const prisma = buildPrisma() as any;
+    prisma.tenant.findMany.mockResolvedValue([{ id: "t1", office: office() }, { id: "t2", office: office() }]);
+    prisma.task.findMany.mockImplementation(async ({ where }: any) =>
+      where.reviewStatus ? [] : where.tenantId === "t1" ? [task({ id: "bozuk" }), task({ id: "saglam" })] : [task({ id: "oteki" })]);
+    return prisma;
+  };
+  const updated = (prisma: any) => prisma.task.update.mock.calls.map(([args]: any) => args.where.id);
+
+  it("eskalasyon: düşen görev hatalı sayılır; aynı büronun ve öteki büronun görevleri işlenir, tur 'hatalı' kaydedilir", async () => {
+    const prisma = twoOffices();
+    prisma.task.update.mockImplementation(async ({ where }: any) => {
+      if (where.id === "bozuk") throw new Error("sentetik satır hatası");
+    });
+    const { svc, report } = setup(prisma);
+
+    const res = await svc.processCaseTaskEscalations(D0);
+
+    expect(updated(prisma)).toEqual(["bozuk", "saglam", "oteki"]);
+    expect(res).toMatchObject({ processed: 3, failed: 1 });
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report.mock.calls[0][0]).toMatchObject({ operation: "caseTaskEscalation.scheduledRun", tenantId: "t1" });
+
+    process.env.CASE_TASK_ESCALATION_ENABLED = "true";
+    await svc.scheduledRun();
+    expect(caseTaskEscalationStatus()).toMatchObject({ lastRunFailed: true });
+  });
+
+  it("eskalasyon: bir büronun görev listesi okunamazsa öteki büro işlenir", async () => {
+    const prisma = twoOffices();
+    const read = prisma.task.findMany.getMockImplementation();
+    prisma.task.findMany.mockImplementation(async (args: any) => {
+      if (args.where.tenantId === "t1") throw new Error("sentetik okuma hatası");
+      return read(args);
+    });
+    const { svc, report } = setup(prisma);
+
+    await svc.processCaseTaskEscalations(D0);
+
+    expect(updated(prisma)).toEqual(["oteki"]);
+    expect(report.mock.calls[0][0]).toMatchObject({ tenantId: "t1" });
+  });
+
+  it("kontrol uyarısı: özel gün okuması düşen büro öteki büronun uyarısını engellemez, tur 'hatalı' kaydedilir", async () => {
+    const prisma = buildPrisma() as any;
+    const reviewSubmittedAt = new Date("2020-01-06T10:00:00+03:00");
+    prisma.tenant.findMany.mockResolvedValue([]);
+    prisma.task.findMany.mockResolvedValue([
+      { id: "a", tenantId: "t1", reviewSubmittedAt }, { id: "b", tenantId: "t2", reviewSubmittedAt },
+    ]);
+    prisma.task.count = jest.fn().mockResolvedValue(1);
+    prisma.specialDay = { findMany: jest.fn(async ({ where }: any) => {
+      if (where.OR[0].tenantId === "t1") throw new Error("sentetik okuma hatası");
+      return [];
+    }) };
+    prisma.taskHistoryEvent = { count: jest.fn().mockResolvedValue(0), create: jest.fn().mockResolvedValue({}) };
+    prisma.$queryRaw = jest.fn().mockResolvedValue([]);
+    prisma.$transaction = (run: any) => run(prisma);
+    const { svc, report } = setup(prisma);
+
+    process.env.CASE_TASK_ESCALATION_ENABLED = "true";
+    await svc.scheduledRun();
+
+    expect(prisma.taskHistoryEvent.create.mock.calls.map(([args]: any) => args.data.taskId)).toEqual(["b"]);
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report.mock.calls[0][0]).toMatchObject({ operation: "caseTaskEscalation.overdueReviewAlerts", tenantId: "t1" });
+    expect(caseTaskEscalationStatus()).toMatchObject({ lastRunFailed: true });
   });
 });
 

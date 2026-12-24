@@ -108,6 +108,7 @@ export class OperationalEscalationService {
    *  - `scope` yok → GLOBAL: tüm ACTIVE kiracılar (yalnız cron giriş noktası `scheduledRun` böyle çağırır).
    *  - `scope.tenantId` → yalnız o kiracı (manuel tetik). ACTIVE kiracı yüklemi her iki kapsamda korunur;
    *    HTTP isteği global kapsamı SEÇEMEZ (bkz. EscalationController).
+   * Tek görevin ya da tek büronun beklenmeyen hatası `failed` sayılır ve bildirilir; öteki görev ve bürolar işlenir.
    */
   async processEscalations(
     now: Date = new Date(),
@@ -117,6 +118,11 @@ export class OperationalEscalationService {
     let notified = 0;
     let skipped = 0;
     let failed = 0;
+    const itemFailed = (error: unknown, tenantId: string, taskId?: string) => {
+      failed++;
+      this.logger.error(`Operasyonel eskalasyon: tenant ${tenantId}${taskId ? `, task ${taskId}` : ""} işlenemedi:`, error);
+      reportCronJobFailure(this.errorReporter, "operationalEscalation.scheduledRun", error, { tenantId });
+    };
 
     // C15-S1-MODIFIED PR-2: eleme QUERY-LEVEL. Yüklem enumeration sorgusunun KENDİSİNDE;
     // "önce hepsini çek sonra ele" YAPILMAZ (aradaki pencerede ACTIVE olmayan tenant seçilirdi).
@@ -146,6 +152,9 @@ export class OperationalEscalationService {
           // PR-D4e-1: istihbarat görevinde "hangi adres" mailde gösterilsin.
           address: { select: { street: true, district: true, city: true } },
         },
+      }).catch(error => {
+        itemFailed(error, tenant.id);
+        return [];
       });
 
       const cfg: EscalationConfig = {
@@ -156,83 +165,87 @@ export class OperationalEscalationService {
 
       for (const task of tasks) {
         processed++;
-        const upd = computeEscalationUpdate(
-          {
-            createdAt: task.createdAt,
-            escalationLevel: task.escalationLevel,
-            lastNotifiedLevel: task.lastNotifiedLevel,
-            nextFollowUpAt: task.nextFollowUpAt,
-          },
-          cfg,
-          now
-        );
+        try {
+          const upd = computeEscalationUpdate(
+            {
+              createdAt: task.createdAt,
+              escalationLevel: task.escalationLevel,
+              lastNotifiedLevel: task.lastNotifiedLevel,
+              nextFollowUpAt: task.nextFollowUpAt,
+            },
+            cfg,
+            now
+          );
 
-        // K2: tier GERÇEKTEN ilerlediyse append-only iz bırak (FOUNDER periyodik tekrarda tier
-        // değişmez → TIER_ADVANCED yok, yalnız NOTIFICATION). best-effort.
-        if (task.escalationLevel && upd.escalationLevel !== task.escalationLevel) {
-          await this.recordEscalationEvent(tenant.id, task.id, {
-            eventType: "TIER_ADVANCED",
-            fromLevel: task.escalationLevel,
-            toLevel: upd.escalationLevel,
-          });
-        }
+          // K2: tier GERÇEKTEN ilerlediyse append-only iz bırak (FOUNDER periyodik tekrarda tier
+          // değişmez → TIER_ADVANCED yok, yalnız NOTIFICATION). best-effort.
+          if (task.escalationLevel && upd.escalationLevel !== task.escalationLevel) {
+            await this.recordEscalationEvent(tenant.id, task.id, {
+              eventType: "TIER_ADVANCED",
+              fromLevel: task.escalationLevel,
+              toLevel: upd.escalationLevel,
+            });
+          }
 
-        // PR-3b.2 retry-safety: guard (lastNotifiedLevel) gönderim SONUCUNA göre yazılır.
-        // Zaman çizelgesi (escalationLevel + nextFollowUpAt) zamana bağlıdır → HER ZAMAN kalıcı.
-        // Guard yalnız SENT'te ilerler; FAILED/SKIPPED'te baseline'da kalır → sonraki tick retry.
-        let guardToPersist: EscalationTier | null = upd.lastNotifiedLevel;
+          // PR-3b.2 retry-safety: guard (lastNotifiedLevel) gönderim SONUCUNA göre yazılır.
+          // Zaman çizelgesi (escalationLevel + nextFollowUpAt) zamana bağlıdır → HER ZAMAN kalıcı.
+          // Guard yalnız SENT'te ilerler; FAILED/SKIPPED'te baseline'da kalır → sonraki tick retry.
+          let guardToPersist: EscalationTier | null = upd.lastNotifiedLevel;
 
-        if (upd.notifyTier) {
-          const outcome = await this.dispatch(tenant.id, office, task, upd.notifyTier, now, upd.nextFollowUpAt);
-          const result = outcome.result;
-          if (result === "SENT") {
-            notified++;
-            guardToPersist = upd.lastNotifiedLevel; // gönderildi → guard ilerler
-          } else if (result === "UNCERTAIN") {
-            // K-EK-21: iletilmiş olabilir → guard ilerler, kendiliğinden yeniden gönderilmez; gönderildi de sayılmaz.
-            guardToPersist = upd.lastNotifiedLevel;
-            failed++;
-            this.logger.warn(
-              `Eskalasyon gönderiminin sonucu BELİRSİZ → yeniden gönderilmeyecek: ` +
-                `tenant ${tenant.id}, task ${task.id}, tier ${upd.notifyTier}`
-            );
-          } else {
-            // FAILED veya SKIPPED → guard ilerlemez (baseline), aynı tier retry edilebilir kalır.
-            guardToPersist = upd.lastNotifiedLevelOnFailure;
-            if (result === "FAILED") {
+          if (upd.notifyTier) {
+            const outcome = await this.dispatch(tenant.id, office, task, upd.notifyTier, now, upd.nextFollowUpAt);
+            const result = outcome.result;
+            if (result === "SENT") {
+              notified++;
+              guardToPersist = upd.lastNotifiedLevel; // gönderildi → guard ilerler
+            } else if (result === "UNCERTAIN") {
+              // K-EK-21: iletilmiş olabilir → guard ilerler, kendiliğinden yeniden gönderilmez; gönderildi de sayılmaz.
+              guardToPersist = upd.lastNotifiedLevel;
               failed++;
               this.logger.warn(
-                `Eskalasyon gönderimi BAŞARISIZ → guard ilerletilmedi (retry edilecek): ` +
+                `Eskalasyon gönderiminin sonucu BELİRSİZ → yeniden gönderilmeyecek: ` +
                   `tenant ${tenant.id}, task ${task.id}, tier ${upd.notifyTier}`
               );
             } else {
-              skipped++;
+              // FAILED veya SKIPPED → guard ilerlemez (baseline), aynı tier retry edilebilir kalır.
+              guardToPersist = upd.lastNotifiedLevelOnFailure;
+              if (result === "FAILED") {
+                failed++;
+                this.logger.warn(
+                  `Eskalasyon gönderimi BAŞARISIZ → guard ilerletilmedi (retry edilecek): ` +
+                    `tenant ${tenant.id}, task ${task.id}, tier ${upd.notifyTier}`
+                );
+              } else {
+                skipped++;
+              }
             }
+
+            // K2: dispatch başına TEK aggregated NOTIFICATION_* event (kanal/alıcı detayı metadata'da).
+            await this.recordEscalationEvent(tenant.id, task.id, {
+              eventType: `NOTIFICATION_${result === "UNCERTAIN" ? "FAILED" : result}` as any,
+              toLevel: upd.notifyTier,
+              channel: outcome.channels.length ? outcome.channels.join(",") : null,
+              deliveryStatus: result,
+              metadata: {
+                channels: outcome.channels,
+                emailRecipients: outcome.emailRecipients,
+                smsRecipients: outcome.smsRecipients,
+                notifyTier: upd.notifyTier,
+              },
+            });
           }
 
-          // K2: dispatch başına TEK aggregated NOTIFICATION_* event (kanal/alıcı detayı metadata'da).
-          await this.recordEscalationEvent(tenant.id, task.id, {
-            eventType: `NOTIFICATION_${result === "UNCERTAIN" ? "FAILED" : result}` as any,
-            toLevel: upd.notifyTier,
-            channel: outcome.channels.length ? outcome.channels.join(",") : null,
-            deliveryStatus: result,
-            metadata: {
-              channels: outcome.channels,
-              emailRecipients: outcome.emailRecipients,
-              smsRecipients: outcome.smsRecipients,
-              notifyTier: upd.notifyTier,
+          await this.prisma.task.update({
+            where: { id: task.id },
+            data: {
+              escalationLevel: upd.escalationLevel,
+              lastNotifiedLevel: guardToPersist,
+              nextFollowUpAt: upd.nextFollowUpAt,
             },
           });
+        } catch (error) {
+          itemFailed(error, tenant.id, task.id);
         }
-
-        await this.prisma.task.update({
-          where: { id: task.id },
-          data: {
-            escalationLevel: upd.escalationLevel,
-            lastNotifiedLevel: guardToPersist,
-            nextFollowUpAt: upd.nextFollowUpAt,
-          },
-        });
       }
     }
 
