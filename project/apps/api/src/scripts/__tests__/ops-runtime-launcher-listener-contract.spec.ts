@@ -7,8 +7,12 @@
  * Baslaticinin GERCEK fonksiyonlari pwsh ile dot-source edilir, izole gecici dizinde gercek node cocugu ile kosar.
  * Tek golge: Read-HLListenerFamily (ham Windows sorgusu); CI ubuntu'da da ayni karar yolu calissin diye senaryo
  * dosyasindan okur. Canli dosya, gorev, port, .env, DB KULLANILMAZ. pwsh yoksa test ATLANMAZ, DUSER.
+ *
+ * Uctan uca senaryolar `it.concurrent` ile ortusur (jest varsayilani: en cok 5): sure, baslaticinin gercek bekleme
+ * pencereleridir. Her senaryo kendi gecici kokunu, kilidini, gunlugunu ve cocugunu kullanir; port sorgusu golgelidir,
+ * 48123 hic acilmaz. Bu dosyada `spawnSync` KULLANILMAZ: olay dongusunu durdurur, ortusen senaryolarin olcumunu bozar.
  */
-import { ChildProcess, spawn, spawnSync } from 'child_process';
+import { ChildProcess, spawn } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -87,9 +91,19 @@ const cocukPid = (root: string): number => Number(/child spawned pid=(\d+)/.exec
 const yasiyor = (p: number): boolean => { try { process.kill(p, 0); return true; } catch { return false; } };
 const kilitYok = (root: string): boolean => !fs.existsSync(path.join(root, 'logs', 'launch.lock'));
 
-function kos(hedef: string, mod: string, o: { bind?: number; sure?: number; kod?: number } = {}): { exit: number; root: string; log: string } {
+/** `spawnSync` esdegeri; olay dongusunu durdurmaz. */
+function pwsh(args: string[], timeout: number): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((res, rej) => {
+    const p = spawn('pwsh', args, { stdio: ['ignore', 'pipe', 'pipe'], timeout });
+    sonlandir.push(p);
+    let stdout = ''; let stderr = '';
+    p.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; }); p.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
+    p.on('error', rej); p.on('close', (status) => res({ status, stdout, stderr }));
+  });
+}
+async function kos(hedef: string, mod: string, o: { bind?: number; sure?: number; kod?: number } = {}): Promise<{ exit: number; root: string; log: string }> {
   const root = kok(mod);
-  const r = spawnSync('pwsh', argv(root, hedef, o), { encoding: 'utf8', timeout: 90_000 });
+  const r = await pwsh(argv(root, hedef, o), 90_000);
   const m = /HLTEST_EXIT=(-?\d+)/.exec(String(r.stdout));
   if (!m) throw new Error(`driver HLTEST_EXIT basmadi status=${r.status}\n${r.stdout}\n${r.stderr}\n${gunluk(root)}`);
   return { exit: Number(m[1]), root, log: gunluk(root) };
@@ -132,13 +146,13 @@ describe('F02-K1 — baslatici dinleyici sozlesmesi', () => {
       expect(gen).not.toContain(pin.onceki.web);
     });
 
-    it('pin uretici: denetim gecer; uretilen gen.cs depodakiyle bayt bayt ayni; C:\\\\Ops hedefi reddedilir', () => {
+    it('pin uretici: denetim gecer; uretilen gen.cs depodakiyle bayt bayt ayni; C:\\\\Ops hedefi reddedilir', async () => {
       const betik = path.join(OPS, 'host', 'pin-uret.ps1');
-      const d = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', betik], { encoding: 'utf8', timeout: 60_000 });
+      const d = await pwsh(['-NoProfile', '-NonInteractive', '-File', betik], 60_000);
       expect(d.status).toBe(0);
       expect(String(d.stdout)).toContain('PIN TUTARLI | F02-K1');
       const cik = fs.mkdtempSync(path.join(os.tmpdir(), 'k1-pin-')); roots.push(cik);
-      const u = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', betik, '-CiktiDizini', cik, '-DerlemeYok'], { encoding: 'utf8', timeout: 60_000 });
+      const u = await pwsh(['-NoProfile', '-NonInteractive', '-File', betik, '-CiktiDizini', cik, '-DerlemeYok'], 60_000);
       expect(u.status).toBe(0);
       expect(sha(path.join(cik, 'hukuk-task-host.gen.cs'))).toBe(sha(path.join(OPS, 'host', 'hukuk-task-host.gen.cs')));
     });
@@ -155,10 +169,10 @@ describe('F02-K1 — baslatici dinleyici sozlesmesi', () => {
   });
 
   describe.each(['api', 'web'])('%s: karar tablosu ve ham sinif', (h) => {
-    it('EXACT / YOK / YABANCI / KISMI / karisik aile / BELIRSIZ; sinif yoksa Ok=false, hic "yok" denmez', () => {
+    it('EXACT / YOK / YABANCI / KISMI / karisik aile / BELIRSIZ; sinif yoksa Ok=false, hic "yok" denmez', async () => {
       const root = kok('yok');
       const f = path.join(root, 'bs.ps1'); fs.writeFileSync(f, BIND_STATE_PS1);
-      const r = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', f, '-Launcher', path.join(OPS, `start-${h}.ps1`)], { encoding: 'utf8', timeout: 60_000 });
+      const r = await pwsh(['-NoProfile', '-NonInteractive', '-File', f, '-Launcher', path.join(OPS, `start-${h}.ps1`)], 60_000);
       const m = /HLTEST_JSON=(.*)/.exec(String(r.stdout));
       if (!m) throw new Error(`${r.stdout}\n${r.stderr}`);
       const o = JSON.parse(m[1]);
@@ -168,8 +182,8 @@ describe('F02-K1 — baslatici dinleyici sozlesmesi', () => {
   });
 
   describe.each(['api', 'web'])('%s: uctan uca karar yolu', (h) => {
-    it('dogru cocuk dinliyor: STARTED bu pid, cikis kodu aynen, belirsizlik yok', () => {
-      const r = kos(h, 'cocuk', { sure: 3, kod: 0 });
+    it.concurrent('dogru cocuk dinliyor: STARTED bu pid, cikis kodu aynen, belirsizlik yok', async () => {
+      const r = await kos(h, 'cocuk', { sure: 3, kod: 0 });
       expect(r.exit).toBe(0);
       expect(r.log).toContain('launcher begin (R02 F02-K1)');
       expect(r.log).toContain(`pid=${cocukPid(r.root)}`);
@@ -178,16 +192,16 @@ describe('F02-K1 — baslatici dinleyici sozlesmesi', () => {
       expect(kilitYok(r.root)).toBe(true);
     });
 
-    it('spawn oncesi sorgu hatasi: cikis 26, cocuk BASLATILMAZ, kilit birakilir', () => {
-      const r = kos(h, 'hata');
+    it.concurrent('spawn oncesi sorgu hatasi: cikis 26, cocuk BASLATILMAZ, kilit birakilir', async () => {
+      const r = await kos(h, 'hata');
       expect(r.exit).toBe(26);
       expect(r.log).toContain('LISTENER_QUERY_UNCERTAIN(pre-spawn)');
       expect(r.log).not.toContain('child spawned');
       expect(kilitYok(r.root)).toBe(true);
     });
 
-    it('spawn sonrasi yabanci dinleyici: STARTED yok, kesin olcumle kendi cocugu sonlanir, cikis 16', () => {
-      const r = kos(h, 'yabanci-sonra', { sure: 120 });
+    it.concurrent('spawn sonrasi yabanci dinleyici: STARTED yok, kesin olcumle kendi cocugu sonlanir, cikis 16', async () => {
+      const r = await kos(h, 'yabanci-sonra', { sure: 120 });
       expect(r.exit).toBe(16);
       expect(r.log).toContain('bind state YABANCI pid=424242');
       expect(r.log).not.toMatch(/STARTED port=/);
@@ -195,7 +209,7 @@ describe('F02-K1 — baslatici dinleyici sozlesmesi', () => {
       expect(yasiyor(cocukPid(r.root))).toBe(false);
     });
 
-    it('sorgu hatasi bind penceresinde: cocuk SONLANDIRILMAZ, iyilesince STARTED', async () => {
+    it.concurrent('sorgu hatasi bind penceresinde: cocuk SONLANDIRILMAZ, iyilesince STARTED', async () => {
       const a = arkada(h, 'sonra-hata', { bind: 2, sure: 14, kod: 0 });
       await bekle(() => gunluk(a.root).includes('BIND_UNCERTAIN after'), 40_000, 'BIND_UNCERTAIN');
       await new Promise((r) => setTimeout(r, 2500));
@@ -210,8 +224,8 @@ describe('F02-K1 — baslatici dinleyici sozlesmesi', () => {
       expect(kilitYok(a.root)).toBe(true);
     });
 
-    it('tek aile gorunuyor: KISMI, cocuk SONLANDIRILMAZ, STARTED yazilmaz', () => {
-      const r = kos(h, 'kismi', { bind: 2, sure: 6, kod: 0 });
+    it.concurrent('tek aile gorunuyor: KISMI, cocuk SONLANDIRILMAZ, STARTED yazilmaz', async () => {
+      const r = await kos(h, 'kismi', { bind: 2, sure: 6, kod: 0 });
       expect(r.exit).toBe(0);
       expect(r.log).toContain('bind state KISMI eksik aile=V6');
       expect(r.log).toMatch(/BIND_UNCERTAIN after .*last=KISMI/);
@@ -220,42 +234,42 @@ describe('F02-K1 — baslatici dinleyici sozlesmesi', () => {
   });
 
   describe('api: kalan durumlar', () => {
-    it('spawn oncesi yabanci dinleyici: cikis 12, cocuk baslatilmaz', () => {
-      const r = kos('api', 'yabanci');
+    it.concurrent('spawn oncesi yabanci dinleyici: cikis 12, cocuk baslatilmaz', async () => {
+      const r = await kos('api', 'yabanci');
       expect(r.exit).toBe(12);
       expect(r.log).toMatch(/PORT_IDENTITY_CONFLICT identity=\w+ pid=424242/);
       expect(r.log).not.toContain('child spawned');
     });
 
-    it('yalniz kurulu baglanti (sinifta satir yok): YOK, kesin olcumle cikis 16', () => {
-      const r = kos('api', 'yok', { sure: 120 });
+    it.concurrent('yalniz kurulu baglanti (sinifta satir yok): YOK, kesin olcumle cikis 16', async () => {
+      const r = await kos('api', 'yok', { sure: 120 });
       expect(r.exit).toBe(16);
       expect(r.log).toContain('bind state YOK');
       expect(r.log).toContain('PORT_BIND_TIMEOUT');
       expect(r.log).not.toContain('BIND_UNCERTAIN');
     });
 
-    it('diger ailede yabanci: kabul edilmez, cikis 16', () => {
-      const r = kos('api', 'karisik', { sure: 120 });
+    it.concurrent('diger ailede yabanci: kabul edilmez, cikis 16', async () => {
+      const r = await kos('api', 'karisik', { sure: 120 });
       expect(r.exit).toBe(16);
       expect(r.log).toContain('bind state YABANCI pid=424242');
       expect(r.log).not.toMatch(/STARTED port=/);
     });
 
-    it('cocuk erken cikar: kod aynen, sonlandirma yok', () => {
-      const r = kos('api', 'cocuk', { sure: 0, kod: 7 });
+    it.concurrent('cocuk erken cikar: kod aynen, sonlandirma yok', async () => {
+      const r = await kos('api', 'cocuk', { sure: 0, kod: 7 });
       expect(r.exit).toBe(7);
       expect(r.log).not.toContain('child tree terminated');
     });
 
-    it('belirsizlikte cocuk kendi cikar: kod aynen, sonlandirma yok', () => {
-      const r = kos('api', 'sonra-hata', { bind: 2, sure: 6, kod: 5 });
+    it.concurrent('belirsizlikte cocuk kendi cikar: kod aynen, sonlandirma yok', async () => {
+      const r = await kos('api', 'sonra-hata', { bind: 2, sure: 6, kod: 5 });
       expect(r.exit).toBe(5);
       expect(r.log).toContain('child exit code=5 after bind uncertainty (EXITED)');
       expect(r.log).not.toMatch(/STARTED port=|child tree terminated/);
     });
 
-    it('sorgu iyilesir ama cocuk dinlemiyor: yalniz ardisik kesin olcumle sonlanir, cikis 16', async () => {
+    it.concurrent('sorgu iyilesir ama cocuk dinlemiyor: yalniz ardisik kesin olcumle sonlanir, cikis 16', async () => {
       const a = arkada('api', 'sonra-hata', { bind: 2, sure: 120 });
       await bekle(() => gunluk(a.root).includes('BIND_UNCERTAIN after'), 40_000, 'BIND_UNCERTAIN');
       expect(yasiyor(cocukPid(a.root))).toBe(true);
@@ -266,7 +280,7 @@ describe('F02-K1 — baslatici dinleyici sozlesmesi', () => {
       expect(yasiyor(cocukPid(a.root))).toBe(false);
     });
 
-    it('belirsizlikte host olur: cocuk geride kalmaz', async () => {
+    it.concurrent('belirsizlikte host olur: cocuk geride kalmaz', async () => {
       const uyuyan = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore' });
       sonlandir.push(uyuyan);
       await new Promise((r) => setTimeout(r, 400));
