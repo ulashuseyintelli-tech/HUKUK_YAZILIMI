@@ -78,6 +78,9 @@ const TEMPLATE_NOTIFICATION_OPTIONS: Array<{ value: ClientWorkspaceTemplateNotif
   { value: 'GENEL_BILGILENDIRME', label: 'Genel bilgilendirme' },
   { value: 'DOSYA_DURUMU', label: 'Dosya durumu' },
 ];
+/** Dosya bilgisi taşıyan şablon: dosya belli değilse kullanıcı seçmeden gönderilmez (sunucu da reddeder). */
+const CASE_STATUS_TEMPLATE_CODE: ClientWorkspaceTemplateNotificationCode = 'DOSYA_DURUMU';
+const CASE_OPTIONS_PAGE_SIZE = 200;
 const DEFAULT_TEMPLATE_NOTIFICATION_CODE: ClientWorkspaceTemplateNotificationCode = 'GENEL_BILGILENDIRME';
 const DOCUMENT_REQUEST_OPTIONS: Array<{ value: ClientWorkspaceDocumentRequestCode; label: string }> = [
   { value: 'GENEL_BELGE', label: 'Genel belge' },
@@ -170,6 +173,18 @@ function sortVisibleActions(items: ClientActionCatalogItem[]) {
   return items
     .filter((item) => item.visibility === 'visible')
     .sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
+}
+
+type CaseOption = { id: string; fileNumber: string };
+
+/** Müvekkilin, kullanıcının görevli olduğu bütün dosyaları (sunucu sayfa sayfa verir). */
+async function loadAssignedCases(clientId: string): Promise<CaseOption[]> {
+  const options: CaseOption[] = [];
+  for (let page = 1; ; page += 1) {
+    const result = await api.getClientCases(clientId, { assigned: true, limit: CASE_OPTIONS_PAGE_SIZE, page });
+    options.push(...result.cases.map(({ id, fileNumber }) => ({ id, fileNumber })));
+    if (result.cases.length === 0 || options.length >= result.total) return options;
+  }
 }
 
 export function ClientActionsTab({ clientId, onNavigateActivity }: ClientActionsTabProps) {
@@ -435,6 +450,9 @@ function ActionItem({
   const [expiresAt, setExpiresAt] = useState('');
   const [maxUses, setMaxUses] = useState('');
   const [templateCode, setTemplateCode] = useState<ClientWorkspaceTemplateNotificationCode>(DEFAULT_TEMPLATE_NOTIFICATION_CODE);
+  const [caseOptions, setCaseOptions] = useState<CaseOption[] | null>(null);
+  const [caseOptionsFailed, setCaseOptionsFailed] = useState(false);
+  const [selectedCaseId, setSelectedCaseId] = useState('');
   const [documentCodes, setDocumentCodes] = useState<Set<ClientWorkspaceDocumentRequestCode>>(() => new Set(DEFAULT_DOCUMENT_REQUEST_CODES));
   const [runningCommand, setRunningCommand] = useState<'create' | 'deliver' | 'poaReminder' | 'templateNotification' | 'documentRequest' | null>(null);
   const [commandError, setCommandError] = useState('');
@@ -444,6 +462,21 @@ function ActionItem({
   const [templateNotificationResult, setTemplateNotificationResult] = useState<ClientWorkspaceTemplateNotificationResult | null>(null);
   const [documentRequestResult, setDocumentRequestResult] = useState<ClientWorkspaceDocumentRequestResult | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const targetClientId = item.target?.clientId;
+  const caseSelectionNeeded = canSendTemplateNotification && formOpen && templateCode === CASE_STATUS_TEMPLATE_CODE && !item.target?.caseId;
+  const caseSelectionMissing = caseSelectionNeeded && !selectedCaseId;
+
+  useEffect(() => {
+    if (!caseSelectionNeeded || !targetClientId || caseOptions || caseOptionsFailed) return;
+    let active = true;
+    loadAssignedCases(targetClientId)
+      .then((options) => { if (active) setCaseOptions(options); })
+      .catch(() => { if (active) setCaseOptionsFailed(true); });
+    return () => {
+      active = false;
+    };
+  }, [caseSelectionNeeded, targetClientId, caseOptions, caseOptionsFailed]);
 
   const resetCommandForm = () => {
     setScope(new Set(DEFAULT_INTAKE_SCOPE));
@@ -561,7 +594,8 @@ function ActionItem({
   };
   const handleTemplateNotification = async (event: FormEvent) => {
     event.preventDefault();
-    if (!canSendTemplateNotification || runningCommand) return;
+    if (!canSendTemplateNotification || runningCommand || caseSelectionMissing) return;
+    const caseId = item.target?.caseId || (caseSelectionNeeded ? selectedCaseId : undefined);
 
     setRunningCommand('templateNotification');
     setCommandError('');
@@ -573,7 +607,7 @@ function ActionItem({
     try {
       const result = await api.sendClientWorkspaceTemplateNotification(item.target!.clientId, {
         templateCode,
-        ...(item.target?.caseId ? { caseId: item.target.caseId } : {}),
+        ...(caseId ? { caseId } : {}),
       });
       setTemplateNotificationResult(result);
       setFormOpen(false);
@@ -834,10 +868,36 @@ function ActionItem({
               {item.target?.caseId && <p className="mt-1">Dosya baglami kullanilacak.</p>}
             </div>
           </div>
+          {caseSelectionNeeded && (
+            caseOptionsFailed ? (
+              <p className="text-xs text-red-600">
+                Dosyalar yüklenemedi; dosya seçilmeden bu bildirim gönderilemez.{' '}
+                <button type="button" onClick={() => setCaseOptionsFailed(false)} className="font-medium underline">Dosyaları yeniden yükle</button>
+              </p>
+            ) : !caseOptions ? (
+              <p className="text-xs text-gray-600" role="status">Dosyalar yükleniyor...</p>
+            ) : caseOptions.length === 0 ? (
+              <p className="text-xs text-amber-700">Bu müvekkilin görevli olduğunuz açık dosyası yok; dosya durumu bildirimi gönderilemez.</p>
+            ) : (
+              <label className="block text-xs font-medium text-gray-700">
+                Dosya
+                <select
+                  value={selectedCaseId}
+                  onChange={(event) => setSelectedCaseId(event.target.value)}
+                  className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-normal"
+                >
+                  <option value="">Bildirimin gideceği dosyayı seçin</option>
+                  {caseOptions.map((option) => (
+                    <option key={option.id} value={option.id}>{option.fileNumber}</option>
+                  ))}
+                </select>
+              </label>
+            )
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="submit"
-              disabled={isBusy}
+              disabled={isBusy || caseSelectionMissing}
               className="rounded-md bg-blue-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-60"
             >
               {runningCommand === 'templateNotification' ? 'Gonderiliyor...' : 'Sablon bildirimi gonder'}

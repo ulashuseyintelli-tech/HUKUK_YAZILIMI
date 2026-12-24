@@ -3,6 +3,7 @@
  */
 
 import { apiClient } from './client';
+import { resolveApiBaseUrl } from '@/lib/api-base-url';
 
 export const documentsApi = {
   // Template Engine
@@ -62,7 +63,7 @@ export const documentsApi = {
   async uploadCaseDocument(caseId: string, formData: FormData) {
     const token = apiClient.getToken();
     const response = await fetch(
-      `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080"}/api/cases/${caseId}/documents`,
+      `${resolveApiBaseUrl()}/api/cases/${caseId}/documents`,
       {
         method: "POST",
         headers: {

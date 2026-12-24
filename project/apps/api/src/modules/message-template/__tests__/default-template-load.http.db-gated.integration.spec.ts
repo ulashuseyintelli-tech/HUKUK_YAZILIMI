@@ -21,7 +21,8 @@ const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('DEFAULT_TEMPLATE_LOAD_TEST_DATABASE_REQUIRED');
 const dbDescribe = url ? describe : describe.skip;
 
-const CATALOG_SIZE = 12;
+// 12 + müvekkil şablon bildiriminin iki şablonu (owner kararı 15-A).
+const CATALOG_SIZE = 14;
 
 dbDescribe('F07 K17 — eksik varsayılan şablonları yükleme (HTTP + PostgreSQL)', () => {
   jest.setTimeout(60_000);
@@ -112,7 +113,7 @@ dbDescribe('F07 K17 — eksik varsayılan şablonları yükleme (HTTP + PostgreS
       success: true,
       added: added.map(({ code, name }) => ({ code, name })),
       keptCount: 1,
-      message: '11 eksik şablon eklendi. Mevcut şablonlar değiştirilmedi.',
+      message: '13 eksik şablon eklendi. Mevcut şablonlar değiştirilmedi.',
     });
     expect(await audits(tenantId)).toEqual([{
       action: 'MESSAGE_TEMPLATE_DEFAULTS_LOADED', userId: partnerId,

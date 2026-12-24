@@ -6,7 +6,7 @@ import { InterestAccrualStatus, InterestTypeCode } from '@prisma/client';
 
 import { PrismaService } from '../../../prisma/prisma.service';
 import { UyapController } from '../uyap.controller';
-import { UyapAlacakKalemi, UyapXmlService } from '../uyap-xml.service';
+import { UYAP_SUBMISSION_IDENTITY, UyapAlacakKalemi, UyapXmlService } from '../uyap-xml.service';
 
 type ProjectionHarness = {
   buildAlacakKalemleri(caseRecord: unknown): UyapAlacakKalemi[];
@@ -198,12 +198,12 @@ describe('PR-A4-N2 shared numeric XML projection', () => {
 
   it('keeps preview, download and submit on the same generateFromCase path', () => {
     const controllerSource = readFileSync(resolve(__dirname, '..', 'uyap.controller.ts'), 'utf8');
-    const sharedCalls = controllerSource.match(/uyapXmlService\.generateFromCase\(caseId, tenantId\)/g) ?? [];
+    const sharedCalls = controllerSource.match(/uyapXmlService\.generateFromCase\(caseId, tenantId, (?:\{ actorUserId: userId \}|UYAP_SUBMISSION_IDENTITY)\)/g) ?? [];
     expect(sharedCalls).toHaveLength(3);
 
     const submitStart = controllerSource.indexOf('async submitXmlToUyap');
     const submitSource = controllerSource.slice(submitStart, controllerSource.indexOf('/**', submitStart + 10));
-    expect(submitSource.indexOf('generateFromCase(caseId, tenantId)'))
+    expect(submitSource.indexOf('generateFromCase(caseId, tenantId, UYAP_SUBMISSION_IDENTITY)'))
       .toBeLessThan(submitSource.indexOf('submitDocument({'));
   });
 
@@ -246,16 +246,16 @@ describe('PR-A4-N2 preview/download/submit runtime parity', () => {
       send: jest.fn(),
     };
 
-    const preview = await controller.generateXmlFromCase('case-1', 'tenant-1');
-    await controller.downloadXmlFromCase('case-1', 'tenant-1', response as never);
+    const preview = await controller.generateXmlFromCase('case-1', 'tenant-1', 'user-1');
+    await controller.downloadXmlFromCase('case-1', 'tenant-1', 'user-1', response as never);
     // CLIENT-SEC-H2C-P02-R1: submitXmlToUyap imzası (caseId, @CurrentUser tenantId, @Req req).
     await controller.submitXmlToUyap('case-1', 'tenant-1', {
       user: { id: 'user-1', tenantId: 'tenant-1' },
     });
 
-    expect(xmlService.generateFromCase).toHaveBeenNthCalledWith(1, 'case-1', 'tenant-1');
-    expect(xmlService.generateFromCase).toHaveBeenNthCalledWith(2, 'case-1', 'tenant-1');
-    expect(xmlService.generateFromCase).toHaveBeenNthCalledWith(3, 'case-1', 'tenant-1');
+    expect(xmlService.generateFromCase).toHaveBeenNthCalledWith(1, 'case-1', 'tenant-1', { actorUserId: 'user-1' });
+    expect(xmlService.generateFromCase).toHaveBeenNthCalledWith(2, 'case-1', 'tenant-1', { actorUserId: 'user-1' });
+    expect(xmlService.generateFromCase).toHaveBeenNthCalledWith(3, 'case-1', 'tenant-1', UYAP_SUBMISSION_IDENTITY);
     expect(preview.xml).toBe(generatedXml);
     expect(response.send).toHaveBeenCalledWith(generatedXml);
     // CLIENT-SEC-H2C-P02-R1: submitDocument artık trusted tenant'ı 2. arg olarak da alır.

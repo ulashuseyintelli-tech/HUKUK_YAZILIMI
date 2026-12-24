@@ -1024,12 +1024,14 @@ class ApiClient {
   /**
    * F06 R03 PR-6 (CL-R06): müvekkilin dosyaları — Case.clientId YA DA alacaklı / ortak alacaklı CaseClient.
    * Cagrildigi yerler:
-   * - ClientProfile.loadCases -> GET /clients/:clientId/cases (Dosyalar sekmesi, "Dosya" kartı) — tek tüketici
+   * - ClientProfile.loadCases -> GET /clients/:clientId/cases (Dosyalar sekmesi, "Dosya" kartı)
+   * - ClientActionsTab dosya durumu bildirimi dosya seçimi (`assigned`: yalnız komutun kabul edeceği dosyalar)
    */
-  async getClientCases(clientId: string, params?: { page?: number; limit?: number }) {
+  async getClientCases(clientId: string, params?: { page?: number; limit?: number; assigned?: boolean }) {
     const query = new URLSearchParams();
     if (params?.page) query.set("page", params.page.toString());
     if (params?.limit) query.set("limit", params.limit.toString());
+    if (params?.assigned) query.set("assigned", "true");
     const suffix = query.toString();
     return this.request<ClientCasesResponse>(`/clients/${encodeURIComponent(clientId)}/cases${suffix ? `?${suffix}` : ""}`);
   }

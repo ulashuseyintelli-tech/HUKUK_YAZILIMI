@@ -8,6 +8,7 @@ import { ProfessionalClaimItemForm } from "@/components/claim-item";
 import { assertCaseClaimDraftCurrencies, CASE_CLAIM_CURRENCY_MESSAGE } from "@/lib/case-claim-currency";
 import { lawyerCreationReviewMessage } from "@/lib/office-lifecycle-api";
 import { api } from "@/lib/api";
+import { resolveApiBaseUrl } from "@/lib/api-base-url";
 import { OpeningClaimPreviewCard } from "@/components/claim-item/opening/OpeningClaimPreviewCard";
 import {
   buildOpeningClaimRequests,
@@ -3095,6 +3096,7 @@ export default function NewCasePage() {
                 uyapCode: executionOffices.find(o => o.id === caseData.executionOfficeId)!.uyapCode,
               } : undefined}
               creditors={creditors.map(c => ({
+                clientId: c.isNew ? undefined : c.id,
                 type: c.type,
                 name: c.name,
                 ...partyIdentityFields(c),
@@ -4832,7 +4834,7 @@ function NewClientModal({ onSave, onClose, saving }: {
 
       // FormData için doğrudan fetch kullan
       const token = localStorage.getItem("token");
-      const fetchResponse = await fetch(`${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080"}/api/ocr/scan-poa`, {
+      const fetchResponse = await fetch(`${resolveApiBaseUrl()}/api/ocr/scan-poa`, {
         method: "POST",
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         body: formData,

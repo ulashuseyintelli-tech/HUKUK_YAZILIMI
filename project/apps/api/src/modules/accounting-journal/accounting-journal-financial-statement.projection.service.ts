@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { limited } from '../../common/f03-boundary';
 import { PrismaService } from '../../prisma/prisma.service';
 import type {
   AccountingAccountCode,
@@ -112,6 +113,55 @@ export class AccountingJournalFinancialStatementProjectionService {
       // "kanıt gerekli" denmez; kapsamda hiç satır yoksa uyarı aynen korunur.
       reconciliation: reconciliationFor(movements.length + opening.lineCount),
     };
+  }
+
+  /// <remarks>
+  /// Cagrildigi yerler:
+  /// - AccountingJournalFinancialStatementController.getFinancialStatement() -> masraf görünüm kapısı (salt okuma).
+  ///
+  /// Ekstrede tutarı görünen masraf talepleri: dönem içindeki her satır + açılışa devreden (`postedAt < from`) ve orada neti
+  /// sıfır olmayanlar (uygulanıp iptal edilmiş eski mahsup açılışta iz bırakmaz). Kapsam süzgeci ekstreninkiyle AYNIDIR.
+  /// Genel ters kayıt `offsetId`'yi taşır, kaynağı CLIENT_OFFSET değildir. Mahsup kaydı bulunamazsa null (masraf bilinmiyor).
+  /// Kısıtlı profilin rolü satırı mahsuba bağlayan sütunları okuyamaz: orada ekstreye mahsup satırı giriyorsa aynı alacak
+  /// tarafının BÜTÜN mahsupları sayılır (daha geniş ret, sızıntı yok); girmiyorsa ekstre açıktır.
+  /// </remarks>
+  async expenseRequestIdsOf(request: FinancialStatementReadRequest): Promise<string[] | null> {
+    const normalized = normalizeRequest(request);
+    const { tenantId, period } = normalized;
+    const inStatement: Prisma.AccountingJournalLineWhereInput[] = [
+      statementScopeWhere(normalized, await this.resolveCaseClientIds(normalized)),
+      { journalEntry: { tenantId, postedAt: { lte: new Date(period.to) } } },
+    ];
+    const fromOffset: Prisma.AccountingJournalLineWhereInput = { journalEntry: { sourceType: 'CLIENT_OFFSET' } };
+    if (limited) {
+      if (!(await this.prisma.accountingJournalLine.findFirst({ where: { AND: [...inStatement, fromOffset] }, select: { id: true } }))) return [];
+      const { caseId, clientId, caseClientId } = normalized.scope;
+      const rows = await this.prisma.clientOffset.findMany({
+        where: { tenantId, clientId, payableCaseId: caseId, currency: normalized.currency, ...(caseClientId ? { payableCaseClientId: caseClientId } : {}) },
+        select: { expenseRequestId: true },
+      });
+      return rows.length ? [...new Set(rows.map((row) => row.expenseRequestId))] : null;
+    }
+    const lines = await this.prisma.accountingJournalLine.findMany({
+      where: { AND: [...inStatement, { OR: [{ offsetId: { not: null } }, fromOffset] }] },
+      select: { offsetId: true, direction: true, amount: true, journalEntry: { select: { sourceId: true, postedAt: true } } },
+    });
+    const offsetIdOf = (line: (typeof lines)[number]) => line.offsetId ?? line.journalEntry.sourceId;
+    const offsets = await this.prisma.clientOffset.findMany({
+      where: { tenantId, id: { in: lines.map(offsetIdOf) } },
+      select: { id: true, expenseRequestId: true },
+    });
+    const expenseOf = new Map(offsets.map((offset) => [offset.id, offset.expenseRequestId]));
+    const visible = new Set<string>();
+    const openingNet = new Map<string, Prisma.Decimal>();
+    for (const line of lines) {
+      const expenseRequestId = expenseOf.get(offsetIdOf(line));
+      if (!expenseRequestId) return null;
+      if (line.journalEntry.postedAt >= new Date(period.from)) visible.add(expenseRequestId);
+      else openingNet.set(expenseRequestId, (openingNet.get(expenseRequestId) ?? ZERO).plus(signedAmount(line.direction, toMoney(line.amount))));
+    }
+    for (const [id, net] of openingNet) if (!net.isZero()) visible.add(id);
+    return [...visible];
   }
 
   /// <remarks>

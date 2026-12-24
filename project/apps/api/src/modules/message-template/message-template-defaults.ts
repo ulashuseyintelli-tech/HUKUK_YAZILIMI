@@ -255,6 +255,38 @@ Son geçerlilik: {{expiresAt}}
 Saygılarımızla,
 {{officeName}}`,
       },
+      // ===== Müvekkil ekranındaki şablon bildirimi (Y-63): `CLIENT_TEMPLATE_NOTIFICATION_CODES`. Metin yalnız
+      // `buildTemplateNotificationTokens` alanlarını kullanır; büro alanları orada boş doldurulduğundan imzada kullanılmaz. =====
+      {
+        code: 'GENEL_BILGILENDIRME',
+        name: 'Genel Bilgilendirme',
+        category: 'CLIENT_INFO' as MessageTemplateCategory,
+        channel: 'EMAIL' as MessageTemplateChannel,
+        subject: 'Bilgilendirme',
+        body: `Sayın {{clientName}},
+
+Büromuzda yürütülen işlemleriniz hakkında bilgi almak ve sorularınızı iletmek için bizimle iletişime geçebilirsiniz.
+
+Saygılarımızla`,
+      },
+      {
+        code: 'DOSYA_DURUMU',
+        name: 'Dosya Bilgisi',
+        category: 'CLIENT_INFO' as MessageTemplateCategory,
+        channel: 'EMAIL' as MessageTemplateChannel,
+        subject: '{{caseFileNumber}} - Dosya Bilgisi',
+        body: `Sayın {{clientName}},
+
+Dosyanızın büromuzdaki kayıt bilgileri aşağıdadır:
+
+Dosya No: {{caseFileNumber}}
+İcra Dosya No: {{executionFileNumber}}
+İcra Dairesi: {{executionOfficeName}}
+
+Dosyanızın güncel durumu için bizimle iletişime geçebilirsiniz.
+
+Saygılarımızla`,
+      },
     ];
 
     return templates.map(template => ({

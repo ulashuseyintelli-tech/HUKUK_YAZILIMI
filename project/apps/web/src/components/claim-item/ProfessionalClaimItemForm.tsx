@@ -481,7 +481,7 @@ interface Props {
   borcluSayisi?: number;
   fileNumber?: string;
   executionOffice?: { name: string; city: string; uyapCode?: string };
-  creditors?: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; taxOffice?: string; address?: string }>;
+  creditors?: Array<{ clientId?: string; type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; taxOffice?: string; address?: string }>;
   lawyers?: Array<{ name: string; barNumber: string; barCity: string; address?: string }>;
   debtors?: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; taxOffice?: string; address?: string; role?: string }>;
   /** K3-L Faz 2b: dosya borçluları (rol + lehine aval) — çek tazminatı taslak önizlemesinde sorumlu kümesi için */
@@ -536,12 +536,20 @@ import { isCorporateParty, partyIdentityFields } from "@/lib/client-display";
 
 /**
  * Y-17: taslak takip talebinin Word, PDF ve XML çıktısı taraf kimliğini aynı alanlarla taşır (etiket kimlik türüne göre basılır).
- * Y-60: müvekkil listesi numaraları maskeli döndürür; maskeli değer kimlik numarası gibi basılmaz, alan boş kalır.
+ * Y-60: müvekkil listesi numaraları maskeli döndürür; maskeli değer kimlik numarası gibi basılmaz. Kayıtlı müvekkilde
+ * numara yerine `clientId` gider; tam numarayı, görme yetkisi olan kişinin belgesine sunucu yazar (16-A).
  */
-function draftPartyIdentity(party: any): { identityNo: string; taxNo: string; taxOffice: string } {
+function draftPartyIdentity(party: any): { clientId?: string; identityNo: string; taxNo: string; taxOffice: string } {
   const { identityNo, taxNo } = partyIdentityFields(party);
+  if (identityWrittenByServer(party)) return { clientId: party.clientId, identityNo: '', taxNo: '', taxOffice: '' };
   if (hasMaskedIdentity(party)) return { identityNo: '', taxNo: '', taxOffice: '' };
   return { identityNo, taxNo, taxOffice: taxNo ? party.taxOffice || party.vergiDairesi || '' : '' };
+}
+
+/** Y-60: kayıtlı müvekkilin tam numarası ekranda yok; belgeye sunucu yazar. */
+function identityWrittenByServer(party: any): boolean {
+  const { identityNo, taxNo } = partyIdentityFields(party);
+  return !!party.clientId && (hasMaskedIdentity(party) || !(identityNo || taxNo));
 }
 
 /** Y-60: tarafın belgeye gidecek numarası maskeli mi (`123****90`)? */
@@ -1437,7 +1445,9 @@ export function ProfessionalClaimItemForm({
   // Taslak Takip Talebi PDF / XML düğmeleri masraf ve SON BORÇ'u satırlardan alır; masraf hesaplanamadıysa eksik kalem 0 sayılıp
   // toplam basılmaz (owner kararı 12: "eksik bilgi sıfır sayılmasın"): düğmeler pasif ve neden görünür.
   const taslakBelgeEngelli = masrafHesaplanamadi !== null;
-  const maskeliKimlikliTaraflar = [...(creditors || []), ...(debtors || [])].filter(hasMaskedIdentity).map((p) => p.name || 'adsız taraf');
+  const sunucununYazacagiTaraflar = (creditors || []).filter(identityWrittenByServer).map((p) => p.name || 'adsız taraf');
+  const maskeliKimlikliTaraflar = [...(creditors || []).filter((p) => !identityWrittenByServer(p)), ...(debtors || [])]
+    .filter(hasMaskedIdentity).map((p) => p.name || 'adsız taraf');
   const TASLAK_BELGE_ENGEL_MESAJI = "Masraf hesaplanamadığı için taslak belge (PDF / XML) üretilemez.";
   const tahsilOranlariGecerli = (!paraBirimiKisitli || satirAlani("tahsil_0")?.durum === "GECERLI") && !masrafHesaplanamadi;
   // Tutar yerine "gösterilemez" / "hesaplanamadı" yazılan toplam satırı vurgulu tutar biçimiyle (büyük, renkli) basılmaz
@@ -2632,6 +2642,13 @@ export function ProfessionalClaimItemForm({
               {isCalculated && hesapOzeti.length > 0 && taslakBelgeEngelli && (
                 <p data-testid="taslak-belge-engel-notu" className="text-[9px] text-amber-800">
                   {TASLAK_BELGE_ENGEL_MESAJI}
+                </p>
+              )}
+              {/* Y-60 (16-A): kayıtlı müvekkilin numarasını sunucu yazar; yetki yoksa boş kalacağı indirmeden önce söylenir */}
+              {isCalculated && hesapOzeti.length > 0 && sunucununYazacagiTaraflar.length > 0 && (
+                <p data-testid="taslak-belge-sunucu-kimlik-notu" className="text-[9px] text-gray-600">
+                  Kimlik / vergi numarasını sunucu yazar: {sunucununYazacagiTaraflar.join(', ')}. Bu müvekkilin bir dosyasında
+                  görevli değilseniz numara boş kalır ve belgede nedeni yazar.
                 </p>
               )}
               {/* Y-60: maskeli gelen numara hiçbir çıktıya yazılmaz; eksik kaldığı indirmeden önce söylenir */}

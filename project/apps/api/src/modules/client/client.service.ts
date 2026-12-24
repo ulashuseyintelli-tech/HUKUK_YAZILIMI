@@ -4,13 +4,14 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
   CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED_AUDIT_ACTION,
 } from '../client-financial-disclosure/client-financial-disclosure-publication.contract';
-import { assertClientObjectScope, clientObjectScope, isClientObjectInScope } from './client-object-scope';
+import { assertClientObjectScope, clientCaseObjectScope, clientObjectScope, isClientObjectInScope } from './client-object-scope';
 import { Injectable, Inject, BadRequestException, ConflictException, ForbiddenException, NotFoundException, Optional, ServiceUnavailableException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { PoaExpiryDeliveryService, type PoaExpiryDeliveryRunResult } from '../automation/poa-expiry-delivery.service';
 import { NotificationDispatcherService, type DispatchResult } from '../client-notification/notification-dispatcher.service';
+import { assertCaseStatusNotificationComplete, CASE_STATUS_FIELD_NOT_RECORDED } from '../client-notification/case-status-notification';
 import { ClientNotificationHistoryAccessService } from '../client-notification/client-notification-history-access.service';
 import { buildClientFieldDiff, buildContactsDiff, buildClientRemoveSnapshot } from './client-audit.util';
 import { Prisma, type Client } from '@prisma/client';
@@ -851,6 +852,8 @@ export class ClientService {
    */
   async getActionCatalog(id: string, tenantId: string, actorRole?: string | null, actorUserId?: string): Promise<ClientActionCatalogResponse> {
     await assertClientObjectScope(this.prisma, tenantId, actorUserId, id);
+    // Yalnız aktörün görevli olduğu dosyalar sayılır: komutlar da aynı kapsamı ister (K16).
+    const caseScope = await clientCaseObjectScope(this.prisma, tenantId, actorUserId);
     const client = await this.prisma.client.findFirst({
       where: { id, tenantId, isActive: true },
       select: {
@@ -864,7 +867,7 @@ export class ClientService {
           select: { id: true },
         },
         caseClients: {
-          where: { case: { tenantId } },
+          where: { case: caseScope },
           orderBy: { createdAt: 'desc' },
           take: 2,
           select: { caseId: true },
@@ -1081,6 +1084,7 @@ export class ClientService {
     const normalizedKey = String(idempotencyKey ?? '').trim();
     if (!normalizedKey) throw new BadRequestException('Idempotency-Key header is required');
     if (!CLIENT_TEMPLATE_NOTIFICATION_CODES.includes(input.templateCode)) throw new BadRequestException('Unsupported templateCode');
+    assertCaseStatusNotificationComplete(input.templateCode, input.caseId);
     if (!this.notificationDispatcher) throw new Error('Notification dispatcher is not configured');
 
     const client = await this.prisma.client.findFirst({
@@ -2816,7 +2820,7 @@ function buildClientActionCatalog(context: ClientActionCatalogContext): ClientAc
       dangerLevel: 'medium',
       requiredRole: 'USER',
       requiredState: templateNotificationAction.requiredState,
-      target,
+      target: singleRelatedCaseId ? { ...target, caseId: singleRelatedCaseId } : target,
       order: 70,
     },
     {
@@ -3020,8 +3024,8 @@ function buildTemplateNotificationTokens(
   return {
     clientName,
     caseFileNumber: relatedCase?.fileNumber ?? '',
-    executionFileNumber: relatedCase?.executionFileNumber ?? '',
-    executionOfficeName: relatedCase?.executionOffice?.name ?? '',
+    executionFileNumber: relatedCase ? relatedCase.executionFileNumber?.trim() || CASE_STATUS_FIELD_NOT_RECORDED : '',
+    executionOfficeName: relatedCase ? relatedCase.executionOffice?.name?.trim() || CASE_STATUS_FIELD_NOT_RECORDED : '',
     lawyerName: '',
     officeName: '',
     officePhone: '',

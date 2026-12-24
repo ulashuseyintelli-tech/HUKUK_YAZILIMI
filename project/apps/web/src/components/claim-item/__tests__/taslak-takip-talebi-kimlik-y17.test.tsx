@@ -112,4 +112,22 @@ describe("Y-60 — müvekkil listesinden maskeli gelen numara belgeye yazılmaz"
     expect(not).toContain("numarayı elle ekleyin");
     expect(not).not.toContain("Borçlu Ltd.");
   });
+
+  // Owner kararı 16-A: tam numara istemciye gelmez; kayıtlı müvekkilde ekran yalnız kaydı söyler, numarayı sunucu yazar.
+  it("kayıtlı müvekkilde üç çıktıya numara değil kayıt kimliği gider; ekran numarayı sunucunun yazacağını söyler", async () => {
+    await ciktilar({
+      creditors: [
+        { clientId: "muvekkil-1", type: "COMPANY", name: "Sentetik Kurum", taxNo: "123****90", taxOffice: "Deneme VD" },
+        { clientId: "muvekkil-2", type: "PERSON", name: "Sentetik Kişi", identityNo: "" },
+      ],
+      debtors: [],
+    });
+    for (const fn of [api.downloadTakipTalebiWord, api.downloadTakipTalebiPdf, api.downloadTakipTalebiXml]) {
+      const veri = vi.mocked(fn).mock.calls[0][0] as any;
+      expect(veri.creditors.map((c: any) => [c.clientId, c.identityNo, c.taxNo])).toEqual([["muvekkil-1", "", ""], ["muvekkil-2", "", ""]]);
+      expect(JSON.stringify(veri)).not.toContain("****");
+    }
+    expect(screen.getByTestId("taslak-belge-sunucu-kimlik-notu").textContent).toContain("Sentetik Kurum, Sentetik Kişi");
+    expect(screen.queryByTestId("taslak-belge-maskeli-kimlik-notu")).toBeNull();
+  });
 });
