@@ -12,3 +12,16 @@ const TYPE_RULES: Record<AddressType, { canApply21_2: boolean; legalPriority: Le
 
 /** Satıra yazılan türe bağlı sütunlar: türü yazan her yol bunları da yazar. */
 export const typeDerivedFields = (type: AddressType) => TYPE_RULES[type];
+
+/**
+ * Öneri sırası: borçlunun kendi adresini bildirmeyen kurum yanıtından gelen adres (aile, ortak, işveren, belirsiz) her zaman
+ * borçlununkilerden sonradır. Sıranın öteki ölçütleri değişmez.
+ */
+export const ownAddressesFirst = (a: { responseOrigin?: string }, b: { responseOrigin?: string }): number =>
+  Number(!!a.responseOrigin) - Number(!!b.responseOrigin);
+
+/** Böyle bir adres yine de önerilirse önerinin içinde görünen uyarı; borçlunun kendi adresinde yok. */
+export const foreignAddressWarning = (address?: { responseOrigin?: string } | null): string | undefined =>
+  address?.responseOrigin
+    ? `Uyarı: bu adres borçlunun doğrulanmış adresi değildir. Kurum yanıtının bildirdiği: ${address.responseOrigin}.`
+    : undefined;

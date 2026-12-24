@@ -145,4 +145,43 @@ describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık
       expect(await values(bulk.body.id)).toEqual([["KEP", false, "LOW"], ["MERNIS", true, "HIGH"]]);
     });
   });
+
+  describe("R03D-27 — iade sonrası öneride başka kişiye ait adres", () => {
+    const FOREIGN = "Sentetik Yakın Sk. 5";
+    const ORIGIN = "aile üyelerinin adresi";
+    /** İade edilen adres + aile yanıtından gelen satır. */
+    const returned = async (extra?: object) => {
+      const d = await debtor();
+      const current = await address(d.id, { isPrimary: true });
+      expect((await answer(await uyapQuery(d.link, "AILE"), { status: "COMPLETED", addresses: [{ fullAddress: FOREIGN, city: "Ankara" }] })).status).toBe(200);
+      const foreign = (await rows(d.id)).find((r) => r.street === FOREIGN)!.id;
+      const own = extra ? await address(d.id, extra) : undefined;
+      return { d, current, foreign, own };
+    };
+    const suggest = async (debtorId: string, addressId: string) => (await post(`/addresses/${addressId}/suggest-next`, { debtorId, returnReason: "MOVED" })).body;
+
+    it("borçlunun başka adresi varsa sırası sonra gelse de o önerilir; uyarı yoktur", async () => {
+      const { d, current, own } = await returned({ type: "BUSINESS_BRANCH", legalPriority: "LOW" });
+      const res = await suggest(d.id, current);
+      expect([res.nextAddress.id, res.warning]).toEqual([own, undefined]);
+      const chain = (await get(`/debtors/${d.id}/notification-chain`)).body;
+      expect(chain.addresses.filter((a: any) => a.nextInChain).map((a: any) => a.address.id)).toEqual([own]);
+    });
+
+    it("yalnız başka kişinin adresi kaldıysa öneri bunu açıkça söyler; zincir de aynı uyarıyı verir", async () => {
+      const { d, current, foreign } = await returned();
+      const res = await suggest(d.id, current);
+      expect(res.nextAddress.id).toBe(foreign);
+      expect(res.warning).toContain(ORIGIN);
+      expect(res.suggestion).toContain(res.warning);
+      const chain = (await get(`/debtors/${d.id}/notification-chain`)).body;
+      expect(chain.recommendation).toContain(res.warning);
+    });
+
+    it("başarı sıralamasında başka kişinin adresi borçlununkilerden sonra gelir", async () => {
+      const { d, foreign } = await returned({ type: "KEP", legalPriority: "LOW" });
+      const sorted = (await get(`/debtors/${d.id}/addresses/sorted`)).body as any[];
+      expect([sorted.length, sorted[2].id]).toEqual([3, foreign]);
+    });
+  });
 });

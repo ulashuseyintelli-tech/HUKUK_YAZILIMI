@@ -16,7 +16,7 @@ import {
   ServiceReturnReason,
   Prisma,
 } from "@prisma/client";
-import { typeDerivedFields } from "./address-legal-rules";
+import { foreignAddressWarning, ownAddressesFirst, typeDerivedFields } from "./address-legal-rules";
 import {
   addressConfidenceScore,
   isRegistryQuerySource,
@@ -414,9 +414,12 @@ export class AddressService {
   suggestPriorityAddress(debtorType: DebtorType, addresses: AddressDTO[]): AddressDTO | null {
     if (addresses.length === 0) return null;
 
+    // Başka kişiye ait ya da belirsiz adres yalnız borçlunun hiç adresi kalmadıysa havuza girer (R03D-27).
+    const ownAddresses = addresses.filter((a) => !a.responseOrigin);
+    const candidates = ownAddresses.length > 0 ? ownAddresses : addresses;
     // Filter out addresses with risk flags
-    const safeAddresses = addresses.filter((a) => a.riskFlags.length === 0);
-    const addressPool = safeAddresses.length > 0 ? safeAddresses : addresses;
+    const safeAddresses = candidates.filter((a) => a.riskFlags.length === 0);
+    const addressPool = safeAddresses.length > 0 ? safeAddresses : candidates;
 
     if (debtorType === "INDIVIDUAL" || debtorType === "ESTATE") {
       // Property 3: INDIVIDUAL priority order
@@ -588,6 +591,8 @@ export class AddressService {
   ): Promise<{
     nextAddress: AddressDTO | null;
     suggestion: string;
+    /** Önerilen adres borçlunun kendi adresi sayılmıyorsa nedeni; öneri metninde de yazar */
+    warning?: string;
     canApplyTK21_2: boolean;
     shouldAnnounce: boolean;
   }> {
@@ -638,6 +643,7 @@ export class AddressService {
     const nextAddress = this.suggestPriorityAddress(debtor.type, availableAddresses);
 
     // Determine suggestion message
+    const warning = foreignAddressWarning(nextAddress);
     let suggestion = '';
     let shouldAnnounce = false;
 
@@ -655,9 +661,12 @@ export class AddressService {
       suggestion = 'Tüm adresler tükendi. İlan yoluyla tebligat önerilir.';
     }
 
+    if (warning) suggestion += ` ${warning}`;
+
     return {
       nextAddress,
       suggestion,
+      warning,
       canApplyTK21_2,
       shouldAnnounce,
     };
@@ -730,10 +739,13 @@ export class AddressService {
     );
 
     // Sort: 
+    // 0. Borçlunun adresleri, başka kişiye ait ya da belirsiz adreslerden önce
     // 1. Addresses without risk flags first
     // 2. Then by success rate (higher first)
     // 3. Then by legal priority
     return addressesWithStats.sort((a, b) => {
+      if (ownAddressesFirst(a, b)) return ownAddressesFirst(a, b);
+
       // Risk flags last
       if (a.riskFlags.length === 0 && b.riskFlags.length > 0) return -1;
       if (a.riskFlags.length > 0 && b.riskFlags.length === 0) return 1;
@@ -836,7 +848,7 @@ export class AddressService {
     // Sort by priority and find next in chain
     const sortedChain = addressChain.sort((a, b) => {
       const priorityOrder = { HIGH: 0, MEDIUM: 1, LOW: 2 };
-      return priorityOrder[a.address.legalPriority] - priorityOrder[b.address.legalPriority];
+      return ownAddressesFirst(a.address, b.address) || priorityOrder[a.address.legalPriority] - priorityOrder[b.address.legalPriority];
     });
 
     // Mark next available address
@@ -871,7 +883,8 @@ export class AddressService {
         recommendation = 'Tüm adresler tükendi. İlan yoluyla tebligat veya TK 21/2 değerlendirilmelidir.';
       }
     } else if (nextAvailable) {
-      recommendation = `Sıradaki adres: ${AddressTypeLabels[nextAvailable.address.type]}`;
+      const warning = foreignAddressWarning(nextAvailable.address);
+      recommendation = `Sıradaki adres: ${AddressTypeLabels[nextAvailable.address.type]}${warning ? `. ${warning}` : ''}`;
     } else {
       recommendation = 'Aktif adres üzerinden tebligat devam ediyor.';
     }
