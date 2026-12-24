@@ -33,7 +33,7 @@ import {
   DebtorRiskLevel,
 } from "@/types/debtor";
 import { NewDebtorModal } from "@/components/debtor/NewDebtorModal";
-import { addressSourceLabel, verificationLabel, verificationNote } from "@/components/debtor/address-source";
+import { addressSourceLabel, legalStatusLabels, verificationLabel, verificationNote } from "@/components/debtor/address-source";
 import { buildDebtorQuery } from "@/lib/debtor-query";
 
 const PAGE_SIZE = 25; // PR-D3: sunucu tarafı sayfa boyutu
@@ -951,6 +951,9 @@ function AddressManager({
                       {verificationNote(addr) && (
                         <span className="text-xs text-gray-500">{verificationNote(addr)}</span>
                       )}
+                      {legalStatusLabels(addr).map((label) => (
+                        <span key={label} className="text-xs bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded">{label}</span>
+                      ))}
                       {addr.isPrimary && <span className="text-xs bg-primary/10 text-primary px-1.5 py-0.5 rounded">Birincil</span>}
                     </div>
                     <div className="text-gray-700 break-words">

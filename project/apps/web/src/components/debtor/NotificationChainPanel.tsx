@@ -17,6 +17,7 @@ import {
   AddressTypeIcons,
   api,
 } from "@/lib/api";
+import { confirmAddressSelection, unusableReasons } from "./address-source";
 
 interface NotificationChainPanelProps {
   debtorId: string;
@@ -181,6 +182,7 @@ export function NotificationChainPanel({
             {chain.addresses.map((item) => (
               <div
                 key={item.address.id}
+                data-address-id={item.address.id}
                 className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] mb-px ${
                   item.address.id === chain.currentAddressId
                     ? "border-blue-400 bg-blue-50"
@@ -207,8 +209,12 @@ export function NotificationChainPanel({
 
                 {/* Type Icon + Label */}
                 <span className="flex-shrink-0">{AddressTypeIcons[item.address.type]}</span>
-                <span className="font-medium text-gray-800 truncate flex-1">
-                  {AddressTypeLabels[item.address.type]}
+                <span className="text-gray-800 flex-1 min-w-0">
+                  <span className="font-medium">{AddressTypeLabels[item.address.type]}</span>
+                  <span className="block truncate text-gray-600" title={item.address.fullText}>{item.address.fullText}</span>
+                  {unusableReasons(item.address).map((reason) => (
+                    <span key={reason} className="block text-amber-700">{reason}</span>
+                  ))}
                 </span>
 
                 {/* Badges */}
@@ -228,7 +234,7 @@ export function NotificationChainPanel({
                   onAddressSelect &&
                   !readOnly && (
                     <button
-                      onClick={() => onAddressSelect(item.address.id)}
+                      onClick={() => confirmAddressSelection(item.address) && onAddressSelect(item.address.id)}
                       className="text-blue-600 hover:text-blue-800 px-1 hover:bg-blue-100 rounded"
                     >
                       Seç

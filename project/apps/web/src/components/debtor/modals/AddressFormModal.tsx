@@ -201,15 +201,9 @@ export function AddressFormModal({
                   </option>
                 ))}
               </select>
-              {/* TK 21/2 uygulanabilirlik bilgisi */}
-              {formData.type === "MERNIS" && (
-                <p className="mt-1 text-xs text-green-600">
-                  ✓ TK 21/2 (bila tebligat) uygulanabilir - Gerçek kişi yerleşim yeri
-                </p>
-              )}
-              {formData.type === "LEGAL_CENTER" && (
-                <p className="mt-1 text-xs text-green-600">
-                  ✓ TK 21/2 (bila tebligat) uygulanabilir - Ticaret Sicili merkez adresi
+              {(formData.type === "MERNIS" || formData.type === "LEGAL_CENTER") && (
+                <p className="mt-1 text-xs text-gray-600">
+                  Tür seçimi TK 21/2 uygulanabilirliğini belirlemez; karar adres kartından girilir
                 </p>
               )}
             </div>

@@ -9,7 +9,7 @@ import { AddressFormModal } from "./modals/AddressFormModal";
 import { AddressHistoryModal } from "./modals/AddressHistoryModal";
 import { AddressEligibilityModal } from "./modals/AddressEligibilityModal";
 import { DeletedAddressesModal } from "./modals/DeletedAddressesModal";
-import { isUsableByDefault } from "./address-source";
+import { confirmAddressSelection, isUsableByDefault } from "./address-source";
 
 type DebtorPersonType = "NATURAL" | "LEGAL";
 
@@ -52,7 +52,7 @@ export function AddressListSection({
   const [showDeleted, setShowDeleted] = useState(false);
 
   const handleSetActive = async (addressId: string) => {
-    if (readOnly) return;
+    if (readOnly || !confirmAddressSelection(addresses.find((address) => address.id === addressId))) return;
     try {
       await api.setActiveAddress(caseDebtorId, addressId);
       onUpdate();

@@ -111,6 +111,8 @@ export interface DebtorAddress {
   recordedOrigin?: string;
   ownAddress?: AddressLegalStatusDTO["ownAddress"];
   serviceEligibility?: AddressLegalStatusDTO["serviceEligibility"];
+  tk21_2Eligibility?: AddressLegalStatusDTO["tk21_2Eligibility"];
+  tk21_2Candidate?: boolean;
   /** Doğrulama tarihi */
   verifiedAt?: string;
 }
