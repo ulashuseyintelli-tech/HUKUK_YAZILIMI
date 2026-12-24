@@ -2075,6 +2075,11 @@ export default function NewCasePage() {
         setError(lawyerReview);
         return;
       }
+      const debtorNotFoundError = formatCaseDebtorNotFoundError(err);
+      if (debtorNotFoundError) {
+        setError(debtorNotFoundError);
+        return;
+      }
       const openingClaimError = formatOpeningClaimCreateError(err);
       if (openingClaimError) {
         // Dosya oluşmadı: taslak korunur, önizleme yenilenir ve kullanıcı kalemler adımına döner.
@@ -2086,7 +2091,7 @@ export default function NewCasePage() {
         setError(openingClaimError);
         return;
       }
-      setError(formatCaseCreateAdmissionError(err) || formatCaseDebtorNotFoundError(err) || formatCaseDueValidationError(err) || err.message || "Takip oluşturulurken bir hata oluştu");
+      setError(formatCaseCreateAdmissionError(err) || formatCaseDueValidationError(err) || err.message || "Takip oluşturulurken bir hata oluştu");
     } finally { setLoading(false); }
   };
 
