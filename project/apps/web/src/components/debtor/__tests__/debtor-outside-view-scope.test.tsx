@@ -27,7 +27,7 @@ function Harness() {
   return <DebtorStep selectedDebtors={debtors} onDebtorsChange={setDebtors} />;
 }
 
-const field = (label: string) => screen.getByText((_, el) => el?.tagName === "LABEL" && (el.textContent ?? "").replace("*", "").trim() === label).parentElement!.querySelector("input")!;
+const field = (label: string) => screen.getByText((_, el) => el?.tagName === "LABEL" && (el.textContent ?? "").replace(/\*/g, "").trim() === label).parentElement!.querySelector("input")!;
 async function fillAndSave(container: HTMLElement) {
   fireEvent.change(field("Ad"), { target: { value: "Sentetik" } });
   fireEvent.change(field("Soyad"), { target: { value: "Borçlu" } });
