@@ -35,8 +35,7 @@ import { CalculationRequest, CalculationResult } from './types/calculation.types
 import { RateEntry } from './rates/rate-entry.entity';
 import { CalculationMode } from './types/common.types';
 import { InterestTypeCode } from './types/domain.types';
-// E-G2a: fixedRate zorunluluk predicate'i + % → 0-1 dönüştürücü (TEK kaynak, packages/types).
-import { requiresFixedRate, percentToRate } from '@shared/types';
+import { roleRefusal } from '../../common/f03-role-refusal';
 import { turkeyToday } from '../../common/turkey-calendar';
 import { CaseViewScoped } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
@@ -70,7 +69,7 @@ export interface CalculateResponseDto {
 
 /**
  * Preview Request DTO - Lightweight hesaplama için
- * Audit log tutulmaz, cache'lenir
+ * Denetim kaydı tutulmaz
  */
 export interface PreviewRequestDto {
   principalAmount: number;
@@ -89,13 +88,13 @@ export interface PreviewResponseDto {
     currentRate: number;
     days: number;
     interestType: InterestTypeCode;
+    segments: Array<{ startDate: string; endDate: string; days: number; annualRatePct: number }>;
   };
   error?: {
     code: 'RATE_NOT_FOUND' | 'SERVICE_UNAVAILABLE' | 'INVALID_INPUT' | 'INVALID_DATE_RANGE' | 'FIXED_RATE_REQUIRED';
     message: string;
   };
   cached: boolean;
-  cacheExpiry?: string;
 }
 
 export interface RecordQueryDto {
@@ -272,10 +271,9 @@ export class InterestEngineController {
   /**
    * POST /interest-engine/preview
    *
-   * Lightweight preview endpoint - NO audit log, cached
-   * Frontend form preview için kullanılır
-   * H6: stateless hesap makinesi (tenant-scoped veri okuma/yazma YOK) — guard yalnız
-   * "kimliksiz kullanılamaz" kuralı için; dto.tenantId zaten okunmuyordu (vestigial).
+   * Form ön izlemesi - denetim kaydı yok, yazma yok. Oran, oturumdaki kiracının bürosuna ait `rate_schedule`
+   * satırlarından okunur (dosya bakiyesi ve belgelerle aynı kaynak); dto.tenantId OKUNMAZ. Dönemde oransız gün varsa
+   * RATE_NOT_FOUND döner, tahmin üretilmez.
    *
    * @see docs/single-source-of-truth-architecture.md
    */
@@ -283,130 +281,47 @@ export class InterestEngineController {
   @Post('preview')
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard)
-  async preview(@Body() dto: PreviewRequestDto): Promise<PreviewResponseDto> {
+  async preview(@Body() dto: PreviewRequestDto, @CurrentUser('tenantId') tenantId: string): Promise<PreviewResponseDto> {
+    const failure = (code: NonNullable<PreviewResponseDto['error']>['code'], message: string): PreviewResponseDto => ({
+      success: false,
+      error: { code, message },
+      cached: false,
+    });
+    if (!dto.principalAmount || dto.principalAmount <= 0) {
+      return failure('INVALID_INPUT', 'principalAmount must be greater than 0');
+    }
+    if (!dto.startDate || !dto.endDate) {
+      return failure('INVALID_INPUT', 'startDate and endDate are required');
+    }
     try {
-      // Validate input
-      if (!dto.principalAmount || dto.principalAmount <= 0) {
-        return {
-          success: false,
-          error: {
-            code: 'INVALID_INPUT',
-            message: 'principalAmount must be greater than 0',
-          },
-          cached: false,
-        };
+      const result = await this.interestEngine.previewCalculation({
+        principalAmount: dto.principalAmount,
+        startDate: dto.startDate,
+        endDate: dto.endDate,
+        interestType: dto.interestType,
+        fixedRate: dto.fixedRate,
+        currency: dto.currency,
+        tenantId,
+      });
+      if (!result.success || !result.data) {
+        return failure((result.error?.code ?? 'SERVICE_UNAVAILABLE') as NonNullable<PreviewResponseDto['error']>['code'], result.error?.message ?? '');
       }
-
-      if (!dto.startDate || !dto.endDate) {
-        return {
-          success: false,
-          error: {
-            code: 'INVALID_INPUT',
-            message: 'startDate and endDate are required',
-          },
-          cached: false,
-        };
-      }
-
-      const startDate = new Date(dto.startDate);
-      const endDate = new Date(dto.endDate);
-
-      if (startDate >= endDate) {
-        return {
-          success: false,
-          error: {
-            code: 'INVALID_DATE_RANGE',
-            message: 'startDate must be before endDate',
-          },
-          cached: false,
-        };
-      }
-
-      // Calculate days
-      const days = Math.floor((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24));
-
-      // E-G2a/Q3: fixedRate zorunlu türde (COMMERCIAL_FIXED/CONTRACTUAL) oran yoksa net
-      // FIXED_RATE_REQUIRED döndür — generic RATE_NOT_FOUND'a düşme (silent default yok).
-      if (requiresFixedRate(dto.interestType) && dto.fixedRate === undefined) {
-        return {
-          success: false,
-          error: {
-            code: 'FIXED_RATE_REQUIRED',
-            message: `Sabit oranlı faiz türü (${dto.interestType}) için fixedRate (oran) zorunludur`,
-          },
-          cached: false,
-        };
-      }
-
-      // Get current rate based on interest type
-      // TODO: Implement proper rate lookup from RateProviderService
-      const currentRate = this.getPreviewRate(dto.interestType, dto.fixedRate);
-
-      if (currentRate === null) {
-        return {
-          success: false,
-          error: {
-            code: 'RATE_NOT_FOUND',
-            message: `Rate not found for interest type: ${dto.interestType}`,
-          },
-          cached: false,
-        };
-      }
-
-      // Simple interest calculation (preview only - not for legal use)
-      const annualRate = percentToRate(currentRate); // E-G2a: % → 0-1
-      const estimatedInterest = Math.round(dto.principalAmount * annualRate * days / 365 * 100) / 100;
-
-      // Cache expiry: 5 minutes
-      const cacheExpiry = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-
       return {
         success: true,
         data: {
-          estimatedInterest,
-          currentRate,
-          days,
+          estimatedInterest: result.data.estimatedInterest,
+          currentRate: result.data.currentRate,
+          days: result.data.days,
           interestType: dto.interestType,
-        },
-        cached: false, // TODO: Implement caching
-        cacheExpiry,
-      };
-    } catch (error) {
-      console.error('[InterestEngine] Preview error:', error);
-      return {
-        success: false,
-        error: {
-          code: 'SERVICE_UNAVAILABLE',
-          message: 'Interest calculation service is temporarily unavailable',
+          segments: (result.segments ?? []).map(({ startDate, endDate, days, annualRatePct }) => ({ startDate, endDate, days, annualRatePct })),
         },
         cached: false,
       };
+    } catch (error) {
+      if (roleRefusal(error)) throw error; // kısıtlı profil: açık 403 (AllExceptionsFilter)
+      console.error('[InterestEngine] Preview error:', error);
+      return failure('SERVICE_UNAVAILABLE', 'Interest calculation service is temporarily unavailable');
     }
-  }
-
-  /**
-   * Get preview rate for interest type
-   * Simplified rate lookup for preview purposes
-   */
-  private getPreviewRate(interestType: InterestTypeCode, fixedRate?: number): number | null {
-    // Fixed rate types
-    if (fixedRate !== undefined && (
-      interestType === InterestTypeCode.COMMERCIAL_FIXED ||
-      interestType === InterestTypeCode.CONTRACTUAL
-    )) {
-      return fixedRate;
-    }
-
-    // Current rates (2025 Q1) - should be fetched from DB in production
-    const currentRates: Partial<Record<InterestTypeCode, number>> = {
-      [InterestTypeCode.LEGAL_3095]: 24, // Yasal faiz (2024+)
-      [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2]: 39.75, // TCMB Avans (2025-12-20)
-      [InterestTypeCode.TTK_1530]: 39.75, // TTK 1530 = TCMB Avans
-      [InterestTypeCode.MEVDUAT_TL_BANKALARCA]: 45, // Tahmini
-      [InterestTypeCode.MEVDUAT_TL_KAMU]: 42, // Tahmini
-    };
-
-    return currentRates[interestType] ?? null;
   }
 
   /**

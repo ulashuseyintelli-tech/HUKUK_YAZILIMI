@@ -41,6 +41,9 @@ import {
 } from '@/modules/accounting-journal';
 
 import { findExpenseCatalogEntry } from './expense-item-catalog';
+import { InterestEngineService } from '@/modules/interest-engine/interest-engine.service';
+import { INTEREST_RATE_UNAVAILABLE_CODE } from '@/modules/interest-engine/rates/interest-rate-unavailable';
+import { InterestTypeCode } from '@/modules/interest-engine/types/domain.types';
 import { incompleteSuggestionConflictBody, loadIncompleteSuggestion } from '@/modules/cost-package/cost-package-basis';
 import {
   buildExpenseEmailAcceptedOutcome,
@@ -228,6 +231,8 @@ export class ExpenseRequestService {
     @Optional() @Inject(ClientSettlementReadService) private readonly settlementRead?: ClientSettlementReadService,
     // K-EK-01: yazma kapısının dosya kapsamı kuralı (dosya bayrağı açıkken zorunlu; bkz. caseWriteScopeWhere)
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    // Takip öncesi faiz: oran yalnız merkezî kaynaktan; servis yoksa talep oluşturulmaz (tahmini oran yok)
+    @Optional() private readonly interestEngine?: InterestEngineService,
   ) {}
 
   async findAll(tenantId: string, params?: { caseId?: string; clientId?: string; status?: ExpenseRequestStatus }, actorUserId?: string) {
@@ -1497,11 +1502,24 @@ export class ExpenseRequestService {
         const vadeTarihi = new Date(firstDue.dueDate);
         const takipTarihi = new Date(caseItem.caseDate);
         
-        if (vadeTarihi < takipTarihi) {
-          const gunFarki = Math.floor((takipTarihi.getTime() - vadeTarihi.getTime()) / (1000 * 60 * 60 * 24));
-          // TCMB Avans faiz oranı (yaklaşık %40 yıllık)
-          const faizOrani = (isCek || isSenet) ? 0.40 : 0.24; // Ticari veya yasal faiz
-          takipOncesiFaiz = asilAlacak * faizOrani * gunFarki / 365;
+        if (vadeTarihi < takipTarihi && asilAlacak > 0) {
+          // Çek / senette ticari (avans), ötekilerde yasal faiz; dönem içindeki oran değişiklikleri gün gün uygulanır.
+          const interest = await this.interestEngine?.previewCalculation({
+            tenantId,
+            principalAmount: asilAlacak,
+            startDate: vadeTarihi.toISOString(),
+            endDate: takipTarihi.toISOString(),
+            interestType: isCek || isSenet ? InterestTypeCode.COMMERCIAL_AVANS_3095_2_2 : InterestTypeCode.LEGAL_3095,
+          });
+          if (interest?.success && interest.data) takipOncesiFaiz = interest.data.estimatedInterest;
+          else if (interest?.error?.code !== 'INVALID_DATE_RANGE') {
+            // Eksik faiz 0 sayılmaz ve eski orana düşülmez: peşin harç yanlış çıkar → hiçbir kayıt yazılmadan durur.
+            throw new ConflictException({
+              code: INTEREST_RATE_UNAVAILABLE_CODE,
+              reason: interest?.error?.code ?? 'SERVICE_UNAVAILABLE',
+              message: `Açılış masraf talebi oluşturulmadı: ${interest?.error?.message ?? 'Faiz hesabı şu anda yapılamıyor. Biraz sonra yeniden deneyin.'}`,
+            });
+          }
         }
       }
     }

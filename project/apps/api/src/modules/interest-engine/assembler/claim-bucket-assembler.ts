@@ -312,10 +312,7 @@ export function assembleClaimBuckets(
 
   // Q2 adım-2 için: belirsizlik tespiti. principal sayısı + INTEREST-config kalemleri.
   const principals = active.filter((i) => classifyClaimItemType(i.itemType).category === 'PRINCIPAL');
-  const interestConfigItems = active.filter(
-    (i) => classifyClaimItemType(i.itemType).category === 'INTEREST' && hasOwnInterestAuthority(i),
-  );
-  const distinctInterestConfigs = dedupeInterestConfigs(interestConfigItems, diagnostics);
+  const distinctInterestConfigs = distinctInterestConfigsOf(active, diagnostics);
 
   const addAncillaryBucketAmount = (
     target: Partial<Record<AncillaryType, number>>,
@@ -436,6 +433,67 @@ export function assembleClaimBuckets(
   };
 }
 
+/** Bir asıl alacak kaleminin faiz ayarı (başlangıç tarihi hariç). */
+export interface PrincipalInterestResolution {
+  claimItemId: string;
+  amount: number;
+  currency: string;
+  kind: 'NO_INTEREST' | 'VARIABLE' | 'FIXED' | 'UNRESOLVED';
+  interestTypeCode?: InterestTypeCode;
+  /** Yalnız FIXED: kalemde yazılı yıllık oran, KESİR. */
+  fixedRate?: number;
+  /** Yalnız UNRESOLVED. */
+  reasonCode?: AssemblerDiagnosticCode;
+  /** Yalnız UNSUPPORTED_INTEREST_TYPE: kayıttaki ham tür. */
+  detail?: string;
+}
+
+/**
+ * Asıl alacak kalemlerinin faiz türü ve (varsa) yazılı oranı — hesap motorunun kovalarıyla AYNI zincir
+ * (`resolveInterestConfig`). Belge üretimi faizi buradan okur; ikinci bir tür eşlemesi yazılmaz.
+ *
+ * Kova üretiminden iki fark, ikisi de belgenin sorduğu soru farklı olduğu için: başlangıç tarihi eksikliği burada engel
+ * değildir (belge "takip tarihinden itibaren" ister) ve denetim alanları eksik faizsizlik beyanı faizsiz sayılır (belge
+ * faiz istemez; motor yine çözülmemiş sayar).
+ *
+ * <remarks>Çağrıldığı yerler: TemplateEngineService.resolveCaseInterest() → takip talebi / ödeme emri / icra emri.</remarks>
+ */
+export function resolvePrincipalInterest(
+  items: ClaimItemInput[],
+  caseInterest?: CaseInterestFallback,
+): PrincipalInterestResolution[] {
+  const active = items.filter((i) => !ASSEMBLE_EXCLUDED_STATUSES.has(i.status));
+  const principals = active.filter((i) => classifyClaimItemType(i.itemType).category === 'PRINCIPAL');
+  const ctx = {
+    principalsCount: principals.length,
+    distinctInterestConfigs: distinctInterestConfigsOf(active, []),
+    caseInterest,
+  };
+  return principals.filter((item) => baseAmount(item) > 0).map((item) => {
+    const row = { claimItemId: item.id, amount: baseAmount(item), currency: item.currency };
+    const diagnostics: AssemblerDiagnostic[] = [];
+    if (suppressExplicitNoInterest(item, diagnostics)) {
+      return diagnostics.length > 0
+        ? { ...row, kind: 'UNRESOLVED', reasonCode: diagnostics[0].code }
+        : { ...row, kind: 'NO_INTEREST' };
+    }
+    if (item.interestPolicyHold && !hasOwnInterestAuthority(item)) {
+      return { ...row, kind: 'UNRESOLVED', reasonCode: 'INTEREST_POLICY_HOLD' };
+    }
+    const resolved = resolveInterestConfig(item, ctx, diagnostics);
+    if (!resolved) {
+      const last = diagnostics[diagnostics.length - 1];
+      return { ...row, kind: 'UNRESOLVED', reasonCode: last?.code ?? 'MISSING_INTEREST_CONFIG', detail: last?.detail };
+    }
+    const interestTypeCode = resolved.interestTypeCode;
+    if (!requiresFixedRate(interestTypeCode)) return { ...row, kind: 'VARIABLE', interestTypeCode };
+    const fixedRate = fixedRateOf(resolved);
+    return fixedRate == null
+      ? { ...row, kind: 'UNRESOLVED', interestTypeCode, reasonCode: 'FIXED_RATE_REQUIRED' }
+      : { ...row, kind: 'FIXED', interestTypeCode, fixedRate };
+  });
+}
+
 /** TBK100 Interest Accrual Contract v1: COST/ANCILLARY/TAX + ACCRUES → motor desteği yok, sessiz kalma. */
 function warnIfAccrualEngineUnsupported(item: ClaimItemInput, diagnostics: AssemblerDiagnostic[]): void {
   if (item.interestAccrualStatus === 'ACCRUES') {
@@ -528,12 +586,9 @@ function buildPrincipalBucket(
 
   // E-G2b WIRING: requiresFixedRate ise interestRate(%) → fixedRate(0-1)
   if (requiresFixedRate(code)) {
-    if (
-      typeof resolved.interestRate === 'number' &&
-      Number.isFinite(resolved.interestRate) &&
-      resolved.interestRate > 0
-    ) {
-      bucket.fixedRate = percentToRate(resolved.interestRate);
+    const fixedRate = fixedRateOf(resolved);
+    if (fixedRate != null) {
+      bucket.fixedRate = fixedRate;
     } else {
       // Eksik, sıfır, negatif veya sonlu olmayan persisted yüzde fail-closed olur.
       diagnostics.push({ code: 'FIXED_RATE_REQUIRED', claimItemId: item.id, detail: code });
@@ -692,6 +747,20 @@ function resolveCaseCompatibilityType(
     }
     throw error;
   }
+}
+
+/** Kalemde yazılı yüzde → kesir; eksik, sıfır, negatif ya da sonlu olmayan değer null. */
+function fixedRateOf(config: ResolvedInterestConfig): number | null {
+  const rate = config.interestRate;
+  return typeof rate === 'number' && Number.isFinite(rate) && rate > 0 ? percentToRate(rate) : null;
+}
+
+/** Kendi faiz otoritesini taşıyan etkin INTEREST kalemlerinden tekil ayarlar (Q2 adım 2). */
+function distinctInterestConfigsOf(active: ClaimItemInput[], diagnostics: AssemblerDiagnostic[]): ResolvedInterestConfig[] {
+  return dedupeInterestConfigs(
+    active.filter((i) => classifyClaimItemType(i.itemType).category === 'INTEREST' && hasOwnInterestAuthority(i)),
+    diagnostics,
+  );
 }
 
 /** INTEREST-config kalemlerini canonical rich code + fixed-rate + startDate ile tekilleştir. */

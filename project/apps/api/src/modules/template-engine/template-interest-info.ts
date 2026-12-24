@@ -1,0 +1,191 @@
+/**
+ * Takip belgelerinin faiz bilgisi — TEK üretici (owner kararı 25.12.2026).
+ *
+ * Tür, asıl alacak kaleminden hesap motorunun zinciriyle (`resolvePrincipalInterest`); değişken oran, büronun
+ * `rate_schedule` satırından takip günü için (`RateProviderService.requireRateOnDate`); sabit / sözleşme oranı kalemde
+ * yazılı değerden gelir. Oran bulunamazsa `InterestRateUnavailableError`: varsayılan oran YOKTUR.
+ *
+ * Belge metni, Word ve PDF aynı cümleyi (`interestClause`), XML ve UDF aynı yapıyı (`TemplateInterestInfo`) basar.
+ */
+import type { PrincipalInterestResolution } from '../interest-engine/assembler/claim-bucket-assembler';
+import { tryMapInterestTypeString } from '../interest-engine/mapping/interest-type-bridge';
+import { InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
+import type { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import { InterestTypeCode } from '../interest-engine/types/domain.types';
+import { percentToRate, rateToPercent, requiresFixedRate } from '@shared/types';
+
+export interface TemplateInterestComponent {
+  amount: number;
+  currency: string;
+  interestTypeCode: InterestTypeCode;
+  /** Yıllık yüzde. */
+  rate: number;
+  variableRate: boolean;
+  /** `rate_schedule` satırı; sabit oranda yoktur. */
+  rateId?: string;
+}
+
+export interface TemplateInterestInfo {
+  /** 'YASAL' | 'TICARI' (eski çıktı adları), öteki türlerde kod; kalemler farklıysa 'KARMA'. */
+  type: string;
+  /** Yıllık yüzde; faizsiz ya da karışık oranlıysa yok. */
+  rate?: number;
+  description: string;
+  variableRate: boolean;
+  /** NOT_RESOLVED: faiz metni taşımayan belge (dilekçe); faiz cümlesi basılamaz. */
+  accrual?: 'ACCRUES' | 'NO_INTEREST' | 'NO_PRINCIPAL' | 'NOT_RESOLVED';
+  interestTypeCode?: InterestTypeCode;
+  rateId?: string;
+  rateSource?: string;
+  /** Oranın okunduğu gün (takip tarihi). */
+  rateDate?: string;
+  components?: TemplateInterestComponent[];
+  /** Dövizli dosyada kayıtlı kur / ödeme talebi cümlesi. */
+  statement?: string;
+}
+
+const DOCUMENT_TYPE_LABELS: Readonly<Record<InterestTypeCode, string>> = {
+  [InterestTypeCode.LEGAL_3095]: 'YASAL',
+  [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2]: 'TİCARİ',
+  [InterestTypeCode.COMMERCIAL_FIXED]: 'TİCARİ',
+  [InterestTypeCode.TTK_1530]: 'TTK 1530',
+  [InterestTypeCode.CONTRACTUAL]: 'SÖZLEŞME',
+  [InterestTypeCode.MEVDUAT_TL_BANKALARCA]: 'EN YÜKSEK TL MEVDUAT - BANKALAR',
+  [InterestTypeCode.MEVDUAT_USD_BANKALARCA]: 'EN YÜKSEK USD MEVDUAT - BANKALAR',
+  [InterestTypeCode.MEVDUAT_EUR_BANKALARCA]: 'EN YÜKSEK EUR MEVDUAT - BANKALAR',
+  [InterestTypeCode.MEVDUAT_TL_KAMU]: 'EN YÜKSEK TL MEVDUAT - KAMU BANKALARI',
+  [InterestTypeCode.MEVDUAT_USD_KAMU]: 'EN YÜKSEK USD MEVDUAT - KAMU BANKALARI',
+  [InterestTypeCode.MEVDUAT_EUR_KAMU]: 'EN YÜKSEK EUR MEVDUAT - KAMU BANKALARI',
+};
+
+const LEGACY_TYPE_NAMES: Partial<Record<InterestTypeCode, string>> = {
+  [InterestTypeCode.LEGAL_3095]: 'YASAL',
+  [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2]: 'TICARI',
+};
+
+/** Yüzde; ikili kayan nokta artığı temizlenir (0.31 → 31). */
+const percentOf = (rate: number): number => Number(rateToPercent(rate).toFixed(4));
+
+/** En az iki ondalık: 31 → 31,00; 36.525 → 36,525. */
+const printPercent = (percent: number): string =>
+  percent.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 4, useGrouping: false });
+
+const printAmount = (amount: number, currency: string): string =>
+  `${amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency === 'TRY' ? 'TL' : currency}`;
+
+function describe(c: TemplateInterestComponent): string {
+  const currencyLabel = c.currency === 'TRY' ? '' : ` (${c.currency})`;
+  return `YILLIK %${printPercent(c.rate)} (${DOCUMENT_TYPE_LABELS[c.interestTypeCode]})${currencyLabel} ${c.variableRate ? 'değişen oranlarda' : 'sabit oranda'}`;
+}
+
+/** Faiz metni basmayan belge (dilekçe): oran aranmaz, faiz cümlesi istenirse hata verir. */
+export const INTEREST_NOT_RESOLVED: TemplateInterestInfo = { type: '', description: '', variableRate: false, accrual: 'NOT_RESOLVED' };
+
+/**
+ * Kalemlerin faiz ayarı + takip günü → belgeye basılacak faiz bilgisi.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - TemplateEngineService.resolveCaseInterest() → dosya kaydından bütün takip belgeleri
+ * - TemplateEngineService.resolveDraftInterest() → kayıt öncesi taslak belgeler
+ * </remarks>
+ */
+export async function resolveTemplateInterest(
+  items: readonly PrincipalInterestResolution[],
+  context: { tenantId: string; date: string; statement?: string | null },
+  rates: Pick<RateProviderService, 'requireRateOnDate'>,
+): Promise<TemplateInterestInfo> {
+  const { tenantId, date } = context;
+  const statement = context.statement ? { statement: context.statement } : {};
+  if (items.length === 0) return { type: '', description: '', variableRate: false, accrual: 'NO_PRINCIPAL', ...statement };
+
+  const components: TemplateInterestComponent[] = [];
+  let source: string | undefined;
+  for (const item of items) {
+    if (item.kind === 'NO_INTEREST') continue;
+    const interestTypeCode = item.interestTypeCode;
+    if (item.kind === 'UNRESOLVED' || !interestTypeCode) {
+      const reason = item.reasonCode === 'UNSUPPORTED_INTEREST_TYPE' || item.reasonCode === 'FIXED_RATE_REQUIRED' ? item.reasonCode : 'INTEREST_UNRESOLVED';
+      throw new InterestRateUnavailableError(reason, { interestType: interestTypeCode, rawInterestType: item.detail, date });
+    }
+    let next: TemplateInterestComponent;
+    if (item.kind === 'FIXED') {
+      next = { amount: item.amount, currency: item.currency, interestTypeCode, rate: percentOf(item.fixedRate!), variableRate: false };
+    } else {
+      const row = await rates.requireRateOnDate({ tenantId, interestType: interestTypeCode, currency: item.currency, date });
+      source = row.sourceName;
+      next = { amount: item.amount, currency: item.currency, interestTypeCode, rate: percentOf(row.annualRate), variableRate: true, rateId: row.id };
+    }
+    const same = components.find(
+      (c) => c.interestTypeCode === next.interestTypeCode && c.rate === next.rate && c.rateId === next.rateId && c.currency === next.currency,
+    );
+    if (same) same.amount = Math.round((same.amount + next.amount) * 100) / 100;
+    else components.push(next);
+  }
+
+  if (components.length === 0) return { type: 'YOK', description: '', variableRate: false, accrual: 'NO_INTEREST', ...statement };
+  const rateDate = date;
+  // Tek oran bütün asıl alacağa uygulanıyorsa tek cümle; değilse her tutar kendi oranıyla yazılır (tek oran uydurulmaz)
+  if (components.length === 1 && items.every((i) => i.kind !== 'NO_INTEREST')) {
+    const [c] = components;
+    return {
+      type: LEGACY_TYPE_NAMES[c.interestTypeCode] ?? c.interestTypeCode,
+      rate: c.rate,
+      description: describe(c),
+      variableRate: c.variableRate,
+      accrual: 'ACCRUES',
+      interestTypeCode: c.interestTypeCode,
+      ...(c.rateId ? { rateId: c.rateId, rateSource: source } : {}),
+      rateDate,
+      ...statement,
+    };
+  }
+  return {
+    type: 'KARMA',
+    description: components.map((c) => `${printAmount(c.amount, c.currency)} için ${describe(c)}`).join('; '),
+    variableRate: components.some((c) => c.variableRate),
+    accrual: 'ACCRUES',
+    rateDate,
+    components,
+    ...statement,
+  };
+}
+
+/** Talep cümlesinin faiz parçası; faiz istenmiyorsa boş (" ... icra gideri, vek.ücr. ile tahsili"). */
+export function interestClause(info: TemplateInterestInfo, startDay: 'takip' | 'vade' = 'takip'): string {
+  if (info.accrual === 'NO_INTEREST' || info.accrual === 'NO_PRINCIPAL') return '';
+  if (info.accrual === 'NOT_RESOLVED' || !info.description) throw new InterestRateUnavailableError('INTEREST_UNRESOLVED');
+  return ` ve ${startDay} tarihinden itibaren asıl alacağa işleyecek (${info.description}) faizi`;
+}
+
+/** Dövizli dosyanın kayıtlı ödeme talebi; ayrı cümle olarak. */
+export function interestStatement(info: TemplateInterestInfo): string {
+  const text = info.statement?.trim();
+  if (!text) return '';
+  return ` ${text.charAt(0).toLocaleUpperCase('tr-TR')}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
+}
+
+/**
+ * Taslakta istemcinin seçtiği tür → çözüm girdisi. İstemci oranı YALNIZ sabit oranlı türde (kullanıcı yazmıştır) kullanılır.
+ */
+export function draftInterestResolution(
+  requested: { type?: string | null; rate?: number | null },
+  amount: number,
+  currency: string,
+): PrincipalInterestResolution[] {
+  if (!(amount > 0)) return [];
+  const row = { claimItemId: 'draft', amount, currency };
+  const raw = String(requested.type ?? '').trim().toUpperCase();
+  if (raw === 'NO_INTEREST' || raw === 'YOK') return [{ ...row, kind: 'NO_INTEREST' }];
+  let code = (Object.values(InterestTypeCode) as string[]).includes(raw) ? (raw as InterestTypeCode) : undefined;
+  if (!code) {
+    const mapped = tryMapInterestTypeString(raw === 'CUSTOM' ? 'OZEL' : raw);
+    if (!mapped.ok) return [{ ...row, kind: 'UNRESOLVED', reasonCode: 'UNSUPPORTED_INTEREST_TYPE', detail: raw }];
+    code = mapped.code;
+  }
+  if (!requiresFixedRate(code)) return [{ ...row, kind: 'VARIABLE', interestTypeCode: code }];
+  const rate = requested.rate;
+  return typeof rate === 'number' && Number.isFinite(rate) && rate > 0
+    ? [{ ...row, kind: 'FIXED', interestTypeCode: code, fixedRate: percentToRate(rate) }]
+    : [{ ...row, kind: 'UNRESOLVED', interestTypeCode: code, reasonCode: 'FIXED_RATE_REQUIRED' }];
+}

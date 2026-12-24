@@ -13,7 +13,7 @@
  * - CaseService.create() → açılışta kaynak yazımı
  * - CaseService.getCalculationSummary() → `dosyaFaizTuru` uyarısı
  * - CaseBalanceService.computeCaseBalance() → assembler dosya düzeyi faiz türü uyarısı
- * - TemplateEngineService.determineInterestInfo() → açık seçilmiş YASAL şablonda ezilmez (TK-13)
+ * - TemplateEngineService.caseInterestType() → açık seçilmiş YASAL şablonda ezilmez (TK-13)
  * </remarks>
  */
 export type CaseInterestTypeSource = 'REQUEST_EXPLICIT' | 'SYSTEM_DEFAULT';

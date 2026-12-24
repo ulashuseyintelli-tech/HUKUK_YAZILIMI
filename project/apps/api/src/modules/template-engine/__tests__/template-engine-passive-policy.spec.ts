@@ -1,5 +1,6 @@
 import { BadRequestException } from "@nestjs/common";
 import { TemplateEngineService } from "../template-engine.service";
+import { sentetikOran } from './sentetik-oran';
 
 const activeCaseDebtor = {
   role: "ASIL_BORCLU",
@@ -35,8 +36,8 @@ describe("PR-RE2 TemplateEngineService passive policy", () => {
     const prisma: any = {
       case: { findFirst: jest.fn().mockResolvedValue(caseRecord) },
     };
-    const feeEngine: any = { getInterestRate: jest.fn().mockReturnValue(0) };
-    return { service: new TemplateEngineService(prisma, feeEngine), prisma };
+    const rateProvider = sentetikOran();
+    return { service: new TemplateEngineService(prisma, rateProvider), prisma };
   }
 
   it("case data tenant-safe lookup ile ACTIVE-only debtors okur", async () => {

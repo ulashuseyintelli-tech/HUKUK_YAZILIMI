@@ -24,10 +24,9 @@ import { ClaimItemStatus } from '@prisma/client';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { RateProviderService } from '../rates/rate-provider.service';
-import type { RateEntry as ProviderRateEntry } from '../rates/rate-provider.service';
 import { InterestEngineService } from '../interest-engine.service';
-import { assembleClaimBuckets, ClaimItemInput } from '../assembler/claim-bucket-assembler';
-import type { AssemblerDiagnostic } from '../assembler/claim-bucket-assembler';
+import { assembleClaimBuckets } from '../assembler/claim-bucket-assembler';
+import type { AssemblerDiagnostic, ClaimItemInput } from '../assembler/claim-bucket-assembler';
 import { findActiveCollectionAllocationHolds } from '../../collection/collection-allocation-hold';
 import { readPolicyHoldClaimItemIds } from './claim-formation-policy-hold.reader';
 import { hasFatalPaymentMapDiagnostic, mapPayments, PaymentSource } from '../calc-prep/payment-mapper';
@@ -45,7 +44,8 @@ import {
   type PrincipalFreeInterestResult,
 } from './principal-free-interest';
 import { ClaimBucket, AncillaryType } from '../types/domain.types';
-import { mapPersistedInterestTypeCode } from '../mapping/interest-type-bridge';
+import { toClaimItemInput, toISO, toNum } from './claim-item-input';
+import { toEntityRate } from '../rates/to-entity-rate';
 import { RateEntry, RateSourceType } from '../rates/rate-entry.entity';
 import {
   CalculationRequest,
@@ -346,18 +346,6 @@ function toUnsimulatedPrincipals(
     .sort((a, b) => a.currency.localeCompare(b.currency) || a.claimItemId.localeCompare(b.claimItemId));
 }
 
-/** Decimal|null → number|null (read boundary; money 15,2). */
-function toNum(v: unknown): number | null {
-  if (v == null) return null;
-  return Number(typeof v === 'object' && v !== null ? (v as { toString(): string }).toString() : v);
-}
-
-/** Date|null → ISO gün (YYYY-MM-DD) | null. */
-function toISO(d: Date | null | undefined): string | null {
-  if (!d) return null;
-  return (d instanceof Date ? d : new Date(d)).toISOString().slice(0, 10);
-}
-
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -384,22 +372,6 @@ function normalizeBlockedReasons(value: unknown): CaseBalanceBlockedOverpaymentR
       };
     })
     .filter((item): item is CaseBalanceBlockedOverpaymentReason => item != null);
-}
-
-/** RateProvider RateEntry → engine entity RateEntry (alan adı/şekil köprüsü). */
-function toEntityRate(r: ProviderRateEntry): RateEntry {
-  return {
-    id: r.id,
-    interestType: r.interestType,
-    validFrom: r.validFrom,
-    validTo: r.validTo,
-    annualRate: r.annualRate,
-    source: RateSourceType.TCMB, // rate_schedule kaynaklı; RateProvider enum taşımıyor
-    sourceReference: r.sourceName,
-    publishedDate: r.publishedAt ? r.publishedAt.slice(0, 10) : undefined,
-    versionHash: r.id,
-    createdAt: r.publishedAt ?? new Date().toISOString(),
-  };
 }
 
 @Injectable()
@@ -505,28 +477,7 @@ export class CaseBalanceService {
     }));
 
     // 3. Assemble (G4a)
-    const itemInputs: ClaimItemInput[] = claimItems.map((ci) => ({
-      id: ci.id,
-      itemType: ci.itemType,
-      demandedAmount: toNum(ci.demandedAmount),
-      amount: toNum(ci.amount) ?? 0,
-      currency: ci.currency,
-      interestType: ci.interestType ?? null,
-      interestTypeCode:
-        ci.interestTypeCode == null ? null : mapPersistedInterestTypeCode(ci.interestTypeCode),
-      interestRate: toNum(ci.interestRate),
-      interestStartDate: toISO(ci.interestStartDate),
-      interestAccrualStatus: ci.interestAccrualStatus ?? null,
-      interestStartDateProvenance: ci.interestStartDateProvenance ?? null,
-      // K3-L TK-9: faizsizlik beyanı denetim alanları (PR-A0 A2) — satır zaten okunuyor, ek sorgu yok
-      noInterestReason: ci.noInterestReason ?? null,
-      noInterestConfirmedById: ci.noInterestConfirmedById ?? null,
-      noInterestConfirmedAt: ci.noInterestConfirmedAt ? new Date(ci.noInterestConfirmedAt).toISOString() : null,
-      // K3-L TK-10
-      interestPolicyHold: policyHoldClaimItemIds.has(ci.id),
-      status: ci.status,
-      metadata: (ci.metadata as Record<string, unknown> | null) ?? null,
-    }));
+    const itemInputs = claimItems.map((ci) => toClaimItemInput(ci, policyHoldClaimItemIds));
     const asm = assembleClaimBuckets(itemInputs, {
       interestType: caseRow.interestType ?? null,
       interestStartDate: toISO(caseRow.interestStartDate),

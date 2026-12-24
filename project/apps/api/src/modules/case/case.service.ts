@@ -121,6 +121,7 @@ import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockC
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
 import type { ExpenseSendApprovalOutcome } from '../client-notification/expense-send-approval.service';
+import { INTEREST_RATE_UNAVAILABLE_CODE } from "../interest-engine/rates/interest-rate-unavailable";
 import { buildOpeningExpenseNotCreatedOutcome, OpeningExpenseNotCreatedOutcome } from "../expense-request/opening-expense-basis";
 import {
   buildOpeningExpenseEmailNotSentOutcome,
@@ -2656,6 +2657,14 @@ export class CaseService {
           status: 'NOT_CREATED', reasonCode: code, message: err.getResponse().message,
           requiredInfo: ['Dosyanın Finans bölümünden masraf hedefini seçin.'],
           notCalculableItems: [], caseCurrency: '', basisCurrencies: [], tariffCurrency: 'TRY',
+          expenseEmailRequested: shouldSendEmail, expenseEmailSent: false,
+        };
+      }
+      if (code === INTEREST_RATE_UNAVAILABLE_CODE) {
+        return {
+          status: 'NOT_CREATED', reasonCode: code, message: err.getResponse().message,
+          requiredInfo: ['Takip öncesi dönemin faiz oranı'],
+          notCalculableItems: [{ itemCode: 'PESIN_HARC', label: 'Peşin Harç' }], caseCurrency: 'TRY', basisCurrencies: ['TRY'], tariffCurrency: 'TRY',
           expenseEmailRequested: shouldSendEmail, expenseEmailSent: false,
         };
       }

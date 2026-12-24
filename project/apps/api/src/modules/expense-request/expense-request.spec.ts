@@ -1,3 +1,4 @@
+import { InterestEngineService } from '@/modules/interest-engine/interest-engine.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
 import { ExpenseRequestService, PaymentInput } from './expense-request.service';
@@ -128,6 +129,8 @@ const mockCaseBalanceService = {
   credit: jest.fn(),
 };
 
+const mockInterestEngine = { previewCalculation: jest.fn() };
+
 const mockJournalWriter = {
   write: jest.fn(),
 };
@@ -199,6 +202,7 @@ describe('ExpenseRequestService - Property Tests', () => {
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: ClientSettlementReadService, useValue: mockClientSettlementReadService },
         { provide: CaseBalanceService, useValue: mockCaseBalanceService },
+        { provide: InterestEngineService, useValue: mockInterestEngine },
         { provide: AccountingJournalWriterService, useValue: mockJournalWriter },
         { provide: TariffService, useValue: mockTariffService },
         { provide: ExpenseNotificationService, useValue: mockExpenseNotificationService },
@@ -582,6 +586,48 @@ describe('ExpenseRequestService - Property Tests', () => {
       // 6 items should be created
       expect(mockPrismaService.expenseRequestItem.create).toHaveBeenCalledTimes(6);
       expectLastRecordedJournalDraft('new-exp-1', '1500');
+    });
+
+    // Owner 25.12.2026: sabit %40 / %24 kaldırıldı; oran hesap motorunun kaynağından, oran yoksa talep oluşmaz.
+    describe('takip öncesi faiz', () => {
+      const overdue = (type: string) => ({
+        ...mockCase, type, currency: 'TRY', claimItems: [], caseDate: new Date('2026-08-10T00:00:00.000Z'),
+        dues: [{ type: 'PRINCIPAL', amount: new Decimal(100000), currency: 'TRY', dueDate: new Date('2026-07-01T00:00:00.000Z') }],
+      });
+
+      it.each([['GENERAL_EXECUTION', 'LEGAL_3095'], ['CHECK', 'COMMERCIAL_AVANS_3095_2_2'], ['BOND', 'COMMERCIAL_AVANS_3095_2_2']])(
+        '%s dosyasında %s oranı kiracının tablosundan istenir; peşin harç o faizle hesaplanır',
+        async (type, interestType) => {
+          mockPrismaService.case.findFirst.mockResolvedValue(overdue(type));
+          mockPrismaService.claimItem = { findMany: jest.fn().mockResolvedValue([]) };
+          mockPrismaService.expenseRequest.findFirst.mockResolvedValue(null);
+          mockPrismaService.expenseRequest.create.mockResolvedValue({ ...mockExpenseRequest, id: 'faiz-1' });
+          mockInterestEngine.previewCalculation.mockResolvedValue({ success: true, data: { estimatedInterest: 2822 } });
+
+          await service.createOpeningExpenseSet('case-1', 'tenant-1', 'user-1');
+
+          expect(mockInterestEngine.previewCalculation).toHaveBeenCalledWith({
+            tenantId: 'tenant-1', principalAmount: 100000, interestType,
+            startDate: '2026-07-01T00:00:00.000Z', endDate: '2026-08-10T00:00:00.000Z',
+          });
+          const base = type === 'CHECK' ? 100000 * 1.103 : 100000;
+          const pesin = mockPrismaService.expenseRequestItem.create.mock.calls.map(([args]: any) => args.data).find((item: any) => /Peşin/.test(item.label));
+          expect(Number(pesin.suggestedAmount)).toBeCloseTo((base + 2822) * 0.005, 2);
+        },
+      );
+
+      it('oran yoksa hiçbir kayıt yazılmaz; ileti nedeni söyler', async () => {
+        mockPrismaService.case.findFirst.mockResolvedValue(overdue('GENERAL_EXECUTION'));
+        mockPrismaService.claimItem = { findMany: jest.fn().mockResolvedValue([]) };
+        mockPrismaService.expenseRequest.findFirst.mockResolvedValue(null);
+        mockInterestEngine.previewCalculation.mockResolvedValue({ success: false, error: { code: 'RATE_NOT_FOUND', message: 'oran yok' } });
+
+        const error = await service.createOpeningExpenseSet('case-1', 'tenant-1', 'user-1').catch((caught) => caught);
+
+        expect(error.getStatus()).toBe(409);
+        expect(error.getResponse()).toEqual({ code: 'INTEREST_RATE_UNAVAILABLE', reason: 'RATE_NOT_FOUND', message: 'Açılış masraf talebi oluşturulmadı: oran yok' });
+        expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
+      });
     });
 
     it('should throw error if expense set already exists for OPENING stage', async () => {
