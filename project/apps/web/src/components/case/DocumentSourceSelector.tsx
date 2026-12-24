@@ -20,6 +20,7 @@ import {
   FileCheck,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { resolveApiBaseUrl } from "@/lib/api-base-url";
 
 // Dayanak belge türleri
 export type DocumentSourceType = "ILAM" | "KAMBIYO" | "SOZLESME" | "VEKALETNAME" | null;
@@ -119,7 +120,7 @@ export function DocumentSourceSelector({ onSelect, onSkip, onPoaScan }: Document
 
       const token = localStorage.getItem("token");
       const response = await fetch(
-        `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080"}/api/ocr/scan-poa`,
+        `${resolveApiBaseUrl()}/api/ocr/scan-poa`,
         {
           method: "POST",
           headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -248,7 +249,7 @@ export function DocumentSourceSelector({ onSelect, onSkip, onPoaScan }: Document
       formData.append('file', selectedFile);
       formData.append('useAI', useAI.toString());
 
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'}/api/ocr/classify-file`, {
+      const response = await fetch(`${resolveApiBaseUrl()}/api/ocr/classify-file`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${localStorage.getItem('token')}`,

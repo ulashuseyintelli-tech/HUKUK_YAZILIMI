@@ -226,6 +226,13 @@ describe('FinancialStatementPanel (ACCT-5B)', () => {
     expect(within(screen.getByRole('table')).getByText('21.06.2026')).toBeInTheDocument();
   });
 
+  it('Y-84: masraf görme yetkisi yüzünden gelen redde sunucunun nedeni yazılır', async () => {
+    const reason = 'Bu daraltılmış muhasebe raporunun kapsadığı tüm masrafları görme yetkiniz olmadığı için rapor gösterilemiyor.';
+    getStatementMock.mockRejectedValue(Object.assign(new Error(reason), { status: 403, body: { code: 'EXPENSE_VIEW_SCOPE_JOURNAL_REPORT', message: reason } }));
+    renderPanel();
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+  });
+
   it('error state → "yüklenemedi"', async () => {
     getStatementMock.mockRejectedValue(new Error('boom'));
     renderPanel();

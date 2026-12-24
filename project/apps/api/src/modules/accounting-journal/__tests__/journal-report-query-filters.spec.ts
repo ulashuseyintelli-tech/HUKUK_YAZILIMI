@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { AccountingJournalCutoverReadinessController } from '../accounting-journal-cutover-readiness.controller';
+import { AccountingJournalFinancialStatementController } from '../accounting-journal-financial-statement.controller';
 import { AccountingJournalTrialBalanceController } from '../accounting-journal-trial-balance.controller';
 
 /**
@@ -43,5 +44,15 @@ describe('mizan süzgeçleri', () => {
     const s = service();
     await uclar.mizan(s, { tenantId: 'baska', currency: 'TRY', postedFrom: '2026-06-01', postedTo: undefined });
     expect(s.getTrialBalance).toHaveBeenCalledWith({ tenantId: 'tenant-auth', currency: 'TRY', postedFrom: '2026-06-01T00:00:00.000Z' });
+  });
+});
+
+describe('müvekkil mali tablosu süzgeçleri', () => {
+  const zorunlu = { statementType: 'CLIENT_CASE_STATEMENT', from: '2026-06-01', to: '2026-06-30', dateBasis: 'postedAt', currency: 'TRY', caseId: 'c1', clientId: 'm1' };
+  it('yanlış yazılan isteğe bağlı süzgeç 400 alır; tablo okunmaz', async () => {
+    const projection = { getClientCaseStatement: jest.fn() };
+    const uc = new AccountingJournalFinancialStatementController(projection as any);
+    await expect(uc.getFinancialStatement('tenant-auth', { ...zorunlu, caseClientID: 'cc1' } as any)).rejects.toThrow('Tanınmayan süzgeç: caseClientID');
+    expect(projection.getClientCaseStatement).not.toHaveBeenCalled();
   });
 });

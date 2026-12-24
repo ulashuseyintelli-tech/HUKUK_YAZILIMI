@@ -177,6 +177,7 @@ import { TariffService } from '../../../tariff/tariff.service';
 import { GazetteWatcherService } from '../../../tariff/gazette-watcher.service';
 import { TemplateEngineController } from '../../../template-engine/template-engine.controller';
 import { TemplateEngineService } from '../../../template-engine/template-engine.service';
+import { DraftClientIdentityService } from '../../../template-engine/draft-client-identity.service';
 // R05 (F02-D-2 dilim 3): kalan belge/para etkili yollar
 import { TebligatController } from '../../../tebligat/tebligat.controller';
 import { TebligatService } from '../../../tebligat/tebligat.service';
@@ -381,7 +382,7 @@ const METHOD_GUARDED: ReadonlyArray<readonly [Type<unknown>, string]> = [
     .map((h) => [ValidationGateController, h] as const),
 ];
 /** Şablon YAZMA uçları: ölçülmüş F01 kapısı (OFFICE_WRITE_DENIED_VIEWER) korunur; ikinci VIEWER kapısı TAKILMAZ. */
-const F01_TEMPLATE_WRITE = ['createEmailTemplate', 'updateEmailTemplate', 'createDefaultTemplates'];
+const F01_TEMPLATE_WRITE = ['createEmailTemplate', 'updateEmailTemplate'];
 const MOUNTED = [...CLASS_GUARDED, CaseStatusController, ClientNotificationController, NotificationDispatchController, InterestEngineController, SeedController, ValidationGateController];
 
 type DenyGuard = 'viewer' | 'f01' | 'admin' | 'none';
@@ -483,6 +484,7 @@ describe('F02-D / J-27: VIEWER yazma reddi — consumer uygulaması (gerçek JWT
         { provide: TariffService, useValue: stubService('TariffService') },
         { provide: GazetteWatcherService, useValue: stubService('GazetteWatcherService') },
         { provide: TemplateEngineService, useValue: stubService('TemplateEngineService') },
+        { provide: DraftClientIdentityService, useValue: stubService('DraftClientIdentityService') },
         // R05 (F02-D-2 dilim 3) servisleri (stub; dış gönderim YOK, OpenAI/TCMB/PTT çağrısı YOK, DB yazma YOK)
         { provide: TebligatService, useValue: stubService('TebligatService') },
         { provide: PttTrackingService, useValue: stubService('PttTrackingService', { trackMultipleBarcodes: new Map() }) },
@@ -599,7 +601,7 @@ describe('F02-D / J-27: VIEWER yazma reddi — consumer uygulaması (gerçek JWT
       'LimitationEngineController.checkLimitation', 'LimitationEngineController.recommendEnforcement',
       'NotificationController.getCollectionTemplates', 'OcrController.classifyText', 'OcrController.getSupportedFormats', 'PoaController.checkValidPoaForLawyers',
       'PolicyEngineController.canPerformAction', // R07: politika değerlendirmesi (saf)
-      // R04: JSON gövdesinden üretim — DB / denetim izi / dış çağrı yok (kaynaktan doğrulandı; statik bekçi template-engine-viewer-read-only-posts)
+      // R04: JSON gövdesinden üretim — iş verisi yazmaz; taslak PDF / Word / XML yalnız müvekkil numarasına erişim izi yazar (Y-60) (kaynaktan doğrulandı; statik bekçi template-engine-viewer-read-only-posts)
       'TemplateEngineController.downloadTakipTalebi', 'TemplateEngineController.downloadTakipTalebiPdf', 'TemplateEngineController.downloadTakipTalebiWord',
       'TemplateEngineController.downloadTakipTalebiXml', 'TemplateEngineController.generateHacizTutanagi', 'TemplateEngineController.generateIcraEmri',
       'TemplateEngineController.generateOdemeEmri', 'TemplateEngineController.generateTakipTalebi', 'TemplateEngineController.generateTakipTalebiUdf',

@@ -146,7 +146,7 @@ export class ClientNotificationController {
     return this.service.getEmailTemplates(tenantId, category);
   }
 
-  // ŞABLON YAZMA KAPISI (owner kararı 4, 05.10.2026): aşağıdaki üç şablon YAZMA ucu büro ayarlarının yazma rotalarıyla
+  // ŞABLON YAZMA KAPISI (owner kararı 4, 05.10.2026): aşağıdaki iki şablon YAZMA ucu büro ayarlarının yazma rotalarıyla
   // AYNI F01 kapısını taşır (`OfficeF01AuthorizationGuard`: VIEWER elenir; yazan = ADMIN ya da aynı büroya bağlı,
   // personel olmayan PARTNER / MANAGER / delege avukat). Yeni rol / izin kodu / politika YOKTUR. Kapı handler
   // düzeyindedir: sınıf düzeyinde bağlansaydı aynı denetleyicideki gönderim / bağlantı testi uçlarının (bu işin kapsamı
@@ -171,13 +171,6 @@ export class ClientNotificationController {
     @Body() body: UpdateClientNotificationTemplateDto
   ) {
     return this.service.updateEmailTemplate(tenantId, templateId, body);
-  }
-
-  // Varsayılan şablonları oluştur
-  @Post("templates/create-defaults")
-  @UseGuards(OfficeF01AuthorizationGuard)
-  createDefaultTemplates(@CurrentUser("tenantId") tenantId: string) {
-    return this.service.createDefaultTemplates(tenantId);
   }
 
   // SMTP bağlantı testi

@@ -10,6 +10,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
     api: {
       getClientActionCatalog: vi.fn(),
       getClientOperatingSnapshot: vi.fn(),
+      getClientCases: vi.fn(),
       createClientWorkspaceIntakeLink: vi.fn(),
       createClientWorkspaceIntakeLinkAndDeliver: vi.fn(),
       sendClientWorkspacePoaReminder: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 const apiMock = api as unknown as {
   getClientActionCatalog: ReturnType<typeof vi.fn>;
   getClientOperatingSnapshot: ReturnType<typeof vi.fn>;
+  getClientCases: ReturnType<typeof vi.fn>;
   createClientWorkspaceIntakeLink: ReturnType<typeof vi.fn>;
   createClientWorkspaceIntakeLinkAndDeliver: ReturnType<typeof vi.fn>;
   sendClientWorkspacePoaReminder: ReturnType<typeof vi.fn>;
@@ -377,6 +379,73 @@ describe('ClientActionsTab', () => {
     expect(screen.queryByText(/dedupe-key/i)).toBeNull();
     await waitFor(() => expect(apiMock.getClientActionCatalog).toHaveBeenCalledTimes(2));
     expect(apiMock.getClientOperatingSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  // R04 (Y-63): dosya durumu bildirimi dosya bilgisi taşır; dosya belirsizse kullanıcı seçmeden gönderilmez.
+  describe('birden çok dosyada dosya durumu bildirimi', () => {
+    const templateAction = () => action({
+      key: 'notification.template.send',
+      label: 'Şablon bildirimi gönder',
+      category: 'notification',
+      enabled: true,
+      href: undefined,
+      target: { clientId: 'client-1' },
+      requiredState: 'TEMPLATE_NOTIFICATION_READY',
+      order: 36,
+    });
+    const openCaseStatus = async () => {
+      mockReady([templateAction()]);
+      render(<ClientActionsTab clientId="client-1" />);
+      await waitFor(() => expect(screen.getByText(/ablon bildirim/i)).toBeTruthy());
+      fireEvent.click(screen.getByRole('button', { name: /Seç/i }));
+      fireEvent.change(screen.getByLabelText(/Şablon/i), { target: { value: 'DOSYA_DURUMU' } });
+    };
+    const submit = () => screen.getByRole('button', { name: /^Şablon bildirimi gönder$/i });
+
+    it('seçim yapılmadan gönderilemez; seçilen dosyayla gönderilir', async () => {
+      apiMock.getClientCases
+        .mockResolvedValueOnce({ cases: [{ id: 'case-1', fileNumber: 'D-1' }], total: 2, page: 1, limit: 200 })
+        .mockResolvedValueOnce({ cases: [{ id: 'case-2', fileNumber: 'D-2' }], total: 2, page: 2, limit: 200 });
+      await openCaseStatus();
+
+      const select = await screen.findByLabelText('Dosya');
+      expect(apiMock.getClientCases).toHaveBeenNthCalledWith(1, 'client-1', { assigned: true, limit: 200, page: 1 });
+      expect(apiMock.getClientCases).toHaveBeenNthCalledWith(2, 'client-1', { assigned: true, limit: 200, page: 2 });
+      expect(submit()).toBeDisabled();
+      fireEvent.submit(submit().closest('form')!);
+      expect(apiMock.sendClientWorkspaceTemplateNotification).not.toHaveBeenCalled();
+
+      fireEvent.change(select, { target: { value: 'case-2' } });
+      expect(submit()).toBeEnabled();
+      fireEvent.click(submit());
+      await waitFor(() => expect(apiMock.sendClientWorkspaceTemplateNotification).toHaveBeenCalledWith('client-1', {
+        templateCode: 'DOSYA_DURUMU', caseId: 'case-2',
+      }));
+    });
+
+    it('dosyalar yüklenemezse gönderim kapalı kalır, yeniden denenebilir', async () => {
+      apiMock.getClientCases
+        .mockRejectedValueOnce(new Error('ağ'))
+        .mockResolvedValueOnce({ cases: [{ id: 'case-1', fileNumber: 'D-1' }], total: 1, page: 1, limit: 200 });
+      await openCaseStatus();
+
+      expect(await screen.findByText(/Dosyalar yüklenemedi/)).toBeTruthy();
+      expect(submit()).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Dosyaları yeniden yükle' }));
+      expect(await screen.findByLabelText('Dosya')).toBeTruthy();
+      expect(submit()).toBeDisabled();
+    });
+
+    it('genel bilgilendirme dosya seçimi istemez', async () => {
+      mockReady([templateAction()]);
+      render(<ClientActionsTab clientId="client-1" />);
+      await waitFor(() => expect(screen.getByText(/ablon bildirim/i)).toBeTruthy());
+      fireEvent.click(screen.getByRole('button', { name: /Seç/i }));
+
+      expect(screen.queryByLabelText('Dosya')).toBeNull();
+      expect(submit()).toBeEnabled();
+      expect(apiMock.getClientCases).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps disabled template notification unavailable', async () => {

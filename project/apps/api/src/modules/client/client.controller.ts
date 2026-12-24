@@ -166,7 +166,8 @@ export class ClientController {
    * dosya görünüm kapsamıyla daraltılır. `:id` rotasından ÖNCE tanımlı kalmalıdır.
    *
    * @remarks Çağrıldığı yerler:
-   * - Müvekkil çalışma alanı (client-profile.tsx: Dosyalar sekmesi, "Dosya" kartı) → api.getClientCases (tek tüketici)
+   * - Müvekkil çalışma alanı (client-profile.tsx: Dosyalar sekmesi, "Dosya" kartı) → api.getClientCases
+   * - Müvekkil İşlemler sekmesi, dosya durumu bildirimi dosya seçimi (`assigned=true`) → api.getClientCases
    */
   @Get(':clientId/cases')
   async clientCases(
@@ -174,9 +175,10 @@ export class ClientController {
     @Param('clientId') clientId: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @Query('assigned') assigned?: string,
   ) {
     if (!this.clientCasesRead) throw new Error('Client cases read service is not configured');
-    return this.clientCasesRead.listClientCases(clientId, req.user.tenantId, req.user.id, { page, limit });
+    return this.clientCasesRead.listClientCases(clientId, req.user.tenantId, req.user.id, { page, limit, ...(assigned === undefined ? {} : { assigned }) });
   }
 
   // Client Workspace POA reminder manual typed command

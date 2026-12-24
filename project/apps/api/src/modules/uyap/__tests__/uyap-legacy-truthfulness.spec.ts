@@ -60,7 +60,7 @@ function controllerHarness(overrides: {
 describe('P01 F1 — preview legacy/noncompliant envelope', () => {
   it('preview response resmî sözleşme uyumluluğu iddia etmez, official version 2024.03 döndürmez', async () => {
     const { controller } = controllerHarness();
-    const res: any = await controller.generateXmlFromCase('case-1', 'tenant-1');
+    const res: any = await controller.generateXmlFromCase('case-1', 'tenant-1', 'user-1');
 
     expect(res.contractMode).toBe('LEGACY_LOCAL');
     expect(res.officialContractCompliant).toBe(false);
@@ -115,6 +115,19 @@ describe('P01 F3 — submit STUB doğruluğu (gerçek iletim / sahte EVK yok)', 
     const blob = JSON.stringify(res);
     expect(blob).not.toContain('UYAP kuyruğuna alındı');
     expect(blob).not.toContain('kuyruğa alındı');
+  });
+});
+
+describe('Y-60 — gönderim yanıtı kimlik numarası taşımaz', () => {
+  it('gönderilen belge numarayı tam taşır; yanıttaki önizleme maskelidir', async () => {
+    const xml = '<exchangeData><tcKimlikNo>10000000146</tcKimlikNo><vergiNo>1234567890</vergiNo></exchangeData>';
+    const { controller, uyapService, xmlService } = controllerHarness();
+    xmlService.generateFromCase.mockResolvedValue(xml);
+    const res: any = await controller.submitXmlToUyap('case-1', 'tenant-1', { user: { id: 'user-1', tenantId: 'tenant-1' } });
+    expect(xmlService.generateFromCase).toHaveBeenCalledWith('case-1', 'tenant-1', 'UYAP_SUBMISSION');
+    expect(Buffer.from(uyapService.submitDocument.mock.calls[0][0].documentContent, 'base64').toString('utf8')).toBe(xml);
+    expect(JSON.stringify(res)).not.toMatch(/10000000146|1234567890/);
+    expect(res.xml).toContain('<tcKimlikNo>100****46</tcKimlikNo>');
   });
 });
 

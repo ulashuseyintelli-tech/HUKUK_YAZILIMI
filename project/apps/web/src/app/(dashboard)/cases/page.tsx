@@ -1713,27 +1713,15 @@ export default function CasesPage() {
     try {
       setProcessingIds(prev => [...prev, processingKey]);
       
-      // Doğrudan fetch kullan (blob response için)
-      const token = localStorage.getItem('token');
-      const response = await fetch(
-        `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'}/template-engine/cases/${caseId}/documents/${format}?type=takip-talebi`,
-        {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({}),
-        }
-      );
-      
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.message || 'Doküman oluşturulamadı');
-      }
-      
+      // Dosya ayrıntısıyla aynı yol: API istemcisinin dosyadan takip talebi yardımcıları. Eski adres (`/api` öneksiz) API'de yoktu.
+      const blob =
+        format === 'pdf'
+          ? await api.downloadPdfFromCase(caseId, 'takip-talebi')
+          : format === 'docx'
+            ? await api.downloadWordFromCase(caseId, 'takip-talebi')
+            : await api.downloadXmlFromCase(caseId, 'takip-talebi');
+
       // Dosyayı indir
-      const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;

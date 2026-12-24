@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { resolveApiBaseUrl } from '@/lib/api-base-url';
 import { 
   Sparkles, 
   FileText, 
@@ -78,7 +79,7 @@ export default function AiToolsPage() {
     setError(null);
 
     try {
-      const response = await fetch('http://localhost:8080/api/ai/document/download', {
+      const response = await fetch(`${resolveApiBaseUrl()}/api/ai/document/download`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

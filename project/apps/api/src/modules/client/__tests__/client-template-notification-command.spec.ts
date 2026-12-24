@@ -114,6 +114,16 @@ describe('ClientService.sendTemplateNotification', () => {
     expect(dispatcher.dispatch).not.toHaveBeenCalled();
   });
 
+  it('dosya durumu bildirimini dosya seçilmeden göndermez', async () => {
+    const { svc, dispatcher } = buildHarness();
+
+    for (const caseId of [undefined, null]) {
+      await expect(svc.sendTemplateNotification('client-1', 'tenant-1', 'user-1', 'idem-1', { templateCode: 'DOSYA_DURUMU', caseId: caseId as string | undefined }))
+        .rejects.toBeInstanceOf(BadRequestException);
+    }
+    expect(dispatcher.dispatch).not.toHaveBeenCalled();
+  });
+
   it('returns 404 and does not dispatch when client or related case is outside tenant boundary', async () => {
     const missingClient = buildHarness({ client: null });
     await expect(missingClient.svc.sendTemplateNotification('cross-client', 'tenant-1', 'user-1', 'idem-1', { templateCode: 'GENEL_BILGILENDIRME' })).rejects.toBeInstanceOf(NotFoundException);

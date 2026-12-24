@@ -127,11 +127,11 @@ export async function caseExpenseTotalsHidden(
   }
 }
 
-/** Y-82: tek dosyaya, dosya tarafına ya da müvekkile daraltılmış yevmiye raporu. */
+/** Y-82, Y-84: süzgeçle daraltılmış yevmiye raporu. */
 export const JOURNAL_REPORT_EXPENSE_SCOPE_DENIED = {
   code: 'EXPENSE_VIEW_SCOPE_JOURNAL_REPORT',
   message:
-    'Süzgeçteki dosyanın ya da müvekkilin tüm masraflarını görme yetkiniz olmadığı için bu daraltılmış muhasebe raporu gösterilemiyor. Süzgeçsiz büro toplamı açıktır.',
+    'Bu daraltılmış muhasebe raporunun kapsadığı tüm masrafları görme yetkiniz olmadığı için rapor gösterilemiyor. Gerekiyorsa büro yöneticinizden masraf görüntüleme izni isteyin.',
 } as const;
 
 /**
@@ -139,6 +139,9 @@ export const JOURNAL_REPORT_EXPENSE_SCOPE_DENIED = {
  * dosyaya, dosya tarafına ya da müvekkile daraltan süzgeçte o kümenin taleplerinden biri bile gizliyse 403, eksik toplam üretilmez.
  * Sayılan küme: süzgecin kendi talepleri (dosya tarafında yalnız o tarafın müvekkilinin o dosyadaki talepleri) ve o dosyanın / tarafın
  * alacağından BAŞKA dosyanın masrafına yapılan mahsuplar (yevmiyenin CLIENT_PAYABLE satırı ödenecek dosyaya masrafın tutarıyla yazılır).
+ * Y-84 (owner kararı 19-A) — dosya / müvekkil taşımayan HER süzgeç de (kaynak, hesap, işlem, para birimi, tarih) tek masrafın tutarına
+ * inebilir: o zaman küme büronun bütün talepleridir. Süzgeçsiz istek yalnız parametresiz istektir; sunucu varsayılan tarih aralığı
+ * uygulamaz, bu yüzden açıkça verilen her tarih sınırı daraltma sayılır. Yeni eklenen süzgeç kendiliğinden bu kurala girer.
  * Süzgeç yoksa ya da bayrak kapalıysa sorgu yok. Dosya kapsamı (`assertJournalReportFilterScope`) ÖNCE aranır.
  * Callers: AccountingJournalTrialBalanceController, AccountingJournalCutoverReadinessController.
  */
@@ -148,9 +151,11 @@ export async function assertJournalReportExpensesVisible(
   actorUserId: string | undefined,
   filters: { tenantId: string; caseId?: string; clientId?: string; caseClientId?: string },
 ): Promise<void> {
-  const { tenantId, caseId, clientId, caseClientId } = filters;
-  if (!caseId && !clientId && !caseClientId) return;
+  const { tenantId, caseId, clientId, caseClientId, ...rest } = filters;
+  const bySubject = !!(caseId || clientId || caseClientId);
+  if (!bySubject && Object.values(rest).every((value) => value === undefined)) return;
   await assertExpensesVisible(prisma, viewScope, tenantId, actorUserId, JOURNAL_REPORT_EXPENSE_SCOPE_DENIED, async (db) => {
+    if (!bySubject) return { tenantId };
     const party = caseClientId
       ? await db.caseClient.findFirst({ where: { id: caseClientId, case: { tenantId } }, select: { caseId: true, clientId: true } })
       : null;
@@ -171,6 +176,26 @@ export async function assertJournalReportExpensesVisible(
         })
       : [];
     return { tenantId, OR: [{ AND: own }, { id: { in: offsets.map((offset) => offset.expenseRequestId) } }] };
+  });
+}
+
+/**
+ * Y-84 — dosya ekranındaki müvekkil ekstresi (yalnız müvekkil borcu hesabı) masraf tutarını ancak mahsup satırıyla taşır. Sayılan küme
+ * ekstreye GERÇEKTEN giren masraflardır: mahsup edilmemiş gizli talep ekstreyi kapatmaz; giren biri gizliyse 403, satır düşürülüp yanlış
+ * bakiye verilmez. `null` (masrafı bulunamayan mahsup) kısıtlayıcı yönde sayılır. Bayrak kapalı ya da büro geneli izin → sorgu yok.
+ * Callers: AccountingJournalFinancialStatementController.
+ */
+export async function assertStatementOffsetExpensesVisible(
+  prisma: PrismaService | undefined,
+  viewScope: CaseViewScopeService | undefined,
+  tenantId: string,
+  actorUserId: string | undefined,
+  expenseRequestIds: () => Promise<string[] | null>,
+): Promise<void> {
+  await assertExpensesVisible(prisma, viewScope, tenantId, actorUserId, JOURNAL_REPORT_EXPENSE_SCOPE_DENIED, async () => {
+    const ids = await expenseRequestIds();
+    if (!ids) throw new ForbiddenException(JOURNAL_REPORT_EXPENSE_SCOPE_DENIED);
+    return { tenantId, id: { in: ids } };
   });
 }
 

@@ -45,6 +45,7 @@ export class UyapExportController {
       dto.caseId,
       user.tenantId,
       dto.includeDocuments,
+      user.id,
     );
   }
 
@@ -63,6 +64,7 @@ export class UyapExportController {
       caseId,
       user.tenantId,
       false,
+      user.id,
     );
 
     if (!result.success || !result.xml) {

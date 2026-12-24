@@ -47,7 +47,8 @@ export class UyapExportService {
   async exportSingleCase(
     caseId: string,
     tenantId: string,
-    includeDocuments = false
+    includeDocuments = false,
+    actorUserId?: string,
   ): Promise<ExportResultDto> {
     // Case'in tenant'a ait olduğunu kontrol et
     const caseData = await this.prisma.case.findFirst({
@@ -81,8 +82,10 @@ export class UyapExportService {
     // e-Takip dosyası oluştur
     const etakipDosyasi = await this.caseMapper.mapCasesToETakipDosyasi(
       [caseId],
-      tenantId
+      tenantId,
+      actorUserId,
     );
+    warnings.push(...etakipDosyasi.takipTalepleri.flatMap((talep) => talep.kimlikNotu ?? [])); // Y-60
 
     // XML oluştur
     const xml = this.xmlBuilder.buildXml(etakipDosyasi);
@@ -167,8 +170,10 @@ export class UyapExportService {
     // e-Takip dosyası oluştur
     const etakipDosyasi = await this.caseMapper.mapCasesToETakipDosyasi(
       validCaseIds,
-      tenantId
+      tenantId,
+      actorUserId,
     );
+    warnings.push(...etakipDosyasi.takipTalepleri.flatMap((talep) => (talep.kimlikNotu ? `${talep.dosyaBelirleyici}: ${talep.kimlikNotu}` : []))); // Y-60
 
     // XML oluştur
     const xml = this.xmlBuilder.buildXml(etakipDosyasi);

@@ -1,6 +1,9 @@
-import { BadRequestException, Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Optional, Query, UseGuards } from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PrismaService } from '../../prisma/prisma.service';
+import { CaseViewScopeService } from '../case/case-view-scope.service';
+import { assertStatementOffsetExpensesVisible } from '../client-settlement/expense-visibility';
 import { AccountingJournalFinancialStatementProjectionService } from './accounting-journal-financial-statement.projection.service';
 import type {
   FinancialStatementDateBasis,
@@ -9,6 +12,7 @@ import type {
   FinancialStatementType,
 } from './accounting-journal-financial-statement.types';
 import { CaseViewScopedBy } from '../case/case-view-scope.guard';
+import { assertKnownFilters } from './journal-report-query';
 
 type QueryValue = string | string[] | undefined;
 
@@ -25,12 +29,17 @@ interface FinancialStatementQuery {
 }
 
 const STATEMENT_TYPES: readonly FinancialStatementType[] = ['CLIENT_CASE_STATEMENT'];
+const FILTERS = ['statementType', 'from', 'to', 'dateBasis', 'currency', 'caseId', 'clientId', 'caseClientId'] as const;
 const DATE_BASIS: readonly FinancialStatementDateBasis[] = ['postedAt'];
 
 @Controller('accounting-journal')
 @UseGuards(JwtAuthGuard)
 export class AccountingJournalFinancialStatementController {
-  constructor(private readonly projection: AccountingJournalFinancialStatementProjectionService) {}
+  constructor(
+    private readonly projection: AccountingJournalFinancialStatementProjectionService,
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    @Optional() private readonly prisma?: PrismaService,
+  ) {}
 
   /// <remarks>
   /// Cagrildigi yerler:
@@ -49,8 +58,14 @@ export class AccountingJournalFinancialStatementController {
   async getFinancialStatement(
     @CurrentUser('tenantId') tenantId: string,
     @Query() query: FinancialStatementQuery = {},
+    @CurrentUser('id') actorUserId?: string,
   ): Promise<FinancialStatementReadReport> {
-    return this.projection.getClientCaseStatement(buildFinancialStatementRequest(tenantId, query));
+    const request = buildFinancialStatementRequest(tenantId, query);
+    const report = await this.projection.getClientCaseStatement(request);
+    // Y-84: bu ekstreye masraf tutarı yalnız mahsupla girer; giren mahsuplardan birinin masrafı bile gizliyse 403 (satır düşürülmez).
+    // Okumadan SONRA sorulur: arada yazılan mahsubun tutarı yanıta girmez.
+    await assertStatementOffsetExpensesVisible(this.prisma, this.caseViewScope, tenantId, actorUserId, () => this.projection.expenseRequestIdsOf(request));
+    return report;
   }
 }
 
@@ -58,6 +73,8 @@ function buildFinancialStatementRequest(
   tenantId: string,
   query: FinancialStatementQuery,
 ): FinancialStatementReadRequest {
+  // Yanlış yazılan `caseClientId` yok sayılırsa daha geniş kapsamın toplamı, süzülmüş gibi okunur.
+  assertKnownFilters(query, ['tenantId'], FILTERS);
   return {
     tenantId,
     statementType: enumQuery('statementType', query.statementType, STATEMENT_TYPES),

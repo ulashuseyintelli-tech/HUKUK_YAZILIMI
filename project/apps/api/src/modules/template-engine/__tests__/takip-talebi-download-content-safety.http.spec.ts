@@ -10,6 +10,7 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../../auth/guards/viewer-write-deny.guard';
 import { CaseViewScopeGuard } from '../../case/case-view-scope.guard';
 import { TemplateEngineController } from '../template-engine.controller';
+import { DraftClientIdentityService } from '../draft-client-identity.service';
 import { TemplateEngineService } from '../template-engine.service';
 
 const CONTENT = 'TAKİP TALEBİ\nAlacaklı: <script>alert("ğ")</script> & Oğlu\n';
@@ -20,7 +21,10 @@ describe('POST /template-engine/takip-talebi/download — içerik güvenliği', 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
       controllers: [TemplateEngineController],
-      providers: [{ provide: TemplateEngineService, useValue: { generateTakipTalebi: () => ({ content: CONTENT }) } }],
+      providers: [
+        { provide: TemplateEngineService, useValue: { generateTakipTalebi: () => ({ content: CONTENT }) } },
+        { provide: DraftClientIdentityService, useValue: {} }, // bu uç kimlik çözmez (Y-60 yalnız pdf / word / xml)
+      ],
     })
       .overrideGuard(JwtAuthGuard).useValue({ canActivate: () => true })
       .overrideGuard(ViewerWriteDenyGuard).useValue({ canActivate: () => true })
