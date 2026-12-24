@@ -109,6 +109,7 @@ export class OperationalEscalationService {
    *  - `scope.tenantId` → yalnız o kiracı (manuel tetik). ACTIVE kiracı yüklemi her iki kapsamda korunur;
    *    HTTP isteği global kapsamı SEÇEMEZ (bkz. EscalationController).
    * Tek görevin ya da tek büronun beklenmeyen hatası `failed` sayılır ve bildirilir; öteki görev ve bürolar işlenir.
+   * Tek istisna: ileti gittikten sonra "bildirildi" kaydı yazılamazsa tur durur (yinelenen ileti görev sayısıyla çoğalmaz).
    */
   async processEscalations(
     now: Date = new Date(),
@@ -133,7 +134,7 @@ export class OperationalEscalationService {
       include: { office: true },
     });
 
-    for (const tenant of tenants) {
+    turn: for (const tenant of tenants) {
       const office = tenant.office;
       if (!office) continue;
 
@@ -165,6 +166,7 @@ export class OperationalEscalationService {
 
       for (const task of tasks) {
         processed++;
+        let delivered = false; // ileti gitti (ya da gitmiş olabilir), "bildirildi" kaydı henüz yazılmadı
         try {
           const upd = computeEscalationUpdate(
             {
@@ -190,17 +192,26 @@ export class OperationalEscalationService {
           // PR-3b.2 retry-safety: guard (lastNotifiedLevel) gönderim SONUCUNA göre yazılır.
           // Zaman çizelgesi (escalationLevel + nextFollowUpAt) zamana bağlıdır → HER ZAMAN kalıcı.
           // Guard yalnız SENT'te ilerler; FAILED/SKIPPED'te baseline'da kalır → sonraki tick retry.
-          let guardToPersist: EscalationTier | null = upd.lastNotifiedLevel;
+          // Zaman çizelgesi ve baseline guard gönderimden ÖNCE yazılır: görev yazılamıyorsa ileti hiç gitmez
+          // (yoksa sürekli yazım hatasında her görevin iletisi her saat yinelenirdi).
+          await this.prisma.task.update({
+            where: { id: task.id },
+            data: {
+              escalationLevel: upd.escalationLevel,
+              lastNotifiedLevel: upd.notifyTier ? upd.lastNotifiedLevelOnFailure : upd.lastNotifiedLevel,
+              nextFollowUpAt: upd.nextFollowUpAt,
+            },
+          });
 
           if (upd.notifyTier) {
             const outcome = await this.dispatch(tenant.id, office, task, upd.notifyTier, now, upd.nextFollowUpAt);
             const result = outcome.result;
             if (result === "SENT") {
               notified++;
-              guardToPersist = upd.lastNotifiedLevel; // gönderildi → guard ilerler
+              delivered = true;
             } else if (result === "UNCERTAIN") {
               // K-EK-21: iletilmiş olabilir → guard ilerler, kendiliğinden yeniden gönderilmez; gönderildi de sayılmaz.
-              guardToPersist = upd.lastNotifiedLevel;
+              delivered = true;
               failed++;
               this.logger.warn(
                 `Eskalasyon gönderiminin sonucu BELİRSİZ → yeniden gönderilmeyecek: ` +
@@ -208,7 +219,6 @@ export class OperationalEscalationService {
               );
             } else {
               // FAILED veya SKIPPED → guard ilerlemez (baseline), aynı tier retry edilebilir kalır.
-              guardToPersist = upd.lastNotifiedLevelOnFailure;
               if (result === "FAILED") {
                 failed++;
                 this.logger.warn(
@@ -233,18 +243,18 @@ export class OperationalEscalationService {
                 notifyTier: upd.notifyTier,
               },
             });
-          }
 
-          await this.prisma.task.update({
-            where: { id: task.id },
-            data: {
-              escalationLevel: upd.escalationLevel,
-              lastNotifiedLevel: guardToPersist,
-              nextFollowUpAt: upd.nextFollowUpAt,
-            },
-          });
+            if (delivered) {
+              await this.prisma.task.update({ where: { id: task.id }, data: { lastNotifiedLevel: upd.lastNotifiedLevel } });
+            }
+          }
         } catch (error) {
           itemFailed(error, tenant.id, task.id);
+          if (delivered) {
+            // Bu görevin iletisi sonraki turda yinelenir; tur sürseydi aynı arıza sıradaki her görevde yineleme üretirdi.
+            this.logger.error(`Operasyonel eskalasyon turu durduruldu: ileti gitti, "bildirildi" kaydı yazılamadı (task ${task.id})`);
+            break turn;
+          }
         }
       }
     }

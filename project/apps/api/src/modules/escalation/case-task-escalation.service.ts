@@ -92,6 +92,7 @@ export class CaseTaskEscalationService {
    * Tüm tenant'ların caseId'li + LEGAL_WORKFLOW görevlerini (atanmış olsun olmasın) owner-first işler.
    * Lazy-adopt: caseEscalationLevel=null görev RESPONSIBLE'dan başlatılır (creator dokunulmaz).
    * Flag'den BAĞIMSIZ — doğrudan çağrılabilir (test/manuel).
+   * Bir görevin hatası ötekileri durdurmaz; yalnız ileti gittikten sonra "bildirildi" kaydı yazılamazsa tur durur.
    * `taskErrors`: beklenmeyen hatayla işlenemeyen görev / okunamayan büro sayısı (yalnız varsa); `failed` bunları da içerir.
    */
   async processCaseTaskEscalations(
@@ -115,7 +116,7 @@ export class CaseTaskEscalationService {
       include: { office: true },
     });
 
-    for (const tenant of tenants) {
+    turn: for (const tenant of tenants) {
       const office = tenant.office;
       if (!office) continue;
 
@@ -146,6 +147,7 @@ export class CaseTaskEscalationService {
 
       for (const task of tasks) {
         processed++;
+        let delivered = false; // ileti gitti (ya da gitmiş olabilir), "bildirildi" kaydı henüz yazılmadı
         try {
           const prevLevel = task.caseEscalationLevel as CaseTaskTier | null;
           const upd = computeCaseTaskEscalationUpdate(
@@ -169,23 +171,31 @@ export class CaseTaskEscalationService {
           }
 
           // retry-safety: guard (caseLastNotifiedLevel) yalnız SENT'te ilerler; zaman çizelgesi her zaman kalıcı.
-          let guardToPersist: CaseTaskTier | null = upd.caseLastNotifiedLevel;
+          // Zaman çizelgesi ve baseline guard gönderimden ÖNCE yazılır: görev yazılamıyorsa ileti hiç gitmez
+          // (yoksa sürekli yazım hatasında her görevin iletisi her saat yinelenirdi).
+          await this.prisma.task.update({
+            where: { id: task.id },
+            data: {
+              caseEscalationLevel: upd.caseEscalationLevel,
+              caseLastNotifiedLevel: upd.notifyTier ? upd.caseLastNotifiedLevelOnFailure : upd.caseLastNotifiedLevel,
+              caseNextFollowUpAt: upd.caseNextFollowUpAt,
+            },
+          });
 
           if (upd.notifyTier) {
             const outcome = await this.dispatch(tenant.id, office, task, upd.notifyTier, now, upd.caseNextFollowUpAt);
             if (outcome.result === "SENT") {
               notified++;
-              guardToPersist = upd.caseLastNotifiedLevel;
+              delivered = true;
             } else if (outcome.result === "UNCERTAIN") {
               // K-EK-21: iletilmiş olabilir → guard ilerler, kendiliğinden yeniden gönderilmez; gönderildi de sayılmaz.
-              guardToPersist = upd.caseLastNotifiedLevel;
+              delivered = true;
               failed++;
               this.logger.warn(
                 `Dosya görevi eskalasyon gönderiminin sonucu BELİRSİZ → yeniden gönderilmeyecek: ` +
                   `tenant ${tenant.id}, task ${task.id}, tier ${upd.notifyTier}`
               );
             } else {
-              guardToPersist = upd.caseLastNotifiedLevelOnFailure;
               if (outcome.result === "FAILED") {
                 failed++;
                 this.logger.warn(
@@ -209,18 +219,18 @@ export class CaseTaskEscalationService {
                 notifyTier: upd.notifyTier,
               },
             });
-          }
 
-          await this.prisma.task.update({
-            where: { id: task.id },
-            data: {
-              caseEscalationLevel: upd.caseEscalationLevel,
-              caseLastNotifiedLevel: guardToPersist,
-              caseNextFollowUpAt: upd.caseNextFollowUpAt,
-            },
-          });
+            if (delivered) {
+              await this.prisma.task.update({ where: { id: task.id }, data: { caseLastNotifiedLevel: upd.caseLastNotifiedLevel } });
+            }
+          }
         } catch (error) {
           itemFailed(error, tenant.id, task.id);
+          if (delivered) {
+            // Bu görevin iletisi sonraki turda yinelenir; tur sürseydi aynı arıza sıradaki her görevde yineleme üretirdi.
+            this.logger.error(`Dosya görevi eskalasyon turu durduruldu: ileti gitti, "bildirildi" kaydı yazılamadı (task ${task.id})`);
+            break turn;
+          }
         }
       }
     }
