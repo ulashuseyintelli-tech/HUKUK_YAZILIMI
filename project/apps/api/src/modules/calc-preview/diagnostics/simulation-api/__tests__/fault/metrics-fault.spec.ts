@@ -131,7 +131,7 @@ function createMockStateRepo(overrides: Record<string, any> = {}) {
     getState: jest.fn().mockResolvedValue(state),
     initState: jest.fn().mockResolvedValue(state),
     saveStateWithCas: jest.fn().mockResolvedValue({ ...state, version: 2 }),
-    updateWithRetry: jest.fn(async (_incidentId: string, mutate: Function) => {
+    updateWithRetry: jest.fn(async (_incidentId: string, mutate: (current: typeof state) => object) => {
       const patch = mutate(state);
       return { ...state, ...patch, version: 2 };
     }),

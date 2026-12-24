@@ -58,7 +58,7 @@ describe('interest-formula characterization (bugünkü davranış kilidi)', () =
 
   describe('roundMoney — para yuvarlama (float artefaktları dahil kilitli)', () => {
     it('R1: (123.28767123287671, HALF_UP, 2) → 123.29', () => {
-      expect(roundMoney(123.28767123287671, RoundingMode.HALF_UP, 2)).toBe(123.29);
+      expect(roundMoney(123.2876712328767, RoundingMode.HALF_UP, 2)).toBe(123.29);
     });
 
     it('R2: (0.005, HALF_UP, 2) → 0.01', () => {

@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Post, Body, UseGuards, Request, Res, Header, Optional } from '@nestjs/common';
+import { Controller, Get, Param, Post, Body, UseGuards, Request, Res, Header, Optional, StreamableFile } from '@nestjs/common';
 import { Response } from 'express';
 import { AiService } from './ai.service';
 import { AiDocumentService, DocumentGenerationRequest } from './ai-document.service';
@@ -93,27 +93,21 @@ export class AiController {
   @Post('document/download')
   async downloadDocument(
     @Body() body: DocumentGenerationRequest,
-    @Res() res: Response,
-  ) {
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StreamableFile> {
     const document = await this.aiDocumentService.generateDocument({
       ...body,
       outputFormat: 'PDF',
     });
 
-    if (document.buffer) {
-      res.set({
-        'Content-Type': document.mimeType,
-        'Content-Disposition': `attachment; filename="${document.filename}"`,
-        'Content-Length': document.buffer.length,
-      });
-      res.send(document.buffer);
-    } else {
-      res.set({
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Content-Disposition': `attachment; filename="${document.filename}"`,
-      });
-      res.send(document.content);
-    }
+    // PDF üretilemezse istem metnini taşıyan taslak düz metin iner: yalnız ek dosya, tarayıcı türü HTML sanamaz.
+    const content = document.buffer ?? Buffer.from(document.content, 'utf8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return new StreamableFile(content, {
+      type: document.buffer ? document.mimeType : 'text/plain; charset=utf-8',
+      disposition: `attachment; filename="${document.filename}"`,
+      length: content.length,
+    });
   }
 
   // Şablon bazlı doküman oluştur

@@ -28,6 +28,7 @@ import { APP_GUARD } from "@nestjs/core";
 import { ConfigService } from "@nestjs/config";
 import { Test, TestingModule } from "@nestjs/testing";
 import { IsInt } from "class-validator";
+import * as jwt from "jsonwebtoken";
 import * as request from "supertest";
 
 import { SmokeAllowed } from "../smoke-allowed.decorator";
@@ -121,7 +122,6 @@ describe("C36 — global deny-by-default (gerçek HTTP pipeline)", () => {
     expect(smokeToken).toBeTruthy();
 
     // Smoke OLMAYAN token: normal secret ile imzalı, smoke claim'i yok.
-    const jwt = require("jsonwebtoken");
     notSmokeToken = jwt.sign({ sub: "u2", role: "ADMIN" }, NORMAL_SECRET, { expiresIn: 60 });
   });
 

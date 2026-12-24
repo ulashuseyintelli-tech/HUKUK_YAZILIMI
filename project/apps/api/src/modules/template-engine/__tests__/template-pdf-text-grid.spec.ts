@@ -10,6 +10,14 @@ const SIZE = 10;
 const CELL = SIZE * MONOSPACE_CELL_EM; // 6 pt
 
 describe('parseGridLine', () => {
+  it('satır içi çok uzun boşluk belge üretimini bekletmez; sağdaki boşluk yine atılır', () => {
+    const basla = process.hrtime.bigint();
+    const satir = parseGridLine(`a${'\t'.repeat(150_000)}b \t\u00a0`);
+    const ms = Number(process.hrtime.bigint() - basla) / 1e6;
+    expect(satir?.segments.map((s) => s.text)).toEqual([`a${'\t'.repeat(150_000)}b`]);
+    expect(ms).toBeLessThan(1_000);
+  });
+
   it('boş / yalnız boşluk satırı → null', () => {
     expect(parseGridLine('')).toBeNull();
     expect(parseGridLine('     ')).toBeNull();

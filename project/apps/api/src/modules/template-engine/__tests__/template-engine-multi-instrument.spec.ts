@@ -64,6 +64,21 @@ function makeTemplateData(
   };
 }
 
+describe('TemplateEngineService borçlu satırları', () => {
+  it('ad içindeki çok uzun boşluk belge üretimini bekletmez; satır sonu boşluğu yine atılır', () => {
+    const { service } = buildService();
+    const data = makeTemplateData();
+    const ad = `Örnek${' '.repeat(150_000)}Borçlu`;
+    data.debtors = [{ name: `${ad} \t\u00a0`, address: `Adres \t` }] as TemplateData['debtors'];
+    const basla = process.hrtime.bigint();
+    const { content } = service.generateTakipTalebi(data);
+    const ms = Number(process.hrtime.bigint() - basla) / 1e6;
+    expect(content.includes(ad)).toBe(true);
+    expect(content.split('\n').filter((satir) => satir.includes('Borçlu') && satir !== satir.trimEnd())).toEqual([]);
+    expect(ms).toBeLessThan(1_000);
+  });
+});
+
 describe('TemplateEngineService multi-instrument legal document integrity', () => {
   it('tüm CaseInstrument kayıtlarını deterministik sırayla template modeline taşır', async () => {
     const instruments = [

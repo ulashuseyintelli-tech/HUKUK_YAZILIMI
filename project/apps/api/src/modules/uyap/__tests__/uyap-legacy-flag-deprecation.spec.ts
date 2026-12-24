@@ -42,6 +42,8 @@ import {
   ManualComputedFactWriteError,
   isManuallyWritableFactKey,
 } from '../../policy-engine/fact-store/computed-fact-ownership';
+import { ActingLawyerResolverService } from '../../lawyer/acting-lawyer-resolver.service';
+import { UyapSendAuthorityResolverService } from '../authority/uyap-send-authority-resolver.service';
 import { UyapAuthorityFactProvider } from '../authority/uyap-authority-fact.provider';
 import { UyapExpenseBlockingFactProvider } from '../authority/uyap-expense-blocking-fact.provider';
 import { UyapAvailabilityService } from '../../policy-engine/fact-store/uyap-availability.service';
@@ -105,12 +107,6 @@ const buildAuthorityPrisma = (opts: { validPoa: boolean; assigned?: boolean }) =
 
 const buildAuthorityProvider = (validPoa: boolean, assigned = true) => {
   const prisma = buildAuthorityPrisma({ validPoa, assigned }) as any;
-  const {
-    ActingLawyerResolverService,
-  } = require('../../lawyer/acting-lawyer-resolver.service');
-  const {
-    UyapSendAuthorityResolverService,
-  } = require('../authority/uyap-send-authority-resolver.service');
   return new UyapAuthorityFactProvider(
     new ActingLawyerResolverService(prisma),
     new UyapSendAuthorityResolverService(prisma),

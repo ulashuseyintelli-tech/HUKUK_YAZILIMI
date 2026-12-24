@@ -1009,7 +1009,8 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
     }
 
     const handler = this.handlers.get(actionType);
-    if (!handler) {
+    // actionType istekten gelir: yalnız kayıtlı bir işlev çağrılır.
+    if (typeof handler !== 'function') {
       throw new Error(`No handler for action type: ${actionType}`);
     }
     try {
