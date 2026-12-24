@@ -14,7 +14,7 @@ import {
 } from '../financial-case-close.constants';
 
 const mk = (caseRow: unknown = { id: 'case-1' }, request: any = { id: 'req-1', status: 'PENDING_APPROVAL', payloadHash: 'x' }) => {
-  const tx: any = { $queryRaw: jest.fn().mockResolvedValue([{ caseStatus: 'DERDEST', isAutomationEnabled: true }]) };
+  const tx: any = { $executeRaw: jest.fn(), $queryRaw: jest.fn().mockResolvedValue([{ caseStatus: 'DERDEST', isAutomationEnabled: true }]) };
   const prisma: any = {
     case: { findFirst: jest.fn().mockResolvedValue(caseRow) },
     $transaction: jest.fn(async (cb: (t: unknown) => unknown) => cb(tx)),

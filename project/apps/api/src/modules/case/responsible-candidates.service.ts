@@ -8,6 +8,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
+import { lockCaseOrderForChange } from "@/common/case-task-order";
 import { CaseViewScopeService, requireCaseViewScope } from "./case-view-scope.service";
 import { PrismaService } from "@/prisma/prisma.service";
 import { AuditService } from "../audit/audit.service";
@@ -341,6 +342,7 @@ export class ResponsibleCandidatesService {
     });
     if (!before) throw new NotFoundException("Dosya bulunamadı.");
     const next = await lockOperationOwnerInTx(tx, tenantId, userId, dto);
+    await lockCaseOrderForChange(tx, [caseId]);
     await tx.$queryRaw`SELECT "id" FROM "Case" WHERE "tenantId" = ${tenantId} AND "id" = ${caseId} FOR UPDATE`;
     if (view) {
       await tx.$queryRaw`

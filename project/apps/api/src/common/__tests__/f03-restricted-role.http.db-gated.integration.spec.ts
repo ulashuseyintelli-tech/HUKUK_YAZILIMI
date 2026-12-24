@@ -360,6 +360,18 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     }
   });
 
+  // Karar 5: rolün dosya satırına hakkı yoktur; sırayı dosyayı değiştirenlerle ortak danışma kilidi kurar. Yarış:
+  // `task-case-order-f03-restricted-role` testi.
+  it('dosyaya bağlı görev açılır ve durumu değişir: rol reddi yok, dosyaya yazma yok', async () => {
+    await sent();
+    const created = await call('POST', '/tasks', { title: 'Sentetik bağlı görev', caseId });
+    expect({ status: created.status, body: created.status === 201 ? undefined : created.body }).toEqual({ status: 201, body: undefined });
+    for (const status of ['IN_PROGRESS', 'COMPLETED']) expect((await call('PUT', `/tasks/${created.body.id}`, { status })).status).toBe(200);
+    expect(await db.task.findUniqueOrThrow({ where: { id: created.body.id }, select: { caseId: true, status: true, completedByUserId: true } }))
+      .toEqual({ caseId, status: 'COMPLETED', completedByUserId: admin.userId });
+    expect(await sent()).toEqual({ writes: ['AuditLog:INSERT', 'Task:INSERT', 'Task:UPDATE', 'TaskHistoryEvent:INSERT'], refusals: [] });
+  });
+
   it('avukat hesabı incelemesi rol reddi almaz: açık hesapta durumu, kapalı hesapta neden açılamadığını söyler (K-EK-10)', async () => {
     const review = async () => {
       const response = await call('GET', `/lawyers/${lawyer.lawyerId}/account-reopen-review`);
@@ -379,15 +391,6 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
   describe('rolün kendi reddi (42501)', () => {
     const rows = (title: string) => db.task.count({ where: { tenantId, title } });
     const errorLogs = () => db.errorLog.count({ where: { tenantId, source: 'API' } });
-
-    it('dosyaya bağlı görev açılamaz: açık 403, satır yok, hata kaydı yok', async () => {
-      const before = await errorLogs();
-      const response = await call('POST', '/tasks', { title: 'Sentetik dosyalı görev', caseId });
-      expect({ status: response.status, body: response.body }).toEqual({ status: 403, body: ROLE_REFUSED });
-      expect((await sent()).refusals.join()).toContain('permission denied for table Case');
-      expect(await rows('Sentetik dosyalı görev')).toBe(0);
-      expect(await errorLogs()).toBe(before);
-    });
 
     it('belgeli listede olmayan tabloyu okuyan uç da 403 verir: izin kayıtları bu profilde kapalıdır', async () => {
       const response = await call('GET', '/office-lifecycle/people/me/absences');

@@ -123,8 +123,9 @@ export const F03_WRITE_ROUTES: Readonly<Record<string, F03WriteRoute>> = {
   'PUT /staff/order/update': { writes: ['StaffMember:UPDATE'], basis: COVERED },
   'POST /staff/:id/reactivate': { writes: [], basis: REFUSES },
 
-  // Dosyaya bağlı görev dosya satırını kilitler; policy06 bu hakkı vermez, rol çağrıyı reddeder (403 F03_ROLE_DENIED). Kişiye
-  // atama ve kontrol kararı ek hak istemez: bu profilde izin kaydı okunmaz (`person-availability.service.ts`).
+  // Dosyaya bağlı görev, rol dosya satırını kilitleyemediği için ortak danışma kilidiyle sıralanır (`case-task-order.ts`); ek hak
+  // istemez. Tetikleyici yoksa ya da kapalıysa rol çağrıyı reddeder (403 F03_ROLE_DENIED). Kişiye atama ve kontrol kararı da ek
+  // hak istemez: bu profilde izin kaydı okunmaz (`person-availability.service.ts`).
   'POST /tasks': { writes: TASK_CREATE, basis: MEASURED },
   'PUT /tasks/:id': { writes: TASK_CHANGE, basis: MEASURED },
   'POST /tasks/:id/cancel': { writes: ['Task:UPDATE', 'TaskCancellationEvent:INSERT', AUDIT], basis: MEASURED },

@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { Prisma, Task, UserRole } from "@prisma/client";
 import { assertAssignmentDay, manualAssignmentTarget, pendingLeaveUpdate, confirmManualLeaveInTx } from "./manual-leave-confirmation";
 import { isSameApprovalIdentity } from "@/common/approval-identity";
+import { lockCaseOrderForTask } from "@/common/case-task-order";
 import { AuditService } from "@/modules/audit/audit.service";
 import { PersonAvailabilityService } from "@/modules/person-availability/person-availability.service";
 import { WorkScopePermissionService } from "@/modules/work-scope-permission/work-scope-permission.service";
@@ -90,8 +91,10 @@ export class TaskAssignmentService {
   async lockCasesInTx(tx: Prisma.TransactionClient, tenantId: string, ...ids: (string | null | undefined)[]) {
     const keys = [...new Set(ids.filter((id): id is string => !!id))];
     if (!keys.length) return;
+    // Kısıtlı rol dosya satırını kilitleyemez; sırayı dosyayı değiştirenlerle ortak danışma kilidi kurar.
+    const ordered = await lockCaseOrderForTask(tx, keys);
     const locked = await tx.$queryRaw<{ id: string }[]>`
-      SELECT "id" FROM "Case" WHERE "tenantId" = ${tenantId} AND "id" IN (${Prisma.join(keys)}) ORDER BY "id" FOR SHARE`;
+      SELECT "id" FROM "Case" WHERE "tenantId" = ${tenantId} AND "id" IN (${Prisma.join(keys)}) ORDER BY "id" ${ordered ? Prisma.empty : Prisma.sql`FOR SHARE`}`;
     if (locked.length !== keys.length) throw new NotFoundException("Görev bulunamadı");
   }
 

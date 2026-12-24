@@ -24,6 +24,7 @@ function makeService(
   const card = { tenantId: "t1", officeId: null };
   const tx = {
     user: { findFirst: actorRead },
+    $executeRaw: jest.fn(),
     $queryRaw: jest.fn(async (sql: TemplateStringsArray, ..._values: unknown[]) => sql.join('').includes('FROM "Lawyer"')
       ? [{ id: "L1", userId: null }, { id: "L2", userId: null }] : [{ id: "u-admin" }]),
     case: { findFirst: jest.fn(async () => ({ id: "c1", lawyers: [{ id: "cl-new" }] })) },

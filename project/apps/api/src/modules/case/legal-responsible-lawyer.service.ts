@@ -8,6 +8,7 @@ import {
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
 import { Prisma } from "@prisma/client";
+import { lockCaseOrderForChange } from "@/common/case-task-order";
 import { assertNotOffboardingInTx } from "../office-lifecycle/access-state";
 import { assertCardOfficeInTx } from "../person-availability/manager-continuity";
 import { CaseViewScopeService, requireCaseViewScope } from "./case-view-scope.service";
@@ -141,6 +142,7 @@ export class LegalResponsibleLawyerService {
       if (actorCardId !== (cards.find(card => card.userId === userId)?.id ?? null)) {
         throw new ConflictException("Hesap bağlantısı değişti. İşlemi yeniden başlatın.");
       }
+      await lockCaseOrderForChange(tx, [caseId]);
       const lockedCase = await tx.$queryRaw<{ id: string }[]>`
         SELECT "id" FROM "Case" WHERE "tenantId" = ${tenantId} AND "id" = ${caseId} FOR UPDATE`;
       if (!lockedCase.length) throw new NotFoundException("Dosya bulunamadı. [CASE_NOT_FOUND]");
