@@ -131,7 +131,8 @@ export class AddressService {
   // ==================== CRUD OPERATIONS ====================
 
   /**
-   * Create a new address for a debtor
+   * Create a new address for a debtor. Kaynak kullanıcının yazdığı etikettir, kurum yanıtı değildir: yeni adres
+   * her kaynakta doğrulanmamış yazılır (FINAL R03 düzeltmesi 2-C, Y-30).
    */
   async create(tenantId: string, debtorId: string, dto: CreateAddressDto): Promise<AddressDTO> {
     // Verify debtor exists and belongs to tenant
@@ -148,9 +149,6 @@ export class AddressService {
 
     // Calculate legalPriority based on type
     const legalPriority = this.calculateLegalPriority(dto.type);
-
-    // Calculate verified based on source
-    const verified = this.calculateVerified(dto.source);
 
     // Build full text
     const fullText = this.buildFullText(dto);
@@ -175,11 +173,11 @@ export class AddressService {
       fullText,
       legalPriority,
       canApply21_2,
-      verified,
-      verifiedAt: verified ? new Date() : null,
+      verified: false,
+      verifiedAt: null,
       isPrimary,
       notes: dto.notes,
-      confidenceScore: this.calculateConfidenceScore(dto.source, verified),
+      confidenceScore: this.calculateConfidenceScore(dto.source, false),
     });
 
     return this.toDTO(address);
@@ -218,8 +216,10 @@ export class AddressService {
 
     const canApply21_2 = addressDto.type ? this.calculateCanApply21_2(type) : address.canApply21_2;
     const legalPriority = addressDto.type ? this.calculateLegalPriority(type) : address.legalPriority;
-    const verified = addressDto.verified !== undefined ? addressDto.verified :
-                     addressDto.source ? this.calculateVerified(source) : address.verified;
+    // Doğrulama yalnız açık `verified` ile değişir; kaynak etiketi onu ne verir ne alır (2-C, Y-30).
+    const verified = addressDto.verified ?? address.verified;
+    // Puan yalnız girdisi değişince yeniden hesaplanır: saha teyidiyle yazılmış puan adres metni düzeltilince ezilmez.
+    const scoreInputChanged = source !== address.source || verified !== address.verified;
 
     // Rebuild full text if address fields changed
     const fullText = (addressDto.street || addressDto.city || addressDto.district)
@@ -239,7 +239,10 @@ export class AddressService {
         legalPriority,
         verified,
         verifiedAt: verified && !address.verified ? new Date() : address.verifiedAt,
-        confidenceScore: this.calculateConfidenceScore(source, verified),
+        confidenceScore:
+          scoreInputChanged || address.confidenceScore === null
+            ? this.calculateConfidenceScore(source, verified)
+            : address.confidenceScore,
       },
     });
 
@@ -1042,24 +1045,6 @@ export class AddressService {
         return "LOW";
       default:
         return "MEDIUM";
-    }
-  }
-
-  /**
-   * Property 2: Verified Flag Based on Source
-   */
-  private calculateVerified(source: AddressSource): boolean {
-    switch (source) {
-      case "MERNIS":
-      case "MERSIS":
-      case "UYAP":
-        return true;
-      case "USER_INPUT":
-      case "CONTRACT":
-      case "TICARET_SICILI":
-        return false;
-      default:
-        return false;
     }
   }
 

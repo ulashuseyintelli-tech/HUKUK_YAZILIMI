@@ -10,9 +10,9 @@ import {
   CreateAddressDTO,
   UpdateAddressDTO,
   AddressTypeLabels,
-  AddressSourceLabels,
   api,
 } from "@/lib/api";
+import { addressSourceLabel, isRegistrySource } from "../address-source";
 
 type DebtorPersonType = "NATURAL" | "LEGAL";
 
@@ -61,13 +61,8 @@ function getDefaultAddressType(debtorType?: DebtorPersonType): AddressType {
   return "MERNIS"; // Gerçek kişi: MERNİS yerleşim yeri
 }
 
-// Varsayılan kaynak
-function getDefaultSource(debtorType?: DebtorPersonType): AddressSource {
-  if (debtorType === "LEGAL") {
-    return "TICARET_SICILI";
-  }
-  return "MERNIS";
-}
+// Varsayılan kaynak: kullanıcı seçmeden kurum adı yazılmaz (Y-30)
+const DEFAULT_SOURCE: AddressSource = "USER_INPUT";
 
 export function AddressFormModal({
   isOpen,
@@ -85,9 +80,13 @@ export function AddressFormModal({
     ? LEGAL_PERSON_ADDRESS_TYPES 
     : NATURAL_PERSON_ADDRESS_TYPES;
 
+  // Kayıtlı kaynak listede yoksa (ör. müvekkil beyanı) kendisi gösterilir; ilk seçenek gibi görünmez
+  const sources =
+    address && !ADDRESS_SOURCES.includes(address.source) ? [address.source, ...ADDRESS_SOURCES] : ADDRESS_SOURCES;
+
   const [formData, setFormData] = useState<CreateAddressDTO>({
     type: getDefaultAddressType(debtorType),
-    source: getDefaultSource(debtorType),
+    source: DEFAULT_SOURCE,
     street: "",
     city: "",
     district: "",
@@ -112,7 +111,7 @@ export function AddressFormModal({
       // Yeni adres eklerken borçlu türüne göre varsayılan değerler
       setFormData({
         type: getDefaultAddressType(debtorType),
-        source: getDefaultSource(debtorType),
+        source: DEFAULT_SOURCE,
         street: "",
         city: "",
         district: "",
@@ -136,7 +135,8 @@ export function AddressFormModal({
       if (isEdit && address) {
         const updateData: UpdateAddressDTO = {
           type: formData.type,
-          source: formData.source,
+          // Değişmeyen kaynak gönderilmez: düzenleme kaynak iddiasını yinelemez
+          source: formData.source !== address.source ? formData.source : undefined,
           street: formData.street,
           city: formData.city,
           district: formData.district || undefined,
@@ -226,12 +226,17 @@ export function AddressFormModal({
                 }
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
               >
-                {ADDRESS_SOURCES.map((source) => (
+                {sources.map((source) => (
                   <option key={source} value={source}>
-                    {AddressSourceLabels[source]}
+                    {addressSourceLabel(source)}
                   </option>
                 ))}
               </select>
+              {isRegistrySource(formData.source) && (
+                <p className="mt-1 text-xs text-amber-700">
+                  Kaynak seçimi adresi doğrulamaz. Kurum bağlantısı kurulu değil; kurum yanıtı olmadan adres doğrulanmış sayılmaz.
+                </p>
+              )}
             </div>
 
             {/* Street */}

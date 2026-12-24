@@ -18,12 +18,12 @@ import {
   AddressDTO,
   AddressTypeLabels,
   AddressTypeIcons,
-  AddressSourceLabels,
   AddressRiskFlagLabels,
   LegalPriorityLabels,
   VerificationStatus,
 } from "@/lib/api";
 import { ConfidenceScoreBadge } from "../address-discovery/ConfidenceScoreBadge";
+import { addressSourceLabel, isRegistrySource } from "./address-source";
 
 interface AddressCardProps {
   address: AddressDTO;
@@ -53,7 +53,7 @@ export function AddressCard({
   // Verification status helpers
   const canVerify = address.type === "MERNIS" || address.type === "LEGAL_CENTER";
   const isOutdated = address.verificationStatus === "OUTDATED";
-  const isNotVerified = address.verificationStatus === "NOT_VERIFIED";
+  const unverifiedRegistryClaim = !address.verified && isRegistrySource(address.source);
 
   return (
     <div
@@ -81,7 +81,8 @@ export function AddressCard({
               {AddressTypeLabels[address.type]}
             </div>
             <div className="text-xs text-gray-500">
-              {AddressSourceLabels[address.source]}
+              {addressSourceLabel(address.source)}
+              {unverifiedRegistryClaim && " (yalnız etiket; kurum yanıtı kayıtlı değil)"}
             </div>
           </div>
         </div>
@@ -229,7 +230,7 @@ export function AddressCard({
         )}
         
         {/* Not Verified Badge */}
-        {!address.verified && canVerify && (
+        {!address.verified && (canVerify || unverifiedRegistryClaim) && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-600">
             <ShieldAlert className="w-3 h-3" />
             Doğrulanmamış

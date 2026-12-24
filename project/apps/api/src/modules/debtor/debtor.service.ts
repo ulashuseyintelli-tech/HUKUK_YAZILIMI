@@ -1633,13 +1633,13 @@ export class DebtorService {
     // PR-D5-final-1: addressType/isMernis değişirse kanonik type/source güncellenir. Fallback artık
     // deprecated KOLONU değil, MEVCUT KANONİK type'ı okur (canonicalToAddressType). Deprecated kolona
     // YAZILMAZ (dto'dan ayrıştırılır).
+    // 2-C (Y-30): ekran bu iki alanı her düzenlemede gönderir. Sınıf değişmiyorsa tür / kaynak yeniden yazılmaz; yoksa
+    // posta kodu düzeltmesi doğrulanmış bir adresin kaynağını kurum yanıtı olmadan MERNIS yapardı.
+    const currentAddressType = canonicalToAddressType(address.type);
+    const currentIsMernis = address.type === 'MERNIS';
+    const requested = mapAddressTypeToCanonical(dto.addressType ?? currentAddressType, dto.isMernis ?? currentIsMernis);
     const canonicalUpd =
-      dto.addressType !== undefined || dto.isMernis !== undefined
-        ? mapAddressTypeToCanonical(
-            dto.addressType ?? canonicalToAddressType(address.type),
-            dto.isMernis ?? address.type === 'MERNIS'
-          )
-        : null;
+      requested.type !== mapAddressTypeToCanonical(currentAddressType, currentIsMernis).type ? requested : null;
     const { addressType: _at, isMernis: _im, sourceCaseId, ...restDto } = dto as any;
     const updated = await this.prisma.debtorAddress.update({
       where: { id: addressId },
