@@ -72,6 +72,10 @@ describeDb('AddressService Property Tests', () => {
     fullText: 'Test Sokak No:1, İstanbul',
     legalPriority: 'MEDIUM',
     canApply21_2: false,
+    ownAddress: 'NOT_CONFIRMED',
+    serviceEligibility: 'UNDETERMINED',
+    tk21_2Eligibility: 'UNDETERMINED',
+    tk21_2Candidate: false,
     verified: false,
     riskFlags: [],
     isPrimary: false,
@@ -90,8 +94,7 @@ describeDb('AddressService Property Tests', () => {
             street: fc.string({ minLength: 1, maxLength: 100 }),
             city: fc.string({ minLength: 1, maxLength: 50 }),
           }),
-          (addressData) => {
-
+          () => {
             const result = typeDerivedFields('MERNIS' as AddressType).canApply21_2;
             return result === true;
           }
