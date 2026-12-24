@@ -430,6 +430,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /client-statements/:id/void", "KAPILI_ICERDE", "client-statement/client-statement.controller.ts::assertStatementWritable"],
     ["GET /client-statements/case/:caseId", "KAPILI", ""],
     ["GET /client-statements/client/:clientId", "KAPILI", ""],
+    ["GET /client-statements/review/access", "DOSYA_DISI", "yalnız aktör yetkisi döner"],
     ["GET /client-statements/review/affected", "KAPILI_ICERDE", "client-statement/client-statement.controller.ts::assertStatementVisible"],
     ["GET /client-statements/:id", "KAPILI_ICERDE", "client-statement/client-statement.controller.ts::assertStatementVisible"],
   ],

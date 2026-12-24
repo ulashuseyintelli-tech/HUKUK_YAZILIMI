@@ -407,6 +407,9 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
           const response = await call('GET', path);
           expect({ path, status: response.status, code: response.body.code, refusals: (await sent()).refusals }).toEqual({ path, status: 403, code: 'F03_READ_ONLY', refusals: [] });
         }
+        // Müvekkiller sayfası bağlantı için sorar: liste bu profilde kapalıdır; cevap reddedilen tablo okumadan "hayır"dır.
+        const access = await call('GET', '/client-statements/review/access');
+        expect({ status: access.status, body: access.body, refusals: (await sent()).refusals }).toEqual({ status: 200, body: { allowed: false }, refusals: [] });
       } finally {
         await db.clientStatement.deleteMany({ where: { tenantId } });
         await db.balanceLedger.deleteMany({ where: { tenantId } });

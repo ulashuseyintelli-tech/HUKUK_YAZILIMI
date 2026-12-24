@@ -42,7 +42,7 @@ describe('F03 case accounting read', () => {
 
   it('FINAL R04: sahip durumu ve etkilenen ekstre listesi kısıtlı profilde tablo okumadan kodlu 403 verir', async () => {
     const db = new Proxy({}, { get: () => { throw new Error('veritabanı okunmamalıydı'); } });
-    await expect(new BalanceLedgerOwnerService(db as never, {} as never).list('t', 'd')).rejects.toMatchObject({ response: { code: 'F03_READ_ONLY' } });
+    await expect(new BalanceLedgerOwnerService(db as never, {} as never).list('t', 'd', 'u')).rejects.toMatchObject({ response: { code: 'F03_READ_ONLY' } });
     await expect(new ClientStatementReviewService(db as never).list('t', 'u')).rejects.toMatchObject({ response: { code: 'F03_READ_ONLY' } });
   });
 

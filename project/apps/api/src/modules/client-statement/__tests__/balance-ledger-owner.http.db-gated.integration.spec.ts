@@ -344,6 +344,9 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
       const res = await http.get(w.adminId, `/cases/${w.caseId}/balance/ownership`);
       expect(res.status).toBe(200);
       expect(res.body.selectionRequired).toBe(true);
+      expect(res.body.canWrite).toBe(true);
+      const reader = await http.get(await createWorldUser(db, w, 'okur'), `/cases/${w.caseId}/balance/ownership`);
+      expect([reader.status, reader.body.canWrite, reader.body.rows.length]).toEqual([200, false, res.body.rows.length]);
       expect(res.body.clients.map((c: Row) => c.id).sort()).toEqual([w.clientId, clientB].sort());
       const states = Object.fromEntries(res.body.rows.map((r: Row) => [r.id, [r.state, r.clientId, r.assignable]]));
       expect(states).toEqual({
@@ -445,7 +448,16 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
     it('yetki ve kapsam: mali yetkisiz 403, başka büro göremez, görünmeyen dosya listeye girmez ve eksik olduğu söylenir', async () => {
       await oldStatement(w.caseId, w.clientId);
       await addB();
-      expect((await http.get(await createWorldUser(db, w, 'uye'), path)).status).toBe(403);
+      const member = await createWorldUser(db, w, 'uye');
+      const refused = await http.get(member, path);
+      expect([refused.status, refused.body.code]).toEqual([403, 'STATEMENT_REVIEW_FORBIDDEN']);
+      expect(refused.body.message).toMatch(/ekstre.*liste/i);
+      expect(refused.body.message).not.toMatch(/avans|yazım/i);
+      // Ekran bağlantıyı bu cevaba göre gösterir; liste yetkisiyle aynı kuraldır, veri taşımaz.
+      for (const [actor, allowed] of [[w.adminId, true], [member, false], [await createWorldUser(db, w, 'izleyici', 'VIEWER'), false]] as const) {
+        const access = await http.get(actor, '/client-statements/review/access');
+        expect([access.status, access.body]).toEqual([200, { allowed }]);
+      }
       expect((await http.get(w.foreignAdminId, path)).status).toBe(403);
       const flag = scopeFlag();
       try {

@@ -92,7 +92,7 @@ export class CaseBalanceController {
   @Get('ownership')
   async getOwnership(@Param('caseId') caseId: string, @Req() req: AuthRequest) {
     await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
-    return this.requireLedgerOwners().list(req.user.tenantId, caseId);
+    return this.requireLedgerOwners().list(req.user.tenantId, caseId, req.user.id);
   }
 
   /**

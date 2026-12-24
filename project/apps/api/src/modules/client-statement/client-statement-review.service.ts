@@ -1,9 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable } from '@nestjs/common';
 import { ClientStatementLineType, ClientStatementStatus } from '@prisma/client';
 import { limited } from '../../common/f03-boundary';
 import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { PrismaService } from '@/prisma/prisma.service';
-import { assertAdvanceActor } from '../case-balance/balance-ledger-owner';
+import { isAdvanceActor } from '../case-balance/balance-ledger-owner';
 import { sharedInterestCheck } from './client-statement-shared-interest';
 
 /**
@@ -36,10 +36,17 @@ const nameOf = (c: { displayName: string | null; companyName: string | null; nam
 export class ClientStatementReviewService {
   constructor(private readonly prisma: PrismaService) {}
 
+  /** Caller: ClientStatementController.reviewAccess. Listeyle aynı yetki; kısıtlı profilde liste kapalıdır, tablo okunmaz. */
+  async canReview(tenantId: string, userId: string): Promise<boolean> {
+    return !limited && isAdvanceActor(this.prisma, tenantId, userId);
+  }
+
   /** Caller: ClientStatementController.listAffected; dosya / masraf görünümü süzmesi oradadır. */
   async list(tenantId: string, userId: string, clientId?: string): Promise<AffectedStatement[]> {
     if (limited) throw readOnlyRefusal(); // kısıtlı profilin sahip tablosunu okuma hakkı yoktur
-    await assertAdvanceActor(this.prisma, tenantId, userId);
+    if (!(await isAdvanceActor(this.prisma, tenantId, userId))) {
+      throw new ForbiddenException({ code: 'STATEMENT_REVIEW_FORBIDDEN', message: 'Yenilenmesi gerekebilecek ekstrelerin listesini yalnız ortak ya da yönetici yetkisi olan kullanıcı görebilir.' });
+    }
     const scope = { tenantId, status: ClientStatementStatus.ACTIVE, ...(clientId ? { clientId } : {}) };
     const interest = sharedInterestCheck(this.prisma, tenantId);
     const result: AffectedStatement[] = [];

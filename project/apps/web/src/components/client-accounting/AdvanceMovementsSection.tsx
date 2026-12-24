@@ -3,12 +3,11 @@
 import { useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, Spinner } from '@hukuk/ui';
-import { toActionError } from '@/lib/action-error';
 import { createIdempotencyKey } from '@/lib/idempotency-key';
 import { formatMoneyString } from '@/lib/api/client-accounting';
 import { caseBalanceOwnerApi, type AdvanceMovement, type AdvanceMovementKind, type AdvanceOwnership } from '@/lib/api/case-balance-owner';
 import { AccountingTable } from './AccountingTable';
-import { readRefusalText } from './read-refusal';
+import { actionRefusalText, readRefusalText } from './read-refusal';
 
 const KIND_LABELS: Record<AdvanceMovementKind, string> = { credit: 'Avans', debit: 'Borç', 'expense-actual': 'Gerçekleşen masraf' };
 const field = 'w-full border rounded px-3 py-2 text-sm';
@@ -46,17 +45,18 @@ export function AdvanceMovementsSection({ caseId, currency }: { caseId: string; 
       <section aria-label="Masraf avansı hareketleri">
         <div className="flex items-center justify-between mb-3">
           <h2 className="font-medium text-gray-900">Masraf Avansı Hareketleri</h2>
-          <Button size="sm" disabled={!data} onClick={() => { setNotice(''); setWriting((open) => !open); }}>Hareket Ekle</Button>
+          {data?.canWrite && <Button size="sm" onClick={() => { setNotice(''); setWriting((open) => !open); }}>Hareket Ekle</Button>}
         </div>
         {notice && <p role="status" className="mb-2 text-sm text-emerald-700">{notice}</p>}
         {query.isLoading && <Spinner className="w-5 h-5" />}
         {query.isError && <p role="alert" className="text-sm text-red-600">{readRefusalText(query.error, 'Avans hareketleri yüklenemedi.')}</p>}
-        {data && writing && <MovementForm caseId={caseId} currency={currency} data={data} onCancel={() => setWriting(false)} onDone={() => done('Hareket kaydedildi.')} />}
+        {data && !data.canWrite && <p role="note" className="mb-2 text-sm text-gray-600">Hareket eklemek ve müvekkilini belirlemek ortak ya da yönetici yetkisi ister.</p>}
+        {data?.canWrite && writing && <MovementForm caseId={caseId} currency={currency} data={data} onCancel={() => setWriting(false)} onDone={() => done('Hareket kaydedildi.')} />}
         {data && (data.rows.length === 0 ? <p className="text-sm text-gray-500 py-4 text-center">Avans hareketi yok.</p> : (
           <div className="overflow-auto border rounded-lg">
             <AccountingTable head={<><th>Tarih</th><th>Tür</th><th className="text-right">Tutar</th><th>Açıklama</th><th>Müvekkil</th><th /></>}>
               {data.rows.map((row) => (
-                <MovementRow key={row.id} row={row} nameOf={nameOf} open={assigning === row.id} onOpen={() => { setNotice(''); setAssigning(row.id); }}>
+                <MovementRow key={row.id} row={row} canWrite={data.canWrite} nameOf={nameOf} open={assigning === row.id} onOpen={() => { setNotice(''); setAssigning(row.id); }}>
                   <OwnerForm caseId={caseId} row={row} data={data} onCancel={() => setAssigning(null)}
                     onDone={() => done('Müvekkil kaydedildi. Bu hareketi kapsayan eski ekstreler kendiliğinden değişmez.')} />
                 </MovementRow>
@@ -69,8 +69,8 @@ export function AdvanceMovementsSection({ caseId, currency }: { caseId: string; 
   );
 }
 
-function MovementRow({ row, nameOf, open, onOpen, children }: {
-  row: AdvanceMovement; nameOf: (id: string | null) => string; open: boolean; onOpen: () => void; children: React.ReactNode;
+function MovementRow({ row, canWrite, nameOf, open, onOpen, children }: {
+  row: AdvanceMovement; canWrite: boolean; nameOf: (id: string | null) => string; open: boolean; onOpen: () => void; children: React.ReactNode;
 }) {
   const documented = row.history.filter((record) => record.basis === 'DOCUMENTED');
   return (
@@ -91,7 +91,7 @@ function MovementRow({ row, nameOf, open, onOpen, children }: {
           ))}
         </td>
         <td className="text-right">
-          {row.assignable && !open && (
+          {canWrite && row.assignable && !open && (
             <button type="button" className="px-2 py-1 border rounded text-xs" onClick={onOpen}>{row.state === 'RECORDED' ? 'Müvekkili düzelt' : 'Müvekkili belirle'}</button>
           )}
         </td>
@@ -139,7 +139,7 @@ function MovementForm({ caseId, currency, data, onCancel, onDone }: {
       await caseBalanceOwnerApi.write(caseId, kind, input, current.key);
       onDone();
     } catch (e) {
-      setError(toActionError(e, 'Hareket kaydedilemedi.').message);
+      setError(actionRefusalText(e, 'Hareket kaydedilemedi.'));
       setBusy(false);
     }
   }
@@ -192,7 +192,7 @@ function OwnerForm({ caseId, row, data, onCancel, onDone }: {
       await caseBalanceOwnerApi.assign(caseId, row.id, { clientId, reason: reason.trim(), documentRef: documentRef.trim(), ...(current ? { supersedesId: current.id } : {}) });
       onDone();
     } catch (e) {
-      setError(toActionError(e, 'Müvekkil kaydedilemedi.').message);
+      setError(actionRefusalText(e, 'Müvekkil kaydedilemedi.'));
       setBusy(false);
     }
   }

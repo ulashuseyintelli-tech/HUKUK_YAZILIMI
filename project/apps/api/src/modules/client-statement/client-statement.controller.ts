@@ -225,6 +225,13 @@ export class ClientStatementController {
     return { items, incomplete: items.length !== found.length };
   }
 
+  /** K3-A — bu kullanıcı etkilenen ekstre listesini görebilir mi (yalnız görünürlük; yetkiyi liste ucu uygular) — GET /client-statements/review/access */
+  @Get('review/access')
+  async reviewAccess(@Req() req: AuthRequest) {
+    if (!this.review) throw new Error('ClientStatementReviewService yapılandırılmamış');
+    return { allowed: await this.review.canReview(req.user.tenantId, req.user.id) };
+  }
+
   /** Detay + satırlar — GET /client-statements/:id */
   @Get(':id')
   async findOne(@Req() req: AuthRequest, @Param('id') id: string) {

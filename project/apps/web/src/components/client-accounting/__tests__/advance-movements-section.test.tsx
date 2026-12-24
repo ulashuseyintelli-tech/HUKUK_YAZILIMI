@@ -11,7 +11,7 @@ const row = (id: string, state: string, clientId: string | null, history: unknow
 });
 const documented = { id: 'kayit-1', clientId: 'b', basis: 'DOCUMENTED', version: 1, reason: 'Sentetik gerekçe', documentRef: 'SENT-1', createdAt: '2026-11-01T10:00:00.000Z' };
 const OWNERSHIP = {
-  caseId: 'case-1', selectionRequired: true,
+  caseId: 'case-1', selectionRequired: true, canWrite: true,
   clients: [{ id: 'a', name: 'Müvekkil A', linked: true }, { id: 'b', name: 'Müvekkil B', linked: true }, { id: 'eski', name: 'Ayrılmış', linked: false }],
   rows: [row('belirsiz', 'UNDETERMINED', null), row('kayitli', 'RECORDED', 'b', [documented]), row('turetilen', 'DERIVED', 'a'), row('kayip', 'SOURCE_UNVERIFIED', null)],
 };
@@ -122,6 +122,19 @@ describe('Masraf avansı hareketleri', () => {
     expect(await cells('satır kayip')).toHaveTextContent('Kaynağı doğrulanamadı');
     expect(await cells('satır belirsiz')).toHaveTextContent('Müvekkili belirsiz');
     expect(await cells('satır kayitli')).toHaveTextContent('Belge: SENT-1 · Sentetik gerekçe');
+  });
+
+  it('yazma yetkisi olmayan kullanıcı hareketleri görür; ekleme, belirleme ve düzeltme girişi sunulmaz, nedeni yazar', async () => {
+    data = { ...OWNERSHIP, canWrite: false };
+    show();
+    expect(await screen.findByText('satır belirsiz')).toBeInTheDocument();
+    for (const name of ['Hareket Ekle', 'Müvekkili belirle', 'Müvekkili düzelt']) expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(screen.getByRole('note')).toHaveTextContent('ortak ya da yönetici yetkisi');
+    cleanup();
+    data = OWNERSHIP;
+    show();
+    expect(await screen.findByRole('button', { name: 'Müvekkili belirle' })).toBeInTheDocument();
+    expect(screen.queryByRole('note')).toBeNull();
   });
 
   it('okunamayan liste boş sayılmaz', async () => {

@@ -75,15 +75,20 @@ export async function replayOwnerMatches(tx: Prisma.TransactionClient, balanceLe
   return clientId === undefined || clientId === null ? written?.basis !== 'SELECTED' : written?.clientId === clientId;
 }
 
-/** Avans yazımının mevcut yetkisi (PARTNER / MANAGER). Callers: CaseBalanceService, BalanceLedgerOwnerService, ClientStatementReviewService. */
-export async function assertAdvanceActor(db: Prisma.TransactionClient, tenantId: string, userId: string): Promise<void> {
-  if (!tenantId || !userId) throw new ForbiddenException({ code: 'ADVANCE_WRITE_FORBIDDEN' });
+/** Mali yetki (PARTNER / MANAGER). Callers: assertAdvanceActor(), BalanceLedgerOwnerService.list (`canWrite`), ClientStatementReviewService. */
+export async function isAdvanceActor(db: Prisma.TransactionClient, tenantId: string, userId: string): Promise<boolean> {
+  if (!tenantId || !userId) return false;
   const actor = await db.user.findFirst({
     where: { id: userId, tenantId, isActive: true, role: { in: ['USER', 'ADMIN'] } },
     include: { lawyer: true, staffMember: true },
   });
   const profile = actor?.lawyer ?? actor?.staffMember;
-  if (!actor || !profile || profile.tenantId !== tenantId || !profile.isActive || !isOfficeAdminCapacity(capacityFromUser(actor))) {
+  return !!actor && !!profile && profile.tenantId === tenantId && profile.isActive && isOfficeAdminCapacity(capacityFromUser(actor));
+}
+
+/** Avans yazımının mevcut yetkisi. Callers: CaseBalanceService, BalanceLedgerOwnerService.assign. */
+export async function assertAdvanceActor(db: Prisma.TransactionClient, tenantId: string, userId: string): Promise<void> {
+  if (!(await isAdvanceActor(db, tenantId, userId))) {
     throw new ForbiddenException({ code: 'ADVANCE_WRITE_FORBIDDEN', message: 'Masraf avansı yazımı için PARTNER/MANAGER yetkisi gerekir.' });
   }
 }

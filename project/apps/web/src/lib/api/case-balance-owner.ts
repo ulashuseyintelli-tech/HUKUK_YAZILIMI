@@ -30,6 +30,8 @@ export interface AdvanceMovement {
 export interface AdvanceOwnership {
   caseId: string;
   selectionRequired: boolean;
+  /** Sunucu kararı: bu kullanıcı hareket ekleyebilir / müvekkil belirleyebilir. */
+  canWrite: boolean;
   /** `linked`: bugün dosyaya bağlı; yalnız bunlar seçilebilir. */
   clients: { id: string; name: string; linked: boolean }[];
   rows: AdvanceMovement[];

@@ -84,6 +84,10 @@ export interface AffectedStatement {
 }
 
 export const clientStatementApi = {
+  /** Etkilenen ekstre listesi bu kullanıcıya açık mı; yalnız girişin görünürlüğü içindir. */
+  async canReviewAffected(): Promise<boolean> {
+    return (await apiClient.get<{ allowed: boolean }>('/client-statements/review/access')).data.allowed === true;
+  },
   /** `incomplete`: görme yetkisi olmayan ekstreler listeden çıkarıldı. */
   async listAffected(): Promise<{ items: AffectedStatement[]; incomplete: boolean }> {
     return (await apiClient.get<{ items: AffectedStatement[]; incomplete: boolean }>('/client-statements/review/affected')).data;

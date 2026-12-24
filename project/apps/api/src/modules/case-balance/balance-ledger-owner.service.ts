@@ -5,7 +5,7 @@ import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { loadCaseOwnership, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
-import { assertAdvanceActor, clientSelectionRequired, requireLinkedClient } from './balance-ledger-owner';
+import { assertAdvanceActor, clientSelectionRequired, isAdvanceActor, requireLinkedClient } from './balance-ledger-owner';
 import type { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
 
 const changed = () =>
@@ -20,7 +20,7 @@ export class BalanceLedgerOwnerService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService) {}
 
   /** Caller: CaseBalanceController.getOwnership → GET /cases/:caseId/balance/ownership. */
-  async list(tenantId: string, caseId: string) {
+  async list(tenantId: string, caseId: string, userId: string) {
     if (limited) throw readOnlyRefusal(); // kısıtlı profilin sahip tablosunu okuma hakkı yoktur
     const { balance, ownership } = await this.load(this.prisma, tenantId, caseId);
     const rows = balance
@@ -42,6 +42,8 @@ export class BalanceLedgerOwnerService {
     return {
       caseId,
       selectionRequired: clientSelectionRequired(ownership),
+      /** Ekran yazım girişlerini buna göre gösterir; yetkiyi yazım uçları ayrıca uygular. */
+      canWrite: await isAdvanceActor(this.prisma, tenantId, userId),
       clients: clients.map((c) => ({
         id: c.id,
         name: c.displayName || c.companyName || c.name || [c.firstName, c.lastName].filter(Boolean).join(' ') || 'Adsız müvekkil',

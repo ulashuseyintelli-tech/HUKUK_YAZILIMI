@@ -23,6 +23,7 @@ import {
   FileCheck,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { clientStatementApi } from '@/lib/api/client-statement';
 import type { Client } from '@/lib/api/client.types';
 import {
   clientDisplayName,
@@ -46,6 +47,14 @@ export default function ClientsListPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [canReview, setCanReview] = useState(false);
+
+  // Karar sunucunundur; cevap okunamazsa giriş gösterilmez, sayfa etkilenmez.
+  useEffect(() => {
+    let active = true;
+    clientStatementApi.canReviewAffected().then((allowed) => { if (active) setCanReview(allowed); }, () => undefined);
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -81,7 +90,7 @@ export default function ClientsListPage() {
           <p className="text-sm text-gray-500 mt-1">{clients.length} müvekkil</p>
         </div>
         <div className="flex items-center gap-4">
-          <Link href="/clients/statement-review" className="text-sm underline">Yenilenecek ekstreler</Link>
+          {canReview && <Link href="/clients/statement-review" className="text-sm underline">Yenilenecek ekstreler</Link>}
           <Link
             href="/clients/new"
             className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:opacity-90"
