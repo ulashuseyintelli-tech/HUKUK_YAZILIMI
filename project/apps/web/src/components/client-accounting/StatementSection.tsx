@@ -309,7 +309,7 @@ function StatementFormModal({
       : rawError || 'Ekstre oluşturulamadı.'
     : null;
 
-  const title = mode === 'supersede' ? 'Ekstreyi Yenile (Supersede)' : 'Ekstre Oluştur';
+  const title = mode === 'supersede' ? 'Ekstreyi Yenile' : 'Ekstre Oluştur';
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" onClick={onClose}>

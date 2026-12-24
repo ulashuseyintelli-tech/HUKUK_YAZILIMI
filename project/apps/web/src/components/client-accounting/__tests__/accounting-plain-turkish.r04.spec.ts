@@ -12,7 +12,7 @@ const files = [
 describe('muhasebe ekranı metinleri', () => {
   it.each(files)('%s', (file) => {
     const code = readFileSync(resolve(root, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-    const text = [...code.matchAll(/>([^<>{}]+)</g), ...code.matchAll(/(?:=|= )["']([^"'\n]*)["']/g)].map((m) => m[1].trim()).filter((t) => / /.test(t));
-    expect(text.filter((t) => /proceeds|immutable|snapshot|supersede|BalanceLedger|CaseBalance|AccountingJournal|Payout/.test(t))).toEqual([]);
+    const text = [...code.matchAll(/>([^<>{}]+)</g), ...code.matchAll(/(?:=|[=?:] )["']([^"'\n]*)["']/g)].map((m) => m[1].trim()).filter((t) => /[ (]/.test(t) && !/===/.test(t));
+    expect(text.filter((t) => /proceeds|immutable|snapshot|supersede|BalanceLedger|CaseBalance|AccountingJournal|Payout/i.test(t))).toEqual([]);
   });
 });

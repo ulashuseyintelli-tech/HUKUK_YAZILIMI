@@ -276,7 +276,7 @@ export default function ClientAccountingPage() {
                 : formatMoneyString(balanceQ.data.balance, balanceQ.data.currency)
               : null
           }
-          note="Dosyaların masraf avansı hareketleri. Müvekkile yapılan ödemeler burada yer almaz."
+          note="Seçili dosyanın masraf avansı bakiyesi. Müvekkile yapılan ödemeler burada yer almaz."
         />
 
         {/* 5 — Borçlu Tahsilatı */}

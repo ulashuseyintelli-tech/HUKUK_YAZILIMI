@@ -325,7 +325,7 @@ function StatementFormModal({
       : rawError || 'Genel ekstre oluşturulamadı.'
     : null;
 
-  const title = mode === 'supersede' ? 'Genel Ekstreyi Yenile (Supersede)' : 'Genel Ekstre Oluştur';
+  const title = mode === 'supersede' ? 'Genel Ekstreyi Yenile' : 'Genel Ekstre Oluştur';
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" onClick={onClose}>
@@ -381,7 +381,7 @@ function StatementFormModal({
             <Info className="w-4 h-4 mt-0.5 shrink-0" />
             <span>
               Genel ekstre kesinleşince <strong>değişmez</strong>. Yalnız müvekkile özgü hareketleri
-              (borç/ödeme/masraf) içerir; dosya geneli tutarlar girmez. Düzeltme için <strong>Yenile</strong> (supersede).
+              (borç/ödeme/masraf) içerir; dosya geneli tutarlar girmez. Düzeltme için <strong>Yenile</strong> kullanılır.
             </span>
           </div>
 
