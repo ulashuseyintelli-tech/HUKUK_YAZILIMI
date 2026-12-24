@@ -1,6 +1,6 @@
 import { Controller, Get, Post, Body, Param, UseGuards, Res, Query, ForbiddenException, Optional } from '@nestjs/common';
 import { Response } from 'express';
-import { IsString, IsOptional, IsArray, IsObject, ValidateNested, IsNumber, IsBoolean } from 'class-validator';
+import { IsString, IsOptional, IsArray, IsObject, ValidateNested, IsNumber, IsBoolean, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
@@ -9,6 +9,7 @@ import { CaseViewScopeGuard } from '../case/case-view-scope.guard';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { TemplateEngineService, TemplateData, GeneratedDocument, UdfDocument } from './template-engine.service';
+import { DraftClientIdentityService } from './draft-client-identity.service';
 import { CekFormationPreviewDto } from '../claim-item/dto/claim-item.dto';
 
 // Nested DTO'lar
@@ -25,6 +26,12 @@ class ExecutionOfficeDto {
 }
 
 class CreditorDto {
+  /** Y-60: kayıtlı müvekkil. Verilirse gövdedeki numara yok sayılır; numarayı sunucu yazar. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  clientId?: string;
+
   @IsString()
   type: string;
 
@@ -274,6 +281,7 @@ export class GenerateTakipTalebiDto {
 export class TemplateEngineController {
   constructor(
     private readonly templateEngineService: TemplateEngineService,
+    private readonly draftClientIdentity: DraftClientIdentityService,
     // F02 P3-D2: belge → dosya → kiracı eşleşmesi ve dosya görünüm kapsamı (artefakt indirme). Bayrak açıkken yoksa FAIL-CLOSED.
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
@@ -406,11 +414,16 @@ export class TemplateEngineController {
   /**
    * Takip Talebi PDF indir - JSON data ile
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; kayıtlı müvekkilin numarasına erişim denetim izine girer (Y-60, draft-client-identity.service.ts)
   @Post('takip-talebi/pdf')
-  async downloadTakipTalebiPdf(@Body() dto: GenerateTakipTalebiDto, @Res() res: Response): Promise<void> {
-    console.log('[TemplateEngine] PDF oluşturuluyor:', dto.fileNumber);
-    const pdfBuffer = await this.templateEngineService.generateTakipTalebiPdf(dto as TemplateData);
+  async downloadTakipTalebiPdf(
+    @Body() dto: GenerateTakipTalebiDto,
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    const data = await this.draftClientIdentity.resolve(dto as TemplateData, { tenantId, userId, format: 'PDF' });
+    const pdfBuffer = await this.templateEngineService.generateTakipTalebiPdf(data);
     
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.pdf"`);
@@ -446,11 +459,17 @@ export class TemplateEngineController {
   /**
    * Takip Talebi Word indir - JSON data ile
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; kayıtlı müvekkilin numarasına erişim denetim izine girer (Y-60, draft-client-identity.service.ts)
   @Post('takip-talebi/word')
-  async downloadTakipTalebiWord(@Body() dto: GenerateTakipTalebiDto, @Res() res: Response): Promise<void> {
+  async downloadTakipTalebiWord(
+    @Body() dto: GenerateTakipTalebiDto,
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
+    @Res() res: Response,
+  ): Promise<void> {
     // K3-L Faz 2: istek gövdesi (TCKN/VKN/IBAN/adres) LOGLANMAZ; çıktı sunucu tarafında TASLAK olarak işaretlenir
-    const wordBuffer = await this.templateEngineService.generateTakipTalebiWord(dto as TemplateData);
+    const data = await this.draftClientIdentity.resolve(dto as TemplateData, { tenantId, userId, format: 'WORD' });
+    const wordBuffer = await this.templateEngineService.generateTakipTalebiWord(data);
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.docx"`);
@@ -538,11 +557,16 @@ export class TemplateEngineController {
   /**
    * Takip Talebi XML indir - JSON data ile
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; kayıtlı müvekkilin numarasına erişim denetim izine girer (Y-60, draft-client-identity.service.ts)
   @Post('takip-talebi/xml')
-  async downloadTakipTalebiXml(@Body() dto: GenerateTakipTalebiDto, @Res() res: Response): Promise<void> {
-    console.log('[TemplateEngine] XML oluşturuluyor:', dto.fileNumber);
-    const xmlContent = this.templateEngineService.generateTakipTalebiXml(dto as any);
+  async downloadTakipTalebiXml(
+    @Body() dto: GenerateTakipTalebiDto,
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    const data = await this.draftClientIdentity.resolve(dto as TemplateData, { tenantId, userId, format: 'XML' });
+    const xmlContent = this.templateEngineService.generateTakipTalebiXml(data);
     
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.xml"`);

@@ -18,6 +18,7 @@ import { ErrorLogService } from '../../error-log/error-log.service';
 import { AllExceptionsFilter } from '../../error-log/filters/all-exceptions.filter';
 import { PdfService } from '../../pdf/pdf.service';
 import { PdfController } from '../../pdf/pdf.controller';
+import { DraftClientIdentityService } from '../draft-client-identity.service';
 import { TemplateEngineController } from '../template-engine.controller';
 import { TemplateEngineService, type TemplateData } from '../template-engine.service';
 import { computeTemplateTotals } from '../template-case-classification';
@@ -505,6 +506,7 @@ describe('belge uçları hata yanıtı (gerçek HTTP + genel hata süzgeci)', ()
       providers: [
         { provide: PdfService, useFactory: fail },
         { provide: TemplateEngineService, useFactory: fail },
+        { provide: DraftClientIdentityService, useValue: { resolve: async (data: unknown) => data } },
         { provide: ErrorLogService, useValue: { log: logged } },
         { provide: ErrorFloodGuard, useValue: { shouldPersist: () => false } },
         { provide: APP_FILTER, useClass: AllExceptionsFilter },

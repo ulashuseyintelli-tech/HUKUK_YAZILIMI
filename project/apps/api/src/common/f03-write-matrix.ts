@@ -131,6 +131,11 @@ export const F03_WRITE_ROUTES: Readonly<Record<string, F03WriteRoute>> = {
   'POST /tasks/:id/review': { writes: TASK_CHANGE, basis: MEASURED },
   'POST /tasks/:id/review-requirement': { writes: TASK_CHANGE, basis: COVERED },
 
+  // Taslak belge iş verisi yazmaz; kayıtlı müvekkilin tam numarasına erişim denetim izine girer (Y-60).
+  'POST /template-engine/takip-talebi/pdf': { writes: [AUDIT], basis: COVERED },
+  'POST /template-engine/takip-talebi/word': { writes: [AUDIT], basis: COVERED },
+  'POST /template-engine/takip-talebi/xml': { writes: [AUDIT], basis: COVERED },
+
   'POST /error-logs/log': { writes: ['ErrorLog:INSERT', 'ErrorLog:UPDATE'], basis: COVERED },
   'POST /uyap-export/batch/download': { writes: [], basis: READS },
 };
@@ -172,11 +177,8 @@ export const F03_PREVIEW_ROUTES: ReadonlySet<string> = new Set([
   'POST /template-engine/odeme-emri',
   'POST /template-engine/takip-talebi',
   'POST /template-engine/takip-talebi/download',
-  'POST /template-engine/takip-talebi/pdf',
   'POST /template-engine/takip-talebi/preview',
   'POST /template-engine/takip-talebi/udf',
-  'POST /template-engine/takip-talebi/word',
-  'POST /template-engine/takip-talebi/xml',
   'POST /uyap/xml/validate',
   'POST /validation-gate/bank-claim-validation',
 ]);

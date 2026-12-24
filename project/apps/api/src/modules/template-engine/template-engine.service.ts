@@ -163,6 +163,8 @@ export interface TemplateData {
   cekFormationPreview?: CekFormationPreviewInput;
   draftComputedItems?: Array<{ type: string; amount: number; currency: string; source: string; previewHash: string }>;
   draftPenaltyNotice?: string;
+  // Y-60: müvekkil numarası yazılmadıysa nedeni (DraftClientIdentityService); yalnız istemci taslağında
+  draftIdentityNotice?: string;
   interestInfo: { type: 'YASAL' | 'TICARI' | 'CUSTOM'; rate?: number; description: string; variableRate: boolean };
   caseType: string;
   subCategory: string;
@@ -2079,7 +2081,7 @@ Borclu: ............................    Yediemin: ..............................
     <ExecutionPath>${escapeXml(data.executionPath)}</ExecutionPath>
     <CreatedAt>${new Date().toISOString()}</CreatedAt>
   </Metadata>
-  
+  ${data.draftIdentityNotice ? `<!-- ${escapeXml(data.draftIdentityNotice).replace(/-(?=-|$)/g, '- ')} -->` : ''}
   <ExecutionOffice>
     <Name>${escapeXml(data.executionOffice.name)}</Name>
     <City>${escapeXml(data.executionOffice.city)}</City>
@@ -2331,6 +2333,9 @@ Borclu: ............................    Yediemin: ..............................
         ...(data.isDraft ? [{ text: DRAFT_DOCUMENT_NOTICE, bold: true, color: '#C00000', margin: [0, 0, 0, 6] as [number, number, number, number] }] : []),
         ...(data.isDraft && (data.draftPenaltyNotice || (data.draftExcludedItems?.length ?? 0) > 0)
           ? [{ text: data.draftPenaltyNotice ?? DRAFT_EXCLUDED_PENALTY_NOTICE, color: '#C00000', margin: [0, 0, 0, 6] as [number, number, number, number] }]
+          : []),
+        ...(data.draftIdentityNotice
+          ? [{ text: data.draftIdentityNotice, color: '#C00000', margin: [0, 0, 0, 6] as [number, number, number, number] }]
           : []),
         // Başlık satırı
         {
@@ -2761,6 +2766,9 @@ Borclu: ............................    Yediemin: ..............................
             : []),
           ...(data.isDraft && (data.draftPenaltyNotice || (data.draftExcludedItems?.length ?? 0) > 0)
             ? [new Paragraph({ children: [new TextRun({ text: data.draftPenaltyNotice ?? DRAFT_EXCLUDED_PENALTY_NOTICE, color: 'C00000', size: 16, font: 'Courier New' })] })]
+            : []),
+          ...(data.draftIdentityNotice
+            ? [new Paragraph({ children: [new TextRun({ text: data.draftIdentityNotice, color: 'C00000', size: 16, font: 'Courier New' })] })]
             : []),
           // Başlık satırı
           new Paragraph({

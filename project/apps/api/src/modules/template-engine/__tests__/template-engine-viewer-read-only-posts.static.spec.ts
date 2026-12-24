@@ -12,6 +12,9 @@ import { join } from 'path';
  *     `recordDocumentArtifact` gövdesindedir → işaretli POST'ların çağırdığı servis yolları (ve aynı dosyadaki yardımcıları)
  *     yazma yapmaz. Saf bir yola yazma / denetim izi / dış çağrı eklenirse → KIRMIZI.
  *
+ *  4. Y-60 (owner kararı 16-A): taslak PDF / Word / XML uçları veriyi önce `DraftClientIdentityService`ten geçirir. Bu hizmet yalnız
+ *     müvekkil numarasına erişimin denetim izini yazar; iş verisi yazmaz.
+ *
  * HTTP davranışı (VIEWER → 403 yazma rotasında, saf POST'lar açık) `auth/guards/__tests__/f02d-j27-viewer-write-deny-consumers.http.spec.ts`
  * ile ölçülür; bu spec yalnız "saf" iddiasının kaynağa bağlı kalmasını bekler.
  */
@@ -20,7 +23,9 @@ const svcSrc = readFileSync(join(__dirname, '..', 'template-engine.service.ts'),
 
 /** Bilinen YAZMA POST'ları (VIEWER 403 — ViewerWriteDenyGuard). */
 const WRITE_POSTS = ['cases/:caseId/documents/:format'];
-/** Kaynaktan doğrulanmış SAF üretim POST'ları (JSON gövdesi → belge; DB / denetim izi / dış çağrı yok). */
+/** Müvekkil numarasını sunucuda yazan taslak uçları: tek yan etkileri numaraya erişimin denetim izidir (Y-60). */
+const IDENTITY_POSTS = ['takip-talebi/pdf', 'takip-talebi/word', 'takip-talebi/xml'];
+/** Kaynaktan doğrulanmış üretim POST'ları (JSON gövdesi → belge; IDENTITY_POSTS dışında DB / denetim izi / dış çağrı yok). */
 const READ_ONLY_POSTS = [
   'takip-talebi', 'takip-talebi/preview', 'takip-talebi/download', 'odeme-emri', 'icra-emri', 'haciz-tutanagi',
   'takip-talebi/pdf', 'takip-talebi/word', 'takip-talebi/udf', 'takip-talebi/xml',
@@ -79,6 +84,17 @@ describe('F02-D-2 dilim 2 — template-engine VIEWER saf üretim POST bekçisi (
     expect(hits.some((h) => h.method === 'recordDocumentArtifact' && /auditService\./.test(h.text))).toBe(true);
     // Saf yollarda (ve yardımcılarında) yazma YOK.
     expect(hits.filter((h) => !WRITE_METHODS.has(h.method))).toEqual([]);
+  });
+
+  it('Y-60: yalnız üç taslak ucu kimlik hizmetinden geçer; hizmet denetim izi dışında bir şey yazmaz', () => {
+    const handlers = ctrlSrc.split(/^\s*@(?=(?:Post|Get)\()/m).slice(1);
+    const resolving = handlers.filter((handler) => handler.includes('this.draftClientIdentity.resolve('));
+    expect(resolving.map((handler) => /^Post\('([^']*)'\)/.exec(handler)?.[1])).toEqual(IDENTITY_POSTS);
+    // Bu uçlarda belge, istek gövdesinden doğrudan üretilmez.
+    for (const handler of resolving) expect(handler).toMatch(/templateEngineService\.generateTakipTalebi(Pdf|Word|Xml)\(data\)/);
+    const identitySrc = readFileSync(join(__dirname, '..', 'draft-client-identity.service.ts'), 'utf8');
+    expect(identitySrc).toContain('this.audit.logInTransaction(tx,');
+    expect(identitySrc).not.toMatch(/\.(create|createMany|update|updateMany|upsert|delete|deleteMany)\(|console\.|logger/);
   });
 
   it("kör değil: saf POST'ların servis metotları bu dosyada sınıf metodu olarak tanımlı", () => {
