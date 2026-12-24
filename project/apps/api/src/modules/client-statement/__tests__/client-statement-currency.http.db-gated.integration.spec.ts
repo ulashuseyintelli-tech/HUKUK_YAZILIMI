@@ -821,6 +821,12 @@ describeWithDisposableDb('Ekstre kaynak para birimi sınırı (HTTP + disposable
       await seedTryRows(a);
       const clientB = await createClient(prisma, t1.tenantId, `ortak-b-${next()}`);
       const ccB = await linkClient(prisma, a.caseId, clientB, t1.userId, 'ORTAK_ALACAKLI');
+      // Y-77 / 18-A: fikstürün defter satırları müvekkil bağı taşımaz; ortak alacaklılı dosyada ekstre sahibi belirsiz hareketle
+      // durur. Bu testin konusu ödeme kapsamı olduğundan satırlar A'nın talebine bağlanır (sistem yazımı biçimi, aynı tutarlar).
+      const requestA = await addExpenseRequest(prisma, { tenantId: t1.tenantId, caseId: a.caseId, clientId: a.clientId, userId: t1.userId, amount: 1, currency: 'TRY', createdAt: BEFORE_PERIOD });
+      const ledgerOfA = { tenantId: t1.tenantId, caseBalance: { caseId: a.caseId } };
+      await prisma.balanceLedger.updateMany({ where: { ...ledgerOfA, type: 'CREDIT' }, data: { source: `expense_payment:${requestA}`, sourceId: requestA } });
+      await prisma.balanceLedger.updateMany({ where: { ...ledgerOfA, type: 'DEBIT' }, data: { source: `expense_payment:${requestA}:reversal`, sourceId: requestA } });
       await addPayout(prisma, {
         tenantId: t1.tenantId,
         caseId: a.caseId,

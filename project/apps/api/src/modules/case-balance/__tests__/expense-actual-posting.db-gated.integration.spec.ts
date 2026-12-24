@@ -308,7 +308,7 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     const interestStub: any = { computeCaseBalance: jest.fn().mockResolvedValue({ currencyResults: [] }) };
     const stmtSvc = new ClientStatementService(prisma as any, {} as any, interestStub);
     const period = { start: new Date(Date.now() - 60 * 60 * 1000), end: new Date(Date.now() + 60 * 60 * 1000) };
-    const collect = () => (stmtSvc as any).collect(tenantId, caseId, period.start, period.end, false, null);
+    const collect = () => (stmtSvc as any).collect(tenantId, caseId, clientId, period.start, period.end, false, null);
 
     const first = await collect();
     const mine = first.lines.filter((l: any) => l.refType === 'BalanceLedger' && l.refId === ledgerId);

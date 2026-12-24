@@ -308,6 +308,10 @@ src/modules/client-statement/__tests__/client-statement-f07-cancelled-and-no-rec
 #   Y-55: kesinlesmis masraf odemesi ters kaydi ekstrede ve caride kendi tarihinde ayri satir; devir donemine gore duser; iki para
 #     birimi; ekstre kapanisi = cari bakiye; onceki ekstre degismez.
 src/modules/client-statement/__tests__/client-statement-expense-payment-reversal.http.db-gated.integration.spec.ts
+#   Y-77 / 18-A: ortak alacakli dosyasinda muvekkile ozel ekstre — odeme, ters kayit, mahsup, avans ve devir yalniz sahibinde;
+#     sahibi belirsiz hareket 409 ile durdurur (kayit yazilmaz); para birimi kapisi ayni aidiyetle; tek muvekkilli dosya degismez.
+#     Duzeltmesiz kodla 20 testin 17'si DUSER (RED kanitlandi).
+src/modules/client-statement/__tests__/client-statement-case-ownership.http.db-gated.integration.spec.ts
 #
 #   DEBTOR-LIFECYCLE-ADJACENT-CI-COVERAGE-RECONCILIATION-P1-I11 (R02-E, MAP_NOW)
 #     collection-cancel-reversal.db-gated.integration.spec.ts: already follows the

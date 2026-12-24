@@ -25,7 +25,7 @@ const NOT_CANCELLED = { not: 'CANCELLED' };
 
 function buildHarness() {
   const prisma: any = {
-    case: { findFirst: jest.fn().mockResolvedValue({ id: CASE }) },
+    case: { findFirst: jest.fn().mockResolvedValue({ id: CASE, clientId: CLIENT, caseClients: [], expenseRequests: [] }) }, // Y-77: başka müvekkil izi yok
     client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT }) },
     caseClient: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
     caseBalance: { findFirst: jest.fn().mockResolvedValue({ id: 'cb-1' }) },
@@ -75,6 +75,7 @@ describe('F07 PR-8 — iptal edilmiş masraf talebi dosya ekstresine girmez', ()
     expect(prisma.expenseRequest.findMany.mock.calls[0][0].where).toEqual({
       tenantId: TENANT,
       caseId: CASE,
+      clientId: CLIENT, // Y-77: yalnız belgenin müvekkilinin talebi
       status: NOT_CANCELLED,
       createdAt: { gte: new Date(dto.periodStart), lte: new Date(dto.periodEnd) },
     });
@@ -91,6 +92,7 @@ describe('F07 PR-8 — iptal edilmiş masraf talebi dosya ekstresine girmez', ()
     expect(args.where).toEqual({
       tenantId: TENANT,
       caseId: CASE,
+      clientId: CLIENT, // Y-77: yalnız belgenin müvekkilinin talebi
       status: NOT_CANCELLED,
       createdAt: { gte: new Date(dto.periodStart), lte: new Date(dto.periodEnd) },
     });
