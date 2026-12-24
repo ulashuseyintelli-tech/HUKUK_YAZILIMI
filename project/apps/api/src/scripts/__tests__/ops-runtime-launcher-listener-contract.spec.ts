@@ -108,17 +108,20 @@ async function kos(hedef: string, mod: string, o: { bind?: number; sure?: number
   if (!m) throw new Error(`driver HLTEST_EXIT basmadi status=${r.status}\n${r.stdout}\n${r.stderr}\n${gunluk(root)}`);
   return { exit: Number(m[1]), root, log: gunluk(root) };
 }
-function arkada(hedef: string, mod: string, o: { bind?: number; sure?: number; kod?: number } = {}, env?: NodeJS.ProcessEnv): { root: string; bitti: Promise<number>; p: ChildProcess } {
+function arkada(hedef: string, mod: string, o: { bind?: number; sure?: number; kod?: number } = {}, env?: NodeJS.ProcessEnv): { root: string; bitti: Promise<number>; p: ChildProcess; hata: () => Error | undefined } {
   const root = kok(mod);
   const p = spawn('pwsh', argv(root, hedef, o), { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   sonlandir.push(p);
   let out = ''; p.stdout?.on('data', (d) => { out += String(d); }); p.stderr?.on('data', (d) => { out += String(d); });
   const bitti = new Promise<number>((res, rej) => p.on('close', () => { const m = /HLTEST_EXIT=(-?\d+)/.exec(out); if (m) res(Number(m[1])); else rej(new Error(`HLTEST_EXIT yok\n${out}\n${gunluk(root)}`)); }));
-  return { root, bitti, p };
+  // Red hemen karsilanir: yoksa jest hatayi o an sirasi gelen BASKA teste yazar. `bekle` ve `await bitti` yine firlatir.
+  let hata: Error | undefined;
+  bitti.catch((e: Error) => { hata = e; });
+  return { root, bitti, p, hata: () => hata };
 }
-async function bekle(kosul: () => boolean, ms: number, ad: string): Promise<void> {
+async function bekle(a: { hata: () => Error | undefined }, kosul: () => boolean, ms: number, ad: string): Promise<void> {
   const son = Date.now() + ms;
-  while (Date.now() < son) { if (kosul()) return; await new Promise((r) => setTimeout(r, 150)); }
+  while (Date.now() < son) { if (kosul()) return; const h = a.hata(); if (h) throw h; await new Promise((r) => setTimeout(r, 150)); }
   throw new Error(`zaman asimi: ${ad}`);
 }
 
@@ -211,14 +214,14 @@ describe('F02-K1 — baslatici dinleyici sozlesmesi', () => {
 
     it.concurrent('sorgu hatasi bind penceresinde: cocuk SONLANDIRILMAZ, iyilesince STARTED', async () => {
       const a = arkada(h, 'sonra-hata', { bind: 2, sure: 14, kod: 0 });
-      await bekle(() => gunluk(a.root).includes('BIND_UNCERTAIN after'), 40_000, 'BIND_UNCERTAIN');
+      await bekle(a, () => gunluk(a.root).includes('BIND_UNCERTAIN after'), 40_000, 'BIND_UNCERTAIN');
       await new Promise((r) => setTimeout(r, 2500));
       const p = cocukPid(a.root);
       expect(yasiyor(p)).toBe(true);
       expect(gunluk(a.root)).not.toMatch(/STARTED port=|child tree terminated/);
       expect(kilitYok(a.root)).toBe(false);
       fs.writeFileSync(path.join(a.root, 'mod.txt'), 'cocuk');
-      await bekle(() => gunluk(a.root).includes(`STARTED port=48123 pid=${p}`), 20_000, 'STARTED');
+      await bekle(a, () => gunluk(a.root).includes(`STARTED port=48123 pid=${p}`), 20_000, 'STARTED');
       expect(await a.bitti).toBe(0);
       expect(gunluk(a.root)).not.toContain('PORT_BIND_TIMEOUT');
       expect(kilitYok(a.root)).toBe(true);
@@ -271,7 +274,7 @@ describe('F02-K1 — baslatici dinleyici sozlesmesi', () => {
 
     it.concurrent('sorgu iyilesir ama cocuk dinlemiyor: yalniz ardisik kesin olcumle sonlanir, cikis 16', async () => {
       const a = arkada('api', 'sonra-hata', { bind: 2, sure: 120 });
-      await bekle(() => gunluk(a.root).includes('BIND_UNCERTAIN after'), 40_000, 'BIND_UNCERTAIN');
+      await bekle(a, () => gunluk(a.root).includes('BIND_UNCERTAIN after'), 40_000, 'BIND_UNCERTAIN');
       expect(yasiyor(cocukPid(a.root))).toBe(true);
       fs.writeFileSync(path.join(a.root, 'mod.txt'), 'yok');
       expect(await a.bitti).toBe(16);
@@ -285,7 +288,7 @@ describe('F02-K1 — baslatici dinleyici sozlesmesi', () => {
       sonlandir.push(uyuyan);
       await new Promise((r) => setTimeout(r, 400));
       const a = arkada('api', 'sonra-hata', { bind: 2, sure: 120 }, { HL_HOST_PID: String(uyuyan.pid) });
-      await bekle(() => gunluk(a.root).includes('BIND_UNCERTAIN after'), 40_000, 'BIND_UNCERTAIN');
+      await bekle(a, () => gunluk(a.root).includes('BIND_UNCERTAIN after'), 40_000, 'BIND_UNCERTAIN');
       const p = cocukPid(a.root);
       expect(yasiyor(p)).toBe(true);
       uyuyan.kill();
