@@ -483,7 +483,7 @@ interface Props {
   executionOffice?: { name: string; city: string; uyapCode?: string };
   creditors?: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; taxOffice?: string; address?: string }>;
   lawyers?: Array<{ name: string; barNumber: string; barCity: string; address?: string }>;
-  debtors?: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; taxOffice?: string; address?: string; role?: string }>;
+  debtors?: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; taxOffice?: string; address?: string; city?: string; district?: string; addressNotice?: string; role?: string }>;
   /** K3-L Faz 2b: dosya borçluları (rol + lehine aval) — çek tazminatı taslak önizlemesinde sorumlu kümesi için */
   caseDebtors?: CheckPenaltyPreviewDebtor[];
   /**
@@ -1438,6 +1438,8 @@ export function ProfessionalClaimItemForm({
   // toplam basılmaz (owner kararı 12: "eksik bilgi sıfır sayılmasın"): düğmeler pasif ve neden görünür.
   const taslakBelgeEngelli = masrafHesaplanamadi !== null;
   const maskeliKimlikliTaraflar = [...(creditors || []), ...(debtors || [])].filter(hasMaskedIdentity).map((p) => p.name || 'adsız taraf');
+  const adresiAcilistaGelecekler = (debtors || []).filter((d) => d.addressNotice && !d.address).map((d) => d.name || 'adsız borçlu');
+  const adressizBorclular = (debtors || []).filter((d) => !d.address && !d.addressNotice).map((d) => d.name || 'adsız borçlu');
   const TASLAK_BELGE_ENGEL_MESAJI = "Masraf hesaplanamadığı için taslak belge (PDF / XML) üretilemez.";
   const tahsilOranlariGecerli = (!paraBirimiKisitli || satirAlani("tahsil_0")?.durum === "GECERLI") && !masrafHesaplanamadi;
   // Tutar yerine "gösterilemez" / "hesaplanamadı" yazılan toplam satırı vurgulu tutar biçimiyle (büyük, renkli) basılmaz
@@ -2641,6 +2643,15 @@ export function ProfessionalClaimItemForm({
                   gelir. Belgeyi kullanmadan önce numarayı elle ekleyin.
                 </p>
               )}
+              {/* FINAL-R04: borçlunun adresi taslakta sessizce boş kalmaz; kapsam dışı kayıtlı borçluda kayıttaki bilgi açıklanmaz */}
+              {isCalculated && hesapOzeti.length > 0 && (adresiAcilistaGelecekler.length > 0 || adressizBorclular.length > 0) && (
+                <p data-testid="taslak-belge-borclu-notu" className="text-[9px] text-amber-800">
+                  {adresiAcilistaGelecekler.length > 0 && (
+                    <>Taslakta sizin yazdığınız ad kullanılır; kayıtlı ad ve adres dosya açılınca kayıttan gelir: {adresiAcilistaGelecekler.join(', ')}. </>
+                  )}
+                  {adressizBorclular.length > 0 && <>Adresi olmayan borçlu: {adressizBorclular.join(', ')}. Taslakta adres boş kalır.</>}
+                </p>
+              )}
               {/* Takip Talebi İndirme Butonları */}
               {isCalculated && hesapOzeti.length > 0 && (
                 <div className="flex gap-1">
@@ -2698,7 +2709,7 @@ export function ProfessionalClaimItemForm({
                               : (`${d.firstName || ''} ${d.lastName || ''}`.trim() || d.name || ''),
                             // Şahıs için TC, Kurum için VKN
                             ...draftPartyIdentity(d),
-                            address: d.address || '',
+                            address: d.address || d.addressNotice || '',
                             city: d.city || '',
                             district: d.district || '',
                             role: d.role || 'Borçlu',
@@ -2865,7 +2876,7 @@ export function ProfessionalClaimItemForm({
                           type: d.type || 'COMPANY',
                           name: d.companyName || d.name || d.displayName || `${d.firstName || ''} ${d.lastName || ''}`.trim(),
                           ...draftPartyIdentity(d),
-                          address: d.address || '',
+                          address: d.address || d.addressNotice || '',
                           city: d.city || '',
                           district: d.district || '',
                           role: d.role || 'Borçlu',
