@@ -44,6 +44,7 @@ const mockPrisma: any = {
   clientStatement: { create: jest.fn(), update: jest.fn(), findFirst: jest.fn(), count: jest.fn() },
   clientStatementLine: { createMany: jest.fn() },
   $executeRaw: jest.fn(),
+  $queryRaw: jest.fn().mockResolvedValue([{ now: new Date('2026-12-24T09:00:00Z') }]), // lockCaseOwnership: kilit altındaki veritabanı saati
   $transaction: jest.fn(),
 };
 const mockDispatcher: any = { dispatch: jest.fn() };

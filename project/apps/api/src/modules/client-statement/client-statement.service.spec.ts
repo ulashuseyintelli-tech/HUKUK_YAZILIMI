@@ -36,6 +36,7 @@ const mockPrisma: any = {
   clientStatement: { create: jest.fn(), update: jest.fn().mockResolvedValue({}), findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn().mockResolvedValue(0) },
   clientStatementLine: { createMany: jest.fn() },
   $executeRaw: jest.fn().mockResolvedValue(1), // pg_advisory_xact_lock (Faz 7-E concurrency guard)
+  $queryRaw: jest.fn().mockResolvedValue([{ now: new Date('2026-12-24T09:00:00Z') }]), // lockCaseOwnership: kilit altındaki veritabanı saati
   $transaction: jest.fn((fn: any) => fn(mockPrisma)),
 };
 const mockDispatcher: any = { dispatch: jest.fn().mockResolvedValue({ status: 'sent' }) };

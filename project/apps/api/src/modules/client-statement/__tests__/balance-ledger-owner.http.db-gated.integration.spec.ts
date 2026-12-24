@@ -19,9 +19,11 @@ import {
 } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { CaseBalanceService as InterestCaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
+import { AuditService } from '../../audit/audit.service';
 import { ClientStatementModule } from '../client-statement.module';
 import { buildClientStatementPdfDocument } from '../client-statement-pdf.document';
 import { buildClientStatementRender } from '../client-statement-render.mapper';
+import { ClientStatementService } from '../client-statement.service';
 
 /**
  * FINAL R04 — K2-A (yazımda müvekkil zorunlu + belgeli sahip ataması), K1-B (ortak dosyada toplam faiz yok), K3-A (etkilenen eski
@@ -453,6 +455,120 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
       } finally {
         flag.restore();
       }
+    });
+  });
+
+  describe('K3-A — sahiplik okuması ile ekstre yazımı aynı anı anlatır', () => {
+    const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+    const listedIds = async () => (await http.get(w.adminId, '/client-statements/review/affected')).body.items.map((i: Row) => i.id);
+    /** Ekstre isteğini iki yoldan başlatır: ilk üretim ve yenileme aynı korumayı taşır. */
+    const paths = ['ilk üretim', 'yenileme'] as const;
+    const prepare = async (path: (typeof paths)[number]) => {
+      const ledgerId = await legacyRow();
+      await addB();
+      const first = (await assign(ledgerId)).body.id as string;
+      if (path === 'ilk üretim') return { ledgerId, first, produce: () => statement(clientB) };
+      const old = (await statement(clientB)).body.id as string;
+      return { ledgerId, first, produce: () => http.post(w.adminId, `/client-statements/${old}/supersede`, OCT) };
+    };
+
+    it.each(paths)('%s: kaynak okunduktan sonra, yazımdan önce kesinleşen düzeltme ekstreye yansır (P8)', async (path) => {
+      const { ledgerId, first, produce } = await prepare(path);
+      const service = app.get(ClientStatementService, { strict: false }) as any;
+      const collect = service.collect.bind(service);
+      const spy = jest.spyOn(service, 'collect').mockImplementationOnce(async (...args: unknown[]) => {
+        const snapshot = await collect(...args);
+        expect((await assign(ledgerId, { clientId: w.clientId, supersedesId: first })).status).toBe(201);
+        return snapshot;
+      });
+      const made = await produce();
+      spy.mockRestore();
+      expect([made.status, Number(made.body.closingBalance)]).toEqual([201, 0]);
+      expect(await listedIds()).toEqual([]);
+    });
+
+    it.each(paths)('%s: başlamış ama kesinleşmemiş düzeltme beklenir; bayat ekstre listesiz ACTIVE kalmaz', async (path) => {
+      const { ledgerId, first, produce } = await prepare(path);
+      const audit = app.get(AuditService, { strict: false });
+      const log = audit.logInTransaction.bind(audit);
+      let pending: ReturnType<typeof produce> | undefined;
+      const spy = jest.spyOn(audit, 'logInTransaction').mockImplementation(async (tx, entry) => {
+        if (entry.entityType === 'BalanceLedgerOwner') {
+          pending = produce().then((res) => res) as never;
+          await Promise.race([pending, sleep(1500)]); // düzeltme yazıldı, kesinleşmedi; ekstre bu arada üretilmek isteniyor
+        }
+        return log(tx, entry);
+      });
+      expect((await assign(ledgerId, { clientId: w.clientId, supersedesId: first })).status).toBe(201);
+      const made = await pending!;
+      spy.mockRestore();
+      expect(made.status).toBe(201);
+      expect({ closing: Number(made.body.closingBalance), listed: await listedIds() }).toEqual({ closing: 0, listed: [] });
+    });
+
+    it('sahiplik her denemede yeniden değişirse ekstre yazılmaz: anlaşılır 409 ve eski ekstre etkin kalır', async () => {
+      const { ledgerId, first } = await prepare('yenileme');
+      const old = await db.clientStatement.findFirstOrThrow({ where: { tenantId: w.tenantId, clientId: clientB, status: 'ACTIVE' } });
+      const service = app.get(ClientStatementService, { strict: false }) as any;
+      const collect = service.collect.bind(service);
+      let current = { id: first, clientId: clientB };
+      const spy = jest.spyOn(service, 'collect').mockImplementation(async (...args: unknown[]) => {
+        const snapshot = await collect(...args);
+        const clientId = current.clientId === clientB ? w.clientId : clientB;
+        current = { id: (await assign(ledgerId, { clientId, supersedesId: current.id })).body.id, clientId };
+        return snapshot;
+      });
+      const res = await http.post(w.adminId, `/client-statements/${old.id}/supersede`, OCT);
+      spy.mockRestore();
+      expect([res.status, res.body.code]).toEqual([409, 'CLIENT_STATEMENT_SOURCE_CHANGED']);
+      expect((await db.clientStatement.findMany({ where: { tenantId: w.tenantId, clientId: clientB } })).map((s) => [s.id, s.status])).toEqual([[old.id, 'ACTIVE']]);
+    });
+
+    it('gerçek kilit: dosya ve avans satırlarını tutan mali işlem sürerken atama, ekstre, avans ve masraf kilitlenme üretmez', async () => {
+      const deadlocks = async () => Number((await db.$queryRaw<{ n: bigint }[]>`SELECT deadlocks AS n FROM pg_stat_database WHERE datname = current_database()`)[0].n);
+      const ledgerId = await legacyRow();
+      const other = await legacyRow();
+      await addB();
+      await write('credit', { clientId: w.clientId, amount: 1000 });
+      const start = await deadlocks();
+      let owner = { id: (await assign(ledgerId)).body.id as string, clientId: clientB };
+      expect((await assign(other)).status).toBe(201);
+      let active = (await statement(clientB)).body.id as string;
+      for (let round = 0; round < 6; round += 1) {
+        const balance = await db.caseBalance.findUniqueOrThrow({ where: { caseId: w.caseId } });
+        let locked!: () => void;
+        const holding = new Promise<void>((done) => { locked = done; });
+        // Mali yolların gerçek kilit sırası: avans para birimi kilidi → dosya satırı → avans satırı → yazım.
+        const financial = db.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`advance-currency|${w.tenantId}|${w.caseId}`}, 0))`;
+          await tx.$queryRaw`SELECT id FROM "Case" WHERE id = ${w.caseId} FOR UPDATE`;
+          await tx.$queryRaw`SELECT id FROM "CaseBalance" WHERE id = ${balance.id} FOR UPDATE`;
+          locked();
+          await sleep(400);
+          await tx.$queryRaw`SELECT id FROM "BalanceLedger" WHERE "caseBalanceId" = ${balance.id} ORDER BY id FOR UPDATE`;
+          const row = await tx.balanceLedger.create({ data: { tenantId: w.tenantId, caseBalanceId: balance.id, type: 'CREDIT', amount: 1, source: 'manual' } });
+          await tx.balanceLedgerOwner.create({ data: { tenantId: w.tenantId, balanceLedgerId: row.id, clientId: w.clientId, basis: 'SELECTED', createdById: w.adminId } });
+          await tx.caseBalance.update({ where: { id: balance.id }, data: { balance: { increment: 1 } } });
+        }, { timeout: 20_000 });
+        await holding;
+        const next = owner.clientId === clientB ? w.clientId : clientB;
+        const [assigned, renewed, ...writes] = await Promise.all([
+          assign(ledgerId, { clientId: next, supersedesId: owner.id }),
+          http.post(w.adminId, `/client-statements/${active}/supersede`, OCT),
+          write('credit', { clientId: clientB, amount: 5 }),
+          write('debit', { clientId: w.clientId, amount: 3 }),
+          write('expense-actual', { clientId: w.clientId, amount: 2 }),
+          financial.then(() => ({ status: 201 })),
+        ]);
+        expect([assigned.status, renewed.status, ...writes.map((r) => r.status)]).toEqual([201, 201, 201, 201, 201, 201]);
+        owner = { id: assigned.body.id, clientId: next };
+        active = renewed.body.id;
+        // Ya güncel sahibi anlatır ya da etkilenen listesindedir; sessizce bayat kalmaz.
+        const expected = 150 + (next === clientB ? 150 : 0);
+        expect(Number(renewed.body.closingBalance) === expected || (await listedIds()).includes(active)).toBe(true);
+      }
+      await sleep(1200); // istatistik görünümü gecikmeli yazılır
+      expect((await deadlocks()) - start).toBe(0);
     });
   });
 

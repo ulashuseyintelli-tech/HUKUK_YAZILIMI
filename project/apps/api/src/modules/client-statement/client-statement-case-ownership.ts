@@ -96,7 +96,7 @@ const namesSystemRecord = (row: LedgerOwnershipRow) =>
  * Çağrıldığı yerler:
  * - resolveCaseStatementLedgerIds() → dosya ekstresi (dönem sonuna kadar)
  * - ClientStatementService → toplam tahakkuk faizinin gösterilebileceği dosyalar (K1-B)
- * - ClientStatementReviewService.list() → etkilenen eski ekstreler (K3-A)
+ * - sharedInterestCheck() → etkilenen eski ekstreler ve aylık teslim kapısı (K3-A)
  * - balance-ledger-owner: resolveWriteOwner() → avans yazımı; BalanceLedgerOwnerService → liste ve belgeli atama
  * </remarks>
  */
@@ -227,13 +227,29 @@ export async function loadCaseOwnership(
 }
 
 /**
+ * Dosyanın belgeli sahip atamaları ile dosya ekstresi yazımını sıraya koyar (işlem sonuna kadar) ve kilit ALTINDAKİ veritabanı
+ * saatini döner; iki tarafın `createdAt` damgası bu saatten yazılır. İşlemin İLK kilidi olarak alınır: avans / masraf / tahsilat
+ * yolları bu anahtarı almaz, dolayısıyla bekleme döngüsü kurulamaz.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ClientStatementService.writeStatement() → dosya ekstresi üretimi / yenilemesi
+ * - BalanceLedgerOwnerService.assign() → belgeli atama / düzeltme
+ * </remarks>
+ */
+export async function lockCaseOwnership(tx: Prisma.TransactionClient, tenantId: string, caseId: string): Promise<Date> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`balance-ledger-owner-case|${tenantId}|${caseId}`}, 0))`;
+  return (await tx.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`)[0].now;
+}
+
+/**
  * Dosya ekstresine girebilecek avans defteri satırları: `null` = müvekkil dosyaya bağlı (`Case.clientId` ya da `CaseClient`) ve
  * dosyada başka müvekkil izi yok, bütün satırlar (davranış eskisi gibi); liste = yalnız bu müvekkile bağlanan satırlar (dönem sonuna
  * kadar). Bakiyeyi etkileyen bir hareketin sahibi belirlenemiyorsa 409 fırlatır. Yalnız okur; dosya denetimi çağırandadır.
  *
  * <remarks>
  * Çağrıldığı yerler:
- * - ClientStatementService.collect() → create() / supersede() (dosya dalı) üretim öncesi
+ * - ClientStatementService.collect() → create() / supersede() (dosya dalı) üretim öncesi; writeStatement() → yazımdan hemen önce
  * </remarks>
  */
 export async function resolveCaseStatementLedgerIds(

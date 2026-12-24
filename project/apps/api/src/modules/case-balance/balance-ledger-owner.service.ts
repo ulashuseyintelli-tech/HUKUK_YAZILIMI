@@ -4,7 +4,7 @@ import { limited } from '../../common/f03-boundary';
 import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
-import { loadCaseOwnership } from '../client-statement/client-statement-case-ownership';
+import { loadCaseOwnership, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
 import { assertAdvanceActor, clientSelectionRequired, requireLinkedClient } from './balance-ledger-owner';
 import type { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
 
@@ -59,6 +59,8 @@ export class BalanceLedgerOwnerService {
   async assign(tenantId: string, caseId: string, ledgerId: string, dto: AssignBalanceLedgerOwnerDto, userId: string) {
     const record = await this.prisma.$transaction(async (tx) => {
       await assertAdvanceActor(tx, tenantId, userId);
+      // Önce dosya: üretilmekte olan dosya ekstresi bu atamayı ya görür ya da ondan önceki tarihi taşır (K3-A).
+      const createdAt = await lockCaseOwnership(tx, tenantId, caseId);
       // Aynı satırın atamaları sıraya girer; (satır, sürüm) tekilliği son savunmadır.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`balance-ledger-owner|${tenantId}|${ledgerId}`}, 0))`;
       const { ownership } = await this.load(tx, tenantId, caseId);
@@ -81,7 +83,7 @@ export class BalanceLedgerOwnerService {
       const created = await tx.balanceLedgerOwner.create({
         data: {
           tenantId, balanceLedgerId: ledgerId, clientId, basis: 'DOCUMENTED', version: (current?.version ?? 0) + 1, supersedesId: current?.id ?? null,
-          reason: dto.reason, documentRef: dto.documentRef, createdById: userId,
+          reason: dto.reason, documentRef: dto.documentRef, createdById: userId, createdAt,
         },
       });
       await this.audit.logInTransaction(tx, {
