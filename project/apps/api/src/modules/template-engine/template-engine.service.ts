@@ -1073,7 +1073,7 @@ export class TemplateEngineService {
         itemContent = itemContent
           .split('\n')
           .filter((line: string, idx: number, all: string[]) => idx === 0 || idx === all.length - 1 || line.trim().length > 0)
-          .map((line: string) => line.replace(/\s+$/, ''))
+          .map((line: string) => line.trimEnd())
           .join('\n');
         return itemContent;
       }).join('\n');
@@ -3695,7 +3695,6 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
    * Veri hash'i oluştur - cache key için
    */
   private generateDataHash(data: TemplateData): string {
-    const crypto = require('crypto');
     // K3-L Faz 2: render'a giren TÜM girdiler hash'e girer (eksik alan → bayat önbellek riski)
     const relevantData = {
       fileNumber: (data as any).fileNumber ?? null,
@@ -3717,7 +3716,7 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
       filingDate: (data as any).filingDate ?? null,
       executionNumber: (data as any).executionNumber ?? null,
     };
-    return crypto.createHash('sha256').update(JSON.stringify(relevantData)).digest('hex').substring(0, 16);
+    return createHash('sha256').update(JSON.stringify(relevantData)).digest('hex').substring(0, 16);
   }
 
   /**

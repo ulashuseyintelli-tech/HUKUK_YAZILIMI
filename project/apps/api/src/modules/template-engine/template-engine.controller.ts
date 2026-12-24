@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Param, UseGuards, Res, Query, ForbiddenException, Optional } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, UseGuards, Res, Query, ForbiddenException, Optional, StreamableFile } from '@nestjs/common';
 import { Response } from 'express';
 import { IsString, IsOptional, IsArray, IsObject, ValidateNested, IsNumber, IsBoolean, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -333,12 +333,17 @@ export class TemplateEngineController {
    */
   @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
   @Post('takip-talebi/download')
-  downloadTakipTalebi(@Body() dto: GenerateTakipTalebiDto, @Res() res: Response): void {
+  downloadTakipTalebi(@Body() dto: GenerateTakipTalebiDto, @Res({ passthrough: true }) res: Response): StreamableFile {
     const doc = this.templateEngineService.generateTakipTalebi(dto as TemplateData);
-    
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.txt"`);
-    res.send(doc.content);
+    const content = Buffer.from(doc.content, 'utf8');
+
+    // İçerik kullanıcı girdisi taşır: yalnız ek dosya olarak iner, tarayıcı türü HTML sanamaz.
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return new StreamableFile(content, {
+      type: 'text/plain; charset=utf-8',
+      disposition: `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.txt"`,
+      length: content.length,
+    });
   }
 
   /**

@@ -116,7 +116,7 @@ dbDescribe('Intake review permission ADMIN API — real PostgreSQL and Nest wiri
   });
 
   it.each(['VIEWER', 'INACTIVE', 'NO_PROFILE', 'DUAL_PROFILE', 'INACTIVE_PROFILE'])('refuses an unusable %s grant and preserves all records', async kind => {
-    let target = kind === 'VIEWER' ? viewer : kind === 'NO_PROFILE' ? admin : subject;
+    const target = kind === 'VIEWER' ? viewer : kind === 'NO_PROFILE' ? admin : subject;
     if (kind === 'INACTIVE') await a.user.update({ where: { id: subject }, data: { isActive: false } });
     if (kind === 'INACTIVE_PROFILE') await a.lawyer.update({ where: { userId: subject }, data: { isActive: false } });
     if (kind === 'DUAL_PROFILE') await a.staffMember.create({ data: { tenantId, userId: subject, firstName: 'Synthetic', lastName: 'Duplicate', staffType: 'DIGER' } });
