@@ -116,7 +116,8 @@ export class AddressTaskService {
       this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } }),
       this.prisma.debtor.findFirst({ where: { id: debtorId, tenantId }, select: { id: true } }),
     ]);
-    if (!caseOwned || !debtorOwned) {
+    // FINAL R04 8-A: kullanıcı isteğinde olmayan borçlu da aşağıdaki "bu takibe ait değil" yanıtını alır; kaydın büroda olup olmadığı ayırt edilmez.
+    if (!caseOwned || (!debtorOwned && !enforceCaseDebtorLink)) {
       throw new NotFoundException(
         `Dosya veya borçlu bu tenant'ta bulunamadı (case=${caseId}, debtor=${debtorId})`,
       );

@@ -168,6 +168,7 @@ import { buildClientMutationActor, ClientService, type ClientMutationActorContex
 import { LawyerService } from "../lawyer/lawyer.service";
 import { assertOfficeWriteRole } from "../office-approval/office-write-role.policy";
 import { DebtorService } from "../debtor/debtor.service";
+import { assertHiddenDebtorsIdentified, CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE, debtorIdsOutsideViewScope } from "../debtor/debtor-case-binding";
 import { DebtorType } from "@prisma/client";
 import { ClaimItemWriterRouterService } from "../claim-item/claim-item-writer-router.service";
 import { ClaimItemSourceIntegrityException } from "../claim-item/claim-item-source-integrity.guard";
@@ -1258,11 +1259,14 @@ export class CaseService {
   /// Çağrıldığı yerler:
   /// - CaseService.create() → POST /cases (transaction öncesi mevcut borçlu/adres ownership guard)
   /// </remarks>
-  private async validateDebtorOwnershipBeforeCreate(tenantId: string, dto: CreateCaseDto): Promise<void> {
+  private async validateDebtorOwnershipBeforeCreate(
+    tenantId: string, dto: CreateCaseDto, visibleCase?: Prisma.CaseWhereInput,
+  ): Promise<void> {
     const caseDebtorLinks = (dto.caseDebtors || [])
       .filter((caseDebtor) => !!caseDebtor.debtorId)
       .map((caseDebtor) => ({
         debtorId: caseDebtor.debtorId,
+        identityNo: caseDebtor.identityNo,
         selectedAddressId: caseDebtor.selectedAddressId,
       }));
 
@@ -1271,6 +1275,7 @@ export class CaseService {
           .filter((debtor) => !!debtor.id)
           .map((debtor) => ({
             debtorId: debtor.id!,
+            identityNo: debtor.identityNo,
             selectedAddressId: undefined,
           }))
       : [];
@@ -1289,6 +1294,7 @@ export class CaseService {
     if (missingDebtorId) {
       throw new NotFoundException("Borçlu bulunamadı");
     }
+    await assertHiddenDebtorsIdentified(this.prisma, tenantId, debtorLinks, visibleCase); // FINAL R04 8-A
 
     const addressLinks = debtorLinks.filter((link) => !!link.selectedAddressId);
     if (addressLinks.length === 0) return;
@@ -2898,7 +2904,8 @@ export class CaseService {
       // (`checkDuplicateInternal` → where:{tenantId,...}) ve tenant-scoped create ile id üretir, yani
       // resolve SONRASI doğrulama yapmanın güvenlik katkısı yoktur. Guard'ı ÖNE almak ayrıca eski
       // sıradaki orphan'ı da kapatır: cross-tenant borçlu 404'ü artık taraf satırları yaratılmadan verilir.
-      await this.validateDebtorOwnershipBeforeCreate(tenantId, dto);
+      const visibleCase = await requireCaseViewScope(this.caseViewScopeService)?.caseRowFilter(tenantId, userId);
+      await this.validateDebtorOwnershipBeforeCreate(tenantId, dto, visibleCase);
 
       // K3-L Faz 2b: lehine aval bilgisi tutarlılığı — hiçbir yazmadan ÖNCE hızlı red
       assertAvalBeneficiariesConsistent(dto.caseDebtors ?? []);
@@ -3129,6 +3136,18 @@ export class CaseService {
             createdCaseLawyers.push({ id: createdLawyer.id, lawyerRank, isResponsible: caseRole === 'RESPONSIBLE' });
             openingLawyerAssignments.push({ caseLawyerId: createdLawyer.id, lawyerId });
           }
+        }
+
+        // FINAL R04 8-A: kapsam dışındaki kayıtlı borçlu (kimlik numarası bilinerek) bu dosyaya bağlanıyorsa iz kalır; bağ yazılmadan
+        // ÖNCE ölçülür, çünkü bağdan sonra borçlu bu dosya üzerinden görünür olur.
+        const boundOutsideScope = await debtorIdsOutsideViewScope(tx, tenantId, [...new Set(
+          (dto.caseDebtors?.length ? dto.caseDebtors.map((d) => d.debtorId) : (dto.debtors ?? []).map((d) => d.id)).filter((id): id is string => !!id),
+        )], visibleCase);
+        if (boundOutsideScope.length) {
+          await this.auditService.logInTransaction(tx, {
+            tenantId, action: CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE, entityType: 'CASE', entityId: newCase.id, userId,
+            metadata: { debtorIds: boundOutsideScope },
+          });
         }
 
         // 5. Borçluları - Yeni CaseDebtor formatı (öncelikli)

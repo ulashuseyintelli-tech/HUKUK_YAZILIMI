@@ -2,6 +2,7 @@ import { ForbiddenException } from "@nestjs/common";
 import type { Prisma, Task } from "@prisma/client";
 import { clientObjectScope } from "../client/client-object-scope";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
+import { writableDebtorWhere } from "../debtor/debtor-case-view-scope.guard";
 import { expenseTaskClosureReasons } from "../expense-request/expense-task-link";
 import { isExpenseViewScopeEnabled } from "../expense-request/expense-view-scope";
 import { TASK_HISTORY_ACTOR, TASK_HISTORY_EVENT } from "./task-history";
@@ -23,6 +24,16 @@ async function visibleClients(db: Db, tenantId: string, actorId: string | undefi
     where: { tenantId, isActive: true, id: { in: ids }, AND: [scope] },
     select: { id: true, displayName: true, companyName: true, firstName: true, lastName: true },
   });
+}
+
+/** FINAL R04 8-A: görevin borçlusu yalnız aktöre görünüyorsa adıyla döner; dosyasız görev de borçlu adını açmaz. Bayrak kapalı → kiracı süzgeci. */
+async function visibleDebtorWhere(
+  db: Db, tenantId: string, actorId: string | undefined, caseViewScope: CaseViewScopeService | undefined,
+): Promise<Prisma.DebtorWhereInput> {
+  if (!caseViewScope) return { tenantId };
+  if (!actorId) return { id: { in: [] } };
+  const scope = await caseViewScope.scopeWhere(tenantId, actorId, db);
+  return writableDebtorWhere(tenantId, { tenantId, ...(scope ? { AND: [scope] } : {}) });
 }
 
 /** projectTaskCards ve TaskService.findHistory yalnız aktörün görebildiği dosya numaralarını alır. */
@@ -99,11 +110,12 @@ export async function projectTaskCards(
   const userIds = (row: Task) => [row.assigneeId, row.createdById, row.completedByUserId,
     row.reviewSubmittedByUserId, row.reviewedByUserId];
   const people = unique(rows.flatMap(userIds));
+  const visibleDebtor = debtorIds.length ? await visibleDebtorWhere(db, tenantId, actorId, requireCaseViewScope(caseViewScope)) : {};
   const [cases, clients, debtors, users, expenses, sources, closures] = await Promise.all([
     caseIds.length ? visibleTaskCases(db, tenantId, actorId, caseIds, requireCaseViewScope(caseViewScope)) : [],
     visibleClients(db, tenantId, actorId, unique(rows.map(row => row.clientId))),
     debtorIds.length ? db.debtor.findMany({
-      where: { tenantId, id: { in: debtorIds } },
+      where: { AND: [visibleDebtor], id: { in: debtorIds } },
       select: { id: true, name: true, debtorAddresses: { where: { id: { in: addressIds } }, select: { id: true } } },
     }) : [],
     people.length ? db.user.findMany({

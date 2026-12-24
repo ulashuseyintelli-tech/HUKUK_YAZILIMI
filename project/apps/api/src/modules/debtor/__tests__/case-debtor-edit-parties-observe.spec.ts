@@ -36,7 +36,7 @@ describe("P2b-2b-1 EDIT_PARTIES observe — CaseDebtorController", () => {
     const [input, opts] = observe.observe.mock.calls[0];
     expect(input).toEqual({ actorUserId: "u1", tenantId: "t1", caseId: "case-1", actionCode: ActionCode.EDIT_PARTIES });
     expect(opts).toBeUndefined();
-    expect(service.addDebtorToCase).toHaveBeenCalledWith("t1", "case-1", { debtorId: "d1" });
+    expect(service.addDebtorToCase).toHaveBeenCalledWith("t1", "case-1", { debtorId: "d1" }, "u1"); // aktör: borçlunun görünürlüğü (FINAL R04 8-A)
     expect(res).toEqual({ ok: "add" });
   });
 
@@ -45,7 +45,7 @@ describe("P2b-2b-1 EDIT_PARTIES observe — CaseDebtorController", () => {
     const { controller, service } = makeController(observe);
     const res = await controller.addMultipleDebtorsToCase("u1", "t1", "case-1", [{ debtorId: "d1" }] as any);
     expect(observe.observe.mock.calls[0][0]).toEqual({ actorUserId: "u1", tenantId: "t1", caseId: "case-1", actionCode: ActionCode.EDIT_PARTIES });
-    expect(service.addMultipleDebtorsToCase).toHaveBeenCalledWith("t1", "case-1", [{ debtorId: "d1" }]);
+    expect(service.addMultipleDebtorsToCase).toHaveBeenCalledWith("t1", "case-1", [{ debtorId: "d1" }], "u1");
     expect(res).toEqual({ ok: "bulk" }); // observe return değerini değiştirmez
   });
 

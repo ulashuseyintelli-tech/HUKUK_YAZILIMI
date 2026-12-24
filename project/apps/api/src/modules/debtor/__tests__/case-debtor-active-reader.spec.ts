@@ -165,12 +165,13 @@ describe("PR-L7a DebtorController.getDebtorsForCase query contract", () => {
     } as unknown as DebtorService;
     const controller = new DebtorController(debtorService);
 
-    controller.getDebtorsForCase("tenant-1", "case-1", "true");
+    controller.getDebtorsForCase("tenant-1", "case-1", "true", "actor-1");
 
     expect(debtorService.getDebtorsForCase).toHaveBeenCalledWith(
       "tenant-1",
       "case-1",
-      true
+      true,
+      "actor-1"
     );
   });
 
@@ -180,12 +181,13 @@ describe("PR-L7a DebtorController.getDebtorsForCase query contract", () => {
     } as unknown as DebtorService;
     const controller = new DebtorController(debtorService);
 
-    controller.getDebtorsForCase("tenant-1", "case-1");
+    controller.getDebtorsForCase("tenant-1", "case-1", undefined, "actor-1");
 
     expect(debtorService.getDebtorsForCase).toHaveBeenCalledWith(
       "tenant-1",
       "case-1",
-      false
+      false,
+      "actor-1"
     );
   });
 });

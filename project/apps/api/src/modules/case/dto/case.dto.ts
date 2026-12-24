@@ -156,6 +156,11 @@ export class CaseDebtorDto {
   @IsString()
   debtorId: string;
 
+  /** Yalnız borçlu kullanıcının görünüm kapsamında değilse gerekir: borçlunun TCKN / VKN / DETSİS numarası (FINAL R04 8-A). */
+  @IsString()
+  @IsOptional()
+  identityNo?: string;
+
   @IsString()
   @IsOptional()
   role?: string;

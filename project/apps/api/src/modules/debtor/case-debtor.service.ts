@@ -4,9 +4,10 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Optional,
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
-import { TebligatStatus } from "@prisma/client";
+import { Prisma, TebligatStatus } from "@prisma/client";
 import {
   AddDebtorToCaseDto,
   UpdateCaseDebtorDto,
@@ -17,6 +18,8 @@ import { OfficeApprovalService } from "../office-approval/office-approval.servic
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
 import type { AuditActor } from "@/modules/client/client.service";
 import { buildCaseDebtorFieldDiff } from "./case-debtor-audit.util";
+import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
+import { assertHiddenDebtorsIdentified, CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE } from "./debtor-case-binding";
 
 @Injectable()
 export class CaseDebtorService {
@@ -30,6 +33,8 @@ export class CaseDebtorService {
     private audit: AuditService,
     private officeApproval: OfficeApprovalService,
     private readonly caseDebtorLifecycleGuard?: CaseDebtorLifecycleGuardService,
+    // FINAL R04 8-A: dosyaya bağlanan borçlunun görünürlüğü (bayrak açıkken zorunlu; yoksa 403)
+    @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
   private requireCaseDebtorLifecycleGuard(): CaseDebtorLifecycleGuardService {
@@ -93,7 +98,7 @@ export class CaseDebtorService {
   /// - CaseDebtorController.addDebtorToCase() → POST /cases/:caseId/debtors (Dosyaya mevcut borçlu ekleme)
   /// - CaseDebtorService.bulkAddDebtorsToCase() → Çoklu borçlu ekleme
   /// </remarks>
-  async addDebtorToCase(tenantId: string, caseId: string, dto: AddDebtorToCaseDto) {
+  async addDebtorToCase(tenantId: string, caseId: string, dto: AddDebtorToCaseDto, actorUserId?: string) {
     // Verify case belongs to tenant
     const caseRecord = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
@@ -112,6 +117,10 @@ export class CaseDebtorService {
     if (!debtor) {
       throw new NotFoundException("Borçlu bulunamadı");
     }
+
+    // FINAL R04 8-A: görünmeyen borçlu ancak kimlik numarası bilinerek bağlanır (yoksa var olmayan borçluyla aynı 404).
+    const visibleCase = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
+    const boundOutsideScope = (await assertHiddenDebtorsIdentified(this.prisma, tenantId, [dto], visibleCase)).length > 0;
 
     // Check if debtor already exists in case with same role
     const existing = await this.prisma.caseDebtor.findFirst({
@@ -139,7 +148,7 @@ export class CaseDebtorService {
       selectedAddressId = primaryAddress?.id || debtor.debtorAddresses[0].id;
     }
 
-    const caseDebtor = await this.prisma.caseDebtor.create({
+    const create = (db: Prisma.TransactionClient) => db.caseDebtor.create({
       data: {
         caseId,
         debtorId: dto.debtorId,
@@ -164,7 +173,15 @@ export class CaseDebtorService {
 
     // TODO: If prepareNotification is true, create notification record
 
-    return caseDebtor;
+    if (!boundOutsideScope) return create(this.prisma);
+    return this.prisma.$transaction(async (tx) => {
+      const caseDebtor = await create(tx);
+      await this.audit.logInTransaction(tx, {
+        tenantId, action: CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE, entityType: "CASE", entityId: caseId, userId: actorUserId,
+        metadata: { debtorIds: [dto.debtorId] },
+      });
+      return caseDebtor;
+    });
   }
 
   /// <remarks>
@@ -419,14 +436,15 @@ export class CaseDebtorService {
   async addMultipleDebtorsToCase(
     tenantId: string,
     caseId: string,
-    debtors: AddDebtorToCaseDto[]
+    debtors: AddDebtorToCaseDto[],
+    actorUserId?: string
   ) {
     const results = [];
     const errors = [];
 
     for (const dto of debtors) {
       try {
-        const result = await this.addDebtorToCase(tenantId, caseId, dto);
+        const result = await this.addDebtorToCase(tenantId, caseId, dto, actorUserId);
         results.push(result);
       } catch (error) {
         errors.push({

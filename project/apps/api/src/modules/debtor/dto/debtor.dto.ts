@@ -12,8 +12,10 @@ import {
   Min,
   Max,
   Allow,
+  ValidateIf,
 } from "class-validator";
 import { Type } from "class-transformer";
+import { AddressSource, AddressSubType, AddressType as StoredAddressType } from "@prisma/client";
 
 // ==================== ENUMS ====================
 
@@ -85,6 +87,31 @@ export class CreateDebtorAddressDto {
   @IsString()
   @IsOptional()
   sourceCaseId?: string;
+}
+
+/**
+ * POST /debtors/:id/addresses gövdesi. Borçlu listesi `addressType`, borçlu ayrıntısındaki adres formu `type` + `source` yollar (R03D-06).
+ * Biri zorunludur; `type` verilirse `source` da zorunludur.
+ */
+export class AddDebtorAddressDto extends CreateDebtorAddressDto {
+  @ValidateIf((dto: AddDebtorAddressDto) => dto.type == null)
+  override addressType: AddressType;
+
+  @IsEnum(StoredAddressType)
+  @IsOptional()
+  type?: StoredAddressType;
+
+  @ValidateIf((dto: AddDebtorAddressDto) => dto.type != null)
+  @IsEnum(AddressSource)
+  source?: AddressSource;
+
+  @IsEnum(AddressSubType)
+  @IsOptional()
+  subType?: AddressSubType;
+
+  @IsString()
+  @IsOptional()
+  notes?: string;
 }
 
 export class UpdateDebtorAddressDto {
