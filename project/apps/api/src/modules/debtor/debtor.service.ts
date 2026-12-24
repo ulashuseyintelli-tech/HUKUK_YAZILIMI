@@ -60,6 +60,7 @@ import {
 } from "./address-verification-basis";
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
+import { TEBLIGAT_SYNC_NOTE, TK212_WITHDRAWAL_NOTE, loadServiceStatusHistory, serviceStateFrom, type ServiceState } from "./service-status-history";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
 import {
@@ -106,9 +107,6 @@ const CANONICAL_TO_ADDRESS_TYPE: Record<string, string> = {
 export function canonicalToAddressType(type?: string | null): string {
   return CANONICAL_TO_ADDRESS_TYPE[type || ''] || 'TEBLIGAT';
 }
-
-/** Tebligat sonucunun yazdığı ServiceHistory satırının notu; geri alma kendi satırlarını bununla tanır. */
-const TEBLIGAT_SYNC_NOTE = "Tebligat sonucu senkronu (D5-b-1)";
 
 // ==================== PR-D4c: BORÇLU COMPLETENESS (global veri eksikliği) ====================
 // Client completeness deseninin (computeMissingContactFields + syncContactFollowUpTask) borçlu ikizi.
@@ -1606,46 +1604,44 @@ export class DebtorService {
   }
 
   /**
-   * TK 21/2 "uygulanamaz" kararından sonra yeniden girilen muhtar sonucu (FINAL R04 ADR-3): aynı tebligatın önceki girişlerinin yazdığı MUHTAR
-   * durumu ve tebliğ tarihi geri alınır. Geçmiş silinmez, geri alma da satır olarak yazılır. Son durum başka bir kayda dayanıyorsa dokunulmaz.
-   * Çağıranın transaction'ı içinde çalışır; geri alındıysa true döner.
+   * 21/2 yazılmış tebligata yeni sonuç girilince (FINAL R04 ADR-3) o tebligatın borçluya yazdığı muhtar durumu ve tebliğ tarihi geri alınır.
+   * Borçlu, geçerli kalan son kaydın durumuna döner; sonucu incelemeye düşmüş tebligatların satırları sayılmaz. Geçmiş silinmez, geri alma da
+   * satır olarak yazılır. Borçlunun durumu geçmişten doğrulanamıyorsa dokunulmaz. Çağıranın transaction'ı içinde çalışır.
    * <remarks>
    * Çağrıldığı yerler:
-   * - TebligatService.recordPttResult() → "uygulanamaz" kararıyla çelişen sonuç
+   * - TebligatService.recordPttResult() → "uygulanamaz" kararıyla çelişen sonuç ve 21/2 yazılmış tebligata girilen başka sonuç
    * </remarks>
+   * @returns geri alma oldu mu ve borçluda tebliğ tarihi taşıyan bir durum kaldıysa özeti
    */
   async withdrawTk212StatusInTx(
     tx: Prisma.TransactionClient,
     params: { tenantId: string; caseDebtorId: string; tebligatId: string; userId: string },
-  ): Promise<boolean> {
+  ): Promise<{ withdrawn: boolean; remaining?: string }> {
     const { tenantId, caseDebtorId, tebligatId } = params;
-    const caseDebtor = await tx.caseDebtor.findFirst({ where: { id: caseDebtorId, case: { tenantId } }, select: { serviceStatus: true } });
-    if (caseDebtor?.serviceStatus !== "MUHTAR") return false;
+    await tx.$queryRaw`SELECT "id" FROM "CaseDebtor" WHERE "id" = ${caseDebtorId} FOR UPDATE`; // geçmiş, eşzamanlı sonuçlar bitince okunur
+    const caseDebtor = await tx.caseDebtor.findFirst({ where: { id: caseDebtorId, case: { tenantId } } });
+    if (!caseDebtor) return { withdrawn: false };
 
-    // Bu tebligatın 21/2 ile yazılmış her girişi bir olgu kaydıdır; geçmiş satırı tebligatı taşımadığı için tarihten eşlenir.
-    const day = (date: Date) => date.toISOString().slice(0, 10);
-    const entries = await tx.serviceOccurrence.findMany({ where: { tenantId, sourceTebligatId: tebligatId, serviceRegimeCode: "TK_21_2" }, select: { occurredOn: true } });
-    const own = entries.map((entry) => day(entry.occurredOn));
-    const history = await tx.serviceHistory.findMany({ where: { caseDebtorId }, orderBy: { createdAt: "desc" } });
-    let count = 0;
-    while (count < history.length && history[count].toStatus === "MUHTAR" && history[count].note === TEBLIGAT_SYNC_NOTE && own.includes(day(history[count].actionDate))) {
-      own.splice(own.indexOf(day(history[count].actionDate)), 1);
-      count++;
+    const current: ServiceState = { status: caseDebtor.serviceStatus ?? "NOT_STARTED", deliveredAt: caseDebtor.deliveredAt };
+    const rows = await loadServiceStatusHistory(tx, tenantId, [caseDebtorId]);
+    const before = serviceStateFrom(rows, (row) => row.inForce);
+    const after = serviceStateFrom(rows, (row) => row.inForce && row.tebligatId !== tebligatId);
+    const same = (a: ServiceState, b: ServiceState) => a.status === b.status && a.deliveredAt?.getTime() === b.deliveredAt?.getTime();
+    const withdrawn = same(before, current) && !same(before, after);
+
+    if (withdrawn) {
+      const own = rows.find((row) => row.inForce && row.tebligatId === tebligatId)!;
+      await tx.caseDebtor.update({ where: { id: caseDebtorId }, data: { serviceStatus: after.status, deliveredAt: after.deliveredAt } });
+      await tx.serviceHistory.create({
+        data: {
+          caseDebtorId, fromStatus: before.status, toStatus: after.status, channel: own.channel, addressType: own.addressType, addressText: own.addressText,
+          addressId: after.deliveredAt ? null : own.addressId, // başka kayda dayanan tebliğ bu adresin başarısı sayılmasın
+          actionDate: new Date(), createdBy: params.userId, note: TK212_WITHDRAWAL_NOTE,
+        },
+      });
     }
-    if (!count) return false;
-
-    const status = history[count - 1].fromStatus ?? "NOT_STARTED";
-    const dated = status === "MUHTAR" || status === "DELIVERED" ? history.slice(count).find((row) => row.toStatus === status) : undefined;
-    await tx.caseDebtor.update({ where: { id: caseDebtorId }, data: { serviceStatus: status, deliveredAt: dated?.actionDate ?? null } });
-    const { addressId, addressType, addressText, channel } = history[0];
-    await tx.serviceHistory.create({
-      data: {
-        caseDebtorId, fromStatus: "MUHTAR", toStatus: status, channel, addressId, addressType, addressText,
-        actionDate: new Date(), createdBy: params.userId,
-        note: "TK 21/2 uygulanamaz kararı: muhtar sonucunun yazdığı tebliğ durumu geri alındı",
-      },
-    });
-    return true;
+    const state = withdrawn ? after : current;
+    return { withdrawn, remaining: state.deliveredAt ? this.computeServiceLabel(state.status, { ...caseDebtor, ...state }) : undefined };
   }
 
   // ==================== DUPLICATE CHECK ====================

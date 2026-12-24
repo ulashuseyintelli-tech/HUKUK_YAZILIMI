@@ -460,14 +460,17 @@ export class TebligatService {
     // Kayıtlı "TK 21/2 uygulanamaz" kararı varken bu rejim ve tarihi sessizce yazılmaz: yalnız olgu kaydedilir, sonuç insan
     // incelemesine düşer (FINAL R04 ADR-3). Karar yokken davranış değişmez (K7).
     const reviewRequired = tk21Type === Tk21Type.TK_21_2 && (await this.tk21_2Refused(tenantId, tebligat));
+    // Önceki girişin yazdığı 21/2 rejimi ve tarihi, sonuç incelemeye düşünce ya da başka bir sonuç girilince kalmaz.
+    const dropsTk212 = reviewRequired || (tebligat.tk21Type === Tk21Type.TK_21_2 && tk21Type !== Tk21Type.TK_21_2);
 
     updateData.status = status;
     updateData.nextAction = reviewRequired ? null : nextAction;
 
-    if (reviewRequired) {
-      updateData.tk21Type = null; // önceki girişten kalan 21/2 rejimi ve tarihi de kalmaz
+    if (dropsTk212) {
+      updateData.tk21Type = null;
       updateData.tebligSayilmaDate = null;
-    } else if (tk21Type) {
+    }
+    if (tk21Type && !reviewRequired) {
       updateData.tk21Type = tk21Type;
     }
 
@@ -523,12 +526,12 @@ export class TebligatService {
     // "NARROW ... WRITE-PATH ONLY" — yalnız ServiceOccurrence yazım yolu kapsamı).
     const serviceOccurrenceOccurredOn = serviceOccurredOnOverride ?? actionDate;
 
-    let withdrawn = false;
+    let withdrawal: { withdrawn: boolean; remaining?: string } = { withdrawn: false };
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const upd = await (tx as any).tebligat.update({ where: { id }, data: updateData });
-      if (reviewRequired && tebligat.caseDebtorId) {
-        withdrawn = await this.debtorService.withdrawTk212StatusInTx(tx, { tenantId, caseDebtorId: tebligat.caseDebtorId, tebligatId: id, userId: actorUserId });
+      if (dropsTk212 && tebligat.caseDebtorId) {
+        withdrawal = await this.debtorService.withdrawTk212StatusInTx(tx, { tenantId, caseDebtorId: tebligat.caseDebtorId, tebligatId: id, userId: actorUserId });
       }
       if (shouldSync) {
         syncResult = await this.debtorService.syncServiceStatusInTx(tx, {
@@ -602,6 +605,7 @@ export class TebligatService {
     }
 
     if (reviewRequired) {
+      const { withdrawn, remaining } = withdrawal;
       return {
         tebligat: updated,
         synced: false,
@@ -609,6 +613,11 @@ export class TebligatService {
         message:
           "Muhtara bırakıldı sonucu kaydedildi, ancak bu adres için TK 21/2 uygulanamaz kararı kayıtlı: tebliğ rejimi ve tarihi yazılmadı" +
           (withdrawn ? ", borçlunun önceki tebliğ durumu ve tarihi geri alındı" : "") +
+          (!remaining
+            ? ""
+            : withdrawn
+              ? `; borçluda önceki kayda dayanan durum var: ${remaining}`
+              : `; borçludaki tebliğ durumu (${remaining}) bu sonuca bağlı olmadığı için değişmedi`) +
           ". Sonucu inceleyin; karar değişecekse adres kartında değiştirip sonucu yeniden girin.",
       };
     }
@@ -616,7 +625,7 @@ export class TebligatService {
     return {
       tebligat: updated,
       nextAction,
-      message: this.getNextActionMessage(nextAction, tebligat.addressType),
+      message: this.getNextActionMessage(nextAction, tebligat.addressType) + (dropsTk212 ? " Önceki TK 21/2 sonucu ve tarihi geri alındı." : ""),
     };
   }
 

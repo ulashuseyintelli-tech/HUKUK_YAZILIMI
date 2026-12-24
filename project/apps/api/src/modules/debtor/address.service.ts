@@ -37,6 +37,7 @@ import { AuditService } from "@/modules/audit/audit.service";
 import type { AuditActor } from "@/modules/client/client.service";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort).
 import { DebtorCrossCaseNotificationService } from "./debtor-cross-case-notification.service";
+import { attemptsInForce } from "./service-status-history";
 
 // Re-export for controller
 export type AddressRiskFlagType = AddressRiskFlag;
@@ -778,11 +779,11 @@ export class AddressService {
   }> {
     const address = await this.findAddressWithTenantCheck(tenantId, addressId);
 
-    const history = await this.prisma.serviceHistory.findMany({
+    const history = await attemptsInForce(this.prisma, tenantId, await this.prisma.serviceHistory.findMany({
       // K-EK-09: `caseFilter` verilirse yalnız aktöre görünen dosyaların denemeleri sayılır (`getAddressHistory` ile aynı süzgeç).
       where: { addressId, ...(caseFilter ? { caseDebtor: { case: caseFilter } } : {}) },
       orderBy: { createdAt: 'desc' },
-    });
+    }));
 
     const totalAttempts = history.length;
     const successCount = history.filter(h => h.toStatus === 'DELIVERED' || h.toStatus === 'MUHTAR').length;
@@ -907,10 +908,10 @@ export class AddressService {
     // Get stats for each address
     const addressChain = await Promise.all(
       addresses.map(async (addr) => {
-        const history = await this.prisma.serviceHistory.findMany({
+        const history = await attemptsInForce(this.prisma, tenantId, await this.prisma.serviceHistory.findMany({
           where: { addressId: addr.id, ...(caseFilter ? { caseDebtor: { case: caseFilter } } : {}) },
           orderBy: { createdAt: 'desc' },
-        });
+        }));
 
         const attemptCount = history.length;
         const lastAttempt = history[0];
