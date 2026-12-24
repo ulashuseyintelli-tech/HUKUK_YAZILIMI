@@ -14,7 +14,7 @@ import { createHash } from "crypto";
  */
 
 /** Türkçe/diakritik fold + noktalama temizliği + tek boşluk + uppercase. null/undefined güvenli. */
-function foldField(v: string | null | undefined): string {
+export function foldField(v: string | null | undefined): string {
   return String(v ?? "")
     .replace(/ı/g, "i")
     .replace(/İ/g, "i")

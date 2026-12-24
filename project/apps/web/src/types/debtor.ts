@@ -1,3 +1,5 @@
+import type { AddressVerificationBasis } from "@/lib/api";
+
 // ==================== ENUMS ====================
 
 export enum DebtorType {
@@ -101,6 +103,8 @@ export interface DebtorAddress {
   source?: string;
   /** Doğrulandı mı? */
   verified?: boolean;
+  /** Doğrulamanın dayanağı (kurum yanıtı / saha / elle / belirsiz); doğrulanmamış adreste gelmez */
+  verificationBasis?: AddressVerificationBasis;
   /** Doğrulama tarihi */
   verifiedAt?: string;
 }

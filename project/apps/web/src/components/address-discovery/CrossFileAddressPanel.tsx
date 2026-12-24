@@ -13,7 +13,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { api, CrossFileAddressDTO } from '@/lib/api';
-import { isRegistrySource } from '../debtor/address-source';
+import { lacksRegistryResponse, NO_REGISTRY_RESPONSE_NOTE, verificationLabel } from '../debtor/address-source';
 
 interface CrossFileAddressPanelProps {
   debtorId: string;
@@ -115,7 +115,16 @@ export function CrossFileAddressPanel({
                   <Badge variant="outline" className="text-xs">
                     {addr.source}
                   </Badge>
-                  {!addr.verified && isRegistrySource(addr.source) && (
+                  {addr.verified ? (
+                    <>
+                      <Badge variant="outline" className="text-xs">
+                        {verificationLabel(addr)}
+                      </Badge>
+                      {lacksRegistryResponse(addr) && (
+                        <span className="text-xs text-muted-foreground">{NO_REGISTRY_RESPONSE_NOTE}</span>
+                      )}
+                    </>
+                  ) : lacksRegistryResponse(addr) && (
                     <Badge variant="outline" className="text-xs bg-gray-100 text-gray-600">
                       Doğrulanmamış
                     </Badge>

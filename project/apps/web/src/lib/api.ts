@@ -5063,6 +5063,7 @@ export interface CrossFileAddressDTO {
   type: string;
   source: string;
   verified: boolean;
+  verificationBasis?: AddressVerificationBasis;
   fromCase: {
     id: string;
     fileNumber: string;
@@ -5404,6 +5405,9 @@ export type AddressRiskFlag =
 
 export type LegalPriority = "HIGH" | "MEDIUM" | "LOW";
 
+/** Adres doğrulamasının dayanağı (sunucu kodu): kurum yanıtı / saha / elle / belirsiz. Doğrulanmamış adreste gelmez. */
+export type AddressVerificationBasis = "REGISTRY_RESPONSE" | "FIELD" | "MANUAL" | "UNKNOWN";
+
 export type VerificationStatus = "NOT_VERIFIED" | "PENDING" | "VERIFIED" | "FAILED" | "OUTDATED";
 
 export interface AddressDTO {
@@ -5420,6 +5424,7 @@ export interface AddressDTO {
   canApply21_2: boolean;
   verified: boolean;
   verifiedAt?: string;
+  verificationBasis?: AddressVerificationBasis;
   riskFlags: AddressRiskFlag[];
   isPrimary: boolean;
   tk21_2Applied: boolean;

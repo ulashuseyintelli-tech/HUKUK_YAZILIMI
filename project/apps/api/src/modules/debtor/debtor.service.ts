@@ -35,7 +35,15 @@ import {
 import { AuditService } from "@/modules/audit/audit.service";
 import { OfficeApprovalService } from "@/modules/office-approval/office-approval.service";
 import type { AuditActor } from "@/modules/client/client.service";
-import { addressConfidenceScore, losesUnsupportedVerification, MANUAL_VERIFICATION_BASIS } from "./address-verification-basis";
+import {
+  addressConfidenceScore,
+  addressVerificationBasis,
+  AddressVerificationBasis,
+  losesUnsupportedVerification,
+  MANUAL_VERIFICATION_BASIS,
+  registryVerifiedTextChanges,
+  withAddressVerificationBasis,
+} from "./address-verification-basis";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
 import {
@@ -335,6 +343,8 @@ export interface AddressDTO {
   canApply21_2: boolean;
   verified: boolean;
   verifiedAt?: string;
+  /** Doğrulamanın dayanağı; doğrulanmamış adreste yok */
+  verificationBasis?: AddressVerificationBasis;
   riskFlags: string[];
   isPrimary: boolean;
   tk21_2Applied: boolean;
@@ -582,7 +592,7 @@ export class DebtorService {
     const data = debtors.map((d) => {
       const missingFields = computeDebtorMissingFields(d as any);
       return {
-        ...d,
+        ...withAddressVerificationBasis(d),
         missingFields,
         missingFieldsCount: missingFields.length,
         isComplete: missingFields.length === 0,
@@ -623,11 +633,11 @@ export class DebtorService {
    * DebtorController.findOne → GET /debtors/:id (F02 P3 tarama S4, owner kararı 09.11.2026).
    * Borçlu kartı büro geneli ana kayıttır ve görünür kalır; yanıta gömülen DOSYA ayrıntıları (dosya borçlusu satırları ile dosya
    * no / durum, dosyalı iletişim kayıtları) yalnız aktöre görünen dosyalardan gelir. Dosyasız iletişim kayıtları değişmez.
-   * Bayrak kapalı → `findOne` ile aynı sorgu ve gövde (ek sorgu yok). Yazım yolları iç `findOne`'ı kullanmayı sürdürür.
+   * Bayrak kapalı → `findOne` ile aynı sorgu ve gövde (ek sorgu yok). Adresler iki hâlde de doğrulama dayanağı kodunu taşır. Yazım yolları iç `findOne`'ı kullanmayı sürdürür.
    */
   async findOneForActor(tenantId: string, id: string, actorUserId: string | undefined) {
     const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
-    if (!caseFilter) return this.findOne(tenantId, id);
+    if (!caseFilter) return withAddressVerificationBasis(await this.findOne(tenantId, id));
 
     const visibleCaseIds = (
       await this.prisma.caseDebtor.findMany({ where: { debtorId: id, case: caseFilter }, select: { caseId: true } })
@@ -657,7 +667,7 @@ export class DebtorService {
       throw new NotFoundException("Borçlu bulunamadı");
     }
 
-    return debtor;
+    return withAddressVerificationBasis(debtor);
   }
 
 
@@ -999,7 +1009,7 @@ export class DebtorService {
     // o case fan-out'tan hariç tutulur; verilmezse (bugünkü çoğu çağrı) hariç tutma uygulanmaz.
     await this.notifyCrossCaseFieldGroupChangesSafe(tenantId, id, existing, result, sourceCaseId, actor);
 
-    return result;
+    return withAddressVerificationBasis(result); // borçlu kartı bu yanıtı doğrudan ekrana koyar
   }
 
   private async notifyCrossCaseFieldGroupChangesSafe(
@@ -1571,7 +1581,7 @@ export class DebtorService {
       // DBND-D6A-2: yeni adres = adres değişikliği (idempotent eşleşmede tetiklenmez, best-effort).
       await this.notifyCrossCaseAddressChangeSafe(tenantId, debtorId, created.createdAt, sourceCaseId);
     }
-    return created;
+    return { ...created, verificationBasis: addressVerificationBasis(created) };
   }
 
   private async notifyCrossCaseAddressChangeSafe(
@@ -1642,9 +1652,9 @@ export class DebtorService {
     const canonicalUpd =
       requested.type !== mapAddressTypeToCanonical(currentAddressType, currentIsMernis).type ? requested : null;
     // Doğrulanmış satır MERNİS türüne çevrilirken kaynağı korunur (tür seçimi kurum yanıtı değildir); MERNİS'ten çıkarken dayanaksız
-    // doğrulama AddressService.update() ile aynı kuralla düşer.
+    // doğrulama, kurum dayanaklı satırın adres metni değişirken de doğrulama AddressService.update() ile aynı kurallarla düşer.
     const nextSource = canonicalUpd && !(address.verified && canonicalUpd.type === 'MERNIS') ? canonicalUpd.source : address.source;
-    const unsupported = losesUnsupportedVerification(address, nextSource);
+    const unsupported = losesUnsupportedVerification(address, nextSource) || registryVerifiedTextChanges(address, dto);
     const { addressType: _at, isMernis: _im, sourceCaseId, ...restDto } = dto as any;
     const updated = await this.prisma.debtorAddress.update({
       where: { id: addressId },
@@ -1674,7 +1684,7 @@ export class DebtorService {
     // için tüketir). changeGeneration = güncelleme-ÖNCESİ updatedAt.
     await this.notifyCrossCaseAddressChangeSafe(tenantId, debtorId, address.updatedAt, sourceCaseId);
 
-    return updated;
+    return { ...updated, verificationBasis: addressVerificationBasis(updated) };
   }
 
   /**
@@ -2196,6 +2206,7 @@ export class DebtorService {
         canApply21_2: addr.canApply21_2,
         verified: addr.verified,
         verifiedAt: addr.verifiedAt?.toISOString(),
+        verificationBasis: addressVerificationBasis(addr),
         riskFlags: (addr.riskFlags || []) as string[],
         isPrimary: addr.isPrimary,
         tk21_2Applied: addr.tk21_2Applied || false,

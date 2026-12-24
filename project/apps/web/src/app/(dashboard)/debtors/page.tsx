@@ -33,6 +33,7 @@ import {
   DebtorRiskLevel,
 } from "@/types/debtor";
 import { NewDebtorModal } from "@/components/debtor/NewDebtorModal";
+import { lacksRegistryResponse, NO_REGISTRY_RESPONSE_NOTE, verificationLabel } from "@/components/debtor/address-source";
 import { buildDebtorQuery } from "@/lib/debtor-query";
 
 const PAGE_SIZE = 25; // PR-D3: sunucu tarafı sayfa boyutu
@@ -946,9 +947,12 @@ function AddressManager({
                       <span className="text-xs bg-gray-200 px-1.5 py-0.5 rounded">{addressTypeLabel(canonicalToAddressType(addr.type))}</span>
                       <span className="text-xs bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">{addressSourceLabel(addr)}</span>
                       {addr.verified ? (
-                        <span className="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded">✓ Doğrulandı</span>
+                        <span className="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded">✓ {verificationLabel(addr)}</span>
                       ) : (
                         <span className="text-xs bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded">Doğrulanmadı</span>
+                      )}
+                      {addr.verified && lacksRegistryResponse(addr) && (
+                        <span className="text-xs text-gray-500">{NO_REGISTRY_RESPONSE_NOTE}</span>
                       )}
                       {addr.isPrimary && <span className="text-xs bg-primary/10 text-primary px-1.5 py-0.5 rounded">Birincil</span>}
                     </div>

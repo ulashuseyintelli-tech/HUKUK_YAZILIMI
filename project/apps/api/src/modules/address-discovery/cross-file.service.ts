@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { findOrCreateDebtorAddress } from '@/common/address-hash.util'; // RFA-006 adres dedup
+import { addressVerificationBasis, AddressVerificationBasis } from '../debtor/address-verification-basis';
 
 export interface CrossFileMatch {
   caseId: string;
@@ -19,6 +20,8 @@ export interface CrossFileAddressDto {
   fullText?: string;
   source: string;
   verified: boolean;
+  /** Doğrulamanın dayanağı; doğrulanmamış adreste yok */
+  verificationBasis?: AddressVerificationBasis;
   confidenceScore?: number;
   fromCaseId: string;
   fromCaseFileNumber: string;
@@ -236,6 +239,7 @@ export class CrossFileService {
         fullText: address.fullText || undefined,
         source: address.source,
         verified: address.verified,
+        verificationBasis: addressVerificationBasis(address),
         confidenceScore: address.confidenceScore || undefined,
         fromCaseId: fromCase.id,
         fromCaseFileNumber: fromCase.fileNumber,

@@ -15,12 +15,14 @@ import { AuditModule } from "../../audit/audit.module";
 import { ValidationGateService } from "../../validation-gate/validation-gate.service";
 import { AddressService } from "../address.service";
 import { DebtorModule } from "../debtor.module";
+import { DebtorService } from "../debtor.service";
 
 /**
  * FINAL R03 düzeltmesi 2-C (Y-30), ikinci tur: kullanıcının yazdığı kaynak etiketi (MERNIS, MERSIS, UYAP) kurum yanıtı değildir.
  * Ekleme, toplu ekleme ve düzenleme bu etiketten verified / verifiedAt türetmez; düzenleme doğrulama durumunu değiştirmez.
  * Açık `verified: true`, saha istihbaratı, kurum yazısı ve UYAP sorgu yanıtı ayrı yollardır ve sürer. Üçüncü tur: UYAP adresi yalnız
- * COMPLETED yanıtlı sorgudan yazılır; elle doğrulama dayanağını (MANUAL) taşır ve kurum etiketiyle birleşmez. Gerçek HTTP + tek kullanımlık PostgreSQL.
+ * COMPLETED yanıtlı sorgudan yazılır; elle doğrulama dayanağını (MANUAL) taşır ve kurum etiketiyle birleşmez. Dördüncü tur: doğrulanmış
+ * satır başka bir kurum etiketine çevrilemez, kurum dayanaklı satırın adresi değişince doğrulama düşer, yanıtlar dayanağı taşır. Gerçek HTTP + tek kullanımlık PostgreSQL.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("Address source verification requires TEST_DATABASE_URL in CI.");
@@ -146,17 +148,19 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
     expect(await state(id)).toMatchObject({ source: "CONTRACT", verified: true, verifiedAt: OLD, verifiedSource: "FIELD" });
   });
 
+  // Beklenti DEĞİŞTİ (dördüncü tur): UYAP satırı da sokak değişince doğrulanmış kalıyordu; kurumun bildirmediği adres onun
+  // yanıtıyla doğrulanmış görünürdü. Kaynağın yeniden yazılmaması beklentisi üç satırda da aynıdır.
   it.each([
-    ["MERNİS türü, kaynağı müvekkil beyanı", { type: "MERNIS", source: "CLIENT" }, { addressType: "MERNIS", isMernis: true }],
-    ["şube, kaynağı sözleşme", { type: "BUSINESS_BRANCH", source: "CONTRACT" }, { addressType: "IS", isMernis: false }],
-    ["bildirilen adres, kaynağı UYAP sorgu yanıtı", { type: "DECLARED", source: "UYAP_AA" }, { addressType: "TEBLIGAT", isMernis: false }],
-  ])("borçlu listesi düzenlemesi, sınıf değişmiyorsa kaynağı yeniden yazmaz: %s", async (_label, stored, form) => {
+    ["MERNİS türü, kaynağı müvekkil beyanı", { type: "MERNIS", source: "CLIENT" }, { addressType: "MERNIS", isMernis: true }, {}],
+    ["şube, kaynağı sözleşme", { type: "BUSINESS_BRANCH", source: "CONTRACT" }, { addressType: "IS", isMernis: false }, {}],
+    ["bildirilen adres, kaynağı UYAP", { type: "DECLARED", source: "UYAP_AA" }, { addressType: "TEBLIGAT", isMernis: false }, { verified: false, verifiedAt: null, confidenceScore: 63 }],
+  ])("borçlu listesi düzenlemesi, sınıf değişmiyorsa kaynağı yeniden yazmaz: %s", async (_label, stored, form, changed) => {
     const d = await debtor();
     const id = await address(d.id, { ...stored, verified: true, verifiedAt: OLD });
     const before = await state(id);
     const res = await put(`/debtors/${d.id}/addresses/${id}`, { ...form, street: "Sentetik Sk. düzeltme", city: "Ankara", isPrimary: false });
     expect(res.status).toBe(200);
-    expect(await state(id)).toEqual(before);
+    expect(await state(id)).toEqual({ ...before, ...changed });
     expect((await row(id)).street).toBe("Sentetik Sk. düzeltme");
   });
 
@@ -327,12 +331,12 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
       expect(await state(id)).toMatchObject({ source: "USER_INPUT", verified: true, verifiedAt: OLD, verifiedSource });
     });
 
-    it("kurum etiketleri arasında ya da kurum dışı kaynaklar arasında değişiklik doğrulamayı değiştirmez", async () => {
-      for (const [from, to] of [["MERNIS", "UYAP"], ["CLIENT", "CONTRACT"]] as Array<[AddressSource, AddressSource]>) {
-        const id = await address((await debtor()).id, { source: from, verified: true, verifiedAt: OLD });
-        expect((await put(`/addresses/${id}`, { source: to })).status).toBe(200);
-        expect(await state(id)).toMatchObject({ source: to, verified: true, verifiedAt: OLD, verifiedSource: null });
-      }
+    // Beklenti DEĞİŞTİ (dördüncü tur): MERNIS → UYAP geçişi de burada serbestti; yanıt vermemiş kurumun adıyla doğrulanmış satır
+    // üretiyordu. Artık aşağıdaki "doğrulanmış satır kurum etiketine çevrilemez" takımında reddi sınanıyor.
+    it("kurum dışı kaynaklar arasında değişiklik doğrulamayı değiştirmez", async () => {
+      const id = await address((await debtor()).id, { source: "CLIENT", verified: true, verifiedAt: OLD });
+      expect((await put(`/addresses/${id}`, { source: "CONTRACT" })).status).toBe(200);
+      expect(await state(id)).toMatchObject({ source: "CONTRACT", verified: true, verifiedAt: OLD, verifiedSource: null });
     });
 
     it("aynı istekte açık verified=true varsa bu yeni bir elle doğrulamadır: tarih yenilenir, dayanak MANUAL olur", async () => {
@@ -363,4 +367,172 @@ describeDb("2-C — kaynak etiketinden doğrulama türetilmez (gerçek HTTP + te
       expect(await state(id)).toEqual({ ...before, type: "MERNIS" });
     },
   );
+
+  describe("doğrulanmış satır kurum etiketine çevrilemez", () => {
+    const INSTITUTION = ["UYAP AA - sentetik", "Kurum Yazısı - sentetik"];
+
+    it.each([
+      ...["FIELD", null, "MANUAL"].flatMap((basis) => (["CLIENT", "CONTRACT"] as AddressSource[]).map((from) => [basis, from] as const)),
+      ...["FIELD", null, ...INSTITUTION].flatMap((basis) => (["MERNIS", "UYAP_AA", "SGK_LETTER"] as AddressSource[]).map((from) => [basis, from] as const)),
+    ])("dayanak %s, kaynak %s: verified gönderilsin gönderilmesin 400 ve yazım 0", async (verifiedSource, source) => {
+      const id = await address((await debtor()).id, { source, verified: true, verifiedAt: OLD, verifiedSource });
+      const before = await row(id);
+      for (const target of ["MERNIS", "MERSIS", "UYAP", "UYAP_AR"].filter((t) => t !== source)) {
+        for (const extra of [{}, { verified: true }]) {
+          const res = await put(`/addresses/${id}`, { source: target, notes: "Sentetik", ...extra });
+          expect([target, res.status, await row(id)]).toEqual([target, 400, before]);
+        }
+      }
+    });
+
+    it.each(["FIELD", null, "MANUAL", ...INSTITUTION])("aynı istekte verified=false ile etiket çevrilir (dayanak %s)", async (verifiedSource) => {
+      const id = await address((await debtor()).id, { source: "CLIENT", verified: true, verifiedAt: OLD, verifiedSource });
+      expect((await put(`/addresses/${id}`, { source: "MERNIS", verified: false })).status).toBe(200);
+      expect(await state(id)).toMatchObject({ source: "MERNIS", verified: false });
+    });
+
+    it("elle doğrulama + saha teyidi sırası da kurum etiketine götürmez", async () => {
+      const d = await debtor();
+      const id = await address(d.id, {});
+      expect((await put(`/addresses/${id}`, { verified: true })).status).toBe(200);
+      expect((await http.post(w.u.link, `/debtors/${d.id}/intelligence`, { addressId: id, intelType: "ACTIVITY_CHECK", result: "VERIFIED_PRESENT" })).status).toBe(201);
+      const before = await row(id);
+      expect(before.verifiedSource).toBe("FIELD");
+      expect([(await put(`/addresses/${id}`, { source: "MERNIS" })).status, await row(id)]).toEqual([400, before]);
+    });
+  });
+
+  describe("kurum dayanaklı ya da kurum kaynaklı doğrulanmış satırda adres metni değişirse doğrulama düşer", () => {
+    const TEXT = { street: "Sentetik Işık Sk. No:5/3", city: "İstanbul", district: "Şişli", postalCode: "34000" };
+    const PATHS = [
+      ["adres servisi", (_d: string, id: string) => `/addresses/${id}`],
+      ["borçlu listesi", (d: string, id: string) => `/debtors/${d}/addresses/${id}`],
+    ] as const;
+    const BACKED: Array<[string, object]> = [
+      ["UYAP yanıtı", { source: "UYAP_AA", verifiedSource: "UYAP AA - sentetik" }],
+      ["kurum yazısı", { source: "SGK_LETTER", verifiedSource: "Kurum Yazısı - sentetik" }],
+      ["kurum yanıtı, etiketi sonradan elle", { source: "USER_INPUT", verifiedSource: "UYAP AA - sentetik" }],
+      ["kurum kaynağı, dayanak boş", { source: "MERNIS", verifiedSource: null }],
+    ];
+    const stored = (extra: object) => ({ type: "DECLARED", ...TEXT, verified: true, verifiedAt: OLD, confidenceScore: 98, ...extra });
+
+    describe.each(PATHS)("%s", (_path, url) => {
+      it.each(BACKED)("%s: sokak, il ya da ilçe değişince verified ve verifiedAt düşer; kaynak ve dayanak kaydı kalır", async (_label, basis) => {
+        const d = await debtor();
+        for (const change of [{ street: "Sentetik Işık Sk. No:53" }, { city: "İzmir" }, { district: "Beşiktaş" }]) {
+          const id = await address(d.id, stored(basis));
+          const res = await put(url(d.id, id), change);
+          expect([res.status, res.body.verified]).toEqual([200, false]);
+          const after = await row(id);
+          expect(after).toMatchObject({ ...TEXT, ...basis, ...change, verified: false, verifiedAt: null });
+          expect(after.confidenceScore).toBeLessThan(98);
+          await db.debtorAddress.delete({ where: { id } });
+        }
+      });
+
+      it.each(BACKED)("%s: büyük/küçük harf, boşluk, posta kodu ve değişmeyen alan doğrulamayı düşürmez", async (_label, basis) => {
+        const d = await debtor();
+        const id = await address(d.id, stored(basis));
+        const before = await state(id);
+        for (const same of [
+          { street: "  SENTETİK  IŞIK SK.  NO:5/3 ", city: "istanbul", district: " ŞİŞLİ" },
+          { ...TEXT, postalCode: "34360" },
+          { postalCode: "34361" },
+        ]) {
+          expect((await put(url(d.id, id), same)).status).toBe(200);
+          expect(await state(id)).toEqual(before);
+        }
+      });
+
+      // Bugünkü davranış; değişmesi ayrı ürün kararıdır.
+      it.each([["FIELD", "CLIENT"], ["MANUAL", "CONTRACT"], ["FIELD", "MERNIS"], [null, "CLIENT"]])(
+        "kurum dışı dayanak (%s, kaynak %s): adres metni değişse de doğrulama kalır",
+        async (verifiedSource, source) => {
+          const d = await debtor();
+          const id = await address(d.id, stored({ source, verifiedSource }));
+          const before = await state(id);
+          expect((await put(url(d.id, id), { street: "Sentetik Başka Sk. 9", city: "İzmir" })).status).toBe(200);
+          expect(await state(id)).toEqual(before);
+        },
+      );
+    });
+
+    it("not farkı düşürmez; doğrulanmamış satırda yalnız metin yazılır", async () => {
+      const d = await debtor();
+      const id = await address(d.id, stored({ source: "UYAP_AA", verifiedSource: "UYAP AA - sentetik" }));
+      const before = await state(id);
+      expect((await put(`/addresses/${id}`, { notes: "Sentetik not" })).status).toBe(200);
+      expect(await state(id)).toEqual(before);
+      const plain = await address(d.id, stored({ source: "MERNIS", verified: false, verifiedAt: null, confidenceScore: 20 }));
+      expect((await put(`/addresses/${plain}`, { city: "İzmir" })).status).toBe(200);
+      expect(await state(plain)).toMatchObject({ source: "MERNIS", verified: false, confidenceScore: 20 });
+    });
+
+    it("metin değişirken verified=true gönderilirse kurum kaynağıyla elle doğrulama sayılır: 400, yazım 0", async () => {
+      const id = await address((await debtor()).id, stored({ source: "UYAP_AA", verifiedSource: "UYAP AA - sentetik" }));
+      const before = await row(id);
+      expect([(await put(`/addresses/${id}`, { street: "Sentetik Başka Sk. 9", verified: true })).status, await row(id)]).toEqual([400, before]);
+    });
+  });
+
+  describe("adres yanıtları doğrulamanın dayanağını sabit kodla taşır", () => {
+    const EXPECTED: Array<[string | null, string]> = [
+      ["UYAP AA - sentetik", "REGISTRY_RESPONSE"],
+      ["Kurum Yazısı - sentetik", "REGISTRY_RESPONSE"],
+      ["FIELD", "FIELD"],
+      ["MANUAL", "MANUAL"],
+      [null, "UNKNOWN"],
+      ["tanınmayan", "UNKNOWN"],
+    ];
+
+    it("adres listesi, borçlu listesi / kartı / kayıt yanıtı, dosya borçlusu ayrıntısı ve diğer dosya adresleri aynı kodu verir", async () => {
+      const tckn = String(Date.now()).slice(-11).padStart(11, "1");
+      const d = await debtor();
+      const twin = (await db.debtor.create({ data: { tenantId: w.tA, type: "INDIVIDUAL", name: `Sentetik ikiz-${w.suffix}`, tckn } as never })).id;
+      await db.caseDebtor.create({ data: { caseId: w.c.c1, debtorId: twin } as never });
+      await db.debtor.update({ where: { id: d.id }, data: { tckn } });
+      const expected: Record<string, string | undefined> = {};
+      for (const [verifiedSource, code] of EXPECTED) expected[await address(d.id, { source: "MERNIS", verified: true, verifiedAt: OLD, verifiedSource })] = code;
+      // Doğrulanmamış satırda dayanak yok (eski dayanak metni kalsa da).
+      expected[await address(d.id, { source: "MERNIS", verifiedSource: "UYAP AA - sentetik" })] = undefined;
+      const codes = (rows: any[], key = "id") => Object.fromEntries(rows.map((r) => [r[key], r.verificationBasis]));
+
+      const list = (await http.get(w.u.link, `/debtors/${d.id}/addresses`)).body;
+      expect(codes(list)).toEqual(expected);
+      expect(JSON.stringify(list)).not.toContain("verifiedSource");
+      const name = (await db.debtor.findUniqueOrThrow({ where: { id: d.id } })).name;
+      const page = (await http.get(w.u.link, `/debtors?search=${encodeURIComponent(name)}`)).body;
+      expect(codes(page.data.find((x: any) => x.id === d.id).debtorAddresses)).toEqual(expected);
+      expect(codes((await http.get(w.u.link, `/debtors/${d.id}`)).body.debtorAddresses)).toEqual(expected);
+      flag.on();
+      const scoped = await http.get(w.u.link, `/debtors/${d.id}`);
+      flag.off();
+      expect([scoped.status, codes(scoped.body.debtorAddresses)]).toEqual([200, expected]);
+      const saved = await put(`/debtors/${d.id}`, { phone: "03120000000" });
+      expect([saved.status, codes(saved.body.debtorAddresses)]).toEqual([200, expected]);
+
+      const detail = await app.get(DebtorService, { strict: false }).getCaseDebtorDetail(w.tA, w.c.c4, d.link);
+      expect(codes(detail.addresses!)).toEqual(expected);
+      expect(JSON.stringify(detail.addresses)).not.toContain("verifiedSource");
+
+      const cross = (await http.get(w.u.link, `/address-discovery/cross-file/${twin}/addresses?currentCaseId=${w.c.c1}`)).body;
+      expect(codes(cross, "addressId")).toEqual(expected);
+      expect(JSON.stringify(cross)).not.toContain("verifiedSource");
+    });
+
+    it("düzenleme yanıtları da dayanağı verir", async () => {
+      const d = await debtor();
+      const id = await address(d.id, { source: "CLIENT" });
+      expect((await put(`/addresses/${id}`, { verified: true })).body.verificationBasis).toBe("MANUAL");
+      expect((await put(`/debtors/${d.id}/addresses/${id}`, { postalCode: "06100" })).body.verificationBasis).toBe("MANUAL");
+    });
+
+    it("elle MERNİS etiketli adres saha teyidi alınca saha dayanağıyla görünür, kurum yanıtıyla değil", async () => {
+      const d = await debtor();
+      const id = await address(d.id, { source: "MERNIS" });
+      expect((await http.post(w.u.link, `/debtors/${d.id}/intelligence`, { addressId: id, intelType: "ACTIVITY_CHECK", result: "VERIFIED_PRESENT" })).status).toBe(201);
+      const [seen] = (await http.get(w.u.link, `/debtors/${d.id}/addresses`)).body;
+      expect([seen.source, seen.verified, seen.verificationBasis]).toEqual(["MERNIS", true, "FIELD"]);
+    });
+  });
 });

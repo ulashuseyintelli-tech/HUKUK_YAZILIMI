@@ -19,8 +19,11 @@ import {
 import {
   addressConfidenceScore,
   isRegistryAddressSource,
+  addressVerificationBasis,
+  AddressVerificationBasis,
   losesUnsupportedVerification,
   MANUAL_VERIFICATION_BASIS,
+  registryVerifiedTextChanges,
 } from "./address-verification-basis";
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
 import { AuditService } from "@/modules/audit/audit.service";
@@ -101,6 +104,8 @@ export interface AddressDTO {
   canApply21_2: boolean;
   verified: boolean;
   verifiedAt?: string;
+  /** Doğrulamanın dayanağı; doğrulanmamış adreste yok */
+  verificationBasis?: AddressVerificationBasis;
   riskFlags: AddressRiskFlag[];
   isPrimary: boolean;
   tk21_2Applied: boolean;
@@ -222,19 +227,18 @@ export class AddressService {
 
     const canApply21_2 = addressDto.type ? this.calculateCanApply21_2(type) : address.canApply21_2;
     const legalPriority = addressDto.type ? this.calculateLegalPriority(type) : address.legalPriority;
-    // Kaynak etiketi doğrulama vermez; yalnız dayanağı yazılı olmayan kurum etiketi bırakılırken doğrulama düşer (2-C, Y-30).
-    const unsupported = losesUnsupportedVerification(address, source);
+    // Kaynak etiketi doğrulama vermez. Doğrulama, dayanağı yazılı olmayan kurum etiketi bırakılırken ve kurumun bildirdiği adres metni
+    // değişirken düşer (2-C, Y-30).
+    const unsupported = losesUnsupportedVerification(address, source) || registryVerifiedTextChanges(address, addressDto);
     const verified = addressDto.verified ?? (address.verified && !unsupported);
     const manuallyVerified = verified && (!address.verified || unsupported);
     const verifiedSource = manuallyVerified ? MANUAL_VERIFICATION_BASIS : address.verifiedSource;
-    // Elle doğrulama kurum doğrulaması gibi görünemez: ne tek istekte ne de sonradan kaynak değiştirerek.
-    if (
-      verified &&
-      isRegistryAddressSource(source) &&
-      (verifiedSource === MANUAL_VERIFICATION_BASIS || (addressDto.verified === true && source !== address.source))
-    ) {
+    // Doğrulanmış kalan satır, dayanağı ne olursa olsun başka bir kurumun etiketini alamaz; elle doğrulama da kurum etiketiyle birleşemez.
+    if (verified && isRegistryAddressSource(source) && (manuallyVerified || source !== address.source)) {
       throw new BadRequestException(
-        "Elle doğrulanan adresin kaynağı MERNİS, MERSİS ya da UYAP olamaz. Kurum doğrulaması yalnız kurum yanıtıyla kaydedilir."
+        manuallyVerified
+          ? "Elle doğrulanan adresin kaynağı MERNİS, MERSİS ya da UYAP olamaz. Kurum doğrulaması yalnız kurum yanıtıyla kaydedilir."
+          : "Doğrulanmış adresin kaynağı elle MERNİS, MERSİS ya da UYAP yapılamaz. Kurum doğrulaması yalnız kurum yanıtıyla kaydedilir."
       );
     }
     // Puan yalnız girdisi değişince yeniden hesaplanır: saha teyidiyle yazılmış puan adres metni düzeltilince ezilmez.
@@ -1107,6 +1111,7 @@ export class AddressService {
       canApply21_2: address.canApply21_2,
       verified: address.verified,
       verifiedAt: address.verifiedAt?.toISOString(),
+      verificationBasis: addressVerificationBasis(address),
       riskFlags: address.riskFlags || [],
       isPrimary: address.isPrimary,
       tk21_2Applied: address.tk21_2Applied || false,

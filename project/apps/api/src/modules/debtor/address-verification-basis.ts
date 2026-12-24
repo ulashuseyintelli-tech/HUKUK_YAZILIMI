@@ -1,4 +1,5 @@
 import { AddressSource } from "@prisma/client";
+import { foldField } from "@/common/address-hash.util";
 
 /**
  * Elle doğrulamanın `DebtorAddress.verifiedSource` dayanağı (FINAL R03 düzeltmesi 2-C, Y-30). Sütunun öteki değerleri: 'FIELD' (saha),
@@ -16,6 +17,39 @@ export const losesUnsupportedVerification = (
   nextSource: string,
 ): boolean =>
   address.verified && !address.verifiedSource && isRegistryAddressSource(address.source) && !isRegistryAddressSource(nextSource);
+
+/** Doğrulamanın dayanağı; yanıtlara yalnız bu kod çıkar (dördüncü tur). `UNKNOWN`: doğrulanmış satırda dayanak kaydı yok ya da tanınmıyor. */
+export type AddressVerificationBasis = "REGISTRY_RESPONSE" | "FIELD" | "MANUAL" | "UNKNOWN";
+
+/** Doğrulanmamış satırda dayanak yoktur (undefined); eski dayanak metni satırda kalsa da doğrulama sayılmaz. */
+export function addressVerificationBasis(address: { verified: boolean; verifiedSource?: string | null }): AddressVerificationBasis | undefined {
+  if (!address.verified) return undefined;
+  const basis = address.verifiedSource;
+  if (basis?.startsWith("UYAP ") || basis?.startsWith("Kurum Yazısı - ")) return "REGISTRY_RESPONSE";
+  return basis === "FIELD" || basis === MANUAL_VERIFICATION_BASIS ? basis : "UNKNOWN";
+}
+
+/** Adres satırlarını gömen borçlu yanıtına dayanak kodunu ekler; satırın öteki alanları değişmez. */
+export const withAddressVerificationBasis = <A extends { verified: boolean; verifiedSource?: string | null }, T extends { debtorAddresses: A[] }>(debtor: T) => ({
+  ...debtor,
+  debtorAddresses: debtor.debtorAddresses?.map((address) => ({ ...address, verificationBasis: addressVerificationBasis(address) })),
+});
+
+/**
+ * Kurum yanıtına (ya da dayanağı belirsizse kurum etiketine) dayanan doğrulanmış satırın sokağı, ili veya ilçesi gerçekten değişiyor:
+ * kurum bu adresi bildirmedi, doğrulama düşer. Harf büyüklüğü, boşluk ve noktalama farkı değişiklik sayılmaz. Saha ve elle doğrulamada
+ * kural uygulanmaz (ayrı ürün kararı).
+ */
+export function registryVerifiedTextChanges(
+  address: { verified: boolean; source: string; verifiedSource: string | null; street: string; city: string; district: string | null },
+  next: { street?: string | null; city?: string | null; district?: string | null },
+): boolean {
+  const basis = addressVerificationBasis(address);
+  if (basis !== "REGISTRY_RESPONSE" && !(basis === "UNKNOWN" && isRegistryAddressSource(address.source))) return false;
+  return (["street", "city", "district"] as const).some(
+    (field) => next[field] !== undefined && foldField(next[field]) !== foldField(address[field]),
+  );
+}
 
 /** Adres güven puanı (0-100): kaynak %50, doğrulama %50. */
 export function addressConfidenceScore(source: AddressSource, verified: boolean): number {

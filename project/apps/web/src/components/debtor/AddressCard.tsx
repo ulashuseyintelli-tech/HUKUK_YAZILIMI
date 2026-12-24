@@ -23,7 +23,7 @@ import {
   VerificationStatus,
 } from "@/lib/api";
 import { ConfidenceScoreBadge } from "../address-discovery/ConfidenceScoreBadge";
-import { addressSourceLabel, isRegistrySource } from "./address-source";
+import { addressSourceLabel, lacksRegistryResponse, NO_REGISTRY_RESPONSE_NOTE, verificationLabel } from "./address-source";
 
 interface AddressCardProps {
   address: AddressDTO;
@@ -53,7 +53,7 @@ export function AddressCard({
   // Verification status helpers
   const canVerify = address.type === "MERNIS" || address.type === "LEGAL_CENTER";
   const isOutdated = address.verificationStatus === "OUTDATED";
-  const unverifiedRegistryClaim = !address.verified && isRegistrySource(address.source);
+  const registryClaimOnly = lacksRegistryResponse(address);
 
   return (
     <div
@@ -82,7 +82,7 @@ export function AddressCard({
             </div>
             <div className="text-xs text-gray-500">
               {addressSourceLabel(address.source)}
-              {unverifiedRegistryClaim && " (yalnız etiket; kurum yanıtı kayıtlı değil)"}
+              {registryClaimOnly && ` (${NO_REGISTRY_RESPONSE_NOTE})`}
             </div>
           </div>
         </div>
@@ -220,7 +220,7 @@ export function AddressCard({
             ) : (
               <ShieldCheck className="w-3 h-3" />
             )}
-            {isOutdated ? "Güncelleme Gerekli" : "Doğrulanmış"}
+            {verificationLabel(address) + (isOutdated ? " · Güncelleme gerekli" : "")}
             {address.daysSinceVerification !== undefined && (
               <span className="text-[10px] opacity-75">
                 ({address.daysSinceVerification}g)
@@ -230,7 +230,7 @@ export function AddressCard({
         )}
         
         {/* Not Verified Badge */}
-        {!address.verified && (canVerify || unverifiedRegistryClaim) && (
+        {!address.verified && (canVerify || registryClaimOnly) && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-600">
             <ShieldAlert className="w-3 h-3" />
             Doğrulanmamış

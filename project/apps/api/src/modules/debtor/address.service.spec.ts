@@ -153,12 +153,21 @@ describeDb('AddressService Property Tests', () => {
       expect(written).toEqual([expect.objectContaining({ source, verified: false, verifiedAt: null })]);
     });
 
-    it.each(allSources)('update to source %s keeps the stored verification state', async (source) => {
+    // Beklenti DEĞİŞTİ (dördüncü tur): doğrulanmış satır MERNIS / MERSIS / UYAP* etiketini de alıyordu; kurum yanıtı olmadan
+    // kurum doğrulaması gibi görünürdü. Doğrulanmamış satırda ve öteki kaynaklarda beklenti aynı.
+    it.each(allSources)('update to source %s never turns a verified row into a registry-labelled one', async (source) => {
       const at = new Date('2026-01-01T00:00:00.000Z');
+      const registry = source === 'MERNIS' || source === 'MERSIS' || source.startsWith('UYAP');
       for (const stored of [{ verified: false, verifiedAt: null }, { verified: true, verifiedAt: at }]) {
         const { written, target } = withStored({ type: 'MERNIS', source: 'CLIENT', ...stored });
-        await target.update('t1', 'a1', { source });
-        expect(written).toEqual([expect.objectContaining({ source, ...stored })]);
+        const update = target.update('t1', 'a1', { source });
+        if (registry && stored.verified) {
+          await expect(update).rejects.toMatchObject({ status: 400 });
+          expect(written).toEqual([]);
+        } else {
+          await update;
+          expect(written).toEqual([expect.objectContaining({ source, ...stored })]);
+        }
       }
     });
 
