@@ -152,6 +152,11 @@ export class UyapQueryService {
       throw new BadRequestException('Bu sorgu zaten sonuçlandırılmış');
     }
 
+    // Adres doğrulanmış yazılır; dayanağı yalnız tamamlanmış yanıttır (2-C, Y-30). Durum yazılmadan önce reddedilir.
+    if (dto.status !== 'COMPLETED' && dto.addresses?.length) {
+      throw new BadRequestException('Adres yalnız tamamlanmış (COMPLETED) sorgu yanıtıyla kaydedilebilir');
+    }
+
     const updated = await this.prisma.uyapQuery.update({
       where: { id: queryId },
       data: {
@@ -201,6 +206,11 @@ export class UyapQueryService {
 
     if (!query) {
       throw new NotFoundException('Sorgu bulunamadı');
+    }
+
+    // Yanıtsız, başarısız ya da sonuçsuz sorgu adres doğrulamasının dayanağı olamaz (2-C, Y-30).
+    if (query.status !== 'COMPLETED') {
+      throw new BadRequestException('Adresler yalnız yanıtı tamamlanmış (COMPLETED) sorgudan işlenebilir');
     }
 
     const debtorId = query.caseDebtor.debtor.id;

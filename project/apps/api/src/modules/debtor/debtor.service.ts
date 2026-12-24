@@ -15,7 +15,7 @@ import { lockTaskProducerActor } from "../task/task-producer-actor";
 import { lockProducerTask, reopenOperationalTask } from "../task/operational-task-reopen";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
 import { normalizePersonName } from "@/common/name-match.util";
-import { Prisma, type Task } from "@prisma/client";
+import { Prisma, type AddressSource, type Task } from "@prisma/client";
 import { partyDb, type PartyWriteTxContext } from "@/common/party-write-tx";
 // RFA-006: adres dedup (normalize + hash); tüm write yolları ortak helper kullanır.
 import { computeAddressHash, findOrCreateDebtorAddress } from "@/common/address-hash.util";
@@ -35,6 +35,7 @@ import {
 import { AuditService } from "@/modules/audit/audit.service";
 import { OfficeApprovalService } from "@/modules/office-approval/office-approval.service";
 import type { AuditActor } from "@/modules/client/client.service";
+import { addressConfidenceScore, losesUnsupportedVerification, MANUAL_VERIFICATION_BASIS } from "./address-verification-basis";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
 import {
@@ -103,7 +104,7 @@ export function intelligenceLocationDedupeKey(debtorId: string, addressId?: stri
 /**
  * PR-D4e-3a: İstihbarat sonucunun DebtorAddress'e ASİMETRİK beslemesi (saf, test edilebilir).
  * PRESENT güçlendirir (verified=true/FIELD/confidence↑). ABSENT otoriter verified=true'yu
- * KÖRLEMESİNE ezmez (yalnız kaynak boş/zayıf/FIELD ise verified=false) + riskFlag + confidence↓.
+ * KÖRLEMESİNE ezmez (yalnız kaynak boş/zayıf/FIELD/MANUAL ise verified=false) + riskFlag + confidence↓.
  * INCONCLUSIVE/NOT_FOUND/PENDING/IN_FIELD → adres update YOK (null döner).
  */
 export function computeIntelAddressUpdate(
@@ -119,7 +120,7 @@ export function computeIntelAddressUpdate(
   }
   if (result === 'VERIFIED_ABSENT') {
     const src = existing.verifiedSource;
-    const weak = !src || src === 'FIELD'; // otoriter (UYAP/MERNIS/Kurum) DEĞİL
+    const weak = !src || src === 'FIELD' || src === MANUAL_VERIFICATION_BASIS; // otoriter (UYAP/MERNIS/Kurum) DEĞİL
     const flags = Array.from(new Set([...(existing.riskFlags || []), 'ADDRESS_SUSPECT']));
     return {
       ...(weak ? { verified: false } : {}), // güçlü kayıt-doğrulamasını koru
@@ -1640,10 +1641,20 @@ export class DebtorService {
     const requested = mapAddressTypeToCanonical(dto.addressType ?? currentAddressType, dto.isMernis ?? currentIsMernis);
     const canonicalUpd =
       requested.type !== mapAddressTypeToCanonical(currentAddressType, currentIsMernis).type ? requested : null;
+    // Doğrulanmış satır MERNİS türüne çevrilirken kaynağı korunur (tür seçimi kurum yanıtı değildir); MERNİS'ten çıkarken dayanaksız
+    // doğrulama AddressService.update() ile aynı kuralla düşer.
+    const nextSource = canonicalUpd && !(address.verified && canonicalUpd.type === 'MERNIS') ? canonicalUpd.source : address.source;
+    const unsupported = losesUnsupportedVerification(address, nextSource);
     const { addressType: _at, isMernis: _im, sourceCaseId, ...restDto } = dto as any;
     const updated = await this.prisma.debtorAddress.update({
       where: { id: addressId },
-      data: { ...restDto, ...(canonicalUpd ? { type: canonicalUpd.type as any, source: canonicalUpd.source as any } : {}) },
+      data: {
+        ...restDto,
+        ...(canonicalUpd ? { type: canonicalUpd.type as any, source: nextSource as any } : {}),
+        ...(unsupported
+          ? { verified: false, verifiedAt: null, confidenceScore: addressConfidenceScore(nextSource as AddressSource, false) }
+          : {}),
+      },
     });
 
     // DBND-D6A-1: DEBTOR_ADDRESS_UPDATE audit — entityId BİLEREK debtorId (addressId DEĞİL), çünkü

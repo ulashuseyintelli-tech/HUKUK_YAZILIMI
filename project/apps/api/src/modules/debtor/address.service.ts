@@ -16,6 +16,12 @@ import {
   ServiceReturnReason,
   Prisma,
 } from "@prisma/client";
+import {
+  addressConfidenceScore,
+  isRegistryAddressSource,
+  losesUnsupportedVerification,
+  MANUAL_VERIFICATION_BASIS,
+} from "./address-verification-basis";
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
 import { AuditService } from "@/modules/audit/audit.service";
 import type { AuditActor } from "@/modules/client/client.service";
@@ -177,7 +183,7 @@ export class AddressService {
       verifiedAt: null,
       isPrimary,
       notes: dto.notes,
-      confidenceScore: this.calculateConfidenceScore(dto.source, false),
+      confidenceScore: addressConfidenceScore(dto.source, false),
     });
 
     return this.toDTO(address);
@@ -216,8 +222,21 @@ export class AddressService {
 
     const canApply21_2 = addressDto.type ? this.calculateCanApply21_2(type) : address.canApply21_2;
     const legalPriority = addressDto.type ? this.calculateLegalPriority(type) : address.legalPriority;
-    // Doğrulama yalnız açık `verified` ile değişir; kaynak etiketi onu ne verir ne alır (2-C, Y-30).
-    const verified = addressDto.verified ?? address.verified;
+    // Kaynak etiketi doğrulama vermez; yalnız dayanağı yazılı olmayan kurum etiketi bırakılırken doğrulama düşer (2-C, Y-30).
+    const unsupported = losesUnsupportedVerification(address, source);
+    const verified = addressDto.verified ?? (address.verified && !unsupported);
+    const manuallyVerified = verified && (!address.verified || unsupported);
+    const verifiedSource = manuallyVerified ? MANUAL_VERIFICATION_BASIS : address.verifiedSource;
+    // Elle doğrulama kurum doğrulaması gibi görünemez: ne tek istekte ne de sonradan kaynak değiştirerek.
+    if (
+      verified &&
+      isRegistryAddressSource(source) &&
+      (verifiedSource === MANUAL_VERIFICATION_BASIS || (addressDto.verified === true && source !== address.source))
+    ) {
+      throw new BadRequestException(
+        "Elle doğrulanan adresin kaynağı MERNİS, MERSİS ya da UYAP olamaz. Kurum doğrulaması yalnız kurum yanıtıyla kaydedilir."
+      );
+    }
     // Puan yalnız girdisi değişince yeniden hesaplanır: saha teyidiyle yazılmış puan adres metni düzeltilince ezilmez.
     const scoreInputChanged = source !== address.source || verified !== address.verified;
 
@@ -238,10 +257,11 @@ export class AddressService {
         canApply21_2,
         legalPriority,
         verified,
-        verifiedAt: verified && !address.verified ? new Date() : address.verifiedAt,
+        verifiedAt: manuallyVerified ? new Date() : unsupported ? null : address.verifiedAt,
+        verifiedSource,
         confidenceScore:
           scoreInputChanged || address.confidenceScore === null
-            ? this.calculateConfidenceScore(source, verified)
+            ? addressConfidenceScore(source, verified)
             : address.confidenceScore,
       },
     });
@@ -1103,43 +1123,5 @@ export class AddressService {
       // Confidence score from database
       confidenceScore: address.confidenceScore ?? undefined,
     };
-  }
-
-  /**
-   * Calculate confidence score based on source and verification status
-   * Score: 0-100
-   * Factors:
-   * - Source reliability (50%): MERNIS/UYAP = 100, TICARET_SICILI = 90, CLIENT = 60, etc.
-   * - Verification (50%): Verified = 100, Not verified = 30
-   */
-  private calculateConfidenceScore(source: AddressSource, verified: boolean): number {
-    // Source reliability scores
-    const sourceScores: Record<AddressSource, number> = {
-      MERNIS: 100,
-      MERSIS: 95,
-      TICARET_SICILI: 90,
-      CONTRACT: 75,
-      USER_INPUT: 40,
-      UYAP: 95,
-      UYAP_AA: 95,
-      UYAP_AB: 90,
-      UYAP_AF: 90,
-      UYAP_AJ: 85,
-      UYAP_AR: 80,
-      SGK_LETTER: 85,
-      VERGI_LETTER: 85,
-      TICARET_SICILI_LETTER: 90,
-      BELEDIYE_LETTER: 75,
-      CLIENT: 60,
-      CROSS_FILE: 70,
-    };
-
-    const sourceScore = sourceScores[source] || 30;
-    const verificationScore = verified ? 100 : 30;
-    
-    // Weighted average (source: 50%, verification: 50%)
-    const totalScore = Math.round(sourceScore * 0.5 + verificationScore * 0.5);
-    
-    return Math.min(100, Math.max(0, totalScore));
   }
 }
