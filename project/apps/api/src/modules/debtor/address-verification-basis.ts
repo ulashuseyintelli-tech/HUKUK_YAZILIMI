@@ -7,16 +7,56 @@ import { foldField } from "@/common/address-hash.util";
  */
 export const MANUAL_VERIFICATION_BASIS = "MANUAL";
 
-/** Kurum adı taşıyan kaynak etiketi (MERNİS, MERSİS, UYAP ve alt sorguları). Tek başına kurum yanıtı kanıtı değildir. */
-export const isRegistryAddressSource = (source: string): boolean =>
-  source === "MERNIS" || source === "MERSIS" || source.startsWith("UYAP");
+/**
+ * Her kaynak etiketinin sınıfı; tek tanım yeri (beşinci tur). QUERY ve RECORD bir kurumun adını taşır ve doğrulanmış satırda o kurumun
+ * yanıtı gibi okunur. Etiket tek başına kurum yanıtı kanıtı değildir. Yeni enum değeri sınıflanmadan derlenmez.
+ */
+const ADDRESS_SOURCE_CLASS: Record<AddressSource, "QUERY" | "RECORD" | "NONE"> = {
+  MERNIS: "QUERY", // nüfus idaresi; NUFUS kurum yazısı yanıtı da bu etiketi alır
+  MERSIS: "QUERY", // Ticaret Bakanlığı şirket sicili
+  UYAP: "QUERY", // alt kodu ayrılmamış UYAP sorguları (gümrük, ortaklar, aile)
+  UYAP_AA: "QUERY", // UYAP üzerinden nüfus / adres
+  UYAP_AB: "QUERY", // UYAP üzerinden SGK
+  UYAP_AF: "QUERY", // UYAP üzerinden ticaret odası
+  UYAP_AJ: "QUERY", // UYAP üzerinden vergi dairesi
+  UYAP_AR: "QUERY", // UYAP üzerinden GSM
+  TICARET_SICILI: "RECORD", // ticaret sicili gazetesi: resmî sicil kaydı
+  SGK_LETTER: "RECORD", // SGK'nin yazılı yanıtı
+  VERGI_LETTER: "RECORD", // vergi dairesinin yazılı yanıtı
+  TICARET_SICILI_LETTER: "RECORD", // ticaret sicilinin yazılı yanıtı
+  BELEDIYE_LETTER: "RECORD", // belediyenin yazılı yanıtı
+  CONTRACT: "NONE", // taraflar arasındaki sözleşme
+  USER_INPUT: "NONE", // kullanıcının yazdığı
+  CLIENT: "NONE", // müvekkilin beyanı
+  CROSS_FILE: "NONE", // büronun başka dosyasından kopya
+};
+
+/** Kurum adı taşıyan kaynak etiketi. */
+export const isInstitutionAddressSource = (source: AddressSource): boolean => ADDRESS_SOURCE_CLASS[source] !== "NONE";
+
+/**
+ * Elle doğrulamanın birleşemediği kurum sorgusu etiketleri (MERNİS, MERSİS, UYAP ve alt sorguları). Sicil gazetesi ve kurum yazısını
+ * kullanıcı okuyup elle doğrulayabilir; dayanak MANUAL yazılır ve ekranda "Elle doğrulandı" görünür.
+ */
+export const isRegistryQuerySource = (source: AddressSource): boolean => ADDRESS_SOURCE_CLASS[source] === "QUERY";
+
+/**
+ * Doğrulanmış kalan satır, doğrulamanın dayandığından başka bir kurumu ima edemez: kurum yanıtına dayanan satırın kaynağı hiç
+ * değişmez, öteki satır kurum etiketi alamaz.
+ */
+export const misstatesInstitution = (
+  address: { verified: boolean; source: AddressSource; verifiedSource: string | null },
+  nextSource: AddressSource,
+): boolean =>
+  nextSource !== address.source &&
+  (addressVerificationBasis(address) === "REGISTRY_RESPONSE" || isInstitutionAddressSource(nextSource));
 
 /** Kaynak kurum etiketinden kurum dışına çevriliyor ve doğrulamanın yazılı dayanağı yok: doğrulama yalnız eski etikete dayanıyordu, düşer. */
 export const losesUnsupportedVerification = (
-  address: { verified: boolean; source: string; verifiedSource: string | null },
-  nextSource: string,
+  address: { verified: boolean; source: AddressSource; verifiedSource: string | null },
+  nextSource: AddressSource,
 ): boolean =>
-  address.verified && !address.verifiedSource && isRegistryAddressSource(address.source) && !isRegistryAddressSource(nextSource);
+  address.verified && !address.verifiedSource && isInstitutionAddressSource(address.source) && !isInstitutionAddressSource(nextSource);
 
 /** Doğrulamanın dayanağı; yanıtlara yalnız bu kod çıkar (dördüncü tur). `UNKNOWN`: doğrulanmış satırda dayanak kaydı yok ya da tanınmıyor. */
 export type AddressVerificationBasis = "REGISTRY_RESPONSE" | "FIELD" | "MANUAL" | "UNKNOWN";
@@ -41,11 +81,11 @@ export const withAddressVerificationBasis = <A extends { verified: boolean; veri
  * kural uygulanmaz (ayrı ürün kararı).
  */
 export function registryVerifiedTextChanges(
-  address: { verified: boolean; source: string; verifiedSource: string | null; street: string; city: string; district: string | null },
+  address: { verified: boolean; source: AddressSource; verifiedSource: string | null; street: string; city: string; district: string | null },
   next: { street?: string | null; city?: string | null; district?: string | null },
 ): boolean {
   const basis = addressVerificationBasis(address);
-  if (basis !== "REGISTRY_RESPONSE" && !(basis === "UNKNOWN" && isRegistryAddressSource(address.source))) return false;
+  if (basis !== "REGISTRY_RESPONSE" && !(basis === "UNKNOWN" && isInstitutionAddressSource(address.source))) return false;
   return (["street", "city", "district"] as const).some(
     (field) => next[field] !== undefined && foldField(next[field]) !== foldField(address[field]),
   );

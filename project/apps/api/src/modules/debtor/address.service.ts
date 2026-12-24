@@ -18,11 +18,12 @@ import {
 } from "@prisma/client";
 import {
   addressConfidenceScore,
-  isRegistryAddressSource,
+  isRegistryQuerySource,
   addressVerificationBasis,
   AddressVerificationBasis,
   losesUnsupportedVerification,
   MANUAL_VERIFICATION_BASIS,
+  misstatesInstitution,
   registryVerifiedTextChanges,
 } from "./address-verification-basis";
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
@@ -233,12 +234,14 @@ export class AddressService {
     const verified = addressDto.verified ?? (address.verified && !unsupported);
     const manuallyVerified = verified && (!address.verified || unsupported);
     const verifiedSource = manuallyVerified ? MANUAL_VERIFICATION_BASIS : address.verifiedSource;
-    // Doğrulanmış kalan satır, dayanağı ne olursa olsun başka bir kurumun etiketini alamaz; elle doğrulama da kurum etiketiyle birleşemez.
-    if (verified && isRegistryAddressSource(source) && (manuallyVerified || source !== address.source)) {
+    if (manuallyVerified && isRegistryQuerySource(source)) {
       throw new BadRequestException(
-        manuallyVerified
-          ? "Elle doğrulanan adresin kaynağı MERNİS, MERSİS ya da UYAP olamaz. Kurum doğrulaması yalnız kurum yanıtıyla kaydedilir."
-          : "Doğrulanmış adresin kaynağı elle MERNİS, MERSİS ya da UYAP yapılamaz. Kurum doğrulaması yalnız kurum yanıtıyla kaydedilir."
+        "Elle doğrulanan adresin kaynağı MERNİS, MERSİS ya da UYAP olamaz. Kurum doğrulaması yalnız kurum yanıtıyla kaydedilir."
+      );
+    }
+    if (verified && !manuallyVerified && misstatesInstitution(address, source)) {
+      throw new BadRequestException(
+        "Doğrulanmış adresin kaynağı bu şekilde değiştirilemez: adres, yanıt vermemiş bir kurumun doğruladığı adres gibi görünür. Kaynağı değiştirmek için önce doğrulamayı kaldırın."
       );
     }
     // Puan yalnız girdisi değişince yeniden hesaplanır: saha teyidiyle yazılmış puan adres metni düzeltilince ezilmez.

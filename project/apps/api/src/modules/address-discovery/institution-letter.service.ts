@@ -1,6 +1,6 @@
 import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { findOrCreateDebtorAddress } from '@/common/address-hash.util'; // RFA-006 adres dedup
+import { recordInstitutionAddress, UNKNOWN_CITY } from '../debtor/institution-address';
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
 import {
   CreateInstitutionLetterDto,
@@ -154,25 +154,24 @@ export class InstitutionLetterService {
       throw new BadRequestException('Sadece gönderilmiş yazılara yanıt kaydedilebilir');
     }
 
+    const respondedAt = new Date();
+
     // Adresleri ekle
     if (dto.addresses && dto.addresses.length > 0) {
       const debtorId = letter.caseDebtor.debtor.id;
       const addressSource = this.getAddressSourceFromInstitution(letter.institution as InstitutionType);
 
       for (const addr of dto.addresses) {
-        // RFA-006: normalize hash dedup (eski zayıf fullText findFirst yerine). Idempotent.
-        await findOrCreateDebtorAddress(this.prisma, {
+        // Idempotent: aynı metinli satır varsa yenisi açılmaz; doğrulanmamışsa bu yanıtla doğrulanır.
+        await recordInstitutionAddress(this.prisma, {
           debtorId,
           fullText: addr.fullAddress,
-          city: addr.city || 'Bilinmiyor',
+          city: addr.city || UNKNOWN_CITY,
           district: addr.district,
           street: addr.fullAddress.substring(0, 200),
-          type: 'DECLARED',
           source: addressSource as any,
           verifiedSource: `Kurum Yazısı - ${letterId}`,
-          verified: true,
-          verifiedAt: new Date(),
-        });
+        }, respondedAt);
       }
     }
 
@@ -180,7 +179,7 @@ export class InstitutionLetterService {
       where: { id: letterId },
       data: {
         status: 'RESPONDED',
-        respondedAt: new Date(),
+        respondedAt,
         responseNotes: dto.responseNotes,
         addressesFound: dto.addressesFound || dto.addresses?.length || 0,
       },

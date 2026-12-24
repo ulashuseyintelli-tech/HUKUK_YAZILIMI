@@ -154,10 +154,10 @@ describeDb('AddressService Property Tests', () => {
     });
 
     // Beklenti DEĞİŞTİ (dördüncü tur): doğrulanmış satır MERNIS / MERSIS / UYAP* etiketini de alıyordu; kurum yanıtı olmadan
-    // kurum doğrulaması gibi görünürdü. Doğrulanmamış satırda ve öteki kaynaklarda beklenti aynı.
+    // kurum doğrulaması gibi görünürdü. Doğrulanmamış satırda beklenti aynı. Beşinci tur: ticaret sicili ve kurum yazıları da kurumdur.
     it.each(allSources)('update to source %s never turns a verified row into a registry-labelled one', async (source) => {
       const at = new Date('2026-01-01T00:00:00.000Z');
-      const registry = source === 'MERNIS' || source === 'MERSIS' || source.startsWith('UYAP');
+      const registry = !['CONTRACT', 'USER_INPUT', 'CLIENT', 'CROSS_FILE'].includes(source);
       for (const stored of [{ verified: false, verifiedAt: null }, { verified: true, verifiedAt: at }]) {
         const { written, target } = withStored({ type: 'MERNIS', source: 'CLIENT', ...stored });
         const update = target.update('t1', 'a1', { source });

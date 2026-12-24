@@ -23,7 +23,7 @@ import {
   VerificationStatus,
 } from "@/lib/api";
 import { ConfidenceScoreBadge } from "../address-discovery/ConfidenceScoreBadge";
-import { addressSourceLabel, lacksRegistryResponse, NO_REGISTRY_RESPONSE_NOTE, verificationLabel } from "./address-source";
+import { addressSourceLabel, isInstitutionSource, verificationLabel, verificationNote } from "./address-source";
 
 interface AddressCardProps {
   address: AddressDTO;
@@ -53,7 +53,7 @@ export function AddressCard({
   // Verification status helpers
   const canVerify = address.type === "MERNIS" || address.type === "LEGAL_CENTER";
   const isOutdated = address.verificationStatus === "OUTDATED";
-  const registryClaimOnly = lacksRegistryResponse(address);
+  const note = verificationNote(address);
 
   return (
     <div
@@ -82,7 +82,7 @@ export function AddressCard({
             </div>
             <div className="text-xs text-gray-500">
               {addressSourceLabel(address.source)}
-              {registryClaimOnly && ` (${NO_REGISTRY_RESPONSE_NOTE})`}
+              {note && ` (${note})`}
             </div>
           </div>
         </div>
@@ -230,7 +230,7 @@ export function AddressCard({
         )}
         
         {/* Not Verified Badge */}
-        {!address.verified && (canVerify || registryClaimOnly) && (
+        {!address.verified && (canVerify || isInstitutionSource(address.source)) && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-600">
             <ShieldAlert className="w-3 h-3" />
             Doğrulanmamış

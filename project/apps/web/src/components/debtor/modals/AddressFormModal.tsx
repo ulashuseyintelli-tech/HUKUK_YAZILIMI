@@ -12,7 +12,7 @@ import {
   AddressTypeLabels,
   api,
 } from "@/lib/api";
-import { addressSourceLabel, isRegistrySource } from "../address-source";
+import { addressSourceLabel, isInstitutionSource } from "../address-source";
 
 type DebtorPersonType = "NATURAL" | "LEGAL";
 
@@ -232,7 +232,7 @@ export function AddressFormModal({
                   </option>
                 ))}
               </select>
-              {isRegistrySource(formData.source) && (
+              {isInstitutionSource(formData.source) && (
                 <p className="mt-1 text-xs text-amber-700">
                   Kaynak seçimi adresi doğrulamaz. Kurum bağlantısı kurulu değil; kurum yanıtı olmadan adres doğrulanmış sayılmaz.
                 </p>

@@ -41,6 +41,7 @@ import {
   AddressVerificationBasis,
   losesUnsupportedVerification,
   MANUAL_VERIFICATION_BASIS,
+  misstatesInstitution,
   registryVerifiedTextChanges,
   withAddressVerificationBasis,
 } from "./address-verification-basis";
@@ -1651,18 +1652,20 @@ export class DebtorService {
     const requested = mapAddressTypeToCanonical(dto.addressType ?? currentAddressType, dto.isMernis ?? currentIsMernis);
     const canonicalUpd =
       requested.type !== mapAddressTypeToCanonical(currentAddressType, currentIsMernis).type ? requested : null;
-    // Doğrulanmış satır MERNİS türüne çevrilirken kaynağı korunur (tür seçimi kurum yanıtı değildir); MERNİS'ten çıkarken dayanaksız
-    // doğrulama, kurum dayanaklı satırın adres metni değişirken de doğrulama AddressService.update() ile aynı kurallarla düşer.
-    const nextSource = canonicalUpd && !(address.verified && canonicalUpd.type === 'MERNIS') ? canonicalUpd.source : address.source;
+    // Tür seçimi kaynak iddiası değildir: doğrulanmış satırda kaynağı başka bir kurumu ima edecek biçimde değiştirmez, kaynak korunur.
+    // Dayanaksız doğrulama kurum etiketi bırakılırken, kurum dayanaklı doğrulama da adres metni değişirken AddressService.update() ile
+    // aynı kurallarla düşer.
+    const canonicalSource = (canonicalUpd?.source ?? address.source) as AddressSource;
+    const nextSource = address.verified && misstatesInstitution(address, canonicalSource) ? address.source : canonicalSource;
     const unsupported = losesUnsupportedVerification(address, nextSource) || registryVerifiedTextChanges(address, dto);
     const { addressType: _at, isMernis: _im, sourceCaseId, ...restDto } = dto as any;
     const updated = await this.prisma.debtorAddress.update({
       where: { id: addressId },
       data: {
         ...restDto,
-        ...(canonicalUpd ? { type: canonicalUpd.type as any, source: nextSource as any } : {}),
+        ...(canonicalUpd ? { type: canonicalUpd.type as any, source: nextSource } : {}),
         ...(unsupported
-          ? { verified: false, verifiedAt: null, confidenceScore: addressConfidenceScore(nextSource as AddressSource, false) }
+          ? { verified: false, verifiedAt: null, confidenceScore: addressConfidenceScore(nextSource, false) }
           : {}),
       },
     });

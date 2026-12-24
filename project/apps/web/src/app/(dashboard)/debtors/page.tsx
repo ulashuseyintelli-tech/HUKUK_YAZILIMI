@@ -33,7 +33,7 @@ import {
   DebtorRiskLevel,
 } from "@/types/debtor";
 import { NewDebtorModal } from "@/components/debtor/NewDebtorModal";
-import { lacksRegistryResponse, NO_REGISTRY_RESPONSE_NOTE, verificationLabel } from "@/components/debtor/address-source";
+import { addressSourceLabel, verificationLabel, verificationNote } from "@/components/debtor/address-source";
 import { buildDebtorQuery } from "@/lib/debtor-query";
 
 const PAGE_SIZE = 25; // PR-D3: sunucu tarafı sayfa boyutu
@@ -774,13 +774,10 @@ const CANONICAL_TO_ADDRESS_TYPE: Record<string, string> = {
 };
 const canonicalToAddressType = (type?: string) => CANONICAL_TO_ADDRESS_TYPE[type || ""] || "TEBLIGAT";
 
-/** Adres kaynağı insan-okunur: Müvekkil / MERNİS / Sistem / Manuel. */
-const addressSourceLabel = (addr: DebtorAddress): string => {
-  if (addr.addressCategory === "DECLARED_CLIENT") return "Müvekkil";
-  const s = addr.source;
-  if (s === "MERNIS") return "MERNİS";
-  if (!s || s === "USER_INPUT") return "Manuel";
-  return "Sistem";
+/** Adres kaynağının listedeki adı: elle girişte Müvekkil / Manuel, ötekilerde kaynağın kendi adı. */
+const listSourceLabel = (addr: DebtorAddress): string => {
+  if (!addr.source || addr.source === "USER_INPUT") return addr.addressCategory === "DECLARED_CLIENT" ? "Müvekkil" : "Manuel";
+  return addr.source === "MERNIS" ? "MERNİS" : addressSourceLabel(addr.source);
 };
 
 type AddressForm = {
@@ -945,14 +942,14 @@ function AddressManager({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
                       <span className="text-xs bg-gray-200 px-1.5 py-0.5 rounded">{addressTypeLabel(canonicalToAddressType(addr.type))}</span>
-                      <span className="text-xs bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">{addressSourceLabel(addr)}</span>
+                      <span className="text-xs bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">{listSourceLabel(addr)}</span>
                       {addr.verified ? (
                         <span className="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded">✓ {verificationLabel(addr)}</span>
                       ) : (
                         <span className="text-xs bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded">Doğrulanmadı</span>
                       )}
-                      {addr.verified && lacksRegistryResponse(addr) && (
-                        <span className="text-xs text-gray-500">{NO_REGISTRY_RESPONSE_NOTE}</span>
+                      {addr.verified && verificationNote(addr) && (
+                        <span className="text-xs text-gray-500">{verificationNote(addr)}</span>
                       )}
                       {addr.isPrimary && <span className="text-xs bg-primary/10 text-primary px-1.5 py-0.5 rounded">Birincil</span>}
                     </div>

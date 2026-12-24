@@ -52,7 +52,7 @@ describe("adres kaynağı doğrulama iddiası taşımaz", () => {
     expect(create.mock.calls[0][1]).not.toHaveProperty("verified");
   });
 
-  it.each(["MERNIS", "MERSIS", "UYAP"])("%s seçilirse adresin doğrulanmış sayılmayacağı yazar", (source) => {
+  it.each(["MERNIS", "MERSIS", "UYAP", "TICARET_SICILI"])("%s seçilirse adresin doğrulanmış sayılmayacağı yazar", (source) => {
     form("NATURAL");
     fireEvent.change(sourceSelect(), { target: { value: source } });
     expect(screen.getByText(NOTE)).toBeTruthy();
@@ -83,6 +83,8 @@ describe("adres kaynağı doğrulama iddiası taşımaz", () => {
     ["MERNIS", "MERNIS"],
     ["DECLARED", "UYAP"],
     ["DECLARED", "MERSIS"],
+    ["DECLARED", "SGK_LETTER"],
+    ["DECLARED", "TICARET_SICILI"],
   ])("kart: %s türünde %s kaynaklı doğrulanmamış adres açıkça işaretlenir", (type, source) => {
     render(<AddressCard address={address({ type, source })} />);
     expect(screen.getByText("Doğrulanmamış")).toBeTruthy();

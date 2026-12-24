@@ -5394,7 +5394,18 @@ export type AddressSource =
   | "TICARET_SICILI"  // Ticaret Sicil Gazetesi
   | "CONTRACT"        // Sözleşme
   | "USER_INPUT"      // Manuel giriş
-  | "UYAP";           // UYAP sorgusu
+  | "UYAP"            // UYAP sorgusu
+  | "UYAP_AA"         // UYAP: nüfus / adres
+  | "UYAP_AB"         // UYAP: SGK
+  | "UYAP_AF"         // UYAP: ticaret odası
+  | "UYAP_AJ"         // UYAP: vergi dairesi
+  | "UYAP_AR"         // UYAP: GSM
+  | "SGK_LETTER"            // SGK yazı yanıtı
+  | "VERGI_LETTER"          // Vergi dairesi yazı yanıtı
+  | "TICARET_SICILI_LETTER" // Ticaret sicili yazı yanıtı
+  | "BELEDIYE_LETTER"       // Belediye yazı yanıtı
+  | "CLIENT"          // Müvekkil beyanı
+  | "CROSS_FILE";     // Başka dosyadan
 
 export type AddressRiskFlag = 
   | "ADDRESS_SUSPECT" // Adres şüpheli
@@ -5573,6 +5584,17 @@ export const AddressSourceLabels: Record<AddressSource, string> = {
   CONTRACT: "Sözleşme",
   USER_INPUT: "Manuel Giriş",
   UYAP: "UYAP Sorgusu",
+  UYAP_AA: "UYAP MERNİS Adres Sorgusu",
+  UYAP_AB: "UYAP SGK Sorgusu",
+  UYAP_AF: "UYAP Ticaret Odası Sorgusu",
+  UYAP_AJ: "UYAP Vergi Dairesi Sorgusu",
+  UYAP_AR: "UYAP GSM Sorgusu",
+  SGK_LETTER: "SGK Yazı Yanıtı",
+  VERGI_LETTER: "Vergi Dairesi Yazı Yanıtı",
+  TICARET_SICILI_LETTER: "Ticaret Sicili Yazı Yanıtı",
+  BELEDIYE_LETTER: "Belediye Yazı Yanıtı",
+  CLIENT: "Müvekkil Beyanı",
+  CROSS_FILE: "Başka Dosyadan",
 };
 
 export const AddressRiskFlagLabels: Record<AddressRiskFlag, string> = {
