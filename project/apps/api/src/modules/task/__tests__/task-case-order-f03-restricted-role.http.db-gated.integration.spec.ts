@@ -11,7 +11,7 @@ jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu
 
 import { randomUUID } from 'node:crypto';
 import { INestApplication, Logger, ValidationPipe } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
+import { Test, type TestingModule } from '@nestjs/testing';
 import { LegalCaseStatus, Prisma, PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as request from 'supertest';
@@ -24,12 +24,16 @@ const describeDb = TEST_DB_URL ? describe : describe.skip;
 type Tx = Prisma.TransactionClient;
 
 describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişikliğinin sırası', () => {
-  jest.setTimeout(120_000);
+  jest.setTimeout(300_000);
   const db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
   const f03 = f03TestRole(db, TEST_DB_URL);
   const { suffix, role } = f03;
   let app: INestApplication;
   let restricted: PrismaClient;
+  /** Aynı uygulamanın servisleri, tam haklı bağlantıyla: rakip yollar ürünün kendi yöntemleridir. */
+  let full: TestingModule;
+  /** Zamanlanmış işler yalnız sınanan dosyayı bulur; veritabanındaki başka testlerin dosyalarına dokunmaz. */
+  let onlyCase = '';
   let tenantId: string;
   let officeId: string;
   let admin: Person;
@@ -63,6 +67,9 @@ describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişik
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     app.setGlobalPrefix('api');
     await app.listen(0, '127.0.0.1');
+    const scoped = db.$extends({ query: { case: { findMany: ({ args, query }) => query({ ...args, where: { AND: [args.where ?? {}, { id: onlyCase }] } }) } } });
+    app.get('PROM_REGISTRY', { strict: false }).clear(); // ölçüm adları süreçte tekildir; ikinci modül yeniden kaydeder
+    full = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(PrismaService).useValue(scoped).compile();
     tenantId = (await db.tenant.create({ data: { name: 'Sentetik büro', slug: `sira-${suffix}` } })).id;
     officeId = (await db.office.create({ data: { tenantId, name: 'Sentetik ofis' } })).id;
     const password = randomUUID();
@@ -74,13 +81,17 @@ describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişik
   afterAll(async () => {
     try {
       await app?.close();
+      await full?.close();
       await restricted?.$disconnect();
       const own = { where: { tenantId } };
       await db.taskHistoryEvent.deleteMany(own);
       await db.auditLog.deleteMany(own);
       await db.errorLog.deleteMany(own);
       await db.task.deleteMany(own);
+      await db.precautionaryOrder.deleteMany(own);
       await db.case.deleteMany(own);
+      await db.executionOffice.deleteMany(own);
+      await db.lookupTakipTuru.deleteMany(own);
       await db.lawyer.deleteMany(own);
       await db.user.deleteMany(own);
       await db.office.deleteMany(own);
@@ -283,6 +294,313 @@ describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişik
       }
       await change;
     });
+
+  /** Görev isteğini ortak kilidi aldıktan hemen sonra, görev satırını eklemeden ÖNCE bekletir. */
+  async function pauseTaskAfterOrderLock() {
+    const { TaskAssignmentService } = await import('../task-assignment.service');
+    const service = app.get(TaskAssignmentService, { strict: false });
+    const original = service.lockCasesInTx.bind(service);
+    let release!: () => void;
+    const gate = new Promise<void>((done) => { release = done; });
+    let reached!: (pid: number) => void;
+    const held = new Promise<number>((done) => { reached = done; });
+    const spy = jest.spyOn(service, 'lockCasesInTx').mockImplementation(async (tx, ...rest) => {
+      await original(tx, ...rest);
+      reached(await ownPid(tx));
+      await gate;
+    });
+    return { held, release: () => { release(); spy.mockRestore(); } };
+  }
+  const someoneWaitsFor = (pid: number) => poll(async () =>
+    (await db.$queryRaw<{ pid: number }[]>`SELECT pid FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`)[0]?.pid);
+
+  /**
+   * Dosya satırını yazan ya da kilitleyen ürün yollarının tamamı (liste: common/__tests__/case-order-writers.static-guard.spec.ts).
+   * `prepare` yolun ön koşulunu kurar; `run` ürünün kendi yöntemidir.
+   */
+  type Path = { prepare?: (row: Setup) => Promise<unknown>; run: (row: Setup, prepared: any) => Promise<unknown> };
+  const service = async <T>(load: () => Promise<new (...args: any[]) => T>) => full.get(await load(), { strict: false }) as any;
+  const caseService = () => service(async () => (await import('../../case/case.service')).CaseService);
+  const automation = () => service(async () => (await import('../../automation/automation.service')).AutomationService);
+  const workflow = () => service(async () => (await import('../../automation/workflow-engine.service')).WorkflowEngine);
+  /** IcrabotModule AppModule'e bağlı değildir (karantina); yolları gerçek sınıfla, dosyaya yazmayan bağımlılıkları taklitle kurulur. */
+  const recipes = { calculateNextBestActions: async () => [], buildDigitalTwin: async () => ({ stage: 'ACILIS', icraType: 'GENEL' }) };
+  const icrabot = async (client: unknown = db) => {
+    const { IcrabotService } = await import('../../icrabot/icrabot.service');
+    return new IcrabotService(client as never, recipes as never, { enqueueTasks: async () => [] } as never, {} as never, await caseService());
+  };
+  const notifications = () => service(async () => (await import('../../notification/notification.service')).NotificationService);
+  const precautionary = () => service(async () => (await import('../../precautionary-order/precautionary-order.service')).PrecautionaryOrderService);
+  const scheduler = () => service(async () => (await import('../../scheduler/scheduler.service')).SchedulerService);
+  const takipTuru = (code: string) => db.lookupTakipTuru.create({ data: { tenantId, code, name: code } });
+  const order = { courtName: 'Sentetik mahkeme', decisionDate: '2026-01-05', securedAmount: 1 };
+  const delivered = ({ caseId }: Setup, status: 'SENT' | 'DELIVERED') => db.notificationQueue.create({ data: { tenantId, caseId, type: 'PAYMENT_ORDER', channel: 'E_TEBLIGAT', recipient: 'sentetik', status } });
+
+  const productPaths: Record<string, Path> = {
+    'PUT dosya: yeni dosya numarası': { run: async ({ caseId }) => (await caseService()).update(tenantId, caseId, { fileNumber: `YENI-${randomUUID()}` }, admin.userId) },
+    'PUT dosya: form aynı numarayı geri gönderir': {
+      run: async ({ caseId }) => (await caseService()).update(tenantId, caseId,
+        { fileNumber: (await db.case.findUniqueOrThrow({ where: { id: caseId } })).fileNumber, notes: 'sentetik' }, admin.userId),
+    },
+    'PUT dosya: eski statü alanı': { run: async ({ caseId }) => (await caseService()).update(tenantId, caseId, { status: 'ARCHIVED', fileNumber: `YENI-${randomUUID()}` }, admin.userId) },
+    'PUT dosya: kambiyo alt formu denetimi': {
+      prepare: async ({ caseId }) => db.case.update({ where: { id: caseId }, data: { takipTuruId: (await takipTuru('KAMBIYO_SENET')).id } }),
+      run: async ({ caseId }) => (await caseService()).update(tenantId, caseId, { subType: 'FORM_10_BONO', fileNumber: `YENI-${randomUUID()}` }, admin.userId),
+    },
+    'PATCH dosya bayrağı': { run: async ({ caseId }) => (await caseService()).patchFlags(tenantId, caseId, { isAutomationEnabled: false }, { userId: admin.userId }) },
+    'PATCH müvekkile gösterim': {
+      prepare: ({ caseId }) => db.caseLawyer.create({ data: { caseId, lawyerId: admin.lawyerId } }),
+      run: async ({ caseId }) => {
+        const { showToClient } = await db.case.findUniqueOrThrow({ where: { id: caseId } });
+        return (await caseService()).patchFlags(tenantId, caseId, { showToClient: !showToClient }, { userId: admin.userId });
+      },
+    },
+    'toplu güncelleme': { run: async ({ caseId }) => (await caseService()).batchUpdate(tenantId, [caseId], { sorumluPersonelId: next.userId }, admin.userId) },
+    'toplu güncelleme: kambiyo takip türü': {
+      prepare: async () => (await db.lookupTakipTuru.findFirst({ where: { tenantId, code: 'KAMBIYO_CEK' } })) ?? takipTuru('KAMBIYO_CEK'),
+      run: async ({ caseId }, turu) => (await caseService()).batchUpdate(tenantId, [caseId], { takipTuruId: turu.id }, admin.userId),
+    },
+    'eksik UYAP kodu düzeltme': {
+      prepare: async ({ caseId }) => {
+        const office = await db.executionOffice.create({ data: { tenantId, name: 'Sentetik daire', city: 'Sentetik', uyapCode: '000' } });
+        return db.case.update({ where: { id: caseId }, data: { executionOfficeId: office.id } });
+      },
+      run: async () => (await caseService()).fixMissingUyapCodes(tenantId, admin.userId),
+    },
+    'statü değişikliği': {
+      run: async ({ caseId }) => (await service(async () => (await import('../../case-status/case-status.service')).CaseStatusService)).changeStatus(tenantId, caseId, 'HITAM', admin.userId),
+    },
+    'mali kapanış onayının statü yazımı': {
+      run: async ({ caseId }) => {
+        const { applyCaseStatusChange } = await import('../../case-status/case-status.service');
+        return db.$transaction((tx) => applyCaseStatusChange(tx, tenantId, caseId, 'HITAM', admin.userId), { timeout: 30_000 });
+      },
+    },
+    'onay devri dosya kilidi': {
+      run: async ({ caseId }) => {
+        const { lockDelegationTarget } = await import('../../office-approval/approval-delegation-policy');
+        return db.$transaction((tx) => lockDelegationTarget(tx, tenantId, caseId), { timeout: 30_000 });
+      },
+    },
+    'otomasyon döngüsü': {
+      prepare: ({ caseId }) => db.case.update({ where: { id: caseId }, data: { isAutoMode: true, isAutomationEnabled: true, allowUyapActions: true } }),
+      run: async () => Object.assign(Object.create(await automation()), {
+        workflowEngine: { processCase: async () => undefined, calculateNextActionTime: async () => new Date() },
+      }).processPendingCases(),
+    },
+    'gün sayacı': {
+      prepare: ({ caseId }) => db.case.update({ where: { id: caseId }, data: { nextActionAt: new Date(Date.now() + 86_400_000) } }),
+      run: async () => (await automation()).updateDaysLeft(),
+    },
+    'risk skoru': { run: async () => (await automation()).updateRiskScores() },
+    'otomatik kip aç / kapat': { run: async ({ caseId }) => (await automation()).toggleAutoMode(caseId, true, tenantId) },
+    'aşama değişikliği': { run: async ({ caseId }) => (await workflow()).updateCaseStage(caseId, tenantId, 'WAITING_RESPONSE', 'sentetik') },
+    'otomasyon kuralı sayacı': { run: async ({ caseId }) => (await workflow()).executeRule(caseId, { action: 'SENTETIK', reason: 'sentetik' }, { caseId, tenantId }) },
+    'otomasyon olay kuralı': {
+      prepare: (row) => delivered(row, 'DELIVERED'),
+      run: async ({ caseId }, sent) => (await workflow()).applyEventRule(caseId, { action: 'SENTETIK', reason: 'sentetik', nextStage: 'WAITING_RESPONSE' }, { caseId, tenantId }, { type: 'NOTIFICATION', id: sent.id }),
+    },
+    'icrabot başlat': { run: async ({ caseId }) => (await icrabot()).startAutomation(caseId, tenantId, admin.userId) },
+    'icrabot durdur': { run: async ({ caseId }) => (await icrabot()).stopAutomation(caseId, tenantId, admin.userId) },
+    'icrabot olay geçişi': {
+      // Karantinadaki bu yol, dosya yazımından SONRA enum'da olmayan aşama adıyla geçmiş satırı yazmaya çalışır (ayrı kusur); burada ölçülen dosya yazımıdır.
+      run: async ({ caseId }) => (await icrabot(Object.create(db, { caseLifecycle: { value: { create: async () => undefined } } }))).processEvent(caseId, 'UYAP_SUBMITTED', tenantId),
+    },
+    'icrabot görev sonucu': {
+      run: async ({ caseId }) => {
+        const { TaskOrchestratorService } = await import('../../icrabot/task-orchestrator.service');
+        return (new TaskOrchestratorService(db as never, recipes as never, {} as never) as any).applyUpdates(caseId, { riskScore: 5 });
+      },
+    },
+    'icrabot v28 statü eylemi': {
+      run: async ({ caseId }) => (await service(async () => (await import('../../icrabot/v28-engine/action-handler.service')).ActionHandlerService))
+        .executeDirectly('update_case_status', { status: 'ARCHIVED' }, caseId, { kind: 'tenant', tenantId }),
+    },
+    'ödeme emri tebligatı oluşturma': { run: async ({ caseId }) => (await notifications()).createPaymentOrderNotification(tenantId, caseId, { tcNo: 'sentetik', name: 'Sentetik' }) },
+    'tebligat teslim bilgisi': {
+      prepare: (row) => delivered(row, 'SENT'),
+      run: async (_row, sent) => (await notifications()).updateStatus(tenantId, sent.id, 'DELIVERED', { deliveredAt: new Date() }),
+    },
+    'politika motoru geçişi': {
+      run: async ({ caseId }) => {
+        const engine = await service(async () => (await import('../../policy-engine/state-machine/state-machine.service')).StateMachineService);
+        const result = await Object.assign(Object.create(engine), { canTransition: () => ({ allowed: true, targetState: 'WAITING_RESPONSE' }) }).applyTransition(caseId, 'SENTETIK');
+        if (!result.success) throw new Error(result.errorMessage);
+      },
+    },
+    'ihtiyati haciz ekleme': { run: async ({ caseId }) => (await precautionary()).create(tenantId, { caseId, ...order }, admin.userId) },
+    'ihtiyati haciz silme': {
+      prepare: ({ caseId }) => db.precautionaryOrder.create({ data: { ...order, tenantId, caseId, orderType: 'IHTIYATI_HACIZ', decisionDate: new Date(order.decisionDate), status: 'DECIDED' } }),
+      run: async (_row, created) => (await precautionary()).delete(tenantId, created.id),
+    },
+    'zamanlayıcı: ödeme emri süresi': { run: async ({ caseId }) => (await scheduler()).processExpiredPaymentOrder({ id: caseId, tenantId, fileNumber: 'SENTETIK' }) },
+    'zamanlayıcı: MTS dönüşü': { run: async ({ caseId }) => (await scheduler()).processMtsReturn({ id: caseId, tenantId, fileNumber: 'SENTETIK' }) },
+  };
+
+  it.each(Object.keys(productPaths))('görev kilidi önde, dosyayı yazan yol satırı kilitlemeden bekler; ikisi de tamamlanır: %s', async (name) => {
+    const row = await setup(false);
+    onlyCase = row.caseId;
+    const prepared = await productPaths[name].prepare?.(row);
+    const pause = await pauseTaskAfterOrderLock();
+    let task: Promise<request.Response> | undefined;
+    let change: Promise<string> | undefined;
+    let rowFree: string;
+    try {
+      task = send.create(row).then((response) => response);
+      const taskPid = await pause.held;
+      change = productPaths[name].run(row, prepared).then(() => 'tamam', (error: Error) => `hata: ${error.message}`);
+      await Promise.race([someoneWaitsFor(taskPid), change.then((result) => { throw new Error(`yol ortak kilidi beklemedi: ${result}`); })]);
+      rowFree = await db.$queryRaw`SELECT id FROM "Case" WHERE id = ${row.caseId} FOR UPDATE NOWAIT`.then(() => 'serbest', () => 'kilitli');
+    } finally {
+      pause.release();
+    }
+    const [response, result] = await Promise.all([task, change]);
+    expect({ rowFree, status: response.status, result }).toEqual({ rowFree: 'serbest', status: 201, result: 'tamam' });
+    expect(await written(row, 'create')).toBe(1);
+  });
+
+  it('dosya numarası yazımı önde: görev bekler, sonra açılır', async () => {
+    const row = await setup(false);
+    const { lockCaseOrderForChange } = await import('../../../common/case-task-order');
+    const first = hold(async (tx) => {
+      await lockCaseOrderForChange(tx, [row.caseId]);
+      await tx.case.update({ where: { id: row.caseId }, data: { fileNumber: `YENI-${randomUUID()}` } });
+    });
+    const pending = first.held.then(() => send.create(row).then((response) => response));
+    await roleWaitsFor(await first.held);
+    first.release();
+    await first.done;
+    expect((await pending).status).toBe(201);
+  });
+
+  /** Dosyada iz yoksa silme serbesttir; `setup` görevi iz sayıldığından kaldırılır. */
+  const emptyCase = async () => {
+    const row = await setup(false);
+    await db.task.delete({ where: { id: row.taskId } });
+    return row;
+  };
+  const deleteCase = async ({ caseId }: Setup) => (await caseService()).delete(tenantId, caseId, admin.userId)
+    .then(() => 'silindi', (error: any) => `${error.status ?? 'hata'} ${error.response?.code ?? error.message}`);
+  /** Silme işlemini, silmeden sonra ve tamamlanmadan önce bekletir. */
+  async function pauseDelete() {
+    const cases = await caseService();
+    const audit = cases.auditService;
+    let release!: () => void;
+    const gate = new Promise<void>((done) => { release = done; });
+    let reached!: (pid: number) => void;
+    const held = new Promise<number>((done) => { reached = done; });
+    const original = audit.logInTransaction.bind(audit);
+    const spy = jest.spyOn(audit, 'logInTransaction').mockImplementation(async (tx: any, entry: any) => {
+      reached(await ownPid(tx));
+      await gate;
+      return original(tx, entry);
+    });
+    return { held, release: () => { release(); spy.mockRestore(); } };
+  }
+
+  it('dosya silme önde: görev açma bekler, 404 ve anlaşılır ileti döner', async () => {
+    const row = await emptyCase();
+    const pause = await pauseDelete();
+    const removal = deleteCase(row);
+    let pending!: Promise<request.Response>;
+    try {
+      const pid = await pause.held;
+      pending = send.create(row).then((response) => response);
+      await roleWaitsFor(pid);
+    } finally {
+      pause.release();
+    }
+    expect(await removal).toBe('silindi');
+    const response = await pending;
+    expect({ status: response.status, message: response.body.message }).toEqual({ status: 404, message: 'Dosya bulunamadı. Dosya silinmiş olabilir; listeyi yenileyin.' });
+    expect(await written(row, 'create')).toBe(0);
+  });
+
+  it('dosya silme önde, silen doğrudan SQL (ortak kilidi almaz): görev açma yine 404 alır', async () => {
+    const row = await emptyCase();
+    const first = hold((tx) => tx.$executeRaw`DELETE FROM "Case" WHERE id = ${row.caseId}`);
+    const pid = await first.held;
+    const pending = send.create(row).then((response) => response);
+    await roleWaitsFor(pid);
+    first.release();
+    await first.done;
+    const response = await pending;
+    expect({ status: response.status, message: response.body.message }).toEqual({ status: 404, message: 'Dosya bulunamadı. Dosya silinmiş olabilir; listeyi yenileyin.' });
+  });
+
+  it('dosya silme önde, görev durum değişikliği: 404', async () => {
+    const row = await setup(false);
+    const first = hold((tx) => tx.$executeRaw`DELETE FROM "Case" WHERE id = ${row.caseId}`);
+    const pid = await first.held;
+    const pending = send.status(row).then((response) => response);
+    await roleWaitsFor(pid);
+    first.release();
+    await first.done;
+    expect((await pending).status).toBe(404);
+  });
+
+  it('görev açma önde (kısıtlı profil): dosya silme bekler, 409 alır ve yeni görev kaybolmaz', async () => {
+    const row = await emptyCase();
+    const pause = await pauseTaskAfterOrderLock();
+    let task!: Promise<request.Response>;
+    let removal!: Promise<string>;
+    try {
+      task = send.create(row).then((response) => response);
+      const taskPid = await pause.held;
+      removal = deleteCase(row);
+      await someoneWaitsFor(taskPid);
+    } finally {
+      pause.release();
+    }
+    expect((await task).status).toBe(201);
+    expect(await removal).toBe('409 CASE_DELETE_FINANCIAL_ACTIVITY');
+    expect(await written(row, 'create')).toBe(1);
+  });
+
+  it('görev açma önde (tam profilin satır kilidi): dosya silme bekler, 409 alır ve yeni görev kaybolmaz', async () => {
+    const row = await emptyCase();
+    const first = hold(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Case" WHERE id = ${row.caseId} FOR SHARE`;
+      await tx.task.create({ data: { tenantId, caseId: row.caseId, title: 'Sentetik yeni görev', createdById: actor.userId } });
+    });
+    const pid = await first.held;
+    const removal = deleteCase(row);
+    await someoneWaitsFor(pid);
+    first.release();
+    await first.done;
+    expect(await removal).toBe('409 CASE_DELETE_FINANCIAL_ACTIVITY');
+    expect(await written(row, 'create')).toBe(1);
+  });
+
+  it('aynı dosyayı iki kişi siler: ikincisi 404 alır', async () => {
+    const row = await emptyCase();
+    const pause = await pauseDelete();
+    const first = deleteCase(row);
+    let second!: Promise<string>;
+    try {
+      const pid = await pause.held;
+      second = deleteCase(row);
+      await someoneWaitsFor(pid);
+    } finally {
+      pause.release();
+    }
+    expect([await first, await second]).toEqual(['silindi', '404 Dosya bulunamadı']);
+  });
+
+  it('dosya düzenlenirken silinirse düzenleme 404 alır', async () => {
+    const row = await setup(false);
+    const first = hold((tx) => tx.$executeRaw`DELETE FROM "Case" WHERE id = ${row.caseId}`);
+    const pid = await first.held;
+    const cases = await caseService();
+    const pending = [
+      cases.update(tenantId, row.caseId, { notes: 'sentetik' }, admin.userId),
+      cases.patchFlags(tenantId, row.caseId, { isAutomationEnabled: false }, { userId: admin.userId }),
+    ].map((work: Promise<unknown>) => work.then(() => 'tamam', (error: any) => `${error.status ?? 'hata'} ${error.message}`));
+    await poll(async () => (await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`)[0].n >= 1);
+    first.release();
+    await first.done;
+    expect(await Promise.all(pending)).toEqual(['404 Dosya bulunamadı', '404 Dosya bulunamadı']);
+  });
 
   it('kısıtlı rolün dosya satırına hakkı hâlâ yoktur: ne güncelleyebilir ne satır kilidi alabilir', async () => {
     const { caseId } = await setup(false);

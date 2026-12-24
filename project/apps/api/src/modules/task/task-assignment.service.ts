@@ -33,6 +33,18 @@ const NO_ELIGIBLE_REVIEWER_MESSAGE = {
 } as const;
 type NoReviewerMoment = keyof typeof NO_ELIGIBLE_REVIEWER_MESSAGE;
 
+const missingCase = () => new NotFoundException("Dosya bulunamadı. Dosya silinmiş olabilir; listeyi yenileyin.");
+
+/**
+ * Görev yazılırken dosya ortak kilide katılmadan (doğrudan SQL ile) silinmişse yabancı anahtar düşer: 500 yerine aynı 404.
+ *
+ * <remarks>Çağrıldığı yerler: TaskService.create() ve update().</remarks>
+ */
+export function rethrowMissingCase(error: unknown): never {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003" && String(error.meta?.field_name).includes("caseId")) throw missingCase();
+  throw error;
+}
+
 export type ReviewTaskShape = { createdById: string | null; assigneeId: string | null; caseId: string | null };
 
 @Injectable()
@@ -95,7 +107,7 @@ export class TaskAssignmentService {
     const ordered = await lockCaseOrderForTask(tx, keys);
     const locked = await tx.$queryRaw<{ id: string }[]>`
       SELECT "id" FROM "Case" WHERE "tenantId" = ${tenantId} AND "id" IN (${Prisma.join(keys)}) ORDER BY "id" ${ordered ? Prisma.empty : Prisma.sql`FOR SHARE`}`;
-    if (locked.length !== keys.length) throw new NotFoundException("Görev bulunamadı");
+    if (locked.length !== keys.length) throw missingCase();
   }
 
   /** Cagrildigi yerler: TaskService.update/review() ve assignInTx() -> son kilit. */
