@@ -22,13 +22,16 @@ describe('UyapQueryService.createQuery — UYAP_QUERY soft-warning (advisory, [P
   const dto = { caseDebtorId: 'cd-1', queryType: 'NUFUS_ADRES' } as any;
 
   function makePrisma() {
-    return {
+    const prisma: any = {
+      $transaction: async (run: (tx: unknown) => unknown) => run(prisma),
+      $queryRaw: jest.fn(async () => []),
       caseDebtor: { findFirst: jest.fn(async () => caseDebtor) },
       uyapQuery: {
         findFirst: jest.fn(async () => null), // mevcut sorgu yok
         create: jest.fn(async ({ data }: any) => ({ id: 'q-1', ...data, caseDebtor })),
       },
     };
+    return prisma;
   }
 
   function makeGuard() {

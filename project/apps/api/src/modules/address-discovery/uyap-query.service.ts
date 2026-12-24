@@ -1,7 +1,7 @@
-import { Injectable, Logger, NotFoundException, BadRequestException, Optional, Inject } from '@nestjs/common';
-import { AddressSource } from '@prisma/client';
+import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException, Optional, Inject } from '@nestjs/common';
+import { AddressSource, Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
-import { AddressNotice, recordInstitutionAddress, UNKNOWN_CITY } from '../debtor/institution-address';
+import { AddressNotice, inResponseTransaction, recordInstitutionAddress, UNKNOWN_CITY } from '../debtor/institution-address';
 import { responseSubjectNotice, uyapResponseSubject } from './address-response-subject';
 import {
   CreateUyapQueryDto,
@@ -15,6 +15,9 @@ import { CasePolicyEngine } from '../policy-engine/case-policy-engine.service';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { GateWarning } from '../policy-engine/types/policy-decision.interface';
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
+
+/** Bir türün son sorgusu: listede ilk sırada, yenilemede tek geçerli dayanak. */
+const LATEST_FIRST = [{ requestedAt: 'desc' }, { id: 'desc' }] satisfies Prisma.UyapQueryOrderByWithRelationInput[];
 
 @Injectable()
 export class UyapQueryService {
@@ -80,42 +83,37 @@ export class UyapQueryService {
       throw new NotFoundException('Borçlu bulunamadı');
     }
 
-    // Aynı sorgu daha önce yapılmış mı kontrol et
-    // Kiracı sınırı: başka büronun satırı (aynı caseDebtorId'yi gösterse bile) bu büronun sorgusunu engelleyemez.
-    const existingQuery = await this.prisma.uyapQuery.findFirst({
-      where: {
-        tenantId,
-        caseDebtorId: dto.caseDebtorId,
-        queryType: dto.queryType,
-        status: { in: ['PENDING', 'COMPLETED'] },
-      },
-    });
-
-    if (existingQuery) {
-      throw new BadRequestException(
-        `Bu sorgu türü zaten ${existingQuery.status === 'PENDING' ? 'beklemede' : 'tamamlanmış'}`
-      );
-    }
-
     const queryCode = UYAP_QUERY_CODES[dto.queryType];
+    // Kiracı sınırı: başka büronun satırı (aynı caseDebtorId'yi gösterse bile) bu büronun sorgusunu engelleyemez ve yenilenemez.
+    const sameType = { tenantId, caseDebtorId: dto.caseDebtorId, queryType: dto.queryType };
 
-    const query = await this.prisma.uyapQuery.create({
-      data: {
-        tenantId,
-        caseDebtorId: dto.caseDebtorId,
-        queryType: dto.queryType,
-        queryCode,
-        status: 'PENDING',
-        requestedBy: userId,
-      },
-      include: {
-        caseDebtor: {
-          include: {
-            debtor: { select: { id: true, name: true } },
-            case: { select: { id: true, fileNumber: true } },
+    const query = await this.prisma.$transaction(async (tx) => {
+      // Aynı dosya borçlusunun sorgu açılışları sıraya girer: çift tıklama tek kayıt açar (ADR-2).
+      await tx.$queryRaw`SELECT "id" FROM "CaseDebtor" WHERE "id" = ${dto.caseDebtorId} FOR NO KEY UPDATE`;
+
+      if (await tx.uyapQuery.findFirst({ where: { ...sameType, status: 'PENDING' }, select: { id: true } })) {
+        throw new BadRequestException('Bu sorgu türü zaten beklemede. Sonucu kaydedilmeden yeni sorgu açılamaz.');
+      }
+      if (dto.renewsQueryId !== undefined) {
+        const last = await tx.uyapQuery.findFirst({ where: sameType, orderBy: LATEST_FIRST, select: { id: true } });
+        if (last?.id !== dto.renewsQueryId) {
+          throw new ConflictException('Yenilenmek istenen sorgu bu türün son sorgusu değil. Listeyi yenileyip yeniden deneyin.');
+        }
+      } else if (await tx.uyapQuery.findFirst({ where: { ...sameType, status: 'COMPLETED' }, select: { id: true } })) {
+        throw new BadRequestException('Bu sorgu türü zaten tamamlanmış. Güncel sonuç gerekiyorsa sorgu listesinden yenileyin.');
+      }
+
+      return tx.uyapQuery.create({
+        data: { ...sameType, queryCode, status: 'PENDING', requestedBy: userId, renewsQueryId: dto.renewsQueryId },
+        include: {
+          caseDebtor: {
+            include: {
+              debtor: { select: { id: true, name: true } },
+              case: { select: { id: true, fileNumber: true } },
+            },
           },
         },
-      },
+      });
     });
 
     // ASSIGN: UYAP_QUERY policy gate'i ADVISORY → UYAP kesintisinde SOFT uyarı (asla
@@ -144,6 +142,7 @@ export class UyapQueryService {
   ) {
     const query = await this.prisma.uyapQuery.findFirst({
       where: { id: queryId, tenantId },
+      include: { caseDebtor: { select: { debtorId: true } } },
     });
 
     if (!query) {
@@ -159,34 +158,36 @@ export class UyapQueryService {
       throw new BadRequestException('Adres yalnız tamamlanmış (COMPLETED) sorgu yanıtıyla kaydedilebilir');
     }
 
-    const updated = await this.prisma.uyapQuery.update({
-      where: { id: queryId },
-      data: {
-        status: dto.status,
-        respondedAt: new Date(),
-        response: dto.response || null,
-        errorMessage: dto.errorMessage,
-        addressesFound: dto.addresses?.length || 0,
-      },
-      include: {
-        caseDebtor: {
-          include: {
-            debtor: { select: { id: true, name: true } },
-          },
+    // Durum ve adresler tek işlemdir; yalnız hâlâ bekleyen sorgu sonuçlanır.
+    const recorded = await inResponseTransaction(this.prisma, query.caseDebtor.debtorId, async (tx) => {
+      const { count } = await tx.uyapQuery.updateMany({
+        where: { id: queryId, tenantId, status: 'PENDING' },
+        data: {
+          status: dto.status,
+          respondedAt: new Date(),
+          response: dto.response || null,
+          errorMessage: dto.errorMessage,
+          addressesFound: dto.addresses?.length || 0,
         },
-      },
-    });
+      });
+      if (!count) throw new BadRequestException('Bu sorgu zaten sonuçlandırılmış');
 
-    // Adresler varsa işle; doğrulanmayan adresin nedeni yanıtla döner.
-    const { addressNotices } = dto.addresses?.length
-      ? await this.processQueryAddresses(tenantId, queryId, dto.addresses)
-      : { addressNotices: [] };
+      // Doğrulanmayan adresin nedeni yanıtla döner.
+      const { addressNotices } = dto.addresses?.length
+        ? await this.writeQueryAddresses(tx, tenantId, queryId, dto.addresses)
+        : { addressNotices: [] };
+      const updated = await tx.uyapQuery.findUniqueOrThrow({
+        where: { id: queryId },
+        include: { caseDebtor: { include: { debtor: { select: { id: true, name: true } } } } },
+      });
+      return { ...updated, addressNotices };
+    });
 
     this.logger.log(
       `UYAP sorgu sonucu kaydedildi: ${query.queryCode} - ${dto.status} (${dto.addresses?.length || 0} adres)`
     );
 
-    return { ...updated, addressNotices };
+    return recorded;
   }
 
   /**
@@ -199,6 +200,15 @@ export class UyapQueryService {
     addresses: AddressFromQueryDto[]
   ) {
     const query = await this.prisma.uyapQuery.findFirst({
+      where: { id: queryId, tenantId },
+      select: { caseDebtor: { select: { debtorId: true } } },
+    });
+    if (!query) throw new NotFoundException('Sorgu bulunamadı');
+    return inResponseTransaction(this.prisma, query.caseDebtor.debtorId, (tx) => this.writeQueryAddresses(tx, tenantId, queryId, addresses));
+  }
+
+  private async writeQueryAddresses(tx: Prisma.TransactionClient, tenantId: string, queryId: string, addresses: AddressFromQueryDto[]) {
+    const query = await tx.uyapQuery.findFirst({
       where: { id: queryId, tenantId },
       include: {
         caseDebtor: {
@@ -226,7 +236,7 @@ export class UyapQueryService {
 
     for (const addr of addresses) {
       // Idempotent: aynı metinli satır varsa yenisi açılmaz. Yalnız borçlunun kendi adresini bildiren yanıt doğrular.
-      const { address, recorded, notice } = await recordInstitutionAddress(this.prisma, {
+      const { address, recorded, notice } = await recordInstitutionAddress(tx, {
         tenantId,
         debtorId,
         fullText: addr.fullAddress,
@@ -248,11 +258,10 @@ export class UyapQueryService {
       recordedAddresses.push(address);
     }
 
-    // Sorguyu güncelle
-    await this.prisma.uyapQuery.update({
-      where: { id: queryId },
-      data: { addressesFound: recordedAddresses.length },
-    });
+    // Yanıttaki adres sayısı; aynı adreslerin yeniden işlenmesi sayıyı düşürmez (R03D-09).
+    if (addresses.length > query.addressesFound) {
+      await tx.uyapQuery.update({ where: { id: queryId }, data: { addressesFound: addresses.length } });
+    }
 
     this.logger.log(`${recordedAddresses.length} adres kurum yanıtıyla kaydedildi (UYAP ${query.queryCode})`);
 
@@ -273,11 +282,13 @@ export class UyapQueryService {
         requestedByUser: { select: { name: true, surname: true } },
         caseDebtor: { select: { lifecycleStatus: true, debtor: { select: { type: true } } } },
       },
-      orderBy: { requestedAt: 'desc' },
+      orderBy: LATEST_FIRST,
     });
 
     return queries.map((query: any) => ({
       ...query,
+      // Türün son sorgusu sonuçlandıysa yenilenebilir (createQuery ile aynı kural)
+      canRenew: query.status !== 'PENDING' && queries.find((q) => q.queryType === query.queryType) === query,
       caseDebtorLifecycleStatus: query.caseDebtor?.lifecycleStatus,
       caseDebtorLifecycleLabel: query.caseDebtor?.lifecycleStatus,
       addressNotice: responseSubjectNotice(uyapResponseSubject(query.queryType, query.caseDebtor?.debtor?.type)),

@@ -4955,6 +4955,8 @@ export interface ClientInfoRequestDTO {
 export interface CreateUyapQueryDTO {
   caseDebtorId: string;
   queryType: UyapQueryType;
+  /** Bilinçli yenileme: bu türün sonuçlanmış son sorgusu */
+  renewsQueryId?: string;
   notes?: string;
 }
 
@@ -4978,6 +4980,10 @@ export interface UyapQueryDTO {
   /** Sorgu borçlunun kendi adresini bildirmiyorsa yanıt penceresinde gösterilen uyarı */
   addressNotice?: string;
   addressesFound: number;
+  /** Yenilediği önceki sorgu */
+  renewsQueryId?: string | null;
+  /** Türün son sorgusu sonuçlandı: açık istekle yenilenebilir */
+  canRenew?: boolean;
   requestedByUser?: { name: string; surname: string };
   caseDebtor?: {
     debtor: { id: string; name: string };

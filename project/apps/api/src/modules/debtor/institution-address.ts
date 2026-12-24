@@ -1,4 +1,5 @@
 import { AddressSource, DebtorAddress, Prisma } from "@prisma/client";
+import type { PrismaService } from "@/prisma/prisma.service";
 import { computeAddressHash, findOrCreateDebtorAddress, foldField } from "@/common/address-hash.util";
 
 import { recordAddressHistory } from "./address-edit";
@@ -35,6 +36,27 @@ const noticeMessage = (code: AddressNoticeCode, about?: string): string =>
     STALE_RESPONSE: "Adres doğrulanmadı: kayıt bu yanıttan sonra değiştirilmiş ya da yanıtın tarihi kayıtlı değil.",
     INCOMPLETE_RESPONSE: "Adres doğrulanmadı: yanıtta il ya da ilçe eksik, kayıtlı adreste dolu.",
   })[code];
+
+const RESPONSE_ATTEMPTS = 3;
+
+/**
+ * Kurum yanıtının durumu ile bildirdiği adresler tek işlemde yazılır (FINAL R04, R03D-10): biri yazılamazsa hiçbiri kalmaz. Aynı
+ * borçlunun yanıtları sıraya girer. Bu sırayı beklemeyen elle ekleme aynı adresi tam bu arada açarsa işlem baştan çalışır.
+ */
+export async function inResponseTransaction<T>(prisma: PrismaService, debtorId: string, run: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Debtor" WHERE "id" = ${debtorId} FOR NO KEY UPDATE`;
+        return run(tx);
+      });
+    } catch (e: any) {
+      // Tekillik çakışması işlemi düşürür; ardından gelen sorgu 25P02 ("transaction is aborted") ile döner.
+      const collided = e?.code === "P2002" || /25P02|transaction is aborted/.test(String(e?.message));
+      if (!collided || attempt === RESPONSE_ATTEMPTS) throw e;
+    }
+  }
+}
 
 /** Yanıtta ili gelmeyen adresin il değeri. */
 export const UNKNOWN_CITY = "Bilinmiyor";

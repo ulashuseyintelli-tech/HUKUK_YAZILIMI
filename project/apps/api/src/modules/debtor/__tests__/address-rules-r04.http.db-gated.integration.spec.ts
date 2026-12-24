@@ -469,4 +469,125 @@ describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık
       expect(await outputs(d)).toEqual(["Sentetik Seçilen Sk. 1", "Sentetik Seçilen Sk. 1", false]);
     });
   });
+
+  describe("ADR-2 — tamamlanmış sorgu bilinçli yenilenir", () => {
+    const create = (caseDebtorId: string, extra: object = {}) => post("/address-discovery/uyap-query", { caseDebtorId, queryType: "NUFUS_ADRES", ...extra });
+    const queries = (caseDebtorId: string) => db.uyapQuery.findMany({ where: { caseDebtorId }, orderBy: { requestedAt: "asc" } });
+
+    it("yalnız açık istekle: yeni kayıt açılır, eskisine bağlanır, eski kayıt değişmez", async () => {
+      const d = await debtor();
+      const first = await uyapQuery(d.link);
+      await answer(first, { status: "COMPLETED", addresses: [{ fullAddress: "Sentetik Yenileme Sk. 1", city: "Ankara" }] });
+      const [old] = await queries(d.link);
+      const blind = await create(d.link);
+      expect([blind.status, blind.body.message]).toEqual([400, expect.stringContaining("yenile")]);
+      const renewed = await create(d.link, { renewsQueryId: first });
+      expect([renewed.status, renewed.body.status, renewed.body.renewsQueryId]).toEqual([201, "PENDING", first]);
+      expect((await queries(d.link))[0]).toEqual(old);
+      expect(await rows(d.id)).toHaveLength(1);
+    });
+
+    it("eşzamanlı on istek tek kayıt açar: ilk sorguda ve yenilemede", async () => {
+      const d = await debtor();
+      const race = async (extra: object = {}) => (await Promise.all(Array.from({ length: 10 }, () => create(d.link, extra)))).map((r) => r.status).filter((s) => s === 201).length;
+      expect([await race(), (await queries(d.link)).length]).toEqual([1, 1]);
+      const [{ id }] = await queries(d.link);
+      await answer(id, { status: "COMPLETED" });
+      expect([await race({ renewsQueryId: id }), (await queries(d.link)).length]).toEqual([1, 2]);
+    });
+
+    it("sonucu gelmemiş sorgu varken yenilenmez; başarısız yenileme zinciri koparmaz, kendiliğinden yeni sorgu açılmaz", async () => {
+      const d = await debtor();
+      const first = await uyapQuery(d.link);
+      await answer(first, { status: "COMPLETED" });
+      const second = (await create(d.link, { renewsQueryId: first })).body.id;
+      expect((await create(d.link, { renewsQueryId: first })).status).toBe(400);
+      await answer(second, { status: "FAILED", errorMessage: "Sentetik" });
+      expect((await queries(d.link)).length).toBe(2);
+      expect((await create(d.link, { renewsQueryId: first })).status).toBe(409);
+      expect((await create(d.link)).status).toBe(400);
+      const third = await create(d.link, { renewsQueryId: second });
+      expect([third.status, third.body.renewsQueryId]).toEqual([201, second]);
+    });
+
+    it("başka borçlunun, başka türün, başka büronun ya da olmayan sorgu yenileme dayanağı olamaz", async () => {
+      const [d, other] = [await debtor(), await debtor()];
+      await uyapQuery(d.link, "NUFUS_ADRES", "COMPLETED");
+      const foreign = await uyapQuery(d.link, "NUFUS_ADRES", "COMPLETED");
+      await db.uyapQuery.update({ where: { id: foreign }, data: { tenantId: w.tB } });
+      for (const renewsQueryId of [await uyapQuery(other.link, "NUFUS_ADRES", "COMPLETED"), await uyapQuery(d.link, "GSM", "COMPLETED"), foreign, "yok"]) {
+        expect((await create(d.link, { renewsQueryId })).status).toBe(409);
+      }
+      expect(await db.uyapQuery.count({ where: { caseDebtorId: d.link, status: "PENDING" } })).toBe(0);
+    });
+
+    it("liste hangi sorgunun yenilenebileceğini söyler", async () => {
+      const d = await debtor();
+      const first = await uyapQuery(d.link);
+      const renewable = async () => (await get(`/address-discovery/uyap-query/debtor/${d.link}`)).body.map((q: any) => [q.id, q.canRenew]);
+      expect(await renewable()).toEqual([[first, false]]);
+      await answer(first, { status: "COMPLETED" });
+      expect(await renewable()).toEqual([[first, true]]);
+      const second = (await create(d.link, { renewsQueryId: first })).body.id;
+      expect(await renewable()).toEqual([[second, false], [first, false]]);
+      await answer(second, { status: "NO_RESULT" });
+      expect(await renewable()).toEqual([[second, true], [first, false]]);
+    });
+  });
+
+  describe("R03D-09 / R03D-10 — yanıt ve adresleri tek işlemdir", () => {
+    const COMPLETED = { status: "COMPLETED", addresses: [{ fullAddress: "Sentetik Yanıt Sk. 1", city: "Ankara" }, { fullAddress: "Sentetik Yanıt Sk. 2", city: "Ankara" }] };
+    const LETTER = { addresses: COMPLETED.addresses };
+    /** İkinci adresin yazımı veritabanında reddedilir. */
+    const refused = async (debtorId: string, run: () => Promise<void>) => {
+      const name = `r04_adres_${debtorId.replace(/\W/g, "")}`;
+      await db.$executeRawUnsafe(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW."debtorId" = '${debtorId}' AND NEW."street" LIKE '%Yanıt Sk. 2' THEN RAISE EXCEPTION 'sentetik ret'; END IF; RETURN NEW; END $$`);
+      await db.$executeRawUnsafe(`CREATE TRIGGER ${name} BEFORE INSERT ON "DebtorAddress" FOR EACH ROW EXECUTE FUNCTION ${name}()`);
+      try { await run(); } finally {
+        await db.$executeRawUnsafe(`DROP TRIGGER ${name} ON "DebtorAddress"`);
+        await db.$executeRawUnsafe(`DROP FUNCTION ${name}()`);
+      }
+    };
+
+    it("adres sayısı yanıttaki adres sayısıdır; aynı adresler yeniden işlenince 0'a düşmez, satır çoğalmaz", async () => {
+      const d = await debtor();
+      const id = await uyapQuery(d.link);
+      expect((await answer(id, COMPLETED)).body.addressesFound).toBe(2);
+      expect((await post(`/address-discovery/uyap-query/${id}/process-addresses`, { addresses: COMPLETED.addresses })).status).toBe(201);
+      expect([(await db.uyapQuery.findUniqueOrThrow({ where: { id } })).addressesFound, (await rows(d.id)).length]).toEqual([2, 2]);
+    });
+
+    it.each(["UYAP", "kurum yazısı"])("%s: adres yazılamazsa ne durum ne öteki adres kalır; sonra yeniden kaydedilebilir", async (kind) => {
+      const d = await debtor();
+      const id = kind === "UYAP" ? await uyapQuery(d.link) : await letter(d.link, "NUFUS", "ADRES_SORGU");
+      const send = () => (kind === "UYAP" ? answer(id, COMPLETED) : respondLetter(id, LETTER));
+      const state = async () => (kind === "UYAP" ? db.uyapQuery.findUniqueOrThrow({ where: { id } }) : db.institutionLetter.findUniqueOrThrow({ where: { id } }));
+      const before = await state();
+      await refused(d.id, async () => { expect((await send()).status).toBe(500); });
+      expect([await state(), await rows(d.id)]).toEqual([before, []]);
+      expect([(await send()).status, (await rows(d.id)).length, (await state()).addressesFound]).toEqual([200, 2, 2]);
+    });
+
+    it.each(["UYAP", "kurum yazısı"])("%s: eşzamanlı iki yanıttan biri kaydedilir", async (kind) => {
+      const d = await debtor();
+      const id = kind === "UYAP" ? await uyapQuery(d.link) : await letter(d.link, "NUFUS", "ADRES_SORGU");
+      const send = (no: number) => {
+        const addresses = [{ fullAddress: `Sentetik Yarış Sk. ${no}`, city: "Ankara" }];
+        return kind === "UYAP" ? answer(id, { status: "COMPLETED", addresses }) : respondLetter(id, { addresses });
+      };
+      const statuses = (await Promise.all([1, 2, 3, 4].map(send))).map((r) => r.status).sort();
+      expect([statuses, (await rows(d.id)).length]).toEqual([[200, 400, 400, 400], 1]);
+    });
+
+    it("aynı borçluya aynı adresi bildiren eşzamanlı sorgu, yazı ve elle ekleme tek satırda birleşir", async () => {
+      const d = await debtor();
+      const addresses = [{ fullAddress: "Sentetik Ortak Sk. 1", city: "Ankara" }];
+      const [q, l] = [await uyapQuery(d.link), await letter(d.link, "NUFUS", "ADRES_SORGU")];
+      const results = await Promise.all([
+        answer(q, { status: "COMPLETED", addresses }), respondLetter(l, { addresses }),
+        ...Array.from({ length: 4 }, () => post(`/debtors/${d.id}/addresses`, { addressType: "TEBLIGAT", street: "Sentetik Ortak Sk. 1", city: "Ankara" })),
+      ]);
+      expect([results.map((r) => r.status), (await rows(d.id)).length]).toEqual([[200, 200, 201, 201, 201, 201], 1]);
+    });
+  });
 });

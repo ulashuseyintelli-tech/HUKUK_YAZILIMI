@@ -75,6 +75,12 @@ function makeAssetQueryService(guard = activeGuard()) {
   return { service: new AssetQueryService(prisma as any, guard as any), prisma, guard };
 }
 
+/** İşlem, aynı sahte istemciyle çalışır. */
+function withTransaction<T extends object>(tables: T) {
+  const prisma = { ...tables, $queryRaw: jest.fn().mockResolvedValue([]), $transaction: (run: (tx: unknown) => unknown) => run(prisma) };
+  return prisma as T;
+}
+
 function makeUyapQueryService(guard = activeGuard()) {
   const caseDebtor = {
     id: caseDebtorId,
@@ -84,7 +90,7 @@ function makeUyapQueryService(guard = activeGuard()) {
   };
   // Yazılan durum sonraki okumada görünür: adres yalnız COMPLETED sorgudan işlenir (2-C, Y-30).
   let status = "PENDING";
-  const prisma = {
+  const prisma = withTransaction({
     caseDebtor: { findFirst: jest.fn().mockResolvedValue(caseDebtor) },
     uyapQuery: {
       findFirst: jest.fn().mockImplementation(({ where }: any) => {
@@ -101,17 +107,18 @@ function makeUyapQueryService(guard = activeGuard()) {
       create: jest.fn().mockImplementation(({ data }: any) =>
         Promise.resolve({ id: "uyap-query-1", ...data, caseDebtor })
       ),
-      update: jest.fn().mockImplementation(({ data }: any) => {
-        status = data.status ?? status;
-        return Promise.resolve({ id: "uyap-query-1", ...data });
+      updateMany: jest.fn().mockImplementation(({ data }: any) => {
+        status = data.status;
+        return Promise.resolve({ count: 1 });
       }),
+      findUniqueOrThrow: jest.fn().mockResolvedValue({ id: "uyap-query-1" }),
     },
-  };
+  });
   return { service: new UyapQueryService(prisma as any, guard as any), prisma, guard };
 }
 
 function makeInstitutionLetterService(guard = activeGuard()) {
-  const prisma = {
+  const prisma = withTransaction({
     caseDebtor: {
       findFirst: jest.fn().mockResolvedValue({
         id: caseDebtorId,
@@ -138,8 +145,10 @@ function makeInstitutionLetterService(guard = activeGuard()) {
       update: jest.fn().mockImplementation(({ data }: any) =>
         Promise.resolve({ id: "letter-1", ...data })
       ),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUniqueOrThrow: jest.fn().mockResolvedValue({ id: "letter-1" }),
     },
-  };
+  });
   return { service: new InstitutionLetterService(prisma as any, guard as any), prisma, guard };
 }
 
@@ -370,7 +379,7 @@ describe("PR-L6d operational create passive guards", () => {
     } as any);
     await uyap.service.processQueryAddresses(tenantId, "uyap-query-1", []);
     expect(uyap.guard.assertActiveByCaseDebtorId).not.toHaveBeenCalled();
-    expect(uyap.prisma.uyapQuery.update).toHaveBeenCalledTimes(2);
+    expect(uyap.prisma.uyapQuery.updateMany).toHaveBeenCalledTimes(1);
 
     const institution = makeInstitutionLetterService();
     await institution.service.markAsResponded(tenantId, "letter-1", {
@@ -379,7 +388,8 @@ describe("PR-L6d operational create passive guards", () => {
     } as any);
     await institution.service.markAsNoResponse(tenantId, "letter-1");
     expect(institution.guard.assertActiveByCaseDebtorId).not.toHaveBeenCalled();
-    expect(institution.prisma.institutionLetter.update).toHaveBeenCalledTimes(2);
+    expect(institution.prisma.institutionLetter.updateMany).toHaveBeenCalledTimes(1); // yanıt
+    expect(institution.prisma.institutionLetter.update).toHaveBeenCalledTimes(1); // yanıt yok
 
     const thirdParty = makeThirdPartyService();
     await thirdParty.service.recordResponse(tenantId, "third-party-1", {
