@@ -9,6 +9,7 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { CaseService } from '../case.service';
 import { kambiyoSubFormsConflictingWith } from '../case-classification-consistency';
+import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 const TAKIP = { 'tt-cek': 'KAMBIYO_CEK', 'tt-senet': 'KAMBIYO_SENET', 'tt-ilamsiz': 'ILAMSIZ_GENEL' } as Record<string, string>;
 
@@ -20,11 +21,11 @@ function setup(existing: Record<string, unknown> = {}) {
   const caseFindFirst = jest.fn(async () => ({ id: 'case-1', fileNumber: 'F-1', subType: 'FORM_10_CEK' }));
   (service as any).findOne = jest.fn(async () => ({ id: 'case-1', tenantId: 'tenant-1', fileNumber: 'F-1', ...existing }));
   (service as any).auditService = { log: jest.fn(async () => undefined) };
-  (service as any).prisma = {
+  (service as any).prisma = withCaseOrderTransaction({
     court: { findFirst: jest.fn(async () => ({ id: 'crt-1' })) },
     lookupTakipTuru: { findFirst: jest.fn(async ({ where }: any) => (TAKIP[where.id] ? { code: TAKIP[where.id] } : null)) },
     case: { update: caseUpdate, updateMany: caseUpdateMany, findFirst: caseFindFirst },
-  };
+  });
   return { service, caseUpdate, caseUpdateMany, caseFindFirst };
 }
 
@@ -79,14 +80,14 @@ describe('POST /cases/batch-update — takip türü değişikliği hedef dosyala
     const service = new CaseService(stub, stub, stub, stub, stub, stub, stub, stub, stub, stub);
     const findMany = jest.fn(async () => conflicts);
     const updateMany = jest.fn(async () => ({ count: written }));
-    const tx = { case: { count: jest.fn(async () => expected), updateMany } };
+    const tx = withCaseOrderTransaction({ case: { count: jest.fn(async () => expected), updateMany } });
     (service as any).validateLookupIds = jest.fn(async () => undefined);
     (service as any).auditService = { log: jest.fn(async () => undefined) };
-    (service as any).prisma = {
+    (service as any).prisma = withCaseOrderTransaction({
       lookupTakipTuru: { findFirst: jest.fn(async ({ where }: any) => ({ code: TAKIP[where.id] })) },
       case: { findMany, updateMany },
-      $transaction: jest.fn(async (fn: any) => fn(tx)),
-    };
+      $transaction: jest.fn(async (work: any) => (typeof work === 'function' ? work(tx) : Promise.all(work))),
+    });
     return { service, findMany, updateMany, tx };
   }
 

@@ -1,0 +1,64 @@
+import { apiClient } from './client';
+
+/** FINAL R04 K2-A — avans hareketinin müvekkili: elle yazım, sahip durumu ve belgeli atama. Kuralı sunucu uygular. */
+export type AdvanceMovementKind = 'credit' | 'debit' | 'expense-actual';
+export type LedgerOwnerState = 'DERIVED' | 'RECORDED' | 'UNDETERMINED' | 'SOURCE_UNVERIFIED';
+
+export interface LedgerOwnerRecord {
+  id: string;
+  clientId: string;
+  basis: 'SOLE_CLIENT' | 'SELECTED' | 'DOCUMENTED';
+  version: number;
+  reason: string | null;
+  documentRef: string | null;
+  createdAt: string;
+}
+export interface AdvanceMovement {
+  id: string;
+  type: string;
+  entryKind: string | null;
+  amount: string;
+  currency: string;
+  description: string | null;
+  createdAt: string;
+  state: LedgerOwnerState;
+  clientId: string | null;
+  assignable: boolean;
+  /** En yeni kayıt başta. */
+  history: LedgerOwnerRecord[];
+}
+export interface AdvanceOwnership {
+  caseId: string;
+  selectionRequired: boolean;
+  /** Sunucu kararı: bu kullanıcı hareket ekleyebilir / müvekkil belirleyebilir. */
+  canWrite: boolean;
+  /** `linked`: bugün dosyaya bağlı; yalnız bunlar seçilebilir. */
+  clients: { id: string; name: string; linked: boolean }[];
+  rows: AdvanceMovement[];
+}
+
+const base = (caseId: string) => `/cases/${encodeURIComponent(caseId)}/balance`;
+
+export const caseBalanceOwnerApi = {
+  async get(caseId: string): Promise<AdvanceOwnership> {
+    return (await apiClient.get<AdvanceOwnership>(`${base(caseId)}/ownership`)).data;
+  },
+  async assign(caseId: string, ledgerId: string, input: { clientId: string; reason: string; documentRef: string; supersedesId?: string }) {
+    return (await apiClient.post<{ id: string; clientId: string; version: number }>(`${base(caseId)}/ledger/${encodeURIComponent(ledgerId)}/owner`, input)).data;
+  },
+  /** Aynı anahtar + aynı içerik tek kayıttır; gerçekleşen masrafta anahtar gövdede (`postingKey`), ötekilerde başlıktadır. */
+  async write(
+    caseId: string,
+    kind: AdvanceMovementKind,
+    input: { amount: number; currency: string; description?: string; clientId?: string },
+    key: string,
+  ): Promise<{ ledgerId: string }> {
+    // `apiClient.post` başlık taşımaz; anahtar başlığı için `request` kullanılır.
+    return apiClient.request<{ ledgerId: string }>(`${base(caseId)}/${kind}`, {
+      method: 'POST',
+      ...(kind === 'expense-actual'
+        ? { body: JSON.stringify({ ...input, postingKey: key }) }
+        : { headers: { 'Idempotency-Key': key }, body: JSON.stringify({ ...input, source: 'manual' }) }),
+    });
+  },
+};

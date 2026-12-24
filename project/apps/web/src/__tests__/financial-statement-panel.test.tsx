@@ -143,7 +143,7 @@ describe('FinancialStatementPanel (ACCT-5B)', () => {
   it('"Müvekkil Ekstresi"nden ayrıştıran uyarı metni gösterilir', async () => {
     renderPanel();
     expect(screen.getByText(/Müvekkil Ekstresi/)).toBeInTheDocument();
-    expect(screen.getByText(/\(snapshot\) ALMAZ/)).toBeInTheDocument();
+    expect(screen.getByText(/dönem kaydı olarak saklanmaz/)).toBeInTheDocument();
   });
 
   it('tarih değişince yeni from/to ile refetch edilir', async () => {

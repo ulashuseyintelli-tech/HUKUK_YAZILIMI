@@ -310,6 +310,12 @@ src/modules/client-statement/__tests__/client-statement-f07-cancelled-and-no-rec
 #   Y-55: kesinlesmis masraf odemesi ters kaydi ekstrede ve caride kendi tarihinde ayri satir; devir donemine gore duser; iki para
 #     birimi; ekstre kapanisi = cari bakiye; onceki ekstre degismez.
 src/modules/client-statement/__tests__/client-statement-expense-payment-reversal.http.db-gated.integration.spec.ts
+#   FINAL R04 K1-B / K2-A / K3-A / K4-A: cok muvekkilli dosyada avans yazimi muvekkil ister; belgeli sahip atamasi; ortak dosyada
+#     toplam faiz yok; etkilenen eski ekstreler; avans mahsubunda alacakli. Ilk yazilan 24 testin 24'u duzeltmesiz kodla DUSER (RED kanitlandi).
+src/modules/client-statement/__tests__/balance-ledger-owner.http.db-gated.integration.spec.ts
+#   FINAL R04 K1-B / K3-A (2. tur): ortak dosya toplam faizini tasiyan ekstre — liste dosyayi numarayla degil kalici kimlikle bulur;
+#     aylik teslim, bekleyen donem, tekrar ve yeniden acma boyle bir belgeyi gondermez (yeni surum ya da insana tek gorev).
+src/modules/client-statement/__tests__/client-statement-shared-interest-renewal.http.db-gated.integration.spec.ts
 #   Y-77 / 18-A: ortak alacakli dosyasinda muvekkile ozel ekstre — odeme, ters kayit, mahsup, avans ve devir yalniz sahibinde;
 #     sahibi belirsiz hareket 409 ile durdurur (kayit yazilmaz); para birimi kapisi ayni aidiyetle; tek muvekkilli dosya degismez.
 #     Duzeltmesiz kodla 20 testin 17'si DUSER (RED kanitlandi).
@@ -380,6 +386,8 @@ src/common/__tests__/w3-f03-scheduler-timezone-runtime.db-gated.integration.spec
 #   K-EK-12 / Y-10: kisitli profil GERCEK AppModule + HTTP + belgeli haklarla kurulmus gercek PostgreSQL rolu ile;
 #   izin matrisinin her satiri calisir, oteki butun yazma uclari 403, rolun reddi (42501) 403 F03_ROLE_DENIED.
 src/common/__tests__/f03-restricted-role.http.db-gated.integration.spec.ts
+#   Karar 5: kisitli rolde dosyaya bagli gorev acma / durum degistirme ile dosya degisikliginin sirasi, iki yonde.
+src/modules/task/__tests__/task-case-order-f03-restricted-role.http.db-gated.integration.spec.ts
 #   Y-38: kisitli rolle masraf gorunumu 200; okunamayan gonderim / geri alma bilgisi acik alanla.
 src/modules/expense-request/__tests__/expense-view-f03-restricted-role.http.db-gated.integration.spec.ts
 #   K-EK-13: scripts/f03-guard-v1.sql gercek PostgreSQL'de; kurulan islev F03 paketindekiyle ayni, eksikse acilis reddi.

@@ -59,6 +59,17 @@ describe('E2 set UI and canonical client context', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Belge seti oluştur' }));
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Belge seti kaydedildi; PDF seti hazır değil. Gönderim yapılmadı.'));
   });
+  it('boş dönem reddinde sunucunun nedeni görünür; makine kodu ya da nedensiz 400 genel metne düşer', async () => {
+    const reason = 'Bu dönemde bu müvekkile ait hareket ya da devir yok; seti geçersiz kılın.';
+    const refuse = (body: object) => Object.assign(new Error('x'), { status: 400, body });
+    api.list.mockResolvedValue([fixture]);
+    api.supersede.mockRejectedValueOnce(refuse({ code: 'E2_EMPTY_PERIOD', message: reason })).mockRejectedValueOnce(refuse({ message: 'E2_MONTH_REQUIRED' }));
+    mount(); const button = await screen.findByRole('button', { name: 'Seti yenile' });
+    fireEvent.click(button); await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(reason));
+    fireEvent.click(button); await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('İşlem tamamlanamadı.'));
+    api.create.mockRejectedValueOnce(refuse({ code: 'E2_EMPTY_PERIOD', message: reason }));
+    fireEvent.click(screen.getByRole('button', { name: 'Belge seti oluştur' })); await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(reason));
+  });
   it('read denial is a visible error, not an empty list', async () => {
     api.list.mockRejectedValue(Object.assign(new Error('denied'), { status: 403 })); mount();
     await screen.findByRole('alert'); expect(screen.queryByText('Henüz belge seti yok.')).not.toBeInTheDocument();
@@ -108,6 +119,40 @@ describe('E2 set UI and canonical client context', () => {
     mount(); fireEvent.click(await screen.findByRole('button', { name: 'Kayıtlı aylık teslimi uzlaştır / tekrar dene' }));
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(text));
     expect(screen.getByRole('status')).not.toHaveTextContent('yeniden açıp gönderin');
+  });
+
+  it('ortak dosyanın toplam faizini taşıyan set gönderilmeyince nedeni yazar; yenilemenin reddedileceğini gizlemez', async () => {
+    api.list.mockResolvedValue([{ ...fixture, deliveries: [{ status: 'FAILED', attempts: 1, nextRetryAt: null, sentAt: null }] }]);
+    const target = { outcome: 'RECONCILIATION_REQUIRED', reason: 'statement-renewal-required' };
+    api.retry.mockResolvedValue({ enabled: true, target }); api.reopen.mockResolvedValue({ enabled: true, target });
+    mount(); fireEvent.click(await screen.findByRole('button', { name: 'Kayıtlı aylık teslimi uzlaştır / tekrar dene' }));
+    const text = /Bu işlemde e-posta gönderilmedi: .*birden çok müvekkilli bir dosyanın toplam faizini.*yenilenemez/;
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(text));
+    fireEvent.click(await screen.findByRole('button', { name: 'Kapanan teslimi yeniden aç ve gönder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Göndermeyi onayla' }));
+    await waitFor(() => expect(api.reopen).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(text));
+    expect(screen.getByRole('status')).not.toHaveTextContent(/ulaşmış olabilir|sonucu doğrulandı/);
+  });
+
+  it('hiç denenmemiş (bekletilen) sette aynı neden, setin yenilenebileceğini söyler', async () => {
+    api.list.mockResolvedValue([{ ...fixture, deliveries: [{ status: 'FAILED', attempts: 0, nextRetryAt: null, sentAt: null }] }]);
+    const target = { outcome: 'RECONCILIATION_REQUIRED', reason: 'statement-renewal-required' };
+    api.retry.mockResolvedValue({ enabled: true, target }); api.reopen.mockResolvedValue({ enabled: true, target });
+    mount(); fireEvent.click(await screen.findByRole('button', { name: 'Kayıtlı aylık teslimi uzlaştır / tekrar dene' }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/e-posta gönderilmedi: .*hiç denenmediği için.*yenileyin/));
+    expect(screen.getByRole('status')).not.toHaveTextContent('yenilenemez');
+    fireEvent.click(screen.getByRole('button', { name: 'Kapanan teslimi yeniden aç ve gönder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Göndermeyi onayla' }));
+    await waitFor(() => expect(api.reopen).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/hiç denenmediği için.*yenileyin/));
+  });
+
+  it('gönderimi denenmiş set yenilenmek ya da geçersiz kılınmak istenince nedeni yazar', async () => {
+    api.list.mockResolvedValue([{ ...fixture, deliveries: [{ status: 'FAILED', attempts: 1, nextRetryAt: null, sentAt: null }] }]);
+    api.supersede.mockRejectedValue(Object.assign(new Error('x'), { status: 409, body: { message: 'E2_DELIVERY_BOUND_SET' } }));
+    mount(); fireEvent.click(await screen.findByRole('button', { name: 'Seti yenile' }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/gönderimi daha önce denenmiş/));
   });
 
   describe('F07 K14 — kapanan dövizli aylık teslimi yetkili yeniden açar', () => {

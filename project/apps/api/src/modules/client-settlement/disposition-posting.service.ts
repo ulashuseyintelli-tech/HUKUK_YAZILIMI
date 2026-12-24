@@ -62,6 +62,11 @@ function reimbursementRejection(code: ExpenseReimbursementErrorCode, message: st
   return new BadRequestException({ statusCode: 400, error: 'Bad Request', code, message });
 }
 
+/** K4-A — avans mahsubunun alacaklısı belli olmalı. Callers: resolveLines (öneri), post() (karardan önce onaylanmış satır). */
+function offsetCreditorRejection(kind: 'REQUIRED' | 'MISMATCH', message: string): BadRequestException {
+  return new BadRequestException({ statusCode: 400, error: 'Bad Request', code: `OFFSET_CLIENT_ADVANCE_CREDITOR_${kind}`, message });
+}
+
 /** P4 OfficeApprovalRequest action sözleşmesi (disposition post onayı). */
 const APPROVAL_ACTION_CODE = 'COLLECTION_DISPOSITION_POST';
 const APPROVAL_TARGET_TYPE = 'COLLECTION_DISPOSITION';
@@ -291,6 +296,10 @@ export class DispositionPostingService {
       select: { id: true, type: true, amount: true, expenseRequestId: true, caseClientId: true },
     });
     if (lines.length === 0) throw new BadRequestException('Dağıtım satırı yok');
+    // K4-A: karardan önce alacaklısız onaylanmış mahsup satırı sahibi belirsiz avans doğurmaz (iade satırıyla aynı çıkış yolu).
+    if (lines.some((l) => l.type === CollectionDispositionLineType.OFFSET_CLIENT_ADVANCE && !this.effectiveReimbursementCreditor(disp, l))) {
+      throw offsetCreditorRejection('REQUIRED', 'Çok alacaklı dosyada avans mahsubu satırının alacaklısı seçilmemiş; dağıtım kesinleştirilemez. Onaylanmış dağıtım değiştirilemez: tahsilatın iptal edilip yeniden kaydedilmesi ve dağıtımın alacaklı seçilerek önerilmesi gerekir.');
+    }
     const sum = lines.reduce((acc, l) => acc.plus(new Prisma.Decimal(l.amount)), new Prisma.Decimal(0));
     if (!sum.equals(disp.totalAmount)) {
       throw new BadRequestException(`POSTED dağıtım toplamı (${sum.toString()}) tahsilat tutarına (${disp.totalAmount.toString()}) eşit olmalı`);
@@ -893,10 +902,17 @@ export class DispositionPostingService {
         caseClientId = CLIENT_ATTRIBUTED.has(ln.type)
           ? (disp.caseClientId ?? ln.caseClientId ?? null)
           : (ln.caseClientId ?? null);
+        if (ln.type === CollectionDispositionLineType.OFFSET_CLIENT_ADVANCE && caseClientId && disp.caseClientId && caseClientId !== disp.caseClientId) {
+          throw offsetCreditorRejection('MISMATCH', `Satır ${i}: avans mahsubunun alacaklısı dağıtımın alacaklısından farklı olamaz`);
+        }
       } else {
         caseClientId = ln.caseClientId ?? null;
         if (CLIENT_ATTRIBUTED.has(ln.type) && !caseClientId) {
           throw new BadRequestException(`Satır ${i}: çoklu-alacaklı (CLUSTER) ${ln.type} için caseClientId zorunlu`);
+        }
+        // FINAL R04 K4-A: avans mahsubu hangi müvekkilin avansına yazılacağı bilinmeden önerilemez.
+        if (ln.type === CollectionDispositionLineType.OFFSET_CLIENT_ADVANCE && !caseClientId) {
+          throw offsetCreditorRejection('REQUIRED', `Satır ${i}: çok alacaklı dosyada avans mahsubu için alacaklı seçilmelidir`);
         }
         // FINAL R01 D05-1: alacaklısız büro masraf iadesi satırında müvekkil eşleşmesi sınanamaz (masraf dosyadaki herhangi
         // bir müvekkilin olabilir) → alacaklı zorunlu. Tek alacaklı kapsamında etkin alacaklı dağıtımınkidir; kural orada yok.

@@ -240,7 +240,7 @@ export function ClientActivityTab({ clientId }: ClientActivityTabProps) {
 
   if (loading || resultClientId !== clientId) {
     return (
-      <div className="flex items-center justify-center rounded-lg border bg-gray-50 py-8 text-sm text-gray-500" role="status" aria-label="Aktivite yukleniyor">
+      <div className="flex items-center justify-center rounded-lg border bg-gray-50 py-8 text-sm text-gray-500" role="status" aria-label="Aktivite yükleniyor">
         <Clock className="mr-2 h-4 w-4 animate-spin" />
         Aktivite yükleniyor...
       </div>

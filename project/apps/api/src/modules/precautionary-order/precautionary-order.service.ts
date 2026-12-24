@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { writeCaseInOrder } from '@/common/case-task-order';
 import { ClaimItemWriterRouterService } from '../claim-item/claim-item-writer-router.service';
 
 export interface CreatePrecautionaryOrderDto {
@@ -102,10 +103,10 @@ export class PrecautionaryOrderService {
     });
 
     // Case'de flag'i güncelle
-    await this.prisma.case.update({
+    await writeCaseInOrder(this.prisma, [dto.caseId], this.prisma.case.update({
       where: { id: dto.caseId },
       data: { hasPrecautionaryOrder: true } as any,
-    });
+    }));
 
     this.logger.log(`İhtiyati haciz kararı oluşturuldu: ${order.id}`);
     return order;
@@ -236,10 +237,10 @@ export class PrecautionaryOrderService {
     });
 
     if (remainingOrders === 0) {
-      await this.prisma.case.update({
+      await writeCaseInOrder(this.prisma, [order.caseId], this.prisma.case.update({
         where: { id: order.caseId },
         data: { hasPrecautionaryOrder: false } as any,
-      });
+      }));
     }
 
     return { success: true };

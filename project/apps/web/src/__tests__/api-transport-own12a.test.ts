@@ -136,7 +136,9 @@ describe('OWN-12 A — iki istemcinin tasima davranisi (karakterizasyon)', () =>
 
     const err: any = await (api as any).request('/clients').catch((e: any) => e);
     expect(err).not.toBeInstanceOf(TypeError);
-    expect(err.message).toContain('API sunucusuna bağlanılamıyor');
+    expect(err.message).toContain('Sunucuya bağlanılamıyor');
+    // FINAL-R04: kullanıcıya geliştirici komutu ya da yerel adres yazılmaz.
+    expect(err.message).not.toMatch(/localhost|pnpm|Terminal|API/);
     expect(reported).toHaveLength(1);
     expect(reported[0].endpoint).toContain('web:api');
   });

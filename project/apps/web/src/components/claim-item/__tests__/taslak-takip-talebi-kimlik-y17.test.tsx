@@ -131,3 +131,32 @@ describe("Y-60 — müvekkil listesinden maskeli gelen numara belgeye yazılmaz"
     expect(screen.queryByTestId("taslak-belge-maskeli-kimlik-notu")).toBeNull();
   });
 });
+
+describe("FINAL-R04 — borçlu adresi taslak belgede sessizce boş kalmaz", () => {
+  const adresler = async (debtors: any[]) => {
+    await ciktilar({ creditors: [], debtors });
+    return [api.downloadTakipTalebiWord, api.downloadTakipTalebiPdf, api.downloadTakipTalebiXml].map((fn) =>
+      (vi.mocked(fn).mock.calls[0][0] as any).debtors.map((d: any) => [d.name, d.address, d.city, d.district]));
+  };
+
+  it("adres, il ve ilçe üç çıktıda da yazılır; not görünmez", async () => {
+    const sonuc = await adresler([{ type: "INDIVIDUAL", name: "Borçlu Kişi", address: "Sentetik Sokak 2", city: "Ankara", district: "Çankaya" }]);
+    for (const cikti of sonuc) expect(cikti).toEqual([["Borçlu Kişi", "Sentetik Sokak 2", "Ankara", "Çankaya"]]);
+    expect(screen.queryByTestId("taslak-belge-borclu-notu")).toBeNull();
+  });
+
+  it("kayıtlı adres açılışta gelecekse Word ve PDF bunu yazar, XML'e not yazılmaz; ekran nedeni söyler", async () => {
+    const [word, pdf, xml] = await adresler([{ type: "INDIVIDUAL", name: "Yazılan Ad", address: "", addressNotice: "(Kayıtlı adres dosya açılınca gelir)" }]);
+    expect(word).toEqual([["Yazılan Ad", "(Kayıtlı adres dosya açılınca gelir)", "", ""]]);
+    expect(pdf).toEqual(word);
+    expect(xml).toEqual([["Yazılan Ad", "", "", ""]]);
+    const not = screen.getByTestId("taslak-belge-borclu-notu").textContent!;
+    expect(not).toContain("Yazılan Ad");
+    expect(not).toContain("dosya açılınca kayıttan gelir");
+  });
+
+  it("adresi olmayan borçlu ekranda adıyla söylenir", async () => {
+    await adresler([{ type: "INDIVIDUAL", name: "Adressiz Borçlu" }]);
+    expect(screen.getByTestId("taslak-belge-borclu-notu").textContent).toContain("Adresi olmayan borçlu: Adressiz Borçlu");
+  });
+});

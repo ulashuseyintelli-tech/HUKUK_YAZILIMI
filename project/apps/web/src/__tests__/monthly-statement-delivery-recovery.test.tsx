@@ -49,6 +49,20 @@ describe('CL-R07 monthly delivery operator boundary', () => {
     expect(screen.queryByText('Aylık teslim kaydı yok.')).toBeNull(); expect(screen.queryByText('Sağlayıcı kabulü kaydedildi.')).toBeNull();
   });
 
+  it('ortak dosyanın toplam faizini taşıyan ekstre gönderilmeyince nedeni yazar; "ulaşmış olabilir" demez', async () => {
+    const target = { outcome: 'RECONCILIATION_REQUIRED', reason: 'statement-renewal-required' };
+    mocks.recover.mockResolvedValue({ enabled: true, target }); mocks.reopen.mockResolvedValue({ enabled: true, target });
+    const rows: MonthlyDeliveryRow[] = [row, { ...row, statementId: 'kapali', attempts: 3, state: 'EXHAUSTED', canRecover: false, canReopen: true }];
+    render(<MonthlyStatementDeliveryRecovery rows={rows} onRefresh={async () => {}} />);
+    for (const start of ['Güvenli tekrar', 'Yeniden aç ve gönder']) {
+      fireEvent.click(screen.getByRole('button', { name: start }));
+      if (start !== 'Güvenli tekrar') fireEvent.click(screen.getByRole('button', { name: 'Göndermeyi onayla' }));
+      await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/Bu işlemde e-posta gönderilmedi: .*birden çok müvekkilli bir dosyanın toplam faizini.*yenileyin/));
+      expect(screen.getByRole('status').textContent).not.toMatch(/ulaşmış olabilir|belirsiz/);
+    }
+    expect(mocks.reopen).toHaveBeenCalledTimes(1);
+  });
+
   it('refresh failure preserves the mutation result and cannot silently send again', async () => {
     mocks.recover.mockResolvedValue({ enabled: true, target: { outcome: 'RECONCILIATION_REQUIRED' } });
     render(<MonthlyStatementDeliveryRecovery rows={[row]} onRefresh={async () => { throw new Error('refresh failure'); }} />);

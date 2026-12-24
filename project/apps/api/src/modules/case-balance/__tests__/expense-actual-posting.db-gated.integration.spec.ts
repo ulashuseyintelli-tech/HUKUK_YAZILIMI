@@ -83,7 +83,7 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     await prisma.caseClient.create({ data: { caseId: ambiguousCaseId, clientId: clientB.id } });
     // Avans bakiyesi (iki dosyaya da yüklü kredi)
     for (const cid of [caseId, ambiguousCaseId]) {
-      await service.credit(tenantId, cid, { currency: 'TRY', amount: 100000, source: 'manual', description: 'test avans' }, actorId, undefined, 'seed-'+cid);
+      await service.credit(tenantId, cid, { currency: 'TRY', amount: 100000, source: 'manual', description: 'test avans', clientId }, actorId, undefined, 'seed-'+cid);
     }
   });
 
@@ -251,7 +251,7 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
 
   it('alıcı belirsiz (2 creditor CaseClient) → posting POSTED ama intent/mail YOK (broadcast yasak)', async () => {
     const pk = `amb-${suffix}`;
-    const result = await service.postExpenseActual(tenantId, ambiguousCaseId, { currency: 'TRY', amount: 400, postingKey: pk }, 'user-b05b');
+    const result = await service.postExpenseActual(tenantId, ambiguousCaseId, { currency: 'TRY', amount: 400, postingKey: pk, clientId }, 'user-b05b');
     expect(result.success).toBe(true);
     expect(result.notification).toEqual({ outcome: 'RECIPIENT_SCOPE_AMBIGUOUS' });
     expect(await prisma.balanceLedger.count({ where: { tenantId, postingKey: pk } })).toBe(1); // finansal kayıt POSTED

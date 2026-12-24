@@ -165,7 +165,7 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
   });
 
   it('yetersiz bakiye: ret aynı 400, mevcut tutar yalnız bütün masrafları görene yazılır; hiçbir kayıt yazılmaz', async () => {
-    const plain = { statusCode: 400, error: 'Bad Request', message: 'Yetersiz bakiye. Mevcut: 333 TRY, Gerekli: 9000 TRY' };
+    const plain = { statusCode: 400, error: 'Bad Request', message: 'Yetersiz bakiye. Mevcut: 333,00 TL, Gerekli: 9.000,00 TL' };
     const attempts = (user: string, admin: string) => [
       () => balance(user, 'debit', 9000),
       () => actual(admin, 9000, `yetersiz-${w.suffix}`),
@@ -197,20 +197,20 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
         enter: () => db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { status: 'PAID', paidTotal: 1000 } }),
         open: {
           action: 'OPEN_EXPENSE_MODAL',
-          blockReason: 'Yetersiz bakiye. Gerekli: 700 TL, Mevcut: 333 TL',
-          suggestion: { title: 'Sentetik paket için masraf gerekiyor', description: 'Toplam: 700 TL', packageCode: 'UYAP_PRE' },
+          blockReason: 'Yetersiz bakiye. Gerekli: 700,00 TL, Mevcut: 333,00 TL',
+          suggestion: { title: 'Sentetik paket için masraf gerekiyor', description: 'Toplam: 700,00 TL', packageCode: 'UYAP_PRE' },
         },
         hidden: {
           action: 'OPEN_EXPENSE_MODAL',
           blockReason: `Yetersiz bakiye. ${NOTICE}`,
-          suggestion: { title: 'Sentetik paket için masraf gerekiyor', description: 'Toplam: 700 TL', packageCode: 'UYAP_PRE' },
+          suggestion: { title: 'Sentetik paket için masraf gerekiyor', description: 'Toplam: 700,00 TL', packageCode: 'UYAP_PRE' },
         },
       },
       {
         enter: () => db.caseBalance.update({ where: { caseId: w.caseId }, data: { balance: 811 } }),
         open: {
           action: 'READY', caseStatus: 'READY_FOR_UYAP',
-          suggestion: { title: "UYAP'a gönderime hazır", description: 'Bakiyeniz yeterli (811 TL). Gönderim yapabilirsiniz.', packageCode: 'UYAP_PRE' },
+          suggestion: { title: "UYAP'a gönderime hazır", description: 'Bakiyeniz yeterli (811,00 TL). Gönderim yapabilirsiniz.', packageCode: 'UYAP_PRE' },
         },
         hidden: {
           action: 'READY', caseStatus: 'READY_FOR_UYAP',
@@ -230,7 +230,7 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     await db.balanceLedger.deleteMany({ where: { tenantId: w.tenantId } });
     await db.caseBalance.deleteMany({ where: { caseId: w.caseId } });
     expect(await prepareAll(actors.none)).toEqual(states[1].hidden);
-    expect((await prepareAll(actors.granted)).blockReason).toBe('Yetersiz bakiye. Gerekli: 700 TL, Mevcut: avans kaydı yok');
+    expect((await prepareAll(actors.granted)).blockReason).toBe('Yetersiz bakiye. Gerekli: 700,00 TL, Mevcut: avans kaydı yok');
     expect(await db.uyapRequestLog.count({ where: { caseId: w.caseId } })).toBe(0);
   });
 

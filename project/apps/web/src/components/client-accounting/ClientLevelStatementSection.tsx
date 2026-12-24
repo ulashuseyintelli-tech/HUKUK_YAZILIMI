@@ -94,7 +94,7 @@ export function ClientLevelStatementSection({ clientId, currency, cases, classNa
         }
         subHeader={
           <p className="text-[11px] text-gray-400">
-            Müvekkilin tüm dosyalarındaki müvekkile özgü hareketlerin immutable dönem snapshot'ı. Dosya geneli
+            Müvekkilin tüm dosyalarındaki müvekkile özgü hareketlerin dönem ekstresi; oluşturulduktan sonra içeriği değişmez. Dosya geneli
             (borçlu tahsilatı/avans) tutarlar bu ekstreye <strong>girmez</strong>.
           </p>
         }
@@ -106,7 +106,7 @@ export function ClientLevelStatementSection({ clientId, currency, cases, classNa
           </div>
         ) : statements.length === 0 ? (
           <div className="px-4 py-6 text-center text-sm text-gray-500">
-            Henüz genel ekstre yok. Bir dönem seçip <strong>Genel Ekstre Oluştur</strong> ile immutable snapshot üretebilirsiniz.
+            Henüz genel ekstre yok. Bir dönem seçip <strong>Genel Ekstre Oluştur</strong> ile dönemin ekstresini üretebilirsiniz.
           </div>
         ) : (
           <AccountingTable
@@ -325,7 +325,7 @@ function StatementFormModal({
       : rawError || 'Genel ekstre oluşturulamadı.'
     : null;
 
-  const title = mode === 'supersede' ? 'Genel Ekstreyi Yenile (Supersede)' : 'Genel Ekstre Oluştur';
+  const title = mode === 'supersede' ? 'Genel Ekstreyi Yenile' : 'Genel Ekstre Oluştur';
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" onClick={onClose}>
@@ -380,8 +380,8 @@ function StatementFormModal({
           <div className="flex items-start gap-2 rounded-md bg-amber-50 border border-amber-100 p-2 text-[11px] text-amber-800">
             <Info className="w-4 h-4 mt-0.5 shrink-0" />
             <span>
-              Genel ekstre kesinleşince <strong>değişmez</strong> (immutable). Yalnız müvekkile özgü hareketleri
-              (borç/ödeme/masraf) içerir; dosya geneli tutarlar girmez. Düzeltme için <strong>Yenile</strong> (supersede).
+              Genel ekstre kesinleşince <strong>değişmez</strong>. Yalnız müvekkile özgü hareketleri
+              (borç/ödeme/masraf) içerir; dosya geneli tutarlar girmez. Düzeltme için <strong>Yenile</strong> kullanılır.
             </span>
           </div>
 

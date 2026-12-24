@@ -266,7 +266,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
 
   it('sahibi belirsiz avans dönemi ya da açılışı etkiliyorsa ekstre 409 ile durur; dönem sonrası hareket durdurmaz', async () => {
     await addB();
-    await manualAdvance(1234, '2026-11-10T10:00:00Z');
+    await legacyAdvance(1234, '2026-11-10T10:00:00Z');
     expect(balances(await statement(w.clientId, OCT))).toEqual([0, 5000]); // hareket dönem sonundan sonra
     for (const clientId of [w.clientId, b.clientId]) {
       await expectStopped(clientId, NOV, ['1234', '1.234']); // dönem içi
@@ -333,7 +333,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     };
     const before = await content();
 
-    const advance = await manualAdvance(1234, '2026-10-12T10:00:00Z');
+    const advance = await legacyAdvance(1234, '2026-10-12T10:00:00Z');
     const stopped = await http.post(w.adminId, `/client-statements/${old.id}/supersede`, OCT);
     expect([stopped.status, stopped.body.code]).toEqual([409, OWNER_CODE]);
     expect((await db.clientStatement.findUniqueOrThrow({ where: { id: old.id } })).status).toBe('ACTIVE');
@@ -358,7 +358,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     expect(balances(await statement(b.clientId))).toEqual([0, 200]);
     const stranger = await statement(await mkClient('Ilgisiz'));
     expect([balances(stranger), stranger.lines]).toEqual([[0, 0], []]);
-    await manualAdvance(1234, '2026-10-12T10:00:00Z');
+    await legacyAdvance(1234, '2026-10-12T10:00:00Z');
     expect((await create(w.clientId, NOV)).status).toBe(409);
   });
 
@@ -369,6 +369,9 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
       data: { tenantId: w.tenantId, caseBalanceId: balance.id, type, amount: new Prisma.Decimal(type === 'DEBIT' ? -amount : amount), source, sourceId, createdAt: at(date) },
     })).id;
   };
+
+  /** FINAL R04 K2-A öncesinden kalan, müvekkili kaydedilmemiş elle avans (bugün çok müvekkilli dosyada böyle yazılamaz). */
+  const legacyAdvance = (amount: number, date: string) => ledgerRow('CREDIT', amount, 'manual', null, date);
 
   it('C2 — dosyayla bağı olmayan müvekkile sahipsiz avans yazılmaz: bağ yoksa 409, bağ kurulunca eskisi gibi', async () => {
     await db.expenseRequest.deleteMany({ where: { tenantId: w.tenantId } });
@@ -458,7 +461,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     const other = await mkClient(B_NAME);
     const link = await db.caseClient.create({ data: { caseId: w.caseId, clientId: other, role: 'DIGER' } });
     b = { clientId: other, caseClientId: link.id, requestId: '-' };
-    await manualAdvance(1234, '2026-11-10T10:00:00Z');
+    await legacyAdvance(1234, '2026-11-10T10:00:00Z');
     await expectStopped(w.clientId, NOV, ['1234']);
     expect(balances(await statement(w.clientId, OCT))).toEqual([0, 5000]);
 
@@ -491,7 +494,7 @@ describeDb('Y-77 / 18-A — ortak alacaklı dosyasında müvekkile özel ekstre'
     expect(before[0]).toEqual([0, 5000]);
     await addB();
     await pay(b.requestId, 200, '2026-10-10T10:00:00.000Z');
-    await manualAdvance(1234, '2026-10-12T10:00:00Z');
+    await legacyAdvance(1234, '2026-10-12T10:00:00Z');
     expect(await general()).toEqual(before);
   });
 

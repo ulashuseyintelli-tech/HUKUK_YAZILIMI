@@ -3,6 +3,7 @@ import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { A_CASE_KEYS, ACaseKey, buildScopeApp, CASE_NOT_FOUND, CaseKey, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp, ScopeWorld } from "../../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../../test/test-db-env";
+import { lockCaseStatus } from "../../../case-status/pending-financial-close";
 import { ActionHandlerService } from "../action-handler.service";
 import { EngineRunService } from "../engine-run.service";
 import { ICRABOT_V28_DEV_SURFACE_ENABLED, ICRABOT_V28_EXTERNAL_INGEST_ENABLED, ICRABOT_V28_UNSAFE_MUTATION_ENABLED } from "../outbox.constants";
@@ -415,6 +416,64 @@ describeDb("K-EK-09 — v28 yazma uçları ve dosya kimliksiz okumalar (gerçek 
       expect(res.body.results[4]).toEqual(expect.objectContaining({ success: true, actionId: row.c4.pending, actionType: "send_notification" }));
       expect({ c6: await footprint(w.c.c6), b1: await footprint(w.c.b1) }).toEqual(before);
       expect(before.c6.status).toBe("ACTIVE");
+    });
+
+    it("update_case_status: mali kapanış onayı bekleyen dosyada reddedilir, statü değişmez, ret denetime yazılır ve eylem yeniden denenmez (Y-27)", async () => {
+      const caseId = w.c.c4;
+      const pendingClose = await db.officeApprovalRequest.create({
+        data: { tenantId: w.tA, actionCode: "FINANCIAL_CASE_CLOSE", targetType: "LegalCase", targetRef: caseId, requesterUserId: w.u.link, savedIntent: { status: "HITAM" }, payloadHash: "y27" },
+      });
+      const lifecycle = () => db.caseLifecycle.count({ where: { caseId } });
+      const refusals = () => db.auditLog.findMany({ where: { tenantId: w.tA, entityId: caseId, action: "CASE_STATUS_CHANGE_REFUSED" }, select: { userId: true, decisionResult: true, reasonCode: true, metadata: true } });
+      const before = await lifecycle();
+      try {
+        const close = () => mkAction(w.tA, caseId, { actionType: "update_case_status", payload: { status: "CLOSED" } });
+        const refused = await close();
+        const res = await http.post(w.u.link, "/icrabot/v28/outbox/dispatch-batch", { actionIds: [refused] });
+        expect(res.body.results[0]).toMatchObject({ success: false, deadLettered: true });
+        expect((await footprint(caseId)).status).toBe("ACTIVE");
+        expect([await lifecycle(), await actionStatus(refused)]).toEqual([before, "dead"]);
+        expect(await refusals()).toEqual([
+          { userId: null, decisionResult: "DENY", reasonCode: "CASE_STATUS_LOCKED_BY_PENDING_FINANCIAL_CLOSE", metadata: { approvalRequestId: pendingClose.id, refusedStatus: "CLOSED" } },
+        ]);
+
+        const direct = await http.post(w.u.link, "/icrabot/v28/outbox/execute-direct", { actionType: "update_case_status", payload: { status: "CLOSED" }, caseId });
+        expect([direct.status, direct.body.code, (await footprint(caseId)).status]).toEqual([409, "CASE_STATUS_LOCKED_BY_PENDING_FINANCIAL_CLOSE", "ACTIVE"]);
+
+        // Talep sonuçlanınca yeni eylem bugünkü gibi çalışır.
+        await db.officeApprovalRequest.update({ where: { id: pendingClose.id }, data: { status: "REJECTED", decidedAt: new Date() } });
+        const allowed = await http.post(w.u.link, "/icrabot/v28/outbox/dispatch-batch", { actionIds: [await close()] });
+        expect(allowed.body.results[0]).toMatchObject({ success: true });
+        expect([(await footprint(caseId)).status, await lifecycle()]).toEqual(["CLOSED", before + 1]);
+      } finally {
+        await db.officeApprovalRequest.delete({ where: { id: pendingClose.id } });
+        await db.case.update({ where: { id: caseId }, data: { status: "ACTIVE" } });
+      }
+    });
+
+    it("update_case_status: aynı anda açılan mali kapanış talebini bekler, sonra reddedilir (Y-27 yarışı)", async () => {
+      const caseId = w.c.c4;
+      const action = await mkAction(w.tA, caseId, { actionType: "update_case_status", payload: { status: "CLOSED" } });
+      let settled = false;
+      let res: Promise<request.Response> | undefined;
+      let requestId = "";
+      try {
+        await db.$transaction(async (tx) => {
+          await lockCaseStatus(tx, w.tA, caseId);
+          res = http.post(w.u.link, "/icrabot/v28/outbox/dispatch-batch", { actionIds: [action] }).then((r) => { settled = true; return r; });
+          await new Promise((done) => setTimeout(done, 700));
+          expect(settled).toBe(false);
+          requestId = (await tx.officeApprovalRequest.create({
+            data: { tenantId: w.tA, actionCode: "FINANCIAL_CASE_CLOSE", targetType: "LegalCase", targetRef: caseId, requesterUserId: w.u.link, savedIntent: { status: "HITAM" }, payloadHash: "y27-yaris" },
+          })).id;
+        }, { timeout: 20_000 });
+        expect((await res!).body.results[0]).toMatchObject({ success: false, deadLettered: true });
+        expect((await footprint(caseId)).status).toBe("ACTIVE");
+      } finally {
+        await res;
+        await db.officeApprovalRequest.deleteMany({ where: { id: requestId } });
+        await db.case.update({ where: { id: caseId }, data: { status: "ACTIVE" } });
+      }
     });
 
     it("outbox/process ve process-retryable: ADMIN yalnız gördüğü dosyaların eylemlerini işler; ilişkisiz ADMIN hiçbirini işlemez", async () => {

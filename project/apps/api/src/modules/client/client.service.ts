@@ -1298,7 +1298,7 @@ export class ClientService {
       return {
         enabled: false,
         requiredState: 'DOCUMENT_REQUEST_DISPATCH_CONTRACT_READY',
-        disabledReason: 'Belge talebi bir bildirim dispatch sözleşmesi gerektirir.',
+        disabledReason: 'Belge talebi gönderimi bu ortamda kurulu değil.',
       };
     }
 
@@ -1323,7 +1323,7 @@ export class ClientService {
       return {
         enabled: false,
         requiredState: 'DOCUMENT_REQUEST_TEMPLATE_MISSING',
-        disabledReason: 'Belge talebi aktif V1 e-posta şablonunu gerektirir.',
+        disabledReason: 'Belge talebi için etkin bir e-posta şablonu gerekir.',
       };
     }
 
@@ -1361,7 +1361,7 @@ export class ClientService {
       return {
         enabled: false,
         requiredState: 'NOTIFICATION_DISPATCH_CONTRACT_READY',
-        disabledReason: 'Şablon bildirimi bir bildirim dispatch sözleşmesi gerektirir.',
+        disabledReason: 'Şablon bildirimi gönderimi bu ortamda kurulu değil.',
       };
     }
 
@@ -1386,7 +1386,7 @@ export class ClientService {
       return {
         enabled: false,
         requiredState: 'TEMPLATE_NOTIFICATION_TEMPLATE_MISSING',
-        disabledReason: 'Şablon bildirimi aktif V1 e-posta şablonlarını gerektirir.',
+        disabledReason: 'Şablon bildirimi için etkin bir e-posta şablonu gerekir.',
       };
     }
 

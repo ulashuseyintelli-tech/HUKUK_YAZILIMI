@@ -12,6 +12,7 @@ import type {
   FinancialStatementType,
 } from './accounting-journal-financial-statement.types';
 import { CaseViewScopedBy } from '../case/case-view-scope.guard';
+import { assertKnownFilters } from './journal-report-query';
 
 type QueryValue = string | string[] | undefined;
 
@@ -28,6 +29,7 @@ interface FinancialStatementQuery {
 }
 
 const STATEMENT_TYPES: readonly FinancialStatementType[] = ['CLIENT_CASE_STATEMENT'];
+const FILTERS = ['statementType', 'from', 'to', 'dateBasis', 'currency', 'caseId', 'clientId', 'caseClientId'] as const;
 const DATE_BASIS: readonly FinancialStatementDateBasis[] = ['postedAt'];
 
 @Controller('accounting-journal')
@@ -71,6 +73,8 @@ function buildFinancialStatementRequest(
   tenantId: string,
   query: FinancialStatementQuery,
 ): FinancialStatementReadRequest {
+  // Yanlış yazılan `caseClientId` yok sayılırsa daha geniş kapsamın toplamı, süzülmüş gibi okunur.
+  assertKnownFilters(query, ['tenantId'], FILTERS);
   return {
     tenantId,
     statementType: enumQuery('statementType', query.statementType, STATEMENT_TYPES),

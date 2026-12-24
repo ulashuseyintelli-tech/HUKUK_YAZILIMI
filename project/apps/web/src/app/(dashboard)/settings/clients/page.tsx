@@ -6,6 +6,7 @@ import Link from "next/link";
 import { Plus, X, Search, Building2, User, Landmark, Edit2, Trash2, Loader2, Mail, Send, MessageSquare, Download, Upload, FileSpreadsheet, FileText, FileCheck, AlertTriangle, Clock, CheckCircle, Globe, Users, ChevronUp, ChevronDown, ChevronsUpDown, Wallet, ExternalLink } from "lucide-react";
 import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { clientReadDeniedText } from "@/components/client/client-read-denied";
 import { readClientCreateResult, CLIENT_EXISTING_RETURNED_MESSAGE } from "@/lib/client-create-result";
 import { isPoaDuplicateSuppressed, POA_DUPLICATE_MESSAGE, stripPoaFields, isPoaAuthorizationDenied, poaCreateFailureMessage } from "@/lib/poa-ux";
 import { hasStructuredAddresses } from "@/lib/client-write";
@@ -111,7 +112,7 @@ export default function ClientsSettingsPage() {
       // eklenmedi" (gercekten bos) render'i ile AYNI ekrana dusuyordu.
       if (sequence === clientLoadSequence.current) {
         setClients([]);
-        setClientsLoadError(toActionErrorMessage(e, "Müvekkiller yüklenemedi."));
+        setClientsLoadError(clientReadDeniedText(e, "liste") ?? toActionErrorMessage(e, "Müvekkiller yüklenemedi."));
       }
     }
     finally { if (sequence === clientLoadSequence.current) setLoading(false); }
@@ -148,7 +149,7 @@ export default function ClientsSettingsPage() {
     } catch (e) {
       setEditingClient(null);
       setShowModal(false);
-      setDeepLinkError(toActionErrorMessage(e, "Müvekkil kaydı yüklenemedi."));
+      setDeepLinkError(clientReadDeniedText(e) ?? toActionErrorMessage(e, "Müvekkil kaydı yüklenemedi."));
     }
   };
 

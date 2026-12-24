@@ -72,6 +72,8 @@ export class ManifestAdminAuditService implements IAuditService, OnModuleInit, O
   // Timers
   private flushTimer: NodeJS.Timeout | null = null;
   private healthCheckTimer: NodeJS.Timeout | null = null;
+  /** Kapanış başladı: bundan sonra zamanlayıcı açılmaz (kapanış yazımı ya da süren yazım hata verse de). */
+  private stopped = false;
   
   // File sink
   private fileSink: AuditFileSink;
@@ -102,17 +104,23 @@ export class ManifestAdminAuditService implements IAuditService, OnModuleInit, O
     this.logger.log('[AuditService] Shutting down...');
     
     // 1. Stop timers
+    this.stopped = true;
     this.stopTimers();
     
     // 2. Flush with timeout
+    let deadline: NodeJS.Timeout | undefined;
     try {
       await Promise.race([
         this.flush('shutdown'),
-        this.timeout(this.config.shutdownFlushTimeoutMs),
+        new Promise<never>((_, reject) => {
+          deadline = setTimeout(() => reject(new Error('Timeout')), this.config.shutdownFlushTimeoutMs);
+        }),
       ]);
     } catch (err) {
       this.logger.warn('[AuditService] Shutdown flush timeout or error, dumping to file');
       await this.dumpBufferToFile('shutdown_timeout');
+    } finally {
+      clearTimeout(deadline);
     }
     
     this.logger.log('[AuditService] Shutdown complete');
@@ -345,6 +353,7 @@ export class ManifestAdminAuditService implements IAuditService, OnModuleInit, O
   }
   
   private startHealthCheckTimer(): void {
+    if (this.stopped) return;
     this.healthCheckTimer = setInterval(async () => {
       this.lastHealthCheckAt = new Date();
       
@@ -421,12 +430,6 @@ export class ManifestAdminAuditService implements IAuditService, OnModuleInit, O
   // ==========================================================================
   // Utilities
   // ==========================================================================
-  
-  private timeout(ms: number): Promise<never> {
-    return new Promise((_, reject) => {
-      setTimeout(() => reject(new Error('Timeout')), ms);
-    });
-  }
   
   private escapeString(str: string): string {
     return str.replace(/'/g, "''");

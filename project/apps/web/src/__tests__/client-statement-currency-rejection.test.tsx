@@ -82,7 +82,7 @@ describe('E1 — dosya ekstresi: sunucu reddi gösterimi', () => {
     withClient(<StatementSection caseId="k1" clientId="c1" currency="TRY" caseOpenedAt={null} />);
     await screen.findByText('Aktif');
     fireEvent.click(screen.getByRole('button', { name: 'Yenile' }));
-    await screen.findByText('Ekstreyi Yenile (Supersede)');
+    await screen.findByText('Ekstreyi Yenile');
     fireEvent.click(screen.getAllByRole('button', { name: 'Yenile' }).at(-1)!);
     await waitFor(() => expect(api.supersede).toHaveBeenCalledTimes(1));
     expect(api.supersede.mock.calls[0][1]).toMatchObject({ periodStart: ACTIVE.periodStart, periodEnd: ACTIVE.periodEnd });
@@ -120,7 +120,7 @@ describe('E1 — dosya ekstresi: sunucu reddi gösterimi', () => {
     await screen.findByText('Aktif');
 
     fireEvent.click(screen.getByRole('button', { name: 'Yenile' })); // satırdaki düğme → pencere açılır
-    await screen.findByText('Ekstreyi Yenile (Supersede)');
+    await screen.findByText('Ekstreyi Yenile');
     const renewButtons = screen.getAllByRole('button', { name: 'Yenile' }); // [satır düğmesi, pencerenin gönder düğmesi]
     fireEvent.click(renewButtons[renewButtons.length - 1]);
 

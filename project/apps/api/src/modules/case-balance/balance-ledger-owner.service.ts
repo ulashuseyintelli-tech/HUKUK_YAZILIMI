@@ -1,0 +1,114 @@
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { limited } from '../../common/f03-boundary';
+import { readOnlyRefusal } from '../../common/f03-read.guard';
+import { PrismaService } from '@/prisma/prisma.service';
+import { AuditService } from '../audit/audit.service';
+import { loadCaseOwnership, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
+import { assertAdvanceActor, clientSelectionRequired, isAdvanceActor, requireLinkedClient } from './balance-ledger-owner';
+import type { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
+
+const changed = () =>
+  new ConflictException({ code: 'BALANCE_LEDGER_OWNER_CHANGED', message: 'Hareketin sahip kaydı bu arada değişti. Listeyi yenileyip güncel kayıtla yeniden deneyin.' });
+
+/**
+ * Avans hareketlerinin sahip durumu ve belgeli atama (FINAL R04 K2-A). Defter satırına, bakiyeye, yevmiyeye ve üretilmiş ekstrelere
+ * yazmaz. Otomatik ya da toplu atama yolu yoktur.
+ */
+@Injectable()
+export class BalanceLedgerOwnerService {
+  constructor(private readonly prisma: PrismaService, private readonly audit: AuditService) {}
+
+  /** Caller: CaseBalanceController.getOwnership → GET /cases/:caseId/balance/ownership. */
+  async list(tenantId: string, caseId: string, userId: string) {
+    if (limited) throw readOnlyRefusal(); // kısıtlı profilin sahip tablosunu okuma hakkı yoktur
+    const { balance, ownership } = await this.load(this.prisma, tenantId, caseId);
+    const rows = balance
+      ? await this.prisma.balanceLedger.findMany({
+          where: { tenantId, caseBalanceId: balance.id },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: {
+            id: true, type: true, entryKind: true, amount: true, currency: true, description: true, createdAt: true,
+            owners: { orderBy: { version: 'desc' }, select: { id: true, clientId: true, basis: true, version: true, reason: true, documentRef: true, createdById: true, createdAt: true } },
+          },
+        })
+      : [];
+    const ownerById = new Map(ownership.ledger.map((row) => [row.id, row]));
+    const clientIds = new Set([...ownership.linkedClientIds, ...ownership.ledger.flatMap((row) => row.clientId ?? []), ...rows.flatMap((row) => row.owners.map((o) => o.clientId))]);
+    const clients = await this.prisma.client.findMany({
+      where: { tenantId, id: { in: [...clientIds] } },
+      select: { id: true, displayName: true, name: true, firstName: true, lastName: true, companyName: true },
+    });
+    return {
+      caseId,
+      selectionRequired: clientSelectionRequired(ownership),
+      /** Ekran yazım girişlerini buna göre gösterir; yetkiyi yazım uçları ayrıca uygular. */
+      canWrite: await isAdvanceActor(this.prisma, tenantId, userId),
+      clients: clients.map((c) => ({
+        id: c.id,
+        name: c.displayName || c.companyName || c.name || [c.firstName, c.lastName].filter(Boolean).join(' ') || 'Adsız müvekkil',
+        linked: ownership.linkedClientIds.has(c.id),
+      })),
+      rows: rows.map(({ owners, ...row }) => {
+        // İki okuma arasında yazılmış satır bir sonraki yenilemede çözülür; o ana kadar atanamaz.
+        const owner = ownerById.get(row.id) ?? { state: 'SOURCE_UNVERIFIED' as const, clientId: null };
+        return { ...row, state: owner.state, clientId: owner.clientId, assignable: owner.state === 'RECORDED' || owner.state === 'UNDETERMINED', history: owners };
+      }),
+    };
+  }
+
+  /** Caller: CaseBalanceController.assignOwner → POST /cases/:caseId/balance/ledger/:ledgerId/owner. */
+  async assign(tenantId: string, caseId: string, ledgerId: string, dto: AssignBalanceLedgerOwnerDto, userId: string) {
+    const record = await this.prisma.$transaction(async (tx) => {
+      await assertAdvanceActor(tx, tenantId, userId);
+      // Önce dosya: üretilmekte olan dosya ekstresi bu atamayı ya görür ya da ondan önceki tarihi taşır (K3-A).
+      const createdAt = await lockCaseOwnership(tx, tenantId, caseId);
+      // Aynı satırın atamaları sıraya girer; (satır, sürüm) tekilliği son savunmadır.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`balance-ledger-owner|${tenantId}|${ledgerId}`}, 0))`;
+      const { ownership } = await this.load(tx, tenantId, caseId);
+      const row = ownership.ledger.find((entry) => entry.id === ledgerId);
+      if (!row) throw new NotFoundException('Avans hareketi bulunamadı');
+      if (row.state !== 'RECORDED' && row.state !== 'UNDETERMINED') {
+        throw new ConflictException({
+          code: 'BALANCE_LEDGER_OWNER_NOT_ASSIGNABLE',
+          message: row.state === 'DERIVED'
+            ? 'Bu hareketin müvekkili bağlı olduğu kayıttan (ödeme, masraf talebi ya da dağıtım) belirlenir; elle atanamaz.'
+            : 'Bu hareketin bağlı olduğu kayıt bulunamıyor ya da çelişiyor; elle atanamaz.',
+        });
+      }
+      const clientId = requireLinkedClient(ownership, dto.clientId);
+      const current = await tx.balanceLedgerOwner.findFirst({ where: { tenantId, balanceLedgerId: ledgerId }, orderBy: { version: 'desc' } });
+      if ((dto.supersedesId ?? null) !== (current?.id ?? null)) throw changed();
+      if (current?.clientId === clientId) {
+        throw new ConflictException({ code: 'BALANCE_LEDGER_OWNER_UNCHANGED', message: 'Hareket zaten bu müvekkile kayıtlı.' });
+      }
+      const created = await tx.balanceLedgerOwner.create({
+        data: {
+          tenantId, balanceLedgerId: ledgerId, clientId, basis: 'DOCUMENTED', version: (current?.version ?? 0) + 1, supersedesId: current?.id ?? null,
+          reason: dto.reason, documentRef: dto.documentRef, createdById: userId, createdAt,
+        },
+      });
+      await this.audit.logInTransaction(tx, {
+        tenantId,
+        userId,
+        action: current ? 'BALANCE_LEDGER_OWNER_CORRECTED' : 'BALANCE_LEDGER_OWNER_ASSIGNED',
+        entityType: 'BalanceLedgerOwner',
+        entityId: created.id,
+        description: current ? 'Avans hareketinin müvekkili belgeyle düzeltildi' : 'Avans hareketinin müvekkili belgeyle belirlendi',
+        metadata: { caseId, balanceLedgerId: ledgerId, clientId, previousClientId: current?.clientId ?? null, version: created.version, reason: dto.reason, documentRef: dto.documentRef },
+      });
+      return created;
+    }).catch((error: unknown) => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw changed();
+      throw error;
+    });
+    return { id: record.id, balanceLedgerId: ledgerId, clientId: record.clientId, version: record.version };
+  }
+
+  private async load(db: Prisma.TransactionClient, tenantId: string, caseId: string) {
+    const balance = await db.caseBalance.findFirst({ where: { tenantId, caseId }, select: { id: true } });
+    const ownership = await loadCaseOwnership(db, { tenantId, caseId, caseBalanceId: balance?.id ?? null });
+    if (!ownership) throw new NotFoundException('Dava bulunamadı');
+    return { balance, ownership };
+  }
+}

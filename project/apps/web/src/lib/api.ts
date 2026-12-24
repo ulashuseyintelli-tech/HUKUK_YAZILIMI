@@ -323,11 +323,11 @@ class ApiClient {
       }
       // Network hatası - API'ye bağlanılamıyor
       if (err.name === 'TypeError' && err.message === 'Failed to fetch') {
-        throw new Error('API sunucusuna bağlanılamıyor. Lütfen API\'nin çalıştığından emin olun (http://localhost:8080). Terminalde "pnpm run dev" komutunu çalıştırın.');
+        throw new Error('Sunucuya bağlanılamıyor. İnternet bağlantınızı denetleyip yeniden deneyin; sorun sürerse büro yöneticisine bildirin.');
       }
       // ERR_CONNECTION_REFUSED
       if (err.message?.includes('ERR_CONNECTION_REFUSED') || err.message?.includes('ECONNREFUSED')) {
-        throw new Error('API sunucusu yanıt vermiyor. Lütfen API\'yi yeniden başlatın.');
+        throw new Error('Sunucu yanıt vermiyor. Biraz sonra yeniden deneyin; sorun sürerse büro yöneticisine bildirin.');
       }
       throw err;
     }
@@ -2913,6 +2913,8 @@ class ApiClient {
     source: string;
     sourceId?: string;
     description?: string;
+    /** Birden çok müvekkilli dosyada zorunlu (FINAL R04 K2-A). */
+    clientId?: string;
   }, idempotencyKey: string) {
     // Dosyanın bütün masraflarını göremeyen kişiye bakiye null döner, nedeni balanceNotice taşır (Y-78).
     return this.request<{ success: boolean; newBalance: number | null; ledgerId: string; balanceNotice?: string }>(`/cases/${caseId}/balance/credit`, {
@@ -2928,6 +2930,8 @@ class ApiClient {
     source: string;
     sourceId?: string;
     description?: string;
+    /** Birden çok müvekkilli dosyada zorunlu (FINAL R04 K2-A). */
+    clientId?: string;
   }) {
     return this.request<{ success: boolean; newBalance: number | null; ledgerId: string; isLow: boolean | null; balanceNotice?: string }>(`/cases/${caseId}/balance/debit`, {
       method: 'POST',

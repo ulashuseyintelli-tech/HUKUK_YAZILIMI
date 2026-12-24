@@ -2,9 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import { clientStatementApi } from '@/lib/api/client-statement';
-import { toActionErrorMessage } from '@/lib/action-error';
 import { useKeyedSubmitLock } from '@/lib/use-submit-lock';
-import { MonthlyDeliveryReopenConfirm, outboundDisabledText, reopenOutcomeText } from './monthly-delivery-reopen';
+import { actionRefusalText } from './read-refusal';
+import { MonthlyDeliveryReopenConfirm, outboundDisabledText, renewalRequiredText, reopenOutcomeText } from './monthly-delivery-reopen';
 
 export interface MonthlyDeliveryRow {
   statementId: string;
@@ -60,6 +60,7 @@ export function MonthlyStatementDeliveryRecovery({ rows, outboundDisabled, onRef
         const outcome = !result.enabled ? 'DISABLED' : result.target?.outcome;
         const text = outcome === 'SKIPPED_OUTBOUND_DISABLED' ? outboundDisabledText(isHeld(row))
           : reopen ? reopenOutcomeText(result)
+          : result.target?.reason === 'statement-renewal-required' ? renewalRequiredText()
           : outcome === 'RECONCILED' ? 'Gönderim kanıtı uzlaştırıldı; yeni e-posta gönderilmedi.'
           : outcome === 'DELIVERED' ? 'Sağlayıcı kabulü kaydedildi.'
           : outcome === 'RECONCILIATION_REQUIRED' ? 'Teslim sonucu belirsiz; yeniden gönderim yapılmadı. Elle uzlaştırma gerekli.'
@@ -67,7 +68,7 @@ export function MonthlyStatementDeliveryRecovery({ rows, outboundDisabled, onRef
           : outcome === 'DISABLED' ? 'Aylık teslim kapalı; işlem yapılmadı.' : 'İşlem yapılmadı; güncel teslim durumunu kontrol edin.';
         try { await onRefresh(); setMessage(text); }
         catch { setMessage(`${text} Güncel görünüm yenilenemedi; tekrar gönderim başlatmadan listeyi yenileyin.`); }
-      } catch (error) { setMessage(toActionErrorMessage(error, 'Aylık teslim işlemi yapılamadı.')); }
+      } catch (error) { setMessage(actionRefusalText(error, 'Aylık teslim işlemi yapılamadı.')); }
       finally { setBusy(null); }
     });
   };

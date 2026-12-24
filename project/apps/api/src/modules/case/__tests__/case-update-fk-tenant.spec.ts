@@ -16,6 +16,7 @@
 
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { CaseService } from '../case.service';
+import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 function setup(existingOverrides: Record<string, any> = {}) {
   const stub = {} as any;
@@ -33,12 +34,12 @@ function setup(existingOverrides: Record<string, any> = {}) {
     ...existingOverrides,
   }));
   (service as any).auditService = { log: jest.fn(async () => undefined) };
-  (service as any).prisma = {
+  (service as any).prisma = withCaseOrderTransaction({
     client: { findFirst: clientFindFirst },
     court: { findFirst: courtFindFirst },
     executionOffice: { findFirst: officeFindFirst },
     case: { update: caseUpdate },
-  };
+  });
 
   return { service, clientFindFirst, courtFindFirst, officeFindFirst, caseUpdate };
 }

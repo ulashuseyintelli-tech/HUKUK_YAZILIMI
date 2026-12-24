@@ -5,6 +5,7 @@ import { Request } from 'express';
 import { ClientStatementStatus } from '@prisma/client';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { ClientStatementService } from './client-statement.service';
+import { ClientStatementReviewService } from './client-statement-review.service';
 import { ClientStatementMonthlyDeliveryService } from './client-statement-monthly-delivery.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { decideManualSchedulerRun, SCHEDULER_MANUAL_RUN_REASON } from '../scheduler/scheduler-manual-run-policy';
@@ -46,6 +47,7 @@ export class ClientStatementController {
     private readonly officeApproval: OfficeApprovalService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
     @Optional() private readonly prisma?: PrismaService,
+    @Optional() private readonly review?: ClientStatementReviewService,
   ) {}
 
   /** Y-73: ekstre masraf tutarı taşır; dosya kapsamından SONRA sorulur (görünmeyen dosya / müvekkil önce kendi yanıtını alır). */
@@ -199,6 +201,35 @@ export class ClientStatementController {
   ) {
     await this.assertExpensesVisible(req, { clientId });
     return this.service.listByClient(req.user.tenantId, clientId, status);
+  }
+
+  /**
+   * K3-A — aidiyet ve faiz kararlarından önceki kuralla üretilmiş, yenilenmesi gerekebilecek ETKİN ekstreler (salt okunur; mali yetki
+   * PARTNER / MANAGER). Yenileme tek tek, mevcut supersede uçlarıyladır; toplu işlem ve gönderim yoktur.
+   * GET /client-statements/review/affected?clientId=
+   */
+  @Get('review/affected')
+  async listAffected(@Req() req: AuthRequest, @Query('clientId') clientId?: string) {
+    if (!this.review) throw new Error('ClientStatementReviewService yapılandırılmamış');
+    const found = await this.review.list(req.user.tenantId, req.user.id, clientId);
+    const items: typeof found = [];
+    for (const item of found) {
+      // Ekstreyi açabilen görür: dosya / müvekkil kapsamı ve masraf görünümü detay ucuyla aynı sorulur.
+      try {
+        await this.assertStatementVisible(req, { caseId: item.caseId, clientId: item.clientId });
+        items.push(item);
+      } catch (error) {
+        if (!(error instanceof ForbiddenException) && !(error instanceof NotFoundException)) throw error;
+      }
+    }
+    return { items, incomplete: items.length !== found.length };
+  }
+
+  /** K3-A — bu kullanıcı etkilenen ekstre listesini görebilir mi (yalnız görünürlük; yetkiyi liste ucu uygular) — GET /client-statements/review/access */
+  @Get('review/access')
+  async reviewAccess(@Req() req: AuthRequest) {
+    if (!this.review) throw new Error('ClientStatementReviewService yapılandırılmamış');
+    return { allowed: await this.review.canReview(req.user.tenantId, req.user.id) };
   }
 
   /** Detay + satırlar — GET /client-statements/:id */

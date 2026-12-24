@@ -178,7 +178,7 @@ export function AddressFormModal({
           {/* Form */}
           <form onSubmit={handleSubmit} className="p-4 space-y-4 overflow-y-auto max-h-[calc(90vh-140px)]">
             {error && (
-              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">
+              <div role="alert" className="sticky top-0 z-10 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600 shadow">
                 {error}
               </div>
             )}

@@ -1,6 +1,7 @@
 import { ForbiddenException, Injectable, InternalServerErrorException, Logger, NotFoundException } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { PrismaService } from "../../prisma/prisma.service";
+import { writeCaseInOrder } from "@/common/case-task-order";
 import { WorkflowEngine } from "./workflow-engine.service";
 import { PoaExpiryDeliveryService } from "./poa-expiry-delivery.service";
 import { DebtorCrossCaseNotificationService } from "../debtor/debtor-cross-case-notification.service";
@@ -89,10 +90,10 @@ export class AutomationService {
 
             const nextActionAt = await this.workflowEngine.calculateNextActionTime(caseData.id, caseData.tenantId);
             if (nextActionAt) {
-              await this.prisma.case.update({
+              await writeCaseInOrder(this.prisma, [caseData.id], this.prisma.case.update({
                 where: { id: caseData.id },
                 data: { nextActionAt },
-              });
+              }));
             }
           } catch (error) {
             this.logger.error(`Error processing case ${caseData.id}:`, error);
@@ -132,10 +133,10 @@ export class AutomationService {
             const daysLeft = Math.ceil(
               (caseData.nextActionAt.getTime() - Date.now()) / (1000 * 60 * 60 * 24)
             );
-            await this.prisma.case.update({
+            await writeCaseInOrder(this.prisma, [caseData.id], this.prisma.case.update({
               where: { id: caseData.id },
               data: { daysLeft: Math.max(0, daysLeft) },
-            });
+            }));
           }
         }
 
@@ -319,10 +320,10 @@ export class AutomationService {
         for (const caseData of activeCases) {
           const riskScore = this.calculateRiskScore(caseData);
 
-          await this.prisma.case.update({
+          await writeCaseInOrder(this.prisma, [caseData.id], this.prisma.case.update({
             where: { id: caseData.id },
             data: { riskScore },
-          });
+          }));
 
           // Risk raporu oluştur
           await this.prisma.riskReport.create({
@@ -429,7 +430,7 @@ export class AutomationService {
     }
 
     // Atomic tenant-scoped write: check-then-write TOCTOU'dan kaçınmak için tek updateMany.
-    const result = await this.prisma.case.updateMany({
+    const result = await writeCaseInOrder(this.prisma, [caseId], this.prisma.case.updateMany({
       where: {
         id: caseId,
         tenantId,
@@ -438,7 +439,7 @@ export class AutomationService {
         isAutoMode: enabled,
         nextActionAt: enabled ? new Date() : null,
       },
-    });
+    }));
 
     if (result.count === 0) {
       // Var olmayan dosya ile başka tenant'a ait dosya aynı generic hatayı üretir (enumeration yok).

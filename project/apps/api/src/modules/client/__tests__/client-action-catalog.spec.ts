@@ -327,7 +327,7 @@ describe('ClientService.getActionCatalog', () => {
     expect(missingTemplateResult.data.find((item) => item.key === 'notification.template.send')).toMatchObject({
       enabled: false,
       requiredState: 'TEMPLATE_NOTIFICATION_TEMPLATE_MISSING',
-      disabledReason: 'Şablon bildirimi aktif V1 e-posta şablonlarını gerektirir.',
+      disabledReason: 'Şablon bildirimi için etkin bir e-posta şablonu gerekir.',
     });
   });
 
@@ -401,7 +401,7 @@ describe('ClientService.getActionCatalog', () => {
     expect(missingTemplateResult.data.find((item) => item.key === 'document.request.send')).toMatchObject({
       enabled: false,
       requiredState: 'DOCUMENT_REQUEST_TEMPLATE_MISSING',
-      disabledReason: 'Belge talebi aktif V1 e-posta şablonunu gerektirir.',
+      disabledReason: 'Belge talebi için etkin bir e-posta şablonu gerekir.',
       target: { clientId: 'client-1', caseId: 'case-1' },
     });
   });

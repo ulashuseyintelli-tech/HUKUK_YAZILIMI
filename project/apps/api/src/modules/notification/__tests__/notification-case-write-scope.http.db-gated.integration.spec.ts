@@ -68,6 +68,16 @@ describeDb("K-EK-09 — tebligat / bildirim yazım uçları dosya görünüm kap
     for (const op of [CHECK, DELIVER]) expect((await run(w.u.nobody, op, w.missing)).body).toEqual(NOTIFICATION_NOT_FOUND);
   });
 
+  it("geçersiz ya da eksik tebligat durumu 400 alır; kayıt ve dosya aşaması değişmez (KI-020)", async () => {
+    flag.off();
+    const row = await queued("c4");
+    const before = await footprint();
+    for (const body of [{ status: "TESLIM" }, {}]) {
+      expect((await run(w.u.link, ["PUT :id/status", "put", DELIVER[2], body], row.id)).status).toBe(400);
+    }
+    expect(await footprint()).toEqual(before);
+  });
+
   describe("bayrak AÇIK", () => {
     beforeAll(() => flag.on());
 

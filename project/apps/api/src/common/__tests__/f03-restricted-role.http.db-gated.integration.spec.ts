@@ -382,6 +382,18 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     }
   });
 
+  // Karar 5: rolün dosya satırına hakkı yoktur; sırayı dosyayı değiştirenlerle ortak danışma kilidi kurar. Yarış:
+  // `task-case-order-f03-restricted-role` testi.
+  it('dosyaya bağlı görev açılır ve durumu değişir: rol reddi yok, dosyaya yazma yok', async () => {
+    await sent();
+    const created = await call('POST', '/tasks', { title: 'Sentetik bağlı görev', caseId });
+    expect({ status: created.status, body: created.status === 201 ? undefined : created.body }).toEqual({ status: 201, body: undefined });
+    for (const status of ['IN_PROGRESS', 'COMPLETED']) expect((await call('PUT', `/tasks/${created.body.id}`, { status })).status).toBe(200);
+    expect(await db.task.findUniqueOrThrow({ where: { id: created.body.id }, select: { caseId: true, status: true, completedByUserId: true } }))
+      .toEqual({ caseId, status: 'COMPLETED', completedByUserId: admin.userId });
+    expect(await sent()).toEqual({ writes: ['AuditLog:INSERT', 'Task:INSERT', 'Task:UPDATE', 'TaskHistoryEvent:INSERT'], refusals: [] });
+  });
+
   it('avukat hesabı incelemesi rol reddi almaz: açık hesapta durumu, kapalı hesapta neden açılamadığını söyler (K-EK-10)', async () => {
     const review = async () => {
       const response = await call('GET', `/lawyers/${lawyer.lawyerId}/account-reopen-review`);
@@ -398,17 +410,55 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     expect(await sent()).toEqual({ writes: [], refusals: [] });
   });
 
+  // `select`siz okunan tabloya politikada olmayan bir sütun eklenirse buradaki 200'ler 403 olur (sütun denetimi: `f03-write-matrix.spec.ts`).
+  it('dosya ve borçlu okumaları: açık olanlar yanıt verir, kapalı olan adıyla yazılıdır', async () => {
+    const link = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
+    const debtor = `/debtors/${link.debtorId}`;
+    await db.debtorAddress.create({ data: { debtorId: link.debtorId, type: 'DECLARED', source: 'USER_INPUT', street: 'Sentetik Sokak', city: 'Ankara', isPrimary: true } });
+    await sent();
+    const measured: Record<string, unknown> = {};
+    for (const path of ['/cases', `/cases/${caseId}`, `/cases/${caseId}/debtors`, `/debtors/case/${caseId}`, '/debtors', debtor, `${debtor}/addresses`]) {
+      const response = await call('GET', path);
+      const denied = (await sent()).refusals.map((message) => /permission denied for table (\w+)/.exec(message)?.[1]);
+      measured[path.replace(caseId, ':caseId').replace(link.debtorId, ':id')] = response.status === 200 && !denied.length ? 200 : { status: response.status, code: response.body.code, denied };
+    }
+    expect(measured).toEqual({
+      '/cases': 200, '/cases/:caseId': 200, '/cases/:caseId/debtors': 200, '/debtors/case/:caseId': 200, '/debtors': 200, '/debtors/:id': 200,
+      // KISITLI PROFİLDE KAPALI: son tebligat sonucu `ServiceHistory`den gelir; politika bu tabloyu vermez.
+      '/debtors/:id/addresses': { status: 403, code: 'F03_ROLE_DENIED', denied: ['ServiceHistory'] },
+    });
+  });
+
   describe('rolün kendi reddi (42501)', () => {
     const rows = (title: string) => db.task.count({ where: { tenantId, title } });
     const errorLogs = () => db.errorLog.count({ where: { tenantId, source: 'API' } });
 
-    it('dosyaya bağlı görev açılamaz: açık 403, satır yok, hata kaydı yok', async () => {
-      const before = await errorLogs();
-      const response = await call('POST', '/tasks', { title: 'Sentetik dosyalı görev', caseId });
-      expect({ status: response.status, body: response.body }).toEqual({ status: 403, body: ROLE_REFUSED });
-      expect((await sent()).refusals.join()).toContain('permission denied for table Case');
-      expect(await rows('Sentetik dosyalı görev')).toBe(0);
-      expect(await errorLogs()).toBe(before);
+    it('avans ve ekstrenin eski okuma ekranları bu profilde çalışır; sahip kaydına dayanan yeni ekranlar açık 403 verir (FINAL R04)', async () => {
+      const at = new Date('2026-10-10T09:00:00Z');
+      const balance = await db.caseBalance.create({ data: { tenantId, caseId, balance: 10, currency: 'TRY' } });
+      await db.balanceLedger.create({ data: { tenantId, caseBalanceId: balance.id, type: 'CREDIT', amount: 10, source: 'manual', createdAt: at } });
+      const period = { periodStart: new Date('2026-09-30T21:00:00Z'), periodEnd: new Date('2026-10-31T20:59:59.999Z') };
+      const made = await Promise.all([caseId, null].map((own) => db.clientStatement.create({
+        data: { tenantId, clientId, caseId: own, ...period, openingBalance: 0, closingBalance: 10, generatedById: admin.userId,
+          lines: { create: { lineDate: at, lineType: 'INFORMATIONAL_ACCRUED_INTEREST', refType: 'InterestEngineCaseBalance', refId: caseId, debit: 0, credit: 0, runningBalance: 10, interestAmount: 1, caseId: own ? null : caseId } } },
+      })));
+      try {
+        await sent();
+        for (const path of [`/cases/${caseId}/balance`, `/client-statements/case/${caseId}`, `/client-statements/client/${clientId}`, ...made.map((s) => `/client-statements/${s.id}`)]) {
+          expect({ path, status: (await call('GET', path)).status, refusals: (await sent()).refusals }).toEqual({ path, status: 200, refusals: [] });
+        }
+        for (const path of [`/cases/${caseId}/balance/ownership`, '/client-statements/review/affected']) {
+          const response = await call('GET', path);
+          expect({ path, status: response.status, code: response.body.code, refusals: (await sent()).refusals }).toEqual({ path, status: 403, code: 'F03_READ_ONLY', refusals: [] });
+        }
+        // Müvekkiller sayfası bağlantı için sorar: liste bu profilde kapalıdır; cevap reddedilen tablo okumadan "hayır"dır.
+        const access = await call('GET', '/client-statements/review/access');
+        expect({ status: access.status, body: access.body, refusals: (await sent()).refusals }).toEqual({ status: 200, body: { allowed: false }, refusals: [] });
+      } finally {
+        await db.clientStatement.deleteMany({ where: { tenantId } });
+        await db.balanceLedger.deleteMany({ where: { tenantId } });
+        await db.caseBalance.deleteMany({ where: { tenantId } });
+      }
     });
 
     it('belgeli listede olmayan tabloyu okuyan uç da 403 verir: izin kayıtları bu profilde kapalıdır', async () => {

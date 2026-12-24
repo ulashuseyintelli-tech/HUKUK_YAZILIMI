@@ -7,6 +7,7 @@
  * Semantik DEĞİŞMEDİ: allowedFlags aynı, caseStatus yan-kapısı aynı şekilde 400.
  */
 import { CaseService } from '../case.service';
+import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 function setup(existing: Record<string, any> = {}) {
   const stub = {} as any;
@@ -23,7 +24,7 @@ function setup(existing: Record<string, any> = {}) {
   }));
   (service as any).validateCaseFkOwnership = jest.fn(async () => undefined);
   (service as any).auditService = { log: auditLog, logInTransaction: jest.fn(async () => undefined) };
-  (service as any).prisma = { case: { update: caseUpdate } };
+  (service as any).prisma = withCaseOrderTransaction({ case: { update: caseUpdate } });
 
   return { service, caseUpdate, auditLog };
 }
