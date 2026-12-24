@@ -4715,9 +4715,11 @@ model StaffMember {
   canEditCase                     Boolean @default(false) // Dosya düzenleyebilir
   canGenerateDocuments            Boolean @default(false) // Belge taslağı hazırlayabilir
   canApproveDocuments             Boolean @default(false) // Belge onaylayabilir
-  canSeeFinance                   Boolean @default(false) // Muhasebe modülünü görebilir
-  canApproveFinance               Boolean @default(false) // Muhasebe işlemi onaylayabilir — ACT-21 (2026-07-05): şu an backend'de HİÇBİR yerde enforce edilmiyor (yalnız persist edilir); Staff final approver olamaz (kilitli politika, bkz. p4-approval-engine)
-  canPrepareCollectionDisposition Boolean @default(false) // Tahsilat dağıtımı hazırlayabilir (recommend/preview); final approval DEĞİL
+  // Aşağıdaki üç mali alanın varsayılanı (false) migration ile veritabanındadır. Prisma yazmaz: F03 kısıtlı rolü bu
+  // sütunlara yazamaz, "@default(false)" ise sütunu her INSERT'e katar (42501). `db push` bu varsayılanı KURMAZ.
+  canSeeFinance                   Boolean @default(dbgenerated()) // Muhasebe modülünü görebilir
+  canApproveFinance               Boolean @default(dbgenerated()) // Muhasebe işlemi onaylayabilir — ACT-21 (2026-07-05): şu an backend'de HİÇBİR yerde enforce edilmiyor (yalnız persist edilir); Staff final approver olamaz (kilitli politika, bkz. p4-approval-engine)
+  canPrepareCollectionDisposition Boolean @default(dbgenerated()) // Tahsilat dağıtımı hazırlayabilir (recommend/preview); final approval DEĞİL
   canSendNotifications            Boolean @default(false) // Tebligat gönderebilir
   isDefaultForNewCases            Boolean @default(false) // Yeni dosyalarda otomatik seç
 

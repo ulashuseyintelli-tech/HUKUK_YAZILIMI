@@ -1,6 +1,7 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { limited } from './f03-boundary';
+import { financeFields, limited } from './f03-boundary';
 
 const INSTALL = 'Veritabanı yöneticisi scripts/f03-guard-v1.sql dosyasını API\'nin veritabanı rolü için çalıştırmalı, ardından API yeniden başlatılmalıdır.';
 // Kurulum dosyası var olan şemada bilerek durur ve işlev, içinde yazan rolden başkasını reddeder; bu yüzden önce rol denetlenir.
@@ -8,9 +9,24 @@ const GRANT = 'İşlev yalnız kurulumda yazılan rol içindir: önce API\'nin o
   + 'ona f03_guard şemasında USAGE, işlevde EXECUTE hakkı vermeli, ardından API yeniden başlatılmalıdır.';
 
 /**
+ * Yüklenen istemcinin INSERT'e KATACAĞI mali sütunlar. İstemci bir alanı yalnız varsayılanı veritabanına bırakılmışsa
+ * (`dbgenerated`) komutun dışında tutar; model ya da alan bulunamazsa da uyumsuz sayılır.
+ */
+function financeColumnsWrittenByClient(): string[] {
+  const staff = Prisma.dmmf?.datamodel?.models.find((model) => model.name === 'StaffMember');
+  return financeFields.filter((name) => {
+    const value = staff?.fields.find((field) => field.name === name)?.default;
+    return !(value && typeof value === 'object' && 'name' in value && value.name === 'dbgenerated');
+  });
+}
+
+/**
  * K-EK-13 — kısıtlı profilin veritabanı bağımlılığı. Müvekkilin telefon / e-posta satırlarını yalnız `f03_guard.clear_channels`
  * silebilir. İşlev migration zincirinde yoktur, elle kurulur; yokken müvekkil kartı kaydedilemez. Bu yüzden işlev yoksa ya da
  * API'nin rolü onu çalıştıramıyorsa uygulama kısıtlı profille AÇILMAZ. Profil kapalıyken hiçbir sorgu gitmez.
+ *
+ * Y-52 — aynı rol personelin üç mali sütununa ekleme yapamaz. Eski ya da başka şemadan üretilmiş bir Prisma istemcisi bu sütunları
+ * her eklemeye katar ve personel ekleme ilk istekte 42501 ile düşer. Uyumsuz istemciyle de açılmaz; başka istemciye geçilmez.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -23,6 +39,12 @@ export class F03StartupCheck implements OnModuleInit {
 
   async onModuleInit(): Promise<void> {
     if (!limited) return;
+    const written = financeColumnsWrittenByClient();
+    if (written.length) {
+      throw new Error(`F03_CLIENT_MISMATCH: Kısıtlı profil açılamaz. Yüklenen Prisma istemcisi StaffMember.${written.join(', ')} varsayılanını `
+        + 'veritabanına bırakmıyor. İstemci bu sürümün prisma/schema.prisma dosyasından üretilmeli (prisma generate) ya da dağıtım paketi eksiksiz '
+        + 'yeniden kurulmalı, ardından API yeniden başlatılmalıdır.');
+    }
     // Katalogdan okunur: şemayı kullanma hakkı yokken de hata yerine `false` gelir.
     const [guard] = await this.prisma.$queryRaw<{ callable: boolean }[]>`
       SELECT has_schema_privilege(n.oid, 'USAGE') AND has_function_privilege(p.oid, 'EXECUTE') AS callable

@@ -206,15 +206,8 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     },
     'POST /reporting-lines/top-level': () => ({ path: '/reporting-lines/top-level', body: { actorUserId: lawyer.userId }, status: 201 }),
 
-    // Üç mali sütunu INSERT'e koymayan F03 istemcisinin yerine: standart istemci için o sütunların hakkı bu çağrı boyunca verilir.
-    'POST /staff': async () => {
-      const finance = 'INSERT ("canSeeFinance", "canApproveFinance", "canPrepareCollectionDisposition") ON public."StaffMember"';
-      await db.$executeRawUnsafe(`GRANT ${finance} TO "${role}"`);
-      return {
-        path: '/staff', body: { firstName: 'Sentetik', lastName: 'Yeni Personel', staffType: 'SEKRETER' }, status: 201,
-        after: () => db.$executeRawUnsafe(`REVOKE ${finance} FROM "${role}"`),
-      };
-    },
+    // Rolün üç mali sütunda ekleme hakkı YOKTUR; paketin kendi istemcisi bu sütunları INSERT'e katmaz (şema: `dbgenerated()`).
+    'POST /staff': () => ({ path: '/staff', body: { firstName: 'Sentetik', lastName: 'Yeni Personel', staffType: 'SEKRETER' }, status: 201 }),
     'PUT /staff/:id': () => ({ path: `/staff/${staffId}`, body: { phone: '3120000002' }, status: 200 }),
     'PUT /staff/order/update': () => ({ path: '/staff/order/update', body: { staffIds: [staffId] }, status: 200 }),
     'POST /staff/:id/reactivate': () => ({

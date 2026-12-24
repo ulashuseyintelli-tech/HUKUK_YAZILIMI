@@ -11,7 +11,7 @@ function enabled(value: string | undefined): boolean {
 }
 export const limited = enabled(process.env.HUKUK_F03_LIMITED_WRITES);
 
-const financeFields = ['canSeeFinance', 'canApproveFinance', 'canPrepareCollectionDisposition'] as const;
+export const financeFields = ['canSeeFinance', 'canApproveFinance', 'canPrepareCollectionDisposition'] as const;
 type Finance = Partial<Record<typeof financeFields[number], boolean>>;
 
 export function checkFinance(input: Finance, stored?: Finance) {
