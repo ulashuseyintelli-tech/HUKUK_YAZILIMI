@@ -229,6 +229,7 @@ export class MessageTemplateService {
    *
    * Çağrıldığı yerler:
    * - MessageTemplateController.seedDefaults() → POST /message-templates/seed (web: `DefaultTemplatesCard`)
+   * - ClientNotificationController.createDefaultTemplates() → POST /client-notifications/templates/create-defaults
    */
   async seedDefaultTemplates(tenantId: string, actorUserId?: string): Promise<DefaultTemplateLoadResult> {
     const rows = defaultMessageTemplateRows(tenantId);

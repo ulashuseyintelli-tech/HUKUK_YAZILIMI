@@ -16,6 +16,7 @@ import {
 import type { Response } from "express";
 import { ClientNotificationHistoryAccessService } from "./client-notification-history-access.service";
 import { ClientNotificationService } from "./client-notification.service";
+import { MessageTemplateService } from "../message-template/message-template.service";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
@@ -40,6 +41,7 @@ export class ClientNotificationController {
     private service: ClientNotificationService,
     private readonly authority: ClientNotificationAuthorityAdapter,
     private readonly history: ClientNotificationHistoryAccessService,
+    private readonly templates: MessageTemplateService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
@@ -173,11 +175,11 @@ export class ClientNotificationController {
     return this.service.updateEmailTemplate(tenantId, templateId, body);
   }
 
-  // Varsayılan şablonları oluştur
+  // Varsayılan şablonları yükle: POST /message-templates/seed ile aynı liste ve aynı işlem (Y-63)
   @Post("templates/create-defaults")
   @UseGuards(OfficeF01AuthorizationGuard)
-  createDefaultTemplates(@CurrentUser("tenantId") tenantId: string) {
-    return this.service.createDefaultTemplates(tenantId);
+  createDefaultTemplates(@CurrentUser("tenantId") tenantId: string, @CurrentUser("id") actorUserId?: string) {
+    return this.templates.seedDefaultTemplates(tenantId, actorUserId);
   }
 
   // SMTP bağlantı testi

@@ -35,6 +35,7 @@ import { ClientIntakeLinkService } from '../../client-intake-link/client-intake-
 import { ClientNotificationController } from '../../client-notification/client-notification.controller';
 import { ClientNotificationService } from '../../client-notification/client-notification.service';
 import { ClientNotificationAuthorityAdapter } from '../../client-notification/client-notification-authority.adapter';
+import { MessageTemplateService } from '../../message-template/message-template.service';
 import { ClientNotificationHistoryAccessService } from '../../client-notification/client-notification-history-access.service';
 import { NotificationDispatchController } from '../../client-notification/notification-dispatch.controller';
 import { NotificationDispatcherService } from '../../client-notification/notification-dispatcher.service';
@@ -82,7 +83,7 @@ dbDescribe('1b canonical Client object boundary — real Nest HTTP and PostgreSQ
       factory(ClientApprovalService, () => new ClientApprovalService(db, dispatcher, office as any)),
       factory(ClientIntakeLinkService, () => new ClientIntakeLinkService(db, dispatcher, office as any, audit)),
       factory(ClientNotificationAuthorityAdapter, () => new ClientNotificationAuthorityAdapter(approval, audit)),
-      { provide: ClientNotificationHistoryAccessService, useValue: history },
+      { provide: ClientNotificationHistoryAccessService, useValue: history }, { provide: MessageTemplateService, useValue: {} },
     ];
     const auth = { async canActivate(ctx: any) {
       const req = ctx.switchToHttp().getRequest();

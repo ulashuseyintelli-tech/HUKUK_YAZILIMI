@@ -240,6 +240,8 @@ src/modules/client-notification/__tests__/inactive-client-refusal.http.db-gated.
 src/modules/client-notification/__tests__/bulk-email-debtor-case-scope.http.db-gated.integration.spec.ts
 # FINAL R03 F07 K17: eksik varsayilan sablonlari yukleme; var olan ezilmez, yukleme denetime yazilir
 src/modules/message-template/__tests__/default-template-load.http.db-gated.integration.spec.ts
+# FINAL R04 Y-63 (15-A): iki varsayilan sablon ucu ayni listeyi yukler; muvekkil sablon bildirimi yuklenen metinle gonderilebilir
+src/modules/client-notification/__tests__/default-templates-single-catalog.http.db-gated.integration.spec.ts
 src/modules/greeting/__tests__/greeting-delivery-outcome.db-gated.integration.spec.ts
 #
 #   F04 (posting / cancellation / reversal race): gercek PostgreSQL uzerinde iki commit

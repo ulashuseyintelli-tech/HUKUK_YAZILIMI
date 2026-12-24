@@ -155,7 +155,7 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
         ApprovalDelegationManagementService, { provide: AuditService, useValue: audit },
         { provide: OfficeApprovalService, useValue: approval }, { provide: ClientNotificationService, useValue: transport },
         { provide: NotificationDispatcherService, useValue: dispatcher }, { provide: PrismaService, useValue: prisma },
-        { provide: ClientNotificationHistoryAccessService, useValue: {} },
+        { provide: ClientNotificationHistoryAccessService, useValue: {} }, { provide: MessageTemplateService, useValue: {} },
         { provide: ClientNotificationAuthorityAdapter, useValue: new ClientNotificationAuthorityAdapter(approval, audit) },
       ],
     }).overrideGuard(JwtAuthGuard).useValue(identity).overrideGuard(AuthGuard('jwt')).useValue(identity)

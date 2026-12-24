@@ -106,7 +106,7 @@ dbDescribe('F09 K20 — pasif müvekkile gönderim reddi (HTTP + PostgreSQL + ye
         { provide: PrismaService, useValue: prisma }, { provide: AuditService, useValue: audit }, { provide: OfficeApprovalService, useValue: approval },
         { provide: ClientNotificationService, useValue: transport }, { provide: NotificationDispatcherService, useValue: dispatcher },
         { provide: GreetingService, useValue: new GreetingService(prisma, transport, { report: async () => undefined } as never) },
-        { provide: ClientNotificationHistoryAccessService, useValue: {} },
+        { provide: ClientNotificationHistoryAccessService, useValue: {} }, { provide: MessageTemplateService, useValue: {} },
         { provide: ClientNotificationAuthorityAdapter, useValue: new ClientNotificationAuthorityAdapter(approval, audit) },
       ],
     }).overrideGuard(JwtAuthGuard).useValue(identity).overrideGuard(AuthGuard('jwt')).useValue(identity).compile();

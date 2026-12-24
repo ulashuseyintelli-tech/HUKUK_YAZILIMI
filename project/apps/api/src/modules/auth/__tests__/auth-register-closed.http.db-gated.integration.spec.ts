@@ -144,8 +144,8 @@ describeWithDisposableDb('OK-02 — POST /api/auth/register varsayılan KAPALI (
     expect(await prisma.lookupTakipTuru.count({ where: { tenantId, isActive: true } })).toBe(11);
     const templates = await prisma.messageTemplate.findMany({ where: { tenantId }, orderBy: { code: 'asc' } });
     expect(templates.map(row => row.code)).toEqual([
-      'APPROVAL_REQUEST', 'APPROVAL_RESULT', 'CASE_OPENED', 'COLLECTION_INFO', 'EXPENSE_ACTUAL_POSTED',
-      'EXPENSE_REMINDER', 'EXPENSE_REQUEST', 'EXPENSE_REQUEST_SMS', 'INTAKE_LINK', 'PARTIAL_PAYMENT_BALANCE', 'PAYMENT_RECEIVED', 'STATEMENT_READY',
+      'APPROVAL_REQUEST', 'APPROVAL_RESULT', 'CASE_OPENED', 'COLLECTION_INFO', 'DOSYA_DURUMU', 'EXPENSE_ACTUAL_POSTED',
+      'EXPENSE_REMINDER', 'EXPENSE_REQUEST', 'EXPENSE_REQUEST_SMS', 'GENEL_BILGILENDIRME', 'INTAKE_LINK', 'PARTIAL_PAYMENT_BALANCE', 'PAYMENT_RECEIVED', 'STATEMENT_READY',
     ]);
     expect(templates.every(row => row.tenantId === tenantId && row.isSystem && row.isActive)).toBe(true);
     expect(templates.find(row => row.code === 'EXPENSE_REQUEST')?.body).toContain('{{paymentReference}}');
@@ -165,7 +165,7 @@ describeWithDisposableDb('OK-02 — POST /api/auth/register varsayılan KAPALI (
     await Promise.all([templates.seedDefaultTemplates(a), templates.seedDefaultTemplates(a)]);
     expect(await prisma.messageTemplate.findMany({ where: { tenantId: a }, orderBy: { code: 'asc' } })).toEqual(before);
     const other = await prisma.messageTemplate.findMany({ where: { tenantId: b }, orderBy: { code: 'asc' } });
-    expect(other).toHaveLength(12);
+    expect(other).toHaveLength(14);
     expect(other.every(row => row.tenantId === b && !before.some(old => old.id === row.id))).toBe(true);
     expect(other.find(row => row.code === 'EXPENSE_REQUEST')).toMatchObject({ isActive: true });
     expect(other.find(row => row.code === 'EXPENSE_REQUEST')?.body).not.toBe('5b tenant custom copy');
@@ -197,7 +197,7 @@ describeWithDisposableDb('OK-02 — POST /api/auth/register varsayılan KAPALI (
       })))) as never);
     try {
       const response = await request(app.getHttpServer()).post('/api/auth/register').send(body('5b-fault')).expect(500);
-      expect(inserted).toBe(12); // fault reaches actual SQL write, not an earlier mock/fixture error
+      expect(inserted).toBe(14); // fault reaches actual SQL write, not an earlier mock/fixture error
       expect(response.body).not.toHaveProperty('token');
     } finally { transactionSpy.mockRestore(); }
     expect(await allCounts()).toEqual(before);
