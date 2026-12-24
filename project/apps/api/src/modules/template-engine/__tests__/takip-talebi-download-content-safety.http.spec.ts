@@ -6,6 +6,7 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
+import { PrismaService } from '@/prisma/prisma.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../../auth/guards/viewer-write-deny.guard';
 import { CaseViewScopeGuard } from '../../case/case-view-scope.guard';
@@ -20,7 +21,10 @@ describe('POST /template-engine/takip-talebi/download — içerik güvenliği', 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
       controllers: [TemplateEngineController],
-      providers: [{ provide: TemplateEngineService, useValue: { generateTakipTalebi: () => ({ content: CONTENT }) } }],
+      providers: [
+        { provide: TemplateEngineService, useValue: { generateTakipTalebi: () => ({ content: CONTENT }) } },
+        { provide: PrismaService, useValue: {} }, // adres uyarısı yalnız :caseId taşıyan uçta veritabanına bakar
+      ],
     })
       .overrideGuard(JwtAuthGuard).useValue({ canActivate: () => true })
       .overrideGuard(ViewerWriteDenyGuard).useValue({ canActivate: () => true })
