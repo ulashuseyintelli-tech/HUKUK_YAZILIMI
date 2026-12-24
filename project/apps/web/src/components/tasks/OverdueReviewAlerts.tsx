@@ -4,12 +4,20 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { api } from "@/lib/api";
+import { TASK_WRITE_EVENT } from "@/lib/task-write-event";
 
 type ReviewAlert = { id: string; title: string; reviewSubmittedAt: string };
 
+/** Uyarılar sunucuda saatte bir üretilir; açık sayfa bu aralıkla yeniden okur. */
+const REFRESH_MS = 5 * 60_000;
+/** Sekmeye / pencereye dönüş, son okumadan bu kadar geçmediyse yeni okuma başlatmaz. */
+const RETURN_MIN_GAP_MS = 60_000;
+
 /**
  * Owner kararı 1-A — kontrolcüye uygulama içi uyarı (GET /tasks/review-alerts). Kimin hangi uyarıyı göreceğine sunucu karar
- * verir. Panel sayfası değiştikçe yeniden okunur; okunamazsa eski uyarı durur, sayfa engellenmez.
+ * verir. Sayfa değişince, bu sekmede bir görev yazımı bitince (kontrol kararı, işaret, iptal, durum) ve görünür sayfada
+ * aralıklı yeniden okunur. Aynı anda tek okuma sürer; bu sırada gelen istekler tek ek okumada birleşir. Okunamazsa eski
+ * uyarı durur, sayfa engellenmez.
  */
 export function OverdueReviewAlerts() {
   const pathname = usePathname();
@@ -17,11 +25,42 @@ export function OverdueReviewAlerts() {
 
   useEffect(() => {
     let current = true;
-    api.get<{ data?: ReviewAlert[] }>("/tasks/review-alerts").then(
-      res => { if (current) setAlerts(Array.isArray(res?.data?.data) ? res.data.data : []); },
-      () => undefined,
-    );
-    return () => { current = false; };
+    let reading = false;
+    let again = false;
+    let lastReadAt = 0;
+    const read = async () => {
+      again = true;
+      if (reading) return;
+      reading = true;
+      while (current && again) {
+        again = false;
+        lastReadAt = Date.now();
+        try {
+          const res = await api.get<{ data?: ReviewAlert[] }>("/tasks/review-alerts");
+          // Okuma sürerken yazım olduysa yanıt yazımdan önceye ait olabilir; ek okuma beklenir.
+          if (current && !again) setAlerts(Array.isArray(res?.data?.data) ? res.data.data : []);
+        } catch {
+          // Eski uyarı durur; sonraki okuma yeniden dener.
+        }
+      }
+      reading = false;
+    };
+    const onWrite = () => void read();
+    const onReturn = () => {
+      if (!document.hidden && Date.now() - lastReadAt >= RETURN_MIN_GAP_MS) void read();
+    };
+    const timer = setInterval(() => { if (!document.hidden) void read(); }, REFRESH_MS);
+    window.addEventListener(TASK_WRITE_EVENT, onWrite);
+    window.addEventListener("focus", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    void read();
+    return () => {
+      current = false;
+      clearInterval(timer);
+      window.removeEventListener(TASK_WRITE_EVENT, onWrite);
+      window.removeEventListener("focus", onReturn);
+      document.removeEventListener("visibilitychange", onReturn);
+    };
   }, [pathname]);
 
   if (!alerts.length) return null;

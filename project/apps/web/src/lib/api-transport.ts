@@ -20,6 +20,7 @@
  */
 import { buildApiHttpError, readErrorBody } from './api-error';
 import { resolveApiBaseUrl } from './api-base-url';
+import { announceTaskWrite, isTaskWrite } from './task-write-event';
 
 /**
  * Taban URL — iki istemcide de AYNI kaynak. Deger CAGRI ANINDA cozulur: `NEXT_PUBLIC_API_URL`
@@ -57,6 +58,8 @@ export function buildApiHeaders(
  *
  * Bilerek `ok` kontrolu YAPMAZ — kontrolun hangi `try` icinde olacagi cagirana aittir ve
  * iki istemcide FARKLIDIR (bkz. dosya basi).
+ *
+ * Gorev ucuna yazim bitince (sonuc hata ya da belirsiz olsa da: sunucu islemis olabilir) sekme icinde duyurulur.
  */
 export async function sendApiRequest(
   endpoint: string,
@@ -64,10 +67,14 @@ export async function sendApiRequest(
   token: string | null,
   jsonContentType = true,
 ): Promise<Response> {
-  return fetch(buildApiUrl(endpoint), {
-    ...options,
-    headers: buildApiHeaders(token, options.headers, jsonContentType),
-  });
+  try {
+    return await fetch(buildApiUrl(endpoint), {
+      ...options,
+      headers: buildApiHeaders(token, options.headers, jsonContentType),
+    });
+  } finally {
+    if (isTaskWrite(endpoint, options.method)) announceTaskWrite();
+  }
 }
 
 /**
