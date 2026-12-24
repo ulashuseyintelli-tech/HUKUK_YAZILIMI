@@ -34,11 +34,6 @@ export interface TariffPostage {
   formula?: string;
 }
 
-export interface TariffInterestRate {
-  startDate: string;
-  rate: number;
-}
-
 export interface TariffPenalty {
   defaultRate: number;
   maxRate?: number;
@@ -52,7 +47,6 @@ export interface Tariff {
   fixedFees: Record<string, TariffFixedFee>;
   rateFees: Record<string, TariffRateFee>;
   postage: Record<string, TariffPostage>;
-  interestRates: Record<string, Record<string, TariffInterestRate[]>>;
   penalties: Record<string, TariffPenalty>;
 }
 

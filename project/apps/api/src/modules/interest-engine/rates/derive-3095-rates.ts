@@ -13,7 +13,8 @@
  *
  * Hukuki okuma avukat teyidi yerine geçmez (tam 5,00 puan farkın "beş puan veya daha çok" sayılması dahil).
  *
- * <remarks>Çağrıldığı yerler: derive-3095-rates.spec.ts (oran satırlarının kaynakla denetimi). Yükleme betiği bağlı DEĞİL.</remarks>
+ * <remarks>Çağrıldığı yerler: RateSyncService.syncAvansRate(); derive-3095-rates.spec.ts (kayıtlı satırların kaynakla denetimi).
+ * Yükleme betiği bağlı DEĞİL.</remarks>
  */
 import { InterestTypeCode } from '../types/domain.types';
 import { LEGAL_RATE_REESKONT_FACTOR } from './legal-3095-rate-table';

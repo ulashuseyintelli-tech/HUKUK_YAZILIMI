@@ -173,15 +173,19 @@ class InterestInfoDto {
   @IsString()
   type: string;
 
+  /** Yalnız sabit oranlı türde, kullanıcının yazdığı yıllık yüzde. */
   @IsOptional()
   @IsNumber()
   rate?: number;
 
+  /** Eski istemciler gönderir; yok sayılır (metni ve değişen oranı sunucu yazar). */
+  @IsOptional()
   @IsString()
-  description: string;
+  description?: string;
 
+  @IsOptional()
   @IsBoolean()
-  variableRate: boolean;
+  variableRate?: boolean;
 }
 
 class SourceDocumentDto {

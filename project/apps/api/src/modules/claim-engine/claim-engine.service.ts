@@ -89,7 +89,6 @@ export interface ClaimEngineRules {
   templates: Record<string, any>;
   communication_suggestions: Record<string, any>;
   penalty_calculators: Record<string, any>;
-  interest_rate_table: Record<string, Record<string, Array<{ start_date: string; rate: number }>>>;
 }
 
 export interface ClassificationResult {
@@ -204,7 +203,7 @@ export class ClaimEngineService implements OnModuleInit {
       interest_rules: {
         default_post_interest: {
           interestType: 'LEGAL',
-          annualRate: 24,
+          annualRate: null,
           variableRate: true,
           startDateSource: 'case.filingDate',
           baseItemType: 'PRINCIPAL',
@@ -214,12 +213,6 @@ export class ClaimEngineService implements OnModuleInit {
       templates: {},
       communication_suggestions: {},
       penalty_calculators: {},
-      interest_rate_table: {
-        TRY: {
-          LEGAL: [{ start_date: '2024-01-01', rate: 24 }],
-          COMMERCIAL: [{ start_date: '2024-01-01', rate: 48 }],
-        },
-      },
     };
   }
 
@@ -384,33 +377,6 @@ export class ClaimEngineService implements OnModuleInit {
     if (!this.rules) return null;
     return this.rules.interest_rules[ruleName] || null;
   }
-
-  /**
-   * @deprecated Use interest-engine/RateProviderService instead
-   * 
-   * Bu metod artık kullanılmamalı. Faiz oranları için:
-   * ```typescript
-   * import { RateProviderService } from '@/modules/interest-engine';
-   * const rate = await rateProvider.getRate(interestTypeCode, date, currency);
-   * ```
-   * 
-   * NOT: Bu metod artık YAML'dan oran okumaz. Sadece null döner.
-   * Tüm oran okumaları interest-engine üzerinden yapılmalıdır.
-   * 
-   * @see ARCHITECTURE.md - Source of Truth Matrix
-   * @returns null - Her zaman null döner, interest-engine kullanın
-   */
-  getInterestRate(currency: string, interestType: string, date: Date): number | null {
-    // Deprecation warning (always log)
-    this.logger.warn(
-      `⛔ claim-engine.getInterestRate() is REMOVED. Use interest-engine/RateProviderService instead. ` +
-      `Called with: currency=${currency}, type=${interestType}, date=${date.toISOString()}`
-    );
-
-    // Artık YAML'dan okumuyoruz - tek kaynak interest-engine
-    return null;
-  }
-
 
   // ==================== 5) VALIDATIONS ====================
 

@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RateScheduleService } from './rate-schedule.service';
 import { InterestTypeCode, RateSourceType } from './types';
+import { derive3095RateRows, type TcmbRateChange } from './rates/derive-3095-rates';
 import { fetchWithTimeout } from '../../common/fetch-with-timeout.util';
 import { SCHEDULER_TIMEZONE } from '../../common/scheduler-timezone';
 import { reportCronJobFailure } from '../../common/cron-failure-reporting';
@@ -18,6 +19,9 @@ import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
 @Injectable()
 export class RateSyncService {
   private readonly logger = new Logger(RateSyncService.name);
+
+  /** Dönem başından bu kadar gün sonrasına dek gelen satır yeni dönemin satırı sayılır. */
+  private static readonly LATE_ROW_DAYS = 31;
 
   // TCMB EVDS API endpoints
   private readonly EVDS_BASE_URL = 'https://evds2.tcmb.gov.tr/service/evds';
@@ -122,7 +126,9 @@ export class RateSyncService {
   }
 
   /**
-   * Avans faizi senkronizasyonu
+   * Avans faizi (3095 md. 2/2) — TCMB değişikliği doğrudan yazılmaz: takvim yılı / 30 Haziran kuralıyla türetilen dönem satırı
+   * eklenir. Dayanak günü serinin son gözleminden sonraysa satır üretilmez. Geçmiş dönemin sonucunu değiştirecek satır da
+   * eklenmez (yalnız günlüğe yazılır); kayıtlı satır hiçbir durumda düzeltilmez.
    */
   private async syncAvansRate(tenantId: string): Promise<boolean> {
     const apiKey = process.env.TCMB_EVDS_API_KEY;
@@ -134,27 +140,39 @@ export class RateSyncService {
 
     try {
       const response = await this.fetchEvdsData(this.RATE_SERIES.AVANS, apiKey);
+      const changes: TcmbRateChange[] = (response?.items ?? [])
+        .map((item: Record<string, string>) => ({
+          from: this.parseEvdsDate(item.Tarih),
+          reeskont: Number.NaN,
+          avans: parseFloat(item[this.RATE_SERIES.AVANS]),
+        }))
+        .filter((change: TcmbRateChange) => change.avans > 0)
+        .sort((a: TcmbRateChange, b: TcmbRateChange) => a.from.localeCompare(b.from));
+      if (changes.length === 0) return false;
 
-      if (response?.items?.length > 0) {
-        const latest = response.items[response.items.length - 1];
-        const rateValue = latest[this.RATE_SERIES.AVANS];
+      const interestType = InterestTypeCode.COMMERCIAL_AVANS_3095_2_2;
+      const row = derive3095RateRows(interestType, { changes, observedThrough: changes[changes.length - 1].from }).pop();
+      if (!row) return false;
 
-        if (rateValue) {
-          const rate = parseFloat(rateValue) / 100;
-          const date = this.parseEvdsDate(latest.Tarih);
-
-          return await this.rateSchedule.addRateIfNew(
-            {
-              interestType: InterestTypeCode.COMMERCIAL_AVANS_3095_2_2,
-              validFrom: date,
-              annualRate: rate,
-              source: RateSourceType.TCMB,
-              sourceRef: `TCMB EVDS ${latest.Tarih}`,
-            },
-            tenantId,
-          );
+      const newest = await this.prisma.rateSchedule.findFirst({ where: { tenantId, interestType }, orderBy: { validFrom: 'desc' } });
+      if (newest) {
+        const periodStart = new Date(row.validFrom);
+        if (newest.validFrom >= periodStart) return false;
+        if (Date.now() - periodStart.getTime() > RateSyncService.LATE_ROW_DAYS * 86_400_000) {
+          this.logger.warn(`Avans oranı ${row.validFrom} dönemi için kayıtlı değil; geçmiş hesapları değiştireceği için otomatik eklenmedi (büro ${tenantId})`);
+          return false;
         }
       }
+      return await this.rateSchedule.addRateIfNew(
+        {
+          interestType,
+          validFrom: row.validFrom,
+          annualRate: row.annualRate,
+          source: RateSourceType.TCMB,
+          sourceRef: `TCMB EVDS ${row.basisDate} (3095 md. 2/2)`,
+        },
+        tenantId,
+      );
     } catch (error) {
       this.logger.warn(`Avans rate sync failed: ${error}`);
     }
@@ -245,160 +263,5 @@ export class RateSyncService {
     // Format: "01-01-2024" -> "2024-01-01"
     const [day, month, year] = dateStr.split('-');
     return `${year}-${month}-${day}`;
-  }
-
-  /**
-   * Seed historical rates for a tenant
-   * 
-   * Kaynaklar:
-   * - TCMB Reeskont ve Avans Faiz Oranları: https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Main+Menu/Temel+Faaliyetler/Para+Politikasi/Reeskont+ve+Avans+Faiz+Oranlari
-   * - TTK 1530 Oranları: TCMB yıllık ilan
-   */
-  async seedHistoricalRates(tenantId: string): Promise<number> {
-    let addedCount = 0;
-
-    // ═══════════════════════════════════════════════════════════════════════════
-    // YASAL FAİZ (3095 sayılı Kanun m.1)
-    // ═══════════════════════════════════════════════════════════════════════════
-    const yasalFaizRates = [
-      { validFrom: '2003-07-01', annualRate: 0.50 },
-      { validFrom: '2004-01-01', annualRate: 0.43 },
-      { validFrom: '2004-07-01', annualRate: 0.38 },
-      { validFrom: '2005-05-01', annualRate: 0.12 },
-      { validFrom: '2006-01-01', annualRate: 0.09 },
-      { validFrom: '2024-06-01', annualRate: 0.24 }, // Resmi Gazete 01.06.2024
-    ];
-
-    for (const rate of yasalFaizRates) {
-      const added = await this.rateSchedule.addRateIfNew(
-        {
-          interestType: InterestTypeCode.LEGAL_3095,
-          validFrom: rate.validFrom,
-          annualRate: rate.annualRate,
-          source: RateSourceType.RESMI_GAZETE,
-          sourceRef: 'Resmi Gazete',
-        },
-        tenantId,
-      );
-      if (added) addedCount++;
-    }
-
-    // ═══════════════════════════════════════════════════════════════════════════
-    // TİCARİ TEMERRÜT / AVANS FAİZİ (3095 sayılı Kanun m.2/2)
-    // Kaynak: TCMB Reeskont ve Avans Faiz Oranları Tablosu
-    // ═══════════════════════════════════════════════════════════════════════════
-    const avansFaizRates = [
-      // 2004-2019 (eski oranlar)
-      { validFrom: '2004-01-01', annualRate: 0.48 },
-      { validFrom: '2004-07-01', annualRate: 0.42 },
-      { validFrom: '2005-07-01', annualRate: 0.30 },
-      { validFrom: '2006-01-01', annualRate: 0.25 },
-      { validFrom: '2007-01-01', annualRate: 0.29 },
-      { validFrom: '2008-01-01', annualRate: 0.27 },
-      { validFrom: '2009-07-01', annualRate: 0.19 },
-      { validFrom: '2010-01-01', annualRate: 0.16 },
-      { validFrom: '2011-01-01', annualRate: 0.15 },
-      { validFrom: '2012-01-01', annualRate: 0.1775 },
-      { validFrom: '2013-01-01', annualRate: 0.1375 },
-      { validFrom: '2014-01-01', annualRate: 0.1175 },
-      { validFrom: '2015-01-01', annualRate: 0.105 },
-      { validFrom: '2017-01-01', annualRate: 0.0975 },
-      { validFrom: '2018-07-01', annualRate: 0.195 },
-      
-      // 2020 değişimleri
-      { validFrom: '2020-01-01', annualRate: 0.1175 },
-      { validFrom: '2020-05-22', annualRate: 0.0925 },
-      { validFrom: '2020-06-13', annualRate: 0.0825 },
-      { validFrom: '2020-09-25', annualRate: 0.0925 },
-      { validFrom: '2020-11-20', annualRate: 0.1425 },
-      { validFrom: '2020-12-25', annualRate: 0.1725 },
-      
-      // 2021 değişimleri
-      { validFrom: '2021-03-19', annualRate: 0.1925 },
-      { validFrom: '2021-09-24', annualRate: 0.1825 },
-      { validFrom: '2021-10-22', annualRate: 0.1625 },
-      { validFrom: '2021-11-19', annualRate: 0.1525 },
-      { validFrom: '2021-12-17', annualRate: 0.1425 },
-      
-      // 2022 değişimleri
-      { validFrom: '2022-08-19', annualRate: 0.1325 },
-      { validFrom: '2022-09-23', annualRate: 0.1225 },
-      { validFrom: '2022-10-21', annualRate: 0.1075 },
-      { validFrom: '2022-11-25', annualRate: 0.095 },
-      
-      // 2023 değişimleri
-      { validFrom: '2023-06-23', annualRate: 0.15 },
-      { validFrom: '2023-07-21', annualRate: 0.175 },
-      { validFrom: '2023-08-25', annualRate: 0.255 },
-      { validFrom: '2023-09-22', annualRate: 0.305 },
-      { validFrom: '2023-10-27', annualRate: 0.355 },
-      { validFrom: '2023-11-24', annualRate: 0.405 },
-      { validFrom: '2023-12-29', annualRate: 0.45 },
-      
-      // 2024 değişimleri (TCMB Reeskont ve Avans Faiz Oranları)
-      { validFrom: '2024-01-26', annualRate: 0.46 },
-      { validFrom: '2024-03-22', annualRate: 0.50 },
-      { validFrom: '2024-06-22', annualRate: 0.50 },   // Değişiklik yok, teyit
-      { validFrom: '2024-12-28', annualRate: 0.4925 }, // %49,25
-      
-      // 2025 değişimleri (TCMB resmi tablosu)
-      { validFrom: '2025-01-25', annualRate: 0.4675 }, // %46,75 (Ocak 2025)
-      { validFrom: '2025-02-22', annualRate: 0.4525 }, // %45,25 (Şubat 2025)
-      { validFrom: '2025-03-08', annualRate: 0.4425 }, // %44,25 (Mart 2025)
-      { validFrom: '2025-04-18', annualRate: 0.4375 }, // %43,75 (Nisan 2025)
-      { validFrom: '2025-05-23', annualRate: 0.4325 }, // %43,25 (Mayıs 2025)
-      { validFrom: '2025-06-21', annualRate: 0.4275 }, // %42,75 (Haziran 2025)
-      { validFrom: '2025-07-19', annualRate: 0.4275 }, // %42,75 (Temmuz 2025 - değişiklik yok)
-      { validFrom: '2025-08-23', annualRate: 0.4275 }, // %42,75 (Ağustos 2025 - değişiklik yok)
-      { validFrom: '2025-09-17', annualRate: 0.4225 }, // %42,25 (Eylül 2025)
-      { validFrom: '2025-10-18', annualRate: 0.4175 }, // %41,75 (Ekim 2025)
-      { validFrom: '2025-11-22', annualRate: 0.4075 }, // %40,75 (Kasım 2025)
-      { validFrom: '2025-12-20', annualRate: 0.3975 }, // %39,75 (Aralık 2025)
-    ];
-
-    for (const rate of avansFaizRates) {
-      const added = await this.rateSchedule.addRateIfNew(
-        {
-          interestType: InterestTypeCode.COMMERCIAL_AVANS_3095_2_2,
-          validFrom: rate.validFrom,
-          annualRate: rate.annualRate,
-          source: RateSourceType.TCMB,
-          sourceRef: `TCMB ${rate.validFrom}`,
-        },
-        tenantId,
-      );
-      if (added) addedCount++;
-    }
-
-    // ═══════════════════════════════════════════════════════════════════════════
-    // TTK 1530 GEÇ ÖDEME FAİZİ (Mal/Hizmet Tedariki)
-    // Kaynak: TCMB yıllık ilan
-    // ═══════════════════════════════════════════════════════════════════════════
-    const ttk1530Rates = [
-      { validFrom: '2020-01-01', annualRate: 0.1575 },
-      { validFrom: '2021-01-01', annualRate: 0.1875 },
-      { validFrom: '2022-01-01', annualRate: 0.1875 },
-      { validFrom: '2023-01-01', annualRate: 0.1875 },
-      { validFrom: '2024-01-01', annualRate: 0.4875 },
-      { validFrom: '2025-01-01', annualRate: 0.5325 }, // Yapılacaklar.txt: 2025 %53,25
-      { validFrom: '2026-01-01', annualRate: 0.43 },   // Yapılacaklar.txt: 2026 %43,00
-    ];
-
-    for (const rate of ttk1530Rates) {
-      const added = await this.rateSchedule.addRateIfNew(
-        {
-          interestType: InterestTypeCode.TTK_1530,
-          validFrom: rate.validFrom,
-          annualRate: rate.annualRate,
-          source: RateSourceType.TCMB,
-          sourceRef: `TCMB TTK 1530 ${rate.validFrom.substring(0, 4)}`,
-        },
-        tenantId,
-      );
-      if (added) addedCount++;
-    }
-
-    this.logger.log(`Seeded ${addedCount} historical rates for tenant ${tenantId}`);
-    return addedCount;
   }
 }
