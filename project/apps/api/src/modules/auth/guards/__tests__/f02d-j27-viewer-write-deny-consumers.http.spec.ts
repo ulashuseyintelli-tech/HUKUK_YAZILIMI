@@ -143,7 +143,6 @@ import { PoaService } from '../../../poa/poa.service';
 import { ClientNotificationController } from '../../../client-notification/client-notification.controller';
 import { ClientNotificationService } from '../../../client-notification/client-notification.service';
 import { ClientNotificationAuthorityAdapter } from '../../../client-notification/client-notification-authority.adapter';
-import { MessageTemplateService } from '../../../message-template/message-template.service';
 import { ClientNotificationHistoryAccessService } from '../../../client-notification/client-notification-history-access.service';
 import { NotificationDispatchController } from '../../../client-notification/notification-dispatch.controller';
 import { NotificationDispatcherService } from '../../../client-notification/notification-dispatcher.service';
@@ -383,7 +382,7 @@ const METHOD_GUARDED: ReadonlyArray<readonly [Type<unknown>, string]> = [
     .map((h) => [ValidationGateController, h] as const),
 ];
 /** Şablon YAZMA uçları: ölçülmüş F01 kapısı (OFFICE_WRITE_DENIED_VIEWER) korunur; ikinci VIEWER kapısı TAKILMAZ. */
-const F01_TEMPLATE_WRITE = ['createEmailTemplate', 'updateEmailTemplate', 'createDefaultTemplates'];
+const F01_TEMPLATE_WRITE = ['createEmailTemplate', 'updateEmailTemplate'];
 const MOUNTED = [...CLASS_GUARDED, CaseStatusController, ClientNotificationController, NotificationDispatchController, InterestEngineController, SeedController, ValidationGateController];
 
 type DenyGuard = 'viewer' | 'f01' | 'admin' | 'none';
@@ -467,7 +466,6 @@ describe('F02-D / J-27: VIEWER yazma reddi — consumer uygulaması (gerçek JWT
         { provide: ClientNotificationService, useValue: stubService('ClientNotificationService') },
         { provide: ClientNotificationAuthorityAdapter, useValue: stubService('ClientNotificationAuthorityAdapter') },
         { provide: ClientNotificationHistoryAccessService, useValue: stubService('ClientNotificationHistoryAccessService') },
-        { provide: MessageTemplateService, useValue: stubService('MessageTemplateService') },
         { provide: NotificationDispatcherService, useValue: stubService('NotificationDispatcherService') },
         { provide: NotificationHistoryPermissionService, useValue: stubService('NotificationHistoryPermissionService') },
         { provide: GreetingService, useValue: stubService('GreetingService') },

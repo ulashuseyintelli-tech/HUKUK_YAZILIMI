@@ -11,7 +11,6 @@ import { OfficeF01AuthorizationGuard } from '../../office-approval/office-f01-au
 import { ClientNotificationController } from '../client-notification.controller';
 import { ClientNotificationService } from '../client-notification.service';
 import { ClientNotificationAuthorityAdapter } from '../client-notification-authority.adapter';
-import { MessageTemplateService } from '../../message-template/message-template.service';
 import { ClientNotificationHistoryAccessService } from '../client-notification-history-access.service';
 import { ClientNotificationModule } from '../client-notification.module';
 import { NotificationHistoryPermissionService, NOTIFICATION_HISTORY_AUDIT_PERMISSION as KEY } from '../notification-history-permission.service';
@@ -31,7 +30,7 @@ dbDescribe('K17 notification history — real HTTP, authorization, projection an
   beforeAll(async () => {
     db = new PrismaService({ datasources: { db: { url } } }); await db.$connect();
     const module = await Test.createTestingModule({ controllers: [ClientNotificationController], providers: [
-      { provide: PrismaService, useValue: db }, ClientNotificationHistoryAccessService, { provide: MessageTemplateService, useValue: {} },
+      { provide: PrismaService, useValue: db }, ClientNotificationHistoryAccessService,
       { provide: ClientNotificationService, useValue: {} },
       { provide: ClientNotificationAuthorityAdapter, useValue: {} },
     ] }).overrideGuard(OfficeF01AuthorizationGuard).useValue({ canActivate: () => true })

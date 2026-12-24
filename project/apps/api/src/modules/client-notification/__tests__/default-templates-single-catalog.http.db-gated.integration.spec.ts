@@ -19,9 +19,9 @@ import { ClientNotificationService } from '../client-notification.service';
 import { NotificationDispatcherService } from '../notification-dispatcher.service';
 
 /**
- * Y-63 (owner kararı 15-A) — varsayılan şablonlar TEK listeden. `POST /client-notifications/templates/create-defaults` ile
- * `POST /message-templates/seed` aynı kümeyi yükler: boş büroda hata vermez, yinelemede ve eşzamanlı istekte çoğaltmaz,
- * büronun metnini ezmez, denetim kaydı bırakır; müvekkil şablon bildirimi yüklenen metinlerle gönderilebilir.
+ * Y-63 (owner kararı 15-A) — varsayılan şablonlar TEK listeden, TEK uçtan: `POST /message-templates/seed`. Boş büroda hata
+ * vermez, yinelemede ve eşzamanlı istekte çoğaltmaz, büronun metnini ezmez, denetim kaydı bırakır; müvekkil şablon bildirimi
+ * yüklenen metinlerle gönderilebilir. Eski `POST /client-notifications/templates/create-defaults` ucu yoktur.
  *
  * Gerçek HTTP denetleyicileri, gerçek yazma kapısı ve atılabilir PostgreSQL. Dış gönderim yoktur (taşıyıcı yakalanır); veriler sentetiktir.
  */
@@ -39,7 +39,7 @@ dbDescribe('Y-63 — varsayılan bildirim şablonları tek listeden (HTTP + Post
   const tenants: string[] = [];
 
   const post = (path: string, actorId: string) => request(app.getHttpServer()).post(path).set('x-test-user-id', actorId);
-  const createDefaults = (actorId: string) => post('/client-notifications/templates/create-defaults', actorId);
+  const loadDefaults = (actorId: string) => post('/message-templates/seed', actorId);
   const templates = (tenantId: string) => db.messageTemplate.findMany({ where: { tenantId }, orderBy: { code: 'asc' } });
   const audits = (tenantId: string) => db.auditLog.findMany({
     where: { tenantId, entityType: 'MESSAGE_TEMPLATE' }, select: { action: true, userId: true, metadata: true },
@@ -92,30 +92,34 @@ dbDescribe('Y-63 — varsayılan bildirim şablonları tek listeden (HTTP + Post
     jest.restoreAllMocks();
   });
 
-  it('boş büroda iki uç aynı kümeyi yükler; müvekkil şablon bildiriminin iki şablonu kümededir', async () => {
-    const viaNotifications = await createOffice('bildirim');
-    const viaSettings = await createOffice('ayarlar');
+  it('boş büroda varsayılan liste yüklenir; müvekkil şablon bildiriminin iki şablonu etkin olarak kümededir', async () => {
+    const { tenantId, actorId } = await createOffice('ayarlar');
 
-    expect((await createDefaults(viaNotifications.actorId)).status).toBe(201);
-    expect((await post('/message-templates/seed', viaSettings.actorId)).status).toBe(201);
+    expect((await loadDefaults(actorId)).status).toBe(201);
 
-    const content = async (tenantId: string) => (await templates(tenantId))
-      .map(({ code, name, category, channel, subject, body, isActive, isSystem, availableTokens }) => ({ code, name, category, channel, subject, body, isActive, isSystem, availableTokens }));
-    const loaded = await content(viaNotifications.tenantId);
-    expect(loaded).toEqual(await content(viaSettings.tenantId));
-    expect(loaded.map((row) => row.code)).toEqual(expect.arrayContaining([...CLIENT_TEMPLATE_NOTIFICATION_CODES]));
+    const active = (await templates(tenantId)).filter((row) => row.isActive).map((row) => row.code);
+    expect(active).toEqual(expect.arrayContaining([...CLIENT_TEMPLATE_NOTIFICATION_CODES]));
+  });
+
+  it('kaldırılan eski uç yetkili kişiye de 404 verir; şablon ya da denetim kaydı yazmaz', async () => {
+    const { tenantId, actorId } = await createOffice('eski-uc');
+
+    expect((await post('/client-notifications/templates/create-defaults', actorId)).status).toBe(404);
+
+    expect(await templates(tenantId)).toEqual([]);
+    expect(await audits(tenantId)).toEqual([]);
   });
 
   it('yinelenen ve eşzamanlı istekler çoğaltmaz; her yükleme denetim kaydı bırakır', async () => {
     const { tenantId, actorId } = await createOffice('yaris');
 
-    const responses = await Promise.all([createDefaults(actorId), createDefaults(actorId)]);
+    const responses = await Promise.all([loadDefaults(actorId), loadDefaults(actorId)]);
     expect(responses.map((response) => response.status)).toEqual([201, 201]);
     const first = await templates(tenantId);
     expect(first.length).toBeGreaterThan(0);
     expect(new Set(first.map((row) => row.code)).size).toBe(first.length);
 
-    expect((await createDefaults(actorId)).status).toBe(201);
+    expect((await loadDefaults(actorId)).status).toBe(201);
     expect(await templates(tenantId)).toEqual(first);
     const log = await audits(tenantId);
     expect(log.map(({ action, userId }) => ({ action, userId }))).toEqual(Array(3).fill({ action: 'MESSAGE_TEMPLATE_DEFAULTS_LOADED', userId: actorId }));
@@ -129,7 +133,7 @@ dbDescribe('Y-63 — varsayılan bildirim şablonları tek listeden (HTTP + Post
     } });
     const before = await templates(tenantId);
 
-    expect((await createDefaults(actorId)).status).toBe(201);
+    expect((await loadDefaults(actorId)).status).toBe(201);
 
     const after = await templates(tenantId);
     expect(after.filter((row) => row.code === 'GENEL_BILGILENDIRME')).toEqual(before);
@@ -139,7 +143,7 @@ dbDescribe('Y-63 — varsayılan bildirim şablonları tek listeden (HTTP + Post
   /** Büro + yüklü şablonlar + bir müvekkil; dosyalar isteğe göre aktöre atanır (K16: atanan dosya görünür dosyadır). */
   const createSender = async (key: string, cases: Array<{ visible: boolean; execution?: boolean }>) => {
     const { tenantId, actorId, lawyerId } = await createOffice(key);
-    expect((await createDefaults(actorId)).status).toBe(201);
+    expect((await loadDefaults(actorId)).status).toBe(201);
     const clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', displayName: 'Sentetik Müvekkil', name: 'Sentetik Müvekkil', email: 'alici@test.invalid' } })).id;
     const caseIds: string[] = [];
     for (const [index, options] of cases.entries()) {

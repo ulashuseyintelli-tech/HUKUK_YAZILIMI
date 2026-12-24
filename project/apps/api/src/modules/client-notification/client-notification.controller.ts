@@ -16,7 +16,6 @@ import {
 import type { Response } from "express";
 import { ClientNotificationHistoryAccessService } from "./client-notification-history-access.service";
 import { ClientNotificationService } from "./client-notification.service";
-import { MessageTemplateService } from "../message-template/message-template.service";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
@@ -41,7 +40,6 @@ export class ClientNotificationController {
     private service: ClientNotificationService,
     private readonly authority: ClientNotificationAuthorityAdapter,
     private readonly history: ClientNotificationHistoryAccessService,
-    private readonly templates: MessageTemplateService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
@@ -148,7 +146,7 @@ export class ClientNotificationController {
     return this.service.getEmailTemplates(tenantId, category);
   }
 
-  // ŞABLON YAZMA KAPISI (owner kararı 4, 05.10.2026): aşağıdaki üç şablon YAZMA ucu büro ayarlarının yazma rotalarıyla
+  // ŞABLON YAZMA KAPISI (owner kararı 4, 05.10.2026): aşağıdaki iki şablon YAZMA ucu büro ayarlarının yazma rotalarıyla
   // AYNI F01 kapısını taşır (`OfficeF01AuthorizationGuard`: VIEWER elenir; yazan = ADMIN ya da aynı büroya bağlı,
   // personel olmayan PARTNER / MANAGER / delege avukat). Yeni rol / izin kodu / politika YOKTUR. Kapı handler
   // düzeyindedir: sınıf düzeyinde bağlansaydı aynı denetleyicideki gönderim / bağlantı testi uçlarının (bu işin kapsamı
@@ -173,13 +171,6 @@ export class ClientNotificationController {
     @Body() body: UpdateClientNotificationTemplateDto
   ) {
     return this.service.updateEmailTemplate(tenantId, templateId, body);
-  }
-
-  // Varsayılan şablonları yükle: POST /message-templates/seed ile aynı liste ve aynı işlem (Y-63)
-  @Post("templates/create-defaults")
-  @UseGuards(OfficeF01AuthorizationGuard)
-  createDefaultTemplates(@CurrentUser("tenantId") tenantId: string, @CurrentUser("id") actorUserId?: string) {
-    return this.templates.seedDefaultTemplates(tenantId, actorUserId);
   }
 
   // SMTP bağlantı testi

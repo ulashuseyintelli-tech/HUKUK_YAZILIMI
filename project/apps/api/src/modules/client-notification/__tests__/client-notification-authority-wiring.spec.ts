@@ -10,7 +10,6 @@ import {
 } from '../../client/client-workspace-command-authority';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 import { ClientNotificationAuthorityAdapter } from '../client-notification-authority.adapter';
-import { MessageTemplateService } from '../../message-template/message-template.service';
 import { ClientNotificationController } from '../client-notification.controller';
 import { ClientNotificationHistoryAccessService } from '../client-notification-history-access.service';
 import { ClientNotificationModule } from '../client-notification.module';
@@ -99,7 +98,6 @@ describe('CN-1 canonical notification authority wiring', () => {
       notificationService as unknown as ClientNotificationService,
       adapter,
       {} as ClientNotificationHistoryAccessService,
-      {} as MessageTemplateService,
     );
     dispatchController = new NotificationDispatchController(
       dispatcher as unknown as NotificationDispatcherService,

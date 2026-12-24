@@ -115,7 +115,7 @@ dbDescribe('F07 PR-7 — şablon ikinci yazım yolu ve ekstre resend kapısı (H
         { provide: PrismaService, useValue: prisma }, { provide: AuditService, useValue: audit },
         { provide: OfficeApprovalService, useValue: approval }, { provide: ClientNotificationService, useValue: transport },
         { provide: NotificationDispatcherService, useValue: dispatcher },
-        { provide: ClientNotificationHistoryAccessService, useValue: {} }, { provide: MessageTemplateService, useValue: {} },
+        { provide: ClientNotificationHistoryAccessService, useValue: {} },
         { provide: ClientNotificationAuthorityAdapter, useValue: new ClientNotificationAuthorityAdapter(approval, audit) },
       ],
     }).overrideGuard(JwtAuthGuard).useValue(identity).overrideGuard(AuthGuard('jwt')).useValue(identity).compile();
