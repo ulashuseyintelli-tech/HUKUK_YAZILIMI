@@ -43,7 +43,7 @@ export interface GridLine {
 
 /** Satırı (sağdaki boşluklar atılarak) ızgara segmentlerine böler; boş / yalnız boşluk satırı → null. */
 export function parseGridLine(line: string): GridLine | null {
-  const body = line.replace(/\s+$/u, '');
+  const body = line.trimEnd();
   if (body.length === 0) return null;
   const offset = body.length - body.replace(/^ +/u, '').length;
   const segments: GridSegment[] = [];

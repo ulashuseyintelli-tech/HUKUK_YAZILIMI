@@ -1043,7 +1043,7 @@ export class TemplateEngineService {
         itemContent = itemContent
           .split('\n')
           .filter((line: string, idx: number, all: string[]) => idx === 0 || idx === all.length - 1 || line.trim().length > 0)
-          .map((line: string) => line.replace(/\s+$/, ''))
+          .map((line: string) => line.trimEnd())
           .join('\n');
         return itemContent;
       }).join('\n');
