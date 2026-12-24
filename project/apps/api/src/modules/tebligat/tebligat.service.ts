@@ -145,6 +145,18 @@ export class TebligatService {
     });
   }
 
+  /**
+   * Liste satırına `tk21_2ReviewRequired` ekler: posta sonucu "TK 21/2 uygulanamaz" kararıyla çelişiyor, ekran sonucu yeniden girdirir.
+   * İki hâl: rejim karar yüzünden hiç yazılmadı, ya da rejim yazıldıktan sonra bu karar verildi.
+   */
+  private async withTk212Review<T extends { status: string; pttResult?: string | null; tk21Type?: string | null; nextAction?: string | null }>(tenantId: string, rows: T[]) {
+    return Promise.all(rows.map(async (row) => {
+      const awaiting = Object.entries(AWAITING_TK21_2_REVIEW).every(([field, value]) => (row[field as keyof T] ?? null) === value);
+      const contradicted = row.status === TebligatStatus.MUHTARLIGA_BIRAKILDI && row.tk21Type === Tk21Type.TK_21_2;
+      return { ...row, tk21_2ReviewRequired: awaiting || (contradicted && (await this.tk21_2Refused(tenantId, row as any))) };
+    }));
+  }
+
   // ==================== CRUD İŞLEMLERİ ====================
 
   /**
@@ -338,7 +350,7 @@ export class TebligatService {
       orderBy: { createdAt: "desc" },
     });
 
-    return this.withCaseDebtorLifecycleMetadata(tenantId, tebligatlar);
+    return this.withTk212Review(tenantId, await this.withCaseDebtorLifecycleMetadata(tenantId, tebligatlar));
   }
 
   /**
@@ -355,7 +367,7 @@ export class TebligatService {
       orderBy: { createdAt: "desc" },
     });
 
-    return this.withCaseDebtorLifecycleMetadata(tenantId, tebligatlar);
+    return this.withTk212Review(tenantId, await this.withCaseDebtorLifecycleMetadata(tenantId, tebligatlar));
   }
 
   /**
@@ -508,8 +520,13 @@ export class TebligatService {
     // "NARROW ... WRITE-PATH ONLY" — yalnız ServiceOccurrence yazım yolu kapsamı).
     const serviceOccurrenceOccurredOn = serviceOccurredOnOverride ?? actionDate;
 
+    let withdrawn = false;
+
     const updated = await this.prisma.$transaction(async (tx) => {
       const upd = await (tx as any).tebligat.update({ where: { id }, data: updateData });
+      if (reviewRequired && tebligat.caseDebtorId) {
+        withdrawn = await this.debtorService.withdrawTk212StatusInTx(tx, { tenantId, caseDebtorId: tebligat.caseDebtorId, tebligatId: id, userId: actorUserId });
+      }
       if (shouldSync) {
         syncResult = await this.debtorService.syncServiceStatusInTx(tx, {
           tenantId,
@@ -587,7 +604,9 @@ export class TebligatService {
         synced: false,
         reviewRequired: true,
         message:
-          "Muhtara bırakıldı sonucu kaydedildi, ancak bu adres için TK 21/2 uygulanamaz kararı kayıtlı: tebliğ rejimi ve tarihi yazılmadı. Sonucu inceleyin; karar değişecekse adres kartında değiştirip sonucu yeniden girin.",
+          "Muhtara bırakıldı sonucu kaydedildi, ancak bu adres için TK 21/2 uygulanamaz kararı kayıtlı: tebliğ rejimi ve tarihi yazılmadı" +
+          (withdrawn ? ", borçlunun önceki tebliğ durumu ve tarihi geri alındı" : "") +
+          ". Sonucu inceleyin; karar değişecekse adres kartında değiştirip sonucu yeniden girin.",
       };
     }
 

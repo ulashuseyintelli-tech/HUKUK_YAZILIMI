@@ -100,6 +100,9 @@ export function canonicalToAddressType(type?: string | null): string {
   return CANONICAL_TO_ADDRESS_TYPE[type || ''] || 'TEBLIGAT';
 }
 
+/** Tebligat sonucunun yazdığı ServiceHistory satırının notu; geri alma kendi satırlarını bununla tanır. */
+const TEBLIGAT_SYNC_NOTE = "Tebligat sonucu senkronu (D5-b-1)";
+
 // ==================== PR-D4c: BORÇLU COMPLETENESS (global veri eksikliği) ====================
 // Client completeness deseninin (computeMissingContactFields + syncContactFollowUpTask) borçlu ikizi.
 // Yalnız global borçlu veri eksikliği (istihbarat/tebligat/CaseDebtor DEĞİL).
@@ -1523,7 +1526,7 @@ export class DebtorService {
         channel: (params.channel as any) || null,
         returnReason: (params.returnReason as any) || null,
         actionDate,
-        note: "Tebligat sonucu senkronu (D5-b-1)",
+        note: TEBLIGAT_SYNC_NOTE,
         createdBy: params.userId || null,
         addressId,
         addressType: addressType as any,
@@ -1532,6 +1535,49 @@ export class DebtorService {
     });
 
     return { debtorId: cd.debtor.id, addressId, newStatus: params.newStatus, channel: params.channel ?? null, returnReason: params.returnReason ?? null };
+  }
+
+  /**
+   * TK 21/2 "uygulanamaz" kararından sonra yeniden girilen muhtar sonucu (FINAL R04 ADR-3): aynı tebligatın önceki girişlerinin yazdığı MUHTAR
+   * durumu ve tebliğ tarihi geri alınır. Geçmiş silinmez, geri alma da satır olarak yazılır. Son durum başka bir kayda dayanıyorsa dokunulmaz.
+   * Çağıranın transaction'ı içinde çalışır; geri alındıysa true döner.
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - TebligatService.recordPttResult() → "uygulanamaz" kararıyla çelişen sonuç
+   * </remarks>
+   */
+  async withdrawTk212StatusInTx(
+    tx: Prisma.TransactionClient,
+    params: { tenantId: string; caseDebtorId: string; tebligatId: string; userId: string },
+  ): Promise<boolean> {
+    const { tenantId, caseDebtorId, tebligatId } = params;
+    const caseDebtor = await tx.caseDebtor.findFirst({ where: { id: caseDebtorId, case: { tenantId } }, select: { serviceStatus: true } });
+    if (caseDebtor?.serviceStatus !== "MUHTAR") return false;
+
+    // Bu tebligatın 21/2 ile yazılmış her girişi bir olgu kaydıdır; geçmiş satırı tebligatı taşımadığı için tarihten eşlenir.
+    const day = (date: Date) => date.toISOString().slice(0, 10);
+    const entries = await tx.serviceOccurrence.findMany({ where: { tenantId, sourceTebligatId: tebligatId, serviceRegimeCode: "TK_21_2" }, select: { occurredOn: true } });
+    const own = entries.map((entry) => day(entry.occurredOn));
+    const history = await tx.serviceHistory.findMany({ where: { caseDebtorId }, orderBy: { createdAt: "desc" } });
+    let count = 0;
+    while (count < history.length && history[count].toStatus === "MUHTAR" && history[count].note === TEBLIGAT_SYNC_NOTE && own.includes(day(history[count].actionDate))) {
+      own.splice(own.indexOf(day(history[count].actionDate)), 1);
+      count++;
+    }
+    if (!count) return false;
+
+    const status = history[count - 1].fromStatus ?? "NOT_STARTED";
+    const dated = status === "MUHTAR" || status === "DELIVERED" ? history.slice(count).find((row) => row.toStatus === status) : undefined;
+    await tx.caseDebtor.update({ where: { id: caseDebtorId }, data: { serviceStatus: status, deliveredAt: dated?.actionDate ?? null } });
+    const { addressId, addressType, addressText, channel } = history[0];
+    await tx.serviceHistory.create({
+      data: {
+        caseDebtorId, fromStatus: "MUHTAR", toStatus: status, channel, addressId, addressType, addressText,
+        actionDate: new Date(), createdBy: params.userId,
+        note: "TK 21/2 uygulanamaz kararı: muhtar sonucunun yazdığı tebliğ durumu geri alındı",
+      },
+    });
+    return true;
   }
 
   // ==================== DUPLICATE CHECK ====================
