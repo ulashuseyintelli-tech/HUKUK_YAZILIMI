@@ -2,6 +2,7 @@ import * as f03 from '../../common/f03-read-fields';
 import type { Prisma } from "@prisma/client";
 import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
+import { writeCaseInOrder } from "@/common/case-task-order";
 import {
   NotificationType,
   NotificationChannel,
@@ -106,10 +107,10 @@ export class NotificationService {
     });
 
     // Dosya aşamasını güncelle
-    await this.prisma.case.update({
+    await writeCaseInOrder(this.prisma, [caseId], this.prisma.case.update({
       where: { id: caseId },
       data: { workflowStage: WorkflowStage.PAYMENT_ORDER },
-    });
+    }));
 
     // Lifecycle event ekle
     await this.prisma.caseLifecycle.create({
@@ -148,10 +149,10 @@ export class NotificationService {
 
     // Tebligat teslim edildiyse dosya aşamasını güncelle
     if (status === NotificationStatus.DELIVERED && notification.caseId) {
-      await this.prisma.case.update({
+      await writeCaseInOrder(this.prisma, [notification.caseId], this.prisma.case.update({
         where: { id: notification.caseId },
         data: { workflowStage: WorkflowStage.WAITING_RESPONSE },
-      });
+      }));
 
       await this.prisma.caseLifecycle.create({
         data: {

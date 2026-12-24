@@ -1,5 +1,6 @@
 import { Injectable, Logger, Optional, Inject, forwardRef, NotFoundException, BadRequestException, ConflictException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
+import { lockCaseOrderForChange, writeCaseInOrder } from "@/common/case-task-order";
 import {
   Prisma,
   WorkflowStage,
@@ -320,13 +321,13 @@ export class WorkflowEngine {
     }
 
     // Otomatik işlem sayacını güncelle
-    await this.prisma.case.update({
+    await writeCaseInOrder(this.prisma, [caseId], this.prisma.case.update({
       where: { id: caseId },
       data: {
         autoActionsCount: { increment: 1 },
         lastAutoActionAt: new Date(),
       },
-    });
+    }));
   }
 
   /**
@@ -367,6 +368,7 @@ export class WorkflowEngine {
     }
 
     const consumed = await this.prisma.$transaction(async (tx) => {
+      await lockCaseOrderForChange(tx, [caseId]);
       const claimed = await claimNotificationEvent(tx, {
         tenantId,
         caseId,
@@ -494,6 +496,7 @@ export class WorkflowEngine {
     // Geçiş KOŞULLU yazılır: dosya zaten bu aşamadaysa (eşzamanlı ikinci işleme / yeniden deneme) yeni geçiş satırı ve yeni
     // masraf seti YOKTUR — anahtar geçiş satırına bağlı olduğundan, aynı geçişin iki satırı iki set demektir.
     const lifecycle = await this.prisma.$transaction(async (tx) => {
+      await lockCaseOrderForChange(tx, [caseId]);
       const moved = await tx.case.updateMany({
         where: { id: caseId, tenantId, workflowStage: { not: newStage } },
         data: { workflowStage: newStage },

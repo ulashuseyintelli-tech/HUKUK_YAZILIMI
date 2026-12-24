@@ -12,6 +12,7 @@ import { EvidenceService } from '../evidence.service';
 import { IcrabotService } from '../icrabot.service';
 import { RecipeService } from '../recipe.service';
 import { TaskOrchestratorService } from '../task-orchestrator.service';
+import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 const TENANT = 'tenant-a';
 const CASE_ID = 'case-a';
@@ -30,7 +31,7 @@ const makeTwin = () => ({
 });
 
 const makeIcrabotService = (sameTenant: boolean) => {
-  const prisma = {
+  const prisma = withCaseOrderTransaction({
     case: {
       findFirst: jest.fn().mockResolvedValue(sameTenant ? { id: CASE_ID } : null),
       update: jest.fn().mockResolvedValue({ id: CASE_ID }),
@@ -42,7 +43,7 @@ const makeIcrabotService = (sameTenant: boolean) => {
       findFirst: jest.fn().mockResolvedValue(sameTenant ? { id: TASK_ID } : null),
       updateMany: jest.fn().mockResolvedValue({ count: sameTenant ? 1 : 0 }),
     },
-  };
+  });
   const recipeService = {
     buildDigitalTwin: jest.fn().mockResolvedValue(makeTwin()),
     calculateNextBestActions: jest.fn().mockResolvedValue([

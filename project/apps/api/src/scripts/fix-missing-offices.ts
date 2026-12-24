@@ -3,6 +3,7 @@
  */
 
 import { PrismaClient } from '@prisma/client';
+import { writeCaseInOrder } from '../common/case-task-order';
 
 const prisma = new PrismaClient();
 
@@ -32,14 +33,14 @@ async function fixMissingOffices() {
   console.log(`📊 ${casesWithoutOffice.length} takip icra dairesi eksik.\n`);
 
   for (const c of casesWithoutOffice) {
-    await prisma.case.update({
+    await writeCaseInOrder(prisma, [c.id], prisma.case.update({
       where: { id: c.id },
       data: {
         executionOfficeId: defaultOffice.id,
         uyapBirimKodu: defaultOffice.uyapCode,
         hasUyapWarning: false,
       }
-    });
+    }));
     console.log(`✓ ${c.fileNumber} → ${defaultOffice.name}`);
   }
 

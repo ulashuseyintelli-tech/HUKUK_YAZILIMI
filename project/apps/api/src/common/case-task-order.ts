@@ -1,4 +1,5 @@
-import type { Prisma } from '@prisma/client';
+import { NotFoundException } from '@nestjs/common';
+import { Prisma, type PrismaClient } from '@prisma/client';
 import { limited } from './f03-boundary';
 
 /**
@@ -6,22 +7,50 @@ import { limited } from './f03-boundary';
  *
  * Tam profilde sırayı `Case` satır kilidi kurar ve öyle kalır. Kısıtlı profilin rolü `Case`i güncelleyemediği için satırını da
  * kilitleyemez; aynı dosyanın danışma kilidini DIŞLAYICI alır. Dosyayı değiştiren herkes aynı kilidi PAYLAŞIMLI alır:
- * güncelleme `Case_order_with_task_write` tetikleyicisiyle, satırı önceden kilitleyen yollar `lockCaseOrderForChange` ile.
+ * uygulama yolları satır kilidinden ÖNCE (`lockCaseOrderForChange` / `writeCaseInOrder`), kalan her güncelleme (betik, doğrudan
+ * SQL) `Case_order_with_task_write` tetikleyicisiyle. Sıra: kişi satırları → ortak kilit → Case satırı → alt satırlar.
+ *
+ * Tetikleyici tek başına yetmez: PostgreSQL satırı tetikleyiciden önce kilitler. Tekil sütun (`fileNumber`) yazan güncellemede ve
+ * silmede bu kilit görev eklemenin yabancı anahtar kilidiyle çakışır ve iki işlem birbirini bekler (40P01).
+ * Yeni bir dosya yazma yolu bu kilidi almazsa `case-order-writers.static-guard.spec.ts` düşer.
  * Anahtar, migration 20261224230000 içindeki tetikleyiciyle aynıdır; ikisi birlikte değişir.
  */
 type Tx = Pick<Prisma.TransactionClient, '$executeRaw' | '$queryRaw'>;
 
 /**
- * Dosya satırını kilitleyen yollar bunu satır kilidinden ÖNCE çağırır; sonra alınırsa görev ekleyen işlemle karşılıklı beklerler.
+ * Dosya satırını yazan ya da kilitleyen işlemler bunu satır kilidinden ÖNCE çağırır; sonra alınırsa görev ekleyen işlemle
+ * karşılıklı beklerler.
  *
  * <remarks>
  * Çağrıldığı yerler: LegalResponsibleLawyerService (sorumlu değişimi), ResponsibleCandidatesService.assignOperationOwnerInTx,
- * lifecycle-locks.lockWork, pending-financial-close.lockCaseStatus, expense-target.resolveExpenseTarget.
+ * lifecycle-locks.lockWork, pending-financial-close.lockCaseStatus, expense-target.resolveExpenseTarget, CaseService.update / delete /
+ * batchUpdate, applyCaseStatusChange (mali kapanış onayı), WorkflowEngine aşama yazımları, approval-delegation-policy.lockDelegationTarget.
  * </remarks>
  */
 export const lockCaseOrderForChange = (tx: Tx, caseIds: string[]) => tx.$executeRaw`
   SELECT pg_advisory_xact_lock_shared(20261224, k) FROM (
     SELECT DISTINCT hashtext(id) & 1023 AS k FROM unnest(${caseIds}::text[]) AS id ORDER BY k OFFSET 0) keys`;
+
+/** Yazılacak satır yok: dosya bu arada silinmiş. */
+export const isMissingRow = (error: unknown) => error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025';
+
+/**
+ * Tek komutluk dosya yazımı: ortak kilit ve yazım aynı işlemdedir. `write` beklenmeden verilir; dosya silinmişse 404.
+ *
+ * <remarks>
+ * Çağrıldığı yerler: CaseService (patchFlags, batchUpdate, fixMissingUyapCodes), AutomationService, WorkflowEngine.executeRule,
+ * IcrabotService, TaskOrchestratorService, NotificationService, StateMachineService, PrecautionaryOrderService, SchedulerService.
+ * </remarks>
+ */
+export async function writeCaseInOrder<T>(db: PrismaClient, caseIds: string[], write: Prisma.PrismaPromise<T>): Promise<T> {
+  try {
+    const [, result] = await db.$transaction([lockCaseOrderForChange(db, caseIds), write]);
+    return result;
+  } catch (error) {
+    if (isMissingRow(error)) throw new NotFoundException('Dosya bulunamadı');
+    throw error;
+  }
+}
 
 /**
  * Kısıtlı profilde kilidi alır ve `true` döner. `false`: satır kilidi kullanılmalıdır — profil tamdır ya da tetikleyici

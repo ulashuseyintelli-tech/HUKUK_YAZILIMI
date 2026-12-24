@@ -2,6 +2,7 @@ import { withSystemCreation } from '../task/task-history';
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../../prisma/prisma.service';
+import { writeCaseInOrder } from '@/common/case-task-order';
 import { runBatched } from './scheduler-batch.helper';
 import { SchedulerMetricsService } from './scheduler-metrics.service';
 import { TebligatService } from '../tebligat/tebligat.service'; // PR-S2: tebligat sonuç senkronu ortak kapı
@@ -134,14 +135,14 @@ export class SchedulerService {
     this.logger.log(`🔄 Dosya işleniyor: ${caseData.fileNumber}`);
 
     // Workflow stage'i güncelle
-    await this.db.case.update({
+    await writeCaseInOrder(this.prisma, [caseData.id], this.db.case.update({
       where: { id: caseData.id },
       data: {
         workflowStage: 'ENFORCEMENT',
         nextAutoAction: 'HACIZ_TALEBI',
         nextActionAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000), // 3 gün sonra
       },
-    });
+    }));
 
     // DecisionLog'a kaydet
     await this.db.decisionLog.create({
@@ -320,7 +321,7 @@ export class SchedulerService {
   private async processMtsReturn(caseData: any) {
     this.logger.log(`🔄 MTS dönüşü: ${caseData.fileNumber}`);
 
-    await this.db.case.update({
+    await writeCaseInOrder(this.prisma, [caseData.id], this.db.case.update({
       where: { id: caseData.id },
       data: {
         isMtsCase: false, // Artık normal icra takibi
@@ -328,7 +329,7 @@ export class SchedulerService {
         nextAutoAction: 'ODEME_EMRI',
         nextActionAt: new Date(Date.now() + 1 * 24 * 60 * 60 * 1000), // 1 gün sonra
       },
-    });
+    }));
 
     await this.db.decisionLog.create({
       data: {

@@ -1,8 +1,12 @@
 -- Kısıtlı profil (F03): dosyaya bağlı görev yazımı ile dosya güncellemesinin sırası.
 --
 -- Kısıtlı rolün "Case" üzerinde güncelleme hakkı yoktur, bu yüzden dosya satırını kilitleyemez. Yerine aynı dosyanın
--- danışma kilidini alır; burada kurulan tetikleyici dosyayı güncelleyen HER işlemi (uygulama, betik, doğrudan SQL) aynı
--- kilitte sıraya koyar. Anahtar src/common/case-task-order.ts ile aynıdır; ikisi birlikte değişir.
+-- danışma kilidini alır. Uygulamanın dosyayı yazan yolları aynı kilidi satırdan ÖNCE alır; buradaki tetikleyici kalan
+-- güncellemeler (betik, doğrudan SQL) için son savunmadır. Anahtar src/common/case-task-order.ts ile aynıdır; ikisi birlikte değişir.
+--
+-- Sınır: tetikleyici, satır kilitlendikten sonra çalışır. Tekil sütunu ("fileNumber") doğrudan SQL ile yazan işlem görev eklemeyle
+-- karşılıklı bekleyebilir; PostgreSQL birini 40P01 ile keser, yanlış kayıt oluşmaz. Silmede tetikleyici yoktur: satır kilidinden
+-- sonra beklemek aynı karşılıklı beklemeyi kendisi kurardı.
 --
 -- Dosya güncelleyenler PAYLAŞIMLI alır: birbirlerini beklemezler. Anahtar 1024 değere indirilir: çok satırlı güncelleme
 -- kilit tablosunu dolduramaz. Yeni hak verilmez; işlevi hiçbir rol doğrudan çağıramaz. Tabloya ve veriye dokunulmaz.

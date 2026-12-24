@@ -23,6 +23,7 @@ import {
 import { OfficeApprovalControlledExecutionService } from '../office-approval-controlled-execution.service';
 import { ChangeCaseStatusDto } from '../../case-status/dto/change-case-status.dto';
 import { applyCaseStatusChange } from '../../case-status/case-status.service';
+import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 const TENANT = 'off-acc-t1';
 const OFFICE = 'office-1';
@@ -201,11 +202,11 @@ describe('A-07 — istemci SAHTE bag URETEMEZ (DTO siniri)', () => {
 describe('A-07 — bag AYNI transaction\'da ve YALNIZ executor baglamindan yazilir', () => {
   const makePrisma = () => {
     const created: any[] = [];
-    const tx = {
+    const tx = withCaseOrderTransaction({
       case: { update: jest.fn().mockResolvedValue({ id: CASE_ID }) },
       caseStatusHistory: { create: jest.fn().mockImplementation(({ data }: any) => { created.push(data); return Promise.resolve(data); }) },
       decisionLog: { create: jest.fn().mockResolvedValue({}) },
-    };
+    });
     const prisma: any = {
       case: { findFirst: jest.fn().mockResolvedValue({ caseStatus: 'DERDEST', isAutomationEnabled: true }) },
       $transaction: jest.fn().mockImplementation((fn: any) => fn(tx)),
@@ -236,11 +237,11 @@ describe('A-07 — bag AYNI transaction\'da ve YALNIZ executor baglamindan yazil
   it('transaction GERI ALINIRSA kanit KALMAZ (create cagrisi tx icindedir)', async () => {
     const { prisma } = makePrisma();
     prisma.$transaction = jest.fn().mockImplementation(async (fn: any) => {
-      const tx = {
+      const tx = withCaseOrderTransaction({
         case: { update: jest.fn().mockResolvedValue({}) },
         caseStatusHistory: { create: jest.fn().mockResolvedValue({}) },
         decisionLog: { create: jest.fn().mockRejectedValue(new Error('ROLLBACK')) },
-      };
+      });
       await fn(tx); // decisionLog patlar -> tx geri alinir
     });
     await expect(

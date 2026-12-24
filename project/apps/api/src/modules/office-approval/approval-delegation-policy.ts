@@ -1,4 +1,5 @@
 import { ConflictException } from '@nestjs/common';
+import { lockCaseOrderForChange } from '@/common/case-task-order';
 import { FINANCIAL_CASE_CLOSE_STATUSES } from "../case-status/financial-case-close.constants";
 import { LegalCaseStatus, Prisma, type ApprovalDelegation, type OfficeApprovalRequest } from '@prisma/client';
 import { approvalIdentityCandidates, readApprovalPeople } from '../../common/approval-identity';
@@ -271,6 +272,7 @@ export async function lockDelegatedDecision(
 }
 
 export async function lockDelegationTarget(tx: Db, tenantId: string, caseId: string) {
+  await lockCaseOrderForChange(tx, [caseId]);
   const targets = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Case" WHERE "tenantId" = ${tenantId} AND id = ${caseId} FOR SHARE`;
   if (!targets.length) throw approvalRefusal(403, 'APPROVAL_DELEGATION_NOT_APPLICABLE', 'Onay devri geçersiz.');
   await tx.$queryRaw`SELECT id FROM "CaseLawyer" WHERE "caseId" = ${caseId} ORDER BY id FOR SHARE`;
