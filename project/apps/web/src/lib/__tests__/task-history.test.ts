@@ -27,6 +27,7 @@ const item = (over: Partial<TaskHistoryItem>): TaskHistoryItem => ({
 describe('describeTaskHistoryEvent', () => {
   it('oluşturma, durum, yeniden açma ve öncelik değişikliği Türkçe adlarla yazılır', () => {
     expect(describeTaskHistoryEvent(item({ eventType: 'CREATED' }))).toBe('Görev oluşturuldu');
+    expect(describeTaskHistoryEvent(item({ eventType: 'REVIEW_OVERDUE_ALERT', actorType: 'SYSTEM' }))).toBe('Kontrole iki iş günü bakılmadı; kontrolcü uygulama içinde uyarıldı');
     expect(describeTaskHistoryEvent(item({ eventType: 'STATUS_CHANGED', fromValue: 'PENDING', toValue: 'IN_PROGRESS' }))).toBe('Durum: Bekliyor → Devam Ediyor');
     expect(describeTaskHistoryEvent(item({ eventType: 'REOPENED', fromValue: 'COMPLETED', toValue: 'PENDING' }))).toBe('Yeniden açıldı: Tamamlandı → Bekliyor');
     expect(describeTaskHistoryEvent(item({ eventType: 'PRIORITY_CHANGED', fromValue: 'MEDIUM', toValue: 'URGENT' }))).toBe('Öncelik: Orta → Acil');

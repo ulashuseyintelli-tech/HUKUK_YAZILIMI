@@ -346,6 +346,28 @@ export class TaskService {
     return { ...card, ...(await this.assigneeWarning(this.prisma, task)) };
   }
 
+  /**
+   * Çağıran: TaskController.reviewAlerts → GET /tasks/review-alerts (owner kararı 1-A).
+   * İki iş günüdür kontrol bekleyen ve aktörün kontrol edebildiği görevler, en eski bekleyiş önce. Uyarı olayını zamanlayıcı
+   * yazar (`CaseTaskEscalationService.processOverdueReviewAlerts`); yalnız GÜNCEL bekleyişe ait olay sayılır.
+   */
+  async reviewAlerts(tenantId: string, actorUserId: string) {
+    const eventType = TASK_REVIEW_EVENT.OVERDUE_ALERT;
+    const rows = await this.prisma.task.findMany({
+      where: { tenantId, status: "IN_PROGRESS", reviewStatus: TASK_REVIEW_STATUS.AWAITING, OR: [{ caseId: null }, { case: { tenantId } }],
+        historyEvents: { some: { tenantId, eventType } } },
+      include: { historyEvents: { where: { tenantId, eventType }, select: { toValue: true } } },
+      orderBy: [{ reviewSubmittedAt: "asc" }, { id: "asc" }],
+    });
+    const mine: Task[] = [];
+    for (const { historyEvents, ...task } of rows) {
+      if (!historyEvents.some(event => event.toValue === task.reviewSubmittedAt?.toISOString())) continue;
+      if ((await this.assignment.eligibleReviewerIds(this.prisma, tenantId, task, task.reviewSubmittedByUserId, actorUserId)).length) mine.push(task);
+    }
+    const cards = await projectTaskCards(this.prisma, tenantId, actorUserId, mine, this.caseViewScope);
+    return { data: cards.map(card => ({ id: card.id, title: card.title, reviewSubmittedAt: card.reviewSubmittedAt })) };
+  }
+
   // Çağıran: TaskController.create → POST /tasks.
   // The expected ID is a precondition only. Always derive the persisted ID from authenticated scope.
   async create(tenantId: string, userId: string, dto: CreateTaskDto) {

@@ -15,6 +15,13 @@ import { reportCronJobFailure } from "../../common/cron-failure-reporting";
 import { runWithOverlapGuard } from "../../common/scheduler-overlap-guard";
 import { IntegrationErrorReporter } from "../error-log/integration-error-reporter";
 import { ACTIVE_TENANT_WHERE } from "../tenant/tenant-lifecycle";
+import { fullBusinessDaysBetween, type HolidayRow } from "../greeting/turkey-business-days";
+import { systemTaskHistoryRow } from "../task/task-history";
+import { isCaseTaskEscalationEnabled, recordCaseTaskEscalationRun } from "./case-task-escalation-status";
+import { TASK_REVIEW_EVENT, TASK_REVIEW_STATUS } from "../task/task-review";
+
+/** Owner kararı 1-A: kontrole gönderilen iş bu kadar iş günü bakılmazsa kontrolcü uyarılır. */
+const REVIEW_OVERDUE_BUSINESS_DAYS = 2;
 
 /**
  * D-G3b — Dosya görevi (case-linked LEGAL_WORKFLOW) owner-first eskalasyon motoru.
@@ -30,7 +37,7 @@ import { ACTIVE_TENANT_WHERE } from "../tenant/tenant-lifecycle";
  *
  * <remarks>
  * Çağrıldığı yerler:
- * - @Cron(EVERY_HOUR) scheduledRun() (flag açıksa)
+ * - @Cron(EVERY_HOUR) scheduledRun() (flag açıksa): eskalasyon + bakılmayan kontrol uyarısı (owner kararı 1-A)
  * </remarks>
  */
 @Injectable()
@@ -44,23 +51,28 @@ export class CaseTaskEscalationService {
     private readonly pools: OfficeWorkPoolReader = OfficeWorkPoolReader.fromPrisma(prisma),
   ) {}
 
-  /** Flag açık mı? (env runtime'da okunur — test/açma için kolay override). */
-  private isEnabled(): boolean {
-    return process.env.CASE_TASK_ESCALATION_ENABLED === "true";
-  }
-
   // W3-F07: overlap guard yalniz bu cron-entrypoint'i sarar — processCaseTaskEscalations()
   // manuel/test cagrisi icin (flag'den bagimsiz) cagrilabilir kalir.
   @Cron(CronExpression.EVERY_HOUR, { name: 'CaseTaskEscalationService.scheduledRun', timeZone: SCHEDULER_TIMEZONE })
   async scheduledRun(): Promise<void> {
-    if (!this.isEnabled()) return; // FLAG OFF → çalışmaz (D-G6'da açılır)
+    if (!isCaseTaskEscalationEnabled()) return; // FLAG OFF → çalışmaz (D-G6'da açılır)
     const result = await runWithOverlapGuard('CaseTaskEscalationService.scheduledRun', async () => {
+      let failed = false;
       try {
         await this.processCaseTaskEscalations();
       } catch (error) {
+        failed = true;
         this.logger.error("Dosya görevi eskalasyon turu hatası:", error);
         reportCronJobFailure(this.errorReporter, "caseTaskEscalation.scheduledRun", error);
       }
+      try {
+        await this.processOverdueReviewAlerts();
+      } catch (error) {
+        failed = true;
+        this.logger.error("Bakılmayan kontrol uyarısı turu hatası:", error);
+        reportCronJobFailure(this.errorReporter, "caseTaskEscalation.overdueReviewAlerts", error);
+      }
+      recordCaseTaskEscalationRun(failed);
     });
     if (result === 'SKIPPED_ALREADY_RUNNING') {
       this.logger.warn("[scheduler] CaseTaskEscalationService.scheduledRun already running, skipping");
@@ -194,6 +206,50 @@ export class CaseTaskEscalationService {
       `Dosya görevi eskalasyon turu: processed=${processed} notified=${notified} skipped=${skipped} failed=${failed}`
     );
     return { processed, notified, skipped, failed };
+  }
+
+  /**
+   * Owner kararı 1-A: iki iş günüdür kontrol bekleyen görev için görev geçmişine bir uyarı olayı yazar. Kontrolcü uyarıyı
+   * GET /tasks/review-alerts ile uygulama içinde görür; e-posta / SMS gönderilmez, görev değişmez. Aynı bekleyiş
+   * (`reviewSubmittedAt`) için tek olay yazılır; görev satırı kilidi eşzamanlı turları ve kontrol kararını sıraya sokar.
+   *
+   * Çağrıldığı yer: scheduledRun() (motor açıksa). Bayraktan bağımsız çağrılabilir (test).
+   */
+  async processOverdueReviewAlerts(now: Date = new Date()): Promise<number> {
+    const awaiting = { status: "IN_PROGRESS", reviewStatus: TASK_REVIEW_STATUS.AWAITING } as const;
+    const tasks = await this.prisma.task.findMany({
+      where: { ...awaiting, reviewSubmittedAt: { not: null }, tenant: ACTIVE_TENANT_WHERE },
+      select: { id: true, tenantId: true, reviewSubmittedAt: true },
+    });
+    const holidays = new Map<string, HolidayRow[]>();
+    let raised = 0;
+    for (const { id, tenantId, reviewSubmittedAt } of tasks) {
+      if (!reviewSubmittedAt) continue;
+      let days = holidays.get(tenantId);
+      if (!days) {
+        days = await this.prisma.specialDay.findMany({
+          where: { OR: [{ tenantId }, { tenantId: null }], isActive: true, type: { in: ["NATIONAL", "RELIGIOUS"] } },
+          select: { month: true, day: true, isVariable: true, year: true },
+        });
+        holidays.set(tenantId, days);
+      }
+      if (fullBusinessDaysBetween(reviewSubmittedAt, now, days) < REVIEW_OVERDUE_BUSINESS_DAYS) continue;
+      raised += await this.prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT "id" FROM "Task" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
+        if (!(await tx.task.count({ where: { id, tenantId, ...awaiting, reviewSubmittedAt } }))) return 0;
+        const toValue = reviewSubmittedAt.toISOString();
+        const event = { tenantId, taskId: id, eventType: TASK_REVIEW_EVENT.OVERDUE_ALERT, toValue };
+        if (await tx.taskHistoryEvent.count({ where: event })) return 0;
+        await tx.taskHistoryEvent.create({
+          data: systemTaskHistoryRow({
+            tenantId, taskId: id, producer: "REVIEW_OVERDUE_ALERT",
+            change: { eventType: event.eventType, fromValue: null, toValue },
+          }),
+        });
+        return 1;
+      });
+    }
+    return raised;
   }
 
   /** Append-only audit (best-effort; yazım hatası motoru BOZMAZ). */

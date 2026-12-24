@@ -565,6 +565,8 @@ src/modules/task/__tests__/task-manual-attempt.http.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-review.http.db-gated.integration.spec.ts
 # F03-C (R02 kabul olcutu): "kontrolde" gorevin tuketicileri gercek tuketici koduyla — dosya gorevi eskalasyonu acik is olarak tarar, performans raporu onaydan once saymaz ve isi yapana yazar; operasyonel / zamanlayici gorevleri kontrole giremez.
 src/modules/task/__tests__/task-review-consumers.db-gated.integration.spec.ts
+# Owner karari 1-A: iki is gunu bakilmayan kontrol icin kontrolcuye uygulama ici tek uyari; motor kapaliyken uretilmez.
+src/modules/task/__tests__/task-review-overdue-alert.http.db-gated.integration.spec.ts
 # F04 R03: gorev atama, pasiflestirme, inceleme ve geri alma yarislari.
 src/modules/task/__tests__/task-assignment.db-gated.integration.spec.ts
 # F05 R03 PR-5: sirali atama, ayrilis ve kisisel uyeliklerin atomik iptali.

@@ -1,0 +1,181 @@
+// TaskModule grafiği pdf-poppler'a uzanabilir; paket Linux'ta yükleme anında process.exit(1) verir (CI emsali).
+jest.mock("pdf-poppler", () => ({
+  convert: async () => {
+    throw new Error("pdf-poppler is stubbed in unit tests");
+  },
+}));
+
+import { INestApplication } from "@nestjs/common";
+import { PrismaClient } from "@prisma/client";
+import { randomUUID } from "node:crypto";
+import * as request from "supertest";
+import { buildScopeApp, scopeFlag } from "../../../../test/p3-scope-world";
+import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
+import { CASE_VIEW_SCOPE_FLAG } from "../../case/case-view-scope";
+import { CaseTaskEscalationService } from "../../escalation/case-task-escalation.service";
+import { TaskModule } from "../task.module";
+import { TASK_VIEW_SCOPE_FLAG } from "../task-view-scope";
+
+/**
+ * Owner kararı 1-A (24.12.2026): kontrole gönderilen iş iki iş günü bakılmazsa kontrolcünün kendisine uygulama içi uyarı.
+ * Aynı bekleyiş için tek uyarı; yeniden kontrole gönderilince yenisi. E-posta / SMS yok. Gerçek HTTP + PostgreSQL.
+ * Tarihler sabittir: 16.11.2026 Pazartesi 14:00 TSİ gönderildi → Çarşamba biterken (19.11 00:00 TSİ) iki iş günü doldu.
+ */
+const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !TEST_DB_URL) throw new Error("Overdue review alert spec requires TEST_DATABASE_URL in CI.");
+const describeDb = TEST_DB_URL ? describe : describe.skip;
+const SUBMITTED = new Date("2026-11-16T14:00:00+03:00");
+const NOT_YET = new Date("2026-11-18T23:59:00+03:00");
+const DUE = new Date("2026-11-19T00:00:00+03:00");
+
+describeDb("1-A — bakılmayan kontrol uyarısı", () => {
+  jest.setTimeout(300_000);
+  const taskFlag = scopeFlag(TASK_VIEW_SCOPE_FLAG);
+  const caseFlag = scopeFlag(CASE_VIEW_SCOPE_FLAG);
+  const suffix = randomUUID().slice(0, 8);
+  const tenantId = `test-1a-${suffix}`;
+  const otherTenant = `test-1a-b-${suffix}`;
+  let db: PrismaClient;
+  let app: INestApplication;
+  const u = { admin: "", creator: "", doer: "", doerAdmin: "", viewer: "", other: "" };
+  const notifier = { sendEmail: jest.fn(), sendSms: jest.fn() };
+  const engine = () => new CaseTaskEscalationService(db as never, notifier as never, { report: jest.fn() } as never);
+  const send = (verb: "get" | "post" | "put", actor: string, path: string, body?: object) => {
+    const req = request(app.getHttpServer())[verb](path).set("x-test-user-id", actor);
+    return body ? req.send(body) : req;
+  };
+  const alerts = async (actor: string) => {
+    const res = await send("get", actor, "/tasks/review-alerts");
+    expect(res.status).toBe(200);
+    return (res.body.data as Array<{ id: string }>).map(row => row.id);
+  };
+  const events = (taskId: string) => db.taskHistoryEvent.findMany({ where: { taskId, eventType: "REVIEW_OVERDUE_ALERT" }, orderBy: { createdAt: "asc" } });
+  const backdate = (id: string, reviewSubmittedAt = SUBMITTED) => db.task.update({ where: { id }, data: { reviewSubmittedAt } });
+  const submitted = async (key: string, doer = u.doer) => {
+    const created = await send("post", u.creator, "/tasks", { title: `1A-${key}-${suffix}`, reviewRequired: true, assigneeId: doer });
+    expect(created.status).toBe(201);
+    expect((await send("put", doer, `/tasks/${created.body.id}`, { status: "COMPLETED" })).status).toBe(200);
+    await backdate(created.body.id);
+    return created.body.id as string;
+  };
+
+  beforeAll(async () => {
+    db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
+    await db.$connect();
+    app = await buildScopeApp(() => db, [TaskModule]);
+    for (const id of [tenantId, otherTenant]) await db.tenant.create({ data: { id, name: id, slug: id } });
+    const mk = async (tenant: string, key: string, role: "ADMIN" | "USER" | "VIEWER" = "USER") =>
+      (await db.user.create({ data: { tenantId: tenant, email: `1a-${key}-${suffix}@example.test`, name: key, surname: "1A", role } })).id;
+    u.admin = await mk(tenantId, "admin", "ADMIN");
+    u.creator = await mk(tenantId, "creator");
+    u.doer = await mk(tenantId, "doer");
+    u.doerAdmin = await mk(tenantId, "doer-admin", "ADMIN");
+    u.viewer = await mk(tenantId, "viewer", "VIEWER");
+    u.other = await mk(otherTenant, "other", "ADMIN");
+  });
+  beforeEach(() => { taskFlag.off(); caseFlag.off(); });
+  afterEach(async () => {
+    delete process.env.CASE_TASK_ESCALATION_ENABLED;
+    await db.taskHistoryEvent.deleteMany({ where: { tenantId } });
+    await db.task.deleteMany({ where: { tenantId } });
+    await db.specialDay.deleteMany({ where: { tenantId } });
+    expect(notifier.sendEmail).not.toHaveBeenCalled();
+    expect(notifier.sendSms).not.toHaveBeenCalled();
+  });
+  afterAll(async () => {
+    taskFlag.restore();
+    caseFlag.restore();
+    await app?.close();
+    for (const id of [tenantId, otherTenant]) {
+      await db.auditLog.deleteMany({ where: { tenantId: id } });
+      await db.user.deleteMany({ where: { tenantId: id } });
+      await db.tenant.deleteMany({ where: { id } });
+    }
+    await db.$disconnect();
+  });
+
+  it("iki iş günü dolmadan uyarı yok; dolunca kontrolcüler görür, işi yapan / VIEWER / başka büro görmez", async () => {
+    const id = await submitted("esik");
+    await engine().processOverdueReviewAlerts(NOT_YET);
+    expect(await alerts(u.admin)).toEqual([]);
+
+    await engine().processOverdueReviewAlerts(DUE);
+    for (const actor of [u.admin, u.creator, u.doerAdmin]) expect(await alerts(actor)).toEqual([id]);
+    for (const actor of [u.doer, u.viewer, u.other]) expect(await alerts(actor)).toEqual([]);
+    expect(await db.clientNotification.count({ where: { tenantId } })).toBe(0);
+    const before = await db.task.findUniqueOrThrow({ where: { id } });
+    expect([before.status, before.reviewStatus]).toEqual(["IN_PROGRESS", "AWAITING"]);
+  });
+
+  it("işi yapan yönetici kendi işinin kontrol uyarısını almaz", async () => {
+    const id = await submitted("kendi", u.doerAdmin);
+    await engine().processOverdueReviewAlerts(DUE);
+    expect(await alerts(u.doerAdmin)).toEqual([]);
+    expect(await alerts(u.admin)).toEqual([id]);
+  });
+
+  it("aynı bekleyiş için tek uyarı: yinelenen ve eşzamanlı turlar ikinci kayıt yazmaz", async () => {
+    const id = await submitted("tek");
+    await Promise.all([1, 2, 3].map(() => engine().processOverdueReviewAlerts(DUE)));
+    await engine().processOverdueReviewAlerts(new Date(DUE.getTime() + 30 * 86_400_000));
+    const rows = await events(id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ actorType: "SYSTEM", actorUserId: null, toValue: SUBMITTED.toISOString() });
+  });
+
+  it("karar verilince uyarı kalkar; yeniden kontrole gönderilen iş yeni bekleyişte yeniden uyarır", async () => {
+    const id = await submitted("yeniden");
+    await engine().processOverdueReviewAlerts(DUE);
+    expect((await send("post", u.admin, `/tasks/${id}/review`, { decision: "REQUEST_REVISION", note: "Eksik." })).status).toBe(201);
+    expect(await alerts(u.admin)).toEqual([]);
+
+    expect((await send("put", u.doer, `/tasks/${id}`, { status: "COMPLETED" })).status).toBe(200);
+    expect(await alerts(u.admin)).toEqual([]); // yeni bekleyiş; eski uyarı taşınmaz
+    const second = new Date("2026-11-23T10:00:00+03:00");
+    await backdate(id, second);
+    await engine().processOverdueReviewAlerts(new Date("2026-11-26T00:00:00+03:00"));
+    expect(await alerts(u.admin)).toEqual([id]);
+    expect((await events(id)).map(row => row.toValue)).toEqual([SUBMITTED.toISOString(), second.toISOString()]);
+  });
+
+  it("büronun tanımladığı dinî bayram günü iş günü sayılmaz; kapatılmış tanım ve anma günü etkilemez", async () => {
+    const day = { tenantId, name: "Sentetik bayram", type: "RELIGIOUS", month: 11, day: 17, isVariable: true, year: 2026 };
+    const id = await submitted("tatil");
+    const row = await db.specialDay.create({ data: day });
+    await engine().processOverdueReviewAlerts(DUE);
+    expect(await events(id)).toHaveLength(0);
+    for (const data of [{ isActive: false }, { isActive: true, type: "MEMORIAL" }]) {
+      await db.specialDay.update({ where: { id: row.id }, data });
+      await engine().processOverdueReviewAlerts(DUE);
+      expect(await events(id)).toHaveLength(1);
+      await db.taskHistoryEvent.deleteMany({ where: { taskId: id, eventType: "REVIEW_OVERDUE_ALERT" } });
+    }
+  });
+
+  it("görev görünümü kapsamı açıkken görevi göremeyen yönetici uyarı almaz", async () => {
+    const id = await submitted("kapsam");
+    await engine().processOverdueReviewAlerts(DUE);
+    taskFlag.on();
+    expect(await alerts(u.admin)).toEqual([]);
+    expect(await alerts(u.creator)).toEqual([id]);
+  });
+
+  it("motor kapalıyken (varsayılan) zamanlayıcı turu uyarı üretmez; açıkken üretir", async () => {
+    const id = await submitted("bayrak");
+    await backdate(id, new Date("2020-01-06T10:00:00+03:00"));
+    const service = engine();
+    jest.spyOn(service, "processCaseTaskEscalations").mockResolvedValue({ processed: 0, notified: 0, skipped: 0, failed: 0 });
+    await service.scheduledRun();
+    expect(await events(id)).toHaveLength(0);
+    process.env.CASE_TASK_ESCALATION_ENABLED = "true";
+    await service.scheduledRun();
+    expect(await events(id)).toHaveLength(1);
+  });
+
+  it("uyarı görev geçmişinde sistem olayı olarak görünür", async () => {
+    const id = await submitted("gecmis");
+    await engine().processOverdueReviewAlerts(DUE);
+    const res = await send("get", u.admin, `/tasks/${id}/history`);
+    expect(res.body.data[0]).toMatchObject({ eventType: "REVIEW_OVERDUE_ALERT", actorType: "SYSTEM" });
+  });
+});

@@ -1,0 +1,51 @@
+/** Owner kararı 1-A — kontrolcü, iki iş günüdür bekleyen kontrolü her panel sayfasında görür. Kimin göreceğine sunucu karar verir. */
+import { beforeEach, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import DashboardLayout from '@/app/(dashboard)/layout';
+
+const { get, nav } = vi.hoisted(() => ({ get: vi.fn(), nav: { path: '/dashboard' } }));
+vi.mock('@/lib/api', () => ({ api: { get } }));
+vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ loading: false, isAuthenticated: true, user: { id: 'u1', tenantId: 't1', role: 'USER' } }) }));
+vi.mock('next/navigation', () => ({ usePathname: () => nav.path }));
+vi.mock('next/link', () => ({ default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> }));
+vi.mock('@/components/layout/sidebar', () => ({ Sidebar: () => null }));
+vi.mock('@/components/layout/header', () => ({ Header: () => null }));
+vi.mock('@/components/keyboard-shortcuts', () => ({ KeyboardShortcuts: () => null }));
+vi.mock('@/components/quick-actions', () => ({ QuickActions: () => null }));
+
+const alert = { id: 'görev/1', title: 'Sentetik kontrol', reviewSubmittedAt: '2026-11-16T11:00:00.000Z' };
+const respond = (rows: unknown) => get.mockResolvedValue({ data: { data: rows } });
+
+beforeEach(() => { get.mockReset(); nav.path = '/dashboard'; });
+
+it('bekleyen kontrolü gönderim günü ve görev bağlantısıyla yazar', async () => {
+  respond([alert]);
+  render(<DashboardLayout>içerik</DashboardLayout>);
+  const box = await screen.findByTestId('overdue-review-alerts');
+  expect(get).toHaveBeenCalledWith('/tasks/review-alerts');
+  expect(box).toHaveTextContent('Kontrolünüzü en az iki iş günüdür bekleyen 1 görev var');
+  expect(box).toHaveTextContent('16.11.2026');
+  expect(screen.getByRole('link', { name: 'Sentetik kontrol' })).toHaveAttribute('href', '/tasks?taskId=' + encodeURIComponent('görev/1'));
+});
+
+it('uyarı yoksa ya da okunamadıysa kutu çıkmaz, sayfa açık kalır', async () => {
+  respond([]);
+  const view = render(<DashboardLayout>içerik</DashboardLayout>);
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+  get.mockRejectedValue({ status: 500 });
+  nav.path = '/cases';
+  view.rerender(<DashboardLayout>içerik</DashboardLayout>);
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  expect(screen.queryByTestId('overdue-review-alerts')).toBeNull();
+  expect(screen.getByText('içerik')).toBeInTheDocument();
+});
+
+it('sayfa değişince yeniden okur: karar verilen iş uyarıdan düşer', async () => {
+  respond([alert]);
+  const view = render(<DashboardLayout>içerik</DashboardLayout>);
+  await screen.findByTestId('overdue-review-alerts');
+  respond([]);
+  nav.path = '/tasks';
+  view.rerender(<DashboardLayout>içerik</DashboardLayout>);
+  await waitFor(() => expect(screen.queryByTestId('overdue-review-alerts')).toBeNull());
+});
