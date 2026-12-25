@@ -55,6 +55,10 @@ const FOREIGN_DEPOSIT_CURRENCY: Partial<Record<InterestTypeCode, string>> = {
   [InterestTypeCode.MEVDUAT_EUR_KAMU]: 'EUR',
 };
 
+/** Bu türün `rate_schedule` satırları alacağın para birimine uygulanabilir mi? Tek kural: belge, hesap motoru ve ön izleme. */
+export const rateAppliesToCurrency = (interestType: InterestTypeCode, currency: string): boolean =>
+  currency === (FOREIGN_DEPOSIT_CURRENCY[interestType] ?? 'TRY');
+
 export interface RateAtDateResult {
   rate: RateEntry | null;
   isInferred: boolean;
@@ -194,7 +198,7 @@ export class RateProviderService {
 
   private async readRequired(query: RequiredRateQuery, startDate: string, endDate: string): Promise<RateEntry[]> {
     const currency = query.currency || 'TRY';
-    if (currency !== (FOREIGN_DEPOSIT_CURRENCY[query.interestType] ?? 'TRY')) {
+    if (!rateAppliesToCurrency(query.interestType, currency)) {
       throw new InterestRateUnavailableError('UNSUPPORTED_CURRENCY', { interestType: query.interestType, currency });
     }
     const options = { interestType: query.interestType, startDate, endDate, tenantId: query.tenantId };
@@ -222,6 +226,10 @@ export class RateProviderService {
    */
   private async fetchRatesFromPrisma(options: RateQueryOptions, reader: Prisma.TransactionClient | PrismaService | undefined = this.prisma): Promise<RateEntry[]> {
     if (!reader || !options.tenantId) {
+      return [];
+    }
+    // TL oranı dövize uygulanmaz: satır dönmez, dönem kapsanmamış kalır (CaseBalanceService nedeni ayrıca yazar)
+    if (options.currency && !rateAppliesToCurrency(options.interestType, options.currency)) {
       return [];
     }
 
@@ -260,7 +268,7 @@ export class RateProviderService {
       sourceId: r.versionHash,
       sourceName: r.source,
       publishedAt: r.createdAt.toISOString(),
-      currency: 'TRY', // Default, could be extended
+      currency: FOREIGN_DEPOSIT_CURRENCY[options.interestType] ?? 'TRY',
     }));
   }
 

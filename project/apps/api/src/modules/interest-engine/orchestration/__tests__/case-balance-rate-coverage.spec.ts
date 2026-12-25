@@ -17,6 +17,7 @@ import { ClaimPriorityService } from '../../allocation/claim-priority.service';
 import { VersionPinningService } from '../../version/version-pinning.service';
 import { InterestTypeCode } from '../../types/domain.types';
 import { RateSourceType } from '../../rates/rate-entry.entity';
+import { RateProviderService } from '../../rates/rate-provider.service';
 
 function engine(): InterestEngineService {
   return new InterestEngineService(
@@ -45,7 +46,7 @@ const legal = (id: string, validFrom: string, validTo: string | null, annualRate
   sourceId: id, sourceName: 'TEST', publishedAt: '2025-01-01T00:00:00.000Z', currency: 'TRY',
 });
 
-async function run(items: unknown[], rates: unknown[], asOf: string) {
+async function run(items: unknown[], rates: unknown[], asOf: string, provider?: RateProviderService) {
   const prisma = {
     case: { findFirst: async () => ({ interestType: null, interestStartDate: null, caseDate: null }) },
     claimItem: { findMany: async () => items },
@@ -54,7 +55,7 @@ async function run(items: unknown[], rates: unknown[], asOf: string) {
     collectionOverpayment: { findMany: async () => [] },
     icrabotTimelineEntry: { findMany: async () => [] },
   };
-  const rateProvider = { getRatesForPeriod: jest.fn().mockResolvedValue(rates) };
+  const rateProvider = provider ?? { getRatesForPeriod: jest.fn().mockResolvedValue(rates) };
   const service = new CaseBalanceService(prisma as never, rateProvider as never, engine());
   const balance = await service.computeCaseBalance('t1', 'case1', asOf);
   const display = toCaseBalanceDisplay({ tenantId: 't1', caseId: 'case1', balance, generatedAt: '2026-09-30T00:00:00.000Z' });
@@ -190,5 +191,47 @@ describe('K3-L TK-2: eksik oran verisi sessizce sıfır/komşu oran ve OK olmaz'
     expect(balance.unsimulatedPrincipals!.map((p) => p.claimItemId)).toEqual(['A']);
     expect(display.status).toBe('UNAVAILABLE');
     expect(display.totals.totalDebtAmount).toBeNull();
+  });
+});
+
+describe('döviz alacağında TL oranı uygulanmaz (gerçek oran sağlayıcı; belgeyle aynı neden)', () => {
+  /** Kayıtlı satırlar: yasal faiz %31 (TL) ve USD mevduat %5. */
+  const stored = () => {
+    const row = (interestType: string, rate: number) => ({
+      id: interestType, interestType, annualRate: { toNumber: () => rate }, validFrom: d('2026-01-01'), validTo: null, versionHash: 'h', source: 'TCMB', createdAt: d('2026-01-01'),
+    });
+    const all = [row('LEGAL_3095', 0.31), row('MEVDUAT_USD_BANKALARCA', 0.05)];
+    return new RateProviderService({
+      office: { findUnique: async () => ({ id: 'o1' }) },
+      rateSchedule: { findMany: async ({ where }: any) => all.filter((r) => r.interestType === where.interestType) },
+    } as never);
+  };
+  const usd = (p: Record<string, unknown>) =>
+    principal({ id: 'A', amount: 36_500, currency: 'USD', interestStartDate: d('2026-08-15'), interestStartDateProvenance: 'MANUAL_LAWYER_CONFIRMED', ...p });
+
+  it('yasal faizli USD alacağı: faiz ve toplam yok, neden "TL oranı dövize uygulanmaz"', async () => {
+    const { balance, display } = await run([usd({ interestTypeCode: 'LEGAL_3095' })], [], '2026-09-14', stored());
+    expect(balance.currencyResults).toEqual([
+      { currency: 'USD', result: null, skippedReason: 'INTEREST_UNRESOLVED', grossPrincipal: 0, unsimulatedPrincipal: 36_500 },
+    ]);
+    expect(balance.diagnostics.perCurrency).toEqual([
+      { currency: 'USD', code: 'RATE_CURRENCY_UNSUPPORTED', message: expect.stringContaining('TL oranı dövize uygulanmaz') },
+    ]);
+    expect(balance.unsimulatedPrincipals).toMatchObject([{ claimItemId: 'A', reasonCode: 'RATE_CURRENCY_UNSUPPORTED', accruedInterest: null }]);
+    expect(display.status).toBe('UNAVAILABLE');
+    expect(display.totals.totalDebtAmount).toBeNull();
+  });
+
+  it('USD mevduat faizi ve sözleşme oranı dövizde hesaplanmaya devam eder', async () => {
+    const deposit = await run([usd({ interestTypeCode: 'MEVDUAT_USD_BANKALARCA' })], [], '2026-09-14', stored());
+    expect(deposit.balance.currencyResults[0].result!.totalInterest).toBeCloseTo(150, 2); // 36.500 × %5 × 30/365
+    const contract = await run([usd({ interestTypeCode: 'CONTRACTUAL', interestRate: 10 })], [], '2026-09-14', stored());
+    expect(contract.balance.currencyResults[0].result!.totalInterest).toBeCloseTo(300, 2);
+  });
+
+  it('anaparasız dosyada döviz fer\'i kaleminin faizi de TL oranıyla hesaplanmaz', async () => {
+    const fee = usd({ itemType: 'ATTORNEY_FEE', interestTypeCode: 'LEGAL_3095' });
+    const { balance } = await run([fee], [], '2026-09-14', stored());
+    expect(balance.principalFreeBasis![0].items[0].interest).toMatchObject({ status: 'NOT_COMPUTED', reasonCode: 'CURRENCY_UNSUPPORTED', totalInterest: null });
   });
 });

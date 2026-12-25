@@ -23,7 +23,8 @@ import { Injectable } from '@nestjs/common';
 import { ClaimItemStatus } from '@prisma/client';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { RateProviderService } from '../rates/rate-provider.service';
+import { RateProviderService, rateAppliesToCurrency } from '../rates/rate-provider.service';
+import { InterestRateUnavailableError } from '../rates/interest-rate-unavailable';
 import { InterestEngineService } from '../interest-engine.service';
 import { assembleClaimBuckets } from '../assembler/claim-bucket-assembler';
 import type { AssemblerDiagnostic, ClaimItemInput } from '../assembler/claim-bucket-assembler';
@@ -43,7 +44,7 @@ import {
   type PrincipalFreeInterestItem,
   type PrincipalFreeInterestResult,
 } from './principal-free-interest';
-import { ClaimBucket, AncillaryType } from '../types/domain.types';
+import { ClaimBucket, AncillaryType, InterestTypeCode } from '../types/domain.types';
 import { toClaimItemInput, toISO, toNum } from './claim-item-input';
 import { toEntityRate } from '../rates/to-entity-rate';
 import { RateEntry, RateSourceType } from '../rates/rate-entry.entity';
@@ -64,6 +65,10 @@ import {
 } from './case-balance-fee-projection';
 import { fromCents, toCents } from '../allocation/minor-unit';
 
+/** Oran satırı bulunamayan dönemin nedeni: tür bu para birimine ait değil / o dönem için satır yok. */
+const uncoveredReason = (bucket: { interestType: InterestTypeCode; currency: string }) =>
+  rateAppliesToCurrency(bucket.interestType, bucket.currency) ? 'RATE_COVERAGE_MISSING' : 'RATE_CURRENCY_UNSUPPORTED';
+
 /** Q2: compute-on-demand default options. gapPolicy=WARN_ONLY_FOR_PREVIEW → PREVIEW'de gap bloklamaz. */
 const DEFAULT_OPTIONS: CalculationOptions = {
   dayCountBasis: 365,
@@ -81,7 +86,7 @@ export type CaseBalanceSkipReason =
   /**
    * K3-L D2-b1: bu para biriminde faiz ayarı çözülemeyen anapara var → motor çalıştırılmadı, kısmi bakiye yok.
    * K3-L TK-2: faiz dönemi kendi türündeki oran verisiyle kapsanmayan anapara da bu nedene düşer
-   * (reasonCode RATE_COVERAGE_MISSING).
+   * (reasonCode RATE_COVERAGE_MISSING; döviz alacağında türün oranı o para birimine ait değilse RATE_CURRENCY_UNSUPPORTED).
    */
   | 'INTEREST_UNRESOLVED'
   /** K3-L D2-b1: bu para biriminde açık faizsiz (NO_INTEREST) anapara var; kanonik motor henüz simüle etmiyor. */
@@ -673,13 +678,16 @@ export class CaseBalanceService {
           const uncoveredIds = new Set(uncovered.map((bucket) => bucket.claimItemId));
           rateUncovered.push(...uncovered);
           for (const bucket of uncovered) {
+            const code = uncoveredReason(bucket);
             perCurrency.push({
               currency: group.currency,
-              code: 'RATE_COVERAGE_MISSING',
+              code,
               message:
-                `Oran verisi eksik: kalem ${bucket.claimItemId} (${bucket.interestType}) için ` +
-                bucket.gaps.map((gap) => (gap.from === gap.to ? gap.from : `${gap.from}–${gap.to}`)).join(', ') +
-                ' döneminde oran yok; faiz hesaplanmadı.',
+                code === 'RATE_CURRENCY_UNSUPPORTED'
+                  ? `Kalem ${bucket.claimItemId}: ${new InterestRateUnavailableError('UNSUPPORTED_CURRENCY', bucket).message}`
+                  : `Oran verisi eksik: kalem ${bucket.claimItemId} (${bucket.interestType}) için ` +
+                    bucket.gaps.map((gap) => (gap.from === gap.to ? gap.from : `${gap.from}–${gap.to}`)).join(', ') +
+                    ' döneminde oran yok; faiz hesaplanmadı.',
             });
           }
           currencyResults.push({
@@ -808,7 +816,7 @@ export class CaseBalanceService {
         amount: bucket.amount,
         currency: bucket.currency,
         kind: 'UNRESOLVED' as const,
-        reasonCode: 'RATE_COVERAGE_MISSING',
+        reasonCode: uncoveredReason(bucket),
       })),
     ];
     const fatalCodes = [
@@ -963,7 +971,7 @@ export class CaseBalanceService {
     const { bucket } = resolved;
     const rates = await this.gatherRates(tenantId, [bucket], asOfDate, readContext);
     if (findUncoveredRateBuckets([bucket], rates, asOfDate).length > 0) {
-      return failedPrincipalFreeInterest(item, bucket, 'RATE_COVERAGE_MISSING');
+      return failedPrincipalFreeInterest(item, bucket, uncoveredReason(bucket) === 'RATE_CURRENCY_UNSUPPORTED' ? 'CURRENCY_UNSUPPORTED' : 'RATE_COVERAGE_MISSING');
     }
     try {
       const result = this.engine.computeBalance(

@@ -410,6 +410,15 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
     it('oranı tanımlı olmayan döviz', async () => {
       const caseId = await mkCase('a', '2026-08-15', [legal()], { currency: 'USD' });
       await expectEveryPathStops(caseId, 'a', 'UNSUPPORTED_CURRENCY', 'USD');
+
+      // Hesap motoru ve raporlar da aynı nedenle durur: TL oranıyla 930 USD faiz üretilmez
+      const balance = await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-09-14`);
+      expect(balance.body.currencyResults).toMatchObject([{ currency: 'USD', result: null, skippedReason: 'INTEREST_UNRESOLVED' }]);
+      const debt = await get(`/reports/case-debt/${caseId}?calculationDate=2026-09-14`);
+      expect(debt.body.data.claimDetails).toMatchObject({ interestAmount: null, totalClaim: null, interestUnavailableReason: expect.stringContaining('TL oranı dövize uygulanmaz') });
+      expect(debt.body.data.balance.remainingDebt).toBeNull();
+      const interest = await get(`/reports/interest/${caseId}?endDate=2026-09-14`);
+      expect(interest.body.data.interestDetails).toMatchObject({ calculatedAmount: null, rate: null });
     });
 
     it('desteklenmeyen faiz türü', async () => {

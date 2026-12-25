@@ -6,6 +6,7 @@
  * <remarks>Çağrıldığı yerler: ReportService.getCaseDebtReport() / getInterestReport().</remarks>
  */
 import type { CaseBalanceResult } from '../interest-engine/orchestration/case-balance.service';
+import { InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import type { Segment } from '../interest-engine/types/domain.types';
 import { rateToPercent } from '@shared/types';
 
@@ -42,6 +43,9 @@ export function reportInterestOf(balance: CaseBalanceResult, currency: string): 
   // Bütün asıl alacakta "faiz istenmiyor" beyanı var: faiz bilinen sıfırdır
   if (row?.skippedReason === 'NON_ACCRUING_NOT_SIMULATED' && unresolved.every((p) => p.kind === 'NON_ACCRUING') && row.grossPrincipal === 0) {
     return { available: true, total: 0, interestType: null, segments: [] };
+  }
+  if (balance.diagnostics.perCurrency.some((d) => d.currency === currency && d.code === 'RATE_CURRENCY_UNSUPPORTED')) {
+    return { available: false, reason: `Faiz hesaplanamadı: ${new InterestRateUnavailableError('UNSUPPORTED_CURRENCY', { currency }).message}` };
   }
   if (balance.diagnostics.perCurrency.some((d) => d.currency === currency && d.code === 'RATE_COVERAGE_MISSING')) {
     return { available: false, reason: 'Faiz hesaplanamadı: faiz döneminin tamamı için büronun oran tablosunda oran yok. Oranın resmî kaynaktan tabloya eklenmesi için sistem yöneticinize başvurun.' };

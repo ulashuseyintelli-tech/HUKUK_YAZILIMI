@@ -8,6 +8,7 @@
  * - template-engine/template-interest-info.ts → belge üretimi (Word, PDF, metin, XML, UDF)
  * - InterestEngineService.previewCalculation() → form ön izlemesi
  * - ExpenseRequestService → otomatik masraf matrahı
+ * - CaseBalanceService (döviz alacağının tanı iletisi), report-interest.ts
  * </remarks>
  */
 import { HttpException, HttpStatus } from '@nestjs/common';
@@ -65,7 +66,9 @@ function explain(reason: InterestRateUnavailableReason, ctx: InterestRateUnavail
     case 'SOURCE_UNREADABLE':
       return 'Faiz oranı tablosu şu anda okunamıyor. Biraz sonra yeniden deneyin; sürerse sistem yöneticinize başvurun.';
     case 'UNSUPPORTED_CURRENCY':
-      return `${ctx.currency ?? 'Bu'} alacağı için ${type} oranı tanımlı değil; TL oranı dövize uygulanmaz. Alacak kaleminde faiz türünü ve dayandığı oranı (sözleşme oranı ya da döviz mevduat faizi) seçin.`;
+      return ctx.currency === 'TRY'
+        ? `TL alacağına ${type} uygulanmaz. Alacak kaleminde TL alacağına uygun bir faiz türü seçin.`
+        : `${ctx.currency ?? 'Bu'} alacağı için ${type} oranı tanımlı değil; TL oranı dövize uygulanmaz. Sözleşmede ya da ilamda yazılı yıllık oran varsa alacak kaleminde "Akdi Faiz (Sözleşme)" seçip oranı yazın. Döviz mevduat faizi alacak formundan henüz seçilemiyor.`;
     case 'UNSUPPORTED_INTEREST_TYPE':
       return `Seçilen faiz türü (${ctx.rawInterestType || 'boş'}) için oran kaynağı tanımlı değil. Alacak kaleminde desteklenen bir faiz türü seçin.`;
     case 'FIXED_RATE_REQUIRED':
