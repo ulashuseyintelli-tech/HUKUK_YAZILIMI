@@ -12,7 +12,8 @@ import { CLIENT_STATEMENT_SOURCE_LABELS, type ClientStatementCurrencySource } fr
  * taşımaz; sahibi satırın gösterdiği kayıttan (masraf ödemesi, masraf talebi, dağıtım satırı) türetilir, böyle bir bağı yoksa ayrı
  * sahip kaydından (`BalanceLedgerOwner`, FINAL R04 K2-A) okunur. Belirlenemeyen hareket
  * paylaştırılmaz ve yok sayılmaz: dönem sonuna kadar böyle bir hareket varsa ekstre üretilmez (409). Belgenin müvekkili dosyaya bağlıysa
- * ve dosyada başka müvekkil izi yoksa hareketlerin hepsi onundur ve bu denetim hiçbir şeyi değiştirmez.
+ * ve dosyada başka müvekkil izi yoksa hareketlerin hepsi onundur ve bu denetim hiçbir şeyi değiştirmez. Tek istisna K7'dir: kaynağı
+ * silinmiş / çelişen satır, sahibi kaydedilmiş olsa da, tek müvekkilli dosyada da ekstreyi durdurur.
  */
 export const CLIENT_STATEMENT_OWNERSHIP_UNDETERMINED_CODE = 'CLIENT_STATEMENT_OWNERSHIP_UNDETERMINED' as const;
 
@@ -43,7 +44,7 @@ export function parseLedgerSourceRef(row: LedgerOwnershipRow): LedgerSourceRef |
   const [, prefix, id, reversal] = match;
   if (row.sourceId !== null && row.sourceId !== id) return null; // iki bağ çelişiyor
   if (reversal ? prefix !== 'expense_payment' || row.type !== 'DEBIT' : row.type !== 'CREDIT') return null;
-  return { kind: prefix === 'expense_payment' ? 'EXPENSE_PAYMENT' : prefix === 'expense_request' ? 'EXPENSE_REQUEST' : 'DISPOSITION_LINE', id };
+  return { kind: SOURCE_KINDS[prefix as keyof typeof SOURCE_KINDS], id };
 }
 
 /** Ret metni öteki müvekkilin adını, kalemini, tutarını ya da kayıt sayısını taşımaz. */
@@ -52,8 +53,8 @@ export function statementOwnershipUndetermined(sources: readonly ClientStatement
   return new ConflictException({
     code: CLIENT_STATEMENT_OWNERSHIP_UNDETERMINED_CODE,
     message:
-      'Ekstre oluşturulamadı: müvekkilin dosyayla bağı yok ya da dosyada başka müvekkilin ilişkisi veya kaydı silinmiş bir hareket ' +
-      'var; ekstre bakiyesini etkileyen kayıtlar arasında hangi müvekkile ait olduğu belirlenemeyen hareket bulunuyor — ' +
+      'Ekstre oluşturulamadı: müvekkilin dosyayla bağı yok ya da dosyada başka müvekkilin ilişkisi veya kaydı silinmiş ya da kaynağı ' +
+      'çelişen bir hareket var; ekstre bakiyesini etkileyen kayıtlar arasında hangi müvekkile ait olduğu belirlenemeyen hareket bulunuyor — ' +
       `${where}. Bu hareketler müvekkiller arasında paylaştırılmaz ve ` +
       'yok sayılarak kesin bakiye yazılmaz; hiçbir ekstre kaydı oluşturulmadı.',
     sources: [...sources],
@@ -72,15 +73,34 @@ export interface CaseOwnership {
   /** Dosyaya bugün bağlı müvekkiller: `Case.clientId` ∪ `CaseClient` (rol ayrımı yok; K5-A). */
   readonly linkedClientIds: ReadonlySet<string>;
   readonly ledger: readonly LedgerOwner[];
+  /** Kaynağı silinmiş / çelişen satır var mı (K7)? Dosya ekstresini durdurur; ikinci müvekkil izi sayılmaz. */
+  readonly hasBrokenSource: boolean;
   /** Bu müvekkilden başkasının izi var mı (adı bilinen ya da artık bulunamayan)? */
   hasOtherClient(clientId: string): boolean;
   /** Bu müvekkilin bakiyesinde sahibi belirlenemeyen kaynaklar (sıralı). */
   undeterminedSources(clientId: string): ClientStatementCurrencySource[];
 }
 
+const SOURCE_KINDS = { expense_payment: 'EXPENSE_PAYMENT', expense_request: 'EXPENSE_REQUEST', disposition_line: 'DISPOSITION_LINE' } as const;
+const SYSTEM_SOURCE = /^(expense_payment|expense_request|disposition_line)(?::([^:]*)|$)/;
+
+/** Kaynak metni ödeme, masraf talebi ya da dağıtım satırı kaydını mı gösteriyor? Callers: namesSystemRecord, CaseBalanceService.validateDirectInput. */
+export const isSystemRecordSource = (source: string | null | undefined): boolean => SYSTEM_SOURCE.test(source ?? '');
+
 /** Sistem öneki taşıyan ama bağı tanınmayan / çelişen satır: elle yazılmış sayılmaz, belgeyle de sahiplendirilmez (K7). */
-const namesSystemRecord = (row: LedgerOwnershipRow) =>
-  !row.postingKey?.startsWith('advance-') && /^(expense_payment|expense_request|disposition_line)(:|$)/.test(row.source ?? '');
+const namesSystemRecord = (row: LedgerOwnershipRow) => !row.postingKey?.startsWith('advance-') && isSystemRecordSource(row.source);
+
+/** Biçimi tanınmayan (`parseLedgerSourceRef` = null) sistem satırının yine de gösterdiği kayıt; kimlik taşımıyorsa null. */
+function claimedSource(row: LedgerOwnershipRow): (LedgerSourceRef & { readonly conflicting: boolean }) | null {
+  const match = namesSystemRecord(row) ? SYSTEM_SOURCE.exec(row.source ?? '') : null;
+  const id = match?.[2] || row.sourceId;
+  if (!match || !id) return null;
+  return {
+    kind: SOURCE_KINDS[match[1] as keyof typeof SOURCE_KINDS],
+    id,
+    conflicting: !!row.sourceId && row.sourceId !== id && row.sourceId !== row.source,
+  };
+}
 
 /**
  * Dosyanın müvekkilleri ve avans defteri satırlarının sahipleri (yalnız okur; dosya yoksa null). Ekstre, avans yazımı, belgeli atama
@@ -162,8 +182,12 @@ export async function loadCaseOwnership(
         },
       })
     : [];
-  const refs = rows.map((row) => ({ row, ref: parseLedgerSourceRef(row) }));
-  const idsOf = (...kinds: LedgerSourceRef['kind'][]) => [...new Set(refs.flatMap(({ ref }) => (ref && kinds.includes(ref.kind) ? [ref.id] : [])))];
+  const refs = rows.map((row) => {
+    const ref = parseLedgerSourceRef(row);
+    return { row, ref, claimed: ref ? null : claimedSource(row) };
+  });
+  const idsOf = (...kinds: LedgerSourceRef['kind'][]) =>
+    [...new Set(refs.flatMap(({ ref, claimed }) => [ref ?? claimed].flatMap((source) => (source && kinds.includes(source.kind) ? [source.id] : []))))];
 
   // Gösterilen kayıt aynı büroda ve AYNI dosyada olmalıdır; değilse bağ kanıt sayılmaz.
   const paymentIds = idsOf('EXPENSE_PAYMENT');
@@ -185,12 +209,22 @@ export async function loadCaseOwnership(
   const clientByRequest = new Map(requests.map((request) => [request.id, request.clientId]));
   const lineById = new Map(offsetLines.map((line) => [line.id, line]));
 
-  const ledger = refs.map(({ row, ref }): LedgerOwner => {
+  /** Gösterilen ödeme / talep kaydının müvekkili; kayıt yoksa undefined. */
+  const requestOwner = (source: LedgerSourceRef) => (source.kind === 'EXPENSE_PAYMENT' ? clientByPayment.get(source.id) : undefined) ?? clientByRequest.get(source.id);
+  const sourceExists = (source: LedgerSourceRef) => (source.kind === 'DISPOSITION_LINE' ? lineById.has(source.id) : requestOwner(source) !== undefined);
+  let hasBrokenSource = false;
+
+  const ledger = refs.map(({ row, ref, claimed }): LedgerOwner => {
     const recorded = row.owners?.[0]?.clientId ?? null;
     const fromRecord = (): LedgerOwner => {
       if (recorded) named.add(recorded);
       return { id: row.id, state: recorded ? 'RECORDED' : 'UNDETERMINED', clientId: recorded };
     };
+    if (claimed && (claimed.conflicting || !sourceExists(claimed))) {
+      if (recorded) named.add(recorded);
+      hasBrokenSource = true;
+      return { id: row.id, state: 'SOURCE_UNVERIFIED', clientId: null };
+    }
     if (!ref) return recorded || !namesSystemRecord(row) ? fromRecord() : { id: row.id, state: 'SOURCE_UNVERIFIED', clientId: null };
     let owner: string | undefined;
     if (ref.kind === 'DISPOSITION_LINE') {
@@ -200,7 +234,7 @@ export async function loadCaseOwnership(
       if (line && linksOf(line).length === 0) return fromRecord(); // alacaklısı yazılmamış mahsup: kimseyi adlandırmaz
       owner = line && clientByLink.get(effectiveLink(line) ?? '');
     } else {
-      owner = (ref.kind === 'EXPENSE_PAYMENT' ? clientByPayment.get(ref.id) : undefined) ?? clientByRequest.get(ref.id);
+      owner = requestOwner(ref);
       if (owner) named.add(owner);
       else unknownClient = true;
     }
@@ -210,6 +244,7 @@ export async function loadCaseOwnership(
   return {
     linkedClientIds,
     ledger,
+    hasBrokenSource,
     hasOtherClient: (clientId) => unknownClient || [...named].some((client) => client !== clientId),
     undeterminedSources: (clientId) => {
       const sources = new Set<ClientStatementCurrencySource>();
@@ -244,8 +279,8 @@ export async function lockCaseOwnership(tx: Prisma.TransactionClient, tenantId: 
 
 /**
  * Dosya ekstresine girebilecek avans defteri satırları: `null` = müvekkil dosyaya bağlı (`Case.clientId` ya da `CaseClient`) ve
- * dosyada başka müvekkil izi yok, bütün satırlar (davranış eskisi gibi); liste = yalnız bu müvekkile bağlanan satırlar (dönem sonuna
- * kadar). Bakiyeyi etkileyen bir hareketin sahibi belirlenemiyorsa 409 fırlatır. Yalnız okur; dosya denetimi çağırandadır.
+ * dosyada başka müvekkil izi ya da kaynağı silinmiş / çelişen satır (K7) yok, bütün satırlar (davranış eskisi gibi);
+ * liste = yalnız bu müvekkile bağlanan satırlar (dönem sonuna kadar). Bakiyeyi etkileyen bir hareketin sahibi belirlenemiyorsa 409 fırlatır. Yalnız okur; dosya denetimi çağırandadır.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -258,7 +293,7 @@ export async function resolveCaseStatementLedgerIds(
 ): Promise<string[] | null> {
   const { tenantId, caseId, clientId, caseBalanceId, periodEnd } = scope;
   const ownership = await loadCaseOwnership(db, { tenantId, caseId, caseBalanceId, until: periodEnd });
-  if (!ownership || (ownership.linkedClientIds.has(clientId) && !ownership.hasOtherClient(clientId))) return null;
+  if (!ownership || (ownership.linkedClientIds.has(clientId) && !ownership.hasOtherClient(clientId) && !ownership.hasBrokenSource)) return null;
   const undetermined = ownership.undeterminedSources(clientId);
   if (undetermined.length > 0) throw statementOwnershipUndetermined(undetermined);
   return ownership.ledger.filter((row) => row.clientId === clientId).map((row) => row.id);

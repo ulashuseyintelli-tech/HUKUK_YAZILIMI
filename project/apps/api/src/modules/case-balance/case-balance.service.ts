@@ -5,6 +5,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { ClientNotificationService } from '@/modules/client-notification/client-notification.service';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { assertAdvanceActor, recordWriteOwner, replayOwnerMatches, resolveWriteOwner } from './balance-ledger-owner';
+import { isSystemRecordSource } from '@/modules/client-statement/client-statement-case-ownership';
 import { displayCurrency, formatTrAmount } from '@/modules/client-statement/client-statement-pdf.document';
 import {
   AccountingJournalWriterService,
@@ -530,8 +531,12 @@ export class CaseBalanceService {
       || (dto.description !== undefined && typeof dto.description !== 'string')) {
       throw new BadRequestException({ code: 'ADVANCE_INVALID_COMMAND', message: 'Geçerli pozitif tutar ve işlem kaynağı zorunludur.' });
     }
-    if (this.isSuppressedBalanceLedgerJournalSource(dto.source, dto.sourceId ?? null)) {
-      throw new BadRequestException({ code: 'ADVANCE_DIRECT_SOURCE_FORBIDDEN', message: 'İç ödeme veya dağıtım kaynağı doğrudan kullanılamaz.' });
+    // K7: sistemin ürettiği kaynak elle beyan edilemez; aksi halde var olmayan bir kayda işaret eden defter satırı doğar.
+    if ([dto.source, dto.sourceId].some((value) => isSystemRecordSource(value) || value?.startsWith('expense_actual:'))) {
+      throw new BadRequestException({
+        code: 'ADVANCE_DIRECT_SOURCE_FORBIDDEN',
+        message: 'Sistemin ürettiği ödeme, masraf talebi, dağıtım ya da gerçekleşen masraf kaynağı doğrudan kullanılamaz.',
+      });
     }
   }
 

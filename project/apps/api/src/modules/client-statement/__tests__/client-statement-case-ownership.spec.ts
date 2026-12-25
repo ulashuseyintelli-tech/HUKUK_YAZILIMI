@@ -1,4 +1,4 @@
-import { LedgerOwnershipRow, parseLedgerSourceRef, resolveCaseStatementLedgerIds, statementOwnershipUndetermined } from '../client-statement-case-ownership';
+import { LedgerOwnershipRow, loadCaseOwnership, parseLedgerSourceRef, resolveCaseStatementLedgerIds, statementOwnershipUndetermined } from '../client-statement-case-ownership';
 
 /** Y-77 / 18-A — defter satırının kayıt bağı ve ret metni (saf). Gerçek yazıcı + veritabanı kanıtı HTTP spec'indedir. */
 const row = (over: Partial<LedgerOwnershipRow>): LedgerOwnershipRow => ({ id: 'l1', type: 'CREDIT', source: null, sourceId: null, postingKey: null, ...over });
@@ -78,6 +78,20 @@ describe('resolveCaseStatementLedgerIds', () => {
     ['kaydı bulunamayan talep kredisi', [], [], ['BalanceLedger'], [row({ source: 'expense_request:yok', sourceId: 'yok' })]],
   ])('%s ikinci müvekkil izidir', async (_name, lines, payouts, sources, ledgerRows: LedgerOwnershipRow[] = []) => {
     await expect(resolveCaseStatementLedgerIds(dbWith(alone, lines, payouts, ledgerRows).db, scope)).rejects.toMatchObject({ response: { sources } });
+  });
+
+  it.each([
+    ['iki bağı çelişen', { source: 'expense_payment:p1', sourceId: 'p2' }],
+    ['tanınmayan biçimde kaydı bulunamayan', { type: 'DEBIT', source: 'expense_request:yok:reversal', sourceId: 'yok' }],
+  ])('K7: %s satır tek müvekkilli dosyada durdurur ama ikinci müvekkil izi sayılmaz', async (_name, over) => {
+    const { db } = dbWith(alone, [], [], [row({ id: 'l2', ...over })]);
+    await expect(resolveCaseStatementLedgerIds(db, scope)).rejects.toMatchObject({ status: 409, response: { sources: ['BalanceLedger'] } });
+    const ownership = await loadCaseOwnership(db, scope);
+    expect([ownership?.hasOtherClient('a'), ownership?.ledger.find((entry) => entry.id === 'l2')]).toEqual([false, { id: 'l2', state: 'SOURCE_UNVERIFIED', clientId: null }]);
+  });
+
+  it('K7: hiçbir kayda işaret etmeyen sistem öneki çelişki değildir; bugünkü davranış sürer', async () => {
+    await expect(resolveCaseStatementLedgerIds(dbWith(alone, [], [], [row({ source: 'expense_payment' })]).db, scope)).resolves.toBeNull();
   });
 
   it('kendi payı ve ödemesi ikinci müvekkil izi değildir', async () => {
