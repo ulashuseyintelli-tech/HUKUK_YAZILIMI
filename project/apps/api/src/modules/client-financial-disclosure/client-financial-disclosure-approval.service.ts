@@ -722,7 +722,7 @@ export class ClientFinancialDisclosureApprovalService {
   /**
    * `CONTENT_APPROVAL_PENDING → CONTENT_APPROVED` (§5.4). Geçiş öncesi ZORUNLU kapılar:
    * content approver yeterliliği · content approver ≠ requester · content approver ≠ office
-   * approver (§41.2 KARAR 4 four-eyes) · aynı tenant · `verifyPersistedSnapshot() === MATCH` ·
+   * approver (§41.2 KARAR 4 four-eyes) · office approver ≠ requester (kişi düzeyinde, yeniden) · aynı tenant · `verifyPersistedSnapshot() === MATCH` ·
    * `notificationContentHash` MATCH · versiyon superseded/cancelled/reversed DEĞİL ·
    * statü TAM OLARAK `CONTENT_APPROVAL_PENDING`.
    */
@@ -817,6 +817,13 @@ export class ClientFinancialDisclosureApprovalService {
         if (await isSameApprovalIdentity(tx, version.officeApprovedById, input.contentApproverUserId, version.tenantId)) {
           throw new ClientFinancialDisclosureApprovalAuthorizationError(
             'DISCLOSURE_APPROVAL_FOUR_EYES_VIOLATION',
+          );
+        }
+        // F1 / R05 — dayanılan ofis onayı da kişi ayrılığını sağlamalı (OFF/OD-11): ofis onayından SONRA bağlanan kart,
+        // talep eden ile ofis onaylayıcısının aynı kişi olduğunu gösterebilir. Çıkış: iptal + yeni sürüm.
+        if (await isSameApprovalIdentity(tx, request.requesterUserId, version.officeApprovedById, version.tenantId)) {
+          throw new ClientFinancialDisclosureApprovalAuthorizationError(
+            'DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN',
           );
         }
         // VIEWER ONAY KARARI SINIRI — rol karar anında, sürüm yazmasından ÖNCE okunur.

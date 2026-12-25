@@ -132,12 +132,13 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
       await post(requester, `/case-status/${caseId}/change`, { status: 'HITAM', reason: 'Sentetik kapanış gerekçesi' });
       const { id } = await db.officeApprovalRequest.findFirstOrThrow({ where: { tenantId, actionCode: 'FINANCIAL_CASE_CLOSE', targetRef: caseId } });
       return {
-        /** [HTTP, neden kodu, talep durumu, onaylayan, onay izi] */
+        /** [HTTP, neden kodu, dosya durumu, talep durumu, onaylayan, onay izi] */
         approve: async (actor: string) => {
           const res = await post(actor, `/office-approvals/${id}/approve`);
           const row = await db.officeApprovalRequest.findUniqueOrThrow({ where: { id } });
           const trail = await db.auditLog.count({ where: { tenantId, entityType: 'OFFICE_APPROVAL', entityId: id, action: 'OFFICE_APPROVAL_APPROVED' } });
-          return [res.status, res.body.code, row.status, row.approverUserId, trail];
+          const { caseStatus } = await db.case.findUniqueOrThrow({ where: { id: caseId } });
+          return [res.status, res.body.code, caseStatus, row.status, row.approverUserId, trail];
         },
       };
     };
@@ -158,6 +159,10 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
       const { versionId } = await app.get(ClientFinancialDisclosureWriterService).createDisclosureVersion({
         tenantId, caseId: d.caseId, caseClientId: d.caseClientId, collectionDispositionId, sendIdempotencyKey: d.key,
       });
+      return disclosureFlow(d, versionId, requester);
+    };
+
+    const disclosureFlow = async (d: Awaited<ReturnType<typeof dossier>>, versionId: string, requester: string) => {
       const command = (actor: string, name: string, body?: object) => post(actor, `/client-financial-disclosures/${versionId}/${name}`, body);
       expect((await command(requester, 'request-office-approval')).status).toBe(201);
       const version = () => db.clientFinancialDisclosureVersion.findUniqueOrThrow({ where: { id: versionId } });
@@ -184,6 +189,14 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
           const v = await version();
           return [res.status, res.body.code, v.status, v.contentApprovedById, await trail(FD_CONTENT_APPROVED)];
         },
+        /** Kapalı kalan bildirimin çıkış yolu: gerekçeli iptal + aynı dağıtım için yeni sürüm + yeni ofis onayı talebi. */
+        renew: async (actor: string, newRequester: string) => {
+          const cancelled = await command(actor, 'cancel', { reason: 'Sentetik iptal gerekçesi', expectedStatus: (await version()).status });
+          expect([cancelled.status, (await version()).status]).toEqual([201, 'CANCELLED']);
+          const renewed = await post(actor, `/client-financial-disclosures/office/clients/${d.clientId}/versions/${versionId}/reissue`);
+          expect([renewed.status, renewed.body.status, renewed.body.version]).toEqual([201, 'DRAFT', 2]);
+          return disclosureFlow(d, renewed.body.disclosureVersionId, newRequester);
+        },
       };
     };
 
@@ -196,7 +209,8 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
   }
 
   /** Reddedilen onayın değişmeyen kalanı: talep bekler, onaylayan yok, onay izi 0. */
-  const closureRefused = (status: number, code: string) => [status, code, 'PENDING_APPROVAL', null, 0];
+  const closureRefused = (status: number, code: string) => [status, code, 'DERDEST', 'PENDING_APPROVAL', null, 0];
+  const closureApproved = (by: string) => [201, undefined, 'HITAM', 'APPROVED', by, 1];
   const officeRefused = (code: string) => [403, code, 'OFFICE_APPROVAL_PENDING', 'PENDING_APPROVAL', null, 0];
   const officeApproved = (by: string) => [201, undefined, 'OFFICE_APPROVED', 'APPROVED', by, 1];
 
@@ -218,7 +232,7 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
       expect(await fromCard.approve(o.bare)).toEqual(notEligible);
       expect(await fromCard.approve(o.noTckn)).toEqual(unproven);
       expect(await fromCard.approve(o.card1b)).toEqual(closureRefused(400, 'SELF_APPROVAL_FORBIDDEN'));
-      expect(await fromCard.approve(o.card2)).toEqual([201, undefined, 'APPROVED', o.card2, 1]);
+      expect(await fromCard.approve(o.card2)).toEqual(closureApproved(o.card2));
     });
 
     it(required
@@ -273,7 +287,7 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
       expect(await closure.approve(o.card1)).toEqual(closureRefused(400, 'SELF_APPROVAL_FORBIDDEN'));
       // Kart bağlanınca bekleyen talep yeniden açılmadan farklı kişinin onayına açılır.
       expect(await fd.approve(o.card2)).toEqual(officeApproved(o.card2));
-      expect(await closure.approve(o.card2)).toEqual([201, undefined, 'APPROVED', o.card2, 1]);
+      expect(await closure.approve(o.card2)).toEqual(closureApproved(o.card2));
     });
 
     it('kayıtlı kararın bildirime taşınması kişi ayrılığını atlamaz: aynı kişinin öteki hesabının kararı taşınmaz', async () => {
@@ -281,6 +295,9 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
       const same = await o.disclosure(o.card1);
       await same.consume(o.card1b);
       expect(await same.recover(o.card1b)).toEqual([403, FD_SELF, 'OFFICE_APPROVAL_PENDING', 'APPROVED', null, 0]);
+      // Kayıt başka onaycıyla da ilerlemez; çıkışı iptal + yeni sürümdür.
+      expect(await same.approve(o.card2)).toEqual([409, 'DISCLOSURE_APPROVAL_REQUEST_CONSUMED', 'OFFICE_APPROVAL_PENDING', 'APPROVED', null, 0]);
+      expect(await (await same.renew(o.card2, o.card1)).approve(o.card2)).toEqual(officeApproved(o.card2));
       const bare = await o.disclosure(o.bare);
       await bare.consume(o.card1);
       expect(await bare.recover(o.card1)).toEqual(required
@@ -307,6 +324,35 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
       });
       expect(await fd.approveContent(o.card1)).toEqual([403, FD_SELF, 'CONTENT_APPROVAL_PENDING', null, 0]);
       expect(await fd.approveContent(o.card3)).toEqual([201, undefined, 'CONTENT_APPROVED', o.card3, 1]);
+    } finally {
+      flag.restore();
+    }
+  });
+
+  it('bayrak kapalıyken aynı kişinin iki hesabıyla geçmiş ofis onayı, kart bağlanıp kişi eşitliği belli olunca içerik onayında geçmez; çıkışı iptal + yeni sürümdür', async () => {
+    const flag = scopeFlag(APPROVAL_IDENTITY_PROOF_FLAG);
+    try {
+      flag.off();
+      const o = await office();
+      const fd = await o.disclosure(o.bare);
+      expect(await fd.approve(o.card1)).toEqual(officeApproved(o.card1)); // BİLİNEN AÇIK (F1)
+      expect(await fd.requestContent(o.bare)).toBe(201);
+      flag.on();
+      expect(await fd.approveContent(o.card3)).toEqual([403, FD_UNPROVEN, 'CONTENT_APPROVAL_PENDING', null, 0]);
+      const staff = await db.staffMember.create({
+        data: { tenantId: o.tenantId, officeId: o.officeId, firstName: 'Test', lastName: 'R05', staffType: 'SEKRETER', tckn: syntheticTckn(1) },
+      });
+      expect((await o.post(o.card2, '/auth/account-card-links', { userId: o.bare, staffMemberId: staff.id })).status).toBe(201);
+      const refused = [403, FD_SELF, 'CONTENT_APPROVAL_PENDING', null, 0];
+      expect(await fd.approveContent(o.card3)).toEqual(refused);
+      flag.off(); // kişi eşitliği kuralı (OFF/OD-11) bayraktan bağımsızdır
+      expect(await fd.approveContent(o.card3)).toEqual(refused);
+      flag.on();
+      const next = await fd.renew(o.card3, o.bare);
+      expect(await next.approve(o.card1)).toEqual(officeRefused(FD_SELF));
+      expect(await next.approve(o.card2)).toEqual(officeApproved(o.card2));
+      expect(await next.requestContent(o.bare)).toBe(201);
+      expect(await next.approveContent(o.card3)).toEqual([201, undefined, 'CONTENT_APPROVED', o.card3, 1]);
     } finally {
       flag.restore();
     }
