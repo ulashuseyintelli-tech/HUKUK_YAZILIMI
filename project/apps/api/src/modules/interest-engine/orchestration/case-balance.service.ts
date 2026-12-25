@@ -118,6 +118,8 @@ export interface CaseBalanceCurrencyResult {
   unsimulatedPrincipal?: number;
   /** Yalnız ENGINE_ERROR'da: faiz başlangıcı hesap gününden sonra olan kovalar (hepsi / bir kısmı). */
   interestStartsAfterAsOf?: 'ALL' | 'SOME';
+  /** Yalnız `interestStartsAfterAsOf: 'ALL'` iken: başlayacak faizin türü; kalemler farklıysa 'KARMA'. */
+  pendingInterestType?: string;
 }
 
 /**
@@ -380,6 +382,9 @@ function normalizeBlockedReasons(value: unknown): CaseBalanceBlockedOverpaymentR
     })
     .filter((item): item is CaseBalanceBlockedOverpaymentReason => item != null);
 }
+
+const pendingInterestTypeOf = (buckets: readonly ClaimBucket[]): string =>
+  new Set(buckets.map((bucket) => `${bucket.interestType}:${bucket.fixedRate ?? ''}`)).size === 1 ? buckets[0].interestType : 'KARMA';
 
 @Injectable()
 export class CaseBalanceService {
@@ -724,7 +729,11 @@ export class CaseBalanceService {
             result: null,
             skippedReason: 'ENGINE_ERROR',
             grossPrincipal,
-            ...(notStarted > 0 ? { interestStartsAfterAsOf: notStarted === group.buckets.length ? ('ALL' as const) : ('SOME' as const) } : {}),
+            ...(notStarted === 0
+              ? {}
+              : notStarted < group.buckets.length
+                ? { interestStartsAfterAsOf: 'SOME' as const }
+                : { interestStartsAfterAsOf: 'ALL' as const, pendingInterestType: pendingInterestTypeOf(group.buckets) }),
           });
         } else {
           throw e;

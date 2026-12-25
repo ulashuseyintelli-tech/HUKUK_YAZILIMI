@@ -1,9 +1,9 @@
 /**
  * Dosya raporlarının faizi: hesap motorunun dosya bakiyesinden (`CaseBalanceService.computeCaseBalance`) okunur. Raporda
  * ayrı bir faiz formülü ya da oran YOKTUR; `Case.interestRate` kullanılmaz. Hesaplanamayan faiz 0 değildir: tutar null
- * döner ve nedeni yazılır. Dosya belgeleri (`DocumentService`) işlemiş faizi aynı yerden okur.
+ * döner ve nedeni yazılır. Belge gününe kadar hesaplanan dosya belgeleri işlemiş faizi aynı yerden okur.
  *
- * <remarks>Çağrıldığı yerler: readCaseInterest() → ReportService, DocumentService.</remarks>
+ * <remarks>Çağrıldığı yerler: readCaseInterest() → ReportService, document/case-document-amounts.ts.</remarks>
  */
 import { roleRefusal } from '../../common/f03-role-refusal';
 import type { CaseBalanceResult, CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
@@ -23,7 +23,15 @@ export interface ReportInterestPeriod {
 }
 
 export type ReportInterest =
-  | { available: true; total: number; interestType: string | null; segments: Segment[] }
+  | {
+      available: true;
+      total: number;
+      /** Takip gününden sonra işleyen bölüm. */
+      sinceFiling: number;
+      /** null: dosyada faiz istenmiyor. */
+      interestType: string | null;
+      segments: Segment[];
+    }
   | { available: false; reason: string };
 
 const DAY_MS = 86_400_000;
@@ -35,18 +43,18 @@ const isoDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 export function reportInterestOf(balance: CaseBalanceResult, currency: string): ReportInterest {
   const row = balance.currencyResults.find((r) => r.currency === currency);
   if (row?.result) {
-    const { totalInterest, interestType, segments } = row.result;
+    const { totalInterest, postEnforcementInterest, interestType, segments } = row.result;
     // Motor tek tür bildirir (ilk kalemin); aynı günde farklı oran işliyorsa raporda tek tür yazılmaz
     const mixed = segments.some((a) => segments.some((b) => a.rate !== b.rate && a.periodStart < b.periodEnd && b.periodStart < a.periodEnd));
-    return { available: true, total: totalInterest, interestType: mixed ? 'KARMA' : interestType, segments };
+    return { available: true, total: totalInterest, sinceFiling: postEnforcementInterest ?? 0, interestType: mixed ? 'KARMA' : interestType, segments };
   }
   const unresolved = (balance.unsimulatedPrincipals ?? []).filter((p) => p.currency === currency);
   // Bütün asıl alacakta "faiz istenmiyor" beyanı var: faiz bilinen sıfırdır
   if (row?.skippedReason === 'NON_ACCRUING_NOT_SIMULATED' && unresolved.every((p) => p.kind === 'NON_ACCRUING') && row.grossPrincipal === 0) {
-    return { available: true, total: 0, interestType: null, segments: [] };
+    return { available: true, total: 0, sinceFiling: 0, interestType: null, segments: [] };
   }
   if (row?.interestStartsAfterAsOf === 'ALL') {
-    return { available: true, total: 0, interestType: null, segments: [] };
+    return { available: true, total: 0, sinceFiling: 0, interestType: row.pendingInterestType ?? null, segments: [] };
   }
   if (row?.interestStartsAfterAsOf === 'SOME') {
     return { available: false, reason: 'Faiz hesaplanamadı: asıl alacak kalemlerinden en az birinin faizi hesap gününden sonra başlıyor. Daha sonraki bir hesap günü seçin.' };
@@ -75,7 +83,7 @@ export function reportInterestOf(balance: CaseBalanceResult, currency: string): 
  * <remarks>
  * Çağrıldığı yerler:
  * - ReportService.getCaseDebtReport() / getInterestReport()
- * - DocumentService.prepareDocumentData() → ödeme emri, müzekkere, ihbarname, UYAP XML tutarları
+ * - readCaseDocumentAmounts() → belge gününe kadar hesaplanan belgeler (müzekkere, satış talebi, 89 ihbarnameleri)
  * </remarks>
  */
 export async function readCaseInterest(
