@@ -569,6 +569,23 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
         expect(address.id).not.toBe(other.address.id);
       });
 
+      it("eski 21/2 aynı tarihle yeniden girildikten sonra da borçluda duran tarihin kaynağı bilinmez", async () => {
+        const { w, id } = await legacy();
+        await w.left(id);
+        const { message } = await w.left(id, returned("2026-07-25"));
+        expect(await w.owned()).toEqual(["RETURNED", "2026-07-20"]);
+        expect(message).toMatch(UNKNOWN);
+        expect(message).not.toContain("bağlı olma");
+
+        const other = await legacy();
+        await other.w.left(other.id);
+        await decide(other.address.id);
+        const review = await other.w.left(other.id);
+        expect(await other.w.owned()).toEqual(["MUHTAR", "2026-07-20"]);
+        expect(review.message).toMatch(UNKNOWN);
+        expect(review.message).not.toContain("bağlı olma");
+      });
+
       it("borçludaki durum geçmişten çıkmıyorsa, daha önce sonuç girilmiş tebligat için de kaynak bilinmez", async () => {
         const w = await world();
         const address = await w.address();

@@ -1645,7 +1645,7 @@ export class DebtorService {
     }
     const state = withdrawn ? after : current;
     if (!state.deliveredAt) return { withdrawn };
-    const source = withdrawn ? after : before;
+    const source = after; // borçluda kalan kayıt bu tebligatın dışında kalandır; geri alma yoksa iki hesap zaten eşittir
     return {
       withdrawn,
       remaining: this.computeServiceLabel(state.status, { ...caseDebtor, ...state }),
