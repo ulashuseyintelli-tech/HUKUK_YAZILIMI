@@ -17,6 +17,7 @@ import { CLIENT_INACTIVE_REASON } from '../../client-notification/inactive-clien
 import { NotificationDispatcherService } from '../../client-notification/notification-dispatcher.service';
 import { MessageTemplateService } from '../../message-template/message-template.service';
 import { ClientStatementController } from '../client-statement.controller';
+import { ClientStatementNativeController } from '../client-statement-native.controller';
 import { ClientStatementService } from '../client-statement.service';
 import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { ClientStatementNativeService } from '../client-statement-native.service';
@@ -70,7 +71,7 @@ describeDb('Pasif müvekkilin ilk aylık ekstresi (gerçek HTTP / atılabilir ve
     await db.$connect();
     const audit = new AuditService(db as any);
     const module = await Test.createTestingModule({
-      controllers: [ClientStatementController],
+      controllers: [ClientStatementController, ClientStatementNativeController],
       providers: [
         ClientStatementService, ClientStatementMonthlyDeliveryService, ClientStatementPdfService, ClientStatementNativeService,
         ClientStatementNativeMonthlyService, ClientStatementNotificationDeliveryAdapter, ClientStatementPrismaDeliveryLedgerAdapter,
@@ -287,22 +288,105 @@ describeDb('Pasif müvekkilin ilk aylık ekstresi (gerçek HTTP / atılabilir ve
       expect(await reopen()).toMatchObject({ outcome: 'DELIVERED' });
       expect(mailsTo(f)).toBe(1);
     });
+  });
 
-    it('dövizli belge seti: üretimden sonra pasifleşen müvekkile gitmez, nedeni yazılır; etkinleşince bir kez gider', async () => {
-      const f = await seed(true, true), notifications = app.get(ClientNotificationService), real = notifications.claimNotificationSlot.bind(notifications);
-      jest.spyOn(notifications, 'claimNotificationSlot').mockImplementationOnce(async (...args) => {
-        const claimed = await real(...args);
+  describe('dövizli belge seti: üretim ile gönderim arasında pasifleşme', () => {
+    const setIdOf = async (f: Fixture) => (await db.clientStatementNativeSet.findFirstOrThrow({ where: { clientId: f.clientId } })).id;
+    const reopen = async (f: Fixture) => post(`/client-statement-sets/${await setIdOf(f)}/monthly-delivery/reopen`);
+    /** Gerçek çağrı tamamlandıktan sonra müvekkili bir kez pasife alır. */
+    function deactivateAfter(target: any, method: string, f: Fixture) {
+      const real = target[method].bind(target);
+      jest.spyOn(target, method).mockImplementationOnce(async (...args: unknown[]) => {
+        const result = await real(...args);
         await setActive(f, false);
-        return claimed;
+        return result;
       });
+    }
+    /** SMTP ayarı okunurken: sendEmail'in etkinlik denetiminden sonra, taşıyıcıdan önce. */
+    const beforeCarrier = (work: () => Promise<unknown>) => office.getFullSmtpSettings.mockImplementationOnce(async () => { await work(); return smtp; });
+    async function staysSilentWhilePassive(f: Fixture, sent = 0) {
+      const before = await records(f);
+      expect(await run(f)).toEqual([]);
+      expect((await reopen(f)).status).toBe(404);
+      expect(await records(f)).toEqual(before);
+      expect(mailsTo(f)).toBe(sent);
+    }
+
+    it('teslim rezervasyonundan önce: set durur, teslim ve bildirim satırı oluşmaz; etkinleşince aynı set bir kez gider', async () => {
+      const f = await seed(true, true);
+      deactivateAfter(app.get(ClientStatementNativeService), 'ensureMonthly', f);
+      expect(await run(f)).toMatchObject([{ outcome: 'FAILED', reason: 'native-set-not-ready' }]);
+      expect(await records(f)).toMatchObject({ sets: [{ status: 'ACTIVE' }], nativeDeliveries: [], notifications: [] });
+      await staysSilentWhilePassive(f);
+      const id = await setIdOf(f);
+      await setActive(f, true);
+      expect(await run(f)).toMatchObject([{ outcome: 'DELIVERED', statementSource: 'REUSED' }]);
+      expect(await setIdOf(f)).toBe(id);
+      expect(mailsTo(f)).toBe(1);
+    });
+
+    it.each([
+      ['rezervasyondan sonra, bildirim satırından önce', () => app.get(MessageTemplateService), 'findByCode'],
+      ['bildirim satırı açıldıktan sonra', () => app.get(ClientNotificationService), 'claimNotificationSlot'],
+    ] as const)('%s: gitmez, nedeni bildirim kaydında durur; etkinleşince aynı satırla bir kez gider', async (_an, target, method) => {
+      const f = await seed(true, true);
+      deactivateAfter(target(), method, f);
       expect(await run(f)).toMatchObject([{ outcome: 'FAILED' }]);
       expect(await records(f)).toMatchObject({ statements: [], sets: [{ status: 'ACTIVE' }], nativeDeliveries: [{ status: 'FAILED', attempts: 1 }],
         notifications: [{ status: 'FAILED', errorMessage: CLIENT_INACTIVE_REASON }] });
-      expect(await run(f)).toEqual([]);
-      expect(mailsTo(f)).toBe(0);
+      await staysSilentWhilePassive(f);
       await setActive(f, true);
       await makeNativeDue(f);
       expect(await run(f)).toMatchObject([{ outcome: 'DELIVERED' }]);
+      expect(await records(f)).toMatchObject({ nativeDeliveries: [{ status: 'SENT', attempts: 2 }], notifications: [{ status: 'SENT' }] });
+      expect(mailsTo(f)).toBe(1);
+    });
+
+    it('taşıyıcıdan hemen önce: ileti verilmez ve kayıt "sonucu belirsiz" kalmaz; etkinleşince bir kez gider', async () => {
+      const f = await seed(true, true);
+      beforeCarrier(() => setActive(f, false));
+      expect(await run(f)).toMatchObject([{ outcome: 'FAILED' }]);
+      expect(mailsTo(f)).toBe(0);
+      expect(await records(f)).toMatchObject({ nativeDeliveries: [{ status: 'FAILED', attempts: 1 }],
+        notifications: [{ status: 'FAILED', errorMessage: 'statement-delivery-pre-send-denied' }] });
+      await staysSilentWhilePassive(f);
+      await setActive(f, true);
+      await makeNativeDue(f);
+      expect(await run(f)).toMatchObject([{ outcome: 'DELIVERED' }]);
+      expect(mailsTo(f)).toBe(1);
+    });
+
+    it('taşıyıcıdan hemen önce alıcı adresi değişirse eski adrese gitmez', async () => {
+      const f = await seed(true, true);
+      beforeCarrier(() => db.client.update({ where: { id: f.clientId }, data: { email: `yeni-${f.email}` } }));
+      expect(await run(f)).toMatchObject([{ outcome: 'FAILED' }]);
+      expect(mail).not.toHaveBeenCalled();
+      expect(await records(f)).toMatchObject({ nativeDeliveries: [{ status: 'FAILED' }], notifications: [{ status: 'FAILED' }] });
+    });
+
+    it('taşıyıcı iletiyi aldıktan sonra: teslim gönderildi olarak damgalanır; etkinleşince ikinci ileti gitmez', async () => {
+      const f = await seed(true, true);
+      mail.mockImplementationOnce(async () => { await setActive(f, false); return { messageId: 'test-only' }; });
+      expect(await run(f)).toMatchObject([{ outcome: 'DELIVERED' }]);
+      expect(await records(f)).toMatchObject({ nativeDeliveries: [{ status: 'SENT', attempts: 1 }], notifications: [{ status: 'SENT' }] });
+      await staysSilentWhilePassive(f, 1);
+      await setActive(f, true);
+      expect(await run(f)).toMatchObject([{ outcome: 'RECONCILED' }]);
+      expect(mailsTo(f)).toBe(1);
+    });
+
+    it('yetkilinin elle açtığı deneme taşıyıcıdan hemen önce durur; etkinleşince yeniden açılabilir', async () => {
+      const f = await seed(true, true);
+      beforeCarrier(() => setActive(f, false));
+      await run(f);
+      await setActive(f, true);
+      await db.clientStatementNativeDelivery.updateMany({ where: { clientId: f.clientId }, data: { nextRetryAt: null } });
+      beforeCarrier(() => setActive(f, false));
+      expect((await reopen(f)).body.target).toMatchObject({ outcome: 'FAILED' });
+      expect(await records(f)).toMatchObject({ nativeDeliveries: [{ status: 'FAILED', attempts: 2 }], notifications: [{ status: 'FAILED' }] });
+      await staysSilentWhilePassive(f);
+      await setActive(f, true);
+      expect((await reopen(f)).body.target).toMatchObject({ outcome: 'DELIVERED' });
       expect(mailsTo(f)).toBe(1);
     });
   });

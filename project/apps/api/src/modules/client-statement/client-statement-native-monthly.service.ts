@@ -125,7 +125,7 @@ export class ClientStatementNativeMonthlyService {
         await this.native.assertActorScope(tx, tenantId, set.clientId, actor, true);
         if (!await this.approval.isApproverEligibleInTx(tx, actor.userId, tenantId)) throw new ForbiddenException('MONTHLY_DELIVERY_AUTHORITY_REQUIRED');
       }
-      const client = await tx.client.findFirst({ where: { tenantId, id: set.clientId, isActive: true, tenant: ACTIVE_TENANT_WHERE }, include: { contacts: true } });
+      const client = await this.activeClient(tx, tenantId, set.clientId);
       if (!client) throw new NotFoundException('Müvekkil bulunamadı');
       const recipientEmail = resolveStatementRecipient(client);
       if (!recipientEmail) return { outcome: 'SKIPPED_NO_RECIPIENT' as const };
@@ -186,6 +186,7 @@ export class ClientStatementNativeMonthlyService {
         clientId: set.clientId, templateCode: 'STATEMENT_READY', type: 'STATEMENT_READY', tokens,
         dedupeKey: claim.dedupeKey, refType: 'ClientStatementNativeSet', refId: setId,
         expectedRecipientEmail: claim.recipientEmail, ...(claimed.retryFailed ? { force: true } : {}),
+        assertStatementDelivery: (tx, pendingNotificationId) => this.assertBeforeCarrier(tx, claim, pendingNotificationId),
         attachments: artifacts.map(a => ({ content: a.content, contentType: 'application/pdf', filename: buildStatementAttachmentFilename(a.render).replace(/\.pdf$/, `-${a.currency}.pdf`) })),
       });
       sent = result.status === 'sent' || result.existingStatus === 'SENT';
@@ -206,6 +207,20 @@ export class ClientStatementNativeMonthlyService {
         return { outcome: success ? 'DELIVERED' as const : 'FAILED' as const, ...(!success ? { reason: 'native-delivery-failed' } : {}) };
       });
     } catch { return { outcome: 'RECONCILIATION_REQUIRED', reason: 'native-state-write-failed' }; }
+  }
+
+  private activeClient(tx: Prisma.TransactionClient, tenantId: string, clientId: string) {
+    return tx.client.findFirst({ where: { tenantId, id: clientId, isActive: true, tenant: ACTIVE_TENANT_WHERE }, include: { contacts: true } });
+  }
+
+  /**
+   * Caller: ClientNotificationService.sendEmail, taşıyıcı çağrılmadan hemen önce (dispatcher üzerinden). Rezervasyondan sonra pasifleşen
+   * müvekkile belge seti gitmez. Bildirim satırı açılırken denetlenmez: o andaki pasifliği sendEmail nedeniyle birlikte satıra yazar.
+   */
+  private async assertBeforeCarrier(tx: Prisma.TransactionClient, claim: ClientStatementNativeDelivery, pendingNotificationId?: string) {
+    if (!pendingNotificationId) return;
+    const client = await this.activeClient(tx, claim.tenantId, claim.clientId);
+    if (!client || resolveStatementRecipient(client) !== claim.recipientEmail) throw new ConflictException('E2_DELIVERY_RECIPIENT_CHANGED');
   }
 
   private async lock(tx: Prisma.TransactionClient, tenantId: string, clientId: string, periodKey: string) {
