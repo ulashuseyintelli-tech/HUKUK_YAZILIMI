@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { apiClient } from '@/lib/api/client';
 import { AdvanceMovementsSection } from '../AdvanceMovementsSection';
@@ -58,11 +58,6 @@ const UNCERTAIN = /Sonuç doğrulanamadı; hareket kaydedilmiş olabilir/;
 const lost = () => new TypeError('Failed to fetch');
 const set = (label: string | RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const checked = () => screen.getByRole('button', { name: 'Listeyi kontrol ettim' });
-/** Belirsiz yazımın sunucuda bitmiş sayıldığı süre geçer; liste kendiliğinden yenilenir. */
-const settle = async () => {
-  await act(() => vi.advanceTimersByTimeAsync(50)); // bekleyen yanıt işlensin, yenileme zamanlayıcısı kurulsun
-  await act(() => vi.advanceTimersByTimeAsync(61_000));
-};
 const add = () => screen.getByRole('button', { name: 'Hareket Ekle' });
 const deferred = () => { let resolve!: (v: unknown) => void, reject!: (e: unknown) => void; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const save = () => fireEvent.click(screen.getByRole('button', { name: 'Kaydet' }));
@@ -182,7 +177,6 @@ describe('Masraf avansı hareketleri', () => {
       // Başarı yalnız kendi içeriğini doğrular; sonucu belirsiz "düzeltme" kaydının uyarısı sürer.
       expect(screen.getByText(UNCERTAIN)).toBeInTheDocument();
     }
-    await settle();
     await waitFor(() => expect(checked()).not.toBeDisabled());
     fireEvent.click(checked());
     expect(screen.queryByText(UNCERTAIN)).toBeNull();
@@ -190,6 +184,15 @@ describe('Masraf avansı hareketleri', () => {
     expect(corrected).not.toBe(first);
     expect(again).toBe(first);
     expect(deliberate).not.toBe(first);
+    // Onay anahtarı silmez: onaylanan içerik yine kendi anahtarıyla gider, ancak ondan sonraki aynı kayıt yenidir.
+    for (const same of [true, false]) {
+      fireEvent.click(add());
+      set(/Tutar/, '5000');
+      set('Açıklama', 'düzeltme');
+      save();
+      await screen.findByRole('status');
+      expect(posts().at(-1)!.key === corrected).toBe(same);
+    }
   });
 
   it('başka içerikli başarı, belirsiz kalan ilk kaydın uyarısını ve anahtarını silmez; aynı içeriğin başarısı uyarıyı kaldırır', async () => {
@@ -219,7 +222,6 @@ describe('Masraf avansı hareketleri', () => {
     await openForm();
     set(/Tutar/, '5000');
     save();
-    await settle();
     await waitFor(() => expect(checked()).not.toBeDisabled());
     const answer = deferred();
     hold = answer.promise;
@@ -228,7 +230,6 @@ describe('Masraf avansı hareketleri', () => {
     expect(add()).toBeDisabled();
     fireEvent.click(checked());
     answer.reject(lost());
-    await settle();
     await waitFor(() => expect(checked()).not.toBeDisabled());
     hold = null;
     fail = null;
@@ -249,12 +250,11 @@ describe('Masraf avansı hareketleri', () => {
     expect(checked()).toBeDisabled();
     listFails = null;
     fireEvent.click(screen.getByRole('button', { name: 'Listeyi yenile' }));
-    await settle();
     await waitFor(() => expect(checked()).not.toBeDisabled());
     fireEvent.click(checked());
     expect(screen.queryByText(UNCERTAIN)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Kaydet' })).toBeNull();
-    expect(sessionStorage).toHaveLength(0);
+    expect(Object.values(sessionStorage).join()).toContain('ACKNOWLEDGED');
   });
 
   it('başka dosyaya geçip dönmek ya da sayfayı yenilemek uyarıyı ve anahtarı silmez; öteki dosyada uyarı yoktur; kayıtta ham içerik bulunmaz', async () => {
@@ -298,31 +298,82 @@ describe('Masraf avansı hareketleri', () => {
     expect(screen.queryAllByText(UNCERTAIN)).toHaveLength(ok ? 0 : 1);
   });
 
-  it('sunucu yazımı geç bitirirse onay erken açılmaz; bir dakika sonra liste kendiliğinden yenilenir ve hareket görünür (yenilenen sayfada da)', async () => {
+  it('sunucu yazımı geç bitirir, sayfa yenilenir ve kullanıcı hareketi görmeden onaylarsa aynı kayıt yine tek harekettir', async () => {
+    const written = new Set<string>(); // anahtar başına tek hareket yazan sunucu
     data = { ...OWNERSHIP, selectionRequired: false };
     hold = deferred().promise;
     await openForm(undefined, undefined, 'case-yenilenen'); // yanıtı hiç gelmeyen istek öteki testlerin dosyasını meşgul etmesin
     set(/Tutar/, '5000');
     save();
     await waitFor(() => expect(posts()).toHaveLength(1));
-    // Sayfa yenilendi: modül belleği boş, yanıt artık gelmeyecek; ilk okunan listede hareket henüz yok.
     cleanup();
-    vi.resetModules();
+    vi.resetModules(); // sayfa yenilendi: modül belleği boş, yanıt artık gelmeyecek
     const fresh = await import('../AdvanceMovementsSection');
     const { apiClient: freshClient } = await import('@/lib/api/client');
     const { QueryClient: Client, QueryClientProvider: Provider } = await import('@tanstack/react-query');
-    vi.spyOn(freshClient, 'request').mockImplementation(async () => data as never);
+    vi.spyOn(freshClient, 'request').mockImplementation(async (_path: string, options?: RequestInit) => {
+      if (options?.method !== 'POST') return data as never;
+      written.add((options.headers as Record<string, string>)['Idempotency-Key']);
+      return { ledgerId: 'yeni' } as never;
+    });
     render(<Provider client={new Client()}><fresh.AdvanceMovementsSection caseId="case-yenilenen" caseCurrency="TRY" account={TRY_ACCOUNT} /></Provider>);
-    await screen.findByText('satır belirsiz');
-    expect(screen.getByText(UNCERTAIN)).toBeInTheDocument();
-    expect(checked()).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Listeyi yenile' }));
-    await act(() => vi.advanceTimersByTimeAsync(5_000));
-    expect(checked()).toBeDisabled();
-    data = { ...OWNERSHIP, selectionRequired: false, rows: [row('gec-yazilan', 'DERIVED', 'a')] };
-    await settle();
-    expect(await screen.findByText('satır gec-yazilan')).toBeInTheDocument();
+    expect(await screen.findByText(UNCERTAIN)).toBeInTheDocument();
     await waitFor(() => expect(checked()).not.toBeDisabled());
+    fireEvent.click(checked());
+    expect(screen.queryByText(UNCERTAIN)).toBeNull();
+    written.add(posts()[0].key); // ilk yazım onaydan SONRA bitti
+    fireEvent.click(add());
+    set(/Tutar/, '5000');
+    save();
+    expect(await screen.findByRole('status')).toHaveTextContent('ikinci hareket oluşmadı');
+    expect(written.size).toBe(1);
+  });
+
+  it('uyarı ilk ve son gönderim anını yazar; ret metni başka dosyada görünmez, Vazgeç ve onayla kalkar', async () => {
+    data = { ...OWNERSHIP, selectionRequired: false };
+    vi.setSystemTime(new Date(2026, 9, 10, 10, 0));
+    fail = lost();
+    await openForm();
+    set(/Tutar/, '5000');
+    save();
+    expect(await screen.findByText(UNCERTAIN)).toHaveTextContent(/gönderim: 10\.10\.2026 10:00\)/);
+    vi.setSystemTime(new Date(2026, 9, 10, 14, 0));
+    const refused = Object.assign(new Error('x'), { status: 403, body: { message: 'Yetkiniz yok.' } });
+    fail = refused;
+    save();
+    expect(await screen.findByText(/Yetkiniz yok/)).toBeInTheDocument();
+    expect(screen.getByText(UNCERTAIN)).toHaveTextContent('10:00, son deneme 10.10.2026 14:00');
+    cleanup();
+    show(TRY_ACCOUNT, 'TRY', 'case-2');
+    await screen.findByText('satır belirsiz');
+    expect(screen.queryByText(/Yetkiniz yok/)).toBeNull();
+    cleanup();
+    show();
+    expect(await screen.findByText(/Yetkiniz yok/)).toBeInTheDocument();
+    await waitFor(() => expect(checked()).not.toBeDisabled());
+    fireEvent.click(checked());
+    expect(screen.queryByText(/Yetkiniz yok/)).toBeNull();
+    fireEvent.click(add());
+    set(/Tutar/, '6000');
+    save();
+    await screen.findByText(/Yetkiniz yok/);
+    fireEvent.click(screen.getByRole('button', { name: 'Vazgeç' }));
+    expect(screen.queryByText(/Yetkiniz yok/)).toBeNull();
+  });
+
+  it('bekleyen hareket kaydedilince açık müvekkil atama formu ve girilenler kalır', async () => {
+    data = { ...OWNERSHIP, selectionRequired: false };
+    const answer = deferred();
+    hold = answer.promise;
+    await openForm();
+    set(/Tutar/, '5000');
+    save();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Müvekkili belirle' }));
+    set('Gerekçe', 'Dekont');
+    answer.resolve({ ledgerId: 'yeni' });
+    expect(await screen.findByRole('status')).toHaveTextContent(/^Hareket kaydedildi\.$/);
+    expect(screen.getByLabelText('Gerekçe')).toHaveValue('Dekont');
   });
 
   it('yanıt beklenirken müvekkil ataması bitse ya da dosya değişip dönülse de ret nedeni görünür; atama hareket formunu kapatmaz', async () => {
@@ -344,10 +395,10 @@ describe('Masraf avansı hareketleri', () => {
     cleanup();
     show();
     answer.reject(Object.assign(new Error('x'), { status: 400, body: { message: 'Bakiye yetersiz.' } }));
-    expect(await screen.findByText('Bakiye yetersiz.')).toBeInTheDocument();
+    expect(await screen.findByText(/Avans hareketi \(.+\): Bakiye yetersiz\./)).toBeInTheDocument();
     expect(screen.queryByText(UNCERTAIN)).toBeNull();
     fireEvent.click(add());
-    expect(screen.queryByText('Bakiye yetersiz.')).toBeNull();
+    expect(screen.queryByText(/Avans hareketi \(.+\): Bakiye yetersiz\./)).toBeNull();
   });
 
   it('gönderim bilgisi tarayıcıda saklanamazsa yanıt beklenirken de uyarılır; anahtar aynı sayfada korunur', async () => {
@@ -376,7 +427,7 @@ describe('Masraf avansı hareketleri', () => {
     await screen.findByText(UNCERTAIN);
     fail = Object.assign(new Error('Oturum'), { status: 403, body: { message: 'Bu işlem için yetkiniz yok.' } });
     save();
-    expect(await screen.findByText('Bu işlem için yetkiniz yok.')).toBeInTheDocument();
+    expect(await screen.findByText(/Bu işlem için yetkiniz yok\./)).toBeInTheDocument();
     expect(screen.getByText(UNCERTAIN)).toBeInTheDocument();
   });
 

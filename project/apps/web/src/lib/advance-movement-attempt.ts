@@ -7,10 +7,11 @@ import { sha256Hex } from './expense-payment-attempt';
  * sayfayı yenilemek ikisini de siliyor, aynı hareket YENİ anahtarla ikinci kez yazılabiliyordu.
  *
  * KURAL:
- * - Deneme istekten ÖNCE sekme kaydına yazılır. Yalnız doğrulanmış başarı ya da kullanıcının "Listeyi kontrol ettim" demesi siler.
+ * - Deneme istekten ÖNCE sekme kaydına yazılır. Onu yalnız doğrulanmış başarı siler.
  * - Aynı içerik aynı anahtarla, farklı içerik kendi anahtarıyla gider.
  * - Sonucu bilinmeyen denemenin yinelemesi reddedilirse (4xx) ilk gönderim yine bilinmez kalır.
- * - Liste onayı, gönderimden `ADVANCE_SETTLE_MS` sonra okunmuş liste ister: yanıtı kaybolan yazım sunucuda hâlâ sürüyor olabilir.
+ * - "Listeyi kontrol ettim" yalnız uyarıyı kapatır, anahtarı SİLMEZ: yanıtı kaybolan yazım sunucuda geç bitebilir ve listede henüz
+ *   görünmeyebilir. Aynı içerik sonra yeniden girilirse aynı anahtarla gider; ikinci hareket ancak o doğrulandıktan sonra yazılabilir.
  * - Ham tutar, açıklama ve müvekkil YAZILMAZ; yalnız anahtar, anahtarla tuzlanmış içerik özeti, durum ve zaman yazılır.
  *
  * <remarks>
@@ -18,11 +19,9 @@ import { sha256Hex } from './expense-payment-attempt';
  * - AdvanceMovementsSection (müvekkil muhasebesi, masraf avansı hareketleri)
  * </remarks>
  */
-export type AdvanceAttemptState = 'SENT' | 'UNCERTAIN' | 'REFUSED';
-/** `sentAt`: ilk gönderim anı (kullanıcıya gösterilir). `at`: son gönderim ya da yanıt anı (liste tazeliği bununla ölçülür). */
+export type AdvanceAttemptState = 'SENT' | 'UNCERTAIN' | 'ACKNOWLEDGED' | 'REFUSED';
+/** `sentAt`: ilk gönderim anı. `at`: son gönderim anı. */
 export interface AdvanceAttempt { key: string; digest: string; state: AdvanceAttemptState; sentAt: number; at: number }
-/** Sunucu işlemi en çok birkaç saniye sürer (Prisma varsayılanı: 2 sn bekleme + 5 sn işlem); bir dakika bol paydır. */
-export const ADVANCE_SETTLE_MS = 60_000;
 
 const PREFIX = 'hy.advanceMovement.v1.';
 const memory = new Map<string, string>(); // sekme kaydına yazılamazsa yedek (sayfa yenilenince kaybolur)
@@ -45,7 +44,7 @@ function raw(scope: string): string {
 function isAttempt(value: unknown): value is AdvanceAttempt {
   const row = value as AdvanceAttempt | null;
   return !!row && typeof row.key === 'string' && row.key !== '' && typeof row.digest === 'string'
-    && ['SENT', 'UNCERTAIN', 'REFUSED'].includes(row.state) && Number.isFinite(row.at) && Number.isFinite(row.sentAt);
+    && ['SENT', 'UNCERTAIN', 'ACKNOWLEDGED', 'REFUSED'].includes(row.state) && Number.isFinite(row.at) && Number.isFinite(row.sentAt);
 }
 
 export function readAdvanceAttempts(scope: string | null): AdvanceAttempt[] {
@@ -84,12 +83,12 @@ export function beginAdvanceAttempt(scope: string, body: string, createKey: () =
 export function finishAdvanceAttempt(scope: string, key: string, state: AdvanceAttemptState | null, refusal?: string) {
   if (inFlight.get(scope) === key) inFlight.delete(scope);
   if (refusal) refusals.set(scope, refusal);
-  save(scope, readAdvanceAttempts(scope).flatMap((row) => (row.key !== key ? [row] : state ? [{ ...row, state, at: Date.now() }] : [])));
+  save(scope, readAdvanceAttempts(scope).flatMap((row) => (row.key !== key ? [row] : state ? [{ ...row, state }] : [])));
 }
 
-/** Kullanıcı listeyi kontrol etti: sonucu bilinmeyen denemeler kapanır, aynı içerik artık yeni harekettir. Yanıt beklenirken kapanmaz. */
-export function dismissAdvanceAttempts(scope: string) {
-  if (!inFlight.has(scope)) save(scope, []);
+/** Kullanıcı listeyi kontrol etti: uyarı kapanır, anahtarlar kalır. Yanıt beklenirken kapanmaz. */
+export function acknowledgeAdvanceAttempts(scope: string) {
+  if (!inFlight.has(scope)) save(scope, readAdvanceAttempts(scope).map((row) => (row.state === 'REFUSED' ? row : { ...row, state: 'ACKNOWLEDGED' })));
 }
 
 export const advanceRefusal = (scope: string | null) => (scope ? refusals.get(scope) ?? null : null);

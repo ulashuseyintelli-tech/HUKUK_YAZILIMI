@@ -1,11 +1,11 @@
 'use client';
 
-import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, Spinner } from '@hukuk/ui';
 import {
-  ADVANCE_SETTLE_MS, advanceAttemptInFlight, advanceAttemptPersisted, advanceAttemptScope, advanceAttemptSnapshot, advanceRefusal,
-  beginAdvanceAttempt, clearAdvanceRefusal, dismissAdvanceAttempts, finishAdvanceAttempt, readAdvanceAttempts, subscribeAdvanceAttempts,
+  acknowledgeAdvanceAttempts, advanceAttemptInFlight, advanceAttemptPersisted, advanceAttemptScope, advanceAttemptSnapshot, advanceRefusal,
+  beginAdvanceAttempt, clearAdvanceRefusal, finishAdvanceAttempt, readAdvanceAttempts, subscribeAdvanceAttempts,
 } from '@/lib/advance-movement-attempt';
 import { useAuth } from '@/lib/auth-context';
 import { classifyExpensePaymentFailure } from '@/lib/expense-payment-attempt';
@@ -54,19 +54,10 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
   const fixedCurrency = account?.exists ? account.currency : caseCurrency === 'TRY' ? 'TRY' : null;
   const nameOf = (id: string | null) => data?.clients.find((c) => c.id === id)?.name ?? 'Bilinmeyen müvekkil';
 
-  // "Kontrol ettim" yalnız belirsiz yazım sunucuda bitmiş olacak kadar SONRA başarıyla okunmuş listeyle söylenebilir.
-  const settledAt = uncertain.length ? Math.max(...uncertain.map((row) => row.at)) + ADVANCE_SETTLE_MS : 0;
-  const listChecked = !inFlight && query.isSuccess && !query.isFetching && query.dataUpdatedAt >= settledAt;
   const refresh = () => {
     void cache.invalidateQueries({ queryKey: ['case-advance-ownership', caseId] });
     void cache.invalidateQueries({ queryKey: ['client-accounting-balance', caseId] });
   };
-  useEffect(() => {
-    const wait = settledAt - Date.now();
-    if (wait <= 0) return; // süre dolmuşsa ilk okuma ya da "Listeyi yenile" yeter
-    const timer = setTimeout(() => { void cache.invalidateQueries({ queryKey: ['case-advance-ownership', caseId] }); }, wait);
-    return () => clearTimeout(timer);
-  }, [settledAt, cache, caseId]);
   const refusal = advanceRefusal(scope);
   const done = (text: string) => { setNotice(text); refresh(); };
   return (
@@ -82,18 +73,17 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
         {uncertain.length > 0 && (
           <div role="alert" className="mb-2 text-sm text-amber-800">
             <p>
-              Sonuç doğrulanamadı; hareket kaydedilmiş olabilir (gönderim: {uncertain.map((row) => dateTime(row.sentAt)).join('; ')}).
+              Sonuç doğrulanamadı; hareket kaydedilmiş olabilir (gönderim: {uncertain.map((row) => dateTime(row.sentAt) + (dateTime(row.at) === dateTime(row.sentAt) ? '' : `, son deneme ${dateTime(row.at)}`)).join('; ')}).
               Aynı bilgilerle yeniden Kaydet güvenlidir, ikinci kayıt oluşturmaz.
             </p>
             <p>
-              Hareket listede yoksa işlem hâlâ sürüyor olabilir; liste son denemeden bir dakika sonra kendiliğinden yenilenir ve onay o zaman açılır.
-              Hareketi görüyorsanız yeniden girmeyin. “Listeyi kontrol ettim” dedikten sonra aynı bilgilerle Kaydet yeni bir hareket yazar.
-              Bu uyarı yalnız bu sekmede görünür.
+              Hareket listede yoksa işlem hâlâ sürüyor olabilir. Bilgileri değiştirerek Kaydet derseniz ayrı bir hareket yazılır.
+              “Listeyi kontrol ettim” yalnız bu uyarıyı kapatır. Bu uyarı yalnız bu sekmede görünür.
             </p>
             {query.isError && <p>Liste okunamadı; kontrol için listeyi yenileyin.</p>}
             <button type="button" className="mr-3 underline disabled:opacity-50" disabled={!!inFlight || query.isFetching} onClick={refresh}>Listeyi yenile</button>
-            <button type="button" className="underline disabled:opacity-50" disabled={!listChecked}
-              onClick={() => { dismissAdvanceAttempts(scope!); clearAdvanceRefusal(scope); setWriting(false); }}>Listeyi kontrol ettim</button>
+            <button type="button" className="underline disabled:opacity-50" disabled={!!inFlight || !query.isSuccess || query.isFetching}
+              onClick={() => { acknowledgeAdvanceAttempts(scope!); clearAdvanceRefusal(scope); setWriting(false); }}>Listeyi kontrol ettim</button>
           </div>
         )}
         {query.isLoading && <Spinner className="w-5 h-5" />}
@@ -103,7 +93,7 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
         {/* key: hesabın para birimi form açıkken belirlenirse yazılmış tutar başka para birimine taşınmaz, form baştan açılır. */}
         {data?.canWrite && writing && account && scope && <MovementForm key={fixedCurrency ?? 'secim'} caseId={caseId} fixedCurrency={fixedCurrency} caseCurrency={caseCurrency} data={data} scope={scope} busy={!!inFlight}
           onCancel={() => { clearAdvanceRefusal(scope); setWriting(false); }} onUncertain={refresh}
-          onDone={(resend) => { setWriting(false); done(resend ? 'Hareket kaydedildi. Bu, sonucu belirsiz kalan gönderiminizin tekrarıdır; ikinci hareket oluşmadı.' : 'Hareket kaydedildi.'); }} />}
+          onDone={(resend) => { setWriting(false); done(resend ? 'Hareket kaydedildi. Bu, sonucu belirsiz kalan gönderiminizin tekrarıdır; ikinci hareket oluşmadı. Aynı bilgilerle ayrı bir hareket gerekiyorsa yeniden ekleyin.' : 'Hareket kaydedildi.'); }} />}
         {data && (data.rows.length === 0 ? <p className="text-sm text-gray-500 py-4 text-center">Avans hareketi yok.</p> : (
           <div className="overflow-auto border rounded-lg">
             <AccountingTable head={<><th>Tarih</th><th>Tür</th><th className="text-right">Tutar</th><th>Açıklama</th><th>Müvekkil</th><th /></>}>
@@ -198,7 +188,7 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
       // Sunucu kesin ret vermediyse kayıt yazılmış olabilir, "yapılmadı" denmez. Yinelemenin reddi ilk gönderimi açıklamaz.
       const failure = classifyExpensePaymentFailure(e, attempt.resend);
       finishAdvanceAttempt(scope, attempt.key, failure === 'REJECTED' ? 'REFUSED' : 'UNCERTAIN',
-        failure === 'UNKNOWN' ? undefined : actionRefusalText(e, 'Hareket kaydedilemedi.'));
+        failure === 'UNKNOWN' ? undefined : `Avans hareketi (${dateTime(Date.now())}): ${actionRefusalText(e, 'Hareket kaydedilemedi.')}`);
       if (failure !== 'REJECTED') onUncertain();
     }
   }
