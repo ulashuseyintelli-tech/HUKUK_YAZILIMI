@@ -63,7 +63,7 @@ function makeDebtorService(
     caseDebtor: { update: jest.fn().mockResolvedValue({}) },
     // I06: startNewServiceAttempt artık adres sahipliğini tx içinde doğruluyor;
     // bu spec'in konusu lifecycle guard olduğundan sahipli adres döndürülür.
-    debtorAddress: { findFirst: jest.fn().mockResolvedValue({ id: addressId }) },
+    debtorAddress: { findFirst: jest.fn().mockResolvedValue({ id: addressId }), findUnique: jest.fn().mockResolvedValue({ type: "DECLARED" }) },
     $queryRaw: jest.fn().mockResolvedValue([{ serviceStatus: caseDebtor.serviceStatus }]), // satır kilidi ve kilit altındaki durum
   };
 

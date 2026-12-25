@@ -57,7 +57,7 @@ describeDb("FINAL R04 ADR-3 — borçlu durum kilidi ve öteki yazma yolları (g
     return row.n;
   };
 
-  it("on bir yazma yolu aynı anda çağrılır: 5xx yok, kilitlenme yok, geçmiş sıralı", async () => {
+  it("on iki yazma yolu aynı anda çağrılır: 5xx yok, kilitlenme yok, geçmiş sıralı", async () => {
     const before = await deadlocks();
     const seen: Record<string, Record<number, number>> = {};
     const failures: string[] = [];
@@ -70,11 +70,12 @@ describeDb("FINAL R04 ADR-3 — borçlu durum kilidi ve öteki yazma yolları (g
       await db.serviceHistory.create({ data: { caseDebtorId, fromStatus: "NOT_STARTED", toStatus: "RETURNED", actionDate: new Date("2026-07-01") } });
       const tebligat = async (addressId: string) =>
         (await db.tebligat.create({ data: { tenantId: w.tA, caseId: w.c.c4, caseDebtorId, addressId, tebligatType: "ODEME_EMRI", addressType: "BILINEN", addressText: "Sentetik", recipientName: "Sentetik", channel: "PTT" } as never })).id;
-      const [t1, t2] = [await tebligat(a), await tebligat(b)];
+      const [t1, t2, t3] = [await tebligat(a), await tebligat(b), await tebligat(c)]; // c aynı anda silinir
       const service = `/debtors/case/${w.c.c4}/${caseDebtorId}/service`;
       const calls: Record<string, () => request.Test> = {
         "posta sonucu (muhtar)": () => post(`/tebligat/${t1}/ptt-result`, { pttResult: "MUHTARLIGA_BIRAKILDI", pttResultDate: "2026-07-10", tk21Type: "TK_21_2", ilanDate: "2026-07-10" }),
         "posta sonucu (iade)": () => post(`/tebligat/${t2}/ptt-result`, { pttResult: "TASINMIS", pttResultDate: "2026-07-12" }),
+        "silinen adresin sonucu": () => post(`/tebligat/${t3}/ptt-result`, { pttResult: "TASINMIS", pttResultDate: "2026-07-14" }),
         "aynı tebligata ikinci sonuç": () => post(`/tebligat/${t1}/ptt-result`, { pttResult: "TESLIM_EDILDI", pttResultDate: "2026-07-11" }),
         "elle durum": () => put(service, { status: "RETURNED", returnedAt: "2026-07-13", returnReason: "MOVED", directEntry: true }),
         "yeni deneme": () => post(`${service}/retry`, { newAddressId: b }),

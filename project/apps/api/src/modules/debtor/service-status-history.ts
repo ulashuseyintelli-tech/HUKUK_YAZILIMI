@@ -21,6 +21,15 @@ export async function lockServiceStatus(tx: Pick<Prisma.TransactionClient, "$que
   return row && (row.serviceStatus ?? "NOT_STARTED");
 }
 
+/**
+ * Geçmiş satırının bağlanacağı adres; silinmişse boş. Tebligat, silinen adresin kimliğini taşımaya devam eder; satır o kimlikle yazılamaz.
+ * Kilit, satır yazılana kadar adresin silinmesini bekletir; satırın kendi yabancı anahtarı da aynı kilidi alır.
+ */
+export async function lockHistoryAddress(tx: Pick<Prisma.TransactionClient, "$queryRaw" | "debtorAddress">, addressId: string) {
+  await tx.$queryRaw`SELECT "id" FROM "DebtorAddress" WHERE "id" = ${addressId} FOR KEY SHARE`;
+  return tx.debtorAddress.findUnique({ where: { id: addressId }, select: { type: true, street: true, district: true, city: true } });
+}
+
 type Db = Pick<Prisma.TransactionClient, "serviceHistory" | "serviceOccurrence">;
 /** `tebligatId`: satırı yazan posta sonucunun tebligatı (bulunamıyorsa boş). `inForce`: satır borçlunun durumunu hâlâ belirleyebilir. */
 export type ServiceStatusRow = ServiceHistory & { tebligatId?: string; inForce: boolean };

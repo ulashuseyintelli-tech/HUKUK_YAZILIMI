@@ -60,7 +60,7 @@ import {
 } from "./address-verification-basis";
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
-import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, TK212_WITHDRAWAL_NOTE, loadServiceStatusHistory, lockServiceStatus, serviceStateFrom, type ServiceState } from "./service-status-history";
+import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, TK212_WITHDRAWAL_NOTE, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState } from "./service-status-history";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
 import {
@@ -1551,6 +1551,8 @@ export class DebtorService {
       channel?: string | null;
       returnReason?: string | null;
       addressId?: string | null;
+      /** Tebligattaki adres metni; `addressId` silinmiş bir adresse geçmişe bu yazılır. */
+      addressText?: string | null;
       actionDate?: Date;
       userId?: string | null;
     }
@@ -1563,7 +1565,7 @@ export class DebtorService {
     if (!cd) return null; // hedef CaseDebtor yok → NO-OP
 
     const fromStatus = cd.serviceStatus || "NOT_STARTED";
-    const addressId = params.addressId ?? cd.selectedAddressId ?? null;
+    const targetAddressId = params.addressId ?? cd.selectedAddressId ?? null;
     const actionDate = params.actionDate ?? new Date();
 
     await tx.caseDebtor.update({
@@ -1577,16 +1579,11 @@ export class DebtorService {
       },
     });
 
-    // Adres snapshot (ServiceHistory için).
-    let addressType: string | null = null;
-    let addressText: string | null = null;
-    if (addressId) {
-      const a = await tx.debtorAddress.findUnique({ where: { id: addressId }, select: { type: true, street: true, district: true, city: true } });
-      if (a) {
-        addressType = a.type;
-        addressText = [a.street, a.district, a.city].filter(Boolean).join(", ");
-      }
-    }
+    // Adres snapshot (ServiceHistory için). Tebligatın adresi silinmişse satır adrese bağlanmaz; borçluda seçili öteki adres onun yerine geçmez.
+    const address = targetAddressId ? await lockHistoryAddress(tx, targetAddressId) : null;
+    const addressId = address ? targetAddressId : null;
+    const addressType: string | null = address?.type ?? null;
+    const addressText = address ? [address.street, address.district, address.city].filter(Boolean).join(", ") : targetAddressId ? params.addressText ?? null : null;
 
     await tx.serviceHistory.create({
       data: {
@@ -1639,7 +1636,8 @@ export class DebtorService {
       await tx.serviceHistory.create({
         data: {
           caseDebtorId, fromStatus: before.status, toStatus: after.status, channel: own.channel, addressType: own.addressType, addressText: own.addressText,
-          addressId: after.deliveredAt ? null : own.addressId, // başka kayda dayanan tebliğ bu adresin başarısı sayılmasın
+          // başka kayda dayanan tebliğ bu adresin başarısı sayılmasın; adres bu arada silinmiş olabilir
+          addressId: !after.deliveredAt && own.addressId && (await lockHistoryAddress(tx, own.addressId)) ? own.addressId : null,
           actionDate: new Date(), createdBy: params.userId, note: TK212_WITHDRAWAL_NOTE,
         },
       });
@@ -2925,6 +2923,7 @@ export class DebtorService {
         const currentStatus = await lockServiceStatus(tx, caseDebtorId);
         if (!currentStatus) throw new NotFoundException("Borçlu bulunamadı");
         assertTransition(currentStatus);
+        if (addressId && !(await lockHistoryAddress(tx, addressId))) addressId = null; // bu arada silinmiş; metni ve türü satırda kalır
 
         // Verilmeyen alan yazılmaz; eşzamanlı yazımın değeri eski okumayla ezilmez
         await tx.caseDebtor.update({

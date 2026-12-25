@@ -5,7 +5,7 @@ import { AddressDiscoveryController } from "../../address-discovery/address-disc
 import { AddressDiscoveryService } from "../../address-discovery/address-discovery.service";
 import { ConfidenceScoreService } from "../../address-discovery/confidence-score.service";
 import { CrossFileService } from "../../address-discovery/cross-file.service";
-import { recordAddressHistory } from "../../debtor/address-edit";
+import { deleteDebtorAddress, recordAddressHistory } from "../../debtor/address-edit";
 import { AddressService } from "../../debtor/address.service";
 import { DebtorService } from "../../debtor/debtor.service";
 import { AggregateVersionAllocator } from "../../icrabot/domain-event-ingest/aggregate-version-allocator";
@@ -55,7 +55,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
     jest.spyOn(debtorService, "syncServiceStatusInTx");
     jest.spyOn(debtorService, "runServiceResultIntelligence").mockResolvedValue(undefined);
     const service = new TebligatService(
-      db as any, debtorService as any, {} as any, { assertActiveByCaseDebtorId: jest.fn() } as any,
+      db as any, debtorService as any, { checkDeliveryStatus: async () => ({ status: "TESLIM_EDILDI", deliveredAt: "2026-07-20" }) } as any, { assertActiveByCaseDebtorId: jest.fn() } as any,
       new ServiceOccurrenceService(db as any), new DomainEventIngestService(new AggregateVersionAllocator()),
     );
     const left = (id: string, extra: object = {}) =>
@@ -573,6 +573,66 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
         await w.left(id);
         expect(await w.owned()).toEqual(["DELIVERED", null]);
       });
+    });
+  });
+
+  describe("tebligatın adresi silinmişse de sonuç kaydedilir", () => {
+    /** Borçluda seçili başka bir adres vardır; tebligatın kendi adresi silinmiştir. */
+    const removed = async (tebligat: object = {}) => {
+      const w = await world(tebligat);
+      const [own, selected] = [await w.address(), await w.address({ street: "Sentetik Öteki Sk. 9" })];
+      await db.caseDebtor.update({ where: { id: w.caseDebtorId }, data: { selectedAddressId: selected.id } });
+      const { id } = await w.send({ addressId: own.id });
+      const remove = () => deleteDebtorAddress(db as any, w.tenantId, own.id, "actor-1");
+      return { w, id, own, remove };
+    };
+
+    it.each([
+      ["teslim", { pttResult: "TESLIM_EDILDI" }, "DELIVERED"],
+      ["iade", { pttResult: "TASINMIS" }, "RETURNED"],
+      ["muhtara bırakıldı", {}, "MUHTAR"],
+    ])("%s: geçmiş satırı adrese bağlanmaz, metni tebligattan gelir; seçili öteki adrese yazılmaz", async (_label, result, status) => {
+      const { w, id, remove } = await removed();
+      await remove();
+      await w.left(id, result);
+      expect((await w.owned())[0]).toBe(status);
+      expect(await w.history()).toMatchObject([{ toStatus: status, addressId: null, addressType: null, addressText: TEXT }]);
+      expect(w.debtorService.runServiceResultIntelligence).toHaveBeenCalledWith(w.tenantId, w.debtorId, null, status, "NORMAL", status === "RETURNED" ? "MOVED" : null);
+    });
+
+    it("UETS teslimi", async () => {
+      const { w, id, remove } = await removed({ channel: "UETS", barcodeNo: "SENTETIK-1" });
+      await remove();
+      expect(await w.service.recordElectronicResult(w.tenantId, id)).toMatchObject({ synced: true });
+      expect(await w.owned()).toEqual(["DELIVERED", "2026-07-20"]);
+      expect(await w.history()).toMatchObject([{ toStatus: "DELIVERED", channel: "UETS", addressId: null, addressText: TEXT }]);
+    });
+
+    it("incelemeye düşen sonuçtan sonra 'sonucu yeniden girin' adımı çalışır", async () => {
+      const { w, id, own, remove } = await removed();
+      await w.left(id);
+      await db.debtorAddress.update({ where: { id: own.id }, data: REFUSED });
+      await remove();
+      expect((await w.left(id)).reviewRequired).toBe(true);
+      await w.left(id, { pttResult: "TESLIM_EDILDI", pttResultDate: "2026-07-21", ilanDate: undefined });
+      expect(await w.owned()).toEqual(["DELIVERED", "2026-07-21"]);
+    });
+
+    it("adres, sonuç / geri alma / elle durum yazılırken silinirse hiçbiri düşmez", async () => {
+      const failures: string[] = [];
+      for (let round = 0; round < 12; round++) {
+        const { w, id, own, remove } = await removed();
+        await w.left(id);
+        const settled = await Promise.allSettled([
+          w.left(id, { pttResult: "TASINMIS", pttResultDate: "2026-07-21", ilanDate: undefined }),
+          w.manual({ status: "RETURNED", returnedAt: "2026-07-22", addressId: own.id }),
+          remove(),
+          w.left(id, { pttResult: "TESLIM_EDILDI", pttResultDate: "2026-07-23", ilanDate: undefined }),
+        ]);
+        settled.forEach((result, index) => result.status === "rejected" && failures.push(`${index}: ${result.reason.code ?? result.reason.message}`));
+        expect((await w.history()).filter((row) => row.addressId === own.id)).toEqual([]);
+      }
+      expect(failures).toEqual([]);
     });
   });
 

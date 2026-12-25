@@ -543,6 +543,7 @@ export class TebligatService {
           channel: "NORMAL", // PTT fiziksel
           returnReason,
           addressId: tebligat.addressId || null,
+          addressText: tebligat.addressText,
           actionDate,
         });
       }
@@ -715,6 +716,7 @@ export class TebligatService {
           channel: tebligat.channel, // UETS | KEP — KORUNUR (istihbarat [B] tetiği için kritik)
           returnReason: null,
           addressId: tebligat.addressId || null,
+          addressText: tebligat.addressText,
           actionDate,
         });
       }
