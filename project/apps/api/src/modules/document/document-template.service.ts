@@ -7,8 +7,7 @@ import { protectCaseDocumentClients, type CaseDocumentIdentityAccess } from '../
 import { AuditService } from '../audit/audit.service';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
-import { readFilingInterestStart, type FilingInterestStart } from '../template-engine/filing-claims';
-import { templateTotalsBucket } from '../template-engine/template-case-classification';
+import { filingInterestStartDays } from '../template-engine/filing-claims';
 
 export interface TemplateVariables {
   // Dosya Bilgileri
@@ -83,19 +82,9 @@ const templateNotSuitable = (reason: string): BadRequestException =>
   });
 
 /**
- * Asıl alacak kalemlerinin ortak faiz başlangıcı (YYYY-AA-GG), UYAP çıktılarıyla aynı kuraldan; kalemde yazılı değilse
- * dosyanınki okunur. Kalemlerin günü farklıysa `null`.
- */
-function interestStartOf(startOf: FilingInterestStart, caseStart: Date | null, { claimItems, filingDate }: CaseDocumentAmounts['claims']): string | null {
-  const dateOf = (iso?: string) => (iso ? new Date(iso) : null);
-  const principal = claimItems.filter((i) => templateTotalsBucket(i.type) === 'principal');
-  const starts = new Set(principal.map((i) => startOf({ interestStartDate: dateOf(i.interestStartDate) ?? caseStart, dueDate: dateOf(i.dueDate) }) ?? filingDate));
-  return starts.size > 1 ? null : [...starts][0] ?? filingDate;
-}
-
-/**
  * Eski şablon ancak dosyayla uyuşuyorsa basılır: tutar basan şablon faiz / toplam bilinmiyorsa öteki belgeler gibi durur;
  * sabit "TL" ve sabit yasal faiz cümlesi gerçek para birimine ve faize uymuyorsa belge üretilmez.
+ * `interestStart`: kalemlerin ortak faiz başlangıcı; günleri farklıysa null.
  */
 function assertTemplateFits(content: string, amounts: CaseDocumentAmounts, interestStart: string | null | undefined): void {
   const legalSentence = printsLegalInterestSentence(content);
@@ -282,10 +271,11 @@ export class DocumentTemplateService {
       caseRecord,
       template ? cutoffOfCategory(template.category) : 'TAKIP_GUNU',
     );
-    // Belge türü belirsiz kambiyo dosyası yalnız başlangıç günü basan şablonda durur
-    const interestStart = !template || template.templateContent.includes('interestStartDate')
-      ? interestStartOf(await readFilingInterestStart(this.prisma, caseRecord), caseData.interestStartDate, amounts.claims)
-      : undefined;
+    // Yalnız başlangıç günü basan şablonda okunur: belge türü belirsiz dosya öteki şablonları durdurmaz
+    const startDays = !template || template.templateContent.includes('interestStartDate')
+      ? await filingInterestStartDays(this.prisma, tenantId, caseRecord, amounts.claims)
+      : [];
+    const interestStart = startDays.length > 1 ? null : startDays[0];
     // Üretilmeyecek belge kimlik erişim izi bırakmasın diye alacaklı numarasından ÖNCE
     if (template) assertTemplateFits(template.templateContent, amounts, interestStart);
     const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(

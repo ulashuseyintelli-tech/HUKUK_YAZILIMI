@@ -5,7 +5,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { DEFAULT_CASE_INTEREST_DESCRIPTION } from '../../common/case-interest-type-source';
 import type { PrismaService } from '../../prisma/prisma.service';
-import type { ClaimItemInput, PrincipalInterestResolution } from '../interest-engine/assembler/claim-bucket-assembler';
+import { recordedInterestStart, type ClaimItemInput, type PrincipalInterestResolution } from '../interest-engine/assembler/claim-bucket-assembler';
 import { classifyClaimItemType } from '../interest-engine/classification/claim-item-classifier';
 import { casePrincipalInterest, dueToClaimItemInput } from '../interest-engine/orchestration/case-principal-interest';
 import { readPolicyHoldClaimItemIds } from '../interest-engine/orchestration/claim-formation-policy-hold.reader';
@@ -23,7 +23,7 @@ import {
   type ProceedingSelection,
   type TemplateTotals,
 } from './template-case-classification';
-import { claimedInterestStart, ownInterestStart, resolveTemplateInterest, type TemplateInterestInfo } from './template-interest-info';
+import { claimedInterestStart, resolveTemplateInterest, type TemplateInterestInfo } from './template-interest-info';
 
 export interface FilingClaimItem {
   type: string;
@@ -143,7 +143,7 @@ export async function readFilingSelection(prisma: PrismaService, caseRecord: any
  * Çağrıldığı yerler:
  * - filingInterestOf() ve TemplateEngineService.resolveDraftInterest() → talep cümlesinin başlangıcı
  * - readCaseDocumentAmounts() → belge gününe kadar hesaplanan tutar
- * - readFilingInterestStart() → iki UYAP XML'inin ve eski şablonun faiz başlangıcı
+ * - filingInterestStartDays() → eski şablonda günü yazılı olmayan kalem
  * </remarks>
  */
 export function claimsInterestBeforeFiling(kind: ProceedingKind, records: readonly any[]): boolean {
@@ -159,44 +159,71 @@ export const hasRecordedInterestBeforeFiling = (records: readonly any[]): boolea
     return type !== 'POST_INTEREST' && templateTotalsBucket(type) === 'interest' && item.isVirtual !== true && Number(item.demandedAmount ?? item.amount) > 0;
   });
 
-/** Satır → talepte istenen faiz başlangıcı (YYYY-AA-GG); takip günü de kayıtlı gün de yoksa null. */
-export type FilingInterestStart = (row: { interestStartDate?: Date | null; dueDate?: Date | null }) => string | null;
+/** Satır → talepte istenen faiz başlangıcı (YYYY-AA-GG); günü de, takip tarihi dayanağı da kayıtlı değilse null. */
+export type FilingInterestStart = (row: { interestStartDate?: Date | null; interestStartDateProvenance?: string | null }) => string | null;
 
 export const DOCUMENT_KIND_UNKNOWN =
   'Takip öncesi faizin istenip istenmediği belirlenemedi: kambiyo takibinde belge türü (çek / senet) belli değil. Dosyaya kambiyo senedi kaydı ekleyin ya da takip türünü (Kambiyo - Çek / Kambiyo - Senet) seçin.';
 
 /**
- * UYAP çıktılarındaki ve eski şablondaki alacak satırının faiz başlangıcı: satırın onaylı günü (owner 19.11.2026). Yalnız takip
- * öncesi faiz AYRICA kayıtlıysa (iptal / feragat dahil) takipten önceki gün takip gününe çekilir: kayıtlı dönem ikinci kez
- * istenmez, feragat edilen faiz geri gelmez. Takipten sonra başlayan faiz hiçbir durumda öne alınmaz.
+ * UYAP çıktılarındaki ve eski şablondaki alacak satırının faiz başlangıcı: satırın onaylı günü (owner 19.11.2026); dayanağı
+ * takip tarihiyse takip günü. Yalnız takip öncesi faiz AYRICA kayıtlıysa (iptal / feragat dahil) takipten önceki gün takip
+ * gününe çekilir: kayıtlı dönem ikinci kez istenmez, feragat edilen faiz geri gelmez. Takipten sonra başlayan faiz hiçbir
+ * durumda öne alınmaz. Belge türü (çek / senet) sonucu değiştirmez.
  * AÇIK OWNER KARARI: kaydı olmayan takip öncesi faizde takip talebinin cümlesi (kambiyo senet dışında) "takip tarihinden" der.
- * `caseRecord`: `claimItems`, `formType` ve `takipTuru` ile (varsa `dues`) yüklenmiş dosya.
+ * `caseRecord`: `claimItems` ile (varsa `dues`) yüklenmiş dosya.
  *
  * <remarks>
  * Çağrıldığı yerler:
  * - UyapXmlService.getCaseDataForExchange() → GET /uyap/xml/case/:caseId ve gönderim
- * - readExportedClaims() → /uyap-export çıktıları ve ön doğrulaması
+ * - exportedClaims() → /uyap-export çıktıları ve ön doğrulaması
+ * - filingInterestStartDays() → eski şablon
+ * </remarks>
+ */
+export function filingInterestStartOf(caseRecord: any): FilingInterestStart {
+  const filingDate = filingDayOf(caseRecord.caseDate ?? caseRecord.startDate);
+  const recorded = hasRecordedInterestBeforeFiling(filingRecordsOf(caseRecord));
+  return (row) => {
+    const own = recordedInterestStart(toISO(row.interestStartDate), row.interestStartDateProvenance, filingDate);
+    return own && filingDate && recorded && own < filingDate ? filingDate : own;
+  };
+}
+
+/**
+ * Faiz istenen kalemlerin farklı başlangıç günleri. Kalemin faizi takip talebi ve hesap motoruyla aynı çözümden okunur (dosya
+ * düzeyi gün yalnız türü de günü de yazılı olmayan kalemde). Hiç gün yoksa takip talebinin cümlesi geçerlidir: kambiyo senette
+ * vade, ötekinde takip günü; belge türü belirsizse ikisinden biri seçilmez, durur.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
  * - DocumentTemplateService.prepareVariablesFromCase() → GET /documents/case/:caseId/generate/:templateCode
  * </remarks>
  */
-export async function readFilingInterestStart(prisma: PrismaService, caseRecord: any): Promise<FilingInterestStart> {
-  const filingDate = filingDayOf(caseRecord.caseDate ?? caseRecord.startDate);
-  if (!filingDate) return (row) => toISO(row.interestStartDate); // takip günü bilinmiyor: kayıtlı gün değiştirilmez
+export async function filingInterestStartDays(
+  prisma: PrismaService,
+  tenantId: string,
+  caseRecord: any,
+  { filingDate, totals }: Pick<FilingClaims, 'filingDate' | 'totals'>,
+): Promise<string[]> {
   const records = filingRecordsOf(caseRecord);
-  const { kind } = (await readFilingSelection(prisma, caseRecord)).selection;
-  if (claimsInterestBeforeFiling(kind, records)) {
-    return (row) => ownInterestStart({ startDate: toISO(row.interestStartDate), dueDate: toISO(row.dueDate) }, filingDate);
-  }
-  const recorded = hasRecordedInterestBeforeFiling(records);
-  return (row) => {
-    const own = toISO(row.interestStartDate) ?? filingDate;
-    if (own >= filingDate) return own;
-    if (recorded) return filingDate;
-    if (kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ') {
+  const startOf = filingInterestStartOf(caseRecord);
+  const days = new Set<string>();
+  for (const item of await filingInterestItems(prisma, tenantId, caseRecord, totals)) {
+    if (item.kind === 'NO_INTEREST') continue;
+    const record = records.find(({ id }) => id === item.claimItemId);
+    const own = startOf({ ...record, ...(item.startDate ? { interestStartDate: new Date(item.startDate) } : {}) });
+    const dueDate = toISO(record?.dueDate);
+    if (own || !dueDate || dueDate === filingDate) {
+      days.add(own ?? filingDate);
+      continue;
+    }
+    const { kind } = (await readFilingSelection(prisma, caseRecord)).selection;
+    if (kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ' && !hasRecordedInterestBeforeFiling(records)) {
       throw new BadRequestException({ code: 'BELGE_TURU_BELIRSIZ', message: `Belge üretilmedi: ${DOCUMENT_KIND_UNKNOWN}` });
     }
-    return own;
-  };
+    days.add(claimsInterestBeforeFiling(kind, records) ? dueDate : filingDate);
+  }
+  return [...days];
 }
 
 /**
@@ -206,6 +233,7 @@ export async function readFilingInterestStart(prisma: PrismaService, caseRecord:
  * Çağrıldığı yerler:
  * - filingInterestOf()
  * - readCaseDocumentAmounts() → asıl alacağı olmayan dosyada belge gününe kadar faiz istenip istenmediği
+ * - filingInterestStartDays() → eski şablonun başlangıç günü
  * </remarks>
  */
 export async function filingInterestItems(

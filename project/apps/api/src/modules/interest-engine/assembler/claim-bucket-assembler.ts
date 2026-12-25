@@ -751,8 +751,20 @@ function resolveCaseCompatibilityType(
 
 /** Kayıtlı başlangıç; yoksa ve dayanağı takip tarihiyse takip günü. Başka tarihe düşülmez. */
 function startDateOf(item: ClaimItemInput, resolved: ResolvedInterestConfig, caseInterest?: CaseInterestFallback): string | null {
-  if (resolved.interestStartDate) return resolved.interestStartDate;
-  return item.interestStartDateProvenance === 'ENFORCEMENT_PROCEEDING_DATE' ? caseInterest?.enforcementProceedingDate ?? null : null;
+  return recordedInterestStart(resolved.interestStartDate, item.interestStartDateProvenance, caseInterest?.enforcementProceedingDate);
+}
+
+/**
+ * Kayıtlı gün ve dayanağı → faiz başlangıcı (YYYY-AA-GG); ikisi de yoksa null.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - startDateOf() → hesap motoru ve takip belgeleri
+ * - filingInterestStartOf() → iki UYAP XML'i ve eski şablon
+ * </remarks>
+ */
+export function recordedInterestStart(startDate: string | null | undefined, provenance: string | null | undefined, filingDate: string | null | undefined): string | null {
+  return startDate || (provenance === 'ENFORCEMENT_PROCEEDING_DATE' ? filingDate ?? null : null);
 }
 
 /** Kalemde yazılı yüzde → kesir; eksik, sıfır, negatif ya da sonlu olmayan değer null. */

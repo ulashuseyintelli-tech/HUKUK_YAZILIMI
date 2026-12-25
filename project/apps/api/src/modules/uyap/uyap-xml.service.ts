@@ -8,7 +8,7 @@ import { AuditService } from '../audit/audit.service';
 import { create } from 'xmlbuilder2';
 import { turkeyToday } from '../../common/turkey-calendar';
 import { filingDayOf } from '../interest-engine/orchestration/claim-item-input';
-import { readFilingInterestStart, type FilingInterestStart } from '../template-engine/filing-claims';
+import { filingInterestStartOf, type FilingInterestStart } from '../template-engine/filing-claims';
 import { isTemplateEligibleClaimItem } from '../template-engine/template-case-classification';
 import { DebtorRole } from '@prisma/client';
 import {
@@ -783,7 +783,6 @@ export class UyapXmlService {
         },
         claimItems: true,
         formType: true,
-        takipTuru: true,
         mahiyetTipi: true,
       },
     });
@@ -851,7 +850,7 @@ export class UyapXmlService {
     }));
 
     // Alacak kalemleri
-    const alacakKalemleri = this.buildAlacakKalemleri(caseRecord, await readFilingInterestStart(this.prisma, caseRecord));
+    const alacakKalemleri = this.buildAlacakKalemleri(caseRecord, filingInterestStartOf(caseRecord));
 
     // Çek/Senet bilgileri
     let cekler: UyapCek[] | undefined;
@@ -1105,13 +1104,15 @@ export class UyapXmlService {
   }
 
   private projectClaimItemInterest(claimItem: any, interestStartOf?: FilingInterestStart): UyapFaiz | undefined {
+    // Talepte istenen başlangıç takip talebinin kuralındandır; dayanağı takip tarihi olan kalemde gün takip günüdür
+    const interestStart = interestStartOf?.(claimItem) ?? claimItem.interestStartDate ?? null;
     const result = resolveDormantNumericInterestProjection({
       claimItemId: claimItem.id,
       interestAccrualStatus: claimItem.interestAccrualStatus,
       interestTypeCode: claimItem.interestTypeCode ?? null,
       legacyInterestType: claimItem.interestType ?? null,
       interestRate: claimItem.interestRate ?? null,
-      interestStartDate: claimItem.interestStartDate ?? null,
+      interestStartDate: interestStart,
       interestStartDateProvenance: claimItem.interestStartDateProvenance ?? null,
     });
 
@@ -1125,8 +1126,7 @@ export class UyapXmlService {
     return {
       faizTuru: result.numericCode,
       faizOrani: result.interestRate ?? undefined,
-      // Kayıtlı gün yukarıda doğrulandı; talepte istenen başlangıç takip talebinin kuralındandır
-      baslangicTarihi: interestStartOf?.(claimItem) ?? result.interestStartDate,
+      baslangicTarihi: result.interestStartDate,
       islemisFaiz: claimItem.interestAmount ? Number(claimItem.interestAmount) : undefined,
     };
   }

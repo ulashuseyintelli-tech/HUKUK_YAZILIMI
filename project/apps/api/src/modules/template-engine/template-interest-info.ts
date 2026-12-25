@@ -155,7 +155,7 @@ export async function resolveTemplateInterest(
 }
 
 /** Takip öncesi faizi istenen kalemin başlangıcı: kayıtlı gün, yoksa vade, o da yoksa takip günü. */
-export const ownInterestStart = (item: { startDate?: string | null; dueDate?: string | null }, filingDate: string): string =>
+const ownInterestStart = (item: { startDate?: string | null; dueDate?: string | null }, filingDate: string): string =>
   item.startDate ?? item.dueDate ?? filingDate;
 
 /**

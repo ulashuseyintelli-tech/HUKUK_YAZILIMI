@@ -84,6 +84,8 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
     /** Kalemin vadesi. */
     due?: string;
     noInterest?: boolean;
+    /** Başlangıç günü kayıtlı değil: dayanağı takip tarihi ('TAKIP') ya da hiç yok ('YOK'). */
+    undated?: 'TAKIP' | 'YOK';
     itemType?: string;
     status?: string;
   }
@@ -117,7 +119,9 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
             ? { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'sentetik', noInterestConfirmedById: admin[k], noInterestConfirmedAt: new Date() }
             : {
                 interestType: item.type, interestTypeCode: item.code, interestRate: item.rate,
-                interestStartDate: day(item.start ?? caseDate), interestStartDateProvenance: 'MANUAL_LAWYER_CONFIRMED', interestAccrualStatus: 'ACCRUES',
+                interestStartDate: item.undated ? null : day(item.start ?? caseDate),
+                interestStartDateProvenance: item.undated ? (item.undated === 'TAKIP' ? 'ENFORCEMENT_PROCEEDING_DATE' : null) : 'MANUAL_LAWYER_CONFIRMED',
+                interestAccrualStatus: 'ACCRUES',
               }),
         } as never,
       });
@@ -806,28 +810,67 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         expect([...eTakip.matchAll(/<baslangicTarihi>([^<]*)</g)].map((m) => m[1])).toEqual([start]);
       });
 
-      it('çek mi senet mi olduğu belirsiz kambiyo dosyasında takip öncesi faiz sessizce düşmez, e-Takip XML durur', async () => {
-        const caseId = await mkCase('a', '2026-07-01', [legal({ start: '2026-02-10' })], { proceedingType: 'CAMBIO' });
-        const res = await get(`/uyap/xml/case/${caseId}`);
-        expect({ status: res.status, message: res.body.message }).toEqual({ status: 400, message: expect.stringContaining('çek / senet') });
+      it('belge türü belirsiz kambiyo dosyasında UYAP çıktıları durmaz: çek de senet de olsa kalemin aynı onaylı günü yazılır', async () => {
+        const unclear = await mkCase('a', '2026-07-01', [legal({ start: '2026-02-10' })], { proceedingType: 'CAMBIO' });
+        expect((await get(`/uyap-export/validate/${unclear}`)).body).toMatchObject({ isValid: true, errors: [] });
+        expect(exportStarts(claimText(await binary(`/uyap-export/download/${unclear}`)))).toEqual(['2026-02-10']);
+        const good = await mkCase('a', '2026-07-01', [legal()]);
+        expect((await post('/uyap-export/batch', { caseIds: [good, unclear] })).body).toMatchObject({ success: true, caseCount: 2 });
+        // Senet kaydı yok / çek + senet birlikte / yalnız çek / yalnız senet: e-Takip XML başlangıcı aynı
+        for (const kinds of [[], ['CEK', 'SENET'], ['CEK'], ['SENET']]) {
+          const caseId = await mkCase('a', '2026-07-01', [legal({ start: '2026-02-10', due: '2026-02-10' })], { proceedingType: 'CAMBIO' });
+          for (const instrumentType of kinds) {
+            await db.caseInstrument.create({ data: { tenantId: t.a, caseId, instrumentType, serialNo: instrumentType, amount: 36_500, issueDate: day('2026-01-10') } as never });
+          }
+          const res = await get(`/uyap/xml/case/${caseId}`);
+          expect({ kinds, status: res.status, starts: xmlStarts(res.body.xml ?? '') }).toEqual({ kinds, status: 200, starts: ['2026-02-10'] });
+        }
       });
 
-      it('belge türü belirsiz dosyayı ön doğrulama dosya numarasıyla bildirir; toplu aktarımda geçerli dosyayı engellemez', async () => {
-        const good = await mkCase('a', '2026-07-01', [legal()]);
-        const unclear = await mkCase('a', '2026-07-01', [legal({ start: '2026-02-10' })], { proceedingType: 'CAMBIO' });
-        const number = (await db.case.findUniqueOrThrow({ where: { id: unclear } })).fileNumber;
-        const error = expect.stringContaining('çek / senet');
-        expect((await get(`/uyap-export/validate/${unclear}`)).body).toMatchObject({ isValid: false, errors: [error] });
-        const batch = await post('/uyap-export/batch', { caseIds: [good, unclear] });
-        expect({ status: batch.status, body: batch.body }).toMatchObject({ status: 201, body: { success: true, caseCount: 1, errors: [error] } });
-        expect(batch.body.errors[0]).toContain(`${number}: `);
-        const before = await counts('a');
-        const download = await post('/uyap-export/batch/download', { caseIds: [good, unclear] });
-        expect({ status: download.status, message: download.body.message }).toEqual({ status: 400, message: expect.stringContaining(`${number}: `) });
-        expect(await counts('a')).toEqual(before);
-        // Başlangıcı takipten önce olmayan dosyada belge türü sonucu değiştirmez
-        const plain = await mkCase('a', '2026-07-01', [legal()], { proceedingType: 'CAMBIO' });
-        expect((await get(`/uyap-export/validate/${plain}`)).body).toMatchObject({ isValid: true, errors: [] });
+      it.each<[string, Record<string, unknown>, ItemInput[], boolean]>([
+        ['ilamsız, dosya kalemine bağlı', {}, [], true],
+        ['ilamsız, yalnız alacak kalemi', {}, [], false],
+        ['ilamlı', { proceedingType: 'JUDGMENT_ENFORCEMENT' }, [], true],
+        ['kambiyo senet (vade takipten önce)', { type: 'BOND', proceedingType: 'CAMBIO' }, [], true],
+        ['feragat edilmiş işlemiş faiz', {}, [recorded('INTEREST', 240, { status: 'WAIVED' })], false],
+      ])('başlangıç dayanağı takip tarihi olan kalemde iki UYAP çıktısı da takip gününü yazar; faiz düşmez — %s', async (_name, extra, more, viaDue) => {
+        const caseId = await mkCase('a', '2026-07-01', [legal({ undated: 'TAKIP', due: '2026-01-15' }), ...more], extra);
+        if (viaDue) await bind(caseId, 'PRINCIPAL', (await mkDue(caseId, 36_500)).id);
+        expect((await outputs(caseId)).text).toContain(' ve takip tarihinden itibaren asıl alacağa işleyecek (YILLIK %24,00 (YASAL)');
+        const text = claimText(await binary(`/uyap-export/download/${caseId}`));
+        expect(text).toContain(`Asıl alacak: ${tl(36_500)} TRY (2026-07-01 tarihinden itibaren Adi Kanuni Faiz`);
+        const eTakip = await get(`/uyap/xml/case/${caseId}`);
+        expect({ status: eTakip.status, starts: xmlStarts(eTakip.body.xml ?? '') }).toEqual({ status: 200, starts: ['2026-07-01'] });
+        const { isValid, warnings } = (await get(`/uyap-export/validate/${caseId}`)).body;
+        expect({ isValid, faiz: warnings.filter((w: string) => w.includes('faiz')) }).toEqual({ isValid: true, faiz: [] });
+        const engine = (await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-12-25`)).body.currencyResults[0].result;
+        expect({ start: engine.segments[0].periodStart, interest: engine.totalInterest }).toEqual({ start: '2026-07-01', interest: 5_277 });
+      });
+
+      it('takip gününü Türkiye takviminden yazar: gece yarısından sonra açılan dosyada bir önceki güne düşmez', async () => {
+        const caseId = await mkCase('a', '2026-07-31', [legal({ undated: 'TAKIP' })], { caseDate: new Date('2026-07-30T22:30:00.000Z') });
+        expect(exportStarts(claimText(await binary(`/uyap-export/download/${caseId}`)))).toEqual(['2026-07-31']);
+        expect(xmlStarts((await get(`/uyap/xml/case/${caseId}`)).body.xml ?? '')).toEqual(['2026-07-31']);
+      });
+
+      it('başlangıç günü de dayanağı da olmayan kalemde faiz sessizce düşmez: ön doğrulama ve dışa aktarım kalemi adıyla bildirir', async () => {
+        const warning = expect.stringMatching(/Asıl alacak.*başlangıç/);
+        const items = await mkCase('a', '2026-07-01', [legal({ undated: 'YOK' })]);
+        const dues = await mkCase('a', '2026-07-01', []);
+        await db.due.create({ data: { caseId: dues, type: 'PRINCIPAL', amount: 36_500, currency: 'TRY', dueDate: day('2026-06-21'), description: 'Asıl alacak', interestType: 'YASAL' } as never });
+        for (const caseId of [items, dues]) {
+          expect((await get(`/uyap-export/validate/${caseId}`)).body).toMatchObject({ isValid: true, warnings: expect.arrayContaining([warning]) });
+          expect((await post('/uyap-export/single', { caseId })).body.warnings).toEqual(expect.arrayContaining([warning]));
+          expect(exportStarts(claimText(await binary(`/uyap-export/download/${caseId}`)))).toEqual([]);
+        }
+        // Faiz istenmeyen kalem ve faizi yazılan kalem uyarı üretmez
+        const quiet = await mkCase('a', '2026-07-01', [legal(), { noInterest: true }, recorded('INTEREST', 240), recorded('EXPENSE', 90)]);
+        expect((await get(`/uyap-export/validate/${quiet}`)).body.warnings.filter((w: string) => w.includes('faiz'))).toEqual([]);
+        // Eski dosya kaleminde "faiz işlemez" işareti varsa takip talebi gibi dışa aktarım da faiz istemez
+        const off = await mkCase('a', '2026-07-01', []);
+        await db.due.create({ data: { caseId: off, type: 'PRINCIPAL', amount: 36_500, currency: 'TRY', dueDate: day('2026-06-21'), description: 'Asıl alacak', interestType: 'YASAL', interestStartDate: day('2026-07-01'), accruesInterest: false } as never });
+        expect((await outputs(off)).text).not.toContain('faizi ile');
+        expect(exportStarts(claimText(await binary(`/uyap-export/download/${off}`)))).toEqual([]);
       });
 
       it('aralarında bağ işareti olmayan eski kayıtta aynı alacak iki kez yazılmaz; toplamlar ayrışıyorsa dışa aktarım durur', async () => {
@@ -860,6 +903,9 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
           const res = await post('/uyap-export/batch/download', { caseIds: [good, bad] });
           expect({ status: res.status, body: res.body }).toMatchObject({ status: 400, body: { message: expect.stringContaining(`${await numberOf(bad)}: `) } });
           expect(await audits()).toBe(before);
+          // XML üretmeyen toplu denemede de hata dosya numarasıyla döner
+          const only = await post('/uyap-export/batch', { caseIds: [bad] });
+          expect(only.body).toMatchObject({ success: false, caseCount: 0, errors: [expect.stringContaining(`${await numberOf(bad)}: `)] });
         }
         // Eşleyicinin kendi durdurmaları da ilk dosyanın izini bırakmaz
         expect((await post('/uyap-export/batch/download', { caseIds: [good, instrument] })).status).toBe(400);
@@ -867,6 +913,9 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         expect((await get(`/uyap-export/validate/${good}`)).body).toMatchObject({ isValid: true, errors: [] });
         expect((await post('/uyap-export/batch/download', { caseIds: [good] })).status).toBe(201);
         expect(await audits()).toBeGreaterThan(before);
+        // Toplu aktarım uyuşmayanı bildirir, geçerli dosyayı engellemez
+        const batch = await post('/uyap-export/batch', { caseIds: [good, differs] });
+        expect({ status: batch.status, body: batch.body }).toMatchObject({ status: 201, body: { success: true, caseCount: 1, errors: [expect.stringContaining(`${await numberOf(differs)}: `)] } });
       });
     });
 
@@ -985,13 +1034,18 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       ['iptal edilmiş işlemiş faiz: takip günü', [legal({ start: '2026-06-21' }), { itemType: 'INTEREST', amount: 240, noInterest: true, status: 'CANCELLED' }], {}, '01.07.2026'],
       ['takipten sonra başlayan faiz: kalemin günü', [legal({ start: '2026-09-01' })], {}, '01.09.2026'],
       ['kambiyo senet: kalemin günü', [legal({ start: '2026-02-10', due: '2026-01-15' })], { type: 'BOND', proceedingType: 'CAMBIO' }, '10.02.2026'],
+      ['kambiyo senet, dayanak takip tarihi: takip günü', [legal({ undated: 'TAKIP', due: '2026-01-15' })], { type: 'BOND', proceedingType: 'CAMBIO' }, '01.07.2026'],
+      ['kambiyo senet, gün de dayanak da yok: takip talebindeki gibi vade', [legal({ undated: 'YOK', due: '2026-01-15' })], { type: 'BOND', proceedingType: 'CAMBIO' }, '15.01.2026'],
+      ['belge türü belirsiz kambiyo: çek de senet de aynı gün', [legal({ start: '2026-02-10' })], { proceedingType: 'CAMBIO' }, '10.02.2026'],
+      ['dayanak takip tarihi, dosya düzeyi gün başka: takip günü', [legal({ undated: 'TAKIP' })], { interestStartDate: day('2026-09-01') }, '01.07.2026'],
+      ['türü de günü de yazılı olmayan kalem: dosya düzeyi gün (takip talebi ve motor gibi)', [{ undated: 'YOK' }], { interestStartDate: day('2026-09-01') }, '01.09.2026'],
     ])('cümlenin başlangıcı UYAP çıktılarıyla aynı kuraldandır — %s', async (_name, items, extra, printed) => {
       const res = await generate(await mkCase('a', '2026-07-01', items, extra), 'claim');
       expect(res.body.content).toContain(`36.500,00 TL'nin ${printed} tarihinden itibaren`);
     });
 
-    it('çek mi senet mi olduğu belirsiz dosyada başlangıç basan şablon durur, basmayan açık kalır', async () => {
-      const caseId = await mkCase('a', '2026-07-01', [legal({ start: '2026-02-10' })], { proceedingType: 'CAMBIO' });
+    it('belge türü yalnız sonucu değiştirdiğinde (gün ve dayanak yok: senette vade, çekte takip günü) şablon durur; gün basmayan açık kalır', async () => {
+      const caseId = await mkCase('a', '2026-07-01', [legal({ undated: 'YOK', due: '2026-01-15' })], { proceedingType: 'CAMBIO' });
       const res = await generate(caseId, 'claim');
       expect({ status: res.status, body: res.body }).toMatchObject({ status: 400, body: { code: 'BELGE_TURU_BELIRSIZ' } });
       for (const key of ['order', 'plain'] as const) expect((await generate(caseId, key)).status).toBe(200);
