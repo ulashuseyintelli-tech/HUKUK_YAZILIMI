@@ -132,7 +132,7 @@ describe("/api yolu — istek iç API'ye aynen taşınır", () => {
         },
       });
       const response = await route.POST(new NextRequest("http://localhost:3002/api/yukle", {
-        method: "POST", body, duplex: "half", headers: { "content-type": "multipart/form-data; boundary=x", "content-length": String(size) },
+        method: "POST", body, ...{ duplex: "half" }, headers: { "content-type": "multipart/form-data; boundary=x", "content-length": String(size) },
       }));
       results.push(`${response.status} ${(await response.json()).message}`);
       // Kalan gövde okunup atılır; okunmazsa tarayıcının bağlantısı takılır ve sonraki isteği kopar.
