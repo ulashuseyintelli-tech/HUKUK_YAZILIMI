@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { DISCLOSURE_CLIENT_INACTIVE_TEXT, isDisclosureClientInactiveError } from './disclosure-client-inactive';
+import { disclosureClientInactiveText } from './disclosure-client-inactive';
 import { useAuth } from '@/lib/auth-context';
 import { Button, Card, Spinner } from '@hukuk/ui';
 import { CheckCircle2 } from 'lucide-react';
@@ -181,7 +181,7 @@ export function DisclosureApprovalPanel({
         const denied = action.kind === 'complete-office' && status === 403;
         setError({
           contextKey: action.contextKey,
-          text: isDisclosureClientInactiveError(cause) ? DISCLOSURE_CLIENT_INACTIVE_TEXT : status === 404 ? NOT_FOUND_MESSAGE : denied ? 'Yetkiniz yok' : errorMessage[action.kind],
+          text: disclosureClientInactiveText(cause) ?? (status === 404 ? NOT_FOUND_MESSAGE : denied ? 'Yetkiniz yok' : errorMessage[action.kind]),
         });
       }
       // Yayın komutu hata dönse de sunucuda sağlayıcı kabul kanıtı yazılmış olabilir; denetim paneli eski

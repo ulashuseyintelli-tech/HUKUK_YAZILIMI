@@ -965,8 +965,13 @@ export class ClientFinancialDisclosurePublicationService {
    * Müvekkil satırı `FOR SHARE` ile kilitlenir: eşzamanlı pasifleştirme ya bu işlemi bekler ya da burada görülür.
    *
    * Cagrildigi yerler: beginSend(), dispatchAndPublish(), retrySend(), publishAccepted().
+   * publishAccepted() kendi kodunu verir: orada e-posta gitmiştir, "gönderilmedi" denmez.
    */
-  private async assertClientActive(tx: Prisma.TransactionClient, version: LoadedVersion): Promise<void> {
+  private async assertClientActive(
+    tx: Prisma.TransactionClient,
+    version: LoadedVersion,
+    code: 'DISCLOSURE_PUBLICATION_CLIENT_INACTIVE' | 'DISCLOSURE_PUBLICATION_ACCEPTED_CLIENT_INACTIVE' = 'DISCLOSURE_PUBLICATION_CLIENT_INACTIVE',
+  ): Promise<void> {
     const rows = await tx.$queryRaw<Array<{ isActive: boolean }>>`
       SELECT c."isActive" FROM "ClientFinancialDisclosure" d
       JOIN "CaseClient" cc ON cc."id" = d."caseClientId"
@@ -974,7 +979,7 @@ export class ClientFinancialDisclosurePublicationService {
       WHERE d."id" = ${version.disclosureId} AND d."tenantId" = ${version.tenantId} AND c."tenantId" = ${version.tenantId}
       FOR SHARE OF c`;
     if (rows[0]?.isActive !== true) {
-      throw new ClientFinancialDisclosurePublicationError('DISCLOSURE_PUBLICATION_CLIENT_INACTIVE');
+      throw new ClientFinancialDisclosurePublicationError(code);
     }
   }
 
@@ -1048,7 +1053,7 @@ export class ClientFinancialDisclosurePublicationService {
       await this.assertSourceCurrent(tx, version);
       // Sağlayıcı çağrısı sırasında pasifleşen müvekkilin portalında yayımlanmaz; kabul kanıtı korunur, etkinleşince
       // yayın yeniden e-posta gönderilmeden tamamlanabilir.
-      await this.assertClientActive(tx, version);
+      await this.assertClientActive(tx, version, 'DISCLOSURE_PUBLICATION_ACCEPTED_CLIENT_INACTIVE');
       const moved = await tx.clientFinancialDisclosureVersion.updateMany({
         where: {
           id: version.id, tenantId: version.tenantId, status: ClientFinancialDisclosureStatus.SEND_PENDING,

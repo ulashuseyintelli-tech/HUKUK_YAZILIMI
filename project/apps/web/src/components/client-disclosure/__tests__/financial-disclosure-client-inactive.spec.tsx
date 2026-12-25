@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { FinancialDisclosureWorkspace } from '@/components/client-disclosure/FinancialDisclosureWorkspace';
-import { DISCLOSURE_CLIENT_INACTIVE_TEXT } from '@/components/client-disclosure/disclosure-client-inactive';
+import { DISCLOSURE_ACCEPTED_CLIENT_INACTIVE_TEXT, DISCLOSURE_CLIENT_INACTIVE_TEXT } from '@/components/client-disclosure/disclosure-client-inactive';
 
 const { fd } = vi.hoisted(() => ({
   fd: {
@@ -84,4 +84,30 @@ it('yeniden gönderme reddedilirse neden yazar', async () => {
   show({ status: 'SEND_PENDING', delivery: { ...detail.delivery, state: 'FAILED_RETRY_AVAILABLE' }, actions: { ...actions, canRetryPublication: true } });
   fireEvent.click(await screen.findByRole('button', { name: /retry/ }));
   expect(await screen.findByText(DISCLOSURE_CLIENT_INACTIVE_TEXT)).toHaveAttribute('role', 'alert');
+});
+
+const acceptedRefusal = { status: 409, body: { code: 'DISCLOSURE_PUBLICATION_ACCEPTED_CLIENT_INACTIVE' } };
+const accepted = { status: 'SEND_PENDING', delivery: { ...detail.delivery, state: 'PROVIDER_ACCEPTED' } };
+
+it('sağlayıcı kabulünden sonra pasifse uyarı e-postanın gittiğini, yalnız portal yayımının durduğunu yazar', async () => {
+  show({ ...accepted, clientInactive: true });
+  const banner = await screen.findByTestId('financial-disclosure-client-inactive');
+  expect(banner).toHaveTextContent('E-posta sağlayıcı tarafından kabul edildi; müvekkil pasif olduğu için portalda yayımlanmadı.');
+  expect(banner).not.toHaveTextContent(/gönderilmez|gönderilmedi/);
+});
+
+it('yayın sırasında kabul sonrası pasiflik reddi aynı ayrımı gösterir', async () => {
+  fd.publish.mockRejectedValue(acceptedRefusal);
+  show({ actions: { ...actions, canPublish: true } });
+  const button = await screen.findByRole('button', { name: 'Yayınla ve gönder' });
+  await vi.waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  expect(await screen.findByText(DISCLOSURE_ACCEPTED_CLIENT_INACTIVE_TEXT)).toHaveAttribute('role', 'alert');
+});
+
+it('yayını tamamlama kabul sonrası pasiflikle reddedilirse aynı ayrımı gösterir', async () => {
+  fd.retryPublication.mockRejectedValue(acceptedRefusal);
+  show({ ...accepted, actions: { ...actions, canRetryPublication: true } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Yeniden göndermeden yayınlamayı tamamla' }));
+  expect(await screen.findByText(DISCLOSURE_ACCEPTED_CLIENT_INACTIVE_TEXT)).toHaveAttribute('role', 'alert');
 });
