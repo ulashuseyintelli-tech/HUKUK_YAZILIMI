@@ -79,15 +79,31 @@ export interface UiInterestWriteIntent {
   noInterestReason?: string;
 }
 
+/** Kullanıcının düzeltebileceği faiz seçimi hatası: iletisi ekranda gösterilir, kalem kaydedilmez. */
+export class InterestSelectionError extends Error {}
+
+/** Alacak kalemi kaydı TEK faiz türü taşır; farklı "Sonrası" seçimi sessizce düşmesin diye kalem bu hâliyle kaydedilmez. */
+export const SPLIT_INTEREST_MESSAGE =
+  'Takip öncesi ve takip sonrası için farklı faiz türü seçili. Alacak kalemi tek faiz türüyle kaydedilir; "Öncesi" ve "Sonrası" alanlarında ikisini aynı seçin.';
+
+/** Yıllık oranı kullanıcının yazdığı türler. */
+export const isUserRateInterestType = (uiType?: string | null): boolean => uiType === 'TICARI_SABIT' || uiType === 'AKDI';
+
+/** `postFilingType` verilmeyen (eski taslak) kalemde tek seçim vardır. */
+export const hasSplitInterestSelection = (uiType?: string | null, postFilingType?: string | null): boolean =>
+  Boolean(uiType && postFilingType && uiType !== postFilingType);
+
 export function buildUiInterestWriteIntent(
   uiType: InterestTypeCode,
   fixedRate?: number | null,
   noInterestReason?: string,
+  postFilingType?: InterestTypeCode,
 ): UiInterestWriteIntent {
+  if (hasSplitInterestSelection(uiType, postFilingType)) throw new InterestSelectionError(SPLIT_INTEREST_MESSAGE);
   const interestTypeCode = mapUiToApiInterestType(uiType);
   if (uiType === 'YOK') {
     const reason = noInterestReason?.trim();
-    if (!reason) throw new Error('Faiz yok seçimi için gerekçe zorunludur.');
+    if (!reason) throw new InterestSelectionError('Faiz yok seçimi için gerekçe zorunludur.');
     return {
       interestTypeCode: null,
       interestType: null,
@@ -97,9 +113,9 @@ export function buildUiInterestWriteIntent(
     };
   }
 
-  const fixed = uiType === 'TICARI_SABIT' || uiType === 'AKDI';
+  const fixed = isUserRateInterestType(uiType);
   if (fixed && (typeof fixedRate !== 'number' || !Number.isFinite(fixedRate) || fixedRate <= 0)) {
-    throw new Error('Sabit veya akdi faiz için sıfırdan büyük geçerli bir oran girilmelidir.');
+    throw new InterestSelectionError('Sabit veya akdi faiz için sıfırdan büyük geçerli bir oran girilmelidir.');
   }
 
   const legacy = uiType === 'YASAL'

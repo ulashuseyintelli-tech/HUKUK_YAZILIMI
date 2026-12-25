@@ -35,6 +35,9 @@ import {
   InterestTypeResult,
   INTEREST_TYPE_LABELS,
   mapUiToApiInterestType,
+  hasSplitInterestSelection,
+  isUserRateInterestType,
+  SPLIT_INTEREST_MESSAGE,
 } from "@/lib/interest-type-resolver";
 
 // ============================================================================
@@ -595,10 +598,26 @@ const hesaplaFaizFromBackend = async (
   });
 };
 
-/** Taslak belgenin faiz seçimi: kalemle kaydedilecek tür ve (yalnız sabit oranlı türde) kullanıcının yazdığı oran. Değişen oranı sunucu yazar. */
+/**
+ * Taslak belgenin faiz seçimi: belge takip tarihinden SONRA işleyecek faizi ister, bu yüzden "Sonrası" alanı okunur
+ * (ekrandaki Takip Sonrası Faiz ile aynı tür). Oran yalnız kullanıcının yazdığı sabit orandır; değişen oranı sunucu yazar.
+ */
 const taslakFaizBilgisi = (kalem: AlacakKalemi) => {
-  const type = mapUiToApiInterestType(kalem.takipOncesiFaiz as InterestTypeCode);
+  const type = mapUiToApiInterestType((kalem.takipSonrasiFaiz || kalem.takipOncesiFaiz) as InterestTypeCode);
   return requiresFixedRate(type ?? "") ? { type, rate: kalem.faizOrani } : { type: type ?? "NO_INTEREST" };
+};
+
+/** "Öncesi" değişince, ondan ayrılmamış "Sonrası" da onu izler. Yazılmış oran, sabit oranlı bir seçim kaldıkça korunur. */
+const faizSecimiUygula = (prev: AlacakKalemi, secim: { oncesi: string } | { sonrasi: string }): AlacakKalemi => {
+  const takipOncesiFaiz = "oncesi" in secim ? secim.oncesi : prev.takipOncesiFaiz;
+  const takipSonrasiFaiz = "sonrasi" in secim ? secim.sonrasi : prev.takipSonrasiFaiz === prev.takipOncesiFaiz ? takipOncesiFaiz : prev.takipSonrasiFaiz;
+  return {
+    ...prev,
+    takipOncesiFaiz,
+    takipSonrasiFaiz,
+    faizOrani: isUserRateInterestType(takipOncesiFaiz) || isUserRateInterestType(takipSonrasiFaiz) ? prev.faizOrani : null,
+    faizsizGerekce: takipOncesiFaiz === "YOK" ? prev.faizsizGerekce : "",
+  };
 };
 
 const islemisFaizEtiketi = (faizTuru: string): string =>
@@ -1722,12 +1741,7 @@ export function ProfessionalClaimItemForm({
               <span className="text-[10px] text-gray-400">Öncesi:</span>
               <select
                 value={kalem.takipOncesiFaiz}
-                onChange={(e) => setKalem(prev => ({
-                  ...prev,
-                  takipOncesiFaiz: e.target.value,
-                  faizOrani: e.target.value === 'TICARI_SABIT' || e.target.value === 'AKDI' ? prev.faizOrani : null,
-                  faizsizGerekce: e.target.value === 'YOK' ? prev.faizsizGerekce : '',
-                }))}
+                onChange={(e) => { const oncesi = e.target.value; setKalem(prev => faizSecimiUygula(prev, { oncesi })); }}
                 className="border rounded px-1 py-0.5 text-[10px]"
               >
                 {FAIZ_TURU_OPTIONS.map(opt => (
@@ -1735,7 +1749,7 @@ export function ProfessionalClaimItemForm({
                 ))}
               </select>
             </div>
-            {(kalem.takipOncesiFaiz === 'TICARI_SABIT' || kalem.takipOncesiFaiz === 'AKDI') && (
+            {(isUserRateInterestType(kalem.takipOncesiFaiz) || isUserRateInterestType(kalem.takipSonrasiFaiz)) && (
               <label className="flex items-center gap-1">
                 <span className="text-[10px] text-gray-400">Yıllık oran (%):</span>
                 <input
@@ -1768,7 +1782,7 @@ export function ProfessionalClaimItemForm({
               <span className="text-[10px] text-gray-400">Sonrası:</span>
               <select
                 value={kalem.takipSonrasiFaiz}
-                onChange={(e) => setKalem(prev => ({ ...prev, takipSonrasiFaiz: e.target.value }))}
+                onChange={(e) => { const sonrasi = e.target.value; setKalem(prev => faizSecimiUygula(prev, { sonrasi })); }}
                 className="border rounded px-1 py-0.5 text-[10px]"
               >
                 {FAIZ_TURU_OPTIONS.map(opt => (
@@ -1786,6 +1800,9 @@ export function ProfessionalClaimItemForm({
               <span className="text-[10px] text-gray-500">Hesaplanmış Faiz</span>
             </label>
           </div>
+          {hasSplitInterestSelection(kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz) && (
+            <p role="alert" data-testid="faiz-secimi-farkli" className="mt-1 text-[10px] text-amber-800">{SPLIT_INTEREST_MESSAGE}</p>
+          )}
 
           {/* PR-i3: nested İlam yan-alacak girişi KALDIRILDI → yargılama gideri / vekalet ücreti /
               işlemiş faiz artık "Fer'i Alacaklar / Masraflar" dropdown'undan AYRI kalem girilir

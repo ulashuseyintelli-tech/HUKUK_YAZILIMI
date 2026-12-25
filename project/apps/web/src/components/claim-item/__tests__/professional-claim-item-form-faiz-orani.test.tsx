@@ -87,6 +87,40 @@ describe("taslak belgenin faiz bilgisi", () => {
   });
 });
 
+describe("takip öncesi ve sonrası faiz seçimi", () => {
+  it.each([
+    ["YOK", "YASAL", { type: "LEGAL_3095" }],
+    ["YASAL", "TICARI_DEGISEN", { type: "COMMERCIAL_AVANS_3095_2_2" }],
+    ["YASAL", "YOK", { type: "NO_INTEREST" }],
+    ["YASAL", "AKDI", { type: "CONTRACTUAL", rate: 42.5 }],
+  ])("Öncesi=%s, Sonrası=%s: belge, ekrandaki takip sonrası faizin türünü ister; kalemin bu hâliyle kaydedilemeyeceği yazılır", async (oncesi, sonrasi, beklenen) => {
+    await goster({ takipOncesiFaiz: oncesi, takipSonrasiFaiz: sonrasi, faizOrani: (beklenen as any).rate ?? null });
+    fireEvent.click(screen.getByTestId("taslak-belge-pdf"));
+    await waitFor(() => expect(api.downloadTakipTalebiPdf).toHaveBeenCalledTimes(1));
+    expect((vi.mocked(api.downloadTakipTalebiPdf).mock.calls[0][0] as any).interestInfo).toEqual(beklenen);
+    const sonrakiIstek = faizIstekleri().find((istek) => istek.startDate === "2026-10-01");
+    expect(sonrakiIstek?.interestType ?? "NO_INTEREST").toBe(beklenen.type);
+    expect(screen.getByTestId("faiz-secimi-farkli").textContent).toContain("ikisini aynı seçin");
+    // Sonrası sabit oranlıysa oran alanı görünür
+    expect(screen.queryByLabelText("Yıllık sabit faiz oranı") !== null).toBe(sonrasi === "AKDI");
+  });
+
+  it("Öncesi değişince aynı duran Sonrası onu izler; kullanıcının ayırdığı Sonrası'na dokunulmaz", async () => {
+    await goster({ takipOncesiFaiz: "YASAL", takipSonrasiFaiz: "YASAL" });
+    const [oncesi, sonrasi] = (screen.getAllByRole("combobox") as HTMLSelectElement[]).filter((s) => Array.from(s.options).some((o) => o.value === "TICARI_DEGISEN"));
+    fireEvent.change(oncesi, { target: { value: "AKDI" } });
+    expect([oncesi.value, sonrasi.value]).toEqual(["AKDI", "AKDI"]);
+    fireEvent.change(screen.getByLabelText("Yıllık sabit faiz oranı"), { target: { value: "30" } });
+    fireEvent.change(sonrasi, { target: { value: "YASAL" } });
+    expect(oncesi.value).toBe("AKDI");
+    expect(screen.getByTestId("faiz-secimi-farkli")).toBeTruthy();
+    fireEvent.change(oncesi, { target: { value: "TICARI_DEGISEN" } });
+    expect(sonrasi.value).toBe("YASAL");
+    fireEvent.change(oncesi, { target: { value: "YASAL" } });
+    expect(screen.queryByTestId("faiz-secimi-farkli")).toBeNull();
+  });
+});
+
 describe("aynı gün: faiz işleyecek gün yok", () => {
   it("hesap günü takip günüyse takip sonrası faiz 0'dır; toplamlar ve üç taslak belge açıktır", async () => {
     const { container } = await goster({ takipOncesiFaiz: "YASAL", takipSonrasiFaiz: "YASAL" }, "2026-10-01");
