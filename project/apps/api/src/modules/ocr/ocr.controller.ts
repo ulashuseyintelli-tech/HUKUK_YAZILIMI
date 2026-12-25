@@ -9,6 +9,7 @@ import {
   BadRequestException,
 } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
+import { readableUploadedFileName } from "../../common/uploaded-file-name";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { OcrService, ClassificationResult } from "./ocr.service";
@@ -142,7 +143,8 @@ export class OcrController {
 
     if (!text || text.trim().length === 0) {
       // Metin çıkarılamadıysa, dosya adından ipucu almaya çalış
-      const filenameHints = this.extractHintsFromFilename(file.originalname);
+      const fileName = readableUploadedFileName(file.originalname);
+      const filenameHints = this.extractHintsFromFilename(fileName);
       if (filenameHints) {
         const result = useAI 
           ? await this.ocrService.classifyDocumentWithAI(filenameHints)
@@ -157,7 +159,7 @@ export class OcrController {
             ...result,
             confidence: adjustedConfidence,
             explanation:
-              `📁 Dosya içeriği okunamadı (taranmış PDF veya özel format olabilir). Dosya adı "${file.originalname}" üzerinden tahmin yapıldı. ` +
+              `📁 Dosya içeriği okunamadı (taranmış PDF veya özel format olabilir). Dosya adı "${fileName}" üzerinden tahmin yapıldı. ` +
               result.explanation,
           },
           extractedText: "",

@@ -675,7 +675,8 @@ export class ExpenseNotificationService {
       if (notification.errorMessage === 'smtp-not-configured') return 'SMTP_NOT_CONFIGURED';
       if (notification.errorMessage === OUTBOUND_DISABLED_REASON) return 'OUTBOUND_DISABLED';
       if (notification.errorMessage === SMTP_TEMPORARILY_UNAVAILABLE_REASON) return 'DELIVERY_TEMPORARILY_UNAVAILABLE';
-      if (['client-not-found', PRE_SEND_CHECK_INCOMPLETE_REASON].includes(notification.errorMessage ?? '')) return null;
+      if (notification.errorMessage === PRE_SEND_CHECK_INCOMPLETE_REASON) return 'PRE_SEND_CHECK_INCOMPLETE';
+      if (notification.errorMessage === 'client-not-found') return null;
       return 'DELIVERY_REJECTED';
     } catch {
       return null;

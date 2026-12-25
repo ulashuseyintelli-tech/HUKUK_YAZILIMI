@@ -884,6 +884,8 @@ src/modules/ocr/__tests__/debt-instruments-derivation.spec.ts
 src/modules/ocr/__tests__/multi-instrument-wiring.spec.ts
 src/modules/ocr/__tests__/ocr-ai-json-parse.spec.ts
 src/modules/ocr/__tests__/ocr-controller-upload-limit.spec.ts
+# R05: metni okunamayan belgede Turkce harfli dosya adi ipucu olur ve yanitta okunur gorunur (gercek multer hatti).
+src/modules/ocr/__tests__/ocr-file-name-hint.http.spec.ts
 src/modules/ocr/__tests__/poa-client-phone-guard.spec.ts
 src/modules/ocr/__tests__/poa-limited-guard.spec.ts
 src/modules/ocr/__tests__/poppler-page-renderer.spec.ts

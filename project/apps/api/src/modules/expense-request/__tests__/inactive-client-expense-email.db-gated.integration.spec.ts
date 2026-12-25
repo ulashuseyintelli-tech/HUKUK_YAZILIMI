@@ -172,4 +172,60 @@ dbDescribe('F09 K20 — pasif müvekkil ve masraf e-postası (PostgreSQL + yerel
         expect(world.smtp.accepted).toHaveLength(2);
       });
   });
+
+  describe('taşıyıcıdan hemen önceki denetimin okuması hata verirse: ileti kesin çıkmadı, sonuç "doğrulanamadı" değildir', () => {
+    /** Onay yürütmeye alındıktan sonraki ilk müvekkil okuması (`assertBeforeCarrier`) bir kez hata verir. */
+    const failFinalCheck = () => {
+      const begin = world.gate.begin.bind(world.gate);
+      jest.spyOn(world.gate, 'begin').mockImplementationOnce(async (...args) => {
+        await begin(...args);
+        jest.spyOn(db.client, 'findFirst').mockImplementationOnce((() => Promise.reject(new Error('sentetik okuma hatası'))) as never);
+      });
+    };
+    const incomplete = expect.objectContaining({ status: 'FAILED', errorMessage: 'pre-send-check-incomplete' });
+
+    it('onaylı talep: gönderilmedi + yeniden denenebilir; yeniden denemede ve eşzamanlı tekrarda TEK e-posta gider', async () => {
+      const approvalId = await world.requestAndApprove(office, id);
+      const connections = world.smtp.connections();
+      failFinalCheck();
+
+      expect((await world.send(office, id)).body).toMatchObject({
+        success: false, status: 'EMAIL_NOT_SENT', reasonCode: 'PRE_SEND_CHECK_INCOMPLETE', retryable: true,
+        message: expect.stringMatching(/son denetim tamamlanamadı; masraf e-postası gönderilmedi.*tekrar deneyin/),
+      });
+      expect(await world.notifications(id)).toEqual([incomplete]);
+      expect(await world.approvals(id)).toEqual([{ id: approvalId, status: 'APPROVED', executionStatus: 'FAILED' }]);
+      expect(await world.audits(id)).toEqual([{ action: 'EMAIL_FAILED', details: { via: 'dispatcher', outcome: 'delivery-not-confirmed', reason: 'PRE_SEND_CHECK_INCOMPLETE' } }]);
+      expect((await db.expenseRequest.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING');
+      expect(world.smtp.connections()).toBe(connections);
+
+      await Promise.all([world.send(office, id), world.send(office, id)]);
+      expect((await world.send(office, id)).body).toMatchObject({ success: true, newlySent: false });
+      expect(await world.notifications(id)).toEqual([expect.objectContaining({ status: 'SENT', errorMessage: null })]);
+      expect(await world.approvals(id)).toEqual([{ id: approvalId, status: 'APPROVED', executionStatus: 'SUCCEEDED' }]);
+      expect(world.smtp.accepted).toHaveLength(1);
+    });
+
+    it('onaylı hatırlatma: gönderilmedi der, sayaç artmaz; yeniden denemede bir kez gider', async () => {
+      await world.requestAndApprove(office, id);
+      expect((await world.send(office, id)).body).toMatchObject({ success: true });
+      const asked = await world.remind(office, id);
+      await world.approve(office, asked.body.approvalRequestId);
+      const connections = world.smtp.connections();
+      failFinalCheck();
+
+      expect((await world.remind(office, id)).body).toMatchObject({
+        success: false, status: 'EMAIL_NOT_SENT', reasonCode: 'PRE_SEND_CHECK_INCOMPLETE', retryable: true,
+        message: expect.stringMatching(/^Hatırlatma gönderilmedi\. /),
+      });
+      expect((await world.notifications(id)).at(-1)).toEqual(incomplete);
+      expect((await db.expenseRequest.findUniqueOrThrow({ where: { id } })).reminderCount).toBe(0);
+      expect(world.smtp.connections()).toBe(connections);
+
+      expect((await world.remind(office, id)).body).toMatchObject({ success: true, newlySent: true });
+      expect((await world.remind(office, id)).body).toMatchObject({ success: true, newlySent: false });
+      expect((await db.expenseRequest.findUniqueOrThrow({ where: { id } })).reminderCount).toBe(1);
+      expect(world.smtp.accepted).toHaveLength(2);
+    });
+  });
 });
