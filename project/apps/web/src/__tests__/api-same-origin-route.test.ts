@@ -115,8 +115,6 @@ describe("/api yolu — istek iç API'ye aynen taşınır", () => {
   it.each([401, 403])("API gövdeyi okumadan %i dönerse büyük yüklemede de o yanıt iletilir", async (status) => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     server.removeAllListeners("request");
-    let connections = 0;
-    server.on("connection", () => { connections += 1; });
     server.on("request", (_req, res) => {
       res.writeHead(status, { "content-type": "application/json" }).end('{"message":"gerçek neden"}');
     });
@@ -139,8 +137,19 @@ describe("/api yolu — istek iç API'ye aynen taşınır", () => {
       await vi.waitFor(() => expect(sent).toBe(size));
     }
     expect(results).toEqual(Array(20).fill(`${status} gerçek neden`));
-    // Her istek yeni bağlantı açar: API'nin o an kapattığı boş bağlantıya yazma isteği düşmez.
-    expect(connections).toBe(20);
+  });
+
+  // Başarılı istekte API bağlantıyı açık bırakır; paylaşılan bağlantı havuzu olsaydı sonraki istek onu yeniden kullanırdı.
+  it("ardışık başarılı isteklerin her biri yeni bağlantı açar: API'nin o an kapattığı boş bağlantıya yazma isteği düşmez", async () => {
+    let connections = 0;
+    server.on("connection", () => { connections += 1; });
+    for (let i = 0; i < 10; i += 1) {
+      const response = await route.POST(new NextRequest("http://localhost:3002/api/x", { method: "POST", body: "{}", headers: { "content-length": "2" } }));
+      expect(await response.text()).toBe("tamam");
+      await new Promise((done) => setTimeout(done, 20));
+    }
+    expect(seen).toHaveLength(10);
+    expect(connections).toBe(10);
   });
 
   it("API'nin kullandığı bütün yöntemler taşınır", () => {

@@ -3,9 +3,12 @@
  *
  * Dosya içeriği hiçbir aşamada tarayıcının HTML/XML ayrıştırıcısına verilmez ve DOM düğümü üretilmez
  * (CodeQL js/xss-through-dom). XML 1.0 biçimi ve ad alanı kuralları (önek, yinelenen öznitelik, XML bildirimi)
- * denetlenir. Okuyucu tarayıcıdan daha katıdır: DOCTYPE içinde gömülü tanım (internal subset), dış DTD bildiren
- * belgede tanımsız varlık ve tarayıcının hoş gördüğü kural dışı yazım (ör. version="1.") reddedilir. Ön izleme
- * eksik değer göstermek yerine hata verir.
+ * denetlenir. Tarayıcının ayrıştırıcısıyla kabul farkı iki yönlüdür:
+ * - Yalnız burada reddedilen: DOCTYPE içinde gömülü tanım (internal subset), dış DTD bildiren belgede tanımsız varlık
+ *   ve tarayıcının hoş gördüğü kural dışı yazım (ör. version="1.").
+ * - Yalnız burada kabul edilen: tarayıcının derinlik sınırını aşan (yaklaşık 5.000 kat) iç içe öğe, `parsererror` adlı öğe
+ *   (eski ekran bunu hata sayardı) ve eşsiz surrogate; sonuncusu dosyadan okunan metinde oluşmaz (File.text() U+FFFD yazar).
+ * Bilinen farklar bunlardır; tam eşdeğerlik iddia edilmez. Reddedilen belgede eksik değer yerine hata gösterilir.
  */
 export interface ExchangeXmlSummary {
   dosyaTipi: string;
