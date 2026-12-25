@@ -25,9 +25,11 @@ export interface AffectedStatement {
   periodEnd: Date;
   createdAt: Date;
   reasons: AffectedStatementReason[];
+  /** Yalnız CURRENCY_SET ve müvekkil pasifken bulunur: set yenilenemez, geçersiz kılınamaz (`assertActorScope`). */
+  clientInactive?: true;
 }
 
-const clientSelect = { select: { displayName: true, companyName: true, name: true, firstName: true, lastName: true } } as const;
+const clientSelect = { select: { isActive: true, displayName: true, companyName: true, name: true, firstName: true, lastName: true } } as const;
 const nameOf = (c: { displayName: string | null; companyName: string | null; name: string | null; firstName: string | null; lastName: string | null }) =>
   c.displayName || c.companyName || c.name || [c.firstName, c.lastName].filter(Boolean).join(' ') || 'Adsız müvekkil';
 
@@ -92,6 +94,7 @@ export class ClientStatementReviewService {
       result.push({
         id: set.id, kind: 'CURRENCY_SET', caseId: null, caseNumber: null, clientId: set.clientId, clientName: nameOf(set.client),
         periodStart: set.periodStart, periodEnd: set.periodEnd, createdAt: set.createdAt, reasons: ['CASE_TOTAL_INTEREST'],
+        ...(set.client.isActive ? {} : { clientInactive: true as const }),
       });
     }
     return result;

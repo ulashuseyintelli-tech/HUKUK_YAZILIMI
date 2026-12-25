@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { DISCLOSURE_CLIENT_INACTIVE_TEXT, isDisclosureClientInactiveError } from './disclosure-client-inactive';
+import { disclosureClientInactiveText } from './disclosure-client-inactive';
 import { Button, Card, Spinner } from '@hukuk/ui';
 import { History } from 'lucide-react';
 import {
@@ -92,7 +92,7 @@ export function DisclosureAuditPanel({
     onError: (cause, command) => {
       // Provider/backend ayrıntısı ve teknik hata kimlikleri office UI'a taşınmaz.
       // Metin gönderim hakkında hüküm vermez: sağlayıcı kabul edip yayın kapısı düşmüş ya da hiç gönderim denenmemiş olabilir.
-      if (currentContext.current === command.contextKey) setError({ contextKey: command.contextKey, text: isDisclosureClientInactiveError(cause) ? DISCLOSURE_CLIENT_INACTIVE_TEXT : 'İşlem tamamlanamadı; güncel gönderim durumu kontrol edilmelidir.' });
+      if (currentContext.current === command.contextKey) setError({ contextKey: command.contextKey, text: disclosureClientInactiveText(cause) ?? 'İşlem tamamlanamadı; güncel gönderim durumu kontrol edilmelidir.' });
       // Hata dönse de sunucuda kabul kanıtı yazılmış olabilir; ekran eski hâlde kalmasın.
       void Promise.all(['office-list', 'office-history'].map((surface) =>
         queryClient.invalidateQueries({ queryKey: ['client-financial-disclosures', surface, clientId] }),

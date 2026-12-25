@@ -40,6 +40,15 @@ describe('Yenilenmesi gerekebilecek ekstreler', () => {
     expect(posts()).toEqual([]);
   });
 
+  it('pasif müvekkilin seti listede kalır; çalışmayan düğme yerine neden yazar', async () => {
+    list.items = [item('pasif', 'CURRENCY_SET', { clientInactive: true }), item('etkin', 'CURRENCY_SET')];
+    show();
+    const row = within(await rowOf('pasif'));
+    expect(row.getByText(/Müvekkil pasif; etkinleştirilmeden yenilenemez\. Etkinleştirme şu anda uygulama ekranlarından yapılamıyor\./)).toBeTruthy();
+    expect(row.queryByRole('button')).toBeNull();
+    expect(within(await rowOf('etkin')).getByRole('button', { name: 'Yenile' })).toBeEnabled();
+  });
+
   it('onaylanan tek ekstre mevcut yenileme ucuna aynı dönemle gider; para birimi seti kendi ucuna', async () => {
     show();
     await renew('dosya');

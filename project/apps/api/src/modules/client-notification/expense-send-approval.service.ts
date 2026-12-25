@@ -69,7 +69,8 @@ const REMAINING_CHANGED = {
   code: 'EXPENSE_REMINDER_REMAINING_CHANGED',
   message: 'Hatırlatma gönderilmedi. Talebin kalan tutarı bu arada değişti; e-posta eski tutarı yazacaktı. Hatırlatmayı yeniden başlatın; güncel tutar için yeni iç onay istenir.',
 };
-const REMAINING_CHANGED_NOTE = 'Önceki onaydan sonra talebin kalan tutarı değişti';
+const REMAINING_CHANGED_NOTE = 'Önceki onay kaydından sonra talebin kalan tutarı değişti';
+const REMAINING_UNKNOWN_NOTE = 'Önceki onay kaydı hangi kalan tutara ait olduğunu taşımıyor';
 /** Hatırlatma onayının bağlı olduğu kalan. Bu alan yazılmadan önce verilmiş onay hangi kalana ait olduğunu taşımaz: yeniden onay ister. */
 const approvedRemaining = (row: Pick<OfficeApprovalRequest, 'savedIntent'>) => (row.savedIntent as { reminderRemaining?: unknown } | null)?.reminderRemaining;
 const isSendClosed = (row: Pick<OfficeApprovalRequest, 'status' | 'executionStatus'>) => row.status === 'APPROVED' && row.executionStatus === 'STALE';
@@ -408,19 +409,25 @@ export class ExpenseSendApprovalService {
       const decidedBeforeClosed = previous?.status === 'APPROVED' && ['NOT_RUN', 'FAILED'].includes(previous.executionStatus)
         && !!sends?.closed.some(send => send.runningStartedAt && previous.decidedAt && send.runningStartedAt > previous.decidedAt);
       const closedSend = !!previous && !accepted && (isSendClosed(previous) || decidedBeforeClosed);
-      // Onay başka bir kalana aitse aynı metin de yeniden onaya sunulur; yoksa son denetim onu hep reddederdi.
-      const remainingChanged = 'reminderRemaining' in intent && previous?.status === 'APPROVED' && ['NOT_RUN', 'FAILED'].includes(previous.executionStatus)
-        && approvedRemaining(previous) !== intent.reminderRemaining;
-      const resubmitted = closedSend ? CLOSED_SEND_NOTE : remainingChanged ? REMAINING_CHANGED_NOTE : previous && RESUBMITTABLE_DECISIONS[previous.status];
+      // Onay (ya da bekleyen talep) başka bir kalana aitse aynı metin de yeniden onaya sunulur; yoksa son denetim onu hep reddederdi.
+      const remainingChanged = 'reminderRemaining' in intent && !!previous && ['APPROVED', 'PENDING_APPROVAL'].includes(previous.status)
+        && ['NOT_RUN', 'FAILED'].includes(previous.executionStatus) && approvedRemaining(previous) !== intent.reminderRemaining;
+      const remainingNote = remainingChanged && (approvedRemaining(previous) === undefined ? REMAINING_UNKNOWN_NOTE : REMAINING_CHANGED_NOTE);
+      const resubmitted = closedSend ? CLOSED_SEND_NOTE : remainingNote ? remainingNote : previous && RESUBMITTABLE_DECISIONS[previous.status];
       let row = previous;
       if (!row || resubmitted) {
+        // Bekleyen kayıt önce kapanır: açık kalsa yenisi yerine o dönerdi. Bu arada karara bağlandıysa işlem durur.
+        const open = previous?.status === 'PENDING_APPROVAL';
+        if (open && (await tx.officeApprovalRequest.updateMany({
+          where: { id: previous.id, status: 'PENDING_APPROVAL' }, data: { status: 'CANCELLED', decidedAt: new Date() },
+        })).count !== 1) throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_STALE', message: APPROVAL_STALE_MESSAGE });
         row = await this.approval.createPendingRequestInTransaction({
           tenantId, actionCode: EXPENSE_SEND_ACTION, targetType: 'ExpenseRequest', targetRef: id,
           requesterUserId: userId, savedIntent: intent, idempotencyKey: key,
           // İçeriği değişmiş yeni gönderimde de onaycı, öncekinin ulaşmış olabileceğini görür.
           ...(closedSend || sends?.closed.length || (sends && legacyClosed) ? { reason: `${CLOSED_SEND_NOTE}.` } : {}),
         }, tx);
-        if (previous) await this.auditClosed(tx, previous, userId, previous.status, 'RESUBMITTED', row.id);
+        if (previous) await this.auditClosed(tx, previous, userId, open ? 'CANCELLED' : previous.status, 'RESUBMITTED', row.id);
       }
       await this.closeOpenApprovals(tx, tenantId, userId, id, { approvalRequestId: row.id, purpose, delivered: !!accepted });
       if (row.actionCode !== EXPENSE_SEND_ACTION || row.targetType !== 'ExpenseRequest' || row.targetRef !== id

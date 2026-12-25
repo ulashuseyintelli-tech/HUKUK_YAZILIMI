@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, Spinner } from '@hukuk/ui';
 import { clientStatementApi, type AffectedStatement } from '@/lib/api/client-statement';
 import { nativeStatementApi } from '@/lib/api/client-statement-native';
+import { CLIENT_REACTIVATION_UNAVAILABLE } from '@/lib/client-reactivation';
 import { AccountingTable } from './AccountingTable';
 import { actionRefusalText, readRefusalText } from './read-refusal';
 
@@ -67,7 +68,9 @@ export function AffectedStatements() {
                   <td className="whitespace-nowrap">{day(item.periodStart)} – {day(item.periodEnd)}</td>
                   <td>{item.reasons.map((reason) => <div key={reason}>{REASONS[reason] ?? reason}</div>)}</td>
                   <td className="text-right">
-                    {confirming === item.id ? (
+                    {item.clientInactive ? (
+                      <span className="text-sm text-amber-800">Müvekkil pasif; etkinleştirilmeden yenilenemez. {CLIENT_REACTIVATION_UNAVAILABLE}.</span>
+                    ) : confirming === item.id ? (
                       <div className="flex justify-end gap-2">
                         <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(null)}>Vazgeç</Button>
                         <Button size="sm" disabled={busy} onClick={() => renew(item)}>Yenilemeyi onayla</Button>

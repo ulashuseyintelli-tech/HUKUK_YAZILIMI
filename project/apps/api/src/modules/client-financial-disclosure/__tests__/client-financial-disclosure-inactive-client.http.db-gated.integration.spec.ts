@@ -191,6 +191,13 @@ describeDb('Owner kararı 3 — pasif müvekkile mali bildirim (HTTP + gerçek P
     expect(r.body.message).toMatch(INACTIVE_TEXT);
   };
 
+  /** Sağlayıcı kabul ettikten sonra: e-posta gitmiştir, engellenen yalnız portal yayımıdır. */
+  const acceptedNotPublished = (r: { body: { code?: string; message?: string } }) => {
+    expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_ACCEPTED_CLIENT_INACTIVE');
+    expect(r.body.message).toContain('E-posta sağlayıcı tarafından kabul edildi; müvekkil pasif olduğu için portalda yayımlanmadı.');
+    expect(r.body.message).not.toContain('gönderilmedi');
+  };
+
   it('yayın: iki onaydan sonra pasifleşen müvekkilde 409; hiçbir kayıt yazılmaz, sağlayıcı çağrılmaz, ekran nedeni alır', async () => {
     await withHttp(OK, async (ctx) => {
       const { id } = await advance(ctx, 'p1', 'CONTENT_APPROVED');
@@ -247,12 +254,13 @@ describeDb('Owner kararı 3 — pasif müvekkile mali bildirim (HTTP + gerçek P
   it('portal: sağlayıcı çağrısı sırasında pasifleşen müvekkilin portalında yayımlanmaz; kabul kanıtı kalır, e-posta yinelenmez', async () => {
     await withHttp(async (n) => { await setActive(false); return OK(n); }, async (ctx) => {
       const { id } = await advance(ctx, 'p4', 'CONTENT_APPROVED');
-      await post(ctx.http, id, 'publish', uP1).expect(409).expect(refused);
+      await post(ctx.http, id, 'publish', uP1).expect(409).expect(acceptedNotPublished);
       const blocked = await persisted(id);
       expect(blocked.version).toMatchObject({ status: 'SEND_PENDING', publishedAt: null, providerMessageId: 'smtp-ic-1' });
       expect(blocked.audits.filter((a) => a.action === 'CLIENT_FINANCIAL_DISCLOSURE_SENT')).toHaveLength(1);
-      await post(ctx.http, id, 'retry-publication', uP1).expect(409).expect(refused);
+      await post(ctx.http, id, 'retry-publication', uP1).expect(409).expect(acceptedNotPublished);
       expect(await persisted(id)).toEqual(blocked);
+      expect(providerCalls).toHaveLength(1);
       const projection = new ClientFinancialDisclosureProjectionService(ctx.module.get<PrismaClient>(PrismaService));
       await setActive(true);
       expect(JSON.stringify(await projection.getCurrentSurface({ tenantId: tA, portalUserId: puA }))).not.toContain(id);

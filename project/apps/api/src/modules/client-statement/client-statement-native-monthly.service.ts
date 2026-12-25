@@ -170,7 +170,7 @@ export class ClientStatementNativeMonthlyService {
       await this.auditDelivery(tx, claim, reopen ? 'REOPENED' : 'CLAIMED', actor?.userId, reopen && row
         ? { recipientChanged, recipient: maskEmail(recipientEmail), previousRecipient: maskEmail(row.recipientEmail) } : {});
       return { claim, retryFailed: pair.status === 'FAILED' };
-    });
+    }, { timeout: 60_000 }); // ortak faiz denetimi dosya başına sorgu yapar; süre set üretimiyle aynıdır
     if (!('claim' in claimed) || !claimed.claim) return claimed as Pick<MonthlyDeliveryTargetResult, 'outcome' | 'reason' | 'periodKey'>;
     const claim = claimed.claim;
     const renders = artifacts.map(a => a.render);

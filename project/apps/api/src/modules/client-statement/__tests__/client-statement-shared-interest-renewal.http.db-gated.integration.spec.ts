@@ -27,6 +27,7 @@ import { ClientStatementNotificationDeliveryAdapter } from '../client-statement-
 import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { buildMonthlyStatementDedupeKey, resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
 import { nativeMonthlyDedupeKey, nativeMonthlyLockKey } from '../client-statement-native.contract';
+import * as sharedInterest from '../client-statement-shared-interest';
 
 /**
  * FINAL R04 K1-B / K3-A (2. tur) — ortak dosyanın toplam faizini taşıyan ekstre: etkilenen ekstre listesi dosyayı numarayla değil
@@ -172,6 +173,19 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
   const SET_LISTED = (id: string) => [[id, 'CURRENCY_SET', ['CASE_TOTAL_INTEREST']]];
 
   describe('etkilenen ekstre listesi — para birimi başına set', () => {
+    it('pasif müvekkilin seti listeden düşmez ve pasifliği bildirilir; yenileme reddi değişmez', async () => {
+      const f = await seed();
+      const id = await makeSet(f.clientId);
+      await share(f.caseId);
+      const rows = async () => (await request(app.getHttpServer()).get(`/client-statements/review/affected?clientId=${f.clientId}`).set('x-test-user-id', tenant.userId)).body.items;
+      const [active] = await rows();
+      expect(active).toMatchObject({ id, kind: 'CURRENCY_SET' });
+      expect(active).not.toHaveProperty('clientInactive');
+      await db.client.update({ where: { id: f.clientId }, data: { isActive: false } });
+      expect(await rows()).toEqual([{ ...active, clientInactive: true }]);
+      expect((await post(`/client-statement-sets/${id}/supersede`)).status).toBe(404);
+    });
+
     it('yeni set faiz satırının dosyasını kalıcı kimlikle taşır; numara değişse, başka dosyaya geçse de listeden düşmez', async () => {
       const f = await seed();
       const solo = await newCase(f.clientId, 0);
@@ -440,6 +454,23 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
       expect(held.map((target) => target.outcome)).toEqual(['RECONCILIATION_REQUIRED']);
       expect(await db.clientNotification.count({ where: { dedupeKey: nativeMonthlyDedupeKey(tenant.tenantId, f.clientId, period.periodKey) } })).toBe(0);
       expect((await sets(f.clientId)).find((s) => s.id === id)?.status).toBe('ACTIVE');
+    });
+
+    it('ortak faiz denetimi 5 saniyeyi aşsa da teslim sahiplenmesi düşmez; tek e-posta gider', async () => {
+      const f = await seed();
+      await makeSet(f.clientId);
+      const original = sharedInterest.sharedInterestCheck;
+      const spy = jest.spyOn(sharedInterest, 'sharedInterestCheck').mockImplementation((...args) => {
+        const check = original(...args);
+        return { ...check, set: async (set) => { await new Promise((done) => setTimeout(done, 5_500)); return check.set(set); } };
+      });
+      try {
+        const [target] = await run(f.clientId);
+        expect([target.outcome, target.reason]).toEqual(['DELIVERED', undefined]);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(mail).toHaveBeenCalledTimes(1);
     });
 
     /** Müvekkilin dönemde hareketi ve devri yok: seti yalnız sonradan ortak olan dosyanın toplam faizi açmıştır. */
