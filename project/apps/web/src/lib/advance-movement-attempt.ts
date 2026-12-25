@@ -10,6 +10,7 @@ import { sha256Hex } from './expense-payment-attempt';
  * - Deneme istekten ÖNCE sekme kaydına yazılır. Yalnız doğrulanmış başarı ya da kullanıcının "Listeyi kontrol ettim" demesi siler.
  * - Aynı içerik aynı anahtarla, farklı içerik kendi anahtarıyla gider.
  * - Sonucu bilinmeyen denemenin yinelemesi reddedilirse (4xx) ilk gönderim yine bilinmez kalır.
+ * - Liste onayı, gönderimden `ADVANCE_SETTLE_MS` sonra okunmuş liste ister: yanıtı kaybolan yazım sunucuda hâlâ sürüyor olabilir.
  * - Ham tutar, açıklama ve müvekkil YAZILMAZ; yalnız anahtar, anahtarla tuzlanmış içerik özeti, durum ve zaman yazılır.
  *
  * <remarks>
@@ -18,11 +19,15 @@ import { sha256Hex } from './expense-payment-attempt';
  * </remarks>
  */
 export type AdvanceAttemptState = 'SENT' | 'UNCERTAIN' | 'REFUSED';
-export interface AdvanceAttempt { key: string; digest: string; state: AdvanceAttemptState; at: number }
+/** `sentAt`: ilk gönderim anı (kullanıcıya gösterilir). `at`: son gönderim ya da yanıt anı (liste tazeliği bununla ölçülür). */
+export interface AdvanceAttempt { key: string; digest: string; state: AdvanceAttemptState; sentAt: number; at: number }
+/** Sunucu işlemi en çok birkaç saniye sürer (Prisma varsayılanı: 2 sn bekleme + 5 sn işlem); bir dakika bol paydır. */
+export const ADVANCE_SETTLE_MS = 60_000;
 
 const PREFIX = 'hy.advanceMovement.v1.';
 const memory = new Map<string, string>(); // sekme kaydına yazılamazsa yedek (sayfa yenilenince kaybolur)
 const inFlight = new Map<string, string>(); // kapsam → yanıtı beklenen anahtar; bileşen sökülse de sürer
+const refusals = new Map<string, string>(); // kapsam → son ret metni; yalnız bellekte, form sökülse de kaybolmaz
 const listeners = new Set<() => void>();
 const storage = (): Storage | null => { try { return typeof window === 'undefined' ? null : window.sessionStorage; } catch { return null; } };
 const digestOf = (key: string, body: string) => sha256Hex(JSON.stringify(['advance-movement', key, body]));
@@ -40,7 +45,7 @@ function raw(scope: string): string {
 function isAttempt(value: unknown): value is AdvanceAttempt {
   const row = value as AdvanceAttempt | null;
   return !!row && typeof row.key === 'string' && row.key !== '' && typeof row.digest === 'string'
-    && ['SENT', 'UNCERTAIN', 'REFUSED'].includes(row.state) && Number.isFinite(row.at);
+    && ['SENT', 'UNCERTAIN', 'REFUSED'].includes(row.state) && Number.isFinite(row.at) && Number.isFinite(row.sentAt);
 }
 
 export function readAdvanceAttempts(scope: string | null): AdvanceAttempt[] {
@@ -68,14 +73,17 @@ export function beginAdvanceAttempt(scope: string, body: string, createKey: () =
   const known = rows.find((row) => digestOf(row.key, body) === row.digest);
   const key = known?.key ?? createKey();
   const resend = !!known && known.state !== 'REFUSED';
+  const at = Date.now();
   inFlight.set(scope, key);
-  save(scope, [...rows.filter((row) => row !== known), { key, digest: digestOf(key, body), state: resend ? 'UNCERTAIN' : 'SENT', at: Date.now() }]);
+  refusals.delete(scope);
+  save(scope, [...rows.filter((row) => row !== known), { key, digest: digestOf(key, body), state: resend ? 'UNCERTAIN' : 'SENT', sentAt: resend ? known!.sentAt : at, at }]);
   return { key, resend };
 }
 
-/** Yanıt geldi: `null` başarı (deneme silinir), öteki değerler denemenin yeni durumu. */
-export function finishAdvanceAttempt(scope: string, key: string, state: AdvanceAttemptState | null) {
+/** Yanıt geldi: `null` başarı (deneme silinir), öteki değerler denemenin yeni durumu. `refusal`: sunucunun ret metni. */
+export function finishAdvanceAttempt(scope: string, key: string, state: AdvanceAttemptState | null, refusal?: string) {
   if (inFlight.get(scope) === key) inFlight.delete(scope);
+  if (refusal) refusals.set(scope, refusal);
   save(scope, readAdvanceAttempts(scope).flatMap((row) => (row.key !== key ? [row] : state ? [{ ...row, state, at: Date.now() }] : [])));
 }
 
@@ -84,14 +92,19 @@ export function dismissAdvanceAttempts(scope: string) {
   if (!inFlight.has(scope)) save(scope, []);
 }
 
+export const advanceRefusal = (scope: string | null) => (scope ? refusals.get(scope) ?? null : null);
+export function clearAdvanceRefusal(scope: string | null) {
+  if (scope && refusals.delete(scope)) listeners.forEach((listener) => listener());
+}
+
 export function subscribeAdvanceAttempts(listener: () => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
 
-/** `useSyncExternalStore` için değişmez metin: kayıt + yanıtı beklenen anahtar + kalıcılık. */
+/** `useSyncExternalStore` için değişmez metin: kayıt + yanıtı beklenen anahtar + kalıcılık + ret metni. */
 export function advanceAttemptSnapshot(scope: string | null): string {
-  return scope ? `${inFlight.get(scope) ?? ''}|${memory.has(scope) ? 'bellek' : 'sekme'}|${raw(scope)}` : '';
+  return scope ? `${inFlight.get(scope) ?? ''}|${memory.has(scope) ? 'bellek' : 'sekme'}|${raw(scope)}|${refusals.get(scope) ?? ''}` : '';
 }
 export const advanceAttemptInFlight = (scope: string | null) => (scope ? inFlight.get(scope) ?? null : null);
 export const advanceAttemptPersisted = (scope: string | null) => !scope || !memory.has(scope);

@@ -1,11 +1,11 @@
 'use client';
 
-import { useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, Spinner } from '@hukuk/ui';
 import {
-  advanceAttemptInFlight, advanceAttemptPersisted, advanceAttemptScope, advanceAttemptSnapshot, beginAdvanceAttempt,
-  dismissAdvanceAttempts, finishAdvanceAttempt, readAdvanceAttempts, subscribeAdvanceAttempts,
+  ADVANCE_SETTLE_MS, advanceAttemptInFlight, advanceAttemptPersisted, advanceAttemptScope, advanceAttemptSnapshot, advanceRefusal,
+  beginAdvanceAttempt, clearAdvanceRefusal, dismissAdvanceAttempts, finishAdvanceAttempt, readAdvanceAttempts, subscribeAdvanceAttempts,
 } from '@/lib/advance-movement-attempt';
 import { useAuth } from '@/lib/auth-context';
 import { classifyExpensePaymentFailure } from '@/lib/expense-payment-attempt';
@@ -16,6 +16,8 @@ import { AccountingTable } from './AccountingTable';
 import { actionRefusalText, readRefusalText } from './read-refusal';
 
 const KIND_LABELS: Record<AdvanceMovementKind, string> = { credit: 'Avans', debit: 'Borç', 'expense-actual': 'Gerçekleşen masraf' };
+/** Uyarıdaki gönderim ile listedeki satır eşleştirilebilsin diye ikisi de aynı biçimde (tarih + saat) yazılır. */
+const dateTime = (value: string | number) => new Date(value).toLocaleString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 const field = 'w-full border rounded px-3 py-2 text-sm';
 /** Türkçe / düz ondalık, en çok iki hane; binlik ayraç yorumlanmaz (yanlış tutar yazılmasın). */
 const AMOUNT = /^\d{1,13}([.,]\d{1,2})?$/;
@@ -52,38 +54,46 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
   const fixedCurrency = account?.exists ? account.currency : caseCurrency === 'TRY' ? 'TRY' : null;
   const nameOf = (id: string | null) => data?.clients.find((c) => c.id === id)?.name ?? 'Bilinmeyen müvekkil';
 
-  // "Kontrol ettim" yalnız belirsizlikten SONRA başarıyla okunmuş listeyle söylenebilir.
-  const listChecked = !inFlight && query.isSuccess && !query.isFetching && uncertain.every((row) => query.dataUpdatedAt >= row.at);
+  // "Kontrol ettim" yalnız belirsiz yazım sunucuda bitmiş olacak kadar SONRA başarıyla okunmuş listeyle söylenebilir.
+  const settledAt = uncertain.length ? Math.max(...uncertain.map((row) => row.at)) + ADVANCE_SETTLE_MS : 0;
+  const listChecked = !inFlight && query.isSuccess && !query.isFetching && query.dataUpdatedAt >= settledAt;
   const refresh = () => {
     void cache.invalidateQueries({ queryKey: ['case-advance-ownership', caseId] });
     void cache.invalidateQueries({ queryKey: ['client-accounting-balance', caseId] });
   };
-  const done = (text: string) => {
-    setWriting(false);
-    setAssigning(null);
-    setNotice(text);
-    refresh();
-  };
+  useEffect(() => {
+    const wait = settledAt - Date.now();
+    if (wait <= 0) return; // süre dolmuşsa ilk okuma ya da "Listeyi yenile" yeter
+    const timer = setTimeout(() => { void cache.invalidateQueries({ queryKey: ['case-advance-ownership', caseId] }); }, wait);
+    return () => clearTimeout(timer);
+  }, [settledAt, cache, caseId]);
+  const refusal = advanceRefusal(scope);
+  const done = (text: string) => { setNotice(text); refresh(); };
   return (
     <Card className="p-4">
       <section aria-label="Masraf avansı hareketleri">
         <div className="flex items-center justify-between mb-3">
           <h2 className="font-medium text-gray-900">Masraf Avansı Hareketleri</h2>
-          {data?.canWrite && <Button size="sm" disabled={!account || !scope || !!inFlight} onClick={() => { setNotice(''); setWriting((open) => !open); }}>Hareket Ekle</Button>}
+          {data?.canWrite && <Button size="sm" disabled={!account || !scope || !!inFlight} onClick={() => { setNotice(''); clearAdvanceRefusal(scope); setWriting((open) => !open); }}>Hareket Ekle</Button>}
         </div>
         {notice && <p role="status" className="mb-2 text-sm text-emerald-700">{notice}</p>}
+        {refusal && <p role="alert" className="mb-2 text-sm text-red-600">{refusal}</p>}
+        {(inFlight || uncertain.length > 0) && !advanceAttemptPersisted(scope) && <p role="alert" className="mb-2 text-sm text-amber-800">Gönderim bilgisi tarayıcıda saklanamadı; sonucu görmeden sayfayı yenilemeyin.</p>}
         {uncertain.length > 0 && (
           <div role="alert" className="mb-2 text-sm text-amber-800">
             <p>
-              Sonuç doğrulanamadı; hareket kaydedilmiş olabilir (gönderim: {uncertain.map((row) => new Date(row.at).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })).join(', ')}).
+              Sonuç doğrulanamadı; hareket kaydedilmiş olabilir (gönderim: {uncertain.map((row) => dateTime(row.sentAt)).join('; ')}).
               Aynı bilgilerle yeniden Kaydet güvenlidir, ikinci kayıt oluşturmaz.
             </p>
-            <p>Listeyi kontrol edin; hareketi görüyorsanız yeniden girmeyin. “Listeyi kontrol ettim” dedikten sonra aynı bilgilerle Kaydet yeni bir hareket yazar.</p>
-            {!advanceAttemptPersisted(scope) && <p>Bu bilgi tarayıcıda saklanamadı; kontrol etmeden sayfayı yenilemeyin.</p>}
+            <p>
+              Hareket listede yoksa işlem hâlâ sürüyor olabilir; liste son denemeden bir dakika sonra kendiliğinden yenilenir ve onay o zaman açılır.
+              Hareketi görüyorsanız yeniden girmeyin. “Listeyi kontrol ettim” dedikten sonra aynı bilgilerle Kaydet yeni bir hareket yazar.
+              Bu uyarı yalnız bu sekmede görünür.
+            </p>
             {query.isError && <p>Liste okunamadı; kontrol için listeyi yenileyin.</p>}
             <button type="button" className="mr-3 underline disabled:opacity-50" disabled={!!inFlight || query.isFetching} onClick={refresh}>Listeyi yenile</button>
             <button type="button" className="underline disabled:opacity-50" disabled={!listChecked}
-              onClick={() => { dismissAdvanceAttempts(scope!); setWriting(false); }}>Listeyi kontrol ettim</button>
+              onClick={() => { dismissAdvanceAttempts(scope!); clearAdvanceRefusal(scope); setWriting(false); }}>Listeyi kontrol ettim</button>
           </div>
         )}
         {query.isLoading && <Spinner className="w-5 h-5" />}
@@ -92,15 +102,15 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
         {data?.canWrite && !account && accountFailed && <p role="note" className="mb-2 text-sm text-gray-600">Avans hesabının para birimi okunamadığı için hareket eklenemiyor. Sayfayı yenileyin.</p>}
         {/* key: hesabın para birimi form açıkken belirlenirse yazılmış tutar başka para birimine taşınmaz, form baştan açılır. */}
         {data?.canWrite && writing && account && scope && <MovementForm key={fixedCurrency ?? 'secim'} caseId={caseId} fixedCurrency={fixedCurrency} caseCurrency={caseCurrency} data={data} scope={scope} busy={!!inFlight}
-          onCancel={() => setWriting(false)} onUncertain={refresh}
-          onDone={(resend) => done(resend ? 'Hareket kaydedildi. Bu, sonucu belirsiz kalan gönderiminizin tekrarıdır; ikinci hareket oluşmadı.' : 'Hareket kaydedildi.')} />}
+          onCancel={() => { clearAdvanceRefusal(scope); setWriting(false); }} onUncertain={refresh}
+          onDone={(resend) => { setWriting(false); done(resend ? 'Hareket kaydedildi. Bu, sonucu belirsiz kalan gönderiminizin tekrarıdır; ikinci hareket oluşmadı.' : 'Hareket kaydedildi.'); }} />}
         {data && (data.rows.length === 0 ? <p className="text-sm text-gray-500 py-4 text-center">Avans hareketi yok.</p> : (
           <div className="overflow-auto border rounded-lg">
             <AccountingTable head={<><th>Tarih</th><th>Tür</th><th className="text-right">Tutar</th><th>Açıklama</th><th>Müvekkil</th><th /></>}>
               {data.rows.map((row) => (
                 <MovementRow key={row.id} row={row} canWrite={data.canWrite} nameOf={nameOf} open={assigning === row.id} onOpen={() => { setNotice(''); setAssigning(row.id); }}>
                   <OwnerForm caseId={caseId} row={row} data={data} onCancel={() => setAssigning(null)}
-                    onDone={() => done('Müvekkil kaydedildi. Bu hareketi kapsayan eski ekstreler kendiliğinden değişmez.')} />
+                    onDone={() => { setAssigning(null); done('Müvekkil kaydedildi. Bu hareketi kapsayan eski ekstreler kendiliğinden değişmez.'); }} />
                 </MovementRow>
               ))}
             </AccountingTable>
@@ -118,7 +128,7 @@ function MovementRow({ row, canWrite, nameOf, open, onOpen, children }: {
   return (
     <>
       <tr>
-        <td className="whitespace-nowrap">{new Date(row.createdAt).toLocaleDateString('tr-TR')}</td>
+        <td className="whitespace-nowrap">{dateTime(row.createdAt)}</td>
         <td>{movementLabel(row)}</td>
         <td className="text-right">{formatMoneyString(row.amount, row.currency)}</td>
         <td className="text-gray-600">{row.description ?? '—'}</td>
@@ -170,6 +180,7 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (advanceAttemptInFlight(scope)) return;
+    clearAdvanceRefusal(scope); // önceki denemenin ret metni yeni denemeyle karışmasın
     if (!AMOUNT.test(amount.trim()) || Number(amount.trim().replace(',', '.')) <= 0) return setError('Geçerli bir tutar girin (örnek: 1250,50).');
     if (data.selectionRequired && !clientId) return setError('Bu dosyada birden çok müvekkil var; hareketin müvekkilini seçin.');
     if (!currency) return setError('Avans hesabının para birimini seçin.');
@@ -186,9 +197,9 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
     } catch (e) {
       // Sunucu kesin ret vermediyse kayıt yazılmış olabilir, "yapılmadı" denmez. Yinelemenin reddi ilk gönderimi açıklamaz.
       const failure = classifyExpensePaymentFailure(e, attempt.resend);
-      finishAdvanceAttempt(scope, attempt.key, failure === 'REJECTED' ? 'REFUSED' : 'UNCERTAIN');
+      finishAdvanceAttempt(scope, attempt.key, failure === 'REJECTED' ? 'REFUSED' : 'UNCERTAIN',
+        failure === 'UNKNOWN' ? undefined : actionRefusalText(e, 'Hareket kaydedilemedi.'));
       if (failure !== 'REJECTED') onUncertain();
-      if (failure !== 'UNKNOWN') setError(actionRefusalText(e, 'Hareket kaydedilemedi.'));
     }
   }
 
