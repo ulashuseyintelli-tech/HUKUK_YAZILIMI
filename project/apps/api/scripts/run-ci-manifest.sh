@@ -16,8 +16,8 @@ set -euo pipefail
 # Korunan guard'lar (GH-03 ile ayni):
 #   - her spec icin `test -f` varlik kontrolu   -> silinen/tasinan spec = CI RED
 #   - acik dosya listesi, regex YOK             -> desen daralmasi spec dusuremez
-#   - --runInBand                               -> olculdu: bu spec sayilarinda
-#                                                  worker-pool'dan HIZLI
+#   - --runInBand                               -> db/* listeleri TEK veritabanini paylasir;
+#                                                  daima sirali. pure/*: asagidaki WORKERS
 #   - --passWithNoTests YOK                     -> sessiz gecis imkansiz
 #   - bos veya eksik manifest = FAIL            -> guard'in kendisi false-green
 #                                                  uretemez
@@ -73,4 +73,13 @@ fi
 # 2026-12-23 (bellek siniri): --runInBand butun listeyi TEK surecte kosar ve her spec'in modul kaydi heap'te birikir.
 # db/core-lifecycle Node 20'nin ~2 GB varsayilaninda "heap out of memory" ile durdu (main CI 51313459325, 1972 MB;
 # dusen test yoktu). Sinir burada yukseltilir; spec listesi, sira ve secim degismez.
-exec node --max-old-space-size="${CI_MANIFEST_MAX_OLD_SPACE_MB:-6144}" "$RUNNER" "$NAME" --ci --forceExit --runInBand --runTestsByPath
+#
+# 2026-12-25 (sure siniri): --runInBand'in "olculdu, daha hizli" gerekcesi kucuk listeler icindi. 4 islemcide 3 isci
+# pure/* listelerini yariya yakin sureye indirir; pure spec'leri ortak durum tutmaz. pure/architecture-guards sirali
+# kalir (perf olcen spec'ler). Secim kurali run-ci-manifest.cjs icinde de zorunlu tutulur; ayrisirsa FAIL.
+WORKERS="--runInBand"
+case "$NAME" in
+  pure/architecture-guards) ;;
+  pure/*) WORKERS="--maxWorkers=3" ;;
+esac
+exec node --max-old-space-size="${CI_MANIFEST_MAX_OLD_SPACE_MB:-6144}" "$RUNNER" "$NAME" --ci --forceExit "$WORKERS" --runTestsByPath
