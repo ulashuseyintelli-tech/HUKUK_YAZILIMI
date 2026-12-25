@@ -52,7 +52,11 @@ function totalsOf(rows: ReadonlyArray<{ type: string; amount: unknown; currency:
  * Bağ işareti olmayan eski kayıtta aynı alacak hem Due hem kalem olarak durabilir. Toplamlar tutuyorsa Due satırları tek
  * başına yazılır; tutmuyorsa hangisinin doğru olduğu bilinemez ve çıktı durur (borç ne eksik ne iki kez yazılır).
  *
- * <remarks>Çağrıldığı yerler: UyapCaseMapperService.mapCaseToTakipTalebi().</remarks>
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - UyapExportService.validateCaseForExport() → ön doğrulama (dosya numaralı ileti)
+ * - UyapCaseMapperService.readExportableCase() → XML satırları
+ * </remarks>
  */
 export function exportedClaimRows<T extends Due>(view: DueCanonicalView<T>, claimItems: readonly ClaimItem[]): ExportedClaimRow[] {
   const items = claimItems.filter((item) => isTemplateEligibleClaimItem(item));

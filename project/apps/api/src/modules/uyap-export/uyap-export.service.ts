@@ -1,11 +1,12 @@
-import { Injectable, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
+import { Injectable, BadRequestException, HttpException, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { UyapXmlBuilderService } from './uyap-xml-builder.service';
 import { UyapCaseMapperService } from './uyap-case-mapper.service';
 import { UyapDocumentService } from './uyap-document.service';
-import { isTemplateEligibleClaimItem } from '../template-engine/template-case-classification';
+import { overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import { exportedClaimRows } from './uyap-export-claim-rows';
 import { ExportResultDto } from './dto/uyap-export.dto';
 
 /** Gerçek kişinin ad VE soyadı ayrı alanlarda (boşluk dışı) kayıtlı mı. Tam ad (`name`) yerine GEÇMEZ. */
@@ -116,6 +117,8 @@ export class UyapExportService {
     batchName?: string,
     includeDocuments = false,
     actorUserId?: string,
+    /** İndirme (K-3): bir dosya bile geçmezse hiçbiri verilmez; XML de kimlik erişim izi de oluşmaz. */
+    allOrNothing = false,
   ): Promise<ExportResultDto> {
     // K-EK-09: dosya kimlikleri GÖVDEDEN gelir ve güvenilmezdir. Biri bile aktörün kapsamında değilse (ya da yoksa) bütün istek
     // aynı 404'ü alır; kaç dosyanın gizli olduğu söylenmez, XML üretilmez. Bayrak kapalı → ek sorgu yok, bugünkü 400 sürer.
@@ -157,7 +160,7 @@ export class UyapExportService {
       }
     }
 
-    if (validCaseIds.length === 0) {
+    if (validCaseIds.length === 0 || (allOrNothing && errors.length > 0)) {
       return {
         success: false,
         fileName: '',
@@ -219,7 +222,7 @@ export class UyapExportService {
           include: { debtor: true },
         },
         dues: true,
-        claimItems: { select: { status: true, isVirtual: true } },
+        claimItems: true,
       },
     });
 
@@ -263,8 +266,15 @@ export class UyapExportService {
     }
 
     // Alacak kalemi kontrolü
-    if (!caseData.dues?.length && !caseData.claimItems?.some(isTemplateEligibleClaimItem)) {
-      warnings.push('Dosyada alacak kalemi tanımlı değil');
+    try {
+      const claimItems = caseData.claimItems ?? [];
+      if (exportedClaimRows(overlayDuesWithCanonicalItems(caseData.dues ?? [], claimItems, { caseId }), claimItems).length === 0) {
+        warnings.push('Dosyada alacak kalemi tanımlı değil');
+      }
+    } catch (error) {
+      // Alacak satırları yazılamayan dosya: neden, dosya numarasıyla birlikte öteki doğrulama hataları gibi bildirilir
+      if (!(error instanceof HttpException)) throw error;
+      errors.push(error.message);
     }
 
     // UYAP birim kodu kontrolü

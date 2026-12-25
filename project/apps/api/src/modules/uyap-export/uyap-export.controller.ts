@@ -115,6 +115,7 @@ export class UyapExportController {
       dto.batchName,
       dto.includeDocuments,
       user.id,
+      true,
     );
 
     // K-3 (owner 22.11.2026): indirme yolunda seçilen dosyalardan biri bile doğrulamadan geçmezse HİÇBİR dosya
