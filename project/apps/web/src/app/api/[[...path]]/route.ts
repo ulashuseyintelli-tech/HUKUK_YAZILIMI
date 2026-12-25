@@ -12,7 +12,7 @@ import type { NextRequest } from "next/server";
  * Ayar yokken kullanılan varsayılan `next.config.js` içindedir (çalışma anında yüklenir, derleme çıktısına girmez).
  * Dış erişimde kenar katmanı `/api`'yi doğrudan API'ye yollar; bu yol kenarsız erişim içindir (ör. localhost).
  *
- * Gövdeler iki yönde akıtılır, zaman sınırı konmaz: davranış API'ye doğrudan bağlanmakla aynıdır.
+ * Gövdeler iki yönde akıtılır; zaman sınırı konmaz, yanıt sıkıştırılmaz (API'ye doğrudan bağlanmakta olduğu gibi).
  */
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,13 +22,18 @@ const CONNECTION_HEADERS = new Set([
   "connection", "expect", "host", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
 ]);
 
-/** `agent: false`: her istek yeni bağlantı açar; API'nin o an kapattığı boş bağlantıya yazma isteği düşüp sonucu belirsiz kalmaz. */
+/**
+ * `agent: false`: her istek yeni bağlantı açar; API'nin o an kapattığı boş bağlantıya yazma isteği düşüp sonucu belirsiz kalmaz.
+ * `connection: keep-alive` yine de gönderilir: yoksa API, gövdeyi okumadan verdiği yanıttan (401 / 403) sonra soketi hemen
+ * kapatır, süren yükleme hata verir ve gerçek yanıt kaybolur. Bağlantı, yanıt ve gövde bitince burada kapanır.
+ */
 function openUpstream(request: NextRequest): Promise<IncomingMessage> {
   const url = new URL(`${process.env.API_INTERNAL_URL}${request.nextUrl.pathname}${request.nextUrl.search}`);
   const headers: Record<string, string> = {};
   request.headers.forEach((value, name) => {
     if (!CONNECTION_HEADERS.has(name)) headers[name] = value;
   });
+  headers.connection = "keep-alive";
   headers["x-forwarded-host"] = request.headers.get("host") ?? "";
   const hasBody = request.headers.has("transfer-encoding") || Number(request.headers.get("content-length")) > 0;
 

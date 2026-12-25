@@ -81,7 +81,7 @@ describe("/api yolu — istek iç API'ye aynen taşınır", () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ method: "POST", url: "/api/cases/a%2Fb?x=1&x=2&y=%C3%B6+z", body: '{"ad":"ğ"}' });
     expect(seen[0].headers).toMatchObject({
-      authorization: "Bearer sentetik", "idempotency-key": "k1", host: base.slice(7), "x-forwarded-host": "localhost:3002",
+      authorization: "Bearer sentetik", "idempotency-key": "k1", host: base.slice(7), connection: "keep-alive", "x-forwarded-host": "localhost:3002",
     });
     expect(seen[0].headers.upgrade).toBeUndefined();
   });
@@ -109,6 +109,28 @@ describe("/api yolu — istek iç API'ye aynen taşınır", () => {
     const { message } = await response.json();
     expect(message).toMatch(/yanıt alınamadı/);
     expect(message).not.toMatch(/127\.0\.0\.1|ECONN|yapılmadı/i);
+  });
+
+  // Oturum / yetki denetimi yükleme gövdesinden ÖNCE yanıt verir; kullanıcı 502 değil gerçek nedeni görmelidir.
+  it.each([401, 403])("API gövdeyi okumadan %i dönerse büyük yüklemede de o yanıt iletilir", async (status) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    server.removeAllListeners("request");
+    let connections = 0;
+    server.on("connection", () => { connections += 1; });
+    server.on("request", (_req, res) => {
+      res.writeHead(status, { "content-type": "application/json" }).end('{"message":"gerçek neden"}');
+    });
+    const results: string[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      const body = new Uint8Array(8 << 20);
+      const response = await route.POST(new NextRequest("http://localhost:3002/api/yukle", {
+        method: "POST", body, headers: { "content-type": "multipart/form-data; boundary=x", "content-length": String(body.length) },
+      }));
+      results.push(`${response.status} ${(await response.json()).message}`);
+    }
+    expect(results).toEqual(Array(20).fill(`${status} gerçek neden`));
+    // Her istek yeni bağlantı açar: API'nin o an kapattığı boş bağlantıya yazma isteği düşmez.
+    expect(connections).toBe(20);
   });
 
   it("API'nin kullandığı bütün yöntemler taşınır", () => {
