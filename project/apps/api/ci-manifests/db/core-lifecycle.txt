@@ -508,6 +508,8 @@ src/modules/tebligat/__tests__/tebligat-case-view-scope.http.db-gated.integratio
 src/modules/tebligat/__tests__/tebligat-case-write-scope.http.db-gated.integration.spec.ts
 # FINAL R04 ADR-3: kayitli "TK 21/2 uygulanamaz" karari varken rejim ve tarih yazilmaz, sonuc incelemeye duser - disposable PostgreSQL.
 src/modules/tebligat/__tests__/tk21-2-decision-r04.db-gated.integration.spec.ts
+# FINAL R04 ADR-3: borclu durum satir kilidi, ayni dosyaya yazan oteki yollarla (posta sonucu, elle durum, UYAP sorgusu, adres, gorev, dosya) es zamanli kilitlenmez - gercek HTTP + disposable PostgreSQL.
+src/modules/tebligat/__tests__/service-status-lock-r04.http.db-gated.integration.spec.ts
 # F02 P3 Bulgu 3 (09.11.2026): web'in kullandigi dosyaya bagli borclu okumalari (liste / detay / tebligat gecmisi / aktif surec ozeti, 4 GET) - gercek HTTP + disposable PostgreSQL.
 src/modules/debtor/__tests__/debtor-case-view-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S8 / S9 (owner 09.11.2026): alternatif belge yolu (related-lawsuits karsiliksiz cek, 3 GET) + ihtiyati haciz okumalari (3 GET) - gercek HTTP + disposable PostgreSQL.
