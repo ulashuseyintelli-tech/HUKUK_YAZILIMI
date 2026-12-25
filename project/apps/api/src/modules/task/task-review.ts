@@ -36,6 +36,8 @@ export const TASK_REVIEW_EVENT = {
   APPROVED: "REVIEW_APPROVED",
   REJECTED: "REVIEW_REJECTED",
   REVISION_REQUESTED: "REVIEW_REVISION_REQUESTED",
+  /** Sistem: iki iş günüdür bakılmayan kontrol (owner kararı 1-A). `toValue` = uyarılan bekleyişin `reviewSubmittedAt` anı. */
+  OVERDUE_ALERT: "REVIEW_OVERDUE_ALERT",
 } as const;
 export type TaskReviewEventType = (typeof TASK_REVIEW_EVENT)[keyof typeof TASK_REVIEW_EVENT];
 

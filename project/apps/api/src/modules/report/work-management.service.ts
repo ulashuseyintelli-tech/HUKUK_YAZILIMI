@@ -6,6 +6,7 @@ import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { caseTaskEscalationStatus } from '../escalation/case-task-escalation-status';
 import { isAwaitingReview } from '../task/task-review';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 import { resolveWorkTaskScope } from './work-distribution';
@@ -101,7 +102,8 @@ export class WorkManagementService {
         || (b.waitingMs ?? -1) - (a.waitingMs ?? -1) || a.taskId.localeCompare(b.taskId));
       const byPool = [...pools.values()].sort((a, b) => a.displayName.localeCompare(b.displayName, 'tr') || a.poolId.localeCompare(b.poolId));
       return {
-        data: { byPool: canReadPools ? byPool : null, withoutApprover, openTasks: rows.length, unassignedTasks, overdueTasks, awaitingReview, byPerson, tasks },
+        data: { byPool: canReadPools ? byPool : null, withoutApprover, openTasks: rows.length, unassignedTasks, overdueTasks, awaitingReview, byPerson, tasks,
+          ...(role === 'ADMIN' ? { escalationEngine: caseTaskEscalationStatus() } : {}) },
         meta: { asOf: asOf.toISOString(), taskScope: taskScope ? 'VISIBLE' : 'OFFICE' },
       };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });

@@ -73,7 +73,7 @@ describe('KI-062 bulk-email actual consumer outcomes', () => {
     vi.mocked(api.post).mockResolvedValueOnce({ data: { ...mixed, details: { ...mixed.details, rejectedInactive: 1 } } } as any);
     open(); fireEvent.click(fill());
     expect((await screen.findByRole('alert')).textContent)
-      .toMatch(/Sunucu kabulü: 1\. Başarısız\/belirsiz sonuç: 1\. 1 alıcıya, müvekkil pasif olduğu için gönderilmedi; göndermek için önce müvekkili etkinleştirin\./);
+      .toMatch(/Sunucu kabulü: 1\. Başarısız\/belirsiz sonuç: 1\. 1 alıcıya, müvekkil pasif olduğu için gönderilmedi; göndermek için önce müvekkili etkinleştirin\. Etkinleştirme şu anda uygulama ekranlarından yapılamıyor\./);
     expectRequest();
   });
   it('K-EK-23: gönderim kapalıyken sonuç "alınamadı" denmez; sunucunun açıklaması görünür', async () => {

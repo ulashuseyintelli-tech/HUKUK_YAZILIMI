@@ -33,6 +33,7 @@ import {
 } from "./portal-office-scope";
 import { clearPasswordChangeAttempts, takePasswordChangeAttempt } from "./portal-password-change-limit";
 import { ACTIVE_TENANT_LIFECYCLE, isLoginableLifecycle } from "../tenant/tenant-lifecycle";
+import { CLIENT_REACTIVATION_UNAVAILABLE } from "../client-notification/inactive-client";
 
 /**
  * D5-DIAG-R01 — hesap açma / yeniden açma transaction'ı. Adres kilidinden sonraki çakışma ölçümü, kilidi bekleyen isteğin
@@ -436,7 +437,7 @@ export class PortalService {
     assertPortalPasswordPolicy(password);
 
     if (!client.isActive) {
-      throw new ConflictException("Pasif müvekkile portal erişimi açılamaz; önce müvekkili etkinleştirin");
+      throw new ConflictException(`Pasif müvekkile portal erişimi açılamaz; önce müvekkili etkinleştirin. ${CLIENT_REACTIVATION_UNAVAILABLE}`);
     }
 
     // RFA-013: email collision guard — GLOBAL (login email-global çalışıyor; iki aktif kullanıcı
@@ -478,7 +479,7 @@ export class PortalService {
         const before = await lockClientPortalState(tx, tenantId, clientId);
         await this.assertPortalAccountScope(tx, actor?.userId, tenantId, clientId); // Y-18: kilit altında, ilk yazmadan ÖNCE
         if (!before.isActive) {
-          throw new ConflictException("Pasif müvekkile portal erişimi açılamaz; önce müvekkili etkinleştirin");
+          throw new ConflictException(`Pasif müvekkile portal erişimi açılamaz; önce müvekkili etkinleştirin. ${CLIENT_REACTIVATION_UNAVAILABLE}`);
         }
         await this.assertNoPortalEmailConflictInTx(tx, email, clientId);
         // CLIENT-P2-U02: reaktivasyon öncesi (disable-öncesi) JWT'ler yeniden canlanmasın —
@@ -521,7 +522,7 @@ export class PortalService {
       const before = await lockClientPortalState(tx, tenantId, clientId);
       await this.assertPortalAccountScope(tx, actor?.userId, tenantId, clientId); // Y-18: kilit altında, ilk yazmadan ÖNCE
       if (!before.isActive) {
-        throw new ConflictException("Pasif müvekkile portal erişimi açılamaz; önce müvekkili etkinleştirin");
+        throw new ConflictException(`Pasif müvekkile portal erişimi açılamaz; önce müvekkili etkinleştirin. ${CLIENT_REACTIVATION_UNAVAILABLE}`);
       }
       await this.assertNoPortalEmailConflictInTx(tx, email, clientId);
       const portalUser = await tx.clientPortalUser.create({

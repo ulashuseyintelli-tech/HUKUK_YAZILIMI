@@ -143,6 +143,8 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
    * iptal edilmiş sürümde hesaplanmaz (`null`).
    */
   readonly sourceStatus: OfficeDisclosureSourceStatus | null;
+  /** Müvekkil pasif olduğu için bu açık sürüm gönderilemez / yayımlanamaz. Yalnız doğruyken bulunur. */
+  readonly clientInactive?: true;
   /** F09 K1 — kapatılacak bir gönderim yoksa (hiç gönderilmemiş, yayımlanmış, iptal edilmiş) `null`. */
   readonly sendClosure: OfficeDisclosureSendClosure | null;
   /**

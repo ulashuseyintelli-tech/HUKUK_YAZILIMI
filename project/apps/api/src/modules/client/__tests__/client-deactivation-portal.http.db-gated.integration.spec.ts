@@ -229,7 +229,7 @@ dbDescribe('4a Client deactivation / portal revocation — real HTTP, JWT and Po
     const spy = jest.spyOn(portalState, 'disableClientPortalAccessInTx').mockImplementation(async (...args) => { await original(...args); const rows = await args[0].$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`; entered(rows[0].pid); await held; });
     const first = core.remove(clientId, tenant, { userId: partner }); first.catch(() => undefined);
     let second: Promise<unknown> | undefined;
-    try { const pid = await deadline(locked); second = portal.createPortalUser(clientId, email, PASSWORD, tenant, { userId: partner }); second.catch(() => undefined); await waitForBlock(pid); release(); await first; await expect(second).rejects.toThrow('Pasif müvekkile portal erişimi açılamaz'); }
+    try { const pid = await deadline(locked); second = portal.createPortalUser(clientId, email, PASSWORD, tenant, { userId: partner }); second.catch(() => undefined); await waitForBlock(pid); release(); await first; await expect(second).rejects.toThrow('Pasif müvekkile portal erişimi açılamaz; önce müvekkili etkinleştirin. Etkinleştirme şu anda uygulama ekranlarından yapılamıyor.'); }
     finally { release(); await Promise.allSettled([first, ...(second ? [second] : [])]); spy.mockRestore(); }
     const state = await snapshot(); expect(state.client?.isActive).toBe(false); expect(state.client?.hasPortalAccess).toBe(false); expect(state.account?.isActive ?? false).toBe(false);
   });

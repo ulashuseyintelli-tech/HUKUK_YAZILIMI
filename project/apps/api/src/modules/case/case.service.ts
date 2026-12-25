@@ -209,6 +209,7 @@ import {
   type HistoricalImportMarker,
   type HistoricalImportSource,
 } from "./historical-import/case-historical-import";
+import { CLIENT_REACTIVATION_UNAVAILABLE } from "../client-notification/inactive-client";
 
 /** CaseService.create() seçenekleri. Boş → bugünkü yeni takip açılışı AYNEN. */
 export interface CaseCreateOptions {
@@ -972,7 +973,7 @@ export class CaseService {
     if (rows.some((row) => row.isActive === false)) {
       throw new ConflictException({
         code: "CASE_CLIENT_INACTIVE",
-        message: "Pasif müvekkille dosya açılamaz; önce müvekkili etkinleştirin.",
+        message: `Pasif müvekkille dosya açılamaz; önce müvekkili etkinleştirin. ${CLIENT_REACTIVATION_UNAVAILABLE}`,
       });
     }
   }
@@ -1197,7 +1198,7 @@ export class CaseService {
           if (body && typeof body === "object" && (body as { code?: unknown }).code === "DUPLICATE_IDENTITY_INACTIVE") {
             throw new ConflictException({
               ...body,
-              message: "Bu kimlik numarası pasif bir müvekkile ait; dosya açmak için önce müvekkili etkinleştirin.",
+              message: `Bu kimlik numarası pasif bir müvekkile ait; dosya açmak için önce müvekkili etkinleştirin. ${CLIENT_REACTIVATION_UNAVAILABLE}`,
             });
           }
           throw error;

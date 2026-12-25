@@ -11,6 +11,7 @@ import {
 } from '@/lib/api/client-financial-disclosure';
 import type { DisclosureCommandOutcome } from './disclosure-command-outcome';
 import { DisclosureCorrectionPanel } from './DisclosureCorrectionPanel';
+import { DISCLOSURE_CLIENT_INACTIVE_TEXT } from './disclosure-client-inactive';
 import { DisclosureCancelPanel } from './DisclosureCancelPanel';
 import { DisclosureSendClosurePanel } from './DisclosureSendClosurePanel';
 import { readDisclosureSendClosure } from './disclosure-send-closure';
@@ -271,6 +272,13 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
       {detail.isSuccess ? (
         <DisclosureSendClosurePanel key={`send-closure-${clientId}-${detail.data.versionId}`} clientId={clientId}
           versionId={detail.data.versionId} status={detail.data.status} closure={readDisclosureSendClosure(detail.data)} />
+      ) : null}
+
+      {detail.isSuccess && detail.data.clientInactive === true ? (
+        <p role="alert" data-testid="financial-disclosure-client-inactive"
+          className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+          {DISCLOSURE_CLIENT_INACTIVE_TEXT}
+        </p>
       ) : null}
 
       {detail.isSuccess ? <AmountsUnchangedNotice detail={detail.data} /> : null}

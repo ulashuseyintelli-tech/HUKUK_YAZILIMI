@@ -14,6 +14,7 @@
  *
  * Bu yardımcı kayıt YAZMAZ, e-posta GÖNDERMEZ ve yeniden deneme kuralı SEÇMEZ.
  */
+import { CLIENT_REACTIVATION_UNAVAILABLE } from '../client-notification/inactive-client';
 
 /** Dosya açılış yanıtının e-posta denemesi için beklediği en uzun süre (owner kararı 2026-10-01). */
 export const OPENING_EXPENSE_EMAIL_WAIT_MS = 10_000;
@@ -163,7 +164,7 @@ const FAILURES: Record<OpeningExpenseEmailReasonCode, Omit<OpeningExpenseEmailFa
     taskTitle: TITLE_NOT_SENT,
   },
   CLIENT_INACTIVE: {
-    message: `Müvekkil pasif; masraf e-postası gönderilmedi. Göndermek için önce müvekkili etkinleştirin. ${NOT_RESENT}`,
+    message: `Müvekkil pasif; masraf e-postası gönderilmedi. Göndermek için önce müvekkili etkinleştirin. ${CLIENT_REACTIVATION_UNAVAILABLE} ${NOT_RESENT}`,
     requiredInfo: ['Müvekkilin yeniden etkinleştirilmesi'],
     taskTitle: TITLE_NOT_SENT,
   },
