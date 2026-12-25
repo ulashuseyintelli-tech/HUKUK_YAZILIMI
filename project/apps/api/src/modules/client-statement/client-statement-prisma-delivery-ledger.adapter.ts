@@ -336,12 +336,13 @@ export class ClientStatementPrismaDeliveryLedgerAdapter implements ClientStateme
     const key = `client-notification-dispatch|${input.tenantId}|${input.dedupeKey}`;
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
     const statement = await tx.clientStatement.findFirst({ where: { id: input.statementId, tenantId: input.tenantId,
-      clientId: input.clientId, caseId: null, status: 'ACTIVE', client: { isActive: true } },
+      clientId: input.clientId, caseId: null, status: 'ACTIVE' },
       select: { periodStart: true, periodEnd: true } });
     if (!statement || identifyMonthlyStatementPeriod(statement.periodStart, statement.periodEnd)?.periodKey !== input.periodKey) {
       throw new ClientStatementDeliveryLedgerInvariantError('Aylık teslim belge kapsamı değişmiş');
     }
     // A refusal after reservation must still be stamped against the original recipient.
+    // Müvekkil bu arada pasifleşmiş olabilir: sonuç yine yazılır, yoksa rezervasyon kimsenin açamadığı PENDING'de kalır.
     if (!finishing) {
       const client = await tx.client.findFirst({ where: { id: input.clientId, tenantId: input.tenantId, isActive: true },
         select: { email: true, contacts: { select: { type: true, value: true, isPrimary: true } } } });

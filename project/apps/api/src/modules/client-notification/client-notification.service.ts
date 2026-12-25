@@ -13,7 +13,7 @@ import * as nodemailer from "nodemailer";
 import { isOutboundMessagingDisabled, missingEmailProviderSettings, OUTBOUND_DISABLED_REASON, OUTBOUND_MESSAGING_DISABLED } from '../notification/outbound-messaging-switch';
 import { EMAIL_TEMPORARILY_UNAVAILABLE, SMTP_TEMPORARILY_UNAVAILABLE_REASON, SmtpDelivery } from '../notification/smtp-delivery';
 import { clientEmailRecipient } from './client-email-recipient';
-import { CLIENT_INACTIVE, CLIENT_INACTIVE_REASON } from './inactive-client';
+import { assertClientStillActive, CLIENT_INACTIVE, CLIENT_INACTIVE_REASON, isClientInactiveError, PRE_SEND_CHECK_INCOMPLETE_REASON } from './inactive-client';
 import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-send-approval.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isClientObjectInScope } from '../client/client-object-scope';
@@ -776,6 +776,28 @@ export class ClientNotificationService {
     } as nodemailer.TransportOptions);
   }
 
+  /**
+   * Taşıyıcıdan hemen önceki son denetim: müvekkil hâlâ etkin mi, ekstre tesliminde rezervasyon hâlâ geçerli mi.
+   * Taşıyıcı çağrılmadığı için sonuç belirsiz değildir: yalnız hâlâ bekleyen satır nedeniyle kapatılır, başka bir sonuç ezilmez.
+   * Çağıranlar: sendEmail, sendSms.
+   */
+  private async assertBeforeCarrier(tenantId: string, clientId: string, notificationId: string, assertStatementDelivery?: StatementDeliveryGuard) {
+    let reason = PRE_SEND_CHECK_INCOMPLETE_REASON;
+    try {
+      await assertClientStillActive(this.prisma, tenantId, clientId);
+      if (assertStatementDelivery) {
+        reason = 'statement-delivery-pre-send-denied';
+        await this.prisma.$transaction(tx => assertStatementDelivery(tx, notificationId));
+      }
+    } catch (error) {
+      await this.prisma.clientNotification.updateMany({
+        where: { id: notificationId, tenantId, status: 'PENDING', sentAt: null },
+        data: { status: 'FAILED', errorMessage: isClientInactiveError(error) ? CLIENT_INACTIVE_REASON : reason },
+      }).catch(() => undefined);
+      throw error;
+    }
+  }
+
   /** Provider hatasını response, persistence veya log yüzeyine vermeden önce temizler. */
   private sanitizeProviderError(message?: string): string {
     const raw = (message || "Gönderim başarısız").toString();
@@ -871,7 +893,7 @@ export class ClientNotificationService {
         await this.expenseApproval!.begin(tenantId, userId, expenseContext, dto, recipientEmail);
       } catch (error) {
         // No provider call has started: this exact claim can safely be failed, never left uncertain.
-        await markClaimFailed('expense-approval-pre-send-denied');
+        await markClaimFailed(isClientInactiveError(error) ? CLIENT_INACTIVE_REASON : 'expense-approval-pre-send-denied');
         throw error;
       }
     }
@@ -916,10 +938,7 @@ export class ClientNotificationService {
         });
 
     // Recheck after asynchronous preparation. SMTP runs outside the transaction.
-    const assertStatementDelivery = dto.assertStatementDelivery;
-    if (assertStatementDelivery) {
-      await this.prisma.$transaction(tx => assertStatementDelivery(tx, notification.id));
-    }
+    await this.assertBeforeCarrier(tenantId, dto.clientId, notification.id, dto.assertStatementDelivery);
 
     // Provider gönderimi
     const fromName = smtpSettings.smtpFromName || "Hukuk Bürosu";
@@ -1271,6 +1290,8 @@ export class ClientNotificationService {
         sentById: userId,
       },
     });
+
+    await this.assertBeforeCarrier(tenantId, dto.clientId, notification.id);
 
     try {
       let result;

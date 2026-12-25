@@ -40,6 +40,15 @@ describe('Manual greeting UI consumes confirmed delivery results', () => {
     expect(mocked.post).toHaveBeenCalledWith('/greetings/send', { clientId: 'client', type: 'BIRTHDAY', channel: 'EMAIL', specialDayId: undefined });
   });
 
+  it('shows the server reason when the greeting was definitely not sent', async () => {
+    const error = 'Müvekkil pasif; ileti gönderilmedi.';
+    mocked.post.mockResolvedValue({ data: [{ channel: 'EMAIL', sent: false, success: false, status: 'FAILED', error }] });
+    render(<OfficeSettingsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Gönder' }));
+    await waitFor(() => expect(alert).toHaveBeenCalledWith(error));
+    expect(mocked.post).toHaveBeenCalledTimes(1);
+  });
+
   it('confirmed email result retains the success notification', async () => {
     mocked.post.mockResolvedValue({ data: [{ channel: 'EMAIL', sent: true, success: true, status: 'SENT' }] });
     render(<OfficeSettingsPage />);

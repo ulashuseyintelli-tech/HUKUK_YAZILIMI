@@ -42,6 +42,8 @@ export const OPENING_EXPENSE_EMAIL_REASON_CODES = [
   'OUTBOUND_DISABLED',
   // K-EK-21: sunucuya ulaşılamadı / zamanında yanıt yok, ileti VERİLMEDİ (kesin gönderilmedi; yeniden denenebilir).
   'DELIVERY_TEMPORARILY_UNAVAILABLE',
+  // Taşıyıcıdan hemen önceki denetim okuma hatasıyla bitmedi: taşıyıcı ÇAĞRILMADI (kesin gönderilmedi; yeniden denenebilir).
+  'PRE_SEND_CHECK_INCOMPLETE',
   'DELIVERY_REJECTED',
   'DELIVERY_UNCERTAIN',
   'DELIVERY_NOT_CONFIRMED',
@@ -62,6 +64,7 @@ export const EXPENSE_EMAIL_DISPATCH_FAILURE_REASONS = [
   'SMTP_NOT_CONFIGURED',
   'OUTBOUND_DISABLED',
   'DELIVERY_TEMPORARILY_UNAVAILABLE',
+  'PRE_SEND_CHECK_INCOMPLETE',
   'DELIVERY_REJECTED',
   'DELIVERY_UNCERTAIN',
 ] as const;
@@ -181,6 +184,11 @@ const FAILURES: Record<OpeningExpenseEmailReasonCode, Omit<OpeningExpenseEmailFa
   DELIVERY_TEMPORARILY_UNAVAILABLE: {
     message: `E-posta sunucusuna ulaşılamadı ya da sunucu zamanında yanıt vermedi; masraf e-postası gönderilmedi. Lütfen birkaç dakika sonra tekrar deneyin. ${NOT_RESENT}`,
     requiredInfo: ['Büro SMTP ayarlarının ve e-posta sunucusuna erişimin doğruluğu'],
+    taskTitle: TITLE_NOT_SENT,
+  },
+  PRE_SEND_CHECK_INCOMPLETE: {
+    message: `Gönderim öncesi son denetim tamamlanamadı; masraf e-postası gönderilmedi. Lütfen birkaç dakika sonra tekrar deneyin. ${NOT_RESENT}`,
+    requiredInfo: [],
     taskTitle: TITLE_NOT_SENT,
   },
   DELIVERY_REJECTED: {

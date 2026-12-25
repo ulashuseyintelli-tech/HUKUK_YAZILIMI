@@ -14,6 +14,7 @@ import { lockExpenseRequest } from '../expense-request/expense-request-lock';
 import { expenseReminderTurn } from '../expense-request/expense-reminder-limit';
 import { ClientSettlementReadService } from '../client-settlement/client-settlement-read.service';
 import { clientEmailRecipient } from './client-email-recipient';
+import { assertClientStillActive } from './inactive-client';
 
 export const EXPENSE_SEND_ACTION = 'EXPENSE_REQUEST_SEND';
 export const EXPENSE_SEND_VERSION = 'EXPENSE_SEND_V1';
@@ -484,6 +485,8 @@ export class ExpenseSendApprovalService {
       } else if ((await this.uncertainSends(tx, tenantId, context.expenseRequestId, row.id)).unresolved) {
         throw new ConflictException(PREVIOUS_SEND_UNCERTAIN);
       }
+      // Kilit beklenirken pasifleşmiş olabilir: onay yürütmeye alınmaz.
+      await assertClientStillActive(tx, tenantId, snap.request.clientId);
       const moved = await tx.officeApprovalRequest.updateMany({
         where: { id: row.id, status: 'APPROVED', executionStatus: { in: ['NOT_RUN', 'FAILED'] } },
         data: { executionStatus: 'RUNNING', runningStartedAt: new Date() },

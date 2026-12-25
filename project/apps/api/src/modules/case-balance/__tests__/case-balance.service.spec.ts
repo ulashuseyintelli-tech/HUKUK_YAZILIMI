@@ -137,7 +137,7 @@ describe('CaseBalanceService ACCT-1D-1 BalanceLedger journal wiring', () => {
       const h=buildHarness(); await expect(h.service.credit('tenant-1','case-1',{amount,currency:'TRY',source:'manual'},'user-1',undefined,'invalid')).rejects.toMatchObject({status:400});
       expect(h.tx.balanceLedger.create).not.toHaveBeenCalled();
     });
-    it.each(['expense_payment:forged','disposition_line:forged'])('cannot suppress a direct journal through a forged internal source %s', async source => {
+    it.each(['expense_payment:forged','disposition_line:forged','expense_request:forged','expense_actual:forged',' expense_request:forged','EXPENSE_PAYMENT:forged'])('cannot suppress a direct journal through a forged internal source %s', async source => {
       const h=buildHarness(); await expect(h.service.credit('tenant-1','case-1',{amount:100,currency:'TRY',source},'user-1',undefined,'forged')).rejects.toMatchObject({status:400});
       expect(h.tx.balanceLedger.create).not.toHaveBeenCalled();
     });
@@ -175,7 +175,7 @@ describe('CaseBalanceService ACCT-1D-1 BalanceLedger journal wiring', () => {
     });
     tx.caseBalance.update.mockResolvedValue({ balance: D(1100), lowThreshold: D(500) });
 
-    const result = await service.credit('tenant-1', 'case-1', { currency: 'TRY', amount: 100, source: 'expense_request:expense-1', sourceId: 'expense-1' }, 'user-1', undefined, 'unit-credit');
+    const result = await service.credit('tenant-1', 'case-1', { currency: 'TRY', amount: 100, source: 'expense_request:expense-1', sourceId: 'expense-1' }, 'user-1', { tx: tx as any, currency: 'TRY', kind: 'EXPENSE_REQUEST' });
 
     expect(result).toEqual(expect.objectContaining({ success: true, newBalance: 1100, ledgerId: 'bl-credit' }));
     expect(journalWriter.write).toHaveBeenCalledTimes(1);

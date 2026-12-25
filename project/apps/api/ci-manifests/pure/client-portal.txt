@@ -320,6 +320,8 @@ src/modules/portal/__tests__/portal-message-projection.spec.ts
 src/modules/portal/__tests__/portal-notification-projection.spec.ts
 src/modules/portal/__tests__/portal-poa-projection.spec.ts
 src/modules/portal/__tests__/portal-token-version-revocation.spec.ts
+# R05: Turkce harfli dosya adi okunur kaydedilir; ASCII, gercek latin1 ve filename* adi degismez (gercek multer hatti).
+src/modules/portal/__tests__/portal-upload-file-name.http.spec.ts
 
 #   A5 (owner GO 2026-09-12; A1 envanterinden dogdu) portal erisim yonetimi yetki kapisi —
 #     `createPortalUser` / `disablePortalUser` `assertCanManagePortalAccess` -> `isApproverEligible`

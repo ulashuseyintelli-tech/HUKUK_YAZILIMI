@@ -63,6 +63,7 @@ export const INTAKE_LINK_DELIVERY_NOT_SENT_ERROR =
  */
 const EMAIL_NOT_ATTEMPTED_REASONS: ReadonlySet<string> = new Set([
   'client-not-found', 'recipient-missing', 'smtp-not-configured', 'smtp-temporarily-unavailable', 'outbound-disabled', 'client-inactive',
+  'pre-send-check-incomplete',
 ]);
 /** K-EK-16: iptal denetim kaydına yazılan, veri taşımayan neden. */
 type IntakeLinkRevokeReason = 'EMAIL_NOT_DELIVERED';

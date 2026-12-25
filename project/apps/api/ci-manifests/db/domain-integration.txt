@@ -237,6 +237,8 @@ src/modules/client-notification/__tests__/first-read-race.http.db-gated.integrat
 src/modules/client-notification/__tests__/client-notification-f07-write-paths.http.db-gated.integration.spec.ts
 # FINAL R03 F09 K20: pasif muvekkile elle, toplu ve kuyruktan gonderim reddi; nedenli ve sayimli sonuc
 src/modules/client-notification/__tests__/inactive-client-refusal.http.db-gated.integration.spec.ts
+# FINAL R05 / owner karari 3: gonderim ayari okunurken pasiflesen muvekkile ortak yoldan (elle, kuyruk, sablon, tebrik, adres gorevi) ileti cikmaz
+src/modules/client-notification/__tests__/inactive-client-before-carrier.http.db-gated.integration.spec.ts
 src/modules/client-notification/__tests__/bulk-email-debtor-case-scope.http.db-gated.integration.spec.ts
 # FINAL R03 F07 K17: eksik varsayilan sablonlari yukleme; var olan ezilmez, yukleme denetime yazilir
 src/modules/message-template/__tests__/default-template-load.http.db-gated.integration.spec.ts
@@ -613,6 +615,9 @@ src/modules/client/__tests__/client-type-change-identity-r03.http.db-gated.integ
 src/modules/client/__tests__/client-bank-account-h13a.http.db-gated.integration.spec.ts
 src/modules/portal/__tests__/portal-email-uniqueness-a.http.db-gated.integration.spec.ts
 src/modules/client-statement/__tests__/client-statement-retry-clr07.http.db-gated.integration.spec.ts
+# FINAL R05 S120 #14 / owner karari 3: pasif muvekkilin ilk aylik ekstresi — ayni kosuda aktif karsi ornek; uretim ile gonderim arasinda
+#     pasiflesme ve yeniden etkinlesme (gercek HTTP + PostgreSQL, sahte SMTP). TL ve dovizli set ayri ayri; taban kodla 17 testin 8'i DUSER.
+src/modules/client-statement/__tests__/client-statement-monthly-passive-client.http.db-gated.integration.spec.ts
 # FINAL R03 F07 K14: kapanan aylik ekstre teslimini yetkili elle yeniden acar (gercek HTTP + PostgreSQL).
 src/modules/client-statement/__tests__/client-statement-reopen-k14.http.db-gated.integration.spec.ts
 src/modules/address-discovery/__tests__/client-info-request-actions-clz03.http.db-gated.integration.spec.ts

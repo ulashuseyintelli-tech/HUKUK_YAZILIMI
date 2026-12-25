@@ -303,6 +303,7 @@ describe('dispatch skipped — talep SENT yalnız mevcut bildirim satırı gerç
   it.each([
     ['FAILED', 'recipient-missing', 'RECIPIENT_MISSING'],
     ['FAILED', 'smtp-not-configured', 'SMTP_NOT_CONFIGURED'],
+    ['FAILED', 'pre-send-check-incomplete', 'PRE_SEND_CHECK_INCOMPLETE'],
     ['PENDING', null, 'DELIVERY_UNCERTAIN'],
   ] as const)('tekrar çağrının EMAIL_FAILED kaydı satır nedenini korur: satır %s / %s → dosya sayfası nedeni %s', async (rowStatus, errorMessage, expected) => {
     const { svc, auditCreate } = makeService(
