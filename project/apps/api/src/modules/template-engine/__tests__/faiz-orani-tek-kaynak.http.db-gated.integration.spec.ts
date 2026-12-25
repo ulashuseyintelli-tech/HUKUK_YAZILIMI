@@ -507,16 +507,16 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       // 36.500 TL × %36,5: günde 36,50 TL. Faiz takipten 10 gün önce başlar; o 10 günün karşılığı talepteki 400 TL'dir
       const item = { code: 'CONTRACTUAL', rate: 36.5, start: '2024-12-22' };
       const daysFrom = (from: string) => (Date.parse(turkeyToday()) - Date.parse(from)) / 86_400_000;
-      const claimed = await mkCase('a', '2025-01-01', [item, recorded('INTEREST', 400)], { principalAmount: 36_500 });
+      const claimed = await mkCase('a', '2025-01-01', [item, recorded('INTEREST', 400), recorded('POST_INTEREST', 70)], { principalAmount: 36_500 });
       const plain = await mkCase('a', '2025-01-01', [item], { principalAmount: 36_500 });
       for (const name of LETTERS.filter((x) => x !== 'ihbarname-89-2')) { // 89/2 tutar basmaz
         const withClaim = documentText(await letter(claimed, name));
         expect({ name, found: withClaim.includes(tl(36_500 + 400 + 36.5 * daysFrom('2025-01-01'))) }).toEqual({ name, found: true });
-        // Kayıtlı işlemiş faiz yoksa dosya bakiyesinin faizi (başlangıçtan bugüne)
+        // Kayıtlı takip sonrası faiz (70 TL) motorun faizine eklenmez. Kayıtlı işlemiş faiz yoksa dosya bakiyesinin faizi (başlangıçtan bugüne)
         expect({ name, found: documentText(await letter(plain, name)).includes(tl(36_500 + 36.5 * daysFrom('2024-12-22'))) }).toEqual({ name, found: true });
       }
-      // Aynı dosyanın ödeme emri takip gününde kalır
-      expect(tag(documentText(await get(`/documents/case/${claimed}/uyap-xml`)), 'Toplam')).toBe(36_900);
+      // Aynı dosyanın ödeme emri takip gününde kalır (kayıtlı kalemlerin tamamı, takip talebi gibi)
+      expect(tag(documentText(await get(`/documents/case/${claimed}/uyap-xml`)), 'Toplam')).toBe(36_970);
     });
 
     it('kesim günü her belge türünde yazılıdır', async () => {

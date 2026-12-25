@@ -84,8 +84,11 @@ export async function readCaseDocumentAmounts(
   }
   const accrued = await readCaseInterest(deps.caseBalance, tenantId, caseRecord.id, currency, today);
   if (!accrued.available) return unknown(interestUnavailable(accrued.reason));
-  // Talep edilen işlemiş faiz takip gününe kadarki faizdir; motorun aynı döneme ait faizi üstüne eklenmez
-  return known(recordedInterest > 0 ? recordedInterest + accrued.sinceFiling : accrued.total);
+  // Talep edilen işlemiş faiz takip gününe kadarki faizdir; motorun aynı döneme ait faizi üstüne eklenmez. Kayıtlı takip
+  // sonrası faiz kalemi (POST_INTEREST) motorun işlettiği faizin kendisidir, ikinci kez yazılmaz.
+  const postRecorded = claims.claimItems.reduce((sum, item) => sum + (item.type === 'POST_INTEREST' ? item.amount : 0), 0);
+  const claimedInterest = recordedInterest - postRecorded;
+  return known(claimedInterest > 0 ? claimedInterest + accrued.sinceFiling : accrued.total);
 }
 
 const interestUnavailable = (reason: string): BadRequestException =>
