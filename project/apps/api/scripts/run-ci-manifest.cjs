@@ -80,7 +80,11 @@ console.log(`CI-MANIFEST ${name}: ${specs.length} spec`);
 const childProcess = require('child_process');
 const crashedWorkers = [];
 const realFork = childProcess.fork;
-childProcess.fork = (...args) => realFork(...args).on('exit', (code) => { if (code) crashedWorkers.push(code); });
+// Yerel (native) cokmede kod bos, sinyal dolu gelir. SIGTERM / SIGKILL sayilmaz: jest kapanmayan isciyi kendisi boyle durdurur.
+childProcess.fork = (...args) =>
+  realFork(...args).on('exit', (code, signal) => {
+    if (code || (signal && signal !== 'SIGTERM' && signal !== 'SIGKILL')) crashedWorkers.push(code || signal);
+  });
 
 const { runCLI } = require('jest');
 
@@ -108,7 +112,7 @@ runCLI(
       );
       process.exit(1);
     }
-    if (crashedWorkers.length) fail(`${name} jest iscisi coktu (cikis kodu ${crashedWorkers.join(', ')})`);
+    if (crashedWorkers.length) fail(`${name} jest iscisi coktu (cikis kodu / sinyal ${crashedWorkers.join(', ')})`);
     process.exit(results.success ? 0 : 1);
   })
   .catch((err) => {
