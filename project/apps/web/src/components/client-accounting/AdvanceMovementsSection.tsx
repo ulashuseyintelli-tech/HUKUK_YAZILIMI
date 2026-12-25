@@ -35,7 +35,8 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
   const [assigning, setAssigning] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   // Belirsizlik uyarısı ve anahtarlar burada durur: form Vazgeç'le ya da hesabın para birimi belirlenince sökülse de kaybolmaz.
-  const [uncertain, setUncertain] = useState(false);
+  // Her belirsiz içerik ayrı tutulur: başka bir hareketin başarısı ötekinin sonucunu doğrulamaz.
+  const [uncertain, setUncertain] = useState<string[]>([]);
   // Anahtar içeriğe bağlıdır: aynı içeriğin tekrarı aynı anahtarla gider (çift kayıt olmaz), başka içerik yeni anahtar alır.
   const keys = useRef(new Map<string, string>());
   const query = useQuery({ queryKey: ['case-advance-ownership', caseId], queryFn: () => caseBalanceOwnerApi.get(caseId), retry: false });
@@ -58,10 +59,9 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
     setNotice(text);
     refresh();
   };
-  const movementDone = () => {
-    keys.current.clear(); // sonraki aynı tutarlı kayıt bilinçli yeni harekettir
-    setUncertain(false);
-    done('Hareket kaydedildi.');
+  const settle = (body: string) => {
+    keys.current.delete(body); // sonraki aynı içerikli kayıt bilinçli yeni harekettir
+    setUncertain((list) => list.filter((item) => item !== body));
   };
 
   return (
@@ -72,14 +72,20 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
           {data?.canWrite && <Button size="sm" disabled={!account} onClick={() => { setNotice(''); setWriting((open) => !open); }}>Hareket Ekle</Button>}
         </div>
         {notice && <p role="status" className="mb-2 text-sm text-emerald-700">{notice}</p>}
-        {uncertain && <p role="alert" className="mb-2 text-sm text-amber-800">Sonuç doğrulanamadı; hareket kaydedilmiş olabilir. Listeyi kontrol edin; aynı bilgilerle yeniden Kaydet güvenlidir, ikinci kayıt oluşturmaz.</p>}
+        {uncertain.length > 0 && (
+          <div role="alert" className="mb-2 text-sm text-amber-800">
+            Sonuç doğrulanamadı; hareket kaydedilmiş olabilir. Listeyi kontrol edin; aynı bilgilerle yeniden Kaydet güvenlidir, ikinci kayıt oluşturmaz.
+            <button type="button" className="ml-2 underline" onClick={() => uncertain.forEach(settle)}>Listeyi kontrol ettim</button>
+          </div>
+        )}
         {query.isLoading && <Spinner className="w-5 h-5" />}
         {query.isError && <p role="alert" className="text-sm text-red-600">{readRefusalText(query.error, 'Avans hareketleri yüklenemedi.')}</p>}
         {data && !data.canWrite && <p role="note" className="mb-2 text-sm text-gray-600">Hareket eklemek ve müvekkilini belirlemek ortak ya da yönetici yetkisi ister.</p>}
         {data?.canWrite && !account && accountFailed && <p role="note" className="mb-2 text-sm text-gray-600">Avans hesabının para birimi okunamadığı için hareket eklenemiyor. Sayfayı yenileyin.</p>}
         {/* key: hesabın para birimi form açıkken belirlenirse yazılmış tutar başka para birimine taşınmaz, form baştan açılır. */}
         {data?.canWrite && writing && account && <MovementForm key={fixedCurrency ?? 'secim'} caseId={caseId} fixedCurrency={fixedCurrency} caseCurrency={caseCurrency} data={data} keyFor={keyFor}
-          onCancel={() => setWriting(false)} onDone={movementDone} onUncertain={() => { setUncertain(true); refresh(); }} />}
+          onCancel={() => setWriting(false)} onDone={(body) => { settle(body); done('Hareket kaydedildi.'); }}
+          onUncertain={(body) => { setUncertain((list) => [...list.filter((item) => item !== body), body]); refresh(); }} />}
         {data && (data.rows.length === 0 ? <p className="text-sm text-gray-500 py-4 text-center">Avans hareketi yok.</p> : (
           <div className="overflow-auto border rounded-lg">
             <AccountingTable head={<><th>Tarih</th><th>Tür</th><th className="text-right">Tutar</th><th>Açıklama</th><th>Müvekkil</th><th /></>}>
@@ -143,7 +149,7 @@ function ClientSelect({ id, data, value, onChange }: { id: string; data: Advance
 
 function MovementForm({ caseId, fixedCurrency, caseCurrency, data, keyFor, onCancel, onDone, onUncertain }: {
   caseId: string; fixedCurrency: string | null; caseCurrency: string; data: AdvanceOwnership;
-  keyFor: (body: string) => string; onCancel: () => void; onDone: () => void; onUncertain: () => void;
+  keyFor: (body: string) => string; onCancel: () => void; onDone: (body: string) => void; onUncertain: (body: string) => void;
 }) {
   const [kind, setKind] = useState<AdvanceMovementKind>('credit');
   const [chosenCurrency, setChosenCurrency] = useState('');
@@ -162,15 +168,16 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, keyFor, onCan
     const input = { amount: Number(amount.trim().replace(',', '.')), currency, ...(description.trim() ? { description: description.trim() } : {}), ...(clientId ? { clientId } : {}) };
     setBusy(true);
     setError('');
+    const body = JSON.stringify([kind, input]);
     let sent = false;
     try {
-      const key = keyFor(JSON.stringify([kind, input]));
+      const key = keyFor(body);
       sent = true;
       await caseBalanceOwnerApi.write(caseId, kind, input, key);
-      onDone();
+      onDone(body);
     } catch (e) {
       // İstek gönderildi ama sunucu kesin ret vermedi: kayıt yazılmış olabilir, "yapılmadı" denmez.
-      if (sent && !isDefiniteRefusal(e)) onUncertain();
+      if (sent && !isDefiniteRefusal(e)) onUncertain(body);
       else setError(actionRefusalText(e, 'Hareket kaydedilemedi.'));
       setBusy(false);
     }

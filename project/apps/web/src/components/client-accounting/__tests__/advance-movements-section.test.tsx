@@ -162,12 +162,36 @@ describe('Masraf avansı hareketleri', () => {
       save();
       expect(await screen.findByRole('status')).toHaveTextContent('Hareket kaydedildi.');
       expect(posts()).toHaveLength(count);
-      expect(screen.queryByText(UNCERTAIN)).toBeNull();
+      // Başarı yalnız kendi içeriğini doğrular; sonucu belirsiz "düzeltme" kaydının uyarısı sürer.
+      expect(screen.getByText(UNCERTAIN)).toBeInTheDocument();
     }
+    fireEvent.click(screen.getByRole('button', { name: 'Listeyi kontrol ettim' }));
+    expect(screen.queryByText(UNCERTAIN)).toBeNull();
     const [first, corrected, again, deliberate] = posts().map((p) => p.key);
     expect(corrected).not.toBe(first);
     expect(again).toBe(first);
     expect(deliberate).not.toBe(first);
+  });
+
+  it('başka içerikli başarı, belirsiz kalan ilk kaydın uyarısını ve anahtarını silmez; aynı içeriğin başarısı uyarıyı kaldırır', async () => {
+    data = { ...OWNERSHIP, selectionRequired: false };
+    fail = lost();
+    await openForm();
+    set(/Tutar/, '5000');
+    save();
+    await screen.findByText(UNCERTAIN);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Kaydet' })).not.toBeDisabled());
+    fail = null;
+    set('Açıklama', 'düzeltme');
+    save();
+    expect(await screen.findByRole('status')).toHaveTextContent('Hareket kaydedildi.');
+    expect(screen.getByText(UNCERTAIN)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Hareket Ekle' }));
+    set(/Tutar/, '5000');
+    save();
+    await waitFor(() => expect(posts()).toHaveLength(3));
+    await waitFor(() => expect(screen.queryByText(UNCERTAIN)).toBeNull());
+    expect(posts()[2].key).toBe(posts()[0].key);
   });
 
   it('belirsiz yazım hesabı açtıysa form baştan kurulur ama uyarı ve anahtar korunur', async () => {
