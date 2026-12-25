@@ -1,8 +1,9 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, Spinner } from '@hukuk/ui';
+import { isDefiniteRefusal } from '@/lib/action-error';
 import { createIdempotencyKey } from '@/lib/idempotency-key';
 import { formatMoneyString, type CaseBalanceInfo } from '@/lib/api/client-accounting';
 import { caseBalanceOwnerApi, type AdvanceMovement, type AdvanceMovementKind, type AdvanceOwnership } from '@/lib/api/case-balance-owner';
@@ -33,17 +34,34 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
   const [writing, setWriting] = useState(false);
   const [assigning, setAssigning] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
+  // Belirsizlik uyarısı ve anahtarlar burada durur: form Vazgeç'le ya da hesabın para birimi belirlenince sökülse de kaybolmaz.
+  const [uncertain, setUncertain] = useState(false);
+  // Anahtar içeriğe bağlıdır: aynı içeriğin tekrarı aynı anahtarla gider (çift kayıt olmaz), başka içerik yeni anahtar alır.
+  const keys = useRef(new Map<string, string>());
   const query = useQuery({ queryKey: ['case-advance-ownership', caseId], queryFn: () => caseBalanceOwnerApi.get(caseId), retry: false });
   const data = query.data;
   const fixedCurrency = account?.exists ? account.currency : caseCurrency === 'TRY' ? 'TRY' : null;
   const nameOf = (id: string | null) => data?.clients.find((c) => c.id === id)?.name ?? 'Bilinmeyen müvekkil';
 
+  const keyFor = (body: string) => {
+    const key = keys.current.get(body) ?? createIdempotencyKey('advance');
+    keys.current.set(body, key);
+    return key;
+  };
+  const refresh = () => {
+    void cache.invalidateQueries({ queryKey: ['case-advance-ownership', caseId] });
+    void cache.invalidateQueries({ queryKey: ['client-accounting-balance', caseId] });
+  };
   const done = (text: string) => {
     setWriting(false);
     setAssigning(null);
     setNotice(text);
-    void cache.invalidateQueries({ queryKey: ['case-advance-ownership', caseId] });
-    void cache.invalidateQueries({ queryKey: ['client-accounting-balance', caseId] });
+    refresh();
+  };
+  const movementDone = () => {
+    keys.current.clear(); // sonraki aynı tutarlı kayıt bilinçli yeni harekettir
+    setUncertain(false);
+    done('Hareket kaydedildi.');
   };
 
   return (
@@ -54,12 +72,14 @@ export function AdvanceMovementsSection({ caseId, caseCurrency, account, account
           {data?.canWrite && <Button size="sm" disabled={!account} onClick={() => { setNotice(''); setWriting((open) => !open); }}>Hareket Ekle</Button>}
         </div>
         {notice && <p role="status" className="mb-2 text-sm text-emerald-700">{notice}</p>}
+        {uncertain && <p role="alert" className="mb-2 text-sm text-amber-800">Sonuç doğrulanamadı; hareket kaydedilmiş olabilir. Listeyi kontrol edin; aynı bilgilerle yeniden Kaydet güvenlidir, ikinci kayıt oluşturmaz.</p>}
         {query.isLoading && <Spinner className="w-5 h-5" />}
         {query.isError && <p role="alert" className="text-sm text-red-600">{readRefusalText(query.error, 'Avans hareketleri yüklenemedi.')}</p>}
         {data && !data.canWrite && <p role="note" className="mb-2 text-sm text-gray-600">Hareket eklemek ve müvekkilini belirlemek ortak ya da yönetici yetkisi ister.</p>}
         {data?.canWrite && !account && accountFailed && <p role="note" className="mb-2 text-sm text-gray-600">Avans hesabının para birimi okunamadığı için hareket eklenemiyor. Sayfayı yenileyin.</p>}
         {/* key: hesabın para birimi form açıkken belirlenirse yazılmış tutar başka para birimine taşınmaz, form baştan açılır. */}
-        {data?.canWrite && writing && account && <MovementForm key={fixedCurrency ?? 'secim'} caseId={caseId} fixedCurrency={fixedCurrency} caseCurrency={caseCurrency} data={data} onCancel={() => setWriting(false)} onDone={() => done('Hareket kaydedildi.')} />}
+        {data?.canWrite && writing && account && <MovementForm key={fixedCurrency ?? 'secim'} caseId={caseId} fixedCurrency={fixedCurrency} caseCurrency={caseCurrency} data={data} keyFor={keyFor}
+          onCancel={() => setWriting(false)} onDone={movementDone} onUncertain={() => { setUncertain(true); refresh(); }} />}
         {data && (data.rows.length === 0 ? <p className="text-sm text-gray-500 py-4 text-center">Avans hareketi yok.</p> : (
           <div className="overflow-auto border rounded-lg">
             <AccountingTable head={<><th>Tarih</th><th>Tür</th><th className="text-right">Tutar</th><th>Açıklama</th><th>Müvekkil</th><th /></>}>
@@ -121,8 +141,9 @@ function ClientSelect({ id, data, value, onChange }: { id: string; data: Advance
   );
 }
 
-function MovementForm({ caseId, fixedCurrency, caseCurrency, data, onCancel, onDone }: {
-  caseId: string; fixedCurrency: string | null; caseCurrency: string; data: AdvanceOwnership; onCancel: () => void; onDone: () => void;
+function MovementForm({ caseId, fixedCurrency, caseCurrency, data, keyFor, onCancel, onDone, onUncertain }: {
+  caseId: string; fixedCurrency: string | null; caseCurrency: string; data: AdvanceOwnership;
+  keyFor: (body: string) => string; onCancel: () => void; onDone: () => void; onUncertain: () => void;
 }) {
   const [kind, setKind] = useState<AdvanceMovementKind>('credit');
   const [chosenCurrency, setChosenCurrency] = useState('');
@@ -132,8 +153,6 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, onCancel, onD
   const [clientId, setClientId] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  // Anahtar içeriğe bağlıdır: aynı içeriğin tekrarı aynı anahtarla gider (çift kayıt olmaz), içerik değişince yenilenir.
-  const [attempt, setAttempt] = useState<{ body: string; key: string } | null>(null);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -143,14 +162,16 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, onCancel, onD
     const input = { amount: Number(amount.trim().replace(',', '.')), currency, ...(description.trim() ? { description: description.trim() } : {}), ...(clientId ? { clientId } : {}) };
     setBusy(true);
     setError('');
+    let sent = false;
     try {
-      const body = JSON.stringify([kind, input]);
-      const current = attempt?.body === body ? attempt : { body, key: createIdempotencyKey('advance') };
-      setAttempt(current);
-      await caseBalanceOwnerApi.write(caseId, kind, input, current.key);
+      const key = keyFor(JSON.stringify([kind, input]));
+      sent = true;
+      await caseBalanceOwnerApi.write(caseId, kind, input, key);
       onDone();
     } catch (e) {
-      setError(actionRefusalText(e, 'Hareket kaydedilemedi.'));
+      // İstek gönderildi ama sunucu kesin ret vermedi: kayıt yazılmış olabilir, "yapılmadı" denmez.
+      if (sent && !isDefiniteRefusal(e)) onUncertain();
+      else setError(actionRefusalText(e, 'Hareket kaydedilemedi.'));
       setBusy(false);
     }
   }
@@ -160,7 +181,7 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, onCancel, onD
       <div>
         <label htmlFor="advance-kind" className="block text-xs font-medium text-gray-600 mb-1">Hareket türü</label>
         <select id="advance-kind" className={field} value={kind} onChange={(e) => setKind(e.target.value as AdvanceMovementKind)}>
-          {(Object.keys(KIND_LABELS) as AdvanceMovementKind[]).map((k) => <option key={k} value={k}>{KIND_LABELS[k]}</option>)}
+          {(Object.keys(KIND_LABELS) as AdvanceMovementKind[]).filter((k) => k !== 'expense-actual' || data.canPostActualExpense).map((k) => <option key={k} value={k}>{KIND_LABELS[k]}</option>)}
         </select>
       </div>
       <div>

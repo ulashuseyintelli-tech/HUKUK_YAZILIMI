@@ -344,7 +344,12 @@ describeDb('FINAL R04 — avans hareketinin müvekkili ve ortak dosya ekstresi',
       const res = await http.get(w.adminId, `/cases/${w.caseId}/balance/ownership`);
       expect(res.status).toBe(200);
       expect(res.body.selectionRequired).toBe(true);
-      expect(res.body.canWrite).toBe(true);
+      expect([res.body.canWrite, res.body.canPostActualExpense]).toEqual([true, true]);
+      // Ortak ama hesap rolü USER: avans yazar, gerçekleşen masraf ucu (AdminGuard) reddeder; ekran seçeneği buna göre sunar.
+      const partner = await createWorldPartner(db, w, 'ortak');
+      const partnerView = await http.get(partner, `/cases/${w.caseId}/balance/ownership`);
+      expect([partnerView.status, partnerView.body.canWrite, partnerView.body.canPostActualExpense]).toEqual([200, true, false]);
+      expect((await write('expense-actual', { clientId: clientB }, null, partner)).status).toBe(403);
       const reader = await http.get(await createWorldUser(db, w, 'okur'), `/cases/${w.caseId}/balance/ownership`);
       expect([reader.status, reader.body.canWrite, reader.body.rows.length]).toEqual([200, false, res.body.rows.length]);
       expect(res.body.clients.map((c: Row) => c.id).sort()).toEqual([w.clientId, clientB].sort());

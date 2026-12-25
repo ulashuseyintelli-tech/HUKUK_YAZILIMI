@@ -32,6 +32,8 @@ export interface AdvanceOwnership {
   selectionRequired: boolean;
   /** Sunucu kararı: bu kullanıcı hareket ekleyebilir / müvekkil belirleyebilir. */
   canWrite: boolean;
+  /** Hesap rolü ADMIN mi: gerçekleşen masraf ucu ayrıca bunu ister. */
+  canPostActualExpense: boolean;
   /** `linked`: bugün dosyaya bağlı; yalnız bunlar seçilebilir. */
   clients: { id: string; name: string; linked: boolean }[];
   rows: AdvanceMovement[];
