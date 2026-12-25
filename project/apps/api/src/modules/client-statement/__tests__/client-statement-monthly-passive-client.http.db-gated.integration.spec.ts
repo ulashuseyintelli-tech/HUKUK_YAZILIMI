@@ -255,7 +255,7 @@ describeDb('Pasif müvekkilin ilk aylık ekstresi (gerçek HTTP / atılabilir ve
       office.getFullSmtpSettings.mockImplementationOnce(async () => { await setActive(f, false); return smtp; });
       expect(await run(f)).toMatchObject([{ outcome: 'FAILED' }]);
       expect(mailsTo(f)).toBe(0);
-      expect(await records(f)).toMatchObject({ ledgers: [{ status: 'FAILED', attempts: 1 }], notifications: [{ status: 'FAILED' }] });
+      expect(await records(f)).toMatchObject({ ledgers: [{ status: 'FAILED', attempts: 1 }], notifications: [{ status: 'FAILED', errorMessage: CLIENT_INACTIVE_REASON }] });
       await staysSilentWhilePassive(f);
       await setActive(f, true);
       await makeDue(f);
@@ -348,7 +348,7 @@ describeDb('Pasif müvekkilin ilk aylık ekstresi (gerçek HTTP / atılabilir ve
       expect(await run(f)).toMatchObject([{ outcome: 'FAILED' }]);
       expect(mailsTo(f)).toBe(0);
       expect(await records(f)).toMatchObject({ nativeDeliveries: [{ status: 'FAILED', attempts: 1 }],
-        notifications: [{ status: 'FAILED', errorMessage: 'statement-delivery-pre-send-denied' }] });
+        notifications: [{ status: 'FAILED', errorMessage: CLIENT_INACTIVE_REASON }] });
       await staysSilentWhilePassive(f);
       await setActive(f, true);
       await makeNativeDue(f);
@@ -361,7 +361,7 @@ describeDb('Pasif müvekkilin ilk aylık ekstresi (gerçek HTTP / atılabilir ve
       beforeCarrier(() => db.client.update({ where: { id: f.clientId }, data: { email: `yeni-${f.email}` } }));
       expect(await run(f)).toMatchObject([{ outcome: 'FAILED' }]);
       expect(mail).not.toHaveBeenCalled();
-      expect(await records(f)).toMatchObject({ nativeDeliveries: [{ status: 'FAILED' }], notifications: [{ status: 'FAILED' }] });
+      expect(await records(f)).toMatchObject({ nativeDeliveries: [{ status: 'FAILED' }], notifications: [{ status: 'FAILED', errorMessage: 'statement-delivery-pre-send-denied' }] });
     });
 
     it('taşıyıcı iletiyi aldıktan sonra: teslim gönderildi olarak damgalanır; etkinleşince ikinci ileti gitmez', async () => {

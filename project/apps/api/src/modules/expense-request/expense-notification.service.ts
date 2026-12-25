@@ -5,7 +5,7 @@ import { Prisma } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '@/prisma/prisma.service';
 import { EmailProviderService, EmailOptions } from '@/modules/notification/email-provider.service';
-import { CLIENT_INACTIVE_REASON } from '@/modules/client-notification/inactive-client';
+import { CLIENT_INACTIVE_REASON, PRE_SEND_CHECK_INCOMPLETE_REASON } from '@/modules/client-notification/inactive-client';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { OUTBOUND_DISABLED_REASON } from '@/modules/notification/outbound-messaging-switch';
 import { SMTP_TEMPORARILY_UNAVAILABLE_REASON } from '@/modules/notification/smtp-delivery';
@@ -675,7 +675,7 @@ export class ExpenseNotificationService {
       if (notification.errorMessage === 'smtp-not-configured') return 'SMTP_NOT_CONFIGURED';
       if (notification.errorMessage === OUTBOUND_DISABLED_REASON) return 'OUTBOUND_DISABLED';
       if (notification.errorMessage === SMTP_TEMPORARILY_UNAVAILABLE_REASON) return 'DELIVERY_TEMPORARILY_UNAVAILABLE';
-      if (notification.errorMessage === 'client-not-found') return null;
+      if (['client-not-found', PRE_SEND_CHECK_INCOMPLETE_REASON].includes(notification.errorMessage ?? '')) return null;
       return 'DELIVERY_REJECTED';
     } catch {
       return null;

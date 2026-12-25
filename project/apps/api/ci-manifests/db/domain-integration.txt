@@ -237,6 +237,8 @@ src/modules/client-notification/__tests__/first-read-race.http.db-gated.integrat
 src/modules/client-notification/__tests__/client-notification-f07-write-paths.http.db-gated.integration.spec.ts
 # FINAL R03 F09 K20: pasif muvekkile elle, toplu ve kuyruktan gonderim reddi; nedenli ve sayimli sonuc
 src/modules/client-notification/__tests__/inactive-client-refusal.http.db-gated.integration.spec.ts
+# FINAL R05 / owner karari 3: gonderim ayari okunurken pasiflesen muvekkile ortak yoldan (elle, kuyruk, sablon, tebrik, adres gorevi) ileti cikmaz
+src/modules/client-notification/__tests__/inactive-client-before-carrier.http.db-gated.integration.spec.ts
 src/modules/client-notification/__tests__/bulk-email-debtor-case-scope.http.db-gated.integration.spec.ts
 # FINAL R03 F07 K17: eksik varsayilan sablonlari yukleme; var olan ezilmez, yukleme denetime yazilir
 src/modules/message-template/__tests__/default-template-load.http.db-gated.integration.spec.ts

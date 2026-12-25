@@ -109,4 +109,67 @@ dbDescribe('F09 K20 — pasif müvekkil ve masraf e-postası (PostgreSQL + yerel
     expect((await db.expenseRequest.findUniqueOrThrow({ where: { id } })).reminderCount).toBe(0);
     expect(world.smtp.connections()).toBe(connections);
   });
+
+  describe('SMTP ayarı okunurken ya da onay yürütmeye alındıktan sonra pasifleşme (owner kararı 3)', () => {
+    const actions = async () => (await world.approvalAudits(id)).map(row => row.action);
+    const expense = () => db.expenseRequest.findUniqueOrThrow({ where: { id } });
+    const duringSettings = () => { world.route.whileReadingSettings = () => setActive(false); };
+    const afterBegin = () => {
+      const begin = world.gate.begin.bind(world.gate);
+      jest.spyOn(world.gate, 'begin').mockImplementationOnce(async (...args) => {
+        await begin(...args);
+        await setActive(false);
+      });
+    };
+
+    it.each([['ayar okunurken', duringSettings, false], ['onay yürütmeye alındıktan sonra', afterBegin, true]] as const)(
+      'onaylı talep, %s: e-posta çıkmaz, talep SENT olmaz, onay RUNNING kalmaz; etkinleşince aynı onay ve aynı satırla TEK e-posta gider', async (_name, passivate, started) => {
+        const approvalId = await world.requestAndApprove(office, id);
+        const connections = world.smtp.connections();
+        passivate();
+
+        expect((await world.send(office, id)).body).toMatchObject({ success: false, status: 'EMAIL_NOT_SENT', reasonCode: 'CLIENT_INACTIVE', retryable: true });
+        const closed = [expect.objectContaining({ status: 'FAILED', errorMessage: 'client-inactive' })];
+        expect(await world.notifications(id)).toEqual(closed);
+        expect(await world.approvals(id)).toEqual([{ id: approvalId, status: 'APPROVED', executionStatus: 'FAILED' }]);
+        expect((await actions()).includes('OFFICE_APPROVAL_EXECUTION_STARTED')).toBe(started);
+        expect(await expense()).toMatchObject({ status: 'PENDING', sentAt: null });
+        expect((await world.audits(id)).map(row => row.action)).toEqual(['EMAIL_FAILED']);
+
+        // Pasifken yeniden deneme yine reddedilir; kayıt ve onay değişmez.
+        expect((await world.send(office, id)).body).toMatchObject({ success: false, reasonCode: 'CLIENT_INACTIVE' });
+        expect(await world.notifications(id)).toEqual(closed);
+        expect(world.smtp.connections()).toBe(connections);
+
+        await setActive(true);
+        expect((await world.send(office, id)).body).toMatchObject({ success: true, newlySent: true });
+        expect(await world.notifications(id)).toEqual([expect.objectContaining({ status: 'SENT', errorMessage: null })]);
+        expect(await world.approvals(id)).toEqual([{ id: approvalId, status: 'APPROVED', executionStatus: 'SUCCEEDED' }]);
+        expect((await expense()).status).toBe('SENT');
+        expect(world.smtp.accepted).toHaveLength(1);
+      });
+
+    it.each([['ayar okunurken', duringSettings], ['onay yürütmeye alındıktan sonra', afterBegin]] as const)(
+      'onaylı hatırlatma, %s: gitmez, REMINDED yazılmaz, sayaç artmaz; etkinleşince aynı onayla bir kez gider', async (_name, passivate) => {
+        await world.requestAndApprove(office, id);
+        expect((await world.send(office, id)).body).toMatchObject({ success: true });
+        const asked = await world.remind(office, id);
+        await world.approve(office, asked.body.approvalRequestId);
+        const reminder = async () => (await world.approvals(id)).find(row => row.id === asked.body.approvalRequestId);
+        const connections = world.smtp.connections();
+        passivate();
+
+        expect((await world.remind(office, id)).body).toMatchObject({ success: false, status: 'EMAIL_NOT_SENT', reasonCode: 'CLIENT_INACTIVE' });
+        expect((await world.notifications(id)).at(-1)).toMatchObject({ status: 'FAILED', errorMessage: 'client-inactive' });
+        expect(await reminder()).toMatchObject({ status: 'APPROVED', executionStatus: 'FAILED' });
+        expect(await expense()).toMatchObject({ status: 'SENT', reminderCount: 0, lastReminderAt: null });
+        expect(world.smtp.connections()).toBe(connections);
+
+        await setActive(true);
+        expect((await world.remind(office, id)).body).toMatchObject({ success: true, newlySent: true });
+        expect(await reminder()).toMatchObject({ executionStatus: 'SUCCEEDED' });
+        expect(await expense()).toMatchObject({ status: 'REMINDED', reminderCount: 1 });
+        expect(world.smtp.accepted).toHaveLength(2);
+      });
+  });
 });

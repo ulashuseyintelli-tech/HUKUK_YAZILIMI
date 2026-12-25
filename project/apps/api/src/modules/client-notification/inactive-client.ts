@@ -1,3 +1,6 @@
+import { BadRequestException } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+
 /**
  * Müvekkili yeniden etkinleştiren ekran yok (yalnız PUT /clients/:id). "Önce müvekkili etkinleştirin" diyen her ileti bunu da
  * söyler. Ekran eklenince bu cümle ve web karşılığı (`apps/web/src/lib/client-reactivation.ts`) birlikte kaldırılır.
@@ -18,3 +21,19 @@ export const CLIENT_INACTIVE = {
 
 /** Gönderilmeyen bildirimin kaydına yazılan sabit neden. */
 export const CLIENT_INACTIVE_REASON = 'client-inactive';
+
+/** Son denetim okuma hatasıyla tamamlanamadı: taşıyıcı çağrılmadı, müvekkilin durumu bilinmiyor. */
+export const PRE_SEND_CHECK_INCOMPLETE_REASON = 'pre-send-check-incomplete';
+
+/**
+ * Taşıyıcıdan hemen önceki etkinlik denetimi (owner kararı 3): ilk denetimden sonra, ayar okunurken ya da onay işlenirken
+ * pasifleşen müvekkile ileti çıkmaz. Çağıranlar: ClientNotificationService.assertBeforeCarrier, ExpenseSendApprovalService.begin.
+ */
+export async function assertClientStillActive(db: Pick<Prisma.TransactionClient, 'client'>, tenantId: string, clientId: string): Promise<void> {
+  const client = await db.client.findFirst({ where: { id: clientId, tenantId }, select: { isActive: true } });
+  if (!client) throw new BadRequestException('Müvekkil bulunamadı');
+  if (client.isActive === false) throw new BadRequestException(CLIENT_INACTIVE);
+}
+
+export const isClientInactiveError = (error: unknown): boolean =>
+  error instanceof BadRequestException && (error.getResponse() as { code?: unknown }).code === CLIENT_INACTIVE.code;

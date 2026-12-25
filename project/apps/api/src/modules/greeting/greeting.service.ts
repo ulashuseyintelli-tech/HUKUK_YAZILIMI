@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException } from "@nes
 import { DEFAULT_SPECIAL_DAYS } from './default-special-days';
 import { PrismaService } from "../../prisma/prisma.service";
 import { ClientNotificationService } from "../client-notification/client-notification.service";
-import { CLIENT_INACTIVE } from "../client-notification/inactive-client";
+import { CLIENT_INACTIVE, isClientInactiveError } from "../client-notification/inactive-client";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { SCHEDULER_TIMEZONE } from "../../common/scheduler-timezone";
 import { reportCronJobFailure } from "../../common/cron-failure-reporting";
@@ -288,7 +288,12 @@ export class GreetingService {
           : await this.notificationService.sendSms(tenantId, userId, { clientId, type: 'TEBRIK', body }, { notificationId: claim.notificationId, dedupeKey });
         const sent = result.success === true;
         results.push({ channel: target, sent, success: sent, status: sent ? 'SENT' : 'UNCONFIRMED', notificationId: claim.notificationId });
-      } catch {
+      } catch (error) {
+        if (isClientInactiveError(error)) {
+          // Gönderim sırasında pasifleşti: sonuç belirsiz değil, ileti çıkmadı.
+          results.push({ channel: target, sent: false, success: false, status: 'FAILED', error: CLIENT_INACTIVE.message });
+          continue;
+        }
         results.push({ channel: target, sent: false, success: false, status: 'UNCONFIRMED', error: 'Gönderim doğrulanamadı; bildirim kayıtlarını kontrol edin. Otomatik yeniden gönderilmedi.' });
       }
     }
