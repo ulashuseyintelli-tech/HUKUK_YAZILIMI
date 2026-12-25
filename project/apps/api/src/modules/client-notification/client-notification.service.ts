@@ -918,7 +918,16 @@ export class ClientNotificationService {
     // Recheck after asynchronous preparation. SMTP runs outside the transaction.
     const assertStatementDelivery = dto.assertStatementDelivery;
     if (assertStatementDelivery) {
-      await this.prisma.$transaction(tx => assertStatementDelivery(tx, notification.id));
+      try {
+        await this.prisma.$transaction(tx => assertStatementDelivery(tx, notification.id));
+      } catch (error) {
+        // Taşıyıcı çağrılmadı: sonuç belirsiz değildir. Yalnız hâlâ bekleyen satır kapatılır; başka bir sonuç ezilmez.
+        await this.prisma.clientNotification.updateMany({
+          where: { id: notification.id, tenantId, status: 'PENDING', sentAt: null },
+          data: { status: 'FAILED', errorMessage: 'statement-delivery-pre-send-denied' },
+        }).catch(() => undefined);
+        throw error;
+      }
     }
 
     // Provider gönderimi

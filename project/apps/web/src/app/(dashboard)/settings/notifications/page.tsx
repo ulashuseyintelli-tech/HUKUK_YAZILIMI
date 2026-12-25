@@ -53,6 +53,7 @@ const FAILURE_REASON_LABEL: Record<string, string> = {
   'client-not-found': 'Müvekkil kaydı bulunamadı',
   'client-inactive': `Müvekkil pasif; ileti gönderilmedi. Göndermek için önce müvekkili etkinleştirin. ${CLIENT_REACTIVATION_UNAVAILABLE}`,
   'statement-recipient-changed': 'Müvekkilin e-posta adresi ekstre hazırlandıktan sonra değişmiş',
+  'statement-delivery-pre-send-denied': 'Ekstre, müvekkil ya da yetki durumu gönderim anında değişmişti; ileti gönderilmedi',
   'expense-approval-pre-send-denied': 'Masraf gönderim onayı gönderim anında geçerli değildi',
 };
 const failureReasonText = (reason: string): string => FAILURE_REASON_LABEL[reason] ?? reason;
