@@ -20,7 +20,7 @@ export function toISO(d: Date | null | undefined): string | null {
  * TSİ 00:00–02:59 arasında açılan dosya bir önceki günün (yılbaşında önceki yılın) oranına düşmez. Hesap motoru ve takip
  * belgeleri aynı günü kullanır.
  *
- * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance(); TemplateEngineService.getCaseData().</remarks>
+ * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance(); TemplateEngineService.getCaseData(); CaseService.getCalculationSummary().</remarks>
  */
 export function filingDayOf(date: Date | null | undefined): string | null {
   return date ? turkeyCalendarDate(new Date(date)) : null;

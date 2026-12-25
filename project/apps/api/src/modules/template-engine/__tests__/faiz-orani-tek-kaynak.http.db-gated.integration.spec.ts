@@ -324,6 +324,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       // Hesap motoru takip öncesi / sonrası ayrımını aynı günden yapar
       const balance = await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-09-30`);
       expect(balance.body.currencyResults[0].result.preEnforcementInterest).toBe(0);
+      expect((await get(`/cases/${caseId}/calculation-summary?date=2026-09-30`)).body.takipTarihi).toBe('2026-07-31');
     });
 
     it('yılbaşı gecesi açılan dosya yeni yılın dosyasıdır: oran yoksa belge durur', async () => {
@@ -473,6 +474,9 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
 
     it('faiz hesaplanamıyorsa tutar basan her belge durur; ön izleme 0 değil boş ve nedenli döner; şablon listesi açık kalır', async () => {
       const caseId = await mkCase('a', '2026-07-01', [legal()], { currency: 'USD', principalAmount: 36_500, interestRate: 9 });
+      // Numaralı müvekkil: üretilmeyen belge kimlik erişim izi de bırakmaz
+      const client = await db.client.create({ data: { tenantId: t.a, type: 'INDIVIDUAL', name: 'Sentetik', displayName: 'Sentetik', tckn: '10000000146' } as never });
+      await db.case.update({ where: { id: caseId }, data: { clientId: client.id } });
       const before = await counts('a');
       for (const path of ['payment-order', 'uyap-xml']) {
         const res = await get(`/documents/case/${caseId}/${path}`);

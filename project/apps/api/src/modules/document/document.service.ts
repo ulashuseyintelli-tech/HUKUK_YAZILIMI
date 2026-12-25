@@ -41,7 +41,7 @@ export class DocumentService {
   /// - DocumentService.printableDocumentData() → tutar basan bütün belgeler
   /// </remarks>
   // Y-60 (16-A): `identityAccess` yalnız alacaklı numarasını basan belgede verilir; verilmezse numara maskeli kalır.
-  async prepareDocumentData(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess): Promise<PreparedDocumentData> {
+  async prepareDocumentData(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess, requireTotal = false): Promise<PreparedDocumentData> {
     // CLIENT-SEC-H2B: fail-closed (CLIENT-SEC-H1 S2 / template-engine.service.ts::getCaseData'nın
     // aynı deseni). Opsiyonel-tenantId fail-open fallback KALDIRILDI; tüm production çağıranlar
     // zaten zorunlu tenantId geçiriyor (doğrulandı) — bu yalnız gelecekteki bir çağıran unutursa
@@ -84,10 +84,6 @@ export class DocumentService {
       throw new BadRequestException("Operasyonel çıktı için aktif borçlu bulunmuyor");
     }
     const lawyer = caseData.lawyers[0]?.lawyer;
-    const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
-      this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [], identityAccess,
-    );
-    
     // Alacak kalemlerinden toplam hesapla — onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): Due'daki eski
     // tutar yerine kalemin onaylı tutarı; bağlı kalemi iptal / feragat edilmiş Due toplanmaz. Tür sınıfları DEĞİŞMEDİ.
     const dues = overlayDuesWithCanonicalItems(
@@ -113,6 +109,16 @@ export class DocumentService {
     const accrued = recordedInterest || principal <= 0
       ? { available: true as const, total: recordedInterest }
       : await readCaseInterest(this.caseBalance, tenantId, caseId, caseData.currency || 'TRY', turkeyToday());
+    // Üretilmeyecek belge kimlik erişim izi de bırakmasın diye alacaklı numarasından ÖNCE durulur
+    if (requireTotal && !accrued.available) {
+      throw new BadRequestException({
+        code: INTEREST_RATE_UNAVAILABLE_CODE, reason: 'CASE_INTEREST_UNAVAILABLE', message: `Belge üretilmedi: ${accrued.reason}`,
+      });
+    }
+
+    const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
+      this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [], identityAccess,
+    );
 
     return {
       fileNumber: caseData.fileNumber,
@@ -178,15 +184,8 @@ export class DocumentService {
    *
    * <remarks>Çağrıldığı yerler: ödeme emri, haciz müzekkeresi, satış talebi, UYAP XML, 89/1-2-3, alacak haczi talebi.</remarks>
    */
-  private async printableDocumentData(...args: Parameters<DocumentService['prepareDocumentData']>): Promise<DocumentData> {
-    const { amounts, ...data } = await this.prepareDocumentData(...args);
-    const { principal, interest, expenses, total } = amounts;
-    if (interest == null || total == null) {
-      throw new BadRequestException({
-        code: INTEREST_RATE_UNAVAILABLE_CODE, reason: 'CASE_INTEREST_UNAVAILABLE', message: `Belge üretilmedi: ${amounts.interestUnavailableReason}`,
-      });
-    }
-    return { ...data, amounts: { principal, interest, expenses, total } };
+  private async printableDocumentData(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess): Promise<DocumentData> {
+    return (await this.prepareDocumentData(caseId, tenantId, identityAccess, true)) as DocumentData;
   }
 
   // Ödeme emri PDF oluştur
