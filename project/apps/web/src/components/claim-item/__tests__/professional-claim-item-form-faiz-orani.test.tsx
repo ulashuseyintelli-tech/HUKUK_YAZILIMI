@@ -31,7 +31,8 @@ beforeEach(() => {
   faizYaniti = (body) => ({ success: true, cached: false, data: { estimatedInterest: 500, currentRate: 31, days: 61, interestType: body.interestType } });
   vi.mocked(apiClient.post).mockImplementation((async (url: string, body: any) => url === "/fee-engine/preview"
     ? { data: { success: true, cached: false, data: { estimatedFees: 1431.1, estimatedAttorneyFee: 11000, tariffYear: 2026, breakdown: { basvurmaHarci: 738.5, vekaletHarci: 105, pesinHarc: 120, dosyaGideri: 50, tebligatGideri: 252, vekaletPulu: 165.6 } } } }
-    : { data: faizYaniti(body) }) as any);
+    // Sunucu sözleşmesi: başlangıç bitişten önce değilse INVALID_DATE_RANGE (interest-engine.service previewCalculation)
+    : { data: body.startDate < body.endDate ? faizYaniti(body) : { success: false, cached: false, error: { code: "INVALID_DATE_RANGE", message: "Başlangıç tarihi bitiş tarihinden önce olmalıdır" } } }) as any);
   for (const fn of [api.downloadTakipTalebiWord, api.downloadTakipTalebiPdf, api.downloadTakipTalebiXml]) vi.mocked(fn).mockResolvedValue(new Blob(["x"]));
   globalThis.URL.createObjectURL = vi.fn(() => "blob:x");
   globalThis.URL.revokeObjectURL = vi.fn();
@@ -42,14 +43,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function goster(kalem: Record<string, unknown>) {
+async function goster(kalem: Record<string, unknown>, hesapTarihi = "2026-10-31") {
   const kalemler = [{
     id: "kalem-1", kalemTuru: "ILAM", toplamTutar: 10000, bakiyeTutar: 10000, currency: "TRY", vadeTarihi: "2026-08-01",
     faizOrani: null, faizsizGerekce: "", hesaplanmisFaiz: false, aciklama: "", ...kalem,
   }];
   const view = render(
     <ProfessionalClaimItemForm caseType="GENEL_ICRA" currency="TRY" takipTuruCode="ILAMLI" documentSource="ILAM" takipTarihi="2026-10-01"
-      hesapTarihi="2026-10-01" borcluSayisi={1} caseDebtors={BOS} initialItems={kalemler} creditors={BOS} debtors={BOS} />,
+      hesapTarihi={hesapTarihi} borcluSayisi={1} caseDebtors={BOS} initialItems={kalemler} creditors={BOS} debtors={BOS} />,
   );
   await screen.findByText("SON BORÇ", {}, { timeout: 4000 });
   return view;
@@ -83,6 +84,26 @@ describe("taslak belgenin faiz bilgisi", () => {
       expect(istek.fixedRate).toBe((beklenen as any).rate);
     }
     expect(faizIstekleri().length > 0).toBe(tur !== "YOK");
+  });
+});
+
+describe("aynı gün: faiz işleyecek gün yok", () => {
+  it("hesap günü takip günüyse takip sonrası faiz 0'dır; toplamlar ve üç taslak belge açıktır", async () => {
+    const { container } = await goster({ takipOncesiFaiz: "YASAL", takipSonrasiFaiz: "YASAL" }, "2026-10-01");
+    expect(faizIstekleri().map((istek) => [istek.startDate, istek.endDate])).toEqual([["2026-08-01", "2026-10-01"]]);
+    expect(satir(container, "TAKİP TUTARI")).toBe("10.500,00 ₺");
+    for (const toplam of ["TOPLAM BORÇ", "SON BORÇ"]) expect(satir(container, toplam)).toMatch(/₺$/);
+    for (const dugme of [screen.getByRole("button", { name: "Word" }), screen.getByTestId("taslak-belge-pdf"), screen.getByTestId("taslak-belge-xml")]) {
+      expect((dugme as HTMLButtonElement).disabled).toBe(false);
+    }
+  });
+
+  it("vade takip günüyse takip öncesi faiz 0'dır; istek yalnız takip sonrası için gider", async () => {
+    const { container } = await goster({ takipOncesiFaiz: "YASAL", takipSonrasiFaiz: "YASAL", vadeTarihi: "2026-10-01" });
+    expect(faizIstekleri().map((istek) => [istek.startDate, istek.endDate])).toEqual([["2026-10-01", "2026-10-31"]]);
+    expect(satir(container, "TAKİP TUTARI")).toBe("10.000,00 ₺");
+    expect(satir(container, "SON BORÇ")).toMatch(/₺$/);
+    expect(screen.queryByTestId("kalem-hesap-faiz-hesaplanamadi")).toBeNull();
   });
 });
 

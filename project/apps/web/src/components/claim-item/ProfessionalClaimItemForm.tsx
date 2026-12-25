@@ -574,7 +574,8 @@ const hesaplaFaizFromBackend = async (
   // Kalemin para birimi (istek dövizli kalem için "TRY" bildirmez); verilmezse eski davranış
   paraBirimi: string = 'TRY'
 ): Promise<InterestPreviewResponse> => {
-  if (!tutar || !baslangic || !bitis || faizTuru === "YOK") {
+  // Başlangıç bitişten önce değilse faiz işleyecek gün yoktur (sunucu bu aralığı INVALID_DATE_RANGE ile reddeder)
+  if (!tutar || !baslangic || !bitis || faizTuru === "YOK" || baslangic.slice(0, 10) >= bitis.slice(0, 10)) {
     return { 
       success: true, 
       data: { estimatedInterest: 0, currentRate: 0, days: 0, interestType: EngineInterestTypeCode.LEGAL_3095 },
