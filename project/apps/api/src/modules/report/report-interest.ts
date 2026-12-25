@@ -44,6 +44,15 @@ export function reportInterestOf(balance: CaseBalanceResult, currency: string): 
   if (row?.skippedReason === 'NON_ACCRUING_NOT_SIMULATED' && unresolved.every((p) => p.kind === 'NON_ACCRUING') && row.grossPrincipal === 0) {
     return { available: true, total: 0, interestType: null, segments: [] };
   }
+  if (row?.interestStartsAfterAsOf === 'ALL') {
+    return { available: true, total: 0, interestType: null, segments: [] };
+  }
+  if (row?.interestStartsAfterAsOf === 'SOME') {
+    return { available: false, reason: 'Faiz hesaplanamadı: asıl alacak kalemlerinden en az birinin faizi hesap gününden sonra başlıyor. Daha sonraki bir hesap günü seçin.' };
+  }
+  if (row?.skippedReason === 'NON_ACCRUING_NOT_SIMULATED') {
+    return { available: false, reason: 'Faiz hesaplanamadı: dosyada hem faiz işleyen hem faiz istenmeyen asıl alacak kalemi var; hesap motoru ikisini birlikte henüz hesaplamıyor.' };
+  }
   if (balance.diagnostics.perCurrency.some((d) => d.currency === currency && d.code === 'RATE_CURRENCY_UNSUPPORTED')) {
     return { available: false, reason: `Faiz hesaplanamadı: ${new InterestRateUnavailableError('UNSUPPORTED_CURRENCY', { currency }).message}` };
   }

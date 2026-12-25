@@ -380,6 +380,31 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       expect(interest.body.data.periods.map((p: any) => [p.startDate, p.rate])).toEqual([['2026-07-01', 24], ['2026-07-31', 31]]);
     });
 
+    it.each([
+      ['takip tarihinden önce', '2026-06-15'],
+      ['takip günü', '2026-07-01'],
+    ])('hesap günü faiz başlangıcından sonra değilse faiz bilinen sıfırdır, toplam anaparadır — %s', async (_name, asOf) => {
+      const caseId = await mkCase('a', '2026-07-01', [legal(), { amount: 1_000, code: 'CONTRACTUAL', rate: 36.5, start: '2026-07-01' }], { principalAmount: 37_500 });
+      const balance = await get(`/interest-engine/case/${caseId}/balance?asOfDate=${asOf}`);
+      expect(balance.status).toBe(200);
+      const debt = await get(`/reports/case-debt/${caseId}?calculationDate=${asOf}`);
+      expect(debt.body.data.claimDetails).toMatchObject({ interestAmount: 0, totalClaim: 37_500 });
+      expect(debt.body.data.claimDetails.interestUnavailableReason).toBeUndefined();
+      expect(debt.body.data.balance.remainingDebt).toBe(37_500);
+    });
+
+    it('kalemlerden yalnız birinin faizi başlamışsa tutar uydurulmaz, gerçek neden yazılır', async () => {
+      const caseId = await mkCase('a', '2026-07-01', [legal(), { amount: 1_000, code: 'CONTRACTUAL', rate: 36.5, start: '2026-08-01' }]);
+      const debt = await get(`/reports/case-debt/${caseId}?calculationDate=2026-07-15`);
+      expect(debt.body.data.claimDetails).toMatchObject({ interestAmount: null, interestUnavailableReason: expect.stringContaining('hesap gününden sonra başlıyor') });
+    });
+
+    it('faiz işleyen ve faiz istenmeyen asıl alacak birlikteyse tutar uydurulmaz, gerçek neden yazılır', async () => {
+      const caseId = await mkCase('a', '2026-07-01', [legal(), { amount: 1_000, noInterest: true }]);
+      const debt = await get(`/reports/case-debt/${caseId}?calculationDate=2026-09-30`);
+      expect(debt.body.data.claimDetails).toMatchObject({ interestAmount: null, interestUnavailableReason: expect.stringContaining('faiz istenmeyen') });
+    });
+
     it('oran yoksa faiz ve ona dayanan toplam yazılmaz (0 değil null)', async () => {
       const caseId = await mkCase('a', '2026-12-01', [legal()], { principalAmount: 36_500, interestRate: 9, interestStartDate: day('2026-12-01') });
       const debt = await get(`/reports/case-debt/${caseId}?calculationDate=2027-01-15`);

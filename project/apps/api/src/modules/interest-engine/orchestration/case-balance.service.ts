@@ -116,6 +116,8 @@ export interface CaseBalanceCurrencyResult {
    * ayarı çözülemeyen kalemler. Yalnız > 0 iken yazılır; `grossPrincipal`'a EKLENMEZ (o alan kova toplamıdır).
    */
   unsimulatedPrincipal?: number;
+  /** Yalnız ENGINE_ERROR'da: faiz başlangıcı hesap gününden sonra olan kovalar (hepsi / bir kısmı). */
+  interestStartsAfterAsOf?: 'ALL' | 'SOME';
 }
 
 /**
@@ -715,7 +717,15 @@ export class CaseBalanceService {
       } catch (e) {
         if (e instanceof InterestEngineError) {
           perCurrency.push({ currency: group.currency, code: e.code, message: e.message });
-          currencyResults.push({ currency: group.currency, result: null, skippedReason: 'ENGINE_ERROR', grossPrincipal });
+          // Motor negatif gün hesaplamaz; faizin henüz başlamadığı ayrıca bildirilir (rapor bunu arıza gibi göstermesin)
+          const notStarted = group.buckets.filter((bucket) => (bucket.ibrazTarihi || bucket.startDate) > asOfDate).length;
+          currencyResults.push({
+            currency: group.currency,
+            result: null,
+            skippedReason: 'ENGINE_ERROR',
+            grossPrincipal,
+            ...(notStarted > 0 ? { interestStartsAfterAsOf: notStarted === group.buckets.length ? ('ALL' as const) : ('SOME' as const) } : {}),
+          });
         } else {
           throw e;
         }
