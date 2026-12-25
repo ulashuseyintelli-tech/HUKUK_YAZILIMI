@@ -33,7 +33,10 @@ const isoDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 export function reportInterestOf(balance: CaseBalanceResult, currency: string): ReportInterest {
   const row = balance.currencyResults.find((r) => r.currency === currency);
   if (row?.result) {
-    return { available: true, total: row.result.totalInterest, interestType: row.result.interestType, segments: row.result.segments };
+    const { totalInterest, interestType, segments } = row.result;
+    // Motor tek tür bildirir (ilk kalemin); aynı günde farklı oran işliyorsa raporda tek tür yazılmaz
+    const mixed = segments.some((a) => segments.some((b) => a.rate !== b.rate && a.periodStart < b.periodEnd && b.periodStart < a.periodEnd));
+    return { available: true, total: totalInterest, interestType: mixed ? 'KARMA' : interestType, segments };
   }
   const unresolved = (balance.unsimulatedPrincipals ?? []).filter((p) => p.currency === currency);
   // Bütün asıl alacakta "faiz istenmiyor" beyanı var: faiz bilinen sıfırdır

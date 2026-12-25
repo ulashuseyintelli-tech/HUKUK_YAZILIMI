@@ -1425,7 +1425,8 @@ export class ExpenseRequestService {
     const holds = await readPolicyHoldClaimItemIds(this.prisma, tenantId, caseItem.id);
     const items = dues.map((due) => {
       const linked = caseItem.claimItems.find((item) => due.id && dueSyncSourceDueId(item.metadata) === due.id);
-      return linked ? toClaimItemInput(linked, holds) : dueToClaimItemInput(due, 'PRINCIPAL');
+      // Tutar matrahla aynı yerden (Due görünümü) gelir; faiz ayarı bağlı kalemindir
+      return linked ? { ...toClaimItemInput(linked, holds), amount: Number(due.amount) } : dueToClaimItemInput(due, 'PRINCIPAL');
     });
 
     const requests = new Map<string, { principalAmount: number; interestType: InterestTypeCode; fixedRate?: number }>();

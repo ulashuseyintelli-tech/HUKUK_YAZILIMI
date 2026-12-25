@@ -48,6 +48,13 @@ describe('rapor faizi — hesap motoru bölümleri', () => {
     expect(reportInterestOf(result, 'TRY')).toEqual({ available: false, reason: expect.stringContaining(text) });
   });
 
+  it('aynı günde farklı oran işliyorsa tür KARMA; oran dönem içinde değiştiyse tür değişmez', () => {
+    expect(reportInterestOf(computed, 'TRY')).toMatchObject({ interestType: 'LEGAL_3095' });
+    const second = { ...segment('2026-07-01', '2026-09-30', 91, 0.42, 10_000), claimBucketId: 'k2' };
+    const mixed = balance({ result: { totalInterest: 1, interestType: 'LEGAL_3095', segments: [...SEGMENTS, second] } });
+    expect(reportInterestOf(mixed, 'TRY')).toMatchObject({ interestType: 'KARMA' });
+  });
+
   it('bütün asıl alacakta faiz istenmiyorsa faiz bilinen sıfırdır; karışıksa değildir', () => {
     const row = { result: null, skippedReason: 'NON_ACCRUING_NOT_SIMULATED' };
     const unsimulatedPrincipals = [{ currency: 'TRY', kind: 'NON_ACCRUING' }];

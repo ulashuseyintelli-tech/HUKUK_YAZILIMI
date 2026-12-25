@@ -169,7 +169,7 @@ export interface InterestReportResult {
     currency: string;
   };
   interestDetails: {
-    /** Motorun faiz türü kodu; faiz istenmiyorsa NO_INTEREST, hesaplanamadıysa null. */
+    /** Motorun faiz türü kodu; aynı günde farklı oranlar işliyorsa KARMA, faiz istenmiyorsa NO_INTEREST, hesaplanamadıysa null. */
     type: string | null;
     /** Tutar ve güne göre ağırlıklı yıllık yüzde. */
     rate: number | null;

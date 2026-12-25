@@ -6,6 +6,6 @@ export const formatReportAmount = (amount: number | null, currency = "TRY"): str
 
 /** Raporun faiz türü: motor kodu ya da eski kayıt değeri → Türkçe etiket. */
 export const reportInterestTypeLabel = (type?: string | null): string =>
-  getInterestReadDisplayLabel(
+  type === "KARMA" ? "Birden çok faiz türü" : getInterestReadDisplayLabel(
     type === "NO_INTEREST" ? { interestAccrualStatus: type } : type && isApiInterestTypeCode(type) ? { interestTypeCode: type } : { interestType: type },
   ) ?? "-";
